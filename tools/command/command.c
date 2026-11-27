@@ -30,7 +30,19 @@
 
 #include <assert.h>
 #include <dos.h>
+#ifdef __WATCOMC__
+#include <direct.h>
+#include <malloc.h>
+#ifndef MAXPATH
+#define MAXPATH _MAX_PATH
+#endif
+#ifndef FA_DIREC
+#define FA_DIREC _A_SUBDIR
+#endif
+#else
 #include <dir.h>
+#include <alloc.h>
+#endif
 #include <conio.h>
 #include <fcntl.h>
 #include <io.h>
@@ -39,7 +51,6 @@
 #include <stdlib.h>
 #include <ctype.h>
 #include <stdarg.h>
-#include <alloc.h>
 
 /* Keep this shell small. A .COM is handed a whole 64 KB segment, and the
  * tiny-model startup honours these to SETBLOCK it back down (measured: the
@@ -49,8 +60,10 @@
  * the shell holds is memory the game does not get: Hocus Pocus wants 567 KB
  * and refused to start with 11 KB missing. The LOADFIX path wants the 64 KB
  * back and asks for it explicitly (see set_block_size). */
+#ifndef __WATCOMC__
 unsigned _stklen  = 0x1000;
 unsigned _heaplen = 0x1000;
+#endif
 
 static union REGS r;
 static struct SREGS s;
@@ -63,6 +76,7 @@ static int in_session = 0;
 /* /E is used when CreateProcess gave this shell its own RetroOS process. */
 static int replace_self = 0;
 static const char empty_str[] = "";
+static int run_bat_file(const char *path);
 
 /* ----- thin INT wrappers ----- */
 
@@ -980,7 +994,15 @@ static int copy_same_file(const char *a, const char *b) {
 static int copy_file(const char *src, const char *dst, int append) {
     int in, out, n;
     unsigned buflen = COPY_BUF_SIZE;
+#ifdef __WATCOMC__
+    unsigned far_seg = 0;
+    void far *buf = (_dos_allocmem((COPY_BUF_SIZE + 15u) >> 4, &far_seg) == 0)
+        ? MK_FP(far_seg, 0) : 0;
+#define FREE_FAR_BUF(b) _dos_freemem(FP_SEG(b))
+#else
     void far *buf = farmalloc((unsigned long)COPY_BUF_SIZE);
+#define FREE_FAR_BUF(b) farfree(b)
+#endif
     int far_buf = buf != 0;
     if (!buf) {
         buf = copy_fallback_buf;
@@ -988,7 +1010,7 @@ static int copy_file(const char *src, const char *dst, int append) {
     }
     in = open(src, O_RDONLY | O_BINARY);
     if (in < 0) {
-        if (far_buf) farfree(buf);
+        if (far_buf) FREE_FAR_BUF(buf);
         copy_report("Cannot open %s\r\n", src);
         return 0;
     }
@@ -997,10 +1019,17 @@ static int copy_file(const char *src, const char *dst, int append) {
         out = open(dst, O_WRONLY | O_BINARY);
         if (out >= 0 && lseek(out, 0L, SEEK_END) < 0L) { close(out); out = -1; }
     }
-    if (out < 0) out = _creat(dst, 0);
+    if (out < 0) {
+#ifdef __WATCOMC__
+        int h = -1;
+        if (_dos_creat(dst, 0, &h) == 0) out = h;
+#else
+        out = _creat(dst, 0);
+#endif
+    }
     if (out < 0) {
         close(in);
-        if (far_buf) farfree(buf);
+        if (far_buf) FREE_FAR_BUF(buf);
         copy_report("Cannot create %s\r\n", dst);
         return 0;
     }
@@ -1008,14 +1037,15 @@ static int copy_file(const char *src, const char *dst, int append) {
         if (copy_write(out, buf, (unsigned)n) != n) {
             close(in);
             close(out);
-            if (far_buf) farfree(buf);
+            if (far_buf) FREE_FAR_BUF(buf);
             copy_report("Insufficient disk space\r\n");
             return 0;
         }
     }
     close(in);
     close(out);
-    if (far_buf) farfree(buf);
+    if (far_buf) FREE_FAR_BUF(buf);
+#undef FREE_FAR_BUF
     if (n < 0) { copy_report("Read error - %s\r\n", src); return 0; }
     return 1;
 }
@@ -1025,7 +1055,19 @@ static int copy_file(const char *src, const char *dst, int append) {
  * destfile", in which case sources after the first append to it. */
 static int copy_source(const char *src, const char *destdir, const char *destpat,
                        const char *destfile, int *copied, int *opened) {
+#ifdef __WATCOMC__
+    struct find_t ff;
+#define FF_ATTRIB(f) ((f).attrib)
+#define FF_NAME(f)   ((f).name)
+#define FF_FIRST(s, f) _dos_findfirst((s), 0, (f))
+#define FF_NEXT(f)     _dos_findnext(f)
+#else
     struct ffblk ff;
+#define FF_ATTRIB(f) ((f).ff_attrib)
+#define FF_NAME(f)   ((f).ff_name)
+#define FF_FIRST(s, f) findfirst((s), (f), 0)
+#define FF_NEXT(f)     findnext(f)
+#endif
     char spec[MAXPATH];
     char srcdir[MAXPATH];
     char from[MAXPATH];
@@ -1047,17 +1089,17 @@ static int copy_source(const char *src, const char *destdir, const char *destpat
     wild = strpbrk(spec, "*?") != 0;
     copy_dir_prefix(spec, srcdir);
 
-    done = findfirst(spec, &ff, 0);
+    done = FF_FIRST(spec, &ff);
     if (done != 0) {
         copy_report("File not found - %s\r\n", src);
         return 1;
     }
-    for (; done == 0; done = findnext(&ff)) {
-        if (ff.ff_attrib & FA_DIREC) continue;
-        copy_join(from, srcdir, ff.ff_name);
+    for (; done == 0; done = FF_NEXT(&ff)) {
+        if (FF_ATTRIB(ff) & FA_DIREC) continue;
+        copy_join(from, srcdir, FF_NAME(ff));
         if (destpat) {
             char name[13];
-            copy_map_name(destpat, ff.ff_name, name);
+            copy_map_name(destpat, FF_NAME(ff), name);
             copy_join(to, destdir, name);
         } else {
             copy_path(to, destfile);
@@ -1068,11 +1110,15 @@ static int copy_source(const char *src, const char *destdir, const char *destpat
             continue;
         }
         /* DOS lists the sources of a multi-file copy as it walks them. */
-        if (wild) copy_report("%s\r\n", ff.ff_name);
+        if (wild) copy_report("%s\r\n", FF_NAME(ff));
         if (!copy_file(from, to, destpat == 0 && *opened)) { rc = 1; continue; }
         if (destpat == 0) *opened = 1;
         (*copied)++;
     }
+#undef FF_ATTRIB
+#undef FF_NAME
+#undef FF_FIRST
+#undef FF_NEXT
     return rc;
 }
 
@@ -1224,7 +1270,15 @@ static int run_command(char **argv, int prog_idx, int argc, int interactive) {
         return 0;
     }
     if (stricmp(name, "CLS") == 0) {
+#ifdef __WATCOMC__
+        r.h.ah = 0x06; r.h.al = 0x00; r.h.bh = 0x07;
+        r.x.cx = 0x0000; r.x.dx = 0x184F;
+        int86(0x10, &r, &r);
+        r.h.ah = 0x02; r.h.bh = 0x00; r.x.dx = 0x0000;
+        int86(0x10, &r, &r);
+#else
         clrscr();
+#endif
         return 0;
     }
     if (stricmp(name, "TYPE") == 0) {

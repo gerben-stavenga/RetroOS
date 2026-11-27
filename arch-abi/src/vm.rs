@@ -3,7 +3,18 @@
 //! resident buffer; the supervisor owns the live application stack frame.
 use crate::{Regs, page_entry::PageEntry, page_supply::{PageInput, SUPPLY_CAPACITY}};
 /// Direct CPU interruption from the host; no PIC or LAPIC is present.
-pub const INTERRUPT_VECTOR: u32 = 32;
+pub const INTERRUPT_VECTOR: u32 = 0xE0;
+
+/// LDT slot and Ring-3 selector (`TI=1, RPL=3`) targeted by the global 32-bit
+/// IDT's Ring-3 trap gates for software interrupts `0x14..0xDF` (`v * 8`).
+pub const USER_INT_LDT_IDX: usize = 7;
+pub const USER_INT_SEL: u16 = ((USER_INT_LDT_IDX as u16) << 3) | 4 | 3;
+pub const USER_INT_VEC_START: u8 = 0x14;
+pub const USER_INT_VEC_END: u8 = 0xDF;
+/// Ring-0 DPL=3 software interrupt vector that toggles between 16-bit
+/// protected mode and VM86 mode in-place inside the arch trap handler
+/// (0 kernel round-trips, 0 KVM VM exits, OS-agnostic).
+pub const TOGGLE_VM86_VECTOR: u8 = 0xDF;
 pub const EXIT_PORT: u16 = 0xf4;
 pub const PANIC_PORT: u16 = 0xf5;
 pub const HOOK_PHYSICAL: u64 = 0x3100_0000;

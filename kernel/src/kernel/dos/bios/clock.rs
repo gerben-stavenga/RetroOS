@@ -2,7 +2,7 @@
 use arch_abi::eflags;
 use crate::Regs;
 use crate::kernel::dos::{dos, machine, DosState};
-use crate::kernel::dos::dosabi::STUB_SEG;
+use crate::kernel::dos::dosabi::ROM_SEG;
 use machine::{read_u16};
 use crate::kernel::dos::machine::vm86_set_return_flag;
 use super::Bda;
@@ -28,7 +28,7 @@ pub(super) fn int08<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, regs
     // selector tells us whether anyone hooked INT 1C — unhooked
     // points back into this array (a no-op), so skip the bounce.
     let seg = read_u16(machine, 0, 0x1C * 4 + 2);
-    if seg != STUB_SEG {
+    if seg != ROM_SEG {
         let off = read_u16(machine, 0, 0x1C * 4);
         // Reuse the caller's IRET frame: the 1C handler's IRET
         // returns straight to the interrupted code.

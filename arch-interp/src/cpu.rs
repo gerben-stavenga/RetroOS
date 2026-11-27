@@ -85,6 +85,42 @@ thread_local! {
     static MACHINE: RefCell<Option<Unicorn<'static, Ctx>>> = const { RefCell::new(None) };
 }
 
+fn try_toggle_vm86(regs: &mut Regs) -> bool {
+    if regs.mode() == UserMode::VM86 {
+        let vm86_cs = regs.code_seg();
+        let Some(pm_cs) = crate::desc::find_pm16_code_sel(u32::from(vm86_cs) << 4) else {
+            return false;
+        };
+        let flat_ds = u64::from(arch_abi::USER_DS);
+        regs.frame.rflags &= !u64::from(eflags::VM_FLAG);
+        regs.frame.cs = u64::from(pm_cs);
+        regs.frame.rip &= 0xFFFF;
+        regs.frame.ss = flat_ds;
+        regs.frame.rsp &= 0xFFFF;
+        regs.ds = flat_ds;
+        regs.es = flat_ds;
+        regs.fs = 0;
+        regs.gs = flat_ds;
+        true
+    } else {
+        let pm_cs = regs.code_seg();
+        let base = crate::desc::seg_base(pm_cs);
+        if base >= 0x10_0000 || (base & 0xF) != 0 {
+            return false;
+        }
+        regs.frame.rflags |= u64::from(eflags::VM_FLAG);
+        regs.frame.cs = u64::from((base >> 4) as u16);
+        regs.frame.rip &= 0xFFFF;
+        regs.frame.ss = 0;
+        regs.frame.rsp &= 0xFFFF;
+        regs.ds = 0;
+        regs.es = 0;
+        regs.fs = 0;
+        regs.gs = 0;
+        true
+    }
+}
+
 /// Real-mode `INT`/fault reflection done *in place* on the live Unicorn state:
 /// push FLAGS/CS/IP, vector CS:IP through the IVT, clear IF/TF. Called from the
 /// intr hook so `emu_start` runs straight through the handler (like TCG's
@@ -573,6 +609,12 @@ pub fn execute(core: &mut crate::Interp, max_time: core::time::Duration) -> Kern
                         continue;
                     }
                     MonitorResult::Event(KernelEvent::Fault) => {} // genuine #GP
+                    MonitorResult::Event(KernelEvent::SoftInt(v))
+                        if v == arch_abi::vm::TOGGLE_VM86_VECTOR
+                            && try_toggle_vm86(&mut vcpu.regs) =>
+                    {
+                        continue;
+                    }
                     MonitorResult::Event(ev) => return ev,
                 }
             }
@@ -587,6 +629,9 @@ pub fn execute(core: &mut crate::Interp, max_time: core::time::Duration) -> Kern
             // error code (the faulting selector for #NP/#GP — what a DPMI host
             // needs to demand-load the right overlay segment).
             if is_int {
+                if n == arch_abi::vm::TOGGLE_VM86_VECTOR && try_toggle_vm86(&mut vcpu.regs) {
+                    continue;
+                }
                 return KernelEvent::SoftInt(n);
             }
             vcpu.err_code = uc.get_data().pending_err as u64;

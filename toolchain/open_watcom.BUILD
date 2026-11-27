@@ -1,6 +1,8 @@
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "binl64/wcc",
+    "binl64/wcl",
     "binl64/wcc386",
     "binl64/wlink",
 ])
@@ -10,6 +12,7 @@ filegroup(
     srcs = glob([
         "binl64/**",
         "h/**",
+        "lib286/**",
         "lib386/**",
     ]),
 )

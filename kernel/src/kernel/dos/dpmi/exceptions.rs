@@ -203,7 +203,7 @@ pub(in crate::kernel::dos) fn dispatch_dpmi_exception<A: crate::Core>(machine: &
 
     if handler_sel == 0 && handler_off == 0 {
         if from_vm86 && matches!(exc_num, 0..=7 | 16 | 17 | 19)
-            && machine.read::<u16>((exc_num as usize * 4 + 2) as u64) != dos::STUB_SEG
+            && machine.read::<u16>((exc_num as usize * 4 + 2) as u64) != dos::ROM_SEG
         {
             // A guest-installed RM handler can recover from the fault using
             // the ordinary 16-bit interrupt frame. NDN probes Virtual PC
@@ -244,8 +244,8 @@ pub(in crate::kernel::dos) fn dispatch_dpmi_exception<A: crate::Core>(machine: &
         exc_num, handler_sel, handler_off, regs.code_seg(), regs.ip32(), regs.flags32() as u16);
 
     let use32 = dpmi.client_use32;
-    let stub_off = dos::STUB_BASE + dos::slot_offset(dos::SLOT_EXCEPTION_RET) as u32;
-    let stub_off_v10 = dos::STUB_BASE + dos::slot_offset(dos::SLOT_EXCEPTION_RET_V10) as u32;
+    let stub_off = dos::ControlSlot::ExceptionRet.offset() as u32;
+    let stub_off_v10 = dos::ControlSlot::ExceptionRetV10.offset() as u32;
     let err_code = regs.err_code as u32;
 
     // Capture faulting state before enter_pm mutates regs.
@@ -282,7 +282,7 @@ pub(in crate::kernel::dos) fn dispatch_dpmi_exception<A: crate::Core>(machine: &
     let pm_seg_base = mode_transitions::seg_base(&dos.ldt[..], pm_save_at.0);
     let new_sp;
 
-    let sel_stub = mode_transitions::SPECIAL_STUB_SEL;
+    let sel_stub = mode_transitions::ROM_SEL;
 
     // 1.0 expanded frame (faulting-state portion is always 32-bit
     // fields; same layout for both client bitnesses). Sits at

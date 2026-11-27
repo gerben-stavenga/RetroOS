@@ -4,12 +4,10 @@
 //! DOS guests use one personality-owned firmware on every platform. Native
 //! video firmware is isolated behind `BiosDisplayWorkspace`; it is never an
 //! alternate DOS execution environment. The personality installs its IVT:
-//! every IVT entry points into the ONE 256-slot `CD 31` stub array's vector
-//! view (`STUB_SEG:vector*2`, slot index == vector), so any unhooked INT
-//! traps to the kernel and is serviced here in Rust. The control slots reach
-//! the same bytes through the `CTRL_STUB_SEG` segment alias — CS alone
-//! separates the namespaces (see `CTRL_STUB_SEG` in dos.rs) — and "has the
-//! guest hooked INT n?" is simply `IVT[n].segment != STUB_SEG`.
+//! every IVT entry points into the ROM `0xCC` trap table (`ROM_SEG:FE70+vec`),
+//! so any unhooked INT traps to the kernel and is serviced here in Rust.
+//! Control slots live in the adjacent ROM range (`ROM_SEG:FF70+slot`), and
+//! "has the guest hooked INT n?" is simply `IVT[n].segment != ROM_SEG`.
 //!
 //! This replaces the 16-bit C BIOS (`arch-interp/bios/bios.c`, compiled by
 //! in-OS Turbo C and loaded at F000) that previously served the interpreter:
@@ -30,7 +28,7 @@ use crate::kernel::thread;
 use super::machine::{
     vm86_ip, vm86_iret, write_u16,
 };
-use super::dosabi::STUB_SEG;
+use super::dosabi::ROM_SEG;
 
 // ============================================================================
 // BIOS Data Area — a typed Rust projection at linear 0x400 (segment 0x40)
@@ -265,8 +263,8 @@ pub(super) fn install<A: crate::Core>(machine: &mut A) {
             write_u16(machine, 0, n * 4 + 2, 0);
             continue;
         }
-        write_u16(machine, 0, n * 4, (n * 2) as u16);
-        write_u16(machine, 0, n * 4 + 2, STUB_SEG);
+        write_u16(machine, 0, n * 4, super::dosabi::vector_slot_off(n as u8));
+        write_u16(machine, 0, n * 4 + 2, ROM_SEG);
     }
     // DOS/4GW (raptor's bound extender) finds the BIOS dummy handler by
     // scanning for an address that appears in TWO entries; the NULLs above
@@ -315,7 +313,7 @@ fn seed_bda<A: crate::Core>(machine: &mut A) {
 // ============================================================================
 
 /// Service an INT vector the kernel-DOS dispatcher doesn't own (called from
-/// `rm_vector_dispatch`, CS == `STUB_SEG`). The guest's INT pushed
+/// `rm_vector_dispatch`, CS == `ROM_SEG`). The guest's INT pushed
 /// FLAGS/CS/IP; the stub's `CD 31` trapped with IP = vector*2 + 2. Unless a
 /// service parks or chains, the frame is popped here — IRET semantics, like
 /// the old C BIOS's `interrupt` handlers.
@@ -326,7 +324,7 @@ pub(super) fn dispatch<A: crate::Core>(
     regs: &mut Regs,
 ) -> thread::KernelAction {
     let ip = vm86_ip(regs);
-    let int_num = (ip.wrapping_sub(2) / 2) as u8;
+    let int_num = ip.wrapping_sub(super::dosabi::ROM_VEC_OFF + 1) as u8;
 
     match int_num {
         0x08 => {

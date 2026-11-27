@@ -636,6 +636,7 @@ pub(super) fn exec<A: crate::Core>(
     let header = image.header;
     let mut dos = crate::kernel::dos::new_win16(machine, (PSP_BASE >> 4) as u16);
     let mut ldt = dos.ldt[..32].to_vec();
+    crate::kernel::user_int::install(machine, &mut ldt);
     for &(_,_,base) in LOW_EXPORTS { selector(&mut ldt,base,65536,false)?; }
     let mut selectors = Vec::with_capacity(header.segment_count as usize);
 

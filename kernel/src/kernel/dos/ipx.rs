@@ -253,8 +253,8 @@ fn al(regs: &mut Regs, value: u8) {
 }
 fn installed(regs: &mut Regs) {
     al(regs, 0xff);
-    regs.es = super::dos::CTRL_STUB_SEG as u64;
-    regs.rdi = (regs.rdi & !0xffff) | super::dos::ctrl_slot_off(super::dos::SLOT_IPX) as u64;
+    regs.es = super::dos::ROM_SEG as u64;
+    regs.rdi = (regs.rdi & !0xffff) | super::dos::ControlSlot::Ipx.offset() as u64;
 }
 pub(crate) fn discover<A: Core>(
     m: &mut A,
@@ -436,11 +436,11 @@ pub(crate) fn deliver_callback<A: Core>(m: &mut A, dos: &mut DosState<A>, regs: 
     dos.ipx.saved = Some([
         regs.rax, regs.rbx, regs.rcx, regs.rdx, regs.rsi, regs.rdi, regs.rbp,
     ]);
-    machine::vm86_push(m, regs, super::dos::CTRL_STUB_SEG);
+    machine::vm86_push(m, regs, super::dos::ROM_SEG);
     machine::vm86_push(
         m,
         regs,
-        super::dos::ctrl_slot_off(super::dos::SLOT_IPX_RETURN),
+        super::dos::ControlSlot::IpxReturn.offset(),
     );
     regs.rsi = (regs.rsi & !0xffff) | done.ecb.offset as u64;
     regs.es = done.ecb.segment as u64;

@@ -131,12 +131,6 @@ impl RmCallStruct {
         regs.rdi = (regs.rdi & !0xFFFFFFFF) | self.edi as u64;
         regs.rbp = (regs.rbp & !0xFFFFFFFF) | self.ebp as u64;
     }
-
-    pub fn restore(&self, regs: &mut Regs) {
-        self.restore_gp(regs);
-        (regs.ds, regs.es, regs.fs, regs.gs) =
-            (self.ds as u64, self.es as u64, self.fs as u64, self.gs as u64);
-    }
 }
 
 // ─── Foundation primitives ────────────────────────────────────────────
@@ -194,15 +188,6 @@ fn push_continuation<A: crate::Core>(dos: &mut thread::DosState<A>, regs: &Regs,
 pub(super) fn pop_continuation<A: crate::Core>(dos: &mut thread::DosState<A>) -> HostContinuation {
     dos.pc.locked_stack.continuations.pop()
         .expect("DPMI return without a host continuation")
-}
-
-/// The simulated RM call executes a separate register context. Its known
-/// interrupt entry/return does not need the suspended caller's IF learner.
-pub(super) fn suspend_call_vif<A: crate::Core>(dos: &mut thread::DosState<A>) {
-    let saved = dos.dpmi.as_mut().map(|dpmi| dpmi.vif.suspend());
-    dos.pc.locked_stack.continuations.last_mut()
-        .expect("RM call without a continuation").vif = saved;
-    super::refresh_learning_tf(dos);
 }
 
 pub(super) fn resume_continuation<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs, save: HostContinuation) {
@@ -360,33 +345,51 @@ pub(super) fn rm_stack_top() -> u16 {
 // PM views onto that memory. `dpmi::install_kernel_ldt_slots` allocates and
 // programs them at thread init.
 
-/// LDT index of the vector-default stub segment. Base=0, limit=0x0FFF, 16-bit.
-/// Every entry in `pm_vectors` that the client has not installed points into
-/// this segment at STUB_BASE + vec*2 (a `CD 31` that traps back to the host).
-/// When dpmi_int31 sees CS == this selector, the trap is a default-vector
-/// reflection: route to `vector_stub_reflect` which dispatches the vector to
-/// the real-mode IVT.
-///
+/// LDT index of the shared BIOS ROM stub segment (base `0xF0000`, limit
+/// `0xFFFF`, 16-bit code). Serves both default PM vector stubs (`0xFE70..0xFF6F`)
+/// and host control/return trampolines (`0xFF70..0xFFAF`, `HLT` park `0xFFB1`).
 /// Placed at LDT[4], a kernel-owned slot reserved before client allocation.
-pub const VECTOR_STUB_LDT_IDX: usize = 4;
+pub const ROM_LDT_IDX: usize = 4;
 
-/// LDT index of the host "special stub" segment. Base=0, limit=0x0FFF, 16-bit.
-/// Addresses handed back to the client for host services (0305h PM save/restore,
-/// 0306h PM-to-real switch) and the `SLOT_EXCEPTION_RET` return trampoline
-/// live in this segment. When dpmi_int31 sees CS == this selector,
-/// pm_stub_dispatch routes by slot. Keeping this separate from
-/// VECTOR_STUB_LDT_IDX prevents the ambiguity between default-vector stubs
-/// 0xFB-0xFF and the special slots at the same offsets.
-pub const SPECIAL_STUB_LDT_IDX: usize = 7;
+/// Selector value (TI=1, RPL=3) for the kernel-owned BIOS ROM stub segment.
+pub(super) const ROM_SEL: u16 = ((ROM_LDT_IDX as u16) << 3) | 4 | 3;
 
-/// Selector value (TI=1, RPL=3) for the kernel-owned VECTOR_STUB segment
-/// that holds the per-vector default INT-reflection stubs.
-pub(super) const VECTOR_STUB_SEL: u16 = ((VECTOR_STUB_LDT_IDX as u16) << 3) | 4 | 3;
+/// LDT index of the 32-bit Ring-3 userspace DPMI host code segment
+/// (base `0xF4000`, limit `0x7FFF`, `D=1`, RO+X; zero-based `dpmi_host.bin`).
+/// Matches `arch_abi::vm::USER_INT_LDT_IDX` so global Ring-3 IDT trap gates
+/// jump directly to `DPMI_CODE_SEL : (v * 8)`.
+pub const DPMI_CODE_LDT_IDX: usize = arch_abi::vm::USER_INT_LDT_IDX;
+pub(super) const DPMI_CODE_SEL: u16 = arch_abi::vm::USER_INT_SEL;
+/// Base VA of the shared 32-bit Ring-3 DOS personality DLL (`0xBF00_0000`).
+pub(crate) const DPMI_HOST_BASE: u32 = 0xBF00_0000;
+/// Per-process private RW stack/state VA for the DOS personality DLL (`0xBF80_0000`, 16 KiB).
+pub(crate) const DOS_DLL_DATA_BASE: u32 = 0xBF80_0000;
+pub(crate) const DOS_DLL_DATA_PAGES: usize = 4;
 
-/// Selector value (TI=1, RPL=3) for the kernel-owned SPECIAL_STUB segment
-/// that holds the host's PM return trampolines (HW-IRQ unwind, exception
-/// return, raw mode switch, save/restore).
-pub(super) const SPECIAL_STUB_SEL: u16 = ((SPECIAL_STUB_LDT_IDX as u16) << 3) | 4 | 3;
+/// Deliver a PM32 software interrupt into the Ring-3 Rust `dpmi_host` vector
+/// table at `DPMI_CODE_SEL : (vector * 8)` (used on backends without hardware
+/// Ring-3 IDT gates, such as `arch-interp`).
+pub(super) fn enter_dpmi_host_int<A: crate::Core>(
+    machine: &mut A,
+    dos: &mut thread::DosState<A>,
+    regs: &mut Regs,
+    vector: u8,
+) -> thread::KernelAction {
+    push_iret_frame(
+        machine,
+        &dos.ldt[..],
+        regs,
+        true,
+        regs.ip32(),
+        regs.code_seg(),
+        machine::guest_flags(regs),
+    );
+    regs.set_user_tf(false);
+    regs.project_tf();
+    regs.set_cs32(DPMI_CODE_SEL as u32);
+    regs.set_ip32((vector as u32) * 8);
+    thread::KernelAction::Done
+}
 
 /// LDT indices for the kernel-shared host stack — three aliasing
 /// selectors at the same base (`dos::host_stack_base()`), one with B=0
@@ -398,14 +401,12 @@ pub const HOST_STACK_PM32_LDT_IDX: usize = 9;
 pub const HOST_STACK_PM16_SEL: u16 = ((HOST_STACK_PM16_LDT_IDX as u16) << 3) | 4 | 3;
 pub const HOST_STACK_PM32_SEL: u16 = ((HOST_STACK_PM32_LDT_IDX as u16) << 3) | 4 | 3;
 
-/// Sentinel for "synthetic IRET" continuations. Reserves `SPECIAL_STUB_SEL:0`
-/// (which would dispatch via slot 0 = SLOT_XMS — RM-only, never used by
-/// pm_stub_dispatch). Don't add a PM slot 0 handler without picking a
-/// different sentinel.
+/// Sentinel for "synthetic IRET" continuations (`ROM_SEL:0`, disjoint from
+/// the ROM trap table at `0xFE70..0xFFB2`).
 const SYNTHETIC_HOST_IRET_EIP: u32 = 0;
 
 fn synthetic_host_iret_target() -> (u16, u32) {
-    (SPECIAL_STUB_SEL, SYNTHETIC_HOST_IRET_EIP)
+    (ROM_SEL, SYNTHETIC_HOST_IRET_EIP)
 }
 
 // ─── PM interrupt delivery ─────────────────────────────────────────────
@@ -434,7 +435,7 @@ fn synthetic_host_iret_target() -> (u16, u32) {
 ///     client directly — no kernel involvement, no snapshot, no stack
 ///     switch.
 pub(super) fn deliver_pm_int<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs, vector: u8) -> thread::KernelAction {
-    let (sel, off) = dos.pm_vectors[vector as usize];
+    let (sel, off) = dos::read_pm_vector(machine, vector);
     let frame_use32 = match dos.dpmi.as_ref() {
         Some(dpmi) => dpmi.client_use32,
         None => return thread::KernelAction::Done,
@@ -444,7 +445,7 @@ pub(super) fn deliver_pm_int<A: crate::Core>(machine: &mut A, dos: &mut thread::
     // INT saves guest TF in its IRET frame and clears guest TF for the handler.
     regs.set_user_tf(false);
     regs.project_tf();
-    if sel == VECTOR_STUB_SEL && off == dos::STUB_BASE + (vector as u32) * 2 {
+    if dos::is_default_pm_vector(vector, sel, off) {
         let (stub_sel, stub_off) = synthetic_host_iret_target();
         regs.set_cs32(stub_sel as u32);
         regs.set_ip32(stub_off);
@@ -559,11 +560,26 @@ pub(super) fn dump_if_ring() {
     }
 }
 
+/// Reflect a chained default interrupt (`dpmi_chain_fallback` at `0x0804`) to
+/// real mode. The caller's `client_use32`-sized IRET frame is already on top of
+/// the client stack (left there by the chaining client + `pop_dpmi_chain_fallback`).
+pub(super) fn reflect_chained_default_int<A: crate::Core>(
+    machine: &mut A,
+    dos: &mut thread::DosState<A>,
+    regs: &mut Regs,
+    vector: u8,
+) -> thread::KernelAction {
+    let (stub_sel, stub_off) = synthetic_host_iret_target();
+    regs.set_cs32(stub_sel as u32);
+    regs.set_ip32(stub_off);
+    reflect_int_to_real_mode(machine, dos, regs, vector)
+}
+
 pub(super) fn deliver_pm_irq<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs, vector: u8) {
-    let (sel, off) = dos.pm_vectors[vector as usize];
+    let (sel, off) = dos::read_pm_vector(machine, vector);
     *LAST_IRQ.lock() = (vector, sel, off, regs.code_seg(), regs.ip32(),
                         regs.stack_seg(), regs.sp32());
-    let default_vector = sel == VECTOR_STUB_SEL && off == dos::STUB_BASE + (vector as u32) * 2;
+    let default_vector = dos::is_default_pm_vector(vector, sel, off);
     let handler_use32 = dos.dpmi.as_ref().is_some_and(|d| d.client_use32);
 
     // Reuse live SS:SP only while a PM host entry is already active. A
@@ -588,9 +604,9 @@ pub(super) fn deliver_pm_irq<A: crate::Core>(machine: &mut A, dos: &mut thread::
         regs.fs = 0;
         regs.gs = 0;
     }
-    let stub_eip = dos::STUB_BASE + dos::slot_offset(dos::SLOT_RESUME_CONTINUATION) as u32;
+    let stub_eip = dos::ControlSlot::ResumeContinuation.offset() as u32;
     push_iret_frame(machine, &dos.ldt[..], regs, handler_use32,
-        stub_eip, SPECIAL_STUB_SEL, machine::guest_flags(regs));
+        stub_eip, ROM_SEL, machine::guest_flags(regs));
 
     if default_vector {
         // PoP timer ISR at 0F11:B110 — `inc word [DS:0x2C]` against its own
@@ -740,7 +756,7 @@ pub(super) fn pop_iret_frame<A: crate::Core>(machine: &mut A, ldt: &[u64], regs:
 #[inline(never)]
 pub(super) fn vector_stub_reflect<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs) -> thread::KernelAction {
     let eip = regs.ip32();
-    let vector = ((eip.wrapping_sub(dos::STUB_BASE + 2)) / 2) as u8;
+    let vector = eip.wrapping_sub(dos::ROM_VEC_OFF as u32 + 1) as u8;
     // INT 31h's host default handler is the DPMI services API — NOT a real-
     // mode IVT reflection. A client that hooks INT 31h and tail-chains to the
     // previously-installed (host) vector — which we report as this default
@@ -823,8 +839,8 @@ pub(super) fn reflect_int_to_real_mode<A: crate::Core>(machine: &mut A,
 
     // Push trampoline IRET frame on the RM slab, mirroring what the CPU's
     // own INT n in real mode would push: FLAGS / CS / IP.
-    let ret_off: u16 = dos::ctrl_slot_off(dos::SLOT_RESUME_CONTINUATION);
-    let ret_seg: u16 = dos::CTRL_STUB_SEG;
+    let ret_off: u16 = dos::ControlSlot::ResumeContinuation.offset();
+    let ret_seg: u16 = dos::ROM_SEG;
     machine::vm86_push(machine, regs, ret_flags);
     machine::vm86_push(machine, regs, ret_seg);
     machine::vm86_push(machine, regs, ret_off);
@@ -867,7 +883,7 @@ pub(super) fn resume_continuation_from_stub<A: crate::Core>(machine: &mut A, dos
     let current_status = regs.flags32() & eflags::STATUS_MASK;
 
     let save = pop_continuation(dos);
-    let resumes_to_host_iret = save.frame.cs as u16 == SPECIAL_STUB_SEL
+    let resumes_to_host_iret = save.frame.cs as u16 == ROM_SEL
         && save.frame.rip as u32 == SYNTHETIC_HOST_IRET_EIP;
     let was_outermost = save.stacks.is_empty();
     resume_continuation(machine, dos, regs, save);

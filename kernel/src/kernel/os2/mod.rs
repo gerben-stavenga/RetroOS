@@ -203,6 +203,7 @@ impl Os2State {
         }
     }
 
+    pub fn ldt(&self) -> &[u64] { &self.ldt }
     pub fn cwd_str(&self) -> &[u8] { &self.cwd[..self.cwd_len] }
     pub fn exec_path_str(&self) -> &[u8] { &self.exec_path[..self.exec_path_len] }
 
@@ -697,6 +698,7 @@ pub fn exec_lx_into<A: crate::Core>(
     }
 
     let mut ldt = vec![0];
+    crate::kernel::user_int::install(machine, &mut ldt);
     for module in &mut modules {
         let image = lx::Image::parse(&module.data).map_err(|_| 8)?;
         for object in image.objects().map_err(|_| 8)? {

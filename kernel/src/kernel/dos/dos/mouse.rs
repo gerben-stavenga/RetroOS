@@ -3,7 +3,7 @@
 use crate::Regs;
 use crate::kernel::thread;
 
-use super::lowmem::{CTRL_STUB_SEG, SLOT_MOUSE_CB_RET, STUB_BASE, ctrl_slot_off, slot_offset};
+use super::lowmem::{ControlSlot, ROM_SEG};
 
 // ============================================================================
 // INT 33h — Microsoft Mouse driver
@@ -159,10 +159,10 @@ pub(in crate::kernel::dos) fn deliver_mouse_callback<A: crate::Core>(machine: &m
         // SPECIAL_STUB_SEL has base=0, so the offset is the full linear
         // address of the `CD 31` byte (cf. deliver_pm_irq's SLOT_RESUME_CONTINUATION).
         mode_transitions::push_farret_frame(machine, &dos.ldt[..], regs, handler_use32,
-            STUB_BASE + slot_offset(SLOT_MOUSE_CB_RET) as u32, mode_transitions::SPECIAL_STUB_SEL);
+            ControlSlot::MouseCbRet.offset() as u32, mode_transitions::ROM_SEL);
     } else {
-        vm86_push(machine, regs, CTRL_STUB_SEG);
-        vm86_push(machine, regs, ctrl_slot_off(SLOT_MOUSE_CB_RET));
+        vm86_push(machine, regs, ROM_SEG);
+        vm86_push(machine, regs, ControlSlot::MouseCbRet.offset());
     }
 
     // Load AX=0Ch convention.

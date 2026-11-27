@@ -25,7 +25,10 @@ pub fn dyn_info(elf_data: &[u8]) -> Result<(bool, Option<Vec<u8>>), ElfError> {
 }
 
 /// User stack top address (just below kernel space)
-pub const USER_STACK_TOP: usize = 0xC000_0000;
+/// Top of user-allocatable address space (64 KiB below the 3 GiB kernel split
+/// at `0xC000_0000`, reserving `0xBFFF_0000..0xBFFF_FFFF` for kernel-provided
+/// user-visible pages such as the `USER_INT_SEL` trampoline at `0xBFFF_F000`).
+pub const USER_STACK_TOP: usize = 0xBFFF_0000;
 
 fn load_page_ranges(segments: impl Iterator<Item = (usize, usize)>, bias: usize) -> Result<Vec<(usize, usize)>, ElfError> {
     let mut ranges = Vec::new();

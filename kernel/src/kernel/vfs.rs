@@ -974,7 +974,7 @@ impl Vfs {
         let i = idx as usize;
         if self.file_table[i].refcount == 0 { return -9; }
         let flushed = if self.file_table[i].refcount == 1 && self.file_table[i].mtime_dirty {
-            self.flush_handle(idx)
+            self.sync_close_metadata(idx)
         } else { 0 };
         self.file_table[i].refcount -= 1;
         if self.file_table[i].refcount == 0 {
@@ -1905,25 +1905,32 @@ impl Vfs {
         })
     }
 
-    fn flush_handle(&mut self, handle: i32) -> i32 {
+    /// Apply pending dirty mappings and mtime on `close()` without issuing a
+    /// blocking storage `fsync()` barrier (reserved for explicit `fsync`/`shutdown`).
+    fn sync_close_metadata(&mut self, handle: i32) -> i32 {
         let status = self.flush_mappings(handle);
         if status < 0 { return status; }
         if self.file_table.get(handle as usize).is_some_and(|e| e.refcount != 0 && e.unlinked) { return 0; }
         let Some(object) = self.handle_object(handle) else { return -9 };
         let (fs, subpath) = (object.fs, object.subpath());
-        let status = fs.flush(subpath);
-        if status < 0 { return status; }
         if let Some(entry) = self.file_table.get(handle as usize)
             && entry.mtime_dirty
         {
             if let Some(&timestamp) = self.mtimes.get(&entry.path) {
                 let _ = fs.set_mtime(subpath, timestamp);
-                let status = fs.flush(subpath);
-                if status < 0 { return status; }
             }
             self.file_table[handle as usize].mtime_dirty = false;
         }
         0
+    }
+
+    fn flush_handle(&mut self, handle: i32) -> i32 {
+        let status = self.sync_close_metadata(handle);
+        if status < 0 { return status; }
+        if self.file_table.get(handle as usize).is_some_and(|e| e.refcount != 0 && e.unlinked) { return 0; }
+        let Some(object) = self.handle_object(handle) else { return -9 };
+        let (fs, subpath) = (object.fs, object.subpath());
+        fs.flush(subpath)
     }
 
     fn touch_handle(&mut self, handle: i32) -> bool {

@@ -16,14 +16,7 @@ pub(super) const TEXT_CURSOR_SHAPE: u16 = 0x0607;
 /// these pointers; stale register or interrupt-vector contents become pixels
 /// and text comes out garbled.
 /// Plenty of games skip the vectors entirely and read the 8x8 table at its
-/// hardcoded IBM ROM address, `F000:FA6E` — so the substitute BIOS has to put
-/// glyphs there too. That address is *inside* the ROM window a real machine
-/// has and our F000 page is plain RAM, whatever the firmware left in it: on
-/// hosted it reads back as zeros (text renders blank), on a UEFI machine as
-/// leftover firmware bytes (text renders as garbage). Only the low 128 glyphs
-/// fit below the 1 MB wall from FA6E; complete guest-readable copies live in
-/// the substitute BIOS's fixed low-memory data area.
-const ROM_FONT_8X8: usize = 0xF_FA6E;
+/// hardcoded IBM ROM address, `F000:FA6E` — baked directly into `bios_rom.bin`.
 
 fn set_data_vector<A: crate::Core>(machine: &mut A, vector: u32, addr: u32) {
     write_u16(machine, 0, vector * 4, (addr & 0xF) as u16);
@@ -46,17 +39,19 @@ fn publish_active_font<A: crate::Core>(machine: &mut A, glyph_h: u8) {
 
 pub(super) fn install_rom_font<A: crate::Core>(machine: &mut A) {
     let font8 = dos::font_8x8_addr();
-    let font14 = dos::font_8x14_addr();
-    let font16 = dos::font_8x16_addr();
-    // The substitute BIOS publishes its own font image at the IBM ROM address.
-    // Patch owned RAM, then expose the completed image read-only.
-    crate::kernel::memory::private_copy(machine, ROM_FONT_8X8 / 4096, 1);
-    machine.copy_to(ROM_FONT_8X8 as u64, &lib::vga_fonts::FONT_8X8[..1024]);
-    crate::kernel::memory::protect(machine, ROM_FONT_8X8 / 4096, 1, false, true);
-    let fonts = lib::codepage::current_codepage().fonts();
-    machine.copy_to(font8 as u64, fonts.h8);
-    machine.copy_to(font14 as u64, fonts.h14);
-    machine.copy_to(font16 as u64, &fonts.h16);
+    // CP437 8x8/8x14/8x16 and the F000:FA6E low-128 8x8 mirror are already
+    // baked into the 64 KiB BIOS ROM image mapped at 0xF0000..0xFFFFF.
+    // Patch the 3 font ROM pages only if a non-default codepage is active.
+    let cp = lib::codepage::current_codepage();
+    if cp.id != 437 {
+        let font_page = (font8 as usize) / 4096;
+        let fonts = cp.fonts();
+        crate::kernel::memory::private_copy(machine, font_page, 3);
+        machine.copy_to(font8 as u64, fonts.h8);
+        machine.copy_to(dos::font_8x14_addr() as u64, fonts.h14);
+        machine.copy_to(dos::font_8x16_addr() as u64, &fonts.h16);
+        crate::kernel::memory::protect(machine, font_page, 3, false, true);
+    }
     set_data_vector(machine, 0x1F, font8 + 128 * 8);
     publish_active_font(machine, 16); // POST starts in 80x25, 8x16 mode 3.
 }
@@ -285,9 +280,12 @@ pub(in crate::kernel::dos) fn install_codepage_font<A: crate::Core>(
         true
     };
     if installed {
+        let font_page = (dos::font_8x8_addr() as usize) / 4096;
+        crate::kernel::memory::private_copy(machine, font_page, 3);
         machine.copy_to(dos::font_8x8_addr() as u64, fonts.h8);
         machine.copy_to(dos::font_8x14_addr() as u64, fonts.h14);
         machine.copy_to(dos::font_8x16_addr() as u64, &fonts.h16);
+        crate::kernel::memory::protect(machine, font_page, 3, false, true);
     }
     installed
 }

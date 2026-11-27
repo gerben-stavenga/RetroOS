@@ -19,12 +19,12 @@ use super::files::{
     create_file_handle, dfs_create_path, dfs_open_existing, dos_dup_fdkind,
     dos_error_from_errno, dos_wildcard_match, find_matching_file, finish_file_read,
     immutable_media_path, read_asciiz, resolve_guest_path, resolve_search_path,
-    write_search_state,
+    sync_fast_file_pos, unmap_fast_file, write_search_state,
 };
 use super::clock::{dos_to_unix_datetime, unix_to_dos_datetime};
 use super::lowmem::{
-    INDOS_FLAG_OFFSET, LOW_MEM_BASE, LowMem, PSP_JFT_LEN, Psp, SLOT_COUNTRY_UPCASE,
-    ctrl_slot_off, psp_struct_seg, sft_clear, sft_set_file,
+    ControlSlot, INDOS_FLAG_OFFSET, LOW_MEM_BASE, LowMem, PSP_JFT_LEN, Psp,
+    psp_struct_seg, sft_clear, sft_set_file,
 };
 
 #[path = "lfn.rs"]
@@ -168,7 +168,8 @@ pub(super) fn int_21h<A: crate::Core>(
                 // which chain the default vector back via AH=35→AH=25).
                 let use32 = dos.dpmi.as_ref().is_some_and(|d| d.client_use32);
                 let off = if use32 { regs.rdx as u32 } else { regs.rdx as u16 as u32 };
-                dos.pm_vectors[int_num as usize] = (regs.ds as u16, off);
+                let sel = regs.ds as u16;
+                super::write_pm_vector(machine, int_num, sel, off);
                 return thread::KernelAction::Done;
             }
             let (seg, off) = (regs.ds as u16, regs.rdx as u16);
@@ -287,7 +288,7 @@ pub(super) fn int_21h<A: crate::Core>(
         0x35 => {
             let int_num = regs.rax as u8;
             if dos.dpmi.is_some() && regs.frame.rflags as u32 & eflags::VM_FLAG == 0 {
-                let (sel, off) = dos.pm_vectors[int_num as usize];
+                let (sel, off) = super::read_pm_vector(machine, int_num);
                 regs.es = sel as u64;
                 let client_use32 = dos.dpmi.as_ref().map(|d| d.client_use32).unwrap_or(false);
                 if client_use32 {
@@ -318,7 +319,7 @@ pub(super) fn int_21h<A: crate::Core>(
             machine.copy_to(addr as u64, &data);
             // DOS programs call the far pointer at +12h to uppercase a byte
             // in AL. A zero pointer makes callers jump into the IVT.
-            machine.write::<u32>((addr + 0x12) as u64, ctrl_slot_off(SLOT_COUNTRY_UPCASE) as u32);
+            machine.write::<u32>((addr + 0x12) as u64, ControlSlot::CountryUpcase.rm_far_ptr());
             regs.rbx = (regs.rbx & !0xFFFF) | u64::from(profile.country);
             regs.rax = (regs.rax & !0xFFFF) | u64::from(profile.country);
             DosExit::Ok
@@ -380,6 +381,7 @@ pub(super) fn int_21h<A: crate::Core>(
         // AH=0x3E: Close file handle (BX=handle)
         0x3E => {
             let handle = regs.rbx as u16;
+            unmap_fast_file(machine, kt, handle);
             let hidx = handle as usize;
             // A redirected std handle (AH=46h put a file in slot 0-2) or a
             // dup'd console handle closes via the thread table: the VFS
@@ -408,6 +410,7 @@ pub(super) fn int_21h<A: crate::Core>(
         // AH=0x3F: Read from file (BX=handle, CX=count, DS:DX=buffer)
         0x3F => {
             let handle = regs.rbx as u16 as i32;
+            sync_fast_file_pos(machine, kt, handle as u16);
             let count = regs.rcx as u16 as usize;
             let buf_addr = seg_offset(dos, regs, regs.ds as u16, regs.rdx as u32);
             // A std handle redirected to a file (AH=46h) reads the file.
@@ -747,9 +750,16 @@ pub(super) fn int_21h<A: crate::Core>(
                 DosExit::Ax(count)
             } else {
                 let addr = seg_offset(dos, regs, regs.ds as u16, regs.rdx as u32);
-                let mut data = alloc::vec![0u8; count as usize];
-                machine.copy_from(addr as u64, &mut data);
-                let n = crate::kernel::vfs::write(machine, handle as i32, &data, &kt.fds);
+                let mut stack_buf = [0u8; 4096];
+                let mut heap_buf;
+                let data: &mut [u8] = if (count as usize) <= stack_buf.len() {
+                    &mut stack_buf[..count as usize]
+                } else {
+                    heap_buf = alloc::vec![0u8; count as usize];
+                    &mut heap_buf
+                };
+                machine.copy_from(addr as u64, data);
+                let n = crate::kernel::vfs::write(machine, handle as i32, data, &kt.fds);
                 if n >= 0 {
                     if n > 0 {
                         let (time, date) = current_dos_timestamp(machine, regs);
@@ -773,6 +783,7 @@ pub(super) fn int_21h<A: crate::Core>(
         // AH=0x42: Seek (BX=handle, CX:DX=offset, AL=origin)
         0x42 => {
             let handle = regs.rbx as u16 as i32;
+            sync_fast_file_pos(machine, kt, handle as u16);
             if handle == NULL_FILE_HANDLE as i32 {
                 // /dev/null — always at position 0
                 regs.rdx &= !0xFFFF;
@@ -1711,30 +1722,4 @@ pub(super) fn int_21h<A: crate::Core>(
     thread::KernelAction::Done
 }
 
-/// Whether an INT 21h service can complete entirely inside one dispatcher
-/// invocation. DPMI 0302h uses this to avoid constructing a real-mode stack
-/// excursion when the real-mode vector still names RetroOS's own DOS stub.
-///
-/// Keep the state-changing/blocking calls on the ordinary path: that path
-/// owns the continuation and guest stack frames needed while execution is
-/// parked, replaced by EXEC, or returned to a parent. AH=3F remains there as
-/// well because reads from deliberately paced CD media may suspend.
-pub(in crate::kernel::dos) fn int21_is_synchronous(ah: u8) -> bool {
-    !matches!(ah, 0x00 | 0x01 | 0x07 | 0x08 | 0x0A | 0x31 | 0x3F | 0x4B | 0x4C)
-}
 
-/// Dispatch a synchronous real-mode INT 21h register image without attaching
-/// interrupt/continuation frames. The caller supplies a VM86-flavoured Regs
-/// value, so pointer translation retains real-mode segment semantics.
-pub(in crate::kernel::dos) fn dispatch_synchronous_rm_int21<A: crate::Core>(
-    machine: &mut A,
-    bios_display: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
-    kt: &mut thread::KernelThread<A>,
-    dos: &mut thread::DosState<A>,
-    regs: &mut Regs,
-) -> thread::KernelAction {
-    let mut suspension = None;
-    let action = int_21h(machine, bios_display, kt, dos, regs, &mut suspension);
-    debug_assert!(suspension.is_none());
-    action
-}

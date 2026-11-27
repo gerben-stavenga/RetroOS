@@ -850,6 +850,16 @@ pub(crate) unsafe fn map_shared_pages<A: Core>(machine: &mut A, vpage: usize,
     unsafe { map_shared_backing(machine, vpage, base, count, Attributes::EXECUTABLE, Access::ReadWrite); }
 }
 
+/// Borrow immutable shared pages (e.g. a page-aligned ROM image) into a user
+/// view as read-only + executable.
+/// # Safety
+/// The backing must be page-aligned and outlive all user mappings.
+pub(crate) unsafe fn map_shared_ro_pages<A: Core>(machine: &mut A, vpage: usize,
+    base: core::ptr::NonNull<u8>, count: usize)
+{
+    unsafe { map_shared_backing(machine, vpage, base, count, Attributes::EXECUTABLE, Access::ReadOnly); }
+}
+
 /// Reserve a user's virtual range with borrowed device backing. Native user
 /// execution cannot access the backing through this range.
 /// # Safety

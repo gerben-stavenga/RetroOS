@@ -4,6 +4,8 @@ load("//toolchain:panic.bzl", "panic_strategy")
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files(["src/vga_fonts.rs"])
+
 # Compact, allocation-free formatting. The host-built proc macro compiles
 # format literals to bytecode; the target runtime is an independent no_std
 # crate with its own small writer and primitive conversion routines.

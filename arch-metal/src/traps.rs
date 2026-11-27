@@ -369,7 +369,7 @@ pub(crate) fn guest_trap(regs: &mut Regs) -> Outcome {
         return Outcome::Resume;
     }
     #[cfg(not(feature = "kvm"))]
-    let interruption = matches!(regs.int_num, 32..=47 | 0xF8..=0xFE);
+    let interruption = crate::irq::is_hardware_irq(regs.int_num);
     #[cfg(feature = "kvm")]
     let interruption = regs.int_num == arch_abi::vm::INTERRUPT_VECTOR as u64;
     if interruption {
@@ -475,6 +475,11 @@ pub(crate) fn guest_trap(regs: &mut Regs) -> Outcome {
                 // A real fault is reclassified as IRQ delivery only when the
                 // VME pending-interrupt condition held at fault time.
                 MonitorResult::Event(KE::Fault) if pending_virtual_irq => KE::Irq,
+                MonitorResult::Event(KE::SoftInt(v))
+                    if v == arch_abi::vm::TOGGLE_VM86_VECTOR && try_toggle_vm86(regs) =>
+                {
+                    return Outcome::Resume;
+                }
                 MonitorResult::Event(e) => e,
             }
         }
@@ -484,15 +489,21 @@ pub(crate) fn guest_trap(regs: &mut Regs) -> Outcome {
                 return Outcome::Resume;
             } else { KE::PageFault { addr: x86::read_cr2_full() } }
         }
+        v if v == u64::from(arch_abi::vm::TOGGLE_VM86_VECTOR) => {
+            if try_toggle_vm86(regs) {
+                return Outcome::Resume;
+            }
+            KE::SoftInt(arch_abi::vm::TOGGLE_VM86_VECTOR)
+        }
         // Vectors 3/4 (#BP/#OF) are only reachable from user INT3/INTO, so
-        // they're soft ints. Other n<32 are genuine CPU exceptions.
+        // they're soft ints. Other n<=0x13 are genuine CPU exceptions.
         3 | 4 => KE::SoftInt(regs.int_num as u8),
-        0..=31 => KE::Exception(regs.int_num as u8),
+        0..=0x13 => KE::Exception(regs.int_num as u8),
         // SYSCALL instruction: `syscall_entry_64` tags it with the synthetic
         // 256, distinct from any IDT vector — keep it before the catch-all so
         // `INT 0x80` (which lands as SoftInt(0x80)) stays a different event.
         256 => KE::Syscall,
-        // Direct-IDT soft interrupts: 0x30..=0xFF (plus VM86 INT3/0xCC bypass
+        // Direct-IDT soft interrupts: 0x14..=0xDF (plus VM86 INT3/0xCC bypass
         // of VME landing here too).
         _ => KE::SoftInt(regs.int_num as u8),
     };
@@ -512,7 +523,7 @@ pub(crate) fn isr_handler_ring1(regs: &mut Regs) {
         }
         14 => panic_with_regs("Page fault in resident kernel", regs),
         #[cfg(not(feature = "kvm"))]
-        32..=47 | 0xF8..=0xFE => handle_irq(regs),
+        v if crate::irq::is_hardware_irq(v) => handle_irq(regs),
         0x80 => unreachable!("kernel calls enter through entry::kernel_call"),
         _ => panic_with_regs("Unexpected interrupt in kernel", regs),
     }
@@ -573,7 +584,7 @@ pub(crate) fn handle_ring0(int_num: u64, error: u64, cs: u64, eip: u64) {
     match int_num {
         14 => panic!("Page fault in resident arch: addr={:#x} err={:#x} at {cs:#x}:{eip:#x}", x86::read_cr2_full(), error),
         #[cfg(not(feature = "kvm"))]
-        32..=47 | 0xF8..=0xFE => {
+        v if crate::irq::is_hardware_irq(v) => {
             let mut regs = Regs::empty();
             regs.int_num = int_num;
             handle_irq(&mut regs);
@@ -584,6 +595,64 @@ pub(crate) fn handle_ring0(int_num: u64, error: u64, cs: u64, eip: u64) {
 
 fn is_vm86(regs: &Regs) -> bool {
     regs.mode() == arch_abi::UserMode::VM86
+}
+
+/// OS-agnostic Ring-0 PM16 <-> VM86 mode toggle (`TOGGLE_VM86_VECTOR`).
+///
+/// - PM -> VM86: requires `CS` to have a paragraph-aligned base `< 1 MiB`;
+///   sets `EFLAGS.VM = 1`, `CS = base >> 4`, `SS = DS = ES = FS = GS = 0`,
+///   and masks `RIP`/`RSP` to 16 bits.
+/// - VM86 -> PM: resolves a present Ring-3 16-bit code selector in the active
+///   LDT with base `CS << 4`, clears `EFLAGS.VM`, sets `CS = pm_cs`,
+///   `SS = DS = ES = GS = USER_DS`, `FS = 0`, and masks `RIP`/`RSP` to 16 bits.
+fn try_toggle_vm86(regs: &mut Regs) -> bool {
+    #[thread_local]
+    static mut LAST_TOGGLE_CS: (u16, u16) = (0, 0);
+
+    if is_vm86(regs) {
+        let vm86_cs = regs.code_seg();
+        let target_base = u32::from(vm86_cs) << 4;
+        let (cached_vm, cached_pm) = unsafe { LAST_TOGGLE_CS };
+        let pm_cs = if cached_vm == vm86_cs
+            && crate::descriptors::is_pm16_code_sel_with_base(cached_pm, target_base)
+        {
+            cached_pm
+        } else if let Some(found) = crate::descriptors::find_pm16_code_sel(target_base) {
+            unsafe { LAST_TOGGLE_CS = (vm86_cs, found); }
+            found
+        } else {
+            return false;
+        };
+        let flat_ds = u64::from(arch_abi::USER_DS);
+        regs.frame.rflags &= !u64::from(eflags::VM_FLAG);
+        regs.frame.cs = u64::from(pm_cs);
+        regs.frame.rip &= 0xFFFF;
+        regs.frame.ss = flat_ds;
+        regs.frame.rsp &= 0xFFFF;
+        regs.ds = flat_ds;
+        regs.es = flat_ds;
+        regs.fs = 0;
+        regs.gs = flat_ds;
+        true
+    } else {
+        let pm_cs = regs.code_seg();
+        let base = crate::descriptors::seg_base(pm_cs);
+        if base >= 0x10_0000 || (base & 0xF) != 0 {
+            return false;
+        }
+        let vm86_cs = (base >> 4) as u16;
+        unsafe { LAST_TOGGLE_CS = (vm86_cs, pm_cs); }
+        regs.frame.rflags |= u64::from(eflags::VM_FLAG);
+        regs.frame.cs = u64::from(vm86_cs);
+        regs.frame.rip &= 0xFFFF;
+        regs.frame.ss = 0;
+        regs.frame.rsp &= 0xFFFF;
+        regs.ds = 0;
+        regs.es = 0;
+        regs.fs = 0;
+        regs.gs = 0;
+        true
+    }
 }
 
 // =============================================================================

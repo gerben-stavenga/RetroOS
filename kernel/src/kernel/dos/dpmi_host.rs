@@ -1,0 +1,1359 @@
+//! 32-bit flat Ring-3 DOS/DPMI personality DLL for RetroOS.
+//!
+//! Mapped shared RO+X at `0xBF00_0000` (with 16 KiB per-process private RW
+//! stack/state at `0xBF80_0000..0xBF80_3FFF`).
+//!
+//! - Page 0 (`0xBF00_0000..0xBF00_0FFF`) is entered via `USER_INT_SEL` (`LDT[7]`,
+//!   base `0xBF00_0000`, `D=1`) so global Ring-3 IDT trap gates (`v * 8`) and
+//!   PM16 clients (`BC.EXE` `call far`/`jmp far`/`iretw` to `< 0x1000`) work
+//!   unchanged.
+//! - All Rust handlers (`0xBF00_1000..`) run in flat 32-bit mode (`CS = USER_CS = 0x23`,
+//!   `DS = ES = SS = GS = USER_DS = 0x2B`, base 0, limit 4 GiB) on the DLL's
+//!   private flat stack (`0xBF80_0000..0xBF80_4000`), with full `.rodata`, jump
+//!   tables, and direct flat access to the entire 3 GiB user address space
+//!   (IVT, BDA, conventional RAM, VGA, DPMI extended memory, and `mmap`'d files).
+
+#![no_std]
+#![no_main]
+
+use core::arch::{asm, naked_asm};
+
+/// Flat Ring-3 GDT selectors (base 0, limit 4 GiB, D/B=1).
+const USER_CS: u16 = 0x23;
+const USER_DS: u16 = 0x2B;
+/// LDT selectors.
+const ROM_SEL: u16 = (4 << 3) | 4 | 3;
+const LOW_MEM_SEL: u16 = (5 << 3) | 4 | 3;
+const USER_INT_SEL: u16 = (7 << 3) | 4 | 3;
+
+/// Fixed offsets in `USER_INT_SEL` (base `0xBF00_0000`).
+const DPMI_RETF32_OFF: u32 = 0x0838;
+
+/// Fixed offsets in the 16-bit BIOS ROM (`0xF000` / `ROM_SEL`, `rm_bridge.rs`).
+const ROM_SEG: u16 = 0xF000;
+const ROM_RETF16_OFF: u32 = 0xB800;
+const ROM_RAW_PM_TO_RM_OFF: u32 = 0xB808;
+const ROM_RAW_RM_TO_PM_OFF: u32 = 0xB840;
+const ROM_RM_CALL_16_OFF: u32 = 0xB880;
+
+/// Per-process private RW state for this DOS DLL (`0xBF80_0000..0xBF80_3FFF`).
+/// `[0xBF80_0000]` holds the current LIFO flat stack pointer (init `0xBF80_4000`).
+/// `[0xBF80_0100..0xBF80_02FF]` holds 32 × 16-byte `FastFileSlot`s.
+const DLL_SP_ADDR: u32 = 0xBF80_0000;
+const FAST_FILE_TABLE: u32 = 0xBF80_0100;
+const FAST_FILE_MAX: u32 = 32;
+
+/// Fixed low-memory addresses (accessed directly via flat pointers in `USER_DS`).
+const BDA_KB_FLAGS: u32 = 0x0417;
+const BDA_KB_HEAD: u32 = 0x041A;
+const BDA_KB_TAIL: u32 = 0x041C;
+const BDA_KB_RING_FIRST: u16 = 0x001E;
+const BDA_KB_RING_END: u16 = 0x003E;
+const BDA_TICK_COUNT: u32 = 0x046C;
+const PM_VECTORS: u32 = 0x0500;
+const DPMI_CLIENT_USE32: u32 = 0x0D00;
+const DPMI_FORCED_TF: u32 = 0x0D01;
+const DPMI_RM_SP: u32 = 0x0D02;
+const DPMI_JMP_OFF: u32 = 0x0D06;
+const DPMI_JMP_SEL: u32 = 0x0D0A;
+const DPMI_ACTIVE_FRAME: u32 = 0x0D0C;
+
+/// EFLAGS bits.
+const EFLAGS_CF: u32 = 1 << 0;
+const EFLAGS_ZF: u32 = 1 << 6;
+
+/// Per-nesting RM stack slice reserved below `RmCallFrame` (1024 bytes).
+const RM_CALL_NEST_RESERVE: u16 = 1024;
+
+/// 56-byte register frame pushed on top of the CPU's 32-bit IRET frame.
+#[repr(C)]
+struct TrapFrame {
+    gs: u16,
+    fs: u16,
+    es: u16,
+    ds: u16,
+    edi: u32,
+    esi: u32,
+    ebp: u32,
+    esp_dummy: u32,
+    ebx: u32,
+    edx: u32,
+    ecx: u32,
+    eax: u32,
+    vector: u32,
+    eip: u32,
+    cs: u32,
+    eflags: u32,
+}
+
+/// Same register prefix followed by a 6-byte 16-bit PM16 IRET frame.
+#[repr(C, packed)]
+struct TrapFrame16 {
+    gs: u16,
+    fs: u16,
+    es: u16,
+    ds: u16,
+    edi: u32,
+    esi: u32,
+    ebp: u32,
+    esp_dummy: u32,
+    ebx: u32,
+    edx: u32,
+    ecx: u32,
+    eax: u32,
+    vector: u32,
+    ip: u16,
+    cs: u16,
+    flags: u16,
+}
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    loop {
+        unsafe { asm!("ud2", options(noreturn)) };
+    }
+}
+
+#[inline(always)]
+unsafe fn flat_read_u8(addr: u32) -> u8 {
+    unsafe { core::ptr::read_volatile(addr as *const u8) }
+}
+
+#[inline(always)]
+unsafe fn flat_write_u8(addr: u32, val: u8) {
+    unsafe { core::ptr::write_volatile(addr as *mut u8, val) }
+}
+
+#[inline(always)]
+unsafe fn flat_read_u16(addr: u32) -> u16 {
+    unsafe { core::ptr::read_volatile(addr as *const u16) }
+}
+
+#[inline(always)]
+unsafe fn flat_write_u16(addr: u32, val: u16) {
+    unsafe { core::ptr::write_volatile(addr as *mut u16, val) }
+}
+
+#[inline(always)]
+unsafe fn flat_read_u32(addr: u32) -> u32 {
+    unsafe { core::ptr::read_volatile(addr as *const u32) }
+}
+
+#[inline(always)]
+unsafe fn flat_write_u32(addr: u32, val: u32) {
+    unsafe { core::ptr::write_volatile(addr as *mut u32, val) }
+}
+
+/// Copy `len` bytes from `src_sel:src_off` into flat address `dst_flat`.
+#[inline(always)]
+unsafe fn copy_sel_to_flat(src_sel: u16, src_off: u32, dst_flat: u32, len: u32) {
+    unsafe {
+        asm!(
+            "push esi",
+            "push ds",
+            "mov esi, {src_off:e}",
+            "mov ds, ax",
+            "rep movsb",
+            "pop ds",
+            "pop esi",
+            in("ax") src_sel,
+            src_off = in(reg) src_off,
+            inout("edi") dst_flat => _,
+            inout("ecx") len => _,
+            options(preserves_flags),
+        );
+    }
+}
+
+/// Copy `len` bytes from flat address `src_flat` into `dst_sel:dst_off`.
+#[inline(always)]
+unsafe fn copy_flat_to_sel(src_flat: u32, dst_sel: u16, dst_off: u32, len: u32) {
+    unsafe {
+        asm!(
+            "push esi",
+            "push es",
+            "mov esi, {src_flat:e}",
+            "mov es, ax",
+            "rep movsb",
+            "pop es",
+            "pop esi",
+            in("ax") dst_sel,
+            src_flat = in(reg) src_flat,
+            inout("edi") dst_off => _,
+            inout("ecx") len => _,
+            options(preserves_flags),
+        );
+    }
+}
+
+#[inline(always)]
+unsafe fn sel_read_u16(sel: u16, off: u32) -> u16 {
+    let val: u16;
+    unsafe {
+        asm!(
+            "push es",
+            "mov es, ax",
+            "mov ax, word ptr es:[{off:e}]",
+            "pop es",
+            inout("ax") sel => val,
+            off = in(reg) off,
+            options(preserves_flags),
+        );
+    }
+    val
+}
+
+#[inline(always)]
+unsafe fn sel_write_u16(sel: u16, off: u32, val: u16) {
+    unsafe {
+        asm!(
+            "push es",
+            "mov es, ax",
+            "mov word ptr es:[{off:e}], dx",
+            "pop es",
+            in("ax") sel,
+            in("dx") val,
+            off = in(reg) off,
+            options(preserves_flags),
+        );
+    }
+}
+
+// ============================================================================
+// Page 0 (`0xBF00_0000..0xBF00_0FFF`, entered via `USER_INT_SEL`, offsets < 0x1000)
+// ============================================================================
+
+/// 256 × 8-byte entry stubs at `USER_INT_SEL : (v * 8)`.
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.vectors")]
+pub unsafe extern "C" fn dpmi_vec_table() {
+    naked_asm!(
+        ".set idx, 0",
+        ".rept 256",
+        "    .byte 0x6A, idx",
+        "    jmp {common}",
+        "    .balign 8, 0x90",
+        "    .set idx, idx + 1",
+        ".endr",
+        common = sym dpmi_vec_common,
+    );
+}
+
+/// Fixed offset `0x0800`: fallback `int3` for unhooked non-specialized vectors.
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.fallback")]
+unsafe extern "C" fn dpmi_vec_fallback() {
+    naked_asm!("int3", "nop", "nop", "nop");
+}
+
+/// Fixed offset `0x0804`: fallback `int3` for chained default BIOS handlers.
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.chain_fallback")]
+unsafe extern "C" fn dpmi_chain_fallback() {
+    naked_asm!("int3", "nop", "nop", "nop");
+}
+
+/// Fixed offset `0x0808`: 6 × 8-byte chainable default BIOS/DOS handlers.
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.chain_table")]
+unsafe extern "C" fn dpmi_chain_table() {
+    naked_asm!(
+        ".byte 0x6A, 0x16", "jmp {chain}", ".balign 8, 0x90", // 0x0808
+        ".byte 0x6A, 0x1A", "jmp {chain}", ".balign 8, 0x90", // 0x0810
+        ".byte 0x6A, 0x1C", "jmp {chain}", ".balign 8, 0x90", // 0x0818
+        ".byte 0x6A, 0x28", "jmp {chain}", ".balign 8, 0x90", // 0x0820
+        ".byte 0x6A, 0x4B", "jmp {chain}", ".balign 8, 0x90", // 0x0828
+        ".byte 0x6A, 0x21", "jmp {chain}", ".balign 8, 0x90", // 0x0830
+        chain = sym dpmi_chain_common,
+    );
+}
+
+/// Fixed offset `0x0830`: 32-bit `retf` for `0305h` PM32 state save/restore.
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.retf32")]
+unsafe extern "C" fn dpmi_retf32() {
+    naked_asm!("retf");
+}
+
+/// Fixed offset `0x0838`: entry from `rm_bridge` (`rm_raw_rm_to_pm`) -> flat `USER_CS`.
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.raw_rm_to_pm")]
+unsafe extern "C" fn dpmi_raw_rm_to_pm_entry() {
+    naked_asm!(
+        ".byte 0xEA",
+        ".long {target}",
+        ".word {user_cs}",
+        target = sym dpmi_raw_rm_to_pm_32,
+        user_cs = const USER_CS,
+    );
+}
+
+/// Fixed offset `0x0840`: entry from `rm_bridge` (`rm_call_ret_16`) -> flat `USER_CS`.
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.rm_call_done")]
+unsafe extern "C" fn dpmi_rm_call_done_entry() {
+    naked_asm!(
+        ".byte 0xEA",
+        ".long {target}",
+        ".word {user_cs}",
+        target = sym dpmi_rm_call_done_32,
+        user_cs = const USER_CS,
+    );
+}
+
+/// Fast Ring-3 vector dispatcher reached from `dpmi_vec_table[v]` (in `USER_INT_SEL`).
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.entry")]
+unsafe extern "C" fn dpmi_vec_common() {
+    naked_asm!(
+        "pushfd",
+        "push eax",
+        "push edx",
+        "push ebp",
+        "mov eax, gs",
+        "push eax",
+        "mov ax, ss",
+        "lar eax, eax",
+        "test eax, 0x00400000",
+        "mov ebp, esp",
+        "jnz 1f",
+        "movzx ebp, sp",
+        "1:",
+        "mov ax, {user_ds}",
+        "mov gs, ax",
+        "cmp byte ptr gs:[{forced_tf}], 0",
+        "je 10f",
+        "and dword ptr ss:[ebp + 32], ~0x0100",
+        "10:",
+        "movzx eax, byte ptr ss:[ebp + 20]",
+        "cmp eax, 0x31",
+        "je 6f",
+        "movzx edx, word ptr gs:[{pm_vectors} + eax * 8 + 4]",
+        "cmp edx, {rom_sel}",
+        "je 6f",
+        "cmp edx, {user_int_sel}",
+        "je 6f",
+        "cmp byte ptr gs:[{client_use32}], 0",
+        "je 8f",
+
+        // ── PM32 hook dispatch (0 traps) ──
+        "sub esp, 4",
+        "mov edx, dword ptr ss:[ebp + 0]",
+        "mov dword ptr ss:[ebp - 4], edx",
+        "mov edx, dword ptr ss:[ebp + 4]",
+        "mov dword ptr ss:[ebp + 0], edx",
+        "mov edx, dword ptr ss:[ebp + 8]",
+        "mov dword ptr ss:[ebp + 4], edx",
+        "mov edx, dword ptr ss:[ebp + 12]",
+        "mov dword ptr ss:[ebp + 8], edx",
+        "mov edx, dword ptr ss:[ebp + 16]",
+        "mov dword ptr ss:[ebp + 12], edx",
+        "movzx eax, byte ptr ss:[ebp + 20]",
+        "mov edx, dword ptr gs:[{pm_vectors} + eax * 8]",
+        "mov dword ptr ss:[ebp + 16], edx",
+        "movzx edx, word ptr gs:[{pm_vectors} + eax * 8 + 4]",
+        "mov dword ptr ss:[ebp + 20], edx",
+        "pop eax",
+        "mov gs, ax",
+        "pop ebp",
+        "pop edx",
+        "pop eax",
+        "popfd",
+        "retf",
+
+        // ── PM16 hook dispatch (0 traps) ──
+        "8:",
+        "sub esp, 10",
+        "mov edx, dword ptr ss:[ebp + 0]",
+        "mov dword ptr ss:[ebp - 10], edx",
+        "mov edx, dword ptr ss:[ebp + 4]",
+        "mov dword ptr ss:[ebp - 6], edx",
+        "mov edx, dword ptr ss:[ebp + 8]",
+        "mov dword ptr ss:[ebp - 2], edx",
+        "mov edx, dword ptr ss:[ebp + 12]",
+        "mov dword ptr ss:[ebp + 2], edx",
+        "mov edx, dword ptr ss:[ebp + 16]",
+        "mov dword ptr ss:[ebp + 6], edx",
+        "movzx eax, byte ptr ss:[ebp + 20]",
+        "mov edx, dword ptr gs:[{pm_vectors} + eax * 8]",
+        "mov dword ptr ss:[ebp + 10], edx",
+        "movzx edx, word ptr gs:[{pm_vectors} + eax * 8 + 4]",
+        "mov dword ptr ss:[ebp + 14], edx",
+        // `pm16_ret` is linked at `0xBF00_0xxx`; its low 16 bits are its exact offset in `USER_INT_SEL`.
+        "lea eax, [{pm16_ret}]",
+        "mov word ptr ss:[ebp + 18], ax",
+        "mov word ptr ss:[ebp + 20], {user_int_sel}",
+        "mov ax, word ptr ss:[ebp + 32]",
+        "mov word ptr ss:[ebp + 22], ax",
+        "pop eax",
+        "mov gs, ax",
+        "pop ebp",
+        "pop edx",
+        "pop eax",
+        "popfd",
+        "retf",
+
+        // ── Ring-3 Rust handler (DPMI, BIOS/DOS fast paths, or Ring-3 RM reflection) ──
+        "6:",
+        "pop eax",
+        "mov gs, ax",
+        "pop ebp",
+        "pop edx",
+        "pop eax",
+        "popfd",
+        "jmp {rust_entry}",
+
+        user_ds = const USER_DS,
+        rom_sel = const ROM_SEL,
+        user_int_sel = const USER_INT_SEL,
+        pm_vectors = const PM_VECTORS,
+        client_use32 = const DPMI_CLIENT_USE32,
+        forced_tf = const DPMI_FORCED_TF,
+        pm16_ret = sym pm16_hook_return,
+        rust_entry = sym dpmi_rust_entry,
+    );
+}
+
+/// Return trampoline for PM16 hooked interrupt handlers (`IRETW` or `RETF 2`).
+/// Must live in `.text.entry` (`< 0x1000` inside `USER_INT_SEL`).
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.entry")]
+unsafe extern "C" fn pm16_hook_return() {
+    naked_asm!(
+        "pushfd",
+        "push eax",
+        "push edx",
+        "mov ax, ss",
+        "lar eax, eax",
+        "test eax, 0x00400000",
+        "mov eax, esp",
+        "jnz 1f",
+        "movzx eax, sp",
+        "1:",
+        "mov edx, dword ptr ss:[eax + 8]",
+        "and edx, 0x0CD5",
+        "and dword ptr ss:[eax + 20], ~0x0CD5",
+        "or dword ptr ss:[eax + 20], edx",
+        "pop edx",
+        "pop eax",
+        "add esp, 4",
+        "iretd",
+    );
+}
+
+/// Transition from `USER_INT_SEL` (client stack) into flat `USER_CS`/`USER_DS`
+/// on the DLL's 16 KiB private stack (`0xBF80_0000..0xBF80_4000`).
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.entry")]
+unsafe extern "C" fn dpmi_rust_entry() {
+    naked_asm!(
+        "pushad",
+        "push ds",
+        "push es",
+        "push fs",
+        "push gs",
+        "mov ax, ss",
+        "mov ds, ax",
+        "movzx edx, ax",          // edx = client_ss
+        "lar eax, eax",
+        "test eax, 0x00400000",
+        "mov esi, esp",           // esi = masked_sp
+        "mov ebx, esp",           // ebx = raw_client_esp
+        "jnz 1f",
+        "movzx esi, sp",
+        "1:",
+        "mov ax, {user_ds}",
+        "mov es, ax",
+        "mov edi, dword ptr es:[{dll_sp}]",
+        "sub edi, 68",
+        "mov dword ptr es:[{dll_sp}], edi",
+        "mov dword ptr es:[edi + 56], edx",  // client_ss
+        "mov dword ptr es:[edi + 60], ebx",  // raw_client_esp
+        "mov dword ptr es:[edi + 64], esi",  // masked_sp
+        "cld",
+        "mov ecx, 14",
+        "rep movsd",                         // copy 56-byte TrapFrame onto flat DLL stack
+        "sub edi, 56",
+        "mov ds, ax",
+        "mov gs, ax",
+        "mov ss, ax",
+        "mov esp, edi",
+        ".byte 0xEA",
+        ".long {rust_flat}",
+        ".word {user_cs}",
+        user_ds = const USER_DS,
+        user_cs = const USER_CS,
+        dll_sp = const DLL_SP_ADDR,
+        rust_flat = sym dpmi_rust_flat,
+    );
+}
+
+/// Kernel `INT 31h` fallback stub in `USER_INT_SEL` (so kernel sees `CS == DPMI_CODE_SEL`).
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.entry")]
+unsafe extern "C" fn dpmi_int31_fallback() {
+    naked_asm!(
+        "pop gs",
+        "pop fs",
+        "pop es",
+        "pop ds",
+        "popad",
+        "add esp, 4",
+        "int3",
+        "jnc 3f",
+        "push eax",
+        "mov eax, ss",
+        "lar eax, eax",
+        "test eax, 0x00400000",
+        "mov eax, esp",
+        "jnz 31f",
+        "movzx eax, sp",
+        "31:",
+        "or dword ptr ss:[eax + 12], 1",
+        "pop eax",
+        "iretd",
+        "3:",
+        "push eax",
+        "mov eax, ss",
+        "lar eax, eax",
+        "test eax, 0x00400000",
+        "mov eax, esp",
+        "jnz 32f",
+        "movzx eax, sp",
+        "32:",
+        "and dword ptr ss:[eax + 12], ~1",
+        "pop eax",
+        "iretd",
+    );
+}
+
+/// Non-0x31 vector fallback pop stub in `USER_INT_SEL`.
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.entry")]
+unsafe extern "C" fn dpmi_vec_fallback_pop() {
+    naked_asm!(
+        "pop gs",
+        "pop fs",
+        "pop es",
+        "pop ds",
+        "popad",
+        "jmp {vec_fallback}",
+        vec_fallback = sym dpmi_vec_fallback,
+    );
+}
+
+/// Chainable default BIOS handler entry -> switches to flat `USER_CS`/`USER_DS` stack.
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.entry")]
+unsafe extern "C" fn dpmi_chain_common() {
+    naked_asm!(
+        "pushad",
+        "push ds",
+        "push es",
+        "push fs",
+        "push gs",
+        "mov ax, ss",
+        "mov ds, ax",
+        "movzx edx, ax",
+        "lar eax, eax",
+        "test eax, 0x00400000",
+        "mov esi, esp",
+        "mov ebx, esp",
+        "jnz 1f",
+        "movzx esi, sp",
+        "1:",
+        "mov ax, {user_ds}",
+        "mov es, ax",
+        "mov edi, dword ptr es:[{dll_sp}]",
+        "sub edi, 68",
+        "mov dword ptr es:[{dll_sp}], edi",
+        "mov dword ptr es:[edi + 56], edx",
+        "mov dword ptr es:[edi + 60], ebx",
+        "mov dword ptr es:[edi + 64], esi",
+        "cld",
+        "mov ecx, 14",
+        "rep movsd",
+        "sub edi, 56",
+        "mov ds, ax",
+        "mov gs, ax",
+        "mov ss, ax",
+        "mov esp, edi",
+        ".byte 0xEA",
+        ".long {chain_flat}",
+        ".word {user_cs}",
+        user_ds = const USER_DS,
+        user_cs = const USER_CS,
+        dll_sp = const DLL_SP_ADDR,
+        chain_flat = sym dpmi_chain_flat,
+    );
+}
+
+/// Chainable default BIOS handler fallback pop stub in `USER_INT_SEL`.
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.entry")]
+unsafe extern "C" fn dpmi_chain_fallback_pop() {
+    naked_asm!(
+        "pop gs",
+        "pop fs",
+        "pop es",
+        "pop ds",
+        "popad",
+        "jmp {chain_fallback}",
+        chain_fallback = sym dpmi_chain_fallback,
+    );
+}
+
+// ============================================================================
+// Flat 32-bit DOS Personality DLL (`0xBF00_1000..`, `CS = USER_CS`, `DS = ES = SS = USER_DS`)
+// ============================================================================
+
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn dpmi_rust_flat() {
+    naked_asm!(
+        // Stack: [esp+0..55]=TrapFrame, [esp+56]=client_ss, [esp+60]=raw_esp, [esp+64]=masked_sp
+        "push dword ptr [esp + 64]", // arg 4: masked_sp
+        "push dword ptr [esp + 64]", // arg 3: raw_client_esp
+        "push dword ptr [esp + 64]", // arg 2: client_ss
+        "lea eax, [esp + 12]",
+        "push eax",                  // arg 1: &mut TrapFrame
+        "call {dispatch}",
+        "add esp, 16",
+        "mov ebx, eax",              // ebx = return code (0=done, 1=int31, 2=vec, 3=rm_call)
+        // Copy updated 56-byte TrapFrame back to client_ss:masked_sp.
+        "mov es, word ptr [esp + 56]",
+        "mov edi, dword ptr [esp + 64]",
+        "mov esi, esp",
+        "cld",
+        "mov ecx, 14",
+        "rep movsd",
+        // Release 68-byte DLL stack frame and restore client_ss:raw_client_esp.
+        "mov edx, dword ptr [esp + 56]",
+        "mov eax, dword ptr [esp + 60]",
+        "lea ecx, [esp + 68]",
+        "mov dword ptr [{dll_sp}], ecx",
+        "cmp ebx, 3",
+        "je 9f",
+        "mov ss, dx",
+        "mov esp, eax",
+        "test ebx, ebx",
+        "jnz 2f",
+        "pop gs",
+        "pop fs",
+        "pop es",
+        "pop ds",
+        "popad",
+        "add esp, 4",
+        "iretd",
+        "2:",
+        "cmp ebx, 2",
+        "je 4f",
+        ".byte 0xEA",
+        ".long {int31_fb} - 0xBF000000",
+        ".word {user_int_sel}",
+        "4:",
+        ".byte 0xEA",
+        ".long {vec_fb} - 0xBF000000",
+        ".word {user_int_sel}",
+        "9:",
+        // `0300h..0302h`: switch to LOW_MEM_SEL : active_frame and enter 16-bit ROM `rm_call_16`.
+        "mov ax, {low_mem_sel}",
+        "mov ss, ax",
+        "movzx esp, word ptr [{active_frame}]",
+        "push {rom_sel}",
+        "push {rm_call_16}",
+        "retf",
+        dispatch = sym dpmi_dispatch,
+        dll_sp = const DLL_SP_ADDR,
+        int31_fb = sym dpmi_int31_fallback,
+        vec_fb = sym dpmi_vec_fallback_pop,
+        user_int_sel = const USER_INT_SEL,
+        low_mem_sel = const LOW_MEM_SEL,
+        active_frame = const DPMI_ACTIVE_FRAME,
+        rom_sel = const ROM_SEL,
+        rm_call_16 = const ROM_RM_CALL_16_OFF,
+    );
+}
+
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn dpmi_chain_flat() {
+    naked_asm!(
+        // Stack: [esp+0..55]=TrapFrame, [esp+56]=client_ss, [esp+60]=raw_esp, [esp+64]=masked_sp
+        "push dword ptr [esp + 64]", // arg 4: masked_sp
+        "push dword ptr [esp + 64]", // arg 3: raw_client_esp
+        "push dword ptr [esp + 64]", // arg 2: client_ss
+        "lea eax, [esp + 12]",
+        "push eax",                  // arg 1: frame_ptr
+        "call {chain_dispatch}",
+        "add esp, 16",
+        "mov ebx, eax",              // 0=PM32 iretd, 1=PM16 iretw, 2=fallback, 3=rm_call
+        "mov es, word ptr [esp + 56]",
+        "mov edi, dword ptr [esp + 64]",
+        "mov esi, esp",
+        "cld",
+        "mov ecx, 14",
+        "rep movsd",
+        "mov edx, dword ptr [esp + 56]",
+        "mov eax, dword ptr [esp + 60]",
+        "lea ecx, [esp + 68]",
+        "mov dword ptr [{dll_sp}], ecx",
+        "cmp ebx, 3",
+        "je 12f",
+        "mov ss, dx",
+        "mov esp, eax",
+        "test ebx, ebx",
+        "jz 10f",
+        "cmp ebx, 1",
+        "je 11f",
+        ".byte 0xEA",
+        ".long {chain_fb} - 0xBF000000",
+        ".word {user_int_sel}",
+        "10:",
+        "pop gs",
+        "pop fs",
+        "pop es",
+        "pop ds",
+        "popad",
+        "add esp, 4",
+        "iretd",
+        "11:",
+        "pop gs",
+        "pop fs",
+        "pop es",
+        "pop ds",
+        "popad",
+        "add esp, 4",
+        ".byte 0x66, 0xCF",
+        "12:",
+        "mov ax, {low_mem_sel}",
+        "mov ss, ax",
+        "movzx esp, word ptr [{active_frame}]",
+        "push {rom_sel}",
+        "push {rm_call_16}",
+        "retf",
+        chain_dispatch = sym dpmi_chain_dispatch,
+        dll_sp = const DLL_SP_ADDR,
+        chain_fb = sym dpmi_chain_fallback_pop,
+        user_int_sel = const USER_INT_SEL,
+        low_mem_sel = const LOW_MEM_SEL,
+        active_frame = const DPMI_ACTIVE_FRAME,
+        rom_sel = const ROM_SEL,
+        rm_call_16 = const ROM_RM_CALL_16_OFF,
+    );
+}
+
+/// 32-bit continuation of `rm_raw_rm_to_pm` (flat `USER_CS`).
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn dpmi_raw_rm_to_pm_32() {
+    naked_asm!(
+        "push ebp",
+        "movzx ebp, si",
+        "lar ebp, ebp",
+        "test ebp, 0x00400000",
+        "jnz 1f",
+        "movzx edi, di",
+        "1:",
+        "movzx ebp, dx",
+        "lar ebp, ebp",
+        "test ebp, 0x00400000",
+        "jnz 2f",
+        "movzx ebx, bx",
+        "2:",
+        "pop ebp",
+        "mov dword ptr gs:[{jmp_off}], edi",
+        "mov word ptr gs:[{jmp_sel}], si",
+        "mov ds, ax",
+        "mov es, cx",
+        "xor eax, eax",
+        "mov fs, ax",
+        "mov ss, dx",
+        "mov esp, ebx",
+        "jmp fword ptr gs:[{jmp_off}]",
+        jmp_off = const DPMI_JMP_OFF,
+        jmp_sel = const DPMI_JMP_SEL,
+    );
+}
+
+/// 32-bit completion of `0300h`/`0301h`/`0302h` after `rm_call_ret_16` returns to PM.
+/// Entered with `CS = USER_CS`, `SS = DS = ES = GS = LOW_MEM_SEL`, `ESP = frame_sp`.
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn dpmi_rm_call_done_32() {
+    naked_asm!(
+        "mov eax, esp",              // eax = frame_sp (< 64 KiB)
+        "mov dx, {user_ds}",
+        "mov ds, dx",
+        "mov es, dx",
+        "mov gs, dx",
+        "mov ss, dx",
+        "mov esp, dword ptr [{dll_sp}]",
+        "cld",
+        "push eax",
+        "call {finish}",
+        "add esp, 4",
+        // `finish` returns: EAX = saved_pm_esp, DX = saved_pm_ss, EDX[31:16] = finish_mode.
+        "mov ss, dx",
+        "mov esp, eax",
+        "test edx, 0x00020000",
+        "jnz 2f",
+        "pop gs",
+        "pop fs",
+        "pop es",
+        "pop ds",
+        "popad",
+        "add esp, 4",
+        "iretd",
+        "2:",
+        "pop gs",
+        "pop fs",
+        "pop es",
+        "pop ds",
+        "popad",
+        "add esp, 4",
+        ".byte 0x66, 0xCF",
+        user_ds = const USER_DS,
+        dll_sp = const DLL_SP_ADDR,
+        finish = sym dpmi_rm_call_finish,
+    );
+}
+
+#[inline(always)]
+fn is_rm_unhooked(vec: u8) -> bool {
+    let ivt_seg = unsafe { flat_read_u16((vec as u32) * 4 + 2) };
+    ivt_seg == ROM_SEG
+}
+
+#[inline(always)]
+fn conventional_key(word: u16) -> u16 {
+    let scan = (word >> 8) as u8;
+    let ascii = (word & 0xFF) as u8;
+    if scan == 0xE0 && ascii == 0x0D {
+        0x1C0D
+    } else if scan == 0xE0 && ascii == 0x2F {
+        0x352F
+    } else if ascii == 0xE0 && scan != 0 {
+        word & 0xFF00
+    } else {
+        word
+    }
+}
+
+#[inline(always)]
+fn handle_bios_vec(vec: u8, eax: &mut u32, ecx: &mut u32, edx: &mut u32, flags: &mut u32) -> bool {
+    if !is_rm_unhooked(vec) {
+        return false;
+    }
+    match vec {
+        0x16 => {
+            let ah = ((*eax >> 8) & 0xFF) as u8;
+            match ah {
+                0x01 | 0x11 => {
+                    let head = unsafe { flat_read_u16(BDA_KB_HEAD) };
+                    let tail = unsafe { flat_read_u16(BDA_KB_TAIL) };
+                    if head == tail {
+                        *flags |= EFLAGS_ZF;
+                    } else {
+                        *flags &= !EFLAGS_ZF;
+                        let key = unsafe { flat_read_u16(0x0400 + head as u32) };
+                        let out = if ah == 0x01 { conventional_key(key) } else { key };
+                        *eax = (*eax & !0xFFFF) | out as u32;
+                    }
+                    true
+                }
+                0x02 | 0x12 => {
+                    let fl = unsafe { flat_read_u8(BDA_KB_FLAGS) };
+                    *eax = (*eax & !0xFF) | fl as u32;
+                    true
+                }
+                0x00 | 0x10 => {
+                    let head = unsafe { flat_read_u16(BDA_KB_HEAD) };
+                    let tail = unsafe { flat_read_u16(BDA_KB_TAIL) };
+                    if head == tail {
+                        return false;
+                    }
+                    let key = unsafe { flat_read_u16(0x0400 + head as u32) };
+                    let mut next = head.wrapping_add(2);
+                    if next >= BDA_KB_RING_END {
+                        next = BDA_KB_RING_FIRST;
+                    }
+                    unsafe { flat_write_u16(BDA_KB_HEAD, next) };
+                    let out = if ah == 0x00 { conventional_key(key) } else { key };
+                    *eax = (*eax & !0xFFFF) | out as u32;
+                    true
+                }
+                // Matches `bios::keyboard::int16`: all other AHs (e.g. BC.EXE's
+                // 290k `AX=B000h` probes) are no-ops.
+                _ => true,
+            }
+        }
+        0x1A => {
+            let ah = ((*eax >> 8) & 0xFF) as u8;
+            match ah {
+                0x00 => {
+                    let ticks = unsafe { flat_read_u32(BDA_TICK_COUNT) };
+                    *ecx = (*ecx & !0xFFFF) | (ticks >> 16);
+                    *edx = (*edx & !0xFFFF) | (ticks & 0xFFFF);
+                    *eax &= !0xFF;
+                    true
+                }
+                0x01 => {
+                    let ticks = ((*ecx & 0xFFFF) << 16) | (*edx & 0xFFFF);
+                    unsafe { flat_write_u32(BDA_TICK_COUNT, ticks) };
+                    true
+                }
+                _ => false,
+            }
+        }
+        0x1C | 0x28 | 0x4B => true,
+        _ => false,
+    }
+}
+
+/// Ring-3 `INT 21h` fast path (unconditional `rep movsb` from `mmap`'d read-only
+/// VFS files for `AH=3Fh`/`42h`, plus `AH=30h`/`25h`/`35h` with 0 kernel traps).
+#[inline(always)]
+fn handle_dos_int21(
+    use32: bool,
+    eax: &mut u32,
+    ebx: &mut u32,
+    ecx: &mut u32,
+    edx: &mut u32,
+    ds: u16,
+    es: &mut u16,
+    flags: &mut u32,
+) -> bool {
+    let ah = ((*eax >> 8) & 0xFF) as u8;
+    match ah {
+        // AH=3Fh: Read from file (BX=handle, CX=count, DS:(E)DX=buffer).
+        0x3F => {
+            let h = *ebx & 0xFFFF;
+            if h < 3 || h >= FAST_FILE_MAX {
+                return false;
+            }
+            let slot = FAST_FILE_TABLE + h * 16;
+            let f = unsafe { flat_read_u32(slot + 12) };
+            if f & 1 == 0 {
+                return false;
+            }
+            let base_va = unsafe { flat_read_u32(slot) };
+            let size = unsafe { flat_read_u32(slot + 4) };
+            let pos = unsafe { flat_read_u32(slot + 8) };
+            let count = *ecx & 0xFFFF;
+            let avail = size.saturating_sub(pos);
+            let n = if count < avail { count } else { avail };
+            if n > 0 {
+                let dst_off = if use32 { *edx } else { *edx & 0xFFFF };
+                unsafe { copy_flat_to_sel(base_va + pos, ds, dst_off, n) };
+                unsafe {
+                    flat_write_u32(slot + 8, pos + n);
+                    flat_write_u32(slot + 12, f | 2);
+                }
+            }
+            *eax = (*eax & !0xFFFF) | n;
+            *flags &= !EFLAGS_CF;
+            true
+        }
+        // AH=42h: Seek (BX=handle, AL=origin, CX:DX=signed offset) -> DX:AX=new pos.
+        0x42 => {
+            let h = *ebx & 0xFFFF;
+            if h < 3 || h >= FAST_FILE_MAX {
+                return false;
+            }
+            let slot = FAST_FILE_TABLE + h * 16;
+            let f = unsafe { flat_read_u32(slot + 12) };
+            if f & 1 == 0 {
+                return false;
+            }
+            let size = unsafe { flat_read_u32(slot + 4) };
+            let pos = unsafe { flat_read_u32(slot + 8) };
+            let off = (((*ecx & 0xFFFF) << 16) | (*edx & 0xFFFF)) as i32 as i64;
+            let base: i64 = match (*eax & 0xFF) as u8 {
+                0 => 0,
+                1 => pos as i64,
+                2 => size as i64,
+                _ => return false,
+            };
+            let new_pos = base + off;
+            if new_pos < 0 || new_pos > i32::MAX as i64 {
+                return false;
+            }
+            let new_pos = new_pos as u32;
+            unsafe {
+                flat_write_u32(slot + 8, new_pos);
+                flat_write_u32(slot + 12, f | 2);
+            }
+            *edx = (*edx & !0xFFFF) | ((new_pos >> 16) & 0xFFFF);
+            *eax = (*eax & !0xFFFF) | (new_pos & 0xFFFF);
+            *flags &= !EFLAGS_CF;
+            true
+        }
+        // AH=30h: Get DOS version (DOS 5.00).
+        0x30 => {
+            *eax = (*eax & !0xFFFF) | 0x0005;
+            *ebx = 0;
+            *ecx = 0;
+            true
+        }
+        // AH=25h: Set PM interrupt vector (AL=vec, DS:(E)DX=handler).
+        0x25 => {
+            let v = *eax & 0xFF;
+            let off = if use32 { *edx } else { *edx & 0xFFFF };
+            unsafe {
+                flat_write_u32(PM_VECTORS + v * 8, off);
+                flat_write_u16(PM_VECTORS + v * 8 + 4, ds);
+            }
+            true
+        }
+        // AH=35h: Get PM interrupt vector (AL=vec) -> ES:(E)BX.
+        0x35 => {
+            let v = *eax & 0xFF;
+            let off = unsafe { flat_read_u32(PM_VECTORS + v * 8) };
+            let sel = unsafe { flat_read_u16(PM_VECTORS + v * 8 + 4) };
+            *es = sel;
+            if use32 {
+                *ebx = off;
+            } else {
+                *ebx = (*ebx & !0xFFFF) | (off & 0xFFFF);
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn dpmi_dispatch(
+    frame: &mut TrapFrame,
+    client_ss: u32,
+    raw_esp: u32,
+    masked_sp: u32,
+) -> u32 {
+    let vec = (frame.vector & 0xFF) as u8;
+    if vec == 0x31 {
+        return dpmi_int31(frame, client_ss as u16, raw_esp);
+    }
+    if vec == 0x21 {
+        let sel = unsafe { flat_read_u16(PM_VECTORS + 0x21 * 8 + 4) };
+        if sel == USER_INT_SEL {
+            let use32 = unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
+            let mut es = frame.es;
+            if handle_dos_int21(
+                use32, &mut frame.eax, &mut frame.ebx, &mut frame.ecx, &mut frame.edx,
+                frame.ds, &mut es, &mut frame.eflags,
+            ) {
+                frame.es = es;
+                return 0;
+            }
+            return 2;
+        }
+        return prepare_rm_reflect(
+            frame.eax, frame.ebx, frame.ecx, frame.edx, frame.esi, frame.edi, frame.ebp,
+            frame.eflags as u16, client_ss as u16, raw_esp, masked_sp, vec, 1,
+        );
+    }
+    if handle_bios_vec(vec, &mut frame.eax, &mut frame.ecx, &mut frame.edx, &mut frame.eflags) {
+        0
+    } else {
+        prepare_rm_reflect(
+            frame.eax, frame.ebx, frame.ecx, frame.edx, frame.esi, frame.edi, frame.ebp,
+            frame.eflags as u16, client_ss as u16, raw_esp, masked_sp, vec, 1,
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn dpmi_chain_dispatch(
+    frame_ptr: *mut TrapFrame,
+    client_ss: u32,
+    raw_esp: u32,
+    masked_sp: u32,
+) -> u32 {
+    let use32 = unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
+    if use32 {
+        let frame = unsafe { &mut *frame_ptr };
+        let vec = (frame.vector & 0xFF) as u8;
+        if vec == 0x21 {
+            let mut es = frame.es;
+            if handle_dos_int21(
+                true, &mut frame.eax, &mut frame.ebx, &mut frame.ecx, &mut frame.edx,
+                frame.ds, &mut es, &mut frame.eflags,
+            ) {
+                frame.es = es;
+                return 0;
+            }
+            return 2;
+        }
+        if handle_bios_vec(vec, &mut frame.eax, &mut frame.ecx, &mut frame.edx, &mut frame.eflags) {
+            0
+        } else {
+            prepare_rm_reflect(
+                frame.eax, frame.ebx, frame.ecx, frame.edx, frame.esi, frame.edi, frame.ebp,
+                frame.eflags as u16, client_ss as u16, raw_esp, masked_sp, vec, 1,
+            )
+        }
+    } else {
+        let frame = unsafe { &mut *(frame_ptr as *mut TrapFrame16) };
+        let vec = (frame.vector & 0xFF) as u8;
+        let mut eax = frame.eax;
+        let mut ebx = frame.ebx;
+        let mut ecx = frame.ecx;
+        let mut edx = frame.edx;
+        let ds = frame.ds;
+        let mut es = frame.es;
+        let mut flags = frame.flags as u32;
+        if vec == 0x21 {
+            if handle_dos_int21(false, &mut eax, &mut ebx, &mut ecx, &mut edx, ds, &mut es, &mut flags) {
+                frame.eax = eax;
+                frame.ebx = ebx;
+                frame.ecx = ecx;
+                frame.edx = edx;
+                frame.es = es;
+                frame.flags = flags as u16;
+                return 1;
+            }
+            return 2;
+        }
+        if handle_bios_vec(vec, &mut eax, &mut ecx, &mut edx, &mut flags) {
+            frame.eax = eax;
+            frame.ecx = ecx;
+            frame.edx = edx;
+            frame.flags = flags as u16;
+            1
+        } else {
+            prepare_rm_reflect(
+                eax, ebx, ecx, edx, frame.esi, frame.edi, frame.ebp,
+                flags as u16, client_ss as u16, raw_esp, masked_sp, vec, 2,
+            )
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn dpmi_rm_call_finish(frame_sp: u32) -> u64 {
+    let fp = frame_sp & 0xFFFF;
+    let finish_mode = unsafe { flat_read_u8(fp + 0x39) };
+    let saved_pm_ss = unsafe { flat_read_u16(fp + 0x40) };
+    let old_rm_sp = unsafe { flat_read_u16(fp + 0x42) };
+    let saved_pm_esp = unsafe { flat_read_u32(fp + 0x44) };
+    let prev_active = unsafe { flat_read_u16(fp + 0x48) };
+    unsafe {
+        if finish_mode == 0 {
+            let client_es = flat_read_u16(fp + 0x3A);
+            let client_edi = flat_read_u32(fp + 0x3C);
+            copy_flat_to_sel(fp, client_es, client_edi, 50);
+        } else {
+            let masked_sp = flat_read_u32(fp + 0x3C);
+            // Copy RM output GPRs back into the caller's TrapFrame:
+            // edi, esi, ebp -> TrapFrame+8 (12 bytes); ebx, edx, ecx, eax -> TrapFrame+24 (16 bytes).
+            copy_flat_to_sel(fp + 0x00, saved_pm_ss, masked_sp + 8, 12);
+            copy_flat_to_sel(fp + 0x10, saved_pm_ss, masked_sp + 24, 16);
+            let fl_off = if finish_mode == 2 { 48u32 } else { 52u32 };
+            let rm_fl = flat_read_u16(fp + 0x20);
+            let old_fl = sel_read_u16(saved_pm_ss, masked_sp + fl_off);
+            sel_write_u16(saved_pm_ss, masked_sp + fl_off, (old_fl & !0x0CD5) | (rm_fl & 0x0CD5));
+        }
+        flat_write_u16(DPMI_RM_SP, old_rm_sp);
+        flat_write_u16(DPMI_ACTIVE_FRAME, prev_active);
+    }
+    (saved_pm_esp as u64) | ((saved_pm_ss as u64) << 32) | ((finish_mode as u64) << 48)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_rm_reflect(
+    eax: u32,
+    ebx: u32,
+    ecx: u32,
+    edx: u32,
+    esi: u32,
+    edi: u32,
+    ebp: u32,
+    caller_flags: u16,
+    saved_pm_ss: u16,
+    raw_esp: u32,
+    masked_sp: u32,
+    vec: u8,
+    finish_mode: u8,
+) -> u32 {
+    let old_rm_sp = unsafe { flat_read_u16(DPMI_RM_SP) };
+    let fp = (old_rm_sp.wrapping_sub(76)) as u32;
+    let old_active = unsafe { flat_read_u16(DPMI_ACTIVE_FRAME) };
+    let next_rm_sp = (fp as u16).wrapping_sub(RM_CALL_NEST_RESERVE);
+
+    unsafe {
+        flat_write_u32(fp + 0x00, edi);
+        flat_write_u32(fp + 0x04, esi);
+        flat_write_u32(fp + 0x08, ebp);
+        flat_write_u32(fp + 0x0C, 0);
+        flat_write_u32(fp + 0x10, ebx);
+        flat_write_u32(fp + 0x14, edx);
+        flat_write_u32(fp + 0x18, ecx);
+        flat_write_u32(fp + 0x1C, eax);
+        flat_write_u16(fp + 0x20, caller_flags);
+        flat_write_u16(fp + 0x22, 0); // es
+        flat_write_u16(fp + 0x24, 0); // ds
+        flat_write_u16(fp + 0x26, 0); // fs
+        flat_write_u16(fp + 0x28, 0); // gs
+        flat_write_u16(fp + 0x2E, 0); // sp (0 = use dpmi_rm_stack)
+        flat_write_u16(fp + 0x30, 0); // ss (0 = use dpmi_rm_stack)
+
+        let ivt = flat_read_u32((vec as u32) * 4);
+        let target_ip = (ivt & 0xFFFF) as u16;
+        let target_cs = ((ivt >> 16) & 0xFFFF) as u16;
+
+        flat_write_u16(fp + 0x32, target_ip);
+        flat_write_u16(fp + 0x34, target_cs);
+        flat_write_u16(fp + 0x36, caller_flags & !0x0300);
+        flat_write_u8(fp + 0x38, 0); // IRET frame
+        flat_write_u8(fp + 0x39, finish_mode);
+        flat_write_u16(fp + 0x3A, 0);
+        flat_write_u32(fp + 0x3C, masked_sp);
+        flat_write_u16(fp + 0x40, saved_pm_ss);
+        flat_write_u16(fp + 0x42, old_rm_sp);
+        flat_write_u32(fp + 0x44, raw_esp);
+        flat_write_u16(fp + 0x48, old_active);
+
+        flat_write_u16(DPMI_RM_SP, next_rm_sp);
+        flat_write_u16(DPMI_ACTIVE_FRAME, fp as u16);
+    }
+
+    3
+}
+
+fn prepare_rm_call(frame: &mut TrapFrame, saved_pm_ss: u16, raw_esp: u32, ax: u16) -> u32 {
+    let use32 = unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
+    let client_es = frame.es;
+    let client_edi = if use32 { frame.edi } else { frame.edi & 0xFFFF };
+    let old_rm_sp = unsafe { flat_read_u16(DPMI_RM_SP) };
+    let fp = (old_rm_sp.wrapping_sub(76)) as u32;
+    let old_active = unsafe { flat_read_u16(DPMI_ACTIVE_FRAME) };
+    let next_rm_sp = (fp as u16).wrapping_sub(RM_CALL_NEST_RESERVE);
+
+    unsafe {
+        copy_sel_to_flat(client_es, client_edi, fp, 50);
+        let rm_flags = flat_read_u16(fp + 0x20);
+        let (target_ip, target_cs) = if ax == 0x0300 {
+            let v = frame.ebx & 0xFF;
+            let ivt = flat_read_u32(v * 4);
+            ((ivt & 0xFFFF) as u16, ((ivt >> 16) & 0xFFFF) as u16)
+        } else {
+            (flat_read_u16(fp + 0x2A), flat_read_u16(fp + 0x2C))
+        };
+        let is_far_call = u8::from(ax == 0x0301);
+        let entry_flags = if ax == 0x0301 { rm_flags } else { rm_flags & !0x0300 };
+
+        flat_write_u16(fp + 0x32, target_ip);
+        flat_write_u16(fp + 0x34, target_cs);
+        flat_write_u16(fp + 0x36, entry_flags);
+        flat_write_u8(fp + 0x38, is_far_call);
+        flat_write_u8(fp + 0x39, 0); // finish_mode = 0 (0300h/0301h/0302h)
+        flat_write_u16(fp + 0x3A, client_es);
+        flat_write_u32(fp + 0x3C, client_edi);
+        flat_write_u16(fp + 0x40, saved_pm_ss);
+        flat_write_u16(fp + 0x42, old_rm_sp);
+        flat_write_u32(fp + 0x44, raw_esp);
+        flat_write_u16(fp + 0x48, old_active);
+
+        flat_write_u16(DPMI_RM_SP, next_rm_sp);
+        flat_write_u16(DPMI_ACTIVE_FRAME, fp as u16);
+    }
+
+    frame.eflags &= !EFLAGS_CF;
+    3
+}
+
+/// Flat 32-bit `INT 31h` DPMI dispatcher (normal `match` with full `.rodata` support!).
+fn dpmi_int31(frame: &mut TrapFrame, client_ss: u16, raw_esp: u32) -> u32 {
+    let ax = (frame.eax & 0xFFFF) as u16;
+    match ax {
+        0x0003 => {
+            frame.eax = (frame.eax & !0xFFFF) | 8;
+            frame.eflags &= !EFLAGS_CF;
+            0
+        }
+        0x0200 => {
+            let v = frame.ebx & 0xFF;
+            let ivt_entry = unsafe { flat_read_u32(v * 4) };
+            frame.ecx = (frame.ecx & !0xFFFF) | ((ivt_entry >> 16) & 0xFFFF);
+            frame.edx = (frame.edx & !0xFFFF) | (ivt_entry & 0xFFFF);
+            frame.eflags &= !EFLAGS_CF;
+            0
+        }
+        0x0201 => {
+            let v = frame.ebx & 0xFF;
+            let ivt_entry = ((frame.ecx & 0xFFFF) << 16) | (frame.edx & 0xFFFF);
+            unsafe { flat_write_u32(v * 4, ivt_entry) };
+            frame.eflags &= !EFLAGS_CF;
+            0
+        }
+        0x0204 => {
+            let v = frame.ebx & 0xFF;
+            let off = unsafe { flat_read_u32(PM_VECTORS + v * 8) };
+            let sel = unsafe { flat_read_u16(PM_VECTORS + v * 8 + 4) };
+            frame.ecx = (frame.ecx & !0xFFFF) | sel as u32;
+            frame.edx = off;
+            frame.eflags &= !EFLAGS_CF;
+            0
+        }
+        0x0205 => {
+            let v = frame.ebx & 0xFF;
+            let sel = (frame.ecx & 0xFFFF) as u16;
+            let use32 = unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
+            let off = if use32 { frame.edx } else { frame.edx & 0xFFFF };
+            unsafe {
+                flat_write_u32(PM_VECTORS + v * 8, off);
+                flat_write_u16(PM_VECTORS + v * 8 + 4, sel);
+            }
+            frame.eflags &= !EFLAGS_CF;
+            0
+        }
+        0x0300 | 0x0301 | 0x0302 => prepare_rm_call(frame, client_ss, raw_esp, ax),
+        0x0305 => {
+            let use32 = unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
+            frame.eax &= !0xFFFF;
+            frame.ebx = (frame.ebx & !0xFFFF) | ROM_SEG as u32;
+            frame.ecx = (frame.ecx & !0xFFFF) | ROM_RETF16_OFF;
+            if use32 {
+                frame.esi = (frame.esi & !0xFFFF) | USER_INT_SEL as u32;
+                frame.edi = DPMI_RETF32_OFF;
+            } else {
+                frame.esi = (frame.esi & !0xFFFF) | ROM_SEL as u32;
+                frame.edi = ROM_RETF16_OFF;
+            }
+            frame.eflags &= !EFLAGS_CF;
+            0
+        }
+        0x0306 => {
+            frame.ebx = (frame.ebx & !0xFFFF) | ROM_SEG as u32;
+            frame.ecx = (frame.ecx & !0xFFFF) | ROM_RAW_RM_TO_PM_OFF;
+            frame.esi = (frame.esi & !0xFFFF) | ROM_SEL as u32;
+            frame.edi = ROM_RAW_PM_TO_RM_OFF;
+            frame.eflags &= !EFLAGS_CF;
+            0
+        }
+        0x0400 => {
+            frame.eax = (frame.eax & !0xFFFF) | 0x0100;
+            frame.ebx = (frame.ebx & !0xFFFF) | 0x0005;
+            frame.ecx = (frame.ecx & !0xFF) | 0x03;
+            frame.edx = (frame.edx & !0xFFFF) | 0x0870;
+            frame.eflags &= !EFLAGS_CF;
+            0
+        }
+        _ => 1,
+    }
+}

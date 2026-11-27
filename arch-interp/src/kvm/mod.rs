@@ -255,10 +255,13 @@ fn transfer(address: u64, buffer: *mut u8, length: usize, supplied: Option<PageI
             let at = address + offset as u64;
             let n = (length - offset).min(4096 - (at as usize & 4095));
             let Some(pointer) = access.resolve(at, write) else { return (None, access.pages.unwrap_or_default()); };
-            for i in 0..n { unsafe {
-                if write { pointer.add(i).write_volatile(buffer.add(offset + i).read()); }
-                else { buffer.add(offset + i).write(pointer.add(i).read_volatile()); }
-            } }
+            unsafe {
+                if write {
+                    core::ptr::copy_nonoverlapping(buffer.add(offset), pointer, n);
+                } else {
+                    core::ptr::copy_nonoverlapping(pointer, buffer.add(offset), n);
+                }
+            }
             offset += n;
         }
         (Some(()), access.pages.unwrap_or_default())
@@ -282,7 +285,7 @@ impl GuestBytes for Interp {
                 let at = address + offset as u64;
                 let n = (length - offset).min(4096 - (at as usize & 4095));
                 let p = access.resolve(at, true).expect("inaccessible guest zero");
-                for i in 0..n { unsafe { p.add(i).write_volatile(0); } }
+                unsafe { core::ptr::write_bytes(p, 0, n); }
                 offset += n;
             }
         });

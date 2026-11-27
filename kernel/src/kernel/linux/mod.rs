@@ -143,6 +143,7 @@ pub struct LinuxState {
     pub heap_base: usize,
     pub heap_end: usize,
     pub mmap_cursor: usize,
+    user_int_ldt: [u64; arch_abi::vm::USER_INT_LDT_IDX + 1],
     high_mappings: high_memory::State,
     occupied_ranges: alloc::vec::Vec<(usize, usize)>,
     shared_mappings: shared_mapping::State,
@@ -201,6 +202,7 @@ impl LinuxState {
             heap_base: 0,
             heap_end: 0,
             mmap_cursor: crate::kernel::elf::USER_STACK_TOP - 0x0100_0000,
+            user_int_ldt: [0; arch_abi::vm::USER_INT_LDT_IDX + 1],
             high_mappings: high_memory::State::new(),
             occupied_ranges: alloc::vec::Vec::new(),
             shared_mappings: shared_mapping::State::default(),
@@ -316,9 +318,15 @@ impl LinuxState {
         self.exec_path_len = n;
     }
 
+    pub fn ldt(&self) -> &[u64] { &self.user_int_ldt }
+
     /// Called on every swap-in (whether or not we're refocusing): rebind
     /// per-thread CPU state and finalize a deferred wait4 status write.
     pub fn on_resume<A: crate::Core>(&mut self, machine: &mut A) {
+        if self.user_int_ldt[arch_abi::vm::USER_INT_LDT_IDX] == 0 {
+            self.user_int_ldt = crate::kernel::user_int::install_minimal(machine);
+        }
+        machine.load_ldt(&self.user_int_ldt);
         if self.tls_entry >= 0 {
             machine.set_tls_entry(
                 self.tls_entry, self.tls_base,

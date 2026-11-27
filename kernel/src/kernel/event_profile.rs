@@ -323,6 +323,7 @@ pub(super) fn reset() {
     super::block::cache::profile_reset();
 }
 
+#[allow(dead_code)]
 pub(super) fn record_direct_rm_phases(setup: u64, dispatch: u64, unwind: u64) {
     let mut phases = DIRECT_RM_PHASES.lock();
     phases[0] = phases[0].wrapping_add(1);
@@ -354,6 +355,7 @@ pub(super) fn record_dos_read_copy(size: u16, cycles: u64) {
 }
 
 /// Record a DPMI 0300/0301/0302 destination.
+#[allow(dead_code)]
 pub(super) fn record_rm_target(kind: u8, cs: u16, ip: u16) {
     if !super::startup::profile_enabled() { return; }
     let mut targets = RM_TARGETS.lock();

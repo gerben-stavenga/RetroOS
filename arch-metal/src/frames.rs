@@ -34,7 +34,14 @@ pub fn physical(address: usize) -> u64 { invoke(4, 0, address, 0) }
 pub(crate) fn handle(request: &mut Request) {
     request.result = match request.operation {
         4 => {
-            assert!(request.address & 4095 == 0 && (paging2::heap_base()..paging2::HEAP_END).contains(&request.address));
+            unsafe extern "C" {
+                static _etext: u8;
+                static _erodata: u8;
+            }
+            let rodata = (&raw const _etext as usize)..(&raw const _erodata as usize);
+            let heap = paging2::heap_base()..paging2::HEAP_END;
+            assert!(request.address & 4095 == 0
+                && (heap.contains(&request.address) || rodata.contains(&request.address)));
             paging2::physical_page(request.address)
         }
         5 => paging2::map_heap_page(request.address, request.frame, request.table) as u64,

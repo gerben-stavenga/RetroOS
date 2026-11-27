@@ -31,7 +31,9 @@ struct Tls {
 /// this bitmap, not as a hardcoded vector in the run loop.
 const INT_REDIR_INIT: [u8; 32] = {
     let mut a = [0u8; 32];
-    a[0x31 / 8] = 1 << (0x31 % 8);
+    a[0x31 / 8] |= 1 << (0x31 % 8);
+    let toggle = arch_abi::vm::TOGGLE_VM86_VECTOR as usize;
+    a[toggle / 8] |= 1 << (toggle % 8);
     a
 };
 
@@ -211,5 +213,30 @@ pub(crate) fn seg_limit(sel: u16) -> u32 {
         let Some(entry) = desc.borrow().ldt_desc(usize::from(sel >> 3)) else { return 0 };
         let limit = (entry as u32 & 65535) | ((entry >> 32) as u32 & 0x000f_0000);
         if entry & (1 << 55) != 0 { (limit << 12) | 4095 } else { limit }
+    })
+}
+
+/// Scan the active LDT for a present Ring-3 16-bit code selector with linear base `base`.
+pub(crate) fn find_pm16_code_sel(base: u32) -> Option<u16> {
+    const REQUIRED: u64 = (1 << 47) | (3 << 45) | (1 << 44) | (1 << 43);
+    const MASK: u64 = REQUIRED | (1 << 54);
+    DESC.with(|desc| {
+        let d = desc.borrow();
+        if d.ldt.is_null() {
+            return None;
+        }
+        for idx in 1..d.ldt_len {
+            let entry = unsafe { core::ptr::read_unaligned(d.ldt.add(idx)) };
+            if (entry & MASK) != REQUIRED {
+                continue;
+            }
+            let b0 = ((entry >> 16) & 0xFFFF) as u32;
+            let b1 = ((entry >> 32) & 0xFF) as u32;
+            let b2 = ((entry >> 56) & 0xFF) as u32;
+            if (b0 | (b1 << 16) | (b2 << 24)) == base {
+                return Some(((idx as u16) << 3) | 4 | 3);
+            }
+        }
+        None
     })
 }

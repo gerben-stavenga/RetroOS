@@ -4,7 +4,7 @@ use arch_abi::eflags;
 use crate::Regs;
 use crate::kernel::thread;
 use crate::kernel::dos::seg_offset;
-use super::lowmem::{CTRL_STUB_SEG, LOW_MEM_BASE, LowMem, SLOT_DPMI_ENTRY, SLOT_XMS, ctrl_slot_off};
+use super::lowmem::{ControlSlot, LOW_MEM_BASE, LowMem, ROM_SEG};
 
 // ============================================================================
 // INT 2Fh — Multiplex interrupt (XMS + DPMI detection)
@@ -18,8 +18,8 @@ fn dpmi_install_check(regs: &mut Regs) {
     regs.rcx = (regs.rcx & !0xFF) | 0x03; // CL = 386
     regs.rdx = (regs.rdx & !0xFFFF) | 0x005A; // DX = DPMI 0.90
     regs.rsi &= !0xFFFF; // SI = 0 paragraphs needed
-    regs.es = CTRL_STUB_SEG as u64;
-    regs.rdi = (regs.rdi & !0xFFFF) | ctrl_slot_off(SLOT_DPMI_ENTRY) as u64;
+    regs.es = ROM_SEG as u64;
+    regs.rdi = (regs.rdi & !0xFFFF) | ControlSlot::DpmiEntry.offset() as u64;
 }
 
 pub(super) fn int_2fh<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs) -> thread::KernelAction {
@@ -89,8 +89,8 @@ pub(super) fn int_2fh<A: crate::Core>(machine: &mut A, dos: &mut thread::DosStat
         }
         // AX=4310h — Get XMS driver entry point
         0x4310 => {
-            regs.es = CTRL_STUB_SEG as u64;
-            regs.rbx = (regs.rbx & !0xFFFF) | ctrl_slot_off(SLOT_XMS) as u64;
+            regs.es = ROM_SEG as u64;
+            regs.rbx = (regs.rbx & !0xFFFF) | ControlSlot::Xms.offset() as u64;
             thread::KernelAction::Done
         }
         // Multiplex probes expect unknown services to return "not installed"

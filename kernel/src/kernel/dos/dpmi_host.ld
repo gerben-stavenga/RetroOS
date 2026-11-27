@@ -1,0 +1,51 @@
+ENTRY(dpmi_vec_table)
+
+SECTIONS {
+    . = 0xBF000000;
+    .text.vectors : {
+        KEEP(*(.text.vectors))
+    }
+    . = 0xBF000800;
+    .text.fallback : {
+        KEEP(*(.text.fallback))
+    }
+    . = 0xBF000804;
+    .text.chain_fallback : {
+        KEEP(*(.text.chain_fallback))
+    }
+    . = 0xBF000808;
+    .text.chain_table : {
+        KEEP(*(.text.chain_table))
+    }
+    . = 0xBF000838;
+    .text.retf32 : {
+        KEEP(*(.text.retf32))
+    }
+    . = 0xBF000840;
+    .text.raw_rm_to_pm : {
+        KEEP(*(.text.raw_rm_to_pm))
+    }
+    . = 0xBF000848;
+    .text.rm_call_done : {
+        KEEP(*(.text.rm_call_done))
+    }
+    . = 0xBF000850;
+    .text.entry : {
+        KEEP(*(.text.entry))
+    }
+    . = 0xBF001000;
+    .text : {
+        *(.text .text.*)
+    }
+    .rodata : {
+        *(.rodata .rodata.*)
+    }
+    /DISCARD/ : {
+        *(.comment*)
+        *(.note*)
+        *(.eh_frame*)
+        *(.debug*)
+        *(.bss .bss.*)
+        *(.data .data.*)
+    }
+}

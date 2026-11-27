@@ -55,6 +55,7 @@ fn main() {
     let mut shot: Option<String> = None;
     let mut wav: Option<String> = None;
     let mut live_console = false;
+    let mut enable_profile = false;
     let mut suite_control = false;
     let mut input_control = false;
     let mut input: Option<String> = None;
@@ -86,6 +87,7 @@ fn main() {
             // offline (no real card on the host). Without this flag the audio
             // ports are unpopulated and the kernel sound path is inert.
             "--wav" => wav = args.next(),
+            "--profile" => enable_profile = true,
             "--suite-control" => suite_control = true,
             // Same input protocol without pausing execution at the suite gate.
             "--input-control" => input_control = true,
@@ -198,6 +200,9 @@ fn main() {
     }
 
     hosted::start_media_worker();
+    if enable_profile {
+        kernel::kernel::startup::set_profile(true);
+    }
     unsafe { arch::boot(ownership, &config, storage, kernel::startup) }
 }
 

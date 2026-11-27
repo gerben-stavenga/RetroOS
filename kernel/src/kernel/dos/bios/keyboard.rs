@@ -2,7 +2,7 @@
 use arch_abi::eflags;
 use crate::Regs;
 use crate::kernel::dos::{dos, machine, DosState};
-use crate::kernel::dos::dosabi::STUB_SEG;
+use crate::kernel::dos::dosabi::ROM_SEG;
 use machine::{read_u16, vm86_iret, vm86_push, vm86_set_return_flag};
 use super::Bda;
 
@@ -68,7 +68,7 @@ pub(super) fn int16<A: crate::Core>(machine: &mut A, regs: &mut Regs, stub_ip: u
             // but the kernel never blocks, and a parked launch_int16_read
             // continuation (INT 21 console reads) stays parked alongside.
             if head == tail {
-                machine::set_vm86_ip(regs, stub_ip.wrapping_sub(2));
+                machine::set_vm86_ip(regs, stub_ip.wrapping_sub(1));
                 return Parked::Yes;
             }
             let key: u16 = machine.read((Bda::BASE + head as usize) as u64);
@@ -112,7 +112,7 @@ pub(super) fn int09<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, regs
     let sc = dos.pc.vkbd.read_port60();
     let int15_off = read_u16(machine, 0, 0x15 * 4);
     let int15_seg = read_u16(machine, 0, 0x15 * 4 + 2);
-    if int15_seg != STUB_SEG {
+    if int15_seg != ROM_SEG {
         // IBM-compatible BIOSes offer every keyboard byte to INT 15h/AH=4Fh
         // before translating it. CF enters set; the hook may replace AL and
         // returns CF set to continue normal BIOS handling, clear to consume.
@@ -125,9 +125,8 @@ pub(super) fn int09<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, regs
         regs.rax = (regs.rax & !0xFFFF) | u64::from(0x4F00 | u16::from(sc));
         let flags = (machine::vm86_flags(regs) as u16) | eflags::CF_FLAG as u16;
         vm86_push(machine, regs, flags);
-        vm86_push(machine, regs, dos::CTRL_STUB_SEG);
-        vm86_push(machine, regs,
-            dos::ctrl_slot_off(dos::SLOT_KBD_INTERCEPT_RETURN));
+        vm86_push(machine, regs, dos::ROM_SEG);
+        vm86_push(machine, regs, dos::ControlSlot::KbdInterceptReturn.offset());
         machine::set_vm86_cs(regs, int15_seg);
         machine::set_vm86_ip(regs, int15_off);
         regs.set_flag32(eflags::CF_FLAG);

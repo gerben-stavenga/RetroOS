@@ -88,13 +88,8 @@ pub fn config_var<'a>(env: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
 // physically defines the constant.
 #[allow(unused_imports)]
 use dos::{
-    STUB_BASE, STUB_SEG, CTRL_STUB_SEG,
-    SLOT_RESUME_CONTINUATION,
-    SLOT_RAW_REAL_TO_PM,
-    SLOT_CB_ENTRY_BASE, SLOT_CB_ENTRY_END,
-    SLOT_SAVE_RESTORE, SLOT_EXCEPTION_RET, SLOT_EXCEPTION_RET_V10, SLOT_PM_TO_REAL,
-    SLOT_PMDOS_INT10, SLOT_PMDOS_INT21, SLOT_PMDOS_INT33, SLOT_MOUSE_CB_RET, SLOT_VBE_PM,
-    slot_offset, ctrl_slot_off,
+    ControlSlot, ROM_BASE, ROM_SEG, ROM_VEC_OFF, ROM_VEC_COUNT, ROM_CTRL_OFF, ROM_CTRL_COUNT,
+    ROM_HLT_OFF, vector_slot_off,
     host_stack_base, host_stack_size, host_stack_empty_sp,
     EXC_STACK_TOP, EXC_STACK_SLOT,
     rm_stack_base, rm_stack_size, rm_stack_seg, rm_stack_align_offset,
@@ -213,7 +208,6 @@ pub struct DosState<A: crate::Core> {
     /// dynamic allocations on top; `dos.dpmi.is_some()` marks that layering.
     pub ldt: alloc::boxed::Box<[u64; dpmi::LDT_ENTRIES]>,
     pub ldt_alloc: [u32; dpmi::LDT_ENTRIES / 32],
-    pub pm_vectors: [(u16, u32); 256],
     /// Downward-growing allocator for DPMI 0800h physical mappings. Shared
     /// across nested EXEC clients because their mappings coexist in this
     /// address space while the parent's DPMI state is suspended.
@@ -338,7 +332,6 @@ impl<A: crate::Core> DosState<A> {
             dos_blocks: alloc::vec::Vec::new(),
             ldt,
             ldt_alloc <- init_zeroed(),
-            pm_vectors <- init_zeroed(),
             dpmi_phys_next: dpmi::PHYS_MAP_TOP,
             pm_rm_vector_shadow <- init_zeroed(),
             dpmi: None,
@@ -601,48 +594,76 @@ fn seg_offset<A: crate::Core>(dos: &thread::DosState<A>, regs: &Regs, seg: u16, 
 /// trampoline ends in `CD 31`, and PM clients also raise `INT 31h` directly
 /// to call the DPMI services API. Mode + CS is the discriminator:
 ///
-/// | Mode | CS                | Routes to                     | Slot space                          |
-/// |------|-------------------|-------------------------------|-------------------------------------|
-/// | VM86 | `STUB_SEG`        | `dos::rm_vector_dispatch`     | Vector view: slot == INT vector     |
-/// | VM86 | `CTRL_STUB_SEG`   | `dos::rm_ctrl_dispatch`       | Control view: far-call entries      |
-/// | VM86 | else              | `dos::synth_dispatch`         | Synth INT 31h (AH-dispatched)       |
-/// | PM   | `VECTOR_STUB`     | `mode_transitions::vector_stub_reflect`   | Per-vector default reflection       |
-/// | PM   | `SPECIAL_STUB`    | `dpmi::pm_stub_dispatch`      | PM host-stub return trampolines     |
-/// | PM   | client selector   | `dpmi::dpmi_api`              | DPMI services (by AX)               |
+/// | Mode | Trap / CS:IP                        | Routes to                               | Slot space                       |
+/// |------|-------------------------------------|-----------------------------------------|----------------------------------|
+/// | VM86 | `0xCC` at `ROM_SEG:FE70..FF6F`     | `dos::rm_vector_dispatch`               | Vector table: `0..255`           |
+/// | VM86 | `0xCC` at `ROM_SEG:FF70..FFAF`     | `dos::rm_ctrl_dispatch`                 | Control/callback table: `0..63`  |
+/// | VM86 | `INT 31h`                           | `dos::rm_native_syscall`                | Synth INT 31h (COMMAND.COM)      |
+/// | PM   | `0xCC` at `ROM_SEL:FE70..FF6F` | `mode_transitions::vector_stub_reflect` | Per-vector default reflection    |
+/// | PM   | `0xCC` at `ROM_SEL:FF70..FFAF` | `dpmi::pm_stub_dispatch`                | PM host-stub return trampolines  |
+/// | PM   | `INT 31h`                           | `dpmi::dpmi_api`                        | DPMI services (by AX)            |
 ///
 /// Lives at the personality root because INT 31h spans both submodules
 /// (RM-side stubs in `dos.rs`, PM-side stubs + DPMI API in `dpmi`).
-fn interrupt_vector(mode: crate::UserMode, cs: u16, regs: &Regs) -> Option<u32> {
+#[derive(Clone, Copy)]
+enum RomTrap {
+    Vec(u8),
+    Ctrl(dos::ControlSlot),
+}
+
+fn rom_trap_kind(mode: crate::UserMode, cs: u16, ip: u32) -> Option<RomTrap> {
+    let rom_cs = if mode == crate::UserMode::VM86 {
+        dos::ROM_SEG
+    } else {
+        mode_transitions::ROM_SEL
+    };
+    if cs != rom_cs {
+        return None;
+    }
+    let vec_start = dos::ROM_VEC_OFF as u32 + 1;
+    let vec_end = vec_start + dos::ROM_VEC_COUNT as u32;
+    let ctrl_start = dos::ROM_CTRL_OFF as u32 + 1;
+    let ctrl_end = ctrl_start + dos::ROM_CTRL_COUNT as u32;
+    if (vec_start..vec_end).contains(&ip) {
+        Some(RomTrap::Vec((ip - vec_start) as u8))
+    } else if (ctrl_start..ctrl_end).contains(&ip) {
+        dos::ControlSlot::from_id((ip - ctrl_start) as u8).map(RomTrap::Ctrl)
+    } else {
+        None
+    }
+}
+
+fn interrupt_vector(mode: crate::UserMode, cs: u16, regs: &Regs, trap_vector: u8) -> Option<u32> {
+    if trap_vector == 0x31 {
+        return Some(0x31);
+    }
     let ip = if mode == crate::UserMode::VM86 {
         machine::vm86_ip(regs) as u32
     } else {
         regs.ip32()
     };
-    if mode == crate::UserMode::VM86 {
-        if cs == dos::STUB_SEG {
-            Some(ip.wrapping_sub(2) / 2)
-        } else if cs == dos::CTRL_STUB_SEG {
-            None // internal return/entry trampoline
-        } else {
-            Some(0x31) // native/synthetic INT 31h
+    if mode != crate::UserMode::VM86 && cs == mode_transitions::DPMI_CODE_SEL {
+        if ip != 0x0801 && ip != 0x0805 {
+            return Some(0x31);
         }
-    } else if cs == mode_transitions::VECTOR_STUB_SEL {
-        Some(ip.wrapping_sub(dos::STUB_BASE + 2) / 2)
-    } else if cs == mode_transitions::SPECIAL_STUB_SEL {
-        match ((ip.wrapping_sub(dos::STUB_BASE + 2)) / 2) as u8 {
-            dos::SLOT_PMDOS_INT10 => Some(0x10),
-            dos::SLOT_PMDOS_INT21 => Some(0x21),
-            dos::SLOT_PMDOS_INT33 => Some(0x33),
-            _ => None, // internal host trampoline
-        }
-    } else {
-        Some(0x31) // DPMI API
+    }
+    match rom_trap_kind(mode, cs, ip) {
+        Some(RomTrap::Vec(v)) => Some(u32::from(v)),
+        Some(RomTrap::Ctrl(slot)) => match slot {
+            dos::ControlSlot::PmdosInt10 => Some(0x10),
+            dos::ControlSlot::PmdosInt21 => Some(0x21),
+            dos::ControlSlot::PmdosInt33 => Some(0x33),
+            _ => None, // internal control/return trampoline
+        },
+        None => Some(u32::from(trap_vector)),
     }
 }
 
 pub(in crate::kernel) fn profile_interrupt_key(regs: &Regs, vector: u8) -> u32 {
-    let vector = if vector == 0x31 {
-        let Some(vector) = interrupt_vector(regs.mode(), regs.code_seg(), regs) else {
+    let vector = if vector == 3 || vector == 0x31 {
+        let mode = regs.mode();
+        let cs = if mode == crate::UserMode::VM86 { machine::vm86_cs(regs) } else { regs.code_seg() };
+        let Some(vector) = interrupt_vector(mode, cs, regs, vector) else {
             return 0x8000_0000 | regs.ip32();
         };
         vector
@@ -664,9 +685,9 @@ pub(in crate::kernel) fn profile_interrupt_key(regs: &Regs, vector: u8) -> u32 {
 }
 
 #[inline(never)]
-fn trace_interrupt(mode: crate::UserMode, cs: u16, regs: &Regs) {
+fn trace_interrupt(mode: crate::UserMode, cs: u16, regs: &Regs, trap_vector: u8) {
     if !should_trace() { return; }
-    let Some(vector) = interrupt_vector(mode, cs, regs) else { return; };
+    let Some(vector) = interrupt_vector(mode, cs, regs, trap_vector) else { return; };
     let ip = if mode == crate::UserMode::VM86 { machine::vm86_ip(regs) as u32 } else { regs.ip32() };
     crate::compact_dbg_println!(
         "[INT {:02X}] AX={:04x} BX={:04x} CX={:04x} DX={:04x} SI={:04x} DI={:04x} DS={:04x} ES={:04x} CS:IP={:04x}:{:08x}",
@@ -676,9 +697,29 @@ fn trace_interrupt(mode: crate::UserMode, cs: u16, regs: &Regs) {
     );
 }
 
-pub fn syscall<A: crate::Core>(
+fn dispatch_rom_trap<A: crate::Core>(
     machine: &mut A,
     bios_display: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
+    kt: &mut thread::KernelThread<A>,
+    dos: &mut thread::DosState<A>,
+    regs: &mut Regs,
+    trap: RomTrap,
+) -> thread::KernelAction {
+    use crate::UserMode;
+    let mode = regs.mode();
+    let cs = if mode == UserMode::VM86 { machine::vm86_cs(regs) } else { regs.code_seg() };
+    trace_interrupt(mode, cs, regs, 3);
+    match (mode, trap) {
+        (UserMode::VM86, RomTrap::Vec(_))     => dos::rm_vector_dispatch(machine, bios_display, kt, dos, regs),
+        (UserMode::VM86, RomTrap::Ctrl(slot)) => dos::rm_ctrl_dispatch(machine, bios_display, kt, dos, regs, slot),
+        (_, RomTrap::Vec(_))                  => mode_transitions::vector_stub_reflect(machine, dos, regs),
+        (_, RomTrap::Ctrl(slot))              => dpmi::pm_stub_dispatch(machine, bios_display, kt, dos, regs, slot),
+    }
+}
+
+pub fn syscall<A: crate::Core>(
+    machine: &mut A,
+    _bios_display: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
     kt: &mut thread::KernelThread<A>,
     dos: &mut thread::DosState<A>,
     regs: &mut Regs,
@@ -686,17 +727,11 @@ pub fn syscall<A: crate::Core>(
     use crate::UserMode;
     let mode = regs.mode();
     let cs = if mode == UserMode::VM86 { machine::vm86_cs(regs) } else { regs.code_seg() };
-    trace_interrupt(mode, cs, regs);
-    match (mode, cs) {
-        (UserMode::VM86, dos::STUB_SEG)         => dos::rm_vector_dispatch(machine, bios_display, kt, dos, regs),
-        (UserMode::VM86, dos::CTRL_STUB_SEG)    => dos::rm_ctrl_dispatch(machine, bios_display, kt, dos, regs),
-        (UserMode::VM86, _)                     => dos::rm_native_syscall(machine, kt, dos, regs),
-        (_, mode_transitions::VECTOR_STUB_SEL)  => mode_transitions::vector_stub_reflect(machine, dos, regs),
-        (_, mode_transitions::SPECIAL_STUB_SEL) => dpmi::pm_stub_dispatch(machine, bios_display, kt, dos, regs),
-        _ => match dpmi::direct_rm_call(machine, bios_display, kt, dos, regs) {
-            Some(action) => action,
-            None => dpmi::dpmi_api(machine, dos, regs),
-        },
+    trace_interrupt(mode, cs, regs, 0x31);
+    if mode == UserMode::VM86 {
+        dos::rm_native_syscall(machine, kt, dos, regs)
+    } else {
+        dpmi::dpmi_api(machine, dos, regs)
     }
 }
 
@@ -751,9 +786,20 @@ fn set_tf_source<A: crate::Core>(dos: &mut thread::DosState<A>, source: u8, on: 
     if on { dos.tf_sources |= source; } else { dos.tf_sources &= !source; }
 }
 
-pub(crate) fn prepare_user_tf<A: crate::Core>(dos: &thread::DosState<A>, regs: &mut Regs) {
-    regs.set_forced_tf(effective_tf_sources(dos, regs) != 0);
+pub(crate) fn prepare_user_tf<A: crate::Core>(
+    machine: &mut A,
+    dos: &thread::DosState<A>,
+    regs: &mut Regs,
+) {
+    let forced = effective_tf_sources(dos, regs) != 0;
+    regs.set_forced_tf(forced);
     regs.project_tf();
+    if dos.dpmi.is_some() {
+        let strip = u8::from(forced && !regs.user_tf());
+        if machine.read::<u8>(0x0D01) != strip {
+            machine.write::<u8>(0x0D01, strip);
+        }
+    }
 }
 
 fn effective_tf_sources<A: crate::Core>(dos: &thread::DosState<A>, regs: &Regs) -> u8 {
@@ -862,7 +908,7 @@ fn handle_debug_trap<A: crate::Core>(
         // Exception dispatch sees only the guest's TF. Kernel-owned stepping
         // remains in dos.tf_sources and cannot leak into the exception frame.
         action = if regs.mode() == crate::UserMode::VM86 {
-            if machine.read::<u16>(4 + 2) != dos::STUB_SEG {
+            if machine.read::<u16>(4 + 2) != dos::ROM_SEG {
                 machine.reflect_vm86_int(regs, 1);
             } else {
                 regs.set_user_tf(false);
@@ -974,15 +1020,11 @@ fn handle_event_inner<A: crate::Core>(
         // drain re-runs raise_pending each iteration, so any pending IRQ
         // gets injected on the next round.
         KE::Hlt => {
-            let resume_ip = if is_vm86 {
-                dos::ctrl_slot_off(dos::SLOT_RESUME) as u32 + 1
-            } else {
-                dos::STUB_BASE + dos::slot_offset(dos::SLOT_RESUME) as u32 + 1
-            };
+            let resume_ip = dos::ROM_HLT_OFF as u32 + 1;
             let resume_cs = if is_vm86 {
-                dos::CTRL_STUB_SEG
+                dos::ROM_SEG
             } else {
-                mode_transitions::SPECIAL_STUB_SEL
+                mode_transitions::ROM_SEL
             };
             let at_resume_hlt = !dos.suspended_calls.is_empty()
                 && regs.code_seg() == resume_cs
@@ -994,11 +1036,39 @@ fn handle_event_inner<A: crate::Core>(
             }
         }
         KE::SoftInt(n) => {
+            if n == 3 {
+                let cs = if is_vm86 { machine::vm86_cs(regs) } else { regs.code_seg() };
+                let ip = if is_vm86 { machine::vm86_ip(regs) as u32 } else { regs.ip32() };
+                if !is_vm86 && cs == mode_transitions::DPMI_CODE_SEL {
+                    if ip == 0x0801 {
+                        // Non-0x31 vector fallback from `dpmi_vec_fallback` (`0x0800`):
+                        // `[SS:SP]` holds 4-byte vector + caller's 12-byte 32-bit IRET frame.
+                        let vec = crate::kernel::user_int::pop_dpmi_vec_fallback(machine, &dos.ldt[..], regs);
+                        return mode_transitions::deliver_pm_int(machine, dos, regs, vec);
+                    }
+                    if ip == 0x0805 {
+                        // Chainable default handler fallback from `dpmi_chain_fallback` (`0x0804`):
+                        // `[SS:SP]` holds 4-byte vector on top of a `client_use32`-sized IRET frame.
+                        let vec = crate::kernel::user_int::pop_dpmi_chain_fallback(machine, &dos.ldt[..], regs);
+                        if vec == 0x21 && dos.pm_dos {
+                            return dos::pmdos_int21_handler(machine, bios_display, kt, dos, regs);
+                        }
+                        return mode_transitions::reflect_chained_default_int(machine, dos, regs, vec);
+                    }
+                    // Fallback `0xCC` from Ring-3 Rust `dpmi_host` -> kernel `dpmi_api`.
+                    return syscall(machine, bios_display, kt, dos, regs);
+                }
+                if let Some(trap) = rom_trap_kind(regs.mode(), cs, ip) {
+                    return dispatch_rom_trap(machine, bios_display, kt, dos, regs, trap);
+                }
+            }
             if n == 0x31 {
-                // Kernel syscall — `syscall` branches on mode + CS to reach
-                // the right RM/PM dispatcher. Runs even on non-DPMI threads
-                // (HW-IRQ default reflection lands here too).
-                syscall(machine, bios_display, kt, dos, regs)
+                if !is_vm86 && dos.dpmi.as_ref().is_some_and(|d| d.client_use32) {
+                    mode_transitions::enter_dpmi_host_int(machine, dos, regs, 0x31)
+                } else {
+                    // PM16 DPMI API or synthetic COMMAND.COM INT 31h (VM86).
+                    syscall(machine, bios_display, kt, dos, regs)
+                }
             } else {
                 // Invariants: VM86 only ever traps INT 31h (only entry in
                 // the TSS bitmap), and the only path into PM is DPMI. So a
@@ -1017,7 +1087,7 @@ fn handle_event_inner<A: crate::Core>(
                     debug_assert!(matches!(n, 3 | 4),
                         "VM86 SoftInt({:#x}) bubbled to dos — only INT 3/4 should trap from VM86", n);
                     let ivt_seg = machine.read::<u16>(((n as usize) * 4 + 2) as u64);
-                    if ivt_seg != dos::STUB_SEG {
+                    if ivt_seg != dos::ROM_SEG {
                         machine.reflect_vm86_int(regs, n);
                     }
                     thread::KernelAction::Done
@@ -1103,7 +1173,7 @@ fn handle_event_inner<A: crate::Core>(
                 }
                 dpmi::dispatch_dpmi_exception(machine, dos, regs, n as u32)
             } else if is_vm86 && matches!(n, 0..=7 | 16 | 17 | 19)
-                && machine.read::<u16>(((n as usize) * 4 + 2) as u64) != dos::STUB_SEG
+                && machine.read::<u16>(((n as usize) * 4 + 2) as u64) != dos::ROM_SEG
             {
                 // Bare VM86 (no DPMI): reflect the CPU exceptions that a
                 // real-mode program can handle through the same-numbered IVT
@@ -1293,7 +1363,7 @@ pub fn exec_dos_into<A: crate::Core>(machine: &mut A, threads: &mut thread::Thre
     dos_state.tsr_session = policy.tsr_session;
     dos_state.cpu_limit_override = policy.cpu_percent;
     dos_state.pc.vga.initialize_active_address_space(machine);
-    dpmi::install_kernel_ldt_slots(dos_state);
+    dpmi::install_kernel_ldt_slots(machine, dos_state);
     dos_state.dfs.init_from_vfs(&parent_cwd);
     dos_reset_blocks(machine, dos_state, regs, dos::heap_start());
 
@@ -1434,7 +1504,7 @@ pub fn run_init_program<A: crate::Core>(machine: &mut A, dos_template: &mut DosT
             _ => unreachable!("just set Dos personality"),
         };
         dos_state.pc.vga.initialize_active_address_space(machine);
-        dpmi::install_kernel_ldt_slots(dos_state);
+        dpmi::install_kernel_ldt_slots(machine, dos_state);
         dos_state.dfs.init_from_vfs(&cwd);
         dos_reset_blocks(machine, dos_state, regs, dos::heap_start());
 
@@ -1736,11 +1806,11 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
     // the interp (post-execute boundaries during INT-21h-heavy phases are
     // always at some stub). The vPIC retains the request; delivery
     // happens at the next boundary, once the unwind has resumed real code.
-    let resume_park_ip = dos::ctrl_slot_off(dos::SLOT_RESUME_CONTINUATION) as u32;
+    let resume_park_ip = ControlSlot::ResumeContinuation.offset() as u32;
     let at_resume_park = if regs.mode() == crate::UserMode::VM86 {
-        regs.code_seg() == dos::CTRL_STUB_SEG && regs.ip32() == resume_park_ip
+        regs.code_seg() == dos::ROM_SEG && regs.ip32() == resume_park_ip
     } else {
-        regs.code_seg() == mode_transitions::SPECIAL_STUB_SEL
+        regs.code_seg() == mode_transitions::ROM_SEL
             && regs.ip32() == resume_park_ip
     };
     if at_resume_park {
@@ -2180,13 +2250,14 @@ fn log_pm_ud<A: crate::Core>(machine: &mut A, dos: &thread::DosState<A>, regs: &
 }
 
 pub use dfs::{configure_drive, reset_configured_drives};
+pub(crate) use dos::read_pm_vector;
 
 // Win16 shares the same PM DOS state, selector decoder, handle table, and
 // interrupt continuations as a 16-bit DOS extender.
 pub(crate) fn new_win16<A: crate::Core>(machine: &mut A, psp: u16) -> alloc::boxed::Box<DosState<A>> {
     initialize_dos_template(machine, &mut Regs::empty());
     let mut dos = DosState::new_boxed(machine, DosVideo::Vga(EmulatedVga::initial_mode3()));
-    dpmi::install_kernel_ldt_slots(&mut dos);
+    dpmi::install_kernel_ldt_slots(machine, &mut dos);
     dos.pm_dos = true;
     let unix = crate::kernel::clock::rtc_unix_timestamp().unwrap_or(315532800);
     dos.host_clock = Some((u64::from(crate::kernel::clock::unix_to_local(unix)), machine.now()));

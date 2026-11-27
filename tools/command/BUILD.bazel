@@ -1,24 +1,37 @@
-# COMMAND.COM is built by in-OS TCC on the interpreter backend (the same
-# recipe as //tools/dosrt:stub_exe), so it's an ordinary Bazel artifact: it
-# ships prebuilt on the ext4 root and inside the kernel's embedded bootfs.
-# (It used to be self-built at every boot from SRC/COMMAND.C; the source is
-# still exported for in-OS tinkering.)
+# COMMAND.COM is built natively on the host with Open Watcom's 16-bit C
+# compiler (wcc + wlink, tiny-model .COM), so it has no dependency on the
+# kernel or interpreter. The source is still exported for in-OS tinkering.
 exports_files(
     ["command.c"],
     visibility = ["//visibility:public"],
 )
 
-# `-mt -lt`: tiny model + TLINK /t → a .COM image (the same flags the boot
-# self-build used). The compiler archive is extracted into a host directory.
 genrule(
     name = "command_com",
     srcs = [
         "command.c",
-        "//:tc_tar",
+        "@open_watcom//:c_runtime",
     ],
     outs = ["COMMAND.COM"],
-    tools = ["//tools/dosrt:interp_tcc.sh", "//tools/dosrt:interp_host"],
-    cmd = "$(location //tools/dosrt:interp_tcc.sh) $(location //tools/dosrt:interp_host) " +
-          "$(location //:tc_tar) $(location command.c) $@ -mt -lt",
+    tools = [
+        "@open_watcom//:binl64/wcc",
+        "@open_watcom//:binl64/wlink",
+    ],
+    cmd = """
+        set -euo pipefail
+        WCC=$$(realpath $(location @open_watcom//:binl64/wcc))
+        WLINK=$$(realpath $(location @open_watcom//:binl64/wlink))
+        WATCOM=$$(dirname $$(dirname "$$WCC"))
+        export WATCOM
+        export INCLUDE="$$WATCOM/h"
+        TMP=$$(mktemp -d)
+        trap 'rm -rf "$$TMP"' EXIT
+        "$$WCC" -q -ms -0 -os -s -bt=dos -fo="$$TMP/command.obj" $(location command.c)
+        "$$WLINK" option quiet format dos com \
+            libpath "$$WATCOM/lib286/dos" libpath "$$WATCOM/lib286" \
+            file "$$WATCOM/lib286/dos/cstart_t.obj" \
+            file "$$TMP/command.obj" \
+            name "$@"
+    """,
     visibility = ["//visibility:public"],
 )

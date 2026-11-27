@@ -232,7 +232,9 @@ impl<A: crate::Core> WindowsProcess<A> {
     pub fn on_resume(&mut self, machine: &mut A) {
         self.state.on_resume(machine);
         if let Some(dos) = &mut self.dos {
-            dos.ldt[..self.state.ldt.len()].copy_from_slice(&self.state.ldt);
+            for (dst, &src) in dos.ldt.iter_mut().zip(self.state.ldt.iter()) {
+                if src != 0 { *dst = src; }
+            }
             dos.pc.vga.resume_vram(machine);
             crate::kernel::dos::planar::install(machine, &dos.pc.vga);
         }
@@ -377,7 +379,11 @@ impl WindowsState {
     pub fn exec_path_str(&self) -> &[u8] {
         &self.exec_path[..self.exec_path_len]
     }
+    pub fn ldt(&self) -> &[u64] { &self.ldt }
     pub fn on_resume<A: crate::Core>(&mut self, machine: &mut A) {
+        if self.ldt.get(arch_abi::vm::USER_INT_LDT_IDX).copied().unwrap_or(0) == 0 {
+            crate::kernel::user_int::install(machine, &mut self.ldt);
+        }
         machine.load_ldt(&self.ldt);
     }
     pub fn repaint_osd(&mut self) {
@@ -1629,7 +1635,9 @@ pub fn handle_event<A: crate::Core>(
             }
             if gate.api == Api::SetSelectors && result == 0
                 && let Some(dos) = &mut process.dos {
-                    dos.ldt[..state.ldt.len()].copy_from_slice(&state.ldt);
+                    for (dst, &src) in dos.ldt.iter_mut().zip(state.ldt.iter()) {
+                        if src != 0 { *dst = src; }
+                    }
                 }
             finish(machine, regs, gate, result);
             if !threads::schedule(machine,state,regs) {kt.state=thread::ThreadState::Blocked;}

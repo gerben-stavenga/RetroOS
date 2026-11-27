@@ -957,6 +957,9 @@ fn run<A: crate::Core>(
                 &mut sink,
             );
         }
+        if profile_enabled() {
+            print_profile();
+        }
         crate::compact_screenln!(&mut screen, "All commands done — shutting down.");
         crate::kernel::klog::sync_live();
         if crate::kernel::vfs::shutdown_all() < 0 {
@@ -2008,7 +2011,7 @@ fn event_loop<A: crate::Core>(
                 parallel.schedule(machine, threads, &mut ctx, loan_deadline.unwrap());
                 scheduled = true;
             }
-            let kevent = if let Some(event) = threads[ctx.tid].kernel.pending_event.take() {
+            let mut kevent = if let Some(event) = threads[ctx.tid].kernel.pending_event.take() {
                 event
             } else if threads[ctx.tid].personality.timer_due(machine.now()) {
                 crate::KernelEvent::Irq
@@ -2022,6 +2025,15 @@ fn event_loop<A: crate::Core>(
                 ctx.device_cycles = super::dos::planar::collect();
                 event
             };
+            if matches!(kevent, crate::KernelEvent::SoftInt(3))
+                && let Some(vec) = super::user_int::translate_trampoline_int3(
+                    machine,
+                    threads[ctx.tid].personality.ldt(),
+                    &mut ctx.regs,
+                )
+            {
+                kevent = crate::KernelEvent::SoftInt(vec);
+            }
             let peers_pending = threads.active_ids().any(|tid| threads[tid].kernel.pending_event.is_some());
             let thread = ctx.thread(threads);
             let clock_read = matches!(&thread.personality, thread::Personality::Linux(_))
@@ -3407,7 +3419,7 @@ fn dump_virtual_hw<A: crate::Core>(machine: &mut A, dos: &thread::DosState<A>) {
         } else {
             0x70u8 + audio.gus.irq - 8
         };
-        let (pm_sel, pm_off) = dos.pm_vectors[vector as usize];
+        let (pm_sel, pm_off) = crate::kernel::dos::read_pm_vector(machine, vector);
         let ivt = usize::from(vector) * 4;
         let rm_off = machine.read::<u16>(ivt as u64);
         let rm_seg = machine.read::<u16>((ivt + 2) as u64);
@@ -3418,7 +3430,7 @@ fn dump_virtual_hw<A: crate::Core>(machine: &mut A, dos: &thread::DosState<A>) {
         // DOS extenders may install a callback on a remapped or chained IRQ
         // vector. Show the whole legacy IRQ ranges while diagnosing silence.
         for vec in (0x08usize..0x10).chain(0x70..0x78) {
-            let (sel, off) = dos.pm_vectors[vec];
+            let (sel, off) = crate::kernel::dos::read_pm_vector(machine, vec as u8);
             let ivt = vec * 4;
             let rm_off = machine.read::<u16>(ivt as u64);
             let rm_seg = machine.read::<u16>((ivt + 2) as u64);

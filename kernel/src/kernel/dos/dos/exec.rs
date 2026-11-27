@@ -9,7 +9,7 @@ use crate::kernel::dos::{
 };
 use crate::kernel::dos::machine::{read_u16, vm86_push, vm86_sp, vm86_ss, write_u16};
 use super::files::{dfs_open_existing, read_asciiz};
-use super::lowmem::{ENV_PARAS, Psp, STUB_SEG, slot_offset};
+use super::lowmem::{ENV_PARAS, Psp, ROM_IRET_OFF, ROM_SEG, vector_slot_off};
 
 /// .COM entry IP (relative to its PSP segment). Equivalent to `(psp+0x10):0000`.
 const COM_OFFSET: u16 = 0x0100;
@@ -300,7 +300,7 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
     // `exec_return`. Swapping the LDT box is cheap (pointer move); the only
     // per-EXEC allocation is the fresh 64KB child LDT.
     let suspended_dpmi = dos.dpmi.take();
-    let suspended_pm_vectors = dos.pm_vectors;
+    let suspended_pm_vectors = super::read_all_pm_vectors(machine);
     let suspended_pm_dos = core::mem::replace(&mut dos.pm_dos, false);
     let suspended_ldt = core::mem::replace(&mut dos.ldt, crate::kernel::dos::fresh_ldt());
     let suspended_ldt_alloc = core::mem::replace(
@@ -323,12 +323,13 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
         let seg = read_u16(machine, 0, (int_num as u32) * 4 + 2);
         *slot = (int_num, off, seg);
         if parent_pm_mode {
-            write_u16(machine, 0, (int_num as u32) * 4, slot_offset(int_num));
-            write_u16(machine, 0, (int_num as u32) * 4 + 2, STUB_SEG);
+            let off = if int_num == 0x28 { ROM_IRET_OFF } else { vector_slot_off(int_num) };
+            write_u16(machine, 0, (int_num as u32) * 4, off);
+            write_u16(machine, 0, (int_num as u32) * 4 + 2, ROM_SEG);
         }
     }
-    crate::kernel::dos::dpmi::install_kernel_ldt_slots(dos);
-    crate::kernel::dos::dpmi::reset_pm_vectors(dos);
+    crate::kernel::dos::dpmi::install_kernel_ldt_slots(machine, dos);
+    super::files::unmap_all_fast_files(machine, kt);
     // Reload LDTR after swapping in the child LDT.
     dos.on_resume(machine);
     dos.exec_parent = Some(ExecParent {
@@ -536,7 +537,8 @@ pub(super) fn exec_return<A: crate::Core>(machine: &mut A, kt: &mut thread::Kern
             dos.memory.release_owner(machine, child_dpmi.memory_owner());
         }
         dos.dpmi = parent.dpmi;
-        dos.pm_vectors = parent.pm_vectors;
+        super::write_all_pm_vectors(machine, &parent.pm_vectors);
+        super::set_dpmi_client_use32(machine, dos.dpmi.as_ref().is_some_and(|d| d.client_use32));
         dos.ldt = parent.ldt;
         dos.ldt_alloc = parent.ldt_alloc;
         dos.pm_rm_vector_shadow = parent.pm_rm_vector_shadow;

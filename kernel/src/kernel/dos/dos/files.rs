@@ -149,6 +149,95 @@ fn publish_file_handle<A: crate::Core>(
     Ok(fd as u16)
 }
 
+/// Ring-3 DOS DLL fast-file table in private RW state (`0xBF80_0100..0xBF80_02FF`).
+/// 32 handles × 16 bytes: `[base_va: u32, size: u32, pos: u32, flags: u32]`.
+/// Handle `h` (`3..32`) maps read-only VFS page-cache pages at `0xB800_0000 + h * 1 MiB`.
+const FAST_FILE_TABLE_VA: u32 = crate::kernel::dos::mode_transitions::DOS_DLL_DATA_BASE + 0x100;
+const FAST_FILE_MAP_BASE: u32 = 0xB800_0000;
+const FAST_FILE_SLOT_SPAN: u32 = 0x0010_0000; // 1 MiB per handle
+const FAST_FILE_MAX_HANDLES: usize = 32;
+
+fn fast_file_slot_addr(handle: usize) -> u64 {
+    (FAST_FILE_TABLE_VA + (handle as u32) * 16) as u64
+}
+
+/// Map a read-only regular VFS file into the Ring-3 DOS DLL's fast-file window
+/// so PM `INT 21h` `AH=3Fh`/`42h` can serve reads/seeks in Ring 3 with 0 traps.
+pub(super) fn try_map_fast_file<A: crate::Core>(
+    machine: &mut A,
+    kt: &thread::KernelThread<A>,
+    handle: u16,
+    size: u32,
+) {
+    let h = handle as usize;
+    if h < FIRST_USER_HANDLE || h >= FAST_FILE_MAX_HANDLES || size == 0 || size > FAST_FILE_SLOT_SPAN {
+        return;
+    }
+    if crate::kernel::vfs::mount_prefix(handle as i32, &kt.fds) == Some(b"cdrom/" as &[u8]) {
+        return;
+    }
+    let thread::FdKind::Vfs(vfs_handle) = kt.fds[h] else { return };
+    let slot_va = FAST_FILE_MAP_BASE + (h as u32) * FAST_FILE_SLOT_SPAN;
+    if crate::kernel::vfs::mapping::map_private(
+        machine, vfs_handle, 0, slot_va as usize, size as usize, 1, /* PROT_READ */
+    ).is_ok() {
+        let entry = [slot_va, size, 0u32, 1u32];
+        machine.copy_to(fast_file_slot_addr(h), bytemuck::cast_slice(&entry));
+    }
+}
+
+/// Sync any Ring-3 `pos` updates back to the kernel VFS descriptor before
+/// kernel-side `INT 21h` inspects or uses `handle`.
+pub(super) fn sync_fast_file_pos<A: crate::Core>(
+    machine: &mut A,
+    kt: &thread::KernelThread<A>,
+    handle: u16,
+) {
+    let h = handle as usize;
+    if h < FIRST_USER_HANDLE || h >= FAST_FILE_MAX_HANDLES { return; }
+    let addr = fast_file_slot_addr(h);
+    let flags = machine.read::<u32>(addr + 12);
+    if flags & 2 != 0 {
+        let pos = machine.read::<u32>(addr + 8);
+        let _ = crate::kernel::vfs::seek(handle as i32, pos as i32, 0, &kt.fds);
+        machine.write::<u32>(addr + 12, flags & !2);
+    }
+}
+
+/// Unmap a fast-file slot (on close, dup, or EXEC) and sync any dirty position first.
+pub(super) fn unmap_fast_file<A: crate::Core>(
+    machine: &mut A,
+    kt: &thread::KernelThread<A>,
+    handle: u16,
+) {
+    let h = handle as usize;
+    if h < FIRST_USER_HANDLE || h >= FAST_FILE_MAX_HANDLES { return; }
+    let addr = fast_file_slot_addr(h);
+    let flags = machine.read::<u32>(addr + 12);
+    if flags & 1 == 0 { return; }
+    if flags & 2 != 0 {
+        let pos = machine.read::<u32>(addr + 8);
+        let _ = crate::kernel::vfs::seek(handle as i32, pos as i32, 0, &kt.fds);
+    }
+    let base_va = machine.read::<u32>(addr);
+    let size = machine.read::<u32>(addr + 4);
+    let pages = (size as usize).div_ceil(4096);
+    if base_va != 0 && pages > 0 {
+        crate::kernel::memory::reset(machine, (base_va as usize) / 4096, pages);
+    }
+    machine.copy_to(addr, &[0u8; 16]);
+}
+
+/// Unmap all fast-file slots (called on EXEC before entering child).
+pub(super) fn unmap_all_fast_files<A: crate::Core>(
+    machine: &mut A,
+    kt: &thread::KernelThread<A>,
+) {
+    for h in FIRST_USER_HANDLE..FAST_FILE_MAX_HANDLES {
+        unmap_fast_file(machine, kt, h as u16);
+    }
+}
+
 /// Apply DOS open/share semantics, then publish the descriptor as a handle.
 #[inline(never)]
 pub(super) fn accept_open_file<A: crate::Core>(
@@ -171,7 +260,11 @@ pub(super) fn accept_open_file<A: crate::Core>(
         return Err(rc);
     }
     let size = crate::kernel::vfs::file_size(fd, &kt.fds);
-    publish_file_handle(machine, kt, dos, fd, size)
+    let handle = publish_file_handle(machine, kt, dos, fd, size)?;
+    if mode & 3 == 0 {
+        try_map_fast_file(machine, kt, handle, size);
+    }
+    Ok(handle)
 }
 
 /// Create a VFS object and publish its descriptor as a new DOS handle.

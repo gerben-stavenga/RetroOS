@@ -21,6 +21,7 @@ pub mod serial_control;
 pub mod serial_log;
 pub mod startup;
 pub mod thread;
+pub(crate) mod user_int;
 pub mod text;
 pub mod locale;
 

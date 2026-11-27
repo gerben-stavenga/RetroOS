@@ -5,7 +5,7 @@ use crate::Regs;
 use crate::kernel::thread;
 use crate::kernel::dos::machine;
 use crate::kernel::dos::machine::{pop_bios_keyboard_word, read_u16};
-use super::lowmem::{CTRL_STUB_SEG, SLOT_RESUME, ctrl_slot_off};
+use super::lowmem::{ROM_HLT_OFF, ROM_SEG};
 
 pub(super) fn poll_dos_console_char<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs) -> Option<u8> {
     if let Some(ch) = dos.dos_pending_char.take() {
@@ -82,8 +82,8 @@ pub(super) fn launch_int16_read<A: crate::Core>(machine: &mut A, regs: &mut Regs
     let ivt_seg = read_u16(machine, 0, 0x16 * 4 + 2);
     let ret_flags = machine::guest_flags_if_on(regs) as u16;
     machine::vm86_push(machine, regs, ret_flags);
-    machine::vm86_push(machine, regs, CTRL_STUB_SEG);
-    machine::vm86_push(machine, regs, ctrl_slot_off(SLOT_RESUME));
+    machine::vm86_push(machine, regs, ROM_SEG);
+    machine::vm86_push(machine, regs, ROM_HLT_OFF);
     machine::set_vm86_cs(regs, ivt_seg);
     machine::set_vm86_ip(regs, ivt_off);
     // AH = 00: the CONVENTIONAL read, deliberately. DOS char input reports an

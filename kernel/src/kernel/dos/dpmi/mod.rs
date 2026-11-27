@@ -29,19 +29,17 @@ mod memory;
 pub(in crate::kernel::dos) use self::state::{DpmiState, LDT_ENTRIES, LOW_MEM_SEL, PHYS_MAP_TOP, PSP_SEL};
 use self::state::{exception_index, physical_mapping_layout, CLIENT_CS_LDT_IDX, CLIENT_DS_LDT_IDX, CLIENT_SS_LDT_IDX, LOW_MEM_LDT_IDX, PhysicalMapping, PSP_LDT_IDX};
 mod descriptors;
-pub(in crate::kernel::dos) use self::descriptors::{desc_base, desc_limit, install_kernel_ldt_slots, reset_pm_vectors, valid_ldt_selector_idx};
+pub(in crate::kernel::dos) use self::descriptors::{desc_base, desc_limit, install_kernel_ldt_slots, valid_ldt_selector_idx};
 use self::descriptors::{alloc_ldt, alloc_ldt_range, client_dpl, desc_is_seg_alias, free_ldt, idx_to_sel, ldt_is_allocated, make_code_desc_ex, make_data_desc, make_data_desc_ex, sel_to_idx, set_desc_base, set_desc_limit};
 mod rm_calls;
 pub(in crate::kernel::dos) use self::rm_calls::callback_entry;
-pub(in crate::kernel::dos) use self::rm_calls::direct_rm_call;
-use self::rm_calls::{call_real_mode_proc, call_real_mode_proc_iret, simulate_real_mode_int};
 mod exceptions;
 pub(in crate::kernel::dos) use self::exceptions::dispatch_dpmi_exception;
 use self::exceptions::{exception_return, ExcReturnVia};
 mod psp;
 pub(in crate::kernel::dos) use self::psp::{install_dpmi_psp_view, get_or_alloc_psp_sel, psp_sel_to_segment};
 mod raw_switch;
-pub(in crate::kernel::dos) use self::raw_switch::{pm_stub_dispatch, raw_switch_real_to_pm};
+pub(in crate::kernel::dos) use self::raw_switch::pm_stub_dispatch;
 use self::raw_switch::flat_addr;
 
 // ============================================================================
@@ -113,31 +111,29 @@ pub(in crate::kernel::dos) fn dpmi_enter<A: crate::Core>(machine: &mut A, dos: &
     // (pure DOS state).
     dos.dpmi = Some(Box::new(dpmi));
     install_dpmi_psp_view(machine, dos);
+    super::dosabi::set_dpmi_client_use32(machine, use32);
 
-    // PMDOS: route PM INT 21 to the kernel's direct-service handler.
     if dos.pm_dos {
-        dos.pm_vectors[0x21] = (
-            super::mode_transitions::SPECIAL_STUB_SEL,
-            dos::STUB_BASE + dos::slot_offset(dos::SLOT_PMDOS_INT21) as u32,
+        super::dosabi::write_pm_vector(
+            machine,
+            0x21,
+            super::mode_transitions::DPMI_CODE_SEL,
+            super::dosabi::dpmi_chain_off(0x21).unwrap(),
         );
     }
 
-    // Route PM INT 33h (mouse) to the kernel's direct-service handler for
-    // every DPMI client (16- and 32-bit). Servicing it in PM is what lets the
-    // kernel-modeled mouse driver record a PM-installed AX=0Ch handler as a
-    // selector (`cb_is_pm`) and call it back in PM — the symmetric twin of the
-    // INT 21 PMDOS routing above. A client may still override pm_vectors[0x33].
-    dos.pm_vectors[0x33] = (
-        super::mode_transitions::SPECIAL_STUB_SEL,
-        dos::STUB_BASE + dos::slot_offset(dos::SLOT_PMDOS_INT33) as u32,
+    super::dosabi::write_pm_vector(
+        machine,
+        0x33,
+        super::mode_transitions::ROM_SEL,
+        dos::ControlSlot::PmdosInt33.offset() as u32,
     );
 
-    // Video BIOS calls also need their PM register image intact: pointer-
-    // bearing functions pass protected-mode selectors in ES. Direct service
-    // lets INT 10h resolve those buffers through the client LDT.
-    dos.pm_vectors[0x10] = (
-        super::mode_transitions::SPECIAL_STUB_SEL,
-        dos::STUB_BASE + dos::slot_offset(dos::SLOT_PMDOS_INT10) as u32,
+    super::dosabi::write_pm_vector(
+        machine,
+        0x10,
+        super::mode_transitions::ROM_SEL,
+        dos::ControlSlot::PmdosInt10.offset() as u32,
     );
 
     // No arch_load_ldt here: `dos.ldt` is a fixed per-thread buffer allocated
@@ -615,7 +611,7 @@ fn dpmi_api_inner<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>
         // default CD 31 stub slot — clients store this as a chain-to handler.
         0x0204 => {
             let int_num = regs.rbx as u8;
-            let (sel, off) = dos.pm_vectors[int_num as usize];
+            let (sel, off) = super::dosabi::read_pm_vector(machine, int_num);
             regs.rcx = (regs.rcx & !0xFFFF) | sel as u64;
             regs.rdx = (regs.rdx & !0xFFFFFFFF) | off as u64;
             regs.clear_flag32(eflags::CF_FLAG);
@@ -630,23 +626,8 @@ fn dpmi_api_inner<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>
             // default-stub check. See AH=25 in dos.rs for the full failure mode.
             let off = if dpmi.client_use32 { regs.rdx as u32 } else { regs.rdx as u16 as u32 };
             dos_trace!("[DPMI] 0205 set vec {:02X} = {:04X}:{:#X}", int_num, sel, off);
-            dos.pm_vectors[int_num as usize] = (sel, off);
+            super::dosabi::write_pm_vector(machine, int_num, sel, off);
             regs.clear_flag32(eflags::CF_FLAG);
-        }
-        // AX=0300h — Simulate Real Mode Interrupt
-        // BL = interrupt number, ES:EDI = real-mode call structure (50 bytes)
-        0x0300 => {
-            return simulate_real_mode_int(machine, dos, regs);
-        }
-        // AX=0301h — Call Real Mode Far Procedure
-        // ES:EDI = real-mode call structure
-        0x0301 => {
-            return call_real_mode_proc(machine, dos, regs);
-        }
-        // AX=0302h — Call Real Mode Procedure with IRET Frame
-        // ES:EDI = real-mode call structure (procedure returns via IRET)
-        0x0302 => {
-            return call_real_mode_proc_iret(machine, dos, regs);
         }
         // AX=0303h — Allocate Real Mode Callback Address
         // DS:SI = PM callback handler, ES:DI = real-mode register structure
@@ -677,10 +658,8 @@ fn dpmi_api_inner<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>
                         regs.es as u16,
                         struct_off,
                     ));
-                    // Return real-mode address: the control view of the stub
-                    // array, CTRL_STUB_SEG:ctrl_slot_off(SLOT_CB_ENTRY_BASE + i).
-                    let rm_off = dos::ctrl_slot_off(dos::SLOT_CB_ENTRY_BASE + i as u8);
-                    regs.rcx = (regs.rcx & !0xFFFF) | dos::CTRL_STUB_SEG as u64;
+                    let rm_off = dos::ControlSlot::Callback(i as u8).offset();
+                    regs.rcx = (regs.rcx & !0xFFFF) | dos::ROM_SEG as u64;
                     regs.rdx = (regs.rdx & !0xFFFF) | rm_off as u64;
                     regs.clear_flag32(eflags::CF_FLAG);
                 }
@@ -691,12 +670,10 @@ fn dpmi_api_inner<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>
         // CX:DX = real-mode callback address to free
         0x0304 => {
             let dpmi = dos.dpmi.as_mut().unwrap();
-            let off = regs.rdx as u16;
-            let cb_base = dos::ctrl_slot_off(dos::SLOT_CB_ENTRY_BASE);
-            let cb_end = dos::ctrl_slot_off(dos::SLOT_CB_ENTRY_END);
-            if off >= cb_base && off < cb_end {
-                let idx = ((off - cb_base) / 2) as usize;
-                dpmi.callbacks[idx] = None;
+            if regs.rcx as u16 == dos::ROM_SEG
+                && let Some(dos::ControlSlot::Callback(idx)) = dos::ControlSlot::from_offset(regs.rdx as u16)
+            {
+                dpmi.callbacks[idx as usize] = None;
                 regs.clear_flag32(eflags::CF_FLAG);
             } else {
                 regs.set_flag32(eflags::CF_FLAG);
@@ -837,33 +814,6 @@ fn dpmi_api_inner<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>
         // AX=0A00h — Get Vendor-Specific API Entry Point (not supported)
         0x0A00 => {
             regs.set_flag32(eflags::CF_FLAG);
-        }
-        // AX=0305h — Get State Save/Restore Addresses
-        // AX=0 means "no client buffer needed"; host keeps state internally.
-        // Matches CWSDPMI (exphdlr.c:1145). A non-zero size is a semantic
-        // signal to clients that changes their setup path even if they never
-        // call the routine.
-        0x0305 => {
-            regs.rax &= !0xFFFF;
-            // Real-mode save/restore: the control view of the stub array.
-            regs.rbx = (regs.rbx & !0xFFFF) | dos::CTRL_STUB_SEG as u64;
-            regs.rcx = (regs.rcx & !0xFFFF) | dos::ctrl_slot_off(dos::SLOT_SAVE_RESTORE) as u64;
-            // Protected-mode save/restore entry in the special-stub segment.
-            regs.rsi = (regs.rsi & !0xFFFF) | super::mode_transitions::SPECIAL_STUB_SEL as u64;
-            regs.rdi = (regs.rdi & !0xFFFF_FFFF)
-                | (dos::STUB_BASE + dos::slot_offset(dos::SLOT_SAVE_RESTORE) as u32) as u64;
-            regs.clear_flag32(eflags::CF_FLAG);
-        }
-        // AX=0306h — Get Raw Mode Switch Addresses
-        // Returns real-to-PM and PM-to-real switch entry points
-        0x0306 => {
-            // BX:CX = real-to-PM entry point (control view of the stub array)
-            regs.rbx = (regs.rbx & !0xFFFF) | dos::CTRL_STUB_SEG as u64;
-            regs.rcx = (regs.rcx & !0xFFFF) | dos::ctrl_slot_off(dos::SLOT_RAW_REAL_TO_PM) as u64;
-            // SI:(E)DI = PM-to-real entry in the special-stub segment.
-            regs.rsi = (regs.rsi & !0xFFFF) | super::mode_transitions::SPECIAL_STUB_SEL as u64;
-            regs.rdi = (regs.rdi & !0xFFFFFFFF) | (dos::STUB_BASE + dos::slot_offset(dos::SLOT_PM_TO_REAL) as u32) as u64;
-            regs.clear_flag32(eflags::CF_FLAG);
         }
         // AX=0507h — Set Page Attributes (DPMI 1.0)
         // All our memory is committed, so this is a no-op.

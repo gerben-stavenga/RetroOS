@@ -125,15 +125,18 @@ pub(super) fn set_desc_limit(desc: &mut u64, limit: u32) {
 /// post-construction step out of `DosState::new()` lets that large state be
 /// returned directly into its destination instead of duplicated on the
 /// kernel stack.
-pub(in crate::kernel::dos) fn install_kernel_ldt_slots<A: crate::Core>(dos: &mut thread::DosState<A>) {
+pub(in crate::kernel::dos) fn install_kernel_ldt_slots<A: crate::Core>(
+    machine: &mut A,
+    dos: &mut thread::DosState<A>,
+) {
     // Reserve + install each kernel slot.
     let mark = |dos: &mut thread::DosState<A>, idx: usize, desc: u64| {
         dos.ldt[idx] = desc;
         dos.ldt_alloc[idx / 32] |= 1 << (idx % 32);
     };
-    mark(dos, mode_transitions::VECTOR_STUB_LDT_IDX,  make_code_desc_ex(0, 0x0FFF, false));
-    mark(dos, mode_transitions::SPECIAL_STUB_LDT_IDX, make_code_desc_ex(0, 0x0FFF, false));
-    mark(dos, LOW_MEM_LDT_IDX,      make_data_desc_ex(0, 0xFFFFF, false));
+    mark(dos, mode_transitions::ROM_LDT_IDX, make_code_desc_ex(dos::ROM_BASE, 0xFFFF, false));
+    mark(dos, mode_transitions::DPMI_CODE_LDT_IDX, make_code_desc_ex(mode_transitions::DPMI_HOST_BASE, 0x00FF_FFFF, true));
+    mark(dos, LOW_MEM_LDT_IDX,      make_data_desc_ex(0, 0xFFFFF, true));
     // Both PM aliases at the same base — SP value is offset-portable across
     // the three views (PM16/PM32/VM86 paragraph) of the same physical buffer.
     let host_base = dos::host_stack_base();
@@ -143,17 +146,7 @@ pub(in crate::kernel::dos) fn install_kernel_ldt_slots<A: crate::Core>(dos: &mut
     // `enter_pm_psp_view` fills PSP_LDT_IDX on each RM→PM transition.
     dos.ldt_alloc[PSP_LDT_IDX / 32] |= 1 << (PSP_LDT_IDX % 32);
 
-    reset_pm_vectors(dos);
-}
-
-/// Fill `dos.pm_vectors` with the default `vector_stub` entries. Each vector
-/// traps to its own CD 31 slot in the vector-stub segment; `vector_stub_reflect`
-/// then reflects the interrupt to the real-mode IVT. Called from thread init
-/// and from the EXEC path so a child never inherits a DPMI parent's hooks.
-pub(in crate::kernel::dos) fn reset_pm_vectors<A: crate::Core>(dos: &mut thread::DosState<A>) {
-    for i in 0..256 {
-        dos.pm_vectors[i] = (mode_transitions::VECTOR_STUB_SEL, dos::STUB_BASE + (i as u32) * 2);
-    }
+    super::super::dosabi::reset_pm_vectors_mem(machine);
 }
 
 // ── LDT bitmap helpers — operate on the thread-wide `dos.ldt`/`ldt_alloc` ──

@@ -13,8 +13,11 @@ const SLAVE_DATA: u16 = 0xA1;
 /// End of Interrupt command
 const EOI: u8 = 0x20;
 
-/// IRQ offset in IDT (IRQ0 = interrupt 32)
-pub const IRQ_OFFSET: u8 = 32;
+/// Unified hardware interrupt range at the top of the IDT (`0xE0..=0xFF`, 32 vectors):
+///   - `0xE0..=0xEF` (0..16) : legacy 8259 PIC / IOAPIC IRQs 0..15 + LAPIC timer (0xE0)
+///   - `0xF0..=0xFE` (16..31): kernel MSI sources (15 sources)
+///   - `0xFF`        (31)    : LAPIC spurious interrupt vector
+pub const IRQ_OFFSET: u8 = 0xE0;
 
 // ============================================================================
 // IRQ event queue
@@ -25,10 +28,16 @@ pub const IRQ_OFFSET: u8 = 32;
 /// constructs and queues these.
 pub use arch_abi::Irq;
 
-/// Private IDT range reserved for kernel MSI sources. These gates are DPL0,
-/// unlike the guest-callable software-interrupt range below them.
-pub const MSI_VECTOR_BASE: u8 = 0xF8;
-pub const MSI_SOURCE_COUNT: u8 = 7;
+/// Kernel MSI sources immediately follow the 16 ISA/IOAPIC IRQs inside the
+/// unified `0xE0..=0xFF` hardware-interrupt range.
+pub const MSI_VECTOR_BASE: u8 = IRQ_OFFSET + 16;
+pub const MSI_SOURCE_COUNT: u8 = 15;
+
+/// True when `vector` lies in the unified hardware-interrupt range (`0xE0..=0xFE`,
+/// excluding the `0xFF` LAPIC spurious vector handled in `entry.rs`).
+pub const fn is_hardware_irq(vector: u64) -> bool {
+    vector >= IRQ_OFFSET as u64 && vector < LAPIC_SPURIOUS_VECTOR as u64
+}
 
 /// Device-owned input sink installed during boot. Core retains no input data.
 #[thread_local]

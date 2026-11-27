@@ -100,6 +100,7 @@ pub struct VifMap {
 }
 
 impl VifMap {
+    #[allow(dead_code)]
     pub(in crate::kernel::dos) fn suspend(&mut self) -> SuspendedVif {
         SuspendedVif { active: self.active.take() }
     }

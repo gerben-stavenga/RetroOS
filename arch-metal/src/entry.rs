@@ -195,7 +195,11 @@ fn dispatch(stack: &mut StackFrame, from_64: bool) -> bool {
         // this trap's CPU-pushed portion — a same-ring trap pushes no
         // SS/ESP, so Raw32's esp/ss slots and the bytes beyond line up
         // with it. Dump the words so the panic names the bad frame.
-        if !from_64 && !(raw_int_num == 14 || (32..=47).contains(&raw_int_num)) {
+        #[cfg(not(feature = "kvm"))]
+        let is_hw_irq = crate::irq::is_hardware_irq(raw_int_num);
+        #[cfg(feature = "kvm")]
+        let is_hw_irq = raw_int_num == arch_abi::vm::INTERRUPT_VECTOR as u64;
+        if !from_64 && !(raw_int_num == 14 || is_hw_irq) {
             let p = unsafe { core::ptr::addr_of!(stack.raw32.raw.esp) };
             lib::compact_println!("ring0 fault: words above the trap frame (iret-target frame):");
             for i in 0..10 {

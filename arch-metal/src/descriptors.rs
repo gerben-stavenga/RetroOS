@@ -162,6 +162,18 @@ impl IdtEntry32 {
             offset_high: (handler >> 16) as u16,
         }
     }
+
+    /// 32-bit Ring-3 trap gate (`0xEF`: P=1, DPL=3, type=0xF) targeting a Ring-3
+    /// code selector directly (same-privilege `INT` with zero Ring-0 transition).
+    fn user_trap_gate(selector: u16, offset: u32) -> Self {
+        Self {
+            offset_low: offset as u16,
+            selector,
+            zero: 0,
+            type_attr: 0xEF,
+            offset_high: (offset >> 16) as u16,
+        }
+    }
 }
 
 /// 64-bit IDT entry (16 bytes)
@@ -275,10 +287,12 @@ unsafe fn setup_vm86_bitmaps(tss: *mut Tss) {
         // guest reports "could not detect FM chip". (Was passed through for
         // music-write perf when a real OPL existed; the per-write trap cost is
         // fine and emulation requires the trap.)
-        // Interrupt redirection: only INT 31h traps to monitor.
-        // All other intercepted INTs (20h, 21h, 28h, 2Eh, 2Fh) go through IVT
-        // to stubs that call INT 31h, which then traps here.
+        // Interrupt redirection: INT 31h (kernel/DPMI) and TOGGLE_VM86_VECTOR
+        // (Ring-0 PM <-> VM86 toggle) trap to the monitor; all other vectors
+        // reflect directly through the real-mode IVT.
         (*tss).int_redir[(0x31 / 8) as usize] |= 1 << (0x31 % 8);
+        let toggle = arch_abi::vm::TOGGLE_VM86_VECTOR as usize;
+        (*tss).int_redir[toggle / 8] |= 1 << (toggle % 8);
     }
 }
 
@@ -461,24 +475,33 @@ pub fn setup_descriptor_tables(arch_stack_top: u32) {
         // GDT[GDT_TSS64_HI] stays null (base bits 63:32 = 0 for <4GB)
 
         // Setup 32-bit IDT entries (256 vectors)
-        // 0x00-0x1F: CPU exceptions (DPL=0), except 3 (#BP/INT3) and 4 (#OF/INTO)
-        //            which are DPL=3 so user `INT3`/`INTO` can reach them. Vector
-        //            5 (#BR) is CPU-raised by BOUND and stays DPL=0.
-        // 0x20-0x2F: PIC IRQs (DPL=0)
-        // 0x30-0xF7: user-callable (DPL=3) — includes 0x80 syscall, 0x31 DPMI,
-        //             0xF0 VM86 stubs
-        // 0xF8-0xFE: kernel-only MSI vectors; 0xFF: LAPIC spurious vector
+        // 0x00-0x13: CPU exceptions (DPL=0), except 3 (#BP/INT3) and 4 (#OF/INTO)
+        //            which are DPL=3 Ring-0 gates.
+        // 0x14-0xDF: Ring-3 trap gates targeting `USER_INT_SEL : (v * 8)` —
+        //            direct Ring-3 -> Ring-3 dispatch (0 kernel traps / 0 VM exits).
+        // 0xE0-0xFF: unified hardware interrupts (DPL=0):
+        //            0xE0-0xEF PIC/IOAPIC IRQs 0..15, 0xF0-0xFE MSI, 0xFF LAPIC spurious
         if crate::smp::current_core_id() == 0 {
+            let user_start = arch_abi::vm::USER_INT_VEC_START as usize;
+            let user_end = arch_abi::vm::USER_INT_VEC_END as usize;
+            let toggle_vec = arch_abi::vm::TOGGLE_VM86_VECTOR as usize;
             let vector_base_32 = int_vector.as_ptr() as u32;
             for i in 0..256 {
-                let dpl = if i == 3 || i == 4 || (0x30..0xF8).contains(&i) { 3 } else { 0 };
-                let handler = vector_base_32 + (i as u32) * 8;
-                IDT32.entries[i] = IdtEntry32::interrupt_gate(handler, dpl);
+                if (user_start..user_end).contains(&i) && i != 0x80 {
+                    IDT32.entries[i] = IdtEntry32::user_trap_gate(
+                        arch_abi::vm::USER_INT_SEL,
+                        (i as u32) * 8,
+                    );
+                } else {
+                    let dpl = if i == 3 || i == 4 || i == 0x80 || i == toggle_vec { 3 } else { 0 };
+                    let handler = vector_base_32 + (i as u32) * 8;
+                    IDT32.entries[i] = IdtEntry32::interrupt_gate(handler, dpl);
+                }
             }
 
-            // Setup 64-bit IDT entries (same vector table, same DPL policy)
+            // Setup 64-bit IDT entries (64-bit Linux uses SYSCALL; keep Ring-0 gates).
             for i in 0..256 {
-                let dpl = if i == 3 || i == 4 || (0x30..0xF8).contains(&i) { 3 } else { 0 };
+                let dpl = if i == 3 || i == 4 || (user_start..user_end).contains(&i) { 3 } else { 0 };
                 let handler = vector_base_32 + (i as u32) * 8;
                 IDT64.entries[i] = IdtEntry64::interrupt_gate(handler, dpl);
             }
@@ -665,6 +688,48 @@ pub fn seg_base(sel: u16) -> u32 {
 pub fn seg_is_32(sel: u16) -> bool {
     if sel == 0 { return true; }
     read_descriptor(sel) & (1u64 << 54) != 0
+}
+
+#[inline]
+fn desc_is_pm16_code_with_base(desc: u64, base: u32) -> bool {
+    // Present(47) | DPL=3(45..46) | S=1(44) | Executable(43), and D=0 (16-bit, bit 54).
+    const REQUIRED: u64 = (1 << 47) | (3 << 45) | (1 << 44) | (1 << 43);
+    const MASK: u64 = REQUIRED | (1 << 54);
+    if (desc & MASK) != REQUIRED {
+        return false;
+    }
+    let b0 = ((desc >> 16) & 0xFFFF) as u32;
+    let b1 = ((desc >> 32) & 0xFF) as u32;
+    let b2 = ((desc >> 56) & 0xFF) as u32;
+    (b0 | (b1 << 16) | (b2 << 24)) == base
+}
+
+/// True if `sel` is a present Ring-3 16-bit code descriptor with linear base `base`.
+pub(crate) fn is_pm16_code_sel_with_base(sel: u16, base: u32) -> bool {
+    sel != 0 && desc_is_pm16_code_with_base(read_descriptor(sel), base)
+}
+
+/// Scan the active LDT for a present Ring-3 16-bit code selector whose base is `base`.
+pub(crate) fn find_pm16_code_sel(base: u32) -> Option<u16> {
+    let g = unsafe { GDT[GDT_LDT] };
+    if g.access & 0x80 == 0 {
+        return None;
+    }
+    let ldt_base = u32::from(g.base_low)
+        | (u32::from(g.base_mid) << 16)
+        | (u32::from(g.base_high) << 24);
+    let limit = u32::from(g.limit_low) | (u32::from(g.granularity & 15) << 16);
+    let limit = if g.granularity & 0x80 != 0 { (limit << 12) | 4095 } else { limit };
+    let count = ((limit as usize) + 1) / 8;
+    for idx in 1..count {
+        let desc = unsafe {
+            core::ptr::read_unaligned(ldt_base.wrapping_add((idx * 8) as u32) as *const u64)
+        };
+        if desc_is_pm16_code_with_base(desc, base) {
+            return Some(((idx as u16) << 3) | 4 | 3);
+        }
+    }
+    None
 }
 
 // =============================================================================

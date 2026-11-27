@@ -34,22 +34,18 @@ pub(crate) use self::files::{dfs_create_path, dfs_open_existing};
 pub(crate) use self::clock::dos_to_unix_datetime;
 #[allow(unused_imports)]
 pub(crate) use self::lowmem::{
-    CTRL_STUB_SEG, JftFull, PSP_JFT_LEN, SLOT_CB_ENTRY_BASE, SLOT_CB_ENTRY_END,
-    SLOT_CB_ENTRY_LAST, SLOT_EXCEPTION_RET, SLOT_EXCEPTION_RET_V10, SLOT_KBD_INTERCEPT_RETURN,
-    SLOT_MOUSE_CB_RET, SLOT_PMDOS_INT10, SLOT_PMDOS_INT21, SLOT_PMDOS_INT33, SLOT_PM_TO_REAL,
-    SLOT_RAW_REAL_TO_PM, SLOT_RESUME, SLOT_RESUME_CONTINUATION, SLOT_SAVE_RESTORE,
-    SLOT_VBE_PM, SLOT_VBE_WINDOW, STUB_BASE, STUB_SEG, ctrl_slot_off, slot_offset, vbe_window_ptr,
-    SLOT_IPX, SLOT_IPX_RETURN,
+    CALLBACK_COUNT, ControlSlot, JftFull, PSP_JFT_LEN, ROM_BASE, ROM_CTRL_COUNT, ROM_CTRL_OFF,
+    ROM_HLT_OFF, ROM_IRET_OFF, ROM_SEG, ROM_VEC_COUNT, ROM_VEC_OFF, dpmi_chain_off,
+    is_default_pm_vector, read_all_pm_vectors, read_pm_vector, reset_pm_vectors_mem,
+    set_dpmi_client_use32, vbe_window_ptr, vector_slot_off, write_all_pm_vectors, write_pm_vector,
 };
 #[allow(unused_imports)]
 pub(super) use self::clock::{cmos_date, rtc_ticks_today, rtc_time};
 #[allow(unused_imports)]
 pub(super) use self::exec::{Loaded, ParentRef, is_mz_exe, load_com, load_exe};
 #[allow(unused_imports)]
-pub(super) use self::int21::{dispatch_synchronous_rm_int21, int21_is_synchronous};
-#[allow(unused_imports)]
 pub(super) use self::lowmem::{
-    ENV_PARAS, EXC_STACK_SLOT, EXC_STACK_TOP, Psp, STUB_INT, VBE_MODE_LIST_CAPACITY,
+    ENV_PARAS, EXC_STACK_SLOT, EXC_STACK_TOP, Psp, VBE_MODE_LIST_CAPACITY,
     boot_parent_with_env, boot_psp_seg, font_8x14_addr, font_8x16_addr, font_8x8_addr,
     heap_start, host_stack_base, host_stack_empty_sp, host_stack_size, rm_stack_align_offset,
     rm_stack_base, rm_stack_seg, rm_stack_size, set_first_mcb_seg, setup_ivt,
@@ -65,7 +61,7 @@ use self::exec::{exec_replace, exec_return, fork_exec, int_2eh};
 
 use self::int21::int_21h;
 use self::exec::{return_to_psp_parent, terminate_resident};
-use self::lowmem::{SLOT_COUNTRY_UPCASE, SLOT_DPMI_ENTRY, SLOT_XMS, country_upcase};
+use self::lowmem::country_upcase;
 use self::mouse::int_33h;
 use self::multiplex::int_2fh;
 
@@ -80,12 +76,12 @@ use self::multiplex::int_2fh;
 /// VIF, and VIF is bit 9 of the saved EFLAGS.
 fn park_at_slot_resume<A: crate::Core>(_machine: &mut A, regs: &mut Regs) {
     if regs.mode() == crate::UserMode::VM86 {
-        machine::set_vm86_cs(regs, CTRL_STUB_SEG);
-        machine::set_vm86_ip(regs, ctrl_slot_off(SLOT_RESUME));
+        machine::set_vm86_cs(regs, ROM_SEG);
+        machine::set_vm86_ip(regs, ROM_HLT_OFF);
         regs.frame.rflags |= eflags::VIF_FLAG as u64;
     } else {
-        regs.set_cs32(super::mode_transitions::SPECIAL_STUB_SEL as u32);
-        regs.set_ip32(STUB_BASE + slot_offset(SLOT_RESUME) as u32);
+        regs.set_cs32(super::mode_transitions::ROM_SEL as u32);
+        regs.set_ip32(ROM_HLT_OFF as u32);
         let flags = machine::guest_flags_if_on(regs);
         machine::apply_guest_flags(regs, flags);
     }
@@ -137,8 +133,8 @@ fn suspend_dos_call<A: crate::Core>(
 
         // Rewrite this interrupt's own IRET target, then take the same normal
         // pop as every synchronous DOS call.
-        write_u16(machine, ss, sp, ctrl_slot_off(SLOT_RESUME));
-        write_u16(machine, ss, sp.wrapping_add(2), CTRL_STUB_SEG);
+        write_u16(machine, ss, sp, ROM_HLT_OFF);
+        write_u16(machine, ss, sp.wrapping_add(2), ROM_SEG);
         write_u16(machine, ss, sp.wrapping_add(4), flags | eflags::IF_FLAG as u16);
         finish_dos_call(machine, dos, regs);
         super::DosReturnFrame::Vm86 { ip, cs, flags }
@@ -298,7 +294,7 @@ fn dispatch_kernel_syscall<A: crate::Core>(
     (action, suspension)
 }
 
-/// Dispatch INT 31h from the stub array's VECTOR view (CS == `STUB_SEG`):
+/// Dispatch INT 31h from the stub array's VECTOR view (CS == `ROM_SEG`):
 /// slot index == INT vector, for all 256. The caller's INT pushed a
 /// FLAGS/CS/IP frame. Kernel-DOS vectors route to `dispatch_kernel_syscall`
 /// (with the CF/ZF flag dance); every other vector is the personality BIOS —
@@ -307,8 +303,8 @@ fn dispatch_kernel_syscall<A: crate::Core>(
 #[inline(never)]
 pub(super) fn rm_vector_dispatch<A: crate::Core>(machine: &mut A, bios_display: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>, kt: &mut thread::KernelThread<A>, dos: &mut thread::DosState<A>, regs: &mut Regs) -> thread::KernelAction {
     let ip = vm86_ip(regs);
-    debug_assert_eq!(vm86_cs(regs), STUB_SEG, "rm_vector_dispatch: CS must be STUB_SEG");
-    let vector = ((ip.wrapping_sub(2)) / 2) as u8;
+    debug_assert_eq!(vm86_cs(regs), ROM_SEG, "rm_vector_dispatch: CS must be ROM_SEG");
+    let vector = ip.wrapping_sub(ROM_VEC_OFF + 1) as u8;
 
     match vector {
         0x13 | 0x20 | 0x21 | 0x25 | 0x26 | 0x27 | 0x28 | 0x29 | 0x2E | 0x2F | 0x33 | 0x67 | 0x7A => {
@@ -364,7 +360,7 @@ pub(super) fn rm_vector_dispatch<A: crate::Core>(machine: &mut A, bios_display: 
 }
 
 /// Dispatch INT 31h from the stub array's CONTROL view (CS ==
-/// `CTRL_STUB_SEG`): the far-call entry points and continuation parks the
+/// `ROM_SEG`): the far-call entry points and continuation parks the
 /// kernel hands out. Slot = (IP - STUB_BASE - 2) / 2 — the same arithmetic
 /// as PM's `pm_stub_dispatch` over `SPECIAL_STUB_SEL`. Far-call entries
 /// (XMS, save/restore) have a CS/IP frame to pop; everything else either
@@ -373,80 +369,63 @@ pub(super) fn rm_vector_dispatch<A: crate::Core>(machine: &mut A, bios_display: 
 pub(super) fn rm_ctrl_dispatch<A: crate::Core>(
     machine: &mut A,
     bios_display: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
-    kt: &mut thread::KernelThread<A>,
+    _kt: &mut thread::KernelThread<A>,
     dos: &mut thread::DosState<A>,
     regs: &mut Regs,
+    slot: ControlSlot,
 ) -> thread::KernelAction {
-    let ip = vm86_ip(regs);
-    debug_assert_eq!(vm86_cs(regs), CTRL_STUB_SEG, "rm_ctrl_dispatch: CS must be CTRL_STUB_SEG");
-    let slot = ((ip.wrapping_sub(STUB_BASE as u16 + 2)) / 2) as u8;
+    debug_assert_eq!(vm86_cs(regs), ROM_SEG, "rm_ctrl_dispatch: CS must be ROM_SEG");
 
     let action = match slot {
-        SLOT_IPX => { super::ipx::api(machine, dos, regs); thread::KernelAction::Done }
-        SLOT_IPX_RETURN => { super::ipx::callback_return(machine, dos, regs); thread::KernelAction::Done }
-        SLOT_XMS => xms_dispatch(machine, dos, regs),
-        SLOT_DPMI_ENTRY => {
+        ControlSlot::Ipx => { super::ipx::api(machine, dos, regs); thread::KernelAction::Done }
+        ControlSlot::IpxReturn => { super::ipx::callback_return(machine, dos, regs); thread::KernelAction::Done }
+        ControlSlot::Xms => xms_dispatch(machine, dos, regs),
+        ControlSlot::DpmiEntry => {
             dpmi::dpmi_enter(machine, dos, regs);
             thread::KernelAction::Done
         }
-        SLOT_RESUME_CONTINUATION => {
-            // Single continuation return. An attached RmCallStruct selects
-            // register-block exchange; otherwise this restores the saved state.
+        ControlSlot::ResumeContinuation => {
             mode_transitions::resume_continuation_from_stub(machine, dos, regs);
             thread::KernelAction::Done
         }
-        SLOT_RAW_REAL_TO_PM => {
-            dpmi::raw_switch_real_to_pm(machine, dos, regs);
+        ControlSlot::Callback(cb_idx) => {
+            dpmi::callback_entry(machine, dos, regs, cb_idx as usize);
             thread::KernelAction::Done
         }
-        SLOT_CB_ENTRY_BASE..=SLOT_CB_ENTRY_LAST => {
-            let cb_idx = (slot - SLOT_CB_ENTRY_BASE) as usize;
-            dpmi::callback_entry(machine, dos, regs, cb_idx);
-            thread::KernelAction::Done
-        }
-        SLOT_SAVE_RESTORE => {
-            // AX=0305 announces buffer size = 0 to the client, so the
-            // save/restore procedures are NOPs (matches CWSDPMI's
-            // STUB_NOP). The far-call return frame is popped below by
-            // the `matches!(slot, SLOT_XMS | SLOT_SAVE_RESTORE)` arm.
-            thread::KernelAction::Done
-        }
-        SLOT_VBE_WINDOW => {
+        ControlSlot::VbeWindow => {
             let ok = super::bios::vbe::vbe_window(
                 machine, bios_display, dos, regs,
             );
             regs.rax = (regs.rax & !0xFFFF) | if ok { 0x004F } else { 0x014F };
             thread::KernelAction::Done
         }
-        SLOT_COUNTRY_UPCASE => {
+        ControlSlot::CountryUpcase => {
             let ch = regs.rax as u8;
             regs.rax = (regs.rax & !0xFF) | country_upcase(ch) as u64;
             thread::KernelAction::Done
         }
-        SLOT_KBD_INTERCEPT_RETURN => {
+        ControlSlot::KbdInterceptReturn => {
             super::bios::keyboard::int09_intercept_return(machine, dos, regs);
             thread::KernelAction::Done
         }
-        SLOT_MOUSE_CB_RET => {
+        ControlSlot::MouseCbRet => {
             mouse_callback_return(machine, dos, regs);
             thread::KernelAction::Done
         }
-        SLOT_RESUME => {
-            // Compatibility fallback for an old in-memory stub image. New
-            // stubs use HLT and reach the same helper through KE::Hlt.
-            poll_suspended_call(machine, kt, dos, regs)
-        }
         _ => {
-            lib::compact_panic!("VM86: INT 31h unknown control slot {:#04x} CS:IP={:04x}:{:#06x}",
-                slot, CTRL_STUB_SEG, ip);
+            lib::compact_panic!("VM86: unexpected PM-only ROM control slot {} CS:IP={:04x}:{:#06x}",
+                slot.id(), ROM_SEG, vm86_ip(regs));
         }
     };
 
-    // Far-call entries that return to their caller: pop the CALL FAR's
-    // CS/IP. Mode-switching stubs (DPMI entry, raw switch, callbacks)
-    // replace all regs; SLOT_RESUME/SLOT_RESUME_CONTINUATION own their
-    // unwind — skip.
-    if matches!(slot, SLOT_XMS | SLOT_SAVE_RESTORE | SLOT_VBE_WINDOW | SLOT_COUNTRY_UPCASE | SLOT_IPX) {
+    // Far-call entries that return to their caller: pop the CALL FAR's CS/IP.
+    if matches!(
+        slot,
+        ControlSlot::Xms
+            | ControlSlot::VbeWindow
+            | ControlSlot::CountryUpcase
+            | ControlSlot::Ipx
+    ) {
         let ret_ip = vm86_pop(machine, regs);
         let ret_cs = vm86_pop(machine, regs);
         set_vm86_ip(regs, ret_ip);

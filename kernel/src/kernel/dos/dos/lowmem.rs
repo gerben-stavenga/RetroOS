@@ -141,7 +141,10 @@ impl Psp {
     }
     /// Install a command-tail at PSP[0x80] (length byte + bytes + CR).
     pub fn set_cmdline<A: crate::Core>(machine: &mut A, psp_seg: u16, tail: &[u8]) {
-        let n = tail.len().min(126);
+        // `0x0D` terminates a DOS PSP command tail; callers like DN's loader
+        // sometimes include the trailing CR in the length byte, which otherwise
+        // leaks `\r` into the child's argv.
+        let n = tail.iter().position(|&b| b == 0x0D).unwrap_or(tail.len()).min(126);
         let base = Self::base(psp_seg);
         machine.write::<u8>((base + core::mem::offset_of!(Self, cmdline_len)) as u64, n as u8);
         let cmd = base + core::mem::offset_of!(Self, cmdline);
@@ -237,16 +240,52 @@ pub(super) struct CdromDeviceHeader {
 }
 const _: () = assert!(core::mem::size_of::<CdromDeviceHeader>() == 22);
 
+/// Single entry in the guest-visible PM interrupt vector table at `0x0500`.
+/// Laid out as `[off: u32, sel: u16, _pad: u16]` so Ring-3 `dpmi_host` can
+/// read/write `0204h`/`0205h` and dispatch PM hooks directly via `GS = LOW_MEM_SEL`.
+#[repr(C, packed)]
+#[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct PmVectorEntry {
+    pub off: u32,
+    pub sel: u16,
+    pub _pad: u16,
+}
+const _: () = assert!(core::mem::size_of::<PmVectorEntry>() == 8);
+
 /// Fixed kernel-owned region in conventional memory.
 ///
-/// The CD 31 stub array, the *system program* (a Program — env + PSP — that
-/// stands in for COMMAND.COM; its env carries the master COMSPEC/PATH, its
-/// PSP self-references to terminate the parent chain), the LoL → SFT chain
+/// The *system program* (a Program — env + PSP — that stands in for
+/// COMMAND.COM; its env carries the master COMSPEC/PATH, its PSP
+/// self-references to terminate the parent chain), the LoL → SFT chain
 /// DJGPP's fstat walks, the CDS array some programs read, and a private
 /// IRQ-reflect stack so BIOS handlers don't trample the user's stack.
+/// Executable trap stubs live in the read-only BIOS ROM at `0xF0000..0xFFFFF`.
 #[repr(C, packed)]
 pub(super) struct LowMem {
-    stubs:     [[u8; 2]; 256],        // 0x500
+    /// Guest-visible PM interrupt vector table (`0x0500..0x0CFF`, 2 KiB).
+    /// Single source of truth shared between Ring-3 `dpmi_host` (`0204h`/`0205h`
+    /// and direct PM hook dispatch) and kernel (`INT 21h AH=25h/35h`, IRQs).
+    pm_vectors: [PmVectorEntry; 256],
+    /// `1` when the active DPMI client is 32-bit (`client_use32`), `0` for 16-bit.
+    /// Placed at `0x0D00` so Ring-3 `dpmi_host` can choose PM16 vs PM32 frames.
+    dpmi_client_use32: u8,
+    /// `1` when kernel `forced_tf` (`TF_DELAY`/`TF_LEARNING`) is projected
+    /// without guest `user_tf`, so Ring-3 `dpmi_vec_common` strips `TF` from
+    /// the hardware-pushed `EFLAGS` IRET frame at `0x0D01`.
+    dpmi_forced_tf: u8,
+    /// Current LIFO top of `rm_stack` (`0x0D02`) used by Ring-3 `dpmi_host`
+    /// `0300h`/`0301h`/`0302h` calls across `toggle_vm86`.
+    dpmi_rm_sp: u16,
+    /// Scratch stack top (`0x0D04`, = `0x0D30`) for raw mode switches (`0306h`).
+    dpmi_toggle_sp: u16,
+    /// Far-jump scratch (`0x0D06..0x0D0B`: `off32` + `sel16`) for `0306h`.
+    dpmi_jmp_off: u32,
+    dpmi_jmp_sel: u16,
+    /// Active `RmCallFrame` offset (`0x0D0C`) for `0300h`/`0301h`/`0302h` return.
+    dpmi_active_frame: u16,
+    _dpmi_pad1: u16,
+    /// 32-byte scratch stack (`0x0D10..0x0D2F`, top `0x0D30`) for `0306h`.
+    dpmi_toggle_stack: [u8; 32],
     /// Bootstrap sentinel PSP. Acts as the parent_psp / chain terminator
     /// for the very first program loaded (and as a fixed segment we hand
     /// out as a parent reference for cross-AS fork+exec where the actual
@@ -298,6 +337,10 @@ pub(super) struct LowMem {
     /// leaves ample headroom, incl. LIFO-nested excursions. Paragraph-aligned
     /// because `host_stack` precedes it and is a multiple of 16 in size.
     rm_stack: [u8; RM_STACK_SIZE],
+    /// Dedicated RM stack for Ring-3 `dpmi_host` (`0300h`/`0301h`/`0302h` via
+    /// `toggle_vm86`), disjoint from `rm_stack` so kernel HW-IRQ reflection
+    /// cannot overwrite active Ring-3 `RmCallFrame`s.
+    dpmi_rm_stack: [u8; RM_STACK_SIZE],
 
     /// The video BIOS "static functionality table" (16 bytes) that INT 10h
     /// AH=1Bh points its caller at. On a real machine this lives in the video
@@ -313,17 +356,118 @@ pub(super) struct LowMem {
 
     /// Copyable 32-bit VBE entry points published by INT 10h AX=4F0Ah.
     vbe_pm_interface: [u8; super::super::bios::vbe::VBE_PM_INTERFACE.len()],
-
-    /// Guest-readable copies of the standard VGA ROM fonts. The substitute
-    /// BIOS publishes these through INT 10h AX=1130h and points INT 43h at the
-    /// font selected by the current mode. The low half of 8x8 is additionally
-    /// mirrored at IBM's hardcoded `F000:FA6E` address for old software which
-    /// bypasses both interfaces.
-    font_8x8: [u8; 256 * 8],
-    font_8x14: [u8; 256 * 14],
-    font_8x16: [u8; 256 * 16],
 }
+const _: () = assert!(core::mem::offset_of!(LowMem, pm_vectors) == 0);
+const _: () = assert!(core::mem::offset_of!(LowMem, dpmi_client_use32) == 0x800);
+const _: () = assert!(core::mem::offset_of!(LowMem, dpmi_rm_sp) == 0x802);
+const _: () = assert!(core::mem::offset_of!(LowMem, dpmi_toggle_sp) == 0x804);
+const _: () = assert!(core::mem::offset_of!(LowMem, dpmi_jmp_off) == 0x806);
+const _: () = assert!(core::mem::offset_of!(LowMem, dpmi_jmp_sel) == 0x80A);
+const _: () = assert!(core::mem::offset_of!(LowMem, dpmi_active_frame) == 0x80C);
+const _: () = assert!(core::mem::offset_of!(LowMem, dpmi_toggle_stack) == 0x810);
+const _: () = assert!(core::mem::offset_of!(LowMem, boot_psp) % 16 == 0);
 const _: () = assert!(LOW_MEM_BASE as usize + core::mem::size_of::<LowMem>() <= 0x1_0000);
+
+/// Offset in `DPMI_CODE_SEL` (`USER_INT_SEL`) for Ring-3 chainable default BIOS/DOS
+/// handlers (`dpmi_chain_table` at `0x0808..0x0837`).
+pub(crate) const fn dpmi_chain_off(vector: u8) -> Option<u32> {
+    match vector {
+        0x16 => Some(0x0808),
+        0x1A => Some(0x0810),
+        0x1C => Some(0x0818),
+        0x28 => Some(0x0820),
+        0x4B => Some(0x0828),
+        0x21 => Some(0x0830),
+        _ => None,
+    }
+}
+
+/// Default `(sel, off)` for PM interrupt `vector`.
+pub(crate) const fn default_pm_vector(vector: u8) -> (u16, u32) {
+    if vector != 0x21 {
+        if let Some(off) = dpmi_chain_off(vector) {
+            return (crate::kernel::dos::mode_transitions::DPMI_CODE_SEL, off);
+        }
+    }
+    (crate::kernel::dos::mode_transitions::ROM_SEL, vector_slot_off(vector) as u32)
+}
+
+/// True if `(sel, off)` is the host's default (unhooked) PM handler for `vector`.
+pub(crate) const fn is_default_pm_vector(vector: u8, sel: u16, off: u32) -> bool {
+    if sel == crate::kernel::dos::mode_transitions::ROM_SEL
+        && off == vector_slot_off(vector) as u32
+    {
+        return true;
+    }
+    if let Some(chain_off) = dpmi_chain_off(vector) {
+        if sel == crate::kernel::dos::mode_transitions::DPMI_CODE_SEL && off == chain_off {
+            return true;
+        }
+    }
+    false
+}
+
+/// Read `(sel, off)` for PM interrupt `vector` from `LowMem::pm_vectors`.
+pub(crate) fn read_pm_vector<A: crate::Core>(machine: &A, vector: u8) -> (u16, u32) {
+    let addr = LOW_MEM_BASE as u64 + (vector as u64) * 8;
+    let off = machine.read::<u32>(addr);
+    let sel = machine.read::<u16>(addr + 4);
+    (sel, off)
+}
+
+/// Write `(sel, off)` for PM interrupt `vector` into `LowMem::pm_vectors`.
+pub(crate) fn write_pm_vector<A: crate::Core>(
+    machine: &mut A,
+    vector: u8,
+    sel: u16,
+    off: u32,
+) {
+    let addr = LOW_MEM_BASE as u64 + (vector as u64) * 8;
+    machine.write::<PmVectorEntry>(addr, PmVectorEntry { off, sel, _pad: 0 });
+}
+
+/// Snapshot all 256 PM interrupt vectors from `LowMem::pm_vectors` (on EXEC).
+pub(crate) fn read_all_pm_vectors<A: crate::Core>(machine: &A) -> [(u16, u32); 256] {
+    let mut out = [(0u16, 0u32); 256];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = read_pm_vector(machine, i as u8);
+    }
+    out
+}
+
+/// Restore all 256 PM interrupt vectors into `LowMem::pm_vectors` (on EXEC return).
+pub(crate) fn write_all_pm_vectors<A: crate::Core>(
+    machine: &mut A,
+    vecs: &[(u16, u32); 256],
+) {
+    let mut entries = [PmVectorEntry::default(); 256];
+    for (i, &(sel, off)) in vecs.iter().enumerate() {
+        entries[i] = PmVectorEntry { off, sel, _pad: 0 };
+    }
+    machine.copy_to(LOW_MEM_BASE as u64, bytemuck::bytes_of(&entries));
+}
+
+/// Fill `LowMem::pm_vectors` with default entries and clear `dpmi_client_use32`.
+pub(crate) fn reset_pm_vectors_mem<A: crate::Core>(machine: &mut A) {
+    let mut entries = [PmVectorEntry::default(); 256];
+    for (i, entry) in entries.iter_mut().enumerate() {
+        let (sel, off) = default_pm_vector(i as u8);
+        *entry = PmVectorEntry { off, sel, _pad: 0 };
+    }
+    machine.copy_to(LOW_MEM_BASE as u64, bytemuck::bytes_of(&entries));
+    set_dpmi_client_use32(machine, false);
+    let rm_top = (LOW_MEM_BASE + core::mem::offset_of!(LowMem, dpmi_rm_stack) as u32 + RM_STACK_SIZE as u32) as u16;
+    machine.write::<u16>((LOW_MEM_BASE + core::mem::offset_of!(LowMem, dpmi_rm_sp) as u32) as u64, rm_top);
+    let toggle_top = (LOW_MEM_BASE + core::mem::offset_of!(LowMem, dpmi_toggle_stack) as u32 + 32) as u16;
+    machine.write::<u16>((LOW_MEM_BASE + core::mem::offset_of!(LowMem, dpmi_toggle_sp) as u32) as u64, toggle_top);
+    machine.write::<u16>((LOW_MEM_BASE + core::mem::offset_of!(LowMem, dpmi_active_frame) as u32) as u64, 0);
+}
+
+/// Publish the active DPMI client's bitness (`client_use32`) to `LowMem`.
+pub(crate) fn set_dpmi_client_use32<A: crate::Core>(machine: &mut A, use32: bool) {
+    let addr = LOW_MEM_BASE as u64 + core::mem::offset_of!(LowMem, dpmi_client_use32) as u64;
+    machine.write::<u8>(addr, u8::from(use32));
+}
 
 /// Locked PM stack size (see `LowMem::host_stack`).
 const HOST_STACK_SIZE: usize = 4096;
@@ -363,17 +507,23 @@ pub(in crate::kernel::dos) fn set_first_mcb_seg<A: crate::Core>(machine: &mut A,
     machine.write::<u16>((lm_field(core::mem::offset_of!(LowMem, first_mcb_seg))) as u64, seg);
 }
 
-/// Linear addresses of the substitute BIOS's guest-readable ROM-font copies.
-pub(in crate::kernel::dos) fn font_8x8_addr() -> u32 {
-    LOW_MEM_BASE + core::mem::offset_of!(LowMem, font_8x8) as u32
+/// Linear addresses of the VGA ROM fonts in the `0xF000` BIOS ROM
+/// (`0xFC000..0xFE5FF`, 3 pages). Moved out of `LowMem` to free ~9.5 KiB of
+/// conventional memory below 640 KiB.
+pub(crate) const ROM_FONT_8X8_OFF: u16 = 0xC000;
+pub(crate) const ROM_FONT_8X14_OFF: u16 = 0xC800;
+pub(crate) const ROM_FONT_8X16_OFF: u16 = 0xD600;
+
+pub(in crate::kernel::dos) const fn font_8x8_addr() -> u32 {
+    ROM_BASE + ROM_FONT_8X8_OFF as u32
 }
 
-pub(in crate::kernel::dos) fn font_8x14_addr() -> u32 {
-    LOW_MEM_BASE + core::mem::offset_of!(LowMem, font_8x14) as u32
+pub(in crate::kernel::dos) const fn font_8x14_addr() -> u32 {
+    ROM_BASE + ROM_FONT_8X14_OFF as u32
 }
 
-pub(in crate::kernel::dos) fn font_8x16_addr() -> u32 {
-    LOW_MEM_BASE + core::mem::offset_of!(LowMem, font_8x16) as u32
+pub(in crate::kernel::dos) const fn font_8x16_addr() -> u32 {
+    ROM_BASE + ROM_FONT_8X16_OFF as u32
 }
 
 /// Linear address of the video static functionality table (see
@@ -398,33 +548,112 @@ pub(in crate::kernel::dos) fn vbe_pm_interface_addr() -> u32 {
     address
 }
 
-pub(crate) const STUB_BASE: u32 = LOW_MEM_BASE;
-pub(crate) const STUB_SEG: u16 = (LOW_MEM_BASE >> 4) as u16;
+/// Real-mode segment and linear base of the synthetic BIOS ROM (`0xF0000..0xFFFFF`).
+pub(crate) const ROM_SEG: u16 = 0xF000;
+pub(crate) const ROM_BASE: u32 = (ROM_SEG as u32) << 4;
+/// Shared 1-byte `0xCC` (INT3) trap table in ROM (`0xFFE70..0xFFFAF`):
+/// 256 default interrupt vector slots followed by 64 control/PMDOS/callback slots.
+pub(crate) const ROM_VEC_OFF: u16 = 0xFE70;
+pub(crate) const ROM_VEC_COUNT: u16 = 256;
+pub(crate) const ROM_CTRL_OFF: u16 = 0xFF70;
+pub(crate) const ROM_CTRL_COUNT: u16 = 64;
+/// Real `IRET` (`0xCF`) dummy handler in ROM (`0xFFFB0`).
+pub(crate) const ROM_IRET_OFF: u16 = 0xFFB0;
+/// Suspended-call `HLT` park (`F4 F4`) in ROM (`0xFFFB1..0xFFFB2`).
+pub(crate) const ROM_HLT_OFF: u16 = 0xFFB1;
 
-/// RM alias segment for the CONTROL view of the stub array. The ONE 256-slot
-/// `CD 31` array serves two namespaces, separated purely by how its bytes are
-/// addressed — the RM twin of PM's `SPECIAL_STUB_SEL` vs `VECTOR_STUB_SEL`
-/// selectors aliasing the same array:
-///
-///   vector view:  `STUB_SEG:vector*2`             — IVT entries; slot == INT
-///                 vector for all 256 (kernel-DOS redirects and the
-///                 personality BIOS alike)
-///   control view: `CTRL_STUB_SEG:STUB_BASE+slot*2` — far-call entry points
-///                 the kernel hands out (XMS, DPMI entry, RM callbacks,
-///                 resume/continuation parks)
-///
-/// Same bytes, same trap; CS alone says which namespace, so control-slot
-/// numbering can never collide with vector numbering. CTRL_STUB_SEG = 0 makes
-/// the control-view offset equal the linear address — the same arithmetic the
-/// PM stub selectors use (their base is 0 too), so PM and RM control
-/// addresses differ only in the segment/selector half. Segment 0 is never a
-/// program's code segment, so the CS discrimination in `syscall` is
-/// unambiguous.
-pub(crate) const CTRL_STUB_SEG: u16 = 0x0000;
+/// ROM offset of default interrupt vector `vector` (`0xFE70 + vector`).
+pub(crate) const fn vector_slot_off(vector: u8) -> u16 {
+    ROM_VEC_OFF + vector as u16
+}
 
-/// Control-view IP for a slot (= the linear address of its stub bytes).
-pub(crate) const fn ctrl_slot_off(slot: u8) -> u16 {
-    STUB_BASE as u16 + slot_offset(slot)
+/// Number of real-mode DPMI callback slots allocated in the ROM control table.
+pub(crate) const CALLBACK_COUNT: usize = 15;
+const CB_BASE_ID: u8 = 4;
+const CB_END_ID: u8 = CB_BASE_ID + CALLBACK_COUNT as u8 - 1;
+
+/// Typed ROM control, PMDOS, and callback `0xCC` trap slots (`0xFFF70..0xFFFAF`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ControlSlot {
+    Xms,
+    DpmiEntry,
+    ResumeContinuation,
+    Callback(u8),
+    MouseCbRet,
+    VbeWindow,
+    KbdInterceptReturn,
+    CountryUpcase,
+    Ipx,
+    IpxReturn,
+    VbePm,
+    PmdosInt10,
+    PmdosInt33,
+    ExceptionRetV10,
+    PmdosInt21,
+    ExceptionRet,
+}
+
+impl ControlSlot {
+    pub(crate) const fn id(self) -> u8 {
+        match self {
+            Self::Xms => 0x00,
+            Self::DpmiEntry => 0x01,
+            Self::ResumeContinuation => 0x02,
+            Self::Callback(i) => CB_BASE_ID + i,
+            Self::MouseCbRet => 0x13,
+            Self::VbeWindow => 0x14,
+            Self::KbdInterceptReturn => 0x15,
+            Self::CountryUpcase => 0x16,
+            Self::Ipx => 0x17,
+            Self::IpxReturn => 0x18,
+            Self::VbePm => 0x19,
+            Self::PmdosInt10 => 0x1A,
+            Self::PmdosInt33 => 0x1B,
+            Self::ExceptionRetV10 => 0x1C,
+            Self::PmdosInt21 => 0x1D,
+            Self::ExceptionRet => 0x1F,
+        }
+    }
+
+    pub(crate) const fn from_id(id: u8) -> Option<Self> {
+        match id {
+            0x00 => Some(Self::Xms),
+            0x01 => Some(Self::DpmiEntry),
+            0x02 => Some(Self::ResumeContinuation),
+            CB_BASE_ID..=CB_END_ID => Some(Self::Callback(id - CB_BASE_ID)),
+            0x13 => Some(Self::MouseCbRet),
+            0x14 => Some(Self::VbeWindow),
+            0x15 => Some(Self::KbdInterceptReturn),
+            0x16 => Some(Self::CountryUpcase),
+            0x17 => Some(Self::Ipx),
+            0x18 => Some(Self::IpxReturn),
+            0x19 => Some(Self::VbePm),
+            0x1A => Some(Self::PmdosInt10),
+            0x1B => Some(Self::PmdosInt33),
+            0x1C => Some(Self::ExceptionRetV10),
+            0x1D => Some(Self::PmdosInt21),
+            0x1F => Some(Self::ExceptionRet),
+            _ => None,
+        }
+    }
+
+    /// ROM offset of this slot (`0xFF70 + id`).
+    pub(crate) const fn offset(self) -> u16 {
+        ROM_CTRL_OFF + self.id() as u16
+    }
+
+    /// Decode a ROM control slot from its entry offset (`0xFF70..0xFFB0`).
+    pub(crate) const fn from_offset(offset: u16) -> Option<Self> {
+        if offset < ROM_CTRL_OFF { return None; }
+        let delta = offset - ROM_CTRL_OFF;
+        if delta >= ROM_CTRL_COUNT { return None; }
+        Self::from_id(delta as u8)
+    }
+
+    /// Packed real-mode far pointer `(ROM_SEG << 16) | offset`.
+    pub(crate) const fn rm_far_ptr(self) -> u32 {
+        ((ROM_SEG as u32) << 16) | (self.offset() as u32)
+    }
 }
 /// Offset within SYSPSP of the INDOS flag byte (permanently zero).
 /// Placed in the "command tail" area since the system PSP never runs.
@@ -490,126 +719,148 @@ pub(in crate::kernel::dos) fn rm_stack_align_offset() -> u16 {
 /// time, not baked into a static struct.
 pub(in crate::kernel::dos) const ENV_PARAS: u16 = 32;       // = 512 bytes (DOS5 typical /E:512)
 
-// ── Stub vector / slot assignments ─────────────────────────────────────
-// Slot N at offset N*2 from STUB_SEG. After CD 31, IP = N*2+2, slot = (IP-2)/2.
-// VM86 traps via TSS bitmap bit 31h; PM fires INT 31h directly (DPL=3).
-pub(in crate::kernel::dos) const STUB_INT: u8 = 0x31;
-pub(super) const SLOT_XMS: u8 = 0x00;
-pub(super) const SLOT_DPMI_ENTRY: u8 = 0x01;
-pub(crate) const SLOT_RAW_REAL_TO_PM: u8 = 0x03;
-pub(crate) const SLOT_CB_ENTRY_BASE: u8 = 0x04;
-// Exclusive end. Stops at 0x13 because slot 0x13 collides with INT 13h
-// (disk service) — the callback range MUST NOT shadow any IVT-redirected
-// INT vector (INT 0x13 / 0x20 / 0x21 / 0x25 / 0x26 / 0x28 / 0x2E / 0x2F /
-// 0x67). 15 callbacks at slots 0x04..0x12.
-pub(crate) const SLOT_CB_ENTRY_END: u8 = 0x13;
-// Inclusive last callback slot (== SLOT_CB_ENTRY_END - 1); used for the match
-// range so it reads as `0x04..=0x12` rather than an exclusive end one short of
-// the separate `SLOT_MOUSE_CB_RET`.
-pub(crate) const SLOT_CB_ENTRY_LAST: u8 = SLOT_CB_ENTRY_END - 1;
-/// Handler RETFs to this slot. `mouse_callback_return` restores the
-/// bracket-saved GP regs (HostContinuation doesn't cover them) and then
-/// unwinds the INT 33h callback via the standard continuation path.
-pub(crate) const SLOT_MOUSE_CB_RET: u8 = 0x14;
-/// VBE ModeInfoBlock.WinFuncPtr. This is RetroOS code, not a firmware pointer:
-/// the far-call convention is Function 05h's BX/DX register ABI, while the
-/// control-slot dispatcher routes the operation to the current process VGA.
-pub(crate) const SLOT_VBE_WINDOW: u8 = 0x15;
-/// Return point for the INT 15h/AH=4Fh hook invoked by BIOS INT 9.
-pub(crate) const SLOT_KBD_INTERCEPT_RETURN: u8 = 0x16;
-/// INT 21h/AH=38h country-information case-map far-call entry.
-pub(super) const SLOT_COUNTRY_UPCASE: u8 = 0x17;
-pub(crate) const SLOT_IPX: u8 = 0x18;
-pub(crate) const SLOT_IPX_RETURN: u8 = 0x19;
-
 /// DOS country-info case map for the active guest code page.
 pub(super) fn country_upcase(ch: u8) -> u8 {
     lib::codepage::current_codepage().uppercase(ch)
 }
 
 pub(crate) const fn vbe_window_ptr() -> u32 {
-    ctrl_slot_off(SLOT_VBE_WINDOW) as u32
+    ControlSlot::VbeWindow.rm_far_ptr()
 }
-/// Return target for guest calls chained through the native video ROM.
-/// Generic block-and-retry resume slot. A syscall that can't complete
-/// synchronously (e.g. AH=08 with no key in the buffer) stores a continuation
-/// in `dos.suspended_calls` and returns its interrupt to this stub. Each
-/// event-loop iteration re-traps here, the dispatcher re-invokes the
-/// closure; completion enters its stored return target directly. The original
-/// soft-interrupt frame was already popped on the initial return to this stub.
-pub(crate) const SLOT_RESUME: u8 = 0x76;
-pub(crate) const SLOT_SAVE_RESTORE: u8 = 0xFD;
-/// DPMI 0.9 exception RETF target. Handler installed via Function
-/// 0203H pops the FAR-call return at the bottom of the spec frame and
-/// lands here; kernel reads handler-modified faulting fields from the
-/// 0.9 portion (at +00..+1FH in the frame) and discards the rest.
-pub(crate) const SLOT_EXCEPTION_RET: u8 = 0xFE;
-/// DPMI 1.0 expanded-frame exception RETF target. Handler installed
-/// via Function 0212H/0213H does `ADD (E)SP, 0x20; RETF` to skip past
-/// the 0.9 portion and pops the FAR-call return at the +20H slot of
-/// the expanded frame, landing here; kernel reads handler-modified
-/// faulting fields from the 1.0 expanded portion (at +20H..+57H).
-pub(crate) const SLOT_EXCEPTION_RET_V10: u8 = 0xFB;
-pub(crate) const SLOT_PM_TO_REAL: u8 = 0xFF;
-/// PMDOS INT 21 short-circuit. When `dpmi.pm_dos` is set (16-bit DPMI
-/// clients by default), `pm_vectors[0x21]` points here instead of the
-/// generic vector stub. The CD 31 traps to `pmdos_int21_handler` which
-/// runs the DOS INT 21 dispatcher with PM regs intact (no mode switch),
-/// then pops the frame `deliver_pm_int` planted on the client's PM stack. `seg_offset()` sees `regs.mode() == PM` and resolves DS:DX via
-/// LDT base lookup — so high-memory PM-block buffers (the case Borland's
-/// `dpmiload` hits) are addressed correctly without bounce buffering.
-pub(crate) const SLOT_PMDOS_INT21: u8 = 0xFC;
-/// PM INT 33h (mouse) direct-service slot. `dpmi_enter` points
-/// `pm_vectors[0x33]` here for every DPMI client so a PM `int 33h` is
-/// serviced in protected mode with PM regs intact, rather than reflected to
-/// real mode. This is what lets `int_33h` see `regs.mode() == PM` (so AX=0Ch
-/// records `cb_is_pm`) and read `ES:DX` as a real selector:offset. The RM-side
-/// INT 33h still routes through STUB_SEG slot 0x33 (the IVT redirect).
-pub(crate) const SLOT_PMDOS_INT33: u8 = 0xFA;
-/// PM INT 10h direct service; see [`pmdos_int10_handler`].
-pub(crate) const SLOT_PMDOS_INT10: u8 = 0xF9;
-/// Direct 32-bit far-call service for the relocatable VBE PM interface.
-pub(crate) const SLOT_VBE_PM: u8 = 0xF8;
-/// Single continuation return target. Reflected INTs, explicit DPMI RM calls,
-/// PM callback returns, and PM IRQ unwind all land here after their far return
-/// or IRET. `mode_transitions::resume_continuation_from_stub` pops the captured
-/// HostContinuation; an attached RmCallStruct address selects register-block
-/// exchange.
-pub(crate) const SLOT_RESUME_CONTINUATION: u8 = 0x02;
 
-pub(crate) const fn slot_offset(slot: u8) -> u16 { (slot as u16) * 2 }
+/// Complete 64 KiB BIOS ROM image (`0xF0000..0xFFFFF`), page-aligned in kernel
+/// `.rodata` so bare-metal maps these pages directly (shared RO+X, zero copy),
+/// while hosted maps a single shared backing allocated once in direct RAM:
+///   - `0x0000..`       : 16-bit C real-mode BIOS handlers + `BiosRomHeader`
+///   - `0xC000..0xE5FF` : full VGA 8x8, 8x14, and 8x16 character tables
+///   - `0xFA6E..0xFE6D` : IBM hardcoded low-128 8x8 font mirror
+///   - `0xFE70..0xFFAF` : 320 x `0xCC` shared trap table (256 vec + 64 ctrl)
+///   - `0xFFB0..0xFFB2` : `0xCF` (`rom_iret`), `F4 F4` (`rom_hlt_park`)
+///   - `0xFFF5..0xFFFE` : `"01/01/95"` BIOS date, `0xFC` PC/AT model ID
+#[repr(C, align(4096))]
+struct BiosRomImage([u8; 0x1_0000]);
+
+static BIOS_ROM_IMAGE: BiosRomImage = BiosRomImage(*include_bytes!(env!("RETROOS_BIOS_RM")));
+
+fn rom_header_u16(index: usize) -> u16 {
+    let off = index * 2;
+    u16::from_le_bytes([BIOS_ROM_IMAGE.0[off], BIOS_ROM_IMAGE.0[off + 1]])
+}
+
+fn shared_bios_rom_ptr() -> core::ptr::NonNull<u8> {
+    #[cfg(target_arch = "x86")]
+    {
+        // Bare-metal: map the page-aligned kernel `.rodata` pages directly.
+        core::ptr::NonNull::new(BIOS_ROM_IMAGE.0.as_ptr() as *mut u8).unwrap()
+    }
+    #[cfg(not(target_arch = "x86"))]
+    {
+        // Hosted (KVM/interp): guest physical backing must live in direct RAM;
+        // allocate and populate the 16 shared ROM pages once for all processes.
+        use core::sync::atomic::{AtomicPtr, Ordering};
+        static BACKING: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
+        let ptr = BACKING.load(Ordering::Acquire);
+        if !ptr.is_null() {
+            return core::ptr::NonNull::new(ptr).unwrap();
+        }
+        let alloc = crate::kernel::phys_mm::alloc_shared_pages(16);
+        unsafe {
+            core::ptr::copy_nonoverlapping(BIOS_ROM_IMAGE.0.as_ptr(), alloc.as_ptr(), 0x1_0000);
+        }
+        match BACKING.compare_exchange(core::ptr::null_mut(), alloc.as_ptr(), Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => alloc,
+            Err(existing) => core::ptr::NonNull::new(existing).unwrap(),
+        }
+    }
+}
+
+/// Shared 32-bit Ring-3 DOS personality DLL image mapped RO+X at `0xBF00_0000`.
+const DOS_DLL_RAW: &[u8] = include_bytes!(env!("RETROOS_DOS_DLL"));
+const DOS_DLL_PAGES: usize = DOS_DLL_RAW.len().div_ceil(4096);
+const DOS_DLL_PADDED_LEN: usize = DOS_DLL_PAGES * 4096;
+
+#[repr(C, align(4096))]
+struct DosDllImage([u8; DOS_DLL_PADDED_LEN]);
+
+static DOS_DLL_IMAGE: DosDllImage = {
+    let mut buf = [0u8; DOS_DLL_PADDED_LEN];
+    let mut i = 0;
+    while i < DOS_DLL_RAW.len() {
+        buf[i] = DOS_DLL_RAW[i];
+        i += 1;
+    }
+    DosDllImage(buf)
+};
+
+fn shared_dos_dll_ptr() -> core::ptr::NonNull<u8> {
+    #[cfg(target_arch = "x86")]
+    {
+        core::ptr::NonNull::new(DOS_DLL_IMAGE.0.as_ptr() as *mut u8).unwrap()
+    }
+    #[cfg(not(target_arch = "x86"))]
+    {
+        use core::sync::atomic::{AtomicPtr, Ordering};
+        static BACKING: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
+        let ptr = BACKING.load(Ordering::Acquire);
+        if !ptr.is_null() {
+            return core::ptr::NonNull::new(ptr).unwrap();
+        }
+        let alloc = crate::kernel::phys_mm::alloc_shared_pages(DOS_DLL_PAGES);
+        unsafe {
+            core::ptr::copy_nonoverlapping(DOS_DLL_IMAGE.0.as_ptr(), alloc.as_ptr(), DOS_DLL_PADDED_LEN);
+        }
+        match BACKING.compare_exchange(core::ptr::null_mut(), alloc.as_ptr(), Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => alloc,
+            Err(existing) => core::ptr::NonNull::new(existing).unwrap(),
+        }
+    }
+}
 
 pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, regs: &mut Regs) {
-    // Fill the stub array with `CD 31` so any slot reached by an IVT entry
-    // (or PM CALL FAR) traps to STUB_INT and the slot dispatcher.
-    let stubs = lm_field(core::mem::offset_of!(LowMem, stubs));
-    for i in 0..256 {
-        machine.write::<[u8; 2]>((stubs + i * 2) as u64, [0xCD, STUB_INT]);
+    // Map the shared 64 KiB pure-16-bit BIOS ROM image at 0xF0000..0xFFFFF (16 pages, RO+X).
+    debug_assert_eq!(rom_header_u16(0), 0xB105, "bios_rom.bin magic mismatch");
+    // Map the shared 32-bit Ring-3 DOS personality DLL at 0xBF00_0000 (RO+X)
+    // and its 16 KiB per-process private RW stack/state at 0xBF80_0000.
+    let dll_vpage = (crate::kernel::dos::mode_transitions::DPMI_HOST_BASE as usize) / 4096;
+    unsafe {
+        crate::kernel::platform::map_shared_ro_pages(machine, dll_vpage, shared_dos_dll_ptr(), DOS_DLL_PAGES);
     }
-    // A blocked DOS operation must stop executing guest instructions until
-    // the event loop polls it again. HLT traps uniformly in VM86 and PM and
-    // avoids turning a modeled CD delay into millions of nested INT 31h
-    // entries. The second byte is another HLT for defensive fall-through;
-    // `poll_suspended_call` rewinds to byte zero while still waiting.
-    machine.write::<[u8; 2]>(
-        (stubs + SLOT_RESUME as usize * 2) as u64,
-        [0xF4, 0xF4],
-    );
+    let dll_data_base = crate::kernel::dos::mode_transitions::DOS_DLL_DATA_BASE;
+    let dll_data_pages = crate::kernel::dos::mode_transitions::DOS_DLL_DATA_PAGES;
+    crate::kernel::memory::fresh(machine, (dll_data_base as usize) / 4096, dll_data_pages);
+    machine.write::<u32>(dll_data_base as u64, dll_data_base + (dll_data_pages as u32) * 4096);
+
+    reset_pm_vectors_mem(machine);
+    let rom_start_page = (ROM_BASE as usize) / 4096;
+    unsafe {
+        crate::kernel::platform::map_shared_ro_pages(machine, rom_start_page, shared_bios_rom_ptr(), 16);
+    }
 
     // DOS always sees the Rust substitute BIOS. Native firmware is a private
     // implementation detail of BiosDisplayWorkspace and is never entered in
     // a personality's address space.
     crate::kernel::dos::bios::install(machine);
 
-    // HW IRQ vectors are substitute-BIOS entries too. `raise_pending` delivers
-    // through the PM vector table when required; real-mode delivery reaches
-    // the same Rust vector stubs.
+    // Wire pure guest-local VM86 ROM handlers (still in segment ROM_SEG so
+    // `ivt_seg != ROM_SEG` hook detection remains exact).
+    for &(int_num, off) in &[
+        (0x11u8, rom_header_u16(1)),
+        (0x12u8, rom_header_u16(2)),
+        (0x16u8, rom_header_u16(3)),
+        (0x1Au8, rom_header_u16(4)),
+        (0x1Cu8, ROM_IRET_OFF),
+        (0x28u8, ROM_IRET_OFF),
+        (0x4Bu8, ROM_IRET_OFF),
+    ] {
+        write_u16(machine, 0, (int_num as u32) * 4, off);
+        write_u16(machine, 0, (int_num as u32) * 4 + 2, ROM_SEG);
+    }
 
     // Hook the DOS/BIOS soft INTs we intercept so guest CD nn lands in our
-    // dispatcher (slot index = INT vector).
-    for &int_num in &[0x13u8, 0x20, 0x21, 0x25, 0x26, 0x28, 0x29, 0x2E, 0x2F, 0x33, 0x67, 0x7A] {
-        write_u16(machine, 0, (int_num as u32) * 4, slot_offset(int_num));
-        write_u16(machine, 0, (int_num as u32) * 4 + 2, STUB_SEG);
+    // ROM trap table (`0xF000:FE70 + int_num`).
+    for &int_num in &[0x13u8, 0x20, 0x21, 0x25, 0x26, 0x29, 0x2E, 0x2F, 0x33, 0x67, 0x7A] {
+        write_u16(machine, 0, (int_num as u32) * 4, vector_slot_off(int_num));
+        write_u16(machine, 0, (int_num as u32) * 4 + 2, ROM_SEG);
     }
 
     setup_lol_sft(machine, regs);
