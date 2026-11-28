@@ -16,45 +16,6 @@ rust_library(
     ] + panic_strategy(),
 )
 
-# 16-bit real-mode/VM86 bridge packed into BIOS.ROM at 0xFB800.
-genrule(
-    name = "rm_bridge_ld",
-    srcs = ["rm_bridge.ld"],
-    outs = ["rm_bridge.generated.ld"],
-    cmd = "cp $< $@",
-)
-
-rust_binary(
-    name = "rm_bridge_elf",
-    srcs = ["rm_bridge.rs"],
-    crate_name = "rm_bridge",
-    edition = "2024",
-    deps = [":dos_abi"],
-    compile_data = [":rm_bridge_ld"],
-    rustc_flags = [
-        "-Cpanic=abort",
-        "-Crelocation-model=static",
-        "-Clink-self-contained=+linker",
-        "-Clinker-flavor=ld.lld",
-        "-Clinker=rust-lld",
-        "-Clink-arg=-T$(location :rm_bridge_ld)",
-        "-Clink-arg=-nostdlib",
-        "-Clink-arg=-no-pie",
-    ],
-)
-
-genrule(
-    name = "rm_bridge_bin_target",
-    srcs = [":rm_bridge_elf"],
-    outs = ["rm_bridge.bin"],
-    cmd = "objcopy -O binary $< $@",
-)
-
-retro_platform_files(
-    name = "rm_bridge_bin",
-    dep = ":rm_bridge_bin_target",
-)
-
 # 32-bit flat Ring-3 DOS personality DLL (no_std Rust, linked at 0xBF00_0000).
 genrule(
     name = "dos_dll_ld",
@@ -102,24 +63,26 @@ genrule(
     cmd = "cp $< $@",
 )
 
-# Complete 64 KiB BIOS ROM image (0xF0000..0xFFFFF): pure 16-bit RM/VM86 ROM
-# (Open Watcom bios_rom.c, 0xFB800 rm_bridge, VGA fonts, trap table, date/ID).
+# Complete 64 KiB BIOS ROM image (0xF0000..0xFFFFF): pure 16-bit Open Watcom
+# (bios_rom.c + rm_bridge.asm at 0xFB800, VGA fonts, trap table, date/ID).
 genrule(
     name = "bios_rom",
     srcs = [
         "bios_rom.c",
+        "rm_bridge.asm",
         "pack_bios_rom.py",
-        ":rm_bridge_bin",
         "//lib:src/vga_fonts.rs",
         "@open_watcom//:c_runtime",
     ],
     outs = ["BIOS.ROM"],
     tools = [
+        "@open_watcom//:binl64/wasm",
         "@open_watcom//:binl64/wcc",
         "@open_watcom//:binl64/wlink",
     ],
     cmd = """
         set -euo pipefail
+        WASM=$$(realpath $(location @open_watcom//:binl64/wasm))
         WCC=$$(realpath $(location @open_watcom//:binl64/wcc))
         WLINK=$$(realpath $(location @open_watcom//:binl64/wlink))
         WATCOM=$$(dirname $$(dirname "$$WCC"))
@@ -128,6 +91,7 @@ genrule(
         TMP=$$(mktemp -d)
         trap 'rm -rf "$$TMP"' EXIT
         "$$WCC" -q -ms -2 -os -s -zl -zu -bt=dos -fo="$$TMP/bios_rom.obj" $(location bios_rom.c)
+        "$$WASM" -q -3 -fo="$$TMP/rm_bridge.obj" $(location rm_bridge.asm)
         "$$WLINK" option quiet option nodefaultlibs format dos \
             output raw offset=0xF0000 \
             order \
@@ -137,9 +101,15 @@ genrule(
                 clname DATA \
             file "$$TMP/bios_rom.obj" \
             name "$$TMP/bios_code.bin"
+        "$$WLINK" option quiet option nodefaultlibs format dos \
+            output raw offset=0xF0000 \
+            order \
+                clname RMBRIDGE segaddr=0xF000 \
+            file "$$TMP/rm_bridge.obj" \
+            name "$$TMP/rm_bridge.bin"
         python3 $(location pack_bios_rom.py) \
             "$$TMP/bios_code.bin" \
-            $(location :rm_bridge_bin) \
+            "$$TMP/rm_bridge.bin" \
             $(location //lib:src/vga_fonts.rs) \
             "$@"
     """,

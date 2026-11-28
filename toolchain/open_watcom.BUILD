@@ -1,6 +1,7 @@
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "binl64/wasm",
     "binl64/wcc",
     "binl64/wcl",
     "binl64/wcc386",

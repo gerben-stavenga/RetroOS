@@ -55,7 +55,8 @@ def main() -> None:
         raise ValueError(f"bios_code.bin ({len(code)} B) overlaps rm_bridge at 0x{ROM_RM_BRIDGE_OFF:X}")
 
     with open(bridge_path, "rb") as f:
-        bridge = f.read()
+        raw_bridge = f.read()
+    bridge = raw_bridge[ROM_RM_BRIDGE_OFF:] if len(raw_bridge) > ROM_RM_BRIDGE_OFF else b""
     if len(bridge) < 0x80:
         raise ValueError(f"rm_bridge.bin ({len(bridge)} B) unexpectedly small")
     if ROM_RM_BRIDGE_OFF + len(bridge) > ROM_FONT_8X8_OFF:

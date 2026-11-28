@@ -1,0 +1,207 @@
+; 16-bit real-mode / VM86 bridge linked directly into BIOS.ROM at F000:B800.
+;
+; Assembled with Open Watcom WASM (`wasm -q -3`) and linked alongside bios_rom.c
+; into a single 64 KiB BIOS.ROM image — no Rust `.code16` naked_asm! needed.
+;
+; Fixed entry points (matched by lib/dos/abi.rs):
+;   0B800h: rm_retf16        - 16-bit RETF for DPMI 0305h (RM / PM16)
+;   0B804h: rm_toggle_vm86   - symmetric PM16 <-> VM86 flip (INT DFh; RETD)
+;   0B808h: rm_raw_pm_to_rm  - DPMI 0306h raw PM -> RM switch
+;   0B840h: rm_raw_rm_to_pm  - DPMI 0306h raw RM -> PM switch
+;   0B880h: rm_call_16       - DPMI 0300h/0301h/0302h RM call bridge
+;   0B970h: rm_vm86_xms      - XMS 3.0 FAR CALL -> DOS.DLL
+;   0B978h: rm_vm86_int67    - EMS INT 67h -> DOS.DLL
+;   0B980h: rm_vm86_int21    - DOS INT 21h -> DOS.DLL
+;   0B988h: rm_vm86_int2f    - DOS INT 2Fh -> DOS.DLL
+;   0B990h: rm_from_dll_16   - return trampoline from DOS.DLL -> VM86
+
+.386p
+
+LOW_MEM_SEL           EQU 002Fh
+USER_INT_SEL          EQU 003Fh
+DLL_RAW_RM_TO_PM_OFF  EQU 0840h
+DLL_RM_CALL_DONE_OFF  EQU 0848h
+DLL_VM86_ENTRY_OFF    EQU 0850h
+DPMI_JMP_OFF          EQU 0D06h
+DPMI_ACTIVE_FRAME     EQU 0D0Ch
+DPMI_TOGGLE_STACK_TOP EQU 0D30h
+
+RMBRIDGE SEGMENT USE16 'RMBRIDGE'
+ASSUME CS:RMBRIDGE
+
+    ORG 0B800h
+rm_retf16:
+    retf
+
+    ORG 0B804h
+rm_toggle_vm86:
+    int 0DFh
+    ret
+
+    ORG 0B808h
+rm_raw_pm_to_rm:
+    ror eax, 16
+    mov ax, LOW_MEM_SEL
+    mov ss, ax
+    mov esp, DPMI_TOGGLE_STACK_TOP
+    ror eax, 16
+    mov word ptr ss:[DPMI_JMP_OFF], di
+    mov word ptr ss:[DPMI_JMP_OFF + 2], si
+    call rm_toggle_vm86
+    mov ds, ax
+    mov es, cx
+    mov ss, dx
+    mov sp, bx
+    db  65h, 0FFh, 2Eh     ; jmp far gs:[DPMI_JMP_OFF]
+    dw  DPMI_JMP_OFF
+
+    ORG 0B840h
+rm_raw_rm_to_pm:
+    ror eax, 16
+    xor ax, ax
+    mov ss, ax
+    mov sp, DPMI_TOGGLE_STACK_TOP
+    ror eax, 16
+    call rm_toggle_vm86
+    db  0EAh               ; jmp far USER_INT_SEL:DLL_RAW_RM_TO_PM_OFF
+    dw  DLL_RAW_RM_TO_PM_OFF
+    dw  USER_INT_SEL
+
+    ORG 0B880h
+rm_call_16:
+    call rm_toggle_vm86
+    mov bp, sp
+    ; Save the caller's virtual IF (bit 9 of VM86 PUSHF under VME/monitor)
+    ; so rm_call_ret_16 restores it before toggling back to PM.
+    pushf
+    pop word ptr ds:[bp + 4Ah]
+    cmp word ptr ds:[bp + 30h], 0
+    je  short rc_use_cur_ss
+    mov ss, word ptr ds:[bp + 30h]
+    mov sp, word ptr ds:[bp + 2Eh]
+rc_use_cur_ss:
+    cmp byte ptr ds:[bp + 38h], 0
+    jnz short rc_is_retf
+    push word ptr ds:[bp + 20h]
+rc_is_retf:
+    push cs
+    push offset rm_call_ret_16
+    push word ptr ds:[bp + 36h]
+    push word ptr ds:[bp + 34h]
+    push word ptr ds:[bp + 32h]
+    mov es, word ptr ds:[bp + 22h]
+    mov fs, word ptr ds:[bp + 26h]
+    mov gs, word ptr ds:[bp + 28h]
+    mov eax, dword ptr ds:[bp + 1Ch]
+    mov ecx, dword ptr ds:[bp + 18h]
+    mov edx, dword ptr ds:[bp + 14h]
+    mov ebx, dword ptr ds:[bp + 10h]
+    mov esi, dword ptr ds:[bp + 04h]
+    mov edi, dword ptr ds:[bp + 00h]
+    push word ptr ds:[bp + 24h]
+    mov ebp, dword ptr ds:[bp + 08h]
+    pop ds
+    iret
+
+rm_call_ret_16:
+    pushf
+    push ds
+    push ebp
+    xor bp, bp
+    mov ds, bp
+    mov bp, word ptr ds:[DPMI_ACTIVE_FRAME]
+    mov dword ptr ds:[bp + 00h], edi
+    mov dword ptr ds:[bp + 04h], esi
+    mov dword ptr ds:[bp + 10h], ebx
+    mov dword ptr ds:[bp + 14h], edx
+    mov dword ptr ds:[bp + 18h], ecx
+    mov dword ptr ds:[bp + 1Ch], eax
+    mov word ptr ds:[bp + 22h], es
+    mov word ptr ds:[bp + 26h], fs
+    mov word ptr ds:[bp + 28h], gs
+    pop dword ptr ds:[bp + 08h]
+    pop word ptr ds:[bp + 24h]
+    pop word ptr ds:[bp + 20h]
+    xor ax, ax
+    mov ss, ax
+    mov sp, bp
+    ; Restore the PM caller's virtual IF before toggling back to PM.
+    push word ptr ds:[bp + 4Ah]
+    popf
+    call rm_toggle_vm86
+    db  0EAh               ; jmp far USER_INT_SEL:DLL_RM_CALL_DONE_OFF
+    dw  DLL_RM_CALL_DONE_OFF
+    dw  USER_INT_SEL
+
+    ORG 0B970h
+rm_vm86_xms:
+    db  66h, 6Ah, 0FEh     ; push dword 0FEh
+    jmp short rm_to_dll_16
+
+    ORG 0B978h
+rm_vm86_int67:
+    db  66h, 6Ah, 67h      ; push dword 67h
+    jmp short rm_to_dll_16
+
+    ORG 0B980h
+rm_vm86_int21:
+    db  66h, 6Ah, 21h      ; push dword 21h
+    jmp short rm_to_dll_16
+
+    ORG 0B988h
+rm_vm86_int2f:
+    db  66h, 6Ah, 2Fh      ; push dword 2Fh
+    jmp short rm_to_dll_16
+
+    ORG 0B990h
+rm_from_dll_16:
+    call rm_toggle_vm86
+    mov ss, dx
+    mov sp, bx
+    test ax, ax
+    jz  short fd_iret
+    cmp ax, 1
+    je  short fd_retf
+    mov bp, sp
+    mov word ptr ss:[bp + 40], ax
+    pop gs
+    pop fs
+    pop es
+    pop ds
+    popad
+    ret 2
+fd_iret:
+    pop gs
+    pop fs
+    pop es
+    pop ds
+    popad
+    add sp, 4
+    iret
+fd_retf:
+    pop gs
+    pop fs
+    pop es
+    pop ds
+    popad
+    add sp, 4
+    retf
+
+rm_to_dll_16:
+    pushad
+    push ds
+    push es
+    push fs
+    push gs
+    mov dx, ss
+    mov bx, sp
+    xor ax, ax
+    mov ss, ax
+    mov sp, DPMI_TOGGLE_STACK_TOP
+    call rm_toggle_vm86
+    db  0EAh               ; jmp far USER_INT_SEL:DLL_VM86_ENTRY_OFF
+    dw  DLL_VM86_ENTRY_OFF
+    dw  USER_INT_SEL
+
+RMBRIDGE ENDS
+END
