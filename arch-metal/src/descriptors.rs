@@ -475,19 +475,24 @@ pub fn setup_descriptor_tables(arch_stack_top: u32) {
         // GDT[GDT_TSS64_HI] stays null (base bits 63:32 = 0 for <4GB)
 
         // Setup 32-bit IDT entries (256 vectors)
-        // 0x00-0x13: CPU exceptions (DPL=0), except 3 (#BP/INT3) and 4 (#OF/INTO)
-        //            which are DPL=3 Ring-0 gates.
-        // 0x14-0xDF: Ring-3 trap gates targeting `USER_INT_SEL : (v * 8)` —
-        //            direct Ring-3 -> Ring-3 dispatch (0 kernel traps / 0 VM exits).
-        // 0xE0-0xFF: unified hardware interrupts (DPL=0):
-        //            0xE0-0xEF PIC/IOAPIC IRQs 0..15, 0xF0-0xFE MSI, 0xFF LAPIC spurious
+        // - Active CPU exceptions (0x00..0x08, 0x0A..0x0E, 0x10, 0x13): Ring-0 gates
+        //   (DPL=0, except 3/#BP and 4/#OF which are DPL=3 Ring-0 gates).
+        // - Non-exception vectors below 0xE0 (0x09 obsolete, 0x0F reserved, 0x11 #AC
+        //   with CR0.AM=0, 0x12 #MC with CR4.MCE=0, and 0x14..0xDE except 0x80):
+        //   Ring-3 trap gates targeting `USER_INT_SEL : (v * 8)` — direct Ring-3 ->
+        //   Ring-3 dispatch (0 kernel traps / 0 VM exits).
+        // - 0x80 (Linux syscall) and 0xDF (TOGGLE_VM86): DPL=3 Ring-0 gates.
+        // - 0xE0-0xFF: unified hardware interrupts (DPL=0):
+        //   0xE0-0xEF PIC/IOAPIC IRQs 0..15, 0xF0-0xFE MSI, 0xFF LAPIC spurious.
         if crate::smp::current_core_id() == 0 {
             let user_start = arch_abi::vm::USER_INT_VEC_START as usize;
             let user_end = arch_abi::vm::USER_INT_VEC_END as usize;
             let toggle_vec = arch_abi::vm::TOGGLE_VM86_VECTOR as usize;
             let vector_base_32 = int_vector.as_ptr() as u32;
             for i in 0..256 {
-                if (user_start..user_end).contains(&i) && i != 0x80 {
+                let is_user_trap = ((user_start..user_end).contains(&i) && i != 0x80)
+                    || matches!(i, 0x09 | 0x0F | 0x11 | 0x12);
+                if is_user_trap {
                     IDT32.entries[i] = IdtEntry32::user_trap_gate(
                         arch_abi::vm::USER_INT_SEL,
                         (i as u32) * 8,
