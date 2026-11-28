@@ -17,12 +17,10 @@ use arch_abi::eflags;
 use crate::Regs;
 use crate::kernel::thread;
 use crate::kernel::dos::{dpmi, machine, mode_transitions, seg_offset};
-use crate::kernel::dos::ems::{EMS_ENABLED, int_67h};
 use crate::kernel::dos::machine::{
     read_u16, set_vm86_cs, set_vm86_ip, vm86_cs, vm86_ip, vm86_pop, vm86_sp, vm86_ss,
     write_u16,
 };
-use crate::kernel::dos::xms::xms_dispatch;
 #[allow(unused_imports)]
 pub(crate) use self::files::dfs_open_existing;
 #[allow(unused_imports)]
@@ -323,17 +321,6 @@ fn dispatch_kernel_syscall<A: crate::Core>(
         }
         0x2F => thread::KernelAction::Done,
         0x7A => { super::ipx::api(machine, dos, regs); thread::KernelAction::Done }
-        0x67 => {
-            if !EMS_ENABLED {
-                // No EMS host: AH=80 ("invalid function in handle") so
-                // detection probes (AH=40 "get status" / AH=41 "get page
-                // frame") see a plain failure instead of getting a stale
-                // page-frame paragraph back.
-                regs.rax = (regs.rax & !0xFF00) | 0x80_00;
-                return (thread::KernelAction::Done, None);
-            }
-            int_67h(machine, dos, regs)
-        }
         _ => thread::KernelAction::Done,
     };
     (action, suspension)
@@ -424,7 +411,6 @@ pub(super) fn rm_ctrl_dispatch<A: crate::Core>(
     let action = match slot {
         ControlSlot::Ipx => { super::ipx::api(machine, dos, regs); thread::KernelAction::Done }
         ControlSlot::IpxReturn => { super::ipx::callback_return(machine, dos, regs); thread::KernelAction::Done }
-        ControlSlot::Xms => xms_dispatch(machine, dos, regs),
         ControlSlot::DpmiEntry => {
             dpmi::dpmi_enter(machine, dos, regs);
             thread::KernelAction::Done
@@ -760,7 +746,10 @@ pub(super) fn rm_native_syscall<A: crate::Core>(machine: &mut A, kt: &mut thread
         // the child's return; COMMAND.COM restores its own afterwards.
         0x09 => {
             let policy = super::LaunchPolicy::from_synth(regs.rcx as u16);
-            super::xms::set_report_limit(dos, policy.xms32k);
+            machine.write::<u16>(
+                dos_abi::DLL_XMS_REPORT_LIMIT_ADDR as u64,
+                if policy.xms32k { i16::MAX as u16 } else { u16::MAX },
+            );
             dos.cpu_limit_override = policy.cpu_percent;
             dos.cpu_pacer = super::cpu_pacing::CpuPacer::from_percent(policy.cpu_percent);
             let mode = u64::from(policy.viopl);

@@ -24,9 +24,9 @@ pub const USER_INT_SEL: u16 = ((USER_INT_LDT_IDX as u16) << 3) | 4 | 3;
 
 /// Shared 32-bit Ring-3 DOS personality DLL (`RETROOS/DOS.DLL`), mapped RO+X.
 pub const DOS_DLL_BASE: u32 = 0xBF00_0000;
-/// Per-process private RW stack/state for `DOS.DLL` (`0xBF80_0000..0xBF80_7FFF`).
+/// Per-process private RW stack/state for `DOS.DLL` (`0xBF80_0000..0xBF80_BFFF`).
 pub const DOS_DLL_DATA_BASE: u32 = 0xBF80_0000;
-pub const DOS_DLL_DATA_PAGES: usize = 8;
+pub const DOS_DLL_DATA_PAGES: usize = 12;
 /// LIFO flat stack pointer slot at `[DOS_DLL_DATA_BASE]` (init `0xBF80_4000`).
 pub const DLL_SP_ADDR: u32 = DOS_DLL_DATA_BASE;
 /// Linear address of `LowMem::cdrom_header` (populated by kernel in `setup_ivt`).
@@ -71,6 +71,14 @@ pub const DLL_CODEPAGE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x2E;
 pub const DLL_OEM_CODEPAGE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x30;
 /// Non-zero while an in-process `INT 21h AH=4Bh` EXEC parent is suspended.
 pub const DLL_HAS_EXEC_PARENT_ADDR: u32 = DOS_DLL_DATA_BASE + 0x32;
+/// Non-zero while a DPMI session is active (hides EMS from PM clients).
+pub const DLL_DPMI_ACTIVE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x33;
+/// Active DPMI session owner ID in `DLL_EXTMEM_ADDR` (0 = none).
+pub const DLL_DPMI_OWNER_ADDR: u32 = DOS_DLL_DATA_BASE + 0x34;
+/// Active DPMI session linear lower bound (`mem_start`, MiB-aligned).
+pub const DLL_DPMI_MEM_START_ADDR: u32 = DOS_DLL_DATA_BASE + 0x38;
+/// Optional XMS AH=08h reporting cap in KB (0 = default `u16::MAX`, `32767` for Aladdin).
+pub const DLL_XMS_REPORT_LIMIT_ADDR: u32 = DOS_DLL_DATA_BASE + 0x3C;
 /// Pre-encoded 32-byte DOS country table for the active locale (`0xBF80_0040..0xBF80_005F`).
 pub const DLL_COUNTRY_DATA_ADDR: u32 = DOS_DLL_DATA_BASE + 0x40;
 /// Protected-mode PSP segment → LDT selector cache (`0xBF80_0080..0xBF80_00BF`).
@@ -92,6 +100,20 @@ pub const DLL_LFN_SEARCH_SLOT_STRIDE: u32 = 576;
 /// Per-drive LFN CWD table (`0xBF80_3200..0xBF80_3E2F`): 12 drives × 260 bytes.
 pub const DLL_LFN_CWDS_ADDR: u32 = DOS_DLL_DATA_BASE + 0x3200;
 pub const DLL_LFN_CWD_STRIDE: u32 = 260;
+/// Ring-3 extended-memory manager + XMS + EMS state (`0xBF80_4000..0xBF80_7FFF`, 16 KiB).
+/// Layout at `DLL_EXTMEM_ADDR`:
+///   +0x0000: `next_owner: u32` (0 → initialized to 3 on first use)
+///   +0x0004: `general_high_water: u32` (0 → initialized to `0x0050_0000`)
+///   +0x0008: `block_count: u32` (active entries in `blocks[..512]`)
+///   +0x000C: `reserved: u32`
+///   +0x0010..+0x1810: `blocks: [ExtMemBlock; 512]` (each 12 bytes: `base: u32, size: u32, owner: u32`)
+///   +0x1900..: `XmsState` + `EmsState` (private to `DOS.DLL`)
+pub const DLL_EXTMEM_ADDR: u32 = DOS_DLL_DATA_BASE + 0x4000;
+pub const EXTMEM_MAX_BLOCKS: usize = 512;
+pub const EXTMEM_GENERAL_BASE: u32 = 0x0050_0000;
+pub const EXTMEM_GENERAL_LIMIT: u32 = 0x4000_0000;
+pub const EXTMEM_XMS_OWNER: u32 = 1;
+pub const EXTMEM_EMS_OWNER: u32 = 2;
 
 /// Ring-3 fast-file table in `DOS.DLL` private RW state (`0xBF80_0100..0xBF80_02FF`).
 /// 32 handles × 16 bytes: `[base_va: u32, size: u32, pos: u32, flags: u32]`.
@@ -143,6 +165,8 @@ pub const ROM_TOGGLE_VM86_OFF: u32 = 0xB804;
 pub const ROM_RAW_PM_TO_RM_OFF: u32 = 0xB808;
 pub const ROM_RAW_RM_TO_PM_OFF: u32 = 0xB840;
 pub const ROM_RM_CALL_16_OFF: u32 = 0xB880;
+pub const ROM_VM86_XMS_OFF: u16 = 0xB970;
+pub const ROM_VM86_INT67_OFF: u16 = 0xB978;
 pub const ROM_VM86_INT21_OFF: u16 = 0xB980;
 pub const ROM_VM86_INT2F_OFF: u16 = 0xB988;
 pub const ROM_FROM_DLL_16_OFF: u32 = 0xB990;

@@ -338,6 +338,7 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
                 0x21 => dos_abi::ROM_VM86_INT21_OFF,
                 0x28 => ROM_IRET_OFF,
                 0x2F => dos_abi::ROM_VM86_INT2F_OFF,
+                0x67 => dos_abi::ROM_VM86_INT67_OFF,
                 _ => vector_slot_off(int_num),
             };
             write_u16(machine, 0, (int_num as u32) * 4, off);
@@ -345,6 +346,9 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
         }
     }
     crate::kernel::dos::dpmi::install_kernel_ldt_slots(machine, dos);
+    machine.write::<u8>(dos_abi::DLL_DPMI_ACTIVE_ADDR as u64, 0);
+    machine.write::<u32>(dos_abi::DLL_DPMI_OWNER_ADDR as u64, 0);
+    machine.write::<u32>(dos_abi::DLL_DPMI_MEM_START_ADDR as u64, 0);
     super::files::unmap_all_fast_files(machine, kt);
     // Reload LDTR after swapping in the child LDT.
     dos.on_resume(machine);
@@ -547,18 +551,27 @@ pub(super) fn exec_return<A: crate::Core>(machine: &mut A, kt: &mut thread::Kern
         // owned before its bookkeeping disappears.
         if let Some(ref mut parent_dpmi) = parent.dpmi {
             parent_dpmi.unmap_all_physical(machine);
-            dos.memory.release_owner(machine, parent_dpmi.memory_owner());
+            crate::kernel::dos::release_dll_extmem_owner(machine, parent_dpmi.memory_owner());
         }
     } else {
         // A normal child exit drops its DPMI state. Device mappings are
         // externally owned and therefore require explicit virtual unmapping.
         if let Some(ref mut child_dpmi) = dos.dpmi {
             child_dpmi.unmap_all_physical(machine);
-            dos.memory.release_owner(machine, child_dpmi.memory_owner());
+            crate::kernel::dos::release_dll_extmem_owner(machine, child_dpmi.memory_owner());
         }
         dos.dpmi = parent.dpmi;
         super::write_all_pm_vectors(machine, &parent.pm_vectors);
         super::set_dpmi_client_use32(machine, dos.dpmi.as_ref().is_some_and(|d| d.client_use32));
+        if let Some(ref p) = dos.dpmi {
+            machine.write::<u8>(dos_abi::DLL_DPMI_ACTIVE_ADDR as u64, 1);
+            machine.write::<u32>(dos_abi::DLL_DPMI_OWNER_ADDR as u64, p.memory_owner());
+            machine.write::<u32>(dos_abi::DLL_DPMI_MEM_START_ADDR as u64, p.mem_start);
+        } else {
+            machine.write::<u8>(dos_abi::DLL_DPMI_ACTIVE_ADDR as u64, 0);
+            machine.write::<u32>(dos_abi::DLL_DPMI_OWNER_ADDR as u64, 0);
+            machine.write::<u32>(dos_abi::DLL_DPMI_MEM_START_ADDR as u64, 0);
+        }
         dos.ldt = parent.ldt;
         dos.ldt_alloc = parent.ldt_alloc;
         machine.copy_to(dos_abi::DLL_PSP_CACHE_ADDR as u64, &parent.psp_cache);

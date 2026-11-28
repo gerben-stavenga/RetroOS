@@ -180,6 +180,32 @@ pub unsafe extern "C" fn rm_call_ret_16() {
 
 #[unsafe(naked)]
 #[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.vm86_xms")]
+pub unsafe extern "C" fn rm_vm86_xms() {
+    naked_asm!(
+        ".code16",
+        ".byte 0x66, 0x6A, 0xFE",
+        "jmp {to_dll}",
+        ".code32",
+        to_dll = sym rm_to_dll_16,
+    );
+}
+
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.vm86_int67")]
+pub unsafe extern "C" fn rm_vm86_int67() {
+    naked_asm!(
+        ".code16",
+        ".byte 0x66, 0x6A, 0x67",
+        "jmp {to_dll}",
+        ".code32",
+        to_dll = sym rm_to_dll_16,
+    );
+}
+
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
 #[unsafe(link_section = ".text.vm86_int21")]
 pub unsafe extern "C" fn rm_vm86_int21() {
     naked_asm!(
@@ -218,6 +244,8 @@ pub unsafe extern "C" fn rm_from_dll_16() {
         "mov sp, bx",
         "test ax, ax",
         "jz 1f",
+        "cmp ax, 1",
+        "je 2f",
         "mov bp, sp",
         "mov word ptr ss:[bp + 40], ax",
         "pop gs",
@@ -234,6 +262,14 @@ pub unsafe extern "C" fn rm_from_dll_16() {
         "popad",
         "add sp, 4",
         "iret",
+        "2:",
+        "pop gs",
+        "pop fs",
+        "pop es",
+        "pop ds",
+        "popad",
+        "add sp, 4",
+        ".byte 0xCB",
         ".code32",
         toggle = sym rm_toggle_vm86,
     );

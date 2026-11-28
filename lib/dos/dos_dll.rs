@@ -17,6 +17,7 @@
 #![no_main]
 
 mod dfs;
+mod extmem;
 mod lfn;
 
 use core::arch::{asm, naked_asm};
@@ -27,9 +28,9 @@ use dos_abi::{
     DLL_PSP_CACHE_SLOTS, DLL_RETF32_OFF as DPMI_RETF32_OFF, DLL_SP_ADDR, DLL_UMB_LINK_ADDR,
     DLL_VERIFY_FLAG_ADDR, DPMI_ACTIVE_FRAME, DPMI_CLIENT_USE32, DPMI_FORCED_TF,
     DPMI_JMP_OFF, DPMI_JMP_SEL, DPMI_RM_SP, DPMI_TOGGLE_STACK_TOP, FAST_FILE_MAX, FAST_FILE_TABLE,
-    LOW_MEM_SEL, PM_VECTORS, ROM_CTRL_DPMI_ENTRY_OFF, ROM_CTRL_XMS_OFF, ROM_FROM_DLL_16_OFF,
+    LOW_MEM_SEL, PM_VECTORS, ROM_CTRL_DPMI_ENTRY_OFF, ROM_FROM_DLL_16_OFF,
     ROM_RAW_PM_TO_RM_OFF, ROM_RAW_RM_TO_PM_OFF, ROM_RETF16_OFF, ROM_RM_CALL_16_OFF, ROM_SEG,
-    ROM_SEL, ROM_VEC_OFF, USER_CS, USER_DS, USER_INT_SEL,
+    ROM_SEL, ROM_VEC_OFF, ROM_VM86_XMS_OFF, USER_CS, USER_DS, USER_INT_SEL,
 };
 
 struct FlatMcbMem;
@@ -162,7 +163,7 @@ unsafe fn copy_sel_to_flat(src_sel: u16, src_off: u32, dst_flat: u32, len: u32) 
 
 /// Copy `len` bytes from flat address `src_flat` into `dst_sel:dst_off`.
 #[inline(always)]
-unsafe fn copy_flat_to_sel(src_flat: u32, dst_sel: u16, dst_off: u32, len: u32) {
+pub(crate) unsafe fn copy_flat_to_sel(src_flat: u32, dst_sel: u16, dst_off: u32, len: u32) {
     unsafe {
         asm!(
             "push esi",
@@ -1121,7 +1122,7 @@ fn handle_int2f(
         }
         0x4310 => {
             *es = ROM_SEG;
-            *ebx = (*ebx & !0xFFFF) | ROM_CTRL_XMS_OFF as u32;
+            *ebx = (*ebx & !0xFFFF) | ROM_VM86_XMS_OFF as u32;
             true
         }
         _ => true,
@@ -1143,13 +1144,15 @@ const SYS_DUP: u32 = 41;
 const SYS_FCNTL: u32 = 55;
 const SYS_DUP2: u32 = 63;
 pub(crate) const SYS_MMAP: u32 = 90;
-const SYS_MUNMAP: u32 = 91;
+pub(crate) const SYS_MUNMAP: u32 = 91;
 pub(crate) const SYS_STATFS: u32 = 99;
 pub(crate) const SYS_STAT: u32 = 106;
 pub(crate) const SYS_FSTAT: u32 = 108;
+pub(crate) const SYS_SYSINFO: u32 = 116;
 const SYS_FSYNC: u32 = 118;
 const SYS_MODIFY_LDT: u32 = 123;
 pub(crate) const SYS_GETDENTS: u32 = 141;
+pub(crate) const SYS_MREMAP: u32 = 163;
 const SYS_CLOCK_GETTIME: u32 = 265;
 pub(crate) const SYS_FUTIMENS: u32 = 320;
 
@@ -2557,6 +2560,21 @@ fn handle_dos_int21(
 #[unsafe(no_mangle)]
 extern "C" fn dos_vm86_dispatch(frame: &mut TrapFrame16) -> u32 {
     let vec = (frame.vector & 0xFF) as u8;
+    if vec == 0xFE {
+        // XMS 3.0 FAR CALL entry (`ROM_VM86_XMS_OFF`). Return `1` -> `retf`.
+        let mut eax = frame.eax;
+        let mut ebx = frame.ebx;
+        let mut ecx = frame.ecx;
+        let mut edx = frame.edx;
+        let mut esi = frame.esi;
+        extmem::handle_xms(&mut eax, &mut ebx, &mut ecx, &mut edx, &mut esi, frame.ds);
+        frame.eax = eax;
+        frame.ebx = ebx;
+        frame.ecx = ecx;
+        frame.edx = edx;
+        frame.esi = esi;
+        return 1;
+    }
     if vec == 0x21 {
         let ah = ((frame.eax >> 8) & 0xFF) as u8;
         if matches!(ah, 0x01 | 0x07 | 0x08 | 0x0A) {
@@ -2584,6 +2602,10 @@ extern "C" fn dos_vm86_dispatch(frame: &mut TrapFrame16) -> u32 {
             true, false, &mut eax, &mut ebx, &mut ecx, &mut edx, &mut esi, &mut edi,
             &mut es, &mut flags,
         ),
+        0x67 => {
+            extmem::handle_ems(&mut eax, &mut ebx, &mut ecx, &mut edx, &mut esi, &mut edi, ds, es);
+            true
+        }
         _ => false,
     };
     if handled {
@@ -3273,6 +3295,28 @@ fn dpmi_int31(frame: &mut TrapFrame, client_ss: u16, raw_esp: u32) -> u32 {
             frame.edx &= !0xFFFF;
             frame.eflags &= !EFLAGS_CF;
             0
+        }
+        0x0500 | 0x0501 | 0x0502 | 0x0503 => {
+            let use32 = unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
+            let mut eax = frame.eax;
+            let mut ebx = frame.ebx;
+            let mut ecx = frame.ecx;
+            let mut esi = frame.esi;
+            let mut edi = frame.edi;
+            let mut flags = frame.eflags;
+            if extmem::handle_dpmi_mem(
+                ax, use32, &mut eax, &mut ebx, &mut ecx, &mut esi, &mut edi, frame.es, &mut flags,
+            ) {
+                frame.eax = eax;
+                frame.ebx = ebx;
+                frame.ecx = ecx;
+                frame.esi = esi;
+                frame.edi = edi;
+                frame.eflags = flags;
+                0
+            } else {
+                1
+            }
         }
         0x0507 | 0x0600 | 0x0601 | 0x0702 | 0x0703 | 0x0E01 => {
             frame.eflags &= !EFLAGS_CF;

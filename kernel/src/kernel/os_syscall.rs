@@ -26,9 +26,11 @@ pub const SYS_MUNMAP: u32 = 91;
 pub const SYS_STATFS: u32 = 99;
 pub const SYS_STAT: u32 = 106;
 pub const SYS_FSTAT: u32 = 108;
+pub const SYS_SYSINFO: u32 = 116;
 pub const SYS_FSYNC: u32 = 118;
 pub const SYS_MODIFY_LDT: u32 = 123;
 pub const SYS_GETDENTS: u32 = 141;
+pub const SYS_MREMAP: u32 = 163;
 pub const SYS_CLOCK_GETTIME: u32 = 265;
 pub const SYS_FUTIMENS: u32 = 320;
 
@@ -300,13 +302,29 @@ pub fn dispatch<A: crate::Core>(
         }
         SYS_MMAP => {
             // mmap(addr=a1, len=a2, prot=a3, fd=a4, offset=a5)
+            // fd == u32::MAX (-1) requests anonymous zeroed RAM pages.
             let addr = a1 as usize;
             let len = a2 as usize;
             let end = addr.saturating_add(len);
-            let fd = a4 as usize;
             if (addr & 0xFFF) != 0 || addr < 0x10_0000 || end > 0xBF00_0000 || len == 0 {
                 EINVAL
-            } else if let Some(&thread::FdKind::Vfs(vfs_handle)) = kt.fds.get(fd) {
+            } else if a4 == u32::MAX {
+                if (len & 0xFFF) != 0 {
+                    EINVAL
+                } else {
+                    let pages = len / 4096;
+                    let table_pages = pages.div_ceil(512) + 8;
+                    let host_reserve = 256; // 1 MiB kernel bookkeeping reserve
+                    if pages.saturating_add(table_pages).saturating_add(host_reserve)
+                        > crate::kernel::phys_mm::free_page_count()
+                    {
+                        ENOMEM
+                    } else {
+                        crate::kernel::memory::fresh(machine, addr / 4096, pages);
+                        addr as i32
+                    }
+                }
+            } else if let Some(&thread::FdKind::Vfs(vfs_handle)) = kt.fds.get(a4 as usize) {
                 match crate::kernel::vfs::mapping::map_private(
                     machine,
                     vfs_handle,
@@ -522,7 +540,7 @@ pub fn dispatch<A: crate::Core>(
             let addr = a1 as usize;
             let len = a2 as usize;
             let end = addr.saturating_add(len);
-            if (addr & 0xFFF) != 0 || addr < 0x10_0000 || end > 0xBF00_0000 {
+            if (addr & 0xFFF) != 0 || addr < 0x0C_0000 || end > 0xBF00_0000 {
                 EINVAL
             } else {
                 let pages = len.div_ceil(4096);
@@ -532,6 +550,43 @@ pub fn dispatch<A: crate::Core>(
                 0
             }
         }
+        SYS_MREMAP => {
+            // mremap(old_addr=a1, len=a2, new_addr=a3, flags=a4):
+            //   flags == 0: move pages (`swap`) within 0x10_0000..0xBF00_0000
+            //   flags == 1: alias pages (`alias`) from >=0x10_0000 into >=0x0C_0000
+            let old_addr = a1 as usize;
+            let len = a2 as usize;
+            let new_addr = a3 as usize;
+            let old_end = old_addr.saturating_add(len);
+            let new_end = new_addr.saturating_add(len);
+            if (old_addr & 0xFFF) != 0
+                || (new_addr & 0xFFF) != 0
+                || (len & 0xFFF) != 0
+                || len == 0
+                || old_addr < 0x10_0000
+                || old_end > 0xBF00_0000
+                || new_end > 0xBF00_0000
+            {
+                EINVAL
+            } else if a4 == 0 {
+                if new_addr < 0x10_0000 || (old_addr < new_end && new_addr < old_end) {
+                    EINVAL
+                } else {
+                    crate::kernel::memory::swap(machine, old_addr / 4096, new_addr / 4096, len / 4096);
+                    0
+                }
+            } else if a4 == 1 {
+                if new_addr < 0x0C_0000 {
+                    EINVAL
+                } else {
+                    crate::kernel::memory::alias(machine, old_addr / 4096, new_addr / 4096, len / 4096);
+                    0
+                }
+            } else {
+                EINVAL
+            }
+        }
+        SYS_SYSINFO => crate::kernel::phys_mm::free_page_count().min(i32::MAX as usize) as i32,
         SYS_FSTAT => {
             let fd = a1 as i32;
             let dst = a2 as u64;

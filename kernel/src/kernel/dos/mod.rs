@@ -48,9 +48,6 @@ pub(crate) use machine::AudioDevices;
 pub(crate) use machine::vvoodoo::VoodooOutput;
 mod present;
 pub(crate) mod planar;
-mod xms;
-mod ems;
-mod memory;
 // The DOS ABI core (INT 21h/33h services). Named `dosabi` rather than `dos` so
 // it does not shadow its parent module; `dos` stays a local alias for the many
 // in-file references.
@@ -167,11 +164,6 @@ pub struct DosState<A: crate::Core> {
     pub tsr_session: bool,
     pub cpu_pacer: cpu_pacing::CpuPacer,
     pub cpu_limit_override: u8,
-    pub xms: Option<alloc::boxed::Box<xms::XmsState>>,
-    pub ems: Option<alloc::boxed::Box<ems::EmsState>>,
-    /// One committed extended-memory pool shared by XMS, EMS and every DPMI
-    /// client (including suspended parents across nested EXEC).
-    pub memory: memory::DosMemory,
 
     /// DOS File System wrapper — sole DOS↔VFS translator.
     /// Tracks cwd in DOS form (uppercase, backslashes, no drive/root).
@@ -283,9 +275,6 @@ impl<A: crate::Core> DosState<A> {
             tsr_session: false,
             cpu_pacer: cpu_pacing::CpuPacer::default(),
             cpu_limit_override: 0,
-            xms: None,
-            ems: None,
-            memory: memory::DosMemory::new(),
             dfs: dfs::DfsState::new(),
             ldt,
             ldt_alloc <- init_zeroed(),
@@ -325,15 +314,11 @@ impl<A: crate::Core> DosState<A> {
         self.pc.audio.lock().sb.release_dma_pool(machine, regs);
         if let Some(ref mut dpmi) = self.dpmi {
             dpmi.unmap_all_physical(machine);
-            self.memory.release_owner(machine, dpmi.memory_owner());
         }
-        if let Some(ref mut ems) = self.ems {
-            ems.free_all_pages(machine);
-        }
-        self.memory.release_owner(machine, memory::EMS_OWNER);
-        self.memory.release_owner(machine, memory::XMS_OWNER);
-        self.ems = None;
-        self.xms = None;
+        // Unmap EMS page-frame aliases (0xD0000..0xDFFFF) and all Ring-3
+        // extended-memory allocations owned by this process.
+        crate::kernel::memory::reset(machine, 0xD0, 16);
+        release_all_dll_extmem(machine);
         let pc = &mut self.pc;
         pc.audio.lock().gus.reset(machine, &mut pc.vpic);
         pc.audio.lock().mpu.reset();
@@ -1327,7 +1312,10 @@ pub fn exec_dos_into<A: crate::Core>(machine: &mut A, threads: &mut thread::Thre
     // The real run IOPL is pinned to 1 at the arch exit; this is the virtual
     // level the PM gate reads.
     let viopl = policy.viopl;
-    xms::set_report_limit(current.dos_mut(), policy.xms32k);
+    machine.write::<u16>(
+        dos_abi::DLL_XMS_REPORT_LIMIT_ADDR as u64,
+        if policy.xms32k { i16::MAX as u16 } else { u16::MAX },
+    );
     let f = &mut current.kernel.vcpu.regs.frame.rflags;
     *f = (*f & !u64::from(eflags::IOPL_MASK)) | ((viopl as u64) << eflags::IOPL_SHIFT);
     current.kernel.vcpu.regs.set_pvi_policy(viopl == 1);
@@ -1982,6 +1970,69 @@ fn log_pm_ud<A: crate::Core>(machine: &mut A, dos: &thread::DosState<A>, regs: &
 
 pub use dfs::{configure_drive, reset_configured_drives};
 pub(crate) use dos::read_pm_vector;
+
+/// Allocate a fresh DPMI owner ID and MiB-aligned `mem_start` in `DOS.DLL`'s
+/// Ring-3 extended-memory header (`DLL_EXTMEM_ADDR`).
+pub(in crate::kernel::dos) fn alloc_dll_dpmi_owner<A: crate::Core>(machine: &mut A) -> (u32, u32) {
+    let base = dos_abi::DLL_EXTMEM_ADDR as u64;
+    let next = machine.read::<u32>(base).max(3);
+    let hw = machine.read::<u32>(base + 4).max(dos_abi::EXTMEM_GENERAL_BASE);
+    let start = hw.checked_add(0x000F_FFFF).map(|n| n & !0x000F_FFFF).unwrap_or(dos_abi::EXTMEM_GENERAL_LIMIT);
+    machine.write::<u32>(base, next.wrapping_add(1).max(3));
+    machine.write::<u32>(base + 4, start);
+    (next, start)
+}
+
+/// Release all Ring-3 extended-memory blocks belonging to `owner` (used on
+/// nested `EXEC` return).
+pub(in crate::kernel::dos) fn release_dll_extmem_owner<A: crate::Core>(machine: &mut A, owner: u32) {
+    let base = dos_abi::DLL_EXTMEM_ADDR as u64;
+    let mut n = (machine.read::<u32>(base + 8) as usize).min(dos_abi::EXTMEM_MAX_BLOCKS);
+    let mut i = 0usize;
+    while i < n {
+        let slot = base + 16 + (i as u64) * 12;
+        let blk_owner = machine.read::<u32>(slot + 8);
+        if blk_owner == owner {
+            let blk_base = machine.read::<u32>(slot);
+            let blk_size = machine.read::<u32>(slot + 4);
+            if blk_size > 0 {
+                crate::kernel::memory::reset(machine, (blk_base >> 12) as usize, (blk_size >> 12) as usize);
+            }
+            n -= 1;
+            if i < n {
+                let last = base + 16 + (n as u64) * 12;
+                let lb = machine.read::<u32>(last);
+                let ls = machine.read::<u32>(last + 4);
+                let lo = machine.read::<u32>(last + 8);
+                machine.write::<u32>(slot, lb);
+                machine.write::<u32>(slot + 4, ls);
+                machine.write::<u32>(slot + 8, lo);
+            }
+            let last = base + 16 + (n as u64) * 12;
+            machine.write::<u32>(last, 0);
+            machine.write::<u32>(last + 4, 0);
+            machine.write::<u32>(last + 8, 0);
+        } else {
+            i += 1;
+        }
+    }
+    machine.write::<u32>(base + 8, n as u32);
+}
+
+/// Release every Ring-3 extended-memory block on thread exit.
+fn release_all_dll_extmem<A: crate::Core>(machine: &mut A) {
+    let base = dos_abi::DLL_EXTMEM_ADDR as u64;
+    let n = (machine.read::<u32>(base + 8) as usize).min(dos_abi::EXTMEM_MAX_BLOCKS);
+    for i in 0..n {
+        let slot = base + 16 + (i as u64) * 12;
+        let blk_base = machine.read::<u32>(slot);
+        let blk_size = machine.read::<u32>(slot + 4);
+        if blk_size > 0 {
+            crate::kernel::memory::reset(machine, (blk_base >> 12) as usize, (blk_size >> 12) as usize);
+        }
+    }
+    machine.write::<u32>(base + 8, 0);
+}
 
 // Win16 shares the same PM DOS state, selector decoder, handle table, and
 // interrupt continuations as a 16-bit DOS extender.

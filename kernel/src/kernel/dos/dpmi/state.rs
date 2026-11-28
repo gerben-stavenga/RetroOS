@@ -52,11 +52,11 @@ pub(super) fn exception_index(vector: u8) -> Option<usize> {
 /// init — so DPMI entry/exit doesn't have to (re)allocate them. See
 /// `feedback_ldt_in_dpmi.md`.
 pub struct DpmiState {
-    /// Ownership domain in the DOS personality's common extended-memory pool.
-    pub(super) memory_owner: super::super::memory::Owner,
+    /// Ownership domain in the Ring-3 extended-memory pool (`DLL_EXTMEM_ADDR`).
+    pub(super) memory_owner: u32,
     /// First address offered to this client. Suspended parent allocations and
     /// EMS backing remain owned by the common manager and cannot overlap it.
-    pub(super) mem_start: u32,
+    pub(in crate::kernel::dos) mem_start: u32,
     /// Physical mappings made by INT 31h/0800h and owned by this client.
     pub(super) phys_mappings: [Option<PhysicalMapping>; MAX_PHYS_MAPPINGS],
     /// DPMI 0.9 exception handler vectors (set via INT 31h/0203H).
@@ -116,7 +116,7 @@ pub(super) struct PhysicalMapping {
 }
 
 impl DpmiState {
-    pub(super) fn new(memory_owner: super::super::memory::Owner, mem_start: u32) -> Self {
+    pub(super) fn new(memory_owner: u32, mem_start: u32) -> Self {
         Self {
             memory_owner,
             mem_start,
@@ -134,7 +134,7 @@ impl DpmiState {
         }
     }
 
-    pub(in crate::kernel::dos) fn memory_owner(&self) -> super::super::memory::Owner {
+    pub(in crate::kernel::dos) fn memory_owner(&self) -> u32 {
         self.memory_owner
     }
 

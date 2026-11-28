@@ -21,6 +21,14 @@ SECTIONS {
     .text.rm_call : {
         KEEP(*(.text.rm_call))
     }
+    . = 0xB970;
+    .text.vm86_xms : {
+        KEEP(*(.text.vm86_xms))
+    }
+    . = 0xB978;
+    .text.vm86_int67 : {
+        KEEP(*(.text.vm86_int67))
+    }
     . = 0xB980;
     .text.vm86_int21 : {
         KEEP(*(.text.vm86_int21))

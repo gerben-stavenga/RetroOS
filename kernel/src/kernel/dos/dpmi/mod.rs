@@ -25,7 +25,6 @@ use super::mode_transitions::{seg_base, seg_is_32};
 pub(in crate::kernel::dos) mod vif;
 pub(in crate::kernel::dos) use self::vif::DbResult;
 mod state;
-mod memory;
 pub(in crate::kernel::dos) use self::state::{DpmiState, LDT_ENTRIES, LOW_MEM_SEL, PHYS_MAP_TOP, PSP_SEL};
 use self::state::{exception_index, physical_mapping_layout, CLIENT_CS_LDT_IDX, CLIENT_DS_LDT_IDX, CLIENT_SS_LDT_IDX, LOW_MEM_LDT_IDX, PhysicalMapping, PSP_LDT_IDX};
 mod descriptors;
@@ -40,7 +39,6 @@ mod psp;
 pub(in crate::kernel::dos) use self::psp::install_dpmi_psp_view;
 mod raw_switch;
 pub(in crate::kernel::dos) use self::raw_switch::pm_stub_dispatch;
-use self::raw_switch::flat_addr;
 
 // ============================================================================
 // DPMI entry — mode switch from Dos/VM86 to Dos/DPMI (protected mode)
@@ -59,8 +57,11 @@ pub(in crate::kernel::dos) fn dpmi_enter<A: crate::Core>(machine: &mut A, dos: &
         client_type, if client_type != 0 { 32 } else { 16 },
         ret_cs, ret_ip, dos.current_psp, real_ss, real_sp, regs.ds as u16, regs.es as u16);
 
-    let (memory_owner, mem_start) = dos.memory.new_dpmi_owner();
+    let (memory_owner, mem_start) = super::alloc_dll_dpmi_owner(machine);
     let mut dpmi = DpmiState::new(memory_owner, mem_start);
+    machine.write::<u8>(dos_abi::DLL_DPMI_ACTIVE_ADDR as u64, 1);
+    machine.write::<u32>(dos_abi::DLL_DPMI_OWNER_ADDR as u64, memory_owner);
+    machine.write::<u32>(dos_abi::DLL_DPMI_MEM_START_ADDR as u64, mem_start);
     dpmi.client_use32 = client_type != 0;
     // 16-bit DPMI clients (Borland) issue INT 21 directly from PM with
     // high-base PM selector buffers and rely on the host to handle them.
@@ -338,69 +339,6 @@ fn dpmi_api_inner<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>
             } else {
                 regs.set_flag32(eflags::CF_FLAG);
             }
-        }
-        // AX=0500h — Get Free Memory Information
-        // ES:EDI = 48-byte buffer. Report actual backing, not fictitious swap.
-        0x0500 => {
-            let dest = flat_addr(&dos.ldt[..], regs.es as u16, regs.rdi as u32, dpmi.client_use32);
-            for (i, value) in memory::info(machine, &dos.memory, dpmi).into_iter().enumerate() {
-                machine.write::<u32>((dest as usize + i * 4) as u64, value);
-            }
-            regs.clear_flag32(eflags::CF_FLAG);
-        }
-        // AX=0501h — Allocate Memory Block
-        // BX:CX = size in bytes. Returns: BX:CX = linear address, SI:DI = handle
-        0x0501 => {
-            let size = ((regs.rbx as u32 & 0xFFFF) << 16) | (regs.rcx as u32 & 0xFFFF);
-            let base = match memory::allocate(machine, &mut dos.memory, dpmi, size) {
-                Ok(base) => base,
-                Err(error) => {
-                    regs.rax = (regs.rax & !0xFFFF) | u64::from(error);
-                    regs.set_flag32(eflags::CF_FLAG);
-                    return thread::KernelAction::Done;
-                }
-            };
-            // Keep the DPMI 0.9 handle equal to the base address. Several
-            // extenders assume this CWSDPMI-compatible handle shape.
-            let handle = base;
-            // Return linear address in BX:CX
-            dos_trace!("[DPMI] 0501 alloc size={:#x} -> base={:#x} handle={:#x}", size, base, handle);
-            regs.rbx = (regs.rbx & !0xFFFF) | ((base >> 16) & 0xFFFF) as u64;
-            regs.rcx = (regs.rcx & !0xFFFF) | (base & 0xFFFF) as u64;
-            regs.rsi = (regs.rsi & !0xFFFF) | ((handle >> 16) & 0xFFFF) as u64;
-            regs.rdi = (regs.rdi & !0xFFFF) | (handle & 0xFFFF) as u64;
-            regs.clear_flag32(eflags::CF_FLAG);
-        }
-        // AX=0502h — Free Memory Block
-        // SI:DI = handle
-        0x0502 => {
-            let handle = ((regs.rsi as u32 & 0xFFFF) << 16) | (regs.rdi as u32 & 0xFFFF);
-            if let Err(error) = memory::free(machine, &mut dos.memory, dpmi, handle) {
-                regs.rax = (regs.rax & !0xFFFF) | u64::from(error);
-                regs.set_flag32(eflags::CF_FLAG);
-                return thread::KernelAction::Done;
-            }
-            regs.clear_flag32(eflags::CF_FLAG);
-        }
-        // AX=0503h — Resize Memory Block
-        // BX:CX = new size, SI:DI = handle
-        // Returns: BX:CX = new linear address, SI:DI = new handle
-        0x0503 => {
-            let new_size = ((regs.rbx as u32 & 0xFFFF) << 16) | (regs.rcx as u32 & 0xFFFF);
-            let handle = ((regs.rsi as u32 & 0xFFFF) << 16) | (regs.rdi as u32 & 0xFFFF);
-            let base = match memory::resize(machine, &mut dos.memory, dpmi, handle, new_size) {
-                Ok(base) => base,
-                Err(error) => {
-                    regs.rax = (regs.rax & !0xFFFF) | u64::from(error);
-                    regs.set_flag32(eflags::CF_FLAG);
-                    return thread::KernelAction::Done;
-                }
-            };
-            regs.rbx = (regs.rbx & !0xFFFF) | ((base >> 16) & 0xFFFF) as u64;
-            regs.rcx = (regs.rcx & !0xFFFF) | (base & 0xFFFF) as u64;
-            regs.rsi = (regs.rsi & !0xFFFF) | ((base >> 16) & 0xFFFF) as u64;
-            regs.rdi = (regs.rdi & !0xFFFF) | (base & 0xFFFF) as u64;
-            regs.clear_flag32(eflags::CF_FLAG);
         }
         // AX=0900h — Get and Disable Virtual Interrupt State
         // Returns: AL = previous state (1=enabled, 0=disabled)

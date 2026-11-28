@@ -54,15 +54,3 @@ pub(in crate::kernel::dos) fn pm_stub_dispatch<A: crate::Core>(
         _ => lib::compact_panic!("pm_stub_dispatch: unhandled slot {}", slot.id()),
     }
 }
-
-// ============================================================================
-// Helpers
-// ============================================================================
-
-
-/// Compute flat address from selector:offset.
-/// Address size (16 vs 32 bit offset) determined by CS descriptor's D/B bit.
-pub(super) fn flat_addr(ldt: &[u64], seg: u16, offset: u32, cs_32: bool) -> u32 {
-    let offset = if cs_32 { offset } else { offset & 0xFFFF };
-    seg_base(ldt, seg).wrapping_add(offset)
-}
