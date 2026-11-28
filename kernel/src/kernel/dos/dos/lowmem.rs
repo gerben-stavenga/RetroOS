@@ -831,6 +831,7 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, regs: &
     // Wire pure guest-local VM86 ROM handlers and VM86 -> 32-bit DOS.DLL bridges
     // (still in segment ROM_SEG so `ivt_seg != ROM_SEG` hook detection remains exact).
     for &(int_num, off) in &[
+        (0x10u8, dos_abi::ROM_VM86_INT10_OFF),
         (0x11u8, rom_header_u16(rom_ptr, 1)),
         (0x12u8, rom_header_u16(rom_ptr, 2)),
         (0x16u8, rom_header_u16(rom_ptr, 3)),

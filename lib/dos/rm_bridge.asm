@@ -165,13 +165,11 @@ rm_vm86_int67:
 
     ORG 0B980h
 rm_vm86_int21:
-    db  66h, 6Ah, 21h      ; push dword 21h
-    jmp short rm_to_dll_16
+    jmp i21_fast
 
     ORG 0B988h
 rm_vm86_int2f:
-    db  66h, 6Ah, 2Fh      ; push dword 2Fh
-    jmp short rm_to_dll_16
+    jmp i2f_fast
 
     ORG 0B990h
 rm_from_dll_16:
@@ -288,6 +286,169 @@ rm_cb_to_dll_16:
     db  0EAh               ; jmp far USER_INT_SEL:DLL_CB_ENTRY_OFF
     dw  DLL_CB_ENTRY_OFF
     dw  USER_INT_SEL
+
+; ── Guest-local VM86 INT 10h fast path (AH=01h/02h/03h/0Fh) ────────────────
+; Eliminates kernel traps for idle cursor get/set and video-mode queries.
+; All other subfunctions (and actual active cursor moves/shape changes)
+; tail-jump to 0FE80h (ROM_VEC_OFF + 10h) with all registers & stack intact.
+    ORG 0BB00h
+rm_vm86_int10:
+    cmp ah, 03h
+    je  short i10_get_cursor
+    cmp ah, 01h
+    je  short i10_set_shape
+    cmp ah, 02h
+    je  short i10_set_cursor
+    cmp ah, 0Fh
+    je  short i10_get_mode
+i10_fallback:
+    db  0EAh               ; jmp far 0F000h:0FE80h (ROM_VEC_OFF + 10h)
+    dw  0FE80h
+    dw  0F000h
+
+i10_get_cursor:
+    push ds
+    push bx
+    mov bl, bh
+    and bx, 7
+    shl bx, 1
+    xor dx, dx
+    mov ds, dx
+    mov dx, word ptr ds:[0450h + bx]
+    mov cx, word ptr ds:[0460h]
+    pop bx
+    pop ds
+    iret
+
+i10_set_shape:
+    push ds
+    push ax
+    xor ax, ax
+    mov ds, ax
+    cmp word ptr ds:[0460h], cx
+    pop ax
+    pop ds
+    je  short i10_done
+    jmp short i10_fallback
+
+i10_set_cursor:
+    push ds
+    push bx
+    mov bl, bh
+    and bx, 7
+    push ax
+    xor ax, ax
+    mov ds, ax
+    cmp bl, byte ptr ds:[0462h]
+    jne short i10_set_inactive
+    shl bx, 1
+    cmp word ptr ds:[0450h + bx], dx
+    pop ax
+    pop bx
+    pop ds
+    je  short i10_done
+    jmp short i10_fallback
+i10_set_inactive:
+    shl bx, 1
+    mov word ptr ds:[0450h + bx], dx
+    pop ax
+    pop bx
+    pop ds
+    iret
+
+i10_get_mode:
+    push ds
+    xor ax, ax
+    mov ds, ax
+    mov al, byte ptr ds:[0449h]
+    mov ah, byte ptr ds:[044Ah]
+    mov bh, byte ptr ds:[0462h]
+    pop ds
+i10_done:
+    iret
+
+; ── Guest-local VM86 INT 2Fh fast path (zero INT 0xDF traps for idle/no-op) ─
+i2f_fast:
+    cmp ah, 15h
+    je  short i2f_to_dll
+    cmp ax, 1687h
+    je  short i2f_to_dll
+    cmp ax, 168Ah
+    je  short i2f_to_dll
+    cmp ax, 4300h
+    je  short i2f_to_dll
+    cmp ax, 4310h
+    je  short i2f_to_dll
+    cmp ax, 7A00h
+    je  short i2f_to_dll
+    iret
+i2f_to_dll:
+    db  66h, 6Ah, 2Fh      ; push dword 2Fh
+    jmp rm_to_dll_16
+
+; ── Guest-local VM86 INT 21h fast path (AH=0Bh stdin status, AH=2Ch time) ───
+i21_fast:
+    cmp ah, 0Bh
+    je  short i21_stdin_status
+    cmp ah, 2Ch
+    je  short i21_get_time
+    db  66h, 6Ah, 21h      ; push dword 21h
+    jmp rm_to_dll_16
+
+i21_stdin_status:
+    push ds
+    push bx
+    xor bx, bx
+    mov ds, bx
+    cmp byte ptr ds:[0D0Eh], 0
+    jne short i21_has_key
+    mov bx, word ptr ds:[041Ah]
+    cmp bx, word ptr ds:[041Ch]
+    jne short i21_has_key
+    xor al, al
+    pop bx
+    pop ds
+    iret
+i21_has_key:
+    mov al, 0FFh
+    pop bx
+    pop ds
+    iret
+
+i21_get_time:
+    push ds
+    push eax
+    push ebx
+    xor ax, ax
+    mov ds, ax
+    mov eax, dword ptr ds:[046Ch]
+    mov ebx, 6553600
+    mul ebx                ; edx:eax = ticks * 6553600
+    mov ebx, 1193182
+    div ebx                ; eax = total_centis
+    xor edx, edx
+    mov ebx, 100
+    div ebx                ; eax = total_secs, dl = centis
+    mov bl, dl             ; bl = centis
+    xor edx, edx
+    mov ecx, 60
+    div ecx                ; eax = total_mins, dl = sec
+    mov bh, dl             ; bh = sec
+    xor edx, edx
+    div ecx                ; eax = total_hours, dl = min
+    mov cl, dl             ; cl = min
+    xor edx, edx
+    mov ch, 24
+    push cx
+    movzx ecx, ch
+    div ecx                ; dl = hour (0..23)
+    pop cx
+    mov ch, dl             ; ch = hour, cl = min
+    mov dx, bx             ; dh = sec, dl = centis
+    pop ebx
+    pop eax
+    pop ds
+    iret
 
 RMBRIDGE ENDS
 END
