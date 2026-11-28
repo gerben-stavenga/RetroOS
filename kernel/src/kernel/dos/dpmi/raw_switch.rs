@@ -7,7 +7,7 @@ use super::super::mode_transitions;
 pub(in crate::kernel::dos) fn pm_stub_dispatch<A: crate::Core>(
     machine: &mut A,
     bios_display: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
-    kt: &mut thread::KernelThread<A>,
+    _kt: &mut thread::KernelThread<A>,
     dos: &mut thread::DosState<A>,
     regs: &mut Regs,
     slot: dos::ControlSlot,
@@ -16,9 +16,6 @@ pub(in crate::kernel::dos) fn pm_stub_dispatch<A: crate::Core>(
     match slot {
         ControlSlot::PmdosInt10 => {
             super::super::dosabi::pmdos_int10_handler(machine, bios_display, dos, regs)
-        }
-        ControlSlot::PmdosInt21 => {
-            super::super::dosabi::pmdos_int21_handler(machine, bios_display, kt, dos, regs)
         }
         ControlSlot::ResumeContinuation => {
             mode_transitions::resume_continuation_from_stub(machine, dos, regs);

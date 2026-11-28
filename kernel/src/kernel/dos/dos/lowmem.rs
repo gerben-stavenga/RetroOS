@@ -494,18 +494,10 @@ pub(crate) const fn vector_slot_off(vector: u8) -> u16 {
     ROM_VEC_OFF + vector as u16
 }
 
-/// Number of real-mode DPMI callback slots allocated in the ROM control table.
-pub(crate) const CALLBACK_COUNT: usize = 15;
-const CB_BASE_ID: u8 = 4;
-const CB_END_ID: u8 = CB_BASE_ID + CALLBACK_COUNT as u8 - 1;
-
-/// Typed ROM control, PMDOS, and callback `0xCC` trap slots (`0xFFF70..0xFFFAF`).
+/// Typed ROM control and continuation `0xCC` trap slots (`0xFFF70..0xFFFAF`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ControlSlot {
-    Xms,
-    DpmiEntry,
     ResumeContinuation,
-    Callback(u8),
     MouseCbRet,
     VbeWindow,
     KbdInterceptReturn,
@@ -514,19 +506,12 @@ pub(crate) enum ControlSlot {
     IpxReturn,
     VbePm,
     PmdosInt10,
-    PmdosInt33,
-    ExceptionRetV10,
-    PmdosInt21,
-    ExceptionRet,
 }
 
 impl ControlSlot {
     pub(crate) const fn id(self) -> u8 {
         match self {
-            Self::Xms => 0x00,
-            Self::DpmiEntry => 0x01,
             Self::ResumeContinuation => 0x02,
-            Self::Callback(i) => CB_BASE_ID + i,
             Self::MouseCbRet => 0x13,
             Self::VbeWindow => 0x14,
             Self::KbdInterceptReturn => 0x15,
@@ -535,19 +520,12 @@ impl ControlSlot {
             Self::IpxReturn => 0x18,
             Self::VbePm => 0x19,
             Self::PmdosInt10 => 0x1A,
-            Self::PmdosInt33 => 0x1B,
-            Self::ExceptionRetV10 => 0x1C,
-            Self::PmdosInt21 => 0x1D,
-            Self::ExceptionRet => 0x1F,
         }
     }
 
     pub(crate) const fn from_id(id: u8) -> Option<Self> {
         match id {
-            0x00 => Some(Self::Xms),
-            0x01 => Some(Self::DpmiEntry),
             0x02 => Some(Self::ResumeContinuation),
-            CB_BASE_ID..=CB_END_ID => Some(Self::Callback(id - CB_BASE_ID)),
             0x13 => Some(Self::MouseCbRet),
             0x14 => Some(Self::VbeWindow),
             0x15 => Some(Self::KbdInterceptReturn),
@@ -556,10 +534,6 @@ impl ControlSlot {
             0x18 => Some(Self::IpxReturn),
             0x19 => Some(Self::VbePm),
             0x1A => Some(Self::PmdosInt10),
-            0x1B => Some(Self::PmdosInt33),
-            0x1C => Some(Self::ExceptionRetV10),
-            0x1D => Some(Self::PmdosInt21),
-            0x1F => Some(Self::ExceptionRet),
             _ => None,
         }
     }

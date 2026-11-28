@@ -548,8 +548,6 @@ fn interrupt_vector(mode: crate::UserMode, cs: u16, regs: &Regs, trap_vector: u8
         Some(RomTrap::Vec(v)) => Some(u32::from(v)),
         Some(RomTrap::Ctrl(slot)) => match slot {
             dos::ControlSlot::PmdosInt10 => Some(0x10),
-            dos::ControlSlot::PmdosInt21 => Some(0x21),
-            dos::ControlSlot::PmdosInt33 => Some(0x33),
             _ => None, // internal control/return trampoline
         },
         None => Some(u32::from(trap_vector)),

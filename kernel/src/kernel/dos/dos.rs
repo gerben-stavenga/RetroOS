@@ -25,7 +25,7 @@ use crate::kernel::dos::machine::{
 pub(crate) use self::files::dfs_open_existing;
 #[allow(unused_imports)]
 pub(crate) use self::lowmem::{
-    CALLBACK_COUNT, ControlSlot, ROM_BASE, ROM_CTRL_COUNT, ROM_CTRL_OFF,
+    ControlSlot, ROM_BASE, ROM_CTRL_COUNT, ROM_CTRL_OFF,
     ROM_HLT_OFF, ROM_IRET_OFF, ROM_SEG, ROM_VEC_COUNT, ROM_VEC_OFF, dpmi_chain_off,
     is_default_pm_vector, publish_dfs_to_dll, read_all_pm_vectors, read_pm_vector,
     reset_pm_vectors_mem, set_dpmi_client_use32, sync_dfs_from_dll, vbe_window_ptr,
@@ -94,26 +94,18 @@ fn int_21h<A: crate::Core>(
             regs.rax = (regs.rax & !0xFFFF) | u64::from(profile.country);
             None
         }
-        0x66 => match regs.rax as u8 {
-            0x01 => {
-                regs.rbx = (regs.rbx & !0xffff) | u64::from(lib::codepage::current_codepage().id);
-                regs.rdx = (regs.rdx & !0xffff) | u64::from(lib::locale::system_oem());
-                None
-            }
-            0x02 => {
-                let id = regs.rbx as u16;
-                match lib::codepage::codepage(id) {
-                    Some(page) if page.id == lib::codepage::current_codepage().id => None,
-                    Some(page) if super::bios::video::install_codepage_font(machine, bios_display, dos, page) => {
-                        lib::codepage::select_codepage(id);
-                        publish_locale_to_dll(machine);
-                        None
-                    }
-                    _ => Some(0x26),
+        0x66 if regs.rax as u8 == 0x02 => {
+            let id = regs.rbx as u16;
+            match lib::codepage::codepage(id) {
+                Some(page) if page.id == lib::codepage::current_codepage().id => None,
+                Some(page) if super::bios::video::install_codepage_font(machine, bios_display, dos, page) => {
+                    lib::codepage::select_codepage(id);
+                    publish_locale_to_dll(machine);
+                    None
                 }
+                _ => Some(0x26),
             }
-            _ => Some(1),
-        },
+        }
         _ => Some(1),
     };
     if let Some(code) = err {
@@ -322,7 +314,7 @@ pub(super) fn rm_vector_dispatch<A: crate::Core>(machine: &mut A, bios_display: 
     let vector = ip.wrapping_sub(ROM_VEC_OFF + 1) as u8;
 
     match vector {
-        0x13 | 0x20 | 0x21 | 0x25 | 0x26 | 0x27 | 0x28 | 0x29 | 0x2E | 0x2F | 0x33 | 0x67 | 0x7A => {
+        0x13 | 0x20 | 0x21 | 0x27 | 0x2E | 0x2F | 0x7A => {
             // DOS keeps the interrupted register frame in the current PSP.
             // A manually loaded child created with AH=55h returns through
             // its parent's saved frame when it terminates.
@@ -427,8 +419,7 @@ pub(super) fn rm_ctrl_dispatch<A: crate::Core>(
     // Far-call entries that return to their caller: pop the CALL FAR's CS/IP.
     if matches!(
         slot,
-        ControlSlot::Xms
-            | ControlSlot::VbeWindow
+        ControlSlot::VbeWindow
             | ControlSlot::CountryUpcase
             | ControlSlot::Ipx
     ) {
@@ -474,28 +465,16 @@ pub(super) fn pmdos_int21_handler<A: crate::Core>(machine: &mut A, bios_display:
         s
     } else { [0u64; 7] };
 
-    let al_in = regs.rax as u8;
     let dll_psp = machine.read::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64);
     if dll_psp != 0 { dos.current_psp = dll_psp; }
     let action = int_21h(machine, bios_display, kt, dos, regs);
 
     if mask16 {
-        // Pointer-returning calls hand a 32-bit LINEAR through LOW_MEM_SEL
-        // (ES:EBX / DS:ESI): there the high half IS the return value, so
-        // restoring the client's stale half would corrupt the pointer —
-        // DOS/16M's DPMILOAD stores the whole DS:ESI from AH=5D06 (LDS ESI)
-        // and dereferenced a stale-half kernel address (DUKE3D music SEGV).
-        let keep_ebx = matches!(ah, 0x1B | 0x1C | 0x2F | 0x34 | 0x52);
-        let keep_esi = ah == 0x5D && al_in == 0x06;
         regs.rax = (regs.rax & !HI) | saved_hi[0];
-        if !keep_ebx {
-            regs.rbx = (regs.rbx & !HI) | saved_hi[1];
-        }
+        regs.rbx = (regs.rbx & !HI) | saved_hi[1];
         regs.rcx = (regs.rcx & !HI) | saved_hi[2];
         regs.rdx = (regs.rdx & !HI) | saved_hi[3];
-        if !keep_esi {
-            regs.rsi = (regs.rsi & !HI) | saved_hi[4];
-        }
+        regs.rsi = (regs.rsi & !HI) | saved_hi[4];
         regs.rdi = (regs.rdi & !HI) | saved_hi[5];
         regs.rbp = (regs.rbp & !HI) | saved_hi[6];
     }
@@ -618,28 +597,15 @@ pub(super) fn rm_native_syscall<A: crate::Core>(machine: &mut A, kt: &mut thread
         // Forking caller polls AH=04 (SYNTH_WAITPID) for exit. Shell concerns
         // (parsing, /C, .BAT, built-ins) live entirely in COMMAND.COM.
         0x01 => {
-            let read_asciiz = |seg: u16, off: u32, dst: &mut [u8; 128]| -> usize {
-                let base = seg_offset(dos, regs, seg, off);
-                let mut n = 0;
-                while n < 127 {
-                    let c = machine.read::<u8>((base + n as u32) as u64);
-                    if c == 0 { break; }
-                    dst[n] = c;
-                    n += 1;
-                }
-                n
-            };
-            crate::compact_dbg_println!("synth_fork_exec entry: ds={:04X} dx={:04X} es={:04X} bx={:04X}",
-                regs.ds as u16, regs.rdx as u16, regs.es as u16, regs.rbx as u16);
             let mut filename = [0u8; 128];
-            let flen = read_asciiz(regs.ds as u16, regs.rdx as u32, &mut filename);
+            let flen = files::read_asciiz(machine, seg_offset(dos, regs, regs.ds as u16, regs.rdx as u32), &mut filename);
             if flen == 0 {
                 regs.rax = (regs.rax & !0xFFFF) | 2; // ENOENT
                 regs.set_flag32(eflags::CF_FLAG);
                 return thread::KernelAction::Done;
             }
             let mut tail = [0u8; 128];
-            let tlen = read_asciiz(regs.es as u16, regs.rbx as u32, &mut tail);
+            let tlen = files::read_asciiz(machine, seg_offset(dos, regs, regs.es as u16, regs.rbx as u32), &mut tail);
             crate::compact_dbg_println!("synth_fork_exec: filename={:?} tail.len={} tail_first8={:02x?}",
                 core::str::from_utf8(&filename[..flen]).unwrap_or("<non-utf8>"),
                 tlen, &tail[..tlen.min(8)]);

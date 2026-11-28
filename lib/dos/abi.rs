@@ -294,7 +294,6 @@ pub const ROM_CB_STRIDE: u16 = 8;
 pub const ROM_CB_RET_16_OFF: u32 = 0xBA80;
 pub const ROM_VM86_INT10_OFF: u16 = 0xBB00;
 pub const ROM_VEC_OFF: u16 = 0xFE70;
-pub const ROM_CTRL_XMS_OFF: u16 = 0xFF70;
 pub const ROM_CTRL_PMDOS_INT10_OFF: u32 = 0xFF8A;
 pub const DLL_CHAIN_INT21_OFF: u32 = 0x0830;
 
