@@ -307,61 +307,11 @@ impl AudioDevices {
 }
 
 /// Microsoft Mouse driver (INT 33h) state. Updated by the IRQ 12 packet
-/// stream queued via `queue_irq`; queried by INT 33h subfunctions in dos.rs.
+/// Ring-0 callback-in-flight bracket save for `INT 33h AX=000Ch`.
+/// The mouse driver state itself lives in Ring-3 `DOS.DLL` (`DLL_MOUSE_STATE_ADDR`).
 pub struct MouseState {
-    /// Absolute cursor position, clipped to `[min_x..=max_x]` × `[min_y..=max_y]`.
-    pub x: i16,
-    pub y: i16,
-    /// Current button state. bit 0 = left, 1 = right, 2 = middle.
-    pub buttons: u8,
-    /// Function 5/6 transition history. Counts are cleared individually when
-    /// the client queries that button; coordinates describe its last event.
-    pub press_count: [u16; 3],
-    pub release_count: [u16; 3],
-    pub last_press_x: [i16; 3],
-    pub last_press_y: [i16; 3],
-    pub last_release_x: [i16; 3],
-    pub last_release_y: [i16; 3],
-    /// User-set clip range. Defaults match a 640×200 mode.
-    pub min_x: i16, pub max_x: i16,
-    pub min_y: i16, pub max_y: i16,
-    /// AX=0Bh delta accumulators since the last read. Reset by `take_motion()`.
-    pub accum_dx: i32,
-    pub accum_dy: i32,
-    /// AX=01/02 hide-show counter. Cursor is visible iff `show_count <= 0`.
-    /// Starts at 1 (hidden); AX=01 decrements, AX=02 increments.
-    pub show_count: i8,
-    /// Text-mode cursor rendering: where (cell offset 0..2000) we currently
-    /// have an inverted attribute, and the original attribute value at that
-    /// cell. `None` means no cursor is currently drawn.
-    pub drawn_at: Option<u16>,
-    pub saved_attr: u8,
-    /// AX=0Ch event handler. CX=mask, ES:(E)DX=handler far address. `mask=0`
-    /// means no handler installed. `cb_off` is 32-bit: a 16-bit client's DX
-    /// occupies the low half; a 32-bit PM client passes the full EDX.
-    pub cb_mask: u16,
-    pub cb_seg: u16,
-    pub cb_off: u32,
-    /// True when the AX=0Ch handler was installed by a protected-mode (DPMI)
-    /// client: `ES:DX` is a selector:offset, so the callback must be delivered
-    /// in PM, not via a VM86 far-call. The symmetric twin of `pmdos_int21`'s
-    /// selector handling for INT 21h. See `deliver_mouse_callback`.
     pub cb_is_pm: bool,
-    /// Pending event-condition bits since last delivery. `raise_pending`
-    /// dispatches when `cb_mask & pending_cond != 0`, and
-    /// `deliver_mouse_callback` clears the field as it sets up the AX=0Ch
-    /// far-call (so the callback sees the merged conditions exactly once).
-    pub pending_cond: u16,
-    pub last_dx: i16,
-    pub last_dy: i16,
-    /// Re-entry guard: true between `deliver_mouse_callback` setting up the
-    /// far-call and `mouse_callback_return` unwinding it. Suppresses fresh
-    /// dispatches while the user handler is on the stack.
     pub cb_in_flight: bool,
-    /// User GP regs saved across the AX=0Ch handler far-call. HostContinuation
-    /// covers CS/EIP/SS/ESP/EFLAGS/segs; we clobber AX/BX/CX/DX/SI/DI to set
-    /// up the call, so they have to be bracket-saved here and restored by
-    /// the SLOT_MOUSE_CB_RET slot when the handler RETFs.
     pub saved_rax: u64,
     pub saved_rbx: u64,
     pub saved_rcx: u64,
@@ -374,41 +324,64 @@ const VGA_TEXT_BASE: u32 = 0xB8000;
 
 impl MouseState {
     pub const fn new() -> Self {
-        Self { x: 0, y: 0, buttons: 0,
-               press_count: [0; 3], release_count: [0; 3],
-               last_press_x: [0; 3], last_press_y: [0; 3],
-               last_release_x: [0; 3], last_release_y: [0; 3],
-               min_x: 0, max_x: 639, min_y: 0, max_y: 199,
-               accum_dx: 0, accum_dy: 0,
-               show_count: 1, drawn_at: None, saved_attr: 0,
-               cb_mask: 0, cb_seg: 0, cb_off: 0, cb_is_pm: false,
-               pending_cond: 0, last_dx: 0, last_dy: 0,
-               cb_in_flight: false,
-               saved_rax: 0, saved_rbx: 0, saved_rcx: 0,
-               saved_rdx: 0, saved_rsi: 0, saved_rdi: 0 }
+        Self {
+            cb_is_pm: false,
+            cb_in_flight: false,
+            saved_rax: 0,
+            saved_rbx: 0,
+            saved_rcx: 0,
+            saved_rdx: 0,
+            saved_rsi: 0,
+            saved_rdi: 0,
+        }
     }
-    /// Apply one PS/2 packet: accumulate raw delta, advance clipped position,
-    /// redraw the cursor at the new cell if it's visible. Returns the
-    /// AX=0Ch condition bits that fired this packet (also OR'd into
-    /// `pending_cond` for the next `raise_pending` dispatch).
-    ///
-    /// AX=0Ch condition bits (from the spec):
-    ///   0x01 = mouse moved
-    ///   0x02 = left button pressed
-    ///   0x04 = left button released
-    ///   0x08 = right button pressed
-    ///   0x10 = right button released
-    ///   0x20 = middle button pressed
-    ///   0x40 = middle button released
-    pub fn apply_packet<A: crate::Core>(&mut self, machine: &mut A, vga: &mut DosVideo, regs: &mut Regs, dx: i16, dy: i16, buttons: u8) -> u16 {
-        self.accum_dx = self.accum_dx.saturating_add(dx as i32);
-        self.accum_dy = self.accum_dy.saturating_add(dy as i32);
-        self.x = (self.x as i32 + dx as i32).clamp(self.min_x as i32, self.max_x as i32) as i16;
-        self.y = (self.y as i32 + dy as i32).clamp(self.min_y as i32, self.max_y as i32) as i16;
-        let prev = self.buttons;
+
+    /// Apply one PS/2 packet into `SharedMouseState` at `DLL_MOUSE_STATE_ADDR`
+    /// and update the text-mode cursor if visible.
+    pub fn apply_packet<A: crate::Core>(
+        &mut self,
+        machine: &mut A,
+        vga: &mut DosVideo,
+        _regs: &mut Regs,
+        dx: i16,
+        dy: i16,
+        buttons: u8,
+    ) -> u16 {
+        let mut buf = [0u8; dos_abi::SharedMouseState::SIZE];
+        machine.copy_from(dos_abi::DLL_MOUSE_STATE_ADDR as u64, &mut buf);
+        let mut sm = dos_abi::SharedMouseState::from_bytes(buf);
+        if sm.initialized == 0 {
+            sm = dos_abi::SharedMouseState::reset_state();
+        }
+        sm.accum_dx = sm.accum_dx.saturating_add(dx as i32);
+        sm.accum_dy = sm.accum_dy.saturating_add(dy as i32);
+        sm.x = (sm.x as i32 + dx as i32).clamp(sm.min_x as i32, sm.max_x as i32) as i16;
+        sm.y = (sm.y as i32 + dy as i32).clamp(sm.min_y as i32, sm.max_y as i32) as i16;
+        let prev = sm.buttons;
         let cur = buttons;
-        self.buttons = cur;
-        self.render_if_visible(machine, vga, regs);
+        sm.buttons = cur;
+
+        if sm.show_count <= 0 {
+            if !matches!(super::bios::Bda::video_mode(machine), 0..=3 | 7) {
+                sm.drawn_at = 0xFFFF;
+            } else {
+                let col = (sm.x >> 3) as u32;
+                let row = (sm.y >> 3) as u32;
+                if col < 80 && row < 25 {
+                    let offset = (row * 80 + col) as u16;
+                    if sm.drawn_at != offset {
+                        if sm.drawn_at != 0xFFFF {
+                            let old_cell = (VGA_TEXT_BASE + sm.drawn_at as u32 * 2 + 1) as usize;
+                            vga::copy_to_guest(machine, vga, old_cell, &[sm.saved_attr]);
+                        }
+                        let cell = (VGA_TEXT_BASE + offset as u32 * 2) as usize;
+                        sm.saved_attr = (vga::read_video_word(machine, vga, cell) >> 8) as u8;
+                        vga::copy_to_guest(machine, vga, cell + 1, &[sm.saved_attr ^ 0x77]);
+                        sm.drawn_at = offset;
+                    }
+                }
+            }
+        }
 
         let mut cond: u16 = 0;
         if dx != 0 || dy != 0 { cond |= 0x01; }
@@ -417,14 +390,14 @@ impl MouseState {
         for button in 0..3 {
             let bit = 1u8 << button;
             if pressed & bit != 0 {
-                self.press_count[button] = self.press_count[button].saturating_add(1);
-                self.last_press_x[button] = self.x;
-                self.last_press_y[button] = self.y;
+                sm.press_count[button] = sm.press_count[button].saturating_add(1);
+                sm.last_press_x[button] = sm.x;
+                sm.last_press_y[button] = sm.y;
             }
             if released & bit != 0 {
-                self.release_count[button] = self.release_count[button].saturating_add(1);
-                self.last_release_x[button] = self.x;
-                self.last_release_y[button] = self.y;
+                sm.release_count[button] = sm.release_count[button].saturating_add(1);
+                sm.last_release_x[button] = sm.x;
+                sm.last_release_y[button] = sm.y;
             }
         }
         if pressed  & 0x01 != 0 { cond |= 0x02; }
@@ -434,64 +407,11 @@ impl MouseState {
         if pressed  & 0x04 != 0 { cond |= 0x20; }
         if released & 0x04 != 0 { cond |= 0x40; }
 
-        // Coalesce condition bits across multiple packets into one delivery;
-        // last_dx/dy reflect only the latest packet (real drivers fire once
-        // per packet, but our delivery is gated on the raise_pending tick).
-        self.pending_cond |= cond;
-        self.last_dx = dx;
-        self.last_dy = dy;
+        sm.pending_cond |= cond;
+        sm.last_dx = dx;
+        sm.last_dy = dy;
+        machine.copy_to(dos_abi::DLL_MOUSE_STATE_ADDR as u64, &sm.to_bytes());
         cond
-    }
-    /// Take and clear the accumulated delta (for INT 33h AX=0Bh).
-    pub fn take_motion(&mut self) -> (i32, i32) {
-        let dx = self.accum_dx;
-        let dy = self.accum_dy;
-        self.accum_dx = 0;
-        self.accum_dy = 0;
-        (dx, dy)
-    }
-
-    /// Text-mode cursor: invert (xor 0x77) the attribute byte at `(x>>3, y>>3)`
-    /// using the standard 8×8 mickey-to-cell ratio. No-op if hidden or
-    /// already drawn at this cell. Real Microsoft Mouse drivers also do this
-    /// in graphics modes via a sprite — we don't (yet); games that go to
-    /// mode 13h hide the driver cursor and draw their own anyway.
-    pub fn render_if_visible<A: crate::Core>(&mut self, machine: &mut A, vga: &mut DosVideo, _regs: &mut Regs) {
-        if self.show_count > 0 { return; }
-
-        if !matches!(super::bios::Bda::video_mode(machine), 0..=3 | 7) {
-            self.drawn_at = None;
-            return;
-        }
-        let col = (self.x >> 3) as u32;
-        let row = (self.y >> 3) as u32;
-        if col >= 80 || row >= 25 { return; }
-        let offset = (row * 80 + col) as u16;
-        if Some(offset) == self.drawn_at { return; }
-        self.erase_cursor(machine, vga);
-        let cell = (VGA_TEXT_BASE + offset as u32 * 2) as usize;
-        self.saved_attr = (vga::read_video_word(machine, vga, cell) >> 8) as u8;
-        vga::copy_to_guest(machine, vga, cell + 1, &[self.saved_attr ^ 0x77]);
-        self.drawn_at = Some(offset);
-    }
-
-    /// Restore the original attribute under the current cursor cell.
-    pub fn erase_cursor<A: crate::Core>(&mut self, machine: &mut A, vga: &mut DosVideo) {
-        if let Some(old) = self.drawn_at.take() {
-            vga::copy_to_guest(machine, vga, (VGA_TEXT_BASE + old as u32 * 2 + 1) as usize, &[self.saved_attr]);
-        }
-    }
-
-    /// AX=01h — show cursor: decrement counter; if it just reached 0, draw.
-    pub fn show<A: crate::Core>(&mut self, machine: &mut A, vga: &mut DosVideo, regs: &mut Regs) {
-        self.show_count -= 1;
-        self.render_if_visible(machine, vga, regs);
-    }
-
-    /// AX=02h — hide cursor: increment counter; if it was 0, erase.
-    pub fn hide<A: crate::Core>(&mut self, machine: &mut A, vga: &mut DosVideo, _regs: &mut Regs) {
-        if self.show_count <= 0 { self.erase_cursor(machine, vga); }
-        self.show_count += 1;
     }
 }
 

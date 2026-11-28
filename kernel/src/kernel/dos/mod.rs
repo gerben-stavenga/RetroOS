@@ -1774,10 +1774,13 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
     // but keep IF as-is for the callback itself; `cb_in_flight` provides the
     // specified mouse-driver reentrancy guard. `deliver_mouse_callback` clears
     // `pending_cond` for this invocation and sets `cb_in_flight`.
-    let mouse = &dos.pc.mouse;
+    let mut sm_buf = [0u8; dos_abi::SharedMouseState::SIZE];
+    machine.copy_from(dos_abi::DLL_MOUSE_STATE_ADDR as u64, &mut sm_buf);
+    let sm = dos_abi::SharedMouseState::from_bytes(sm_buf);
     let mouse_ready = regs.frame.rflags & (eflags::VIF_FLAG as u64) != 0
-        && !mouse.cb_in_flight
-        && mouse.cb_mask & mouse.pending_cond != 0;
+        && !dos.pc.mouse.cb_in_flight
+        && sm.initialized != 0
+        && sm.cb_mask & sm.pending_cond != 0;
     if ipx::deliver_callback(machine, dos, regs) {
         // IPX ESRs share the normal real-mode continuation machinery.
     } else if mouse_ready {

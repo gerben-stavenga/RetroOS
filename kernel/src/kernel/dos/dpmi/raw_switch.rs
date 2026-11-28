@@ -20,9 +20,6 @@ pub(in crate::kernel::dos) fn pm_stub_dispatch<A: crate::Core>(
         ControlSlot::PmdosInt21 => {
             super::super::dosabi::pmdos_int21_handler(machine, bios_display, kt, dos, regs)
         }
-        ControlSlot::PmdosInt33 => {
-            super::super::dosabi::pmdos_int33_handler(machine, dos, regs)
-        }
         ControlSlot::ResumeContinuation => {
             mode_transitions::resume_continuation_from_stub(machine, dos, regs);
             thread::KernelAction::Done

@@ -48,7 +48,6 @@ use self::console::log_dos_byte;
 use self::disk::int_13h;
 use self::exec::{exec_program, exec_replace, exec_return, fork_exec, int_2eh, return_to_psp_parent, terminate_resident};
 use self::lowmem::{country_upcase, publish_locale_to_dll};
-use self::mouse::int_33h;
 
 /// Minimal kernel fallback for the few INT 21h services that still require
 /// kernel process control (`00h`/`31h`/`4Bh`/`4Ch`), non-default locale
@@ -296,7 +295,6 @@ fn dispatch_kernel_syscall<A: crate::Core>(
             let keep = (regs.rdx as u16).div_ceil(16).max(0x10);
             terminate_resident(machine, kt, dos, regs, keep)
         }
-        0x33 => int_33h(machine, dos, regs),
         0x2E => int_2eh(machine, kt, dos, regs),
         0x2F if regs.rax as u16 == 0x7a00 => {
             if let Some(callback) = super::ipx::discover(machine, dos, regs) {
@@ -503,23 +501,6 @@ pub(super) fn pmdos_int21_handler<A: crate::Core>(machine: &mut A, bios_display:
     }
 
     if !matches!(action, thread::KernelAction::Done) { return action; }
-    finish_dos_call(machine, dos, regs);
-    thread::KernelAction::Done
-}
-
-/// PMDOS INT 33h short-circuit. A PM client issued `int 33h`; `pm_vectors[0x33]`
-/// routed it here (`SPECIAL_STUB_SEL:STUB_BASE + SLOT_PMDOS_INT33*2`) so the
-/// mouse driver runs in PM with the client's PM regs — no RM reflection. This
-/// is what makes `regs.mode() == PM` true inside `int_33h` (AX=0Ch records the
-/// handler as a PM selector) and `ES:DX` a genuine selector:offset. The mouse
-/// subfunctions only touch 16-bit register halves and absolute VGA memory, so
-/// no DS:DX buffer translation is needed. On exit `finish_dos_call` does the
-/// mode-aware iret-frame pop.
-pub(super) fn pmdos_int33_handler<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs) -> thread::KernelAction {
-    let _ = int_33h(machine, dos, regs);
-    // INT 33h itself never blocks. A pending DOS operation may belong to an
-    // outer call interrupted while parked; it must not suppress this nested
-    // call's IRET-frame pop.
     finish_dos_call(machine, dos, regs);
     thread::KernelAction::Done
 }

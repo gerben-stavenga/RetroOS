@@ -104,6 +104,88 @@ pub const DLL_LFN_SEARCH_SLOT_STRIDE: u32 = 576;
 /// Per-drive LFN CWD table (`0xBF80_3200..0xBF80_3E2F`): 12 drives × 260 bytes.
 pub const DLL_LFN_CWDS_ADDR: u32 = DOS_DLL_DATA_BASE + 0x3200;
 pub const DLL_LFN_CWD_STRIDE: u32 = 260;
+/// Shared `INT 33h` Microsoft Mouse driver state in `LowMem` (`0x0000:0D30..0D7F`,
+/// immediately after `dpmi_toggle_stack`) so both 16-bit `BIOS.ROM` and 32-bit
+/// `DOS.DLL` / kernel can access it directly without mode switches or traps.
+pub const DLL_MOUSE_STATE_ADDR: u32 = 0x0D30;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SharedMouseState {
+    pub x: i16,
+    pub y: i16,
+    pub min_x: i16,
+    pub max_x: i16,
+    pub min_y: i16,
+    pub max_y: i16,
+    pub accum_dx: i32,
+    pub accum_dy: i32,
+    pub press_count: [u16; 3],
+    pub release_count: [u16; 3],
+    pub last_press_x: [i16; 3],
+    pub last_press_y: [i16; 3],
+    pub last_release_x: [i16; 3],
+    pub last_release_y: [i16; 3],
+    pub cb_off: u32,
+    pub cb_mask: u16,
+    pub cb_seg: u16,
+    pub pending_cond: u16,
+    pub last_dx: i16,
+    pub last_dy: i16,
+    pub drawn_at: u16, // 0xFFFF = not drawn
+    pub buttons: u8,
+    pub show_count: i8, // starts at 1 (hidden)
+    pub saved_attr: u8,
+    pub cb_is_pm: u8,
+    pub initialized: u8,
+    pub _pad: [u8; 3],
+}
+
+const _: () = assert!(core::mem::size_of::<SharedMouseState>() == 80);
+
+impl SharedMouseState {
+    pub const SIZE: usize = 80;
+
+    pub const fn reset_state() -> Self {
+        Self {
+            x: 0,
+            y: 0,
+            min_x: 0,
+            max_x: 639,
+            min_y: 0,
+            max_y: 199,
+            accum_dx: 0,
+            accum_dy: 0,
+            press_count: [0; 3],
+            release_count: [0; 3],
+            last_press_x: [0; 3],
+            last_press_y: [0; 3],
+            last_release_x: [0; 3],
+            last_release_y: [0; 3],
+            cb_off: 0,
+            cb_mask: 0,
+            cb_seg: 0,
+            pending_cond: 0,
+            last_dx: 0,
+            last_dy: 0,
+            drawn_at: 0xFFFF,
+            buttons: 0,
+            show_count: 1,
+            saved_attr: 0,
+            cb_is_pm: 0,
+            initialized: 1,
+            _pad: [0; 3],
+        }
+    }
+
+    pub fn from_bytes(bytes: [u8; Self::SIZE]) -> Self {
+        unsafe { core::mem::transmute(bytes) }
+    }
+
+    pub fn to_bytes(self) -> [u8; Self::SIZE] {
+        unsafe { core::mem::transmute(self) }
+    }
+}
 /// Ring-3 extended-memory manager + XMS + EMS state (`0xBF80_4000..0xBF80_7FFF`, 16 KiB).
 /// Layout at `DLL_EXTMEM_ADDR`:
 ///   +0x0000: `next_owner: u32` (0 → initialized to 3 on first use)
@@ -213,7 +295,6 @@ pub const ROM_CB_RET_16_OFF: u32 = 0xBA80;
 pub const ROM_VEC_OFF: u16 = 0xFE70;
 pub const ROM_CTRL_XMS_OFF: u16 = 0xFF70;
 pub const ROM_CTRL_PMDOS_INT10_OFF: u32 = 0xFF8A;
-pub const ROM_CTRL_PMDOS_INT33_OFF: u32 = 0xFF8B;
 pub const DLL_CHAIN_INT21_OFF: u32 = 0x0830;
 
 /// Branchless Gregorian Y/M/D → days since 1970-01-01.

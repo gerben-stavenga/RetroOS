@@ -219,6 +219,10 @@ pub(super) struct LowMem {
     _dpmi_pad1: u16,
     /// 32-byte scratch stack (`0x0D10..0x0D2F`, top `0x0D30`) for `0306h`.
     dpmi_toggle_stack: [u8; 32],
+    /// 80-byte shared `INT 33h` mouse state (`0x0D30..0x0D7F`, matching
+    /// `dos_abi::SharedMouseState`), directly readable from 16-bit `BIOS.ROM`
+    /// (`0000:0D30`) and 32-bit `DOS.DLL`.
+    mouse_state: [u8; dos_abi::SharedMouseState::SIZE],
     /// Bootstrap sentinel PSP. Acts as the parent_psp / chain terminator
     /// for the very first program loaded (and as a fixed segment we hand
     /// out as a parent reference for cross-AS fork+exec where the actual
@@ -298,6 +302,7 @@ const _: () = assert!(core::mem::offset_of!(LowMem, dpmi_jmp_off) == 0x806);
 const _: () = assert!(core::mem::offset_of!(LowMem, dpmi_jmp_sel) == 0x80A);
 const _: () = assert!(core::mem::offset_of!(LowMem, dpmi_active_frame) == 0x80C);
 const _: () = assert!(core::mem::offset_of!(LowMem, dpmi_toggle_stack) == 0x810);
+const _: () = assert!(core::mem::offset_of!(LowMem, mouse_state) == 0x830);
 const _: () = assert!(core::mem::offset_of!(LowMem, boot_psp) % 16 == 0);
 const _: () = assert!(LOW_MEM_BASE as usize + core::mem::size_of::<LowMem>() <= 0x1_0000);
 
@@ -837,6 +842,7 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, regs: &
         (0x28u8, ROM_IRET_OFF),
         (0x29u8, dos_abi::ROM_VM86_INT29_OFF),
         (0x2Fu8, dos_abi::ROM_VM86_INT2F_OFF),
+        (0x33u8, rom_header_u16(rom_ptr, 6)),
         (0x4Bu8, ROM_IRET_OFF),
         (0x67u8, dos_abi::ROM_VM86_INT67_OFF),
     ] {
@@ -846,7 +852,7 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, regs: &
 
     // Hook the DOS/BIOS soft INTs we still intercept directly in the kernel
     // ROM trap table (`0xF000:FE70 + int_num`).
-    for &int_num in &[0x13u8, 0x20, 0x2E, 0x33, 0x7A] {
+    for &int_num in &[0x13u8, 0x20, 0x2E, 0x7A] {
         write_u16(machine, 0, (int_num as u32) * 4, vector_slot_off(int_num));
         write_u16(machine, 0, (int_num as u32) * 4 + 2, ROM_SEG);
     }

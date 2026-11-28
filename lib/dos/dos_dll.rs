@@ -27,16 +27,16 @@ use dos_abi::{
     DLL_COUNTRY_DATA_ADDR, DLL_COUNTRY_ID_ADDR, DLL_CURRENT_PSP_ADDR, DLL_DPMI_ACTIVE_ADDR,
     DLL_DPMI_MEM_START_ADDR, DLL_DPMI_OWNER_ADDR, DLL_DTA_ADDR, DLL_EXC_CTX_ADDR,
     DLL_EXC_RET_V09_OFF, DLL_EXC_RET_V10_OFF, DLL_EXC_VECTORS_ADDR, DLL_HAS_EXEC_PARENT_ADDR,
-    DLL_INDOS_FLAG_ADDR, DLL_LAST_CHILD_STATUS_ADDR, DLL_LOL_ADDR, DLL_OEM_CODEPAGE_ADDR,
-    DLL_PM_EXC_VECTORS_ADDR, DLL_PSP_CACHE_ADDR, DLL_PSP_CACHE_SLOTS,
+    DLL_INDOS_FLAG_ADDR, DLL_LAST_CHILD_STATUS_ADDR, DLL_LOL_ADDR, DLL_MOUSE_STATE_ADDR,
+    DLL_OEM_CODEPAGE_ADDR, DLL_PM_EXC_VECTORS_ADDR, DLL_PSP_CACHE_ADDR, DLL_PSP_CACHE_SLOTS,
     DLL_RETF32_OFF as DPMI_RETF32_OFF, DLL_RM_EXC_VECTORS_ADDR, DLL_SP_ADDR, DLL_UMB_LINK_ADDR,
     DLL_VERIFY_FLAG_ADDR, DPMI_ACTIVE_FRAME, DPMI_CLIENT_USE32, DPMI_FORCED_TF, DPMI_JMP_OFF,
     DPMI_JMP_SEL, DPMI_RM_SP, DPMI_TOGGLE_STACK_TOP, FAST_FILE_MAX, FAST_FILE_TABLE,
     HOST_STACK_PM16_SEL, HOST_STACK_PM32_SEL, LOW_MEM_SEL, MAX_CALLBACKS, PM_VECTORS,
     ROM_CB_BASE_OFF, ROM_CB_RET_16_OFF, ROM_CB_STRIDE, ROM_CTRL_PMDOS_INT10_OFF,
-    ROM_CTRL_PMDOS_INT33_OFF, ROM_FROM_DLL_16_OFF, ROM_RAW_PM_TO_RM_OFF, ROM_RAW_RM_TO_PM_OFF,
-    ROM_RETF16_OFF, ROM_RM_CALL_16_OFF, ROM_SEG, ROM_SEL, ROM_VEC_OFF, ROM_VM86_DPMI_ENTER_OFF,
-    ROM_VM86_XMS_OFF, USER_CS, USER_DS, USER_INT_SEL,
+    ROM_FROM_DLL_16_OFF, ROM_RAW_PM_TO_RM_OFF, ROM_RAW_RM_TO_PM_OFF, ROM_RETF16_OFF,
+    ROM_RM_CALL_16_OFF, ROM_SEG, ROM_SEL, ROM_VEC_OFF, ROM_VM86_DPMI_ENTER_OFF, ROM_VM86_XMS_OFF,
+    SharedMouseState, USER_CS, USER_DS, USER_INT_SEL,
 };
 
 struct FlatMcbMem;
@@ -3152,14 +3152,12 @@ fn dos_dpmi_enter(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32) -> u32 {
         }
     }
 
-    // Install PM_VECTORS for 16-bit PMDOS INT 21h and INT 10h/33h stubs.
+    // Install PM_VECTORS for 16-bit PMDOS INT 21h and INT 10h stub (INT 33h runs in DOS.DLL).
     unsafe {
         if !use32 {
             flat_write_u32(PM_VECTORS + 0x21 * 8, DLL_CHAIN_INT21_OFF);
             flat_write_u16(PM_VECTORS + 0x21 * 8 + 4, USER_INT_SEL);
         }
-        flat_write_u32(PM_VECTORS + 0x33 * 8, ROM_CTRL_PMDOS_INT33_OFF);
-        flat_write_u16(PM_VECTORS + 0x33 * 8 + 4, ROM_SEL);
         flat_write_u32(PM_VECTORS + 0x10 * 8, ROM_CTRL_PMDOS_INT10_OFF);
         flat_write_u16(PM_VECTORS + 0x10 * 8 + 4, ROM_SEL);
     }
@@ -3177,6 +3175,130 @@ fn dos_dpmi_enter(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32) -> u32 {
     // Pack CLIENT_SS_SEL (low 16) and real_sp (high 16) into `frame.vector` for `dos_vm86_32`.
     frame.vector = (CLIENT_SS_SEL as u32) | ((real_sp as u32) << 16);
     0xFFFF_FFFF
+}
+
+/// Ring-3 Microsoft Mouse driver (`INT 33h`) shared by VM86 and PM clients.
+fn mouse_erase_cursor(m: &mut SharedMouseState) {
+    if m.drawn_at != 0xFFFF {
+        let cell = 0xB8000u32 + (m.drawn_at as u32) * 2 + 1;
+        unsafe { flat_write_u8(cell, m.saved_attr) };
+        m.drawn_at = 0xFFFF;
+    }
+}
+
+fn mouse_render_if_visible(m: &mut SharedMouseState) {
+    if m.show_count > 0 {
+        return;
+    }
+    let mode = unsafe { flat_read_u8(0x0449) };
+    if !matches!(mode, 0..=3 | 7) {
+        m.drawn_at = 0xFFFF;
+        return;
+    }
+    let col = (m.x >> 3) as u32;
+    let row = (m.y >> 3) as u32;
+    if col >= 80 || row >= 25 {
+        return;
+    }
+    let offset = (row * 80 + col) as u16;
+    if m.drawn_at == offset {
+        return;
+    }
+    mouse_erase_cursor(m);
+    let cell = 0xB8000u32 + (offset as u32) * 2 + 1;
+    m.saved_attr = unsafe { flat_read_u8(cell) };
+    unsafe { flat_write_u8(cell, m.saved_attr ^ 0x77) };
+    m.drawn_at = offset;
+}
+
+fn handle_int33(
+    is_vm86: bool,
+    use32: bool,
+    eax: &mut u32,
+    ebx: &mut u32,
+    ecx: &mut u32,
+    edx: &mut u32,
+    es: u16,
+) {
+    let m = unsafe { &mut *(DLL_MOUSE_STATE_ADDR as *mut SharedMouseState) };
+    if m.initialized == 0 {
+        *m = SharedMouseState::reset_state();
+    }
+    let ax = (*eax & 0xFFFF) as u16;
+    match ax {
+        0x0000 => {
+            mouse_erase_cursor(m);
+            *m = SharedMouseState::reset_state();
+            *eax = (*eax & !0xFFFF) | 0xFFFF;
+            *ebx = (*ebx & !0xFFFF) | 2;
+        }
+        0x0001 => {
+            m.show_count = m.show_count.saturating_sub(1);
+            mouse_render_if_visible(m);
+        }
+        0x0002 => {
+            if m.show_count <= 0 {
+                mouse_erase_cursor(m);
+            }
+            m.show_count = m.show_count.saturating_add(1);
+        }
+        0x0003 => {
+            *ebx = (*ebx & !0xFFFF) | m.buttons as u32;
+            *ecx = (*ecx & !0xFFFF) | (m.x as u16) as u32;
+            *edx = (*edx & !0xFFFF) | (m.y as u16) as u32;
+        }
+        0x0004 => {
+            m.x = ((*ecx & 0xFFFF) as i16).clamp(m.min_x, m.max_x);
+            m.y = ((*edx & 0xFFFF) as i16).clamp(m.min_y, m.max_y);
+            mouse_render_if_visible(m);
+        }
+        0x0005 | 0x0006 => {
+            let button = (*ebx & 0xFFFF) as usize;
+            *eax = (*eax & !0xFFFF) | m.buttons as u32;
+            let (count, x, y) = if button < 3 && ax == 0x0005 {
+                let c = m.press_count[button];
+                m.press_count[button] = 0;
+                (c, m.last_press_x[button], m.last_press_y[button])
+            } else if button < 3 {
+                let c = m.release_count[button];
+                m.release_count[button] = 0;
+                (c, m.last_release_x[button], m.last_release_y[button])
+            } else {
+                (0, m.x, m.y)
+            };
+            *ebx = (*ebx & !0xFFFF) | count as u32;
+            *ecx = (*ecx & !0xFFFF) | (x as u16) as u32;
+            *edx = (*edx & !0xFFFF) | (y as u16) as u32;
+        }
+        0x0007 => {
+            let (a, b) = ((*ecx & 0xFFFF) as i16, (*edx & 0xFFFF) as i16);
+            m.min_x = a.min(b);
+            m.max_x = a.max(b);
+            m.x = m.x.clamp(m.min_x, m.max_x);
+        }
+        0x0008 => {
+            let (a, b) = ((*ecx & 0xFFFF) as i16, (*edx & 0xFFFF) as i16);
+            m.min_y = a.min(b);
+            m.max_y = a.max(b);
+            m.y = m.y.clamp(m.min_y, m.max_y);
+        }
+        0x000B => {
+            let dx = m.accum_dx;
+            let dy = m.accum_dy;
+            m.accum_dx = 0;
+            m.accum_dy = 0;
+            *ecx = (*ecx & !0xFFFF) | (dx as i16 as u16) as u32;
+            *edx = (*edx & !0xFFFF) | (dy as i16 as u16) as u32;
+        }
+        0x000C => {
+            m.cb_mask = (*ecx & 0xFFFF) as u16;
+            m.cb_seg = es;
+            m.cb_off = if !is_vm86 && use32 { *edx } else { *edx & 0xFFFF };
+            m.cb_is_pm = u8::from(!is_vm86);
+            m.pending_cond = 0;
+        }
+        _ => {}
+    }
 }
 
 /// Rust dispatcher for VM86 software interrupts bridged via `rm_to_dll_16`.
@@ -3289,6 +3411,13 @@ extern "C" fn dpmi_dispatch(
             frame.eax, frame.ebx, frame.ecx, frame.edx, frame.esi, frame.edi, frame.ebp,
             frame.eflags as u16, client_ss as u16, raw_esp, masked_sp, vec, 1,
         );
+    }
+    if vec == 0x33 {
+        let use32 = !win16 && unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
+        handle_int33(
+            false, use32, &mut frame.eax, &mut frame.ebx, &mut frame.ecx, &mut frame.edx, frame.es,
+        );
+        return 0;
     }
     if vec == 0x2F && (win16 || is_rm_unhooked(0x2F)) {
         let use32 = !win16 && unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;

@@ -258,6 +258,186 @@ void __interrupt __far dos_int21_conin(union INTPACK r) {
     }
 }
 
+/* Shared INT 33h Microsoft Mouse state in LowMem at 0000:0D30 (80 bytes,
+ * matching dos_abi::SharedMouseState). Accessible natively in 16-bit VM86
+ * with zero PM switches and zero kernel traps. */
+#define LOWMEM_MOUSE_OFF 0x0D30u
+#define BDA_VIDEO_MODE_OFF 0x0049u
+
+typedef struct {
+    short x;
+    short y;
+    short min_x;
+    short max_x;
+    short min_y;
+    short max_y;
+    long accum_dx;
+    long accum_dy;
+    unsigned short press_count[3];
+    unsigned short release_count[3];
+    short last_press_x[3];
+    short last_press_y[3];
+    short last_release_x[3];
+    short last_release_y[3];
+    unsigned long cb_off;
+    unsigned short cb_mask;
+    unsigned short cb_seg;
+    unsigned short pending_cond;
+    short last_dx;
+    short last_dy;
+    unsigned short drawn_at;
+    unsigned char buttons;
+    signed char show_count;
+    unsigned char saved_attr;
+    unsigned char cb_is_pm;
+    unsigned char initialized;
+    unsigned char _pad[3];
+} SharedMouseState;
+
+static void mouse_reset_struct(volatile SharedMouseState __far *m) {
+    unsigned char i;
+    m->x = 0; m->y = 0;
+    m->min_x = 0; m->max_x = 639;
+    m->min_y = 0; m->max_y = 199;
+    m->accum_dx = 0; m->accum_dy = 0;
+    for (i = 0; i < 3; i++) {
+        m->press_count[i] = 0; m->release_count[i] = 0;
+        m->last_press_x[i] = 0; m->last_press_y[i] = 0;
+        m->last_release_x[i] = 0; m->last_release_y[i] = 0;
+    }
+    m->cb_off = 0; m->cb_mask = 0; m->cb_seg = 0;
+    m->pending_cond = 0; m->last_dx = 0; m->last_dy = 0;
+    m->drawn_at = 0xFFFFu;
+    m->buttons = 0; m->show_count = 1; m->saved_attr = 0;
+    m->cb_is_pm = 0; m->initialized = 1;
+}
+
+static void mouse_erase_cursor(volatile SharedMouseState __far *m) {
+    if (m->drawn_at != 0xFFFFu) {
+        volatile unsigned char __far *cell =
+            (volatile unsigned char __far *)MK_FP(0xB800u, (unsigned short)(m->drawn_at * 2u + 1u));
+        *cell = m->saved_attr;
+        m->drawn_at = 0xFFFFu;
+    }
+}
+
+static void mouse_render_if_visible(volatile SharedMouseState __far *m) {
+    unsigned char mode;
+    short col, row;
+    unsigned short off;
+    volatile unsigned char __far *cell;
+    if (m->show_count > 0) return;
+    mode = bda_read_u8(BDA_VIDEO_MODE_OFF);
+    if (mode > 3u && mode != 7u) {
+        m->drawn_at = 0xFFFFu;
+        return;
+    }
+    col = m->x >> 3;
+    row = m->y >> 3;
+    if (col < 0 || col >= 80 || row < 0 || row >= 25) return;
+    off = (unsigned short)(row * 80 + col);
+    if (m->drawn_at == off) return;
+    mouse_erase_cursor(m);
+    cell = (volatile unsigned char __far *)MK_FP(0xB800u, (unsigned short)(off * 2u + 1u));
+    m->saved_attr = *cell;
+    *cell = (unsigned char)(m->saved_attr ^ 0x77u);
+    m->drawn_at = off;
+}
+
+static short clamp_i16(short v, short lo, short hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+/* INT 33h: Microsoft Mouse Driver API (100% guest-local in VM86). */
+void __interrupt __far bios_int33(union INTPACK r) {
+    volatile SharedMouseState __far *m =
+        (volatile SharedMouseState __far *)MK_FP(0, LOWMEM_MOUSE_OFF);
+    unsigned short ax = r.w.ax;
+    if (m->initialized == 0u) {
+        mouse_reset_struct(m);
+    }
+    switch (ax) {
+    case 0x0000u:
+        mouse_erase_cursor(m);
+        mouse_reset_struct(m);
+        r.w.ax = 0xFFFFu;
+        r.w.bx = 2u;
+        break;
+    case 0x0001u:
+        if (m->show_count > -127) m->show_count--;
+        mouse_render_if_visible(m);
+        break;
+    case 0x0002u:
+        if (m->show_count <= 0) mouse_erase_cursor(m);
+        if (m->show_count < 127) m->show_count++;
+        break;
+    case 0x0003u:
+        r.w.bx = m->buttons;
+        r.w.cx = (unsigned short)m->x;
+        r.w.dx = (unsigned short)m->y;
+        break;
+    case 0x0004u:
+        m->x = clamp_i16((short)r.w.cx, m->min_x, m->max_x);
+        m->y = clamp_i16((short)r.w.dx, m->min_y, m->max_y);
+        mouse_render_if_visible(m);
+        break;
+    case 0x0005u:
+    case 0x0006u: {
+        unsigned short btn = r.w.bx;
+        r.w.ax = m->buttons;
+        if (btn < 3u && ax == 0x0005u) {
+            r.w.bx = m->press_count[btn];
+            m->press_count[btn] = 0u;
+            r.w.cx = (unsigned short)m->last_press_x[btn];
+            r.w.dx = (unsigned short)m->last_press_y[btn];
+        } else if (btn < 3u) {
+            r.w.bx = m->release_count[btn];
+            m->release_count[btn] = 0u;
+            r.w.cx = (unsigned short)m->last_release_x[btn];
+            r.w.dx = (unsigned short)m->last_release_y[btn];
+        } else {
+            r.w.bx = 0u;
+            r.w.cx = (unsigned short)m->x;
+            r.w.dx = (unsigned short)m->y;
+        }
+        break;
+    }
+    case 0x0007u: {
+        short a = (short)r.w.cx;
+        short b = (short)r.w.dx;
+        m->min_x = (a < b) ? a : b;
+        m->max_x = (a > b) ? a : b;
+        m->x = clamp_i16(m->x, m->min_x, m->max_x);
+        break;
+    }
+    case 0x0008u: {
+        short a = (short)r.w.cx;
+        short b = (short)r.w.dx;
+        m->min_y = (a < b) ? a : b;
+        m->max_y = (a > b) ? a : b;
+        m->y = clamp_i16(m->y, m->min_y, m->max_y);
+        break;
+    }
+    case 0x000Bu:
+        r.w.cx = (unsigned short)(short)m->accum_dx;
+        r.w.dx = (unsigned short)(short)m->accum_dy;
+        m->accum_dx = 0;
+        m->accum_dy = 0;
+        break;
+    case 0x000Cu:
+        m->cb_mask = r.w.cx;
+        m->cb_seg = r.w.es;
+        m->cb_off = (unsigned long)r.w.dx;
+        m->cb_is_pm = 0u;
+        m->pending_cond = 0u;
+        break;
+    default:
+        break;
+    }
+}
+
 /* Fixed entry-point header placed at offset 0x0000 of bios_rm.bin so the
  * kernel can read exact handler offsets without hardcoding addresses. */
 typedef struct {
@@ -267,6 +447,7 @@ typedef struct {
     unsigned short int16_off;
     unsigned short int1a_off;
     unsigned short int21_conin_off;
+    unsigned short int33_off;
 } BiosRomHeader;
 
 #pragma data_seg("ROMHDR", "ROMHDR")
@@ -277,5 +458,6 @@ const BiosRomHeader bios_rom_header = {
     (unsigned short)bios_int16,
     (unsigned short)bios_int1a,
     (unsigned short)dos_int21_conin,
+    (unsigned short)bios_int33,
 };
 #pragma data_seg()
