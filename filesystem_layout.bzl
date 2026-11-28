@@ -20,6 +20,9 @@ CORE_FILES = {
     # disk. The bundled file manager lives under RETROOS/DN/.
 
     "//tools/command:command_com": "RETROOS/COMMAND.COM",
+    # Userspace DOS personality DLL + 16-bit VM86 BIOS ROM.
+    "//lib/dos:dos_dll": "RETROOS/DOS.DLL",
+    "//lib/dos:bios_rom": "RETROOS/BIOS.ROM",
     # Kernel symbols for the stack tracer. kernel.elf itself is stripped, so
     # this is where panic backtraces get their names; without it they are
     # addresses. Ordinary content on C:, like everything else here.

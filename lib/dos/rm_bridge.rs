@@ -12,17 +12,10 @@
 #![no_main]
 
 use core::arch::{asm, naked_asm};
-
-const LOW_MEM_SEL: u16 = (5 << 3) | 4 | 3;
-const USER_INT_SEL: u16 = (7 << 3) | 4 | 3;
-
-const DPMI_JMP_OFF: u32 = 0x0D06;
-const DPMI_ACTIVE_FRAME: u32 = 0x0D0C;
-const DPMI_TOGGLE_STACK_TOP: u32 = 0x0D30;
-
-/// Fixed offsets inside `USER_INT_SEL` (`0xBF00_0000`) for returning to 32-bit DOS DLL.
-const DLL_RAW_RM_TO_PM_OFF: u16 = 0x0840;
-const DLL_RM_CALL_DONE_OFF: u16 = 0x0848;
+use dos_abi::{
+    DLL_RAW_RM_TO_PM_OFF, DLL_RM_CALL_DONE_OFF, DPMI_ACTIVE_FRAME, DPMI_JMP_OFF,
+    DPMI_TOGGLE_STACK_TOP, LOW_MEM_SEL, USER_INT_SEL,
+};
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {

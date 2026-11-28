@@ -152,10 +152,10 @@ fn publish_file_handle<A: crate::Core>(
 /// Ring-3 DOS DLL fast-file table in private RW state (`0xBF80_0100..0xBF80_02FF`).
 /// 32 handles × 16 bytes: `[base_va: u32, size: u32, pos: u32, flags: u32]`.
 /// Handle `h` (`3..32`) maps read-only VFS page-cache pages at `0xB800_0000 + h * 1 MiB`.
-const FAST_FILE_TABLE_VA: u32 = crate::kernel::dos::mode_transitions::DOS_DLL_DATA_BASE + 0x100;
-const FAST_FILE_MAP_BASE: u32 = 0xB800_0000;
-const FAST_FILE_SLOT_SPAN: u32 = 0x0010_0000; // 1 MiB per handle
-const FAST_FILE_MAX_HANDLES: usize = 32;
+const FAST_FILE_TABLE_VA: u32 = dos_abi::FAST_FILE_TABLE;
+const FAST_FILE_MAP_BASE: u32 = dos_abi::FAST_FILE_MAP_BASE;
+const FAST_FILE_SLOT_SPAN: u32 = dos_abi::FAST_FILE_SLOT_SPAN;
+const FAST_FILE_MAX_HANDLES: usize = dos_abi::FAST_FILE_MAX as usize;
 
 fn fast_file_slot_addr(handle: usize) -> u64 {
     (FAST_FILE_TABLE_VA + (handle as u32) * 16) as u64

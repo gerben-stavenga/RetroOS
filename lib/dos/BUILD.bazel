@@ -1,0 +1,144 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library")
+load("//toolchain:panic.bzl", "panic_strategy")
+load("//toolchain:retro_platform.bzl", "retro_platform_files")
+
+package(default_visibility = ["//visibility:public"])
+
+# Shared no_std ABI constants between kernel, DOS.DLL, and BIOS.ROM.
+rust_library(
+    name = "dos_abi",
+    srcs = ["abi.rs"],
+    crate_name = "dos_abi",
+    edition = "2024",
+    rustc_flags = [
+        "-Crelocation-model=static",
+    ] + panic_strategy(),
+)
+
+# 16-bit real-mode/VM86 bridge packed into BIOS.ROM at 0xFB800.
+genrule(
+    name = "rm_bridge_ld",
+    srcs = ["rm_bridge.ld"],
+    outs = ["rm_bridge.generated.ld"],
+    cmd = "cp $< $@",
+)
+
+rust_binary(
+    name = "rm_bridge_elf",
+    srcs = ["rm_bridge.rs"],
+    crate_name = "rm_bridge",
+    edition = "2024",
+    deps = [":dos_abi"],
+    compile_data = [":rm_bridge_ld"],
+    rustc_flags = [
+        "-Cpanic=abort",
+        "-Crelocation-model=static",
+        "-Clink-self-contained=+linker",
+        "-Clinker-flavor=ld.lld",
+        "-Clinker=rust-lld",
+        "-Clink-arg=-T$(location :rm_bridge_ld)",
+        "-Clink-arg=-nostdlib",
+        "-Clink-arg=-no-pie",
+    ],
+)
+
+genrule(
+    name = "rm_bridge_bin_target",
+    srcs = [":rm_bridge_elf"],
+    outs = ["rm_bridge.bin"],
+    cmd = "objcopy -O binary $< $@",
+)
+
+retro_platform_files(
+    name = "rm_bridge_bin",
+    dep = ":rm_bridge_bin_target",
+)
+
+# 32-bit flat Ring-3 DOS personality DLL (no_std Rust, linked at 0xBF00_0000).
+genrule(
+    name = "dos_dll_ld",
+    srcs = ["dos_dll.ld"],
+    outs = ["dos_dll.generated.ld"],
+    cmd = "cp $< $@",
+)
+
+rust_binary(
+    name = "dos_dll_elf",
+    srcs = ["dos_dll.rs"],
+    crate_name = "dos_dll",
+    edition = "2024",
+    deps = [":dos_abi"],
+    compile_data = [":dos_dll_ld"],
+    rustc_flags = [
+        "-Cpanic=abort",
+        "-Crelocation-model=static",
+        "-Clink-self-contained=+linker",
+        "-Clinker-flavor=ld.lld",
+        "-Clinker=rust-lld",
+        "-Clink-arg=-T$(location :dos_dll_ld)",
+        "-Clink-arg=-nostdlib",
+        "-Clink-arg=-no-pie",
+    ],
+)
+
+genrule(
+    name = "dos_dll_bin_target",
+    srcs = [":dos_dll_elf"],
+    outs = ["dos_dll_raw.bin"],
+    cmd = "objcopy -O binary $< $@",
+)
+
+retro_platform_files(
+    name = "dos_dll_bin",
+    dep = ":dos_dll_bin_target",
+)
+
+genrule(
+    name = "dos_dll",
+    srcs = [":dos_dll_bin"],
+    outs = ["DOS.DLL"],
+    cmd = "cp $< $@",
+)
+
+# Complete 64 KiB BIOS ROM image (0xF0000..0xFFFFF): pure 16-bit RM/VM86 ROM
+# (Open Watcom bios_rom.c, 0xFB800 rm_bridge, VGA fonts, trap table, date/ID).
+genrule(
+    name = "bios_rom",
+    srcs = [
+        "bios_rom.c",
+        "pack_bios_rom.py",
+        ":rm_bridge_bin",
+        "//lib:src/vga_fonts.rs",
+        "@open_watcom//:c_runtime",
+    ],
+    outs = ["BIOS.ROM"],
+    tools = [
+        "@open_watcom//:binl64/wcc",
+        "@open_watcom//:binl64/wlink",
+    ],
+    cmd = """
+        set -euo pipefail
+        WCC=$$(realpath $(location @open_watcom//:binl64/wcc))
+        WLINK=$$(realpath $(location @open_watcom//:binl64/wlink))
+        WATCOM=$$(dirname $$(dirname "$$WCC"))
+        export WATCOM
+        export INCLUDE="$$WATCOM/h"
+        TMP=$$(mktemp -d)
+        trap 'rm -rf "$$TMP"' EXIT
+        "$$WCC" -q -ms -2 -os -s -zl -zu -bt=dos -fo="$$TMP/bios_rom.obj" $(location bios_rom.c)
+        "$$WLINK" option quiet option nodefaultlibs format dos \
+            output raw offset=0xF0000 \
+            order \
+                clname ROMHDR segaddr=0xF000 \
+                clname CODE \
+                clname CONST \
+                clname DATA \
+            file "$$TMP/bios_rom.obj" \
+            name "$$TMP/bios_code.bin"
+        python3 $(location pack_bios_rom.py) \
+            "$$TMP/bios_code.bin" \
+            $(location :rm_bridge_bin) \
+            $(location //lib:src/vga_fonts.rs) \
+            "$@"
+    """,
+)

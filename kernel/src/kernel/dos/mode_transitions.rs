@@ -361,10 +361,10 @@ pub(super) const ROM_SEL: u16 = ((ROM_LDT_IDX as u16) << 3) | 4 | 3;
 pub const DPMI_CODE_LDT_IDX: usize = arch_abi::vm::USER_INT_LDT_IDX;
 pub(super) const DPMI_CODE_SEL: u16 = arch_abi::vm::USER_INT_SEL;
 /// Base VA of the shared 32-bit Ring-3 DOS personality DLL (`0xBF00_0000`).
-pub(crate) const DPMI_HOST_BASE: u32 = 0xBF00_0000;
+pub(crate) const DPMI_HOST_BASE: u32 = dos_abi::DOS_DLL_BASE;
 /// Per-process private RW stack/state VA for the DOS personality DLL (`0xBF80_0000`, 16 KiB).
-pub(crate) const DOS_DLL_DATA_BASE: u32 = 0xBF80_0000;
-pub(crate) const DOS_DLL_DATA_PAGES: usize = 4;
+pub(crate) const DOS_DLL_DATA_BASE: u32 = dos_abi::DOS_DLL_DATA_BASE;
+pub(crate) const DOS_DLL_DATA_PAGES: usize = dos_abi::DOS_DLL_DATA_PAGES;
 
 /// Deliver a PM32 software interrupt into the Ring-3 Rust `dpmi_host` vector
 /// table at `DPMI_CODE_SEL : (vector * 8)` (used on backends without hardware

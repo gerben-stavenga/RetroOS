@@ -740,32 +740,61 @@ pub(crate) const fn vbe_window_ptr() -> u32 {
 #[repr(C, align(4096))]
 struct BiosRomImage([u8; 0x1_0000]);
 
-static BIOS_ROM_IMAGE: BiosRomImage = BiosRomImage(*include_bytes!(env!("RETROOS_BIOS_RM")));
+static BIOS_ROM_FALLBACK: BiosRomImage = BiosRomImage(*include_bytes!(env!("RETROOS_BIOS_RM")));
 
-fn rom_header_u16(index: usize) -> u16 {
+/// Load a DOS runtime image from `<c_root>/RETROOS/<name>` in VFS if present.
+fn load_vfs_dos_image(rel_name: &str) -> Option<alloc::vec::Vec<u8>> {
+    let root = crate::kernel::dos::c_root();
+    let root_bytes = root.as_bytes();
+    let mut path = alloc::vec::Vec::with_capacity(root_bytes.len() + 10 + rel_name.len());
+    path.extend_from_slice(root_bytes);
+    if !path.ends_with(b"/") {
+        path.push(b'/');
+    }
+    path.extend_from_slice(b"RETROOS/");
+    path.extend_from_slice(rel_name.as_bytes());
+    crate::kernel::exec::load_file_resolved(&path).ok()
+}
+
+fn rom_header_u16(rom: core::ptr::NonNull<u8>, index: usize) -> u16 {
     let off = index * 2;
-    u16::from_le_bytes([BIOS_ROM_IMAGE.0[off], BIOS_ROM_IMAGE.0[off + 1]])
+    unsafe {
+        let p = rom.as_ptr().add(off);
+        u16::from_le_bytes([*p, *p.add(1)])
+    }
 }
 
 fn shared_bios_rom_ptr() -> core::ptr::NonNull<u8> {
+    use core::sync::atomic::{AtomicPtr, Ordering};
+    static BACKING: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
+    let ptr = BACKING.load(Ordering::Acquire);
+    if !ptr.is_null() {
+        return core::ptr::NonNull::new(ptr).unwrap();
+    }
+    if let Some(bytes) = load_vfs_dos_image("BIOS.ROM")
+        && bytes.len() == 0x1_0000
+        && u16::from_le_bytes([bytes[0], bytes[1]]) == 0xB105
+    {
+        let alloc = crate::kernel::phys_mm::alloc_shared_pages(16);
+        unsafe {
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), alloc.as_ptr(), 0x1_0000);
+        }
+        return match BACKING.compare_exchange(core::ptr::null_mut(), alloc.as_ptr(), Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => alloc,
+            Err(existing) => core::ptr::NonNull::new(existing).unwrap(),
+        };
+    }
     #[cfg(target_arch = "x86")]
     {
-        // Bare-metal: map the page-aligned kernel `.rodata` pages directly.
-        core::ptr::NonNull::new(BIOS_ROM_IMAGE.0.as_ptr() as *mut u8).unwrap()
+        let ptr = BIOS_ROM_FALLBACK.0.as_ptr() as *mut u8;
+        let _ = BACKING.compare_exchange(core::ptr::null_mut(), ptr, Ordering::AcqRel, Ordering::Acquire);
+        core::ptr::NonNull::new(BACKING.load(Ordering::Acquire)).unwrap()
     }
     #[cfg(not(target_arch = "x86"))]
     {
-        // Hosted (KVM/interp): guest physical backing must live in direct RAM;
-        // allocate and populate the 16 shared ROM pages once for all processes.
-        use core::sync::atomic::{AtomicPtr, Ordering};
-        static BACKING: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
-        let ptr = BACKING.load(Ordering::Acquire);
-        if !ptr.is_null() {
-            return core::ptr::NonNull::new(ptr).unwrap();
-        }
         let alloc = crate::kernel::phys_mm::alloc_shared_pages(16);
         unsafe {
-            core::ptr::copy_nonoverlapping(BIOS_ROM_IMAGE.0.as_ptr(), alloc.as_ptr(), 0x1_0000);
+            core::ptr::copy_nonoverlapping(BIOS_ROM_FALLBACK.0.as_ptr(), alloc.as_ptr(), 0x1_0000);
         }
         match BACKING.compare_exchange(core::ptr::null_mut(), alloc.as_ptr(), Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => alloc,
@@ -774,7 +803,7 @@ fn shared_bios_rom_ptr() -> core::ptr::NonNull<u8> {
     }
 }
 
-/// Shared 32-bit Ring-3 DOS personality DLL image mapped RO+X at `0xBF00_0000`.
+/// Shared 32-bit Ring-3 DOS personality DLL (`RETROOS/DOS.DLL`), mapped RO+X at `0xBF00_0000`.
 const DOS_DLL_RAW: &[u8] = include_bytes!(env!("RETROOS_DOS_DLL"));
 const DOS_DLL_PAGES: usize = DOS_DLL_RAW.len().div_ceil(4096);
 const DOS_DLL_PADDED_LEN: usize = DOS_DLL_PAGES * 4096;
@@ -782,7 +811,7 @@ const DOS_DLL_PADDED_LEN: usize = DOS_DLL_PAGES * 4096;
 #[repr(C, align(4096))]
 struct DosDllImage([u8; DOS_DLL_PADDED_LEN]);
 
-static DOS_DLL_IMAGE: DosDllImage = {
+static DOS_DLL_FALLBACK: DosDllImage = {
     let mut buf = [0u8; DOS_DLL_PADDED_LEN];
     let mut i = 0;
     while i < DOS_DLL_RAW.len() {
@@ -792,38 +821,61 @@ static DOS_DLL_IMAGE: DosDllImage = {
     DosDllImage(buf)
 };
 
-fn shared_dos_dll_ptr() -> core::ptr::NonNull<u8> {
+fn shared_dos_dll() -> (core::ptr::NonNull<u8>, usize) {
+    use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
+    static BACKING: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
+    static PAGES: AtomicUsize = AtomicUsize::new(0);
+    let ptr = BACKING.load(Ordering::Acquire);
+    if !ptr.is_null() {
+        return (core::ptr::NonNull::new(ptr).unwrap(), PAGES.load(Ordering::Acquire));
+    }
+    if let Some(bytes) = load_vfs_dos_image("DOS.DLL")
+        && !bytes.is_empty()
+        && bytes.len() <= 0x0080_0000
+    {
+        let pages = bytes.len().div_ceil(4096);
+        let alloc = crate::kernel::phys_mm::alloc_shared_pages(pages);
+        unsafe {
+            core::ptr::write_bytes(alloc.as_ptr(), 0, pages * 4096);
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), alloc.as_ptr(), bytes.len());
+        }
+        PAGES.store(pages, Ordering::Release);
+        let chosen = match BACKING.compare_exchange(core::ptr::null_mut(), alloc.as_ptr(), Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => alloc,
+            Err(existing) => core::ptr::NonNull::new(existing).unwrap(),
+        };
+        return (chosen, PAGES.load(Ordering::Acquire));
+    }
     #[cfg(target_arch = "x86")]
     {
-        core::ptr::NonNull::new(DOS_DLL_IMAGE.0.as_ptr() as *mut u8).unwrap()
+        PAGES.store(DOS_DLL_PAGES, Ordering::Release);
+        let ptr = DOS_DLL_FALLBACK.0.as_ptr() as *mut u8;
+        let _ = BACKING.compare_exchange(core::ptr::null_mut(), ptr, Ordering::AcqRel, Ordering::Acquire);
+        (core::ptr::NonNull::new(BACKING.load(Ordering::Acquire)).unwrap(), PAGES.load(Ordering::Acquire))
     }
     #[cfg(not(target_arch = "x86"))]
     {
-        use core::sync::atomic::{AtomicPtr, Ordering};
-        static BACKING: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
-        let ptr = BACKING.load(Ordering::Acquire);
-        if !ptr.is_null() {
-            return core::ptr::NonNull::new(ptr).unwrap();
-        }
         let alloc = crate::kernel::phys_mm::alloc_shared_pages(DOS_DLL_PAGES);
         unsafe {
-            core::ptr::copy_nonoverlapping(DOS_DLL_IMAGE.0.as_ptr(), alloc.as_ptr(), DOS_DLL_PADDED_LEN);
+            core::ptr::copy_nonoverlapping(DOS_DLL_FALLBACK.0.as_ptr(), alloc.as_ptr(), DOS_DLL_PADDED_LEN);
         }
-        match BACKING.compare_exchange(core::ptr::null_mut(), alloc.as_ptr(), Ordering::AcqRel, Ordering::Acquire) {
+        PAGES.store(DOS_DLL_PAGES, Ordering::Release);
+        let chosen = match BACKING.compare_exchange(core::ptr::null_mut(), alloc.as_ptr(), Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => alloc,
             Err(existing) => core::ptr::NonNull::new(existing).unwrap(),
-        }
+        };
+        (chosen, PAGES.load(Ordering::Acquire))
     }
 }
 
 pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, regs: &mut Regs) {
-    // Map the shared 64 KiB pure-16-bit BIOS ROM image at 0xF0000..0xFFFFF (16 pages, RO+X).
-    debug_assert_eq!(rom_header_u16(0), 0xB105, "bios_rom.bin magic mismatch");
-    // Map the shared 32-bit Ring-3 DOS personality DLL at 0xBF00_0000 (RO+X)
-    // and its 16 KiB per-process private RW stack/state at 0xBF80_0000.
+    // Load shared 64 KiB BIOS.ROM and 32-bit DOS.DLL (from RETROOS/ in VFS, or fallback).
+    let rom_ptr = shared_bios_rom_ptr();
+    debug_assert_eq!(rom_header_u16(rom_ptr, 0), 0xB105, "BIOS.ROM magic mismatch");
+    let (dll_ptr, dll_pages) = shared_dos_dll();
     let dll_vpage = (crate::kernel::dos::mode_transitions::DPMI_HOST_BASE as usize) / 4096;
     unsafe {
-        crate::kernel::platform::map_shared_ro_pages(machine, dll_vpage, shared_dos_dll_ptr(), DOS_DLL_PAGES);
+        crate::kernel::platform::map_shared_ro_pages(machine, dll_vpage, dll_ptr, dll_pages);
     }
     let dll_data_base = crate::kernel::dos::mode_transitions::DOS_DLL_DATA_BASE;
     let dll_data_pages = crate::kernel::dos::mode_transitions::DOS_DLL_DATA_PAGES;
@@ -833,7 +885,7 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, regs: &
     reset_pm_vectors_mem(machine);
     let rom_start_page = (ROM_BASE as usize) / 4096;
     unsafe {
-        crate::kernel::platform::map_shared_ro_pages(machine, rom_start_page, shared_bios_rom_ptr(), 16);
+        crate::kernel::platform::map_shared_ro_pages(machine, rom_start_page, rom_ptr, 16);
     }
 
     // DOS always sees the Rust substitute BIOS. Native firmware is a private
@@ -844,10 +896,10 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, regs: &
     // Wire pure guest-local VM86 ROM handlers (still in segment ROM_SEG so
     // `ivt_seg != ROM_SEG` hook detection remains exact).
     for &(int_num, off) in &[
-        (0x11u8, rom_header_u16(1)),
-        (0x12u8, rom_header_u16(2)),
-        (0x16u8, rom_header_u16(3)),
-        (0x1Au8, rom_header_u16(4)),
+        (0x11u8, rom_header_u16(rom_ptr, 1)),
+        (0x12u8, rom_header_u16(rom_ptr, 2)),
+        (0x16u8, rom_header_u16(rom_ptr, 3)),
+        (0x1Au8, rom_header_u16(rom_ptr, 4)),
         (0x1Cu8, ROM_IRET_OFF),
         (0x28u8, ROM_IRET_OFF),
         (0x4Bu8, ROM_IRET_OFF),

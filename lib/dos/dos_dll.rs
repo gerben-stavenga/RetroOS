@@ -17,46 +17,20 @@
 #![no_main]
 
 use core::arch::{asm, naked_asm};
+use dos_abi::{
+    DLL_RETF32_OFF as DPMI_RETF32_OFF, DLL_SP_ADDR, DPMI_ACTIVE_FRAME, DPMI_CLIENT_USE32,
+    DPMI_FORCED_TF, DPMI_JMP_OFF, DPMI_JMP_SEL, DPMI_RM_SP, FAST_FILE_MAX, FAST_FILE_TABLE,
+    LOW_MEM_SEL, PM_VECTORS, ROM_RAW_PM_TO_RM_OFF, ROM_RAW_RM_TO_PM_OFF, ROM_RETF16_OFF,
+    ROM_RM_CALL_16_OFF, ROM_SEG, ROM_SEL, USER_CS, USER_DS, USER_INT_SEL,
+};
 
-/// Flat Ring-3 GDT selectors (base 0, limit 4 GiB, D/B=1).
-const USER_CS: u16 = 0x23;
-const USER_DS: u16 = 0x2B;
-/// LDT selectors.
-const ROM_SEL: u16 = (4 << 3) | 4 | 3;
-const LOW_MEM_SEL: u16 = (5 << 3) | 4 | 3;
-const USER_INT_SEL: u16 = (7 << 3) | 4 | 3;
-
-/// Fixed offsets in `USER_INT_SEL` (base `0xBF00_0000`).
-const DPMI_RETF32_OFF: u32 = 0x0838;
-
-/// Fixed offsets in the 16-bit BIOS ROM (`0xF000` / `ROM_SEL`, `rm_bridge.rs`).
-const ROM_SEG: u16 = 0xF000;
-const ROM_RETF16_OFF: u32 = 0xB800;
-const ROM_RAW_PM_TO_RM_OFF: u32 = 0xB808;
-const ROM_RAW_RM_TO_PM_OFF: u32 = 0xB840;
-const ROM_RM_CALL_16_OFF: u32 = 0xB880;
-
-/// Per-process private RW state for this DOS DLL (`0xBF80_0000..0xBF80_3FFF`).
-/// `[0xBF80_0000]` holds the current LIFO flat stack pointer (init `0xBF80_4000`).
-/// `[0xBF80_0100..0xBF80_02FF]` holds 32 × 16-byte `FastFileSlot`s.
-const DLL_SP_ADDR: u32 = 0xBF80_0000;
-const FAST_FILE_TABLE: u32 = 0xBF80_0100;
-const FAST_FILE_MAX: u32 = 32;
-
-/// Fixed low-memory addresses (accessed directly via flat pointers in `USER_DS`).
+/// Fixed BDA low-memory addresses (accessed directly via flat pointers in `USER_DS`).
 const BDA_KB_FLAGS: u32 = 0x0417;
 const BDA_KB_HEAD: u32 = 0x041A;
 const BDA_KB_TAIL: u32 = 0x041C;
 const BDA_KB_RING_FIRST: u16 = 0x001E;
 const BDA_KB_RING_END: u16 = 0x003E;
 const BDA_TICK_COUNT: u32 = 0x046C;
-const PM_VECTORS: u32 = 0x0500;
-const DPMI_CLIENT_USE32: u32 = 0x0D00;
-const DPMI_FORCED_TF: u32 = 0x0D01;
-const DPMI_RM_SP: u32 = 0x0D02;
-const DPMI_JMP_OFF: u32 = 0x0D06;
-const DPMI_JMP_SEL: u32 = 0x0D0A;
-const DPMI_ACTIVE_FRAME: u32 = 0x0D0C;
 
 /// EFLAGS bits.
 const EFLAGS_CF: u32 = 1 << 0;

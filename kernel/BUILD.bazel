@@ -22,131 +22,9 @@ nasm_library(
     copts = ["-f", "bin"],
 )
 
-# 16-bit RM/VM86 bridge packed into BIOS ROM at 0xFB800 (`ROM_SEL:B800`).
-genrule(
-    name = "rm_bridge_ld",
-    srcs = ["src/kernel/dos/rm_bridge.ld"],
-    outs = ["rm_bridge.generated.ld"],
-    cmd = "cp $< $@",
-)
-
-rust_binary(
-    name = "rm_bridge_elf",
-    srcs = ["src/kernel/dos/rm_bridge.rs"],
-    crate_name = "rm_bridge",
-    edition = "2024",
-    compile_data = [":rm_bridge_ld"],
-    rustc_flags = [
-        "-Cpanic=abort",
-        "-Crelocation-model=static",
-        "-Clink-self-contained=+linker",
-        "-Clinker-flavor=ld.lld",
-        "-Clinker=rust-lld",
-        "-Clink-arg=-T$(location :rm_bridge_ld)",
-        "-Clink-arg=-nostdlib",
-        "-Clink-arg=-no-pie",
-    ],
-)
-
-genrule(
-    name = "rm_bridge_bin_target",
-    srcs = [":rm_bridge_elf"],
-    outs = ["rm_bridge.bin"],
-    cmd = "objcopy -O binary $< $@",
-)
-
-retro_platform_files(
-    name = "rm_bridge_bin",
-    dep = ":rm_bridge_bin_target",
-)
-
-# 32-bit flat Ring-3 DOS personality DLL (no_std Rust, linked at 0xBF00_0000).
-genrule(
-    name = "dpmi_host_ld",
-    srcs = ["src/kernel/dos/dpmi_host.ld"],
-    outs = ["dpmi_host.generated.ld"],
-    cmd = "cp $< $@",
-)
-
-rust_binary(
-    name = "dpmi_host_elf",
-    srcs = ["src/kernel/dos/dpmi_host.rs"],
-    crate_name = "dpmi_host",
-    edition = "2024",
-    compile_data = [":dpmi_host_ld"],
-    rustc_flags = [
-        "-Cpanic=abort",
-        "-Crelocation-model=static",
-        "-Clink-self-contained=+linker",
-        "-Clinker-flavor=ld.lld",
-        "-Clinker=rust-lld",
-        "-Clink-arg=-T$(location :dpmi_host_ld)",
-        "-Clink-arg=-nostdlib",
-        "-Clink-arg=-no-pie",
-    ],
-)
-
-genrule(
-    name = "dpmi_host_bin_target",
-    srcs = [":dpmi_host_elf"],
-    outs = ["dpmi_host.bin"],
-    cmd = "objcopy -O binary $< $@",
-)
-
-retro_platform_files(
-    name = "dpmi_host_bin",
-    dep = ":dpmi_host_bin_target",
-)
-
-genrule(
-    name = "dos_dll_bin",
-    srcs = [":dpmi_host_bin"],
-    outs = ["dos_dll.bin"],
-    cmd = "cp $< $@",
-)
-
-# Complete 64 KiB BIOS ROM image (0xF0000..0xFFFFF): pure 16-bit RM/VM86 ROM
-# (Open Watcom bios_rom.c, 0xFB800 rm_bridge, VGA fonts, trap table, date/ID).
-genrule(
-    name = "bios_rm_rom",
-    srcs = [
-        "src/kernel/dos/bios_rom.c",
-        "src/kernel/dos/pack_bios_rom.py",
-        ":rm_bridge_bin",
-        "//lib:src/vga_fonts.rs",
-        "@open_watcom//:c_runtime",
-    ],
-    outs = ["bios_rom.bin"],
-    tools = [
-        "@open_watcom//:binl64/wcc",
-        "@open_watcom//:binl64/wlink",
-    ],
-    cmd = """
-        set -euo pipefail
-        WCC=$$(realpath $(location @open_watcom//:binl64/wcc))
-        WLINK=$$(realpath $(location @open_watcom//:binl64/wlink))
-        WATCOM=$$(dirname $$(dirname "$$WCC"))
-        export WATCOM
-        export INCLUDE="$$WATCOM/h"
-        TMP=$$(mktemp -d)
-        trap 'rm -rf "$$TMP"' EXIT
-        "$$WCC" -q -ms -2 -os -s -zl -zu -bt=dos -fo="$$TMP/bios_rom.obj" $(location src/kernel/dos/bios_rom.c)
-        "$$WLINK" option quiet option nodefaultlibs format dos \
-            output raw offset=0xF0000 \
-            order \
-                clname ROMHDR segaddr=0xF000 \
-                clname CODE \
-                clname CONST \
-                clname DATA \
-            file "$$TMP/bios_rom.obj" \
-            name "$$TMP/bios_code.bin"
-        python3 $(location src/kernel/dos/pack_bios_rom.py) \
-            "$$TMP/bios_code.bin" \
-            $(location :rm_bridge_bin) \
-            $(location //lib:src/vga_fonts.rs) \
-            "$@"
-    """,
-)
+# Note: DOS.DLL and BIOS.ROM live in //lib/dos/ (shipped in CORE_FILES as
+# RETROOS/DOS.DLL and RETROOS/BIOS.ROM, and staged here as fallback for minimal
+# standalone test images without a RETROOS/ directory).
 
 # The linker script, materialized into bazel-out so the rust_binary link action
 # stages it reliably (a source file passed via compile_data wasn't found by the
@@ -172,15 +50,15 @@ retroos_build_info(
 # platform-specific dep flavours and the metal-only codegen flags.
 rust_library(
     name = "kernel",
-    srcs = glob(["src/**/*.rs"], exclude = ["src/kernel/dos/dpmi_host.rs", "src/kernel/dos/rm_bridge.rs"]),
+    srcs = glob(["src/**/*.rs"]),
     crate_name = "kernel",
     edition = "2024",
-    compile_data = [":build_info_generated", ":vdso64", ":bios_rm_rom", ":dos_dll_bin"],
+    compile_data = [":build_info_generated", ":vdso64", "//lib/dos:bios_rom", "//lib/dos:dos_dll"],
     rustc_env = {
         "RETROOS_BUILD_INFO_RS": "$(location :build_info_generated)",
         "RETROOS_VDSO64": "$(location :vdso64)",
-        "RETROOS_BIOS_RM": "$(location :bios_rm_rom)",
-        "RETROOS_DOS_DLL": "$(location :dos_dll_bin)",
+        "RETROOS_BIOS_RM": "$(location //lib/dos:bios_rom)",
+        "RETROOS_DOS_DLL": "$(location //lib/dos:dos_dll)",
     },
     visibility = ["//visibility:public"],
     rustc_flags = [
@@ -203,6 +81,7 @@ rust_library(
         "//lib:compact_fmt",
         "//lib:vga", "//lib:planar",
         "//lib:sound",
+        "//lib/dos:dos_abi",
         "//third_party/voodoo",
         "//third_party/smb2-core",
         "@crates//:hadris-iso",
@@ -373,6 +252,7 @@ rust_binary(
         "//lib",
         "//lib:vga", "//lib:planar",
         "//lib:sound",
+        "//lib/dos:dos_abi",
     ],
 )
 
@@ -393,6 +273,7 @@ rust_binary(
         "//lib",
         "//lib:vga", "//lib:planar",
         "//lib:sound",
+        "//lib/dos:dos_abi",
     ],
 )
 
