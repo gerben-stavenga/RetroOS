@@ -13,8 +13,8 @@
 
 use core::arch::{asm, naked_asm};
 use dos_abi::{
-    DLL_RAW_RM_TO_PM_OFF, DLL_RM_CALL_DONE_OFF, DPMI_ACTIVE_FRAME, DPMI_JMP_OFF,
-    DPMI_TOGGLE_STACK_TOP, LOW_MEM_SEL, USER_INT_SEL,
+    DLL_RAW_RM_TO_PM_OFF, DLL_RM_CALL_DONE_OFF, DLL_VM86_ENTRY_OFF, DPMI_ACTIVE_FRAME,
+    DPMI_JMP_OFF, DPMI_TOGGLE_STACK_TOP, LOW_MEM_SEL, USER_INT_SEL,
 };
 
 #[panic_handler]
@@ -174,6 +174,97 @@ pub unsafe extern "C" fn rm_call_ret_16() {
         active_frame = const DPMI_ACTIVE_FRAME,
         toggle = sym rm_toggle_vm86,
         dll_done = const DLL_RM_CALL_DONE_OFF,
+        user_int_sel = const USER_INT_SEL,
+    );
+}
+
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.vm86_int21")]
+pub unsafe extern "C" fn rm_vm86_int21() {
+    naked_asm!(
+        ".code16",
+        ".byte 0x66, 0x6A, 0x21",
+        "jmp {to_dll}",
+        ".code32",
+        to_dll = sym rm_to_dll_16,
+    );
+}
+
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.vm86_int2f")]
+pub unsafe extern "C" fn rm_vm86_int2f() {
+    naked_asm!(
+        ".code16",
+        ".byte 0x66, 0x6A, 0x2F",
+        "jmp {to_dll}",
+        ".code32",
+        to_dll = sym rm_to_dll_16,
+    );
+}
+
+/// Return path from 32-bit `DOS.DLL` back to VM86 caller.
+/// Entered at `ROM_SEL:0xB990` with `EAX = 0` (handled -> `iret`) or
+/// `EAX = ROM_VEC_OFF + vec` (unhandled -> kernel trap stub), `DX = rm_ss`, `BX = rm_sp`.
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.from_dll")]
+pub unsafe extern "C" fn rm_from_dll_16() {
+    naked_asm!(
+        ".code16",
+        "call {toggle}",
+        "mov ss, dx",
+        "mov sp, bx",
+        "test ax, ax",
+        "jz 1f",
+        "mov bp, sp",
+        "mov word ptr ss:[bp + 40], ax",
+        "pop gs",
+        "pop fs",
+        "pop es",
+        "pop ds",
+        "popad",
+        ".byte 0xC2, 0x02, 0x00",
+        "1:",
+        "pop gs",
+        "pop fs",
+        "pop es",
+        "pop ds",
+        "popad",
+        "add sp, 4",
+        "iret",
+        ".code32",
+        toggle = sym rm_toggle_vm86,
+    );
+}
+
+/// Bridge a VM86 software interrupt into 32-bit flat `DOS.DLL` (`0xBF00_0000`)
+/// via `rm_toggle_vm86` (`INT 0xDF`, 0 KVM VM exits).
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.to_dll")]
+pub unsafe extern "C" fn rm_to_dll_16() {
+    naked_asm!(
+        ".code16",
+        "pushad",
+        "push ds",
+        "push es",
+        "push fs",
+        "push gs",
+        "mov dx, ss",
+        "mov bx, sp",
+        "xor ax, ax",
+        "mov ss, ax",
+        "mov sp, {toggle_top}",
+        "call {toggle}",
+        ".byte 0xEA",
+        ".word {dll_entry}",
+        ".word {user_int_sel}",
+        ".code32",
+        toggle_top = const DPMI_TOGGLE_STACK_TOP,
+        toggle = sym rm_toggle_vm86,
+        dll_entry = const DLL_VM86_ENTRY_OFF,
         user_int_sel = const USER_INT_SEL,
     );
 }

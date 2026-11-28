@@ -880,7 +880,15 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, regs: &
     let dll_data_base = crate::kernel::dos::mode_transitions::DOS_DLL_DATA_BASE;
     let dll_data_pages = crate::kernel::dos::mode_transitions::DOS_DLL_DATA_PAGES;
     crate::kernel::memory::fresh(machine, (dll_data_base as usize) / 4096, dll_data_pages);
-    machine.write::<u32>(dll_data_base as u64, dll_data_base + (dll_data_pages as u32) * 4096);
+    machine.write::<u32>(dos_abi::DLL_SP_ADDR as u64, dll_data_base + (dll_data_pages as u32) * 4096);
+    machine.write::<u32>(
+        dos_abi::DLL_CDROM_HEADER_ADDR as u64,
+        LOW_MEM_BASE + core::mem::offset_of!(LowMem, cdrom_header) as u32,
+    );
+    machine.write::<u32>(
+        dos_abi::DLL_INDOS_FLAG_ADDR as u64,
+        LOW_MEM_BASE + core::mem::offset_of!(LowMem, boot_psp) as u32 + INDOS_FLAG_OFFSET as u32,
+    );
 
     reset_pm_vectors_mem(machine);
     let rom_start_page = (ROM_BASE as usize) / 4096;
@@ -893,24 +901,26 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, regs: &
     // a personality's address space.
     crate::kernel::dos::bios::install(machine);
 
-    // Wire pure guest-local VM86 ROM handlers (still in segment ROM_SEG so
-    // `ivt_seg != ROM_SEG` hook detection remains exact).
+    // Wire pure guest-local VM86 ROM handlers and VM86 -> 32-bit DOS.DLL bridges
+    // (still in segment ROM_SEG so `ivt_seg != ROM_SEG` hook detection remains exact).
     for &(int_num, off) in &[
         (0x11u8, rom_header_u16(rom_ptr, 1)),
         (0x12u8, rom_header_u16(rom_ptr, 2)),
         (0x16u8, rom_header_u16(rom_ptr, 3)),
         (0x1Au8, rom_header_u16(rom_ptr, 4)),
         (0x1Cu8, ROM_IRET_OFF),
+        (0x21u8, dos_abi::ROM_VM86_INT21_OFF),
         (0x28u8, ROM_IRET_OFF),
+        (0x2Fu8, dos_abi::ROM_VM86_INT2F_OFF),
         (0x4Bu8, ROM_IRET_OFF),
     ] {
         write_u16(machine, 0, (int_num as u32) * 4, off);
         write_u16(machine, 0, (int_num as u32) * 4 + 2, ROM_SEG);
     }
 
-    // Hook the DOS/BIOS soft INTs we intercept so guest CD nn lands in our
+    // Hook the DOS/BIOS soft INTs we still intercept directly in the kernel
     // ROM trap table (`0xF000:FE70 + int_num`).
-    for &int_num in &[0x13u8, 0x20, 0x21, 0x25, 0x26, 0x29, 0x2E, 0x2F, 0x33, 0x67, 0x7A] {
+    for &int_num in &[0x13u8, 0x20, 0x25, 0x26, 0x29, 0x2E, 0x33, 0x67, 0x7A] {
         write_u16(machine, 0, (int_num as u32) * 4, vector_slot_off(int_num));
         write_u16(machine, 0, (int_num as u32) * 4 + 2, ROM_SEG);
     }

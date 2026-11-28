@@ -30,6 +30,10 @@ SECTIONS {
         KEEP(*(.text.rm_call_done))
     }
     . = 0xBF000850;
+    .text.vm86_entry : {
+        KEEP(*(.text.vm86_entry))
+    }
+    . = 0xBF000858;
     .text.entry : {
         KEEP(*(.text.entry))
     }

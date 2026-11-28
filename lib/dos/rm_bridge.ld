@@ -21,6 +21,21 @@ SECTIONS {
     .text.rm_call : {
         KEEP(*(.text.rm_call))
     }
+    . = 0xB980;
+    .text.vm86_int21 : {
+        KEEP(*(.text.vm86_int21))
+    }
+    . = 0xB988;
+    .text.vm86_int2f : {
+        KEEP(*(.text.vm86_int2f))
+    }
+    . = 0xB990;
+    .text.from_dll : {
+        KEEP(*(.text.from_dll))
+    }
+    .text.to_dll : {
+        KEEP(*(.text.to_dll))
+    }
     /DISCARD/ : {
         *(.comment*)
         *(.note*)

@@ -27,6 +27,12 @@ pub const DOS_DLL_DATA_BASE: u32 = 0xBF80_0000;
 pub const DOS_DLL_DATA_PAGES: usize = 4;
 /// LIFO flat stack pointer slot at `[DOS_DLL_DATA_BASE]` (init `0xBF80_4000`).
 pub const DLL_SP_ADDR: u32 = DOS_DLL_DATA_BASE;
+/// Linear address of `LowMem::cdrom_header` (populated by kernel in `setup_ivt`).
+pub const DLL_CDROM_HEADER_ADDR: u32 = DOS_DLL_DATA_BASE + 0x04;
+/// Linear address of `LowMem::boot_psp + INDOS_FLAG_OFFSET`.
+pub const DLL_INDOS_FLAG_ADDR: u32 = DOS_DLL_DATA_BASE + 0x08;
+/// DOS verify flag (`INT 21h AH=2Eh/54h`), stored in per-process DLL state.
+pub const DLL_VERIFY_FLAG_ADDR: u32 = DOS_DLL_DATA_BASE + 0x0C;
 
 /// Ring-3 fast-file table in `DOS.DLL` private RW state (`0xBF80_0100..0xBF80_02FF`).
 /// 32 handles × 16 bytes: `[base_va: u32, size: u32, pos: u32, flags: u32]`.
@@ -53,6 +59,7 @@ pub const DLL_CHAIN_TABLE_OFF: u32 = 0x0808;
 pub const DLL_RETF32_OFF: u32 = 0x0838;
 pub const DLL_RAW_RM_TO_PM_OFF: u16 = 0x0840;
 pub const DLL_RM_CALL_DONE_OFF: u16 = 0x0848;
+pub const DLL_VM86_ENTRY_OFF: u16 = 0x0850;
 
 /// Fixed offsets in the 16-bit BIOS ROM (`0xF000` / `ROM_SEL`, `rm_bridge.rs`).
 pub const ROM_SEG: u16 = 0xF000;
@@ -61,3 +68,9 @@ pub const ROM_TOGGLE_VM86_OFF: u32 = 0xB804;
 pub const ROM_RAW_PM_TO_RM_OFF: u32 = 0xB808;
 pub const ROM_RAW_RM_TO_PM_OFF: u32 = 0xB840;
 pub const ROM_RM_CALL_16_OFF: u32 = 0xB880;
+pub const ROM_VM86_INT21_OFF: u16 = 0xB980;
+pub const ROM_VM86_INT2F_OFF: u16 = 0xB988;
+pub const ROM_FROM_DLL_16_OFF: u32 = 0xB990;
+pub const ROM_VEC_OFF: u16 = 0xFE70;
+pub const ROM_CTRL_XMS_OFF: u16 = 0xFF70;
+pub const ROM_CTRL_DPMI_ENTRY_OFF: u16 = 0xFF71;

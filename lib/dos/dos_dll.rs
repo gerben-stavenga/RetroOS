@@ -18,10 +18,12 @@
 
 use core::arch::{asm, naked_asm};
 use dos_abi::{
-    DLL_RETF32_OFF as DPMI_RETF32_OFF, DLL_SP_ADDR, DPMI_ACTIVE_FRAME, DPMI_CLIENT_USE32,
-    DPMI_FORCED_TF, DPMI_JMP_OFF, DPMI_JMP_SEL, DPMI_RM_SP, FAST_FILE_MAX, FAST_FILE_TABLE,
-    LOW_MEM_SEL, PM_VECTORS, ROM_RAW_PM_TO_RM_OFF, ROM_RAW_RM_TO_PM_OFF, ROM_RETF16_OFF,
-    ROM_RM_CALL_16_OFF, ROM_SEG, ROM_SEL, USER_CS, USER_DS, USER_INT_SEL,
+    DLL_CDROM_HEADER_ADDR, DLL_INDOS_FLAG_ADDR, DLL_RETF32_OFF as DPMI_RETF32_OFF, DLL_SP_ADDR,
+    DLL_VERIFY_FLAG_ADDR, DPMI_ACTIVE_FRAME, DPMI_CLIENT_USE32, DPMI_FORCED_TF, DPMI_JMP_OFF,
+    DPMI_JMP_SEL, DPMI_RM_SP, DPMI_TOGGLE_STACK_TOP, FAST_FILE_MAX, FAST_FILE_TABLE, LOW_MEM_SEL,
+    PM_VECTORS, ROM_CTRL_DPMI_ENTRY_OFF, ROM_CTRL_XMS_OFF, ROM_FROM_DLL_16_OFF,
+    ROM_RAW_PM_TO_RM_OFF, ROM_RAW_RM_TO_PM_OFF, ROM_RETF16_OFF, ROM_RM_CALL_16_OFF, ROM_SEG,
+    ROM_SEL, ROM_VEC_OFF, USER_CS, USER_DS, USER_INT_SEL,
 };
 
 /// Fixed BDA low-memory addresses (accessed directly via flat pointers in `USER_DS`).
@@ -268,7 +270,7 @@ unsafe extern "C" fn dpmi_raw_rm_to_pm_entry() {
     );
 }
 
-/// Fixed offset `0x0840`: entry from `rm_bridge` (`rm_call_ret_16`) -> flat `USER_CS`.
+/// Fixed offset `0x0848`: entry from `rm_bridge` (`rm_call_ret_16`) -> flat `USER_CS`.
 #[unsafe(naked)]
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".text.rm_call_done")]
@@ -278,6 +280,20 @@ unsafe extern "C" fn dpmi_rm_call_done_entry() {
         ".long {target}",
         ".word {user_cs}",
         target = sym dpmi_rm_call_done_32,
+        user_cs = const USER_CS,
+    );
+}
+
+/// Fixed offset `0x0850`: entry from `rm_bridge` (`rm_to_dll_16`) -> flat `USER_CS`.
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.vm86_entry")]
+unsafe extern "C" fn dos_vm86_entry() {
+    naked_asm!(
+        ".byte 0xEA",
+        ".long {target}",
+        ".word {user_cs}",
+        target = sym dos_vm86_32,
         user_cs = const USER_CS,
     );
 }
@@ -807,6 +823,44 @@ unsafe extern "C" fn dpmi_rm_call_done_32() {
     );
 }
 
+/// 32-bit flat handler for VM86 software interrupts bridged via `rm_to_dll_16`.
+/// Entered with `CS = USER_CS`, `DS = ES = GS = SS = USER_DS`, `DX = rm_ss`, `BX = rm_sp`.
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn dos_vm86_32() {
+    naked_asm!(
+        "movzx edx, dx",
+        "movzx ebx, bx",
+        "mov eax, dword ptr [{dll_sp}]",
+        "sub eax, 16",
+        "mov dword ptr [{dll_sp}], eax",
+        "mov esp, eax",
+        "mov dword ptr [esp + 8], edx",
+        "mov dword ptr [esp + 12], ebx",
+        "shl edx, 4",
+        "add edx, ebx",
+        "mov dword ptr [esp], edx",
+        "cld",
+        "call {dispatch}",
+        "mov edx, dword ptr [esp + 8]",
+        "mov ebx, dword ptr [esp + 12]",
+        "lea ecx, [esp + 16]",
+        "mov dword ptr [{dll_sp}], ecx",
+        "mov cx, {low_mem_sel}",
+        "mov ss, cx",
+        "mov esp, {toggle_top}",
+        "push {rom_sel}",
+        "push {rm_from_dll}",
+        "retf",
+        dll_sp = const DLL_SP_ADDR,
+        dispatch = sym dos_vm86_dispatch,
+        low_mem_sel = const LOW_MEM_SEL,
+        toggle_top = const DPMI_TOGGLE_STACK_TOP,
+        rom_sel = const ROM_SEL,
+        rm_from_dll = const ROM_FROM_DLL_16_OFF,
+    );
+}
+
 #[inline(always)]
 fn is_rm_unhooked(vec: u8) -> bool {
     let ivt_seg = unsafe { flat_read_u16((vec as u32) * 4 + 2) };
@@ -899,20 +953,135 @@ fn handle_bios_vec(vec: u8, eax: &mut u32, ecx: &mut u32, edx: &mut u32, flags: 
     }
 }
 
-/// Ring-3 `INT 21h` fast path (unconditional `rep movsb` from `mmap`'d read-only
-/// VFS files for `AH=3Fh`/`42h`, plus `AH=30h`/`25h`/`35h` with 0 kernel traps).
 #[inline(always)]
-fn handle_dos_int21(
+fn dpmi_install_check(
+    eax: &mut u32,
+    ebx: &mut u32,
+    ecx: &mut u32,
+    edx: &mut u32,
+    esi: &mut u32,
+    edi: &mut u32,
+    es: &mut u16,
+) {
+    *eax &= !0xFFFF;
+    *ebx = (*ebx & !0xFFFF) | 0x0001;
+    *ecx = (*ecx & !0xFF) | 0x03;
+    *edx = (*edx & !0xFFFF) | 0x005A;
+    *esi &= !0xFFFF;
+    *es = ROM_SEG;
+    *edi = (*edi & !0xFFFF) | ROM_CTRL_DPMI_ENTRY_OFF as u32;
+}
+
+/// Complete Ring-3 `INT 2Fh` multiplex handler (MSCDEX, DPMI, XMS) shared by
+/// both VM86 and PM callers.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn handle_int2f(
+    is_vm86: bool,
     use32: bool,
     eax: &mut u32,
     ebx: &mut u32,
     ecx: &mut u32,
     edx: &mut u32,
+    esi: &mut u32,
+    edi: &mut u32,
+    es: &mut u16,
+    flags: &mut u32,
+) -> bool {
+    let ax = (*eax & 0xFFFF) as u16;
+    match ax {
+        0x1500 => {
+            *ebx = (*ebx & !0xFFFF) | 1;
+            *ecx = (*ecx & !0xFFFF) | 3;
+            *eax = (*eax & !0xFF) | 0xFF;
+            *flags &= !EFLAGS_CF;
+            true
+        }
+        0x1501 => {
+            let header = unsafe { flat_read_u32(DLL_CDROM_HEADER_ADDR) };
+            let far_ptr = ((header >> 4) << 16) | (header & 0xF);
+            let mut rec = [0u8; 5];
+            rec[0] = 0;
+            rec[1..5].copy_from_slice(&far_ptr.to_le_bytes());
+            if is_vm86 {
+                let dst = (((*es) as u32) << 4).wrapping_add(*ebx & 0xFFFF);
+                unsafe { core::ptr::copy_nonoverlapping(rec.as_ptr(), dst as *mut u8, 5) };
+            } else {
+                let off = if use32 { *ebx } else { *ebx & 0xFFFF };
+                unsafe { copy_flat_to_sel(rec.as_ptr() as u32, *es, off, 5) };
+            }
+            *flags &= !EFLAGS_CF;
+            true
+        }
+        0x150B => {
+            *ebx = (*ebx & !0xFFFF) | 0xADAD;
+            let supported = (*ecx & 0xFFFF) == 3;
+            *eax = (*eax & !0xFFFF) | if supported { 0x5AD8 } else { 0 };
+            *flags &= !EFLAGS_CF;
+            true
+        }
+        0x150C => {
+            *ebx = (*ebx & !0xFFFF) | 0x0200;
+            *flags &= !EFLAGS_CF;
+            true
+        }
+        0x150D => {
+            let drive: u8 = 3;
+            if is_vm86 {
+                let dst = (((*es) as u32) << 4).wrapping_add(*ebx & 0xFFFF);
+                unsafe { flat_write_u8(dst, drive) };
+            } else {
+                let off = if use32 { *ebx } else { *ebx & 0xFFFF };
+                unsafe { copy_flat_to_sel(&drive as *const u8 as u32, *es, off, 1) };
+            }
+            *flags &= !EFLAGS_CF;
+            true
+        }
+        0x1687 => {
+            dpmi_install_check(eax, ebx, ecx, edx, esi, edi, es);
+            true
+        }
+        0x168A => {
+            *eax = (*eax & !0xFF) | 0x80;
+            true
+        }
+        0x4300 => {
+            *eax = (*eax & !0xFF) | 0x80;
+            true
+        }
+        0x4310 => {
+            *es = ROM_SEG;
+            *ebx = (*ebx & !0xFFFF) | ROM_CTRL_XMS_OFF as u32;
+            true
+        }
+        _ => true,
+    }
+}
+
+/// Ring-3 `INT 21h` handler shared by both VM86 and PM callers (`AH=3Fh`/`42h`
+/// `mmap`-backed read-only files, `AH=30h`/`2Eh`/`54h`/`33h`/`34h`/`25h`/`35h`,
+/// and `AX=FF87h`).
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn handle_dos_int21(
+    is_vm86: bool,
+    use32: bool,
+    eax: &mut u32,
+    ebx: &mut u32,
+    ecx: &mut u32,
+    edx: &mut u32,
+    esi: &mut u32,
+    edi: &mut u32,
     ds: u16,
     es: &mut u16,
     flags: &mut u32,
 ) -> bool {
-    let ah = ((*eax >> 8) & 0xFF) as u8;
+    let ax = (*eax & 0xFFFF) as u16;
+    if ax == 0xFF87 {
+        dpmi_install_check(eax, ebx, ecx, edx, esi, edi, es);
+        return true;
+    }
+    let ah = (ax >> 8) as u8;
     match ah {
         // AH=3Fh: Read from file (BX=handle, CX=count, DS:(E)DX=buffer).
         0x3F => {
@@ -932,8 +1101,19 @@ fn handle_dos_int21(
             let avail = size.saturating_sub(pos);
             let n = if count < avail { count } else { avail };
             if n > 0 {
-                let dst_off = if use32 { *edx } else { *edx & 0xFFFF };
-                unsafe { copy_flat_to_sel(base_va + pos, ds, dst_off, n) };
+                if is_vm86 {
+                    let dst = ((ds as u32) << 4).wrapping_add(*edx & 0xFFFF);
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            (base_va + pos) as *const u8,
+                            dst as *mut u8,
+                            n as usize,
+                        );
+                    }
+                } else {
+                    let dst_off = if use32 { *edx } else { *edx & 0xFFFF };
+                    unsafe { copy_flat_to_sel(base_va + pos, ds, dst_off, n) };
+                }
                 unsafe {
                     flat_write_u32(slot + 8, pos + n);
                     flat_write_u32(slot + 12, f | 2);
@@ -977,6 +1157,17 @@ fn handle_dos_int21(
             *flags &= !EFLAGS_CF;
             true
         }
+        // AH=2Eh: Set verify flag (AL=0/1).
+        0x2E => {
+            unsafe { flat_write_u8(DLL_VERIFY_FLAG_ADDR, (*eax & 1) as u8) };
+            true
+        }
+        // AH=54h: Get verify flag -> AL.
+        0x54 => {
+            let v = unsafe { flat_read_u8(DLL_VERIFY_FLAG_ADDR) } as u32;
+            *eax = (*eax & !0xFF) | v;
+            true
+        }
         // AH=30h: Get DOS version (DOS 5.00).
         0x30 => {
             *eax = (*eax & !0xFFFF) | 0x0005;
@@ -984,30 +1175,110 @@ fn handle_dos_int21(
             *ecx = 0;
             true
         }
-        // AH=25h: Set PM interrupt vector (AL=vec, DS:(E)DX=handler).
-        0x25 => {
-            let v = *eax & 0xFF;
-            let off = if use32 { *edx } else { *edx & 0xFFFF };
-            unsafe {
-                flat_write_u32(PM_VECTORS + v * 8, off);
-                flat_write_u16(PM_VECTORS + v * 8 + 4, ds);
+        // AH=33h: Get/Set Ctrl-Break check state.
+        0x33 => match (*eax & 0xFF) as u8 {
+            0x00 => {
+                *edx &= !0xFF;
+                *flags &= !EFLAGS_CF;
+                true
+            }
+            0x01 => {
+                *flags &= !EFLAGS_CF;
+                true
+            }
+            _ => false,
+        },
+        // AH=34h: Get INDOS flag pointer -> ES:BX.
+        0x34 => {
+            let indos = unsafe { flat_read_u32(DLL_INDOS_FLAG_ADDR) };
+            if is_vm86 {
+                let psp_base = indos.wrapping_sub(0xFE);
+                *es = (psp_base >> 4) as u16;
+                *ebx = (*ebx & !0xFFFF) | 0x00FE;
+            } else {
+                *es = LOW_MEM_SEL;
+                *ebx = indos;
             }
             true
         }
-        // AH=35h: Get PM interrupt vector (AL=vec) -> ES:(E)BX.
+        // AH=25h: Set interrupt vector (AL=vec, DS:(E)DX=handler).
+        0x25 => {
+            let v = *eax & 0xFF;
+            if is_vm86 {
+                unsafe {
+                    flat_write_u16(v * 4, (*edx & 0xFFFF) as u16);
+                    flat_write_u16(v * 4 + 2, ds);
+                }
+            } else {
+                let off = if use32 { *edx } else { *edx & 0xFFFF };
+                unsafe {
+                    flat_write_u32(PM_VECTORS + v * 8, off);
+                    flat_write_u16(PM_VECTORS + v * 8 + 4, ds);
+                }
+            }
+            true
+        }
+        // AH=35h: Get interrupt vector (AL=vec) -> ES:(E)BX.
         0x35 => {
             let v = *eax & 0xFF;
-            let off = unsafe { flat_read_u32(PM_VECTORS + v * 8) };
-            let sel = unsafe { flat_read_u16(PM_VECTORS + v * 8 + 4) };
-            *es = sel;
-            if use32 {
-                *ebx = off;
+            if is_vm86 {
+                let off = unsafe { flat_read_u16(v * 4) } as u32;
+                let seg = unsafe { flat_read_u16(v * 4 + 2) };
+                *es = seg;
+                *ebx = (*ebx & !0xFFFF) | off;
             } else {
-                *ebx = (*ebx & !0xFFFF) | (off & 0xFFFF);
+                let off = unsafe { flat_read_u32(PM_VECTORS + v * 8) };
+                let sel = unsafe { flat_read_u16(PM_VECTORS + v * 8 + 4) };
+                *es = sel;
+                if use32 {
+                    *ebx = off;
+                } else {
+                    *ebx = (*ebx & !0xFFFF) | (off & 0xFFFF);
+                }
             }
             true
         }
         _ => false,
+    }
+}
+
+/// Rust dispatcher for VM86 software interrupts bridged via `rm_to_dll_16`.
+/// Returns `0` if handled in Ring 3, or `ROM_VEC_OFF + vec` to fall back to kernel.
+#[unsafe(no_mangle)]
+extern "C" fn dos_vm86_dispatch(frame: &mut TrapFrame16) -> u32 {
+    let vec = (frame.vector & 0xFF) as u8;
+    let mut eax = frame.eax;
+    let mut ebx = frame.ebx;
+    let mut ecx = frame.ecx;
+    let mut edx = frame.edx;
+    let mut esi = frame.esi;
+    let mut edi = frame.edi;
+    let ds = frame.ds;
+    let mut es = frame.es;
+    let mut flags = frame.flags as u32;
+    let handled = match vec {
+        0x21 => handle_dos_int21(
+            true, false, &mut eax, &mut ebx, &mut ecx, &mut edx, &mut esi, &mut edi,
+            ds, &mut es, &mut flags,
+        ),
+        0x2F => handle_int2f(
+            true, false, &mut eax, &mut ebx, &mut ecx, &mut edx, &mut esi, &mut edi,
+            &mut es, &mut flags,
+        ),
+        _ => false,
+    };
+    if handled {
+        frame.eax = eax;
+        frame.ebx = ebx;
+        frame.ecx = ecx;
+        frame.edx = edx;
+        frame.esi = esi;
+        frame.edi = edi;
+        frame.es = es;
+        frame.flags = flags as u16;
+        0
+    } else {
+        (ROM_VEC_OFF + vec as u16) as u32
     }
 }
 
@@ -1028,8 +1299,8 @@ extern "C" fn dpmi_dispatch(
             let use32 = unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
             let mut es = frame.es;
             if handle_dos_int21(
-                use32, &mut frame.eax, &mut frame.ebx, &mut frame.ecx, &mut frame.edx,
-                frame.ds, &mut es, &mut frame.eflags,
+                false, use32, &mut frame.eax, &mut frame.ebx, &mut frame.ecx, &mut frame.edx,
+                &mut frame.esi, &mut frame.edi, frame.ds, &mut es, &mut frame.eflags,
             ) {
                 frame.es = es;
                 return 0;
@@ -1040,6 +1311,17 @@ extern "C" fn dpmi_dispatch(
             frame.eax, frame.ebx, frame.ecx, frame.edx, frame.esi, frame.edi, frame.ebp,
             frame.eflags as u16, client_ss as u16, raw_esp, masked_sp, vec, 1,
         );
+    }
+    if vec == 0x2F && is_rm_unhooked(0x2F) {
+        let use32 = unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
+        let mut es = frame.es;
+        if handle_int2f(
+            false, use32, &mut frame.eax, &mut frame.ebx, &mut frame.ecx, &mut frame.edx,
+            &mut frame.esi, &mut frame.edi, &mut es, &mut frame.eflags,
+        ) {
+            frame.es = es;
+            return 0;
+        }
     }
     if handle_bios_vec(vec, &mut frame.eax, &mut frame.ecx, &mut frame.edx, &mut frame.eflags) {
         0
@@ -1065,8 +1347,8 @@ extern "C" fn dpmi_chain_dispatch(
         if vec == 0x21 {
             let mut es = frame.es;
             if handle_dos_int21(
-                true, &mut frame.eax, &mut frame.ebx, &mut frame.ecx, &mut frame.edx,
-                frame.ds, &mut es, &mut frame.eflags,
+                false, true, &mut frame.eax, &mut frame.ebx, &mut frame.ecx, &mut frame.edx,
+                &mut frame.esi, &mut frame.edi, frame.ds, &mut es, &mut frame.eflags,
             ) {
                 frame.es = es;
                 return 0;
@@ -1088,15 +1370,22 @@ extern "C" fn dpmi_chain_dispatch(
         let mut ebx = frame.ebx;
         let mut ecx = frame.ecx;
         let mut edx = frame.edx;
+        let mut esi = frame.esi;
+        let mut edi = frame.edi;
         let ds = frame.ds;
         let mut es = frame.es;
         let mut flags = frame.flags as u32;
         if vec == 0x21 {
-            if handle_dos_int21(false, &mut eax, &mut ebx, &mut ecx, &mut edx, ds, &mut es, &mut flags) {
+            if handle_dos_int21(
+                false, false, &mut eax, &mut ebx, &mut ecx, &mut edx, &mut esi, &mut edi,
+                ds, &mut es, &mut flags,
+            ) {
                 frame.eax = eax;
                 frame.ebx = ebx;
                 frame.ecx = ecx;
                 frame.edx = edx;
+                frame.esi = esi;
+                frame.edi = edi;
                 frame.es = es;
                 frame.flags = flags as u16;
                 return 1;
@@ -1111,7 +1400,7 @@ extern "C" fn dpmi_chain_dispatch(
             1
         } else {
             prepare_rm_reflect(
-                eax, ebx, ecx, edx, frame.esi, frame.edi, frame.ebp,
+                eax, ebx, ecx, edx, esi, edi, frame.ebp,
                 flags as u16, client_ss as u16, raw_esp, masked_sp, vec, 2,
             )
         }
