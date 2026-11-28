@@ -56,7 +56,9 @@ pub const DLL_SEARCH_NEXT_ADDR: u32 = DOS_DLL_DATA_BASE + 0x22;
 /// Monotonic sequence counter for `INT 21h AH=5Ah` temporary files.
 pub const DLL_TEMP_SEQ_ADDR: u32 = DOS_DLL_DATA_BASE + 0x24;
 /// Pending second byte (scancode) of an extended DOS console key (`0` = none).
-pub const DLL_PENDING_CHAR_ADDR: u32 = DOS_DLL_DATA_BASE + 0x26;
+/// Placed in `LowMem` (`0x0D0E`) so both 16-bit `BIOS.ROM` and 32-bit `DOS.DLL`
+/// can access it directly without trapping.
+pub const DLL_PENDING_CHAR_ADDR: u32 = 0x0D0E;
 /// Non-zero when hosted by a Win16 process (flat `USER_CS` fallback & monotonic clock).
 pub const DLL_WIN16_MODE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x27;
 /// Linear address of `LowMem::allocation_media` (26 bytes, for `INT 21h AH=1Bh/1Ch`).

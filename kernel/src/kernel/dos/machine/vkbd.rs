@@ -263,8 +263,3 @@ pub(super) fn normalize_scancode(pc: &mut PcMachine, scancode: u8) -> Option<(bo
     }
     Some((e0, scancode))
 }
-
-/// Pop the next word from the BIOS keyboard buffer.
-pub fn pop_bios_keyboard_word<A: crate::Core>(machine: &mut A, _regs: &mut Regs) -> Option<u16> {
-    crate::kernel::dos::Bda::pop_keyboard_word(machine)
-}

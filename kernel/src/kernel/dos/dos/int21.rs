@@ -4,8 +4,6 @@ use arch_abi::eflags;
 use crate::Regs;
 use crate::kernel::thread;
 use crate::kernel::dos::seg_offset;
-use super::{DosSuspension, ResumeEntry};
-use super::console::{buffered_input_resume, dos_putchar};
 use super::exec::{exec_program, exec_return, return_to_psp_parent, terminate_resident};
 use super::lowmem::ControlSlot;
 
@@ -28,70 +26,12 @@ pub(super) fn int_21h<A: crate::Core>(
     kt: &mut thread::KernelThread<A>,
     dos: &mut thread::DosState<A>,
     regs: &mut Regs,
-    suspension: &mut Option<DosSuspension<A>>,
 ) -> thread::KernelAction {
     super::lowmem::sync_dfs_from_dll(machine, &mut dos.dfs);
     let dll_psp = machine.read::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64);
     if dll_psp != 0 { dos.current_psp = dll_psp; }
     let ah = (regs.rax >> 8) as u8;
     let exit = match ah {
-        // AH=0x01: STDIN read with echo. Blocks; echoes the char.
-        // AH=0x07: Direct STDIN read, no echo, no Ctrl-C check.
-        // AH=0x08: STDIN read, no echo (Ctrl-C raises INT 23h — we don't).
-        // All three block until a key is available. TC's getch() uses
-        // AH=07h; without this AX falls through unmodified and getch()
-        // returns garbage (often the AL=0xFF that AH=0Bh just set on
-        // kbhit). Block-and-retry via SLOT_RESUME — the continuation owns the
-        // original return computation while the active interrupt returns to
-        // the stub with a balanced guest stack.
-        0x01 | 0x07 | 0x08 => {
-            let echo = ah == 0x01;
-            // Console reads only reach here from VM86: PM/DPMI clients run under
-            // an extender that installs its own INT 21h chain, so the pmdos
-            // short-circuit never services char input. The INT 16 round-trip
-            // below relies on real-mode INT framing (vm86_push, real-mode IVT).
-            // Second byte of a prior extended key takes precedence (DOS returns
-            // AL=0 then the scancode on the next read).
-            if let Some(ch) = super::console::take_pending_char(machine) {
-                regs.rax = (regs.rax & !0xFF) | ch as u64;
-                if echo && ch != 0 { dos_putchar(machine, dos, ch); }
-            } else {
-                // Real DOS services console input through INT 16h — so do we.
-                // Enter the guest's IVT[0x16] (AH=00, wait-for-key) with an
-                // iret frame that returns to SLOT_RESUME, where
-                // `int16_finish_resume` applies DOS char-read semantics to the
-                // returned AX and enters the stored INT 21 continuation. A guest that
-                // hooks INT 16/INT 9 (and keeps 40:1A empty) is honoured; an
-                // unhooked guest just runs the BIOS INT 16h, reading the same
-                // 40:1A the old fast path did.
-                *suspension = Some(DosSuspension {
-                    entry: ResumeEntry::Int16 { echo, func: ah },
-                });
-            }
-            return thread::KernelAction::Done;
-        }
-        // AH=0x0A: Buffered Keyboard Input. DS:DX → buffer.
-        //   buffer[0] = max chars including the CR terminator (caller sets)
-        //   buffer[1] = count actually typed, NOT including CR (we set)
-        //   buffer[2..count+2] = typed characters
-        //   buffer[count+2]    = 0x0D (CR terminator)
-        // Blocks until Enter; backspace erases. Sokoban's "ENTER YOUR SYSTEM:"
-        // prompt is the canonical reason this needs to exist — without it the
-        // game spins forever asking for input.
-        0x0A => {
-            let buf_lin = seg_offset(dos, regs, regs.ds as u16, regs.rdx as u32);
-            let max_chars = machine.read::<u8>(buf_lin as u64);
-            if max_chars == 0 {
-                machine.write::<u8>((buf_lin + 1) as u64, 0);
-                return thread::KernelAction::Done;
-            }
-            *suspension = Some(DosSuspension {
-                entry: ResumeEntry::Poll(buffered_input_resume(
-                    machine, buf_lin, max_chars, 0,
-                )),
-            });
-            return thread::KernelAction::Done;
-        }
         // AH=0x38: Get country information
         //
         // DOS 2.x uses a 32-byte buffer; DOS 3.0+ extended it to 34 bytes.

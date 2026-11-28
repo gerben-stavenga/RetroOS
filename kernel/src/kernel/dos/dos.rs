@@ -53,9 +53,7 @@ pub(super) use self::lowmem::{
 #[allow(unused_imports)]
 pub(super) use self::mouse::{deliver_mouse_callback, mouse_callback_return};
 pub(super) use self::console::dos_putchar;
-use self::console::{
-    dos_char_resume, int16_finish_resume, launch_int16_read, log_dos_byte,
-};
+use self::console::log_dos_byte;
 use self::disk::int_13h;
 use self::exec::{exec_replace, exec_return, fork_exec, int_2eh};
 
@@ -94,7 +92,6 @@ fn merge_dos_status(saved_flags: u32, completed_flags: u32) -> u32 {
 
 enum ResumeEntry<A: crate::Core> {
     Poll(super::ResumeCallback<A>),
-    Int16 { echo: bool, func: u8 },
 }
 
 struct DosSuspension<A: crate::Core> {
@@ -113,15 +110,7 @@ fn suspend_dos_call<A: crate::Core>(
     suspension: DosSuspension<A>,
 ) {
     let was_vm86 = regs.mode() == crate::UserMode::VM86;
-    let (callback, launch_int16) = match suspension.entry {
-        ResumeEntry::Poll(callback) => (callback, false),
-        ResumeEntry::Int16 { echo, func } if was_vm86 => {
-            (int16_finish_resume(machine, echo, func), true)
-        }
-        ResumeEntry::Int16 { echo, func } => {
-            (dos_char_resume(machine, echo, func), false)
-        }
-    };
+    let ResumeEntry::Poll(callback) = suspension.entry;
 
     let return_frame = if was_vm86 {
         let ss = vm86_ss(regs) as u32;
@@ -150,10 +139,6 @@ fn suspend_dos_call<A: crate::Core>(
         callback,
         return_frame,
     });
-
-    if launch_int16 {
-        launch_int16_read(machine, regs);
-    }
 }
 
 /// Poll one operation parked at `SLOT_RESUME`. The resume slot is a HLT rather
@@ -238,7 +223,7 @@ fn dispatch_kernel_syscall<A: crate::Core>(
                 thread::KernelAction::Exit(0)
             }
         }
-        0x21 => int_21h(machine, bios_display, kt, dos, regs, &mut suspension),
+        0x21 => int_21h(machine, bios_display, kt, dos, regs),
         // DOS 1.x TSR entry: DX is the byte offset of the first byte after
         // the resident image, measured from the PSP segment.
         0x27 => {
@@ -461,8 +446,7 @@ pub(super) fn pmdos_int21_handler<A: crate::Core>(machine: &mut A, bios_display:
     let al_in = regs.rax as u8;
     let dll_psp = machine.read::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64);
     if dll_psp != 0 { dos.current_psp = dll_psp; }
-    let mut suspension = None;
-    let action = int_21h(machine, bios_display, kt, dos, regs, &mut suspension);
+    let action = int_21h(machine, bios_display, kt, dos, regs);
 
     if mask16 {
         // Pointer-returning calls hand a 32-bit LINEAR through LOW_MEM_SEL
@@ -486,11 +470,7 @@ pub(super) fn pmdos_int21_handler<A: crate::Core>(machine: &mut A, bios_display:
     }
 
     if !matches!(action, thread::KernelAction::Done) { return action; }
-    if let Some(suspension) = suspension {
-        suspend_dos_call(machine, dos, regs, suspension);
-    } else {
-        finish_dos_call(machine, dos, regs);
-    }
+    finish_dos_call(machine, dos, regs);
     thread::KernelAction::Done
 }
 

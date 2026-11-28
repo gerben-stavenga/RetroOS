@@ -2474,6 +2474,15 @@ fn handle_dos_int21(
 #[unsafe(no_mangle)]
 extern "C" fn dos_vm86_dispatch(frame: &mut TrapFrame16) -> u32 {
     let vec = (frame.vector & 0xFF) as u8;
+    if vec == 0x21 {
+        let ah = ((frame.eax >> 8) & 0xFF) as u8;
+        if matches!(ah, 0x01 | 0x07 | 0x08 | 0x0A) {
+            let off = unsafe { flat_read_u16(0xF000A) } as u32;
+            if off != 0 {
+                return off;
+            }
+        }
+    }
     let mut eax = frame.eax;
     let mut ebx = frame.ebx;
     let mut ecx = frame.ecx;

@@ -176,6 +176,88 @@ void __interrupt __far bios_int1a(union INTPACK r) {
     r.w.flags = (r.w.flags & ~(FLAGS_CF | FLAGS_ZF)) | (tr.flags & (FLAGS_CF | FLAGS_ZF));
 }
 
+/* Blocking DOS INT 21h console input (AH=01h/07h/08h/0Ah) in 16-bit VM86.
+ * Calls IVT[0x16] directly so guest keyboard hooks are honored automatically. */
+#define LOWMEM_PENDING_CHAR_OFF 0x0D0Eu
+
+static unsigned short call_int16_read(void);
+#pragma aux call_int16_read = \
+    "xor ah, ah"              \
+    "int 0x16"                \
+    value [ax]                \
+    modify [ax];
+
+static void call_int21_putchar(unsigned char ch);
+#pragma aux call_int21_putchar = \
+    "mov ah, 0x02"               \
+    "int 0x21"                   \
+    parm [dl]                    \
+    modify [ax];
+
+static unsigned char read_dos_char(void) {
+    volatile unsigned char __far *pend =
+        (volatile unsigned char __far *)MK_FP(0, LOWMEM_PENDING_CHAR_OFF);
+    unsigned char ch = *pend;
+    unsigned short key;
+    unsigned char ascii, scan;
+    if (ch != 0u) {
+        *pend = 0u;
+        return ch;
+    }
+    key = call_int16_read();
+    ascii = (unsigned char)(key & 0xFFu);
+    scan = (unsigned char)(key >> 8);
+    if (ascii == 0u && scan != 0u) {
+        *pend = scan;
+    }
+    return ascii;
+}
+
+void __interrupt __far dos_int21_conin(union INTPACK r) {
+    unsigned char ah = r.h.ah;
+    if (ah == 0x01u || ah == 0x07u || ah == 0x08u) {
+        unsigned char ch = read_dos_char();
+        r.h.al = ch;
+        if (ah == 0x01u && ch != 0u) {
+            call_int21_putchar(ch);
+        }
+        return;
+    }
+    if (ah == 0x0Au) {
+        unsigned char __far *buf = (unsigned char __far *)MK_FP(r.w.ds, r.w.dx);
+        unsigned char max_chars = buf[0];
+        unsigned char count = 0u;
+        if (max_chars == 0u) {
+            buf[1] = 0u;
+            return;
+        }
+        for (;;) {
+            unsigned char ch = read_dos_char();
+            if (ch == 0x0Du) {
+                buf[1] = count;
+                buf[2u + count] = 0x0Du;
+                call_int21_putchar(0x0Du);
+                call_int21_putchar(0x0Au);
+                return;
+            }
+            if (ch == 0x08u) {
+                if (count > 0u) {
+                    count--;
+                    call_int21_putchar(0x08u);
+                    call_int21_putchar(' ');
+                    call_int21_putchar(0x08u);
+                }
+            } else if ((unsigned short)count + 1u < (unsigned short)max_chars) {
+                buf[2u + count] = ch;
+                count++;
+                call_int21_putchar(ch);
+            } else {
+                call_int21_putchar(0x07u);
+            }
+        }
+    }
+}
+
 /* Fixed entry-point header placed at offset 0x0000 of bios_rm.bin so the
  * kernel can read exact handler offsets without hardcoding addresses. */
 typedef struct {
@@ -184,6 +266,7 @@ typedef struct {
     unsigned short int12_off;
     unsigned short int16_off;
     unsigned short int1a_off;
+    unsigned short int21_conin_off;
 } BiosRomHeader;
 
 #pragma data_seg("ROMHDR", "ROMHDR")
@@ -193,5 +276,6 @@ const BiosRomHeader bios_rom_header = {
     (unsigned short)bios_int12,
     (unsigned short)bios_int16,
     (unsigned short)bios_int1a,
+    (unsigned short)dos_int21_conin,
 };
 #pragma data_seg()

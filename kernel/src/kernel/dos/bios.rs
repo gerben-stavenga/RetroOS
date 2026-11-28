@@ -171,22 +171,6 @@ impl Bda {
         machine.write::<u16>(addr as u64, u16::from_le_bytes([col, row]));
     }
 
-    pub(crate) fn pop_keyboard_word<A: crate::Core>(machine: &mut A) -> Option<u16> {
-        let head_addr = Self::BASE + core::mem::offset_of!(Self, kb_head);
-        let tail_addr = Self::BASE + core::mem::offset_of!(Self, kb_tail);
-        let head: u16 = machine.read(head_addr as u64);
-        let tail: u16 = machine.read(tail_addr as u64);
-        if head == tail {
-            return None;
-        }
-        let first = core::mem::offset_of!(Self, kb_ring) as u16;
-        let end = first + core::mem::size_of::<[u16; 16]>() as u16;
-        let word = machine.read::<u16>((Self::BASE + head as usize) as u64);
-        let next = if head + 2 >= end { first } else { head + 2 };
-        machine.write::<u16>(head_addr as u64, next);
-        Some(word)
-    }
-
     pub(crate) fn keyboard_flags<A: crate::Core>(machine: &A) -> u8 {
         machine.read((Self::BASE + core::mem::offset_of!(Self, kb_flags)) as u64)
     }
