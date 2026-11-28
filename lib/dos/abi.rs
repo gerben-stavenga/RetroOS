@@ -55,6 +55,8 @@ pub const DLL_LAST_ERROR_ADDR: u32 = DOS_DLL_DATA_BASE + 0x20;
 pub const DLL_SEARCH_NEXT_ADDR: u32 = DOS_DLL_DATA_BASE + 0x22;
 /// Monotonic sequence counter for `INT 21h AH=5Ah` temporary files.
 pub const DLL_TEMP_SEQ_ADDR: u32 = DOS_DLL_DATA_BASE + 0x24;
+/// Pending second byte (scancode) of an extended DOS console key (`0` = none).
+pub const DLL_PENDING_CHAR_ADDR: u32 = DOS_DLL_DATA_BASE + 0x26;
 
 /// Ring-3 FindFirst/FindNext search table (`0xBF80_1000..0xBF80_18FF`): 8 slots × 288 bytes.
 pub const DLL_SEARCH_TABLE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1000;

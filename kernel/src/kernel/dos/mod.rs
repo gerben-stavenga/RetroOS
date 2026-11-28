@@ -154,7 +154,6 @@ pub struct DosState<A: crate::Core> {
     pub heap_base_seg: u16,
     /// Current PSP segment as seen by INT 21h/AH=50h (set), 51h (get), 62h (get).
     pub current_psp: u16,
-    pub dos_pending_char: Option<u8>,
     /// INT 9's register image while its optional INT 15/AH=4F interception
     /// call is executing. A ROM INT 9 saves these around the subcall; our
     /// host-Rust BIOS resumes it later through SLOT_KBD_INTERCEPT_RETURN.
@@ -295,7 +294,6 @@ impl<A: crate::Core> DosState<A> {
             heap_seg: 0xA000,
             heap_base_seg: 0xA000,
             current_psp: dos::heap_start() + 0x10,
-            dos_pending_char: None,
             int09_registers: [0; 11],
             bios_keyboard: lib::keyboard::State::new(),
             last_child_exit_status: 0,

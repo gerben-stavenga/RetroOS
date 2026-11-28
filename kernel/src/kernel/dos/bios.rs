@@ -171,12 +171,6 @@ impl Bda {
         machine.write::<u16>(addr as u64, u16::from_le_bytes([col, row]));
     }
 
-    pub(crate) fn keyboard_buffer_nonempty<A: crate::Core>(machine: &A) -> bool {
-        let head: u16 = machine.read((Self::BASE + core::mem::offset_of!(Self, kb_head)) as u64);
-        let tail: u16 = machine.read((Self::BASE + core::mem::offset_of!(Self, kb_tail)) as u64);
-        head != tail
-    }
-
     pub(crate) fn clear_keyboard_buffer<A: crate::Core>(machine: &mut A) {
         let first = core::mem::offset_of!(Self, kb_ring) as u16;
         machine.write::<u16>((Self::BASE + core::mem::offset_of!(Self, kb_head)) as u64, first);

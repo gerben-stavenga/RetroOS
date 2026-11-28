@@ -1130,7 +1130,7 @@ pub(crate) const SYS_GETDENTS: u32 = 141;
 const SYS_CLOCK_GETTIME: u32 = 265;
 const SYS_FUTIMENS: u32 = 320;
 
-const NULL_FILE_HANDLE: u32 = 99;
+pub(crate) const NULL_FILE_HANDLE: u32 = 99;
 pub(crate) const EMS_DEVICE_HANDLE: u32 = 0xFE;
 const MAX_DOS_FDS: u32 = 128;
 
@@ -1688,13 +1688,55 @@ fn handle_dos_int21(
             }
             true
         }
+        // AH=06h: Direct console input (DL=0xFF, 0 traps via BDA keyboard ring!).
+        0x06 => {
+            let dl = (*edx & 0xFF) as u8;
+            if dl != 0xFF {
+                return false; // console output -> kernel
+            }
+            let pending = unsafe { flat_read_u8(dos_abi::DLL_PENDING_CHAR_ADDR) };
+            if pending != 0 {
+                unsafe { flat_write_u8(dos_abi::DLL_PENDING_CHAR_ADDR, 0) };
+                *eax = (*eax & !0xFF) | pending as u32;
+                *flags &= !EFLAGS_ZF;
+                return true;
+            }
+            let head = unsafe { flat_read_u16(BDA_KB_HEAD) };
+            let tail = unsafe { flat_read_u16(BDA_KB_TAIL) };
+            if head == tail {
+                *flags |= EFLAGS_ZF;
+                return true;
+            }
+            let word = unsafe { flat_read_u16(0x0400u32 + head as u32) };
+            let next = if head + 2 >= BDA_KB_RING_END { BDA_KB_RING_FIRST } else { head + 2 };
+            unsafe { flat_write_u16(BDA_KB_HEAD, next) };
+            let ascii = (word & 0xFF) as u8;
+            let scan = (word >> 8) as u8;
+            if ascii == 0 && scan != 0 {
+                unsafe { flat_write_u8(dos_abi::DLL_PENDING_CHAR_ADDR, scan) };
+            }
+            *eax = (*eax & !0xFF) | ascii as u32;
+            *flags &= !EFLAGS_ZF;
+            true
+        }
+        // AH=0Bh: Check Standard Input Status (0 traps via BDA keyboard ring!).
+        0x0B => {
+            let pending = unsafe { flat_read_u8(dos_abi::DLL_PENDING_CHAR_ADDR) };
+            let head = unsafe { flat_read_u16(BDA_KB_HEAD) };
+            let tail = unsafe { flat_read_u16(BDA_KB_TAIL) };
+            let al = if pending != 0 || head != tail { 0xFF } else { 0 };
+            *eax = (*eax & !0xFF) | al;
+            true
+        }
         // AH=3Fh: Read from file (BX=handle, CX=count, DS:(E)DX=buffer).
         0x3F => {
             let h = *ebx & 0xFFFF;
-            if h < 3 {
-                return false;
+            if h == NULL_FILE_HANDLE {
+                *eax &= !0xFFFF;
+                *flags &= !EFLAGS_CF;
+                return true;
             }
-            if h < FAST_FILE_MAX {
+            if h >= 3 && h < FAST_FILE_MAX {
                 let slot = FAST_FILE_TABLE + h * 16;
                 let f = unsafe { flat_read_u32(slot + 12) };
                 if f & 1 != 0 {
@@ -1783,10 +1825,12 @@ fn handle_dos_int21(
         // AH=40h: Write to file (BX=handle, CX=count, DS:(E)DX=buffer).
         0x40 => {
             let h = *ebx & 0xFFFF;
-            if h < 3 {
-                return false; // stdout/stderr console -> kernel
+            if h == NULL_FILE_HANDLE {
+                *eax = (*eax & !0xFFFF) | (*ecx & 0xFFFF);
+                *flags &= !EFLAGS_CF;
+                return true;
             }
-            if h < FAST_FILE_MAX {
+            if h >= 3 && h < FAST_FILE_MAX {
                 let slot = FAST_FILE_TABLE + h * 16;
                 if unsafe { flat_read_u32(slot + 12) } & 1 != 0 {
                     return false; // read-only fast-file -> kernel error path
@@ -1857,15 +1901,18 @@ fn handle_dos_int21(
         // AH=42h: Seek (BX=handle, AL=origin, CX:DX=signed offset) -> DX:AX=new pos.
         0x42 => {
             let h = *ebx & 0xFFFF;
-            if h < 3 {
-                return false;
+            if h == NULL_FILE_HANDLE {
+                *eax &= !0xFFFF;
+                *edx &= !0xFFFF;
+                *flags &= !EFLAGS_CF;
+                return true;
             }
             let origin = (*eax & 0xFF) as u8;
             if origin > 2 {
                 return false;
             }
             let off = (((*ecx & 0xFFFF) << 16) | (*edx & 0xFFFF)) as i32;
-            if h < FAST_FILE_MAX {
+            if h >= 3 && h < FAST_FILE_MAX {
                 let slot = FAST_FILE_TABLE + h * 16;
                 let f = unsafe { flat_read_u32(slot + 12) };
                 if f & 1 != 0 {

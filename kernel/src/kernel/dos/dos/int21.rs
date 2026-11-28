@@ -93,7 +93,7 @@ pub(super) fn int_21h<A: crate::Core>(
             // below relies on real-mode INT framing (vm86_push, real-mode IVT).
             // Second byte of a prior extended key takes precedence (DOS returns
             // AL=0 then the scancode on the next read).
-            if let Some(ch) = dos.dos_pending_char.take() {
+            if let Some(ch) = super::console::take_pending_char(machine) {
                 regs.rax = (regs.rax & !0xFF) | ch as u64;
                 if echo && ch != 0 { dos_putchar(machine, dos, ch); }
             } else {
@@ -145,16 +145,6 @@ pub(super) fn int_21h<A: crate::Core>(
                     machine, buf_lin, max_chars, 0,
                 )),
             });
-            return thread::KernelAction::Done;
-        }
-        // AH=0x0B: Check Standard Input Status — AL=0 no char, 0xFF char ready.
-        // A DOS read splits an extended BIOS keystroke into a zero byte
-        // followed by its scan code. Both bytes must be visible to kbhit().
-        0x0B => {
-            let ready = dos.dos_pending_char.is_some()
-                || crate::kernel::dos::Bda::keyboard_buffer_nonempty(machine);
-            let al = if ready { 0xFF } else { 0 };
-            regs.rax = (regs.rax & !0xFF) | al as u64;
             return thread::KernelAction::Done;
         }
         // AH=0x25: Set interrupt vector (AL=int, DS:DX=handler)
@@ -210,7 +200,7 @@ pub(super) fn int_21h<A: crate::Core>(
         // AH=0x0C: Flush input buffer then execute function in AL
         0x0C => {
             clear_bios_keyboard_buffer(machine, regs);
-            dos.dos_pending_char = None;
+            machine.write::<u8>(dos_abi::DLL_PENDING_CHAR_ADDR as u64, 0);
             let sub_ah = regs.rax as u8;
             if sub_ah == 0x06 {
                 if let Some(ch) = poll_dos_console_char(machine, dos, regs) {

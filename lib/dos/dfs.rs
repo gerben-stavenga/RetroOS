@@ -246,6 +246,17 @@ fn eq_ascii_ci(a: &[u8], b: &[u8]) -> bool {
     true
 }
 
+fn is_nul_device(name: &[u8]) -> bool {
+    let mut base = name;
+    if let Some(p) = name.iter().rposition(|&b| b == b'\\' || b == b'/' || b == b':') {
+        base = &name[p + 1..];
+    }
+    if let Some(p) = base.iter().position(|&b| b == b'.') {
+        base = &base[..p];
+    }
+    eq_ascii_ci(base, b"NUL")
+}
+
 fn is_dos_device_name(name: &[u8]) -> bool {
     // Strip optional path prefix and extension for device name check.
     let mut base = name;
@@ -1079,6 +1090,11 @@ pub(crate) fn handle_int21_dfs(
             }
             if eq_ascii_ci(&raw[..len], b"EMMXXXX0") {
                 *eax = (*eax & !0xFFFF) | EMS_DEVICE_HANDLE;
+                *flags &= !EFLAGS_CF;
+                return true;
+            }
+            if is_nul_device(&raw[..len]) {
+                *eax = (*eax & !0xFFFF) | crate::NULL_FILE_HANDLE;
                 *flags &= !EFLAGS_CF;
                 return true;
             }

@@ -7,8 +7,18 @@ use crate::kernel::dos::machine;
 use crate::kernel::dos::machine::{pop_bios_keyboard_word, read_u16};
 use super::lowmem::{ROM_HLT_OFF, ROM_SEG};
 
-pub(super) fn poll_dos_console_char<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs) -> Option<u8> {
-    if let Some(ch) = dos.dos_pending_char.take() {
+pub(super) fn take_pending_char<A: crate::Core>(machine: &mut A) -> Option<u8> {
+    let ch = machine.read::<u8>(dos_abi::DLL_PENDING_CHAR_ADDR as u64);
+    if ch != 0 {
+        machine.write::<u8>(dos_abi::DLL_PENDING_CHAR_ADDR as u64, 0);
+        Some(ch)
+    } else {
+        None
+    }
+}
+
+pub(super) fn poll_dos_console_char<A: crate::Core>(machine: &mut A, _dos: &mut thread::DosState<A>, regs: &mut Regs) -> Option<u8> {
+    if let Some(ch) = take_pending_char(machine) {
         return Some(ch);
     }
 
@@ -16,7 +26,7 @@ pub(super) fn poll_dos_console_char<A: crate::Core>(machine: &mut A, dos: &mut t
     let ascii = word as u8;
     let scan = (word >> 8) as u8;
     if ascii == 0 && scan != 0 {
-        dos.dos_pending_char = Some(scan);
+        machine.write::<u8>(dos_abi::DLL_PENDING_CHAR_ADDR as u64, scan);
     }
     Some(ascii)
 }
@@ -138,7 +148,7 @@ pub(super) fn int16_finish_resume<A: crate::Core>(_machine: &mut A, echo: bool, 
             let scan = (ax >> 8) as u8;
             // Extended key: DOS returns AL=0 now, the scancode on the next read.
             if ascii == 0 && scan != 0 {
-                dos.dos_pending_char = Some(scan);
+                machine.write::<u8>(dos_abi::DLL_PENDING_CHAR_ADDR as u64, scan);
             }
             regs.rax = (regs.rax & !0xFFFF) | ((func as u64) << 8) | ascii as u64;
             if echo && ascii != 0 { dos_putchar(machine, dos, ascii); }
