@@ -261,6 +261,7 @@ rust_toolchain(
     stdlib_linkflags = [],
     # Custom target JSON requires -Zunstable-options on recent nightlies.
     extra_rustc_flags = ["-Zunstable-options"],
+    extra_exec_rustc_flags = ["-Zunstable-options"],
 )
 
 toolchain(
@@ -289,6 +290,7 @@ rust_toolchain(
     staticlib_ext = ".a",
     stdlib_linkflags = [],
     extra_rustc_flags = ["-Zunstable-options"],
+    extra_exec_rustc_flags = ["-Zunstable-options"],
 )
 
 toolchain(
