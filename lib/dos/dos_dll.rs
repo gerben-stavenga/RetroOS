@@ -1528,6 +1528,16 @@ fn handle_bios_vec(vec: u8, eax: &mut u32, ecx: &mut u32, edx: &mut u32, flags: 
         return false;
     }
     match vec {
+        0x11 => {
+            let eq = unsafe { flat_read_u16(0x0410) };
+            *eax = (*eax & !0xFFFF) | eq as u32;
+            true
+        }
+        0x12 => {
+            let kb = unsafe { flat_read_u16(0x0413) };
+            *eax = (*eax & !0xFFFF) | kb as u32;
+            true
+        }
         0x16 => {
             let ah = ((*eax >> 8) & 0xFF) as u8;
             match ah {
