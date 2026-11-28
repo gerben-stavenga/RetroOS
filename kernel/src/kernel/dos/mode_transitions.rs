@@ -776,7 +776,7 @@ pub(super) fn vector_stub_reflect<A: crate::Core>(machine: &mut A, dos: &mut thr
         // slot, bit 19 absent) — raw set_flags32 would clear the canonical
         // VIF. `apply_guest_flags` maps the image's IF slot back to VIF.
         machine::apply_guest_flags(regs, flags);
-        return super::dpmi::dpmi_api(machine, dos, regs);
+        return enter_dpmi_host_int(machine, dos, regs, 0x31);
     }
 
     let (stub_sel, stub_off) = synthetic_host_iret_target();

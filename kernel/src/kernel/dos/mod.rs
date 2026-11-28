@@ -1047,10 +1047,10 @@ fn handle_event_inner<A: crate::Core>(
                 }
             }
             if n == 0x31 {
-                if !is_vm86 && dos.dpmi.as_ref().is_some_and(|d| d.client_use32) {
+                if !is_vm86 && dos.dpmi.is_some() {
                     mode_transitions::enter_dpmi_host_int(machine, dos, regs, 0x31)
                 } else {
-                    // PM16 DPMI API or synthetic COMMAND.COM INT 31h (VM86).
+                    // Synthetic COMMAND.COM INT 31h (VM86).
                     syscall(machine, bios_display, kt, dos, regs)
                 }
             } else {

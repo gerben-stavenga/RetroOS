@@ -54,19 +54,9 @@ pub(super) fn int_21h<A: crate::Core>(
             let ch = regs.rdx as u8; dos_putchar(machine, dos, ch);
             return thread::KernelAction::Done;
         }
-        // AH=0x06: Direct console I/O (DL=0xFF=input, else output DL)
+        // AH=0x06: Direct console output (DL!=0xFF; DL=0xFF input is in DOS.DLL)
         0x06 => {
-            let dl = regs.rdx as u8;
-            if dl == 0xFF {
-                if let Some(ch) = poll_dos_console_char(machine, dos, regs) {
-                    regs.rax = (regs.rax & !0xFF) | ch as u64;
-                    regs.clear_flag32(eflags::ZF_FLAG); // clear ZF = char available
-                } else {
-                    regs.set_flag32(eflags::ZF_FLAG); // set ZF = no char available
-                }
-            } else {
-                dos_putchar(machine, dos, dl);
-            }
+            dos_putchar(machine, dos, regs.rdx as u8);
             return thread::KernelAction::Done;
         }
         // AH=0x01: STDIN read with echo. Blocks; echoes the char.

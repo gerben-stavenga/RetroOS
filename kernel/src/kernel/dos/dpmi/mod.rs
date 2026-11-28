@@ -278,12 +278,6 @@ fn dpmi_api_inner<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>
                 regs.set_flag32(eflags::CF_FLAG);
             }
         }
-        // AX=0003h — Get Selector Increment Value
-        // Returns: AX = 8
-        0x0003 => {
-            regs.rax = (regs.rax & !0xFFFF) | 8;
-            regs.clear_flag32(eflags::CF_FLAG);
-        }
         // AX=0006h — Get Segment Base Address
         // BX = selector. Returns: CX:DX = base
         0x0006 => {
@@ -494,27 +488,6 @@ fn dpmi_api_inner<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>
                 }
             }
         }
-        // AX=0200h — Get Real Mode Interrupt Vector
-        // BL = interrupt number. Returns: CX:DX = seg:off
-        0x0200 => {
-            let int_num = regs.rbx as u8;
-            let off = machine::read_u16(machine, 0, (int_num as u32) * 4);
-            let seg = machine::read_u16(machine, 0, (int_num as u32) * 4 + 2);
-            regs.rcx = (regs.rcx & !0xFFFF) | seg as u64;
-            regs.rdx = (regs.rdx & !0xFFFF) | off as u64;
-            regs.clear_flag32(eflags::CF_FLAG);
-        }
-        // AX=0201h — Set Real Mode Interrupt Vector
-        // BL = interrupt number, CX:DX = seg:off
-        0x0201 => {
-            let int_num = regs.rbx as u8;
-            let seg = regs.rcx as u16;
-            let off = regs.rdx as u16;
-            dos_trace!("[DPMI] 0201 set RM vec {:02X} = {:04X}:{:04X}", int_num, seg, off);
-            machine::write_u16(machine, 0, (int_num as u32) * 4, off);
-            machine::write_u16(machine, 0, (int_num as u32) * 4 + 2, seg);
-            regs.clear_flag32(eflags::CF_FLAG);
-        }
         // AX=0202h — Get Processor Exception Handler Vector
         // BL = exception number (00H-1FH), including CPU-reserved slots.
         0x0202 => {
@@ -605,30 +578,6 @@ fn dpmi_api_inner<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>
                 regs.set_flag32(eflags::CF_FLAG);
             }
         }
-        // AX=0204h — Get Protected Mode Interrupt Vector
-        // BL = interrupt number. Returns: CX:EDX = selector:offset
-        // If no client handler is installed, synthesize the address of the
-        // default CD 31 stub slot — clients store this as a chain-to handler.
-        0x0204 => {
-            let int_num = regs.rbx as u8;
-            let (sel, off) = super::dosabi::read_pm_vector(machine, int_num);
-            regs.rcx = (regs.rcx & !0xFFFF) | sel as u64;
-            regs.rdx = (regs.rdx & !0xFFFFFFFF) | off as u64;
-            regs.clear_flag32(eflags::CF_FLAG);
-        }
-        // AX=0205h — Set Protected Mode Interrupt Vector
-        // BL = interrupt number, CX:EDX = selector:offset
-        0x0205 => {
-            let int_num = regs.rbx as u8;
-            let sel = regs.rcx as u16;
-            // 16-bit clients pass a 16-bit offset in DX (high EDX undefined);
-            // masking avoids storing stale high bits that break deliver_pm_irq's
-            // default-stub check. See AH=25 in dos.rs for the full failure mode.
-            let off = if dpmi.client_use32 { regs.rdx as u32 } else { regs.rdx as u16 as u32 };
-            dos_trace!("[DPMI] 0205 set vec {:02X} = {:04X}:{:#X}", int_num, sel, off);
-            super::dosabi::write_pm_vector(machine, int_num, sel, off);
-            regs.clear_flag32(eflags::CF_FLAG);
-        }
         // AX=0303h — Allocate Real Mode Callback Address
         // DS:SI = PM callback handler, ES:DI = real-mode register structure
         // Returns: CX:DX = real-mode callback address (segment:offset)
@@ -678,43 +627,6 @@ fn dpmi_api_inner<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>
             } else {
                 regs.set_flag32(eflags::CF_FLAG);
             }
-        }
-        // AX=0400h — Get DPMI Version
-        // Returns: AH=major, AL=minor, BX=flags, CL=processor, DH=master PIC, DL=slave PIC
-        // BX bits: 0=32-bit, 1=returns to RM (else VM86), 2=virtual memory
-        // supported. We provide a 32-bit paged virtual address space (bits
-        // 0 and 2). 0501H commits physical backing immediately; 0500H reports
-        // the physical limit and no swap file.
-        0x0400 => {
-            regs.rax = (regs.rax & !0xFFFF) | 0x0100; // version 1.00
-            regs.rbx = (regs.rbx & !0xFFFF) | 0x0005; // 32-bit + VM
-            regs.rcx = (regs.rcx & !0xFF) | 0x03;     // 386 processor
-            // DH = master PIC base vector, DL = slave PIC base vector
-            // Report 0x08/0x70 (matching real-mode BIOS mapping) so DJGPP hooks
-            // IRQ 1 as INT 9 (keyboard), IRQ 0 as INT 8 (timer), etc.
-            regs.rdx = (regs.rdx & !0xFFFF) | ((0x08 << 8) | 0x70) as u64;
-            regs.clear_flag32(eflags::CF_FLAG);
-        }
-        // AX=0401h — Get DPMI Capabilities (DPMI 1.0)
-        // ES:(E)DI = 128-byte buffer for host major/minor + vendor string.
-        // Returns AX=capability flags, CX=DX=0 (reserved). All optional 1.0
-        // features (page A/D, device mapping, demand zero-fill, write-protect)
-        // are reported as not-supported — we're a no-frills demand-paged host
-        // and clients should fall back to plain 0501H/0502H allocation. The
-        // spec allows AX=0 even under VM, since every cap here is optional
-        // when virtual memory is supported.
-        0x0401 => {
-            regs.rax &= !0xFFFF;            // AX = 0  (no optional caps)
-            regs.rcx &= !0xFFFF;            // CX = 0  (reserved)
-            regs.rdx &= !0xFFFF;            // DX = 0  (reserved)
-            let dest = flat_addr(&dos.ldt[..], regs.es as u16, regs.rdi as u32, dpmi.client_use32);
-            // Buffer layout (DPMI 1.0 §3.4): [0]=major (decimal), [1]=minor,
-            // [2..]=ASCIIZ vendor identifier (≤126 bytes).
-            const VENDOR: &[u8] = b"RetroOS DPMI Host\0";
-            machine.write::<u8>(dest as u64, 1);        // host major = 1
-            machine.write::<u8>((dest as usize + 1) as u64, 0);    // host minor = 0
-            machine.copy_to((dest as usize + 2) as u64, VENDOR);
-            regs.clear_flag32(eflags::CF_FLAG);
         }
         // AX=0500h — Get Free Memory Information
         // ES:EDI = 48-byte buffer. Report actual backing, not fictitious swap.
@@ -779,16 +691,6 @@ fn dpmi_api_inner<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>
             regs.rdi = (regs.rdi & !0xFFFF) | (base & 0xFFFF) as u64;
             regs.clear_flag32(eflags::CF_FLAG);
         }
-        // AX=0600h-0601h — Lock/Unlock Linear Region (no-op, all memory is locked)
-        0x0600 | 0x0601 => {
-            regs.clear_flag32(eflags::CF_FLAG);
-        }
-        // AX=0702h — Mark Page as Demand Paging Candidate
-        // AX=0703h — Discard Page Contents
-        // This host does not implement demand-paged VM, so these are advisory no-ops.
-        0x0702 | 0x0703 => {
-            regs.clear_flag32(eflags::CF_FLAG);
-        }
         // AX=0900h — Get and Disable Virtual Interrupt State
         // Returns: AL = previous state (1=enabled, 0=disabled)
         0x0900 => {
@@ -809,27 +711,6 @@ fn dpmi_api_inner<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>
         // AX=0902h — Get Virtual Interrupt State
         0x0902 => {
             regs.rax = (regs.rax & !0xFF) | if regs.frame.rflags & (eflags::VIF_FLAG as u64) != 0 { 1 } else { 0 };
-            regs.clear_flag32(eflags::CF_FLAG);
-        }
-        // AX=0A00h — Get Vendor-Specific API Entry Point (not supported)
-        0x0A00 => {
-            regs.set_flag32(eflags::CF_FLAG);
-        }
-        // AX=0507h — Set Page Attributes (DPMI 1.0)
-        // All our memory is committed, so this is a no-op.
-        0x0507 => {
-            regs.clear_flag32(eflags::CF_FLAG);
-        }
-        // AX=0E00h — Get Coprocessor Status
-        // AX=0E01h — Set Coprocessor Emulation
-        // FPU is always available and not emulated.
-        0x0E00 => {
-            regs.rax = (regs.rax & !0xFFFF) | 0x0E00;
-            // BX: bit 0 = MPv (FPU exists), bits 4-7 = FPU type (4=487SX+)
-            regs.rbx = (regs.rbx & !0xFFFF) | 0x0041;
-            regs.clear_flag32(eflags::CF_FLAG);
-        }
-        0x0E01 => {
             regs.clear_flag32(eflags::CF_FLAG);
         }
         // AX=0800h — Map Physical Address.
