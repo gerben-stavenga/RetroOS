@@ -388,7 +388,7 @@ impl DfsState {
         self.cwd[slot] = new_cwd.to_vec();
     }
 
-    pub(super) fn drive_available(&self, drive: u8) -> bool {
+    pub fn drive_available(&self, drive: u8) -> bool {
         drive_available(drive)
     }
 
@@ -525,16 +525,6 @@ impl DfsState {
     pub fn to_vfs_open(abs_dos: &[u8], out: &mut [u8]) -> Result<usize, i32> {
         let (mut pos, rest) = strip_drive_prefix(abs_dos, out)?;
         walk_components(rest, out, &mut pos, /*allow_missing_last=*/false, /*lfn=*/false)?;
-        Ok(pos)
-    }
-
-    /// Same as `to_vfs_open` but the final component may not exist yet —
-    /// that basename is appended verbatim (uppercase, as produced by
-    /// `resolve`). Intermediate directories must exist.
-    /// Use for CREATE / UNLINK / RENAME (destination) / MKDIR.
-    pub fn to_vfs_create(abs_dos: &[u8], out: &mut [u8]) -> Result<usize, i32> {
-        let (mut pos, rest) = strip_drive_prefix(abs_dos, out)?;
-        walk_components(rest, out, &mut pos, /*allow_missing_last=*/true, /*lfn=*/false)?;
         Ok(pos)
     }
 
@@ -772,10 +762,10 @@ mod tests {
         let len = dfs.resolve(b"C:\\caf\x82.txt", &mut absolute).unwrap();
         assert_eq!(&absolute[..len], b"C:\\CAF\x90.TXT");
         assert_eq!(compute_alias_8_3("café.txt".as_bytes(), &BTreeMap::new()), b"CAF\x90.TXT");
-        assert_eq!(lfn::decode_oem(b"CAF\x90.TXT"), "CAFÉ.TXT".as_bytes());
+        assert_eq!(decode_oem(b"CAF\x90.TXT"), "CAFÉ.TXT".as_bytes());
     }
 
-    use super::{DfsState, DFS_PATH_MAX, compute_alias_8_3, lfn, strip_drive_prefix};
+    use super::{DfsState, DFS_PATH_MAX, compute_alias_8_3, decode_oem, strip_drive_prefix};
     use alloc::collections::BTreeMap;
 
     #[test]

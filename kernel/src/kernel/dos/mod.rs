@@ -42,7 +42,7 @@ mod bios;
 pub(crate) use bios::{Bda, BdaVideo};
 mod dpmi;
 pub(crate) mod ipx;
-mod dfs;
+use crate::kernel::dos_drives as dfs;
 mod machine;
 pub(crate) use machine::AudioDevices;
 pub(crate) use machine::vvoodoo::VoodooOutput;
@@ -1503,16 +1503,6 @@ pub fn run_init_program<A: crate::Core>(machine: &mut A, dos_template: &mut DosT
 pub fn dos_abs_to_vfs(dos_abs: &[u8]) -> Option<alloc::vec::Vec<u8>> {
     let mut out = alloc::vec![0u8; crate::kernel::vfs::PATH_KEY_MAX];
     dfs::DfsState::to_vfs_open(dos_abs, &mut out)
-        .ok()
-        .map(|n| out[..n].to_vec())
-}
-
-/// Map an absolute DOS path to its VFS form while permitting the final path
-/// component not to exist yet. File-creation APIs use this variant; parent
-/// directories must still resolve normally.
-pub fn dos_abs_to_vfs_create(dos_abs: &[u8]) -> Option<alloc::vec::Vec<u8>> {
-    let mut out = alloc::vec![0u8; crate::kernel::vfs::PATH_KEY_MAX];
-    dfs::DfsState::to_vfs_create(dos_abs, &mut out)
         .ok()
         .map(|n| out[..n].to_vec())
 }

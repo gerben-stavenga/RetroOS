@@ -64,6 +64,7 @@ pub mod term;
 pub mod sound;
 pub mod media;
 pub mod vfs;
+pub mod dos_drives;
 // pipe.rs moved to crate root (shared between arch and kernel)
 
 // ── Implementations below those APIs ────────────────────────────────────
