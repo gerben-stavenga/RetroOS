@@ -1,7 +1,7 @@
 //! BIOS timer IRQ and clock services: INT 08h and INT 1Ah.
 use arch_abi::eflags;
 use crate::Regs;
-use crate::kernel::dos::{dos, machine, DosState};
+use crate::kernel::dos::{machine, DosState};
 use crate::kernel::dos::dosabi::ROM_SEG;
 use machine::{read_u16};
 use crate::kernel::dos::machine::vm86_set_return_flag;
@@ -67,27 +67,27 @@ pub(crate) fn int1a_registers<A: crate::Core>(machine: &mut A, regs: &mut Regs) 
         }
         0x02 => {
             // Read RTC time: CH=hours CL=minutes DH=seconds DL=DST flag,
-            // all BCD, CF clear on success — the real AT BIOS ABI. Backed
-            // by the host CMOS like the 40:6C seed.
-            let (hour, min, sec) = dos::rtc_time(machine);
+            // all BCD, CF clear on success — the real AT BIOS ABI.
+            let cal = crate::kernel::clock::local_calendar();
             let bcd = |v: u8| ((v / 10) << 4) | (v % 10);
             regs.rcx = (regs.rcx & !0xFFFF)
-                | ((bcd(hour) as u64) << 8)
-                | bcd(min) as u64;
-            regs.rdx = (regs.rdx & !0xFFFF) | ((bcd(sec) as u64) << 8);
+                | ((bcd(cal[4] as u8) as u64) << 8)
+                | bcd(cal[5] as u8) as u64;
+            regs.rdx = (regs.rdx & !0xFFFF) | ((bcd(cal[6] as u8) as u64) << 8);
             regs.clear_flag32(eflags::CF_FLAG);
         }
         0x04 => {
             // Read RTC date: CH=century CL=year DH=month DL=day,
             // all BCD, CF clear on success, even when CMOS stores binary.
-            let (year, month, day, _) = dos::cmos_date(machine);
+            let cal = crate::kernel::clock::local_calendar();
+            let year = cal[0];
             let bcd = |v: u8| ((v / 10) << 4) | (v % 10);
             regs.rcx = (regs.rcx & !0xFFFF)
                 | ((bcd((year / 100) as u8) as u64) << 8)
                 | bcd((year % 100) as u8) as u64;
             regs.rdx = (regs.rdx & !0xFFFF)
-                | ((bcd(month) as u64) << 8)
-                | bcd(day) as u64;
+                | ((bcd(cal[1] as u8) as u64) << 8)
+                | bcd(cal[3] as u8) as u64;
             regs.clear_flag32(eflags::CF_FLAG);
         }
         _ => {}

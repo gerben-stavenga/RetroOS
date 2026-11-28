@@ -1,7 +1,5 @@
 //! DOS interrupt dispatch and suspended-call continuations.
 
-#[path = "dos/clock.rs"]
-mod clock;
 #[path = "dos/files.rs"]
 mod files;
 #[path = "dos/console.rs"]
@@ -35,8 +33,6 @@ pub(crate) use self::lowmem::{
     reset_pm_vectors_mem, set_dpmi_client_use32, sync_dfs_from_dll, vbe_window_ptr,
     vector_slot_off, write_all_pm_vectors, write_pm_vector,
 };
-#[allow(unused_imports)]
-pub(super) use self::clock::{cmos_date, rtc_ticks_today, rtc_time};
 #[allow(unused_imports)]
 pub(super) use self::exec::{Loaded, ParentRef, is_mz_exe, load_com, load_exe};
 #[allow(unused_imports)]

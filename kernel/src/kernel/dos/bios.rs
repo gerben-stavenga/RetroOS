@@ -252,7 +252,9 @@ fn seed_bda<A: crate::Core>(machine: &mut A) {
     // 0xFFF1xxxx at 40:6C to a time of day.
     machine.copy_to((Bda::BASE) as u64, &[0u8; 0x100]);
     // Tick-of-day counter: a real POST seeds 40:6C from the RTC.
-    let ticks = super::dos::rtc_ticks_today(machine);
+    let cal = crate::kernel::clock::local_calendar();
+    let secs = (cal[4] as u64) * 3600 + (cal[5] as u64) * 60 + cal[6] as u64;
+    let ticks = (secs * 1_193_182 / 65_536) as u32;
     bda_field!(machine, tick_count = ticks);
     bda_field!(machine, mem_size_kb = 640u16);
     bda_field!(machine, video_mode = 3u8); // 80x25 colour text

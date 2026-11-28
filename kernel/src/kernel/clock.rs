@@ -134,6 +134,13 @@ pub(crate) fn calendar_from_unix(unix: i64) -> [u16; 8] {
     ]
 }
 
+/// Current local calendar fields `[year, month, dow, day, hour, minute, second, ms]`
+/// from the shared kernel wall clock (falling back to 2026-03-22 00:00:00 if RTC unavailable).
+pub(crate) fn local_calendar() -> [u16; 8] {
+    let unix = rtc_unix_timestamp().map(unix_to_local).unwrap_or(1_774_137_600);
+    calendar_from_unix(i64::from(unix))
+}
+
 pub fn configure(rtc: Option<&[u8]>, offset: Option<&[u8]>) -> Result<(), &'static str> {
     let utc = match rtc.unwrap_or(b"local") {
         value if value.eq_ignore_ascii_case(b"utc") => true,
