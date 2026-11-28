@@ -32,10 +32,10 @@ pub(crate) use self::lowmem::{
     vector_slot_off, write_all_pm_vectors,
 };
 #[allow(unused_imports)]
-pub(super) use self::exec::{Loaded, ParentRef, is_mz_exe, load_com, load_exe};
+pub(super) use self::exec::ParentRef;
 #[allow(unused_imports)]
 pub(super) use self::lowmem::{
-    ENV_PARAS, EXC_STACK_SLOT, EXC_STACK_TOP, Psp, VBE_MODE_LIST_CAPACITY,
+    EXC_STACK_SLOT, EXC_STACK_TOP, Psp, VBE_MODE_LIST_CAPACITY,
     boot_parent_with_env, boot_psp_seg, font_8x14_addr, font_8x16_addr, font_8x8_addr,
     heap_start, host_stack_base, host_stack_empty_sp, host_stack_size, rm_stack_align_offset,
     rm_stack_base, rm_stack_seg, rm_stack_size, set_first_mcb_seg, setup_ivt,
@@ -67,7 +67,8 @@ fn int_21h<A: crate::Core>(
     let err: Option<u16> = match ah {
         0x00 | 0x4C => {
             let status = if ah == 0 { 0 } else { regs.rax as u8 };
-            if dos.exec_parent.as_ref().is_some_and(|parent| parent.child_psp == dos.current_psp)
+            let active_child = machine.read::<u16>(dos_abi::DLL_EXEC_CHILD_PSP_ADDR as u64);
+            if dos.exec_parent.is_some() && active_child != 0 && active_child == dos.current_psp
                 && let Some(parent) = dos.exec_parent.take()
             {
                 dos.last_child_exit_status = u16::from(status);
@@ -267,7 +268,8 @@ fn dispatch_kernel_syscall<A: crate::Core>(
         0x08 => thread::KernelAction::Done, // timer — handled via VM86 IRQ reflect path
         0x13 => int_13h(machine, regs),
         0x20 => {
-            if dos.exec_parent.as_ref().is_some_and(|parent| parent.child_psp == dos.current_psp)
+            let active_child = machine.read::<u16>(dos_abi::DLL_EXEC_CHILD_PSP_ADDR as u64);
+            if dos.exec_parent.is_some() && active_child != 0 && active_child == dos.current_psp
                 && let Some(parent) = dos.exec_parent.take()
             {
                 dos.last_child_exit_status = 0x0000;
@@ -341,6 +343,12 @@ pub(super) fn rm_vector_dispatch<A: crate::Core>(machine: &mut A, bios_display: 
             // saved cpu_state retains the kernel stub address and the
             // thread re-traps on its next slice.
             if matches!(action, thread::KernelAction::Exit(_)) {
+                return action;
+            }
+            if regs.mode() != crate::UserMode::VM86
+                && regs.code_seg() == arch_abi::USER_CS
+                && regs.ip32() == dos_abi::DOS_DLL_BASE + dos_abi::DLL_BOOT_ENTRY_OFF
+            {
                 return action;
             }
             // Flag-writeback only when we're still in VM86. AH=4C with a
@@ -482,6 +490,12 @@ pub(super) fn pmdos_int21_handler<A: crate::Core>(machine: &mut A, bios_display:
     }
 
     if !matches!(action, thread::KernelAction::Done) { return action; }
+    if regs.mode() != crate::UserMode::VM86
+        && regs.code_seg() == arch_abi::USER_CS
+        && regs.ip32() == dos_abi::DOS_DLL_BASE + dos_abi::DLL_BOOT_ENTRY_OFF
+    {
+        return action;
+    }
     finish_dos_call(machine, dos, regs);
     thread::KernelAction::Done
 }

@@ -4,14 +4,91 @@
 //! before handing off to VM86 via `rm_boot_enter_16`.
 
 use dos_abi::{
-    DLL_CURRENT_PSP_ADDR, DLL_DTA_ADDR, DLL_LOL_ADDR, DOS_BOOT_IMAGE_BASE, DOS_BOOT_META_BASE,
-    DOS_ENV_PARAS,
+    DLL_ALLOC_MEDIA_ADDR, DLL_CDROM_HEADER_ADDR, DLL_CURRENT_PSP_ADDR, DLL_DRIVE_COUNT,
+    DLL_DRIVE_FLAG_VALID, DLL_DRIVE_PREFIXES_ADDR, DLL_DRIVE_PREFIX_STRIDE, DLL_DTA_ADDR,
+    DLL_EXEC_CHILD_PSP_ADDR, DLL_INDOS_FLAG_ADDR, DLL_LAST_DRIVE_ADDR, DLL_LOL_ADDR,
+    DOS_BOOT_IMAGE_BASE, DOS_BOOT_META_BASE, DOS_ENV_PARAS, LOWMEM_ALLOC_MEDIA_ADDR,
+    LOWMEM_BOOT_PSP_ADDR, LOWMEM_BOOT_PSP_SEG, LOWMEM_CDROM_HDR_ADDR, LOWMEM_CDROM_RETF_ADDR,
+    LOWMEM_CDS_ADDR, LOWMEM_DOS_DATA_BASE, LOWMEM_DOS_DATA_SIZE, LOWMEM_FIRST_MCB_ADDR,
+    LOWMEM_INDOS_FLAG_ADDR, LOWMEM_LOL_ADDR, LOWMEM_SFT_ADDR,
 };
 
 use crate::{
     FlatMcbMem, SYS_EXIT, SYS_MUNMAP, flat_read_u8, flat_read_u16, flat_read_u32, flat_write_u8,
     flat_write_u16, flat_write_u32, os_syscall3,
 };
+
+/// Initialize the DOS internal tables in `LowMem` (`0x0D80..0x1760`):
+/// bootstrap sentinel PSP, List of Lists (LOL), System File Table (SFT),
+/// Current Directory Structure (CDS), and MSCDEX CD-ROM device header.
+fn init_dos_lowmem(heap_start: u16) {
+    unsafe {
+        core::ptr::write_bytes(LOWMEM_DOS_DATA_BASE as *mut u8, 0, LOWMEM_DOS_DATA_SIZE);
+
+        // Bootstrap sentinel PSP (self-referencing parent_psp terminates walks).
+        flat_write_u8(LOWMEM_BOOT_PSP_ADDR + 0x00, 0xCD);
+        flat_write_u8(LOWMEM_BOOT_PSP_ADDR + 0x01, 0x20);
+        flat_write_u16(LOWMEM_BOOT_PSP_ADDR + 0x02, 0xA000);
+        flat_write_u16(LOWMEM_BOOT_PSP_ADDR + 0x16, LOWMEM_BOOT_PSP_SEG);
+
+        // [LOL - 2] = first MCB segment.
+        flat_write_u16(LOWMEM_FIRST_MCB_ADDR, heap_start);
+
+        // List of Lists (64 bytes at LOWMEM_LOL_ADDR).
+        let last_drive = flat_read_u8(DLL_LAST_DRIVE_ADDR).max(4);
+        flat_write_u16(LOWMEM_LOL_ADDR + 0x04, (LOWMEM_SFT_ADDR & 0xF) as u16);
+        flat_write_u16(LOWMEM_LOL_ADDR + 0x06, (LOWMEM_SFT_ADDR >> 4) as u16);
+        flat_write_u16(LOWMEM_LOL_ADDR + 0x16, (LOWMEM_CDS_ADDR & 0xF) as u16);
+        flat_write_u16(LOWMEM_LOL_ADDR + 0x18, (LOWMEM_CDS_ADDR >> 4) as u16);
+        flat_write_u8(LOWMEM_LOL_ADDR + 0x20, 2); // block_devs
+        flat_write_u8(LOWMEM_LOL_ADDR + 0x21, last_drive);
+
+        // SFT header + stdin/stdout/stderr character devices (20 entries x 59 B).
+        flat_write_u32(LOWMEM_SFT_ADDR, 0xFFFF_FFFF);
+        flat_write_u16(LOWMEM_SFT_ADDR + 4, 20);
+        for fd in 0..3u32 {
+            let entry = LOWMEM_SFT_ADDR + 6 + fd * 59;
+            flat_write_u16(entry, 1); // refcount
+            flat_write_u16(entry + 5, if fd == 0 { 0x81 } else { 0x82 }); // device_info
+        }
+
+        // CDS array (12 drives x 81 bytes), matching published drive prefixes.
+        for i in 0..DLL_DRIVE_COUNT {
+            let slot = DLL_DRIVE_PREFIXES_ADDR + (i as u32) * DLL_DRIVE_PREFIX_STRIDE;
+            let flags = flat_read_u8(slot + 1);
+            if i < 4 || (flags & DLL_DRIVE_FLAG_VALID) != 0 {
+                let cds = LOWMEM_CDS_ADDR + (i as u32) * 81;
+                flat_write_u8(cds, b'A' + i as u8);
+                flat_write_u8(cds + 1, b':');
+                flat_write_u8(cds + 2, b'\\');
+                flat_write_u16(cds + 0x43, 0x4000); // physical drive valid
+                flat_write_u16(cds + 0x4F, 2); // backslash_off
+            }
+        }
+
+        // MSCDEX CD-ROM device header (22 bytes) + shared RETF stub.
+        let hdr_seg_base = LOWMEM_CDROM_HDR_ADDR & !0xF;
+        let retf_off = (LOWMEM_CDROM_RETF_ADDR - hdr_seg_base) as u16;
+        flat_write_u32(LOWMEM_CDROM_HDR_ADDR + 0, u32::MAX);
+        flat_write_u16(LOWMEM_CDROM_HDR_ADDR + 4, 0xC800);
+        flat_write_u16(LOWMEM_CDROM_HDR_ADDR + 6, retf_off);
+        flat_write_u16(LOWMEM_CDROM_HDR_ADDR + 8, retf_off);
+        let name = b"MSCD001 ";
+        for i in 0..8usize {
+            flat_write_u8(LOWMEM_CDROM_HDR_ADDR + 10 + i as u32, name[i]);
+        }
+        flat_write_u16(LOWMEM_CDROM_HDR_ADDR + 18, 0);
+        flat_write_u8(LOWMEM_CDROM_HDR_ADDR + 20, 4); // D: == 4
+        flat_write_u8(LOWMEM_CDROM_HDR_ADDR + 21, 1); // subunits
+        flat_write_u8(LOWMEM_CDROM_RETF_ADDR, 0xCB); // RETF
+
+        // Publish LowMem pointers into DOS_DLL_DATA_BASE.
+        flat_write_u32(DLL_CDROM_HEADER_ADDR, LOWMEM_CDROM_HDR_ADDR);
+        flat_write_u32(DLL_INDOS_FLAG_ADDR, LOWMEM_INDOS_FLAG_ADDR);
+        flat_write_u32(DLL_LOL_ADDR, LOWMEM_LOL_ADDR);
+        flat_write_u32(DLL_ALLOC_MEDIA_ADDR, LOWMEM_ALLOC_MEDIA_ADDR);
+    }
+}
 
 const COM_OFFSET: u16 = 0x0100;
 const COM_SP: u16 = 0xFFFE;
@@ -237,6 +314,7 @@ pub(crate) extern "C" fn boot_load(out: &mut [u32; 5]) {
     let cmdtail_len = (unsafe { flat_read_u16(meta + 0x0A) } as usize).min(128);
     let env_len = (unsafe { flat_read_u16(meta + 0x0C) } as usize).min(512);
     let is_exe = unsafe { flat_read_u8(meta + 0x0E) } != 0;
+    let reset_mcb = unsafe { flat_read_u8(meta + 0x0F) } != 0;
 
     let mut prog_name = [0u8; 128];
     let mut cmdtail = [0u8; 128];
@@ -247,12 +325,11 @@ pub(crate) extern "C" fn boot_load(out: &mut [u32; 5]) {
         core::ptr::copy_nonoverlapping((meta + 0x110) as *const u8, parent_env.as_mut_ptr(), env_len);
     }
 
-    // Initialize the single-free-MCB chain at `heap_start..0xA000` and publish `[LOL - 2]`.
-    let mut mem = FlatMcbMem;
-    dos_abi::mcb::reset(&mut mem, heap_start);
-    let lol = unsafe { flat_read_u32(DLL_LOL_ADDR) };
-    if lol >= 2 {
-        unsafe { flat_write_u16(lol - 2, heap_start) };
+    if reset_mcb {
+        // Initial process boot: initialize DOS LowMem tables + fresh MCB chain.
+        init_dos_lowmem(heap_start);
+        let mut mem = FlatMcbMem;
+        dos_abi::mcb::reset(&mut mem, heap_start);
     }
 
     let is_mz = is_exe
@@ -297,6 +374,9 @@ pub(crate) extern "C" fn boot_load(out: &mut [u32; 5]) {
     unsafe {
         flat_write_u16(DLL_CURRENT_PSP_ADDR, psp_seg);
         flat_write_u32(DLL_DTA_ADDR, ((psp_seg as u32) << 4) + 0x80);
+        if !reset_mcb {
+            flat_write_u16(DLL_EXEC_CHILD_PSP_ADDR, psp_seg);
+        }
     }
     *out = res;
 }

@@ -20,8 +20,6 @@ use super::exec::ParentRef;
 // initial DOS program's env arena lives there, with its PSP at +0x10.
 
 pub(super) const LOW_MEM_BASE: u32 = 0x500;
-const NUM_DRIVES: u8 = 12;
-const SFT_ENTRIES: usize = 20;
 
 /// Program Segment Prefix (DOS 3+, 256 bytes). Only the fields we read or
 /// write are named; the rest is reserved padding so byte offsets stay stable
@@ -71,107 +69,10 @@ impl Psp {
     pub fn max_files<A: crate::Core>(machine: &mut A, psp_seg: u16) -> u16 {
         machine.read::<u16>((Self::base(psp_seg) + core::mem::offset_of!(Self, max_files)) as u64)
     }
-
-    /// Install a command-tail at PSP[0x80] (length byte + bytes + CR).
-    pub fn set_cmdline<A: crate::Core>(machine: &mut A, psp_seg: u16, tail: &[u8]) {
-        // `0x0D` terminates a DOS PSP command tail; callers like DN's loader
-        // sometimes include the trailing CR in the length byte, which otherwise
-        // leaks `\r` into the child's argv.
-        let n = tail.iter().position(|&b| b == 0x0D).unwrap_or(tail.len()).min(126);
-        let base = Self::base(psp_seg);
-        machine.write::<u8>((base + core::mem::offset_of!(Self, cmdline_len)) as u64, n as u8);
-        let cmd = base + core::mem::offset_of!(Self, cmdline);
-        machine.copy_to(cmd as u64, &tail[..n]);
-        machine.write::<u8>((cmd + n) as u64, 0x0D);
-    }
 }
 impl Default for Psp {
     fn default() -> Self { bytemuck::Zeroable::zeroed() }
 }
-
-/// One System File Table entry (DOS 3+ format, 59 bytes).
-#[repr(C, packed)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct SftEntry {
-    refcount: u16,        // 0x00
-    open_mode: u16,       // 0x02
-    attribute: u8,        // 0x04
-    device_info: u16,     // 0x05
-    _reserved_07: [u8; 6],// 0x07
-    time: u16,            // 0x0D
-    date: u16,            // 0x0F
-    size: u32,            // 0x11
-    position: u32,        // 0x15
-    _trailer: [u8; 34],   // 0x19-0x3A (filename + DOS-internal fields we don't fill)
-}
-const _: () = assert!(core::mem::size_of::<SftEntry>() == 59);
-impl Default for SftEntry {
-    fn default() -> Self { bytemuck::Zeroable::zeroed() }
-}
-
-/// SFT header followed by the entry array. Total 1186 bytes.
-#[repr(C, packed)]
-#[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
-struct Sft {
-    next: u32,                       // 0x00 — far ptr to next SFT block (FFFF:FFFF = end)
-    count: u16,                      // 0x04
-    entries: [SftEntry; SFT_ENTRIES],
-}
-
-/// List-of-Lists (DOS internal). Only the fields we actually fill are named;
-/// the rest is reserved padding.
-#[repr(C, packed)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub(super) struct Lol {
-    _reserved_00: [u8; 4],
-    sft_off: u16,                    // 0x04 — far ptr to SFT (off, seg)
-    sft_seg: u16,
-    _reserved_08: [u8; 14],
-    cds_off: u16,                    // 0x16 — far ptr to CDS array
-    cds_seg: u16,
-    _reserved_1a: [u8; 6],
-    block_devs: u8,                  // 0x20
-    last_drive: u8,                  // 0x21
-    _trailer: [u8; 30],
-}
-const _: () = assert!(core::mem::size_of::<Lol>() == 0x40);
-impl Default for Lol {
-    fn default() -> Self { bytemuck::Zeroable::zeroed() }
-}
-
-/// Current Directory Structure (one per drive letter, DOS 3.3 format).
-#[repr(C, packed)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct CdsEntry {
-    path: [u8; 67],                  // 0x00 — ASCIIZ (e.g. "C:\")
-    flags: u16,                      // 0x43 — 0x4000 = valid physical drive
-    _reserved_45: [u8; 10],
-    backslash_off: u16,              // 0x4F — offset of '\' in `path`
-}
-const _: () = assert!(core::mem::size_of::<CdsEntry>() == 81);
-impl Default for CdsEntry {
-    fn default() -> Self { bytemuck::Zeroable::zeroed() }
-}
-
-/// DOS block-device header published through MSCDEX AX=1501h.
-///
-/// The strategy and interrupt offsets name a shared RETF stub in the same
-/// segment. CD-specific requests will eventually use AX=1510h; keeping these
-/// entry points valid prevents software which inspects the driver chain from
-/// finding a dangling header meanwhile.
-#[repr(C, packed)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub(super) struct CdromDeviceHeader {
-    next: u32,
-    attributes: u16,
-    strategy: u16,
-    interrupt: u16,
-    name: [u8; 8],
-    reserved: u16,
-    drive_letter: u8,
-    subunits: u8,
-}
-const _: () = assert!(core::mem::size_of::<CdromDeviceHeader>() == 22);
 
 /// Single entry in the guest-visible PM interrupt vector table at `0x0500`.
 /// Laid out as `[off: u32, sel: u16, _pad: u16]` so Ring-3 `dpmi_host` can
@@ -223,26 +124,10 @@ pub(super) struct LowMem {
     /// `dos_abi::SharedMouseState`), directly readable from 16-bit `BIOS.ROM`
     /// (`0000:0D30`) and 32-bit `DOS.DLL`.
     mouse_state: [u8; dos_abi::SharedMouseState::SIZE],
-    /// Bootstrap sentinel PSP. Acts as the parent_psp / chain terminator
-    /// for the very first program loaded (and as a fixed segment we hand
-    /// out as a parent reference for cross-AS fork+exec where the actual
-    /// parent's PSP isn't reachable). Real DOS keeps an analogous internal
-    /// PSP in its resident kernel data — it lives below `heap_start` and
-    /// is *not* part of the MCB chain.
-    pub(super) boot_psp:  Psp,                    // 0x700: 256 bytes
-    /// First MCB seg in the DOS memory chain. Real DOS stores this at
-    /// `[LOL - 2]` (one WORD before the List of Lists structure). Programs
-    /// (DOS/4G stubs, MEM utilities, etc.) call AH=52h to get the LOL
-    /// pointer and then read the WORD just below it to find the chain
-    /// head. `sync_mcb_chain` writes the current `dos.heap_base_seg` here
-    /// every time the chain is updated.
-    first_mcb_seg: u16,
-    pub(super) lol:       Lol,                    // 0x902
-    sft:       Sft,
-    cds:       [CdsEntry; NUM_DRIVES as usize],
-    pub(super) cdrom_header: CdromDeviceHeader,
-    pub(super) allocation_media: [u8; 26],
-    cdrom_retf: u8,
+    /// DOS internal tables (`0x0D80..0x1760`: boot PSP, first_mcb_seg, LOL,
+    /// SFT, CDS, CD-ROM header, allocation media), initialized in Ring 3 by
+    /// `DOS.DLL` (`loader::init_dos_lowmem`).
+    dos_data: [u8; dos_abi::LOWMEM_DOS_DATA_SIZE],
     /// Diskette drive parameter table. IVT vector 1Eh points here (a real
     /// BIOS convention DOS-era code follows to tune step/settle times), and
     /// INT 13h AH=08h returns it in ES:DI.
@@ -303,7 +188,7 @@ const _: () = assert!(core::mem::offset_of!(LowMem, dpmi_jmp_sel) == 0x80A);
 const _: () = assert!(core::mem::offset_of!(LowMem, dpmi_active_frame) == 0x80C);
 const _: () = assert!(core::mem::offset_of!(LowMem, dpmi_toggle_stack) == 0x810);
 const _: () = assert!(core::mem::offset_of!(LowMem, mouse_state) == 0x830);
-const _: () = assert!(core::mem::offset_of!(LowMem, boot_psp) % 16 == 0);
+const _: () = assert!(core::mem::offset_of!(LowMem, dos_data) == 0x880);
 const _: () = assert!(LOW_MEM_BASE as usize + core::mem::size_of::<LowMem>() <= 0x1_0000);
 
 /// Offset in `DPMI_CODE_SEL` (`USER_INT_SEL`) for Ring-3 chainable default BIOS/DOS
@@ -420,18 +305,9 @@ pub(in crate::kernel::dos) const EXC_STACK_SLOT: u32 = 1024;
 const RM_STACK_SIZE: usize = 0x1000;
 pub(in crate::kernel::dos) const VBE_MODE_LIST_CAPACITY: usize = 512;
 
-/// Linear address of a `LowMem` field, e.g. `lm_field(offset_of!(LowMem, lol))`.
-/// The kernel-owned low-mem area is a *projection* written into guest memory
-/// field-by-field through the vcpu — never borrowed as a Rust struct (it sits at
-/// a fixed low address the guest can also reach).
-#[inline]
-fn lm_field(field_off: usize) -> usize { LOW_MEM_BASE as usize + field_off }
-
-/// Update the chain-head pointer that lives at `[LOL - 2]`. Called from
-/// `sync_mcb_chain` so AH=52h-style chain walkers see the current
-/// `heap_base_seg`.
+/// Update the chain-head pointer that lives at `[LOL - 2]`.
 pub(in crate::kernel::dos) fn set_first_mcb_seg<A: crate::Core>(machine: &mut A, seg: u16) {
-    machine.write::<u16>((lm_field(core::mem::offset_of!(LowMem, first_mcb_seg))) as u64, seg);
+    machine.write::<u16>(dos_abi::LOWMEM_FIRST_MCB_ADDR as u64, seg);
 }
 
 /// Linear addresses of the VGA ROM fonts in the `0xF000` BIOS ROM
@@ -548,9 +424,6 @@ impl ControlSlot {
         ((ROM_SEG as u32) << 16) | (self.offset() as u32)
     }
 }
-/// Offset within SYSPSP of the INDOS flag byte (permanently zero).
-/// Placed in the "command tail" area since the system PSP never runs.
-pub(super) const INDOS_FLAG_OFFSET: u16 = 0xFE;
 
 /// First free paragraph past the kernel-owned low-mem area. The initial
 /// DOS program's env arena lives here; its PSP at +0x10.
@@ -560,7 +433,7 @@ pub(in crate::kernel::dos) fn heap_start() -> u16 {
 }
 
 pub(in crate::kernel::dos) fn boot_psp_seg() -> u16 {
-    ((LOW_MEM_BASE + core::mem::offset_of!(LowMem, boot_psp) as u32) >> 4) as u16
+    dos_abi::LOWMEM_BOOT_PSP_SEG
 }
 /// Bootstrap parent reference for the initial program load. The env is the
 /// kernel's compiled-in `MASTER_ENV` (no allocation needed); the parent
@@ -606,11 +479,6 @@ pub(in crate::kernel::dos) fn rm_stack_seg() -> u16 {
 pub(in crate::kernel::dos) fn rm_stack_align_offset() -> u16 {
     (rm_stack_base() & 0xF) as u16
 }
-
-/// Default size of an env block in paragraphs. Env is allocated from the
-/// MCB chain like any other AH=48 block — its size is decided at alloc
-/// time, not baked into a static struct.
-pub(in crate::kernel::dos) const ENV_PARAS: u16 = 32;       // = 512 bytes (DOS5 typical /E:512)
 
 /// DOS country-info case map for the active guest code page.
 pub(super) fn country_upcase(ch: u8) -> u8 {
@@ -761,7 +629,7 @@ fn shared_dos_dll() -> (core::ptr::NonNull<u8>, usize) {
     }
 }
 
-pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, regs: &mut Regs) {
+pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: &mut Regs) {
     // Load shared 64 KiB BIOS.ROM and 32-bit DOS.DLL (from RETROOS/ in VFS, or fallback).
     let rom_ptr = shared_bios_rom_ptr();
     debug_assert_eq!(rom_header_u16(rom_ptr, 0), 0xB105, "BIOS.ROM magic mismatch");
@@ -774,22 +642,10 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, regs: &
     let dll_data_pages = crate::kernel::dos::mode_transitions::DOS_DLL_DATA_PAGES;
     crate::kernel::memory::fresh(machine, (dll_data_base as usize) / 4096, dll_data_pages);
     machine.write::<u32>(dos_abi::DLL_SP_ADDR as u64, dll_data_base + (dll_data_pages as u32) * 4096);
-    machine.write::<u32>(
-        dos_abi::DLL_CDROM_HEADER_ADDR as u64,
-        LOW_MEM_BASE + core::mem::offset_of!(LowMem, cdrom_header) as u32,
-    );
-    machine.write::<u32>(
-        dos_abi::DLL_INDOS_FLAG_ADDR as u64,
-        LOW_MEM_BASE + core::mem::offset_of!(LowMem, boot_psp) as u32 + INDOS_FLAG_OFFSET as u32,
-    );
-    machine.write::<u32>(
-        dos_abi::DLL_LOL_ADDR as u64,
-        LOW_MEM_BASE + core::mem::offset_of!(LowMem, lol) as u32,
-    );
-    machine.write::<u32>(
-        dos_abi::DLL_ALLOC_MEDIA_ADDR as u64,
-        LOW_MEM_BASE + core::mem::offset_of!(LowMem, allocation_media) as u32,
-    );
+    machine.write::<u32>(dos_abi::DLL_CDROM_HEADER_ADDR as u64, dos_abi::LOWMEM_CDROM_HDR_ADDR);
+    machine.write::<u32>(dos_abi::DLL_INDOS_FLAG_ADDR as u64, dos_abi::LOWMEM_INDOS_FLAG_ADDR);
+    machine.write::<u32>(dos_abi::DLL_LOL_ADDR as u64, dos_abi::LOWMEM_LOL_ADDR);
+    machine.write::<u32>(dos_abi::DLL_ALLOC_MEDIA_ADDR as u64, dos_abi::LOWMEM_ALLOC_MEDIA_ADDR);
 
     reset_pm_vectors_mem(machine);
     let rom_start_page = (ROM_BASE as usize) / 4096;
@@ -832,90 +688,8 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, regs: &
         write_u16(machine, 0, (int_num as u32) * 4 + 2, ROM_SEG);
     }
 
-    setup_lol_sft(machine, regs);
-
-    // Force NumLock OFF in the BIOS keyboard-flags byte (40:17 bit 5). The
-    // grey arrow keys are E0-stripped down to their numpad twins (Up == 0x48
-    // == numpad-8) before the BIOS sees them, so with NumLock on the BIOS
-    // renders them as digits ('8'/'2') instead of navigation — and a laptop
-    // keyboard may have no NumLock key to clear it. 86box boots NumLock on;
-    // QEMU/Bochs boot it off, which is why arrows worked there.
-    let kbd_flags = crate::kernel::dos::Bda::keyboard_flags(machine) & !0x20;
-    crate::kernel::dos::Bda::set_keyboard_flags(machine, kbd_flags);
-}
-
-fn setup_lol_sft<A: crate::Core>(machine: &mut A, _regs: &mut Regs) {
-    let sft_addr = LOW_MEM_BASE + core::mem::offset_of!(LowMem, sft) as u32;
-    let cds_addr = LOW_MEM_BASE + core::mem::offset_of!(LowMem, cds) as u32;
-    let cdrom_header_addr = LOW_MEM_BASE + core::mem::offset_of!(LowMem, cdrom_header) as u32;
-    let cdrom_retf_addr = LOW_MEM_BASE + core::mem::offset_of!(LowMem, cdrom_retf) as u32;
-    let boot_seg = ((LOW_MEM_BASE + core::mem::offset_of!(LowMem, boot_psp) as u32) >> 4) as u16;
-
-    // Bootstrap sentinel PSP: self-referencing parent_psp terminates any
-    // PSP[0x16] walk, env_seg = 0 (env defaults live in MASTER_ENV
-    // const, not on the chain). The cmdline area at 0x80+ is otherwise
-    // unused and gives us a permanent zero byte at the INDOS-flag offset.
-    Psp::store(machine, boot_seg, Psp {
-        int_20: [0xCD, 0x20],
-        top_of_mem: 0xA000,
-        parent_psp: boot_seg,         // self-ref terminates the parent chain
-        env_seg: 0,
-        ..Default::default()
-    });
-
-    let last_drive = dfs::last_drive();
-    let lol = Lol {
-        sft_off: (sft_addr & 0xF) as u16,
-        sft_seg: (sft_addr >> 4) as u16,
-        cds_off: (cds_addr & 0xF) as u16,
-        cds_seg: (cds_addr >> 4) as u16,
-        block_devs: 2,
-        last_drive,
-        ..Default::default()
-    };
-    machine.write::<Lol>((lm_field(core::mem::offset_of!(LowMem, lol))) as u64, lol);
-
-    // SFT header: end-of-chain link, entry count + zeroed entries; then
-    // pre-populate stdin/stdout/stderr as character devices.
-    let mut sft = Sft { next: 0xFFFF_FFFF, count: SFT_ENTRIES as u16, ..Default::default() };
-    for fd in 0..3 {
-        sft.entries[fd] = SftEntry {
-            refcount: 1,
-            device_info: if fd == 0 { 0x81 } else { 0x82 },
-            ..Default::default()
-        };
-    }
-    machine.write::<Sft>((lm_field(core::mem::offset_of!(LowMem, sft))) as u64, sft);
-
-    // CDS: C: is the data disk, D: the hot-swappable CD-ROM; other drives follow configured mounts.
-    // Programs such as Dos Navigator read this table directly rather than
-    // deriving drive validity from AH=0Eh, so it must agree with DFS.
-    let mk = |drive_letter: u8| -> CdsEntry {
-        let mut e = CdsEntry::default();
-        e.path[0] = drive_letter;
-        e.path[1] = b':';
-        e.path[2] = b'\\';
-        e.flags = 0x4000;
-        e.backslash_off = 2;
-        e
-    };
-    let mut cds = [(); NUM_DRIVES as usize].map(|_| CdsEntry::default());
-    // A:/B: are valid drives with or without media (MS-DOS binds letters to
-    // drive units, not disks); an empty slot errors at access time instead.
-    cds[0] = mk(b'A');
-    cds[1] = mk(b'B');
-    cds[2] = mk(b'C');
-    cds[3] = mk(b'D');
-    for letter in b'E'..=b'L' {
-        if dfs::drive_available(letter) {
-            cds[usize::from(letter - b'A')] = mk(letter);
-        }
-    }
-    machine.write::<[CdsEntry; NUM_DRIVES as usize]>((lm_field(core::mem::offset_of!(LowMem, cds))) as u64, cds);
-
-    // Diskette parameter table (1.44M defaults: 512-byte sectors, 18 spt,
-    // conventional step/settle timings), pointed at by IVT 1Eh per BIOS
-    // convention and returned by INT 13h AH=08h in ES:DI.
+    // Diskette parameter table (1.44M defaults: 512-byte sectors, 18 spt),
+    // pointed at by IVT 1Eh per BIOS convention and returned by INT 13h AH=08h.
     let ddpt_addr = LOW_MEM_BASE + core::mem::offset_of!(LowMem, ddpt) as u32;
     machine.write::<[u8; 11]>(
         ddpt_addr as u64,
@@ -924,24 +698,9 @@ fn setup_lol_sft<A: crate::Core>(machine: &mut A, _regs: &mut Regs) {
     write_u16(machine, 0, 0x1E * 4, (ddpt_addr & 0xF) as u16);
     write_u16(machine, 0, 0x1E * 4 + 2, (ddpt_addr >> 4) as u16);
 
-    // MSCDEX 1501h exposes this header. The two request entry offsets are
-    // valid far-call targets even before the full device request API exists.
-    let header_segment_base = cdrom_header_addr & !0xF;
-    let retf_off = (cdrom_retf_addr - header_segment_base) as u16;
-    machine.write::<CdromDeviceHeader>(
-        cdrom_header_addr as u64,
-        CdromDeviceHeader {
-            next: u32::MAX,
-            attributes: 0xC800, // character, IOCTL, open/close, CD-ROM
-            strategy: retf_off,
-            interrupt: retf_off,
-            name: *b"MSCD001 ",
-            reserved: 0,
-            drive_letter: 4, // DOS block-device numbering: D: == 4
-            subunits: 1,
-        },
-    );
-    machine.write::<u8>(cdrom_retf_addr as u64, 0xCB);
+    // Force NumLock OFF in the BIOS keyboard-flags byte (40:17 bit 5).
+    let kbd_flags = crate::kernel::dos::Bda::keyboard_flags(machine) & !0x20;
+    crate::kernel::dos::Bda::set_keyboard_flags(machine, kbd_flags);
 }
 
 /// Publish the active DOS country info and code page IDs into `DOS_DLL_DATA_BASE`

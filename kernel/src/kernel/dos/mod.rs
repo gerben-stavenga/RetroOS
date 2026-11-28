@@ -1368,17 +1368,48 @@ fn stage_dos_boot_handoff<A: crate::Core>(
     let dos_state = thread.dos_mut();
     dos_state.heap_base_seg = dos::heap_start();
     dos_state.heap_seg = dos::heap_start();
+    machine.write::<u16>(
+        dos_abi::DLL_XMS_REPORT_LIMIT_ADDR as u64,
+        if xms32k { i16::MAX as u16 } else { u16::MAX },
+    );
+    let regs = &mut thread.kernel.vcpu;
+    let dos_state = match &mut thread.personality {
+        thread::Personality::Dos(d) => d,
+        _ => unreachable!("stage_dos_boot_handoff: expected Dos personality"),
+    };
+    stage_dos_boot_handoff_raw(
+        machine, dos_state, regs, data, is_exe, dos_name, cmdtail,
+        parent.env, parent.psp_seg, viopl, /*reset_mcb=*/true,
+    );
+}
+
+/// Low-level Ring-3 `DOS.DLL` loader handoff shared by initial DOS boot
+/// (`reset_mcb = true`) and in-process `INT 21h AX=4B00h` (`reset_mcb = false`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn stage_dos_boot_handoff_raw<A: crate::Core>(
+    machine: &mut A,
+    dos_state: &mut DosState<A>,
+    regs: &mut Regs,
+    data: &[u8],
+    is_exe: bool,
+    dos_name: &[u8],
+    cmdtail: &[u8],
+    parent_env: &[u8],
+    parent_psp: u16,
+    viopl: u8,
+    reset_mcb: bool,
+) {
     dos_state.cpu_pacer = if dos_state.cpu_limit_override != 0 {
         cpu_pacing::CpuPacer::from_percent(dos_state.cpu_limit_override)
     } else {
-        cpu_pacing::CpuPacer::from_env(parent.env)
+        cpu_pacing::CpuPacer::from_env(parent_env)
     };
     if dos_state.cpu_pacer.limited() {
         crate::compact_println!("DOS CPU limit: {}%", dos_state.cpu_pacer.percent());
     }
-    dos_state.pc.audio.lock().sb.configure_from_env(parent.env);
-    dos_state.pc.audio.lock().gus.configure_from_env(parent.env);
-    dos_state.pc.audio.lock().mpu.configure_from_env(parent.env, crate::kernel::midi_bank::get());
+    dos_state.pc.audio.lock().sb.configure_from_env(parent_env);
+    dos_state.pc.audio.lock().gus.configure_from_env(parent_env);
+    dos_state.pc.audio.lock().mpu.configure_from_env(parent_env, crate::kernel::midi_bank::get());
 
     // Stage image at DOS_BOOT_IMAGE_BASE and DosBootMeta at DOS_BOOT_META_BASE.
     let img_pages = data.len().div_ceil(4096);
@@ -1390,39 +1421,35 @@ fn stage_dos_boot_handoff<A: crate::Core>(
     let mut meta = [0u8; 0x310];
     let nlen = dos_name.len().min(128);
     let clen = cmdtail.len().min(128);
-    let elen = parent.env.len().min(512);
+    let elen = parent_env.len().min(512);
+    let first_mcb = if reset_mcb { dos::heap_start() } else { dos_state.heap_base_seg };
     meta[0x00..0x04].copy_from_slice(&(data.len() as u32).to_le_bytes());
-    meta[0x04..0x06].copy_from_slice(&dos::heap_start().to_le_bytes());
-    meta[0x06..0x08].copy_from_slice(&parent.psp_seg.to_le_bytes());
+    meta[0x04..0x06].copy_from_slice(&first_mcb.to_le_bytes());
+    meta[0x06..0x08].copy_from_slice(&parent_psp.to_le_bytes());
     meta[0x08..0x0A].copy_from_slice(&(nlen as u16).to_le_bytes());
     meta[0x0A..0x0C].copy_from_slice(&(clen as u16).to_le_bytes());
     meta[0x0C..0x0E].copy_from_slice(&(elen as u16).to_le_bytes());
     meta[0x0E] = u8::from(is_exe);
+    meta[0x0F] = u8::from(reset_mcb);
     meta[0x10..0x10 + nlen].copy_from_slice(&dos_name[..nlen]);
     meta[0x90..0x90 + clen].copy_from_slice(&cmdtail[..clen]);
-    meta[0x110..0x110 + elen].copy_from_slice(&parent.env[..elen]);
+    meta[0x110..0x110 + elen].copy_from_slice(&parent_env[..elen]);
     machine.copy_to(dos_abi::DOS_BOOT_META_BASE as u64, &meta);
 
-    machine.write::<u16>(
-        dos_abi::DLL_XMS_REPORT_LIMIT_ADDR as u64,
-        if xms32k { i16::MAX as u16 } else { u16::MAX },
-    );
-
-    let state = &mut thread.kernel.vcpu.regs;
-    *state = Regs::empty();
-    state.ds = arch_abi::USER_DS as u64;
-    state.es = arch_abi::USER_DS as u64;
-    state.fs = 0;
-    state.gs = arch_abi::USER_DS as u64;
-    state.frame = crate::Frame64 {
+    *regs = Regs::empty();
+    regs.ds = arch_abi::USER_DS as u64;
+    regs.es = arch_abi::USER_DS as u64;
+    regs.fs = 0;
+    regs.gs = arch_abi::USER_DS as u64;
+    regs.frame = crate::Frame64 {
         rip: (dos_abi::DOS_DLL_BASE + dos_abi::DLL_BOOT_ENTRY_OFF) as u64,
         cs: arch_abi::USER_CS as u64,
         rflags: (machine::vm86_entry_flags(u32::from(viopl) << eflags::IOPL_SHIFT) & !eflags::VM_FLAG) as u64,
         rsp: (dos_abi::DOS_DLL_DATA_BASE + (dos_abi::DOS_DLL_DATA_PAGES as u32) * 4096) as u64,
         ss: arch_abi::USER_DS as u64,
     };
-    state.set_pvi_policy(viopl == 1);
-    thread.dos_mut().on_resume(machine);
+    regs.set_pvi_policy(viopl == 1);
+    dos_state.on_resume(machine);
 }
 
 /// Set up the initial DOS thread for a fresh program load (no parent).
@@ -1818,12 +1845,6 @@ fn dos_free_block<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, _regs:
         sync_heap_seg(machine, dos);
     }
     res
-}
-
-fn dos_set_program_block_owner<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, _regs: &mut Regs, env_seg: u16, psp_seg: u16, owner: u16) {
-    let mut mem = CoreMcbMem(machine);
-    dos_abi::mcb::set_owner(&mut mem, dos.heap_base_seg, env_seg, owner);
-    dos_abi::mcb::set_owner(&mut mem, dos.heap_base_seg, psp_seg, owner);
 }
 
 fn dos_keep_resident_block<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, _regs: &mut Regs, seg: u16, paras: u16, owner: u16) {

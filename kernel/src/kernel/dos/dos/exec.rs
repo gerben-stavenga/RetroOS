@@ -4,17 +4,12 @@ use arch_abi::eflags;
 use crate::Regs;
 use crate::kernel::thread;
 use crate::kernel::dos::{
-    ExecParent, dfs, dos_alloc_block, dos_keep_resident_block, dos_set_program_block_owner, machine, mode_transitions,
-    seg_offset, snapshot_env,
+    ExecParent, dfs, dos_keep_resident_block, machine, mode_transitions, seg_offset, snapshot_env,
 };
-use crate::kernel::dos::machine::{read_u16, vm86_push, vm86_sp, vm86_ss, write_u16};
+use crate::kernel::dos::machine::{read_u16, vm86_sp, vm86_ss, write_u16};
 use super::files::{dfs_open_existing, read_asciiz};
-use super::lowmem::{ENV_PARAS, Psp, ROM_IRET_OFF, ROM_SEG, vector_slot_off};
+use super::lowmem::{Psp, ROM_IRET_OFF, ROM_SEG, vector_slot_off};
 
-/// .COM entry IP (relative to its PSP segment). Equivalent to `(psp+0x10):0000`.
-const COM_OFFSET: u16 = 0x0100;
-/// Initial stack pointer for .COM (top of PSP's 64KB segment)
-const COM_SP: u16 = 0xFFFE;
 const EXEC_SAVED_IVT_VECTORS: [u8; 11] =
     [0x13, 0x20, 0x21, 0x25, 0x26, 0x28, 0x29, 0x2E, 0x2F, 0x33, 0x67];
 
@@ -222,7 +217,38 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
         return fork_exec(dos, prog_name, b"", Default::default(), regs, kt);
     }
 
-    let is_exe = is_mz_exe(&buf);
+    // Pre-validate MZ header and conventional-memory floor before suspending parent
+    // so invalid binaries or OOM return AX=11, CF=1 cleanly without tearing down parent.
+    let is_exe = buf.len() >= 28 && buf[0] == b'M' && buf[1] == b'Z';
+    if is_exe {
+        let w = |off: usize| u16::from_le_bytes([buf[off], buf[off + 1]]);
+        let last_page = w(0x02) as u32;
+        let total_pages = w(0x04) as u32;
+        let reloc_count = w(0x06) as usize;
+        let hdr_paras = w(0x08) as u32;
+        let min_extra = w(0x0A);
+        let reloc_off = w(0x18) as usize;
+        let file_size = if last_page == 0 {
+            total_pages.saturating_mul(512)
+        } else {
+            total_pages.saturating_sub(1).saturating_mul(512).saturating_add(last_page)
+        };
+        let hdr_size = hdr_paras.saturating_mul(16) as usize;
+        let load_size = (file_size as usize).saturating_sub(hdr_size);
+        let load_paras = (load_size as u32).div_ceil(16) as u16;
+        let floor = 0x10u16.saturating_add(load_paras).saturating_add(min_extra);
+        let avail = crate::kernel::dos::largest_dos_block(machine, dos);
+        if hdr_size > buf.len()
+            || load_size > buf.len() - hdr_size
+            || reloc_off + reloc_count * 4 > buf.len()
+            || avail < floor.saturating_add(dos_abi::DOS_ENV_PARAS + 2)
+        {
+            regs.rax = (regs.rax & !0xFFFF) | 11;
+            regs.set_flag32(eflags::CF_FLAG);
+            return thread::KernelAction::Done;
+        }
+    }
+
     // Resolve the DOS-form absolute path for the env program-path suffix.
     // Must be drive-qualified uppercase (e.g. "C:\BIN\PROG.EXE") — DOS
     // extenders derive their cwd estimate from this field.
@@ -241,12 +267,10 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
         _ => Psp::env_seg(machine, parent_rm_psp),
     };
     let parent_env_vec = snapshot_env(machine, parent_env_seg);
-    let parent = ParentRef { psp_seg: parent_rm_psp, env: &parent_env_vec };
 
-    // Save parent state before reseating the heap chain for the child.
-    // INT frame (IP/CS/FLAGS) is on the VM86 stack at current SS:SP;
-    // exec_return restores SS:SP so rm_int31_dispatch pops it and resumes.
+    // Save parent state before handing off to Ring-3 `DOS.DLL` (`dos_boot_entry`).
     let prev = dos.exec_parent.take();
+    let prev_exec_child_psp = machine.read::<u16>(dos_abi::DLL_EXEC_CHILD_PSP_ADDR as u64);
     let parent_heap = dos.heap_seg;
     let parent_heap_base = dos.heap_base_seg;
     let parent_dta = {
@@ -256,50 +280,17 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
     dos.dta = parent_dta;
     let parent_cpu_pacer = dos.cpu_pacer;
     let parent_cpu_limit_override = dos.cpu_limit_override;
+    let parent_viopl = ((regs.flags32() & eflags::IOPL_MASK) >> eflags::IOPL_SHIFT) as u8;
+    let parent_ss = vm86_ss(regs);
+    let parent_sp = vm86_sp(regs);
+    let parent_ds = regs.ds as u16;
+    let parent_es = regs.es as u16;
+    let parent_pm_mode = regs.mode() != crate::UserMode::VM86;
 
-    // Do NOT reset the MCB chain. Real DOS keeps a single chain across EXEC:
-    // the parent's blocks stay allocated while the child runs, and the child's
-    // env+program are first-fit `dos_alloc_block`'d into genuinely-free regions
-    // (load_exe sizes a max-alloc child from `largest_dos_block`, not
-    // 0xA000-heap_base). This is load-bearing: a 16-bit DPMI parent (Borland
-    // C) keeps a live PM CS aliased onto a conventional block that can sit
-    // ABOVE a free gap (so `heap_seg`'s contiguous-run value is below it).
-    // Resetting + flooring the child at `heap_seg` let the child overwrite that
-    // block — corrupting BC's code (the 0x20cc #GP cascade after TLINK exits).
-    // exec_return restores `parent_blocks`, dropping whatever the child added.
-
-    let loaded = if is_exe {
-        match load_exe(machine, regs, dos, &parent, &buf, &abs_dos[..abs_len]) {
-            Some(l) => l,
-            None => {
-                dos.exec_parent = prev;
-                dos.heap_seg = parent_heap;
-                dos.heap_base_seg = parent_heap_base;
-                dos.current_psp = parent_rm_psp;
-                machine.write::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64, parent_rm_psp);
-                dos.dta = parent_dta;
-                machine.write::<u32>(dos_abi::DLL_DTA_ADDR as u64, parent_dta);
-                dos.cpu_pacer = parent_cpu_pacer;
-                regs.rax = (regs.rax & !0xFFFF) | 11;
-                regs.set_flag32(eflags::CF_FLAG);
-                return thread::KernelAction::Done;
-            }
-        }
-    } else {
-        load_com(machine, regs, dos, &parent, &buf, &abs_dos[..abs_len])
-    };
-    let cs = loaded.cs; let ip = loaded.ip; let ss = loaded.ss; let sp = loaded.sp;
-    let psp_seg = loaded.psp_seg;
-
-    Psp::set_cmdline(machine, loaded.psp_seg, &tail[..copy_len]);
-    let child_dta = (psp_seg as u32) * 16 + 0x80;
-    dos.dta = child_dta;
-    machine.write::<u32>(dos_abi::DLL_DTA_ADDR as u64, child_dta);
     // DPMI host obligation: parent's PM state must not be observable to the
     // child (no PM handlers fire; child's DPMI entry, if any, allocates a
     // fresh DpmiState). Suspend DPMI state + pm_vectors + LDT, restore in
-    // `exec_return`. Swapping the LDT box is cheap (pointer move); the only
-    // per-EXEC allocation is the fresh 64KB child LDT.
+    // `exec_return`.
     let suspended_dpmi = dos.dpmi.take();
     let suspended_pm_vectors = super::read_all_pm_vectors(machine);
     let suspended_pm_dos = core::mem::replace(&mut dos.pm_dos, false);
@@ -335,7 +326,6 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
         mode_transitions::LockedStackState::new(),
     );
     dos.tf_sources = 0;
-    let parent_pm_mode = regs.mode() != crate::UserMode::VM86;
     let mut parent_ivt = [(0u8, 0u16, 0u16); 12];
     for (slot, &int_num) in parent_ivt.iter_mut().zip(EXEC_SAVED_IVT_VECTORS.iter()) {
         let off = read_u16(machine, 0, (int_num as u32) * 4);
@@ -361,18 +351,16 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
     machine.write::<u32>(dos_abi::DLL_DPMI_OWNER_ADDR as u64, 0);
     machine.write::<u32>(dos_abi::DLL_DPMI_MEM_START_ADDR as u64, 0);
     super::files::unmap_all_fast_files(machine, kt);
-    // Reload LDTR after swapping in the child LDT.
-    dos.on_resume(machine);
     machine.write::<u8>(dos_abi::DLL_HAS_EXEC_PARENT_ADDR as u64, 1);
     dos.exec_parent = Some(ExecParent {
         files: thread::SavedFdTable::capture(kt),
         cpu_pacer: parent_cpu_pacer,
         cpu_limit_override: parent_cpu_limit_override,
-        child_psp: loaded.psp_seg,
-        ss: vm86_ss(regs),
-        sp: vm86_sp(regs),
-        ds: regs.ds as u16,
-        es: regs.es as u16,
+        child_psp: prev_exec_child_psp,
+        ss: parent_ss,
+        sp: parent_sp,
+        ds: parent_ds,
+        es: parent_es,
         heap_seg: parent_heap,
         heap_base_seg: parent_heap_base,
         psp: parent_rm_psp,
@@ -392,26 +380,12 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
         prev: prev.map(alloc::boxed::Box::new),
     });
 
-    // Set child entry. Push child's CS:IP + FLAGS onto the child's stack
-    // so that rm_int31_dispatch's pop restores them correctly. Force IF
-    // on in the pushed flags — DOS hands every program "interrupts on";
-    // the parent's current EFLAGS (inherited here) has IF cleared because
-    // the INT 21h trap gate cleared it on entry, and without this the
-    // child boots with IRQ delivery blocked and any wait/scheduling-tick
-    // dependency hangs forever (e.g. OMF after re-launch from a launcher).
-    regs.set_ss32(ss as u32);
-    regs.set_sp32(sp as u32);
-    regs.set_user_tf(false);
-    regs.project_tf();
-    let flags = machine::guest_flags_if_on(regs) as u16;
-    vm86_push(machine, regs, flags);
-    vm86_push(machine, regs, cs);
-    vm86_push(machine, regs, ip);
-    regs.ds = psp_seg as u64;
-    regs.es = psp_seg as u64;
-    regs.clear_flag32(eflags::CF_FLAG);
-    // Children always start in VM86; PM parents resume through the dispatch tail.
-    regs.frame.rflags |= eflags::VM_FLAG as u64;
+    // Hand off `.COM`/`.EXE` loading to Ring-3 `DOS.DLL` (`dos_boot_entry`)
+    // without resetting the MCB chain (`reset_mcb = false`).
+    crate::kernel::dos::stage_dos_boot_handoff_raw(
+        machine, dos, regs, &buf, true, &abs_dos[..abs_len], &tail[..copy_len],
+        &parent_env_vec, parent_rm_psp, parent_viopl, /*reset_mcb=*/false,
+    );
     thread::KernelAction::Done
 }
 
@@ -452,8 +426,10 @@ pub(super) fn exec_return<A: crate::Core>(machine: &mut A, kt: &mut thread::Kern
     machine.write::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64, parent.psp);
     dos.dta = parent.dta;
     machine.write::<u32>(dos_abi::DLL_DTA_ADDR as u64, parent.dta);
-    if !preserve_pm_env {
-        crate::kernel::dos::dos_free_by_owner(machine, dos, parent.child_psp);
+    let exiting_child_psp = machine.read::<u16>(dos_abi::DLL_EXEC_CHILD_PSP_ADDR as u64);
+    machine.write::<u16>(dos_abi::DLL_EXEC_CHILD_PSP_ADDR as u64, parent.child_psp);
+    if !preserve_pm_env && exiting_child_psp != 0 {
+        crate::kernel::dos::dos_free_by_owner(machine, dos, exiting_child_psp);
     }
     if parent.pm_mode && !preserve_pm_env {
         for &(int_num, off, seg) in parent.ivt_vectors.iter() {
@@ -524,267 +500,6 @@ pub(in crate::kernel::dos) struct ParentRef<'a> {
     pub env: &'a [u8],
 }
 
-/// Output of a successful binary load — segment layout plus initial CPU
-/// register values for the VM86 thread.
-pub(in crate::kernel::dos) struct Loaded {
-    #[allow(dead_code)]
-    pub env_seg: u16,
-    pub psp_seg: u16,
-    pub cs: u16,
-    pub ip: u16,
-    pub ss: u16,
-    pub sp: u16,
-    /// First paragraph past the loaded image (= `psp_seg + program_paras`).
-    #[allow(dead_code)]
-    pub end_seg: u16,
-}
-
-// ============================================================================
-// DOS program loaders (.COM and MZ .EXE)
-// ============================================================================
-
-/// Fill a fresh env arena: copy the parent's variable strings (up to the
-/// `00 00` terminator), then append the DOS 3+ suffix `01 00 <prog_name> 00`.
-/// Per DOS EXEC (AH=4B), the child always gets a fresh arena — the parent's
-/// env is *copied*, never shared.
-/// Populate a freshly-allocated env block. Copies parent's variable
-/// strings (up to the `00 00` terminator) into `env`, then appends the
-/// DOS 3+ suffix `01 00 <prog_name> 00`. Per DOS EXEC (AH=4B), each
-/// child gets a fresh arena — the parent's env is *copied*, never shared.
-fn fill_env(env: &mut [u8], parent_env: &[u8], prog_name: &[u8]) {
-    for b in env.iter_mut() { *b = 0; }
-    let suffix_need = 2 + prog_name.len() + 1;
-    let vars_cap = env.len().saturating_sub(suffix_need);
-    let mut off = 0usize;
-    let mut i = 0usize;
-    let mut prev_was_nul = false;
-    while off < vars_cap && i < parent_env.len() {
-        let b = parent_env[i];
-        env[off] = b;
-        i += 1; off += 1;
-        if b == 0 && prev_was_nul { break; }
-        prev_was_nul = b == 0;
-    }
-    // DOS 3+ suffix: word 01 00, then child's own program pathname (drive-
-    // qualified uppercase DOS form, e.g. "C:\BIN\PROG.EXE"), then NUL. DOS
-    // extenders (BC, dos4gw, dos16m) parse this field back.
-    env[off] = 0x01; env[off + 1] = 0x00;
-    off += 2;
-    for &b in prog_name {
-        if off + 1 >= env.len() { break; }
-        env[off] = b;
-        off += 1;
-    }
-    env[off] = 0;
-}
-
-/// Initialize a freshly-allocated PSP at `psp_seg` to point at its env
-/// block at `env_seg`, with parent_psp / JFT / cmdline default fields set.
-fn init_psp<A: crate::Core>(machine: &mut A, _regs: &mut Regs, psp_seg: u16, env_seg: u16, parent_psp: u16) {
-    let mut jft = [0xFFu8; 20];
-    jft[0] = 0; jft[1] = 1; jft[2] = 2;   // stdin/stdout/stderr → SFT 0/1/2
-    let mut cmdline = [0u8; 127];
-    cmdline[0] = 0x0D;                      // empty tail terminated by CR
-
-    Psp::store(machine, psp_seg, Psp {
-        int_20: [0xCD, 0x20],
-        top_of_mem: 0xA000,
-        parent_psp,
-        env_seg,
-        jft,
-        max_files: 20,
-        jft_far_off: 0x0018,
-        jft_far_seg: psp_seg,
-        cmdline_len: 0,
-        cmdline,
-        ..Default::default()
-    });
-
-}
-
-/// Check if data starts with the MZ signature.
-pub(in crate::kernel::dos) fn is_mz_exe(data: &[u8]) -> bool {
-    data.len() >= 28 && data[0] == b'M' && data[1] == b'Z'
-}
-
-/// Allocate the env block (`ENV_PARAS` paragraphs) and program block as
-/// separate AH=48-style allocations on `dos`'s MCB chain, exactly like
-/// real DOS does on `INT 21h AH=4B EXEC`. Returns `(env_seg, psp_seg,
-/// end_seg)`.
-fn alloc_program_blocks<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs, prog_paras: u16)
-    -> Result<(u16, u16, u16), ()>
-{
-    let env_seg = dos_alloc_block(machine, dos, regs, ENV_PARAS).map_err(|_| ())?;
-    let psp_seg = dos_alloc_block(machine, dos, regs, prog_paras).map_err(|_| ())?;
-    let end_seg = psp_seg.wrapping_add(prog_paras);
-    Ok((env_seg, psp_seg, end_seg))
-}
-
-/// Populate the env block + PSP + load module for a freshly-allocated
-/// program. Common to `load_exe` and `load_com`. Sets `dos.current_psp`
-/// and re-syncs the MCB chain so block ownership reflects the new PSP.
-fn populate_program<A: crate::Core>(machine: &mut A, regs: &mut Regs, dos: &mut thread::DosState<A>, env_seg: u16, psp_seg: u16,
-                    parent: &ParentRef, prog_name: &[u8]) {
-    // Build the env arena in a local buffer, write it to guest memory, and
-    // read the BLASTER config from the same buffer (no second guest read).
-    let mut env = alloc::vec![0u8; (ENV_PARAS as usize) * 16];
-    fill_env(&mut env, parent.env, prog_name);
-    dos.cpu_pacer = if dos.cpu_limit_override != 0 {
-        crate::kernel::dos::cpu_pacing::CpuPacer::from_percent(dos.cpu_limit_override)
-    } else {
-        crate::kernel::dos::cpu_pacing::CpuPacer::from_env(&env)
-    };
-    if dos.cpu_pacer.limited() {
-        crate::compact_println!("DOS CPU limit: {}%", dos.cpu_pacer.percent());
-    }
-    machine.copy_to(((env_seg as u32) << 4) as u64, &env);
-    // Latch this program's BLASTER A/I/D/H into the SB-DMA layer so the
-    // virtual 8237 traps the right channel and the IRQ relay uses the
-    // right vector. Missing BLASTER leaves the SB16 defaults.
-    dos.pc.audio.lock().sb.configure_from_env(&env);
-    // ULTRASND makes the (emulated) GUS exist for this program and sets its
-    // base/DMA/IRQ wiring; without it the card stays absent.
-    dos.pc.audio.lock().gus.configure_from_env(&env);
-    // BLASTER's P<port> makes the MPU-401 / General MIDI device exist. Its
-    // GM bank is a boot asset (the same .PAT set the GUS plays), so it is
-    // handed in here rather than fetched by the device.
-    dos.pc.audio.lock().mpu.configure_from_env(&env, crate::kernel::midi_bank::get());
-    init_psp(machine, regs, psp_seg, env_seg, parent.psp_seg);
-    dos.current_psp = psp_seg;
-    machine.write::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64, psp_seg);
-    dos_set_program_block_owner(machine, dos, regs, env_seg, psp_seg, psp_seg);
-}
-
-/// Load a .COM binary. Allocates env + program block (1000h paragraphs =
-/// 64 KB, the standard .COM arena), populates env/PSP/code. Stack at
-/// PSP:COM_SP (top of 64 KB segment), code at (psp+0x10):0000.
-pub(in crate::kernel::dos) fn load_com<A: crate::Core>(machine: &mut A, regs: &mut Regs, dos: &mut thread::DosState<A>, parent: &ParentRef,
-                       data: &[u8], prog_name: &[u8]) -> Loaded {
-    let (env_seg, psp_seg, end_seg) = alloc_program_blocks(machine, dos, regs, 0x1000)
-        .expect("load_com: allocation failed");
-    populate_program(machine, regs, dos, env_seg, psp_seg, parent, prog_name);
-
-    // Load .COM code at psp_seg:0x100 (= (psp_seg+0x10):0).
-    let load_addr = ((psp_seg as u32) << 4) + COM_OFFSET as u32;
-    machine.copy_to(load_addr as u64, data);
-
-    Loaded {
-        env_seg, psp_seg,
-        cs: psp_seg, ip: COM_OFFSET, ss: psp_seg, sp: COM_SP,
-        end_seg,
-    }
-}
-
-/// Load an MZ .EXE binary at `heap_end` (env_seg).
-///
-/// MZ header layout (first 28 bytes):
-///   0x00: 'MZ' signature
-///   0x02: bytes on last page (0 = full 512-byte page)
-///   0x04: total pages (512 bytes each, includes header)
-///   0x06: relocation count
-///   0x08: header size in paragraphs (16 bytes each)
-///   0x0E: initial SS (relative to load segment)
-///   0x10: initial SP
-///   0x14: initial IP
-///   0x16: initial CS (relative to load segment)
-///   0x18: relocation table offset
-pub(in crate::kernel::dos) fn load_exe<A: crate::Core>(machine: &mut A, regs: &mut Regs, dos: &mut thread::DosState<A>, parent: &ParentRef,
-                       data: &[u8], prog_name: &[u8]) -> Option<Loaded> {
-    if data.len() < 28 { return None; }
-
-    let w = |off: usize| u16::from_le_bytes([data[off], data[off + 1]]);
-
-    let last_page_bytes = w(0x02) as u32;
-    let total_pages = w(0x04) as u32;
-    let reloc_count = w(0x06) as usize;
-    let header_paragraphs = w(0x08) as u32;
-    let min_extra = w(0x0A) as u32;
-    let max_extra = w(0x0C) as u32;
-    let init_ss = w(0x0E);
-    let init_sp = w(0x10);
-    let init_ip = w(0x14);
-    let init_cs = w(0x16);
-    let reloc_offset = w(0x18) as usize;
-
-    let file_size = if last_page_bytes == 0 {
-        total_pages * 512
-    } else {
-        (total_pages - 1) * 512 + last_page_bytes
-    };
-    let header_size = header_paragraphs * 16;
-    let load_size = file_size.saturating_sub(header_size) as usize;
-
-    if header_size as usize > data.len() || load_size > data.len() - header_size as usize {
-        return None;
-    }
-
-    let load_paras = (load_size as u32).div_ceil(16) as u16;
-    // Real DOS gives the program min(e_maxalloc, available) extra paragraphs
-    // above the load module. Programs with e_maxalloc=0xFFFF (Watcom, BC, most
-    // Turbo) expect ALL available conventional memory and then `AH=4A` it back
-    // down. "Available" is the largest FREE region in the live MCB chain — NOT
-    // 0xA000-heap_base — because EXEC no longer resets the chain, so the parent
-    // (and prior siblings) keep their blocks. Allocate the env block first,
-    // then size the program to the largest remaining free region so it lands
-    // in one contiguous block that never overlaps a still-live parent (e.g.
-    // BC's PM CS alias). exec_return drops these blocks when the child exits.
-    let env_seg = dos_alloc_block(machine, dos, regs, ENV_PARAS).ok()?;
-    let avail = crate::kernel::dos::largest_dos_block(machine, dos);
-    let base_paras = 0x10u16.saturating_add(load_paras);
-    let floor = base_paras.saturating_add(min_extra as u16);
-    if avail < floor {
-        let _ = crate::kernel::dos::dos_free_block(machine, dos, regs, env_seg);
-        return None;
-    }
-    let prog_paras = base_paras.saturating_add(max_extra as u16).min(avail).max(floor);
-    let Ok(psp_seg) = dos_alloc_block(machine, dos, regs, prog_paras) else {
-        let _ = crate::kernel::dos::dos_free_block(machine, dos, regs, env_seg);
-        return None;
-    };
-    let end_seg = psp_seg.wrapping_add(prog_paras);
-    populate_program(machine, regs, dos, env_seg, psp_seg, parent, prog_name);
-
-    // Load module starts 0x10 paragraphs after the PSP.
-    let load_segment = psp_seg + 0x10;
-
-    let load_base = (load_segment as u32) << 4;
-    let load_data = &data[header_size as usize..header_size as usize + load_size];
-    machine.copy_to(load_base as u64, load_data);
-
-    // Zero the allocation tail so re-exec cannot expose stale data past the image.
-    let bss_start = load_base + load_size as u32;
-    let bss_end = (end_seg as u32) << 4;
-    if bss_end > bss_start {
-        machine.zero(bss_start as u64, (bss_end - bss_start) as usize);
-    }
-
-    // Apply relocations: each entry is (offset, segment) within the load
-    // module. Add load_segment to the 16-bit word at that address.
-    let reloc_end = reloc_offset + reloc_count * 4;
-    if reloc_end > data.len() {
-        let _ = crate::kernel::dos::dos_free_block(machine, dos, regs, psp_seg);
-        let _ = crate::kernel::dos::dos_free_block(machine, dos, regs, env_seg);
-        return None;
-    }
-    for i in 0..reloc_count {
-        let entry = reloc_offset + i * 4;
-        let off = w(entry) as u32;
-        let seg = w(entry + 2) as u32;
-        let addr = (load_base + (seg << 4) + off) as usize;
-        let val: u16 = machine.read(addr as u64);
-        machine.write::<u16>(addr as u64, val.wrapping_add(load_segment));
-    }
-
-    Some(Loaded {
-        env_seg, psp_seg,
-        cs: init_cs.wrapping_add(load_segment),
-        ip: init_ip,
-        ss: init_ss.wrapping_add(load_segment),
-        sp: init_sp,
-        end_seg,
-    })
-}
-
 /// Return from a PSP created by the guest with AH=55h. DOS uses the parent
 /// PSP's saved INT 21h frame as its return context, replacing that frame's
 /// destination with the child's INT 22h address. Keeping the return in the
@@ -844,7 +559,8 @@ pub(super) fn return_to_psp_parent<A: crate::Core>(
 pub(super) fn terminate_resident<A: crate::Core>(
     machine: &mut A, kt: &mut thread::KernelThread<A>, dos: &mut thread::DosState<A>, regs: &mut Regs, keep: u16,
 ) -> thread::KernelAction {
-    if dos.exec_parent.as_ref().is_some_and(|parent| parent.child_psp == dos.current_psp)
+    let active_child = machine.read::<u16>(dos_abi::DLL_EXEC_CHILD_PSP_ADDR as u64);
+    if dos.exec_parent.is_some() && active_child != 0 && active_child == dos.current_psp
         && let Some(parent) = dos.exec_parent.take()
     {
         // Keep is measured from the *child's* PSP, not from the parent's

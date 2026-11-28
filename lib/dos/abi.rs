@@ -85,6 +85,8 @@ pub const DLL_XMS_REPORT_LIMIT_ADDR: u32 = DOS_DLL_DATA_BASE + 0x3C;
 pub const DLL_LAST_CHILD_STATUS_ADDR: u32 = DOS_DLL_DATA_BASE + 0x3E;
 /// Pre-encoded 32-byte DOS country table for the active locale (`0xBF80_0040..0xBF80_005F`).
 pub const DLL_COUNTRY_DATA_ADDR: u32 = DOS_DLL_DATA_BASE + 0x40;
+/// Active in-process `AH=4Bh` EXEC child PSP segment (`0` = none), written by `loader::boot_load`.
+pub const DLL_EXEC_CHILD_PSP_ADDR: u32 = DOS_DLL_DATA_BASE + 0x60;
 /// Protected-mode PSP segment → LDT selector cache (`0xBF80_0080..0xBF80_00BF`).
 /// 16 slots × 4 bytes: `[segment: u16, selector: u16]`. Slot 0 is seeded with
 /// `(initial_psp, PSP_SEL)` on DPMI entry.
@@ -247,6 +249,20 @@ pub const DLL_RM_EXC_VECTORS_ADDR: u32 = DOS_DLL_DATA_BASE + 0x0E00;
 pub const DLL_EXC_TABLES_SIZE: usize = 3 * 32 * 8;
 /// Ring-0 ↔ Ring-3 exception handoff context (`0xBF80_0F00..0xBF80_0FFF`).
 pub const DLL_EXC_CTX_ADDR: u32 = DOS_DLL_DATA_BASE + 0x0F00;
+
+/// Fixed `LowMem` DOS system-table addresses (`0x0D80..0x1760`, initialized by `DOS.DLL`).
+pub const LOWMEM_DOS_DATA_BASE: u32 = 0x0D80;
+pub const LOWMEM_BOOT_PSP_ADDR: u32 = LOWMEM_DOS_DATA_BASE;            // 0x0D80 (256 B)
+pub const LOWMEM_BOOT_PSP_SEG: u16 = (LOWMEM_BOOT_PSP_ADDR >> 4) as u16; // 0x00D8
+pub const LOWMEM_INDOS_FLAG_ADDR: u32 = LOWMEM_BOOT_PSP_ADDR + 0xFE;   // 0x0E7E
+pub const LOWMEM_FIRST_MCB_ADDR: u32 = LOWMEM_BOOT_PSP_ADDR + 256;     // 0x0E80 (2 B)
+pub const LOWMEM_LOL_ADDR: u32 = LOWMEM_FIRST_MCB_ADDR + 2;            // 0x0E82 (64 B)
+pub const LOWMEM_SFT_ADDR: u32 = LOWMEM_LOL_ADDR + 64;                 // 0x0EC2 (1186 B)
+pub const LOWMEM_CDS_ADDR: u32 = LOWMEM_SFT_ADDR + 6 + 20 * 59;        // 0x1364 (972 B)
+pub const LOWMEM_CDROM_HDR_ADDR: u32 = LOWMEM_CDS_ADDR + 12 * 81;      // 0x1730 (22 B)
+pub const LOWMEM_ALLOC_MEDIA_ADDR: u32 = LOWMEM_CDROM_HDR_ADDR + 22;   // 0x1746 (26 B)
+pub const LOWMEM_CDROM_RETF_ADDR: u32 = LOWMEM_ALLOC_MEDIA_ADDR + 26;  // 0x1760 (1 B)
+pub const LOWMEM_DOS_DATA_SIZE: usize = (LOWMEM_CDROM_RETF_ADDR + 1 - LOWMEM_DOS_DATA_BASE) as usize;
 
 /// Fixed `LowMem` addresses (linear `< 0x1000`, accessed directly in `USER_DS`).
 pub const PM_VECTORS: u32 = 0x0500;
