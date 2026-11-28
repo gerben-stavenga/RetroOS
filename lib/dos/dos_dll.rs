@@ -1106,6 +1106,66 @@ fn handle_int2f(
     }
 }
 
+const SYS_READ: u32 = 3;
+const SYS_WRITE: u32 = 4;
+const SYS_LSEEK: u32 = 19;
+const SYS_FCNTL: u32 = 55;
+const SYS_CLOCK_GETTIME: u32 = 265;
+
+/// Invoke the RetroOS kernel's generic OS syscall (`int3` from flat `USER_CS`).
+#[inline(always)]
+fn os_syscall3(nr: u32, a1: u32, a2: u32, a3: u32) -> i32 {
+    let ret: i32;
+    unsafe {
+        asm!(
+            "push ebx",
+            "mov ebx, {a1:e}",
+            "int3",
+            "pop ebx",
+            inout("eax") nr => ret,
+            a1 = in(reg) a1,
+            in("ecx") a2,
+            in("edx") a3,
+            options(preserves_flags),
+        );
+    }
+    ret
+}
+
+#[inline(always)]
+fn errno_to_dos(err: i32) -> u16 {
+    match -err {
+        2 => 2,      // ENOENT -> file not found
+        9 => 6,      // EBADF -> invalid handle
+        13 => 5,     // EACCES -> access denied
+        17 => 80,    // EEXIST -> file exists
+        22 => 1,     // EINVAL -> invalid function
+        28 => 39,    // ENOSPC -> insufficient disk space
+        33 => 33,    // lock violation
+        _ => 5,
+    }
+}
+
+/// Convert local Unix seconds to `(year, month 1..=12, day 1..=31, dow 0=Sun..6=Sat)`.
+fn unix_to_dos_date(secs: u32) -> (u16, u8, u8, u8) {
+    let days = (secs / 86_400) as i64;
+    let dow = ((days + 4).rem_euclid(7)) as u8;
+    // Howard Hinnant's civil-from-days algorithm.
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u32;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u8;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u8;
+    if m <= 2 {
+        y += 1;
+    }
+    (y as u16, m, d, dow)
+}
+
 #[inline(always)]
 fn read_guest_u8(is_vm86: bool, seg: u16, off: u32) -> u8 {
     if is_vm86 {
@@ -1415,78 +1475,294 @@ fn handle_dos_int21(
             }
             _ => false,
         },
+        // AH=2Ah: Get system date -> CX=year, DH=month, DL=day, AL=dow.
+        0x2A => {
+            let mut ts = [0u32; 2];
+            if os_syscall3(SYS_CLOCK_GETTIME, 0, ts.as_mut_ptr() as u32, 0) == 0 {
+                let (year, month, day, dow) = unix_to_dos_date(ts[0]);
+                *ecx = (*ecx & !0xFFFF) | year as u32;
+                *edx = (*edx & !0xFFFF) | ((month as u32) << 8) | day as u32;
+                *eax = (*eax & !0xFF) | dow as u32;
+                true
+            } else {
+                false
+            }
+        }
+        // AH=2Bh: Set system date (CX=year, DH=month, DL=day) -> AL=0 ok / FF invalid.
+        0x2B => {
+            let year = (*ecx & 0xFFFF) as u16;
+            let month = ((*edx >> 8) & 0xFF) as u8;
+            let day = (*edx & 0xFF) as u8;
+            let ok = (1980..=2099).contains(&year) && (1..=12).contains(&month) && (1..=31).contains(&day);
+            *eax = (*eax & !0xFF) | if ok { 0 } else { 0xFF };
+            true
+        }
+        // AH=2Ch: Get system time -> CH=hour, CL=min, DH=sec, DL=centis (0 traps!).
+        0x2C => {
+            let ticks = unsafe { flat_read_u32(BDA_TICK_COUNT) } as u64;
+            let total_centis = ticks.saturating_mul(65_536).saturating_mul(100) / 1_193_182;
+            let total_secs = total_centis / 100;
+            let hour = ((total_secs / 3600) % 24) as u32;
+            let min = ((total_secs / 60) % 60) as u32;
+            let sec = (total_secs % 60) as u32;
+            let centis = (total_centis % 100) as u32;
+            *ecx = (*ecx & !0xFFFF) | (hour << 8) | min;
+            *edx = (*edx & !0xFFFF) | (sec << 8) | centis;
+            true
+        }
+        // AH=2Dh: Set system time (CH=hour, CL=min, DH=sec, DL=centis) -> AL=0 / FF.
+        0x2D => {
+            let hour = ((*ecx >> 8) & 0xFF) as u32;
+            let min = (*ecx & 0xFF) as u32;
+            let sec = ((*edx >> 8) & 0xFF) as u32;
+            let centis = (*edx & 0xFF) as u32;
+            if hour < 24 && min < 60 && sec < 60 && centis < 100 {
+                let total_centis = ((hour * 3600 + min * 60 + sec) as u64) * 100 + centis as u64;
+                let ticks = (total_centis * 1_193_182 / (65_536 * 100)) as u32;
+                unsafe { flat_write_u32(BDA_TICK_COUNT, ticks) };
+                *eax &= !0xFF;
+            } else {
+                *eax = (*eax & !0xFF) | 0xFF;
+            }
+            true
+        }
         // AH=3Fh: Read from file (BX=handle, CX=count, DS:(E)DX=buffer).
         0x3F => {
             let h = *ebx & 0xFFFF;
-            if h < 3 || h >= FAST_FILE_MAX {
+            if h < 3 {
                 return false;
             }
-            let slot = FAST_FILE_TABLE + h * 16;
-            let f = unsafe { flat_read_u32(slot + 12) };
-            if f & 1 == 0 {
-                return false;
-            }
-            let base_va = unsafe { flat_read_u32(slot) };
-            let size = unsafe { flat_read_u32(slot + 4) };
-            let pos = unsafe { flat_read_u32(slot + 8) };
-            let count = *ecx & 0xFFFF;
-            let avail = size.saturating_sub(pos);
-            let n = if count < avail { count } else { avail };
-            if n > 0 {
-                if is_vm86 {
-                    let dst = ((*ds as u32) << 4).wrapping_add(*edx & 0xFFFF);
-                    unsafe {
-                        core::ptr::copy_nonoverlapping(
-                            (base_va + pos) as *const u8,
-                            dst as *mut u8,
-                            n as usize,
-                        );
+            if h < FAST_FILE_MAX {
+                let slot = FAST_FILE_TABLE + h * 16;
+                let f = unsafe { flat_read_u32(slot + 12) };
+                if f & 1 != 0 {
+                    let base_va = unsafe { flat_read_u32(slot) };
+                    let size = unsafe { flat_read_u32(slot + 4) };
+                    let pos = unsafe { flat_read_u32(slot + 8) };
+                    let count = *ecx & 0xFFFF;
+                    let avail = size.saturating_sub(pos);
+                    let n = if count < avail { count } else { avail };
+                    if n > 0 {
+                        if is_vm86 {
+                            let dst = ((*ds as u32) << 4).wrapping_add(*edx & 0xFFFF);
+                            unsafe {
+                                core::ptr::copy_nonoverlapping(
+                                    (base_va + pos) as *const u8,
+                                    dst as *mut u8,
+                                    n as usize,
+                                );
+                            }
+                        } else {
+                            let dst_off = if use32 { *edx } else { *edx & 0xFFFF };
+                            unsafe { copy_flat_to_sel(base_va + pos, *ds, dst_off, n) };
+                        }
+                        unsafe {
+                            flat_write_u32(slot + 8, pos + n);
+                            flat_write_u32(slot + 12, f | 2);
+                        }
                     }
-                } else {
-                    let dst_off = if use32 { *edx } else { *edx & 0xFFFF };
-                    unsafe { copy_flat_to_sel(base_va + pos, *ds, dst_off, n) };
-                }
-                unsafe {
-                    flat_write_u32(slot + 8, pos + n);
-                    flat_write_u32(slot + 12, f | 2);
+                    *eax = (*eax & !0xFFFF) | n;
+                    *flags &= !EFLAGS_CF;
+                    return true;
                 }
             }
-            *eax = (*eax & !0xFFFF) | n;
-            *flags &= !EFLAGS_CF;
-            true
+            // Regular VFS file (non-fast-file): read via generic OS `INT 0x80` `SYS_READ`.
+            let count = *ecx & 0xFFFF;
+            if is_vm86 {
+                let dst = ((*ds as u32) << 4).wrapping_add(*edx & 0xFFFF);
+                let rc = os_syscall3(SYS_READ, h, dst, count);
+                if rc == -19 {
+                    return false; // non-VFS device handle -> kernel fallback
+                }
+                if rc < 0 {
+                    *eax = (*eax & !0xFFFF) | errno_to_dos(rc) as u32;
+                    *flags |= EFLAGS_CF;
+                } else {
+                    *eax = (*eax & !0xFFFF) | (rc as u32 & 0xFFFF);
+                    *flags &= !EFLAGS_CF;
+                }
+                true
+            } else {
+                let mut bounce = [0u8; 4096];
+                let mut dst_off = if use32 { *edx } else { *edx & 0xFFFF };
+                let mut rem = count;
+                let mut total = 0u32;
+                while rem > 0 {
+                    let chunk = if rem < 4096 { rem } else { 4096 };
+                    let rc = os_syscall3(SYS_READ, h, bounce.as_mut_ptr() as u32, chunk);
+                    if rc == -19 && total == 0 {
+                        return false;
+                    }
+                    if rc < 0 {
+                        if total == 0 {
+                            *eax = (*eax & !0xFFFF) | errno_to_dos(rc) as u32;
+                            *flags |= EFLAGS_CF;
+                            return true;
+                        }
+                        break;
+                    }
+                    let got = rc as u32;
+                    if got == 0 {
+                        break;
+                    }
+                    unsafe { copy_flat_to_sel(bounce.as_ptr() as u32, *ds, dst_off, got) };
+                    dst_off = dst_off.wrapping_add(got);
+                    rem -= got;
+                    total += got;
+                    if got < chunk {
+                        break;
+                    }
+                }
+                *eax = (*eax & !0xFFFF) | (total & 0xFFFF);
+                *flags &= !EFLAGS_CF;
+                true
+            }
+        }
+        // AH=40h: Write to file (BX=handle, CX=count, DS:(E)DX=buffer).
+        0x40 => {
+            let h = *ebx & 0xFFFF;
+            if h < 3 {
+                return false; // stdout/stderr console -> kernel
+            }
+            if h < FAST_FILE_MAX {
+                let slot = FAST_FILE_TABLE + h * 16;
+                if unsafe { flat_read_u32(slot + 12) } & 1 != 0 {
+                    return false; // read-only fast-file -> kernel error path
+                }
+            }
+            let count = *ecx & 0xFFFF;
+            if count == 0 {
+                let rc = os_syscall3(SYS_WRITE, h, 0, 0);
+                if rc == -19 {
+                    return false;
+                }
+                if rc < 0 {
+                    *eax = (*eax & !0xFFFF) | errno_to_dos(rc) as u32;
+                    *flags |= EFLAGS_CF;
+                } else {
+                    *eax &= !0xFFFF;
+                    *flags &= !EFLAGS_CF;
+                }
+                return true;
+            }
+            if is_vm86 {
+                let src = ((*ds as u32) << 4).wrapping_add(*edx & 0xFFFF);
+                let rc = os_syscall3(SYS_WRITE, h, src, count);
+                if rc == -19 {
+                    return false;
+                }
+                if rc < 0 {
+                    *eax = (*eax & !0xFFFF) | errno_to_dos(rc) as u32;
+                    *flags |= EFLAGS_CF;
+                } else {
+                    *eax = (*eax & !0xFFFF) | (rc as u32 & 0xFFFF);
+                    *flags &= !EFLAGS_CF;
+                }
+                true
+            } else {
+                let mut bounce = [0u8; 4096];
+                let mut src_off = if use32 { *edx } else { *edx & 0xFFFF };
+                let mut rem = count;
+                let mut total = 0u32;
+                while rem > 0 {
+                    let chunk = if rem < 4096 { rem } else { 4096 };
+                    unsafe { copy_sel_to_flat(*ds, src_off, bounce.as_mut_ptr() as u32, chunk) };
+                    let rc = os_syscall3(SYS_WRITE, h, bounce.as_ptr() as u32, chunk);
+                    if rc == -19 && total == 0 {
+                        return false;
+                    }
+                    if rc < 0 {
+                        if total == 0 {
+                            *eax = (*eax & !0xFFFF) | errno_to_dos(rc) as u32;
+                            *flags |= EFLAGS_CF;
+                            return true;
+                        }
+                        break;
+                    }
+                    let put = rc as u32;
+                    src_off = src_off.wrapping_add(put);
+                    rem -= put;
+                    total += put;
+                    if put < chunk {
+                        break;
+                    }
+                }
+                *eax = (*eax & !0xFFFF) | (total & 0xFFFF);
+                *flags &= !EFLAGS_CF;
+                true
+            }
         }
         // AH=42h: Seek (BX=handle, AL=origin, CX:DX=signed offset) -> DX:AX=new pos.
         0x42 => {
             let h = *ebx & 0xFFFF;
-            if h < 3 || h >= FAST_FILE_MAX {
+            if h < 3 {
                 return false;
             }
-            let slot = FAST_FILE_TABLE + h * 16;
-            let f = unsafe { flat_read_u32(slot + 12) };
-            if f & 1 == 0 {
+            let origin = (*eax & 0xFF) as u8;
+            if origin > 2 {
                 return false;
             }
-            let size = unsafe { flat_read_u32(slot + 4) };
-            let pos = unsafe { flat_read_u32(slot + 8) };
-            let off = (((*ecx & 0xFFFF) << 16) | (*edx & 0xFFFF)) as i32 as i64;
-            let base: i64 = match (*eax & 0xFF) as u8 {
-                0 => 0,
-                1 => pos as i64,
-                2 => size as i64,
-                _ => return false,
-            };
-            let new_pos = base + off;
-            if new_pos < 0 || new_pos > i32::MAX as i64 {
+            let off = (((*ecx & 0xFFFF) << 16) | (*edx & 0xFFFF)) as i32;
+            if h < FAST_FILE_MAX {
+                let slot = FAST_FILE_TABLE + h * 16;
+                let f = unsafe { flat_read_u32(slot + 12) };
+                if f & 1 != 0 {
+                    let size = unsafe { flat_read_u32(slot + 4) };
+                    let pos = unsafe { flat_read_u32(slot + 8) };
+                    let base: i64 = match origin {
+                        0 => 0,
+                        1 => pos as i64,
+                        _ => size as i64,
+                    };
+                    let new_pos = base + off as i64;
+                    if new_pos < 0 || new_pos > i32::MAX as i64 {
+                        return false;
+                    }
+                    let new_pos = new_pos as u32;
+                    unsafe {
+                        flat_write_u32(slot + 8, new_pos);
+                        flat_write_u32(slot + 12, f | 2);
+                    }
+                    *edx = (*edx & !0xFFFF) | ((new_pos >> 16) & 0xFFFF);
+                    *eax = (*eax & !0xFFFF) | (new_pos & 0xFFFF);
+                    *flags &= !EFLAGS_CF;
+                    return true;
+                }
+            }
+            let rc = os_syscall3(SYS_LSEEK, h, off as u32, origin as u32);
+            if rc == -19 {
                 return false;
             }
-            let new_pos = new_pos as u32;
-            unsafe {
-                flat_write_u32(slot + 8, new_pos);
-                flat_write_u32(slot + 12, f | 2);
+            if rc < 0 {
+                *eax = (*eax & !0xFFFF) | errno_to_dos(rc) as u32;
+                *flags |= EFLAGS_CF;
+            } else {
+                let pos = rc as u32;
+                *edx = (*edx & !0xFFFF) | ((pos >> 16) & 0xFFFF);
+                *eax = (*eax & !0xFFFF) | (pos & 0xFFFF);
+                *flags &= !EFLAGS_CF;
             }
-            *edx = (*edx & !0xFFFF) | ((new_pos >> 16) & 0xFFFF);
-            *eax = (*eax & !0xFFFF) | (new_pos & 0xFFFF);
-            *flags &= !EFLAGS_CF;
+            true
+        }
+        // AH=5Ch: Lock/Unlock byte range via `SYS_FCNTL(F_SETLK)`.
+        0x5C => {
+            let al = (*eax & 0xFF) as u8;
+            if al > 1 {
+                *eax = (*eax & !0xFFFF) | 1;
+                *flags |= EFLAGS_CF;
+                return true;
+            }
+            let start = ((*ecx & 0xFFFF) << 16) | (*edx & 0xFFFF);
+            let len = ((*esi & 0xFFFF) << 16) | (*edi & 0xFFFF);
+            let l_type: u16 = if al == 1 { 2 } else { 1 }; // F_UNLCK=2, F_WRLCK=1
+            let flock: [u32; 4] = [l_type as u32, start, len, 0];
+            let rc = os_syscall3(SYS_FCNTL, *ebx & 0xFFFF, 6, flock.as_ptr() as u32);
+            if rc < 0 {
+                *eax = (*eax & !0xFFFF) | errno_to_dos(rc) as u32;
+                *flags |= EFLAGS_CF;
+            } else {
+                *flags &= !EFLAGS_CF;
+            }
             true
         }
         // AH=2Eh: Set verify flag (AL=0/1).
