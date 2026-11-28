@@ -167,7 +167,7 @@ pub(super) fn log_dos_byte(c: u8) {
     }
 }
 
-pub(super) fn dos_putchar<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, c: u8) {
+pub(in crate::kernel::dos) fn dos_putchar<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, c: u8) {
     // Mirror to the log stream. This is the half worth keeping: the log is
     // unowned and non-ephemeral, so a program's output survives the scroll and
     // shows up in order next to everything else, whoever holds the screen.

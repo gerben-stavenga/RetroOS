@@ -957,7 +957,11 @@ fn handle_event_inner<A: crate::Core>(
                 let cs = if is_vm86 { machine::vm86_cs(regs) } else { regs.code_seg() };
                 let ip = if is_vm86 { machine::vm86_ip(regs) as u32 } else { regs.ip32() };
                 if !is_vm86 && cs == arch_abi::USER_CS {
-                    return crate::kernel::os_syscall::dispatch(machine, kt, regs);
+                    return crate::kernel::os_syscall::dispatch(machine, kt, regs, |m, bytes| {
+                        for &b in bytes {
+                            dos::dos_putchar(m, dos, b);
+                        }
+                    });
                 }
                 if !is_vm86 && cs == mode_transitions::DPMI_CODE_SEL {
                     if ip == 0x0801 {

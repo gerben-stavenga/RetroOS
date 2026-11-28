@@ -171,13 +171,6 @@ impl Bda {
         machine.write::<u16>(addr as u64, u16::from_le_bytes([col, row]));
     }
 
-    pub(crate) fn clear_keyboard_buffer<A: crate::Core>(machine: &mut A) {
-        let first = core::mem::offset_of!(Self, kb_ring) as u16;
-        machine.write::<u16>((Self::BASE + core::mem::offset_of!(Self, kb_head)) as u64, first);
-        machine.write::<u16>((Self::BASE + core::mem::offset_of!(Self, kb_tail)) as u64, first);
-        machine.copy_to((Self::BASE + core::mem::offset_of!(Self, kb_ring)) as u64, &[0; 32]);
-    }
-
     pub(crate) fn pop_keyboard_word<A: crate::Core>(machine: &mut A) -> Option<u16> {
         let head_addr = Self::BASE + core::mem::offset_of!(Self, kb_head);
         let tail_addr = Self::BASE + core::mem::offset_of!(Self, kb_tail);

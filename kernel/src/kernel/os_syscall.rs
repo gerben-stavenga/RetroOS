@@ -86,6 +86,7 @@ pub fn dispatch<A: crate::Core>(
     machine: &mut A,
     kt: &mut thread::KernelThread<A>,
     regs: &mut Regs,
+    mut console_write: impl FnMut(&mut A, &[u8]),
 ) -> thread::KernelAction {
     let nr = regs.rax as u32;
     let a1 = regs.rbx as u32;
@@ -129,7 +130,27 @@ pub fn dispatch<A: crate::Core>(
         }
         SYS_WRITE => {
             let fd = a1 as i32;
-            if !is_vfs_fd(kt, fd) {
+            let is_console = !is_vfs_fd(kt, fd)
+                && (fd == 1
+                    || fd == 2
+                    || (fd >= 0
+                        && (fd as usize) < thread::MAX_DOS_FDS
+                        && kt.fds[fd as usize] == thread::FdKind::ConsoleOut));
+            if is_console {
+                let mut src = a2 as u64;
+                let mut rem = a3 as usize;
+                let mut total = 0usize;
+                let mut bounce = [0u8; 256];
+                while rem > 0 {
+                    let chunk = rem.min(bounce.len());
+                    machine.copy_from(src, &mut bounce[..chunk]);
+                    console_write(machine, &bounce[..chunk]);
+                    src += chunk as u64;
+                    rem -= chunk;
+                    total += chunk;
+                }
+                total as i32
+            } else if !is_vfs_fd(kt, fd) {
                 ENODEV
             } else if a3 == 0 {
                 crate::kernel::vfs::write(machine, fd, &[], &kt.fds)

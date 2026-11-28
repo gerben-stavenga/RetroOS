@@ -1713,11 +1713,18 @@ fn handle_dos_int21(
             }
             true
         }
-        // AH=06h: Direct console input (DL=0xFF, 0 traps via BDA keyboard ring!).
+        // AH=02h: Display character (DL) via `SYS_WRITE(1, ...)`.
+        0x02 => {
+            let b = (*edx & 0xFF) as u8;
+            let _ = os_syscall3(SYS_WRITE, 1, &b as *const u8 as u32, 1);
+            true
+        }
+        // AH=06h: Direct console I/O (DL=0xFF input via BDA ring, else output via `SYS_WRITE`).
         0x06 => {
             let dl = (*edx & 0xFF) as u8;
             if dl != 0xFF {
-                return false; // console output -> kernel
+                let _ = os_syscall3(SYS_WRITE, 1, &dl as *const u8 as u32, 1);
+                return true;
             }
             let pending = unsafe { flat_read_u8(dos_abi::DLL_PENDING_CHAR_ADDR) };
             if pending != 0 {
@@ -1742,6 +1749,66 @@ fn handle_dos_int21(
             }
             *eax = (*eax & !0xFF) | ascii as u32;
             *flags &= !EFLAGS_ZF;
+            true
+        }
+        // AH=09h: Display `$`-terminated string at DS:(E)DX via `SYS_WRITE(1, ...)`.
+        0x09 => {
+            let mut off = if is_vm86 {
+                ((*ds as u32) << 4).wrapping_add(*edx & 0xFFFF)
+            } else if use32 {
+                *edx
+            } else {
+                *edx & 0xFFFF
+            };
+            let mut chunk = [0u8; 256];
+            let mut total = 0u32;
+            while total <= 0xFFFF {
+                let mut n = 0usize;
+                let mut done = false;
+                while n < chunk.len() && total <= 0xFFFF {
+                    let ch = if is_vm86 {
+                        unsafe { flat_read_u8(off) }
+                    } else {
+                        unsafe { sel_read_u8(*ds, off) }
+                    };
+                    if ch == b'$' {
+                        done = true;
+                        break;
+                    }
+                    chunk[n] = ch;
+                    n += 1;
+                    off = off.wrapping_add(1);
+                    total += 1;
+                }
+                if n > 0 {
+                    let _ = os_syscall3(SYS_WRITE, 1, chunk.as_ptr() as u32, n as u32);
+                }
+                if done {
+                    break;
+                }
+            }
+            true
+        }
+        // AH=0Ch: Flush keyboard buffer then execute function in AL.
+        0x0C => {
+            let head = unsafe { flat_read_u16(BDA_KB_HEAD) };
+            unsafe {
+                flat_write_u16(BDA_KB_TAIL, head);
+                flat_write_u8(dos_abi::DLL_PENDING_CHAR_ADDR, 0);
+            }
+            if (*eax & 0xFF) == 0x06 {
+                let dl = (*edx & 0xFF) as u8;
+                if dl == 0xFF {
+                    *flags |= EFLAGS_ZF; // just flushed
+                } else {
+                    let _ = os_syscall3(SYS_WRITE, 1, &dl as *const u8 as u32, 1);
+                }
+            }
+            true
+        }
+        // AH=FFh: Unimplemented / extender check -> CF=1.
+        0xFF => {
+            *flags |= EFLAGS_CF;
             true
         }
         // AH=0Bh: Check Standard Input Status (0 traps via BDA keyboard ring!).

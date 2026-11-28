@@ -52,8 +52,9 @@ pub(super) use self::lowmem::{
 };
 #[allow(unused_imports)]
 pub(super) use self::mouse::{deliver_mouse_callback, mouse_callback_return};
+pub(super) use self::console::dos_putchar;
 use self::console::{
-    dos_char_resume, dos_putchar, int16_finish_resume, launch_int16_read, log_dos_byte,
+    dos_char_resume, int16_finish_resume, launch_int16_read, log_dos_byte,
 };
 use self::disk::int_13h;
 use self::exec::{exec_replace, exec_return, fork_exec, int_2eh};

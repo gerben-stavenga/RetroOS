@@ -4,9 +4,8 @@ use arch_abi::eflags;
 use crate::Regs;
 use crate::kernel::thread;
 use crate::kernel::dos::seg_offset;
-use crate::kernel::dos::machine::clear_bios_keyboard_buffer;
 use super::{DosSuspension, ResumeEntry};
-use super::console::{buffered_input_resume, dos_putchar, poll_dos_console_char};
+use super::console::{buffered_input_resume, dos_putchar};
 use super::exec::{exec_program, exec_return, return_to_psp_parent, terminate_resident};
 use super::lowmem::{ControlSlot, Psp};
 
@@ -34,16 +33,6 @@ pub(super) fn int_21h<A: crate::Core>(
     super::lowmem::sync_dfs_from_dll(machine, &mut dos.dfs);
     let ah = (regs.rax >> 8) as u8;
     let exit = match ah {
-        // AH=0x02: Display character (DL)
-        0x02 => {
-            let ch = regs.rdx as u8; dos_putchar(machine, dos, ch);
-            return thread::KernelAction::Done;
-        }
-        // AH=0x06: Direct console output (DL!=0xFF; DL=0xFF input is in DOS.DLL)
-        0x06 => {
-            dos_putchar(machine, dos, regs.rdx as u8);
-            return thread::KernelAction::Done;
-        }
         // AH=0x01: STDIN read with echo. Blocks; echoes the char.
         // AH=0x07: Direct STDIN read, no echo, no Ctrl-C check.
         // AH=0x08: STDIN read, no echo (Ctrl-C raises INT 23h — we don't).
@@ -79,20 +68,6 @@ pub(super) fn int_21h<A: crate::Core>(
             }
             return thread::KernelAction::Done;
         }
-        // AH=0x09: Display $-terminated string at DS:DX
-        0x09 => {
-            let start = seg_offset(dos, regs, regs.ds as u16, regs.rdx as u32);
-            let mut addr = start;
-            loop {
-                let ch = machine.read::<u8>(addr as u64);
-                if ch == b'$' { break; }
-                dos_putchar(machine, dos, ch);
-                addr = addr.wrapping_add(1);
-                // Safety limit: cap at 64 KiB from start
-                if addr.wrapping_sub(start) > 0xFFFF { break; }
-            }
-            return thread::KernelAction::Done;
-        }
         // AH=0x0A: Buffered Keyboard Input. DS:DX → buffer.
         //   buffer[0] = max chars including the CR terminator (caller sets)
         //   buffer[1] = count actually typed, NOT including CR (we set)
@@ -113,21 +88,6 @@ pub(super) fn int_21h<A: crate::Core>(
                     machine, buf_lin, max_chars, 0,
                 )),
             });
-            return thread::KernelAction::Done;
-        }
-        // AH=0x0C: Flush input buffer then execute function in AL
-        0x0C => {
-            clear_bios_keyboard_buffer(machine, regs);
-            machine.write::<u8>(dos_abi::DLL_PENDING_CHAR_ADDR as u64, 0);
-            let sub_ah = regs.rax as u8;
-            if sub_ah == 0x06 {
-                if let Some(ch) = poll_dos_console_char(machine, dos, regs) {
-                    regs.rax = (regs.rax & !0xFF) | ch as u64;
-                    regs.clear_flag32(eflags::ZF_FLAG);
-                } else {
-                    regs.set_flag32(eflags::ZF_FLAG); // ZF=1
-                }
-            }
             return thread::KernelAction::Done;
         }
         // AH=0x38: Get country information
@@ -177,16 +137,6 @@ pub(super) fn int_21h<A: crate::Core>(
         0x31 => {
             let keep = regs.rdx as u16;
             return terminate_resident(machine, kt, dos, regs, keep);
-        }
-        // AH=0x40: Console write fallback (VFS/NUL writes are in DOS.DLL)
-        0x40 => {
-            let count = regs.rcx as u16;
-            let addr = seg_offset(dos, regs, regs.ds as u16, regs.rdx as u32);
-            for i in 0..count as u32 {
-                let ch = machine.read::<u8>((addr + i) as u64);
-                dos_putchar(machine, dos, ch);
-            }
-            DosExit::Ax(count)
         }
         // AH=0x4B: EXEC — Load and Execute Program
         // AL=00: load+execute, DS:DX=ASCIIZ filename, ES:BX=param block
@@ -299,10 +249,6 @@ pub(super) fn int_21h<A: crate::Core>(
             let res = lfn::dispatch(machine, kt, dos, regs);
             super::lowmem::publish_dfs_to_dll(machine, &dos.dfs);
             res
-        }
-        0xFF => {
-            regs.set_flag32(eflags::CF_FLAG);
-            return thread::KernelAction::Done;
         }
         _ => DosExit::Error(1),
     };
