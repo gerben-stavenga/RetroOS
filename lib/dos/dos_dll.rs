@@ -225,39 +225,6 @@ pub(crate) unsafe fn sel_write_u8(sel: u16, off: u32, val: u8) {
     }
 }
 
-#[inline(always)]
-unsafe fn sel_read_u16(sel: u16, off: u32) -> u16 {
-    let val: u16;
-    unsafe {
-        asm!(
-            "push es",
-            "mov es, ax",
-            "mov ax, word ptr es:[{off:e}]",
-            "pop es",
-            inout("ax") sel => val,
-            off = in(reg) off,
-            options(preserves_flags),
-        );
-    }
-    val
-}
-
-#[inline(always)]
-unsafe fn sel_write_u16(sel: u16, off: u32, val: u16) {
-    unsafe {
-        asm!(
-            "push es",
-            "mov es, ax",
-            "mov word ptr es:[{off:e}], dx",
-            "pop es",
-            in("ax") sel,
-            in("dx") val,
-            off = in(reg) off,
-            options(preserves_flags),
-        );
-    }
-}
-
 // ============================================================================
 // Page 0 (`0xBF00_0000..0xBF00_0FFF`, entered via `USER_INT_SEL`, offsets < 0x1000)
 // ============================================================================
@@ -811,6 +778,8 @@ unsafe extern "C" fn dpmi_rust_flat() {
         "call {dispatch}",
         "add esp, 16",
         "mov ebx, eax",              // ebx = return code (0=done, 1=int31, 2=vec, 3=rm_call)
+        "cmp ebx, 3",
+        "je 9f",
         // Copy updated 56-byte TrapFrame back to client_ss:masked_sp.
         "mov es, word ptr [esp + 56]",
         "mov edi, dword ptr [esp + 64]",
@@ -823,8 +792,6 @@ unsafe extern "C" fn dpmi_rust_flat() {
         "mov eax, dword ptr [esp + 60]",
         "lea ecx, [esp + 68]",
         "mov dword ptr [{dll_sp}], ecx",
-        "cmp ebx, 3",
-        "je 9f",
         "mov ss, dx",
         "mov esp, eax",
         "test ebx, ebx",
@@ -884,6 +851,8 @@ unsafe extern "C" fn dpmi_chain_flat() {
         "call {chain_dispatch}",
         "add esp, 16",
         "mov ebx, eax",              // 0=PM32 iretd, 1=PM16 iretw, 2=fallback, 3=rm_call
+        "cmp ebx, 3",
+        "je 12f",
         "mov es, word ptr [esp + 56]",
         "mov edi, dword ptr [esp + 64]",
         "mov esi, esp",
@@ -894,8 +863,6 @@ unsafe extern "C" fn dpmi_chain_flat() {
         "mov eax, dword ptr [esp + 60]",
         "lea ecx, [esp + 68]",
         "mov dword ptr [{dll_sp}], ecx",
-        "cmp ebx, 3",
-        "je 12f",
         "mov ss, dx",
         "mov esp, eax",
         "test ebx, ebx",
@@ -982,13 +949,15 @@ unsafe extern "C" fn dpmi_rm_call_done_32() {
         "mov dx, {user_ds}",
         "mov ds, dx",
         "mov es, dx",
+        "mov fs, dx",
         "mov gs, dx",
         "mov ss, dx",
         "mov esp, dword ptr [{dll_sp}]",
         "cld",
-        "push eax",
+        "push esp",                  // arg 2: dll_frame_ptr (68-byte saved frame)
+        "push eax",                  // arg 1: frame_sp
         "call {finish}",
-        "add esp, 4",
+        "add esp, 8",
         // `finish` returns: EAX = saved_pm_esp, DX = saved_pm_ss, EDX[31:16] = finish_mode.
         "mov ss, dx",
         "mov esp, eax",
@@ -3652,29 +3621,33 @@ extern "C" fn dpmi_chain_dispatch(
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn dpmi_rm_call_finish(frame_sp: u32) -> u64 {
+extern "C" fn dpmi_rm_call_finish(frame_sp: u32, dll_frame: u32) -> u64 {
     let fp = frame_sp & 0xFFFF;
     let finish_mode = unsafe { flat_read_u8(fp + 0x39) };
     let saved_pm_ss = unsafe { flat_read_u16(fp + 0x40) };
     let old_rm_sp = unsafe { flat_read_u16(fp + 0x42) };
     let saved_pm_esp = unsafe { flat_read_u32(fp + 0x44) };
     let prev_active = unsafe { flat_read_u16(fp + 0x48) };
+    let masked_sp = unsafe { flat_read_u32(dll_frame + 64) };
     unsafe {
         if finish_mode == 0 {
             let client_es = flat_read_u16(fp + 0x3A);
             let client_edi = flat_read_u32(fp + 0x3C);
             copy_flat_to_sel(fp, client_es, client_edi, 50);
         } else {
-            let masked_sp = flat_read_u32(fp + 0x3C);
-            // Copy RM output GPRs back into the caller's TrapFrame:
-            // edi, esi, ebp -> TrapFrame+8 (12 bytes); ebx, edx, ecx, eax -> TrapFrame+24 (16 bytes).
-            copy_flat_to_sel(fp + 0x00, saved_pm_ss, masked_sp + 8, 12);
-            copy_flat_to_sel(fp + 0x10, saved_pm_ss, masked_sp + 24, 16);
+            // Update RM output GPRs + flags in the saved flat TrapFrame before
+            // restoring it onto the client stack.
+            core::ptr::copy_nonoverlapping(fp as *const u8, (dll_frame + 8) as *mut u8, 12);
+            core::ptr::copy_nonoverlapping((fp + 0x10) as *const u8, (dll_frame + 24) as *mut u8, 16);
             let fl_off = if finish_mode == 2 { 48u32 } else { 52u32 };
             let rm_fl = flat_read_u16(fp + 0x20);
-            let old_fl = sel_read_u16(saved_pm_ss, masked_sp + fl_off);
-            sel_write_u16(saved_pm_ss, masked_sp + fl_off, (old_fl & !0x0CD5) | (rm_fl & 0x0CD5));
+            let old_fl = flat_read_u16(dll_frame + fl_off);
+            flat_write_u16(dll_frame + fl_off, (old_fl & !0x0CD5) | (rm_fl & 0x0CD5));
         }
+        // Restore the pristine 56-byte TrapFrame onto the client stack (in case
+        // the real-mode call used the client's own stack and overwrote below SP).
+        copy_flat_to_sel(dll_frame, saved_pm_ss, masked_sp, 56);
+        flat_write_u32(DLL_SP_ADDR, dll_frame + 68);
         flat_write_u16(DPMI_RM_SP, old_rm_sp);
         flat_write_u16(DPMI_ACTIVE_FRAME, prev_active);
     }

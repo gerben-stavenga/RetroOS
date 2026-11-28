@@ -338,6 +338,13 @@ fn monitor_rs<A: X86 + GuestBytes>(arch: &mut A, regs: &mut Regs) -> MonitorResu
         }
         // IRET / IRETD — pop IP, CS, FLAGS (same-ring only)
         0xCF => {
+            // A non-zero #GP error code in PM means the CPU already rejected
+            // the target selector on the guest stack; never copy it into Ring 0's
+            // IRET frame. (Check int_num == 13 so #DB VIF emulation isn't tripped
+            // by entry.asm's dummy err_code == 1.)
+            if regs.mode() != UserMode::VM86 && regs.int_num == 13 && regs.err_code != 0 {
+                return Event(E::Fault);
+            }
             // Don't pre-advance IP — we're loading it from the stack.
             if op32 {
                 let new_eip = pop32(regs, arch, ss_base, ss_32);
