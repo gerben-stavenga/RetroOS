@@ -660,6 +660,7 @@ unsafe extern "C" fn dpmi_rust_entry() {
         "rep movsd",                         // copy 56-byte TrapFrame onto flat DLL stack
         "sub edi, 56",
         "mov ds, ax",
+        "mov fs, ax",
         "mov gs, ax",
         "mov ss, ax",
         "mov esp, edi",
@@ -763,6 +764,7 @@ unsafe extern "C" fn dpmi_chain_common() {
         "rep movsd",
         "sub edi, 56",
         "mov ds, ax",
+        "mov fs, ax",
         "mov gs, ax",
         "mov ss, ax",
         "mov esp, edi",
@@ -1236,6 +1238,7 @@ unsafe extern "C" fn dos_cb_ret_32() {
         "mov ax, {user_ds}",
         "mov ds, ax",
         "mov es, ax",
+        "mov fs, ax",
         "mov gs, ax",
         "mov ss, ax",
         "mov esp, dword ptr [{dll_sp}]",

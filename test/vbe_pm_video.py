@@ -51,7 +51,7 @@ def main():
             with socket.socket(socket.AF_UNIX) as connection:
                 connection.settimeout(5)
                 connection.connect(str(qmp))
-                with connection.makefile('rwb') as stream:
+                with connection.makefile('rwb', buffering=0) as stream:
                     stream.readline()
 
                     def call(command, **arguments):
@@ -87,7 +87,10 @@ def main():
                         call('human-monitor-command', **{'command-line': 'sendkey ret'})
                     wait_for(lambda: 'VBE-PM PASS' in log.read_text(errors='replace'),
                              'visual probe did not finish')
-                    call('quit')
+                    try:
+                        call('quit')
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        pass
             process.wait(timeout=5)
             print('PASS: PM palette updates and page flips remain visible across successive UEFI/KVM frames')
         finally:

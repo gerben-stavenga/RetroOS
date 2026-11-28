@@ -500,7 +500,25 @@ pub(super) fn deliver_pm_irq<A: crate::Core>(machine: &mut A, dos: &mut thread::
         regs.set_user_tf(false);
         regs.project_tf();
     } else {
-        enter_pm(dos, regs);
+        // When an active PM handler suspends itself via Ring-3 DOS.DLL
+        // (`0300h`/`0301h`/`0302h` or RM reflection), `DPMI_ACTIVE_FRAME` holds
+        // the handler's live `SS:ESP` at the moment it left PM. Resume onto
+        // that stack so a handler that switched to a private stack keeps it
+        // across nested IRQs, while raw `0306h` switches with no active PM
+        // handler (`stacks.pm.is_none()`) still get a fresh locked PM stack.
+        let cursor = if !in_pm && dos.pc.locked_stack.stacks.pm.is_some() {
+            let fp = machine.read::<u16>(dos_abi::DPMI_ACTIVE_FRAME as u64);
+            if fp != 0 {
+                let saved_ss = machine.read::<u16>(fp as u64 + 0x40);
+                let saved_esp = machine.read::<u32>(fp as u64 + 0x44);
+                (saved_ss != 0).then_some((saved_ss, saved_esp))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        enter_pm_at(dos, regs, cursor);
         regs.ds = 0;
         regs.es = 0;
         regs.fs = 0;

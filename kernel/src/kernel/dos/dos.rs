@@ -297,8 +297,13 @@ pub(super) fn pmdos_int21_handler<A: crate::Core>(machine: &mut A, bios_display:
 
 fn translate_rm_low_pointer(seg: u16, off: u16) -> (u16, u16) {
     let linear = u32::from(seg) * 16 + u32::from(off);
-    // The substitute BIOS fonts live in the first 64 KiB, so 16-bit clients
-    // can address them through the existing base-zero low-memory descriptor.
+    if (ROM_BASE..ROM_BASE + 0x1_0000).contains(&linear) {
+        // VGA ROM fonts live in the shared 64 KiB BIOS ROM at 0xF0000..0xFFFFF,
+        // which is readable in 16-bit PM through `ROM_SEL` (base 0xF0000, limit 0xFFFF).
+        return (super::mode_transitions::ROM_SEL, (linear - ROM_BASE) as u16);
+    }
+    // LowMem tables (e.g. VBE PM interface) live in the first 64 KiB, so 16-bit
+    // clients can address them through the base-zero low-memory descriptor.
     assert!(linear <= u32::from(u16::MAX), "translated BIOS pointer exceeds 16-bit LOW_MEM_SEL reach");
     (super::dpmi::LOW_MEM_SEL, linear as u16)
 }
@@ -336,13 +341,21 @@ pub(super) fn pmdos_int10_handler<A: crate::Core>(
 
 #[cfg(test)]
 mod pmdos_translation_tests {
-    use super::translate_rm_low_pointer;
+    use super::{ROM_SEG, translate_rm_low_pointer};
 
     #[test]
     fn font_pointer_becomes_a_protected_mode_low_memory_pointer() {
         assert_eq!(
             translate_rm_low_pointer(0x0339, 0),
             (super::super::dpmi::LOW_MEM_SEL, 0x3390),
+        );
+        assert_eq!(
+            translate_rm_low_pointer(ROM_SEG, 0xC000),
+            (super::super::mode_transitions::ROM_SEL, 0xC000),
+        );
+        assert_eq!(
+            translate_rm_low_pointer(0xFC00, 0),
+            (super::super::mode_transitions::ROM_SEL, 0xC000),
         );
     }
 }

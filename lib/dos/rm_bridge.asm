@@ -73,9 +73,12 @@ rm_call_16:
     call rm_toggle_vm86
     mov bp, sp
     ; Save the caller's virtual IF (bit 9 of VM86 PUSHF under VME/monitor)
-    ; so rm_call_ret_16 restores it before toggling back to PM.
+    ; so rm_call_ret_16 restores it before toggling back to PM. Strip TF
+    ; (bit 8) so a kernel-projected TF_LEARNING bit never leaks into VM86.
     pushf
-    pop word ptr ds:[bp + 4Ah]
+    pop ax
+    and ax, 0FEFFh
+    mov word ptr ds:[bp + 4Ah], ax
     cmp word ptr ds:[bp + 30h], 0
     je  short rc_use_cur_ss
     mov ss, word ptr ds:[bp + 30h]

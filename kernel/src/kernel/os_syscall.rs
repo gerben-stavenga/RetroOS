@@ -741,6 +741,16 @@ pub fn dispatch<A: crate::Core>(
                             view.ldt[idx] = sanitize_desc(raw);
                             view.alloc[idx / 32] |= 1 << (idx % 32);
                         }
+                        // Scrub any live user segment register holding a freed
+                        // or non-present LDT selector so Ring-0 return cannot #GP.
+                        if (view.ldt[idx] & (1u64 << 47)) == 0 {
+                            for seg in [&mut regs.ds, &mut regs.es, &mut regs.fs, &mut regs.gs] {
+                                let sel = *seg as u16;
+                                if (sel & 4) != 0 && ((sel >> 3) as usize) == idx {
+                                    *seg = 0;
+                                }
+                            }
+                        }
                         machine.on_ldt_changed();
                         0
                     }
