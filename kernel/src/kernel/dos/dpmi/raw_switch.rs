@@ -23,12 +23,6 @@ pub(in crate::kernel::dos) fn pm_stub_dispatch<A: crate::Core>(
         ControlSlot::PmdosInt33 => {
             super::super::dosabi::pmdos_int33_handler(machine, dos, regs)
         }
-        ControlSlot::ExceptionRet => {
-            exception_return(machine, dos, regs, ExcReturnVia::V09)
-        }
-        ControlSlot::ExceptionRetV10 => {
-            exception_return(machine, dos, regs, ExcReturnVia::V10)
-        }
         ControlSlot::ResumeContinuation => {
             mode_transitions::resume_continuation_from_stub(machine, dos, regs);
             thread::KernelAction::Done

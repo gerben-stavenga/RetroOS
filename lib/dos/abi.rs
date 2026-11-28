@@ -161,6 +161,8 @@ pub const DLL_EXC_VECTORS_ADDR: u32 = DOS_DLL_DATA_BASE + 0x0C00;
 pub const DLL_PM_EXC_VECTORS_ADDR: u32 = DOS_DLL_DATA_BASE + 0x0D00;
 pub const DLL_RM_EXC_VECTORS_ADDR: u32 = DOS_DLL_DATA_BASE + 0x0E00;
 pub const DLL_EXC_TABLES_SIZE: usize = 3 * 32 * 8;
+/// Ring-0 ↔ Ring-3 exception handoff context (`0xBF80_0F00..0xBF80_0FFF`).
+pub const DLL_EXC_CTX_ADDR: u32 = DOS_DLL_DATA_BASE + 0x0F00;
 
 /// Fixed `LowMem` addresses (linear `< 0x1000`, accessed directly in `USER_DS`).
 pub const PM_VECTORS: u32 = 0x0500;
@@ -184,6 +186,9 @@ pub const DLL_VM86_ENTRY_OFF: u16 = 0x0850;
 pub const DLL_WIN16_ENTRY_OFF: u32 = 0x0858;
 pub const DLL_CB_ENTRY_OFF: u16 = 0x0860;
 pub const DLL_CB_RET_OFF: u16 = 0x0868;
+pub const DLL_EXC_ENTRY_OFF: u16 = 0x0870;
+pub const DLL_EXC_RET_V09_OFF: u16 = 0x0878;
+pub const DLL_EXC_RET_V10_OFF: u16 = 0x0880;
 
 /// Fixed offsets in the 16-bit BIOS ROM (`0xF000` / `ROM_SEL`, `rm_bridge.asm`).
 pub const ROM_SEG: u16 = 0xF000;

@@ -46,6 +46,18 @@ SECTIONS {
         KEEP(*(.text.cb_ret))
     }
     . = 0xBF000870;
+    .text.exc_entry : {
+        KEEP(*(.text.exc_entry))
+    }
+    . = 0xBF000878;
+    .text.exc_ret_v09 : {
+        KEEP(*(.text.exc_ret_v09))
+    }
+    . = 0xBF000880;
+    .text.exc_ret_v10 : {
+        KEEP(*(.text.exc_ret_v10))
+    }
+    . = 0xBF000890;
     .text.entry : {
         KEEP(*(.text.entry))
     }

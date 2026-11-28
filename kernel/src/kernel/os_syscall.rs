@@ -28,6 +28,7 @@ pub const SYS_STAT: u32 = 106;
 pub const SYS_FSTAT: u32 = 108;
 pub const SYS_SYSINFO: u32 = 116;
 pub const SYS_FSYNC: u32 = 118;
+pub const SYS_SIGRETURN: u32 = 119;
 pub const SYS_MODIFY_LDT: u32 = 123;
 pub const SYS_GETDENTS: u32 = 141;
 pub const SYS_MREMAP: u32 = 163;

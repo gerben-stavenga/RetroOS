@@ -937,6 +937,9 @@ fn handle_event_inner<A: crate::Core>(
                 let ip = if is_vm86 { machine::vm86_ip(regs) as u32 } else { regs.ip32() };
                 if !is_vm86 && cs == arch_abi::USER_CS {
                     // SYS_MODIFY_LDT mutates dos.ldt/ldt_alloc; SYS_WRITE uses dos for putchar.
+                    if regs.rax as u32 == crate::kernel::os_syscall::SYS_SIGRETURN {
+                        return dpmi::sigreturn(machine, dos, regs);
+                    }
                     if regs.rax as u32 == crate::kernel::os_syscall::SYS_MODIFY_LDT {
                         let view = crate::kernel::os_syscall::LdtView {
                             ldt: &mut dos.ldt[..],

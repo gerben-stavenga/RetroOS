@@ -24,7 +24,8 @@ use core::arch::{asm, naked_asm};
 use dos_abi::{
     DLL_ALLOC_STRATEGY_ADDR, DLL_CB_DEPTH_ADDR, DLL_CB_RET_OFF, DLL_CB_STACK_ADDR,
     DLL_CB_TABLE_ADDR, DLL_CDROM_HEADER_ADDR, DLL_CODEPAGE_ADDR, DLL_COUNTRY_DATA_ADDR,
-    DLL_COUNTRY_ID_ADDR, DLL_CURRENT_PSP_ADDR, DLL_DTA_ADDR, DLL_EXC_VECTORS_ADDR,
+    DLL_COUNTRY_ID_ADDR, DLL_CURRENT_PSP_ADDR, DLL_DTA_ADDR, DLL_EXC_CTX_ADDR,
+    DLL_EXC_RET_V09_OFF, DLL_EXC_RET_V10_OFF, DLL_EXC_VECTORS_ADDR,
     DLL_HAS_EXEC_PARENT_ADDR, DLL_INDOS_FLAG_ADDR, DLL_LOL_ADDR, DLL_OEM_CODEPAGE_ADDR,
     DLL_PM_EXC_VECTORS_ADDR, DLL_PSP_CACHE_ADDR, DLL_PSP_CACHE_SLOTS,
     DLL_RETF32_OFF as DPMI_RETF32_OFF, DLL_RM_EXC_VECTORS_ADDR, DLL_SP_ADDR, DLL_UMB_LINK_ADDR,
@@ -392,6 +393,45 @@ unsafe extern "C" fn dos_cb_ret() {
         ".long {target}",
         ".word {user_cs}",
         target = sym dos_cb_ret_32,
+        user_cs = const USER_CS,
+    );
+}
+
+/// Fixed offset `0x0870`: Ring-0 → Ring-3 DPMI exception dispatch entry (in `USER_CS`).
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.exc_entry")]
+unsafe extern "C" fn dos_exc_entry() {
+    naked_asm!(
+        "jmp {target}",
+        target = sym dos_exc_entry_32,
+    );
+}
+
+/// Fixed offset `0x0878`: DPMI 0.9 exception handler `RETF` target (`USER_INT_SEL:0x0878`).
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.exc_ret_v09")]
+unsafe extern "C" fn dos_exc_ret_v09() {
+    naked_asm!(
+        ".byte 0xEA",
+        ".long {target}",
+        ".word {user_cs}",
+        target = sym dos_exc_ret_v09_32,
+        user_cs = const USER_CS,
+    );
+}
+
+/// Fixed offset `0x0880`: DPMI 1.0 exception handler `ADD ESP, 0x20; RETF` target.
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.exc_ret_v10")]
+unsafe extern "C" fn dos_exc_ret_v10() {
+    naked_asm!(
+        ".byte 0xEA",
+        ".long {target}",
+        ".word {user_cs}",
+        target = sym dos_exc_ret_v10_32,
         user_cs = const USER_CS,
     );
 }
@@ -1141,6 +1181,247 @@ unsafe extern "C" fn dos_cb_ret_32() {
     );
 }
 
+/// Build the 88-byte DPMI 0.9 + 1.0 exception frame on the host exception stack
+/// (`host_ss : (host_esp - 88)`), plus the 8-byte `[handler_off, handler_sel]`
+/// launch frame right below it at `host_esp - 96` so `dos_exc_entry_32` can
+/// `retf` straight into the client's exception handler with `SS:ESP` pointing
+/// at `RetF32`/`RetF16` and all GPRs preserved.
+#[unsafe(no_mangle)]
+extern "C" fn dos_exc_build_frame() {
+    let ctx = DLL_EXC_CTX_ADDR;
+    let handler_off = unsafe { flat_read_u32(ctx + 0x00) };
+    let handler_sel = unsafe { flat_read_u32(ctx + 0x04) };
+    let err_code = unsafe { flat_read_u32(ctx + 0x08) };
+    let f_eip = unsafe { flat_read_u32(ctx + 0x0C) };
+    let f_cs = unsafe { flat_read_u32(ctx + 0x10) };
+    let f_eflags = unsafe { flat_read_u32(ctx + 0x14) };
+    let f_esp = unsafe { flat_read_u32(ctx + 0x18) };
+    let f_ss = unsafe { flat_read_u32(ctx + 0x1C) };
+    let f_ds = unsafe { flat_read_u32(ctx + 0x20) };
+    let f_es = unsafe { flat_read_u32(ctx + 0x24) };
+    let f_fs = unsafe { flat_read_u32(ctx + 0x28) };
+    let f_gs = unsafe { flat_read_u32(ctx + 0x2C) };
+    let from_vm86 = unsafe { flat_read_u32(ctx + 0x30) } != 0;
+    let host_ss = unsafe { flat_read_u32(ctx + 0x34) } as u16;
+    let host_esp = unsafe { flat_read_u32(ctx + 0x38) };
+    let use32 = unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
+
+    let sel_stub = USER_INT_SEL as u32;
+    let ret_v09 = DLL_EXC_RET_V09_OFF as u32;
+    let ret_v10 = DLL_EXC_RET_V10_OFF as u32;
+
+    // 96-byte buffer: [0..8] = launch [handler_off, handler_sel],
+    //                 [8..40] = DPMI 0.9 RetF + ExcFrame32/16 (32 B),
+    //                 [40..96] = DPMI 1.0 ExcFrameV10 (56 B).
+    let mut buf = [0u8; 96];
+    let put32 = |b: &mut [u8], off: usize, v: u32| {
+        b[off..off + 4].copy_from_slice(&v.to_le_bytes());
+    };
+    let put16 = |b: &mut [u8], off: usize, v: u16| {
+        b[off..off + 2].copy_from_slice(&v.to_le_bytes());
+    };
+
+    put32(&mut buf, 0, handler_off);
+    put32(&mut buf, 4, handler_sel);
+
+    if use32 {
+        put32(&mut buf, 8 + 0x00, ret_v09);
+        put32(&mut buf, 8 + 0x04, sel_stub);
+        put32(&mut buf, 8 + 0x08, err_code);
+        put32(&mut buf, 8 + 0x0C, f_eip);
+        put32(&mut buf, 8 + 0x10, f_cs);
+        put32(&mut buf, 8 + 0x14, f_eflags);
+        put32(&mut buf, 8 + 0x18, f_esp);
+        put32(&mut buf, 8 + 0x1C, f_ss);
+    } else {
+        put16(&mut buf, 8 + 0x00, ret_v09 as u16);
+        put16(&mut buf, 8 + 0x02, sel_stub as u16);
+        put16(&mut buf, 8 + 0x04, err_code as u16);
+        put16(&mut buf, 8 + 0x06, f_eip as u16);
+        put16(&mut buf, 8 + 0x08, f_cs as u16);
+        put16(&mut buf, 8 + 0x0A, f_eflags as u16);
+        put16(&mut buf, 8 + 0x0C, f_esp as u16);
+        put16(&mut buf, 8 + 0x0E, f_ss as u16);
+    }
+
+    // DPMI 1.0 expanded frame at +0x20 from handler SS:ESP (offset 40 in buf).
+    let (v10_ret_eip, v10_ret_cs) = if use32 {
+        (ret_v10, sel_stub)
+    } else {
+        ((ret_v10 & 0xFFFF) | (sel_stub << 16), 0)
+    };
+    put32(&mut buf, 40 + 0x00, v10_ret_eip);
+    put32(&mut buf, 40 + 0x04, v10_ret_cs);
+    put32(&mut buf, 40 + 0x08, err_code);
+    put32(&mut buf, 40 + 0x0C, f_eip);
+    put32(&mut buf, 40 + 0x10, f_cs & 0xFFFF);
+    put32(&mut buf, 40 + 0x14, f_eflags);
+    put32(&mut buf, 40 + 0x18, f_esp);
+    put32(&mut buf, 40 + 0x1C, f_ss & 0xFFFF);
+    put32(&mut buf, 40 + 0x20, f_es & 0xFFFF);
+    put32(&mut buf, 40 + 0x24, f_ds & 0xFFFF);
+    put32(&mut buf, 40 + 0x28, f_fs & 0xFFFF);
+    put32(&mut buf, 40 + 0x2C, f_gs & 0xFFFF);
+
+    let launch_esp = host_esp.wrapping_sub(96);
+    unsafe {
+        copy_flat_to_sel(buf.as_ptr() as u32, host_ss, launch_esp, 96);
+        // Far pointer for `lss esp, [ctx + 0x50]` = [launch_esp: u32, host_ss: u16].
+        flat_write_u32(ctx + 0x50, launch_esp);
+        flat_write_u16(ctx + 0x54, host_ss);
+        // Handler segment registers (zeroed on VM86-origin faults per DPMI 0.9 §6.1.4).
+        flat_write_u16(ctx + 0x56, if from_vm86 { 0 } else { f_ds as u16 });
+        flat_write_u16(ctx + 0x58, if from_vm86 { 0 } else { f_es as u16 });
+        flat_write_u16(ctx + 0x5A, if from_vm86 { 0 } else { f_fs as u16 });
+        flat_write_u16(ctx + 0x5C, if from_vm86 { 0 } else { f_gs as u16 });
+    }
+}
+
+/// Parse the handler-returned DPMI 0.9 or 1.0 exception frame from `live_ss:live_esp`
+/// and store `(new_eip, new_cs, new_eflags, new_esp, new_ss)` into `DLL_EXC_CTX_ADDR`
+/// for `SYS_SIGRETURN`.
+#[unsafe(no_mangle)]
+extern "C" fn dos_exc_parse_return(live_ss: u32, live_esp: u32) {
+    let ctx = DLL_EXC_CTX_ADDR;
+    let via_v10 = unsafe { flat_read_u32(ctx + 0x3C) } != 0;
+    let use32 = unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
+    let ss = (live_ss & 0xFFFF) as u16;
+    let mut raw = [0u8; 56];
+    let rd32 = |b: &[u8], off: usize| -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    };
+    let rd16 = |b: &[u8], off: usize| -> u32 {
+        u16::from_le_bytes([b[off], b[off + 1]]) as u32
+    };
+    let (new_eip, new_cs, new_eflags, new_esp, new_ss) = if via_v10 {
+        let popped = if use32 { 8 } else { 4 };
+        let off = if use32 { live_esp } else { live_esp & 0xFFFF }.wrapping_sub(popped);
+        unsafe { copy_sel_to_flat(ss, off, raw.as_mut_ptr() as u32, 56) };
+        (
+            rd32(&raw, 0x0C),
+            rd32(&raw, 0x10) & 0xFFFF,
+            rd32(&raw, 0x14),
+            rd32(&raw, 0x18),
+            rd32(&raw, 0x1C),
+        )
+    } else if use32 {
+        unsafe { copy_sel_to_flat(ss, live_esp, raw.as_mut_ptr() as u32, 24) };
+        (
+            rd32(&raw, 0x04),
+            rd32(&raw, 0x08),
+            rd32(&raw, 0x0C),
+            rd32(&raw, 0x10),
+            rd32(&raw, 0x14),
+        )
+    } else {
+        unsafe { copy_sel_to_flat(ss, live_esp & 0xFFFF, raw.as_mut_ptr() as u32, 12) };
+        (
+            rd16(&raw, 0x02),
+            rd16(&raw, 0x04),
+            rd16(&raw, 0x06),
+            rd16(&raw, 0x08),
+            rd16(&raw, 0x0A),
+        )
+    };
+    unsafe {
+        flat_write_u32(ctx + 0x0C, new_eip);
+        flat_write_u32(ctx + 0x10, new_cs);
+        flat_write_u32(ctx + 0x14, new_eflags);
+        flat_write_u32(ctx + 0x18, new_esp);
+        flat_write_u32(ctx + 0x1C, new_ss);
+    }
+}
+
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn dos_exc_entry_32() {
+    naked_asm!(
+        "pushad",
+        "cld",
+        "call {build}",
+        "popad",
+        "lss esp, fword ptr [{exc_ctx} + 0x50]",
+        "mov es, word ptr [{exc_ctx} + 0x58]",
+        "mov fs, word ptr [{exc_ctx} + 0x5A]",
+        "mov gs, word ptr [{exc_ctx} + 0x5C]",
+        "mov ds, word ptr [{exc_ctx} + 0x56]",
+        "retf",
+        build = sym dos_exc_build_frame,
+        exc_ctx = const DLL_EXC_CTX_ADDR,
+    );
+}
+
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn dos_exc_ret_v09_32() {
+    naked_asm!(
+        "push eax",
+        "push ds",
+        "mov ax, {user_ds}",
+        "mov ds, ax",
+        "mov dword ptr [{exc_ctx} + 0x3C], 0",
+        "jmp {common}",
+        user_ds = const USER_DS,
+        exc_ctx = const DLL_EXC_CTX_ADDR,
+        common = sym dos_exc_ret_common,
+    );
+}
+
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn dos_exc_ret_v10_32() {
+    naked_asm!(
+        "push eax",
+        "push ds",
+        "mov ax, {user_ds}",
+        "mov ds, ax",
+        "mov dword ptr [{exc_ctx} + 0x3C], 1",
+        "jmp {common}",
+        user_ds = const USER_DS,
+        exc_ctx = const DLL_EXC_CTX_ADDR,
+        common = sym dos_exc_ret_common,
+    );
+}
+
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn dos_exc_ret_common() {
+    naked_asm!(
+        "pop ax",
+        "mov word ptr [{exc_ctx} + 0x40], ax",
+        "pop eax",
+        "mov dword ptr [{exc_ctx} + 0x44], eax",
+        "mov word ptr [{exc_ctx} + 0x48], es",
+        "mov word ptr [{exc_ctx} + 0x4A], gs",
+        "mov dword ptr [{exc_ctx} + 0x4C], edx",
+        "mov dword ptr [{exc_ctx} + 0x50], ecx",
+        "mov ax, ss",
+        "movzx eax, ax",
+        "mov edx, esp",
+        "mov cx, {user_ds}",
+        "mov es, cx",
+        "mov gs, cx",
+        "mov ss, cx",
+        "mov esp, dword ptr [{dll_sp}]",
+        "pushad",
+        "cld",
+        "push edx",
+        "push eax",
+        "call {parse}",
+        "add esp, 8",
+        "popad",
+        "mov edx, dword ptr [{exc_ctx} + 0x4C]",
+        "mov ecx, dword ptr [{exc_ctx} + 0x50]",
+        "mov eax, {sys_sigreturn}",
+        "int3",
+        user_ds = const USER_DS,
+        exc_ctx = const DLL_EXC_CTX_ADDR,
+        dll_sp = const DLL_SP_ADDR,
+        parse = sym dos_exc_parse_return,
+        sys_sigreturn = const SYS_SIGRETURN,
+    );
+}
+
 #[inline(always)]
 fn is_rm_unhooked(vec: u8) -> bool {
     let ivt_seg = unsafe { flat_read_u16((vec as u32) * 4 + 2) };
@@ -1359,6 +1640,7 @@ pub(crate) const SYS_STAT: u32 = 106;
 pub(crate) const SYS_FSTAT: u32 = 108;
 pub(crate) const SYS_SYSINFO: u32 = 116;
 const SYS_FSYNC: u32 = 118;
+const SYS_SIGRETURN: u32 = 119;
 const SYS_MODIFY_LDT: u32 = 123;
 pub(crate) const SYS_GETDENTS: u32 = 141;
 pub(crate) const SYS_MREMAP: u32 = 163;
