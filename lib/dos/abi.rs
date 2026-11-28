@@ -83,8 +83,8 @@ pub const DLL_DPMI_MEM_START_ADDR: u32 = DOS_DLL_DATA_BASE + 0x38;
 pub const DLL_XMS_REPORT_LIMIT_ADDR: u32 = DOS_DLL_DATA_BASE + 0x3C;
 /// Last child process exit status (`INT 21h AH=4Dh`: AH=term type, AL=exit code).
 pub const DLL_LAST_CHILD_STATUS_ADDR: u32 = DOS_DLL_DATA_BASE + 0x3E;
-/// Pre-encoded 32-byte DOS country table for the active locale (`0xBF80_0040..0xBF80_005F`).
-pub const DLL_COUNTRY_DATA_ADDR: u32 = DOS_DLL_DATA_BASE + 0x40;
+/// Far pointer to the real-mode DOS case-map routine (`INT 21h AH=38h` offset `+12h`).
+pub const DLL_COUNTRY_UPCASE_PTR_ADDR: u32 = DOS_DLL_DATA_BASE + 0x40;
 /// Active in-process `AH=4Bh` EXEC child PSP segment (`0` = none), written by `loader::boot_load`.
 pub const DLL_EXEC_CHILD_PSP_ADDR: u32 = DOS_DLL_DATA_BASE + 0x60;
 /// Protected-mode PSP segment → LDT selector cache (`0xBF80_0080..0xBF80_00BF`).

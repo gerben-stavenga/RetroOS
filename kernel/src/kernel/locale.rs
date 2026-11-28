@@ -16,23 +16,6 @@ fn field(output: &mut [u8], text: &str, page: u16) {
     output[..length].copy_from_slice(&bytes[..length]);
 }
 
-/// DOS AH=38h's first 32 bytes. The final two reserved bytes of the DOS 3+
-/// structure are omitted because old callers allocate only a 32-byte buffer.
-pub fn dos_country(profile: &Locale, page: u16) -> [u8; 32] {
-    let mut data = [0; 32];
-    data[..2].copy_from_slice(&profile.date_order.to_le_bytes());
-    field(&mut data[2..7], currency(profile, page), page);
-    field(&mut data[7..9], profile.thousands, page);
-    field(&mut data[9..11], profile.decimal, page);
-    field(&mut data[11..13], profile.date_separator, page);
-    field(&mut data[13..15], ":", page);
-    data[15] = profile.currency_format;
-    data[16] = 2;
-    data[17] = u8::from(profile.time24);
-    field(&mut data[22..24], profile.list_separator, page);
-    data // The DOS service fills the far case-map pointer at +18.
-}
-
 pub fn os2_country(profile: &Locale, page: u16) -> [u8; 44] {
     let mut data = [0; 44];
     data[..4].copy_from_slice(&u32::from(profile.country).to_le_bytes());

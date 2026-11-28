@@ -703,19 +703,14 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: 
     crate::kernel::dos::Bda::set_keyboard_flags(machine, kbd_flags);
 }
 
-/// Publish the active DOS country info and code page IDs into `DOS_DLL_DATA_BASE`
-/// so `DOS.DLL` serves `AH=38h` (current country) and `AX=6601h` in Ring 3.
+/// Publish the active locale/codepage IDs and case-map far pointer into
+/// `DOS_DLL_DATA_BASE` so `DOS.DLL` serves `AH=38h` and `AX=6601h` in Ring 3.
 pub(crate) fn publish_locale_to_dll<A: crate::Core>(machine: &mut A) {
-    let profile = lib::locale::current();
-    let cp = lib::codepage::current_codepage().id;
-    let oem = lib::locale::system_oem();
-    machine.write::<u16>(dos_abi::DLL_COUNTRY_ID_ADDR as u64, profile.country);
-    machine.write::<u16>(dos_abi::DLL_CODEPAGE_ADDR as u64, cp);
-    machine.write::<u16>(dos_abi::DLL_OEM_CODEPAGE_ADDR as u64, oem);
-    let data = crate::kernel::locale::dos_country(profile, cp);
-    machine.copy_to(dos_abi::DLL_COUNTRY_DATA_ADDR as u64, &data);
+    machine.write::<u16>(dos_abi::DLL_COUNTRY_ID_ADDR as u64, lib::locale::current().country);
+    machine.write::<u16>(dos_abi::DLL_CODEPAGE_ADDR as u64, lib::codepage::current_codepage().id);
+    machine.write::<u16>(dos_abi::DLL_OEM_CODEPAGE_ADDR as u64, lib::locale::system_oem());
     machine.write::<u32>(
-        (dos_abi::DLL_COUNTRY_DATA_ADDR + 0x12) as u64,
+        dos_abi::DLL_COUNTRY_UPCASE_PTR_ADDR as u64,
         ControlSlot::CountryUpcase.rm_far_ptr(),
     );
 }
