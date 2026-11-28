@@ -29,8 +29,47 @@ pub(in crate::kernel::dos) use self::state::{DpmiState, LDT_ENTRIES, LOW_MEM_SEL
 use self::state::{LOW_MEM_LDT_IDX, PSP_LDT_IDX};
 mod descriptors;
 pub(in crate::kernel::dos) use self::descriptors::{desc_base, desc_limit, install_kernel_ldt_slots, valid_ldt_selector_idx};
-mod raw_switch;
-pub(in crate::kernel::dos) use self::raw_switch::pm_stub_dispatch;
+
+/// Dispatch PM traps from the ROM control slots (`0xFF70..0xFFAF`).
+#[inline(never)]
+pub(in crate::kernel::dos) fn pm_stub_dispatch<A: crate::Core>(
+    machine: &mut A,
+    bios_display: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
+    _kt: &mut thread::KernelThread<A>,
+    dos: &mut thread::DosState<A>,
+    regs: &mut Regs,
+    slot: dos::ControlSlot,
+) -> thread::KernelAction {
+    use dos::ControlSlot;
+    match slot {
+        ControlSlot::PmdosInt10 => {
+            super::dosabi::pmdos_int10_handler(machine, bios_display, dos, regs)
+        }
+        ControlSlot::ResumeContinuation => {
+            super::mode_transitions::resume_continuation_from_stub(machine, dos, regs);
+            thread::KernelAction::Done
+        }
+        ControlSlot::MouseCbRet => {
+            super::dosabi::mouse_callback_return(machine, dos, regs);
+            thread::KernelAction::Done
+        }
+        ControlSlot::VbePm => {
+            super::bios::video::int10(machine, bios_display, dos, regs);
+            let ss_base = seg_base(&dos.ldt[..], regs.stack_seg());
+            let ss_32 = seg_is_32(&dos.ldt[..], regs.stack_seg());
+            let sp = if ss_32 { regs.sp32() } else { regs.sp32() & 0xFFFF };
+            let ret_eip = machine.read::<u32>((ss_base.wrapping_add(sp)) as u64);
+            let ret_cs = machine.read::<u32>((ss_base.wrapping_add(sp + 4)) as u64);
+            let new_sp = sp.wrapping_add(8);
+            if ss_32 { regs.set_sp32(new_sp); }
+            else { let cur = regs.sp32(); regs.set_sp32((cur & !0xFFFF) | (new_sp & 0xFFFF)); }
+            regs.set_ip32(ret_eip);
+            regs.set_cs32(ret_cs);
+            thread::KernelAction::Done
+        }
+        _ => lib::compact_panic!("pm_stub_dispatch: unhandled slot {}", slot.id()),
+    }
+}
 
 // ============================================================================
 // DPMI session activation (called by Ring-3 `DOS.DLL` via `SYS_MODIFY_LDT` op 4)
@@ -225,7 +264,7 @@ pub(in crate::kernel::dos) fn dispatch_dpmi_exception<A: crate::Core>(
         super::mode_transitions::host_stack_pm_seg(dos),
         dos::EXC_STACK_TOP - depth * dos::EXC_STACK_SLOT,
     );
-    let pm_save_at = super::mode_transitions::enter_pm_at(dos, regs, None, Some(exc_cursor));
+    let pm_save_at = super::mode_transitions::enter_pm_at(dos, regs, Some(exc_cursor));
     if let Some(d) = dos.dpmi.as_mut() {
         d.exc_depth += 1;
     }
@@ -306,7 +345,7 @@ pub(in crate::kernel::dos) fn sigreturn<A: crate::Core>(
         save.frame.rsp = (save.frame.rsp & !0xFFFF) | new_esp as u64;
         save.frame.ss = new_ss as u64;
     }
-    super::mode_transitions::resume_continuation(machine, dos, regs, save);
+    super::mode_transitions::resume_continuation(dos, regs, save);
     let image = regs.flags32();
     machine::apply_guest_flags(regs, image);
     thread::KernelAction::Done

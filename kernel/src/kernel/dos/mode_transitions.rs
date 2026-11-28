@@ -79,17 +79,15 @@ pub(super) struct HostContinuation {
     pub frame: crate::Frame64,
     segments: [u64; 4],
     stacks: StackCursors,
-    pub rm_call_struct_addr: Option<u32>,
     vif: Option<super::dpmi::vif::SuspendedVif>,
 }
 
 impl HostContinuation {
-    fn capture(regs: &Regs, stacks: StackCursors, rm_call_struct_addr: Option<u32>) -> Self {
+    fn capture(regs: &Regs, stacks: StackCursors) -> Self {
         Self {
             frame: regs.frame,
             segments: [regs.ds, regs.es, regs.fs, regs.gs],
             stacks,
-            rm_call_struct_addr,
             vif: None,
         }
     }
@@ -97,39 +95,6 @@ impl HostContinuation {
     pub fn restore(&self, regs: &mut Regs) {
         regs.frame = self.frame;
         [regs.ds, regs.es, regs.fs, regs.gs] = self.segments;
-    }
-
-}
-
-/// DPMI real-mode call structure used by INT 31h/0300-0302 and callbacks.
-#[repr(C, packed)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub(super) struct RmCallStruct {
-    pub edi: u32, pub esi: u32, pub ebp: u32, pub _reserved: u32,
-    pub ebx: u32, pub edx: u32, pub ecx: u32, pub eax: u32,
-    pub flags: u16, pub es: u16, pub ds: u16, pub fs: u16, pub gs: u16,
-    pub ip: u16, pub cs: u16, pub sp: u16, pub ss: u16,
-}
-
-impl RmCallStruct {
-    pub fn capture(regs: &Regs) -> Self {
-        Self {
-            edi: regs.rdi as u32, esi: regs.rsi as u32, ebp: regs.rbp as u32, _reserved: 0,
-            ebx: regs.rbx as u32, edx: regs.rdx as u32, ecx: regs.rcx as u32, eax: regs.rax as u32,
-            flags: machine::guest_flags(regs) as u16, es: regs.es as u16, ds: regs.ds as u16,
-            fs: regs.fs as u16, gs: regs.gs as u16, ip: regs.ip32() as u16,
-            cs: regs.code_seg(), sp: regs.sp32() as u16, ss: regs.stack_seg(),
-        }
-    }
-
-    pub fn restore_gp(&self, regs: &mut Regs) {
-        regs.rax = (regs.rax & !0xFFFFFFFF) | self.eax as u64;
-        regs.rbx = (regs.rbx & !0xFFFFFFFF) | self.ebx as u64;
-        regs.rcx = (regs.rcx & !0xFFFFFFFF) | self.ecx as u64;
-        regs.rdx = (regs.rdx & !0xFFFFFFFF) | self.edx as u64;
-        regs.rsi = (regs.rsi & !0xFFFFFFFF) | self.esi as u64;
-        regs.rdi = (regs.rdi & !0xFFFFFFFF) | self.edi as u64;
-        regs.rbp = (regs.rbp & !0xFFFFFFFF) | self.ebp as u64;
     }
 }
 
@@ -178,10 +143,8 @@ fn fresh_rm_stack() -> (u16, u32) {
     (dos::rm_stack_seg(), rm_stack_top() as u32)
 }
 
-fn push_continuation<A: crate::Core>(dos: &mut thread::DosState<A>, regs: &Regs, rm_call_struct_addr: Option<u32>) {
-    let save = HostContinuation::capture(
-        regs, dos.pc.locked_stack.stacks, rm_call_struct_addr,
-    );
+fn push_continuation<A: crate::Core>(dos: &mut thread::DosState<A>, regs: &Regs) {
+    let save = HostContinuation::capture(regs, dos.pc.locked_stack.stacks);
     dos.pc.locked_stack.continuations.push(save);
 }
 
@@ -190,26 +153,7 @@ pub(super) fn pop_continuation<A: crate::Core>(dos: &mut thread::DosState<A>) ->
         .expect("DPMI return without a host continuation")
 }
 
-pub(super) fn resume_continuation<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs, save: HostContinuation) {
-    // An attached RMCS on a continuation captured from VM86 identifies an
-    // allocated real-mode callback. Unlike 0300/01/02 calls, its handler owns
-    // the returned registers and control image; the host retains ownership of
-    // the internal real-mode stack used to enter and leave the callback.
-    let callback_return = save.frame.rflags & eflags::VM_FLAG as u64 != 0
-        && save.rm_call_struct_addr.is_some();
-    let saved_regs = save.rm_call_struct_addr.map(|addr| {
-        let saved = machine.read::<RmCallStruct>(addr as u64);
-        if !callback_return {
-            // 0300/01/02 return results through the caller's register block.
-            // An allocated callback is the opposite direction: its PM handler
-            // has already edited this block to define the RM continuation, and
-            // extender cleanup code may read it again after the mode switch.
-            let current = RmCallStruct::capture(regs);
-            machine.write::<RmCallStruct>(addr as u64, current);
-        }
-        saved
-    });
-
+pub(super) fn resume_continuation<A: crate::Core>(dos: &mut thread::DosState<A>, regs: &mut Regs, save: HostContinuation) {
     save.restore(regs);
     dos.pc.locked_stack.stacks = save.stacks;
     if let Some(saved) = save.vif
@@ -217,39 +161,6 @@ pub(super) fn resume_continuation<A: crate::Core>(machine: &mut A, dos: &mut thr
     {
         dpmi.vif.restore(saved);
         super::refresh_learning_tf(dos);
-    }
-
-    if let Some(saved) = saved_regs {
-        saved.restore_gp(regs);
-        if callback_return {
-            let (ip, cs, flags, ds, es, fs, gs) =
-                (saved.ip, saved.cs, saved.flags,
-                 saved.ds, saved.es, saved.fs, saved.gs);
-            // Compatibility behavior, not a general statement that RMCS SS:SP
-            // is scratch: CWSDPMI resumes on its internally saved RM stack,
-            // whereas HDPMI honors returned RMCS SS:SP. Our flat DS:ESI entry
-            // makes DOS/4GW write SP as a flat pointer just past the host entry
-            // frame while leaving SS unchanged. Translate that pointer onto
-            // our saved RM stack; loading it literally addresses unrelated
-            // memory. DPMI_REAL_MODE_CALLBACKS.md documents why this fixes
-            // Raptor and what remains missing for spec/HDPMI semantics.
-            let rm_ss = save.frame.ss as u16;
-            let rm_sp = saved.sp.wrapping_sub(rm_ss.wrapping_shl(4));
-            machine::set_vm86_ip(regs, ip);
-            machine::set_vm86_cs(regs, cs);
-            regs.frame.ss = rm_ss as u64;
-            machine::set_vm86_sp(regs, rm_sp);
-            machine::set_vm86_flags(regs, flags as u32);
-            regs.ds = ds as u64;
-            regs.es = es as u64;
-            regs.fs = fs as u64;
-            regs.gs = gs as u64;
-        } else if regs.mode() == crate::UserMode::VM86 {
-            let ret_ip = machine::vm86_pop(machine, regs);
-            let ret_cs = machine::vm86_pop(machine, regs);
-            machine::set_vm86_ip(regs, ret_ip);
-            machine::set_vm86_cs(regs, ret_cs);
-        }
     }
 }
 
@@ -276,16 +187,16 @@ pub(super) fn resume_continuation<A: crate::Core>(machine: &mut A, dos: &mut thr
 ///
 /// The caller must then choose PM `CS:EIP` and may add recipe-specific
 /// frames before finalizing `regs.SP`.
-pub(super) fn enter_pm<A: crate::Core>(dos: &mut thread::DosState<A>, regs: &mut Regs, rm_call_struct_addr: Option<u32>) -> (u16, u32) {
-    enter_pm_at(dos, regs, rm_call_struct_addr, None)
+pub(super) fn enter_pm<A: crate::Core>(dos: &mut thread::DosState<A>, regs: &mut Regs) -> (u16, u32) {
+    enter_pm_at(dos, regs, None)
 }
 
 /// Enter PM using an explicit destination cursor when supplied.
-pub(super) fn enter_pm_at<A: crate::Core>(dos: &mut thread::DosState<A>, regs: &mut Regs, rm_call_struct_addr: Option<u32>, cursor: Option<(u16, u32)>) -> (u16, u32) {
+pub(super) fn enter_pm_at<A: crate::Core>(dos: &mut thread::DosState<A>, regs: &mut Regs, cursor: Option<(u16, u32)>) -> (u16, u32) {
     if_record(IF_SWITCH_PM, regs, vif(regs), vif(regs),
         dos.pc.locked_stack.other_stack(regs));
     let pm_cursor = cursor.unwrap_or_else(|| pm_stack(dos, regs));
-    push_continuation(dos, regs, rm_call_struct_addr);
+    push_continuation(dos, regs);
     dos.pc.locked_stack.suspend_stack(regs);
     dos.pc.locked_stack.stacks.pm = Some(pm_cursor);
     regs.set_user_tf(false);
@@ -304,9 +215,8 @@ pub(super) fn enter_pm_at<A: crate::Core>(dos: &mut thread::DosState<A>, regs: &
 ///   - The active side's cursor is suspended; the RM stack is marked in use.
 ///
 /// The caller must then choose RM `CS:EIP` and add any guest-visible frame.
-pub(super) fn enter_rm<A: crate::Core>(dos: &mut thread::DosState<A>, regs: &mut Regs,
-                                      rm_dest: (u16, u32), rm_call_struct_addr: Option<u32>) {
-    push_continuation(dos, regs, rm_call_struct_addr);
+pub(super) fn enter_rm<A: crate::Core>(dos: &mut thread::DosState<A>, regs: &mut Regs, rm_dest: (u16, u32)) {
+    push_continuation(dos, regs);
     dos.pc.locked_stack.suspend_stack(regs);
     dos.pc.locked_stack.stacks.rm = Some(rm_dest);
     regs.set_user_tf(false);
@@ -594,11 +504,11 @@ pub(super) fn deliver_pm_irq<A: crate::Core>(machine: &mut A, dos: &mut thread::
     if nested_on_pm {
         // A handler may have switched SS:ESP; grow its live stack and unwind
         // this IRQ through a continuation, including for unhooked vectors.
-        push_continuation(dos, regs, None);
+        push_continuation(dos, regs);
         regs.set_user_tf(false);
         regs.project_tf();
     } else {
-        enter_pm(dos, regs, None);
+        enter_pm(dos, regs);
         regs.ds = 0;
         regs.es = 0;
         regs.fs = 0;
@@ -832,7 +742,7 @@ pub(super) fn reflect_int_to_real_mode<A: crate::Core>(machine: &mut A,
     // through `seg_offset()` which is PM-aware, or via the dedicated
     // pmdos_int21_handler short-circuit for 16-bit clients (`pm_dos`).
     let rm_dest = rm_stack(dos, regs);
-    enter_rm(dos, regs, rm_dest, None);
+    enter_rm(dos, regs, rm_dest);
 
     let ivt_off = machine::read_u16(machine, 0, (vector as u32) * 4);
     let ivt_seg = machine::read_u16(machine, 0, (vector as u32) * 4 + 2);
@@ -873,10 +783,8 @@ pub(super) fn reflect_int_to_real_mode<A: crate::Core>(machine: &mut A,
 
 /// SLOT_RESUME_CONTINUATION dispatch - the single continuation return.
 ///
-/// Explicit DPMI RM calls and callbacks carry an `RmCallStruct` address in
-/// the continuation; `resume_continuation` exchanges that register block and
-/// restores the suspended side. A synthetic host IRET target asks this function
-/// to consume a planted interrupt frame after restoring the continuation.
+/// A synthetic host IRET target asks this function to consume a planted
+/// interrupt frame after restoring the continuation.
 pub(super) fn resume_continuation_from_stub<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs) {
     let resume_if_in = vif(regs);
     let resume_other = dos.pc.locked_stack.other_stack(regs);
@@ -886,7 +794,7 @@ pub(super) fn resume_continuation_from_stub<A: crate::Core>(machine: &mut A, dos
     let resumes_to_host_iret = save.frame.cs as u16 == ROM_SEL
         && save.frame.rip as u32 == SYNTHETIC_HOST_IRET_EIP;
     let was_outermost = save.stacks.is_empty();
-    resume_continuation(machine, dos, regs, save);
+    resume_continuation(dos, regs, save);
     // A continuation nested inside an IRQ handler must resume with that
     // handler's VIF, normally zero. In particular, DJGPP's timer wrapper may
     // tail-chain through the default real-mode vector after the BIOS has

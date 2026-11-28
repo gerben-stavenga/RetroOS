@@ -432,7 +432,7 @@ pub(crate) fn deliver_callback<A: Core>(m: &mut A, dos: &mut DosState<A>, regs: 
         return false;
     };
     let dest = mode_transitions::rm_stack(dos, regs);
-    mode_transitions::enter_rm(dos, regs, dest, None);
+    mode_transitions::enter_rm(dos, regs, dest);
     dos.ipx.saved = Some([
         regs.rax, regs.rbx, regs.rcx, regs.rdx, regs.rsi, regs.rdi, regs.rbp,
     ]);

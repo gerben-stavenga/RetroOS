@@ -22,10 +22,10 @@ pub(in crate::kernel::dos) fn deliver_mouse_callback<A: crate::Core>(machine: &m
     let cb_is_pm = sm.cb_is_pm != 0;
 
     if cb_is_pm {
-        mode_transitions::enter_pm(dos, regs, None);
+        mode_transitions::enter_pm(dos, regs);
     } else {
         let rm_dest = mode_transitions::rm_stack(dos, regs);
-        mode_transitions::enter_rm(dos, regs, rm_dest, None);
+        mode_transitions::enter_rm(dos, regs, rm_dest);
     }
 
     let m = &mut dos.pc.mouse;
