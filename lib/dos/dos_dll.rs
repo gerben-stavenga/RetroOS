@@ -3426,6 +3426,18 @@ extern "C" fn dos_vm86_dispatch(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32)
         return 1;
     }
     if vec == 0x21 {
+        // Save the caller's SS:SP (pointing at the INT 21h IRET frame) in
+        // PSP[0x2E], matching DOS and kernel `rm_vector_dispatch` so a child
+        // PSP created via AH=55h can return through its parent's saved frame.
+        let psp_seg = unsafe { flat_read_u16(DLL_CURRENT_PSP_ADDR) };
+        if psp_seg != 0 {
+            let psp_base = (psp_seg as u32) << 4;
+            if unsafe { flat_read_u16(psp_base) } == 0x20CD {
+                let caller_sp = (rm_sp as u16).wrapping_add(44);
+                let saved = ((rm_ss & 0xFFFF) << 16) | (caller_sp as u32);
+                unsafe { flat_write_u32(psp_base + 0x2E, saved) };
+            }
+        }
         let ah = ((frame.eax >> 8) & 0xFF) as u8;
         if matches!(ah, 0x01 | 0x07 | 0x08 | 0x0A) {
             let off = unsafe { flat_read_u16(0xF000A) } as u32;
