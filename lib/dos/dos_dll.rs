@@ -21,9 +21,11 @@ mod lfn;
 
 use core::arch::{asm, naked_asm};
 use dos_abi::{
-    DLL_ALLOC_STRATEGY_ADDR, DLL_CDROM_HEADER_ADDR, DLL_CURRENT_PSP_ADDR, DLL_DTA_ADDR,
-    DLL_INDOS_FLAG_ADDR, DLL_LOL_ADDR, DLL_RETF32_OFF as DPMI_RETF32_OFF, DLL_SP_ADDR,
-    DLL_UMB_LINK_ADDR, DLL_VERIFY_FLAG_ADDR, DPMI_ACTIVE_FRAME, DPMI_CLIENT_USE32, DPMI_FORCED_TF,
+    DLL_ALLOC_STRATEGY_ADDR, DLL_CDROM_HEADER_ADDR, DLL_CODEPAGE_ADDR, DLL_COUNTRY_DATA_ADDR,
+    DLL_COUNTRY_ID_ADDR, DLL_CURRENT_PSP_ADDR, DLL_DTA_ADDR, DLL_HAS_EXEC_PARENT_ADDR,
+    DLL_INDOS_FLAG_ADDR, DLL_LOL_ADDR, DLL_OEM_CODEPAGE_ADDR, DLL_PSP_CACHE_ADDR,
+    DLL_PSP_CACHE_SLOTS, DLL_RETF32_OFF as DPMI_RETF32_OFF, DLL_SP_ADDR, DLL_UMB_LINK_ADDR,
+    DLL_VERIFY_FLAG_ADDR, DPMI_ACTIVE_FRAME, DPMI_CLIENT_USE32, DPMI_FORCED_TF,
     DPMI_JMP_OFF, DPMI_JMP_SEL, DPMI_RM_SP, DPMI_TOGGLE_STACK_TOP, FAST_FILE_MAX, FAST_FILE_TABLE,
     LOW_MEM_SEL, PM_VECTORS, ROM_CTRL_DPMI_ENTRY_OFF, ROM_CTRL_XMS_OFF, ROM_FROM_DLL_16_OFF,
     ROM_RAW_PM_TO_RM_OFF, ROM_RAW_RM_TO_PM_OFF, ROM_RETF16_OFF, ROM_RM_CALL_16_OFF, ROM_SEG,
@@ -1126,6 +1128,7 @@ fn handle_int2f(
     }
 }
 
+const SYS_EXIT: u32 = 1;
 const SYS_READ: u32 = 3;
 const SYS_WRITE: u32 = 4;
 pub(crate) const SYS_OPEN: u32 = 5;
@@ -2163,25 +2166,160 @@ fn handle_dos_int21(
             }
             true
         }
-        // AH=50h: Set current PSP (VM86: 0 traps via `DLL_CURRENT_PSP_ADDR`).
-        0x50 => {
-            if is_vm86 {
-                unsafe { flat_write_u16(DLL_CURRENT_PSP_ADDR, (*ebx & 0xFFFF) as u16) };
-                *flags &= !EFLAGS_CF;
-                true
-            } else {
-                false // PM needs psp_cache reverse lookup
+        // AH=00h / AH=4Ch: Terminate process. Top-level processes exit directly
+        // via `SYS_EXIT`; nested `AH=4Bh` EXEC or `AH=55h` child PSPs fall back
+        // to the kernel to restore the parent context.
+        0x00 | 0x4C => {
+            if unsafe { flat_read_u8(DLL_HAS_EXEC_PARENT_ADDR) } != 0 {
+                return false;
             }
-        }
-        // AH=51h / AH=62h: Get current PSP (VM86: 0 traps via `DLL_CURRENT_PSP_ADDR`).
-        0x51 | 0x62 => {
             if is_vm86 {
-                let psp = unsafe { flat_read_u16(DLL_CURRENT_PSP_ADDR) } as u32;
-                *ebx = (*ebx & !0xFFFF) | psp;
+                let child_seg = unsafe { flat_read_u16(DLL_CURRENT_PSP_ADDR) };
+                let child_base = (child_seg as u32) << 4;
+                let int20 = unsafe { flat_read_u16(child_base) };
+                let parent_psp = unsafe { flat_read_u16(child_base + 0x16) };
+                let term_addr = unsafe { flat_read_u32(child_base + 0x0A) };
+                if int20 == 0x20CD && parent_psp != child_seg && term_addr != 0 {
+                    let parent_base = (parent_psp as u32) << 4;
+                    let p_int20 = unsafe { flat_read_u16(parent_base) };
+                    let p_ss_sp = unsafe { flat_read_u32(parent_base + 0x2E) };
+                    if p_int20 == 0x20CD && p_ss_sp != 0 {
+                        return false;
+                    }
+                }
+            }
+            let status = if ah == 0 { 0 } else { *eax & 0xFF };
+            let _ = os_syscall3(SYS_EXIT, status, 0, 0);
+            true
+        }
+        // AH=38h: Get country info (current country in Ring 3, 0 traps!).
+        0x38 => {
+            if (*edx & 0xFFFF) == 0xFFFF {
+                *eax = (*eax & !0xFFFF) | 1;
+                *flags |= EFLAGS_CF;
+                return true;
+            }
+            let al = (*eax & 0xFF) as u8;
+            let country = if al == 0xFF { (*ebx & 0xFFFF) as u16 } else { al as u16 };
+            let cur = unsafe { flat_read_u16(DLL_COUNTRY_ID_ADDR) };
+            if country != 0 && country != cur {
+                return false;
+            }
+            if is_vm86 {
+                let dst = ((*ds as u32) << 4).wrapping_add(*edx & 0xFFFF);
+                for i in 0..32u32 {
+                    unsafe { flat_write_u8(dst + i, flat_read_u8(DLL_COUNTRY_DATA_ADDR + i)) };
+                }
+            } else {
+                let off = if unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0 {
+                    *edx
+                } else {
+                    *edx & 0xFFFF
+                };
+                unsafe { copy_flat_to_sel(DLL_COUNTRY_DATA_ADDR, *ds, off, 32) };
+            }
+            *ebx = (*ebx & !0xFFFF) | cur as u32;
+            *eax = (*eax & !0xFFFF) | cur as u32;
+            *flags &= !EFLAGS_CF;
+            true
+        }
+        // AH=50h: Set current PSP (VM86: 0 traps; PM: Ring-3 psp_cache / LDT).
+        0x50 => {
+            let bx = (*ebx & 0xFFFF) as u16;
+            let mut seg = bx;
+            if !is_vm86 {
+                if unsafe { flat_read_u8(dos_abi::DLL_WIN16_MODE_ADDR) } != 0 {
+                    if bx & 7 == 7 {
+                        if let Some(d) = ldt_read_idx((bx >> 3) as u32) {
+                            let base = desc_base(d);
+                            if (d & (1 << 47)) != 0
+                                && (d & (1 << 43)) == 0
+                                && (base & 15) == 0
+                                && base < 0x100000
+                                && desc_limit(d) >= 0xFF
+                            {
+                                seg = (base >> 4) as u16;
+                            }
+                        }
+                    }
+                } else {
+                    for i in 0..DLL_PSP_CACHE_SLOTS {
+                        let addr = DLL_PSP_CACHE_ADDR + (i as u32) * 4;
+                        let s = unsafe { flat_read_u16(addr) };
+                        let sel = unsafe { flat_read_u16(addr + 2) };
+                        if sel != 0 && sel == bx {
+                            seg = s;
+                            break;
+                        }
+                    }
+                }
+            }
+            unsafe { flat_write_u16(DLL_CURRENT_PSP_ADDR, seg) };
+            *flags &= !EFLAGS_CF;
+            true
+        }
+        // AH=51h / AH=62h: Get current PSP (VM86: 0 traps; PM: Ring-3 psp_cache / LDT).
+        0x51 | 0x62 => {
+            let psp_seg = unsafe { flat_read_u16(DLL_CURRENT_PSP_ADDR) };
+            let out: u16 = if is_vm86 {
+                psp_seg
+            } else {
+                let mut found = 0u16;
+                let mut free_slot: Option<u32> = None;
+                for i in 0..DLL_PSP_CACHE_SLOTS {
+                    let addr = DLL_PSP_CACHE_ADDR + (i as u32) * 4;
+                    let s = unsafe { flat_read_u16(addr) };
+                    let sel = unsafe { flat_read_u16(addr + 2) };
+                    if sel != 0 && s == psp_seg {
+                        found = sel;
+                        break;
+                    }
+                    if sel == 0 && free_slot.is_none() {
+                        free_slot = Some(addr);
+                    }
+                }
+                if found == 0 && unsafe { flat_read_u8(dos_abi::DLL_WIN16_MODE_ADDR) } != 0 {
+                    let target_base = (psp_seg as u32) << 4;
+                    for idx in 1..256u32 {
+                        if let Some(d) = ldt_read_idx(idx) {
+                            if (d & (1 << 47)) != 0
+                                && (d & (1 << 43)) == 0
+                                && desc_base(d) == target_base
+                                && desc_limit(d) >= 0xFF
+                            {
+                                found = ((idx as u16) << 3) | 7;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if found == 0 {
+                    let desc = make_data_desc_ex((psp_seg as u32) << 4, 0xFF, false);
+                    if let Some(idx) = ldt_alloc_range(1, desc) {
+                        found = ((idx as u16) << 3) | 7;
+                        if let Some(addr) = free_slot {
+                            unsafe {
+                                flat_write_u16(addr, psp_seg);
+                                flat_write_u16(addr + 2, found);
+                            }
+                        }
+                    }
+                }
+                found
+            };
+            *ebx = (*ebx & !0xFFFF) | out as u32;
+            *flags &= !EFLAGS_CF;
+            true
+        }
+        // AH=66h AL=01h: Get global code page (0 traps!). AL=02h falls back to kernel for font swap.
+        0x66 => {
+            if (*eax & 0xFF) == 0x01 {
+                *ebx = (*ebx & !0xFFFF) | unsafe { flat_read_u16(DLL_CODEPAGE_ADDR) } as u32;
+                *edx = (*edx & !0xFFFF) | unsafe { flat_read_u16(DLL_OEM_CODEPAGE_ADDR) } as u32;
                 *flags &= !EFLAGS_CF;
                 true
             } else {
-                false // PM needs psp_cache selector lookup
+                false
             }
         }
         // AH=55h: Create child PSP (DX=child seg, SI=top of mem) — pure MCB+PSP (0 traps!).
@@ -2799,6 +2937,14 @@ fn desc_base(desc: u64) -> u32 {
     let b1 = ((desc >> 32) & 0xFF) as u32;
     let b2 = ((desc >> 56) & 0xFF) as u32;
     b0 | (b1 << 16) | (b2 << 24)
+}
+
+#[inline]
+fn desc_limit(desc: u64) -> u32 {
+    let l0 = (desc & 0xFFFF) as u32;
+    let l1 = ((desc >> 48) & 0x0F) as u32;
+    let raw = l0 | (l1 << 16);
+    if desc & (1 << 55) != 0 { (raw << 12) | 0xFFF } else { raw }
 }
 
 #[inline]

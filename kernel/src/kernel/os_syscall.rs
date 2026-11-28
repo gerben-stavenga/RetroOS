@@ -7,6 +7,7 @@
 use crate::Regs;
 use crate::kernel::thread;
 
+pub const SYS_EXIT: u32 = 1;
 pub const SYS_READ: u32 = 3;
 pub const SYS_WRITE: u32 = 4;
 pub const SYS_OPEN: u32 = 5;
@@ -106,6 +107,7 @@ pub fn dispatch<A: crate::Core>(
     let a5 = regs.rdi as u32;
 
     let res: i32 = match nr {
+        SYS_EXIT => return thread::KernelAction::Exit(a1 as i32),
         SYS_READ => {
             let fd = a1 as i32;
             if !is_vfs_fd(kt, fd) {

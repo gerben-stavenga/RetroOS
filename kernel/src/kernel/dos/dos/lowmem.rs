@@ -979,12 +979,30 @@ fn setup_lol_sft<A: crate::Core>(machine: &mut A, _regs: &mut Regs) {
     machine.write::<u8>(cdrom_retf_addr as u64, 0xCB);
 }
 
+/// Publish the active DOS country info and code page IDs into `DOS_DLL_DATA_BASE`
+/// so `DOS.DLL` serves `AH=38h` (current country) and `AX=6601h` in Ring 3.
+pub(crate) fn publish_locale_to_dll<A: crate::Core>(machine: &mut A) {
+    let profile = lib::locale::current();
+    let cp = lib::codepage::current_codepage().id;
+    let oem = lib::locale::system_oem();
+    machine.write::<u16>(dos_abi::DLL_COUNTRY_ID_ADDR as u64, profile.country);
+    machine.write::<u16>(dos_abi::DLL_CODEPAGE_ADDR as u64, cp);
+    machine.write::<u16>(dos_abi::DLL_OEM_CODEPAGE_ADDR as u64, oem);
+    let data = crate::kernel::locale::dos_country(profile, cp);
+    machine.copy_to(dos_abi::DLL_COUNTRY_DATA_ADDR as u64, &data);
+    machine.write::<u32>(
+        (dos_abi::DLL_COUNTRY_DATA_ADDR + 0x12) as u64,
+        ControlSlot::CountryUpcase.rm_far_ptr(),
+    );
+}
+
 /// Publish the DFS drive mount table, `current_drive`, and per-drive CWDs into
 /// `DOS_DLL_DATA_BASE` so `DOS.DLL` owns path resolution in Ring 3.
 pub(crate) fn publish_dfs_to_dll<A: crate::Core>(
     machine: &mut A,
     dfs_state: &dfs::DfsState,
 ) {
+    publish_locale_to_dll(machine);
     machine.write::<u8>(dos_abi::DLL_CURRENT_DRIVE_ADDR as u64, b'A' + dfs_state.current_drive_number());
     machine.write::<u8>(dos_abi::DLL_LAST_DRIVE_ADDR as u64, dfs::last_drive());
     let c_root = dfs::c_root();

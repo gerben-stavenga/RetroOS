@@ -63,6 +63,21 @@ pub const DLL_PENDING_CHAR_ADDR: u32 = 0x0D0E;
 pub const DLL_WIN16_MODE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x27;
 /// Linear address of `LowMem::allocation_media` (26 bytes, for `INT 21h AH=1Bh/1Ch`).
 pub const DLL_ALLOC_MEDIA_ADDR: u32 = DOS_DLL_DATA_BASE + 0x28;
+/// Active DOS country code (`INT 21h AH=38h`), published by kernel.
+pub const DLL_COUNTRY_ID_ADDR: u32 = DOS_DLL_DATA_BASE + 0x2C;
+/// Active DOS code page ID (`INT 21h AX=6601h`), published by kernel.
+pub const DLL_CODEPAGE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x2E;
+/// System OEM code page ID (`INT 21h AX=6601h`), published by kernel.
+pub const DLL_OEM_CODEPAGE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x30;
+/// Non-zero while an in-process `INT 21h AH=4Bh` EXEC parent is suspended.
+pub const DLL_HAS_EXEC_PARENT_ADDR: u32 = DOS_DLL_DATA_BASE + 0x32;
+/// Pre-encoded 32-byte DOS country table for the active locale (`0xBF80_0040..0xBF80_005F`).
+pub const DLL_COUNTRY_DATA_ADDR: u32 = DOS_DLL_DATA_BASE + 0x40;
+/// Protected-mode PSP segment → LDT selector cache (`0xBF80_0080..0xBF80_00BF`).
+/// 16 slots × 4 bytes: `[segment: u16, selector: u16]`. Slot 0 is seeded with
+/// `(initial_psp, PSP_SEL)` on DPMI entry.
+pub const DLL_PSP_CACHE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x80;
+pub const DLL_PSP_CACHE_SLOTS: usize = 16;
 
 /// Ring-3 FindFirst/FindNext search table (`0xBF80_1000..0xBF80_18FF`): 8 slots × 288 bytes.
 pub const DLL_SEARCH_TABLE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1000;

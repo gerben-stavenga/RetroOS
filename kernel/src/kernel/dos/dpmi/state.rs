@@ -97,33 +97,9 @@ pub struct DpmiState {
     /// Number of nested exception handlers using the fixed exception-stack
     /// slots. Continuations themselves are stored in LockedStackState.
     pub(super) exc_depth: usize,
-    /// PSP segment → PM selector cache. HDPMI-style append-only mapping:
-    /// each unique RM PSP segment queried from PM gets one stable LDT slot
-    /// (descriptor base = segment*16, limit = 0xFF). AH=51/62 from PM
-    /// returns the cached selector; AH=50 from PM reverses it to a segment
-    /// before reflecting to RM DOS. `entry.selector == 0` marks an unused
-    /// slot. Slot 0 is pre-populated at `dpmi_enter` with
-    /// `(initial_psp, PSP_SEL)` so the well-known selector keeps its
-    /// CWSDPMI-shape value for clients that probe.
-    pub(super) psp_cache: [PspCacheEntry; MAX_PSP_CACHE],
     /// Virtual-IF state for this client's address space (per-CLI-site exit map +
     /// the open window). Owned here, dropped with the client. See `vif.rs`.
     pub(in crate::kernel::dos) vif: super::vif::VifMap,
-}
-
-/// Maximum simultaneous tracked PSPs in the per-client PSP selector cache.
-/// HDPMI uses an unbounded linked list; 16 is plenty for the depths we see
-/// (Borland's loader chain stays at 2–3, COMMAND.COM cmd.exe etc. add a few
-/// more but never approach this).
-pub(super) const MAX_PSP_CACHE: usize = 16;
-
-/// One entry in the PSP selector cache. `selector == 0` means the slot is
-/// free. The descriptor at LDT[selector>>3] has base = `segment * 16` and
-/// limit 0xFF.
-#[derive(Clone, Copy, Default)]
-pub(super) struct PspCacheEntry {
-    pub(super) segment: u16,
-    pub(super) selector: u16,
 }
 
 /// One externally-owned physical-device mapping.
@@ -154,7 +130,6 @@ impl DpmiState {
             saved_rm_env: 0,
             env_ldt_idx: 0,
             exc_depth: 0,
-            psp_cache: [PspCacheEntry::default(); MAX_PSP_CACHE],
             vif: super::vif::VifMap::new(),
         }
     }

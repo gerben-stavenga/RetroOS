@@ -312,6 +312,12 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
         &mut dos.ldt_alloc,
         [0u32; crate::kernel::dos::dpmi::LDT_ENTRIES / 32],
     );
+    let mut suspended_psp_cache = [0u8; dos_abi::DLL_PSP_CACHE_SLOTS * 4];
+    machine.copy_from(dos_abi::DLL_PSP_CACHE_ADDR as u64, &mut suspended_psp_cache);
+    machine.copy_to(
+        dos_abi::DLL_PSP_CACHE_ADDR as u64,
+        &[0u8; dos_abi::DLL_PSP_CACHE_SLOTS * 4],
+    );
     let suspended_pm_rm_vector_shadow = core::mem::replace(
         &mut dos.pm_rm_vector_shadow,
         [(0, 0, 0); 256],
@@ -342,6 +348,7 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
     super::files::unmap_all_fast_files(machine, kt);
     // Reload LDTR after swapping in the child LDT.
     dos.on_resume(machine);
+    machine.write::<u8>(dos_abi::DLL_HAS_EXEC_PARENT_ADDR as u64, 1);
     dos.exec_parent = Some(ExecParent {
         files: thread::SavedFdTable::capture(kt),
         cpu_pacer: parent_cpu_pacer,
@@ -360,6 +367,7 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
         pm_vectors: suspended_pm_vectors,
         ldt: suspended_ldt,
         ldt_alloc: suspended_ldt_alloc,
+        psp_cache: suspended_psp_cache,
         pm_rm_vector_shadow: suspended_pm_rm_vector_shadow,
         pm_dos: suspended_pm_dos,
         locked_stack: suspended_locked_stack,
@@ -553,6 +561,7 @@ pub(super) fn exec_return<A: crate::Core>(machine: &mut A, kt: &mut thread::Kern
         super::set_dpmi_client_use32(machine, dos.dpmi.as_ref().is_some_and(|d| d.client_use32));
         dos.ldt = parent.ldt;
         dos.ldt_alloc = parent.ldt_alloc;
+        machine.copy_to(dos_abi::DLL_PSP_CACHE_ADDR as u64, &parent.psp_cache);
         dos.pm_rm_vector_shadow = parent.pm_rm_vector_shadow;
         dos.pm_dos = parent.pm_dos;
         dos.pc.locked_stack = parent.locked_stack;
@@ -563,6 +572,10 @@ pub(super) fn exec_return<A: crate::Core>(machine: &mut A, kt: &mut thread::Kern
     dos.cpu_pacer = parent.cpu_pacer;
     dos.cpu_limit_override = parent.cpu_limit_override;
     dos.exec_parent = parent.prev.map(|b| *b);
+    machine.write::<u8>(
+        dos_abi::DLL_HAS_EXEC_PARENT_ADDR as u64,
+        u8::from(dos.exec_parent.is_some()),
+    );
     thread::KernelAction::Done
 }
 

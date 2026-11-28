@@ -37,7 +37,7 @@ mod exceptions;
 pub(in crate::kernel::dos) use self::exceptions::dispatch_dpmi_exception;
 use self::exceptions::{exception_return, ExcReturnVia};
 mod psp;
-pub(in crate::kernel::dos) use self::psp::{install_dpmi_psp_view, get_or_alloc_psp_sel, psp_sel_to_segment};
+pub(in crate::kernel::dos) use self::psp::install_dpmi_psp_view;
 mod raw_switch;
 pub(in crate::kernel::dos) use self::raw_switch::pm_stub_dispatch;
 use self::raw_switch::flat_addr;

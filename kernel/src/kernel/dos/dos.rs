@@ -8,8 +8,6 @@ mod files;
 mod console;
 #[path = "dos/disk.rs"]
 mod disk;
-#[path = "dos/int21.rs"]
-mod int21;
 #[path = "dos/exec.rs"]
 mod exec;
 #[path = "dos/mouse.rs"]
@@ -55,12 +53,89 @@ pub(super) use self::mouse::{deliver_mouse_callback, mouse_callback_return};
 pub(super) use self::console::dos_putchar;
 use self::console::log_dos_byte;
 use self::disk::int_13h;
-use self::exec::{exec_replace, exec_return, fork_exec, int_2eh};
-
-use self::int21::int_21h;
-use self::exec::{return_to_psp_parent, terminate_resident};
-use self::lowmem::country_upcase;
+use self::exec::{exec_program, exec_replace, exec_return, fork_exec, int_2eh, return_to_psp_parent, terminate_resident};
+use self::lowmem::{country_upcase, publish_locale_to_dll};
 use self::mouse::int_33h;
+
+/// Minimal kernel fallback for the few INT 21h services that still require
+/// kernel process control (`00h`/`31h`/`4Bh`/`4Ch`/`4Dh`), non-default locale
+/// lookup (`38h`), or VGA codepage font installation (`6602h`). Everything else
+/// is handled in Ring 3 by `DOS.DLL` + `BIOS.ROM`.
+fn int_21h<A: crate::Core>(
+    machine: &mut A,
+    bios_display: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
+    kt: &mut thread::KernelThread<A>,
+    dos: &mut thread::DosState<A>,
+    regs: &mut Regs,
+) -> thread::KernelAction {
+    sync_dfs_from_dll(machine, &mut dos.dfs);
+    let dll_psp = machine.read::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64);
+    if dll_psp != 0 { dos.current_psp = dll_psp; }
+    let ah = (regs.rax >> 8) as u8;
+    let err: Option<u16> = match ah {
+        0x00 | 0x4C => {
+            let status = if ah == 0 { 0 } else { regs.rax as u8 };
+            if dos.exec_parent.as_ref().is_some_and(|parent| parent.child_psp == dos.current_psp)
+                && let Some(parent) = dos.exec_parent.take()
+            {
+                dos.last_child_exit_status = u16::from(status);
+                return exec_return(machine, kt, dos, regs, parent, /*preserve_pm_env=*/false);
+            }
+            if return_to_psp_parent(machine, dos, regs, u16::from(status), None) {
+                return thread::KernelAction::Done;
+            }
+            return thread::KernelAction::Exit(i32::from(status));
+        }
+        0x31 => return terminate_resident(machine, kt, dos, regs, regs.rdx as u16),
+        0x4B => return exec_program(machine, kt, dos, regs),
+        0x4D => {
+            regs.rax = (regs.rax & !0xFFFF) | dos.last_child_exit_status as u64;
+            return thread::KernelAction::Done;
+        }
+        0x38 => 'country: {
+            if regs.rdx as u16 == 0xffff { break 'country Some(1); }
+            let country = match regs.rax as u8 { 0xff => regs.rbx as u16, n => u16::from(n) };
+            let profile = if country == 0 { Some(lib::locale::current()) } else { lib::locale::by_country(country) };
+            let Some(profile) = profile else { break 'country Some(2); };
+            let addr = seg_offset(dos, regs, regs.ds as u16, regs.rdx as u32) as usize;
+            let data = crate::kernel::locale::dos_country(profile, lib::codepage::current_codepage().id);
+            machine.copy_to(addr as u64, &data);
+            machine.write::<u32>((addr + 0x12) as u64, ControlSlot::CountryUpcase.rm_far_ptr());
+            regs.rbx = (regs.rbx & !0xFFFF) | u64::from(profile.country);
+            regs.rax = (regs.rax & !0xFFFF) | u64::from(profile.country);
+            None
+        }
+        0x66 => match regs.rax as u8 {
+            0x01 => {
+                regs.rbx = (regs.rbx & !0xffff) | u64::from(lib::codepage::current_codepage().id);
+                regs.rdx = (regs.rdx & !0xffff) | u64::from(lib::locale::system_oem());
+                None
+            }
+            0x02 => {
+                let id = regs.rbx as u16;
+                match lib::codepage::codepage(id) {
+                    Some(page) if page.id == lib::codepage::current_codepage().id => None,
+                    Some(page) if super::bios::video::install_codepage_font(machine, bios_display, dos, page) => {
+                        lib::codepage::select_codepage(id);
+                        publish_locale_to_dll(machine);
+                        None
+                    }
+                    _ => Some(0x26),
+                }
+            }
+            _ => Some(1),
+        },
+        _ => Some(1),
+    };
+    if let Some(code) = err {
+        regs.rax = (regs.rax & !0xFFFF) | u64::from(code);
+        machine.write::<u16>(dos_abi::DLL_LAST_ERROR_ADDR as u64, code);
+        regs.set_flag32(eflags::CF_FLAG);
+    } else {
+        regs.clear_flag32(eflags::CF_FLAG);
+    }
+    thread::KernelAction::Done
+}
 
 /// Park the guest at its mode-appropriate SLOT_RESUME for a blocking wait.
 /// Forces virtual IF so the IRQ that's

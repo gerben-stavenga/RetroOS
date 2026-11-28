@@ -397,13 +397,11 @@ fn extra_vfs_path(path: &[u8]) -> Option<(u8, &[u8])> {
 pub struct DfsState {
     cwd: [Vec<u8>; 12],
     current_drive: u8,
-    pub lfn_searches: lfn::Searches,
 }
 
 impl DfsState {
     pub const fn new() -> Self {
-        Self { cwd: [const { Vec::new() }; 12], current_drive: b'C',
-            lfn_searches: lfn::Searches::new() }
+        Self { cwd: [const { Vec::new() }; 12], current_drive: b'C' }
     }
 
     fn drive_slot(drive: u8) -> Option<usize> {
