@@ -1108,9 +1108,128 @@ fn handle_int2f(
 
 const SYS_READ: u32 = 3;
 const SYS_WRITE: u32 = 4;
+const SYS_CLOSE: u32 = 6;
 const SYS_LSEEK: u32 = 19;
+const SYS_DUP: u32 = 41;
 const SYS_FCNTL: u32 = 55;
+const SYS_DUP2: u32 = 63;
+const SYS_MUNMAP: u32 = 91;
+const SYS_FSTAT: u32 = 108;
+const SYS_FSYNC: u32 = 118;
 const SYS_CLOCK_GETTIME: u32 = 265;
+const SYS_FUTIMENS: u32 = 320;
+
+const NULL_FILE_HANDLE: u32 = 99;
+const EMS_DEVICE_HANDLE: u32 = 0xFE;
+const MAX_DOS_FDS: u32 = 128;
+
+/// Unmap a fast-file slot in Ring 3 via `SYS_MUNMAP` (syncing dirty pos if `sync_pos`).
+fn unmap_fast_file_slot(h: u32, sync_pos: bool) {
+    if h < 3 || h >= FAST_FILE_MAX {
+        return;
+    }
+    let slot = FAST_FILE_TABLE + h * 16;
+    let f = unsafe { flat_read_u32(slot + 12) };
+    if f & 1 == 0 {
+        return;
+    }
+    if sync_pos && (f & 2 != 0) {
+        let pos = unsafe { flat_read_u32(slot + 8) };
+        let _ = os_syscall3(SYS_LSEEK, h, pos, 0);
+    }
+    let base_va = unsafe { flat_read_u32(slot) };
+    let size = unsafe { flat_read_u32(slot + 4) };
+    if base_va != 0 && size != 0 {
+        let _ = os_syscall3(SYS_MUNMAP, base_va, size, 0);
+    }
+    unsafe {
+        flat_write_u32(slot, 0);
+        flat_write_u32(slot + 4, 0);
+        flat_write_u32(slot + 8, 0);
+        flat_write_u32(slot + 12, 0);
+    }
+}
+
+#[inline]
+fn psp_set_jft(idx: u32, val: u8) -> bool {
+    let psp_seg = unsafe { flat_read_u16(DLL_CURRENT_PSP_ADDR) } as u32;
+    let base = psp_seg << 4;
+    let max_files = unsafe { flat_read_u16(base + 0x32) } as u32;
+    if idx >= max_files {
+        return false;
+    }
+    let off = unsafe { flat_read_u16(base + 0x34) } as u32;
+    let seg = unsafe { flat_read_u16(base + 0x36) } as u32;
+    let jft_addr = (seg << 4) + off;
+    unsafe { flat_write_u8(jft_addr + idx, val) };
+    true
+}
+
+#[inline]
+fn sft_clear_entry(handle: u32) {
+    let lol = unsafe { flat_read_u32(DLL_LOL_ADDR) };
+    let sft_off = unsafe { flat_read_u16(lol + 4) } as u32;
+    let sft_seg = unsafe { flat_read_u16(lol + 6) } as u32;
+    let sft_addr = (sft_seg << 4) + sft_off;
+    let count = unsafe { flat_read_u16(sft_addr + 4) } as u32;
+    if handle < count {
+        // SFT header is 6 bytes; each SftEntry is 59 bytes, refcount at +0.
+        unsafe { flat_write_u16(sft_addr + 6 + handle * 59, 0) };
+    }
+}
+
+fn bda_time_of_day() -> (u8, u8, u8, u8) {
+    let ticks = unsafe { flat_read_u32(BDA_TICK_COUNT) } as u64;
+    let total_centis = ticks.saturating_mul(65_536).saturating_mul(100) / 1_193_182;
+    let total_secs = total_centis / 100;
+    (
+        ((total_secs / 3600) % 24) as u8,
+        ((total_secs / 60) % 60) as u8,
+        (total_secs % 60) as u8,
+        (total_centis % 100) as u8,
+    )
+}
+
+fn local_unix_to_dos_datetime(local: u32) -> (u16, u16) {
+    const DOS_EPOCH: u32 = 315_532_800; // 1980-01-01T00:00:00
+    if local < DOS_EPOCH {
+        return (0, 0);
+    }
+    let (year, month, day, _) = unix_to_dos_date(local);
+    if !(1980..=2107).contains(&year) {
+        return (0, 0);
+    }
+    let secs = local % 86_400;
+    let dos_date = ((year as u32 - 1980) << 9) | ((month as u32) << 5) | (day as u32);
+    let dos_time = ((secs / 3600) << 11) | (((secs % 3600) / 60) << 5) | ((secs % 60) / 2);
+    (dos_time as u16, dos_date as u16)
+}
+
+fn dos_datetime_to_local_unix(time: u16, date: u16) -> Option<u32> {
+    let year = 1980u32 + ((date >> 9) & 0x7F) as u32;
+    let month = ((date >> 5) & 0x0F) as u32;
+    let day = (date & 0x1F) as u32;
+    let hour = ((time >> 11) & 0x1F) as u32;
+    let minute = ((time >> 5) & 0x3F) as u32;
+    let second = ((time & 0x1F) as u32) * 2;
+    if month == 0 || month > 12 || day == 0 || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    const MONTH_DAYS: [u32; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let leap = (year % 4 == 0) && (year % 100 != 0 || year % 400 == 0);
+    let max_day = MONTH_DAYS[(month - 1) as usize] + u32::from(month == 2 && leap);
+    if day > max_day {
+        return None;
+    }
+    let month_adj = month.wrapping_sub(3);
+    let carry = u32::from(month_adj > month);
+    let adj_year = year + 4800 - carry;
+    let month_days = ((month_adj + carry * 12) * 62_719 + 769) >> 11;
+    let leap_days = adj_year / 4 - adj_year / 100 + adj_year / 400;
+    let days = adj_year * 365 + leap_days + month_days + day - 1 - 2_472_632;
+    days.checked_mul(86_400)?
+        .checked_add(hour * 3600 + minute * 60 + second)
+}
 
 /// Invoke the RetroOS kernel's generic OS syscall (`int3` from flat `USER_CS`).
 #[inline(always)]
@@ -1741,6 +1860,156 @@ fn handle_dos_int21(
                 *edx = (*edx & !0xFFFF) | ((pos >> 16) & 0xFFFF);
                 *eax = (*eax & !0xFFFF) | (pos & 0xFFFF);
                 *flags &= !EFLAGS_CF;
+            }
+            true
+        }
+        // AH=3Eh: Close file handle (BX=handle) via `SYS_CLOSE`.
+        0x3E => {
+            let h = *ebx & 0xFFFF;
+            unmap_fast_file_slot(h, false);
+            if h == NULL_FILE_HANDLE || h == EMS_DEVICE_HANDLE {
+                let _ = psp_set_jft(h, 0xFF);
+                *flags &= !EFLAGS_CF;
+                return true;
+            }
+            let rc = os_syscall3(SYS_CLOSE, h, 0, 0);
+            if rc < 0 {
+                *eax = (*eax & !0xFFFF) | errno_to_dos(rc) as u32;
+                *flags |= EFLAGS_CF;
+            } else {
+                if rc > 0 {
+                    sft_clear_entry(h);
+                }
+                let _ = psp_set_jft(h, 0xFF);
+                *flags &= !EFLAGS_CF;
+            }
+            true
+        }
+        // AH=44h: IOCTL (AL=07h: output status -> ready).
+        0x44 => {
+            if (*eax & 0xFF) == 0x07 {
+                *eax = (*eax & !0xFF) | 0xFF;
+                *flags &= !EFLAGS_CF;
+                true
+            } else {
+                false
+            }
+        }
+        // AH=45h: Duplicate file handle (BX=handle) via `SYS_DUP`.
+        0x45 => {
+            let src = *ebx & 0xFFFF;
+            unmap_fast_file_slot(src, true);
+            let new_fd = os_syscall3(SYS_DUP, src, 0, 0);
+            if new_fd < 0 {
+                *eax = (*eax & !0xFFFF) | errno_to_dos(new_fd) as u32;
+                *flags |= EFLAGS_CF;
+            } else if !psp_set_jft(new_fd as u32, new_fd as u8) {
+                let _ = os_syscall3(SYS_CLOSE, new_fd as u32, 0, 0);
+                *eax = (*eax & !0xFFFF) | 4; // EMFILE
+                *flags |= EFLAGS_CF;
+            } else {
+                *eax = (*eax & !0xFFFF) | (new_fd as u32 & 0xFFFF);
+                *flags &= !EFLAGS_CF;
+            }
+            true
+        }
+        // AH=46h: Force duplicate file handle (BX=src, CX=dst) via `SYS_DUP2`.
+        0x46 => {
+            let src = *ebx & 0xFFFF;
+            let dst = *ecx & 0xFFFF;
+            if dst >= MAX_DOS_FDS {
+                *eax = (*eax & !0xFFFF) | 6;
+                *flags |= EFLAGS_CF;
+                return true;
+            }
+            if dst != src {
+                let psp_seg = unsafe { flat_read_u16(DLL_CURRENT_PSP_ADDR) } as u32;
+                let max_files = unsafe { flat_read_u16((psp_seg << 4) + 0x32) } as u32;
+                if dst >= max_files {
+                    *eax = (*eax & !0xFFFF) | 6;
+                    *flags |= EFLAGS_CF;
+                    return true;
+                }
+                unmap_fast_file_slot(src, true);
+                unmap_fast_file_slot(dst, false);
+            }
+            let rc = os_syscall3(SYS_DUP2, src, dst, 0);
+            if rc < 0 {
+                *eax = (*eax & !0xFFFF) | errno_to_dos(rc) as u32;
+                *flags |= EFLAGS_CF;
+            } else {
+                if dst != src {
+                    sft_clear_entry(dst);
+                    let _ = psp_set_jft(dst, dst as u8);
+                }
+                *flags &= !EFLAGS_CF;
+            }
+            true
+        }
+        // AH=51h / AH=62h: Get current PSP (VM86: 0 traps via `DLL_CURRENT_PSP_ADDR`).
+        0x51 | 0x62 => {
+            if is_vm86 {
+                let psp = unsafe { flat_read_u16(DLL_CURRENT_PSP_ADDR) } as u32;
+                *ebx = (*ebx & !0xFFFF) | psp;
+                *flags &= !EFLAGS_CF;
+                true
+            } else {
+                false // PM needs psp_cache selector lookup
+            }
+        }
+        // AH=57h: Get/Set File Date and Time (AL=0 get, AL=1 set, BX=handle).
+        0x57 => {
+            let al = (*eax & 0xFF) as u8;
+            let h = *ebx & 0xFFFF;
+            if al == 0 {
+                let mut st = [0u32; 2];
+                let rc = os_syscall3(SYS_FSTAT, h, st.as_mut_ptr() as u32, 0);
+                let (time, date) = if rc == 0 && st[1] != 0 {
+                    local_unix_to_dos_datetime(st[1])
+                } else {
+                    let mut ts = [0u32; 2];
+                    let _ = os_syscall3(SYS_CLOCK_GETTIME, 0, ts.as_mut_ptr() as u32, 0);
+                    let (year, month, day, _) = unix_to_dos_date(ts[0]);
+                    let (hour, min, sec, _) = bda_time_of_day();
+                    let t = ((hour as u16) << 11) | ((min as u16) << 5) | ((sec as u16) / 2);
+                    let d = ((year.saturating_sub(1980)) << 9) | ((month as u16) << 5) | (day as u16);
+                    (t, d)
+                };
+                *ecx = (*ecx & !0xFFFF) | time as u32;
+                *edx = (*edx & !0xFFFF) | date as u32;
+                *flags &= !EFLAGS_CF;
+                true
+            } else if al == 1 {
+                let rc = match dos_datetime_to_local_unix(*ecx as u16, *edx as u16) {
+                    Some(local) => os_syscall3(SYS_FUTIMENS, h, local, 0),
+                    None => -22,
+                };
+                if rc == 0 {
+                    *flags &= !EFLAGS_CF;
+                } else {
+                    *eax = (*eax & !0xFFFF) | errno_to_dos(rc) as u32;
+                    *flags |= EFLAGS_CF;
+                }
+                true
+            } else {
+                *eax = (*eax & !0xFFFF) | 1;
+                *flags |= EFLAGS_CF;
+                true
+            }
+        }
+        // AH=68h / AH=6Ah: Commit / Flush file via `SYS_FSYNC`.
+        0x68 | 0x6A => {
+            let h = *ebx & 0xFFFF;
+            let rc = if h == NULL_FILE_HANDLE {
+                0
+            } else {
+                os_syscall3(SYS_FSYNC, h, 0, 0)
+            };
+            if rc == 0 {
+                *flags &= !EFLAGS_CF;
+            } else {
+                *eax = (*eax & !0xFFFF) | errno_to_dos(rc) as u32;
+                *flags |= EFLAGS_CF;
             }
             true
         }

@@ -11,14 +11,22 @@ pub const SYS_READ: u32 = 3;
 pub const SYS_WRITE: u32 = 4;
 pub const SYS_CLOSE: u32 = 6;
 pub const SYS_LSEEK: u32 = 19;
+pub const SYS_DUP: u32 = 41;
 pub const SYS_FCNTL: u32 = 55;
+pub const SYS_DUP2: u32 = 63;
+pub const SYS_MUNMAP: u32 = 91;
+pub const SYS_FSTAT: u32 = 108;
+pub const SYS_FSYNC: u32 = 118;
 pub const SYS_CLOCK_GETTIME: u32 = 265;
+pub const SYS_FUTIMENS: u32 = 320;
 
 const F_SETLK: u32 = 6;
 const F_UNLCK: u16 = 2;
 
+const EBADF: i32 = -9;
 const ENODEV: i32 = -19;
 const EINVAL: i32 = -22;
+const EMFILE: i32 = -24;
 const ENOSYS: i32 = -38;
 
 fn is_vfs_fd<A: crate::Core>(kt: &thread::KernelThread<A>, fd: i32) -> bool {
@@ -26,6 +34,17 @@ fn is_vfs_fd<A: crate::Core>(kt: &thread::KernelThread<A>, fd: i32) -> bool {
         .ok()
         .and_then(|i| kt.fds.get(i))
         .is_some_and(|k| matches!(k, thread::FdKind::Vfs(_)))
+}
+
+fn dup_source_kind<A: crate::Core>(kt: &thread::KernelThread<A>, fd: usize) -> Option<thread::FdKind> {
+    if fd >= thread::MAX_DOS_FDS {
+        return None;
+    }
+    match kt.fds[fd] {
+        thread::FdKind::None if fd <= 2 => Some(thread::FdKind::ConsoleOut),
+        thread::FdKind::None => None,
+        k => Some(k),
+    }
 }
 
 /// Handle a generic OS syscall issued via `int3` (`0xCC`) from flat `USER_CS`.
@@ -103,7 +122,20 @@ pub fn dispatch<A: crate::Core>(
                 if err < 0 && total == 0 { err } else { total as i32 }
             }
         }
-        SYS_CLOSE => crate::kernel::vfs::close(a1 as i32, &mut kt.fds),
+        SYS_CLOSE => {
+            let fd = a1 as usize;
+            if fd < thread::MAX_DOS_FDS
+                && (matches!(kt.fds[fd], thread::FdKind::Vfs(_))
+                    || kt.fds[fd] == thread::FdKind::ConsoleOut)
+            {
+                kt.close_fd(fd);
+                1 // closed an active descriptor
+            } else if fd <= 2 {
+                0 // unredirected stdio: no-op
+            } else {
+                EBADF
+            }
+        }
         SYS_LSEEK => {
             let fd = a1 as i32;
             if !is_vfs_fd(kt, fd) {
@@ -111,6 +143,76 @@ pub fn dispatch<A: crate::Core>(
             } else {
                 crate::kernel::vfs::seek(fd, a2 as i32, a3 as i32, &kt.fds)
             }
+        }
+        SYS_DUP => {
+            let src = a1 as usize;
+            match (
+                dup_source_kind(kt, src),
+                kt.alloc_fd(3).filter(|&fd| fd < thread::MAX_DOS_FDS),
+            ) {
+                (Some(kind), Some(new_fd)) => {
+                    if let thread::FdKind::Vfs(h) = kind {
+                        crate::kernel::vfs::add_vfs_ref(h);
+                    }
+                    kt.fds[new_fd] = kind;
+                    new_fd as i32
+                }
+                (Some(_), None) => EMFILE,
+                (None, _) => EBADF,
+            }
+        }
+        SYS_DUP2 => {
+            let src = a1 as usize;
+            let dst = a2 as usize;
+            match dup_source_kind(kt, src) {
+                Some(kind) if dst < thread::MAX_DOS_FDS => {
+                    if dst != src {
+                        kt.close_fd(dst);
+                        if let thread::FdKind::Vfs(h) = kind {
+                            crate::kernel::vfs::add_vfs_ref(h);
+                        }
+                        kt.fds[dst] = kind;
+                    }
+                    dst as i32
+                }
+                _ => EBADF,
+            }
+        }
+        SYS_MUNMAP => {
+            let addr = a1 as usize;
+            let len = a2 as usize;
+            let end = addr.saturating_add(len);
+            if (addr & 0xFFF) != 0 || addr < 0x10_0000 || end > 0xBF00_0000 {
+                EINVAL
+            } else {
+                let pages = len.div_ceil(4096);
+                if pages > 0 {
+                    crate::kernel::memory::reset(machine, addr / 4096, pages);
+                }
+                0
+            }
+        }
+        SYS_FSTAT => {
+            let fd = a1 as i32;
+            let dst = a2 as u64;
+            if !is_vfs_fd(kt, fd) {
+                ENODEV
+            } else {
+                let size = crate::kernel::vfs::file_size(fd, &kt.fds);
+                let mtime_local = match crate::kernel::vfs::handle_mtime(fd, &kt.fds) {
+                    Some(unix) if unix != 0 => crate::kernel::clock::unix_to_local(unix),
+                    _ => 0,
+                };
+                machine.write::<u32>(dst, size);
+                machine.write::<u32>(dst + 4, mtime_local);
+                0
+            }
+        }
+        SYS_FSYNC => crate::kernel::vfs::flush(a1 as i32, &kt.fds),
+        SYS_FUTIMENS => {
+            let fd = a1 as i32;
+            let unix = crate::kernel::clock::local_to_unix(a2);
+            crate::kernel::vfs::set_handle_mtime(fd, unix, &kt.fds)
         }
         SYS_FCNTL => {
             let fd = a1 as i32;
