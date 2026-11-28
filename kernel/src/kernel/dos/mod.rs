@@ -1854,10 +1854,6 @@ fn dos_contains_block<A: crate::Core>(machine: &mut A, dos: &DosState<A>, seg: u
     dos_abi::mcb::contains_block(&CoreMcbMem(machine), dos.heap_base_seg, seg)
 }
 
-fn dos_range_owned_by<A: crate::Core>(machine: &mut A, dos: &DosState<A>, owner: u16, child: u16, top: u16) -> bool {
-    dos_abi::mcb::range_owned_by(&CoreMcbMem(machine), dos.heap_base_seg, owner, child, top)
-}
-
 /// Descriptor state at a client #GP: which selectors were loaded, what they
 /// actually covered, and where the Voodoo aperture sits — enough to say
 /// whether the faulting address was simply past a limit. First few only: a

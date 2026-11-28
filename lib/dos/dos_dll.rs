@@ -2159,6 +2159,16 @@ fn handle_dos_int21(
             }
             true
         }
+        // AH=50h: Set current PSP (VM86: 0 traps via `DLL_CURRENT_PSP_ADDR`).
+        0x50 => {
+            if is_vm86 {
+                unsafe { flat_write_u16(DLL_CURRENT_PSP_ADDR, (*ebx & 0xFFFF) as u16) };
+                *flags &= !EFLAGS_CF;
+                true
+            } else {
+                false // PM needs psp_cache reverse lookup
+            }
+        }
         // AH=51h / AH=62h: Get current PSP (VM86: 0 traps via `DLL_CURRENT_PSP_ADDR`).
         0x51 | 0x62 => {
             if is_vm86 {
@@ -2169,6 +2179,64 @@ fn handle_dos_int21(
             } else {
                 false // PM needs psp_cache selector lookup
             }
+        }
+        // AH=55h: Create child PSP (DX=child seg, SI=top of mem) — pure MCB+PSP (0 traps!).
+        0x55 => {
+            let child = (*edx & 0xFFFF) as u16;
+            let top = (*esi & 0xFFFF) as u16;
+            let parent_seg = unsafe { flat_read_u16(DLL_CURRENT_PSP_ADDR) };
+            let parent_base = (parent_seg as u32) << 4;
+            let lol = unsafe { flat_read_u32(DLL_LOL_ADDR) };
+            let head = unsafe { flat_read_u16(lol.wrapping_sub(2)) };
+            let mem = FlatMcbMem;
+            let is_psp = unsafe {
+                flat_read_u8(parent_base) == 0xCD && flat_read_u8(parent_base + 1) == 0x20
+            };
+            let allocated = head != 0
+                && dos_abi::mcb::range_owned_by(&mem, head, parent_seg, child, top);
+            if !is_psp || !allocated || top < child.saturating_add(0x10) || top > 0xA000 {
+                *eax = (*eax & !0xFFFF) | 9;
+                *flags |= EFLAGS_CF;
+                return true;
+            }
+            let child_base = (child as u32) << 4;
+            unsafe {
+                // Copy parent's 256-byte PSP to child.
+                for k in 0..256u32 {
+                    flat_write_u8(child_base + k, flat_read_u8(parent_base + k));
+                }
+                flat_write_u16(child_base + 0x02, top);
+                flat_write_u32(child_base + 0x0A, flat_read_u32(0x22 * 4));
+                flat_write_u32(child_base + 0x0E, flat_read_u32(0x23 * 4));
+                flat_write_u32(child_base + 0x12, flat_read_u32(0x24 * 4));
+                flat_write_u16(child_base + 0x16, parent_seg);
+                for k in 0..20u32 {
+                    flat_write_u8(child_base + 0x18 + k, 0xFF);
+                }
+                let parent_max = flat_read_u16(parent_base + 0x32).min(20) as u32;
+                let pj_off = flat_read_u16(parent_base + 0x34) as u32;
+                let pj_seg = flat_read_u16(parent_base + 0x36) as u32;
+                let pj_addr = (pj_seg << 4).wrapping_add(pj_off);
+                if parent_max != 0 && pj_addr <= 0x100000 - parent_max {
+                    for k in 0..parent_max {
+                        flat_write_u8(child_base + 0x18 + k, flat_read_u8(pj_addr + k));
+                    }
+                }
+                flat_write_u16(child_base + 0x32, 20);
+                flat_write_u16(child_base + 0x34, 0x0018);
+                flat_write_u16(child_base + 0x36, child);
+                // Previous PSP pointer at +38h, empty default FCBs at +5Ch and +6Ch.
+                flat_write_u32(child_base + 0x38, (parent_seg as u32) << 16);
+                for fcb_off in [0x5Cu32, 0x6Cu32] {
+                    flat_write_u8(child_base + fcb_off, 0);
+                    for k in 1..12u32 {
+                        flat_write_u8(child_base + fcb_off + k, b' ');
+                    }
+                }
+                flat_write_u16(DLL_CURRENT_PSP_ADDR, child);
+            }
+            *flags &= !EFLAGS_CF;
+            true
         }
         // AH=57h: Get/Set File Date and Time (AL=0 get, AL=1 set, BX=handle).
         0x57 => {

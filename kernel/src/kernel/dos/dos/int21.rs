@@ -7,7 +7,7 @@ use crate::kernel::dos::seg_offset;
 use super::{DosSuspension, ResumeEntry};
 use super::console::{buffered_input_resume, dos_putchar};
 use super::exec::{exec_program, exec_return, return_to_psp_parent, terminate_resident};
-use super::lowmem::{ControlSlot, Psp};
+use super::lowmem::ControlSlot;
 
 #[path = "lfn.rs"]
 mod lfn;
@@ -31,6 +31,8 @@ pub(super) fn int_21h<A: crate::Core>(
     suspension: &mut Option<DosSuspension<A>>,
 ) -> thread::KernelAction {
     super::lowmem::sync_dfs_from_dll(machine, &mut dos.dfs);
+    let dll_psp = machine.read::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64);
+    if dll_psp != 0 { dos.current_psp = dll_psp; }
     let ah = (regs.rax >> 8) as u8;
     let exit = match ah {
         // AH=0x01: STDIN read with echo. Blocks; echoes the char.
@@ -209,48 +211,6 @@ pub(super) fn int_21h<A: crate::Core>(
             };
             regs.rbx = (regs.rbx & !0xFFFF) | bx as u64;
             DosExit::Ok
-        }
-        // AH=55h: create a child PSP in caller-allocated memory. DOS copies
-        // the current PSP, takes INT 22h/23h/24h from the IVT, initializes an
-        // inline inherited handle table, and makes DX the current PSP.
-        0x55 => {
-            let child = regs.rdx as u16;
-            let top = regs.rsi as u16;
-            let parent_seg = dos.current_psp;
-            let parent = machine.read::<Psp>((Psp::base(parent_seg)) as u64);
-            let allocated = crate::kernel::dos::dos_range_owned_by(machine, dos, parent_seg, child, top);
-            if parent.int_20 != [0xCD, 0x20] || !allocated
-                || top < child.saturating_add(0x10) || top > 0xA000
-            {
-                DosExit::Error(9)
-            } else {
-                let mut psp = parent;
-                psp.top_of_mem = top;
-                psp.parent_psp = parent_seg;
-                psp._terminate_addr = machine.read::<u32>(0x22 * 4);
-                psp._ctrl_break_addr = machine.read::<u32>(0x23 * 4);
-                psp._critical_err = machine.read::<u32>(0x24 * 4);
-                psp.max_files = 20;
-                psp.jft_far_off = 0x18;
-                psp.jft_far_seg = child;
-                psp.jft.fill(0xFF);
-                let parent_jft = Psp::jft_addr(machine, parent_seg);
-                let inherited = usize::from(parent.max_files.min(20));
-                if inherited != 0 && parent_jft <= 0x100000 - inherited {
-                    machine.copy_from(parent_jft as u64, &mut psp.jft[..inherited]);
-                }
-                // PSP:38h is the previous-PSP pointer; each child starts
-                // with two empty default FCBs rather than its parent's FCBs.
-                psp._reserved_38[..4].copy_from_slice(&(u32::from(parent_seg) << 16).to_le_bytes());
-                for offset in [0x5C - 0x38, 0x6C - 0x38] {
-                    psp._reserved_38[offset] = 0;
-                    psp._reserved_38[offset + 1..offset + 12].fill(b' ');
-                }
-                Psp::store(machine, child, psp);
-                dos.current_psp = child;
-                machine.write::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64, child);
-                DosExit::Ok
-            }
         }
         0x71 => {
             let res = lfn::dispatch(machine, kt, dos, regs);

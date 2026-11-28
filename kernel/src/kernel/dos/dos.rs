@@ -219,6 +219,8 @@ fn dispatch_kernel_syscall<A: crate::Core>(
     regs: &mut Regs,
     vector: u8,
 ) -> (thread::KernelAction, Option<DosSuspension<A>>) {
+    let dll_psp = machine.read::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64);
+    if dll_psp != 0 { dos.current_psp = dll_psp; }
     let mut suspension = None;
     let action = match vector {
         0x08 => thread::KernelAction::Done, // timer — handled via VM86 IRQ reflect path
@@ -457,6 +459,8 @@ pub(super) fn pmdos_int21_handler<A: crate::Core>(machine: &mut A, bios_display:
     } else { [0u64; 7] };
 
     let al_in = regs.rax as u8;
+    let dll_psp = machine.read::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64);
+    if dll_psp != 0 { dos.current_psp = dll_psp; }
     let mut suspension = None;
     let action = int_21h(machine, bios_display, kt, dos, regs, &mut suspension);
 
