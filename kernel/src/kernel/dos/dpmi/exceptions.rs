@@ -189,13 +189,17 @@ pub(in crate::kernel::dos) fn dispatch_dpmi_exception<A: crate::Core>(machine: &
     // fault uses an explicit 0213H handler or the real-mode IVT, including
     // when it occurs inside a client's 0300H/0301H/0302H call.
     let from_vm86 = regs.mode() == crate::UserMode::VM86;
+    let read_exc = |tbl: u32, n: usize| -> (u16, u32) {
+        let addr = (tbl + (n as u32) * 8) as u64;
+        (machine.read::<u16>(addr + 4), machine.read::<u32>(addr))
+    };
     let (handler_sel, handler_off) = if (exc_num as usize) < 32 {
         let n = exc_num as usize;
         if from_vm86 {
-            dpmi.rm_exc_vectors[n]
+            read_exc(dos_abi::DLL_RM_EXC_VECTORS_ADDR, n)
         } else {
-            let v10 = dpmi.pm_exc_vectors[n];
-            if v10 != (0, 0) { v10 } else { dpmi.exc_vectors[n] }
+            let v10 = read_exc(dos_abi::DLL_PM_EXC_VECTORS_ADDR, n);
+            if v10 != (0, 0) { v10 } else { read_exc(dos_abi::DLL_EXC_VECTORS_ADDR, n) }
         }
     } else {
         (0, 0)

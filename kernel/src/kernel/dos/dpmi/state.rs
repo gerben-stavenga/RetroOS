@@ -26,15 +26,6 @@ pub(super) const CLIENT_CS_LDT_IDX: usize = 16;
 pub(super) const CLIENT_DS_LDT_IDX: usize = 17;
 pub(super) const CLIENT_SS_LDT_IDX: usize = 19;
 
-/// Processor exception-vector namespace exposed by DPMI services 0202H/0203H
-/// and 0210H..0213H: vectors 00H through 1FH, including CPU-reserved slots.
-pub(super) const NUM_EXCEPTION_VECTORS: usize = 32;
-
-pub(super) fn exception_index(vector: u8) -> Option<usize> {
-    let index = usize::from(vector);
-    (index < NUM_EXCEPTION_VECTORS).then_some(index)
-}
-
 /// Per-thread DPMI state (heap-allocated, attached to Thread.dpmi).
 /// The LDT and `pm_vectors` live on `DosState` — always allocated at thread
 /// init — so DPMI entry/exit doesn't have to (re)allocate them. See
@@ -45,21 +36,6 @@ pub struct DpmiState {
     /// First address offered to this client. Suspended parent allocations and
     /// EMS backing remain owned by the common manager and cannot overlap it.
     pub(in crate::kernel::dos) mem_start: u32,
-    /// DPMI 0.9 exception handler vectors (set via INT 31h/0203H).
-    /// Applies to protected-mode faults only; serves as the fallback when
-    /// the protected-mode 1.0 table below has slot (0, 0).
-    pub(super) exc_vectors: [(u16, u32); NUM_EXCEPTION_VECTORS],
-    /// DPMI 1.0 protected-mode exception handler vectors (set via
-    /// INT 31h/0212H). Consulted first when a fault originated in PM
-    /// (`from_vm86 == false`); takes precedence over the 0.9 fallback.
-    pub(super) pm_exc_vectors: [(u16, u32); NUM_EXCEPTION_VECTORS],
-    /// DPMI 1.0 real-mode exception handler vectors (set via INT
-    /// 31h/0213H). Consulted first when a fault originated in VM86
-    /// (`from_vm86 == true`); otherwise the real-mode IVT is used.
-    /// Per DPMI 1.0 §6.1.4 the handler runs in PM with an implied
-    /// mode switch — the selector:offset is a PM target, not a real
-    /// segment:offset.
-    pub(super) rm_exc_vectors: [(u16, u32); NUM_EXCEPTION_VECTORS],
     /// Client mode bit-width as declared at INT 2F/1687h → entry point.
     /// Determines the operand size used for FAR CALL/INT frames the client
     /// places on its own stack (4 vs 8 bytes for CALL FAR, 6 vs 12 bytes for
@@ -90,9 +66,6 @@ impl DpmiState {
         Self {
             memory_owner,
             mem_start,
-            exc_vectors: [(0, 0); NUM_EXCEPTION_VECTORS],
-            pm_exc_vectors: [(0, 0); NUM_EXCEPTION_VECTORS],
-            rm_exc_vectors: [(0, 0); NUM_EXCEPTION_VECTORS],
             client_use32: false,
             saved_rm_psp: 0,
             saved_rm_env: 0,
@@ -104,19 +77,5 @@ impl DpmiState {
 
     pub(in crate::kernel::dos) fn memory_owner(&self) -> u32 {
         self.memory_owner
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::exception_index;
-
-    #[test]
-    fn exception_vector_namespace_includes_reserved_cpu_slots() {
-        assert_eq!(exception_index(0x00), Some(0x00));
-        assert_eq!(exception_index(0x0f), Some(0x0f));
-        assert_eq!(exception_index(0x1f), Some(0x1f));
-        assert_eq!(exception_index(0x20), None);
-        assert_eq!(exception_index(0xff), None);
     }
 }

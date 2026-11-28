@@ -24,9 +24,10 @@ use core::arch::{asm, naked_asm};
 use dos_abi::{
     DLL_ALLOC_STRATEGY_ADDR, DLL_CB_DEPTH_ADDR, DLL_CB_RET_OFF, DLL_CB_STACK_ADDR,
     DLL_CB_TABLE_ADDR, DLL_CDROM_HEADER_ADDR, DLL_CODEPAGE_ADDR, DLL_COUNTRY_DATA_ADDR,
-    DLL_COUNTRY_ID_ADDR, DLL_CURRENT_PSP_ADDR, DLL_DTA_ADDR, DLL_HAS_EXEC_PARENT_ADDR,
-    DLL_INDOS_FLAG_ADDR, DLL_LOL_ADDR, DLL_OEM_CODEPAGE_ADDR, DLL_PSP_CACHE_ADDR,
-    DLL_PSP_CACHE_SLOTS, DLL_RETF32_OFF as DPMI_RETF32_OFF, DLL_SP_ADDR, DLL_UMB_LINK_ADDR,
+    DLL_COUNTRY_ID_ADDR, DLL_CURRENT_PSP_ADDR, DLL_DTA_ADDR, DLL_EXC_VECTORS_ADDR,
+    DLL_HAS_EXEC_PARENT_ADDR, DLL_INDOS_FLAG_ADDR, DLL_LOL_ADDR, DLL_OEM_CODEPAGE_ADDR,
+    DLL_PM_EXC_VECTORS_ADDR, DLL_PSP_CACHE_ADDR, DLL_PSP_CACHE_SLOTS,
+    DLL_RETF32_OFF as DPMI_RETF32_OFF, DLL_RM_EXC_VECTORS_ADDR, DLL_SP_ADDR, DLL_UMB_LINK_ADDR,
     DLL_VERIFY_FLAG_ADDR, DPMI_ACTIVE_FRAME, DPMI_CLIENT_USE32, DPMI_FORCED_TF, DPMI_JMP_OFF,
     DPMI_JMP_SEL, DPMI_RM_SP, DPMI_TOGGLE_STACK_TOP, FAST_FILE_MAX, FAST_FILE_TABLE,
     HOST_STACK_PM16_SEL, HOST_STACK_PM32_SEL, LOW_MEM_SEL, MAX_CALLBACKS, PM_VECTORS,
@@ -3439,6 +3440,54 @@ fn dpmi_int31(frame: &mut TrapFrame, client_ss: u16, raw_esp: u32) -> u32 {
             let ivt_entry = ((frame.ecx & 0xFFFF) << 16) | (frame.edx & 0xFFFF);
             unsafe { flat_write_u32(v * 4, ivt_entry) };
             frame.eflags &= !EFLAGS_CF;
+            0
+        }
+        0x0202 | 0x0210 | 0x0211 => {
+            let exc = (frame.ebx & 0xFF) as u32;
+            if exc < 32 {
+                let tbl = match ax {
+                    0x0202 => DLL_EXC_VECTORS_ADDR,
+                    0x0210 => DLL_PM_EXC_VECTORS_ADDR,
+                    _ => DLL_RM_EXC_VECTORS_ADDR,
+                };
+                let off = unsafe { flat_read_u32(tbl + exc * 8) };
+                let sel = unsafe { flat_read_u16(tbl + exc * 8 + 4) };
+                frame.ecx = (frame.ecx & !0xFFFF) | sel as u32;
+                frame.edx = off;
+                frame.eflags &= !EFLAGS_CF;
+            } else {
+                if ax != 0x0202 {
+                    frame.eax = (frame.eax & !0xFFFF) | 0x8021;
+                }
+                frame.eflags |= EFLAGS_CF;
+            }
+            0
+        }
+        0x0203 | 0x0212 | 0x0213 => {
+            let exc = (frame.ebx & 0xFF) as u32;
+            if exc < 32 {
+                let tbl = match ax {
+                    0x0203 => DLL_EXC_VECTORS_ADDR,
+                    0x0212 => DLL_PM_EXC_VECTORS_ADDR,
+                    _ => DLL_RM_EXC_VECTORS_ADDR,
+                };
+                let use32 = unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
+                let off = if ax == 0x0203 && !use32 {
+                    frame.edx & 0xFFFF
+                } else {
+                    frame.edx
+                };
+                unsafe {
+                    flat_write_u32(tbl + exc * 8, off);
+                    flat_write_u16(tbl + exc * 8 + 4, (frame.ecx & 0xFFFF) as u16);
+                }
+                frame.eflags &= !EFLAGS_CF;
+            } else {
+                if ax != 0x0203 {
+                    frame.eax = (frame.eax & !0xFFFF) | 0x8021;
+                }
+                frame.eflags |= EFLAGS_CF;
+            }
             0
         }
         0x0204 => {

@@ -324,6 +324,12 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
         dos_abi::DLL_CB_TABLE_ADDR as u64,
         &[0u8; dos_abi::MAX_CALLBACKS * 16],
     );
+    let mut suspended_exc_tables = [0u8; dos_abi::DLL_EXC_TABLES_SIZE];
+    machine.copy_from(dos_abi::DLL_EXC_VECTORS_ADDR as u64, &mut suspended_exc_tables);
+    machine.copy_to(
+        dos_abi::DLL_EXC_VECTORS_ADDR as u64,
+        &[0u8; dos_abi::DLL_EXC_TABLES_SIZE],
+    );
     let suspended_pm_rm_vector_shadow = core::mem::replace(
         &mut dos.pm_rm_vector_shadow,
         [(0, 0, 0); 256],
@@ -379,6 +385,7 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
         ldt_alloc: suspended_ldt_alloc,
         psp_cache: suspended_psp_cache,
         cb_table: suspended_cb_table,
+        exc_tables: suspended_exc_tables,
         pm_rm_vector_shadow: suspended_pm_rm_vector_shadow,
         pm_dos: suspended_pm_dos,
         locked_stack: suspended_locked_stack,
@@ -577,6 +584,7 @@ pub(super) fn exec_return<A: crate::Core>(machine: &mut A, kt: &mut thread::Kern
         dos.ldt_alloc = parent.ldt_alloc;
         machine.copy_to(dos_abi::DLL_PSP_CACHE_ADDR as u64, &parent.psp_cache);
         machine.copy_to(dos_abi::DLL_CB_TABLE_ADDR as u64, &parent.cb_table);
+        machine.copy_to(dos_abi::DLL_EXC_VECTORS_ADDR as u64, &parent.exc_tables);
         dos.pm_rm_vector_shadow = parent.pm_rm_vector_shadow;
         dos.pm_dos = parent.pm_dos;
         dos.pc.locked_stack = parent.locked_stack;

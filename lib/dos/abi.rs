@@ -155,6 +155,12 @@ pub const DLL_DRIVE_FLAG_IMMUTABLE: u8 = 1 << 3;
 /// Each slot: ASCIIZ uppercase backslash path without drive or leading/trailing `\`.
 pub const DLL_DRIVE_CWDS_ADDR: u32 = DOS_DLL_DATA_BASE + 0x900;
 pub const DLL_DRIVE_CWD_STRIDE: u32 = 64;
+/// DPMI processor exception handler tables (`0xBF80_0C00..0xBF80_0EFF`, 768 bytes):
+/// 3 tables × 32 vectors × 8 bytes `[off: u32, sel: u16, _pad: u16]`.
+pub const DLL_EXC_VECTORS_ADDR: u32 = DOS_DLL_DATA_BASE + 0x0C00;
+pub const DLL_PM_EXC_VECTORS_ADDR: u32 = DOS_DLL_DATA_BASE + 0x0D00;
+pub const DLL_RM_EXC_VECTORS_ADDR: u32 = DOS_DLL_DATA_BASE + 0x0E00;
+pub const DLL_EXC_TABLES_SIZE: usize = 3 * 32 * 8;
 
 /// Fixed `LowMem` addresses (linear `< 0x1000`, accessed directly in `USER_DS`).
 pub const PM_VECTORS: u32 = 0x0500;

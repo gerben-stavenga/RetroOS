@@ -26,7 +26,7 @@ pub(in crate::kernel::dos) mod vif;
 pub(in crate::kernel::dos) use self::vif::DbResult;
 mod state;
 pub(in crate::kernel::dos) use self::state::{DpmiState, LDT_ENTRIES, LOW_MEM_SEL, PSP_SEL};
-use self::state::{exception_index, CLIENT_CS_LDT_IDX, CLIENT_DS_LDT_IDX, CLIENT_SS_LDT_IDX, LOW_MEM_LDT_IDX, PSP_LDT_IDX};
+use self::state::{CLIENT_CS_LDT_IDX, CLIENT_DS_LDT_IDX, CLIENT_SS_LDT_IDX, LOW_MEM_LDT_IDX, PSP_LDT_IDX};
 mod descriptors;
 pub(in crate::kernel::dos) use self::descriptors::{desc_base, desc_limit, install_kernel_ldt_slots, valid_ldt_selector_idx};
 use self::descriptors::{alloc_ldt, idx_to_sel, make_code_desc_ex, make_data_desc_ex, sel_to_idx};
@@ -187,107 +187,14 @@ pub(super) fn dpmi_api<A: crate::Core>(machine: &mut A, dos: &mut thread::DosSta
 }
 
 fn dpmi_api_inner<A: crate::Core>(_machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs) -> thread::KernelAction {
-    let dpmi = match dos.dpmi.as_mut() {
-        Some(d) => d,
-        None => {
-            crate::compact_println!("DPMI: INT 31h from client but no DPMI state!");
-            regs.set_flag32(eflags::CF_FLAG);
-            return thread::KernelAction::Done;
-        }
-    };
+    if dos.dpmi.is_none() {
+        crate::compact_println!("DPMI: INT 31h from client but no DPMI state!");
+        regs.set_flag32(eflags::CF_FLAG);
+        return thread::KernelAction::Done;
+    }
 
     let ax = regs.rax as u16;
     match ax {
-        // AX=0202h — Get Processor Exception Handler Vector
-        // BL = exception number (00H-1FH), including CPU-reserved slots.
-        0x0202 => {
-            let exc = regs.rbx as u8;
-            if let Some(index) = exception_index(exc) {
-                let (sel, off) = dpmi.exc_vectors[index];
-                regs.rcx = (regs.rcx & !0xFFFF) | sel as u64;
-                regs.rdx = (regs.rdx & !0xFFFFFFFF) | off as u64;
-                regs.clear_flag32(eflags::CF_FLAG);
-            } else {
-                regs.set_flag32(eflags::CF_FLAG);
-            }
-        }
-        // AX=0203h — Set Processor Exception Handler Vector
-        // BL = exception number (00H-1FH), CX:EDX = selector:offset.
-        0x0203 => {
-            let exc = regs.rbx as u8;
-            if let Some(index) = exception_index(exc) {
-                // 16-bit client: DX only — EDX-high is stale (cf. 0205/0303).
-                let off = if dpmi.client_use32 { regs.rdx as u32 } else { regs.rdx as u16 as u32 };
-                dpmi.exc_vectors[index] = (regs.rcx as u16, off);
-                dos_trace!("[DPMI] 0203 set exception {:02X} = {:04X}:{:08X}",
-                    exc, regs.rcx as u16, off);
-                regs.clear_flag32(eflags::CF_FLAG);
-            } else {
-                regs.set_flag32(eflags::CF_FLAG);
-            }
-        }
-        // AX=0210h — Get Extended Processor Exception Handler Vector (PM)
-        // BL = exception number (00H-1FH). Returns CX:(E)DX = selector:offset
-        // of the 1.0 PM handler.
-        0x0210 => {
-            let exc = regs.rbx as u8;
-            if let Some(index) = exception_index(exc) {
-                let (sel, off) = dpmi.pm_exc_vectors[index];
-                regs.rcx = (regs.rcx & !0xFFFF) | sel as u64;
-                regs.rdx = (regs.rdx & !0xFFFFFFFF) | off as u64;
-                regs.clear_flag32(eflags::CF_FLAG);
-            } else {
-                regs.rax = 0x8021;
-                regs.set_flag32(eflags::CF_FLAG);
-            }
-        }
-        // AX=0211h — Get Extended Processor Exception Handler Vector (RM)
-        // BL = exception number (00H-1FH). Returns CX:(E)DX = selector:offset
-        // of the 1.0 RM handler (PM target — host does implied mode switch).
-        0x0211 => {
-            let exc = regs.rbx as u8;
-            if let Some(index) = exception_index(exc) {
-                let (sel, off) = dpmi.rm_exc_vectors[index];
-                regs.rcx = (regs.rcx & !0xFFFF) | sel as u64;
-                regs.rdx = (regs.rdx & !0xFFFFFFFF) | off as u64;
-                regs.clear_flag32(eflags::CF_FLAG);
-            } else {
-                regs.rax = 0x8021;
-                regs.set_flag32(eflags::CF_FLAG);
-            }
-        }
-        // AX=0212h — Set Extended Processor Exception Handler Vector (PM)
-        // BL = exception number (00H-1FH), CX:(E)DX = handler. Installs into
-        // the PM-origin table, leaving the 0.9 slot (exc_vectors) untouched
-        // so it remains the fallback for vectors without a 1.0 handler.
-        0x0212 => {
-            let exc = regs.rbx as u8;
-            if let Some(index) = exception_index(exc) {
-                dpmi.pm_exc_vectors[index] = (regs.rcx as u16, regs.rdx as u32);
-                dos_trace!("[DPMI] 0212 set PM exception {:02X} = {:04X}:{:08X}",
-                    exc, regs.rcx as u16, regs.rdx as u32);
-                regs.clear_flag32(eflags::CF_FLAG);
-            } else {
-                regs.rax = 0x8021;
-                regs.set_flag32(eflags::CF_FLAG);
-            }
-        }
-        // AX=0213h — Set Extended Processor Exception Handler Vector (RM)
-        // BL = exception number (00H-1FH), CX:(E)DX = handler (PM target).
-        // Installs into the RM-origin table; host does an implied mode switch
-        // to PM to invoke the handler when a VM86-origin fault hits.
-        0x0213 => {
-            let exc = regs.rbx as u8;
-            if let Some(index) = exception_index(exc) {
-                dpmi.rm_exc_vectors[index] = (regs.rcx as u16, regs.rdx as u32);
-                dos_trace!("[DPMI] 0213 set RM exception {:02X} = {:04X}:{:08X}",
-                    exc, regs.rcx as u16, regs.rdx as u32);
-                regs.clear_flag32(eflags::CF_FLAG);
-            } else {
-                regs.rax = 0x8021;
-                regs.set_flag32(eflags::CF_FLAG);
-            }
-        }
         // AX=0900h — Get and Disable Virtual Interrupt State
         // Returns: AL = previous state (1=enabled, 0=disabled)
         0x0900 => {
