@@ -199,7 +199,6 @@ pub struct DosState<A: crate::Core> {
     /// DOS File System wrapper — sole DOS↔VFS translator.
     /// Tracks cwd in DOS form (uppercase, backslashes, no drive/root).
     pub dfs: dfs::DfsState,
-    pub dos_blocks: alloc::vec::Vec<DosMemBlock>,
 
     /// PMDOS infrastructure — always present, independent of whether a DPMI
     /// client has entered. Hosts the LDT (with kernel-owned slots populated
@@ -279,13 +278,6 @@ pub struct SuspendedCall<A: crate::Core> {
     pub return_frame: DosReturnFrame,
 }
 
-#[derive(Clone, Copy)]
-pub struct DosMemBlock {
-    pub seg: u16,
-    pub paras: u16,
-    pub owner: u16,
-}
-
 /// Allocate a zero-filled LDT on the heap. 64KB; we use a `vec![0; N]` route
 /// because `Box::new([0u64; N])` materializes the array on the stack first
 /// and overflows the kernel stack, whereas `vec!` uses the `alloc_zeroed`
@@ -329,7 +321,6 @@ impl<A: crate::Core> DosState<A> {
             fcb_search_drive: 0,
             fcb_search_ext: false,
             dfs: dfs::DfsState::new(),
-            dos_blocks: alloc::vec::Vec::new(),
             ldt,
             ldt_alloc <- init_zeroed(),
             dpmi_phys_next: dpmi::PHYS_MAP_TOP,
@@ -507,7 +498,6 @@ pub struct ExecParent {
     pub heap_base_seg: u16,
     pub psp: u16,
     pub dta: u32,
-    pub dos_blocks: alloc::vec::Vec<DosMemBlock>,
     /// Real-mode IVT entries owned by kernel services. PM parents may have
     /// installed transient hooks into their own address space; the child runs
     /// with clean kernel stubs and normal exits restore the parent view.
@@ -1847,292 +1837,89 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
 // ── Block-allocator helpers used by INT 21h handlers in `dos.rs` ────────
 //
 // Convention (matches real DOS):
-//   - Each block in `dos.dos_blocks` records its data segment, data
-//     paragraph count, and owning PSP. A 1-paragraph MCB header lives at
-//     `block.seg - 1`.
-//   - Total conventional consumption per allocation is `paras + 1`.
-//   - `heap_base_seg` is the seg of the *first MCB* in the chain (i.e.,
-//     the first paragraph available for the chain — everything below is
-//     occupied by the program block, env, system structures).
-//   - The chain extends from `heap_base_seg` up to 0xA000, walkable by
-//     reading [mcb_seg]: sig + owner + paras, then advancing to
-//     `mcb_seg + 1 + paras` for the next MCB.
-//
-// `dos_blocks`, kept in ascending `seg` order, is the source of truth. Guest writes to MCB memory are
-// ignored; every alloc/free/resize/reset re-emits the chain via
-// `sync_mcb_chain`. This keeps the kernel safe from buggy or hostile
-// guests that scribble on MCB memory while still presenting a
-// consistent chain to programs that walk it (extender stubs, MEM-style
-// utilities, TSR detectors).
+// Conventional-memory MCB chain (`[heap_base_seg .. 0xA000)`):
+// The real DOS MCB headers in conventional memory are the single source of
+// truth, shared between Ring-3 `DOS.DLL` (`AH=48h/49h/4Ah/58h`) and the kernel
+// (`EXEC`/Win16) via `dos_abi::mcb`.
 
-/// Mirror `dos.dos_blocks` out as a real DOS Memory Control Block chain
-/// in VM86 memory. Free MCBs are synthesized in the gaps so the chain
-/// walks contiguously from `heap_base_seg` up to 0xA000.
-fn sync_mcb_chain<A: crate::Core>(machine: &mut A, dos: &DosState<A>, _regs: &mut Regs) {
-    // Update the LOL-1 first-MCB pointer. AH=52h returns ES:BX = LOL, and
-    // programs (DOS/4G stubs, MEM utilities) read [LOL - 2] = first MCB
-    // segment to walk the chain head.
-    dos::set_first_mcb_seg(machine, dos.heap_base_seg);
+struct CoreMcbMem<'a, A: crate::Core>(&'a mut A);
 
-    let mut entries: alloc::vec::Vec<(u16, u16, u16)> = alloc::vec::Vec::new();
-
-    let mut walk = dos.heap_base_seg;
-    for block in &dos.dos_blocks {
-        let block_mcb = block.seg.saturating_sub(1);
-        if block_mcb > walk {
-            // Free MCB at walk; data [walk+1, block_mcb), paras=block_mcb-walk-1.
-            let paras = block_mcb - walk - 1;
-            entries.push((walk, 0, paras));
-        }
-        // Owned MCB at block_mcb (= block.seg - 1).
-        entries.push((block_mcb, block.owner, block.paras));
-        walk = block.seg.saturating_add(block.paras);
-    }
-    if walk < 0xA000 {
-        let paras = 0xA000u16 - walk - 1;
-        entries.push((walk, 0, paras));
-    }
-
-    let last_idx = entries.len();
-    for (i, &(mcb_seg, ow, paras)) in entries.iter().enumerate() {
-        let sig = if i + 1 == last_idx { b'Z' } else { b'M' };
-        let addr = (mcb_seg as u32) << 4;
-        machine.write::<u8>(addr as u64, sig);
-        machine.write::<u16>((addr as usize + 1) as u64, ow);
-        machine.write::<u16>((addr as usize + 3) as u64, paras);
-        // Bytes 5..15 are not structural chain fields. In particular, do not
-        // clear them while splitting a block: a caller may have its INT 21h
-        // return frame in the paragraph that becomes the new free MCB. DOS
-        // updates the MCB header in place; callers may rely on the remainder
-        // of that paragraph surviving AH=4Ah.
-    }
-}
-
-fn next_dos_block_limit<A: crate::Core>(dos: &DosState<A>, seg: u16, skip_seg: Option<u16>) -> u16 {
-    for block in &dos.dos_blocks {
-        if Some(block.seg) == skip_seg || block.seg < seg {
-            continue;
-        }
-        return block.seg;
-    }
-    0xA000
+impl<A: crate::Core> dos_abi::mcb::McbMem for CoreMcbMem<'_, A> {
+    #[inline]
+    fn read_u8(&self, linear: u32) -> u8 { self.0.read::<u8>(linear as u64) }
+    #[inline]
+    fn read_u16(&self, linear: u32) -> u16 { self.0.read::<u16>(linear as u64) }
+    #[inline]
+    fn write_u8(&mut self, linear: u32, val: u8) { self.0.write::<u8>(linear as u64, val); }
+    #[inline]
+    fn write_u16(&mut self, linear: u32, val: u16) { self.0.write::<u16>(linear as u64, val); }
 }
 
 /// `heap_seg` = first paragraph past the contiguous run of allocated blocks
-/// starting at `heap_base_seg`. Used for the in-process EXEC fan-out as the
-/// "where does the child's arena start" hint.
-fn sync_heap_seg<A: crate::Core>(dos: &mut DosState<A>) {
-    let mut first_free = dos.heap_base_seg;
-    for block in &dos.dos_blocks {
-        // Block's MCB sits at first_free; data at first_free+1.
-        let next = first_free.saturating_add(1);
-        if block.seg == next {
-            first_free = block.seg.saturating_add(block.paras);
-        } else if block.seg > next {
-            break;
-        }
-    }
-    dos.heap_seg = first_free.min(0xA000);
-}
-
-/// Preserve the address-order invariant shared by allocation, gap discovery,
-/// and guest MCB-chain emission.
-#[inline(never)]
-fn insert_dos_block<A: crate::Core>(dos: &mut DosState<A>, block: DosMemBlock) {
-    let mut lo = 0;
-    let mut hi = dos.dos_blocks.len();
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2;
-        if dos.dos_blocks[mid].seg < block.seg {
-            lo = mid + 1;
-        } else {
-            hi = mid;
-        }
-    }
-    debug_assert!(dos.dos_blocks.get(lo).is_none_or(|next| next.seg != block.seg));
-    dos.dos_blocks.insert(lo, block);
+/// starting at `heap_base_seg`.
+fn sync_heap_seg<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>) {
+    dos.heap_seg = dos_abi::mcb::first_free_after_contiguous(&CoreMcbMem(machine), dos.heap_base_seg);
 }
 
 /// Largest free *data* paragraphs across all gaps + trailing region.
-/// Each gap loses 1 paragraph to MCB overhead. Used by `load_exe` to size a
-/// max-alloc child against the live (non-reset) MCB chain.
-fn largest_dos_block<A: crate::Core>(dos: &DosState<A>) -> u16 {
-    let mut largest_data = 0u16;
-    let mut cur = dos.heap_base_seg;
-    for block in &dos.dos_blocks {
-        let block_mcb = block.seg.saturating_sub(1);
-        if block_mcb > cur {
-            let region = block_mcb - cur;
-            largest_data = largest_data.max(region.saturating_sub(1));
-        }
-        let end = block.seg.saturating_add(block.paras);
-        if end > cur {
-            cur = end;
-        }
-    }
-    if cur < 0xA000 {
-        let region = 0xA000 - cur;
-        largest_data = largest_data.max(region.saturating_sub(1));
-    }
-    largest_data
+fn largest_dos_block<A: crate::Core>(machine: &mut A, dos: &DosState<A>) -> u16 {
+    dos_abi::mcb::largest_free(&mut CoreMcbMem(machine), dos.heap_base_seg)
 }
 
-fn dos_reset_blocks<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, regs: &mut Regs, base_seg: u16) {
+fn dos_reset_blocks<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, _regs: &mut Regs, base_seg: u16) {
     dos.heap_base_seg = base_seg;
     dos.heap_seg = base_seg;
-    dos.dos_blocks.clear();
-    sync_mcb_chain(machine, dos, regs);
+    dos::set_first_mcb_seg(machine, base_seg);
+    dos_abi::mcb::reset(&mut CoreMcbMem(machine), base_seg);
 }
 
-fn current_mcb_owner<A: crate::Core>(dos: &DosState<A>) -> u16 {
-    dos.current_psp
+fn dos_alloc_block<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, _regs: &mut Regs, need: u16) -> Result<u16, u16> {
+    let strategy = machine.read::<u16>(dos_abi::DLL_ALLOC_STRATEGY_ADDR as u64);
+    let res = dos_abi::mcb::alloc(&mut CoreMcbMem(machine), dos.heap_base_seg, dos.current_psp, need, strategy);
+    if res.is_ok() {
+        sync_heap_seg(machine, dos);
+    }
+    res
 }
 
-fn dos_alloc_block<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, regs: &mut Regs, need: u16) -> Result<u16, u16> {
-    // Each alloc consumes 1 MCB paragraph + `need` data paragraphs. Quirk
-    // preserved from pre-MCB code: AH=48 BX=0 silently succeeds without
-    // recording a block (returns the would-be data segment).
-    let total = if need == 0 { 1u16 } else { need.saturating_add(1) };
-    if need != 0 && total < need {
-        return Err(0);
+fn dos_free_block<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, _regs: &mut Regs, seg: u16) -> Result<(), u16> {
+    let res = dos_abi::mcb::free(&mut CoreMcbMem(machine), dos.heap_base_seg, seg);
+    if res.is_ok() {
+        sync_heap_seg(machine, dos);
     }
-
-    let mut cur = dos.heap_base_seg;
-    let mut max_data = 0u16;
-    let owner = current_mcb_owner(dos);
-    let mut allocation = None;
-
-    for block in &dos.dos_blocks {
-        let block_mcb = block.seg.saturating_sub(1);
-        if block_mcb > cur {
-            let region = block_mcb - cur;
-            if region >= total {
-                allocation = Some(cur.saturating_add(1));
-                break;
-            }
-            max_data = max_data.max(region.saturating_sub(1));
-        }
-        cur = block.seg.saturating_add(block.paras);
-    }
-
-    if allocation.is_none() && cur < 0xA000 {
-        let region = 0xA000 - cur;
-        if region >= total {
-            allocation = Some(cur.saturating_add(1));
-        } else {
-            max_data = max_data.max(region.saturating_sub(1));
-        }
-    }
-
-    let Some(data_seg) = allocation else { return Err(max_data) };
-    if need != 0 {
-        insert_dos_block(dos, DosMemBlock { seg: data_seg, paras: need, owner });
-    }
-    sync_heap_seg(dos);
-    sync_mcb_chain(machine, dos, regs);
-    Ok(data_seg)
+    res
 }
 
-fn dos_free_block<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, regs: &mut Regs, seg: u16) -> Result<(), u16> {
-    if let Some(idx) = dos.dos_blocks.iter().position(|b| b.seg == seg) {
-        dos.dos_blocks.remove(idx);
-        sync_heap_seg(dos);
-        sync_mcb_chain(machine, dos, regs);
-        Ok(())
-    } else {
-        Err(9)
-    }
+fn dos_set_program_block_owner<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, _regs: &mut Regs, env_seg: u16, psp_seg: u16, owner: u16) {
+    let mut mem = CoreMcbMem(machine);
+    dos_abi::mcb::set_owner(&mut mem, dos.heap_base_seg, env_seg, owner);
+    dos_abi::mcb::set_owner(&mut mem, dos.heap_base_seg, psp_seg, owner);
 }
 
-fn dos_set_program_block_owner<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, regs: &mut Regs, env_seg: u16, psp_seg: u16, owner: u16) {
-    for block in &mut dos.dos_blocks {
-        if block.seg == env_seg || block.seg == psp_seg {
-            block.owner = owner;
-        }
-    }
-    sync_mcb_chain(machine, dos, regs);
+fn dos_keep_resident_block<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, _regs: &mut Regs, seg: u16, paras: u16, owner: u16) {
+    dos_abi::mcb::keep_resident(&mut CoreMcbMem(machine), dos.heap_base_seg, seg, paras, owner);
+    sync_heap_seg(machine, dos);
 }
 
-fn dos_keep_resident_block<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, regs: &mut Regs, seg: u16, paras: u16, owner: u16) {
-    let paras = paras.min(0xA000u16.saturating_sub(seg));
-    if paras == 0 {
-        sync_mcb_chain(machine, dos, regs);
-        return;
+fn dos_resize_block<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, _regs: &mut Regs, seg: u16, paras: u16) -> Result<(), (u16, u16)> {
+    let res = dos_abi::mcb::resize(&mut CoreMcbMem(machine), dos.heap_base_seg, seg, paras);
+    if res.is_ok() {
+        sync_heap_seg(machine, dos);
     }
-
-    insert_dos_block(dos, DosMemBlock { seg, paras, owner });
-    sync_heap_seg(dos);
-    sync_mcb_chain(machine, dos, regs);
+    res
 }
 
-fn dos_resize_block<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, regs: &mut Regs, seg: u16, paras: u16) -> Result<(), (u16, u16)> {
-    // Some DOS programs (including Volkov Commander) relocate themselves by
-    // enlarging their PSP block, then split its trailing portion into a new
-    // MCB themselves before calling AH=4Ah on that child. Accept only a
-    // structurally valid split wholly inside a block owned by this PSP; this
-    // keeps the kernel's allocation ledger authoritative while supporting
-    // that DOS-compatible MCB operation.
-    if !dos.dos_blocks.iter().any(|block| block.seg == seg)
-        && dos.current_psp != 0
-    {
-        let child_mcb = seg.saturating_sub(1);
-        let child_addr = (child_mcb as usize) << 4;
-        let child_sig = machine.read::<u8>(child_addr as u64);
-        let child_owner = machine.read::<u16>((child_addr + 1) as u64);
-        let child_paras = machine.read::<u16>((child_addr + 3) as u64);
-        let parent = dos.dos_blocks.iter().enumerate().find_map(|(idx, block)| {
-            let end = block.seg as u32 + block.paras as u32;
-            (block.owner == dos.current_psp
-                && seg > block.seg.saturating_add(1)
-                && seg as u32 + child_paras as u32 == end)
-                .then_some((idx, *block))
-        });
-        if let Some((idx, parent)) = parent {
-            let parent_mcb = parent.seg.saturating_sub(1);
-            let parent_addr = (parent_mcb as usize) << 4;
-            let parent_sig = machine.read::<u8>(parent_addr as u64);
-            let parent_owner = machine.read::<u16>((parent_addr + 1) as u64);
-            let parent_paras = machine.read::<u16>((parent_addr + 3) as u64);
-            let left_paras = seg.saturating_sub(parent.seg).saturating_sub(1);
-            let child_end = seg as u32 + child_paras as u32;
-            let expected_child_sig = if child_end >= 0xA000 { b'Z' } else { b'M' };
-            if parent_sig == b'M'
-                && parent_owner == parent.owner
-                && parent_paras == left_paras
-                && child_sig == expected_child_sig
-                && child_owner == parent.owner
-                && child_paras != 0
-            {
-                dos.dos_blocks[idx].paras = left_paras;
-                insert_dos_block(dos, DosMemBlock {
-                    seg, paras: child_paras, owner: parent.owner,
-                });
-                sync_heap_seg(dos);
-                sync_mcb_chain(machine, dos, regs);
-            }
-        }
-    }
+fn dos_free_by_owner<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, owner: u16) {
+    dos_abi::mcb::free_by_owner(&mut CoreMcbMem(machine), dos.heap_base_seg, owner);
+    sync_heap_seg(machine, dos);
+}
 
-    if let Some(idx) = dos.dos_blocks.iter().position(|b| b.seg == seg) {
-        // Block resize: data must end before next block's MCB (or at 0xA000
-        // if no next block).
-        let next_limit = next_dos_block_limit(dos, seg, Some(seg));
-        let max = if next_limit < 0xA000 {
-            next_limit.saturating_sub(seg).saturating_sub(1)
-        } else {
-            next_limit.saturating_sub(seg)
-        };
-        if paras <= max {
-            dos.dos_blocks[idx].paras = paras;
-            sync_heap_seg(dos);
-            sync_mcb_chain(machine, dos, regs);
-            Ok(())
-        } else {
-            Err((8, max))
-        }
-    } else {
-        Err((9, 0))
-    }
+fn dos_contains_block<A: crate::Core>(machine: &mut A, dos: &DosState<A>, seg: u16) -> bool {
+    dos_abi::mcb::contains_block(&CoreMcbMem(machine), dos.heap_base_seg, seg)
+}
+
+fn dos_range_owned_by<A: crate::Core>(machine: &mut A, dos: &DosState<A>, owner: u16, child: u16, top: u16) -> bool {
+    dos_abi::mcb::range_owned_by(&CoreMcbMem(machine), dos.heap_base_seg, owner, child, top)
 }
 
 /// Descriptor state at a client #GP: which selectors were loaded, what they
@@ -2266,6 +2053,7 @@ pub(crate) fn new_win16<A: crate::Core>(machine: &mut A, psp: u16) -> alloc::box
     let unix = crate::kernel::clock::rtc_unix_timestamp().unwrap_or(315532800);
     dos.host_clock = Some((u64::from(crate::kernel::clock::unix_to_local(unix)), machine.now()));
     dos.current_psp = psp;
+    machine.write::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64, psp);
     let dta = (u32::from(psp) << 4) + 0x80;
     dos.dta = dta;
     machine.write::<u32>(dos_abi::DLL_DTA_ADDR as u64, dta);
@@ -2310,7 +2098,7 @@ pub(crate) fn win16_memory<A: crate::Core>(machine: &mut A, dos: &mut DosState<A
 {
     let mut regs = Regs::empty();
     if op == 0 { return 1; } // new_win16 already installed the DOS memory image.
-    if op == 4 { return u32::from(largest_dos_block(dos)) * 16; }
+    if op == 4 { return u32::from(largest_dos_block(machine, dos)) * 16; }
     let paras = match bytes.checked_add(15).map(|n| n / 16).and_then(|n| u16::try_from(n).ok()) {
         Some(n) => n, None => return if op == 3 { u32::MAX } else { 0 },
     };

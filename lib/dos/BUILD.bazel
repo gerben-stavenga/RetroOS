@@ -7,8 +7,9 @@ package(default_visibility = ["//visibility:public"])
 # Shared no_std ABI constants between kernel, DOS.DLL, and BIOS.ROM.
 rust_library(
     name = "dos_abi",
-    srcs = ["abi.rs"],
+    srcs = ["abi.rs", "mcb.rs"],
     crate_name = "dos_abi",
+    crate_root = "abi.rs",
     edition = "2024",
     rustc_flags = [
         "-Crelocation-model=static",

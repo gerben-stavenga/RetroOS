@@ -7,6 +7,8 @@
 
 #![no_std]
 
+pub mod mcb;
+
 /// Flat Ring-3 GDT selectors (base 0, limit 4 GiB, D/B=1).
 pub const USER_CS: u16 = 0x23;
 pub const USER_DS: u16 = 0x2B;
@@ -37,6 +39,12 @@ pub const DLL_VERIFY_FLAG_ADDR: u32 = DOS_DLL_DATA_BASE + 0x0C;
 pub const DLL_LOL_ADDR: u32 = DOS_DLL_DATA_BASE + 0x10;
 /// Current DOS DTA linear address (`INT 21h AH=1Ah/2Fh`).
 pub const DLL_DTA_ADDR: u32 = DOS_DLL_DATA_BASE + 0x14;
+/// Current DOS PSP segment (`INT 21h AH=50h/51h/62h`, MCB owner for `AH=48h`).
+pub const DLL_CURRENT_PSP_ADDR: u32 = DOS_DLL_DATA_BASE + 0x18;
+/// DOS allocation strategy (`INT 21h AH=58h AL=00h/01h`).
+pub const DLL_ALLOC_STRATEGY_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1A;
+/// DOS UMB link state (`INT 21h AH=58h AL=02h/03h`).
+pub const DLL_UMB_LINK_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1C;
 
 /// Ring-3 fast-file table in `DOS.DLL` private RW state (`0xBF80_0100..0xBF80_02FF`).
 /// 32 handles × 16 bytes: `[base_va: u32, size: u32, pos: u32, flags: u32]`.

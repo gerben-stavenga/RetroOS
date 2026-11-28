@@ -18,14 +18,27 @@
 
 use core::arch::{asm, naked_asm};
 use dos_abi::{
-    DLL_CDROM_HEADER_ADDR, DLL_DTA_ADDR, DLL_INDOS_FLAG_ADDR, DLL_LOL_ADDR,
-    DLL_RETF32_OFF as DPMI_RETF32_OFF, DLL_SP_ADDR, DLL_VERIFY_FLAG_ADDR, DPMI_ACTIVE_FRAME,
-    DPMI_CLIENT_USE32, DPMI_FORCED_TF, DPMI_JMP_OFF, DPMI_JMP_SEL, DPMI_RM_SP,
-    DPMI_TOGGLE_STACK_TOP, FAST_FILE_MAX, FAST_FILE_TABLE, LOW_MEM_SEL, PM_VECTORS,
-    ROM_CTRL_DPMI_ENTRY_OFF, ROM_CTRL_XMS_OFF, ROM_FROM_DLL_16_OFF, ROM_RAW_PM_TO_RM_OFF,
-    ROM_RAW_RM_TO_PM_OFF, ROM_RETF16_OFF, ROM_RM_CALL_16_OFF, ROM_SEG, ROM_SEL, ROM_VEC_OFF,
-    USER_CS, USER_DS, USER_INT_SEL,
+    DLL_ALLOC_STRATEGY_ADDR, DLL_CDROM_HEADER_ADDR, DLL_CURRENT_PSP_ADDR, DLL_DTA_ADDR,
+    DLL_INDOS_FLAG_ADDR, DLL_LOL_ADDR, DLL_RETF32_OFF as DPMI_RETF32_OFF, DLL_SP_ADDR,
+    DLL_UMB_LINK_ADDR, DLL_VERIFY_FLAG_ADDR, DPMI_ACTIVE_FRAME, DPMI_CLIENT_USE32, DPMI_FORCED_TF,
+    DPMI_JMP_OFF, DPMI_JMP_SEL, DPMI_RM_SP, DPMI_TOGGLE_STACK_TOP, FAST_FILE_MAX, FAST_FILE_TABLE,
+    LOW_MEM_SEL, PM_VECTORS, ROM_CTRL_DPMI_ENTRY_OFF, ROM_CTRL_XMS_OFF, ROM_FROM_DLL_16_OFF,
+    ROM_RAW_PM_TO_RM_OFF, ROM_RAW_RM_TO_PM_OFF, ROM_RETF16_OFF, ROM_RM_CALL_16_OFF, ROM_SEG,
+    ROM_SEL, ROM_VEC_OFF, USER_CS, USER_DS, USER_INT_SEL,
 };
+
+struct FlatMcbMem;
+
+impl dos_abi::mcb::McbMem for FlatMcbMem {
+    #[inline(always)]
+    fn read_u8(&self, linear: u32) -> u8 { unsafe { flat_read_u8(linear) } }
+    #[inline(always)]
+    fn read_u16(&self, linear: u32) -> u16 { unsafe { flat_read_u16(linear) } }
+    #[inline(always)]
+    fn write_u8(&mut self, linear: u32, val: u8) { unsafe { flat_write_u8(linear, val) } }
+    #[inline(always)]
+    fn write_u16(&mut self, linear: u32, val: u16) { unsafe { flat_write_u16(linear, val) } }
+}
 
 /// Fixed BDA low-memory addresses (accessed directly via flat pointers in `USER_DS`).
 const BDA_KB_FLAGS: u32 = 0x0417;
@@ -1280,6 +1293,94 @@ fn handle_dos_int21(
             }
             _ => {
                 *eax = (*eax & !0xFF) | 0xFF;
+                true
+            }
+        },
+        // AH=48h: Allocate conventional memory block (BX=paragraphs) -> AX=seg.
+        0x48 => {
+            let lol = unsafe { flat_read_u32(DLL_LOL_ADDR) };
+            let first_mcb = unsafe { flat_read_u16(lol.wrapping_sub(2)) };
+            if first_mcb == 0 || first_mcb >= dos_abi::mcb::CONV_MEM_TOP {
+                return false;
+            }
+            let owner = unsafe { flat_read_u16(DLL_CURRENT_PSP_ADDR) };
+            let strategy = unsafe { flat_read_u16(DLL_ALLOC_STRATEGY_ADDR) };
+            let mut mem = FlatMcbMem;
+            match dos_abi::mcb::alloc(&mut mem, first_mcb, owner, (*ebx & 0xFFFF) as u16, strategy) {
+                Ok(seg) => {
+                    *eax = (*eax & !0xFFFF) | seg as u32;
+                    *flags &= !EFLAGS_CF;
+                }
+                Err(avail) => {
+                    *ebx = (*ebx & !0xFFFF) | avail as u32;
+                    *eax = (*eax & !0xFFFF) | 8;
+                    *flags |= EFLAGS_CF;
+                }
+            }
+            true
+        }
+        // AH=49h: Free conventional memory block (ES=segment).
+        0x49 => {
+            let lol = unsafe { flat_read_u32(DLL_LOL_ADDR) };
+            let first_mcb = unsafe { flat_read_u16(lol.wrapping_sub(2)) };
+            if first_mcb == 0 || first_mcb >= dos_abi::mcb::CONV_MEM_TOP {
+                return false;
+            }
+            let mut mem = FlatMcbMem;
+            match dos_abi::mcb::free(&mut mem, first_mcb, *es) {
+                Ok(()) => *flags &= !EFLAGS_CF,
+                Err(err) => {
+                    *eax = (*eax & !0xFFFF) | err as u32;
+                    *flags |= EFLAGS_CF;
+                }
+            }
+            true
+        }
+        // AH=4Ah: Resize conventional memory block (ES=segment, BX=new paras).
+        0x4A => {
+            let lol = unsafe { flat_read_u32(DLL_LOL_ADDR) };
+            let first_mcb = unsafe { flat_read_u16(lol.wrapping_sub(2)) };
+            if first_mcb == 0 || first_mcb >= dos_abi::mcb::CONV_MEM_TOP {
+                return false;
+            }
+            let mut mem = FlatMcbMem;
+            match dos_abi::mcb::resize(&mut mem, first_mcb, *es, (*ebx & 0xFFFF) as u16) {
+                Ok(()) => *flags &= !EFLAGS_CF,
+                Err((err, max)) => {
+                    *ebx = (*ebx & !0xFFFF) | max as u32;
+                    *eax = (*eax & !0xFFFF) | err as u32;
+                    *flags |= EFLAGS_CF;
+                }
+            }
+            true
+        }
+        // AH=58h: Get/Set allocation strategy & UMB link state.
+        0x58 => match (*eax & 0xFF) as u8 {
+            0x00 => {
+                let s = unsafe { flat_read_u16(DLL_ALLOC_STRATEGY_ADDR) } as u32;
+                *eax = (*eax & !0xFFFF) | s;
+                *flags &= !EFLAGS_CF;
+                true
+            }
+            0x01 => {
+                unsafe { flat_write_u16(DLL_ALLOC_STRATEGY_ADDR, (*ebx & 0xFFFF) as u16) };
+                *flags &= !EFLAGS_CF;
+                true
+            }
+            0x02 => {
+                let u = unsafe { flat_read_u16(DLL_UMB_LINK_ADDR) } as u32;
+                *eax = (*eax & !0xFFFF) | u;
+                *flags &= !EFLAGS_CF;
+                true
+            }
+            0x03 => {
+                unsafe { flat_write_u16(DLL_UMB_LINK_ADDR, (*ebx & 0xFFFF) as u16) };
+                *flags &= !EFLAGS_CF;
+                true
+            }
+            _ => {
+                *eax = (*eax & !0xFFFF) | 1;
+                *flags |= EFLAGS_CF;
                 true
             }
         },

@@ -1530,6 +1530,7 @@ pub(super) fn int_21h<A: crate::Core>(
                 bx
             };
             dos.current_psp = seg;
+            machine.write::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64, seg);
             DosExit::Ok
         }
         // AH=0x51 / AH=0x62: Get PSP. In PM, return the per-segment
@@ -1554,11 +1555,7 @@ pub(super) fn int_21h<A: crate::Core>(
             let top = regs.rsi as u16;
             let parent_seg = dos.current_psp;
             let parent = machine.read::<Psp>((Psp::base(parent_seg)) as u64);
-            let allocated = dos.dos_blocks.iter().any(|block| {
-                block.owner == parent_seg && block.seg <= child
-                    && u32::from(child) + 0x10 <= u32::from(block.seg) + u32::from(block.paras)
-                    && u32::from(top) <= u32::from(block.seg) + u32::from(block.paras)
-            });
+            let allocated = crate::kernel::dos::dos_range_owned_by(machine, dos, parent_seg, child, top);
             if parent.int_20 != [0xCD, 0x20] || !allocated
                 || top < child.saturating_add(0x10) || top > 0xA000
             {
@@ -1588,6 +1585,7 @@ pub(super) fn int_21h<A: crate::Core>(
                 }
                 Psp::store(machine, child, psp);
                 dos.current_psp = child;
+                machine.write::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64, child);
                 DosExit::Ok
             }
         }

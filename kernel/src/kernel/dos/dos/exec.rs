@@ -253,7 +253,6 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
     let prev = dos.exec_parent.take();
     let parent_heap = dos.heap_seg;
     let parent_heap_base = dos.heap_base_seg;
-    let parent_blocks = dos.dos_blocks.clone();
     let parent_dta = {
         let dll_dta = machine.read::<u32>(dos_abi::DLL_DTA_ADDR as u64);
         if dll_dta != 0 { dll_dta } else { dos.dta }
@@ -281,11 +280,10 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
                 dos.heap_seg = parent_heap;
                 dos.heap_base_seg = parent_heap_base;
                 dos.current_psp = parent_rm_psp;
+                machine.write::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64, parent_rm_psp);
                 dos.dta = parent_dta;
                 machine.write::<u32>(dos_abi::DLL_DTA_ADDR as u64, parent_dta);
                 dos.cpu_pacer = parent_cpu_pacer;
-                dos.dos_blocks = parent_blocks;
-                crate::kernel::dos::sync_mcb_chain(machine, dos, regs);
                 regs.rax = (regs.rax & !0xFFFF) | 11;
                 regs.set_flag32(eflags::CF_FLAG);
                 return thread::KernelAction::Done;
@@ -352,7 +350,6 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
         heap_base_seg: parent_heap_base,
         psp: parent_rm_psp,
         dta: parent_dta,
-        dos_blocks: parent_blocks,
         ivt_vectors: parent_ivt,
         dpmi: suspended_dpmi,
         pm_vectors: suspended_pm_vectors,
@@ -509,10 +506,12 @@ pub(super) fn exec_return<A: crate::Core>(machine: &mut A, kt: &mut thread::Kern
     dos.heap_seg = parent.heap_seg;
     dos.heap_base_seg = parent.heap_base_seg;
     dos.current_psp = parent.psp;
+    machine.write::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64, parent.psp);
     dos.dta = parent.dta;
     machine.write::<u32>(dos_abi::DLL_DTA_ADDR as u64, parent.dta);
-    dos.dos_blocks = parent.dos_blocks;
-    crate::kernel::dos::sync_mcb_chain(machine, dos, regs);
+    if !preserve_pm_env {
+        crate::kernel::dos::dos_free_by_owner(machine, dos, parent.child_psp);
+    }
     if parent.pm_mode && !preserve_pm_env {
         for &(int_num, off, seg) in parent.ivt_vectors.iter() {
             write_u16(machine, 0, (int_num as u32) * 4, off);
@@ -699,6 +698,7 @@ fn populate_program<A: crate::Core>(machine: &mut A, regs: &mut Regs, dos: &mut 
     dos.pc.audio.lock().mpu.configure_from_env(&env, crate::kernel::midi_bank::get());
     init_psp(machine, regs, psp_seg, env_seg, parent.psp_seg);
     dos.current_psp = psp_seg;
+    machine.write::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64, psp_seg);
     dos_set_program_block_owner(machine, dos, regs, env_seg, psp_seg, psp_seg);
 }
 
@@ -776,12 +776,18 @@ pub(in crate::kernel::dos) fn load_exe<A: crate::Core>(machine: &mut A, regs: &m
     // in one contiguous block that never overlaps a still-live parent (e.g.
     // BC's PM CS alias). exec_return drops these blocks when the child exits.
     let env_seg = dos_alloc_block(machine, dos, regs, ENV_PARAS).ok()?;
-    let avail = crate::kernel::dos::largest_dos_block(dos);
+    let avail = crate::kernel::dos::largest_dos_block(machine, dos);
     let base_paras = 0x10u16.saturating_add(load_paras);
     let floor = base_paras.saturating_add(min_extra as u16);
-    if avail < floor { return None; }
+    if avail < floor {
+        let _ = crate::kernel::dos::dos_free_block(machine, dos, regs, env_seg);
+        return None;
+    }
     let prog_paras = base_paras.saturating_add(max_extra as u16).min(avail).max(floor);
-    let psp_seg = dos_alloc_block(machine, dos, regs, prog_paras).ok()?;
+    let Ok(psp_seg) = dos_alloc_block(machine, dos, regs, prog_paras) else {
+        let _ = crate::kernel::dos::dos_free_block(machine, dos, regs, env_seg);
+        return None;
+    };
     let end_seg = psp_seg.wrapping_add(prog_paras);
     populate_program(machine, regs, dos, env_seg, psp_seg, parent, prog_name);
 
@@ -802,7 +808,11 @@ pub(in crate::kernel::dos) fn load_exe<A: crate::Core>(machine: &mut A, regs: &m
     // Apply relocations: each entry is (offset, segment) within the load
     // module. Add load_segment to the 16-bit word at that address.
     let reloc_end = reloc_offset + reloc_count * 4;
-    if reloc_end > data.len() { return None; }
+    if reloc_end > data.len() {
+        let _ = crate::kernel::dos::dos_free_block(machine, dos, regs, psp_seg);
+        let _ = crate::kernel::dos::dos_free_block(machine, dos, regs, env_seg);
+        return None;
+    }
     for i in 0..reloc_count {
         let entry = reloc_offset + i * 4;
         let off = w(entry) as u32;
@@ -860,18 +870,17 @@ pub(super) fn return_to_psp_parent<A: crate::Core>(
     regs.set_sp32(u32::from(sp));
     machine::set_vm86_flags(regs, eflags::IF_FLAG);
     dos.current_psp = child.parent_psp;
+    machine.write::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64, child.parent_psp);
     dos.last_child_exit_status = status;
 
     // AH=55h does not transfer ownership of its caller-allocated PSP block.
     // Only blocks the child subsequently allocated belong to the child.
     if let Some(keep) = resident_paras {
-        if dos.dos_blocks.iter().any(|block| block.seg == child_seg) {
+        if crate::kernel::dos::dos_contains_block(machine, dos, child_seg) {
             let _ = crate::kernel::dos::dos_resize_block(machine, dos, regs, child_seg, keep.max(6));
         }
     } else {
-        dos.dos_blocks.retain(|block| block.owner != child_seg);
-        crate::kernel::dos::sync_heap_seg(dos);
-        crate::kernel::dos::sync_mcb_chain(machine, dos, regs);
+        crate::kernel::dos::dos_free_by_owner(machine, dos, child_seg);
     }
     true
 }
