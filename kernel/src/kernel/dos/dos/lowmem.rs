@@ -28,10 +28,6 @@ pub(super) const LOW_MEM_BASE: u32 = 0x500;
 const NUM_DRIVES: u8 = 12;
 const SFT_ENTRIES: usize = 20;
 
-/// Entries in the PSP's inline Job File Table. AH=67h can replace it with an
-/// allocated external table and update PSP:34h to point there.
-pub(crate) const PSP_JFT_LEN: usize = 20;
-
 /// A handle with no slot in the process's active Job File Table.
 ///
 /// A caller that has just opened, created or duplicated a file must treat this
@@ -97,22 +93,6 @@ impl Psp {
     /// Current capacity of the active JFT.
     pub fn max_files<A: crate::Core>(machine: &mut A, psp_seg: u16) -> u16 {
         machine.read::<u16>((Self::base(psp_seg) + core::mem::offset_of!(Self, max_files)) as u64)
-    }
-
-    /// Segment of an AH=67h-allocated JFT, if the inline table is not active.
-    pub fn external_jft_seg<A: crate::Core>(machine: &mut A, psp_seg: u16) -> Option<u16> {
-        let base = Self::base(psp_seg);
-        let off = machine.read::<u16>((base + core::mem::offset_of!(Self, jft_far_off)) as u64);
-        let seg = machine.read::<u16>((base + core::mem::offset_of!(Self, jft_far_seg)) as u64);
-        if off == 0x0018 && seg == psp_seg { None } else { Some(seg) }
-    }
-
-    /// Select a new active JFT and publish its capacity in the PSP.
-    pub fn set_jft_location<A: crate::Core>(machine: &mut A, psp_seg: u16, count: u16, off: u16, seg: u16) {
-        let base = Self::base(psp_seg);
-        machine.write::<u16>((base + core::mem::offset_of!(Self, max_files)) as u64, count);
-        machine.write::<u16>((base + core::mem::offset_of!(Self, jft_far_off)) as u64, off);
-        machine.write::<u16>((base + core::mem::offset_of!(Self, jft_far_seg)) as u64, seg);
     }
 
     /// Record one entry in the process's active Job File Table.

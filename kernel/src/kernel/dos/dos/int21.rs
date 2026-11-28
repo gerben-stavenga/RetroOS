@@ -23,7 +23,7 @@ use super::files::{
 };
 use super::clock::{dos_to_unix_datetime, unix_to_dos_datetime};
 use super::lowmem::{
-    ControlSlot, INDOS_FLAG_OFFSET, LOW_MEM_BASE, LowMem, PSP_JFT_LEN, Psp,
+    ControlSlot, LOW_MEM_BASE, LowMem, Psp,
     psp_struct_seg, sft_clear, sft_set_file,
 };
 
@@ -178,36 +178,6 @@ pub(super) fn int_21h<A: crate::Core>(
             write_u16(machine, 0, (int_num as u32) * 4 + 2, seg);
             return thread::KernelAction::Done;
         }
-        // AH=0x33: Get/Set Ctrl-Break check state
-        0x33 => {
-            let al = regs.rax as u8;
-            match al {
-                0x00 => {
-                    regs.rdx &= !0xFF; // DL=0: break checking off
-                    DosExit::Ok
-                }
-                0x01 => DosExit::Ok, // set break — accepted but ignored
-                _ => DosExit::Error(1),
-            }
-        }
-        // AH=0x34: Get INDOS Flag pointer — returns ES:BX → byte that is
-        // nonzero while DOS is executing. We're never "in DOS" from the
-        // guest's perspective (kernel services calls synchronously), so
-        // point at a permanently-zero byte inside SYSPSP.
-        0x34 => {
-            if dos.dpmi.is_some() && regs.frame.rflags as u32 & eflags::VM_FLAG == 0 {
-                regs.es = dpmi::LOW_MEM_SEL as u64;
-                // Full 32-bit write: the offset via LOW_MEM_SEL is a linear
-                // address, and PM clients may capture the whole register (LES
-                // EBX). A 16-bit merge leaks the caller's stale high half into
-                // the pointer (DOS/16M saved such a DS:ESI and faulted on it).
-                regs.rbx = ((LOW_MEM_BASE + core::mem::offset_of!(LowMem, boot_psp) as u32) + INDOS_FLAG_OFFSET as u32) as u64;
-            } else {
-                regs.es = ((LOW_MEM_BASE + core::mem::offset_of!(LowMem, boot_psp) as u32) >> 4) as u64;
-                regs.rbx = (regs.rbx & !0xFFFF) | INDOS_FLAG_OFFSET as u64;
-            }
-            return thread::KernelAction::Done;
-        }
         // AH=0x47: Get current directory (DL=drive, DS:SI=64-byte buffer)
         // Returns ASCIIZ path without drive letter or leading backslash
         // DL: 0=default, 1=A, 2=B, 3=C
@@ -250,10 +220,6 @@ pub(super) fn int_21h<A: crate::Core>(
                     regs.set_flag32(eflags::ZF_FLAG); // ZF=1
                 }
             }
-            return thread::KernelAction::Done;
-        }
-        // AH=0x0D: Disk Reset (flush buffers) — no-op on RAM-backed FS
-        0x0D => {
             return thread::KernelAction::Done;
         }
         // AH=0x1A: Set DTA (Disk Transfer Area) address to DS:DX
@@ -621,36 +587,6 @@ pub(super) fn int_21h<A: crate::Core>(
                         DosExit::Ok
                     }
                 }
-                // AL=0x07: Check device output status (BX=handle)
-                0x07 => {
-                    // AL=FFh = ready
-                    regs.rax = (regs.rax & !0xFF) | 0xFF;
-                    DosExit::Ok
-                }
-                // AL=0x08: Check if block device is removable (BL=drive, 0=default,1=A,3=C)
-                0x08 => {
-                    // AX=0 = removable, AX=1 = fixed
-                    let drive = regs.rbx as u8;
-                    let drive = if drive == 0 {
-                        dos.dfs.current_drive_number() + 1
-                    } else {
-                        drive
-                    };
-                    // Removable: A: (1), B: (2), and the CD-ROM D: (4).
-                    regs.rax = (regs.rax & !0xFFFF) | u64::from(!matches!(drive, 1 | 2 | 4));
-                    DosExit::Ok
-                }
-                // AL=0x09: Check if block device is remote (BL=drive)
-                0x09 => {
-                    let drive = regs.rbx as u8;
-                    let drive = if drive == 0 {
-                        dos.dfs.current_drive_number() + 1
-                    } else {
-                        drive
-                    };
-                    regs.rdx = (regs.rdx & !0xFFFF) | if drive == 8 { 0x1000 } else { 0 };
-                    DosExit::Ok
-                }
                 _ => DosExit::Error(1),
             }
         }
@@ -990,95 +926,6 @@ pub(super) fn int_21h<A: crate::Core>(
             }
             return fcb_find(machine, dos, regs, ah);
         }
-        // AH=0x29: Parse filename into FCB (DS:SI=string, ES:DI=FCB)
-        // AL bits: 0=skip leading separators, 1=set drive only if specified,
-        //          2=set filename only if specified, 3=set extension only if specified
-        0x29 => {
-            #[inline(never)]
-            fn parse_fcb<A: crate::Core>(
-                machine: &mut A,
-                dos: &mut thread::DosState<A>,
-                regs: &mut Regs,
-            ) -> thread::KernelAction {
-            let ds_base = seg_offset(dos, regs, regs.ds as u16, 0);
-            let mut si = regs.rsi as u16;
-            let fcb = seg_offset(dos, regs, regs.es as u16, regs.rdi as u32);
-
-            // Skip leading whitespace/separators if bit 0 set
-            let flags = regs.rax as u8;
-            if flags & 1 != 0 {
-                loop {
-                    let ch = machine.read::<u8>((ds_base.wrapping_add(si as u32)) as u64);
-                    if ch == b' ' || ch == b'\t' || ch == b';' || ch == b',' {
-                        si += 1;
-                    } else {
-                        break;
-                    }
-                }
-            }
-
-            // Zero-fill the 11-byte name field in FCB (drive byte at +0, name at +1..+12)
-            machine.copy_to((fcb + 1) as u64, &[b' '; 11]);
-
-            // Check for drive letter (e.g., "C:")
-            let ch0 = machine.read::<u8>((ds_base.wrapping_add(si as u32)) as u64);
-            let ch1 = machine.read::<u8>((ds_base.wrapping_add(si as u32 + 1)) as u64);
-            if ch1 == b':' && ch0.is_ascii_alphabetic() {
-                machine.write::<u8>(fcb as u64, ch0.to_ascii_uppercase() - b'A' + 1);
-                si += 2;
-            } else {
-                machine.write::<u8>(fcb as u64, 0); // default drive
-            }
-
-            // Parse filename (up to 8 chars) into FCB+1
-            let mut pos = 0u32;
-            loop {
-                let ch = machine.read::<u8>((ds_base.wrapping_add(si as u32)) as u64);
-                if ch == b'.' || ch == 0 || ch == b' ' || ch == b'/' || ch == b'\\' || ch == b'\r' { break; }
-                if ch == b'*' {
-                    while pos < 8 { machine.write::<u8>((fcb + 1 + pos) as u64, b'?'); pos += 1; }
-                    si += 1;
-                    break;
-                }
-                if pos < 8 {
-                    machine.write::<u8>((fcb + 1 + pos) as u64, ch.to_ascii_uppercase());
-                    pos += 1;
-                }
-                si += 1;
-            }
-
-            // Parse extension (up to 3 chars) into FCB+9
-            let ch = machine.read::<u8>((ds_base.wrapping_add(si as u32)) as u64);
-            if ch == b'.' {
-                si += 1;
-                pos = 0;
-                loop {
-                    let ch = machine.read::<u8>((ds_base.wrapping_add(si as u32)) as u64);
-                    if ch == 0 || ch == b' ' || ch == b'/' || ch == b'\\' || ch == b'\r' { break; }
-                    if ch == b'*' {
-                        while pos < 3 { machine.write::<u8>((fcb + 9 + pos) as u64, b'?'); pos += 1; }
-                        si += 1;
-                        break;
-                    }
-                    if pos < 3 {
-                        machine.write::<u8>((fcb + 9 + pos) as u64, ch.to_ascii_uppercase());
-                        pos += 1;
-                    }
-                    si += 1;
-                }
-            }
-
-            // Update SI to point past parsed name
-            regs.rsi = (regs.rsi & !0xFFFF) | si as u64;
-            // AL=0: no wildcards, AL=1: wildcards present, AL=0xFF: drive invalid
-            let mut fcb_name = [0u8; 11];
-            machine.copy_from((fcb + 1) as u64, &mut fcb_name);
-            let has_wildcards = fcb_name.contains(&b'?');
-            regs.rax = (regs.rax & !0xFF) | if has_wildcards { 1 } else { 0 };
-            thread::KernelAction::Done
-            }
-            return parse_fcb(machine, dos, regs);
-        }
         // AH=0x4B: EXEC — Load and Execute Program
         // AL=00: load+execute, DS:DX=ASCIIZ filename, ES:BX=param block
         0x4B => {
@@ -1092,14 +939,6 @@ pub(super) fn int_21h<A: crate::Core>(
             regs.rcx = (regs.rcx & !0xFFFF) | year as u64; // CX = year
             regs.rdx = (regs.rdx & !0xFFFF) | ((month as u64) << 8) | day as u64; // DH = month, DL = day
             regs.rax = (regs.rax & !0xFF) | dow as u64; // AL = day of week (0=Sun, 6=Sat)
-            return thread::KernelAction::Done;
-        }
-        // AH=2Bh — Set System Date. Date changes are not supported; DOS
-        // reports failure in AL, rather than through CF/AX. DESQview's
-        // installation probe uses an invalid date (CX='DE', DX='SQ') and
-        // treats any AL other than FFh as an installed multitasker.
-        0x2B => {
-            regs.rax = (regs.rax & !0xFF) | 0xFF;
             return thread::KernelAction::Done;
         }
         // AH=2Ch — Get System Time
@@ -1195,27 +1034,9 @@ pub(super) fn int_21h<A: crate::Core>(
             machine.copy_to(dst as u64, &out[..pos + 1]);
             DosExit::Ok
         }
-        // AH=0x52: Get List of Lists (returns ES:BX → DOS internal structure)
-        // Programs read [ES:BX - 2] WORD = first MCB segment (the chain
-        // head). LOL doesn't need to be paragraph-aligned: ES:BX expresses
-        // any linear address.
-        0x52 => {
-            let lol_addr = LOW_MEM_BASE + core::mem::offset_of!(LowMem, lol) as u32;
-            if dos.dpmi.is_some() && regs.frame.rflags as u32 & eflags::VM_FLAG == 0 {
-                regs.es = dpmi::LOW_MEM_SEL as u64;
-                // Full 32-bit write (see AH=34): the offset is a linear address.
-                regs.rbx = lol_addr as u64;
-            } else {
-                regs.es = (lol_addr >> 4) as u64;
-                regs.rbx = (regs.rbx & !0xFFFF) | (lol_addr & 0xF) as u64;
-            }
-            DosExit::Ok
-        }
-        // VFS volumes do not expose a FAT drive-parameter block. This API
-        // reports failure in AL, rather than the generic CF/AX convention.
-        // Returning AX=1 leaves callers treating stale DS:BX as a valid DPB.
+        // VFS volumes do not expose a FAT drive-parameter block (Win16 compat).
         0x32 => {
-            regs.rax=(regs.rax & !0xff)|0xff;
+            regs.rax = (regs.rax & !0xff) | 0xff;
             DosExit::Ok
         }
         // Allocation information shares the same geometry as free-space queries.
@@ -1312,29 +1133,6 @@ pub(super) fn int_21h<A: crate::Core>(
             return thread::KernelAction::Done;
         }
         // AH=0x37: Get/set switch character. DOS 5+ fixes it at '/' (set is a
-        // no-op). Returning DL='/' is load-bearing: the Borland/Microsoft C
-        // runtime uses '/' as the *path separator* whenever the switch char is
-        // not '/'. A missing/error answer (our old catch-all returned AX=1,CF=1)
-        // made bc.exe emit forward-slash paths everywhere — e.g. the TASM object
-        // spec "OBJ/H_LDIV.OBJ", where TASM parses the "/H" as the help switch
-        // and prints its syntax screen instead of assembling (Wolf3D .PRJ build).
-        0x37 => {
-            match regs.rax as u8 {
-                0x00 => {
-                    regs.rax &= !0xFF;                       // AL=00: success
-                    regs.rdx = (regs.rdx & !0xFF) | b'/' as u64;
-                    DosExit::Ok
-                }
-                0x01 => {
-                    regs.rax &= !0xFF;                       // accept set, no-op
-                    DosExit::Ok
-                }
-                _ => {
-                    regs.rax = (regs.rax & !0xFF) | 0xFF;    // invalid subfunction
-                    return thread::KernelAction::Done;
-                }
-            }
-        }
         // AX=6601h/6602h: query or select the global DOS code page. The
         // display font is installed before byte-to-Unicode conversion changes.
         0x66 => match regs.rax as u8 {
@@ -1356,42 +1154,6 @@ pub(super) fn int_21h<A: crate::Core>(
             }
             _ => DosExit::Error(1),
         },
-        // AH=0x67: Set Handle Count
-        0x67 => {
-            let requested = (regs.rbx as u16) as usize;
-            let psp_seg = psp_struct_seg(dos);
-            // The PSP always has room for its original 20 handles. DOS treats
-            // requests at or below that size as successful no-ops.
-            if requested <= PSP_JFT_LEN {
-                DosExit::Ok
-            } else if requested <= thread::MAX_DOS_FDS {
-                let old_count = Psp::max_files(machine, psp_seg) as usize;
-                let old_addr = Psp::jft_addr(machine, psp_seg);
-                let old_external_seg = Psp::external_jft_seg(machine, psp_seg);
-                let paras = requested.div_ceil(16) as u16;
-
-                match dos_alloc_block(machine, dos, regs, paras) {
-                    Ok(new_seg) => {
-                        let new_addr = (new_seg as usize) << 4;
-                        for i in 0..requested {
-                            machine.write::<u8>((new_addr + i) as u64, 0xFF);
-                        }
-                        for i in 0..old_count.min(requested) {
-                            let entry = machine.read::<u8>((old_addr + i) as u64);
-                            machine.write::<u8>((new_addr + i) as u64, entry);
-                        }
-                        Psp::set_jft_location(machine, psp_seg, requested as u16, 0, new_seg);
-                        if let Some(old_seg) = old_external_seg {
-                            let _ = dos_free_block(machine, dos, regs, old_seg);
-                        }
-                        DosExit::Ok
-                    }
-                    Err(_) => DosExit::Error(8),
-                }
-            } else {
-                DosExit::Error(8) // insufficient memory for an external JFT
-            }
-        }
         // AH=0x41: Delete file (DS:DX=filename)
         0x41 => {
             match resolve_guest_path(
@@ -1405,22 +1167,6 @@ pub(super) fn int_21h<A: crate::Core>(
                 }
                 Err(e) => DosExit::Error(e as u16),
             }
-        }
-        // AH=0x59: Get Extended Error Information
-        0x59 => {
-            // Report the most recent failed DOS call. In particular, FindNext
-            // ends with error 18 (no more files); reporting error 2 instead
-            // makes file managers treat a completed listing as a disk fault.
-            let code = dos.last_dos_error;
-            let (class, action, locus) = match code {
-                0 => (0u16, 0u16, 0u16),
-                2 | 3 => (8, 3, 1),   // item not found; correct input
-                18 => (8, 6, 1),      // no more files; informational
-                _ => (12, 4, 1),      // other error; terminate with cleanup
-            };
-            regs.rbx = (regs.rbx & !0xFFFF) | ((class << 8) | action) as u64;
-            regs.rcx = (regs.rcx & !0xFFFF) | (locus << 8) as u64;
-            DosExit::Ax(code)
         }
         // AH=5Ah: Create temporary file. DS:DX names a directory/prefix; DOS
         // appends a unique 8.3 name in the caller's buffer and returns a handle.
@@ -1474,39 +1220,6 @@ pub(super) fn int_21h<A: crate::Core>(
                 Ok(handle) => DosExit::Ax(handle),
                 Err(-80) => DosExit::Error(80),
                 Err(err) => DosExit::Errno(err),
-            }
-        }
-        // AH=5Ch: Lock/unlock byte range.
-        0x5C => {
-            let al = regs.rax as u8;
-            let start = ((regs.rcx as u16 as u32) << 16) | regs.rdx as u16 as u32;
-            let len = ((regs.rsi as u16 as u32) << 16) | regs.rdi as u16 as u32;
-            let rc = if al <= 1 {
-                crate::kernel::vfs::lock_range(regs.rbx as u16 as i32, al == 1, start, len, &kt.fds)
-            } else { -22 };
-            if rc == 0 {
-                DosExit::Ok
-            } else if rc == -33 {
-                DosExit::Error(33)
-            } else {
-                DosExit::Errno(rc)
-            }
-        }
-        // AH=0x58: DOS 5+ allocation strategy / UMB link state
-        0x58 => {
-            let al = regs.rax as u8;
-            match al {
-                0x00 => DosExit::Ax(dos.alloc_strategy),
-                0x01 => {
-                    dos.alloc_strategy = regs.rbx as u16;
-                    DosExit::Ok
-                }
-                0x02 => DosExit::Ax(dos.umb_link_state),
-                0x03 => {
-                    dos.umb_link_state = regs.rbx as u16;
-                    DosExit::Ok
-                }
-                _ => DosExit::Error(1),
             }
         }
         // AH=0x4D: Get Return Code of Subprocess
@@ -1590,14 +1303,6 @@ pub(super) fn int_21h<A: crate::Core>(
                 DosExit::Ok
             }
         }
-        // AH=68h/6Ah: Commit file. VFS writes are synchronous; the backend
-        // hook additionally drains any filesystem cache when it has one.
-        0x68 | 0x6A => {
-            let handle = regs.rbx as u16 as i32;
-            let rc = if handle == NULL_FILE_HANDLE as i32 { 0 }
-                else { crate::kernel::vfs::flush(handle, &kt.fds) };
-            if rc == 0 { DosExit::Ok } else { DosExit::Errno(rc) }
-        }
         // AH=0x6C: Extended Open/Create (DOS 4.0+)
         // BX=mode, CX=attributes, DX=action, DS:SI=ASCIIZ filename
         // Action: bit0=open-if-exists, bit1=replace-if-exists, bit4=create-if-not-exists
@@ -1667,35 +1372,6 @@ pub(super) fn int_21h<A: crate::Core>(
             }
             extended_open(machine, kt, dos, regs)
         }
-        // AH=0x5D: Server function — subfunction in AL
-        0x5D => {
-            let al = regs.rax as u8;
-            match al {
-                // AL=06: Get DOS Swappable Data Area address
-                //   Returns DS:SI→ swap area, CX=total size, DX=size that must
-                //   always be swapped. Point at SYSPSP (zeroed) with a nominal
-                //   size; DPMILOAD just needs a plausible pointer.
-                0x06 => {
-                    let syspsp_addr = LOW_MEM_BASE + core::mem::offset_of!(LowMem, boot_psp) as u32;
-                    if dos.dpmi.is_some() && regs.frame.rflags as u32 & eflags::VM_FLAG == 0 {
-                        regs.ds = dpmi::LOW_MEM_SEL as u64;
-                        // Full 32-bit write (see AH=34): DOS/16M's DPMILOAD
-                        // stores this DS:ESI whole (LDS ESI) and dereferences
-                        // it later — a stale ESI31:16 became a kernel address
-                        // (the DUKE3D music-start SEGV).
-                        regs.rsi = syspsp_addr as u64;
-                    } else {
-                        regs.ds = (syspsp_addr >> 4) as u64;
-                        regs.rsi &= !0xFFFF;
-                    }
-                    let sz = core::mem::size_of::<Psp>() as u64;
-                    regs.rcx = (regs.rcx & !0xFFFF) | sz;
-                    regs.rdx = (regs.rdx & !0xFFFF) | sz;
-                    DosExit::Ok
-                }
-                _ => DosExit::Error(1), // invalid function
-            }
-        }
         0x71 => {
             let res = lfn::dispatch(machine, kt, dos, regs);
             super::lowmem::publish_dfs_to_dll(machine, &dos.dfs);
@@ -1723,8 +1399,7 @@ pub(super) fn int_21h<A: crate::Core>(
         }
     };
     if failed {
-        dos.last_dos_error = regs.rax as u16;
-        machine.write::<u16>(dos_abi::DLL_LAST_ERROR_ADDR as u64, dos.last_dos_error);
+        machine.write::<u16>(dos_abi::DLL_LAST_ERROR_ADDR as u64, regs.rax as u16);
         regs.set_flag32(eflags::CF_FLAG);
     } else {
         regs.clear_flag32(eflags::CF_FLAG);

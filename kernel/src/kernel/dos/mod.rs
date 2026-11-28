@@ -152,8 +152,6 @@ pub struct DosState<A: crate::Core> {
     pub dta: u32,
     pub heap_seg: u16,
     pub heap_base_seg: u16,
-    pub alloc_strategy: u16,
-    pub umb_link_state: u16,
     /// Current PSP segment as seen by INT 21h/AH=50h (set), 51h (get), 62h (get).
     pub current_psp: u16,
     pub dos_pending_char: Option<u8>,
@@ -164,8 +162,6 @@ pub struct DosState<A: crate::Core> {
     bios_keyboard: lib::keyboard::State,
     /// Last child termination status (INT 21h/AH=4Dh): AL = code, AH = type.
     pub last_child_exit_status: u16,
-    /// Most recent failed INT 21h call, returned by AH=59h.
-    pub last_dos_error: u16,
     pub exec_parent: Option<ExecParent>,
     /// A DOS session begun by the outer /C or /B shell. Nested interpreters
     /// EXEC in this address space so resident code and interrupt hooks remain
@@ -298,14 +294,11 @@ impl<A: crate::Core> DosState<A> {
             dta: 0,
             heap_seg: 0xA000,
             heap_base_seg: 0xA000,
-            alloc_strategy: 0,
-            umb_link_state: 0,
             current_psp: dos::heap_start() + 0x10,
             dos_pending_char: None,
             int09_registers: [0; 11],
             bios_keyboard: lib::keyboard::State::new(),
             last_child_exit_status: 0,
-            last_dos_error: 0,
             exec_parent: None,
             tsr_session: false,
             cpu_pacer: cpu_pacing::CpuPacer::default(),
@@ -2086,6 +2079,7 @@ pub(crate) fn win16_int21<A: crate::Core>(
         return thread::KernelAction::Done;
     }
     dos::sync_win16_handles(machine, kt, dos);
+    dos::publish_dfs_to_dll(machine, &dos.dfs);
     // Direct NE calls and Wine's flat DLL adapter use their own return width.
     mode_transitions::push_iret_frame(machine, &dos.ldt[..], regs, A::seg_is_32(regs.code_seg()),
         regs.ip32(), regs.code_seg(), machine::guest_flags(regs));
