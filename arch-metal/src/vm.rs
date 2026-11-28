@@ -189,9 +189,18 @@ fn operation(message: &mut Exchange) {
         }
         op::CLEAN => call(arch_call::CLEAN, &mut ()),
         op::LOAD_LDT => {
-            assert!(count <= 8192);
-            unsafe { core::ptr::copy_nonoverlapping(message.data.as_ptr(), (&raw mut LDT).cast::<u8>(), count * 8); }
-            crate::descriptors::load_ldt((&raw const LDT) as u32, (count * 8).saturating_sub(1) as u32);
+            let start = a[0] as usize;
+            assert!(start <= 8192 && count <= 8192 - start);
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    message.data.as_ptr(),
+                    (&raw mut LDT).cast::<u64>().add(start).cast::<u8>(),
+                    count * 8,
+                );
+            }
+            if a[2] == 0 {
+                crate::descriptors::load_ldt((&raw const LDT) as u32, (count * 8).saturating_sub(1) as u32);
+            }
         }
         op::DEBUG_WATCH => {
             let mut call = arch_abi::entry::KernelCall { rax: arch_call::SET_DEBUG_WATCH,

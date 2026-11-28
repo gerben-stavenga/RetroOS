@@ -338,14 +338,51 @@ impl GuestBytes for Interp {
     }
 
 }
-thread_local! { static LDT: std::cell::Cell<(*const u64, usize, bool)> = const { std::cell::Cell::new((core::ptr::null(), 0, false)) }; }
+thread_local! {
+    static LDT: std::cell::Cell<(*const u64, usize, bool)> = const { std::cell::Cell::new((core::ptr::null(), 0, false)) };
+    static LDT_MIRROR: std::cell::RefCell<(Vec<u64>, bool)> = const { std::cell::RefCell::new((Vec::new(), false)) };
+}
 fn descriptors_ready() {
     LDT.with(|slot| {
         let (pointer, length, dirty) = slot.get();
         if !dirty { return; }
-        request(op::LOAD_LDT, [0, length as u64, 0, 0, 0, 0], |m| {
-            if length != 0 { unsafe { core::ptr::copy_nonoverlapping(pointer.cast::<u8>(), m.data.as_mut_ptr(), length * 8); } }
-        }, |_| {});
+        LDT_MIRROR.with(|mirror_cell| {
+            let mut guard = mirror_cell.borrow_mut();
+            let (mirror, loaded) = &mut *guard;
+            let src: &[u64] = if length == 0 { &[] } else { unsafe { core::slice::from_raw_parts(pointer, length) } };
+            if !*loaded || mirror.len() != length {
+                request(op::LOAD_LDT, [0, length as u64, 0, 0, 0, 0], |m| {
+                    if length != 0 {
+                        unsafe { core::ptr::copy_nonoverlapping(pointer.cast::<u8>(), m.data.as_mut_ptr(), length * 8); }
+                    }
+                }, |_| {});
+                mirror.clear();
+                mirror.extend_from_slice(src);
+                *loaded = true;
+            } else {
+                let mut lo = length;
+                let mut hi = 0usize;
+                for i in 0..length {
+                    if src[i] != mirror[i] {
+                        if lo == length { lo = i; }
+                        hi = i;
+                    }
+                }
+                if lo < length {
+                    let count = hi - lo + 1;
+                    request(op::LOAD_LDT, [lo as u64, count as u64, 1, 0, 0, 0], |m| {
+                        unsafe {
+                            core::ptr::copy_nonoverlapping(
+                                pointer.add(lo).cast::<u8>(),
+                                m.data.as_mut_ptr(),
+                                count * 8,
+                            );
+                        }
+                    }, |_| {});
+                    mirror[lo..=hi].copy_from_slice(&src[lo..=hi]);
+                }
+            }
+        });
         slot.set((pointer, length, false));
     });
 }

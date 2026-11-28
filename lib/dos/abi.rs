@@ -36,7 +36,7 @@ pub const HOST_STACK_PM32_SEL: u16 = (9 << 3) | 4 | 3;
 pub const DOS_DLL_BASE: u32 = 0xBF00_0000;
 /// Per-process private RW stack/state for `DOS.DLL` (`0xBF80_0000..0xBF80_BFFF`).
 pub const DOS_DLL_DATA_BASE: u32 = 0xBF80_0000;
-pub const DOS_DLL_DATA_PAGES: usize = 15;
+pub const DOS_DLL_DATA_PAGES: usize = 32;
 /// LIFO flat stack pointer slot at `[DOS_DLL_DATA_BASE]` (init `0xBF80_4000`).
 pub const DLL_SP_ADDR: u32 = DOS_DLL_DATA_BASE;
 /// Linear address of `LowMem::cdrom_header` (populated by kernel in `setup_ivt`).
@@ -275,6 +275,13 @@ pub const LOWMEM_IPX_ESR_ADDR: u32 = LOWMEM_DOS_DATA_BASE + 0x09F0;    // 0x1770
 pub const LOWMEM_DOS_DATA_SIZE: usize = 0x0A00;
 /// Ring-3 IPX driver state (`0xBF80_8000..0xBF80_AFFF`, 12 KiB).
 pub const DLL_IPX_STATE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x8000;
+/// Ring-3 LDT read shadow cache (`0xBF80_B000..0xBF81_B7FF`):
+/// - `SHADOW`: 8192 × 8 B descriptors (64 KiB)
+/// - `ALLOC`: 256 × 4 B allocated bitmap (1 KiB)
+/// - `VALID`: 256 × 4 B cache-valid bitmap (1 KiB; zeroed on EXEC / exec_return)
+pub const DLL_LDT_SHADOW_ADDR: u32 = DOS_DLL_DATA_BASE + 0xB000;
+pub const DLL_LDT_ALLOC_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1B000;
+pub const DLL_LDT_VALID_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1B400;
 
 /// Fixed `LowMem` addresses (linear `< 0x1000`, accessed directly in `USER_DS`).
 pub const PM_VECTORS: u32 = 0x0500;

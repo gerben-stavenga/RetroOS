@@ -3835,13 +3835,70 @@ fn make_data_desc_ex(base: u32, limit: u32, db: bool) -> u64 {
     d
 }
 
-fn ldt_read_idx(idx: u32) -> Option<u64> {
-    let mut desc = 0u64;
-    if os_syscall3(SYS_MODIFY_LDT, 0, idx, &mut desc as *mut u64 as u32) == 1 {
-        Some(desc)
-    } else {
-        None
+#[inline]
+fn ldt_shadow_sanitize(mut d: u64) -> u64 {
+    d |= 1u64 << 44; // S=1 (code/data)
+    d |= 3u64 << 45; // DPL=3 (ring 3)
+    d
+}
+
+#[inline]
+fn ldt_shadow_get(idx: u32) -> Option<Option<u64>> {
+    if idx >= 8192 || unsafe { flat_read_u8(dos_abi::DLL_WIN16_MODE_ADDR) } != 0 {
+        return None;
     }
+    let word = (idx >> 5) * 4;
+    let bit = 1u32 << (idx & 31);
+    let valid = unsafe { flat_read_u32(dos_abi::DLL_LDT_VALID_ADDR + word) };
+    if (valid & bit) == 0 {
+        return None;
+    }
+    let alloc = unsafe { flat_read_u32(dos_abi::DLL_LDT_ALLOC_ADDR + word) };
+    if (alloc & bit) == 0 {
+        return Some(None);
+    }
+    let lo = unsafe { flat_read_u32(dos_abi::DLL_LDT_SHADOW_ADDR + idx * 8) } as u64;
+    let hi = unsafe { flat_read_u32(dos_abi::DLL_LDT_SHADOW_ADDR + idx * 8 + 4) } as u64;
+    Some(Some(lo | (hi << 32)))
+}
+
+#[inline]
+fn ldt_shadow_set(idx: u32, desc: Option<u64>) {
+    if idx >= 8192 {
+        return;
+    }
+    let word = (idx >> 5) * 4;
+    let bit = 1u32 << (idx & 31);
+    unsafe {
+        let valid = flat_read_u32(dos_abi::DLL_LDT_VALID_ADDR + word);
+        flat_write_u32(dos_abi::DLL_LDT_VALID_ADDR + word, valid | bit);
+        let alloc = flat_read_u32(dos_abi::DLL_LDT_ALLOC_ADDR + word);
+        match desc {
+            Some(d) => {
+                flat_write_u32(dos_abi::DLL_LDT_ALLOC_ADDR + word, alloc | bit);
+                flat_write_u32(dos_abi::DLL_LDT_SHADOW_ADDR + idx * 8, d as u32);
+                flat_write_u32(dos_abi::DLL_LDT_SHADOW_ADDR + idx * 8 + 4, (d >> 32) as u32);
+            }
+            None => {
+                flat_write_u32(dos_abi::DLL_LDT_ALLOC_ADDR + word, alloc & !bit);
+                flat_write_u32(dos_abi::DLL_LDT_SHADOW_ADDR + idx * 8, 0);
+                flat_write_u32(dos_abi::DLL_LDT_SHADOW_ADDR + idx * 8 + 4, 0);
+            }
+        }
+    }
+}
+
+fn ldt_read_idx(idx: u32) -> Option<u64> {
+    if let Some(cached) = ldt_shadow_get(idx) {
+        return cached;
+    }
+    let mut desc = 0u64;
+    let rc = os_syscall3(SYS_MODIFY_LDT, 0, idx, &mut desc as *mut u64 as u32);
+    let res = if rc == 1 { Some(desc) } else { None };
+    if rc >= 0 && unsafe { flat_read_u8(dos_abi::DLL_WIN16_MODE_ADDR) } == 0 {
+        ldt_shadow_set(idx, res);
+    }
+    res
 }
 
 fn ldt_read_sel(sel: u16) -> Option<u64> {
@@ -3852,17 +3909,46 @@ fn ldt_read_sel(sel: u16) -> Option<u64> {
 }
 
 fn ldt_write_idx(idx: u32, desc: u64) -> bool {
-    os_syscall3(SYS_MODIFY_LDT, 1, idx, &desc as *const u64 as u32) == 0
+    let target = if desc == 0 { None } else { Some(ldt_shadow_sanitize(desc)) };
+    if let Some(cached) = ldt_shadow_get(idx) {
+        if cached == target && idx >= 16 {
+            return true;
+        }
+    }
+    let ok = os_syscall3(SYS_MODIFY_LDT, 1, idx, &desc as *const u64 as u32) == 0;
+    if ok && unsafe { flat_read_u8(dos_abi::DLL_WIN16_MODE_ADDR) } == 0 {
+        ldt_shadow_set(idx, target);
+    }
+    ok
 }
 
 fn ldt_alloc_range(count: u32, init_desc: u64) -> Option<u32> {
     let rc = os_syscall3(SYS_MODIFY_LDT, 2, count, &init_desc as *const u64 as u32);
-    if rc >= 0 { Some(rc as u32) } else { None }
+    if rc >= 0 {
+        let base_idx = rc as u32;
+        if unsafe { flat_read_u8(dos_abi::DLL_WIN16_MODE_ADDR) } == 0 {
+            let sd = ldt_shadow_sanitize(init_desc);
+            for k in 0..count {
+                ldt_shadow_set(base_idx + k, Some(sd));
+            }
+        }
+        Some(base_idx)
+    } else {
+        None
+    }
 }
 
 fn ldt_find_or_alloc_alias(base: u32) -> Option<u32> {
     let rc = os_syscall3(SYS_MODIFY_LDT, 3, base, 0xFFFF);
-    if rc >= 0 { Some(rc as u32) } else { None }
+    if rc >= 0 {
+        let idx = rc as u32;
+        if unsafe { flat_read_u8(dos_abi::DLL_WIN16_MODE_ADDR) } == 0 {
+            ldt_shadow_set(idx, Some(make_data_desc_ex(base, 0xFFFF, false)));
+        }
+        Some(idx)
+    } else {
+        None
+    }
 }
 
 fn scrub_freed_sel(frame: &mut TrapFrame, sel: u16) {

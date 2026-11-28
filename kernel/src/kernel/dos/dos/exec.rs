@@ -347,6 +347,7 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
         }
     }
     crate::kernel::dos::dpmi::install_kernel_ldt_slots(machine, dos);
+    machine.copy_to(dos_abi::DLL_LDT_VALID_ADDR as u64, &[0u8; 1024]);
     machine.write::<u8>(dos_abi::DLL_DPMI_ACTIVE_ADDR as u64, 0);
     machine.write::<u32>(dos_abi::DLL_DPMI_OWNER_ADDR as u64, 0);
     machine.write::<u32>(dos_abi::DLL_DPMI_MEM_START_ADDR as u64, 0);
@@ -469,6 +470,7 @@ pub(super) fn exec_return<A: crate::Core>(machine: &mut A, kt: &mut thread::Kern
         }
         dos.ldt = parent.ldt;
         dos.ldt_alloc = parent.ldt_alloc;
+        machine.copy_to(dos_abi::DLL_LDT_VALID_ADDR as u64, &[0u8; 1024]);
         machine.copy_to(dos_abi::DLL_PSP_CACHE_ADDR as u64, &parent.psp_cache);
         machine.copy_to(dos_abi::DLL_CB_TABLE_ADDR as u64, &parent.cb_table);
         machine.copy_to(dos_abi::DLL_EXC_VECTORS_ADDR as u64, &parent.exc_tables);
