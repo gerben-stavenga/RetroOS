@@ -65,7 +65,6 @@ pub(crate) use machine::vga::release_fullscreen;
 pub(crate) use machine::vga::reserve_live_vram;
 pub(crate) use machine::vga::{scanout_epoch};
 use crate::kernel::bios_display::{DosVideo, EmulatedVga};
-pub(crate) use dos::dos_to_unix_datetime;
 /// FS-layout policy: DOS C: → this VFS subtree. Set once at boot from
 /// BootConfig.c_root; read by the DN/CONFIG launch paths.
 pub use dfs::{c_root, set_c_root};

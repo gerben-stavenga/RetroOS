@@ -149,3 +149,71 @@ pub const ROM_FROM_DLL_16_OFF: u32 = 0xB990;
 pub const ROM_VEC_OFF: u16 = 0xFE70;
 pub const ROM_CTRL_XMS_OFF: u16 = 0xFF70;
 pub const ROM_CTRL_DPMI_ENTRY_OFF: u16 = 0xFF71;
+
+/// Branchless Gregorian Y/M/D → days since 1970-01-01.
+pub fn epoch_days(year: u32, month: u32, day: u32) -> u32 {
+    const YEAR_BASE: u32 = 4800;
+    let month_adjusted = month.wrapping_sub(3);
+    let carry = u32::from(month_adjusted > month);
+    let adjusted_year = year + YEAR_BASE - carry;
+    let month_days = ((month_adjusted + carry * 12) * 62_719 + 769) >> 11;
+    let leap_days = adjusted_year / 4 - adjusted_year / 100 + adjusted_year / 400;
+    adjusted_year * 365 + leap_days + month_days + day - 1 - 2_472_632
+}
+
+/// Convert local Unix seconds to `(year, month 1..=12, day 1..=31, dow 0=Sun..6=Sat)`.
+pub fn unix_to_dos_date(secs: u32) -> (u16, u8, u8, u8) {
+    let days = (secs / 86_400) as i64;
+    let dow = ((days + 4).rem_euclid(7)) as u8;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u32;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u8;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u8;
+    if m <= 2 {
+        y += 1;
+    }
+    (y as u16, m, d, dow)
+}
+
+/// Local Unix epoch seconds → packed DOS `(time, date)` (1980-01-01..=2107-12-31).
+pub fn local_unix_to_dos_datetime(local: u32) -> (u16, u16) {
+    const DOS_EPOCH: u32 = 315_532_800; // 1980-01-01T00:00:00
+    if local < DOS_EPOCH {
+        return (0, 0);
+    }
+    let (year, month, day, _) = unix_to_dos_date(local);
+    if !(1980..=2107).contains(&year) {
+        return (0, 0);
+    }
+    let secs = local % 86_400;
+    let dos_date = ((year as u32 - 1980) << 9) | ((month as u32) << 5) | (day as u32);
+    let dos_time = ((secs / 3600) << 11) | (((secs % 3600) / 60) << 5) | ((secs % 60) / 2);
+    (dos_time as u16, dos_date as u16)
+}
+
+/// Packed DOS `(time, date)` → local Unix epoch seconds (None if invalid).
+pub fn dos_datetime_to_local_unix(time: u16, date: u16) -> Option<u32> {
+    let year = 1980u32 + ((date >> 9) & 0x7F) as u32;
+    let month = ((date >> 5) & 0x0F) as u32;
+    let day = (date & 0x1F) as u32;
+    let hour = ((time >> 11) & 0x1F) as u32;
+    let minute = ((time >> 5) & 0x3F) as u32;
+    let second = ((time & 0x1F) as u32) * 2;
+    if month == 0 || month > 12 || day == 0 || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    const MONTH_DAYS: [u32; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+    let max_day = MONTH_DAYS[(month - 1) as usize] + u32::from(month == 2 && leap);
+    if day > max_day {
+        return None;
+    }
+    epoch_days(year, month, day)
+        .checked_mul(86_400)?
+        .checked_add(hour * 3600 + minute * 60 + second)
+}

@@ -27,7 +27,6 @@ use crate::kernel::dos::machine::{
 use crate::kernel::dos::xms::xms_dispatch;
 #[allow(unused_imports)]
 pub(crate) use self::files::dfs_open_existing;
-pub(crate) use self::clock::dos_to_unix_datetime;
 #[allow(unused_imports)]
 pub(crate) use self::lowmem::{
     CALLBACK_COUNT, ControlSlot, ROM_BASE, ROM_CTRL_COUNT, ROM_CTRL_OFF,

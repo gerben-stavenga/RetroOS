@@ -110,99 +110,28 @@ pub(in crate::kernel::dos) fn rtc_ticks_today<A: crate::Core>(machine: &mut A) -
     (secs * PIT_INPUT_HZ / BIOS_TICK_DIVISOR) as u32
 }
 
-/// Unix epoch seconds → DOS `(time, date)` as INT 21h reports them in the DTA.
-///
-/// Time packs hh:mm:(ss/2) into 5/6/5 bits; date packs (year-1980):month:day
-/// into 7/4/5. The representable window is 1980-01-01 through 2107-12-31 —
-/// anything outside it, including the `0` that means "no timestamp", reports
-/// `(0, 0)`. A zero date renders as blank rather than as a plausible-looking
-/// 1980-01-01, so an unknown time never masquerades as a real one.
-#[cfg(test)]
-pub(super) fn unix_to_dos_datetime(unix: u32) -> (u16, u16) {
-    let unix = crate::kernel::clock::unix_to_local(unix);
-    const DOS_EPOCH: u32 = 315_532_800; // 1980-01-01T00:00:00Z
-    if unix < DOS_EPOCH {
-        return (0, 0);
-    }
-    let days = (unix / 86_400) as i64;
-    let secs = unix % 86_400;
-
-    // Days since the Unix epoch → civil date (Howard Hinnant's algorithm,
-    // shifted to an era starting 0000-03-01 so leap days land at the end).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let month = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
-    let year = (y + i64::from(month <= 2)) as u32;
-
-    if !(1980..=2107).contains(&year) {
-        return (0, 0);
-    }
-    let dos_date = ((year - 1980) << 9) | (month << 5) | day;
-    let dos_time = ((secs / 3_600) << 11) | ((secs % 3_600 / 60) << 5) | ((secs % 60) / 2);
-    (dos_time as u16, dos_date as u16)
-}
-
-pub(crate) fn dos_to_unix_datetime(time: u16, date: u16) -> Option<u32> {
-    let year = 1980u32 + ((date >> 9) & 0x7F) as u32;
-    let month = ((date >> 5) & 0x0F) as u32;
-    let day = (date & 0x1F) as u32;
-    let hour = ((time >> 11) & 0x1F) as u32;
-    let minute = ((time >> 5) & 0x3F) as u32;
-    let second = ((time & 0x1F) as u32) * 2;
-    if month == 0 || month > 12 || day == 0 || hour > 23 || minute > 59 || second > 59 {
-        return None;
-    }
-    const MONTH_DAYS: [u32; 12] = [31,28,31,30,31,30,31,31,30,31,30,31];
-    let leap = |y: u32| y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400));
-    let max_day = MONTH_DAYS[month as usize - 1] + u32::from(month == 2 && leap(year));
-    if day > max_day { return None; }
-    let days = epoch_days_fast(year, month, day);
-    let local = days.checked_mul(86_400)?
-        .checked_add(hour * 3_600 + minute * 60 + second)?;
-    Some(crate::kernel::clock::local_to_unix(local))
-}
-
-/// Branchless Gregorian Y/M/D -> days since 1970-01-01. This is the
-/// power-of-two month-polynomial formulation from
-/// https://blog.reverberate.org/2020/05/12/optimizing-date-algorithms.html
-pub(super) fn epoch_days_fast(year: u32, month: u32, day: u32) -> u32 {
-    const YEAR_BASE: u32 = 4800;
-    let month_adjusted = month.wrapping_sub(3);
-    let carry = u32::from(month_adjusted > month);
-    let adjusted_year = year + YEAR_BASE - carry;
-    let month_days = ((month_adjusted + carry * 12) * 62_719 + 769) >> 11;
-    let leap_days = adjusted_year / 4 - adjusted_year / 100 + adjusted_year / 400;
-    adjusted_year * 365 + leap_days + month_days + day - 1 - 2_472_632
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{dos_to_unix_datetime, epoch_days_fast, unix_to_dos_datetime};
+    use dos_abi::{dos_datetime_to_local_unix, epoch_days, local_unix_to_dos_datetime};
 
     #[test]
     fn branchless_epoch_days_matches_known_dates() {
-        assert_eq!(epoch_days_fast(1970, 1, 1), 0);
-        assert_eq!(epoch_days_fast(2000, 1, 1), 10_957);
-        assert_eq!(epoch_days_fast(2020, 4, 29), 18_381);
+        assert_eq!(epoch_days(1970, 1, 1), 0);
+        assert_eq!(epoch_days(2000, 1, 1), 10_957);
+        assert_eq!(epoch_days(2020, 4, 29), 18_381);
     }
 
     #[test]
     fn dos_datetime_round_trips_at_two_second_resolution() {
         for unix in [315_532_800, 946_684_800, 1_709_251_198, 4_102_444_798] {
-            let (time, date) = unix_to_dos_datetime(unix);
-            assert_eq!(dos_to_unix_datetime(time, date), Some(unix));
+            let (time, date) = local_unix_to_dos_datetime(unix);
+            assert_eq!(dos_datetime_to_local_unix(time, date), Some(unix));
         }
     }
 
     #[test]
     fn rejects_invalid_dos_dates() {
-        assert_eq!(dos_to_unix_datetime(0, 0), None);
-        assert_eq!(dos_to_unix_datetime(0, (44 << 9) | (2 << 5) | 30), None);
+        assert_eq!(dos_datetime_to_local_unix(0, 0), None);
+        assert_eq!(dos_datetime_to_local_unix(0, (44 << 9) | (2 << 5) | 30), None);
     }
 }

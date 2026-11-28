@@ -587,10 +587,10 @@ pub(super) fn dispatch<A: crate::Core>(
             let date = m.read::<u16>((info + 8) as u64);
             let time = m.read::<u16>((info + 10) as u64);
             let stamp = if date != 0 || time != 0 {
-                let Some(stamp) = crate::kernel::dos::dos_to_unix_datetime(time, date) else {
+                let Some(local) = dos_abi::dos_datetime_to_local_unix(time, date) else {
                     return ERROR_INVALID_PARAMETER;
                 };
-                Some(stamp)
+                Some(crate::kernel::clock::local_to_unix(local))
             } else { None };
             let attributes = m.read::<u32>((info + attr_offset) as u64);
             if attributes & !0x37 != 0 { return ERROR_INVALID_PARAMETER; }
