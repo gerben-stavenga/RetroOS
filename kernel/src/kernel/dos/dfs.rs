@@ -31,7 +31,6 @@ use alloc::vec::Vec;
 pub mod lfn;
 
 pub const DFS_PATH_MAX: usize = 128;
-pub const DFS_CWD_MAX: usize = 64;
 
 // ─── CI cache ──────────────────────────────────────────────────────────────
 //

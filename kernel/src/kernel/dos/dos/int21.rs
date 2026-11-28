@@ -4,28 +4,21 @@ use arch_abi::eflags;
 use core::sync::atomic::{AtomicU16, Ordering};
 use crate::Regs;
 use crate::kernel::thread;
-use crate::kernel::dos::{
-    dfs, dos_alloc_block, dos_free_block, dos_resize_block, dpmi,
-    seg_offset,
-};
+use crate::kernel::dos::{dfs, dpmi, seg_offset};
 use crate::kernel::dos::ems::{EMS_DEVICE_HANDLE, EMS_ENABLED};
-use crate::kernel::dos::machine::{clear_bios_keyboard_buffer, read_u16, write_u16};
+use crate::kernel::dos::machine::clear_bios_keyboard_buffer;
 use super::{DosSuspension, ResumeEntry};
-use super::clock::{bios_time_of_day, cmos_date, current_dos_timestamp};
 use super::console::{buffered_input_resume, dos_putchar, poll_dos_console_char};
 use super::exec::{exec_program, exec_return, return_to_psp_parent, terminate_resident};
 use super::files::{
-    FIRST_USER_HANDLE, PathTarget, accept_open_file, alloc_search_slot, cdrom_read_resume,
-    create_file_handle, dfs_create_path, dfs_open_existing, dos_dup_fdkind,
+    PathTarget, accept_open_file, alloc_search_slot, cdrom_read_resume,
+    create_file_handle, dfs_create_path, dfs_open_existing,
     dos_error_from_errno, dos_wildcard_match, find_matching_file, finish_file_read,
     immutable_media_path, read_asciiz, resolve_guest_path, resolve_search_path,
-    sync_fast_file_pos, unmap_fast_file, write_search_state,
+    sync_fast_file_pos, write_search_state,
 };
-use super::clock::{dos_to_unix_datetime, unix_to_dos_datetime};
-use super::lowmem::{
-    ControlSlot, LOW_MEM_BASE, LowMem, Psp,
-    psp_struct_seg, sft_clear, sft_set_file,
-};
+use super::clock::{current_dos_timestamp, dos_to_unix_datetime, unix_to_dos_datetime};
+use super::lowmem::{ControlSlot, LOW_MEM_BASE, LowMem, Psp, sft_set_file};
 
 #[path = "lfn.rs"]
 mod lfn;
@@ -147,56 +140,6 @@ pub(super) fn int_21h<A: crate::Core>(
             });
             return thread::KernelAction::Done;
         }
-        // AH=0x25: Set interrupt vector (AL=int, DS:DX=handler)
-        0x25 => {
-            let int_num = regs.rax as u8;
-            if dos.dpmi.is_some() && regs.frame.rflags as u32 & eflags::VM_FLAG == 0 {
-                // 16-bit DPMI clients pass a 16-bit handler offset in DX; the
-                // high EDX bits are undefined. Storing the full EDX captures
-                // stale garbage that later makes the default-stub check in
-                // deliver_pm_irq fail, delivering a HW IRQ to VECTOR_STUB:garbage
-                // → #GP on the VME 32-bit iret (Jazz Jackrabbit / Borland RTM,
-                // which chain the default vector back via AH=35→AH=25).
-                let use32 = dos.dpmi.as_ref().is_some_and(|d| d.client_use32);
-                let off = if use32 { regs.rdx as u32 } else { regs.rdx as u16 as u32 };
-                let sel = regs.ds as u16;
-                super::write_pm_vector(machine, int_num, sel, off);
-                return thread::KernelAction::Done;
-            }
-            let (seg, off) = (regs.ds as u16, regs.rdx as u16);
-            write_u16(machine, 0, (int_num as u32) * 4, off);
-            write_u16(machine, 0, (int_num as u32) * 4 + 2, seg);
-            return thread::KernelAction::Done;
-        }
-        // AH=0x47: Get current directory (DL=drive, DS:SI=64-byte buffer)
-        // Returns ASCIIZ path without drive letter or leading backslash
-        // DL: 0=default, 1=A, 2=B, 3=C
-        0x47 => {
-            let dl = regs.rdx as u8;
-            let drive = if dl == 0 {
-                b'A' + dos.dfs.current_drive_number()
-            } else {
-                b'A' + (dl - 1)
-            };
-            if let Some(cwd) = dos.dfs.get_cwd_for(drive) {
-                if cwd.len() >= dfs::DFS_CWD_MAX {
-                    regs.rax = (regs.rax & !0xffff) | 206;
-                    regs.set_flag32(eflags::CF_FLAG);
-                    return thread::KernelAction::Done;
-                }
-                let addr = seg_offset(dos, regs, regs.ds as u16, regs.rsi as u32) as usize;
-                machine.copy_to(addr as u64, cwd);
-                machine.write::<u8>((addr + cwd.len()) as u64, 0);
-                DosExit::Ok
-            } else {
-                DosExit::Error(0x0F)
-            }
-        }
-        // AH=0x19: Get current default drive (returns AL=drive, 0=A, 2=C, 3=D)
-        0x19 => {
-            regs.rax = (regs.rax & !0xFF) | dos.dfs.current_drive_number() as u64;
-            return thread::KernelAction::Done;
-        }
         // AH=0x0C: Flush input buffer then execute function in AL
         0x0C => {
             clear_bios_keyboard_buffer(machine, regs);
@@ -209,57 +152,6 @@ pub(super) fn int_21h<A: crate::Core>(
                 } else {
                     regs.set_flag32(eflags::ZF_FLAG); // ZF=1
                 }
-            }
-            return thread::KernelAction::Done;
-        }
-        // AH=0x1A: Set DTA (Disk Transfer Area) address to DS:DX
-        0x1A => {
-            // Store DTA address — NC needs this for FindFirst/FindNext
-            let dta = seg_offset(dos, regs, regs.ds as u16, regs.rdx as u32);
-            dos.dta = dta;
-            machine.write::<u32>(dos_abi::DLL_DTA_ADDR as u64, dta);
-            return thread::KernelAction::Done;
-        }
-        // AH=0x2F: Get DTA address (returns ES:BX)
-        0x2F => {
-            let dll_dta = machine.read::<u32>(dos_abi::DLL_DTA_ADDR as u64);
-            let dta = if dll_dta != 0 { dll_dta } else { dos.dta };
-            if dos.dpmi.is_some() && regs.frame.rflags as u32 & eflags::VM_FLAG == 0 {
-                regs.es = dpmi::LOW_MEM_SEL as u64;
-                // Full 32-bit write (see AH=34): a linear offset — and the DTA
-                // commonly exceeds 0xFFFF, which the 16-bit merge also mangled.
-                regs.rbx = dta as u64;
-            } else {
-                regs.es = (dta >> 4) as u64;
-                regs.rbx = (regs.rbx & !0xFFFF) | (dta & 0x0F) as u64;
-            }
-            return thread::KernelAction::Done;
-        }
-        // AH=0x30: Get DOS version (return AL=major, AH=minor)
-        0x30 => {
-            // Report DOS 5.00 (DOS/32A and other extenders require >= 4.0)
-            regs.rax = (regs.rax & !0xFFFF) | 0x0005; // AL=5 (major), AH=0 (minor)
-            regs.rbx = 0; // OEM serial
-            regs.rcx = 0;
-            return thread::KernelAction::Done;
-        }
-        // AH=0x35: Get interrupt vector (AL=int, returns ES:BX=handler)
-        0x35 => {
-            let int_num = regs.rax as u8;
-            if dos.dpmi.is_some() && regs.frame.rflags as u32 & eflags::VM_FLAG == 0 {
-                let (sel, off) = super::read_pm_vector(machine, int_num);
-                regs.es = sel as u64;
-                let client_use32 = dos.dpmi.as_ref().map(|d| d.client_use32).unwrap_or(false);
-                if client_use32 {
-                    regs.rbx = (regs.rbx & !0xFFFF_FFFF) | off as u64;
-                } else {
-                    regs.rbx = (regs.rbx & !0xFFFF) | (off & 0xFFFF) as u64;
-                }
-            } else {
-                let off = read_u16(machine, 0, (int_num as u32) * 4);
-                let seg = read_u16(machine, 0, (int_num as u32) * 4 + 2);
-                regs.es = seg as u64;
-                regs.rbx = (regs.rbx & !0xFFFF) | off as u64;
             }
             return thread::KernelAction::Done;
         }
@@ -336,35 +228,6 @@ pub(super) fn int_21h<A: crate::Core>(
                     Err(err) => DosExit::Errno(err),
                 }
             }
-        }
-        // AH=0x3E: Close file handle (BX=handle)
-        0x3E => {
-            let handle = regs.rbx as u16;
-            unmap_fast_file(machine, kt, handle);
-            let hidx = handle as usize;
-            // A redirected std handle (AH=46h put a file in slot 0-2) or a
-            // dup'd console handle closes via the thread table: the VFS
-            // refcount drops there, and a std slot reverts to the console.
-            let redirected = hidx < thread::MAX_DOS_FDS
-                && ((handle <= 2 && matches!(kt.fds[hidx], thread::FdKind::Vfs(_)))
-                    || kt.fds[hidx] == thread::FdKind::ConsoleOut);
-            let result = if redirected {
-                kt.close_fd(hidx);
-                sft_clear(machine, handle);
-                Psp::clear_jft(machine, psp_struct_seg(dos), hidx);
-                0
-            } else if handle <= 2 || handle == NULL_FILE_HANDLE || (EMS_ENABLED && handle == EMS_DEVICE_HANDLE) {
-                Psp::clear_jft(machine, psp_struct_seg(dos), handle as usize);
-                0
-            } else {
-                let rv = crate::kernel::vfs::close(handle as i32, &mut kt.fds);
-                if rv >= 0 {
-                    sft_clear(machine, handle);
-                    Psp::clear_jft(machine, psp_struct_seg(dos), handle as usize);
-                }
-                rv
-            };
-            if result >= 0 { DosExit::Ok } else { DosExit::Errno(result) }
         }
         // AH=0x3F: Read from file (BX=handle, CX=count, DS:DX=buffer)
         0x3F => {
@@ -497,37 +360,6 @@ pub(super) fn int_21h<A: crate::Core>(
             let keep = regs.rdx as u16;
             return terminate_resident(machine, kt, dos, regs, keep);
         }
-        // AH=0x48: Allocate memory (BX=paragraphs needed)
-        0x48 => {
-            let need = regs.rbx as u16;
-            match dos_alloc_block(machine, dos, regs, need) {
-                Ok(seg) => DosExit::Ax(seg),
-                Err(avail) => {
-                    regs.rbx = (regs.rbx & !0xFFFF) | avail as u64;
-                    DosExit::Error(8) // insufficient memory
-                }
-            }
-        }
-        // AH=0x49: Free memory (ES=segment)
-        0x49 => {
-            let es = regs.es as u16;
-            match dos_free_block(machine, dos, regs, es) {
-                Ok(()) => DosExit::Ok,
-                Err(err) => DosExit::Error(err),
-            }
-        }
-        // AH=0x4A: Resize memory block (ES=segment, BX=new size in paragraphs)
-        0x4A => {
-            let es = regs.es as u16;
-            let new_paras = regs.rbx as u16;
-            match dos_resize_block(machine, dos, regs, es, new_paras) {
-                Ok(()) => DosExit::Ok,
-                Err((err, max)) => {
-                    regs.rbx = (regs.rbx & !0xFFFF) | max as u64;
-                    DosExit::Error(err)
-                }
-            }
-        }
         // AH=0x44: IOCTL (various subfunctions)
         0x44 => {
             let al = regs.rax as u8;
@@ -579,65 +411,6 @@ pub(super) fn int_21h<A: crate::Core>(
                 }
                 _ => DosExit::Error(1),
             }
-        }
-        // AH=0x45: Duplicate file handle (BX=handle). Returns AX=new handle
-        // sharing the same file position. Borland's IDE uses 45h/46h to save
-        // std handles and force them into its message pipe around a transfer
-        // (TASM via TASM2MSG, FILTER.H's BI#PIP#OK protocol).
-        0x45 => {
-            let src = regs.rbx as u16 as usize;
-            match (dos_dup_fdkind(kt, src), kt.alloc_fd(FIRST_USER_HANDLE).filter(|fd| *fd < thread::MAX_DOS_FDS)) {
-                (Some(kind), Some(fd)) => {
-                    if let thread::FdKind::Vfs(h) = kind { crate::kernel::vfs::add_vfs_ref(h); }
-                    kt.fds[fd] = kind;
-                    if Psp::set_jft(machine, psp_struct_seg(dos), fd, fd as u8).is_err() {
-                        // Nowhere to record the duplicate: same answer the
-                        // no-free-fd arm below gives.
-                        kt.close_fd(fd);
-                        DosExit::Error(4) // too many open files
-                    } else {
-                        DosExit::Ax(fd as u16)
-                    }
-                }
-                (Some(_), None) => DosExit::Error(4), // too many open files
-                (None, _) => DosExit::Error(6), // invalid handle
-            }
-        }
-        // AH=0x46: Force duplicate (BX=src, CX=target): close target, make it
-        // refer to src's file. Redirection of the std handles happens here.
-        0x46 => {
-            let src = regs.rbx as u16 as usize;
-            let dst = regs.rcx as u16 as usize;
-            match dos_dup_fdkind(kt, src) {
-                Some(kind) if dst < thread::MAX_DOS_FDS => {
-                    if dst != src
-                        && Psp::set_jft(machine, psp_struct_seg(dos), dst, dst as u8).is_err()
-                    {
-                        // Claim the destination slot first. A destination the
-                        // JFT cannot hold is not a handle this process can
-                        // name, so report an invalid handle — and do it before
-                        // closing dst, so a rejected dup2 leaves it untouched.
-                        DosExit::Error(6)
-                    } else {
-                        if dst != src {
-                            kt.close_fd(dst);
-                            sft_clear(machine, dst as u16);
-                            if let thread::FdKind::Vfs(h) = kind { crate::kernel::vfs::add_vfs_ref(h); }
-                            kt.fds[dst] = kind;
-                        }
-                        DosExit::Ok
-                    }
-                }
-                _ => DosExit::Error(6), // invalid handle
-            }
-        }
-        // AH=0x0E: Select disk (DL=drive, 0=A, 2=C, 3=D)
-        0x0E => {
-            let drive = b'A'.wrapping_add(regs.rdx as u8);
-            let _ = dos.dfs.select_drive(drive);
-            let last_drive = dfs::last_drive();
-            regs.rax = (regs.rax & !0xFF) | u64::from(last_drive);
-            return thread::KernelAction::Done;
         }
         // AH=0x3C: Create file (CX=attr, DS:DX=filename) — RAM-backed via VFS overlay
         0x3C => {
@@ -921,25 +694,6 @@ pub(super) fn int_21h<A: crate::Core>(
         0x4B => {
             return exec_program(machine, kt, dos, regs);
         }
-        // AH=2Ah — Get System Date
-        0x2A => {
-            let (year, month, day, dow) = super::clock::host_time(machine, dos)
-                .map(|(f, _)| (f[0], f[1] as u8, f[3] as u8, f[2] as u8))
-                .unwrap_or_else(|| cmos_date(machine));
-            regs.rcx = (regs.rcx & !0xFFFF) | year as u64; // CX = year
-            regs.rdx = (regs.rdx & !0xFFFF) | ((month as u64) << 8) | day as u64; // DH = month, DL = day
-            regs.rax = (regs.rax & !0xFF) | dow as u64; // AL = day of week (0=Sun, 6=Sat)
-            return thread::KernelAction::Done;
-        }
-        // AH=2Ch — Get System Time
-        0x2C => {
-            let (hours, mins, secs, centisecs) = super::clock::host_time(machine, dos)
-                .map(|(f, cs)| (f[4] as u8, f[5] as u8, f[6] as u8, cs))
-                .unwrap_or_else(|| bios_time_of_day(machine));
-            regs.rcx = (regs.rcx & !0xFFFF) | ((hours as u64) << 8) | mins as u64;
-            regs.rdx = (regs.rdx & !0xFFFF) | ((secs as u64) << 8) | centisecs as u64;
-            return thread::KernelAction::Done;
-        }
         // AH=0x56: Rename file or directory (DS:DX=old, ES:DI=new)
         0x56 => {
             let old = resolve_guest_path(
@@ -957,27 +711,6 @@ pub(super) fn int_21h<A: crate::Core>(
                 (Err(e), _) | (_, Err(e)) => -e,
             };
             if rc == 0 { DosExit::Ok } else { DosExit::Errno(rc) }
-        }
-        // AH=0x57: Get/Set File Date and Time (AL=0: get, AL=1: set, BX=handle)
-        0x57 => {
-            let al = regs.rax as u8;
-            if al == 0 {
-                let (time, date) = match crate::kernel::vfs::handle_mtime(regs.rbx as u16 as i32, &kt.fds) {
-                    Some(unix) if unix != 0 => unix_to_dos_datetime(unix),
-                    _ => current_dos_timestamp(machine, regs),
-                };
-                regs.rcx = (regs.rcx & !0xFFFF) | time as u64;
-                regs.rdx = (regs.rdx & !0xFFFF) | date as u64;
-                DosExit::Ok
-            } else if al == 1 {
-                let rc = match dos_to_unix_datetime(regs.rcx as u16, regs.rdx as u16) {
-                    Some(unix) => crate::kernel::vfs::set_handle_mtime(regs.rbx as u16 as i32, unix, &kt.fds),
-                    None => -22,
-                };
-                if rc == 0 { DosExit::Ok } else { DosExit::Errno(rc) }
-            } else {
-                DosExit::Error(1)
-            }
         }
         // AH=0x60: Canonicalize path (DS:SI=input, ES:DI=output buffer)
         0x60 => {
@@ -1022,11 +755,6 @@ pub(super) fn int_21h<A: crate::Core>(
             out[pos] = 0;
             // Write to ES:DI
             machine.copy_to(dst as u64, &out[..pos + 1]);
-            DosExit::Ok
-        }
-        // VFS volumes do not expose a FAT drive-parameter block (Win16 compat).
-        0x32 => {
-            regs.rax = (regs.rax & !0xff) | 0xff;
             DosExit::Ok
         }
         // Allocation information shares the same geometry as free-space queries.

@@ -79,18 +79,6 @@ pub(super) fn read_asciiz<A: crate::Core>(machine: &mut A, address: u32, output:
 /// First handle AH=45h may hand out (0-2 are the std slots).
 pub(super) const FIRST_USER_HANDLE: usize = 3;
 
-/// What a DOS handle refers to, for AH=45h/46h duplication. The std handles'
-/// slots are empty until something redirects them — their implicit console is
-/// made explicit here so a saved copy survives the redirect.
-pub(super) fn dos_dup_fdkind<A: crate::Core>(kt: &thread::KernelThread<A>, handle: usize) -> Option<thread::FdKind> {
-    if handle >= thread::MAX_DOS_FDS { return None; }
-    match kt.fds[handle] {
-        thread::FdKind::None if handle <= 2 => Some(thread::FdKind::ConsoleOut),
-        thread::FdKind::None => None,
-        k => Some(k),
-    }
-}
-
 /// Two error namespaces funnel through here: VFS negative errnos (2/9/13/24)
 /// and DFS path-resolution errors, which are already DOS codes (2/3/15). The
 /// value sets don't collide, and 2 means "file not found" in both.

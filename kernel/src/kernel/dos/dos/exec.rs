@@ -328,7 +328,12 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
         let seg = read_u16(machine, 0, (int_num as u32) * 4 + 2);
         *slot = (int_num, off, seg);
         if parent_pm_mode {
-            let off = if int_num == 0x28 { ROM_IRET_OFF } else { vector_slot_off(int_num) };
+            let off = match int_num {
+                0x21 => dos_abi::ROM_VM86_INT21_OFF,
+                0x28 => ROM_IRET_OFF,
+                0x2F => dos_abi::ROM_VM86_INT2F_OFF,
+                _ => vector_slot_off(int_num),
+            };
             write_u16(machine, 0, (int_num as u32) * 4, off);
             write_u16(machine, 0, (int_num as u32) * 4 + 2, ROM_SEG);
         }
