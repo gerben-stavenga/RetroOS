@@ -19,6 +19,7 @@
 mod dfs;
 mod extmem;
 mod lfn;
+mod loader;
 
 use core::arch::{asm, naked_asm};
 use dos_abi::{
@@ -33,13 +34,13 @@ use dos_abi::{
     DLL_VERIFY_FLAG_ADDR, DPMI_ACTIVE_FRAME, DPMI_CLIENT_USE32, DPMI_FORCED_TF, DPMI_JMP_OFF,
     DPMI_JMP_SEL, DPMI_RM_SP, DPMI_TOGGLE_STACK_TOP, FAST_FILE_MAX, FAST_FILE_TABLE,
     HOST_STACK_PM16_SEL, HOST_STACK_PM32_SEL, LOW_MEM_SEL, MAX_CALLBACKS, PM_VECTORS,
-    ROM_CB_BASE_OFF, ROM_CB_RET_16_OFF, ROM_CB_STRIDE, ROM_CTRL_PMDOS_INT10_OFF,
-    ROM_FROM_DLL_16_OFF, ROM_RAW_PM_TO_RM_OFF, ROM_RAW_RM_TO_PM_OFF, ROM_RETF16_OFF,
-    ROM_RM_CALL_16_OFF, ROM_SEG, ROM_SEL, ROM_VEC_OFF, ROM_VM86_DPMI_ENTER_OFF, ROM_VM86_XMS_OFF,
-    SharedMouseState, USER_CS, USER_DS, USER_INT_SEL,
+    ROM_BOOT_ENTER_16_OFF, ROM_CB_BASE_OFF, ROM_CB_RET_16_OFF, ROM_CB_STRIDE,
+    ROM_CTRL_PMDOS_INT10_OFF, ROM_FROM_DLL_16_OFF, ROM_RAW_PM_TO_RM_OFF, ROM_RAW_RM_TO_PM_OFF,
+    ROM_RETF16_OFF, ROM_RM_CALL_16_OFF, ROM_SEG, ROM_SEL, ROM_VEC_OFF, ROM_VM86_DPMI_ENTER_OFF,
+    ROM_VM86_XMS_OFF, SharedMouseState, USER_CS, USER_DS, USER_INT_SEL,
 };
 
-struct FlatMcbMem;
+pub(crate) struct FlatMcbMem;
 
 impl dos_abi::mcb::McbMem for FlatMcbMem {
     #[inline(always)]
@@ -434,6 +435,49 @@ unsafe extern "C" fn dos_exc_ret_v10() {
         ".word {user_cs}",
         target = sym dos_exc_ret_v10_32,
         user_cs = const USER_CS,
+    );
+}
+
+/// Fixed offset `0x0888`: Ring-3 DOS boot handoff entry (`CS = USER_CS`).
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.boot_entry")]
+unsafe extern "C" fn dos_boot_entry() {
+    naked_asm!(
+        "jmp {target}",
+        target = sym dos_boot_entry_32,
+    );
+}
+
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn dos_boot_entry_32() {
+    naked_asm!(
+        "mov esp, dword ptr [{dll_sp}]",
+        "sub esp, 24",
+        "cld",
+        "push esp",
+        "call {boot_load}",
+        "add esp, 4",
+        "mov eax, dword ptr [esp + 0]",
+        "mov edx, dword ptr [esp + 4]",
+        "mov ebx, dword ptr [esp + 8]",
+        "mov esi, dword ptr [esp + 12]",
+        "mov edi, dword ptr [esp + 16]",
+        "mov cx, {low_mem_sel}",
+        "mov ds, cx",
+        "mov es, cx",
+        "mov ss, cx",
+        "mov esp, {toggle_top}",
+        "push {rom_sel}",
+        "push {boot_enter}",
+        "retf",
+        dll_sp = const DLL_SP_ADDR,
+        boot_load = sym loader::boot_load,
+        low_mem_sel = const LOW_MEM_SEL,
+        toggle_top = const DPMI_TOGGLE_STACK_TOP,
+        rom_sel = const ROM_SEL,
+        boot_enter = const ROM_BOOT_ENTER_16_OFF,
     );
 }
 
@@ -1652,7 +1696,7 @@ fn handle_int2f(
     }
 }
 
-const SYS_EXIT: u32 = 1;
+pub(crate) const SYS_EXIT: u32 = 1;
 pub(crate) const SYS_READ: u32 = 3;
 const SYS_WRITE: u32 = 4;
 pub(crate) const SYS_OPEN: u32 = 5;

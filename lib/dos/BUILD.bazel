@@ -26,7 +26,7 @@ genrule(
 
 rust_binary(
     name = "dos_dll_elf",
-    srcs = ["dos_dll.rs", "dfs.rs", "lfn.rs", "extmem.rs"],
+    srcs = ["dos_dll.rs", "dfs.rs", "lfn.rs", "extmem.rs", "loader.rs"],
     crate_name = "dos_dll",
     crate_root = "dos_dll.rs",
     edition = "2024",

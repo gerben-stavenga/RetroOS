@@ -319,6 +319,8 @@ pub(super) fn rm_vector_dispatch<A: crate::Core>(machine: &mut A, bios_display: 
             // A manually loaded child created with AH=55h returns through
             // its parent's saved frame when it terminates.
             if vector == 0x21 && regs.mode() == crate::UserMode::VM86 {
+                let dll_psp = machine.read::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64);
+                if dll_psp != 0 { dos.current_psp = dll_psp; }
                 let psp_addr = Psp::base(dos.current_psp);
                 if machine.read::<[u8; 2]>(psp_addr as u64) == [0xCD, 0x20] {
                     let saved = (u32::from(vm86_ss(regs)) << 16) | u32::from(vm86_sp(regs));
@@ -581,6 +583,8 @@ pub(super) fn rm_native_syscall<A: crate::Core>(machine: &mut A, kt: &mut thread
         // launch helper, rather than an independently selectable console.
         // In-process EXEC inside DN must keep DN's outer window selectable.
         0x0C => {
+            let dll_psp = machine.read::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64);
+            if dll_psp != 0 { dos.current_psp = dll_psp; }
             if dos.exec_parent.is_none() { kt.launcher_psp = dos.current_psp; }
             regs.rax &= !0xFFFF;
             regs.clear_flag32(eflags::CF_FLAG);

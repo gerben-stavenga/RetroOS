@@ -450,5 +450,29 @@ i21_get_time:
     pop ds
     iret
 
+; ── Boot handoff from Ring-3 DOS.DLL (PM16) -> initial VM86 DOS program ────
+; Entered at ROM_SEL:0BC40h with DS = ES = SS = LOW_MEM_SEL,
+; SP = DPMI_TOGGLE_STACK_TOP, AX = psp_seg, DX = ss, BX = sp, SI = cs, DI = ip.
+    ORG 0BC40h
+rm_boot_enter_16:
+    call rm_toggle_vm86
+    mov ss, dx
+    mov sp, bx
+    push 0202h             ; IF=1
+    push si                ; initial CS
+    push di                ; initial IP
+    mov ds, ax             ; psp_seg
+    mov es, ax             ; psp_seg
+    xor ax, ax
+    mov fs, ax
+    mov gs, ax
+    xor bx, bx
+    xor cx, cx
+    xor dx, dx
+    xor si, si
+    xor di, di
+    xor bp, bp
+    iret
+
 RMBRIDGE ENDS
 END

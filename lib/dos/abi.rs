@@ -273,6 +273,13 @@ pub const DLL_CB_RET_OFF: u16 = 0x0868;
 pub const DLL_EXC_ENTRY_OFF: u16 = 0x0870;
 pub const DLL_EXC_RET_V09_OFF: u16 = 0x0878;
 pub const DLL_EXC_RET_V10_OFF: u16 = 0x0880;
+pub const DLL_BOOT_ENTRY_OFF: u32 = 0x0888;
+
+/// Temporary boot-handoff virtual addresses (unmapped by `DOS.DLL` via `SYS_MUNMAP`
+/// after loading the initial `.COM` or MZ `.EXE` into conventional memory).
+pub const DOS_BOOT_IMAGE_BASE: u32 = 0x5000_0000;
+pub const DOS_BOOT_META_BASE: u32 = 0x5040_0000;
+pub const DOS_ENV_PARAS: u16 = 32; // 512 bytes (DOS 5 typical /E:512)
 
 /// Fixed offsets in the 16-bit BIOS ROM (`0xF000` / `ROM_SEL`, `rm_bridge.asm`).
 pub const ROM_SEG: u16 = 0xF000;
@@ -293,6 +300,7 @@ pub const ROM_CB_BASE_OFF: u16 = 0xBA00;
 pub const ROM_CB_STRIDE: u16 = 8;
 pub const ROM_CB_RET_16_OFF: u32 = 0xBA80;
 pub const ROM_VM86_INT10_OFF: u16 = 0xBB00;
+pub const ROM_BOOT_ENTER_16_OFF: u32 = 0xBC40;
 pub const ROM_VEC_OFF: u16 = 0xFE70;
 pub const ROM_CTRL_PMDOS_INT10_OFF: u32 = 0xFF8A;
 pub const DLL_CHAIN_INT21_OFF: u32 = 0x0830;

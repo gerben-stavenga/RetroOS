@@ -57,6 +57,10 @@ SECTIONS {
     .text.exc_ret_v10 : {
         KEEP(*(.text.exc_ret_v10))
     }
+    . = 0xBF000888;
+    .text.boot_entry : {
+        KEEP(*(.text.boot_entry))
+    }
     . = 0xBF000890;
     .text.entry : {
         KEEP(*(.text.entry))

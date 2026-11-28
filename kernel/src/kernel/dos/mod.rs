@@ -1290,68 +1290,24 @@ pub fn exec_dos_into<A: crate::Core>(machine: &mut A, threads: &mut thread::Thre
     // a child launched by DN can then cross the 64 KiB stack guard. Do the
     // small post-construction DFS initialization after installation instead.
     current.personality = thread::Personality::Dos(DosState::new_boxed(machine, vga));
-    // `regs` (the thread's vcpu) and `dos_state` (its DOS personality) are
-    // disjoint fields of `current`, so borrow them directly rather than via
-    // `dos_mut()` — the loaders need both at once.
-    let regs = &mut current.kernel.vcpu;
-    let dos_state = match &mut current.personality {
-        thread::Personality::Dos(d) => d,
-        _ => unreachable!("just set Dos personality"),
-    };
-    dos_state.tsr_session = policy.tsr_session;
-    dos_state.cpu_limit_override = policy.cpu_percent;
-    dos_state.pc.vga.initialize_active_address_space(machine);
-    dpmi::install_kernel_ldt_slots(machine, dos_state);
-    dos_state.dfs.init_from_vfs(&parent_cwd);
-    dos::publish_dfs_to_dll(machine, &dos_state.dfs);
-    dos_reset_blocks(machine, dos_state, regs, dos::heap_start());
+    {
+        let dos_state = current.dos_mut();
+        dos_state.tsr_session = policy.tsr_session;
+        dos_state.cpu_limit_override = policy.cpu_percent;
+        dos_state.pc.vga.initialize_active_address_space(machine);
+        dpmi::install_kernel_ldt_slots(machine, dos_state);
+        dos_state.dfs.init_from_vfs(&parent_cwd);
+        dos::publish_dfs_to_dll(machine, &dos_state.dfs);
+    }
 
-    // Parent: env snapshot with sys's PSP as the segment, since the actual
-    // parent is not in this address space (or doesn't exist, e.g. boot).
     let parent_env_data = crate::kernel::text::Encoding::oem().encode(
         &alloc::string::String::from_utf8_lossy(&parent_env_data), b'?').0;
     let cmdtail = crate::kernel::text::Encoding::oem().encode(
         &alloc::string::String::from_utf8_lossy(&cmdtail), b'?').0;
-    let parent = dos::boot_parent_with_env(&parent_env_data);
-    let loaded = if is_exe && dos::is_mz_exe(&data) {
-        dos::load_exe(machine, regs, dos_state, &parent, &data, dos_name).expect("Invalid MZ EXE")
-    } else {
-        dos::load_com(machine, regs, dos_state, &parent, &data, dos_name)
-    };
-    crate::compact_dbg_println!("exec_dos_into tid={} psp_seg={:04X} cmdtail.len={} cmdtail={:?}",
-        tid, loaded.psp_seg, cmdtail.len(),
-        core::str::from_utf8(&cmdtail).unwrap_or("<non-utf8>"));
-    dos::Psp::set_cmdline(machine, loaded.psp_seg, &cmdtail);
-
-    let psp_seg = loaded.psp_seg;
-    let cs = loaded.cs; let ip = loaded.ip; let ss = loaded.ss; let sp = loaded.sp;
-
-    init_process_thread_vm86_state(machine, current, psp_seg, cs, ip, ss, sp);
-    // Virtual IOPL passed in by the exec caller: COMMAND.COM reads the `iopl3`
-    // flag from RETROOS.INI [launch] and passes 3 via SYNTH_FORK_EXEC; every other caller
-    // passes 1 (spec-conforming). The DOS dispatcher does not look up launch entries itself.
-    // The real run IOPL is pinned to 1 at the arch exit; this is the virtual
-    // level the PM gate reads.
-    let viopl = policy.viopl;
-    machine.write::<u16>(
-        dos_abi::DLL_XMS_REPORT_LIMIT_ADDR as u64,
-        if policy.xms32k { i16::MAX as u16 } else { u16::MAX },
+    stage_dos_boot_handoff(
+        machine, current, &data, is_exe, dos_name, &cmdtail, &parent_env_data,
+        policy.viopl, policy.xms32k,
     );
-    let f = &mut current.kernel.vcpu.regs.frame.rflags;
-    *f = (*f & !u64::from(eflags::IOPL_MASK)) | ((viopl as u64) << eflags::IOPL_SHIFT);
-    current.kernel.vcpu.regs.set_pvi_policy(viopl == 1);
-    let dos_state = current.dos_mut();
-    let dta = (psp_seg as u32) * 16 + 0x80;
-    dos_state.dta = dta;
-    machine.write::<u32>(dos_abi::DLL_DTA_ADDR as u64, dta);
-    // Bind this thread's DOS CPU state (LDT/TLS/IOPB) into the hardware now.
-    // An in-place execve has no context switch, so `on_resume` — which the boot
-    // path's `run_init_program` calls — wouldn't otherwise fire, leaving the
-    // CPU's LDTR on the *parent's* LDT. When the parent was a Linux process its
-    // LDT[7] is a TLS data segment, not the DOS PM-stub code selector, so the
-    // first DOS protected-mode transition (cs=0x3f) #GPs. (Repro: stress.elf —
-    // a Linux process forks then execve's a DOS .COM.)
-    current.dos_mut().on_resume(machine);
 }
 
 /// Executor for `KernelAction::DosSynthChild`: the cross-thread half of the
@@ -1392,26 +1348,81 @@ pub(crate) fn handle_synth_child<A: crate::Core>(
     None
 }
 
-/// Helper: write CPU state for a freshly loaded VM86 program. Caller has
-/// already populated `current.personality` and run the loader.
-fn init_process_thread_vm86_state<A: crate::Core>(_machine: &mut A, thread: &mut thread::Thread<A>, psp_seg: u16, cs: u16, ip: u16, ss: u16, sp: u16) {
-    use machine::IOPL_DEFAULT;
+/// Stage a DOS binary + boot metadata and hand off thread startup to Ring-3
+/// `DOS.DLL` (`dos_boot_entry`), which initializes the MCB chain, loads the
+/// `.COM` or MZ `.EXE`, populates PSP/env/cmdline, unmaps the temporary boot
+/// pages, and transitions into VM86 via `rm_boot_enter_16`.
+#[allow(clippy::too_many_arguments)]
+fn stage_dos_boot_handoff<A: crate::Core>(
+    machine: &mut A,
+    thread: &mut thread::Thread<A>,
+    data: &[u8],
+    is_exe: bool,
+    dos_name: &[u8],
+    cmdtail: &[u8],
+    parent_env: &[u8],
+    viopl: u8,
+    xms32k: bool,
+) {
+    let parent = dos::boot_parent_with_env(parent_env);
+    let dos_state = thread.dos_mut();
+    dos_state.heap_base_seg = dos::heap_start();
+    dos_state.heap_seg = dos::heap_start();
+    dos_state.cpu_pacer = if dos_state.cpu_limit_override != 0 {
+        cpu_pacing::CpuPacer::from_percent(dos_state.cpu_limit_override)
+    } else {
+        cpu_pacing::CpuPacer::from_env(parent.env)
+    };
+    if dos_state.cpu_pacer.limited() {
+        crate::compact_println!("DOS CPU limit: {}%", dos_state.cpu_pacer.percent());
+    }
+    dos_state.pc.audio.lock().sb.configure_from_env(parent.env);
+    dos_state.pc.audio.lock().gus.configure_from_env(parent.env);
+    dos_state.pc.audio.lock().mpu.configure_from_env(parent.env, crate::kernel::midi_bank::get());
+
+    // Stage image at DOS_BOOT_IMAGE_BASE and DosBootMeta at DOS_BOOT_META_BASE.
+    let img_pages = data.len().div_ceil(4096);
+    if img_pages > 0 {
+        crate::kernel::memory::fresh(machine, (dos_abi::DOS_BOOT_IMAGE_BASE as usize) / 4096, img_pages);
+        machine.copy_to(dos_abi::DOS_BOOT_IMAGE_BASE as u64, data);
+    }
+    crate::kernel::memory::fresh(machine, (dos_abi::DOS_BOOT_META_BASE as usize) / 4096, 1);
+    let mut meta = [0u8; 0x310];
+    let nlen = dos_name.len().min(128);
+    let clen = cmdtail.len().min(128);
+    let elen = parent.env.len().min(512);
+    meta[0x00..0x04].copy_from_slice(&(data.len() as u32).to_le_bytes());
+    meta[0x04..0x06].copy_from_slice(&dos::heap_start().to_le_bytes());
+    meta[0x06..0x08].copy_from_slice(&parent.psp_seg.to_le_bytes());
+    meta[0x08..0x0A].copy_from_slice(&(nlen as u16).to_le_bytes());
+    meta[0x0A..0x0C].copy_from_slice(&(clen as u16).to_le_bytes());
+    meta[0x0C..0x0E].copy_from_slice(&(elen as u16).to_le_bytes());
+    meta[0x0E] = u8::from(is_exe);
+    meta[0x10..0x10 + nlen].copy_from_slice(&dos_name[..nlen]);
+    meta[0x90..0x90 + clen].copy_from_slice(&cmdtail[..clen]);
+    meta[0x110..0x110 + elen].copy_from_slice(&parent.env[..elen]);
+    machine.copy_to(dos_abi::DOS_BOOT_META_BASE as u64, &meta);
+
+    machine.write::<u16>(
+        dos_abi::DLL_XMS_REPORT_LIMIT_ADDR as u64,
+        if xms32k { i16::MAX as u16 } else { u16::MAX },
+    );
+
     let state = &mut thread.kernel.vcpu.regs;
     *state = Regs::empty();
-    state.ds = psp_seg as u64;
-    state.es = psp_seg as u64;
+    state.ds = arch_abi::USER_DS as u64;
+    state.es = arch_abi::USER_DS as u64;
     state.fs = 0;
-    state.gs = 0;
+    state.gs = arch_abi::USER_DS as u64;
     state.frame = crate::Frame64 {
-        rip: ip as u64,
-        cs: cs as u64,
-        // Seed the virtual IOPL here at process start; the real run IOPL is
-        // pinned to 1 at the arch exit. VM + virtual-IF on + canonical IF
-        // pinned to 1, all via the single construction helper.
-        rflags: machine::vm86_entry_flags(IOPL_DEFAULT) as u64,
-        rsp: sp as u64,
-        ss: ss as u64,
+        rip: (dos_abi::DOS_DLL_BASE + dos_abi::DLL_BOOT_ENTRY_OFF) as u64,
+        cs: arch_abi::USER_CS as u64,
+        rflags: (machine::vm86_entry_flags(u32::from(viopl) << eflags::IOPL_SHIFT) & !eflags::VM_FLAG) as u64,
+        rsp: (dos_abi::DOS_DLL_DATA_BASE + (dos_abi::DOS_DLL_DATA_PAGES as u32) * 4096) as u64,
+        ss: arch_abi::USER_DS as u64,
     };
+    state.set_pvi_policy(viopl == 1);
+    thread.dos_mut().on_resume(machine);
 }
 
 /// Set up the initial DOS thread for a fresh program load (no parent).
@@ -1440,59 +1451,21 @@ pub fn run_init_program<A: crate::Core>(machine: &mut A, dos_template: &mut DosT
     }
     let vga = DosVideo::Vga(EmulatedVga::initial_mode3());
     t.personality = thread::Personality::Dos(DosState::new_boxed(machine, vga));
-    let loaded = {
-        // `regs` and `dos_state` are disjoint fields of `t`; borrow directly.
-        let regs = &mut t.kernel.vcpu;
-        let dos_state = match &mut t.personality {
-            thread::Personality::Dos(d) => d,
-            _ => unreachable!("just set Dos personality"),
-        };
+    {
+        let dos_state = t.dos_mut();
         dos_state.pc.vga.initialize_active_address_space(machine);
         dpmi::install_kernel_ldt_slots(machine, dos_state);
         dos_state.dfs.init_from_vfs(&cwd);
         dos::publish_dfs_to_dll(machine, &dos_state.dfs);
-        dos_reset_blocks(machine, dos_state, regs, dos::heap_start());
-
-        let parent = dos::boot_parent_with_env(&env);
-        if dos::is_mz_exe(&buf) {
-            dos::load_exe(machine, regs, dos_state, &parent, &buf, dos_name).expect("load_exe failed")
-        } else {
-            dos::load_com(machine, regs, dos_state, &parent, &buf, dos_name)
-        }
-    };
-
-    let psp_seg = loaded.psp_seg;
-    let cs = loaded.cs; let ip = loaded.ip; let ss = loaded.ss; let sp = loaded.sp;
-
-    init_process_thread_vm86_state(machine, t, psp_seg, cs, ip, ss, sp);
-    // Direct launches (--cmd, boot init) bypass COMMAND.COM, so no RETROOS.INI [launch]
-    // policy applies — seed `IfMode::Repair` (vIOPL=2) rather than the strict
-    // conforming default. The launcher cannot know whether the program is a
-    // non-conforming DPMI client (DOOM re-enables IF via POPF and HANGS at
-    // vIOPL=1), and Repair honors it for the price of a few #DB per second.
-    // Programs launched through the shell get the per-program LOADFIX policy,
-    // which can name `iopl3` to fall back to the always-correct stepping path.
-    {
-        let f = &mut t.kernel.vcpu.regs.frame.rflags;
-        *f = (*f & !(eflags::IOPL_MASK as u64)) | (2u64 << eflags::IOPL_SHIFT);
     }
-    t.kernel.vcpu.regs.set_pvi_policy(false);
-    let dta = (psp_seg as u32) * 16 + 0x80;
-    t.dos_mut().dta = dta;
-    machine.write::<u32>(dos_abi::DLL_DTA_ADDR as u64, dta);
 
     let (col, row) = lib::term::term().cursor_pos();
-    {
-        let _regs = &mut t.kernel.vcpu;
-        dos::Psp::set_cmdline(machine, loaded.psp_seg, &cmdline_tail);
-        Bda::set_page0_cursor(machine, col as u8, row as u8);
-    }
-    // (The event loop seeds its live vcpu from this thread's saved state, so no
-    // separate "set current vcpu" is needed here.)
-    // Initial thread never goes through a context switch, so load LDTR
-    // directly here. Subsequent threads pick this up via `on_resume` in the
-    // event-loop switch path.
-    t.dos_mut().on_resume(machine);
+    Bda::set_page0_cursor(machine, col as u8, row as u8);
+    // Direct launches (--cmd, boot init) bypass COMMAND.COM, so seed
+    // `IfMode::Repair` (vIOPL=2) rather than the strict conforming default.
+    stage_dos_boot_handoff(
+        machine, t, &buf, true, dos_name, &cmdline_tail, &env, 2, false,
+    );
     tid
 }
 
@@ -1552,7 +1525,8 @@ fn snapshot_env<A: crate::Core>(machine: &mut A, env_seg: u16) -> alloc::vec::Ve
 /// converted to a selector at DPMI entry, so use `saved_rm_env` when the
 /// active PSP matches the one whose env we patched.
 pub fn snapshot_parent_env<A: crate::Core>(machine: &mut A, _regs: &mut Regs, dos: &thread::DosState<A>) -> alloc::vec::Vec<u8> {
-    let psp_seg = dos.current_psp;
+    let dll_psp = machine.read::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64);
+    let psp_seg = if dll_psp != 0 { dll_psp } else { dos.current_psp };
     let env_seg = match dos.dpmi.as_ref() {
         Some(dpmi) if dpmi.env_ldt_idx != 0 && dpmi.saved_rm_psp == psp_seg => {
             dpmi.saved_rm_env
