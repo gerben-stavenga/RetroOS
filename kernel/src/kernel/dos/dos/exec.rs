@@ -494,7 +494,7 @@ fn exec_load_overlay<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThr
 pub(super) fn exec_return<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, dos: &mut thread::DosState<A>, regs: &mut Regs, parent: ExecParent,
                preserve_pm_env: bool) -> thread::KernelAction {
     if !preserve_pm_env { dos.ipx.release(machine, dos.current_psp); }
-    let mut parent = parent;
+    let parent = parent;
     // TSRs deliberately retain their open handles in the resident session.
     // Normal termination instead closes the child and restores the parent.
     if !preserve_pm_env { parent.files.restore(kt); }
@@ -547,17 +547,11 @@ pub(super) fn exec_return<A: crate::Core>(machine: &mut A, kt: &mut thread::Kern
     //   - TSR exit when child has no dpmi: nothing to preserve, fall back
     //     to parent's (might itself be Some if parent is the DPMI client).
     if preserve_pm_env && dos.dpmi.is_some() {
-        // Drop the parent's saved PM env; release any device mappings it
-        // owned before its bookkeeping disappears.
-        if let Some(ref mut parent_dpmi) = parent.dpmi {
-            parent_dpmi.unmap_all_physical(machine);
+        if let Some(ref parent_dpmi) = parent.dpmi {
             crate::kernel::dos::release_dll_extmem_owner(machine, parent_dpmi.memory_owner());
         }
     } else {
-        // A normal child exit drops its DPMI state. Device mappings are
-        // externally owned and therefore require explicit virtual unmapping.
-        if let Some(ref mut child_dpmi) = dos.dpmi {
-            child_dpmi.unmap_all_physical(machine);
+        if let Some(ref child_dpmi) = dos.dpmi {
             crate::kernel::dos::release_dll_extmem_owner(machine, child_dpmi.memory_owner());
         }
         dos.dpmi = parent.dpmi;

@@ -114,6 +114,14 @@ pub const EXTMEM_GENERAL_BASE: u32 = 0x0050_0000;
 pub const EXTMEM_GENERAL_LIMIT: u32 = 0x4000_0000;
 pub const EXTMEM_XMS_OWNER: u32 = 1;
 pub const EXTMEM_EMS_OWNER: u32 = 2;
+/// Downward-growing DPMI `0800h` physical-mapping cursor (`u32`, 0 → `PHYS_MAP_TOP`).
+pub const DLL_PHYS_NEXT_ADDR: u32 = DOS_DLL_DATA_BASE + 0x7C00;
+/// DPMI `0800h` physical-mapping table (`0xBF80_7C10..0xBF80_7E8F`):
+/// 32 slots × 20 bytes: `[physical_page_base, returned_linear, virtual_page_base, page_count, owner]`.
+pub const DLL_PHYS_MAP_ADDR: u32 = DOS_DLL_DATA_BASE + 0x7C10;
+pub const MAX_PHYS_MAPPINGS: usize = 32;
+pub const PHYS_MAP_TOP: u32 = 0xB000_0000;
+pub const PHYS_MAP_FLOOR: u32 = 0xA000_0000;
 
 /// Ring-3 fast-file table in `DOS.DLL` private RW state (`0xBF80_0100..0xBF80_02FF`).
 /// 32 handles × 16 bytes: `[base_va: u32, size: u32, pos: u32, flags: u32]`.

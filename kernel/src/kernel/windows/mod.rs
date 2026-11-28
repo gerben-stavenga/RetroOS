@@ -1549,11 +1549,18 @@ pub fn handle_event<A: crate::Core>(
             }
             return thread::KernelAction::Done;
         }
-        return crate::kernel::os_syscall::dispatch(machine, kt, regs, None, |_, bytes| {
-            for &b in bytes {
-                lib::log::debug_byte(b);
-            }
-        });
+        return crate::kernel::os_syscall::dispatch(
+            machine,
+            kt,
+            regs,
+            None,
+            |_, bytes| {
+                for &b in bytes {
+                    lib::log::debug_byte(b);
+                }
+            },
+            |_, _, _, _, _, _| false,
+        );
     }
     if !A::seg_is_32(regs.code_seg()) && let Some(mut win16) = state.win16.take() {
         let action = win16::handle_event(machine, bios, kt, state, &mut win16, process.dos.as_mut().expect("NE DOS services"), regs, event);

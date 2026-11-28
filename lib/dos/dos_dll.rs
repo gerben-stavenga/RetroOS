@@ -1153,6 +1153,7 @@ const SYS_FSYNC: u32 = 118;
 const SYS_MODIFY_LDT: u32 = 123;
 pub(crate) const SYS_GETDENTS: u32 = 141;
 pub(crate) const SYS_MREMAP: u32 = 163;
+pub(crate) const SYS_MMAP_PHYS: u32 = 192;
 const SYS_CLOCK_GETTIME: u32 = 265;
 pub(crate) const SYS_FUTIMENS: u32 = 320;
 
@@ -3296,7 +3297,7 @@ fn dpmi_int31(frame: &mut TrapFrame, client_ss: u16, raw_esp: u32) -> u32 {
             frame.eflags &= !EFLAGS_CF;
             0
         }
-        0x0500 | 0x0501 | 0x0502 | 0x0503 => {
+        0x0500 | 0x0501 | 0x0502 | 0x0503 | 0x0800 | 0x0801 => {
             let use32 = unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
             let mut eax = frame.eax;
             let mut ebx = frame.ebx;

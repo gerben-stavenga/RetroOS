@@ -7,13 +7,15 @@
 
 use dos_abi::{
     DLL_DPMI_ACTIVE_ADDR, DLL_DPMI_MEM_START_ADDR, DLL_DPMI_OWNER_ADDR, DLL_EXTMEM_ADDR,
-    DLL_XMS_REPORT_LIMIT_ADDR, EXTMEM_EMS_OWNER, EXTMEM_GENERAL_BASE, EXTMEM_GENERAL_LIMIT,
-    EXTMEM_MAX_BLOCKS, EXTMEM_XMS_OWNER,
+    DLL_PHYS_MAP_ADDR, DLL_PHYS_NEXT_ADDR, DLL_XMS_REPORT_LIMIT_ADDR, EXTMEM_EMS_OWNER,
+    EXTMEM_GENERAL_BASE, EXTMEM_GENERAL_LIMIT, EXTMEM_MAX_BLOCKS, EXTMEM_XMS_OWNER,
+    MAX_PHYS_MAPPINGS, PHYS_MAP_FLOOR, PHYS_MAP_TOP,
 };
 
 use crate::{
-    EFLAGS_CF, SYS_MMAP, SYS_MREMAP, SYS_MUNMAP, SYS_SYSINFO, copy_flat_to_sel, flat_read_u8,
-    flat_read_u16, flat_read_u32, flat_write_u16, os_syscall3, os_syscall5,
+    EFLAGS_CF, SYS_MMAP, SYS_MMAP_PHYS, SYS_MREMAP, SYS_MUNMAP, SYS_SYSINFO, copy_flat_to_sel,
+    flat_read_u8, flat_read_u16, flat_read_u32, flat_write_u16, flat_write_u32, os_syscall3,
+    os_syscall5,
 };
 
 const PAGE: u32 = 4096;
@@ -94,7 +96,7 @@ struct ExtMemState {
     ems_handles: [EmsHandle; MAX_EMS_HANDLES],
 }
 
-const _: () = assert!(core::mem::size_of::<ExtMemState>() <= 0x4000);
+const _: () = assert!(core::mem::size_of::<ExtMemState>() <= 0x3C00);
 
 #[inline(always)]
 fn state() -> &'static mut ExtMemState {
@@ -439,6 +441,103 @@ pub(crate) fn handle_dpmi_mem(
                     *flags |= EFLAGS_CF;
                 }
             }
+            true
+        }
+        0x0800 => {
+            let physical = ((*ebx & 0xFFFF) << 16) | (*ecx & 0xFFFF);
+            let size = ((*esi & 0xFFFF) << 16) | (*edi & 0xFFFF);
+            let mut free_slot = None;
+            for i in 0..MAX_PHYS_MAPPINGS {
+                let addr = DLL_PHYS_MAP_ADDR + (i as u32) * 20;
+                if unsafe { flat_read_u32(addr + 12) } == 0 {
+                    free_slot = Some(addr);
+                    break;
+                }
+            }
+            let Some(slot_addr) = free_slot else {
+                *eax = (*eax & !0xFFFF) | 0x8012;
+                *flags |= EFLAGS_CF;
+                return true;
+            };
+            let mut cursor = unsafe { flat_read_u32(DLL_PHYS_NEXT_ADDR) };
+            if cursor == 0 {
+                cursor = PHYS_MAP_TOP;
+            }
+            let layout = (|| -> Option<(u32, u32, u32)> {
+                if size == 0 {
+                    return None;
+                }
+                physical.checked_add(size - 1)?;
+                let offset = physical & 0xFFF;
+                let span = offset.checked_add(size)?;
+                let page_count = span.checked_add(0xFFF)? >> 12;
+                let bytes = page_count.checked_mul(0x1000)?;
+                let virtual_base = cursor.checked_sub(bytes)? & !0xFFF;
+                if virtual_base < PHYS_MAP_FLOOR {
+                    return None;
+                }
+                Some((virtual_base, page_count, virtual_base.checked_add(offset)?))
+            })();
+            let Some((virtual_base, page_count, returned_linear)) = layout else {
+                *eax = (*eax & !0xFFFF) | 0x8012;
+                *flags |= EFLAGS_CF;
+                return true;
+            };
+            let rc = os_syscall5(
+                SYS_MMAP_PHYS,
+                physical,
+                size,
+                virtual_base,
+                page_count,
+                returned_linear,
+            );
+            if rc != 0 {
+                *eax = (*eax & !0xFFFF) | 0x8021;
+                *flags |= EFLAGS_CF;
+                return true;
+            }
+            unsafe {
+                flat_write_u32(slot_addr, physical & !0xFFF);
+                flat_write_u32(slot_addr + 4, returned_linear);
+                flat_write_u32(slot_addr + 8, virtual_base);
+                flat_write_u32(slot_addr + 12, page_count);
+                flat_write_u32(slot_addr + 16, owner);
+                flat_write_u32(DLL_PHYS_NEXT_ADDR, virtual_base);
+            }
+            *ebx = (*ebx & !0xFFFF) | ((returned_linear >> 16) & 0xFFFF);
+            *ecx = (*ecx & !0xFFFF) | (returned_linear & 0xFFFF);
+            *flags &= !EFLAGS_CF;
+            true
+        }
+        0x0801 => {
+            let returned_linear = ((*ebx & 0xFFFF) << 16) | (*ecx & 0xFFFF);
+            let mut found = None;
+            for i in 0..MAX_PHYS_MAPPINGS {
+                let addr = DLL_PHYS_MAP_ADDR + (i as u32) * 20;
+                let pc = unsafe { flat_read_u32(addr + 12) };
+                if pc != 0
+                    && unsafe { flat_read_u32(addr + 16) } == owner
+                    && unsafe { flat_read_u32(addr + 4) } == returned_linear
+                {
+                    let vb = unsafe { flat_read_u32(addr + 8) };
+                    found = Some((addr, vb, pc));
+                    break;
+                }
+            }
+            let Some((slot_addr, virtual_base, page_count)) = found else {
+                *eax = (*eax & !0xFFFF) | 0x8021;
+                *flags |= EFLAGS_CF;
+                return true;
+            };
+            let _ = os_syscall3(SYS_MUNMAP, virtual_base, page_count * PAGE, 0);
+            unsafe {
+                flat_write_u32(slot_addr, 0);
+                flat_write_u32(slot_addr + 4, 0);
+                flat_write_u32(slot_addr + 8, 0);
+                flat_write_u32(slot_addr + 12, 0);
+                flat_write_u32(slot_addr + 16, 0);
+            }
+            *flags &= !EFLAGS_CF;
             true
         }
         _ => false,

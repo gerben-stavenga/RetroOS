@@ -25,8 +25,8 @@ use super::mode_transitions::{seg_base, seg_is_32};
 pub(in crate::kernel::dos) mod vif;
 pub(in crate::kernel::dos) use self::vif::DbResult;
 mod state;
-pub(in crate::kernel::dos) use self::state::{DpmiState, LDT_ENTRIES, LOW_MEM_SEL, PHYS_MAP_TOP, PSP_SEL};
-use self::state::{exception_index, physical_mapping_layout, CLIENT_CS_LDT_IDX, CLIENT_DS_LDT_IDX, CLIENT_SS_LDT_IDX, LOW_MEM_LDT_IDX, PhysicalMapping, PSP_LDT_IDX};
+pub(in crate::kernel::dos) use self::state::{DpmiState, LDT_ENTRIES, LOW_MEM_SEL, PSP_SEL};
+use self::state::{exception_index, CLIENT_CS_LDT_IDX, CLIENT_DS_LDT_IDX, CLIENT_SS_LDT_IDX, LOW_MEM_LDT_IDX, PSP_LDT_IDX};
 mod descriptors;
 pub(in crate::kernel::dos) use self::descriptors::{desc_base, desc_limit, install_kernel_ldt_slots, valid_ldt_selector_idx};
 use self::descriptors::{alloc_ldt, idx_to_sel, make_code_desc_ex, make_data_desc_ex, sel_to_idx};
@@ -188,7 +188,7 @@ pub(super) fn dpmi_api<A: crate::Core>(machine: &mut A, dos: &mut thread::DosSta
     action
 }
 
-fn dpmi_api_inner<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs) -> thread::KernelAction {
+fn dpmi_api_inner<A: crate::Core>(_machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs) -> thread::KernelAction {
     let dpmi = match dos.dpmi.as_mut() {
         Some(d) => d,
         None => {
@@ -362,77 +362,6 @@ fn dpmi_api_inner<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>
             regs.rax = (regs.rax & !0xFF) | if regs.frame.rflags & (eflags::VIF_FLAG as u64) != 0 { 1 } else { 0 };
             regs.clear_flag32(eflags::CF_FLAG);
         }
-        // AX=0800h — Map Physical Address.
-        // BX:CX = physical address, SI:DI = size; returns BX:CX = linear.
-        0x0800 => {
-            let physical =
-                ((regs.rbx as u32 & 0xFFFF) << 16) | (regs.rcx as u32 & 0xFFFF);
-            let size =
-                ((regs.rsi as u32 & 0xFFFF) << 16) | (regs.rdi as u32 & 0xFFFF);
-            let Some(slot) = dpmi.free_phys_slot() else {
-                regs.set_flag32(eflags::CF_FLAG);
-                regs.rax = (regs.rax & !0xFFFF) | 0x8012;
-                return thread::KernelAction::Done;
-            };
-            let Some((virtual_base, page_count, returned_linear)) =
-                physical_mapping_layout(dos.dpmi_phys_next, physical, size)
-            else {
-                regs.set_flag32(eflags::CF_FLAG);
-                regs.rax = (regs.rax & !0xFFFF) | 0x8012;
-                return thread::KernelAction::Done;
-            };
-
-            if !dos.pc.map_physical(
-                machine,
-                physical,
-                size,
-                virtual_base,
-                page_count,
-                returned_linear,
-            ) {
-                regs.set_flag32(eflags::CF_FLAG);
-                regs.rax = (regs.rax & !0xFFFF) | 0x8021;
-                return thread::KernelAction::Done;
-            }
-            dpmi.phys_mappings[slot] = Some(PhysicalMapping {
-                physical_page_base: physical & !0xFFF,
-                returned_linear,
-                virtual_page_base: virtual_base,
-                page_count,
-            });
-            dos.dpmi_phys_next = virtual_base;
-            regs.rbx =
-                (regs.rbx & !0xFFFF) | ((returned_linear >> 16) & 0xFFFF) as u64;
-            regs.rcx =
-                (regs.rcx & !0xFFFF) | (returned_linear & 0xFFFF) as u64;
-            dos_trace!(
-                "[DPMI] 0800 map phys={:#x} size={:#x} -> linear={:#x} pages={}",
-                physical, size, returned_linear, page_count
-            );
-            regs.clear_flag32(eflags::CF_FLAG);
-        }
-        // AX=0801h — Free Physical Address Mapping. BX:CX is the exact
-        // (possibly unaligned) address previously returned by AX=0800h.
-        0x0801 => {
-            let returned_linear =
-                ((regs.rbx as u32 & 0xFFFF) << 16) | (regs.rcx as u32 & 0xFFFF);
-            let Some((slot, mapping)) = dpmi.physical_mapping(returned_linear)
-            else {
-                regs.set_flag32(eflags::CF_FLAG);
-                regs.rax = (regs.rax & !0xFFFF) | 0x8021;
-                return thread::KernelAction::Done;
-            };
-            crate::kernel::memory::reset(machine,
-                (mapping.virtual_page_base >> 12) as usize,
-                mapping.page_count as usize,
-            );
-            dpmi.phys_mappings[slot] = None;
-            dos_trace!(
-                "[DPMI] 0801 unmap linear={:#x} pages={}",
-                returned_linear, mapping.page_count
-            );
-            regs.clear_flag32(eflags::CF_FLAG);
-        }
         _ => {
             dos_trace!("  DPMI: unhandled INT 31h AX={:04X} BX={:04X} CX={:04X} DX={:04X} CS:EIP={:04x}:{:#x}",
                 ax, regs.rbx as u16, regs.rcx as u16, regs.rdx as u16,
@@ -452,17 +381,24 @@ pub(super) fn refresh_physical_mappings<A: crate::Core>(
     dos: &mut super::DosState<A>,
 ) {
     let Some(dpmi) = dos.dpmi.as_ref() else { return };
-    for mapping in dpmi.phys_mappings.iter().flatten() {
-        let physical = mapping.physical_page_base;
-        let size = mapping.page_count.saturating_mul(crate::PAGE_SIZE as u32);
-        dos.pc.map_physical(
-            machine,
-            physical,
-            size,
-            mapping.virtual_page_base,
-            mapping.page_count,
-            mapping.returned_linear,
-        );
+    let owner = dpmi.memory_owner();
+    for i in 0..dos_abi::MAX_PHYS_MAPPINGS {
+        let slot = (dos_abi::DLL_PHYS_MAP_ADDR + (i as u32) * 20) as u64;
+        let page_count = machine.read::<u32>(slot + 12);
+        if page_count != 0 && machine.read::<u32>(slot + 16) == owner {
+            let physical = machine.read::<u32>(slot);
+            let returned_linear = machine.read::<u32>(slot + 4);
+            let virtual_base = machine.read::<u32>(slot + 8);
+            let size = page_count.saturating_mul(crate::PAGE_SIZE as u32);
+            dos.pc.map_physical(
+                machine,
+                physical,
+                size,
+                virtual_base,
+                page_count,
+                returned_linear,
+            );
+        }
     }
 }
 

@@ -176,10 +176,6 @@ pub struct DosState<A: crate::Core> {
     /// dynamic allocations on top; `dos.dpmi.is_some()` marks that layering.
     pub ldt: alloc::boxed::Box<[u64; dpmi::LDT_ENTRIES]>,
     pub ldt_alloc: [u32; dpmi::LDT_ENTRIES / 32],
-    /// Downward-growing allocator for DPMI 0800h physical mappings. Shared
-    /// across nested EXEC clients because their mappings coexist in this
-    /// address space while the parent's DPMI state is suspended.
-    pub dpmi_phys_next: u32,
     /// Exact RM IVT values most recently returned through PM INT 21h/AH=35h.
     /// PM callers receive LOW_MEM_SEL:linear for addressability, but AH=25h
     /// must round-trip that value back to the original real seg:off where
@@ -278,7 +274,6 @@ impl<A: crate::Core> DosState<A> {
             dfs: dfs::DfsState::new(),
             ldt,
             ldt_alloc <- init_zeroed(),
-            dpmi_phys_next: dpmi::PHYS_MAP_TOP,
             pm_rm_vector_shadow <- init_zeroed(),
             dpmi: None,
             tf_sources: 0,
@@ -312,11 +307,8 @@ impl<A: crate::Core> DosState<A> {
         // Hand the single global ISA-DMA pool back; a dying thread that
         // armed SB DMA must not poison it for the next program.
         self.pc.audio.lock().sb.release_dma_pool(machine, regs);
-        if let Some(ref mut dpmi) = self.dpmi {
-            dpmi.unmap_all_physical(machine);
-        }
         // Unmap EMS page-frame aliases (0xD0000..0xDFFFF) and all Ring-3
-        // extended-memory allocations owned by this process.
+        // extended-memory + physical-device mappings owned by this process.
         crate::kernel::memory::reset(machine, 0xD0, 16);
         release_all_dll_extmem(machine);
         let pc = &mut self.pc;
@@ -948,13 +940,34 @@ fn handle_event_inner<A: crate::Core>(
                             ldt: &mut dos.ldt[..],
                             alloc: &mut dos.ldt_alloc[..],
                         };
-                        return crate::kernel::os_syscall::dispatch(machine, kt, regs, Some(view), |_, _| {});
+                        return crate::kernel::os_syscall::dispatch(
+                            machine, kt, regs, Some(view), |_, _| {}, |_, _, _, _, _, _| false,
+                        );
                     }
-                    return crate::kernel::os_syscall::dispatch(machine, kt, regs, None, |m, bytes| {
-                        for &b in bytes {
-                            dos::dos_putchar(m, dos, b);
-                        }
-                    });
+                    if regs.rax as u32 == crate::kernel::os_syscall::SYS_MMAP_PHYS {
+                        return crate::kernel::os_syscall::dispatch(
+                            machine,
+                            kt,
+                            regs,
+                            None,
+                            |_, _| {},
+                            |m, phys, size, vbase, pages, linear| {
+                                dos.pc.map_physical(m, phys, size, vbase, pages, linear)
+                            },
+                        );
+                    }
+                    return crate::kernel::os_syscall::dispatch(
+                        machine,
+                        kt,
+                        regs,
+                        None,
+                        |m, bytes| {
+                            for &b in bytes {
+                                dos::dos_putchar(m, dos, b);
+                            }
+                        },
+                        |_, _, _, _, _, _| false,
+                    );
                 }
                 if !is_vm86 && cs == mode_transitions::DPMI_CODE_SEL {
                     if ip == 0x0801 {
@@ -2017,9 +2030,20 @@ pub(in crate::kernel::dos) fn release_dll_extmem_owner<A: crate::Core>(machine: 
         }
     }
     machine.write::<u32>(base + 8, n as u32);
+    for idx in 0..dos_abi::MAX_PHYS_MAPPINGS {
+        let slot = (dos_abi::DLL_PHYS_MAP_ADDR + (idx as u32) * 20) as u64;
+        let pc = machine.read::<u32>(slot + 12);
+        if pc != 0 && machine.read::<u32>(slot + 16) == owner {
+            let vb = machine.read::<u32>(slot + 8);
+            crate::kernel::memory::reset(machine, (vb >> 12) as usize, pc as usize);
+            for w in 0..5u64 {
+                machine.write::<u32>(slot + w * 4, 0);
+            }
+        }
+    }
 }
 
-/// Release every Ring-3 extended-memory block on thread exit.
+/// Release every Ring-3 extended-memory and physical-device mapping on thread exit.
 fn release_all_dll_extmem<A: crate::Core>(machine: &mut A) {
     let base = dos_abi::DLL_EXTMEM_ADDR as u64;
     let n = (machine.read::<u32>(base + 8) as usize).min(dos_abi::EXTMEM_MAX_BLOCKS);
@@ -2032,6 +2056,17 @@ fn release_all_dll_extmem<A: crate::Core>(machine: &mut A) {
         }
     }
     machine.write::<u32>(base + 8, 0);
+    for idx in 0..dos_abi::MAX_PHYS_MAPPINGS {
+        let slot = (dos_abi::DLL_PHYS_MAP_ADDR + (idx as u32) * 20) as u64;
+        let pc = machine.read::<u32>(slot + 12);
+        if pc != 0 {
+            let vb = machine.read::<u32>(slot + 8);
+            crate::kernel::memory::reset(machine, (vb >> 12) as usize, pc as usize);
+            for w in 0..5u64 {
+                machine.write::<u32>(slot + w * 4, 0);
+            }
+        }
+    }
 }
 
 // Win16 shares the same PM DOS state, selector decoder, handle table, and

@@ -31,6 +31,7 @@ pub const SYS_FSYNC: u32 = 118;
 pub const SYS_MODIFY_LDT: u32 = 123;
 pub const SYS_GETDENTS: u32 = 141;
 pub const SYS_MREMAP: u32 = 163;
+pub const SYS_MMAP_PHYS: u32 = 192;
 pub const SYS_CLOCK_GETTIME: u32 = 265;
 pub const SYS_FUTIMENS: u32 = 320;
 
@@ -100,6 +101,7 @@ pub fn dispatch<A: crate::Core>(
     regs: &mut Regs,
     mut ldt: Option<LdtView<'_>>,
     mut console_write: impl FnMut(&mut A, &[u8]),
+    mut map_phys: impl FnMut(&mut A, u32, u32, u32, u32, u32) -> bool,
 ) -> thread::KernelAction {
     let nr = regs.rax as u32;
     let a1 = regs.rbx as u32;
@@ -587,6 +589,9 @@ pub fn dispatch<A: crate::Core>(
             }
         }
         SYS_SYSINFO => crate::kernel::phys_mm::free_page_count().min(i32::MAX as usize) as i32,
+        SYS_MMAP_PHYS => {
+            if map_phys(machine, a1, a2, a3, a4, a5) { 0 } else { EINVAL }
+        }
         SYS_FSTAT => {
             let fd = a1 as i32;
             let dst = a2 as u64;
