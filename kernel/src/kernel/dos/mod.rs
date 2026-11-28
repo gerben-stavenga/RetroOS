@@ -1399,7 +1399,9 @@ pub fn exec_dos_into<A: crate::Core>(machine: &mut A, threads: &mut thread::Thre
     *f = (*f & !u64::from(eflags::IOPL_MASK)) | ((viopl as u64) << eflags::IOPL_SHIFT);
     current.kernel.vcpu.regs.set_pvi_policy(viopl == 1);
     let dos_state = current.dos_mut();
-    dos_state.dta = (psp_seg as u32) * 16 + 0x80;
+    let dta = (psp_seg as u32) * 16 + 0x80;
+    dos_state.dta = dta;
+    machine.write::<u32>(dos_abi::DLL_DTA_ADDR as u64, dta);
     // Bind this thread's DOS CPU state (LDT/TLS/IOPB) into the hardware now.
     // An in-place execve has no context switch, so `on_resume` — which the boot
     // path's `run_init_program` calls — wouldn't otherwise fire, leaving the
@@ -1532,7 +1534,9 @@ pub fn run_init_program<A: crate::Core>(machine: &mut A, dos_template: &mut DosT
         *f = (*f & !(eflags::IOPL_MASK as u64)) | (2u64 << eflags::IOPL_SHIFT);
     }
     t.kernel.vcpu.regs.set_pvi_policy(false);
-    t.dos_mut().dta = (psp_seg as u32) * 16 + 0x80;
+    let dta = (psp_seg as u32) * 16 + 0x80;
+    t.dos_mut().dta = dta;
+    machine.write::<u32>(dos_abi::DLL_DTA_ADDR as u64, dta);
 
     let (col, row) = lib::term::term().cursor_pos();
     {
@@ -2262,7 +2266,9 @@ pub(crate) fn new_win16<A: crate::Core>(machine: &mut A, psp: u16) -> alloc::box
     let unix = crate::kernel::clock::rtc_unix_timestamp().unwrap_or(315532800);
     dos.host_clock = Some((u64::from(crate::kernel::clock::unix_to_local(unix)), machine.now()));
     dos.current_psp = psp;
-    dos.dta = (u32::from(psp) << 4) + 0x80;
+    let dta = (u32::from(psp) << 4) + 0x80;
+    dos.dta = dta;
+    machine.write::<u32>(dos_abi::DLL_DTA_ADDR as u64, dta);
     dos::init_win16_psp(machine, psp);
     let mut regs = Regs::empty();
     dos_reset_blocks(machine, &mut dos, &mut regs, dos::heap_start());

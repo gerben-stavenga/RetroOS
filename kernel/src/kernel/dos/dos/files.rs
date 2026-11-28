@@ -497,7 +497,10 @@ mod tests {
 /// FindFirst/FindNext helper: resume the search this DTA identifies, writing
 /// the match into the DTA and advancing the cursor kept there.
 pub(super) fn find_matching_file<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>) -> DosExit {
-    let dta = dos.dta as usize;
+    let dta = {
+        let dll_dta = machine.read::<u32>(dos_abi::DLL_DTA_ADDR as u64);
+        if dll_dta != 0 { dll_dta } else { dos.dta }
+    } as usize;
     let Some((slot, cursor)) = read_search_state(machine, dos, dta) else {
         // FindNext with no live search in this DTA.
         return DosExit::Error(18); // no more files

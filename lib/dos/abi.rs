@@ -33,6 +33,10 @@ pub const DLL_CDROM_HEADER_ADDR: u32 = DOS_DLL_DATA_BASE + 0x04;
 pub const DLL_INDOS_FLAG_ADDR: u32 = DOS_DLL_DATA_BASE + 0x08;
 /// DOS verify flag (`INT 21h AH=2Eh/54h`), stored in per-process DLL state.
 pub const DLL_VERIFY_FLAG_ADDR: u32 = DOS_DLL_DATA_BASE + 0x0C;
+/// Linear address of `LowMem::lol` (List of Lists, `INT 21h AH=52h`).
+pub const DLL_LOL_ADDR: u32 = DOS_DLL_DATA_BASE + 0x10;
+/// Current DOS DTA linear address (`INT 21h AH=1Ah/2Fh`).
+pub const DLL_DTA_ADDR: u32 = DOS_DLL_DATA_BASE + 0x14;
 
 /// Ring-3 fast-file table in `DOS.DLL` private RW state (`0xBF80_0100..0xBF80_02FF`).
 /// 32 handles × 16 bytes: `[base_va: u32, size: u32, pos: u32, flags: u32]`.

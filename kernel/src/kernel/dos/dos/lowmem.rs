@@ -889,6 +889,10 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, regs: &
         dos_abi::DLL_INDOS_FLAG_ADDR as u64,
         LOW_MEM_BASE + core::mem::offset_of!(LowMem, boot_psp) as u32 + INDOS_FLAG_OFFSET as u32,
     );
+    machine.write::<u32>(
+        dos_abi::DLL_LOL_ADDR as u64,
+        LOW_MEM_BASE + core::mem::offset_of!(LowMem, lol) as u32,
+    );
 
     reset_pm_vectors_mem(machine);
     let rom_start_page = (ROM_BASE as usize) / 4096;

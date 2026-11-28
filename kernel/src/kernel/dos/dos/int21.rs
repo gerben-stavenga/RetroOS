@@ -260,11 +260,13 @@ pub(super) fn int_21h<A: crate::Core>(
             // Store DTA address — NC needs this for FindFirst/FindNext
             let dta = seg_offset(dos, regs, regs.ds as u16, regs.rdx as u32);
             dos.dta = dta;
+            machine.write::<u32>(dos_abi::DLL_DTA_ADDR as u64, dta);
             return thread::KernelAction::Done;
         }
         // AH=0x2F: Get DTA address (returns ES:BX)
         0x2F => {
-            let dta = dos.dta;
+            let dll_dta = machine.read::<u32>(dos_abi::DLL_DTA_ADDR as u64);
+            let dta = if dll_dta != 0 { dll_dta } else { dos.dta };
             if dos.dpmi.is_some() && regs.frame.rflags as u32 & eflags::VM_FLAG == 0 {
                 regs.es = dpmi::LOW_MEM_SEL as u64;
                 // Full 32-bit write (see AH=34): a linear offset — and the DTA
@@ -500,7 +502,10 @@ pub(super) fn int_21h<A: crate::Core>(
             dos.searches[slot].path = composed;
             dos.searches[slot].attributes = regs.rcx as u8;
             let generation = dos.searches[slot].generation;
-            let dta = dos.dta as usize;
+            let dta = {
+                let dll_dta = machine.read::<u32>(dos_abi::DLL_DTA_ADDR as u64);
+                if dll_dta != 0 { dll_dta } else { dos.dta }
+            } as usize;
             machine.zero(dta as u64, 43);
             write_search_state(machine, dta, slot as u8, generation, 0);
             find_matching_file(machine, dos)
@@ -932,7 +937,10 @@ pub(super) fn int_21h<A: crate::Core>(
                         dos.find_idx = idx as u16;
                         let (is_dir, size) = (ent.is_dir, ent.size);
                         // Write search FCB into DTA. Layout above.
-                        let dta = dos.dta as usize;
+                        let dta = {
+                let dll_dta = machine.read::<u32>(dos_abi::DLL_DTA_ADDR as u64);
+                if dll_dta != 0 { dll_dta } else { dos.dta }
+            } as usize;
                         // Zero the (extended-prefix + 32-byte) area first.
                         let total = if is_ext { 7 + 32 } else { 32 };
                         machine.zero(dta as u64, total);

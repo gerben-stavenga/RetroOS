@@ -254,7 +254,11 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
     let parent_heap = dos.heap_seg;
     let parent_heap_base = dos.heap_base_seg;
     let parent_blocks = dos.dos_blocks.clone();
-    let parent_dta = dos.dta;
+    let parent_dta = {
+        let dll_dta = machine.read::<u32>(dos_abi::DLL_DTA_ADDR as u64);
+        if dll_dta != 0 { dll_dta } else { dos.dta }
+    };
+    dos.dta = parent_dta;
     let parent_cpu_pacer = dos.cpu_pacer;
     let parent_cpu_limit_override = dos.cpu_limit_override;
 
@@ -278,6 +282,7 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
                 dos.heap_base_seg = parent_heap_base;
                 dos.current_psp = parent_rm_psp;
                 dos.dta = parent_dta;
+                machine.write::<u32>(dos_abi::DLL_DTA_ADDR as u64, parent_dta);
                 dos.cpu_pacer = parent_cpu_pacer;
                 dos.dos_blocks = parent_blocks;
                 crate::kernel::dos::sync_mcb_chain(machine, dos, regs);
@@ -293,7 +298,9 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
     let psp_seg = loaded.psp_seg;
 
     Psp::set_cmdline(machine, loaded.psp_seg, &tail[..copy_len]);
-    dos.dta = (psp_seg as u32) * 16 + 0x80;
+    let child_dta = (psp_seg as u32) * 16 + 0x80;
+    dos.dta = child_dta;
+    machine.write::<u32>(dos_abi::DLL_DTA_ADDR as u64, child_dta);
     // DPMI host obligation: parent's PM state must not be observable to the
     // child (no PM handlers fire; child's DPMI entry, if any, allocates a
     // fresh DpmiState). Suspend DPMI state + pm_vectors + LDT, restore in
@@ -503,6 +510,7 @@ pub(super) fn exec_return<A: crate::Core>(machine: &mut A, kt: &mut thread::Kern
     dos.heap_base_seg = parent.heap_base_seg;
     dos.current_psp = parent.psp;
     dos.dta = parent.dta;
+    machine.write::<u32>(dos_abi::DLL_DTA_ADDR as u64, parent.dta);
     dos.dos_blocks = parent.dos_blocks;
     crate::kernel::dos::sync_mcb_chain(machine, dos, regs);
     if parent.pm_mode && !preserve_pm_env {
