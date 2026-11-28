@@ -1549,7 +1549,7 @@ pub fn handle_event<A: crate::Core>(
             }
             return thread::KernelAction::Done;
         }
-        return crate::kernel::os_syscall::dispatch(machine, kt, regs, |_, bytes| {
+        return crate::kernel::os_syscall::dispatch(machine, kt, regs, None, |_, bytes| {
             for &b in bytes {
                 lib::log::debug_byte(b);
             }

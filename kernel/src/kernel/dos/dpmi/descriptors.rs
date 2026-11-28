@@ -11,25 +11,6 @@ pub(super) fn sel_to_idx(sel: u16) -> usize {
     (sel >> 3) as usize
 }
 
-/// Force an access byte's DPL to the client's privilege level.
-///
-/// A DPMI client's LDT is its own: every descriptor in it is only ever loaded
-/// by that client, so the DPL is not a protection boundary here — it is purely
-/// a gate on whether the client can load the selector at all. We run clients at
-/// CPL 3 (spec-conforming), while every DOS-era host they were built against —
-/// DOS/4GW, CWSDPMI, PMODE/W, DOS/32A — runs them at ring 0. A client written
-/// for those hosts asks for the ring-0 flat descriptor it has always used, and
-/// under us the very next `MOV DS, sel` #GPs because CPL 3 > DPL 0.
-///
-/// Dark Forces does exactly this: its GUS driver does 000Ah (alias) then 0009h
-/// with CX=C093 — a DPL-0 flat data segment — and faults two instructions later
-/// at `MOV DS, AX`. Its Sound Blaster path asks for C0F3 and has always worked.
-/// So take the client's type/granularity bits and substitute our own DPL,
-/// exactly as the S=1 bit is already forced just below.
-pub(super) fn client_dpl(access: u8) -> u8 {
-    (access & !0x60) | 0x60 // DPL 3
-}
-
 /// Build a data descriptor (present, DPL=3, writable).
 /// db = D/B bit: false = 16-bit, true = 32-bit.
 pub(super) fn make_data_desc_ex(base: u32, limit: u32, db: bool) -> u64 {
@@ -41,11 +22,6 @@ pub(super) fn make_data_desc_ex(base: u32, limit: u32, db: bool) -> u64 {
     let access: u64 = 0xF2;
     let flags: u64 = (g << 7) | ((db as u64) << 6);
     build_descriptor(base, limit_val, access, flags)
-}
-
-/// Build a 32-bit data descriptor (present, DPL=3, writable).
-pub(super) fn make_data_desc(base: u32, limit: u32) -> u64 {
-    make_data_desc_ex(base, limit, true)
 }
 
 /// Build a code descriptor (present, DPL=3, readable).
@@ -78,45 +54,6 @@ pub(in crate::kernel::dos) fn desc_limit(desc: u64) -> u32 {
         (raw << 12) | 0xFFF
     } else {
         raw
-    }
-}
-
-/// Set base address in a descriptor.
-pub(super) fn set_desc_base(desc: &mut u64, base: u32) {
-    *desc &= !0xFF00_00FF_FFFF_0000;
-    *desc |= ((base & 0xFFFF) as u64) << 16;
-    *desc |= (((base >> 16) & 0xFF) as u64) << 32;
-    *desc |= (((base >> 24) & 0xFF) as u64) << 56;
-}
-
-/// Match CWSDPMI segment-to-descriptor reuse heuristic.
-pub(super) fn desc_is_seg_alias(desc: u64, base: u32) -> bool {
-    let lim0 = (desc & 0xFFFF) as u16;
-    let lim1 = ((desc >> 48) & 0xFF) as u8;
-    let base0 = ((desc >> 16) & 0xFFFF) as u16;
-    let base1 = ((desc >> 32) & 0xFF) as u8;
-    let base2 = ((desc >> 56) & 0xFF) as u8;
-
-    lim0 == 0xFFFF
-        && lim1 == 0
-        && base2 == 0
-        && base0 == (base as u16)
-        && base1 == ((base >> 16) as u8)
-}
-
-/// Set limit in a descriptor, adjusting the G bit.
-pub(super) fn set_desc_limit(desc: &mut u64, limit: u32) {
-    let (lim, g) = if limit > 0xFFFFF {
-        (limit >> 12, true)
-    } else {
-        (limit, false)
-    };
-    *desc &= !0x000F_0000_0000_FFFF;
-    *desc &= !(1u64 << 55);
-    *desc |= (lim & 0xFFFF) as u64;
-    *desc |= (((lim >> 16) & 0x0F) as u64) << 48;
-    if g {
-        *desc |= 1u64 << 55;
     }
 }
 
@@ -173,43 +110,6 @@ pub(super) fn alloc_ldt(ldt_alloc: &mut [u32]) -> Option<usize> {
     }
     dos_trace!("[DPMI] alloc_ldt FAILED (LDT full)");
     None
-}
-
-/// Allocate a contiguous run of LDT selectors. Returns the first index.
-pub(super) fn alloc_ldt_range(ldt_alloc: &mut [u32], count: usize) -> Option<usize> {
-    if count == 0 || count >= LDT_ENTRIES {
-        return None;
-    }
-    'outer: for first in 16..=(LDT_ENTRIES - count) {
-        for idx in first..(first + count) {
-            let word = idx / 32;
-            let bit = idx % 32;
-            if ldt_alloc[word] & (1 << bit) != 0 {
-                continue 'outer;
-            }
-        }
-        for idx in first..(first + count) {
-            let word = idx / 32;
-            let bit = idx % 32;
-            ldt_alloc[word] |= 1 << bit;
-        }
-        dos_trace!("[DPMI] alloc_ldt_range({}) -> idx={}..{} sel={:04X}..{:04X}",
-            count, first, first + count - 1,
-            idx_to_sel(first), idx_to_sel(first + count - 1));
-        return Some(first);
-    }
-    dos_trace!("[DPMI] alloc_ldt_range({}) FAILED", count);
-    None
-}
-
-/// Free an LDT selector by index (clears the descriptor and its alloc bit).
-pub(super) fn free_ldt(ldt: &mut [u64], ldt_alloc: &mut [u32], idx: usize) {
-    if idx > 0 && idx < LDT_ENTRIES {
-        let word = idx / 32;
-        let bit = idx % 32;
-        ldt_alloc[word] &= !(1 << bit);
-        ldt[idx] = 0;
-    }
 }
 
 pub(super) fn ldt_is_allocated(ldt_alloc: &[u32], idx: usize) -> bool {

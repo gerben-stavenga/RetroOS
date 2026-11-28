@@ -1144,6 +1144,7 @@ pub(crate) const SYS_STATFS: u32 = 99;
 pub(crate) const SYS_STAT: u32 = 106;
 const SYS_FSTAT: u32 = 108;
 const SYS_FSYNC: u32 = 118;
+const SYS_MODIFY_LDT: u32 = 123;
 pub(crate) const SYS_GETDENTS: u32 = 141;
 const SYS_CLOCK_GETTIME: u32 = 265;
 const SYS_FUTIMENS: u32 = 320;
@@ -1478,19 +1479,21 @@ fn handle_dos_int21(
     match ah {
         // AH=0Dh: Disk Reset — no-op on RAM/VFS.
         0x0D => true,
-        // AH=1Ah: Set DTA address (DS:DX).
+        // AH=1Ah: Set DTA address (DS:(E)DX) — handles VM86, flat, and LDT selectors.
         0x1A => {
-            if is_vm86 {
-                let dta = ((*ds as u32) << 4).wrapping_add(*edx & 0xFFFF);
-                unsafe { flat_write_u32(DLL_DTA_ADDR, dta) };
-                true
+            let dta = if is_vm86 {
+                ((*ds as u32) << 4).wrapping_add(*edx & 0xFFFF)
             } else if *ds == LOW_MEM_SEL || *ds == USER_DS {
-                let dta = if use32 { *edx } else { *edx & 0xFFFF };
-                unsafe { flat_write_u32(DLL_DTA_ADDR, dta) };
-                true
+                if use32 { *edx } else { *edx & 0xFFFF }
             } else {
-                false
-            }
+                let off = if use32 { *edx } else { *edx & 0xFFFF };
+                let Some(desc) = ldt_read_sel(*ds) else {
+                    return false;
+                };
+                desc_base(desc).wrapping_add(off)
+            };
+            unsafe { flat_write_u32(DLL_DTA_ADDR, dta) };
+            true
         }
         // AH=2Fh: Get DTA address -> ES:(E)BX.
         0x2F => {
@@ -2774,13 +2777,322 @@ fn prepare_rm_call(frame: &mut TrapFrame, saved_pm_ss: u16, raw_esp: u32, ax: u1
     3
 }
 
+#[inline]
+fn idx_to_sel(idx: u32) -> u16 {
+    ((idx as u16) << 3) | 7
+}
+
+#[inline]
+fn desc_base(desc: u64) -> u32 {
+    let b0 = ((desc >> 16) & 0xFFFF) as u32;
+    let b1 = ((desc >> 32) & 0xFF) as u32;
+    let b2 = ((desc >> 56) & 0xFF) as u32;
+    b0 | (b1 << 16) | (b2 << 24)
+}
+
+#[inline]
+fn set_desc_base(desc: &mut u64, base: u32) {
+    *desc &= !0xFF00_00FF_FFFF_0000;
+    *desc |= ((base & 0xFFFF) as u64) << 16;
+    *desc |= (((base >> 16) & 0xFF) as u64) << 32;
+    *desc |= (((base >> 24) & 0xFF) as u64) << 56;
+}
+
+#[inline]
+fn set_desc_limit(desc: &mut u64, limit: u32) {
+    let (lim, g) = if limit > 0xFFFFF { (limit >> 12, true) } else { (limit, false) };
+    *desc &= !0x000F_0000_0000_FFFF;
+    *desc &= !(1u64 << 55);
+    *desc |= (lim & 0xFFFF) as u64;
+    *desc |= (((lim >> 16) & 0x0F) as u64) << 48;
+    if g {
+        *desc |= 1u64 << 55;
+    }
+}
+
+#[inline]
+fn make_data_desc_ex(base: u32, limit: u32, db: bool) -> u64 {
+    let (lim, g) = if limit > 0xFFFFF { (limit >> 12, 1u64) } else { (limit, 0u64) };
+    let mut d: u64 = (lim & 0xFFFF) as u64;
+    d |= ((base & 0xFFFF) as u64) << 16;
+    d |= (((base >> 16) & 0xFF) as u64) << 32;
+    d |= 0xF2u64 << 40;
+    let byte6 = (((lim >> 16) & 0x0F) as u64) | (g << 7) | ((db as u64) << 6);
+    d |= byte6 << 48;
+    d |= (((base >> 24) & 0xFF) as u64) << 56;
+    d
+}
+
+fn ldt_read_idx(idx: u32) -> Option<u64> {
+    let mut desc = 0u64;
+    if os_syscall3(SYS_MODIFY_LDT, 0, idx, &mut desc as *mut u64 as u32) == 1 {
+        Some(desc)
+    } else {
+        None
+    }
+}
+
+fn ldt_read_sel(sel: u16) -> Option<u64> {
+    if sel & 4 == 0 {
+        return None;
+    }
+    ldt_read_idx((sel >> 3) as u32)
+}
+
+fn ldt_write_idx(idx: u32, desc: u64) -> bool {
+    os_syscall3(SYS_MODIFY_LDT, 1, idx, &desc as *const u64 as u32) == 0
+}
+
+fn ldt_alloc_range(count: u32, init_desc: u64) -> Option<u32> {
+    let rc = os_syscall3(SYS_MODIFY_LDT, 2, count, &init_desc as *const u64 as u32);
+    if rc >= 0 { Some(rc as u32) } else { None }
+}
+
+fn ldt_find_or_alloc_alias(base: u32) -> Option<u32> {
+    let rc = os_syscall3(SYS_MODIFY_LDT, 3, base, 0xFFFF);
+    if rc >= 0 { Some(rc as u32) } else { None }
+}
+
+fn scrub_freed_sel(frame: &mut TrapFrame, sel: u16) {
+    if frame.ds == sel { frame.ds = 0; }
+    if frame.es == sel { frame.es = 0; }
+    if frame.fs == sel { frame.fs = 0; }
+    if frame.gs == sel { frame.gs = 0; }
+}
+
 /// Flat 32-bit `INT 31h` DPMI dispatcher (normal `match` with full `.rodata` support!).
 fn dpmi_int31(frame: &mut TrapFrame, client_ss: u16, raw_esp: u32) -> u32 {
     let ax = (frame.eax & 0xFFFF) as u16;
     match ax {
+        0x0000 => {
+            let count = frame.ecx & 0xFFFF;
+            let use32 = unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
+            let init = make_data_desc_ex(0, 0, use32);
+            if count > 0 {
+                if let Some(idx) = ldt_alloc_range(count, init) {
+                    frame.eax = (frame.eax & !0xFFFF) | idx_to_sel(idx) as u32;
+                    frame.eflags &= !EFLAGS_CF;
+                    return 0;
+                }
+            }
+            frame.eflags |= EFLAGS_CF;
+            0
+        }
+        0x0001 => {
+            let sel = (frame.ebx & 0xFFFF) as u16;
+            let idx = (sel >> 3) as u32;
+            if (sel & 4) != 0 && idx >= 16 && ldt_read_idx(idx).is_some() {
+                let _ = ldt_write_idx(idx, 0);
+                scrub_freed_sel(frame, sel);
+            }
+            frame.eflags &= !EFLAGS_CF;
+            0
+        }
+        0x0002 => {
+            let seg = frame.ebx & 0xFFFF;
+            if let Some(idx) = ldt_find_or_alloc_alias(seg << 4) {
+                frame.eax = (frame.eax & !0xFFFF) | idx_to_sel(idx) as u32;
+                frame.eflags &= !EFLAGS_CF;
+            } else {
+                frame.eflags |= EFLAGS_CF;
+            }
+            0
+        }
         0x0003 => {
             frame.eax = (frame.eax & !0xFFFF) | 8;
             frame.eflags &= !EFLAGS_CF;
+            0
+        }
+        0x0006 => {
+            let sel = (frame.ebx & 0xFFFF) as u16;
+            if let Some(desc) = ldt_read_sel(sel) {
+                let base = desc_base(desc);
+                frame.ecx = (frame.ecx & !0xFFFF) | ((base >> 16) & 0xFFFF);
+                frame.edx = (frame.edx & !0xFFFF) | (base & 0xFFFF);
+                frame.eflags &= !EFLAGS_CF;
+            } else {
+                frame.eflags |= EFLAGS_CF;
+            }
+            0
+        }
+        0x0007 => {
+            let sel = (frame.ebx & 0xFFFF) as u16;
+            if let Some(mut desc) = ldt_read_sel(sel) {
+                let mut base = ((frame.ecx & 0xFFFF) << 16) | (frame.edx & 0xFFFF);
+                let use32 = unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
+                if !use32 && (base & 0xF) == 0 {
+                    if let Some(psp_desc) = ldt_read_idx(18) {
+                        let psp_base = desc_base(psp_desc);
+                        let env_sel = unsafe { flat_read_u16(psp_base + 0x2C) };
+                        if env_sel != 0 && ((env_sel as u32) << 4) == base {
+                            if let Some(env_desc) = ldt_read_sel(env_sel) {
+                                let env_base = desc_base(env_desc);
+                                if env_base != base {
+                                    base = env_base;
+                                }
+                            }
+                        }
+                    }
+                }
+                set_desc_base(&mut desc, base);
+                let _ = ldt_write_idx((sel >> 3) as u32, desc);
+                frame.eflags &= !EFLAGS_CF;
+            } else {
+                frame.eflags |= EFLAGS_CF;
+            }
+            0
+        }
+        0x0008 => {
+            let sel = (frame.ebx & 0xFFFF) as u16;
+            if let Some(mut desc) = ldt_read_sel(sel) {
+                let limit = ((frame.ecx & 0xFFFF) << 16) | (frame.edx & 0xFFFF);
+                set_desc_limit(&mut desc, limit);
+                let _ = ldt_write_idx((sel >> 3) as u32, desc);
+                frame.eflags &= !EFLAGS_CF;
+            } else {
+                frame.eflags |= EFLAGS_CF;
+            }
+            0
+        }
+        0x0009 => {
+            let sel = (frame.ebx & 0xFFFF) as u16;
+            if let Some(mut desc) = ldt_read_sel(sel) {
+                let cl = (frame.ecx & 0xFF) as u8;
+                let ch = ((frame.ecx >> 8) & 0xFF) as u8;
+                desc &= !0x00F0_FF00_0000_0000;
+                desc |= ((0x10 | (cl & !0x60) | 0x60) as u64) << 40;
+                desc |= ((ch & 0xD0) as u64) << 48;
+                let _ = ldt_write_idx((sel >> 3) as u32, desc);
+                frame.eflags &= !EFLAGS_CF;
+            } else {
+                frame.eflags |= EFLAGS_CF;
+            }
+            0
+        }
+        0x000A => {
+            let sel = (frame.ebx & 0xFFFF) as u16;
+            if let Some(mut desc) = ldt_read_sel(sel) {
+                desc &= !(1u64 << 43); // clear execute
+                desc |= 1u64 << 41;    // set writable
+                if let Some(new_idx) = ldt_alloc_range(1, desc) {
+                    frame.eax = (frame.eax & !0xFFFF) | idx_to_sel(new_idx) as u32;
+                    frame.eflags &= !EFLAGS_CF;
+                    return 0;
+                }
+            }
+            frame.eflags |= EFLAGS_CF;
+            0
+        }
+        0x000B => {
+            let sel = (frame.ebx & 0xFFFF) as u16;
+            if let Some(desc) = ldt_read_sel(sel) {
+                let use32 = unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
+                let off = if use32 { frame.edi } else { frame.edi & 0xFFFF };
+                let bytes = desc.to_le_bytes();
+                unsafe { copy_flat_to_sel(bytes.as_ptr() as u32, frame.es, off, 8) };
+                frame.eflags &= !EFLAGS_CF;
+            } else {
+                frame.eflags |= EFLAGS_CF;
+            }
+            0
+        }
+        0x000C => {
+            let sel = (frame.ebx & 0xFFFF) as u16;
+            if ldt_read_sel(sel).is_some() {
+                let use32 = unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
+                let off = if use32 { frame.edi } else { frame.edi & 0xFFFF };
+                let mut bytes = [0u8; 8];
+                unsafe { copy_sel_to_flat(frame.es, off, bytes.as_mut_ptr() as u32, 8) };
+                let desc = u64::from_le_bytes(bytes);
+                let _ = ldt_write_idx((sel >> 3) as u32, desc);
+                frame.eflags &= !EFLAGS_CF;
+            } else {
+                frame.eflags |= EFLAGS_CF;
+            }
+            0
+        }
+        0x0100 => {
+            let paras = (frame.ebx & 0xFFFF) as u16;
+            let lol = unsafe { flat_read_u32(DLL_LOL_ADDR) };
+            let head = unsafe { flat_read_u16(lol.wrapping_sub(2)) };
+            let owner = unsafe { flat_read_u16(DLL_CURRENT_PSP_ADDR) };
+            let strategy = unsafe { flat_read_u16(DLL_ALLOC_STRATEGY_ADDR) };
+            let mut mem = FlatMcbMem;
+            match dos_abi::mcb::alloc(&mut mem, head, owner, paras, strategy) {
+                Ok(seg) => {
+                    let base = (seg as u32) * 16;
+                    let limit = (paras as u32).saturating_mul(16).saturating_sub(1);
+                    let desc = make_data_desc_ex(base, limit, true);
+                    if let Some(idx) = ldt_alloc_range(1, desc) {
+                        frame.eax = (frame.eax & !0xFFFF) | seg as u32;
+                        frame.edx = (frame.edx & !0xFFFF) | idx_to_sel(idx) as u32;
+                        frame.eflags &= !EFLAGS_CF;
+                    } else {
+                        let _ = dos_abi::mcb::free(&mut mem, head, seg);
+                        frame.eax = (frame.eax & !0xFFFF) | 8;
+                        frame.eflags |= EFLAGS_CF;
+                    }
+                }
+                Err(max) => {
+                    frame.eax = (frame.eax & !0xFFFF) | 8;
+                    frame.ebx = (frame.ebx & !0xFFFF) | max as u32;
+                    frame.eflags |= EFLAGS_CF;
+                }
+            }
+            0
+        }
+        0x0101 => {
+            let sel = (frame.edx & 0xFFFF) as u16;
+            let idx = (sel >> 3) as u32;
+            let lol = unsafe { flat_read_u32(DLL_LOL_ADDR) };
+            let head = unsafe { flat_read_u16(lol.wrapping_sub(2)) };
+            let mut mem = FlatMcbMem;
+            if let Some(desc) = ldt_read_idx(idx) {
+                let seg = (desc_base(desc) >> 4) as u16;
+                match dos_abi::mcb::free(&mut mem, head, seg) {
+                    Ok(()) => {
+                        let _ = ldt_write_idx(idx, 0);
+                        scrub_freed_sel(frame, sel);
+                        frame.eflags &= !EFLAGS_CF;
+                    }
+                    Err(err) => {
+                        frame.eax = (frame.eax & !0xFFFF) | err as u32;
+                        frame.eflags |= EFLAGS_CF;
+                    }
+                }
+            } else {
+                frame.eax = (frame.eax & !0xFFFF) | 9;
+                frame.eflags |= EFLAGS_CF;
+            }
+            0
+        }
+        0x0102 => {
+            let paras = (frame.ebx & 0xFFFF) as u16;
+            let sel = (frame.edx & 0xFFFF) as u16;
+            let idx = (sel >> 3) as u32;
+            let lol = unsafe { flat_read_u32(DLL_LOL_ADDR) };
+            let head = unsafe { flat_read_u16(lol.wrapping_sub(2)) };
+            let mut mem = FlatMcbMem;
+            if let Some(desc) = ldt_read_idx(idx) {
+                let base = desc_base(desc);
+                let seg = (base >> 4) as u16;
+                match dos_abi::mcb::resize(&mut mem, head, seg, paras) {
+                    Ok(()) => {
+                        let limit = (paras as u32).saturating_mul(16).saturating_sub(1);
+                        let new_desc = make_data_desc_ex(base, limit, true);
+                        let _ = ldt_write_idx(idx, new_desc);
+                        frame.eflags &= !EFLAGS_CF;
+                    }
+                    Err((err, max)) => {
+                        frame.eax = (frame.eax & !0xFFFF) | err as u32;
+                        frame.ebx = (frame.ebx & !0xFFFF) | max as u32;
+                        frame.eflags |= EFLAGS_CF;
+                    }
+                }
+            } else {
+                frame.eax = (frame.eax & !0xFFFF) | 9;
+                frame.eflags |= EFLAGS_CF;
+            }
             0
         }
         0x0200 => {

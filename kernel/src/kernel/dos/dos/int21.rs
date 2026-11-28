@@ -92,13 +92,6 @@ pub(super) fn int_21h<A: crate::Core>(
             });
             return thread::KernelAction::Done;
         }
-        // AH=0x1A: PM16/PM32 Set DTA fallback for non-flat LDT selectors.
-        0x1A => {
-            let dta = seg_offset(dos, regs, regs.ds as u16, regs.rdx as u32);
-            dos.dta = dta;
-            machine.write::<u32>(dos_abi::DLL_DTA_ADDR as u64, dta);
-            return thread::KernelAction::Done;
-        }
         // AH=0x38: Get country information
         //
         // DOS 2.x uses a 32-byte buffer; DOS 3.0+ extended it to 34 bytes.

@@ -26,6 +26,7 @@ pub const SYS_STATFS: u32 = 99;
 pub const SYS_STAT: u32 = 106;
 pub const SYS_FSTAT: u32 = 108;
 pub const SYS_FSYNC: u32 = 118;
+pub const SYS_MODIFY_LDT: u32 = 123;
 pub const SYS_GETDENTS: u32 = 141;
 pub const SYS_CLOCK_GETTIME: u32 = 265;
 pub const SYS_FUTIMENS: u32 = 320;
@@ -39,6 +40,7 @@ const F_UNLCK: u16 = 2;
 
 const ENOENT: i32 = -2;
 const EBADF: i32 = -9;
+const ENOMEM: i32 = -12;
 const EACCES: i32 = -13;
 const EEXIST: i32 = -17;
 const ENODEV: i32 = -19;
@@ -81,11 +83,19 @@ fn dup_source_kind<A: crate::Core>(kt: &thread::KernelThread<A>, fd: usize) -> O
     }
 }
 
+/// Optional mutable view of the thread's x86 LDT table and allocation bitmap
+/// for `SYS_MODIFY_LDT`.
+pub struct LdtView<'a> {
+    pub ldt: &'a mut [u64],
+    pub alloc: &'a mut [u32],
+}
+
 /// Handle a generic OS syscall issued via `int3` (`0xCC`) from flat `USER_CS`.
 pub fn dispatch<A: crate::Core>(
     machine: &mut A,
     kt: &mut thread::KernelThread<A>,
     regs: &mut Regs,
+    mut ldt: Option<LdtView<'_>>,
     mut console_write: impl FnMut(&mut A, &[u8]),
 ) -> thread::KernelAction {
     let nr = regs.rax as u32;
@@ -557,6 +567,121 @@ pub fn dispatch<A: crate::Core>(
             }
         }
         SYS_FSYNC => crate::kernel::vfs::flush(a1 as i32, &kt.fds),
+        SYS_MODIFY_LDT => {
+            let Some(view) = ldt.as_mut() else {
+                regs.rax = (ENOSYS as u32) as u64;
+                return thread::KernelAction::Done;
+            };
+            let n_entries = view.ldt.len();
+            let is_alloc = |alloc: &[u32], idx: usize| -> bool {
+                idx < n_entries && (alloc[idx / 32] & (1 << (idx % 32))) != 0
+            };
+            let sanitize_desc = |mut d: u64| -> u64 {
+                d |= 1u64 << 44; // S=1 (code/data)
+                d |= 3u64 << 45; // DPL=3 (ring 3)
+                d
+            };
+            match a1 {
+                // op 0: read LDT[a2] -> write u64 to a3; return 1 if allocated, 0 if free.
+                0 => {
+                    let idx = a2 as usize;
+                    if idx >= n_entries {
+                        EINVAL
+                    } else {
+                        machine.write::<u64>(a3 as u64, view.ldt[idx]);
+                        i32::from(is_alloc(view.alloc, idx))
+                    }
+                }
+                // op 1: write LDT[a2] from u64 at a3 (0 = free). Only user slots (>= 16).
+                1 => {
+                    let idx = a2 as usize;
+                    if idx < 16 || idx >= n_entries {
+                        EINVAL
+                    } else {
+                        let raw = machine.read::<u64>(a3 as u64);
+                        if raw == 0 {
+                            view.ldt[idx] = 0;
+                            view.alloc[idx / 32] &= !(1 << (idx % 32));
+                        } else {
+                            view.ldt[idx] = sanitize_desc(raw);
+                            view.alloc[idx / 32] |= 1 << (idx % 32);
+                        }
+                        machine.on_ldt_changed();
+                        0
+                    }
+                }
+                // op 2: allocate a2 contiguous user slots (>= 16), init from u64 at a3.
+                2 => {
+                    let count = a2 as usize;
+                    if count == 0 || count > n_entries.saturating_sub(16) {
+                        EINVAL
+                    } else {
+                        let init = sanitize_desc(machine.read::<u64>(a3 as u64));
+                        let mut found = None;
+                        'outer: for first in 16..=(n_entries - count) {
+                            for idx in first..(first + count) {
+                                if is_alloc(view.alloc, idx) {
+                                    continue 'outer;
+                                }
+                            }
+                            found = Some(first);
+                            break;
+                        }
+                        match found {
+                            Some(first) => {
+                                for idx in first..(first + count) {
+                                    view.ldt[idx] = init;
+                                    view.alloc[idx / 32] |= 1 << (idx % 32);
+                                }
+                                machine.on_ldt_changed();
+                                first as i32
+                            }
+                            None => ENOMEM,
+                        }
+                    }
+                }
+                // op 3: find or allocate a 16-bit 64 KiB data alias for linear base a2.
+                3 => {
+                    let base = a2;
+                    let mut existing = None;
+                    for idx in 1..n_entries {
+                        if is_alloc(view.alloc, idx) {
+                            let d = view.ldt[idx];
+                            let lim0 = (d & 0xFFFF) as u16;
+                            let lim1 = ((d >> 48) & 0xFF) as u8;
+                            let b0 = ((d >> 16) & 0xFFFF) as u16;
+                            let b1 = ((d >> 32) & 0xFF) as u8;
+                            let b2 = ((d >> 56) & 0xFF) as u8;
+                            if lim0 == 0xFFFF
+                                && lim1 == 0
+                                && b2 == 0
+                                && b0 == (base as u16)
+                                && b1 == ((base >> 16) as u8)
+                            {
+                                existing = Some(idx);
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(idx) = existing {
+                        idx as i32
+                    } else if let Some(idx) = (16..n_entries).find(|&i| !is_alloc(view.alloc, i)) {
+                        let mut d: u64 = 0xFFFF;
+                        d |= ((base & 0xFFFF) as u64) << 16;
+                        d |= (((base >> 16) & 0xFF) as u64) << 32;
+                        d |= 0xF2u64 << 40;
+                        d |= (((base >> 24) & 0xFF) as u64) << 56;
+                        view.ldt[idx] = d;
+                        view.alloc[idx / 32] |= 1 << (idx % 32);
+                        machine.on_ldt_changed();
+                        idx as i32
+                    } else {
+                        ENOMEM
+                    }
+                }
+                _ => EINVAL,
+            }
+        }
         SYS_CHMOD => {
             let mut path = [0u8; 256];
             match read_user_path(machine, a1, a2, &mut path) {
