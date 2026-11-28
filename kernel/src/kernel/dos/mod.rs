@@ -424,6 +424,7 @@ pub struct ExecParent {
     pub ldt: alloc::boxed::Box<[u64; dpmi::LDT_ENTRIES]>,
     pub ldt_alloc: [u32; dpmi::LDT_ENTRIES / 32],
     pub psp_cache: [u8; dos_abi::DLL_PSP_CACHE_SLOTS * 4],
+    pub cb_table: [u8; dos_abi::MAX_CALLBACKS * 16],
     pub pm_rm_vector_shadow: [(u16, u16, u16); 256],
     /// Parent's PMDOS routing flag, suspended alongside dpmi/pm_vectors so
     /// the child runs with the default reflect-to-RM INT 21 path.

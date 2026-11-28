@@ -22,15 +22,18 @@ mod lfn;
 
 use core::arch::{asm, naked_asm};
 use dos_abi::{
-    DLL_ALLOC_STRATEGY_ADDR, DLL_CDROM_HEADER_ADDR, DLL_CODEPAGE_ADDR, DLL_COUNTRY_DATA_ADDR,
+    DLL_ALLOC_STRATEGY_ADDR, DLL_CB_DEPTH_ADDR, DLL_CB_RET_OFF, DLL_CB_STACK_ADDR,
+    DLL_CB_TABLE_ADDR, DLL_CDROM_HEADER_ADDR, DLL_CODEPAGE_ADDR, DLL_COUNTRY_DATA_ADDR,
     DLL_COUNTRY_ID_ADDR, DLL_CURRENT_PSP_ADDR, DLL_DTA_ADDR, DLL_HAS_EXEC_PARENT_ADDR,
     DLL_INDOS_FLAG_ADDR, DLL_LOL_ADDR, DLL_OEM_CODEPAGE_ADDR, DLL_PSP_CACHE_ADDR,
     DLL_PSP_CACHE_SLOTS, DLL_RETF32_OFF as DPMI_RETF32_OFF, DLL_SP_ADDR, DLL_UMB_LINK_ADDR,
-    DLL_VERIFY_FLAG_ADDR, DPMI_ACTIVE_FRAME, DPMI_CLIENT_USE32, DPMI_FORCED_TF,
-    DPMI_JMP_OFF, DPMI_JMP_SEL, DPMI_RM_SP, DPMI_TOGGLE_STACK_TOP, FAST_FILE_MAX, FAST_FILE_TABLE,
-    LOW_MEM_SEL, PM_VECTORS, ROM_CTRL_DPMI_ENTRY_OFF, ROM_FROM_DLL_16_OFF,
-    ROM_RAW_PM_TO_RM_OFF, ROM_RAW_RM_TO_PM_OFF, ROM_RETF16_OFF, ROM_RM_CALL_16_OFF, ROM_SEG,
-    ROM_SEL, ROM_VEC_OFF, ROM_VM86_XMS_OFF, USER_CS, USER_DS, USER_INT_SEL,
+    DLL_VERIFY_FLAG_ADDR, DPMI_ACTIVE_FRAME, DPMI_CLIENT_USE32, DPMI_FORCED_TF, DPMI_JMP_OFF,
+    DPMI_JMP_SEL, DPMI_RM_SP, DPMI_TOGGLE_STACK_TOP, FAST_FILE_MAX, FAST_FILE_TABLE,
+    HOST_STACK_PM16_SEL, HOST_STACK_PM32_SEL, LOW_MEM_SEL, MAX_CALLBACKS, PM_VECTORS,
+    ROM_CB_BASE_OFF, ROM_CB_RET_16_OFF, ROM_CB_STRIDE, ROM_CTRL_DPMI_ENTRY_OFF,
+    ROM_FROM_DLL_16_OFF, ROM_RAW_PM_TO_RM_OFF, ROM_RAW_RM_TO_PM_OFF, ROM_RETF16_OFF,
+    ROM_RM_CALL_16_OFF, ROM_SEG, ROM_SEL, ROM_VEC_OFF, ROM_VM86_XMS_OFF, USER_CS, USER_DS,
+    USER_INT_SEL,
 };
 
 struct FlatMcbMem;
@@ -361,6 +364,34 @@ unsafe extern "C" fn dll_win16_entry() {
     naked_asm!(
         "jmp {rust_entry}",
         rust_entry = sym dpmi_rust_entry,
+    );
+}
+
+/// Fixed offset `0x0860`: DPMI `0303h` RM callback entry from `rm_cb_to_dll_16`.
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.cb_entry")]
+unsafe extern "C" fn dos_cb_entry() {
+    naked_asm!(
+        ".byte 0xEA",
+        ".long {target}",
+        ".word {user_cs}",
+        target = sym dos_cb_entry_32,
+        user_cs = const USER_CS,
+    );
+}
+
+/// Fixed offset `0x0868`: DPMI `0303h` PM callback `IRET` return target.
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.cb_ret")]
+unsafe extern "C" fn dos_cb_ret() {
+    naked_asm!(
+        ".byte 0xEA",
+        ".long {target}",
+        ".word {user_cs}",
+        target = sym dos_cb_ret_32,
+        user_cs = const USER_CS,
     );
 }
 
@@ -929,6 +960,183 @@ unsafe extern "C" fn dos_vm86_32() {
         toggle_top = const DPMI_TOGGLE_STACK_TOP,
         rom_sel = const ROM_SEL,
         rm_from_dll = const ROM_FROM_DLL_16_OFF,
+    );
+}
+
+#[repr(C)]
+struct CbLaunch {
+    pm_eip: u32,
+    pm_cs: u32,
+    host_ss: u32,
+    host_esp: u32,
+    rm_ss_sp_lin: u32,
+    rm_struct_off: u32,
+    rm_struct_sel: u32,
+    use32: u32,
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn dos_cb_prepare(rm_ss: u32, rm_sp: u32, out: &mut CbLaunch) {
+    let base = ((rm_ss & 0xFFFF) << 4).wrapping_add(rm_sp & 0xFFFF);
+    let gs = unsafe { flat_read_u16(base) };
+    let fs = unsafe { flat_read_u16(base + 2) };
+    let es = unsafe { flat_read_u16(base + 4) };
+    let ds = unsafe { flat_read_u16(base + 6) };
+    let edi = unsafe { flat_read_u32(base + 8) };
+    let esi = unsafe { flat_read_u32(base + 12) };
+    let ebp = unsafe { flat_read_u32(base + 16) };
+    let ebx = unsafe { flat_read_u32(base + 24) };
+    let edx = unsafe { flat_read_u32(base + 28) };
+    let ecx = unsafe { flat_read_u32(base + 32) };
+    let eax = unsafe { flat_read_u32(base + 36) };
+    let cb_idx = (unsafe { flat_read_u32(base + 40) } as usize).min(MAX_CALLBACKS - 1);
+    let rm_flags = unsafe { flat_read_u16(base + 44) };
+    let orig_sp = (rm_sp as u16).wrapping_add(46);
+
+    let slot = DLL_CB_TABLE_ADDR + (cb_idx as u32) * 16;
+    let pm_eip = unsafe { flat_read_u32(slot) };
+    let rm_struct_off = unsafe { flat_read_u32(slot + 4) };
+    let pm_cs = unsafe { flat_read_u16(slot + 8) };
+    let rm_struct_sel = unsafe { flat_read_u16(slot + 10) };
+
+    // Build 50-byte DPMI RmCallStruct and write to ES:(E)DI.
+    let mut rmcs = [0u8; 50];
+    rmcs[0..4].copy_from_slice(&edi.to_le_bytes());
+    rmcs[4..8].copy_from_slice(&esi.to_le_bytes());
+    rmcs[8..12].copy_from_slice(&ebp.to_le_bytes());
+    rmcs[16..20].copy_from_slice(&ebx.to_le_bytes());
+    rmcs[20..24].copy_from_slice(&edx.to_le_bytes());
+    rmcs[24..28].copy_from_slice(&ecx.to_le_bytes());
+    rmcs[28..32].copy_from_slice(&eax.to_le_bytes());
+    rmcs[32..34].copy_from_slice(&rm_flags.to_le_bytes());
+    rmcs[34..36].copy_from_slice(&es.to_le_bytes());
+    rmcs[36..38].copy_from_slice(&ds.to_le_bytes());
+    rmcs[38..40].copy_from_slice(&fs.to_le_bytes());
+    rmcs[40..42].copy_from_slice(&gs.to_le_bytes());
+    rmcs[46..48].copy_from_slice(&orig_sp.to_le_bytes());
+    rmcs[48..50].copy_from_slice(&(rm_ss as u16).to_le_bytes());
+    unsafe { copy_flat_to_sel(rmcs.as_ptr() as u32, rm_struct_sel, rm_struct_off, 50) };
+
+    let depth = unsafe { flat_read_u32(DLL_CB_DEPTH_ADDR) }.min(7);
+    let stk = DLL_CB_STACK_ADDR + depth * 8;
+    unsafe {
+        flat_write_u32(stk, rm_struct_off);
+        flat_write_u16(stk + 4, rm_struct_sel);
+        flat_write_u32(DLL_CB_DEPTH_ADDR, depth + 1);
+    }
+
+    let use32 = unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
+    out.pm_eip = pm_eip;
+    out.pm_cs = pm_cs as u32;
+    out.host_ss = if use32 { HOST_STACK_PM32_SEL } else { HOST_STACK_PM16_SEL } as u32;
+    out.host_esp = 0x1000u32.saturating_sub(depth * 512);
+    out.rm_ss_sp_lin = ((rm_ss & 0xFFFF) << 4).wrapping_add(orig_sp as u32);
+    out.rm_struct_off = rm_struct_off;
+    out.rm_struct_sel = rm_struct_sel as u32;
+    out.use32 = u32::from(use32);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn dos_cb_finish() -> u32 {
+    let depth = unsafe { flat_read_u32(DLL_CB_DEPTH_ADDR) }.saturating_sub(1);
+    unsafe { flat_write_u32(DLL_CB_DEPTH_ADDR, depth) };
+    let stk = DLL_CB_STACK_ADDR + depth * 8;
+    let rm_struct_off = unsafe { flat_read_u32(stk) };
+    let rm_struct_sel = unsafe { flat_read_u16(stk + 4) };
+
+    // Place the 50-byte updated RmCallStruct below the current `dpmi_rm_sp`
+    // in LowMem's `rm_stack` (always < 64 KiB, reachable with DS=0 in VM86).
+    let rm_sp = unsafe { flat_read_u16(DPMI_RM_SP) } as u32;
+    let dst = rm_sp.saturating_sub(64);
+    unsafe { copy_sel_to_flat(rm_struct_sel, rm_struct_off, dst, 50) };
+    dst
+}
+
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn dos_cb_entry_32() {
+    naked_asm!(
+        "movzx edx, dx",
+        "movzx ebx, bx",
+        "mov eax, dword ptr [{dll_sp}]",
+        "sub eax, 48",
+        "mov dword ptr [{dll_sp}], eax",
+        "mov esp, eax",
+        "cld",
+        "lea ecx, [esp + 16]",
+        "push ecx",
+        "push ebx",
+        "push edx",
+        "call {prepare}",
+        "add esp, 12",
+        "lea ebp, [esp + 16]",
+        "lea eax, [esp + 48]",
+        "mov dword ptr [{dll_sp}], eax",
+        "mov ss, word ptr [ebp + 8]",
+        "mov esp, dword ptr [ebp + 12]",
+        "cmp dword ptr [ebp + 28], 0",
+        "jz 1f",
+        "push 0x0202",
+        "push {user_int_sel}",
+        "push {cb_ret_off}",
+        "jmp 2f",
+        "1:",
+        ".byte 0x66, 0x68",
+        ".word 0x0202",
+        ".byte 0x66, 0x68",
+        ".word {user_int_sel}",
+        ".byte 0x66, 0x68",
+        ".word {cb_ret_off}",
+        "2:",
+        "push dword ptr [ebp + 4]",
+        "push dword ptr [ebp + 0]",
+        "mov esi, dword ptr [ebp + 16]",
+        "mov edi, dword ptr [ebp + 20]",
+        "mov ax, word ptr [ebp + 24]",
+        "mov es, ax",
+        "mov ax, {low_mem_sel}",
+        "mov ds, ax",
+        "xor eax, eax",
+        "mov fs, ax",
+        "mov gs, ax",
+        "xor ebp, ebp",
+        "retf",
+        dll_sp = const DLL_SP_ADDR,
+        prepare = sym dos_cb_prepare,
+        user_int_sel = const USER_INT_SEL,
+        cb_ret_off = const DLL_CB_RET_OFF,
+        low_mem_sel = const LOW_MEM_SEL,
+    );
+}
+
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn dos_cb_ret_32() {
+    naked_asm!(
+        "mov ax, {user_ds}",
+        "mov ds, ax",
+        "mov es, ax",
+        "mov gs, ax",
+        "mov ss, ax",
+        "mov esp, dword ptr [{dll_sp}]",
+        "cld",
+        "call {finish}",
+        "mov ebp, eax",
+        "mov ax, {low_mem_sel}",
+        "mov ds, ax",
+        "mov es, ax",
+        "mov ss, ax",
+        "mov esp, {toggle_top}",
+        "push {rom_sel}",
+        "push {rm_cb_ret}",
+        "retf",
+        user_ds = const USER_DS,
+        dll_sp = const DLL_SP_ADDR,
+        finish = sym dos_cb_finish,
+        low_mem_sel = const LOW_MEM_SEL,
+        toggle_top = const DPMI_TOGGLE_STACK_TOP,
+        rom_sel = const ROM_SEL,
+        rm_cb_ret = const ROM_CB_RET_16_OFF,
     );
 }
 
@@ -3295,6 +3503,52 @@ fn dpmi_int31(frame: &mut TrapFrame, client_ss: u16, raw_esp: u32) -> u32 {
             frame.ecx &= !0xFFFF;
             frame.edx &= !0xFFFF;
             frame.eflags &= !EFLAGS_CF;
+            0
+        }
+        0x0303 => {
+            let use32 = unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
+            let mut free_idx = None;
+            for i in 0..MAX_CALLBACKS {
+                let slot = DLL_CB_TABLE_ADDR + (i as u32) * 16;
+                if unsafe { flat_read_u16(slot + 12) } == 0 {
+                    free_idx = Some(i);
+                    break;
+                }
+            }
+            if let Some(i) = free_idx {
+                let slot = DLL_CB_TABLE_ADDR + (i as u32) * 16;
+                let pm_off = if use32 { frame.esi } else { frame.esi & 0xFFFF };
+                let struct_off = if use32 { frame.edi } else { frame.edi & 0xFFFF };
+                unsafe {
+                    flat_write_u32(slot, pm_off);
+                    flat_write_u32(slot + 4, struct_off);
+                    flat_write_u16(slot + 8, frame.ds);
+                    flat_write_u16(slot + 10, frame.es);
+                    flat_write_u16(slot + 12, 1);
+                }
+                let rm_off = ROM_CB_BASE_OFF + (i as u16) * ROM_CB_STRIDE;
+                frame.ecx = (frame.ecx & !0xFFFF) | ROM_SEG as u32;
+                frame.edx = (frame.edx & !0xFFFF) | rm_off as u32;
+                frame.eflags &= !EFLAGS_CF;
+            } else {
+                frame.eflags |= EFLAGS_CF;
+            }
+            0
+        }
+        0x0304 => {
+            let seg = (frame.ecx & 0xFFFF) as u16;
+            let off = (frame.edx & 0xFFFF) as u16;
+            if seg == ROM_SEG && off >= ROM_CB_BASE_OFF {
+                let delta = off - ROM_CB_BASE_OFF;
+                let idx = (delta / ROM_CB_STRIDE) as usize;
+                if delta % ROM_CB_STRIDE == 0 && idx < MAX_CALLBACKS {
+                    let slot = DLL_CB_TABLE_ADDR + (idx as u32) * 16;
+                    unsafe { flat_write_u16(slot + 12, 0) };
+                    frame.eflags &= !EFLAGS_CF;
+                    return 0;
+                }
+            }
+            frame.eflags |= EFLAGS_CF;
             0
         }
         0x0500 | 0x0501 | 0x0502 | 0x0503 | 0x0800 | 0x0801 => {

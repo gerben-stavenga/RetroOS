@@ -419,10 +419,6 @@ pub(super) fn rm_ctrl_dispatch<A: crate::Core>(
             mode_transitions::resume_continuation_from_stub(machine, dos, regs);
             thread::KernelAction::Done
         }
-        ControlSlot::Callback(cb_idx) => {
-            dpmi::callback_entry(machine, dos, regs, cb_idx as usize);
-            thread::KernelAction::Done
-        }
         ControlSlot::VbeWindow => {
             let ok = super::bios::vbe::vbe_window(
                 machine, bios_display, dos, regs,

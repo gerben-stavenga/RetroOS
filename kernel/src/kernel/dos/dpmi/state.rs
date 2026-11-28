@@ -26,9 +26,6 @@ pub(super) const CLIENT_CS_LDT_IDX: usize = 16;
 pub(super) const CLIENT_DS_LDT_IDX: usize = 17;
 pub(super) const CLIENT_SS_LDT_IDX: usize = 19;
 
-/// Maximum number of real-mode callbacks (INT 31h/0303h)
-const MAX_CALLBACKS: usize = 16;
-
 /// Processor exception-vector namespace exposed by DPMI services 0202H/0203H
 /// and 0210H..0213H: vectors 00H through 1FH, including CPU-reserved slots.
 pub(super) const NUM_EXCEPTION_VECTORS: usize = 32;
@@ -63,9 +60,6 @@ pub struct DpmiState {
     /// mode switch — the selector:offset is a PM target, not a real
     /// segment:offset.
     pub(super) rm_exc_vectors: [(u16, u32); NUM_EXCEPTION_VECTORS],
-    /// Real-mode callbacks (INT 31h/0303h)
-    /// Each entry: Some((pm_cs, pm_eip, rm_struct_sel, rm_struct_off))
-    pub(super) callbacks: [Option<(u16, u32, u16, u32)>; MAX_CALLBACKS],
     /// Client mode bit-width as declared at INT 2F/1687h → entry point.
     /// Determines the operand size used for FAR CALL/INT frames the client
     /// places on its own stack (4 vs 8 bytes for CALL FAR, 6 vs 12 bytes for
@@ -99,7 +93,6 @@ impl DpmiState {
             exc_vectors: [(0, 0); NUM_EXCEPTION_VECTORS],
             pm_exc_vectors: [(0, 0); NUM_EXCEPTION_VECTORS],
             rm_exc_vectors: [(0, 0); NUM_EXCEPTION_VECTORS],
-            callbacks: [None; MAX_CALLBACKS],
             client_use32: false,
             saved_rm_psp: 0,
             saved_rm_env: 0,

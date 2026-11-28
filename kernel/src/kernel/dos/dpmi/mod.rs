@@ -30,8 +30,6 @@ use self::state::{exception_index, CLIENT_CS_LDT_IDX, CLIENT_DS_LDT_IDX, CLIENT_
 mod descriptors;
 pub(in crate::kernel::dos) use self::descriptors::{desc_base, desc_limit, install_kernel_ldt_slots, valid_ldt_selector_idx};
 use self::descriptors::{alloc_ldt, idx_to_sel, make_code_desc_ex, make_data_desc_ex, sel_to_idx};
-mod rm_calls;
-pub(in crate::kernel::dos) use self::rm_calls::callback_entry;
 mod exceptions;
 pub(in crate::kernel::dos) use self::exceptions::dispatch_dpmi_exception;
 use self::exceptions::{exception_return, ExcReturnVia};
@@ -287,56 +285,6 @@ fn dpmi_api_inner<A: crate::Core>(_machine: &mut A, dos: &mut thread::DosState<A
                 regs.clear_flag32(eflags::CF_FLAG);
             } else {
                 regs.rax = 0x8021;
-                regs.set_flag32(eflags::CF_FLAG);
-            }
-        }
-        // AX=0303h — Allocate Real Mode Callback Address
-        // DS:SI = PM callback handler, ES:DI = real-mode register structure
-        // Returns: CX:DX = real-mode callback address (segment:offset)
-        0x0303 => {
-            let dpmi = dos.dpmi.as_mut().unwrap();
-            // Find a free callback slot
-            let slot = dpmi.callbacks.iter().position(|c| c.is_none());
-            match slot {
-                Some(i) => {
-                    // 16-bit client: DS:SI / ES:DI — the high halves of
-                    // ESI/EDI are legally stale garbage and MUST NOT enter
-                    // the stored offsets (cf. 0205's use32 handling). DOS/16M
-                    // registered its RM call structure with a leftover dirty
-                    // EDI-high, making struct_addr a kernel-stack address:
-                    // every callback then read/wrote the RmCallStruct inside
-                    // the kernel stack and handed the wild ES:EDI to the
-                    // handler, which dereferenced it → the DUKE3D music-start
-                    // SEGV at [ESI+0x14].
-                    let (pm_off, struct_off) = if dpmi.client_use32 {
-                        (regs.rsi as u32, regs.rdi as u32)
-                    } else {
-                        (regs.rsi as u16 as u32, regs.rdi as u16 as u32)
-                    };
-                    dpmi.callbacks[i] = Some((
-                        regs.ds as u16,
-                        pm_off,
-                        regs.es as u16,
-                        struct_off,
-                    ));
-                    let rm_off = dos::ControlSlot::Callback(i as u8).offset();
-                    regs.rcx = (regs.rcx & !0xFFFF) | dos::ROM_SEG as u64;
-                    regs.rdx = (regs.rdx & !0xFFFF) | rm_off as u64;
-                    regs.clear_flag32(eflags::CF_FLAG);
-                }
-                None => regs.set_flag32(eflags::CF_FLAG),
-            }
-        }
-        // AX=0304h — Free Real Mode Callback Address
-        // CX:DX = real-mode callback address to free
-        0x0304 => {
-            let dpmi = dos.dpmi.as_mut().unwrap();
-            if regs.rcx as u16 == dos::ROM_SEG
-                && let Some(dos::ControlSlot::Callback(idx)) = dos::ControlSlot::from_offset(regs.rdx as u16)
-            {
-                dpmi.callbacks[idx as usize] = None;
-                regs.clear_flag32(eflags::CF_FLAG);
-            } else {
                 regs.set_flag32(eflags::CF_FLAG);
             }
         }

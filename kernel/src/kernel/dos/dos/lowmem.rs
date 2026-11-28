@@ -575,14 +575,6 @@ impl ControlSlot {
         ROM_CTRL_OFF + self.id() as u16
     }
 
-    /// Decode a ROM control slot from its entry offset (`0xFF70..0xFFB0`).
-    pub(crate) const fn from_offset(offset: u16) -> Option<Self> {
-        if offset < ROM_CTRL_OFF { return None; }
-        let delta = offset - ROM_CTRL_OFF;
-        if delta >= ROM_CTRL_COUNT { return None; }
-        Self::from_id(delta as u8)
-    }
-
     /// Packed real-mode far pointer `(ROM_SEG << 16) | offset`.
     pub(crate) const fn rm_far_ptr(self) -> u32 {
         ((ROM_SEG as u32) << 16) | (self.offset() as u32)

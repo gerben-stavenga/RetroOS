@@ -38,6 +38,14 @@ SECTIONS {
         KEEP(*(.text.win16_entry))
     }
     . = 0xBF000860;
+    .text.cb_entry : {
+        KEEP(*(.text.cb_entry))
+    }
+    . = 0xBF000868;
+    .text.cb_ret : {
+        KEEP(*(.text.cb_ret))
+    }
+    . = 0xBF000870;
     .text.entry : {
         KEEP(*(.text.entry))
     }

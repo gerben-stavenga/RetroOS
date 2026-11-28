@@ -22,6 +22,7 @@ USER_INT_SEL          EQU 003Fh
 DLL_RAW_RM_TO_PM_OFF  EQU 0840h
 DLL_RM_CALL_DONE_OFF  EQU 0848h
 DLL_VM86_ENTRY_OFF    EQU 0850h
+DLL_CB_ENTRY_OFF      EQU 0860h
 DPMI_JMP_OFF          EQU 0D06h
 DPMI_ACTIVE_FRAME     EQU 0D0Ch
 DPMI_TOGGLE_STACK_TOP EQU 0D30h
@@ -201,6 +202,72 @@ rm_to_dll_16:
     call rm_toggle_vm86
     db  0EAh               ; jmp far USER_INT_SEL:DLL_VM86_ENTRY_OFF
     dw  DLL_VM86_ENTRY_OFF
+    dw  USER_INT_SEL
+
+; ── DPMI 0303h/0304h Real-Mode Callback stubs (16 slots x 8 bytes) ──────────
+CB_STUB MACRO idx
+    ORG 0BA00h + (idx * 8)
+    pushf
+    db  66h, 6Ah, idx      ; push dword idx
+    jmp rm_cb_to_dll_16
+ENDM
+
+    CB_STUB 0
+    CB_STUB 1
+    CB_STUB 2
+    CB_STUB 3
+    CB_STUB 4
+    CB_STUB 5
+    CB_STUB 6
+    CB_STUB 7
+    CB_STUB 8
+    CB_STUB 9
+    CB_STUB 10
+    CB_STUB 11
+    CB_STUB 12
+    CB_STUB 13
+    CB_STUB 14
+    CB_STUB 15
+
+; Return trampoline from PM callback -> VM86 caller.
+; Entered in PM16 (ROM_SEL:0BA80h) with DS = ES = SS = LOW_MEM_SEL,
+; SP = DPMI_TOGGLE_STACK_TOP, BP = LowMem offset of updated 50-byte RmCallStruct.
+    ORG 0BA80h
+rm_cb_ret_16:
+    call rm_toggle_vm86
+    mov ss, word ptr ds:[bp + 30h]
+    mov sp, word ptr ds:[bp + 2Eh]
+    push word ptr ds:[bp + 20h]      ; updated RM FLAGS
+    push word ptr ds:[bp + 2Ch]      ; updated RM CS
+    push word ptr ds:[bp + 2Ah]      ; updated RM IP
+    mov es, word ptr ds:[bp + 22h]
+    mov fs, word ptr ds:[bp + 26h]
+    mov gs, word ptr ds:[bp + 28h]
+    mov eax, dword ptr ds:[bp + 1Ch]
+    mov ecx, dword ptr ds:[bp + 18h]
+    mov edx, dword ptr ds:[bp + 14h]
+    mov ebx, dword ptr ds:[bp + 10h]
+    mov esi, dword ptr ds:[bp + 04h]
+    mov edi, dword ptr ds:[bp + 00h]
+    push word ptr ds:[bp + 24h]      ; updated RM DS
+    mov ebp, dword ptr ds:[bp + 08h]
+    pop ds
+    iret
+
+rm_cb_to_dll_16:
+    pushad
+    push ds
+    push es
+    push fs
+    push gs
+    mov dx, ss
+    mov bx, sp
+    xor ax, ax
+    mov ss, ax
+    mov sp, DPMI_TOGGLE_STACK_TOP
+    call rm_toggle_vm86
+    db  0EAh               ; jmp far USER_INT_SEL:DLL_CB_ENTRY_OFF
+    dw  DLL_CB_ENTRY_OFF
     dw  USER_INT_SEL
 
 RMBRIDGE ENDS

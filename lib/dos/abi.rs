@@ -21,6 +21,8 @@ pub const USER_INT_LDT_IDX: usize = 7;
 pub const ROM_SEL: u16 = ((ROM_LDT_IDX as u16) << 3) | 4 | 3;
 pub const LOW_MEM_SEL: u16 = ((LOW_MEM_LDT_IDX as u16) << 3) | 4 | 3;
 pub const USER_INT_SEL: u16 = ((USER_INT_LDT_IDX as u16) << 3) | 4 | 3;
+pub const HOST_STACK_PM16_SEL: u16 = (8 << 3) | 4 | 3;
+pub const HOST_STACK_PM32_SEL: u16 = (9 << 3) | 4 | 3;
 
 /// Shared 32-bit Ring-3 DOS personality DLL (`RETROOS/DOS.DLL`), mapped RO+X.
 pub const DOS_DLL_BASE: u32 = 0xBF00_0000;
@@ -122,6 +124,15 @@ pub const DLL_PHYS_MAP_ADDR: u32 = DOS_DLL_DATA_BASE + 0x7C10;
 pub const MAX_PHYS_MAPPINGS: usize = 32;
 pub const PHYS_MAP_TOP: u32 = 0xB000_0000;
 pub const PHYS_MAP_FLOOR: u32 = 0xA000_0000;
+/// DPMI `0303h`/`0304h` real-mode callback table (`0xBF80_7EA0..0xBF80_7F9F`):
+/// 16 slots × 16 bytes: `[pm_eip: u32, rm_struct_off: u32, pm_cs: u16, rm_struct_sel: u16, active: u16, _pad: u16]`.
+pub const DLL_CB_TABLE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x7EA0;
+pub const MAX_CALLBACKS: usize = 16;
+/// Active nested RM callback depth (`0..8`, `u32`).
+pub const DLL_CB_DEPTH_ADDR: u32 = DOS_DLL_DATA_BASE + 0x7FA0;
+/// LIFO stack of active RM callback frames (`0xBF80_7FA8..0xBF80_7FE7`):
+/// 8 slots × 8 bytes: `[rm_struct_off: u32, rm_struct_sel: u16, _pad: u16]`.
+pub const DLL_CB_STACK_ADDR: u32 = DOS_DLL_DATA_BASE + 0x7FA8;
 
 /// Ring-3 fast-file table in `DOS.DLL` private RW state (`0xBF80_0100..0xBF80_02FF`).
 /// 32 handles × 16 bytes: `[base_va: u32, size: u32, pos: u32, flags: u32]`.
@@ -165,8 +176,10 @@ pub const DLL_RAW_RM_TO_PM_OFF: u16 = 0x0840;
 pub const DLL_RM_CALL_DONE_OFF: u16 = 0x0848;
 pub const DLL_VM86_ENTRY_OFF: u16 = 0x0850;
 pub const DLL_WIN16_ENTRY_OFF: u32 = 0x0858;
+pub const DLL_CB_ENTRY_OFF: u16 = 0x0860;
+pub const DLL_CB_RET_OFF: u16 = 0x0868;
 
-/// Fixed offsets in the 16-bit BIOS ROM (`0xF000` / `ROM_SEL`, `rm_bridge.rs`).
+/// Fixed offsets in the 16-bit BIOS ROM (`0xF000` / `ROM_SEL`, `rm_bridge.asm`).
 pub const ROM_SEG: u16 = 0xF000;
 pub const ROM_RETF16_OFF: u32 = 0xB800;
 pub const ROM_TOGGLE_VM86_OFF: u32 = 0xB804;
@@ -178,6 +191,9 @@ pub const ROM_VM86_INT67_OFF: u16 = 0xB978;
 pub const ROM_VM86_INT21_OFF: u16 = 0xB980;
 pub const ROM_VM86_INT2F_OFF: u16 = 0xB988;
 pub const ROM_FROM_DLL_16_OFF: u32 = 0xB990;
+pub const ROM_CB_BASE_OFF: u16 = 0xBA00;
+pub const ROM_CB_STRIDE: u16 = 8;
+pub const ROM_CB_RET_16_OFF: u32 = 0xBA80;
 pub const ROM_VEC_OFF: u16 = 0xFE70;
 pub const ROM_CTRL_XMS_OFF: u16 = 0xFF70;
 pub const ROM_CTRL_DPMI_ENTRY_OFF: u16 = 0xFF71;
