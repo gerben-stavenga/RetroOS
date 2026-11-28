@@ -106,6 +106,10 @@ pub trait Filesystem {
     /// Start each new directory enumeration with a fresh listing.
     fn dynamic_directory(&self, _path: &[u8]) -> bool { false }
 
+    /// Optional change token for dynamic directory listings, including entry
+    /// metadata. None means a fresh enumeration is required each time.
+    fn directory_version(&self, _path: &[u8]) -> Option<u64> { None }
+
     /// Filesystem format shown in mount diagnostics and the disk OSD.
     fn format_name(&self) -> &'static str { "unknown" }
 
@@ -582,6 +586,7 @@ struct DirCache {
     /// Resolved once with the listing. Namespace invalidation must not walk
     /// and allocate bind paths again for every cached directory.
     sources: Vec<(u8, Vec<u8>)>,
+    versions: Vec<Option<u64>>,
 }
 
 impl DirCache {
@@ -589,12 +594,13 @@ impl DirCache {
         entries: Vec<DirEntry>,
         names: BTreeMap<Vec<u8>, usize>,
         sources: Vec<(u8, Vec<u8>)>,
+        versions: Vec<Option<u64>>,
     ) -> Self {
         let mut files_by_node: Vec<_> = entries.iter().enumerate()
             .filter(|(_, entry)| !entry.is_dir)
             .map(|(index, entry)| ((entry.mount_idx, entry.node), index)).collect();
         files_by_node.sort_unstable_by_key(|entry| entry.0);
-        Self { entries, files_by_node, names, sources }
+        Self { entries, files_by_node, names, sources, versions }
     }
 }
 
@@ -1151,12 +1157,16 @@ impl Vfs {
         let mut entries: Vec<DirEntry> = Vec::new();
         let mut visible_names: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
         let mut sources = Vec::new();
+        let mut versions = Vec::new();
 
         // Union merge: visit every member of the group in priority order (most
         // recent first); an upper layer shadows a lower one on a name clash.
         // For a Replace group this is just the one backing fs (== old behavior).
         self.visit_layers(dir, ALIAS_DEPTH, &mut |idx, fs, subpath| {
             sources.push((idx, subpath.to_vec()));
+            // Snapshot before enumerating: concurrent changes force a refresh
+            // at the next enumeration, rather than blessing a stale listing.
+            versions.push(fs.directory_version(subpath));
             let mut batch: Vec<DirEntry> = Vec::new();
             let mut cookie = READDIR_START;
             // A backend can report inode identities and still list by path.
@@ -1268,12 +1278,19 @@ impl Vfs {
             super::event_profile::directory_event(dir, 3, entries.len() as u64);
             super::event_profile::directory_event(dir, 4, super::portio::now_ns().saturating_sub(start));
         }
-        self.dir_cache.insert(dir.to_vec(), DirCache::new(entries, visible_names, sources));
+        self.dir_cache.insert(dir.to_vec(), DirCache::new(entries, visible_names, sources, versions));
     }
 
     fn directory_tail(&mut self, dir: &[u8], index: usize) -> Option<&[DirEntry]> {
-        if index == 0 && self.visit_layers(dir, ALIAS_DEPTH, &mut |_, fs, path| fs.dynamic_directory(path))
-            && self.dir_cache.remove(dir).is_some() { super::event_profile::directory_event(dir, 8, 1); }
+        if index == 0 && self.dir_cache.get(dir).is_some_and(|cached| {
+            cached.sources.iter().zip(&cached.versions).any(|((idx, path), version)| {
+                let fs = self.mount_fs(*idx);
+                fs.dynamic_directory(path) && (version.is_none() || fs.directory_version(path) != *version)
+            })
+        }) {
+            self.dir_cache.remove(dir);
+            super::event_profile::directory_event(dir, 8, 1);
+        }
         let cached = self.dir_cache.contains_key(dir);
         super::event_profile::directory_event(dir, usize::from(!cached), 1);
         if !cached { self.populate_dir_cache(dir); }
@@ -1357,6 +1374,36 @@ impl Vfs {
             ChildLookup::Cached(index) => self.dir_cache.get(parent)?.entries.get(index).map(clone_dir_entry),
             ChildLookup::Live(entry) => Some(entry),
         }
+    }
+
+    /// Recover the spelling of a case-insensitive path from the existing
+    /// namespace cache. Links remain in the returned pathname, but lookup of
+    /// their descendants uses the resolved target directory.
+    fn resolve_case_path(&mut self, path: &[u8]) -> Option<Vec<u8>> {
+        if path.contains(&0) { return None; }
+        let mut canonical = Vec::with_capacity(path.len());
+        let mut resolved = Vec::with_capacity(path.len());
+        let mut cursor = 0;
+        while let Some((begin, end)) = next_path_component(path, cursor) {
+            cursor = end;
+            let name = &path[begin..end];
+            if name == b".." { return None; }
+            let lower = name.to_ascii_lowercase();
+            let entry = self.cached_child(&resolved, name)
+                .or_else(|| (lower != name).then(|| self.cached_child(&resolved, &lower)).flatten())
+                .or_else(|| self.dir_cache.get(resolved.as_slice())?.entries.iter()
+                    .find(|entry| eq_ignore_case(&entry.name[..entry.name_len], name))
+                    .map(clone_dir_entry))?;
+            if !canonical.is_empty() { canonical.push(b'/'); }
+            canonical.extend_from_slice(&entry.name[..entry.name_len]);
+            if entry.is_symlink {
+                resolved = self.resolve_symlinks(&canonical, true)?;
+            } else {
+                if !resolved.is_empty() { resolved.push(b'/'); }
+                resolved.extend_from_slice(&entry.name[..entry.name_len]);
+            }
+        }
+        Some(canonical)
     }
 
     fn readlink_entry(&self, path: &[u8], entry: &DirEntry, out: &mut [u8]) -> Option<usize> {
@@ -2549,6 +2596,10 @@ pub fn rmdir(path: &[u8]) -> i32 { VFS.lock().rmdir(path) }
 #[inline(never)]
 /// Return the namespace path of the object after following symbolic links.
 pub fn canonical_path(path: &[u8]) -> Option<Vec<u8>> { VFS.lock().resolve_symlinks(path, true) }
+
+/// Resolve ordinary ASCII case-insensitive names without changing POSIX lookup
+/// semantics or returning a symlink's target spelling.
+pub fn resolve_case_path(path: &[u8]) -> Option<Vec<u8>> { VFS.lock().resolve_case_path(path) }
 pub fn rename(old: &[u8], new: &[u8]) -> i32 { VFS.lock().rename(old, new) }
 /// POSIX replacement, performed atomically by the backing filesystem.
 pub fn rename_replace(old: &[u8], new: &[u8]) -> i32 { VFS.lock().rename_inner(old, new, true) }
@@ -3265,6 +3316,22 @@ mod tests {
             }
             None
         }
+    }
+
+    #[test]
+    fn case_path_reuses_listing_and_preserves_link_spelling() {
+        let fs = alloc::boxed::Box::leak(alloc::boxed::Box::new(MetadataFs {
+            reads: core::cell::Cell::new(0), listings: core::cell::Cell::new(0),
+            path_metadata: core::cell::Cell::new(0), size: core::cell::Cell::new(1),
+            mode: core::cell::Cell::new(0o644),
+        }));
+        let mut vfs = Vfs::new();
+        vfs.mount(b"", fs);
+        assert_eq!(vfs.resolve_case_path(b"ONE"), Some(b"one".to_vec()));
+        assert_eq!(vfs.resolve_case_path(b"LiNk"), Some(b"link".to_vec()));
+        assert_eq!(vfs.resolve_case_path(b"missing"), None);
+        assert_eq!(fs.listings.get(), 1);
+        assert!(vfs.resolve_symlinks(b"ONE", true).is_none());
     }
 
     #[test]

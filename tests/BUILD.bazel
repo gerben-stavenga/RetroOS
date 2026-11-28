@@ -222,6 +222,14 @@ integration_test(
 )
 
 integration_test(
+    name = "dos_dn_enter",
+    command = ["python3", "test/dos_dn_enter.py", "--engine", "interp"],
+    sources = ["//:integration_sources"],
+    host = ["//kernel:retroos-host", "//:hosted_runtime_tar"],
+    tags = ["dos"],
+)
+
+integration_test(
     name = "dos_handle_lifetime",
     command = ["python3", "test/dos_handle_lifetime.py", "--engine", "interp"],
     sources = ["//:integration_sources"],
@@ -405,6 +413,14 @@ integration_test(
     sources = ["//:integration_sources"],
     metal = ["//tools/command:command_com"],
     host = ["//kernel:retroos-host-kvm"],
+    tags = ["dos", "requires-kvm", "no-sandbox", "no-cache"],
+)
+
+integration_test(
+    name = "dos_dn_enter_kvm",
+    command = ["python3", "test/dos_dn_enter.py"],
+    sources = ["//:integration_sources"],
+    host = ["//kernel:retroos-host-kvm", "//:hosted_runtime_tar"],
     tags = ["dos", "requires-kvm", "no-sandbox", "no-cache"],
 )
 

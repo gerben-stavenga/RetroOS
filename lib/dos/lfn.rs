@@ -227,7 +227,7 @@ fn resolve_lfn_abs(input: &[u8], out: &mut [u8; 264]) -> Result<usize, u16> {
 }
 
 struct ResolvedLfn {
-    vfs: [u8; 256],
+    vfs: [u8; dos_abi::VFS_PATH_CAPACITY],
     vfs_len: usize,
     long_dos: [u8; 264],
     long_len: usize,
@@ -246,7 +246,7 @@ fn resolve_lfn_full(input: &[u8], allow_missing_last: bool) -> Result<ResolvedLf
         return Err(15);
     };
     let mut res = ResolvedLfn {
-        vfs: [0u8; 256],
+        vfs: [0u8; dos_abi::VFS_PATH_CAPACITY],
         vfs_len: plen,
         long_dos: [0u8; 264],
         long_len: 3,
@@ -289,10 +289,10 @@ fn resolve_lfn_full(input: &[u8], allow_missing_last: bool) -> Result<ResolvedLf
 
         let parent_len = res.vfs_len;
         let sep = if parent_len > 0 { 1 } else { 0 };
-        let mut dir_key = [0u8; 256];
+        let mut dir_key = [0u8; dos_abi::VFS_PATH_CAPACITY];
         dir_key[..parent_len].copy_from_slice(&res.vfs[..parent_len]);
         let mut dir_key_len = parent_len;
-        if dir_key_len > 0 && dir_key_len < 255 {
+        if dir_key_len > 0 && dir_key_len < dir_key.len() {
             dir_key[dir_key_len] = b'/';
             dir_key_len += 1;
         }
@@ -496,15 +496,19 @@ fn lfn_find_next_slot(slot: usize, format: u16, out: &mut [u8; 318]) -> Result<(
     }
     let allow_attr = unsafe { flat_read_u8(saddr + 1) };
     let must_attr = unsafe { flat_read_u8(saddr + 2) };
-    let dir_len = unsafe { flat_read_u8(saddr + 3) } as usize;
-    let pat_len = unsafe { flat_read_u8(saddr + 4) } as usize;
-    let mut dir = [0u8; 256];
+    let dir_len = unsafe { flat_read_u16(saddr + 4) } as usize;
+    let pat_len = unsafe { flat_read_u8(saddr + 3) } as usize;
+    let mut dir = [0u8; dos_abi::VFS_PATH_CAPACITY];
     let mut pat = [0u8; 256];
+    if dir_len > dir.len() || pat_len > pat.len()
+        || 8 + dir_len + pat_len > DLL_LFN_SEARCH_SLOT_STRIDE as usize {
+        return Err(6);
+    }
     for k in 0..dir_len {
         dir[k] = unsafe { flat_read_u8(saddr + 8 + k as u32) };
     }
     for k in 0..pat_len {
-        pat[k] = unsafe { flat_read_u8(saddr + 264 + k as u32) };
+        pat[k] = unsafe { flat_read_u8(saddr + 8 + dir_len as u32 + k as u32) };
     }
     let mut idx = unsafe { flat_read_u16(saddr + 6) } as u32;
     let mut dent_buf = [0u8; 2048];
@@ -669,10 +673,10 @@ pub(crate) fn handle_int21_lfn(
                 if (dir_r.drive_flags & DLL_DRIVE_FLAG_IMMUTABLE) != 0 {
                     return Err(5);
                 }
-                let mut dir_key = [0u8; 256];
+                let mut dir_key = [0u8; dos_abi::VFS_PATH_CAPACITY];
                 dir_key[..dir_r.vfs_len].copy_from_slice(&dir_r.vfs[..dir_r.vfs_len]);
                 let mut dlen = dir_r.vfs_len;
-                if dlen > 0 && dlen < 255 {
+                if dlen > 0 && dlen < dir_key.len() {
                     dir_key[dlen] = b'/';
                     dlen += 1;
                 }
@@ -718,7 +722,7 @@ pub(crate) fn handle_int21_lfn(
                         if (attr & 1) != 0 {
                             return Err(5);
                         }
-                        let mut full = [0u8; 256];
+                        let mut full = [0u8; dos_abi::VFS_PATH_CAPACITY];
                         if dlen + name_len <= full.len() {
                             full[..dlen].copy_from_slice(&dir_key[..dlen]);
                             full[dlen..dlen + name_len].copy_from_slice(name);
@@ -830,11 +834,14 @@ pub(crate) fn handle_int21_lfn(
                 }
                 let dir_r = resolve_lfn_full(&abs[..dir_dos_len], false)?;
                 let mut dlen = dir_r.vfs_len;
-                let mut dir_key = [0u8; 256];
+                let mut dir_key = [0u8; dos_abi::VFS_PATH_CAPACITY];
                 dir_key[..dlen].copy_from_slice(&dir_r.vfs[..dlen]);
-                if dlen > 0 && dlen < 255 {
+                if dlen > 0 && dlen < dir_key.len() {
                     dir_key[dlen] = b'/';
                     dlen += 1;
+                }
+                if 8 + dlen + pat.len() > DLL_LFN_SEARCH_SLOT_STRIDE as usize {
+                    return Err(206);
                 }
                 // Find free LFN search slot (1-based handle).
                 let mut free_slot = None;
@@ -851,14 +858,14 @@ pub(crate) fn handle_int21_lfn(
                     flat_write_u8(saddr, 1);
                     flat_write_u8(saddr + 1, (*ecx & 0xFF) as u8);
                     flat_write_u8(saddr + 2, ((*ecx >> 8) & 0xFF) as u8);
-                    flat_write_u8(saddr + 3, dlen as u8);
-                    flat_write_u8(saddr + 4, pat.len() as u8);
+                    flat_write_u8(saddr + 3, pat.len() as u8);
+                    flat_write_u16(saddr + 4, dlen as u16);
                     flat_write_u16(saddr + 6, 0);
                     for k in 0..dlen {
                         flat_write_u8(saddr + 8 + k as u32, dir_key[k]);
                     }
                     for (k, &b) in pat.iter().enumerate() {
-                        flat_write_u8(saddr + 264 + k as u32, b);
+                        flat_write_u8(saddr + 8 + dlen as u32 + k as u32, b);
                     }
                 }
                 if let Err(e) = lfn_find_next_slot(slot, format, &mut find_buf) {

@@ -277,7 +277,7 @@ fn is_dos_device_name(name: &[u8]) -> bool {
 fn to_vfs_path(
     abs_dos: &[u8],
     allow_missing_last: bool,
-    out: &mut [u8; 256],
+    out: &mut [u8; dos_abi::VFS_PATH_CAPACITY],
 ) -> Result<(usize, u8), u16> {
     if abs_dos.len() < 3 || abs_dos[1] != b':' || abs_dos[2] != b'\\' {
         return Err(3);
@@ -294,6 +294,22 @@ fn to_vfs_path(
     let rest = &abs_dos[3..];
     if rest.is_empty() {
         return Ok((pos, dflags));
+    }
+
+    // Most paths use ordinary names. Resolve the complete pathname against
+    // the kernel's existing namespace cache in one call. Tilde aliases and
+    // missing components still use the DOS-specific component walk below.
+    if !rest.contains(&b'~') && pos + usize::from(pos != 0) + rest.len() < out.len() {
+        let mut path = [0u8; dos_abi::VFS_PATH_CAPACITY];
+        path[..pos].copy_from_slice(&out[..pos]);
+        let start = pos + usize::from(pos != 0);
+        if pos != 0 { path[pos] = b'/'; }
+        for (i, &b) in rest.iter().enumerate() {
+            path[start + i] = if b == b'\\' { b'/' } else { b };
+        }
+        let rc = os_syscall5(dos_abi::SYS_LOOKUP_CASE, path.as_ptr() as u32,
+            (start + rest.len()) as u32, out.as_mut_ptr() as u32, out.len() as u32 - 1, 0);
+        if rc >= 0 { return Ok((rc as usize, dflags)); }
     }
 
     let mut i = 0usize;
@@ -891,7 +907,7 @@ pub(crate) fn handle_int21_dfs(
                     *eax = (*eax & !0xFF) | 0xFF;
                     return true;
                 }
-                let mut vfs_dir = [0u8; 256];
+                let mut vfs_dir = [0u8; dos_abi::VFS_PATH_CAPACITY];
                 let vlen = match to_vfs_path(&abs[..dir_dos_len], false, &mut vfs_dir) {
                     Ok((n, _)) => n,
                     Err(_) => {
@@ -899,6 +915,10 @@ pub(crate) fn handle_int21_dfs(
                         return true;
                     }
                 };
+                if vlen >= 255 {
+                    *eax = (*eax & !0xFF) | 0xFF;
+                    return true;
+                }
                 let mut dir_key_len = vlen;
                 if dir_key_len > 0 && dir_key_len < 255 {
                     vfs_dir[dir_key_len] = b'/';
@@ -1217,7 +1237,7 @@ pub(crate) fn handle_int21_dfs(
             let mut raw = [0u8; 128];
             let len = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw);
             let mut abs = [0u8; 128];
-            let mut vfs = [0u8; 256];
+            let mut vfs = [0u8; dos_abi::VFS_PATH_CAPACITY];
             let rc = match resolve_dos_path(&raw[..len], &mut abs) {
                 Err(e) => Err(e),
                 Ok(alen) => match to_vfs_path(&abs[..alen], true, &mut vfs) {
@@ -1243,7 +1263,7 @@ pub(crate) fn handle_int21_dfs(
             let mut raw = [0u8; 128];
             let len = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw);
             let mut abs = [0u8; 128];
-            let mut vfs = [0u8; 256];
+            let mut vfs = [0u8; dos_abi::VFS_PATH_CAPACITY];
             let rc = match resolve_dos_path(&raw[..len], &mut abs) {
                 Err(e) => Err(e),
                 Ok(alen) => match to_vfs_path(&abs[..alen], false, &mut vfs) {
@@ -1269,7 +1289,7 @@ pub(crate) fn handle_int21_dfs(
             let mut raw = [0u8; 128];
             let len = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw);
             let mut abs = [0u8; 128];
-            let mut vfs = [0u8; 256];
+            let mut vfs = [0u8; dos_abi::VFS_PATH_CAPACITY];
             let mut st = [0u32; 4];
             let rc = match resolve_dos_path(&raw[..len], &mut abs) {
                 Err(e) => Err(e),
@@ -1312,7 +1332,7 @@ pub(crate) fn handle_int21_dfs(
                 return true;
             }
             let mut abs = [0u8; 128];
-            let mut vfs = [0u8; 256];
+            let mut vfs = [0u8; dos_abi::VFS_PATH_CAPACITY];
             let rc = match resolve_dos_path(&raw[..len], &mut abs) {
                 Err(e) => Err(e),
                 Ok(alen) => match to_vfs_path(&abs[..alen], true, &mut vfs) {
@@ -1371,7 +1391,7 @@ pub(crate) fn handle_int21_dfs(
             let access = mode & 3;
             let share = (mode >> 4) & 7;
             let mut abs = [0u8; 128];
-            let mut vfs = [0u8; 256];
+            let mut vfs = [0u8; dos_abi::VFS_PATH_CAPACITY];
             let mut st = [0u32; 4];
             let rc = match resolve_dos_path(&raw[..len], &mut abs) {
                 Err(e) => Err(e),
@@ -1422,7 +1442,7 @@ pub(crate) fn handle_int21_dfs(
             let mut raw = [0u8; 128];
             let len = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw);
             let mut abs = [0u8; 128];
-            let mut vfs = [0u8; 256];
+            let mut vfs = [0u8; dos_abi::VFS_PATH_CAPACITY];
             let mut st = [0u32; 4];
             let rc = match resolve_dos_path(&raw[..len], &mut abs) {
                 Err(e) => Err(e),
@@ -1461,7 +1481,7 @@ pub(crate) fn handle_int21_dfs(
             let mut raw = [0u8; 128];
             let len = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw);
             let mut abs = [0u8; 128];
-            let mut vfs = [0u8; 256];
+            let mut vfs = [0u8; dos_abi::VFS_PATH_CAPACITY];
             let mut st = [0u32; 4];
             let rc = match resolve_dos_path(&raw[..len], &mut abs) {
                 Err(e) => Err(e),
@@ -1503,8 +1523,8 @@ pub(crate) fn handle_int21_dfs(
             let nlen = read_guest_asciiz(is_vm86, use32, *es, *edi, &mut new_raw);
             let mut old_abs = [0u8; 128];
             let mut new_abs = [0u8; 128];
-            let mut old_vfs = [0u8; 256];
-            let mut new_vfs = [0u8; 256];
+            let mut old_vfs = [0u8; dos_abi::VFS_PATH_CAPACITY];
+            let mut new_vfs = [0u8; dos_abi::VFS_PATH_CAPACITY];
             let rc = match (
                 resolve_dos_path(&old_raw[..olen], &mut old_abs),
                 resolve_dos_path(&new_raw[..nlen], &mut new_abs),
@@ -1569,7 +1589,7 @@ pub(crate) fn handle_int21_dfs(
                 *flags |= EFLAGS_CF;
                 return true;
             }
-            let mut vfs_dir = [0u8; 256];
+            let mut vfs_dir = [0u8; dos_abi::VFS_PATH_CAPACITY];
             let vlen = match to_vfs_path(&abs[..dir_dos_len], false, &mut vfs_dir) {
                 Ok((n, _)) => n,
                 Err(e) => {
@@ -1578,6 +1598,11 @@ pub(crate) fn handle_int21_dfs(
                     return true;
                 }
             };
+            if vlen >= 255 {
+                *eax = (*eax & !0xFFFF) | 3;
+                *flags |= EFLAGS_CF;
+                return true;
+            }
             let mut dir_key_len = vlen;
             if dir_key_len > 0 && dir_key_len < 255 {
                 vfs_dir[dir_key_len] = b'/';
@@ -1657,7 +1682,7 @@ pub(crate) fn handle_int21_dfs(
             }
             let hex = b"0123456789ABCDEF";
             let mut abs = [0u8; 128];
-            let mut vfs = [0u8; 256];
+            let mut vfs = [0u8; dos_abi::VFS_PATH_CAPACITY];
             let mut res: Result<(u32, usize), u16> = Err(5);
             for _ in 0..1024u32 {
                 let seq = unsafe { flat_read_u16(DLL_TEMP_SEQ_ADDR) };
@@ -1738,7 +1763,7 @@ pub(crate) fn handle_int21_dfs(
                 return true;
             }
             let mut abs = [0u8; 128];
-            let mut vfs = [0u8; 256];
+            let mut vfs = [0u8; dos_abi::VFS_PATH_CAPACITY];
             let rc = match resolve_dos_path(&raw[..len], &mut abs) {
                 Err(e) => Err(e),
                 Ok(alen) => match to_vfs_path(&abs[..alen], true, &mut vfs) {
@@ -1800,7 +1825,7 @@ pub(crate) fn handle_int21_dfs(
             let exist_action = action & 0x0F;
             let missing_action = (action >> 4) & 0x0F;
             let mut abs = [0u8; 128];
-            let mut vfs = [0u8; 256];
+            let mut vfs = [0u8; dos_abi::VFS_PATH_CAPACITY];
             let mut st = [0u32; 4];
             let rc = match resolve_dos_path(&raw[..len], &mut abs) {
                 Err(e) => Err(e),
@@ -1896,7 +1921,7 @@ pub(crate) fn handle_int21_dfs(
             };
 
             let mut abs = [0u8; 128];
-            let mut vfs = [0u8; 256];
+            let mut vfs = [0u8; dos_abi::VFS_PATH_CAPACITY];
             let fd = if len == 0 {
                 -1
             } else if let Ok(alen) = resolve_dos_path(&raw[..len], &mut abs) {

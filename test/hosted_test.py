@@ -73,6 +73,7 @@ def main():
     ap.add_argument("--cwd", help="working directory on the guest disk")
     ap.add_argument("--directory", default="build/hosted-root",
                     help="host directory to mount as root")
+    ap.add_argument("--host-c-root", help="host directory to expose as DOS C: when using a shared root")
     ap.add_argument("--keys", default="",
                     help="comma-separated key script, e.g. 'DOWN,wait:1,ENTER'")
     ap.add_argument("--settle", type=float, default=2.0,
@@ -110,6 +111,8 @@ def main():
     if args.cmd:
         cmdline += ["--cmd", args.cmd]
         cmdline += ["--cwd", args.cwd or (os.path.dirname(args.cmd) + "/")]
+    if args.host_c_root:
+        cmdline += ["--host-c-root", args.host_c_root]
     cmdline.append(args.directory)
 
     # Drive keys on stdin; capture the kernel log from stderr (the 0xE9 sink).

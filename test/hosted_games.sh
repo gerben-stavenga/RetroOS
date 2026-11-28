@@ -24,9 +24,8 @@ fail=0
 run() { local label="$1"; shift; echo "=== $label ==="; $PY "$@" || { fail=1; echo "  ^ FAILED: $label"; }; }
 
 # DN (Dos Navigator) boots into its text-mode file manager: assert the event
-# loop ran (no boot panic) and the panel painted. Note: launching a program
-# from DN's file panel with Enter is a known DPMI-overlay bug (see the
-# dn-enter-launch-bug memory) — not exercised here.
+# loop ran (no boot panic) and the panel painted. Direct Enter-on-file launch
+# is covered separately by test/dos_dn_enter.py.
 run "DN boots + panel paints" \
     --keys "" --settle 5 --timeout 20 \
     --expect-log "event_loop entered" --expect-screen "free bytes on drive"

@@ -1,7 +1,8 @@
 //! Hosted platform services: the media thread and host-directory VFS.
 use kernel::kernel::vfs::{ContentVersion, DirEntry, Filesystem, FsStats, Meta, Stat, Vnode};
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
+use std::ffi::{CString, OsStr};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::unix::{ffi::OsStrExt, fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt}};
@@ -26,6 +27,7 @@ pub fn start_media_worker() {
 pub struct HostFs {
     root: PathBuf,
     files: Mutex<(u64, BTreeMap<u64, HostFile>)>,
+    directories: Mutex<Option<DirectoryWatch>>,
 }
 
 pub fn boot_storage(
@@ -98,6 +100,78 @@ pub fn boot_storage(
 
 struct HostFile { file: File, identity: u64 }
 
+/// Host changes can bypass VFS invalidation. Keep one inotify watch per
+/// directory and expose a non-consuming version so bind aliases can each
+/// compare their own cached snapshot. If watching fails, VFS re-lists.
+struct DirectoryWatch {
+    fd: OwnedFd,
+    paths: BTreeMap<PathBuf, i32>,
+    versions: BTreeMap<i32, u64>,
+    next: u64,
+}
+
+impl DirectoryWatch {
+    fn new() -> Option<Self> {
+        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        if fd < 0 { return None; }
+        Some(Self { fd: unsafe { OwnedFd::from_raw_fd(fd) }, paths: BTreeMap::new(),
+            versions: BTreeMap::new(), next: 0 })
+    }
+
+    fn drain(&mut self) -> Option<()> {
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = unsafe { libc::read(self.fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+            if n < 0 {
+                match io::Error::last_os_error().kind() {
+                    io::ErrorKind::WouldBlock => return Some(()),
+                    io::ErrorKind::Interrupted => continue,
+                    _ => return None,
+                }
+            }
+            if n == 0 { return None; }
+            let mut at = 0;
+            while at + 16 <= n as usize {
+                let wd = i32::from_ne_bytes(buf[at..at + 4].try_into().ok()?);
+                let mask = u32::from_ne_bytes(buf[at + 4..at + 8].try_into().ok()?);
+                let len = u32::from_ne_bytes(buf[at + 12..at + 16].try_into().ok()?) as usize;
+                at = at.checked_add(16 + len)?;
+                self.next = self.next.wrapping_add(1);
+                if mask & libc::IN_Q_OVERFLOW != 0 {
+                    // Lost events invalidate every snapshot; fall back to
+                    // fresh listings for this watch instance.
+                    return None;
+                } else if mask & (libc::IN_IGNORED | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF | libc::IN_UNMOUNT) != 0 {
+                    self.paths.retain(|_, value| *value != wd);
+                    self.versions.remove(&wd);
+                    if mask & libc::IN_IGNORED == 0 {
+                        unsafe { libc::inotify_rm_watch(self.fd.as_raw_fd(), wd); }
+                    }
+                } else if let Some(version) = self.versions.get_mut(&wd) {
+                    *version = self.next;
+                }
+            }
+        }
+    }
+
+    fn version(&mut self, path: PathBuf) -> Option<u64> {
+        if let Some(wd) = self.paths.get(&path) { return self.versions.get(wd).copied(); }
+        // Bound retained watches; untracked directories retain the old fresh
+        // enumeration behavior rather than exhausting host watch resources.
+        if self.paths.len() >= 4096 { return None; }
+        let name = CString::new(path.as_os_str().as_bytes()).ok()?;
+        let mask = libc::IN_ONLYDIR | libc::IN_ATTRIB | libc::IN_MODIFY | libc::IN_CLOSE_WRITE
+            | libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_FROM | libc::IN_MOVED_TO
+            | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF;
+        let wd = unsafe { libc::inotify_add_watch(self.fd.as_raw_fd(), name.as_ptr(), mask) };
+        if wd < 0 { return None; }
+        self.next = self.next.wrapping_add(1);
+        self.paths.insert(path, wd);
+        Some(*self.versions.entry(wd).or_insert(self.next))
+    }
+}
+
+
 fn identity(meta: &fs::Metadata) -> u64 { (meta.dev().rotate_left(32) ^ meta.ino()).max(1) }
 fn owner(meta: &fs::Metadata) -> Meta { Meta { uid: meta.uid(), gid: meta.gid(), mode: meta.mode() } }
 
@@ -112,7 +186,7 @@ impl HostFs {
     pub fn new(root: impl AsRef<Path>) -> io::Result<Self> {
         let root = root.as_ref().canonicalize()?;
         if !root.is_dir() { return Err(io::Error::from_raw_os_error(20)); }
-        Ok(Self { root, files: Mutex::new((0, BTreeMap::new())) })
+        Ok(Self { root, files: Mutex::new((0, BTreeMap::new())), directories: Mutex::new(DirectoryWatch::new()) })
     }
 
     // VFS owns guest symlink interpretation. Never let a host symlink select
@@ -168,6 +242,15 @@ impl Filesystem for HostFs {
             ..FsStats::default() })
     }
     fn dynamic_directory(&self, _: &[u8]) -> bool { true }
+    fn directory_version(&self, path: &[u8]) -> Option<u64> {
+        let path = self.path(path, true).ok()?;
+        let mut watches = self.directories.lock().unwrap();
+        let watch = watches.as_mut()?;
+        // If notification delivery failed, stop trusting tokens for this
+        // instance. All subsequent listings use the conservative fallback.
+        if watch.drain().is_none() { *watches = None; return None; }
+        watch.version(path)
+    }
     fn content_version(&self, handle: u64) -> Result<Option<ContentVersion>, i32> {
         self.with_file(handle, |file| {
             let m = file.metadata()?;
@@ -314,6 +397,16 @@ mod tests {
         let root = std::env::temp_dir().join(format!("retroos-hostfs-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let host = HostFs::new(&root).unwrap();
+        let first = host.directory_version(b"").expect("directory watch");
+        assert_eq!(host.directory_version(b""), Some(first));
+        fs::write(root.join("outside-write"), b"initial").unwrap();
+        let created = host.directory_version(b"").unwrap();
+        assert_ne!(created, first);
+        fs::write(root.join("outside-write"), b"changed metadata").unwrap();
+        let modified = host.directory_version(b"").unwrap();
+        assert_ne!(modified, created);
+        fs::remove_file(root.join("outside-write")).unwrap();
+        assert_ne!(host.directory_version(b""), Some(modified));
         assert!(host.dir_exists(b"."));
         assert!(host.statfs().unwrap().blocks > 0);
         let node = host.create(b"file").unwrap();

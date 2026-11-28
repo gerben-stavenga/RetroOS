@@ -907,7 +907,9 @@ fn handle_event_inner<A: crate::Core>(
                             },
                         );
                     }
-                    return crate::kernel::os_syscall::dispatch(
+                    let read_destination = (regs.rax as u32 == crate::kernel::os_syscall::SYS_READ)
+                        .then_some(regs.rcx as u32);
+                    let action = crate::kernel::os_syscall::dispatch(
                         machine,
                         kt,
                         regs,
@@ -919,6 +921,13 @@ fn handle_event_inner<A: crate::Core>(
                         },
                         |_, _, _, _, _, _| false,
                     );
+                    if let Some(dst) = read_destination
+                        && (regs.rax as u32 as i32) > 0
+                        && let Some(dpmi) = dos.dpmi.as_mut()
+                    {
+                        dpmi.vif.invalidate_written_range(dst, regs.rax as u32);
+                    }
+                    return action;
                 }
                 if !is_vm86 && cs == mode_transitions::DPMI_CODE_SEL {
                     if ip == 0x0801 {

@@ -109,6 +109,18 @@ impl VifMap {
         self.active = saved.active;
     }
 
+    /// Drop learned sites on pages overwritten by a file read or overlay.
+    pub fn invalidate_written_range(&mut self, start: u32, len: u32) {
+        if len == 0 { return; }
+        let first = start >> 12;
+        let last = ((u64::from(start) + u64::from(len) - 1).min(u64::from(u32::MAX)) >> 12) as u32;
+        for site in &mut self.sites.slots {
+            if site.is_some_and(|(addr, _)| (first..=last).contains(&(addr >> 12))) {
+                *site = None;
+            }
+        }
+    }
+
     pub const fn new() -> Self {
         VifMap { sites: SiteTable::new(), active: None, stats: [0; 4] }
     }
@@ -565,16 +577,16 @@ mod tests {
 
     #[test]
     fn site_invalidation_uses_linear_code_page() {
-        let mut table = SiteTable::new();
+        let mut vif = VifMap::new();
         let linear = 0x11_7d0;
-        table.insert(linear, Class::Sti);
+        vif.sites.insert(linear, Class::Sti);
 
         // A DOS read into linear page 7 must not invalidate CS:7370 when the
         // code selector's base places that instruction on linear page 0x11.
-        table.retain_out_of_page(0x7);
-        assert!(matches!(table.get(linear), Some(Class::Sti)));
-        table.retain_out_of_page(linear >> 12);
-        assert!(table.get(linear).is_none());
+        vif.invalidate_written_range(0x7000, 4096);
+        assert!(matches!(vif.sites.get(linear), Some(Class::Sti)));
+        vif.invalidate_written_range(linear, 1);
+        assert!(vif.sites.get(linear).is_none());
     }
 
     #[test]

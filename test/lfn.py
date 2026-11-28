@@ -20,12 +20,17 @@ def main():
     target = "retroos-host-kvm" if engine == "kvm" else "retroos-host"
     with tempfile.TemporaryDirectory(prefix="retroos-lfn-") as directory:
         root = pathlib.Path(directory)
-        (root / "TESTS").mkdir()
-        shutil.copyfile(ROOT / "bazel-bin/test/dos/lfnprobe/LFNPROBE.COM", root / "TESTS/LFNPROBE.COM")
-        run("python3", "test/hosted_test.py", "--directory", root,
-            "--host-bin", ROOT / "bazel-bin/kernel" / target, "--screenshot", root / "screen.txt",
-            "--cmd", "TESTS/LFNPROBE.COM", "--expect-log", "LFN-ALL-OK",
-            "--forbid-log", "LFN-FAIL", "--settle", "5", "--timeout", "25")
+        # Repeat the same DOS probe with a shared host root: the 200-byte
+        # component in stage 6 plus the native mount prefix exceeds 256 bytes.
+        prefix = root / ("host-prefix-" + "x" * 40)
+        for drive, mount_args in ((root, ["--directory", root]),
+                                  (prefix, ["--directory", "/", "--host-c-root", prefix])):
+            (drive / "TESTS").mkdir(parents=True)
+            shutil.copyfile(ROOT / "bazel-bin/test/dos/lfnprobe/LFNPROBE.COM", drive / "TESTS/LFNPROBE.COM")
+            run("python3", "test/hosted_test.py", *mount_args,
+                "--host-bin", ROOT / "bazel-bin/kernel" / target, "--screenshot", drive / "screen.txt",
+                "--cmd", "TESTS/LFNPROBE.COM", "--expect-log", "LFN-ALL-OK",
+                "--forbid-log", "LFN-FAIL", "--settle", "5", "--timeout", "25")
 
 
 if __name__ == "__main__":

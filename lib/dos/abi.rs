@@ -9,6 +9,14 @@
 
 pub mod mcb;
 
+/// Generic ASCII case-insensitive pathname lookup, preserving link spelling.
+/// Args: path pointer/length, output pointer/capacity. Returns output length.
+pub const SYS_LOOKUP_CASE: u32 = 321;
+
+/// Native paths include the DOS drive mount prefix as well as the guest path.
+/// A 260-byte LFN plus a 126-byte mount prefix must fit without truncation.
+pub const VFS_PATH_CAPACITY: usize = 512;
+
 /// Flat Ring-3 GDT selectors (base 0, limit 4 GiB, D/B=1).
 pub const USER_CS: u16 = 0x23;
 pub const USER_DS: u16 = 0x2B;

@@ -156,7 +156,9 @@ fn init_psp(psp_seg: u16, env_seg: u16, parent_psp: u16, cmdtail: &[u8]) {
         flat_write_u16(base + 0x32, 20); // max_files
         flat_write_u16(base + 0x34, 0x0018); // jft_far_off
         flat_write_u16(base + 0x36, psp_seg); // jft_far_seg
-        let len = cmdtail.len().min(126);
+        // DN and some DOS launchers include the terminating CR in the
+        // supplied length. The PSP length counts only the arguments, not CR.
+        let len = cmdtail.iter().position(|&b| b == 0x0D).unwrap_or(cmdtail.len()).min(126);
         flat_write_u8(base + 0x80, len as u8);
         for i in 0..len {
             flat_write_u8(base + 0x81 + i as u32, cmdtail[i]);

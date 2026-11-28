@@ -14,7 +14,7 @@ use dos_abi::{
 
 use crate::{
     EFLAGS_CF, SYS_MMAP, SYS_MMAP_PHYS, SYS_MREMAP, SYS_MUNMAP, SYS_SYSINFO, copy_flat_to_sel,
-    flat_read_u8, flat_read_u16, flat_read_u32, flat_write_u16, flat_write_u32, os_syscall3,
+    flat_read_u8, flat_read_u16, flat_read_u32, flat_write_u8, flat_write_u16, flat_write_u32, os_syscall3,
     os_syscall5,
 };
 
@@ -1210,15 +1210,17 @@ fn ems_move_region(st: &mut ExtMemState, al: u8, ds: u16, esi: u32) -> Result<()
     // so aliased page-frame windows are snapshotted cleanly.
     if length > 0 {
         let tmp_size = (length + PAGE - 1) & !(PAGE - 1);
-        if let Ok(tmp) = st.allocate(EXTMEM_EMS_OWNER, tmp_size, PAGE, EXTMEM_GENERAL_BASE, EXTMEM_GENERAL_LIMIT) {
-            unsafe {
-                core::ptr::copy_nonoverlapping(src as *const u8, tmp as *mut u8, length as usize);
-                core::ptr::copy_nonoverlapping(tmp as *const u8, dst as *mut u8, length as usize);
-            }
-            let _ = st.free(EXTMEM_EMS_OWNER, tmp);
-        } else {
-            unsafe { core::ptr::copy(src as *const u8, dst as *mut u8, length as usize) };
+        let tmp = st.allocate(EXTMEM_EMS_OWNER, tmp_size, PAGE, EXTMEM_GENERAL_BASE, EXTMEM_GENERAL_LIMIT)
+            .map_err(|_| 0x88u8)?;
+        // Use explicit guest-memory accesses: distinct linear addresses can
+        // alias the same physical bytes, so ordinary memmove is insufficient.
+        for i in 0..length {
+            unsafe { flat_write_u8(tmp + i, flat_read_u8(src + i)) };
         }
+        for i in 0..length {
+            unsafe { flat_write_u8(dst + i, flat_read_u8(tmp + i)) };
+        }
+        let _ = st.free(EXTMEM_EMS_OWNER, tmp);
     }
     if overlap { Err(overlap_status) } else { Ok(()) }
 }

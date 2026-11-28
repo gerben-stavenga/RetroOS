@@ -58,7 +58,7 @@ fn read_user_path<A: crate::Core>(
     machine: &A,
     ptr: u32,
     len: u32,
-    buf: &mut [u8; 256],
+    buf: &mut [u8],
 ) -> Result<usize, i32> {
     let n = len as usize;
     if n > buf.len() {
@@ -240,7 +240,7 @@ pub fn dispatch<A: crate::Core>(
             }
         }
         SYS_OPEN => {
-            let mut buf = [0u8; 256];
+            let mut buf = [0u8; dos_abi::VFS_PATH_CAPACITY];
             match read_user_path(machine, a1, a2, &mut buf) {
                 Err(e) => e,
                 Ok(n) => {
@@ -330,15 +330,15 @@ pub fn dispatch<A: crate::Core>(
             }
         }
         SYS_UNLINK => {
-            let mut buf = [0u8; 256];
+            let mut buf = [0u8; dos_abi::VFS_PATH_CAPACITY];
             match read_user_path(machine, a1, a2, &mut buf) {
                 Err(e) => e,
                 Ok(n) => crate::kernel::vfs::delete(&buf[..n]),
             }
         }
         SYS_RENAME => {
-            let mut old_buf = [0u8; 256];
-            let mut new_buf = [0u8; 256];
+            let mut old_buf = [0u8; dos_abi::VFS_PATH_CAPACITY];
+            let mut new_buf = [0u8; dos_abi::VFS_PATH_CAPACITY];
             match (
                 read_user_path(machine, a1, a2, &mut old_buf),
                 read_user_path(machine, a3, a4, &mut new_buf),
@@ -348,14 +348,14 @@ pub fn dispatch<A: crate::Core>(
             }
         }
         SYS_MKDIR => {
-            let mut buf = [0u8; 256];
+            let mut buf = [0u8; dos_abi::VFS_PATH_CAPACITY];
             match read_user_path(machine, a1, a2, &mut buf) {
                 Err(e) => e,
                 Ok(n) => crate::kernel::vfs::mkdir(&buf[..n]),
             }
         }
         SYS_RMDIR => {
-            let mut buf = [0u8; 256];
+            let mut buf = [0u8; dos_abi::VFS_PATH_CAPACITY];
             match read_user_path(machine, a1, a2, &mut buf) {
                 Err(e) => e,
                 Ok(n) => crate::kernel::vfs::rmdir(&buf[..n]),
@@ -402,7 +402,7 @@ pub fn dispatch<A: crate::Core>(
             }
         }
         SYS_STATFS => {
-            let mut buf = [0u8; 256];
+            let mut buf = [0u8; dos_abi::VFS_PATH_CAPACITY];
             match read_user_path(machine, a1, a2, &mut buf) {
                 Err(e) => e,
                 Ok(n) => {
@@ -446,7 +446,7 @@ pub fn dispatch<A: crate::Core>(
             }
         }
         SYS_STAT => {
-            let mut buf = [0u8; 256];
+            let mut buf = [0u8; dos_abi::VFS_PATH_CAPACITY];
             match read_user_path(machine, a1, a2, &mut buf) {
                 Err(e) => e,
                 Ok(n) => {
@@ -471,12 +471,26 @@ pub fn dispatch<A: crate::Core>(
                 }
             }
         }
+        dos_abi::SYS_LOOKUP_CASE => {
+            let mut buf = [0u8; dos_abi::VFS_PATH_CAPACITY];
+            match read_user_path(machine, a1, a2, &mut buf) {
+                Err(e) => e,
+                Ok(n) => match crate::kernel::vfs::resolve_case_path(&buf[..n]) {
+                    Some(path) if path.len() <= a4 as usize => {
+                        machine.copy_to(a3 as u64, &path);
+                        path.len() as i32
+                    }
+                    Some(_) => ENAMETOOLONG,
+                    None => ENOENT,
+                },
+            }
+        }
         SYS_GETDENTS => {
             // Batched getdents(dir_ptr=a1, dir_len=a2, start_idx=a3, out_ptr=a4, out_cap=a5)
             // Packs entries into `out_ptr..out_ptr+out_cap`:
             //   [rec_len: u16, flags_attr: u16, size: u32, mtime_local: u32, name_len: u8, name...]
             // Returns total bytes written (0 = end of directory), or negative errno.
-            let mut buf = [0u8; 256];
+            let mut buf = [0u8; dos_abi::VFS_PATH_CAPACITY];
             match read_user_path(machine, a1, a2, &mut buf) {
                 Err(e) => e,
                 Ok(n) => {
@@ -484,59 +498,52 @@ pub fn dispatch<A: crate::Core>(
                     let cap = (a5 as usize).min(4096);
                     let mut out = [0u8; 4096];
                     let mut pos = 0usize;
-                    let mut idx = a3 as usize;
-                    while let Some(e) = crate::kernel::vfs::readdir(dir, idx) {
+                    let mut append = |e: &crate::kernel::vfs::DirEntry, is_dir, size, mtime_unix, mut attr| {
                         let name_len = e.name_len.min(255);
                         let rec_len = (13 + name_len + 3) & !3;
-                        if pos + rec_len > cap {
-                            break;
-                        }
-                        let (is_dir, size, mtime_unix, mut attr) = if e.is_symlink {
-                            let mut child = alloc::vec::Vec::with_capacity(dir.len() + 1 + name_len);
-                            child.extend_from_slice(dir);
-                            if !child.is_empty() && child.last() != Some(&b'/') {
-                                child.push(b'/');
-                            }
-                            child.extend_from_slice(&e.name[..name_len]);
-                            if let Some(target) = crate::kernel::vfs::stat(&child, true) {
-                                let a = e.dos_attributes
-                                    .map(|a| a | u8::from(target.mode & 0o222 == 0))
-                                    .unwrap_or(if target.is_dir { 0x10 } else { 0x20 });
-                                (target.is_dir, target.size, target.mtime.unwrap_or(0), a)
-                            } else {
-                                // Dangling symlink: skip it (advance idx).
-                                idx += 1;
-                                continue;
-                            }
-                        } else {
-                            let a = e.dos_attributes.unwrap_or(if e.is_dir { 0x10 } else { 0x20 });
-                            (e.is_dir, e.size, e.mtime, a)
-                        };
-                        if attr == 0x80 {
-                            attr = 0x20; // SMB NORMAL -> DOS ARCHIVE
-                        }
+                        if pos + rec_len > cap { return false; }
+                        if attr == 0x80 { attr = 0x20; } // SMB NORMAL -> DOS ARCHIVE
                         let mtime_local = if mtime_unix != 0 {
                             crate::kernel::clock::unix_to_local(mtime_unix)
-                        } else {
-                            0
-                        };
-                        let flags_attr = (attr as u16)
-                            | (u16::from(is_dir) << 8);
+                        } else { 0 };
+                        let flags_attr = (attr as u16) | (u16::from(is_dir) << 8);
                         out[pos..pos + 2].copy_from_slice(&(rec_len as u16).to_le_bytes());
                         out[pos + 2..pos + 4].copy_from_slice(&flags_attr.to_le_bytes());
-                        out[pos + 4..pos + 8].copy_from_slice(&size.to_le_bytes());
+                        out[pos + 4..pos + 8].copy_from_slice(&u32::to_le_bytes(size));
                         out[pos + 8..pos + 12].copy_from_slice(&mtime_local.to_le_bytes());
                         out[pos + 12] = name_len as u8;
                         out[pos + 13..pos + 13 + name_len].copy_from_slice(&e.name[..name_len]);
-                        for b in &mut out[pos + 13 + name_len..pos + rec_len] {
-                            *b = 0;
-                        }
                         pos += rec_len;
+                        true
+                    };
+                    let mut idx = a3 as usize;
+                    loop {
+                        let mut link = false;
+                        // Visit the cached listing once per batch, not once per entry.
+                        // Symlink resolution needs its own VFS lookup outside this lock.
+                        idx = crate::kernel::vfs::visit_directory(dir, idx, |_, e| {
+                            if e.is_symlink { link = true; return false; }
+                            append(e, e.is_dir, e.size, e.mtime,
+                                e.dos_attributes.unwrap_or(if e.is_dir { 0x10 } else { 0x20 }))
+                        });
+                        if !link { break; }
+                        let Some(e) = crate::kernel::vfs::readdir(dir, idx) else { break; };
+                        let mut child = alloc::vec::Vec::with_capacity(dir.len() + 1 + e.name_len);
+                        child.extend_from_slice(dir);
+                        if !child.is_empty() && !child.ends_with(b"/") { child.push(b'/'); }
+                        child.extend_from_slice(&e.name[..e.name_len]);
+                        if let Some(target) = crate::kernel::vfs::stat(&child, true) {
+                            let attr = e.dos_attributes
+                                .map(|a| a | u8::from(target.mode & 0o222 == 0))
+                                .unwrap_or(if target.is_dir { 0x10 } else { 0x20 });
+                            if !append(&e, target.is_dir, target.size, target.mtime.unwrap_or(0), attr) {
+                                break;
+                            }
+                        }
+                        // Dangling symlinks are omitted, as before.
                         idx += 1;
                     }
-                    if pos > 0 {
-                        machine.copy_to(a4 as u64, &out[..pos]);
-                    }
+                    if pos > 0 { machine.copy_to(a4 as u64, &out[..pos]); }
                     pos as i32
                 }
             }
@@ -811,7 +818,7 @@ pub fn dispatch<A: crate::Core>(
             }
         }
         SYS_CHMOD => {
-            let mut path = [0u8; 256];
+            let mut path = [0u8; dos_abi::VFS_PATH_CAPACITY];
             match read_user_path(machine, a1, a2, &mut path) {
                 Ok(n) => crate::kernel::vfs::set_dos_attributes(&path[..n], a3 as u8),
                 Err(e) => e,
