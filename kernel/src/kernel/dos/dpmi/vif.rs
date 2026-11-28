@@ -318,12 +318,6 @@ impl VifMap {
         self.stats[3] = self.stats[3].wrapping_add(1);
         DbResult::Resume
     }
-
-    /// Drop learned entries on a written code page (self-modifying code, overlay
-    /// reload). Called from the per-space code-write / SMC path.
-    pub fn invalidate_page(&mut self, page: u32) {
-        self.sites.retain_out_of_page(page);
-    }
 }
 
 /// Decide what kind of exit just re-enabled VIF. `op` is the exit opcode, already
@@ -509,15 +503,6 @@ impl SiteTable {
         // Keep storage bounded if a client really has more than N sites.
         // Eviction only costs another learning pass; it cannot change VIF.
         self.slots[first] = Some((ip, c));
-    }
-    fn retain_out_of_page(&mut self, page: u32) {
-        for s in &mut self.slots {
-            if let Some((a, _)) = *s
-                && a >> 12 == page
-            {
-                *s = None;
-            }
-        }
     }
 }
 

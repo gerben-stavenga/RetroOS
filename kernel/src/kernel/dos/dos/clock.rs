@@ -1,28 +1,7 @@
 //! DOS calendar, RTC and BIOS tick conversions.
 
-use crate::Regs;
-
 const PIT_INPUT_HZ: u64 = 1_193_182;
 const BIOS_TICK_DIVISOR: u64 = 65_536;
-
-pub(super) fn bios_time_of_day<A: crate::Core>(machine: &mut A) -> (u8, u8, u8, u8) {
-    // BIOS tick count at 0040:006C advances at PIT_INPUT_HZ / 65536 Hz.
-    // DOS AH=2Ch returns hundredths, so convert through centiseconds instead
-    // of approximating the tick rate as 18 Hz. (BDA = guest address space.)
-    let ticks = crate::kernel::dos::Bda::tick_count(machine) as u64;
-    let total_centis = ticks
-        .saturating_mul(BIOS_TICK_DIVISOR)
-        .saturating_mul(100)
-        / PIT_INPUT_HZ;
-    let total_secs = total_centis / 100;
-
-    (
-        ((total_secs / 3600) % 24) as u8,
-        ((total_secs / 60) % 60) as u8,
-        (total_secs % 60) as u8,
-        (total_centis % 100) as u8,
-    )
-}
 
 fn cmos_read<A: crate::Core>(machine: &mut A, index: u8) -> u8 {
     machine.outb(0x70, index);
@@ -129,14 +108,6 @@ pub(in crate::kernel::dos) fn rtc_ticks_today<A: crate::Core>(machine: &mut A) -
     let (hour, min, sec) = rtc_time(machine);
     let secs = (hour as u64) * 3600 + (min as u64) * 60 + sec as u64;
     (secs * PIT_INPUT_HZ / BIOS_TICK_DIVISOR) as u32
-}
-
-pub(super) fn current_dos_timestamp<A: crate::Core>(machine: &mut A, _regs: &Regs) -> (u16, u16) {
-    let (hour, min, sec, _) = bios_time_of_day(machine);
-    let (year, month, day, _) = cmos_date(machine);
-    let dos_time = ((hour as u16) << 11) | ((min as u16) << 5) | ((sec as u16) / 2);
-    let dos_date = ((year.saturating_sub(1980)) << 9) | ((month as u16) << 5) | day as u16;
-    (dos_time, dos_date)
 }
 
 /// Unix epoch seconds → DOS `(time, date)` as INT 21h reports them in the DTA.

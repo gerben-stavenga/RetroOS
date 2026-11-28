@@ -1801,7 +1801,9 @@ fn handle_dos_int21(
                 let dst = ((*ds as u32) << 4).wrapping_add(*edx & 0xFFFF);
                 let rc = os_syscall3(SYS_READ, h, dst, count);
                 if rc == -19 {
-                    return false; // non-VFS device handle -> kernel fallback
+                    *eax &= !0xFFFF;
+                    *flags &= !EFLAGS_CF;
+                    return true;
                 }
                 if rc < 0 {
                     *eax = (*eax & !0xFFFF) | errno_to_dos(rc) as u32;
@@ -1820,7 +1822,9 @@ fn handle_dos_int21(
                     let chunk = if rem < 4096 { rem } else { 4096 };
                     let rc = os_syscall3(SYS_READ, h, bounce.as_mut_ptr() as u32, chunk);
                     if rc == -19 && total == 0 {
-                        return false;
+                        *eax &= !0xFFFF;
+                        *flags &= !EFLAGS_CF;
+                        return true;
                     }
                     if rc < 0 {
                         if total == 0 {
@@ -1858,7 +1862,9 @@ fn handle_dos_int21(
             if h >= 3 && h < FAST_FILE_MAX {
                 let slot = FAST_FILE_TABLE + h * 16;
                 if unsafe { flat_read_u32(slot + 12) } & 1 != 0 {
-                    return false; // read-only fast-file -> kernel error path
+                    *eax = (*eax & !0xFFFF) | 5; // access denied (read-only)
+                    *flags |= EFLAGS_CF;
+                    return true;
                 }
             }
             let count = *ecx & 0xFFFF;
@@ -1934,7 +1940,9 @@ fn handle_dos_int21(
             }
             let origin = (*eax & 0xFF) as u8;
             if origin > 2 {
-                return false;
+                *eax = (*eax & !0xFFFF) | 1;
+                *flags |= EFLAGS_CF;
+                return true;
             }
             let off = (((*ecx & 0xFFFF) << 16) | (*edx & 0xFFFF)) as i32;
             if h >= 3 && h < FAST_FILE_MAX {
@@ -1950,7 +1958,9 @@ fn handle_dos_int21(
                     };
                     let new_pos = base + off as i64;
                     if new_pos < 0 || new_pos > i32::MAX as i64 {
-                        return false;
+                        *eax = (*eax & !0xFFFF) | 6;
+                        *flags |= EFLAGS_CF;
+                        return true;
                     }
                     let new_pos = new_pos as u32;
                     unsafe {
@@ -1964,11 +1974,8 @@ fn handle_dos_int21(
                 }
             }
             let rc = os_syscall3(SYS_LSEEK, h, off as u32, origin as u32);
-            if rc == -19 {
-                return false;
-            }
             if rc < 0 {
-                *eax = (*eax & !0xFFFF) | errno_to_dos(rc) as u32;
+                *eax = (*eax & !0xFFFF) | if rc == -19 { 6 } else { errno_to_dos(rc) as u32 };
                 *flags |= EFLAGS_CF;
             } else {
                 let pos = rc as u32;

@@ -336,24 +336,6 @@ pub(super) fn direct_rm_phases() -> [u64; 4] {
     *DIRECT_RM_PHASES.lock()
 }
 
-fn record_dos_read_detail(size: u16, fetch: u64, copy: u64) {
-    if !super::startup::profile_enabled() { return; }
-    let mut details = READ_DETAILS.lock();
-    if let Some(entry) = details.iter_mut().find(|entry| entry.0 == size || entry.0 == 0) {
-        entry.0 = size;
-        entry.1 = entry.1.wrapping_add(fetch);
-        entry.2 = entry.2.wrapping_add(copy);
-    }
-}
-
-pub(super) fn record_dos_read_fetch(size: u16, cycles: u64) {
-    record_dos_read_detail(size, cycles, 0);
-}
-
-pub(super) fn record_dos_read_copy(size: u16, cycles: u64) {
-    record_dos_read_detail(size, 0, cycles);
-}
-
 /// Record a DPMI 0300/0301/0302 destination.
 #[allow(dead_code)]
 pub(super) fn record_rm_target(kind: u8, cs: u16, ip: u16) {

@@ -1,9 +1,7 @@
 //! DOS file handles, path resolution, directory searches and timestamps.
 
-use arch_abi::eflags;
-use crate::Regs;
 use crate::kernel::thread;
-use crate::kernel::dos::{dfs, machine};
+use crate::kernel::dos::dfs;
 use super::lowmem::{Psp, psp_struct_seg, sft_set_file};
 
 /// True for VFS paths on immutable removable media — the CD-ROM slot mount:
@@ -15,48 +13,6 @@ pub(super) fn immutable_media_path(path: &[u8]) -> bool {
     let prefix = b"cdrom";
     path == prefix
         || (path.len() > prefix.len() && path.starts_with(prefix) && path[prefix.len()] == b'/')
-}
-
-pub(super) fn finish_file_read<A: crate::Core>(
-    machine: &mut A,
-    dos: &mut thread::DosState<A>,
-    regs: &mut Regs,
-    buf_addr: u32,
-    buf: &[u8],
-) {
-    let got = buf.len();
-    machine::vga::copy_to_guest(machine, &mut dos.pc.vga, buf_addr as usize, buf);
-    // An overlay reload can drop fresh code onto a page that a prior CLI
-    // window was learned at; discard those stale entries.
-    if got > 0 && let Some(dpmi) = dos.dpmi.as_mut() {
-        for page in (buf_addr >> 12)..=((buf_addr + got as u32 - 1) >> 12) {
-            dpmi.vif.invalidate_page(page);
-        }
-    }
-    regs.rax = (regs.rax & !0xFFFF) | got as u64;
-    regs.clear_flag32(eflags::CF_FLAG);
-}
-
-/// Complete an image-backed CD read only after its modeled transfer deadline.
-/// The guest remains parked, not the kernel: normal PIT advancement and IRQ0
-/// delivery continue while the DOS call is outstanding.
-pub(super) fn cdrom_read_resume<A: crate::Core>(
-    _machine: &mut A,
-    deadline_ns: u64,
-    buf_addr: u32,
-    buf: alloc::vec::Vec<u8>,
-) -> crate::kernel::dos::ResumeCallback<A> {
-    crate::kernel::dos::ResumeCallback(alloc::boxed::Box::new(move |machine: &mut A,
-              _kt: &mut thread::KernelThread<A>,
-              dos: &mut thread::DosState<A>,
-              regs: &mut Regs| -> Option<crate::kernel::dos::ResumeCallback<A>> {
-        if machine.now() < deadline_ns {
-            return Some(cdrom_read_resume(
-                machine, deadline_ns, buf_addr, buf));
-        }
-        finish_file_read(machine, dos, regs, buf_addr, &buf);
-        None
-    }))
 }
 
 /// Copy a guest ASCIIZ string while reserving the output's last byte for its
@@ -172,24 +128,6 @@ pub(super) fn try_map_fast_file<A: crate::Core>(
     }
 }
 
-/// Sync any Ring-3 `pos` updates back to the kernel VFS descriptor before
-/// kernel-side `INT 21h` inspects or uses `handle`.
-pub(super) fn sync_fast_file_pos<A: crate::Core>(
-    machine: &mut A,
-    kt: &thread::KernelThread<A>,
-    handle: u16,
-) {
-    let h = handle as usize;
-    if h < FIRST_USER_HANDLE || h >= FAST_FILE_MAX_HANDLES { return; }
-    let addr = fast_file_slot_addr(h);
-    let flags = machine.read::<u32>(addr + 12);
-    if flags & 2 != 0 {
-        let pos = machine.read::<u32>(addr + 8);
-        let _ = crate::kernel::vfs::seek(handle as i32, pos as i32, 0, &kt.fds);
-        machine.write::<u32>(addr + 12, flags & !2);
-    }
-}
-
 /// Unmap a fast-file slot (on close, dup, or EXEC) and sync any dirty position first.
 pub(super) fn unmap_fast_file<A: crate::Core>(
     machine: &mut A,
@@ -251,85 +189,6 @@ pub(super) fn accept_open_file<A: crate::Core>(
         try_map_fast_file(machine, kt, handle, size);
     }
     Ok(handle)
-}
-
-/// Resolve a DOS filespec while preserving its wildcard leaf. The directory
-/// becomes a VFS path and the leaf remains in DOS 8.3 matching form.
-#[inline(never)]
-pub(super) fn resolve_search_path(
-    dfs: &dfs::DfsState,
-    filespec: &[u8],
-    output: &mut [u8],
-) -> Result<usize, i32> {
-    let mut absolute = [0; dfs::DFS_PATH_MAX];
-    let len = dfs.resolve(filespec, &mut absolute)?;
-    let split = absolute[..len].iter().rposition(|&b| b == b'\\').unwrap_or(0);
-    let (directory, pattern) = absolute[..len].split_at(split + 1);
-    let directory = if directory.len() > 3 {
-        &directory[..directory.len() - 1]
-    } else {
-        directory
-    };
-    let mut vfs = alloc::vec![0; crate::kernel::vfs::PATH_KEY_MAX];
-    let vfs_len = dfs::DfsState::to_vfs_open(directory, &mut vfs)?;
-    if vfs_len + usize::from(vfs_len > 0) + pattern.len() > output.len() { return Err(3); }
-    let mut len = vfs_len;
-    output[..len].copy_from_slice(&vfs[..len]);
-    if vfs_len > 0 && len < output.len() {
-        output[len] = b'/';
-        len += 1;
-    }
-    let count = pattern.len().min(output.len() - len);
-    output[len..len + count].copy_from_slice(&pattern[..count]);
-    Ok(len + count)
-}
-
-/// Match a filename against a DOS wildcard pattern (e.g. "*.*", "*.EXE").
-/// Case-insensitive. Supports '*' and '?' wildcards.
-pub(super) fn dos_wildcard_match(pattern: &[u8], name: &[u8]) -> bool {
-    // Convert both pattern and name to 11-byte FCB format (8.3, space-padded)
-    // then compare. In FCB format, '?' matches any char including space (padding).
-    let to_fcb = |s: &[u8]| -> [u8; 11] {
-        let mut fcb = [b' '; 11];
-        let mut i = 0;
-        let mut pos = 0;
-        // Base name (up to 8 chars)
-        while i < s.len() && s[i] != b'.' && pos < 8 {
-            if s[i] == b'*' {
-                while pos < 8 { fcb[pos] = b'?'; pos += 1; }
-                i += 1;
-                break;
-            }
-            fcb[pos] = s[i].to_ascii_uppercase();
-            i += 1;
-            pos += 1;
-        }
-        // Skip to dot
-        while i < s.len() && s[i] != b'.' { i += 1; }
-        if i < s.len() && s[i] == b'.' { i += 1; }
-        // Extension (up to 3 chars)
-        pos = 8;
-        while i < s.len() && pos < 11 {
-            if s[i] == b'*' {
-                while pos < 11 { fcb[pos] = b'?'; pos += 1; }
-                break;
-            }
-            fcb[pos] = s[i].to_ascii_uppercase();
-            i += 1;
-            pos += 1;
-        }
-        fcb
-    };
-
-    let pat_fcb = to_fcb(pattern);
-    let name_fcb = to_fcb(name);
-
-    for i in 0..11 {
-        if pat_fcb[i] != b'?' && pat_fcb[i] != name_fcb[i] {
-            return false;
-        }
-    }
-    true
 }
 
 /// Resolve a raw DOS path to a VFS path for OPEN (all components must exist).

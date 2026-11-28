@@ -3,23 +3,15 @@
 use arch_abi::eflags;
 use crate::Regs;
 use crate::kernel::thread;
-use crate::kernel::dos::{dfs, seg_offset};
+use crate::kernel::dos::seg_offset;
 use crate::kernel::dos::machine::clear_bios_keyboard_buffer;
 use super::{DosSuspension, ResumeEntry};
 use super::console::{buffered_input_resume, dos_putchar, poll_dos_console_char};
 use super::exec::{exec_program, exec_return, return_to_psp_parent, terminate_resident};
-use super::files::{
-    cdrom_read_resume, dos_error_from_errno, dos_wildcard_match, finish_file_read,
-    resolve_search_path, sync_fast_file_pos,
-};
-use super::clock::{current_dos_timestamp, dos_to_unix_datetime, unix_to_dos_datetime};
-use super::lowmem::{ControlSlot, Psp, sft_set_file};
+use super::lowmem::{ControlSlot, Psp};
 
 #[path = "lfn.rs"]
 mod lfn;
-
-/// Dummy file handle returned for /dev/null semantics.
-const NULL_FILE_HANDLE: u16 = 99;
 
 // ============================================================================
 // DOS INT 21h — DOS services
@@ -29,7 +21,6 @@ pub(super) enum DosExit {
     Ok,
     Ax(u16),
     Error(u16),
-    Errno(i32),
 }
 
 pub(super) fn int_21h<A: crate::Core>(
@@ -159,81 +150,6 @@ pub(super) fn int_21h<A: crate::Core>(
             regs.rax = (regs.rax & !0xFFFF) | u64::from(profile.country);
             DosExit::Ok
         }
-        // AH=0x3F: Read from file (BX=handle, CX=count, DS:DX=buffer)
-        0x3F => {
-            let handle = regs.rbx as u16 as i32;
-            sync_fast_file_pos(machine, kt, handle as u16);
-            let count = regs.rcx as u16 as usize;
-            let buf_addr = seg_offset(dos, regs, regs.ds as u16, regs.rdx as u32);
-            // A std handle redirected to a file (AH=46h) reads the file.
-            let vfs_backed = (handle as usize) < thread::MAX_DOS_FDS
-                && matches!(kt.fds[handle as usize], thread::FdKind::Vfs(_));
-            let empty = !vfs_backed
-                && (handle <= 2
-                    || (handle as usize) < thread::MAX_DOS_FDS
-                        && kt.fds[handle as usize] == thread::FdKind::ConsoleOut)
-                || handle == NULL_FILE_HANDLE as i32
-                || count == 0
-                || buf_addr == 0;
-            if empty {
-                DosExit::Ax(0)
-            } else {
-                let cdrom = crate::kernel::vfs::mount_prefix(handle, &kt.fds)
-                    == Some(b"cdrom/" as &[u8]);
-                let mut buf = alloc::vec![0u8; count];
-                let read_offset = crate::kernel::dos::should_trace()
-                    .then(|| crate::kernel::vfs::seek(handle, 0, 1, &kt.fds));
-                let read_started = machine.now();
-                let fetch_started = crate::kernel::startup::profile_enabled()
-                    .then(crate::kernel::event_profile::cycles);
-                let n = crate::kernel::vfs::read(handle, &mut buf, &kt.fds);
-                if let Some(offset) = read_offset {
-                    let prefix = (n.max(0) as usize).min(buf.len()).min(16);
-                    crate::compact_println!("[DOS FILE] read fd={} offset={:08X} requested={} returned={} data={:02X?}",
-                        handle, offset, count, n, &buf[..prefix]);
-                }
-                if let Some(start) = fetch_started {
-                    crate::kernel::event_profile::record_dos_read_fetch(
-                        count as u16,
-                        crate::kernel::event_profile::cycles().wrapping_sub(start),
-                    );
-                }
-                if n >= 0 {
-                    let got = (n as usize).min(count);
-                    buf.truncate(got);
-                    let cdrom_delay = if cdrom {
-                        crate::kernel::fs::cdrom::transfer_ns(got)
-                    } else {
-                        None
-                    };
-                    if got > 0 && let Some(delay) = cdrom_delay
-                    {
-                        // Count time already spent fetching the backing image;
-                        // the setting is a minimum total transfer duration, not
-                        // an extra delay added after slow physical storage.
-                        let deadline = read_started.saturating_add(delay);
-                        *suspension = Some(DosSuspension {
-                            entry: ResumeEntry::Poll(cdrom_read_resume(
-                                machine, deadline, buf_addr, buf,
-                            )),
-                        });
-                    } else {
-                        let copy_started = crate::kernel::startup::profile_enabled()
-                            .then(crate::kernel::event_profile::cycles);
-                        finish_file_read(machine, dos, regs, buf_addr, &buf);
-                        if let Some(start) = copy_started {
-                            crate::kernel::event_profile::record_dos_read_copy(
-                                count as u16,
-                                crate::kernel::event_profile::cycles().wrapping_sub(start),
-                            );
-                        }
-                    }
-                    return thread::KernelAction::Done;
-                } else {
-                    DosExit::Error(6) // invalid handle
-                }
-            }
-        }
         // AH=00h terminates with status zero; AH=4Ch takes its status in AL.
         0x00 | 0x4C => {
             let status = if ah == 0 { 0 } else { regs.rax as u8 };
@@ -262,240 +178,15 @@ pub(super) fn int_21h<A: crate::Core>(
             let keep = regs.rdx as u16;
             return terminate_resident(machine, kt, dos, regs, keep);
         }
-        // AH=0x40: Write to file (BX=handle, CX=count, DS:DX=buffer)
+        // AH=0x40: Console write fallback (VFS/NUL writes are in DOS.DLL)
         0x40 => {
-            let handle = regs.rbx as u16;
             let count = regs.rcx as u16;
-            let hidx = handle as usize;
-            // Std handles write to the console only while their fd slot is
-            // not redirected to a file; a dup'd console handle (AH=45h of an
-            // unredirected 1/2) is a console too.
-            let vfs_backed = hidx < thread::MAX_DOS_FDS
-                && matches!(kt.fds[hidx], thread::FdKind::Vfs(_));
-            let console = !vfs_backed
-                && (handle == 1 || handle == 2
-                    || (hidx < thread::MAX_DOS_FDS && kt.fds[hidx] == thread::FdKind::ConsoleOut));
-            if console {
-                let addr = seg_offset(dos, regs, regs.ds as u16, regs.rdx as u32);
-                for i in 0..count as u32 {
-                    let ch = machine.read::<u8>((addr + i) as u64);
-                    dos_putchar(machine, dos, ch);
-                }
-                DosExit::Ax(count)
-            } else if handle == NULL_FILE_HANDLE {
-                DosExit::Ax(count)
-            } else {
-                let addr = seg_offset(dos, regs, regs.ds as u16, regs.rdx as u32);
-                let mut stack_buf = [0u8; 4096];
-                let mut heap_buf;
-                let data: &mut [u8] = if (count as usize) <= stack_buf.len() {
-                    &mut stack_buf[..count as usize]
-                } else {
-                    heap_buf = alloc::vec![0u8; count as usize];
-                    &mut heap_buf
-                };
-                machine.copy_from(addr as u64, data);
-                let n = crate::kernel::vfs::write(machine, handle as i32, data, &kt.fds);
-                if n >= 0 {
-                    if n > 0 {
-                        let (time, date) = current_dos_timestamp(machine, regs);
-                        if let Some(unix) = dos_to_unix_datetime(time, date) {
-                            // DOS updates a file's modification time after a
-                            // successful write. Keep the backing filesystem
-                            // and directory listings in sync with AH=57h.
-                            let _ = crate::kernel::vfs::set_handle_mtime(
-                                handle as i32, unix, &kt.fds,
-                            );
-                        }
-                    }
-                    let size = crate::kernel::vfs::file_size(handle as i32, &kt.fds);
-                    sft_set_file(machine, handle, size);
-                    DosExit::Ax(n as u16)
-                } else {
-                    DosExit::Errno(n)
-                }
+            let addr = seg_offset(dos, regs, regs.ds as u16, regs.rdx as u32);
+            for i in 0..count as u32 {
+                let ch = machine.read::<u8>((addr + i) as u64);
+                dos_putchar(machine, dos, ch);
             }
-        }
-        // AH=0x42: Seek (BX=handle, CX:DX=offset, AL=origin)
-        0x42 => {
-            let handle = regs.rbx as u16 as i32;
-            sync_fast_file_pos(machine, kt, handle as u16);
-            if handle == NULL_FILE_HANDLE as i32 {
-                // /dev/null — always at position 0
-                regs.rdx &= !0xFFFF;
-                DosExit::Ax(0)
-            } else {
-                let offset = ((regs.rcx as u16 as u32) << 16 | regs.rdx as u16 as u32) as i32;
-                let whence = regs.rax as u8 as i32; // AL = origin
-                let result = crate::kernel::vfs::seek(handle, offset, whence, &kt.fds);
-                if result >= 0 {
-                    // Return new position in DX:AX
-                    regs.rdx = (regs.rdx & !0xFFFF) | ((result as u32 >> 16) as u64);
-                    DosExit::Ax(result as u16)
-                } else {
-                    DosExit::Error(6) // invalid handle
-                }
-            }
-        }
-        // AH=0x11h FCB FindFirst / AH=0x12h FCB FindNext.
-        //
-        // The CP/M-era file-find API. Caller fills an "unopened FCB"
-        // at DS:DX with `drive(1B) + name(8B,space-pad) + ext(3B,
-        // space-pad)`; DOS scans the drive's directory for matches
-        // against the (`?`/`*`-wildcarded) pattern, writes a
-        // "search FCB" into the current DTA on a hit, returns AL=00
-        // (found) or AL=FF (no match). FindNext (AH=12) takes no
-        // input — it reads the previous DTA + our find_idx state
-        // and continues the scan.
-        //
-        // Standard FCB layout in DTA after FindFirst:
-        //   off 0x00 : drive (1=A, 2=B, ...) of matched file
-        //   off 0x01 : 8-byte matched filename, space-padded
-        //   off 0x09 : 3-byte matched extension, space-padded
-        //   off 0x0C : 2B current block (we set 0)
-        //   off 0x0E : 2B record size (we set 128)
-        //   off 0x10 : 4B file size (DWORD)
-        //   off 0x14 : 2B date (DOS format)
-        //   off 0x16 : 2B time (DOS format)
-        //   off 0x18 : 8B reserved (DOS-internal next-search state)
-        //
-        // Extended FCB (caller's FCB[0] == 0xFF): 7-byte prefix
-        // before the standard FCB. Marker, 5 reserved, attribute
-        // byte. Our DTA write mirrors that prefix.
-        0x11 | 0x12 => {
-            #[inline(never)]
-            fn fcb_find<A: crate::Core>(
-                machine: &mut A,
-                dos: &mut thread::DosState<A>,
-                regs: &mut Regs,
-                ah: u8,
-            ) -> thread::KernelAction {
-            if ah == 0x11 {
-                // FindFirst: parse FCB → compose DOS path → seed
-                // dos.find_path / dos.find_idx, then drop into the
-                // shared scan loop below.
-                let addr = seg_offset(dos, regs, regs.ds as u16, regs.rdx as u32);
-                let (is_ext, fcb_off) = if machine.read::<u8>(addr as u64) == 0xFF { (true, 7) } else { (false, 0) };
-                let fcb_base = addr.wrapping_add(fcb_off);
-                let drive_byte = machine.read::<u8>(fcb_base as u64);
-                let mut name = [0u8; 8];
-                machine.copy_from((fcb_base + 1) as u64, &mut name);
-                let mut ext = [0u8; 3];
-                machine.copy_from((fcb_base + 9) as u64, &mut ext);
-                // Build "[X:][cwd\]NAME[.EXT]" — wildcards stay as-is
-                // ('?' for single, real chars for literal). resolve()
-                // uppercases and applies cwd.
-                let mut dos_path = [0u8; 96];
-                let mut dpos = 0;
-                if drive_byte != 0 && drive_byte <= 26 {
-                    dos_path[0] = b'A' - 1 + drive_byte;
-                    dos_path[1] = b':';
-                    dos_path[2] = b'\\';
-                    dpos = 3;
-                }
-                let name_len = name.iter().position(|&c| c == b' ').unwrap_or(name.len());
-                dos_path[dpos..dpos + name_len].copy_from_slice(&name[..name_len]);
-                dpos += name_len;
-                let ext_len = ext.iter().position(|&c| c == b' ').unwrap_or(ext.len());
-                if ext_len != 0 {
-                    dos_path[dpos] = b'.';
-                    dpos += 1;
-                    dos_path[dpos..dpos + ext_len].copy_from_slice(&ext[..ext_len]);
-                    dpos += ext_len;
-                }
-                let pos = match resolve_search_path(
-                    &dos.dfs, &dos_path[..dpos], &mut dos.find_path,
-                ) {
-                    Ok(len) => len,
-                    Err(_) => {
-                        regs.rax = (regs.rax & !0xFF) | 0xFF;
-                        return thread::KernelAction::Done;
-                    }
-                };
-                dos.find_path_len = pos as u8;
-                dos.find_idx = 0;
-                // Stash the drive number + extended-marker for the
-                // DTA write below. Drive 0 in the FCB means "current",
-                // which our DTA result must report as the actual drive.
-                dos.fcb_search_drive = if drive_byte == 0 {
-                    dos.dfs.current_drive_number() + 1
-                } else { drive_byte };
-                dos.fcb_search_ext = is_ext;
-            }
-            // Shared FindFirst/FindNext scan: walk DFS CI cache from
-            // dos.find_idx, return on first match.
-            let path_len = dos.find_path_len as usize;
-            let full = &dos.find_path[..path_len];
-            let split = full.iter().rposition(|&b| b == b'/').map(|i| i + 1).unwrap_or(0);
-            let dir = &full[..split];
-            let mut pat_buf = [0u8; 32];
-            let plen = (path_len - split).min(pat_buf.len());
-            pat_buf[..plen].copy_from_slice(&full[split..split + plen]);
-            let pat = &pat_buf[..plen];
-            let dir_for_ci = if dir.last() == Some(&b'/') { &dir[..dir.len() - 1] } else { dir };
-            let mut idx = dos.find_idx as usize;
-            let drive = dos.fcb_search_drive;
-            let is_ext = dos.fcb_search_ext;
-            loop {
-                match dfs::ci::entry_at(dir_for_ci, idx) {
-                    // `ent`, not `e` — the extension slice below owns that name.
-                    Some((alias, ent)) => {
-                        idx += 1;
-                        if !dos_wildcard_match(pat, &alias) { continue; }
-                        dos.find_idx = idx as u16;
-                        let (is_dir, size) = (ent.is_dir, ent.size);
-                        // Write search FCB into DTA. Layout above.
-                        let dta = {
-                let dll_dta = machine.read::<u32>(dos_abi::DLL_DTA_ADDR as u64);
-                if dll_dta != 0 { dll_dta } else { dos.dta }
-            } as usize;
-                        // Zero the (extended-prefix + 32-byte) area first.
-                        let total = if is_ext { 7 + 32 } else { 32 };
-                        machine.zero(dta as u64, total);
-                        let fcb_base = if is_ext {
-                            machine.write::<u8>(dta as u64, 0xFF);
-                            machine.write::<u8>((dta + 6) as u64, if is_dir { 0x10 } else { 0x20 });
-                            dta + 7
-                        } else {
-                            dta
-                        };
-                        machine.write::<u8>(fcb_base as u64, drive);
-                        // Split alias (e.g. "CIV.EXE" or "AUTOEXEC.BAT")
-                        // into 8-char name + 3-char ext, space-padded.
-                        let mut name_buf = [b' '; 8];
-                        let mut ext_buf = [b' '; 3];
-                        let dot = alias.iter().position(|&c| c == b'.');
-                        let (n, e) = match dot {
-                            Some(d) => (&alias[..d], &alias[d + 1..]),
-                            None => (alias.as_ref(), &[][..]),
-                        };
-                        for (i, &c) in n.iter().take(8).enumerate() {
-                            name_buf[i] = c.to_ascii_uppercase();
-                        }
-                        for (i, &c) in e.iter().take(3).enumerate() {
-                            ext_buf[i] = c.to_ascii_uppercase();
-                        }
-                        machine.copy_to((fcb_base + 1) as u64, &name_buf);
-                        machine.copy_to((fcb_base + 9) as u64, &ext_buf);
-                        // current block = 0 (offsets 0x0C-0x0D), record
-                        // size = 128 (0x0E-0x0F), file size at 0x10-0x13.
-                        machine.write::<u16>((fcb_base + 0x0E) as u64, 128);
-                        machine.write::<u32>((fcb_base + 0x10) as u64, size);
-                        // Real mtime; (0, 0) when the backing fs has none.
-                        let (time, date) = unix_to_dos_datetime(ent.mtime);
-                        machine.write::<u16>((fcb_base + 0x14) as u64, date);
-                        machine.write::<u16>((fcb_base + 0x16) as u64, time);
-                        regs.rax &= !0xFF;
-                        return thread::KernelAction::Done;
-                    }
-                    None => {
-                        regs.rax = (regs.rax & !0xFF) | 0xFF;
-                        return thread::KernelAction::Done;
-                    }
-                }
-            }
-            }
-            return fcb_find(machine, dos, regs, ah);
+            DosExit::Ax(count)
         }
         // AH=0x4B: EXEC — Load and Execute Program
         // AL=00: load+execute, DS:DX=ASCIIZ filename, ES:BX=param block
@@ -623,10 +314,6 @@ pub(super) fn int_21h<A: crate::Core>(
         }
         DosExit::Error(error) => {
             regs.rax = (regs.rax & !0xFFFF) | u64::from(error);
-            true
-        }
-        DosExit::Errno(error) => {
-            regs.rax = (regs.rax & !0xFFFF) | u64::from(dos_error_from_errno(error));
             true
         }
     };

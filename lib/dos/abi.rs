@@ -66,6 +66,8 @@ pub const DLL_ALLOC_MEDIA_ADDR: u32 = DOS_DLL_DATA_BASE + 0x28;
 pub const DLL_SEARCH_TABLE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1000;
 pub const DLL_SEARCH_SLOTS: usize = 8;
 pub const DLL_SEARCH_SLOT_STRIDE: u32 = 288;
+/// Ring-3 FCB FindFirst/FindNext state (`0xBF80_1900..0xBF80_1A2F`, 304 bytes).
+pub const DLL_FCB_SEARCH_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1900;
 
 /// Ring-3 fast-file table in `DOS.DLL` private RW state (`0xBF80_0100..0xBF80_02FF`).
 /// 32 handles × 16 bytes: `[base_va: u32, size: u32, pos: u32, flags: u32]`.
