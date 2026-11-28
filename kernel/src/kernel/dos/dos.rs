@@ -12,8 +12,6 @@ mod disk;
 mod int21;
 #[path = "dos/exec.rs"]
 mod exec;
-#[path = "dos/multiplex.rs"]
-mod multiplex;
 #[path = "dos/mouse.rs"]
 mod mouse;
 #[path = "dos/lowmem.rs"]
@@ -64,7 +62,6 @@ use self::int21::int_21h;
 use self::exec::{return_to_psp_parent, terminate_resident};
 use self::lowmem::country_upcase;
 use self::mouse::int_33h;
-use self::multiplex::int_2fh;
 
 /// Park the guest at its mode-appropriate SLOT_RESUME for a blocking wait.
 /// Forces virtual IF so the IRQ that's
@@ -204,17 +201,6 @@ pub(super) fn poll_suspended_call<A: crate::Core>(
     thread::KernelAction::Done
 }
 
-/// Win16 uses the same multiplex services as PMDOS. Buffer offsets are WORDs.
-pub(crate) fn win16_multiplex<A: crate::Core>(
-    machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs,
-) -> thread::KernelAction {
-    let high_bx = regs.rbx & !0xffff;
-    regs.rbx &= 0xffff;
-    let action = int_2fh(machine, dos, regs);
-    regs.rbx = high_bx | (regs.rbx & 0xffff);
-    action
-}
-
 // ============================================================================
 // RM INT 31h dispatch — routes from the unified CD 31 array by slot number
 // ============================================================================
@@ -277,7 +263,7 @@ fn dispatch_kernel_syscall<A: crate::Core>(
             }
             thread::KernelAction::Done
         }
-        0x2F => int_2fh(machine, dos, regs),
+        0x2F => thread::KernelAction::Done,
         0x7A => { super::ipx::api(machine, dos, regs); thread::KernelAction::Done }
         0x67 => {
             if !EMS_ENABLED {

@@ -1546,9 +1546,6 @@ pub fn handle_event<A: crate::Core>(
                 if vec == 0x21 {
                     return win16::dos_call_fallback(machine, bios, kt, state, dos, regs);
                 }
-                if vec == 0x2F {
-                    return crate::kernel::dos::win16_multiplex(machine, dos, regs);
-                }
             }
             return thread::KernelAction::Done;
         }

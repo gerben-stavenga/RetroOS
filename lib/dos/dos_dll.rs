@@ -1999,14 +1999,38 @@ fn handle_dos_int21(
             }
             true
         }
-        // AH=44h: IOCTL (AL=07h: output status -> ready; AL=08h/09h -> dfs).
+        // AH=44h: IOCTL (AL=00h device info, AL=07h output status, AL=08h/09h -> dfs).
         0x44 => {
-            if (*eax & 0xFF) == 0x07 {
-                *eax = (*eax & !0xFF) | 0xFF;
-                *flags &= !EFLAGS_CF;
-                true
-            } else {
-                dfs::handle_int21_dfs(is_vm86, use32, eax, ebx, ecx, edx, esi, edi, ds, es, flags)
+            match (*eax & 0xFF) as u8 {
+                0x00 => {
+                    let h = *ebx & 0xFFFF;
+                    if h == EMS_DEVICE_HANDLE {
+                        *edx = (*edx & !0xFFFF) | 0x80;
+                        *flags &= !EFLAGS_CF;
+                        return true;
+                    }
+                    let mut st = [0u32; 3];
+                    let rc = os_syscall3(SYS_FSTAT, h, st.as_mut_ptr() as u32, 0);
+                    if rc == 0 && (st[2] & 2) != 0 {
+                        let info = 0x80u32 | if h == 0 { 0x01 } else { 0x02 };
+                        *edx = (*edx & !0xFFFF) | info;
+                        *flags &= !EFLAGS_CF;
+                    } else if rc == 0 && (st[2] & 1) != 0 {
+                        let dev_info = (st[2] >> 8) & 0xFFFF;
+                        *edx = (*edx & !0xFFFF) | 0x0040 | dev_info;
+                        *flags &= !EFLAGS_CF;
+                    } else {
+                        *edx = (*edx & !0xFFFF) | 0x0042;
+                        *flags &= !EFLAGS_CF;
+                    }
+                    true
+                }
+                0x07 => {
+                    *eax = (*eax & !0xFF) | 0xFF;
+                    *flags &= !EFLAGS_CF;
+                    true
+                }
+                _ => dfs::handle_int21_dfs(is_vm86, use32, eax, ebx, ecx, edx, esi, edi, ds, es, flags),
             }
         }
         // AH=45h: Duplicate file handle (BX=handle) via `SYS_DUP`.
@@ -2076,9 +2100,9 @@ fn handle_dos_int21(
             let al = (*eax & 0xFF) as u8;
             let h = *ebx & 0xFFFF;
             if al == 0 {
-                let mut st = [0u32; 2];
+                let mut st = [0u32; 3];
                 let rc = os_syscall3(SYS_FSTAT, h, st.as_mut_ptr() as u32, 0);
-                let (time, date) = if rc == 0 && st[1] != 0 {
+                let (time, date) = if rc == 0 && (st[2] & 1) != 0 && st[1] != 0 {
                     local_unix_to_dos_datetime(st[1])
                 } else {
                     let mut ts = [0u32; 2];

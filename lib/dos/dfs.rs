@@ -773,6 +773,34 @@ fn find_next_match() -> Result<(), u16> {
     }
 }
 
+/// Query `(sectors_per_cluster, free_clusters, bytes_per_sector, total_clusters)`
+/// for DOS drive `'A'..='L'`. Returns `None` if invalid or empty removable media.
+fn query_disk_geometry(drv: u8) -> Option<(u32, u32, u32, u32)> {
+    let (plen, dflags, prefix) = drive_info(drv)?;
+    let mut st = [0u32; 4];
+    let rc = os_syscall3(SYS_STATFS, prefix.as_ptr() as u32, plen as u32, st.as_mut_ptr() as u32);
+    if (dflags & DLL_DRIVE_FLAG_REMOVABLE) != 0 {
+        if rc != 0 {
+            return None; // empty floppy or CD-ROM slot
+        }
+        if (dflags & DLL_DRIVE_FLAG_IMMUTABLE) != 0 {
+            return Some((1, 0, 2048, 0xFFFF)); // inserted CD-ROM
+        }
+        let bsize = if st[0] >= 512 { st[0] } else { 512 };
+        let spc = (bsize / 512).clamp(1, 64);
+        let total = st[1].min(0xFFFF);
+        let free = st[3].min(total);
+        return Some((spc, free, 512, total));
+    }
+    if drv == b'C' || (dflags & DLL_DRIVE_FLAG_REMOTE) != 0 {
+        // Report 128 MiB with 96 MiB free (8 sectors/cluster * 512 bytes * 32768 clusters).
+        Some((8, 24576, 512, 32768))
+    } else {
+        // Secondary read-only partitions: 128 MiB geometry, 0 free clusters.
+        Some((8, 0, 512, 32768))
+    }
+}
+
 /// Handle path/drive/directory/open `INT 21h` functions in Ring 3.
 /// Returns `true` if handled, `false` to fall back to kernel.
 pub(crate) fn handle_int21_dfs(
@@ -909,6 +937,37 @@ pub(crate) fn handle_int21_dfs(
             *flags &= !EFLAGS_CF;
             true
         }
+        // AH=1Bh / AH=1Ch: Get Allocation Info (default / DL=drive 0=default/1=A).
+        0x1B | 0x1C => {
+            let dl = (*edx & 0xFF) as u8;
+            let drive = if ah == 0x1B || dl == 0 {
+                current_drive().wrapping_sub(b'A') + 1
+            } else {
+                dl
+            };
+            let drv_letter = b'A'.wrapping_add(drive.wrapping_sub(1));
+            if let Some((spc, _free, bps, total)) = query_disk_geometry(drv_letter) {
+                *eax = (*eax & !0xFF) | (spc & 0xFF);
+                *ecx = (*ecx & !0xFFFF) | bps;
+                *edx = (*edx & !0xFFFF) | total;
+            } else {
+                *eax = (*eax & !0xFF) | 0xFF;
+            }
+            if (1..=26).contains(&drive) {
+                let media_base = unsafe { flat_read_u32(dos_abi::DLL_ALLOC_MEDIA_ADDR) };
+                let addr = media_base + (drive as u32 - 1);
+                unsafe { flat_write_u8(addr, if drive <= 2 { 0xF0 } else { 0xF8 }) };
+                if is_vm86 {
+                    *ds = (addr >> 4) as u16;
+                    *ebx = (*ebx & !0xFFFF) | (addr & 0x0F);
+                } else {
+                    *ds = dos_abi::LOW_MEM_SEL;
+                    *ebx = addr;
+                }
+            }
+            *flags &= !EFLAGS_CF;
+            true
+        }
         // AH=36h: Get disk free space (DL=drive 0=default/1=A) via `SYS_STATFS`.
         0x36 => {
             let dl = (*edx & 0xFF) as u8;
@@ -917,27 +976,13 @@ pub(crate) fn handle_int21_dfs(
             } else {
                 b'A'.wrapping_add(dl - 1)
             };
-            let Some((plen, _, prefix)) = drive_info(drv) else {
-                *eax = (*eax & !0xFFFF) | 0xFFFF;
-                return true;
-            };
-            let mut st = [0u32; 4];
-            let rc = os_syscall3(SYS_STATFS, prefix.as_ptr() as u32, plen as u32, st.as_mut_ptr() as u32);
-            if rc != 0 {
-                // Report synthetic 32 MiB free when backend doesn't track statfs.
-                *eax = (*eax & !0xFFFF) | 64;     // sectors/cluster
-                *ebx = (*ebx & !0xFFFF) | 1024;   // free clusters
-                *ecx = (*ecx & !0xFFFF) | 512;    // bytes/sector
-                *edx = (*edx & !0xFFFF) | 2048;   // total clusters
-            } else {
-                let bsize = if st[0] >= 512 { st[0] } else { 4096 };
-                let spc = (bsize / 512).clamp(1, 64);
-                let total = st[1].min(0xFFFF);
-                let free = st[3].min(total);
+            if let Some((spc, free, bps, total)) = query_disk_geometry(drv) {
                 *eax = (*eax & !0xFFFF) | spc;
                 *ebx = (*ebx & !0xFFFF) | free;
-                *ecx = (*ecx & !0xFFFF) | 512;
+                *ecx = (*ecx & !0xFFFF) | bps;
                 *edx = (*edx & !0xFFFF) | total;
+            } else {
+                *eax = (*eax & !0xFFFF) | 0xFFFF;
             }
             true
         }

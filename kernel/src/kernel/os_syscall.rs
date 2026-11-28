@@ -292,17 +292,44 @@ pub fn dispatch<A: crate::Core>(
             let mut buf = [0u8; 256];
             match read_user_path(machine, a1, a2, &mut buf) {
                 Err(e) => e,
-                Ok(n) => match crate::kernel::vfs::statfs(&buf[..n]) {
-                    Ok(st) => {
-                        let dst = a3 as u64;
-                        machine.write::<u32>(dst, st.block_size as u32);
-                        machine.write::<u32>(dst + 4, st.blocks.min(u32::MAX as u64) as u32);
-                        machine.write::<u32>(dst + 8, st.free_blocks.min(u32::MAX as u64) as u32);
-                        machine.write::<u32>(dst + 12, st.available_blocks.min(u32::MAX as u64) as u32);
-                        0
+                Ok(n) => {
+                    let path = &buf[..n];
+                    let dst = a3 as u64;
+                    if path == b"floppya" || path == b"floppyb" {
+                        let unit = usize::from(path[6] == b'b');
+                        match crate::kernel::fs::floppy::geometry(unit) {
+                            Some((spc, bps, total, free)) => {
+                                machine.write::<u32>(dst, (spc as u32) * (bps as u32));
+                                machine.write::<u32>(dst + 4, total as u32);
+                                machine.write::<u32>(dst + 8, free as u32);
+                                machine.write::<u32>(dst + 12, free as u32);
+                                0
+                            }
+                            None => ENODEV,
+                        }
+                    } else if path == b"cdrom" {
+                        if crate::kernel::fs::cdrom::is_inserted() {
+                            machine.write::<u32>(dst, 2048);
+                            machine.write::<u32>(dst + 4, 0xFFFF);
+                            machine.write::<u32>(dst + 8, 0);
+                            machine.write::<u32>(dst + 12, 0);
+                            0
+                        } else {
+                            ENODEV
+                        }
+                    } else {
+                        match crate::kernel::vfs::statfs(path) {
+                            Ok(st) => {
+                                machine.write::<u32>(dst, st.block_size as u32);
+                                machine.write::<u32>(dst + 4, st.blocks.min(u32::MAX as u64) as u32);
+                                machine.write::<u32>(dst + 8, st.free_blocks.min(u32::MAX as u64) as u32);
+                                machine.write::<u32>(dst + 12, st.available_blocks.min(u32::MAX as u64) as u32);
+                                0
+                            }
+                            Err(e) => e,
+                        }
                     }
-                    Err(e) => e,
-                },
+                }
             }
         }
         SYS_STAT => {
@@ -452,17 +479,37 @@ pub fn dispatch<A: crate::Core>(
         SYS_FSTAT => {
             let fd = a1 as i32;
             let dst = a2 as u64;
-            if !is_vfs_fd(kt, fd) {
-                ENODEV
-            } else {
+            let hidx = fd as usize;
+            if is_vfs_fd(kt, fd) {
                 let size = crate::kernel::vfs::file_size(fd, &kt.fds);
                 let mtime_local = match crate::kernel::vfs::handle_mtime(fd, &kt.fds) {
                     Some(unix) if unix != 0 => crate::kernel::clock::unix_to_local(unix),
                     _ => 0,
                 };
+                let dev_info: u32 = crate::kernel::vfs::mount_prefix(fd, &kt.fds)
+                    .map_or(2u32, |prefix| match prefix {
+                        b"floppya/" => 0,
+                        b"floppyb/" => 1,
+                        b"cdrom/" => 0x8000 | 3,
+                        b"host/" => 0x8000 | 7,
+                        _ => (b'E'..=b'Z')
+                            .find(|&letter| crate::kernel::dos::extra_drive_prefix(letter) == Some(prefix))
+                            .map_or(2, |letter| u32::from(letter - b'A')),
+                    });
                 machine.write::<u32>(dst, size);
                 machine.write::<u32>(dst + 4, mtime_local);
+                machine.write::<u32>(dst + 8, 1 | (dev_info << 8)); // bit 0 = vfs
                 0
+            } else if fd >= 0
+                && (hidx <= 2
+                    || (hidx < thread::MAX_DOS_FDS && kt.fds[hidx] == thread::FdKind::ConsoleOut))
+            {
+                machine.write::<u32>(dst, 0);
+                machine.write::<u32>(dst + 4, 0);
+                machine.write::<u32>(dst + 8, 2); // bit 1 = console tty
+                0
+            } else {
+                ENODEV
             }
         }
         SYS_FSYNC => crate::kernel::vfs::flush(a1 as i32, &kt.fds),

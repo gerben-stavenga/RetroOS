@@ -4,7 +4,7 @@ use arch_abi::eflags;
 use core::sync::atomic::{AtomicU16, Ordering};
 use crate::Regs;
 use crate::kernel::thread;
-use crate::kernel::dos::{dfs, dpmi, seg_offset};
+use crate::kernel::dos::{dfs, seg_offset};
 use crate::kernel::dos::ems::{EMS_DEVICE_HANDLE, EMS_ENABLED};
 use crate::kernel::dos::machine::clear_bios_keyboard_buffer;
 use super::{DosSuspension, ResumeEntry};
@@ -18,7 +18,7 @@ use super::files::{
     sync_fast_file_pos, write_search_state,
 };
 use super::clock::{current_dos_timestamp, dos_to_unix_datetime, unix_to_dos_datetime};
-use super::lowmem::{ControlSlot, LOW_MEM_BASE, LowMem, Psp, sft_set_file};
+use super::lowmem::{ControlSlot, Psp, sft_set_file};
 
 #[path = "lfn.rs"]
 mod lfn;
@@ -359,58 +359,6 @@ pub(super) fn int_21h<A: crate::Core>(
         0x31 => {
             let keep = regs.rdx as u16;
             return terminate_resident(machine, kt, dos, regs, keep);
-        }
-        // AH=0x44: IOCTL (various subfunctions)
-        0x44 => {
-            let al = regs.rax as u8;
-            match al {
-                // AL=0x00: Get Device Information (BX=handle, returns DX=info word)
-                0x00 => {
-                    let handle = regs.rbx as u16;
-                    let hidx = handle as usize;
-                    // A redirected std handle must report FILE, not device —
-                    // it's how programs detect their output is captured.
-                    let vfs_backed = hidx < thread::MAX_DOS_FDS
-                        && matches!(kt.fds[hidx], thread::FdKind::Vfs(_));
-                    let console = !vfs_backed
-                        && (handle <= 2
-                            || (hidx < thread::MAX_DOS_FDS && kt.fds[hidx] == thread::FdKind::ConsoleOut));
-                    if console {
-                        // stdin/stdout/stderr: bit 7=1 (device), bit 0=1 (stdin), bit 1=1 (stdout)
-                        let info: u16 = 0x80 | match handle {
-                            0 => 0x01, // stdin
-                            _ => 0x02, // stdout/stderr (and dup'd console handles)
-                        };
-                        regs.rdx = (regs.rdx & !0xFFFF) | info as u64;
-                        DosExit::Ok
-                    } else if EMS_ENABLED && handle == EMS_DEVICE_HANDLE {
-                        // EMMXXXX0 device: bit 7=1 (device)
-                        regs.rdx = (regs.rdx & !0xFFFF) | 0x80;
-                        DosExit::Ok
-                    } else {
-                        // File handle: bit 7=0 (file), bit 6=1 (not written
-                        // via this handle since open), bits 5-0 = the drive
-                        // the file actually lives on, bit 15 = remote.
-                        // Installers cross-check both against the drive they
-                        // opened from (Tomb Raider scans X:\data\title.phd,
-                        // then asks the handle which drive answered) — and a
-                        // CD-ROM under MSCDEX is a network-REDIRECTOR drive,
-                        // so its files must report remote; SMB really is.
-                        let info = crate::kernel::vfs::mount_prefix(handle as i32, &kt.fds)
-                            .map_or(2u64, |prefix| match prefix {
-                                b"floppya/" => 0,
-                                b"floppyb/" => 1,
-                                b"cdrom/" => 0x8000 | 3,
-                                b"host/" => 0x8000 | 7,
-                                _ => (b'E'..=b'Z').find(|&letter| dfs::extra_drive_prefix(letter) == Some(prefix))
-                                    .map_or(2, |letter| u64::from(letter - b'A')),
-                            });
-                        regs.rdx = (regs.rdx & !0xFFFF) | 0x0040 | info;
-                        DosExit::Ok
-                    }
-                }
-                _ => DosExit::Error(1),
-            }
         }
         // AH=0x3C: Create file (CX=attr, DS:DX=filename) — RAM-backed via VFS overlay
         0x3C => {
@@ -757,100 +705,6 @@ pub(super) fn int_21h<A: crate::Core>(
             machine.copy_to(dst as u64, &out[..pos + 1]);
             DosExit::Ok
         }
-        // Allocation information shares the same geometry as free-space queries.
-        // Unlike AH=36h, DS:BX points at DOS's resident media descriptor byte.
-        0x1b | 0x1c => {
-            let saved_ax=regs.rax;
-            let saved_dx=regs.rdx;
-            let drive=if ah==0x1b || regs.rdx as u8==0 {
-                dos.dfs.current_drive_number()+1
-            } else {regs.rdx as u8};
-            regs.rax=(regs.rax & !0xffff)|0x3600;
-            regs.rdx=(regs.rdx & !0xff)|u64::from(drive);
-            let _=int_21h(machine,bios_display,kt,dos,regs,suspension);
-            if regs.rax as u16==0xffff || !(1..=26).contains(&drive) {
-                regs.rax=(saved_ax & !0xff)|0xff;
-                regs.rdx=saved_dx;
-            } else {
-                regs.rax=(saved_ax & !0xff)|(regs.rax & 0xff);
-            }
-            // Keep the resident media pointer addressable even when a drive
-            // has no inserted disk. DOS callers can probe removable drives
-            // and inspect the descriptor before checking AL for failure.
-            if (1..=26).contains(&drive) {
-                let address=LOW_MEM_BASE+core::mem::offset_of!(LowMem,allocation_media) as u32+u32::from(drive-1);
-                machine.write::<u8>(address as u64,if drive<=2 {0xf0}else{0xf8});
-                if regs.mode()!=crate::UserMode::VM86 {
-                    regs.ds=u64::from(dpmi::LOW_MEM_SEL);
-                    regs.rbx=u64::from(address);
-                } else {
-                    regs.ds=u64::from(address>>4);
-                    regs.rbx=(regs.rbx & !0xffff)|u64::from(address & 15);
-                }
-            }
-            DosExit::Ok
-        }
-        // AH=0x36: Get Disk Free Space (DL=drive, 0=default,1=A,2=B,3=C...)
-        // Returns: AX=sectors/cluster, BX=free clusters, CX=bytes/sector, DX=total clusters
-        // On error: AX=0xFFFF
-        0x36 => {
-            let dl = regs.rdx as u8;
-            // Map drive: 0=default, 1=A, 2=B, 3=C, 4=D
-            let drive = if dl == 0 { dos.dfs.current_drive_number() + 1 } else { dl };
-            if matches!(drive, 1 | 2) {
-                // A:/B: — real geometry and free space from the inserted FAT
-                // image. An empty drive is AX=FFFF (invalid drive; the
-                // not-ready critical error needs INT 24h plumbing that does
-                // not exist yet).
-                match crate::kernel::fs::floppy::geometry(drive as usize - 1) {
-                    Some((spc, bps, total, free)) => {
-                        regs.rax = (regs.rax & !0xFFFF) | spc as u64;
-                        regs.rbx = (regs.rbx & !0xFFFF) | free as u64;
-                        regs.rcx = (regs.rcx & !0xFFFF) | bps as u64;
-                        regs.rdx = (regs.rdx & !0xFFFF) | total as u64;
-                    }
-                    None => {
-                        regs.rax = (regs.rax & !0xFFFF) | 0xFFFF;
-                    }
-                }
-            } else if drive == 3 {
-                // C: drive — report a synthetic 128MB disk with 96MB free.
-                // VFS has no capacity query, but installers use this call to
-                // reject destinations that cannot hold their selected payload.
-                // 512 bytes/sector * 8 sectors/cluster * 32768 clusters = 128MB.
-                regs.rax = (regs.rax & !0xFFFF) | 8;    // AX = sectors per cluster
-                regs.rbx = (regs.rbx & !0xFFFF) | 24576; // BX = free clusters (96MB)
-                regs.rcx = (regs.rcx & !0xFFFF) | 512;  // CX = bytes per sector
-                regs.rdx = (regs.rdx & !0xFFFF) | 32768; // DX = total clusters
-            } else if drive == 4 && crate::kernel::fs::cdrom::is_inserted() {
-                // Read-only CD-ROM. DOS's free-space API has no read-only bit;
-                // report the conventional 2048-byte sector geometry and zero free.
-                regs.rax = (regs.rax & !0xFFFF) | 1;
-                regs.rbx &= !0xFFFF;
-                regs.rcx = (regs.rcx & !0xFFFF) | 2048;
-                regs.rdx = (regs.rdx & !0xFFFF) | 0xFFFF;
-            } else if dfs::extra_drive_prefix(b'A'.wrapping_add(drive.wrapping_sub(1))).is_some() {
-                // Secondary partitions are read-only. VFS has no capacity
-                // query yet; use the same synthetic 128 MiB geometry as C:,
-                // with zero available clusters rather than promising writes.
-                regs.rax = (regs.rax & !0xFFFF) | 8;
-                regs.rbx &= !0xFFFF;
-                regs.rcx = (regs.rcx & !0xFFFF) | 512;
-                regs.rdx = (regs.rdx & !0xFFFF) | 32768;
-            } else if drive == 8 && crate::kernel::vfs::dir_exists(b"host") {
-                // Remote mounts have no portable capacity query; report the same
-                // synthetic geometry as C: while marking it remote via 4409h.
-                regs.rax = (regs.rax & !0xFFFF) | 8;
-                regs.rbx = (regs.rbx & !0xFFFF) | 24576;
-                regs.rcx = (regs.rcx & !0xFFFF) | 512;
-                regs.rdx = (regs.rdx & !0xFFFF) | 32768;
-            } else {
-                // Unknown — invalid drive
-                regs.rax = (regs.rax & !0xFFFF) | 0xFFFF;
-            }
-            return thread::KernelAction::Done;
-        }
-        // AH=0x37: Get/set switch character. DOS 5+ fixes it at '/' (set is a
         // AX=6601h/6602h: query or select the global DOS code page. The
         // display font is installed before byte-to-Unicode conversion changes.
         0x66 => match regs.rax as u8 {
