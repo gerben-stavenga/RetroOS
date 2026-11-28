@@ -7,16 +7,12 @@ use crate::kernel::dos::seg_offset;
 use super::exec::{exec_program, exec_return, return_to_psp_parent, terminate_resident};
 use super::lowmem::ControlSlot;
 
-#[path = "lfn.rs"]
-mod lfn;
-
 // ============================================================================
 // DOS INT 21h — DOS services
 // ============================================================================
 
 pub(super) enum DosExit {
     Ok,
-    Ax(u16),
     Error(u16),
 }
 
@@ -145,19 +141,10 @@ pub(super) fn int_21h<A: crate::Core>(
             regs.rbx = (regs.rbx & !0xFFFF) | bx as u64;
             DosExit::Ok
         }
-        0x71 => {
-            let res = lfn::dispatch(machine, kt, dos, regs);
-            super::lowmem::publish_dfs_to_dll(machine, &dos.dfs);
-            res
-        }
         _ => DosExit::Error(1),
     };
     let failed = match exit {
         DosExit::Ok => false,
-        DosExit::Ax(value) => {
-            regs.rax = (regs.rax & !0xFFFF) | u64::from(value);
-            false
-        }
         DosExit::Error(error) => {
             regs.rax = (regs.rax & !0xFFFF) | u64::from(error);
             true

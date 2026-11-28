@@ -56,7 +56,7 @@ fn read_guest_asciiz(
     len
 }
 
-fn write_guest_bytes(is_vm86: bool, use32: bool, seg: u16, off_reg: u32, data: &[u8]) {
+pub(crate) fn write_guest_bytes(is_vm86: bool, use32: bool, seg: u16, off_reg: u32, data: &[u8]) {
     let base = if is_vm86 {
         ((seg as u32) << 4).wrapping_add(off_reg & 0xFFFF)
     } else if use32 {
@@ -73,7 +73,7 @@ fn write_guest_bytes(is_vm86: bool, use32: bool, seg: u16, off_reg: u32, data: &
     }
 }
 
-fn drive_slot(drive: u8) -> Option<usize> {
+pub(crate) fn drive_slot(drive: u8) -> Option<usize> {
     let d = drive.to_ascii_uppercase();
     if (b'A'..=b'L').contains(&d) {
         Some((d - b'A') as usize)
@@ -83,7 +83,7 @@ fn drive_slot(drive: u8) -> Option<usize> {
 }
 
 /// Read `(prefix_len, flags, prefix_bytes)` for drive `'A'..='L'`.
-fn drive_info(drive: u8) -> Option<(usize, u8, [u8; 126])> {
+pub(crate) fn drive_info(drive: u8) -> Option<(usize, u8, [u8; 126])> {
     let slot = drive_slot(drive)?;
     let addr = DLL_DRIVE_PREFIXES_ADDR + (slot as u32) * DLL_DRIVE_PREFIX_STRIDE;
     let len = unsafe { flat_read_u8(addr) } as usize;
@@ -99,12 +99,12 @@ fn drive_info(drive: u8) -> Option<(usize, u8, [u8; 126])> {
     Some((n, flags, buf))
 }
 
-fn current_drive() -> u8 {
+pub(crate) fn current_drive() -> u8 {
     let d = unsafe { flat_read_u8(DLL_CURRENT_DRIVE_ADDR) };
     if (b'A'..=b'L').contains(&d) { d } else { b'C' }
 }
 
-fn get_drive_cwd(drive: u8, out: &mut [u8; 64]) -> Option<usize> {
+pub(crate) fn get_drive_cwd(drive: u8, out: &mut [u8; 64]) -> Option<usize> {
     let slot = drive_slot(drive)?;
     let _ = drive_info(drive)?;
     let addr = DLL_DRIVE_CWDS_ADDR + (slot as u32) * DLL_DRIVE_CWD_STRIDE;
@@ -121,7 +121,7 @@ fn get_drive_cwd(drive: u8, out: &mut [u8; 64]) -> Option<usize> {
     Some(len)
 }
 
-fn set_drive_cwd(drive: u8, cwd: &[u8]) {
+pub(crate) fn set_drive_cwd(drive: u8, cwd: &[u8]) {
     let Some(slot) = drive_slot(drive) else { return };
     let addr = DLL_DRIVE_CWDS_ADDR + (slot as u32) * DLL_DRIVE_CWD_STRIDE;
     let n = if cwd.len() > 63 { 63 } else { cwd.len() };
@@ -473,7 +473,7 @@ fn try_map_fast_file_r3(fd: u32, size: u32, dflags: u8) {
     }
 }
 
-fn finish_open_handle(fd: i32, size: u32, read_only: bool, dflags: u8) -> Result<u32, u16> {
+pub(crate) fn finish_open_handle(fd: i32, size: u32, read_only: bool, dflags: u8) -> Result<u32, u16> {
     if fd < 0 {
         return Err(errno_to_dos(fd));
     }
@@ -500,7 +500,7 @@ fn is_dos_legal(b: u8) -> bool {
 }
 
 /// Format an on-disk filename into an uppercase DOS 8.3 alias (`out[..len]`, max 12 bytes).
-fn format_dos_8_3(name: &[u8], out: &mut [u8; 12]) -> usize {
+pub(crate) fn format_dos_8_3(name: &[u8], out: &mut [u8; 12]) -> usize {
     // Special dot entries `.` and `..` pass through verbatim.
     if name == b"." {
         out[0] = b'.';

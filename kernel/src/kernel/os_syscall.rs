@@ -405,7 +405,7 @@ pub fn dispatch<A: crate::Core>(
                     let mut pos = 0usize;
                     let mut idx = a3 as usize;
                     while let Some(e) = crate::kernel::vfs::readdir(dir, idx) {
-                        let name_len = e.name_len.min(240);
+                        let name_len = e.name_len.min(255);
                         let rec_len = (13 + name_len + 3) & !3;
                         if pos + rec_len > cap {
                             break;
@@ -553,6 +553,13 @@ pub fn dispatch<A: crate::Core>(
                 machine.write::<u32>(dst, size);
                 machine.write::<u32>(dst + 4, mtime_local);
                 machine.write::<u32>(dst + 8, 1 | (dev_info << 8)); // bit 0 = vfs
+                if a3 == 1 {
+                    let dos_attr = crate::kernel::vfs::fd_dos_attributes(fd, &kt.fds).unwrap_or(0x20) as u32;
+                    let ino = crate::kernel::vfs::fd_info(fd, &kt.fds).map_or(0u64, |(st, _)| st.ino);
+                    machine.write::<u32>(dst + 12, dos_attr);
+                    machine.write::<u32>(dst + 16, ino as u32);
+                    machine.write::<u32>(dst + 20, (ino >> 32) as u32);
+                }
                 0
             } else if fd >= 0
                 && (hidx <= 2

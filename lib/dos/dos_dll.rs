@@ -17,6 +17,7 @@
 #![no_main]
 
 mod dfs;
+mod lfn;
 
 use core::arch::{asm, naked_asm};
 use dos_abi::{
@@ -1142,12 +1143,12 @@ pub(crate) const SYS_MMAP: u32 = 90;
 const SYS_MUNMAP: u32 = 91;
 pub(crate) const SYS_STATFS: u32 = 99;
 pub(crate) const SYS_STAT: u32 = 106;
-const SYS_FSTAT: u32 = 108;
+pub(crate) const SYS_FSTAT: u32 = 108;
 const SYS_FSYNC: u32 = 118;
 const SYS_MODIFY_LDT: u32 = 123;
 pub(crate) const SYS_GETDENTS: u32 = 141;
 const SYS_CLOCK_GETTIME: u32 = 265;
-const SYS_FUTIMENS: u32 = 320;
+pub(crate) const SYS_FUTIMENS: u32 = 320;
 
 pub(crate) const NULL_FILE_HANDLE: u32 = 99;
 pub(crate) const EMS_DEVICE_HANDLE: u32 = 0xFE;
@@ -1235,7 +1236,7 @@ pub(crate) fn local_unix_to_dos_datetime(local: u32) -> (u16, u16) {
     (dos_time as u16, dos_date as u16)
 }
 
-fn dos_datetime_to_local_unix(time: u16, date: u16) -> Option<u32> {
+pub(crate) fn dos_datetime_to_local_unix(time: u16, date: u16) -> Option<u32> {
     let year = 1980u32 + ((date >> 9) & 0x7F) as u32;
     let month = ((date >> 5) & 0x0F) as u32;
     let day = (date & 0x1F) as u32;
@@ -2459,6 +2460,7 @@ fn handle_dos_int21(
             }
             true
         }
+        0x71 => lfn::handle_int21_lfn(is_vm86, use32, eax, ebx, ecx, edx, esi, edi, ds, es, flags),
         _ => {
             let handled = dfs::handle_int21_dfs(is_vm86, use32, eax, ebx, ecx, edx, esi, edi, ds, es, flags);
             if handled && (*flags & EFLAGS_CF) != 0 {

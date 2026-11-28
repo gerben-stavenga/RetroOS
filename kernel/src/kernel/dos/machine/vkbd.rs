@@ -1,6 +1,5 @@
 //! Virtual PS/2 keyboard + BIOS keyboard buffer.
 
-use crate::Regs;
 use super::*;
 
 const KBD_BUF_SIZE: usize = 32;

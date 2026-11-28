@@ -117,6 +117,7 @@ pub(in crate::kernel::dos) fn rtc_ticks_today<A: crate::Core>(machine: &mut A) -
 /// anything outside it, including the `0` that means "no timestamp", reports
 /// `(0, 0)`. A zero date renders as blank rather than as a plausible-looking
 /// 1980-01-01, so an unknown time never masquerades as a real one.
+#[cfg(test)]
 pub(super) fn unix_to_dos_datetime(unix: u32) -> (u16, u16) {
     let unix = crate::kernel::clock::unix_to_local(unix);
     const DOS_EPOCH: u32 = 315_532_800; // 1980-01-01T00:00:00Z

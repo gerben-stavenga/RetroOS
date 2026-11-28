@@ -1,14 +1,9 @@
 //! DOS low-memory structures, PSP/JFT, interrupt stubs and system tables.
 
 use crate::Regs;
-use crate::kernel::thread;
 use crate::kernel::dos::{dfs, xms};
 use crate::kernel::dos::machine::write_u16;
 use super::exec::ParentRef;
-
-pub(super) fn psp_struct_seg<A: crate::Core>(dos: &thread::DosState<A>) -> u16 {
-    dos.current_psp
-}
 
 // /// Prepare the VM86 IVT for a new process.
 // ///
@@ -27,24 +22,6 @@ pub(super) fn psp_struct_seg<A: crate::Core>(dos: &thread::DosState<A>) -> u16 {
 pub(super) const LOW_MEM_BASE: u32 = 0x500;
 const NUM_DRIVES: u8 = 12;
 const SFT_ENTRIES: usize = 20;
-
-/// A handle with no slot in the process's active Job File Table.
-///
-/// A caller that has just opened, created or duplicated a file must treat this
-/// as fatal for that handle: DOS has nowhere to record it, so as far as the
-/// program is concerned the handle cannot exist, and the call has to come back
-/// as error 4 ("too many open files"). Real DOS answers that once the table is
-/// full, and a client that gets it closes something and retries.
-///
-/// Handing the handle out anyway and merely declining to record it is what
-/// broke Dark Forces after Duke3D: DOS/4GW holds ~16 concurrent opens of the
-/// .EXE while scanning it, which just fits under 20 from a clean shell.
-/// Launched from DN after a child has run, DN is still holding DN.OVR and
-/// DN.DLG, the inherited JFT starts two slots higher, the scan ran off the end
-/// of the table, and DOS/4GW — never told to back off — bailed to its error
-/// handler instead.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct JftFull;
 
 /// Program Segment Prefix (DOS 3+, 256 bytes). Only the fields we read or
 /// write are named; the rest is reserved padding so byte offsets stay stable
@@ -95,30 +72,6 @@ impl Psp {
         machine.read::<u16>((Self::base(psp_seg) + core::mem::offset_of!(Self, max_files)) as u64)
     }
 
-    /// Record one entry in the process's active Job File Table.
-    ///
-    /// `Err(JftFull)` when the handle has no slot in the table. This is the one
-    /// place the active table's bound is checked, so callers that are recording
-    /// a handle must deal with a handle DOS cannot represent.
-    pub fn set_jft<A: crate::Core>(machine: &mut A, psp_seg: u16, idx: usize, val: u8)
-        -> Result<(), JftFull>
-    {
-        if idx >= Self::max_files(machine, psp_seg) as usize { return Err(JftFull); }
-        let addr = Self::jft_addr(machine, psp_seg) + idx;
-        machine.write::<u8>(addr as u64, val);
-        Ok(())
-    }
-
-    /// Release one Job File Table slot.
-    ///
-    /// Unlike recording a handle, this genuinely may address a slot the table
-    /// does not have, and that is not an error: DOS lets a program close the
-    /// std handles and our out-of-band `NULL_FILE_HANDLE` / `EMS_DEVICE_HANDLE`
-    /// (98/99), which by construction live outside the JFT. There is nothing to
-    /// clear, so the write is skipped and the close still succeeds.
-    pub fn clear_jft<A: crate::Core>(machine: &mut A, psp_seg: u16, idx: usize) {
-        let _ = Self::set_jft(machine, psp_seg, idx, 0xFF);
-    }
     /// Install a command-tail at PSP[0x80] (length byte + bytes + CR).
     pub fn set_cmdline<A: crate::Core>(machine: &mut A, psp_seg: u16, tail: &[u8]) {
         // `0x0D` terminates a DOS PSP command tail; callers like DN's loader
@@ -1026,26 +979,6 @@ fn setup_lol_sft<A: crate::Core>(machine: &mut A, _regs: &mut Regs) {
     machine.write::<u8>(cdrom_retf_addr as u64, 0xCB);
 }
 
-/// Linear address of `LowMem.sft.entries[handle]`.
-#[inline]
-fn sft_entry_addr(handle: usize) -> usize {
-    lm_field(core::mem::offset_of!(LowMem, sft) + core::mem::offset_of!(Sft, entries)
-        + handle * core::mem::size_of::<SftEntry>())
-}
-
-/// Populate SFT entry for a newly opened file handle.
-pub(super) fn sft_set_file<A: crate::Core>(machine: &mut A, handle: u16, size: u32) {
-    if handle as usize >= SFT_ENTRIES { return; }
-    machine.write::<SftEntry>((sft_entry_addr(handle as usize)) as u64, SftEntry {
-        refcount: 1,
-        attribute: 0x20,    // archive
-        time: 0x6000,       // 12:00:00
-        date: 0x5C76,       // 2026-03-22
-        size,
-        ..Default::default()
-    });
-}
-
 /// Publish the DFS drive mount table, `current_drive`, and per-drive CWDs into
 /// `DOS_DLL_DATA_BASE` so `DOS.DLL` owns path resolution in Ring 3.
 pub(crate) fn publish_dfs_to_dll<A: crate::Core>(
@@ -1120,10 +1053,4 @@ pub(crate) fn sync_dfs_from_dll<A: crate::Core>(
         let len = cwd_buf.iter().position(|&b| b == 0).unwrap_or(63);
         dfs_state.set_cwd_for_drive(letter, &cwd_buf[..len]);
     }
-}
-
-/// Clear SFT entry when a file handle is closed.
-pub(super) fn sft_clear<A: crate::Core>(machine: &mut A, handle: u16) {
-    if handle as usize >= SFT_ENTRIES { return; }
-    machine.write::<u16>((sft_entry_addr(handle as usize) + core::mem::offset_of!(SftEntry, refcount)) as u64, 0);
 }

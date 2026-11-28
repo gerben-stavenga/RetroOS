@@ -24,9 +24,9 @@ pub const USER_INT_SEL: u16 = ((USER_INT_LDT_IDX as u16) << 3) | 4 | 3;
 
 /// Shared 32-bit Ring-3 DOS personality DLL (`RETROOS/DOS.DLL`), mapped RO+X.
 pub const DOS_DLL_BASE: u32 = 0xBF00_0000;
-/// Per-process private RW stack/state for `DOS.DLL` (`0xBF80_0000..0xBF80_5FFF`).
+/// Per-process private RW stack/state for `DOS.DLL` (`0xBF80_0000..0xBF80_7FFF`).
 pub const DOS_DLL_DATA_BASE: u32 = 0xBF80_0000;
-pub const DOS_DLL_DATA_PAGES: usize = 6;
+pub const DOS_DLL_DATA_PAGES: usize = 8;
 /// LIFO flat stack pointer slot at `[DOS_DLL_DATA_BASE]` (init `0xBF80_4000`).
 pub const DLL_SP_ADDR: u32 = DOS_DLL_DATA_BASE;
 /// Linear address of `LowMem::cdrom_header` (populated by kernel in `setup_ivt`).
@@ -70,6 +70,13 @@ pub const DLL_SEARCH_SLOTS: usize = 8;
 pub const DLL_SEARCH_SLOT_STRIDE: u32 = 288;
 /// Ring-3 FCB FindFirst/FindNext state (`0xBF80_1900..0xBF80_1A2F`, 304 bytes).
 pub const DLL_FCB_SEARCH_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1900;
+/// Ring-3 LFN FindFirst/FindNext search table (`0xBF80_2000..0xBF80_31FF`): 8 slots × 576 bytes.
+pub const DLL_LFN_SEARCH_TABLE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x2000;
+pub const DLL_LFN_SEARCH_SLOTS: usize = 8;
+pub const DLL_LFN_SEARCH_SLOT_STRIDE: u32 = 576;
+/// Per-drive LFN CWD table (`0xBF80_3200..0xBF80_3E2F`): 12 drives × 260 bytes.
+pub const DLL_LFN_CWDS_ADDR: u32 = DOS_DLL_DATA_BASE + 0x3200;
+pub const DLL_LFN_CWD_STRIDE: u32 = 260;
 
 /// Ring-3 fast-file table in `DOS.DLL` private RW state (`0xBF80_0100..0xBF80_02FF`).
 /// 32 handles × 16 bytes: `[base_va: u32, size: u32, pos: u32, flags: u32]`.

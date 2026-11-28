@@ -32,7 +32,7 @@ pub(crate) use self::files::dfs_open_existing;
 pub(crate) use self::clock::dos_to_unix_datetime;
 #[allow(unused_imports)]
 pub(crate) use self::lowmem::{
-    CALLBACK_COUNT, ControlSlot, JftFull, ROM_BASE, ROM_CTRL_COUNT, ROM_CTRL_OFF,
+    CALLBACK_COUNT, ControlSlot, ROM_BASE, ROM_CTRL_COUNT, ROM_CTRL_OFF,
     ROM_HLT_OFF, ROM_IRET_OFF, ROM_SEG, ROM_VEC_COUNT, ROM_VEC_OFF, dpmi_chain_off,
     is_default_pm_vector, publish_dfs_to_dll, read_all_pm_vectors, read_pm_vector,
     reset_pm_vectors_mem, set_dpmi_client_use32, sync_dfs_from_dll, vbe_window_ptr,
