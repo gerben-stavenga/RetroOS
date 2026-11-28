@@ -400,18 +400,40 @@ pub fn dispatch<A: crate::Core>(
                         if pos + rec_len > cap {
                             break;
                         }
-                        let mtime_local = if e.mtime != 0 {
-                            crate::kernel::clock::unix_to_local(e.mtime)
+                        let (is_dir, size, mtime_unix, mut attr) = if e.is_symlink {
+                            let mut child = alloc::vec::Vec::with_capacity(dir.len() + 1 + name_len);
+                            child.extend_from_slice(dir);
+                            if !child.is_empty() && child.last() != Some(&b'/') {
+                                child.push(b'/');
+                            }
+                            child.extend_from_slice(&e.name[..name_len]);
+                            if let Some(target) = crate::kernel::vfs::stat(&child, true) {
+                                let a = e.dos_attributes
+                                    .map(|a| a | u8::from(target.mode & 0o222 == 0))
+                                    .unwrap_or(if target.is_dir { 0x10 } else { 0x20 });
+                                (target.is_dir, target.size, target.mtime.unwrap_or(0), a)
+                            } else {
+                                // Dangling symlink: skip it (advance idx).
+                                idx += 1;
+                                continue;
+                            }
+                        } else {
+                            let a = e.dos_attributes.unwrap_or(if e.is_dir { 0x10 } else { 0x20 });
+                            (e.is_dir, e.size, e.mtime, a)
+                        };
+                        if attr == 0x80 {
+                            attr = 0x20; // SMB NORMAL -> DOS ARCHIVE
+                        }
+                        let mtime_local = if mtime_unix != 0 {
+                            crate::kernel::clock::unix_to_local(mtime_unix)
                         } else {
                             0
                         };
-                        let attr = e.dos_attributes.unwrap_or(if e.is_dir { 0x10 } else { 0x20 });
                         let flags_attr = (attr as u16)
-                            | (u16::from(e.is_dir) << 8)
-                            | (u16::from(e.is_symlink) << 9);
+                            | (u16::from(is_dir) << 8);
                         out[pos..pos + 2].copy_from_slice(&(rec_len as u16).to_le_bytes());
                         out[pos + 2..pos + 4].copy_from_slice(&flags_attr.to_le_bytes());
-                        out[pos + 4..pos + 8].copy_from_slice(&e.size.to_le_bytes());
+                        out[pos + 4..pos + 8].copy_from_slice(&size.to_le_bytes());
                         out[pos + 8..pos + 12].copy_from_slice(&mtime_local.to_le_bytes());
                         out[pos + 12] = name_len as u8;
                         out[pos + 13..pos + 13 + name_len].copy_from_slice(&e.name[..name_len]);
