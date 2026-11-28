@@ -9,25 +9,58 @@ use crate::kernel::thread;
 
 pub const SYS_READ: u32 = 3;
 pub const SYS_WRITE: u32 = 4;
+pub const SYS_OPEN: u32 = 5;
 pub const SYS_CLOSE: u32 = 6;
+pub const SYS_UNLINK: u32 = 10;
 pub const SYS_LSEEK: u32 = 19;
+pub const SYS_RENAME: u32 = 38;
+pub const SYS_MKDIR: u32 = 39;
+pub const SYS_RMDIR: u32 = 40;
 pub const SYS_DUP: u32 = 41;
 pub const SYS_FCNTL: u32 = 55;
 pub const SYS_DUP2: u32 = 63;
+pub const SYS_MMAP: u32 = 90;
 pub const SYS_MUNMAP: u32 = 91;
+pub const SYS_STATFS: u32 = 99;
+pub const SYS_STAT: u32 = 106;
 pub const SYS_FSTAT: u32 = 108;
 pub const SYS_FSYNC: u32 = 118;
+pub const SYS_GETDENTS: u32 = 141;
 pub const SYS_CLOCK_GETTIME: u32 = 265;
 pub const SYS_FUTIMENS: u32 = 320;
+
+const O_CREAT: u32 = 0o100;
+const O_EXCL: u32 = 0o200;
+const O_TRUNC: u32 = 0o1000;
 
 const F_SETLK: u32 = 6;
 const F_UNLCK: u16 = 2;
 
+const ENOENT: i32 = -2;
 const EBADF: i32 = -9;
+const EACCES: i32 = -13;
+const EEXIST: i32 = -17;
 const ENODEV: i32 = -19;
 const EINVAL: i32 = -22;
 const EMFILE: i32 = -24;
+const ENAMETOOLONG: i32 = -36;
 const ENOSYS: i32 = -38;
+
+fn read_user_path<A: crate::Core>(
+    machine: &A,
+    ptr: u32,
+    len: u32,
+    buf: &mut [u8; 256],
+) -> Result<usize, i32> {
+    let n = len as usize;
+    if n > buf.len() {
+        return Err(ENAMETOOLONG);
+    }
+    if n > 0 {
+        machine.copy_from(ptr as u64, &mut buf[..n]);
+    }
+    Ok(n)
+}
 
 fn is_vfs_fd<A: crate::Core>(kt: &thread::KernelThread<A>, fd: i32) -> bool {
     usize::try_from(fd)
@@ -57,6 +90,8 @@ pub fn dispatch<A: crate::Core>(
     let a1 = regs.rbx as u32;
     let a2 = regs.rcx as u32;
     let a3 = regs.rdx as u32;
+    let a4 = regs.rsi as u32;
+    let a5 = regs.rdi as u32;
 
     let res: i32 = match nr {
         SYS_READ => {
@@ -120,6 +155,212 @@ pub fn dispatch<A: crate::Core>(
                     }
                 }
                 if err < 0 && total == 0 { err } else { total as i32 }
+            }
+        }
+        SYS_OPEN => {
+            let mut buf = [0u8; 256];
+            match read_user_path(machine, a1, a2, &mut buf) {
+                Err(e) => e,
+                Ok(n) => {
+                    let path = &buf[..n];
+                    let flags = a3;
+                    let share_bits = (a4 & 7) as u8;
+                    let access = match flags & 3 {
+                        0 => crate::kernel::vfs::OpenAccess::Read,
+                        1 => crate::kernel::vfs::OpenAccess::Write,
+                        2 => crate::kernel::vfs::OpenAccess::ReadWrite,
+                        _ => return { regs.rax = (EINVAL as u32) as u64; thread::KernelAction::Done },
+                    };
+                    let share = match share_bits {
+                        0 => crate::kernel::vfs::SharePolicy::Compatibility,
+                        1 => crate::kernel::vfs::SharePolicy::DenyAll,
+                        2 => crate::kernel::vfs::SharePolicy::DenyWrite,
+                        3 => crate::kernel::vfs::SharePolicy::DenyRead,
+                        4 => crate::kernel::vfs::SharePolicy::DenyNone,
+                        _ => return { regs.rax = (EINVAL as u32) as u64; thread::KernelAction::Done },
+                    };
+                    let want_create = (flags & O_CREAT) != 0;
+                    let want_excl = (flags & O_EXCL) != 0;
+                    let want_trunc = (flags & O_TRUNC) != 0;
+                    let fd = if want_create && want_excl {
+                        if crate::kernel::vfs::stat(path, true).is_some() {
+                            EEXIST
+                        } else if crate::kernel::vfs::dos_attributes(path).is_some_and(|a| a & 1 != 0) {
+                            EACCES
+                        } else {
+                            crate::kernel::vfs::create(path, &mut kt.fds)
+                        }
+                    } else if want_create && want_trunc {
+                        if crate::kernel::vfs::dos_attributes(path).is_some_and(|a| a & 1 != 0) {
+                            EACCES
+                        } else {
+                            crate::kernel::vfs::create(path, &mut kt.fds)
+                        }
+                    } else {
+                        let existing = crate::kernel::vfs::open(path, &mut kt.fds);
+                        if existing >= 0 {
+                            existing
+                        } else if want_create {
+                            if crate::kernel::vfs::dos_attributes(path).is_some_and(|a| a & 1 != 0) {
+                                EACCES
+                            } else {
+                                crate::kernel::vfs::create(path, &mut kt.fds)
+                            }
+                        } else {
+                            existing
+                        }
+                    };
+                    if fd < 0 {
+                        fd
+                    } else {
+                        let writable = (flags & 3) == 0
+                            || (crate::kernel::vfs::fd_writable(fd, &kt.fds)
+                                && crate::kernel::vfs::fd_dos_attributes(fd, &kt.fds)
+                                    .is_some_and(|a| a & 1 == 0));
+                        let rc = if writable {
+                            crate::kernel::vfs::configure_open(fd, access, share, &kt.fds)
+                        } else {
+                            EACCES
+                        };
+                        if rc < 0 {
+                            crate::kernel::vfs::close(fd, &mut kt.fds);
+                            rc
+                        } else {
+                            fd
+                        }
+                    }
+                }
+            }
+        }
+        SYS_UNLINK => {
+            let mut buf = [0u8; 256];
+            match read_user_path(machine, a1, a2, &mut buf) {
+                Err(e) => e,
+                Ok(n) => crate::kernel::vfs::delete(&buf[..n]),
+            }
+        }
+        SYS_RENAME => {
+            let mut old_buf = [0u8; 256];
+            let mut new_buf = [0u8; 256];
+            match (
+                read_user_path(machine, a1, a2, &mut old_buf),
+                read_user_path(machine, a3, a4, &mut new_buf),
+            ) {
+                (Ok(on), Ok(nn)) => crate::kernel::vfs::rename(&old_buf[..on], &new_buf[..nn]),
+                (Err(e), _) | (_, Err(e)) => e,
+            }
+        }
+        SYS_MKDIR => {
+            let mut buf = [0u8; 256];
+            match read_user_path(machine, a1, a2, &mut buf) {
+                Err(e) => e,
+                Ok(n) => crate::kernel::vfs::mkdir(&buf[..n]),
+            }
+        }
+        SYS_RMDIR => {
+            let mut buf = [0u8; 256];
+            match read_user_path(machine, a1, a2, &mut buf) {
+                Err(e) => e,
+                Ok(n) => crate::kernel::vfs::rmdir(&buf[..n]),
+            }
+        }
+        SYS_MMAP => {
+            // mmap(addr=a1, len=a2, prot=a3, fd=a4, offset=a5)
+            let addr = a1 as usize;
+            let len = a2 as usize;
+            let end = addr.saturating_add(len);
+            let fd = a4 as usize;
+            if (addr & 0xFFF) != 0 || addr < 0x10_0000 || end > 0xBF00_0000 || len == 0 {
+                EINVAL
+            } else if let Some(&thread::FdKind::Vfs(vfs_handle)) = kt.fds.get(fd) {
+                match crate::kernel::vfs::mapping::map_private(
+                    machine,
+                    vfs_handle,
+                    a5 as usize,
+                    addr,
+                    len,
+                    a3 as u64,
+                ) {
+                    Ok(()) => addr as i32,
+                    Err(e) => e,
+                }
+            } else {
+                EBADF
+            }
+        }
+        SYS_STATFS => {
+            let mut buf = [0u8; 256];
+            match read_user_path(machine, a1, a2, &mut buf) {
+                Err(e) => e,
+                Ok(n) => match crate::kernel::vfs::statfs(&buf[..n]) {
+                    Ok(st) => {
+                        let dst = a3 as u64;
+                        machine.write::<u32>(dst, st.block_size as u32);
+                        machine.write::<u32>(dst + 4, st.blocks.min(u32::MAX as u64) as u32);
+                        machine.write::<u32>(dst + 8, st.free_blocks.min(u32::MAX as u64) as u32);
+                        machine.write::<u32>(dst + 12, st.available_blocks.min(u32::MAX as u64) as u32);
+                        0
+                    }
+                    Err(e) => e,
+                },
+            }
+        }
+        SYS_STAT => {
+            let mut buf = [0u8; 256];
+            match read_user_path(machine, a1, a2, &mut buf) {
+                Err(e) => e,
+                Ok(n) => {
+                    let path = &buf[..n];
+                    match crate::kernel::vfs::stat(path, true) {
+                        Some(st) => {
+                            let dst = a3 as u64;
+                            let mtime_local = match st.mtime {
+                                Some(u) if u != 0 => crate::kernel::clock::unix_to_local(u),
+                                _ => 0,
+                            };
+                            let dos_attr = crate::kernel::vfs::dos_attributes(path)
+                                .unwrap_or(if st.is_dir { 0x10 } else { 0x20 }) as u32;
+                            machine.write::<u32>(dst, st.size);
+                            machine.write::<u32>(dst + 4, mtime_local);
+                            machine.write::<u32>(dst + 8, u32::from(st.is_dir));
+                            machine.write::<u32>(dst + 12, dos_attr);
+                            0
+                        }
+                        None => ENOENT,
+                    }
+                }
+            }
+        }
+        SYS_GETDENTS => {
+            // getdents(dir_ptr=a1, dir_len=a2, idx=a3, out_ptr=a4)
+            // Writes: [size: u32, mtime_local: u32, flags_attr: u32, name_len: u32, name_bytes...]
+            let mut buf = [0u8; 256];
+            match read_user_path(machine, a1, a2, &mut buf) {
+                Err(e) => e,
+                Ok(n) => match crate::kernel::vfs::readdir(&buf[..n], a3 as usize) {
+                    Some(e) => {
+                        let dst = a4 as u64;
+                        let mtime_local = if e.mtime != 0 {
+                            crate::kernel::clock::unix_to_local(e.mtime)
+                        } else {
+                            0
+                        };
+                        let attr = e.dos_attributes.unwrap_or(if e.is_dir { 0x10 } else { 0x20 });
+                        let flags_attr = (attr as u32)
+                            | (u32::from(e.is_dir) << 8)
+                            | (u32::from(e.is_symlink) << 9);
+                        let copy_len = e.name_len.min(255);
+                        machine.write::<u32>(dst, e.size);
+                        machine.write::<u32>(dst + 4, mtime_local);
+                        machine.write::<u32>(dst + 8, flags_attr);
+                        machine.write::<u32>(dst + 12, copy_len as u32);
+                        if copy_len > 0 {
+                            machine.copy_to(dst + 16, &e.name[..copy_len]);
+                        }
+                        1
+                    }
+                    None => 0,
+                },
             }
         }
         SYS_CLOSE => {

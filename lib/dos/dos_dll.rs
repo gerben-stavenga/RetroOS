@@ -1997,6 +1997,66 @@ fn handle_dos_int21(
                 true
             }
         }
+        // AH=67h: Set Handle Count (BX=requested) — pure MCB + PSP (0 traps!).
+        0x67 => {
+            let requested = *ebx & 0xFFFF;
+            if requested <= 20 {
+                *flags &= !EFLAGS_CF;
+                return true;
+            }
+            if requested > MAX_DOS_FDS {
+                *eax = (*eax & !0xFFFF) | 8; // insufficient memory
+                *flags |= EFLAGS_CF;
+                return true;
+            }
+            let psp_seg = unsafe { flat_read_u16(DLL_CURRENT_PSP_ADDR) };
+            let psp_base = (psp_seg as u32) << 4;
+            let old_count = unsafe { flat_read_u16(psp_base + 0x32) } as u32;
+            let old_off = unsafe { flat_read_u16(psp_base + 0x34) } as u32;
+            let old_seg = unsafe { flat_read_u16(psp_base + 0x36) };
+            let old_addr = ((old_seg as u32) << 4) + old_off;
+            let old_external = if old_off == 0x0018 && old_seg == psp_seg {
+                None
+            } else {
+                Some(old_seg)
+            };
+            let paras = ((requested + 15) / 16) as u16;
+            let lol = unsafe { flat_read_u32(DLL_LOL_ADDR) };
+            let head = unsafe { flat_read_u16(lol.wrapping_sub(2)) };
+            let strategy = unsafe { flat_read_u16(DLL_ALLOC_STRATEGY_ADDR) };
+            let mut mem = FlatMcbMem;
+            match dos_abi::mcb::alloc(&mut mem, head, psp_seg, paras, strategy) {
+                Ok(new_seg) => {
+                    let new_addr = (new_seg as u32) << 4;
+                    let mut i = 0u32;
+                    while i < requested {
+                        unsafe { flat_write_u8(new_addr + i, 0xFF) };
+                        i += 1;
+                    }
+                    let copy_n = if old_count < requested { old_count } else { requested };
+                    let mut j = 0u32;
+                    while j < copy_n {
+                        let b = unsafe { flat_read_u8(old_addr + j) };
+                        unsafe { flat_write_u8(new_addr + j, b) };
+                        j += 1;
+                    }
+                    unsafe {
+                        flat_write_u16(psp_base + 0x32, requested as u16);
+                        flat_write_u16(psp_base + 0x34, 0);
+                        flat_write_u16(psp_base + 0x36, new_seg);
+                    }
+                    if let Some(ext_seg) = old_external {
+                        let _ = dos_abi::mcb::free(&mut mem, head, ext_seg);
+                    }
+                    *flags &= !EFLAGS_CF;
+                }
+                Err(_) => {
+                    *eax = (*eax & !0xFFFF) | 8;
+                    *flags |= EFLAGS_CF;
+                }
+            }
+            true
+        }
         // AH=68h / AH=6Ah: Commit / Flush file via `SYS_FSYNC`.
         0x68 | 0x6A => {
             let h = *ebx & 0xFFFF;
