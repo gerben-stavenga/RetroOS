@@ -344,7 +344,9 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
         if parent_pm_mode {
             let off = match int_num {
                 0x21 => dos_abi::ROM_VM86_INT21_OFF,
+                0x25 | 0x26 => dos_abi::ROM_VM86_INT25_26_OFF,
                 0x28 => ROM_IRET_OFF,
+                0x29 => dos_abi::ROM_VM86_INT29_OFF,
                 0x2F => dos_abi::ROM_VM86_INT2F_OFF,
                 0x67 => dos_abi::ROM_VM86_INT67_OFF,
                 _ => vector_slot_off(int_num),

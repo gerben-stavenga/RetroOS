@@ -25,12 +25,22 @@
 #![forbid(unsafe_code)]
 use crate::kernel::vfs;
 use alloc::collections::BTreeMap;
+use alloc::string::String;
 use alloc::vec::Vec;
 
-#[path = "dfs_lfn.rs"]
-pub mod lfn;
-
 pub const DFS_PATH_MAX: usize = 128;
+
+fn decode_oem(name: &[u8]) -> Vec<u8> {
+    crate::kernel::text::Encoding::oem().decode(name, false).unwrap().into_bytes()
+}
+
+fn encode_oem(name: &[u8]) -> (Vec<u8>, bool) {
+    crate::kernel::text::Encoding::oem().encode(&String::from_utf8_lossy(name), b'_')
+}
+
+fn equal_folded(a: &[u8], b: &[u8]) -> bool {
+    crate::kernel::text::equal_folded(a, b)
+}
 
 // ─── CI cache ──────────────────────────────────────────────────────────────
 //
@@ -50,18 +60,8 @@ pub mod ci {
     use super::*;
     use alloc::sync::Arc;
 
-    #[derive(Clone)]
-    pub struct Entry {
-        pub original: Arc<[u8]>,
-        pub size: u32,
-        pub is_dir: bool,
-        pub attributes: u8,
-        /// Unix epoch seconds; 0 = unknown (the DTA then shows a blank date).
-        pub mtime: u32,
-    }
-
     struct DirCi {
-        entries: Vec<(Arc<[u8]>, Entry)>,
+        entries: Vec<(Arc<[u8]>, Arc<[u8]>)>,
         aliases: BTreeMap<Arc<[u8]>, usize>,
     }
 
@@ -97,59 +97,22 @@ pub mod ci {
             listed.push(e);
             idx += 1;
         }
-        let host_paths = crate::kernel::linux::environment::uses_host_paths();
-        if host_paths {
-            // DOS has no link entry type. Match Samba's view of Unix links,
-            // including metadata from the target and no entry for a dangling link.
-            listed.retain_mut(|entry| {
+        if crate::kernel::linux::environment::uses_host_paths() {
+            // Drop dangling symlinks and sort so colliding DOS aliases are deterministic.
+            listed.retain(|entry| {
                 if !entry.is_symlink { return true; }
                 let child = [readdir_key.as_slice(), &entry.name[..entry.name_len]].concat();
-                let Some(target) = vfs::stat(&child, true) else { return false; };
-                entry.is_dir = target.is_dir;
-                entry.is_symlink = false;
-                entry.size = target.size;
-                entry.mtime = target.mtime.unwrap_or(0);
-                entry.dos_attributes = entry.dos_attributes.map(|attr| attr | u8::from(target.mode & 0o222 == 0));
-                true
+                vfs::stat(&child, true).is_some()
             });
-            // Native and SMB directory enumeration can return different orders.
-            // Assign colliding DOS aliases in the same order on both backends.
             listed.sort_unstable_by(|a, b| a.name[..a.name_len].cmp(&b.name[..b.name_len]));
         }
         let aliases = assign_directory_aliases(&listed);
         for (e, alias) in listed.into_iter().zip(aliases) {
             let original = Arc::<[u8]>::from(&e.name[..e.name_len]);
-            // DOS has no symbolic-link file type. Present a link to a
-            // directory as the directory it resolves to, otherwise file
-            // managers such as DN/NC render it as a file and refuse to enter
-            // it even though CHDIR on the same path succeeds.
-            let is_dir = if e.is_dir {
-                true
-            } else if e.is_symlink {
-                let mut child = readdir_key.clone();
-                child.extend_from_slice(&original);
-                vfs::dir_exists(&child)
-            } else {
-                false
-            };
-            let mut attributes = e.dos_attributes.unwrap_or(if is_dir { 0x10 } else { 0x20 });
-            if host_paths && attributes == 0x80 {
-                // SMB's NORMAL attribute has no DOS equivalent.
-                attributes = 0x20;
-            }
-            if is_dir {
-                attributes = (attributes & !0x20) | 0x10;
-            }
             let entry_index = dir.entries.len();
             let alias = Arc::<[u8]>::from(alias);
             dir.aliases.insert(alias.clone(), entry_index);
-            dir.entries.push((alias, Entry {
-                original,
-                size: if host_paths && is_dir { 0 } else { e.size },
-                is_dir,
-                attributes,
-                mtime: e.mtime,
-            }));
+            dir.entries.push((alias, original));
         }
         dir
     }
@@ -178,25 +141,20 @@ pub mod ci {
     pub fn lookup(vfs_dir: &[u8], alias: &[u8]) -> Option<Arc<[u8]>> {
         let dir = ensure_cached(vfs_dir);
         if let Some(&index) = dir.aliases.get(alias) {
-            return Some(dir.entries[index].1.original.clone());
+            return Some(dir.entries[index].1.clone());
         }
-        let decoded = lfn::decode_oem(alias);
-        dir.entries.iter().find(|(_, entry)| lfn::equal(&entry.original, &decoded))
-            .map(|(_, entry)| entry.original.clone())
+        let decoded = decode_oem(alias);
+        dir.entries.iter().find(|(_, orig)| equal_folded(orig, &decoded))
+            .map(|(_, orig)| orig.clone())
     }
 
     /// LFN lookup accepts either namespace spelling; matching policy is DOS
     /// policy even when the backing filesystem is case-sensitive.
-    pub fn lookup_lfn(vfs_dir: &[u8], name: &[u8]) -> Option<(Arc<[u8]>, Entry)> {
+    pub fn lookup_lfn(vfs_dir: &[u8], name: &[u8]) -> Option<Arc<[u8]>> {
         let dir = ensure_cached(vfs_dir);
-        dir.entries.iter().find(|(alias, _)| lfn::equal(&lfn::decode_oem(alias), name))
-            .or_else(|| dir.entries.iter().find(|(_, entry)| lfn::equal(&entry.original, name)))
-            .cloned()
-    }
-
-    /// Get the entry at `idx` in the backing directory's order.
-    pub fn entry_at(vfs_dir: &[u8], idx: usize) -> Option<(Arc<[u8]>, Entry)> {
-        ensure_cached(vfs_dir).entries.get(idx).cloned()
+        dir.entries.iter().find(|(alias, _)| equal_folded(&decode_oem(alias), name))
+            .or_else(|| dir.entries.iter().find(|(_, orig)| equal_folded(orig, name)))
+            .map(|(_, orig)| orig.clone())
     }
 
 }
@@ -243,7 +201,7 @@ fn fits_8_3(name: &[u8]) -> bool {
 /// N grown until unique; base shrinks as digits grow so alias stays ≤8 base.
 #[inline(never)]
 fn compute_alias_8_3(name: &[u8], existing: &BTreeMap<Vec<u8>, usize>) -> Vec<u8> {
-    let (oem_name, replaced) = lfn::encode_oem(name);
+    let (oem_name, replaced) = encode_oem(name);
     if !replaced && fits_8_3(&oem_name) {
         let alias = upper_oem(&oem_name);
         if !alias_taken(&alias, existing) {
@@ -308,7 +266,7 @@ fn assign_directory_aliases(entries: &[vfs::DirEntry]) -> Vec<Vec<u8>> {
                 let Some(short) = &entry.short_name else { continue };
                 short.as_bytes()
             } else {
-                let (name, replaced) = lfn::encode_oem(&entry.name[..entry.name_len]);
+                let (name, replaced) = encode_oem(&entry.name[..entry.name_len]);
                 if replaced || !fits_8_3(&name) { continue; }
                 let alias = upper_oem(&name);
                 if !used.contains_key(&alias) {
@@ -420,11 +378,6 @@ impl DfsState {
         Some(&self.cwd[slot])
     }
 
-    /// Overwrite cwd with `new_cwd` (expected already in AH=47 form).
-    pub fn set_cwd(&mut self, new_cwd: &[u8]) {
-        self.set_cwd_for(self.current_drive, new_cwd);
-    }
-
     pub fn set_cwd_for_drive(&mut self, drive: u8, new_cwd: &[u8]) {
         self.set_cwd_for(drive, new_cwd);
     }
@@ -498,7 +451,7 @@ impl DfsState {
     fn store_cwd_slot(&mut self, slot: usize, mut s: &[u8]) {
         while s.first() == Some(&b'/') { s = &s[1..]; }
         while s.last() == Some(&b'/') { s = &s[..s.len()-1]; }
-        let (name, _) = lfn::encode_oem(s);
+        let (name, _) = encode_oem(s);
         self.cwd[slot] = name.iter().map(|&b| if b == b'/' { b'\\' } else { oem_upper(b) }).collect();
     }
 
@@ -597,28 +550,6 @@ impl DfsState {
         walk_components(rest, out, &mut pos, /*allow_missing_last=*/true, /*lfn=*/true)?;
         Ok(pos)
     }
-
-    /// Change directory to `dos_in`. Returns 0 on success, else DOS error.
-    pub fn chdir(&mut self, dos_in: &[u8]) -> i32 {
-        let mut abs = [0u8; DFS_PATH_MAX];
-        let alen = match self.resolve(dos_in, &mut abs) {
-            Ok(n) => n,
-            Err(e) => return e,
-        };
-        // Walk the path as an existing directory.
-        let mut vfs_buf = alloc::vec![0u8; vfs::PATH_KEY_MAX];
-        let vlen = match Self::to_vfs_open(&abs[..alen], &mut vfs_buf) {
-            Ok(n) => n,
-            Err(e) => return e,
-        };
-        if !vfs::dir_exists(&vfs_buf[..vlen]) { return 3; }
-
-        // Store this drive's cwd as the chunk after "X:\", converted to AH=47 form.
-        // `abs[3..alen]` is already uppercase backslash DOS form.
-        let new_cwd = &abs[3..alen];
-        self.set_cwd_for(abs[0], new_cwd);
-        0
-    }
 }
 
 /// The VFS subtree that DOS drive `C:` maps to — `home/retroos/` on a Unix
@@ -664,7 +595,7 @@ pub fn vfs_to_dos(vfs: &[u8], out: &mut [u8; DFS_PATH_MAX]) -> usize {
     if pos + 3 > out.len() { return pos; }
     out[pos] = drive; out[pos+1] = b':'; out[pos+2] = b'\\';
     pos += 3;
-    let (name, _) = lfn::encode_oem(s);
+    let (name, _) = encode_oem(s);
     for &b in &name {
         if pos >= out.len() { break; }
         out[pos] = if b == b'/' { b'\\' } else { oem_upper(b) };
@@ -737,7 +668,7 @@ fn walk_components(
         // trailing slash) is the cache key.
         let dir_slice = &out[..*pos];
         let original = if lfn {
-            ci::lookup_lfn(dir_slice, comp).map(|(_, entry)| entry.original)
+            ci::lookup_lfn(dir_slice, comp)
         } else {
             ci::lookup(dir_slice, comp)
         };
@@ -758,7 +689,7 @@ fn walk_components(
                         if *pos >= out.len() { return Err(3); }
                         out[*pos] = b'/'; *pos += 1;
                     }
-                    let decoded = if lfn { comp.to_vec() } else { lfn::decode_oem(comp) };
+                    let decoded = if lfn { comp.to_vec() } else { decode_oem(comp) };
                     for &b in &decoded {
                         if *pos >= out.len() { return Err(3); }
                         out[*pos] = b; *pos += 1;

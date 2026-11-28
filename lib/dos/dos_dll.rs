@@ -3226,6 +3226,11 @@ extern "C" fn dos_vm86_dispatch(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32)
             true, false, &mut eax, &mut ebx, &mut ecx, &mut edx, &mut esi, &mut edi,
             &mut ds, &mut es, &mut flags,
         ),
+        0x29 => {
+            let ch = (eax & 0xFF) as u8;
+            let _ = os_syscall3(SYS_WRITE, 1, &ch as *const u8 as u32, 1);
+            true
+        }
         0x2F => handle_int2f(
             true, false, &mut eax, &mut ebx, &mut ecx, &mut edx, &mut esi, &mut edi,
             &mut es, &mut flags,

@@ -134,6 +134,20 @@ rm_call_ret_16:
     dw  DLL_RM_CALL_DONE_OFF
     dw  USER_INT_SEL
 
+    ORG 0B950h
+rm_vm86_int25_26:
+    mov ah, 02h            ; address mark not found
+    push bp
+    mov bp, sp
+    or word ptr [bp + 6], 1 ; CF=1 in IRET flags
+    pop bp
+    iret
+
+    ORG 0B960h
+rm_vm86_int29:
+    db  66h, 6Ah, 29h      ; push dword 29h (FAST_CON_OUT)
+    jmp short rm_to_dll_16
+
     ORG 0B968h
 rm_vm86_dpmi_enter:
     db  66h, 6Ah, 0FDh     ; push dword 0FDh (DPMI entry)

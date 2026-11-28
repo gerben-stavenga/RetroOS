@@ -297,19 +297,6 @@ fn dispatch_kernel_syscall<A: crate::Core>(
             terminate_resident(machine, kt, dos, regs, keep)
         }
         0x33 => int_33h(machine, dos, regs),
-        // INT 25h/26h — Absolute Disk Read/Write — return error
-        0x25 | 0x26 => {
-            regs.rax = (regs.rax & !0xFF00) | (0x02 << 8); // AH=02 address mark not found
-            regs.set_flag32(eflags::CF_FLAG); // CF=1 error
-            thread::KernelAction::Done
-        }
-        0x28 => thread::KernelAction::Done, // INT 28h — DOS idle
-        // INT 29h — DOS FAST_CON_OUT: AL = char to display. Route through
-        // the normal console path so VGA and debugcon stay in sync.
-        0x29 => {
-            let ch = regs.rax as u8; dos_putchar(machine, dos, ch);
-            thread::KernelAction::Done
-        }
         0x2E => int_2eh(machine, kt, dos, regs),
         0x2F if regs.rax as u16 == 0x7a00 => {
             if let Some(callback) = super::ipx::discover(machine, dos, regs) {
