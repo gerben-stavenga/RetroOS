@@ -25,143 +25,41 @@ use super::mode_transitions::{seg_base, seg_is_32};
 pub(in crate::kernel::dos) mod vif;
 pub(in crate::kernel::dos) use self::vif::DbResult;
 mod state;
-pub(in crate::kernel::dos) use self::state::{DpmiState, LDT_ENTRIES, LOW_MEM_SEL, PSP_SEL};
-use self::state::{CLIENT_CS_LDT_IDX, CLIENT_DS_LDT_IDX, CLIENT_SS_LDT_IDX, LOW_MEM_LDT_IDX, PSP_LDT_IDX};
+pub(in crate::kernel::dos) use self::state::{DpmiState, LDT_ENTRIES, LOW_MEM_SEL};
+use self::state::{LOW_MEM_LDT_IDX, PSP_LDT_IDX};
 mod descriptors;
 pub(in crate::kernel::dos) use self::descriptors::{desc_base, desc_limit, install_kernel_ldt_slots, valid_ldt_selector_idx};
-use self::descriptors::{alloc_ldt, idx_to_sel, make_code_desc_ex, make_data_desc_ex};
-mod psp;
-pub(in crate::kernel::dos) use self::psp::install_dpmi_psp_view;
 mod raw_switch;
 pub(in crate::kernel::dos) use self::raw_switch::pm_stub_dispatch;
 
 // ============================================================================
-// DPMI entry — mode switch from Dos/VM86 to Dos/DPMI (protected mode)
+// DPMI session activation (called by Ring-3 `DOS.DLL` via `SYS_MODIFY_LDT` op 4)
 // ============================================================================
 
-/// Switch from VM86 to protected mode.
-/// Called from rm_int31_dispatch when the DPMI entry stub executes.
-pub(in crate::kernel::dos) fn dpmi_enter<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs) {
-    let client_type = regs.rax as u16; // AX: 0=16-bit, 1=32-bit
-    // DPMI entry is a FAR CALL; the real-mode stack holds the PM return CS:IP.
-    let ret_ip = machine::vm86_pop(machine, regs);
-    let ret_cs = machine::vm86_pop(machine, regs);
-    let real_ss = regs.stack_seg();
-    let real_sp = regs.sp32() as u16;
-    dos_trace!("[DPMI] ENTER AX={} ({}bit client) caller={:04X}:{:04X} psp={:04X} rm_ss:sp={:04X}:{:04X} ds={:04X} es={:04X}",
-        client_type, if client_type != 0 { 32 } else { 16 },
-        ret_cs, ret_ip, dos.current_psp, real_ss, real_sp, regs.ds as u16, regs.es as u16);
-
-    let (memory_owner, mem_start) = super::alloc_dll_dpmi_owner(machine);
-    let mut dpmi = DpmiState::new(memory_owner, mem_start);
-    machine.write::<u8>(dos_abi::DLL_DPMI_ACTIVE_ADDR as u64, 1);
-    machine.write::<u32>(dos_abi::DLL_DPMI_OWNER_ADDR as u64, memory_owner);
-    machine.write::<u32>(dos_abi::DLL_DPMI_MEM_START_ADDR as u64, mem_start);
-    dpmi.client_use32 = client_type != 0;
-    // 16-bit DPMI clients (Borland) issue INT 21 directly from PM with
-    // high-base PM selector buffers and rely on the host to handle them.
-    // PMDOS short-circuits INT 21 to a kernel handler that services the
-    // call with PM regs intact — see SLOT_PMDOS_INT21 docstring.
-    dos.pm_dos = !dpmi.client_use32;
-
-    // Set up initial LDT entries.
-    // Kernel slots (VECTOR_STUB, SPECIAL_STUB, LOW_MEM, IRQ_PM16/32_STACK) plus
-    // PSP_LDT_IDX reservation are already installed on `dos.ldt` by
-    // install_kernel_ldt_slots at thread init. Here we only write the three
-    // per-DPMI-client selectors: CS/DS/SS based on the caller's RM state.
-    //
-    // CS stays 16-bit: the return from mode switch is still 16-bit stub code.
-    // SS must be 32-bit for 32-bit clients so interrupts save/restore full ESP.
-    // DS/ES stay 16-bit (data segments don't affect stack width).
-    let use32 = client_type != 0;
-
-    // CS — code, base = ret_cs * 16 (caller's CS, not stub segment).
-    // Placed at LDT[16] (CWSDPMI's l_acode) — see CLIENT_CS_LDT_IDX docs.
-    let cs_base = (ret_cs as u32) * 16;
-    dos.ldt[CLIENT_CS_LDT_IDX] = make_code_desc_ex(cs_base, 0xFFFF, false);
-    dos.ldt_alloc[CLIENT_CS_LDT_IDX / 32] |= 1 << (CLIENT_CS_LDT_IDX % 32);
-
-    // DS — data, base = real-mode DS * 16, limit = 64K.
-    // Placed at LDT[17] (CWSDPMI's l_adata).
-    let ds_base = (regs.ds as u32) * 16;
-    dos.ldt[CLIENT_DS_LDT_IDX] = make_data_desc_ex(ds_base, 0xFFFF, false);
-    dos.ldt_alloc[CLIENT_DS_LDT_IDX / 32] |= 1 << (CLIENT_DS_LDT_IDX % 32);
-
-    // SS — stack, base = real_ss * 16, limit = 64K.
-    // 32-bit clients need B=1 so the CPU uses full ESP during interrupts.
-    // Placed at LDT[19] (CWSDPMI's l_aenv slot, repurposed — RetroOS doesn't
-    // separately allocate an env selector).
-    let ss_base = (real_ss as u32) * 16;
-    dos.ldt[CLIENT_SS_LDT_IDX] = make_data_desc_ex(ss_base, 0xFFFF, use32);
-    dos.ldt_alloc[CLIENT_SS_LDT_IDX / 32] |= 1 << (CLIENT_SS_LDT_IDX % 32);
-
-    let cs_sel = idx_to_sel(CLIENT_CS_LDT_IDX);
-    let ds_sel = idx_to_sel(CLIENT_DS_LDT_IDX);
-    let ss_sel = idx_to_sel(CLIENT_SS_LDT_IDX);
-
-    // Attach DPMI state to thread, then install the one-shot DPMI PSP
-    // view: LDT[18] (PSP_SEL) descriptor for the entering client's PSP,
-    // seed the PSP cache with (initial_psp, PSP_SEL), capture
-    // saved_rm_psp/saved_rm_env, and convert PSP[0x2C] from segment to
-    // selector per §4.1. `dos.current_psp` stays as the segment value
-    // (pure DOS state).
+/// Attach per-thread `DpmiState` after Ring-3 `DOS.DLL` (`dos_dpmi_enter`) has
+/// installed `LDT[16..19]`, converted `PSP[0x2C]`, seeded `DLL_PSP_CACHE_ADDR`,
+/// and populated `PM_VECTORS`. Enables `VIF` so the client starts with virtual
+/// interrupts enabled.
+pub(in crate::kernel::dos) fn activate_from_dll<A: crate::Core>(
+    machine: &mut A,
+    dos: &mut thread::DosState<A>,
+    regs: &mut Regs,
+) {
+    let ptr = (regs.rcx as u32) as u64;
+    let owner = machine.read::<u32>(ptr);
+    let mem_start = machine.read::<u32>(ptr + 4);
+    let use32 = machine.read::<u32>(ptr + 8) != 0;
+    let psp_env = machine.read::<u32>(ptr + 12);
+    let env_ldt_idx = machine.read::<u32>(ptr + 16) as usize;
+    let mut dpmi = DpmiState::new(owner, mem_start);
+    dpmi.client_use32 = use32;
+    dpmi.saved_rm_psp = (psp_env & 0xFFFF) as u16;
+    dpmi.saved_rm_env = (psp_env >> 16) as u16;
+    dpmi.env_ldt_idx = env_ldt_idx;
+    dos.pm_dos = !use32;
     dos.dpmi = Some(Box::new(dpmi));
-    install_dpmi_psp_view(machine, dos);
-    super::dosabi::set_dpmi_client_use32(machine, use32);
-
-    if dos.pm_dos {
-        super::dosabi::write_pm_vector(
-            machine,
-            0x21,
-            super::mode_transitions::DPMI_CODE_SEL,
-            super::dosabi::dpmi_chain_off(0x21).unwrap(),
-        );
-    }
-
-    super::dosabi::write_pm_vector(
-        machine,
-        0x33,
-        super::mode_transitions::ROM_SEL,
-        dos::ControlSlot::PmdosInt33.offset() as u32,
-    );
-
-    super::dosabi::write_pm_vector(
-        machine,
-        0x10,
-        super::mode_transitions::ROM_SEL,
-        dos::ControlSlot::PmdosInt10.offset() as u32,
-    );
-
-    // No arch_load_ldt here: `dos.ldt` is a fixed per-thread buffer allocated
-    // at thread init, and the context switch into this thread already pointed
-    // LDTR at it. Mutations to `dos.ldt[CLIENT_CS/DS/SS]` are visible to the
-    // CPU without reloading.
-
-    // Trace non-empty low LDT slots for clients that derive paragraphs from descriptor bases.
-    for i in 1..8 {
-        let d = dos.ldt[i];
-        if d != 0 {
-            dos_trace!("[DPMI] INIT_LDT idx={} sel={:04X} base={:08X} raw={:016X}",
-                i, idx_to_sel(i), desc_base(d), d);
-        }
-    }
-
-    regs.frame.rflags &= !(eflags::VM_FLAG as u64);
     regs.frame.rflags |= eflags::VIF_FLAG as u64;
-    regs.frame.cs = cs_sel as u64;
-    regs.frame.rip = ret_ip as u64;
-    regs.frame.ss = ss_sel as u64;
-    regs.frame.rsp = real_sp as u64;
-    regs.ds = ds_sel as u64;
-    regs.es = PSP_SEL as u64;
-    regs.fs = 0;
-    regs.gs = 0;
-    dos_trace!("[DPMI] ENTER -> pm cs:eip={:04X}:{:08X} ss:esp={:04X}:{:08X} ds={:04X} es={:04X}",
-        regs.code_seg(), regs.ip32(), regs.stack_seg(), regs.sp32(),
-        regs.ds as u16, regs.es as u16);
-    // Client CS/DS/SS descriptors were written into the LDT above — the backend
-    // must re-materialize its descriptor tables before the next entry.
-    machine.on_ldt_changed();
+    regs.rax = 0;
 }
 
 // PM #GP monitor lives in `arch/monitor.rs`. The arch decoder handles

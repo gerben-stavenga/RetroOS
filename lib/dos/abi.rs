@@ -81,6 +81,8 @@ pub const DLL_DPMI_OWNER_ADDR: u32 = DOS_DLL_DATA_BASE + 0x34;
 pub const DLL_DPMI_MEM_START_ADDR: u32 = DOS_DLL_DATA_BASE + 0x38;
 /// Optional XMS AH=08h reporting cap in KB (0 = default `u16::MAX`, `32767` for Aladdin).
 pub const DLL_XMS_REPORT_LIMIT_ADDR: u32 = DOS_DLL_DATA_BASE + 0x3C;
+/// Last child process exit status (`INT 21h AH=4Dh`: AH=term type, AL=exit code).
+pub const DLL_LAST_CHILD_STATUS_ADDR: u32 = DOS_DLL_DATA_BASE + 0x3E;
 /// Pre-encoded 32-byte DOS country table for the active locale (`0xBF80_0040..0xBF80_005F`).
 pub const DLL_COUNTRY_DATA_ADDR: u32 = DOS_DLL_DATA_BASE + 0x40;
 /// Protected-mode PSP segment → LDT selector cache (`0xBF80_0080..0xBF80_00BF`).
@@ -197,6 +199,7 @@ pub const ROM_TOGGLE_VM86_OFF: u32 = 0xB804;
 pub const ROM_RAW_PM_TO_RM_OFF: u32 = 0xB808;
 pub const ROM_RAW_RM_TO_PM_OFF: u32 = 0xB840;
 pub const ROM_RM_CALL_16_OFF: u32 = 0xB880;
+pub const ROM_VM86_DPMI_ENTER_OFF: u16 = 0xB968;
 pub const ROM_VM86_XMS_OFF: u16 = 0xB970;
 pub const ROM_VM86_INT67_OFF: u16 = 0xB978;
 pub const ROM_VM86_INT21_OFF: u16 = 0xB980;
@@ -207,7 +210,9 @@ pub const ROM_CB_STRIDE: u16 = 8;
 pub const ROM_CB_RET_16_OFF: u32 = 0xBA80;
 pub const ROM_VEC_OFF: u16 = 0xFE70;
 pub const ROM_CTRL_XMS_OFF: u16 = 0xFF70;
-pub const ROM_CTRL_DPMI_ENTRY_OFF: u16 = 0xFF71;
+pub const ROM_CTRL_PMDOS_INT10_OFF: u32 = 0xFF8A;
+pub const ROM_CTRL_PMDOS_INT33_OFF: u32 = 0xFF8B;
+pub const DLL_CHAIN_INT21_OFF: u32 = 0x0830;
 
 /// Branchless Gregorian Y/M/D → days since 1970-01-01.
 pub fn epoch_days(year: u32, month: u32, day: u32) -> u32 {

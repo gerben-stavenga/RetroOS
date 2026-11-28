@@ -15,10 +15,11 @@ use dos_abi::{
 };
 
 use crate::{
-    EFLAGS_CF, EMS_DEVICE_HANDLE, SYS_CHMOD, SYS_CLOSE, SYS_GETDENTS, SYS_MKDIR, SYS_MMAP,
-    SYS_OPEN, SYS_RENAME, SYS_RMDIR, SYS_STAT, SYS_STATFS, SYS_UNLINK, errno_to_dos, flat_read_u8,
-    flat_read_u16, flat_read_u32, flat_write_u8, flat_write_u16, flat_write_u32,
-    local_unix_to_dos_datetime, os_syscall3, os_syscall5, psp_set_jft, sel_read_u8, sel_write_u8,
+    EFLAGS_CF, EMS_DEVICE_HANDLE, SYS_CHMOD, SYS_CLOSE, SYS_GETDENTS, SYS_LSEEK, SYS_MKDIR,
+    SYS_MMAP, SYS_OPEN, SYS_READ, SYS_RENAME, SYS_RMDIR, SYS_STAT, SYS_STATFS, SYS_UNLINK,
+    errno_to_dos, flat_read_u8, flat_read_u16, flat_read_u32, flat_write_u8, flat_write_u16,
+    flat_write_u32, local_unix_to_dos_datetime, os_syscall3, os_syscall5, psp_set_jft,
+    sel_read_u8, sel_write_u8,
 };
 
 const O_CREAT: u32 = 0o100;
@@ -1875,6 +1876,132 @@ pub(crate) fn handle_int21_dfs(
                     *flags |= EFLAGS_CF;
                 }
             }
+            true
+        }
+        // AH=4Bh AL=03h: Load Overlay (DS:(E)DX=path, ES:(E)BX=[load_seg, reloc_factor]).
+        0x4B if (*eax & 0xFF) == 0x03 => {
+            let mut raw = [0u8; 128];
+            let len = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw);
+            let (load_seg, reloc_factor) = if is_vm86 {
+                let pb = ((*es as u32) << 4).wrapping_add(*ebx & 0xFFFF);
+                (unsafe { flat_read_u16(pb) }, unsafe { flat_read_u16(pb + 2) })
+            } else {
+                let pb = if use32 { *ebx } else { *ebx & 0xFFFF };
+                let r16 = |off: u32| -> u16 {
+                    let lo = unsafe { sel_read_u8(*es, off) } as u16;
+                    let hi = unsafe { sel_read_u8(*es, off.wrapping_add(1)) } as u16;
+                    lo | (hi << 8)
+                };
+                (r16(pb), r16(pb.wrapping_add(2)))
+            };
+
+            let mut abs = [0u8; 128];
+            let mut vfs = [0u8; 256];
+            let fd = if len == 0 {
+                -1
+            } else if let Ok(alen) = resolve_dos_path(&raw[..len], &mut abs) {
+                if let Ok((vlen, _)) = to_vfs_path(&abs[..alen], false, &mut vfs) {
+                    os_syscall5(SYS_OPEN, vfs.as_ptr() as u32, vlen as u32, 0, 0, 0)
+                } else {
+                    -1
+                }
+            } else {
+                -1
+            };
+            if fd < 0 {
+                *eax = (*eax & !0xFFFF) | 2;
+                *flags |= EFLAGS_CF;
+                return true;
+            }
+            let size = os_syscall3(SYS_LSEEK, fd as u32, 0, 2);
+            if size <= 0 {
+                let _ = os_syscall3(SYS_CLOSE, fd as u32, 0, 0);
+                *eax = (*eax & !0xFFFF) | 2;
+                *flags |= EFLAGS_CF;
+                return true;
+            }
+            let size = size as u32;
+            let _ = os_syscall3(SYS_LSEEK, fd as u32, 0, 0);
+
+            let mut hdr = [0u8; 28];
+            let want_hdr = size.min(28);
+            let got_hdr = os_syscall3(SYS_READ, fd as u32, hdr.as_mut_ptr() as u32, want_hdr);
+            if got_hdr < want_hdr as i32 {
+                let _ = os_syscall3(SYS_CLOSE, fd as u32, 0, 0);
+                *eax = (*eax & !0xFFFF) | 11;
+                *flags |= EFLAGS_CF;
+                return true;
+            }
+
+            let load_base = (load_seg as u32) << 4;
+            let is_mz = size >= 28 && ((hdr[0] == b'M' && hdr[1] == b'Z') || (hdr[0] == b'Z' && hdr[1] == b'M'));
+            if is_mz {
+                let w = |off: usize| u16::from_le_bytes([hdr[off], hdr[off + 1]]);
+                let last_page_bytes = w(0x02) as u32;
+                let total_pages = w(0x04) as u32;
+                let reloc_count = w(0x06) as u32;
+                let header_paragraphs = w(0x08) as u32;
+                let reloc_offset = w(0x18) as u32;
+                let file_size = if last_page_bytes == 0 {
+                    total_pages.saturating_mul(512)
+                } else {
+                    total_pages.saturating_sub(1).saturating_mul(512).saturating_add(last_page_bytes)
+                };
+                let header_size = header_paragraphs.saturating_mul(16);
+                let load_size = file_size.saturating_sub(header_size);
+                let reloc_end = reloc_offset.saturating_add(reloc_count.saturating_mul(4));
+                if header_size > size || load_size > size - header_size || reloc_end > size {
+                    let _ = os_syscall3(SYS_CLOSE, fd as u32, 0, 0);
+                    *eax = (*eax & !0xFFFF) | 11;
+                    *flags |= EFLAGS_CF;
+                    return true;
+                }
+                let _ = os_syscall3(SYS_LSEEK, fd as u32, header_size, 0);
+                let mut done = 0u32;
+                while done < load_size {
+                    let rc = os_syscall3(SYS_READ, fd as u32, load_base.wrapping_add(done), load_size - done);
+                    if rc <= 0 {
+                        break;
+                    }
+                    done += rc as u32;
+                }
+                if reloc_count > 0 {
+                    let _ = os_syscall3(SYS_LSEEK, fd as u32, reloc_offset, 0);
+                    let mut rem = reloc_count;
+                    let mut rbuf = [0u8; 256];
+                    while rem > 0 {
+                        let batch = rem.min(64);
+                        let bytes = batch * 4;
+                        let rc = os_syscall3(SYS_READ, fd as u32, rbuf.as_mut_ptr() as u32, bytes);
+                        if rc < bytes as i32 {
+                            break;
+                        }
+                        for i in 0..(batch as usize) {
+                            let off = u16::from_le_bytes([rbuf[i * 4], rbuf[i * 4 + 1]]) as u32;
+                            let seg = u16::from_le_bytes([rbuf[i * 4 + 2], rbuf[i * 4 + 3]]) as u32;
+                            let a = load_base.wrapping_add((seg << 4) + off);
+                            let v = unsafe { flat_read_u16(a) };
+                            unsafe { flat_write_u16(a, v.wrapping_add(reloc_factor)) };
+                        }
+                        rem -= batch;
+                    }
+                }
+            } else {
+                for i in 0..(want_hdr as usize) {
+                    unsafe { flat_write_u8(load_base.wrapping_add(i as u32), hdr[i]) };
+                }
+                let mut done = want_hdr;
+                while done < size {
+                    let rc = os_syscall3(SYS_READ, fd as u32, load_base.wrapping_add(done), size - done);
+                    if rc <= 0 {
+                        break;
+                    }
+                    done += rc as u32;
+                }
+            }
+
+            let _ = os_syscall3(SYS_CLOSE, fd as u32, 0, 0);
+            *flags &= !EFLAGS_CF;
             true
         }
         _ => false,

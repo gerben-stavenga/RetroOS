@@ -23,19 +23,20 @@ mod lfn;
 use core::arch::{asm, naked_asm};
 use dos_abi::{
     DLL_ALLOC_STRATEGY_ADDR, DLL_CB_DEPTH_ADDR, DLL_CB_RET_OFF, DLL_CB_STACK_ADDR,
-    DLL_CB_TABLE_ADDR, DLL_CDROM_HEADER_ADDR, DLL_CODEPAGE_ADDR, DLL_COUNTRY_DATA_ADDR,
-    DLL_COUNTRY_ID_ADDR, DLL_CURRENT_PSP_ADDR, DLL_DTA_ADDR, DLL_EXC_CTX_ADDR,
-    DLL_EXC_RET_V09_OFF, DLL_EXC_RET_V10_OFF, DLL_EXC_VECTORS_ADDR,
-    DLL_HAS_EXEC_PARENT_ADDR, DLL_INDOS_FLAG_ADDR, DLL_LOL_ADDR, DLL_OEM_CODEPAGE_ADDR,
+    DLL_CB_TABLE_ADDR, DLL_CDROM_HEADER_ADDR, DLL_CHAIN_INT21_OFF, DLL_CODEPAGE_ADDR,
+    DLL_COUNTRY_DATA_ADDR, DLL_COUNTRY_ID_ADDR, DLL_CURRENT_PSP_ADDR, DLL_DPMI_ACTIVE_ADDR,
+    DLL_DPMI_MEM_START_ADDR, DLL_DPMI_OWNER_ADDR, DLL_DTA_ADDR, DLL_EXC_CTX_ADDR,
+    DLL_EXC_RET_V09_OFF, DLL_EXC_RET_V10_OFF, DLL_EXC_VECTORS_ADDR, DLL_HAS_EXEC_PARENT_ADDR,
+    DLL_INDOS_FLAG_ADDR, DLL_LAST_CHILD_STATUS_ADDR, DLL_LOL_ADDR, DLL_OEM_CODEPAGE_ADDR,
     DLL_PM_EXC_VECTORS_ADDR, DLL_PSP_CACHE_ADDR, DLL_PSP_CACHE_SLOTS,
     DLL_RETF32_OFF as DPMI_RETF32_OFF, DLL_RM_EXC_VECTORS_ADDR, DLL_SP_ADDR, DLL_UMB_LINK_ADDR,
     DLL_VERIFY_FLAG_ADDR, DPMI_ACTIVE_FRAME, DPMI_CLIENT_USE32, DPMI_FORCED_TF, DPMI_JMP_OFF,
     DPMI_JMP_SEL, DPMI_RM_SP, DPMI_TOGGLE_STACK_TOP, FAST_FILE_MAX, FAST_FILE_TABLE,
     HOST_STACK_PM16_SEL, HOST_STACK_PM32_SEL, LOW_MEM_SEL, MAX_CALLBACKS, PM_VECTORS,
-    ROM_CB_BASE_OFF, ROM_CB_RET_16_OFF, ROM_CB_STRIDE, ROM_CTRL_DPMI_ENTRY_OFF,
-    ROM_FROM_DLL_16_OFF, ROM_RAW_PM_TO_RM_OFF, ROM_RAW_RM_TO_PM_OFF, ROM_RETF16_OFF,
-    ROM_RM_CALL_16_OFF, ROM_SEG, ROM_SEL, ROM_VEC_OFF, ROM_VM86_XMS_OFF, USER_CS, USER_DS,
-    USER_INT_SEL,
+    ROM_CB_BASE_OFF, ROM_CB_RET_16_OFF, ROM_CB_STRIDE, ROM_CTRL_PMDOS_INT10_OFF,
+    ROM_CTRL_PMDOS_INT33_OFF, ROM_FROM_DLL_16_OFF, ROM_RAW_PM_TO_RM_OFF, ROM_RAW_RM_TO_PM_OFF,
+    ROM_RETF16_OFF, ROM_RM_CALL_16_OFF, ROM_SEG, ROM_SEL, ROM_VEC_OFF, ROM_VM86_DPMI_ENTER_OFF,
+    ROM_VM86_XMS_OFF, USER_CS, USER_DS, USER_INT_SEL,
 };
 
 struct FlatMcbMem;
@@ -978,15 +979,17 @@ unsafe extern "C" fn dos_vm86_32() {
         "sub eax, 16",
         "mov dword ptr [{dll_sp}], eax",
         "mov esp, eax",
-        "mov dword ptr [esp + 8], edx",
-        "mov dword ptr [esp + 12], ebx",
+        "mov dword ptr [esp + 4], edx",
+        "mov dword ptr [esp + 8], ebx",
         "shl edx, 4",
         "add edx, ebx",
         "mov dword ptr [esp], edx",
         "cld",
         "call {dispatch}",
-        "mov edx, dword ptr [esp + 8]",
-        "mov ebx, dword ptr [esp + 12]",
+        "cmp eax, 0xFFFFFFFF",
+        "je 1f",
+        "mov edx, dword ptr [esp + 4]",
+        "mov ebx, dword ptr [esp + 8]",
         "lea ecx, [esp + 16]",
         "mov dword ptr [{dll_sp}], ecx",
         "mov cx, {low_mem_sel}",
@@ -994,6 +997,36 @@ unsafe extern "C" fn dos_vm86_32() {
         "mov esp, {toggle_top}",
         "push {rom_sel}",
         "push {rm_from_dll}",
+        "retf",
+        "1:",
+        // DPMI entry completed in Ring 3: switch directly to the PM client!
+        "mov ebp, dword ptr [esp]",
+        "lea ecx, [esp + 16]",
+        "mov dword ptr [{dll_sp}], ecx",
+        "movzx eax, word ptr [ebp + 44]",  // ret_ip
+        "movzx ecx, word ptr [ebp + 42]",  // real_sp
+        "mov dx, word ptr [ebp + 40]",     // CLIENT_SS_SEL (0x9F)
+        "mov ss, dx",
+        "mov esp, ecx",
+        "push 0x87",                       // CLIENT_CS_SEL (LDT[16])
+        "push eax",                        // ret_ip
+        "mov edi, dword ptr ds:[ebp + 8]",
+        "mov esi, dword ptr ds:[ebp + 12]",
+        "mov ebx, dword ptr ds:[ebp + 24]",
+        "mov edx, dword ptr ds:[ebp + 28]",
+        "mov ecx, dword ptr ds:[ebp + 32]",
+        "mov eax, dword ptr ds:[ebp + 36]",
+        "mov ebp, dword ptr ds:[ebp + 16]",
+        "push eax",
+        "mov ax, 0x97",                    // PSP_SEL (LDT[18])
+        "mov es, ax",
+        "xor ax, ax",
+        "mov fs, ax",
+        "mov gs, ax",
+        "mov ax, 0x8F",                    // CLIENT_DS_SEL (LDT[17])
+        "mov ds, ax",
+        "pop eax",
+        "clc",
         "retf",
         dll_sp = const DLL_SP_ADDR,
         dispatch = sym dos_vm86_dispatch,
@@ -1530,7 +1563,7 @@ fn dpmi_install_check(
     *edx = (*edx & !0xFFFF) | 0x005A;
     *esi &= !0xFFFF;
     *es = ROM_SEG;
-    *edi = (*edi & !0xFFFF) | ROM_CTRL_DPMI_ENTRY_OFF as u32;
+    *edi = (*edi & !0xFFFF) | ROM_VM86_DPMI_ENTER_OFF as u32;
 }
 
 /// Complete Ring-3 `INT 2Fh` multiplex handler (MSCDEX, DPMI, XMS) shared by
@@ -1620,13 +1653,13 @@ fn handle_int2f(
 }
 
 const SYS_EXIT: u32 = 1;
-const SYS_READ: u32 = 3;
+pub(crate) const SYS_READ: u32 = 3;
 const SYS_WRITE: u32 = 4;
 pub(crate) const SYS_OPEN: u32 = 5;
 pub(crate) const SYS_CLOSE: u32 = 6;
 pub(crate) const SYS_UNLINK: u32 = 10;
 pub(crate) const SYS_CHMOD: u32 = 15;
-const SYS_LSEEK: u32 = 19;
+pub(crate) const SYS_LSEEK: u32 = 19;
 pub(crate) const SYS_RENAME: u32 = 38;
 pub(crate) const SYS_MKDIR: u32 = 39;
 pub(crate) const SYS_RMDIR: u32 = 40;
@@ -2630,6 +2663,13 @@ fn handle_dos_int21(
             let _ = os_syscall3(SYS_EXIT, status, 0, 0);
             true
         }
+        // AH=4Dh: Get return code of last child process (0 traps!).
+        0x4D => {
+            let status = unsafe { flat_read_u16(DLL_LAST_CHILD_STATUS_ADDR) };
+            *eax = (*eax & !0xFFFF) | status as u32;
+            *flags &= !EFLAGS_CF;
+            true
+        }
         // AH=38h: Get country info (current country in Ring 3, 0 traps!).
         0x38 => {
             if (*edx & 0xFFFF) == 0xFFFF {
@@ -3047,11 +3087,107 @@ fn handle_dos_int21(
     }
 }
 
+fn make_desc_ex(base: u32, limit: u32, access: u8, big: bool) -> u64 {
+    let mut d: u64 = (limit & 0xFFFF) as u64;
+    d |= ((base & 0xFFFF) as u64) << 16;
+    d |= (((base >> 16) & 0xFF) as u64) << 32;
+    d |= (access as u64) << 40;
+    d |= (((limit >> 16) & 0x0F) as u64) << 48;
+    if big {
+        d |= 1u64 << 54;
+    }
+    d |= (((base >> 24) & 0xFF) as u64) << 56;
+    d
+}
+
+/// Complete Ring-3 DPMI mode-switch entry (`CALL FAR F000:B968` from VM86).
+fn dos_dpmi_enter(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32) -> u32 {
+    const CLIENT_CS_LDT_IDX: u32 = 16;
+    const CLIENT_DS_LDT_IDX: u32 = 17;
+    const PSP_LDT_IDX: u32 = 18;
+    const CLIENT_SS_LDT_IDX: u32 = 19;
+    const PSP_SEL: u16 = ((PSP_LDT_IDX as u16) << 3) | 7;
+    const CLIENT_SS_SEL: u16 = ((CLIENT_SS_LDT_IDX as u16) << 3) | 7;
+
+    let use32 = (frame.eax & 0xFFFF) != 0;
+    let ret_cs = frame.cs;
+    let real_ss = (rm_ss & 0xFFFF) as u16;
+    let real_sp = (rm_sp as u16).wrapping_add(48);
+    let rm_ds = frame.ds;
+    let rm_psp = unsafe { flat_read_u16(DLL_CURRENT_PSP_ADDR) };
+
+    let (owner, mem_start) = extmem::alloc_dpmi_owner();
+    unsafe {
+        flat_write_u8(DLL_DPMI_ACTIVE_ADDR, 1);
+        flat_write_u32(DLL_DPMI_OWNER_ADDR, owner);
+        flat_write_u32(DLL_DPMI_MEM_START_ADDR, mem_start);
+        flat_write_u8(DPMI_CLIENT_USE32, u8::from(use32));
+    }
+
+    // Install initial CWSDPMI-layout client descriptors at LDT[16..19].
+    let _ = ldt_write_idx(CLIENT_CS_LDT_IDX, make_desc_ex((ret_cs as u32) << 4, 0xFFFF, 0xFA, false));
+    let _ = ldt_write_idx(CLIENT_DS_LDT_IDX, make_desc_ex((rm_ds as u32) << 4, 0xFFFF, 0xF2, false));
+    let psp_base = (rm_psp as u32) << 4;
+    let _ = ldt_write_idx(PSP_LDT_IDX, make_desc_ex(psp_base, 0xFFFF, 0xF2, false));
+    let _ = ldt_write_idx(CLIENT_SS_LDT_IDX, make_desc_ex((real_ss as u32) << 4, 0xFFFF, 0xF2, use32));
+
+    // Seed Ring-3 PSP cache with (rm_psp, PSP_SEL).
+    for i in 0..DLL_PSP_CACHE_SLOTS {
+        unsafe { flat_write_u32(DLL_PSP_CACHE_ADDR + (i as u32) * 4, 0) };
+    }
+    unsafe {
+        flat_write_u16(DLL_PSP_CACHE_ADDR, rm_psp);
+        flat_write_u16(DLL_PSP_CACHE_ADDR + 2, PSP_SEL);
+    }
+
+    // One-shot DPMI 4.1 conversion of PSP[0x2C] env segment -> LDT selector.
+    let env_seg = unsafe { flat_read_u16(psp_base + 0x2C) };
+    let mut env_ldt_idx = 0u32;
+    if env_seg != 0 {
+        let env_desc = make_desc_ex((env_seg as u32) << 4, 0xFFFF, 0xF2, false);
+        if let Some(idx) = ldt_alloc_range(1, env_desc) {
+            let env_sel = ((idx << 3) | 7) as u16;
+            unsafe { flat_write_u16(psp_base + 0x2C, env_sel) };
+            env_ldt_idx = idx;
+        }
+    }
+
+    // Install PM_VECTORS for 16-bit PMDOS INT 21h and INT 10h/33h stubs.
+    unsafe {
+        if !use32 {
+            flat_write_u32(PM_VECTORS + 0x21 * 8, DLL_CHAIN_INT21_OFF);
+            flat_write_u16(PM_VECTORS + 0x21 * 8 + 4, USER_INT_SEL);
+        }
+        flat_write_u32(PM_VECTORS + 0x33 * 8, ROM_CTRL_PMDOS_INT33_OFF);
+        flat_write_u16(PM_VECTORS + 0x33 * 8 + 4, ROM_SEL);
+        flat_write_u32(PM_VECTORS + 0x10 * 8, ROM_CTRL_PMDOS_INT10_OFF);
+        flat_write_u16(PM_VECTORS + 0x10 * 8 + 4, ROM_SEL);
+    }
+
+    // Attach kernel DpmiState (for Ring-0 VIF + pm_dos + saved_rm_psp/env) and set VIF=1.
+    let args: [u32; 5] = [
+        owner,
+        mem_start,
+        u32::from(use32),
+        (rm_psp as u32) | ((env_seg as u32) << 16),
+        env_ldt_idx,
+    ];
+    let _ = os_syscall3(SYS_MODIFY_LDT, 4, args.as_ptr() as u32, 0);
+
+    // Pack CLIENT_SS_SEL (low 16) and real_sp (high 16) into `frame.vector` for `dos_vm86_32`.
+    frame.vector = (CLIENT_SS_SEL as u32) | ((real_sp as u32) << 16);
+    0xFFFF_FFFF
+}
+
 /// Rust dispatcher for VM86 software interrupts bridged via `rm_to_dll_16`.
-/// Returns `0` if handled in Ring 3, or `ROM_VEC_OFF + vec` to fall back to kernel.
+/// Returns `0` if handled in Ring 3, `1` for RETF, `0xFFFF_FFFF` for DPMI enter,
+/// or `ROM_VEC_OFF + vec` to fall back to kernel.
 #[unsafe(no_mangle)]
-extern "C" fn dos_vm86_dispatch(frame: &mut TrapFrame16) -> u32 {
+extern "C" fn dos_vm86_dispatch(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32) -> u32 {
     let vec = (frame.vector & 0xFF) as u8;
+    if vec == 0xFD {
+        return dos_dpmi_enter(frame, rm_ss, rm_sp);
+    }
     if vec == 0xFE {
         // XMS 3.0 FAR CALL entry (`ROM_VM86_XMS_OFF`). Return `1` -> `retf`.
         let mut eax = frame.eax;

@@ -14,18 +14,6 @@ pub(in crate::kernel::dos) const LOW_MEM_SEL: u16 = ((LOW_MEM_LDT_IDX as u16) <<
 /// LDT[20] (sel 0xA7) — same as CWSDPMI.
 pub(super) const PSP_LDT_IDX: usize = 18;
 
-/// Selector value for PSP_LDT_IDX (TI=1, RPL=3).
-pub(in crate::kernel::dos) const PSP_SEL: u16 = ((PSP_LDT_IDX as u16) << 3) | 4 | 3;
-
-/// LDT indices for the client's initial CS/DS/SS. Matches CWSDPMI's
-/// l_acode=16, l_adata=17, l_apsp=18 layout. SS lives at l_aenv=19 (CWSDPMI
-/// uses that slot for the env pointer; RetroOS allocates the env selector
-/// dynamically). LDT[1..15] stays null so DOS/4GW's "lar probe" sees the
-/// CWSDPMI-shaped empty range.
-pub(super) const CLIENT_CS_LDT_IDX: usize = 16;
-pub(super) const CLIENT_DS_LDT_IDX: usize = 17;
-pub(super) const CLIENT_SS_LDT_IDX: usize = 19;
-
 /// Per-thread DPMI state (heap-allocated, attached to Thread.dpmi).
 /// The LDT and `pm_vectors` live on `DosState` — always allocated at thread
 /// init — so DPMI entry/exit doesn't have to (re)allocate them. See

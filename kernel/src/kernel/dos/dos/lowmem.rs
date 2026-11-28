@@ -348,17 +348,6 @@ pub(crate) fn read_pm_vector<A: crate::Core>(machine: &A, vector: u8) -> (u16, u
     (sel, off)
 }
 
-/// Write `(sel, off)` for PM interrupt `vector` into `LowMem::pm_vectors`.
-pub(crate) fn write_pm_vector<A: crate::Core>(
-    machine: &mut A,
-    vector: u8,
-    sel: u16,
-    off: u32,
-) {
-    let addr = LOW_MEM_BASE as u64 + (vector as u64) * 8;
-    machine.write::<PmVectorEntry>(addr, PmVectorEntry { off, sel, _pad: 0 });
-}
-
 /// Snapshot all 256 PM interrupt vectors from `LowMem::pm_vectors` (on EXEC).
 pub(crate) fn read_all_pm_vectors<A: crate::Core>(machine: &A) -> [(u16, u32); 256] {
     let mut out = [(0u16, 0u32); 256];

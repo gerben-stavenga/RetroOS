@@ -134,6 +134,11 @@ rm_call_ret_16:
     dw  DLL_RM_CALL_DONE_OFF
     dw  USER_INT_SEL
 
+    ORG 0B968h
+rm_vm86_dpmi_enter:
+    db  66h, 6Ah, 0FDh     ; push dword 0FDh (DPMI entry)
+    jmp short rm_to_dll_16
+
     ORG 0B970h
 rm_vm86_xms:
     db  66h, 6Ah, 0FEh     ; push dword 0FEh

@@ -326,6 +326,7 @@ impl<A: crate::Core> DosState<A> {
         self.pc.vga.resume_vram(machine);
         machine.load_ldt(&self.ldt[..]);
         planar::install(machine, &self.pc.vga);
+        machine.write::<u16>(dos_abi::DLL_LAST_CHILD_STATUS_ADDR as u64, self.last_child_exit_status);
     }
 
     /// Called when the thread loses focus. Snapshots the VGA framebuffer +
@@ -941,6 +942,10 @@ fn handle_event_inner<A: crate::Core>(
                         return dpmi::sigreturn(machine, dos, regs);
                     }
                     if regs.rax as u32 == crate::kernel::os_syscall::SYS_MODIFY_LDT {
+                        if regs.rbx as u32 == 4 {
+                            dpmi::activate_from_dll(machine, dos, regs);
+                            return thread::KernelAction::Done;
+                        }
                         let view = crate::kernel::os_syscall::LdtView {
                             ldt: &mut dos.ldt[..],
                             alloc: &mut dos.ldt_alloc[..],
@@ -1988,18 +1993,6 @@ fn log_pm_ud<A: crate::Core>(machine: &mut A, dos: &thread::DosState<A>, regs: &
 
 pub use dfs::{configure_drive, reset_configured_drives};
 pub(crate) use dos::read_pm_vector;
-
-/// Allocate a fresh DPMI owner ID and MiB-aligned `mem_start` in `DOS.DLL`'s
-/// Ring-3 extended-memory header (`DLL_EXTMEM_ADDR`).
-pub(in crate::kernel::dos) fn alloc_dll_dpmi_owner<A: crate::Core>(machine: &mut A) -> (u32, u32) {
-    let base = dos_abi::DLL_EXTMEM_ADDR as u64;
-    let next = machine.read::<u32>(base).max(3);
-    let hw = machine.read::<u32>(base + 4).max(dos_abi::EXTMEM_GENERAL_BASE);
-    let start = hw.checked_add(0x000F_FFFF).map(|n| n & !0x000F_FFFF).unwrap_or(dos_abi::EXTMEM_GENERAL_LIMIT);
-    machine.write::<u32>(base, next.wrapping_add(1).max(3));
-    machine.write::<u32>(base + 4, start);
-    (next, start)
-}
 
 /// Release all Ring-3 extended-memory blocks belonging to `owner` (used on
 /// nested `EXEC` return).

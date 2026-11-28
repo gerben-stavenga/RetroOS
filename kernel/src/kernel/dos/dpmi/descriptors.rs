@@ -1,11 +1,6 @@
 use super::*;
 use super::super::mode_transitions;
 
-/// Convert LDT index to selector (TI=1, RPL=3).
-pub(super) fn idx_to_sel(idx: usize) -> u16 {
-    ((idx as u16) << 3) | 4 | 3
-}
-
 /// Convert selector to LDT index.
 pub(super) fn sel_to_idx(sel: u16) -> usize {
     (sel >> 3) as usize
@@ -84,32 +79,6 @@ pub(in crate::kernel::dos) fn install_kernel_ldt_slots<A: crate::Core>(
     dos.ldt_alloc[PSP_LDT_IDX / 32] |= 1 << (PSP_LDT_IDX % 32);
 
     super::super::dosabi::reset_pm_vectors_mem(machine);
-}
-
-// ── LDT bitmap helpers — operate on the thread-wide `dos.ldt`/`ldt_alloc` ──
-//
-// Descriptor layout helpers live next to the LDT bitmap allocators because
-// both encode the DPMI host's selector policy (l_free == 16).
-
-/// Allocate an LDT selector. Returns index (16..LDT_ENTRIES) or None.
-/// Starts at 16 to match CWSDPMI's `l_free`, leaving LDT[1..15] null so
-/// DOS/4GW's `lar`-probe of low slots sees an empty range like CWSDPMI does.
-///
-/// Takes `ldt_alloc` as `&mut [u32]` (not `&mut DosState<A>`) so call sites that
-/// already hold `&mut dos.dpmi` can still invoke via disjoint field borrow:
-/// `alloc_ldt(&mut dos.ldt_alloc)`.
-pub(super) fn alloc_ldt(ldt_alloc: &mut [u32]) -> Option<usize> {
-    for idx in 16..LDT_ENTRIES {
-        let word = idx / 32;
-        let bit = idx % 32;
-        if ldt_alloc[word] & (1 << bit) == 0 {
-            ldt_alloc[word] |= 1 << bit;
-            dos_trace!("[DPMI] alloc_ldt -> idx={} sel={:04X}", idx, idx_to_sel(idx));
-            return Some(idx);
-        }
-    }
-    dos_trace!("[DPMI] alloc_ldt FAILED (LDT full)");
-    None
 }
 
 pub(super) fn ldt_is_allocated(ldt_alloc: &[u32], idx: usize) -> bool {

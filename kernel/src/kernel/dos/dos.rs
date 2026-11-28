@@ -16,7 +16,7 @@ mod lowmem;
 use arch_abi::eflags;
 use crate::Regs;
 use crate::kernel::thread;
-use crate::kernel::dos::{dpmi, machine, mode_transitions, seg_offset};
+use crate::kernel::dos::{machine, mode_transitions, seg_offset};
 use crate::kernel::dos::machine::{
     read_u16, set_vm86_cs, set_vm86_ip, vm86_cs, vm86_ip, vm86_pop, vm86_sp, vm86_ss,
     write_u16,
@@ -29,7 +29,7 @@ pub(crate) use self::lowmem::{
     ROM_HLT_OFF, ROM_IRET_OFF, ROM_SEG, ROM_VEC_COUNT, ROM_VEC_OFF, dpmi_chain_off,
     is_default_pm_vector, publish_dfs_to_dll, read_all_pm_vectors, read_pm_vector,
     reset_pm_vectors_mem, set_dpmi_client_use32, sync_dfs_from_dll, vbe_window_ptr,
-    vector_slot_off, write_all_pm_vectors, write_pm_vector,
+    vector_slot_off, write_all_pm_vectors,
 };
 #[allow(unused_imports)]
 pub(super) use self::exec::{Loaded, ParentRef, is_mz_exe, load_com, load_exe};
@@ -51,7 +51,7 @@ use self::lowmem::{country_upcase, publish_locale_to_dll};
 use self::mouse::int_33h;
 
 /// Minimal kernel fallback for the few INT 21h services that still require
-/// kernel process control (`00h`/`31h`/`4Bh`/`4Ch`/`4Dh`), non-default locale
+/// kernel process control (`00h`/`31h`/`4Bh`/`4Ch`), non-default locale
 /// lookup (`38h`), or VGA codepage font installation (`6602h`). Everything else
 /// is handled in Ring 3 by `DOS.DLL` + `BIOS.ROM`.
 fn int_21h<A: crate::Core>(
@@ -72,6 +72,7 @@ fn int_21h<A: crate::Core>(
                 && let Some(parent) = dos.exec_parent.take()
             {
                 dos.last_child_exit_status = u16::from(status);
+                machine.write::<u16>(dos_abi::DLL_LAST_CHILD_STATUS_ADDR as u64, dos.last_child_exit_status);
                 return exec_return(machine, kt, dos, regs, parent, /*preserve_pm_env=*/false);
             }
             if return_to_psp_parent(machine, dos, regs, u16::from(status), None) {
@@ -81,10 +82,6 @@ fn int_21h<A: crate::Core>(
         }
         0x31 => return terminate_resident(machine, kt, dos, regs, regs.rdx as u16),
         0x4B => return exec_program(machine, kt, dos, regs),
-        0x4D => {
-            regs.rax = (regs.rax & !0xFFFF) | dos.last_child_exit_status as u64;
-            return thread::KernelAction::Done;
-        }
         0x38 => 'country: {
             if regs.rdx as u16 == 0xffff { break 'country Some(1); }
             let country = match regs.rax as u8 { 0xff => regs.rbx as u16, n => u16::from(n) };
@@ -283,6 +280,7 @@ fn dispatch_kernel_syscall<A: crate::Core>(
                 && let Some(parent) = dos.exec_parent.take()
             {
                 dos.last_child_exit_status = 0x0000;
+                machine.write::<u16>(dos_abi::DLL_LAST_CHILD_STATUS_ADDR as u64, 0x0000);
                 return (exec_return(machine, kt, dos, regs, parent, /*preserve_pm_env=*/false), None);
             }
             if return_to_psp_parent(machine, dos, regs, 0, None) {
@@ -411,10 +409,6 @@ pub(super) fn rm_ctrl_dispatch<A: crate::Core>(
     let action = match slot {
         ControlSlot::Ipx => { super::ipx::api(machine, dos, regs); thread::KernelAction::Done }
         ControlSlot::IpxReturn => { super::ipx::callback_return(machine, dos, regs); thread::KernelAction::Done }
-        ControlSlot::DpmiEntry => {
-            dpmi::dpmi_enter(machine, dos, regs);
-            thread::KernelAction::Done
-        }
         ControlSlot::ResumeContinuation => {
             mode_transitions::resume_continuation_from_stub(machine, dos, regs);
             thread::KernelAction::Done

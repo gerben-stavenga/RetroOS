@@ -19,6 +19,22 @@ use crate::{
 };
 
 const PAGE: u32 = 4096;
+
+/// Allocate a fresh DPMI owner ID and MiB-aligned `mem_start` in `DLL_EXTMEM_ADDR`.
+pub(crate) fn alloc_dpmi_owner() -> (u32, u32) {
+    let base = DLL_EXTMEM_ADDR;
+    let next = unsafe { flat_read_u32(base) }.max(3);
+    let hw = unsafe { flat_read_u32(base + 4) }.max(EXTMEM_GENERAL_BASE);
+    let start = hw
+        .checked_add(0x000F_FFFF)
+        .map(|n| n & !0x000F_FFFF)
+        .unwrap_or(EXTMEM_GENERAL_LIMIT);
+    unsafe {
+        flat_write_u32(base, next.wrapping_add(1).max(3));
+        flat_write_u32(base + 4, start);
+    }
+    (next, start)
+}
 const HOST_RESERVE: usize = 1024 * 1024 / PAGE as usize;
 const CLIENT_PAGES: usize = 32 * 1024 * 1024 / PAGE as usize;
 const MAX_DPMI_BLOCKS: usize = 256;

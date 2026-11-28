@@ -170,16 +170,12 @@ pub(super) fn exec_replace<A: crate::Core>(
 /// drivers remain visible; standalone commands may fork into new threads.
 pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, dos: &mut thread::DosState<A>, regs: &mut Regs) -> thread::KernelAction {
     let al = regs.rax as u8;
-    match al {
-        0x00 => {}                                  // load & execute — fall through
-        0x03 => return exec_load_overlay(machine, kt, dos, regs),
-        // AL=01 (load only) and AL=02 (reserved) not implemented. Borland BC
-        // and Watcom tools use 00/03 exclusively; surface others so we notice.
-        _ => {
-            regs.rax = (regs.rax & !0xFFFF) | 1;
-            regs.set_flag32(eflags::CF_FLAG);
-            return thread::KernelAction::Done;
-        }
+    if al != 0x00 {
+        // AL=03 (load overlay) is handled in Ring 3 by `DOS.DLL`.
+        // AL=01 (load only) and AL=02 (reserved) are not implemented.
+        regs.rax = (regs.rax & !0xFFFF) | 1;
+        regs.set_flag32(eflags::CF_FLAG);
+        return thread::KernelAction::Done;
     }
 
     // Read ASCIIZ filename from DS:DX
@@ -413,93 +409,6 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
     regs.clear_flag32(eflags::CF_FLAG);
     // Children always start in VM86; PM parents resume through the dispatch tail.
     regs.frame.rflags |= eflags::VM_FLAG as u64;
-    thread::KernelAction::Done
-}
-
-/// DOS INT 21h/4B AL=03 — Load Overlay.
-/// Loads a program into caller-chosen memory. No PSP, no control transfer,
-/// no address-space changes. Parameter block at ES:BX:
-///   WORD 0: load_segment  — where the file image goes
-///   WORD 2: reloc_factor  — value added to each relocated word for MZ EXE
-/// For .COM / flat binaries the file is copied verbatim at load_seg:0.
-/// For MZ .EXE the load module is copied at load_seg:0 and each relocation
-/// entry gets `reloc_factor` added (NOT load_seg — the spec leaves it to
-/// the caller, e.g. Borland C passes the segment of the overlay frame).
-fn exec_load_overlay<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, dos: &mut thread::DosState<A>, regs: &mut Regs) -> thread::KernelAction {
-    // ASCIIZ filename at DS:DX
-    let addr = seg_offset(dos, regs, regs.ds as u16, regs.rdx as u32);
-    let mut filename = [0u8; 128];
-    let flen = read_asciiz(machine, addr, &mut filename);
-    let prog_name: &[u8] = &filename[..flen];
-
-    // Parameter block at ES:BX — two WORDs.
-    let pb = seg_offset(dos, regs, regs.es as u16, regs.rbx as u32);
-    let load_seg = machine.read::<u16>(pb as u64);
-    let reloc_factor = machine.read::<u16>((pb + 2) as u64);
-
-    let fd = dos_open_program(kt, dos, prog_name);
-    if fd < 0 {
-        regs.rax = (regs.rax & !0xFFFF) | 2;
-        regs.set_flag32(eflags::CF_FLAG);
-        return thread::KernelAction::Done;
-    }
-    let size = crate::kernel::vfs::seek(fd, 0, 2, &kt.fds);
-    if size <= 0 {
-        crate::kernel::vfs::close(fd, &mut kt.fds);
-        regs.rax = (regs.rax & !0xFFFF) | 2;
-        regs.set_flag32(eflags::CF_FLAG);
-        return thread::KernelAction::Done;
-    }
-    crate::kernel::vfs::seek(fd, 0, 0, &kt.fds);
-    let mut buf = alloc::vec![0u8; size as usize];
-    crate::kernel::vfs::read_raw(fd, &mut buf, &kt.fds);
-    crate::kernel::vfs::close(fd, &mut kt.fds);
-
-    let load_base = (load_seg as u32) << 4;
-    if is_mz_exe(&buf) {
-        let data = &buf[..];
-        let w = |off: usize| u16::from_le_bytes([data[off], data[off + 1]]);
-        let last_page_bytes = w(0x02) as u32;
-        let total_pages = w(0x04) as u32;
-        let reloc_count = w(0x06) as usize;
-        let header_paragraphs = w(0x08) as u32;
-        let reloc_offset = w(0x18) as usize;
-
-        let file_size = if last_page_bytes == 0 {
-            total_pages * 512
-        } else {
-            (total_pages - 1) * 512 + last_page_bytes
-        };
-        let header_size = header_paragraphs * 16;
-        let load_size = file_size.saturating_sub(header_size) as usize;
-        let reloc_end = reloc_offset + reloc_count * 4;
-
-        if header_size as usize > data.len()
-            || load_size > data.len() - header_size as usize
-            || reloc_end > data.len()
-        {
-            regs.rax = (regs.rax & !0xFFFF) | 11;
-            regs.set_flag32(eflags::CF_FLAG);
-            return thread::KernelAction::Done;
-        }
-
-        let img = &data[header_size as usize..header_size as usize + load_size];
-        machine.copy_to(load_base as u64, img);
-        // Apply relocations using caller's reloc_factor (not load_seg).
-        for i in 0..reloc_count {
-            let entry = reloc_offset + i * 4;
-            let off = w(entry) as u32;
-            let seg = w(entry + 2) as u32;
-            let a = (load_base + (seg << 4) + off) as usize;
-            let v: u16 = machine.read(a as u64);
-            machine.write::<u16>(a as u64, v.wrapping_add(reloc_factor));
-        }
-    } else {
-        // Raw / .COM: copy file verbatim at load_seg:0.
-        machine.copy_to(load_base as u64, &buf);
-    }
-
-    regs.clear_flag32(eflags::CF_FLAG);
     thread::KernelAction::Done
 }
 
@@ -913,6 +822,7 @@ pub(super) fn return_to_psp_parent<A: crate::Core>(
     dos.current_psp = child.parent_psp;
     machine.write::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64, child.parent_psp);
     dos.last_child_exit_status = status;
+    machine.write::<u16>(dos_abi::DLL_LAST_CHILD_STATUS_ADDR as u64, status);
 
     // AH=55h does not transfer ownership of its caller-allocated PSP block.
     // Only blocks the child subsequently allocated belong to the child.
@@ -943,6 +853,7 @@ pub(super) fn terminate_resident<A: crate::Core>(
         let child_psp_seg = dos.current_psp;
         // Termination type 03h (TSR) | return code in AL.
         dos.last_child_exit_status = 0x0300 | (regs.rax as u8) as u16;
+        machine.write::<u16>(dos_abi::DLL_LAST_CHILD_STATUS_ADDR as u64, dos.last_child_exit_status);
         // TSR: preserve child's PM env (LDT/dpmi/pm_vectors) so a
         // DPMI host installer like Borland's dpmiload — which
         // calls dpmi_enter, sets up host services, switches back
