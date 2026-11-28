@@ -1201,7 +1201,7 @@ fn bda_time_of_day() -> (u8, u8, u8, u8) {
     )
 }
 
-fn local_unix_to_dos_datetime(local: u32) -> (u16, u16) {
+pub(crate) fn local_unix_to_dos_datetime(local: u32) -> (u16, u16) {
     const DOS_EPOCH: u32 = 315_532_800; // 1980-01-01T00:00:00
     if local < DOS_EPOCH {
         return (0, 0);
@@ -2218,7 +2218,13 @@ fn handle_dos_int21(
             }
             true
         }
-        _ => dfs::handle_int21_dfs(is_vm86, use32, eax, ebx, ecx, edx, esi, edi, ds, es, flags),
+        _ => {
+            let handled = dfs::handle_int21_dfs(is_vm86, use32, eax, ebx, ecx, edx, esi, edi, ds, es, flags);
+            if handled && (*flags & EFLAGS_CF) != 0 {
+                unsafe { flat_write_u16(dos_abi::DLL_LAST_ERROR_ADDR, (*eax & 0xFFFF) as u16) };
+            }
+            handled
+        }
     }
 }
 

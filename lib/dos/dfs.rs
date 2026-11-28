@@ -8,15 +8,17 @@
 use dos_abi::{
     DLL_CURRENT_DRIVE_ADDR, DLL_DRIVE_COUNT, DLL_DRIVE_CWDS_ADDR, DLL_DRIVE_CWD_STRIDE,
     DLL_DRIVE_FLAG_IMMUTABLE, DLL_DRIVE_FLAG_REMOTE, DLL_DRIVE_FLAG_REMOVABLE,
-    DLL_DRIVE_FLAG_VALID, DLL_DRIVE_PREFIXES_ADDR, DLL_DRIVE_PREFIX_STRIDE, DLL_LAST_DRIVE_ADDR,
-    FAST_FILE_MAP_BASE, FAST_FILE_MAX, FAST_FILE_SLOT_SPAN, FAST_FILE_TABLE,
+    DLL_DRIVE_FLAG_VALID, DLL_DRIVE_PREFIXES_ADDR, DLL_DRIVE_PREFIX_STRIDE, DLL_DTA_ADDR,
+    DLL_LAST_DRIVE_ADDR, DLL_LAST_ERROR_ADDR, DLL_SEARCH_NEXT_ADDR, DLL_SEARCH_SLOTS,
+    DLL_SEARCH_SLOT_STRIDE, DLL_SEARCH_TABLE_ADDR, DLL_TEMP_SEQ_ADDR, FAST_FILE_MAP_BASE,
+    FAST_FILE_MAX, FAST_FILE_SLOT_SPAN, FAST_FILE_TABLE,
 };
 
 use crate::{
     EFLAGS_CF, EMS_DEVICE_HANDLE, SYS_CLOSE, SYS_GETDENTS, SYS_MKDIR, SYS_MMAP, SYS_OPEN,
     SYS_RENAME, SYS_RMDIR, SYS_STAT, SYS_STATFS, SYS_UNLINK, errno_to_dos, flat_read_u8,
-    flat_read_u16, flat_write_u8, flat_write_u16, flat_write_u32, os_syscall3, os_syscall5,
-    psp_set_jft, sel_read_u8, sel_write_u8,
+    flat_read_u16, flat_read_u32, flat_write_u8, flat_write_u16, flat_write_u32,
+    local_unix_to_dos_datetime, os_syscall3, os_syscall5, psp_set_jft, sel_read_u8, sel_write_u8,
 };
 
 const O_CREAT: u32 = 0o100;
@@ -481,6 +483,285 @@ fn finish_open_handle(fd: i32, size: u32, read_only: bool, dflags: u8) -> Result
     Ok(h)
 }
 
+fn is_dos_legal(b: u8) -> bool {
+    matches!(
+        b,
+        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9'
+        | b'!' | b'#' | b'$' | b'%' | b'&' | b'\''
+        | b'(' | b')' | b'-' | b'@' | b'^' | b'_'
+        | b'`' | b'{' | b'}' | b'~'
+    )
+}
+
+/// Format an on-disk filename into an uppercase DOS 8.3 alias (`out[..len]`, max 12 bytes).
+fn format_dos_8_3(name: &[u8], out: &mut [u8; 12]) -> usize {
+    // Special dot entries `.` and `..` pass through verbatim.
+    if name == b"." {
+        out[0] = b'.';
+        return 1;
+    }
+    if name == b".." {
+        out[0] = b'.';
+        out[1] = b'.';
+        return 2;
+    }
+    let mut dots = 0usize;
+    let mut dot_pos = None;
+    for (i, &b) in name.iter().enumerate() {
+        if b == b'.' {
+            dots += 1;
+            dot_pos = Some(i);
+        }
+    }
+    if dots <= 1 {
+        let (base, ext) = match dot_pos {
+            Some(p) => (&name[..p], &name[p + 1..]),
+            None => (name, &b""[..]),
+        };
+        if !base.is_empty()
+            && base.len() <= 8
+            && ext.len() <= 3
+            && base.iter().all(|&b| is_dos_legal(b))
+            && ext.iter().all(|&b| is_dos_legal(b))
+        {
+            let mut len = 0usize;
+            for &b in base {
+                out[len] = b.to_ascii_uppercase();
+                len += 1;
+            }
+            if !ext.is_empty() {
+                out[len] = b'.';
+                len += 1;
+                for &b in ext {
+                    out[len] = b.to_ascii_uppercase();
+                    len += 1;
+                }
+            }
+            return len;
+        }
+    }
+    // Long / non-8.3 name -> `BASE~1.EXT`
+    let (raw_base, raw_ext) = match dot_pos {
+        Some(p) if p > 0 => (&name[..p], &name[p + 1..]),
+        _ => (name, &b""[..]),
+    };
+    let mut len = 0usize;
+    for &b in raw_base {
+        if len >= 6 {
+            break;
+        }
+        if is_dos_legal(b) && b != b'.' {
+            out[len] = b.to_ascii_uppercase();
+            len += 1;
+        }
+    }
+    if len == 0 {
+        out[0] = b'_';
+        len = 1;
+    }
+    out[len] = b'~';
+    out[len + 1] = b'1';
+    len += 2;
+    let mut ext_buf = [0u8; 3];
+    let mut elen = 0usize;
+    for &b in raw_ext {
+        if elen >= 3 {
+            break;
+        }
+        if is_dos_legal(b) && b != b'.' {
+            ext_buf[elen] = b.to_ascii_uppercase();
+            elen += 1;
+        }
+    }
+    if elen > 0 {
+        out[len] = b'.';
+        len += 1;
+        for k in 0..elen {
+            out[len] = ext_buf[k];
+            len += 1;
+        }
+    }
+    len
+}
+
+/// DOS 8.3 wildcard matcher (`*` and `?` in 11-byte FCB form).
+fn dos_wildcard_match(pattern: &[u8], name: &[u8]) -> bool {
+    fn to_fcb(s: &[u8]) -> [u8; 11] {
+        let mut fcb = [b' '; 11];
+        let mut i = 0usize;
+        let mut p = 0usize;
+        while p < s.len() && s[p] != b'.' && i < 8 {
+            if s[p] == b'*' {
+                while i < 8 {
+                    fcb[i] = b'?';
+                    i += 1;
+                }
+                while p < s.len() && s[p] != b'.' {
+                    p += 1;
+                }
+                break;
+            }
+            fcb[i] = s[p].to_ascii_uppercase();
+            i += 1;
+            p += 1;
+        }
+        while p < s.len() && s[p] != b'.' {
+            p += 1;
+        }
+        if p < s.len() && s[p] == b'.' {
+            p += 1;
+            let mut j = 8usize;
+            while p < s.len() && j < 11 {
+                if s[p] == b'*' {
+                    while j < 11 {
+                        fcb[j] = b'?';
+                        j += 1;
+                    }
+                    break;
+                }
+                fcb[j] = s[p].to_ascii_uppercase();
+                j += 1;
+                p += 1;
+            }
+        }
+        fcb
+    }
+    let pf = to_fcb(pattern);
+    let nf = to_fcb(name);
+    for i in 0..11 {
+        if pf[i] != b'?' && pf[i] != nf[i] {
+            return false;
+        }
+    }
+    true
+}
+
+const DTA_CURSOR: u32 = 0x0D;
+const DTA_SLOT: u32 = 0x0F;
+const DTA_GEN: u32 = 0x10;
+const DTA_MAGIC: u32 = 0x11;
+const DTA_MAGIC_VAL: u16 = 0x4F53;
+const DTA_RESULT: u32 = 0x15;
+
+fn write_dta_search_state(dta: u32, slot: u8, generation: u8, cursor: u16) {
+    unsafe {
+        flat_write_u16(dta + DTA_CURSOR, cursor);
+        flat_write_u8(dta + DTA_SLOT, slot);
+        flat_write_u8(dta + DTA_GEN, generation);
+        flat_write_u16(dta + DTA_MAGIC, DTA_MAGIC_VAL);
+    }
+}
+
+fn find_next_match() -> Result<(), u16> {
+    let dta = unsafe { flat_read_u32(DLL_DTA_ADDR) };
+    if dta == 0 || unsafe { flat_read_u16(dta + DTA_MAGIC) } != DTA_MAGIC_VAL {
+        return Err(18);
+    }
+    let slot = unsafe { flat_read_u8(dta + DTA_SLOT) } as usize;
+    let generation = unsafe { flat_read_u8(dta + DTA_GEN) };
+    if slot >= DLL_SEARCH_SLOTS {
+        return Err(18);
+    }
+    let saddr = DLL_SEARCH_TABLE_ADDR + (slot as u32) * DLL_SEARCH_SLOT_STRIDE;
+    let in_use = unsafe { flat_read_u8(saddr) };
+    let sgen = unsafe { flat_read_u8(saddr + 1) };
+    if in_use == 0 || sgen != generation {
+        return Err(18);
+    }
+    let search_attr = unsafe { flat_read_u8(saddr + 2) };
+    let dir_len = unsafe { flat_read_u8(saddr + 3) } as usize;
+    let pat_len = unsafe { flat_read_u8(saddr + 4) } as usize;
+    let mut dir = [0u8; 256];
+    let mut pat = [0u8; 24];
+    for k in 0..dir_len {
+        dir[k] = unsafe { flat_read_u8(saddr + 8 + k as u32) };
+    }
+    for k in 0..pat_len {
+        pat[k] = unsafe { flat_read_u8(saddr + 264 + k as u32) };
+    }
+
+    let mut idx = unsafe { flat_read_u16(dta + DTA_CURSOR) } as u32;
+    let mut dent_buf = [0u8; 2048];
+    let mut alias = [0u8; 12];
+    loop {
+        let nbytes = os_syscall5(
+            SYS_GETDENTS,
+            dir.as_ptr() as u32,
+            dir_len as u32,
+            idx,
+            dent_buf.as_mut_ptr() as u32,
+            dent_buf.len() as u32,
+        );
+        if nbytes <= 0 {
+            return Err(18); // no more files
+        }
+        let total = nbytes as usize;
+        let mut off = 0usize;
+        let mut count = 0u32;
+        while off + 13 <= total {
+            let rec_len = u16::from_le_bytes([dent_buf[off], dent_buf[off + 1]]) as usize;
+            if rec_len < 13 || off + rec_len > total {
+                break;
+            }
+            let flags_attr = u16::from_le_bytes([dent_buf[off + 2], dent_buf[off + 3]]);
+            let size = u32::from_le_bytes([
+                dent_buf[off + 4],
+                dent_buf[off + 5],
+                dent_buf[off + 6],
+                dent_buf[off + 7],
+            ]);
+            let mtime_local = u32::from_le_bytes([
+                dent_buf[off + 8],
+                dent_buf[off + 9],
+                dent_buf[off + 10],
+                dent_buf[off + 11],
+            ]);
+            let name_len = dent_buf[off + 12] as usize;
+            let name = &dent_buf[off + 13..off + 13 + name_len];
+            let entry_idx = idx + count;
+            count += 1;
+            off += rec_len;
+
+            let is_dir = (flags_attr & 0x0100) != 0;
+            let mut found_attr = (flags_attr & 0xFF) as u8;
+            if is_dir {
+                found_attr = (found_attr & !0x20) | 0x10;
+            }
+            if is_dir && (search_attr & 0x10) == 0 {
+                continue;
+            }
+            // Hidden (0x02), System (0x04), Volume (0x08), Dir (0x10) must be allowed by mask.
+            if (found_attr & 0x1E) & !search_attr != 0 {
+                continue;
+            }
+            let alen = format_dos_8_3(name, &mut alias);
+            if dos_wildcard_match(&pat[..pat_len], &alias[..alen]) {
+                // Zero DTA result area (+0x15..+0x2B), update cursor, fill result.
+                for k in DTA_RESULT..43 {
+                    unsafe { flat_write_u8(dta + k, 0) };
+                }
+                write_dta_search_state(dta, slot as u8, generation, (entry_idx + 1) as u16);
+                let (time, date) = local_unix_to_dos_datetime(mtime_local);
+                unsafe {
+                    flat_write_u8(dta + 0x15, found_attr);
+                    flat_write_u16(dta + 0x16, time);
+                    flat_write_u16(dta + 0x18, date);
+                    flat_write_u32(dta + 0x1A, size);
+                    for k in 0..alen {
+                        flat_write_u8(dta + 0x1E + k as u32, alias[k]);
+                    }
+                    flat_write_u8(dta + 0x1E + alen as u32, 0);
+                }
+                return Ok(());
+            }
+        }
+        if count == 0 {
+            return Err(18);
+        }
+        idx += count;
+    }
+}
+
 /// Handle path/drive/directory/open `INT 21h` functions in Ring 3.
 /// Returns `true` if handled, `false` to fall back to kernel.
 pub(crate) fn handle_int21_dfs(
@@ -791,6 +1072,11 @@ pub(crate) fn handle_int21_dfs(
             let Some(len) = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw) else {
                 return false;
             };
+            if len == 0 {
+                *eax = (*eax & !0xFFFF) | 2;
+                *flags |= EFLAGS_CF;
+                return true;
+            }
             if eq_ascii_ci(&raw[..len], b"EMMXXXX0") {
                 *eax = (*eax & !0xFFFF) | EMS_DEVICE_HANDLE;
                 *flags &= !EFLAGS_CF;
@@ -974,6 +1260,189 @@ pub(crate) fn handle_int21_dfs(
             };
             match rc {
                 Ok(()) => *flags &= !EFLAGS_CF,
+                Err(e) => {
+                    *eax = (*eax & !0xFFFF) | e as u32;
+                    *flags |= EFLAGS_CF;
+                }
+            }
+            true
+        }
+        // AH=4Eh: Find first matching file (CX=attr, DS:(E)DX=filespec) via `SYS_GETDENTS`.
+        0x4E => {
+            let mut raw = [0u8; 128];
+            let Some(len) = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw) else {
+                return false;
+            };
+            let mut abs = [0u8; 128];
+            let alen = match resolve_dos_path(&raw[..len], &mut abs) {
+                Ok(n) => n,
+                Err(e) => {
+                    *eax = (*eax & !0xFFFF) | e as u32;
+                    *flags |= EFLAGS_CF;
+                    return true;
+                }
+            };
+            // Split `abs` into parent directory + wildcard pattern.
+            let mut split = 3usize;
+            for k in 3..alen {
+                if abs[k] == b'\\' {
+                    split = k + 1;
+                }
+            }
+            let dir_dos_len = if split > 3 { split - 1 } else { 3 };
+            let pat = &abs[split..alen];
+            if pat.is_empty() || pat.len() > 24 || pat.contains(&b'~') {
+                return false;
+            }
+            let mut vfs_dir = [0u8; 256];
+            let vlen = match to_vfs_path(&abs[..dir_dos_len], false, &mut vfs_dir) {
+                Ok(Some((n, _))) => n,
+                Ok(None) => return false,
+                Err(e) => {
+                    *eax = (*eax & !0xFFFF) | e as u32;
+                    *flags |= EFLAGS_CF;
+                    return true;
+                }
+            };
+            let mut dir_key_len = vlen;
+            if dir_key_len > 0 && dir_key_len < 255 {
+                vfs_dir[dir_key_len] = b'/';
+                dir_key_len += 1;
+            }
+            // Claim round-robin search slot.
+            let next = unsafe { flat_read_u8(DLL_SEARCH_NEXT_ADDR) };
+            let slot = (next as usize) % DLL_SEARCH_SLOTS;
+            unsafe { flat_write_u8(DLL_SEARCH_NEXT_ADDR, next.wrapping_add(1)) };
+            let saddr = DLL_SEARCH_TABLE_ADDR + (slot as u32) * DLL_SEARCH_SLOT_STRIDE;
+            let generation = unsafe { flat_read_u8(saddr + 1) }.wrapping_add(1);
+            unsafe {
+                flat_write_u8(saddr, 1);
+                flat_write_u8(saddr + 1, generation);
+                flat_write_u8(saddr + 2, (*ecx & 0xFF) as u8);
+                flat_write_u8(saddr + 3, dir_key_len as u8);
+                flat_write_u8(saddr + 4, pat.len() as u8);
+                for k in 0..dir_key_len {
+                    flat_write_u8(saddr + 8 + k as u32, vfs_dir[k]);
+                }
+                for (k, &b) in pat.iter().enumerate() {
+                    flat_write_u8(saddr + 264 + k as u32, b);
+                }
+            }
+            let dta = unsafe { flat_read_u32(DLL_DTA_ADDR) };
+            if dta == 0 {
+                return false;
+            }
+            for k in 0..43u32 {
+                unsafe { flat_write_u8(dta + k, 0) };
+            }
+            write_dta_search_state(dta, slot as u8, generation, 0);
+            match find_next_match() {
+                Ok(()) => *flags &= !EFLAGS_CF,
+                Err(e) => {
+                    *eax = (*eax & !0xFFFF) | e as u32;
+                    *flags |= EFLAGS_CF;
+                }
+            }
+            true
+        }
+        // AH=4Fh: Find next matching file via `SYS_GETDENTS`.
+        0x4F => {
+            match find_next_match() {
+                Ok(()) => *flags &= !EFLAGS_CF,
+                Err(e) => {
+                    *eax = (*eax & !0xFFFF) | e as u32;
+                    *flags |= EFLAGS_CF;
+                }
+            }
+            true
+        }
+        // AH=59h: Get Extended Error Information (0 traps!).
+        0x59 => {
+            let code = unsafe { flat_read_u16(DLL_LAST_ERROR_ADDR) };
+            let (class, action, locus): (u32, u32, u32) = match code {
+                0 => (0, 0, 0),
+                2 | 3 => (8, 3, 1),
+                18 => (8, 6, 1),
+                _ => (12, 4, 1),
+            };
+            *eax = (*eax & !0xFFFF) | code as u32;
+            *ebx = (*ebx & !0xFFFF) | (class << 8) | action;
+            *ecx = (*ecx & !0xFFFF) | (locus << 8);
+            *flags &= !EFLAGS_CF;
+            true
+        }
+        // AH=5Ah: Create temporary file (DS:(E)DX = dir/prefix) via `SYS_OPEN(O_CREAT|O_EXCL)`.
+        0x5A => {
+            let mut prefix = [0u8; 128];
+            let Some(mut plen) = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut prefix[..115]) else {
+                return false;
+            };
+            if plen > 0 && prefix[plen - 1] != b'\\' && prefix[plen - 1] != b'/' {
+                prefix[plen] = b'\\';
+                plen += 1;
+            }
+            let hex = b"0123456789ABCDEF";
+            let mut abs = [0u8; 128];
+            let mut vfs = [0u8; 256];
+            let mut res: Result<(u32, usize), u16> = Err(5);
+            for _ in 0..1024u32 {
+                let seq = unsafe { flat_read_u16(DLL_TEMP_SEQ_ADDR) };
+                unsafe { flat_write_u16(DLL_TEMP_SEQ_ADDR, seq.wrapping_add(1)) };
+                let suffix = [
+                    b'T',
+                    b'M',
+                    b'P',
+                    hex[(seq >> 12) as usize],
+                    hex[((seq >> 8) & 15) as usize],
+                    hex[((seq >> 4) & 15) as usize],
+                    hex[(seq & 15) as usize],
+                    b'.',
+                    b'$',
+                    b'$',
+                    b'$',
+                ];
+                prefix[plen..plen + 11].copy_from_slice(&suffix);
+                let final_len = plen + 11;
+                let alen = match resolve_dos_path(&prefix[..final_len], &mut abs) {
+                    Ok(n) => n,
+                    Err(e) => {
+                        res = Err(e);
+                        break;
+                    }
+                };
+                let (vlen, df) = match to_vfs_path(&abs[..alen], true, &mut vfs) {
+                    Ok(Some(v)) => v,
+                    Ok(None) => return false,
+                    Err(e) => {
+                        res = Err(e);
+                        break;
+                    }
+                };
+                if df & DLL_DRIVE_FLAG_IMMUTABLE != 0 {
+                    res = Err(5);
+                    break;
+                }
+                let fd = os_syscall5(
+                    SYS_OPEN,
+                    vfs.as_ptr() as u32,
+                    vlen as u32,
+                    2 | O_CREAT | O_EXCL,
+                    0,
+                    0,
+                );
+                if fd == -17 {
+                    continue; // EEXIST: try next sequence number
+                }
+                res = finish_open_handle(fd, 0, false, df).map(|h| (h, final_len));
+                break;
+            }
+            match res {
+                Ok((h, final_len)) => {
+                    prefix[final_len] = 0;
+                    write_guest_bytes(is_vm86, use32, *ds, *edx, &prefix[..final_len + 1]);
+                    *eax = (*eax & !0xFFFF) | h;
+                    *flags &= !EFLAGS_CF;
+                }
                 Err(e) => {
                     *eax = (*eax & !0xFFFF) | e as u32;
                     *flags |= EFLAGS_CF;

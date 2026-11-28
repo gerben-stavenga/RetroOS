@@ -24,9 +24,9 @@ pub const USER_INT_SEL: u16 = ((USER_INT_LDT_IDX as u16) << 3) | 4 | 3;
 
 /// Shared 32-bit Ring-3 DOS personality DLL (`RETROOS/DOS.DLL`), mapped RO+X.
 pub const DOS_DLL_BASE: u32 = 0xBF00_0000;
-/// Per-process private RW stack/state for `DOS.DLL` (`0xBF80_0000..0xBF80_3FFF`).
+/// Per-process private RW stack/state for `DOS.DLL` (`0xBF80_0000..0xBF80_5FFF`).
 pub const DOS_DLL_DATA_BASE: u32 = 0xBF80_0000;
-pub const DOS_DLL_DATA_PAGES: usize = 4;
+pub const DOS_DLL_DATA_PAGES: usize = 6;
 /// LIFO flat stack pointer slot at `[DOS_DLL_DATA_BASE]` (init `0xBF80_4000`).
 pub const DLL_SP_ADDR: u32 = DOS_DLL_DATA_BASE;
 /// Linear address of `LowMem::cdrom_header` (populated by kernel in `setup_ivt`).
@@ -49,6 +49,17 @@ pub const DLL_UMB_LINK_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1C;
 pub const DLL_CURRENT_DRIVE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1E;
 /// Highest drive count (`LASTDRIVE`, e.g. `12`).
 pub const DLL_LAST_DRIVE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1F;
+/// Last DOS extended error code (`INT 21h AH=59h`).
+pub const DLL_LAST_ERROR_ADDR: u32 = DOS_DLL_DATA_BASE + 0x20;
+/// Round-robin next FindFirst/FindNext search slot index.
+pub const DLL_SEARCH_NEXT_ADDR: u32 = DOS_DLL_DATA_BASE + 0x22;
+/// Monotonic sequence counter for `INT 21h AH=5Ah` temporary files.
+pub const DLL_TEMP_SEQ_ADDR: u32 = DOS_DLL_DATA_BASE + 0x24;
+
+/// Ring-3 FindFirst/FindNext search table (`0xBF80_1000..0xBF80_18FF`): 8 slots × 288 bytes.
+pub const DLL_SEARCH_TABLE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1000;
+pub const DLL_SEARCH_SLOTS: usize = 8;
+pub const DLL_SEARCH_SLOT_STRIDE: u32 = 288;
 
 /// Ring-3 fast-file table in `DOS.DLL` private RW state (`0xBF80_0100..0xBF80_02FF`).
 /// 32 handles × 16 bytes: `[base_va: u32, size: u32, pos: u32, flags: u32]`.

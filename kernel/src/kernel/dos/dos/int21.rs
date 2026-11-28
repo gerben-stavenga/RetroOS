@@ -1724,6 +1724,7 @@ pub(super) fn int_21h<A: crate::Core>(
     };
     if failed {
         dos.last_dos_error = regs.rax as u16;
+        machine.write::<u16>(dos_abi::DLL_LAST_ERROR_ADDR as u64, dos.last_dos_error);
         regs.set_flag32(eflags::CF_FLAG);
     } else {
         regs.clear_flag32(eflags::CF_FLAG);
