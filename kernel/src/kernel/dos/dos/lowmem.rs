@@ -3,7 +3,6 @@
 use crate::Regs;
 use crate::kernel::dos::dfs;
 use crate::kernel::dos::machine::write_u16;
-use super::exec::ParentRef;
 
 // /// Prepare the VM86 IVT for a new process.
 // ///
@@ -421,16 +420,6 @@ impl ControlSlot {
 pub(in crate::kernel::dos) fn heap_start() -> u16 {
     let end = LOW_MEM_BASE as usize + core::mem::size_of::<LowMem>();
     ((end + 15) >> 4) as u16
-}
-
-pub(in crate::kernel::dos) fn boot_psp_seg() -> u16 {
-    dos_abi::LOWMEM_BOOT_PSP_SEG
-}
-/// Bootstrap parent reference for the initial program load. The env is the
-/// kernel's compiled-in `MASTER_ENV` (no allocation needed); the parent
-/// PSP is the boot sentinel.
-pub(in crate::kernel::dos) fn boot_parent_with_env<'a>(env: &'a [u8]) -> ParentRef<'a> {
-    ParentRef { psp_seg: boot_psp_seg(), env }
 }
 
 /// Base linear address + size of the kernel-shared host stack, consumed

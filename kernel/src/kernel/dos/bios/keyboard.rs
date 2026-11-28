@@ -3,7 +3,7 @@ use arch_abi::eflags;
 use crate::Regs;
 use crate::kernel::dos::{dos, machine, DosState};
 use crate::kernel::dos::dosabi::ROM_SEG;
-use machine::{read_u16, vm86_iret, vm86_push, vm86_set_return_flag};
+use machine::{read_u16, vm86_iret, vm86_push};
 use super::Bda;
 
 /// Ring head/tail values as the guest stores them: segment-0x40 offsets.
@@ -79,19 +79,6 @@ pub(super) fn int16<A: crate::Core>(machine: &mut A, regs: &mut Regs, stub_ip: u
             bda_field!(machine, kb_head = next);
             let key = if ah == 0x00 { conventional(key) } else { key };
             regs.rax = (regs.rax & !0xFFFF) | key as u64;
-        }
-        0x01 | 0x11 => {
-            // Peek: ZF in the caller's stacked FLAGS (popped on return).
-            vm86_set_return_flag(machine, regs, eflags::ZF_FLAG as u16, head == tail);
-            if head != tail {
-                let key: u16 = machine.read((Bda::BASE + head as usize) as u64);
-                let key = if ah == 0x01 { conventional(key) } else { key };
-                regs.rax = (regs.rax & !0xFFFF) | key as u64;
-            }
-        }
-        0x02 | 0x12 => {
-            let fl: u8 = bda_field!(machine, kb_flags);
-            regs.rax = (regs.rax & !0xFF) | fl as u64;
         }
         _ => {}
     }

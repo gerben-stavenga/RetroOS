@@ -1298,7 +1298,6 @@ fn stage_dos_boot_handoff<A: crate::Core>(
     viopl: u8,
     xms32k: bool,
 ) {
-    let parent = dos::boot_parent_with_env(parent_env);
     let dos_state = thread.dos_mut();
     dos_state.heap_base_seg = dos::heap_start();
     machine.write::<u16>(
@@ -1312,7 +1311,7 @@ fn stage_dos_boot_handoff<A: crate::Core>(
     };
     stage_dos_boot_handoff_raw(
         machine, dos_state, regs, data, is_exe, dos_name, cmdtail,
-        parent.env, parent.psp_seg, viopl, /*reset_mcb=*/true,
+        parent_env, dos_abi::LOWMEM_BOOT_PSP_SEG, viopl, /*reset_mcb=*/true,
     );
 }
 

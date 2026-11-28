@@ -1,18 +1,7 @@
-//! BIOS equipment, memory and system services: INT 11h, 12h and 15h.
+//! BIOS system services: INT 15h. (INT 11h and INT 12h live in Ring-3 BIOS.ROM / DOS.DLL.)
 use arch_abi::eflags;
 use crate::Regs;
 use crate::kernel::dos::machine::vm86_set_return_flag;
-use super::Bda;
-
-pub(super) fn int11<A: crate::Core>(machine: &mut A, regs: &mut Regs) {
-    let equipment: u16 = bda_field!(machine, equipment);
-    regs.rax = (regs.rax & !0xFFFF) | u64::from(equipment);
-}
-
-pub(super) fn int12<A: crate::Core>(machine: &mut A, regs: &mut Regs) {
-    let kb: u16 = bda_field!(machine, mem_size_kb);
-    regs.rax = (regs.rax & !0xFFFF) | u64::from(kb);
-}
 
 pub(super) fn int15<A: crate::Core>(machine: &mut A, regs: &mut Regs) {
     match (regs.rax >> 8) as u8 {

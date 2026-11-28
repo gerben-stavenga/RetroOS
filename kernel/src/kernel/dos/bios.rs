@@ -327,8 +327,6 @@ pub(super) fn dispatch<A: crate::Core>(
             }
         }
         0x10 => video::int10(machine, bios_display, dos, regs),
-        0x11 => system::int11(machine, regs),
-        0x12 => system::int12(machine, regs),
         0x14 => serial::int14(dos, regs),
         0x15 => system::int15(machine, regs),
         0x16 => {

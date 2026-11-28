@@ -477,16 +477,6 @@ pub(super) fn exec_return<A: crate::Core>(machine: &mut A, kt: &mut thread::Kern
     thread::KernelAction::Done
 }
 
-/// What a child inherits from its parent: PSP segment (for child's PSP[0x16])
-/// and env block (copied into the child's fresh env arena, then the DOS 3+
-/// suffix appended). The env borrow can point at a live `Program::env`
-/// (same-AS exec) or a kernel-side Vec snapshot (cross-AS exec where the
-/// parent's pages are gone).
-pub(in crate::kernel::dos) struct ParentRef<'a> {
-    pub psp_seg: u16,
-    pub env: &'a [u8],
-}
-
 /// Return from a PSP created by the guest with AH=55h. DOS uses the parent
 /// PSP's saved INT 21h frame as its return context, replacing that frame's
 /// destination with the child's INT 22h address. Keeping the return in the
