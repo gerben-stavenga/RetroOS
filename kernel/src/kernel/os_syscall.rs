@@ -70,6 +70,19 @@ fn read_user_path<A: crate::Core>(
     Ok(n)
 }
 
+fn lan_session<A: crate::Core>(
+    kt: &thread::KernelThread<A>,
+    fd: i32,
+) -> Option<crate::kernel::net::lan::Session> {
+    usize::try_from(fd)
+        .ok()
+        .and_then(|i| kt.fds.get(i))
+        .and_then(|k| match *k {
+            thread::FdKind::Lan(s) => Some(s),
+            _ => None,
+        })
+}
+
 fn is_vfs_fd<A: crate::Core>(kt: &thread::KernelThread<A>, fd: i32) -> bool {
     usize::try_from(fd)
         .ok()
@@ -115,7 +128,20 @@ pub fn dispatch<A: crate::Core>(
         SYS_EXIT => return thread::KernelAction::Exit(a1 as i32),
         SYS_READ => {
             let fd = a1 as i32;
-            if !is_vfs_fd(kt, fd) {
+            if let Some(session) = lan_session(kt, fd) {
+                if !crate::kernel::net::lan::valid(session) {
+                    ENODEV
+                } else if a3 == 10 {
+                    machine.copy_to(a2 as u64, &session.address);
+                    10
+                } else if let Some(pkt) = crate::kernel::net::lan::receive(session) {
+                    let n = pkt.len().min(a3 as usize);
+                    machine.copy_to(a2 as u64, &pkt[..n]);
+                    n as i32
+                } else {
+                    0
+                }
+            } else if !is_vfs_fd(kt, fd) {
                 ENODEV
             } else {
                 let mut dst = a2 as u64;
@@ -153,7 +179,24 @@ pub fn dispatch<A: crate::Core>(
                     || (fd >= 0
                         && (fd as usize) < thread::MAX_DOS_FDS
                         && kt.fds[fd as usize] == thread::FdKind::ConsoleOut));
-            if is_console {
+            if let Some(session) = lan_session(kt, fd) {
+                if !crate::kernel::net::lan::valid(session) {
+                    ENODEV
+                } else if (a3 as usize) < 6 || (a3 as usize) > 6 + 1424 {
+                    EINVAL
+                } else {
+                    let mut buf = [0u8; 6 + 1424];
+                    let total = a3 as usize;
+                    machine.copy_from(a2 as u64, &mut buf[..total]);
+                    let mut dest = [0u8; 6];
+                    dest.copy_from_slice(&buf[..6]);
+                    if crate::kernel::net::lan::send(session, dest, &buf[6..total]) {
+                        total as i32
+                    } else {
+                        -5 // EIO
+                    }
+                }
+            } else if is_console {
                 let mut src = a2 as u64;
                 let mut rem = a3 as usize;
                 let mut total = 0usize;
@@ -202,6 +245,21 @@ pub fn dispatch<A: crate::Core>(
                 Err(e) => e,
                 Ok(n) => {
                     let path = &buf[..n];
+                    if path == b"/dev/lan" {
+                        let res = if let Some(session) = crate::kernel::net::lan::attach() {
+                            if let Some(slot) = (3..thread::MAX_DOS_FDS).find(|&i| kt.fds[i].is_none()) {
+                                kt.fds[slot] = thread::FdKind::Lan(session);
+                                slot as i32
+                            } else {
+                                crate::kernel::net::lan::detach(session);
+                                EMFILE
+                            }
+                        } else {
+                            ENODEV
+                        };
+                        regs.rax = (res as u32) as u64;
+                        return thread::KernelAction::Done;
+                    }
                     let flags = a3;
                     let share_bits = (a4 & 7) as u8;
                     let access = match flags & 3 {
@@ -486,7 +544,7 @@ pub fn dispatch<A: crate::Core>(
         SYS_CLOSE => {
             let fd = a1 as usize;
             if fd < thread::MAX_DOS_FDS
-                && (matches!(kt.fds[fd], thread::FdKind::Vfs(_))
+                && (matches!(kt.fds[fd], thread::FdKind::Vfs(_) | thread::FdKind::Lan(_))
                     || kt.fds[fd] == thread::FdKind::ConsoleOut)
             {
                 kt.close_fd(fd);

@@ -127,6 +127,7 @@ fn target<A: crate::Core>(
             Some(format!("pipe:[{}]", id).into_bytes())
         }
         thread::FdKind::Socket(id) => Some(format!("socket:[{}]", id).into_bytes()),
+        thread::FdKind::Lan(_) => Some(b"/dev/lan".to_vec()),
         thread::FdKind::ConsoleOut => Some(b"/dev/console".to_vec()),
     }
 }

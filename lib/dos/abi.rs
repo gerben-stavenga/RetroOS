@@ -28,7 +28,7 @@ pub const HOST_STACK_PM32_SEL: u16 = (9 << 3) | 4 | 3;
 pub const DOS_DLL_BASE: u32 = 0xBF00_0000;
 /// Per-process private RW stack/state for `DOS.DLL` (`0xBF80_0000..0xBF80_BFFF`).
 pub const DOS_DLL_DATA_BASE: u32 = 0xBF80_0000;
-pub const DOS_DLL_DATA_PAGES: usize = 12;
+pub const DOS_DLL_DATA_PAGES: usize = 15;
 /// LIFO flat stack pointer slot at `[DOS_DLL_DATA_BASE]` (init `0xBF80_4000`).
 pub const DLL_SP_ADDR: u32 = DOS_DLL_DATA_BASE;
 /// Linear address of `LowMem::cdrom_header` (populated by kernel in `setup_ivt`).
@@ -262,7 +262,11 @@ pub const LOWMEM_CDS_ADDR: u32 = LOWMEM_SFT_ADDR + 6 + 20 * 59;        // 0x1364
 pub const LOWMEM_CDROM_HDR_ADDR: u32 = LOWMEM_CDS_ADDR + 12 * 81;      // 0x1730 (22 B)
 pub const LOWMEM_ALLOC_MEDIA_ADDR: u32 = LOWMEM_CDROM_HDR_ADDR + 22;   // 0x1746 (26 B)
 pub const LOWMEM_CDROM_RETF_ADDR: u32 = LOWMEM_ALLOC_MEDIA_ADDR + 26;  // 0x1760 (1 B)
-pub const LOWMEM_DOS_DATA_SIZE: usize = (LOWMEM_CDROM_RETF_ADDR + 1 - LOWMEM_DOS_DATA_BASE) as usize;
+/// 16-byte IPX ESR real-mode callback handoff block (`0x1770..0x177F`).
+pub const LOWMEM_IPX_ESR_ADDR: u32 = LOWMEM_DOS_DATA_BASE + 0x09F0;    // 0x1770 (16 B)
+pub const LOWMEM_DOS_DATA_SIZE: usize = 0x0A00;
+/// Ring-3 IPX driver state (`0xBF80_8000..0xBF80_AFFF`, 12 KiB).
+pub const DLL_IPX_STATE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x8000;
 
 /// Fixed `LowMem` addresses (linear `< 0x1000`, accessed directly in `USER_DS`).
 pub const PM_VECTORS: u32 = 0x0500;
@@ -317,6 +321,11 @@ pub const ROM_CB_STRIDE: u16 = 8;
 pub const ROM_CB_RET_16_OFF: u32 = 0xBA80;
 pub const ROM_VM86_INT10_OFF: u16 = 0xBB00;
 pub const ROM_BOOT_ENTER_16_OFF: u32 = 0xBC40;
+pub const ROM_VM86_INT7A_OFF: u16 = 0xBC80;
+pub const ROM_VM86_IPX_FAR_OFF: u16 = 0xBC88;
+pub const ROM_IPX_ESR_IRET_OFF: u16 = 0xBC90;
+pub const ROM_IPX_ESR_RETF_OFF: u16 = 0xBC98;
+pub const ROM_VM86_INT08_OFF: u16 = 0xBCD0;
 pub const ROM_VEC_OFF: u16 = 0xFE70;
 pub const ROM_CTRL_PMDOS_INT10_OFF: u32 = 0xFF8A;
 pub const DLL_CHAIN_INT21_OFF: u32 = 0x0830;

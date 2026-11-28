@@ -20,8 +20,8 @@ struct Peer {
     cable: [u8; 6],
     seen: u64,
 }
-#[derive(Clone, Copy)]
-pub(crate) struct Session {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Session {
     id: u64,
     epoch: u64,
     pub address: [u8; 10],
@@ -29,6 +29,7 @@ pub(crate) struct Session {
 struct Client {
     connection: ipx_tunnel::Connection,
     session: Session,
+    refcount: u32,
     packets: VecDeque<Vec<u8>>,
 }
 struct Lan {
@@ -544,7 +545,19 @@ pub(crate) fn attach() -> Option<Session> {
         address: lan.clients[index].connection.address?,
     };
     lan.clients[index].session = session;
+    lan.clients[index].refcount = 1;
     Some(session)
+}
+
+pub(crate) fn add_ref(session: Session) {
+    let mut lan = LAN.lock();
+    if let Some(client) = lan
+        .clients
+        .iter_mut()
+        .find(|c| c.session.id == session.id && c.session.epoch == session.epoch)
+    {
+        client.refcount = client.refcount.saturating_add(1);
+    }
 }
 
 pub(crate) fn valid(session: Session) -> bool {
@@ -560,6 +573,11 @@ pub(crate) fn detach(session: Session) {
         .iter_mut()
         .find(|c| c.session.id == session.id && c.session.epoch == session.epoch)
     {
+        if client.refcount > 1 {
+            client.refcount -= 1;
+            return;
+        }
+        client.refcount = 0;
         client.session.id = 0;
         client.packets.clear();
     }
@@ -660,6 +678,7 @@ impl Lan {
                     epoch: self.epoch,
                     address: [0; 10],
                 },
+                refcount: 0,
                 packets: VecDeque::new(),
             });
         }

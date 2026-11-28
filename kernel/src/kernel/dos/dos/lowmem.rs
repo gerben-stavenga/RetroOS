@@ -362,9 +362,6 @@ pub(crate) const ROM_CTRL_OFF: u16 = 0xFF70;
 pub(crate) const ROM_CTRL_COUNT: u16 = 64;
 /// Real `IRET` (`0xCF`) dummy handler in ROM (`0xFFFB0`).
 pub(crate) const ROM_IRET_OFF: u16 = 0xFFB0;
-/// Suspended-call `HLT` park (`F4 F4`) in ROM (`0xFFFB1..0xFFFB2`).
-pub(crate) const ROM_HLT_OFF: u16 = 0xFFB1;
-
 /// ROM offset of default interrupt vector `vector` (`0xFE70 + vector`).
 pub(crate) const fn vector_slot_off(vector: u8) -> u16 {
     ROM_VEC_OFF + vector as u16
@@ -378,8 +375,6 @@ pub(crate) enum ControlSlot {
     VbeWindow,
     KbdInterceptReturn,
     CountryUpcase,
-    Ipx,
-    IpxReturn,
     VbePm,
     PmdosInt10,
 }
@@ -392,8 +387,6 @@ impl ControlSlot {
             Self::VbeWindow => 0x14,
             Self::KbdInterceptReturn => 0x15,
             Self::CountryUpcase => 0x16,
-            Self::Ipx => 0x17,
-            Self::IpxReturn => 0x18,
             Self::VbePm => 0x19,
             Self::PmdosInt10 => 0x1A,
         }
@@ -406,8 +399,6 @@ impl ControlSlot {
             0x14 => Some(Self::VbeWindow),
             0x15 => Some(Self::KbdInterceptReturn),
             0x16 => Some(Self::CountryUpcase),
-            0x17 => Some(Self::Ipx),
-            0x18 => Some(Self::IpxReturn),
             0x19 => Some(Self::VbePm),
             0x1A => Some(Self::PmdosInt10),
             _ => None,
@@ -661,6 +652,7 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: 
     // Wire pure guest-local VM86 ROM handlers and VM86 -> 32-bit DOS.DLL bridges
     // (still in segment ROM_SEG so `ivt_seg != ROM_SEG` hook detection remains exact).
     for &(int_num, off) in &[
+        (0x08u8, dos_abi::ROM_VM86_INT08_OFF),
         (0x10u8, dos_abi::ROM_VM86_INT10_OFF),
         (0x11u8, rom_header_u16(rom_ptr, 1)),
         (0x12u8, rom_header_u16(rom_ptr, 2)),
@@ -676,6 +668,7 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: 
         (0x33u8, rom_header_u16(rom_ptr, 6)),
         (0x4Bu8, ROM_IRET_OFF),
         (0x67u8, dos_abi::ROM_VM86_INT67_OFF),
+        (0x7Au8, dos_abi::ROM_VM86_INT7A_OFF),
     ] {
         write_u16(machine, 0, (int_num as u32) * 4, off);
         write_u16(machine, 0, (int_num as u32) * 4 + 2, ROM_SEG);
@@ -683,7 +676,7 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: 
 
     // Hook the DOS/BIOS soft INTs we still intercept directly in the kernel
     // ROM trap table (`0xF000:FE70 + int_num`).
-    for &int_num in &[0x13u8, 0x20, 0x2E, 0x7A] {
+    for &int_num in &[0x13u8, 0x20, 0x2E] {
         write_u16(machine, 0, (int_num as u32) * 4, vector_slot_off(int_num));
         write_u16(machine, 0, (int_num as u32) * 4 + 2, ROM_SEG);
     }

@@ -41,7 +41,6 @@ pub(crate) mod cpu_pacing;
 mod bios;
 pub(crate) use bios::{Bda, BdaVideo};
 mod dpmi;
-pub(crate) mod ipx;
 use crate::kernel::dos_drives as dfs;
 mod machine;
 pub(crate) use machine::AudioDevices;
@@ -85,7 +84,7 @@ pub fn config_var<'a>(env: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
 #[allow(unused_imports)]
 use dos::{
     ControlSlot, ROM_BASE, ROM_SEG, ROM_VEC_OFF, ROM_VEC_COUNT, ROM_CTRL_OFF, ROM_CTRL_COUNT,
-    ROM_HLT_OFF, vector_slot_off,
+    vector_slot_off,
     host_stack_base, host_stack_size, host_stack_empty_sp,
     EXC_STACK_TOP, EXC_STACK_SLOT,
     rm_stack_base, rm_stack_size, rm_stack_seg, rm_stack_align_offset,
@@ -136,7 +135,6 @@ impl LaunchPolicy {
 ///     XMS/EMS state, FindFirst/FindNext state, exec-parent chain.
 ///   - `dpmi`: optional DPMI protected-mode state (LDT, memory blocks, callbacks).
 pub struct DosState<A: crate::Core> {
-    pub(crate) ipx: ipx::IpxState,
     /// Policy-free PC machine state: virtual 8259 PIC, 8253 PIT, PS/2 keyboard,
     /// VGA register set, A20 gate, HMA page tracking.
     ///
@@ -201,46 +199,7 @@ pub struct DosState<A: crate::Core> {
     /// Clock for clients without a guest BIOS timer ISR (Win16).
     pub host_clock: Option<(u64, u64)>,
     pub bios_clock: Option<(u32, u64)>,
-
-    /// LIFO stack of suspended DOS continuations. A syscall that cannot finish
-    /// synchronously moves its original return frame here with its callback,
-    /// then returns its active interrupt frame normally to `SLOT_RESUME`.
-    /// Nested IRQs therefore see a balanced guest stack and may suspend in the
-    /// same way; while nonempty, the active continuation waits at the stub.
-    /// The closure returns `Some(next)` to stay parked with a new model,
-    /// or `None` to signal completion (SLOT_RESUME then enters the stored
-    /// return computation). The return-based contract makes
-    /// the "still waiting vs done" decision explicit at every call site
-    /// instead of leaning on unrelated process state.
-    pub suspended_calls: alloc::vec::Vec<SuspendedCall<A>>,
-}
-
-/// The boxed retry closure inside a [`ResumeCallback`].
-type ResumeFn<A> = dyn FnOnce(
-    &mut A,
-    &mut thread::KernelThread<A>,
-    &mut DosState<A>,
-    &mut Regs,
-) -> Option<ResumeCallback<A>>;
-
-/// Block-and-retry closure stored in a [`SuspendedCall`]. Wrapped in a newtype
-/// so the FnOnce can return another `ResumeCallback` (recursive type).
-pub struct ResumeCallback<A: crate::Core>(pub alloc::boxed::Box<ResumeFn<A>>);
-
-/// The guest computation following a suspended interrupt. The original frame
-/// has already returned to the mode-appropriate `SLOT_RESUME`; completion
-/// restores this target directly instead of reaching into the guest stack.
-#[derive(Clone, Copy)]
-pub enum DosReturnFrame {
-    Vm86 { ip: u16, cs: u16, flags: u16 },
-    Protected { eip: u32, cs: u16, eflags: u32 },
-}
-
-/// One delimited DOS continuation: delayed work plus the computation to enter
-/// when that work completes. Nested suspensions naturally form a LIFO stack.
-pub struct SuspendedCall<A: crate::Core> {
-    pub callback: ResumeCallback<A>,
-    pub return_frame: DosReturnFrame,
+    _marker: core::marker::PhantomData<fn(&mut A)>,
 }
 
 /// Allocate a zero-filled LDT on the heap. 64KB; we use a `vec![0; N]` route
@@ -258,7 +217,6 @@ impl<A: crate::Core> DosState<A> {
     pub fn new_boxed(machine: &mut A, vga: DosVideo) -> Box<Self> {
         let ldt = fresh_ldt();
         Box::init(init!(Self {
-            ipx: ipx::IpxState::new(),
             pc: machine::PcMachine::new_boxed(machine, vga),
             dta: 0,
             heap_seg: 0xA000,
@@ -280,7 +238,7 @@ impl<A: crate::Core> DosState<A> {
             pm_dos: false,
             host_clock: None,
             bios_clock: None,
-            suspended_calls: alloc::vec::Vec::new(),
+            _marker: core::marker::PhantomData,
         }))
         .unwrap_or_else(|_| handle_alloc_error(Layout::new::<Self>()))
     }
@@ -914,22 +872,7 @@ fn handle_event_inner<A: crate::Core>(
         // thread on the very first idle cycle, defeating task switching. The Phase 1
         // drain re-runs raise_pending each iteration, so any pending IRQ
         // gets injected on the next round.
-        KE::Hlt => {
-            let resume_ip = dos::ROM_HLT_OFF as u32 + 1;
-            let resume_cs = if is_vm86 {
-                dos::ROM_SEG
-            } else {
-                mode_transitions::ROM_SEL
-            };
-            let at_resume_hlt = !dos.suspended_calls.is_empty()
-                && regs.code_seg() == resume_cs
-                && regs.ip32() == resume_ip;
-            if at_resume_hlt {
-                dos::poll_suspended_call(machine, kt, dos, regs)
-            } else {
-                thread::KernelAction::Done
-            }
-        }
+        KE::Hlt => thread::KernelAction::Done,
         KE::SoftInt(n) => {
             if n == 3 {
                 let cs = if is_vm86 { machine::vm86_cs(regs) } else { regs.code_seg() };
@@ -1719,7 +1662,6 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
     // may expire between ticks, including while an I/O handler runs. Latch
     // that edge before deciding which interrupt the next guest entry sees.
     machine::pit_io(&mut dos.pc.vpit, &mut dos.pc.vpic, machine.now(), |_| ());
-    dos.ipx.poll(machine);
     // Keep timer/keyboard delivery from spending the DSP delay inside an IRQ
     // handler. The short step sequence models time passing in the interrupted
     // program, where probe drivers perform their result-byte bookkeeping.
@@ -1770,9 +1712,7 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
         && !dos.pc.mouse.cb_in_flight
         && sm.initialized != 0
         && sm.cb_mask & sm.pending_cond != 0;
-    if ipx::deliver_callback(machine, dos, regs) {
-        // IPX ESRs share the normal real-mode continuation machinery.
-    } else if mouse_ready {
+    if mouse_ready {
         dos::deliver_mouse_callback(machine, dos, regs);
     } else if let Some(vec) = machine::pick_pending_vec(&mut dos.pc, regs) {
         IN_HW_IRQ_CONTEXT.store(true, core::sync::atomic::Ordering::Relaxed);
@@ -2133,10 +2073,9 @@ pub(crate) fn win16_int21_fallback<A: crate::Core>(
     dos::pmdos_int21_handler(machine, bios, kt, dos, regs)
 }
 pub(crate) fn win16_resume<A: crate::Core>(
-    machine: &mut A, kt: &mut thread::KernelThread<A>, dos: &mut DosState<A>, regs: &mut Regs,
+    _machine: &mut A, _kt: &mut thread::KernelThread<A>, _dos: &mut DosState<A>, _regs: &mut Regs,
 ) -> Option<thread::KernelAction> {
-    if dos.suspended_calls.is_empty() { return None; }
-    Some(dos::poll_suspended_call(machine, kt, dos, regs))
+    None
 }
 
 /// Wine's DOS-memory adapter uses the same allocation ledger as INT 21h.

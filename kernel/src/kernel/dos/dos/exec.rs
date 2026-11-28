@@ -393,7 +393,6 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
 /// Restores the parent's CS:IP, SS:SP, DS, ES and clears carry (success).
 pub(super) fn exec_return<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, dos: &mut thread::DosState<A>, regs: &mut Regs, parent: ExecParent,
                preserve_pm_env: bool) -> thread::KernelAction {
-    if !preserve_pm_env { dos.ipx.release(machine, dos.current_psp); }
     let parent = parent;
     // TSRs deliberately retain their open handles in the resident session.
     // Normal termination instead closes the child and restores the parent.
@@ -519,7 +518,6 @@ pub(super) fn return_to_psp_parent<A: crate::Core>(
     let parent = machine.read::<Psp>((Psp::base(child.parent_psp)) as u64);
     let saved = parent._ss_sp;
     if parent.int_20 != [0xCD, 0x20] || saved == 0 { return false; }
-    if resident_paras.is_none() { dos.ipx.release(machine, child_seg); }
 
     // The three DOS process vectors belong to the exiting PSP. A loader may
     // have supplied its own INT 22h continuation after AH=55h.

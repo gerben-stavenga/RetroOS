@@ -85,6 +85,7 @@ impl FdKind {
             FdKind::PipeRead(idx) => crate::kernel::kpipe::add_reader(idx),
             FdKind::PipeWrite(idx) => crate::kernel::kpipe::add_writer(idx),
             FdKind::Socket(h) => crate::kernel::net::add_ref(h),
+            FdKind::Lan(s) => crate::kernel::net::lan::add_ref(s),
             FdKind::Dir { handle, .. } => crate::kernel::vfs::add_dir_ref(handle),
             FdKind::ConsoleOut | FdKind::None => {}
         }
@@ -102,6 +103,9 @@ impl FdKind {
             }
             FdKind::Socket(h) => {
                 crate::kernel::net::close(h);
+            }
+            FdKind::Lan(s) => {
+                crate::kernel::net::lan::detach(s);
             }
             FdKind::Dir { handle, .. } => {
                 crate::kernel::vfs::close_dir_handle(handle);
@@ -158,6 +162,8 @@ pub enum FdKind {
     /// Network socket — the i32 is the backend socket handle (injected socket
     /// layer; hosted std::net punch-through).
     Socket(i32),
+    /// Attached OSD LAN datagram session (`/dev/lan`).
+    Lan(crate::kernel::net::lan::Session),
 }
 
 impl FdKind {

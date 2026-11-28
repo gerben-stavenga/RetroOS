@@ -176,6 +176,11 @@ rm_from_dll_16:
     call rm_toggle_vm86
     mov ss, dx
     mov sp, bx
+    push ds
+    xor dx, dx
+    mov ds, dx
+    mov byte ptr ds:[177Ch], 0       ; leaving DOS.DLL
+    pop ds
     test ax, ax
     jz  short fd_iret
     cmp ax, 1
@@ -214,6 +219,8 @@ rm_to_dll_16:
     mov dx, ss
     mov bx, sp
     xor ax, ax
+    mov ds, ax
+    mov byte ptr ds:[177Ch], 1       ; entering DOS.DLL
     mov ss, ax
     mov sp, DPMI_TOGGLE_STACK_TOP
     call rm_toggle_vm86
@@ -280,6 +287,8 @@ rm_cb_to_dll_16:
     mov dx, ss
     mov bx, sp
     xor ax, ax
+    mov ds, ax
+    mov byte ptr ds:[177Ch], 1       ; entering DOS.DLL
     mov ss, ax
     mov sp, DPMI_TOGGLE_STACK_TOP
     call rm_toggle_vm86
@@ -473,6 +482,74 @@ rm_boot_enter_16:
     xor di, di
     xor bp, bp
     iret
+
+; ── Ring-3 IPX entry points & real-mode ESR trampoline ───────────────────────
+    ORG 0BC80h
+rm_vm86_int7a:
+    db  66h, 6Ah, 7Ah      ; push dword 7Ah (INT 7Ah)
+    jmp rm_to_dll_16
+
+    ORG 0BC88h
+rm_vm86_ipx_far:
+    db  66h, 6Ah, 0FCh     ; push dword 0FCh (CALL FAR [ipx_driver])
+    jmp rm_to_dll_16
+
+    ORG 0BC90h
+rm_ipx_esr_iret:
+    call rm_ipx_run_esr
+    iret
+
+    ORG 0BC98h
+rm_ipx_esr_retf:
+    call rm_ipx_run_esr
+    retf
+
+rm_ipx_run_esr:
+    pusha
+    push ds
+    push es
+    xor ax, ax
+    mov ds, ax
+    mov byte ptr ds:[177Ah], 1       ; in_esr = 1
+    mov byte ptr ds:[1779h], 0       ; clear pending
+    mov si, word ptr ds:[1774h]      ; ecb_off
+    mov es, word ptr ds:[1776h]      ; ecb_seg
+    mov al, byte ptr ds:[1778h]      ; 00h = event, FFh = packet
+    db  0FFh, 1Eh                    ; call far m16:16 ds:[1770h]
+    dw  1770h
+    xor ax, ax
+    mov ds, ax
+    mov byte ptr ds:[177Ah], 0       ; in_esr = 0
+    pop es
+    pop ds
+    popa
+    ret
+
+; ── Timer tick (INT 08h) wrapper: zero-cost when IPX inactive; polls Ring-3 IPX when active ─
+    ORG 0BCD0h
+rm_vm86_int08:
+    push ds
+    push ax
+    xor ax, ax
+    mov ds, ax
+    cmp byte ptr ds:[177Bh], 0       ; ipx_active?
+    je  short i08_no_ipx
+    cmp byte ptr ds:[177Ch], 0       ; already inside DOS.DLL?
+    jne short i08_no_ipx
+    pop ax
+    pop ds
+    pushf
+    db  9Ah                          ; call far 0F000h:0FE78h (EOI + tick + INT 1Ch)
+    dw  0FE78h
+    dw  0F000h
+    db  66h, 6Ah, 0FBh               ; push dword 0FBh (IPX background poll + ESR)
+    jmp rm_to_dll_16
+i08_no_ipx:
+    pop ax
+    pop ds
+    db  0EAh                         ; jmp far 0F000h:0FE78h (ROM_VEC_OFF + 08h)
+    dw  0FE78h
+    dw  0F000h
 
 RMBRIDGE ENDS
 END

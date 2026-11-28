@@ -18,6 +18,7 @@
 
 mod dfs;
 mod extmem;
+mod ipx;
 mod lfn;
 mod loader;
 
@@ -35,7 +36,8 @@ use dos_abi::{
     DPMI_JMP_SEL, DPMI_RM_SP, DPMI_TOGGLE_STACK_TOP, FAST_FILE_MAX, FAST_FILE_TABLE,
     HOST_STACK_PM16_SEL, HOST_STACK_PM32_SEL, LOW_MEM_SEL, MAX_CALLBACKS, PM_VECTORS,
     ROM_BOOT_ENTER_16_OFF, ROM_CB_BASE_OFF, ROM_CB_RET_16_OFF, ROM_CB_STRIDE,
-    ROM_CTRL_PMDOS_INT10_OFF, ROM_FROM_DLL_16_OFF, ROM_RAW_PM_TO_RM_OFF, ROM_RAW_RM_TO_PM_OFF,
+    ROM_CTRL_PMDOS_INT10_OFF, ROM_FROM_DLL_16_OFF, ROM_IPX_ESR_IRET_OFF, ROM_IPX_ESR_RETF_OFF,
+    ROM_RAW_PM_TO_RM_OFF, ROM_RAW_RM_TO_PM_OFF,
     ROM_RETF16_OFF, ROM_RM_CALL_16_OFF, ROM_SEG, ROM_SEL, ROM_VEC_OFF, ROM_VM86_DPMI_ENTER_OFF,
     ROM_VM86_XMS_OFF, SharedMouseState, USER_CS, USER_DS, USER_INT_SEL,
 };
@@ -1692,14 +1694,17 @@ fn handle_int2f(
             *ebx = (*ebx & !0xFFFF) | ROM_VM86_XMS_OFF as u32;
             true
         }
-        0x7A00 => false,
+        0x7A00 => {
+            ipx::discover(eax, edi, es);
+            true
+        }
         _ => true,
     }
 }
 
 pub(crate) const SYS_EXIT: u32 = 1;
 pub(crate) const SYS_READ: u32 = 3;
-const SYS_WRITE: u32 = 4;
+pub(crate) const SYS_WRITE: u32 = 4;
 pub(crate) const SYS_OPEN: u32 = 5;
 pub(crate) const SYS_CLOSE: u32 = 6;
 pub(crate) const SYS_UNLINK: u32 = 10;
@@ -1723,7 +1728,7 @@ const SYS_MODIFY_LDT: u32 = 123;
 pub(crate) const SYS_GETDENTS: u32 = 141;
 pub(crate) const SYS_MREMAP: u32 = 163;
 pub(crate) const SYS_MMAP_PHYS: u32 = 192;
-const SYS_CLOCK_GETTIME: u32 = 265;
+pub(crate) const SYS_CLOCK_GETTIME: u32 = 265;
 pub(crate) const SYS_FUTIMENS: u32 = 320;
 
 pub(crate) const NULL_FILE_HANDLE: u32 = 99;
@@ -3183,6 +3188,7 @@ fn make_desc_ex(base: u32, limit: u32, access: u8, big: bool) -> u64 {
 
 /// Complete Ring-3 DPMI mode-switch entry (`CALL FAR F000:B968` from VM86).
 fn dos_dpmi_enter(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32) -> u32 {
+    unsafe { flat_write_u8(dos_abi::LOWMEM_IPX_ESR_ADDR + 12, 0) };
     const CLIENT_CS_LDT_IDX: u32 = 16;
     const CLIENT_DS_LDT_IDX: u32 = 17;
     const PSP_LDT_IDX: u32 = 18;
@@ -3388,6 +3394,37 @@ fn handle_int33(
 #[unsafe(no_mangle)]
 extern "C" fn dos_vm86_dispatch(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32) -> u32 {
     let vec = (frame.vector & 0xFF) as u8;
+    if vec == 0xFB {
+        // Periodic timer-tick IPX poll (`rm_vm86_int08` when IPX is active).
+        ipx::timer_poll();
+        if ipx::stage_next_esr(frame.flags as u32) {
+            return ROM_IPX_ESR_IRET_OFF as u32;
+        }
+        return 0;
+    }
+    if vec == 0xFC || vec == 0x7A {
+        // IPX API (`0xFC` = CALL FAR [driver], `0x7A` = INT 7Ah).
+        let mut eax = frame.eax;
+        let mut ebx = frame.ebx;
+        let mut ecx = frame.ecx;
+        let mut edx = frame.edx;
+        let mut esi = frame.esi;
+        let mut edi = frame.edi;
+        ipx::api(&mut eax, &mut ebx, &mut ecx, &mut edx, &mut esi, &mut edi, frame.es);
+        frame.eax = eax;
+        frame.ebx = ebx;
+        frame.ecx = ecx;
+        frame.edx = edx;
+        frame.esi = esi;
+        frame.edi = edi;
+        let is_far = vec == 0xFC;
+        // CALL FAR does not push FLAGS onto the stack (frame.flags is caller stack data).
+        let esr_flags = if is_far { 0x0200 } else { frame.flags as u32 };
+        if ipx::stage_next_esr(esr_flags) {
+            return if is_far { ROM_IPX_ESR_RETF_OFF as u32 } else { ROM_IPX_ESR_IRET_OFF as u32 };
+        }
+        return if is_far { 1 } else { 0 };
+    }
     if vec == 0xFD {
         return dos_dpmi_enter(frame, rm_ss, rm_sp);
     }

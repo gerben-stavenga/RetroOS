@@ -148,14 +148,6 @@ pub fn vm86_entry_flags(current: u32) -> u32 {
     eflags::VM_FLAG | eflags::VIF_FLAG | eflags::IF_FLAG | (current & eflags::IOPL_MASK)
 }
 
-/// Guest-view flags image with the IF slot forced ON — for kernel-built
-/// frames whose eventual IRET must leave the guest interruptible (e.g. a
-/// launched RM helper that waits on a keypress IRQ).
-#[inline]
-pub fn guest_flags_if_on(regs: &Regs) -> u32 {
-    guest_flags(regs) | eflags::IF_FLAG
-}
-
 /// Guest-view flags image for an INT-style handler entry: the IF slot and TF
 /// (bit 8) are cleared in the image — textbook INT-n semantics, what the CPU
 /// itself would push before vectoring.

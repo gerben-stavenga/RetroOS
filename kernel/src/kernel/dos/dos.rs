@@ -26,7 +26,7 @@ pub(crate) use self::files::dfs_open_existing;
 #[allow(unused_imports)]
 pub(crate) use self::lowmem::{
     ControlSlot, ROM_BASE, ROM_CTRL_COUNT, ROM_CTRL_OFF,
-    ROM_HLT_OFF, ROM_IRET_OFF, ROM_SEG, ROM_VEC_COUNT, ROM_VEC_OFF, dpmi_chain_off,
+    ROM_IRET_OFF, ROM_SEG, ROM_VEC_COUNT, ROM_VEC_OFF, dpmi_chain_off,
     is_default_pm_vector, publish_dfs_to_dll, read_all_pm_vectors, read_pm_vector,
     reset_pm_vectors_mem, set_dpmi_client_use32, sync_dfs_from_dll, vbe_window_ptr,
     vector_slot_off, write_all_pm_vectors,
@@ -106,140 +106,11 @@ fn int_21h<A: crate::Core>(
     thread::KernelAction::Done
 }
 
-/// Park the guest at its mode-appropriate SLOT_RESUME for a blocking wait.
-/// Forces virtual IF so the IRQ that's
-/// meant to unblock the wait (kbd, timer) can actually deliver while
-/// parked — real DOS BIOS does STI around its wait loops for the same
-/// reason. Without this, AH=01/07/08/0A and the SLOT_RESUME re-park loop
-/// spin forever after any path that entered the dispatcher with IF
-/// cleared (the trap gate at entry, an exception handler, …): pending
-/// kbd/timer IRQs queue in the vPIC but `pick_pending_vec` gates them on
-/// VIF, and VIF is bit 9 of the saved EFLAGS.
-fn park_at_slot_resume<A: crate::Core>(_machine: &mut A, regs: &mut Regs) {
-    if regs.mode() == crate::UserMode::VM86 {
-        machine::set_vm86_cs(regs, ROM_SEG);
-        machine::set_vm86_ip(regs, ROM_HLT_OFF);
-        regs.frame.rflags |= eflags::VIF_FLAG as u64;
-    } else {
-        regs.set_cs32(super::mode_transitions::ROM_SEL as u32);
-        regs.set_ip32(ROM_HLT_OFF as u32);
-        let flags = machine::guest_flags_if_on(regs);
-        machine::apply_guest_flags(regs, flags);
-    }
-}
-
-/// Arithmetic status bits returned by DOS calls. Control flags such as DF and
-/// the caller's interrupt-enable state come from the saved interrupt frame.
-fn merge_dos_status(saved_flags: u32, completed_flags: u32) -> u32 {
-    (saved_flags & !eflags::STATUS_MASK) | (completed_flags & eflags::STATUS_MASK)
-}
-
-enum ResumeEntry<A: crate::Core> {
-    Poll(super::ResumeCallback<A>),
-}
-
-struct DosSuspension<A: crate::Core> {
-    entry: ResumeEntry<A>,
-}
-
-/// Turn the current interrupt into a normal return to its resume stub.
-/// Its original return frame moves into the continuation before the rewritten
-/// frame is popped, so no unfinished interrupt frame remains on the guest
-/// stack while the operation is parked. All mode-dependent framing is confined
-/// here; syscall implementations merely return a `DosSuspension`.
-fn suspend_dos_call<A: crate::Core>(
-    machine: &mut A,
-    dos: &mut thread::DosState<A>,
-    regs: &mut Regs,
-    suspension: DosSuspension<A>,
-) {
-    let was_vm86 = regs.mode() == crate::UserMode::VM86;
-    let ResumeEntry::Poll(callback) = suspension.entry;
-
-    let return_frame = if was_vm86 {
-        let ss = vm86_ss(regs) as u32;
-        let sp = vm86_sp(regs) as u32;
-        let ip = read_u16(machine, ss, sp);
-        let cs = read_u16(machine, ss, sp.wrapping_add(2));
-        let flags = read_u16(machine, ss, sp.wrapping_add(4));
-
-        // Rewrite this interrupt's own IRET target, then take the same normal
-        // pop as every synchronous DOS call.
-        write_u16(machine, ss, sp, ROM_HLT_OFF);
-        write_u16(machine, ss, sp.wrapping_add(2), ROM_SEG);
-        write_u16(machine, ss, sp.wrapping_add(4), flags | eflags::IF_FLAG as u16);
-        finish_dos_call(machine, dos, regs);
-        super::DosReturnFrame::Vm86 { ip, cs, flags }
-    } else {
-        let use32 = dos.dpmi.as_ref().map_or(dos.pm_dos && A::seg_is_32(regs.code_seg()), |d| d.client_use32);
-        let (eip, cs, eflags) = super::mode_transitions::pop_iret_frame(
-            machine, &dos.ldt[..], regs, use32,
-        );
-        park_at_slot_resume(machine, regs);
-        super::DosReturnFrame::Protected { eip, cs, eflags }
-    };
-
-    dos.suspended_calls.push(super::SuspendedCall {
-        callback,
-        return_frame,
-    });
-}
-
-/// Poll one operation parked at `SLOT_RESUME`. The resume slot is a HLT rather
-/// than a tight `INT 31h` loop: the architecture advances IP past HLT and
-/// returns `KernelEvent::Hlt`, then the DOS event loop calls this function.
-/// Pending IRQs are still delivered normally between polls.
-pub(super) fn poll_suspended_call<A: crate::Core>(
-    machine: &mut A,
-    kt: &mut thread::KernelThread<A>,
-    dos: &mut thread::DosState<A>,
-    regs: &mut Regs,
-) -> thread::KernelAction {
-    let suspended = dos.suspended_calls.pop()
-        .expect("SLOT_RESUME fired without a suspended call");
-    let return_frame = suspended.return_frame;
-    match (suspended.callback.0)(machine, kt, dos, regs) {
-        Some(next) => {
-            dos.suspended_calls.push(super::SuspendedCall {
-                callback: next,
-                return_frame,
-            });
-            park_at_slot_resume(machine, regs);
-        }
-        None => {
-            let completed_flags = machine::guest_flags(regs);
-            match return_frame {
-                super::DosReturnFrame::Vm86 { ip, cs, flags } => {
-                    machine::set_vm86_ip(regs, ip);
-                    machine::set_vm86_cs(regs, cs);
-                    machine::set_vm86_flags(
-                        regs,
-                        merge_dos_status(flags as u32, completed_flags),
-                    );
-                }
-                super::DosReturnFrame::Protected { eip, cs, eflags } => {
-                    regs.set_ip32(eip);
-                    regs.set_cs32(cs as u32);
-                    machine::apply_guest_flags(
-                        regs,
-                        merge_dos_status(eflags, completed_flags),
-                    );
-                }
-            }
-        }
-    }
-    thread::KernelAction::Done
-}
-
 // ============================================================================
 // RM INT 31h dispatch — routes from the unified CD 31 array by slot number
 // ============================================================================
 
 /// Dispatch a kernel-owned DOS/BIOS vector directly (no V86 detour).
-///
-/// Used by both the V86 stub dispatcher and the DPMI PM soft-int fast path.
-/// The caller is responsible for any mode-specific frame housekeeping after
-/// the call (V86 stack pop, PM return-frame restore, etc.).
 fn dispatch_kernel_syscall<A: crate::Core>(
     machine: &mut A,
     bios_display: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
@@ -247,11 +118,10 @@ fn dispatch_kernel_syscall<A: crate::Core>(
     dos: &mut thread::DosState<A>,
     regs: &mut Regs,
     vector: u8,
-) -> (thread::KernelAction, Option<DosSuspension<A>>) {
+) -> thread::KernelAction {
     let dll_psp = machine.read::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64);
     if dll_psp != 0 { dos.current_psp = dll_psp; }
-    let mut suspension = None;
-    let action = match vector {
+    match vector {
         0x08 => thread::KernelAction::Done, // timer — handled via VM86 IRQ reflect path
         0x13 => int_13h(machine, regs),
         0x20 => {
@@ -261,7 +131,7 @@ fn dispatch_kernel_syscall<A: crate::Core>(
             {
                 dos.last_child_exit_status = 0x0000;
                 machine.write::<u16>(dos_abi::DLL_LAST_CHILD_STATUS_ADDR as u64, 0x0000);
-                return (exec_return(machine, kt, dos, regs, parent, /*preserve_pm_env=*/false), None);
+                return exec_return(machine, kt, dos, regs, parent, /*preserve_pm_env=*/false);
             }
             if return_to_psp_parent(machine, dos, regs, 0, None) {
                 thread::KernelAction::Done
@@ -277,17 +147,8 @@ fn dispatch_kernel_syscall<A: crate::Core>(
             terminate_resident(machine, kt, dos, regs, keep)
         }
         0x2E => int_2eh(machine, kt, dos, regs),
-        0x2F if regs.rax as u16 == 0x7a00 => {
-            if let Some(callback) = super::ipx::discover(machine, dos, regs) {
-                suspension = Some(DosSuspension { entry: ResumeEntry::Poll(callback) });
-            }
-            thread::KernelAction::Done
-        }
-        0x2F => thread::KernelAction::Done,
-        0x7A => { super::ipx::api(machine, dos, regs); thread::KernelAction::Done }
         _ => thread::KernelAction::Done,
-    };
-    (action, suspension)
+    }
 }
 
 /// Dispatch INT 31h from the stub array's VECTOR view (CS == `ROM_SEG`):
@@ -303,7 +164,7 @@ pub(super) fn rm_vector_dispatch<A: crate::Core>(machine: &mut A, bios_display: 
     let vector = ip.wrapping_sub(ROM_VEC_OFF + 1) as u8;
 
     match vector {
-        0x13 | 0x20 | 0x21 | 0x27 | 0x2E | 0x2F | 0x7A => {
+        0x13 | 0x20 | 0x21 | 0x27 | 0x2E => {
             // DOS keeps the interrupted register frame in the current PSP.
             // A manually loaded child created with AH=55h returns through
             // its parent's saved frame when it terminates.
@@ -321,8 +182,7 @@ pub(super) fn rm_vector_dispatch<A: crate::Core>(machine: &mut A, bios_display: 
             // restores the handler's result to the caller.
             let caller_flags = read_u16(machine, vm86_ss(regs) as u32, (vm86_sp(regs) as u32).wrapping_add(4));
             machine::set_vm86_flags(regs, caller_flags as u32);
-            let (action, suspension) =
-                dispatch_kernel_syscall(machine, bios_display, kt, dos, regs, vector);
+            let action = dispatch_kernel_syscall(machine, bios_display, kt, dos, regs, vector);
             // Exit replaces thread state outright — skip the iret-frame
             // pop entirely. Anything else (Done, ForkExec, Yield, Switch)
             // leaves the issuing thread alive and needs regs.CS:EIP
@@ -343,20 +203,13 @@ pub(super) fn rm_vector_dispatch<A: crate::Core>(machine: &mut A, bios_display: 
             // that case regs.SS:SP is the parent's PM stack and the flag
             // writeback would scribble garbage. finish_dos_call below
             // takes the PM branch and merges flags through pop_iret_frame.
-            if regs.mode() == crate::UserMode::VM86 && suspension.is_none() {
+            if regs.mode() == crate::UserMode::VM86 {
                 let ss = vm86_ss(regs) as u32;
                 let off = (vm86_sp(regs) as u32).wrapping_add(4);
                 let flags = machine::vm86_flags(regs) as u16;
                 write_u16(machine, ss, off, flags);
             }
-            // Every interrupt returns now. A suspended call rewrites its own
-            // return target to SLOT_RESUME and moves the original frame into
-            // its continuation; a synchronous call simply returns normally.
-            if let Some(suspension) = suspension {
-                suspend_dos_call(machine, dos, regs, suspension);
-            } else {
-                finish_dos_call(machine, dos, regs);
-            }
+            finish_dos_call(machine, dos, regs);
             action
         }
         _ => super::bios::dispatch(machine, bios_display, dos, regs),
@@ -381,8 +234,6 @@ pub(super) fn rm_ctrl_dispatch<A: crate::Core>(
     debug_assert_eq!(vm86_cs(regs), ROM_SEG, "rm_ctrl_dispatch: CS must be ROM_SEG");
 
     let action = match slot {
-        ControlSlot::Ipx => { super::ipx::api(machine, dos, regs); thread::KernelAction::Done }
-        ControlSlot::IpxReturn => { super::ipx::callback_return(machine, dos, regs); thread::KernelAction::Done }
         ControlSlot::ResumeContinuation => {
             mode_transitions::resume_continuation_from_stub(machine, dos, regs);
             thread::KernelAction::Done
@@ -416,9 +267,7 @@ pub(super) fn rm_ctrl_dispatch<A: crate::Core>(
     // Far-call entries that return to their caller: pop the CALL FAR's CS/IP.
     if matches!(
         slot,
-        ControlSlot::VbeWindow
-            | ControlSlot::CountryUpcase
-            | ControlSlot::Ipx
+        ControlSlot::VbeWindow | ControlSlot::CountryUpcase
     ) {
         let ret_ip = vm86_pop(machine, regs);
         let ret_cs = vm86_pop(machine, regs);
@@ -769,22 +618,6 @@ pub(super) fn rm_native_syscall<A: crate::Core>(machine: &mut A, kt: &mut thread
             regs.set_flag32(eflags::CF_FLAG);
             thread::KernelAction::Done
         }
-    }
-}
-
-#[cfg(test)]
-mod continuation_tests {
-    use super::merge_dos_status;
-
-    #[test]
-    fn resumed_dos_call_uses_completed_carry_status() {
-        // A caller may enter DOS with CF set. A successful deferred operation
-        // clears it without changing control flags from the saved frame.
-        let saved = 0x0000_0347;
-        let completed = saved & !1;
-        let merged = merge_dos_status(saved, completed);
-        assert_eq!(merged & 1, 0);
-        assert_eq!(merged & !super::eflags::STATUS_MASK, saved & !super::eflags::STATUS_MASK);
     }
 }
 

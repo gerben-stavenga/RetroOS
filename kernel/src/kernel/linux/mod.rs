@@ -1481,7 +1481,7 @@ fn sys_read<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, l
             SyscallResult::val(n)
         }
         thread::FdKind::Dir { .. } => SyscallResult::val(-21), // EISDIR
-        thread::FdKind::ConsoleOut | thread::FdKind::PipeWrite(_) => {
+        thread::FdKind::ConsoleOut | thread::FdKind::PipeWrite(_) | thread::FdKind::Lan(_) => {
             SyscallResult::val(-EBADF)
         }
         thread::FdKind::None => SyscallResult::val(-EBADF),
@@ -1541,7 +1541,7 @@ fn sys_write<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, 
             if !high_memory::copy_from(machine, buf, &mut tmp) { return SyscallResult::val(-14); }
             SyscallResult::val(net::sendto(h, &tmp, 0, &[]))
         }
-        thread::FdKind::PipeRead(_) | thread::FdKind::None | thread::FdKind::Dir { .. } => {
+        thread::FdKind::PipeRead(_) | thread::FdKind::None | thread::FdKind::Dir { .. } | thread::FdKind::Lan(_) => {
             SyscallResult::val(-EBADF)
         }
     }
@@ -2669,6 +2669,7 @@ fn sys_fcntl<A: crate::Core>(kt: &mut thread::KernelThread<A>, a: &Args) -> Sysc
                 thread::FdKind::PipeRead(idx) => crate::kernel::kpipe::add_reader(idx),
                 thread::FdKind::PipeWrite(idx) => crate::kernel::kpipe::add_writer(idx),
                 thread::FdKind::Socket(h) => net::add_ref(h),
+                thread::FdKind::Lan(s) => crate::kernel::net::lan::add_ref(s),
                 thread::FdKind::Dir { handle, .. } => vfs::add_dir_ref(handle),
                 thread::FdKind::ConsoleOut | thread::FdKind::None => {}
             }
@@ -3017,6 +3018,7 @@ pub(super) fn fd_readiness<A:crate::Core>(kt:&thread::KernelThread<A>,fd:usize,e
                 thread::FdKind::Socket(h) => {
                     revents |= net::readiness(h, events);
                 }
+                thread::FdKind::Lan(_) => {}
                 thread::FdKind::None => {revents|=32;}
             }
         }
@@ -3546,7 +3548,7 @@ fn sys_fstat64<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
             let Some(((mode, size, ino, mtime), owner)) = vfs_stat_owned(&path[..n], true) else { return SyscallResult::val(-ENOENT); };
             SyscallResult::val(write_stat64(machine, stat_buf, mode, size, ino, mtime, owner, nlink, want_64))
         }
-        thread::FdKind::Socket(_) => {
+        thread::FdKind::Socket(_) | thread::FdKind::Lan(_) => {
             SyscallResult::val(write_stat64(machine, stat_buf, 0o140000 | 0o777, 0, 0, None, fd_ownership(kt, fd), nlink, want_64))
         }
         thread::FdKind::None => SyscallResult::val(-EBADF),
@@ -3910,6 +3912,7 @@ fn sys_dup2<A: crate::Core>(kt: &mut thread::KernelThread<A>, a: &Args) -> Sysca
         thread::FdKind::PipeRead(idx) => crate::kernel::kpipe::add_reader(idx),
         thread::FdKind::PipeWrite(idx) => crate::kernel::kpipe::add_writer(idx),
         thread::FdKind::Socket(h) => net::add_ref(h),
+        thread::FdKind::Lan(s) => crate::kernel::net::lan::add_ref(s),
         thread::FdKind::Dir { handle, .. } => vfs::add_dir_ref(handle),
         thread::FdKind::ConsoleOut | thread::FdKind::None => {}
     }
