@@ -36,8 +36,9 @@ pub(crate) use self::clock::dos_to_unix_datetime;
 pub(crate) use self::lowmem::{
     CALLBACK_COUNT, ControlSlot, JftFull, PSP_JFT_LEN, ROM_BASE, ROM_CTRL_COUNT, ROM_CTRL_OFF,
     ROM_HLT_OFF, ROM_IRET_OFF, ROM_SEG, ROM_VEC_COUNT, ROM_VEC_OFF, dpmi_chain_off,
-    is_default_pm_vector, read_all_pm_vectors, read_pm_vector, reset_pm_vectors_mem,
-    set_dpmi_client_use32, vbe_window_ptr, vector_slot_off, write_all_pm_vectors, write_pm_vector,
+    is_default_pm_vector, publish_dfs_to_dll, read_all_pm_vectors, read_pm_vector,
+    reset_pm_vectors_mem, set_dpmi_client_use32, sync_dfs_from_dll, vbe_window_ptr,
+    vector_slot_off, write_all_pm_vectors, write_pm_vector,
 };
 #[allow(unused_imports)]
 pub(super) use self::clock::{cmos_date, rtc_ticks_today, rtc_time};

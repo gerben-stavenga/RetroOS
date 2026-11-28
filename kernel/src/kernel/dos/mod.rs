@@ -1358,6 +1358,7 @@ pub fn exec_dos_into<A: crate::Core>(machine: &mut A, threads: &mut thread::Thre
     dos_state.pc.vga.initialize_active_address_space(machine);
     dpmi::install_kernel_ldt_slots(machine, dos_state);
     dos_state.dfs.init_from_vfs(&parent_cwd);
+    dos::publish_dfs_to_dll(machine, &dos_state.dfs);
     dos_reset_blocks(machine, dos_state, regs, dos::heap_start());
 
     // Parent: env snapshot with sys's PSP as the segment, since the actual
@@ -1501,6 +1502,7 @@ pub fn run_init_program<A: crate::Core>(machine: &mut A, dos_template: &mut DosT
         dos_state.pc.vga.initialize_active_address_space(machine);
         dpmi::install_kernel_ldt_slots(machine, dos_state);
         dos_state.dfs.init_from_vfs(&cwd);
+        dos::publish_dfs_to_dll(machine, &dos_state.dfs);
         dos_reset_blocks(machine, dos_state, regs, dos::heap_start());
 
         let parent = dos::boot_parent_with_env(&env);
@@ -2060,6 +2062,7 @@ pub(crate) fn new_win16<A: crate::Core>(machine: &mut A, psp: u16) -> alloc::box
     let dta = (u32::from(psp) << 4) + 0x80;
     dos.dta = dta;
     machine.write::<u32>(dos_abi::DLL_DTA_ADDR as u64, dta);
+    dos::publish_dfs_to_dll(machine, &dos.dfs);
     dos::init_win16_psp(machine, psp);
     let mut regs = Regs::empty();
     dos_reset_blocks(machine, &mut dos, &mut regs, dos::heap_start());

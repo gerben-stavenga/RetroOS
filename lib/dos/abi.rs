@@ -45,6 +45,10 @@ pub const DLL_CURRENT_PSP_ADDR: u32 = DOS_DLL_DATA_BASE + 0x18;
 pub const DLL_ALLOC_STRATEGY_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1A;
 /// DOS UMB link state (`INT 21h AH=58h AL=02h/03h`).
 pub const DLL_UMB_LINK_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1C;
+/// Current DOS drive letter (`'A'..='L'`).
+pub const DLL_CURRENT_DRIVE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1E;
+/// Highest drive count (`LASTDRIVE`, e.g. `12`).
+pub const DLL_LAST_DRIVE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1F;
 
 /// Ring-3 fast-file table in `DOS.DLL` private RW state (`0xBF80_0100..0xBF80_02FF`).
 /// 32 handles × 16 bytes: `[base_va: u32, size: u32, pos: u32, flags: u32]`.
@@ -52,6 +56,21 @@ pub const FAST_FILE_TABLE: u32 = DOS_DLL_DATA_BASE + 0x100;
 pub const FAST_FILE_MAP_BASE: u32 = 0xB800_0000;
 pub const FAST_FILE_SLOT_SPAN: u32 = 0x0010_0000; // 1 MiB per handle
 pub const FAST_FILE_MAX: u32 = 32;
+
+/// Drive mount prefix table (`0xBF80_0300..0xBF80_08FF`): 12 drives × 128 bytes.
+/// Each slot: `[len: u8, flags: u8, prefix: [u8; 126]]` (no trailing slash).
+pub const DLL_DRIVE_PREFIXES_ADDR: u32 = DOS_DLL_DATA_BASE + 0x300;
+pub const DLL_DRIVE_COUNT: usize = 12;
+pub const DLL_DRIVE_PREFIX_STRIDE: u32 = 128;
+pub const DLL_DRIVE_FLAG_VALID: u8 = 1 << 0;
+pub const DLL_DRIVE_FLAG_REMOVABLE: u8 = 1 << 1;
+pub const DLL_DRIVE_FLAG_REMOTE: u8 = 1 << 2;
+pub const DLL_DRIVE_FLAG_IMMUTABLE: u8 = 1 << 3;
+
+/// Per-drive DOS CWD table (`0xBF80_0900..0xBF80_0BFF`): 12 drives × 64 bytes.
+/// Each slot: ASCIIZ uppercase backslash path without drive or leading/trailing `\`.
+pub const DLL_DRIVE_CWDS_ADDR: u32 = DOS_DLL_DATA_BASE + 0x900;
+pub const DLL_DRIVE_CWD_STRIDE: u32 = 64;
 
 /// Fixed `LowMem` addresses (linear `< 0x1000`, accessed directly in `USER_DS`).
 pub const PM_VECTORS: u32 = 0x0500;

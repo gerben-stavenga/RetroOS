@@ -53,6 +53,7 @@ pub(super) fn int_21h<A: crate::Core>(
     regs: &mut Regs,
     suspension: &mut Option<DosSuspension<A>>,
 ) -> thread::KernelAction {
+    super::lowmem::sync_dfs_from_dll(machine, &mut dos.dfs);
     let ah = (regs.rax >> 8) as u8;
     let exit = match ah {
         // AH=0x02: Display character (DL)
@@ -1696,7 +1697,9 @@ pub(super) fn int_21h<A: crate::Core>(
             }
         }
         0x71 => {
-            lfn::dispatch(machine, kt, dos, regs)
+            let res = lfn::dispatch(machine, kt, dos, regs);
+            super::lowmem::publish_dfs_to_dll(machine, &dos.dfs);
+            res
         }
         0xFF => {
             regs.set_flag32(eflags::CF_FLAG);

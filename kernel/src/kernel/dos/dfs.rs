@@ -428,6 +428,10 @@ impl DfsState {
         self.set_cwd_for(self.current_drive, new_cwd);
     }
 
+    pub fn set_cwd_for_drive(&mut self, drive: u8, new_cwd: &[u8]) {
+        self.set_cwd_for(drive, new_cwd);
+    }
+
     fn set_cwd_for(&mut self, drive: u8, new_cwd: &[u8]) {
         if !self.drive_available(drive) { return; }
         let Some(slot) = Self::drive_slot(drive) else { return };

@@ -16,6 +16,8 @@
 #![no_std]
 #![no_main]
 
+mod dfs;
+
 use core::arch::{asm, naked_asm};
 use dos_abi::{
     DLL_ALLOC_STRATEGY_ADDR, DLL_CDROM_HEADER_ADDR, DLL_CURRENT_PSP_ADDR, DLL_DTA_ADDR,
@@ -49,7 +51,7 @@ const BDA_KB_RING_END: u16 = 0x003E;
 const BDA_TICK_COUNT: u32 = 0x046C;
 
 /// EFLAGS bits.
-const EFLAGS_CF: u32 = 1 << 0;
+pub(crate) const EFLAGS_CF: u32 = 1 << 0;
 const EFLAGS_ZF: u32 = 1 << 6;
 
 /// Per-nesting RM stack slice reserved below `RmCallFrame` (1024 bytes).
@@ -105,32 +107,32 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 }
 
 #[inline(always)]
-unsafe fn flat_read_u8(addr: u32) -> u8 {
+pub(crate) unsafe fn flat_read_u8(addr: u32) -> u8 {
     unsafe { core::ptr::read_volatile(addr as *const u8) }
 }
 
 #[inline(always)]
-unsafe fn flat_write_u8(addr: u32, val: u8) {
+pub(crate) unsafe fn flat_write_u8(addr: u32, val: u8) {
     unsafe { core::ptr::write_volatile(addr as *mut u8, val) }
 }
 
 #[inline(always)]
-unsafe fn flat_read_u16(addr: u32) -> u16 {
+pub(crate) unsafe fn flat_read_u16(addr: u32) -> u16 {
     unsafe { core::ptr::read_volatile(addr as *const u16) }
 }
 
 #[inline(always)]
-unsafe fn flat_write_u16(addr: u32, val: u16) {
+pub(crate) unsafe fn flat_write_u16(addr: u32, val: u16) {
     unsafe { core::ptr::write_volatile(addr as *mut u16, val) }
 }
 
 #[inline(always)]
-unsafe fn flat_read_u32(addr: u32) -> u32 {
+pub(crate) unsafe fn flat_read_u32(addr: u32) -> u32 {
     unsafe { core::ptr::read_volatile(addr as *const u32) }
 }
 
 #[inline(always)]
-unsafe fn flat_write_u32(addr: u32, val: u32) {
+pub(crate) unsafe fn flat_write_u32(addr: u32, val: u32) {
     unsafe { core::ptr::write_volatile(addr as *mut u32, val) }
 }
 
@@ -177,7 +179,7 @@ unsafe fn copy_flat_to_sel(src_flat: u32, dst_sel: u16, dst_off: u32, len: u32) 
 }
 
 #[inline(always)]
-unsafe fn sel_read_u8(sel: u16, off: u32) -> u8 {
+pub(crate) unsafe fn sel_read_u8(sel: u16, off: u32) -> u8 {
     let val: u8;
     unsafe {
         asm!(
@@ -195,7 +197,7 @@ unsafe fn sel_read_u8(sel: u16, off: u32) -> u8 {
 }
 
 #[inline(always)]
-unsafe fn sel_write_u8(sel: u16, off: u32, val: u8) {
+pub(crate) unsafe fn sel_write_u8(sel: u16, off: u32, val: u8) {
     unsafe {
         asm!(
             "push es",
@@ -1108,19 +1110,28 @@ fn handle_int2f(
 
 const SYS_READ: u32 = 3;
 const SYS_WRITE: u32 = 4;
-const SYS_CLOSE: u32 = 6;
+pub(crate) const SYS_OPEN: u32 = 5;
+pub(crate) const SYS_CLOSE: u32 = 6;
+pub(crate) const SYS_UNLINK: u32 = 10;
 const SYS_LSEEK: u32 = 19;
+pub(crate) const SYS_RENAME: u32 = 38;
+pub(crate) const SYS_MKDIR: u32 = 39;
+pub(crate) const SYS_RMDIR: u32 = 40;
 const SYS_DUP: u32 = 41;
 const SYS_FCNTL: u32 = 55;
 const SYS_DUP2: u32 = 63;
+pub(crate) const SYS_MMAP: u32 = 90;
 const SYS_MUNMAP: u32 = 91;
+pub(crate) const SYS_STATFS: u32 = 99;
+pub(crate) const SYS_STAT: u32 = 106;
 const SYS_FSTAT: u32 = 108;
 const SYS_FSYNC: u32 = 118;
+pub(crate) const SYS_GETDENTS: u32 = 141;
 const SYS_CLOCK_GETTIME: u32 = 265;
 const SYS_FUTIMENS: u32 = 320;
 
 const NULL_FILE_HANDLE: u32 = 99;
-const EMS_DEVICE_HANDLE: u32 = 0xFE;
+pub(crate) const EMS_DEVICE_HANDLE: u32 = 0xFE;
 const MAX_DOS_FDS: u32 = 128;
 
 /// Unmap a fast-file slot in Ring 3 via `SYS_MUNMAP` (syncing dirty pos if `sync_pos`).
@@ -1151,7 +1162,7 @@ fn unmap_fast_file_slot(h: u32, sync_pos: bool) {
 }
 
 #[inline]
-fn psp_set_jft(idx: u32, val: u8) -> bool {
+pub(crate) fn psp_set_jft(idx: u32, val: u8) -> bool {
     let psp_seg = unsafe { flat_read_u16(DLL_CURRENT_PSP_ADDR) } as u32;
     let base = psp_seg << 4;
     let max_files = unsafe { flat_read_u16(base + 0x32) } as u32;
@@ -1233,7 +1244,7 @@ fn dos_datetime_to_local_unix(time: u16, date: u16) -> Option<u32> {
 
 /// Invoke the RetroOS kernel's generic OS syscall (`int3` from flat `USER_CS`).
 #[inline(always)]
-fn os_syscall3(nr: u32, a1: u32, a2: u32, a3: u32) -> i32 {
+pub(crate) fn os_syscall3(nr: u32, a1: u32, a2: u32, a3: u32) -> i32 {
     let ret: i32;
     unsafe {
         asm!(
@@ -1251,17 +1262,49 @@ fn os_syscall3(nr: u32, a1: u32, a2: u32, a3: u32) -> i32 {
     ret
 }
 
+/// 5-argument OS syscall (`int3` from flat `USER_CS`).
 #[inline(always)]
-fn errno_to_dos(err: i32) -> u16 {
+pub(crate) fn os_syscall5(nr: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32) -> i32 {
+    let triple = [nr, a1, a4];
+    let ret: i32;
+    unsafe {
+        asm!(
+            "push ebx",
+            "push esi",
+            "mov ebx, dword ptr [eax + 4]",
+            "mov esi, dword ptr [eax + 8]",
+            "mov eax, dword ptr [eax]",
+            "int3",
+            "pop esi",
+            "pop ebx",
+            inout("eax") triple.as_ptr() => ret,
+            in("ecx") a2,
+            in("edx") a3,
+            in("edi") a5,
+            options(preserves_flags),
+        );
+    }
+    ret
+}
+
+#[inline(always)]
+pub(crate) fn errno_to_dos(err: i32) -> u16 {
     match -err {
         2 => 2,      // ENOENT -> file not found
+        3 => 3,      // path not found
         9 => 6,      // EBADF -> invalid handle
         13 => 5,     // EACCES -> access denied
-        17 => 80,    // EEXIST -> file exists
+        15 => 15,    // invalid drive
+        17 => 5,     // EEXIST -> access denied (AH=5Bh maps -17 -> 80 explicitly)
+        18 => 17,    // EXDEV -> not same device
         22 => 1,     // EINVAL -> invalid function
+        24 => 4,     // EMFILE -> too many open files
         28 => 39,    // ENOSPC -> insufficient disk space
+        30 => 5,     // EROFS -> access denied
         33 => 33,    // lock violation
-        _ => 5,
+        38 => 1,     // ENOSYS -> invalid function
+        39 => 5,     // ENOTEMPTY -> access denied
+        _ => 1,
     }
 }
 
@@ -1885,14 +1928,14 @@ fn handle_dos_int21(
             }
             true
         }
-        // AH=44h: IOCTL (AL=07h: output status -> ready).
+        // AH=44h: IOCTL (AL=07h: output status -> ready; AL=08h/09h -> dfs).
         0x44 => {
             if (*eax & 0xFF) == 0x07 {
                 *eax = (*eax & !0xFF) | 0xFF;
                 *flags &= !EFLAGS_CF;
                 true
             } else {
-                false
+                dfs::handle_int21_dfs(is_vm86, use32, eax, ebx, ecx, edx, esi, edi, ds, es, flags)
             }
         }
         // AH=45h: Duplicate file handle (BX=handle) via `SYS_DUP`.
@@ -2175,7 +2218,7 @@ fn handle_dos_int21(
             }
             true
         }
-        _ => false,
+        _ => dfs::handle_int21_dfs(is_vm86, use32, eax, ebx, ecx, edx, esi, edi, ds, es, flags),
     }
 }
 

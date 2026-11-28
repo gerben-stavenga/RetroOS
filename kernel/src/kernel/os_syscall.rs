@@ -332,35 +332,51 @@ pub fn dispatch<A: crate::Core>(
             }
         }
         SYS_GETDENTS => {
-            // getdents(dir_ptr=a1, dir_len=a2, idx=a3, out_ptr=a4)
-            // Writes: [size: u32, mtime_local: u32, flags_attr: u32, name_len: u32, name_bytes...]
+            // Batched getdents(dir_ptr=a1, dir_len=a2, start_idx=a3, out_ptr=a4, out_cap=a5)
+            // Packs entries into `out_ptr..out_ptr+out_cap`:
+            //   [rec_len: u16, flags_attr: u16, size: u32, mtime_local: u32, name_len: u8, name...]
+            // Returns total bytes written (0 = end of directory), or negative errno.
             let mut buf = [0u8; 256];
             match read_user_path(machine, a1, a2, &mut buf) {
                 Err(e) => e,
-                Ok(n) => match crate::kernel::vfs::readdir(&buf[..n], a3 as usize) {
-                    Some(e) => {
-                        let dst = a4 as u64;
+                Ok(n) => {
+                    let dir = &buf[..n];
+                    let cap = (a5 as usize).min(4096);
+                    let mut out = [0u8; 4096];
+                    let mut pos = 0usize;
+                    let mut idx = a3 as usize;
+                    while let Some(e) = crate::kernel::vfs::readdir(dir, idx) {
+                        let name_len = e.name_len.min(240);
+                        let rec_len = (13 + name_len + 3) & !3;
+                        if pos + rec_len > cap {
+                            break;
+                        }
                         let mtime_local = if e.mtime != 0 {
                             crate::kernel::clock::unix_to_local(e.mtime)
                         } else {
                             0
                         };
                         let attr = e.dos_attributes.unwrap_or(if e.is_dir { 0x10 } else { 0x20 });
-                        let flags_attr = (attr as u32)
-                            | (u32::from(e.is_dir) << 8)
-                            | (u32::from(e.is_symlink) << 9);
-                        let copy_len = e.name_len.min(255);
-                        machine.write::<u32>(dst, e.size);
-                        machine.write::<u32>(dst + 4, mtime_local);
-                        machine.write::<u32>(dst + 8, flags_attr);
-                        machine.write::<u32>(dst + 12, copy_len as u32);
-                        if copy_len > 0 {
-                            machine.copy_to(dst + 16, &e.name[..copy_len]);
+                        let flags_attr = (attr as u16)
+                            | (u16::from(e.is_dir) << 8)
+                            | (u16::from(e.is_symlink) << 9);
+                        out[pos..pos + 2].copy_from_slice(&(rec_len as u16).to_le_bytes());
+                        out[pos + 2..pos + 4].copy_from_slice(&flags_attr.to_le_bytes());
+                        out[pos + 4..pos + 8].copy_from_slice(&e.size.to_le_bytes());
+                        out[pos + 8..pos + 12].copy_from_slice(&mtime_local.to_le_bytes());
+                        out[pos + 12] = name_len as u8;
+                        out[pos + 13..pos + 13 + name_len].copy_from_slice(&e.name[..name_len]);
+                        for b in &mut out[pos + 13 + name_len..pos + rec_len] {
+                            *b = 0;
                         }
-                        1
+                        pos += rec_len;
+                        idx += 1;
                     }
-                    None => 0,
-                },
+                    if pos > 0 {
+                        machine.copy_to(a4 as u64, &out[..pos]);
+                    }
+                    pos as i32
+                }
             }
         }
         SYS_CLOSE => {

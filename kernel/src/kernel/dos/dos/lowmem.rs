@@ -1062,6 +1062,82 @@ pub(super) fn sft_set_file<A: crate::Core>(machine: &mut A, handle: u16, size: u
     });
 }
 
+/// Publish the DFS drive mount table, `current_drive`, and per-drive CWDs into
+/// `DOS_DLL_DATA_BASE` so `DOS.DLL` owns path resolution in Ring 3.
+pub(crate) fn publish_dfs_to_dll<A: crate::Core>(
+    machine: &mut A,
+    dfs_state: &dfs::DfsState,
+) {
+    machine.write::<u8>(dos_abi::DLL_CURRENT_DRIVE_ADDR as u64, b'A' + dfs_state.current_drive_number());
+    machine.write::<u8>(dos_abi::DLL_LAST_DRIVE_ADDR as u64, dfs::last_drive());
+    let c_root = dfs::c_root();
+    for i in 0..dos_abi::DLL_DRIVE_COUNT {
+        let letter = b'A' + i as u8;
+        let slot_addr = (dos_abi::DLL_DRIVE_PREFIXES_ADDR + (i as u32) * dos_abi::DLL_DRIVE_PREFIX_STRIDE) as u64;
+        let mut entry = [0u8; 128];
+        let (valid, prefix, flags): (bool, &[u8], u8) = match letter {
+            b'A' => (true, b"floppya", dos_abi::DLL_DRIVE_FLAG_VALID | dos_abi::DLL_DRIVE_FLAG_REMOVABLE),
+            b'B' => (true, b"floppyb", dos_abi::DLL_DRIVE_FLAG_VALID | dos_abi::DLL_DRIVE_FLAG_REMOVABLE),
+            b'C' => {
+                let p = c_root.as_bytes();
+                let p = if p.last() == Some(&b'/') { &p[..p.len() - 1] } else { p };
+                (true, p, dos_abi::DLL_DRIVE_FLAG_VALID)
+            }
+            b'D' => (
+                true,
+                b"cdrom",
+                dos_abi::DLL_DRIVE_FLAG_VALID
+                    | dos_abi::DLL_DRIVE_FLAG_REMOVABLE
+                    | dos_abi::DLL_DRIVE_FLAG_REMOTE
+                    | dos_abi::DLL_DRIVE_FLAG_IMMUTABLE,
+            ),
+            _ => match dfs::extra_drive_prefix(letter) {
+                Some(p) => {
+                    let p = if p.last() == Some(&b'/') { &p[..p.len() - 1] } else { p };
+                    let remote = if letter == b'H' { dos_abi::DLL_DRIVE_FLAG_REMOTE } else { 0 };
+                    (true, p, dos_abi::DLL_DRIVE_FLAG_VALID | remote)
+                }
+                None => (false, &[], 0),
+            },
+        };
+        if valid {
+            let n = prefix.len().min(126);
+            entry[0] = n as u8;
+            entry[1] = flags;
+            entry[2..2 + n].copy_from_slice(&prefix[..n]);
+        }
+        machine.copy_to(slot_addr, &entry);
+
+        let cwd_addr = (dos_abi::DLL_DRIVE_CWDS_ADDR + (i as u32) * dos_abi::DLL_DRIVE_CWD_STRIDE) as u64;
+        let mut cwd_buf = [0u8; 64];
+        if let Some(cwd) = dfs_state.get_cwd_for(letter) {
+            let n = cwd.len().min(63);
+            cwd_buf[..n].copy_from_slice(&cwd[..n]);
+        }
+        machine.copy_to(cwd_addr, &cwd_buf);
+    }
+}
+
+/// Sync `current_drive` and per-drive CWDs from `DOS_DLL_DATA_BASE` back into
+/// `dos.dfs` before kernel fallback handlers (e.g. `AH=4Bh` EXEC, `AH=71h` LFN).
+pub(crate) fn sync_dfs_from_dll<A: crate::Core>(
+    machine: &A,
+    dfs_state: &mut dfs::DfsState,
+) {
+    let drv = machine.read::<u8>(dos_abi::DLL_CURRENT_DRIVE_ADDR as u64);
+    if (b'A'..=b'L').contains(&drv) {
+        let _ = dfs_state.select_drive(drv);
+    }
+    for i in 0..dos_abi::DLL_DRIVE_COUNT {
+        let letter = b'A' + i as u8;
+        let cwd_addr = (dos_abi::DLL_DRIVE_CWDS_ADDR + (i as u32) * dos_abi::DLL_DRIVE_CWD_STRIDE) as u64;
+        let mut cwd_buf = [0u8; 64];
+        machine.copy_from(cwd_addr, &mut cwd_buf);
+        let len = cwd_buf.iter().position(|&b| b == 0).unwrap_or(63);
+        dfs_state.set_cwd_for_drive(letter, &cwd_buf[..len]);
+    }
+}
+
 /// Clear SFT entry when a file handle is closed.
 pub(super) fn sft_clear<A: crate::Core>(machine: &mut A, handle: u16) {
     if handle as usize >= SFT_ENTRIES { return; }

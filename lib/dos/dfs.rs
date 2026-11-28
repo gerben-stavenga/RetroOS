@@ -1,0 +1,1132 @@
+//! Userspace DOS File System (DFS) and path-based `INT 21h` handlers for `DOS.DLL`.
+//!
+//! Runs in flat Ring-3 (`USER_CS` / `USER_DS`) using the generic OS `int3` syscalls
+//! (`SYS_OPEN`, `SYS_UNLINK`, `SYS_RENAME`, `SYS_MKDIR`, `SYS_RMDIR`, `SYS_MMAP`,
+//! `SYS_STATFS`, `SYS_STAT`, `SYS_GETDENTS`) and per-process drive/CWD tables in
+//! `DOS_DLL_DATA_BASE`.
+
+use dos_abi::{
+    DLL_CURRENT_DRIVE_ADDR, DLL_DRIVE_COUNT, DLL_DRIVE_CWDS_ADDR, DLL_DRIVE_CWD_STRIDE,
+    DLL_DRIVE_FLAG_IMMUTABLE, DLL_DRIVE_FLAG_REMOTE, DLL_DRIVE_FLAG_REMOVABLE,
+    DLL_DRIVE_FLAG_VALID, DLL_DRIVE_PREFIXES_ADDR, DLL_DRIVE_PREFIX_STRIDE, DLL_LAST_DRIVE_ADDR,
+    FAST_FILE_MAP_BASE, FAST_FILE_MAX, FAST_FILE_SLOT_SPAN, FAST_FILE_TABLE,
+};
+
+use crate::{
+    EFLAGS_CF, EMS_DEVICE_HANDLE, SYS_CLOSE, SYS_GETDENTS, SYS_MKDIR, SYS_MMAP, SYS_OPEN,
+    SYS_RENAME, SYS_RMDIR, SYS_STAT, SYS_STATFS, SYS_UNLINK, errno_to_dos, flat_read_u8,
+    flat_read_u16, flat_write_u8, flat_write_u16, flat_write_u32, os_syscall3, os_syscall5,
+    psp_set_jft, sel_read_u8, sel_write_u8,
+};
+
+const O_CREAT: u32 = 0o100;
+const O_EXCL: u32 = 0o200;
+const O_TRUNC: u32 = 0o1000;
+
+/// Read a guest ASCIIZ string from `seg:off` (VM86 or PM16/PM32) into `out`.
+/// Returns `None` if it contains non-ASCII OEM bytes (`>= 0x80`) so the caller
+/// can fall back to the kernel's full codepage table.
+fn read_guest_asciiz(
+    is_vm86: bool,
+    use32: bool,
+    seg: u16,
+    off_reg: u32,
+    out: &mut [u8],
+) -> Option<usize> {
+    let mut len = 0usize;
+    let base = if is_vm86 {
+        ((seg as u32) << 4).wrapping_add(off_reg & 0xFFFF)
+    } else if use32 {
+        off_reg
+    } else {
+        off_reg & 0xFFFF
+    };
+    while len + 1 < out.len() {
+        let b = if is_vm86 {
+            unsafe { flat_read_u8(base.wrapping_add(len as u32)) }
+        } else {
+            unsafe { sel_read_u8(seg, base.wrapping_add(len as u32)) }
+        };
+        if b == 0 {
+            break;
+        }
+        if b >= 0x80 {
+            return None;
+        }
+        out[len] = b;
+        len += 1;
+    }
+    Some(len)
+}
+
+fn write_guest_bytes(is_vm86: bool, use32: bool, seg: u16, off_reg: u32, data: &[u8]) {
+    let base = if is_vm86 {
+        ((seg as u32) << 4).wrapping_add(off_reg & 0xFFFF)
+    } else if use32 {
+        off_reg
+    } else {
+        off_reg & 0xFFFF
+    };
+    for (i, &b) in data.iter().enumerate() {
+        if is_vm86 {
+            unsafe { flat_write_u8(base.wrapping_add(i as u32), b) };
+        } else {
+            unsafe { sel_write_u8(seg, base.wrapping_add(i as u32), b) };
+        }
+    }
+}
+
+fn drive_slot(drive: u8) -> Option<usize> {
+    let d = drive.to_ascii_uppercase();
+    if (b'A'..=b'L').contains(&d) {
+        Some((d - b'A') as usize)
+    } else {
+        None
+    }
+}
+
+/// Read `(prefix_len, flags, prefix_bytes)` for drive `'A'..='L'`.
+fn drive_info(drive: u8) -> Option<(usize, u8, [u8; 126])> {
+    let slot = drive_slot(drive)?;
+    let addr = DLL_DRIVE_PREFIXES_ADDR + (slot as u32) * DLL_DRIVE_PREFIX_STRIDE;
+    let len = unsafe { flat_read_u8(addr) } as usize;
+    let flags = unsafe { flat_read_u8(addr + 1) };
+    if flags & DLL_DRIVE_FLAG_VALID == 0 {
+        return None;
+    }
+    let mut buf = [0u8; 126];
+    let n = if len > 126 { 126 } else { len };
+    for i in 0..n {
+        buf[i] = unsafe { flat_read_u8(addr + 2 + i as u32) };
+    }
+    Some((n, flags, buf))
+}
+
+fn current_drive() -> u8 {
+    let d = unsafe { flat_read_u8(DLL_CURRENT_DRIVE_ADDR) };
+    if (b'A'..=b'L').contains(&d) { d } else { b'C' }
+}
+
+fn get_drive_cwd(drive: u8, out: &mut [u8; 64]) -> Option<usize> {
+    let slot = drive_slot(drive)?;
+    let _ = drive_info(drive)?;
+    let addr = DLL_DRIVE_CWDS_ADDR + (slot as u32) * DLL_DRIVE_CWD_STRIDE;
+    let mut len = 0usize;
+    while len < 63 {
+        let b = unsafe { flat_read_u8(addr + len as u32) };
+        if b == 0 {
+            break;
+        }
+        out[len] = b;
+        len += 1;
+    }
+    out[len] = 0;
+    Some(len)
+}
+
+fn set_drive_cwd(drive: u8, cwd: &[u8]) {
+    let Some(slot) = drive_slot(drive) else { return };
+    let addr = DLL_DRIVE_CWDS_ADDR + (slot as u32) * DLL_DRIVE_CWD_STRIDE;
+    let n = if cwd.len() > 63 { 63 } else { cwd.len() };
+    for i in 0..n {
+        unsafe { flat_write_u8(addr + i as u32, cwd[i]) };
+    }
+    unsafe { flat_write_u8(addr + n as u32, 0) };
+}
+
+/// Collapse `.` and `..` and strip trailing spaces on components in `out[3..len]`.
+fn canonicalize_components(out: &mut [u8; 128], len: usize) -> usize {
+    let mut wp = 3usize;
+    let mut i = 3usize;
+    while i < len {
+        while i < len && out[i] == b'\\' {
+            i += 1;
+        }
+        if i >= len {
+            break;
+        }
+        let start = i;
+        while i < len && out[i] != b'\\' {
+            i += 1;
+        }
+        let mut end = i;
+        while end > start && out[end - 1] == b' ' {
+            end -= 1;
+        }
+        let clen = end - start;
+        if clen == 0 || (clen == 1 && out[start] == b'.') {
+            continue;
+        }
+        if clen == 2 && out[start] == b'.' && out[start + 1] == b'.' {
+            if wp > 3 {
+                while wp > 3 && out[wp - 1] != b'\\' {
+                    wp -= 1;
+                }
+                if wp > 3 {
+                    wp -= 1;
+                }
+            }
+            continue;
+        }
+        if wp > 3 {
+            out[wp] = b'\\';
+            wp += 1;
+        }
+        for k in 0..clen {
+            out[wp + k] = out[start + k];
+        }
+        wp += clen;
+    }
+    wp
+}
+
+/// Resolve a DOS input path into canonical `"X:\UPPER\PATH"` form.
+fn resolve_dos_path(dos_in: &[u8], out: &mut [u8; 128]) -> Result<usize, u16> {
+    let (drive, rest) = if dos_in.len() >= 2 && dos_in[1] == b':' {
+        (dos_in[0].to_ascii_uppercase(), &dos_in[2..])
+    } else {
+        (current_drive(), dos_in)
+    };
+    if drive_info(drive).is_none() {
+        return Err(15);
+    }
+    out[0] = drive;
+    out[1] = b':';
+    out[2] = b'\\';
+    let mut pos = 3usize;
+
+    let absolute = !rest.is_empty() && (rest[0] == b'\\' || rest[0] == b'/');
+    let rest = if absolute { &rest[1..] } else { rest };
+
+    if !absolute {
+        let mut cwd = [0u8; 64];
+        let clen = get_drive_cwd(drive, &mut cwd).unwrap_or(0);
+        for k in 0..clen {
+            if pos >= out.len() {
+                return Err(3);
+            }
+            out[pos] = cwd[k];
+            pos += 1;
+        }
+        if clen > 0 && !rest.is_empty() {
+            if pos >= out.len() {
+                return Err(3);
+            }
+            out[pos] = b'\\';
+            pos += 1;
+        }
+    }
+
+    for &b in rest {
+        if pos >= out.len() {
+            return Err(3);
+        }
+        out[pos] = if b == b'/' { b'\\' } else { b.to_ascii_uppercase() };
+        pos += 1;
+    }
+
+    pos = canonicalize_components(out, pos);
+    while pos > 3 && out[pos - 1] == b'\\' {
+        pos -= 1;
+    }
+    Ok(pos)
+}
+
+fn eq_ascii_ci(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    for i in 0..a.len() {
+        if a[i].to_ascii_uppercase() != b[i].to_ascii_uppercase() {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_dos_device_name(name: &[u8]) -> bool {
+    // Strip optional path prefix and extension for device name check.
+    let mut base = name;
+    if let Some(p) = name.iter().rposition(|&b| b == b'\\' || b == b'/' || b == b':') {
+        base = &name[p + 1..];
+    }
+    if let Some(p) = base.iter().position(|&b| b == b'.') {
+        base = &base[..p];
+    }
+    eq_ascii_ci(base, b"NUL")
+        || eq_ascii_ci(base, b"CON")
+        || eq_ascii_ci(base, b"PRN")
+        || eq_ascii_ci(base, b"AUX")
+        || eq_ascii_ci(base, b"CLOCK$")
+        || eq_ascii_ci(base, b"LPT1")
+        || eq_ascii_ci(base, b"COM1")
+}
+
+/// Convert canonical `"X:\..."` DOS path to VFS path by walking components via
+/// `SYS_STAT` (fast exact/lowercase check) + batched `SYS_GETDENTS`.
+/// Returns `Ok(Some((vfs_len, drive_flags)))`, `Ok(None)` if caller should fall
+/// back to kernel (e.g. `~` LFN alias), or `Err(dos_err)`.
+fn to_vfs_path(
+    abs_dos: &[u8],
+    allow_missing_last: bool,
+    out: &mut [u8; 256],
+) -> Result<Option<(usize, u8)>, u16> {
+    if abs_dos.len() < 3 || abs_dos[1] != b':' || abs_dos[2] != b'\\' {
+        return Err(3);
+    }
+    // Fall back to kernel for 8.3 tilde aliases (`BASE~1.EXT`).
+    if abs_dos.contains(&b'~') {
+        return Ok(None);
+    }
+    let Some((plen, dflags, prefix)) = drive_info(abs_dos[0]) else {
+        return Err(15);
+    };
+    let mut pos = 0usize;
+    for k in 0..plen {
+        out[pos] = prefix[k];
+        pos += 1;
+    }
+
+    let rest = &abs_dos[3..];
+    if rest.is_empty() {
+        return Ok(Some((pos, dflags)));
+    }
+
+    let mut i = 0usize;
+    let mut st = [0u32; 4];
+    let mut dent_buf = [0u8; 2048];
+    while i < rest.len() {
+        let start = i;
+        while i < rest.len() && rest[i] != b'\\' {
+            i += 1;
+        }
+        let comp = &rest[start..i];
+        let is_last = i == rest.len();
+        if comp.is_empty() {
+            if !is_last {
+                i += 1;
+            }
+            continue;
+        }
+
+        let parent_len = pos;
+        let sep = if parent_len > 0 { 1 } else { 0 };
+        if parent_len + sep + comp.len() >= out.len() {
+            return Err(3);
+        }
+
+        // Fast path 1: try exact uppercase name via SYS_STAT.
+        if sep != 0 {
+            out[parent_len] = b'/';
+        }
+        for (k, &b) in comp.iter().enumerate() {
+            out[parent_len + sep + k] = b;
+        }
+        let cand_len = parent_len + sep + comp.len();
+        if os_syscall3(SYS_STAT, out.as_ptr() as u32, cand_len as u32, st.as_mut_ptr() as u32) == 0 {
+            pos = cand_len;
+            if !is_last {
+                i += 1;
+            }
+            continue;
+        }
+
+        // Fast path 2: try lowercase name via SYS_STAT.
+        let mut any_upper = false;
+        for (k, &b) in comp.iter().enumerate() {
+            let lo = b.to_ascii_lowercase();
+            if lo != b {
+                any_upper = true;
+            }
+            out[parent_len + sep + k] = lo;
+        }
+        if any_upper
+            && os_syscall3(SYS_STAT, out.as_ptr() as u32, cand_len as u32, st.as_mut_ptr() as u32) == 0
+        {
+            pos = cand_len;
+            if !is_last {
+                i += 1;
+            }
+            continue;
+        }
+
+        // Slow path: batched SYS_GETDENTS scan of `parent/` for mixed-case match.
+        let mut dir_key_len = parent_len;
+        if dir_key_len > 0 {
+            out[dir_key_len] = b'/';
+            dir_key_len += 1;
+        }
+        let mut found = false;
+        let mut idx = 0u32;
+        loop {
+            let nbytes = os_syscall5(
+                SYS_GETDENTS,
+                out.as_ptr() as u32,
+                dir_key_len as u32,
+                idx,
+                dent_buf.as_mut_ptr() as u32,
+                dent_buf.len() as u32,
+            );
+            if nbytes <= 0 {
+                break;
+            }
+            let mut off = 0usize;
+            let total = nbytes as usize;
+            let mut entries_in_batch = 0u32;
+            while off + 13 <= total {
+                let rec_len = u16::from_le_bytes([dent_buf[off], dent_buf[off + 1]]) as usize;
+                if rec_len < 13 || off + rec_len > total {
+                    break;
+                }
+                let name_len = dent_buf[off + 12] as usize;
+                let name = &dent_buf[off + 13..off + 13 + name_len];
+                if eq_ascii_ci(name, comp) {
+                    if parent_len + sep + name_len >= out.len() {
+                        return Err(3);
+                    }
+                    if sep != 0 {
+                        out[parent_len] = b'/';
+                    }
+                    out[parent_len + sep..parent_len + sep + name_len].copy_from_slice(name);
+                    pos = parent_len + sep + name_len;
+                    found = true;
+                    break;
+                }
+                off += rec_len;
+                entries_in_batch += 1;
+            }
+            if found || entries_in_batch == 0 {
+                break;
+            }
+            idx += entries_in_batch;
+        }
+
+        if !found {
+            if is_last && allow_missing_last {
+                if sep != 0 {
+                    out[parent_len] = b'/';
+                }
+                for (k, &b) in comp.iter().enumerate() {
+                    out[parent_len + sep + k] = b;
+                }
+                pos = parent_len + sep + comp.len();
+            } else if is_last {
+                return Err(2); // file not found
+            } else {
+                return Err(3); // path not found
+            }
+        }
+        if !is_last {
+            i += 1;
+        }
+    }
+    Ok(Some((pos, dflags)))
+}
+
+#[inline]
+fn sft_set_file_entry(handle: u32, size: u32) {
+    let lol = unsafe { crate::flat_read_u32(dos_abi::DLL_LOL_ADDR) };
+    let sft_off = unsafe { flat_read_u16(lol + 4) } as u32;
+    let sft_seg = unsafe { flat_read_u16(lol + 6) } as u32;
+    let sft_addr = (sft_seg << 4) + sft_off;
+    let count = unsafe { flat_read_u16(sft_addr + 4) } as u32;
+    if handle < count {
+        let e = sft_addr + 6 + handle * 59;
+        for k in 0..59u32 {
+            unsafe { flat_write_u8(e + k, 0) };
+        }
+        unsafe {
+            flat_write_u16(e + 0x00, 1);      // refcount
+            flat_write_u8(e + 0x04, 0x20);    // archive attribute
+            flat_write_u16(e + 0x0D, 0x6000); // 12:00:00
+            flat_write_u16(e + 0x0F, 0x5C76); // 2026-03-22
+            flat_write_u32(e + 0x11, size);   // size
+        }
+    }
+}
+
+fn try_map_fast_file_r3(fd: u32, size: u32, dflags: u8) {
+    if (dflags & DLL_DRIVE_FLAG_IMMUTABLE) != 0 {
+        return;
+    }
+    if fd < 3 || fd >= FAST_FILE_MAX || size == 0 || size > FAST_FILE_SLOT_SPAN {
+        return;
+    }
+    let slot_va = FAST_FILE_MAP_BASE + fd * FAST_FILE_SLOT_SPAN;
+    let rc = os_syscall5(SYS_MMAP, slot_va, size, 1, fd, 0);
+    if rc >= 0 {
+        let slot = FAST_FILE_TABLE + fd * 16;
+        unsafe {
+            flat_write_u32(slot, slot_va);
+            flat_write_u32(slot + 4, size);
+            flat_write_u32(slot + 8, 0);
+            flat_write_u32(slot + 12, 1);
+        }
+    }
+}
+
+fn finish_open_handle(fd: i32, size: u32, read_only: bool, dflags: u8) -> Result<u32, u16> {
+    if fd < 0 {
+        return Err(errno_to_dos(fd));
+    }
+    let h = fd as u32;
+    if !psp_set_jft(h, h as u8) {
+        let _ = os_syscall3(SYS_CLOSE, h, 0, 0);
+        return Err(4); // EMFILE
+    }
+    sft_set_file_entry(h, size);
+    if read_only {
+        try_map_fast_file_r3(h, size, dflags);
+    }
+    Ok(h)
+}
+
+/// Handle path/drive/directory/open `INT 21h` functions in Ring 3.
+/// Returns `true` if handled, `false` to fall back to kernel.
+pub(crate) fn handle_int21_dfs(
+    is_vm86: bool,
+    use32: bool,
+    eax: &mut u32,
+    ebx: &mut u32,
+    ecx: &mut u32,
+    edx: &mut u32,
+    esi: &mut u32,
+    edi: &mut u32,
+    ds: &mut u16,
+    es: &mut u16,
+    flags: &mut u32,
+) -> bool {
+    let ah = ((*eax >> 8) & 0xFF) as u8;
+    match ah {
+        // AH=0Eh: Select disk (DL=drive, 0=A, 2=C, ...) -> AL=LASTDRIVE (0 traps!).
+        0x0E => {
+            let drv = b'A'.wrapping_add((*edx & 0xFF) as u8);
+            if drive_info(drv).is_some() {
+                unsafe { flat_write_u8(DLL_CURRENT_DRIVE_ADDR, drv) };
+            }
+            let last = unsafe { flat_read_u8(DLL_LAST_DRIVE_ADDR) } as u32;
+            *eax = (*eax & !0xFF) | if last != 0 { last } else { DLL_DRIVE_COUNT as u32 };
+            true
+        }
+        // AH=19h: Get current drive -> AL (0=A, 2=C, ...) (0 traps!).
+        0x19 => {
+            let drv = current_drive().wrapping_sub(b'A') as u32;
+            *eax = (*eax & !0xFF) | drv;
+            true
+        }
+        // AH=47h: Get current directory (DL=drive 0=default/1=A, DS:(E)SI=64-byte buf) (0 traps!).
+        0x47 => {
+            let dl = (*edx & 0xFF) as u8;
+            let drive = if dl == 0 {
+                current_drive()
+            } else {
+                b'A'.wrapping_add(dl - 1)
+            };
+            let mut cwd = [0u8; 64];
+            if let Some(len) = get_drive_cwd(drive, &mut cwd) {
+                write_guest_bytes(is_vm86, use32, *ds, *esi, &cwd[..len + 1]);
+                *flags &= !EFLAGS_CF;
+            } else {
+                *eax = (*eax & !0xFFFF) | 15; // invalid drive
+                *flags |= EFLAGS_CF;
+            }
+            true
+        }
+        // AH=44h: IOCTL AL=08h (is removable) / AL=09h (is remote) (0 traps!).
+        0x44 => match (*eax & 0xFF) as u8 {
+            0x08 => {
+                let bl = (*ebx & 0xFF) as u8;
+                let drv = if bl == 0 {
+                    current_drive()
+                } else {
+                    b'A'.wrapping_add(bl - 1)
+                };
+                let removable = drive_info(drv)
+                    .map(|(_, f, _)| (f & DLL_DRIVE_FLAG_REMOVABLE) != 0)
+                    .unwrap_or(false);
+                *eax = (*eax & !0xFFFF) | u32::from(!removable);
+                *flags &= !EFLAGS_CF;
+                true
+            }
+            0x09 => {
+                let bl = (*ebx & 0xFF) as u8;
+                let drv = if bl == 0 {
+                    current_drive()
+                } else {
+                    b'A'.wrapping_add(bl - 1)
+                };
+                let remote = drive_info(drv)
+                    .map(|(_, f, _)| (f & DLL_DRIVE_FLAG_REMOTE) != 0)
+                    .unwrap_or(false);
+                *edx = (*edx & !0xFFFF) | if remote { 0x1000 } else { 0 };
+                *flags &= !EFLAGS_CF;
+                true
+            }
+            _ => false,
+        },
+        // AH=60h: Canonicalize path (DS:(E)SI -> ES:(E)DI) (0 traps!).
+        0x60 => {
+            let mut raw = [0u8; 128];
+            let Some(len) = read_guest_asciiz(is_vm86, use32, *ds, *esi, &mut raw) else {
+                return false;
+            };
+            let mut out = [0u8; 128];
+            let mut pos;
+            if len >= 2 && raw[1] == b':' {
+                out[0] = raw[0].to_ascii_uppercase();
+                out[1] = b':';
+                out[2] = b'\\';
+                pos = 3;
+                let skip = if len > 2 && (raw[2] == b'/' || raw[2] == b'\\') { 3 } else { 2 };
+                for &ch in &raw[skip..len] {
+                    if pos >= 127 {
+                        break;
+                    }
+                    out[pos] = if ch == b'/' { b'\\' } else { ch.to_ascii_uppercase() };
+                    pos += 1;
+                }
+            } else {
+                let drv = current_drive();
+                out[0] = drv;
+                out[1] = b':';
+                out[2] = b'\\';
+                pos = 3;
+                let mut cwd = [0u8; 64];
+                let clen = get_drive_cwd(drv, &mut cwd).unwrap_or(0);
+                for k in 0..clen {
+                    if pos >= 127 {
+                        break;
+                    }
+                    out[pos] = cwd[k];
+                    pos += 1;
+                }
+                if pos > 3 && out[pos - 1] != b'\\' && pos < 127 {
+                    out[pos] = b'\\';
+                    pos += 1;
+                }
+                for &ch in &raw[..len] {
+                    if pos >= 127 {
+                        break;
+                    }
+                    out[pos] = if ch == b'/' { b'\\' } else { ch.to_ascii_uppercase() };
+                    pos += 1;
+                }
+            }
+            out[pos] = 0;
+            write_guest_bytes(is_vm86, use32, *es, *edi, &out[..pos + 1]);
+            *flags &= !EFLAGS_CF;
+            true
+        }
+        // AH=36h: Get disk free space (DL=drive 0=default/1=A) via `SYS_STATFS`.
+        0x36 => {
+            let dl = (*edx & 0xFF) as u8;
+            let drv = if dl == 0 {
+                current_drive()
+            } else {
+                b'A'.wrapping_add(dl - 1)
+            };
+            let Some((plen, _, prefix)) = drive_info(drv) else {
+                *eax = (*eax & !0xFFFF) | 0xFFFF;
+                return true;
+            };
+            let mut st = [0u32; 4];
+            let rc = os_syscall3(SYS_STATFS, prefix.as_ptr() as u32, plen as u32, st.as_mut_ptr() as u32);
+            if rc != 0 {
+                // Report synthetic 32 MiB free when backend doesn't track statfs.
+                *eax = (*eax & !0xFFFF) | 64;     // sectors/cluster
+                *ebx = (*ebx & !0xFFFF) | 1024;   // free clusters
+                *ecx = (*ecx & !0xFFFF) | 512;    // bytes/sector
+                *edx = (*edx & !0xFFFF) | 2048;   // total clusters
+            } else {
+                let bsize = if st[0] >= 512 { st[0] } else { 4096 };
+                let spc = (bsize / 512).clamp(1, 64);
+                let total = st[1].min(0xFFFF);
+                let free = st[3].min(total);
+                *eax = (*eax & !0xFFFF) | spc;
+                *ebx = (*ebx & !0xFFFF) | free;
+                *ecx = (*ecx & !0xFFFF) | 512;
+                *edx = (*edx & !0xFFFF) | total;
+            }
+            true
+        }
+        // AH=39h: Create directory (DS:(E)DX) via `SYS_MKDIR`.
+        0x39 => {
+            let mut raw = [0u8; 128];
+            let Some(len) = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw) else {
+                return false;
+            };
+            let mut abs = [0u8; 128];
+            let mut vfs = [0u8; 256];
+            let rc = match resolve_dos_path(&raw[..len], &mut abs) {
+                Err(e) => Err(e),
+                Ok(alen) => match to_vfs_path(&abs[..alen], true, &mut vfs) {
+                    Err(e) => Err(e),
+                    Ok(None) => return false,
+                    Ok(Some((_, df))) if df & DLL_DRIVE_FLAG_IMMUTABLE != 0 => Err(5),
+                    Ok(Some((vlen, _))) => {
+                        let r = os_syscall3(SYS_MKDIR, vfs.as_ptr() as u32, vlen as u32, 0);
+                        if r == 0 { Ok(()) } else { Err(errno_to_dos(r)) }
+                    }
+                },
+            };
+            match rc {
+                Ok(()) => *flags &= !EFLAGS_CF,
+                Err(e) => {
+                    *eax = (*eax & !0xFFFF) | e as u32;
+                    *flags |= EFLAGS_CF;
+                }
+            }
+            true
+        }
+        // AH=3Ah: Remove directory (DS:(E)DX) via `SYS_RMDIR`.
+        0x3A => {
+            let mut raw = [0u8; 128];
+            let Some(len) = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw) else {
+                return false;
+            };
+            let mut abs = [0u8; 128];
+            let mut vfs = [0u8; 256];
+            let rc = match resolve_dos_path(&raw[..len], &mut abs) {
+                Err(e) => Err(e),
+                Ok(alen) => match to_vfs_path(&abs[..alen], false, &mut vfs) {
+                    Err(e) => Err(e),
+                    Ok(None) => return false,
+                    Ok(Some((_, df))) if df & DLL_DRIVE_FLAG_IMMUTABLE != 0 => Err(5),
+                    Ok(Some((vlen, _))) => {
+                        let r = os_syscall3(SYS_RMDIR, vfs.as_ptr() as u32, vlen as u32, 0);
+                        if r == 0 { Ok(()) } else { Err(errno_to_dos(r)) }
+                    }
+                },
+            };
+            match rc {
+                Ok(()) => *flags &= !EFLAGS_CF,
+                Err(e) => {
+                    *eax = (*eax & !0xFFFF) | e as u32;
+                    *flags |= EFLAGS_CF;
+                }
+            }
+            true
+        }
+        // AH=3Bh: Change directory (DS:(E)DX) via `SYS_STAT`.
+        0x3B => {
+            let mut raw = [0u8; 128];
+            let Some(len) = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw) else {
+                return false;
+            };
+            let mut abs = [0u8; 128];
+            let mut vfs = [0u8; 256];
+            let mut st = [0u32; 4];
+            let rc = match resolve_dos_path(&raw[..len], &mut abs) {
+                Err(e) => Err(e),
+                Ok(alen) => match to_vfs_path(&abs[..alen], false, &mut vfs) {
+                    Err(_) => Err(3),
+                    Ok(None) => return false,
+                    Ok(Some((vlen, _))) => {
+                        if alen == 3
+                            || (os_syscall3(SYS_STAT, vfs.as_ptr() as u32, vlen as u32, st.as_mut_ptr() as u32) == 0
+                                && st[2] != 0)
+                        {
+                            set_drive_cwd(abs[0], &abs[3..alen]);
+                            Ok(())
+                        } else {
+                            Err(3)
+                        }
+                    }
+                },
+            };
+            match rc {
+                Ok(()) => *flags &= !EFLAGS_CF,
+                Err(e) => {
+                    *eax = (*eax & !0xFFFF) | e as u32;
+                    *flags |= EFLAGS_CF;
+                }
+            }
+            true
+        }
+        // AH=3Ch: Create or truncate file (DS:(E)DX, CX=attr) via `SYS_OPEN`.
+        0x3C => {
+            let mut raw = [0u8; 128];
+            let Some(len) = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw) else {
+                return false;
+            };
+            if is_dos_device_name(&raw[..len]) {
+                return false;
+            }
+            let mut abs = [0u8; 128];
+            let mut vfs = [0u8; 256];
+            let rc = match resolve_dos_path(&raw[..len], &mut abs) {
+                Err(e) => Err(e),
+                Ok(alen) => match to_vfs_path(&abs[..alen], true, &mut vfs) {
+                    Err(e) => Err(e),
+                    Ok(None) => return false,
+                    Ok(Some((_, df))) if df & DLL_DRIVE_FLAG_IMMUTABLE != 0 => Err(5),
+                    Ok(Some((vlen, df))) => {
+                        let fd = os_syscall5(
+                            SYS_OPEN,
+                            vfs.as_ptr() as u32,
+                            vlen as u32,
+                            2 | O_CREAT | O_TRUNC,
+                            0,
+                            0,
+                        );
+                        finish_open_handle(fd, 0, false, df)
+                    }
+                },
+            };
+            match rc {
+                Ok(h) => {
+                    *eax = (*eax & !0xFFFF) | h;
+                    *flags &= !EFLAGS_CF;
+                }
+                Err(e) => {
+                    *eax = (*eax & !0xFFFF) | e as u32;
+                    *flags |= EFLAGS_CF;
+                }
+            }
+            true
+        }
+        // AH=3Dh: Open existing file (DS:(E)DX, AL=mode) via `SYS_OPEN` + `SYS_MMAP`.
+        0x3D => {
+            let mut raw = [0u8; 128];
+            let Some(len) = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw) else {
+                return false;
+            };
+            if eq_ascii_ci(&raw[..len], b"EMMXXXX0") {
+                *eax = (*eax & !0xFFFF) | EMS_DEVICE_HANDLE;
+                *flags &= !EFLAGS_CF;
+                return true;
+            }
+            if is_dos_device_name(&raw[..len]) {
+                return false;
+            }
+            let mode = (*eax & 0xFF) as u32;
+            let access = mode & 3;
+            let share = (mode >> 4) & 7;
+            let mut abs = [0u8; 128];
+            let mut vfs = [0u8; 256];
+            let mut st = [0u32; 4];
+            let rc = match resolve_dos_path(&raw[..len], &mut abs) {
+                Err(e) => Err(e),
+                Ok(alen) => match to_vfs_path(&abs[..alen], false, &mut vfs) {
+                    Err(e) => Err(e),
+                    Ok(None) => return false,
+                    Ok(Some((vlen, df))) => {
+                        let fd = os_syscall5(
+                            SYS_OPEN,
+                            vfs.as_ptr() as u32,
+                            vlen as u32,
+                            access,
+                            share,
+                            0,
+                        );
+                        if fd < 0 {
+                            Err(errno_to_dos(fd))
+                        } else {
+                            let size = if os_syscall3(
+                                SYS_STAT,
+                                vfs.as_ptr() as u32,
+                                vlen as u32,
+                                st.as_mut_ptr() as u32,
+                            ) == 0
+                            {
+                                st[0]
+                            } else {
+                                0
+                            };
+                            finish_open_handle(fd, size, access == 0, df)
+                        }
+                    }
+                },
+            };
+            match rc {
+                Ok(h) => {
+                    *eax = (*eax & !0xFFFF) | h;
+                    *flags &= !EFLAGS_CF;
+                }
+                Err(e) => {
+                    *eax = (*eax & !0xFFFF) | e as u32;
+                    *flags |= EFLAGS_CF;
+                }
+            }
+            true
+        }
+        // AH=41h: Delete file (DS:(E)DX) via `SYS_STAT` + `SYS_UNLINK`.
+        0x41 => {
+            let mut raw = [0u8; 128];
+            let Some(len) = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw) else {
+                return false;
+            };
+            let mut abs = [0u8; 128];
+            let mut vfs = [0u8; 256];
+            let mut st = [0u32; 4];
+            let rc = match resolve_dos_path(&raw[..len], &mut abs) {
+                Err(e) => Err(e),
+                Ok(alen) => match to_vfs_path(&abs[..alen], false, &mut vfs) {
+                    Err(e) => Err(e),
+                    Ok(None) => return false,
+                    Ok(Some((_, df))) if df & DLL_DRIVE_FLAG_IMMUTABLE != 0 => Err(5),
+                    Ok(Some((vlen, _))) => {
+                        if os_syscall3(SYS_STAT, vfs.as_ptr() as u32, vlen as u32, st.as_mut_ptr() as u32) == 0
+                            && (st[3] & 1) != 0
+                        {
+                            Err(5) // read-only
+                        } else {
+                            let r = os_syscall3(SYS_UNLINK, vfs.as_ptr() as u32, vlen as u32, 0);
+                            if r >= 0 { Ok(()) } else { Err(5) }
+                        }
+                    }
+                },
+            };
+            match rc {
+                Ok(()) => *flags &= !EFLAGS_CF,
+                Err(e) => {
+                    *eax = (*eax & !0xFFFF) | e as u32;
+                    *flags |= EFLAGS_CF;
+                }
+            }
+            true
+        }
+        // AH=43h: Get/Set File Attributes (AL=00h get, AL=01h set, DS:(E)DX).
+        0x43 => {
+            let al = (*eax & 0xFF) as u8;
+            if al > 1 {
+                *eax = (*eax & !0xFFFF) | 1;
+                *flags |= EFLAGS_CF;
+                return true;
+            }
+            let mut raw = [0u8; 128];
+            let Some(len) = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw) else {
+                return false;
+            };
+            let mut abs = [0u8; 128];
+            let mut vfs = [0u8; 256];
+            let mut st = [0u32; 4];
+            let rc = match resolve_dos_path(&raw[..len], &mut abs) {
+                Err(e) => Err(e),
+                Ok(alen) => match to_vfs_path(&abs[..alen], false, &mut vfs) {
+                    Err(e) => Err(e),
+                    Ok(None) => return false,
+                    Ok(Some((vlen, _))) => {
+                        if os_syscall3(SYS_STAT, vfs.as_ptr() as u32, vlen as u32, st.as_mut_ptr() as u32) == 0 {
+                            Ok(st[3] & 0xFFFF)
+                        } else {
+                            Err(2)
+                        }
+                    }
+                },
+            };
+            match rc {
+                Ok(attr) => {
+                    if al == 0 {
+                        *ecx = (*ecx & !0xFFFF) | attr;
+                    }
+                    *flags &= !EFLAGS_CF;
+                }
+                Err(e) => {
+                    *eax = (*eax & !0xFFFF) | e as u32;
+                    *flags |= EFLAGS_CF;
+                }
+            }
+            true
+        }
+        // AH=56h: Rename file (DS:(E)DX = old, ES:(E)DI = new) via `SYS_RENAME`.
+        0x56 => {
+            let mut old_raw = [0u8; 128];
+            let mut new_raw = [0u8; 128];
+            let Some(olen) = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut old_raw) else {
+                return false;
+            };
+            let Some(nlen) = read_guest_asciiz(is_vm86, use32, *es, *edi, &mut new_raw) else {
+                return false;
+            };
+            let mut old_abs = [0u8; 128];
+            let mut new_abs = [0u8; 128];
+            let mut old_vfs = [0u8; 256];
+            let mut new_vfs = [0u8; 256];
+            let rc = match (
+                resolve_dos_path(&old_raw[..olen], &mut old_abs),
+                resolve_dos_path(&new_raw[..nlen], &mut new_abs),
+            ) {
+                (Err(e), _) | (_, Err(e)) => Err(e),
+                (Ok(oa), Ok(na)) => match (
+                    to_vfs_path(&old_abs[..oa], false, &mut old_vfs),
+                    to_vfs_path(&new_abs[..na], true, &mut new_vfs),
+                ) {
+                    (Err(e), _) | (_, Err(e)) => Err(e),
+                    (Ok(None), _) | (_, Ok(None)) => return false,
+                    (Ok(Some((_, d1))), Ok(Some((_, d2))))
+                        if (d1 | d2) & DLL_DRIVE_FLAG_IMMUTABLE != 0 =>
+                    {
+                        Err(5)
+                    }
+                    (Ok(Some((ov, _))), Ok(Some((nv, _)))) => {
+                        let r = os_syscall5(
+                            SYS_RENAME,
+                            old_vfs.as_ptr() as u32,
+                            ov as u32,
+                            new_vfs.as_ptr() as u32,
+                            nv as u32,
+                            0,
+                        );
+                        if r == 0 { Ok(()) } else { Err(errno_to_dos(r)) }
+                    }
+                },
+            };
+            match rc {
+                Ok(()) => *flags &= !EFLAGS_CF,
+                Err(e) => {
+                    *eax = (*eax & !0xFFFF) | e as u32;
+                    *flags |= EFLAGS_CF;
+                }
+            }
+            true
+        }
+        // AH=5Bh: Create new file (fails if exists, DS:(E)DX) via `SYS_OPEN(O_CREAT|O_EXCL)`.
+        0x5B => {
+            let mut raw = [0u8; 128];
+            let Some(len) = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw) else {
+                return false;
+            };
+            if is_dos_device_name(&raw[..len]) {
+                return false;
+            }
+            let mut abs = [0u8; 128];
+            let mut vfs = [0u8; 256];
+            let rc = match resolve_dos_path(&raw[..len], &mut abs) {
+                Err(e) => Err(e),
+                Ok(alen) => match to_vfs_path(&abs[..alen], true, &mut vfs) {
+                    Err(e) => Err(e),
+                    Ok(None) => return false,
+                    Ok(Some((_, df))) if df & DLL_DRIVE_FLAG_IMMUTABLE != 0 => Err(5),
+                    Ok(Some((vlen, df))) => {
+                        let fd = os_syscall5(
+                            SYS_OPEN,
+                            vfs.as_ptr() as u32,
+                            vlen as u32,
+                            2 | O_CREAT | O_EXCL,
+                            0,
+                            0,
+                        );
+                        if fd == -17 {
+                            Err(80) // DOS file exists
+                        } else {
+                            finish_open_handle(fd, 0, false, df)
+                        }
+                    }
+                },
+            };
+            match rc {
+                Ok(h) => {
+                    *eax = (*eax & !0xFFFF) | h;
+                    *flags &= !EFLAGS_CF;
+                }
+                Err(e) => {
+                    *eax = (*eax & !0xFFFF) | e as u32;
+                    *flags |= EFLAGS_CF;
+                }
+            }
+            true
+        }
+        // AH=6Ch: Extended Open/Create (BX=mode, DX=action, DS:(E)SI=path).
+        0x6C => {
+            if (*eax & 0xFF) != 0 {
+                *eax = (*eax & !0xFFFF) | 1;
+                *flags |= EFLAGS_CF;
+                return true;
+            }
+            let mut raw = [0u8; 128];
+            let Some(len) = read_guest_asciiz(is_vm86, use32, *ds, *esi, &mut raw) else {
+                return false;
+            };
+            if is_dos_device_name(&raw[..len]) {
+                return false;
+            }
+            let mode = *ebx & 0xFF;
+            let access = mode & 3;
+            let share = (mode >> 4) & 7;
+            let action = *edx & 0xFFFF;
+            let exist_action = action & 0x0F;
+            let missing_action = (action >> 4) & 0x0F;
+            let mut abs = [0u8; 128];
+            let mut vfs = [0u8; 256];
+            let mut st = [0u32; 4];
+            let rc = match resolve_dos_path(&raw[..len], &mut abs) {
+                Err(e) => Err(e),
+                Ok(alen) => match to_vfs_path(&abs[..alen], missing_action == 1, &mut vfs) {
+                    Err(e) => Err(e),
+                    Ok(None) => return false,
+                    Ok(Some((vlen, df))) => {
+                        let exists = os_syscall3(
+                            SYS_STAT,
+                            vfs.as_ptr() as u32,
+                            vlen as u32,
+                            st.as_mut_ptr() as u32,
+                        ) == 0;
+                        if exists {
+                            match exist_action {
+                                1 => {
+                                    // Open existing
+                                    let fd = os_syscall5(
+                                        SYS_OPEN,
+                                        vfs.as_ptr() as u32,
+                                        vlen as u32,
+                                        access,
+                                        share,
+                                        0,
+                                    );
+                                    finish_open_handle(fd, st[0], access == 0, df).map(|h| (h, 1u32))
+                                }
+                                2 => {
+                                    // Truncate & open
+                                    if df & DLL_DRIVE_FLAG_IMMUTABLE != 0 {
+                                        Err(5)
+                                    } else {
+                                        let fd = os_syscall5(
+                                            SYS_OPEN,
+                                            vfs.as_ptr() as u32,
+                                            vlen as u32,
+                                            access | O_CREAT | O_TRUNC,
+                                            share,
+                                            0,
+                                        );
+                                        finish_open_handle(fd, 0, false, df).map(|h| (h, 3u32))
+                                    }
+                                }
+                                _ => Err(80), // fail if exists
+                            }
+                        } else if missing_action == 1 {
+                            if df & DLL_DRIVE_FLAG_IMMUTABLE != 0 {
+                                Err(5)
+                            } else {
+                                let fd = os_syscall5(
+                                    SYS_OPEN,
+                                    vfs.as_ptr() as u32,
+                                    vlen as u32,
+                                    access | O_CREAT | O_TRUNC,
+                                    share,
+                                    0,
+                                );
+                                finish_open_handle(fd, 0, false, df).map(|h| (h, 2u32))
+                            }
+                        } else {
+                            Err(2) // file not found
+                        }
+                    }
+                },
+            };
+            match rc {
+                Ok((h, act)) => {
+                    *eax = (*eax & !0xFFFF) | h;
+                    *ecx = (*ecx & !0xFFFF) | act;
+                    *flags &= !EFLAGS_CF;
+                }
+                Err(e) => {
+                    *eax = (*eax & !0xFFFF) | e as u32;
+                    *flags |= EFLAGS_CF;
+                }
+            }
+            true
+        }
+        _ => false,
+    }
+}
