@@ -1660,8 +1660,7 @@ pub(super) fn handle_event<A: crate::Core>(
 ) -> thread::KernelAction {
     match event {
         crate::KernelEvent::Irq => thread::KernelAction::Done,
-        crate::KernelEvent::Hlt => crate::kernel::dos::win16_resume(machine, kt, dos, regs)
-            .unwrap_or(thread::KernelAction::Done),
+        crate::KernelEvent::Hlt => thread::KernelAction::Done,
         crate::KernelEvent::SoftInt(0x1a) => {
             crate::kernel::dos::win16_int1a(machine, dos, regs);
             thread::KernelAction::Done

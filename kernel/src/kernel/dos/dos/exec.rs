@@ -271,13 +271,8 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
     // Save parent state before handing off to Ring-3 `DOS.DLL` (`dos_boot_entry`).
     let prev = dos.exec_parent.take();
     let prev_exec_child_psp = machine.read::<u16>(dos_abi::DLL_EXEC_CHILD_PSP_ADDR as u64);
-    let parent_heap = dos.heap_seg;
     let parent_heap_base = dos.heap_base_seg;
-    let parent_dta = {
-        let dll_dta = machine.read::<u32>(dos_abi::DLL_DTA_ADDR as u64);
-        if dll_dta != 0 { dll_dta } else { dos.dta }
-    };
-    dos.dta = parent_dta;
+    let parent_dta = machine.read::<u32>(dos_abi::DLL_DTA_ADDR as u64);
     let parent_cpu_pacer = dos.cpu_pacer;
     let parent_cpu_limit_override = dos.cpu_limit_override;
     let parent_viopl = ((regs.flags32() & eflags::IOPL_MASK) >> eflags::IOPL_SHIFT) as u8;
@@ -316,10 +311,6 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
     machine.copy_to(
         dos_abi::DLL_EXC_VECTORS_ADDR as u64,
         &[0u8; dos_abi::DLL_EXC_TABLES_SIZE],
-    );
-    let suspended_pm_rm_vector_shadow = core::mem::replace(
-        &mut dos.pm_rm_vector_shadow,
-        [(0, 0, 0); 256],
     );
     let suspended_locked_stack = core::mem::replace(
         &mut dos.pc.locked_stack,
@@ -362,7 +353,6 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
         sp: parent_sp,
         ds: parent_ds,
         es: parent_es,
-        heap_seg: parent_heap,
         heap_base_seg: parent_heap_base,
         psp: parent_rm_psp,
         dta: parent_dta,
@@ -374,7 +364,6 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
         psp_cache: suspended_psp_cache,
         cb_table: suspended_cb_table,
         exc_tables: suspended_exc_tables,
-        pm_rm_vector_shadow: suspended_pm_rm_vector_shadow,
         pm_dos: suspended_pm_dos,
         locked_stack: suspended_locked_stack,
         pm_mode: parent_pm_mode,
@@ -420,11 +409,9 @@ pub(super) fn exec_return<A: crate::Core>(machine: &mut A, kt: &mut thread::Kern
     } else {
         regs.frame.rflags |= eflags::VM_FLAG as u64;
     }
-    dos.heap_seg = parent.heap_seg;
     dos.heap_base_seg = parent.heap_base_seg;
     dos.current_psp = parent.psp;
     machine.write::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64, parent.psp);
-    dos.dta = parent.dta;
     machine.write::<u32>(dos_abi::DLL_DTA_ADDR as u64, parent.dta);
     let exiting_child_psp = machine.read::<u16>(dos_abi::DLL_EXEC_CHILD_PSP_ADDR as u64);
     machine.write::<u16>(dos_abi::DLL_EXEC_CHILD_PSP_ADDR as u64, parent.child_psp);
@@ -474,7 +461,6 @@ pub(super) fn exec_return<A: crate::Core>(machine: &mut A, kt: &mut thread::Kern
         machine.copy_to(dos_abi::DLL_PSP_CACHE_ADDR as u64, &parent.psp_cache);
         machine.copy_to(dos_abi::DLL_CB_TABLE_ADDR as u64, &parent.cb_table);
         machine.copy_to(dos_abi::DLL_EXC_VECTORS_ADDR as u64, &parent.exc_tables);
-        dos.pm_rm_vector_shadow = parent.pm_rm_vector_shadow;
         dos.pm_dos = parent.pm_dos;
         dos.pc.locked_stack = parent.locked_stack;
     }
@@ -546,7 +532,7 @@ pub(super) fn return_to_psp_parent<A: crate::Core>(
     // Only blocks the child subsequently allocated belong to the child.
     if let Some(keep) = resident_paras {
         if crate::kernel::dos::dos_contains_block(machine, dos, child_seg) {
-            let _ = crate::kernel::dos::dos_resize_block(machine, dos, regs, child_seg, keep.max(6));
+            let _ = crate::kernel::dos::dos_resize_block(machine, dos, child_seg, keep.max(6));
         }
     } else {
         crate::kernel::dos::dos_free_by_owner(machine, dos, child_seg);
@@ -580,7 +566,7 @@ pub(super) fn terminate_resident<A: crate::Core>(
         // by subsequent programs that enter via the raw-switch
         // trampoline.
         let action = exec_return(machine, kt, dos, regs, parent, /*preserve_pm_env=*/true);
-        dos_keep_resident_block(machine, dos, regs, child_psp_seg, keep, child_psp_seg);
+        dos_keep_resident_block(machine, dos, child_psp_seg, keep, child_psp_seg);
         return action;
     }
     let status = 0x0300 | u16::from(regs.rax as u8);

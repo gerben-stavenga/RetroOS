@@ -79,7 +79,6 @@ pub(super) struct HostContinuation {
     pub frame: crate::Frame64,
     segments: [u64; 4],
     stacks: StackCursors,
-    vif: Option<super::dpmi::vif::SuspendedVif>,
 }
 
 impl HostContinuation {
@@ -88,7 +87,6 @@ impl HostContinuation {
             frame: regs.frame,
             segments: [regs.ds, regs.es, regs.fs, regs.gs],
             stacks,
-            vif: None,
         }
     }
 
@@ -156,12 +154,6 @@ pub(super) fn pop_continuation<A: crate::Core>(dos: &mut thread::DosState<A>) ->
 pub(super) fn resume_continuation<A: crate::Core>(dos: &mut thread::DosState<A>, regs: &mut Regs, save: HostContinuation) {
     save.restore(regs);
     dos.pc.locked_stack.stacks = save.stacks;
-    if let Some(saved) = save.vif
-        && let Some(dpmi) = dos.dpmi.as_mut()
-    {
-        dpmi.vif.restore(saved);
-        super::refresh_learning_tf(dos);
-    }
 }
 
 // ─── DPMI side-switch primitives ─────────────────────────────────────

@@ -300,27 +300,6 @@ pub fn largest_free<M: McbMem>(mem: &mut M, first_mcb_seg: u16) -> u16 {
     largest
 }
 
-/// First paragraph past the contiguous run of allocated blocks from `first_mcb_seg`.
-pub fn first_free_after_contiguous<M: McbMem>(mem: &M, first_mcb_seg: u16) -> u16 {
-    let mut cur = first_mcb_seg;
-    for _ in 0..MAX_MCB_STEPS {
-        let Some(h) = read_mcb(mem, cur) else {
-            break;
-        };
-        if h.owner == 0 {
-            return cur.min(CONV_MEM_TOP);
-        }
-        let Some(next) = cur.checked_add(1).and_then(|s| s.checked_add(h.paras)) else {
-            return CONV_MEM_TOP;
-        };
-        if h.sig == b'Z' {
-            return next.min(CONV_MEM_TOP);
-        }
-        cur = next;
-    }
-    cur.min(CONV_MEM_TOP)
-}
-
 /// Set `owner` on the MCB for `data_seg` if present on the chain.
 pub fn set_owner<M: McbMem>(mem: &mut M, first_mcb_seg: u16, data_seg: u16, owner: u16) {
     let Some(target) = data_seg.checked_sub(1) else { return };

@@ -1571,9 +1571,7 @@ pub fn handle_event<A: crate::Core>(
     match event {
         crate::KernelEvent::SoftInt(0x21) if process.dos.is_some() =>
             win16::dos_call(machine, bios, kt, state, process.dos.as_mut().unwrap(), regs),
-        crate::KernelEvent::Hlt if process.dos.is_some() =>
-            crate::kernel::dos::win16_resume(machine, kt, process.dos.as_mut().unwrap(), regs)
-                .unwrap_or(thread::KernelAction::Done),
+        crate::KernelEvent::Hlt if process.dos.is_some() => thread::KernelAction::Done,
         crate::KernelEvent::Irq => {
             if !threads::schedule(machine,state,regs) {kt.state=thread::ThreadState::Blocked;} thread::KernelAction::Done },
         crate::KernelEvent::SoftInt(GATE_VECTOR) => {

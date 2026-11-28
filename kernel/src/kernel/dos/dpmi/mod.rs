@@ -108,19 +108,11 @@ pub(in crate::kernel::dos) fn activate_from_dll<A: crate::Core>(
 
 
 // ============================================================================
-// INT 31h — DPMI services API
+// INT 31h — DPMI virtual interrupt state (0900h/0901h/0902h) fallback
 // ============================================================================
 
 #[inline(never)]
-pub(super) fn dpmi_api<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs) -> thread::KernelAction {
-    let function = regs.rax as u16;
-    let action = dpmi_api_inner(machine, dos, regs);
-    // Virtual interrupt enable/disable only changes saved registers.
-    if !matches!(function, 0x0900 | 0x0901) { machine.on_ldt_changed(); }
-    action
-}
-
-fn dpmi_api_inner<A: crate::Core>(_machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs) -> thread::KernelAction {
+pub(super) fn dpmi_api<A: crate::Core>(_machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs) -> thread::KernelAction {
     if dos.dpmi.is_none() {
         crate::compact_println!("DPMI: INT 31h from client but no DPMI state!");
         regs.set_flag32(eflags::CF_FLAG);
@@ -129,8 +121,6 @@ fn dpmi_api_inner<A: crate::Core>(_machine: &mut A, dos: &mut thread::DosState<A
 
     let ax = regs.rax as u16;
     match ax {
-        // AX=0900h — Get and Disable Virtual Interrupt State
-        // Returns: AL = previous state (1=enabled, 0=disabled)
         0x0900 => {
             let prev = if regs.frame.rflags & (eflags::VIF_FLAG as u64) != 0 { 1u64 } else { 0u64 };
             regs.frame.rflags &= !(eflags::VIF_FLAG as u64);
@@ -138,7 +128,6 @@ fn dpmi_api_inner<A: crate::Core>(_machine: &mut A, dos: &mut thread::DosState<A
             regs.clear_flag32(eflags::CF_FLAG);
             super::mode_transitions::if_record(7, regs, prev != 0, false, None);
         }
-        // AX=0901h — Get and Enable Virtual Interrupt State
         0x0901 => {
             let prev = if regs.frame.rflags & (eflags::VIF_FLAG as u64) != 0 { 1u64 } else { 0u64 };
             regs.frame.rflags |= eflags::VIF_FLAG as u64;
@@ -146,7 +135,6 @@ fn dpmi_api_inner<A: crate::Core>(_machine: &mut A, dos: &mut thread::DosState<A
             regs.clear_flag32(eflags::CF_FLAG);
             super::mode_transitions::if_record(8, regs, prev != 0, true, None);
         }
-        // AX=0902h — Get Virtual Interrupt State
         0x0902 => {
             regs.rax = (regs.rax & !0xFF) | if regs.frame.rflags & (eflags::VIF_FLAG as u64) != 0 { 1 } else { 0 };
             regs.clear_flag32(eflags::CF_FLAG);
@@ -350,7 +338,3 @@ pub(in crate::kernel::dos) fn sigreturn<A: crate::Core>(
     machine::apply_guest_flags(regs, image);
     thread::KernelAction::Done
 }
-
-// ============================================================================
-// Real-mode callbacks (INT 31h/0300h, 0301h)
-// ============================================================================

@@ -79,14 +79,6 @@ struct Active {
     snap: [u32; 8],
 }
 
-/// Repair state belonging to a caller suspended by a DPMI real-mode call.
-/// Learned sites remain shared; the active window follows the caller's
-/// continuation, including across nested calls and callbacks.
-#[derive(Clone, Copy)]
-pub(in crate::kernel::dos) struct SuspendedVif {
-    active: Option<Active>,
-}
-
 /// Per-address-space virtual-IF state. A field on the DPMI client; dropped with
 /// the address space, so nothing leaks across clients or reboots.
 #[derive(Default)]
@@ -100,15 +92,6 @@ pub struct VifMap {
 }
 
 impl VifMap {
-    #[allow(dead_code)]
-    pub(in crate::kernel::dos) fn suspend(&mut self) -> SuspendedVif {
-        SuspendedVif { active: self.active.take() }
-    }
-
-    pub(in crate::kernel::dos) fn restore(&mut self, saved: SuspendedVif) {
-        self.active = saved.active;
-    }
-
     /// Drop learned sites on pages overwritten by a file read or overlay.
     pub fn invalidate_written_range(&mut self, start: u32, len: u32) {
         if len == 0 { return; }

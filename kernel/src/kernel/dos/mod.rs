@@ -81,13 +81,10 @@ pub fn config_var<'a>(env: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
 // when wiring PM↔RM control flow. Re-import here so both can write
 // `crate::kernel::dos::STUB_BASE` (etc.) regardless of which submodule
 // physically defines the constant.
-#[allow(unused_imports)]
 use dos::{
-    ControlSlot, ROM_BASE, ROM_SEG, ROM_VEC_OFF, ROM_VEC_COUNT, ROM_CTRL_OFF, ROM_CTRL_COUNT,
-    vector_slot_off,
-    host_stack_base, host_stack_size, host_stack_empty_sp,
+    ControlSlot, ROM_BASE, ROM_SEG,
+    host_stack_base, host_stack_size,
     EXC_STACK_TOP, EXC_STACK_SLOT,
-    rm_stack_base, rm_stack_size, rm_stack_seg, rm_stack_align_offset,
 };
 
 use crate::kernel::thread;
@@ -143,8 +140,6 @@ pub struct DosState<A: crate::Core> {
     /// program is exec'd. Inline, construction alone hits the guard page.
     pub pc: alloc::boxed::Box<machine::PcMachine>,
 
-    pub dta: u32,
-    pub heap_seg: u16,
     pub heap_base_seg: u16,
     /// Current PSP segment as seen by INT 21h/AH=50h (set), 51h (get), 62h (get).
     pub current_psp: u16,
@@ -174,11 +169,6 @@ pub struct DosState<A: crate::Core> {
     /// dynamic allocations on top; `dos.dpmi.is_some()` marks that layering.
     pub ldt: alloc::boxed::Box<[u64; dpmi::LDT_ENTRIES]>,
     pub ldt_alloc: [u32; dpmi::LDT_ENTRIES / 32],
-    /// Exact RM IVT values most recently returned through PM INT 21h/AH=35h.
-    /// PM callers receive LOW_MEM_SEL:linear for addressability, but AH=25h
-    /// must round-trip that value back to the original real seg:off where
-    /// possible because interrupt handlers can depend on their CS:IP shape.
-    pub pm_rm_vector_shadow: [(u16, u16, u16); 256],
 
     pub dpmi: Option<alloc::boxed::Box<dpmi::DpmiState>>,
 
@@ -196,8 +186,6 @@ pub struct DosState<A: crate::Core> {
     /// 0300 and don't need this — leaving it off for them keeps spec-strict
     /// reflect-to-RM behaviour for INT 21 hooks installed in the IVT.
     pub pm_dos: bool,
-    /// Clock for clients without a guest BIOS timer ISR (Win16).
-    pub host_clock: Option<(u64, u64)>,
     pub bios_clock: Option<(u32, u64)>,
     _marker: core::marker::PhantomData<fn(&mut A)>,
 }
@@ -218,8 +206,6 @@ impl<A: crate::Core> DosState<A> {
         let ldt = fresh_ldt();
         Box::init(init!(Self {
             pc: machine::PcMachine::new_boxed(machine, vga),
-            dta: 0,
-            heap_seg: 0xA000,
             heap_base_seg: 0xA000,
             current_psp: dos::heap_start() + 0x10,
             int09_registers: [0; 11],
@@ -232,11 +218,9 @@ impl<A: crate::Core> DosState<A> {
             dfs: dfs::DfsState::new(),
             ldt,
             ldt_alloc <- init_zeroed(),
-            pm_rm_vector_shadow <- init_zeroed(),
             dpmi: None,
             tf_sources: 0,
             pm_dos: false,
-            host_clock: None,
             bios_clock: None,
             _marker: core::marker::PhantomData,
         }))
@@ -268,7 +252,7 @@ impl<A: crate::Core> DosState<A> {
         // Unmap EMS page-frame aliases (0xD0000..0xDFFFF) and all Ring-3
         // extended-memory + physical-device mappings owned by this process.
         crate::kernel::memory::reset(machine, 0xD0, 16);
-        release_all_dll_extmem(machine);
+        release_dll_extmem(machine, None);
         let pc = &mut self.pc;
         pc.audio.lock().gus.reset(machine, &mut pc.vpic);
         pc.audio.lock().mpu.reset();
@@ -356,7 +340,6 @@ pub struct ExecParent {
     pub sp: u16,
     pub ds: u16,
     pub es: u16,
-    pub heap_seg: u16,
     pub heap_base_seg: u16,
     pub psp: u16,
     pub dta: u32,
@@ -385,7 +368,6 @@ pub struct ExecParent {
     pub psp_cache: [u8; dos_abi::DLL_PSP_CACHE_SLOTS * 4],
     pub cb_table: [u8; dos_abi::MAX_CALLBACKS * 16],
     pub exc_tables: [u8; dos_abi::DLL_EXC_TABLES_SIZE],
-    pub pm_rm_vector_shadow: [(u16, u16, u16); 256],
     /// Parent's PMDOS routing flag, suspended alongside dpmi/pm_vectors so
     /// the child runs with the default reflect-to-RM INT 21 path.
     pub pm_dos: bool,
@@ -1319,7 +1301,6 @@ fn stage_dos_boot_handoff<A: crate::Core>(
     let parent = dos::boot_parent_with_env(parent_env);
     let dos_state = thread.dos_mut();
     dos_state.heap_base_seg = dos::heap_start();
-    dos_state.heap_seg = dos::heap_start();
     machine.write::<u16>(
         dos_abi::DLL_XMS_REPORT_LIMIT_ADDR as u64,
         if xms32k { i16::MAX as u16 } else { u16::MAX },
@@ -1751,57 +1732,36 @@ impl<A: crate::Core> dos_abi::mcb::McbMem for CoreMcbMem<'_, A> {
     fn write_u16(&mut self, linear: u32, val: u16) { self.0.write::<u16>(linear as u64, val); }
 }
 
-/// `heap_seg` = first paragraph past the contiguous run of allocated blocks
-/// starting at `heap_base_seg`.
-fn sync_heap_seg<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>) {
-    dos.heap_seg = dos_abi::mcb::first_free_after_contiguous(&CoreMcbMem(machine), dos.heap_base_seg);
-}
-
 /// Largest free *data* paragraphs across all gaps + trailing region.
 fn largest_dos_block<A: crate::Core>(machine: &mut A, dos: &DosState<A>) -> u16 {
     dos_abi::mcb::largest_free(&mut CoreMcbMem(machine), dos.heap_base_seg)
 }
 
-fn dos_reset_blocks<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, _regs: &mut Regs, base_seg: u16) {
+fn dos_reset_blocks<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, base_seg: u16) {
     dos.heap_base_seg = base_seg;
-    dos.heap_seg = base_seg;
     dos::set_first_mcb_seg(machine, base_seg);
     dos_abi::mcb::reset(&mut CoreMcbMem(machine), base_seg);
 }
 
-fn dos_alloc_block<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, _regs: &mut Regs, need: u16) -> Result<u16, u16> {
+fn dos_alloc_block<A: crate::Core>(machine: &mut A, dos: &DosState<A>, need: u16) -> Result<u16, u16> {
     let strategy = machine.read::<u16>(dos_abi::DLL_ALLOC_STRATEGY_ADDR as u64);
-    let res = dos_abi::mcb::alloc(&mut CoreMcbMem(machine), dos.heap_base_seg, dos.current_psp, need, strategy);
-    if res.is_ok() {
-        sync_heap_seg(machine, dos);
-    }
-    res
+    dos_abi::mcb::alloc(&mut CoreMcbMem(machine), dos.heap_base_seg, dos.current_psp, need, strategy)
 }
 
-fn dos_free_block<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, _regs: &mut Regs, seg: u16) -> Result<(), u16> {
-    let res = dos_abi::mcb::free(&mut CoreMcbMem(machine), dos.heap_base_seg, seg);
-    if res.is_ok() {
-        sync_heap_seg(machine, dos);
-    }
-    res
+fn dos_free_block<A: crate::Core>(machine: &mut A, dos: &DosState<A>, seg: u16) -> Result<(), u16> {
+    dos_abi::mcb::free(&mut CoreMcbMem(machine), dos.heap_base_seg, seg)
 }
 
-fn dos_keep_resident_block<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, _regs: &mut Regs, seg: u16, paras: u16, owner: u16) {
+fn dos_keep_resident_block<A: crate::Core>(machine: &mut A, dos: &DosState<A>, seg: u16, paras: u16, owner: u16) {
     dos_abi::mcb::keep_resident(&mut CoreMcbMem(machine), dos.heap_base_seg, seg, paras, owner);
-    sync_heap_seg(machine, dos);
 }
 
-fn dos_resize_block<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, _regs: &mut Regs, seg: u16, paras: u16) -> Result<(), (u16, u16)> {
-    let res = dos_abi::mcb::resize(&mut CoreMcbMem(machine), dos.heap_base_seg, seg, paras);
-    if res.is_ok() {
-        sync_heap_seg(machine, dos);
-    }
-    res
+fn dos_resize_block<A: crate::Core>(machine: &mut A, dos: &DosState<A>, seg: u16, paras: u16) -> Result<(), (u16, u16)> {
+    dos_abi::mcb::resize(&mut CoreMcbMem(machine), dos.heap_base_seg, seg, paras)
 }
 
-fn dos_free_by_owner<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, owner: u16) {
+fn dos_free_by_owner<A: crate::Core>(machine: &mut A, dos: &DosState<A>, owner: u16) {
     dos_abi::mcb::free_by_owner(&mut CoreMcbMem(machine), dos.heap_base_seg, owner);
-    sync_heap_seg(machine, dos);
 }
 
 fn dos_contains_block<A: crate::Core>(machine: &mut A, dos: &DosState<A>, seg: u16) -> bool {
@@ -1929,16 +1889,15 @@ fn log_pm_ud<A: crate::Core>(machine: &mut A, dos: &thread::DosState<A>, regs: &
 pub use dfs::{configure_drive, reset_configured_drives};
 pub(crate) use dos::read_pm_vector;
 
-/// Release all Ring-3 extended-memory blocks belonging to `owner` (used on
-/// nested `EXEC` return).
-pub(in crate::kernel::dos) fn release_dll_extmem_owner<A: crate::Core>(machine: &mut A, owner: u32) {
+/// Release Ring-3 extended-memory blocks and physical-device mappings
+/// matching `owner` (or all of them when `owner` is `None`, on thread exit).
+fn release_dll_extmem<A: crate::Core>(machine: &mut A, owner: Option<u32>) {
     let base = dos_abi::DLL_EXTMEM_ADDR as u64;
     let mut n = (machine.read::<u32>(base + 8) as usize).min(dos_abi::EXTMEM_MAX_BLOCKS);
     let mut i = 0usize;
     while i < n {
         let slot = base + 16 + (i as u64) * 12;
-        let blk_owner = machine.read::<u32>(slot + 8);
-        if blk_owner == owner {
+        if owner.is_none_or(|o| machine.read::<u32>(slot + 8) == o) {
             let blk_base = machine.read::<u32>(slot);
             let blk_size = machine.read::<u32>(slot + 4);
             if blk_size > 0 {
@@ -1966,7 +1925,7 @@ pub(in crate::kernel::dos) fn release_dll_extmem_owner<A: crate::Core>(machine: 
     for idx in 0..dos_abi::MAX_PHYS_MAPPINGS {
         let slot = (dos_abi::DLL_PHYS_MAP_ADDR + (idx as u32) * 20) as u64;
         let pc = machine.read::<u32>(slot + 12);
-        if pc != 0 && machine.read::<u32>(slot + 16) == owner {
+        if pc != 0 && owner.is_none_or(|o| machine.read::<u32>(slot + 16) == o) {
             let vb = machine.read::<u32>(slot + 8);
             crate::kernel::memory::reset(machine, (vb >> 12) as usize, pc as usize);
             for w in 0..5u64 {
@@ -1976,30 +1935,10 @@ pub(in crate::kernel::dos) fn release_dll_extmem_owner<A: crate::Core>(machine: 
     }
 }
 
-/// Release every Ring-3 extended-memory and physical-device mapping on thread exit.
-fn release_all_dll_extmem<A: crate::Core>(machine: &mut A) {
-    let base = dos_abi::DLL_EXTMEM_ADDR as u64;
-    let n = (machine.read::<u32>(base + 8) as usize).min(dos_abi::EXTMEM_MAX_BLOCKS);
-    for i in 0..n {
-        let slot = base + 16 + (i as u64) * 12;
-        let blk_base = machine.read::<u32>(slot);
-        let blk_size = machine.read::<u32>(slot + 4);
-        if blk_size > 0 {
-            crate::kernel::memory::reset(machine, (blk_base >> 12) as usize, (blk_size >> 12) as usize);
-        }
-    }
-    machine.write::<u32>(base + 8, 0);
-    for idx in 0..dos_abi::MAX_PHYS_MAPPINGS {
-        let slot = (dos_abi::DLL_PHYS_MAP_ADDR + (idx as u32) * 20) as u64;
-        let pc = machine.read::<u32>(slot + 12);
-        if pc != 0 {
-            let vb = machine.read::<u32>(slot + 8);
-            crate::kernel::memory::reset(machine, (vb >> 12) as usize, pc as usize);
-            for w in 0..5u64 {
-                machine.write::<u32>(slot + w * 4, 0);
-            }
-        }
-    }
+/// Release all Ring-3 extended-memory blocks belonging to `owner` (used on
+/// nested `EXEC` return).
+pub(in crate::kernel::dos) fn release_dll_extmem_owner<A: crate::Core>(machine: &mut A, owner: u32) {
+    release_dll_extmem(machine, Some(owner));
 }
 
 // Win16 shares the same PM DOS state, selector decoder, handle table, and
@@ -2009,20 +1948,16 @@ pub(crate) fn new_win16<A: crate::Core>(machine: &mut A, psp: u16) -> alloc::box
     let mut dos = DosState::new_boxed(machine, DosVideo::Vga(EmulatedVga::initial_mode3()));
     dpmi::install_kernel_ldt_slots(machine, &mut dos);
     dos.pm_dos = true;
-    let unix = crate::kernel::clock::rtc_unix_timestamp().unwrap_or(315532800);
-    dos.host_clock = Some((u64::from(crate::kernel::clock::unix_to_local(unix)), machine.now()));
     dos.current_psp = psp;
     machine.write::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64, psp);
     let dta = (u32::from(psp) << 4) + 0x80;
-    dos.dta = dta;
     machine.write::<u32>(dos_abi::DLL_DTA_ADDR as u64, dta);
     machine.write::<u8>(dos_abi::DLL_WIN16_MODE_ADDR as u64, 1);
     dos::publish_dfs_to_dll(machine, &dos.dfs);
     dos::init_win16_psp(machine, psp);
-    let mut regs = Regs::empty();
-    dos_reset_blocks(machine, &mut dos, &mut regs, dos::heap_start());
+    dos_reset_blocks(machine, &mut dos, dos::heap_start());
     // The NE loader keeps its PSP and environment in these two adjacent pages.
-    dos_keep_resident_block(machine, &mut dos, &mut regs, psp, 0x200, psp);
+    dos_keep_resident_block(machine, &dos, psp, 0x200, psp);
     dos
 }
 pub(crate) fn enter_win16_dos_dll<A: crate::Core>(
@@ -2081,30 +2016,24 @@ pub(crate) fn win16_int21_fallback<A: crate::Core>(
         regs.ip32(), regs.code_seg(), machine::guest_flags(regs));
     dos::pmdos_int21_handler(machine, bios, kt, dos, regs)
 }
-pub(crate) fn win16_resume<A: crate::Core>(
-    _machine: &mut A, _kt: &mut thread::KernelThread<A>, _dos: &mut DosState<A>, _regs: &mut Regs,
-) -> Option<thread::KernelAction> {
-    None
-}
 
 /// Wine's DOS-memory adapter uses the same allocation ledger as INT 21h.
-pub(crate) fn win16_memory<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>,
+pub(crate) fn win16_memory<A: crate::Core>(machine: &mut A, dos: &DosState<A>,
     op: u32, address: u32, bytes: u32, exact: bool) -> u32
 {
-    let mut regs = Regs::empty();
     if op == 0 { return 1; } // new_win16 already installed the DOS memory image.
     if op == 4 { return u32::from(largest_dos_block(machine, dos)) * 16; }
     let paras = match bytes.checked_add(15).map(|n| n / 16).and_then(|n| u16::try_from(n).ok()) {
         Some(n) => n, None => return if op == 3 { u32::MAX } else { 0 },
     };
-    if op == 1 { return dos_alloc_block(machine, dos, &mut regs, paras).map_or(0, |seg| u32::from(seg) * 16); }
+    if op == 1 { return dos_alloc_block(machine, dos, paras).map_or(0, |seg| u32::from(seg) * 16); }
     if address & 15 != 0 || address >= 0xa0000 { return if op == 3 { u32::MAX } else { 0 }; }
     let seg = (address / 16) as u16;
-    if op == 2 { return dos_free_block(machine, dos, &mut regs, seg).is_ok() as u32; }
+    if op == 2 { return dos_free_block(machine, dos, seg).is_ok() as u32; }
     if op == 3 {
-        return match dos_resize_block(machine, dos, &mut regs, seg, paras) {
+        return match dos_resize_block(machine, dos, seg, paras) {
             Ok(()) => u32::from(paras) * 16,
-            Err((8, max)) if !exact => dos_resize_block(machine, dos, &mut regs, seg, max)
+            Err((8, max)) if !exact => dos_resize_block(machine, dos, seg, max)
                 .map_or(u32::MAX, |_| u32::from(max) * 16),
             Err(_) => u32::MAX,
         };

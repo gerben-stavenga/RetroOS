@@ -21,27 +21,20 @@ use crate::kernel::dos::machine::{
     read_u16, set_vm86_cs, set_vm86_ip, vm86_cs, vm86_ip, vm86_pop, vm86_sp, vm86_ss,
     write_u16,
 };
-#[allow(unused_imports)]
-pub(crate) use self::files::dfs_open_existing;
-#[allow(unused_imports)]
 pub(crate) use self::lowmem::{
     ControlSlot, ROM_BASE, ROM_CTRL_COUNT, ROM_CTRL_OFF,
-    ROM_IRET_OFF, ROM_SEG, ROM_VEC_COUNT, ROM_VEC_OFF, dpmi_chain_off,
+    ROM_SEG, ROM_VEC_COUNT, ROM_VEC_OFF,
     is_default_pm_vector, publish_dfs_to_dll, read_all_pm_vectors, read_pm_vector,
     reset_pm_vectors_mem, set_dpmi_client_use32, sync_dfs_from_dll, vbe_window_ptr,
     vector_slot_off, write_all_pm_vectors,
 };
-#[allow(unused_imports)]
-pub(super) use self::exec::ParentRef;
-#[allow(unused_imports)]
 pub(super) use self::lowmem::{
     EXC_STACK_SLOT, EXC_STACK_TOP, Psp, VBE_MODE_LIST_CAPACITY,
-    boot_parent_with_env, boot_psp_seg, font_8x14_addr, font_8x16_addr, font_8x8_addr,
+    boot_parent_with_env, font_8x14_addr, font_8x16_addr, font_8x8_addr,
     heap_start, host_stack_base, host_stack_empty_sp, host_stack_size, rm_stack_align_offset,
-    rm_stack_base, rm_stack_seg, rm_stack_size, set_first_mcb_seg, setup_ivt,
+    rm_stack_seg, rm_stack_size, set_first_mcb_seg, setup_ivt,
     vbe_mode_list_addr, vbe_pm_interface_addr, video_static_info_addr,
 };
-#[allow(unused_imports)]
 pub(super) use self::mouse::{deliver_mouse_callback, mouse_callback_return};
 pub(super) use self::console::dos_putchar;
 use self::console::log_dos_byte;
