@@ -18,9 +18,6 @@ const EMS_TOTAL_PAGES: u16 = 256;
 
 const EMS_PAGE_BYTES: u32 = 16 * 1024;
 
-/// Dummy file handle returned for device "EMMXXXX0" (EMS detection)
-pub(crate) const EMS_DEVICE_HANDLE: u16 = 0xFE;
-
 /// EMS page frame segment — reserved by `initialize_uma()`.
 pub fn ems_frame_seg() -> u16 {
     (EMS_BASE_PAGE.load(core::sync::atomic::Ordering::Relaxed) as u16) * 0x100

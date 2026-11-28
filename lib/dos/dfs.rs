@@ -15,8 +15,8 @@ use dos_abi::{
 };
 
 use crate::{
-    EFLAGS_CF, EMS_DEVICE_HANDLE, SYS_CLOSE, SYS_GETDENTS, SYS_MKDIR, SYS_MMAP, SYS_OPEN,
-    SYS_RENAME, SYS_RMDIR, SYS_STAT, SYS_STATFS, SYS_UNLINK, errno_to_dos, flat_read_u8,
+    EFLAGS_CF, EMS_DEVICE_HANDLE, SYS_CHMOD, SYS_CLOSE, SYS_GETDENTS, SYS_MKDIR, SYS_MMAP,
+    SYS_OPEN, SYS_RENAME, SYS_RMDIR, SYS_STAT, SYS_STATFS, SYS_UNLINK, errno_to_dos, flat_read_u8,
     flat_read_u16, flat_read_u32, flat_write_u8, flat_write_u16, flat_write_u32,
     local_unix_to_dos_datetime, os_syscall3, os_syscall5, psp_set_jft, sel_read_u8, sel_write_u8,
 };
@@ -26,15 +26,13 @@ const O_EXCL: u32 = 0o200;
 const O_TRUNC: u32 = 0o1000;
 
 /// Read a guest ASCIIZ string from `seg:off` (VM86 or PM16/PM32) into `out`.
-/// Returns `None` if it contains non-ASCII OEM bytes (`>= 0x80`) so the caller
-/// can fall back to the kernel's full codepage table.
 fn read_guest_asciiz(
     is_vm86: bool,
     use32: bool,
     seg: u16,
     off_reg: u32,
     out: &mut [u8],
-) -> Option<usize> {
+) -> usize {
     let mut len = 0usize;
     let base = if is_vm86 {
         ((seg as u32) << 4).wrapping_add(off_reg & 0xFFFF)
@@ -52,13 +50,10 @@ fn read_guest_asciiz(
         if b == 0 {
             break;
         }
-        if b >= 0x80 {
-            return None;
-        }
         out[len] = b;
         len += 1;
     }
-    Some(len)
+    len
 }
 
 fn write_guest_bytes(is_vm86: bool, use32: bool, seg: u16, off_reg: u32, data: &[u8]) {
@@ -276,20 +271,15 @@ fn is_dos_device_name(name: &[u8]) -> bool {
 }
 
 /// Convert canonical `"X:\..."` DOS path to VFS path by walking components via
-/// `SYS_STAT` (fast exact/lowercase check) + batched `SYS_GETDENTS`.
-/// Returns `Ok(Some((vfs_len, drive_flags)))`, `Ok(None)` if caller should fall
-/// back to kernel (e.g. `~` LFN alias), or `Err(dos_err)`.
+/// `SYS_STAT` (fast exact/lowercase check) + batched `SYS_GETDENTS` (including
+/// DOS 8.3 `BASE~1.EXT` tilde aliases).
 fn to_vfs_path(
     abs_dos: &[u8],
     allow_missing_last: bool,
     out: &mut [u8; 256],
-) -> Result<Option<(usize, u8)>, u16> {
+) -> Result<(usize, u8), u16> {
     if abs_dos.len() < 3 || abs_dos[1] != b':' || abs_dos[2] != b'\\' {
         return Err(3);
-    }
-    // Fall back to kernel for 8.3 tilde aliases (`BASE~1.EXT`).
-    if abs_dos.contains(&b'~') {
-        return Ok(None);
     }
     let Some((plen, dflags, prefix)) = drive_info(abs_dos[0]) else {
         return Err(15);
@@ -302,7 +292,7 @@ fn to_vfs_path(
 
     let rest = &abs_dos[3..];
     if rest.is_empty() {
-        return Ok(Some((pos, dflags)));
+        return Ok((pos, dflags));
     }
 
     let mut i = 0usize;
@@ -393,7 +383,12 @@ fn to_vfs_path(
                 }
                 let name_len = dent_buf[off + 12] as usize;
                 let name = &dent_buf[off + 13..off + 13 + name_len];
-                if eq_ascii_ci(name, comp) {
+                let matched = eq_ascii_ci(name, comp) || {
+                    let mut alias = [0u8; 12];
+                    let alen = format_dos_8_3(name, &mut alias);
+                    eq_ascii_ci(&alias[..alen], comp)
+                };
+                if matched {
                     if parent_len + sep + name_len >= out.len() {
                         return Err(3);
                     }
@@ -433,7 +428,7 @@ fn to_vfs_path(
             i += 1;
         }
     }
-    Ok(Some((pos, dflags)))
+    Ok((pos, dflags))
 }
 
 #[inline]
@@ -887,9 +882,7 @@ pub(crate) fn handle_int21_dfs(
         // AH=60h: Canonicalize path (DS:(E)SI -> ES:(E)DI) (0 traps!).
         0x60 => {
             let mut raw = [0u8; 128];
-            let Some(len) = read_guest_asciiz(is_vm86, use32, *ds, *esi, &mut raw) else {
-                return false;
-            };
+            let len = read_guest_asciiz(is_vm86, use32, *ds, *esi, &mut raw);
             let mut out = [0u8; 128];
             let mut pos;
             if len >= 2 && raw[1] == b':' {
@@ -989,18 +982,15 @@ pub(crate) fn handle_int21_dfs(
         // AH=39h: Create directory (DS:(E)DX) via `SYS_MKDIR`.
         0x39 => {
             let mut raw = [0u8; 128];
-            let Some(len) = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw) else {
-                return false;
-            };
+            let len = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw);
             let mut abs = [0u8; 128];
             let mut vfs = [0u8; 256];
             let rc = match resolve_dos_path(&raw[..len], &mut abs) {
                 Err(e) => Err(e),
                 Ok(alen) => match to_vfs_path(&abs[..alen], true, &mut vfs) {
                     Err(e) => Err(e),
-                    Ok(None) => return false,
-                    Ok(Some((_, df))) if df & DLL_DRIVE_FLAG_IMMUTABLE != 0 => Err(5),
-                    Ok(Some((vlen, _))) => {
+                    Ok((_, df)) if df & DLL_DRIVE_FLAG_IMMUTABLE != 0 => Err(5),
+                    Ok((vlen, _)) => {
                         let r = os_syscall3(SYS_MKDIR, vfs.as_ptr() as u32, vlen as u32, 0);
                         if r == 0 { Ok(()) } else { Err(errno_to_dos(r)) }
                     }
@@ -1018,18 +1008,15 @@ pub(crate) fn handle_int21_dfs(
         // AH=3Ah: Remove directory (DS:(E)DX) via `SYS_RMDIR`.
         0x3A => {
             let mut raw = [0u8; 128];
-            let Some(len) = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw) else {
-                return false;
-            };
+            let len = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw);
             let mut abs = [0u8; 128];
             let mut vfs = [0u8; 256];
             let rc = match resolve_dos_path(&raw[..len], &mut abs) {
                 Err(e) => Err(e),
                 Ok(alen) => match to_vfs_path(&abs[..alen], false, &mut vfs) {
                     Err(e) => Err(e),
-                    Ok(None) => return false,
-                    Ok(Some((_, df))) if df & DLL_DRIVE_FLAG_IMMUTABLE != 0 => Err(5),
-                    Ok(Some((vlen, _))) => {
+                    Ok((_, df)) if df & DLL_DRIVE_FLAG_IMMUTABLE != 0 => Err(5),
+                    Ok((vlen, _)) => {
                         let r = os_syscall3(SYS_RMDIR, vfs.as_ptr() as u32, vlen as u32, 0);
                         if r == 0 { Ok(()) } else { Err(errno_to_dos(r)) }
                     }
@@ -1047,9 +1034,7 @@ pub(crate) fn handle_int21_dfs(
         // AH=3Bh: Change directory (DS:(E)DX) via `SYS_STAT`.
         0x3B => {
             let mut raw = [0u8; 128];
-            let Some(len) = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw) else {
-                return false;
-            };
+            let len = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw);
             let mut abs = [0u8; 128];
             let mut vfs = [0u8; 256];
             let mut st = [0u32; 4];
@@ -1057,8 +1042,7 @@ pub(crate) fn handle_int21_dfs(
                 Err(e) => Err(e),
                 Ok(alen) => match to_vfs_path(&abs[..alen], false, &mut vfs) {
                     Err(_) => Err(3),
-                    Ok(None) => return false,
-                    Ok(Some((vlen, _))) => {
+                    Ok((vlen, _)) => {
                         if alen == 3
                             || (os_syscall3(SYS_STAT, vfs.as_ptr() as u32, vlen as u32, st.as_mut_ptr() as u32) == 0
                                 && st[2] != 0)
@@ -1083,11 +1067,16 @@ pub(crate) fn handle_int21_dfs(
         // AH=3Ch: Create or truncate file (DS:(E)DX, CX=attr) via `SYS_OPEN`.
         0x3C => {
             let mut raw = [0u8; 128];
-            let Some(len) = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw) else {
-                return false;
-            };
+            let len = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw);
+            if is_nul_device(&raw[..len]) {
+                *eax = (*eax & !0xFFFF) | crate::NULL_FILE_HANDLE;
+                *flags &= !EFLAGS_CF;
+                return true;
+            }
             if is_dos_device_name(&raw[..len]) {
-                return false;
+                *eax = (*eax & !0xFFFF) | 5;
+                *flags |= EFLAGS_CF;
+                return true;
             }
             let mut abs = [0u8; 128];
             let mut vfs = [0u8; 256];
@@ -1095,9 +1084,8 @@ pub(crate) fn handle_int21_dfs(
                 Err(e) => Err(e),
                 Ok(alen) => match to_vfs_path(&abs[..alen], true, &mut vfs) {
                     Err(e) => Err(e),
-                    Ok(None) => return false,
-                    Ok(Some((_, df))) if df & DLL_DRIVE_FLAG_IMMUTABLE != 0 => Err(5),
-                    Ok(Some((vlen, df))) => {
+                    Ok((_, df)) if df & DLL_DRIVE_FLAG_IMMUTABLE != 0 => Err(5),
+                    Ok((vlen, df)) => {
                         let fd = os_syscall5(
                             SYS_OPEN,
                             vfs.as_ptr() as u32,
@@ -1125,9 +1113,7 @@ pub(crate) fn handle_int21_dfs(
         // AH=3Dh: Open existing file (DS:(E)DX, AL=mode) via `SYS_OPEN` + `SYS_MMAP`.
         0x3D => {
             let mut raw = [0u8; 128];
-            let Some(len) = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw) else {
-                return false;
-            };
+            let len = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw);
             if len == 0 {
                 *eax = (*eax & !0xFFFF) | 2;
                 *flags |= EFLAGS_CF;
@@ -1144,7 +1130,9 @@ pub(crate) fn handle_int21_dfs(
                 return true;
             }
             if is_dos_device_name(&raw[..len]) {
-                return false;
+                *eax = (*eax & !0xFFFF) | 2;
+                *flags |= EFLAGS_CF;
+                return true;
             }
             let mode = (*eax & 0xFF) as u32;
             let access = mode & 3;
@@ -1156,8 +1144,7 @@ pub(crate) fn handle_int21_dfs(
                 Err(e) => Err(e),
                 Ok(alen) => match to_vfs_path(&abs[..alen], false, &mut vfs) {
                     Err(e) => Err(e),
-                    Ok(None) => return false,
-                    Ok(Some((vlen, df))) => {
+                    Ok((vlen, df)) => {
                         let fd = os_syscall5(
                             SYS_OPEN,
                             vfs.as_ptr() as u32,
@@ -1200,9 +1187,7 @@ pub(crate) fn handle_int21_dfs(
         // AH=41h: Delete file (DS:(E)DX) via `SYS_STAT` + `SYS_UNLINK`.
         0x41 => {
             let mut raw = [0u8; 128];
-            let Some(len) = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw) else {
-                return false;
-            };
+            let len = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw);
             let mut abs = [0u8; 128];
             let mut vfs = [0u8; 256];
             let mut st = [0u32; 4];
@@ -1210,9 +1195,8 @@ pub(crate) fn handle_int21_dfs(
                 Err(e) => Err(e),
                 Ok(alen) => match to_vfs_path(&abs[..alen], false, &mut vfs) {
                     Err(e) => Err(e),
-                    Ok(None) => return false,
-                    Ok(Some((_, df))) if df & DLL_DRIVE_FLAG_IMMUTABLE != 0 => Err(5),
-                    Ok(Some((vlen, _))) => {
+                    Ok((_, df)) if df & DLL_DRIVE_FLAG_IMMUTABLE != 0 => Err(5),
+                    Ok((vlen, _)) => {
                         if os_syscall3(SYS_STAT, vfs.as_ptr() as u32, vlen as u32, st.as_mut_ptr() as u32) == 0
                             && (st[3] & 1) != 0
                         {
@@ -1242,9 +1226,7 @@ pub(crate) fn handle_int21_dfs(
                 return true;
             }
             let mut raw = [0u8; 128];
-            let Some(len) = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw) else {
-                return false;
-            };
+            let len = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw);
             let mut abs = [0u8; 128];
             let mut vfs = [0u8; 256];
             let mut st = [0u32; 4];
@@ -1252,12 +1234,16 @@ pub(crate) fn handle_int21_dfs(
                 Err(e) => Err(e),
                 Ok(alen) => match to_vfs_path(&abs[..alen], false, &mut vfs) {
                     Err(e) => Err(e),
-                    Ok(None) => return false,
-                    Ok(Some((vlen, _))) => {
-                        if os_syscall3(SYS_STAT, vfs.as_ptr() as u32, vlen as u32, st.as_mut_ptr() as u32) == 0 {
-                            Ok(st[3] & 0xFFFF)
+                    Ok((vlen, _)) => {
+                        if al == 0 {
+                            if os_syscall3(SYS_STAT, vfs.as_ptr() as u32, vlen as u32, st.as_mut_ptr() as u32) == 0 {
+                                Ok(st[3] & 0xFFFF)
+                            } else {
+                                Err(2)
+                            }
                         } else {
-                            Err(2)
+                            let r = os_syscall3(SYS_CHMOD, vfs.as_ptr() as u32, vlen as u32, *ecx & 0xFF);
+                            if r == 0 { Ok(0) } else { Err(errno_to_dos(r)) }
                         }
                     }
                 },
@@ -1280,12 +1266,8 @@ pub(crate) fn handle_int21_dfs(
         0x56 => {
             let mut old_raw = [0u8; 128];
             let mut new_raw = [0u8; 128];
-            let Some(olen) = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut old_raw) else {
-                return false;
-            };
-            let Some(nlen) = read_guest_asciiz(is_vm86, use32, *es, *edi, &mut new_raw) else {
-                return false;
-            };
+            let olen = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut old_raw);
+            let nlen = read_guest_asciiz(is_vm86, use32, *es, *edi, &mut new_raw);
             let mut old_abs = [0u8; 128];
             let mut new_abs = [0u8; 128];
             let mut old_vfs = [0u8; 256];
@@ -1300,13 +1282,12 @@ pub(crate) fn handle_int21_dfs(
                     to_vfs_path(&new_abs[..na], true, &mut new_vfs),
                 ) {
                     (Err(e), _) | (_, Err(e)) => Err(e),
-                    (Ok(None), _) | (_, Ok(None)) => return false,
-                    (Ok(Some((_, d1))), Ok(Some((_, d2))))
+                    (Ok((_, d1)), Ok((_, d2)))
                         if (d1 | d2) & DLL_DRIVE_FLAG_IMMUTABLE != 0 =>
                     {
                         Err(5)
                     }
-                    (Ok(Some((ov, _))), Ok(Some((nv, _)))) => {
+                    (Ok((ov, _)), Ok((nv, _))) => {
                         let r = os_syscall5(
                             SYS_RENAME,
                             old_vfs.as_ptr() as u32,
@@ -1331,9 +1312,7 @@ pub(crate) fn handle_int21_dfs(
         // AH=4Eh: Find first matching file (CX=attr, DS:(E)DX=filespec) via `SYS_GETDENTS`.
         0x4E => {
             let mut raw = [0u8; 128];
-            let Some(len) = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw) else {
-                return false;
-            };
+            let len = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw);
             let mut abs = [0u8; 128];
             let alen = match resolve_dos_path(&raw[..len], &mut abs) {
                 Ok(n) => n,
@@ -1352,13 +1331,14 @@ pub(crate) fn handle_int21_dfs(
             }
             let dir_dos_len = if split > 3 { split - 1 } else { 3 };
             let pat = &abs[split..alen];
-            if pat.is_empty() || pat.len() > 24 || pat.contains(&b'~') {
-                return false;
+            if pat.is_empty() || pat.len() > 24 {
+                *eax = (*eax & !0xFFFF) | 18;
+                *flags |= EFLAGS_CF;
+                return true;
             }
             let mut vfs_dir = [0u8; 256];
             let vlen = match to_vfs_path(&abs[..dir_dos_len], false, &mut vfs_dir) {
-                Ok(Some((n, _))) => n,
-                Ok(None) => return false,
+                Ok((n, _)) => n,
                 Err(e) => {
                     *eax = (*eax & !0xFFFF) | e as u32;
                     *flags |= EFLAGS_CF;
@@ -1391,7 +1371,9 @@ pub(crate) fn handle_int21_dfs(
             }
             let dta = unsafe { flat_read_u32(DLL_DTA_ADDR) };
             if dta == 0 {
-                return false;
+                *eax = (*eax & !0xFFFF) | 18;
+                *flags |= EFLAGS_CF;
+                return true;
             }
             for k in 0..43u32 {
                 unsafe { flat_write_u8(dta + k, 0) };
@@ -1435,9 +1417,7 @@ pub(crate) fn handle_int21_dfs(
         // AH=5Ah: Create temporary file (DS:(E)DX = dir/prefix) via `SYS_OPEN(O_CREAT|O_EXCL)`.
         0x5A => {
             let mut prefix = [0u8; 128];
-            let Some(mut plen) = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut prefix[..115]) else {
-                return false;
-            };
+            let mut plen = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut prefix[..115]);
             if plen > 0 && prefix[plen - 1] != b'\\' && prefix[plen - 1] != b'/' {
                 prefix[plen] = b'\\';
                 plen += 1;
@@ -1472,8 +1452,7 @@ pub(crate) fn handle_int21_dfs(
                     }
                 };
                 let (vlen, df) = match to_vfs_path(&abs[..alen], true, &mut vfs) {
-                    Ok(Some(v)) => v,
-                    Ok(None) => return false,
+                    Ok(v) => v,
                     Err(e) => {
                         res = Err(e);
                         break;
@@ -1514,11 +1493,16 @@ pub(crate) fn handle_int21_dfs(
         // AH=5Bh: Create new file (fails if exists, DS:(E)DX) via `SYS_OPEN(O_CREAT|O_EXCL)`.
         0x5B => {
             let mut raw = [0u8; 128];
-            let Some(len) = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw) else {
-                return false;
-            };
+            let len = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw);
+            if is_nul_device(&raw[..len]) {
+                *eax = (*eax & !0xFFFF) | crate::NULL_FILE_HANDLE;
+                *flags &= !EFLAGS_CF;
+                return true;
+            }
             if is_dos_device_name(&raw[..len]) {
-                return false;
+                *eax = (*eax & !0xFFFF) | 5;
+                *flags |= EFLAGS_CF;
+                return true;
             }
             let mut abs = [0u8; 128];
             let mut vfs = [0u8; 256];
@@ -1526,9 +1510,8 @@ pub(crate) fn handle_int21_dfs(
                 Err(e) => Err(e),
                 Ok(alen) => match to_vfs_path(&abs[..alen], true, &mut vfs) {
                     Err(e) => Err(e),
-                    Ok(None) => return false,
-                    Ok(Some((_, df))) if df & DLL_DRIVE_FLAG_IMMUTABLE != 0 => Err(5),
-                    Ok(Some((vlen, df))) => {
+                    Ok((_, df)) if df & DLL_DRIVE_FLAG_IMMUTABLE != 0 => Err(5),
+                    Ok((vlen, df)) => {
                         let fd = os_syscall5(
                             SYS_OPEN,
                             vfs.as_ptr() as u32,
@@ -1565,11 +1548,17 @@ pub(crate) fn handle_int21_dfs(
                 return true;
             }
             let mut raw = [0u8; 128];
-            let Some(len) = read_guest_asciiz(is_vm86, use32, *ds, *esi, &mut raw) else {
-                return false;
-            };
+            let len = read_guest_asciiz(is_vm86, use32, *ds, *esi, &mut raw);
+            if is_nul_device(&raw[..len]) {
+                *eax = (*eax & !0xFFFF) | crate::NULL_FILE_HANDLE;
+                *ecx = (*ecx & !0xFFFF) | 1;
+                *flags &= !EFLAGS_CF;
+                return true;
+            }
             if is_dos_device_name(&raw[..len]) {
-                return false;
+                *eax = (*eax & !0xFFFF) | 2;
+                *flags |= EFLAGS_CF;
+                return true;
             }
             let mode = *ebx & 0xFF;
             let access = mode & 3;
@@ -1584,8 +1573,7 @@ pub(crate) fn handle_int21_dfs(
                 Err(e) => Err(e),
                 Ok(alen) => match to_vfs_path(&abs[..alen], missing_action == 1, &mut vfs) {
                     Err(e) => Err(e),
-                    Ok(None) => return false,
-                    Ok(Some((vlen, df))) => {
+                    Ok((vlen, df)) => {
                         let exists = os_syscall3(
                             SYS_STAT,
                             vfs.as_ptr() as u32,

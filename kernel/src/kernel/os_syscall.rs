@@ -12,6 +12,7 @@ pub const SYS_WRITE: u32 = 4;
 pub const SYS_OPEN: u32 = 5;
 pub const SYS_CLOSE: u32 = 6;
 pub const SYS_UNLINK: u32 = 10;
+pub const SYS_CHMOD: u32 = 15;
 pub const SYS_LSEEK: u32 = 19;
 pub const SYS_RENAME: u32 = 38;
 pub const SYS_MKDIR: u32 = 39;
@@ -513,6 +514,13 @@ pub fn dispatch<A: crate::Core>(
             }
         }
         SYS_FSYNC => crate::kernel::vfs::flush(a1 as i32, &kt.fds),
+        SYS_CHMOD => {
+            let mut path = [0u8; 256];
+            match read_user_path(machine, a1, a2, &mut path) {
+                Ok(n) => crate::kernel::vfs::set_dos_attributes(&path[..n], a3 as u8),
+                Err(e) => e,
+            }
+        }
         SYS_FUTIMENS => {
             let fd = a1 as i32;
             let unix = crate::kernel::clock::local_to_unix(a2);

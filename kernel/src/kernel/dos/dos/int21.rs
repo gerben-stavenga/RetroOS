@@ -1,21 +1,16 @@
 //! INT 21h DOS service dispatch.
 
 use arch_abi::eflags;
-use core::sync::atomic::{AtomicU16, Ordering};
 use crate::Regs;
 use crate::kernel::thread;
 use crate::kernel::dos::{dfs, seg_offset};
-use crate::kernel::dos::ems::{EMS_DEVICE_HANDLE, EMS_ENABLED};
 use crate::kernel::dos::machine::clear_bios_keyboard_buffer;
 use super::{DosSuspension, ResumeEntry};
 use super::console::{buffered_input_resume, dos_putchar, poll_dos_console_char};
 use super::exec::{exec_program, exec_return, return_to_psp_parent, terminate_resident};
 use super::files::{
-    PathTarget, accept_open_file, alloc_search_slot, cdrom_read_resume,
-    create_file_handle, dfs_create_path, dfs_open_existing,
-    dos_error_from_errno, dos_wildcard_match, find_matching_file, finish_file_read,
-    immutable_media_path, read_asciiz, resolve_guest_path, resolve_search_path,
-    sync_fast_file_pos, write_search_state,
+    cdrom_read_resume, dos_error_from_errno, dos_wildcard_match, finish_file_read,
+    resolve_search_path, sync_fast_file_pos,
 };
 use super::clock::{current_dos_timestamp, dos_to_unix_datetime, unix_to_dos_datetime};
 use super::lowmem::{ControlSlot, Psp, sft_set_file};
@@ -25,7 +20,6 @@ mod lfn;
 
 /// Dummy file handle returned for /dev/null semantics.
 const NULL_FILE_HANDLE: u16 = 99;
-static TEMP_FILE_SEQUENCE: AtomicU16 = AtomicU16::new(0);
 
 // ============================================================================
 // DOS INT 21h — DOS services
@@ -165,60 +159,6 @@ pub(super) fn int_21h<A: crate::Core>(
             regs.rax = (regs.rax & !0xFFFF) | u64::from(profile.country);
             DosExit::Ok
         }
-        // AH=0x39: Create directory (DS:DX=ASCIIZ path)
-        0x39 => {
-            let rc = match resolve_guest_path(
-                machine, dos, regs, regs.ds as u16, regs.rdx as u32, PathTarget::New,
-            ) {
-                Ok(path) if immutable_media_path(path.as_bytes()) => -30,
-                Ok(path) => crate::kernel::vfs::mkdir(path.as_bytes()),
-                Err(e) => -e,
-            };
-            if rc == 0 { DosExit::Ok } else { DosExit::Errno(rc) }
-        }
-        // AH=0x3A: Remove directory (DS:DX=ASCIIZ path)
-        0x3A => {
-            let rc = match resolve_guest_path(
-                machine, dos, regs, regs.ds as u16, regs.rdx as u32, PathTarget::Existing,
-            ) {
-                Ok(path) if immutable_media_path(path.as_bytes()) => -30,
-                Ok(path) => crate::kernel::vfs::rmdir(path.as_bytes()),
-                Err(e) => -e,
-            };
-            if rc == 0 { DosExit::Ok } else { DosExit::Errno(rc) }
-        }
-        // AH=0x3B: Change directory (DS:DX=ASCIIZ path)
-        0x3B => {
-            let addr = seg_offset(dos, regs, regs.ds as u16, regs.rdx as u32);
-            let mut path = [0u8; dfs::DFS_PATH_MAX];
-            let i = read_asciiz(machine, addr, &mut path);
-            let err = dos.dfs.chdir(&path[..i]);
-            if err == 0 { DosExit::Ok } else { DosExit::Error(err as u16) }
-        }
-        // AH=0x3D: Open file (DS:DX=ASCIIZ filename, AL=access mode)
-        0x3D => {
-            let open_mode = regs.rax as u8;
-            let addr = seg_offset(dos, regs, regs.ds as u16, regs.rdx as u32);
-            let mut name = [0u8; dfs::DFS_PATH_MAX];
-            let i = read_asciiz(machine, addr, &mut name);
-            // Check for device names (before normalization)
-            if EMS_ENABLED && name[..i].eq_ignore_ascii_case(b"EMMXXXX0") {
-                DosExit::Ax(EMS_DEVICE_HANDLE)
-            } else {
-                let fd = match dfs_open_existing(dos, &name[..i]) {
-                    Ok((path, len)) => crate::kernel::vfs::open(&path[..len], &mut kt.fds),
-                    Err(e) => -e,
-                };
-                if crate::kernel::dos::should_trace() {
-                    crate::compact_println!("[DOS FILE] open {:?} mode={:02X} fd={}",
-                        core::str::from_utf8(&name[..i]).unwrap_or("<non-utf8>"), open_mode, fd);
-                }
-                match accept_open_file(machine, kt, dos, fd, open_mode) {
-                    Ok(handle) => DosExit::Ax(handle),
-                    Err(err) => DosExit::Errno(err),
-                }
-            }
-        }
         // AH=0x3F: Read from file (BX=handle, CX=count, DS:DX=buffer)
         0x3F => {
             let handle = regs.rbx as u16 as i32;
@@ -294,34 +234,6 @@ pub(super) fn int_21h<A: crate::Core>(
                 }
             }
         }
-        // AH=0x4E: Find first matching file (CX=attr, DS:DX=filespec)
-        0x4E => 'find: {
-            let addr = seg_offset(dos, regs, regs.ds as u16, regs.rdx as u32);
-            let mut raw = [0u8; 80];
-            let raw_len = read_asciiz(machine, addr, &mut raw);
-            let mut composed = alloc::vec![0u8; crate::kernel::vfs::PATH_KEY_MAX];
-            let pos = match resolve_search_path(&dos.dfs, &raw[..raw_len], &mut composed) {
-                Ok(len) => len,
-                Err(e) => break 'find DosExit::Error(e as u16),
-            };
-            // Claim a search slot and stamp its identity into the caller's DTA,
-            // so a FindNext knows which enumeration it is continuing even if
-            // another search ran in between.
-            let slot = alloc_search_slot(dos);
-            composed.truncate(pos);
-            dos.searches[slot].path = composed;
-            dos.searches[slot].attributes = regs.rcx as u8;
-            let generation = dos.searches[slot].generation;
-            let dta = {
-                let dll_dta = machine.read::<u32>(dos_abi::DLL_DTA_ADDR as u64);
-                if dll_dta != 0 { dll_dta } else { dos.dta }
-            } as usize;
-            machine.zero(dta as u64, 43);
-            write_search_state(machine, dta, slot as u8, generation, 0);
-            find_matching_file(machine, dos)
-        }
-        // AH=0x4F: Find next matching file
-        0x4F => find_matching_file(machine, dos),
         // AH=00h terminates with status zero; AH=4Ch takes its status in AL.
         0x00 | 0x4C => {
             let status = if ah == 0 { 0 } else { regs.rax as u8 };
@@ -349,25 +261,6 @@ pub(super) fn int_21h<A: crate::Core>(
         0x31 => {
             let keep = regs.rdx as u16;
             return terminate_resident(machine, kt, dos, regs, keep);
-        }
-        // AH=0x3C: Create file (CX=attr, DS:DX=filename) — RAM-backed via VFS overlay
-        0x3C => {
-            let result = match resolve_guest_path(
-                machine, dos, regs, regs.ds as u16, regs.rdx as u32, PathTarget::New,
-            ) {
-                // Immutable removable media must refuse CREATE with a real
-                // error rather than the RAM-scratch substitution read-only
-                // archive mounts get: CD installers write-test the drive to
-                // tell a CD from a hard disk (Tomb Raider creates and
-                // deletes a random D:\ name; success = "not a CD").
-                Ok(path) if immutable_media_path(path.as_bytes()) => Err(-13),
-                Ok(path) => create_file_handle(machine, kt, dos, path.as_bytes()),
-                Err(e) => Err(-e),
-            };
-            match result {
-                Ok(handle) => DosExit::Ax(handle),
-                Err(err) => DosExit::Errno(err),
-            }
         }
         // AH=0x40: Write to file (BX=handle, CX=count, DS:DX=buffer)
         0x40 => {
@@ -442,29 +335,6 @@ pub(super) fn int_21h<A: crate::Core>(
                 } else {
                     DosExit::Error(6) // invalid handle
                 }
-            }
-        }
-        // AH=0x43: Get/Set File Attributes (AL=0: get, AL=1: set)
-        // DS:DX = ASCIIZ filename, CX = attributes (for set)
-        0x43 => {
-            let al = regs.rax as u8;
-            let resolved = resolve_guest_path(
-                machine, dos, regs, regs.ds as u16, regs.rdx as u32, PathTarget::Existing,
-            );
-            match (al, resolved) {
-                (0, Ok(path)) => match crate::kernel::vfs::dos_attributes(path.as_bytes()) {
-                    Some(attrs) => {
-                        regs.rcx = (regs.rcx & !0xFFFF) | attrs as u64;
-                        DosExit::Ok
-                    }
-                    None => DosExit::Error(2),
-                },
-                (1, Ok(path)) => {
-                    let rc = crate::kernel::vfs::set_dos_attributes(path.as_bytes(), regs.rcx as u8);
-                    if rc == 0 { DosExit::Ok } else { DosExit::Errno(rc) }
-                }
-                (_, Err(e)) => DosExit::Error(e as u16),
-                _ => DosExit::Error(1),
             }
         }
         // AH=0x11h FCB FindFirst / AH=0x12h FCB FindNext.
@@ -632,69 +502,6 @@ pub(super) fn int_21h<A: crate::Core>(
         0x4B => {
             return exec_program(machine, kt, dos, regs);
         }
-        // AH=0x56: Rename file or directory (DS:DX=old, ES:DI=new)
-        0x56 => {
-            let old = resolve_guest_path(
-                machine, dos, regs, regs.ds as u16, regs.rdx as u32, PathTarget::Existing,
-            );
-            let new = resolve_guest_path(
-                machine, dos, regs, regs.es as u16, regs.rdi as u32, PathTarget::New,
-            );
-            let rc = match (old, new) {
-                (Ok(old), Ok(new)) if immutable_media_path(old.as_bytes())
-                    || immutable_media_path(new.as_bytes()) => -30,
-                (Ok(old), Ok(new)) => crate::kernel::vfs::rename(
-                    old.as_bytes(), new.as_bytes(),
-                ),
-                (Err(e), _) | (_, Err(e)) => -e,
-            };
-            if rc == 0 { DosExit::Ok } else { DosExit::Errno(rc) }
-        }
-        // AH=0x60: Canonicalize path (DS:SI=input, ES:DI=output buffer)
-        0x60 => {
-            let src = seg_offset(dos, regs, regs.ds as u16, regs.rsi as u32);
-            let dst = seg_offset(dos, regs, regs.es as u16, regs.rdi as u32);
-            // Read input path
-            let mut name = [0u8; 128];
-            let len = read_asciiz(machine, src, &mut name);
-            // Build canonical path: if no drive letter, prepend the current drive.
-            let mut out = [0u8; 128];
-            let mut pos;
-            if len >= 2 && name[1] == b':' {
-                // Already has drive letter — uppercase it
-                out[0] = name[0].to_ascii_uppercase();
-                out[1] = b':';
-                out[2] = b'\\';
-                pos = 3;
-                let skip = if len > 2 && (name[2] == b'/' || name[2] == b'\\') { 3 } else { 2 };
-                for item in name.iter().take(len).skip(skip) {
-                    if pos >= 127 { break; }
-                    out[pos] = if *item == b'/' { b'\\' } else { item.to_ascii_uppercase() };
-                    pos += 1;
-                }
-            } else {
-                // Relative — prepend current X:\ + its CWD (already DOS form).
-                out[0] = b'A' + dos.dfs.current_drive_number();
-                out[1] = b':'; out[2] = b'\\';
-                pos = 3;
-                let cwds = dos.dfs.get_cwd();
-                for &ch in cwds {
-                    if pos >= 127 { break; }
-                    out[pos] = ch;
-                    pos += 1;
-                }
-                if pos > 3 && out[pos - 1] != b'\\' { out[pos] = b'\\'; pos += 1; }
-                for item in name.iter().take(len) {
-                    if pos >= 127 { break; }
-                    out[pos] = if *item == b'/' { b'\\' } else { item.to_ascii_uppercase() };
-                    pos += 1;
-                }
-            }
-            out[pos] = 0;
-            // Write to ES:DI
-            machine.copy_to(dst as u64, &out[..pos + 1]);
-            DosExit::Ok
-        }
         // AX=6601h/6602h: query or select the global DOS code page. The
         // display font is installed before byte-to-Unicode conversion changes.
         0x66 => match regs.rax as u8 {
@@ -716,74 +523,6 @@ pub(super) fn int_21h<A: crate::Core>(
             }
             _ => DosExit::Error(1),
         },
-        // AH=0x41: Delete file (DS:DX=filename)
-        0x41 => {
-            match resolve_guest_path(
-                machine, dos, regs, regs.ds as u16, regs.rdx as u32, PathTarget::Existing,
-            ) {
-                Ok(path) if immutable_media_path(path.as_bytes()) => DosExit::Error(5),
-                Ok(path) => {
-                    let rv = if crate::kernel::vfs::dos_attributes(path.as_bytes()).is_some_and(|a| a & 1 != 0) { -13 }
-                        else { crate::kernel::vfs::delete(path.as_bytes()) };
-                    if rv >= 0 { DosExit::Ok } else { DosExit::Error(5) }
-                }
-                Err(e) => DosExit::Error(e as u16),
-            }
-        }
-        // AH=5Ah: Create temporary file. DS:DX names a directory/prefix; DOS
-        // appends a unique 8.3 name in the caller's buffer and returns a handle.
-        0x5A => {
-            let addr = seg_offset(dos, regs, regs.ds as u16, regs.rdx as u32);
-            let mut prefix = [0u8; dfs::DFS_PATH_MAX];
-            let plen_limit = dfs::DFS_PATH_MAX - 12;
-            let mut plen = read_asciiz(machine, addr, &mut prefix[..plen_limit]);
-            if plen > 0 && prefix[plen - 1] != b'\\' && prefix[plen - 1] != b'/' {
-                prefix[plen] = b'\\'; plen += 1;
-            }
-            let mut created = -17;
-            let mut final_len = plen;
-            for _ in 0..u16::MAX {
-                let seq = TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-                let hex = b"0123456789ABCDEF";
-                let suffix = [
-                    b'T', b'M', b'P',
-                    hex[(seq >> 12) as usize], hex[((seq >> 8) & 15) as usize],
-                    hex[((seq >> 4) & 15) as usize], hex[(seq & 15) as usize],
-                    b'.', b'$', b'$', b'$',
-                ];
-                prefix[plen..plen + suffix.len()].copy_from_slice(&suffix);
-                final_len = plen + suffix.len();
-                let Ok((path, len)) = dfs_create_path(dos, &prefix[..final_len]) else { created = -3; break; };
-                if crate::kernel::vfs::path_exists(&path[..len]) { continue; }
-                created = match create_file_handle(machine, kt, dos, &path[..len]) {
-                    Ok(handle) => handle as i32,
-                    Err(err) => err,
-                };
-                break;
-            }
-            if created >= 0 {
-                machine.copy_to(addr as u64, &prefix[..final_len]);
-                machine.write::<u8>((addr + final_len as u32) as u64, 0);
-                DosExit::Ax(created as u16)
-            } else {
-                DosExit::Errno(created)
-            }
-        }
-        // AH=5Bh: Create new file, failing with error 80 if it already exists.
-        0x5B => {
-            let result = match resolve_guest_path(
-                machine, dos, regs, regs.ds as u16, regs.rdx as u32, PathTarget::New,
-            ) {
-                Ok(path) if crate::kernel::vfs::path_exists(path.as_bytes()) => Err(-80),
-                Ok(path) => create_file_handle(machine, kt, dos, path.as_bytes()),
-                Err(e) => Err(-e),
-            };
-            match result {
-                Ok(handle) => DosExit::Ax(handle),
-                Err(-80) => DosExit::Error(80),
-                Err(err) => DosExit::Errno(err),
-            }
-        }
         // AH=0x4D: Get Return Code of Subprocess
         // Returns AL = code passed to AH=4Ch/AH=31h, AH = termination type
         // (00h normal, 01h Ctrl-Break, 02h critical error, 03h TSR).
@@ -864,75 +603,6 @@ pub(super) fn int_21h<A: crate::Core>(
                 machine.write::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64, child);
                 DosExit::Ok
             }
-        }
-        // AH=0x6C: Extended Open/Create (DOS 4.0+)
-        // BX=mode, CX=attributes, DX=action, DS:SI=ASCIIZ filename
-        // Action: bit0=open-if-exists, bit1=replace-if-exists, bit4=create-if-not-exists
-        0x6C => {
-            #[inline(never)]
-            fn extended_open<A: crate::Core>(
-                machine: &mut A,
-                kt: &mut thread::KernelThread<A>,
-                dos: &mut thread::DosState<A>,
-                regs: &mut Regs,
-            ) -> DosExit {
-            let action = regs.rdx as u16;
-            let open_mode = regs.rbx as u16;
-            let addr = seg_offset(dos, regs, regs.ds as u16, regs.rsi as u32);
-            let mut name = [0u8; dfs::DFS_PATH_MAX];
-            let i = read_asciiz(machine, addr, &mut name);
-            let open_exists = action & 0x01 != 0;
-            let replace_exists = action & 0x02 != 0;
-            let create_not = action & 0x10 != 0;
-
-            // Try open first
-            let fd = match dfs_open_existing(dos, &name[..i]) {
-                Ok((path, len)) => crate::kernel::vfs::open(&path[..len], &mut kt.fds),
-                Err(e) => -e,
-            };
-            if fd >= 0 {
-                if open_exists {
-                    match accept_open_file(machine, kt, dos, fd, open_mode as u8) {
-                        Ok(handle) => {
-                            regs.rcx = (regs.rcx & !0xFFFF) | 1; // opened
-                            DosExit::Ax(handle)
-                        }
-                        Err(err) => DosExit::Errno(err),
-                    }
-                } else if replace_exists {
-                    crate::kernel::vfs::close(fd, &mut kt.fds);
-                    let result = match dfs_create_path(dos, &name[..i]) {
-                        Ok((path, len)) => create_file_handle(machine, kt, dos, &path[..len]),
-                        Err(e) => Err(-e),
-                    };
-                    match result {
-                        Ok(handle) => {
-                            regs.rcx = (regs.rcx & !0xFFFF) | 3; // replaced
-                            DosExit::Ax(handle)
-                        }
-                        Err(err) => DosExit::Errno(err),
-                    }
-                } else {
-                    crate::kernel::vfs::close(fd, &mut kt.fds);
-                    DosExit::Error(80) // file exists
-                }
-            } else if create_not {
-                let result = match dfs_create_path(dos, &name[..i]) {
-                    Ok((path, len)) => create_file_handle(machine, kt, dos, &path[..len]),
-                    Err(e) => Err(-e),
-                };
-                match result {
-                    Ok(handle) => {
-                        regs.rcx = (regs.rcx & !0xFFFF) | 2; // created
-                        DosExit::Ax(handle)
-                    }
-                    Err(err) => DosExit::Errno(err),
-                }
-            } else {
-                DosExit::Error(2) // file not found
-            }
-            }
-            extended_open(machine, kt, dos, regs)
         }
         0x71 => {
             let res = lfn::dispatch(machine, kt, dos, regs);

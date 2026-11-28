@@ -1130,6 +1130,7 @@ const SYS_WRITE: u32 = 4;
 pub(crate) const SYS_OPEN: u32 = 5;
 pub(crate) const SYS_CLOSE: u32 = 6;
 pub(crate) const SYS_UNLINK: u32 = 10;
+pub(crate) const SYS_CHMOD: u32 = 15;
 const SYS_LSEEK: u32 = 19;
 pub(crate) const SYS_RENAME: u32 = 38;
 pub(crate) const SYS_MKDIR: u32 = 39;

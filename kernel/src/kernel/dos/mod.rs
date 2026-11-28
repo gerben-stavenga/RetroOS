@@ -16,7 +16,7 @@
 extern crate alloc;
 use arch_abi::eflags;
 use alloc::{alloc::{Layout, handle_alloc_error}, boxed::Box, vec::Vec};
-use pinned_init::{InPlaceInit, init, init_array_from_fn, init_zeroed};
+use pinned_init::{InPlaceInit, init, init_zeroed};
 
 /// Track whether we're currently running in a hardware IRQ context.
 pub(crate) static IN_HW_IRQ_CONTEXT: core::sync::atomic::AtomicBool =
@@ -180,10 +180,6 @@ pub struct DosState<A: crate::Core> {
     pub find_path: [u8; 96],
     pub find_path_len: u8,
     pub find_idx: u16,
-    /// Active AH=4Eh enumerations. See `DosSearch`.
-    pub searches: [DosSearch; DOS_SEARCH_SLOTS],
-    /// Round-robin allocation cursor for `searches`.
-    pub search_next: u8,
     /// FCB-FindFirst (AH=11h) state remembered across to FindNext (AH=12h):
     /// the drive number to report in the DTA result FCB and whether the
     /// caller used an extended FCB (0xFF prefix in their input FCB) so the
@@ -307,8 +303,6 @@ impl<A: crate::Core> DosState<A> {
             find_path <- init_zeroed(),
             find_path_len: 0,
             find_idx: 0,
-            searches <- init_array_from_fn(|_| DosSearch::new()),
-            search_next: 0,
             fcb_search_drive: 0,
             fcb_search_ext: false,
             dfs: dfs::DfsState::new(),
@@ -430,46 +424,6 @@ impl<A: crate::Core> DosState<A> {
         planar::install(machine, &self.pc.vga);
     }
 
-}
-
-/// How many AH=4Eh enumerations may be live at once.
-pub const DOS_SEARCH_SLOTS: usize = 8;
-
-/// One active FindFirst/FindNext enumeration.
-///
-/// Real DOS keeps the resume cursor in the caller's own DTA, which is what
-/// lets a program run several searches at once by swapping DTAs between
-/// calls — file managers do exactly that, walking a directory while stat-ing
-/// entries through a second DTA. Holding a single cursor in `DosState`
-/// instead makes the two searches silently consume each other's entries.
-///
-/// The search path (up to 96 bytes) will not fit in the DTA's 21-byte
-/// reserved area, so it stays here and the DTA carries a slot id, a
-/// generation and the cursor — enough to identify *which* search a given DTA
-/// belongs to and where it had got to.
-#[derive(Clone)]
-pub struct DosSearch {
-    pub path: Vec<u8>,
-    /// FindFirst's CX attribute mask. Directories are returned only when the
-    /// caller includes ATTR_DIRECTORY (10h); FindNext has no CX parameter, so
-    /// the mask belongs to the saved enumeration.
-    pub attributes: u8,
-    /// Bumped every time the slot is reused, so a DTA left over from a
-    /// finished search cannot resume whatever now occupies its slot.
-    pub generation: u8,
-    pub in_use: bool,
-}
-
-impl DosSearch {
-    pub const fn new() -> Self {
-        DosSearch { path: Vec::new(), attributes: 0, generation: 0, in_use: false }
-    }
-}
-
-impl Default for DosSearch {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 /// Saved parent state for returning from EXEC'd child.
