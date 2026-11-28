@@ -348,6 +348,18 @@ unsafe extern "C" fn dos_vm86_entry() {
     );
 }
 
+/// Fixed offset `0x0858`: flat `USER_CS` entry for Win16 `INT 21h` / `INT 2Fh`.
+/// Expects `[vector: u32, EIP: u32, CS: u32, EFLAGS: u32]` on the caller's stack.
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.win16_entry")]
+unsafe extern "C" fn dll_win16_entry() {
+    naked_asm!(
+        "jmp {rust_entry}",
+        rust_entry = sym dpmi_rust_entry,
+    );
+}
+
 /// Fast Ring-3 vector dispatcher reached from `dpmi_vec_table[v]` (in `USER_INT_SEL`).
 #[unsafe(naked)]
 #[unsafe(no_mangle)]
@@ -706,9 +718,13 @@ unsafe extern "C" fn dpmi_rust_flat() {
         ".long {int31_fb} - 0xBF000000",
         ".word {user_int_sel}",
         "4:",
+        "cmp byte ptr [{win16_mode}], 0",
+        "jne 41f",
         ".byte 0xEA",
         ".long {vec_fb} - 0xBF000000",
         ".word {user_int_sel}",
+        "41:",
+        "jmp {vec_fb}",
         "9:",
         // `0300h..0302h`: switch to LOW_MEM_SEL : active_frame and enter 16-bit ROM `rm_call_16`.
         "mov ax, {low_mem_sel}",
@@ -719,6 +735,7 @@ unsafe extern "C" fn dpmi_rust_flat() {
         "retf",
         dispatch = sym dpmi_dispatch,
         dll_sp = const DLL_SP_ADDR,
+        win16_mode = const dos_abi::DLL_WIN16_MODE_ADDR,
         int31_fb = sym dpmi_int31_fallback,
         vec_fb = sym dpmi_vec_fallback_pop,
         user_int_sel = const USER_INT_SEL,
@@ -1659,15 +1676,22 @@ fn handle_dos_int21(
             *eax = (*eax & !0xFF) | if ok { 0 } else { 0xFF };
             true
         }
-        // AH=2Ch: Get system time -> CH=hour, CL=min, DH=sec, DL=centis (0 traps!).
+        // AH=2Ch: Get system time -> CH=hour, CL=min, DH=sec, DL=centis (0 traps in DOS!).
         0x2C => {
-            let ticks = unsafe { flat_read_u32(BDA_TICK_COUNT) } as u64;
-            let total_centis = ticks.saturating_mul(65_536).saturating_mul(100) / 1_193_182;
-            let total_secs = total_centis / 100;
-            let hour = ((total_secs / 3600) % 24) as u32;
-            let min = ((total_secs / 60) % 60) as u32;
-            let sec = (total_secs % 60) as u32;
-            let centis = (total_centis % 100) as u32;
+            let (hour, min, sec, centis) = if unsafe { flat_read_u8(dos_abi::DLL_WIN16_MODE_ADDR) } != 0 {
+                let mut ts = [0u32; 2];
+                let _ = os_syscall3(SYS_CLOCK_GETTIME, 0, ts.as_mut_ptr() as u32, 0);
+                let day_secs = ts[0] % 86_400;
+                (
+                    (day_secs / 3600) % 24,
+                    (day_secs / 60) % 60,
+                    day_secs % 60,
+                    (ts[1] / 10_000_000) % 100,
+                )
+            } else {
+                let (h, m, s, c) = bda_time_of_day();
+                (h as u32, m as u32, s as u32, c as u32)
+            };
             *ecx = (*ecx & !0xFFFF) | (hour << 8) | min;
             *edx = (*edx & !0xFFFF) | (sec << 8) | centis;
             true
@@ -2327,10 +2351,11 @@ extern "C" fn dpmi_dispatch(
     if vec == 0x31 {
         return dpmi_int31(frame, client_ss as u16, raw_esp);
     }
+    let win16 = unsafe { flat_read_u8(dos_abi::DLL_WIN16_MODE_ADDR) } != 0;
     if vec == 0x21 {
         let sel = unsafe { flat_read_u16(PM_VECTORS + 0x21 * 8 + 4) };
-        if sel == USER_INT_SEL {
-            let use32 = unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
+        if win16 || sel == USER_INT_SEL {
+            let use32 = !win16 && unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
             let mut ds = frame.ds;
             let mut es = frame.es;
             if handle_dos_int21(
@@ -2348,8 +2373,8 @@ extern "C" fn dpmi_dispatch(
             frame.eflags as u16, client_ss as u16, raw_esp, masked_sp, vec, 1,
         );
     }
-    if vec == 0x2F && is_rm_unhooked(0x2F) {
-        let use32 = unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
+    if vec == 0x2F && (win16 || is_rm_unhooked(0x2F)) {
+        let use32 = !win16 && unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
         let mut es = frame.es;
         if handle_int2f(
             false, use32, &mut frame.eax, &mut frame.ebx, &mut frame.ecx, &mut frame.edx,
@@ -2357,6 +2382,9 @@ extern "C" fn dpmi_dispatch(
         ) {
             frame.es = es;
             return 0;
+        }
+        if win16 {
+            return 2;
         }
     }
     if handle_bios_vec(vec, &mut frame.eax, &mut frame.ecx, &mut frame.edx, &mut frame.eflags) {

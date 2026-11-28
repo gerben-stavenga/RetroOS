@@ -1539,6 +1539,21 @@ pub fn handle_event<A: crate::Core>(
     event: crate::KernelEvent,
 ) -> thread::KernelAction {
     let state = &mut process.state;
+    if matches!(event, crate::KernelEvent::SoftInt(3)) && regs.code_seg() == arch_abi::USER_CS {
+        if regs.ip32() == dos_abi::DOS_DLL_BASE + dos_abi::DLL_VEC_FALLBACK_OFF + 1 {
+            let vec = crate::kernel::user_int::pop_dpmi_vec_fallback(machine, state.ldt(), regs);
+            if let Some(dos) = process.dos.as_mut() {
+                if vec == 0x21 {
+                    return win16::dos_call_fallback(machine, bios, kt, state, dos, regs);
+                }
+                if vec == 0x2F {
+                    return crate::kernel::dos::win16_multiplex(machine, dos, regs);
+                }
+            }
+            return thread::KernelAction::Done;
+        }
+        return crate::kernel::os_syscall::dispatch(machine, kt, regs);
+    }
     if !A::seg_is_32(regs.code_seg()) && let Some(mut win16) = state.win16.take() {
         let action = win16::handle_event(machine, bios, kt, state, &mut win16, process.dos.as_mut().expect("NE DOS services"), regs, event);
         state.win16 = Some(win16);

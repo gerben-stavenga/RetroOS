@@ -34,6 +34,10 @@ SECTIONS {
         KEEP(*(.text.vm86_entry))
     }
     . = 0xBF000858;
+    .text.win16_entry : {
+        KEEP(*(.text.win16_entry))
+    }
+    . = 0xBF000860;
     .text.entry : {
         KEEP(*(.text.entry))
     }

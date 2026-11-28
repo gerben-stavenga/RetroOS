@@ -487,8 +487,9 @@ pub fn dispatch<A: crate::Core>(
             if a1 == 0 {
                 let unix = crate::kernel::clock::rtc_unix_timestamp().unwrap_or(1774137600);
                 let local = crate::kernel::clock::unix_to_local(unix);
+                let nsec = (machine.now() % 1_000_000_000) as u32;
                 machine.write::<u32>(a2 as u64, local);
-                machine.write::<u32>((a2 + 4) as u64, 0);
+                machine.write::<u32>((a2 + 4) as u64, nsec);
                 0
             } else {
                 EINVAL

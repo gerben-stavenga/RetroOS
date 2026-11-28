@@ -1666,7 +1666,10 @@ pub(super) fn handle_event<A: crate::Core>(
             crate::kernel::dos::win16_int1a(machine, dos, regs);
             thread::KernelAction::Done
         }
-        crate::KernelEvent::SoftInt(0x2f) => crate::kernel::dos::win16_multiplex(machine, dos, regs),
+        crate::KernelEvent::SoftInt(0x2f) => {
+            dos.ldt[..windows.ldt.len()].copy_from_slice(&windows.ldt);
+            crate::kernel::dos::enter_win16_dos_dll(machine, dos, regs, 0x2f)
+        }
         crate::KernelEvent::SoftInt(0x21) => dos_call(machine, bios, kt, windows, dos, regs),
         crate::KernelEvent::SoftInt(GATE_VECTOR) => {
             let ip = regs.ip32() as u16;
@@ -1692,6 +1695,7 @@ pub(super) fn handle_event<A: crate::Core>(
                 crate::compact_dbg_println!("[win16] {:?}.{} {}", gate.module, gate.ordinal, gate.name);
             }
             let old_ldt = windows.ldt.len();
+            sync_cwd_from_dos_dll(machine, windows, dos);
             let result = dispatch(machine, kt, windows, state, regs, gate);
             if gate.module == Module::Kernel && matches!(gate.ordinal,15..=17|426|170|175..=177|187|189) {
                 // Lock/unlock/size/handle queries (18..=21) only touch block
@@ -1746,18 +1750,43 @@ pub(super) fn handle_event<A: crate::Core>(
     }
 }
 
+fn sync_cwd_from_dos_dll<A: crate::Core>(
+    machine: &A,
+    windows: &mut WindowsState,
+    dos: &mut crate::kernel::dos::DosState<A>,
+) {
+    crate::kernel::dos::sync_dfs_from_dll(machine, &mut dos.dfs);
+    let mut path = alloc::vec![b'A' + dos.dfs.current_drive_number(), b':', b'\\'];
+    path.extend_from_slice(dos.dfs.get_cwd());
+    let previous_cwd = super::guest_windows_path(windows.cwd_str());
+    if !path.eq_ignore_ascii_case(&previous_cwd)
+        && let Some(cwd) = crate::kernel::dos::windows_abs_to_vfs(&path, false)
+    {
+        windows.cwd_len = cwd.len().min(windows.cwd.len());
+        windows.cwd[..windows.cwd_len].copy_from_slice(&cwd[..windows.cwd_len]);
+    }
+}
+
 pub(super) fn dos_call<A: crate::Core>(
     machine: &mut A, bios: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
     kt: &mut thread::KernelThread<A>, windows: &mut WindowsState,
     dos: &mut crate::kernel::dos::DosState<A>, regs: &mut Regs,
 ) -> thread::KernelAction {
-    // DOS helpers resolve segmented buffers through their descriptor view.
-    // Windows threads rebind the TEB selector between calls, so the last
-    // SetSelectors snapshot may belong to a different thread.
     dos.ldt[..windows.ldt.len()].copy_from_slice(&windows.ldt);
     let previous_cwd = super::guest_windows_path(windows.cwd_str());
     dos.dfs.init_from_vfs(&previous_cwd);
-    let action = crate::kernel::dos::win16_int21(machine, bios, kt, dos, regs);
+    crate::kernel::dos::win16_int21(machine, bios, kt, dos, regs)
+}
+
+pub(super) fn dos_call_fallback<A: crate::Core>(
+    machine: &mut A, bios: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
+    kt: &mut thread::KernelThread<A>, windows: &mut WindowsState,
+    dos: &mut crate::kernel::dos::DosState<A>, regs: &mut Regs,
+) -> thread::KernelAction {
+    dos.ldt[..windows.ldt.len()].copy_from_slice(&windows.ldt);
+    let previous_cwd = super::guest_windows_path(windows.cwd_str());
+    dos.dfs.init_from_vfs(&previous_cwd);
+    let action = crate::kernel::dos::win16_int21_fallback(machine, bios, kt, dos, regs);
     machine.load_ldt(&windows.ldt);
     let mut path = alloc::vec![b'A' + dos.dfs.current_drive_number(), b':', b'\\'];
     path.extend_from_slice(dos.dfs.get_cwd());

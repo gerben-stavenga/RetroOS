@@ -57,6 +57,8 @@ pub const DLL_SEARCH_NEXT_ADDR: u32 = DOS_DLL_DATA_BASE + 0x22;
 pub const DLL_TEMP_SEQ_ADDR: u32 = DOS_DLL_DATA_BASE + 0x24;
 /// Pending second byte (scancode) of an extended DOS console key (`0` = none).
 pub const DLL_PENDING_CHAR_ADDR: u32 = DOS_DLL_DATA_BASE + 0x26;
+/// Non-zero when hosted by a Win16 process (flat `USER_CS` fallback & monotonic clock).
+pub const DLL_WIN16_MODE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x27;
 
 /// Ring-3 FindFirst/FindNext search table (`0xBF80_1000..0xBF80_18FF`): 8 slots × 288 bytes.
 pub const DLL_SEARCH_TABLE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1000;
@@ -104,6 +106,7 @@ pub const DLL_RETF32_OFF: u32 = 0x0838;
 pub const DLL_RAW_RM_TO_PM_OFF: u16 = 0x0840;
 pub const DLL_RM_CALL_DONE_OFF: u16 = 0x0848;
 pub const DLL_VM86_ENTRY_OFF: u16 = 0x0850;
+pub const DLL_WIN16_ENTRY_OFF: u32 = 0x0858;
 
 /// Fixed offsets in the 16-bit BIOS ROM (`0xF000` / `ROM_SEL`, `rm_bridge.rs`).
 pub const ROM_SEG: u16 = 0xF000;

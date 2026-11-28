@@ -71,6 +71,7 @@ pub(crate) use dos::dos_to_unix_datetime;
 pub use dfs::{c_root, set_c_root};
 pub(crate) use dfs::{configure_c_root, DFS_PATH_MAX, vfs_to_dos, extra_drive_prefix, drive_available};
 pub(crate) use dos::win16_multiplex;
+pub(crate) use dos::sync_dfs_from_dll;
 pub(crate) use bios::win16_int1a;
 
 /// Look up `KEY` in a DOS environment block (the RETROOS.INI master
@@ -2053,6 +2054,7 @@ pub(crate) fn new_win16<A: crate::Core>(machine: &mut A, psp: u16) -> alloc::box
     let dta = (u32::from(psp) << 4) + 0x80;
     dos.dta = dta;
     machine.write::<u32>(dos_abi::DLL_DTA_ADDR as u64, dta);
+    machine.write::<u8>(dos_abi::DLL_WIN16_MODE_ADDR as u64, 1);
     dos::publish_dfs_to_dll(machine, &dos.dfs);
     dos::init_win16_psp(machine, psp);
     let mut regs = Regs::empty();
@@ -2061,8 +2063,35 @@ pub(crate) fn new_win16<A: crate::Core>(machine: &mut A, psp: u16) -> alloc::box
     dos_keep_resident_block(machine, &mut dos, &mut regs, psp, 0x200, psp);
     dos
 }
+pub(crate) fn enter_win16_dos_dll<A: crate::Core>(
+    machine: &mut A,
+    dos: &DosState<A>,
+    regs: &mut Regs,
+    vec: u8,
+) -> thread::KernelAction {
+    let ss = regs.frame.ss as u16;
+    let base = mode_transitions::seg_base(&dos.ldt[..], ss);
+    let stack_is_32 = mode_transitions::seg_is_32(&dos.ldt[..], ss);
+    let sp_in = regs.sp32();
+    let sp = if stack_is_32 {
+        sp_in.wrapping_sub(16)
+    } else {
+        (sp_in & !0xFFFF) | ((sp_in as u16).wrapping_sub(16) as u32)
+    };
+    let eff_sp = if stack_is_32 { sp } else { sp & 0xFFFF };
+    let addr = base.wrapping_add(eff_sp) as u64;
+    machine.write::<u32>(addr, vec as u32);
+    machine.write::<u32>(addr + 4, regs.ip32());
+    machine.write::<u32>(addr + 8, regs.code_seg() as u32);
+    machine.write::<u32>(addr + 12, machine::guest_flags(regs));
+    regs.set_sp32(sp);
+    regs.set_cs32(arch_abi::USER_CS as u32);
+    regs.set_ip32(dos_abi::DOS_DLL_BASE + dos_abi::DLL_WIN16_ENTRY_OFF);
+    thread::KernelAction::Done
+}
+
 pub(crate) fn win16_int21<A: crate::Core>(
-    machine: &mut A, bios: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
+    machine: &mut A, _bios: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
     kt: &mut thread::KernelThread<A>, dos: &mut DosState<A>, regs: &mut Regs,
 ) -> thread::KernelAction {
     let ah = (regs.rax >> 8) as u8;
@@ -2078,6 +2107,13 @@ pub(crate) fn win16_int21<A: crate::Core>(
     }
     dos::sync_win16_handles(machine, kt, dos);
     dos::publish_dfs_to_dll(machine, &dos.dfs);
+    enter_win16_dos_dll(machine, dos, regs, 0x21)
+}
+
+pub(crate) fn win16_int21_fallback<A: crate::Core>(
+    machine: &mut A, bios: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
+    kt: &mut thread::KernelThread<A>, dos: &mut DosState<A>, regs: &mut Regs,
+) -> thread::KernelAction {
     // Direct NE calls and Wine's flat DLL adapter use their own return width.
     mode_transitions::push_iret_frame(machine, &dos.ldt[..], regs, A::seg_is_32(regs.code_seg()),
         regs.ip32(), regs.code_seg(), machine::guest_flags(regs));
