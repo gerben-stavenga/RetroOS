@@ -50,9 +50,9 @@ use self::exec::{exec_program, exec_replace, exec_return, fork_exec, int_2eh, re
 use self::lowmem::{country_upcase, publish_locale_to_dll};
 
 /// Minimal kernel fallback for the few INT 21h services that still require
-/// kernel process control (`00h`/`31h`/`4Bh`/`4Ch`), non-default locale
-/// lookup (`38h`), or VGA codepage font installation (`6602h`). Everything else
-/// is handled in Ring 3 by `DOS.DLL` + `BIOS.ROM`.
+/// kernel process control (`00h`/`31h`/`4Bh`/`4Ch`) or VGA codepage font
+/// installation (`6602h`). Everything else is handled in Ring 3 by
+/// `DOS.DLL` + `BIOS.ROM`.
 fn int_21h<A: crate::Core>(
     machine: &mut A,
     bios_display: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
@@ -82,19 +82,6 @@ fn int_21h<A: crate::Core>(
         }
         0x31 => return terminate_resident(machine, kt, dos, regs, regs.rdx as u16),
         0x4B => return exec_program(machine, kt, dos, regs),
-        0x38 => 'country: {
-            if regs.rdx as u16 == 0xffff { break 'country Some(1); }
-            let country = match regs.rax as u8 { 0xff => regs.rbx as u16, n => u16::from(n) };
-            let profile = if country == 0 { Some(lib::locale::current()) } else { lib::locale::by_country(country) };
-            let Some(profile) = profile else { break 'country Some(2); };
-            let addr = seg_offset(dos, regs, regs.ds as u16, regs.rdx as u32) as usize;
-            let data = crate::kernel::locale::dos_country(profile, lib::codepage::current_codepage().id);
-            machine.copy_to(addr as u64, &data);
-            machine.write::<u32>((addr + 0x12) as u64, ControlSlot::CountryUpcase.rm_far_ptr());
-            regs.rbx = (regs.rbx & !0xFFFF) | u64::from(profile.country);
-            regs.rax = (regs.rax & !0xFFFF) | u64::from(profile.country);
-            None
-        }
         0x66 if regs.rax as u8 == 0x02 => {
             let id = regs.rbx as u16;
             match lib::codepage::codepage(id) {

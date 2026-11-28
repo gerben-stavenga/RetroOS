@@ -1692,6 +1692,7 @@ fn handle_int2f(
             *ebx = (*ebx & !0xFFFF) | ROM_VM86_XMS_OFF as u32;
             true
         }
+        0x7A00 => false,
         _ => true,
     }
 }
@@ -2684,7 +2685,7 @@ fn handle_dos_int21(
         // AH=00h / AH=4Ch: Terminate process. Top-level processes exit directly
         // via `SYS_EXIT`; nested `AH=4Bh` EXEC or `AH=55h` child PSPs fall back
         // to the kernel to restore the parent context.
-        0x00 | 0x4C => {
+        0x00 | 0x4C | 0x31 => {
             if unsafe { flat_read_u8(DLL_HAS_EXEC_PARENT_ADDR) } != 0 {
                 return false;
             }
@@ -2703,7 +2704,11 @@ fn handle_dos_int21(
                     }
                 }
             }
-            let status = if ah == 0 { 0 } else { *eax & 0xFF };
+            let status = match ah {
+                0x00 => 0,
+                0x31 => 0x0300 | (*eax & 0xFF),
+                _ => *eax & 0xFF,
+            };
             let _ = os_syscall3(SYS_EXIT, status, 0, 0);
             true
         }
@@ -2714,7 +2719,7 @@ fn handle_dos_int21(
             *flags &= !EFLAGS_CF;
             true
         }
-        // AH=38h: Get country info (current country in Ring 3, 0 traps!).
+        // AH=38h: Get country info (all supported countries in Ring 3, 0 traps!).
         0x38 => {
             if (*edx & 0xFFFF) == 0xFFFF {
                 *eax = (*eax & !0xFFFF) | 1;
@@ -2724,13 +2729,49 @@ fn handle_dos_int21(
             let al = (*eax & 0xFF) as u8;
             let country = if al == 0xFF { (*ebx & 0xFFFF) as u16 } else { al as u16 };
             let cur = unsafe { flat_read_u16(DLL_COUNTRY_ID_ADDR) };
-            if country != 0 && country != cur {
-                return false;
-            }
+            let mut data = [0u8; 32];
+            let resolved_country = if country == 0 || country == cur {
+                for i in 0..32usize {
+                    data[i] = unsafe { flat_read_u8(DLL_COUNTRY_DATA_ADDR + i as u32) };
+                }
+                cur
+            } else {
+                let cp = unsafe { flat_read_u16(DLL_CODEPAGE_ADDR) };
+                let (date_order, currency, thousands, decimal, date_sep, curr_fmt, time24, list_sep): (
+                    u16, &[u8], u8, u8, u8, u8, u8, u8,
+                ) = match country {
+                    1 => (0, b"$", b',', b'.', b'/', 0, 0, b','),
+                    7 => (1, if cp == 866 { b"\xE0\xE3\xA1." } else { b"RUB" }, 0xFF, b',', b'.', 3, 1, b';'),
+                    31 => (1, b"EUR", b'.', b',', b'-', 2, 1, b';'),
+                    39 => (1, b"EUR", b'.', b',', b'/', 2, 1, b';'),
+                    48 => (1, if cp == 852 { b"z\x88" } else { b"PLN" }, 0xFF, b',', b'.', 3, 1, b';'),
+                    49 => (1, b"EUR", b'.', b',', b'.', 3, 1, b';'),
+                    _ => {
+                        *eax = (*eax & !0xFFFF) | 2;
+                        *flags |= EFLAGS_CF;
+                        return true;
+                    }
+                };
+                data[0] = date_order as u8;
+                data[1] = (date_order >> 8) as u8;
+                let clen = currency.len().min(4);
+                data[2..2 + clen].copy_from_slice(&currency[..clen]);
+                data[7] = thousands;
+                data[9] = decimal;
+                data[11] = date_sep;
+                data[13] = b':';
+                data[15] = curr_fmt;
+                data[16] = 2;
+                data[17] = time24;
+                let upcase = unsafe { flat_read_u32(DLL_COUNTRY_DATA_ADDR + 0x12) };
+                data[18..22].copy_from_slice(&upcase.to_le_bytes());
+                data[22] = list_sep;
+                country
+            };
             if is_vm86 {
                 let dst = ((*ds as u32) << 4).wrapping_add(*edx & 0xFFFF);
                 for i in 0..32u32 {
-                    unsafe { flat_write_u8(dst + i, flat_read_u8(DLL_COUNTRY_DATA_ADDR + i)) };
+                    unsafe { flat_write_u8(dst + i, data[i as usize]) };
                 }
             } else {
                 let off = if unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0 {
@@ -2738,10 +2779,10 @@ fn handle_dos_int21(
                 } else {
                     *edx & 0xFFFF
                 };
-                unsafe { copy_flat_to_sel(DLL_COUNTRY_DATA_ADDR, *ds, off, 32) };
+                unsafe { copy_flat_to_sel(data.as_ptr() as u32, *ds, off, 32) };
             }
-            *ebx = (*ebx & !0xFFFF) | cur as u32;
-            *eax = (*eax & !0xFFFF) | cur as u32;
+            *ebx = (*ebx & !0xFFFF) | resolved_country as u32;
+            *eax = (*eax & !0xFFFF) | resolved_country as u32;
             *flags &= !EFLAGS_CF;
             true
         }
