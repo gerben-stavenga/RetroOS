@@ -5,6 +5,20 @@
 static INSTALLED: core::cell::RefCell<Option<::vga::registers::RegisterFile>> =
     const { core::cell::RefCell::new(None) };
 
+#[thread_local]
+static PAUSED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+
+const fn user_pf_cfg() -> (u32, u32, u32, u32, u32, u32) {
+    (
+        super::mode_transitions::DPMI_HOST_BASE + dos_abi::DLL_USER_PF_ENTRY_OFF,
+        dos_abi::DLL_USER_PF_CTX_ADDR,
+        dos_abi::DLL_USER_PF_STACK_TOP,
+        0xA0000,
+        0xB0000,
+        (0x03C4 << 16) | 0x03C5,
+    )
+}
+
 pub fn install<A: crate::Core>(machine: &mut A, video: &crate::kernel::bios_display::DosVideo) {
     let state = video.emulated().map(|vga| &vga.planar);
     // Display handoffs may keep the same device. They do not reinstall it.
@@ -14,22 +28,34 @@ pub fn install<A: crate::Core>(machine: &mut A, video: &crate::kernel::bios_disp
         && super::machine::vga::live_planes().is_some()
     {
         state.profile_enabled.set(crate::kernel::startup::profile_enabled() as u8);
-        machine.set_user_pf_handler(Some((
-            super::mode_transitions::DPMI_HOST_BASE + dos_abi::DLL_USER_PF_ENTRY_OFF,
-            dos_abi::DLL_USER_PF_CTX_ADDR,
-            dos_abi::DLL_USER_PF_STACK_TOP,
-            0xA0000,
-            0xB0000,
-            (0x03C4 << 16) | 0x03C5,
-        )));
+        PAUSED.set(false);
+        machine.set_user_pf_handler(Some(user_pf_cfg()));
         *INSTALLED.borrow_mut() = Some(state.share());
     }
 }
 pub fn uninstall<A: crate::Core>(machine: &mut A) {
     let mut installed = INSTALLED.borrow_mut();
+    PAUSED.set(false);
     if installed.is_some() {
         machine.set_user_pf_handler(None);
         *installed = None;
+    }
+}
+/// Temporarily suspend Ring-3 trap reflection so the very next guest #PF/OUT
+/// traps to Ring 0 and delivers a pending virtual IRQ without starvation.
+pub fn pause_reflection<A: crate::Core>(machine: &mut A) {
+    if INSTALLED.borrow().is_some() && !PAUSED.get() {
+        PAUSED.set(true);
+        machine.set_user_pf_handler(None);
+    }
+}
+/// Re-enable Ring-3 trap reflection once execution is back in guest code.
+pub fn resume_reflection<A: crate::Core>(machine: &mut A) {
+    if PAUSED.get() {
+        PAUSED.set(false);
+        if INSTALLED.borrow().is_some() {
+            machine.set_user_pf_handler(Some(user_pf_cfg()));
+        }
     }
 }
 /// Read already-published counters; no arch call and no handler changes.

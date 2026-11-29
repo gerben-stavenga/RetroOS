@@ -1985,9 +1985,15 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
         // use non-reentrant scratch buffers and flat Ring-3 segments. Do NOT
         // latch VIP here: `rm_resume_vm86` ends with a VM86 `iret`, which
         // under VME would trap #GP(0) with VIP=1 while still inside
-        // `in_vm86_resume`, causing an infinite livelock.
+        // `in_vm86_resume`, causing an infinite livelock. Instead, pause
+        // Ring-3 reflection so the very next guest #PF/OUT traps to Ring 0 and
+        // delivers the pending IRQ immediately without starving the PIT.
+        if (in_dos_dll || in_vm86_resume) && dos.pc.vpic.peek().is_some() {
+            planar::pause_reflection(machine);
+        }
         return;
     }
+    planar::resume_reflection(machine);
     // Mouse-callback dispatch (INT 33h AX=000Ch / Function 12), not a
     // hardware IRQ12/INT 74h delivery. Microsoft documents Function 12 as a
     // FAR subroutine callback and says the mouse driver protects it from
