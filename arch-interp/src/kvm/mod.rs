@@ -405,10 +405,11 @@ impl X86 for Interp {
     fn install_trap_hook(&mut self, hook: Option<arch_abi::entry::RetainedTrapHook>) {
         setup::install_trap_hook(hook);
     }
-    fn set_user_pf_handler(&mut self, cfg: Option<(u32, u32, u32, u32, u32)>) {
+    fn set_user_pf_handler(&mut self, cfg: Option<(u32, u32, u32, u32, u32, u32)>) {
         let args = match cfg {
-            Some((entry, ctx, stack, start, end)) => [
-                u64::from(entry), u64::from(ctx), u64::from(stack), u64::from(start), u64::from(end), 0,
+            Some((entry, ctx, stack, start, end, io_packed)) => [
+                u64::from(entry), u64::from(ctx), u64::from(stack),
+                u64::from(start), u64::from(end), u64::from(io_packed),
             ],
             None => [0; 6],
         };

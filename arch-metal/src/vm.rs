@@ -140,7 +140,9 @@ fn operation(message: &mut Exchange) {
             unsafe { crate::entry::install_hook(hook); }
         }
         op::SET_USER_PF_HANDLER => {
-            let cfg = (a[0] != 0).then_some((a[0] as u32, a[1] as u32, a[2] as u32, a[3] as u32, a[4] as u32));
+            let cfg = (a[0] != 0).then_some((
+                a[0] as u32, a[1] as u32, a[2] as u32, a[3] as u32, a[4] as u32, a[5] as u32,
+            ));
             crate::traps::set_user_pf_handler(cfg);
         }
         op::READ_MAPPINGS | op::REPLACE_MAPPINGS | op::FILL_MAPPINGS | op::READ_RUN | op::ALIAS | op::SWAP | op::EDIT_MAPPINGS => {

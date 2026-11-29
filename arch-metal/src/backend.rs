@@ -44,7 +44,7 @@ impl X86 for Metal {
         unsafe { invoke(crate::arch_call::INSTALL_TRAP_HOOK, &mut descriptor); }
         *installed = hook;
     }
-    fn set_user_pf_handler(&mut self, mut cfg: Option<(u32, u32, u32, u32, u32)>) {
+    fn set_user_pf_handler(&mut self, mut cfg: Option<(u32, u32, u32, u32, u32, u32)>) {
         unsafe { invoke(crate::arch_call::SET_USER_PF_HANDLER, &mut cfg); }
     }
     fn isa_unmask_irq(&mut self, line: u8) {

@@ -20,6 +20,7 @@ pub fn install<A: crate::Core>(machine: &mut A, video: &crate::kernel::bios_disp
             dos_abi::DLL_USER_PF_STACK_TOP,
             0xA0000,
             0xB0000,
+            (0x03C4 << 16) | 0x03C5,
         )));
         *INSTALLED.borrow_mut() = Some(state.share());
     }

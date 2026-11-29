@@ -150,8 +150,15 @@ pub enum Operation {
         condition: u8,
         displacement: i8,
     },
+    NearBranch {
+        condition: u8,
+        displacement: i32,
+    },
     JumpShort {
         displacement: i8,
+    },
+    JumpNear {
+        displacement: i32,
     },
     Loop {
         /// `0` = LOOPNE (E0), `1` = LOOPE (E1), `2` = LOOP (E2), `3` = JCXZ/JECXZ (E3).
@@ -458,6 +465,12 @@ fn decode_inner<const ADDRESS: bool>(
             kind: opcode & 3,
             displacement: bytes.byte()? as i8,
         },
+        0xe9 if ADDRESS => {
+            let raw = bytes.displacement::<ADDRESS>(Some(wide))?;
+            JumpNear {
+                displacement: if operand32 { raw as i32 } else { i32::from(raw as i16) },
+            }
+        }
         0xeb if ADDRESS => JumpShort {
             displacement: bytes.byte()? as i8,
         },
@@ -647,6 +660,13 @@ fn decode_inner<const ADDRESS: bool>(
             }
         }
         0x0f => match bytes.byte()? {
+            opcode @ 0x80..=0x8f if ADDRESS => {
+                let raw = bytes.displacement::<ADDRESS>(Some(wide))?;
+                NearBranch {
+                    condition: opcode & 15,
+                    displacement: if operand32 { raw as i32 } else { i32::from(raw as i16) },
+                }
+            }
             opcode @ (0x20 | 0x22) => {
                 let modrm = bytes.byte()?;
                 if modrm & 0xf8 != 0xc0 {

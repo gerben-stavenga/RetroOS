@@ -280,16 +280,25 @@ pub fn run_segmented_io(
         if !vm86 && !code.default32 && (ip > 0xffff || next > 0xffff) {
             return Stop::Unsupported;
         }
-        let mut branch_disp: Option<i8> = None;
+        let mut branch_disp: Option<i32> = None;
         let mut loop_update: Option<(IoSize, u32)> = None;
         match decoded.operation {
             Operation::ShortBranch {
                 condition,
                 displacement,
             } if branch_taken(condition, regs.flags32()) => {
+                branch_disp = Some(i32::from(displacement));
+            }
+            Operation::NearBranch {
+                condition,
+                displacement,
+            } if branch_taken(condition, regs.flags32()) => {
                 branch_disp = Some(displacement);
             }
             Operation::JumpShort { displacement } => {
+                branch_disp = Some(i32::from(displacement));
+            }
+            Operation::JumpNear { displacement } => {
                 branch_disp = Some(displacement);
             }
             Operation::Loop { kind, displacement } => {
@@ -301,7 +310,7 @@ pub fn run_segmented_io(
                 if kind == 3 {
                     // JCXZ / JECXZ: branch if (E)CX == 0, do not decrement.
                     if register(regs, 1, count_size) == 0 {
-                        branch_disp = Some(displacement);
+                        branch_disp = Some(i32::from(displacement));
                     }
                 } else {
                     let next_count = register(regs, 1, count_size).wrapping_sub(1);
@@ -313,7 +322,7 @@ pub fn run_segmented_io(
                         _ => true, // LOOP
                     };
                     if next_count != 0 && cond {
-                        branch_disp = Some(displacement);
+                        branch_disp = Some(i32::from(displacement));
                     }
                 }
             }
@@ -323,7 +332,7 @@ pub fn run_segmented_io(
             if decoded.operand32 != code.default32 {
                 return Stop::Unsupported;
             }
-            let Some(target) = next.checked_add_signed(i32::from(displacement)) else {
+            let Some(target) = next.checked_add_signed(displacement) else {
                 return Stop::Unsupported;
             };
             if !code.default32 && target > 0xffff {
@@ -383,7 +392,9 @@ fn execute(
     match decoded.operation {
         Operation::Nop
         | Operation::ShortBranch { .. }
+        | Operation::NearBranch { .. }
         | Operation::JumpShort { .. }
+        | Operation::JumpNear { .. }
         | Operation::Loop { .. } => {}
         Operation::Port {
             port,

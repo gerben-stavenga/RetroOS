@@ -192,6 +192,21 @@ pub(crate) extern "C" fn dos_burst_run() -> ! {
 pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     let ctx_ptr = DLL_USER_PF_CTX_ADDR as *mut UserPfContext;
     let mut ctx = unsafe { core::ptr::read_volatile(ctx_ptr) };
+    let vga_regs = unsafe { &*(VGA_USER_REGS_BASE as *const planar::Registers) };
+
+    // Fast Ring-3 OUT reflection (`fault_addr = 0xFFFF_0000 | port`, `err_code = size`).
+    if ctx.fault_addr >= 0xFFFF_0000 {
+        let port = (ctx.fault_addr & 0xFFFF) as u16;
+        let ok = match ctx.err_code {
+            1 => vga_regs.mask_out(port, ctx.eax as u16, false),
+            2 => vga_regs.mask_out(port, ctx.eax as u16, true),
+            _ => false,
+        };
+        let declined: u32 = if ok { 0 } else { 1 };
+        unsafe {
+            core::arch::asm!("int 0xDE", in("eax") declined, options(noreturn));
+        }
+    }
 
     let mut regs = Regs::empty();
     regs.rax = ctx.eax as u64;
@@ -213,7 +228,6 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
 
     let orig_ip = ctx.eip;
     let segments = build_segments(&regs);
-    let vga_regs = unsafe { &*(VGA_USER_REGS_BASE as *const planar::Registers) };
     let planes = planar::Memory::from_bytes(unsafe {
         core::slice::from_raw_parts(
             VGA_USER_VRAM_BASE as *const core::sync::atomic::AtomicU8,
@@ -223,7 +237,7 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     let sequential = core::cell::Cell::new(vga_regs.sequential_write());
     const AP_START: u64 = 0xA0000;
     const AP_END: u64 = 0xB0000;
-    const PF_MAX_WORK: usize = 16384;
+    const PF_MAX_WORK: usize = 2048;
 
     let _stop = interpreter::run_segmented_io(
         &mut regs,

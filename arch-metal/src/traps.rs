@@ -319,7 +319,7 @@ pub(crate) fn arch_dispatch(regs: &mut KernelCall) -> CallOutcome {
             crate::entry::install_hook(*(regs.rdx as *const Option<arch_abi::entry::TrapHook>));
         },
         arch_call::SET_USER_PF_HANDLER => unsafe {
-            set_user_pf_handler(*(regs.rdx as *const Option<(u32, u32, u32, u32, u32)>));
+            set_user_pf_handler(*(regs.rdx as *const Option<(u32, u32, u32, u32, u32, u32)>));
         },
         _ => lib::compact_panic!("Unknown arch call: {:#x}", regs.rax),
     }
@@ -484,13 +484,18 @@ pub(crate) fn guest_trap(regs: &mut Regs) -> Outcome {
                 {
                     return Outcome::Resume;
                 }
+                MonitorResult::Event(KE::Out { port, size })
+                    if try_reflect_user_out(regs, port, size) =>
+                {
+                    return Outcome::Resume;
+                }
                 MonitorResult::Event(e) => e,
             }
         }
         14 => {
             assert!(crate::memory::can_fault(), "guest page fault without reserved backing");
-            if let Some(orig_addr) = abort_reflected_frame(regs) {
-                KE::PageFault { addr: orig_addr }
+            if let Some(orig_event) = abort_reflected_frame(regs) {
+                orig_event
             } else if try_handle_page_fault(regs.err_code, is_vm86(regs) || regs.frame.cs & 4 != 0).is_some() {
                 return Outcome::Resume;
             } else {
@@ -504,7 +509,7 @@ pub(crate) fn guest_trap(regs: &mut Regs) -> Outcome {
         v if v == u64::from(arch_abi::vm::RESUME_USER_FRAME_VECTOR) => {
             match try_resume_user_frame(regs) {
                 UserFrameResume::Resumed => return Outcome::Resume,
-                UserFrameResume::Declined(addr) => KE::PageFault { addr },
+                UserFrameResume::Declined(event) => event,
                 UserFrameResume::NotActive => KE::SoftInt(arch_abi::vm::RESUME_USER_FRAME_VECTOR),
             }
         }
@@ -613,11 +618,11 @@ pub(crate) fn handle_ring0(int_num: u64, error: u64, cs: u64, eip: u64) {
 }
 
 #[thread_local]
-static mut USER_PF_HANDLER: Option<(u32, u32, u32, u32, u32)> = None;
+static mut USER_PF_HANDLER: Option<(u32, u32, u32, u32, u32, u32)> = None;
 #[thread_local]
-static mut SAVED_REFLECT_FRAME: Option<(Regs, u64)> = None;
+static mut SAVED_REFLECT_FRAME: Option<(Regs, KE)> = None;
 
-pub(crate) fn set_user_pf_handler(cfg: Option<(u32, u32, u32, u32, u32)>) {
+pub(crate) fn set_user_pf_handler(cfg: Option<(u32, u32, u32, u32, u32, u32)>) {
     unsafe {
         USER_PF_HANDLER = cfg;
         SAVED_REFLECT_FRAME = None;
@@ -626,27 +631,25 @@ pub(crate) fn set_user_pf_handler(cfg: Option<(u32, u32, u32, u32, u32)>) {
 
 enum UserFrameResume {
     Resumed,
-    Declined(u64),
+    Declined(KE),
     NotActive,
 }
 
-fn abort_reflected_frame(regs: &mut Regs) -> Option<u64> {
+fn abort_reflected_frame(regs: &mut Regs) -> Option<KE> {
     if !is_vm86(regs) && regs.code_seg() == arch_abi::USER_CS {
-        if let Some((saved, orig_addr)) = unsafe { SAVED_REFLECT_FRAME.take() } {
+        if let Some((saved, orig_event)) = unsafe { SAVED_REFLECT_FRAME.take() } {
             *regs = saved;
-            return Some(orig_addr);
+            return Some(orig_event);
         }
     }
     None
 }
 
-fn try_reflect_user_pf(regs: &mut Regs, addr: u64) -> bool {
-    let Some((entry_eip, ctx_va, stack_top, range_start, range_end)) = (unsafe { USER_PF_HANDLER }) else {
+fn reflect_to_user(regs: &mut Regs, orig_event: KE, fault_addr: u32, err_code: u32) -> bool {
+    let Some((entry_eip, ctx_va, stack_top, _, _, _)) = (unsafe { USER_PF_HANDLER }) else {
         return false;
     };
     if unsafe { SAVED_REFLECT_FRAME.is_some() }
-        || addr < u64::from(range_start)
-        || addr >= u64::from(range_end)
         || regs.mode() == arch_abi::UserMode::Mode64
         || regs.flags32() & (eflags::TF_FLAG | eflags::VIP_FLAG) != 0
     {
@@ -674,8 +677,8 @@ fn try_reflect_user_pf(regs: &mut Regs, addr: u64) -> bool {
         es: regs.es as u16,
         fs: regs.fs as u16,
         gs: regs.gs as u16,
-        fault_addr: addr as u32,
-        err_code: regs.err_code as u32,
+        fault_addr,
+        err_code,
     };
     if !crate::vcpu::copy_user_bytes(
         u64::from(ctx_va),
@@ -685,7 +688,7 @@ fn try_reflect_user_pf(regs: &mut Regs, addr: u64) -> bool {
     ) {
         return false;
     }
-    unsafe { SAVED_REFLECT_FRAME = Some((*regs, addr)); }
+    unsafe { SAVED_REFLECT_FRAME = Some((*regs, orig_event)); }
     let flat_ds = u64::from(arch_abi::USER_DS);
     regs.frame.cs = u64::from(arch_abi::USER_CS);
     regs.frame.rip = u64::from(entry_eip);
@@ -699,20 +702,50 @@ fn try_reflect_user_pf(regs: &mut Regs, addr: u64) -> bool {
     true
 }
 
+fn try_reflect_user_pf(regs: &mut Regs, addr: u64) -> bool {
+    let Some((_, _, _, range_start, range_end, _)) = (unsafe { USER_PF_HANDLER }) else {
+        return false;
+    };
+    if addr < u64::from(range_start) || addr >= u64::from(range_end) {
+        return false;
+    }
+    reflect_to_user(regs, KE::PageFault { addr }, addr as u32, regs.err_code as u32)
+}
+
+fn try_reflect_user_out(regs: &mut Regs, port: u16, size: arch_abi::IoSize) -> bool {
+    let Some((_, _, _, _, _, io_packed)) = (unsafe { USER_PF_HANDLER }) else {
+        return false;
+    };
+    if io_packed == 0 {
+        return false;
+    }
+    let io_start = (io_packed >> 16) as u16;
+    let io_end = (io_packed & 0xFFFF) as u16;
+    if port < io_start || port > io_end {
+        return false;
+    }
+    reflect_to_user(
+        regs,
+        KE::Out { port, size },
+        0xFFFF_0000 | u32::from(port),
+        size.bytes(),
+    )
+}
+
 fn try_resume_user_frame(regs: &mut Regs) -> UserFrameResume {
     if is_vm86(regs) || regs.code_seg() != arch_abi::USER_CS {
         return UserFrameResume::NotActive;
     }
-    let Some((mut saved, orig_addr)) = (unsafe { SAVED_REFLECT_FRAME.take() }) else {
+    let Some((mut saved, orig_event)) = (unsafe { SAVED_REFLECT_FRAME.take() }) else {
         return UserFrameResume::NotActive;
     };
     if regs.rax as u32 != 0 {
         *regs = saved;
-        return UserFrameResume::Declined(orig_addr);
+        return UserFrameResume::Declined(orig_event);
     }
-    let Some((_, ctx_va, _, _, _)) = (unsafe { USER_PF_HANDLER }) else {
+    let Some((_, ctx_va, _, _, _, _)) = (unsafe { USER_PF_HANDLER }) else {
         *regs = saved;
-        return UserFrameResume::Declined(orig_addr);
+        return UserFrameResume::Declined(orig_event);
     };
     let mut ctx = core::mem::MaybeUninit::<arch_abi::vm::UserPfContext>::uninit();
     if !crate::vcpu::copy_user_bytes(
@@ -722,7 +755,7 @@ fn try_resume_user_frame(regs: &mut Regs) -> UserFrameResume {
         false,
     ) {
         *regs = saved;
-        return UserFrameResume::Declined(orig_addr);
+        return UserFrameResume::Declined(orig_event);
     }
     let ctx = unsafe { ctx.assume_init() };
     saved.rax = (saved.rax & !0xFFFF_FFFF) | u64::from(ctx.eax);
