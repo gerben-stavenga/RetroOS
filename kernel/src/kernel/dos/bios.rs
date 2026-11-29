@@ -300,16 +300,6 @@ pub(super) fn dispatch<A: crate::Core>(
     let int_num = ip.wrapping_sub(super::dosabi::ROM_VEC_OFF + 1) as u8;
 
     match int_num {
-        0x08 => {
-            if clock::int08(machine, dos, regs) {
-                return thread::KernelAction::Done;
-            }
-        }
-        0x09 => {
-            if keyboard::int09(machine, dos, regs) {
-                return thread::KernelAction::Done;
-            }
-        }
         0x0A..=0x0F => {
             if let Some(irq) = dos.pc.vpic.master_ocw2(0x20)
                 && crate::kernel::platform::sound_blaster_present()

@@ -242,10 +242,6 @@ pub(super) fn rm_ctrl_dispatch<A: crate::Core>(
             regs.rax = (regs.rax & !0xFF) | country_upcase(ch) as u64;
             thread::KernelAction::Done
         }
-        ControlSlot::KbdInterceptReturn => {
-            super::bios::keyboard::int09_intercept_return(machine, dos, regs);
-            thread::KernelAction::Done
-        }
         ControlSlot::MouseCbRet => {
             mouse_callback_return(machine, dos, regs);
             thread::KernelAction::Done

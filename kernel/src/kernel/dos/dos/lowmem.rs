@@ -373,7 +373,6 @@ pub(crate) enum ControlSlot {
     ResumeContinuation,
     MouseCbRet,
     VbeWindow,
-    KbdInterceptReturn,
     CountryUpcase,
     VbePm,
     PmdosInt10,
@@ -385,7 +384,6 @@ impl ControlSlot {
             Self::ResumeContinuation => 0x02,
             Self::MouseCbRet => 0x13,
             Self::VbeWindow => 0x14,
-            Self::KbdInterceptReturn => 0x15,
             Self::CountryUpcase => 0x16,
             Self::VbePm => 0x19,
             Self::PmdosInt10 => 0x1A,
@@ -397,7 +395,6 @@ impl ControlSlot {
             0x02 => Some(Self::ResumeContinuation),
             0x13 => Some(Self::MouseCbRet),
             0x14 => Some(Self::VbeWindow),
-            0x15 => Some(Self::KbdInterceptReturn),
             0x16 => Some(Self::CountryUpcase),
             0x19 => Some(Self::VbePm),
             0x1A => Some(Self::PmdosInt10),
@@ -498,8 +495,10 @@ fn load_vfs_dos_image(rel_name: &str) -> Option<alloc::vec::Vec<u8>> {
     crate::kernel::exec::load_file_resolved(&path).ok()
 }
 
+const ROM_HDR_OFF: usize = 0xB700;
+
 fn rom_header_u16(rom: core::ptr::NonNull<u8>, index: usize) -> u16 {
-    let off = index * 2;
+    let off = ROM_HDR_OFF + index * 2;
     unsafe {
         let p = rom.as_ptr().add(off);
         u16::from_le_bytes([*p, *p.add(1)])
@@ -515,7 +514,7 @@ fn shared_bios_rom_ptr() -> core::ptr::NonNull<u8> {
     }
     if let Some(bytes) = load_vfs_dos_image("BIOS.ROM")
         && bytes.len() == 0x1_0000
-        && u16::from_le_bytes([bytes[0], bytes[1]]) == 0xB105
+        && u16::from_le_bytes([bytes[ROM_HDR_OFF], bytes[ROM_HDR_OFF + 1]]) == 0xB105
     {
         let alloc = crate::kernel::phys_mm::alloc_shared_pages(16);
         unsafe {
@@ -604,6 +603,7 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: 
     // (still in segment ROM_SEG so `ivt_seg != ROM_SEG` hook detection remains exact).
     for &(int_num, off) in &[
         (0x08u8, dos_abi::ROM_VM86_INT08_OFF),
+        (0x09u8, rom_header_u16(rom_ptr, 8)),
         (0x10u8, dos_abi::ROM_VM86_INT10_OFF),
         (0x11u8, rom_header_u16(rom_ptr, 1)),
         (0x12u8, rom_header_u16(rom_ptr, 2)),

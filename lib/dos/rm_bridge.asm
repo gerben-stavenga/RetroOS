@@ -542,17 +542,14 @@ rm_vm86_int08:
     pop ax
     pop ds
     pushf
-    db  9Ah                          ; call far 0F000h:0FE78h (EOI + tick + INT 1Ch)
-    dw  0FE78h
-    dw  0F000h
+    push cs
+    call word ptr cs:[0B70Eh]        ; call bios_int08 (tick + EOI + INT 1Ch)
     db  66h, 6Ah, 0FBh               ; push dword 0FBh (IPX background poll + ESR)
     jmp rm_to_dll_16
 i08_no_ipx:
     pop ax
     pop ds
-    db  0EAh                         ; jmp far 0F000h:0FE78h (ROM_VEC_OFF + 08h)
-    dw  0FE78h
-    dw  0F000h
+    jmp word ptr cs:[0B70Eh]         ; jump to bios_int08 in BIOS.ROM
 
 ; ── VM86 trap-handler resume via TOGGLE_VM86_VECTOR (INT 0DFh) ────────────────
 ; Entered in PM16 (ROM_SEL:0BD20h) after DOS.DLL fills LOWMEM_VM86_RESUME_ADDR (1780h):

@@ -18,6 +18,7 @@ import re
 import sys
 
 ROM_SIZE = 0x10000
+ROM_HDR_OFF = 0xB700
 ROM_RM_BRIDGE_OFF = 0xB800
 ROM_FONT_8X8_OFF = 0xC000
 ROM_FONT_8X14_OFF = 0xC800
@@ -49,8 +50,8 @@ def main() -> None:
 
     with open(code_path, "rb") as f:
         code = f.read()
-    if len(code) < 10 or int.from_bytes(code[0:2], "little") != 0xB105:
-        raise ValueError("bios_code.bin missing 0xB105 BiosRomHeader magic")
+    if len(code) < ROM_HDR_OFF + 10 or int.from_bytes(code[ROM_HDR_OFF : ROM_HDR_OFF + 2], "little") != 0xB105:
+        raise ValueError(f"bios_code.bin missing 0xB105 BiosRomHeader magic at 0x{ROM_HDR_OFF:X}")
     if len(code) > ROM_RM_BRIDGE_OFF:
         raise ValueError(f"bios_code.bin ({len(code)} B) overlaps rm_bridge at 0x{ROM_RM_BRIDGE_OFF:X}")
 
@@ -70,6 +71,17 @@ def main() -> None:
 
     rom = bytearray(ROM_SIZE)
     rom[0 : len(code)] = code
+    # Normalize BiosRomHeader far pointers (off, seg) into flat 0xF000-relative
+    # u16 offsets at ROM[ROM_HDR_OFF+2..ROM_HDR_OFF+2+count*2].
+    count = int.from_bytes(code[ROM_HDR_OFF + 2 : ROM_HDR_OFF + 4], "little")
+    for i in range(count):
+        p = ROM_HDR_OFF + 4 + i * 4
+        off = int.from_bytes(code[p : p + 2], "little")
+        seg = int.from_bytes(code[p + 2 : p + 4], "little")
+        flat_off = ((seg - 0xF000) << 4) + off
+        if not (0 <= flat_off < ROM_HDR_OFF):
+            raise ValueError(f"BiosRomHeader[{i}] out of range: {seg:04X}:{off:04X} -> 0x{flat_off:X}")
+        rom[ROM_HDR_OFF + 2 + i * 2 : ROM_HDR_OFF + 4 + i * 2] = flat_off.to_bytes(2, "little")
     rom[ROM_RM_BRIDGE_OFF : ROM_RM_BRIDGE_OFF + len(bridge)] = bridge
     rom[ROM_FONT_8X8_OFF : ROM_FONT_8X8_OFF + len(font8)] = font8
     rom[ROM_FONT_8X14_OFF : ROM_FONT_8X14_OFF + len(font14)] = font14

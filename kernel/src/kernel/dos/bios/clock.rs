@@ -1,43 +1,9 @@
-//! BIOS timer IRQ and clock services: INT 08h and INT 1Ah.
+//! BIOS clock services: INT 1Ah (INT 08h lives in BIOS.ROM).
 use arch_abi::eflags;
 use crate::Regs;
-use crate::kernel::dos::{machine, DosState};
-use crate::kernel::dos::dosabi::ROM_SEG;
-use machine::{read_u16};
+use crate::kernel::dos::DosState;
 use crate::kernel::dos::machine::vm86_set_return_flag;
 use super::Bda;
-
-/// Returns true when INT 1Ch was chained using the existing IRET frame.
-pub(super) fn int08<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, regs: &mut Regs) -> bool {
-    // Timer tick. EOI before the 1C chain (the C BIOS EOI'd after
-    // geninterrupt(0x1C) returned; chaining by frame-reuse means we
-    // never regain control, so the EOI moves ahead of the handler).
-    let t: u32 = bda_field!(machine, tick_count);
-    bda_field!(machine, tick_count = t.wrapping_add(1));
-    let motor_ticks: u8 = bda_field!(machine, diskette_motor_timeout);
-    if motor_ticks != 0 {
-        let motor_ticks = motor_ticks - 1;
-        bda_field!(machine, diskette_motor_timeout = motor_ticks);
-        if motor_ticks == 0 {
-            let status: u8 = bda_field!(machine, diskette_motor_status);
-            bda_field!(machine, diskette_motor_status = status & 0xF0);
-        }
-    }
-    dos.pc.vpic.master_ocw2(0x60); // Specific EOI: IRQ0
-    // Chain the user timer tick like a real INT 08 does. The
-    // selector tells us whether anyone hooked INT 1C — unhooked
-    // points back into this array (a no-op), so skip the bounce.
-    let seg = read_u16(machine, 0, 0x1C * 4 + 2);
-    if seg != ROM_SEG {
-        let off = read_u16(machine, 0, 0x1C * 4);
-        // Reuse the caller's IRET frame: the 1C handler's IRET
-        // returns straight to the interrupted code.
-        machine::set_vm86_cs(regs, seg);
-        machine::set_vm86_ip(regs, off);
-        return true;
-    }
-    false
-}
 
 // ============================================================================
 // INT 1Ah: system timer

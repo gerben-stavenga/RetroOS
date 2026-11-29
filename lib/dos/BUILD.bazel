@@ -96,10 +96,10 @@ genrule(
         "$$WLINK" option quiet option nodefaultlibs format dos \
             output raw offset=0xF0000 \
             order \
-                clname ROMHDR segaddr=0xF000 \
-                clname CODE \
+                clname CODE segaddr=0xF000 \
                 clname CONST \
                 clname DATA \
+                clname ROMHDR segaddr=0xFB70 \
             file "$$TMP/bios_rom.obj" \
             name "$$TMP/bios_code.bin"
         "$$WLINK" option quiet option nodefaultlibs format dos \

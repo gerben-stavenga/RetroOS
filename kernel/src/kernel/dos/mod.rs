@@ -146,8 +146,6 @@ pub struct DosState<A: crate::Core> {
     /// INT 9's register image while its optional INT 15/AH=4F interception
     /// call is executing. A ROM INT 9 saves these around the subcall; our
     /// host-Rust BIOS resumes it later through SLOT_KBD_INTERCEPT_RETURN.
-    int09_registers: [u64; 11],
-    bios_keyboard: lib::keyboard::State,
     /// Last child termination status (INT 21h/AH=4Dh): AL = code, AH = type.
     pub last_child_exit_status: u16,
     pub exec_parent: Option<ExecParent>,
@@ -211,8 +209,6 @@ impl<A: crate::Core> DosState<A> {
             pc: machine::PcMachine::new_boxed(machine, vga),
             heap_base_seg: 0xA000,
             current_psp: dos::heap_start() + 0x10,
-            int09_registers: [0; 11],
-            bios_keyboard: lib::keyboard::State::new(),
             last_child_exit_status: 0,
             exec_parent: None,
             tsr_session: false,

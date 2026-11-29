@@ -16,11 +16,15 @@
 #define BDA_EQUIPMENT_OFF   0x0010u
 #define BDA_MEM_SIZE_OFF    0x0013u
 #define BDA_KB_FLAGS_OFF    0x0017u
+#define BDA_KB_FLAGS2_OFF   0x0018u
 #define BDA_KB_HEAD_OFF     0x001Au
 #define BDA_KB_TAIL_OFF     0x001Cu
 #define BDA_KB_RING_FIRST   0x001Eu
 #define BDA_KB_RING_END     0x003Eu
+#define BDA_MOTOR_STAT_OFF  0x003Fu
+#define BDA_MOTOR_TO_OFF    0x0040u
 #define BDA_TICK_COUNT_OFF  0x006Cu
+#define BDA_KB_FLAGS3_OFF   0x0096u
 
 #define ROM_VEC_OFF         0xFE70u
 #define VEC_INT16_OFF       (ROM_VEC_OFF + 0x16u)
@@ -32,6 +36,41 @@
 static unsigned char bda_read_u8(unsigned short off) {
     return *(volatile unsigned char __far *)MK_FP(BDA_SEG, off);
 }
+
+static void bda_write_u8(unsigned short off, unsigned char val) {
+    *(volatile unsigned char __far *)MK_FP(BDA_SEG, off) = val;
+}
+
+static unsigned short ivt_read_u16(unsigned short off) {
+    return *(volatile unsigned short __far *)MK_FP(0x0000u, off);
+}
+
+static unsigned char rom_inb(unsigned short port);
+#pragma aux rom_inb = "in al, dx" parm [dx] value [al];
+
+static void rom_outb(unsigned short port, unsigned char val);
+#pragma aux rom_outb = "out dx, al" parm [dx] [al];
+
+static void rom_call_int1c(unsigned short caller_ds);
+#pragma aux rom_call_int1c = \
+    "push ds"                \
+    "mov ds, ax"             \
+    "int 1ch"                \
+    "pop ds"                 \
+    parm [ax] modify [ax bx cx dx si di es];
+
+/* Call INT 15h AH=4Fh with AL=sc, CF=1. Returns (cf << 8) | new_al. */
+static unsigned short rom_call_int15_4f(unsigned char sc, unsigned short caller_ds);
+#pragma aux rom_call_int15_4f = \
+    "push ds"                   \
+    "mov ds, dx"                \
+    "mov ah, 4fh"               \
+    "stc"                       \
+    "int 15h"                   \
+    "pop ds"                    \
+    "mov ah, 0"                 \
+    "adc ah, 0"                 \
+    parm [al] [dx] value [ax] modify [bx cx dx si di es];
 
 static unsigned short bda_read_u16(unsigned short off) {
     return *(volatile unsigned short __far *)MK_FP(BDA_SEG, off);
@@ -438,26 +477,222 @@ void __interrupt __far bios_int33(union INTPACK r) {
     }
 }
 
+/* INT 08h: System timer IRQ0 (BDA tick count, diskette motor timeout, EOI, INT 1Ch). */
+void __interrupt __far bios_int08(union INTPACK r) {
+    unsigned long ticks;
+    unsigned char motor;
+    (void)r;
+
+    ticks = bda_read_u32(BDA_TICK_COUNT_OFF);
+    bda_write_u32(BDA_TICK_COUNT_OFF, ticks + 1ul);
+
+    motor = bda_read_u8(BDA_MOTOR_TO_OFF);
+    if (motor != 0u) {
+        motor--;
+        bda_write_u8(BDA_MOTOR_TO_OFF, motor);
+        if (motor == 0u) {
+            bda_write_u8(BDA_MOTOR_STAT_OFF, (unsigned char)(bda_read_u8(BDA_MOTOR_STAT_OFF) & 0xF0u));
+        }
+    }
+
+    rom_outb(0x20u, 0x60u); /* Specific EOI: IRQ0 */
+
+    if (ivt_read_u16(0x1Cu * 4u + 2u) != 0xF000u) {
+        rom_call_int1c(r.w.ds);
+    }
+}
+
+/* US Set-1 scancode tables (normal & shifted) for scancodes 0x00..0x39. */
+static const unsigned char sc_normal[0x3A] = {
+    0, 27, '1','2','3','4','5','6','7','8','9','0','-','=', 8, 9,
+    'q','w','e','r','t','y','u','i','o','p','[',']', 13, 0,
+    'a','s','d','f','g','h','j','k','l',';','\'','`', 0,'\\',
+    'z','x','c','v','b','n','m',',','.','/', 0,'*', 0,' '
+};
+
+static const unsigned char sc_shift[0x3A] = {
+    0, 27, '!','@','#','$','%','^','&','*','(',')','_','+', 8, 0,
+    'Q','W','E','R','T','Y','U','I','O','P','{','}', 13, 0,
+    'A','S','D','F','G','H','J','K','L',':','"','~', 0,'|',
+    'Z','X','C','V','B','N','M','<','>','?', 0,'*', 0,' '
+};
+
+static const unsigned char sc_numpad[13] = {
+    '7','8','9','-','4','5','6','+','1','2','3','0','.'
+};
+
+/* INT 09h: Keyboard IRQ1 (port 0x60 -> INT 15h/4Fh -> BDA flags + ring -> EOI). */
+void __interrupt __far bios_int09(union INTPACK r) {
+    unsigned char sc, base, pressed, e0, f1, f2, f3;
+    unsigned char shift, ctrl, alt, caps, num, ascii;
+    unsigned short word, tail, next, head;
+    (void)r;
+
+    sc = rom_inb(0x60u);
+
+    /* Offer every scancode to INT 15h AH=4Fh hook if installed. */
+    if (ivt_read_u16(0x15u * 4u + 2u) != 0xF000u) {
+        unsigned short res = rom_call_int15_4f(sc, r.w.ds);
+        if ((res & 0x0100u) == 0u) {
+            rom_outb(0x20u, 0x61u);
+            return;
+        }
+        sc = (unsigned char)(res & 0xFFu);
+    }
+
+    f1 = bda_read_u8(BDA_KB_FLAGS_OFF);
+    f2 = bda_read_u8(BDA_KB_FLAGS2_OFF);
+    f3 = bda_read_u8(BDA_KB_FLAGS3_OFF);
+
+    if (sc == 0xE0u) {
+        bda_write_u8(BDA_KB_FLAGS3_OFF, (unsigned char)(f3 | 0x02u));
+        rom_outb(0x20u, 0x61u);
+        return;
+    }
+    if (sc == 0xE1u) {
+        rom_outb(0x20u, 0x61u);
+        return;
+    }
+
+    e0 = (unsigned char)((f3 & 0x02u) != 0u);
+    f3 = (unsigned char)(f3 & ~0x02u);
+    pressed = (unsigned char)((sc & 0x80u) == 0u);
+    base = (unsigned char)(sc & 0x7Fu);
+
+    /* Update modifier & lock state in BDA 40:17 / 40:18 / 40:96. */
+    if (base == 0x36u && !e0) {
+        if (pressed) f1 |= 0x01u; else f1 &= ~0x01u;
+    } else if (base == 0x2Au && !e0) {
+        if (pressed) f1 |= 0x02u; else f1 &= ~0x02u;
+    } else if (base == 0x1Du) {
+        if (e0) {
+            if (pressed) f3 |= 0x04u; else f3 &= ~0x04u;
+        } else {
+            if (pressed) f2 |= 0x01u; else f2 &= ~0x01u;
+        }
+        if ((f2 & 0x01u) || (f3 & 0x04u)) f1 |= 0x04u; else f1 &= ~0x04u;
+    } else if (base == 0x38u) {
+        if (e0) {
+            if (pressed) f3 |= 0x08u; else f3 &= ~0x08u;
+        } else {
+            if (pressed) f2 |= 0x02u; else f2 &= ~0x02u;
+        }
+        if ((f2 & 0x02u) || (f3 & 0x08u)) f1 |= 0x08u; else f1 &= ~0x08u;
+    } else if (base == 0x46u && pressed && !e0) {
+        f1 ^= 0x10u;
+    } else if (base == 0x45u && pressed && !e0) {
+        f1 ^= 0x20u;
+    } else if (base == 0x3Au && pressed && !e0) {
+        f1 ^= 0x40u;
+    } else if (base == 0x52u && pressed) {
+        f1 ^= 0x80u;
+    }
+
+    bda_write_u8(BDA_KB_FLAGS_OFF, f1);
+    bda_write_u8(BDA_KB_FLAGS2_OFF, f2);
+    bda_write_u8(BDA_KB_FLAGS3_OFF, f3);
+
+    if (!pressed || base == 0x1Du || base == 0x2Au || base == 0x36u
+        || base == 0x38u || base == 0x3Au || base == 0x45u || base == 0x46u) {
+        rom_outb(0x20u, 0x61u);
+        return;
+    }
+
+    shift = (unsigned char)((f1 & 0x03u) != 0u);
+    ctrl  = (unsigned char)((f1 & 0x04u) != 0u);
+    alt   = (unsigned char)((f1 & 0x08u) != 0u);
+    num   = (unsigned char)((f1 & 0x20u) != 0u);
+    caps  = (unsigned char)((f1 & 0x40u) != 0u);
+
+    word = 0u;
+    if (alt) {
+        if (base >= 0x3Bu && base <= 0x44u) {
+            word = (unsigned short)((unsigned short)(0x68u + (base - 0x3Bu)) << 8);
+        } else if (base == 0x57u) {
+            word = 0x8B00u;
+        } else if (base == 0x58u) {
+            word = 0x8C00u;
+        } else if (e0) {
+            if (base == 0x1Cu) word = 0xE00Du;
+            else if (base == 0x35u) word = 0xE02Fu;
+            else word = (unsigned short)(((unsigned short)base << 8) | 0xE0u);
+        } else {
+            word = (unsigned short)((unsigned short)base << 8);
+        }
+    } else if (e0) {
+        if (base == 0x1Cu) word = ctrl ? 0xE00Au : 0xE00Du;
+        else if (base == 0x35u) word = 0xE02Fu;
+        else word = (unsigned short)(((unsigned short)base << 8) | 0xE0u);
+    } else if (base < 0x3Au) {
+        ascii = shift ? sc_shift[base] : sc_normal[base];
+        if (caps && ascii >= 'a' && ascii <= 'z') ascii = (unsigned char)(ascii - 32u);
+        else if (caps && ascii >= 'A' && ascii <= 'Z') ascii = (unsigned char)(ascii + 32u);
+        if (ctrl) {
+            if (ascii >= 'a' && ascii <= 'z') ascii = (unsigned char)(ascii - 'a' + 1u);
+            else if (ascii >= 'A' && ascii <= 'Z') ascii = (unsigned char)(ascii - 'A' + 1u);
+            else if (base == 0x1Cu) ascii = 10u;
+            else if (base == 0x0Eu) ascii = 127u;
+            else if (base == 0x1Au) ascii = 27u;
+            else if (base == 0x2Bu) ascii = 28u;
+            else if (base == 0x1Bu) ascii = 29u;
+            else if (base == 0x07u) ascii = 30u;
+            else if (base == 0x0Cu) ascii = 31u;
+            else ascii = 0u;
+        }
+        word = (unsigned short)(((unsigned short)base << 8) | (unsigned short)ascii);
+    } else if (base >= 0x47u && base <= 0x53u) {
+        if (base == 0x4Au || base == 0x4Eu || (num && !shift)) {
+            ascii = sc_numpad[base - 0x47u];
+        } else {
+            ascii = 0u;
+        }
+        word = (unsigned short)(((unsigned short)base << 8) | (unsigned short)ascii);
+    } else if (base >= 0x3Bu && base <= 0x44u) {
+        if (ctrl) word = (unsigned short)((unsigned short)(0x5Eu + (base - 0x3Bu)) << 8);
+        else if (shift) word = (unsigned short)((unsigned short)(0x54u + (base - 0x3Bu)) << 8);
+        else word = (unsigned short)((unsigned short)base << 8);
+    } else if (base == 0x57u || base == 0x58u) {
+        word = (unsigned short)((unsigned short)(base == 0x57u ? 0x85u : 0x86u) << 8);
+    } else {
+        word = (unsigned short)((unsigned short)base << 8);
+    }
+
+    if (word != 0u) {
+        tail = bda_read_u16(BDA_KB_TAIL_OFF);
+        next = (tail + 2u >= BDA_KB_RING_END) ? BDA_KB_RING_FIRST : (tail + 2u);
+        head = bda_read_u16(BDA_KB_HEAD_OFF);
+        if (next != head) {
+            bda_write_u16(tail, word);
+            bda_write_u16(BDA_KB_TAIL_OFF, next);
+        }
+    }
+
+    rom_outb(0x20u, 0x61u); /* Specific EOI: IRQ1 */
+}
+
 /* Fixed entry-point header placed at offset 0x0000 of bios_rm.bin so the
- * kernel can read exact handler offsets without hardcoding addresses. */
+ * kernel can read exact handler offsets without hardcoding addresses.
+ * Each entry stores a far pointer (off, seg); pack_bios_rom.py converts
+ * them into flat 0xF000-relative 16-bit offsets in the final BIOS.ROM. */
 typedef struct {
     unsigned short magic;
-    unsigned short int11_off;
-    unsigned short int12_off;
-    unsigned short int16_off;
-    unsigned short int1a_off;
-    unsigned short int21_conin_off;
-    unsigned short int33_off;
+    unsigned short count;
+    void __far *entries[8];
 } BiosRomHeader;
 
 #pragma data_seg("ROMHDR", "ROMHDR")
 const BiosRomHeader bios_rom_header = {
     0xB105u,
-    (unsigned short)bios_int11,
-    (unsigned short)bios_int12,
-    (unsigned short)bios_int16,
-    (unsigned short)bios_int1a,
-    (unsigned short)dos_int21_conin,
-    (unsigned short)bios_int33,
+    8u,
+    {
+        (void __far *)bios_int11,
+        (void __far *)bios_int12,
+        (void __far *)bios_int16,
+        (void __far *)bios_int1a,
+        (void __far *)dos_int21_conin,
+        (void __far *)bios_int33,
+        (void __far *)bios_int08,
+        (void __far *)bios_int09,
+    },
 };
 #pragma data_seg()
