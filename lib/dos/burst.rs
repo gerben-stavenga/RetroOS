@@ -334,6 +334,9 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     let vga_regs = unsafe { &*(VGA_USER_REGS_BASE as *const planar::Registers) };
 
     // Fast Ring-3 OUT reflection (`regs.cr2 = 0xFFFF_0000 | port`, `regs.err_code = size`).
+    // If `mask_out` handles it, fall straight through into `run_bus` so a plane
+    // switch immediately followed by VGA writes finishes in one trap instead of two.
+    let mut handled_out = false;
     if regs.cr2 >= 0xFFFF_0000 {
         let port = (regs.cr2 & 0xFFFF) as u16;
         let ok = match regs.err_code {
@@ -341,11 +344,10 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
             2 => vga_regs.mask_out(port, regs.rax as u16, true),
             _ => false,
         };
-        if ok {
-            resume_user_frame(&regs);
-        } else {
+        if !ok {
             decline_user_frame();
         }
+        handled_out = true;
     }
 
     let orig_ip = regs.ip32();
@@ -359,10 +361,22 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
             4 * 65536,
         )
     });
+    #[inline(always)]
+    fn single_plane(vga_regs: &planar::Registers, seq: Option<planar::SequentialWrite>) -> Option<usize> {
+        seq?;
+        match vga_regs.seq.get(2) & 0x0F {
+            1 => Some(0),
+            2 => Some(1),
+            4 => Some(2),
+            8 => Some(3),
+            _ => None,
+        }
+    }
     struct PfBus<'a> {
         vga_regs: &'a planar::Registers,
         planes: planar::Memory<'a>,
         sequential: Option<planar::SequentialWrite>,
+        single_plane: Option<usize>,
     }
     impl<'a> interpreter::Bus for PfBus<'a> {
         #[inline(always)]
@@ -386,11 +400,17 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
                     return Err(Stop::Unsupported);
                 }
                 let offset = (address - AP_START) as usize;
-                if access == Access::Write
-                    && let Some(write) = self.sequential
-                {
-                    write.write(self.planes, offset, bytes.len(), |i| bytes[i]);
-                    return Ok(true);
+                if access == Access::Write {
+                    if let Some(plane) = self.single_plane {
+                        for (i, &b) in bytes.iter().enumerate() {
+                            self.planes.put(((offset + i) << 2) | plane, b);
+                        }
+                        return Ok(true);
+                    }
+                    if let Some(write) = self.sequential {
+                        write.write(self.planes, offset, bytes.len(), |i| bytes[i]);
+                        return Ok(true);
+                    }
                 }
                 for (i, byte) in bytes.iter_mut().enumerate() {
                     if access == Access::Write {
@@ -401,20 +421,26 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
                 }
                 return Ok(true);
             }
+            let ptr = address as u32;
             match access {
                 Access::Fetch | Access::Read { .. } => unsafe {
-                    core::ptr::copy_nonoverlapping(
-                        address as u32 as *const u8,
-                        bytes.as_mut_ptr(),
-                        bytes.len(),
-                    );
+                    match bytes.len() {
+                        1 => bytes[0] = *(ptr as *const u8),
+                        2 => bytes.copy_from_slice(&core::ptr::read_unaligned(ptr as *const [u8; 2])),
+                        4 => bytes.copy_from_slice(&core::ptr::read_unaligned(ptr as *const [u8; 4])),
+                        n => core::ptr::copy_nonoverlapping(ptr as *const u8, bytes.as_mut_ptr(), n),
+                    }
                 },
                 Access::Write => unsafe {
-                    core::ptr::copy_nonoverlapping(
-                        bytes.as_ptr(),
-                        address as u32 as *mut u8,
-                        bytes.len(),
-                    );
+                    match bytes.len() {
+                        1 => *(ptr as *mut u8) = bytes[0],
+                        2 => core::ptr::write_unaligned(ptr as *mut [u8; 2], [bytes[0], bytes[1]]),
+                        4 => core::ptr::write_unaligned(
+                            ptr as *mut [u8; 4],
+                            [bytes[0], bytes[1], bytes[2], bytes[3]],
+                        ),
+                        n => core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, n),
+                    }
                 },
             }
             Ok(false)
@@ -429,6 +455,7 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
             };
             if self.vga_regs.mask_out(port, value as u16, word) {
                 self.sequential = self.vga_regs.sequential_write();
+                self.single_plane = single_plane(self.vga_regs, self.sequential);
                 Ok(true)
             } else {
                 Err(Stop::Unsupported)
@@ -436,16 +463,19 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
         }
     }
 
+    let sequential = vga_regs.sequential_write();
     let mut bus = PfBus {
         vga_regs,
         planes,
-        sequential: vga_regs.sequential_write(),
+        sequential,
+        single_plane: single_plane(vga_regs, sequential),
     };
     const PF_MAX_WORK: usize = 2048;
 
     let _stop = interpreter::run_bus(&mut regs, &segments, LOOKAHEAD, PF_MAX_WORK, &mut bus);
 
-    let unchanged = regs.ip32() == orig_ip
+    let unchanged = !handled_out
+        && regs.ip32() == orig_ip
         && regs.rcx as u32 == orig_ecx
         && regs.rdi as u32 == orig_edi
         && regs.rsi as u32 == orig_esi;

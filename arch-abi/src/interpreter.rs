@@ -270,6 +270,44 @@ pub fn run_bus(
     let vm86 = regs.mode() == UserMode::VM86;
     let mut work = max_work;
     let mut remaining = budget;
+
+    const CACHE_SIZE: usize = 64;
+    const CACHE_MASK: usize = CACHE_SIZE - 1;
+    struct CacheBus<'a, B> {
+        inner: &'a mut B,
+        tags: [u32; CACHE_SIZE],
+        code_min: u32,
+        code_max: u32,
+    }
+    impl<B: Bus> Bus for CacheBus<'_, B> {
+        #[inline(always)]
+        fn transfer(&mut self, access: Access, address: u64, bytes: &mut [u8]) -> Result<bool, Stop> {
+            if access == Access::Write
+                && address < u64::from(self.code_max)
+                && address.saturating_add(bytes.len() as u64) > u64::from(self.code_min)
+            {
+                self.tags.fill(u32::MAX);
+                self.code_min = u32::MAX;
+                self.code_max = 0;
+            }
+            self.inner.transfer(access, address, bytes)
+        }
+        #[inline(always)]
+        fn port_out(&mut self, port: u16, size: IoSize, value: u32) -> Result<bool, Stop> {
+            self.inner.port_out(port, size, value)
+        }
+    }
+    let mut bus_wrap = CacheBus {
+        inner: bus,
+        tags: [u32::MAX; CACHE_SIZE],
+        code_min: u32::MAX,
+        code_max: 0,
+    };
+    let bus = &mut bus_wrap;
+    let mut cache_entries =
+        [core::mem::MaybeUninit::<(instruction::Instruction, Option<Address>)>::uninit();
+            CACHE_SIZE];
+
     while remaining != 0 && work != 0 {
         let flags = regs.flags32();
         if flags & TF_FLAG != 0 || flags & (VIF_FLAG | VIP_FLAG) == VIF_FLAG | VIP_FLAG {
@@ -285,47 +323,64 @@ pub fn run_bus(
             return Stop::SegmentLimit;
         };
         let linear = code.base.wrapping_add(ip);
-        let mut missing = None;
-        let mut code_bytes = [0; instruction::MAX_LEN];
-        let available = available.min(instruction::MAX_LEN as u64) as usize;
-        let page_left = PAGE_SIZE - (linear as usize % PAGE_SIZE);
-        let decoded = if available <= page_left && linear.checked_add(available as u32).is_some() {
-            if let Err(stop) = bus.transfer(Access::Fetch, u64::from(linear), &mut code_bytes[..available]) {
-                return stop;
-            }
-            instruction::decode_addressed_slice(&code_bytes[..available], code.default32)
+        let slot = (linear as usize) & CACHE_MASK;
+        let (decoded, operand) = if linear != u32::MAX && bus.tags[slot] == linear {
+            // SAFETY: `bus.tags[slot] == linear != u32::MAX` is only set after
+            // writing `cache_entries[slot]`.
+            unsafe { cache_entries[slot].assume_init() }
         } else {
-            let mut fetched = 0;
-            instruction::decode_addressed(
-                |offset| {
-                    if offset >= fetched {
-                        let Some(address) = linear.checked_add(offset as u32) else {
-                            missing = Some(Stop::Unsupported);
-                            return None;
-                        };
-                        // Fetch at most one page at a time. Only ask for the next
-                        // page if the decoder needs a byte from it.
-                        let count =
-                            (available - offset).min(PAGE_SIZE - (address as usize % PAGE_SIZE));
-                        let end = offset + count;
-                        if let Err(stop) = bus.transfer(
-                            Access::Fetch,
-                            u64::from(address),
-                            &mut code_bytes[offset..end],
-                        ) {
-                            missing = Some(stop);
-                            return None;
-                        }
-                        fetched = end;
+            let mut missing = None;
+            let mut code_bytes = [0; instruction::MAX_LEN];
+            let available = available.min(instruction::MAX_LEN as u64) as usize;
+            let page_left = PAGE_SIZE - (linear as usize % PAGE_SIZE);
+            let decoded =
+                if available <= page_left && linear.checked_add(available as u32).is_some() {
+                    if let Err(stop) =
+                        bus.transfer(Access::Fetch, u64::from(linear), &mut code_bytes[..available])
+                    {
+                        return stop;
                     }
-                    Some(code_bytes[offset])
-                },
-                available,
-                code.default32,
-            )
-        };
-        let Some((decoded, operand)) = decoded else {
-            return missing.unwrap_or(Stop::Unsupported);
+                    instruction::decode_addressed_slice(&code_bytes[..available], code.default32)
+                } else {
+                    let mut fetched = 0;
+                    instruction::decode_addressed(
+                        |offset| {
+                            if offset >= fetched {
+                                let Some(address) = linear.checked_add(offset as u32) else {
+                                    missing = Some(Stop::Unsupported);
+                                    return None;
+                                };
+                                // Fetch at most one page at a time. Only ask for the next
+                                // page if the decoder needs a byte from it.
+                                let count = (available - offset)
+                                    .min(PAGE_SIZE - (address as usize % PAGE_SIZE));
+                                let end = offset + count;
+                                if let Err(stop) = bus.transfer(
+                                    Access::Fetch,
+                                    u64::from(address),
+                                    &mut code_bytes[offset..end],
+                                ) {
+                                    missing = Some(stop);
+                                    return None;
+                                }
+                                fetched = end;
+                            }
+                            Some(code_bytes[offset])
+                        },
+                        available,
+                        code.default32,
+                    )
+                };
+            let Some((decoded, operand)) = decoded else {
+                return missing.unwrap_or(Stop::Unsupported);
+            };
+            if linear != u32::MAX {
+                cache_entries[slot].write((decoded, operand));
+                bus.tags[slot] = linear;
+                bus.code_min = bus.code_min.min(linear);
+                bus.code_max = bus.code_max.max(linear.saturating_add(decoded.length));
+            }
+            (decoded, operand)
         };
         let mut next = ip.wrapping_add(decoded.length);
         if !vm86 && !code.default32 && (ip > 0xffff || next > 0xffff) {
