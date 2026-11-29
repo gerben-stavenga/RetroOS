@@ -15,7 +15,7 @@ use dos_abi::{
 use crate::{SYS_SIGRETURN, ldt_read_sel, os_syscall3};
 
 const LOOKAHEAD: usize = 32;
-const MAX_WORK: usize = 4096;
+const MAX_WORK: usize = 16384;
 
 fn is_batchable_port(port: u16, gus_base: u16) -> bool {
     if matches!(port, 0x3C8 | 0x3C9) {
