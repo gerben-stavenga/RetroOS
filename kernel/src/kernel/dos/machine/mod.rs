@@ -597,7 +597,10 @@ pub fn emulate_inb<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, port: u1
         0x3C0..=0x3D9 | 0x3DB..=0x3DF => {
             use crate::kernel::bios_display::LegacyVgaIo;
             match pc.vga.legacy_vga_io() {
-                LegacyVgaIo::Emulated(state) => state.port_read(port),
+                LegacyVgaIo::Emulated(state) => {
+                    vga::sync_planar_latches_from_user(state);
+                    state.port_read(port)
+                }
                 LegacyVgaIo::Native => machine.inb(port),
                 LegacyVgaIo::Vbe(state) => state.port_read(port),
             }

@@ -336,9 +336,12 @@ impl Registers {
         assert!(page.len() >= core::mem::size_of::<Self>());
         assert_eq!((page.as_ptr() as usize) % core::mem::align_of::<Self>(), 0);
         let dst = unsafe { &*(page.as_ptr().cast::<Self>()) };
+        dst.enabled.set(self.enabled.get());
         dst.trap_mode_bits.set(self.trap_mode_bits.get());
         dst.seq_index.set(self.seq_index.get());
+        dst.gc_index.set(self.gc_index.get());
         dst.seq.write(self.seq.read());
+        dst.crtc.write(self.crtc.read());
         dst.gc.write(self.gc.read());
         dst.latches.write(self.latches.read());
         dst.latches_valid.set(self.latches_valid.get());
@@ -349,6 +352,7 @@ impl Registers {
         assert_eq!((page.as_ptr() as usize) % core::mem::align_of::<Self>(), 0);
         let src = unsafe { &*(page.as_ptr().cast::<Self>()) };
         self.latches.write(src.latches.read());
+        self.latches_valid.set(src.latches_valid.get());
         self.seq_index.set(src.seq_index.get());
         self.seq.set(2, src.seq.get(2));
     }
