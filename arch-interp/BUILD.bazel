@@ -71,7 +71,6 @@ rust_test(
     name = "arch-interp-test",
     tags = ["manual"],
     crate = ":arch-interp",
-    deps = ["//lib:planar"],
     crate_features = ["tcg"],
     # abort matches the rlibs; a failing assert aborts the test binary, which
     # Bazel reports as the test failing (same signal, less itemization).
@@ -88,7 +87,6 @@ rust_test(
     env = {"RETRO_REQUIRE_KVM": "1"},
     crate = ":arch-interp-kvm",
     compile_data = [":supervisor_image"],
-    deps = ["//lib:planar"],
     crate_features = ["kvm"],
     rustc_flags = [
         "-Cpanic=abort",

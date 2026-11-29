@@ -74,7 +74,6 @@ struct Ctx {
     /// (faulting) delivery clobbers CR2 — so we snapshot it when the first fault
     /// fires, before the escalation, rather than reading it back afterwards.
     pending_cr2: u32,
-    trap_hook_enabled: bool,
     input_sequence: u64,
     deadline: u64,
 }
@@ -183,20 +182,6 @@ fn build() -> Unicorn<'static, Ctx> {
         let vector = (intno & 0xFF) as u8;
         let is_int = intno & 0x100 != 0;
         let error = ((intno >> 16) & 0xffff) as u16;
-        let address = if !is_int && matches!(vector, 14 | 8) {
-            uc.reg_read(RegisterX86::CR2).unwrap_or(0) as u32
-        } else {
-            0
-        };
-        if !is_int && uc.get_data().trap_hook_enabled
-            && uc.get_data().pending.is_none() && uc.get_data().pending_intr.is_none()
-        {
-            // Unicorn has restored the faulting instruction. Updating
-            // live operands here keeps execution inside this emu_start.
-            if TRAP_HOOK.with_borrow(|hook| hook.as_ref().is_some_and(|hook|
-                offer_trap(uc, hook.descriptor(), vector, error, address)))
-            { return; }
-        }
         // Debug single-steps are reflected as `KernelEvent::DebugTrap`; DOS
         // attributes the trap to its active TF sources.
         // A page fault is the paging backend's own business: demand-commit or
@@ -212,11 +197,12 @@ fn build() -> Unicorn<'static, Ctx> {
             // escalates to #DF (8) calls this hook twice in one instruction, and
             // the escalation's CR2 is garbage. The first call wins.
             if uc.get_data().pending_intr.is_none() {
+                let cr2 = uc.reg_read(RegisterX86::CR2).unwrap_or(0) as u32;
                 let d = uc.get_data_mut();
                 d.pending_intr = Some(vector);
                 d.pending_is_int = false;
                 d.pending_err = error;
-                d.pending_cr2 = address;
+                d.pending_cr2 = cr2;
             }
 
             let _ = uc.emu_stop();
@@ -455,7 +441,6 @@ pub fn execute(core: &mut crate::Interp, max_time: core::time::Duration) -> Kern
         // monitor calls) is a safe reborrow of it.
         let vcpu = unsafe { &mut *(&raw mut vcpu::REGS) };
         let mode = vcpu.mode();
-        uc.get_data_mut().trap_hook_enabled = mode != UserMode::Mode64;
         // The projected TF in `regs` requests one hardware step. The resulting
         // `#DB` is reflected below as `KernelEvent::DebugTrap`; DOS owns source
         // attribution, so the interpreter only needs to let it run.
@@ -1098,137 +1083,4 @@ mod execution_tests {
         drain_input(&mut |event, _| assert!(matches!(event, Irq::Key(0xae))));
     }
 
-    #[test]
-    fn planar_hook_handles_raw_page_fault_and_resumes() {
-        use arch_abi::{Memory, UserPage};
-        crate::phys::init_test_ram();
-        let mut machine = crate::backend::Interp::local();
-        let layout = std::alloc::Layout::from_size_align(65 * 4096, 4096).unwrap();
-        let storage = unsafe { std::alloc::alloc_zeroed(layout) };
-        assert!(!storage.is_null());
-        let registers = unsafe { &*storage.cast::<planar::Registers>() };
-        let planes = unsafe { storage.add(4096) };
-        registers.enabled.set(1);
-        registers.seq.set(4, 4);
-        registers.seq.set(2, 1);
-        registers.gc.set(8, 255);
-        registers.gc.set(6, 4);
-        let page = UserPage::new(0xa0000).unwrap();
-        machine.fill_mappings(page, 16, arch_abi::mapping::Install::INTERCEPTED, crate::test_memory::input(5)).0.unwrap();
-        // 300 VGA stores exceed the old stop-and-restart loop's limit.
-        // mov al,5a; mov ecx,300; loop over mov [a0000],al; mov al,[a0000]; int 80h
-        let code = [0xb0, 0x5a, 0xb9, 0x2c, 1, 0, 0,
-            0xa2, 0, 0, 0xa, 0, 0xe2, 0xf9, 0xa0, 0, 0, 0xa, 0, 0xcd, 0x80];
-        machine.copy_to(0x12000, &code, crate::test_memory::input(5));
-        let mut regs = Regs::empty();
-        regs.init_user_process(0x12000, 0x80000);
-        let io = arch_abi::IoPolicy::deny_all();
-        let limit = core::time::Duration::from_secs(1);
-        unsafe { planar::bind(&mut machine, Some(planar::Binding { registers, planes })); }
-        let (event, _) = machine.execute(&mut regs, &io, limit);
-        assert!(matches!(event, KernelEvent::SoftInt(0x80)), "{event:?}");
-        assert_eq!(regs.rax as u8, 0x5a);
-        assert_eq!(registers.latches.read(), [0x5a, 0, 0, 0]);
-        unsafe { planar::bind(&mut machine, None); }
-        regs.set_ip32(0x12007);
-        assert!(matches!(machine.execute(&mut regs, &io, limit).0, KernelEvent::PageFault { addr: 0xa0000 }));
-        unsafe { std::alloc::dealloc(storage, layout); }
-    }
-
-}
-
-thread_local! {
-    static TRAP_HOOK: core::cell::RefCell<Option<arch_abi::entry::RetainedTrapHook>> = const { core::cell::RefCell::new(None) };
-}
-
-pub(crate) fn install_trap_hook(hook: Option<arch_abi::entry::RetainedTrapHook>) {
-    TRAP_HOOK.with_borrow_mut(|installed| *installed = hook);
-}
-
-struct TrapMemory<'a, 'uc> {
-    uc: &'a mut Unicorn<'uc, Ctx>,
-    read_page: core::cell::Cell<Option<(u32, u32)>>,
-    paging: core::cell::OnceCell<crate::paging::PagingGuard>,
-}
-unsafe impl arch_abi::entry::TrapAccess for TrapMemory<'_, '_> {
-    fn segment(&self, selector: u16) -> (u32, u32, bool) {
-        (crate::desc::seg_base(selector), crate::desc::seg_limit(selector), crate::desc::seg_is_32(selector))
-    }
-    fn resident(&self, address: u32, len: u32, write: bool) -> bool {
-        let Some(end) = address.checked_add(len) else { return false };
-        if write || end > 0xc000_0000 { return false; }
-        self.paging.get_or_init(crate::paging::PagingGuard::lock);
-        // RAM writes need Unicorn's code invalidation. Let the kernel's
-        // ordinary byte access perform it when this is the destination.
-        (address / 4096..end.div_ceil(4096)).all(|page| {
-            crate::paging::space_translate(page * 4096).is_some()
-        })
-    }
-    fn direct_ram(&self, address: u32, len: u32) -> Option<*const u8> {
-        let end = address.checked_add(len)?;
-        if len == 0 || end > 0xc000_0000 { return None; }
-        self.paging.get_or_init(crate::paging::PagingGuard::lock);
-        let page = address & !4095;
-        let physical = crate::paging::space_translate(page)?;
-        let mut next = page + 4096;
-        while next < end {
-            if crate::paging::space_translate(next)? != physical + (next - page) {
-                return None;
-            }
-            next += 4096;
-        }
-        Some(unsafe { crate::phys::region_base().add((physical | (address & 4095)) as usize) })
-    }
-    unsafe fn fetched_code(&self, address: u32) -> Option<*const u8> {
-        self.direct_ram(address, 1)
-    }
-    unsafe fn read(&self, address: u32) -> u8 {
-        let page = address & !4095;
-        let physical = match self.read_page.get() {
-            Some((linear, physical)) if linear == page => physical,
-            _ => {
-                let physical = crate::paging::space_translate(page).expect("preflighted trap access");
-                self.read_page.set(Some((page, physical)));
-                physical
-            }
-        };
-        unsafe { crate::phys::region_base().add((physical | (address & 4095)) as usize).read_volatile() }
-    }
-    unsafe fn write(&mut self, _: u32, _: u8) { unreachable!("only VGA writes are resident"); }
-    fn fpu_st0(&self) -> [u8; 10] { read_fpu_st0(self.uc) }
-    fn fpu_pop(&mut self) { pop_fpu(self.uc); }
-}
-
-fn offer_trap(
-    uc: &mut Unicorn<'_, Ctx>, hook: arch_abi::entry::TrapHook,
-    vector: u8, error: u16, address: u32,
-) -> bool {
-    const GPRS: [R; 8] = [R::EAX, R::ECX, R::EDX, R::EBX, R::ESP, R::EBP, R::ESI, R::EDI];
-    let [ax, cx, dx, bx, sp, bp, si, di, saved_ip, saved_flags, es, cs, ss, ds, fs, gs] =
-        read_registers(uc, LIVE_REGS);
-    if saved_flags & eflags::VM_FLAG == 0 && cs & 3 != 3 { return false; }
-    let original = [ax, cx, dx, bx, sp, bp, si, di];
-    let mut gprs = original;
-    let mut ip = saved_ip;
-    let original_flags = if_to_vif(saved_flags);
-    let mut flags = original_flags;
-    let state = arch_abi::entry::InstructionState {
-        gprs: gprs.each_mut(), high: None, ip: &mut ip, flags: &mut flags,
-        selectors: [es as u16, cs as u16, ss as u16, ds as u16, fs as u16, gs as u16],
-        vector: u64::from(vector), error: u64::from(error), address: u64::from(address),
-    };
-    let mut access = TrapMemory {
-        uc, read_page: core::cell::Cell::new(None), paging: core::cell::OnceCell::new(),
-    };
-    let handled = unsafe { (hook.handler)(state, &mut access, hook.regions.map(|region| region.base)) };
-    drop(access);
-    // A declined REP may have completed an accessible prefix.
-    for ((register, value), previous) in GPRS.into_iter().zip(gprs).zip(original) {
-        if value != previous { uc.reg_write(register, u64::from(value)).expect("restore trap operand"); }
-    }
-    if flags != original_flags {
-        uc.reg_write(R::EFLAGS, u64::from(vif_to_if(flags))).expect("restore trap flags");
-    }
-    if ip != saved_ip { uc.reg_write(R::EIP, u64::from(ip)).expect("restore trap IP"); }
-    handled
 }

@@ -49,22 +49,6 @@ fn toggle_mode_if_needed(regs: &Regs, is_long: bool) -> bool {
 #[allow(private_interfaces)]
 pub unsafe extern "C" fn isr_handler(stack: &mut StackFrame, from_64: bool) -> bool {
     paging2::refresh_kernel_mappings();
-    // Hooks handle application traps only. Supervisor faults always retain
-    // the normal fatal-fault path. Assembly has already established core TLS.
-    let user = unsafe {
-        if from_64 { stack.regs.frame.cs & 3 == 3 }
-        else { stack.raw32.raw.cs & 3 == 3 || stack.raw32.raw.eflags & VM_FLAG != 0 }
-    };
-    if user && let Some(hook) = unsafe { ENTRY_HOOK } {
-        let handled = unsafe { instruction32(stack, from_64) }.is_some_and(|state| {
-            let mut access = NativeTrapAccess(core::cell::OnceCell::new());
-            unsafe { (hook.handler)(state, &mut access, hook.regions.map(|region| region.base)) }
-        });
-        if handled {
-            unsafe { prepare_espfix(stack, from_64); }
-            return from_64;
-        }
-    }
     let wide = dispatch(stack, from_64);
     unsafe { prepare_espfix(stack, wide); }
     wide
@@ -342,98 +326,6 @@ fn dispatch(stack: &mut StackFrame, from_64: bool) -> bool {
     to_64
 }
 
-
-use arch_abi::entry::{InstructionState, TrapAccess, TrapHook};
-
-#[thread_local]
-static mut ENTRY_HOOK: Option<TrapHook> = None;
-
-pub(crate) unsafe fn install_hook(hook: Option<TrapHook>) {
-    unsafe { ENTRY_HOOK = hook; }
-}
-
-struct NativeTrapAccess(core::cell::OnceCell<crate::paging2::PagingGuard>);
-unsafe impl TrapAccess for NativeTrapAccess {
-    fn segment(&self, selector: u16) -> (u32, u32, bool) {
-        let descriptor = crate::descriptors::read_descriptor(selector);
-        let base = ((descriptor >> 16) as u32 & 0xff_ffff) | ((descriptor >> 32) as u32 & 0xff00_0000);
-        let limit = (descriptor as u32 & 0xffff) | ((descriptor >> 32) as u32 & 0xf0000);
-        let limit = if descriptor & (1 << 55) != 0 { (limit << 12) | 4095 } else { limit };
-        (base, limit, selector == 0 || descriptor & (1 << 54) != 0)
-    }
-    fn resident(&self, address: u32, len: u32, write: bool) -> bool {
-        self.0.get_or_init(crate::paging2::PagingGuard::lock);
-        crate::mapping::resident(address, len, write)
-    }
-    fn direct_ram(&self, address: u32, len: u32) -> Option<*const u8> {
-        self.resident(address, len, false).then_some(address as *const u8)
-    }
-    unsafe fn fetched_code(&self, address: u32) -> Option<*const u8> {
-        (address < 0xc000_0000).then_some(address as *const u8)
-    }
-    unsafe fn read(&self, address: u32) -> u8 {
-        unsafe { (address as *const u8).read_volatile() }
-    }
-    unsafe fn write(&mut self, address: u32, byte: u8) {
-        unsafe { (address as *mut u8).write_volatile(byte); }
-    }
-    fn fpu_st0(&self) -> [u8; 10] { crate::x86::fpu_st0() }
-    fn fpu_pop(&mut self) { crate::x86::fpu_pop(); }
-}
-
-/// Borrow only saved fields, leaving unsaved halves and the expansion gap
-/// untouched. Edits directly update the native frame, even on a decline.
-///
-/// # Safety
-/// The frame must be a user entry in the selected layout. Long-mode user code
-/// is declined. All returned borrows belong to the supplied frame.
-#[inline(always)]
-pub(crate) unsafe fn instruction32(stack: &mut StackFrame, wide: bool) -> Option<InstructionState<'_>> {
-    // x86 is little-endian. Split each slot into disjoint, lifetime-bound halves.
-    #[inline(always)]
-    fn halves(slot: &mut u64) -> (&mut u32, &mut u32) {
-        let [low, high] = unsafe { &mut *(slot as *mut u64).cast::<[u32; 2]>() };
-        (low, high)
-    }
-    if wide {
-        let r = unsafe { &mut stack.regs };
-        if r.frame.cs == u64::from(arch_abi::USER_CS64) { return None; }
-        let words = [&mut r.rax, &mut r.rcx, &mut r.rdx, &mut r.rbx,
-            &mut r.frame.rsp, &mut r.rbp, &mut r.rsi, &mut r.rdi].map(halves);
-        let [(ax, ah), (cx, ch), (dx, dh), (bx, bh),
-            (sp, sph), (bp, bph), (si, sih), (di, dih)] = words;
-        Some(InstructionState {
-            gprs: [ax, cx, dx, bx, sp, bp, si, di],
-            high: Some([ah, ch, dh, bh, sph, bph, sih, dih]),
-            ip: halves(&mut r.frame.rip).0,
-            flags: halves(&mut r.frame.rflags).0,
-            selectors: [r.es as u16, r.frame.cs as u16, r.frame.ss as u16,
-                r.ds as u16, r.fs as u16, r.gs as u16],
-            vector: r.int_num, error: r.err_code,
-            address: if r.int_num == 14 { crate::x86::read_cr2_full() } else { 0 },
-        })
-    } else {
-        let frame = unsafe { &mut stack.raw32 };
-        let r = &mut frame.raw;
-        let selectors = if r.eflags & VM_FLAG != 0 {
-            let vm = &frame.vm86;
-            [vm.es as u16, r.cs as u16, r.ss as u16,
-                vm.ds as u16, vm.fs as u16, vm.gs as u16]
-        } else {
-            [r.es as u16, r.cs as u16, r.ss as u16,
-                r.ds as u16, r.fs as u16, r.gs as u16]
-        };
-        Some(InstructionState {
-            gprs: [halves(&mut r.eax).0, halves(&mut r.ecx).0,
-                halves(&mut r.edx).0, halves(&mut r.ebx).0, &mut r.esp,
-                halves(&mut r.ebp).0, halves(&mut r.esi).0, halves(&mut r.edi).0],
-            high: None,
-            ip: &mut r.eip, flags: &mut r.eflags, selectors,
-            vector: u64::from(r.int_num), error: u64::from(r.err_code),
-            address: if r.int_num == 14 { u64::from(crate::x86::read_cr2()) } else { 0 },
-        })
-    }
-}
 
 /// Normalize a metal syscall before dispatch: the physical entry frame is
 /// always the app frame while an operation runs. The syscall frame, including

@@ -51,7 +51,6 @@ pub(crate) fn set_execute_regs(regs: *mut Regs) {
 
 /// Core call numbers (ring-1 kernel → ring-0, via INT 0x80 with EAX=call#)
 pub mod arch_call {
-    pub const INSTALL_TRAP_HOOK: u64 = 0x134;
     pub const SET_USER_PF_HANDLER: u64 = 0x137;
     pub const EDIT_MAPPINGS: u64 = 0x135;
     pub const UNMAP_KERNEL_IMAGE: u64 = 0x136; // EDX=virtual byte address, ECX=page count
@@ -315,9 +314,6 @@ pub(crate) fn arch_dispatch(regs: &mut KernelCall) -> CallOutcome {
                 }
             }
         }
-        arch_call::INSTALL_TRAP_HOOK => unsafe {
-            crate::entry::install_hook(*(regs.rdx as *const Option<arch_abi::entry::TrapHook>));
-        },
         arch_call::SET_USER_PF_HANDLER => unsafe {
             set_user_pf_handler(*(regs.rdx as *const Option<(u32, u32, u32, u32, u32, u32)>));
         },

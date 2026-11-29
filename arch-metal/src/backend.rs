@@ -34,16 +34,6 @@ impl Metal {
 }
 
 impl X86 for Metal {
-    fn install_trap_hook(&mut self, hook: Option<arch_abi::entry::RetainedTrapHook>) {
-        #[thread_local]
-        static INSTALLED: core::cell::RefCell<Option<arch_abi::entry::RetainedTrapHook>> =
-            const { core::cell::RefCell::new(None) };
-        let mut installed = INSTALLED.borrow_mut();
-        let mut descriptor = hook.as_ref().map(|hook| hook.descriptor());
-        // Both the old and new region owners survive the hardware handoff.
-        unsafe { invoke(crate::arch_call::INSTALL_TRAP_HOOK, &mut descriptor); }
-        *installed = hook;
-    }
     fn set_user_pf_handler(&mut self, mut cfg: Option<(u32, u32, u32, u32, u32, u32)>) {
         unsafe { invoke(crate::arch_call::SET_USER_PF_HANDLER, &mut cfg); }
     }

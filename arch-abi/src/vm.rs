@@ -46,9 +46,6 @@ pub struct UserPfContext {
 }
 pub const EXIT_PORT: u16 = 0xf4;
 pub const PANIC_PORT: u16 = 0xf5;
-pub const HOOK_PHYSICAL: u64 = 0x3100_0000;
-pub const HOOK_VIRTUAL: usize = 0xe020_0000;
-pub const HOOK_PAGES: usize = 512;
 pub const COUNTS_PHYSICAL: u64 = 0x3000_0000;
 pub const COUNTS_VIRTUAL: usize = 0xe000_0000;
 pub const IMAGE_PHYSICAL: usize = 0x1000;
@@ -58,7 +55,6 @@ pub const DATA_SIZE: usize = 65536;
 pub const MAPPINGS: usize = 128;
 
 pub mod op {
-    pub const INSTALL_TRAP_HOOK: u64 = 28;
     pub const EDIT_MAPPINGS: u64 = 29;
     pub const SET_USER_PF_HANDLER: u64 = 30;
     pub const CONFIGURE: u64 = 0;

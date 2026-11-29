@@ -7,7 +7,7 @@
 //! phys memfd, so everything runs inside ONE #[test] (Rust runs tests on
 //! separate threads; a second REGS user would race).
 
-use arch_abi::{eflags, mapping::InspectMappings as _, page_entry::PageEntry};
+use arch_abi::{eflags, page_entry::PageEntry};
 #[cfg(test)]
 use crate::test_memory;
 
@@ -288,7 +288,6 @@ fn kvm_engine_proofs() {
     );
 
     espfix_proof(&mut mem, code, data, stack, false);
-    planar_device_proof(&mut mem, code, stack);
 
     // ── PM #GP path: `hlt` at CPL3 → #GP(0) → monitor → KernelEvent::Hlt.
     mem.copy_to(code as u64, &[0xF4], crate::test_memory::input(5));
@@ -538,142 +537,6 @@ fn kvm_engine_proofs() {
         "expected 64-bit syscall and alarm preemption coverage, got {syscalls} syscalls and {alarms} alarms");
 
 
-}
-
-/// The native entries execute inside the VM against the owner's exact pages.
-fn planar_device_proof(mem: &mut crate::Interp, code: u32, stack: u32) {
-    let storage = unsafe { libc::mmap(core::ptr::null_mut(), 65 * 4096,
-        libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0) };
-    assert_ne!(storage, libc::MAP_FAILED);
-    let state = unsafe { &*storage.cast::<planar::Registers>() };
-    let planes = unsafe { storage.cast::<u8>().add(4096) };
-    state.enabled.set(1); state.profile_enabled.set(1);
-    state.seq.set(4, 4); state.seq.set(2, 1); state.gc.set(8, 255); state.gc.set(6, 4);
-    let aperture = UserPage::new(0xa0000).unwrap();
-    let mut previous = [PageEntry::Absent; 16];
-    mem.read_mappings(aperture, &mut previous).unwrap();
-    mem.fill_mappings(aperture, 16, arch_abi::mapping::Install::INTERCEPTED, test_memory::input(8)).0.unwrap();
-    let binding = planar::Binding { registers: state, planes };
-    // Two MOV stores separated by a sequencer mask change; then a VGA read.
-    let program = [0xb0, 0x11, 0xa2, 0, 0, 0x0a, 0,
-        0xba, 0xc4, 3, 0, 0, 0x66, 0xb8, 2, 2, 0x66, 0xef,
-        0xb0, 0x22, 0xa2, 0, 0, 0x0a, 0, 0xa0, 0, 0, 0x0a, 0, 0xcd, 0x80];
-    mem.copy_to(code as u64, &program, test_memory::input(5));
-    let mut r = Regs::empty(); r.init_user_process(code, stack); set_regs(r);
-    unsafe { planar::bind(mem, Some(binding)); }
-    assert!(matches!(run_to_event(), KernelEvent::SoftInt(0x80)), "VGA and port accesses stay in the supervisor");
-    let report = state.profile.take();
-    assert!(report.details[0][0] + report.details[1][0] >= 3);
-    assert_eq!(regs().rax as u8, 0x11);
-    assert_eq!(state.seq.get(2), 2);
-    assert_eq!(state.seq_index.get(), 2);
-    assert_eq!(state.latches.read(), [0x11, 0x22, 0, 0]);
-    let vram = unsafe { planar::Memory::mapped(planes, 4 * 65536) };
-    assert_eq!((vram.get(0), vram.get(1)), (Some(0x11), Some(0x22)));
-
-    // Enter long mode, then run the same 32-bit program in compatibility
-    // mode. Its native tail is now 64-bit; untouched GPR halves must survive.
-    mem.copy_to(0x0061_0000, &[0x0f, 0x05], test_memory::input(5));
-    let mut r = Regs::empty(); r.init_user_process_64(0x0061_0000, u64::from(stack)); set_regs(r);
-    assert!(matches!(run_to_event(), KernelEvent::Syscall));
-    state.seq.set(2, 1);
-    let mut r = Regs::empty(); r.init_user_process(code, stack);
-    r.rdi = 0xabcd_1234_5678_4321; r.r8 = 0xfeed_beef_2345_6789;
-    set_regs(r);
-    assert!(matches!(run_to_event(), KernelEvent::SoftInt(0x80)));
-    assert_eq!(regs().rdi, 0xabcd_1234_5678_4321);
-    assert_eq!(regs().r8, 0xfeed_beef_2345_6789);
-    assert_eq!(regs().rax as u8, 0x11);
-
-    // VM86 takes the compact native tail, with segment selectors above it.
-    // Use distinct segment bases so a mistaken protected-mode segment read
-    // cannot accidentally pass. The handler remains installed across modes.
-    mem.copy_to(0x92000, &[0xb0, 0x5a, 0xa2, 0x10, 0,
-        0xba, 0xc4, 3, 0xb8, 2, 4, 0xef,
-        0xb0, 0x6b, 0x26, 0xa2, 0x20, 0,
-        0xb9, 4, 0, 0xf3, 0xa4, 0xcd, 0x31], test_memory::input(5));
-    // REP reads plane zero (the default GC read map).
-    for i in 0..4 { vram.put((0x30 + i) * 4, 0x70 + i as u8); }
-    let mut r = Regs::empty();
-    r.frame.cs = 0x9200; r.frame.ss = 0x800; r.frame.rsp = 0x1000;
-    r.frame.rflags = u64::from(eflags::VM_FLAG | eflags::IF_FLAG | eflags::VIF_FLAG) | 2;
-    r.ds = 0xa000; r.es = 0xa001; r.fs = 0x1234; r.gs = 0x5678;
-    r.rsi = 0x30; r.rdi = 0x40;
-    set_regs(r);
-    assert!(matches!(run_to_event(), KernelEvent::SoftInt(0x31)));
-    assert_eq!(vram.get(0x10 * 4 + 1), Some(0x5a));
-    assert_eq!(vram.get(0x30 * 4 + 2), Some(0x6b));
-    for i in 0..4 { assert_eq!(vram.get((0x50 + i) * 4 + 2), Some(0x70 + i as u8)); }
-    assert_eq!((regs().rsi, regs().rdi, regs().rcx), (0x34, 0x44, 0));
-    assert_eq!((regs().ds, regs().es, regs().fs, regs().gs), (0xa000, 0xa001, 0x1234, 0x5678));
-    assert_eq!((regs().frame.ss, regs().frame.rsp), (0x800, 0x1000));
-    state.seq.set(2, 2);
-
-    // Ordinary kernel returns leave the handler installed. Device mode changes
-    // are visible through that same register page without another binding call.
-    state.enabled.set(0);
-    let mut r = Regs::empty(); r.init_user_process(code, stack); set_regs(r);
-    assert!(matches!(run_to_event(), KernelEvent::PageFault { addr: 0xa0000 }));
-    state.enabled.set(1);
-    assert!(matches!(run_to_event(), KernelEvent::SoftInt(0x80)));
-    state.profile.take();
-
-    // VGA source faults first. The destination's next page still needs COW.
-    mem.copy_to(code as u64, &[0xf3, 0xa5, 0xcd, 0x80], test_memory::input(5));
-    let dest = 0x0040_0ff0;
-    mem.copy_to(dest, &[0; 16], test_memory::input(5));
-    let before = mem.supply_pages(arch_abi::page_supply::PageInput::new()).0;
-    let mut r = Regs::empty(); r.init_user_process(code, stack);
-    r.rsi = 0xa0000; r.rdi = dest; r.rcx = 32; set_regs(r);
-    assert!(matches!(run_to_event(), KernelEvent::PageFault { addr: 0xa0000 }));
-    assert_eq!(regs().rsi, 0xa0010);
-    assert_eq!(regs().rdi, dest + 16);
-    assert_eq!(regs().rcx, 28);
-    assert_eq!(regs().frame.rip, code as u64);
-    assert_eq!(mem.supply_pages(arch_abi::page_supply::PageInput::new()).0, before,
-        "planar does not spend the guest fault reserve");
-    mem.copy_to(dest + 16, &[0; 112], test_memory::input(5));
-    assert!(matches!(run_to_event(), KernelEvent::SoftInt(0x80)));
-    assert_eq!(regs().rcx, 0);
-    assert_eq!(regs().rdi, dest + 128);
-    // Complete instruction at a page end uses only its fetched page. A split
-    // instruction takes the generic preflight before reading the next page.
-    for start in [code + 4094, code + 4095] {
-        mem.copy_to(u64::from(start), &[0x88, 0x07, 0xcd, 0x80], test_memory::input(5));
-        let mut r = Regs::empty(); r.init_user_process(start, stack);
-        r.rdi = 0xa0080; r.rax = 0x5e; set_regs(r);
-        assert!(matches!(run_to_event(), KernelEvent::SoftInt(0x80)));
-        assert_eq!(vram.get(0x80 * 4 + 1), Some(0x5e));
-    }
-    // A debugged instruction must leave the device and registers untouched
-    // until the kernel sees its page fault. Clearing TF then resumes normally.
-    mem.copy_to(u64::from(code), &[0x88, 0x07, 0xcd, 0x80], test_memory::input(5));
-    let mut r = Regs::empty(); r.init_user_process(code, stack);
-    r.rdi = 0xa0090; r.rax = 0x73; r.frame.rflags |= u64::from(eflags::TF_FLAG); r.set_user_tf(true);
-    let untouched = vram.get(0x90 * 4 + 1);
-    set_regs(r);
-    assert!(matches!(run_to_event(), KernelEvent::PageFault { addr: 0xa0090 }));
-    assert_eq!(regs().frame.rip, u64::from(code));
-    assert_eq!(vram.get(0x90 * 4 + 1), untouched);
-    let mut r = regs(); r.frame.rflags &= !u64::from(eflags::TF_FLAG); r.set_user_tf(false); set_regs(r);
-    assert!(matches!(run_to_event(), KernelEvent::SoftInt(0x80)));
-    assert_eq!(vram.get(0x90 * 4 + 1), Some(0x73));
-
-    // An instruction fetch from the intercepted aperture is not a data
-    // instruction to emulate, even if a planar handler is installed.
-    let mut r = Regs::empty(); r.init_user_process(0xa0000, stack);
-    // Deliberately do not use set_regs: that fixture marks a RAM code page
-    // executable, whereas this proof must attempt an intercepted fetch.
-    unsafe { (*(&raw mut crate::vcpu::REGS)).regs = r; }
-    assert!(matches!(run_to_event(), KernelEvent::PageFault { addr: 0xa0000 }));
-    assert_eq!(regs().frame.rip, 0xa0000);
-
-    unsafe {
-        planar::bind(mem, None);
-        let previous = previous.map(|entry| arch_abi::mapping::Install::from_entry(entry));
-        mem.replace_mappings(aperture, &previous, test_memory::input(8)).0.unwrap();
-        assert_eq!(libc::munmap(storage, 65 * 4096), 0);
-    }
 }
 
 /// Exercise the real two-instruction ring-1 return, in legacy and IA-32e mode.

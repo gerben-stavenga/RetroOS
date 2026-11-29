@@ -7,14 +7,11 @@ use crate::{mapping, paging2, traps::{arch_call, arch_dispatch}};
 #[unsafe(no_mangle)]
 static mut VM_EXCHANGE: Exchange = Exchange::new();
 static mut REGIONS: [arch_abi::page_supply::FrameRegion; 256] = [arch_abi::page_supply::FrameRegion { first: 0, end: 0, offset: 0 }; 256];
-static mut HOOK_TABLE: paging2::RawPage = paging2::RawPage([0; 4096]);
 static mut COUNTS_TABLE: paging2::RawPage = paging2::RawPage([0; 4096]);
-static mut HOOKS: &[(&str, arch_abi::entry::TrapHandler)] = &[];
 static mut LDT: [u64; 8192] = [0; 8192];
 
 /// Called once by the loader's shared assembly startup, before any app runs.
-pub unsafe fn boot(hooks: &'static [(&'static str, arch_abi::entry::TrapHandler)]) -> ! {
-    unsafe { HOOKS = hooks; }
+pub unsafe fn boot() -> ! {
     unsafe { crate::smp::init_core(0); }
     paging2::finish_setup_paging();
     // The resident supervisor has its own terminal state and no VGA aperture.
@@ -110,34 +107,11 @@ fn operation(message: &mut Exchange) {
             let table = paging2::physical_page((&raw const COUNTS_TABLE) as usize);
             paging2::prepare_kernel_mapping(vm::COUNTS_VIRTUAL / 4096, count.div_ceil(4096), table);
             assert!(paging2::map_kernel_foreign_range(vm::COUNTS_VIRTUAL / 4096, vm::COUNTS_PHYSICAL / 4096, count.div_ceil(4096)));
-            let table = paging2::physical_page((&raw const HOOK_TABLE) as usize);
-            paging2::prepare_kernel_mapping(vm::HOOK_VIRTUAL / 4096, vm::HOOK_PAGES, table);
-            assert!(paging2::map_kernel_foreign_range(vm::HOOK_VIRTUAL / 4096, vm::HOOK_PHYSICAL / 4096, vm::HOOK_PAGES));
             crate::memory::configure(arch_abi::page_supply::FrameOwnership {
                 regions: (&raw const REGIONS).cast(), regions_len: region_count,
                 counts: vm::COUNTS_VIRTUAL as *mut u8, active: count,
                 zero_page: paging2::physical_page((&raw const crate::ZERO_PAGE) as usize),
             });
-        }
-        op::INSTALL_TRAP_HOOK => {
-            use arch_abi::entry::{HookRegion, TrapHook};
-            let len = a[0] as usize;
-            let hook = (len != 0).then(|| {
-                let &(name, handler) = unsafe { HOOKS }.iter()
-                    .find(|(name, _)| name.as_bytes() == &message.data[..len])
-                    .expect("trap handler missing from execution image");
-                let first = a[1] as usize;
-                let second = a[2] as usize;
-                assert!(first % 4096 == 0 && second % 4096 == 0 && first + second <= vm::HOOK_PAGES * 4096);
-                TrapHook {
-                    name, handler,
-                    regions: [
-                        HookRegion { base: vm::HOOK_VIRTUAL as *mut u8, bytes: first },
-                        HookRegion { base: (vm::HOOK_VIRTUAL + first) as *mut u8, bytes: second },
-                    ],
-                }
-            });
-            unsafe { crate::entry::install_hook(hook); }
         }
         op::SET_USER_PF_HANDLER => {
             let cfg = (a[0] != 0).then_some((

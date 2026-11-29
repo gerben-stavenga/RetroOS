@@ -11,7 +11,6 @@ pub(super) struct KvmCpu {
     pub vcpu: VcpuFd,
     pub image: *mut u8,
     pub message: *mut Exchange,
-    hook: Option<arch_abi::entry::RetainedTrapHook>,
 }
 impl KvmCpu {
     pub(super) fn frame(&self, page: u64) -> *mut u8 {
@@ -67,7 +66,7 @@ fn init() -> KvmCpu {
     super::entry::boot(&vcpu, entry);
     let tid = unsafe { libc::gettid() };
     install_alarm(&mut vcpu, tid);
-    let mut cpu = KvmCpu { hook: None, _vm: vmfd, tid, vcpu, image: image.cast(), message: core::ptr::null_mut() };
+    let mut cpu = KvmCpu { _vm: vmfd, tid, vcpu, image: image.cast(), message: core::ptr::null_mut() };
     super::run::until_return(&mut cpu, false);
     let message = unsafe { &mut *cpu.message };
     message.operation = vm::op::CONFIGURE;
@@ -155,46 +154,4 @@ impl Drop for KvmCpu {
         });
         unsafe { libc::munmap(self.image.cast(), vm::IMAGE_LIMIT); }
     }
-}
-
-/// Map the owner's resident pages into the supervisor for the duration of a
-/// loan. No host pointer appears in a VM request or in supervisor storage.
-pub(super) fn install_trap_hook(hook: Option<arch_abi::entry::RetainedTrapHook>) {
-    with(|cpu| {
-        if hook.is_none() && cpu.hook.is_none() { return; }
-        let message = unsafe { &mut *cpu.message };
-        let mut args = [0; 6];
-        if let Some(hook) = hook.as_ref().map(|hook| hook.descriptor()) {
-            assert!(cpu.hook.is_none(), "detach trap hook before replacing it");
-            assert!(hook.regions.iter().map(|region| region.bytes).sum::<usize>() <= vm::HOOK_PAGES * 4096);
-            let mut physical = vm::HOOK_PHYSICAL;
-            for (index, region) in hook.regions.into_iter().enumerate() {
-                assert!((region.base as usize).is_multiple_of(4096) && region.bytes.is_multiple_of(4096));
-                assert!(region.bytes == 0 || !region.base.is_null());
-                if region.bytes != 0 {
-                    unsafe { cpu._vm.set_user_memory_region(kvm_userspace_memory_region {
-                        slot: 3 + index as u32, flags: 0, guest_phys_addr: physical,
-                        memory_size: region.bytes as u64, userspace_addr: region.base as u64,
-                    }) }.expect("map trap hook storage");
-                }
-                physical += region.bytes as u64;
-                args[index + 1] = region.bytes as u64;
-            }
-            args[0] = hook.name.len() as u64;
-            assert!(args[0] != 0);
-            message.data[..hook.name.len()].copy_from_slice(hook.name.as_bytes());
-        }
-        message.operation = vm::op::INSTALL_TRAP_HOOK;
-        message.page_count = 0;
-        message.args = args;
-        super::run::until_return(cpu, false);
-        if hook.is_none() {
-            for slot in [3, 4] {
-                unsafe { cpu._vm.set_user_memory_region(kvm_userspace_memory_region {
-                    slot, ..Default::default()
-                }) }.expect("unmap trap hook storage");
-            }
-        }
-        cpu.hook = hook;
-    })
 }

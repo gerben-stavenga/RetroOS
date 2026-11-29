@@ -402,9 +402,6 @@ fn decode_seg_base(desc: u64) -> u32 {
     (((desc >> 16) & 0xFFFF) | (((desc >> 32) & 0xFF) << 16) | (((desc >> 56) & 0xFF) << 24)) as u32
 }
 impl X86 for Interp {
-    fn install_trap_hook(&mut self, hook: Option<arch_abi::entry::RetainedTrapHook>) {
-        setup::install_trap_hook(hook);
-    }
     fn set_user_pf_handler(&mut self, cfg: Option<(u32, u32, u32, u32, u32, u32)>) {
         let args = match cfg {
             Some((entry, ctx, stack, start, end, io_packed)) => [

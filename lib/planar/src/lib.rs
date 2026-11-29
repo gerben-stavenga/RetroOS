@@ -379,14 +379,6 @@ impl SequentialWrite {
     }
 }
 
-/// A CPU loan of resident device storage. The owner must detach before moving,
-/// freeing, or changing its mapping. Registers and VRAM are page aligned;
-/// VRAM contains 256 KiB of atomic bytes. Only scanout may access concurrently.
-#[derive(Clone, Copy)]
-pub struct Binding {
-    pub registers: *const Registers,
-    pub planes: *mut u8,
-}
 #[derive(Clone, Copy, Default)]
 pub struct Report {
     pub cycles: u64,
@@ -504,50 +496,10 @@ impl Registers {
 pub struct Profile([Dword; 30]);
 impl Profile {
     pub const fn new() -> Self { Self([const { Dword::new(0) }; 30]) }
-    pub(crate) fn record(&self, kind: usize, cycles: u64) {
-        fn add(words: &[Dword], value: u64) {
-            let sum = (u64::from(words[0].get()) | u64::from(words[1].get()) << 32)
-                .wrapping_add(value);
-            words[0].set(sum as u32);
-            words[1].set((sum >> 32) as u32);
-        }
-        add(&self.0[..2], cycles);
-        let base = 2 + kind * 4;
-        add(&self.0[base..base + 2], 1);
-        add(&self.0[base + 2..base + 4], cycles);
-    }
     pub fn take(&self) -> Report {
         let mut report = Report { cycles: u64::from(self.0[0].get()) | (u64::from(self.0[1].get()) << 32), ..Report::default() };
         for (value, cell) in report.details.iter_mut().flatten().zip(&self.0[2..]) { *value = cell.get(); }
         for cell in &self.0 { cell.set(0); }
         report
     }
-}
-
-pub const TRAP_NAME: &str = "vga-planar";
-
-impl Binding {
-    /// # Safety
-    /// Both regions must remain resident and valid for the descriptor's use.
-    pub unsafe fn descriptor(self) -> arch_abi::entry::TrapHook {
-        use arch_abi::entry::{HookRegion, TrapHook};
-        unsafe { (&*self.registers).refresh_trap_mode(); }
-        TrapHook {
-            name: TRAP_NAME,
-            handler: instruction::trap_handler,
-            regions: [
-                HookRegion { base: self.registers.cast_mut().cast(), bytes: 4096 },
-                HookRegion { base: self.planes, bytes: 4 * 65536 },
-            ],
-        }
-    }
-}
-
-/// Lend the active VGA to the execution context until it is suspended.
-/// # Safety
-/// Both regions must remain resident and valid until detached.
-pub unsafe fn bind(arch: &mut impl arch_abi::X86, binding: Option<Binding>) {
-    arch.install_trap_hook(binding.map(|binding| unsafe {
-        arch_abi::entry::RetainedTrapHook::borrowed(binding.descriptor())
-    }));
 }

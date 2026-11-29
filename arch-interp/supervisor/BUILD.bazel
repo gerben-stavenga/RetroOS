@@ -13,5 +13,5 @@ rust_binary(
         "-Clink-arg=-T$(location //arch-metal:vm_ld)", "-Clink-arg=$(location //arch-metal:vm_entry)",
         "-Clink-arg=-nostdlib", "-Clink-arg=-no-pie",
     ],
-    deps = ["//arch-metal:arch-vm", "//arch-abi", "//lib:planar", "//lib"],
+    deps = ["//arch-metal:arch-vm", "//arch-abi", "//lib"],
 )

@@ -20,7 +20,6 @@ impl Interp {
 
 #[cfg(feature = "tcg")]
 impl X86 for Interp {
-    fn install_trap_hook(&mut self, hook: Option<arch_abi::entry::RetainedTrapHook>) { crate::cpu::install_trap_hook(hook); }
     fn isa_unmask_irq(&mut self, line: u8) { crate::calls::arch_isa_unmask_irq(line) }
 
     type Fx = crate::machine::FxState;
