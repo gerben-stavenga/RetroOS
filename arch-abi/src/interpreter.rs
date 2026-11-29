@@ -36,6 +36,7 @@ pub struct SegmentView {
     executable: bool,
     readable: bool,
     writable: bool,
+    flat_rw: bool,
 }
 
 impl SegmentView {
@@ -62,18 +63,22 @@ impl SegmentView {
         } else {
             (0, limit)
         };
+        let readable = !executable || access & 2 != 0;
+        let writable = !executable && access & 2 != 0;
         Some(Self {
             base,
             first,
             last,
             default32,
             executable,
-            readable: !executable || access & 2 != 0,
-            writable: !executable && access & 2 != 0,
+            readable,
+            writable,
+            flat_rw: base == 0 && first == 0 && last == u32::MAX && readable && writable,
         })
     }
 
     pub fn user_segment(base: u32, limit: u32, executable: bool) -> Self {
+        let writable = !executable;
         Self {
             base,
             first: 0,
@@ -81,7 +86,8 @@ impl SegmentView {
             default32: true,
             executable,
             readable: true,
-            writable: !executable,
+            writable,
+            flat_rw: base == 0 && limit == u32::MAX && writable,
         }
     }
 
@@ -109,6 +115,7 @@ impl Segments {
                 executable: true,
                 readable: true,
                 writable: true,
+                flat_rw: false,
             })
         })
     }
@@ -141,6 +148,9 @@ impl Segments {
         write: bool,
     ) -> Result<u64, Stop> {
         let view = self.get(segment)?;
+        if view.flat_rw && offset <= u32::MAX - 3 {
+            return Ok(u64::from(offset));
+        }
         if (if write {
             !view.writable
         } else {
@@ -212,6 +222,46 @@ pub fn run_segmented(
 pub trait Bus {
     fn transfer(&mut self, access: Access, address: u64, bytes: &mut [u8]) -> Result<bool, Stop>;
     fn port_out(&mut self, port: u16, size: IoSize, value: u32) -> Result<bool, Stop>;
+
+    /// Fast 8-byte code fetch for byte-verified persistent decode cache hits.
+    /// Returns `None` if direct 8-byte code verification is unavailable.
+    #[inline(always)]
+    fn fetch_u64(&mut self, _address: u32) -> Option<u64> {
+        None
+    }
+    #[inline(always)]
+    fn read_u8(&mut self, access: Access, address: u64) -> Result<(u8, bool), Stop> {
+        let mut b = [0u8; 1];
+        let r = self.transfer(access, address, &mut b)?;
+        Ok((b[0], r))
+    }
+    #[inline(always)]
+    fn read_u16(&mut self, access: Access, address: u64) -> Result<(u16, bool), Stop> {
+        let mut b = [0u8; 2];
+        let r = self.transfer(access, address, &mut b)?;
+        Ok((u16::from_le_bytes(b), r))
+    }
+    #[inline(always)]
+    fn read_u32(&mut self, access: Access, address: u64) -> Result<(u32, bool), Stop> {
+        let mut b = [0u8; 4];
+        let r = self.transfer(access, address, &mut b)?;
+        Ok((u32::from_le_bytes(b), r))
+    }
+    #[inline(always)]
+    fn write_u8(&mut self, address: u64, value: u8) -> Result<bool, Stop> {
+        let mut b = [value];
+        self.transfer(Access::Write, address, &mut b)
+    }
+    #[inline(always)]
+    fn write_u16(&mut self, address: u64, value: u16) -> Result<bool, Stop> {
+        let mut b = value.to_le_bytes();
+        self.transfer(Access::Write, address, &mut b)
+    }
+    #[inline(always)]
+    fn write_u32(&mut self, address: u64, value: u32) -> Result<bool, Stop> {
+        let mut b = value.to_le_bytes();
+        self.transfer(Access::Write, address, &mut b)
+    }
 }
 
 struct ClosureBus<T, P> {
@@ -249,6 +299,80 @@ pub fn run_segmented_io(
     run_bus(regs, segments, budget, max_work, &mut bus)
 }
 
+const PERSISTENT_CACHE_SIZE: usize = 256;
+const PERSISTENT_CACHE_MASK: usize = PERSISTENT_CACHE_SIZE - 1;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DecodeSlot {
+    linear: u32,
+    raw: u64,
+    /// Zero means empty slot; otherwise bitmask of `decoded.length` low bytes.
+    mask: u64,
+    decoded: instruction::Instruction,
+    operand: Option<Address>,
+    default32: bool,
+}
+
+/// Byte-verified persistent decoded-instruction cache for `run_bus_cached`.
+/// Zero-initialized memory is a valid empty cache (`mask == 0`).
+#[repr(C)]
+pub struct DecodeCache {
+    slots: [DecodeSlot; PERSISTENT_CACHE_SIZE],
+}
+
+const _: () = assert!(core::mem::size_of::<DecodeCache>() <= 24 * 1024);
+
+struct CpuState {
+    gpr: [u32; 8],
+    eflags: u32,
+    eip: u32,
+}
+
+impl CpuState {
+    #[inline(always)]
+    fn load(regs: &Regs) -> Self {
+        Self {
+            gpr: [
+                regs.rax as u32,
+                regs.rcx as u32,
+                regs.rdx as u32,
+                regs.rbx as u32,
+                regs.frame.rsp as u32,
+                regs.rbp as u32,
+                regs.rsi as u32,
+                regs.rdi as u32,
+            ],
+            eflags: regs.flags32(),
+            eip: regs.ip32(),
+        }
+    }
+
+    #[inline(always)]
+    fn store(&self, regs: &mut Regs) {
+        regs.rax = (regs.rax & !0xffff_ffff) | u64::from(self.gpr[0]);
+        regs.rcx = (regs.rcx & !0xffff_ffff) | u64::from(self.gpr[1]);
+        regs.rdx = (regs.rdx & !0xffff_ffff) | u64::from(self.gpr[2]);
+        regs.rbx = (regs.rbx & !0xffff_ffff) | u64::from(self.gpr[3]);
+        regs.frame.rsp = (regs.frame.rsp & !0xffff_ffff) | u64::from(self.gpr[4]);
+        regs.rbp = (regs.rbp & !0xffff_ffff) | u64::from(self.gpr[5]);
+        regs.rsi = (regs.rsi & !0xffff_ffff) | u64::from(self.gpr[6]);
+        regs.rdi = (regs.rdi & !0xffff_ffff) | u64::from(self.gpr[7]);
+        regs.set_flags32(self.eflags);
+        regs.set_ip32(self.eip);
+    }
+
+    #[inline(always)]
+    fn flags32(&self) -> u32 {
+        self.eflags
+    }
+
+    #[inline(always)]
+    fn set_flags32(&mut self, value: u32) {
+        self.eflags = value;
+    }
+}
+
 /// Run with the active x86 segment views against a trait `Bus` (avoids closure
 /// call boundaries under `-Copt-level=z`).
 pub fn run_bus(
@@ -257,6 +381,243 @@ pub fn run_bus(
     budget: usize,
     max_work: usize,
     bus: &mut impl Bus,
+) -> Stop {
+    let mut cache = LocalDecodeCache::new();
+    run_bus_with_cache(regs, segments, budget, max_work, bus, &mut cache)
+}
+
+/// Run with a caller-supplied byte-verified persistent `DecodeCache`.
+pub fn run_bus_cached(
+    regs: &mut Regs,
+    segments: &Segments,
+    budget: usize,
+    max_work: usize,
+    bus: &mut impl Bus,
+    cache: &mut DecodeCache,
+) -> Stop {
+    run_bus_with_cache(regs, segments, budget, max_work, bus, cache)
+}
+
+trait DecodeLookup {
+    fn fetch_and_decode(
+        &mut self,
+        bus: &mut impl Bus,
+        linear: u32,
+        available: u64,
+        default32: bool,
+    ) -> Result<(instruction::Instruction, Option<Address>), Stop>;
+
+    #[inline(always)]
+    fn on_write(&mut self, _address: u64, _len: usize) {}
+}
+
+#[inline]
+fn decode_uncached(
+    bus: &mut impl Bus,
+    linear: u32,
+    available: u64,
+    default32: bool,
+) -> Result<(instruction::Instruction, Option<Address>), Stop> {
+    let mut missing = None;
+    let mut code_bytes = [0; instruction::MAX_LEN];
+    let available = available.min(instruction::MAX_LEN as u64) as usize;
+    let page_left = PAGE_SIZE - (linear as usize % PAGE_SIZE);
+    let decoded = if available <= page_left && linear.checked_add(available as u32).is_some() {
+        bus.transfer(Access::Fetch, u64::from(linear), &mut code_bytes[..available])?;
+        instruction::decode_addressed_slice(&code_bytes[..available], default32)
+    } else {
+        let mut fetched = 0;
+        instruction::decode_addressed(
+            |offset| {
+                if offset >= fetched {
+                    let Some(address) = linear.checked_add(offset as u32) else {
+                        missing = Some(Stop::Unsupported);
+                        return None;
+                    };
+                    let count =
+                        (available - offset).min(PAGE_SIZE - (address as usize % PAGE_SIZE));
+                    let end = offset + count;
+                    if let Err(s) = bus.transfer(
+                        Access::Fetch,
+                        u64::from(address),
+                        &mut code_bytes[offset..end],
+                    ) {
+                        missing = Some(s);
+                        return None;
+                    }
+                    fetched = end;
+                }
+                Some(code_bytes[offset])
+            },
+            available,
+            default32,
+        )
+    };
+    decoded.ok_or_else(|| missing.unwrap_or(Stop::Unsupported))
+}
+
+impl DecodeLookup for DecodeCache {
+    #[inline(always)]
+    fn fetch_and_decode(
+        &mut self,
+        bus: &mut impl Bus,
+        linear: u32,
+        available: u64,
+        default32: bool,
+    ) -> Result<(instruction::Instruction, Option<Address>), Stop> {
+        let slot_idx = (linear as usize) & PERSISTENT_CACHE_MASK;
+        let page_off = (linear as usize) & (PAGE_SIZE - 1);
+        let live_opt = if page_off <= PAGE_SIZE - 8 && available >= 8 {
+            bus.fetch_u64(linear)
+        } else {
+            None
+        };
+        let entry = &self.slots[slot_idx];
+        if let Some(live) = live_opt
+            && entry.mask != 0
+            && entry.linear == linear
+            && entry.default32 == default32
+            && (live & entry.mask) == entry.raw
+        {
+            return Ok((entry.decoded, entry.operand));
+        }
+        let (decoded, operand) = decode_uncached(bus, linear, available, default32)?;
+        if let Some(live) = live_opt
+            && decoded.length <= 8
+        {
+            let mask = if decoded.length == 8 {
+                u64::MAX
+            } else {
+                (1u64 << (decoded.length * 8)) - 1
+            };
+            self.slots[slot_idx] = DecodeSlot {
+                linear,
+                raw: live & mask,
+                mask,
+                decoded,
+                operand,
+                default32,
+            };
+        }
+        Ok((decoded, operand))
+    }
+}
+
+const LOCAL_CACHE_SIZE: usize = 64;
+const LOCAL_CACHE_MASK: usize = LOCAL_CACHE_SIZE - 1;
+
+struct LocalDecodeCache {
+    tags: [u32; LOCAL_CACHE_SIZE],
+    entries: [core::mem::MaybeUninit<(instruction::Instruction, Option<Address>)>; LOCAL_CACHE_SIZE],
+    code_min: u32,
+    code_max: u32,
+}
+
+impl LocalDecodeCache {
+    #[inline(always)]
+    fn new() -> Self {
+        Self {
+            tags: [u32::MAX; LOCAL_CACHE_SIZE],
+            entries: [core::mem::MaybeUninit::uninit(); LOCAL_CACHE_SIZE],
+            code_min: u32::MAX,
+            code_max: 0,
+        }
+    }
+}
+
+impl DecodeLookup for LocalDecodeCache {
+    #[inline]
+    fn fetch_and_decode(
+        &mut self,
+        bus: &mut impl Bus,
+        linear: u32,
+        available: u64,
+        default32: bool,
+    ) -> Result<(instruction::Instruction, Option<Address>), Stop> {
+        let slot = (linear as usize) & LOCAL_CACHE_MASK;
+        if linear != u32::MAX && self.tags[slot] == linear {
+            return Ok(unsafe { self.entries[slot].assume_init() });
+        }
+        let (decoded, operand) = decode_uncached(bus, linear, available, default32)?;
+        if linear != u32::MAX {
+            self.entries[slot].write((decoded, operand));
+            self.tags[slot] = linear;
+            self.code_min = self.code_min.min(linear);
+            self.code_max = self.code_max.max(linear.saturating_add(decoded.length));
+        }
+        Ok((decoded, operand))
+    }
+
+    #[inline(always)]
+    fn on_write(&mut self, address: u64, len: usize) {
+        if address < u64::from(self.code_max)
+            && address.saturating_add(len as u64) > u64::from(self.code_min)
+        {
+            self.tags.fill(u32::MAX);
+            self.code_min = u32::MAX;
+            self.code_max = 0;
+        }
+    }
+}
+
+struct WriteNotifyBus<'a, B, C> {
+    bus: &'a mut B,
+    cache: &'a mut C,
+}
+
+impl<B: Bus, C: DecodeLookup> Bus for WriteNotifyBus<'_, B, C> {
+    #[inline(always)]
+    fn transfer(&mut self, access: Access, address: u64, bytes: &mut [u8]) -> Result<bool, Stop> {
+        if access == Access::Write {
+            self.cache.on_write(address, bytes.len());
+        }
+        self.bus.transfer(access, address, bytes)
+    }
+    #[inline(always)]
+    fn port_out(&mut self, port: u16, size: IoSize, value: u32) -> Result<bool, Stop> {
+        self.bus.port_out(port, size, value)
+    }
+    #[inline(always)]
+    fn fetch_u64(&mut self, address: u32) -> Option<u64> {
+        self.bus.fetch_u64(address)
+    }
+    #[inline(always)]
+    fn read_u8(&mut self, access: Access, address: u64) -> Result<(u8, bool), Stop> {
+        self.bus.read_u8(access, address)
+    }
+    #[inline(always)]
+    fn read_u16(&mut self, access: Access, address: u64) -> Result<(u16, bool), Stop> {
+        self.bus.read_u16(access, address)
+    }
+    #[inline(always)]
+    fn read_u32(&mut self, access: Access, address: u64) -> Result<(u32, bool), Stop> {
+        self.bus.read_u32(access, address)
+    }
+    #[inline(always)]
+    fn write_u8(&mut self, address: u64, value: u8) -> Result<bool, Stop> {
+        self.cache.on_write(address, 1);
+        self.bus.write_u8(address, value)
+    }
+    #[inline(always)]
+    fn write_u16(&mut self, address: u64, value: u16) -> Result<bool, Stop> {
+        self.cache.on_write(address, 2);
+        self.bus.write_u16(address, value)
+    }
+    #[inline(always)]
+    fn write_u32(&mut self, address: u64, value: u32) -> Result<bool, Stop> {
+        self.cache.on_write(address, 4);
+        self.bus.write_u32(address, value)
+    }
+}
+
+#[inline]
+fn run_bus_with_cache(
+    regs: &mut Regs,
+    segments: &Segments,
+    budget: usize,
+    max_work: usize,
+    bus: &mut impl Bus,
+    cache: &mut impl DecodeLookup,
 ) -> Stop {
     if regs.mode() == UserMode::Mode64 {
         return Stop::Unsupported;
@@ -268,123 +629,35 @@ pub fn run_bus(
         return Stop::SegmentLimit;
     }
     let vm86 = regs.mode() == UserMode::VM86;
+    let mut st = CpuState::load(regs);
     let mut work = max_work;
     let mut remaining = budget;
 
-    const CACHE_SIZE: usize = 64;
-    const CACHE_MASK: usize = CACHE_SIZE - 1;
-    struct CacheBus<'a, B> {
-        inner: &'a mut B,
-        tags: [u32; CACHE_SIZE],
-        code_min: u32,
-        code_max: u32,
-    }
-    impl<B: Bus> Bus for CacheBus<'_, B> {
-        #[inline(always)]
-        fn transfer(&mut self, access: Access, address: u64, bytes: &mut [u8]) -> Result<bool, Stop> {
-            if access == Access::Write
-                && address < u64::from(self.code_max)
-                && address.saturating_add(bytes.len() as u64) > u64::from(self.code_min)
-            {
-                self.tags.fill(u32::MAX);
-                self.code_min = u32::MAX;
-                self.code_max = 0;
-            }
-            self.inner.transfer(access, address, bytes)
-        }
-        #[inline(always)]
-        fn port_out(&mut self, port: u16, size: IoSize, value: u32) -> Result<bool, Stop> {
-            self.inner.port_out(port, size, value)
-        }
-    }
-    let mut bus_wrap = CacheBus {
-        inner: bus,
-        tags: [u32::MAX; CACHE_SIZE],
-        code_min: u32::MAX,
-        code_max: 0,
-    };
-    let bus = &mut bus_wrap;
-    let mut cache_entries =
-        [core::mem::MaybeUninit::<(instruction::Instruction, Option<Address>)>::uninit();
-            CACHE_SIZE];
-
+    let mut stop = Stop::Budget;
     while remaining != 0 && work != 0 {
-        let flags = regs.flags32();
+        let flags = st.flags32();
         if flags & TF_FLAG != 0 || flags & (VIF_FLAG | VIP_FLAG) == VIF_FLAG | VIP_FLAG {
-            return Stop::DebugOrInterrupt;
+            stop = Stop::DebugOrInterrupt;
+            break;
         }
 
-        let ip = if vm86 {
-            regs.ip32() & 0xffff
-        } else {
-            regs.ip32()
-        };
+        let ip = if vm86 { st.eip & 0xffff } else { st.eip };
         let Some(available) = code.bytes_remaining(ip) else {
-            return Stop::SegmentLimit;
+            stop = Stop::SegmentLimit;
+            break;
         };
         let linear = code.base.wrapping_add(ip);
-        let slot = (linear as usize) & CACHE_MASK;
-        let (decoded, operand) = if linear != u32::MAX && bus.tags[slot] == linear {
-            // SAFETY: `bus.tags[slot] == linear != u32::MAX` is only set after
-            // writing `cache_entries[slot]`.
-            unsafe { cache_entries[slot].assume_init() }
-        } else {
-            let mut missing = None;
-            let mut code_bytes = [0; instruction::MAX_LEN];
-            let available = available.min(instruction::MAX_LEN as u64) as usize;
-            let page_left = PAGE_SIZE - (linear as usize % PAGE_SIZE);
-            let decoded =
-                if available <= page_left && linear.checked_add(available as u32).is_some() {
-                    if let Err(stop) =
-                        bus.transfer(Access::Fetch, u64::from(linear), &mut code_bytes[..available])
-                    {
-                        return stop;
-                    }
-                    instruction::decode_addressed_slice(&code_bytes[..available], code.default32)
-                } else {
-                    let mut fetched = 0;
-                    instruction::decode_addressed(
-                        |offset| {
-                            if offset >= fetched {
-                                let Some(address) = linear.checked_add(offset as u32) else {
-                                    missing = Some(Stop::Unsupported);
-                                    return None;
-                                };
-                                // Fetch at most one page at a time. Only ask for the next
-                                // page if the decoder needs a byte from it.
-                                let count = (available - offset)
-                                    .min(PAGE_SIZE - (address as usize % PAGE_SIZE));
-                                let end = offset + count;
-                                if let Err(stop) = bus.transfer(
-                                    Access::Fetch,
-                                    u64::from(address),
-                                    &mut code_bytes[offset..end],
-                                ) {
-                                    missing = Some(stop);
-                                    return None;
-                                }
-                                fetched = end;
-                            }
-                            Some(code_bytes[offset])
-                        },
-                        available,
-                        code.default32,
-                    )
-                };
-            let Some((decoded, operand)) = decoded else {
-                return missing.unwrap_or(Stop::Unsupported);
-            };
-            if linear != u32::MAX {
-                cache_entries[slot].write((decoded, operand));
-                bus.tags[slot] = linear;
-                bus.code_min = bus.code_min.min(linear);
-                bus.code_max = bus.code_max.max(linear.saturating_add(decoded.length));
+        let (decoded, operand) = match cache.fetch_and_decode(bus, linear, available, code.default32) {
+            Ok(pair) => pair,
+            Err(s) => {
+                stop = s;
+                break;
             }
-            (decoded, operand)
         };
         let mut next = ip.wrapping_add(decoded.length);
         if !vm86 && !code.default32 && (ip > 0xffff || next > 0xffff) {
-            return Stop::Unsupported;
+            stop = Stop::Unsupported;
+            break;
         }
         let mut branch_disp: Option<i32> = None;
         let mut loop_update: Option<(IoSize, u32)> = None;
@@ -392,13 +665,13 @@ pub fn run_bus(
             Operation::ShortBranch {
                 condition,
                 displacement,
-            } if branch_taken(condition, regs.flags32()) => {
+            } if branch_taken(condition, st.flags32()) => {
                 branch_disp = Some(i32::from(displacement));
             }
             Operation::NearBranch {
                 condition,
                 displacement,
-            } if branch_taken(condition, regs.flags32()) => {
+            } if branch_taken(condition, st.flags32()) => {
                 branch_disp = Some(displacement);
             }
             Operation::JumpShort { displacement } => {
@@ -414,18 +687,17 @@ pub fn run_bus(
                     IoSize::Word
                 };
                 if kind == 3 {
-                    // JCXZ / JECXZ: branch if (E)CX == 0, do not decrement.
-                    if register(regs, 1, count_size) == 0 {
+                    if register(&st, 1, count_size) == 0 {
                         branch_disp = Some(i32::from(displacement));
                     }
                 } else {
-                    let next_count = register(regs, 1, count_size).wrapping_sub(1);
+                    let next_count = register(&st, 1, count_size).wrapping_sub(1);
                     loop_update = Some((count_size, next_count));
-                    let zf = regs.flags32() & ZF_FLAG != 0;
+                    let zf = st.flags32() & ZF_FLAG != 0;
                     let cond = match kind {
-                        0 => !zf, // LOOPNE
-                        1 => zf,  // LOOPE
-                        _ => true, // LOOP
+                        0 => !zf,
+                        1 => zf,
+                        _ => true,
                     };
                     if next_count != 0 && cond {
                         branch_disp = Some(i32::from(displacement));
@@ -436,53 +708,71 @@ pub fn run_bus(
         }
         if let Some(displacement) = branch_disp {
             if decoded.operand32 != code.default32 {
-                return Stop::Unsupported;
+                stop = Stop::Unsupported;
+                break;
             }
             let Some(target) = next.checked_add_signed(displacement) else {
-                return Stop::Unsupported;
+                stop = Stop::Unsupported;
+                break;
             };
             if !code.default32 && target > 0xffff {
-                return Stop::Unsupported;
+                stop = Stop::Unsupported;
+                break;
             }
             if code.bytes_remaining(target).is_none() {
-                return Stop::SegmentLimit;
+                stop = Stop::SegmentLimit;
+                break;
             }
             next = target;
         }
         if let Some((count_size, next_count)) = loop_update {
-            set_register(regs, 1, count_size, next_count);
+            set_register(&mut st, 1, count_size, next_count);
         }
+        let mut done = false;
+        let mut notify_bus = WriteNotifyBus { bus, cache };
         loop {
             let mut refresh = false;
             let result = execute(
-                regs,
+                &mut st,
                 segments,
                 decoded,
                 operand,
-                bus,
+                &mut notify_bus,
                 &mut refresh,
             );
             work -= 1;
             remaining = if refresh { budget } else { remaining - 1 };
             match result {
-                Err(stop) => return stop,
-                Ok(true) => {
-                    regs.set_ip32(if vm86 { next & 0xffff } else { next });
-                    regs.clear_flag32(RF_FLAG);
+                Err(s) => {
+                    stop = s;
+                    done = true;
                     break;
                 }
-                Ok(false) if remaining == 0 || work == 0 => return Stop::Budget,
+                Ok(true) => {
+                    st.eip = if vm86 { next & 0xffff } else { next };
+                    st.eflags &= !RF_FLAG;
+                    break;
+                }
+                Ok(false) if remaining == 0 || work == 0 => {
+                    stop = Stop::Budget;
+                    done = true;
+                    break;
+                }
                 Ok(false) => {}
             }
         }
+        if done {
+            break;
+        }
     }
-    Stop::Budget
+    st.store(regs);
+    stop
 }
 
 /// Execute one instruction or one REP element. True means IP can advance.
 #[inline(always)]
 fn execute(
-    regs: &mut Regs,
+    regs: &mut CpuState,
     segments: &Segments,
     decoded: instruction::Instruction,
     operand: Option<Address>,
@@ -503,7 +793,7 @@ fn execute(
         } => {
             let port_num = match port {
                 PortOperand::Immediate(imm) => u16::from(imm),
-                PortOperand::Dx => regs.rdx as u16,
+                PortOperand::Dx => regs.gpr[2] as u16,
             };
             let value = register(regs, 0, size);
             *refresh |= bus.port_out(port_num, size, value)?;
@@ -528,7 +818,7 @@ fn execute(
                 segments.linear(segment, si, size, false)?,
                 size,
             )?;
-            let port_num = regs.rdx as u16;
+            let port_num = regs.gpr[2] as u16;
             *refresh |= bus.port_out(port_num, size, value)?;
             let delta = if regs.flags32() & DF_FLAG != 0 {
                 size.bytes().wrapping_neg()
@@ -795,7 +1085,7 @@ fn execute(
 
 #[inline(always)]
 fn memory_address(
-    regs: &Regs,
+    regs: &CpuState,
     segments: &Segments,
     decoded: instruction::Instruction,
     operand: Option<Address>,
@@ -813,14 +1103,14 @@ fn memory_address(
 }
 
 #[inline(always)]
-fn effective_offset(regs: &Regs, address: Address, address32: bool) -> u32 {
+fn effective_offset(regs: &CpuState, address: Address, address32: bool) -> u32 {
     let base = if let Some(index) = address.base {
-        register(regs, index, IoSize::Dword)
+        regs.gpr[(index & 7) as usize]
     } else {
         0
     };
     let index = if let Some(index) = address.index {
-        register(regs, index, IoSize::Dword)
+        regs.gpr[(index & 7) as usize]
     } else {
         0
     };
@@ -915,19 +1205,19 @@ fn read(
 ) -> Result<u32, Stop> {
     match size {
         IoSize::Byte => {
-            let mut b = [0u8; 1];
-            *refresh |= bus.transfer(access, address, &mut b)?;
-            Ok(u32::from(b[0]))
+            let (v, r) = bus.read_u8(access, address)?;
+            *refresh |= r;
+            Ok(u32::from(v))
         }
         IoSize::Word => {
-            let mut b = [0u8; 2];
-            *refresh |= bus.transfer(access, address, &mut b)?;
-            Ok(u32::from(u16::from_le_bytes(b)))
+            let (v, r) = bus.read_u16(access, address)?;
+            *refresh |= r;
+            Ok(u32::from(v))
         }
         IoSize::Dword => {
-            let mut b = [0u8; 4];
-            *refresh |= bus.transfer(access, address, &mut b)?;
-            Ok(u32::from_le_bytes(b))
+            let (v, r) = bus.read_u32(access, address)?;
+            *refresh |= r;
+            Ok(v)
         }
     }
 }
@@ -946,16 +1236,13 @@ fn write(
     }
     match size {
         IoSize::Byte => {
-            let mut b = [value as u8];
-            *refresh |= bus.transfer(Access::Write, address, &mut b)?;
+            *refresh |= bus.write_u8(address, value as u8)?;
         }
         IoSize::Word => {
-            let mut b = (value as u16).to_le_bytes();
-            *refresh |= bus.transfer(Access::Write, address, &mut b)?;
+            *refresh |= bus.write_u16(address, value as u16)?;
         }
         IoSize::Dword => {
-            let mut b = value.to_le_bytes();
-            *refresh |= bus.transfer(Access::Write, address, &mut b)?;
+            *refresh |= bus.write_u32(address, value)?;
         }
     }
     Ok(())
@@ -996,7 +1283,7 @@ fn transfer_guest(
 }
 
 #[inline(always)]
-fn store_value(regs: &Regs, source: StoreSource, size: IoSize) -> u32 {
+fn store_value(regs: &CpuState, source: StoreSource, size: IoSize) -> u32 {
     match source {
         StoreSource::Register(index) => register(regs, index, size),
         StoreSource::Immediate(value) => value,
@@ -1004,37 +1291,16 @@ fn store_value(regs: &Regs, source: StoreSource, size: IoSize) -> u32 {
 }
 
 #[inline(always)]
-fn register(regs: &Regs, index: u8, size: IoSize) -> u32 {
+fn register(regs: &CpuState, index: u8, size: IoSize) -> u32 {
     let (index, shift, mask) = register_view(index, size);
-    let value = match index {
-        0 => regs.rax as u32,
-        1 => regs.rcx as u32,
-        2 => regs.rdx as u32,
-        3 => regs.rbx as u32,
-        4 => regs.frame.rsp as u32,
-        5 => regs.rbp as u32,
-        6 => regs.rsi as u32,
-        _ => regs.rdi as u32,
-    };
-    (value >> shift) & mask
+    (regs.gpr[(index & 7) as usize] >> shift) & mask
 }
 
 #[inline(always)]
-fn set_register(regs: &mut Regs, index: u8, size: IoSize, value: u32) {
+fn set_register(regs: &mut CpuState, index: u8, size: IoSize, value: u32) {
     let (index, shift, mask) = register_view(index, size);
-    let slot = match index {
-        0 => &mut regs.rax,
-        1 => &mut regs.rcx,
-        2 => &mut regs.rdx,
-        3 => &mut regs.rbx,
-        4 => &mut regs.frame.rsp,
-        5 => &mut regs.rbp,
-        6 => &mut regs.rsi,
-        _ => &mut regs.rdi,
-    };
-    let cur = *slot as u32;
-    let next = (cur & !(mask << shift)) | ((value & mask) << shift);
-    *slot = (*slot & !0xffff_ffff) | u64::from(next);
+    let slot = &mut regs.gpr[(index & 7) as usize];
+    *slot = (*slot & !(mask << shift)) | ((value & mask) << shift);
 }
 
 #[inline(always)]

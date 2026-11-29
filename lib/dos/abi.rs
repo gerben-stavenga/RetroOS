@@ -36,7 +36,7 @@ pub const HOST_STACK_PM32_SEL: u16 = (9 << 3) | 4 | 3;
 pub const DOS_DLL_BASE: u32 = 0xBF00_0000;
 /// Per-process private RW stack/state for `DOS.DLL` (`0xBF80_0000..0xBF80_BFFF`).
 pub const DOS_DLL_DATA_BASE: u32 = 0xBF80_0000;
-pub const DOS_DLL_DATA_PAGES: usize = 32;
+pub const DOS_DLL_DATA_PAGES: usize = 40;
 /// LIFO flat stack pointer slot at `[DOS_DLL_DATA_BASE]` (init `0xBF80_4000`).
 pub const DLL_SP_ADDR: u32 = DOS_DLL_DATA_BASE;
 /// Linear address of `LowMem::cdrom_header` (populated by kernel in `setup_ivt`).
@@ -290,6 +290,8 @@ pub const DLL_USER_PF_ENTRY_OFF: u32 = 0x0FE0;
 pub const DLL_USER_PF_CTX_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1D900;
 /// Dedicated Ring-3 stack top for direct `#PF` handler (`0xBF81_F000`, disjoint from `DLL_SP_ADDR`).
 pub const DLL_USER_PF_STACK_TOP: u32 = DOS_DLL_DATA_BASE + 0x1F000;
+/// Persistent Ring-3 decode & segment cache for `dos_user_pf_run` (`0xBF82_0000..0xBF82_6FFF`, 28 KiB).
+pub const DLL_PF_CACHE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x20000;
 /// Userspace 256 KiB VGA planar VRAM (`0xBFF0_0000..0xBFF3_FFFF`) and
 /// `planar::Registers` page (`0xBFF4_0000..0xBFF4_0FFF`).
 pub const VGA_USER_VRAM_BASE: u32 = 0xBFF0_0000;

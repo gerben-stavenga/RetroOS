@@ -8,8 +8,9 @@ use arch_abi::interpreter::{self, Access, SegmentView, Segments, Stop};
 use arch_abi::{IoSize, Regs};
 use dos_abi::{
     BURST_MODE_IO, BURST_MODE_PLANAR, BurstCtx, BurstOp, DLL_BURST_BUF_ADDR, DLL_BURST_CTX_ADDR,
-    DLL_BURST_MAX_OPS, DLL_USER_PF_CTX_ADDR, FAST_FILE_MAP_BASE, LOWMEM_VM86_RESUME_ADDR,
-    ROM_SEL, ROM_VM86_RESUME_OFF, USER_CS, USER_DS, VGA_USER_REGS_BASE, VGA_USER_VRAM_BASE,
+    DLL_BURST_MAX_OPS, DLL_PF_CACHE_ADDR, DLL_USER_PF_CTX_ADDR, FAST_FILE_MAP_BASE,
+    LOWMEM_VM86_RESUME_ADDR, ROM_SEL, ROM_VM86_RESUME_OFF, USER_CS, USER_DS, VGA_USER_REGS_BASE,
+    VGA_USER_VRAM_BASE,
 };
 
 use crate::{SYS_SIGRETURN, ldt_read_sel, os_syscall3};
@@ -354,7 +355,34 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     let orig_ecx = regs.rcx as u32;
     let orig_edi = regs.rdi as u32;
     let orig_esi = regs.rsi as u32;
-    let segments = build_segments(&regs);
+
+    #[repr(C)]
+    struct PfCache {
+        decode: interpreter::DecodeCache,
+        seg_valid: u32,
+        seg_vm86: u32,
+        seg_sels: [u16; 6],
+        segments: Segments,
+    }
+    const _: () = assert!(core::mem::size_of::<PfCache>() <= 28 * 1024);
+
+    let pf_cache = unsafe { &mut *(DLL_PF_CACHE_ADDR as *mut PfCache) };
+    let cur_vm86 = u32::from(regs.flags32() & VM_FLAG != 0);
+    let cur_sels = [
+        regs.es as u16,
+        regs.code_seg(),
+        regs.stack_seg(),
+        regs.ds as u16,
+        regs.fs as u16,
+        regs.gs as u16,
+    ];
+    if pf_cache.seg_valid == 0 || pf_cache.seg_vm86 != cur_vm86 || pf_cache.seg_sels != cur_sels {
+        pf_cache.segments = build_segments(&regs);
+        pf_cache.seg_sels = cur_sels;
+        pf_cache.seg_vm86 = cur_vm86;
+        pf_cache.seg_valid = 1;
+    }
+    let segments = &pf_cache.segments;
     let planes = planar::Memory::from_bytes(unsafe {
         core::slice::from_raw_parts(
             VGA_USER_VRAM_BASE as *const core::sync::atomic::AtomicU8,
@@ -379,6 +407,87 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
         single_plane: Option<usize>,
     }
     impl<'a> interpreter::Bus for PfBus<'a> {
+        #[inline(always)]
+        fn fetch_u64(&mut self, address: u32) -> Option<u64> {
+            let end = u64::from(address) + 8;
+            if end > FAST_FILE_MAP_BASE as u64 || (end > 0xA0000 && address < 0xB0000) {
+                return None;
+            }
+            Some(unsafe { core::ptr::read_unaligned(address as *const u64) })
+        }
+
+        #[inline(always)]
+        fn read_u8(&mut self, access: Access, address: u64) -> Result<(u8, bool), Stop> {
+            if address < 0xA0000 || (address >= 0xB0000 && address < FAST_FILE_MAP_BASE as u64) {
+                return Ok((unsafe { *(address as u32 as *const u8) }, false));
+            }
+            let mut b = [0u8; 1];
+            let r = self.transfer(access, address, &mut b)?;
+            Ok((b[0], r))
+        }
+
+        #[inline(always)]
+        fn read_u16(&mut self, access: Access, address: u64) -> Result<(u16, bool), Stop> {
+            if address + 2 <= 0xA0000 || (address >= 0xB0000 && address + 2 <= FAST_FILE_MAP_BASE as u64) {
+                return Ok((unsafe { core::ptr::read_unaligned(address as u32 as *const u16) }, false));
+            }
+            let mut b = [0u8; 2];
+            let r = self.transfer(access, address, &mut b)?;
+            Ok((u16::from_le_bytes(b), r))
+        }
+
+        #[inline(always)]
+        fn read_u32(&mut self, access: Access, address: u64) -> Result<(u32, bool), Stop> {
+            if address + 4 <= 0xA0000 || (address >= 0xB0000 && address + 4 <= FAST_FILE_MAP_BASE as u64) {
+                return Ok((unsafe { core::ptr::read_unaligned(address as u32 as *const u32) }, false));
+            }
+            let mut b = [0u8; 4];
+            let r = self.transfer(access, address, &mut b)?;
+            Ok((u32::from_le_bytes(b), r))
+        }
+
+        #[inline(always)]
+        fn write_u8(&mut self, address: u64, value: u8) -> Result<bool, Stop> {
+            if (0xA0000..0xB0000).contains(&address) {
+                let offset = (address - 0xA0000) as usize;
+                if let Some(plane) = self.single_plane {
+                    self.planes.put((offset << 2) | plane, value);
+                    return Ok(true);
+                }
+                if let Some(write) = self.sequential {
+                    write.write(self.planes, offset, 1, |_| value);
+                    return Ok(true);
+                }
+                self.vga_regs.write(self.planes, offset, value);
+                return Ok(true);
+            }
+            if address < 0xA0000 || (address >= 0xB0000 && address < FAST_FILE_MAP_BASE as u64) {
+                unsafe { *(address as u32 as *mut u8) = value; }
+                return Ok(false);
+            }
+            Err(Stop::Unsupported)
+        }
+
+        #[inline(always)]
+        fn write_u16(&mut self, address: u64, value: u16) -> Result<bool, Stop> {
+            if address + 2 <= 0xA0000 || (address >= 0xB0000 && address + 2 <= FAST_FILE_MAP_BASE as u64) {
+                unsafe { core::ptr::write_unaligned(address as u32 as *mut u16, value); }
+                return Ok(false);
+            }
+            let mut b = value.to_le_bytes();
+            self.transfer(Access::Write, address, &mut b)
+        }
+
+        #[inline(always)]
+        fn write_u32(&mut self, address: u64, value: u32) -> Result<bool, Stop> {
+            if address + 4 <= 0xA0000 || (address >= 0xB0000 && address + 4 <= FAST_FILE_MAP_BASE as u64) {
+                unsafe { core::ptr::write_unaligned(address as u32 as *mut u32, value); }
+                return Ok(false);
+            }
+            let mut b = value.to_le_bytes();
+            self.transfer(Access::Write, address, &mut b)
+        }
+
         #[inline(always)]
         fn transfer(&mut self, access: Access, address: u64, bytes: &mut [u8]) -> Result<bool, Stop> {
             const AP_START: u64 = 0xA0000;
@@ -472,7 +581,14 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     };
     const PF_MAX_WORK: usize = 2048;
 
-    let _stop = interpreter::run_bus(&mut regs, &segments, LOOKAHEAD, PF_MAX_WORK, &mut bus);
+    let _stop = interpreter::run_bus_cached(
+        &mut regs,
+        segments,
+        LOOKAHEAD,
+        PF_MAX_WORK,
+        &mut bus,
+        &mut pf_cache.decode,
+    );
 
     let unchanged = !handled_out
         && regs.ip32() == orig_ip
