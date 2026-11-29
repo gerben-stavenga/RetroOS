@@ -319,14 +319,42 @@ impl Registers {
             for p in 0..4 { if out[p] != cur[p] { memory.put(layout.index(p, offset), out[p]); } }
         }
     }
-    /// Register selection and sequential map-mask writes cannot remap VRAM.
+    /// Register selection, sequential map-mask writes, and non-remapping
+    /// Graphics Controller writes (`0x3CE`/`0x3CF`, excluding `GC[6]` and
+    /// `GC[5]` shift/odd-even mode changes) cannot remap VRAM.
     pub fn mask_out(&self, port: u16, value: u16, word: bool) -> bool {
+        let gc_write = |idx: u8, data: u8| -> bool {
+            let idx = idx & 15;
+            match idx {
+                0..=4 | 7..=8 => {
+                    self.gc.set(idx as usize, data);
+                    true
+                }
+                5 if (data ^ self.gc.get(5)) & 0x70 == 0 => {
+                    self.gc.set(5, data);
+                    true
+                }
+                _ => false,
+            }
+        };
         match (port, word) {
             (0x3c4, false) => self.seq_index.set(value as u8),
             (0x3c4, true) if value & 31 == 2 && self.seq.get(4) & 12 == 4 => {
                 self.seq_index.set(value as u8); self.seq.set(2, (value >> 8) as u8);
             }
             (0x3c5, false) if self.seq_index.get() & 31 == 2 && self.seq.get(4) & 12 == 4 => self.seq.set(2, value as u8),
+            (0x3ce, false) => self.gc_index.set(value as u8),
+            (0x3ce, true) => {
+                if !gc_write(value as u8, (value >> 8) as u8) {
+                    return false;
+                }
+                self.gc_index.set(value as u8);
+            }
+            (0x3cf, false) => {
+                if !gc_write(self.gc_index.get(), value as u8) {
+                    return false;
+                }
+            }
             _ => return false,
         }
         true
@@ -346,7 +374,7 @@ impl Registers {
         dst.latches.write(self.latches.read());
         dst.latches_valid.set(self.latches_valid.get());
     }
-    /// Pull updated planar read latches and sequencer map-mask back from a shared buffer.
+    /// Pull updated planar read latches, sequencer map-mask, and GC state back from a shared buffer.
     pub fn sync_latches_from_page(&self, page: &[core::sync::atomic::AtomicU8]) {
         assert!(page.len() >= core::mem::size_of::<Self>());
         assert_eq!((page.as_ptr() as usize) % core::mem::align_of::<Self>(), 0);
@@ -355,6 +383,8 @@ impl Registers {
         self.latches_valid.set(src.latches_valid.get());
         self.seq_index.set(src.seq_index.get());
         self.seq.set(2, src.seq.get(2));
+        self.gc_index.set(src.gc_index.get());
+        self.gc.write(src.gc.read());
     }
 }
 const _: () = assert!(core::mem::size_of::<Registers>() == 4096);

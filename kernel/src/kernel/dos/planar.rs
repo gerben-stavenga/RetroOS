@@ -15,7 +15,7 @@ const fn user_pf_cfg() -> (u32, u32, u32, u32, u32, u32) {
         dos_abi::DLL_USER_PF_STACK_TOP,
         0xA0000,
         0xB0000,
-        (0x03C4 << 16) | 0x03C5,
+        (0x03C4 << 16) | 0x03CF,
     )
 }
 
