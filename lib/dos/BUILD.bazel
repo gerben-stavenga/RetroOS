@@ -33,6 +33,7 @@ rust_binary(
     deps = [":dos_abi", "//arch-abi", "//lib:planar"],
     compile_data = [":dos_dll_ld"],
     rustc_flags = [
+        "-Copt-level=2",
         "-Cpanic=abort",
         "-Crelocation-model=static",
         "-Clink-self-contained=+linker",
