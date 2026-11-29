@@ -2055,20 +2055,8 @@ fn event_loop<A: crate::Core>(
             let old_endpoint = thread.window_endpoint();
             event_dispatch.finish(machine);
             stats.after_dispatch(machine);
-            let device_access = if matches!(&thread.personality, thread::Personality::Dos(_)) {
-                match kevent {
-                    crate::KernelEvent::PageFault { .. }
-                    | crate::KernelEvent::In { port: 0x3C7..=0x3C9 | 0x3DA, .. }
-                    | crate::KernelEvent::Out { port: 0x3C7..=0x3C9 | 0x324 | 0x327 | 0x344 | 0x347 | 0x364 | 0x367, .. } => true,
-                    crate::KernelEvent::Outs { .. } => matches!(
-                        ctx.regs.rdx as u16,
-                        0x3C7..=0x3C9 | 0x324 | 0x327 | 0x344 | 0x347 | 0x364 | 0x367
-                    ),
-                    _ => false,
-                }
-            } else {
-                false
-            };
+            let device_access = matches!(&thread.personality, thread::Personality::Dos(_))
+                && matches!(kevent, crate::KernelEvent::PageFault { .. });
             if (clock_read || device_access) && !peers_pending && matches!(action, thread::KernelAction::Done)
                 && matches!(thread.kernel.state, thread::ThreadState::Ready | thread::ThreadState::Running)
                 && loan_deadline.is_some_and(|end| machine.now() < end)
