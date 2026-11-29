@@ -608,6 +608,53 @@ fn step_slow(
         Operation::JumpNear { displacement } => {
             branch_disp = Some(displacement);
         }
+        Operation::CallNear { displacement } => {
+            if decoded.operand32 != code.default32 {
+                return Err(Stop::Unsupported);
+            }
+            let target = next.checked_add_signed(displacement).ok_or(Stop::Unsupported)?;
+            if !code.default32 && target > 0xffff {
+                return Err(Stop::Unsupported);
+            }
+            if code.bytes_remaining(target).is_none() {
+                return Err(Stop::SegmentLimit);
+            }
+            let op_size = if decoded.operand32 { IoSize::Dword } else { IoSize::Word };
+            let sp_size = if segments.get(Segment::Ss)?.default32 { IoSize::Dword } else { IoSize::Word };
+            let new_sp = register(st, 4, sp_size).wrapping_sub(op_size.bytes());
+            let lin = segments.linear(Segment::Ss, new_sp, op_size, true)?;
+            let mut refresh = false;
+            write(bus, &mut refresh, lin, op_size, next)?;
+            set_register(st, 4, sp_size, new_sp);
+            *work -= 1;
+            *remaining = if refresh { budget } else { *remaining - 1 };
+            st.eip = if vm86 { target & 0xffff } else { target };
+            st.eflags &= !RF_FLAG;
+            return Ok(());
+        }
+        Operation::RetNear { pop_bytes } => {
+            if decoded.operand32 != code.default32 {
+                return Err(Stop::Unsupported);
+            }
+            let op_size = if decoded.operand32 { IoSize::Dword } else { IoSize::Word };
+            let sp_size = if segments.get(Segment::Ss)?.default32 { IoSize::Dword } else { IoSize::Word };
+            let old_sp = register(st, 4, sp_size);
+            let lin = segments.linear(Segment::Ss, old_sp, op_size, false)?;
+            let mut refresh = false;
+            let target = read(bus, &mut refresh, Access::Read { destination: None }, lin, op_size)?;
+            if !code.default32 && target > 0xffff {
+                return Err(Stop::Unsupported);
+            }
+            if code.bytes_remaining(target).is_none() {
+                return Err(Stop::SegmentLimit);
+            }
+            set_register(st, 4, sp_size, old_sp.wrapping_add(op_size.bytes()).wrapping_add(u32::from(pop_bytes)));
+            *work -= 1;
+            *remaining = if refresh { budget } else { *remaining - 1 };
+            st.eip = if vm86 { target & 0xffff } else { target };
+            st.eflags &= !RF_FLAG;
+            return Ok(());
+        }
         Operation::Loop { kind, displacement } => {
             let count_size = if decoded.address32 {
                 IoSize::Dword
@@ -1390,6 +1437,22 @@ fn execute(
         | Operation::JumpShort { .. }
         | Operation::JumpNear { .. }
         | Operation::Loop { .. } => {}
+        Operation::PushReg { register: reg, size } => {
+            let sp_size = if segments.get(Segment::Ss)?.default32 { IoSize::Dword } else { IoSize::Word };
+            let val = register(regs, reg, size);
+            let new_sp = register(regs, 4, sp_size).wrapping_sub(size.bytes());
+            let lin = segments.linear(Segment::Ss, new_sp, size, true)?;
+            write(bus, refresh, lin, size, val)?;
+            set_register(regs, 4, sp_size, new_sp);
+        }
+        Operation::PopReg { register: reg, size } => {
+            let sp_size = if segments.get(Segment::Ss)?.default32 { IoSize::Dword } else { IoSize::Word };
+            let old_sp = register(regs, 4, sp_size);
+            let lin = segments.linear(Segment::Ss, old_sp, size, false)?;
+            let val = read(bus, refresh, Access::Read { destination: None }, lin, size)?;
+            set_register(regs, 4, sp_size, old_sp.wrapping_add(size.bytes()));
+            set_register(regs, reg, size, val);
+        }
         Operation::Port {
             port,
             size,

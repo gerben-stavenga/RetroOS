@@ -160,6 +160,20 @@ pub enum Operation {
     JumpNear {
         displacement: i32,
     },
+    CallNear {
+        displacement: i32,
+    },
+    RetNear {
+        pop_bytes: u16,
+    },
+    PushReg {
+        register: u8,
+        size: IoSize,
+    },
+    PopReg {
+        register: u8,
+        size: IoSize,
+    },
     Loop {
         /// `0` = LOOPNE (E0), `1` = LOOPE (E1), `2` = LOOP (E2), `3` = JCXZ/JECXZ (E3).
         kind: u8,
@@ -493,6 +507,24 @@ fn decode_inner<const ADDRESS: bool, F: ByteSource>(
             kind: opcode & 3,
             displacement: bytes.byte()? as i8,
         },
+        0x50..=0x57 if ADDRESS => PushReg {
+            register: opcode & 7,
+            size: wide,
+        },
+        0x58..=0x5f if ADDRESS => PopReg {
+            register: opcode & 7,
+            size: wide,
+        },
+        0xc2 if ADDRESS => RetNear {
+            pop_bytes: bytes.immediate(IoSize::Word)? as u16,
+        },
+        0xc3 if ADDRESS => RetNear { pop_bytes: 0 },
+        0xe8 if ADDRESS => {
+            let raw = bytes.displacement::<ADDRESS>(Some(wide))?;
+            CallNear {
+                displacement: if operand32 { raw as i32 } else { i32::from(raw as i16) },
+            }
+        }
         0xe9 if ADDRESS => {
             let raw = bytes.displacement::<ADDRESS>(Some(wide))?;
             JumpNear {
