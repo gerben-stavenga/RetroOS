@@ -11,39 +11,6 @@ pub const USER_INT_LDT_IDX: usize = 7;
 pub const USER_INT_SEL: u16 = ((USER_INT_LDT_IDX as u16) << 3) | 4 | 3;
 pub const USER_INT_VEC_START: u8 = 0x14;
 pub const USER_INT_VEC_END: u8 = 0xDF;
-/// Ring-0 DPL=3 software interrupt vector that resumes a Ring-0-reflected
-/// user fault frame (`UserPfContext`) in-place (0 kernel round-trips, 0 KVM
-/// VM exits, OS-agnostic). `EAX == 0` commits updated user GP/SP/IP/status
-/// flags; `EAX != 0` declines and bubbles the original `#PF` to the kernel.
-pub const RESUME_USER_FRAME_VECTOR: u8 = 0xDE;
-/// Ring-0 DPL=3 software interrupt vector that toggles between 16-bit
-/// protected mode and VM86 mode in-place inside the arch trap handler
-/// (0 kernel round-trips, 0 KVM VM exits, OS-agnostic).
-pub const TOGGLE_VM86_VECTOR: u8 = 0xDF;
-
-/// Fixed Ring-0 ↔ Ring-3 user-handled `#PF` register context.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct UserPfContext {
-    pub eax: u32,
-    pub ebx: u32,
-    pub ecx: u32,
-    pub edx: u32,
-    pub esi: u32,
-    pub edi: u32,
-    pub ebp: u32,
-    pub esp: u32,
-    pub eip: u32,
-    pub eflags: u32,
-    pub cs: u16,
-    pub ss: u16,
-    pub ds: u16,
-    pub es: u16,
-    pub fs: u16,
-    pub gs: u16,
-    pub fault_addr: u32,
-    pub err_code: u32,
-}
 pub const EXIT_PORT: u16 = 0xf4;
 pub const PANIC_PORT: u16 = 0xf5;
 pub const COUNTS_PHYSICAL: u64 = 0x3000_0000;

@@ -5,7 +5,7 @@
 
 use arch_abi::eflags::VM_FLAG;
 use arch_abi::interpreter::{self, Access, SegmentView, Segments, Stop};
-use arch_abi::vm::UserPfContext;
+use arch_abi::entry::UserTrapFrame;
 use arch_abi::{IoSize, Regs};
 use dos_abi::{
     BURST_MODE_IO, BURST_MODE_PLANAR, BurstCtx, BurstOp, DLL_BURST_BUF_ADDR, DLL_BURST_CTX_ADDR,
@@ -190,16 +190,15 @@ pub(crate) extern "C" fn dos_burst_run() -> ! {
 /// to the guest via `INT 0xDE` (`RESUME_USER_FRAME_VECTOR`, 0 KVM exits).
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn dos_user_pf_run() -> ! {
-    let ctx_ptr = DLL_USER_PF_CTX_ADDR as *mut UserPfContext;
-    let mut ctx = unsafe { core::ptr::read_volatile(ctx_ptr) };
+    let frame = unsafe { &mut *(DLL_USER_PF_CTX_ADDR as *mut UserTrapFrame) };
     let vga_regs = unsafe { &*(VGA_USER_REGS_BASE as *const planar::Registers) };
 
     // Fast Ring-3 OUT reflection (`fault_addr = 0xFFFF_0000 | port`, `err_code = size`).
-    if ctx.fault_addr >= 0xFFFF_0000 {
-        let port = (ctx.fault_addr & 0xFFFF) as u16;
-        let ok = match ctx.err_code {
-            1 => vga_regs.mask_out(port, ctx.eax as u16, false),
-            2 => vga_regs.mask_out(port, ctx.eax as u16, true),
+    if frame.fault_addr >= 0xFFFF_0000 {
+        let port = (frame.fault_addr & 0xFFFF) as u16;
+        let ok = match frame.err_code {
+            1 => vga_regs.mask_out(port, frame.regs.rax as u16, false),
+            2 => vga_regs.mask_out(port, frame.regs.rax as u16, true),
             _ => false,
         };
         let declined: u32 = if ok { 0 } else { 1 };
@@ -208,26 +207,11 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
         }
     }
 
-    let mut regs = Regs::empty();
-    regs.rax = ctx.eax as u64;
-    regs.rbx = ctx.ebx as u64;
-    regs.rcx = ctx.ecx as u64;
-    regs.rdx = ctx.edx as u64;
-    regs.rsi = ctx.esi as u64;
-    regs.rdi = ctx.edi as u64;
-    regs.rbp = ctx.ebp as u64;
-    regs.frame.rsp = ctx.esp as u64;
-    regs.frame.rip = ctx.eip as u64;
-    regs.frame.rflags = ctx.eflags as u64;
-    regs.frame.cs = ctx.cs as u64;
-    regs.frame.ss = ctx.ss as u64;
-    regs.ds = ctx.ds as u64;
-    regs.es = ctx.es as u64;
-    regs.fs = ctx.fs as u64;
-    regs.gs = ctx.gs as u64;
-
-    let orig_ip = ctx.eip;
-    let segments = build_segments(&regs);
+    let orig_ip = frame.regs.ip32();
+    let orig_ecx = frame.regs.rcx as u32;
+    let orig_edi = frame.regs.rdi as u32;
+    let orig_esi = frame.regs.rsi as u32;
+    let segments = build_segments(&frame.regs);
     let planes = planar::Memory::from_bytes(unsafe {
         core::slice::from_raw_parts(
             VGA_USER_VRAM_BASE as *const core::sync::atomic::AtomicU8,
@@ -318,28 +302,13 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     };
     const PF_MAX_WORK: usize = 2048;
 
-    let _stop = interpreter::run_bus(&mut regs, &segments, LOOKAHEAD, PF_MAX_WORK, &mut bus);
+    let _stop = interpreter::run_bus(&mut frame.regs, &segments, LOOKAHEAD, PF_MAX_WORK, &mut bus);
 
-    let unchanged = regs.frame.rip as u32 == orig_ip
-        && regs.rcx as u32 == ctx.ecx
-        && regs.rdi as u32 == ctx.edi
-        && regs.rsi as u32 == ctx.esi;
-    let declined: u32 = if unchanged {
-        1
-    } else {
-        ctx.eax = regs.rax as u32;
-        ctx.ebx = regs.rbx as u32;
-        ctx.ecx = regs.rcx as u32;
-        ctx.edx = regs.rdx as u32;
-        ctx.esi = regs.rsi as u32;
-        ctx.edi = regs.rdi as u32;
-        ctx.ebp = regs.rbp as u32;
-        ctx.esp = regs.frame.rsp as u32;
-        ctx.eip = regs.frame.rip as u32;
-        ctx.eflags = regs.frame.rflags as u32;
-        unsafe { core::ptr::write_volatile(ctx_ptr, ctx) };
-        0
-    };
+    let unchanged = frame.regs.ip32() == orig_ip
+        && frame.regs.rcx as u32 == orig_ecx
+        && frame.regs.rdi as u32 == orig_edi
+        && frame.regs.rsi as u32 == orig_esi;
+    let declined: u32 = if unchanged { 1 } else { 0 };
     unsafe {
         core::arch::asm!(
             "int 0xDE",

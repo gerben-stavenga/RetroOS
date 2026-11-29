@@ -595,7 +595,7 @@ pub fn execute(core: &mut crate::Interp, max_time: core::time::Duration) -> Kern
                     }
                     MonitorResult::Event(KernelEvent::Fault) => {} // genuine #GP
                     MonitorResult::Event(KernelEvent::SoftInt(v))
-                        if v == arch_abi::vm::TOGGLE_VM86_VECTOR
+                        if v == arch_abi::entry::TOGGLE_VM86_VECTOR
                             && try_toggle_vm86(&mut vcpu.regs) =>
                     {
                         continue;
@@ -614,7 +614,7 @@ pub fn execute(core: &mut crate::Interp, max_time: core::time::Duration) -> Kern
             // error code (the faulting selector for #NP/#GP — what a DPMI host
             // needs to demand-load the right overlay segment).
             if is_int {
-                if n == arch_abi::vm::TOGGLE_VM86_VECTOR && try_toggle_vm86(&mut vcpu.regs) {
+                if n == arch_abi::entry::TOGGLE_VM86_VECTOR && try_toggle_vm86(&mut vcpu.regs) {
                     continue;
                 }
                 return KernelEvent::SoftInt(n);

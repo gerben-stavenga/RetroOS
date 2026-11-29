@@ -476,7 +476,7 @@ pub(crate) fn guest_trap(regs: &mut Regs) -> Outcome {
                 // VME pending-interrupt condition held at fault time.
                 MonitorResult::Event(KE::Fault) if pending_virtual_irq => KE::Irq,
                 MonitorResult::Event(KE::SoftInt(v))
-                    if v == arch_abi::vm::TOGGLE_VM86_VECTOR && try_toggle_vm86(regs) =>
+                    if v == arch_abi::entry::TOGGLE_VM86_VECTOR && try_toggle_vm86(regs) =>
                 {
                     return Outcome::Resume;
                 }
@@ -502,18 +502,18 @@ pub(crate) fn guest_trap(regs: &mut Regs) -> Outcome {
                 KE::PageFault { addr }
             }
         }
-        v if v == u64::from(arch_abi::vm::RESUME_USER_FRAME_VECTOR) => {
+        v if v == u64::from(arch_abi::entry::RESUME_USER_FRAME_VECTOR) => {
             match try_resume_user_frame(regs) {
                 UserFrameResume::Resumed => return Outcome::Resume,
                 UserFrameResume::Declined(event) => event,
-                UserFrameResume::NotActive => KE::SoftInt(arch_abi::vm::RESUME_USER_FRAME_VECTOR),
+                UserFrameResume::NotActive => KE::SoftInt(arch_abi::entry::RESUME_USER_FRAME_VECTOR),
             }
         }
-        v if v == u64::from(arch_abi::vm::TOGGLE_VM86_VECTOR) => {
+        v if v == u64::from(arch_abi::entry::TOGGLE_VM86_VECTOR) => {
             if try_toggle_vm86(regs) {
                 return Outcome::Resume;
             }
-            KE::SoftInt(arch_abi::vm::TOGGLE_VM86_VECTOR)
+            KE::SoftInt(arch_abi::entry::TOGGLE_VM86_VECTOR)
         }
         // Vectors 3/4 (#BP/#OF) are only reachable from user INT3/INTO, so
         // they're soft ints. Other n<=0x13 are genuine CPU exceptions.
@@ -656,30 +656,15 @@ fn reflect_to_user(regs: &mut Regs, orig_event: KE, fault_addr: u32, err_code: u
     {
         return false;
     }
-    let ctx = arch_abi::vm::UserPfContext {
-        eax: regs.rax as u32,
-        ebx: regs.rbx as u32,
-        ecx: regs.rcx as u32,
-        edx: regs.rdx as u32,
-        esi: regs.rsi as u32,
-        edi: regs.rdi as u32,
-        ebp: regs.rbp as u32,
-        esp: regs.sp32(),
-        eip: regs.ip32(),
-        eflags: regs.flags32(),
-        cs: regs.code_seg(),
-        ss: regs.stack_seg(),
-        ds: regs.ds as u16,
-        es: regs.es as u16,
-        fs: regs.fs as u16,
-        gs: regs.gs as u16,
+    let frame = arch_abi::entry::UserTrapFrame {
+        regs: *regs,
         fault_addr,
         err_code,
     };
     if !crate::vcpu::copy_user_bytes(
         u64::from(ctx_va),
-        (&ctx as *const arch_abi::vm::UserPfContext).cast_mut().cast(),
-        core::mem::size_of::<arch_abi::vm::UserPfContext>(),
+        (&frame as *const arch_abi::entry::UserTrapFrame).cast_mut().cast(),
+        core::mem::size_of::<arch_abi::entry::UserTrapFrame>(),
         true,
     ) {
         return false;
@@ -743,27 +728,27 @@ fn try_resume_user_frame(regs: &mut Regs) -> UserFrameResume {
         *regs = saved;
         return UserFrameResume::Declined(orig_event);
     };
-    let mut ctx = core::mem::MaybeUninit::<arch_abi::vm::UserPfContext>::uninit();
+    let mut frame = core::mem::MaybeUninit::<arch_abi::entry::UserTrapFrame>::uninit();
     if !crate::vcpu::copy_user_bytes(
         u64::from(ctx_va),
-        ctx.as_mut_ptr().cast(),
-        core::mem::size_of::<arch_abi::vm::UserPfContext>(),
+        frame.as_mut_ptr().cast(),
+        core::mem::size_of::<arch_abi::entry::UserTrapFrame>(),
         false,
     ) {
         *regs = saved;
         return UserFrameResume::Declined(orig_event);
     }
     let vip = regs.flags32() & eflags::VIP_FLAG;
-    let ctx = unsafe { ctx.assume_init() };
-    saved.rax = (saved.rax & !0xFFFF_FFFF) | u64::from(ctx.eax);
-    saved.rbx = (saved.rbx & !0xFFFF_FFFF) | u64::from(ctx.ebx);
-    saved.rcx = (saved.rcx & !0xFFFF_FFFF) | u64::from(ctx.ecx);
-    saved.rdx = (saved.rdx & !0xFFFF_FFFF) | u64::from(ctx.edx);
-    saved.rsi = (saved.rsi & !0xFFFF_FFFF) | u64::from(ctx.esi);
-    saved.rdi = (saved.rdi & !0xFFFF_FFFF) | u64::from(ctx.edi);
-    saved.rbp = (saved.rbp & !0xFFFF_FFFF) | u64::from(ctx.ebp);
-    saved.set_sp32(ctx.esp);
-    saved.set_ip32(ctx.eip);
+    let user = unsafe { frame.assume_init() }.regs;
+    saved.rax = (saved.rax & !0xFFFF_FFFF) | (user.rax & 0xFFFF_FFFF);
+    saved.rbx = (saved.rbx & !0xFFFF_FFFF) | (user.rbx & 0xFFFF_FFFF);
+    saved.rcx = (saved.rcx & !0xFFFF_FFFF) | (user.rcx & 0xFFFF_FFFF);
+    saved.rdx = (saved.rdx & !0xFFFF_FFFF) | (user.rdx & 0xFFFF_FFFF);
+    saved.rsi = (saved.rsi & !0xFFFF_FFFF) | (user.rsi & 0xFFFF_FFFF);
+    saved.rdi = (saved.rdi & !0xFFFF_FFFF) | (user.rdi & 0xFFFF_FFFF);
+    saved.rbp = (saved.rbp & !0xFFFF_FFFF) | (user.rbp & 0xFFFF_FFFF);
+    saved.set_sp32(user.sp32());
+    saved.set_ip32(user.ip32());
     const USER_STATUS_FLAGS: u32 = eflags::CF_FLAG
         | eflags::PF_FLAG
         | eflags::AF_FLAG
@@ -772,7 +757,7 @@ fn try_resume_user_frame(regs: &mut Regs) -> UserFrameResume {
         | eflags::DF_FLAG
         | eflags::OF_FLAG;
     let new_flags = (saved.flags32() & !(USER_STATUS_FLAGS | eflags::RF_FLAG))
-        | (ctx.eflags & USER_STATUS_FLAGS)
+        | (user.flags32() & USER_STATUS_FLAGS)
         | vip;
     saved.set_flags32(new_flags);
     *regs = saved;

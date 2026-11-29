@@ -32,7 +32,7 @@ struct Tls {
 const INT_REDIR_INIT: [u8; 32] = {
     let mut a = [0u8; 32];
     a[0x31 / 8] |= 1 << (0x31 % 8);
-    let toggle = arch_abi::vm::TOGGLE_VM86_VECTOR as usize;
+    let toggle = arch_abi::entry::TOGGLE_VM86_VECTOR as usize;
     a[toggle / 8] |= 1 << (toggle % 8);
     a
 };

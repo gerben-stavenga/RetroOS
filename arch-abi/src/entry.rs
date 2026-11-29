@@ -310,3 +310,23 @@ const _: () = {
     assert!(core::mem::offset_of!(KernelCall, rdx) == 24);
     assert!(core::mem::offset_of!(KernelCall, rdi) == 40);
 };
+
+/// Ring-0 DPL=3 software interrupt vector that resumes a Ring-0-reflected
+/// user fault frame (`UserTrapFrame`) in-place (0 kernel round-trips, 0 KVM
+/// VM exits, OS-agnostic). `EAX == 0` commits updated user GP/SP/IP/status
+/// flags; `EAX != 0` declines and bubbles the original fault to the kernel.
+pub const RESUME_USER_FRAME_VECTOR: u8 = 0xDE;
+
+/// Ring-0 DPL=3 software interrupt vector that toggles between 16-bit
+/// protected mode and VM86 mode in-place inside the arch trap handler
+/// (0 kernel round-trips, 0 KVM VM exits, OS-agnostic).
+pub const TOGGLE_VM86_VECTOR: u8 = 0xDF;
+
+/// Ring-0 ↔ Ring-3 handoff frame for reflected user `#PF` / `OUT` traps.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct UserTrapFrame {
+    pub regs: crate::Regs,
+    pub fault_addr: u32,
+    pub err_code: u32,
+}

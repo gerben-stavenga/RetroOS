@@ -291,7 +291,7 @@ unsafe fn setup_vm86_bitmaps(tss: *mut Tss) {
         // (Ring-0 PM <-> VM86 toggle) trap to the monitor; all other vectors
         // reflect directly through the real-mode IVT.
         (*tss).int_redir[(0x31 / 8) as usize] |= 1 << (0x31 % 8);
-        let toggle = arch_abi::vm::TOGGLE_VM86_VECTOR as usize;
+        let toggle = arch_abi::entry::TOGGLE_VM86_VECTOR as usize;
         (*tss).int_redir[toggle / 8] |= 1 << (toggle % 8);
     }
 }
@@ -487,8 +487,8 @@ pub fn setup_descriptor_tables(arch_stack_top: u32) {
         if crate::smp::current_core_id() == 0 {
             let user_start = arch_abi::vm::USER_INT_VEC_START as usize;
             let user_end = arch_abi::vm::USER_INT_VEC_END as usize;
-            let resume_vec = arch_abi::vm::RESUME_USER_FRAME_VECTOR as usize;
-            let toggle_vec = arch_abi::vm::TOGGLE_VM86_VECTOR as usize;
+            let resume_vec = arch_abi::entry::RESUME_USER_FRAME_VECTOR as usize;
+            let toggle_vec = arch_abi::entry::TOGGLE_VM86_VECTOR as usize;
             let vector_base_32 = int_vector.as_ptr() as u32;
             for i in 0..256 {
                 let is_user_trap = ((user_start..user_end).contains(&i)
