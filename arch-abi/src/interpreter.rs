@@ -85,6 +85,7 @@ impl SegmentView {
         }
     }
 
+    #[inline(always)]
     fn bytes_remaining(self, offset: u32) -> Option<u64> {
         if offset < self.first {
             return None;
@@ -126,10 +127,12 @@ impl Segments {
         }
     }
 
+    #[inline(always)]
     fn get(&self, segment: Segment) -> Result<SegmentView, Stop> {
         self.entries[segment as usize].ok_or(Stop::SegmentLimit)
     }
 
+    #[inline(always)]
     fn linear(
         &self,
         segment: Segment,
@@ -204,6 +207,33 @@ pub fn run_segmented(
     })
 }
 
+/// Memory and port-output bus for `run_bus`. Returning `Ok(true)` refreshes the
+/// lookahead budget after the instruction or REP element completes.
+pub trait Bus {
+    fn transfer(&mut self, access: Access, address: u64, bytes: &mut [u8]) -> Result<bool, Stop>;
+    fn port_out(&mut self, port: u16, size: IoSize, value: u32) -> Result<bool, Stop>;
+}
+
+struct ClosureBus<T, P> {
+    transfer: T,
+    port_out: P,
+}
+
+impl<T, P> Bus for ClosureBus<T, P>
+where
+    T: FnMut(Access, u64, &mut [u8]) -> Result<bool, Stop>,
+    P: FnMut(u16, IoSize, u32) -> Result<bool, Stop>,
+{
+    #[inline(always)]
+    fn transfer(&mut self, access: Access, address: u64, bytes: &mut [u8]) -> Result<bool, Stop> {
+        (self.transfer)(access, address, bytes)
+    }
+    #[inline(always)]
+    fn port_out(&mut self, port: u16, size: IoSize, value: u32) -> Result<bool, Stop> {
+        (self.port_out)(port, size, value)
+    }
+}
+
 /// Run with the active x86 segment views plus a port-output sink (`OUT`/`OUTS`).
 /// Returning `Ok(true)` from `transfer` or `port_out` refreshes the lookahead
 /// budget after the instruction or REP element completes.
@@ -212,8 +242,21 @@ pub fn run_segmented_io(
     segments: &Segments,
     budget: usize,
     max_work: usize,
-    mut transfer: impl FnMut(Access, u64, &mut [u8]) -> Result<bool, Stop>,
-    mut port_out: impl FnMut(u16, IoSize, u32) -> Result<bool, Stop>,
+    transfer: impl FnMut(Access, u64, &mut [u8]) -> Result<bool, Stop>,
+    port_out: impl FnMut(u16, IoSize, u32) -> Result<bool, Stop>,
+) -> Stop {
+    let mut bus = ClosureBus { transfer, port_out };
+    run_bus(regs, segments, budget, max_work, &mut bus)
+}
+
+/// Run with the active x86 segment views against a trait `Bus` (avoids closure
+/// call boundaries under `-Copt-level=z`).
+pub fn run_bus(
+    regs: &mut Regs,
+    segments: &Segments,
+    budget: usize,
+    max_work: usize,
+    bus: &mut impl Bus,
 ) -> Stop {
     if regs.mode() == UserMode::Mode64 {
         return Stop::Unsupported;
@@ -244,35 +287,43 @@ pub fn run_segmented_io(
         let linear = code.base.wrapping_add(ip);
         let mut missing = None;
         let mut code_bytes = [0; instruction::MAX_LEN];
-        let mut fetched = 0;
         let available = available.min(instruction::MAX_LEN as u64) as usize;
-        let decoded = instruction::decode_addressed(
-            |offset| {
-                if offset >= fetched {
-                    let Some(address) = linear.checked_add(offset as u32) else {
-                        missing = Some(Stop::Unsupported);
-                        return None;
-                    };
-                    // Fetch at most one page at a time. Only ask for the next
-                    // page if the decoder needs a byte from it.
-                    let count =
-                        (available - offset).min(PAGE_SIZE - (address as usize % PAGE_SIZE));
-                    let end = offset + count;
-                    if let Err(stop) = transfer(
-                        Access::Fetch,
-                        u64::from(address),
-                        &mut code_bytes[offset..end],
-                    ) {
-                        missing = Some(stop);
-                        return None;
+        let page_left = PAGE_SIZE - (linear as usize % PAGE_SIZE);
+        let decoded = if available <= page_left && linear.checked_add(available as u32).is_some() {
+            if let Err(stop) = bus.transfer(Access::Fetch, u64::from(linear), &mut code_bytes[..available]) {
+                return stop;
+            }
+            instruction::decode_addressed_slice(&code_bytes[..available], code.default32)
+        } else {
+            let mut fetched = 0;
+            instruction::decode_addressed(
+                |offset| {
+                    if offset >= fetched {
+                        let Some(address) = linear.checked_add(offset as u32) else {
+                            missing = Some(Stop::Unsupported);
+                            return None;
+                        };
+                        // Fetch at most one page at a time. Only ask for the next
+                        // page if the decoder needs a byte from it.
+                        let count =
+                            (available - offset).min(PAGE_SIZE - (address as usize % PAGE_SIZE));
+                        let end = offset + count;
+                        if let Err(stop) = bus.transfer(
+                            Access::Fetch,
+                            u64::from(address),
+                            &mut code_bytes[offset..end],
+                        ) {
+                            missing = Some(stop);
+                            return None;
+                        }
+                        fetched = end;
                     }
-                    fetched = end;
-                }
-                Some(code_bytes[offset])
-            },
-            available,
-            code.default32,
-        );
+                    Some(code_bytes[offset])
+                },
+                available,
+                code.default32,
+            )
+        };
         let Some((decoded, operand)) = decoded else {
             return missing.unwrap_or(Stop::Unsupported);
         };
@@ -347,24 +398,17 @@ pub fn run_segmented_io(
             set_register(regs, 1, count_size, next_count);
         }
         loop {
-            let mut refresh_mem = false;
-            let mut refresh_io = false;
+            let mut refresh = false;
             let result = execute(
                 regs,
                 segments,
                 decoded,
                 operand,
-                &mut |access, address, bytes| {
-                    refresh_mem |= transfer(access, address, bytes)?;
-                    Ok(())
-                },
-                &mut |port, size, value| {
-                    refresh_io |= port_out(port, size, value)?;
-                    Ok(())
-                },
+                bus,
+                &mut refresh,
             );
             work -= 1;
-            remaining = if refresh_mem || refresh_io { budget } else { remaining - 1 };
+            remaining = if refresh { budget } else { remaining - 1 };
             match result {
                 Err(stop) => return stop,
                 Ok(true) => {
@@ -381,13 +425,14 @@ pub fn run_segmented_io(
 }
 
 /// Execute one instruction or one REP element. True means IP can advance.
+#[inline(always)]
 fn execute(
     regs: &mut Regs,
     segments: &Segments,
     decoded: instruction::Instruction,
     operand: Option<Address>,
-    transfer: &mut impl FnMut(Access, u64, &mut [u8]) -> Result<(), Stop>,
-    port_out: &mut impl FnMut(u16, IoSize, u32) -> Result<(), Stop>,
+    bus: &mut impl Bus,
+    refresh: &mut bool,
 ) -> Result<bool, Stop> {
     match decoded.operation {
         Operation::Nop
@@ -406,7 +451,7 @@ fn execute(
                 PortOperand::Dx => regs.rdx as u16,
             };
             let value = register(regs, 0, size);
-            port_out(port_num, size, value)?;
+            *refresh |= bus.port_out(port_num, size, value)?;
         }
         Operation::StringPort { size, output: true } => {
             let index_size = if decoded.address32 {
@@ -422,13 +467,14 @@ fn execute(
             let si = register(regs, 6, index_size);
             let segment = decoded.segment.unwrap_or(Segment::Ds);
             let value = read(
-                transfer,
+                bus,
+                refresh,
                 Access::Read { destination: None },
                 segments.linear(segment, si, size, false)?,
                 size,
             )?;
             let port_num = regs.rdx as u16;
-            port_out(port_num, size, value)?;
+            *refresh |= bus.port_out(port_num, size, value)?;
             let delta = if regs.flags32() & DF_FLAG != 0 {
                 size.bytes().wrapping_neg()
             } else {
@@ -460,9 +506,9 @@ fn execute(
             if crosses_page(address, size.bytes() as usize) {
                 return Err(Stop::Unsupported);
             }
-            let old = read(transfer, Access::Read { destination: None }, address, size)?;
+            let old = read(bus, refresh, Access::Read { destination: None }, address, size)?;
             let (value, flags) = inc_dec(regs.flags32(), old, size, decrement);
-            write(transfer, address, size, value)?;
+            write(bus, refresh, address, size, value)?;
             regs.set_flags32(flags);
         }
         Operation::AluGpr {
@@ -490,7 +536,7 @@ fn execute(
             if writing && crosses_page(address, size.bytes() as usize) {
                 return Err(Stop::Unsupported);
             }
-            let mem = read(transfer, Access::Read { destination: None }, address, size)?;
+            let mem = read(bus, refresh, Access::Read { destination: None }, address, size)?;
             let reg = register(regs, gpr, size);
             let (left, right) = if register_destination {
                 (reg, mem)
@@ -499,7 +545,7 @@ fn execute(
             };
             let (value, flags) = alu_result(regs.flags32(), alu, left, right, size);
             if writing {
-                write(transfer, address, size, value)?;
+                write(bus, refresh, address, size, value)?;
             }
             if register_destination && alu != Alu::Cmp {
                 set_register(regs, gpr, size, value);
@@ -516,12 +562,26 @@ fn execute(
             if writing && crosses_page(address, size.bytes() as usize) {
                 return Err(Stop::Unsupported);
             }
-            let old = read(transfer, Access::Read { destination: None }, address, size)?;
+            let old = read(bus, refresh, Access::Read { destination: None }, address, size)?;
             let (value, flags) = alu_result(regs.flags32(), alu, old, immediate, size);
             if writing {
-                write(transfer, address, size, value)?;
+                write(bus, refresh, address, size, value)?;
             }
             regs.set_flags32(flags);
+        }
+        Operation::Test {
+            register: reg,
+            source,
+            size,
+        } => {
+            let left = if let Some(source) = source {
+                register(regs, source, size)
+            } else {
+                let address = memory_address(regs, segments, decoded, operand, size, false)?;
+                read(bus, refresh, Access::Read { destination: None }, address, size)?
+            };
+            let right = register(regs, reg, size);
+            regs.set_flags32(alu_result(regs.flags32(), Alu::And, left, right, size).1);
         }
         Operation::TestImmediate {
             source,
@@ -532,7 +592,7 @@ fn execute(
                 register(regs, source, size)
             } else {
                 let address = memory_address(regs, segments, decoded, operand, size, false)?;
-                read(transfer, Access::Read { destination: None }, address, size)?
+                read(bus, refresh, Access::Read { destination: None }, address, size)?
             };
             regs.set_flags32(alu_result(regs.flags32(), Alu::And, left, value, size).1);
         }
@@ -583,7 +643,8 @@ fn execute(
             } else {
                 let address = memory_address(regs, segments, decoded, operand, source_size, false)?;
                 read(
-                    transfer,
+                    bus,
+                    refresh,
                     Access::Read { destination: None },
                     address,
                     source_size,
@@ -601,13 +662,13 @@ fn execute(
         }
         Operation::Load { register, size } => {
             let address = memory_address(regs, segments, decoded, operand, size, false)?;
-            let value = read(transfer, Access::Read { destination: None }, address, size)?;
+            let value = read(bus, refresh, Access::Read { destination: None }, address, size)?;
             set_register(regs, register, size, value);
         }
         Operation::Store { source, size } => {
             let address = memory_address(regs, segments, decoded, operand, size, true)?;
             let value = store_value(regs, source, size);
-            write(transfer, address, size, value)?;
+            write(bus, refresh, address, size, value)?;
         }
         Operation::MoveString(size)
         | Operation::StoreString(size)
@@ -639,7 +700,8 @@ fn execute(
             let value = if source {
                 let segment = decoded.segment.unwrap_or(Segment::Ds);
                 read(
-                    transfer,
+                    bus,
+                    refresh,
                     Access::Read {
                         destination: target,
                     },
@@ -650,7 +712,7 @@ fn execute(
                 register(regs, 0, size)
             };
             if let Some(address) = target {
-                write(transfer, address, size, value)?;
+                write(bus, refresh, address, size, value)?;
             } else {
                 set_register(regs, 0, size, value);
             }
@@ -676,6 +738,7 @@ fn execute(
     Ok(true)
 }
 
+#[inline(always)]
 fn memory_address(
     regs: &Regs,
     segments: &Segments,
@@ -694,13 +757,18 @@ fn memory_address(
     )
 }
 
+#[inline(always)]
 fn effective_offset(regs: &Regs, address: Address, address32: bool) -> u32 {
-    let base = address
-        .base
-        .map_or(0, |index| register(regs, index, IoSize::Dword));
-    let index = address
-        .index
-        .map_or(0, |index| register(regs, index, IoSize::Dword));
+    let base = if let Some(index) = address.base {
+        register(regs, index, IoSize::Dword)
+    } else {
+        0
+    };
+    let index = if let Some(index) = address.index {
+        register(regs, index, IoSize::Dword)
+    } else {
+        0
+    };
     let offset = base
         .wrapping_add(index << address.scale)
         .wrapping_add(address.displacement);
@@ -711,6 +779,7 @@ fn effective_offset(regs: &Regs, address: Address, address32: bool) -> u32 {
     }
 }
 
+#[inline(always)]
 fn status_flags(flags: u32, result: u32, sign: u32) -> u32 {
     (flags & !(SF_FLAG | ZF_FLAG | PF_FLAG))
         | u32::from(result & sign != 0) * SF_FLAG
@@ -718,12 +787,14 @@ fn status_flags(flags: u32, result: u32, sign: u32) -> u32 {
         | u32::from((result as u8).count_ones() % 2 == 0) * PF_FLAG
 }
 
+#[inline(always)]
 fn inc_dec(flags: u32, value: u32, size: IoSize, decrement: bool) -> (u32, u32) {
     let alu = if decrement { Alu::Sub } else { Alu::Add };
     let (result, next) = alu_result(flags, alu, value, 1, size);
     (result, (next & !CF_FLAG) | (flags & CF_FLAG))
 }
 
+#[inline(always)]
 fn alu_result(flags: u32, alu: Alu, left: u32, right: u32, size: IoSize) -> (u32, u32) {
     let bits = size.bytes() * 8;
     let sign = 1 << (bits - 1);
@@ -763,6 +834,7 @@ fn alu_result(flags: u32, alu: Alu, left: u32, right: u32, size: IoSize) -> (u32
     (result, flags)
 }
 
+#[inline(always)]
 fn branch_taken(condition: u8, flags: u32) -> bool {
     let sign_differs = (flags & SF_FLAG != 0) != (flags & OF_FLAG != 0);
     let test = match condition >> 1 {
@@ -778,19 +850,37 @@ fn branch_taken(condition: u8, flags: u32) -> bool {
     test ^ (condition & 1 != 0)
 }
 
+#[inline(always)]
 fn read(
-    transfer: &mut impl FnMut(Access, u64, &mut [u8]) -> Result<(), Stop>,
+    bus: &mut impl Bus,
+    refresh: &mut bool,
     access: Access,
     address: u64,
     size: IoSize,
 ) -> Result<u32, Stop> {
-    let mut bytes = [0; 4];
-    transfer(access, address, &mut bytes[..size.bytes() as usize])?;
-    Ok(u32::from_le_bytes(bytes))
+    match size {
+        IoSize::Byte => {
+            let mut b = [0u8; 1];
+            *refresh |= bus.transfer(access, address, &mut b)?;
+            Ok(u32::from(b[0]))
+        }
+        IoSize::Word => {
+            let mut b = [0u8; 2];
+            *refresh |= bus.transfer(access, address, &mut b)?;
+            Ok(u32::from(u16::from_le_bytes(b)))
+        }
+        IoSize::Dword => {
+            let mut b = [0u8; 4];
+            *refresh |= bus.transfer(access, address, &mut b)?;
+            Ok(u32::from_le_bytes(b))
+        }
+    }
 }
 
+#[inline(always)]
 fn write(
-    transfer: &mut impl FnMut(Access, u64, &mut [u8]) -> Result<(), Stop>,
+    bus: &mut impl Bus,
+    refresh: &mut bool,
     address: u64,
     size: IoSize,
     value: u32,
@@ -799,10 +889,24 @@ fn write(
     if crosses_page(address, len) {
         return Err(Stop::Unsupported);
     }
-    transfer(Access::Write, address, &mut value.to_le_bytes()[..len])?;
+    match size {
+        IoSize::Byte => {
+            let mut b = [value as u8];
+            *refresh |= bus.transfer(Access::Write, address, &mut b)?;
+        }
+        IoSize::Word => {
+            let mut b = (value as u16).to_le_bytes();
+            *refresh |= bus.transfer(Access::Write, address, &mut b)?;
+        }
+        IoSize::Dword => {
+            let mut b = value.to_le_bytes();
+            *refresh |= bus.transfer(Access::Write, address, &mut b)?;
+        }
+    }
     Ok(())
 }
 
+#[inline(always)]
 fn crosses_page(address: u64, len: usize) -> bool {
     address as usize % PAGE_SIZE + len > PAGE_SIZE
 }
@@ -836,6 +940,7 @@ fn transfer_guest(
     result.ok_or(Stop::Memory { address, write })
 }
 
+#[inline(always)]
 fn store_value(regs: &Regs, source: StoreSource, size: IoSize) -> u32 {
     match source {
         StoreSource::Register(index) => register(regs, index, size),
@@ -843,21 +948,23 @@ fn store_value(regs: &Regs, source: StoreSource, size: IoSize) -> u32 {
     }
 }
 
+#[inline(always)]
 fn register(regs: &Regs, index: u8, size: IoSize) -> u32 {
     let (index, shift, mask) = register_view(index, size);
     let value = match index {
-        0 => regs.rax,
-        1 => regs.rcx,
-        2 => regs.rdx,
-        3 => regs.rbx,
-        4 => regs.frame.rsp,
-        5 => regs.rbp,
-        6 => regs.rsi,
-        _ => regs.rdi,
+        0 => regs.rax as u32,
+        1 => regs.rcx as u32,
+        2 => regs.rdx as u32,
+        3 => regs.rbx as u32,
+        4 => regs.frame.rsp as u32,
+        5 => regs.rbp as u32,
+        6 => regs.rsi as u32,
+        _ => regs.rdi as u32,
     };
-    ((value >> shift) & mask) as u32
+    (value >> shift) & mask
 }
 
+#[inline(always)]
 fn set_register(regs: &mut Regs, index: u8, size: IoSize, value: u32) {
     let (index, shift, mask) = register_view(index, size);
     let slot = match index {
@@ -870,10 +977,13 @@ fn set_register(regs: &mut Regs, index: u8, size: IoSize, value: u32) {
         6 => &mut regs.rsi,
         _ => &mut regs.rdi,
     };
-    *slot = (*slot & !(mask << shift)) | ((u64::from(value) & mask) << shift);
+    let cur = *slot as u32;
+    let next = (cur & !(mask << shift)) | ((value & mask) << shift);
+    *slot = (*slot & !0xffff_ffff) | u64::from(next);
 }
 
-fn register_view(index: u8, size: IoSize) -> (u8, u8, u64) {
+#[inline(always)]
+fn register_view(index: u8, size: IoSize) -> (u8, u8, u32) {
     match size {
         IoSize::Byte => (index & 3, (index & 4) * 2, 0xff),
         IoSize::Word => (index, 0, 0xffff),

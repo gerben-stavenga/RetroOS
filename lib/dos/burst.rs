@@ -234,17 +234,16 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
             4 * 65536,
         )
     });
-    let sequential = core::cell::Cell::new(vga_regs.sequential_write());
-    const AP_START: u64 = 0xA0000;
-    const AP_END: u64 = 0xB0000;
-    const PF_MAX_WORK: usize = 2048;
-
-    let _stop = interpreter::run_segmented_io(
-        &mut regs,
-        &segments,
-        LOOKAHEAD,
-        PF_MAX_WORK,
-        |access, address, bytes| {
+    struct PfBus<'a> {
+        vga_regs: &'a planar::Registers,
+        planes: planar::Memory<'a>,
+        sequential: Option<planar::SequentialWrite>,
+    }
+    impl<'a> interpreter::Bus for PfBus<'a> {
+        #[inline(always)]
+        fn transfer(&mut self, access: Access, address: u64, bytes: &mut [u8]) -> Result<bool, Stop> {
+            const AP_START: u64 = 0xA0000;
+            const AP_END: u64 = 0xB0000;
             let len = bytes.len() as u64;
             let Some(end) = address.checked_add(len) else {
                 return Err(Stop::Unsupported);
@@ -263,16 +262,16 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
                 }
                 let offset = (address - AP_START) as usize;
                 if access == Access::Write
-                    && let Some(write) = sequential.get()
+                    && let Some(write) = self.sequential
                 {
-                    write.write(planes, offset, bytes.len(), |i| bytes[i]);
+                    write.write(self.planes, offset, bytes.len(), |i| bytes[i]);
                     return Ok(true);
                 }
                 for (i, byte) in bytes.iter_mut().enumerate() {
                     if access == Access::Write {
-                        vga_regs.write(planes, offset + i, *byte);
+                        self.vga_regs.write(self.planes, offset + i, *byte);
                     } else {
-                        *byte = vga_regs.read(planes, offset + i);
+                        *byte = self.vga_regs.read(self.planes, offset + i);
                     }
                 }
                 return Ok(true);
@@ -294,21 +293,32 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
                 },
             }
             Ok(false)
-        },
-        |port, size, value| {
+        }
+
+        #[inline(always)]
+        fn port_out(&mut self, port: u16, size: IoSize, value: u32) -> Result<bool, Stop> {
             let word = match size {
                 IoSize::Byte => false,
                 IoSize::Word => true,
                 IoSize::Dword => return Err(Stop::Unsupported),
             };
-            if vga_regs.mask_out(port, value as u16, word) {
-                sequential.set(vga_regs.sequential_write());
+            if self.vga_regs.mask_out(port, value as u16, word) {
+                self.sequential = self.vga_regs.sequential_write();
                 Ok(true)
             } else {
                 Err(Stop::Unsupported)
             }
-        },
-    );
+        }
+    }
+
+    let mut bus = PfBus {
+        vga_regs,
+        planes,
+        sequential: vga_regs.sequential_write(),
+    };
+    const PF_MAX_WORK: usize = 2048;
+
+    let _stop = interpreter::run_bus(&mut regs, &segments, LOOKAHEAD, PF_MAX_WORK, &mut bus);
 
     let unchanged = regs.frame.rip as u32 == orig_ip
         && regs.rcx as u32 == ctx.ecx

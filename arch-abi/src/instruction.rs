@@ -192,6 +192,7 @@ pub enum Operation {
     },
     Test {
         register: u8,
+        source: Option<u8>,
         size: IoSize,
     },
     IncDecByte {
@@ -235,6 +236,24 @@ impl Address {
     }
 }
 
+trait ByteSource {
+    fn get_byte(&mut self, offset: usize) -> Option<u8>;
+}
+
+impl<F: FnMut(usize) -> Option<u8>> ByteSource for F {
+    #[inline(always)]
+    fn get_byte(&mut self, offset: usize) -> Option<u8> {
+        (self)(offset)
+    }
+}
+
+impl ByteSource for &[u8] {
+    #[inline(always)]
+    fn get_byte(&mut self, offset: usize) -> Option<u8> {
+        self.get(offset).copied()
+    }
+}
+
 struct Bytes<F> {
     read: F,
     end: usize,
@@ -242,24 +261,24 @@ struct Bytes<F> {
     address: Option<Address>,
 }
 
-impl<F: FnMut(usize) -> Option<u8>> Bytes<F> {
-    #[inline]
+impl<F: ByteSource> Bytes<F> {
+    #[inline(always)]
     fn byte(&mut self) -> Option<u8> {
         if self.position == self.end {
             return None;
         }
-        let byte = (self.read)(self.position)?;
+        let byte = self.read.get_byte(self.position)?;
         self.position += 1;
         Some(byte)
     }
 
-    #[inline]
+    #[inline(always)]
     fn skip(&mut self, count: usize) -> Option<()> {
         self.position += count;
         (self.position <= self.end).then_some(())
     }
 
-    #[inline]
+    #[inline(always)]
     fn immediate(&mut self, size: IoSize) -> Option<u32> {
         let mut value = 0;
         for byte in 0..size.bytes() {
@@ -268,7 +287,7 @@ impl<F: FnMut(usize) -> Option<u8>> Bytes<F> {
         Some(value)
     }
 
-    #[inline]
+    #[inline(always)]
     fn displacement<const ADDRESS: bool>(&mut self, size: Option<IoSize>) -> Option<u32> {
         let Some(size) = size else { return Some(0) };
         if ADDRESS {
@@ -279,7 +298,7 @@ impl<F: FnMut(usize) -> Option<u8>> Bytes<F> {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn memory<const ADDRESS: bool>(&mut self, modrm: u8, address32: bool) -> Option<u8> {
         let mode = modrm >> 6;
         if mode == 3 {
@@ -352,7 +371,7 @@ impl<F: FnMut(usize) -> Option<u8>> Bytes<F> {
         Some((modrm >> 3) & 7)
     }
 
-    #[inline]
+    #[inline(always)]
     fn memory_operand<const ADDRESS: bool>(&mut self, address32: bool) -> Option<u8> {
         let modrm = self.byte()?;
         self.memory::<ADDRESS>(modrm, address32)
@@ -369,20 +388,29 @@ pub fn decode(
     available: usize,
     default32: bool,
 ) -> Option<Instruction> {
-    Some(decode_inner::<false>(read, available, default32)?.0)
+    Some(decode_inner::<false, _>(read, available, default32)?.0)
 }
 
+#[inline(always)]
 pub(crate) fn decode_addressed(
     read: impl FnMut(usize) -> Option<u8>,
     available: usize,
     default32: bool,
 ) -> Option<(Instruction, Option<Address>)> {
-    decode_inner::<true>(read, available, default32)
+    decode_inner::<true, _>(read, available, default32)
 }
 
-#[inline]
-fn decode_inner<const ADDRESS: bool>(
-    read: impl FnMut(usize) -> Option<u8>,
+#[inline(always)]
+pub(crate) fn decode_addressed_slice(
+    bytes: &[u8],
+    default32: bool,
+) -> Option<(Instruction, Option<Address>)> {
+    decode_inner::<true, _>(bytes, bytes.len(), default32)
+}
+
+#[inline(always)]
+fn decode_inner<const ADDRESS: bool, F: ByteSource>(
+    read: F,
     available: usize,
     default32: bool,
 ) -> Option<(Instruction, Option<Address>)> {
@@ -529,10 +557,24 @@ fn decode_inner<const ADDRESS: bool>(
             register: bytes.memory_operand::<ADDRESS>(address32)?,
             size,
         },
-        0x84 | 0x85 => Test {
-            register: bytes.memory_operand::<ADDRESS>(address32)?,
-            size,
-        },
+        0x84 | 0x85 => {
+            let modrm = bytes.byte()?;
+            let register = (modrm >> 3) & 7;
+            if ADDRESS && modrm >> 6 == 3 {
+                Test {
+                    register,
+                    source: Some(modrm & 7),
+                    size,
+                }
+            } else {
+                bytes.memory::<ADDRESS>(modrm, address32)?;
+                Test {
+                    register,
+                    source: None,
+                    size,
+                }
+            }
+        }
         0x00..=0x3b if opcode & 7 < 4 => {
             let alu = Alu::BY_ENCODING[usize::from(opcode >> 3)];
             let modrm = bytes.byte()?;

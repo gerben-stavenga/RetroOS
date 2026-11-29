@@ -174,6 +174,36 @@ pub fn fault(address: u64, error: u64) -> bool {
     paging2::flush_tlb();
     result
 }
+/// Fast single-page copy for an already-writable low (< 3 GiB) user page.
+/// Avoids `flush_tlb()` (and the expensive KVM `MOV CR3` exit) when no PTE
+/// changes are needed. Falls back to `invoke` if the page needs COW/faulting.
+pub(crate) fn copy_writable_low(address: u64, buffer: *mut u8, len: usize, to_user: bool) -> bool {
+    if len == 0 {
+        return true;
+    }
+    let at = (address & 4095) as usize;
+    if address >= 0xc000_0000 || at + len > 4096 {
+        return invoke(Request { address, length: len as u64, to_user, buffer: buffer as usize, result: 0 }) == 0;
+    }
+    let Ok(page) = UserPage::new(address & !4095) else {
+        return false;
+    };
+    let _paging = paging2::PagingGuard::lock();
+    if let Ok((PageEntry::Writable(_), _)) = crate::mapping::read_run(page, 1) {
+        let user_ptr = address as usize as *mut u8;
+        unsafe {
+            if to_user {
+                core::ptr::copy_nonoverlapping(buffer, user_ptr, len);
+            } else {
+                core::ptr::copy_nonoverlapping(user_ptr, buffer, len);
+            }
+        }
+        return true;
+    }
+    drop(_paging);
+    invoke(Request { address, length: len as u64, to_user, buffer: buffer as usize, result: 0 }) == 0
+}
+
 /// Byte access is independent of mapping policy.
 pub fn request(request: &Request) -> i32 {
     let _paging = paging2::PagingGuard::lock();

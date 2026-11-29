@@ -362,7 +362,7 @@ pub struct SequentialWrite { mask: u8 }
 impl SequentialWrite {
     pub fn set_mask(&mut self, mask: u8) { self.mask = mask & 15; }
 
-    #[inline]
+    #[inline(always)]
     pub fn write(self, memory: Memory<'_>, address: usize, len: usize,
         mut read: impl FnMut(usize) -> u8) {
         assert!(memory.len() >= 4 * 65536);

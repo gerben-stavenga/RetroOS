@@ -757,6 +757,7 @@ fn try_resume_user_frame(regs: &mut Regs) -> UserFrameResume {
         *regs = saved;
         return UserFrameResume::Declined(orig_event);
     }
+    let vip = regs.flags32() & eflags::VIP_FLAG;
     let ctx = unsafe { ctx.assume_init() };
     saved.rax = (saved.rax & !0xFFFF_FFFF) | u64::from(ctx.eax);
     saved.rbx = (saved.rbx & !0xFFFF_FFFF) | u64::from(ctx.ebx);
@@ -775,9 +776,13 @@ fn try_resume_user_frame(regs: &mut Regs) -> UserFrameResume {
         | eflags::DF_FLAG
         | eflags::OF_FLAG;
     let new_flags = (saved.flags32() & !(USER_STATUS_FLAGS | eflags::RF_FLAG))
-        | (ctx.eflags & USER_STATUS_FLAGS);
+        | (ctx.eflags & USER_STATUS_FLAGS)
+        | vip;
     saved.set_flags32(new_flags);
     *regs = saved;
+    if new_flags & (eflags::VIF_FLAG | eflags::VIP_FLAG) == (eflags::VIF_FLAG | eflags::VIP_FLAG) {
+        return UserFrameResume::Declined(KE::Irq);
+    }
     UserFrameResume::Resumed
 }
 

@@ -48,7 +48,7 @@ pub(crate) unsafe fn invoke<T>(call: u64, arguments: &mut T) {
         in("edx") arguments as *mut T as usize); }
 }
 
-fn read_run(page: UserPage, maximum: usize) -> Result<(PageEntry, usize), MappingError> {
+pub(crate) fn read_run(page: UserPage, maximum: usize) -> Result<(PageEntry, usize), MappingError> {
     if page.address() >= crate::high_paging::START { return crate::high_paging::read_run(page, maximum); }
     fn scan<E: Entry>(entries: &[E], page: UserPage, maximum: usize) -> Result<(PageEntry, usize), MappingError> {
         let entry = read(entries, page)?;
