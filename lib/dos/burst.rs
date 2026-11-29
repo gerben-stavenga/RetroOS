@@ -8,9 +8,9 @@ use arch_abi::interpreter::{self, Access, SegmentView, Segments, Stop};
 use arch_abi::{IoSize, Regs};
 use dos_abi::{
     BURST_MODE_IO, BURST_MODE_PLANAR, BurstCtx, BurstOp, DLL_BURST_BUF_ADDR, DLL_BURST_CTX_ADDR,
-    DLL_BURST_MAX_OPS, DLL_USER_PF_CTX_ADDR, DOS_CLOCK_PAGE_BASE, DosClockPage,
-    FAST_FILE_MAP_BASE, LOWMEM_VM86_RESUME_ADDR, ROM_SEL, ROM_VM86_RESUME_OFF, USER_CS, USER_DS,
-    VGA_USER_REGS_BASE, VGA_USER_VRAM_BASE,
+    DLL_BURST_MAX_OPS, DLL_USER_PF_CTX_ADDR, DOS_CHIPSET_PAGE_BASE, DOS_CLOCK_PAGE_BASE,
+    DosClockPage, FAST_FILE_MAP_BASE, LOWMEM_VM86_RESUME_ADDR, ROM_SEL, ROM_VM86_RESUME_OFF,
+    USER_CS, USER_DS, VGA_USER_REGS_BASE, VGA_USER_VRAM_BASE,
 };
 
 use crate::{SYS_SIGRETURN, ldt_read_sel, os_syscall3};
@@ -373,6 +373,32 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     // Fast Ring-3 IN reflection (`regs.cr2 = 0xFFFE_0000 | port`, `regs.err_code = size`).
     if regs.cr2 >= 0xFFFE_0000 && regs.cr2 < 0xFFFF_0000 {
         let port = (regs.cr2 & 0xFFFF) as u16;
+        if !(0x3C0..=0x3DF).contains(&port) {
+            let Some(now_ns) = dos_now_ns() else {
+                decline_user_frame();
+            };
+            let chipset = unsafe { &mut *(DOS_CHIPSET_PAGE_BASE as *mut pc_chipset::PcChipset) };
+            match regs.err_code {
+                1 => {
+                    let Some(val) = chipset.port_in(port, now_ns) else {
+                        decline_user_frame();
+                    };
+                    regs.rax = (regs.rax & !0xFF) | u64::from(val);
+                    resume_user_frame(&regs);
+                }
+                2 => {
+                    let Some(lo) = chipset.port_in(port, now_ns) else {
+                        decline_user_frame();
+                    };
+                    let Some(hi) = chipset.port_in(port.wrapping_add(1), now_ns) else {
+                        decline_user_frame();
+                    };
+                    regs.rax = (regs.rax & !0xFFFF) | u64::from(lo) | (u64::from(hi) << 8);
+                    resume_user_frame(&regs);
+                }
+                _ => decline_user_frame(),
+            }
+        }
         if port == 0x3DA && regs.err_code == 1 {
             if vga_regs.enabled.get() == 0 {
                 decline_user_frame();
@@ -427,6 +453,17 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     let mut handled_out = false;
     if regs.cr2 >= 0xFFFF_0000 {
         let port = (regs.cr2 & 0xFFFF) as u16;
+        if !(0x3C0..=0x3DF).contains(&port) {
+            let Some(now_ns) = dos_now_ns() else {
+                decline_user_frame();
+            };
+            let chipset = unsafe { &mut *(DOS_CHIPSET_PAGE_BASE as *mut pc_chipset::PcChipset) };
+            let ok = regs.err_code == 1 && chipset.port_out(port, regs.rax as u8, now_ns);
+            if !ok {
+                decline_user_frame();
+            }
+            resume_user_frame(&regs);
+        }
         let ok = match regs.err_code {
             1 => vga_regs.vga_out(port, regs.rax as u16, false),
             2 => vga_regs.vga_out(port, regs.rax as u16, true),

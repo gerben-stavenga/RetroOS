@@ -205,11 +205,19 @@ pub(super) fn parse_uint(s: &[u8], radix: u32) -> Option<u32> {
 ///
 /// DOS-specific state (PSP, DTA, heap/free segment, XMS/EMS, FindFirst model,
 /// exec-parent chain) lives directly on `thread::DosState`, not here.
+pub struct SharedChipset(crate::kernel::memory::ResidentSharedPages);
+
+impl SharedChipset {
+    pub fn get(&self) -> &PcChipset {
+        unsafe { PcChipset::from_page(self.0.bytes()) }
+    }
+    pub fn get_mut(&mut self) -> &mut PcChipset {
+        unsafe { PcChipset::from_page_mut(self.0.bytes()) }
+    }
+}
+
 pub struct PcMachine {
-    pub vpit: VirtualPit,
-    pub vpic: VirtualPic,
-    pub vrtc: VirtualRtc,
-    pub vkbd: VirtualKeyboard,
+    pub chipset: SharedChipset,
     pub uart: vuart::Uart,
     pub mouse: MouseState,
     pub skip_irq: bool,
@@ -229,13 +237,23 @@ pub struct PcMachine {
     /// Probe-delay update emitted by an SB write, consumed by the guest's
     /// OUT handler. Unrelated I/O must not acquire the media-core audio lock.
     pub(super) sb_probe_delay: Option<bool>,
-    /// Last value written to CMOS index port 0x70 (NMI bit masked off).
-    /// Reads of port 0x71 pass through to the host CMOS using this index.
-    pub cmos_index: u8,
 
     /// Host-mediated PM/RM stack entries and their suspended cursors.
     /// Live SS:SP remains authoritative while an active side executes.
     pub locked_stack: super::mode_transitions::LockedStackState,
+}
+
+impl core::ops::Deref for PcMachine {
+    type Target = PcChipset;
+    fn deref(&self) -> &Self::Target {
+        self.chipset.get()
+    }
+}
+
+impl core::ops::DerefMut for PcMachine {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.chipset.get_mut()
+    }
 }
 
 /// Shared only at the sound-device boundary; guest CPU/PIC state stays local.
@@ -486,11 +504,15 @@ impl PcMachine {
         // nothing to toggle. Dropping it removes the shadow region, the page
         // swap, and the local/global ref-counting that used to track it.
         crate::kernel::memory::alias(machine, 0, HMA_PAGE, HMA_PAGE_COUNT);
+        let chipset_pages = crate::kernel::memory::ResidentSharedPages::allocate(1);
+        let mut chipset = SharedChipset(chipset_pages);
+        *chipset.get_mut() = PcChipset::new_at(
+            machine.now(),
+            crate::kernel::platform::sound_blaster_present(),
+        );
+        chipset.0.map(machine, (dos_abi::DOS_CHIPSET_PAGE_BASE as usize) >> 12, 1, true);
         Box::init(init!(Self {
-            vpit: VirtualPit::new(machine),
-            vpic: VirtualPic::new(),
-            vrtc: VirtualRtc::new(machine),
-            vkbd: VirtualKeyboard::new(),
+            chipset,
             uart: vuart::Uart::new(),
             mouse: MouseState::new(),
             skip_irq: false,
@@ -501,25 +523,26 @@ impl PcMachine {
             dma: Dma8237::new(),
             audio: alloc::sync::Arc::new(crate::kernel::media::Shared::new(AudioDevices::new())),
             sb_probe_delay: None,
-            cmos_index: 0,
             locked_stack: super::mode_transitions::LockedStackState::new(),
         }))
         .unwrap_or_else(|_| handle_alloc_error(Layout::new::<Self>()))
     }
 }
 
-pub(super) mod vpit;
-pub(super) use vpit::*;
-// ============================================================================
-// Virtual hardware — per-thread PIC and keyboard emulation
-// ============================================================================
+pub(super) use pc_chipset::{self, PcChipset, VirtualPic, VirtualPit, VirtualRtc, vpic};
+const KBD_TRACE: bool = false;
 
-pub(super) mod vpic;
-pub(super) use vpic::*;
-pub(super) mod vrtc;
-pub(super) use vrtc::*;
-pub(super) mod vkbd;
-pub(super) use vkbd::*;
+pub(super) fn normalize_scancode(pc: &mut PcMachine, scancode: u8) -> Option<(bool, u8)> {
+    if scancode == 0xE0 {
+        pc.e0_pending = true;
+        return None;
+    }
+    let e0 = core::mem::take(&mut pc.e0_pending);
+    if e0 && matches!(scancode, 0x2A | 0xAA | 0x36 | 0xB6) {
+        return None;
+    }
+    Some((e0, scancode))
+}
 // ============================================================================
 // I/O port emulation
 // ============================================================================
@@ -628,27 +651,25 @@ pub fn emulate_inb<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, port: u1
         // and not in the 8042 — composed here rather than inside either, since
         // neither device may name the other.
         0x61 => {
-            let out = pit_io(&mut pc.vpit, &mut pc.vpic, machine.now(), |pit| pit.ch2_output());
-            (pc.vkbd.read_port61() & !0x20) | if out { 0x20 } else { 0 }
+            let chip = &mut **pc;
+            let out = pit_io(&mut chip.vpit, &mut chip.vpic, machine.now(), |pit| pit.ch2_output());
+            (chip.vkbd.read_port61() & !0x20) | if out { 0x20 } else { 0 }
         }
-        // Keyboard status port (bit 0 = output buffer full).
-        //
-        // The serial pacing in `try_surface` (≥1 ms between bytes) keeps an
-        // INT 9 drain loop to a single scancode per interrupt: during a
-        // µs-scale handler the next byte "hasn't arrived on the wire yet".
-        // The in-service sentinel backstops that when the host deschedules
-        // us mid-handler (see advance_timers). Poll-driven guests (IRQ1 masked,
-        // never in service) advance through the FIFO here at the paced rate;
-        // a surfaced byte still raises its IRQ1 edge (harmlessly latched in
-        // the masked IRR, exactly like hardware).
         0x64 => {
-            if !pc.vpic.in_service(1) && pc.vkbd.try_surface(machine.now()) {
-                pc.vpic.raise(1);
+            let chip = &mut **pc;
+            if !chip.vpic.in_service(1) && chip.vkbd.try_surface(machine.now()) {
+                chip.vpic.raise(1);
             }
-            if pc.vkbd.has_data() { 1 } else { 0 }
+            if chip.vkbd.has_data() { 1 } else { 0 }
         }
-        0x40 => pit_io(&mut pc.vpit, &mut pc.vpic, machine.now(), |pit| pit.read_counter(0)),
-        0x42 => pit_io(&mut pc.vpit, &mut pc.vpic, machine.now(), |pit| pit.read_counter(2)),
+        0x40 => {
+            let chip = &mut **pc;
+            pit_io(&mut chip.vpit, &mut chip.vpic, machine.now(), |pit| pit.read_counter(0))
+        }
+        0x42 => {
+            let chip = &mut **pc;
+            pit_io(&mut chip.vpit, &mut chip.vpic, machine.now(), |pit| pit.read_counter(2))
+        }
         // Channel 1 (DRAM refresh) is not modelled; nothing reads it.
         0x41 => 0,
         // PIT command register not readable
@@ -659,7 +680,10 @@ pub fn emulate_inb<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, port: u1
         // RTC (periodic-interrupt model — see vrtc.rs); every other index
         // passes through to the host RTC so the guest sees real time-of-day.
         // Host CMOS isn't used by the kernel itself, so the passthrough is safe.
-        0x71 if VirtualRtc::owns(pc.cmos_index) => pc.vrtc.read(pc.cmos_index),
+        0x71 if VirtualRtc::owns(pc.cmos_index) => {
+            let idx = pc.cmos_index;
+            pc.vrtc.read(idx)
+        }
         0x71 => {
             machine.outb(0x70, pc.cmos_index);
             machine.inb(0x71)
@@ -748,13 +772,23 @@ pub fn emulate_outb<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, _regs: 
         }
         // Keyboard controller command
         0x64 => {}
-        0x43 => pit_io(&mut pc.vpit, &mut pc.vpic, machine.now(), |pit| pit.write_command(val)),
-        0x40 => pit_io(&mut pc.vpit, &mut pc.vpic, machine.now(), |pit| pit.write_counter(0, val)),
+        0x43 => {
+            let chip = &mut **pc;
+            pit_io(&mut chip.vpit, &mut chip.vpic, machine.now(), |pit| pit.write_command(val));
+        }
+        0x40 => {
+            let chip = &mut **pc;
+            pit_io(&mut chip.vpit, &mut chip.vpic, machine.now(), |pit| pit.write_counter(0, val));
+        }
         // Channel 2 is the speaker's pitch: the card holds no clock of its
         // own, so hand it the new reload as the guest completes it.
         0x42 => {
-            pit_io(&mut pc.vpit, &mut pc.vpic, machine.now(), |pit| pit.write_counter(2, val));
-            pc.audio.lock().spk.set_divisor(pc.vpit.ch2_reload());
+            let reload = {
+                let chip = &mut **pc;
+                pit_io(&mut chip.vpit, &mut chip.vpic, machine.now(), |pit| pit.write_counter(2, val));
+                chip.vpit.ch2_reload()
+            };
+            pc.audio.lock().spk.set_divisor(reload);
         }
         0x41 => {}
         // CMOS index: latch for the next data-port read. Mask off the NMI
@@ -763,7 +797,10 @@ pub fn emulate_outb<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, _regs: 
         // CMOS data writes to the virtual RTC status registers (A/B/C) drive
         // the periodic-interrupt model; writes to any other index are dropped
         // so the guest can never mutate host CMOS (time-of-day, alarm, etc.).
-        0x71 if VirtualRtc::owns(pc.cmos_index) => pc.vrtc.write(machine, pc.cmos_index, val),
+        0x71 if VirtualRtc::owns(pc.cmos_index) => {
+            let idx = pc.cmos_index;
+            pc.vrtc.write(machine.now(), idx, val);
+        }
         0x71 => {}
         // SB DSP/mixer/OPL → straight to the real QEMU sb16/adlib.
         p if pc.audio.with(|audio| audio.sb.owns(p)) => {
@@ -772,7 +809,9 @@ pub fn emulate_outb<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, _regs: 
             pc.sb_probe_delay = Some(audio.sb.probe_is_stepping());
         }
         // Gravis UltraSound (GF1) — exists only when ULTRASND declared it.
-        p if pc.audio.with(|audio| audio.gus.owns(p)) => pc.audio.lock().gus.io_write(machine, &pc.dma, &mut pc.vpic, p, val),
+        p if pc.audio.with(|audio| audio.gus.owns(p)) => {
+            pc.audio.lock().gus.io_write(machine, &pc.dma, &mut pc.chipset.get_mut().vpic, p, val);
+        }
         // MPU-401 / General MIDI — exists only when BLASTER declared P<port>.
         p if emulated_mpu(pc, p) => pc.audio.lock().mpu.io_write(p, val),
         // Virtual 8237 DMA controller (generic). After capturing the
@@ -1007,21 +1046,17 @@ fn dec_rep_count(regs: &mut Regs, addr32: bool) {
 /// `machine` is borrowed). Edge-triggered: the IRR coalesces repeated ticks into
 /// one pending line, so a slow guest loses ticks rather than flooding.
 pub fn advance_timers(pc: &mut PcMachine, now_ns: u64) {
-    if pc.uart.poll_irq() { pc.vpic.raise(4); }
-    if pc.vpit.take_pending_irqs(now_ns) > 0 {
-        pc.vpic.raise(0);
+    let uart_irq = pc.uart.poll_irq();
+    let chip = &mut **pc;
+    if uart_irq { chip.vpic.raise(4); }
+    if chip.vpit.take_pending_irqs(now_ns) > 0 {
+        chip.vpic.raise(0);
     }
-    if pc.vrtc.take_pending_irqs(now_ns) > 0 {
-        pc.vpic.raise(8);
+    if chip.vrtc.take_pending_irqs(now_ns) > 0 {
+        chip.vpic.raise(8);
     }
-    // The 8042's serial clock: surface at most one queued scancode per
-    // millisecond, each with its own IRQ1 edge (see vkbd::try_surface). The
-    // in-service check is dosemu2's KBD_PIC_HACK sentinel (kbd.c: "timing is
-    // not a reliable measure under heavy loads"): if the host deschedules us
-    // mid-INT 9 for longer than the pacing period, the next byte must still
-    // wait — a byte surfacing mid-handler is exactly the lost-release bug.
-    if !pc.vpic.in_service(1) && pc.vkbd.try_surface(now_ns) {
-        pc.vpic.raise(1);
+    if !chip.vpic.in_service(1) && chip.vkbd.try_surface(now_ns) {
+        chip.vpic.raise(1);
     }
 }
 
@@ -1054,7 +1089,7 @@ pub fn audio_service<A: crate::Core>(
     // A busy mixer must not discard a GF1 timer interval or DMA capture.
     let dt_ns = audio.service_ns.replace(now_ns).map_or(dt_ns, |last| now_ns.saturating_sub(last));
     let AudioDevices { sb, gus, mpu, pending_irqs, .. } = &mut *audio;
-    let vpic = &mut pc.vpic;
+    let vpic = &mut pc.chipset.get_mut().vpic;
     for irq in 0..16 { if *pending_irqs & (1 << irq) != 0 { vpic.raise(irq); } }
     *pending_irqs = 0;
     // Latched probe/trigger IRQs are the emulated card's business: a real one
@@ -1074,7 +1109,7 @@ pub fn queue_irq<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, regs: &mut
     use crate::Irq;
     match event {
         Irq::Key(sc) => {
-            if vkbd::KBD_TRACE {
+            if KBD_TRACE {
                 crate::compact_dbg_println!("[kbd] raw {:02X}{} e0p={}", sc,
                     if sc & 0x80 != 0 { " REL" } else { "" }, pc.e0_pending as u8);
             }
@@ -1114,8 +1149,9 @@ pub fn queue_irq<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, regs: &mut
             // declared for a card that cannot report it). Relay it to the
             // guest's BLASTER IRQ, leaving the host line masked until the
             // guest completes the virtual interrupt with a PIC EOI.
-            if !pc.vpic.is_requested(irq) {
-                pc.vpic.raise(irq);
+            let vpic = &mut pc.chipset.get_mut().vpic;
+            if !vpic.is_requested(irq) {
+                vpic.raise(irq);
             }
         }
         // MSI identities are kernel-owned and never map onto the guest's ISA
@@ -1164,14 +1200,14 @@ pub fn pick_pending_vec(pc: &mut PcMachine, regs: &mut Regs) -> Option<u8> {
         // edge-mode PICs deliver a stale INT 9 there; we drop the request
         // instead so we don't keep re-selecting it).
         if !pc.vkbd.has_data() {
-            if vkbd::KBD_TRACE {
+            if KBD_TRACE {
                 crate::compact_dbg_println!("[kbd] spurious IRQ1 cleared");
             }
             pc.vpic.clear_request(1);
             regs.frame.rflags &= !u64::from(eflags::VIP_FLAG);
             return None;
         }
-        if vkbd::KBD_TRACE {
+        if KBD_TRACE {
             crate::compact_dbg_println!("[kbd] deliver INT9 sc={:02X}{}",
                 pc.vkbd.port60,
                 if pc.vkbd.port60 & 0x80 != 0 { " REL" } else { "" });

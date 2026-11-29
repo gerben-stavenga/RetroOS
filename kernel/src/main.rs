@@ -184,15 +184,17 @@ fn main() {
     config.is_qemu = true;
     #[cfg(target_arch = "x86_64")]
     {
-        let t0 = std::time::Instant::now();
+        let now0 = arch::now();
         let c0 = unsafe { core::arch::x86_64::_rdtsc() };
         std::thread::sleep(std::time::Duration::from_millis(5));
         let c1 = unsafe { core::arch::x86_64::_rdtsc() };
-        let dt_ns = t0.elapsed().as_nanos() as u64;
+        let now1 = arch::now();
+        let dt_ns = now1.saturating_sub(now0);
         let dc = c1.wrapping_sub(c0);
         if dc > 0 && dt_ns > 0 {
             let mult = ((u128::from(dt_ns) << 32) / u128::from(dc)) as u64;
-            config.user_tsc_clock = Some((c0, mult));
+            let epoch = c0.wrapping_sub(((u128::from(now0) << 32) / u128::from(mult)) as u64);
+            config.user_tsc_clock = Some((epoch, mult));
         }
     }
     if let Some(c) = &cmd { config.set_cmdline(c.as_bytes()); }

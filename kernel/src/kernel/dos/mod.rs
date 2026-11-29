@@ -258,7 +258,7 @@ impl<A: crate::Core> DosState<A> {
         crate::kernel::memory::reset(machine, 0xD0, 16);
         release_dll_extmem(machine, None);
         let pc = &mut self.pc;
-        pc.audio.lock().gus.reset(machine, &mut pc.vpic);
+        pc.audio.lock().gus.reset(machine, &mut pc.chipset.get_mut().vpic);
         pc.audio.lock().mpu.reset();
         pc.audio.lock().spk.reset();
     }
@@ -1504,7 +1504,7 @@ pub fn exec_dos_into<A: crate::Core>(machine: &mut A, threads: &mut thread::Thre
     if let thread::Personality::Dos(old) = &mut current.personality {
         old.pc.audio.lock().sb.release_dma_pool(machine, &mut current.kernel.vcpu);
         let pc = &mut old.pc;
-        pc.audio.lock().gus.reset(machine, &mut pc.vpic);
+        pc.audio.lock().gus.reset(machine, &mut pc.chipset.get_mut().vpic);
         pc.audio.lock().mpu.reset();
         pc.audio.lock().spk.reset();
     }
@@ -1694,7 +1694,7 @@ pub fn run_init_program<A: crate::Core>(machine: &mut A, dos_template: &mut DosT
     if let thread::Personality::Dos(old) = &mut t.personality {
         old.pc.audio.lock().sb.release_dma_pool(machine, &mut t.kernel.vcpu);
         let pc = &mut old.pc;
-        pc.audio.lock().gus.reset(machine, &mut pc.vpic);
+        pc.audio.lock().gus.reset(machine, &mut pc.chipset.get_mut().vpic);
         pc.audio.lock().mpu.reset();
         pc.audio.lock().spk.reset();
     }
@@ -1940,7 +1940,8 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
     // The host tick only wakes the event loop. A guest-programmed one-shot
     // may expire between ticks, including while an I/O handler runs. Latch
     // that edge before deciding which interrupt the next guest entry sees.
-    machine::pit_io(&mut dos.pc.vpit, &mut dos.pc.vpic, machine.now(), |_| ());
+    let chip = &mut **dos.pc;
+    machine::pit_io(&mut chip.vpit, &mut chip.vpic, machine.now(), |_| ());
     // Keep timer/keyboard delivery from spending the DSP delay inside an IRQ
     // handler. The short step sequence models time passing in the interrupted
     // program, where probe drivers perform their result-byte bookkeeping.

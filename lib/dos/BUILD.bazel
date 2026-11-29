@@ -30,7 +30,7 @@ rust_binary(
     crate_name = "dos_dll",
     crate_root = "dos_dll.rs",
     edition = "2024",
-    deps = [":dos_abi", "//arch-abi", "//lib:planar"],
+    deps = [":dos_abi", "//arch-abi", "//lib:planar", "//lib:pc_chipset"],
     compile_data = [":dos_dll_ld"],
     rustc_flags = [
         "-Copt-level=2",

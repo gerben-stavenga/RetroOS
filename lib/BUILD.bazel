@@ -191,3 +191,14 @@ rust_test(
     crate = ":planar",
     rustc_flags = ["-Cpanic=abort", "-Zpanic_abort_tests"],
 )
+
+# Shared no_std PC chipset (vPIC, vPIT, vKBD, vRTC) mapped on a 4 KiB page
+# shared between Ring-3 DOS.DLL and the kernel.
+rust_library(
+    name = "pc_chipset",
+    srcs = glob(["pc_chipset/src/**/*.rs"]),
+    crate_name = "pc_chipset",
+    crate_root = "pc_chipset/src/lib.rs",
+    edition = "2024",
+    rustc_flags = ["-Crelocation-model=static"] + panic_strategy(),
+)

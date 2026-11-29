@@ -296,6 +296,7 @@ pub const DLL_USER_PF_STACK_TOP: u32 = DOS_DLL_DATA_BASE + 0x1F000;
 pub const VGA_USER_VRAM_BASE: u32 = 0xBFF0_0000;
 pub const VGA_USER_REGS_BASE: u32 = 0xBFF4_0000;
 pub const DOS_CLOCK_PAGE_BASE: u32 = 0xBFF4_1000;
+pub const DOS_CHIPSET_PAGE_BASE: u32 = 0xBFF4_2000;
 
 /// Read-only calibrated monotonic TSC clock parameters exposed to `DOS.DLL`.
 /// `now_ns = mul_u64_u64_shr32(rdtsc().wrapping_sub(tsc_epoch), tsc_ns_mult)`.
