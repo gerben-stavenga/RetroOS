@@ -272,6 +272,8 @@ pub const LOWMEM_ALLOC_MEDIA_ADDR: u32 = LOWMEM_CDROM_HDR_ADDR + 22;   // 0x1746
 pub const LOWMEM_CDROM_RETF_ADDR: u32 = LOWMEM_ALLOC_MEDIA_ADDR + 26;  // 0x1760 (1 B)
 /// 16-byte IPX ESR real-mode callback handoff block (`0x1770..0x177F`).
 pub const LOWMEM_IPX_ESR_ADDR: u32 = LOWMEM_DOS_DATA_BASE + 0x09F0;    // 0x1770 (16 B)
+/// 48-byte VM86 trap-resume handoff block (`0x1780..0x17AF`), read by `rm_resume_vm86`.
+pub const LOWMEM_VM86_RESUME_ADDR: u32 = LOWMEM_DOS_DATA_BASE + 0x0A00; // 0x1780 (48 B)
 pub const LOWMEM_DOS_DATA_SIZE: usize = 0x0A00;
 /// Ring-3 IPX driver state (`0xBF80_8000..0xBF80_AFFF`, 12 KiB).
 pub const DLL_IPX_STATE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x8000;
@@ -336,6 +338,9 @@ pub struct BurstOp {
     pub value: u8,
     pub _pad: u8,
 }
+
+/// Offset of `rm_resume_vm86` in `BIOS.ROM` (`ROM_SEL:0xBD20`).
+pub const ROM_VM86_RESUME_OFF: u16 = 0xBD20;
 
 /// Fixed `LowMem` addresses (linear `< 0x1000`, accessed directly in `USER_DS`).
 pub const PM_VECTORS: u32 = 0x0500;

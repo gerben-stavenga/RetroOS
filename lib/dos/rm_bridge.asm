@@ -554,5 +554,33 @@ i08_no_ipx:
     dw  0FE78h
     dw  0F000h
 
+; ── VM86 trap-handler resume via TOGGLE_VM86_VECTOR (INT 0DFh) ────────────────
+; Entered in PM16 (ROM_SEL:0BD20h) after DOS.DLL fills LOWMEM_VM86_RESUME_ADDR (1780h):
+;   +00h..+18h: EAX, EBX, ECX, EDX, ESI, EDI, EBP (7 dwords)
+;   +1Ch: SP (u16), +1Eh: SS (u16), +20h: IP (u16), +22h: CS (u16), +24h: FLAGS (u16)
+;   +26h: DS (u16), +28h: ES (u16), +2Ah: FS (u16), +2Ch: GS (u16)
+    ORG 0BD20h
+rm_resume_vm86:
+    mov ax, LOW_MEM_SEL
+    mov ss, ax
+    mov esp, DPMI_TOGGLE_STACK_TOP
+    int 0DFh                         ; PM16 -> VM86 (CS=F000h, SS=DS=ES=FS=GS=0)
+    lss sp, dword ptr ds:[179Ch]     ; switch to guest SS:SP
+    push word ptr ds:[17A4h]         ; guest FLAGS (IF = VIF)
+    push word ptr ds:[17A2h]         ; guest CS
+    push word ptr ds:[17A0h]         ; guest IP
+    mov es, word ptr ds:[17A8h]
+    mov fs, word ptr ds:[17AAh]
+    mov gs, word ptr ds:[17ACh]
+    mov eax, dword ptr ds:[1780h]
+    mov ebx, dword ptr ds:[1784h]
+    mov ecx, dword ptr ds:[1788h]
+    mov edx, dword ptr ds:[178Ch]
+    mov esi, dword ptr ds:[1790h]
+    mov edi, dword ptr ds:[1794h]
+    mov ebp, dword ptr ds:[1798h]
+    mov ds, word ptr ds:[17A6h]
+    iret
+
 RMBRIDGE ENDS
 END

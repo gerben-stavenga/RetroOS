@@ -768,7 +768,7 @@ pub fn hash_regs(r: &Regs) -> u64 {
     let words = [
         r.gs, r.fs, r.es, r.ds,
         r.r15, r.r14, r.r13, r.r12, r.r11, r.r10, r.r9, r.r8,
-        r.rdi, r.rsi, r.rbp, r.rsp_dummy, r.rbx, r.rdx, r.rcx, r.rax,
+        r.rdi, r.rsi, r.rbp, r.cr2, r.rbx, r.rdx, r.rcx, r.rax,
         r.int_num, r.err_code,
         r.frame.rip, r.frame.cs, r.frame.rflags, r.frame.rsp, r.frame.ss,
     ];

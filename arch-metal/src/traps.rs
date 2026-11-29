@@ -490,9 +490,7 @@ pub(crate) fn guest_trap(regs: &mut Regs) -> Outcome {
         }
         14 => {
             assert!(crate::memory::can_fault(), "guest page fault without reserved backing");
-            if let Some(orig_event) = abort_reflected_frame(regs) {
-                orig_event
-            } else if try_handle_page_fault(regs.err_code, is_vm86(regs) || regs.frame.cs & 4 != 0).is_some() {
+            if try_handle_page_fault(regs.err_code, is_vm86(regs) || regs.frame.cs & 4 != 0).is_some() {
                 return Outcome::Resume;
             } else {
                 let addr = x86::read_cr2_full();
@@ -500,13 +498,6 @@ pub(crate) fn guest_trap(regs: &mut Regs) -> Outcome {
                     return Outcome::Resume;
                 }
                 KE::PageFault { addr }
-            }
-        }
-        v if v == u64::from(arch_abi::entry::RESUME_USER_FRAME_VECTOR) => {
-            match try_resume_user_frame(regs) {
-                UserFrameResume::Resumed => return Outcome::Resume,
-                UserFrameResume::Declined(event) => event,
-                UserFrameResume::NotActive => KE::SoftInt(arch_abi::entry::RESUME_USER_FRAME_VECTOR),
             }
         }
         v if v == u64::from(arch_abi::entry::TOGGLE_VM86_VECTOR) => {
@@ -615,39 +606,21 @@ pub(crate) fn handle_ring0(int_num: u64, error: u64, cs: u64, eip: u64) {
 
 #[thread_local]
 static mut USER_PF_HANDLER: Option<(u32, u32, u32, u32, u32, u32)> = None;
-#[thread_local]
-static mut SAVED_REFLECT_FRAME: Option<(Regs, KE)> = None;
 
 pub(crate) fn set_user_pf_handler(cfg: Option<(u32, u32, u32, u32, u32, u32)>) {
     unsafe {
         USER_PF_HANDLER = cfg;
-        SAVED_REFLECT_FRAME = None;
     }
 }
 
-enum UserFrameResume {
-    Resumed,
-    Declined(KE),
-    NotActive,
-}
-
-fn abort_reflected_frame(regs: &mut Regs) -> Option<KE> {
-    if !is_vm86(regs) && regs.code_seg() == arch_abi::USER_CS {
-        if let Some((saved, orig_event)) = unsafe { SAVED_REFLECT_FRAME.take() } {
-            *regs = saved;
-            return Some(orig_event);
-        }
-    }
-    None
-}
-
-fn reflect_to_user(regs: &mut Regs, orig_event: KE, fault_addr: u32, err_code: u32) -> bool {
+fn reflect_to_user(regs: &mut Regs, cr2: u64, err_code: u64) -> bool {
     let Some((entry_eip, ctx_va, stack_top, _, _, _)) = (unsafe { USER_PF_HANDLER }) else {
         return false;
     };
-    if unsafe { SAVED_REFLECT_FRAME.is_some() }
-        || regs.mode() == arch_abi::UserMode::Mode64
-        || regs.flags32() & (eflags::TF_FLAG | eflags::VIP_FLAG) != 0
+    if regs.mode() == arch_abi::UserMode::Mode64
+        || regs.flags32() & eflags::TF_FLAG != 0
+        || regs.flags32() & (eflags::VIF_FLAG | eflags::VIP_FLAG)
+            == (eflags::VIF_FLAG | eflags::VIP_FLAG)
     {
         return false;
     }
@@ -656,20 +629,20 @@ fn reflect_to_user(regs: &mut Regs, orig_event: KE, fault_addr: u32, err_code: u
     {
         return false;
     }
-    let frame = arch_abi::entry::UserTrapFrame {
-        regs: *regs,
-        fault_addr,
-        err_code,
-    };
+    let mut user_regs = *regs;
+    user_regs.cr2 = cr2;
+    user_regs.err_code = err_code;
     if !crate::vcpu::copy_user_bytes(
         u64::from(ctx_va),
-        (&frame as *const arch_abi::entry::UserTrapFrame).cast_mut().cast(),
-        core::mem::size_of::<arch_abi::entry::UserTrapFrame>(),
+        (&user_regs as *const Regs).cast_mut().cast(),
+        core::mem::size_of::<Regs>(),
         true,
     ) {
         return false;
     }
-    unsafe { SAVED_REFLECT_FRAME = Some((*regs, orig_event)); }
+    const CLEAR_ON_REFLECT: u64 =
+        (eflags::VM_FLAG | eflags::DF_FLAG | eflags::TF_FLAG | eflags::RF_FLAG | eflags::NT_FLAG)
+            as u64;
     let flat_ds = u64::from(arch_abi::USER_DS);
     regs.frame.cs = u64::from(arch_abi::USER_CS);
     regs.frame.rip = u64::from(entry_eip);
@@ -679,7 +652,7 @@ fn reflect_to_user(regs: &mut Regs, orig_event: KE, fault_addr: u32, err_code: u
     regs.es = flat_ds;
     regs.fs = flat_ds;
     regs.gs = flat_ds;
-    regs.frame.rflags = u64::from(eflags::IF_FLAG | 0x2);
+    regs.frame.rflags = (regs.frame.rflags & !CLEAR_ON_REFLECT) | u64::from(eflags::IF_FLAG | 0x2);
     true
 }
 
@@ -690,7 +663,7 @@ fn try_reflect_user_pf(regs: &mut Regs, addr: u64) -> bool {
     if addr < u64::from(range_start) || addr >= u64::from(range_end) {
         return false;
     }
-    reflect_to_user(regs, KE::PageFault { addr }, addr as u32, regs.err_code as u32)
+    reflect_to_user(regs, addr, regs.err_code)
 }
 
 fn try_reflect_user_out(regs: &mut Regs, port: u16, size: arch_abi::IoSize) -> bool {
@@ -705,88 +678,7 @@ fn try_reflect_user_out(regs: &mut Regs, port: u16, size: arch_abi::IoSize) -> b
     if port < io_start || port > io_end {
         return false;
     }
-    reflect_to_user(
-        regs,
-        KE::Out { port, size },
-        0xFFFF_0000 | u32::from(port),
-        size.bytes(),
-    )
-}
-
-fn try_resume_user_frame(regs: &mut Regs) -> UserFrameResume {
-    if is_vm86(regs) || regs.code_seg() != arch_abi::USER_CS {
-        return UserFrameResume::NotActive;
-    }
-    let Some((saved, orig_event)) = (unsafe { SAVED_REFLECT_FRAME.take() }) else {
-        return UserFrameResume::NotActive;
-    };
-    if regs.rax as u32 != 0 {
-        *regs = saved;
-        return UserFrameResume::Declined(orig_event);
-    }
-    let Some((_, ctx_va, _, _, _, _)) = (unsafe { USER_PF_HANDLER }) else {
-        *regs = saved;
-        return UserFrameResume::Declined(orig_event);
-    };
-    let mut frame = core::mem::MaybeUninit::<arch_abi::entry::UserTrapFrame>::uninit();
-    if !crate::vcpu::copy_user_bytes(
-        u64::from(ctx_va),
-        frame.as_mut_ptr().cast(),
-        core::mem::size_of::<arch_abi::entry::UserTrapFrame>(),
-        false,
-    ) {
-        *regs = saved;
-        return UserFrameResume::Declined(orig_event);
-    }
-    let vip = regs.flags32() & eflags::VIP_FLAG;
-    let mut next = unsafe { frame.assume_init() }.regs;
-    if is_vm86(&saved) {
-        next.frame.cs &= 0xFFFF;
-        next.frame.ss &= 0xFFFF;
-        next.ds &= 0xFFFF;
-        next.es &= 0xFFFF;
-        next.fs &= 0xFFFF;
-        next.gs &= 0xFFFF;
-    } else {
-        let valid_user_sel = |sel: u16, allow_null: bool, is_code: bool| -> bool {
-            if sel == 0 {
-                return allow_null;
-            }
-            if sel & 3 != 3 || (is_code && sel == arch_abi::USER_CS64) {
-                return false;
-            }
-            let desc = crate::descriptors::read_descriptor(sel);
-            let access = (desc >> 40) as u8;
-            // Present (bit 7), DPL=3 (bits 6:5), S=1 (bit 4), and code/data match (bit 3).
-            access & 0xF8 == if is_code { 0xF8 } else { 0xF0 }
-        };
-        if (next.frame.cs != saved.frame.cs && !valid_user_sel(next.frame.cs as u16, false, true))
-            || (next.frame.ss != saved.frame.ss && !valid_user_sel(next.frame.ss as u16, false, false))
-            || (next.ds != saved.ds && !valid_user_sel(next.ds as u16, true, false))
-            || (next.es != saved.es && !valid_user_sel(next.es as u16, true, false))
-            || (next.fs != saved.fs && !valid_user_sel(next.fs as u16, true, false))
-            || (next.gs != saved.gs && !valid_user_sel(next.gs as u16, true, false))
-        {
-            *regs = saved;
-            return UserFrameResume::Declined(orig_event);
-        }
-    }
-    const USER_STATUS_FLAGS: u32 = eflags::CF_FLAG
-        | eflags::PF_FLAG
-        | eflags::AF_FLAG
-        | eflags::ZF_FLAG
-        | eflags::SF_FLAG
-        | eflags::DF_FLAG
-        | eflags::OF_FLAG;
-    let new_flags = (saved.flags32() & !(USER_STATUS_FLAGS | eflags::RF_FLAG))
-        | (next.flags32() & USER_STATUS_FLAGS)
-        | vip;
-    next.set_flags32(new_flags);
-    *regs = next;
-    if new_flags & (eflags::VIF_FLAG | eflags::VIP_FLAG) == (eflags::VIF_FLAG | eflags::VIP_FLAG) {
-        return UserFrameResume::Declined(KE::Irq);
-    }
-    UserFrameResume::Resumed
+    reflect_to_user(regs, 0xFFFF_0000 | u64::from(port), u64::from(size.bytes()))
 }
 
 fn is_vm86(regs: &Regs) -> bool {

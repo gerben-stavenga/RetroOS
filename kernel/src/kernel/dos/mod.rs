@@ -1088,6 +1088,46 @@ fn handle_event_inner<A: crate::Core>(
                         if regs.rbx as u32 == 1 {
                             return commit_burst(machine, bios_display, dos, regs);
                         }
+                        if regs.rbx as u32 == 2 {
+                            let mut saved = Regs::empty();
+                            let bytes = unsafe {
+                                core::slice::from_raw_parts_mut(
+                                    (&mut saved as *mut Regs).cast::<u8>(),
+                                    core::mem::size_of::<Regs>(),
+                                )
+                            };
+                            machine.copy_from(u64::from(dos_abi::DLL_USER_PF_CTX_ADDR), bytes);
+                            *regs = saved;
+                            if saved.cr2 >= 0xFFFF_0000 {
+                                let size = match saved.err_code {
+                                    1 => arch_abi::IoSize::Byte,
+                                    2 => arch_abi::IoSize::Word,
+                                    _ => arch_abi::IoSize::Dword,
+                                };
+                                return handle_event_inner(
+                                    machine,
+                                    bios_display,
+                                    kt,
+                                    dos,
+                                    regs,
+                                    KE::Out {
+                                        port: (saved.cr2 & 0xFFFF) as u16,
+                                        size,
+                                    },
+                                );
+                            }
+                            if try_vga_fault(machine, dos, regs, saved.cr2 as u32) {
+                                return thread::KernelAction::Done;
+                            }
+                            return handle_event_inner(
+                                machine,
+                                bios_display,
+                                kt,
+                                dos,
+                                regs,
+                                KE::Exception(14),
+                            );
+                        }
                         return dpmi::sigreturn(machine, dos, regs);
                     }
                     if regs.rax as u32 == crate::kernel::os_syscall::SYS_MODIFY_LDT {

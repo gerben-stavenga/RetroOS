@@ -3,14 +3,13 @@
 //! buffering device operations into `DLL_BURST_BUF_ADDR` and committing them
 //! atomically to the kernel via `SYS_SIGRETURN(1)`.
 
-use arch_abi::eflags::VM_FLAG;
+use arch_abi::eflags::{IF_FLAG, VIF_FLAG, VM_FLAG};
 use arch_abi::interpreter::{self, Access, SegmentView, Segments, Stop};
-use arch_abi::entry::UserTrapFrame;
 use arch_abi::{IoSize, Regs};
 use dos_abi::{
     BURST_MODE_IO, BURST_MODE_PLANAR, BurstCtx, BurstOp, DLL_BURST_BUF_ADDR, DLL_BURST_CTX_ADDR,
-    DLL_BURST_MAX_OPS, DLL_USER_PF_CTX_ADDR, FAST_FILE_MAP_BASE, USER_CS, USER_DS,
-    VGA_USER_REGS_BASE, VGA_USER_VRAM_BASE,
+    DLL_BURST_MAX_OPS, DLL_USER_PF_CTX_ADDR, FAST_FILE_MAP_BASE, LOWMEM_VM86_RESUME_ADDR,
+    ROM_SEL, ROM_VM86_RESUME_OFF, USER_CS, USER_DS, VGA_USER_REGS_BASE, VGA_USER_VRAM_BASE,
 };
 
 use crate::{SYS_SIGRETURN, ldt_read_sel, os_syscall3};
@@ -184,34 +183,176 @@ pub(crate) extern "C" fn dos_burst_run() -> ! {
     }
 }
 
-/// Direct Ring-0 → Ring-3 `#PF` handler for trapped planar VGA accesses
-/// (`0xA0000..0xB0000`). Runs `arch_abi::interpreter::run_segmented` directly
-/// against `VGA_USER_VRAM_BASE` and `VGA_USER_REGS_BASE` in Ring 3, returning
-/// to the guest via `INT 0xDE` (`RESUME_USER_FRAME_VECTOR`, 0 KVM exits).
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn dos_user_pf_run() -> ! {
-    let frame = unsafe { &mut *(DLL_USER_PF_CTX_ADDR as *mut UserTrapFrame) };
-    let vga_regs = unsafe { &*(VGA_USER_REGS_BASE as *const planar::Registers) };
+const PM_RESUME_ADDR: u32 = DLL_USER_PF_CTX_ADDR - 0x40;
 
-    // Fast Ring-3 OUT reflection (`fault_addr = 0xFFFF_0000 | port`, `err_code = size`).
-    if frame.fault_addr >= 0xFFFF_0000 {
-        let port = (frame.fault_addr & 0xFFFF) as u16;
-        let ok = match frame.err_code {
-            1 => vga_regs.mask_out(port, frame.regs.rax as u16, false),
-            2 => vga_regs.mask_out(port, frame.regs.rax as u16, true),
-            _ => false,
+#[repr(C)]
+struct PmResumeBlock {
+    eip: u32,    // +0x00
+    cs: u16,     // +0x04
+    _pad0: u16,  // +0x06
+    esp: u32,    // +0x08
+    ss: u16,     // +0x0C
+    _pad1: u16,  // +0x0E
+    eflags: u32, // +0x10
+    es: u16,     // +0x14
+    fs: u16,     // +0x16
+    gs: u16,     // +0x18
+    ds: u16,     // +0x1A
+    eax: u32,    // +0x1C
+    ebx: u32,    // +0x20
+    ecx: u32,    // +0x24
+    edx: u32,    // +0x28
+    esi: u32,    // +0x2C
+    edi: u32,    // +0x30
+    ebp: u32,    // +0x34
+}
+
+#[repr(C)]
+struct Vm86ResumeBlock {
+    eax: u32,   // +0x00
+    ebx: u32,   // +0x04
+    ecx: u32,   // +0x08
+    edx: u32,   // +0x0C
+    esi: u32,   // +0x10
+    edi: u32,   // +0x14
+    ebp: u32,   // +0x18
+    sp: u16,    // +0x1C
+    ss: u16,    // +0x1E
+    ip: u16,    // +0x20
+    cs: u16,    // +0x22
+    flags: u16, // +0x24
+    ds: u16,    // +0x26
+    es: u16,    // +0x28
+    fs: u16,    // +0x2A
+    gs: u16,    // +0x2C
+}
+
+/// Resume the client directly from Ring 3:
+/// - PM32/PM16: pure Ring-3 `popfd` + segment restore + `lss` + `jmp far cs:[...]` (0 Ring-0 transitions).
+/// - VM86: jumps to `BIOS.ROM` `rm_resume_vm86` which toggles via `INT 0xDF` (`TOGGLE_VM86_VECTOR`).
+fn resume_user_frame(regs: &Regs) -> ! {
+    if regs.flags32() & VM_FLAG != 0 {
+        let mut flags = (regs.flags32() as u16) & 0xFEFF; // strip TF
+        if regs.flags32() & VIF_FLAG != 0 {
+            flags |= IF_FLAG as u16;
+        } else {
+            flags &= !(IF_FLAG as u16);
+        }
+        let vm = Vm86ResumeBlock {
+            eax: regs.rax as u32,
+            ebx: regs.rbx as u32,
+            ecx: regs.rcx as u32,
+            edx: regs.rdx as u32,
+            esi: regs.rsi as u32,
+            edi: regs.rdi as u32,
+            ebp: regs.rbp as u32,
+            sp: regs.sp32() as u16,
+            ss: regs.stack_seg(),
+            ip: regs.ip32() as u16,
+            cs: regs.code_seg(),
+            flags,
+            ds: regs.ds as u16,
+            es: regs.es as u16,
+            fs: regs.fs as u16,
+            gs: regs.gs as u16,
         };
-        let declined: u32 = if ok { 0 } else { 1 };
         unsafe {
-            core::arch::asm!("int 0xDE", in("eax") declined, options(noreturn));
+            core::ptr::write_volatile(LOWMEM_VM86_RESUME_ADDR as *mut Vm86ResumeBlock, vm);
+            let jmp_ptr = PM_RESUME_ADDR as *mut u32;
+            core::ptr::write_volatile(jmp_ptr, u32::from(ROM_VM86_RESUME_OFF));
+            core::ptr::write_volatile((PM_RESUME_ADDR + 4) as *mut u16, ROM_SEL);
+            core::arch::asm!(
+                "jmp fword ptr [{addr}]",
+                addr = in(reg) PM_RESUME_ADDR,
+                options(noreturn),
+            );
         }
     }
 
-    let orig_ip = frame.regs.ip32();
-    let orig_ecx = frame.regs.rcx as u32;
-    let orig_edi = frame.regs.rdi as u32;
-    let orig_esi = frame.regs.rsi as u32;
-    let segments = build_segments(&frame.regs);
+    let blk = PmResumeBlock {
+        eip: regs.ip32(),
+        cs: regs.code_seg(),
+        _pad0: 0,
+        esp: regs.sp32(),
+        ss: regs.stack_seg(),
+        _pad1: 0,
+        eflags: regs.flags32() & 0x0000_0CD5 | 0x202,
+        es: regs.es as u16,
+        fs: regs.fs as u16,
+        gs: regs.gs as u16,
+        ds: regs.ds as u16,
+        eax: regs.rax as u32,
+        ebx: regs.rbx as u32,
+        ecx: regs.rcx as u32,
+        edx: regs.rdx as u32,
+        esi: regs.rsi as u32,
+        edi: regs.rdi as u32,
+        ebp: regs.rbp as u32,
+    };
+    unsafe {
+        core::ptr::write_volatile(PM_RESUME_ADDR as *mut PmResumeBlock, blk);
+        core::arch::asm!(
+            "push dword ptr [eax + 0x10]",
+            "popfd",
+            "mov es, word ptr [eax + 0x14]",
+            "mov fs, word ptr [eax + 0x16]",
+            "mov gs, word ptr [eax + 0x18]",
+            "mov ebx, dword ptr [eax + 0x20]",
+            "mov ecx, dword ptr [eax + 0x24]",
+            "mov edx, dword ptr [eax + 0x28]",
+            "mov esi, dword ptr [eax + 0x2C]",
+            "mov edi, dword ptr [eax + 0x30]",
+            "mov ebp, dword ptr [eax + 0x34]",
+            "mov ds, word ptr [eax + 0x1A]",
+            "mov eax, dword ptr cs:[{eax_addr}]",
+            "lss esp, fword ptr cs:[{ss_addr}]",
+            "jmp fword ptr cs:[{jmp_addr}]",
+            in("eax") PM_RESUME_ADDR,
+            eax_addr = const PM_RESUME_ADDR + 0x1C,
+            ss_addr = const PM_RESUME_ADDR + 0x08,
+            jmp_addr = const PM_RESUME_ADDR,
+            options(noreturn),
+        );
+    }
+}
+
+fn decline_user_frame() -> ! {
+    let _ = os_syscall3(SYS_SIGRETURN, 2, 0, 0);
+    loop {
+        unsafe { core::arch::asm!("ud2", options(noreturn)) };
+    }
+}
+
+/// Direct Ring-0 → Ring-3 `#PF` / `OUT` handler for trapped planar VGA accesses
+/// (`0xA0000..0xB0000` and `0x3C4..=0x3C5`). Runs `arch_abi::interpreter::run_bus`
+/// directly against `VGA_USER_VRAM_BASE` and `VGA_USER_REGS_BASE` in Ring 3, and
+/// returns directly to the client from Ring 3 (PM32/PM16) or via `INT 0xDF` (VM86).
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn dos_user_pf_run() -> ! {
+    let ctx_ptr = DLL_USER_PF_CTX_ADDR as *mut Regs;
+    let mut regs = unsafe { core::ptr::read(ctx_ptr) };
+    let vga_regs = unsafe { &*(VGA_USER_REGS_BASE as *const planar::Registers) };
+
+    // Fast Ring-3 OUT reflection (`regs.cr2 = 0xFFFF_0000 | port`, `regs.err_code = size`).
+    if regs.cr2 >= 0xFFFF_0000 {
+        let port = (regs.cr2 & 0xFFFF) as u16;
+        let ok = match regs.err_code {
+            1 => vga_regs.mask_out(port, regs.rax as u16, false),
+            2 => vga_regs.mask_out(port, regs.rax as u16, true),
+            _ => false,
+        };
+        if ok {
+            resume_user_frame(&regs);
+        } else {
+            decline_user_frame();
+        }
+    }
+
+    let orig_ip = regs.ip32();
+    let orig_ecx = regs.rcx as u32;
+    let orig_edi = regs.rdi as u32;
+    let orig_esi = regs.rsi as u32;
+    let segments = build_segments(&regs);
     let planes = planar::Memory::from_bytes(unsafe {
         core::slice::from_raw_parts(
             VGA_USER_VRAM_BASE as *const core::sync::atomic::AtomicU8,
@@ -302,18 +443,15 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     };
     const PF_MAX_WORK: usize = 2048;
 
-    let _stop = interpreter::run_bus(&mut frame.regs, &segments, LOOKAHEAD, PF_MAX_WORK, &mut bus);
+    let _stop = interpreter::run_bus(&mut regs, &segments, LOOKAHEAD, PF_MAX_WORK, &mut bus);
 
-    let unchanged = frame.regs.ip32() == orig_ip
-        && frame.regs.rcx as u32 == orig_ecx
-        && frame.regs.rdi as u32 == orig_edi
-        && frame.regs.rsi as u32 == orig_esi;
-    let declined: u32 = if unchanged { 1 } else { 0 };
-    unsafe {
-        core::arch::asm!(
-            "int 0xDE",
-            in("eax") declined,
-            options(noreturn),
-        );
+    let unchanged = regs.ip32() == orig_ip
+        && regs.rcx as u32 == orig_ecx
+        && regs.rdi as u32 == orig_edi
+        && regs.rsi as u32 == orig_esi;
+    if unchanged {
+        decline_user_frame();
+    } else {
+        resume_user_frame(&regs);
     }
 }

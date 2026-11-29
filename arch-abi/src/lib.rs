@@ -598,7 +598,9 @@ pub struct Regs {
     pub rdi: u64,
     pub rsi: u64,
     pub rbp: u64,
-    pub rsp_dummy: u64,
+    /// Faulting linear address (`CR2`) on `#PF` (or encoded trap metadata on
+    /// reflected Ring-3 traps). Occupies the ignored `pusha`/`popa` ESP slot.
+    pub cr2: u64,
     pub rbx: u64,
     pub rdx: u64,
     pub rcx: u64,
@@ -615,7 +617,7 @@ impl Regs {
         Regs {
             gs: 0, fs: 0, es: 0, ds: 0,
             r15: 0, r14: 0, r13: 0, r12: 0, r11: 0, r10: 0, r9: 0, r8: 0,
-            rdi: 0, rsi: 0, rbp: 0, rsp_dummy: 0, rbx: 0, rdx: 0, rcx: 0, rax: 0,
+            rdi: 0, rsi: 0, rbp: 0, cr2: 0, rbx: 0, rdx: 0, rcx: 0, rax: 0,
             int_num: 0, err_code: 0,
             frame: Frame64 { rip: 0, cs: 0, rflags: 0, rsp: 0, ss: 0 },
         }
