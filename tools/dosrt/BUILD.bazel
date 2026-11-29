@@ -123,10 +123,11 @@ genrule(
     srcs = [
         "stub/stub.c",
         "//:tc_tar",
+        "//lib/dos:dos_dll",
     ],
     outs = ["STUB.EXE"],
     tools = ["interp_tcc.sh", ":interp_host"],
-    cmd = "$(location interp_tcc.sh) $(location :interp_host) $(location //:tc_tar) $(location stub/stub.c) $@",
+    cmd = "DOS_DLL=$(location //lib/dos:dos_dll) $(location interp_tcc.sh) $(location :interp_host) $(location //:tc_tar) $(location stub/stub.c) $@",
     # Packed onto by dosrt payloads (hello, //test/dos/modplay, …).
     visibility = ["//visibility:public"],
 )

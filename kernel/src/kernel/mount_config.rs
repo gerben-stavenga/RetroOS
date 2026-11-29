@@ -305,6 +305,7 @@ pub fn prefix(path: &str) -> &'static [u8] {
 /// Overlay the paired runtime on the persistent DOS directory. Keep the
 /// shipped DLL and DN trees intact even if C: contains stale copies.
 pub(crate) fn bind_host_runtime(c: &[u8], runtime: &[u8]) {
+    let c = c.strip_prefix(b"/").unwrap_or(c);
     let target = [c, b"RETROOS/"].concat();
     vfs::bind_union(Box::leak(target.clone().into_boxed_slice()), Box::leak(runtime.to_vec().into_boxed_slice()));
     for directory in [b"DN/".as_slice(), b"OS2/".as_slice(), b"WINDOWS/".as_slice()] {

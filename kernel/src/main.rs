@@ -184,6 +184,25 @@ fn main() {
     config.is_qemu = true;
     if let Some(c) = &cmd { config.set_cmdline(c.as_bytes()); }
     if let Some(c) = &cwd { config.set_cwd(c.as_bytes()); }
+    if boot_runtime.is_none() {
+        let candidate = std::path::Path::new("bazel-bin/lib/dos/DOS.DLL")
+            .is_file()
+            .then(|| std::path::PathBuf::from("bazel-bin/lib/dos/DOS.DLL"))
+            .or_else(|| {
+                std::env::current_exe()
+                    .ok()?
+                    .parent()?
+                    .parent()
+                    .map(|r| r.join("lib/dos/DOS.DLL"))
+                    .filter(|p| p.is_file())
+            });
+        if let Some(real_dir) = candidate
+            .and_then(|p| std::fs::canonicalize(p).ok())
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        {
+            boot_runtime = real_dir.to_str().map(String::from);
+        }
+    }
     let storage = hosted::boot_storage(&mut config, input.as_deref().unwrap_or("/"),
         c_root.as_deref(), host_c_root.as_deref(), boot_runtime.as_deref()).unwrap_or_else(|e| {
         eprintln!("cannot open host filesystem: {e}");

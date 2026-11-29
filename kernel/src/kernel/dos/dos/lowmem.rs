@@ -545,23 +545,6 @@ fn shared_bios_rom_ptr() -> core::ptr::NonNull<u8> {
 }
 
 /// Shared 32-bit Ring-3 DOS personality DLL (`RETROOS/DOS.DLL`), mapped RO+X at `0xBF00_0000`.
-const DOS_DLL_RAW: &[u8] = include_bytes!(env!("RETROOS_DOS_DLL"));
-const DOS_DLL_PAGES: usize = DOS_DLL_RAW.len().div_ceil(4096);
-const DOS_DLL_PADDED_LEN: usize = DOS_DLL_PAGES * 4096;
-
-#[repr(C, align(4096))]
-struct DosDllImage([u8; DOS_DLL_PADDED_LEN]);
-
-static DOS_DLL_FALLBACK: DosDllImage = {
-    let mut buf = [0u8; DOS_DLL_PADDED_LEN];
-    let mut i = 0;
-    while i < DOS_DLL_RAW.len() {
-        buf[i] = DOS_DLL_RAW[i];
-        i += 1;
-    }
-    DosDllImage(buf)
-};
-
 fn shared_dos_dll() -> (core::ptr::NonNull<u8>, usize) {
     use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
     static BACKING: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
@@ -570,43 +553,21 @@ fn shared_dos_dll() -> (core::ptr::NonNull<u8>, usize) {
     if !ptr.is_null() {
         return (core::ptr::NonNull::new(ptr).unwrap(), PAGES.load(Ordering::Acquire));
     }
-    if let Some(bytes) = load_vfs_dos_image("DOS.DLL")
-        && !bytes.is_empty()
-        && bytes.len() <= 0x0080_0000
-    {
-        let pages = bytes.len().div_ceil(4096);
-        let alloc = crate::kernel::phys_mm::alloc_shared_pages(pages);
-        unsafe {
-            core::ptr::write_bytes(alloc.as_ptr(), 0, pages * 4096);
-            core::ptr::copy_nonoverlapping(bytes.as_ptr(), alloc.as_ptr(), bytes.len());
-        }
-        PAGES.store(pages, Ordering::Release);
-        let chosen = match BACKING.compare_exchange(core::ptr::null_mut(), alloc.as_ptr(), Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => alloc,
-            Err(existing) => core::ptr::NonNull::new(existing).unwrap(),
-        };
-        return (chosen, PAGES.load(Ordering::Acquire));
+    let bytes = load_vfs_dos_image("DOS.DLL")
+        .filter(|b| !b.is_empty() && b.len() <= 0x0080_0000)
+        .expect("RETROOS/DOS.DLL missing or invalid");
+    let pages = bytes.len().div_ceil(4096);
+    let alloc = crate::kernel::phys_mm::alloc_shared_pages(pages);
+    unsafe {
+        core::ptr::write_bytes(alloc.as_ptr(), 0, pages * 4096);
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), alloc.as_ptr(), bytes.len());
     }
-    #[cfg(target_arch = "x86")]
-    {
-        PAGES.store(DOS_DLL_PAGES, Ordering::Release);
-        let ptr = DOS_DLL_FALLBACK.0.as_ptr() as *mut u8;
-        let _ = BACKING.compare_exchange(core::ptr::null_mut(), ptr, Ordering::AcqRel, Ordering::Acquire);
-        (core::ptr::NonNull::new(BACKING.load(Ordering::Acquire)).unwrap(), PAGES.load(Ordering::Acquire))
-    }
-    #[cfg(not(target_arch = "x86"))]
-    {
-        let alloc = crate::kernel::phys_mm::alloc_shared_pages(DOS_DLL_PAGES);
-        unsafe {
-            core::ptr::copy_nonoverlapping(DOS_DLL_FALLBACK.0.as_ptr(), alloc.as_ptr(), DOS_DLL_PADDED_LEN);
-        }
-        PAGES.store(DOS_DLL_PAGES, Ordering::Release);
-        let chosen = match BACKING.compare_exchange(core::ptr::null_mut(), alloc.as_ptr(), Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => alloc,
-            Err(existing) => core::ptr::NonNull::new(existing).unwrap(),
-        };
-        (chosen, PAGES.load(Ordering::Acquire))
-    }
+    PAGES.store(pages, Ordering::Release);
+    let chosen = match BACKING.compare_exchange(core::ptr::null_mut(), alloc.as_ptr(), Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => alloc,
+        Err(existing) => core::ptr::NonNull::new(existing).unwrap(),
+    };
+    (chosen, PAGES.load(Ordering::Acquire))
 }
 
 pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: &mut Regs) {

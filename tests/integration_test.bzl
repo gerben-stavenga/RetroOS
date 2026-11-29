@@ -11,7 +11,7 @@ _metal = transition(implementation = _metal_impl, inputs = [], outputs = ["//com
 
 def _impl(ctx):
     sources = ctx.files.sources
-    artifacts = ctx.files.metal + ctx.files.host
+    artifacts = ctx.files.metal + ctx.files.host + [ctx.file._dos_dll]
     manifest = ctx.actions.declare_file(ctx.label.name + ".json")
     ctx.actions.write(manifest, json.encode({
         "command": ctx.attr.command,
@@ -39,6 +39,7 @@ _integration_test = rule(
         "sources": attr.label_list(allow_files = True),
         "metal": attr.label_list(cfg = _metal, allow_files = True),
         "host": attr.label_list(cfg = _host, allow_files = True),
+        "_dos_dll": attr.label(default = "//lib/dos:dos_dll", cfg = _metal, allow_single_file = True),
         "_runner": attr.label(default = "//tests:runner", executable = True, cfg = "exec"),
         "_allowlist_function_transition": attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist"),
     },

@@ -31,6 +31,9 @@ sed 's/$/\r/' "$SRC" | LC_ALL=C tr -cd '\11\12\15\40-\176' > "$STAGE/$GUEST_SRC"
 tar -xf "$COMPILER" -C "$STAGE"
 chmod -R u+w "$STAGE"
 mkdir -p "$STAGE/RETROOS"
+if [ -n "${DOS_DLL:-}" ]; then
+    cp "$DOS_DLL" "$STAGE/RETROOS/DOS.DLL"
+fi
 cat > "$STAGE/RETROOS/RETROOS.INI" <<'INI'
 [environment]
 PATH=C:\TC
