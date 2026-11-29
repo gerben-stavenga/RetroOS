@@ -1967,13 +1967,25 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
     // always at some stub). The vPIC retains the request; delivery
     // happens at the next boundary, once the unwind has resumed real code.
     let resume_park_ip = ControlSlot::ResumeContinuation.offset() as u32;
-    let at_resume_park = if regs.mode() == crate::UserMode::VM86 {
-        regs.code_seg() == dos::ROM_SEG && regs.ip32() == resume_park_ip
+    let vm86 = regs.mode() == crate::UserMode::VM86;
+    let in_rom = if vm86 {
+        regs.code_seg() == dos::ROM_SEG
     } else {
         regs.code_seg() == mode_transitions::ROM_SEL
-            && regs.ip32() == resume_park_ip
     };
-    if at_resume_park {
+    let ip = regs.ip32();
+    let at_resume_park = in_rom && ip == resume_park_ip;
+    let in_vm86_resume = in_rom
+        && ip >= u32::from(dos_abi::ROM_VM86_RESUME_OFF)
+        && ip < u32::from(dos_abi::ROM_VM86_RESUME_OFF) + 0x50;
+    let in_dos_dll = !vm86 && regs.code_seg() == arch_abi::USER_CS;
+    if at_resume_park || in_dos_dll || in_vm86_resume {
+        // Never inject a virtual IRQ or mouse callback while inside Ring-3
+        // DOS.DLL / trap reflection or the VM86 resume trampoline: those paths
+        // use non-reentrant scratch buffers and flat Ring-3 segments. Do NOT
+        // latch VIP here: `rm_resume_vm86` ends with a VM86 `iret`, which
+        // under VME would trap #GP(0) with VIP=1 while still inside
+        // `in_vm86_resume`, causing an infinite livelock.
         return;
     }
     // Mouse-callback dispatch (INT 33h AX=000Ch / Function 12), not a
