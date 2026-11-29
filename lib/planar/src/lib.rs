@@ -51,6 +51,14 @@ pub struct Registers {
     pub profile: Profile,
     pub seq_index: Byte,
     pub gc_index: Byte,
+    pub crtc_index: Byte,
+    pub ac_index: Byte,
+    pub ac_pending_data: Byte,
+    pub dac_index: Byte,
+    pub dac_state: Byte,
+    pub dac_read_index: Byte,
+    pub dac_rsub: Byte,
+    pub dac_wsub: Byte,
     pub latches: Bytes<4>,
     pub latches_valid: Byte,
     pub misc_output: Byte,
@@ -359,32 +367,183 @@ impl Registers {
         }
         true
     }
-    /// Mirror planar registers into a page-aligned shared buffer.
-    pub fn sync_to_page(&self, page: &[core::sync::atomic::AtomicU8]) {
-        assert!(page.len() >= core::mem::size_of::<Self>());
-        assert_eq!((page.as_ptr() as usize) % core::mem::align_of::<Self>(), 0);
-        let dst = unsafe { &*(page.as_ptr().cast::<Self>()) };
-        dst.enabled.set(self.enabled.get());
-        dst.trap_mode_bits.set(self.trap_mode_bits.get());
-        dst.seq_index.set(self.seq_index.get());
-        dst.gc_index.set(self.gc_index.get());
-        dst.seq.write(self.seq.read());
-        dst.crtc.write(self.crtc.read());
-        dst.gc.write(self.gc.read());
-        dst.latches.write(self.latches.read());
-        dst.latches_valid.set(self.latches_valid.get());
+    /// Non-remapping VGA port write (`0x3C0..=0x3DF`, byte or word).
+    /// Returns `true` if handled completely without changing `cpu_aperture()`
+    /// or `layout()`; returns `false` (leaving state unchanged) if Ring 0 must
+    /// handle a mode/aperture remap or VBE compatibility write (`enabled == 0`).
+    pub fn vga_out(&self, port: u16, value: u16, word: bool) -> bool {
+        if self.enabled.get() == 0 {
+            return false;
+        }
+        let sequential = self.seq.get(4) & 0x0C == 0x04;
+        let can_write_byte = |p: u16, v: u8, seq_idx: u8, gc_idx: u8, crtc_idx: u8| -> bool {
+            match p {
+                0x3C0 | 0x3C2 | 0x3C4 | 0x3C6..=0x3C9 | 0x3CE | 0x3D4 | 0x3D8..=0x3DA => true,
+                0x3C5 => match seq_idx & 0x1F {
+                    0 | 1 | 3 => true,
+                    2 => sequential || (v & 0x0F == self.seq.get(2) & 0x0F),
+                    4 => (v ^ self.seq.get(4)) & 0x0C == 0,
+                    _ => true,
+                },
+                0x3CF => match gc_idx & 0x0F {
+                    0 | 2 | 7 => true,
+                    1 | 3 | 4 | 8 => sequential || v == self.gc.get((gc_idx & 0x0F) as usize),
+                    5 => {
+                        let old = self.gc.get(5);
+                        (v ^ old) & 0x70 == 0 && (sequential || (v ^ old) & 0x0B == 0)
+                    }
+                    6 => (v ^ self.gc.get(6)) & 0x0E == 0,
+                    _ => true,
+                },
+                0x3D5 => {
+                    let i = crtc_idx as usize;
+                    !(i == 0x17 && (v ^ self.crtc.get(0x17)) & 0x40 != 0)
+                }
+                _ => false,
+            }
+        };
+        let lo = value as u8;
+        let seq_idx = if port == 0x3C4 { lo } else { self.seq_index.get() };
+        let gc_idx = if port == 0x3CE { lo } else { self.gc_index.get() };
+        let crtc_idx = if port == 0x3D4 { lo } else { self.crtc_index.get() };
+        if !can_write_byte(port, lo, self.seq_index.get(), self.gc_index.get(), self.crtc_index.get()) {
+            return false;
+        }
+        if word && !can_write_byte(port.wrapping_add(1), (value >> 8) as u8, seq_idx, gc_idx, crtc_idx) {
+            return false;
+        }
+        let apply = |p: u16, v: u8| match p {
+            0x3C0 => {
+                if self.ac_pending_data.get() == 0 {
+                    self.ac_index.set(v);
+                    self.ac_pending_data.set(1);
+                } else {
+                    let i = (self.ac_index.get() & 0x1F) as usize;
+                    if i < 21 {
+                        self.ac.set(i, v);
+                    }
+                    self.ac_pending_data.set(0);
+                }
+            }
+            0x3C2 => self.misc_output.set(v),
+            0x3C4 => self.seq_index.set(v),
+            0x3C5 => {
+                let i = (self.seq_index.get() & 0x1F) as usize;
+                if i < 5 {
+                    self.seq.set(i, v);
+                }
+            }
+            0x3C6 => self.dac_mask.set(v),
+            0x3C7 => {
+                self.dac_read_index.set(v);
+                self.dac_rsub.set(0);
+                self.dac_state.set(0x03);
+            }
+            0x3C8 => {
+                self.dac_index.set(v);
+                self.dac_wsub.set(0);
+                self.dac_state.set(0x00);
+            }
+            0x3C9 => {
+                let idx = self.dac_index.get();
+                let sub = self.dac_wsub.get();
+                self.dac.set(usize::from(idx) * 3 + usize::from(sub), v & 0x3F);
+                let next_sub = sub + 1;
+                if next_sub == 3 {
+                    self.dac_wsub.set(0);
+                    self.dac_index.set(idx.wrapping_add(1));
+                } else {
+                    self.dac_wsub.set(next_sub);
+                }
+            }
+            0x3CE => self.gc_index.set(v),
+            0x3CF => {
+                let i = (self.gc_index.get() & 0x0F) as usize;
+                if i < 9 {
+                    self.gc.set(i, v);
+                }
+            }
+            0x3D4 => self.crtc_index.set(v),
+            0x3D5 => {
+                let i = self.crtc_index.get() as usize;
+                if i < 25 {
+                    if i <= 0x07 && self.crtc.get(0x11) & 0x80 != 0 {
+                        if i == 0x07 {
+                            self.crtc.set(0x07, (self.crtc.get(0x07) & !0x10) | (v & 0x10));
+                        }
+                    } else {
+                        self.crtc.set(i, v);
+                    }
+                }
+            }
+            0x3D8 => self.cga_mode_ctl.set(v),
+            0x3D9 => self.cga_color_select.set(v),
+            0x3DA => self.feature_ctl.set(v),
+            _ => {}
+        };
+        apply(port, lo);
+        if word {
+            apply(port.wrapping_add(1), (value >> 8) as u8);
+        }
+        true
     }
-    /// Pull updated planar read latches, sequencer map-mask, and GC state back from a shared buffer.
-    pub fn sync_latches_from_page(&self, page: &[core::sync::atomic::AtomicU8]) {
+
+    /// VGA port read (`0x3C0..=0x3DF`, excluding `0x3DA` Input Status #1 which
+    /// requires the beam clock). Returns `None` if `enabled == 0` (VBE active)
+    /// or `port == 0x3DA`.
+    pub fn vga_in(&self, port: u16) -> Option<u8> {
+        if self.enabled.get() == 0 || port == 0x3DA {
+            return None;
+        }
+        Some(match port {
+            0x3C0 => self.ac_index.get(),
+            0x3C1 => {
+                let i = (self.ac_index.get() & 0x1F) as usize;
+                if i < 21 { self.ac.get(i) } else { 0 }
+            }
+            0x3C2 => 0,
+            0x3C4 => self.seq_index.get(),
+            0x3C5 => {
+                let i = (self.seq_index.get() & 0x1F) as usize;
+                if i < 5 { self.seq.get(i) } else { 0 }
+            }
+            0x3C6 => self.dac_mask.get(),
+            0x3C7 => self.dac_state.get(),
+            0x3C8 => self.dac_index.get(),
+            0x3C9 => {
+                let idx = self.dac_read_index.get();
+                let sub = self.dac_rsub.get();
+                let v = self.dac.get(usize::from(idx) * 3 + usize::from(sub));
+                let next_sub = sub + 1;
+                if next_sub == 3 {
+                    self.dac_rsub.set(0);
+                    self.dac_read_index.set(idx.wrapping_add(1));
+                } else {
+                    self.dac_rsub.set(next_sub);
+                }
+                v
+            }
+            0x3CA => self.feature_ctl.get(),
+            0x3CC => self.misc_output.get(),
+            0x3CE => self.gc_index.get(),
+            0x3CF => {
+                let i = (self.gc_index.get() & 0x0F) as usize;
+                if i < 9 { self.gc.get(i) } else { 0 }
+            }
+            0x3D4 => self.crtc_index.get(),
+            0x3D5 => {
+                let i = self.crtc_index.get() as usize;
+                if i < 25 { self.crtc.get(i) } else { 0 }
+            }
+            _ => 0xFF,
+        })
+    }
+
+    /// Reinterpret a page-aligned shared 4 KiB buffer as `Registers`.
+    pub fn from_page(page: &[core::sync::atomic::AtomicU8]) -> &Self {
         assert!(page.len() >= core::mem::size_of::<Self>());
         assert_eq!((page.as_ptr() as usize) % core::mem::align_of::<Self>(), 0);
-        let src = unsafe { &*(page.as_ptr().cast::<Self>()) };
-        self.latches.write(src.latches.read());
-        self.latches_valid.set(src.latches_valid.get());
-        self.seq_index.set(src.seq_index.get());
-        self.seq.set(2, src.seq.get(2));
-        self.gc_index.set(src.gc_index.get());
-        self.gc.write(src.gc.read());
+        unsafe { &*(page.as_ptr().cast::<Self>()) }
     }
 }
 const _: () = assert!(core::mem::size_of::<Registers>() == 4096);
@@ -518,7 +677,9 @@ impl Registers {
     pub fn copy_from(&self, source: &Self) {
         macro_rules! byte { ($($field:ident),*) => { $(self.$field.set(source.$field.get());)* }; }
         macro_rules! bytes { ($($field:ident),*) => { $(self.$field.write(source.$field.read());)* }; }
-        byte!(enabled, seq_index, gc_index, latches_valid, misc_output, feature_ctl,
+        byte!(enabled, seq_index, gc_index, crtc_index, ac_index, ac_pending_data,
+            dac_index, dac_state, dac_read_index, dac_rsub, dac_wsub,
+            latches_valid, misc_output, feature_ctl,
             cga_mode_ctl, cga_color_select, dac_mask);
         bytes!(latches, seq, crtc, gc, ac, dac);
         self.refresh_trap_mode();

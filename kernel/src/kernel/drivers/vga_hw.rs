@@ -118,7 +118,7 @@ pub fn correct_flip_flop_phase(state: &mut LegacyVgaState, plane_enable_before: 
     let _ = inb(0x3DA);
     outb(0x3C0, PLANE_ENABLE);
     let observed = inb(0x3C1) & 0x0F;
-    state.ac_state.pending_data = observed != probe;
+    state.ac_pending_data.set(u8::from(observed != probe));
 }
 
 #[cfg(test)]
@@ -138,7 +138,12 @@ mod tests {
 /// Synchronize the software tracker after the BIOS has restored the exact AC
 /// index and phase discovered by [`correct_flip_flop_phase`].
 pub fn checkpoint_restored(state: &LegacyVgaState) {
-    unsafe { AC = state.ac_state; }
+    unsafe {
+        AC = AcState {
+            index: state.ac_index.get(),
+            pending_data: state.ac_pending_data.get() != 0,
+        };
+    }
 }
 
 /// Read only the register subset that determines the current VGA mode. Index
@@ -196,12 +201,12 @@ pub fn save(
     // the first 3DA read until all Cirrus hidden state has been captured.
     let plat = crate::kernel::platform::get();
     let index = inb(0x3C0); // address-register readback (incl. PAS)
-    state.ac_state.index = index;
+    state.ac_index.set(index);
     state.ac_pas_valid = plat.host != crate::kernel::platform::Host::Qemu;
 
     // Capture index registers BEFORE the save loops overwrite them.
     state.seq_index.set(inb(0x3C4));
-    state.crtc_index = inb(0x3D4);
+    state.crtc_index.set(inb(0x3D4));
     state.gc_index.set(inb(0x3CE));
 
     // Save all registers
@@ -218,7 +223,7 @@ pub fn save(
     // once at the end of `save`.
     if cirrus_readback {
         outb(0x3D4, 0x24);
-        state.ac_state.pending_data = inb(0x3D5) & 0x80 != 0;
+        state.ac_pending_data.set(u8::from(inb(0x3D5) & 0x80 != 0));
         outb(0x3CE, 4);
         for plane in 0..4u8 {
             outb(0x3CF, plane);
@@ -233,7 +238,7 @@ pub fn save(
         state.latches_valid.set(1);
     } else {
         // Provisional only; the checkpoint oracle corrects it after this save.
-        state.ac_state.pending_data = false;
+        state.ac_pending_data.set(0);
     }
 
     save_dac(cap, state);
@@ -252,8 +257,8 @@ pub fn save(
     // clobbered to 0). Then, if the program is in index state, do one more
     // 0x3DA read to put the flipflop back.
     let _ = inb(0x3DA);
-    outb(0x3C0, state.ac_state.index);
-    if !state.ac_state.pending_data {
+    outb(0x3C0, state.ac_index.get());
+    if state.ac_pending_data.get() == 0 {
         let _ = inb(0x3DA);
     }
 
@@ -361,7 +366,7 @@ pub fn save(
     outb(0x3CE, 6); outb(0x3CF, state.gc.get(6));
     // Restore the program's tracked index registers
     outb(0x3C4, state.seq_index.get());
-    outb(0x3D4, state.crtc_index);
+    outb(0x3D4, state.crtc_index.get());
     outb(0x3CE, state.gc_index.get());
 
     // SeaVGABIOS traffic can bypass the trapped-port AC tracker, leaving its
@@ -392,8 +397,8 @@ pub fn save_dac(_cap: &crate::kernel::platform::VgaCap, state: &mut LegacyVgaSta
     } else {
         dac_mask
     });
-    state.dac_index = inb(0x3C8);
-    state.dac_state = inb(0x3C7);
+    state.dac_index.set(inb(0x3C8));
+    state.dac_state.set(inb(0x3C7));
     outb(0x3C7, 0);
     for i in 0..768 { state.dac.set(i, inb(0x3C9)); }
 }
@@ -577,18 +582,19 @@ pub fn restore(_cap: &crate::kernel::platform::VgaCap, state: &LegacyVgaState) {
     // Restore the program's AC state. Same pattern as `save`.
     let _ = inb(0x3DA);
     let ac_index = if state.ac_pas_valid {
-        state.ac_state.index
+        state.ac_index.get()
     } else {
         // The adapter could not report PAS. A captured display owner is
         // restored visible; the invalidity remains explicit in LegacyVgaState
         // instead of leaking a platform quirk into ownership code.
-        state.ac_state.index | 0x20
+        state.ac_index.get() | 0x20
     };
+    let pending_data = state.ac_pending_data.get() != 0;
     outb(0x3C0, ac_index);
-    if !state.ac_state.pending_data {
+    if !pending_data {
         let _ = inb(0x3DA);
     }
-    unsafe { AC = AcState { index: ac_index, pending_data: state.ac_state.pending_data }; }
+    unsafe { AC = AcState { index: ac_index, pending_data }; }
     // DAC
     outb(0x3C6, state.dac_mask.get());
     outb(0x3C8, 0);
@@ -596,10 +602,10 @@ pub fn restore(_cap: &crate::kernel::platform::VgaCap, state: &LegacyVgaState) {
     // Restore the program's DAC index latch + read/write mode.
     // dac_state bits[1:0]: 0x03 = read-mode (set via 0x3C7),
     //                      0x00 = write-mode (set via 0x3C8).
-    if state.dac_state & 3 == 3 {
-        outb(0x3C7, state.dac_index);
+    if state.dac_state.get() & 3 == 3 {
+        outb(0x3C7, state.dac_index.get());
     } else {
-        outb(0x3C8, state.dac_index);
+        outb(0x3C8, state.dac_index.get());
     }
     // Unblank: rewrite SEQ[1] with the saved (bit-5-cleared) value now
     // that CRTC/GC/AC/DAC are all loaded. Has to happen before the index
@@ -608,7 +614,7 @@ pub fn restore(_cap: &crate::kernel::platform::VgaCap, state: &LegacyVgaState) {
 
     // Restore index registers
     outb(0x3C4, state.seq_index.get());
-    outb(0x3D4, state.crtc_index);
+    outb(0x3D4, state.crtc_index.get());
     outb(0x3CE, state.gc_index.get());
 }
 
@@ -623,8 +629,8 @@ pub fn enable_palette_output(
 ) {
     use crate::kernel::portio::{inb, outb};
     let ac_state = AcState {
-        index: state.ac_state.index | 0x20,
-        pending_data: state.ac_state.pending_data,
+        index: state.ac_index.get() | 0x20,
+        pending_data: state.ac_pending_data.get() != 0,
     };
     let _ = inb(0x3DA);
     outb(0x3C0, ac_state.index);
@@ -645,10 +651,10 @@ pub fn restore_dac(_cap: &crate::kernel::platform::VgaCap, state: &LegacyVgaStat
     for &component in &state.dac.read() {
         outb(0x3C9, component);
     }
-    if state.dac_state & 3 == 3 {
-        outb(0x3C7, state.dac_index);
+    if state.dac_state.get() & 3 == 3 {
+        outb(0x3C7, state.dac_index.get());
     } else {
-        outb(0x3C8, state.dac_index);
+        outb(0x3C8, state.dac_index.get());
     }
 }
 

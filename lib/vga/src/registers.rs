@@ -3,16 +3,24 @@ use alloc::sync::Arc;
 use core::sync::atomic::AtomicU8;
 pub use planar::{Byte, Bytes, Word, Dword, Registers};
 
+enum Backing {
+    Owned(Arc<Registers>),
+    Shared(&'static Registers),
+}
+
 /// Cloning a saved process creates an independent device. Scanout explicitly
 /// shares the original register file with `share`, retaining its lifetime.
-pub struct RegisterFile(Arc<Registers>);
+pub struct RegisterFile(Backing);
 impl Default for RegisterFile {
     fn default() -> Self { Self::allocate(None) }
 }
 impl Clone for RegisterFile {
-    fn clone(&self) -> Self { Self::allocate(Some(&self.0)) }
+    fn clone(&self) -> Self { Self::allocate(Some(self)) }
 }
 impl RegisterFile {
+    pub fn from_static(regs: &'static Registers) -> Self { Self(Backing::Shared(regs)) }
+    pub fn is_shared(&self) -> bool { matches!(self.0, Backing::Shared(_)) }
+
     fn allocate(source: Option<&Registers>) -> Self {
         let mut allocation = Arc::<Registers>::new_uninit();
         let p = Arc::get_mut(&mut allocation).unwrap().as_mut_ptr();
@@ -37,7 +45,11 @@ impl RegisterFile {
             core::ptr::addr_of_mut!((*p).profile).write(planar::Profile::new());
             core::ptr::addr_of_mut!((*p).trap_mode_bits).write(Dword::new(0));
             byte!(enabled, 1); byte!(profile_enabled, 0);
-            byte!(seq_index, 0); byte!(gc_index, 0); byte!(latches_valid, 1);
+            byte!(seq_index, 0); byte!(gc_index, 0);
+            byte!(crtc_index, 0); byte!(ac_index, 0); byte!(ac_pending_data, 0);
+            byte!(dac_index, 0); byte!(dac_state, 0);
+            byte!(dac_read_index, 0); byte!(dac_rsub, 0); byte!(dac_wsub, 0);
+            byte!(latches_valid, 1);
             bytes!(latches, 4, |_| 0);
             byte!(misc_output, 0); byte!(feature_ctl, 0);
             byte!(cga_mode_ctl, 0); byte!(cga_color_select, 0); byte!(dac_mask, 255);
@@ -51,13 +63,25 @@ impl RegisterFile {
                 let palette = &mut *core::ptr::addr_of_mut!((*p).dac).cast::<[u8; 768]>();
                 crate::fill_fallback_palette(palette);
             }
-            Self(allocation.assume_init())
+            Self(Backing::Owned(allocation.assume_init()))
         }
     }
-    pub fn share(&self) -> Self { Self(self.0.clone()) }
-    pub fn same_device(&self, other: &Self) -> bool { Arc::ptr_eq(&self.0, &other.0) }
+    pub fn share(&self) -> Self {
+        match &self.0 {
+            Backing::Owned(arc) => Self(Backing::Owned(arc.clone())),
+            Backing::Shared(regs) => Self(Backing::Shared(regs)),
+        }
+    }
+    pub fn same_device(&self, other: &Self) -> bool {
+        core::ptr::eq(&**self as *const Registers, &**other as *const Registers)
+    }
 }
 impl core::ops::Deref for RegisterFile {
     type Target = Registers;
-    fn deref(&self) -> &Registers { &self.0 }
+    fn deref(&self) -> &Registers {
+        match &self.0 {
+            Backing::Owned(arc) => arc,
+            Backing::Shared(regs) => regs,
+        }
+    }
 }

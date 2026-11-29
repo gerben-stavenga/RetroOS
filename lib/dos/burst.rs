@@ -324,9 +324,10 @@ fn decline_user_frame() -> ! {
 }
 
 /// Direct Ring-0 → Ring-3 `#PF` / `OUT` handler for trapped planar VGA accesses
-/// (`0xA0000..0xB0000` and `0x3C4..=0x3C5`). Runs `arch_abi::interpreter::run_bus`
-/// directly against `VGA_USER_VRAM_BASE` and `VGA_USER_REGS_BASE` in Ring 3, and
-/// returns directly to the client from Ring 3 (PM32/PM16) or via `INT 0xDF` (VM86).
+/// (`0xA0000..0xB0000`) and non-remapping VGA port writes (`0x3C0..=0x3DF`).
+/// Runs `arch_abi::interpreter::run_bus` directly against `VGA_USER_VRAM_BASE`
+/// and `VGA_USER_REGS_BASE` in Ring 3, and returns directly to the client from
+/// Ring 3 (PM32/PM16) or via `INT 0xDF` (VM86).
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     let ctx_ptr = DLL_USER_PF_CTX_ADDR as *mut Regs;
@@ -334,14 +335,15 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     let vga_regs = unsafe { &*(VGA_USER_REGS_BASE as *const planar::Registers) };
 
     // Fast Ring-3 OUT reflection (`regs.cr2 = 0xFFFF_0000 | port`, `regs.err_code = size`).
-    // If `mask_out` handles it, fall straight through into `run_bus` so a plane
-    // switch immediately followed by VGA writes finishes in one trap instead of two.
+    // If `vga_out` handles it, fall straight through into `run_bus` so a plane
+    // switch / palette loop / CRTC write followed by more VGA traffic finishes
+    // in one trap instead of many.
     let mut handled_out = false;
     if regs.cr2 >= 0xFFFF_0000 {
         let port = (regs.cr2 & 0xFFFF) as u16;
         let ok = match regs.err_code {
-            1 => vga_regs.mask_out(port, regs.rax as u16, false),
-            2 => vga_regs.mask_out(port, regs.rax as u16, true),
+            1 => vga_regs.vga_out(port, regs.rax as u16, false),
+            2 => vga_regs.vga_out(port, regs.rax as u16, true),
             _ => false,
         };
         if !ok {
@@ -404,6 +406,7 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
         planes: planar::Memory<'a>,
         sequential: Option<planar::SequentialWrite>,
         single_plane: Option<usize>,
+        trapped_a0: bool,
     }
     impl<'a> interpreter::Bus for PfBus<'a> {
         const HAS_DIRECT_CODE: bool = true;
@@ -454,6 +457,9 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
         #[inline(always)]
         fn write_u8(&mut self, address: u64, value: u8) -> Result<bool, Stop> {
             if (0xA0000..0xB0000).contains(&address) {
+                if !self.trapped_a0 {
+                    return Err(Stop::Unsupported);
+                }
                 let offset = (address - 0xA0000) as usize;
                 if let Some(plane) = self.single_plane {
                     self.planes.put((offset << 2) | plane, value);
@@ -505,7 +511,7 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
                 return Err(Stop::Unsupported);
             }
             if end > AP_START && address < AP_END {
-                if access == Access::Fetch || address < AP_START || end > AP_END {
+                if !self.trapped_a0 || access == Access::Fetch || address < AP_START || end > AP_END {
                     return Err(Stop::Unsupported);
                 }
                 if let Access::Read { destination: Some(target) } = access
@@ -567,7 +573,7 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
                 IoSize::Word => true,
                 IoSize::Dword => return Err(Stop::Unsupported),
             };
-            if self.vga_regs.mask_out(port, value as u16, word) {
+            if self.vga_regs.vga_out(port, value as u16, word) {
                 self.sequential = self.vga_regs.sequential_write();
                 self.single_plane = single_plane(self.vga_regs, self.sequential);
                 Ok(true)
@@ -577,14 +583,17 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
         }
     }
 
+    let bits = vga_regs.trap_mode_bits.get();
+    let trapped_a0 = (bits & 0xFF) == 0xA0 && ((bits >> 8) & 0xFF) >= 0xB0;
     let sequential = vga_regs.sequential_write();
     let mut bus = PfBus {
         vga_regs,
         planes,
         sequential,
         single_plane: single_plane(vga_regs, sequential),
+        trapped_a0,
     };
-    const PF_MAX_WORK: usize = 2048;
+    const PF_MAX_WORK: usize = 16384;
 
     let _stop = interpreter::run_bus(&mut regs, segments, LOOKAHEAD, PF_MAX_WORK, &mut bus);
 

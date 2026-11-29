@@ -55,7 +55,7 @@ fn diagnose_shadow(state: &VgaState, mode: ::vga::VgaMode, nonzero: usize, hash:
     crate::compact_dbg_println!(
         "[vgascan] mode={:?} {}x{} black={} nz={} hash={:08X} seq={:02X?} gc5={:02X} gc6={:02X} acidx={:02X} ac10={:02X} pan={:02X} start={:04X} offset={:02X} cr17={:02X} compare={:03X} dacmask={:02X}",
         mode_name(mode), width, height, black as u8, nonzero, hash, &state.seq.read()[..],
-        state.gc.get(5), state.gc.get(6), state.ac_state.index, state.ac.get(0x10),
+        state.gc.get(5), state.gc.get(6), state.ac_index.get(), state.ac.get(0x10),
         state.ac.get(0x13), start, state.crtc.get(0x13), state.crtc.get(0x17),
         state.crtc.get(0x18) as u16
             | (u16::from(state.crtc.get(7) & 0x10) << 4)

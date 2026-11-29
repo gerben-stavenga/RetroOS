@@ -581,7 +581,7 @@ pub fn emulate_inb<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, port: u1
                 LegacyVgaIo::Emulated(state) => {
                     // Reading 0x3DA returns Input Status #1 AND resets the
                     // attribute-controller write flip-flop.
-                    state.ac_state.pending_data = false;
+                    state.ac_pending_data.set(0);
                     let now = machine.now();
                     state.beam(now).status
                 }
@@ -598,7 +598,6 @@ pub fn emulate_inb<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, port: u1
             use crate::kernel::bios_display::LegacyVgaIo;
             match pc.vga.legacy_vga_io() {
                 LegacyVgaIo::Emulated(state) => {
-                    vga::sync_planar_latches_from_user(state);
                     state.port_read(port)
                 }
                 LegacyVgaIo::Native => machine.inb(port),

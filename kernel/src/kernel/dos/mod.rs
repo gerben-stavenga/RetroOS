@@ -606,11 +606,7 @@ pub fn try_vga_fault<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
         else { u32::MAX };
     let Some(dev) = dos.pc.vga.emulated_mut() else { return false };
     let Some(state) = dev.state.legacy_mut() else { return false };
-    machine::vga::sync_planar_latches_from_user(state);
     let handled = machine::mmio::planar_fault(machine, regs, state, &segments, limit, def32, addr);
-    if handled {
-        machine::vga::sync_planar_regs_to_user(state);
-    }
     if handled && regs.ip32() != old_ip {
         try_enter_burst(machine, dos, regs, dos_abi::BURST_MODE_PLANAR);
     }

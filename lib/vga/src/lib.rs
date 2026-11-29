@@ -2590,30 +2590,10 @@ pub struct LegacyVgaState {
     scanout_start: u16,
     panning_frame: u64,
     scanout_pan: u8,
-    // ── Port index / state ──
-    pub crtc_index: u8,
-    /// AC port flip-flop + latched index. The real card's own copy is
-    /// tracked by `drivers::vga_hw`.
-    pub ac_state: AcState,
     /// Whether the captured adapter could faithfully read AC index bit 5
     /// (Palette Address Source/display enable). A software VGA always can;
     /// deficient hardware models may require the driver's visible default.
     pub ac_pas_valid: bool,
-    /// DAC pixel-address latch (single shared index for read & write)
-    pub dac_index: u8,
-    /// DAC state byte from inb(0x3C7): 0x00 = write-mode, 0x03 = read-mode
-    pub dac_state: u8,
-    // ── Emulated-model DAC latches (absent-card port model only) ──
-    /// Real VGA keeps *separate* read and write indices; palette-cycling
-    /// effects read entries back, rotate, and rewrite them — Prince of
-    /// Persia's torch flames do exactly this, and a read answering 0xFF
-    /// turns every cycled entry permanent white. `dac_index` above stays
-    /// the write index (the save/restore contract); these carry the read
-    /// index and the per-entry R/G/B sub-positions.
-    pub dac_read_index: u8,
-    pub dac_rsub: u8,
-    pub dac_wsub: u8,
-
 }
 
 impl core::ops::Deref for LegacyVgaState {
@@ -2651,7 +2631,8 @@ impl LegacyVgaState {
         state.ac.write_range(0, &VGA_TEXT_AC_PALETTE);
         state.ac.set(0x10, 0x0C); // text, line-graphics ninth dot, blink
         state.ac.set(0x12, 0x0F); // all colour planes enabled
-        state.ac_state = AcState::new();
+        state.ac_index.set(0);
+        state.ac_pending_data.set(0);
 
         // Mode-3 clear: 80x25 spaces with light-grey-on-black attributes.
         let layout = state.layout();
@@ -2677,14 +2658,7 @@ impl LegacyVgaState {
             scanout_start: 0,
             panning_frame: u64::MAX,
             scanout_pan: 0,
-            crtc_index: 0,
-            ac_state: AcState::new(),
             ac_pas_valid: true,
-            dac_index: 0,
-            dac_state: 0,
-            dac_read_index: 0,
-            dac_rsub: 0,
-            dac_wsub: 0,
         }
     }
 
@@ -2693,9 +2667,7 @@ impl LegacyVgaState {
             planes: alloc::vec::Vec::new(), registers: self.registers.share(),
             scanout_frame: u64::MAX, scanout_start: 0,
             panning_frame: u64::MAX, scanout_pan: 0,
-            crtc_index: 0, ac_state: AcState::new(),
-            ac_pas_valid: true, dac_index: 0, dac_state: 0, dac_read_index: 0,
-            dac_rsub: 0, dac_wsub: 0,
+            ac_pas_valid: true,
         }
     }
 
@@ -2759,15 +2731,16 @@ impl LegacyVgaState {
         let old_layout = self.layout();
         match port {
             0x3C0 => {
-                if !self.ac_state.pending_data {
-                    self.ac_state.index = v;
+                if self.ac_pending_data.get() == 0 {
+                    self.ac_index.set(v);
+                    self.ac_pending_data.set(1);
                 } else {
-                    let i = (self.ac_state.index & 0x1F) as usize;
+                    let i = (self.ac_index.get() & 0x1F) as usize;
                     if i < 21 {
                         self.ac.set(i, v);
                     }
+                    self.ac_pending_data.set(0);
                 }
-                self.ac_state.pending_data = !self.ac_state.pending_data;
             }
             0x3C2 => self.misc_output.set(v),
             0x3C4 => self.seq_index.set(v),
@@ -2779,22 +2752,26 @@ impl LegacyVgaState {
             }
             0x3C6 => self.dac_mask.set(v),
             0x3C7 => {
-                self.dac_read_index = v;
-                self.dac_rsub = 0;
-                self.dac_state = 0x03;
+                self.dac_read_index.set(v);
+                self.dac_rsub.set(0);
+                self.dac_state.set(0x03);
             }
             0x3C8 => {
-                self.dac_index = v;
-                self.dac_wsub = 0;
-                self.dac_state = 0x00;
+                self.dac_index.set(v);
+                self.dac_wsub.set(0);
+                self.dac_state.set(0x00);
             }
             0x3C9 => {
-                let i = self.dac_index as usize * 3 + self.dac_wsub as usize;
+                let idx = self.dac_index.get();
+                let sub = self.dac_wsub.get();
+                let i = idx as usize * 3 + sub as usize;
                 self.dac.set(i, v & 0x3F);
-                self.dac_wsub += 1;
-                if self.dac_wsub == 3 {
-                    self.dac_wsub = 0;
-                    self.dac_index = self.dac_index.wrapping_add(1);
+                let next_sub = sub + 1;
+                if next_sub == 3 {
+                    self.dac_wsub.set(0);
+                    self.dac_index.set(idx.wrapping_add(1));
+                } else {
+                    self.dac_wsub.set(next_sub);
                 }
             }
             0x3CE => self.gc_index.set(v),
@@ -2804,9 +2781,9 @@ impl LegacyVgaState {
                     self.gc.set(i, v);
                 }
             }
-            0x3D4 => self.crtc_index = v,
+            0x3D4 => self.crtc_index.set(v),
             0x3D5 => {
-                let i = self.crtc_index as usize;
+                let i = self.crtc_index.get() as usize;
                 if i >= 25 {
                     return PortWrite {
                         old_aperture,
@@ -2857,44 +2834,7 @@ impl LegacyVgaState {
     /// flip-flop reset) stays in `emulate_inb`, which fabricates the retrace
     /// bits for emulated and QEMU cards alike.
     pub fn port_read(&mut self, port: u16) -> u8 {
-        match port {
-            0x3C0 => self.ac_state.index,
-            0x3C1 => {
-                let i = (self.ac_state.index & 0x1F) as usize;
-                if i < 21 { self.ac.get(i) } else { 0 }
-            }
-            0x3C2 => 0, // input status 0: no interrupt pending, monitor present
-            0x3C4 => self.seq_index.get(),
-            0x3C5 => {
-                let i = (self.seq_index.get() & 0x1F) as usize;
-                if i < 5 { self.seq.get(i) } else { 0 }
-            }
-            0x3C6 => self.dac_mask.get(),
-            0x3C7 => self.dac_state,
-            0x3C8 => self.dac_index,
-            0x3C9 => {
-                let v = self.dac.get(self.dac_read_index as usize * 3 + self.dac_rsub as usize);
-                self.dac_rsub += 1;
-                if self.dac_rsub == 3 {
-                    self.dac_rsub = 0;
-                    self.dac_read_index = self.dac_read_index.wrapping_add(1);
-                }
-                v
-            }
-            0x3CA => self.feature_ctl.get(),
-            0x3CC => self.misc_output.get(),
-            0x3CE => self.gc_index.get(),
-            0x3CF => {
-                let i = (self.gc_index.get() & 0x0F) as usize;
-                if i < 9 { self.gc.get(i) } else { 0 }
-            }
-            0x3D4 => self.crtc_index,
-            0x3D5 => {
-                let i = self.crtc_index as usize;
-                if i < 25 { self.crtc.get(i) } else { 0 }
-            }
-            _ => 0xFF,
-        }
+        self.registers.vga_in(port).unwrap_or(0xFF)
     }
 
     /// The mode the beam is about to scan, from the registers ALONE — no VRAM
