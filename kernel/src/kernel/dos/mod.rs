@@ -1084,6 +1084,16 @@ fn handle_event_inner<A: crate::Core>(
                         if regs.rbx as u32 == 1 {
                             return commit_burst(machine, bios_display, dos, regs);
                         }
+                        if regs.rbx as u32 == 3 {
+                            machine::vga::apply_user_vga_aperture(
+                                machine,
+                                regs.rcx as u32,
+                                regs.rdx as u32,
+                                regs.rsi as u32,
+                            );
+                            regs.rax = 0;
+                            return thread::KernelAction::Done;
+                        }
                         if regs.rbx as u32 == 2 {
                             let mut saved = Regs::empty();
                             let bytes = unsafe {

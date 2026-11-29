@@ -540,6 +540,104 @@ impl Registers {
         })
     }
 
+    /// Apply one VGA port byte write unconditionally (including aperture/layout
+    /// remapping registers `SR[4]`, `GC[5]`, `GC[6]`, `CR17`).
+    pub fn apply_port_byte(&self, port: u16, v: u8) {
+        match port {
+            0x3C0 => {
+                if self.ac_pending_data.get() == 0 {
+                    self.ac_index.set(v);
+                    self.ac_pending_data.set(1);
+                } else {
+                    let i = (self.ac_index.get() & 0x1F) as usize;
+                    if i < 21 {
+                        self.ac.set(i, v);
+                    }
+                    self.ac_pending_data.set(0);
+                }
+            }
+            0x3C2 => self.misc_output.set(v),
+            0x3C4 => self.seq_index.set(v),
+            0x3C5 => {
+                let i = (self.seq_index.get() & 0x1F) as usize;
+                if i < 5 {
+                    self.seq.set(i, v);
+                }
+            }
+            0x3C6 => self.dac_mask.set(v),
+            0x3C7 => {
+                self.dac_read_index.set(v);
+                self.dac_rsub.set(0);
+                self.dac_state.set(0x03);
+            }
+            0x3C8 => {
+                self.dac_index.set(v);
+                self.dac_wsub.set(0);
+                self.dac_state.set(0x00);
+            }
+            0x3C9 => {
+                let idx = self.dac_index.get();
+                let sub = self.dac_wsub.get();
+                self.dac.set(usize::from(idx) * 3 + usize::from(sub), v & 0x3F);
+                let next_sub = sub + 1;
+                if next_sub == 3 {
+                    self.dac_wsub.set(0);
+                    self.dac_index.set(idx.wrapping_add(1));
+                } else {
+                    self.dac_wsub.set(next_sub);
+                }
+            }
+            0x3CE => self.gc_index.set(v),
+            0x3CF => {
+                let i = (self.gc_index.get() & 0x0F) as usize;
+                if i < 9 {
+                    self.gc.set(i, v);
+                }
+            }
+            0x3D4 => self.crtc_index.set(v),
+            0x3D5 => {
+                let i = self.crtc_index.get() as usize;
+                if i < 25 {
+                    if i <= 0x07 && self.crtc.get(0x11) & 0x80 != 0 {
+                        if i == 0x07 {
+                            self.crtc.set(0x07, (self.crtc.get(0x07) & !0x10) | (v & 0x10));
+                        }
+                    } else {
+                        self.crtc.set(i, v);
+                    }
+                }
+            }
+            0x3D8 => self.cga_mode_ctl.set(v),
+            0x3D9 => self.cga_color_select.set(v),
+            0x3DA => self.feature_ctl.set(v),
+            _ => {}
+        }
+    }
+
+    /// Full legacy VGA port write (`0x3C0..=0x3DF`, byte or word), returning
+    /// `(old_aperture, new_aperture, Option<(old_layout, new_layout)>)` so Ring 3
+    /// only invokes a kernel PTE-remap syscall when the aperture/layout actually changes.
+    pub fn port_write_full(
+        &self,
+        port: u16,
+        value: u16,
+        word: bool,
+    ) -> Option<(CpuAperture, CpuAperture, Option<(VramLayout, VramLayout)>)> {
+        if self.enabled.get() == 0 || !(0x3C0..=0x3DF).contains(&port) {
+            return None;
+        }
+        let old_aperture = self.cpu_aperture();
+        let old_layout = self.layout();
+        self.apply_port_byte(port, value as u8);
+        if word {
+            self.apply_port_byte(port.wrapping_add(1), (value >> 8) as u8);
+        }
+        let new_layout = self.layout();
+        let new_aperture = self.cpu_aperture();
+        let transition = (old_layout != new_layout).then_some((old_layout, new_layout));
+        Some((old_aperture, new_aperture, transition))
+    }
+
     /// Reinterpret a page-aligned shared 4 KiB buffer as `Registers`.
     pub fn from_page(page: &[core::sync::atomic::AtomicU8]) -> &Self {
         assert!(page.len() >= core::mem::size_of::<Self>());
@@ -590,6 +688,38 @@ pub enum CpuAperture {
     None,
     Direct { range: ApertureRange, pages: u16 },
     Trapped { range: ApertureRange },
+}
+
+impl CpuAperture {
+    /// Pack into a single `u32` for the `SYS_SIGRETURN(3)` aperture-remap syscall.
+    pub fn pack(self) -> u32 {
+        match self {
+            Self::None => 0,
+            Self::Direct { range, pages } => {
+                (1u32 << 24)
+                    | (u32::from(range.start_page & 0xFF))
+                    | (u32::from(range.end_page & 0xFF) << 8)
+                    | (u32::from(pages & 0xFF) << 16)
+            }
+            Self::Trapped { range } => {
+                (2u32 << 24)
+                    | (u32::from(range.start_page & 0xFF))
+                    | (u32::from(range.end_page & 0xFF) << 8)
+            }
+        }
+    }
+
+    pub fn unpack(v: u32) -> Self {
+        let range = ApertureRange {
+            start_page: (v & 0xFF) as u16,
+            end_page: ((v >> 8) & 0xFF) as u16,
+        };
+        match v >> 24 {
+            1 => Self::Direct { range, pages: ((v >> 16) & 0xFF) as u16 },
+            2 => Self::Trapped { range },
+            _ => Self::None,
+        }
+    }
 }
 
 

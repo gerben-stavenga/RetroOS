@@ -13,7 +13,7 @@ use dos_abi::{
     USER_CS, USER_DS, VGA_USER_REGS_BASE, VGA_USER_VRAM_BASE,
 };
 
-use crate::{SYS_SIGRETURN, ldt_read_sel, os_syscall3};
+use crate::{SYS_SIGRETURN, ldt_read_sel, os_syscall3, os_syscall5};
 
 const LOOKAHEAD: usize = 32;
 const MAX_WORK: usize = 16384;
@@ -464,13 +464,39 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
             }
             resume_user_frame(&regs);
         }
-        let ok = match regs.err_code {
-            1 => vga_regs.vga_out(port, regs.rax as u16, false),
-            2 => vga_regs.vga_out(port, regs.rax as u16, true),
-            _ => false,
+        let word = match regs.err_code {
+            1 => false,
+            2 => true,
+            _ => decline_user_frame(),
         };
-        if !ok {
-            decline_user_frame();
+        if !vga_regs.vga_out(port, regs.rax as u16, word) {
+            let Some((old_ap, new_ap, trans)) =
+                vga_regs.port_write_full(port, regs.rax as u16, word)
+            else {
+                decline_user_frame();
+            };
+            if old_ap != new_ap || trans.is_some() {
+                let trans_packed = match trans {
+                    Some((from, to)) => {
+                        let enc = |l: planar::VramLayout| match l {
+                            planar::VramLayout::PlaneMinor => 1u32,
+                            planar::VramLayout::OddEven => 2u32,
+                        };
+                        enc(from) | (enc(to) << 8)
+                    }
+                    None => 0,
+                };
+                let _ = os_syscall5(
+                    SYS_SIGRETURN,
+                    3,
+                    old_ap.pack(),
+                    new_ap.pack(),
+                    trans_packed,
+                    0,
+                );
+            }
+            vga_regs.refresh_trap_mode();
+            resume_user_frame(&regs);
         }
         handled_out = true;
     }
