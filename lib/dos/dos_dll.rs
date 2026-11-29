@@ -458,6 +458,18 @@ unsafe extern "C" fn dos_exc_ret_v10() {
     );
 }
 
+/// Fixed offset `0x0FE0`: Ring-3 direct `#PF` planar VGA handler (`CS = USER_CS`).
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.user_pf_entry")]
+unsafe extern "C" fn dos_user_pf_entry() {
+    naked_asm!(
+        "cld",
+        "jmp {target}",
+        target = sym burst::dos_user_pf_run,
+    );
+}
+
 /// Fixed offset `0x0FF0`: Ring-3 burst interpreter entry (`CS = USER_CS`).
 #[unsafe(naked)]
 #[unsafe(no_mangle)]

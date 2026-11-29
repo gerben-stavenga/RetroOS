@@ -437,7 +437,9 @@ fn materialize_emulated_aperture<A: crate::Core>(dev: &mut EmulatedVga, machine:
     match &mut dev.state {
         VgaState::Legacy(state) => {
             initialize_live_vram(PLANES_LEN >> 12)
-                .map(machine, VGA_VRAM_BASE >> 12, PLANES_LEN >> 12, false);
+                .map(machine, VGA_VRAM_BASE >> 12, PLANES_LEN >> 12, true);
+            initialize_live_planar_regs()
+                .map(machine, (dos_abi::VGA_USER_REGS_BASE as usize) >> 12, 1, true);
             // An empty image means this device already resides in LiveVram.
             // `initialize_active_address_space` and the subsequent resume hook
             // may both bind it; rebinding must not erase the resident planes.
@@ -448,6 +450,7 @@ fn materialize_emulated_aperture<A: crate::Core>(dev: &mut EmulatedVga, machine:
             }
             install_aperture(machine, state.cpu_aperture());
             state.registers.refresh_trap_mode();
+            sync_planar_regs_to_user(state);
         }
         VgaState::Vbe(svga) => {
             let pages = (svga.config.framebuffer_bytes as usize).div_ceil(crate::PAGE_SIZE);
@@ -489,6 +492,26 @@ const A0000: usize = 0xA0000;
 
 // Boot reserves the resident store before any DOS address space is started.
 static LIVE_VRAM: spin::Once<ResidentSharedPages> = spin::Once::new();
+static LIVE_PLANAR_REGS: spin::Once<ResidentSharedPages> = spin::Once::new();
+
+fn initialize_live_planar_regs() -> &'static ResidentSharedPages {
+    LIVE_PLANAR_REGS.call_once(|| ResidentSharedPages::allocate(1))
+}
+
+/// Mirror the active device's planar VGA registers (`seq`, `gc`, `latches`,
+/// `trap_mode_bits`) into the 1-page Ring-3 view at `VGA_USER_REGS_BASE`.
+pub(in crate::kernel::dos) fn sync_planar_regs_to_user(state: &LegacyVgaState) {
+    let page = initialize_live_planar_regs();
+    state.registers.sync_to_page(page.bytes());
+}
+
+/// Pull updated planar read latches back from `VGA_USER_REGS_BASE` before a
+/// kernel-side planar fallback or VGA register read/write.
+pub(in crate::kernel::dos) fn sync_planar_latches_from_user(state: &LegacyVgaState) {
+    if let Some(page) = LIVE_PLANAR_REGS.get() {
+        state.registers.sync_latches_from_page(page.bytes());
+    }
+}
 
 /// Commit the largest framebuffer this machine's DOS VBE boundary can expose
 /// before XMS/EMS/DPMI report free memory. A native BIOS supplies its exact
@@ -593,6 +616,7 @@ pub fn port_write<A: crate::Core>(
     port: u16,
     value: u8,
 ) {
+    sync_planar_latches_from_user(state);
     let write = state.port_write(port, value);
     profile_port_write(state, port, value);
     if let Some(transition) = write.vram_transition {
@@ -601,6 +625,7 @@ pub fn port_write<A: crate::Core>(
     }
     apply_aperture_write(machine, write);
     state.registers.refresh_trap_mode();
+    sync_planar_regs_to_user(state);
 }
 
 pub(in crate::kernel::dos) fn profile_port_write(state: &LegacyVgaState, port: u16, value: u8) {
@@ -1097,6 +1122,7 @@ pub fn set_emulated_mode<A: crate::Core>(
     }
     install_aperture(machine, vga.cpu_aperture());
     vga.registers.refresh_trap_mode();
+    sync_planar_regs_to_user(vga);
 }
 
 /// Trapped planar VRAM write: run the Graphics Controller write-mode logic for a

@@ -11,17 +11,23 @@ pub fn install<A: crate::Core>(machine: &mut A, video: &crate::kernel::bios_disp
     if INSTALLED.borrow().as_ref().zip(state).is_some_and(|(old, new)| old.same_device(new)) { return; }
     uninstall(machine);
     if let Some(state) = state
-        && let Some(planes) = super::machine::vga::live_planes()
+        && super::machine::vga::live_planes().is_some()
     {
         state.profile_enabled.set(crate::kernel::startup::profile_enabled() as u8);
-        machine.install_trap_hook(Some(state.trap_hook(planes)));
+        machine.set_user_pf_handler(Some((
+            super::mode_transitions::DPMI_HOST_BASE + dos_abi::DLL_USER_PF_ENTRY_OFF,
+            dos_abi::DLL_USER_PF_CTX_ADDR,
+            dos_abi::DLL_USER_PF_STACK_TOP,
+            0xA0000,
+            0xB0000,
+        )));
         *INSTALLED.borrow_mut() = Some(state.share());
     }
 }
 pub fn uninstall<A: crate::Core>(machine: &mut A) {
     let mut installed = INSTALLED.borrow_mut();
     if installed.is_some() {
-        machine.install_trap_hook(None);
+        machine.set_user_pf_handler(None);
         *installed = None;
     }
 }

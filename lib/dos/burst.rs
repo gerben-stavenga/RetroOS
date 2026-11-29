@@ -5,10 +5,12 @@
 
 use arch_abi::eflags::VM_FLAG;
 use arch_abi::interpreter::{self, Access, SegmentView, Segments, Stop};
+use arch_abi::vm::UserPfContext;
 use arch_abi::{IoSize, Regs};
 use dos_abi::{
     BURST_MODE_IO, BURST_MODE_PLANAR, BurstCtx, BurstOp, DLL_BURST_BUF_ADDR, DLL_BURST_CTX_ADDR,
-    DLL_BURST_MAX_OPS, FAST_FILE_MAP_BASE, USER_CS, USER_DS,
+    DLL_BURST_MAX_OPS, DLL_USER_PF_CTX_ADDR, FAST_FILE_MAP_BASE, USER_CS, USER_DS,
+    VGA_USER_REGS_BASE, VGA_USER_VRAM_BASE,
 };
 
 use crate::{SYS_SIGRETURN, ldt_read_sel, os_syscall3};
@@ -179,5 +181,146 @@ pub(crate) extern "C" fn dos_burst_run() -> ! {
     let _ = os_syscall3(SYS_SIGRETURN, 1, 0, 0);
     loop {
         unsafe { core::arch::asm!("ud2", options(noreturn)) };
+    }
+}
+
+/// Direct Ring-0 → Ring-3 `#PF` handler for trapped planar VGA accesses
+/// (`0xA0000..0xB0000`). Runs `arch_abi::interpreter::run_segmented` directly
+/// against `VGA_USER_VRAM_BASE` and `VGA_USER_REGS_BASE` in Ring 3, returning
+/// to the guest via `INT 0xDE` (`RESUME_USER_FRAME_VECTOR`, 0 KVM exits).
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn dos_user_pf_run() -> ! {
+    let ctx_ptr = DLL_USER_PF_CTX_ADDR as *mut UserPfContext;
+    let mut ctx = unsafe { core::ptr::read_volatile(ctx_ptr) };
+
+    let mut regs = Regs::empty();
+    regs.rax = ctx.eax as u64;
+    regs.rbx = ctx.ebx as u64;
+    regs.rcx = ctx.ecx as u64;
+    regs.rdx = ctx.edx as u64;
+    regs.rsi = ctx.esi as u64;
+    regs.rdi = ctx.edi as u64;
+    regs.rbp = ctx.ebp as u64;
+    regs.frame.rsp = ctx.esp as u64;
+    regs.frame.rip = ctx.eip as u64;
+    regs.frame.rflags = ctx.eflags as u64;
+    regs.frame.cs = ctx.cs as u64;
+    regs.frame.ss = ctx.ss as u64;
+    regs.ds = ctx.ds as u64;
+    regs.es = ctx.es as u64;
+    regs.fs = ctx.fs as u64;
+    regs.gs = ctx.gs as u64;
+
+    let orig_ip = ctx.eip;
+    let segments = build_segments(&regs);
+    let vga_regs = unsafe { &*(VGA_USER_REGS_BASE as *const planar::Registers) };
+    let planes = planar::Memory::from_bytes(unsafe {
+        core::slice::from_raw_parts(
+            VGA_USER_VRAM_BASE as *const core::sync::atomic::AtomicU8,
+            4 * 65536,
+        )
+    });
+    let sequential = core::cell::Cell::new(vga_regs.sequential_write());
+    const AP_START: u64 = 0xA0000;
+    const AP_END: u64 = 0xB0000;
+    const PF_MAX_WORK: usize = 16384;
+
+    let _stop = interpreter::run_segmented_io(
+        &mut regs,
+        &segments,
+        LOOKAHEAD,
+        PF_MAX_WORK,
+        |access, address, bytes| {
+            let len = bytes.len() as u64;
+            let Some(end) = address.checked_add(len) else {
+                return Err(Stop::Unsupported);
+            };
+            if end > FAST_FILE_MAP_BASE as u64 {
+                return Err(Stop::Unsupported);
+            }
+            if end > AP_START && address < AP_END {
+                if access == Access::Fetch || address < AP_START || end > AP_END {
+                    return Err(Stop::Unsupported);
+                }
+                if let Access::Read { destination: Some(target) } = access
+                    && (target < AP_START || target + len > AP_END)
+                {
+                    return Err(Stop::Unsupported);
+                }
+                let offset = (address - AP_START) as usize;
+                if access == Access::Write
+                    && let Some(write) = sequential.get()
+                {
+                    write.write(planes, offset, bytes.len(), |i| bytes[i]);
+                    return Ok(true);
+                }
+                for (i, byte) in bytes.iter_mut().enumerate() {
+                    if access == Access::Write {
+                        vga_regs.write(planes, offset + i, *byte);
+                    } else {
+                        *byte = vga_regs.read(planes, offset + i);
+                    }
+                }
+                return Ok(true);
+            }
+            match access {
+                Access::Fetch | Access::Read { .. } => unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        address as u32 as *const u8,
+                        bytes.as_mut_ptr(),
+                        bytes.len(),
+                    );
+                },
+                Access::Write => unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        bytes.as_ptr(),
+                        address as u32 as *mut u8,
+                        bytes.len(),
+                    );
+                },
+            }
+            Ok(false)
+        },
+        |port, size, value| {
+            let word = match size {
+                IoSize::Byte => false,
+                IoSize::Word => true,
+                IoSize::Dword => return Err(Stop::Unsupported),
+            };
+            if vga_regs.mask_out(port, value as u16, word) {
+                sequential.set(vga_regs.sequential_write());
+                Ok(true)
+            } else {
+                Err(Stop::Unsupported)
+            }
+        },
+    );
+
+    let unchanged = regs.frame.rip as u32 == orig_ip
+        && regs.rcx as u32 == ctx.ecx
+        && regs.rdi as u32 == ctx.edi
+        && regs.rsi as u32 == ctx.esi;
+    let declined: u32 = if unchanged {
+        1
+    } else {
+        ctx.eax = regs.rax as u32;
+        ctx.ebx = regs.rbx as u32;
+        ctx.ecx = regs.rcx as u32;
+        ctx.edx = regs.rdx as u32;
+        ctx.esi = regs.rsi as u32;
+        ctx.edi = regs.rdi as u32;
+        ctx.ebp = regs.rbp as u32;
+        ctx.esp = regs.frame.rsp as u32;
+        ctx.eip = regs.frame.rip as u32;
+        ctx.eflags = regs.frame.rflags as u32;
+        unsafe { core::ptr::write_volatile(ctx_ptr, ctx) };
+        0
+    };
+    unsafe {
+        core::arch::asm!(
+            "int 0xDE",
+            in("eax") declined,
+            options(noreturn),
+        );
     }
 }

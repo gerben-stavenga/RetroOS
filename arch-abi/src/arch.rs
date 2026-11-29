@@ -128,6 +128,10 @@ pub trait X86 {
     /// The backend retains its storage until the handler has been detached.
     fn install_trap_hook(&mut self, hook: Option<crate::entry::RetainedTrapHook>);
 
+    /// Register a Ring-3 handler `(entry_eip, ctx_va, stack_top, range_start, range_end)`
+    /// for direct Ring-0 → Ring-3 `#PF` reflection (0 kernel/KVM exits).
+    fn set_user_pf_handler(&mut self, _cfg: Option<(u32, u32, u32, u32, u32)>) {}
+
 
 }
 

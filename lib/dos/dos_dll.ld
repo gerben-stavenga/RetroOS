@@ -65,6 +65,10 @@ SECTIONS {
     .text.entry : {
         KEEP(*(.text.entry))
     }
+    . = 0xBF000FE0;
+    .text.user_pf_entry : {
+        KEEP(*(.text.user_pf_entry))
+    }
     . = 0xBF000FF0;
     .text.burst_entry : {
         KEEP(*(.text.burst_entry))

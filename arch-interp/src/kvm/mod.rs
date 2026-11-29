@@ -405,6 +405,15 @@ impl X86 for Interp {
     fn install_trap_hook(&mut self, hook: Option<arch_abi::entry::RetainedTrapHook>) {
         setup::install_trap_hook(hook);
     }
+    fn set_user_pf_handler(&mut self, cfg: Option<(u32, u32, u32, u32, u32)>) {
+        let args = match cfg {
+            Some((entry, ctx, stack, start, end)) => [
+                u64::from(entry), u64::from(ctx), u64::from(stack), u64::from(start), u64::from(end), 0,
+            ],
+            None => [0; 6],
+        };
+        request(op::SET_USER_PF_HANDLER, args, |_| {}, |_| {});
+    }
     fn isa_unmask_irq(&mut self, _: u8) { panic!("hosted has no physical ISA interrupt controller"); }
     fn set_debug_watch(&mut self, addresses: Option<(u32, u32)>) {
         let (n, a, b) = addresses.map_or((0, 0, 0), |(a, b)| (if b == 0 { 1 } else { 2 }, a, b));

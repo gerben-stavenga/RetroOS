@@ -282,6 +282,16 @@ pub const DLL_IPX_STATE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x8000;
 pub const DLL_LDT_SHADOW_ADDR: u32 = DOS_DLL_DATA_BASE + 0xB000;
 pub const DLL_LDT_ALLOC_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1B000;
 pub const DLL_LDT_VALID_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1B400;
+/// Ring-3 direct `#PF` planar VGA handler entry offset in `DOS.DLL` (`0xBF00_0FE0`).
+pub const DLL_USER_PF_ENTRY_OFF: u32 = 0x0FE0;
+/// Ring-0 ↔ Ring-3 direct `#PF` context (`0xBF81_D900..0xBF81_D9FF`).
+pub const DLL_USER_PF_CTX_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1D900;
+/// Dedicated Ring-3 stack top for direct `#PF` handler (`0xBF81_F000`, disjoint from `DLL_SP_ADDR`).
+pub const DLL_USER_PF_STACK_TOP: u32 = DOS_DLL_DATA_BASE + 0x1F000;
+/// Userspace 256 KiB VGA planar VRAM (`0xBFF0_0000..0xBFF3_FFFF`) and
+/// `planar::Registers` page (`0xBFF4_0000..0xBFF4_0FFF`).
+pub const VGA_USER_VRAM_BASE: u32 = 0xBFF0_0000;
+pub const VGA_USER_REGS_BASE: u32 = 0xBFF4_0000;
 /// Ring-3 burst interpreter entry offset in `DOS.DLL` (`0xBF00_0FF0`).
 pub const DLL_BURST_ENTRY_OFF: u32 = 0x0FF0;
 /// Ring-0 ↔ Ring-3 burst interpreter context (`0xBF81_B800..0xBF81_B8FF`).

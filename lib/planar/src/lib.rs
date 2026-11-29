@@ -331,6 +331,27 @@ impl Registers {
         }
         true
     }
+    /// Mirror planar registers into a page-aligned shared buffer.
+    pub fn sync_to_page(&self, page: &[core::sync::atomic::AtomicU8]) {
+        assert!(page.len() >= core::mem::size_of::<Self>());
+        assert_eq!((page.as_ptr() as usize) % core::mem::align_of::<Self>(), 0);
+        let dst = unsafe { &*(page.as_ptr().cast::<Self>()) };
+        dst.trap_mode_bits.set(self.trap_mode_bits.get());
+        dst.seq_index.set(self.seq_index.get());
+        dst.seq.write(self.seq.read());
+        dst.gc.write(self.gc.read());
+        dst.latches.write(self.latches.read());
+        dst.latches_valid.set(self.latches_valid.get());
+    }
+    /// Pull updated planar read latches and sequencer map-mask back from a shared buffer.
+    pub fn sync_latches_from_page(&self, page: &[core::sync::atomic::AtomicU8]) {
+        assert!(page.len() >= core::mem::size_of::<Self>());
+        assert_eq!((page.as_ptr() as usize) % core::mem::align_of::<Self>(), 0);
+        let src = unsafe { &*(page.as_ptr().cast::<Self>()) };
+        self.latches.write(src.latches.read());
+        self.seq_index.set(src.seq_index.get());
+        self.seq.set(2, src.seq.get(2));
+    }
 }
 const _: () = assert!(core::mem::size_of::<Registers>() == 4096);
 

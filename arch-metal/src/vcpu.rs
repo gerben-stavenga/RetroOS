@@ -65,3 +65,9 @@ fn checked_transfer(address: u64, buffer: *mut u8, len: usize, to_user: bool) ->
         address, length: len as u64, to_user, buffer: buffer as usize, result: 0,
     }) == 0).then_some(())
 }
+
+/// Safe single-page Ring-0 ↔ Ring-3 copy using the donated execution reserve.
+pub(crate) fn copy_user_bytes(address: u64, buffer: *mut u8, len: usize, to_user: bool) -> bool {
+    let _reserve = crate::memory::FaultGuard::enter();
+    checked_transfer(address, buffer, len, to_user).is_some()
+}

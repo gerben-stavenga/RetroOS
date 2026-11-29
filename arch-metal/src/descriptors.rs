@@ -487,10 +487,13 @@ pub fn setup_descriptor_tables(arch_stack_top: u32) {
         if crate::smp::current_core_id() == 0 {
             let user_start = arch_abi::vm::USER_INT_VEC_START as usize;
             let user_end = arch_abi::vm::USER_INT_VEC_END as usize;
+            let resume_vec = arch_abi::vm::RESUME_USER_FRAME_VECTOR as usize;
             let toggle_vec = arch_abi::vm::TOGGLE_VM86_VECTOR as usize;
             let vector_base_32 = int_vector.as_ptr() as u32;
             for i in 0..256 {
-                let is_user_trap = ((user_start..user_end).contains(&i) && i != 0x80)
+                let is_user_trap = ((user_start..user_end).contains(&i)
+                    && i != 0x80
+                    && i != resume_vec)
                     || matches!(i, 0x09 | 0x0F | 0x11 | 0x12);
                 if is_user_trap {
                     IDT32.entries[i] = IdtEntry32::user_trap_gate(
@@ -498,7 +501,11 @@ pub fn setup_descriptor_tables(arch_stack_top: u32) {
                         (i as u32) * 8,
                     );
                 } else {
-                    let dpl = if i == 3 || i == 4 || i == 0x80 || i == toggle_vec { 3 } else { 0 };
+                    let dpl = if i == 3 || i == 4 || i == 0x80 || i == resume_vec || i == toggle_vec {
+                        3
+                    } else {
+                        0
+                    };
                     let handler = vector_base_32 + (i as u32) * 8;
                     IDT32.entries[i] = IdtEntry32::interrupt_gate(handler, dpl);
                 }
