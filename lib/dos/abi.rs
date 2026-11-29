@@ -34,9 +34,9 @@ pub const HOST_STACK_PM32_SEL: u16 = (9 << 3) | 4 | 3;
 
 /// Shared 32-bit Ring-3 DOS personality DLL (`RETROOS/DOS.DLL`), mapped RO+X.
 pub const DOS_DLL_BASE: u32 = 0xBF00_0000;
-/// Per-process private RW stack/state for `DOS.DLL` (`0xBF80_0000..0xBF80_BFFF`).
+/// Per-process private RW stack/state for `DOS.DLL` (`0xBF80_0000..0xBF82_1FFF`).
 pub const DOS_DLL_DATA_BASE: u32 = 0xBF80_0000;
-pub const DOS_DLL_DATA_PAGES: usize = 32;
+pub const DOS_DLL_DATA_PAGES: usize = 34;
 /// LIFO flat stack pointer slot at `[DOS_DLL_DATA_BASE]` (init `0xBF80_4000`).
 pub const DLL_SP_ADDR: u32 = DOS_DLL_DATA_BASE;
 /// Linear address of `LowMem::cdrom_header` (populated by kernel in `setup_ivt`).
@@ -342,8 +342,11 @@ pub struct BurstOp {
 /// Offset of `rm_resume_vm86` in `BIOS.ROM` (`ROM_SEL:0xBD20`).
 pub const ROM_VM86_RESUME_OFF: u16 = 0xBD20;
 
+/// Protected-mode interrupt vector table (`256 * 8 = 2 KiB`) in private
+/// `DOS.DLL` data memory (`0xBF81_F000..0xBF81_F7FF`), isolated from guest
+/// conventional memory (`0x0500..0x0CFF`, where DOS/BIOS/games keep scratch data).
+pub const PM_VECTORS: u32 = DOS_DLL_DATA_BASE + 0x1F000;
 /// Fixed `LowMem` addresses (linear `< 0x1000`, accessed directly in `USER_DS`).
-pub const PM_VECTORS: u32 = 0x0500;
 pub const DPMI_CLIENT_USE32: u32 = 0x0D00;
 pub const DPMI_FORCED_TF: u32 = 0x0D01;
 pub const DPMI_RM_SP: u32 = 0x0D02;

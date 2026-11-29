@@ -95,10 +95,11 @@ const _: () = assert!(core::mem::size_of::<PmVectorEntry>() == 8);
 /// Executable trap stubs live in the read-only BIOS ROM at `0xF0000..0xFFFFF`.
 #[repr(C, packed)]
 pub(super) struct LowMem {
-    /// Guest-visible PM interrupt vector table (`0x0500..0x0CFF`, 2 KiB).
-    /// Single source of truth shared between Ring-3 `dpmi_host` (`0204h`/`0205h`
-    /// and direct PM hook dispatch) and kernel (`INT 21h AH=25h/35h`, IRQs).
-    pm_vectors: [PmVectorEntry; 256],
+    /// Guest-writable DOS/BIOS/BASIC conventional low-memory scratch area
+    /// (`0x0500..0x0CFF`, 2 KiB). Must NEVER hold host-private tables
+    /// (`PM_VECTORS` lives in `DOS_DLL_DATA_BASE`), because real-mode DOS
+    /// drivers/games (e.g. OMF 2097 writing `0x05B1`) freely write `0050:xxxx`.
+    dos_bios_scratch: [u8; 0x800],
     /// `1` when the active DPMI client is 32-bit (`client_use32`), `0` for 16-bit.
     /// Placed at `0x0D00` so Ring-3 `dpmi_host` can choose PM16 vs PM32 frames.
     dpmi_client_use32: u8,
@@ -178,7 +179,7 @@ pub(super) struct LowMem {
     /// Copyable 32-bit VBE entry points published by INT 10h AX=4F0Ah.
     vbe_pm_interface: [u8; super::super::bios::vbe::VBE_PM_INTERFACE.len()],
 }
-const _: () = assert!(core::mem::offset_of!(LowMem, pm_vectors) == 0);
+const _: () = assert!(core::mem::offset_of!(LowMem, dos_bios_scratch) == 0);
 const _: () = assert!(core::mem::offset_of!(LowMem, dpmi_client_use32) == 0x800);
 const _: () = assert!(core::mem::offset_of!(LowMem, dpmi_rm_sp) == 0x802);
 const _: () = assert!(core::mem::offset_of!(LowMem, dpmi_toggle_sp) == 0x804);
@@ -229,15 +230,15 @@ pub(crate) const fn is_default_pm_vector(vector: u8, sel: u16, off: u32) -> bool
     false
 }
 
-/// Read `(sel, off)` for PM interrupt `vector` from `LowMem::pm_vectors`.
+/// Read `(sel, off)` for PM interrupt `vector` from `DOS_DLL_DATA_BASE::PM_VECTORS`.
 pub(crate) fn read_pm_vector<A: crate::Core>(machine: &A, vector: u8) -> (u16, u32) {
-    let addr = LOW_MEM_BASE as u64 + (vector as u64) * 8;
+    let addr = dos_abi::PM_VECTORS as u64 + (vector as u64) * 8;
     let off = machine.read::<u32>(addr);
     let sel = machine.read::<u16>(addr + 4);
     (sel, off)
 }
 
-/// Snapshot all 256 PM interrupt vectors from `LowMem::pm_vectors` (on EXEC).
+/// Snapshot all 256 PM interrupt vectors from `DOS_DLL_DATA_BASE::PM_VECTORS` (on EXEC).
 pub(crate) fn read_all_pm_vectors<A: crate::Core>(machine: &A) -> [(u16, u32); 256] {
     let mut out = [(0u16, 0u32); 256];
     for (i, slot) in out.iter_mut().enumerate() {
@@ -246,7 +247,7 @@ pub(crate) fn read_all_pm_vectors<A: crate::Core>(machine: &A) -> [(u16, u32); 2
     out
 }
 
-/// Restore all 256 PM interrupt vectors into `LowMem::pm_vectors` (on EXEC return).
+/// Restore all 256 PM interrupt vectors into `DOS_DLL_DATA_BASE::PM_VECTORS` (on EXEC return).
 pub(crate) fn write_all_pm_vectors<A: crate::Core>(
     machine: &mut A,
     vecs: &[(u16, u32); 256],
@@ -255,17 +256,17 @@ pub(crate) fn write_all_pm_vectors<A: crate::Core>(
     for (i, &(sel, off)) in vecs.iter().enumerate() {
         entries[i] = PmVectorEntry { off, sel, _pad: 0 };
     }
-    machine.copy_to(LOW_MEM_BASE as u64, bytemuck::bytes_of(&entries));
+    machine.copy_to(dos_abi::PM_VECTORS as u64, bytemuck::bytes_of(&entries));
 }
 
-/// Fill `LowMem::pm_vectors` with default entries and clear `dpmi_client_use32`.
+/// Fill `DOS_DLL_DATA_BASE::PM_VECTORS` with default entries and clear `dpmi_client_use32`.
 pub(crate) fn reset_pm_vectors_mem<A: crate::Core>(machine: &mut A) {
     let mut entries = [PmVectorEntry::default(); 256];
     for (i, entry) in entries.iter_mut().enumerate() {
         let (sel, off) = default_pm_vector(i as u8);
         *entry = PmVectorEntry { off, sel, _pad: 0 };
     }
-    machine.copy_to(LOW_MEM_BASE as u64, bytemuck::bytes_of(&entries));
+    machine.copy_to(dos_abi::PM_VECTORS as u64, bytemuck::bytes_of(&entries));
     set_dpmi_client_use32(machine, false);
     let rm_top = (LOW_MEM_BASE + core::mem::offset_of!(LowMem, dpmi_rm_stack) as u32 + RM_STACK_SIZE as u32) as u16;
     machine.write::<u16>((LOW_MEM_BASE + core::mem::offset_of!(LowMem, dpmi_rm_sp) as u32) as u64, rm_top);
