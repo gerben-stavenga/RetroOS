@@ -16,6 +16,7 @@
 #![no_std]
 #![no_main]
 
+mod burst;
 mod dfs;
 mod extmem;
 mod ipx;
@@ -111,6 +112,14 @@ struct TrapFrame16 {
     cs: u16,
     flags: u16,
 }
+
+struct NoAlloc;
+unsafe impl core::alloc::GlobalAlloc for NoAlloc {
+    unsafe fn alloc(&self, _: core::alloc::Layout) -> *mut u8 { core::ptr::null_mut() }
+    unsafe fn dealloc(&self, _: *mut u8, _: core::alloc::Layout) {}
+}
+#[global_allocator]
+static NO_ALLOC: NoAlloc = NoAlloc;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -446,6 +455,18 @@ unsafe extern "C" fn dos_exc_ret_v10() {
         ".word {user_cs}",
         target = sym dos_exc_ret_v10_32,
         user_cs = const USER_CS,
+    );
+}
+
+/// Fixed offset `0x0FF0`: Ring-3 burst interpreter entry (`CS = USER_CS`).
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.burst_entry")]
+unsafe extern "C" fn dos_burst_entry() {
+    naked_asm!(
+        "cld",
+        "jmp {target}",
+        target = sym burst::dos_burst_run,
     );
 }
 
@@ -1747,7 +1768,7 @@ pub(crate) const SYS_STAT: u32 = 106;
 pub(crate) const SYS_FSTAT: u32 = 108;
 pub(crate) const SYS_SYSINFO: u32 = 116;
 const SYS_FSYNC: u32 = 118;
-const SYS_SIGRETURN: u32 = 119;
+pub(crate) const SYS_SIGRETURN: u32 = 119;
 const SYS_MODIFY_LDT: u32 = 123;
 pub(crate) const SYS_GETDENTS: u32 = 141;
 pub(crate) const SYS_MREMAP: u32 = 163;
@@ -3947,7 +3968,7 @@ fn ldt_read_idx(idx: u32) -> Option<u64> {
     res
 }
 
-fn ldt_read_sel(sel: u16) -> Option<u64> {
+pub(crate) fn ldt_read_sel(sel: u16) -> Option<u64> {
     if sel & 4 == 0 {
         return None;
     }

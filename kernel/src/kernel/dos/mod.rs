@@ -187,6 +187,9 @@ pub struct DosState<A: crate::Core> {
     /// reflect-to-RM behaviour for INT 21 hooks installed in the IVT.
     pub pm_dos: bool,
     pub bios_clock: Option<(u32, u64)>,
+    /// Pre-burst guest `Regs` while Ring-3 `DOS.DLL` (`dos_burst_run`) is
+    /// interpreting a VGA/GUS port-output or planar-VGA write burst.
+    burst_saved_regs: Option<Regs>,
     _marker: core::marker::PhantomData<fn(&mut A)>,
 }
 
@@ -222,6 +225,7 @@ impl<A: crate::Core> DosState<A> {
             tf_sources: 0,
             pm_dos: false,
             bios_clock: None,
+            burst_saved_regs: None,
             _marker: core::marker::PhantomData,
         }))
         .unwrap_or_else(|_| handle_alloc_error(Layout::new::<Self>()))
@@ -576,6 +580,14 @@ pub fn syscall<A: crate::Core>(
 /// use the same decoder here for every intercepted memory access.
 /// Returns true if handled (resume), false → real SEGV.
 pub fn try_vga_fault<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs, addr: u32) -> bool {
+    if regs.mode() != crate::UserMode::VM86
+        && regs.code_seg() == arch_abi::USER_CS
+        && let Some(saved) = dos.burst_saved_regs.take()
+    {
+        *regs = saved;
+        prepare_user_tf(machine, dos, regs);
+        return true;
+    }
     // The Voodoo's aperture is trapped the same way, through the same decoder
     // — a different window and a different device behind it, nothing else.
     if let Some(off) = dos.pc.voodoo.as_ref()
@@ -586,6 +598,7 @@ pub fn try_vga_fault<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
         let voodoo = dos.pc.voodoo.as_mut().unwrap();
         return machine::mmio::voodoo_fault(machine, regs, voodoo, &segments, def32, off);
     }
+    let old_ip = regs.ip32();
     let (segments, def32) = fault_segment_bases(dos, regs);
     let cs = regs.code_seg();
     let limit = if regs.mode() == crate::UserMode::VM86 { 65535 }
@@ -593,7 +606,213 @@ pub fn try_vga_fault<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
         else { u32::MAX };
     let Some(dev) = dos.pc.vga.emulated_mut() else { return false };
     let Some(state) = dev.state.legacy_mut() else { return false };
-    machine::mmio::planar_fault(machine, regs, state, &segments, limit, def32, addr)
+    let handled = machine::mmio::planar_fault(machine, regs, state, &segments, limit, def32, addr);
+    if handled && regs.ip32() != old_ip {
+        try_enter_burst(machine, dos, regs, dos_abi::BURST_MODE_PLANAR);
+    }
+    handled
+}
+
+fn trapped_planar_aperture<A: crate::Core>(dos: &thread::DosState<A>) -> (u32, u32) {
+    let Some(dev) = dos.pc.vga.emulated() else { return (0, 0); };
+    let Some(state) = dev.state.legacy() else { return (0, 0); };
+    match state.cpu_aperture() {
+        ::vga::CpuAperture::Trapped { range } => (
+            u32::from(range.start_page) * 4096,
+            u32::from(range.end_page) * 4096,
+        ),
+        _ => (0, 0),
+    }
+}
+
+fn is_burst_trigger_port(port: u16, gus_base: u16) -> bool {
+    if matches!(port, 0x3C8 | 0x3C9) {
+        return true;
+    }
+    if gus_base != 0 {
+        let off = port.wrapping_sub(gus_base);
+        if matches!(off, 0x104 | 0x107) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_burst_commit_port(port: u16, gus_base: u16) -> bool {
+    if matches!(port, 0x3C8 | 0x3C9) {
+        return true;
+    }
+    if gus_base != 0 {
+        let off = port.wrapping_sub(gus_base);
+        if matches!(off, 0x103 | 0x104 | 0x105 | 0x107) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Hand off a bounded VGA/GUS port-output or planar-VGA write burst to the
+/// Ring-3 interpreter in `DOS.DLL`. Safe: `VIF` is cleared during the burst,
+/// pre-burst `Regs` are saved in `dos.burst_saved_regs`, and any unexpected
+/// fault aborts cleanly back to the pre-burst guest state.
+fn try_enter_burst<A: crate::Core>(
+    machine: &mut A,
+    dos: &mut thread::DosState<A>,
+    regs: &mut Regs,
+    mode: u32,
+) {
+    if dos.burst_saved_regs.is_some()
+        || regs.mode() == crate::UserMode::Mode64
+        || dos.tf_sources != 0
+        || dos.pc.sb_probe_delay.is_some()
+        || regs.flags32() & (eflags::TF_FLAG | eflags::VIP_FLAG) != 0
+    {
+        return;
+    }
+    if regs.mode() != crate::UserMode::VM86
+        && matches!(regs.code_seg(), arch_abi::USER_CS | mode_transitions::DPMI_CODE_SEL)
+    {
+        return;
+    }
+    let (ap_start, ap_end) = trapped_planar_aperture(dos);
+    if mode == dos_abi::BURST_MODE_PLANAR && ap_end <= ap_start {
+        return;
+    }
+    let gus_base = dos.pc.audio.lock().gus.base;
+    let dll_sp = machine.read::<u32>(dos_abi::DLL_SP_ADDR as u64);
+    if dll_sp < dos_abi::DOS_DLL_DATA_BASE + 0x1D900 + 256 {
+        return;
+    }
+    dos.burst_saved_regs = Some(*regs);
+    let ctx = dos_abi::BurstCtx {
+        eax: regs.rax as u32,
+        ebx: regs.rbx as u32,
+        ecx: regs.rcx as u32,
+        edx: regs.rdx as u32,
+        esi: regs.rsi as u32,
+        edi: regs.rdi as u32,
+        ebp: regs.rbp as u32,
+        esp: regs.sp32(),
+        eip: regs.ip32(),
+        eflags: regs.flags32(),
+        cs: regs.code_seg(),
+        ss: regs.stack_seg(),
+        ds: regs.ds as u16,
+        es: regs.es as u16,
+        fs: regs.fs as u16,
+        gs: regs.gs as u16,
+        mode,
+        gus_base,
+        _pad: 0,
+        aperture_start: ap_start,
+        aperture_end: ap_end,
+        count: 0,
+    };
+    let ctx_bytes = unsafe {
+        core::slice::from_raw_parts(
+            (&ctx as *const dos_abi::BurstCtx).cast::<u8>(),
+            core::mem::size_of::<dos_abi::BurstCtx>(),
+        )
+    };
+    machine.copy_to(dos_abi::DLL_BURST_CTX_ADDR as u64, ctx_bytes);
+    regs.frame.cs = u64::from(arch_abi::USER_CS);
+    regs.frame.rip = u64::from(mode_transitions::DPMI_HOST_BASE + dos_abi::DLL_BURST_ENTRY_OFF);
+    regs.frame.ss = u64::from(arch_abi::USER_DS);
+    regs.frame.rsp = u64::from(dll_sp);
+    regs.ds = u64::from(arch_abi::USER_DS);
+    regs.es = u64::from(arch_abi::USER_DS);
+    regs.fs = u64::from(arch_abi::USER_DS);
+    regs.gs = u64::from(arch_abi::USER_DS);
+    regs.frame.rflags = u64::from(eflags::IF_FLAG | 0x2);
+}
+
+fn commit_burst<A: crate::Core>(
+    machine: &mut A,
+    bios_display: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
+    dos: &mut thread::DosState<A>,
+    regs: &mut Regs,
+) -> thread::KernelAction {
+    let Some(mut saved) = dos.burst_saved_regs.take() else {
+        return thread::KernelAction::Done;
+    };
+    let mut ctx = dos_abi::BurstCtx {
+        eax: 0, ebx: 0, ecx: 0, edx: 0, esi: 0, edi: 0, ebp: 0, esp: 0,
+        eip: 0, eflags: 0, cs: 0, ss: 0, ds: 0, es: 0, fs: 0, gs: 0,
+        mode: 0, gus_base: 0, _pad: 0, aperture_start: 0, aperture_end: 0, count: 0,
+    };
+    let ctx_bytes = unsafe {
+        core::slice::from_raw_parts_mut(
+            (&mut ctx as *mut dos_abi::BurstCtx).cast::<u8>(),
+            core::mem::size_of::<dos_abi::BurstCtx>(),
+        )
+    };
+    machine.copy_from(dos_abi::DLL_BURST_CTX_ADDR as u64, ctx_bytes);
+    let count = (ctx.count as usize).min(dos_abi::DLL_BURST_MAX_OPS);
+    if count > 0 {
+        let mut chunk = [dos_abi::BurstOp { target: 0, value: 0, _pad: 0 }; 256];
+        let mut done = 0usize;
+        if ctx.mode == dos_abi::BURST_MODE_IO {
+            let gus_base = dos.pc.audio.lock().gus.base;
+            while done < count {
+                let n = (count - done).min(chunk.len());
+                let byte_len = n * core::mem::size_of::<dos_abi::BurstOp>();
+                let src = dos_abi::DLL_BURST_BUF_ADDR as u64
+                    + (done * core::mem::size_of::<dos_abi::BurstOp>()) as u64;
+                let dst_bytes = unsafe {
+                    core::slice::from_raw_parts_mut(chunk.as_mut_ptr().cast::<u8>(), byte_len)
+                };
+                machine.copy_from(src, dst_bytes);
+                for op in &chunk[..n] {
+                    if is_burst_commit_port(op.target, gus_base) {
+                        machine::guest_outb(
+                            machine, bios_display, &mut dos.pc, &mut saved, op.target, op.value,
+                        );
+                    }
+                }
+                done += n;
+            }
+        } else if ctx.mode == dos_abi::BURST_MODE_PLANAR
+            && let Some(dev) = dos.pc.vga.emulated_mut()
+            && let Some(state) = dev.state.legacy_mut()
+        {
+            while done < count {
+                let n = (count - done).min(chunk.len());
+                let byte_len = n * core::mem::size_of::<dos_abi::BurstOp>();
+                let src = dos_abi::DLL_BURST_BUF_ADDR as u64
+                    + (done * core::mem::size_of::<dos_abi::BurstOp>()) as u64;
+                let dst_bytes = unsafe {
+                    core::slice::from_raw_parts_mut(chunk.as_mut_ptr().cast::<u8>(), byte_len)
+                };
+                machine.copy_from(src, dst_bytes);
+                for op in &chunk[..n] {
+                    machine::vga::vram_write(machine, state, u32::from(op.target), op.value);
+                }
+                done += n;
+            }
+        }
+    }
+    saved.rax = (saved.rax & !0xFFFF_FFFF) | u64::from(ctx.eax);
+    saved.rbx = (saved.rbx & !0xFFFF_FFFF) | u64::from(ctx.ebx);
+    saved.rcx = (saved.rcx & !0xFFFF_FFFF) | u64::from(ctx.ecx);
+    saved.rdx = (saved.rdx & !0xFFFF_FFFF) | u64::from(ctx.edx);
+    saved.rsi = (saved.rsi & !0xFFFF_FFFF) | u64::from(ctx.esi);
+    saved.rdi = (saved.rdi & !0xFFFF_FFFF) | u64::from(ctx.edi);
+    saved.rbp = (saved.rbp & !0xFFFF_FFFF) | u64::from(ctx.ebp);
+    saved.set_sp32(ctx.esp);
+    saved.set_ip32(ctx.eip);
+    const USER_STATUS_FLAGS: u32 = eflags::CF_FLAG
+        | eflags::PF_FLAG
+        | eflags::AF_FLAG
+        | eflags::ZF_FLAG
+        | eflags::SF_FLAG
+        | eflags::DF_FLAG
+        | eflags::OF_FLAG;
+    let new_flags = (saved.flags32() & !(USER_STATUS_FLAGS | eflags::RF_FLAG))
+        | (ctx.eflags & USER_STATUS_FLAGS);
+    saved.set_flags32(new_flags);
+    *regs = saved;
+    prepare_user_tf(machine, dos, regs);
+    thread::KernelAction::Done
 }
 
 /// Resolve all instruction operands from DOS's descriptors. Only GDT
@@ -862,6 +1081,9 @@ fn handle_event_inner<A: crate::Core>(
                 if !is_vm86 && cs == arch_abi::USER_CS {
                     // SYS_MODIFY_LDT mutates dos.ldt/ldt_alloc; SYS_WRITE uses dos for putchar.
                     if regs.rax as u32 == crate::kernel::os_syscall::SYS_SIGRETURN {
+                        if regs.rbx as u32 == 1 {
+                            return commit_burst(machine, bios_display, dos, regs);
+                        }
                         return dpmi::sigreturn(machine, dos, regs);
                     }
                     if regs.rax as u32 == crate::kernel::os_syscall::SYS_MODIFY_LDT {
@@ -980,6 +1202,10 @@ fn handle_event_inner<A: crate::Core>(
                 set_tf_source(dos, TF_DELAY, delay);
             }
             regs.project_tf();
+            let gus_base = dos.pc.audio.lock().gus.base;
+            if is_burst_trigger_port(port, gus_base) {
+                try_enter_burst(machine, dos, regs, dos_abi::BURST_MODE_IO);
+            }
             thread::KernelAction::Done
         }
         KE::Ins { size, rep, addr32 } => {
@@ -987,14 +1213,27 @@ fn handle_event_inner<A: crate::Core>(
             thread::KernelAction::Done
         }
         KE::Outs { size, rep, addr32 } => {
+            let port = regs.rdx as u16;
             machine::handle_outs_event(machine, bios_display, &mut dos.pc, regs, size.bytes(), rep, addr32);
             if let Some(delay) = dos.pc.sb_probe_delay.take() {
                 set_tf_source(dos, TF_DELAY, delay);
             }
             regs.project_tf();
+            let gus_base = dos.pc.audio.lock().gus.base;
+            if is_burst_trigger_port(port, gus_base) {
+                try_enter_burst(machine, dos, regs, dos_abi::BURST_MODE_IO);
+            }
             thread::KernelAction::Done
         }
         KE::Exception(n) => {
+            if !is_vm86
+                && regs.code_seg() == arch_abi::USER_CS
+                && let Some(saved) = dos.burst_saved_regs.take()
+            {
+                *regs = saved;
+                prepare_user_tf(machine, dos, regs);
+                return thread::KernelAction::Done;
+            }
             // CLI/STI never arrive here: a CPL-3 CLI/STI #GP is a sensitive
             // instruction the ARCH emulates against the virtual IF below the
             // boundary (metal: the #GP monitor; interp: the exception path in
@@ -1093,6 +1332,14 @@ fn handle_event_inner<A: crate::Core>(
             }
         }
         KE::Fault => {
+            if !is_vm86
+                && regs.code_seg() == arch_abi::USER_CS
+                && let Some(saved) = dos.burst_saved_regs.take()
+            {
+                *regs = saved;
+                prepare_user_tf(machine, dos, regs);
+                return thread::KernelAction::Done;
+            }
             if is_vm86 {
                 let lin = (regs.code_seg() as u32) * 16 + regs.ip32() as u16 as u32;
                 let mut bytes = [0u8; 8];

@@ -947,7 +947,7 @@ fn guest_inb<A: crate::Core>(
     emulate_inb(machine, pc, port)
 }
 
-fn guest_outb<A: crate::Core>(
+pub(in crate::kernel::dos) fn guest_outb<A: crate::Core>(
     machine: &mut A,
     bios: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
     pc: &mut PcMachine,

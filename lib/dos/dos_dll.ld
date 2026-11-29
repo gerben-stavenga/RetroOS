@@ -65,6 +65,10 @@ SECTIONS {
     .text.entry : {
         KEEP(*(.text.entry))
     }
+    . = 0xBF000FF0;
+    .text.burst_entry : {
+        KEEP(*(.text.burst_entry))
+    }
     . = 0xBF001000;
     .text : {
         *(.text .text.*)

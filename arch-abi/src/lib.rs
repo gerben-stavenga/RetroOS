@@ -76,6 +76,8 @@ pub enum ExecutionProfileStage {
 }
 
 pub mod cmdline;
+pub mod instruction;
+pub mod interpreter;
 pub mod monitor;
 pub mod serial;
 pub mod net;
