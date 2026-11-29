@@ -8,9 +8,8 @@ use arch_abi::interpreter::{self, Access, SegmentView, Segments, Stop};
 use arch_abi::{IoSize, Regs};
 use dos_abi::{
     BURST_MODE_IO, BURST_MODE_PLANAR, BurstCtx, BurstOp, DLL_BURST_BUF_ADDR, DLL_BURST_CTX_ADDR,
-    DLL_BURST_MAX_OPS, DLL_PF_CACHE_ADDR, DLL_USER_PF_CTX_ADDR, FAST_FILE_MAP_BASE,
-    LOWMEM_VM86_RESUME_ADDR, ROM_SEL, ROM_VM86_RESUME_OFF, USER_CS, USER_DS, VGA_USER_REGS_BASE,
-    VGA_USER_VRAM_BASE,
+    DLL_BURST_MAX_OPS, DLL_USER_PF_CTX_ADDR, FAST_FILE_MAP_BASE, LOWMEM_VM86_RESUME_ADDR,
+    ROM_SEL, ROM_VM86_RESUME_OFF, USER_CS, USER_DS, VGA_USER_REGS_BASE, VGA_USER_VRAM_BASE,
 };
 
 use crate::{SYS_SIGRETURN, ldt_read_sel, os_syscall3};
@@ -357,16 +356,16 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     let orig_esi = regs.rsi as u32;
 
     #[repr(C)]
-    struct PfCache {
-        decode: interpreter::DecodeCache,
+    struct SegCache {
         seg_valid: u32,
         seg_vm86: u32,
         seg_sels: [u16; 6],
         segments: Segments,
     }
-    const _: () = assert!(core::mem::size_of::<PfCache>() <= 28 * 1024);
+    const SEG_CACHE_ADDR: u32 = DLL_USER_PF_CTX_ADDR - 0x200;
+    const _: () = assert!(core::mem::size_of::<SegCache>() <= 0x180);
 
-    let pf_cache = unsafe { &mut *(DLL_PF_CACHE_ADDR as *mut PfCache) };
+    let seg_cache = unsafe { &mut *(SEG_CACHE_ADDR as *mut SegCache) };
     let cur_vm86 = u32::from(regs.flags32() & VM_FLAG != 0);
     let cur_sels = [
         regs.es as u16,
@@ -376,13 +375,13 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
         regs.fs as u16,
         regs.gs as u16,
     ];
-    if pf_cache.seg_valid == 0 || pf_cache.seg_vm86 != cur_vm86 || pf_cache.seg_sels != cur_sels {
-        pf_cache.segments = build_segments(&regs);
-        pf_cache.seg_sels = cur_sels;
-        pf_cache.seg_vm86 = cur_vm86;
-        pf_cache.seg_valid = 1;
+    if seg_cache.seg_valid == 0 || seg_cache.seg_vm86 != cur_vm86 || seg_cache.seg_sels != cur_sels {
+        seg_cache.segments = build_segments(&regs);
+        seg_cache.seg_sels = cur_sels;
+        seg_cache.seg_vm86 = cur_vm86;
+        seg_cache.seg_valid = 1;
     }
-    let segments = &pf_cache.segments;
+    let segments = &seg_cache.segments;
     let planes = planar::Memory::from_bytes(unsafe {
         core::slice::from_raw_parts(
             VGA_USER_VRAM_BASE as *const core::sync::atomic::AtomicU8,
@@ -408,12 +407,16 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     }
     impl<'a> interpreter::Bus for PfBus<'a> {
         #[inline(always)]
-        fn fetch_u64(&mut self, address: u32) -> Option<u64> {
-            let end = u64::from(address) + 8;
+        fn code_ptr(&self, address: u32, min_len: usize) -> Option<*const u8> {
+            let page_off = (address as usize) & 0xfff;
+            if page_off + min_len > 4096 {
+                return None;
+            }
+            let end = u64::from(address) + min_len as u64;
             if end > FAST_FILE_MAP_BASE as u64 || (end > 0xA0000 && address < 0xB0000) {
                 return None;
             }
-            Some(unsafe { core::ptr::read_unaligned(address as *const u64) })
+            Some(address as *const u8)
         }
 
         #[inline(always)]
@@ -581,14 +584,7 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     };
     const PF_MAX_WORK: usize = 2048;
 
-    let _stop = interpreter::run_bus_cached(
-        &mut regs,
-        segments,
-        LOOKAHEAD,
-        PF_MAX_WORK,
-        &mut bus,
-        &mut pf_cache.decode,
-    );
+    let _stop = interpreter::run_bus(&mut regs, segments, LOOKAHEAD, PF_MAX_WORK, &mut bus);
 
     let unchanged = !handled_out
         && regs.ip32() == orig_ip

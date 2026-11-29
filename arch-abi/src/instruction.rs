@@ -57,7 +57,7 @@ pub enum Alu {
 }
 
 impl Alu {
-    const BY_ENCODING: [Self; 8] = [
+    pub(crate) const BY_ENCODING: [Self; 8] = [
         Self::Add,
         Self::Or,
         Self::Adc,

@@ -223,10 +223,10 @@ pub trait Bus {
     fn transfer(&mut self, access: Access, address: u64, bytes: &mut [u8]) -> Result<bool, Stop>;
     fn port_out(&mut self, port: u16, size: IoSize, value: u32) -> Result<bool, Stop>;
 
-    /// Fast 8-byte code fetch for byte-verified persistent decode cache hits.
-    /// Returns `None` if direct 8-byte code verification is unavailable.
+    /// Direct pointer to at least `min_len` readable code bytes at `address`
+    /// when the bus backs guest memory directly (e.g. Ring-3 `PfBus`).
     #[inline(always)]
-    fn fetch_u64(&mut self, _address: u32) -> Option<u64> {
+    fn code_ptr(&self, _address: u32, _min_len: usize) -> Option<*const u8> {
         None
     }
     #[inline(always)]
@@ -299,30 +299,6 @@ pub fn run_segmented_io(
     run_bus(regs, segments, budget, max_work, &mut bus)
 }
 
-const PERSISTENT_CACHE_SIZE: usize = 256;
-const PERSISTENT_CACHE_MASK: usize = PERSISTENT_CACHE_SIZE - 1;
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct DecodeSlot {
-    linear: u32,
-    raw: u64,
-    /// Zero means empty slot; otherwise bitmask of `decoded.length` low bytes.
-    mask: u64,
-    decoded: instruction::Instruction,
-    operand: Option<Address>,
-    default32: bool,
-}
-
-/// Byte-verified persistent decoded-instruction cache for `run_bus_cached`.
-/// Zero-initialized memory is a valid empty cache (`mask == 0`).
-#[repr(C)]
-pub struct DecodeCache {
-    slots: [DecodeSlot; PERSISTENT_CACHE_SIZE],
-}
-
-const _: () = assert!(core::mem::size_of::<DecodeCache>() <= 24 * 1024);
-
 struct CpuState {
     gpr: [u32; 8],
     eflags: u32,
@@ -373,58 +349,97 @@ impl CpuState {
     }
 }
 
-/// Run with the active x86 segment views against a trait `Bus` (avoids closure
-/// call boundaries under `-Copt-level=z`).
-pub fn run_bus(
-    regs: &mut Regs,
+#[inline(always)]
+fn reg8(gpr: &[u32; 8], r: usize) -> u8 {
+    (gpr[r & 3] >> ((r & 4) << 1)) as u8
+}
+
+#[inline(always)]
+fn set_reg8(gpr: &mut [u32; 8], r: usize, v: u8) {
+    let shift = (r & 4) << 1;
+    let mask = 0xffu32 << shift;
+    gpr[r & 3] = (gpr[r & 3] & !mask) | (u32::from(v) << shift);
+}
+
+/// Decode 32-bit ModRM effective address (`mod != 3`) directly from `p` (byte after ModRM).
+/// Returns `(effective_address, extra_bytes_after_modrm)`.
+#[inline(always)]
+unsafe fn ea32(p: *const u8, modrm: u8, gpr: &[u32; 8]) -> (u32, usize) {
+    let md = modrm >> 6;
+    let rm = (modrm & 7) as usize;
+    if rm != 4 {
+        match md {
+            0 => {
+                if rm == 5 {
+                    (unsafe { core::ptr::read_unaligned(p.cast::<u32>()) }, 4)
+                } else {
+                    (gpr[rm], 0)
+                }
+            }
+            1 => (gpr[rm].wrapping_add((unsafe { *p } as i8) as i32 as u32), 1),
+            _ => (
+                gpr[rm].wrapping_add(unsafe { core::ptr::read_unaligned(p.cast::<u32>()) }),
+                4,
+            ),
+        }
+    } else {
+        let sib = unsafe { *p };
+        let scale = sib >> 6;
+        let idx = ((sib >> 3) & 7) as usize;
+        let base_r = (sib & 7) as usize;
+        let index_val = if idx == 4 { 0 } else { gpr[idx] << scale };
+        match md {
+            0 => {
+                if base_r == 5 {
+                    (
+                        index_val.wrapping_add(unsafe {
+                            core::ptr::read_unaligned(p.add(1).cast::<u32>())
+                        }),
+                        5,
+                    )
+                } else {
+                    (gpr[base_r].wrapping_add(index_val), 1)
+                }
+            }
+            1 => (
+                gpr[base_r]
+                    .wrapping_add(index_val)
+                    .wrapping_add((unsafe { *p.add(1) } as i8) as i32 as u32),
+                2,
+            ),
+            _ => (
+                gpr[base_r]
+                    .wrapping_add(index_val)
+                    .wrapping_add(unsafe { core::ptr::read_unaligned(p.add(1).cast::<u32>()) }),
+                5,
+            ),
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn step_slow(
+    st: &mut CpuState,
     segments: &Segments,
+    code: SegmentView,
+    vm86: bool,
     budget: usize,
-    max_work: usize,
+    work: &mut usize,
+    remaining: &mut usize,
     bus: &mut impl Bus,
-) -> Stop {
-    let mut cache = LocalDecodeCache::new();
-    run_bus_with_cache(regs, segments, budget, max_work, bus, &mut cache)
-}
-
-/// Run with a caller-supplied byte-verified persistent `DecodeCache`.
-pub fn run_bus_cached(
-    regs: &mut Regs,
-    segments: &Segments,
-    budget: usize,
-    max_work: usize,
-    bus: &mut impl Bus,
-    cache: &mut DecodeCache,
-) -> Stop {
-    run_bus_with_cache(regs, segments, budget, max_work, bus, cache)
-}
-
-trait DecodeLookup {
-    fn fetch_and_decode(
-        &mut self,
-        bus: &mut impl Bus,
-        linear: u32,
-        available: u64,
-        default32: bool,
-    ) -> Result<(instruction::Instruction, Option<Address>), Stop>;
-
-    #[inline(always)]
-    fn on_write(&mut self, _address: u64, _len: usize) {}
-}
-
-#[inline]
-fn decode_uncached(
-    bus: &mut impl Bus,
-    linear: u32,
-    available: u64,
-    default32: bool,
-) -> Result<(instruction::Instruction, Option<Address>), Stop> {
+) -> Result<(), Stop> {
+    let ip = if vm86 { st.eip & 0xffff } else { st.eip };
+    let available = code.bytes_remaining(ip).ok_or(Stop::SegmentLimit)?;
+    let linear = code.base.wrapping_add(ip);
     let mut missing = None;
     let mut code_bytes = [0; instruction::MAX_LEN];
     let available = available.min(instruction::MAX_LEN as u64) as usize;
     let page_left = PAGE_SIZE - (linear as usize % PAGE_SIZE);
     let decoded = if available <= page_left && linear.checked_add(available as u32).is_some() {
         bus.transfer(Access::Fetch, u64::from(linear), &mut code_bytes[..available])?;
-        instruction::decode_addressed_slice(&code_bytes[..available], default32)
+        instruction::decode_addressed_slice(&code_bytes[..available], code.default32)
     } else {
         let mut fetched = 0;
         instruction::decode_addressed(
@@ -450,174 +465,109 @@ fn decode_uncached(
                 Some(code_bytes[offset])
             },
             available,
-            default32,
+            code.default32,
         )
     };
-    decoded.ok_or_else(|| missing.unwrap_or(Stop::Unsupported))
-}
-
-impl DecodeLookup for DecodeCache {
-    #[inline(always)]
-    fn fetch_and_decode(
-        &mut self,
-        bus: &mut impl Bus,
-        linear: u32,
-        available: u64,
-        default32: bool,
-    ) -> Result<(instruction::Instruction, Option<Address>), Stop> {
-        let slot_idx = (linear as usize) & PERSISTENT_CACHE_MASK;
-        let page_off = (linear as usize) & (PAGE_SIZE - 1);
-        let live_opt = if page_off <= PAGE_SIZE - 8 && available >= 8 {
-            bus.fetch_u64(linear)
-        } else {
-            None
-        };
-        let entry = &self.slots[slot_idx];
-        if let Some(live) = live_opt
-            && entry.mask != 0
-            && entry.linear == linear
-            && entry.default32 == default32
-            && (live & entry.mask) == entry.raw
-        {
-            return Ok((entry.decoded, entry.operand));
+    let Some((decoded, operand)) = decoded else {
+        return Err(missing.unwrap_or(Stop::Unsupported));
+    };
+    let mut next = ip.wrapping_add(decoded.length);
+    if !vm86 && !code.default32 && (ip > 0xffff || next > 0xffff) {
+        return Err(Stop::Unsupported);
+    }
+    let mut branch_disp: Option<i32> = None;
+    let mut loop_update: Option<(IoSize, u32)> = None;
+    match decoded.operation {
+        Operation::ShortBranch {
+            condition,
+            displacement,
+        } if branch_taken(condition, st.flags32()) => {
+            branch_disp = Some(i32::from(displacement));
         }
-        let (decoded, operand) = decode_uncached(bus, linear, available, default32)?;
-        if let Some(live) = live_opt
-            && decoded.length <= 8
-        {
-            let mask = if decoded.length == 8 {
-                u64::MAX
+        Operation::NearBranch {
+            condition,
+            displacement,
+        } if branch_taken(condition, st.flags32()) => {
+            branch_disp = Some(displacement);
+        }
+        Operation::JumpShort { displacement } => {
+            branch_disp = Some(i32::from(displacement));
+        }
+        Operation::JumpNear { displacement } => {
+            branch_disp = Some(displacement);
+        }
+        Operation::Loop { kind, displacement } => {
+            let count_size = if decoded.address32 {
+                IoSize::Dword
             } else {
-                (1u64 << (decoded.length * 8)) - 1
+                IoSize::Word
             };
-            self.slots[slot_idx] = DecodeSlot {
-                linear,
-                raw: live & mask,
-                mask,
-                decoded,
-                operand,
-                default32,
-            };
+            if kind == 3 {
+                if register(st, 1, count_size) == 0 {
+                    branch_disp = Some(i32::from(displacement));
+                }
+            } else {
+                let next_count = register(st, 1, count_size).wrapping_sub(1);
+                loop_update = Some((count_size, next_count));
+                let zf = st.flags32() & ZF_FLAG != 0;
+                let cond = match kind {
+                    0 => !zf,
+                    1 => zf,
+                    _ => true,
+                };
+                if next_count != 0 && cond {
+                    branch_disp = Some(i32::from(displacement));
+                }
+            }
         }
-        Ok((decoded, operand))
+        _ => {}
     }
-}
-
-const LOCAL_CACHE_SIZE: usize = 64;
-const LOCAL_CACHE_MASK: usize = LOCAL_CACHE_SIZE - 1;
-
-struct LocalDecodeCache {
-    tags: [u32; LOCAL_CACHE_SIZE],
-    entries: [core::mem::MaybeUninit<(instruction::Instruction, Option<Address>)>; LOCAL_CACHE_SIZE],
-    code_min: u32,
-    code_max: u32,
-}
-
-impl LocalDecodeCache {
-    #[inline(always)]
-    fn new() -> Self {
-        Self {
-            tags: [u32::MAX; LOCAL_CACHE_SIZE],
-            entries: [core::mem::MaybeUninit::uninit(); LOCAL_CACHE_SIZE],
-            code_min: u32::MAX,
-            code_max: 0,
+    if let Some(displacement) = branch_disp {
+        if decoded.operand32 != code.default32 {
+            return Err(Stop::Unsupported);
         }
+        let target = next.checked_add_signed(displacement).ok_or(Stop::Unsupported)?;
+        if !code.default32 && target > 0xffff {
+            return Err(Stop::Unsupported);
+        }
+        if code.bytes_remaining(target).is_none() {
+            return Err(Stop::SegmentLimit);
+        }
+        next = target;
     }
-}
-
-impl DecodeLookup for LocalDecodeCache {
-    #[inline]
-    fn fetch_and_decode(
-        &mut self,
-        bus: &mut impl Bus,
-        linear: u32,
-        available: u64,
-        default32: bool,
-    ) -> Result<(instruction::Instruction, Option<Address>), Stop> {
-        let slot = (linear as usize) & LOCAL_CACHE_MASK;
-        if linear != u32::MAX && self.tags[slot] == linear {
-            return Ok(unsafe { self.entries[slot].assume_init() });
-        }
-        let (decoded, operand) = decode_uncached(bus, linear, available, default32)?;
-        if linear != u32::MAX {
-            self.entries[slot].write((decoded, operand));
-            self.tags[slot] = linear;
-            self.code_min = self.code_min.min(linear);
-            self.code_max = self.code_max.max(linear.saturating_add(decoded.length));
-        }
-        Ok((decoded, operand))
+    if let Some((count_size, next_count)) = loop_update {
+        set_register(st, 1, count_size, next_count);
     }
-
-    #[inline(always)]
-    fn on_write(&mut self, address: u64, len: usize) {
-        if address < u64::from(self.code_max)
-            && address.saturating_add(len as u64) > u64::from(self.code_min)
-        {
-            self.tags.fill(u32::MAX);
-            self.code_min = u32::MAX;
-            self.code_max = 0;
+    loop {
+        let mut refresh = false;
+        let result = execute(st, segments, decoded, operand, bus, &mut refresh);
+        *work -= 1;
+        *remaining = if refresh { budget } else { *remaining - 1 };
+        match result {
+            Err(s) => return Err(s),
+            Ok(true) => {
+                st.eip = if vm86 { next & 0xffff } else { next };
+                st.eflags &= !RF_FLAG;
+                return Ok(());
+            }
+            Ok(false) if *remaining == 0 || *work == 0 => return Err(Stop::Budget),
+            Ok(false) => {}
         }
     }
 }
 
-struct WriteNotifyBus<'a, B, C> {
-    bus: &'a mut B,
-    cache: &'a mut C,
-}
-
-impl<B: Bus, C: DecodeLookup> Bus for WriteNotifyBus<'_, B, C> {
-    #[inline(always)]
-    fn transfer(&mut self, access: Access, address: u64, bytes: &mut [u8]) -> Result<bool, Stop> {
-        if access == Access::Write {
-            self.cache.on_write(address, bytes.len());
-        }
-        self.bus.transfer(access, address, bytes)
-    }
-    #[inline(always)]
-    fn port_out(&mut self, port: u16, size: IoSize, value: u32) -> Result<bool, Stop> {
-        self.bus.port_out(port, size, value)
-    }
-    #[inline(always)]
-    fn fetch_u64(&mut self, address: u32) -> Option<u64> {
-        self.bus.fetch_u64(address)
-    }
-    #[inline(always)]
-    fn read_u8(&mut self, access: Access, address: u64) -> Result<(u8, bool), Stop> {
-        self.bus.read_u8(access, address)
-    }
-    #[inline(always)]
-    fn read_u16(&mut self, access: Access, address: u64) -> Result<(u16, bool), Stop> {
-        self.bus.read_u16(access, address)
-    }
-    #[inline(always)]
-    fn read_u32(&mut self, access: Access, address: u64) -> Result<(u32, bool), Stop> {
-        self.bus.read_u32(access, address)
-    }
-    #[inline(always)]
-    fn write_u8(&mut self, address: u64, value: u8) -> Result<bool, Stop> {
-        self.cache.on_write(address, 1);
-        self.bus.write_u8(address, value)
-    }
-    #[inline(always)]
-    fn write_u16(&mut self, address: u64, value: u16) -> Result<bool, Stop> {
-        self.cache.on_write(address, 2);
-        self.bus.write_u16(address, value)
-    }
-    #[inline(always)]
-    fn write_u32(&mut self, address: u64, value: u32) -> Result<bool, Stop> {
-        self.cache.on_write(address, 4);
-        self.bus.write_u32(address, value)
-    }
-}
-
-#[inline]
-fn run_bus_with_cache(
+/// Run with the active x86 segment views against a trait `Bus`.
+///
+/// For flat 32-bit Ring-3 code backed by direct memory (`bus.code_ptr`), hot
+/// 1-byte opcodes execute via a single direct jump table with no decode cache
+/// and no intermediate `Instruction` enum; rare/prefixed/16-bit instructions
+/// fall back to `step_slow`.
+pub fn run_bus(
     regs: &mut Regs,
     segments: &Segments,
     budget: usize,
     max_work: usize,
     bus: &mut impl Bus,
-    cache: &mut impl DecodeLookup,
 ) -> Stop {
     if regs.mode() == UserMode::Mode64 {
         return Stop::Unsupported;
@@ -629,140 +579,407 @@ fn run_bus_with_cache(
         return Stop::SegmentLimit;
     }
     let vm86 = regs.mode() == UserMode::VM86;
+    let flat_fast = !vm86
+        && code.default32
+        && code.base == 0
+        && code.first == 0
+        && code.last == u32::MAX
+        && segments.get(Segment::Ds).is_ok_and(|s| s.flat_rw)
+        && segments.get(Segment::Ss).is_ok_and(|s| s.flat_rw);
+
     let mut st = CpuState::load(regs);
     let mut work = max_work;
     let mut remaining = budget;
-
     let mut stop = Stop::Budget;
+
     while remaining != 0 && work != 0 {
-        let flags = st.flags32();
+        let flags = st.eflags;
         if flags & TF_FLAG != 0 || flags & (VIF_FLAG | VIP_FLAG) == VIF_FLAG | VIP_FLAG {
             stop = Stop::DebugOrInterrupt;
             break;
         }
 
-        let ip = if vm86 { st.eip & 0xffff } else { st.eip };
-        let Some(available) = code.bytes_remaining(ip) else {
-            stop = Stop::SegmentLimit;
-            break;
+        if !flat_fast {
+            if let Err(s) = step_slow(
+                &mut st,
+                segments,
+                code,
+                vm86,
+                budget,
+                &mut work,
+                &mut remaining,
+                bus,
+            ) {
+                stop = s;
+                break;
+            }
+            continue;
+        }
+
+        let ip = st.eip;
+        let Some(p) = bus.code_ptr(ip, instruction::MAX_LEN) else {
+            if let Err(s) = step_slow(
+                &mut st,
+                segments,
+                code,
+                vm86,
+                budget,
+                &mut work,
+                &mut remaining,
+                bus,
+            ) {
+                stop = s;
+                break;
+            }
+            continue;
         };
-        let linear = code.base.wrapping_add(ip);
-        let (decoded, operand) = match cache.fetch_and_decode(bus, linear, available, code.default32) {
-            Ok(pair) => pair,
+
+        let mut refresh = false;
+        let op = unsafe { *p };
+        let res: Result<Option<u32>, Stop> = (|| {
+            let next_ip = match op {
+                // MOV r/m8, r8 (hot VGA pixel store!)
+                0x88 => {
+                    let modrm = unsafe { *p.add(1) };
+                    let reg = ((modrm >> 3) & 7) as usize;
+                    let val = reg8(&st.gpr, reg);
+                    if modrm >> 6 == 3 {
+                        set_reg8(&mut st.gpr, (modrm & 7) as usize, val);
+                        ip.wrapping_add(2)
+                    } else {
+                        let (ea, extra) = unsafe { ea32(p.add(2), modrm, &st.gpr) };
+                        refresh |= bus.write_u8(u64::from(ea), val)?;
+                        ip.wrapping_add((2 + extra) as u32)
+                    }
+                }
+                // MOV r/m32, r32
+                0x89 => {
+                    let modrm = unsafe { *p.add(1) };
+                    let reg = ((modrm >> 3) & 7) as usize;
+                    let val = st.gpr[reg];
+                    if modrm >> 6 == 3 {
+                        st.gpr[(modrm & 7) as usize] = val;
+                        ip.wrapping_add(2)
+                    } else {
+                        let (ea, extra) = unsafe { ea32(p.add(2), modrm, &st.gpr) };
+                        if crosses_page(u64::from(ea), 4) {
+                            return Err(Stop::Unsupported);
+                        }
+                        refresh |= bus.write_u32(u64::from(ea), val)?;
+                        ip.wrapping_add((2 + extra) as u32)
+                    }
+                }
+                // MOV r8, r/m8 (hot texture/colormap lookup!)
+                0x8a => {
+                    let modrm = unsafe { *p.add(1) };
+                    let reg = ((modrm >> 3) & 7) as usize;
+                    if modrm >> 6 == 3 {
+                        let val = reg8(&st.gpr, (modrm & 7) as usize);
+                        set_reg8(&mut st.gpr, reg, val);
+                        ip.wrapping_add(2)
+                    } else {
+                        let (ea, extra) = unsafe { ea32(p.add(2), modrm, &st.gpr) };
+                        let (val, r) = bus.read_u8(Access::Read { destination: None }, u64::from(ea))?;
+                        refresh |= r;
+                        set_reg8(&mut st.gpr, reg, val);
+                        ip.wrapping_add((2 + extra) as u32)
+                    }
+                }
+                // MOV r32, r/m32
+                0x8b => {
+                    let modrm = unsafe { *p.add(1) };
+                    let reg = ((modrm >> 3) & 7) as usize;
+                    if modrm >> 6 == 3 {
+                        st.gpr[reg] = st.gpr[(modrm & 7) as usize];
+                        ip.wrapping_add(2)
+                    } else {
+                        let (ea, extra) = unsafe { ea32(p.add(2), modrm, &st.gpr) };
+                        let (val, r) = bus.read_u32(Access::Read { destination: None }, u64::from(ea))?;
+                        refresh |= r;
+                        st.gpr[reg] = val;
+                        ip.wrapping_add((2 + extra) as u32)
+                    }
+                }
+                // LEA r32, m
+                0x8d => {
+                    let modrm = unsafe { *p.add(1) };
+                    if modrm >> 6 == 3 {
+                        return Err(Stop::Unsupported);
+                    }
+                    let (ea, extra) = unsafe { ea32(p.add(2), modrm, &st.gpr) };
+                    st.gpr[((modrm >> 3) & 7) as usize] = ea;
+                    ip.wrapping_add((2 + extra) as u32)
+                }
+                // INC r32
+                0x40..=0x47 => {
+                    let r = (op & 7) as usize;
+                    let (val, f) = inc_dec(st.eflags, st.gpr[r], IoSize::Dword, false);
+                    st.gpr[r] = val;
+                    st.eflags = f;
+                    ip.wrapping_add(1)
+                }
+                // DEC r32
+                0x48..=0x4f => {
+                    let r = (op & 7) as usize;
+                    let (val, f) = inc_dec(st.eflags, st.gpr[r], IoSize::Dword, true);
+                    st.gpr[r] = val;
+                    st.eflags = f;
+                    ip.wrapping_add(1)
+                }
+                // Jcc rel8 (branch-free target computation!)
+                0x70..=0x7f => {
+                    let disp = (unsafe { *p.add(1) } as i8) as i32;
+                    let taken = i32::from(branch_taken(op & 15, st.eflags));
+                    ip.wrapping_add(2).wrapping_add_signed(taken * disp)
+                }
+                // JMP rel8
+                0xeb => {
+                    let disp = (unsafe { *p.add(1) } as i8) as i32;
+                    ip.wrapping_add(2).wrapping_add_signed(disp)
+                }
+                // JMP rel32
+                0xe9 => {
+                    let disp = unsafe { core::ptr::read_unaligned(p.add(1).cast::<i32>()) };
+                    ip.wrapping_add(5).wrapping_add_signed(disp)
+                }
+                // MOV r8, imm8
+                0xb0..=0xb7 => {
+                    set_reg8(&mut st.gpr, (op & 7) as usize, unsafe { *p.add(1) });
+                    ip.wrapping_add(2)
+                }
+                // MOV r32, imm32
+                0xb8..=0xbf => {
+                    st.gpr[(op & 7) as usize] =
+                        unsafe { core::ptr::read_unaligned(p.add(1).cast::<u32>()) };
+                    ip.wrapping_add(5)
+                }
+                // NOP
+                0x90 => ip.wrapping_add(1),
+                // ALU r/m32, r32
+                0x01 | 0x09 | 0x11 | 0x19 | 0x21 | 0x29 | 0x31 | 0x39 => {
+                    let alu = Alu::BY_ENCODING[usize::from(op >> 3)];
+                    let modrm = unsafe { *p.add(1) };
+                    let reg = ((modrm >> 3) & 7) as usize;
+                    let right = st.gpr[reg];
+                    if modrm >> 6 == 3 {
+                        let dst = (modrm & 7) as usize;
+                        let (val, f) = alu_result(st.eflags, alu, st.gpr[dst], right, IoSize::Dword);
+                        if alu != Alu::Cmp {
+                            st.gpr[dst] = val;
+                        }
+                        st.eflags = f;
+                        ip.wrapping_add(2)
+                    } else {
+                        let (ea, extra) = unsafe { ea32(p.add(2), modrm, &st.gpr) };
+                        let (left, r) =
+                            bus.read_u32(Access::Read { destination: None }, u64::from(ea))?;
+                        refresh |= r;
+                        let (val, f) = alu_result(st.eflags, alu, left, right, IoSize::Dword);
+                        if alu != Alu::Cmp {
+                            if crosses_page(u64::from(ea), 4) {
+                                return Err(Stop::Unsupported);
+                            }
+                            refresh |= bus.write_u32(u64::from(ea), val)?;
+                        }
+                        st.eflags = f;
+                        ip.wrapping_add((2 + extra) as u32)
+                    }
+                }
+                // ALU r32, r/m32
+                0x03 | 0x0b | 0x13 | 0x1b | 0x23 | 0x2b | 0x33 | 0x3b => {
+                    let alu = Alu::BY_ENCODING[usize::from(op >> 3)];
+                    let modrm = unsafe { *p.add(1) };
+                    let reg = ((modrm >> 3) & 7) as usize;
+                    let (right, len) = if modrm >> 6 == 3 {
+                        (st.gpr[(modrm & 7) as usize], 2)
+                    } else {
+                        let (ea, extra) = unsafe { ea32(p.add(2), modrm, &st.gpr) };
+                        let (v, r) =
+                            bus.read_u32(Access::Read { destination: None }, u64::from(ea))?;
+                        refresh |= r;
+                        (v, 2 + extra)
+                    };
+                    let (val, f) = alu_result(st.eflags, alu, st.gpr[reg], right, IoSize::Dword);
+                    if alu != Alu::Cmp {
+                        st.gpr[reg] = val;
+                    }
+                    st.eflags = f;
+                    ip.wrapping_add(len as u32)
+                }
+                // ALU r/m32, imm8 (sign-extended)
+                0x83 => {
+                    let modrm = unsafe { *p.add(1) };
+                    let alu = Alu::BY_ENCODING[usize::from((modrm >> 3) & 7)];
+                    if modrm >> 6 == 3 {
+                        let dst = (modrm & 7) as usize;
+                        let imm = (unsafe { *p.add(2) } as i8) as i32 as u32;
+                        let (val, f) = alu_result(st.eflags, alu, st.gpr[dst], imm, IoSize::Dword);
+                        if alu != Alu::Cmp {
+                            st.gpr[dst] = val;
+                        }
+                        st.eflags = f;
+                        ip.wrapping_add(3)
+                    } else {
+                        let (ea, extra) = unsafe { ea32(p.add(2), modrm, &st.gpr) };
+                        let imm = (unsafe { *p.add(2 + extra) } as i8) as i32 as u32;
+                        let (left, r) =
+                            bus.read_u32(Access::Read { destination: None }, u64::from(ea))?;
+                        refresh |= r;
+                        let (val, f) = alu_result(st.eflags, alu, left, imm, IoSize::Dword);
+                        if alu != Alu::Cmp {
+                            if crosses_page(u64::from(ea), 4) {
+                                return Err(Stop::Unsupported);
+                            }
+                            refresh |= bus.write_u32(u64::from(ea), val)?;
+                        }
+                        st.eflags = f;
+                        ip.wrapping_add((3 + extra) as u32)
+                    }
+                }
+                // ALU r/m32, imm32
+                0x81 => {
+                    let modrm = unsafe { *p.add(1) };
+                    let alu = Alu::BY_ENCODING[usize::from((modrm >> 3) & 7)];
+                    if modrm >> 6 == 3 {
+                        let dst = (modrm & 7) as usize;
+                        let imm = unsafe { core::ptr::read_unaligned(p.add(2).cast::<u32>()) };
+                        let (val, f) = alu_result(st.eflags, alu, st.gpr[dst], imm, IoSize::Dword);
+                        if alu != Alu::Cmp {
+                            st.gpr[dst] = val;
+                        }
+                        st.eflags = f;
+                        ip.wrapping_add(6)
+                    } else {
+                        let (ea, extra) = unsafe { ea32(p.add(2), modrm, &st.gpr) };
+                        let imm =
+                            unsafe { core::ptr::read_unaligned(p.add(2 + extra).cast::<u32>()) };
+                        let (left, r) =
+                            bus.read_u32(Access::Read { destination: None }, u64::from(ea))?;
+                        refresh |= r;
+                        let (val, f) = alu_result(st.eflags, alu, left, imm, IoSize::Dword);
+                        if alu != Alu::Cmp {
+                            if crosses_page(u64::from(ea), 4) {
+                                return Err(Stop::Unsupported);
+                            }
+                            refresh |= bus.write_u32(u64::from(ea), val)?;
+                        }
+                        st.eflags = f;
+                        ip.wrapping_add((6 + extra) as u32)
+                    }
+                }
+                // TEST r/m32, r32
+                0x85 => {
+                    let modrm = unsafe { *p.add(1) };
+                    let reg = ((modrm >> 3) & 7) as usize;
+                    let (left, len) = if modrm >> 6 == 3 {
+                        (st.gpr[(modrm & 7) as usize], 2)
+                    } else {
+                        let (ea, extra) = unsafe { ea32(p.add(2), modrm, &st.gpr) };
+                        let (v, r) =
+                            bus.read_u32(Access::Read { destination: None }, u64::from(ea))?;
+                        refresh |= r;
+                        (v, 2 + extra)
+                    };
+                    st.eflags = alu_result(st.eflags, Alu::And, left, st.gpr[reg], IoSize::Dword).1;
+                    ip.wrapping_add(len as u32)
+                }
+                // SHL / SHR r32, imm8
+                0xc1 => {
+                    let modrm = unsafe { *p.add(1) };
+                    let ext = (modrm >> 3) & 7;
+                    if modrm >> 6 != 3 || !matches!(ext, 4 | 5) {
+                        return Err(Stop::Unsupported);
+                    }
+                    let count = u32::from(unsafe { *p.add(2) } & 31);
+                    if count != 0 {
+                        let dst = (modrm & 7) as usize;
+                        let old = st.gpr[dst];
+                        let (val, carry) = if ext == 4 {
+                            (old << count, old & (1 << (32 - count)) != 0)
+                        } else {
+                            (old >> count, old & (1 << (count - 1)) != 0)
+                        };
+                        let mut f = status_flags(st.eflags, val, 1 << 31);
+                        f = (f & !CF_FLAG) | u32::from(carry) * CF_FLAG;
+                        if count == 1 {
+                            let ov = if ext == 5 {
+                                old & (1 << 31) != 0
+                            } else {
+                                (val & (1 << 31) != 0) != carry
+                            };
+                            f = (f & !OF_FLAG) | u32::from(ov) * OF_FLAG;
+                        }
+                        st.eflags = f;
+                        st.gpr[dst] = val;
+                    }
+                    ip.wrapping_add(3)
+                }
+                // 0F-prefixed hot ops: MOVZX r32, r/m8 (0F B6) and Jcc rel32 (0F 80..8F)
+                0x0f => match unsafe { *p.add(1) } {
+                    0xb6 => {
+                        let modrm = unsafe { *p.add(2) };
+                        let reg = ((modrm >> 3) & 7) as usize;
+                        if modrm >> 6 == 3 {
+                            st.gpr[reg] = u32::from(reg8(&st.gpr, (modrm & 7) as usize));
+                            ip.wrapping_add(3)
+                        } else {
+                            let (ea, extra) = unsafe { ea32(p.add(3), modrm, &st.gpr) };
+                            let (v, r) =
+                                bus.read_u8(Access::Read { destination: None }, u64::from(ea))?;
+                            refresh |= r;
+                            st.gpr[reg] = u32::from(v);
+                            ip.wrapping_add((3 + extra) as u32)
+                        }
+                    }
+                    cc @ 0x80..=0x8f => {
+                        let disp = unsafe { core::ptr::read_unaligned(p.add(2).cast::<i32>()) };
+                        let taken = i32::from(branch_taken(cc & 15, st.eflags));
+                        ip.wrapping_add(6).wrapping_add_signed(taken * disp)
+                    }
+                    _ => {
+                        step_slow(
+                            &mut st,
+                            segments,
+                            code,
+                            vm86,
+                            budget,
+                            &mut work,
+                            &mut remaining,
+                            bus,
+                        )?;
+                        return Ok(None);
+                    }
+                },
+                // Anything else (prefixes, OUT, REP, rare opcodes): cold slow path
+                _ => {
+                    step_slow(
+                        &mut st,
+                        segments,
+                        code,
+                        vm86,
+                        budget,
+                        &mut work,
+                        &mut remaining,
+                        bus,
+                    )?;
+                    return Ok(None);
+                }
+            };
+            Ok(Some(next_ip))
+        })();
+
+        match res {
+            Ok(Some(next_ip)) => {
+                st.eip = next_ip;
+                st.eflags &= !RF_FLAG;
+                work -= 1;
+                remaining = if refresh { budget } else { remaining - 1 };
+            }
+            Ok(None) => {}
             Err(s) => {
                 stop = s;
                 break;
             }
-        };
-        let mut next = ip.wrapping_add(decoded.length);
-        if !vm86 && !code.default32 && (ip > 0xffff || next > 0xffff) {
-            stop = Stop::Unsupported;
-            break;
-        }
-        let mut branch_disp: Option<i32> = None;
-        let mut loop_update: Option<(IoSize, u32)> = None;
-        match decoded.operation {
-            Operation::ShortBranch {
-                condition,
-                displacement,
-            } if branch_taken(condition, st.flags32()) => {
-                branch_disp = Some(i32::from(displacement));
-            }
-            Operation::NearBranch {
-                condition,
-                displacement,
-            } if branch_taken(condition, st.flags32()) => {
-                branch_disp = Some(displacement);
-            }
-            Operation::JumpShort { displacement } => {
-                branch_disp = Some(i32::from(displacement));
-            }
-            Operation::JumpNear { displacement } => {
-                branch_disp = Some(displacement);
-            }
-            Operation::Loop { kind, displacement } => {
-                let count_size = if decoded.address32 {
-                    IoSize::Dword
-                } else {
-                    IoSize::Word
-                };
-                if kind == 3 {
-                    if register(&st, 1, count_size) == 0 {
-                        branch_disp = Some(i32::from(displacement));
-                    }
-                } else {
-                    let next_count = register(&st, 1, count_size).wrapping_sub(1);
-                    loop_update = Some((count_size, next_count));
-                    let zf = st.flags32() & ZF_FLAG != 0;
-                    let cond = match kind {
-                        0 => !zf,
-                        1 => zf,
-                        _ => true,
-                    };
-                    if next_count != 0 && cond {
-                        branch_disp = Some(i32::from(displacement));
-                    }
-                }
-            }
-            _ => {}
-        }
-        if let Some(displacement) = branch_disp {
-            if decoded.operand32 != code.default32 {
-                stop = Stop::Unsupported;
-                break;
-            }
-            let Some(target) = next.checked_add_signed(displacement) else {
-                stop = Stop::Unsupported;
-                break;
-            };
-            if !code.default32 && target > 0xffff {
-                stop = Stop::Unsupported;
-                break;
-            }
-            if code.bytes_remaining(target).is_none() {
-                stop = Stop::SegmentLimit;
-                break;
-            }
-            next = target;
-        }
-        if let Some((count_size, next_count)) = loop_update {
-            set_register(&mut st, 1, count_size, next_count);
-        }
-        let mut done = false;
-        let mut notify_bus = WriteNotifyBus { bus, cache };
-        loop {
-            let mut refresh = false;
-            let result = execute(
-                &mut st,
-                segments,
-                decoded,
-                operand,
-                &mut notify_bus,
-                &mut refresh,
-            );
-            work -= 1;
-            remaining = if refresh { budget } else { remaining - 1 };
-            match result {
-                Err(s) => {
-                    stop = s;
-                    done = true;
-                    break;
-                }
-                Ok(true) => {
-                    st.eip = if vm86 { next & 0xffff } else { next };
-                    st.eflags &= !RF_FLAG;
-                    break;
-                }
-                Ok(false) if remaining == 0 || work == 0 => {
-                    stop = Stop::Budget;
-                    done = true;
-                    break;
-                }
-                Ok(false) => {}
-            }
-        }
-        if done {
-            break;
         }
     }
     st.store(regs);
