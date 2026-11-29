@@ -717,7 +717,7 @@ fn try_resume_user_frame(regs: &mut Regs) -> UserFrameResume {
     if is_vm86(regs) || regs.code_seg() != arch_abi::USER_CS {
         return UserFrameResume::NotActive;
     }
-    let Some((mut saved, orig_event)) = (unsafe { SAVED_REFLECT_FRAME.take() }) else {
+    let Some((saved, orig_event)) = (unsafe { SAVED_REFLECT_FRAME.take() }) else {
         return UserFrameResume::NotActive;
     };
     if regs.rax as u32 != 0 {
@@ -739,16 +739,38 @@ fn try_resume_user_frame(regs: &mut Regs) -> UserFrameResume {
         return UserFrameResume::Declined(orig_event);
     }
     let vip = regs.flags32() & eflags::VIP_FLAG;
-    let user = unsafe { frame.assume_init() }.regs;
-    saved.rax = (saved.rax & !0xFFFF_FFFF) | (user.rax & 0xFFFF_FFFF);
-    saved.rbx = (saved.rbx & !0xFFFF_FFFF) | (user.rbx & 0xFFFF_FFFF);
-    saved.rcx = (saved.rcx & !0xFFFF_FFFF) | (user.rcx & 0xFFFF_FFFF);
-    saved.rdx = (saved.rdx & !0xFFFF_FFFF) | (user.rdx & 0xFFFF_FFFF);
-    saved.rsi = (saved.rsi & !0xFFFF_FFFF) | (user.rsi & 0xFFFF_FFFF);
-    saved.rdi = (saved.rdi & !0xFFFF_FFFF) | (user.rdi & 0xFFFF_FFFF);
-    saved.rbp = (saved.rbp & !0xFFFF_FFFF) | (user.rbp & 0xFFFF_FFFF);
-    saved.set_sp32(user.sp32());
-    saved.set_ip32(user.ip32());
+    let mut next = unsafe { frame.assume_init() }.regs;
+    if is_vm86(&saved) {
+        next.frame.cs &= 0xFFFF;
+        next.frame.ss &= 0xFFFF;
+        next.ds &= 0xFFFF;
+        next.es &= 0xFFFF;
+        next.fs &= 0xFFFF;
+        next.gs &= 0xFFFF;
+    } else {
+        let valid_user_sel = |sel: u16, allow_null: bool, is_code: bool| -> bool {
+            if sel == 0 {
+                return allow_null;
+            }
+            if sel & 3 != 3 || (is_code && sel == arch_abi::USER_CS64) {
+                return false;
+            }
+            let desc = crate::descriptors::read_descriptor(sel);
+            let access = (desc >> 40) as u8;
+            // Present (bit 7), DPL=3 (bits 6:5), S=1 (bit 4), and code/data match (bit 3).
+            access & 0xF8 == if is_code { 0xF8 } else { 0xF0 }
+        };
+        if (next.frame.cs != saved.frame.cs && !valid_user_sel(next.frame.cs as u16, false, true))
+            || (next.frame.ss != saved.frame.ss && !valid_user_sel(next.frame.ss as u16, false, false))
+            || (next.ds != saved.ds && !valid_user_sel(next.ds as u16, true, false))
+            || (next.es != saved.es && !valid_user_sel(next.es as u16, true, false))
+            || (next.fs != saved.fs && !valid_user_sel(next.fs as u16, true, false))
+            || (next.gs != saved.gs && !valid_user_sel(next.gs as u16, true, false))
+        {
+            *regs = saved;
+            return UserFrameResume::Declined(orig_event);
+        }
+    }
     const USER_STATUS_FLAGS: u32 = eflags::CF_FLAG
         | eflags::PF_FLAG
         | eflags::AF_FLAG
@@ -757,10 +779,10 @@ fn try_resume_user_frame(regs: &mut Regs) -> UserFrameResume {
         | eflags::DF_FLAG
         | eflags::OF_FLAG;
     let new_flags = (saved.flags32() & !(USER_STATUS_FLAGS | eflags::RF_FLAG))
-        | (user.flags32() & USER_STATUS_FLAGS)
+        | (next.flags32() & USER_STATUS_FLAGS)
         | vip;
-    saved.set_flags32(new_flags);
-    *regs = saved;
+    next.set_flags32(new_flags);
+    *regs = next;
     if new_flags & (eflags::VIF_FLAG | eflags::VIP_FLAG) == (eflags::VIF_FLAG | eflags::VIP_FLAG) {
         return UserFrameResume::Declined(KE::Irq);
     }
