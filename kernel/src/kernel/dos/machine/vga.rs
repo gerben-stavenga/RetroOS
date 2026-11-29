@@ -445,6 +445,7 @@ fn materialize_emulated_aperture<A: crate::Core>(dev: &mut EmulatedVga, machine:
                 .map(machine, VGA_VRAM_BASE >> 12, PLANES_LEN >> 12, true);
             let reg_page = initialize_live_planar_regs();
             reg_page.map(machine, (dos_abi::VGA_USER_REGS_BASE as usize) >> 12, 1, true);
+            install_dos_clock_page(machine);
             let live_regs = ::vga::registers::Registers::from_page(reg_page.bytes());
             if !state.registers.is_shared() {
                 live_regs.copy_from(&state.registers);
@@ -466,6 +467,7 @@ fn materialize_emulated_aperture<A: crate::Core>(dev: &mut EmulatedVga, machine:
         VgaState::Vbe(svga) => {
             let reg_page = initialize_live_planar_regs();
             reg_page.map(machine, (dos_abi::VGA_USER_REGS_BASE as usize) >> 12, 1, true);
+            install_dos_clock_page(machine);
             let live_regs = ::vga::registers::Registers::from_page(reg_page.bytes());
             live_regs.enabled.set(0);
             dev.planar = ::vga::registers::RegisterFile::from_static(live_regs);
@@ -512,6 +514,15 @@ static LIVE_PLANAR_REGS: spin::Once<ResidentSharedPages> = spin::Once::new();
 
 fn initialize_live_planar_regs() -> &'static ResidentSharedPages {
     LIVE_PLANAR_REGS.call_once(|| ResidentSharedPages::allocate(1))
+}
+
+fn install_dos_clock_page<A: crate::Core>(machine: &mut A) {
+    let page = (dos_abi::DOS_CLOCK_PAGE_BASE as usize) >> 12;
+    crate::kernel::memory::fresh(machine, page, 1);
+    let (epoch, mult) = crate::kernel::platform::user_tsc_clock().unwrap_or((0, 0));
+    machine.write::<u64>(u64::from(dos_abi::DOS_CLOCK_PAGE_BASE), epoch);
+    machine.write::<u64>(u64::from(dos_abi::DOS_CLOCK_PAGE_BASE + 8), mult);
+    crate::kernel::memory::protect(machine, page, 1, false, true);
 }
 
 /// Commit the largest framebuffer this machine's DOS VBE boundary can expose

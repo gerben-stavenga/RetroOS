@@ -485,6 +485,11 @@ pub(crate) fn guest_trap(regs: &mut Regs) -> Outcome {
                 {
                     return Outcome::Resume;
                 }
+                MonitorResult::Event(KE::In { port, size })
+                    if try_reflect_user_in(regs, port, size) =>
+                {
+                    return Outcome::Resume;
+                }
                 MonitorResult::Event(e) => e,
             }
         }
@@ -679,6 +684,21 @@ fn try_reflect_user_out(regs: &mut Regs, port: u16, size: arch_abi::IoSize) -> b
         return false;
     }
     reflect_to_user(regs, 0xFFFF_0000 | u64::from(port), u64::from(size.bytes()))
+}
+
+fn try_reflect_user_in(regs: &mut Regs, port: u16, size: arch_abi::IoSize) -> bool {
+    let Some((_, _, _, _, _, io_packed)) = (unsafe { USER_PF_HANDLER }) else {
+        return false;
+    };
+    if io_packed == 0 {
+        return false;
+    }
+    let io_start = (io_packed >> 16) as u16;
+    let io_end = (io_packed & 0xFFFF) as u16;
+    if port < io_start || port > io_end {
+        return false;
+    }
+    reflect_to_user(regs, 0xFFFE_0000 | u64::from(port), u64::from(size.bytes()))
 }
 
 fn is_vm86(regs: &Regs) -> bool {

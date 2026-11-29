@@ -23,7 +23,7 @@
 
 extern crate alloc;
 
-pub mod beam;
+pub use planar::beam;
 pub mod registers;
 pub mod memory;
 pub mod scanout;

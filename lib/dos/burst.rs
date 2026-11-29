@@ -8,8 +8,9 @@ use arch_abi::interpreter::{self, Access, SegmentView, Segments, Stop};
 use arch_abi::{IoSize, Regs};
 use dos_abi::{
     BURST_MODE_IO, BURST_MODE_PLANAR, BurstCtx, BurstOp, DLL_BURST_BUF_ADDR, DLL_BURST_CTX_ADDR,
-    DLL_BURST_MAX_OPS, DLL_USER_PF_CTX_ADDR, FAST_FILE_MAP_BASE, LOWMEM_VM86_RESUME_ADDR,
-    ROM_SEL, ROM_VM86_RESUME_OFF, USER_CS, USER_DS, VGA_USER_REGS_BASE, VGA_USER_VRAM_BASE,
+    DLL_BURST_MAX_OPS, DLL_USER_PF_CTX_ADDR, DOS_CLOCK_PAGE_BASE, DosClockPage,
+    FAST_FILE_MAP_BASE, LOWMEM_VM86_RESUME_ADDR, ROM_SEL, ROM_VM86_RESUME_OFF, USER_CS, USER_DS,
+    VGA_USER_REGS_BASE, VGA_USER_VRAM_BASE,
 };
 
 use crate::{SYS_SIGRETURN, ldt_read_sel, os_syscall3};
@@ -323,8 +324,43 @@ fn decline_user_frame() -> ! {
     }
 }
 
-/// Direct Ring-0 → Ring-3 `#PF` / `OUT` handler for trapped planar VGA accesses
-/// (`0xA0000..0xB0000`) and non-remapping VGA port writes (`0x3C0..=0x3DF`).
+#[inline(always)]
+fn rdtsc_u64() -> u64 {
+    let lo: u32;
+    let hi: u32;
+    unsafe {
+        core::arch::asm!("rdtsc", out("eax") lo, out("edx") hi, options(nostack, nomem, preserves_flags));
+    }
+    u64::from(lo) | (u64::from(hi) << 32)
+}
+
+#[inline(always)]
+fn mul_u64_u64_shr32(a: u64, b: u64) -> u64 {
+    let a_lo = a as u32 as u64;
+    let a_hi = a >> 32;
+    let b_lo = b as u32 as u64;
+    let b_hi = b >> 32;
+    let p0 = a_lo * b_lo;
+    let p1 = a_lo * b_hi;
+    let p2 = a_hi * b_lo;
+    let p3 = a_hi * b_hi;
+    (p0 >> 32)
+        .wrapping_add(p1)
+        .wrapping_add(p2)
+        .wrapping_add(p3 << 32)
+}
+
+#[inline(always)]
+fn dos_now_ns() -> Option<u64> {
+    let clk = unsafe { core::ptr::read_volatile(DOS_CLOCK_PAGE_BASE as *const DosClockPage) };
+    if clk.tsc_ns_mult == 0 {
+        return None;
+    }
+    Some(mul_u64_u64_shr32(rdtsc_u64().wrapping_sub(clk.tsc_epoch), clk.tsc_ns_mult))
+}
+
+/// Direct Ring-0 → Ring-3 `#PF` / `IN` / `OUT` handler for trapped planar VGA accesses
+/// (`0xA0000..0xB0000`) and VGA port I/O (`0x3C0..=0x3DF`).
 /// Runs `arch_abi::interpreter::run_bus` directly against `VGA_USER_VRAM_BASE`
 /// and `VGA_USER_REGS_BASE` in Ring 3, and returns directly to the client from
 /// Ring 3 (PM32/PM16) or via `INT 0xDF` (VM86).
@@ -333,6 +369,56 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     let ctx_ptr = DLL_USER_PF_CTX_ADDR as *mut Regs;
     let mut regs = unsafe { core::ptr::read(ctx_ptr) };
     let vga_regs = unsafe { &*(VGA_USER_REGS_BASE as *const planar::Registers) };
+
+    // Fast Ring-3 IN reflection (`regs.cr2 = 0xFFFE_0000 | port`, `regs.err_code = size`).
+    if regs.cr2 >= 0xFFFE_0000 && regs.cr2 < 0xFFFF_0000 {
+        let port = (regs.cr2 & 0xFFFF) as u16;
+        if port == 0x3DA && regs.err_code == 1 {
+            if vga_regs.enabled.get() == 0 {
+                decline_user_frame();
+            }
+            // Periodically yield 1-in-256 polls to Ring 0 so display_tick and
+            // virtual timers never starve even during a CLI vsync spin.
+            const IN3DA_POLLS_ADDR: u32 = DLL_USER_PF_CTX_ADDR - 0x204;
+            let polls = unsafe { &mut *(IN3DA_POLLS_ADDR as *mut u32) };
+            *polls = polls.wrapping_add(1);
+            if *polls & 0xFF == 0 {
+                decline_user_frame();
+            }
+            let Some(now_ns) = dos_now_ns() else {
+                decline_user_frame();
+            };
+            vga_regs.ac_pending_data.set(0);
+            let timing = planar::beam::Timing::from_registers(
+                vga_regs.misc_output.get(),
+                &vga_regs.seq.read(),
+                &vga_regs.crtc.read(),
+            );
+            let status = timing.status(now_ns);
+            regs.rax = (regs.rax & !0xFF) | u64::from(status);
+            resume_user_frame(&regs);
+        }
+        match regs.err_code {
+            1 => {
+                let Some(val) = vga_regs.vga_in(port) else {
+                    decline_user_frame();
+                };
+                regs.rax = (regs.rax & !0xFF) | u64::from(val);
+                resume_user_frame(&regs);
+            }
+            2 => {
+                let Some(lo) = vga_regs.vga_in(port) else {
+                    decline_user_frame();
+                };
+                let Some(hi) = vga_regs.vga_in(port.wrapping_add(1)) else {
+                    decline_user_frame();
+                };
+                regs.rax = (regs.rax & !0xFFFF) | u64::from(lo) | (u64::from(hi) << 8);
+                resume_user_frame(&regs);
+            }
+            _ => decline_user_frame(),
+        }
+    }
 
     // Fast Ring-3 OUT reflection (`regs.cr2 = 0xFFFF_0000 | port`, `regs.err_code = size`).
     // If `vga_out` handles it, fall straight through into `run_bus` so a plane

@@ -1,6 +1,7 @@
 //! Allocation-free planar VGA device, shared by the kernel and supervisor.
 #![no_std]
 #[cfg(test)] extern crate alloc;
+pub mod beam;
 pub mod instruction;
 use core::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, Ordering};
 #[repr(transparent)]

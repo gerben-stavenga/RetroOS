@@ -290,10 +290,22 @@ pub const DLL_USER_PF_ENTRY_OFF: u32 = 0x0FE0;
 pub const DLL_USER_PF_CTX_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1D900;
 /// Dedicated Ring-3 stack top for direct `#PF` handler (`0xBF81_F000`, disjoint from `DLL_SP_ADDR`).
 pub const DLL_USER_PF_STACK_TOP: u32 = DOS_DLL_DATA_BASE + 0x1F000;
-/// Userspace 256 KiB VGA planar VRAM (`0xBFF0_0000..0xBFF3_FFFF`) and
-/// `planar::Registers` page (`0xBFF4_0000..0xBFF4_0FFF`).
+/// Userspace 256 KiB VGA planar VRAM (`0xBFF0_0000..0xBFF3_FFFF`),
+/// `planar::Registers` page (`0xBFF4_0000..0xBFF4_0FFF`), and read-only
+/// calibrated TSC clock page (`0xBFF4_1000..0xBFF4_1FFF`).
 pub const VGA_USER_VRAM_BASE: u32 = 0xBFF0_0000;
 pub const VGA_USER_REGS_BASE: u32 = 0xBFF4_0000;
+pub const DOS_CLOCK_PAGE_BASE: u32 = 0xBFF4_1000;
+
+/// Read-only calibrated monotonic TSC clock parameters exposed to `DOS.DLL`.
+/// `now_ns = mul_u64_u64_shr32(rdtsc().wrapping_sub(tsc_epoch), tsc_ns_mult)`.
+/// `tsc_ns_mult == 0` means no stable user TSC clock is available.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DosClockPage {
+    pub tsc_epoch: u64,
+    pub tsc_ns_mult: u64,
+}
 /// Ring-3 burst interpreter entry offset in `DOS.DLL` (`0xBF00_0FF0`).
 pub const DLL_BURST_ENTRY_OFF: u32 = 0x0FF0;
 /// Ring-0 ↔ Ring-3 burst interpreter context (`0xBF81_B800..0xBF81_B8FF`).
