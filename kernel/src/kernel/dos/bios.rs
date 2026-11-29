@@ -220,7 +220,7 @@ pub(super) fn install<A: crate::Core>(machine: &mut A) {
         // transfers control to 0000:0000 and turns that harmless cleanup call
         // into execution of the IVT itself.
         let serviced = matches!(n,
-            0x00..=0x33 | 0x40..=0x46 | 0x4A..=0x4B | 0x67 | 0x70..=0x77);
+            0x00..=0x33 | 0x40..=0x46 | 0x4A..=0x4B | 0x50..=0x5F | 0x67 | 0x70..=0x77);
         if !serviced {
             // NULL, not a dummy stub — a real BIOS leaves the unused vectors
             // (the 0x60-0x67 and 0x78-0x7F user ranges especially) at
