@@ -406,6 +406,8 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
         single_plane: Option<usize>,
     }
     impl<'a> interpreter::Bus for PfBus<'a> {
+        const HAS_DIRECT_CODE: bool = true;
+
         #[inline(always)]
         fn code_ptr(&self, address: u32, min_len: usize) -> Option<*const u8> {
             let page_off = (address as usize) & 0xfff;
@@ -491,7 +493,7 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
             self.transfer(Access::Write, address, &mut b)
         }
 
-        #[inline(always)]
+        #[inline(never)]
         fn transfer(&mut self, access: Access, address: u64, bytes: &mut [u8]) -> Result<bool, Stop> {
             const AP_START: u64 = 0xA0000;
             const AP_END: u64 = 0xB0000;

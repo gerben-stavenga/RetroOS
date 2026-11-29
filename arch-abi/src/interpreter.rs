@@ -220,6 +220,11 @@ pub fn run_segmented(
 /// Memory and port-output bus for `run_bus`. Returning `Ok(true)` refreshes the
 /// lookahead budget after the instruction or REP element completes.
 pub trait Bus {
+    /// True when `code_ptr` can return direct pointers to guest code bytes.
+    /// Compile-time constant so Ring-0 fallback buses dead-code-eliminate the
+    /// direct fast loops.
+    const HAS_DIRECT_CODE: bool = false;
+
     fn transfer(&mut self, access: Access, address: u64, bytes: &mut [u8]) -> Result<bool, Stop>;
     fn port_out(&mut self, port: u16, size: IoSize, value: u32) -> Result<bool, Stop>;
 
@@ -361,9 +366,116 @@ fn set_reg8(gpr: &mut [u32; 8], r: usize, v: u8) {
     gpr[r & 3] = (gpr[r & 3] & !mask) | (u32::from(v) << shift);
 }
 
+#[inline(always)]
+fn reg16(gpr: &[u32; 8], r: usize) -> u32 {
+    gpr[r] & 0xffff
+}
+
+#[inline(always)]
+fn set_reg16(gpr: &mut [u32; 8], r: usize, v: u32) {
+    gpr[r] = (gpr[r] & !0xffff) | (v & 0xffff);
+}
+
+#[inline(always)]
+fn read_wide<const IS16: bool>(gpr: &[u32; 8], r: usize) -> u32 {
+    if IS16 { reg16(gpr, r) } else { gpr[r] }
+}
+
+#[inline(always)]
+fn write_wide<const IS16: bool>(gpr: &mut [u32; 8], r: usize, v: u32) {
+    if IS16 {
+        set_reg16(gpr, r, v);
+    } else {
+        gpr[r] = v;
+    }
+}
+
+/// Decode 16-bit ModRM effective address (`mod != 3`) directly from `p` (byte after ModRM).
+/// Returns `(offset_16, extra_bytes_after_modrm, default_segment)`.
+#[inline]
+unsafe fn ea16(p: *const u8, modrm: u8, gpr: &[u32; 8]) -> (u32, usize, Segment) {
+    let md = modrm >> 6;
+    let rm = modrm & 7;
+    if md == 0 && rm == 6 {
+        let disp = u32::from(unsafe { core::ptr::read_unaligned(p.cast::<u16>()) });
+        return (disp, 2, Segment::Ds);
+    }
+    let (base, seg) = match rm {
+        0 => (gpr[3].wrapping_add(gpr[6]), Segment::Ds),
+        1 => (gpr[3].wrapping_add(gpr[7]), Segment::Ds),
+        2 => (gpr[5].wrapping_add(gpr[6]), Segment::Ss),
+        3 => (gpr[5].wrapping_add(gpr[7]), Segment::Ss),
+        4 => (gpr[6], Segment::Ds),
+        5 => (gpr[7], Segment::Ds),
+        6 => (gpr[5], Segment::Ss),
+        _ => (gpr[3], Segment::Ds),
+    };
+    let (disp, extra) = match md {
+        0 => (0u32, 0usize),
+        1 => ((unsafe { *p } as i8) as i32 as u32, 1),
+        _ => (
+            u32::from(unsafe { core::ptr::read_unaligned(p.cast::<u16>()) }),
+            2,
+        ),
+    };
+    (base.wrapping_add(disp) & 0xffff, extra, seg)
+}
+
+#[inline]
+unsafe fn ea_linear<const IS16: bool>(
+    p: *const u8,
+    modrm: u8,
+    gpr: &[u32; 8],
+    segments: &Segments,
+    seg_override: Option<Segment>,
+    size: IoSize,
+    write: bool,
+) -> Result<(u64, usize), Stop> {
+    if IS16 {
+        let (off, extra, def_seg) = unsafe { ea16(p, modrm, gpr) };
+        let addr = segments.linear(seg_override.unwrap_or(def_seg), off, size, write)?;
+        Ok((addr, extra))
+    } else {
+        let (ea, extra) = unsafe { ea32(p, modrm, gpr) };
+        if let Some(seg) = seg_override {
+            let addr = segments.linear(seg, ea, size, write)?;
+            Ok((addr, extra))
+        } else {
+            Ok((u64::from(ea), extra))
+        }
+    }
+}
+
+#[inline(always)]
+fn bus_read_wide<const IS16: bool>(bus: &mut impl Bus, address: u64) -> Result<(u32, bool), Stop> {
+    if IS16 {
+        let (v, r) = bus.read_u16(Access::Read { destination: None }, address)?;
+        Ok((u32::from(v), r))
+    } else {
+        bus.read_u32(Access::Read { destination: None }, address)
+    }
+}
+
+#[inline(always)]
+fn bus_write_wide<const IS16: bool>(
+    bus: &mut impl Bus,
+    address: u64,
+    value: u32,
+) -> Result<bool, Stop> {
+    let len = if IS16 { 2 } else { 4 };
+    if crosses_page(address, len) {
+        return Err(Stop::Unsupported);
+    }
+    if IS16 {
+        bus.write_u16(address, value as u16)
+    } else {
+        bus.write_u32(address, value)
+    }
+}
+
 /// Decode 32-bit ModRM effective address (`mod != 3`) directly from `p` (byte after ModRM).
 /// Returns `(effective_address, extra_bytes_after_modrm)`.
-#[inline(always)]
+#[inline]
 unsafe fn ea32(p: *const u8, modrm: u8, gpr: &[u32; 8]) -> (u32, usize) {
     let md = modrm >> 6;
     let rm = (modrm & 7) as usize;
@@ -558,16 +670,15 @@ fn step_slow(
 
 /// Run with the active x86 segment views against a trait `Bus`.
 ///
-/// For flat 32-bit Ring-3 code backed by direct memory (`bus.code_ptr`), hot
-/// 1-byte opcodes execute via a single direct jump table with no decode cache
-/// and no intermediate `Instruction` enum; rare/prefixed/16-bit instructions
-/// fall back to `step_slow`.
-pub fn run_bus(
+/// Dispatches to `run_fast::<false>` for flat 32-bit Ring-3 code and
+/// `run_fast::<true>` for 16-bit code (shared by VM86 and PM16); rare/prefixed
+/// instructions fall back to `#[cold] step_slow`.
+pub fn run_bus<B: Bus>(
     regs: &mut Regs,
     segments: &Segments,
     budget: usize,
     max_work: usize,
-    bus: &mut impl Bus,
+    bus: &mut B,
 ) -> Stop {
     if regs.mode() == UserMode::Mode64 {
         return Stop::Unsupported;
@@ -579,27 +690,28 @@ pub fn run_bus(
         return Stop::SegmentLimit;
     }
     let vm86 = regs.mode() == UserMode::VM86;
-    let flat_fast = !vm86
-        && code.default32
+    if B::HAS_DIRECT_CODE && !code.default32 {
+        run_fast::<true>(regs, segments, code, vm86, budget, max_work, bus)
+    } else if B::HAS_DIRECT_CODE
+        && !vm86
         && code.base == 0
         && code.first == 0
         && code.last == u32::MAX
         && segments.get(Segment::Ds).is_ok_and(|s| s.flat_rw)
-        && segments.get(Segment::Ss).is_ok_and(|s| s.flat_rw);
-
-    let mut st = CpuState::load(regs);
-    let mut work = max_work;
-    let mut remaining = budget;
-    let mut stop = Stop::Budget;
-
-    while remaining != 0 && work != 0 {
-        let flags = st.eflags;
-        if flags & TF_FLAG != 0 || flags & (VIF_FLAG | VIP_FLAG) == VIF_FLAG | VIP_FLAG {
-            stop = Stop::DebugOrInterrupt;
-            break;
-        }
-
-        if !flat_fast {
+        && segments.get(Segment::Ss).is_ok_and(|s| s.flat_rw)
+    {
+        run_fast::<false>(regs, segments, code, false, budget, max_work, bus)
+    } else {
+        let mut st = CpuState::load(regs);
+        let mut work = max_work;
+        let mut remaining = budget;
+        let mut stop = Stop::Budget;
+        while remaining != 0 && work != 0 {
+            let flags = st.eflags;
+            if flags & TF_FLAG != 0 || flags & (VIF_FLAG | VIP_FLAG) == VIF_FLAG | VIP_FLAG {
+                stop = Stop::DebugOrInterrupt;
+                break;
+            }
             if let Err(s) = step_slow(
                 &mut st,
                 segments,
@@ -613,11 +725,71 @@ pub fn run_bus(
                 stop = s;
                 break;
             }
-            continue;
+        }
+        st.store(regs);
+        stop
+    }
+}
+
+#[inline]
+fn run_fast<const IS16: bool>(
+    regs: &mut Regs,
+    segments: &Segments,
+    code: SegmentView,
+    vm86: bool,
+    budget: usize,
+    max_work: usize,
+    bus: &mut impl Bus,
+) -> Stop {
+    let wide: IoSize = if IS16 { IoSize::Word } else { IoSize::Dword };
+    let wide_bytes: usize = if IS16 { 2 } else { 4 };
+    let wide_bits: u32 = if IS16 { 16 } else { 32 };
+    let wide_sign: u32 = 1 << (wide_bits - 1);
+
+    let mut st = CpuState::load(regs);
+    let mut work = max_work;
+    let mut remaining = budget;
+    let mut stop = Stop::Budget;
+
+    while remaining != 0 && work != 0 {
+        let flags = st.eflags;
+        if flags & TF_FLAG != 0 || flags & (VIF_FLAG | VIP_FLAG) == VIF_FLAG | VIP_FLAG {
+            stop = Stop::DebugOrInterrupt;
+            break;
         }
 
-        let ip = st.eip;
-        let Some(p) = bus.code_ptr(ip, instruction::MAX_LEN) else {
+        let ip = if IS16 && vm86 { st.eip & 0xffff } else { st.eip };
+        if IS16 && !vm86 && ip > 0xffff {
+            stop = Stop::Unsupported;
+            break;
+        }
+        let linear = if IS16 {
+            let Some(avail) = code.bytes_remaining(ip) else {
+                stop = Stop::SegmentLimit;
+                break;
+            };
+            if avail < instruction::MAX_LEN as u64 {
+                if let Err(s) = step_slow(
+                    &mut st,
+                    segments,
+                    code,
+                    vm86,
+                    budget,
+                    &mut work,
+                    &mut remaining,
+                    bus,
+                ) {
+                    stop = s;
+                    break;
+                }
+                continue;
+            }
+            code.base.wrapping_add(ip)
+        } else {
+            ip
+        };
+
+        let Some(p0) = bus.code_ptr(linear, instruction::MAX_LEN) else {
             if let Err(s) = step_slow(
                 &mut st,
                 segments,
@@ -635,6 +807,12 @@ pub fn run_bus(
         };
 
         let mut refresh = false;
+        // Handle ES: (0x26) prefix inline — ubiquitous in 16-bit VGA loops (`mov [es:di], al`).
+        let (p, seg_override, pfx_len) = if unsafe { *p0 } == 0x26 {
+            (unsafe { p0.add(1) }, Some(Segment::Es), 1u32)
+        } else {
+            (p0, None, 0u32)
+        };
         let op = unsafe { *p };
         let res: Result<Option<u32>, Stop> = (|| {
             let next_ip = match op {
@@ -645,28 +823,45 @@ pub fn run_bus(
                     let val = reg8(&st.gpr, reg);
                     if modrm >> 6 == 3 {
                         set_reg8(&mut st.gpr, (modrm & 7) as usize, val);
-                        ip.wrapping_add(2)
+                        ip.wrapping_add(pfx_len + 2)
                     } else {
-                        let (ea, extra) = unsafe { ea32(p.add(2), modrm, &st.gpr) };
-                        refresh |= bus.write_u8(u64::from(ea), val)?;
-                        ip.wrapping_add((2 + extra) as u32)
+                        let (addr, extra) = unsafe {
+                            ea_linear::<IS16>(
+                                p.add(2),
+                                modrm,
+                                &st.gpr,
+                                segments,
+                                seg_override,
+                                IoSize::Byte,
+                                true,
+                            )?
+                        };
+                        refresh |= bus.write_u8(addr, val)?;
+                        ip.wrapping_add(pfx_len + (2 + extra) as u32)
                     }
                 }
-                // MOV r/m32, r32
+                // MOV r/m16|32, r16|32
                 0x89 => {
                     let modrm = unsafe { *p.add(1) };
                     let reg = ((modrm >> 3) & 7) as usize;
-                    let val = st.gpr[reg];
+                    let val = read_wide::<IS16>(&st.gpr, reg);
                     if modrm >> 6 == 3 {
-                        st.gpr[(modrm & 7) as usize] = val;
-                        ip.wrapping_add(2)
+                        write_wide::<IS16>(&mut st.gpr, (modrm & 7) as usize, val);
+                        ip.wrapping_add(pfx_len + 2)
                     } else {
-                        let (ea, extra) = unsafe { ea32(p.add(2), modrm, &st.gpr) };
-                        if crosses_page(u64::from(ea), 4) {
-                            return Err(Stop::Unsupported);
-                        }
-                        refresh |= bus.write_u32(u64::from(ea), val)?;
-                        ip.wrapping_add((2 + extra) as u32)
+                        let (addr, extra) = unsafe {
+                            ea_linear::<IS16>(
+                                p.add(2),
+                                modrm,
+                                &st.gpr,
+                                segments,
+                                seg_override,
+                                wide,
+                                true,
+                            )?
+                        };
+                        refresh |= bus_write_wide::<IS16>(bus, addr, val)?;
+                        ip.wrapping_add(pfx_len + (2 + extra) as u32)
                     }
                 }
                 // MOV r8, r/m8 (hot texture/colormap lookup!)
@@ -676,214 +871,378 @@ pub fn run_bus(
                     if modrm >> 6 == 3 {
                         let val = reg8(&st.gpr, (modrm & 7) as usize);
                         set_reg8(&mut st.gpr, reg, val);
-                        ip.wrapping_add(2)
+                        ip.wrapping_add(pfx_len + 2)
                     } else {
-                        let (ea, extra) = unsafe { ea32(p.add(2), modrm, &st.gpr) };
-                        let (val, r) = bus.read_u8(Access::Read { destination: None }, u64::from(ea))?;
+                        let (addr, extra) = unsafe {
+                            ea_linear::<IS16>(
+                                p.add(2),
+                                modrm,
+                                &st.gpr,
+                                segments,
+                                seg_override,
+                                IoSize::Byte,
+                                false,
+                            )?
+                        };
+                        let (val, r) = bus.read_u8(Access::Read { destination: None }, addr)?;
                         refresh |= r;
                         set_reg8(&mut st.gpr, reg, val);
-                        ip.wrapping_add((2 + extra) as u32)
+                        ip.wrapping_add(pfx_len + (2 + extra) as u32)
                     }
                 }
-                // MOV r32, r/m32
+                // MOV r16|32, r/m16|32
                 0x8b => {
                     let modrm = unsafe { *p.add(1) };
                     let reg = ((modrm >> 3) & 7) as usize;
                     if modrm >> 6 == 3 {
-                        st.gpr[reg] = st.gpr[(modrm & 7) as usize];
-                        ip.wrapping_add(2)
+                        let val = read_wide::<IS16>(&st.gpr, (modrm & 7) as usize);
+                        write_wide::<IS16>(&mut st.gpr, reg, val);
+                        ip.wrapping_add(pfx_len + 2)
                     } else {
-                        let (ea, extra) = unsafe { ea32(p.add(2), modrm, &st.gpr) };
-                        let (val, r) = bus.read_u32(Access::Read { destination: None }, u64::from(ea))?;
+                        let (addr, extra) = unsafe {
+                            ea_linear::<IS16>(
+                                p.add(2),
+                                modrm,
+                                &st.gpr,
+                                segments,
+                                seg_override,
+                                wide,
+                                false,
+                            )?
+                        };
+                        let (val, r) = bus_read_wide::<IS16>(bus, addr)?;
                         refresh |= r;
-                        st.gpr[reg] = val;
-                        ip.wrapping_add((2 + extra) as u32)
+                        write_wide::<IS16>(&mut st.gpr, reg, val);
+                        ip.wrapping_add(pfx_len + (2 + extra) as u32)
                     }
                 }
-                // LEA r32, m
+                // MOV r/m8, imm8
+                0xc6 => {
+                    let modrm = unsafe { *p.add(1) };
+                    if (modrm >> 3) & 7 != 0 {
+                        return Err(Stop::Unsupported);
+                    }
+                    if modrm >> 6 == 3 {
+                        set_reg8(&mut st.gpr, (modrm & 7) as usize, unsafe { *p.add(2) });
+                        ip.wrapping_add(pfx_len + 3)
+                    } else {
+                        let (addr, extra) = unsafe {
+                            ea_linear::<IS16>(
+                                p.add(2),
+                                modrm,
+                                &st.gpr,
+                                segments,
+                                seg_override,
+                                IoSize::Byte,
+                                true,
+                            )?
+                        };
+                        let imm = unsafe { *p.add(2 + extra) };
+                        refresh |= bus.write_u8(addr, imm)?;
+                        ip.wrapping_add(pfx_len + (3 + extra) as u32)
+                    }
+                }
+                // LEA r16|32, m
                 0x8d => {
                     let modrm = unsafe { *p.add(1) };
                     if modrm >> 6 == 3 {
                         return Err(Stop::Unsupported);
                     }
-                    let (ea, extra) = unsafe { ea32(p.add(2), modrm, &st.gpr) };
-                    st.gpr[((modrm >> 3) & 7) as usize] = ea;
-                    ip.wrapping_add((2 + extra) as u32)
+                    let (ea, extra) = if IS16 {
+                        let (off, ex, _) = unsafe { ea16(p.add(2), modrm, &st.gpr) };
+                        (off, ex)
+                    } else {
+                        unsafe { ea32(p.add(2), modrm, &st.gpr) }
+                    };
+                    write_wide::<IS16>(&mut st.gpr, ((modrm >> 3) & 7) as usize, ea);
+                    ip.wrapping_add(pfx_len + (2 + extra) as u32)
                 }
-                // INC r32
+                // STOSB
+                0xaa => {
+                    let di = read_wide::<IS16>(&st.gpr, 7);
+                    let addr = segments.linear(Segment::Es, di, IoSize::Byte, true)?;
+                    refresh |= bus.write_u8(addr, st.gpr[0] as u8)?;
+                    let delta = if st.eflags & DF_FLAG != 0 {
+                        1u32.wrapping_neg()
+                    } else {
+                        1
+                    };
+                    write_wide::<IS16>(&mut st.gpr, 7, di.wrapping_add(delta));
+                    ip.wrapping_add(pfx_len + 1)
+                }
+                // STOSW / STOSD
+                0xab => {
+                    let di = read_wide::<IS16>(&st.gpr, 7);
+                    let addr = segments.linear(Segment::Es, di, wide, true)?;
+                    refresh |= bus_write_wide::<IS16>(bus, addr, read_wide::<IS16>(&st.gpr, 0))?;
+                    let step = wide_bytes as u32;
+                    let delta = if st.eflags & DF_FLAG != 0 {
+                        step.wrapping_neg()
+                    } else {
+                        step
+                    };
+                    write_wide::<IS16>(&mut st.gpr, 7, di.wrapping_add(delta));
+                    ip.wrapping_add(pfx_len + 1)
+                }
+                // INC r16|32
                 0x40..=0x47 => {
                     let r = (op & 7) as usize;
-                    let (val, f) = inc_dec(st.eflags, st.gpr[r], IoSize::Dword, false);
-                    st.gpr[r] = val;
+                    let (val, f) = inc_dec(st.eflags, read_wide::<IS16>(&st.gpr, r), wide, false);
+                    write_wide::<IS16>(&mut st.gpr, r, val);
                     st.eflags = f;
-                    ip.wrapping_add(1)
+                    ip.wrapping_add(pfx_len + 1)
                 }
-                // DEC r32
+                // DEC r16|32
                 0x48..=0x4f => {
                     let r = (op & 7) as usize;
-                    let (val, f) = inc_dec(st.eflags, st.gpr[r], IoSize::Dword, true);
-                    st.gpr[r] = val;
+                    let (val, f) = inc_dec(st.eflags, read_wide::<IS16>(&st.gpr, r), wide, true);
+                    write_wide::<IS16>(&mut st.gpr, r, val);
                     st.eflags = f;
-                    ip.wrapping_add(1)
+                    ip.wrapping_add(pfx_len + 1)
                 }
                 // Jcc rel8 (branch-free target computation!)
                 0x70..=0x7f => {
                     let disp = (unsafe { *p.add(1) } as i8) as i32;
                     let taken = i32::from(branch_taken(op & 15, st.eflags));
-                    ip.wrapping_add(2).wrapping_add_signed(taken * disp)
+                    let target = ip.wrapping_add(pfx_len + 2).wrapping_add_signed(taken * disp);
+                    if IS16 && !vm86 && (target > 0xffff || code.bytes_remaining(target).is_none()) {
+                        return Err(Stop::SegmentLimit);
+                    }
+                    target
+                }
+                // LOOP rel8
+                0xe2 => {
+                    let disp = (unsafe { *p.add(1) } as i8) as i32;
+                    let next_cx = read_wide::<IS16>(&st.gpr, 1).wrapping_sub(1);
+                    write_wide::<IS16>(&mut st.gpr, 1, next_cx);
+                    let taken = i32::from(next_cx != 0);
+                    let target = ip.wrapping_add(pfx_len + 2).wrapping_add_signed(taken * disp);
+                    if IS16 && !vm86 && (target > 0xffff || code.bytes_remaining(target).is_none()) {
+                        return Err(Stop::SegmentLimit);
+                    }
+                    target
                 }
                 // JMP rel8
                 0xeb => {
                     let disp = (unsafe { *p.add(1) } as i8) as i32;
-                    ip.wrapping_add(2).wrapping_add_signed(disp)
+                    let target = ip.wrapping_add(pfx_len + 2).wrapping_add_signed(disp);
+                    if IS16 && !vm86 && (target > 0xffff || code.bytes_remaining(target).is_none()) {
+                        return Err(Stop::SegmentLimit);
+                    }
+                    target
                 }
-                // JMP rel32
+                // JMP rel16|32
                 0xe9 => {
-                    let disp = unsafe { core::ptr::read_unaligned(p.add(1).cast::<i32>()) };
-                    ip.wrapping_add(5).wrapping_add_signed(disp)
+                    let disp = if IS16 {
+                        i32::from(unsafe { core::ptr::read_unaligned(p.add(1).cast::<i16>()) })
+                    } else {
+                        unsafe { core::ptr::read_unaligned(p.add(1).cast::<i32>()) }
+                    };
+                    let target = ip
+                        .wrapping_add(pfx_len + 1 + wide_bytes as u32)
+                        .wrapping_add_signed(disp);
+                    if IS16 && !vm86 && (target > 0xffff || code.bytes_remaining(target).is_none()) {
+                        return Err(Stop::SegmentLimit);
+                    }
+                    target
                 }
                 // MOV r8, imm8
                 0xb0..=0xb7 => {
                     set_reg8(&mut st.gpr, (op & 7) as usize, unsafe { *p.add(1) });
-                    ip.wrapping_add(2)
+                    ip.wrapping_add(pfx_len + 2)
                 }
-                // MOV r32, imm32
+                // MOV r16|32, imm16|32
                 0xb8..=0xbf => {
-                    st.gpr[(op & 7) as usize] =
-                        unsafe { core::ptr::read_unaligned(p.add(1).cast::<u32>()) };
-                    ip.wrapping_add(5)
+                    let imm = if IS16 {
+                        u32::from(unsafe { core::ptr::read_unaligned(p.add(1).cast::<u16>()) })
+                    } else {
+                        unsafe { core::ptr::read_unaligned(p.add(1).cast::<u32>()) }
+                    };
+                    write_wide::<IS16>(&mut st.gpr, (op & 7) as usize, imm);
+                    ip.wrapping_add(pfx_len + 1 + wide_bytes as u32)
                 }
                 // NOP
-                0x90 => ip.wrapping_add(1),
-                // ALU r/m32, r32
+                0x90 => ip.wrapping_add(pfx_len + 1),
+                // ALU r/m16|32, r16|32
                 0x01 | 0x09 | 0x11 | 0x19 | 0x21 | 0x29 | 0x31 | 0x39 => {
                     let alu = Alu::BY_ENCODING[usize::from(op >> 3)];
                     let modrm = unsafe { *p.add(1) };
                     let reg = ((modrm >> 3) & 7) as usize;
-                    let right = st.gpr[reg];
+                    let right = read_wide::<IS16>(&st.gpr, reg);
                     if modrm >> 6 == 3 {
                         let dst = (modrm & 7) as usize;
-                        let (val, f) = alu_result(st.eflags, alu, st.gpr[dst], right, IoSize::Dword);
+                        let (val, f) =
+                            alu_result(st.eflags, alu, read_wide::<IS16>(&st.gpr, dst), right, wide);
                         if alu != Alu::Cmp {
-                            st.gpr[dst] = val;
+                            write_wide::<IS16>(&mut st.gpr, dst, val);
                         }
                         st.eflags = f;
-                        ip.wrapping_add(2)
+                        ip.wrapping_add(pfx_len + 2)
                     } else {
-                        let (ea, extra) = unsafe { ea32(p.add(2), modrm, &st.gpr) };
-                        let (left, r) =
-                            bus.read_u32(Access::Read { destination: None }, u64::from(ea))?;
+                        let (addr, extra) = unsafe {
+                            ea_linear::<IS16>(
+                                p.add(2),
+                                modrm,
+                                &st.gpr,
+                                segments,
+                                seg_override,
+                                wide,
+                                alu != Alu::Cmp,
+                            )?
+                        };
+                        let (left, r) = bus_read_wide::<IS16>(bus, addr)?;
                         refresh |= r;
-                        let (val, f) = alu_result(st.eflags, alu, left, right, IoSize::Dword);
+                        let (val, f) = alu_result(st.eflags, alu, left, right, wide);
                         if alu != Alu::Cmp {
-                            if crosses_page(u64::from(ea), 4) {
-                                return Err(Stop::Unsupported);
-                            }
-                            refresh |= bus.write_u32(u64::from(ea), val)?;
+                            refresh |= bus_write_wide::<IS16>(bus, addr, val)?;
                         }
                         st.eflags = f;
-                        ip.wrapping_add((2 + extra) as u32)
+                        ip.wrapping_add(pfx_len + (2 + extra) as u32)
                     }
                 }
-                // ALU r32, r/m32
+                // ALU r16|32, r/m16|32
                 0x03 | 0x0b | 0x13 | 0x1b | 0x23 | 0x2b | 0x33 | 0x3b => {
                     let alu = Alu::BY_ENCODING[usize::from(op >> 3)];
                     let modrm = unsafe { *p.add(1) };
                     let reg = ((modrm >> 3) & 7) as usize;
                     let (right, len) = if modrm >> 6 == 3 {
-                        (st.gpr[(modrm & 7) as usize], 2)
+                        (read_wide::<IS16>(&st.gpr, (modrm & 7) as usize), 2)
                     } else {
-                        let (ea, extra) = unsafe { ea32(p.add(2), modrm, &st.gpr) };
-                        let (v, r) =
-                            bus.read_u32(Access::Read { destination: None }, u64::from(ea))?;
+                        let (addr, extra) = unsafe {
+                            ea_linear::<IS16>(
+                                p.add(2),
+                                modrm,
+                                &st.gpr,
+                                segments,
+                                seg_override,
+                                wide,
+                                false,
+                            )?
+                        };
+                        let (v, r) = bus_read_wide::<IS16>(bus, addr)?;
                         refresh |= r;
                         (v, 2 + extra)
                     };
-                    let (val, f) = alu_result(st.eflags, alu, st.gpr[reg], right, IoSize::Dword);
+                    let (val, f) =
+                        alu_result(st.eflags, alu, read_wide::<IS16>(&st.gpr, reg), right, wide);
                     if alu != Alu::Cmp {
-                        st.gpr[reg] = val;
+                        write_wide::<IS16>(&mut st.gpr, reg, val);
                     }
                     st.eflags = f;
-                    ip.wrapping_add(len as u32)
+                    ip.wrapping_add(pfx_len + len as u32)
                 }
-                // ALU r/m32, imm8 (sign-extended)
+                // ALU r/m16|32, imm8 (sign-extended)
                 0x83 => {
                     let modrm = unsafe { *p.add(1) };
                     let alu = Alu::BY_ENCODING[usize::from((modrm >> 3) & 7)];
                     if modrm >> 6 == 3 {
                         let dst = (modrm & 7) as usize;
                         let imm = (unsafe { *p.add(2) } as i8) as i32 as u32;
-                        let (val, f) = alu_result(st.eflags, alu, st.gpr[dst], imm, IoSize::Dword);
+                        let (val, f) =
+                            alu_result(st.eflags, alu, read_wide::<IS16>(&st.gpr, dst), imm, wide);
                         if alu != Alu::Cmp {
-                            st.gpr[dst] = val;
+                            write_wide::<IS16>(&mut st.gpr, dst, val);
                         }
                         st.eflags = f;
-                        ip.wrapping_add(3)
+                        ip.wrapping_add(pfx_len + 3)
                     } else {
-                        let (ea, extra) = unsafe { ea32(p.add(2), modrm, &st.gpr) };
+                        let (addr, extra) = unsafe {
+                            ea_linear::<IS16>(
+                                p.add(2),
+                                modrm,
+                                &st.gpr,
+                                segments,
+                                seg_override,
+                                wide,
+                                alu != Alu::Cmp,
+                            )?
+                        };
                         let imm = (unsafe { *p.add(2 + extra) } as i8) as i32 as u32;
-                        let (left, r) =
-                            bus.read_u32(Access::Read { destination: None }, u64::from(ea))?;
+                        let (left, r) = bus_read_wide::<IS16>(bus, addr)?;
                         refresh |= r;
-                        let (val, f) = alu_result(st.eflags, alu, left, imm, IoSize::Dword);
+                        let (val, f) = alu_result(st.eflags, alu, left, imm, wide);
                         if alu != Alu::Cmp {
-                            if crosses_page(u64::from(ea), 4) {
-                                return Err(Stop::Unsupported);
-                            }
-                            refresh |= bus.write_u32(u64::from(ea), val)?;
+                            refresh |= bus_write_wide::<IS16>(bus, addr, val)?;
                         }
                         st.eflags = f;
-                        ip.wrapping_add((3 + extra) as u32)
+                        ip.wrapping_add(pfx_len + (3 + extra) as u32)
                     }
                 }
-                // ALU r/m32, imm32
+                // ALU r/m16|32, imm16|32
                 0x81 => {
                     let modrm = unsafe { *p.add(1) };
                     let alu = Alu::BY_ENCODING[usize::from((modrm >> 3) & 7)];
                     if modrm >> 6 == 3 {
                         let dst = (modrm & 7) as usize;
-                        let imm = unsafe { core::ptr::read_unaligned(p.add(2).cast::<u32>()) };
-                        let (val, f) = alu_result(st.eflags, alu, st.gpr[dst], imm, IoSize::Dword);
+                        let imm = if IS16 {
+                            u32::from(unsafe { core::ptr::read_unaligned(p.add(2).cast::<u16>()) })
+                        } else {
+                            unsafe { core::ptr::read_unaligned(p.add(2).cast::<u32>()) }
+                        };
+                        let (val, f) =
+                            alu_result(st.eflags, alu, read_wide::<IS16>(&st.gpr, dst), imm, wide);
                         if alu != Alu::Cmp {
-                            st.gpr[dst] = val;
+                            write_wide::<IS16>(&mut st.gpr, dst, val);
                         }
                         st.eflags = f;
-                        ip.wrapping_add(6)
+                        ip.wrapping_add(pfx_len + 2 + wide_bytes as u32)
                     } else {
-                        let (ea, extra) = unsafe { ea32(p.add(2), modrm, &st.gpr) };
-                        let imm =
-                            unsafe { core::ptr::read_unaligned(p.add(2 + extra).cast::<u32>()) };
-                        let (left, r) =
-                            bus.read_u32(Access::Read { destination: None }, u64::from(ea))?;
+                        let (addr, extra) = unsafe {
+                            ea_linear::<IS16>(
+                                p.add(2),
+                                modrm,
+                                &st.gpr,
+                                segments,
+                                seg_override,
+                                wide,
+                                alu != Alu::Cmp,
+                            )?
+                        };
+                        let imm = if IS16 {
+                            u32::from(unsafe {
+                                core::ptr::read_unaligned(p.add(2 + extra).cast::<u16>())
+                            })
+                        } else {
+                            unsafe { core::ptr::read_unaligned(p.add(2 + extra).cast::<u32>()) }
+                        };
+                        let (left, r) = bus_read_wide::<IS16>(bus, addr)?;
                         refresh |= r;
-                        let (val, f) = alu_result(st.eflags, alu, left, imm, IoSize::Dword);
+                        let (val, f) = alu_result(st.eflags, alu, left, imm, wide);
                         if alu != Alu::Cmp {
-                            if crosses_page(u64::from(ea), 4) {
-                                return Err(Stop::Unsupported);
-                            }
-                            refresh |= bus.write_u32(u64::from(ea), val)?;
+                            refresh |= bus_write_wide::<IS16>(bus, addr, val)?;
                         }
                         st.eflags = f;
-                        ip.wrapping_add((6 + extra) as u32)
+                        ip.wrapping_add(pfx_len + (2 + extra + wide_bytes) as u32)
                     }
                 }
-                // TEST r/m32, r32
+                // TEST r/m16|32, r16|32
                 0x85 => {
                     let modrm = unsafe { *p.add(1) };
                     let reg = ((modrm >> 3) & 7) as usize;
                     let (left, len) = if modrm >> 6 == 3 {
-                        (st.gpr[(modrm & 7) as usize], 2)
+                        (read_wide::<IS16>(&st.gpr, (modrm & 7) as usize), 2)
                     } else {
-                        let (ea, extra) = unsafe { ea32(p.add(2), modrm, &st.gpr) };
-                        let (v, r) =
-                            bus.read_u32(Access::Read { destination: None }, u64::from(ea))?;
+                        let (addr, extra) = unsafe {
+                            ea_linear::<IS16>(
+                                p.add(2),
+                                modrm,
+                                &st.gpr,
+                                segments,
+                                seg_override,
+                                wide,
+                                false,
+                            )?
+                        };
+                        let (v, r) = bus_read_wide::<IS16>(bus, addr)?;
                         refresh |= r;
                         (v, 2 + extra)
                     };
-                    st.eflags = alu_result(st.eflags, Alu::And, left, st.gpr[reg], IoSize::Dword).1;
-                    ip.wrapping_add(len as u32)
+                    st.eflags =
+                        alu_result(st.eflags, Alu::And, left, read_wide::<IS16>(&st.gpr, reg), wide)
+                            .1;
+                    ip.wrapping_add(pfx_len + len as u32)
                 }
-                // SHL / SHR r32, imm8
+                // SHL / SHR r16|32, imm8
                 0xc1 => {
                     let modrm = unsafe { *p.add(1) };
                     let ext = (modrm >> 3) & 7;
@@ -892,49 +1251,73 @@ pub fn run_bus(
                     }
                     let count = u32::from(unsafe { *p.add(2) } & 31);
                     if count != 0 {
+                        if count >= wide_bits {
+                            return Err(Stop::Unsupported);
+                        }
                         let dst = (modrm & 7) as usize;
-                        let old = st.gpr[dst];
+                        let old = read_wide::<IS16>(&st.gpr, dst);
                         let (val, carry) = if ext == 4 {
-                            (old << count, old & (1 << (32 - count)) != 0)
+                            (old << count, old & (1 << (wide_bits - count)) != 0)
                         } else {
                             (old >> count, old & (1 << (count - 1)) != 0)
                         };
-                        let mut f = status_flags(st.eflags, val, 1 << 31);
+                        let val = val & (wide_sign | (wide_sign - 1));
+                        let mut f = status_flags(st.eflags, val, wide_sign);
                         f = (f & !CF_FLAG) | u32::from(carry) * CF_FLAG;
                         if count == 1 {
                             let ov = if ext == 5 {
-                                old & (1 << 31) != 0
+                                old & wide_sign != 0
                             } else {
-                                (val & (1 << 31) != 0) != carry
+                                (val & wide_sign != 0) != carry
                             };
                             f = (f & !OF_FLAG) | u32::from(ov) * OF_FLAG;
                         }
                         st.eflags = f;
-                        st.gpr[dst] = val;
+                        write_wide::<IS16>(&mut st.gpr, dst, val);
                     }
-                    ip.wrapping_add(3)
+                    ip.wrapping_add(pfx_len + 3)
                 }
-                // 0F-prefixed hot ops: MOVZX r32, r/m8 (0F B6) and Jcc rel32 (0F 80..8F)
+                // 0F-prefixed hot ops: MOVZX r16|32, r/m8 (0F B6) and Jcc rel16|32 (0F 80..8F)
                 0x0f => match unsafe { *p.add(1) } {
                     0xb6 => {
                         let modrm = unsafe { *p.add(2) };
                         let reg = ((modrm >> 3) & 7) as usize;
                         if modrm >> 6 == 3 {
-                            st.gpr[reg] = u32::from(reg8(&st.gpr, (modrm & 7) as usize));
-                            ip.wrapping_add(3)
+                            let v = u32::from(reg8(&st.gpr, (modrm & 7) as usize));
+                            write_wide::<IS16>(&mut st.gpr, reg, v);
+                            ip.wrapping_add(pfx_len + 3)
                         } else {
-                            let (ea, extra) = unsafe { ea32(p.add(3), modrm, &st.gpr) };
-                            let (v, r) =
-                                bus.read_u8(Access::Read { destination: None }, u64::from(ea))?;
+                            let (addr, extra) = unsafe {
+                                ea_linear::<IS16>(
+                                    p.add(3),
+                                    modrm,
+                                    &st.gpr,
+                                    segments,
+                                    seg_override,
+                                    IoSize::Byte,
+                                    false,
+                                )?
+                            };
+                            let (v, r) = bus.read_u8(Access::Read { destination: None }, addr)?;
                             refresh |= r;
-                            st.gpr[reg] = u32::from(v);
-                            ip.wrapping_add((3 + extra) as u32)
+                            write_wide::<IS16>(&mut st.gpr, reg, u32::from(v));
+                            ip.wrapping_add(pfx_len + (3 + extra) as u32)
                         }
                     }
                     cc @ 0x80..=0x8f => {
-                        let disp = unsafe { core::ptr::read_unaligned(p.add(2).cast::<i32>()) };
+                        let disp = if IS16 {
+                            i32::from(unsafe { core::ptr::read_unaligned(p.add(2).cast::<i16>()) })
+                        } else {
+                            unsafe { core::ptr::read_unaligned(p.add(2).cast::<i32>()) }
+                        };
                         let taken = i32::from(branch_taken(cc & 15, st.eflags));
-                        ip.wrapping_add(6).wrapping_add_signed(taken * disp)
+                        let target = ip
+                            .wrapping_add(pfx_len + 2 + wide_bytes as u32)
+                            .wrapping_add_signed(taken * disp);
+                        if IS16 && !vm86 && (target > 0xffff || code.bytes_remaining(target).is_none()) {
+                            return Err(Stop::SegmentLimit);
+                        }
+                        target
                     }
                     _ => {
                         step_slow(
@@ -950,7 +1333,7 @@ pub fn run_bus(
                         return Ok(None);
                     }
                 },
-                // Anything else (prefixes, OUT, REP, rare opcodes): cold slow path
+                // Anything else (other prefixes, OUT, REP, rare opcodes): cold slow path
                 _ => {
                     step_slow(
                         &mut st,
@@ -970,7 +1353,11 @@ pub fn run_bus(
 
         match res {
             Ok(Some(next_ip)) => {
-                st.eip = next_ip;
+                if IS16 && !vm86 && next_ip > 0xffff {
+                    stop = Stop::Unsupported;
+                    break;
+                }
+                st.eip = if IS16 && vm86 { next_ip & 0xffff } else { next_ip };
                 st.eflags &= !RF_FLAG;
                 work -= 1;
                 remaining = if refresh { budget } else { remaining - 1 };
@@ -1356,7 +1743,7 @@ fn inc_dec(flags: u32, value: u32, size: IoSize, decrement: bool) -> (u32, u32) 
     (result, (next & !CF_FLAG) | (flags & CF_FLAG))
 }
 
-#[inline(always)]
+#[inline]
 fn alu_result(flags: u32, alu: Alu, left: u32, right: u32, size: IoSize) -> (u32, u32) {
     let bits = size.bytes() * 8;
     let sign = 1 << (bits - 1);
