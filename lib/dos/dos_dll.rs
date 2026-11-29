@@ -33,7 +33,7 @@ use dos_abi::{
     DLL_OEM_CODEPAGE_ADDR, DLL_PM_EXC_VECTORS_ADDR, DLL_PSP_CACHE_ADDR, DLL_PSP_CACHE_SLOTS,
     DLL_RETF32_OFF as DPMI_RETF32_OFF, DLL_RM_EXC_VECTORS_ADDR, DLL_SP_ADDR, DLL_UMB_LINK_ADDR,
     DLL_VERIFY_FLAG_ADDR, DPMI_ACTIVE_FRAME, DPMI_CLIENT_USE32, DPMI_FORCED_TF, DPMI_JMP_OFF,
-    DPMI_JMP_SEL, DPMI_RM_SP, DPMI_TOGGLE_STACK_TOP, FAST_FILE_MAX, FAST_FILE_TABLE,
+    DPMI_JMP_SEL, DPMI_RM_SP, DPMI_TOGGLE_STACK_TOP, FAST_FILE_MAP_BASE, FAST_FILE_MAX, FAST_FILE_TABLE,
     HOST_STACK_PM16_SEL, HOST_STACK_PM32_SEL, LOW_MEM_SEL, MAX_CALLBACKS, PM_VECTORS,
     ROM_BOOT_ENTER_16_OFF, ROM_CB_BASE_OFF, ROM_CB_RET_16_OFF, ROM_CB_STRIDE,
     ROM_CTRL_PMDOS_INT10_OFF, ROM_FROM_DLL_16_OFF, ROM_IPX_ESR_IRET_OFF, ROM_IPX_ESR_RETF_OFF,
@@ -167,6 +167,48 @@ unsafe fn copy_sel_to_flat(src_sel: u16, src_off: u32, dst_flat: u32, len: u32) 
             inout("ecx") len => _,
             options(preserves_flags),
         );
+    }
+}
+
+/// Resolve a protected-mode `sel:off..off+len` range to a flat linear address
+/// when `sel` is a valid present expand-up data segment below `FAST_FILE_MAP_BASE`.
+fn sel_flat_range(sel: u16, off: u32, len: u32) -> Option<u32> {
+    if sel == USER_DS {
+        let end = (off as u64).checked_add(len as u64)?;
+        return (end <= FAST_FILE_MAP_BASE as u64).then_some(off);
+    }
+    if sel & 4 == 0 {
+        return None;
+    }
+    let desc = ldt_read_sel(sel)?;
+    // Must be present, non-system, writable expand-up data segment
+    // (P=1, S=1, code=0, expand-down=0, writable=1).
+    if (desc & (1u64 << 47)) == 0
+        || (desc & (1u64 << 44)) == 0
+        || (desc & (3u64 << 42)) != 0
+        || (desc & (1u64 << 41)) == 0
+    {
+        return None;
+    }
+    let base = (((desc >> 16) & 0xFFFF)
+        | (((desc >> 32) & 0xFF) << 16)
+        | (((desc >> 56) & 0xFF) << 24)) as u32;
+    let raw_limit = ((desc & 0xFFFF) | (((desc >> 48) & 0xF) << 16)) as u32;
+    let limit = if (desc & (1u64 << 55)) != 0 {
+        (raw_limit << 12) | 0xFFF
+    } else {
+        raw_limit
+    };
+    let end_off = (off as u64).checked_add(len as u64)?;
+    if end_off > (limit as u64) + 1 {
+        return None;
+    }
+    let flat_start = (base as u64).checked_add(off as u64)?;
+    let flat_end = flat_start.checked_add(len as u64)?;
+    if flat_end <= FAST_FILE_MAP_BASE as u64 {
+        Some(flat_start as u32)
+    } else {
+        None
     }
 }
 
@@ -2391,8 +2433,24 @@ fn handle_dos_int21(
                 }
                 true
             } else {
-                let mut bounce = [0u8; 4096];
                 let mut dst_off = if use32 { *edx } else { *edx & 0xFFFF };
+                if let Some(flat_dst) = sel_flat_range(*ds, dst_off, count) {
+                    let rc = os_syscall3(SYS_READ, h, flat_dst, count);
+                    if rc == -19 {
+                        *eax &= !0xFFFF;
+                        *flags &= !EFLAGS_CF;
+                        return true;
+                    }
+                    if rc < 0 {
+                        *eax = (*eax & !0xFFFF) | errno_to_dos(rc) as u32;
+                        *flags |= EFLAGS_CF;
+                    } else {
+                        *eax = (*eax & !0xFFFF) | (rc as u32 & 0xFFFF);
+                        *flags &= !EFLAGS_CF;
+                    }
+                    return true;
+                }
+                let mut bounce = [0u8; 4096];
                 let mut rem = count;
                 let mut total = 0u32;
                 while rem > 0 {

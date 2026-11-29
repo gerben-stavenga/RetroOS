@@ -386,6 +386,21 @@ fn descriptors_ready() {
         slot.set((pointer, length, false));
     });
 }
+fn ldt_descriptor(selector: u16) -> Option<u64> {
+    if selector & 4 == 0 { return None; }
+    let index = (selector >> 3) as usize;
+    LDT.with(|slot| {
+        let (pointer, length, _) = slot.get();
+        if !pointer.is_null() && index < length {
+            Some(unsafe { *pointer.add(index) })
+        } else {
+            Some(0)
+        }
+    })
+}
+fn decode_seg_base(desc: u64) -> u32 {
+    (((desc >> 16) & 0xFFFF) | (((desc >> 32) & 0xFF) << 16) | (((desc >> 56) & 0xFF) << 24)) as u32
+}
 impl X86 for Interp {
     fn install_trap_hook(&mut self, hook: Option<arch_abi::entry::RetainedTrapHook>) {
         setup::install_trap_hook(hook);
@@ -414,8 +429,20 @@ impl X86 for Interp {
     fn set_tls_entry(&mut self, index: i32, base: u32, limit: u32, pages: bool) -> i32 {
         request(op::TLS, [index as u64, base as u64, limit as u64, pages as u64, 0, 0], |_| {}, |m| m.result[0] as i32)
     }
-    fn seg_base(selector: u16) -> u32 { descriptors_ready(); request(op::SEGMENT, [selector as u64, 0, 0, 0, 0, 0], |_| {}, |m| m.result[0] as u32) }
-    fn seg_is_32(selector: u16) -> bool { descriptors_ready(); request(op::SEGMENT, [selector as u64, 0, 0, 0, 0, 0], |_| {}, |m| m.result[1] != 0) }
+    fn seg_base(selector: u16) -> u32 {
+        if let Some(desc) = ldt_descriptor(selector) {
+            return decode_seg_base(desc);
+        }
+        descriptors_ready();
+        request(op::SEGMENT, [selector as u64, 0, 0, 0, 0, 0], |_| {}, |m| m.result[0] as u32)
+    }
+    fn seg_is_32(selector: u16) -> bool {
+        if let Some(desc) = ldt_descriptor(selector) {
+            return (desc & (1u64 << 54)) != 0;
+        }
+        descriptors_ready();
+        request(op::SEGMENT, [selector as u64, 0, 0, 0, 0, 0], |_| {}, |m| m.result[1] != 0)
+    }
     fn int_intercepted(vector: u8) -> bool { request(op::INTERCEPTED, [vector as u64, 0, 0, 0, 0, 0], |_| {}, |m| m.result[0] != 0) }
 }
 pub fn fx_switch(fx: &mut crate::machine::FxState) {
