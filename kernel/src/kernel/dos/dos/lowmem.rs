@@ -665,6 +665,7 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: 
         (0x10u8, dos_abi::ROM_VM86_INT10_OFF),
         (0x11u8, dos_abi::ROM_BIOS_INT11_OFF),
         (0x12u8, dos_abi::ROM_BIOS_INT12_OFF),
+        (0x13u8, dos_abi::ROM_VM86_INT13_OFF),
         (0x14u8, dos_abi::ROM_VM86_INT14_OFF),
         (0x15u8, dos_abi::ROM_VM86_INT15_OFF),
         (0x16u8, dos_abi::ROM_BIOS_INT16_OFF),
@@ -695,7 +696,7 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: 
 
     // Hook the DOS/BIOS soft INTs we still intercept directly in the kernel
     // ROM trap table (`0xF000:FE70 + int_num`).
-    for &int_num in &[0x13u8, 0x20, 0x2E] {
+    for &int_num in &[0x20u8, 0x2E] {
         write_u16(machine, 0, (int_num as u32) * 4, vector_slot_off(int_num));
         write_u16(machine, 0, (int_num as u32) * 4 + 2, ROM_SEG);
     }

@@ -96,6 +96,17 @@ fn serial_handle<A: crate::Core>(
         })
 }
 
+fn floppy_handle<A: crate::Core>(
+    kt: &thread::KernelThread<A>,
+    fd: i32,
+) -> Option<(usize, u8, u32)> {
+    let idx = usize::try_from(fd).ok()?;
+    match *kt.fds.get(idx)? {
+        thread::FdKind::Floppy { drive, lba } => Some((idx, drive, lba)),
+        _ => None,
+    }
+}
+
 fn is_vfs_fd<A: crate::Core>(kt: &thread::KernelThread<A>, fd: i32) -> bool {
     usize::try_from(fd)
         .ok()
@@ -175,6 +186,50 @@ pub fn dispatch<A: crate::Core>(
                     }
                     got as i32
                 }
+            } else if let Some((slot, drive, mut lba)) = floppy_handle(kt, fd) {
+                use crate::kernel::fs::floppy;
+                let d = drive as usize;
+                if a3 == 1 {
+                    let changed = u8::from(floppy::take_change_line(d));
+                    machine.copy_to(a2 as u64, &[changed]);
+                    1
+                } else if a3 == 16 {
+                    let mut out = [0u8; 16];
+                    if let Some(g) = floppy::chs_geometry(d) {
+                        out[0..2].copy_from_slice(&g.cylinders.to_le_bytes());
+                        out[2] = g.heads;
+                        out[3] = g.sectors_per_track;
+                        out[4] = g.drive_type;
+                        out[5] = 1; // present
+                        out[8..12].copy_from_slice(&g.total_sectors.to_le_bytes());
+                    } else {
+                        out[0..2].copy_from_slice(&80u16.to_le_bytes());
+                        out[2] = 2;
+                        out[3] = 18;
+                        out[4] = 4; // 1.44M drive
+                        out[5] = 0; // empty
+                    }
+                    machine.copy_to(a2 as u64, &out);
+                    16
+                } else if a3 >= 512 && a3.is_multiple_of(512) {
+                    let count = (a3 / 512) as usize;
+                    let mut sector = [0u8; 512];
+                    let mut done = 0usize;
+                    let mut dst = a2 as u64;
+                    while done < count {
+                        if floppy::read_sector(d, lba, &mut sector).is_err() {
+                            break;
+                        }
+                        machine.copy_to(dst, &sector);
+                        dst += 512;
+                        lba = lba.wrapping_add(1);
+                        done += 1;
+                    }
+                    kt.fds[slot] = thread::FdKind::Floppy { drive, lba };
+                    (done * 512) as i32
+                } else {
+                    EINVAL
+                }
             } else if !is_vfs_fd(kt, fd) {
                 ENODEV
             } else {
@@ -249,6 +304,28 @@ pub fn dispatch<A: crate::Core>(
                         sent += 1;
                     }
                     sent as i32
+                }
+            } else if let Some((slot, drive, mut lba)) = floppy_handle(kt, fd) {
+                use crate::kernel::fs::floppy;
+                if a3 >= 512 && a3.is_multiple_of(512) {
+                    let d = drive as usize;
+                    let count = (a3 / 512) as usize;
+                    let mut sector = [0u8; 512];
+                    let mut done = 0usize;
+                    let mut src = a2 as u64;
+                    while done < count {
+                        machine.copy_from(src, &mut sector);
+                        if floppy::write_sector(d, lba, &sector).is_err() {
+                            break;
+                        }
+                        src += 512;
+                        lba = lba.wrapping_add(1);
+                        done += 1;
+                    }
+                    kt.fds[slot] = thread::FdKind::Floppy { drive, lba };
+                    (done * 512) as i32
+                } else {
+                    EINVAL
                 }
             } else if is_console {
                 let mut src = a2 as u64;
@@ -332,6 +409,17 @@ pub fn dispatch<A: crate::Core>(
                             }
                         } else {
                             ENODEV
+                        };
+                        regs.rax = (res as u32) as u64;
+                        return thread::KernelAction::Done;
+                    }
+                    if path == b"/dev/fd0" || path == b"/dev/fd1" {
+                        let drive = if path[7] == b'1' { 1 } else { 0 };
+                        let res = if let Some(slot) = (3..thread::MAX_DOS_FDS).find(|&i| kt.fds[i].is_none()) {
+                            kt.fds[slot] = thread::FdKind::Floppy { drive, lba: 0 };
+                            slot as i32
+                        } else {
+                            EMFILE
                         };
                         regs.rax = (res as u32) as u64;
                         return thread::KernelAction::Done;
@@ -629,7 +717,10 @@ pub fn dispatch<A: crate::Core>(
             if fd < thread::MAX_DOS_FDS
                 && (matches!(
                     kt.fds[fd],
-                    thread::FdKind::Vfs(_) | thread::FdKind::Lan(_) | thread::FdKind::Serial { .. }
+                    thread::FdKind::Vfs(_)
+                        | thread::FdKind::Lan(_)
+                        | thread::FdKind::Serial { .. }
+                        | thread::FdKind::Floppy { .. }
                 )
                     || kt.fds[fd] == thread::FdKind::ConsoleOut)
             {
@@ -643,7 +734,15 @@ pub fn dispatch<A: crate::Core>(
         }
         SYS_LSEEK => {
             let fd = a1 as i32;
-            if !is_vfs_fd(kt, fd) {
+            if let Some((slot, drive, _)) = floppy_handle(kt, fd) {
+                if a3 == 0 {
+                    let lba = a2 / 512;
+                    kt.fds[slot] = thread::FdKind::Floppy { drive, lba };
+                    (lba * 512) as i32
+                } else {
+                    EINVAL
+                }
+            } else if !is_vfs_fd(kt, fd) {
                 ENODEV
             } else {
                 crate::kernel::vfs::seek(fd, a2 as i32, a3 as i32, &kt.fds)

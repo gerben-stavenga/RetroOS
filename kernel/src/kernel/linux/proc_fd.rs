@@ -129,6 +129,8 @@ fn target<A: crate::Core>(
         thread::FdKind::Socket(id) => Some(format!("socket:[{}]", id).into_bytes()),
         thread::FdKind::Lan(_) => Some(b"/dev/lan".to_vec()),
         thread::FdKind::Serial { .. } => Some(b"/dev/serial".to_vec()),
+        thread::FdKind::Floppy { drive: 0, .. } => Some(b"/dev/fd0".to_vec()),
+        thread::FdKind::Floppy { .. } => Some(b"/dev/fd1".to_vec()),
         thread::FdKind::ConsoleOut => Some(b"/dev/console".to_vec()),
     }
 }

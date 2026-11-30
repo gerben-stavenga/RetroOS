@@ -4,8 +4,6 @@
 mod files;
 #[path = "dos/console.rs"]
 mod console;
-#[path = "dos/disk.rs"]
-mod disk;
 #[path = "dos/exec.rs"]
 mod exec;
 #[path = "dos/lowmem.rs"]
@@ -34,7 +32,6 @@ pub(super) use self::lowmem::{
 };
 pub(super) use self::console::dos_putchar;
 use self::console::log_dos_byte;
-use self::disk::int_13h;
 use self::exec::{exec_program, exec_replace, exec_return, fork_exec, int_2eh, return_to_psp_parent, terminate_resident};
 use self::lowmem::{country_upcase, publish_locale_to_dll};
 
@@ -111,7 +108,6 @@ fn dispatch_kernel_syscall<A: crate::Core>(
     let dll_psp = machine.read::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)));
     if dll_psp != 0 { dos.current_psp = dll_psp; }
     match vector {
-        0x13 => int_13h(machine, regs),
         0x20 => {
             let active_child = machine.read::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, exec_child_psp)));
             if dos.exec_parent.is_some() && active_child != 0 && active_child == dos.current_psp

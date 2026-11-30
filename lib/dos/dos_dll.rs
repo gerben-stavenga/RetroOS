@@ -18,6 +18,7 @@
 
 mod burst;
 mod dfs;
+mod disk;
 mod extmem;
 mod ipx;
 mod irq;
@@ -97,23 +98,23 @@ struct TrapFrame {
 
 /// Same register prefix followed by a 6-byte 16-bit PM16 IRET frame.
 #[repr(C, packed)]
-struct TrapFrame16 {
-    gs: u16,
-    fs: u16,
-    es: u16,
-    ds: u16,
-    edi: u32,
-    esi: u32,
-    ebp: u32,
-    esp_dummy: u32,
-    ebx: u32,
-    edx: u32,
-    ecx: u32,
-    eax: u32,
-    vector: u32,
-    ip: u16,
-    cs: u16,
-    flags: u16,
+pub(crate) struct TrapFrame16 {
+    pub(crate) gs: u16,
+    pub(crate) fs: u16,
+    pub(crate) es: u16,
+    pub(crate) ds: u16,
+    pub(crate) edi: u32,
+    pub(crate) esi: u32,
+    pub(crate) ebp: u32,
+    pub(crate) esp_dummy: u32,
+    pub(crate) ebx: u32,
+    pub(crate) edx: u32,
+    pub(crate) ecx: u32,
+    pub(crate) eax: u32,
+    pub(crate) vector: u32,
+    pub(crate) ip: u16,
+    pub(crate) cs: u16,
+    pub(crate) flags: u16,
 }
 
 struct NoAlloc;
@@ -3470,6 +3471,10 @@ fn handle_int33(
 #[unsafe(no_mangle)]
 extern "C" fn dos_vm86_dispatch(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32) -> u32 {
     let vec = (frame.vector & 0xFF) as u8;
+    if vec == 0x13 {
+        disk::int13(frame);
+        return 0;
+    }
     if vec == 0x14 {
         let mut eax = frame.eax;
         if uart::int14(&mut eax, frame.edx) {

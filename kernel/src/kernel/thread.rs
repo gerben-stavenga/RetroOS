@@ -88,7 +88,7 @@ impl FdKind {
             FdKind::Lan(s) => crate::kernel::net::lan::add_ref(s),
             FdKind::Serial { owner, .. } => crate::kernel::net::lan::serial_add_ref(owner),
             FdKind::Dir { handle, .. } => crate::kernel::vfs::add_dir_ref(handle),
-            FdKind::ConsoleOut | FdKind::None => {}
+            FdKind::ConsoleOut | FdKind::Floppy { .. } | FdKind::None => {}
         }
     }
     fn release(self) {
@@ -114,7 +114,7 @@ impl FdKind {
             FdKind::Dir { handle, .. } => {
                 crate::kernel::vfs::close_dir_handle(handle);
             }
-            FdKind::ConsoleOut | FdKind::None => {}
+            FdKind::ConsoleOut | FdKind::Floppy { .. } | FdKind::None => {}
         }
     }
 }
@@ -170,6 +170,8 @@ pub enum FdKind {
     Lan(crate::kernel::net::lan::Session),
     /// Attached OSD null-modem serial cable (`/dev/serial`).
     Serial { owner: u64, epoch: u64 },
+    /// Virtual floppy block device (`/dev/fd0`, `/dev/fd1`).
+    Floppy { drive: u8, lba: u32 },
 }
 
 impl FdKind {
