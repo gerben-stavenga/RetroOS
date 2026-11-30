@@ -218,16 +218,6 @@ static mut PM_RESUME_BLK: PmResumeBlock = PmResumeBlock {
 static mut IN3DA_POLLS: u32 = 0;
 
 #[repr(C)]
-struct SegCache {
-    seg_valid: u32,
-    seg_vm86: u32,
-    seg_sels: [u16; 6],
-    segments: Segments,
-}
-
-static mut SEG_CACHE: core::mem::MaybeUninit<SegCache> = core::mem::MaybeUninit::zeroed();
-
-#[repr(C)]
 struct Vm86ResumeBlock {
     eax: u32,   // +0x00
     ebx: u32,   // +0x04
@@ -573,23 +563,7 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     let orig_edi = regs.rdi as u32;
     let orig_esi = regs.rsi as u32;
 
-    let seg_cache = unsafe { &mut *(&raw mut SEG_CACHE).cast::<SegCache>() };
-    let cur_vm86 = u32::from(regs.flags32() & VM_FLAG != 0);
-    let cur_sels = [
-        regs.es as u16,
-        regs.code_seg(),
-        regs.stack_seg(),
-        regs.ds as u16,
-        regs.fs as u16,
-        regs.gs as u16,
-    ];
-    if seg_cache.seg_valid == 0 || seg_cache.seg_vm86 != cur_vm86 || seg_cache.seg_sels != cur_sels {
-        seg_cache.segments = build_segments(&regs);
-        seg_cache.seg_sels = cur_sels;
-        seg_cache.seg_vm86 = cur_vm86;
-        seg_cache.seg_valid = 1;
-    }
-    let segments = &seg_cache.segments;
+    let segments = build_segments(&regs);
     let planes = planar::Memory::from_bytes(unsafe {
         core::slice::from_raw_parts(
             VGA_USER_VRAM_BASE as *const core::sync::atomic::AtomicU8,
@@ -806,7 +780,7 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     };
     const PF_MAX_WORK: usize = 16384;
 
-    let _stop = interpreter::run_bus(&mut regs, segments, LOOKAHEAD, PF_MAX_WORK, &mut bus);
+    let _stop = interpreter::run_bus(&mut regs, &segments, LOOKAHEAD, PF_MAX_WORK, &mut bus);
 
     let unchanged = !handled_out
         && regs.ip32() == orig_ip
