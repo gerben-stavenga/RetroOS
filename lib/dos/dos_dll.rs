@@ -20,7 +20,6 @@ mod burst;
 mod dfs;
 mod extmem;
 mod ipx;
-mod irq;
 mod lfn;
 mod loader;
 

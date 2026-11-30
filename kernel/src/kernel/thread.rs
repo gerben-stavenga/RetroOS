@@ -404,7 +404,7 @@ impl<A: crate::Core> Personality<A> {
     {
         match (self, card) {
             (Self::Dos(d), Some(card)) => {
-                d.pc.audio.lock().sb.adopt_card(machine, &mut d.pc.dma, &mut d.pc.irq_lines, card);
+                d.pc.audio.lock().sb.adopt_card(machine, &mut d.pc.dma, &mut d.pc.chipset.get_mut().vpic, card);
                 None
             }
             (_, card) => card,
@@ -417,7 +417,7 @@ impl<A: crate::Core> Personality<A> {
         machine: &mut A2,
     ) -> Option<crate::kernel::drivers::sb16::Sb16> {
         match self {
-            Self::Dos(d) => d.pc.audio.lock().sb.release_card(machine, &mut d.pc.irq_lines),
+            Self::Dos(d) => d.pc.audio.lock().sb.release_card(machine, &mut d.pc.chipset.get_mut().vpic),
             Self::Linux(_) | Self::Os2(_) | Self::Windows(_) => None,
         }
     }
@@ -545,9 +545,13 @@ impl<A: crate::Core> Personality<A> {
     pub(crate) fn next_deadline(&self, now: u64, active: bool) -> Option<u64> {
         match self {
             Self::Dos(dos) => {
-                [Some(dos.pc.next_timer_ns).filter(|&end| end != u64::MAX),
+                let dl = [Some(dos.pc.vpit.irq_deadline_ns()).filter(|&end| end != u64::MAX),
+                    dos.pc.vrtc.irq_deadline_ns(),
+                    dos.pc.vkbd.next_deadline().filter(|_| !dos.pc.vpic.in_service(1)),
                     dos.cpu_pacer.deadline(now).filter(|_| active),
-                    dos.pc.audio.try_lock().map_or(Some(now.saturating_add(1_000_000)), |audio| audio.next_deadline(now)).filter(|_| active)].into_iter().flatten().min()
+                    dos.pc.audio.try_lock().map_or(Some(now.saturating_add(1_000_000)), |audio| audio.next_deadline(now)).filter(|_| active)].into_iter().flatten().min();
+                dos.pc.set_armed_deadline_ns(dl.unwrap_or(u64::MAX));
+                dl
             }
             Self::Linux(linux) => linux.alarm_deadline(now).filter(|&end| end > now),
             Self::Os2(os2) => os2.next_deadline(),

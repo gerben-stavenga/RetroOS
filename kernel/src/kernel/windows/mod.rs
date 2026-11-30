@@ -224,7 +224,7 @@ impl<A: crate::Core> WindowsProcess<A> {
     pub(crate) fn next_deadline(&self, now: u64) -> Option<u64> {
         [threads::next_deadline(&self.state.threads).filter(|&end| end > now),
             user_queue::next_deadline(&self.state.user_queues, now),
-            self.dos.as_ref().map(|dos| dos.pc.next_timer_ns).filter(|&end| end > now && end != u64::MAX)]
+            self.dos.as_ref().map(|dos| dos.pc.vpit.irq_deadline_ns()).filter(|&end| end > now && end != u64::MAX)]
             .into_iter().flatten().min()
     }
     pub(crate) fn needs_io_poll(&self) -> bool { threads::needs_io_poll(&self.state.threads) }

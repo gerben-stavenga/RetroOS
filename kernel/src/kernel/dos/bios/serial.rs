@@ -45,6 +45,6 @@ pub(super) fn int14<A: Core>(dos: &mut DosState<A>, regs: &mut Regs) {
         regs.rax = (regs.rax & !0xff00) | ((status as u64) << 8);
     }
     if uart.poll_irq() {
-        dos.pc.irq_lines.raise(4);
+        dos.pc.vpic.raise(4);
     }
 }

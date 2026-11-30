@@ -8,9 +8,9 @@ use arch_abi::interpreter::{self, Access, SegmentView, Segments, Stop};
 use arch_abi::{IoSize, Regs};
 use dos_abi::{
     BURST_MODE_IO, BURST_MODE_PLANAR, BurstCtx, BurstOp, DLL_BURST_BUF_ADDR, DLL_BURST_CTX_ADDR,
-    DLL_BURST_MAX_OPS, DLL_EVENT_RING_ADDR, DLL_USER_PF_CTX_ADDR, DOS_CLOCK_PAGE_BASE,
+    DLL_BURST_MAX_OPS, DLL_USER_PF_CTX_ADDR, DOS_CHIPSET_PAGE_BASE, DOS_CLOCK_PAGE_BASE,
     DosClockPage, FAST_FILE_MAP_BASE, LOWMEM_VM86_RESUME_ADDR, ROM_SEL, ROM_VM86_RESUME_OFF,
-    USER_CS, USER_DS, USER_EV_PIC_SYNC, UserEventRing, VGA_USER_REGS_BASE, VGA_USER_VRAM_BASE,
+    USER_CS, USER_DS, VGA_USER_REGS_BASE, VGA_USER_VRAM_BASE,
 };
 
 use crate::{SYS_SIGRETURN, ldt_read_sel, os_syscall3, os_syscall5};
@@ -356,7 +356,11 @@ fn dos_now_ns() -> Option<u64> {
     if clk.tsc_ns_mult == 0 {
         return None;
     }
-    Some(mul_u64_u64_shr32(rdtsc_u64().wrapping_sub(clk.tsc_epoch), clk.tsc_ns_mult))
+    let tsc = rdtsc_u64();
+    if tsc < clk.tsc_epoch {
+        return None;
+    }
+    Some(mul_u64_u64_shr32(tsc - clk.tsc_epoch, clk.tsc_ns_mult))
 }
 
 /// Direct Ring-0 → Ring-3 `#PF` / `IN` / `OUT` handler for trapped planar VGA accesses
@@ -377,14 +381,10 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
             let Some(now_ns) = dos_now_ns() else {
                 decline_user_frame();
             };
-            let chipset = crate::irq::chipset_mut(now_ns);
+            let chipset = unsafe { &mut *(DOS_CHIPSET_PAGE_BASE as *mut pc_chipset::PcChipset) };
             match regs.err_code {
                 1 => {
                     let Some(val) = chipset.port_in(port, now_ns) else {
-                        if port == 0x71 {
-                            regs.err_code = 1 | (u64::from(chipset.cmos_index) << 8);
-                            unsafe { core::ptr::write(ctx_ptr, regs) };
-                        }
                         decline_user_frame();
                     };
                     regs.rax = (regs.rax & !0xFF) | u64::from(val);
@@ -461,42 +461,12 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
             let Some(now_ns) = dos_now_ns() else {
                 decline_user_frame();
             };
-            let chipset = crate::irq::chipset_mut(now_ns);
-            if regs.err_code != 1 {
+            let chipset = unsafe { &mut *(DOS_CHIPSET_PAGE_BASE as *mut pc_chipset::PcChipset) };
+            let ok = regs.err_code == 1 && chipset.port_out(port, regs.rax as u8, now_ns);
+            if !ok {
                 decline_user_frame();
             }
-            match chipset.port_out_full(port, regs.rax as u8, now_ns) {
-                pc_chipset::PortOutResult::Handled => resume_user_frame(&regs),
-                pc_chipset::PortOutResult::SyncIrq => {
-                    let ring = unsafe { &mut *(DLL_EVENT_RING_ADDR as *mut UserEventRing) };
-                    ring.push(USER_EV_PIC_SYNC, 0);
-                    unsafe { core::ptr::write(ctx_ptr, regs) };
-                    let dl = chipset.next_deadline_ns();
-                    chipset.set_armed_deadline_ns(dl);
-                    let _ = os_syscall5(SYS_SIGRETURN, 5, 0, dl as u32, (dl >> 32) as u32, 0);
-                    unreachable!();
-                }
-                pc_chipset::PortOutResult::SpkDivisor(div) => {
-                    unsafe { core::ptr::write(ctx_ptr, regs) };
-                    let _ = os_syscall5(SYS_SIGRETURN, 5, 1, u32::from(div), 0, 0);
-                    unreachable!();
-                }
-                pc_chipset::PortOutResult::SpkGate(val) => {
-                    unsafe { core::ptr::write(ctx_ptr, regs) };
-                    let _ = os_syscall5(SYS_SIGRETURN, 5, 2, u32::from(val), 0, 0);
-                    unreachable!();
-                }
-                pc_chipset::PortOutResult::SbEoi(irq) => {
-                    if chipset.vpic.peek().is_some() {
-                        let ring = unsafe { &mut *(DLL_EVENT_RING_ADDR as *mut UserEventRing) };
-                        ring.push(USER_EV_PIC_SYNC, 0);
-                    }
-                    unsafe { core::ptr::write(ctx_ptr, regs) };
-                    let _ = os_syscall5(SYS_SIGRETURN, 5, 3, u32::from(irq), 0, 0);
-                    unreachable!();
-                }
-                pc_chipset::PortOutResult::Declined => decline_user_frame(),
-            }
+            resume_user_frame(&regs);
         }
         let word = match regs.err_code {
             1 => false,

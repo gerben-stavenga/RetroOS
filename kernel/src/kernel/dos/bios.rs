@@ -300,6 +300,22 @@ pub(super) fn dispatch<A: crate::Core>(
     let int_num = ip.wrapping_sub(super::dosabi::ROM_VEC_OFF + 1) as u8;
 
     match int_num {
+        0x0A..=0x0F => {
+            if let Some(irq) = dos.pc.vpic.master_ocw2(0x20)
+                && crate::kernel::platform::sound_blaster_present()
+            {
+                dos.pc.audio.lock().sb.acknowledge_irq(machine, irq);
+            }
+        }
+        0x70..=0x77 => {
+            // Slave-PIC IRQ default: EOI both.
+            dos.pc.vpic.slave_ocw2(0x20);
+            if let Some(irq) = dos.pc.vpic.master_ocw2(0x20)
+                && crate::kernel::platform::sound_blaster_present()
+            {
+                dos.pc.audio.lock().sb.acknowledge_irq(machine, irq);
+            }
+        }
         0x10 => video::int10(machine, bios_display, dos, regs),
         0x14 => serial::int14(dos, regs),
         0x15 => system::int15(machine, regs),
