@@ -82,6 +82,87 @@ thread_local! {
     /// The single software CPU. Built lazily on first `execute()`; persists
     /// (with its hooks) across slices and address spaces.
     static MACHINE: RefCell<Option<Unicorn<'static, Ctx>>> = const { RefCell::new(None) };
+    static USER_PF_HANDLER: core::cell::Cell<Option<(u32, u32, u32, u32, u32, u32)>> =
+        const { core::cell::Cell::new(None) };
+}
+
+pub(crate) fn set_user_pf_handler(cfg: Option<(u32, u32, u32, u32, u32, u32)>) {
+    USER_PF_HANDLER.with(|c| c.set(cfg));
+}
+
+fn reflect_to_user(regs: &mut Regs, cr2: u64, err_code: u64) -> bool {
+    let Some((entry_eip, ctx_va, stack_top, _, _, _)) = USER_PF_HANDLER.with(|c| c.get()) else {
+        return false;
+    };
+    if regs.mode() == UserMode::Mode64 || !crate::phys::can_fault() {
+        return false;
+    }
+    if regs.mode() != UserMode::VM86
+        && matches!(regs.code_seg(), arch_abi::USER_CS | arch_abi::vm::USER_INT_SEL)
+    {
+        return false;
+    }
+    let mut user_regs = *regs;
+    user_regs.cr2 = cr2;
+    user_regs.err_code = err_code;
+    crate::vcpu::mem().write::<Regs>(ctx_va as usize, user_regs);
+    const CLEAR_ON_REFLECT: u64 =
+        (eflags::VM_FLAG | eflags::DF_FLAG | eflags::TF_FLAG | eflags::RF_FLAG | eflags::NT_FLAG)
+            as u64;
+    let flat_ds = u64::from(arch_abi::USER_DS);
+    regs.frame.cs = u64::from(arch_abi::USER_CS);
+    regs.frame.rip = u64::from(entry_eip);
+    regs.frame.ss = flat_ds;
+    regs.frame.rsp = u64::from(stack_top);
+    regs.ds = flat_ds;
+    regs.es = flat_ds;
+    regs.fs = flat_ds;
+    regs.gs = flat_ds;
+    regs.frame.rflags = (regs.frame.rflags & !CLEAR_ON_REFLECT) | u64::from(eflags::IF_FLAG | 0x2);
+    true
+}
+
+fn try_reflect_user_pf(regs: &mut Regs, addr: u64) -> bool {
+    let Some((_, _, _, range_start, range_end, _)) = USER_PF_HANDLER.with(|c| c.get()) else {
+        return false;
+    };
+    if regs.flags32() & eflags::TF_FLAG != 0
+        || addr < u64::from(range_start)
+        || addr >= u64::from(range_end)
+    {
+        return false;
+    }
+    reflect_to_user(regs, addr, regs.err_code)
+}
+
+fn try_reflect_user_out(regs: &mut Regs, port: u16, size: IoSize) -> bool {
+    let Some((_, _, _, _, _, io_packed)) = USER_PF_HANDLER.with(|c| c.get()) else {
+        return false;
+    };
+    if io_packed == 0 {
+        return false;
+    }
+    let io_start = (io_packed >> 16) as u16;
+    let io_end = (io_packed & 0xFFFF) as u16;
+    if port < io_start || port > io_end {
+        return false;
+    }
+    reflect_to_user(regs, 0xFFFF_0000 | u64::from(port), u64::from(size.bytes()))
+}
+
+fn try_reflect_user_in(regs: &mut Regs, port: u16, size: IoSize) -> bool {
+    let Some((_, _, _, _, _, io_packed)) = USER_PF_HANDLER.with(|c| c.get()) else {
+        return false;
+    };
+    if io_packed == 0 {
+        return false;
+    }
+    let io_start = (io_packed >> 16) as u16;
+    let io_end = (io_packed & 0xFFFF) as u16;
+    if port < io_start || port > io_end {
+        return false;
+    }
+    reflect_to_user(regs, 0xFFFE_0000 | u64::from(port), u64::from(size.bytes()))
 }
 
 fn try_toggle_vm86(regs: &mut Regs) -> bool {
@@ -523,6 +604,9 @@ pub fn execute(core: &mut crate::Interp, max_time: core::time::Duration) -> Kern
             let cr2 = uc.get_data().pending_cr2;
             vcpu.err_code = uc.get_data().pending_err as u64;
             uc.get_data_mut().pending_intr = None;
+            if try_reflect_user_pf(&mut vcpu.regs, cr2 as u64) {
+                continue;
+            }
             return KernelEvent::PageFault { addr: cr2 as u64 };
         }
         if trace_on() {
@@ -546,7 +630,19 @@ pub fn execute(core: &mut crate::Interp, max_time: core::time::Duration) -> Kern
                 // IRQ0 stuck in-service forever: Doom timer freeze after
                 // I_StartupTimer; the ISR EOIs while IF=0, i.e. single-stepped).
                 if let Some(ev) = uc.get_data_mut().pending.take() {
-                    return ev;
+                    match ev {
+                        KernelEvent::Out { port, size }
+                            if try_reflect_user_out(&mut vcpu.regs, port, size) =>
+                        {
+                            continue;
+                        }
+                        KernelEvent::In { port, size }
+                            if try_reflect_user_in(&mut vcpu.regs, port, size) =>
+                        {
+                            continue;
+                        }
+                        _ => return ev,
+                    }
                 }
                 return KernelEvent::DebugTrap;
             }
@@ -600,6 +696,16 @@ pub fn execute(core: &mut crate::Interp, max_time: core::time::Duration) -> Kern
                     {
                         continue;
                     }
+                    MonitorResult::Event(KernelEvent::Out { port, size })
+                        if try_reflect_user_out(&mut vcpu.regs, port, size) =>
+                    {
+                        continue;
+                    }
+                    MonitorResult::Event(KernelEvent::In { port, size })
+                        if try_reflect_user_in(&mut vcpu.regs, port, size) =>
+                    {
+                        continue;
+                    }
                     MonitorResult::Event(ev) => return ev,
                 }
             }
@@ -623,7 +729,19 @@ pub fn execute(core: &mut crate::Interp, max_time: core::time::Duration) -> Kern
             return KernelEvent::Exception(n);
         }
         if let Some(ev) = uc.get_data_mut().pending.take() {
-            return ev;
+            match ev {
+                KernelEvent::Out { port, size }
+                    if try_reflect_user_out(&mut vcpu.regs, port, size) =>
+                {
+                    continue;
+                }
+                KernelEvent::In { port, size }
+                    if try_reflect_user_in(&mut vcpu.regs, port, size) =>
+                {
+                    continue;
+                }
+                _ => return ev,
+            }
         }
         return match run {
             // Virtual time is charged per basic block in the block hook (above),

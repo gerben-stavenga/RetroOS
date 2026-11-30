@@ -57,6 +57,10 @@ impl X86 for Interp {
 
     fn set_debug_watch(&mut self, _addrs: Option<(u32, u32)>) {}
 
+    fn set_user_pf_handler(&mut self, cfg: Option<(u32, u32, u32, u32, u32, u32)>) {
+        crate::cpu::set_user_pf_handler(cfg);
+    }
+
     fn load_ldt(&mut self, ldt: &[u64]) { crate::calls::arch_load_ldt(ldt) }
 
     fn set_tls_entry(&mut self, index: i32, base: u32, limit: u32, limit_in_pages: bool) -> i32 {

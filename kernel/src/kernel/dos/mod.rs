@@ -109,41 +109,6 @@ pub(super) fn enter_user_irq<A: crate::Core>(machine: &mut A, regs: &mut Regs, o
     regs.rdx = u64::from(arg);
 }
 
-/// Enter Ring-3 `DOS.DLL` (`dos_user_pf_entry`) to emulate a chipset IN/OUT port trap.
-fn enter_user_pf_port<A: crate::Core>(
-    machine: &mut A,
-    regs: &mut Regs,
-    port: u16,
-    size: u32,
-    is_out: bool,
-) {
-    let hdr = dos::dos_dll_header();
-    let mut ctx = *regs;
-    ctx.cr2 = if is_out { 0xFFFF_0000 } else { 0xFFFE_0000 } | u64::from(port);
-    ctx.err_code = u64::from(size);
-    let bytes = unsafe {
-        core::slice::from_raw_parts(
-            (&ctx as *const Regs).cast::<u8>(),
-            core::mem::size_of::<Regs>(),
-        )
-    };
-    machine.copy_to(u64::from(hdr.user_pf_ctx), bytes);
-    *regs = Regs::empty();
-    regs.frame.rip = u64::from(dos_abi::DOS_DLL_BASE + dos_abi::DLL_USER_PF_ENTRY_OFF);
-    regs.frame.cs = u64::from(arch_abi::USER_CS);
-    // Preserve guest VIF/VIP/IOPL across the Ring-3 direct `resume_user_frame`
-    // return (`popfd` at CPL=3 cannot modify VIF, VIP, or IOPL).
-    regs.frame.rflags = (ctx.frame.rflags
-        & u64::from(eflags::VIF_FLAG | eflags::VIP_FLAG | eflags::IOPL_MASK))
-        | u64::from(eflags::IF_FLAG | 0x2);
-    regs.frame.rsp = u64::from(hdr.pf_stack_top);
-    regs.frame.ss = u64::from(arch_abi::USER_DS);
-    regs.ds = u64::from(arch_abi::USER_DS);
-    regs.es = u64::from(arch_abi::USER_DS);
-    regs.fs = u64::from(arch_abi::USER_DS);
-    regs.gs = u64::from(arch_abi::USER_DS);
-}
-
 /// Push a 16-bit or 32-bit PM IRET frame (`EIP, CS, EFLAGS`) onto `regs.SS:ESP`.
 pub(super) fn push_iret_frame<A: crate::Core>(
     machine: &mut A,
@@ -1464,24 +1429,10 @@ fn handle_event_inner<A: crate::Core>(
             }
         }
         KE::In { port, size } => {
-            if machine::is_chipset_port(port) {
-                if crate::kernel::platform::user_tsc_clock().is_none() {
-                    machine.write::<u64>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, fallback_now)), machine.now());
-                }
-                enter_user_pf_port(machine, regs, port, size.bytes(), false);
-                return thread::KernelAction::Done;
-            }
             machine::handle_in_event(machine, bios_display, &mut dos.pc, regs, port, size.bytes());
             thread::KernelAction::Done
         }
         KE::Out { port, size } => {
-            if machine::is_chipset_port(port) {
-                if crate::kernel::platform::user_tsc_clock().is_none() {
-                    machine.write::<u64>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, fallback_now)), machine.now());
-                }
-                enter_user_pf_port(machine, regs, port, size.bytes(), true);
-                return thread::KernelAction::Done;
-            }
             machine::handle_out_event(machine, bios_display, &mut dos.pc, regs, port, size.bytes());
             if let Some(delay) = dos.pc.sb_probe_delay.take() {
                 set_tf_source(dos, TF_DELAY, delay);

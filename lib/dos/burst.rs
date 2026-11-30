@@ -3,7 +3,7 @@
 //! buffering device operations into `DLL_BURST_BUF_ADDR` and committing them
 //! atomically to the kernel via `SYS_SIGRETURN(1)`.
 
-use arch_abi::eflags::{IF_FLAG, VIF_FLAG, VM_FLAG};
+use arch_abi::eflags::{IF_FLAG, TF_FLAG, VIF_FLAG, VIP_FLAG, VM_FLAG};
 use arch_abi::interpreter::{self, Access, SegmentView, Segments, Stop};
 use arch_abi::{IoSize, Regs};
 use dos_abi::{
@@ -241,7 +241,10 @@ struct Vm86ResumeBlock {
 /// - PM32/PM16: pure Ring-3 `popfd` + segment restore + `lss` + `jmp far cs:[...]` (0 Ring-0 transitions).
 /// - VM86: jumps to `BIOS.ROM` `rm_resume_vm86` which toggles via `INT 0xDF` (`TOGGLE_VM86_VECTOR`).
 fn resume_user_frame(regs: &Regs) -> ! {
-    if unsafe { core::ptr::read_volatile(&dos_data().irq_deferred) } != 0 {
+    if unsafe { core::ptr::read_volatile(&dos_data().irq_deferred) } != 0
+        || regs.flags32() & TF_FLAG != 0
+        || regs.flags32() & (VIF_FLAG | VIP_FLAG) == (VIF_FLAG | VIP_FLAG)
+    {
         unsafe {
             core::ptr::write_volatile(&mut dos_data().irq_deferred, 0);
             core::ptr::write(&raw mut USER_PF_CTX_DATA, *regs);
@@ -554,6 +557,9 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
                 );
             }
             vga_regs.refresh_trap_mode();
+            resume_user_frame(&regs);
+        }
+        if regs.flags32() & TF_FLAG != 0 {
             resume_user_frame(&regs);
         }
         handled_out = true;

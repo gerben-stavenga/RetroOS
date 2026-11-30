@@ -622,11 +622,7 @@ fn reflect_to_user(regs: &mut Regs, cr2: u64, err_code: u64) -> bool {
     let Some((entry_eip, ctx_va, stack_top, _, _, _)) = (unsafe { USER_PF_HANDLER }) else {
         return false;
     };
-    if regs.mode() == arch_abi::UserMode::Mode64
-        || regs.flags32() & eflags::TF_FLAG != 0
-        || regs.flags32() & (eflags::VIF_FLAG | eflags::VIP_FLAG)
-            == (eflags::VIF_FLAG | eflags::VIP_FLAG)
-    {
+    if regs.mode() == arch_abi::UserMode::Mode64 {
         return false;
     }
     if !is_vm86(regs)
@@ -665,7 +661,10 @@ fn try_reflect_user_pf(regs: &mut Regs, addr: u64) -> bool {
     let Some((_, _, _, range_start, range_end, _)) = (unsafe { USER_PF_HANDLER }) else {
         return false;
     };
-    if addr < u64::from(range_start) || addr >= u64::from(range_end) {
+    if regs.flags32() & eflags::TF_FLAG != 0
+        || addr < u64::from(range_start)
+        || addr >= u64::from(range_end)
+    {
         return false;
     }
     reflect_to_user(regs, addr, regs.err_code)

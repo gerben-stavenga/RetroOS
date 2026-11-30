@@ -324,14 +324,6 @@ impl PcMachine {
     }
 }
 
-#[inline]
-pub fn is_chipset_port(port: u16) -> bool {
-    matches!(
-        port,
-        0x20 | 0x21 | 0xA0 | 0xA1 | 0x40..=0x43 | 0x60 | 0x61 | 0x64 | 0x70 | 0x71
-    )
-}
-
 /// Shared only at the sound-device boundary; guest CPU/PIC state stays local.
 pub struct AudioDevices {
     pub sb: SoundBlaster,
