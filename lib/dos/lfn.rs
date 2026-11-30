@@ -3,12 +3,27 @@
 //! Runs in flat Ring-3 (`USER_CS`/`USER_DS`) using the existing OS-agnostic
 //! VFS syscalls (`SYS_OPEN`, `SYS_CLOSE`, `SYS_STAT`, `SYS_FSTAT`, `SYS_CHMOD`,
 //! `SYS_MKDIR`, `SYS_RMDIR`, `SYS_UNLINK`, `SYS_RENAME`, `SYS_FUTIMENS`,
-//! `SYS_GETDENTS`) and per-process state in `DOS_DLL_DATA_BASE`.
+//! `SYS_GETDENTS`) and per-process `.bss` state.
 
 use dos_abi::{
-    DLL_DRIVE_FLAG_IMMUTABLE, DLL_LFN_CWDS_ADDR, DLL_LFN_CWD_STRIDE, DLL_LFN_SEARCH_SLOTS,
-    DLL_LFN_SEARCH_SLOT_STRIDE, DLL_LFN_SEARCH_TABLE_ADDR,
+    DLL_DRIVE_COUNT, DLL_DRIVE_FLAG_IMMUTABLE, DLL_LFN_CWD_STRIDE, DLL_LFN_SEARCH_SLOTS,
+    DLL_LFN_SEARCH_SLOT_STRIDE,
 };
+
+static mut LFN_CWDS: [u8; DLL_DRIVE_COUNT * (DLL_LFN_CWD_STRIDE as usize)] =
+    [0; DLL_DRIVE_COUNT * (DLL_LFN_CWD_STRIDE as usize)];
+static mut LFN_SEARCH_TABLE: [u8; DLL_LFN_SEARCH_SLOTS * (DLL_LFN_SEARCH_SLOT_STRIDE as usize)] =
+    [0; DLL_LFN_SEARCH_SLOTS * (DLL_LFN_SEARCH_SLOT_STRIDE as usize)];
+
+#[inline(always)]
+fn lfn_cwds_addr() -> u32 {
+    core::ptr::addr_of_mut!(LFN_CWDS) as u32
+}
+
+#[inline(always)]
+fn lfn_search_table_addr() -> u32 {
+    core::ptr::addr_of_mut!(LFN_SEARCH_TABLE) as u32
+}
 
 use crate::dfs::{
     current_drive, drive_info, drive_slot, finish_open_handle, format_dos_8_3, get_drive_cwd,
@@ -98,7 +113,7 @@ fn get_lfn_cwd(drive: u8, out: &mut [u8; 260]) -> Result<usize, u16> {
     if drive_info(drive).is_none() {
         return Err(15);
     }
-    let addr = DLL_LFN_CWDS_ADDR + (slot as u32) * DLL_LFN_CWD_STRIDE;
+    let addr = lfn_cwds_addr() + (slot as u32) * DLL_LFN_CWD_STRIDE;
     let mut len = 0usize;
     while len < 259 {
         let b = unsafe { flat_read_u8(addr + len as u32) };
@@ -121,7 +136,7 @@ fn get_lfn_cwd(drive: u8, out: &mut [u8; 260]) -> Result<usize, u16> {
 
 fn set_lfn_cwd(drive: u8, cwd: &[u8]) {
     let Some(slot) = drive_slot(drive) else { return };
-    let addr = DLL_LFN_CWDS_ADDR + (slot as u32) * DLL_LFN_CWD_STRIDE;
+    let addr = lfn_cwds_addr() + (slot as u32) * DLL_LFN_CWD_STRIDE;
     let n = cwd.len().min(259);
     for i in 0..n {
         unsafe { flat_write_u8(addr + i as u32, cwd[i]) };
@@ -490,7 +505,7 @@ fn filetime_to_dos(time: u64) -> Option<(u16, u16, u8)> {
 }
 
 fn lfn_find_next_slot(slot: usize, format: u16, out: &mut [u8; 318]) -> Result<(), u16> {
-    let saddr = DLL_LFN_SEARCH_TABLE_ADDR + (slot as u32) * DLL_LFN_SEARCH_SLOT_STRIDE;
+    let saddr = lfn_search_table_addr() + (slot as u32) * DLL_LFN_SEARCH_SLOT_STRIDE;
     if unsafe { flat_read_u8(saddr) } == 0 {
         return Err(6); // invalid handle
     }
@@ -846,14 +861,14 @@ pub(crate) fn handle_int21_lfn(
                 // Find free LFN search slot (1-based handle).
                 let mut free_slot = None;
                 for s in 0..DLL_LFN_SEARCH_SLOTS {
-                    let saddr = DLL_LFN_SEARCH_TABLE_ADDR + (s as u32) * DLL_LFN_SEARCH_SLOT_STRIDE;
+                    let saddr = lfn_search_table_addr() + (s as u32) * DLL_LFN_SEARCH_SLOT_STRIDE;
                     if unsafe { flat_read_u8(saddr) } == 0 {
                         free_slot = Some(s);
                         break;
                     }
                 }
                 let slot = free_slot.ok_or(4u16)?;
-                let saddr = DLL_LFN_SEARCH_TABLE_ADDR + (slot as u32) * DLL_LFN_SEARCH_SLOT_STRIDE;
+                let saddr = lfn_search_table_addr() + (slot as u32) * DLL_LFN_SEARCH_SLOT_STRIDE;
                 unsafe {
                     flat_write_u8(saddr, 1);
                     flat_write_u8(saddr + 1, (*ecx & 0xFF) as u8);
@@ -1033,7 +1048,7 @@ pub(crate) fn handle_int21_lfn(
             if h == 0 || (h as usize) > DLL_LFN_SEARCH_SLOTS {
                 return Err(6);
             }
-            let saddr = DLL_LFN_SEARCH_TABLE_ADDR + ((h - 1) as u32) * DLL_LFN_SEARCH_SLOT_STRIDE;
+            let saddr = lfn_search_table_addr() + ((h - 1) as u32) * DLL_LFN_SEARCH_SLOT_STRIDE;
             if unsafe { flat_read_u8(saddr) } == 0 {
                 return Err(6);
             }

@@ -2,25 +2,38 @@
 //!
 //! Runs in flat Ring-3 (`USER_CS` / `USER_DS`) using the generic OS `int3` syscalls
 //! (`SYS_OPEN`, `SYS_UNLINK`, `SYS_RENAME`, `SYS_MKDIR`, `SYS_RMDIR`, `SYS_MMAP`,
-//! `SYS_STATFS`, `SYS_STAT`, `SYS_GETDENTS`) and per-process drive/CWD tables in
-//! `DOS_DLL_DATA_BASE`.
+//! `SYS_STATFS`, `SYS_STAT`, `SYS_GETDENTS`) and per-process `.bss` state.
 
 use dos_abi::{
-    DLL_CURRENT_DRIVE_ADDR, DLL_DRIVE_COUNT, DLL_DRIVE_CWDS_ADDR, DLL_DRIVE_CWD_STRIDE,
-    DLL_DRIVE_FLAG_IMMUTABLE, DLL_DRIVE_FLAG_REMOTE, DLL_DRIVE_FLAG_REMOVABLE,
-    DLL_DRIVE_FLAG_VALID, DLL_DRIVE_PREFIXES_ADDR, DLL_DRIVE_PREFIX_STRIDE, DLL_DTA_ADDR,
-    DLL_FCB_SEARCH_ADDR, DLL_LAST_DRIVE_ADDR, DLL_LAST_ERROR_ADDR, DLL_SEARCH_NEXT_ADDR,
-    DLL_SEARCH_SLOTS, DLL_SEARCH_SLOT_STRIDE, DLL_SEARCH_TABLE_ADDR, DLL_TEMP_SEQ_ADDR,
-    FAST_FILE_MAP_BASE, FAST_FILE_MAX, FAST_FILE_SLOT_SPAN, FAST_FILE_TABLE,
+    DLL_DRIVE_COUNT, DLL_DRIVE_CWD_STRIDE, DLL_DRIVE_FLAG_IMMUTABLE, DLL_DRIVE_FLAG_REMOTE,
+    DLL_DRIVE_FLAG_REMOVABLE, DLL_DRIVE_FLAG_VALID, DLL_DRIVE_PREFIX_STRIDE, DLL_SEARCH_SLOTS,
+    DLL_SEARCH_SLOT_STRIDE, FAST_FILE_MAP_BASE, FAST_FILE_MAX, FAST_FILE_SLOT_SPAN,
 };
 
+use crate::irq::dos_data;
 use crate::{
     EFLAGS_CF, EMS_DEVICE_HANDLE, SYS_CHMOD, SYS_CLOSE, SYS_GETDENTS, SYS_LSEEK, SYS_MKDIR,
     SYS_MMAP, SYS_OPEN, SYS_READ, SYS_RENAME, SYS_RMDIR, SYS_STAT, SYS_STATFS, SYS_UNLINK,
-    errno_to_dos, flat_read_u8, flat_read_u16, flat_read_u32, flat_write_u8, flat_write_u16,
+    errno_to_dos, flat_read_u8, flat_read_u16, flat_write_u8, flat_write_u16,
     flat_write_u32, local_unix_to_dos_datetime, os_syscall3, os_syscall5, psp_set_jft,
     sel_read_u8, sel_write_u8,
 };
+
+static mut SEARCH_TABLE: [u8; DLL_SEARCH_SLOTS * (DLL_SEARCH_SLOT_STRIDE as usize)] =
+    [0; DLL_SEARCH_SLOTS * (DLL_SEARCH_SLOT_STRIDE as usize)];
+static mut FCB_SEARCH: [u8; 304] = [0; 304];
+static mut SEARCH_NEXT: u8 = 0;
+static mut TEMP_SEQ: u16 = 0;
+
+#[inline(always)]
+fn search_table_addr() -> u32 {
+    core::ptr::addr_of_mut!(SEARCH_TABLE) as u32
+}
+
+#[inline(always)]
+fn fcb_search_addr() -> u32 {
+    core::ptr::addr_of_mut!(FCB_SEARCH) as u32
+}
 
 const O_CREAT: u32 = 0o100;
 const O_EXCL: u32 = 0o200;
@@ -86,7 +99,7 @@ pub(crate) fn drive_slot(drive: u8) -> Option<usize> {
 /// Read `(prefix_len, flags, prefix_bytes)` for drive `'A'..='L'`.
 pub(crate) fn drive_info(drive: u8) -> Option<(usize, u8, [u8; 126])> {
     let slot = drive_slot(drive)?;
-    let addr = DLL_DRIVE_PREFIXES_ADDR + (slot as u32) * DLL_DRIVE_PREFIX_STRIDE;
+    let addr = (dos_data().drive_prefixes.as_ptr() as u32) + (slot as u32) * DLL_DRIVE_PREFIX_STRIDE;
     let len = unsafe { flat_read_u8(addr) } as usize;
     let flags = unsafe { flat_read_u8(addr + 1) };
     if flags & DLL_DRIVE_FLAG_VALID == 0 {
@@ -101,14 +114,14 @@ pub(crate) fn drive_info(drive: u8) -> Option<(usize, u8, [u8; 126])> {
 }
 
 pub(crate) fn current_drive() -> u8 {
-    let d = unsafe { flat_read_u8(DLL_CURRENT_DRIVE_ADDR) };
+    let d = dos_data().current_drive;
     if (b'A'..=b'L').contains(&d) { d } else { b'C' }
 }
 
 pub(crate) fn get_drive_cwd(drive: u8, out: &mut [u8; 64]) -> Option<usize> {
     let slot = drive_slot(drive)?;
     let _ = drive_info(drive)?;
-    let addr = DLL_DRIVE_CWDS_ADDR + (slot as u32) * DLL_DRIVE_CWD_STRIDE;
+    let addr = (dos_data().drive_cwds.as_mut_ptr() as u32) + (slot as u32) * DLL_DRIVE_CWD_STRIDE;
     let mut len = 0usize;
     while len < 63 {
         let b = unsafe { flat_read_u8(addr + len as u32) };
@@ -124,7 +137,7 @@ pub(crate) fn get_drive_cwd(drive: u8, out: &mut [u8; 64]) -> Option<usize> {
 
 pub(crate) fn set_drive_cwd(drive: u8, cwd: &[u8]) {
     let Some(slot) = drive_slot(drive) else { return };
-    let addr = DLL_DRIVE_CWDS_ADDR + (slot as u32) * DLL_DRIVE_CWD_STRIDE;
+    let addr = (dos_data().drive_cwds.as_mut_ptr() as u32) + (slot as u32) * DLL_DRIVE_CWD_STRIDE;
     let n = if cwd.len() > 63 { 63 } else { cwd.len() };
     for i in 0..n {
         unsafe { flat_write_u8(addr + i as u32, cwd[i]) };
@@ -450,7 +463,7 @@ fn to_vfs_path(
 
 #[inline]
 fn sft_set_file_entry(handle: u32, size: u32) {
-    let lol = unsafe { crate::flat_read_u32(dos_abi::DLL_LOL_ADDR) };
+    let lol = dos_data().lol;
     let sft_off = unsafe { flat_read_u16(lol + 4) } as u32;
     let sft_seg = unsafe { flat_read_u16(lol + 6) } as u32;
     let sft_addr = (sft_seg << 4) + sft_off;
@@ -480,7 +493,7 @@ fn try_map_fast_file_r3(fd: u32, size: u32, dflags: u8) {
     let slot_va = FAST_FILE_MAP_BASE + fd * FAST_FILE_SLOT_SPAN;
     let rc = os_syscall5(SYS_MMAP, slot_va, size, 1, fd, 0);
     if rc >= 0 {
-        let slot = FAST_FILE_TABLE + fd * 16;
+        let slot = (dos_data().fast_file_table.as_mut_ptr() as u32) + fd * 16;
         unsafe {
             flat_write_u32(slot, slot_va);
             flat_write_u32(slot + 4, size);
@@ -676,7 +689,7 @@ fn write_dta_search_state(dta: u32, slot: u8, generation: u8, cursor: u16) {
 }
 
 fn find_next_match() -> Result<(), u16> {
-    let dta = unsafe { flat_read_u32(DLL_DTA_ADDR) };
+    let dta = dos_data().dta;
     if dta == 0 || unsafe { flat_read_u16(dta + DTA_MAGIC) } != DTA_MAGIC_VAL {
         return Err(18);
     }
@@ -685,7 +698,7 @@ fn find_next_match() -> Result<(), u16> {
     if slot >= DLL_SEARCH_SLOTS {
         return Err(18);
     }
-    let saddr = DLL_SEARCH_TABLE_ADDR + (slot as u32) * DLL_SEARCH_SLOT_STRIDE;
+    let saddr = search_table_addr() + (slot as u32) * DLL_SEARCH_SLOT_STRIDE;
     let in_use = unsafe { flat_read_u8(saddr) };
     let sgen = unsafe { flat_read_u8(saddr + 1) };
     if in_use == 0 || sgen != generation {
@@ -929,7 +942,7 @@ pub(crate) fn handle_int21_dfs(
                 } else {
                     drive_byte
                 };
-                let faddr = DLL_FCB_SEARCH_ADDR;
+                let faddr = fcb_search_addr();
                 unsafe {
                     flat_write_u8(faddr, drive);
                     flat_write_u8(faddr + 1, is_ext);
@@ -944,7 +957,7 @@ pub(crate) fn handle_int21_dfs(
                     }
                 }
             }
-            let faddr = DLL_FCB_SEARCH_ADDR;
+            let faddr = fcb_search_addr();
             let drive = unsafe { flat_read_u8(faddr) };
             let is_ext = unsafe { flat_read_u8(faddr + 1) } != 0;
             let dir_len = unsafe { flat_read_u8(faddr + 2) } as usize;
@@ -1010,7 +1023,7 @@ pub(crate) fn handle_int21_dfs(
                     }
                     unsafe { flat_write_u16(faddr + 4, (entry_idx + 1) as u16) };
                     let is_dir = (flags_attr & 0x0100) != 0;
-                    let dta = unsafe { flat_read_u32(DLL_DTA_ADDR) };
+                    let dta = dos_data().dta;
                     let total_fcb = if is_ext { 39u32 } else { 32u32 };
                     for k in 0..total_fcb {
                         unsafe { flat_write_u8(dta + k, 0) };
@@ -1070,9 +1083,9 @@ pub(crate) fn handle_int21_dfs(
         0x0E => {
             let drv = b'A'.wrapping_add((*edx & 0xFF) as u8);
             if drive_info(drv).is_some() {
-                unsafe { flat_write_u8(DLL_CURRENT_DRIVE_ADDR, drv) };
+                dos_data().current_drive = drv;
             }
-            let last = unsafe { flat_read_u8(DLL_LAST_DRIVE_ADDR) } as u32;
+            let last = dos_data().last_drive as u32;
             *eax = (*eax & !0xFF) | if last != 0 { last } else { DLL_DRIVE_COUNT as u32 };
             true
         }
@@ -1200,7 +1213,7 @@ pub(crate) fn handle_int21_dfs(
                 *eax = (*eax & !0xFF) | 0xFF;
             }
             if (1..=26).contains(&drive) {
-                let media_base = unsafe { flat_read_u32(dos_abi::DLL_ALLOC_MEDIA_ADDR) };
+                let media_base = dos_data().alloc_media;
                 let addr = media_base + (drive as u32 - 1);
                 unsafe { flat_write_u8(addr, if drive <= 2 { 0xF0 } else { 0xF8 }) };
                 if is_vm86 {
@@ -1609,10 +1622,10 @@ pub(crate) fn handle_int21_dfs(
                 dir_key_len += 1;
             }
             // Claim round-robin search slot.
-            let next = unsafe { flat_read_u8(DLL_SEARCH_NEXT_ADDR) };
+            let next = unsafe { core::ptr::read(core::ptr::addr_of!(SEARCH_NEXT)) };
             let slot = (next as usize) % DLL_SEARCH_SLOTS;
-            unsafe { flat_write_u8(DLL_SEARCH_NEXT_ADDR, next.wrapping_add(1)) };
-            let saddr = DLL_SEARCH_TABLE_ADDR + (slot as u32) * DLL_SEARCH_SLOT_STRIDE;
+            unsafe { core::ptr::write(core::ptr::addr_of_mut!(SEARCH_NEXT), next.wrapping_add(1)) };
+            let saddr = search_table_addr() + (slot as u32) * DLL_SEARCH_SLOT_STRIDE;
             let generation = unsafe { flat_read_u8(saddr + 1) }.wrapping_add(1);
             unsafe {
                 flat_write_u8(saddr, 1);
@@ -1627,7 +1640,7 @@ pub(crate) fn handle_int21_dfs(
                     flat_write_u8(saddr + 264 + k as u32, b);
                 }
             }
-            let dta = unsafe { flat_read_u32(DLL_DTA_ADDR) };
+            let dta = dos_data().dta;
             if dta == 0 {
                 *eax = (*eax & !0xFFFF) | 18;
                 *flags |= EFLAGS_CF;
@@ -1659,7 +1672,7 @@ pub(crate) fn handle_int21_dfs(
         }
         // AH=59h: Get Extended Error Information (0 traps!).
         0x59 => {
-            let code = unsafe { flat_read_u16(DLL_LAST_ERROR_ADDR) };
+            let code = dos_data().last_error;
             let (class, action, locus): (u32, u32, u32) = match code {
                 0 => (0, 0, 0),
                 2 | 3 => (8, 3, 1),
@@ -1685,8 +1698,8 @@ pub(crate) fn handle_int21_dfs(
             let mut vfs = [0u8; dos_abi::VFS_PATH_CAPACITY];
             let mut res: Result<(u32, usize), u16> = Err(5);
             for _ in 0..1024u32 {
-                let seq = unsafe { flat_read_u16(DLL_TEMP_SEQ_ADDR) };
-                unsafe { flat_write_u16(DLL_TEMP_SEQ_ADDR, seq.wrapping_add(1)) };
+                let seq = unsafe { core::ptr::read(core::ptr::addr_of!(TEMP_SEQ)) };
+                unsafe { core::ptr::write(core::ptr::addr_of_mut!(TEMP_SEQ), seq.wrapping_add(1)) };
                 let suffix = [
                     b'T',
                     b'M',

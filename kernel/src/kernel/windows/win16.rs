@@ -1667,7 +1667,10 @@ pub(super) fn handle_event<A: crate::Core>(
         }
         crate::KernelEvent::SoftInt(0x2f) => {
             dos.ldt[..windows.ldt.len()].copy_from_slice(&windows.ldt);
-            machine.copy_to(dos_abi::DLL_LDT_VALID_ADDR as u64, &[0u8; 1024]);
+            machine.copy_to(
+                crate::kernel::dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, ldt_valid)),
+                &[0u8; 1024],
+            );
             crate::kernel::dos::enter_win16_dos_dll(machine, dos, regs, 0x2f)
         }
         crate::KernelEvent::SoftInt(0x21) => dos_call(machine, bios, kt, windows, dos, regs),
@@ -1716,7 +1719,10 @@ pub(super) fn handle_event<A: crate::Core>(
                 sync_selectors(machine,windows,old_ldt);
                 dos.ldt[..windows.ldt.len()].copy_from_slice(&windows.ldt);
                 for i in 0..windows.ldt.len() { dos.ldt_alloc[i / 32] |= 1 << (i % 32); }
-                machine.copy_to(dos_abi::DLL_LDT_VALID_ADDR as u64, &[0u8; 1024]);
+                machine.copy_to(
+                crate::kernel::dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, ldt_valid)),
+                &[0u8; 1024],
+            );
                 machine.load_ldt(&dos.ldt[..]);
             }
             if finish(machine, windows, regs, gate, result).is_err() {
@@ -1774,7 +1780,10 @@ pub(super) fn dos_call<A: crate::Core>(
     dos: &mut crate::kernel::dos::DosState<A>, regs: &mut Regs,
 ) -> thread::KernelAction {
     dos.ldt[..windows.ldt.len()].copy_from_slice(&windows.ldt);
-    machine.copy_to(dos_abi::DLL_LDT_VALID_ADDR as u64, &[0u8; 1024]);
+    machine.copy_to(
+                crate::kernel::dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, ldt_valid)),
+                &[0u8; 1024],
+            );
     let previous_cwd = super::guest_windows_path(windows.cwd_str());
     dos.dfs.init_from_vfs(&previous_cwd);
     crate::kernel::dos::win16_int21(machine, bios, kt, dos, regs)
@@ -1786,7 +1795,10 @@ pub(super) fn dos_call_fallback<A: crate::Core>(
     dos: &mut crate::kernel::dos::DosState<A>, regs: &mut Regs,
 ) -> thread::KernelAction {
     dos.ldt[..windows.ldt.len()].copy_from_slice(&windows.ldt);
-    machine.copy_to(dos_abi::DLL_LDT_VALID_ADDR as u64, &[0u8; 1024]);
+    machine.copy_to(
+                crate::kernel::dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, ldt_valid)),
+                &[0u8; 1024],
+            );
     let previous_cwd = super::guest_windows_path(windows.cwd_str());
     dos.dfs.init_from_vfs(&previous_cwd);
     let action = crate::kernel::dos::win16_int21_fallback(machine, bios, kt, dos, regs);

@@ -21,11 +21,11 @@ pub(super) fn read_asciiz<A: crate::Core>(machine: &mut A, address: u32, output:
 /// First handle AH=45h may hand out (0-2 are the std slots).
 pub(super) const FIRST_USER_HANDLE: usize = 3;
 
-const FAST_FILE_TABLE_VA: u32 = dos_abi::FAST_FILE_TABLE;
 const FAST_FILE_MAX_HANDLES: usize = dos_abi::FAST_FILE_MAX as usize;
 
 fn fast_file_slot_addr(handle: usize) -> u64 {
-    (FAST_FILE_TABLE_VA + (handle as u32) * 16) as u64
+    super::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, fast_file_table))
+        + (handle as u64) * 16
 }
 
 /// Unmap a fast-file slot (on close, dup, or EXEC) and sync any dirty position first.

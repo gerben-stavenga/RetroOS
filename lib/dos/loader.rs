@@ -4,15 +4,14 @@
 //! before handing off to VM86 via `rm_boot_enter_16`.
 
 use dos_abi::{
-    DLL_ALLOC_MEDIA_ADDR, DLL_CDROM_HEADER_ADDR, DLL_CURRENT_PSP_ADDR, DLL_DRIVE_COUNT,
-    DLL_DRIVE_FLAG_VALID, DLL_DRIVE_PREFIXES_ADDR, DLL_DRIVE_PREFIX_STRIDE, DLL_DTA_ADDR,
-    DLL_EXEC_CHILD_PSP_ADDR, DLL_INDOS_FLAG_ADDR, DLL_LAST_DRIVE_ADDR, DLL_LOL_ADDR,
-    DOS_BOOT_IMAGE_BASE, DOS_BOOT_META_BASE, DOS_ENV_PARAS, LOWMEM_ALLOC_MEDIA_ADDR,
-    LOWMEM_BOOT_PSP_ADDR, LOWMEM_BOOT_PSP_SEG, LOWMEM_CDROM_HDR_ADDR, LOWMEM_CDROM_RETF_ADDR,
-    LOWMEM_CDS_ADDR, LOWMEM_DOS_DATA_BASE, LOWMEM_DOS_DATA_SIZE, LOWMEM_FIRST_MCB_ADDR,
-    LOWMEM_INDOS_FLAG_ADDR, LOWMEM_LOL_ADDR, LOWMEM_SFT_ADDR,
+    DLL_DRIVE_COUNT, DLL_DRIVE_FLAG_VALID, DLL_DRIVE_PREFIX_STRIDE, DOS_BOOT_IMAGE_BASE,
+    DOS_BOOT_META_BASE, DOS_ENV_PARAS, LOWMEM_ALLOC_MEDIA_ADDR, LOWMEM_BOOT_PSP_ADDR,
+    LOWMEM_BOOT_PSP_SEG, LOWMEM_CDROM_HDR_ADDR, LOWMEM_CDROM_RETF_ADDR, LOWMEM_CDS_ADDR,
+    LOWMEM_DOS_DATA_BASE, LOWMEM_DOS_DATA_SIZE, LOWMEM_FIRST_MCB_ADDR, LOWMEM_INDOS_FLAG_ADDR,
+    LOWMEM_LOL_ADDR, LOWMEM_SFT_ADDR,
 };
 
+use crate::irq::dos_data;
 use crate::{
     FlatMcbMem, SYS_EXIT, SYS_MUNMAP, flat_read_u8, flat_read_u16, flat_read_u32, flat_write_u8,
     flat_write_u16, flat_write_u32, os_syscall3,
@@ -35,7 +34,8 @@ fn init_dos_lowmem(heap_start: u16) {
         flat_write_u16(LOWMEM_FIRST_MCB_ADDR, heap_start);
 
         // List of Lists (64 bytes at LOWMEM_LOL_ADDR).
-        let last_drive = flat_read_u8(DLL_LAST_DRIVE_ADDR).max(4);
+        let d = dos_data();
+        let last_drive = d.last_drive.max(4);
         flat_write_u16(LOWMEM_LOL_ADDR + 0x04, (LOWMEM_SFT_ADDR & 0xF) as u16);
         flat_write_u16(LOWMEM_LOL_ADDR + 0x06, (LOWMEM_SFT_ADDR >> 4) as u16);
         flat_write_u16(LOWMEM_LOL_ADDR + 0x16, (LOWMEM_CDS_ADDR & 0xF) as u16);
@@ -54,8 +54,7 @@ fn init_dos_lowmem(heap_start: u16) {
 
         // CDS array (12 drives x 81 bytes), matching published drive prefixes.
         for i in 0..DLL_DRIVE_COUNT {
-            let slot = DLL_DRIVE_PREFIXES_ADDR + (i as u32) * DLL_DRIVE_PREFIX_STRIDE;
-            let flags = flat_read_u8(slot + 1);
+            let flags = d.drive_prefixes[i * (DLL_DRIVE_PREFIX_STRIDE as usize) + 1];
             if i < 4 || (flags & DLL_DRIVE_FLAG_VALID) != 0 {
                 let cds = LOWMEM_CDS_ADDR + (i as u32) * 81;
                 flat_write_u8(cds, b'A' + i as u8);
@@ -82,11 +81,11 @@ fn init_dos_lowmem(heap_start: u16) {
         flat_write_u8(LOWMEM_CDROM_HDR_ADDR + 21, 1); // subunits
         flat_write_u8(LOWMEM_CDROM_RETF_ADDR, 0xCB); // RETF
 
-        // Publish LowMem pointers into DOS_DLL_DATA_BASE.
-        flat_write_u32(DLL_CDROM_HEADER_ADDR, LOWMEM_CDROM_HDR_ADDR);
-        flat_write_u32(DLL_INDOS_FLAG_ADDR, LOWMEM_INDOS_FLAG_ADDR);
-        flat_write_u32(DLL_LOL_ADDR, LOWMEM_LOL_ADDR);
-        flat_write_u32(DLL_ALLOC_MEDIA_ADDR, LOWMEM_ALLOC_MEDIA_ADDR);
+        // Publish LowMem pointers into DosDllData.
+        d.cdrom_header = LOWMEM_CDROM_HDR_ADDR;
+        d.indos_flag = LOWMEM_INDOS_FLAG_ADDR;
+        d.lol = LOWMEM_LOL_ADDR;
+        d.alloc_media = LOWMEM_ALLOC_MEDIA_ADDR;
     }
 }
 
@@ -379,12 +378,11 @@ pub(crate) extern "C" fn boot_load(out: &mut [u32; 5]) {
     };
 
     let psp_seg = res[0] as u16;
-    unsafe {
-        flat_write_u16(DLL_CURRENT_PSP_ADDR, psp_seg);
-        flat_write_u32(DLL_DTA_ADDR, ((psp_seg as u32) << 4) + 0x80);
-        if !reset_mcb {
-            flat_write_u16(DLL_EXEC_CHILD_PSP_ADDR, psp_seg);
-        }
+    let d = dos_data();
+    d.current_psp = psp_seg;
+    d.dta = ((psp_seg as u32) << 4) + 0x80;
+    if !reset_mcb {
+        d.exec_child_psp = psp_seg;
     }
     *out = res;
 }

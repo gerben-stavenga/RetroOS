@@ -6,23 +6,24 @@
 //! `DLL_EXTMEM_ADDR` (`0xBF80_4000..0xBF80_7FFF`, zero-initialized per process).
 
 use dos_abi::{
-    DLL_DPMI_ACTIVE_ADDR, DLL_DPMI_MEM_START_ADDR, DLL_DPMI_OWNER_ADDR, DLL_EXTMEM_ADDR,
-    DLL_PHYS_MAP_ADDR, DLL_PHYS_NEXT_ADDR, DLL_XMS_REPORT_LIMIT_ADDR, EXTMEM_EMS_OWNER,
-    EXTMEM_GENERAL_BASE, EXTMEM_GENERAL_LIMIT, EXTMEM_MAX_BLOCKS, EXTMEM_XMS_OWNER,
-    MAX_PHYS_MAPPINGS, PHYS_MAP_FLOOR, PHYS_MAP_TOP,
+    EXTMEM_EMS_OWNER, EXTMEM_GENERAL_BASE, EXTMEM_GENERAL_LIMIT, EXTMEM_MAX_BLOCKS,
+    EXTMEM_XMS_OWNER, MAX_PHYS_MAPPINGS, PHYS_MAP_FLOOR, PHYS_MAP_TOP,
 };
 
+use crate::irq::dos_data;
 use crate::{
     EFLAGS_CF, SYS_MMAP, SYS_MMAP_PHYS, SYS_MREMAP, SYS_MUNMAP, SYS_SYSINFO, copy_flat_to_sel,
-    flat_read_u8, flat_read_u16, flat_read_u32, flat_write_u8, flat_write_u16, flat_write_u32, os_syscall3,
-    os_syscall5,
+    flat_read_u8, flat_read_u16, flat_read_u32, flat_write_u8, flat_write_u16, flat_write_u32,
+    os_syscall3, os_syscall5,
 };
 
 const PAGE: u32 = 4096;
 
-/// Allocate a fresh DPMI owner ID and MiB-aligned `mem_start` in `DLL_EXTMEM_ADDR`.
+static mut PHYS_NEXT: u32 = 0;
+
+/// Allocate a fresh DPMI owner ID and MiB-aligned `mem_start` in `DosDllData::extmem`.
 pub(crate) fn alloc_dpmi_owner() -> (u32, u32) {
-    let base = DLL_EXTMEM_ADDR;
+    let base = dos_data().extmem.as_mut_ptr() as u32;
     let next = unsafe { flat_read_u32(base) }.max(3);
     let hw = unsafe { flat_read_u32(base + 4) }.max(EXTMEM_GENERAL_BASE);
     let start = hw
@@ -116,7 +117,7 @@ const _: () = assert!(core::mem::size_of::<ExtMemState>() <= 0x3C00);
 
 #[inline(always)]
 fn state() -> &'static mut ExtMemState {
-    let s = unsafe { &mut *(DLL_EXTMEM_ADDR as *mut ExtMemState) };
+    let s = unsafe { &mut *(dos_data().extmem.as_mut_ptr() as *mut ExtMemState) };
     if s.next_owner == 0 {
         s.next_owner = 3;
     }
@@ -377,8 +378,8 @@ pub(crate) fn handle_dpmi_mem(
     es: u16,
     flags: &mut u32,
 ) -> bool {
-    let owner = unsafe { flat_read_u32(DLL_DPMI_OWNER_ADDR) };
-    let mem_start = unsafe { flat_read_u32(DLL_DPMI_MEM_START_ADDR) };
+    let owner = dos_data().dpmi_owner;
+    let mem_start = dos_data().dpmi_mem_start;
     if owner == 0 {
         return false;
     }
@@ -462,9 +463,10 @@ pub(crate) fn handle_dpmi_mem(
         0x0800 => {
             let physical = ((*ebx & 0xFFFF) << 16) | (*ecx & 0xFFFF);
             let size = ((*esi & 0xFFFF) << 16) | (*edi & 0xFFFF);
+            let phys_map_base = dos_data().phys_map.as_mut_ptr() as u32;
             let mut free_slot = None;
             for i in 0..MAX_PHYS_MAPPINGS {
-                let addr = DLL_PHYS_MAP_ADDR + (i as u32) * 20;
+                let addr = phys_map_base + (i as u32) * 20;
                 if unsafe { flat_read_u32(addr + 12) } == 0 {
                     free_slot = Some(addr);
                     break;
@@ -475,7 +477,7 @@ pub(crate) fn handle_dpmi_mem(
                 *flags |= EFLAGS_CF;
                 return true;
             };
-            let mut cursor = unsafe { flat_read_u32(DLL_PHYS_NEXT_ADDR) };
+            let mut cursor = unsafe { core::ptr::read(core::ptr::addr_of!(PHYS_NEXT)) };
             if cursor == 0 {
                 cursor = PHYS_MAP_TOP;
             }
@@ -518,7 +520,7 @@ pub(crate) fn handle_dpmi_mem(
                 flat_write_u32(slot_addr + 8, virtual_base);
                 flat_write_u32(slot_addr + 12, page_count);
                 flat_write_u32(slot_addr + 16, owner);
-                flat_write_u32(DLL_PHYS_NEXT_ADDR, virtual_base);
+                core::ptr::write(core::ptr::addr_of_mut!(PHYS_NEXT), virtual_base);
             }
             *ebx = (*ebx & !0xFFFF) | ((returned_linear >> 16) & 0xFFFF);
             *ecx = (*ecx & !0xFFFF) | (returned_linear & 0xFFFF);
@@ -527,9 +529,10 @@ pub(crate) fn handle_dpmi_mem(
         }
         0x0801 => {
             let returned_linear = ((*ebx & 0xFFFF) << 16) | (*ecx & 0xFFFF);
+            let phys_map_base = dos_data().phys_map.as_mut_ptr() as u32;
             let mut found = None;
             for i in 0..MAX_PHYS_MAPPINGS {
-                let addr = DLL_PHYS_MAP_ADDR + (i as u32) * 20;
+                let addr = phys_map_base + (i as u32) * 20;
                 let pc = unsafe { flat_read_u32(addr + 12) };
                 if pc != 0
                     && unsafe { flat_read_u32(addr + 16) } == owner
@@ -773,7 +776,7 @@ pub(crate) fn handle_xms(
             *eax &= !0xFFFF;
         }
         0x08 => {
-            let cap_raw = unsafe { flat_read_u16(DLL_XMS_REPORT_LIMIT_ADDR) };
+            let cap_raw = dos_data().xms_report_limit;
             let report_limit = if cap_raw == 0 { u16::MAX } else { cap_raw };
             let physical = st.available_pages().saturating_mul(4).min(usize::from(report_limit)) as u16;
             let largest = (st.largest_bytes(XMS_BASE, EXTMEM_GENERAL_LIMIT, PAGE) / 1024)
@@ -1236,7 +1239,7 @@ pub(crate) fn handle_ems(
     es: u16,
 ) {
     // Hide EMS from DPMI clients (same policy as kernel ems.rs).
-    if unsafe { flat_read_u8(DLL_DPMI_ACTIVE_ADDR) } != 0 {
+    if dos_data().dpmi_active != 0 {
         *eax = (*eax & !0xFF00) | 0x8000;
         return;
     }

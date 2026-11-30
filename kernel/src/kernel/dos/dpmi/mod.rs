@@ -159,8 +159,9 @@ pub(super) fn refresh_physical_mappings<A: crate::Core>(
 ) {
     let Some(dpmi) = dos.dpmi.as_ref() else { return };
     let owner = dpmi.memory_owner();
+    let phys_map_base = super::dosabi::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, phys_map));
     for i in 0..dos_abi::MAX_PHYS_MAPPINGS {
-        let slot = (dos_abi::DLL_PHYS_MAP_ADDR + (i as u32) * 20) as u64;
+        let slot = phys_map_base + (i as u64) * 20;
         let page_count = machine.read::<u32>(slot + 12);
         if page_count != 0 && machine.read::<u32>(slot + 16) == owner {
             let physical = machine.read::<u32>(slot);
@@ -193,17 +194,21 @@ pub(in crate::kernel::dos) fn dispatch_dpmi_exception<A: crate::Core>(
         return thread::KernelAction::Exit(0x0200 | (exc_num as i32 & 0xFF));
     };
     let from_vm86 = regs.mode() == crate::UserMode::VM86;
-    let read_exc = |tbl: u32, n: usize| -> (u16, u32) {
-        let addr = (tbl + (n as u32) * 8) as u64;
+    let read_exc = |tbl: u64, n: usize| -> (u16, u32) {
+        let addr = tbl + (n as u64) * 8;
         (machine.read::<u16>(addr + 4), machine.read::<u32>(addr))
     };
     let (handler_sel, handler_off) = if (exc_num as usize) < 32 {
         let n = exc_num as usize;
         if from_vm86 {
-            read_exc(dos_abi::DLL_RM_EXC_VECTORS_ADDR, n)
+            read_exc(super::dosabi::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, rm_exc_vectors)), n)
         } else {
-            let v10 = read_exc(dos_abi::DLL_PM_EXC_VECTORS_ADDR, n);
-            if v10 != (0, 0) { v10 } else { read_exc(dos_abi::DLL_EXC_VECTORS_ADDR, n) }
+            let v10 = read_exc(super::dosabi::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, pm_exc_vectors)), n);
+            if v10 != (0, 0) {
+                v10
+            } else {
+                read_exc(super::dosabi::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, exc_vectors)), n)
+            }
         }
     } else {
         (0, 0)
@@ -257,7 +262,7 @@ pub(in crate::kernel::dos) fn dispatch_dpmi_exception<A: crate::Core>(
         d.exc_depth += 1;
     }
 
-    let ctx = dos_abi::DLL_EXC_CTX_ADDR as u64;
+    let ctx = super::dosabi::dos_dll_header().exc_ctx as u64;
     machine.write::<u32>(ctx + 0x00, handler_off);
     machine.write::<u32>(ctx + 0x04, handler_sel as u32);
     machine.write::<u32>(ctx + 0x08, err_code);
@@ -274,7 +279,7 @@ pub(in crate::kernel::dos) fn dispatch_dpmi_exception<A: crate::Core>(
     machine.write::<u32>(ctx + 0x34, pm_save_at.0 as u32);
     machine.write::<u32>(ctx + 0x38, pm_save_at.1);
 
-    let dll_sp = machine.read::<u32>(dos_abi::DLL_SP_ADDR as u64);
+    let dll_sp = machine.read::<u32>(super::dosabi::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, sp)));
     regs.frame.cs = arch_abi::USER_CS as u64;
     regs.frame.rip = (dos_abi::DOS_DLL_BASE + dos_abi::DLL_EXC_ENTRY_OFF as u32) as u64;
     regs.frame.ss = arch_abi::USER_DS as u64;
@@ -302,7 +307,7 @@ pub(in crate::kernel::dos) fn sigreturn<A: crate::Core>(
         }
         None => return thread::KernelAction::Done,
     };
-    let ctx = dos_abi::DLL_EXC_CTX_ADDR as u64;
+    let ctx = super::dosabi::dos_dll_header().exc_ctx as u64;
     let new_eip = machine.read::<u32>(ctx + 0x0C);
     let new_cs = machine.read::<u32>(ctx + 0x10);
     let new_eflags = machine.read::<u32>(ctx + 0x14);

@@ -97,7 +97,7 @@ const _: () = assert!(core::mem::size_of::<PmVectorEntry>() == 8);
 pub(super) struct LowMem {
     /// Guest-writable DOS/BIOS/BASIC conventional low-memory scratch area
     /// (`0x0500..0x0CFF`, 2 KiB). Must NEVER hold host-private tables
-    /// (`PM_VECTORS` lives in `DOS_DLL_DATA_BASE`), because real-mode DOS
+    /// (`PM_VECTORS` lives in `DOS.DLL` `.bss`), because real-mode DOS
     /// drivers/games (e.g. OMF 2097 writing `0x05B1`) freely write `0050:xxxx`.
     dos_bios_scratch: [u8; 0x800],
     /// `1` when the active DPMI client is 32-bit (`client_use32`), `0` for 16-bit.
@@ -612,6 +612,11 @@ pub(crate) fn dos_dll_header() -> &'static dos_abi::DosDllHeader {
     &shared_dos_dll().header
 }
 
+#[inline]
+pub(crate) fn dos_dll_data_addr(offset: usize) -> u64 {
+    dos_dll_header().data as u64 + offset as u64
+}
+
 pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: &mut Regs) {
     // Load shared 64 KiB BIOS.ROM and 32-bit DOS.DLL ELF from RETROOS/ in VFS.
     let rom_ptr = shared_bios_rom_ptr();
@@ -630,14 +635,15 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: 
         }
     }
     let hdr = &dll.header;
-    machine.write::<u32>(dos_abi::DLL_SP_ADDR as u64, hdr.main_stack_top);
-    machine.write::<u32>(dos_abi::DLL_CDROM_HEADER_ADDR as u64, dos_abi::LOWMEM_CDROM_HDR_ADDR);
-    machine.write::<u32>(dos_abi::DLL_INDOS_FLAG_ADDR as u64, dos_abi::LOWMEM_INDOS_FLAG_ADDR);
-    machine.write::<u32>(dos_abi::DLL_LOL_ADDR as u64, dos_abi::LOWMEM_LOL_ADDR);
-    machine.write::<u32>(dos_abi::DLL_ALLOC_MEDIA_ADDR as u64, dos_abi::LOWMEM_ALLOC_MEDIA_ADDR);
-    machine.write::<u64>(hdr.fallback_now as u64, machine.now());
+    let d = |off: usize| hdr.data as u64 + off as u64;
+    machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, sp)), hdr.main_stack_top);
+    machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, cdrom_header)), dos_abi::LOWMEM_CDROM_HDR_ADDR);
+    machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, indos_flag)), dos_abi::LOWMEM_INDOS_FLAG_ADDR);
+    machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, lol)), dos_abi::LOWMEM_LOL_ADDR);
+    machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, alloc_media)), dos_abi::LOWMEM_ALLOC_MEDIA_ADDR);
+    machine.write::<u64>(d(core::mem::offset_of!(dos_abi::DosDllData, fallback_now)), machine.now());
     machine.write::<u8>(
-        hdr.sb_hw_present as u64,
+        d(core::mem::offset_of!(dos_abi::DosDllData, sb_hw_present)),
         crate::kernel::platform::sound_blaster_present() as u8,
     );
 
@@ -723,30 +729,32 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: 
 }
 
 /// Publish the active locale/codepage IDs and case-map far pointer into
-/// `DOS_DLL_DATA_BASE` so `DOS.DLL` serves `AH=38h` and `AX=6601h` in Ring 3.
+/// `DosDllData` so `DOS.DLL` serves `AH=38h` and `AX=6601h` in Ring 3.
 pub(crate) fn publish_locale_to_dll<A: crate::Core>(machine: &mut A) {
-    machine.write::<u16>(dos_abi::DLL_COUNTRY_ID_ADDR as u64, lib::locale::current().country);
-    machine.write::<u16>(dos_abi::DLL_CODEPAGE_ADDR as u64, lib::codepage::current_codepage().id);
-    machine.write::<u16>(dos_abi::DLL_OEM_CODEPAGE_ADDR as u64, lib::locale::system_oem());
+    machine.write::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, country_id)), lib::locale::current().country);
+    machine.write::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, codepage)), lib::codepage::current_codepage().id);
+    machine.write::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, oem_codepage)), lib::locale::system_oem());
     machine.write::<u32>(
-        dos_abi::DLL_COUNTRY_UPCASE_PTR_ADDR as u64,
+        dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, country_upcase_ptr)),
         ControlSlot::CountryUpcase.rm_far_ptr(),
     );
 }
 
 /// Publish the DFS drive mount table, `current_drive`, and per-drive CWDs into
-/// `DOS_DLL_DATA_BASE` so `DOS.DLL` owns path resolution in Ring 3.
+/// `DosDllData` so `DOS.DLL` owns path resolution in Ring 3.
 pub(crate) fn publish_dfs_to_dll<A: crate::Core>(
     machine: &mut A,
     dfs_state: &dfs::DfsState,
 ) {
     publish_locale_to_dll(machine);
-    machine.write::<u8>(dos_abi::DLL_CURRENT_DRIVE_ADDR as u64, b'A' + dfs_state.current_drive_number());
-    machine.write::<u8>(dos_abi::DLL_LAST_DRIVE_ADDR as u64, dfs::last_drive());
+    machine.write::<u8>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_drive)), b'A' + dfs_state.current_drive_number());
+    machine.write::<u8>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, last_drive)), dfs::last_drive());
+    let prefixes_base = dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, drive_prefixes));
+    let cwds_base = dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, drive_cwds));
     let c_root = dfs::c_root();
     for i in 0..dos_abi::DLL_DRIVE_COUNT {
         let letter = b'A' + i as u8;
-        let slot_addr = (dos_abi::DLL_DRIVE_PREFIXES_ADDR + (i as u32) * dos_abi::DLL_DRIVE_PREFIX_STRIDE) as u64;
+        let slot_addr = prefixes_base + (i as u64) * (dos_abi::DLL_DRIVE_PREFIX_STRIDE as u64);
         let mut entry = [0u8; 128];
         let (valid, prefix, flags): (bool, &[u8], u8) = match letter {
             b'A' => (true, b"floppya", dos_abi::DLL_DRIVE_FLAG_VALID | dos_abi::DLL_DRIVE_FLAG_REMOVABLE),
@@ -781,7 +789,7 @@ pub(crate) fn publish_dfs_to_dll<A: crate::Core>(
         }
         machine.copy_to(slot_addr, &entry);
 
-        let cwd_addr = (dos_abi::DLL_DRIVE_CWDS_ADDR + (i as u32) * dos_abi::DLL_DRIVE_CWD_STRIDE) as u64;
+        let cwd_addr = cwds_base + (i as u64) * (dos_abi::DLL_DRIVE_CWD_STRIDE as u64);
         let mut cwd_buf = [0u8; 64];
         if let Some(cwd) = dfs_state.get_cwd_for(letter) {
             let n = cwd.len().min(63);
@@ -791,19 +799,20 @@ pub(crate) fn publish_dfs_to_dll<A: crate::Core>(
     }
 }
 
-/// Sync `current_drive` and per-drive CWDs from `DOS_DLL_DATA_BASE` back into
-/// `dos.dfs` before kernel fallback handlers (e.g. `AH=4Bh` EXEC, `AH=71h` LFN).
+/// Sync `current_drive` and per-drive CWDs from `DosDllData` back into
+/// `dos.dfs` before kernel fallback handlers (e.g. `AH=4Bh` EXEC).
 pub(crate) fn sync_dfs_from_dll<A: crate::Core>(
     machine: &A,
     dfs_state: &mut dfs::DfsState,
 ) {
-    let drv = machine.read::<u8>(dos_abi::DLL_CURRENT_DRIVE_ADDR as u64);
+    let drv = machine.read::<u8>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_drive)));
     if (b'A'..=b'L').contains(&drv) {
         let _ = dfs_state.select_drive(drv);
     }
+    let cwds_base = dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, drive_cwds));
     for i in 0..dos_abi::DLL_DRIVE_COUNT {
         let letter = b'A' + i as u8;
-        let cwd_addr = (dos_abi::DLL_DRIVE_CWDS_ADDR + (i as u32) * dos_abi::DLL_DRIVE_CWD_STRIDE) as u64;
+        let cwd_addr = cwds_base + (i as u64) * (dos_abi::DLL_DRIVE_CWD_STRIDE as u64);
         let mut cwd_buf = [0u8; 64];
         machine.copy_from(cwd_addr, &mut cwd_buf);
         let len = cwd_buf.iter().position(|&b| b == 0).unwrap_or(63);

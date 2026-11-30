@@ -98,10 +98,6 @@ SECTIONS {
     } :rx
 
     . = 0xBF800000;
-    .bss.legacy (NOLOAD) : {
-        /* Reserve legacy fixed slots 0xBF80_0000..0xBF81_D8FF before linker-placed .data/.bss statics. */
-        . += 0x1D900;
-    } :rw
     .data : {
         *(.data .data.*)
     } :rw

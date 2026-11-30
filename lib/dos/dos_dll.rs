@@ -25,24 +25,25 @@ mod lfn;
 mod loader;
 
 use core::arch::{asm, naked_asm};
+use crate::irq::{dos_data, exc_ctx_addr};
 use dos_abi::{
-    DLL_ALLOC_STRATEGY_ADDR, DLL_CB_DEPTH_ADDR, DLL_CB_RET_OFF, DLL_CB_STACK_ADDR,
-    DLL_CB_TABLE_ADDR, DLL_CDROM_HEADER_ADDR, DLL_CHAIN_INT21_OFF, DLL_CODEPAGE_ADDR,
-    DLL_COUNTRY_ID_ADDR, DLL_COUNTRY_UPCASE_PTR_ADDR, DLL_CURRENT_PSP_ADDR, DLL_DPMI_ACTIVE_ADDR,
-    DLL_DPMI_MEM_START_ADDR, DLL_DPMI_OWNER_ADDR, DLL_DTA_ADDR, DLL_EXC_CTX_ADDR,
-    DLL_EXC_RET_V09_OFF, DLL_EXC_RET_V10_OFF, DLL_EXC_VECTORS_ADDR, DLL_HAS_EXEC_PARENT_ADDR,
-    DLL_INDOS_FLAG_ADDR, DLL_LAST_CHILD_STATUS_ADDR, DLL_LOL_ADDR, DLL_MOUSE_STATE_ADDR,
-    DLL_OEM_CODEPAGE_ADDR, DLL_PM_EXC_VECTORS_ADDR, DLL_PSP_CACHE_ADDR, DLL_PSP_CACHE_SLOTS,
-    DLL_RETF32_OFF as DPMI_RETF32_OFF, DLL_RM_EXC_VECTORS_ADDR, DLL_SP_ADDR, DLL_UMB_LINK_ADDR,
-    DLL_VERIFY_FLAG_ADDR, DPMI_ACTIVE_FRAME, DPMI_CLIENT_USE32, DPMI_FORCED_TF, DPMI_JMP_OFF,
-    DPMI_JMP_SEL, DPMI_RM_SP, DPMI_TOGGLE_STACK_TOP, FAST_FILE_MAP_BASE, FAST_FILE_MAX, FAST_FILE_TABLE,
-    HOST_STACK_PM16_SEL, HOST_STACK_PM32_SEL, LOW_MEM_SEL, MAX_CALLBACKS,
-    ROM_BOOT_ENTER_16_OFF, ROM_CB_BASE_OFF, ROM_CB_RET_16_OFF, ROM_CB_STRIDE,
-    ROM_CTRL_PMDOS_INT10_OFF, ROM_FROM_DLL_16_OFF, ROM_IPX_ESR_IRET_OFF, ROM_IPX_ESR_RETF_OFF,
-    ROM_RAW_PM_TO_RM_OFF, ROM_RAW_RM_TO_PM_OFF,
+    DLL_CB_RET_OFF, DLL_CHAIN_INT21_OFF, DLL_EXC_RET_V09_OFF, DLL_EXC_RET_V10_OFF,
+    DLL_MOUSE_STATE_ADDR, DLL_PSP_CACHE_SLOTS, DLL_RETF32_OFF as DPMI_RETF32_OFF,
+    DPMI_ACTIVE_FRAME, DPMI_CLIENT_USE32, DPMI_FORCED_TF, DPMI_JMP_OFF, DPMI_JMP_SEL, DPMI_RM_SP,
+    DPMI_TOGGLE_STACK_TOP, FAST_FILE_MAP_BASE, FAST_FILE_MAX, HOST_STACK_PM16_SEL,
+    HOST_STACK_PM32_SEL, LOW_MEM_SEL, MAX_CALLBACKS, ROM_BOOT_ENTER_16_OFF, ROM_CB_BASE_OFF,
+    ROM_CB_RET_16_OFF, ROM_CB_STRIDE, ROM_CTRL_PMDOS_INT10_OFF, ROM_FROM_DLL_16_OFF,
+    ROM_IPX_ESR_IRET_OFF, ROM_IPX_ESR_RETF_OFF, ROM_RAW_PM_TO_RM_OFF, ROM_RAW_RM_TO_PM_OFF,
     ROM_RETF16_OFF, ROM_RM_CALL_16_OFF, ROM_SEG, ROM_SEL, ROM_VEC_OFF, ROM_VM86_DPMI_ENTER_OFF,
     ROM_VM86_XMS_OFF, SharedMouseState, USER_CS, USER_DS, USER_INT_SEL,
 };
+
+static mut LDT_SHADOW: [u64; 8192] = [0; 8192];
+static mut LDT_ALLOC: [u32; 256] = [0; 256];
+static mut CB_DEPTH: u32 = 0;
+static mut CB_STACK: [(u32, u16); 8] = [(0, 0); 8];
+static mut VERIFY_FLAG: u8 = 0;
+static mut UMB_LINK: u16 = 0;
 
 pub(crate) struct FlatMcbMem;
 
@@ -517,7 +518,7 @@ unsafe extern "C" fn dos_boot_entry_32() {
         "push {rom_sel}",
         "push {boot_enter}",
         "retf",
-        dll_sp = const DLL_SP_ADDR,
+        dll_sp = sym crate::irq::DOS_DATA,
         boot_load = sym loader::boot_load,
         low_mem_sel = const LOW_MEM_SEL,
         toggle_top = const DPMI_TOGGLE_STACK_TOP,
@@ -712,7 +713,7 @@ unsafe extern "C" fn dpmi_rust_entry() {
         ".word {user_cs}",
         user_ds = const USER_DS,
         user_cs = const USER_CS,
-        dll_sp = const DLL_SP_ADDR,
+        dll_sp = sym crate::irq::DOS_DATA,
         rust_flat = sym dpmi_rust_flat,
     );
 }
@@ -816,7 +817,7 @@ unsafe extern "C" fn dpmi_chain_common() {
         ".word {user_cs}",
         user_ds = const USER_DS,
         user_cs = const USER_CS,
-        dll_sp = const DLL_SP_ADDR,
+        dll_sp = sym crate::irq::DOS_DATA,
         chain_flat = sym dpmi_chain_flat,
     );
 }
@@ -886,7 +887,7 @@ unsafe extern "C" fn dpmi_rust_flat() {
         ".long {int31_fb} - 0xBF000000",
         ".word {user_int_sel}",
         "4:",
-        "cmp byte ptr [{win16_mode}], 0",
+        "cmp byte ptr [{dll_sp} + {win16_off}], 0",
         "jne 41f",
         ".byte 0xEA",
         ".long {vec_fb} - 0xBF000000",
@@ -902,8 +903,8 @@ unsafe extern "C" fn dpmi_rust_flat() {
         "push {rm_call_16}",
         "retf",
         dispatch = sym dpmi_dispatch,
-        dll_sp = const DLL_SP_ADDR,
-        win16_mode = const dos_abi::DLL_WIN16_MODE_ADDR,
+        dll_sp = sym crate::irq::DOS_DATA,
+        win16_off = const core::mem::offset_of!(dos_abi::DosDllData, win16_mode),
         int31_fb = sym dpmi_int31_fallback,
         vec_fb = sym dpmi_vec_fallback_pop,
         user_int_sel = const USER_INT_SEL,
@@ -972,7 +973,7 @@ unsafe extern "C" fn dpmi_chain_flat() {
         "push {rm_call_16}",
         "retf",
         chain_dispatch = sym dpmi_chain_dispatch,
-        dll_sp = const DLL_SP_ADDR,
+        dll_sp = sym crate::irq::DOS_DATA,
         chain_fb = sym dpmi_chain_fallback_pop,
         user_int_sel = const USER_INT_SEL,
         low_mem_sel = const LOW_MEM_SEL,
@@ -1055,7 +1056,7 @@ unsafe extern "C" fn dpmi_rm_call_done_32() {
         "add esp, 4",
         ".byte 0x66, 0xCF",
         user_ds = const USER_DS,
-        dll_sp = const DLL_SP_ADDR,
+        dll_sp = sym crate::irq::DOS_DATA,
         finish = sym dpmi_rm_call_finish,
     );
 }
@@ -1121,7 +1122,7 @@ unsafe extern "C" fn dos_vm86_32() {
         "pop eax",
         "clc",
         "retf",
-        dll_sp = const DLL_SP_ADDR,
+        dll_sp = sym crate::irq::DOS_DATA,
         dispatch = sym dos_vm86_dispatch,
         low_mem_sel = const LOW_MEM_SEL,
         toggle_top = const DPMI_TOGGLE_STACK_TOP,
@@ -1160,7 +1161,7 @@ extern "C" fn dos_cb_prepare(rm_ss: u32, rm_sp: u32, out: &mut CbLaunch) {
     let rm_flags = unsafe { flat_read_u16(base + 44) };
     let orig_sp = (rm_sp as u16).wrapping_add(46);
 
-    let slot = DLL_CB_TABLE_ADDR + (cb_idx as u32) * 16;
+    let slot = (dos_data().cb_table.as_ptr() as u32) + (cb_idx as u32) * 16;
     let pm_eip = unsafe { flat_read_u32(slot) };
     let rm_struct_off = unsafe { flat_read_u32(slot + 4) };
     let pm_cs = unsafe { flat_read_u16(slot + 8) };
@@ -1184,12 +1185,10 @@ extern "C" fn dos_cb_prepare(rm_ss: u32, rm_sp: u32, out: &mut CbLaunch) {
     rmcs[48..50].copy_from_slice(&(rm_ss as u16).to_le_bytes());
     unsafe { copy_flat_to_sel(rmcs.as_ptr() as u32, rm_struct_sel, rm_struct_off, 50) };
 
-    let depth = unsafe { flat_read_u32(DLL_CB_DEPTH_ADDR) }.min(7);
-    let stk = DLL_CB_STACK_ADDR + depth * 8;
+    let depth = unsafe { core::ptr::read(core::ptr::addr_of!(CB_DEPTH)) }.min(7);
     unsafe {
-        flat_write_u32(stk, rm_struct_off);
-        flat_write_u16(stk + 4, rm_struct_sel);
-        flat_write_u32(DLL_CB_DEPTH_ADDR, depth + 1);
+        (*core::ptr::addr_of_mut!(CB_STACK))[depth as usize] = (rm_struct_off, rm_struct_sel);
+        core::ptr::write(core::ptr::addr_of_mut!(CB_DEPTH), depth + 1);
     }
 
     let use32 = unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
@@ -1205,11 +1204,9 @@ extern "C" fn dos_cb_prepare(rm_ss: u32, rm_sp: u32, out: &mut CbLaunch) {
 
 #[unsafe(no_mangle)]
 extern "C" fn dos_cb_finish() -> u32 {
-    let depth = unsafe { flat_read_u32(DLL_CB_DEPTH_ADDR) }.saturating_sub(1);
-    unsafe { flat_write_u32(DLL_CB_DEPTH_ADDR, depth) };
-    let stk = DLL_CB_STACK_ADDR + depth * 8;
-    let rm_struct_off = unsafe { flat_read_u32(stk) };
-    let rm_struct_sel = unsafe { flat_read_u16(stk + 4) };
+    let depth = unsafe { core::ptr::read(core::ptr::addr_of!(CB_DEPTH)) }.saturating_sub(1);
+    unsafe { core::ptr::write(core::ptr::addr_of_mut!(CB_DEPTH), depth) };
+    let (rm_struct_off, rm_struct_sel) = unsafe { (*core::ptr::addr_of!(CB_STACK))[depth as usize] };
 
     // Place the 50-byte updated RmCallStruct below the current `dpmi_rm_sp`
     // in LowMem's `rm_stack` (always < 64 KiB, reachable with DS=0 in VM86).
@@ -1268,7 +1265,7 @@ unsafe extern "C" fn dos_cb_entry_32() {
         "mov gs, ax",
         "xor ebp, ebp",
         "retf",
-        dll_sp = const DLL_SP_ADDR,
+        dll_sp = sym crate::irq::DOS_DATA,
         prepare = sym dos_cb_prepare,
         user_int_sel = const USER_INT_SEL,
         cb_ret_off = const DLL_CB_RET_OFF,
@@ -1299,7 +1296,7 @@ unsafe extern "C" fn dos_cb_ret_32() {
         "push {rm_cb_ret}",
         "retf",
         user_ds = const USER_DS,
-        dll_sp = const DLL_SP_ADDR,
+        dll_sp = sym crate::irq::DOS_DATA,
         finish = sym dos_cb_finish,
         low_mem_sel = const LOW_MEM_SEL,
         toggle_top = const DPMI_TOGGLE_STACK_TOP,
@@ -1315,7 +1312,7 @@ unsafe extern "C" fn dos_cb_ret_32() {
 /// at `RetF32`/`RetF16` and all GPRs preserved.
 #[unsafe(no_mangle)]
 extern "C" fn dos_exc_build_frame() {
-    let ctx = DLL_EXC_CTX_ADDR;
+    let ctx = exc_ctx_addr();
     let handler_off = unsafe { flat_read_u32(ctx + 0x00) };
     let handler_sel = unsafe { flat_read_u32(ctx + 0x04) };
     let err_code = unsafe { flat_read_u32(ctx + 0x08) };
@@ -1409,7 +1406,7 @@ extern "C" fn dos_exc_build_frame() {
 /// for `SYS_SIGRETURN`.
 #[unsafe(no_mangle)]
 extern "C" fn dos_exc_parse_return(live_ss: u32, live_esp: u32) {
-    let ctx = DLL_EXC_CTX_ADDR;
+    let ctx = exc_ctx_addr();
     let via_v10 = unsafe { flat_read_u32(ctx + 0x3C) } != 0;
     let use32 = unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
     let ss = (live_ss & 0xFFFF) as u16;
@@ -1474,7 +1471,7 @@ unsafe extern "C" fn dos_exc_entry_32() {
         "mov ds, word ptr [{exc_ctx} + 0x56]",
         "retf",
         build = sym dos_exc_build_frame,
-        exc_ctx = const DLL_EXC_CTX_ADDR,
+        exc_ctx = sym crate::irq::EXC_CTX_DATA,
     );
 }
 
@@ -1489,7 +1486,7 @@ unsafe extern "C" fn dos_exc_ret_v09_32() {
         "mov dword ptr [{exc_ctx} + 0x3C], 0",
         "jmp {common}",
         user_ds = const USER_DS,
-        exc_ctx = const DLL_EXC_CTX_ADDR,
+        exc_ctx = sym crate::irq::EXC_CTX_DATA,
         common = sym dos_exc_ret_common,
     );
 }
@@ -1505,7 +1502,7 @@ unsafe extern "C" fn dos_exc_ret_v10_32() {
         "mov dword ptr [{exc_ctx} + 0x3C], 1",
         "jmp {common}",
         user_ds = const USER_DS,
-        exc_ctx = const DLL_EXC_CTX_ADDR,
+        exc_ctx = sym crate::irq::EXC_CTX_DATA,
         common = sym dos_exc_ret_common,
     );
 }
@@ -1542,8 +1539,8 @@ unsafe extern "C" fn dos_exc_ret_common() {
         "mov eax, {sys_sigreturn}",
         "int3",
         user_ds = const USER_DS,
-        exc_ctx = const DLL_EXC_CTX_ADDR,
-        dll_sp = const DLL_SP_ADDR,
+        exc_ctx = sym crate::irq::EXC_CTX_DATA,
+        dll_sp = sym crate::irq::DOS_DATA,
         parse = sym dos_exc_parse_return,
         sys_sigreturn = const SYS_SIGRETURN,
     );
@@ -1696,7 +1693,7 @@ fn handle_int2f(
             true
         }
         0x1501 => {
-            let header = unsafe { flat_read_u32(DLL_CDROM_HEADER_ADDR) };
+            let header = dos_data().cdrom_header;
             let far_ptr = ((header >> 4) << 16) | (header & 0xF);
             let mut rec = [0u8; 5];
             rec[0] = 0;
@@ -1798,7 +1795,7 @@ fn unmap_fast_file_slot(h: u32, sync_pos: bool) {
     if h < 3 || h >= FAST_FILE_MAX {
         return;
     }
-    let slot = FAST_FILE_TABLE + h * 16;
+    let slot = (dos_data().fast_file_table.as_mut_ptr() as u32) + h * 16;
     let f = unsafe { flat_read_u32(slot + 12) };
     if f & 1 == 0 {
         return;
@@ -1822,7 +1819,7 @@ fn unmap_fast_file_slot(h: u32, sync_pos: bool) {
 
 #[inline]
 pub(crate) fn psp_set_jft(idx: u32, val: u8) -> bool {
-    let psp_seg = unsafe { flat_read_u16(DLL_CURRENT_PSP_ADDR) } as u32;
+    let psp_seg = dos_data().current_psp as u32;
     let base = psp_seg << 4;
     let max_files = unsafe { flat_read_u16(base + 0x32) } as u32;
     if idx >= max_files {
@@ -1837,7 +1834,7 @@ pub(crate) fn psp_set_jft(idx: u32, val: u8) -> bool {
 
 #[inline]
 fn sft_clear_entry(handle: u32) {
-    let lol = unsafe { flat_read_u32(DLL_LOL_ADDR) };
+    let lol = dos_data().lol;
     let sft_off = unsafe { flat_read_u16(lol + 4) } as u32;
     let sft_seg = unsafe { flat_read_u16(lol + 6) } as u32;
     let sft_addr = (sft_seg << 4) + sft_off;
@@ -2075,12 +2072,12 @@ fn handle_dos_int21(
                 };
                 desc_base(desc).wrapping_add(off)
             };
-            unsafe { flat_write_u32(DLL_DTA_ADDR, dta) };
+            dos_data().dta = dta;
             true
         }
         // AH=2Fh: Get DTA address -> ES:(E)BX.
         0x2F => {
-            let dta = unsafe { flat_read_u32(DLL_DTA_ADDR) };
+            let dta = dos_data().dta;
             if dta == 0 {
                 return false;
             }
@@ -2124,13 +2121,13 @@ fn handle_dos_int21(
         },
         // AH=48h: Allocate conventional memory block (BX=paragraphs) -> AX=seg.
         0x48 => {
-            let lol = unsafe { flat_read_u32(DLL_LOL_ADDR) };
+            let lol = dos_data().lol;
             let first_mcb = unsafe { flat_read_u16(lol.wrapping_sub(2)) };
             if first_mcb == 0 || first_mcb >= dos_abi::mcb::CONV_MEM_TOP {
                 return false;
             }
-            let owner = unsafe { flat_read_u16(DLL_CURRENT_PSP_ADDR) };
-            let strategy = unsafe { flat_read_u16(DLL_ALLOC_STRATEGY_ADDR) };
+            let owner = dos_data().current_psp;
+            let strategy = dos_data().alloc_strategy;
             let mut mem = FlatMcbMem;
             match dos_abi::mcb::alloc(&mut mem, first_mcb, owner, (*ebx & 0xFFFF) as u16, strategy) {
                 Ok(seg) => {
@@ -2147,7 +2144,7 @@ fn handle_dos_int21(
         }
         // AH=49h: Free conventional memory block (ES=segment).
         0x49 => {
-            let lol = unsafe { flat_read_u32(DLL_LOL_ADDR) };
+            let lol = dos_data().lol;
             let first_mcb = unsafe { flat_read_u16(lol.wrapping_sub(2)) };
             if first_mcb == 0 || first_mcb >= dos_abi::mcb::CONV_MEM_TOP {
                 return false;
@@ -2164,7 +2161,7 @@ fn handle_dos_int21(
         }
         // AH=4Ah: Resize conventional memory block (ES=segment, BX=new paras).
         0x4A => {
-            let lol = unsafe { flat_read_u32(DLL_LOL_ADDR) };
+            let lol = dos_data().lol;
             let first_mcb = unsafe { flat_read_u16(lol.wrapping_sub(2)) };
             if first_mcb == 0 || first_mcb >= dos_abi::mcb::CONV_MEM_TOP {
                 return false;
@@ -2183,24 +2180,24 @@ fn handle_dos_int21(
         // AH=58h: Get/Set allocation strategy & UMB link state.
         0x58 => match (*eax & 0xFF) as u8 {
             0x00 => {
-                let s = unsafe { flat_read_u16(DLL_ALLOC_STRATEGY_ADDR) } as u32;
+                let s = dos_data().alloc_strategy as u32;
                 *eax = (*eax & !0xFFFF) | s;
                 *flags &= !EFLAGS_CF;
                 true
             }
             0x01 => {
-                unsafe { flat_write_u16(DLL_ALLOC_STRATEGY_ADDR, (*ebx & 0xFFFF) as u16) };
+                dos_data().alloc_strategy = (*ebx & 0xFFFF) as u16;
                 *flags &= !EFLAGS_CF;
                 true
             }
             0x02 => {
-                let u = unsafe { flat_read_u16(DLL_UMB_LINK_ADDR) } as u32;
+                let u = unsafe { core::ptr::read(core::ptr::addr_of!(UMB_LINK)) } as u32;
                 *eax = (*eax & !0xFFFF) | u;
                 *flags &= !EFLAGS_CF;
                 true
             }
             0x03 => {
-                unsafe { flat_write_u16(DLL_UMB_LINK_ADDR, (*ebx & 0xFFFF) as u16) };
+                unsafe { core::ptr::write(core::ptr::addr_of_mut!(UMB_LINK), (*ebx & 0xFFFF) as u16) };
                 *flags &= !EFLAGS_CF;
                 true
             }
@@ -2212,7 +2209,7 @@ fn handle_dos_int21(
         },
         // AH=52h: Get List of Lists -> ES:BX.
         0x52 => {
-            let lol = unsafe { flat_read_u32(DLL_LOL_ADDR) };
+            let lol = dos_data().lol;
             if is_vm86 {
                 *es = (lol >> 4) as u16;
                 *ebx = (*ebx & !0xFFFF) | (lol & 0x0F);
@@ -2226,7 +2223,7 @@ fn handle_dos_int21(
         // AH=5Dh AL=06h: Get Swappable Data Area -> DS:SI, CX=DX=256.
         0x5D => match (*eax & 0xFF) as u8 {
             0x06 => {
-                let syspsp = unsafe { flat_read_u32(DLL_INDOS_FLAG_ADDR) }.wrapping_sub(0xFE);
+                let syspsp = dos_data().indos_flag.wrapping_sub(0xFE);
                 if is_vm86 {
                     *ds = (syspsp >> 4) as u16;
                     *esi &= !0xFFFF;
@@ -2265,7 +2262,7 @@ fn handle_dos_int21(
         }
         // AH=2Ch: Get system time -> CH=hour, CL=min, DH=sec, DL=centis (0 traps in DOS!).
         0x2C => {
-            let (hour, min, sec, centis) = if unsafe { flat_read_u8(dos_abi::DLL_WIN16_MODE_ADDR) } != 0 {
+            let (hour, min, sec, centis) = if dos_data().win16_mode != 0 {
                 let mut ts = [0u32; 2];
                 let _ = os_syscall3(SYS_CLOCK_GETTIME, 0, ts.as_mut_ptr() as u32, 0);
                 let day_secs = ts[0] % 86_400;
@@ -2415,7 +2412,7 @@ fn handle_dos_int21(
                 return true;
             }
             if h >= 3 && h < FAST_FILE_MAX {
-                let slot = FAST_FILE_TABLE + h * 16;
+                let slot = (dos_data().fast_file_table.as_mut_ptr() as u32) + h * 16;
                 let f = unsafe { flat_read_u32(slot + 12) };
                 if f & 1 != 0 {
                     let base_va = unsafe { flat_read_u32(slot) };
@@ -2529,7 +2526,7 @@ fn handle_dos_int21(
                 return true;
             }
             if h >= 3 && h < FAST_FILE_MAX {
-                let slot = FAST_FILE_TABLE + h * 16;
+                let slot = (dos_data().fast_file_table.as_mut_ptr() as u32) + h * 16;
                 if unsafe { flat_read_u32(slot + 12) } & 1 != 0 {
                     *eax = (*eax & !0xFFFF) | 5; // access denied (read-only)
                     *flags |= EFLAGS_CF;
@@ -2615,7 +2612,7 @@ fn handle_dos_int21(
             }
             let off = (((*ecx & 0xFFFF) << 16) | (*edx & 0xFFFF)) as i32;
             if h >= 3 && h < FAST_FILE_MAX {
-                let slot = FAST_FILE_TABLE + h * 16;
+                let slot = (dos_data().fast_file_table.as_mut_ptr() as u32) + h * 16;
                 let f = unsafe { flat_read_u32(slot + 12) };
                 if f & 1 != 0 {
                     let size = unsafe { flat_read_u32(slot + 4) };
@@ -2738,7 +2735,7 @@ fn handle_dos_int21(
                 return true;
             }
             if dst != src {
-                let psp_seg = unsafe { flat_read_u16(DLL_CURRENT_PSP_ADDR) } as u32;
+                let psp_seg = dos_data().current_psp as u32;
                 let max_files = unsafe { flat_read_u16((psp_seg << 4) + 0x32) } as u32;
                 if dst >= max_files {
                     *eax = (*eax & !0xFFFF) | 6;
@@ -2765,11 +2762,11 @@ fn handle_dos_int21(
         // via `SYS_EXIT`; nested `AH=4Bh` EXEC or `AH=55h` child PSPs fall back
         // to the kernel to restore the parent context.
         0x00 | 0x4C | 0x31 => {
-            if unsafe { flat_read_u8(DLL_HAS_EXEC_PARENT_ADDR) } != 0 {
+            if dos_data().has_exec_parent != 0 {
                 return false;
             }
             if is_vm86 {
-                let child_seg = unsafe { flat_read_u16(DLL_CURRENT_PSP_ADDR) };
+                let child_seg = dos_data().current_psp;
                 let child_base = (child_seg as u32) << 4;
                 let int20 = unsafe { flat_read_u16(child_base) };
                 let parent_psp = unsafe { flat_read_u16(child_base + 0x16) };
@@ -2793,7 +2790,7 @@ fn handle_dos_int21(
         }
         // AH=4Dh: Get return code of last child process (0 traps!).
         0x4D => {
-            let status = unsafe { flat_read_u16(DLL_LAST_CHILD_STATUS_ADDR) };
+            let status = dos_data().last_child_status;
             *eax = (*eax & !0xFFFF) | status as u32;
             *flags &= !EFLAGS_CF;
             true
@@ -2808,11 +2805,11 @@ fn handle_dos_int21(
             let al = (*eax & 0xFF) as u8;
             let requested = if al == 0xFF { (*ebx & 0xFFFF) as u16 } else { al as u16 };
             let country = if requested == 0 {
-                unsafe { flat_read_u16(DLL_COUNTRY_ID_ADDR) }
+                dos_data().country_id
             } else {
                 requested
             };
-            let cp = unsafe { flat_read_u16(DLL_CODEPAGE_ADDR) };
+            let cp = dos_data().codepage;
             let (date_order, currency, thousands, decimal, date_sep, curr_fmt, time24, list_sep): (
                 u16, &[u8], u8, u8, u8, u8, u8, u8,
             ) = match country {
@@ -2840,7 +2837,7 @@ fn handle_dos_int21(
             data[15] = curr_fmt;
             data[16] = 2;
             data[17] = time24;
-            let upcase = unsafe { flat_read_u32(DLL_COUNTRY_UPCASE_PTR_ADDR) };
+            let upcase = dos_data().country_upcase_ptr;
             data[18..22].copy_from_slice(&upcase.to_le_bytes());
             data[22] = list_sep;
             if is_vm86 {
@@ -2866,7 +2863,7 @@ fn handle_dos_int21(
             let bx = (*ebx & 0xFFFF) as u16;
             let mut seg = bx;
             if !is_vm86 {
-                if unsafe { flat_read_u8(dos_abi::DLL_WIN16_MODE_ADDR) } != 0 {
+                if dos_data().win16_mode != 0 {
                     if bx & 7 == 7 {
                         if let Some(d) = ldt_read_idx((bx >> 3) as u32) {
                             let base = desc_base(d);
@@ -2882,7 +2879,7 @@ fn handle_dos_int21(
                     }
                 } else {
                     for i in 0..DLL_PSP_CACHE_SLOTS {
-                        let addr = DLL_PSP_CACHE_ADDR + (i as u32) * 4;
+                        let addr = (dos_data().psp_cache.as_ptr() as u32) + (i as u32) * 4;
                         let s = unsafe { flat_read_u16(addr) };
                         let sel = unsafe { flat_read_u16(addr + 2) };
                         if sel != 0 && sel == bx {
@@ -2892,20 +2889,20 @@ fn handle_dos_int21(
                     }
                 }
             }
-            unsafe { flat_write_u16(DLL_CURRENT_PSP_ADDR, seg) };
+            dos_data().current_psp = seg;
             *flags &= !EFLAGS_CF;
             true
         }
         // AH=51h / AH=62h: Get current PSP (VM86: 0 traps; PM: Ring-3 psp_cache / LDT).
         0x51 | 0x62 => {
-            let psp_seg = unsafe { flat_read_u16(DLL_CURRENT_PSP_ADDR) };
+            let psp_seg = dos_data().current_psp;
             let out: u16 = if is_vm86 {
                 psp_seg
             } else {
                 let mut found = 0u16;
                 let mut free_slot: Option<u32> = None;
                 for i in 0..DLL_PSP_CACHE_SLOTS {
-                    let addr = DLL_PSP_CACHE_ADDR + (i as u32) * 4;
+                    let addr = (dos_data().psp_cache.as_ptr() as u32) + (i as u32) * 4;
                     let s = unsafe { flat_read_u16(addr) };
                     let sel = unsafe { flat_read_u16(addr + 2) };
                     if sel != 0 && s == psp_seg {
@@ -2916,7 +2913,7 @@ fn handle_dos_int21(
                         free_slot = Some(addr);
                     }
                 }
-                if found == 0 && unsafe { flat_read_u8(dos_abi::DLL_WIN16_MODE_ADDR) } != 0 {
+                if found == 0 && dos_data().win16_mode != 0 {
                     let target_base = (psp_seg as u32) << 4;
                     for idx in 1..256u32 {
                         if let Some(d) = ldt_read_idx(idx) {
@@ -2952,8 +2949,8 @@ fn handle_dos_int21(
         // AH=66h AL=01h: Get global code page (0 traps!). AL=02h falls back to kernel for font swap.
         0x66 => {
             if (*eax & 0xFF) == 0x01 {
-                *ebx = (*ebx & !0xFFFF) | unsafe { flat_read_u16(DLL_CODEPAGE_ADDR) } as u32;
-                *edx = (*edx & !0xFFFF) | unsafe { flat_read_u16(DLL_OEM_CODEPAGE_ADDR) } as u32;
+                *ebx = (*ebx & !0xFFFF) | dos_data().codepage as u32;
+                *edx = (*edx & !0xFFFF) | dos_data().oem_codepage as u32;
                 *flags &= !EFLAGS_CF;
                 true
             } else {
@@ -2964,9 +2961,9 @@ fn handle_dos_int21(
         0x55 => {
             let child = (*edx & 0xFFFF) as u16;
             let top = (*esi & 0xFFFF) as u16;
-            let parent_seg = unsafe { flat_read_u16(DLL_CURRENT_PSP_ADDR) };
+            let parent_seg = dos_data().current_psp;
             let parent_base = (parent_seg as u32) << 4;
-            let lol = unsafe { flat_read_u32(DLL_LOL_ADDR) };
+            let lol = dos_data().lol;
             let head = unsafe { flat_read_u16(lol.wrapping_sub(2)) };
             let mem = FlatMcbMem;
             let is_psp = unsafe {
@@ -3013,7 +3010,7 @@ fn handle_dos_int21(
                         flat_write_u8(child_base + fcb_off + k, b' ');
                     }
                 }
-                flat_write_u16(DLL_CURRENT_PSP_ADDR, child);
+                dos_data().current_psp = child;
             }
             *flags &= !EFLAGS_CF;
             true
@@ -3070,7 +3067,7 @@ fn handle_dos_int21(
                 *flags |= EFLAGS_CF;
                 return true;
             }
-            let psp_seg = unsafe { flat_read_u16(DLL_CURRENT_PSP_ADDR) };
+            let psp_seg = dos_data().current_psp;
             let psp_base = (psp_seg as u32) << 4;
             let old_count = unsafe { flat_read_u16(psp_base + 0x32) } as u32;
             let old_off = unsafe { flat_read_u16(psp_base + 0x34) } as u32;
@@ -3082,9 +3079,9 @@ fn handle_dos_int21(
                 Some(old_seg)
             };
             let paras = ((requested + 15) / 16) as u16;
-            let lol = unsafe { flat_read_u32(DLL_LOL_ADDR) };
+            let lol = dos_data().lol;
             let head = unsafe { flat_read_u16(lol.wrapping_sub(2)) };
-            let strategy = unsafe { flat_read_u16(DLL_ALLOC_STRATEGY_ADDR) };
+            let strategy = dos_data().alloc_strategy;
             let mut mem = FlatMcbMem;
             match dos_abi::mcb::alloc(&mut mem, head, psp_seg, paras, strategy) {
                 Ok(new_seg) => {
@@ -3157,12 +3154,12 @@ fn handle_dos_int21(
         }
         // AH=2Eh: Set verify flag (AL=0/1).
         0x2E => {
-            unsafe { flat_write_u8(DLL_VERIFY_FLAG_ADDR, (*eax & 1) as u8) };
+            unsafe { core::ptr::write(core::ptr::addr_of_mut!(VERIFY_FLAG), (*eax & 1) as u8) };
             true
         }
         // AH=54h: Get verify flag -> AL.
         0x54 => {
-            let v = unsafe { flat_read_u8(DLL_VERIFY_FLAG_ADDR) } as u32;
+            let v = unsafe { core::ptr::read(core::ptr::addr_of!(VERIFY_FLAG)) } as u32;
             *eax = (*eax & !0xFF) | v;
             true
         }
@@ -3188,7 +3185,7 @@ fn handle_dos_int21(
         },
         // AH=34h: Get INDOS flag pointer -> ES:BX.
         0x34 => {
-            let indos = unsafe { flat_read_u32(DLL_INDOS_FLAG_ADDR) };
+            let indos = dos_data().indos_flag;
             if is_vm86 {
                 let psp_base = indos.wrapping_sub(0xFE);
                 *es = (psp_base >> 4) as u16;
@@ -3240,7 +3237,7 @@ fn handle_dos_int21(
         _ => {
             let handled = dfs::handle_int21_dfs(is_vm86, use32, eax, ebx, ecx, edx, esi, edi, ds, es, flags);
             if handled && (*flags & EFLAGS_CF) != 0 {
-                unsafe { flat_write_u16(dos_abi::DLL_LAST_ERROR_ADDR, (*eax & 0xFFFF) as u16) };
+                dos_data().last_error = (*eax & 0xFFFF) as u16;
             }
             handled
         }
@@ -3275,13 +3272,14 @@ fn dos_dpmi_enter(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32) -> u32 {
     let real_ss = (rm_ss & 0xFFFF) as u16;
     let real_sp = (rm_sp as u16).wrapping_add(48);
     let rm_ds = frame.ds;
-    let rm_psp = unsafe { flat_read_u16(DLL_CURRENT_PSP_ADDR) };
+    let rm_psp = dos_data().current_psp;
 
     let (owner, mem_start) = extmem::alloc_dpmi_owner();
+    let d = dos_data();
+    d.dpmi_active = 1;
+    d.dpmi_owner = owner;
+    d.dpmi_mem_start = mem_start;
     unsafe {
-        flat_write_u8(DLL_DPMI_ACTIVE_ADDR, 1);
-        flat_write_u32(DLL_DPMI_OWNER_ADDR, owner);
-        flat_write_u32(DLL_DPMI_MEM_START_ADDR, mem_start);
         flat_write_u8(DPMI_CLIENT_USE32, u8::from(use32));
     }
 
@@ -3293,12 +3291,13 @@ fn dos_dpmi_enter(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32) -> u32 {
     let _ = ldt_write_idx(CLIENT_SS_LDT_IDX, make_desc_ex((real_ss as u32) << 4, 0xFFFF, 0xF2, use32));
 
     // Seed Ring-3 PSP cache with (rm_psp, PSP_SEL).
+    let psp_cache = dos_data().psp_cache.as_mut_ptr() as u32;
     for i in 0..DLL_PSP_CACHE_SLOTS {
-        unsafe { flat_write_u32(DLL_PSP_CACHE_ADDR + (i as u32) * 4, 0) };
+        unsafe { flat_write_u32(psp_cache + (i as u32) * 4, 0) };
     }
     unsafe {
-        flat_write_u16(DLL_PSP_CACHE_ADDR, rm_psp);
-        flat_write_u16(DLL_PSP_CACHE_ADDR + 2, PSP_SEL);
+        flat_write_u16(psp_cache, rm_psp);
+        flat_write_u16(psp_cache + 2, PSP_SEL);
     }
 
     // One-shot DPMI 4.1 conversion of PSP[0x2C] env segment -> LDT selector.
@@ -3521,7 +3520,7 @@ extern "C" fn dos_vm86_dispatch(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32)
         // Save the caller's SS:SP (pointing at the INT 21h IRET frame) in
         // PSP[0x2E], matching DOS and kernel `rm_vector_dispatch` so a child
         // PSP created via AH=55h can return through its parent's saved frame.
-        let psp_seg = unsafe { flat_read_u16(DLL_CURRENT_PSP_ADDR) };
+        let psp_seg = dos_data().current_psp;
         if psp_seg != 0 {
             let psp_base = (psp_seg as u32) << 4;
             if unsafe { flat_read_u16(psp_base) } == 0x20CD {
@@ -3591,7 +3590,7 @@ extern "C" fn dpmi_dispatch(
     if vec == 0x31 {
         return dpmi_int31(frame, client_ss as u16, raw_esp);
     }
-    let win16 = unsafe { flat_read_u8(dos_abi::DLL_WIN16_MODE_ADDR) } != 0;
+    let win16 = dos_data().win16_mode != 0;
     if vec == 0x21 {
         let sel = unsafe { flat_read_u16(crate::irq::pm_vectors_addr() + 0x21 * 8 + 4) };
         if win16 || sel == USER_INT_SEL {
@@ -3748,7 +3747,7 @@ extern "C" fn dpmi_rm_call_finish(frame_sp: u32, dll_frame: u32) -> u64 {
         // Restore the pristine 56-byte TrapFrame onto the client stack (in case
         // the real-mode call used the client's own stack and overwrote below SP).
         copy_flat_to_sel(dll_frame, saved_pm_ss, masked_sp, 56);
-        flat_write_u32(DLL_SP_ADDR, dll_frame + 68);
+        dos_data().sp = dll_frame + 68;
         flat_write_u16(DPMI_RM_SP, old_rm_sp);
         flat_write_u16(DPMI_ACTIVE_FRAME, prev_active);
     }
@@ -3921,22 +3920,19 @@ fn ldt_shadow_sanitize(mut d: u64) -> u64 {
 
 #[inline]
 fn ldt_shadow_get(idx: u32) -> Option<Option<u64>> {
-    if idx >= 8192 || unsafe { flat_read_u8(dos_abi::DLL_WIN16_MODE_ADDR) } != 0 {
+    if idx >= 8192 || dos_data().win16_mode != 0 {
         return None;
     }
-    let word = (idx >> 5) * 4;
+    let word = (idx >> 5) as usize;
     let bit = 1u32 << (idx & 31);
-    let valid = unsafe { flat_read_u32(dos_abi::DLL_LDT_VALID_ADDR + word) };
-    if (valid & bit) == 0 {
+    if (dos_data().ldt_valid[word] & bit) == 0 {
         return None;
     }
-    let alloc = unsafe { flat_read_u32(dos_abi::DLL_LDT_ALLOC_ADDR + word) };
+    let alloc = unsafe { (*core::ptr::addr_of!(LDT_ALLOC))[word] };
     if (alloc & bit) == 0 {
         return Some(None);
     }
-    let lo = unsafe { flat_read_u32(dos_abi::DLL_LDT_SHADOW_ADDR + idx * 8) } as u64;
-    let hi = unsafe { flat_read_u32(dos_abi::DLL_LDT_SHADOW_ADDR + idx * 8 + 4) } as u64;
-    Some(Some(lo | (hi << 32)))
+    Some(Some(unsafe { (*core::ptr::addr_of!(LDT_SHADOW))[idx as usize] }))
 }
 
 #[inline]
@@ -3944,22 +3940,20 @@ fn ldt_shadow_set(idx: u32, desc: Option<u64>) {
     if idx >= 8192 {
         return;
     }
-    let word = (idx >> 5) * 4;
+    let word = (idx >> 5) as usize;
     let bit = 1u32 << (idx & 31);
+    dos_data().ldt_valid[word] |= bit;
     unsafe {
-        let valid = flat_read_u32(dos_abi::DLL_LDT_VALID_ADDR + word);
-        flat_write_u32(dos_abi::DLL_LDT_VALID_ADDR + word, valid | bit);
-        let alloc = flat_read_u32(dos_abi::DLL_LDT_ALLOC_ADDR + word);
+        let alloc = &mut (*core::ptr::addr_of_mut!(LDT_ALLOC))[word];
+        let shadow = &mut (*core::ptr::addr_of_mut!(LDT_SHADOW))[idx as usize];
         match desc {
             Some(d) => {
-                flat_write_u32(dos_abi::DLL_LDT_ALLOC_ADDR + word, alloc | bit);
-                flat_write_u32(dos_abi::DLL_LDT_SHADOW_ADDR + idx * 8, d as u32);
-                flat_write_u32(dos_abi::DLL_LDT_SHADOW_ADDR + idx * 8 + 4, (d >> 32) as u32);
+                *alloc |= bit;
+                *shadow = d;
             }
             None => {
-                flat_write_u32(dos_abi::DLL_LDT_ALLOC_ADDR + word, alloc & !bit);
-                flat_write_u32(dos_abi::DLL_LDT_SHADOW_ADDR + idx * 8, 0);
-                flat_write_u32(dos_abi::DLL_LDT_SHADOW_ADDR + idx * 8 + 4, 0);
+                *alloc &= !bit;
+                *shadow = 0;
             }
         }
     }
@@ -3972,7 +3966,7 @@ fn ldt_read_idx(idx: u32) -> Option<u64> {
     let mut desc = 0u64;
     let rc = os_syscall3(SYS_MODIFY_LDT, 0, idx, &mut desc as *mut u64 as u32);
     let res = if rc == 1 { Some(desc) } else { None };
-    if rc >= 0 && unsafe { flat_read_u8(dos_abi::DLL_WIN16_MODE_ADDR) } == 0 {
+    if rc >= 0 && dos_data().win16_mode == 0 {
         ldt_shadow_set(idx, res);
     }
     res
@@ -3993,7 +3987,7 @@ fn ldt_write_idx(idx: u32, desc: u64) -> bool {
         }
     }
     let ok = os_syscall3(SYS_MODIFY_LDT, 1, idx, &desc as *const u64 as u32) == 0;
-    if ok && unsafe { flat_read_u8(dos_abi::DLL_WIN16_MODE_ADDR) } == 0 {
+    if ok && dos_data().win16_mode == 0 {
         ldt_shadow_set(idx, target);
     }
     ok
@@ -4003,7 +3997,7 @@ fn ldt_alloc_range(count: u32, init_desc: u64) -> Option<u32> {
     let rc = os_syscall3(SYS_MODIFY_LDT, 2, count, &init_desc as *const u64 as u32);
     if rc >= 0 {
         let base_idx = rc as u32;
-        if unsafe { flat_read_u8(dos_abi::DLL_WIN16_MODE_ADDR) } == 0 {
+        if dos_data().win16_mode == 0 {
             let sd = ldt_shadow_sanitize(init_desc);
             for k in 0..count {
                 ldt_shadow_set(base_idx + k, Some(sd));
@@ -4019,7 +4013,7 @@ fn ldt_find_or_alloc_alias(base: u32) -> Option<u32> {
     let rc = os_syscall3(SYS_MODIFY_LDT, 3, base, 0xFFFF);
     if rc >= 0 {
         let idx = rc as u32;
-        if unsafe { flat_read_u8(dos_abi::DLL_WIN16_MODE_ADDR) } == 0 {
+        if dos_data().win16_mode == 0 {
             ldt_shadow_set(idx, Some(make_data_desc_ex(base, 0xFFFF, false)));
         }
         Some(idx)
@@ -4188,10 +4182,10 @@ fn dpmi_int31(frame: &mut TrapFrame, client_ss: u16, raw_esp: u32) -> u32 {
         }
         0x0100 => {
             let paras = (frame.ebx & 0xFFFF) as u16;
-            let lol = unsafe { flat_read_u32(DLL_LOL_ADDR) };
+            let lol = dos_data().lol;
             let head = unsafe { flat_read_u16(lol.wrapping_sub(2)) };
-            let owner = unsafe { flat_read_u16(DLL_CURRENT_PSP_ADDR) };
-            let strategy = unsafe { flat_read_u16(DLL_ALLOC_STRATEGY_ADDR) };
+            let owner = dos_data().current_psp;
+            let strategy = dos_data().alloc_strategy;
             let mut mem = FlatMcbMem;
             match dos_abi::mcb::alloc(&mut mem, head, owner, paras, strategy) {
                 Ok(seg) => {
@@ -4219,7 +4213,7 @@ fn dpmi_int31(frame: &mut TrapFrame, client_ss: u16, raw_esp: u32) -> u32 {
         0x0101 => {
             let sel = (frame.edx & 0xFFFF) as u16;
             let idx = (sel >> 3) as u32;
-            let lol = unsafe { flat_read_u32(DLL_LOL_ADDR) };
+            let lol = dos_data().lol;
             let head = unsafe { flat_read_u16(lol.wrapping_sub(2)) };
             let mut mem = FlatMcbMem;
             if let Some(desc) = ldt_read_idx(idx) {
@@ -4245,7 +4239,7 @@ fn dpmi_int31(frame: &mut TrapFrame, client_ss: u16, raw_esp: u32) -> u32 {
             let paras = (frame.ebx & 0xFFFF) as u16;
             let sel = (frame.edx & 0xFFFF) as u16;
             let idx = (sel >> 3) as u32;
-            let lol = unsafe { flat_read_u32(DLL_LOL_ADDR) };
+            let lol = dos_data().lol;
             let head = unsafe { flat_read_u16(lol.wrapping_sub(2)) };
             let mut mem = FlatMcbMem;
             if let Some(desc) = ldt_read_idx(idx) {
@@ -4289,9 +4283,9 @@ fn dpmi_int31(frame: &mut TrapFrame, client_ss: u16, raw_esp: u32) -> u32 {
             let exc = (frame.ebx & 0xFF) as u32;
             if exc < 32 {
                 let tbl = match ax {
-                    0x0202 => DLL_EXC_VECTORS_ADDR,
-                    0x0210 => DLL_PM_EXC_VECTORS_ADDR,
-                    _ => DLL_RM_EXC_VECTORS_ADDR,
+                    0x0202 => dos_data().exc_vectors.as_ptr() as u32,
+                    0x0210 => dos_data().pm_exc_vectors.as_ptr() as u32,
+                    _ => dos_data().rm_exc_vectors.as_ptr() as u32,
                 };
                 let off = unsafe { flat_read_u32(tbl + exc * 8) };
                 let sel = unsafe { flat_read_u16(tbl + exc * 8 + 4) };
@@ -4310,9 +4304,9 @@ fn dpmi_int31(frame: &mut TrapFrame, client_ss: u16, raw_esp: u32) -> u32 {
             let exc = (frame.ebx & 0xFF) as u32;
             if exc < 32 {
                 let tbl = match ax {
-                    0x0203 => DLL_EXC_VECTORS_ADDR,
-                    0x0212 => DLL_PM_EXC_VECTORS_ADDR,
-                    _ => DLL_RM_EXC_VECTORS_ADDR,
+                    0x0203 => dos_data().exc_vectors.as_mut_ptr() as u32,
+                    0x0212 => dos_data().pm_exc_vectors.as_mut_ptr() as u32,
+                    _ => dos_data().rm_exc_vectors.as_mut_ptr() as u32,
                 };
                 let use32 = unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
                 let off = if ax == 0x0203 && !use32 {
@@ -4401,14 +4395,14 @@ fn dpmi_int31(frame: &mut TrapFrame, client_ss: u16, raw_esp: u32) -> u32 {
             let use32 = unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
             let mut free_idx = None;
             for i in 0..MAX_CALLBACKS {
-                let slot = DLL_CB_TABLE_ADDR + (i as u32) * 16;
+                let slot = (dos_data().cb_table.as_mut_ptr() as u32) + (i as u32) * 16;
                 if unsafe { flat_read_u16(slot + 12) } == 0 {
                     free_idx = Some(i);
                     break;
                 }
             }
             if let Some(i) = free_idx {
-                let slot = DLL_CB_TABLE_ADDR + (i as u32) * 16;
+                let slot = (dos_data().cb_table.as_mut_ptr() as u32) + (i as u32) * 16;
                 let pm_off = if use32 { frame.esi } else { frame.esi & 0xFFFF };
                 let struct_off = if use32 { frame.edi } else { frame.edi & 0xFFFF };
                 unsafe {
@@ -4434,7 +4428,7 @@ fn dpmi_int31(frame: &mut TrapFrame, client_ss: u16, raw_esp: u32) -> u32 {
                 let delta = off - ROM_CB_BASE_OFF;
                 let idx = (delta / ROM_CB_STRIDE) as usize;
                 if delta % ROM_CB_STRIDE == 0 && idx < MAX_CALLBACKS {
-                    let slot = DLL_CB_TABLE_ADDR + (idx as u32) * 16;
+                    let slot = (dos_data().cb_table.as_mut_ptr() as u32) + (idx as u32) * 16;
                     unsafe { flat_write_u16(slot + 12, 0) };
                     frame.eflags &= !EFLAGS_CF;
                     return 0;

@@ -269,10 +269,11 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
     let parent_env_vec = snapshot_env(machine, parent_env_seg);
 
     // Save parent state before handing off to Ring-3 `DOS.DLL` (`dos_boot_entry`).
+    let d = super::dos_dll_data_addr;
     let prev = dos.exec_parent.take();
-    let prev_exec_child_psp = machine.read::<u16>(dos_abi::DLL_EXEC_CHILD_PSP_ADDR as u64);
+    let prev_exec_child_psp = machine.read::<u16>(d(core::mem::offset_of!(dos_abi::DosDllData, exec_child_psp)));
     let parent_heap_base = dos.heap_base_seg;
-    let parent_dta = machine.read::<u32>(dos_abi::DLL_DTA_ADDR as u64);
+    let parent_dta = machine.read::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dta)));
     let parent_cpu_pacer = dos.cpu_pacer;
     let parent_cpu_limit_override = dos.cpu_limit_override;
     let parent_viopl = ((regs.flags32() & eflags::IOPL_MASK) >> eflags::IOPL_SHIFT) as u8;
@@ -295,23 +296,17 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
         [0u32; crate::kernel::dos::dpmi::LDT_ENTRIES / 32],
     );
     let mut suspended_psp_cache = [0u8; dos_abi::DLL_PSP_CACHE_SLOTS * 4];
-    machine.copy_from(dos_abi::DLL_PSP_CACHE_ADDR as u64, &mut suspended_psp_cache);
-    machine.copy_to(
-        dos_abi::DLL_PSP_CACHE_ADDR as u64,
-        &[0u8; dos_abi::DLL_PSP_CACHE_SLOTS * 4],
-    );
+    let psp_cache_va = d(core::mem::offset_of!(dos_abi::DosDllData, psp_cache));
+    machine.copy_from(psp_cache_va, &mut suspended_psp_cache);
+    machine.copy_to(psp_cache_va, &[0u8; dos_abi::DLL_PSP_CACHE_SLOTS * 4]);
     let mut suspended_cb_table = [0u8; dos_abi::MAX_CALLBACKS * 16];
-    machine.copy_from(dos_abi::DLL_CB_TABLE_ADDR as u64, &mut suspended_cb_table);
-    machine.copy_to(
-        dos_abi::DLL_CB_TABLE_ADDR as u64,
-        &[0u8; dos_abi::MAX_CALLBACKS * 16],
-    );
+    let cb_table_va = d(core::mem::offset_of!(dos_abi::DosDllData, cb_table));
+    machine.copy_from(cb_table_va, &mut suspended_cb_table);
+    machine.copy_to(cb_table_va, &[0u8; dos_abi::MAX_CALLBACKS * 16]);
     let mut suspended_exc_tables = [0u8; dos_abi::DLL_EXC_TABLES_SIZE];
-    machine.copy_from(dos_abi::DLL_EXC_VECTORS_ADDR as u64, &mut suspended_exc_tables);
-    machine.copy_to(
-        dos_abi::DLL_EXC_VECTORS_ADDR as u64,
-        &[0u8; dos_abi::DLL_EXC_TABLES_SIZE],
-    );
+    let exc_vectors_va = d(core::mem::offset_of!(dos_abi::DosDllData, exc_vectors));
+    machine.copy_from(exc_vectors_va, &mut suspended_exc_tables);
+    machine.copy_to(exc_vectors_va, &[0u8; dos_abi::DLL_EXC_TABLES_SIZE]);
     let suspended_locked_stack = mode_transitions::read_locked_stack(machine);
     mode_transitions::write_locked_stack(
         machine,
@@ -343,12 +338,12 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
         }
     }
     crate::kernel::dos::dpmi::install_kernel_ldt_slots(machine, dos);
-    machine.copy_to(dos_abi::DLL_LDT_VALID_ADDR as u64, &[0u8; 1024]);
-    machine.write::<u8>(dos_abi::DLL_DPMI_ACTIVE_ADDR as u64, 0);
-    machine.write::<u32>(dos_abi::DLL_DPMI_OWNER_ADDR as u64, 0);
-    machine.write::<u32>(dos_abi::DLL_DPMI_MEM_START_ADDR as u64, 0);
+    machine.copy_to(d(core::mem::offset_of!(dos_abi::DosDllData, ldt_valid)), &[0u8; 1024]);
+    machine.write::<u8>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_active)), 0);
+    machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_owner)), 0);
+    machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_mem_start)), 0);
     super::files::unmap_all_fast_files(machine, kt);
-    machine.write::<u8>(dos_abi::DLL_HAS_EXEC_PARENT_ADDR as u64, 1);
+    machine.write::<u8>(d(core::mem::offset_of!(dos_abi::DosDllData, has_exec_parent)), 1);
     dos.exec_parent = Some(ExecParent {
         files: thread::SavedFdTable::capture(kt),
         cpu_pacer: parent_cpu_pacer,
@@ -414,12 +409,13 @@ pub(super) fn exec_return<A: crate::Core>(machine: &mut A, kt: &mut thread::Kern
     } else {
         regs.frame.rflags |= eflags::VM_FLAG as u64;
     }
+    let d = super::dos_dll_data_addr;
     dos.heap_base_seg = parent.heap_base_seg;
     dos.current_psp = parent.psp;
-    machine.write::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64, parent.psp);
-    machine.write::<u32>(dos_abi::DLL_DTA_ADDR as u64, parent.dta);
-    let exiting_child_psp = machine.read::<u16>(dos_abi::DLL_EXEC_CHILD_PSP_ADDR as u64);
-    machine.write::<u16>(dos_abi::DLL_EXEC_CHILD_PSP_ADDR as u64, parent.child_psp);
+    machine.write::<u16>(d(core::mem::offset_of!(dos_abi::DosDllData, current_psp)), parent.psp);
+    machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dta)), parent.dta);
+    let exiting_child_psp = machine.read::<u16>(d(core::mem::offset_of!(dos_abi::DosDllData, exec_child_psp)));
+    machine.write::<u16>(d(core::mem::offset_of!(dos_abi::DosDllData, exec_child_psp)), parent.child_psp);
     if !preserve_pm_env && exiting_child_psp != 0 {
         crate::kernel::dos::dos_free_by_owner(machine, dos, exiting_child_psp);
     }
@@ -452,20 +448,20 @@ pub(super) fn exec_return<A: crate::Core>(machine: &mut A, kt: &mut thread::Kern
         super::write_all_pm_vectors(machine, &parent.pm_vectors);
         super::set_dpmi_client_use32(machine, dos.dpmi.as_ref().is_some_and(|d| d.client_use32));
         if let Some(ref p) = dos.dpmi {
-            machine.write::<u8>(dos_abi::DLL_DPMI_ACTIVE_ADDR as u64, 1);
-            machine.write::<u32>(dos_abi::DLL_DPMI_OWNER_ADDR as u64, p.memory_owner());
-            machine.write::<u32>(dos_abi::DLL_DPMI_MEM_START_ADDR as u64, p.mem_start);
+            machine.write::<u8>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_active)), 1);
+            machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_owner)), p.memory_owner());
+            machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_mem_start)), p.mem_start);
         } else {
-            machine.write::<u8>(dos_abi::DLL_DPMI_ACTIVE_ADDR as u64, 0);
-            machine.write::<u32>(dos_abi::DLL_DPMI_OWNER_ADDR as u64, 0);
-            machine.write::<u32>(dos_abi::DLL_DPMI_MEM_START_ADDR as u64, 0);
+            machine.write::<u8>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_active)), 0);
+            machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_owner)), 0);
+            machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_mem_start)), 0);
         }
         dos.ldt = parent.ldt;
         dos.ldt_alloc = parent.ldt_alloc;
-        machine.copy_to(dos_abi::DLL_LDT_VALID_ADDR as u64, &[0u8; 1024]);
-        machine.copy_to(dos_abi::DLL_PSP_CACHE_ADDR as u64, &parent.psp_cache);
-        machine.copy_to(dos_abi::DLL_CB_TABLE_ADDR as u64, &parent.cb_table);
-        machine.copy_to(dos_abi::DLL_EXC_VECTORS_ADDR as u64, &parent.exc_tables);
+        machine.copy_to(d(core::mem::offset_of!(dos_abi::DosDllData, ldt_valid)), &[0u8; 1024]);
+        machine.copy_to(d(core::mem::offset_of!(dos_abi::DosDllData, psp_cache)), &parent.psp_cache);
+        machine.copy_to(d(core::mem::offset_of!(dos_abi::DosDllData, cb_table)), &parent.cb_table);
+        machine.copy_to(d(core::mem::offset_of!(dos_abi::DosDllData, exc_vectors)), &parent.exc_tables);
         dos.pm_dos = parent.pm_dos;
         mode_transitions::write_locked_stack(machine, &parent.locked_stack);
     }
@@ -476,7 +472,7 @@ pub(super) fn exec_return<A: crate::Core>(machine: &mut A, kt: &mut thread::Kern
     dos.cpu_limit_override = parent.cpu_limit_override;
     dos.exec_parent = parent.prev.map(|b| *b);
     machine.write::<u8>(
-        dos_abi::DLL_HAS_EXEC_PARENT_ADDR as u64,
+        d(core::mem::offset_of!(dos_abi::DosDllData, has_exec_parent)),
         u8::from(dos.exec_parent.is_some()),
     );
     thread::KernelAction::Done
@@ -519,9 +515,9 @@ pub(super) fn return_to_psp_parent<A: crate::Core>(
     regs.set_sp32(u32::from(sp));
     machine::set_vm86_flags(regs, eflags::IF_FLAG);
     dos.current_psp = child.parent_psp;
-    machine.write::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64, child.parent_psp);
+    machine.write::<u16>(super::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)), child.parent_psp);
     dos.last_child_exit_status = status;
-    machine.write::<u16>(dos_abi::DLL_LAST_CHILD_STATUS_ADDR as u64, status);
+    machine.write::<u16>(super::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, last_child_status)), status);
 
     // AH=55h does not transfer ownership of its caller-allocated PSP block.
     // Only blocks the child subsequently allocated belong to the child.
@@ -540,7 +536,7 @@ pub(super) fn return_to_psp_parent<A: crate::Core>(
 pub(super) fn terminate_resident<A: crate::Core>(
     machine: &mut A, kt: &mut thread::KernelThread<A>, dos: &mut thread::DosState<A>, regs: &mut Regs, keep: u16,
 ) -> thread::KernelAction {
-    let active_child = machine.read::<u16>(dos_abi::DLL_EXEC_CHILD_PSP_ADDR as u64);
+    let active_child = machine.read::<u16>(super::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, exec_child_psp)));
     if dos.exec_parent.is_some() && active_child != 0 && active_child == dos.current_psp
         && let Some(parent) = dos.exec_parent.take()
     {
@@ -553,7 +549,7 @@ pub(super) fn terminate_resident<A: crate::Core>(
         let child_psp_seg = dos.current_psp;
         // Termination type 03h (TSR) | return code in AL.
         dos.last_child_exit_status = 0x0300 | (regs.rax as u8) as u16;
-        machine.write::<u16>(dos_abi::DLL_LAST_CHILD_STATUS_ADDR as u64, dos.last_child_exit_status);
+        machine.write::<u16>(super::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, last_child_status)), dos.last_child_exit_status);
         // TSR: preserve child's PM env (LDT/dpmi/pm_vectors) so a
         // DPMI host installer like Borland's dpmiload — which
         // calls dpmi_enter, sets up host services, switches back

@@ -41,7 +41,7 @@ pub const DLL_HEADER_OFF: u32 = 0x0F00;
 pub const DLL_HEADER_MAGIC: u32 = 0x534F_4452; // "RDOS"
 
 /// Linker-populated export table embedded in `DOS.DLL` at `DOS_DLL_BASE + DLL_HEADER_OFF`.
-/// Eliminates hardcoded virtual addresses for stacks and shared kernel↔DLL `.bss` state.
+/// Eliminates all hardcoded data/stack virtual addresses between kernel and `DOS.DLL`.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct DosDllHeader {
@@ -50,94 +50,82 @@ pub struct DosDllHeader {
     pub irq_stack_top: u32,
     pub main_stack_top: u32,
     pub main_stack_bottom: u32,
-    pub pm_vectors: u32,
-    pub locked_stack: u32,
+    pub data: u32,
     pub irq_ctx: u32,
     pub user_pf_ctx: u32,
-    pub event_ring: u32,
-    pub fallback_now: u32,
-    pub sb_hw_present: u32,
-    pub irq_deferred: u32,
+    pub exc_ctx: u32,
+    pub pm_vectors: u32,
 }
 
-/// Per-process private RW state base for legacy fixed slots (`0xBF80_0000..0xBF81_D8FF`).
-pub const DOS_DLL_DATA_BASE: u32 = 0xBF80_0000;
-/// LIFO flat stack pointer slot at `[DOS_DLL_DATA_BASE]` (init `main_stack_top`).
-pub const DLL_SP_ADDR: u32 = DOS_DLL_DATA_BASE;
-/// Linear address of `LowMem::cdrom_header` (populated by kernel in `setup_ivt`).
-pub const DLL_CDROM_HEADER_ADDR: u32 = DOS_DLL_DATA_BASE + 0x04;
-/// Linear address of `LowMem::boot_psp + INDOS_FLAG_OFFSET`.
-pub const DLL_INDOS_FLAG_ADDR: u32 = DOS_DLL_DATA_BASE + 0x08;
-/// DOS verify flag (`INT 21h AH=2Eh/54h`), stored in per-process DLL state.
-pub const DLL_VERIFY_FLAG_ADDR: u32 = DOS_DLL_DATA_BASE + 0x0C;
-/// Linear address of `LowMem::lol` (List of Lists, `INT 21h AH=52h`).
-pub const DLL_LOL_ADDR: u32 = DOS_DLL_DATA_BASE + 0x10;
-/// Current DOS DTA linear address (`INT 21h AH=1Ah/2Fh`).
-pub const DLL_DTA_ADDR: u32 = DOS_DLL_DATA_BASE + 0x14;
-/// Current DOS PSP segment (`INT 21h AH=50h/51h/62h`, MCB owner for `AH=48h`).
-pub const DLL_CURRENT_PSP_ADDR: u32 = DOS_DLL_DATA_BASE + 0x18;
-/// DOS allocation strategy (`INT 21h AH=58h AL=00h/01h`).
-pub const DLL_ALLOC_STRATEGY_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1A;
-/// DOS UMB link state (`INT 21h AH=58h AL=02h/03h`).
-pub const DLL_UMB_LINK_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1C;
-/// Current DOS drive letter (`'A'..='L'`).
-pub const DLL_CURRENT_DRIVE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1E;
-/// Highest drive count (`LASTDRIVE`, e.g. `12`).
-pub const DLL_LAST_DRIVE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1F;
-/// Last DOS extended error code (`INT 21h AH=59h`).
-pub const DLL_LAST_ERROR_ADDR: u32 = DOS_DLL_DATA_BASE + 0x20;
-/// Round-robin next FindFirst/FindNext search slot index.
-pub const DLL_SEARCH_NEXT_ADDR: u32 = DOS_DLL_DATA_BASE + 0x22;
-/// Monotonic sequence counter for `INT 21h AH=5Ah` temporary files.
-pub const DLL_TEMP_SEQ_ADDR: u32 = DOS_DLL_DATA_BASE + 0x24;
+/// All per-process kernel↔`DOS.DLL` shared state, laid out by Rust/lld in `.bss`.
+/// `sp` is guaranteed at offset 0 so `DOS.DLL` inline asm can reference `sym DOS_DATA` directly.
+#[repr(C)]
+pub struct DosDllData {
+    pub sp: u32,
+    pub cdrom_header: u32,
+    pub indos_flag: u32,
+    pub lol: u32,
+    pub dta: u32,
+    pub alloc_media: u32,
+    pub dpmi_owner: u32,
+    pub dpmi_mem_start: u32,
+    pub country_upcase_ptr: u32,
+    pub current_psp: u16,
+    pub alloc_strategy: u16,
+    pub last_error: u16,
+    pub country_id: u16,
+    pub codepage: u16,
+    pub oem_codepage: u16,
+    pub xms_report_limit: u16,
+    pub last_child_status: u16,
+    pub exec_child_psp: u16,
+    pub current_drive: u8,
+    pub last_drive: u8,
+    pub win16_mode: u8,
+    pub has_exec_parent: u8,
+    pub dpmi_active: u8,
+    pub sb_hw_present: u8,
+    pub irq_deferred: u8,
+    pub _pad0: [u8; 3],
+    pub fallback_now: u64,
+    pub psp_cache: [u8; DLL_PSP_CACHE_SLOTS * 4],
+    pub fast_file_table: [u8; (FAST_FILE_MAX as usize) * 16],
+    pub drive_prefixes: [u8; DLL_DRIVE_COUNT * (DLL_DRIVE_PREFIX_STRIDE as usize)],
+    pub drive_cwds: [u8; DLL_DRIVE_COUNT * (DLL_DRIVE_CWD_STRIDE as usize)],
+    /// Contiguous 3 × 32 × 8 B DPMI exception tables (`exc`, `pm_exc`, `rm_exc`)
+    /// so EXEC can snapshot/restore all three in a single `DLL_EXC_TABLES_SIZE` copy.
+    pub exc_vectors: [u8; 32 * 8],
+    pub pm_exc_vectors: [u8; 32 * 8],
+    pub rm_exc_vectors: [u8; 32 * 8],
+    pub cb_table: [u8; MAX_CALLBACKS * 16],
+    pub phys_map: [u8; MAX_PHYS_MAPPINGS * 20],
+    pub extmem: [u8; 0x3C00],
+    pub ldt_valid: [u32; 256],
+    pub burst_ctx: BurstCtx,
+    pub burst_buf: [BurstOp; DLL_BURST_MAX_OPS],
+    pub locked_stack: SharedLockedStack,
+    pub event_ring: UserEventRing,
+}
+
+const _: () = assert!(core::mem::offset_of!(DosDllData, sp) == 0);
+const _: () = assert!(
+    core::mem::offset_of!(DosDllData, pm_exc_vectors)
+        == core::mem::offset_of!(DosDllData, exc_vectors) + 32 * 8
+);
+const _: () = assert!(
+    core::mem::offset_of!(DosDllData, rm_exc_vectors)
+        == core::mem::offset_of!(DosDllData, pm_exc_vectors) + 32 * 8
+);
+
 /// Pending second byte (scancode) of an extended DOS console key (`0` = none).
 /// Placed in `LowMem` (`0x0D0E`) so both 16-bit `BIOS.ROM` and 32-bit `DOS.DLL`
 /// can access it directly without trapping.
 pub const DLL_PENDING_CHAR_ADDR: u32 = 0x0D0E;
-/// Non-zero when hosted by a Win16 process (flat `USER_CS` fallback & monotonic clock).
-pub const DLL_WIN16_MODE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x27;
-/// Linear address of `LowMem::allocation_media` (26 bytes, for `INT 21h AH=1Bh/1Ch`).
-pub const DLL_ALLOC_MEDIA_ADDR: u32 = DOS_DLL_DATA_BASE + 0x28;
-/// Active DOS country code (`INT 21h AH=38h`), published by kernel.
-pub const DLL_COUNTRY_ID_ADDR: u32 = DOS_DLL_DATA_BASE + 0x2C;
-/// Active DOS code page ID (`INT 21h AX=6601h`), published by kernel.
-pub const DLL_CODEPAGE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x2E;
-/// System OEM code page ID (`INT 21h AX=6601h`), published by kernel.
-pub const DLL_OEM_CODEPAGE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x30;
-/// Non-zero while an in-process `INT 21h AH=4Bh` EXEC parent is suspended.
-pub const DLL_HAS_EXEC_PARENT_ADDR: u32 = DOS_DLL_DATA_BASE + 0x32;
-/// Non-zero while a DPMI session is active (hides EMS from PM clients).
-pub const DLL_DPMI_ACTIVE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x33;
-/// Active DPMI session owner ID in `DLL_EXTMEM_ADDR` (0 = none).
-pub const DLL_DPMI_OWNER_ADDR: u32 = DOS_DLL_DATA_BASE + 0x34;
-/// Active DPMI session linear lower bound (`mem_start`, MiB-aligned).
-pub const DLL_DPMI_MEM_START_ADDR: u32 = DOS_DLL_DATA_BASE + 0x38;
-/// Optional XMS AH=08h reporting cap in KB (0 = default `u16::MAX`, `32767` for Aladdin).
-pub const DLL_XMS_REPORT_LIMIT_ADDR: u32 = DOS_DLL_DATA_BASE + 0x3C;
-/// Last child process exit status (`INT 21h AH=4Dh`: AH=term type, AL=exit code).
-pub const DLL_LAST_CHILD_STATUS_ADDR: u32 = DOS_DLL_DATA_BASE + 0x3E;
-/// Far pointer to the real-mode DOS case-map routine (`INT 21h AH=38h` offset `+12h`).
-pub const DLL_COUNTRY_UPCASE_PTR_ADDR: u32 = DOS_DLL_DATA_BASE + 0x40;
-/// Active in-process `AH=4Bh` EXEC child PSP segment (`0` = none), written by `loader::boot_load`.
-pub const DLL_EXEC_CHILD_PSP_ADDR: u32 = DOS_DLL_DATA_BASE + 0x60;
-/// Protected-mode PSP segment → LDT selector cache (`0xBF80_0080..0xBF80_00BF`).
-/// 16 slots × 4 bytes: `[segment: u16, selector: u16]`. Slot 0 is seeded with
-/// `(initial_psp, PSP_SEL)` on DPMI entry.
-pub const DLL_PSP_CACHE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x80;
 pub const DLL_PSP_CACHE_SLOTS: usize = 16;
-
-/// Ring-3 FindFirst/FindNext search table (`0xBF80_1000..0xBF80_18FF`): 8 slots × 288 bytes.
-pub const DLL_SEARCH_TABLE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1000;
 pub const DLL_SEARCH_SLOTS: usize = 8;
 pub const DLL_SEARCH_SLOT_STRIDE: u32 = 288;
-/// Ring-3 FCB FindFirst/FindNext state (`0xBF80_1900..0xBF80_1A2F`, 304 bytes).
-pub const DLL_FCB_SEARCH_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1900;
-/// Ring-3 LFN FindFirst/FindNext search table (`0xBF80_2000..0xBF80_31FF`): 8 slots × 576 bytes.
-pub const DLL_LFN_SEARCH_TABLE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x2000;
 pub const DLL_LFN_SEARCH_SLOTS: usize = 8;
 pub const DLL_LFN_SEARCH_SLOT_STRIDE: u32 = 576;
-/// Per-drive LFN CWD table (`0xBF80_3200..0xBF80_3E2F`): 12 drives × 260 bytes.
-pub const DLL_LFN_CWDS_ADDR: u32 = DOS_DLL_DATA_BASE + 0x3200;
 pub const DLL_LFN_CWD_STRIDE: u32 = 260;
 /// Shared `INT 33h` Microsoft Mouse driver state in `LowMem` (`0x0000:0D30..0D7F`,
 /// immediately after `dpmi_toggle_stack`) so both 16-bit `BIOS.ROM` and 32-bit
@@ -221,48 +209,20 @@ impl SharedMouseState {
         unsafe { core::mem::transmute(self) }
     }
 }
-/// Ring-3 extended-memory manager + XMS + EMS state (`0xBF80_4000..0xBF80_7FFF`, 16 KiB).
-/// Layout at `DLL_EXTMEM_ADDR`:
-///   +0x0000: `next_owner: u32` (0 → initialized to 3 on first use)
-///   +0x0004: `general_high_water: u32` (0 → initialized to `0x0050_0000`)
-///   +0x0008: `block_count: u32` (active entries in `blocks[..512]`)
-///   +0x000C: `reserved: u32`
-///   +0x0010..+0x1810: `blocks: [ExtMemBlock; 512]` (each 12 bytes: `base: u32, size: u32, owner: u32`)
-///   +0x1900..: `XmsState` + `EmsState` (private to `DOS.DLL`)
-pub const DLL_EXTMEM_ADDR: u32 = DOS_DLL_DATA_BASE + 0x4000;
 pub const EXTMEM_MAX_BLOCKS: usize = 512;
 pub const EXTMEM_GENERAL_BASE: u32 = 0x0050_0000;
 pub const EXTMEM_GENERAL_LIMIT: u32 = 0x4000_0000;
 pub const EXTMEM_XMS_OWNER: u32 = 1;
 pub const EXTMEM_EMS_OWNER: u32 = 2;
-/// Downward-growing DPMI `0800h` physical-mapping cursor (`u32`, 0 → `PHYS_MAP_TOP`).
-pub const DLL_PHYS_NEXT_ADDR: u32 = DOS_DLL_DATA_BASE + 0x7C00;
-/// DPMI `0800h` physical-mapping table (`0xBF80_7C10..0xBF80_7E8F`):
-/// 32 slots × 20 bytes: `[physical_page_base, returned_linear, virtual_page_base, page_count, owner]`.
-pub const DLL_PHYS_MAP_ADDR: u32 = DOS_DLL_DATA_BASE + 0x7C10;
 pub const MAX_PHYS_MAPPINGS: usize = 32;
 pub const PHYS_MAP_TOP: u32 = 0xB000_0000;
 pub const PHYS_MAP_FLOOR: u32 = 0xA000_0000;
-/// DPMI `0303h`/`0304h` real-mode callback table (`0xBF80_7EA0..0xBF80_7F9F`):
-/// 16 slots × 16 bytes: `[pm_eip: u32, rm_struct_off: u32, pm_cs: u16, rm_struct_sel: u16, active: u16, _pad: u16]`.
-pub const DLL_CB_TABLE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x7EA0;
 pub const MAX_CALLBACKS: usize = 16;
-/// Active nested RM callback depth (`0..8`, `u32`).
-pub const DLL_CB_DEPTH_ADDR: u32 = DOS_DLL_DATA_BASE + 0x7FA0;
-/// LIFO stack of active RM callback frames (`0xBF80_7FA8..0xBF80_7FE7`):
-/// 8 slots × 8 bytes: `[rm_struct_off: u32, rm_struct_sel: u16, _pad: u16]`.
-pub const DLL_CB_STACK_ADDR: u32 = DOS_DLL_DATA_BASE + 0x7FA8;
 
-/// Ring-3 fast-file table in `DOS.DLL` private RW state (`0xBF80_0100..0xBF80_02FF`).
-/// 32 handles × 16 bytes: `[base_va: u32, size: u32, pos: u32, flags: u32]`.
-pub const FAST_FILE_TABLE: u32 = DOS_DLL_DATA_BASE + 0x100;
 pub const FAST_FILE_MAP_BASE: u32 = 0xB800_0000;
 pub const FAST_FILE_SLOT_SPAN: u32 = 0x0010_0000; // 1 MiB per handle
 pub const FAST_FILE_MAX: u32 = 32;
 
-/// Drive mount prefix table (`0xBF80_0300..0xBF80_08FF`): 12 drives × 128 bytes.
-/// Each slot: `[len: u8, flags: u8, prefix: [u8; 126]]` (no trailing slash).
-pub const DLL_DRIVE_PREFIXES_ADDR: u32 = DOS_DLL_DATA_BASE + 0x300;
 pub const DLL_DRIVE_COUNT: usize = 12;
 pub const DLL_DRIVE_PREFIX_STRIDE: u32 = 128;
 pub const DLL_DRIVE_FLAG_VALID: u8 = 1 << 0;
@@ -270,18 +230,8 @@ pub const DLL_DRIVE_FLAG_REMOVABLE: u8 = 1 << 1;
 pub const DLL_DRIVE_FLAG_REMOTE: u8 = 1 << 2;
 pub const DLL_DRIVE_FLAG_IMMUTABLE: u8 = 1 << 3;
 
-/// Per-drive DOS CWD table (`0xBF80_0900..0xBF80_0BFF`): 12 drives × 64 bytes.
-/// Each slot: ASCIIZ uppercase backslash path without drive or leading/trailing `\`.
-pub const DLL_DRIVE_CWDS_ADDR: u32 = DOS_DLL_DATA_BASE + 0x900;
 pub const DLL_DRIVE_CWD_STRIDE: u32 = 64;
-/// DPMI processor exception handler tables (`0xBF80_0C00..0xBF80_0EFF`, 768 bytes):
-/// 3 tables × 32 vectors × 8 bytes `[off: u32, sel: u16, _pad: u16]`.
-pub const DLL_EXC_VECTORS_ADDR: u32 = DOS_DLL_DATA_BASE + 0x0C00;
-pub const DLL_PM_EXC_VECTORS_ADDR: u32 = DOS_DLL_DATA_BASE + 0x0D00;
-pub const DLL_RM_EXC_VECTORS_ADDR: u32 = DOS_DLL_DATA_BASE + 0x0E00;
 pub const DLL_EXC_TABLES_SIZE: usize = 3 * 32 * 8;
-/// Ring-0 ↔ Ring-3 exception handoff context (`0xBF80_0F00..0xBF80_0FFF`).
-pub const DLL_EXC_CTX_ADDR: u32 = DOS_DLL_DATA_BASE + 0x0F00;
 
 /// Fixed `LowMem` DOS system-table addresses (`0x0D80..0x1760`, initialized by `DOS.DLL`).
 pub const LOWMEM_DOS_DATA_BASE: u32 = 0x0D80;
@@ -300,15 +250,6 @@ pub const LOWMEM_IPX_ESR_ADDR: u32 = LOWMEM_DOS_DATA_BASE + 0x09F0;    // 0x1770
 /// 48-byte VM86 trap-resume handoff block (`0x1780..0x17AF`), read by `rm_resume_vm86`.
 pub const LOWMEM_VM86_RESUME_ADDR: u32 = LOWMEM_DOS_DATA_BASE + 0x0A00; // 0x1780 (48 B)
 pub const LOWMEM_DOS_DATA_SIZE: usize = 0x0A00;
-/// Ring-3 IPX driver state (`0xBF80_8000..0xBF80_AFFF`, 12 KiB).
-pub const DLL_IPX_STATE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x8000;
-/// Ring-3 LDT read shadow cache (`0xBF80_B000..0xBF81_B7FF`):
-/// - `SHADOW`: 8192 × 8 B descriptors (64 KiB)
-/// - `ALLOC`: 256 × 4 B allocated bitmap (1 KiB)
-/// - `VALID`: 256 × 4 B cache-valid bitmap (1 KiB; zeroed on EXEC / exec_return)
-pub const DLL_LDT_SHADOW_ADDR: u32 = DOS_DLL_DATA_BASE + 0xB000;
-pub const DLL_LDT_ALLOC_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1B000;
-pub const DLL_LDT_VALID_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1B400;
 /// Ring-3 IRQ delivery / continuation-resume entry offset in `DOS.DLL` (`0xBF00_0FD0`).
 pub const DLL_IRQ_ENTRY_OFF: u32 = 0x0FD0;
 /// Ring-3 direct `#PF` planar VGA handler entry offset in `DOS.DLL` (`0xBF00_0FE0`).
@@ -505,10 +446,6 @@ pub struct DosClockPage {
 }
 /// Ring-3 burst interpreter entry offset in `DOS.DLL` (`0xBF00_0FF0`).
 pub const DLL_BURST_ENTRY_OFF: u32 = 0x0FF0;
-/// Ring-0 ↔ Ring-3 burst interpreter context (`0xBF81_B800..0xBF81_B8FF`).
-pub const DLL_BURST_CTX_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1B800;
-/// Ring-3 burst interpreter output batch buffer (`0xBF81_B900..0xBF81_D8FF`, 2048 × 4 B = 8 KiB).
-pub const DLL_BURST_BUF_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1B900;
 pub const DLL_BURST_MAX_OPS: usize = 2048;
 pub const BURST_MODE_IO: u32 = 1;
 pub const BURST_MODE_PLANAR: u32 = 2;

@@ -55,7 +55,10 @@ pub(super) fn read_locked_stack<A: crate::Core>(machine: &A) -> SharedLockedStac
             core::mem::size_of::<SharedLockedStack>(),
         )
     };
-    machine.copy_from(u64::from(dos::dos_dll_header().locked_stack), bytes);
+    machine.copy_from(
+        dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, locked_stack)),
+        bytes,
+    );
     ls
 }
 
@@ -66,7 +69,10 @@ pub(super) fn write_locked_stack<A: crate::Core>(machine: &mut A, ls: &SharedLoc
             core::mem::size_of::<SharedLockedStack>(),
         )
     };
-    machine.copy_to(u64::from(dos::dos_dll_header().locked_stack), bytes);
+    machine.copy_to(
+        dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, locked_stack)),
+        bytes,
+    );
 }
 
 fn capture_continuation(regs: &Regs, stacks: StackCursors) -> HostContinuation {

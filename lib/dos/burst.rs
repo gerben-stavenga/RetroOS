@@ -7,13 +7,12 @@ use arch_abi::eflags::{IF_FLAG, VIF_FLAG, VM_FLAG};
 use arch_abi::interpreter::{self, Access, SegmentView, Segments, Stop};
 use arch_abi::{IoSize, Regs};
 use dos_abi::{
-    BURST_MODE_IO, BURST_MODE_PLANAR, BurstCtx, BurstOp, DLL_BURST_BUF_ADDR, DLL_BURST_CTX_ADDR,
-    DLL_BURST_MAX_OPS, DOS_CLOCK_PAGE_BASE, DosClockPage, FAST_FILE_MAP_BASE,
-    LOWMEM_VM86_RESUME_ADDR, ROM_SEL, ROM_VM86_RESUME_OFF, USER_CS, USER_DS, VGA_USER_REGS_BASE,
-    VGA_USER_VRAM_BASE,
+    BURST_MODE_IO, BURST_MODE_PLANAR, BurstOp, DLL_BURST_MAX_OPS, DOS_CLOCK_PAGE_BASE,
+    DosClockPage, FAST_FILE_MAP_BASE, LOWMEM_VM86_RESUME_ADDR, ROM_SEL, ROM_VM86_RESUME_OFF,
+    USER_CS, USER_DS, VGA_USER_REGS_BASE, VGA_USER_VRAM_BASE,
 };
 
-use crate::irq::{IRQ_DEFERRED_DATA, USER_PF_CTX_DATA, fallback_now_ns};
+use crate::irq::{USER_PF_CTX_DATA, dos_data, fallback_now_ns};
 
 use crate::{SYS_SIGRETURN, ldt_read_sel, os_syscall3, os_syscall5};
 
@@ -52,8 +51,9 @@ fn build_segments(regs: &Regs) -> Segments {
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn dos_burst_run() -> ! {
-    let ctx_ptr = DLL_BURST_CTX_ADDR as *mut BurstCtx;
-    let buf_ptr = DLL_BURST_BUF_ADDR as *mut BurstOp;
+    let data = dos_data();
+    let ctx_ptr = &mut data.burst_ctx as *mut dos_abi::BurstCtx;
+    let buf_ptr = data.burst_buf.as_mut_ptr();
     let mut ctx = unsafe { core::ptr::read_volatile(ctx_ptr) };
 
     let mut regs = Regs::empty();
@@ -251,9 +251,9 @@ struct Vm86ResumeBlock {
 /// - PM32/PM16: pure Ring-3 `popfd` + segment restore + `lss` + `jmp far cs:[...]` (0 Ring-0 transitions).
 /// - VM86: jumps to `BIOS.ROM` `rm_resume_vm86` which toggles via `INT 0xDF` (`TOGGLE_VM86_VECTOR`).
 fn resume_user_frame(regs: &Regs) -> ! {
-    if unsafe { core::ptr::read_volatile(&raw const IRQ_DEFERRED_DATA) } != 0 {
+    if unsafe { core::ptr::read_volatile(&dos_data().irq_deferred) } != 0 {
         unsafe {
-            core::ptr::write_volatile(&raw mut IRQ_DEFERRED_DATA, 0);
+            core::ptr::write_volatile(&mut dos_data().irq_deferred, 0);
             core::ptr::write(&raw mut USER_PF_CTX_DATA, *regs);
         }
         let _ = os_syscall5(SYS_SIGRETURN, 5, 4 << 24, 0, 0, 0);
@@ -619,7 +619,7 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
 
         #[inline(always)]
         fn irq_pending(&self) -> bool {
-            unsafe { core::ptr::read_volatile(&raw const IRQ_DEFERRED_DATA) != 0 }
+            unsafe { core::ptr::read_volatile(&dos_data().irq_deferred) != 0 }
         }
 
         #[inline(always)]

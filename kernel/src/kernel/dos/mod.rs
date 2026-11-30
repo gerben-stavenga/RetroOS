@@ -53,6 +53,7 @@ pub(crate) mod planar;
 #[path = "dos.rs"]
 mod dosabi;
 use self::dosabi as dos;
+pub(crate) use self::dosabi::dos_dll_data_addr;
 mod mode_transitions;
 
 pub use machine::vsb::SbDevice;
@@ -268,7 +269,7 @@ impl<A: crate::Core> DosState<A> {
         self.pc.vga.resume_vram(machine);
         machine.load_ldt(&self.ldt[..]);
         planar::install(machine, &self.pc.vga);
-        machine.write::<u16>(dos_abi::DLL_LAST_CHILD_STATUS_ADDR as u64, self.last_child_exit_status);
+        machine.write::<u16>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, last_child_status)), self.last_child_exit_status);
     }
 
     /// Called when the thread loses focus. Snapshots the VGA framebuffer +
@@ -675,7 +676,7 @@ fn try_enter_burst<A: crate::Core>(
         return;
     }
     let gus_base = dos.pc.audio.lock().gus.base;
-    let dll_sp = machine.read::<u32>(dos_abi::DLL_SP_ADDR as u64);
+    let dll_sp = machine.read::<u32>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, sp)));
     if dll_sp < dos::dos_dll_header().main_stack_bottom + 4096 {
         return;
     }
@@ -710,7 +711,7 @@ fn try_enter_burst<A: crate::Core>(
             core::mem::size_of::<dos_abi::BurstCtx>(),
         )
     };
-    machine.copy_to(dos_abi::DLL_BURST_CTX_ADDR as u64, ctx_bytes);
+    machine.copy_to(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, burst_ctx)), ctx_bytes);
     regs.frame.cs = u64::from(arch_abi::USER_CS);
     regs.frame.rip = u64::from(mode_transitions::DPMI_HOST_BASE + dos_abi::DLL_BURST_ENTRY_OFF);
     regs.frame.ss = u64::from(arch_abi::USER_DS);
@@ -742,7 +743,7 @@ fn commit_burst<A: crate::Core>(
             core::mem::size_of::<dos_abi::BurstCtx>(),
         )
     };
-    machine.copy_from(dos_abi::DLL_BURST_CTX_ADDR as u64, ctx_bytes);
+    machine.copy_from(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, burst_ctx)), ctx_bytes);
     let count = (ctx.count as usize).min(dos_abi::DLL_BURST_MAX_OPS);
     if count > 0 {
         let mut chunk = [dos_abi::BurstOp { target: 0, value: 0, _pad: 0 }; 256];
@@ -752,7 +753,7 @@ fn commit_burst<A: crate::Core>(
             while done < count {
                 let n = (count - done).min(chunk.len());
                 let byte_len = n * core::mem::size_of::<dos_abi::BurstOp>();
-                let src = dos_abi::DLL_BURST_BUF_ADDR as u64
+                let src = dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, burst_buf))
                     + (done * core::mem::size_of::<dos_abi::BurstOp>()) as u64;
                 let dst_bytes = unsafe {
                     core::slice::from_raw_parts_mut(chunk.as_mut_ptr().cast::<u8>(), byte_len)
@@ -774,7 +775,7 @@ fn commit_burst<A: crate::Core>(
             while done < count {
                 let n = (count - done).min(chunk.len());
                 let byte_len = n * core::mem::size_of::<dos_abi::BurstOp>();
-                let src = dos_abi::DLL_BURST_BUF_ADDR as u64
+                let src = dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, burst_buf))
                     + (done * core::mem::size_of::<dos_abi::BurstOp>()) as u64;
                 let dst_bytes = unsafe {
                     core::slice::from_raw_parts_mut(chunk.as_mut_ptr().cast::<u8>(), byte_len)
@@ -1308,7 +1309,7 @@ fn handle_event_inner<A: crate::Core>(
         KE::In { port, size } => {
             if machine::is_chipset_port(port) {
                 if crate::kernel::platform::user_tsc_clock().is_none() {
-                    machine.write::<u64>(u64::from(dos::dos_dll_header().fallback_now), machine.now());
+                    machine.write::<u64>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, fallback_now)), machine.now());
                 }
                 mode_transitions::enter_user_pf_port(machine, regs, port, size.bytes(), false);
                 return thread::KernelAction::Done;
@@ -1319,7 +1320,7 @@ fn handle_event_inner<A: crate::Core>(
         KE::Out { port, size } => {
             if machine::is_chipset_port(port) {
                 if crate::kernel::platform::user_tsc_clock().is_none() {
-                    machine.write::<u64>(u64::from(dos::dos_dll_header().fallback_now), machine.now());
+                    machine.write::<u64>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, fallback_now)), machine.now());
                 }
                 mode_transitions::enter_user_pf_port(machine, regs, port, size.bytes(), true);
                 return thread::KernelAction::Done;
@@ -1675,7 +1676,7 @@ fn stage_dos_boot_handoff<A: crate::Core>(
     let dos_state = thread.dos_mut();
     dos_state.heap_base_seg = dos::heap_start();
     machine.write::<u16>(
-        dos_abi::DLL_XMS_REPORT_LIMIT_ADDR as u64,
+        dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, xms_report_limit)),
         if xms32k { i16::MAX as u16 } else { u16::MAX },
     );
     let regs = &mut thread.kernel.vcpu;
@@ -1848,7 +1849,7 @@ fn snapshot_env<A: crate::Core>(machine: &mut A, env_seg: u16) -> alloc::vec::Ve
 /// converted to a selector at DPMI entry, so use `saved_rm_env` when the
 /// active PSP matches the one whose env we patched.
 pub fn snapshot_parent_env<A: crate::Core>(machine: &mut A, _regs: &mut Regs, dos: &thread::DosState<A>) -> alloc::vec::Vec<u8> {
-    let dll_psp = machine.read::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64);
+    let dll_psp = machine.read::<u16>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)));
     let psp_seg = if dll_psp != 0 { dll_psp } else { dos.current_psp };
     let env_seg = match dos.dpmi.as_ref() {
         Some(dpmi) if dpmi.env_ldt_idx != 0 && dpmi.saved_rm_psp == psp_seg => {
@@ -2020,7 +2021,7 @@ pub fn audio_service<A: crate::Core>(
 pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs) {
     let now = machine.now();
     if crate::kernel::platform::user_tsc_clock().is_none() {
-        machine.write::<u64>(u64::from(dos::dos_dll_header().fallback_now), now);
+        machine.write::<u64>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, fallback_now)), now);
     }
     // Keep timer/keyboard delivery from spending the DSP delay inside an IRQ
     // handler. The short step sequence models time passing in the interrupted
@@ -2053,7 +2054,7 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
         if dos.pc.has_pending_ring_work(now) {
             dos.pc.event_deferred = true;
             if in_dos_dll {
-                machine.write::<u8>(u64::from(dos::dos_dll_header().irq_deferred), 1);
+                machine.write::<u8>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, irq_deferred)), 1);
             }
         }
         return;
@@ -2093,7 +2094,7 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
             core::mem::size_of::<dos_abi::UserEventRing>(),
         )
     };
-    machine.copy_from(u64::from(dos::dos_dll_header().event_ring), ring_bytes);
+    machine.copy_from(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, event_ring)), ring_bytes);
     while let Some(sc) = dos.pc.pop_key() {
         if !ring.push(dos_abi::USER_EV_KEY, u32::from(sc)) {
             break;
@@ -2117,8 +2118,8 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
             core::mem::size_of::<dos_abi::UserEventRing>(),
         )
     };
-    machine.copy_to(u64::from(dos::dos_dll_header().event_ring), ring_bytes_out);
-    machine.write::<u64>(u64::from(dos::dos_dll_header().fallback_now), now);
+    machine.copy_to(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, event_ring)), ring_bytes_out);
+    machine.write::<u64>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, fallback_now)), now);
     dos.pc.event_deferred = false;
     mode_transitions::poll_user_event_ring(machine, regs);
 }
@@ -2156,7 +2157,7 @@ fn dos_reset_blocks<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, base
 }
 
 fn dos_alloc_block<A: crate::Core>(machine: &mut A, dos: &DosState<A>, need: u16) -> Result<u16, u16> {
-    let strategy = machine.read::<u16>(dos_abi::DLL_ALLOC_STRATEGY_ADDR as u64);
+    let strategy = machine.read::<u16>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, alloc_strategy)));
     dos_abi::mcb::alloc(&mut CoreMcbMem(machine), dos.heap_base_seg, dos.current_psp, need, strategy)
 }
 
@@ -2304,7 +2305,7 @@ pub(crate) use dos::read_pm_vector;
 /// Release Ring-3 extended-memory blocks and physical-device mappings
 /// matching `owner` (or all of them when `owner` is `None`, on thread exit).
 fn release_dll_extmem<A: crate::Core>(machine: &mut A, owner: Option<u32>) {
-    let base = dos_abi::DLL_EXTMEM_ADDR as u64;
+    let base = dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, extmem));
     let mut n = (machine.read::<u32>(base + 8) as usize).min(dos_abi::EXTMEM_MAX_BLOCKS);
     let mut i = 0usize;
     while i < n {
@@ -2335,7 +2336,7 @@ fn release_dll_extmem<A: crate::Core>(machine: &mut A, owner: Option<u32>) {
     }
     machine.write::<u32>(base + 8, n as u32);
     for idx in 0..dos_abi::MAX_PHYS_MAPPINGS {
-        let slot = (dos_abi::DLL_PHYS_MAP_ADDR + (idx as u32) * 20) as u64;
+        let slot = dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, phys_map)) + (idx as u64) * 20;
         let pc = machine.read::<u32>(slot + 12);
         if pc != 0 && owner.is_none_or(|o| machine.read::<u32>(slot + 16) == o) {
             let vb = machine.read::<u32>(slot + 8);
@@ -2361,10 +2362,10 @@ pub(crate) fn new_win16<A: crate::Core>(machine: &mut A, psp: u16) -> alloc::box
     dpmi::install_kernel_ldt_slots(machine, &mut dos);
     dos.pm_dos = true;
     dos.current_psp = psp;
-    machine.write::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64, psp);
+    machine.write::<u16>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)), psp);
     let dta = (u32::from(psp) << 4) + 0x80;
-    machine.write::<u32>(dos_abi::DLL_DTA_ADDR as u64, dta);
-    machine.write::<u8>(dos_abi::DLL_WIN16_MODE_ADDR as u64, 1);
+    machine.write::<u32>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, dta)), dta);
+    machine.write::<u8>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, win16_mode)), 1);
     dos::publish_dfs_to_dll(machine, &dos.dfs);
     dos::init_win16_psp(machine, psp);
     dos_reset_blocks(machine, &mut dos, dos::heap_start());

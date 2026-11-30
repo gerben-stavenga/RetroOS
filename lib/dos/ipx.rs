@@ -1,13 +1,11 @@
 //! Ring-3 Novell DOS IPX driver over the OS-agnostic `/dev/lan` datagram fd.
 //!
-//! All state lives in `DOS_DLL_DATA_BASE` (`DLL_IPX_STATE_ADDR`, zero-initialized
-//! by the kernel when setting up the DOS data pages). Zero heap allocation.
+//! All state lives in `.bss` (zero-initialized per process). Zero heap allocation.
 
-use dos_abi::{
-    DLL_CURRENT_PSP_ADDR, DLL_IPX_STATE_ADDR, LOWMEM_IPX_ESR_ADDR, ROM_SEG,
-    ROM_VM86_IPX_FAR_OFF,
-};
+use core::mem::MaybeUninit;
+use dos_abi::{LOWMEM_IPX_ESR_ADDR, ROM_SEG, ROM_VM86_IPX_FAR_OFF};
 
+use crate::irq::dos_data;
 use crate::{
     SYS_CLOCK_GETTIME, SYS_CLOSE, SYS_OPEN, SYS_READ, SYS_WRITE, flat_read_u16, flat_read_u32,
     flat_read_u8, flat_write_u16, flat_write_u8, os_syscall3,
@@ -108,11 +106,11 @@ struct IpxState {
     completed: [Completion; MAX_PENDING],
 }
 
-const _: () = assert!(core::mem::size_of::<IpxState>() <= 0x3000);
+static mut IPX_STATE: MaybeUninit<IpxState> = MaybeUninit::zeroed();
 
 #[inline]
 fn state_mut() -> &'static mut IpxState {
-    unsafe { &mut *(DLL_IPX_STATE_ADDR as *mut IpxState) }
+    unsafe { &mut *core::ptr::addr_of_mut!(IPX_STATE).cast::<IpxState>() }
 }
 
 fn now_ms() -> u64 {
@@ -407,7 +405,7 @@ pub(crate) fn api(
     edi: &mut u32,
     es: u16,
 ) {
-    let owner = unsafe { flat_read_u16(DLL_CURRENT_PSP_ADDR) };
+    let owner = dos_data().current_psp;
     let state = state_mut();
     state.poll();
     if !state.ready() {

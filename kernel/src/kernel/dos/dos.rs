@@ -23,7 +23,7 @@ use crate::kernel::dos::machine::{
 };
 pub(crate) use self::lowmem::{
     ControlSlot, ROM_BASE, ROM_CTRL_COUNT, ROM_CTRL_OFF,
-    ROM_SEG, ROM_VEC_COUNT, ROM_VEC_OFF, dos_dll_header,
+    ROM_SEG, ROM_VEC_COUNT, ROM_VEC_OFF, dos_dll_data_addr, dos_dll_header,
     is_default_pm_vector, publish_dfs_to_dll, read_all_pm_vectors, read_pm_vector,
     reset_pm_vectors_mem, set_dpmi_client_use32, sync_dfs_from_dll, vbe_window_ptr,
     vector_slot_off, write_all_pm_vectors,
@@ -54,18 +54,18 @@ fn int_21h<A: crate::Core>(
     regs: &mut Regs,
 ) -> thread::KernelAction {
     sync_dfs_from_dll(machine, &mut dos.dfs);
-    let dll_psp = machine.read::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64);
+    let dll_psp = machine.read::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)));
     if dll_psp != 0 { dos.current_psp = dll_psp; }
     let ah = (regs.rax >> 8) as u8;
     let err: Option<u16> = match ah {
         0x00 | 0x4C => {
             let status = if ah == 0 { 0 } else { regs.rax as u8 };
-            let active_child = machine.read::<u16>(dos_abi::DLL_EXEC_CHILD_PSP_ADDR as u64);
+            let active_child = machine.read::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, exec_child_psp)));
             if dos.exec_parent.is_some() && active_child != 0 && active_child == dos.current_psp
                 && let Some(parent) = dos.exec_parent.take()
             {
                 dos.last_child_exit_status = u16::from(status);
-                machine.write::<u16>(dos_abi::DLL_LAST_CHILD_STATUS_ADDR as u64, dos.last_child_exit_status);
+                machine.write::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, last_child_status)), dos.last_child_exit_status);
                 return exec_return(machine, kt, dos, regs, parent, /*preserve_pm_env=*/false);
             }
             if return_to_psp_parent(machine, dos, regs, u16::from(status), None) {
@@ -91,7 +91,7 @@ fn int_21h<A: crate::Core>(
     };
     if let Some(code) = err {
         regs.rax = (regs.rax & !0xFFFF) | u64::from(code);
-        machine.write::<u16>(dos_abi::DLL_LAST_ERROR_ADDR as u64, code);
+        machine.write::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, last_error)), code);
         regs.set_flag32(eflags::CF_FLAG);
     } else {
         regs.clear_flag32(eflags::CF_FLAG);
@@ -112,17 +112,17 @@ fn dispatch_kernel_syscall<A: crate::Core>(
     regs: &mut Regs,
     vector: u8,
 ) -> thread::KernelAction {
-    let dll_psp = machine.read::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64);
+    let dll_psp = machine.read::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)));
     if dll_psp != 0 { dos.current_psp = dll_psp; }
     match vector {
         0x13 => int_13h(machine, regs),
         0x20 => {
-            let active_child = machine.read::<u16>(dos_abi::DLL_EXEC_CHILD_PSP_ADDR as u64);
+            let active_child = machine.read::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, exec_child_psp)));
             if dos.exec_parent.is_some() && active_child != 0 && active_child == dos.current_psp
                 && let Some(parent) = dos.exec_parent.take()
             {
                 dos.last_child_exit_status = 0x0000;
-                machine.write::<u16>(dos_abi::DLL_LAST_CHILD_STATUS_ADDR as u64, 0x0000);
+                machine.write::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, last_child_status)), 0x0000);
                 return exec_return(machine, kt, dos, regs, parent, /*preserve_pm_env=*/false);
             }
             if return_to_psp_parent(machine, dos, regs, 0, None) {
@@ -161,7 +161,7 @@ pub(super) fn rm_vector_dispatch<A: crate::Core>(machine: &mut A, bios_display: 
             // A manually loaded child created with AH=55h returns through
             // its parent's saved frame when it terminates.
             if vector == 0x21 && regs.mode() == crate::UserMode::VM86 {
-                let dll_psp = machine.read::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64);
+                let dll_psp = machine.read::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)));
                 if dll_psp != 0 { dos.current_psp = dll_psp; }
                 let psp_addr = Psp::base(dos.current_psp);
                 if machine.read::<[u8; 2]>(psp_addr as u64) == [0xCD, 0x20] {
@@ -276,7 +276,7 @@ pub(super) fn rm_ctrl_dispatch<A: crate::Core>(
 /// sees `regs.mode() == PM` and resolves DS:DX through the LDT base.
 /// On exit `finish_dos_call` does the mode-aware iret-frame pop.
 pub(super) fn pmdos_int21_handler<A: crate::Core>(machine: &mut A, bios_display: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>, kt: &mut thread::KernelThread<A>, dos: &mut thread::DosState<A>, regs: &mut Regs) -> thread::KernelAction {
-    let dll_psp = machine.read::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64);
+    let dll_psp = machine.read::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)));
     if dll_psp != 0 { dos.current_psp = dll_psp; }
     let action = int_21h(machine, bios_display, kt, dos, regs);
 
@@ -401,7 +401,7 @@ pub(super) fn rm_native_syscall<A: crate::Core>(machine: &mut A, kt: &mut thread
         // launch helper, rather than an independently selectable console.
         // In-process EXEC inside DN must keep DN's outer window selectable.
         0x0C => {
-            let dll_psp = machine.read::<u16>(dos_abi::DLL_CURRENT_PSP_ADDR as u64);
+            let dll_psp = machine.read::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)));
             if dll_psp != 0 { dos.current_psp = dll_psp; }
             if dos.exec_parent.is_none() { kt.launcher_psp = dos.current_psp; }
             regs.rax &= !0xFFFF;
@@ -493,7 +493,7 @@ pub(super) fn rm_native_syscall<A: crate::Core>(machine: &mut A, kt: &mut thread
         0x09 => {
             let policy = super::LaunchPolicy::from_synth(regs.rcx as u16);
             machine.write::<u16>(
-                dos_abi::DLL_XMS_REPORT_LIMIT_ADDR as u64,
+                dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, xms_report_limit)),
                 if policy.xms32k { i16::MAX as u16 } else { u16::MAX },
             );
             dos.cpu_limit_override = policy.cpu_percent;
