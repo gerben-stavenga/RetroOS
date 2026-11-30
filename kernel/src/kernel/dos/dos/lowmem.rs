@@ -209,25 +209,10 @@ pub(crate) const fn dpmi_chain_off(vector: u8) -> Option<u32> {
 pub(crate) const fn default_pm_vector(vector: u8) -> (u16, u32) {
     if vector != 0x21 {
         if let Some(off) = dpmi_chain_off(vector) {
-            return (crate::kernel::dos::mode_transitions::DPMI_CODE_SEL, off);
+            return (dos_abi::USER_INT_SEL, off);
         }
     }
-    (crate::kernel::dos::mode_transitions::ROM_SEL, vector_slot_off(vector) as u32)
-}
-
-/// True if `(sel, off)` is the host's default (unhooked) PM handler for `vector`.
-pub(crate) const fn is_default_pm_vector(vector: u8, sel: u16, off: u32) -> bool {
-    if sel == crate::kernel::dos::mode_transitions::ROM_SEL
-        && off == vector_slot_off(vector) as u32
-    {
-        return true;
-    }
-    if let Some(chain_off) = dpmi_chain_off(vector) {
-        if sel == crate::kernel::dos::mode_transitions::DPMI_CODE_SEL && off == chain_off {
-            return true;
-        }
-    }
-    false
+    (dos_abi::ROM_SEL, vector_slot_off(vector) as u32)
 }
 
 /// Read `(sel, off)` for PM interrupt `vector` from `DOS.DLL`'s `.bss` `PM_VECTORS`.
@@ -648,7 +633,7 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: 
     );
 
     reset_pm_vectors_mem(machine);
-    crate::kernel::dos::mode_transitions::write_locked_stack(
+    crate::kernel::dos::write_locked_stack(
         machine,
         &dos_abi::SharedLockedStack::new_with_stacks(
             host_stack_empty_sp(),

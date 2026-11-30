@@ -4,7 +4,8 @@ use arch_abi::eflags;
 use crate::Regs;
 use crate::kernel::thread;
 use crate::kernel::dos::{
-    ExecParent, dfs, dos_keep_resident_block, machine, mode_transitions, seg_offset, snapshot_env,
+    ExecParent, dfs, dos_keep_resident_block, machine, read_locked_stack, seg_offset, snapshot_env,
+    write_locked_stack,
 };
 use crate::kernel::dos::machine::{read_u16, vm86_sp, vm86_ss, write_u16};
 use super::files::{dfs_open_existing, read_asciiz};
@@ -307,8 +308,8 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
     let exc_vectors_va = d(core::mem::offset_of!(dos_abi::DosDllData, exc_vectors));
     machine.copy_from(exc_vectors_va, &mut suspended_exc_tables);
     machine.copy_to(exc_vectors_va, &[0u8; dos_abi::DLL_EXC_TABLES_SIZE]);
-    let suspended_locked_stack = mode_transitions::read_locked_stack(machine);
-    mode_transitions::write_locked_stack(
+    let suspended_locked_stack = read_locked_stack(machine);
+    write_locked_stack(
         machine,
         &dos_abi::SharedLockedStack::new_with_stacks(
             suspended_locked_stack.pm_fresh_sp,
@@ -463,7 +464,7 @@ pub(super) fn exec_return<A: crate::Core>(machine: &mut A, kt: &mut thread::Kern
         machine.copy_to(d(core::mem::offset_of!(dos_abi::DosDllData, cb_table)), &parent.cb_table);
         machine.copy_to(d(core::mem::offset_of!(dos_abi::DosDllData, exc_vectors)), &parent.exc_tables);
         dos.pm_dos = parent.pm_dos;
-        mode_transitions::write_locked_stack(machine, &parent.locked_stack);
+        write_locked_stack(machine, &parent.locked_stack);
     }
     // LDTR currently points at the child's LDT — reload (same box if we
     // preserved it, parent's box if we restored).

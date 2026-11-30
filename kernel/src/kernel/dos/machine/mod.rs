@@ -145,14 +145,6 @@ pub fn vm86_entry_flags(current: u32) -> u32 {
     eflags::VM_FLAG | eflags::VIF_FLAG | eflags::IF_FLAG | (current & eflags::IOPL_MASK)
 }
 
-/// Guest-view flags image for an INT-style handler entry: the IF slot and TF
-/// (bit 8) are cleared in the image — textbook INT-n semantics, what the CPU
-/// itself would push before vectoring.
-#[inline]
-pub fn guest_flags_handler_entry(regs: &Regs) -> u32 {
-    guest_flags(regs) & !(eflags::IF_FLAG | eflags::TF_FLAG)
-}
-
 pub(crate) mod mmio;
 pub(super) mod vga;
 pub(super) mod vvoodoo;
@@ -404,14 +396,7 @@ impl AudioDevices {
 /// Ring-0 callback-in-flight bracket save for `INT 33h AX=000Ch`.
 /// The mouse driver state itself lives in Ring-3 `DOS.DLL` (`DLL_MOUSE_STATE_ADDR`).
 pub struct MouseState {
-    pub cb_is_pm: bool,
     pub cb_in_flight: bool,
-    pub saved_rax: u64,
-    pub saved_rbx: u64,
-    pub saved_rcx: u64,
-    pub saved_rdx: u64,
-    pub saved_rsi: u64,
-    pub saved_rdi: u64,
 }
 
 const VGA_TEXT_BASE: u32 = 0xB8000;
@@ -419,14 +404,7 @@ const VGA_TEXT_BASE: u32 = 0xB8000;
 impl MouseState {
     pub const fn new() -> Self {
         Self {
-            cb_is_pm: false,
             cb_in_flight: false,
-            saved_rax: 0,
-            saved_rbx: 0,
-            saved_rcx: 0,
-            saved_rdx: 0,
-            saved_rsi: 0,
-            saved_rdi: 0,
         }
     }
 
@@ -1094,14 +1072,6 @@ pub fn read_u16<A: crate::Core>(machine: &mut A, seg: u32, off: u32) -> u16 {
 /// Write a u16 to a real-mode seg:off address, through `arch::mem()`.
 pub fn write_u16<A: crate::Core>(machine: &mut A, seg: u32, off: u32, val: u16) {
     machine.write::<u16>(((seg << 4) + off) as u64, val);
-}
-
-/// Push a u16 onto the VM86 stack (SS:SP)
-pub fn vm86_push<A: crate::Core>(machine: &mut A, regs: &mut Regs, val: u16) {
-    let sp = vm86_sp(regs).wrapping_sub(2);
-    set_vm86_sp(regs, sp);
-    let ss = regs.ss32();
-    write_u16(machine, ss, sp as u32, val);
 }
 
 /// Pop a u16 from the VM86 stack (SS:SP)

@@ -54,7 +54,162 @@ pub(crate) mod planar;
 mod dosabi;
 use self::dosabi as dos;
 pub(crate) use self::dosabi::dos_dll_data_addr;
-mod mode_transitions;
+
+/// Read `SharedLockedStack` from `DosDllData` in Ring-3 `.bss`.
+pub(super) fn read_locked_stack<A: crate::Core>(machine: &A) -> dos_abi::SharedLockedStack {
+    let mut ls = dos_abi::SharedLockedStack::new();
+    let bytes = unsafe {
+        core::slice::from_raw_parts_mut(
+            (&mut ls as *mut dos_abi::SharedLockedStack).cast::<u8>(),
+            core::mem::size_of::<dos_abi::SharedLockedStack>(),
+        )
+    };
+    machine.copy_from(
+        dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, locked_stack)),
+        bytes,
+    );
+    ls
+}
+
+/// Write `SharedLockedStack` to `DosDllData` in Ring-3 `.bss`.
+pub(super) fn write_locked_stack<A: crate::Core>(machine: &mut A, ls: &dos_abi::SharedLockedStack) {
+    let bytes = unsafe {
+        core::slice::from_raw_parts(
+            (ls as *const dos_abi::SharedLockedStack).cast::<u8>(),
+            core::mem::size_of::<dos_abi::SharedLockedStack>(),
+        )
+    };
+    machine.copy_to(
+        dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, locked_stack)),
+        bytes,
+    );
+}
+
+/// Enter Ring-3 `DOS.DLL` (`dos_user_irq_entry`) to run a mode-transition or IRQ op.
+pub(super) fn enter_user_irq<A: crate::Core>(machine: &mut A, regs: &mut Regs, op: u32, arg: u32) {
+    let hdr = dos::dos_dll_header();
+    let bytes = unsafe {
+        core::slice::from_raw_parts(
+            (regs as *const Regs).cast::<u8>(),
+            core::mem::size_of::<Regs>(),
+        )
+    };
+    machine.copy_to(u64::from(hdr.irq_ctx), bytes);
+    regs.frame.cs = u64::from(arch_abi::USER_CS);
+    regs.frame.rip = u64::from(dos_abi::DOS_DLL_BASE + dos_abi::DLL_IRQ_ENTRY_OFF);
+    regs.frame.ss = u64::from(arch_abi::USER_DS);
+    regs.frame.rsp = u64::from(hdr.irq_stack_top);
+    regs.frame.rflags = 0x0202;
+    regs.ds = u64::from(arch_abi::USER_DS);
+    regs.es = u64::from(arch_abi::USER_DS);
+    regs.fs = 0;
+    regs.gs = u64::from(arch_abi::USER_DS);
+    regs.rcx = u64::from(op);
+    regs.rdx = u64::from(arg);
+    regs.set_forced_tf(false);
+    regs.project_tf();
+}
+
+/// Enter Ring-3 `DOS.DLL` (`dos_user_pf_entry`) to emulate a chipset IN/OUT port trap.
+fn enter_user_pf_port<A: crate::Core>(
+    machine: &mut A,
+    regs: &mut Regs,
+    port: u16,
+    size: u32,
+    is_out: bool,
+) {
+    let hdr = dos::dos_dll_header();
+    let bytes = unsafe {
+        core::slice::from_raw_parts(
+            (regs as *const Regs).cast::<u8>(),
+            core::mem::size_of::<Regs>(),
+        )
+    };
+    machine.copy_to(u64::from(hdr.user_pf_ctx), bytes);
+    regs.frame.cs = u64::from(arch_abi::USER_CS);
+    regs.frame.rip = u64::from(dos_abi::DOS_DLL_BASE + dos_abi::DLL_USER_PF_ENTRY_OFF);
+    regs.frame.ss = u64::from(arch_abi::USER_DS);
+    regs.frame.rsp = u64::from(hdr.pf_stack_top);
+    regs.frame.rflags = 0x0202;
+    regs.ds = u64::from(arch_abi::USER_DS);
+    regs.es = u64::from(arch_abi::USER_DS);
+    regs.fs = 0;
+    regs.gs = u64::from(arch_abi::USER_DS);
+    regs.rcx = u64::from(port) | (u64::from(size) << 16) | (u64::from(is_out) << 24);
+    regs.rdx = 1;
+    regs.set_forced_tf(false);
+    regs.project_tf();
+}
+
+/// Push a 16-bit or 32-bit PM IRET frame (`EIP, CS, EFLAGS`) onto `regs.SS:ESP`.
+pub(super) fn push_iret_frame<A: crate::Core>(
+    machine: &mut A,
+    ldt: &[u64],
+    regs: &mut Regs,
+    frame_use32: bool,
+    eip: u32,
+    cs: u16,
+    flags: u32,
+) {
+    let ss = regs.frame.ss as u16;
+    let base = dpmi::seg_base(ldt, ss);
+    let stack_is_32 = dpmi::seg_is_32(ldt, ss);
+    let frame_size: u32 = if frame_use32 { 12 } else { 6 };
+    let sp_in = regs.sp32();
+    let sp = if stack_is_32 {
+        sp_in.wrapping_sub(frame_size)
+    } else {
+        (sp_in & !0xFFFF) | ((sp_in as u16).wrapping_sub(frame_size as u16) as u32)
+    };
+    let eff_sp = if stack_is_32 { sp } else { sp & 0xFFFF };
+    let addr = base.wrapping_add(eff_sp);
+    if frame_use32 {
+        machine.write::<u32>(addr as u64, eip);
+        machine.write::<u32>(addr.wrapping_add(4) as u64, cs as u32);
+        machine.write::<u32>(addr.wrapping_add(8) as u64, flags);
+    } else {
+        machine.write::<u16>(addr as u64, eip as u16);
+        machine.write::<u16>(addr.wrapping_add(2) as u64, cs);
+        machine.write::<u16>(addr.wrapping_add(4) as u64, flags as u16);
+    }
+    regs.set_sp32(sp);
+}
+
+/// Pop a 16-bit or 32-bit PM IRET frame (`EIP, CS, EFLAGS`) from `regs.SS:ESP`.
+pub(super) fn pop_iret_frame<A: crate::Core>(
+    machine: &mut A,
+    ldt: &[u64],
+    regs: &mut Regs,
+    frame_use32: bool,
+) -> (u32, u16, u32) {
+    let ss = regs.frame.ss as u16;
+    let base = dpmi::seg_base(ldt, ss);
+    let stack_is_32 = dpmi::seg_is_32(ldt, ss);
+    let frame_size: u32 = if frame_use32 { 12 } else { 6 };
+    let sp_in = regs.sp32();
+    let eff_sp = if stack_is_32 { sp_in } else { sp_in & 0xFFFF };
+    let addr = base.wrapping_add(eff_sp);
+    let frame = if frame_use32 {
+        (
+            machine.read::<u32>(addr as u64),
+            machine.read::<u32>(addr.wrapping_add(4) as u64) as u16,
+            machine.read::<u32>(addr.wrapping_add(8) as u64),
+        )
+    } else {
+        (
+            machine.read::<u16>(addr as u64) as u32,
+            machine.read::<u16>(addr.wrapping_add(2) as u64),
+            machine.read::<u16>(addr.wrapping_add(4) as u64) as u32,
+        )
+    };
+    let new_sp = if stack_is_32 {
+        sp_in.wrapping_add(frame_size)
+    } else {
+        (sp_in & !0xFFFF) | ((sp_in as u16).wrapping_add(frame_size as u16) as u32)
+    };
+    regs.set_sp32(new_sp);
+    frame
+}
 
 pub use machine::vsb::SbDevice;
 pub use machine::vga::physical_vga_present;
@@ -413,14 +568,14 @@ fn seg_offset<A: crate::Core>(dos: &thread::DosState<A>, regs: &Regs, seg: u16, 
         // reflect would hand RM-DOS the selector *value* as a segment (DPMI
         // §host must not translate selectors — feedback_dpmi_host_no_seg_xlate),
         // dereferencing garbage. Servicing in PM lets `seg_base` find the buffer.
-        let limit = mode_transitions::seg_limit(&dos.ldt[..], seg);
+        let limit = dpmi::seg_limit(&dos.ldt[..], seg);
         if off > limit {
             // Offset past the segment limit — a #GP on real silicon. Surface it
             // (hard #GP delivery is a follow-up; today the access proceeds and
             // an unmapped linear still faults via #PF).
             dos_trace!("[DOS] sel {:04X}:{:X} past limit {:X}", seg, off, limit);
         }
-        mode_transitions::seg_base(&dos.ldt[..], seg).wrapping_add(off)
+        dpmi::seg_base(&dos.ldt[..], seg).wrapping_add(off)
     }
 }
 
@@ -449,7 +604,7 @@ fn rom_trap_kind(mode: crate::UserMode, cs: u16, ip: u32) -> Option<RomTrap> {
     let rom_cs = if mode == crate::UserMode::VM86 {
         dos::ROM_SEG
     } else {
-        mode_transitions::ROM_SEL
+        dos_abi::ROM_SEL
     };
     if cs != rom_cs {
         return None;
@@ -476,7 +631,7 @@ fn interrupt_vector(mode: crate::UserMode, cs: u16, regs: &Regs, trap_vector: u8
     } else {
         regs.ip32()
     };
-    if mode != crate::UserMode::VM86 && cs == mode_transitions::DPMI_CODE_SEL {
+    if mode != crate::UserMode::VM86 && cs == dos_abi::USER_INT_SEL {
         if ip != 0x0801 && ip != 0x0805 {
             return Some(0x31);
         }
@@ -544,7 +699,7 @@ fn dispatch_rom_trap<A: crate::Core>(
     match (mode, trap) {
         (UserMode::VM86, RomTrap::Vec(_))     => dos::rm_vector_dispatch(machine, bios_display, kt, dos, regs),
         (UserMode::VM86, RomTrap::Ctrl(slot)) => dos::rm_ctrl_dispatch(machine, bios_display, kt, dos, regs, slot),
-        (_, RomTrap::Vec(_))                  => mode_transitions::vector_stub_reflect(machine, dos, regs),
+        (_, RomTrap::Vec(_))                  => { enter_user_irq(machine, regs, 5, 0); thread::KernelAction::Done }
         (_, RomTrap::Ctrl(slot))              => dpmi::pm_stub_dispatch(machine, bios_display, kt, dos, regs, slot),
     }
 }
@@ -594,7 +749,7 @@ pub fn try_vga_fault<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
     let (segments, def32) = fault_segment_bases(dos, regs);
     let cs = regs.code_seg();
     let limit = if regs.mode() == crate::UserMode::VM86 { 65535 }
-        else if cs & 4 != 0 { mode_transitions::seg_limit(&dos.ldt[..], cs) }
+        else if cs & 4 != 0 { dpmi::seg_limit(&dos.ldt[..], cs) }
         else { u32::MAX };
     let Some(dev) = dos.pc.vga.emulated_mut() else { return false };
     let Some(state) = dev.state.legacy_mut() else { return false };
@@ -662,7 +817,7 @@ fn try_enter_burst<A: crate::Core>(
         return;
     }
     if regs.mode() != crate::UserMode::VM86
-        && matches!(regs.code_seg(), arch_abi::USER_CS | mode_transitions::DPMI_CODE_SEL)
+        && matches!(regs.code_seg(), arch_abi::USER_CS | dos_abi::USER_INT_SEL)
     {
         return;
     }
@@ -708,7 +863,7 @@ fn try_enter_burst<A: crate::Core>(
     };
     machine.copy_to(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, burst_ctx)), ctx_bytes);
     regs.frame.cs = u64::from(arch_abi::USER_CS);
-    regs.frame.rip = u64::from(mode_transitions::DPMI_HOST_BASE + dos_abi::DLL_BURST_ENTRY_OFF);
+    regs.frame.rip = u64::from(dos_abi::DOS_DLL_BASE + dos_abi::DLL_BURST_ENTRY_OFF);
     regs.frame.ss = u64::from(arch_abi::USER_DS);
     regs.frame.rsp = u64::from(dll_sp);
     regs.ds = u64::from(arch_abi::USER_DS);
@@ -819,11 +974,11 @@ fn fault_segment_bases<A: crate::Core>(
         regs.fs as u16, regs.gs as u16].map(|sel| {
         if vm86 { u32::from(sel) << 4 }
         else if sel == 0 { 0 }
-        else if sel & 4 != 0 { mode_transitions::seg_base(&dos.ldt[..], sel) }
+        else if sel & 4 != 0 { dpmi::seg_base(&dos.ldt[..], sel) }
         else { A::seg_base(sel) }
     });
     let def32 = !vm86 && if cs & 4 != 0 {
-        mode_transitions::seg_is_32(&dos.ldt[..], cs)
+        dpmi::seg_is_32(&dos.ldt[..], cs)
     } else { A::seg_is_32(cs) };
     (segments, def32)
 }
@@ -1242,12 +1397,13 @@ fn handle_event_inner<A: crate::Core>(
                     }
                     return action;
                 }
-                if !is_vm86 && cs == mode_transitions::DPMI_CODE_SEL {
+                if !is_vm86 && cs == dos_abi::USER_INT_SEL {
                     if ip == 0x0801 {
                         // Non-0x31 vector fallback from `dpmi_vec_fallback` (`0x0800`):
                         // `[SS:SP]` holds 4-byte vector + caller's 12-byte 32-bit IRET frame.
                         let vec = crate::kernel::user_int::pop_dpmi_vec_fallback(machine, &dos.ldt[..], regs);
-                        return mode_transitions::deliver_pm_int(machine, dos, regs, vec);
+                        enter_user_irq(machine, regs, 4, u32::from(vec));
+                        return thread::KernelAction::Done;
                     }
                     if ip == 0x0805 {
                         // Chainable default handler fallback from `dpmi_chain_fallback` (`0x0804`):
@@ -1256,7 +1412,8 @@ fn handle_event_inner<A: crate::Core>(
                         if vec == 0x21 && dos.pm_dos {
                             return dos::pmdos_int21_handler(machine, bios_display, kt, dos, regs);
                         }
-                        return mode_transitions::reflect_chained_default_int(machine, dos, regs, vec);
+                        enter_user_irq(machine, regs, 2, u32::from(vec));
+                        return thread::KernelAction::Done;
                     }
                     // Fallback `0xCC` from Ring-3 Rust `dpmi_host` -> kernel `dpmi_api`.
                     return syscall(machine, kt, dos, regs);
@@ -1267,7 +1424,8 @@ fn handle_event_inner<A: crate::Core>(
             }
             if n == 0x31 {
                 if !is_vm86 && dos.dpmi.is_some() {
-                    mode_transitions::enter_dpmi_host_int(machine, dos, regs, 0x31)
+                    enter_user_irq(machine, regs, 6, 0x31);
+                    thread::KernelAction::Done
                 } else {
                     // Synthetic COMMAND.COM INT 31h (VM86).
                     syscall(machine, kt, dos, regs)
@@ -1297,7 +1455,8 @@ fn handle_event_inner<A: crate::Core>(
                 } else {
                     debug_assert!(dos.dpmi.is_some(),
                         "PM SoftInt({:#x}) without an active DPMI session", n);
-                    mode_transitions::deliver_pm_int(machine, dos, regs, n)
+                    enter_user_irq(machine, regs, 4, u32::from(n));
+                    thread::KernelAction::Done
                 }
             }
         }
@@ -1306,7 +1465,7 @@ fn handle_event_inner<A: crate::Core>(
                 if crate::kernel::platform::user_tsc_clock().is_none() {
                     machine.write::<u64>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, fallback_now)), machine.now());
                 }
-                mode_transitions::enter_user_pf_port(machine, regs, port, size.bytes(), false);
+                enter_user_pf_port(machine, regs, port, size.bytes(), false);
                 return thread::KernelAction::Done;
             }
             machine::handle_in_event(machine, bios_display, &mut dos.pc, regs, port, size.bytes());
@@ -1317,7 +1476,7 @@ fn handle_event_inner<A: crate::Core>(
                 if crate::kernel::platform::user_tsc_clock().is_none() {
                     machine.write::<u64>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, fallback_now)), machine.now());
                 }
-                mode_transitions::enter_user_pf_port(machine, regs, port, size.bytes(), true);
+                enter_user_pf_port(machine, regs, port, size.bytes(), true);
                 return thread::KernelAction::Done;
             }
             machine::handle_out_event(machine, bios_display, &mut dos.pc, regs, port, size.bytes());
@@ -1855,7 +2014,6 @@ pub fn snapshot_parent_env<A: crate::Core>(machine: &mut A, _regs: &mut Regs, do
 /// No-op when the thread isn't a DPMI client.
 /// Dump the zero-perturbation virtual-IF chain ring (F12 state key).
 pub fn dump_if_ring() {
-    mode_transitions::dump_if_ring();
 }
 
 /// Virtual-IF activity for the focused DPMI client: windows opened, predicted
@@ -1898,9 +2056,9 @@ pub fn dump_dpmi_state<A: crate::Core>(machine: &mut A, dos: &thread::DosState<A
         crate::compact_dbg_println!("[DBG] LDT {}={:04X} idx={} base={:08X} limit={:08X} raw={:016X}",
             name, sel, idx, base, limit, raw);
     }
-    let cs_base = mode_transitions::seg_base(&dos.ldt[..], regs.code_seg());
-    let ss_base = mode_transitions::seg_base(&dos.ldt[..], regs.stack_seg());
-    let cs_32 = mode_transitions::seg_is_32(&dos.ldt[..], regs.code_seg());
+    let cs_base = dpmi::seg_base(&dos.ldt[..], regs.code_seg());
+    let ss_base = dpmi::seg_base(&dos.ldt[..], regs.stack_seg());
+    let cs_32 = dpmi::seg_is_32(&dos.ldt[..], regs.code_seg());
     let ip_lin = cs_base.wrapping_add(if cs_32 { regs.ip32() } else { regs.ip32() & 0xFFFF });
     let sp_lin = ss_base.wrapping_add(regs.sp32());
     let _ = machine;
@@ -2026,7 +2184,7 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
     let in_rom = if vm86 {
         regs.code_seg() == dos::ROM_SEG
     } else {
-        regs.code_seg() == mode_transitions::ROM_SEL
+        regs.code_seg() == dos_abi::ROM_SEL
     };
     let ip = regs.ip32();
     let at_resume_park = in_rom && ip == resume_park_ip;
@@ -2062,7 +2220,8 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
         && sm.cb_mask & sm.pending_cond != 0;
     if mouse_ready {
         regs.clear_flag32(eflags::VIP_FLAG);
-        dos::deliver_mouse_callback(machine, dos, regs);
+        dos.pc.mouse.cb_in_flight = true;
+        enter_user_irq(machine, regs, 8, 0);
         return;
     }
 
@@ -2112,7 +2271,7 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
     machine.copy_to(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, event_ring)), ring_bytes_out);
     machine.write::<u64>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, fallback_now)), now);
     dos.pc.event_deferred = false;
-    mode_transitions::poll_user_event_ring(machine, regs);
+    enter_user_irq(machine, regs, 3, 0);
 }
 
 // ── Block-allocator helpers used by INT 21h handlers in `dos.rs` ────────
@@ -2195,14 +2354,14 @@ fn log_pm_gp<A: crate::Core>(machine: &mut A, dos: &thread::DosState<A>, regs: &
     let (ds_b, ds_l) = seg(regs.ds as u16);
     let (es_b, es_l) = seg(regs.es as u16);
     let (ss_b, ss_l) = seg(regs.stack_seg());
-    let ip = if mode_transitions::seg_is_32(&dos.ldt[..], regs.code_seg()) {
+    let ip = if dpmi::seg_is_32(&dos.ldt[..], regs.code_seg()) {
         regs.ip32()
     } else {
         regs.ip32() & 0xffff
     };
     let mut bytes = [0u8; 12];
     machine.copy_from(cs_b.wrapping_add(ip) as u64, &mut bytes);
-    let sp = if mode_transitions::seg_is_32(&dos.ldt[..], regs.stack_seg()) {
+    let sp = if dpmi::seg_is_32(&dos.ldt[..], regs.stack_seg()) {
         regs.sp32()
     } else {
         regs.sp32() & 0xffff
@@ -2366,8 +2525,8 @@ pub(crate) fn enter_win16_dos_dll<A: crate::Core>(
     vec: u8,
 ) -> thread::KernelAction {
     let ss = regs.frame.ss as u16;
-    let base = mode_transitions::seg_base(&dos.ldt[..], ss);
-    let stack_is_32 = mode_transitions::seg_is_32(&dos.ldt[..], ss);
+    let base = dpmi::seg_base(&dos.ldt[..], ss);
+    let stack_is_32 = dpmi::seg_is_32(&dos.ldt[..], ss);
     let sp_in = regs.sp32();
     let sp = if stack_is_32 {
         sp_in.wrapping_sub(16)
@@ -2411,7 +2570,7 @@ pub(crate) fn win16_int21_fallback<A: crate::Core>(
     kt: &mut thread::KernelThread<A>, dos: &mut DosState<A>, regs: &mut Regs,
 ) -> thread::KernelAction {
     // Direct NE calls and Wine's flat DLL adapter use their own return width.
-    mode_transitions::push_iret_frame(machine, &dos.ldt[..], regs, A::seg_is_32(regs.code_seg()),
+    push_iret_frame(machine, &dos.ldt[..], regs, A::seg_is_32(regs.code_seg()),
         regs.ip32(), regs.code_seg(), machine::guest_flags(regs));
     dos::pmdos_int21_handler(machine, bios, kt, dos, regs)
 }

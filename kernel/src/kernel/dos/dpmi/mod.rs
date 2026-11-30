@@ -17,10 +17,8 @@ use crate::Regs;
 use alloc::boxed::Box;
 use crate::kernel::thread;
 use crate::kernel::dos;
-// used by exceptions.rs via its `use super::*`
 use crate::kernel::startup;
 use super::machine;
-use super::mode_transitions::{seg_base, seg_is_32};
 
 pub(in crate::kernel::dos) mod vif;
 pub(in crate::kernel::dos) use self::vif::DbResult;
@@ -28,7 +26,10 @@ mod state;
 pub(in crate::kernel::dos) use self::state::{DpmiState, LDT_ENTRIES, LOW_MEM_SEL};
 use self::state::{LOW_MEM_LDT_IDX, PSP_LDT_IDX};
 mod descriptors;
-pub(in crate::kernel::dos) use self::descriptors::{desc_base, desc_limit, install_kernel_ldt_slots, valid_ldt_selector_idx};
+pub(in crate::kernel::dos) use self::descriptors::{
+    desc_base, desc_limit, install_kernel_ldt_slots, seg_base, seg_is_32, seg_limit,
+    valid_ldt_selector_idx,
+};
 
 /// Dispatch PM traps from the ROM control slots (`0xFF70..0xFFAF`).
 #[inline(never)]
@@ -46,11 +47,12 @@ pub(in crate::kernel::dos) fn pm_stub_dispatch<A: crate::Core>(
             super::dosabi::pmdos_int10_handler(machine, bios_display, dos, regs)
         }
         ControlSlot::ResumeContinuation => {
-            super::mode_transitions::resume_continuation_from_stub(machine, regs);
+            super::enter_user_irq(machine, regs, 1, 0);
             thread::KernelAction::Done
         }
         ControlSlot::MouseCbRet => {
-            super::dosabi::mouse_callback_return(machine, dos, regs);
+            dos.pc.mouse.cb_in_flight = false;
+            super::enter_user_irq(machine, regs, 9, 0);
             thread::KernelAction::Done
         }
         ControlSlot::VbePm => {
@@ -126,14 +128,12 @@ pub(super) fn dpmi_api<A: crate::Core>(_machine: &mut A, dos: &mut thread::DosSt
             regs.frame.rflags &= !(eflags::VIF_FLAG as u64);
             regs.rax = (regs.rax & !0xFF) | prev;
             regs.clear_flag32(eflags::CF_FLAG);
-            super::mode_transitions::if_record(7, regs, prev != 0, false, None);
         }
         0x0901 => {
             let prev = if regs.frame.rflags & (eflags::VIF_FLAG as u64) != 0 { 1u64 } else { 0u64 };
             regs.frame.rflags |= eflags::VIF_FLAG as u64;
             regs.rax = (regs.rax & !0xFF) | prev;
             regs.clear_flag32(eflags::CF_FLAG);
-            super::mode_transitions::if_record(8, regs, prev != 0, true, None);
         }
         0x0902 => {
             regs.rax = (regs.rax & !0xFF) | if regs.frame.rflags & (eflags::VIF_FLAG as u64) != 0 { 1 } else { 0 };
@@ -223,12 +223,8 @@ pub(in crate::kernel::dos) fn dispatch_dpmi_exception<A: crate::Core>(
             return thread::KernelAction::Done;
         }
         if matches!(exc_num, 0 | 3 | 4) {
-            let client_use32 = dpmi.client_use32;
-            let handler_flags = machine::guest_flags_handler_entry(regs);
-            super::mode_transitions::push_iret_frame(
-                machine, &dos.ldt[..], regs, client_use32, regs.ip32(), regs.code_seg(), handler_flags,
-            );
-            return super::mode_transitions::reflect_int_to_real_mode(machine, dos, regs, exc_num as u8);
+            super::enter_user_irq(machine, regs, 7, exc_num);
+            return thread::KernelAction::Done;
         }
         crate::compact_println!(
             "DPMI: exception {} at CS:EIP={:#06x}:{:#x} err={:#x}, no handler",
@@ -252,12 +248,7 @@ pub(in crate::kernel::dos) fn dispatch_dpmi_exception<A: crate::Core>(
     let f_fs = regs.fs as u32;
     let f_gs = regs.gs as u32;
     let err_code = regs.err_code as u32;
-
-    let exc_cursor = (
-        super::mode_transitions::host_stack_pm_seg(dos),
-        dos::EXC_STACK_TOP - depth * dos::EXC_STACK_SLOT,
-    );
-    let pm_save_at = super::mode_transitions::enter_pm_at(machine, dos, regs, Some(exc_cursor));
+    let exc_cursor_sp = dos::EXC_STACK_TOP - depth * dos::EXC_STACK_SLOT;
     if let Some(d) = dos.dpmi.as_mut() {
         d.exc_depth += 1;
     }
@@ -276,70 +267,23 @@ pub(in crate::kernel::dos) fn dispatch_dpmi_exception<A: crate::Core>(
     machine.write::<u32>(ctx + 0x28, f_fs);
     machine.write::<u32>(ctx + 0x2C, f_gs);
     machine.write::<u32>(ctx + 0x30, u32::from(from_vm86));
-    machine.write::<u32>(ctx + 0x34, pm_save_at.0 as u32);
-    machine.write::<u32>(ctx + 0x38, pm_save_at.1);
-
-    let dll_sp = machine.read::<u32>(super::dosabi::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, sp)));
-    regs.frame.cs = arch_abi::USER_CS as u64;
-    regs.frame.rip = (dos_abi::DOS_DLL_BASE + dos_abi::DLL_EXC_ENTRY_OFF as u32) as u64;
-    regs.frame.ss = arch_abi::USER_DS as u64;
-    regs.frame.rsp = dll_sp as u64;
-    regs.ds = arch_abi::USER_DS as u64;
-    regs.es = arch_abi::USER_DS as u64;
-    regs.fs = 0;
-    regs.gs = arch_abi::USER_DS as u64;
-    regs.set_forced_tf(false);
-    regs.project_tf();
+    super::enter_user_irq(machine, regs, 10, exc_cursor_sp);
     thread::KernelAction::Done
 }
 
 /// Complete a Ring-3 `SYS_SIGRETURN` after `DOS.DLL` parsed the handler-returned
-/// DPMI 0.9/1.0 exception frame into `DLL_EXC_CTX_ADDR`.
+/// DPMI 0.9/1.0 exception frame into `EXC_CTX_DATA`.
 pub(in crate::kernel::dos) fn sigreturn<A: crate::Core>(
     machine: &mut A,
     dos: &mut thread::DosState<A>,
     regs: &mut Regs,
 ) -> thread::KernelAction {
-    let use32 = match dos.dpmi.as_mut() {
-        Some(d) => {
-            if d.exc_depth > 0 { d.exc_depth -= 1; }
-            d.client_use32
-        }
-        None => return thread::KernelAction::Done,
+    let Some(d) = dos.dpmi.as_mut() else {
+        return thread::KernelAction::Done;
     };
-    let ctx = super::dosabi::dos_dll_header().exc_ctx as u64;
-    let new_eip = machine.read::<u32>(ctx + 0x0C);
-    let new_cs = machine.read::<u32>(ctx + 0x10);
-    let new_eflags = machine.read::<u32>(ctx + 0x14);
-    let new_esp = machine.read::<u32>(ctx + 0x18);
-    let new_ss = machine.read::<u32>(ctx + 0x1C);
-    let via_v10 = machine.read::<u32>(ctx + 0x3C) != 0;
-    let orig_ds = machine.read::<u16>(ctx + 0x40);
-    let orig_eax = machine.read::<u32>(ctx + 0x44);
-    let orig_es = machine.read::<u16>(ctx + 0x48);
-    let orig_gs = machine.read::<u16>(ctx + 0x4A);
-
-    regs.rax = (regs.rax & !0xFFFF_FFFF) | orig_eax as u64;
-    regs.ds = orig_ds as u64;
-    regs.es = orig_es as u64;
-    regs.gs = orig_gs as u64;
-
-    let mut save = super::mode_transitions::pop_continuation(machine);
-    if use32 || via_v10 {
-        save.rip = new_eip as u64;
-        save.cs = new_cs as u64;
-        save.rflags = (save.rflags & !0xFFFF_FFFF) | new_eflags as u64;
-        save.rsp = new_esp as u64;
-        save.ss = new_ss as u64;
-    } else {
-        save.rip = (save.rip & !0xFFFF) | new_eip as u64;
-        save.cs = new_cs as u64;
-        save.rflags = (save.rflags & !0xFFFF) | new_eflags as u64;
-        save.rsp = (save.rsp & !0xFFFF) | new_esp as u64;
-        save.ss = new_ss as u64;
+    if d.exc_depth > 0 {
+        d.exc_depth -= 1;
     }
-    super::mode_transitions::resume_continuation(machine, regs, save);
-    let image = regs.flags32();
-    machine::apply_guest_flags(regs, image);
+    super::enter_user_irq(machine, regs, 11, 0);
     thread::KernelAction::Done
 }

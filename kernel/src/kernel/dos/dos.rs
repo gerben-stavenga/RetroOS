@@ -8,15 +8,13 @@ mod console;
 mod disk;
 #[path = "dos/exec.rs"]
 mod exec;
-#[path = "dos/mouse.rs"]
-mod mouse;
 #[path = "dos/lowmem.rs"]
 mod lowmem;
 
 use arch_abi::eflags;
 use crate::Regs;
 use crate::kernel::thread;
-use crate::kernel::dos::{machine, mode_transitions, seg_offset};
+use crate::kernel::dos::{machine, seg_offset};
 use crate::kernel::dos::machine::{
     read_u16, set_vm86_cs, set_vm86_ip, vm86_cs, vm86_ip, vm86_pop, vm86_sp, vm86_ss,
     write_u16,
@@ -24,18 +22,16 @@ use crate::kernel::dos::machine::{
 pub(crate) use self::lowmem::{
     ControlSlot, ROM_BASE, ROM_CTRL_COUNT, ROM_CTRL_OFF,
     ROM_SEG, ROM_VEC_COUNT, ROM_VEC_OFF, dos_dll_data_addr, dos_dll_header,
-    is_default_pm_vector, publish_dfs_to_dll, read_all_pm_vectors, read_pm_vector,
+    publish_dfs_to_dll, read_all_pm_vectors, read_pm_vector,
     reset_pm_vectors_mem, set_dpmi_client_use32, sync_dfs_from_dll, vbe_window_ptr,
     vector_slot_off, write_all_pm_vectors,
 };
 pub(super) use self::lowmem::{
     EXC_STACK_SLOT, EXC_STACK_TOP, Psp, VBE_MODE_LIST_CAPACITY,
     font_8x14_addr, font_8x16_addr, font_8x8_addr,
-    heap_start, host_stack_base, host_stack_empty_sp, host_stack_size, rm_stack_align_offset,
-    rm_stack_seg, rm_stack_size, set_first_mcb_seg, setup_ivt,
+    heap_start, host_stack_base, host_stack_size, set_first_mcb_seg, setup_ivt,
     vbe_mode_list_addr, vbe_pm_interface_addr, video_static_info_addr,
 };
-pub(super) use self::mouse::{deliver_mouse_callback, mouse_callback_return};
 pub(super) use self::console::dos_putchar;
 use self::console::log_dos_byte;
 use self::disk::int_13h;
@@ -227,7 +223,7 @@ pub(super) fn rm_ctrl_dispatch<A: crate::Core>(
 
     let action = match slot {
         ControlSlot::ResumeContinuation => {
-            mode_transitions::resume_continuation_from_stub(machine, regs);
+            super::enter_user_irq(machine, regs, 1, 0);
             thread::KernelAction::Done
         }
         ControlSlot::VbeWindow => {
@@ -243,7 +239,8 @@ pub(super) fn rm_ctrl_dispatch<A: crate::Core>(
             thread::KernelAction::Done
         }
         ControlSlot::MouseCbRet => {
-            mouse_callback_return(machine, dos, regs);
+            dos.pc.mouse.cb_in_flight = false;
+            super::enter_user_irq(machine, regs, 9, 0);
             thread::KernelAction::Done
         }
         _ => {
@@ -296,7 +293,7 @@ fn translate_rm_low_pointer(seg: u16, off: u16) -> (u16, u16) {
     if (ROM_BASE..ROM_BASE + 0x1_0000).contains(&linear) {
         // VGA ROM fonts live in the shared 64 KiB BIOS ROM at 0xF0000..0xFFFFF,
         // which is readable in 16-bit PM through `ROM_SEL` (base 0xF0000, limit 0xFFFF).
-        return (super::mode_transitions::ROM_SEL, (linear - ROM_BASE) as u16);
+        return (dos_abi::ROM_SEL, (linear - ROM_BASE) as u16);
     }
     // LowMem tables (e.g. VBE PM interface) live in the first 64 KiB, so 16-bit
     // clients can address them through the base-zero low-memory descriptor.
@@ -347,11 +344,11 @@ mod pmdos_translation_tests {
         );
         assert_eq!(
             translate_rm_low_pointer(ROM_SEG, 0xC000),
-            (super::super::mode_transitions::ROM_SEL, 0xC000),
+            (dos_abi::ROM_SEL, 0xC000),
         );
         assert_eq!(
             translate_rm_low_pointer(0xFC00, 0),
-            (super::super::mode_transitions::ROM_SEL, 0xC000),
+            (dos_abi::ROM_SEL, 0xC000),
         );
     }
 }
@@ -374,7 +371,7 @@ fn finish_dos_call<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A
         let post_handler_status = regs.flags32() & eflags::STATUS_MASK;
         let client_use32 = dos.dpmi.as_ref().map_or(dos.pm_dos && A::seg_is_32(regs.code_seg()), |d| d.client_use32);
         let (ret_eip, ret_cs, ret_flags) =
-            super::mode_transitions::pop_iret_frame(machine, &dos.ldt[..], regs, client_use32);
+            super::pop_iret_frame(machine, &dos.ldt[..], regs, client_use32);
         regs.set_ip32(ret_eip);
         regs.set_cs32(ret_cs as u32);
         // The planted image is guest-view (`machine::guest_flags`): the

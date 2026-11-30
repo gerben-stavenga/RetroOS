@@ -101,7 +101,7 @@ const PM_DISPLAY_START: u32 = 0x5256_4F07;
 pub(in crate::kernel::dos) const VBE_PM_INTERFACE: [u8; 51] = {
     let mut code = [0; 51];
     let target = (dos::ControlSlot::VbePm.offset() as u32).to_le_bytes();
-    let selector = super::super::mode_transitions::ROM_SEL.to_le_bytes();
+    let selector = dos_abi::ROM_SEL.to_le_bytes();
     let functions = [0x4F05u32, PM_DISPLAY_START, 0x4F09];
     let mut i = 0;
     while i < 3 {
