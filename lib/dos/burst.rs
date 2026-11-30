@@ -8,7 +8,7 @@ use arch_abi::interpreter::{self, Access, SegmentView, Segments, Stop};
 use arch_abi::{IoSize, Regs};
 use dos_abi::{
     BURST_MODE_IO, BURST_MODE_PLANAR, BurstCtx, BurstOp, DLL_BURST_BUF_ADDR, DLL_BURST_CTX_ADDR,
-    DLL_BURST_MAX_OPS, DLL_USER_PF_CTX_ADDR, DOS_CHIPSET_PAGE_BASE, DOS_CLOCK_PAGE_BASE,
+    DLL_BURST_MAX_OPS, DLL_FALLBACK_NOW_ADDR, DLL_USER_PF_CTX_ADDR, DOS_CLOCK_PAGE_BASE,
     DosClockPage, FAST_FILE_MAP_BASE, LOWMEM_VM86_RESUME_ADDR, ROM_SEL, ROM_VM86_RESUME_OFF,
     USER_CS, USER_DS, VGA_USER_REGS_BASE, VGA_USER_VRAM_BASE,
 };
@@ -363,6 +363,13 @@ fn dos_now_ns() -> Option<u64> {
     Some(mul_u64_u64_shr32(tsc - clk.tsc_epoch, clk.tsc_ns_mult))
 }
 
+#[inline(always)]
+fn dos_chipset_now_ns() -> u64 {
+    dos_now_ns().unwrap_or_else(|| unsafe {
+        core::ptr::read_volatile(DLL_FALLBACK_NOW_ADDR as *const u64)
+    })
+}
+
 /// Direct Ring-0 → Ring-3 `#PF` / `IN` / `OUT` handler for trapped planar VGA accesses
 /// (`0xA0000..0xB0000`) and VGA port I/O (`0x3C0..=0x3DF`).
 /// Runs `arch_abi::interpreter::run_bus` directly against `VGA_USER_VRAM_BASE`
@@ -378,13 +385,15 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     if regs.cr2 >= 0xFFFE_0000 && regs.cr2 < 0xFFFF_0000 {
         let port = (regs.cr2 & 0xFFFF) as u16;
         if !(0x3C0..=0x3DF).contains(&port) {
-            let Some(now_ns) = dos_now_ns() else {
-                decline_user_frame();
-            };
-            let chipset = unsafe { &mut *(DOS_CHIPSET_PAGE_BASE as *mut pc_chipset::PcChipset) };
+            let now_ns = dos_chipset_now_ns();
+            let chipset = crate::irq::chipset_mut(now_ns);
             match regs.err_code {
                 1 => {
                     let Some(val) = chipset.port_in(port, now_ns) else {
+                        if port == 0x71 {
+                            regs.err_code |= (u64::from(chipset.cmos_index) | 0x80) << 8;
+                            unsafe { core::ptr::write(ctx_ptr, regs) };
+                        }
                         decline_user_frame();
                     };
                     regs.rax = (regs.rax & !0xFF) | u64::from(val);
@@ -458,15 +467,44 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     if regs.cr2 >= 0xFFFF_0000 {
         let port = (regs.cr2 & 0xFFFF) as u16;
         if !(0x3C0..=0x3DF).contains(&port) {
-            let Some(now_ns) = dos_now_ns() else {
-                decline_user_frame();
-            };
-            let chipset = unsafe { &mut *(DOS_CHIPSET_PAGE_BASE as *mut pc_chipset::PcChipset) };
-            let ok = regs.err_code == 1 && chipset.port_out(port, regs.rax as u8, now_ns);
-            if !ok {
+            if regs.err_code != 1 {
                 decline_user_frame();
             }
-            resume_user_frame(&regs);
+            let now_ns = dos_chipset_now_ns();
+            let chipset = crate::irq::chipset_mut(now_ns);
+            let res = chipset.port_out_full(port, regs.rax as u8, now_ns);
+            match res {
+                pc_chipset::PortOutResult::Handled => resume_user_frame(&regs),
+                pc_chipset::PortOutResult::Declined => decline_user_frame(),
+                pc_chipset::PortOutResult::SyncIrq
+                | pc_chipset::PortOutResult::SpkDivisor(_)
+                | pc_chipset::PortOutResult::SpkGate(_)
+                | pc_chipset::PortOutResult::SbEoi(_) => {
+                    let (kind, arg) = match res {
+                        pc_chipset::PortOutResult::SyncIrq => (0u32, 0u32),
+                        pc_chipset::PortOutResult::SpkDivisor(d) => (1u32, u32::from(d)),
+                        pc_chipset::PortOutResult::SpkGate(v) => (2u32, u32::from(v)),
+                        pc_chipset::PortOutResult::SbEoi(irq) => (3u32, u32::from(irq)),
+                        _ => unreachable!(),
+                    };
+                    let dl = chipset.next_deadline_ns();
+                    chipset.set_armed_deadline_ns(dl);
+                    let status = (u32::from(chipset.vpic.peek().is_some()) << 16)
+                        | u32::from(chipset.vpic.irr_mask());
+                    unsafe { core::ptr::write(ctx_ptr, regs) };
+                    let _ = os_syscall5(
+                        SYS_SIGRETURN,
+                        5,
+                        (kind << 24) | (arg & 0x00FF_FFFF),
+                        dl as u32,
+                        (dl >> 32) as u32,
+                        status,
+                    );
+                    loop {
+                        unsafe { core::arch::asm!("ud2", options(noreturn)) };
+                    }
+                }
+            }
         }
         let word = match regs.err_code {
             1 => false,

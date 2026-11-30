@@ -3386,27 +3386,12 @@ pub(crate) fn dump_interrupted_thread<A: crate::Core>(
 /// service bit (a higher-priority pending line is blocked by it) or a
 /// requested-but-masked line.
 fn dump_virtual_hw<A: crate::Core>(machine: &mut A, dos: &thread::DosState<A>) {
-    let (mirr, misr, mimr, sirr, sisr, simr) = dos.pc.vpic.debug_state();
     crate::compact_dbg_println!(
-        "[DBG] vpic master irr={:#04x} isr={:#04x} imr={:#04x}  slave irr={:#04x} isr={:#04x} imr={:#04x}",
-        mirr,
-        misr,
-        mimr,
-        sirr,
-        sisr,
-        simr
-    );
-
-    let (en, mode, reload, now, next) = dos.pc.vpit.debug_state();
-    let delta = (next as i64).wrapping_sub(now as i64);
-    crate::compact_dbg_println!(
-        "[DBG] vpit ch0 en={} mode={} reload={} now={} next={} (next-now={})",
-        en,
-        mode,
-        reload,
-        now,
-        next,
-        delta
+        "[DBG] irq_lines irr={:#06x} next_timer_ns={} irq_pending={} event_deferred={}",
+        dos.pc.irq_lines.irr_mask(),
+        dos.pc.next_timer_ns,
+        dos.pc.irq_pending as u8,
+        dos.pc.event_deferred as u8,
     );
 
     crate::kernel::dos::dump_if_ring();

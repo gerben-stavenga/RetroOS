@@ -202,19 +202,82 @@ pub(super) fn parse_uint(s: &[u8], radix: u32) -> Option<u32> {
 ///
 /// DOS-specific state (PSP, DTA, heap/free segment, XMS/EMS, FindFirst model,
 /// exec-parent chain) lives directly on `thread::DosState`, not here.
-pub struct SharedChipset(crate::kernel::memory::ResidentSharedPages);
+/// Lightweight kernel-side IRQ line latch synced to Ring-3 `PcChipset::vpic`
+/// via `UserEventRing`. Keeps kernel-owned devices (`vsb`, `vgus`, `uart`)
+/// decoupled from `pc_chipset`.
+#[derive(Clone, Copy, Default)]
+pub struct IrqLines {
+    /// Shadow of Ring-3 `vpic` IRR mask (updated on every `SYS_SIGRETURN(4/5)`
+    /// and speculatively on local `raise`/`clear_request`).
+    irr: u16,
+    /// Lines raised since last flush to `UserEventRing`.
+    raised: u16,
+    /// Lines cleared since last flush to `UserEventRing`.
+    cleared: u16,
+}
 
-impl SharedChipset {
-    pub fn get(&self) -> &PcChipset {
-        unsafe { PcChipset::from_page(self.0.bytes()) }
+impl IrqLines {
+    pub const fn new() -> Self {
+        Self { irr: 0, raised: 0, cleared: 0 }
     }
-    pub fn get_mut(&mut self) -> &mut PcChipset {
-        unsafe { PcChipset::from_page_mut(self.0.bytes()) }
+
+    #[inline]
+    pub fn raise(&mut self, irq: u8) {
+        if irq < 16 {
+            let bit = 1u16 << irq;
+            self.irr |= bit;
+            self.raised |= bit;
+            self.cleared &= !bit;
+        }
+    }
+
+    #[inline]
+    pub fn clear_request(&mut self, irq: u8) {
+        if irq < 16 {
+            let bit = 1u16 << irq;
+            self.irr &= !bit;
+            self.cleared |= bit;
+            self.raised &= !bit;
+        }
+    }
+
+    #[inline]
+    pub fn is_requested(&self, irq: u8) -> bool {
+        irq < 16 && (self.irr & (1u16 << irq)) != 0
+    }
+
+    #[inline]
+    pub fn has_changes(&self) -> bool {
+        (self.raised | self.cleared) != 0
+    }
+
+    #[inline]
+    pub fn take_changes(&mut self) -> (u16, u16) {
+        let r = core::mem::replace(&mut self.raised, 0);
+        let c = core::mem::replace(&mut self.cleared, 0);
+        (r, c)
+    }
+
+    #[inline]
+    pub fn sync_irr(&mut self, irr: u16) {
+        self.irr = (irr | self.raised) & !self.cleared;
+    }
+
+    #[inline]
+    pub fn irr_mask(&self) -> u16 {
+        self.irr
     }
 }
 
 pub struct PcMachine {
-    pub chipset: SharedChipset,
+    pub irq_lines: IrqLines,
+    pub next_timer_ns: u64,
+    pub irq_pending: bool,
+    pub event_deferred: bool,
+    pub cmos_index: u8,
+    pub key_queue: [u8; 32],
+    pub key_head: u8,
+    pub key_tail: u8,
     pub uart: vuart::Uart,
     pub mouse: MouseState,
     pub skip_irq: bool,
@@ -236,17 +299,46 @@ pub struct PcMachine {
     pub(super) sb_probe_delay: Option<bool>,
 }
 
-impl core::ops::Deref for PcMachine {
-    type Target = PcChipset;
-    fn deref(&self) -> &Self::Target {
-        self.chipset.get()
+impl PcMachine {
+    #[inline]
+    pub fn push_key(&mut self, sc: u8) {
+        let next = (self.key_tail + 1) & 31;
+        if next != self.key_head {
+            self.key_queue[self.key_tail as usize] = sc;
+            self.key_tail = next;
+        }
+    }
+
+    #[inline]
+    pub fn pop_key(&mut self) -> Option<u8> {
+        if self.key_head == self.key_tail {
+            return None;
+        }
+        let sc = self.key_queue[self.key_head as usize];
+        self.key_head = (self.key_head + 1) & 31;
+        Some(sc)
+    }
+
+    #[inline]
+    pub fn has_keys(&self) -> bool {
+        self.key_head != self.key_tail
+    }
+
+    #[inline]
+    pub fn has_pending_ring_work(&self, now_ns: u64) -> bool {
+        now_ns >= self.next_timer_ns
+            || self.has_keys()
+            || self.irq_lines.has_changes()
+            || self.irq_pending
     }
 }
 
-impl core::ops::DerefMut for PcMachine {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.chipset.get_mut()
-    }
+#[inline]
+pub fn is_chipset_port(port: u16) -> bool {
+    matches!(
+        port,
+        0x20 | 0x21 | 0xA0 | 0xA1 | 0x40..=0x43 | 0x60 | 0x61 | 0x64 | 0x70 | 0x71
+    )
 }
 
 /// Shared only at the sound-device boundary; guest CPU/PIC state stays local.
@@ -294,7 +386,7 @@ impl AudioDevices {
         };
         if count == 0 { return 0; }
         let span = crate::kernel::sound::AudioSpan { frames: &mut span.frames[..count], ..span };
-        let mut irq = VirtualPic::new();
+        let mut irq = IrqLines::new();
         if let SbDevice::Emulated(sb) = &mut self.sb.device {
             sb.mix_resident(span.rate, span.frames, span.physical_sb, copy);
             sb.clock_tick(now_ns, &mut irq, self.sb.blaster.irq);
@@ -497,15 +589,16 @@ impl PcMachine {
         // nothing to toggle. Dropping it removes the shadow region, the page
         // swap, and the local/global ref-counting that used to track it.
         crate::kernel::memory::alias(machine, 0, HMA_PAGE, HMA_PAGE_COUNT);
-        let chipset_pages = crate::kernel::memory::ResidentSharedPages::allocate(1);
-        let mut chipset = SharedChipset(chipset_pages);
-        *chipset.get_mut() = PcChipset::new_at(
-            machine.now(),
-            crate::kernel::platform::sound_blaster_present(),
-        );
-        chipset.0.map(machine, (dos_abi::DOS_CHIPSET_PAGE_BASE as usize) >> 12, 1, true);
+        let now_ns = machine.now();
         Box::init(init!(Self {
-            chipset,
+            irq_lines: IrqLines::new(),
+            next_timer_ns: now_ns.saturating_add(54_925_400),
+            irq_pending: false,
+            event_deferred: false,
+            cmos_index: 0,
+            key_queue: [0; 32],
+            key_head: 0,
+            key_tail: 0,
             uart: vuart::Uart::new(),
             mouse: MouseState::new(),
             skip_irq: false,
@@ -521,7 +614,6 @@ impl PcMachine {
     }
 }
 
-pub(super) use pc_chipset::{self, PcChipset, VirtualPic, VirtualPit, VirtualRtc, vpic};
 const KBD_TRACE: bool = false;
 
 pub(super) fn normalize_scancode(pc: &mut PcMachine, scancode: u8) -> Option<(bool, u8)> {
@@ -555,26 +647,9 @@ fn emulated_mpu(pc: &PcMachine, p: u16) -> bool {
         || crate::kernel::osd::midi_hda_enabled()) && audio.mpu.owns(p)
 }
 
-/// A PIT read must expose the counter and its IRQ edge at the same instant.
-/// Otherwise a poll can observe a wrap before the next host clock wakeup
-/// raises IRQ0. Quake combines this counter with the BIOS tick count and
-/// discards backward jumps, turning that delay into extra elapsed game time.
-/// Advance before writes too, so reprogramming cannot erase an elapsed edge.
-pub(super) fn pit_io<R>(
-    pit: &mut VirtualPit,
-    pic: &mut VirtualPic,
-    now_ns: u64,
-    access: impl FnOnce(&mut VirtualPit) -> R,
-) -> R {
-    if pit.take_pending_irqs(now_ns) > 0 {
-        pic.raise(0);
-    }
-    access(pit)
-}
-
 pub fn emulate_inb<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, port: u16) -> u8 {
     match port {
-        0x3f8..=0x3ff => { let value = pc.uart.read(port - 0x3f8); if pc.uart.poll_irq() { pc.vpic.raise(4); } value },
+        0x3f8..=0x3ff => { let value = pc.uart.read(port - 0x3f8); if pc.uart.poll_irq() { pc.irq_lines.raise(4); } value },
         // VGA Input Status Register 1: bit 3 (vertical retrace) and bit 0
         // (blanking). An EMULATED card has no raster, so the value is
         // synthesized from the same phase clock that schedules whole-shadow
@@ -628,54 +703,7 @@ pub fn emulate_inb<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, port: u1
         // suppress diagnostics for ordinary joystick probes. Higher aliases
         // remain unknown ports unless an emulated device explicitly owns them.
         0x200..=0x20F => 0xFF,
-        // Master PIC command (read ISR)
-        0x20 => pc.vpic.master_isr(),
-        // Master PIC data (read IMR)
-        0x21 => pc.vpic.master_imr(),
-        // Slave PIC command (read ISR)
-        0xA0 => pc.vpic.slave_isr(),
-        // Slave PIC data (read IMR)
-        0xA1 => pc.vpic.slave_imr(),
-        // Keyboard data port — returns current scancode from the virtual 8042.
-        0x60 => pc.vkbd.read_port60(),
-        // Keyboard controller / speaker port used by BIOS IRQ1 acknowledge
-        // sequence. Bit 5 is PIT channel 2's OUT line, which lives in the PIT
-        // and not in the 8042 — composed here rather than inside either, since
-        // neither device may name the other.
-        0x61 => {
-            let chip = &mut **pc;
-            let out = pit_io(&mut chip.vpit, &mut chip.vpic, machine.now(), |pit| pit.ch2_output());
-            (chip.vkbd.read_port61() & !0x20) | if out { 0x20 } else { 0 }
-        }
-        0x64 => {
-            let chip = &mut **pc;
-            if !chip.vpic.in_service(1) && chip.vkbd.try_surface(machine.now()) {
-                chip.vpic.raise(1);
-            }
-            if chip.vkbd.has_data() { 1 } else { 0 }
-        }
-        0x40 => {
-            let chip = &mut **pc;
-            pit_io(&mut chip.vpit, &mut chip.vpic, machine.now(), |pit| pit.read_counter(0))
-        }
-        0x42 => {
-            let chip = &mut **pc;
-            pit_io(&mut chip.vpit, &mut chip.vpic, machine.now(), |pit| pit.read_counter(2))
-        }
-        // Channel 1 (DRAM refresh) is not modelled; nothing reads it.
-        0x41 => 0,
-        // PIT command register not readable
-        0x43 => 0xFF,
-        // CMOS index port: read returns the last index byte (rare).
-        0x70 => pc.cmos_index,
-        // CMOS data port. Status registers A/B/C are served from the virtual
-        // RTC (periodic-interrupt model — see vrtc.rs); every other index
-        // passes through to the host RTC so the guest sees real time-of-day.
-        // Host CMOS isn't used by the kernel itself, so the passthrough is safe.
-        0x71 if VirtualRtc::owns(pc.cmos_index) => {
-            let idx = pc.cmos_index;
-            pc.vrtc.read(idx)
-        }
+        // Host CMOS passthrough for non-RTC indices declined by Ring-3 DOS.DLL.
         0x71 => {
             machine.outb(0x70, pc.cmos_index);
             machine.inb(0x71)
@@ -706,7 +734,7 @@ pub fn emulate_inb<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, port: u1
 /// Emulate OUT to a port.
 pub fn emulate_outb<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, _regs: &mut Regs, port: u16, val: u8) {
     match port {
-        0x3f8..=0x3ff => { pc.uart.write(port - 0x3f8, val); if pc.uart.poll_irq() { pc.vpic.raise(4); } },
+        0x3f8..=0x3ff => { pc.uart.write(port - 0x3f8, val); if pc.uart.poll_irq() { pc.irq_lines.raise(4); } },
         // VGA ports — pass through to hardware (tracking the AC flip-flop +
         // index, which hardware can't read back), or the emulated register
         // file when no card is present (it has its own per-thread flip-flop).
@@ -733,67 +761,8 @@ pub fn emulate_outb<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, _regs: 
         }
         // Chipset VBE ports remain private to firmware backends.
         0x01CE..=0x01D0 => {}
-        // Master PIC command
-        0x20 => {
-            if let Some(retired_irq) = pc.vpic.master_ocw2(val)
-                && crate::kernel::platform::sound_blaster_present()
-            {
-                pc.audio.lock().sb.acknowledge_irq(machine, retired_irq);
-            }
-        }
         // Gameport one-shot trigger: no card is present on this ISA window.
         0x200..=0x20F => {}
-        // Master PIC data (write IMR)
-        0x21 => pc.vpic.set_master_imr(val),
-        // Slave PIC command
-        0xA0 => {
-            pc.vpic.slave_ocw2(val);
-        }
-        // Slave PIC data (write IMR)
-        0xA1 => pc.vpic.set_slave_imr(val),
-        // Keyboard data port — host-to-device command / parameter byte.
-        // The keyboard's response (ACK, BAT, ID, …) queues like any device
-        // byte and surfaces on the serial pacing clock with its own IRQ1
-        // edge — real keyboards answer on the same ~1 ms wire.
-        0x60 => pc.vkbd.write_port60(val),
-        // Keyboard controller / speaker port. Bits 0-1 are the speaker's half
-        // of its level expression (gate and data); the rest is 8042 business.
-        0x61 => {
-            pc.vkbd.write_port61(val);
-            pc.audio.lock().spk.set_port61(val);
-        }
-        // Keyboard controller command
-        0x64 => {}
-        0x43 => {
-            let chip = &mut **pc;
-            pit_io(&mut chip.vpit, &mut chip.vpic, machine.now(), |pit| pit.write_command(val));
-        }
-        0x40 => {
-            let chip = &mut **pc;
-            pit_io(&mut chip.vpit, &mut chip.vpic, machine.now(), |pit| pit.write_counter(0, val));
-        }
-        // Channel 2 is the speaker's pitch: the card holds no clock of its
-        // own, so hand it the new reload as the guest completes it.
-        0x42 => {
-            let reload = {
-                let chip = &mut **pc;
-                pit_io(&mut chip.vpit, &mut chip.vpic, machine.now(), |pit| pit.write_counter(2, val));
-                chip.vpit.ch2_reload()
-            };
-            pc.audio.lock().spk.set_divisor(reload);
-        }
-        0x41 => {}
-        // CMOS index: latch for the next data-port read. Mask off the NMI
-        // disable bit (0x80) — we never want guest writes to toggle host NMI.
-        0x70 => pc.cmos_index = val & 0x7F,
-        // CMOS data writes to the virtual RTC status registers (A/B/C) drive
-        // the periodic-interrupt model; writes to any other index are dropped
-        // so the guest can never mutate host CMOS (time-of-day, alarm, etc.).
-        0x71 if VirtualRtc::owns(pc.cmos_index) => {
-            let idx = pc.cmos_index;
-            pc.vrtc.write(machine.now(), idx, val);
-        }
-        0x71 => {}
         // SB DSP/mixer/OPL → straight to the real QEMU sb16/adlib.
         p if pc.audio.with(|audio| audio.sb.owns(p)) => {
             let mut audio = pc.audio.lock();
@@ -802,7 +771,7 @@ pub fn emulate_outb<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, _regs: 
         }
         // Gravis UltraSound (GF1) — exists only when ULTRASND declared it.
         p if pc.audio.with(|audio| audio.gus.owns(p)) => {
-            pc.audio.lock().gus.io_write(machine, &pc.dma, &mut pc.chipset.get_mut().vpic, p, val);
+            pc.audio.lock().gus.io_write(machine, &pc.dma, &mut pc.irq_lines, p, val);
         }
         // MPU-401 / General MIDI — exists only when BLASTER declared P<port>.
         p if emulated_mpu(pc, p) => pc.audio.lock().mpu.io_write(p, val),
@@ -1037,18 +1006,9 @@ fn dec_rep_count(regs: &mut Regs, addr32: bool) {
 /// is separate from `queue_irq` (which runs inside the input-queue drain, where
 /// `machine` is borrowed). Edge-triggered: the IRR coalesces repeated ticks into
 /// one pending line, so a slow guest loses ticks rather than flooding.
-pub fn advance_timers(pc: &mut PcMachine, now_ns: u64) {
-    let uart_irq = pc.uart.poll_irq();
-    let chip = &mut **pc;
-    if uart_irq { chip.vpic.raise(4); }
-    if chip.vpit.take_pending_irqs(now_ns) > 0 {
-        chip.vpic.raise(0);
-    }
-    if chip.vrtc.take_pending_irqs(now_ns) > 0 {
-        chip.vpic.raise(8);
-    }
-    if !chip.vpic.in_service(1) && chip.vkbd.try_surface(now_ns) {
-        chip.vpic.raise(1);
+pub fn advance_timers(pc: &mut PcMachine, _now_ns: u64) {
+    if pc.uart.poll_irq() {
+        pc.irq_lines.raise(4);
     }
 }
 
@@ -1081,7 +1041,7 @@ pub fn audio_service<A: crate::Core>(
     // A busy mixer must not discard a GF1 timer interval or DMA capture.
     let dt_ns = audio.service_ns.replace(now_ns).map_or(dt_ns, |last| now_ns.saturating_sub(last));
     let AudioDevices { sb, gus, mpu, pending_irqs, .. } = &mut *audio;
-    let vpic = &mut pc.chipset.get_mut().vpic;
+    let vpic = &mut pc.irq_lines;
     for irq in 0..16 { if *pending_irqs & (1 << irq) != 0 { vpic.raise(irq); } }
     *pending_irqs = 0;
     // Latched probe/trigger IRQs are the emulated card's business: a real one
@@ -1107,26 +1067,14 @@ pub fn queue_irq<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, regs: &mut
             }
             let Some((e0, sc)) = normalize_scancode(pc, sc) else { return };
             if e0 {
-                pc.vkbd.push(0xE0);
+                pc.push_key(0xE0);
             }
-            // Queue only — the byte travels "over the serial link" and
-            // surfaces (with its own IRQ1 edge) through the pacing clock in
-            // `advance_timers` / the 0x64 poll path. No PIC-state peeking here:
-            // the edge-per-surfaced-byte model lets IRR/ISR do the ordering,
-            // as on real hardware.
-            pc.vkbd.push(sc);
+            pc.push_key(sc);
         }
         Irq::Mouse { dx, dy, buttons } => {
-            // No physical mouse hardware is modelled (no PS/2 ports, no
-            // IRQ 12 line) and every DOS program reaches the mouse through
-            // INT 33 + AX=000Ch callback. So we don't route through the
-            // vpic at all — `apply_packet` updates `pending_cond` and
-            // `raise_pending` dispatches the AX=0Ch callback directly when
-            // the mask matches and the user's IF=1.
             let _ = pc.mouse.apply_packet(machine, &mut pc.vga, regs, dx, dy, buttons);
         }
         Irq::Hw(line) => {
-            // Only the card this guest actually holds has a line to relay.
             let mut audio = pc.audio.lock();
             let irq = audio.sb.blaster.irq;
             let SbDevice::Native { pt, .. } = &mut audio.sb.device else { return };
@@ -1137,79 +1085,12 @@ pub fn queue_irq<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, regs: &mut
                 machine.isa_unmask_irq(line);
                 return;
             }
-            // The physical card's completion line (read from its mixer, or
-            // declared for a card that cannot report it). Relay it to the
-            // guest's BLASTER IRQ, leaving the host line masked until the
-            // guest completes the virtual interrupt with a PIC EOI.
-            let vpic = &mut pc.chipset.get_mut().vpic;
-            if !vpic.is_requested(irq) {
-                vpic.raise(irq);
+            if !pc.irq_lines.is_requested(irq) {
+                pc.irq_lines.raise(irq);
             }
         }
-        // MSI identities are kernel-owned and never map onto the guest's ISA
-        // PIC. An unclaimed one is spurious, not a guest interrupt line.
         Irq::Msi(_) => {}
     }
-}
-
-/// Poll the virtual PIC for a deliverable IRQ, respecting the virtual
-/// interrupt flag and full cascade priority. Returns the vector to deliver
-/// (and marks it in-service), or `None` if nothing is ready. The caller is
-/// responsible for pushing the interrupt frame (see
-/// `dpmi::reflect_int_to_real_mode` / `dpmi::deliver_pm_irq`).
-///
-/// VIP is kept coherent with deliverability: latched while the guest has IF=0
-/// and a deliverable IRQ exists, cleared otherwise. Because `vpic.peek()` is
-/// priority-aware (a pending line must out-rank whatever is in service), a
-/// higher-priority IRQ preempts an in-service lower one once the guest does
-/// `sti` mid-handler — and the VME pending-interrupt `#GP` that fires there
-/// always has something real to deliver, so it can't spin.
-pub fn pick_pending_vec(pc: &mut PcMachine, regs: &mut Regs) -> Option<u8> {
-    let vif = regs.frame.rflags & (eflags::VIF_FLAG as u64) != 0; // guest virtual interrupt flag
-    let candidate = pc.vpic.peek();
-
-    if !vif {
-        // Can't deliver now — latch/clear VIP to mirror whether anything would
-        // be deliverable the moment the guest re-enables interrupts.
-        if candidate.is_some() {
-            regs.frame.rflags |= u64::from(eflags::VIP_FLAG);
-        } else {
-            regs.frame.rflags &= !u64::from(eflags::VIP_FLAG);
-        }
-        return None;
-    }
-
-    // IF=1: deliver the highest-priority deliverable line, else make sure VIP
-    // is clear so a VME delivery-#GP doesn't re-fire with nothing to hand over.
-    let Some(irq) = candidate else {
-        regs.frame.rflags &= !u64::from(eflags::VIP_FLAG);
-        return None;
-    };
-
-    if irq == 1 {
-        // Keyboard: only commit if a scancode is still latched — a polling
-        // guest may have consumed it through 0x60 before delivery (real
-        // edge-mode PICs deliver a stale INT 9 there; we drop the request
-        // instead so we don't keep re-selecting it).
-        if !pc.vkbd.has_data() {
-            if KBD_TRACE {
-                crate::compact_dbg_println!("[kbd] spurious IRQ1 cleared");
-            }
-            pc.vpic.clear_request(1);
-            regs.frame.rflags &= !u64::from(eflags::VIP_FLAG);
-            return None;
-        }
-        if KBD_TRACE {
-            crate::compact_dbg_println!("[kbd] deliver INT9 sc={:02X}{}",
-                pc.vkbd.port60,
-                if pc.vkbd.port60 & 0x80 != 0 { " REL" } else { "" });
-        }
-    }
-
-    pc.vpic.ack(irq);
-    regs.frame.rflags &= !u64::from(eflags::VIP_FLAG); // interrupt is being serviced
-    let vec = if irq < 8 { 0x08 + irq } else { 0x70 + (irq - 8) };
-    Some(vec)
 }
 
 /// Read a u16 from a real-mode seg:off address, through the active address

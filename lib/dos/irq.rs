@@ -11,9 +11,11 @@ use core::arch::naked_asm;
 use arch_abi::eflags;
 use arch_abi::Regs;
 use dos_abi::{
-    DLL_IRQ_CTX_ADDR, DLL_LOCKED_STACK_ADDR, DOS_CHIPSET_PAGE_BASE, DPMI_ACTIVE_FRAME,
-    DPMI_CLIENT_USE32, HOST_STACK_PM16_SEL, HOST_STACK_PM32_SEL, HostContinuation, PM_VECTORS,
-    ROM_SEG, ROM_SEL, ROM_VEC_OFF, SharedLockedStack, StackCursors,
+    DLL_CHIPSET_ADDR, DLL_EVENT_RING_ADDR, DLL_FALLBACK_NOW_ADDR, DLL_IRQ_CTX_ADDR,
+    DLL_LOCKED_STACK_ADDR, DLL_SB_HW_PRESENT_ADDR, DPMI_ACTIVE_FRAME, DPMI_CLIENT_USE32,
+    HOST_STACK_PM16_SEL, HOST_STACK_PM32_SEL, HostContinuation, PM_VECTORS, ROM_SEG, ROM_SEL,
+    ROM_VEC_OFF, SharedLockedStack, StackCursors, USER_EV_HW_IRQ_CLEAR, USER_EV_HW_IRQ_RAISE,
+    USER_EV_KEY, USER_EV_PIC_SYNC, USER_EV_TICK, USER_EV_VIP, UserEventRing,
 };
 
 use crate::{
@@ -431,7 +433,57 @@ fn is_ivt_default(vec: u8) -> bool {
     unsafe { flat_read_u16(u32::from(vec) * 4 + 2) == ROM_SEG }
 }
 
-fn deliver_pm_irq(ls: &mut SharedLockedStack, regs: &mut Regs, vector: u8) -> u32 {
+/// Access (and lazily initialize) the Ring-3 `PcChipset` at `DLL_CHIPSET_ADDR`.
+pub(crate) fn chipset_mut(now_ns: u64) -> &'static mut pc_chipset::PcChipset {
+    let chip = unsafe { &mut *(DLL_CHIPSET_ADDR as *mut pc_chipset::PcChipset) };
+    if chip.active == 0 {
+        let sb_hw = unsafe { flat_read_u8(DLL_SB_HW_PRESENT_ADDR) != 0 };
+        *chip = pc_chipset::PcChipset::new_at(now_ns, sb_hw);
+    }
+    chip
+}
+
+#[inline]
+fn fallback_now_ns() -> u64 {
+    unsafe { core::ptr::read_volatile(DLL_FALLBACK_NOW_ADDR as *const u64) }
+}
+
+fn pick_pending_vec(chip: &mut pc_chipset::PcChipset, regs: &mut Regs) -> Option<u8> {
+    let has_vif = vif(regs);
+    let candidate = chip.vpic.peek();
+
+    if !has_vif {
+        if candidate.is_some() {
+            regs.frame.rflags |= u64::from(eflags::VIP_FLAG);
+        } else {
+            regs.frame.rflags &= !u64::from(eflags::VIP_FLAG);
+        }
+        return None;
+    }
+
+    let Some(irq) = candidate else {
+        regs.frame.rflags &= !u64::from(eflags::VIP_FLAG);
+        return None;
+    };
+
+    if irq == 1 && !chip.vkbd.has_data() {
+        chip.vpic.clear_request(1);
+        regs.frame.rflags &= !u64::from(eflags::VIP_FLAG);
+        return None;
+    }
+
+    chip.vpic.ack(irq);
+    regs.frame.rflags &= !u64::from(eflags::VIP_FLAG);
+    let vec = if irq < 8 { 0x08 + irq } else { 0x70 + (irq - 8) };
+    Some(vec)
+}
+
+fn deliver_pm_irq(
+    ls: &mut SharedLockedStack,
+    regs: &mut Regs,
+    chip: &mut pc_chipset::PcChipset,
+    vector: u8,
+) -> u32 {
     let pm_addr = PM_VECTORS + u32::from(vector) * 8;
     let off = unsafe { flat_read_u32(pm_addr) };
     let sel = unsafe { flat_read_u16(pm_addr + 4) };
@@ -440,7 +492,6 @@ fn deliver_pm_irq(ls: &mut SharedLockedStack, regs: &mut Regs, vector: u8) -> u3
     // 32-bit Ring-3 fast path for completely unhooked INT 08h / INT 09h:
     // avoids PM→RM→BIOS.ROM→PM round-trips altogether.
     if default_vector && is_ivt_default(vector) {
-        let chip = unsafe { &mut *(DOS_CHIPSET_PAGE_BASE as *mut pc_chipset::PcChipset) };
         if vector == 0x08 && unsafe { flat_read_u8(0x177B) } == 0 && is_ivt_default(0x1C) {
             handle_default_int08_32(chip);
             return 2; // leave IN_HW_IRQ_CONTEXT unchanged
@@ -531,18 +582,78 @@ fn resume_continuation_from_stub(ls: &mut SharedLockedStack, regs: &mut Regs) ->
     if was_outermost { 0 } else { 2 }
 }
 
+fn poll_event_ring(
+    ls: &mut SharedLockedStack,
+    regs: &mut Regs,
+    chip: &mut pc_chipset::PcChipset,
+    now_ns: u64,
+) -> u32 {
+    let ring = unsafe { &mut *(DLL_EVENT_RING_ADDR as *mut UserEventRing) };
+    while let Some((kind, payload)) = ring.pop() {
+        match kind {
+            USER_EV_KEY => chip.vkbd.push(payload as u8),
+            USER_EV_HW_IRQ_RAISE => chip.vpic.raise(payload as u8),
+            USER_EV_HW_IRQ_CLEAR => chip.vpic.clear_request(payload as u8),
+            USER_EV_TICK | USER_EV_VIP | USER_EV_PIC_SYNC => {}
+            _ => {}
+        }
+    }
+
+    if chip.vpit.take_pending_irqs(now_ns) > 0 {
+        chip.vpic.raise(0);
+    }
+    if chip.vrtc.take_pending_irqs(now_ns) > 0 {
+        chip.vpic.raise(8);
+    }
+    if !chip.vpic.in_service(1) && chip.vkbd.try_surface(now_ns) {
+        chip.vpic.raise(1);
+    }
+
+    loop {
+        let Some(vec) = pick_pending_vec(chip, regs) else {
+            return 2;
+        };
+        let mode = deliver_pm_irq(ls, regs, chip, vec);
+        if mode != 2 {
+            return mode;
+        }
+        if !chip.vpic.in_service(1) && chip.vkbd.try_surface(now_ns) {
+            chip.vpic.raise(1);
+        }
+    }
+}
+
 extern "C" fn user_irq_dispatch(op: u32, arg: u32) -> ! {
+    let now_ns = fallback_now_ns();
     let ls = unsafe { &mut *(DLL_LOCKED_STACK_ADDR as *mut SharedLockedStack) };
     let ctx = unsafe { &mut *(DLL_IRQ_CTX_ADDR as *mut Regs) };
+    let chip = chipset_mut(now_ns);
     let hw_irq_mode = match op {
-        0 => deliver_pm_irq(ls, ctx, arg as u8),
-        1 => resume_continuation_from_stub(ls, ctx),
+        0 => deliver_pm_irq(ls, ctx, chip, arg as u8),
+        1 => {
+            let mode = resume_continuation_from_stub(ls, ctx);
+            if !vif(ctx) && chip.vpic.peek().is_some() {
+                ctx.frame.rflags |= u64::from(eflags::VIP_FLAG);
+            }
+            mode
+        }
         2 => {
             reflect_int_to_real_mode(ls, ctx, arg as u8);
             2
         }
+        3 => poll_event_ring(ls, ctx, chip, now_ns),
         _ => 2,
     };
-    let _ = os_syscall5(SYS_SIGRETURN, 4, hw_irq_mode, 0, 0, 0);
+    let dl = chip.next_deadline_ns();
+    chip.set_armed_deadline_ns(dl);
+    let status = (u32::from(chip.vpic.peek().is_some()) << 16) | u32::from(chip.vpic.irr_mask());
+    let _ = os_syscall5(
+        SYS_SIGRETURN,
+        4,
+        hw_irq_mode,
+        dl as u32,
+        (dl >> 32) as u32,
+        status,
+    );
     unreachable!();
 }

@@ -36,9 +36,9 @@ pub const HOST_STACK_PM32_SEL: u16 = (9 << 3) | 4 | 3;
 
 /// Shared 32-bit Ring-3 DOS personality DLL (`RETROOS/DOS.DLL`), mapped RO+X.
 pub const DOS_DLL_BASE: u32 = 0xBF00_0000;
-/// Per-process private RW stack/state for `DOS.DLL` (`0xBF80_0000..0xBF82_4FFF`).
+/// Per-process private RW stack/state for `DOS.DLL` (`0xBF80_0000..0xBF82_5FFF`).
 pub const DOS_DLL_DATA_BASE: u32 = 0xBF80_0000;
-pub const DOS_DLL_DATA_PAGES: usize = 37;
+pub const DOS_DLL_DATA_PAGES: usize = 38;
 /// Main `DOS.DLL` LIFO stack top (`0xBF82_2000`, 8 KiB stack `0xBF82_0000..0xBF82_1FFF`).
 pub const DLL_MAIN_STACK_TOP: u32 = DOS_DLL_DATA_BASE + 0x22000;
 /// LIFO flat stack pointer slot at `[DOS_DLL_DATA_BASE]` (init `0xBF80_4000`).
@@ -302,6 +302,69 @@ pub const DLL_LOCKED_STACK_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1F800;
 pub const DLL_IRQ_CTX_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1FE00;
 /// Dedicated Ring-3 stack top for IRQ delivery (`0xBF82_4000`, 8 KiB `0xBF82_2000..0xBF82_3FFF`).
 pub const DLL_IRQ_STACK_TOP: u32 = DOS_DLL_DATA_BASE + 0x24000;
+/// Ring-3 PC chipset state (`PcChipset`, 4 KiB aligned at `0xBF82_4000..0xBF82_4FFF`).
+pub const DLL_CHIPSET_ADDR: u32 = DOS_DLL_DATA_BASE + 0x24000;
+/// Ring-0 → Ring-3 hardware event ring (`0xBF82_5000..0xBF82_5107`, 264 B).
+pub const DLL_EVENT_RING_ADDR: u32 = DOS_DLL_DATA_BASE + 0x25000;
+/// Fallback monotonic `now_ns` (`u64`) written by Ring 0 when `tsc_ns_mult == 0`
+/// and before entering `op == 3` (`0xBF82_5110..0xBF82_5117`).
+pub const DLL_FALLBACK_NOW_ADDR: u32 = DOS_DLL_DATA_BASE + 0x25110;
+/// Non-zero when a physical Sound Blaster card is present (`u8` at `0xBF82_5118`).
+pub const DLL_SB_HW_PRESENT_ADDR: u32 = DOS_DLL_DATA_BASE + 0x25118;
+
+pub const USER_EVENT_RING_CAP: usize = 32;
+pub const USER_EV_KEY: u8 = 1;
+pub const USER_EV_HW_IRQ_RAISE: u8 = 2;
+pub const USER_EV_HW_IRQ_CLEAR: u8 = 3;
+pub const USER_EV_TICK: u8 = 4;
+pub const USER_EV_VIP: u8 = 5;
+pub const USER_EV_PIC_SYNC: u8 = 6;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct UserEventRing {
+    pub head: u32,
+    pub tail: u32,
+    pub entries: [u64; USER_EVENT_RING_CAP],
+}
+
+impl UserEventRing {
+    pub const fn new() -> Self {
+        Self {
+            head: 0,
+            tail: 0,
+            entries: [0; USER_EVENT_RING_CAP],
+        }
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.head == self.tail
+    }
+
+    #[inline]
+    pub fn push(&mut self, kind: u8, payload: u32) -> bool {
+        let next = (self.tail + 1) % (USER_EVENT_RING_CAP as u32);
+        if next == self.head {
+            return false;
+        }
+        self.entries[self.tail as usize] = u64::from(kind) | (u64::from(payload) << 8);
+        self.tail = next;
+        true
+    }
+
+    #[inline]
+    pub fn pop(&mut self) -> Option<(u8, u32)> {
+        if self.head == self.tail {
+            return None;
+        }
+        let raw = self.entries[self.head as usize];
+        self.head = (self.head + 1) % (USER_EVENT_RING_CAP as u32);
+        Some(((raw & 0xFF) as u8, (raw >> 8) as u32))
+    }
+}
+
+const _: () = assert!(core::mem::size_of::<UserEventRing>() == 264);
 
 /// Stack cursors for unfinished host-mediated PM and RM entries.
 #[repr(C)]
@@ -428,7 +491,6 @@ const _: () = assert!(core::mem::size_of::<SharedLockedStack>() <= 0x600);
 pub const VGA_USER_VRAM_BASE: u32 = 0xBFF0_0000;
 pub const VGA_USER_REGS_BASE: u32 = 0xBFF4_0000;
 pub const DOS_CLOCK_PAGE_BASE: u32 = 0xBFF4_1000;
-pub const DOS_CHIPSET_PAGE_BASE: u32 = 0xBFF4_2000;
 
 /// Read-only calibrated monotonic TSC clock parameters exposed to `DOS.DLL`.
 /// `now_ns = mul_u64_u64_shr32(rdtsc().wrapping_sub(tsc_epoch), tsc_ns_mult)`.

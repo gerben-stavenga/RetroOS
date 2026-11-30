@@ -85,7 +85,7 @@ impl Gus {
     /// Program-exit / exec cleanup: drop the whole chip so the next program
     /// sees a power-on card (same lifecycle as the SB's `release_dma_pool`
     /// and the per-program OPL chip).
-    pub fn reset<A: crate::Core>(&mut self, machine: &mut A, vpic: &mut VirtualPic) {
+    pub fn reset<A: crate::Core>(&mut self, machine: &mut A, vpic: &mut IrqLines) {
         let _ = machine; // stream lifecycle is the mixer pump's (it parks on idle)
         // Lower the GF1 line as well as dropping the chip. A voice/timer event
         // may already have latched the IRQ in the vPIC's IRR; dropping the card
@@ -104,7 +104,7 @@ impl Gus {
     /// Latch a GF1 service request into the vPIC. The line is edge-triggered
     /// into the 8259, so a request that is already pending coalesces —
     /// exactly as it does on hardware.
-    fn raise(&mut self, vpic: &mut super::vpic::VirtualPic) {
+    fn raise(&mut self, vpic: &mut IrqLines) {
         if !vpic.is_requested(self.irq) {
             vpic.raise(self.irq);
             self.irq_raises = self.irq_raises.wrapping_add(1);
@@ -136,7 +136,7 @@ impl Gus {
     /// re-latching them on every pass of the event loop re-arms IRQ5 the
     /// instant the guest EOIs. DOOM's DMX driver under DOS/4GW dies of nested
     /// interrupt transfers within seconds when that happens.
-    pub fn deliver_events(&mut self, vpic: &mut super::vpic::VirtualPic) {
+    pub fn deliver_events(&mut self, vpic: &mut IrqLines) {
         if self.card.wants_service() {
             self.raise(vpic);
         }
@@ -149,7 +149,7 @@ impl Gus {
     pub fn advance(
         &mut self,
         dt_ns: u64,
-        vpic: &mut super::vpic::VirtualPic,
+        vpic: &mut IrqLines,
     ) {
         let _ = self.card.advance(dt_ns, None);
         if self.card.take_irq() {
@@ -170,7 +170,7 @@ impl Gus {
     }
 
     /// Guest OUT to a decoded port.
-    pub fn io_write<A: crate::Core>(&mut self, machine: &mut A, dma: &Dma8237, vpic: &mut VirtualPic, p: u16, val: u8) {
+    pub fn io_write<A: crate::Core>(&mut self, machine: &mut A, dma: &Dma8237, vpic: &mut IrqLines, p: u16, val: u8) {
         let (reg, voice) = self.card.sel();
         if super::PORT_TRACE {
             crate::compact_dbg_println!("[gus] out {:03X} <- {:02X} (reg {:02X}v{})", p, val, reg, voice);

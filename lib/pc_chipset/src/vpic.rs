@@ -158,6 +158,11 @@ impl VirtualPic {
         self.slave.imr
     }
 
+    #[inline]
+    pub fn irr_mask(&self) -> u16 {
+        u16::from(self.master.irr) | (u16::from(self.slave.irr) << 8)
+    }
+
     pub fn debug_state(&self) -> (u8, u8, u8, u8, u8, u8) {
         (
             self.master.irr, self.master.isr, self.master.imr,

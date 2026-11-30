@@ -254,7 +254,7 @@ impl<A: crate::Core> DosState<A> {
         crate::kernel::memory::reset(machine, 0xD0, 16);
         release_dll_extmem(machine, None);
         let pc = &mut self.pc;
-        pc.audio.lock().gus.reset(machine, &mut pc.chipset.get_mut().vpic);
+        pc.audio.lock().gus.reset(machine, &mut pc.irq_lines);
         pc.audio.lock().mpu.reset();
         pc.audio.lock().spk.reset();
     }
@@ -1094,6 +1094,12 @@ fn handle_event_inner<A: crate::Core>(
                         }
                         if regs.rbx as u32 == 4 {
                             let hw_irq_mode = regs.rcx as u32;
+                            let dl = (regs.rdx as u32 as u64) | ((regs.rsi as u32 as u64) << 32);
+                            let status = regs.rdi as u32;
+                            dos.pc.next_timer_ns = dl;
+                            dos.pc.irq_pending = (status >> 16) != 0;
+                            dos.pc.irq_lines.sync_irr(status as u16);
+                            dos.pc.event_deferred = false;
                             if hw_irq_mode == 0 {
                                 IN_HW_IRQ_CONTEXT.store(false, core::sync::atomic::Ordering::Relaxed);
                             } else if hw_irq_mode == 1 {
@@ -1110,6 +1116,36 @@ fn handle_event_inner<A: crate::Core>(
                             *regs = saved;
                             return thread::KernelAction::Done;
                         }
+                        if regs.rbx as u32 == 5 {
+                            let kind_arg = regs.rcx as u32;
+                            let kind = kind_arg >> 24;
+                            let arg = kind_arg & 0x00FF_FFFF;
+                            let dl = (regs.rdx as u32 as u64) | ((regs.rsi as u32 as u64) << 32);
+                            let status = regs.rdi as u32;
+                            dos.pc.next_timer_ns = dl;
+                            dos.pc.irq_pending = (status >> 16) != 0;
+                            dos.pc.irq_lines.sync_irr(status as u16);
+                            match kind {
+                                0 => {} // SyncIrq
+                                1 => dos.pc.audio.lock().spk.set_divisor(arg as u16),
+                                2 => dos.pc.audio.lock().spk.set_port61(arg as u8),
+                                3 => {
+                                    dos.pc.audio.lock().sb.acknowledge_irq(machine, arg as u8);
+                                    dos.pc.irq_pending = true;
+                                }
+                                _ => {}
+                            }
+                            let mut saved = Regs::empty();
+                            let bytes = unsafe {
+                                core::slice::from_raw_parts_mut(
+                                    (&mut saved as *mut Regs).cast::<u8>(),
+                                    core::mem::size_of::<Regs>(),
+                                )
+                            };
+                            machine.copy_from(u64::from(dos_abi::DLL_USER_PF_CTX_ADDR), bytes);
+                            *regs = saved;
+                            return thread::KernelAction::Done;
+                        }
                         if regs.rbx as u32 == 2 {
                             let mut saved = Regs::empty();
                             let bytes = unsafe {
@@ -1121,25 +1157,29 @@ fn handle_event_inner<A: crate::Core>(
                             machine.copy_from(u64::from(dos_abi::DLL_USER_PF_CTX_ADDR), bytes);
                             *regs = saved;
                             if saved.cr2 >= 0xFFFE_0000 {
-                                let size = match saved.err_code {
-                                    1 => arch_abi::IoSize::Byte,
-                                    2 => arch_abi::IoSize::Word,
-                                    _ => arch_abi::IoSize::Dword,
-                                };
                                 let port = (saved.cr2 & 0xFFFF) as u16;
-                                let ev = if saved.cr2 >= 0xFFFF_0000 {
-                                    KE::Out { port, size }
-                                } else {
-                                    KE::In { port, size }
+                                if port == 0x71 && (saved.err_code & 0x8000) != 0 {
+                                    dos.pc.cmos_index = ((saved.err_code >> 8) & 0x7F) as u8;
+                                }
+                                let size = match saved.err_code & 0xFF {
+                                    1 => 1u32,
+                                    2 => 2u32,
+                                    _ => 4u32,
                                 };
-                                return handle_event_inner(
-                                    machine,
-                                    bios_display,
-                                    kt,
-                                    dos,
-                                    regs,
-                                    ev,
-                                );
+                                if saved.cr2 >= 0xFFFF_0000 {
+                                    machine::handle_out_event(machine, bios_display, &mut dos.pc, regs, port, size);
+                                    if let Some(delay) = dos.pc.sb_probe_delay.take() {
+                                        set_tf_source(dos, TF_DELAY, delay);
+                                    }
+                                    regs.project_tf();
+                                    let gus_base = dos.pc.audio.lock().gus.base;
+                                    if is_burst_trigger_port(port, gus_base) {
+                                        try_enter_burst(machine, dos, regs, dos_abi::BURST_MODE_IO);
+                                    }
+                                } else {
+                                    machine::handle_in_event(machine, bios_display, &mut dos.pc, regs, port, size);
+                                }
+                                return thread::KernelAction::Done;
                             }
                             if try_vga_fault(machine, dos, regs, saved.cr2 as u32) {
                                 return thread::KernelAction::Done;
@@ -1262,10 +1302,24 @@ fn handle_event_inner<A: crate::Core>(
             }
         }
         KE::In { port, size } => {
+            if machine::is_chipset_port(port) {
+                if crate::kernel::platform::user_tsc_clock().is_none() {
+                    machine.write::<u64>(u64::from(dos_abi::DLL_FALLBACK_NOW_ADDR), machine.now());
+                }
+                mode_transitions::enter_user_pf_port(machine, regs, port, size.bytes(), false);
+                return thread::KernelAction::Done;
+            }
             machine::handle_in_event(machine, bios_display, &mut dos.pc, regs, port, size.bytes());
             thread::KernelAction::Done
         }
         KE::Out { port, size } => {
+            if machine::is_chipset_port(port) {
+                if crate::kernel::platform::user_tsc_clock().is_none() {
+                    machine.write::<u64>(u64::from(dos_abi::DLL_FALLBACK_NOW_ADDR), machine.now());
+                }
+                mode_transitions::enter_user_pf_port(machine, regs, port, size.bytes(), true);
+                return thread::KernelAction::Done;
+            }
             machine::handle_out_event(machine, bios_display, &mut dos.pc, regs, port, size.bytes());
             if let Some(delay) = dos.pc.sb_probe_delay.take() {
                 set_tf_source(dos, TF_DELAY, delay);
@@ -1530,7 +1584,7 @@ pub fn exec_dos_into<A: crate::Core>(machine: &mut A, threads: &mut thread::Thre
     if let thread::Personality::Dos(old) = &mut current.personality {
         old.pc.audio.lock().sb.release_dma_pool(machine, &mut current.kernel.vcpu);
         let pc = &mut old.pc;
-        pc.audio.lock().gus.reset(machine, &mut pc.chipset.get_mut().vpic);
+        pc.audio.lock().gus.reset(machine, &mut pc.irq_lines);
         pc.audio.lock().mpu.reset();
         pc.audio.lock().spk.reset();
     }
@@ -1720,7 +1774,7 @@ pub fn run_init_program<A: crate::Core>(machine: &mut A, dos_template: &mut DosT
     if let thread::Personality::Dos(old) = &mut t.personality {
         old.pc.audio.lock().sb.release_dma_pool(machine, &mut t.kernel.vcpu);
         let pc = &mut old.pc;
-        pc.audio.lock().gus.reset(machine, &mut pc.chipset.get_mut().vpic);
+        pc.audio.lock().gus.reset(machine, &mut pc.irq_lines);
         pc.audio.lock().mpu.reset();
         pc.audio.lock().spk.reset();
     }
@@ -1960,38 +2014,17 @@ pub fn audio_service<A: crate::Core>(
 /// resume path. BIOS executes on a kernel-owned RM frame allocated from
 /// host_stack, never on the client's own stack.
 pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs) {
-    // Recompute VIP from the DOS PIC at this delivery boundary. Deferred
-    // continuations and callbacks must not inherit a stale pending indication.
-    regs.clear_flag32(eflags::VIP_FLAG);
-    // The host tick only wakes the event loop. A guest-programmed one-shot
-    // may expire between ticks, including while an I/O handler runs. Latch
-    // that edge before deciding which interrupt the next guest entry sees.
-    let chip = &mut **dos.pc;
-    machine::pit_io(&mut chip.vpit, &mut chip.vpic, machine.now(), |_| ());
+    let now = machine.now();
+    if crate::kernel::platform::user_tsc_clock().is_none() {
+        machine.write::<u64>(u64::from(dos_abi::DLL_FALLBACK_NOW_ADDR), now);
+    }
     // Keep timer/keyboard delivery from spending the DSP delay inside an IRQ
     // handler. The short step sequence models time passing in the interrupted
     // program, where probe drivers perform their result-byte bookkeeping.
-    // OUT/OUTS records this guest-owned delay; its final single-step clears
-    // it. Reading mixer state here would either block or defer unrelated
-    // timer IRQs whenever the worker owns the audio devices.
     if dos.tf_sources & TF_DELAY != 0 {
+        regs.clear_flag32(eflags::VIP_FLAG);
         return;
     }
-    // Never inject while the guest sits on the resume-continuation park —
-    // the one-instruction window where a handler's IRET has landed on the
-    // stub but its CD 31 hasn't yet trapped back for the unwind. A real DPMI
-    // host runs its unwind machinery with interrupts disabled, so an IRQ can
-    // never land there; our park is guest-visible code, so without this
-    // guard a timer tick delivered exactly there re-nests a fresh excursion
-    // at every unwind step. Where ticks outpace the unwind (the interpreted
-    // backend), the depth only ever grows — Duke3D's demo loop died with
-    // DOS/4GW error 2002 "transfer stack overflow on interrupt 08h at
-    // 3F:0504" (= SPECIAL_STUB_SEL:SLOT_RESUME_CONTINUATION) exactly this
-    // way. Only this slot is deferred: every other stub trap is a legitimate
-    // delivery point, and deferring them all starves delivery outright on
-    // the interp (post-execute boundaries during INT-21h-heavy phases are
-    // always at some stub). The vPIC retains the request; delivery
-    // happens at the next boundary, once the unwind has resumed real code.
     let resume_park_ip = ControlSlot::ResumeContinuation.offset() as u32;
     let vm86 = regs.mode() == crate::UserMode::VM86;
     let in_rom = if vm86 {
@@ -2011,38 +2044,76 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
         // use non-reentrant scratch buffers and flat Ring-3 segments. Do NOT
         // latch VIP here: `rm_resume_vm86` ends with a VM86 `iret`, which
         // under VME would trap #GP(0) with VIP=1 while still inside
-        // `in_vm86_resume`, causing an infinite livelock. Instead, pause
-        // Ring-3 reflection so the very next guest #PF/OUT traps to Ring 0 and
-        // delivers the pending IRQ immediately without starving the PIT.
-        if (in_dos_dll || in_vm86_resume) && dos.pc.vpic.peek().is_some() {
-            planar::pause_reflection(machine);
+        // `in_vm86_resume`, causing an infinite livelock.
+        regs.clear_flag32(eflags::VIP_FLAG);
+        if dos.pc.has_pending_ring_work(now) {
+            dos.pc.event_deferred = true;
         }
         return;
     }
-    planar::resume_reflection(machine);
-    // Mouse-callback dispatch (INT 33h AX=000Ch / Function 12), not a
-    // hardware IRQ12/INT 74h delivery. Microsoft documents Function 12 as a
-    // FAR subroutine callback and says the mouse driver protects it from
-    // reentry: the subroutine is not called again until it terminates.
-    //
-    // We therefore deliver only from an interruptible guest point (IF=1),
-    // but keep IF as-is for the callback itself; `cb_in_flight` provides the
-    // specified mouse-driver reentrancy guard. `deliver_mouse_callback` clears
-    // `pending_cond` for this invocation and sets `cb_in_flight`.
+
     let mut sm_buf = [0u8; dos_abi::SharedMouseState::SIZE];
     machine.copy_from(dos_abi::DLL_MOUSE_STATE_ADDR as u64, &mut sm_buf);
     let sm = dos_abi::SharedMouseState::from_bytes(sm_buf);
-    let mouse_ready = regs.frame.rflags & (eflags::VIF_FLAG as u64) != 0
+    let vif = regs.frame.rflags & (eflags::VIF_FLAG as u64) != 0;
+    let vip = regs.frame.rflags & (eflags::VIP_FLAG as u64) != 0;
+    let mouse_ready = vif
         && !dos.pc.mouse.cb_in_flight
         && sm.initialized != 0
         && sm.cb_mask & sm.pending_cond != 0;
     if mouse_ready {
+        regs.clear_flag32(eflags::VIP_FLAG);
         dos::deliver_mouse_callback(machine, dos, regs);
-    } else if let Some(vec) = machine::pick_pending_vec(&mut dos.pc, regs) {
-        IN_HW_IRQ_CONTEXT.store(true, core::sync::atomic::Ordering::Relaxed);
-        mode_transitions::deliver_pm_irq(machine, dos, regs, vec);
+        return;
     }
 
+    let needs_poll = now >= dos.pc.next_timer_ns
+        || dos.pc.has_keys()
+        || dos.pc.irq_lines.has_changes()
+        || (dos.pc.irq_pending && (vif || !vip))
+        || (!dos.pc.irq_pending && vip);
+    if !needs_poll {
+        if !dos.pc.irq_pending {
+            regs.clear_flag32(eflags::VIP_FLAG);
+        }
+        return;
+    }
+
+    let mut ring = dos_abi::UserEventRing::new();
+    let ring_bytes = unsafe {
+        core::slice::from_raw_parts_mut(
+            (&mut ring as *mut dos_abi::UserEventRing).cast::<u8>(),
+            core::mem::size_of::<dos_abi::UserEventRing>(),
+        )
+    };
+    machine.copy_from(u64::from(dos_abi::DLL_EVENT_RING_ADDR), ring_bytes);
+    while let Some(sc) = dos.pc.pop_key() {
+        if !ring.push(dos_abi::USER_EV_KEY, u32::from(sc)) {
+            break;
+        }
+    }
+    let (raised, cleared) = dos.pc.irq_lines.take_changes();
+    for irq in 0..16u32 {
+        if raised & (1 << irq) != 0 {
+            let _ = ring.push(dos_abi::USER_EV_HW_IRQ_RAISE, irq);
+        }
+        if cleared & (1 << irq) != 0 {
+            let _ = ring.push(dos_abi::USER_EV_HW_IRQ_CLEAR, irq);
+        }
+    }
+    if now >= dos.pc.next_timer_ns {
+        let _ = ring.push(dos_abi::USER_EV_TICK, 0);
+    }
+    let ring_bytes_out = unsafe {
+        core::slice::from_raw_parts(
+            (&ring as *const dos_abi::UserEventRing).cast::<u8>(),
+            core::mem::size_of::<dos_abi::UserEventRing>(),
+        )
+    };
+    machine.copy_to(u64::from(dos_abi::DLL_EVENT_RING_ADDR), ring_bytes_out);
+    machine.write::<u64>(u64::from(dos_abi::DLL_FALLBACK_NOW_ADDR), now);
+    dos.pc.event_deferred = false;
+    mode_transitions::poll_user_event_ring(machine, regs);
 }
 
 // ── Block-allocator helpers used by INT 21h handlers in `dos.rs` ────────

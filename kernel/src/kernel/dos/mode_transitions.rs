@@ -470,11 +470,39 @@ fn enter_user_irq<A: crate::Core>(machine: &mut A, regs: &mut Regs, op: u32, arg
     regs.rdx = u64::from(arg);
 }
 
-pub(super) fn deliver_pm_irq<A: crate::Core>(machine: &mut A, _dos: &mut thread::DosState<A>, regs: &mut Regs, vector: u8) {
-    let (sel, off) = dos::read_pm_vector(machine, vector);
-    *LAST_IRQ.lock() = (vector, sel, off, regs.code_seg(), regs.ip32(),
-                        regs.stack_seg(), regs.sp32());
-    enter_user_irq(machine, regs, 0, u32::from(vector));
+pub(super) fn poll_user_event_ring<A: crate::Core>(machine: &mut A, regs: &mut Regs) {
+    enter_user_irq(machine, regs, 3, 0);
+}
+
+/// Fallback bounce for chipset `IN`/`OUT` when Ring-3 `#PF`/port reflection is
+/// not installed (e.g. native VGA or VBE mode).
+pub(super) fn enter_user_pf_port<A: crate::Core>(
+    machine: &mut A,
+    regs: &mut Regs,
+    port: u16,
+    size: u32,
+    is_out: bool,
+) {
+    let mut ctx = *regs;
+    ctx.cr2 = if is_out { 0xFFFF_0000 } else { 0xFFFE_0000 } | u64::from(port);
+    ctx.err_code = u64::from(size);
+    let bytes = unsafe {
+        core::slice::from_raw_parts(
+            (&ctx as *const Regs).cast::<u8>(),
+            core::mem::size_of::<Regs>(),
+        )
+    };
+    machine.copy_to(u64::from(dos_abi::DLL_USER_PF_CTX_ADDR), bytes);
+    *regs = Regs::empty();
+    regs.frame.rip = u64::from(dos_abi::DOS_DLL_BASE + dos_abi::DLL_USER_PF_ENTRY_OFF);
+    regs.frame.cs = u64::from(arch_abi::USER_CS);
+    regs.frame.rflags = u64::from(eflags::IF_FLAG | 0x2);
+    regs.frame.rsp = u64::from(dos_abi::DLL_USER_PF_STACK_TOP);
+    regs.frame.ss = u64::from(arch_abi::USER_DS);
+    regs.ds = u64::from(arch_abi::USER_DS);
+    regs.es = u64::from(arch_abi::USER_DS);
+    regs.fs = u64::from(arch_abi::USER_DS);
+    regs.gs = u64::from(arch_abi::USER_DS);
 }
 
 /// Push an IRET frame on the stack addressed by `regs.ss:regs.sp`, updating

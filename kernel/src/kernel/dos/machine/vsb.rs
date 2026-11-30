@@ -181,7 +181,7 @@ impl SbDevice {
         self,
         machine: &mut A,
         b: &Blaster,
-        vpic: &mut VirtualPic,
+        vpic: &mut IrqLines,
     ) -> (Self, Option<Sb16>) {
         match self {
             Self::Emulated(emu) => (Self::Emulated(emu), None),
@@ -222,7 +222,7 @@ impl SbDevice {
     /// begins the transfer. The caller then re-arms the real controller from
     /// the programming retained by the virtual 8237.
     fn present<A: crate::Core>(
-        self, machine: &mut A, card: Sb16, vpic: &mut VirtualPic, irq: u8,
+        self, machine: &mut A, card: Sb16, vpic: &mut IrqLines, irq: u8,
     ) -> Self {
         let Self::Emulated(mut shadow) = self else {
             panic!("SB already owns the card");
@@ -428,7 +428,7 @@ impl SoundBlaster {
     /// The mirror of `VgaAdapter::present`, and for the same reason — the guest
     /// must not be able to tell that its card changed identity underneath it.
     pub fn adopt_card<A: crate::Core>(
-        &mut self, machine: &mut A, dma: &mut Dma8237, vpic: &mut VirtualPic, card: Sb16,
+        &mut self, machine: &mut A, dma: &mut Dma8237, vpic: &mut IrqLines, card: Sb16,
     ) {
         let dev = core::mem::replace(&mut self.device, SbDevice::Emulated(EmulatedSb::new()));
         self.device = dev.present(machine, card, vpic, self.blaster.irq);
@@ -438,7 +438,7 @@ impl SoundBlaster {
     /// Give the card up: snapshot it into the model and hand the silicon on.
     /// The mirror of `VgaAdapter::drop_to_facade`. `None` if this thread never had
     /// it, which is every thread on a machine without a card.
-    pub fn release_card<A: crate::Core>(&mut self, machine: &mut A, vpic: &mut VirtualPic) -> Option<Sb16> {
+    pub fn release_card<A: crate::Core>(&mut self, machine: &mut A, vpic: &mut IrqLines) -> Option<Sb16> {
         let Self { blaster, device } = self;
         let dev = core::mem::replace(device, SbDevice::Emulated(EmulatedSb::new()));
         let (dev, card) = dev.drop_to_facade(machine, blaster, vpic);
@@ -747,7 +747,7 @@ impl EmulatedSb {
     /// Deliver a latched 0xF2/0xF3 trigger-IRQ (the BLASTER IRQ probe). A
     /// real card answers within microseconds; the next slice is well inside
     /// any probe's poll window.
-    pub fn deliver_trigger_irq(&mut self, vpic: &mut super::vpic::VirtualPic, irq: u8) {
+    pub fn deliver_trigger_irq(&mut self, vpic: &mut IrqLines, irq: u8) {
         if self.core.take_trigger() && !vpic.is_requested(irq) {
             vpic.raise(irq);
         }
@@ -759,7 +759,7 @@ impl EmulatedSb {
     pub fn deliver_probe_irq(
         &mut self,
         now_ns: u64,
-        vpic: &mut super::vpic::VirtualPic,
+        vpic: &mut IrqLines,
         irq: u8,
     ) {
         let timed = self.core.poll_timed_irq(now_ns);
@@ -859,7 +859,7 @@ impl EmulatedSb {
     }
 
     pub(super) fn clock_tick(&mut self, now_ns: u64,
-        vpic: &mut super::vpic::VirtualPic, irq: u8) {
+        vpic: &mut IrqLines, irq: u8) {
         let produced = self.mix_pos_q32 >> 32;
         let boundary = self.core.single_boundary();
         let short_probe = self.core.short_probe_active();
@@ -1050,7 +1050,7 @@ mod single_cycle_tests {
         // The worker consumes half the ring between low and high reads.
         let SbDevice::Emulated(sb) = &mut card.device else { unreachable!() };
         sb.mix_pos_q32 = 128 << 32;
-        sb.clock_tick(1_000_000, &mut VirtualPic::new(), 7);
+        sb.clock_tick(1_000_000, &mut IrqLines::new(), 7);
         assert_eq!(sb.dma_read(1_000_000, &mut dma, &card.blaster, true, 5, true), 1);
         // A new pair now observes the new cursor, even if the normal path
         // consumes its first byte and the shortcut consumes its second.
@@ -1107,7 +1107,7 @@ mod single_cycle_tests {
         sb.core.port_write(0x22c, 0xe9, 0);
         sb.test_dma_image.resize(880, 255);
         start(&mut sb);
-        let mut irq = VirtualPic::new();
+        let mut irq = IrqLines::new();
         let mut played = 0;
         for tick in 1..=21 {
             let now = tick * 1_000_000;
@@ -1135,7 +1135,7 @@ mod single_cycle_tests {
         start(&mut sb);
         sb.take_restart();
         sb.mix_pos_q32 = (880 << 32) + 1234;
-        sb.clock_tick(100_000_000, &mut VirtualPic::new(), 7);
+        sb.clock_tick(100_000_000, &mut IrqLines::new(), 7);
         // The guest can be delayed beyond two milliseconds by a disk read.
         // While the sink still has a reserve, no silence should be committed.
         assert_eq!(sb.mix_limit(115_000_000, 48_000, 48, true), 0);
@@ -1150,7 +1150,7 @@ mod single_cycle_tests {
         start(&mut sb);
         sb.take_restart();
         sb.mix_pos_q32 = 880 << 32;
-        sb.clock_tick(100_000_000, &mut VirtualPic::new(), 7);
+        sb.clock_tick(100_000_000, &mut IrqLines::new(), 7);
         assert_eq!(sb.mix_limit(101_000_000, 48_000, 48, false), 0);
         assert_eq!(sb.mix_limit(102_000_000, 48_000, 48, false), 48);
         assert!(!sb.core.playing());
