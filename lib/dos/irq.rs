@@ -907,7 +907,7 @@ fn dpmi_exc_enter(ls: &mut SharedLockedStack, regs: &mut Regs, exc_cursor_sp: u3
 
 fn dpmi_exc_sigreturn(ls: &mut SharedLockedStack, regs: &mut Regs) {
     let ctx = exc_ctx_addr();
-    let (new_eip, new_cs, new_eflags, new_esp, new_ss, via_v10, orig_ds, orig_eax, orig_es, orig_gs) = unsafe {
+    let (new_eip, new_cs, new_eflags, new_esp, new_ss, via_v10, orig_ds, orig_eax, orig_es, orig_gs, orig_ebx) = unsafe {
         (
             flat_read_u32(ctx + 0x0C),
             flat_read_u32(ctx + 0x10),
@@ -919,9 +919,11 @@ fn dpmi_exc_sigreturn(ls: &mut SharedLockedStack, regs: &mut Regs) {
             flat_read_u32(ctx + 0x44),
             flat_read_u16(ctx + 0x48),
             flat_read_u16(ctx + 0x4A),
+            flat_read_u32(ctx + 0x54),
         )
     };
     regs.rax = (regs.rax & !0xFFFF_FFFF) | u64::from(orig_eax);
+    regs.rbx = (regs.rbx & !0xFFFF_FFFF) | u64::from(orig_ebx);
     regs.ds = u64::from(orig_ds);
     regs.es = u64::from(orig_es);
     regs.gs = u64::from(orig_gs);
