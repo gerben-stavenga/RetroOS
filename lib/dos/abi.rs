@@ -393,6 +393,8 @@ pub const DOS_ENV_PARAS: u16 = 32; // 512 bytes (DOS 5 typical /E:512)
 
 /// Fixed offsets in the 16-bit BIOS ROM (`0xF000` / `ROM_SEL`, `rm_bridge.asm`).
 pub const ROM_SEG: u16 = 0xF000;
+pub const ROM_HDR_OFF: u32 = 0xB700;
+pub const ROM_HDR_ADDR: u32 = ((ROM_SEG as u32) << 4) + ROM_HDR_OFF;
 pub const ROM_RETF16_OFF: u32 = 0xB800;
 pub const ROM_TOGGLE_VM86_OFF: u32 = 0xB804;
 pub const ROM_RAW_PM_TO_RM_OFF: u32 = 0xB808;

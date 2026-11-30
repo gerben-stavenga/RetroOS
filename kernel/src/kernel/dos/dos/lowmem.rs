@@ -495,7 +495,7 @@ fn load_vfs_dos_image(rel_name: &str) -> Option<alloc::vec::Vec<u8>> {
     crate::kernel::exec::load_file_resolved(&path).ok()
 }
 
-const ROM_HDR_OFF: usize = 0xB700;
+const ROM_HDR_OFF: usize = dos_abi::ROM_HDR_OFF as usize;
 
 fn rom_header_u16(rom: core::ptr::NonNull<u8>, index: usize) -> u16 {
     let off = ROM_HDR_OFF + index * 2;
