@@ -190,7 +190,6 @@ use crate::kernel::bios_display::{DosVideo, EmulatedVga};
 pub use dfs::{c_root, set_c_root};
 pub(crate) use dfs::{configure_c_root, DFS_PATH_MAX, vfs_to_dos, extra_drive_prefix, drive_available};
 pub(crate) use dos::sync_dfs_from_dll;
-pub(crate) use bios::win16_int1a;
 
 /// Look up `KEY` in a DOS environment block (the RETROOS.INI master
 /// env). Startup reads boot policy out of it — `SB_AUDIO=` — before any

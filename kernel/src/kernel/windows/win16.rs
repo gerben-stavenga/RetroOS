@@ -1647,6 +1647,61 @@ fn dispatch<A: crate::Core>(
     }
 }
 
+fn win16_int1a<A: crate::Core>(
+    machine: &mut A,
+    dos: &mut crate::kernel::dos::DosState<A>,
+    regs: &mut Regs,
+) {
+    const BDA_TICK_COUNT: u64 = 0x46C;
+    let now = machine.now();
+    let ah = (regs.rax >> 8) as u8;
+    match ah {
+        0 => {
+            let (ticks, start) =
+                *dos.bios_clock.get_or_insert_with(|| (machine.read::<u32>(BDA_TICK_COUNT), now));
+            let elapsed =
+                (u128::from(now.saturating_sub(start)) * 1_193_182 / 65_536_000_000_000) as u64;
+            let total = u64::from(ticks) + elapsed;
+            let days = total / 0x1800b0;
+            let cur = (total % 0x1800b0) as u32;
+            machine.write::<u32>(BDA_TICK_COUNT, cur);
+            regs.rcx = (regs.rcx & !0xFFFF) | (cur >> 16) as u64;
+            regs.rdx = (regs.rdx & !0xFFFF) | (cur & 0xFFFF) as u64;
+            regs.rax = (regs.rax & !0xFF) | days.min(255);
+            if days != 0 {
+                dos.bios_clock = Some((cur, now));
+            }
+        }
+        1 => {
+            let t = ((regs.rcx as u16 as u32) << 16) | regs.rdx as u16 as u32;
+            machine.write::<u32>(BDA_TICK_COUNT, t);
+            dos.bios_clock = Some((t, now));
+        }
+        2 => {
+            let cal = crate::kernel::clock::local_calendar();
+            let bcd = |v: u8| ((v / 10) << 4) | (v % 10);
+            regs.rcx = (regs.rcx & !0xFFFF)
+                | ((bcd(cal[4] as u8) as u64) << 8)
+                | bcd(cal[5] as u8) as u64;
+            regs.rdx = (regs.rdx & !0xFFFF) | ((bcd(cal[6] as u8) as u64) << 8);
+            regs.clear_flag32(arch_abi::eflags::CF_FLAG);
+        }
+        4 => {
+            let cal = crate::kernel::clock::local_calendar();
+            let year = cal[0];
+            let bcd = |v: u8| ((v / 10) << 4) | (v % 10);
+            regs.rcx = (regs.rcx & !0xFFFF)
+                | ((bcd((year / 100) as u8) as u64) << 8)
+                | bcd((year % 100) as u8) as u64;
+            regs.rdx = (regs.rdx & !0xFFFF)
+                | ((bcd(cal[1] as u8) as u64) << 8)
+                | bcd(cal[3] as u8) as u64;
+            regs.clear_flag32(arch_abi::eflags::CF_FLAG);
+        }
+        _ => {}
+    }
+}
+
 #[allow(clippy::too_many_arguments)] // Shared personality dispatch context.
 pub(super) fn handle_event<A: crate::Core>(
     machine: &mut A,
@@ -1662,7 +1717,7 @@ pub(super) fn handle_event<A: crate::Core>(
         crate::KernelEvent::Irq => thread::KernelAction::Done,
         crate::KernelEvent::Hlt => thread::KernelAction::Done,
         crate::KernelEvent::SoftInt(0x1a) => {
-            crate::kernel::dos::win16_int1a(machine, dos, regs);
+            win16_int1a(machine, dos, regs);
             thread::KernelAction::Done
         }
         crate::KernelEvent::SoftInt(0x2f) => {

@@ -3479,6 +3479,82 @@ extern "C" fn dos_vm86_dispatch(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32)
         frame.eax = eax;
         return 0;
     }
+    if vec == 0x15 {
+        let ah = ((frame.eax >> 8) & 0xFF) as u8;
+        match ah {
+            0x84 => match (frame.edx & 0xFFFF) as u16 {
+                0 => {
+                    frame.eax = (frame.eax & !0xFF) | 0xF0;
+                    frame.flags &= !1;
+                }
+                1 => {
+                    frame.eax &= !0xFFFF;
+                    frame.ebx &= !0xFFFF;
+                    frame.ecx &= !0xFFFF;
+                    frame.edx &= !0xFFFF;
+                    frame.flags &= !1;
+                }
+                _ => {
+                    frame.eax = (frame.eax & !0xFF00) | 0x8600;
+                    frame.flags |= 1;
+                }
+            },
+            0x87 => {
+                let gdt = ((frame.es as u32) << 4).wrapping_add(frame.esi & 0xFFFF);
+                let base = |desc: u32| -> u32 {
+                    let d = gdt.wrapping_add(desc);
+                    unsafe {
+                        u32::from(flat_read_u16(d + 2))
+                            | (u32::from(flat_read_u8(d + 4)) << 16)
+                            | (u32::from(flat_read_u8(d + 7)) << 24)
+                    }
+                };
+                let src = base(0x10);
+                let dst = base(0x18);
+                let len = ((frame.ecx & 0xFFFF) as usize) * 2;
+                if len > 0 {
+                    unsafe { core::ptr::copy(src as *const u8, dst as *mut u8, len) };
+                }
+                frame.eax &= !0xFF00;
+                frame.flags &= !1;
+            }
+            0x89 => {
+                frame.eax = (frame.eax & !0xFF00) | 0x8600;
+                frame.flags |= 1;
+            }
+            _ => {}
+        }
+        return 0;
+    }
+    if vec == 0x1A {
+        let ah = ((frame.eax >> 8) & 0xFF) as u8;
+        let bcd = |v: u8| -> u32 { u32::from(((v / 10) << 4) | (v % 10)) };
+        match ah {
+            0x02 => {
+                let mut ts = [0u32; 2];
+                let _ = os_syscall3(SYS_CLOCK_GETTIME, 0, ts.as_mut_ptr() as u32, 0);
+                let day_secs = ts[0] % 86_400;
+                let hour = ((day_secs / 3600) % 24) as u8;
+                let min = ((day_secs / 60) % 60) as u8;
+                let sec = (day_secs % 60) as u8;
+                frame.ecx = (frame.ecx & !0xFFFF) | (bcd(hour) << 8) | bcd(min);
+                frame.edx = (frame.edx & !0xFFFF) | (bcd(sec) << 8);
+                frame.flags &= !1;
+            }
+            0x04 => {
+                let mut ts = [0u32; 2];
+                let _ = os_syscall3(SYS_CLOCK_GETTIME, 0, ts.as_mut_ptr() as u32, 0);
+                let (year, month, day, _dow) = unix_to_dos_date(ts[0]);
+                frame.ecx = (frame.ecx & !0xFFFF)
+                    | (bcd((year / 100) as u8) << 8)
+                    | bcd((year % 100) as u8);
+                frame.edx = (frame.edx & !0xFFFF) | (bcd(month) << 8) | bcd(day);
+                frame.flags &= !1;
+            }
+            _ => {}
+        }
+        return 0;
+    }
     if vec == 0xFB {
         // Periodic timer-tick IPX poll (`rm_vm86_int08` when IPX is active).
         ipx::timer_poll();

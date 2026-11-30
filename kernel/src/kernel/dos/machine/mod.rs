@@ -1047,14 +1047,6 @@ pub fn vm86_pop<A: crate::Core>(machine: &mut A, regs: &mut Regs) -> u16 {
     val
 }
 
-/// Set or clear a flag in the caller's saved VM86 interrupt frame.
-/// IRET restores this FLAGS word; changing live flags would be overwritten.
-pub fn vm86_set_return_flag<A: crate::Core>(machine: &mut A, regs: &Regs, mask: u16, enabled: bool) {
-    let address = (usize::from(vm86_ss(regs)) << 4) + usize::from(vm86_sp(regs)) + 4;
-    let flags = machine.read::<u16>(address as u64);
-    machine.write::<u16>(address as u64, if enabled { flags | mask } else { flags & !mask });
-}
-
 /// Return from a 16-bit VM86 interrupt, restoring IP, CS and virtual FLAGS.
 pub fn vm86_iret<A: crate::Core>(machine: &mut A, regs: &mut Regs) {
     let ip = vm86_pop(machine, regs);

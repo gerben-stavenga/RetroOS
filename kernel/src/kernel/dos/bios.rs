@@ -190,12 +190,11 @@ macro_rules! bda_field {
 }
 pub(super) use bda_field;
 
-mod clock;
-pub(crate) use clock::win16_int1a;
-pub(super) mod keyboard;
-mod system;
 pub(super) mod vbe;
 pub(super) mod video;
+
+const KB_RING_FIRST: u16 = core::mem::offset_of!(Bda, kb_ring) as u16;
+const KB3_ENHANCED: u8 = 0x10;
 
 // ============================================================================
 // Install
@@ -272,11 +271,11 @@ fn seed_bda<A: crate::Core>(machine: &mut A) {
     bda_field!(machine, cursor_shape = video::TEXT_CURSOR_SHAPE);
     bda_field!(machine, crt_mode_ctl = 0x29u8);
     bda_field!(machine, crt_palette = 0x30u8);
-    bda_field!(machine, kb_head = keyboard::KB_RING_FIRST);
-    bda_field!(machine, kb_tail = keyboard::KB_RING_FIRST);
-    bda_field!(machine, kb_ring_start = keyboard::KB_RING_FIRST);
-    bda_field!(machine, kb_ring_end = keyboard::KB_RING_END);
-    bda_field!(machine, kb_flags3 = keyboard::KB3_ENHANCED);
+    bda_field!(machine, kb_head = KB_RING_FIRST);
+    bda_field!(machine, kb_tail = KB_RING_FIRST);
+    bda_field!(machine, kb_ring_start = KB_RING_FIRST);
+    bda_field!(machine, kb_ring_end = KB_RING_FIRST + 32);
+    bda_field!(machine, kb_flags3 = KB3_ENHANCED);
     video::seed_video_static_info(machine);
 }
 
@@ -300,13 +299,6 @@ pub(super) fn dispatch<A: crate::Core>(
 
     match int_num {
         0x10 => video::int10(machine, bios_display, dos, regs),
-        0x15 => system::int15(machine, regs),
-        0x16 => {
-            if keyboard::int16(machine, regs, ip) == keyboard::Parked::Yes {
-                return thread::KernelAction::Done;
-            }
-        }
-        0x1A => clock::int1a(machine, regs),
         _ => {} // plain IRET — a real BIOS leaves no vector null
     }
 

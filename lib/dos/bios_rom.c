@@ -26,10 +26,6 @@
 #define BDA_TICK_COUNT_OFF  0x006Cu
 #define BDA_KB_FLAGS3_OFF   0x0096u
 
-#define ROM_VEC_OFF         0xFE70u
-#define VEC_INT16_OFF       (ROM_VEC_OFF + 0x16u)
-#define VEC_INT1A_OFF       (ROM_VEC_OFF + 0x1Au)
-
 #define FLAGS_CF            0x0001u
 #define FLAGS_ZF            0x0040u
 
@@ -88,32 +84,8 @@ static void bda_write_u32(unsigned short off, unsigned long val) {
     *(volatile unsigned long __far *)MK_FP(BDA_SEG, off) = val;
 }
 
-typedef struct {
-    unsigned short ax;
-    unsigned short cx;
-    unsigned short dx;
-    unsigned short flags;
-} TrapRegs;
-
-/* Call F000:slot_off (`0xCC` trap) with an IRET frame (`pushf; push cs; call si`).
- * The kernel's `bios::dispatch` handles the slow/blocking path and `vm86_iret`s
- * right back here with updated AX/CX/DX/FLAGS. */
-static void rom_trap_call(unsigned short slot_off, TrapRegs __far *tr);
-#pragma aux rom_trap_call = \
-    "mov ax, es:[di]"       \
-    "mov cx, es:[di+2]"     \
-    "mov dx, es:[di+4]"     \
-    "pushf"                 \
-    "push cs"               \
-    "call si"               \
-    "pushf"                 \
-    "pop si"                \
-    "mov es:[di], ax"       \
-    "mov es:[di+2], cx"     \
-    "mov es:[di+4], dx"     \
-    "mov es:[di+6], si"     \
-    parm [si] [es di]       \
-    modify [ax cx dx si];
+static void rom_sti_hlt(void);
+#pragma aux rom_sti_hlt = "sti" "hlt";
 
 /* Fold an enhanced 101-key keystroke for conventional INT 16h AH=00h/01h. */
 static unsigned short conventional_key(unsigned short word) {
@@ -135,12 +107,10 @@ void __interrupt __far bios_int12(union INTPACK r) {
     r.w.ax = bda_read_u16(BDA_MEM_SIZE_OFF);
 }
 
-/* INT 16h: Keyboard services (status peek, shift flags, non-empty read in ROM;
- * blocking empty read and uncommon subfunctions fall back to kernel trap). */
+/* INT 16h: Keyboard services (fully in BIOS.ROM; blocking read uses STI+HLT). */
 void __interrupt __far bios_int16(union INTPACK r) {
     unsigned char ah = r.h.ah;
     unsigned short head, tail, key, next;
-    TrapRegs tr;
 
     if (ah == 0x01u || ah == 0x11u) {
         head = bda_read_u16(BDA_KB_HEAD_OFF);
@@ -161,58 +131,18 @@ void __interrupt __far bios_int16(union INTPACK r) {
     }
 
     if (ah == 0x00u || ah == 0x10u) {
-        head = bda_read_u16(BDA_KB_HEAD_OFF);
-        tail = bda_read_u16(BDA_KB_TAIL_OFF);
-        if (head != tail) {
-            key = bda_read_u16(head);
-            next = head + 2u;
-            if (next >= BDA_KB_RING_END) next = BDA_KB_RING_FIRST;
-            bda_write_u16(BDA_KB_HEAD_OFF, next);
-            r.w.ax = (ah == 0x00u) ? conventional_key(key) : key;
-            return;
+        for (;;) {
+            head = bda_read_u16(BDA_KB_HEAD_OFF);
+            tail = bda_read_u16(BDA_KB_TAIL_OFF);
+            if (head != tail) break;
+            rom_sti_hlt();
         }
-        /* Blocking empty read: fall back to kernel INT 16h slot. */
-        tr.ax = r.w.ax;
-        tr.cx = r.w.cx;
-        tr.dx = r.w.dx;
-        tr.flags = r.w.flags;
-        rom_trap_call(VEC_INT16_OFF, &tr);
-        r.w.ax = tr.ax;
-        r.w.cx = tr.cx;
-        r.w.dx = tr.dx;
-        r.w.flags = (r.w.flags & ~(FLAGS_CF | FLAGS_ZF)) | (tr.flags & (FLAGS_CF | FLAGS_ZF));
+        key = bda_read_u16(head);
+        next = head + 2u;
+        if (next >= BDA_KB_RING_END) next = BDA_KB_RING_FIRST;
+        bda_write_u16(BDA_KB_HEAD_OFF, next);
+        r.w.ax = (ah == 0x00u) ? conventional_key(key) : key;
     }
-}
-
-/* INT 1Ah: System timer ticks (AH=00h/01h in ROM; RTC AH=02h/04h via kernel). */
-void __interrupt __far bios_int1a(union INTPACK r) {
-    unsigned char ah = r.h.ah;
-    unsigned long ticks;
-    TrapRegs tr;
-
-    if (ah == 0x00u) {
-        ticks = bda_read_u32(BDA_TICK_COUNT_OFF);
-        r.w.cx = (unsigned short)(ticks >> 16);
-        r.w.dx = (unsigned short)(ticks & 0xFFFFu);
-        r.h.al = 0u; /* no midnight rollover */
-        return;
-    }
-
-    if (ah == 0x01u) {
-        ticks = ((unsigned long)r.w.cx << 16) | (unsigned long)r.w.dx;
-        bda_write_u32(BDA_TICK_COUNT_OFF, ticks);
-        return;
-    }
-
-    tr.ax = r.w.ax;
-    tr.cx = r.w.cx;
-    tr.dx = r.w.dx;
-    tr.flags = r.w.flags;
-    rom_trap_call(VEC_INT1A_OFF, &tr);
-    r.w.ax = tr.ax;
-    r.w.cx = tr.cx;
-    r.w.dx = tr.dx;
-    r.w.flags = (r.w.flags & ~(FLAGS_CF | FLAGS_ZF)) | (tr.flags & (FLAGS_CF | FLAGS_ZF));
 }
 
 /* Blocking DOS INT 21h console input (AH=01h/07h/08h/0Ah) in 16-bit VM86.
