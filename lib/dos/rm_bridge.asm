@@ -1,19 +1,8 @@
-; 16-bit real-mode / VM86 bridge linked directly into BIOS.ROM at F000:B800.
+; 16-bit real-mode / VM86 bridge linked directly into BIOS.ROM `_TEXT` (0xF000).
 ;
 ; Assembled with Open Watcom WASM (`wasm -q -3`) and linked alongside bios_rom.c
-; into a single 64 KiB BIOS.ROM image — no Rust `.code16` naked_asm! needed.
-;
-; Fixed entry points (matched by lib/dos/abi.rs):
-;   0B800h: rm_retf16        - 16-bit RETF for DPMI 0305h (RM / PM16)
-;   0B804h: rm_toggle_vm86   - symmetric PM16 <-> VM86 flip (INT DFh; RETD)
-;   0B808h: rm_raw_pm_to_rm  - DPMI 0306h raw PM -> RM switch
-;   0B840h: rm_raw_rm_to_pm  - DPMI 0306h raw RM -> PM switch
-;   0B880h: rm_call_16       - DPMI 0300h/0301h/0302h RM call bridge
-;   0B970h: rm_vm86_xms      - XMS 3.0 FAR CALL -> DOS.DLL
-;   0B978h: rm_vm86_int67    - EMS INT 67h -> DOS.DLL
-;   0B980h: rm_vm86_int21    - DOS INT 21h -> DOS.DLL
-;   0B988h: rm_vm86_int2f    - DOS INT 2Fh -> DOS.DLL
-;   0B990h: rm_from_dll_16   - return trampoline from DOS.DLL -> VM86
+; into a single 64 KiB BIOS.ROM image. All entry points are exported by symbol
+; name via wlink's `.map` file (generated into `bios_syms.rs`) — zero manual ORGs.
 
 .386p
 
@@ -27,19 +16,26 @@ DPMI_JMP_OFF          EQU 0D06h
 DPMI_ACTIVE_FRAME     EQU 0D0Ch
 DPMI_TOGGLE_STACK_TOP EQU 0D30h
 
-RMBRIDGE SEGMENT USE16 'RMBRIDGE'
-ASSUME CS:RMBRIDGE
+_TEXT SEGMENT BYTE PUBLIC USE16 'CODE'
+ASSUME CS:_TEXT
 
-    ORG 0B800h
+EXTRN bios_int08_:NEAR
+
+PUBLIC rm_retf16, rm_toggle_vm86, rm_raw_pm_to_rm, rm_raw_rm_to_pm
+PUBLIC rm_call_16, rm_vm86_int25_26, rm_vm86_int29, rm_vm86_dpmi_enter
+PUBLIC rm_vm86_xms, rm_vm86_int67, rm_vm86_int21, rm_vm86_int2f
+PUBLIC rm_from_dll_16, rm_cb_base, rm_cb_ret_16, rm_vm86_int10
+PUBLIC rm_boot_enter_16, rm_vm86_int7a, rm_vm86_ipx_far
+PUBLIC rm_ipx_esr_iret, rm_ipx_esr_retf, rm_vm86_int08
+PUBLIC rm_resume_vm86, rm_resume_vm86_end, rm_eoi_master, rm_eoi_slave
+
 rm_retf16:
     retf
 
-    ORG 0B804h
 rm_toggle_vm86:
     int 0DFh
     ret
 
-    ORG 0B808h
 rm_raw_pm_to_rm:
     ror eax, 16
     mov ax, LOW_MEM_SEL
@@ -56,7 +52,6 @@ rm_raw_pm_to_rm:
     db  65h, 0FFh, 2Eh     ; jmp far gs:[DPMI_JMP_OFF]
     dw  DPMI_JMP_OFF
 
-    ORG 0B840h
 rm_raw_rm_to_pm:
     ror eax, 16
     xor ax, ax
@@ -68,7 +63,6 @@ rm_raw_rm_to_pm:
     dw  DLL_RAW_RM_TO_PM_OFF
     dw  USER_INT_SEL
 
-    ORG 0B880h
 rm_call_16:
     call rm_toggle_vm86
     mov bp, sp
@@ -137,7 +131,6 @@ rm_call_ret_16:
     dw  DLL_RM_CALL_DONE_OFF
     dw  USER_INT_SEL
 
-    ORG 0B950h
 rm_vm86_int25_26:
     mov ah, 02h            ; address mark not found
     push bp
@@ -146,35 +139,28 @@ rm_vm86_int25_26:
     pop bp
     iret
 
-    ORG 0B960h
 rm_vm86_int29:
     db  66h, 6Ah, 29h      ; push dword 29h (FAST_CON_OUT)
     jmp short rm_to_dll_16
 
-    ORG 0B968h
 rm_vm86_dpmi_enter:
     db  66h, 6Ah, 0FDh     ; push dword 0FDh (DPMI entry)
     jmp short rm_to_dll_16
 
-    ORG 0B970h
 rm_vm86_xms:
     db  66h, 6Ah, 0FEh     ; push dword 0FEh
     jmp short rm_to_dll_16
 
-    ORG 0B978h
 rm_vm86_int67:
     db  66h, 6Ah, 67h      ; push dword 67h
     jmp short rm_to_dll_16
 
-    ORG 0B980h
 rm_vm86_int21:
     jmp i21_fast
 
-    ORG 0B988h
 rm_vm86_int2f:
     jmp i2f_fast
 
-    ORG 0B990h
 rm_from_dll_16:
     call rm_toggle_vm86
     mov ss, dx
@@ -233,12 +219,14 @@ rm_to_dll_16:
 
 ; ── DPMI 0303h/0304h Real-Mode Callback stubs (16 slots x 8 bytes) ──────────
 CB_STUB MACRO idx
-    ORG 0BA00h + (idx * 8)
-    pushf
-    db  66h, 6Ah, idx      ; push dword idx
-    jmp rm_cb_to_dll_16
+    pushf                  ; 1 B
+    db  66h, 6Ah, idx      ; 3 B: push dword idx
+    db  0E9h               ; 3 B: near jmp rel16 rm_cb_to_dll_16
+    dw  offset rm_cb_to_dll_16 - ($ + 2)
+    nop                    ; 1 B -> exact 8-byte stride
 ENDM
 
+rm_cb_base:
     CB_STUB 0
     CB_STUB 1
     CB_STUB 2
@@ -257,9 +245,8 @@ ENDM
     CB_STUB 15
 
 ; Return trampoline from PM callback -> VM86 caller.
-; Entered in PM16 (ROM_SEL:0BA80h) with DS = ES = SS = LOW_MEM_SEL,
+; Entered in PM16 (ROM_SEL:rm_cb_ret_16) with DS = ES = SS = LOW_MEM_SEL,
 ; SP = DPMI_TOGGLE_STACK_TOP, BP = LowMem offset of updated 50-byte RmCallStruct.
-    ORG 0BA80h
 rm_cb_ret_16:
     call rm_toggle_vm86
     mov ss, word ptr ds:[bp + 30h]
@@ -303,7 +290,6 @@ rm_cb_to_dll_16:
 ; Eliminates kernel traps for idle cursor get/set and video-mode queries.
 ; All other subfunctions (and actual active cursor moves/shape changes)
 ; tail-jump to 0FE80h (ROM_VEC_OFF + 10h) with all registers & stack intact.
-    ORG 0BB00h
 rm_vm86_int10:
     cmp ah, 03h
     je  short i10_get_cursor
@@ -463,9 +449,8 @@ i21_get_time:
     iret
 
 ; ── Boot handoff from Ring-3 DOS.DLL (PM16) -> initial VM86 DOS program ────
-; Entered at ROM_SEL:0BC40h with DS = ES = SS = LOW_MEM_SEL,
+; Entered at ROM_SEL:rm_boot_enter_16 with DS = ES = SS = LOW_MEM_SEL,
 ; SP = DPMI_TOGGLE_STACK_TOP, AX = psp_seg, DX = ss, BX = sp, SI = cs, DI = ip.
-    ORG 0BC40h
 rm_boot_enter_16:
     call rm_toggle_vm86
     mov ss, dx
@@ -487,22 +472,18 @@ rm_boot_enter_16:
     iret
 
 ; ── Ring-3 IPX entry points & real-mode ESR trampoline ───────────────────────
-    ORG 0BC80h
 rm_vm86_int7a:
     db  66h, 6Ah, 7Ah      ; push dword 7Ah (INT 7Ah)
     jmp rm_to_dll_16
 
-    ORG 0BC88h
 rm_vm86_ipx_far:
     db  66h, 6Ah, 0FCh     ; push dword 0FCh (CALL FAR [ipx_driver])
     jmp rm_to_dll_16
 
-    ORG 0BC90h
 rm_ipx_esr_iret:
     call rm_ipx_run_esr
     iret
 
-    ORG 0BC98h
 rm_ipx_esr_retf:
     call rm_ipx_run_esr
     retf
@@ -529,7 +510,6 @@ rm_ipx_run_esr:
     ret
 
 ; ── Timer tick (INT 08h) wrapper: zero-cost when IPX inactive; polls Ring-3 IPX when active ─
-    ORG 0BCD0h
 rm_vm86_int08:
     push ds
     push ax
@@ -543,20 +523,19 @@ rm_vm86_int08:
     pop ds
     pushf
     push cs
-    call word ptr cs:[0B70Eh]        ; call bios_int08 (tick + EOI + INT 1Ch)
+    call bios_int08_                 ; call bios_int08 (tick + EOI + INT 1Ch)
     db  66h, 6Ah, 0FBh               ; push dword 0FBh (IPX background poll + ESR)
     jmp rm_to_dll_16
 i08_no_ipx:
     pop ax
     pop ds
-    jmp word ptr cs:[0B70Eh]         ; jump to bios_int08 in BIOS.ROM
+    jmp bios_int08_                  ; jump to bios_int08 in BIOS.ROM
 
 ; ── VM86 trap-handler resume via TOGGLE_VM86_VECTOR (INT 0DFh) ────────────────
-; Entered in PM16 (ROM_SEL:0BD20h) after DOS.DLL fills LOWMEM_VM86_RESUME_ADDR (1780h):
+; Entered in PM16 (ROM_SEL:rm_resume_vm86) after DOS.DLL fills LOWMEM_VM86_RESUME_ADDR (1780h):
 ;   +00h..+18h: EAX, EBX, ECX, EDX, ESI, EDI, EBP (7 dwords)
 ;   +1Ch: SP (u16), +1Eh: SS (u16), +20h: IP (u16), +22h: CS (u16), +24h: FLAGS (u16)
 ;   +26h: DS (u16), +28h: ES (u16), +2Ah: FS (u16), +2Ch: GS (u16)
-    ORG 0BD20h
 rm_resume_vm86:
     mov ax, LOW_MEM_SEL
     mov ss, ax
@@ -578,9 +557,9 @@ rm_resume_vm86:
     mov ebp, dword ptr ds:[1798h]
     mov ds, word ptr ds:[17A6h]
     iret
+rm_resume_vm86_end:
 
 ; ── Default PIC EOI stubs for unhooked real-mode IRQ2-7 (0Ah-0Fh) & IRQ8-15 (70h-77h) ─
-    ORG 0BD80h
 rm_eoi_master:
     push ax
     mov al, 20h
@@ -588,7 +567,6 @@ rm_eoi_master:
     pop ax
     iret
 
-    ORG 0BD90h
 rm_eoi_slave:
     push ax
     mov al, 20h
@@ -597,5 +575,5 @@ rm_eoi_slave:
     pop ax
     iret
 
-RMBRIDGE ENDS
+_TEXT ENDS
 END

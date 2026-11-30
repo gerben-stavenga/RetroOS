@@ -7,7 +7,7 @@ package(default_visibility = ["//visibility:public"])
 # Shared no_std ABI constants between kernel, DOS.DLL, and BIOS.ROM.
 rust_library(
     name = "dos_abi",
-    srcs = ["abi.rs", "mcb.rs"],
+    srcs = ["abi.rs", "mcb.rs", ":bios_syms.rs"],
     crate_name = "dos_abi",
     crate_root = "abi.rs",
     edition = "2024",
@@ -64,10 +64,11 @@ genrule(
     cmd = "cp $< $@",
 )
 
-# Complete 64 KiB BIOS ROM image (0xF0000..0xFFFFF): pure 16-bit Open Watcom
-# (bios_rom.c + rm_bridge.asm at 0xFB800, VGA fonts, trap table, date/ID).
+# Complete 64 KiB BIOS ROM image (0xF0000..0xFFFFF) + generated `bios_syms.rs`:
+# pure 16-bit Open Watcom (bios_rom.c + rm_bridge.asm in `_TEXT`, VGA fonts,
+# trap table, date/ID). All handler offsets come from wlink's `.map` file.
 genrule(
-    name = "bios_rom",
+    name = "bios_rom_build",
     srcs = [
         "bios_rom.c",
         "rm_bridge.asm",
@@ -75,7 +76,7 @@ genrule(
         "//lib:src/vga_fonts.rs",
         "@open_watcom//:c_runtime",
     ],
-    outs = ["BIOS.ROM"],
+    outs = ["BIOS.ROM", "bios_syms.rs"],
     tools = [
         "@open_watcom//:binl64/wasm",
         "@open_watcom//:binl64/wcc",
@@ -93,25 +94,25 @@ genrule(
         trap 'rm -rf "$$TMP"' EXIT
         "$$WCC" -q -ms -2 -os -s -zl -zu -bt=dos -fo="$$TMP/bios_rom.obj" $(location bios_rom.c)
         "$$WASM" -q -3 -fo="$$TMP/rm_bridge.obj" $(location rm_bridge.asm)
-        "$$WLINK" option quiet option nodefaultlibs format dos \
+        "$$WLINK" option quiet option nodefaultlibs option map="$$TMP/bios_rom.map" format dos \
             output raw offset=0xF0000 \
             order \
                 clname CODE segaddr=0xF000 \
                 clname CONST \
                 clname DATA \
-                clname ROMHDR segaddr=0xFB70 \
             file "$$TMP/bios_rom.obj" \
-            name "$$TMP/bios_code.bin"
-        "$$WLINK" option quiet option nodefaultlibs format dos \
-            output raw offset=0xF0000 \
-            order \
-                clname RMBRIDGE segaddr=0xF000 \
             file "$$TMP/rm_bridge.obj" \
-            name "$$TMP/rm_bridge.bin"
+            name "$$TMP/bios_code.bin"
         python3 $(location pack_bios_rom.py) \
             "$$TMP/bios_code.bin" \
-            "$$TMP/rm_bridge.bin" \
+            "$$TMP/bios_rom.map" \
             $(location //lib:src/vga_fonts.rs) \
-            "$@"
+            "$(location BIOS.ROM)" \
+            "$(location bios_syms.rs)"
     """,
+)
+
+filegroup(
+    name = "bios_rom",
+    srcs = ["BIOS.ROM"],
 )

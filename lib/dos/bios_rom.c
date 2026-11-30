@@ -669,30 +669,3 @@ void __interrupt __far bios_int09(union INTPACK r) {
 
     rom_outb(0x20u, 0x61u); /* Specific EOI: IRQ1 */
 }
-
-/* Fixed entry-point header placed at offset 0x0000 of bios_rm.bin so the
- * kernel can read exact handler offsets without hardcoding addresses.
- * Each entry stores a far pointer (off, seg); pack_bios_rom.py converts
- * them into flat 0xF000-relative 16-bit offsets in the final BIOS.ROM. */
-typedef struct {
-    unsigned short magic;
-    unsigned short count;
-    void __far *entries[8];
-} BiosRomHeader;
-
-#pragma data_seg("ROMHDR", "ROMHDR")
-const BiosRomHeader bios_rom_header = {
-    0xB105u,
-    8u,
-    {
-        (void __far *)bios_int11,
-        (void __far *)bios_int12,
-        (void __far *)bios_int16,
-        (void __far *)bios_int1a,
-        (void __far *)dos_int21_conin,
-        (void __far *)bios_int33,
-        (void __far *)bios_int08,
-        (void __far *)bios_int09,
-    },
-};
-#pragma data_seg()

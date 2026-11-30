@@ -7,7 +7,9 @@
 
 #![no_std]
 
+pub mod bios_syms;
 pub mod mcb;
+pub use bios_syms::*;
 
 /// Generic ASCII case-insensitive pathname lookup, preserving link spelling.
 /// Args: path pointer/length, output pointer/capacity. Returns output length.
@@ -414,12 +416,6 @@ pub struct BurstOp {
     pub _pad: u8,
 }
 
-/// Offset of `rm_resume_vm86` in `BIOS.ROM` (`ROM_SEL:0xBD20`).
-pub const ROM_VM86_RESUME_OFF: u16 = 0xBD20;
-/// Default PIC EOI real-mode stubs in `BIOS.ROM` (`INT 0Ah..0Fh`, `INT 70h..77h`).
-pub const ROM_VM86_EOI_MASTER_OFF: u16 = 0xBD80;
-pub const ROM_VM86_EOI_SLAVE_OFF: u16 = 0xBD90;
-
 /// Protected-mode interrupt vector table (`256 * 8 = 2 KiB`) in private
 /// `DOS.DLL` data memory (`0xBF81_F000..0xBF81_F7FF`), isolated from guest
 /// conventional memory (`0x0500..0x0CFF`, where DOS/BIOS/games keep scratch data).
@@ -456,33 +452,11 @@ pub const DOS_BOOT_IMAGE_BASE: u32 = 0x5000_0000;
 pub const DOS_BOOT_META_BASE: u32 = 0x5040_0000;
 pub const DOS_ENV_PARAS: u16 = 32; // 512 bytes (DOS 5 typical /E:512)
 
-/// Fixed offsets in the 16-bit BIOS ROM (`0xF000` / `ROM_SEL`, `rm_bridge.asm`).
+/// Fixed constants for the 16-bit BIOS ROM (`0xF000` / `ROM_SEL`).
+/// All handler offsets (`ROM_BIOS_*`, `ROM_VM86_*`, etc.) are auto-generated
+/// from wlink's `.map` file in `bios_syms.rs`.
 pub const ROM_SEG: u16 = 0xF000;
-pub const ROM_HDR_OFF: u32 = 0xB700;
-pub const ROM_HDR_ADDR: u32 = ((ROM_SEG as u32) << 4) + ROM_HDR_OFF;
-pub const ROM_RETF16_OFF: u32 = 0xB800;
-pub const ROM_TOGGLE_VM86_OFF: u32 = 0xB804;
-pub const ROM_RAW_PM_TO_RM_OFF: u32 = 0xB808;
-pub const ROM_RAW_RM_TO_PM_OFF: u32 = 0xB840;
-pub const ROM_RM_CALL_16_OFF: u32 = 0xB880;
-pub const ROM_VM86_INT25_26_OFF: u16 = 0xB950;
-pub const ROM_VM86_INT29_OFF: u16 = 0xB960;
-pub const ROM_VM86_DPMI_ENTER_OFF: u16 = 0xB968;
-pub const ROM_VM86_XMS_OFF: u16 = 0xB970;
-pub const ROM_VM86_INT67_OFF: u16 = 0xB978;
-pub const ROM_VM86_INT21_OFF: u16 = 0xB980;
-pub const ROM_VM86_INT2F_OFF: u16 = 0xB988;
-pub const ROM_FROM_DLL_16_OFF: u32 = 0xB990;
-pub const ROM_CB_BASE_OFF: u16 = 0xBA00;
 pub const ROM_CB_STRIDE: u16 = 8;
-pub const ROM_CB_RET_16_OFF: u32 = 0xBA80;
-pub const ROM_VM86_INT10_OFF: u16 = 0xBB00;
-pub const ROM_BOOT_ENTER_16_OFF: u32 = 0xBC40;
-pub const ROM_VM86_INT7A_OFF: u16 = 0xBC80;
-pub const ROM_VM86_IPX_FAR_OFF: u16 = 0xBC88;
-pub const ROM_IPX_ESR_IRET_OFF: u16 = 0xBC90;
-pub const ROM_IPX_ESR_RETF_OFF: u16 = 0xBC98;
-pub const ROM_VM86_INT08_OFF: u16 = 0xBCD0;
 pub const ROM_VEC_OFF: u16 = 0xFE70;
 pub const ROM_CTRL_PMDOS_INT10_OFF: u32 = 0xFF8A;
 pub const DLL_CHAIN_INT21_OFF: u32 = 0x0830;

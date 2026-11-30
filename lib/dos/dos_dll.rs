@@ -3532,10 +3532,7 @@ extern "C" fn dos_vm86_dispatch(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32)
         }
         let ah = ((frame.eax >> 8) & 0xFF) as u8;
         if matches!(ah, 0x01 | 0x07 | 0x08 | 0x0A) {
-            let off = unsafe { flat_read_u16(dos_abi::ROM_HDR_ADDR + 10) } as u32;
-            if off != 0 {
-                return off;
-            }
+            return u32::from(dos_abi::ROM_DOS_INT21_CONIN_OFF);
         }
     }
     let mut eax = frame.eax;

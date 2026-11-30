@@ -2016,7 +2016,7 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
     let at_resume_park = in_rom && ip == resume_park_ip;
     let in_vm86_resume = in_rom
         && ip >= u32::from(dos_abi::ROM_VM86_RESUME_OFF)
-        && ip < u32::from(dos_abi::ROM_VM86_RESUME_OFF) + 0x50;
+        && ip < u32::from(dos_abi::ROM_VM86_RESUME_END_OFF);
     let in_dos_dll = !vm86 && regs.code_seg() == arch_abi::USER_CS;
     let has_events = machine::event_ring_has_pending(machine);
     if at_resume_park || in_dos_dll || in_vm86_resume {

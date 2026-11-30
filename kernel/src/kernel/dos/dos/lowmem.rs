@@ -495,16 +495,6 @@ fn load_vfs_dos_image(rel_name: &str) -> Option<alloc::vec::Vec<u8>> {
     crate::kernel::exec::load_file_resolved(&path).ok()
 }
 
-const ROM_HDR_OFF: usize = dos_abi::ROM_HDR_OFF as usize;
-
-fn rom_header_u16(rom: core::ptr::NonNull<u8>, index: usize) -> u16 {
-    let off = ROM_HDR_OFF + index * 2;
-    unsafe {
-        let p = rom.as_ptr().add(off);
-        u16::from_le_bytes([*p, *p.add(1)])
-    }
-}
-
 fn shared_bios_rom_ptr() -> core::ptr::NonNull<u8> {
     use core::sync::atomic::{AtomicPtr, Ordering};
     static BACKING: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
@@ -514,7 +504,8 @@ fn shared_bios_rom_ptr() -> core::ptr::NonNull<u8> {
     }
     if let Some(bytes) = load_vfs_dos_image("BIOS.ROM")
         && bytes.len() == 0x1_0000
-        && u16::from_le_bytes([bytes[ROM_HDR_OFF], bytes[ROM_HDR_OFF + 1]]) == 0xB105
+        && bytes[0xFFB0] == 0xCF
+        && bytes[0xFFFE] == 0xFC
     {
         let alloc = crate::kernel::phys_mm::alloc_shared_pages(16);
         unsafe {
@@ -573,7 +564,6 @@ fn shared_dos_dll() -> (core::ptr::NonNull<u8>, usize) {
 pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: &mut Regs) {
     // Load shared 64 KiB BIOS.ROM and 32-bit DOS.DLL (from RETROOS/ in VFS, or fallback).
     let rom_ptr = shared_bios_rom_ptr();
-    debug_assert_eq!(rom_header_u16(rom_ptr, 0), 0xB105, "BIOS.ROM magic mismatch");
     let (dll_ptr, dll_pages) = shared_dos_dll();
     let dll_vpage = (crate::kernel::dos::mode_transitions::DPMI_HOST_BASE as usize) / 4096;
     unsafe {
@@ -603,7 +593,7 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: 
     // (still in segment ROM_SEG so `ivt_seg != ROM_SEG` hook detection remains exact).
     for &(int_num, off) in &[
         (0x08u8, dos_abi::ROM_VM86_INT08_OFF),
-        (0x09u8, rom_header_u16(rom_ptr, 8)),
+        (0x09u8, dos_abi::ROM_BIOS_INT09_OFF),
         (0x0Au8, dos_abi::ROM_VM86_EOI_MASTER_OFF),
         (0x0Bu8, dos_abi::ROM_VM86_EOI_MASTER_OFF),
         (0x0Cu8, dos_abi::ROM_VM86_EOI_MASTER_OFF),
@@ -611,10 +601,10 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: 
         (0x0Eu8, dos_abi::ROM_VM86_EOI_MASTER_OFF),
         (0x0Fu8, dos_abi::ROM_VM86_EOI_MASTER_OFF),
         (0x10u8, dos_abi::ROM_VM86_INT10_OFF),
-        (0x11u8, rom_header_u16(rom_ptr, 1)),
-        (0x12u8, rom_header_u16(rom_ptr, 2)),
-        (0x16u8, rom_header_u16(rom_ptr, 3)),
-        (0x1Au8, rom_header_u16(rom_ptr, 4)),
+        (0x11u8, dos_abi::ROM_BIOS_INT11_OFF),
+        (0x12u8, dos_abi::ROM_BIOS_INT12_OFF),
+        (0x16u8, dos_abi::ROM_BIOS_INT16_OFF),
+        (0x1Au8, dos_abi::ROM_BIOS_INT1A_OFF),
         (0x1Cu8, ROM_IRET_OFF),
         (0x21u8, dos_abi::ROM_VM86_INT21_OFF),
         (0x25u8, dos_abi::ROM_VM86_INT25_26_OFF),
@@ -622,7 +612,7 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: 
         (0x28u8, ROM_IRET_OFF),
         (0x29u8, dos_abi::ROM_VM86_INT29_OFF),
         (0x2Fu8, dos_abi::ROM_VM86_INT2F_OFF),
-        (0x33u8, rom_header_u16(rom_ptr, 6)),
+        (0x33u8, dos_abi::ROM_BIOS_INT33_OFF),
         (0x4Bu8, ROM_IRET_OFF),
         (0x67u8, dos_abi::ROM_VM86_INT67_OFF),
         (0x70u8, dos_abi::ROM_VM86_EOI_SLAVE_OFF),

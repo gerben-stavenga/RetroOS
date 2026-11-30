@@ -329,7 +329,7 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
                 0x28 => ROM_IRET_OFF,
                 0x29 => dos_abi::ROM_VM86_INT29_OFF,
                 0x2F => dos_abi::ROM_VM86_INT2F_OFF,
-                0x33 => machine.read::<u16>((dos_abi::ROM_HDR_ADDR + 12) as u64),
+                0x33 => dos_abi::ROM_BIOS_INT33_OFF,
                 0x67 => dos_abi::ROM_VM86_INT67_OFF,
                 _ => vector_slot_off(int_num),
             };
