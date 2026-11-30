@@ -311,6 +311,9 @@ pub const DLL_EVENT_RING_ADDR: u32 = DOS_DLL_DATA_BASE + 0x25000;
 pub const DLL_FALLBACK_NOW_ADDR: u32 = DOS_DLL_DATA_BASE + 0x25110;
 /// Non-zero when a physical Sound Blaster card is present (`u8` at `0xBF82_5118`).
 pub const DLL_SB_HW_PRESENT_ADDR: u32 = DOS_DLL_DATA_BASE + 0x25118;
+/// Non-zero when Ring 0 deferred an IRQ/timer while executing inside `DOS.DLL`
+/// (`u8` at `0xBF82_5119`). Checked by `resume_user_frame` before returning to guest.
+pub const DLL_IRQ_DEFERRED_ADDR: u32 = DOS_DLL_DATA_BASE + 0x25119;
 
 pub const USER_EVENT_RING_CAP: usize = 32;
 pub const USER_EV_KEY: u8 = 1;

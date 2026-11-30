@@ -234,6 +234,13 @@ pub trait Bus {
     fn code_ptr(&self, _address: u32, _min_len: usize) -> Option<*const u8> {
         None
     }
+
+    /// True when an asynchronous interrupt is waiting to be delivered at the
+    /// next interruptible (`VIF == 1`) guest instruction boundary.
+    #[inline(always)]
+    fn irq_pending(&self) -> bool {
+        false
+    }
     #[inline(always)]
     fn read_u8(&mut self, access: Access, address: u64) -> Result<(u8, bool), Stop> {
         let mut b = [0u8; 1];
@@ -755,7 +762,9 @@ pub fn run_bus<B: Bus>(
         let mut stop = Stop::Budget;
         while remaining != 0 && work != 0 {
             let flags = st.eflags;
-            if flags & TF_FLAG != 0 || flags & (VIF_FLAG | VIP_FLAG) == VIF_FLAG | VIP_FLAG {
+            if flags & TF_FLAG != 0
+                || (flags & VIF_FLAG != 0 && (flags & VIP_FLAG != 0 || bus.irq_pending()))
+            {
                 stop = Stop::DebugOrInterrupt;
                 break;
             }
@@ -800,7 +809,9 @@ fn run_fast<const IS16: bool>(
 
     while remaining != 0 && work != 0 {
         let flags = st.eflags;
-        if flags & TF_FLAG != 0 || flags & (VIF_FLAG | VIP_FLAG) == VIF_FLAG | VIP_FLAG {
+        if flags & TF_FLAG != 0
+            || (flags & VIF_FLAG != 0 && (flags & VIP_FLAG != 0 || bus.irq_pending()))
+        {
             stop = Stop::DebugOrInterrupt;
             break;
         }

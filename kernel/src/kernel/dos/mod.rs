@@ -1120,20 +1120,24 @@ fn handle_event_inner<A: crate::Core>(
                             let kind_arg = regs.rcx as u32;
                             let kind = kind_arg >> 24;
                             let arg = kind_arg & 0x00FF_FFFF;
-                            let dl = (regs.rdx as u32 as u64) | ((regs.rsi as u32 as u64) << 32);
-                            let status = regs.rdi as u32;
-                            dos.pc.next_timer_ns = dl;
-                            dos.pc.irq_pending = (status >> 16) != 0;
-                            dos.pc.irq_lines.sync_irr(status as u16);
-                            match kind {
-                                0 => {} // SyncIrq
-                                1 => dos.pc.audio.lock().spk.set_divisor(arg as u16),
-                                2 => dos.pc.audio.lock().spk.set_port61(arg as u8),
-                                3 => {
-                                    dos.pc.audio.lock().sb.acknowledge_irq(machine, arg as u8);
-                                    dos.pc.irq_pending = true;
+                            if kind != 4 {
+                                let dl = (regs.rdx as u32 as u64) | ((regs.rsi as u32 as u64) << 32);
+                                let status = regs.rdi as u32;
+                                dos.pc.next_timer_ns = dl;
+                                dos.pc.irq_pending = (status >> 16) != 0;
+                                dos.pc.irq_lines.sync_irr(status as u16);
+                                match kind {
+                                    0 => {} // SyncIrq
+                                    1 => dos.pc.audio.lock().spk.set_divisor(arg as u16),
+                                    2 => dos.pc.audio.lock().spk.set_port61(arg as u8),
+                                    3 => {
+                                        dos.pc.audio.lock().sb.acknowledge_irq(machine, arg as u8);
+                                        dos.pc.irq_pending = true;
+                                    }
+                                    _ => {}
                                 }
-                                _ => {}
+                            } else {
+                                dos.pc.event_deferred = false;
                             }
                             let mut saved = Regs::empty();
                             let bytes = unsafe {
@@ -2048,6 +2052,9 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
         regs.clear_flag32(eflags::VIP_FLAG);
         if dos.pc.has_pending_ring_work(now) {
             dos.pc.event_deferred = true;
+            if in_dos_dll {
+                machine.write::<u8>(u64::from(dos_abi::DLL_IRQ_DEFERRED_ADDR), 1);
+            }
         }
         return;
     }

@@ -8,9 +8,9 @@ use arch_abi::interpreter::{self, Access, SegmentView, Segments, Stop};
 use arch_abi::{IoSize, Regs};
 use dos_abi::{
     BURST_MODE_IO, BURST_MODE_PLANAR, BurstCtx, BurstOp, DLL_BURST_BUF_ADDR, DLL_BURST_CTX_ADDR,
-    DLL_BURST_MAX_OPS, DLL_FALLBACK_NOW_ADDR, DLL_USER_PF_CTX_ADDR, DOS_CLOCK_PAGE_BASE,
-    DosClockPage, FAST_FILE_MAP_BASE, LOWMEM_VM86_RESUME_ADDR, ROM_SEL, ROM_VM86_RESUME_OFF,
-    USER_CS, USER_DS, VGA_USER_REGS_BASE, VGA_USER_VRAM_BASE,
+    DLL_BURST_MAX_OPS, DLL_FALLBACK_NOW_ADDR, DLL_IRQ_DEFERRED_ADDR, DLL_USER_PF_CTX_ADDR,
+    DOS_CLOCK_PAGE_BASE, DosClockPage, FAST_FILE_MAP_BASE, LOWMEM_VM86_RESUME_ADDR, ROM_SEL,
+    ROM_VM86_RESUME_OFF, USER_CS, USER_DS, VGA_USER_REGS_BASE, VGA_USER_VRAM_BASE,
 };
 
 use crate::{SYS_SIGRETURN, ldt_read_sel, os_syscall3, os_syscall5};
@@ -232,6 +232,16 @@ struct Vm86ResumeBlock {
 /// - PM32/PM16: pure Ring-3 `popfd` + segment restore + `lss` + `jmp far cs:[...]` (0 Ring-0 transitions).
 /// - VM86: jumps to `BIOS.ROM` `rm_resume_vm86` which toggles via `INT 0xDF` (`TOGGLE_VM86_VECTOR`).
 fn resume_user_frame(regs: &Regs) -> ! {
+    if unsafe { core::ptr::read_volatile(DLL_IRQ_DEFERRED_ADDR as *const u8) } != 0 {
+        unsafe {
+            core::ptr::write_volatile(DLL_IRQ_DEFERRED_ADDR as *mut u8, 0);
+            core::ptr::write(DLL_USER_PF_CTX_ADDR as *mut Regs, *regs);
+        }
+        let _ = os_syscall5(SYS_SIGRETURN, 5, 4 << 24, 0, 0, 0);
+        loop {
+            unsafe { core::arch::asm!("ud2", options(noreturn)) };
+        }
+    }
     if regs.flags32() & VM_FLAG != 0 {
         let mut flags = (regs.flags32() as u16) & 0xFEFF; // strip TF
         if regs.flags32() & VIF_FLAG != 0 {
@@ -601,6 +611,11 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     }
     impl<'a> interpreter::Bus for PfBus<'a> {
         const HAS_DIRECT_CODE: bool = true;
+
+        #[inline(always)]
+        fn irq_pending(&self) -> bool {
+            unsafe { core::ptr::read_volatile(DLL_IRQ_DEFERRED_ADDR as *const u8) != 0 }
+        }
 
         #[inline(always)]
         fn code_ptr(&self, address: u32, min_len: usize) -> Option<*const u8> {
