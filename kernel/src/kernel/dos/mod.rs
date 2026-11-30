@@ -95,19 +95,18 @@ pub(super) fn enter_user_irq<A: crate::Core>(machine: &mut A, regs: &mut Regs, o
         )
     };
     machine.copy_to(u64::from(hdr.irq_ctx), bytes);
-    regs.frame.cs = u64::from(arch_abi::USER_CS);
+    *regs = Regs::empty();
     regs.frame.rip = u64::from(dos_abi::DOS_DLL_BASE + dos_abi::DLL_IRQ_ENTRY_OFF);
-    regs.frame.ss = u64::from(arch_abi::USER_DS);
+    regs.frame.cs = u64::from(arch_abi::USER_CS);
+    regs.frame.rflags = u64::from(eflags::IF_FLAG | 0x2);
     regs.frame.rsp = u64::from(hdr.irq_stack_top);
-    regs.frame.rflags = 0x0202;
+    regs.frame.ss = u64::from(arch_abi::USER_DS);
     regs.ds = u64::from(arch_abi::USER_DS);
     regs.es = u64::from(arch_abi::USER_DS);
-    regs.fs = 0;
+    regs.fs = u64::from(arch_abi::USER_DS);
     regs.gs = u64::from(arch_abi::USER_DS);
     regs.rcx = u64::from(op);
     regs.rdx = u64::from(arg);
-    regs.set_forced_tf(false);
-    regs.project_tf();
 }
 
 /// Enter Ring-3 `DOS.DLL` (`dos_user_pf_entry`) to emulate a chipset IN/OUT port trap.
@@ -119,26 +118,30 @@ fn enter_user_pf_port<A: crate::Core>(
     is_out: bool,
 ) {
     let hdr = dos::dos_dll_header();
+    let mut ctx = *regs;
+    ctx.cr2 = if is_out { 0xFFFF_0000 } else { 0xFFFE_0000 } | u64::from(port);
+    ctx.err_code = u64::from(size);
     let bytes = unsafe {
         core::slice::from_raw_parts(
-            (regs as *const Regs).cast::<u8>(),
+            (&ctx as *const Regs).cast::<u8>(),
             core::mem::size_of::<Regs>(),
         )
     };
     machine.copy_to(u64::from(hdr.user_pf_ctx), bytes);
-    regs.frame.cs = u64::from(arch_abi::USER_CS);
+    *regs = Regs::empty();
     regs.frame.rip = u64::from(dos_abi::DOS_DLL_BASE + dos_abi::DLL_USER_PF_ENTRY_OFF);
-    regs.frame.ss = u64::from(arch_abi::USER_DS);
+    regs.frame.cs = u64::from(arch_abi::USER_CS);
+    // Preserve guest VIF/VIP/IOPL across the Ring-3 direct `resume_user_frame`
+    // return (`popfd` at CPL=3 cannot modify VIF, VIP, or IOPL).
+    regs.frame.rflags = (ctx.frame.rflags
+        & u64::from(eflags::VIF_FLAG | eflags::VIP_FLAG | eflags::IOPL_MASK))
+        | u64::from(eflags::IF_FLAG | 0x2);
     regs.frame.rsp = u64::from(hdr.pf_stack_top);
-    regs.frame.rflags = 0x0202;
+    regs.frame.ss = u64::from(arch_abi::USER_DS);
     regs.ds = u64::from(arch_abi::USER_DS);
     regs.es = u64::from(arch_abi::USER_DS);
-    regs.fs = 0;
+    regs.fs = u64::from(arch_abi::USER_DS);
     regs.gs = u64::from(arch_abi::USER_DS);
-    regs.rcx = u64::from(port) | (u64::from(size) << 16) | (u64::from(is_out) << 24);
-    regs.rdx = 1;
-    regs.set_forced_tf(false);
-    regs.project_tf();
 }
 
 /// Push a 16-bit or 32-bit PM IRET frame (`EIP, CS, EFLAGS`) onto `regs.SS:ESP`.

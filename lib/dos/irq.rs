@@ -960,6 +960,8 @@ extern "C" fn user_irq_dispatch(op: u32, arg: u32) -> ! {
             mode
         }
         2 => {
+            ctx.set_cs32(u32::from(ROM_SEL));
+            ctx.set_ip32(SYNTHETIC_HOST_IRET_EIP);
             reflect_int_to_real_mode(ls, ctx, arg as u8);
             2
         }
