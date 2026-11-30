@@ -579,5 +579,23 @@ rm_resume_vm86:
     mov ds, word ptr ds:[17A6h]
     iret
 
+; ── Default PIC EOI stubs for unhooked real-mode IRQ2-7 (0Ah-0Fh) & IRQ8-15 (70h-77h) ─
+    ORG 0BD80h
+rm_eoi_master:
+    push ax
+    mov al, 20h
+    out 20h, al
+    pop ax
+    iret
+
+    ORG 0BD90h
+rm_eoi_slave:
+    push ax
+    mov al, 20h
+    out 0A0h, al
+    out 20h, al
+    pop ax
+    iret
+
 RMBRIDGE ENDS
 END

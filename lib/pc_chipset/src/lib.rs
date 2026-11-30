@@ -33,6 +33,23 @@ pub struct PcChipset {
 
 const _: () = assert!(core::mem::size_of::<PcChipset>() == 4096);
 
+/// Outcome of a Ring-3 `PcChipset::port_out_full` write.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PortOutResult {
+    /// Handled completely in Ring 3; resume guest immediately.
+    Handled,
+    /// Handled in Ring 3; PIC/PIT/RTC state needs immediate IRQ/timer sync in Ring 0.
+    SyncIrq,
+    /// Handled in Ring 3; PC speaker PIT channel 2 reload divisor changed.
+    SpkDivisor(u16),
+    /// Handled in Ring 3; port 0x61 speaker gate/data bits changed.
+    SpkGate(u8),
+    /// Handled in Ring 3; physical Sound Blaster IRQ EOI retired.
+    SbEoi(u8),
+    /// Not a chipset port (or non-RTC host CMOS); decline to Ring 0.
+    Declined,
+}
+
 impl PcChipset {
     pub const fn new_at(now_ns: u64, sb_hw_present: bool) -> Self {
         Self {
@@ -47,6 +64,18 @@ impl PcChipset {
             active: 1,
             _pad: [0; 5],
         }
+    }
+
+    #[inline]
+    pub fn next_deadline_ns(&self) -> u64 {
+        let mut dl = self.vpit.irq_deadline_ns();
+        if let Some(rtc_dl) = self.vrtc.irq_deadline_ns() && rtc_dl < dl {
+            dl = rtc_dl;
+        }
+        if let Some(kbd_dl) = self.vkbd.next_deadline() && kbd_dl < dl {
+            dl = kbd_dl;
+        }
+        dl
     }
 
     #[inline]
@@ -121,103 +150,95 @@ impl PcChipset {
         })
     }
 
-    /// Handle a byte `OUT` on a PC chipset port. Returns `false` if Ring 0 must
-    /// handle it (hardware SB EOI, PC speaker gate/divisor change, PIT/RTC
-    /// deadline shortened past `armed_deadline_ns`, or unmigrated port).
-    pub fn port_out(&mut self, port: u16, val: u8, now_ns: u64) -> bool {
+    /// Handle a byte `OUT` on a PC chipset port (`0x20`/`0x21`/`0xA0`/`0xA1`,
+    /// `0x40..=0x43`, `0x60`/`0x61`/`0x64`, `0x70`/`0x71`, `0x200..=0x20F`).
+    /// Chipset state is always updated in Ring 3; returns `PortOutResult` to
+    /// signal whether Ring 0 needs to sync timer/IRQ/speaker/SB-EOI state.
+    pub fn port_out_full(&mut self, port: u16, val: u8, now_ns: u64) -> PortOutResult {
         if self.active == 0 {
-            return false;
+            return PortOutResult::Declined;
         }
         match port {
             0x20 => {
-                if self.sb_hw_present != 0 {
-                    return false;
+                let retired = self.vpic.master_ocw2(val);
+                if let Some(irq) = retired && self.sb_hw_present != 0 {
+                    return PortOutResult::SbEoi(irq);
                 }
-                let prev = self.vpic;
-                self.vpic.master_ocw2(val);
                 if self.vpic.peek().is_some() {
-                    self.vpic = prev;
-                    return false;
+                    return PortOutResult::SyncIrq;
                 }
             }
             0x21 => {
-                let prev = self.vpic;
                 self.vpic.set_master_imr(val);
                 if self.vpic.peek().is_some() {
-                    self.vpic = prev;
-                    return false;
+                    return PortOutResult::SyncIrq;
                 }
             }
             0xA0 => {
-                let prev = self.vpic;
-                self.vpic.slave_ocw2(val);
+                let retired = self.vpic.slave_ocw2(val);
+                if let Some(irq) = retired && self.sb_hw_present != 0 {
+                    return PortOutResult::SbEoi(irq);
+                }
                 if self.vpic.peek().is_some() {
-                    self.vpic = prev;
-                    return false;
+                    return PortOutResult::SyncIrq;
                 }
             }
             0xA1 => {
-                let prev = self.vpic;
                 self.vpic.set_slave_imr(val);
                 if self.vpic.peek().is_some() {
-                    self.vpic = prev;
-                    return false;
+                    return PortOutResult::SyncIrq;
                 }
             }
             0x40 => {
-                let prev_pit = self.vpit;
-                let prev_pic = self.vpic;
                 self.pit_io(now_ns, |pit| pit.write_counter(0, val));
                 let next_dl = self.vpit.irq_deadline_ns();
                 if next_dl < self.armed_deadline_ns() || self.vpic.peek().is_some() {
-                    self.vpit = prev_pit;
-                    self.vpic = prev_pic;
-                    return false;
+                    return PortOutResult::SyncIrq;
                 }
             }
             0x41 => {}
             0x42 => {
-                // Speaker channel 2 reload feeds pc.audio.spk; decline to Ring 0.
-                return false;
+                let div = self.pit_io(now_ns, |pit| {
+                    pit.write_counter(2, val);
+                    pit.ch2_reload()
+                });
+                return PortOutResult::SpkDivisor(div);
             }
             0x43 => {
                 let channel = (val >> 6) & 0x03;
                 let rw_mode = (val >> 4) & 0x03;
+                let div = self.pit_io(now_ns, |pit| {
+                    pit.write_command(val);
+                    pit.ch2_reload()
+                });
                 if channel == 2 && rw_mode != 0 {
-                    return false;
+                    return PortOutResult::SpkDivisor(div);
                 }
-                let prev_pit = self.vpit;
-                let prev_pic = self.vpic;
-                self.pit_io(now_ns, |pit| pit.write_command(val));
                 if self.vpic.peek().is_some() {
-                    self.vpit = prev_pit;
-                    self.vpic = prev_pic;
-                    return false;
+                    return PortOutResult::SyncIrq;
                 }
             }
             0x60 => self.vkbd.write_port60(val),
             0x61 => {
-                // If PC speaker gate/data bits (0..=1) change, decline to Ring 0.
-                if (val ^ self.vkbd.port61) & 0x03 != 0 {
-                    return false;
-                }
+                let gate_changed = (val ^ self.vkbd.port61) & 0x03 != 0;
                 self.vkbd.write_port61(val);
+                if gate_changed {
+                    return PortOutResult::SpkGate(val);
+                }
             }
             0x64 => {}
             0x70 => self.cmos_index = val & 0x7F,
             0x71 if VirtualRtc::owns(self.cmos_index) => {
-                let prev = self.vrtc;
                 self.vrtc.write(now_ns, self.cmos_index, val);
                 if let Some(dl) = self.vrtc.irq_deadline_ns()
                     && dl < self.armed_deadline_ns()
                 {
-                    self.vrtc = prev;
-                    return false;
+                    return PortOutResult::SyncIrq;
                 }
             }
             0x200..=0x20F => {}
-            _ => return false,
+            _ => return PortOutResult::Declined,
         }
-        true
+        PortOutResult::Handled
     }
 }

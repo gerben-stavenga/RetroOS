@@ -65,6 +65,10 @@ SECTIONS {
     .text.entry : {
         KEEP(*(.text.entry))
     }
+    . = 0xBF000FD0;
+    .text.irq_entry : {
+        KEEP(*(.text.irq_entry))
+    }
     . = 0xBF000FE0;
     .text.user_pf_entry : {
         KEEP(*(.text.user_pf_entry))
