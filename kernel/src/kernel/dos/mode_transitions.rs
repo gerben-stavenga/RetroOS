@@ -344,39 +344,10 @@ pub(super) fn deliver_pm_int<A: crate::Core>(machine: &mut A, dos: &mut thread::
     thread::KernelAction::Done
 }
 
-/// Deliver a HW IRQ to a PM handler. Per DPMI 0.9 §3.1.2 the host
-/// switches to the locked PM stack on the *first* entry from a non-
-/// handler context (the client's PM stack or VM86); nested entries
-/// already inside a handler context reuse the existing stack chain.
-///
-///   - **First entry or RM-side toggle**: push a `HostContinuation`, switch to
-///     the PM locked-stack alias, and push an IRET frame targeting
-///     `SLOT_RESUME_CONTINUATION`. The handler IRETs to that stub, and
-///     the unified continuation resume restores the interrupted
-///     state, including SS:ESP.
-///
-///   - **Nested while already on the PM side of a chain**: keep the current
-///     stack, push another continuation, and return through the same host thunk.
-///
-/// Works for non-DPMI threads too: `install_kernel_ldt_slots` makes the
-/// LDT + kernel-owned selectors (VECTOR_STUB, SPECIAL_STUB, HOST_STACK_PM*)
-/// available at thread init. When `pm_vectors[vec]` is the default stub,
-/// the round-trip lands in `vector_stub_reflect` which discriminates the
-/// first-entry case by the IRET target == `SLOT_RESUME_CONTINUATION`.
-/// Diagnostic: last HW-IRQ delivery info, printed by the exception
-/// dispatcher when a non-DPMI VM86 thread faults — lets us see whether
-/// a HW IRQ was just delivered (and where) right before the crash.
-/// Layout: (vec, target_sel, target_off, src_cs, src_ip, src_ss, src_sp).
-type IrqDelivery = (u8, u16, u32, u16, u32, u16, u32);
-static LAST_IRQ: spin::Mutex<IrqDelivery> = spin::Mutex::new((0xFF, 0, 0, 0, 0, 0, 0));
-
-pub(super) fn last_irq() -> IrqDelivery { *LAST_IRQ.lock() }
-
 // ── Virtual-IF trace ring ──────────────────────────────
 // Record PM-IRQ-chain events without I/O or formatting. The F12 state key
 // dumps the ring; printing at each transition can hide timing-sensitive hangs.
 #[derive(Clone, Copy)]
-#[allow(dead_code)]
 pub(super) struct IfEvt {
     pub tag: u8,        // IF_* tag below
     pub vm86: bool,     // true = guest in VM86 at this point
@@ -742,34 +713,13 @@ pub(super) fn reflect_int_to_real_mode<A: crate::Core>(machine: &mut A,
 ///
 /// A synthetic host IRET target asks this function to consume a planted
 /// interrupt frame after restoring the continuation.
-pub(super) fn resume_continuation_from_stub<A: crate::Core>(machine: &mut A, _dos: &mut thread::DosState<A>, regs: &mut Regs) {
+pub(super) fn resume_continuation_from_stub<A: crate::Core>(machine: &mut A, regs: &mut Regs) {
     enter_user_irq(machine, regs, 1, 0);
 }
 
 #[cfg(test)]
-#[inline]
-fn restore_return_vif(flags: u32, continuation_vif: bool) -> u32 {
-    if continuation_vif {
-        flags | eflags::VIF_FLAG
-    } else {
-        flags & !eflags::VIF_FLAG
-    }
-}
-
-#[cfg(test)]
 mod tests {
-    use super::{cursor_select, cursor_suspend, restore_return_vif, StackCursors, Side, HOST_STACK_PM32_SEL};
-    use arch_abi::eflags;
-
-    #[test]
-    fn continuation_preserves_disabled_vif() {
-        assert_eq!(restore_return_vif(eflags::VIF_FLAG, false) & eflags::VIF_FLAG, 0);
-    }
-
-    #[test]
-    fn continuation_preserves_enabled_vif() {
-        assert_ne!(restore_return_vif(0, true) & eflags::VIF_FLAG, 0);
-    }
+    use super::{cursor_select, cursor_suspend, StackCursors, Side, HOST_STACK_PM32_SEL};
 
     #[test]
     fn raw_switches_do_not_activate_an_unused_locked_stack() {

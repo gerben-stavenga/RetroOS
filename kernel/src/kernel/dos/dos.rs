@@ -227,7 +227,7 @@ pub(super) fn rm_ctrl_dispatch<A: crate::Core>(
 
     let action = match slot {
         ControlSlot::ResumeContinuation => {
-            mode_transitions::resume_continuation_from_stub(machine, dos, regs);
+            mode_transitions::resume_continuation_from_stub(machine, regs);
             thread::KernelAction::Done
         }
         ControlSlot::VbeWindow => {

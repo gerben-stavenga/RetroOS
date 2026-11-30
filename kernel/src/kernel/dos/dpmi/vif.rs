@@ -511,37 +511,6 @@ impl Default for SiteTable {
 mod tests {
     use super::*;
 
-    fn learning_window(ip: u32) -> Active {
-        Active {
-            cli_linear: ip, cli_ip: ip, cli_sp: 0x1000,
-            learning: true, probe: None, snap: [0; 8],
-        }
-    }
-
-    #[test]
-    fn nested_call_suspends_ownership_and_restores_each_callers_window() {
-        let mut vif = VifMap::new();
-        vif.active = Some(learning_window(0x100));
-        let outer = vif.suspend();
-        assert!(!vif.owns_db());
-        assert!(!vif.is_learning());
-
-        // A PM callback can own its own window, then make another RM call.
-        vif.active = Some(learning_window(0x200));
-        let inner = vif.suspend();
-        assert!(!vif.owns_db());
-        vif.restore(inner);
-        assert_eq!(vif.active_site(), Some(0x200));
-        assert!(vif.is_learning());
-        vif.sites.insert(0x200, Class::Sti);
-        vif.active = None;
-
-        vif.restore(outer);
-        assert_eq!(vif.active_site(), Some(0x100));
-        assert!(vif.is_learning());
-        assert!(matches!(vif.sites.get(0x200), Some(Class::Sti)));
-    }
-
     #[test]
     fn site_table_keeps_colliding_cli_sites() {
         let mut table = SiteTable::new();

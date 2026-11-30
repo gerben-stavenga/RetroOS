@@ -46,7 +46,7 @@ pub(in crate::kernel::dos) fn pm_stub_dispatch<A: crate::Core>(
             super::dosabi::pmdos_int10_handler(machine, bios_display, dos, regs)
         }
         ControlSlot::ResumeContinuation => {
-            super::mode_transitions::resume_continuation_from_stub(machine, dos, regs);
+            super::mode_transitions::resume_continuation_from_stub(machine, regs);
             thread::KernelAction::Done
         }
         ControlSlot::MouseCbRet => {

@@ -280,7 +280,6 @@ pub struct PcMachine {
     pub key_tail: u8,
     pub uart: vuart::Uart,
     pub mouse: MouseState,
-    pub skip_irq: bool,
     pub e0_pending: bool,
     pub vga: DosVideo,
     /// The 3dfx Voodoo board. Native-BIOS machines expose it only when boot
@@ -601,7 +600,6 @@ impl PcMachine {
             key_tail: 0,
             uart: vuart::Uart::new(),
             mouse: MouseState::new(),
-            skip_irq: false,
             e0_pending: false,
             vga,
             voodoo: crate::kernel::platform::get().voodoo_emulation.then(vvoodoo::VVoodoo::new),
@@ -999,14 +997,8 @@ fn dec_rep_count(regs: &mut Regs, addr32: bool) {
 // IRQ delivery — buffer hardware events, drain into the virtual PIC
 // ============================================================================
 
-/// Buffer a hardware event into the virtual PIC / keyboard.
-/// Mode-independent: both VM86 and DPMI share the same virtual devices.
-/// Advance the host-timer-driven PIT/RTC and raise IRQ0/IRQ8 if a period
-/// elapsed. The tick has no host payload — it queries `machine`'s timer — so it
-/// is separate from `queue_irq` (which runs inside the input-queue drain, where
-/// `machine` is borrowed). Edge-triggered: the IRR coalesces repeated ticks into
-/// one pending line, so a slow guest loses ticks rather than flooding.
-pub fn advance_timers(pc: &mut PcMachine, _now_ns: u64) {
+/// Poll kernel-owned peripheral timers (UART IRQ4); PIT/RTC run in `DOS.DLL`.
+pub fn advance_timers(pc: &mut PcMachine) {
     if pc.uart.poll_irq() {
         pc.irq_lines.raise(4);
     }

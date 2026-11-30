@@ -108,5 +108,5 @@ pub(in crate::kernel::dos) fn mouse_callback_return<A: crate::Core>(machine: &mu
     regs.rdi = m.saved_rdi;
     m.cb_in_flight = false;
 
-    crate::kernel::dos::mode_transitions::resume_continuation_from_stub(machine, dos, regs);
+    crate::kernel::dos::mode_transitions::resume_continuation_from_stub(machine, regs);
 }

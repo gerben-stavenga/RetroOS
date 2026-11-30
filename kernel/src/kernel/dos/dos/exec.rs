@@ -317,7 +317,7 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
         ),
     );
     dos.tf_sources = 0;
-    let mut parent_ivt = [(0u8, 0u16, 0u16); 12];
+    let mut parent_ivt = [(0u8, 0u16, 0u16); EXEC_SAVED_IVT_VECTORS.len()];
     for (slot, &int_num) in parent_ivt.iter_mut().zip(EXEC_SAVED_IVT_VECTORS.iter()) {
         let off = read_u16(machine, 0, (int_num as u32) * 4);
         let seg = read_u16(machine, 0, (int_num as u32) * 4 + 2);

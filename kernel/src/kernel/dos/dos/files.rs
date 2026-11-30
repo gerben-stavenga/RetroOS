@@ -29,7 +29,7 @@ fn fast_file_slot_addr(handle: usize) -> u64 {
 }
 
 /// Unmap a fast-file slot (on close, dup, or EXEC) and sync any dirty position first.
-pub(super) fn unmap_fast_file<A: crate::Core>(
+fn unmap_fast_file<A: crate::Core>(
     machine: &mut A,
     kt: &thread::KernelThread<A>,
     handle: u16,

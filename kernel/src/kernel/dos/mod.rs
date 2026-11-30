@@ -126,9 +126,8 @@ impl LaunchPolicy {
 /// DOS-specific thread state: virtual hardware machine + DOS personality + optional DPMI.
 ///
 /// Split into three logical groups:
-///   - `pc`: PC machine virtualization (policy-free peripherals — vpic/vpit/vkbd/vga,
-///     A20 gate, HMA pages, skip_irq latch, e0 scancode-prefix latch). Shared by
-///     both the DOS personality and DPMI.
+///   - `pc`: PC machine virtualization (VGA/VBE, Sound Blaster/DMA/GUS/MPU/UART,
+///     Voodoo, mouse, A20 gate, e0 scancode-prefix latch). Shared by both DOS and DPMI.
 ///   - DOS personality fields (flattened): PSP tracking, DTA, heap/free segment,
 ///     XMS/EMS state, FindFirst/FindNext state, exec-parent chain.
 ///   - `dpmi`: optional DPMI protected-mode state (LDT, memory blocks, callbacks).
@@ -144,9 +143,6 @@ pub struct DosState<A: crate::Core> {
     pub heap_base_seg: u16,
     /// Current PSP segment as seen by INT 21h/AH=50h (set), 51h (get), 62h (get).
     pub current_psp: u16,
-    /// INT 9's register image while its optional INT 15/AH=4F interception
-    /// call is executing. A ROM INT 9 saves these around the subcall; our
-    /// host-Rust BIOS resumes it later through SLOT_KBD_INTERCEPT_RETURN.
     /// Last child termination status (INT 21h/AH=4Dh): AL = code, AH = type.
     pub last_child_exit_status: u16,
     pub exec_parent: Option<ExecParent>,
@@ -347,7 +343,7 @@ pub struct ExecParent {
     /// Real-mode IVT entries owned by kernel services. PM parents may have
     /// installed transient hooks into their own address space; the child runs
     /// with clean kernel stubs and normal exits restore the parent view.
-    pub ivt_vectors: [(u8, u16, u16); 12],
+    pub ivt_vectors: [(u8, u16, u16); 11],
     /// Parent's DPMI state, suspended during child execution. Per DPMI 0.9:
     /// each DPMI client has independent state (LDT, pm_vectors, etc.); a
     /// DPMI parent's state must not be observable to a (non-DPMI) child.
@@ -555,7 +551,6 @@ fn dispatch_rom_trap<A: crate::Core>(
 
 pub fn syscall<A: crate::Core>(
     machine: &mut A,
-    _bios_display: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
     kt: &mut thread::KernelThread<A>,
     dos: &mut thread::DosState<A>,
     regs: &mut Regs,
@@ -1264,7 +1259,7 @@ fn handle_event_inner<A: crate::Core>(
                         return mode_transitions::reflect_chained_default_int(machine, dos, regs, vec);
                     }
                     // Fallback `0xCC` from Ring-3 Rust `dpmi_host` -> kernel `dpmi_api`.
-                    return syscall(machine, bios_display, kt, dos, regs);
+                    return syscall(machine, kt, dos, regs);
                 }
                 if let Some(trap) = rom_trap_kind(regs.mode(), cs, ip) {
                     return dispatch_rom_trap(machine, bios_display, kt, dos, regs, trap);
@@ -1275,7 +1270,7 @@ fn handle_event_inner<A: crate::Core>(
                     mode_transitions::enter_dpmi_host_int(machine, dos, regs, 0x31)
                 } else {
                     // Synthetic COMMAND.COM INT 31h (VM86).
-                    syscall(machine, bios_display, kt, dos, regs)
+                    syscall(machine, kt, dos, regs)
                 }
             } else {
                 // Invariants: VM86 only ever traps INT 31h (only entry in
@@ -1445,14 +1440,12 @@ fn handle_event_inner<A: crate::Core>(
                 let s3 = machine.read::<u16>((ss_lin.wrapping_add(6)) as u64);
                 let s4 = machine.read::<u16>((ss_lin.wrapping_add(8)) as u64);
                 let s5 = machine.read::<u16>((ss_lin.wrapping_add(10)) as u64);
-                let liq = mode_transitions::last_irq();
-                crate::compact_println!("DOS: CPU exception {} at CS:EIP={:04x}:{:#x} ss:sp={:04x}:{:08x} psp={:04x} (vm86={}) bytes={:02x?} stack={:04x} {:04x} {:04x} {:04x} {:04x} {:04x} last_irq=vec{:02x} target={:04x}:{:08x} from cs:ip={:04x}:{:08x} ss:sp={:04x}:{:08x}",
+                crate::compact_println!("DOS: CPU exception {} at CS:EIP={:04x}:{:#x} ss:sp={:04x}:{:08x} psp={:04x} (vm86={}) bytes={:02x?} stack={:04x} {:04x} {:04x} {:04x} {:04x} {:04x}",
                     n, regs.code_seg(), regs.ip32(),
                     regs.stack_seg(), regs.sp32(),
                     dos.current_psp,
-                is_vm86, &bytes[..],
-                    s0, s1, s2, s3, s4, s5,
-                    liq.0, liq.1, liq.2, liq.3, liq.4, liq.5, liq.6);
+                    is_vm86, &bytes[..],
+                    s0, s1, s2, s3, s4, s5);
                 // DOS termination type 02h (critical error) | low byte = vector.
                 // exit_thread copies this verbatim into parent's
                 // last_child_exit_status, where AH=4Dh exposes it.
@@ -1475,11 +1468,9 @@ fn handle_event_inner<A: crate::Core>(
                 // A plain `push ds` etc. cannot #GP in genuine VM86, so
                 // SS:SP/flags and the last reflected IRQ help explain the
                 // fault. Terminate this DOS process, not the whole kernel.
-                let liq = mode_transitions::last_irq();
-                crate::compact_println!("VM86 #GP state: ss:sp={:04x}:{:08x} flags={:#x} vm={} last_irq=vec{:02x} handler={:04x}:{:04x} delivered_at cs:ip={:04x}:{:08x} ss:sp={:04x}:{:08x}",
+                crate::compact_println!("VM86 #GP state: ss:sp={:04x}:{:08x} flags={:#x} vm={}",
                     regs.stack_seg(), regs.sp32(), regs.flags32(),
-                    regs.mode() == crate::UserMode::VM86,
-                    liq.0, liq.1, liq.2 as u16, liq.3, liq.4, liq.5, liq.6);
+                    regs.mode() == crate::UserMode::VM86);
                 crate::compact_println!("VM86: unhandled opcode at {:04x}:{:04x} (lin={:#x}) bytes=[{:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x}]",
                     regs.code_seg(), regs.ip32() as u16, lin,
                     bytes[0], bytes[1], bytes[2], bytes[3],
@@ -1923,8 +1914,8 @@ pub fn queue_irq<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>,
 
 /// Advance the virtual PIT/RTC to `now_ns` and raise IRQ0/IRQ8 when periods
 /// elapsed. The physical IRQ0 wakeup supplies cadence, not elapsed units.
-pub fn advance_timers<A: crate::Core>(dos: &mut thread::DosState<A>, now_ns: u64) {
-    machine::advance_timers(&mut dos.pc, now_ns);
+pub fn advance_timers<A: crate::Core>(dos: &mut thread::DosState<A>, _now_ns: u64) {
+    machine::advance_timers(&mut dos.pc);
 }
 
 /// Pump a fullscreen DOS video device. Native VGA scans itself out; an
@@ -2218,7 +2209,6 @@ fn log_pm_gp<A: crate::Core>(machine: &mut A, dos: &thread::DosState<A>, regs: &
     };
     let mut stack = [0u8; 24];
     machine.copy_from(ss_b.wrapping_add(sp) as u64, &mut stack);
-    let last_irq = mode_transitions::last_irq();
     crate::compact_println!(
         "[#GP] cs={:04x}:{:#x} err={:#x} bytes={:02x?} eax={:#x} ebx={:#x} esi={:#x}",
         regs.code_seg(), regs.ip32(), regs.err_code, &bytes[..], regs.rax as u32,
@@ -2233,11 +2223,7 @@ fn log_pm_gp<A: crate::Core>(machine: &mut A, dos: &thread::DosState<A>, regs: &
         regs.es as u16, es_b, es_l, regs.stack_seg(), ss_b, ss_l,
         dos.pc.voodoo.as_ref().and_then(|voodoo| voodoo.linear_base)
     );
-    crate::compact_println!(
-        "[#GP] stack={:02x?} last_irq=vec{:02x} target={:04x}:{:08x} from={:04x}:{:08x} ss:sp={:04x}:{:08x}",
-        &stack[..], last_irq.0, last_irq.1, last_irq.2, last_irq.3,
-        last_irq.4, last_irq.5, last_irq.6,
-    );
+    crate::compact_println!("[#GP] stack={:02x?}", &stack[..]);
     // FF /3 with a disp32 operand is an indirect far call. The instruction
     // bytes alone do not reveal whether its memory operand names a null,
     // missing, or otherwise invalid selector.
