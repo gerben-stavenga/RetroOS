@@ -572,7 +572,7 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: 
     let dll_data_base = crate::kernel::dos::mode_transitions::DOS_DLL_DATA_BASE;
     let dll_data_pages = crate::kernel::dos::mode_transitions::DOS_DLL_DATA_PAGES;
     crate::kernel::memory::fresh(machine, (dll_data_base as usize) / 4096, dll_data_pages);
-    machine.write::<u32>(dos_abi::DLL_SP_ADDR as u64, dll_data_base + (dll_data_pages as u32) * 4096);
+    machine.write::<u32>(dos_abi::DLL_SP_ADDR as u64, dos_abi::DLL_MAIN_STACK_TOP);
     machine.write::<u32>(dos_abi::DLL_CDROM_HEADER_ADDR as u64, dos_abi::LOWMEM_CDROM_HDR_ADDR);
     machine.write::<u32>(dos_abi::DLL_INDOS_FLAG_ADDR as u64, dos_abi::LOWMEM_INDOS_FLAG_ADDR);
     machine.write::<u32>(dos_abi::DLL_LOL_ADDR as u64, dos_abi::LOWMEM_LOL_ADDR);

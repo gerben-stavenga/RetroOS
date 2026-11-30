@@ -17,83 +17,81 @@
 //! stacks contain only architectural and DPMI ABI frames.
 
 use arch_abi::eflags;
-use alloc::vec::Vec;
 use crate::Regs;
 use super::dosabi as dos;
 use super::machine;
 use super::thread;
 
-/// Stack cursors for unfinished host-mediated PM and RM entries.
-#[derive(Clone, Copy, Default)]
-struct StackCursors {
-    pm: Option<(u16, u32)>,
-    rm: Option<(u16, u32)>,
+pub(super) type StackCursors = dos_abi::StackCursors;
+pub(super) type HostContinuation = dos_abi::HostContinuation;
+pub(super) type SharedLockedStack = dos_abi::SharedLockedStack;
+
+fn cursor_get(s: &StackCursors, side: Side) -> Option<(u16, u32)> {
+    match side { Side::Pm => s.pm(), Side::Rm => s.rm() }
 }
 
-impl StackCursors {
-    fn get(&self, side: Side) -> Option<(u16, u32)> {
-        match side { Side::Pm => self.pm, Side::Rm => self.rm }
-    }
-
-    fn cursor(&self, side: Side, live_side: Side, live: (u16, u32), fresh: (u16, u32)) -> (u16, u32) {
-        match self.get(side) {
-            Some(_) if side == live_side => live,
-            Some(saved) => saved,
-            None => fresh,
-        }
-    }
-
-    /// Record a stack only if a host entry is using it. Raw switches do not
-    /// turn an ordinary client stack into a host's suspended locked stack.
-    fn suspend(&mut self, side: Side, live: (u16, u32)) {
-        let cursor = match side { Side::Pm => &mut self.pm, Side::Rm => &mut self.rm };
-        if cursor.is_some() { *cursor = Some(live); }
-    }
-
-    fn is_empty(&self) -> bool { self.pm.is_none() && self.rm.is_none() }
-}
-
-pub struct LockedStackState {
-    stacks: StackCursors,
-    continuations: Vec<HostContinuation>,
-}
-
-impl LockedStackState {
-    pub fn new() -> Self {
-        Self { stacks: StackCursors::default(), continuations: Vec::new() }
-    }
-
-    pub(super) fn suspend_stack(&mut self, regs: &Regs) {
-        self.stacks.suspend(current_side(regs), (regs.stack_seg(), regs.sp32()));
-    }
-
-    fn other_stack(&self, regs: &Regs) -> Option<(u16, u32)> {
-        self.stacks.get(match current_side(regs) { Side::Pm => Side::Rm, Side::Rm => Side::Pm })
+fn cursor_select(s: &StackCursors, side: Side, live_side: Side, live: (u16, u32), fresh: (u16, u32)) -> (u16, u32) {
+    match cursor_get(s, side) {
+        Some(_) if side == live_side => live,
+        Some(saved) => saved,
+        None => fresh,
     }
 }
 
-/// Host-only state for one unfinished crossing. Guest stacks contain only
-/// frames defined by the DPMI or CPU ABI; internal state stays in the thread.
-#[derive(Clone, Copy)]
-pub(super) struct HostContinuation {
-    pub frame: crate::Frame64,
-    segments: [u64; 4],
-    stacks: StackCursors,
+/// Record a stack only if a host entry is using it. Raw switches do not
+/// turn an ordinary client stack into a host's suspended locked stack.
+fn cursor_suspend(s: &mut StackCursors, side: Side, live: (u16, u32)) {
+    match side {
+        Side::Pm => if s.pm_active != 0 { s.set_pm(Some(live)); },
+        Side::Rm => if s.rm_active != 0 { s.set_rm(Some(live)); },
+    }
 }
 
-impl HostContinuation {
-    fn capture(regs: &Regs, stacks: StackCursors) -> Self {
-        Self {
-            frame: regs.frame,
-            segments: [regs.ds, regs.es, regs.fs, regs.gs],
-            stacks,
-        }
-    }
+pub(super) fn read_locked_stack<A: crate::Core>(machine: &A) -> SharedLockedStack {
+    let mut ls = SharedLockedStack::new();
+    let bytes = unsafe {
+        core::slice::from_raw_parts_mut(
+            (&mut ls as *mut SharedLockedStack).cast::<u8>(),
+            core::mem::size_of::<SharedLockedStack>(),
+        )
+    };
+    machine.copy_from(u64::from(dos_abi::DLL_LOCKED_STACK_ADDR), bytes);
+    ls
+}
 
-    pub fn restore(&self, regs: &mut Regs) {
-        regs.frame = self.frame;
-        [regs.ds, regs.es, regs.fs, regs.gs] = self.segments;
+pub(super) fn write_locked_stack<A: crate::Core>(machine: &mut A, ls: &SharedLockedStack) {
+    let bytes = unsafe {
+        core::slice::from_raw_parts(
+            (ls as *const SharedLockedStack).cast::<u8>(),
+            core::mem::size_of::<SharedLockedStack>(),
+        )
+    };
+    machine.copy_to(u64::from(dos_abi::DLL_LOCKED_STACK_ADDR), bytes);
+}
+
+fn capture_continuation(regs: &Regs, stacks: StackCursors) -> HostContinuation {
+    HostContinuation {
+        rip: regs.frame.rip,
+        cs: regs.frame.cs,
+        rflags: regs.frame.rflags,
+        rsp: regs.frame.rsp,
+        ss: regs.frame.ss,
+        segments: [regs.ds, regs.es, regs.fs, regs.gs],
+        stacks,
     }
+}
+
+fn restore_continuation_regs(c: &HostContinuation, regs: &mut Regs) {
+    regs.frame.rip = c.rip;
+    regs.frame.cs = c.cs;
+    regs.frame.rflags = c.rflags;
+    regs.frame.rsp = c.rsp;
+    regs.frame.ss = c.ss;
+    [regs.ds, regs.es, regs.fs, regs.gs] = c.segments;
+}
+
+fn other_stack(ls: &SharedLockedStack, regs: &Regs) -> Option<(u16, u32)> {
+    cursor_get(&ls.stacks, match current_side(regs) { Side::Pm => Side::Rm, Side::Rm => Side::Pm })
 }
 
 // ─── Foundation primitives ────────────────────────────────────────────
@@ -120,77 +118,64 @@ fn current_side(regs: &Regs) -> Side {
 /// Select live SS:SP for an active side, its suspended cursor otherwise,
 /// or the host's fresh stack when no host entry has activated that side.
 #[inline]
-fn stack_for<A: crate::Core>(dos: &thread::DosState<A>, regs: &Regs, side: Side) -> (u16, u32) {
+fn stack_for<A: crate::Core>(machine: &A, dos: &thread::DosState<A>, regs: &Regs, side: Side) -> (u16, u32) {
     let fresh = match side {
         Side::Pm => (host_stack_pm_seg(dos), dos::host_stack_empty_sp()),
         Side::Rm => fresh_rm_stack(),
     };
-    dos.pc.locked_stack.stacks.cursor(side, current_side(regs), (regs.stack_seg(), regs.sp32()), fresh)
+    let ls = read_locked_stack(machine);
+    cursor_select(&ls.stacks, side, current_side(regs), (regs.stack_seg(), regs.sp32()), fresh)
 }
 
 #[inline]
-fn pm_stack<A: crate::Core>(dos: &thread::DosState<A>, regs: &Regs) -> (u16, u32) {
-    stack_for(dos, regs, Side::Pm)
+fn pm_stack<A: crate::Core>(machine: &A, dos: &thread::DosState<A>, regs: &Regs) -> (u16, u32) {
+    stack_for(machine, dos, regs, Side::Pm)
 }
 
-pub(super) fn rm_stack<A: crate::Core>(dos: &thread::DosState<A>, regs: &Regs) -> (u16, u32) {
-    stack_for(dos, regs, Side::Rm)
+pub(super) fn rm_stack<A: crate::Core>(machine: &A, dos: &thread::DosState<A>, regs: &Regs) -> (u16, u32) {
+    stack_for(machine, dos, regs, Side::Rm)
 }
 
 fn fresh_rm_stack() -> (u16, u32) {
     (dos::rm_stack_seg(), rm_stack_top() as u32)
 }
 
-fn push_continuation<A: crate::Core>(dos: &mut thread::DosState<A>, regs: &Regs) {
-    let save = HostContinuation::capture(regs, dos.pc.locked_stack.stacks);
-    dos.pc.locked_stack.continuations.push(save);
+fn push_continuation<A: crate::Core>(machine: &mut A, regs: &Regs) {
+    let mut ls = read_locked_stack(machine);
+    let save = capture_continuation(regs, ls.stacks);
+    ls.push(save);
+    write_locked_stack(machine, &ls);
 }
 
-pub(super) fn pop_continuation<A: crate::Core>(dos: &mut thread::DosState<A>) -> HostContinuation {
-    dos.pc.locked_stack.continuations.pop()
-        .expect("DPMI return without a host continuation")
+pub(super) fn pop_continuation<A: crate::Core>(machine: &mut A) -> HostContinuation {
+    let mut ls = read_locked_stack(machine);
+    let c = ls.pop();
+    write_locked_stack(machine, &ls);
+    c
 }
 
-pub(super) fn resume_continuation<A: crate::Core>(dos: &mut thread::DosState<A>, regs: &mut Regs, save: HostContinuation) {
-    save.restore(regs);
-    dos.pc.locked_stack.stacks = save.stacks;
+pub(super) fn resume_continuation<A: crate::Core>(machine: &mut A, regs: &mut Regs, save: HostContinuation) {
+    restore_continuation_regs(&save, regs);
+    let mut ls = read_locked_stack(machine);
+    ls.stacks = save.stacks;
+    write_locked_stack(machine, &ls);
 }
 
 // ─── DPMI side-switch primitives ─────────────────────────────────────
-//
-// These are the only entry points that both push a HostContinuation and move
-// execution between the DPMI PM side and the RM side. Their contract is
-// deliberately narrow:
-//
-//   1. Push exactly one host-only continuation before changing mode bits.
-//   2. Set regs.SS:SP to the destination side's cursor.
-//   3. Suspend the active side and mark the destination stack in use.
-//   4. Do not choose the destination CS:EIP or add recipe-specific frames.
-//
-// Callers own target CS:EIP, interrupt/call frames, register marshalling,
-// and guest-visible ABI frames.
-
-/// Push a HostContinuation and make the PM side current.
-///
-/// Postconditions:
-///   - `regs.mode()` is protected mode (`VM_FLAG` clear).
-///   - `regs.SS:SP` points at the selected PM stack cursor.
-///   - The active side's cursor is suspended; the PM stack is marked in use.
-///
-/// The caller must then choose PM `CS:EIP` and may add recipe-specific
-/// frames before finalizing `regs.SP`.
-pub(super) fn enter_pm<A: crate::Core>(dos: &mut thread::DosState<A>, regs: &mut Regs) -> (u16, u32) {
-    enter_pm_at(dos, regs, None)
+pub(super) fn enter_pm<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs) -> (u16, u32) {
+    enter_pm_at(machine, dos, regs, None)
 }
 
 /// Enter PM using an explicit destination cursor when supplied.
-pub(super) fn enter_pm_at<A: crate::Core>(dos: &mut thread::DosState<A>, regs: &mut Regs, cursor: Option<(u16, u32)>) -> (u16, u32) {
-    if_record(IF_SWITCH_PM, regs, vif(regs), vif(regs),
-        dos.pc.locked_stack.other_stack(regs));
-    let pm_cursor = cursor.unwrap_or_else(|| pm_stack(dos, regs));
-    push_continuation(dos, regs);
-    dos.pc.locked_stack.suspend_stack(regs);
-    dos.pc.locked_stack.stacks.pm = Some(pm_cursor);
+pub(super) fn enter_pm_at<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs, cursor: Option<(u16, u32)>) -> (u16, u32) {
+    let mut ls = read_locked_stack(machine);
+    if_record(IF_SWITCH_PM, regs, vif(regs), vif(regs), other_stack(&ls, regs));
+    let pm_cursor = cursor.unwrap_or_else(|| pm_stack(machine, dos, regs));
+    let save = capture_continuation(regs, ls.stacks);
+    ls.push(save);
+    cursor_suspend(&mut ls.stacks, current_side(regs), (regs.stack_seg(), regs.sp32()));
+    ls.stacks.set_pm(Some(pm_cursor));
+    write_locked_stack(machine, &ls);
     regs.set_user_tf(false);
     regs.project_tf();
     regs.frame.ss  = pm_cursor.0 as u64;
@@ -200,17 +185,13 @@ pub(super) fn enter_pm_at<A: crate::Core>(dos: &mut thread::DosState<A>, regs: &
 }
 
 /// Push a HostContinuation and make the RM side current.
-///
-/// Postconditions:
-///   - `regs.mode()` is VM86 (`VM_FLAG` set).
-///   - `regs.SS:SP` is `rm_dest`.
-///   - The active side's cursor is suspended; the RM stack is marked in use.
-///
-/// The caller must then choose RM `CS:EIP` and add any guest-visible frame.
-pub(super) fn enter_rm<A: crate::Core>(dos: &mut thread::DosState<A>, regs: &mut Regs, rm_dest: (u16, u32)) {
-    push_continuation(dos, regs);
-    dos.pc.locked_stack.suspend_stack(regs);
-    dos.pc.locked_stack.stacks.rm = Some(rm_dest);
+pub(super) fn enter_rm<A: crate::Core>(machine: &mut A, regs: &mut Regs, rm_dest: (u16, u32)) {
+    let mut ls = read_locked_stack(machine);
+    let save = capture_continuation(regs, ls.stacks);
+    ls.push(save);
+    cursor_suspend(&mut ls.stacks, current_side(regs), (regs.stack_seg(), regs.sp32()));
+    ls.stacks.set_rm(Some(rm_dest));
+    write_locked_stack(machine, &ls);
     regs.set_user_tf(false);
     regs.project_tf();
     regs.frame.ss  = rm_dest.0 as u64;
@@ -487,7 +468,8 @@ pub(super) fn deliver_pm_irq<A: crate::Core>(machine: &mut A, dos: &mut thread::
     // Reuse live SS:SP only while a PM host entry is already active. A
     // host-mediated RM call/callback alone does not activate the PM stack.
     let in_pm = regs.mode() != crate::UserMode::VM86;
-    let nested_on_pm = in_pm && dos.pc.locked_stack.stacks.pm.is_some();
+    let ls_pm_active = read_locked_stack(machine).stacks.pm_active != 0;
+    let nested_on_pm = in_pm && ls_pm_active;
     let pre_vif = vif(regs);
     let delivery_tag = if nested_on_pm && default_vector { IF_PM_IRQ_NESTED_DEF }
                        else if nested_on_pm { IF_PM_IRQ_NESTED }
@@ -496,17 +478,11 @@ pub(super) fn deliver_pm_irq<A: crate::Core>(machine: &mut A, dos: &mut thread::
     if nested_on_pm {
         // A handler may have switched SS:ESP; grow its live stack and unwind
         // this IRQ through a continuation, including for unhooked vectors.
-        push_continuation(dos, regs);
+        push_continuation(machine, regs);
         regs.set_user_tf(false);
         regs.project_tf();
     } else {
-        // When an active PM handler suspends itself via Ring-3 DOS.DLL
-        // (`0300h`/`0301h`/`0302h` or RM reflection), `DPMI_ACTIVE_FRAME` holds
-        // the handler's live `SS:ESP` at the moment it left PM. Resume onto
-        // that stack so a handler that switched to a private stack keeps it
-        // across nested IRQs, while raw `0306h` switches with no active PM
-        // handler (`stacks.pm.is_none()`) still get a fresh locked PM stack.
-        let cursor = if !in_pm && dos.pc.locked_stack.stacks.pm.is_some() {
+        let cursor = if !in_pm && ls_pm_active {
             let fp = machine.read::<u16>(dos_abi::DPMI_ACTIVE_FRAME as u64);
             if fp != 0 {
                 let saved_ss = machine.read::<u16>(fp as u64 + 0x40);
@@ -518,7 +494,7 @@ pub(super) fn deliver_pm_irq<A: crate::Core>(machine: &mut A, dos: &mut thread::
         } else {
             None
         };
-        enter_pm_at(dos, regs, cursor);
+        enter_pm_at(machine, dos, regs, cursor);
         regs.ds = 0;
         regs.es = 0;
         regs.fs = 0;
@@ -751,8 +727,8 @@ pub(super) fn reflect_int_to_real_mode<A: crate::Core>(machine: &mut A,
     // fine since none does. Our own DOS handlers route buffer addressing
     // through `seg_offset()` which is PM-aware, or via the dedicated
     // pmdos_int21_handler short-circuit for 16-bit clients (`pm_dos`).
-    let rm_dest = rm_stack(dos, regs);
-    enter_rm(dos, regs, rm_dest);
+    let rm_dest = rm_stack(machine, dos, regs);
+    enter_rm(machine, regs, rm_dest);
 
     let ivt_off = machine::read_u16(machine, 0, (vector as u32) * 4);
     let ivt_seg = machine::read_u16(machine, 0, (vector as u32) * 4 + 2);
@@ -777,8 +753,8 @@ pub(super) fn reflect_int_to_real_mode<A: crate::Core>(machine: &mut A,
     // to 1 at the arch exit, so the RM-handler entry only needs VIF cleared.
     let new_flags = regs.flags32() & !eflags::VIF_FLAG;
     regs.set_flags32(new_flags);
-    if_record(IF_REFLECT_RM, regs, if_was, vif(regs),
-        dos.pc.locked_stack.other_stack(regs));
+    let ls_after = read_locked_stack(machine);
+    if_record(IF_REFLECT_RM, regs, if_was, vif(regs), other_stack(&ls_after, regs));
 
     // Per DPMI, the host must not translate PM selectors into RM paragraphs
     // when reflecting a software interrupt. The extender/client is responsible
@@ -797,14 +773,15 @@ pub(super) fn reflect_int_to_real_mode<A: crate::Core>(machine: &mut A,
 /// interrupt frame after restoring the continuation.
 pub(super) fn resume_continuation_from_stub<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs) {
     let resume_if_in = vif(regs);
-    let resume_other = dos.pc.locked_stack.other_stack(regs);
+    let ls_before = read_locked_stack(machine);
+    let resume_other = other_stack(&ls_before, regs);
     let current_status = regs.flags32() & eflags::STATUS_MASK;
 
-    let save = pop_continuation(dos);
-    let resumes_to_host_iret = save.frame.cs as u16 == ROM_SEL
-        && save.frame.rip as u32 == SYNTHETIC_HOST_IRET_EIP;
+    let save = pop_continuation(machine);
+    let resumes_to_host_iret = save.cs as u16 == ROM_SEL
+        && save.rip as u32 == SYNTHETIC_HOST_IRET_EIP;
     let was_outermost = save.stacks.is_empty();
-    resume_continuation(dos, regs, save);
+    resume_continuation(machine, regs, save);
     // A continuation nested inside an IRQ handler must resume with that
     // handler's VIF, normally zero. In particular, DJGPP's timer wrapper may
     // tail-chain through the default real-mode vector after the BIOS has
@@ -845,7 +822,7 @@ fn restore_return_vif(flags: u32, continuation_vif: bool) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{restore_return_vif, StackCursors, Side, HOST_STACK_PM32_SEL};
+    use super::{cursor_select, cursor_suspend, restore_return_vif, StackCursors, Side, HOST_STACK_PM32_SEL};
     use arch_abi::eflags;
 
     #[test]
@@ -860,28 +837,30 @@ mod tests {
 
     #[test]
     fn raw_switches_do_not_activate_an_unused_locked_stack() {
-        let mut stacks = StackCursors { pm: None, rm: Some((0x020E, 0x1000)) };
+        let mut stacks = StackCursors::default();
+        stacks.set_rm(Some((0x020E, 0x1000)));
         // An RM mouse callback raw-switches into its extender's PM code.
-        stacks.suspend(Side::Rm, (0x020E, 0x0FF0));
-        stacks.suspend(Side::Pm, (0x009F, 0x7348));
+        cursor_suspend(&mut stacks, Side::Rm, (0x020E, 0x0FF0));
+        cursor_suspend(&mut stacks, Side::Pm, (0x009F, 0x7348));
         let fresh_pm = (HOST_STACK_PM32_SEL, 0x1000);
-        assert_eq!(stacks.cursor(Side::Pm, Side::Rm, (0x020E, 0x1006), fresh_pm), fresh_pm);
-        assert_eq!(stacks.rm, Some((0x020E, 0x0FF0)));
+        assert_eq!(cursor_select(&stacks, Side::Pm, Side::Rm, (0x020E, 0x1006), fresh_pm), fresh_pm);
+        assert_eq!(stacks.rm(), Some((0x020E, 0x0FF0)));
     }
 
     #[test]
     fn active_handler_stack_survives_mode_switch_and_nesting() {
         let fresh_pm = (HOST_STACK_PM32_SEL, 0x1000);
         let private_pm = (0x00CF, 0xA7760);
-        let mut stacks = StackCursors { pm: Some(fresh_pm), rm: None };
-        assert_eq!(stacks.cursor(Side::Pm, Side::Pm, private_pm, fresh_pm), private_pm);
-        stacks.suspend(Side::Pm, private_pm);
-        assert_eq!(stacks.cursor(Side::Pm, Side::Rm, (0x020E, 0x1000), fresh_pm), private_pm);
+        let mut stacks = StackCursors::default();
+        stacks.set_pm(Some(fresh_pm));
+        assert_eq!(cursor_select(&stacks, Side::Pm, Side::Pm, private_pm, fresh_pm), private_pm);
+        cursor_suspend(&mut stacks, Side::Pm, private_pm);
+        assert_eq!(cursor_select(&stacks, Side::Pm, Side::Rm, (0x020E, 0x1000), fresh_pm), private_pm);
         let outer = stacks;
-        stacks.pm = Some((private_pm.0, private_pm.1 - 12));
-        stacks.suspend(Side::Pm, (0x009F, 0x7198));
+        stacks.set_pm(Some((private_pm.0, private_pm.1 - 12)));
+        cursor_suspend(&mut stacks, Side::Pm, (0x009F, 0x7198));
         stacks = outer;
-        assert_eq!(stacks.cursor(Side::Pm, Side::Rm, (0x020E, 0x1000), fresh_pm), private_pm);
+        assert_eq!(cursor_select(&stacks, Side::Pm, Side::Rm, (0x020E, 0x1000), fresh_pm), private_pm);
     }
 
 }

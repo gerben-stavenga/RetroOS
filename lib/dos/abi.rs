@@ -36,9 +36,11 @@ pub const HOST_STACK_PM32_SEL: u16 = (9 << 3) | 4 | 3;
 
 /// Shared 32-bit Ring-3 DOS personality DLL (`RETROOS/DOS.DLL`), mapped RO+X.
 pub const DOS_DLL_BASE: u32 = 0xBF00_0000;
-/// Per-process private RW stack/state for `DOS.DLL` (`0xBF80_0000..0xBF82_1FFF`).
+/// Per-process private RW stack/state for `DOS.DLL` (`0xBF80_0000..0xBF82_4FFF`).
 pub const DOS_DLL_DATA_BASE: u32 = 0xBF80_0000;
-pub const DOS_DLL_DATA_PAGES: usize = 34;
+pub const DOS_DLL_DATA_PAGES: usize = 37;
+/// Main `DOS.DLL` LIFO stack top (`0xBF82_2000`, 8 KiB stack `0xBF82_0000..0xBF82_1FFF`).
+pub const DLL_MAIN_STACK_TOP: u32 = DOS_DLL_DATA_BASE + 0x22000;
 /// LIFO flat stack pointer slot at `[DOS_DLL_DATA_BASE]` (init `0xBF80_4000`).
 pub const DLL_SP_ADDR: u32 = DOS_DLL_DATA_BASE;
 /// Linear address of `LowMem::cdrom_header` (populated by kernel in `setup_ivt`).
@@ -286,12 +288,130 @@ pub const DLL_IPX_STATE_ADDR: u32 = DOS_DLL_DATA_BASE + 0x8000;
 pub const DLL_LDT_SHADOW_ADDR: u32 = DOS_DLL_DATA_BASE + 0xB000;
 pub const DLL_LDT_ALLOC_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1B000;
 pub const DLL_LDT_VALID_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1B400;
+/// Ring-3 IRQ delivery / continuation-resume entry offset in `DOS.DLL` (`0xBF00_0FD0`).
+pub const DLL_IRQ_ENTRY_OFF: u32 = 0x0FD0;
 /// Ring-3 direct `#PF` planar VGA handler entry offset in `DOS.DLL` (`0xBF00_0FE0`).
 pub const DLL_USER_PF_ENTRY_OFF: u32 = 0x0FE0;
 /// Ring-0 ↔ Ring-3 direct `#PF` context (`0xBF81_D900..0xBF81_D9FF`).
 pub const DLL_USER_PF_CTX_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1D900;
 /// Dedicated Ring-3 stack top for direct `#PF` handler (`0xBF81_F000`, disjoint from `DLL_SP_ADDR`).
 pub const DLL_USER_PF_STACK_TOP: u32 = DOS_DLL_DATA_BASE + 0x1F000;
+/// Shared PM/RM locked-stack & continuation table (`0xBF81_F800..0xBF81_FD97`, 1432 B).
+pub const DLL_LOCKED_STACK_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1F800;
+/// Ring-0 ↔ Ring-3 IRQ delivery context (`0xBF81_FE00..0xBF81_FFFF`, 512 B).
+pub const DLL_IRQ_CTX_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1FE00;
+/// Dedicated Ring-3 stack top for IRQ delivery (`0xBF82_4000`, 8 KiB `0xBF82_2000..0xBF82_3FFF`).
+pub const DLL_IRQ_STACK_TOP: u32 = DOS_DLL_DATA_BASE + 0x24000;
+
+/// Stack cursors for unfinished host-mediated PM and RM entries.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct StackCursors {
+    pub pm_sp: u32,
+    pub rm_sp: u32,
+    pub pm_ss: u16,
+    pub rm_ss: u16,
+    pub pm_active: u8,
+    pub rm_active: u8,
+    pub _pad: [u8; 2],
+}
+
+impl StackCursors {
+    #[inline]
+    pub const fn pm(&self) -> Option<(u16, u32)> {
+        if self.pm_active != 0 { Some((self.pm_ss, self.pm_sp)) } else { None }
+    }
+
+    #[inline]
+    pub const fn rm(&self) -> Option<(u16, u32)> {
+        if self.rm_active != 0 { Some((self.rm_ss, self.rm_sp)) } else { None }
+    }
+
+    #[inline]
+    pub fn set_pm(&mut self, v: Option<(u16, u32)>) {
+        match v {
+            Some((ss, sp)) => { self.pm_ss = ss; self.pm_sp = sp; self.pm_active = 1; }
+            None => { self.pm_ss = 0; self.pm_sp = 0; self.pm_active = 0; }
+        }
+    }
+
+    #[inline]
+    pub fn set_rm(&mut self, v: Option<(u16, u32)>) {
+        match v {
+            Some((ss, sp)) => { self.rm_ss = ss; self.rm_sp = sp; self.rm_active = 1; }
+            None => { self.rm_ss = 0; self.rm_sp = 0; self.rm_active = 0; }
+        }
+    }
+
+    #[inline]
+    pub const fn is_empty(&self) -> bool {
+        self.pm_active == 0 && self.rm_active == 0
+    }
+}
+
+/// Saved crossing frame for `LockedStackState` (mirrors `arch_abi::Frame64` + data segs).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct HostContinuation {
+    pub rip: u64,
+    pub cs: u64,
+    pub rflags: u64,
+    pub rsp: u64,
+    pub ss: u64,
+    pub segments: [u64; 4],
+    pub stacks: StackCursors,
+}
+
+pub const MAX_CONTINUATIONS: usize = 16;
+
+/// Fixed-size `#[repr(C)]` PM/RM locked-stack & continuation state living at
+/// `DLL_LOCKED_STACK_ADDR` in `DOS.DLL` data (shared between Ring 3 and Ring 0).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SharedLockedStack {
+    pub stacks: StackCursors,
+    pub depth: u32,
+    pub _pad: u32,
+    pub continuations: [HostContinuation; MAX_CONTINUATIONS],
+}
+
+impl SharedLockedStack {
+    pub const fn new() -> Self {
+        Self {
+            stacks: StackCursors {
+                pm_sp: 0, rm_sp: 0, pm_ss: 0, rm_ss: 0,
+                pm_active: 0, rm_active: 0, _pad: [0; 2],
+            },
+            depth: 0,
+            _pad: 0,
+            continuations: [HostContinuation {
+                rip: 0, cs: 0, rflags: 0, rsp: 0, ss: 0,
+                segments: [0; 4],
+                stacks: StackCursors {
+                    pm_sp: 0, rm_sp: 0, pm_ss: 0, rm_ss: 0,
+                    pm_active: 0, rm_active: 0, _pad: [0; 2],
+                },
+            }; MAX_CONTINUATIONS],
+        }
+    }
+
+    #[inline]
+    pub fn push(&mut self, c: HostContinuation) {
+        let idx = self.depth as usize;
+        assert!(idx < MAX_CONTINUATIONS, "LockedStackState overflow");
+        self.continuations[idx] = c;
+        self.depth += 1;
+    }
+
+    #[inline]
+    pub fn pop(&mut self) -> HostContinuation {
+        assert!(self.depth > 0, "LockedStackState underflow");
+        self.depth -= 1;
+        self.continuations[self.depth as usize]
+    }
+}
+
+const _: () = assert!(core::mem::size_of::<SharedLockedStack>() <= 0x600);
 /// Userspace 256 KiB VGA planar VRAM (`0xBFF0_0000..0xBFF3_FFFF`),
 /// `planar::Registers` page (`0xBFF4_0000..0xBFF4_0FFF`), and read-only
 /// calibrated TSC clock page (`0xBFF4_1000..0xBFF4_1FFF`).

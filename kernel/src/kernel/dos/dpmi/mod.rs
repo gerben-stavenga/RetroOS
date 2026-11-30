@@ -252,7 +252,7 @@ pub(in crate::kernel::dos) fn dispatch_dpmi_exception<A: crate::Core>(
         super::mode_transitions::host_stack_pm_seg(dos),
         dos::EXC_STACK_TOP - depth * dos::EXC_STACK_SLOT,
     );
-    let pm_save_at = super::mode_transitions::enter_pm_at(dos, regs, Some(exc_cursor));
+    let pm_save_at = super::mode_transitions::enter_pm_at(machine, dos, regs, Some(exc_cursor));
     if let Some(d) = dos.dpmi.as_mut() {
         d.exc_depth += 1;
     }
@@ -319,21 +319,21 @@ pub(in crate::kernel::dos) fn sigreturn<A: crate::Core>(
     regs.es = orig_es as u64;
     regs.gs = orig_gs as u64;
 
-    let mut save = super::mode_transitions::pop_continuation(dos);
+    let mut save = super::mode_transitions::pop_continuation(machine);
     if use32 || via_v10 {
-        save.frame.rip = new_eip as u64;
-        save.frame.cs = new_cs as u64;
-        save.frame.rflags = (save.frame.rflags & !0xFFFF_FFFF) | new_eflags as u64;
-        save.frame.rsp = new_esp as u64;
-        save.frame.ss = new_ss as u64;
+        save.rip = new_eip as u64;
+        save.cs = new_cs as u64;
+        save.rflags = (save.rflags & !0xFFFF_FFFF) | new_eflags as u64;
+        save.rsp = new_esp as u64;
+        save.ss = new_ss as u64;
     } else {
-        save.frame.rip = (save.frame.rip & !0xFFFF) | new_eip as u64;
-        save.frame.cs = new_cs as u64;
-        save.frame.rflags = (save.frame.rflags & !0xFFFF) | new_eflags as u64;
-        save.frame.rsp = (save.frame.rsp & !0xFFFF) | new_esp as u64;
-        save.frame.ss = new_ss as u64;
+        save.rip = (save.rip & !0xFFFF) | new_eip as u64;
+        save.cs = new_cs as u64;
+        save.rflags = (save.rflags & !0xFFFF) | new_eflags as u64;
+        save.rsp = (save.rsp & !0xFFFF) | new_esp as u64;
+        save.ss = new_ss as u64;
     }
-    super::mode_transitions::resume_continuation(dos, regs, save);
+    super::mode_transitions::resume_continuation(machine, regs, save);
     let image = regs.flags32();
     machine::apply_guest_flags(regs, image);
     thread::KernelAction::Done

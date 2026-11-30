@@ -312,10 +312,8 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
         dos_abi::DLL_EXC_VECTORS_ADDR as u64,
         &[0u8; dos_abi::DLL_EXC_TABLES_SIZE],
     );
-    let suspended_locked_stack = core::mem::replace(
-        &mut dos.pc.locked_stack,
-        mode_transitions::LockedStackState::new(),
-    );
+    let suspended_locked_stack = mode_transitions::read_locked_stack(machine);
+    mode_transitions::write_locked_stack(machine, &dos_abi::SharedLockedStack::new());
     dos.tf_sources = 0;
     let mut parent_ivt = [(0u8, 0u16, 0u16); 12];
     for (slot, &int_num) in parent_ivt.iter_mut().zip(EXEC_SAVED_IVT_VECTORS.iter()) {
@@ -462,7 +460,7 @@ pub(super) fn exec_return<A: crate::Core>(machine: &mut A, kt: &mut thread::Kern
         machine.copy_to(dos_abi::DLL_CB_TABLE_ADDR as u64, &parent.cb_table);
         machine.copy_to(dos_abi::DLL_EXC_VECTORS_ADDR as u64, &parent.exc_tables);
         dos.pm_dos = parent.pm_dos;
-        dos.pc.locked_stack = parent.locked_stack;
+        mode_transitions::write_locked_stack(machine, &parent.locked_stack);
     }
     // LDTR currently points at the child's LDT — reload (same box if we
     // preserved it, parent's box if we restored).

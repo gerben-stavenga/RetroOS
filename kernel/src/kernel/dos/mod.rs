@@ -373,7 +373,7 @@ pub struct ExecParent {
     pub pm_dos: bool,
     /// Parent's complete locked-stack chain, including host continuations.
     /// The child starts with an independent empty chain.
-    pub locked_stack: mode_transitions::LockedStackState,
+    pub locked_stack: dos_abi::SharedLockedStack,
     /// Parent was running in PM at EXEC time. The child is always VM86;
     /// `exec_return` uses this to flip `VM_FLAG` back so the dispatch tail
     /// runs the PM iret-frame pop instead of the VM86 one.
@@ -1673,7 +1673,7 @@ pub(super) fn stage_dos_boot_handoff_raw<A: crate::Core>(
         rip: (dos_abi::DOS_DLL_BASE + dos_abi::DLL_BOOT_ENTRY_OFF) as u64,
         cs: arch_abi::USER_CS as u64,
         rflags: (machine::vm86_entry_flags(u32::from(viopl) << eflags::IOPL_SHIFT) & !eflags::VM_FLAG) as u64,
-        rsp: (dos_abi::DOS_DLL_DATA_BASE + (dos_abi::DOS_DLL_DATA_PAGES as u32) * 4096) as u64,
+        rsp: dos_abi::DLL_MAIN_STACK_TOP as u64,
         ss: arch_abi::USER_DS as u64,
     };
     regs.set_pvi_policy(viopl == 1);

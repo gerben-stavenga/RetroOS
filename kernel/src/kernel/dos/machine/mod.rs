@@ -237,10 +237,6 @@ pub struct PcMachine {
     /// Probe-delay update emitted by an SB write, consumed by the guest's
     /// OUT handler. Unrelated I/O must not acquire the media-core audio lock.
     pub(super) sb_probe_delay: Option<bool>,
-
-    /// Host-mediated PM/RM stack entries and their suspended cursors.
-    /// Live SS:SP remains authoritative while an active side executes.
-    pub locked_stack: super::mode_transitions::LockedStackState,
 }
 
 impl core::ops::Deref for PcMachine {
@@ -523,7 +519,6 @@ impl PcMachine {
             dma: Dma8237::new(),
             audio: alloc::sync::Arc::new(crate::kernel::media::Shared::new(AudioDevices::new())),
             sb_probe_delay: None,
-            locked_stack: super::mode_transitions::LockedStackState::new(),
         }))
         .unwrap_or_else(|_| handle_alloc_error(Layout::new::<Self>()))
     }
