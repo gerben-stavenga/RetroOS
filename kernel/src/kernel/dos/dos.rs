@@ -33,7 +33,7 @@ pub(super) use self::lowmem::{
 pub(super) use self::console::dos_putchar;
 use self::console::log_dos_byte;
 use self::exec::{exec_program, exec_replace, exec_return, fork_exec, int_2eh, return_to_psp_parent, terminate_resident};
-use self::lowmem::{country_upcase, publish_locale_to_dll};
+use self::lowmem::publish_locale_to_dll;
 
 /// Minimal kernel fallback for the few INT 21h services that still require
 /// kernel process control (`00h`/`31h`/`4Bh`/`4Ch`) or VGA codepage font
@@ -229,11 +229,6 @@ pub(super) fn rm_ctrl_dispatch<A: crate::Core>(
             regs.rax = (regs.rax & !0xFFFF) | if ok { 0x004F } else { 0x014F };
             thread::KernelAction::Done
         }
-        ControlSlot::CountryUpcase => {
-            let ch = regs.rax as u8;
-            regs.rax = (regs.rax & !0xFF) | country_upcase(ch) as u64;
-            thread::KernelAction::Done
-        }
         ControlSlot::MouseCbRet => {
             dos.pc.mouse.cb_in_flight = false;
             super::enter_user_irq(machine, regs, 9, 0);
@@ -246,10 +241,7 @@ pub(super) fn rm_ctrl_dispatch<A: crate::Core>(
     };
 
     // Far-call entries that return to their caller: pop the CALL FAR's CS/IP.
-    if matches!(
-        slot,
-        ControlSlot::VbeWindow | ControlSlot::CountryUpcase
-    ) {
+    if matches!(slot, ControlSlot::VbeWindow) {
         let ret_ip = vm86_pop(machine, regs);
         let ret_cs = vm86_pop(machine, regs);
         set_vm86_ip(regs, ret_ip);

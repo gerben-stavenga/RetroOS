@@ -69,7 +69,6 @@ pub struct DosDllData {
     pub alloc_media: u32,
     pub dpmi_owner: u32,
     pub dpmi_mem_start: u32,
-    pub country_upcase_ptr: u32,
     pub current_psp: u16,
     pub alloc_strategy: u16,
     pub last_error: u16,
@@ -86,8 +85,9 @@ pub struct DosDllData {
     pub dpmi_active: u8,
     pub sb_hw_present: u8,
     pub irq_deferred: u8,
-    pub _pad0: [u8; 3],
+    pub _pad0: [u8; 7],
     pub fallback_now: u64,
+    pub upcase_hi: [u8; 128],
     pub psp_cache: [u8; DLL_PSP_CACHE_SLOTS * 4],
     pub fast_file_table: [u8; (FAST_FILE_MAX as usize) * 16],
     pub drive_prefixes: [u8; DLL_DRIVE_COUNT * (DLL_DRIVE_PREFIX_STRIDE as usize)],
@@ -108,6 +108,7 @@ pub struct DosDllData {
 }
 
 const _: () = assert!(core::mem::offset_of!(DosDllData, sp) == 0);
+const _: () = assert!(core::mem::offset_of!(DosDllData, fallback_now).is_multiple_of(8));
 const _: () = assert!(
     core::mem::offset_of!(DosDllData, pm_exc_vectors)
         == core::mem::offset_of!(DosDllData, exc_vectors) + 32 * 8

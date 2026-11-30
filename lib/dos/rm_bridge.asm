@@ -25,7 +25,7 @@ PUBLIC rm_retf16, rm_toggle_vm86, rm_raw_pm_to_rm, rm_raw_rm_to_pm
 PUBLIC rm_call_16, rm_vm86_int25_26, rm_vm86_int29, rm_vm86_dpmi_enter
 PUBLIC rm_vm86_xms, rm_vm86_int67, rm_vm86_int21, rm_vm86_int2f
 PUBLIC rm_from_dll_16, rm_cb_base, rm_cb_ret_16, rm_vm86_int10
-PUBLIC rm_boot_enter_16, rm_vm86_int13, rm_vm86_int14, rm_vm86_int15, rm_vm86_int1a, rm_vm86_int7a, rm_vm86_ipx_far
+PUBLIC rm_boot_enter_16, rm_country_upcase, rm_vm86_int13, rm_vm86_int14, rm_vm86_int15, rm_vm86_int1a, rm_vm86_int7a, rm_vm86_ipx_far
 PUBLIC rm_ipx_esr_iret, rm_ipx_esr_retf, rm_vm86_int08
 PUBLIC rm_resume_vm86, rm_resume_vm86_end, rm_eoi_master, rm_eoi_slave
 
@@ -470,6 +470,22 @@ rm_boot_enter_16:
     xor di, di
     xor bp, bp
     iret
+
+; ── Ring-3 DOS Country Upcase (CALL FAR: AL -> AL) ──────────────────────────
+rm_country_upcase:
+    cmp al, 'a'
+    jb  rm_upcase_done
+    cmp al, 'z'
+    ja  rm_upcase_hi
+    sub al, 20h
+    retf
+rm_upcase_hi:
+    cmp al, 80h
+    jb  rm_upcase_done
+    db  66h, 6Ah, 0FAh     ; push dword 0FAh (CALL FAR upcase -> DOS.DLL)
+    jmp rm_to_dll_16
+rm_upcase_done:
+    retf
 
 ; ── Ring-3 BIOS Disk (INT 13h), COM1 (INT 14h), System (INT 15h), Clock (INT 1Ah)
 rm_vm86_int13:

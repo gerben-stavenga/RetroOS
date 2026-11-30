@@ -358,7 +358,6 @@ pub(crate) enum ControlSlot {
     ResumeContinuation,
     MouseCbRet,
     VbeWindow,
-    CountryUpcase,
     VbePm,
     PmdosInt10,
 }
@@ -369,7 +368,6 @@ impl ControlSlot {
             Self::ResumeContinuation => 0x02,
             Self::MouseCbRet => 0x13,
             Self::VbeWindow => 0x14,
-            Self::CountryUpcase => 0x16,
             Self::VbePm => 0x19,
             Self::PmdosInt10 => 0x1A,
         }
@@ -380,7 +378,6 @@ impl ControlSlot {
             0x02 => Some(Self::ResumeContinuation),
             0x13 => Some(Self::MouseCbRet),
             0x14 => Some(Self::VbeWindow),
-            0x16 => Some(Self::CountryUpcase),
             0x19 => Some(Self::VbePm),
             0x1A => Some(Self::PmdosInt10),
             _ => None,
@@ -441,11 +438,6 @@ pub(in crate::kernel::dos) fn rm_stack_seg() -> u16 {
 /// `rm_stack_seg() << 4 + rm_stack_align_offset()` == `rm_stack_base()`.
 pub(in crate::kernel::dos) fn rm_stack_align_offset() -> u16 {
     (rm_stack_base() & 0xF) as u16
-}
-
-/// DOS country-info case map for the active guest code page.
-pub(super) fn country_upcase(ch: u8) -> u8 {
-    lib::codepage::current_codepage().uppercase(ch)
 }
 
 pub(crate) const fn vbe_window_ptr() -> u32 {
@@ -719,12 +711,17 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: 
 /// Publish the active locale/codepage IDs and case-map far pointer into
 /// `DosDllData` so `DOS.DLL` serves `AH=38h` and `AX=6601h` in Ring 3.
 pub(crate) fn publish_locale_to_dll<A: crate::Core>(machine: &mut A) {
+    let cp = lib::codepage::current_codepage();
     machine.write::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, country_id)), lib::locale::current().country);
-    machine.write::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, codepage)), lib::codepage::current_codepage().id);
+    machine.write::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, codepage)), cp.id);
     machine.write::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, oem_codepage)), lib::locale::system_oem());
-    machine.write::<u32>(
-        dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, country_upcase_ptr)),
-        ControlSlot::CountryUpcase.rm_far_ptr(),
+    let mut hi = [0u8; 128];
+    for (i, slot) in hi.iter_mut().enumerate() {
+        *slot = cp.uppercase((0x80 + i) as u8);
+    }
+    machine.copy_to(
+        dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, upcase_hi)),
+        &hi,
     );
 }
 

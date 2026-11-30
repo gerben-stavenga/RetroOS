@@ -34,7 +34,7 @@ use dos_abi::{
     DPMI_ACTIVE_FRAME, DPMI_CLIENT_USE32, DPMI_FORCED_TF, DPMI_JMP_OFF, DPMI_JMP_SEL, DPMI_RM_SP,
     DPMI_TOGGLE_STACK_TOP, FAST_FILE_MAP_BASE, FAST_FILE_MAX, HOST_STACK_PM16_SEL,
     HOST_STACK_PM32_SEL, LOW_MEM_SEL, MAX_CALLBACKS, ROM_BOOT_ENTER_16_OFF, ROM_CB_BASE_OFF,
-    ROM_CB_RET_16_OFF, ROM_CB_STRIDE, ROM_CTRL_PMDOS_INT10_OFF, ROM_FROM_DLL_16_OFF,
+    ROM_CB_RET_16_OFF, ROM_CB_STRIDE, ROM_COUNTRY_UPCASE_OFF, ROM_CTRL_PMDOS_INT10_OFF, ROM_FROM_DLL_16_OFF,
     ROM_IPX_ESR_IRET_OFF, ROM_IPX_ESR_RETF_OFF, ROM_RAW_PM_TO_RM_OFF, ROM_RAW_RM_TO_PM_OFF,
     ROM_RETF16_OFF, ROM_RM_CALL_16_OFF, ROM_SEG, ROM_SEL, ROM_VEC_OFF, ROM_VM86_DPMI_ENTER_OFF,
     ROM_VM86_XMS_OFF, SharedMouseState, USER_CS, USER_DS, USER_INT_SEL,
@@ -2841,7 +2841,7 @@ fn handle_dos_int21(
             data[15] = curr_fmt;
             data[16] = 2;
             data[17] = time24;
-            let upcase = dos_data().country_upcase_ptr;
+            let upcase = (0xF000u32 << 16) | u32::from(ROM_COUNTRY_UPCASE_OFF);
             data[18..22].copy_from_slice(&upcase.to_le_bytes());
             data[22] = list_sep;
             if is_vm86 {
@@ -3559,6 +3559,16 @@ extern "C" fn dos_vm86_dispatch(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32)
             _ => {}
         }
         return 0;
+    }
+    if vec == 0xFA {
+        let ch = (frame.eax & 0xFF) as u8;
+        let out = if ch >= 0x80 {
+            dos_data().upcase_hi[(ch - 0x80) as usize]
+        } else {
+            ch
+        };
+        frame.eax = (frame.eax & !0xFF) | u32::from(out);
+        return 1;
     }
     if vec == 0xFB {
         // Periodic timer-tick IPX poll (`rm_vm86_int08` when IPX is active).
