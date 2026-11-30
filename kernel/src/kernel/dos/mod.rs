@@ -676,7 +676,7 @@ fn try_enter_burst<A: crate::Core>(
     }
     let gus_base = dos.pc.audio.lock().gus.base;
     let dll_sp = machine.read::<u32>(dos_abi::DLL_SP_ADDR as u64);
-    if dll_sp < dos_abi::DOS_DLL_DATA_BASE + 0x1D900 + 256 {
+    if dll_sp < dos_abi::DLL_MAIN_STACK_TOP - 0x6000 {
         return;
     }
     dos.burst_saved_regs = Some(*regs);

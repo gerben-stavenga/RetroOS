@@ -36,11 +36,11 @@ pub const HOST_STACK_PM32_SEL: u16 = (9 << 3) | 4 | 3;
 
 /// Shared 32-bit Ring-3 DOS personality DLL (`RETROOS/DOS.DLL`), mapped RO+X.
 pub const DOS_DLL_BASE: u32 = 0xBF00_0000;
-/// Per-process private RW stack/state for `DOS.DLL` (`0xBF80_0000..0xBF82_5FFF`).
+/// Per-process private RW stack/state for `DOS.DLL` (`0xBF80_0000..0xBF82_DFFF`).
 pub const DOS_DLL_DATA_BASE: u32 = 0xBF80_0000;
-pub const DOS_DLL_DATA_PAGES: usize = 38;
-/// Main `DOS.DLL` LIFO stack top (`0xBF82_2000`, 8 KiB stack `0xBF82_0000..0xBF82_1FFF`).
-pub const DLL_MAIN_STACK_TOP: u32 = DOS_DLL_DATA_BASE + 0x22000;
+pub const DOS_DLL_DATA_PAGES: usize = 46;
+/// Main `DOS.DLL` LIFO stack top (`0xBF82_E000`, 32 KiB stack `0xBF82_6000..0xBF82_DFFF`).
+pub const DLL_MAIN_STACK_TOP: u32 = DOS_DLL_DATA_BASE + 0x2E000;
 /// LIFO flat stack pointer slot at `[DOS_DLL_DATA_BASE]` (init `0xBF80_4000`).
 pub const DLL_SP_ADDR: u32 = DOS_DLL_DATA_BASE;
 /// Linear address of `LowMem::cdrom_header` (populated by kernel in `setup_ivt`).
@@ -300,20 +300,20 @@ pub const DLL_USER_PF_STACK_TOP: u32 = DOS_DLL_DATA_BASE + 0x1F000;
 pub const DLL_LOCKED_STACK_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1F800;
 /// Ring-0 ↔ Ring-3 IRQ delivery context (`0xBF81_FE00..0xBF81_FFFF`, 512 B).
 pub const DLL_IRQ_CTX_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1FE00;
-/// Dedicated Ring-3 stack top for IRQ delivery (`0xBF82_4000`, 8 KiB `0xBF82_2000..0xBF82_3FFF`).
-pub const DLL_IRQ_STACK_TOP: u32 = DOS_DLL_DATA_BASE + 0x24000;
-/// Ring-3 PC chipset state (`PcChipset`, 4 KiB aligned at `0xBF82_4000..0xBF82_4FFF`).
-pub const DLL_CHIPSET_ADDR: u32 = DOS_DLL_DATA_BASE + 0x24000;
-/// Ring-0 → Ring-3 hardware event ring (`0xBF82_5000..0xBF82_5107`, 264 B).
-pub const DLL_EVENT_RING_ADDR: u32 = DOS_DLL_DATA_BASE + 0x25000;
+/// Ring-3 PC chipset state (`PcChipset`, 4 KiB aligned at `0xBF82_0000..0xBF82_0FFF`).
+pub const DLL_CHIPSET_ADDR: u32 = DOS_DLL_DATA_BASE + 0x20000;
+/// Ring-0 → Ring-3 hardware event ring (`0xBF82_1000..0xBF82_1107`, 264 B).
+pub const DLL_EVENT_RING_ADDR: u32 = DOS_DLL_DATA_BASE + 0x21000;
 /// Fallback monotonic `now_ns` (`u64`) written by Ring 0 when `tsc_ns_mult == 0`
-/// and before entering `op == 3` (`0xBF82_5110..0xBF82_5117`).
-pub const DLL_FALLBACK_NOW_ADDR: u32 = DOS_DLL_DATA_BASE + 0x25110;
-/// Non-zero when a physical Sound Blaster card is present (`u8` at `0xBF82_5118`).
-pub const DLL_SB_HW_PRESENT_ADDR: u32 = DOS_DLL_DATA_BASE + 0x25118;
+/// and before entering `op == 3` (`0xBF82_1110..0xBF82_1117`).
+pub const DLL_FALLBACK_NOW_ADDR: u32 = DOS_DLL_DATA_BASE + 0x21110;
+/// Non-zero when a physical Sound Blaster card is present (`u8` at `0xBF82_1118`).
+pub const DLL_SB_HW_PRESENT_ADDR: u32 = DOS_DLL_DATA_BASE + 0x21118;
 /// Non-zero when Ring 0 deferred an IRQ/timer while executing inside `DOS.DLL`
-/// (`u8` at `0xBF82_5119`). Checked by `resume_user_frame` before returning to guest.
-pub const DLL_IRQ_DEFERRED_ADDR: u32 = DOS_DLL_DATA_BASE + 0x25119;
+/// (`u8` at `0xBF82_1119`). Checked by `resume_user_frame` before returning to guest.
+pub const DLL_IRQ_DEFERRED_ADDR: u32 = DOS_DLL_DATA_BASE + 0x21119;
+/// Dedicated Ring-3 stack top for IRQ delivery (`0xBF82_6000`, 16 KiB `0xBF82_2000..0xBF82_5FFF`).
+pub const DLL_IRQ_STACK_TOP: u32 = DOS_DLL_DATA_BASE + 0x26000;
 
 pub const USER_EVENT_RING_CAP: usize = 32;
 pub const USER_EV_KEY: u8 = 1;

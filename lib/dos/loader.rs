@@ -104,15 +104,21 @@ fn fill_env(env_base: u32, parent_env: &[u8], prog_name: &[u8]) {
     let mut off = 0usize;
     let mut i = 0usize;
     let mut prev_was_nul = false;
+    let mut terminated = false;
     while off < vars_cap && i < parent_env.len() {
         let b = parent_env[i];
         unsafe { flat_write_u8(env_base + off as u32, b) };
         i += 1;
         off += 1;
         if b == 0 && prev_was_nul {
+            terminated = true;
             break;
         }
         prev_was_nul = b == 0;
+    }
+    if !terminated {
+        let pad = if off == 0 || !prev_was_nul { 2 } else { 1 };
+        off = (off + pad).min(vars_cap);
     }
     // DOS 3+ suffix: word 01 00 + uppercase drive-qualified program pathname + NUL.
     if off + 2 <= cap {
