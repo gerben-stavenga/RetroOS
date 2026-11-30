@@ -23,7 +23,7 @@ use crate::kernel::dos::machine::{
 };
 pub(crate) use self::lowmem::{
     ControlSlot, ROM_BASE, ROM_CTRL_COUNT, ROM_CTRL_OFF,
-    ROM_SEG, ROM_VEC_COUNT, ROM_VEC_OFF,
+    ROM_SEG, ROM_VEC_COUNT, ROM_VEC_OFF, dos_dll_header,
     is_default_pm_vector, publish_dfs_to_dll, read_all_pm_vectors, read_pm_vector,
     reset_pm_vectors_mem, set_dpmi_client_use32, sync_dfs_from_dll, vbe_window_ptr,
     vector_slot_off, write_all_pm_vectors,

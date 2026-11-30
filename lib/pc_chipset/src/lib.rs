@@ -34,6 +34,21 @@ pub struct PcChipset {
 const _: () = assert!(core::mem::size_of::<PcChipset>() == 4096);
 
 impl PcChipset {
+    pub const fn new_zeroed() -> Self {
+        Self {
+            vpic: VirtualPic::new(),
+            vpit: VirtualPit::new_at(0),
+            vkbd: VirtualKeyboard::new(),
+            vrtc: VirtualRtc::new_at(0),
+            armed_deadline_lo: AtomicU32::new(0),
+            armed_deadline_hi: AtomicU32::new(0),
+            cmos_index: 0,
+            sb_hw_present: 0,
+            active: 0,
+            _pad: [0; 5],
+        }
+    }
+
     pub const fn new_at(now_ns: u64, sb_hw_present: bool) -> Self {
         Self {
             vpic: VirtualPic::new(),

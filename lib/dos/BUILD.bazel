@@ -45,16 +45,9 @@ rust_binary(
     ],
 )
 
-genrule(
-    name = "dos_dll_bin_target",
-    srcs = [":dos_dll_elf"],
-    outs = ["dos_dll_raw.bin"],
-    cmd = "objcopy -O binary $< $@",
-)
-
 retro_platform_files(
     name = "dos_dll_bin",
-    dep = ":dos_dll_bin_target",
+    dep = ":dos_dll_elf",
 )
 
 genrule(

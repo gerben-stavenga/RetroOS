@@ -36,7 +36,7 @@ use dos_abi::{
     DLL_RETF32_OFF as DPMI_RETF32_OFF, DLL_RM_EXC_VECTORS_ADDR, DLL_SP_ADDR, DLL_UMB_LINK_ADDR,
     DLL_VERIFY_FLAG_ADDR, DPMI_ACTIVE_FRAME, DPMI_CLIENT_USE32, DPMI_FORCED_TF, DPMI_JMP_OFF,
     DPMI_JMP_SEL, DPMI_RM_SP, DPMI_TOGGLE_STACK_TOP, FAST_FILE_MAP_BASE, FAST_FILE_MAX, FAST_FILE_TABLE,
-    HOST_STACK_PM16_SEL, HOST_STACK_PM32_SEL, LOW_MEM_SEL, MAX_CALLBACKS, PM_VECTORS,
+    HOST_STACK_PM16_SEL, HOST_STACK_PM32_SEL, LOW_MEM_SEL, MAX_CALLBACKS,
     ROM_BOOT_ENTER_16_OFF, ROM_CB_BASE_OFF, ROM_CB_RET_16_OFF, ROM_CB_STRIDE,
     ROM_CTRL_PMDOS_INT10_OFF, ROM_FROM_DLL_16_OFF, ROM_IPX_ESR_IRET_OFF, ROM_IPX_ESR_RETF_OFF,
     ROM_RAW_PM_TO_RM_OFF, ROM_RAW_RM_TO_PM_OFF,
@@ -632,7 +632,7 @@ unsafe extern "C" fn dpmi_vec_common() {
         user_ds = const USER_DS,
         rom_sel = const ROM_SEL,
         user_int_sel = const USER_INT_SEL,
-        pm_vectors = const PM_VECTORS,
+        pm_vectors = sym crate::irq::PM_VECTORS_DATA,
         client_use32 = const DPMI_CLIENT_USE32,
         forced_tf = const DPMI_FORCED_TF,
         pm16_ret = sym pm16_hook_return,
@@ -3210,8 +3210,8 @@ fn handle_dos_int21(
             } else {
                 let off = if use32 { *edx } else { *edx & 0xFFFF };
                 unsafe {
-                    flat_write_u32(PM_VECTORS + v * 8, off);
-                    flat_write_u16(PM_VECTORS + v * 8 + 4, *ds);
+                    flat_write_u32(crate::irq::pm_vectors_addr() + v * 8, off);
+                    flat_write_u16(crate::irq::pm_vectors_addr() + v * 8 + 4, *ds);
                 }
             }
             true
@@ -3225,8 +3225,8 @@ fn handle_dos_int21(
                 *es = seg;
                 *ebx = (*ebx & !0xFFFF) | off;
             } else {
-                let off = unsafe { flat_read_u32(PM_VECTORS + v * 8) };
-                let sel = unsafe { flat_read_u16(PM_VECTORS + v * 8 + 4) };
+                let off = unsafe { flat_read_u32(crate::irq::pm_vectors_addr() + v * 8) };
+                let sel = unsafe { flat_read_u16(crate::irq::pm_vectors_addr() + v * 8 + 4) };
                 *es = sel;
                 if use32 {
                     *ebx = off;
@@ -3313,14 +3313,14 @@ fn dos_dpmi_enter(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32) -> u32 {
         }
     }
 
-    // Install PM_VECTORS for 16-bit PMDOS INT 21h and INT 10h stub (INT 33h runs in DOS.DLL).
+    // Install crate::irq::pm_vectors_addr() for 16-bit PMDOS INT 21h and INT 10h stub (INT 33h runs in DOS.DLL).
     unsafe {
         if !use32 {
-            flat_write_u32(PM_VECTORS + 0x21 * 8, DLL_CHAIN_INT21_OFF);
-            flat_write_u16(PM_VECTORS + 0x21 * 8 + 4, USER_INT_SEL);
+            flat_write_u32(crate::irq::pm_vectors_addr() + 0x21 * 8, DLL_CHAIN_INT21_OFF);
+            flat_write_u16(crate::irq::pm_vectors_addr() + 0x21 * 8 + 4, USER_INT_SEL);
         }
-        flat_write_u32(PM_VECTORS + 0x10 * 8, ROM_CTRL_PMDOS_INT10_OFF);
-        flat_write_u16(PM_VECTORS + 0x10 * 8 + 4, ROM_SEL);
+        flat_write_u32(crate::irq::pm_vectors_addr() + 0x10 * 8, ROM_CTRL_PMDOS_INT10_OFF);
+        flat_write_u16(crate::irq::pm_vectors_addr() + 0x10 * 8 + 4, ROM_SEL);
     }
 
     // Attach kernel DpmiState (for Ring-0 VIF + pm_dos + saved_rm_psp/env) and set VIF=1.
@@ -3593,7 +3593,7 @@ extern "C" fn dpmi_dispatch(
     }
     let win16 = unsafe { flat_read_u8(dos_abi::DLL_WIN16_MODE_ADDR) } != 0;
     if vec == 0x21 {
-        let sel = unsafe { flat_read_u16(PM_VECTORS + 0x21 * 8 + 4) };
+        let sel = unsafe { flat_read_u16(crate::irq::pm_vectors_addr() + 0x21 * 8 + 4) };
         if win16 || sel == USER_INT_SEL {
             let use32 = !win16 && unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
             let mut ds = frame.ds;
@@ -4335,8 +4335,8 @@ fn dpmi_int31(frame: &mut TrapFrame, client_ss: u16, raw_esp: u32) -> u32 {
         }
         0x0204 => {
             let v = frame.ebx & 0xFF;
-            let off = unsafe { flat_read_u32(PM_VECTORS + v * 8) };
-            let sel = unsafe { flat_read_u16(PM_VECTORS + v * 8 + 4) };
+            let off = unsafe { flat_read_u32(crate::irq::pm_vectors_addr() + v * 8) };
+            let sel = unsafe { flat_read_u16(crate::irq::pm_vectors_addr() + v * 8 + 4) };
             frame.ecx = (frame.ecx & !0xFFFF) | sel as u32;
             frame.edx = off;
             frame.eflags &= !EFLAGS_CF;
@@ -4348,8 +4348,8 @@ fn dpmi_int31(frame: &mut TrapFrame, client_ss: u16, raw_esp: u32) -> u32 {
             let use32 = unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
             let off = if use32 { frame.edx } else { frame.edx & 0xFFFF };
             unsafe {
-                flat_write_u32(PM_VECTORS + v * 8, off);
-                flat_write_u16(PM_VECTORS + v * 8 + 4, sel);
+                flat_write_u32(crate::irq::pm_vectors_addr() + v * 8, off);
+                flat_write_u16(crate::irq::pm_vectors_addr() + v * 8 + 4, sel);
             }
             frame.eflags &= !EFLAGS_CF;
             0

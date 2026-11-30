@@ -230,15 +230,15 @@ pub(crate) const fn is_default_pm_vector(vector: u8, sel: u16, off: u32) -> bool
     false
 }
 
-/// Read `(sel, off)` for PM interrupt `vector` from `DOS_DLL_DATA_BASE::PM_VECTORS`.
+/// Read `(sel, off)` for PM interrupt `vector` from `DOS.DLL`'s `.bss` `PM_VECTORS`.
 pub(crate) fn read_pm_vector<A: crate::Core>(machine: &A, vector: u8) -> (u16, u32) {
-    let addr = dos_abi::PM_VECTORS as u64 + (vector as u64) * 8;
+    let addr = dos_dll_header().pm_vectors as u64 + (vector as u64) * 8;
     let off = machine.read::<u32>(addr);
     let sel = machine.read::<u16>(addr + 4);
     (sel, off)
 }
 
-/// Snapshot all 256 PM interrupt vectors from `DOS_DLL_DATA_BASE::PM_VECTORS` (on EXEC).
+/// Snapshot all 256 PM interrupt vectors from `DOS.DLL`'s `.bss` `PM_VECTORS` (on EXEC).
 pub(crate) fn read_all_pm_vectors<A: crate::Core>(machine: &A) -> [(u16, u32); 256] {
     let mut out = [(0u16, 0u32); 256];
     for (i, slot) in out.iter_mut().enumerate() {
@@ -247,7 +247,7 @@ pub(crate) fn read_all_pm_vectors<A: crate::Core>(machine: &A) -> [(u16, u32); 2
     out
 }
 
-/// Restore all 256 PM interrupt vectors into `DOS_DLL_DATA_BASE::PM_VECTORS` (on EXEC return).
+/// Restore all 256 PM interrupt vectors into `DOS.DLL`'s `.bss` `PM_VECTORS` (on EXEC return).
 pub(crate) fn write_all_pm_vectors<A: crate::Core>(
     machine: &mut A,
     vecs: &[(u16, u32); 256],
@@ -256,17 +256,17 @@ pub(crate) fn write_all_pm_vectors<A: crate::Core>(
     for (i, &(sel, off)) in vecs.iter().enumerate() {
         entries[i] = PmVectorEntry { off, sel, _pad: 0 };
     }
-    machine.copy_to(dos_abi::PM_VECTORS as u64, bytemuck::bytes_of(&entries));
+    machine.copy_to(dos_dll_header().pm_vectors as u64, bytemuck::bytes_of(&entries));
 }
 
-/// Fill `DOS_DLL_DATA_BASE::PM_VECTORS` with default entries and clear `dpmi_client_use32`.
+/// Fill `DOS.DLL`'s `.bss` `PM_VECTORS` with default entries and clear `dpmi_client_use32`.
 pub(crate) fn reset_pm_vectors_mem<A: crate::Core>(machine: &mut A) {
     let mut entries = [PmVectorEntry::default(); 256];
     for (i, entry) in entries.iter_mut().enumerate() {
         let (sel, off) = default_pm_vector(i as u8);
         *entry = PmVectorEntry { off, sel, _pad: 0 };
     }
-    machine.copy_to(dos_abi::PM_VECTORS as u64, bytemuck::bytes_of(&entries));
+    machine.copy_to(dos_dll_header().pm_vectors as u64, bytemuck::bytes_of(&entries));
     set_dpmi_client_use32(machine, false);
     let rm_top = (LOW_MEM_BASE + core::mem::offset_of!(LowMem, dpmi_rm_stack) as u32 + RM_STACK_SIZE as u32) as u16;
     machine.write::<u16>((LOW_MEM_BASE + core::mem::offset_of!(LowMem, dpmi_rm_sp) as u32) as u64, rm_top);
@@ -535,51 +535,109 @@ fn shared_bios_rom_ptr() -> core::ptr::NonNull<u8> {
     }
 }
 
-/// Shared 32-bit Ring-3 DOS personality DLL (`RETROOS/DOS.DLL`), mapped RO+X at `0xBF00_0000`.
-fn shared_dos_dll() -> (core::ptr::NonNull<u8>, usize) {
-    use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
-    static BACKING: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
-    static PAGES: AtomicUsize = AtomicUsize::new(0);
-    let ptr = BACKING.load(Ordering::Acquire);
-    if !ptr.is_null() {
-        return (core::ptr::NonNull::new(ptr).unwrap(), PAGES.load(Ordering::Acquire));
-    }
-    let bytes = load_vfs_dos_image("DOS.DLL")
-        .filter(|b| !b.is_empty() && b.len() <= 0x0080_0000)
-        .expect("RETROOS/DOS.DLL missing or invalid");
-    let pages = bytes.len().div_ceil(4096);
-    let alloc = crate::kernel::phys_mm::alloc_shared_pages(pages);
-    unsafe {
-        core::ptr::write_bytes(alloc.as_ptr(), 0, pages * 4096);
-        core::ptr::copy_nonoverlapping(bytes.as_ptr(), alloc.as_ptr(), bytes.len());
-    }
-    PAGES.store(pages, Ordering::Release);
-    let chosen = match BACKING.compare_exchange(core::ptr::null_mut(), alloc.as_ptr(), Ordering::AcqRel, Ordering::Acquire) {
-        Ok(_) => alloc,
-        Err(existing) => core::ptr::NonNull::new(existing).unwrap(),
-    };
-    (chosen, PAGES.load(Ordering::Acquire))
+struct DosDllRoSeg {
+    vpage: usize,
+    ptr: core::ptr::NonNull<u8>,
+    pages: usize,
+}
+unsafe impl Send for DosDllRoSeg {}
+unsafe impl Sync for DosDllRoSeg {}
+
+struct DosDllRwSeg {
+    vaddr: usize,
+    memsz: usize,
+    init: alloc::vec::Vec<u8>,
+}
+
+struct DosDllImage {
+    header: dos_abi::DosDllHeader,
+    ro: alloc::vec::Vec<DosDllRoSeg>,
+    rw: alloc::vec::Vec<DosDllRwSeg>,
+}
+
+/// Shared 32-bit Ring-3 DOS personality ELF (`RETROOS/DOS.DLL`):
+/// `R-X` `PT_LOAD` segments are backed by shared RO+X pages across processes;
+/// `RW-` `PT_LOAD` segments (`.data`/`.bss`/guarded stacks) are mapped private RW per process.
+fn shared_dos_dll() -> &'static DosDllImage {
+    static IMAGE: spin::Once<DosDllImage> = spin::Once::new();
+    IMAGE.call_once(|| {
+        let bytes = load_vfs_dos_image("DOS.DLL")
+            .filter(|b| !b.is_empty() && b.len() <= 0x0080_0000)
+            .expect("RETROOS/DOS.DLL missing or invalid");
+        let elf = lib::elf::Elf::parse(&bytes).expect("RETROOS/DOS.DLL invalid ELF");
+        let mut ro = alloc::vec::Vec::new();
+        let mut rw = alloc::vec::Vec::new();
+        let mut header: Option<dos_abi::DosDllHeader> = None;
+        for seg in elf.segments() {
+            if seg.memsz == 0 {
+                continue;
+            }
+            if !seg.is_writable() {
+                assert_eq!(seg.vaddr & 0xFFF, 0, "DOS.DLL RO segment must be page-aligned");
+                let pages = seg.memsz.div_ceil(4096);
+                let alloc = crate::kernel::phys_mm::alloc_shared_pages(pages);
+                unsafe {
+                    core::ptr::write_bytes(alloc.as_ptr(), 0, pages * 4096);
+                    if let Some(data) = seg.data {
+                        let n = data.len().min(seg.memsz);
+                        core::ptr::copy_nonoverlapping(data.as_ptr(), alloc.as_ptr(), n);
+                    }
+                }
+                let hdr_va = (dos_abi::DOS_DLL_BASE + dos_abi::DLL_HEADER_OFF) as usize;
+                let hdr_sz = core::mem::size_of::<dos_abi::DosDllHeader>();
+                if hdr_va >= seg.vaddr && hdr_va + hdr_sz <= seg.vaddr + pages * 4096 {
+                    let h = unsafe {
+                        core::ptr::read_unaligned(
+                            alloc.as_ptr().add(hdr_va - seg.vaddr).cast::<dos_abi::DosDllHeader>(),
+                        )
+                    };
+                    if h.magic == dos_abi::DLL_HEADER_MAGIC {
+                        header = Some(h);
+                    }
+                }
+                ro.push(DosDllRoSeg { vpage: seg.vaddr >> 12, ptr: alloc, pages });
+            } else {
+                let init = seg.data.map(|d| d[..d.len().min(seg.memsz)].to_vec()).unwrap_or_default();
+                rw.push(DosDllRwSeg { vaddr: seg.vaddr, memsz: seg.memsz, init });
+            }
+        }
+        let header = header.expect("RETROOS/DOS.DLL missing valid DosDllHeader");
+        assert!(!ro.is_empty() && !rw.is_empty(), "RETROOS/DOS.DLL missing RX/RW PT_LOAD segments");
+        DosDllImage { header, ro, rw }
+    })
+}
+
+#[inline]
+pub(crate) fn dos_dll_header() -> &'static dos_abi::DosDllHeader {
+    &shared_dos_dll().header
 }
 
 pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: &mut Regs) {
-    // Load shared 64 KiB BIOS.ROM and 32-bit DOS.DLL (from RETROOS/ in VFS, or fallback).
+    // Load shared 64 KiB BIOS.ROM and 32-bit DOS.DLL ELF from RETROOS/ in VFS.
     let rom_ptr = shared_bios_rom_ptr();
-    let (dll_ptr, dll_pages) = shared_dos_dll();
-    let dll_vpage = (crate::kernel::dos::mode_transitions::DPMI_HOST_BASE as usize) / 4096;
-    unsafe {
-        crate::kernel::platform::map_shared_ro_pages(machine, dll_vpage, dll_ptr, dll_pages);
+    let dll = shared_dos_dll();
+    for seg in &dll.ro {
+        unsafe {
+            crate::kernel::platform::map_shared_ro_pages(machine, seg.vpage, seg.ptr, seg.pages);
+        }
     }
-    let dll_data_base = crate::kernel::dos::mode_transitions::DOS_DLL_DATA_BASE;
-    let dll_data_pages = crate::kernel::dos::mode_transitions::DOS_DLL_DATA_PAGES;
-    crate::kernel::memory::fresh(machine, (dll_data_base as usize) / 4096, dll_data_pages);
-    machine.write::<u32>(dos_abi::DLL_SP_ADDR as u64, dos_abi::DLL_MAIN_STACK_TOP);
+    for seg in &dll.rw {
+        let start_page = seg.vaddr >> 12;
+        let end_page = (seg.vaddr + seg.memsz).div_ceil(4096);
+        crate::kernel::memory::fresh(machine, start_page, end_page - start_page);
+        if !seg.init.is_empty() {
+            machine.copy_to(seg.vaddr as u64, &seg.init);
+        }
+    }
+    let hdr = &dll.header;
+    machine.write::<u32>(dos_abi::DLL_SP_ADDR as u64, hdr.main_stack_top);
     machine.write::<u32>(dos_abi::DLL_CDROM_HEADER_ADDR as u64, dos_abi::LOWMEM_CDROM_HDR_ADDR);
     machine.write::<u32>(dos_abi::DLL_INDOS_FLAG_ADDR as u64, dos_abi::LOWMEM_INDOS_FLAG_ADDR);
     machine.write::<u32>(dos_abi::DLL_LOL_ADDR as u64, dos_abi::LOWMEM_LOL_ADDR);
     machine.write::<u32>(dos_abi::DLL_ALLOC_MEDIA_ADDR as u64, dos_abi::LOWMEM_ALLOC_MEDIA_ADDR);
-    machine.write::<u64>(dos_abi::DLL_FALLBACK_NOW_ADDR as u64, machine.now());
+    machine.write::<u64>(hdr.fallback_now as u64, machine.now());
     machine.write::<u8>(
-        dos_abi::DLL_SB_HW_PRESENT_ADDR as u64,
+        hdr.sb_hw_present as u64,
         crate::kernel::platform::sound_blaster_present() as u8,
     );
 

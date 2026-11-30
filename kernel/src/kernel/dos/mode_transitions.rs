@@ -55,7 +55,7 @@ pub(super) fn read_locked_stack<A: crate::Core>(machine: &A) -> SharedLockedStac
             core::mem::size_of::<SharedLockedStack>(),
         )
     };
-    machine.copy_from(u64::from(dos_abi::DLL_LOCKED_STACK_ADDR), bytes);
+    machine.copy_from(u64::from(dos::dos_dll_header().locked_stack), bytes);
     ls
 }
 
@@ -66,7 +66,7 @@ pub(super) fn write_locked_stack<A: crate::Core>(machine: &mut A, ls: &SharedLoc
             core::mem::size_of::<SharedLockedStack>(),
         )
     };
-    machine.copy_to(u64::from(dos_abi::DLL_LOCKED_STACK_ADDR), bytes);
+    machine.copy_to(u64::from(dos::dos_dll_header().locked_stack), bytes);
 }
 
 fn capture_continuation(regs: &Regs, stacks: StackCursors) -> HostContinuation {
@@ -239,8 +239,6 @@ pub(super) const DPMI_CODE_SEL: u16 = arch_abi::vm::USER_INT_SEL;
 /// Base VA of the shared 32-bit Ring-3 DOS personality DLL (`0xBF00_0000`).
 pub(crate) const DPMI_HOST_BASE: u32 = dos_abi::DOS_DLL_BASE;
 /// Per-process private RW stack/state VA for the DOS personality DLL (`0xBF80_0000`, 16 KiB).
-pub(crate) const DOS_DLL_DATA_BASE: u32 = dos_abi::DOS_DLL_DATA_BASE;
-pub(crate) const DOS_DLL_DATA_PAGES: usize = dos_abi::DOS_DLL_DATA_PAGES;
 
 /// Deliver a PM32 software interrupt into the Ring-3 Rust `dpmi_host` vector
 /// table at `DPMI_CODE_SEL : (vector * 8)` (used on backends without hardware
@@ -449,18 +447,19 @@ pub(super) fn reflect_chained_default_int<A: crate::Core>(
 
 /// Enter `DOS.DLL`'s Ring-3 IRQ delivery / continuation-unwind handler (`DLL_IRQ_ENTRY_OFF`).
 fn enter_user_irq<A: crate::Core>(machine: &mut A, regs: &mut Regs, op: u32, arg: u32) {
+    let hdr = dos::dos_dll_header();
     let bytes = unsafe {
         core::slice::from_raw_parts(
             (regs as *const Regs).cast::<u8>(),
             core::mem::size_of::<Regs>(),
         )
     };
-    machine.copy_to(u64::from(dos_abi::DLL_IRQ_CTX_ADDR), bytes);
+    machine.copy_to(u64::from(hdr.irq_ctx), bytes);
     *regs = Regs::empty();
     regs.frame.rip = u64::from(dos_abi::DOS_DLL_BASE + dos_abi::DLL_IRQ_ENTRY_OFF);
     regs.frame.cs = u64::from(arch_abi::USER_CS);
     regs.frame.rflags = u64::from(eflags::IF_FLAG | 0x2);
-    regs.frame.rsp = u64::from(dos_abi::DLL_IRQ_STACK_TOP);
+    regs.frame.rsp = u64::from(hdr.irq_stack_top);
     regs.frame.ss = u64::from(arch_abi::USER_DS);
     regs.ds = u64::from(arch_abi::USER_DS);
     regs.es = u64::from(arch_abi::USER_DS);
@@ -483,6 +482,7 @@ pub(super) fn enter_user_pf_port<A: crate::Core>(
     size: u32,
     is_out: bool,
 ) {
+    let hdr = dos::dos_dll_header();
     let mut ctx = *regs;
     ctx.cr2 = if is_out { 0xFFFF_0000 } else { 0xFFFE_0000 } | u64::from(port);
     ctx.err_code = u64::from(size);
@@ -492,12 +492,12 @@ pub(super) fn enter_user_pf_port<A: crate::Core>(
             core::mem::size_of::<Regs>(),
         )
     };
-    machine.copy_to(u64::from(dos_abi::DLL_USER_PF_CTX_ADDR), bytes);
+    machine.copy_to(u64::from(hdr.user_pf_ctx), bytes);
     *regs = Regs::empty();
     regs.frame.rip = u64::from(dos_abi::DOS_DLL_BASE + dos_abi::DLL_USER_PF_ENTRY_OFF);
     regs.frame.cs = u64::from(arch_abi::USER_CS);
     regs.frame.rflags = u64::from(eflags::IF_FLAG | 0x2);
-    regs.frame.rsp = u64::from(dos_abi::DLL_USER_PF_STACK_TOP);
+    regs.frame.rsp = u64::from(hdr.pf_stack_top);
     regs.frame.ss = u64::from(arch_abi::USER_DS);
     regs.ds = u64::from(arch_abi::USER_DS);
     regs.es = u64::from(arch_abi::USER_DS);

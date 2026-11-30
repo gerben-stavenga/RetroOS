@@ -5,11 +5,12 @@
 static INSTALLED: core::cell::RefCell<Option<::vga::registers::RegisterFile>> =
     const { core::cell::RefCell::new(None) };
 
-const fn user_pf_cfg() -> (u32, u32, u32, u32, u32, u32) {
+fn user_pf_cfg() -> (u32, u32, u32, u32, u32, u32) {
+    let hdr = super::dosabi::dos_dll_header();
     (
         super::mode_transitions::DPMI_HOST_BASE + dos_abi::DLL_USER_PF_ENTRY_OFF,
-        dos_abi::DLL_USER_PF_CTX_ADDR,
-        dos_abi::DLL_USER_PF_STACK_TOP,
+        hdr.user_pf_ctx,
+        hdr.pf_stack_top,
         0xA0000,
         0xB0000,
         (0x0000 << 16) | 0xFFFF,

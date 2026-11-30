@@ -34,14 +34,35 @@ pub const USER_INT_SEL: u16 = ((USER_INT_LDT_IDX as u16) << 3) | 4 | 3;
 pub const HOST_STACK_PM16_SEL: u16 = (8 << 3) | 4 | 3;
 pub const HOST_STACK_PM32_SEL: u16 = (9 << 3) | 4 | 3;
 
-/// Shared 32-bit Ring-3 DOS personality DLL (`RETROOS/DOS.DLL`), mapped RO+X.
+/// Shared 32-bit Ring-3 DOS personality ELF (`RETROOS/DOS.DLL`), mapped RO+X.
 pub const DOS_DLL_BASE: u32 = 0xBF00_0000;
-/// Per-process private RW stack/state for `DOS.DLL` (`0xBF80_0000..0xBF82_DFFF`).
+/// Offset of `DosDllHeader` inside `DOS.DLL`'s RO segment (`0xBF00_0F00`).
+pub const DLL_HEADER_OFF: u32 = 0x0F00;
+pub const DLL_HEADER_MAGIC: u32 = 0x534F_4452; // "RDOS"
+
+/// Linker-populated export table embedded in `DOS.DLL` at `DOS_DLL_BASE + DLL_HEADER_OFF`.
+/// Eliminates hardcoded virtual addresses for stacks and shared kernel↔DLL `.bss` state.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DosDllHeader {
+    pub magic: u32,
+    pub pf_stack_top: u32,
+    pub irq_stack_top: u32,
+    pub main_stack_top: u32,
+    pub main_stack_bottom: u32,
+    pub pm_vectors: u32,
+    pub locked_stack: u32,
+    pub irq_ctx: u32,
+    pub user_pf_ctx: u32,
+    pub event_ring: u32,
+    pub fallback_now: u32,
+    pub sb_hw_present: u32,
+    pub irq_deferred: u32,
+}
+
+/// Per-process private RW state base for legacy fixed slots (`0xBF80_0000..0xBF81_D8FF`).
 pub const DOS_DLL_DATA_BASE: u32 = 0xBF80_0000;
-pub const DOS_DLL_DATA_PAGES: usize = 46;
-/// Main `DOS.DLL` LIFO stack top (`0xBF82_E000`, 32 KiB stack `0xBF82_6000..0xBF82_DFFF`).
-pub const DLL_MAIN_STACK_TOP: u32 = DOS_DLL_DATA_BASE + 0x2E000;
-/// LIFO flat stack pointer slot at `[DOS_DLL_DATA_BASE]` (init `0xBF80_4000`).
+/// LIFO flat stack pointer slot at `[DOS_DLL_DATA_BASE]` (init `main_stack_top`).
 pub const DLL_SP_ADDR: u32 = DOS_DLL_DATA_BASE;
 /// Linear address of `LowMem::cdrom_header` (populated by kernel in `setup_ivt`).
 pub const DLL_CDROM_HEADER_ADDR: u32 = DOS_DLL_DATA_BASE + 0x04;
@@ -292,28 +313,6 @@ pub const DLL_LDT_VALID_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1B400;
 pub const DLL_IRQ_ENTRY_OFF: u32 = 0x0FD0;
 /// Ring-3 direct `#PF` planar VGA handler entry offset in `DOS.DLL` (`0xBF00_0FE0`).
 pub const DLL_USER_PF_ENTRY_OFF: u32 = 0x0FE0;
-/// Ring-0 ↔ Ring-3 direct `#PF` context (`0xBF81_D900..0xBF81_D9FF`).
-pub const DLL_USER_PF_CTX_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1D900;
-/// Dedicated Ring-3 stack top for direct `#PF` handler (`0xBF81_F000`, disjoint from `DLL_SP_ADDR`).
-pub const DLL_USER_PF_STACK_TOP: u32 = DOS_DLL_DATA_BASE + 0x1F000;
-/// Shared PM/RM locked-stack & continuation table (`0xBF81_F800..0xBF81_FD97`, 1432 B).
-pub const DLL_LOCKED_STACK_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1F800;
-/// Ring-0 ↔ Ring-3 IRQ delivery context (`0xBF81_FE00..0xBF81_FFFF`, 512 B).
-pub const DLL_IRQ_CTX_ADDR: u32 = DOS_DLL_DATA_BASE + 0x1FE00;
-/// Ring-3 PC chipset state (`PcChipset`, 4 KiB aligned at `0xBF82_0000..0xBF82_0FFF`).
-pub const DLL_CHIPSET_ADDR: u32 = DOS_DLL_DATA_BASE + 0x20000;
-/// Ring-0 → Ring-3 hardware event ring (`0xBF82_1000..0xBF82_1107`, 264 B).
-pub const DLL_EVENT_RING_ADDR: u32 = DOS_DLL_DATA_BASE + 0x21000;
-/// Fallback monotonic `now_ns` (`u64`) written by Ring 0 when `tsc_ns_mult == 0`
-/// and before entering `op == 3` (`0xBF82_1110..0xBF82_1117`).
-pub const DLL_FALLBACK_NOW_ADDR: u32 = DOS_DLL_DATA_BASE + 0x21110;
-/// Non-zero when a physical Sound Blaster card is present (`u8` at `0xBF82_1118`).
-pub const DLL_SB_HW_PRESENT_ADDR: u32 = DOS_DLL_DATA_BASE + 0x21118;
-/// Non-zero when Ring 0 deferred an IRQ/timer while executing inside `DOS.DLL`
-/// (`u8` at `0xBF82_1119`). Checked by `resume_user_frame` before returning to guest.
-pub const DLL_IRQ_DEFERRED_ADDR: u32 = DOS_DLL_DATA_BASE + 0x21119;
-/// Dedicated Ring-3 stack top for IRQ delivery (`0xBF82_6000`, 16 KiB `0xBF82_2000..0xBF82_5FFF`).
-pub const DLL_IRQ_STACK_TOP: u32 = DOS_DLL_DATA_BASE + 0x26000;
 
 pub const USER_EVENT_RING_CAP: usize = 32;
 pub const USER_EV_KEY: u8 = 1;
@@ -550,10 +549,6 @@ pub struct BurstOp {
 }
 
 
-/// Protected-mode interrupt vector table (`256 * 8 = 2 KiB`) in private
-/// `DOS.DLL` data memory (`0xBF81_F000..0xBF81_F7FF`), isolated from guest
-/// conventional memory (`0x0500..0x0CFF`, where DOS/BIOS/games keep scratch data).
-pub const PM_VECTORS: u32 = DOS_DLL_DATA_BASE + 0x1F000;
 /// Fixed `LowMem` addresses (linear `< 0x1000`, accessed directly in `USER_DS`).
 pub const DPMI_CLIENT_USE32: u32 = 0x0D00;
 pub const DPMI_FORCED_TF: u32 = 0x0D01;

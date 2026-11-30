@@ -11,12 +11,76 @@ use core::arch::naked_asm;
 use arch_abi::eflags;
 use arch_abi::Regs;
 use dos_abi::{
-    DLL_CHIPSET_ADDR, DLL_EVENT_RING_ADDR, DLL_FALLBACK_NOW_ADDR, DLL_IRQ_CTX_ADDR,
-    DLL_LOCKED_STACK_ADDR, DLL_SB_HW_PRESENT_ADDR, DPMI_ACTIVE_FRAME, DPMI_CLIENT_USE32,
-    HOST_STACK_PM16_SEL, HOST_STACK_PM32_SEL, HostContinuation, PM_VECTORS, ROM_SEG, ROM_SEL,
-    ROM_VEC_OFF, SharedLockedStack, StackCursors, USER_EV_HW_IRQ_CLEAR, USER_EV_HW_IRQ_RAISE,
-    USER_EV_KEY, USER_EV_PIC_SYNC, USER_EV_TICK, USER_EV_VIP, UserEventRing,
+    DLL_HEADER_MAGIC, DPMI_ACTIVE_FRAME, DPMI_CLIENT_USE32, DosDllHeader, HOST_STACK_PM16_SEL,
+    HOST_STACK_PM32_SEL, HostContinuation, ROM_SEG, ROM_SEL, ROM_VEC_OFF, SharedLockedStack,
+    StackCursors, USER_EV_HW_IRQ_CLEAR, USER_EV_HW_IRQ_RAISE, USER_EV_KEY, USER_EV_PIC_SYNC,
+    USER_EV_TICK, USER_EV_VIP, UserEventRing,
 };
+
+#[unsafe(no_mangle)]
+pub(crate) static mut PM_VECTORS_DATA: [u8; 256 * 8] = [0; 256 * 8];
+pub(crate) static mut LOCKED_STACK_DATA: SharedLockedStack = SharedLockedStack::new();
+pub(crate) static mut IRQ_CTX_DATA: Regs = Regs::empty();
+pub(crate) static mut USER_PF_CTX_DATA: Regs = Regs::empty();
+pub(crate) static mut EVENT_RING_DATA: UserEventRing = UserEventRing::new();
+pub(crate) static mut FALLBACK_NOW_DATA: u64 = 0;
+pub(crate) static mut SB_HW_PRESENT_DATA: u8 = 0;
+pub(crate) static mut IRQ_DEFERRED_DATA: u8 = 0;
+static mut CHIPSET_DATA: core::mem::MaybeUninit<pc_chipset::PcChipset> =
+    core::mem::MaybeUninit::zeroed();
+
+#[repr(C, align(4096))]
+struct AlignedStack<const N: usize>([u8; N]);
+
+#[unsafe(link_section = ".stack.pf")]
+static mut PF_STACK: AlignedStack<16384> = AlignedStack([0; 16384]);
+#[unsafe(link_section = ".stack.irq")]
+static mut IRQ_STACK: AlignedStack<16384> = AlignedStack([0; 16384]);
+#[unsafe(link_section = ".stack.main")]
+static mut MAIN_STACK: AlignedStack<32768> = AlignedStack([0; 32768]);
+
+#[repr(C)]
+struct DosDllHeaderInit {
+    magic: u32,
+    pf_stack_top: *const u8,
+    irq_stack_top: *const u8,
+    main_stack_top: *const u8,
+    main_stack_bottom: *const u8,
+    pm_vectors: *const u8,
+    locked_stack: *const u8,
+    irq_ctx: *const u8,
+    user_pf_ctx: *const u8,
+    event_ring: *const u8,
+    fallback_now: *const u8,
+    sb_hw_present: *const u8,
+    irq_deferred: *const u8,
+}
+unsafe impl Sync for DosDllHeaderInit {}
+
+const _: () = assert!(core::mem::size_of::<DosDllHeaderInit>() == core::mem::size_of::<DosDllHeader>());
+
+#[unsafe(link_section = ".rodata.header")]
+#[used]
+static DOS_DLL_HEADER: DosDllHeaderInit = DosDllHeaderInit {
+    magic: DLL_HEADER_MAGIC,
+    pf_stack_top: (&raw const PF_STACK).cast::<u8>().wrapping_add(16384),
+    irq_stack_top: (&raw const IRQ_STACK).cast::<u8>().wrapping_add(16384),
+    main_stack_top: (&raw const MAIN_STACK).cast::<u8>().wrapping_add(32768),
+    main_stack_bottom: (&raw const MAIN_STACK).cast::<u8>(),
+    pm_vectors: (&raw const PM_VECTORS_DATA).cast::<u8>(),
+    locked_stack: (&raw const LOCKED_STACK_DATA).cast::<u8>(),
+    irq_ctx: (&raw const IRQ_CTX_DATA).cast::<u8>(),
+    user_pf_ctx: (&raw const USER_PF_CTX_DATA).cast::<u8>(),
+    event_ring: (&raw const EVENT_RING_DATA).cast::<u8>(),
+    fallback_now: (&raw const FALLBACK_NOW_DATA).cast::<u8>(),
+    sb_hw_present: (&raw const SB_HW_PRESENT_DATA).cast::<u8>(),
+    irq_deferred: (&raw const IRQ_DEFERRED_DATA).cast::<u8>(),
+};
+
+#[inline(always)]
+pub(crate) fn pm_vectors_addr() -> u32 {
+    (&raw const PM_VECTORS_DATA) as u32
+}
 
 use crate::{
     flat_read_u8, flat_read_u16, flat_read_u32, flat_write_u8, flat_write_u16, flat_write_u32,
@@ -433,19 +497,19 @@ fn is_ivt_default(vec: u8) -> bool {
     unsafe { flat_read_u16(u32::from(vec) * 4 + 2) == ROM_SEG }
 }
 
-/// Access (and lazily initialize) the Ring-3 `PcChipset` at `DLL_CHIPSET_ADDR`.
+/// Access (and lazily initialize) the Ring-3 `PcChipset` in `.bss`.
 pub(crate) fn chipset_mut(now_ns: u64) -> &'static mut pc_chipset::PcChipset {
-    let chip = unsafe { &mut *(DLL_CHIPSET_ADDR as *mut pc_chipset::PcChipset) };
+    let chip = unsafe { &mut *(&raw mut CHIPSET_DATA).cast::<pc_chipset::PcChipset>() };
     if chip.active == 0 {
-        let sb_hw = unsafe { flat_read_u8(DLL_SB_HW_PRESENT_ADDR) != 0 };
+        let sb_hw = unsafe { core::ptr::read_volatile(&raw const SB_HW_PRESENT_DATA) != 0 };
         *chip = pc_chipset::PcChipset::new_at(now_ns, sb_hw);
     }
     chip
 }
 
 #[inline]
-fn fallback_now_ns() -> u64 {
-    unsafe { core::ptr::read_volatile(DLL_FALLBACK_NOW_ADDR as *const u64) }
+pub(crate) fn fallback_now_ns() -> u64 {
+    unsafe { core::ptr::read_volatile(&raw const FALLBACK_NOW_DATA) }
 }
 
 fn pick_pending_vec(chip: &mut pc_chipset::PcChipset, regs: &mut Regs) -> Option<u8> {
@@ -484,7 +548,7 @@ fn deliver_pm_irq(
     chip: &mut pc_chipset::PcChipset,
     vector: u8,
 ) -> u32 {
-    let pm_addr = PM_VECTORS + u32::from(vector) * 8;
+    let pm_addr = pm_vectors_addr() + u32::from(vector) * 8;
     let off = unsafe { flat_read_u32(pm_addr) };
     let sel = unsafe { flat_read_u16(pm_addr + 4) };
     let default_vector = sel == ROM_SEL && off == u32::from(ROM_VEC_OFF) + u32::from(vector);
@@ -588,7 +652,7 @@ fn poll_event_ring(
     chip: &mut pc_chipset::PcChipset,
     now_ns: u64,
 ) -> u32 {
-    let ring = unsafe { &mut *(DLL_EVENT_RING_ADDR as *mut UserEventRing) };
+    let ring = unsafe { &mut *(&raw mut EVENT_RING_DATA) };
     while let Some((kind, payload)) = ring.pop() {
         match kind {
             USER_EV_KEY => chip.vkbd.push(payload as u8),
@@ -625,8 +689,8 @@ fn poll_event_ring(
 
 extern "C" fn user_irq_dispatch(op: u32, arg: u32) -> ! {
     let now_ns = fallback_now_ns();
-    let ls = unsafe { &mut *(DLL_LOCKED_STACK_ADDR as *mut SharedLockedStack) };
-    let ctx = unsafe { &mut *(DLL_IRQ_CTX_ADDR as *mut Regs) };
+    let ls = unsafe { &mut *(&raw mut LOCKED_STACK_DATA) };
+    let ctx = unsafe { &mut *(&raw mut IRQ_CTX_DATA) };
     let chip = chipset_mut(now_ns);
     let hw_irq_mode = match op {
         0 => deliver_pm_irq(ls, ctx, chip, arg as u8),

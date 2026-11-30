@@ -8,10 +8,12 @@ use arch_abi::interpreter::{self, Access, SegmentView, Segments, Stop};
 use arch_abi::{IoSize, Regs};
 use dos_abi::{
     BURST_MODE_IO, BURST_MODE_PLANAR, BurstCtx, BurstOp, DLL_BURST_BUF_ADDR, DLL_BURST_CTX_ADDR,
-    DLL_BURST_MAX_OPS, DLL_FALLBACK_NOW_ADDR, DLL_IRQ_DEFERRED_ADDR, DLL_USER_PF_CTX_ADDR,
-    DOS_CLOCK_PAGE_BASE, DosClockPage, FAST_FILE_MAP_BASE, LOWMEM_VM86_RESUME_ADDR, ROM_SEL,
-    ROM_VM86_RESUME_OFF, USER_CS, USER_DS, VGA_USER_REGS_BASE, VGA_USER_VRAM_BASE,
+    DLL_BURST_MAX_OPS, DOS_CLOCK_PAGE_BASE, DosClockPage, FAST_FILE_MAP_BASE,
+    LOWMEM_VM86_RESUME_ADDR, ROM_SEL, ROM_VM86_RESUME_OFF, USER_CS, USER_DS, VGA_USER_REGS_BASE,
+    VGA_USER_VRAM_BASE,
 };
+
+use crate::irq::{IRQ_DEFERRED_DATA, USER_PF_CTX_DATA, fallback_now_ns};
 
 use crate::{SYS_SIGRETURN, ldt_read_sel, os_syscall3, os_syscall5};
 
@@ -184,8 +186,6 @@ pub(crate) extern "C" fn dos_burst_run() -> ! {
     }
 }
 
-const PM_RESUME_ADDR: u32 = DLL_USER_PF_CTX_ADDR - 0x40;
-
 #[repr(C)]
 struct PmResumeBlock {
     eip: u32,    // +0x00
@@ -207,6 +207,25 @@ struct PmResumeBlock {
     edi: u32,    // +0x30
     ebp: u32,    // +0x34
 }
+
+#[unsafe(no_mangle)]
+static mut PM_RESUME_BLK: PmResumeBlock = PmResumeBlock {
+    eip: 0, cs: 0, _pad0: 0, esp: 0, ss: 0, _pad1: 0, eflags: 0,
+    es: 0, fs: 0, gs: 0, ds: 0,
+    eax: 0, ebx: 0, ecx: 0, edx: 0, esi: 0, edi: 0, ebp: 0,
+};
+
+static mut IN3DA_POLLS: u32 = 0;
+
+#[repr(C)]
+struct SegCache {
+    seg_valid: u32,
+    seg_vm86: u32,
+    seg_sels: [u16; 6],
+    segments: Segments,
+}
+
+static mut SEG_CACHE: core::mem::MaybeUninit<SegCache> = core::mem::MaybeUninit::zeroed();
 
 #[repr(C)]
 struct Vm86ResumeBlock {
@@ -232,10 +251,10 @@ struct Vm86ResumeBlock {
 /// - PM32/PM16: pure Ring-3 `popfd` + segment restore + `lss` + `jmp far cs:[...]` (0 Ring-0 transitions).
 /// - VM86: jumps to `BIOS.ROM` `rm_resume_vm86` which toggles via `INT 0xDF` (`TOGGLE_VM86_VECTOR`).
 fn resume_user_frame(regs: &Regs) -> ! {
-    if unsafe { core::ptr::read_volatile(DLL_IRQ_DEFERRED_ADDR as *const u8) } != 0 {
+    if unsafe { core::ptr::read_volatile(&raw const IRQ_DEFERRED_DATA) } != 0 {
         unsafe {
-            core::ptr::write_volatile(DLL_IRQ_DEFERRED_ADDR as *mut u8, 0);
-            core::ptr::write(DLL_USER_PF_CTX_ADDR as *mut Regs, *regs);
+            core::ptr::write_volatile(&raw mut IRQ_DEFERRED_DATA, 0);
+            core::ptr::write(&raw mut USER_PF_CTX_DATA, *regs);
         }
         let _ = os_syscall5(SYS_SIGRETURN, 5, 4 << 24, 0, 0, 0);
         loop {
@@ -269,12 +288,12 @@ fn resume_user_frame(regs: &Regs) -> ! {
         };
         unsafe {
             core::ptr::write_volatile(LOWMEM_VM86_RESUME_ADDR as *mut Vm86ResumeBlock, vm);
-            let jmp_ptr = PM_RESUME_ADDR as *mut u32;
-            core::ptr::write_volatile(jmp_ptr, u32::from(ROM_VM86_RESUME_OFF));
-            core::ptr::write_volatile((PM_RESUME_ADDR + 4) as *mut u16, ROM_SEL);
+            let blk = &raw mut PM_RESUME_BLK;
+            core::ptr::write_volatile(blk.cast::<u32>(), u32::from(ROM_VM86_RESUME_OFF));
+            core::ptr::write_volatile(blk.cast::<u8>().add(4).cast::<u16>(), ROM_SEL);
             core::arch::asm!(
                 "jmp fword ptr [{addr}]",
-                addr = in(reg) PM_RESUME_ADDR,
+                addr = in(reg) blk,
                 options(noreturn),
             );
         }
@@ -301,7 +320,8 @@ fn resume_user_frame(regs: &Regs) -> ! {
         ebp: regs.rbp as u32,
     };
     unsafe {
-        core::ptr::write_volatile(PM_RESUME_ADDR as *mut PmResumeBlock, blk);
+        let blk_ptr = &raw mut PM_RESUME_BLK;
+        core::ptr::write_volatile(blk_ptr, blk);
         core::arch::asm!(
             "push dword ptr [eax + 0x10]",
             "popfd",
@@ -315,13 +335,11 @@ fn resume_user_frame(regs: &Regs) -> ! {
             "mov edi, dword ptr [eax + 0x30]",
             "mov ebp, dword ptr [eax + 0x34]",
             "mov ds, word ptr [eax + 0x1A]",
-            "mov eax, dword ptr cs:[{eax_addr}]",
-            "lss esp, fword ptr cs:[{ss_addr}]",
-            "jmp fword ptr cs:[{jmp_addr}]",
-            in("eax") PM_RESUME_ADDR,
-            eax_addr = const PM_RESUME_ADDR + 0x1C,
-            ss_addr = const PM_RESUME_ADDR + 0x08,
-            jmp_addr = const PM_RESUME_ADDR,
+            "mov eax, dword ptr cs:[{blk} + 0x1C]",
+            "lss esp, fword ptr cs:[{blk} + 0x08]",
+            "jmp fword ptr cs:[{blk}]",
+            in("eax") blk_ptr,
+            blk = sym PM_RESUME_BLK,
             options(noreturn),
         );
     }
@@ -375,9 +393,7 @@ fn dos_now_ns() -> Option<u64> {
 
 #[inline(always)]
 fn dos_chipset_now_ns() -> u64 {
-    dos_now_ns().unwrap_or_else(|| unsafe {
-        core::ptr::read_volatile(DLL_FALLBACK_NOW_ADDR as *const u64)
-    })
+    dos_now_ns().unwrap_or_else(fallback_now_ns)
 }
 
 /// Direct Ring-0 → Ring-3 `#PF` / `IN` / `OUT` handler for trapped planar VGA accesses
@@ -387,7 +403,7 @@ fn dos_chipset_now_ns() -> u64 {
 /// Ring 3 (PM32/PM16) or via `INT 0xDF` (VM86).
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn dos_user_pf_run() -> ! {
-    let ctx_ptr = DLL_USER_PF_CTX_ADDR as *mut Regs;
+    let ctx_ptr = &raw mut USER_PF_CTX_DATA;
     let mut regs = unsafe { core::ptr::read(ctx_ptr) };
     let vga_regs = unsafe { &*(VGA_USER_REGS_BASE as *const planar::Registers) };
 
@@ -428,8 +444,7 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
             }
             // Periodically yield 1-in-256 polls to Ring 0 so display_tick and
             // virtual timers never starve even during a CLI vsync spin.
-            const IN3DA_POLLS_ADDR: u32 = DLL_USER_PF_CTX_ADDR - 0x204;
-            let polls = unsafe { &mut *(IN3DA_POLLS_ADDR as *mut u32) };
+            let polls = unsafe { &mut *(&raw mut IN3DA_POLLS) };
             *polls = polls.wrapping_add(1);
             if *polls & 0xFF == 0 {
                 decline_user_frame();
@@ -558,17 +573,7 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     let orig_edi = regs.rdi as u32;
     let orig_esi = regs.rsi as u32;
 
-    #[repr(C)]
-    struct SegCache {
-        seg_valid: u32,
-        seg_vm86: u32,
-        seg_sels: [u16; 6],
-        segments: Segments,
-    }
-    const SEG_CACHE_ADDR: u32 = DLL_USER_PF_CTX_ADDR - 0x200;
-    const _: () = assert!(core::mem::size_of::<SegCache>() <= 0x180);
-
-    let seg_cache = unsafe { &mut *(SEG_CACHE_ADDR as *mut SegCache) };
+    let seg_cache = unsafe { &mut *(&raw mut SEG_CACHE).cast::<SegCache>() };
     let cur_vm86 = u32::from(regs.flags32() & VM_FLAG != 0);
     let cur_sels = [
         regs.es as u16,
@@ -614,7 +619,7 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
 
         #[inline(always)]
         fn irq_pending(&self) -> bool {
-            unsafe { core::ptr::read_volatile(DLL_IRQ_DEFERRED_ADDR as *const u8) != 0 }
+            unsafe { core::ptr::read_volatile(&raw const IRQ_DEFERRED_DATA) != 0 }
         }
 
         #[inline(always)]

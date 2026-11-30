@@ -676,7 +676,7 @@ fn try_enter_burst<A: crate::Core>(
     }
     let gus_base = dos.pc.audio.lock().gus.base;
     let dll_sp = machine.read::<u32>(dos_abi::DLL_SP_ADDR as u64);
-    if dll_sp < dos_abi::DLL_MAIN_STACK_TOP - 0x6000 {
+    if dll_sp < dos::dos_dll_header().main_stack_bottom + 4096 {
         return;
     }
     dos.burst_saved_regs = Some(*regs);
@@ -1112,7 +1112,7 @@ fn handle_event_inner<A: crate::Core>(
                                     core::mem::size_of::<Regs>(),
                                 )
                             };
-                            machine.copy_from(u64::from(dos_abi::DLL_IRQ_CTX_ADDR), bytes);
+                            machine.copy_from(u64::from(dos::dos_dll_header().irq_ctx), bytes);
                             *regs = saved;
                             return thread::KernelAction::Done;
                         }
@@ -1146,7 +1146,7 @@ fn handle_event_inner<A: crate::Core>(
                                     core::mem::size_of::<Regs>(),
                                 )
                             };
-                            machine.copy_from(u64::from(dos_abi::DLL_USER_PF_CTX_ADDR), bytes);
+                            machine.copy_from(u64::from(dos::dos_dll_header().user_pf_ctx), bytes);
                             *regs = saved;
                             return thread::KernelAction::Done;
                         }
@@ -1158,7 +1158,7 @@ fn handle_event_inner<A: crate::Core>(
                                     core::mem::size_of::<Regs>(),
                                 )
                             };
-                            machine.copy_from(u64::from(dos_abi::DLL_USER_PF_CTX_ADDR), bytes);
+                            machine.copy_from(u64::from(dos::dos_dll_header().user_pf_ctx), bytes);
                             *regs = saved;
                             if saved.cr2 >= 0xFFFE_0000 {
                                 let port = (saved.cr2 & 0xFFFF) as u16;
@@ -1308,7 +1308,7 @@ fn handle_event_inner<A: crate::Core>(
         KE::In { port, size } => {
             if machine::is_chipset_port(port) {
                 if crate::kernel::platform::user_tsc_clock().is_none() {
-                    machine.write::<u64>(u64::from(dos_abi::DLL_FALLBACK_NOW_ADDR), machine.now());
+                    machine.write::<u64>(u64::from(dos::dos_dll_header().fallback_now), machine.now());
                 }
                 mode_transitions::enter_user_pf_port(machine, regs, port, size.bytes(), false);
                 return thread::KernelAction::Done;
@@ -1319,7 +1319,7 @@ fn handle_event_inner<A: crate::Core>(
         KE::Out { port, size } => {
             if machine::is_chipset_port(port) {
                 if crate::kernel::platform::user_tsc_clock().is_none() {
-                    machine.write::<u64>(u64::from(dos_abi::DLL_FALLBACK_NOW_ADDR), machine.now());
+                    machine.write::<u64>(u64::from(dos::dos_dll_header().fallback_now), machine.now());
                 }
                 mode_transitions::enter_user_pf_port(machine, regs, port, size.bytes(), true);
                 return thread::KernelAction::Done;
@@ -1751,7 +1751,7 @@ pub(super) fn stage_dos_boot_handoff_raw<A: crate::Core>(
         rip: (dos_abi::DOS_DLL_BASE + dos_abi::DLL_BOOT_ENTRY_OFF) as u64,
         cs: arch_abi::USER_CS as u64,
         rflags: (machine::vm86_entry_flags(u32::from(viopl) << eflags::IOPL_SHIFT) & !eflags::VM_FLAG) as u64,
-        rsp: dos_abi::DLL_MAIN_STACK_TOP as u64,
+        rsp: dos::dos_dll_header().main_stack_top as u64,
         ss: arch_abi::USER_DS as u64,
     };
     regs.set_pvi_policy(viopl == 1);
@@ -2020,7 +2020,7 @@ pub fn audio_service<A: crate::Core>(
 pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs) {
     let now = machine.now();
     if crate::kernel::platform::user_tsc_clock().is_none() {
-        machine.write::<u64>(u64::from(dos_abi::DLL_FALLBACK_NOW_ADDR), now);
+        machine.write::<u64>(u64::from(dos::dos_dll_header().fallback_now), now);
     }
     // Keep timer/keyboard delivery from spending the DSP delay inside an IRQ
     // handler. The short step sequence models time passing in the interrupted
@@ -2053,7 +2053,7 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
         if dos.pc.has_pending_ring_work(now) {
             dos.pc.event_deferred = true;
             if in_dos_dll {
-                machine.write::<u8>(u64::from(dos_abi::DLL_IRQ_DEFERRED_ADDR), 1);
+                machine.write::<u8>(u64::from(dos::dos_dll_header().irq_deferred), 1);
             }
         }
         return;
@@ -2093,7 +2093,7 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
             core::mem::size_of::<dos_abi::UserEventRing>(),
         )
     };
-    machine.copy_from(u64::from(dos_abi::DLL_EVENT_RING_ADDR), ring_bytes);
+    machine.copy_from(u64::from(dos::dos_dll_header().event_ring), ring_bytes);
     while let Some(sc) = dos.pc.pop_key() {
         if !ring.push(dos_abi::USER_EV_KEY, u32::from(sc)) {
             break;
@@ -2117,8 +2117,8 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
             core::mem::size_of::<dos_abi::UserEventRing>(),
         )
     };
-    machine.copy_to(u64::from(dos_abi::DLL_EVENT_RING_ADDR), ring_bytes_out);
-    machine.write::<u64>(u64::from(dos_abi::DLL_FALLBACK_NOW_ADDR), now);
+    machine.copy_to(u64::from(dos::dos_dll_header().event_ring), ring_bytes_out);
+    machine.write::<u64>(u64::from(dos::dos_dll_header().fallback_now), now);
     dos.pc.event_deferred = false;
     mode_transitions::poll_user_event_ring(machine, regs);
 }
