@@ -752,6 +752,9 @@ fn poll_event_ring(
     if !chip.vpic.in_service(1) && chip.vkbd.try_surface(now_ns) {
         chip.vpic.raise(1);
     }
+    if crate::uart::poll_irq() {
+        chip.vpic.raise(4);
+    }
 
     loop {
         let Some(vec) = pick_pending_vec(chip, regs) else {

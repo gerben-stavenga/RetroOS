@@ -665,6 +665,7 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: 
         (0x10u8, dos_abi::ROM_VM86_INT10_OFF),
         (0x11u8, dos_abi::ROM_BIOS_INT11_OFF),
         (0x12u8, dos_abi::ROM_BIOS_INT12_OFF),
+        (0x14u8, dos_abi::ROM_VM86_INT14_OFF),
         (0x16u8, dos_abi::ROM_BIOS_INT16_OFF),
         (0x1Au8, dos_abi::ROM_BIOS_INT1A_OFF),
         (0x1Cu8, ROM_IRET_OFF),

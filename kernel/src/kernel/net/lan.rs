@@ -52,6 +52,7 @@ struct Lan {
     listener: Option<i32>,
     stream: Option<i32>,
     serial_owner: Option<u64>,
+    serial_refs: u32,
     cable_epoch: u64,
     connected: bool,
     retry_at: u64,
@@ -81,6 +82,7 @@ impl Lan {
             listener: None,
             stream: None,
             serial_owner: None,
+            serial_refs: 0,
             cable_epoch: 0,
             connected: false,
             retry_at: 0,
@@ -616,14 +618,24 @@ pub(crate) fn serial_claim() -> Option<u64> {
     }
     lan.sequence = lan.sequence.wrapping_add(1);
     lan.serial_owner = Some(lan.sequence);
+    lan.serial_refs = 1;
     lan.serial_owner
+}
+pub(crate) fn serial_add_ref(owner: u64) {
+    let mut lan = LAN.lock();
+    if lan.serial_owner == Some(owner) {
+        lan.serial_refs = lan.serial_refs.saturating_add(1);
+    }
 }
 pub(crate) fn serial_release(owner: u64) {
     let mut lan = LAN.lock();
     if lan.serial_owner == Some(owner) {
-        lan.serial_owner = None;
-        lan.rx.clear();
-        lan.tx.clear();
+        lan.serial_refs = lan.serial_refs.saturating_sub(1);
+        if lan.serial_refs == 0 {
+            lan.serial_owner = None;
+            lan.rx.clear();
+            lan.tx.clear();
+        }
     }
 }
 pub(crate) fn serial_receive(owner: u64) -> Option<u8> {
@@ -646,6 +658,9 @@ pub(crate) fn serial_epoch() -> u64 {
 }
 pub(crate) fn serial_connected() -> bool {
     LAN.lock().connected
+}
+pub(crate) fn serial_has_rx() -> bool {
+    !LAN.lock().rx.is_empty()
 }
 
 impl Lan {

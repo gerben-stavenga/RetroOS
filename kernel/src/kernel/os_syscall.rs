@@ -83,6 +83,19 @@ fn lan_session<A: crate::Core>(
         })
 }
 
+fn serial_handle<A: crate::Core>(
+    kt: &thread::KernelThread<A>,
+    fd: i32,
+) -> Option<(u64, u64)> {
+    usize::try_from(fd)
+        .ok()
+        .and_then(|i| kt.fds.get(i))
+        .and_then(|k| match *k {
+            thread::FdKind::Serial { owner, epoch } => Some((owner, epoch)),
+            _ => None,
+        })
+}
+
 fn is_vfs_fd<A: crate::Core>(kt: &thread::KernelThread<A>, fd: i32) -> bool {
     usize::try_from(fd)
         .ok()
@@ -141,6 +154,27 @@ pub fn dispatch<A: crate::Core>(
                 } else {
                     0
                 }
+            } else if let Some((owner, epoch)) = serial_handle(kt, fd) {
+                if !crate::kernel::net::lan::serial_connected()
+                    || crate::kernel::net::lan::serial_epoch() != epoch
+                {
+                    ENODEV
+                } else {
+                    let want = (a3 as usize).min(64);
+                    let mut buf = [0u8; 64];
+                    let mut got = 0usize;
+                    while got < want {
+                        let Some(b) = crate::kernel::net::lan::serial_receive(owner) else {
+                            break;
+                        };
+                        buf[got] = b;
+                        got += 1;
+                    }
+                    if got > 0 {
+                        machine.copy_to(a2 as u64, &buf[..got]);
+                    }
+                    got as i32
+                }
             } else if !is_vfs_fd(kt, fd) {
                 ENODEV
             } else {
@@ -195,6 +229,26 @@ pub fn dispatch<A: crate::Core>(
                     } else {
                         -5 // EIO
                     }
+                }
+            } else if let Some((owner, epoch)) = serial_handle(kt, fd) {
+                if !crate::kernel::net::lan::serial_connected()
+                    || crate::kernel::net::lan::serial_epoch() != epoch
+                {
+                    ENODEV
+                } else {
+                    let want = (a3 as usize).min(64);
+                    let mut buf = [0u8; 64];
+                    if want > 0 {
+                        machine.copy_from(a2 as u64, &mut buf[..want]);
+                    }
+                    let mut sent = 0usize;
+                    while sent < want {
+                        if !crate::kernel::net::lan::serial_send(owner, buf[sent]) {
+                            break;
+                        }
+                        sent += 1;
+                    }
+                    sent as i32
                 }
             } else if is_console {
                 let mut src = a2 as u64;
@@ -253,6 +307,28 @@ pub fn dispatch<A: crate::Core>(
                             } else {
                                 crate::kernel::net::lan::detach(session);
                                 EMFILE
+                            }
+                        } else {
+                            ENODEV
+                        };
+                        regs.rax = (res as u32) as u64;
+                        return thread::KernelAction::Done;
+                    }
+                    if path == b"/dev/serial" {
+                        let res = if crate::kernel::net::lan::serial_connected() {
+                            if let Some(owner) = crate::kernel::net::lan::serial_claim() {
+                                if let Some(slot) = (3..thread::MAX_DOS_FDS).find(|&i| kt.fds[i].is_none()) {
+                                    kt.fds[slot] = thread::FdKind::Serial {
+                                        owner,
+                                        epoch: crate::kernel::net::lan::serial_epoch(),
+                                    };
+                                    slot as i32
+                                } else {
+                                    crate::kernel::net::lan::serial_release(owner);
+                                    EMFILE
+                                }
+                            } else {
+                                ENODEV
                             }
                         } else {
                             ENODEV
@@ -551,7 +627,10 @@ pub fn dispatch<A: crate::Core>(
         SYS_CLOSE => {
             let fd = a1 as usize;
             if fd < thread::MAX_DOS_FDS
-                && (matches!(kt.fds[fd], thread::FdKind::Vfs(_) | thread::FdKind::Lan(_))
+                && (matches!(
+                    kt.fds[fd],
+                    thread::FdKind::Vfs(_) | thread::FdKind::Lan(_) | thread::FdKind::Serial { .. }
+                )
                     || kt.fds[fd] == thread::FdKind::ConsoleOut)
             {
                 kt.close_fd(fd);

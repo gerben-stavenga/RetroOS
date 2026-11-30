@@ -86,6 +86,7 @@ impl FdKind {
             FdKind::PipeWrite(idx) => crate::kernel::kpipe::add_writer(idx),
             FdKind::Socket(h) => crate::kernel::net::add_ref(h),
             FdKind::Lan(s) => crate::kernel::net::lan::add_ref(s),
+            FdKind::Serial { owner, .. } => crate::kernel::net::lan::serial_add_ref(owner),
             FdKind::Dir { handle, .. } => crate::kernel::vfs::add_dir_ref(handle),
             FdKind::ConsoleOut | FdKind::None => {}
         }
@@ -106,6 +107,9 @@ impl FdKind {
             }
             FdKind::Lan(s) => {
                 crate::kernel::net::lan::detach(s);
+            }
+            FdKind::Serial { owner, .. } => {
+                crate::kernel::net::lan::serial_release(owner);
             }
             FdKind::Dir { handle, .. } => {
                 crate::kernel::vfs::close_dir_handle(handle);
@@ -164,6 +168,8 @@ pub enum FdKind {
     Socket(i32),
     /// Attached OSD LAN datagram session (`/dev/lan`).
     Lan(crate::kernel::net::lan::Session),
+    /// Attached OSD null-modem serial cable (`/dev/serial`).
+    Serial { owner: u64, epoch: u64 },
 }
 
 impl FdKind {
@@ -528,9 +534,6 @@ impl<A: crate::Core> Personality<A> {
                 // probe and expects the completion back-to-back; a 1 ms
                 // floor loses it — 35e3b27, regressed once by a full
                 // early-out here).
-                if dt_ns != 0 {
-                    crate::kernel::dos::advance_timers(dos, now_ns);
-                }
                 crate::kernel::dos::audio_service(
                     machine, dos, now_ns, dt_ns, audio_pushed);
             }
@@ -580,7 +583,7 @@ impl<A: crate::Core> Personality<A> {
     #[inline(never)]
     pub(crate) fn advance_background_timers(&mut self, now: u64) {
         match self {
-            Self::Dos(dos) => crate::kernel::dos::advance_timers(dos, now),
+            Self::Dos(_) => {}
             Self::Os2(os2) => os2.advance_timers(now),
             Self::Linux(linux) => linux.expire_alarm(now),
             Self::Windows(_) => {},

@@ -57,6 +57,7 @@ EXPORTED_SYMS = [
     ("ROM_CB_RET_16_OFF", "u32", "rm_cb_ret_16"),
     ("ROM_VM86_INT10_OFF", "u16", "rm_vm86_int10"),
     ("ROM_BOOT_ENTER_16_OFF", "u32", "rm_boot_enter_16"),
+    ("ROM_VM86_INT14_OFF", "u16", "rm_vm86_int14"),
     ("ROM_VM86_INT7A_OFF", "u16", "rm_vm86_int7a"),
     ("ROM_VM86_IPX_FAR_OFF", "u16", "rm_vm86_ipx_far"),
     ("ROM_IPX_ESR_IRET_OFF", "u16", "rm_ipx_esr_iret"),

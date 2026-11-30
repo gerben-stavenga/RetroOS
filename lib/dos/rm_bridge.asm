@@ -25,7 +25,7 @@ PUBLIC rm_retf16, rm_toggle_vm86, rm_raw_pm_to_rm, rm_raw_rm_to_pm
 PUBLIC rm_call_16, rm_vm86_int25_26, rm_vm86_int29, rm_vm86_dpmi_enter
 PUBLIC rm_vm86_xms, rm_vm86_int67, rm_vm86_int21, rm_vm86_int2f
 PUBLIC rm_from_dll_16, rm_cb_base, rm_cb_ret_16, rm_vm86_int10
-PUBLIC rm_boot_enter_16, rm_vm86_int7a, rm_vm86_ipx_far
+PUBLIC rm_boot_enter_16, rm_vm86_int14, rm_vm86_int7a, rm_vm86_ipx_far
 PUBLIC rm_ipx_esr_iret, rm_ipx_esr_retf, rm_vm86_int08
 PUBLIC rm_resume_vm86, rm_resume_vm86_end, rm_eoi_master, rm_eoi_slave
 
@@ -470,6 +470,11 @@ rm_boot_enter_16:
     xor di, di
     xor bp, bp
     iret
+
+; ── Ring-3 BIOS COM1 (INT 14h) ──────────────────────────────────────────────
+rm_vm86_int14:
+    db  66h, 6Ah, 14h      ; push dword 14h (INT 14h)
+    jmp rm_to_dll_16
 
 ; ── Ring-3 IPX entry points & real-mode ESR trampoline ───────────────────────
 rm_vm86_int7a:

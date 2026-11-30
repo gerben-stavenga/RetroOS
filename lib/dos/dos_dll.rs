@@ -23,6 +23,7 @@ mod ipx;
 mod irq;
 mod lfn;
 mod loader;
+mod uart;
 
 use core::arch::{asm, naked_asm};
 use crate::irq::{dos_data, exc_ctx_addr};
@@ -3469,6 +3470,15 @@ fn handle_int33(
 #[unsafe(no_mangle)]
 extern "C" fn dos_vm86_dispatch(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32) -> u32 {
     let vec = (frame.vector & 0xFF) as u8;
+    if vec == 0x14 {
+        let mut eax = frame.eax;
+        if uart::int14(&mut eax, frame.edx) {
+            let now_ns = crate::irq::fallback_now_ns();
+            crate::irq::chipset_mut(now_ns).vpic.raise(4);
+        }
+        frame.eax = eax;
+        return 0;
+    }
     if vec == 0xFB {
         // Periodic timer-tick IPX poll (`rm_vm86_int08` when IPX is active).
         ipx::timer_poll();

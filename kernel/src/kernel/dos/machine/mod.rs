@@ -151,7 +151,6 @@ pub(super) mod vvoodoo;
 // ============================================================================
 // PcMachine — per-thread machine state
 // ============================================================================
-pub(super) mod vuart;
 pub(super) mod vdma;
 pub(super) use vdma::*;
 pub(super) mod vsb;
@@ -195,7 +194,7 @@ pub(super) fn parse_uint(s: &[u8], radix: u32) -> Option<u32> {
 /// DOS-specific state (PSP, DTA, heap/free segment, XMS/EMS, FindFirst model,
 /// exec-parent chain) lives directly on `thread::DosState`, not here.
 /// Lightweight kernel-side IRQ line latch synced to Ring-3 `PcChipset::vpic`
-/// via `UserEventRing`. Keeps kernel-owned devices (`vsb`, `vgus`, `uart`)
+/// via `UserEventRing`. Keeps kernel-owned devices (`vsb`, `vgus`)
 /// decoupled from `pc_chipset`.
 #[derive(Clone, Copy, Default)]
 pub struct IrqLines {
@@ -270,7 +269,6 @@ pub struct PcMachine {
     pub key_queue: [u8; 32],
     pub key_head: u8,
     pub key_tail: u8,
-    pub uart: vuart::Uart,
     pub mouse: MouseState,
     pub e0_pending: bool,
     pub vga: DosVideo,
@@ -321,6 +319,7 @@ impl PcMachine {
             || self.has_keys()
             || self.irq_lines.has_changes()
             || self.irq_pending
+            || crate::kernel::net::lan::serial_has_rx()
     }
 }
 
@@ -568,7 +567,6 @@ impl PcMachine {
             key_queue: [0; 32],
             key_head: 0,
             key_tail: 0,
-            uart: vuart::Uart::new(),
             mouse: MouseState::new(),
             e0_pending: false,
             vga,
@@ -617,7 +615,6 @@ fn emulated_mpu(pc: &PcMachine, p: u16) -> bool {
 
 pub fn emulate_inb<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, port: u16) -> u8 {
     match port {
-        0x3f8..=0x3ff => { let value = pc.uart.read(port - 0x3f8); if pc.uart.poll_irq() { pc.irq_lines.raise(4); } value },
         // VGA Input Status Register 1: bit 3 (vertical retrace) and bit 0
         // (blanking). An EMULATED card has no raster, so the value is
         // synthesized from the same phase clock that schedules whole-shadow
@@ -702,7 +699,6 @@ pub fn emulate_inb<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, port: u1
 /// Emulate OUT to a port.
 pub fn emulate_outb<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, _regs: &mut Regs, port: u16, val: u8) {
     match port {
-        0x3f8..=0x3ff => { pc.uart.write(port - 0x3f8, val); if pc.uart.poll_irq() { pc.irq_lines.raise(4); } },
         // VGA ports — pass through to hardware (tracking the AC flip-flop +
         // index, which hardware can't read back), or the emulated register
         // file when no card is present (it has its own per-thread flip-flop).
@@ -966,13 +962,6 @@ fn dec_rep_count(regs: &mut Regs, addr32: bool) {
 // ============================================================================
 // IRQ delivery — buffer hardware events, drain into the virtual PIC
 // ============================================================================
-
-/// Poll kernel-owned peripheral timers (UART IRQ4); PIT/RTC run in `DOS.DLL`.
-pub fn advance_timers(pc: &mut PcMachine) {
-    if pc.uart.poll_irq() {
-        pc.irq_lines.raise(4);
-    }
-}
 
 /// The nominal canonical mix rate is deliberately *not* borrowed from
 /// whichever device happens to be loudest: a DOS game commonly plays 11 kHz

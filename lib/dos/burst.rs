@@ -402,6 +402,41 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     // Fast Ring-3 IN reflection (`regs.cr2 = 0xFFFE_0000 | port`, `regs.err_code = size`).
     if regs.cr2 >= 0xFFFE_0000 && regs.cr2 < 0xFFFF_0000 {
         let port = (regs.cr2 & 0xFFFF) as u16;
+        if (0x3F8..=0x3FF).contains(&port) {
+            let val = match regs.err_code {
+                1 => u64::from(crate::uart::read(port - 0x3F8)),
+                2 => {
+                    let lo = u64::from(crate::uart::read(port - 0x3F8));
+                    let hi = u64::from(crate::uart::read(port.wrapping_add(1).wrapping_sub(0x3F8)));
+                    lo | (hi << 8)
+                }
+                _ => decline_user_frame(),
+            };
+            let mask = if regs.err_code == 2 { 0xFFFFu64 } else { 0xFFu64 };
+            regs.rax = (regs.rax & !mask) | val;
+            if crate::uart::poll_irq() {
+                let now_ns = dos_chipset_now_ns();
+                let chipset = crate::irq::chipset_mut(now_ns);
+                chipset.vpic.raise(4);
+                let dl = chipset.next_deadline_ns();
+                chipset.set_armed_deadline_ns(dl);
+                let status = (u32::from(chipset.vpic.peek().is_some()) << 16)
+                    | u32::from(chipset.vpic.irr_mask());
+                unsafe { core::ptr::write(ctx_ptr, regs) };
+                let _ = os_syscall5(
+                    SYS_SIGRETURN,
+                    5,
+                    0, // SyncIrq
+                    dl as u32,
+                    (dl >> 32) as u32,
+                    status,
+                );
+                loop {
+                    unsafe { core::arch::asm!("ud2", options(noreturn)) };
+                }
+            }
+            resume_user_frame(&regs);
+        }
         if !(0x3C0..=0x3DF).contains(&port) {
             let now_ns = dos_chipset_now_ns();
             let chipset = crate::irq::chipset_mut(now_ns);
@@ -484,6 +519,38 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     let mut handled_out = false;
     if regs.cr2 >= 0xFFFF_0000 {
         let port = (regs.cr2 & 0xFFFF) as u16;
+        if (0x3F8..=0x3FF).contains(&port) {
+            match regs.err_code {
+                1 => crate::uart::write(port - 0x3F8, regs.rax as u8),
+                2 => {
+                    crate::uart::write(port - 0x3F8, regs.rax as u8);
+                    crate::uart::write(port.wrapping_add(1).wrapping_sub(0x3F8), (regs.rax >> 8) as u8);
+                }
+                _ => decline_user_frame(),
+            }
+            if crate::uart::poll_irq() {
+                let now_ns = dos_chipset_now_ns();
+                let chipset = crate::irq::chipset_mut(now_ns);
+                chipset.vpic.raise(4);
+                let dl = chipset.next_deadline_ns();
+                chipset.set_armed_deadline_ns(dl);
+                let status = (u32::from(chipset.vpic.peek().is_some()) << 16)
+                    | u32::from(chipset.vpic.irr_mask());
+                unsafe { core::ptr::write(ctx_ptr, regs) };
+                let _ = os_syscall5(
+                    SYS_SIGRETURN,
+                    5,
+                    0, // SyncIrq
+                    dl as u32,
+                    (dl >> 32) as u32,
+                    status,
+                );
+                loop {
+                    unsafe { core::arch::asm!("ud2", options(noreturn)) };
+                }
+            }
+            resume_user_frame(&regs);
+        }
         if !(0x3C0..=0x3DF).contains(&port) {
             if regs.err_code != 1 {
                 decline_user_frame();

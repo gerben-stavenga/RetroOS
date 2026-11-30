@@ -194,7 +194,6 @@ mod clock;
 pub(crate) use clock::win16_int1a;
 pub(super) mod keyboard;
 mod system;
-mod serial;
 pub(super) mod vbe;
 pub(super) mod video;
 
@@ -301,7 +300,6 @@ pub(super) fn dispatch<A: crate::Core>(
 
     match int_num {
         0x10 => video::int10(machine, bios_display, dos, regs),
-        0x14 => serial::int14(dos, regs),
         0x15 => system::int15(machine, regs),
         0x16 => {
             if keyboard::int16(machine, regs, ip) == keyboard::Parked::Yes {

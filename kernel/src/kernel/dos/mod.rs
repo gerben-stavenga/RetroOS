@@ -2024,12 +2024,6 @@ pub fn queue_irq<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>,
     machine::queue_irq(machine, &mut dos.pc, regs, irq);
 }
 
-/// Advance the virtual PIT/RTC to `now_ns` and raise IRQ0/IRQ8 when periods
-/// elapsed. The physical IRQ0 wakeup supplies cadence, not elapsed units.
-pub fn advance_timers<A: crate::Core>(dos: &mut thread::DosState<A>, _now_ns: u64) {
-    machine::advance_timers(&mut dos.pc);
-}
-
 /// Pump a fullscreen DOS video device. Native VGA scans itself out; an
 /// emulated fullscreen VGA actively renders into the display it owns.
 pub fn pump_fullscreen<A: crate::Core>(
