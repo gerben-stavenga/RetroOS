@@ -1,46 +1,62 @@
 //! Planar handler lifetime follows the active DOS device, not execute calls.
 #![forbid(unsafe_code)]
 
-#[thread_local]
-static INSTALLED: core::cell::RefCell<Option<::vga::registers::RegisterFile>> =
-    const { core::cell::RefCell::new(None) };
+enum Installed {
+    None,
+    PortsOnly,
+    Planar(::vga::registers::RegisterFile),
+}
 
-fn user_pf_cfg() -> (u32, u32, u32, u32, u32, u32) {
+#[thread_local]
+static INSTALLED: core::cell::RefCell<Installed> =
+    const { core::cell::RefCell::new(Installed::None) };
+
+fn user_pf_cfg(range_start: u32, range_end: u32) -> (u32, u32, u32, u32, u32, u32) {
     let hdr = super::dosabi::dos_dll_header();
     (
         dos_abi::DOS_DLL_BASE + dos_abi::DLL_USER_PF_ENTRY_OFF,
         hdr.user_pf_ctx,
         hdr.pf_stack_top,
-        0xA0000,
-        0xB0000,
+        range_start,
+        range_end,
         (0x0000 << 16) | 0xFFFF,
     )
 }
 
 pub fn install<A: crate::Core>(machine: &mut A, video: &crate::kernel::bios_display::DosVideo) {
-    let state = video.emulated().map(|vga| &vga.planar);
+    let state = video
+        .emulated()
+        .map(|vga| &vga.planar)
+        .filter(|_| super::machine::vga::live_planes().is_some());
     // Display handoffs may keep the same device. They do not reinstall it.
-    if INSTALLED.borrow().as_ref().zip(state).is_some_and(|(old, new)| old.same_device(new)) { return; }
+    match (&*INSTALLED.borrow(), state) {
+        (Installed::Planar(old), Some(new)) if old.same_device(new) => return,
+        (Installed::PortsOnly, None) => return,
+        _ => {}
+    }
     uninstall(machine);
-    if let Some(state) = state
-        && super::machine::vga::live_planes().is_some()
-    {
+    if let Some(state) = state {
         state.profile_enabled.set(crate::kernel::startup::profile_enabled() as u8);
-        machine.set_user_pf_handler(Some(user_pf_cfg()));
-        *INSTALLED.borrow_mut() = Some(state.share());
+        machine.set_user_pf_handler(Some(user_pf_cfg(0xA0000, 0xB0000)));
+        *INSTALLED.borrow_mut() = Installed::Planar(state.share());
+    } else {
+        // Native/passthrough VGA or no emulated planes: still reflect trapped
+        // chipset IN/OUT (PIT, PIC, kbd, speaker, CMOS) straight into DOS.DLL.
+        machine.set_user_pf_handler(Some(user_pf_cfg(0, 0)));
+        *INSTALLED.borrow_mut() = Installed::PortsOnly;
     }
 }
 pub fn uninstall<A: crate::Core>(machine: &mut A) {
     let mut installed = INSTALLED.borrow_mut();
-    if installed.is_some() {
+    if !matches!(*installed, Installed::None) {
         machine.set_user_pf_handler(None);
-        *installed = None;
+        *installed = Installed::None;
     }
 }
 /// Read already-published counters; no arch call and no handler changes.
 pub fn collect() -> u64 {
     let installed = INSTALLED.borrow();
-    let Some(state) = installed.as_ref() else { return 0 };
+    let Installed::Planar(state) = &*installed else { return 0 };
     let report = state.profile.take();
     state.profile_enabled.set(crate::kernel::startup::profile_enabled() as u8);
     if crate::kernel::startup::profile_enabled() {

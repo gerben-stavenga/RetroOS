@@ -395,7 +395,6 @@ fn dos_chipset_now_ns() -> u64 {
 pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     let ctx_ptr = &raw mut USER_PF_CTX_DATA;
     let mut regs = unsafe { core::ptr::read(ctx_ptr) };
-    let vga_regs = unsafe { &*(VGA_USER_REGS_BASE as *const planar::Registers) };
 
     // Fast Ring-3 IN reflection (`regs.cr2 = 0xFFFE_0000 | port`, `regs.err_code = size`).
     if regs.cr2 >= 0xFFFE_0000 && regs.cr2 < 0xFFFF_0000 {
@@ -428,6 +427,7 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
                 _ => decline_user_frame(),
             }
         }
+        let vga_regs = unsafe { &*(VGA_USER_REGS_BASE as *const planar::Registers) };
         if port == 0x3DA && regs.err_code == 1 {
             if vga_regs.enabled.get() == 0 {
                 decline_user_frame();
@@ -526,6 +526,7 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
             2 => true,
             _ => decline_user_frame(),
         };
+        let vga_regs = unsafe { &*(VGA_USER_REGS_BASE as *const planar::Registers) };
         if !vga_regs.vga_out(port, regs.rax as u16, word) {
             let Some((old_ap, new_ap, trans)) =
                 vga_regs.port_write_full(port, regs.rax as u16, word)
@@ -563,6 +564,7 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     let orig_edi = regs.rdi as u32;
     let orig_esi = regs.rsi as u32;
 
+    let vga_regs = unsafe { &*(VGA_USER_REGS_BASE as *const planar::Registers) };
     let segments = build_segments(&regs);
     let planes = planar::Memory::from_bytes(unsafe {
         core::slice::from_raw_parts(
