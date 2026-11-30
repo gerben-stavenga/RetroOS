@@ -29,9 +29,6 @@ use crate::kernel::bios_display::DosVideo;
 /// PM gate (`virtual_if_stepping`). Non-conforming clients that re-enable IF via
 /// POPF/IRET (DOOM/DOOM2/HEXEN, marked in RETROOS.INI [launch]) are launched at IOPL=3 so
 /// the monitor steps those re-enables. VM86 is unaffected (the gate is PM-only).
-pub const IOPL_DEFAULT: u32 = 1 << eflags::IOPL_SHIFT;
-
-
 /// HMA spans 16 pages (64KB) starting at page 0x100. Permanently aliased over
 /// page 0 (A20 always wrapped) — see `Machine::new`.
 const HMA_PAGE: usize = 0x100;

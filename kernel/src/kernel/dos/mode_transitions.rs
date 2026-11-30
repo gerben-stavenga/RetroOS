@@ -140,13 +140,6 @@ fn fresh_rm_stack() -> (u16, u32) {
     (dos::rm_stack_seg(), rm_stack_top() as u32)
 }
 
-fn push_continuation<A: crate::Core>(machine: &mut A, regs: &Regs) {
-    let mut ls = read_locked_stack(machine);
-    let save = capture_continuation(regs, ls.stacks);
-    ls.push(save);
-    write_locked_stack(machine, &ls);
-}
-
 pub(super) fn pop_continuation<A: crate::Core>(machine: &mut A) -> HostContinuation {
     let mut ls = read_locked_stack(machine);
     let c = ls.pop();
@@ -391,10 +384,6 @@ pub(super) struct IfEvt {
 }
 pub(super) const IF_SWITCH_PM: u8 = 1;
 pub(super) const IF_REFLECT_RM: u8 = 2; // reflect_int_to_real_mode (clears IF)
-pub(super) const IF_RESUME_CONTINUATION: u8 = 3;    // resume_continuation_from_stub (pops HostContinuation)
-pub(super) const IF_PM_IRQ_NESTED_DEF: u8 = 4; // deliver_pm_irq nested, default vector
-pub(super) const IF_PM_IRQ_NESTED: u8 = 5;     // deliver_pm_irq nested, hooked vector
-pub(super) const IF_PM_IRQ_FIRST: u8 = 6;      // deliver_pm_irq first-entry/toggle
 
 const IF_RING_LEN: usize = 128;
 static IF_RING: spin::Mutex<([IfEvt; IF_RING_LEN], usize)> = spin::Mutex::new(([IfEvt {
@@ -458,86 +447,34 @@ pub(super) fn reflect_chained_default_int<A: crate::Core>(
     reflect_int_to_real_mode(machine, dos, regs, vector)
 }
 
-pub(super) fn deliver_pm_irq<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs, vector: u8) {
+/// Enter `DOS.DLL`'s Ring-3 IRQ delivery / continuation-unwind handler (`DLL_IRQ_ENTRY_OFF`).
+fn enter_user_irq<A: crate::Core>(machine: &mut A, regs: &mut Regs, op: u32, arg: u32) {
+    let bytes = unsafe {
+        core::slice::from_raw_parts(
+            (regs as *const Regs).cast::<u8>(),
+            core::mem::size_of::<Regs>(),
+        )
+    };
+    machine.copy_to(u64::from(dos_abi::DLL_IRQ_CTX_ADDR), bytes);
+    *regs = Regs::empty();
+    regs.frame.rip = u64::from(dos_abi::DOS_DLL_BASE + dos_abi::DLL_IRQ_ENTRY_OFF);
+    regs.frame.cs = u64::from(arch_abi::USER_CS);
+    regs.frame.rflags = u64::from(eflags::IF_FLAG | 0x2);
+    regs.frame.rsp = u64::from(dos_abi::DLL_IRQ_STACK_TOP);
+    regs.frame.ss = u64::from(arch_abi::USER_DS);
+    regs.ds = u64::from(arch_abi::USER_DS);
+    regs.es = u64::from(arch_abi::USER_DS);
+    regs.fs = u64::from(arch_abi::USER_DS);
+    regs.gs = u64::from(arch_abi::USER_DS);
+    regs.rcx = u64::from(op);
+    regs.rdx = u64::from(arg);
+}
+
+pub(super) fn deliver_pm_irq<A: crate::Core>(machine: &mut A, _dos: &mut thread::DosState<A>, regs: &mut Regs, vector: u8) {
     let (sel, off) = dos::read_pm_vector(machine, vector);
     *LAST_IRQ.lock() = (vector, sel, off, regs.code_seg(), regs.ip32(),
                         regs.stack_seg(), regs.sp32());
-    let default_vector = dos::is_default_pm_vector(vector, sel, off);
-    let handler_use32 = dos.dpmi.as_ref().is_some_and(|d| d.client_use32);
-
-    // Reuse live SS:SP only while a PM host entry is already active. A
-    // host-mediated RM call/callback alone does not activate the PM stack.
-    let in_pm = regs.mode() != crate::UserMode::VM86;
-    let ls_pm_active = read_locked_stack(machine).stacks.pm_active != 0;
-    let nested_on_pm = in_pm && ls_pm_active;
-    let pre_vif = vif(regs);
-    let delivery_tag = if nested_on_pm && default_vector { IF_PM_IRQ_NESTED_DEF }
-                       else if nested_on_pm { IF_PM_IRQ_NESTED }
-                       else { IF_PM_IRQ_FIRST };
-    let interrupted_segs = (regs.ds, regs.es, regs.fs, regs.gs);
-    if nested_on_pm {
-        // A handler may have switched SS:ESP; grow its live stack and unwind
-        // this IRQ through a continuation, including for unhooked vectors.
-        push_continuation(machine, regs);
-        regs.set_user_tf(false);
-        regs.project_tf();
-    } else {
-        let cursor = if !in_pm && ls_pm_active {
-            let fp = machine.read::<u16>(dos_abi::DPMI_ACTIVE_FRAME as u64);
-            if fp != 0 {
-                let saved_ss = machine.read::<u16>(fp as u64 + 0x40);
-                let saved_esp = machine.read::<u32>(fp as u64 + 0x44);
-                (saved_ss != 0).then_some((saved_ss, saved_esp))
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        enter_pm_at(machine, dos, regs, cursor);
-        regs.ds = 0;
-        regs.es = 0;
-        regs.fs = 0;
-        regs.gs = 0;
-    }
-    let stub_eip = dos::ControlSlot::ResumeContinuation.offset() as u32;
-    push_iret_frame(machine, &dos.ldt[..], regs, handler_use32,
-        stub_eip, ROM_SEL, machine::guest_flags(regs));
-
-    if default_vector {
-        // PoP timer ISR at 0F11:B110 — `inc word [DS:0x2C]` against its own
-        // DGROUP — assumes DS=interrupted-program's data segment, matching
-        // real-mode CPU semantics. Reflect to RM with client's pre-IRQ segs
-        // restored from HC1 so the ISR finds the expected paragraph instead
-        // of phys 0x2C in the BIOS IVT.
-        let (stub_sel, stub_off) = synthetic_host_iret_target();
-        regs.frame.cs = stub_sel as u64;
-        regs.frame.rip = stub_off as u64;
-        reflect_int_to_real_mode(machine, dos, regs, vector);
-        // RM interrupt handlers inherit the interrupted program's segments.
-        // The continuation is host-only, so preserve these explicitly rather
-        // than finding an internal record through the guest stack.
-        (regs.ds, regs.es, regs.fs, regs.gs) = interrupted_segs;
-        if_record(delivery_tag, regs, pre_vif, vif(regs), Some((vector as u16, 0)));
-        return;
-    }
-
-    // PM HW-IRQ handler entry: clear VM and the guest's virtual IF (VIF — handlers
-    // enter with interrupts disabled, textbook INT semantics). Guest TF was
-    // cleared through its shadow above. The real
-    // IF (bit 9) is the host's, forced =1 at the arch exit.
-    regs.frame.rflags &= !((eflags::VM_FLAG | eflags::VIF_FLAG | eflags::TF_FLAG) as u64);
-    // ...and drop the *virtual* IOPL to the spec-strict level for the handler
-    // body, so `virtual_if_stepping` is off inside it and the handler runs at
-    // hardware speed instead of one #DB per instruction.
-    //
-    // Every hooked handler returns through SLOT_RESUME_CONTINUATION; its host
-    // continuation restores the flags from that nesting level.
-    regs.frame.rflags = (regs.frame.rflags & !(eflags::IOPL_MASK as u64))
-        | machine::IOPL_DEFAULT as u64;
-    regs.frame.cs  = sel as u64;
-    regs.frame.rip = off as u64;
-    if_record(delivery_tag, regs, pre_vif, vif(regs), Some((vector as u16, 0)));
+    enter_user_irq(machine, regs, 0, u32::from(vector));
 }
 
 /// Push an IRET frame on the stack addressed by `regs.ss:regs.sp`, updating
@@ -771,46 +708,11 @@ pub(super) fn reflect_int_to_real_mode<A: crate::Core>(machine: &mut A,
 ///
 /// A synthetic host IRET target asks this function to consume a planted
 /// interrupt frame after restoring the continuation.
-pub(super) fn resume_continuation_from_stub<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs) {
-    let resume_if_in = vif(regs);
-    let ls_before = read_locked_stack(machine);
-    let resume_other = other_stack(&ls_before, regs);
-    let current_status = regs.flags32() & eflags::STATUS_MASK;
-
-    let save = pop_continuation(machine);
-    let resumes_to_host_iret = save.cs as u16 == ROM_SEL
-        && save.rip as u32 == SYNTHETIC_HOST_IRET_EIP;
-    let was_outermost = save.stacks.is_empty();
-    resume_continuation(machine, regs, save);
-    // A continuation nested inside an IRQ handler must resume with that
-    // handler's VIF, normally zero. In particular, DJGPP's timer wrapper may
-    // tail-chain through the default real-mode vector after the BIOS has
-    // already EOI'd IRQ0. Forcing VIF on at that inner return permits a second
-    // IRQ0 to re-enter the still-busy wrapper; its busy path IRETs without a
-    // second EOI and leaves the virtual PIC wedged. Capture the suspended
-    // context's VIF before the synthetic IRET frame merges guest flags below.
-    let continuation_vif = vif(regs);
-    if resumes_to_host_iret {
-        let use32 = dos.dpmi.as_ref().is_some_and(|d| d.client_use32);
-        let (ret_eip, ret_cs, ret_flags) = pop_iret_frame(machine, &dos.ldt[..], regs, use32);
-        regs.set_ip32(ret_eip);
-        regs.set_cs32(ret_cs as u32);
-        // ret_flags is guest-observable; `apply_guest_flags` maps its IF slot
-        // to VIF. The continuation is the authority for whether the suspended
-        // context was interruptible, however: the synthetic frame belongs to
-        // the inner operation being unwound and must not act as an implicit
-        // STI for its caller.
-        machine::apply_guest_flags(regs, (ret_flags & !eflags::STATUS_MASK) | current_status);
-        regs.set_flags32(restore_return_vif(regs.flags32(), continuation_vif));
-    }
-    // Clear IRQ trace gating when the outermost host entry returns.
-    if was_outermost {
-        super::IN_HW_IRQ_CONTEXT.store(false, core::sync::atomic::Ordering::Relaxed);
-    }
-    if_record(IF_RESUME_CONTINUATION, regs, resume_if_in, vif(regs), resume_other);
-
+pub(super) fn resume_continuation_from_stub<A: crate::Core>(machine: &mut A, _dos: &mut thread::DosState<A>, regs: &mut Regs) {
+    enter_user_irq(machine, regs, 1, 0);
 }
 
+#[cfg(test)]
 #[inline]
 fn restore_return_vif(flags: u32, continuation_vif: bool) -> u32 {
     if continuation_vif {

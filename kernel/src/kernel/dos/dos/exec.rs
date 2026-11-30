@@ -313,7 +313,14 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
         &[0u8; dos_abi::DLL_EXC_TABLES_SIZE],
     );
     let suspended_locked_stack = mode_transitions::read_locked_stack(machine);
-    mode_transitions::write_locked_stack(machine, &dos_abi::SharedLockedStack::new());
+    mode_transitions::write_locked_stack(
+        machine,
+        &dos_abi::SharedLockedStack::new_with_stacks(
+            suspended_locked_stack.pm_fresh_sp,
+            suspended_locked_stack.rm_fresh_seg,
+            suspended_locked_stack.rm_fresh_sp,
+        ),
+    );
     dos.tf_sources = 0;
     let mut parent_ivt = [(0u8, 0u16, 0u16); 12];
     for (slot, &int_num) in parent_ivt.iter_mut().zip(EXEC_SAVED_IVT_VECTORS.iter()) {

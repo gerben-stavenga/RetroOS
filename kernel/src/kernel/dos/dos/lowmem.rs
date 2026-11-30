@@ -579,6 +579,14 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: 
     machine.write::<u32>(dos_abi::DLL_ALLOC_MEDIA_ADDR as u64, dos_abi::LOWMEM_ALLOC_MEDIA_ADDR);
 
     reset_pm_vectors_mem(machine);
+    crate::kernel::dos::mode_transitions::write_locked_stack(
+        machine,
+        &dos_abi::SharedLockedStack::new_with_stacks(
+            host_stack_empty_sp(),
+            rm_stack_seg(),
+            rm_stack_align_offset() + (rm_stack_size() as u16) - 2,
+        ),
+    );
     let rom_start_page = (ROM_BASE as usize) / 4096;
     unsafe {
         crate::kernel::platform::map_shared_ro_pages(machine, rom_start_page, rom_ptr, 16);

@@ -1,0 +1,548 @@
+//! Ring-3 DPMI/DOS IRQ delivery, RM INT reflection, and continuation unwind.
+//!
+//! Owns `SharedLockedStack` (`DLL_LOCKED_STACK_ADDR`) and executes:
+//! - `op == 0`: `deliver_pm_irq(vec)` — including 32-bit default `INT 08h`/`INT 09h`
+//!   directly in Ring 3 with zero PM↔RM mode switches when unhooked.
+//! - `op == 1`: `resume_continuation_from_stub()` — unwinds `SLOT_RESUME_CONTINUATION`.
+//! - `op == 2`: `reflect_int_to_real_mode(vec)` — reflects a PM soft INT to RM IVT.
+
+use core::arch::naked_asm;
+
+use arch_abi::eflags;
+use arch_abi::Regs;
+use dos_abi::{
+    DLL_IRQ_CTX_ADDR, DLL_LOCKED_STACK_ADDR, DOS_CHIPSET_PAGE_BASE, DPMI_ACTIVE_FRAME,
+    DPMI_CLIENT_USE32, HOST_STACK_PM16_SEL, HOST_STACK_PM32_SEL, HostContinuation, PM_VECTORS,
+    ROM_SEG, ROM_SEL, ROM_VEC_OFF, SharedLockedStack, StackCursors,
+};
+
+use crate::{
+    flat_read_u8, flat_read_u16, flat_read_u32, flat_write_u8, flat_write_u16, flat_write_u32,
+    ldt_read_sel, os_syscall5,
+};
+
+const SYS_SIGRETURN: u32 = 119;
+const SLOT_RESUME_CONTINUATION_OFF: u16 = ROM_VEC_OFF + 256 + 0x02;
+const SYNTHETIC_HOST_IRET_EIP: u32 = 0;
+const IOPL_DEFAULT: u32 = 1 << eflags::IOPL_SHIFT;
+
+const BDA_BASE: u32 = 0x0400;
+const BDA_KB_FLAGS: u32 = BDA_BASE + 0x17;
+const BDA_KB_FLAGS2: u32 = BDA_BASE + 0x18;
+const BDA_KB_HEAD: u32 = BDA_BASE + 0x1A;
+const BDA_KB_TAIL: u32 = BDA_BASE + 0x1C;
+const BDA_KB_RING_FIRST: u16 = 0x001E;
+const BDA_KB_RING_END: u16 = 0x003E;
+const BDA_MOTOR_STAT: u32 = BDA_BASE + 0x3F;
+const BDA_MOTOR_TO: u32 = BDA_BASE + 0x40;
+const BDA_TICK_COUNT: u32 = BDA_BASE + 0x6C;
+const BDA_KB_FLAGS3: u32 = BDA_BASE + 0x96;
+
+/// Fixed offset `0x0FD0`: Ring-0 → Ring-3 IRQ delivery / continuation entry (`CS = USER_CS`).
+/// Entered with `ECX = op`, `EDX = arg`, `ESP = DLL_IRQ_STACK_TOP`.
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.irq_entry")]
+pub unsafe extern "C" fn dos_user_irq_entry() -> ! {
+    naked_asm!(
+        "cld",
+        "push edx",
+        "push ecx",
+        "call {handler}",
+        "ud2",
+        handler = sym user_irq_dispatch,
+    );
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Pm,
+    Rm,
+}
+
+#[inline]
+fn current_side(regs: &Regs) -> Side {
+    if (regs.frame.rflags & u64::from(eflags::VM_FLAG)) != 0 {
+        Side::Rm
+    } else {
+        Side::Pm
+    }
+}
+
+#[inline]
+fn vif(regs: &Regs) -> bool {
+    (regs.frame.rflags & u64::from(eflags::VIF_FLAG)) != 0
+}
+
+#[inline]
+fn guest_flags(regs: &Regs) -> u32 {
+    let f = regs.flags32();
+    let v = (f & eflags::VIF_FLAG) != 0;
+    (f & !(eflags::IF_FLAG | eflags::VIF_FLAG | eflags::TF_FLAG))
+        | if v { eflags::IF_FLAG } else { 0 }
+        | if regs.user_tf() { eflags::TF_FLAG } else { 0 }
+}
+
+#[inline]
+fn apply_guest_flags(regs: &mut Regs, image: u32) {
+    let want_vif = (image & eflags::IF_FLAG) != 0;
+    let want_tf = (image & eflags::TF_FLAG) != 0;
+    let vm = regs.flags32() & eflags::VM_FLAG;
+    let viopl = regs.flags32() & eflags::IOPL_MASK;
+    let mut nf = (image & !(eflags::IF_FLAG | eflags::VIF_FLAG | eflags::VM_FLAG | eflags::IOPL_MASK))
+        | vm
+        | eflags::IF_FLAG
+        | viopl;
+    if want_vif {
+        nf |= eflags::VIF_FLAG;
+    }
+    regs.set_flags32(nf);
+    regs.set_user_tf(want_tf);
+    regs.project_tf();
+}
+
+#[inline]
+fn seg_base_and_32(sel: u16) -> (u32, bool) {
+    if (sel & 4) == 0 {
+        return (0, true);
+    }
+    let Some(d) = ldt_read_sel(sel) else {
+        return (0, true);
+    };
+    let b0 = ((d >> 16) & 0xFFFF) as u32;
+    let b1 = ((d >> 32) & 0xFF) as u32;
+    let b2 = ((d >> 56) & 0xFF) as u32;
+    let is32 = (d & (1u64 << 54)) != 0;
+    (b0 | (b1 << 16) | (b2 << 24), is32)
+}
+
+#[inline]
+fn cursor_get(s: &StackCursors, side: Side) -> Option<(u16, u32)> {
+    match side {
+        Side::Pm => s.pm(),
+        Side::Rm => s.rm(),
+    }
+}
+
+#[inline]
+fn cursor_select(s: &StackCursors, side: Side, live_side: Side, live: (u16, u32), fresh: (u16, u32)) -> (u16, u32) {
+    match cursor_get(s, side) {
+        Some(_) if side == live_side => live,
+        Some(saved) => saved,
+        None => fresh,
+    }
+}
+
+#[inline]
+fn cursor_suspend(s: &mut StackCursors, side: Side, live: (u16, u32)) {
+    match side {
+        Side::Pm => if s.pm_active != 0 { s.set_pm(Some(live)); },
+        Side::Rm => if s.rm_active != 0 { s.set_rm(Some(live)); },
+    }
+}
+
+#[inline]
+fn capture_continuation(regs: &Regs, stacks: StackCursors) -> HostContinuation {
+    HostContinuation {
+        rip: regs.frame.rip,
+        cs: regs.frame.cs,
+        rflags: regs.frame.rflags,
+        rsp: regs.frame.rsp,
+        ss: regs.frame.ss,
+        segments: [regs.ds, regs.es, regs.fs, regs.gs],
+        stacks,
+    }
+}
+
+#[inline]
+fn restore_continuation_regs(c: &HostContinuation, regs: &mut Regs) {
+    regs.frame.rip = c.rip;
+    regs.frame.cs = c.cs;
+    regs.frame.rflags = c.rflags;
+    regs.frame.rsp = c.rsp;
+    regs.frame.ss = c.ss;
+    [regs.ds, regs.es, regs.fs, regs.gs] = c.segments;
+}
+
+#[inline]
+fn client_use32() -> bool {
+    unsafe { flat_read_u8(DPMI_CLIENT_USE32) != 0 }
+}
+
+#[inline]
+fn host_stack_pm_seg() -> u16 {
+    if client_use32() { HOST_STACK_PM32_SEL } else { HOST_STACK_PM16_SEL }
+}
+
+fn enter_pm_at(ls: &mut SharedLockedStack, regs: &mut Regs, cursor: Option<(u16, u32)>) {
+    let fresh = (host_stack_pm_seg(), ls.pm_fresh_sp);
+    let pm_cursor = cursor.unwrap_or_else(|| {
+        cursor_select(&ls.stacks, Side::Pm, current_side(regs), (regs.stack_seg(), regs.sp32()), fresh)
+    });
+    let save = capture_continuation(regs, ls.stacks);
+    ls.push(save);
+    cursor_suspend(&mut ls.stacks, current_side(regs), (regs.stack_seg(), regs.sp32()));
+    ls.stacks.set_pm(Some(pm_cursor));
+    regs.set_user_tf(false);
+    regs.project_tf();
+    regs.frame.ss = u64::from(pm_cursor.0);
+    regs.frame.rsp = u64::from(pm_cursor.1);
+    regs.frame.rflags &= !u64::from(eflags::VM_FLAG);
+}
+
+fn enter_rm(ls: &mut SharedLockedStack, regs: &mut Regs) {
+    let fresh = (ls.rm_fresh_seg, u32::from(ls.rm_fresh_sp));
+    let rm_dest = cursor_select(&ls.stacks, Side::Rm, current_side(regs), (regs.stack_seg(), regs.sp32()), fresh);
+    let save = capture_continuation(regs, ls.stacks);
+    ls.push(save);
+    cursor_suspend(&mut ls.stacks, current_side(regs), (regs.stack_seg(), regs.sp32()));
+    ls.stacks.set_rm(Some(rm_dest));
+    regs.set_user_tf(false);
+    regs.project_tf();
+    regs.frame.ss = u64::from(rm_dest.0);
+    regs.frame.rsp = u64::from(rm_dest.1);
+    regs.frame.rflags |= u64::from(eflags::VM_FLAG);
+}
+
+fn vm86_push(regs: &mut Regs, val: u16) {
+    let sp = (regs.sp32() as u16).wrapping_sub(2);
+    regs.set_sp32((regs.sp32() & !0xFFFF) | u32::from(sp));
+    let addr = (u32::from(regs.stack_seg()) << 4) + u32::from(sp);
+    unsafe { flat_write_u16(addr, val) };
+}
+
+fn push_iret_frame(regs: &mut Regs, frame_use32: bool, eip: u32, cs: u16, flags: u32) {
+    let ss = regs.frame.ss as u16;
+    let (base, stack_is_32) = seg_base_and_32(ss);
+    let frame_size: u32 = if frame_use32 { 12 } else { 6 };
+    let sp_in = regs.sp32();
+    let sp = if stack_is_32 {
+        sp_in.wrapping_sub(frame_size)
+    } else {
+        (sp_in & !0xFFFF) | u32::from((sp_in as u16).wrapping_sub(frame_size as u16))
+    };
+    let eff_sp = if stack_is_32 { sp } else { sp & 0xFFFF };
+    let addr = base.wrapping_add(eff_sp);
+    unsafe {
+        if frame_use32 {
+            flat_write_u32(addr, eip);
+            flat_write_u32(addr + 4, u32::from(cs));
+            flat_write_u32(addr + 8, flags);
+        } else {
+            flat_write_u16(addr, eip as u16);
+            flat_write_u16(addr + 2, cs);
+            flat_write_u16(addr + 4, flags as u16);
+        }
+    }
+    regs.set_sp32(sp);
+}
+
+fn pop_iret_frame(regs: &mut Regs, frame_use32: bool) -> (u32, u16, u32) {
+    let ss = regs.frame.ss as u16;
+    let (base, stack_is_32) = seg_base_and_32(ss);
+    let frame_size: u32 = if frame_use32 { 12 } else { 6 };
+    let sp_in = regs.sp32();
+    let eff_sp = if stack_is_32 { sp_in } else { sp_in & 0xFFFF };
+    let addr = base.wrapping_add(eff_sp);
+    let frame = unsafe {
+        if frame_use32 {
+            (flat_read_u32(addr), flat_read_u32(addr + 4) as u16, flat_read_u32(addr + 8))
+        } else {
+            (u32::from(flat_read_u16(addr)), flat_read_u16(addr + 2), u32::from(flat_read_u16(addr + 4)))
+        }
+    };
+    let new_sp = if stack_is_32 {
+        sp_in.wrapping_add(frame_size)
+    } else {
+        (sp_in & !0xFFFF) | u32::from((sp_in as u16).wrapping_add(frame_size as u16))
+    };
+    regs.set_sp32(new_sp);
+    frame
+}
+
+fn reflect_int_to_real_mode(ls: &mut SharedLockedStack, regs: &mut Regs, vector: u8) {
+    let ret_flags = guest_flags(regs) as u16;
+    enter_rm(ls, regs);
+    let ivt_off = unsafe { flat_read_u16(u32::from(vector) * 4) };
+    let ivt_seg = unsafe { flat_read_u16(u32::from(vector) * 4 + 2) };
+    vm86_push(regs, ret_flags);
+    vm86_push(regs, ROM_SEG);
+    vm86_push(regs, SLOT_RESUME_CONTINUATION_OFF);
+    regs.frame.cs = u64::from(ivt_seg);
+    regs.frame.rip = u64::from(ivt_off);
+    let new_flags = regs.flags32() & !eflags::VIF_FLAG;
+    regs.set_flags32(new_flags);
+}
+
+const SC_NORMAL: [u8; 0x3A] = [
+    0, 27, b'1', b'2', b'3', b'4', b'5', b'6', b'7', b'8', b'9', b'0', b'-', b'=', 8, 9,
+    b'q', b'w', b'e', b'r', b't', b'y', b'u', b'i', b'o', b'p', b'[', b']', 13, 0,
+    b'a', b's', b'd', b'f', b'g', b'h', b'j', b'k', b'l', b';', b'\'', b'`', 0, b'\\',
+    b'z', b'x', b'c', b'v', b'b', b'n', b'm', b',', b'.', b'/', 0, b'*', 0, b' ',
+];
+
+const SC_SHIFT: [u8; 0x3A] = [
+    0, 27, b'!', b'@', b'#', b'$', b'%', b'^', b'&', b'*', b'(', b')', b'_', b'+', 8, 0,
+    b'Q', b'W', b'E', b'R', b'T', b'Y', b'U', b'I', b'O', b'P', b'{', b'}', 13, 0,
+    b'A', b'S', b'D', b'F', b'G', b'H', b'J', b'K', b'L', b':', b'"', b'~', 0, b'|',
+    b'Z', b'X', b'C', b'V', b'B', b'N', b'M', b'<', b'>', b'?', 0, b'*', 0, b' ',
+];
+
+const SC_NUMPAD: [u8; 13] = [
+    b'7', b'8', b'9', b'-', b'4', b'5', b'6', b'+', b'1', b'2', b'3', b'0', b'.',
+];
+
+fn handle_default_int08_32(chip: &mut pc_chipset::PcChipset) {
+    unsafe {
+        let ticks = flat_read_u32(BDA_TICK_COUNT).wrapping_add(1);
+        flat_write_u32(BDA_TICK_COUNT, ticks);
+        let motor = flat_read_u8(BDA_MOTOR_TO);
+        if motor != 0 {
+            let next = motor - 1;
+            flat_write_u8(BDA_MOTOR_TO, next);
+            if next == 0 {
+                let stat = flat_read_u8(BDA_MOTOR_STAT) & 0xF0;
+                flat_write_u8(BDA_MOTOR_STAT, stat);
+            }
+        }
+    }
+    chip.vpic.master_ocw2(0x60);
+}
+
+fn handle_default_int09_32(chip: &mut pc_chipset::PcChipset) {
+    let sc = chip.vkbd.read_port60();
+    let mut f1 = unsafe { flat_read_u8(BDA_KB_FLAGS) };
+    let mut f2 = unsafe { flat_read_u8(BDA_KB_FLAGS2) };
+    let mut f3 = unsafe { flat_read_u8(BDA_KB_FLAGS3) };
+
+    if sc == 0xE0 {
+        unsafe { flat_write_u8(BDA_KB_FLAGS3, f3 | 0x02) };
+        chip.vpic.master_ocw2(0x61);
+        return;
+    }
+    if sc == 0xE1 {
+        chip.vpic.master_ocw2(0x61);
+        return;
+    }
+
+    let e0 = (f3 & 0x02) != 0;
+    f3 &= !0x02;
+    let pressed = (sc & 0x80) == 0;
+    let base = sc & 0x7F;
+
+    match base {
+        0x36 if !e0 => { if pressed { f1 |= 0x01; } else { f1 &= !0x01; } }
+        0x2A if !e0 => { if pressed { f1 |= 0x02; } else { f1 &= !0x02; } }
+        0x1D => {
+            if e0 { if pressed { f3 |= 0x04; } else { f3 &= !0x04; } }
+            else if pressed { f2 |= 0x01; } else { f2 &= !0x01; }
+            if (f2 & 0x01) != 0 || (f3 & 0x04) != 0 { f1 |= 0x04; } else { f1 &= !0x04; }
+        }
+        0x38 => {
+            if e0 { if pressed { f3 |= 0x08; } else { f3 &= !0x08; } }
+            else if pressed { f2 |= 0x02; } else { f2 &= !0x02; }
+            if (f2 & 0x02) != 0 || (f3 & 0x08) != 0 { f1 |= 0x08; } else { f1 &= !0x08; }
+        }
+        0x46 if pressed && !e0 => f1 ^= 0x10,
+        0x45 if pressed && !e0 => f1 ^= 0x20,
+        0x3A if pressed && !e0 => f1 ^= 0x40,
+        0x52 if pressed => f1 ^= 0x80,
+        _ => {}
+    }
+
+    unsafe {
+        flat_write_u8(BDA_KB_FLAGS, f1);
+        flat_write_u8(BDA_KB_FLAGS2, f2);
+        flat_write_u8(BDA_KB_FLAGS3, f3);
+    }
+
+    if !pressed || matches!(base, 0x1D | 0x2A | 0x36 | 0x38 | 0x3A | 0x45 | 0x46) {
+        chip.vpic.master_ocw2(0x61);
+        return;
+    }
+
+    let shift = (f1 & 0x03) != 0;
+    let ctrl = (f1 & 0x04) != 0;
+    let alt = (f1 & 0x08) != 0;
+    let num = (f1 & 0x20) != 0;
+    let caps = (f1 & 0x40) != 0;
+
+    let word: u16 = if alt {
+        if (0x3B..=0x44).contains(&base) { u16::from(0x68 + (base - 0x3B)) << 8 }
+        else if base == 0x57 { 0x8B00 }
+        else if base == 0x58 { 0x8C00 }
+        else if e0 {
+            if base == 0x1C { 0xE00D }
+            else if base == 0x35 { 0xE02F }
+            else { (u16::from(base) << 8) | 0xE0 }
+        } else { u16::from(base) << 8 }
+    } else if e0 {
+        if base == 0x1C { if ctrl { 0xE00A } else { 0xE00D } }
+        else if base == 0x35 { 0xE02F }
+        else { (u16::from(base) << 8) | 0xE0 }
+    } else if (base as usize) < SC_NORMAL.len() {
+        let mut ascii = if shift { SC_SHIFT[base as usize] } else { SC_NORMAL[base as usize] };
+        if caps && ascii.is_ascii_lowercase() { ascii -= 32; }
+        else if caps && ascii.is_ascii_uppercase() { ascii += 32; }
+        if ctrl {
+            ascii = if ascii.is_ascii_lowercase() { ascii - b'a' + 1 }
+            else if ascii.is_ascii_uppercase() { ascii - b'A' + 1 }
+            else if base == 0x1C { 10 }
+            else if base == 0x0E { 127 }
+            else if base == 0x1A { 27 }
+            else if base == 0x2B { 28 }
+            else if base == 0x1B { 29 }
+            else if base == 0x07 { 30 }
+            else if base == 0x0C { 31 }
+            else { 0 };
+        }
+        (u16::from(base) << 8) | u16::from(ascii)
+    } else if (0x47..=0x53).contains(&base) {
+        let ascii = if base == 0x4A || base == 0x4E || (num && !shift) {
+            SC_NUMPAD[(base - 0x47) as usize]
+        } else { 0 };
+        (u16::from(base) << 8) | u16::from(ascii)
+    } else if (0x3B..=0x44).contains(&base) {
+        if ctrl { u16::from(0x5E + (base - 0x3B)) << 8 }
+        else if shift { u16::from(0x54 + (base - 0x3B)) << 8 }
+        else { u16::from(base) << 8 }
+    } else if base == 0x57 || base == 0x58 {
+        u16::from(if base == 0x57 { 0x85u8 } else { 0x86u8 }) << 8
+    } else {
+        u16::from(base) << 8
+    };
+
+    if word != 0 {
+        unsafe {
+            let tail = flat_read_u16(BDA_KB_TAIL);
+            let next = if tail + 2 >= BDA_KB_RING_END { BDA_KB_RING_FIRST } else { tail + 2 };
+            let head = flat_read_u16(BDA_KB_HEAD);
+            if next != head {
+                flat_write_u16(BDA_BASE + u32::from(tail), word);
+                flat_write_u16(BDA_KB_TAIL, next);
+            }
+        }
+    }
+    chip.vpic.master_ocw2(0x61);
+}
+
+#[inline]
+fn is_ivt_default(vec: u8) -> bool {
+    unsafe { flat_read_u16(u32::from(vec) * 4 + 2) == ROM_SEG }
+}
+
+fn deliver_pm_irq(ls: &mut SharedLockedStack, regs: &mut Regs, vector: u8) -> u32 {
+    let pm_addr = PM_VECTORS + u32::from(vector) * 8;
+    let off = unsafe { flat_read_u32(pm_addr) };
+    let sel = unsafe { flat_read_u16(pm_addr + 4) };
+    let default_vector = sel == ROM_SEL && off == u32::from(ROM_VEC_OFF) + u32::from(vector);
+
+    // 32-bit Ring-3 fast path for completely unhooked INT 08h / INT 09h:
+    // avoids PM→RM→BIOS.ROM→PM round-trips altogether.
+    if default_vector && is_ivt_default(vector) {
+        let chip = unsafe { &mut *(DOS_CHIPSET_PAGE_BASE as *mut pc_chipset::PcChipset) };
+        if vector == 0x08 && unsafe { flat_read_u8(0x177B) } == 0 && is_ivt_default(0x1C) {
+            handle_default_int08_32(chip);
+            return 2; // leave IN_HW_IRQ_CONTEXT unchanged
+        }
+        if vector == 0x09 && is_ivt_default(0x15) {
+            handle_default_int09_32(chip);
+            return 2;
+        }
+    }
+
+    let handler_use32 = client_use32();
+    let in_pm = current_side(regs) == Side::Pm;
+    let nested_on_pm = in_pm && ls.stacks.pm_active != 0;
+    let interrupted_segs = (regs.ds, regs.es, regs.fs, regs.gs);
+
+    if nested_on_pm {
+        let save = capture_continuation(regs, ls.stacks);
+        ls.push(save);
+        regs.set_user_tf(false);
+        regs.project_tf();
+    } else {
+        let cursor = if !in_pm && ls.stacks.pm_active != 0 {
+            let fp = unsafe { flat_read_u16(DPMI_ACTIVE_FRAME) };
+            if fp != 0 {
+                let saved_ss = unsafe { flat_read_u16(u32::from(fp) + 0x40) };
+                let saved_esp = unsafe { flat_read_u32(u32::from(fp) + 0x44) };
+                (saved_ss != 0).then_some((saved_ss, saved_esp))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        enter_pm_at(ls, regs, cursor);
+        regs.ds = 0;
+        regs.es = 0;
+        regs.fs = 0;
+        regs.gs = 0;
+    }
+
+    push_iret_frame(
+        regs,
+        handler_use32,
+        u32::from(SLOT_RESUME_CONTINUATION_OFF),
+        ROM_SEL,
+        guest_flags(regs),
+    );
+
+    if default_vector {
+        regs.frame.cs = u64::from(ROM_SEL);
+        regs.frame.rip = u64::from(SYNTHETIC_HOST_IRET_EIP);
+        reflect_int_to_real_mode(ls, regs, vector);
+        (regs.ds, regs.es, regs.fs, regs.gs) = interrupted_segs;
+        return 1;
+    }
+
+    regs.frame.rflags &= !u64::from(eflags::VM_FLAG | eflags::VIF_FLAG | eflags::TF_FLAG);
+    regs.frame.rflags = (regs.frame.rflags & !u64::from(eflags::IOPL_MASK)) | u64::from(IOPL_DEFAULT);
+    regs.frame.cs = u64::from(sel);
+    regs.frame.rip = u64::from(off);
+    1
+}
+
+fn resume_continuation_from_stub(ls: &mut SharedLockedStack, regs: &mut Regs) -> u32 {
+    let current_status = regs.flags32() & eflags::STATUS_MASK;
+    let save = ls.pop();
+    let resumes_to_host_iret =
+        save.cs as u16 == ROM_SEL && save.rip as u32 == SYNTHETIC_HOST_IRET_EIP;
+    let was_outermost = save.stacks.is_empty();
+    restore_continuation_regs(&save, regs);
+    ls.stacks = save.stacks;
+
+    let continuation_vif = vif(regs);
+    if resumes_to_host_iret {
+        let use32 = client_use32();
+        let (ret_eip, ret_cs, ret_flags) = pop_iret_frame(regs, use32);
+        regs.set_ip32(ret_eip);
+        regs.set_cs32(u32::from(ret_cs));
+        apply_guest_flags(regs, (ret_flags & !eflags::STATUS_MASK) | current_status);
+        let f = if continuation_vif {
+            regs.flags32() | eflags::VIF_FLAG
+        } else {
+            regs.flags32() & !eflags::VIF_FLAG
+        };
+        regs.set_flags32(f);
+    }
+
+    if was_outermost { 0 } else { 2 }
+}
+
+extern "C" fn user_irq_dispatch(op: u32, arg: u32) -> ! {
+    let ls = unsafe { &mut *(DLL_LOCKED_STACK_ADDR as *mut SharedLockedStack) };
+    let ctx = unsafe { &mut *(DLL_IRQ_CTX_ADDR as *mut Regs) };
+    let hw_irq_mode = match op {
+        0 => deliver_pm_irq(ls, ctx, arg as u8),
+        1 => resume_continuation_from_stub(ls, ctx),
+        2 => {
+            reflect_int_to_real_mode(ls, ctx, arg as u8);
+            2
+        }
+        _ => 2,
+    };
+    let _ = os_syscall5(SYS_SIGRETURN, 4, hw_irq_mode, 0, 0, 0);
+    unreachable!();
+}

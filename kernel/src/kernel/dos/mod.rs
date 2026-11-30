@@ -853,9 +853,11 @@ pub(crate) fn prepare_user_tf<A: crate::Core>(
 }
 
 fn effective_tf_sources<A: crate::Core>(dos: &thread::DosState<A>, regs: &Regs) -> u8 {
-    if regs.mode() == crate::UserMode::VM86
-        && !dos.dpmi.as_ref().is_some_and(|d| d.vif.is_carrier_trap(regs))
-    {
+    let vm86 = regs.mode() == crate::UserMode::VM86;
+    if !vm86 && regs.code_seg() == arch_abi::USER_CS {
+        return 0;
+    }
+    if vm86 && !dos.dpmi.as_ref().is_some_and(|d| d.vif.is_carrier_trap(regs)) {
         dos.tf_sources & !TF_LEARNING
     } else {
         dos.tf_sources
@@ -1088,6 +1090,24 @@ fn handle_event_inner<A: crate::Core>(
                                 regs.rsi as u32,
                             );
                             regs.rax = 0;
+                            return thread::KernelAction::Done;
+                        }
+                        if regs.rbx as u32 == 4 {
+                            let hw_irq_mode = regs.rcx as u32;
+                            if hw_irq_mode == 0 {
+                                IN_HW_IRQ_CONTEXT.store(false, core::sync::atomic::Ordering::Relaxed);
+                            } else if hw_irq_mode == 1 {
+                                IN_HW_IRQ_CONTEXT.store(true, core::sync::atomic::Ordering::Relaxed);
+                            }
+                            let mut saved = Regs::empty();
+                            let bytes = unsafe {
+                                core::slice::from_raw_parts_mut(
+                                    (&mut saved as *mut Regs).cast::<u8>(),
+                                    core::mem::size_of::<Regs>(),
+                                )
+                            };
+                            machine.copy_from(u64::from(dos_abi::DLL_IRQ_CTX_ADDR), bytes);
+                            *regs = saved;
                             return thread::KernelAction::Done;
                         }
                         if regs.rbx as u32 == 2 {

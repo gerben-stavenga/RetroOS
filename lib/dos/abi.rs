@@ -371,18 +371,28 @@ pub const MAX_CONTINUATIONS: usize = 16;
 pub struct SharedLockedStack {
     pub stacks: StackCursors,
     pub depth: u32,
+    pub pm_fresh_sp: u32,
+    pub rm_fresh_seg: u16,
+    pub rm_fresh_sp: u16,
     pub _pad: u32,
     pub continuations: [HostContinuation; MAX_CONTINUATIONS],
 }
 
 impl SharedLockedStack {
     pub const fn new() -> Self {
+        Self::new_with_stacks(0, 0, 0)
+    }
+
+    pub const fn new_with_stacks(pm_fresh_sp: u32, rm_fresh_seg: u16, rm_fresh_sp: u16) -> Self {
         Self {
             stacks: StackCursors {
                 pm_sp: 0, rm_sp: 0, pm_ss: 0, rm_ss: 0,
                 pm_active: 0, rm_active: 0, _pad: [0; 2],
             },
             depth: 0,
+            pm_fresh_sp,
+            rm_fresh_seg,
+            rm_fresh_sp,
             _pad: 0,
             continuations: [HostContinuation {
                 rip: 0, cs: 0, rflags: 0, rsp: 0, ss: 0,
