@@ -1281,9 +1281,6 @@ fn handle_event_inner<A: crate::Core>(
                             *regs = saved;
                             if saved.cr2 >= 0xFFFE_0000 {
                                 let port = (saved.cr2 & 0xFFFF) as u16;
-                                if port == 0x71 && (saved.err_code & 0x8000) != 0 {
-                                    dos.pc.cmos_index = ((saved.err_code >> 8) & 0x7F) as u8;
-                                }
                                 let size = match saved.err_code & 0xFF {
                                     1 => 1u32,
                                     2 => 2u32,

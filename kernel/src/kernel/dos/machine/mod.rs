@@ -265,7 +265,6 @@ pub struct PcMachine {
     pub next_timer_ns: u64,
     pub irq_pending: bool,
     pub event_deferred: bool,
-    pub cmos_index: u8,
     pub key_queue: [u8; 32],
     pub key_head: u8,
     pub key_tail: u8,
@@ -563,7 +562,6 @@ impl PcMachine {
             next_timer_ns: now_ns.saturating_add(54_925_400),
             irq_pending: false,
             event_deferred: false,
-            cmos_index: 0,
             key_queue: [0; 32],
             key_head: 0,
             key_tail: 0,
@@ -661,18 +659,6 @@ pub fn emulate_inb<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, port: u1
         }
         // Chipset VBE ports remain private to firmware backends.
         0x01CE..=0x01D0 => 0xFF,
-        // Gameport (joystick): we don't model a Sound Blaster or dedicated
-        // gameport card, so on the ISA bus the gameport is unpopulated —
-        // reads return 0xFF (floating data lines, weakly pulled high by
-        // the chipset). Keep the canonical 0x200-0x20F window explicit to
-        // suppress diagnostics for ordinary joystick probes. Higher aliases
-        // remain unknown ports unless an emulated device explicitly owns them.
-        0x200..=0x20F => 0xFF,
-        // Host CMOS passthrough for non-RTC indices declined by Ring-3 DOS.DLL.
-        0x71 => {
-            machine.outb(0x70, pc.cmos_index);
-            machine.inb(0x71)
-        }
         // SB DSP/mixer/OPL → straight to the real QEMU sb16/adlib.
         p if pc.audio.with(|audio| audio.sb.owns(p)) => {
             pc.audio.lock().sb.sb_read(machine, p)
@@ -725,8 +711,6 @@ pub fn emulate_outb<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, _regs: 
         }
         // Chipset VBE ports remain private to firmware backends.
         0x01CE..=0x01D0 => {}
-        // Gameport one-shot trigger: no card is present on this ISA window.
-        0x200..=0x20F => {}
         // SB DSP/mixer/OPL → straight to the real QEMU sb16/adlib.
         p if pc.audio.with(|audio| audio.sb.owns(p)) => {
             let mut audio = pc.audio.lock();

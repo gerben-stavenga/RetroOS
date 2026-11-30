@@ -443,10 +443,6 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
             match regs.err_code {
                 1 => {
                     let Some(val) = chipset.port_in(port, now_ns) else {
-                        if port == 0x71 {
-                            regs.err_code |= (u64::from(chipset.cmos_index) | 0x80) << 8;
-                            unsafe { core::ptr::write(ctx_ptr, regs) };
-                        }
                         decline_user_frame();
                     };
                     regs.rax = (regs.rax & !0xFF) | u64::from(val);

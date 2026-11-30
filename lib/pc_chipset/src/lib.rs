@@ -142,6 +142,18 @@ impl PcChipset {
             }
             0x70 => self.cmos_index,
             0x71 if VirtualRtc::owns(self.cmos_index) => self.vrtc.read(self.cmos_index),
+            0x71 => match self.cmos_index {
+                0x0E => 0x00,        // Diagnostic status: OK
+                0x0F => 0x00,        // Shutdown status: normal
+                0x10 => 0x40,        // Floppy drive A: 1.44M
+                0x14 => 0x01,        // Equipment: 1 floppy, VGA
+                0x15 => 0x80,        // Base memory low (640 KiB = 0x0280)
+                0x16 => 0x02,        // Base memory high
+                0x17 | 0x30 => 0x00, // Extended memory low (15 MiB = 0x3C00 KiB)
+                0x18 | 0x31 => 0x3C, // Extended memory high
+                0x32 => 0x20,        // Century BCD (20xx)
+                _ => 0x00,
+            },
             0x200..=0x20F => 0xFF,
             _ => return None,
         })
