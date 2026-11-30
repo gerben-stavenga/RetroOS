@@ -59,10 +59,11 @@ pub struct DosDllHeader {
 
 /// All per-process kernel↔`DOS.DLL` shared state, laid out by Rust/lld in `.bss`.
 /// `sp` is guaranteed at offset 0 so `DOS.DLL` inline asm can reference `sym DOS_DATA` directly.
-#[repr(C)]
+#[repr(C, align(8))]
 pub struct DosDllData {
     pub sp: u32,
     pub cdrom_header: u32,
+    pub fallback_now: u64,
     pub indos_flag: u32,
     pub lol: u32,
     pub dta: u32,
@@ -85,8 +86,6 @@ pub struct DosDllData {
     pub dpmi_active: u8,
     pub sb_hw_present: u8,
     pub irq_deferred: u8,
-    pub _pad0: [u8; 7],
-    pub fallback_now: u64,
     pub upcase_hi: [u8; 128],
     pub psp_cache: [u8; DLL_PSP_CACHE_SLOTS * 4],
     pub fast_file_table: [u8; (FAST_FILE_MAX as usize) * 16],
@@ -108,7 +107,6 @@ pub struct DosDllData {
 }
 
 const _: () = assert!(core::mem::offset_of!(DosDllData, sp) == 0);
-const _: () = assert!(core::mem::offset_of!(DosDllData, fallback_now).is_multiple_of(8));
 const _: () = assert!(
     core::mem::offset_of!(DosDllData, pm_exc_vectors)
         == core::mem::offset_of!(DosDllData, exc_vectors) + 32 * 8
@@ -246,6 +244,7 @@ pub const LOWMEM_CDS_ADDR: u32 = LOWMEM_SFT_ADDR + 6 + 20 * 59;        // 0x1364
 pub const LOWMEM_CDROM_HDR_ADDR: u32 = LOWMEM_CDS_ADDR + 12 * 81;      // 0x1730 (22 B)
 pub const LOWMEM_ALLOC_MEDIA_ADDR: u32 = LOWMEM_CDROM_HDR_ADDR + 22;   // 0x1746 (26 B)
 pub const LOWMEM_CDROM_RETF_ADDR: u32 = LOWMEM_ALLOC_MEDIA_ADDR + 26;  // 0x1760 (1 B)
+pub const LOWMEM_DDPT_ADDR: u32 = LOWMEM_CDROM_RETF_ADDR + 1;          // 0x1761 (11 B)
 /// 16-byte IPX ESR real-mode callback handoff block (`0x1770..0x177F`).
 pub const LOWMEM_IPX_ESR_ADDR: u32 = LOWMEM_DOS_DATA_BASE + 0x09F0;    // 0x1770 (16 B)
 /// 48-byte VM86 trap-resume handoff block (`0x1780..0x17AF`), read by `rm_resume_vm86`.
@@ -264,7 +263,7 @@ pub const USER_EV_TICK: u8 = 4;
 pub const USER_EV_VIP: u8 = 5;
 pub const USER_EV_PIC_SYNC: u8 = 6;
 
-#[repr(C)]
+#[repr(C, align(8))]
 #[derive(Clone, Copy)]
 pub struct UserEventRing {
     pub head: u32,
@@ -357,7 +356,7 @@ impl StackCursors {
 }
 
 /// Saved crossing frame for `LockedStackState` (mirrors `arch_abi::Frame64` + data segs).
-#[repr(C)]
+#[repr(C, align(8))]
 #[derive(Clone, Copy, Default)]
 pub struct HostContinuation {
     pub rip: u64,
@@ -373,7 +372,7 @@ pub const MAX_CONTINUATIONS: usize = 16;
 
 /// Fixed-size `#[repr(C)]` PM/RM locked-stack & continuation state living at
 /// `DLL_LOCKED_STACK_ADDR` in `DOS.DLL` data (shared between Ring 3 and Ring 0).
-#[repr(C)]
+#[repr(C, align(8))]
 #[derive(Clone, Copy)]
 pub struct SharedLockedStack {
     pub stacks: StackCursors,
@@ -439,7 +438,7 @@ pub const DOS_CLOCK_PAGE_BASE: u32 = 0xBFF4_1000;
 /// Read-only calibrated monotonic TSC clock parameters exposed to `DOS.DLL`.
 /// `now_ns = mul_u64_u64_shr32(rdtsc().wrapping_sub(tsc_epoch), tsc_ns_mult)`.
 /// `tsc_ns_mult == 0` means no stable user TSC clock is available.
-#[repr(C)]
+#[repr(C, align(8))]
 #[derive(Clone, Copy)]
 pub struct DosClockPage {
     pub tsc_epoch: u64,
@@ -525,6 +524,7 @@ pub const DOS_ENV_PARAS: u16 = 32; // 512 bytes (DOS 5 typical /E:512)
 pub const ROM_SEG: u16 = 0xF000;
 pub const ROM_CB_STRIDE: u16 = 8;
 pub const ROM_VEC_OFF: u16 = 0xFE70;
+pub const ROM_IRET_OFF: u16 = 0xFFB0;
 pub const ROM_CTRL_PMDOS_INT10_OFF: u32 = 0xFF8A;
 pub const DLL_CHAIN_INT21_OFF: u32 = 0x0830;
 

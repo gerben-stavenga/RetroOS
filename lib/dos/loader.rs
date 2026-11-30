@@ -7,8 +7,13 @@ use dos_abi::{
     DLL_DRIVE_COUNT, DLL_DRIVE_FLAG_VALID, DLL_DRIVE_PREFIX_STRIDE, DOS_BOOT_IMAGE_BASE,
     DOS_BOOT_META_BASE, DOS_ENV_PARAS, LOWMEM_ALLOC_MEDIA_ADDR, LOWMEM_BOOT_PSP_ADDR,
     LOWMEM_BOOT_PSP_SEG, LOWMEM_CDROM_HDR_ADDR, LOWMEM_CDROM_RETF_ADDR, LOWMEM_CDS_ADDR,
-    LOWMEM_DOS_DATA_BASE, LOWMEM_DOS_DATA_SIZE, LOWMEM_FIRST_MCB_ADDR, LOWMEM_INDOS_FLAG_ADDR,
-    LOWMEM_LOL_ADDR, LOWMEM_SFT_ADDR,
+    LOWMEM_DDPT_ADDR, LOWMEM_DOS_DATA_BASE, LOWMEM_DOS_DATA_SIZE, LOWMEM_FIRST_MCB_ADDR,
+    LOWMEM_INDOS_FLAG_ADDR, LOWMEM_LOL_ADDR, LOWMEM_SFT_ADDR, ROM_BIOS_INT09_OFF,
+    ROM_BIOS_INT11_OFF, ROM_BIOS_INT12_OFF, ROM_BIOS_INT16_OFF, ROM_BIOS_INT1A_OFF,
+    ROM_BIOS_INT33_OFF, ROM_IRET_OFF, ROM_SEG, ROM_VEC_OFF, ROM_VM86_EOI_MASTER_OFF,
+    ROM_VM86_EOI_SLAVE_OFF, ROM_VM86_INT08_OFF, ROM_VM86_INT10_OFF, ROM_VM86_INT13_OFF,
+    ROM_VM86_INT14_OFF, ROM_VM86_INT15_OFF, ROM_VM86_INT21_OFF, ROM_VM86_INT25_26_OFF,
+    ROM_VM86_INT29_OFF, ROM_VM86_INT2F_OFF, ROM_VM86_INT67_OFF, ROM_VM86_INT7A_OFF,
 };
 
 use crate::irq::dos_data;
@@ -86,6 +91,66 @@ fn init_dos_lowmem(heap_start: u16) {
         d.indos_flag = LOWMEM_INDOS_FLAG_ADDR;
         d.lol = LOWMEM_LOL_ADDR;
         d.alloc_media = LOWMEM_ALLOC_MEDIA_ADDR;
+
+        // Wire pure guest-local VM86 ROM handlers and VM86 -> 32-bit DOS.DLL bridges.
+        for &(int_num, off) in &[
+            (0x08u8, ROM_VM86_INT08_OFF),
+            (0x09u8, ROM_BIOS_INT09_OFF),
+            (0x0Au8, ROM_VM86_EOI_MASTER_OFF),
+            (0x0Bu8, ROM_VM86_EOI_MASTER_OFF),
+            (0x0Cu8, ROM_VM86_EOI_MASTER_OFF),
+            (0x0Du8, ROM_VM86_EOI_MASTER_OFF),
+            (0x0Eu8, ROM_VM86_EOI_MASTER_OFF),
+            (0x0Fu8, ROM_VM86_EOI_MASTER_OFF),
+            (0x10u8, ROM_VM86_INT10_OFF),
+            (0x11u8, ROM_BIOS_INT11_OFF),
+            (0x12u8, ROM_BIOS_INT12_OFF),
+            (0x13u8, ROM_VM86_INT13_OFF),
+            (0x14u8, ROM_VM86_INT14_OFF),
+            (0x15u8, ROM_VM86_INT15_OFF),
+            (0x16u8, ROM_BIOS_INT16_OFF),
+            (0x1Au8, ROM_BIOS_INT1A_OFF),
+            (0x1Cu8, ROM_IRET_OFF),
+            (0x21u8, ROM_VM86_INT21_OFF),
+            (0x25u8, ROM_VM86_INT25_26_OFF),
+            (0x26u8, ROM_VM86_INT25_26_OFF),
+            (0x28u8, ROM_IRET_OFF),
+            (0x29u8, ROM_VM86_INT29_OFF),
+            (0x2Fu8, ROM_VM86_INT2F_OFF),
+            (0x33u8, ROM_BIOS_INT33_OFF),
+            (0x4Bu8, ROM_IRET_OFF),
+            (0x67u8, ROM_VM86_INT67_OFF),
+            (0x70u8, ROM_VM86_EOI_SLAVE_OFF),
+            (0x71u8, ROM_VM86_EOI_SLAVE_OFF),
+            (0x72u8, ROM_VM86_EOI_SLAVE_OFF),
+            (0x73u8, ROM_VM86_EOI_SLAVE_OFF),
+            (0x74u8, ROM_VM86_EOI_SLAVE_OFF),
+            (0x75u8, ROM_VM86_EOI_SLAVE_OFF),
+            (0x76u8, ROM_VM86_EOI_SLAVE_OFF),
+            (0x77u8, ROM_VM86_EOI_SLAVE_OFF),
+            (0x7Au8, ROM_VM86_INT7A_OFF),
+        ] {
+            flat_write_u16(u32::from(int_num) * 4, off);
+            flat_write_u16(u32::from(int_num) * 4 + 2, ROM_SEG);
+        }
+
+        // Kernel-owned process-control soft INTs (`0xF000:FE70 + int_num`).
+        for &int_num in &[0x20u8, 0x2E] {
+            flat_write_u16(u32::from(int_num) * 4, ROM_VEC_OFF + u16::from(int_num));
+            flat_write_u16(u32::from(int_num) * 4 + 2, ROM_SEG);
+        }
+
+        // Diskette parameter table (1.44M defaults) pointed at by IVT 1Eh.
+        let ddpt: [u8; 11] = [0xAF, 0x02, 0x25, 0x02, 18, 0x1B, 0xFF, 0x6C, 0xF6, 0x0F, 0x08];
+        for (i, &b) in ddpt.iter().enumerate() {
+            flat_write_u8(LOWMEM_DDPT_ADDR + i as u32, b);
+        }
+        flat_write_u16(0x1E * 4, (LOWMEM_DDPT_ADDR & 0xF) as u16);
+        flat_write_u16(0x1E * 4 + 2, (LOWMEM_DDPT_ADDR >> 4) as u16);
+
+        // Force NumLock OFF in BIOS keyboard-flags byte (40:17 bit 5).
+        let kbd_flags = flat_read_u8(0x417) & !0x20;
+        flat_write_u8(0x417, kbd_flags);
     }
 }
 

@@ -170,14 +170,6 @@ impl Bda {
         let addr = Self::BASE + core::mem::offset_of!(Self, cursor_pos);
         machine.write::<u16>(addr as u64, u16::from_le_bytes([col, row]));
     }
-
-    pub(crate) fn keyboard_flags<A: crate::Core>(machine: &A) -> u8 {
-        machine.read((Self::BASE + core::mem::offset_of!(Self, kb_flags)) as u64)
-    }
-
-    pub(crate) fn set_keyboard_flags<A: crate::Core>(machine: &mut A, flags: u8) {
-        machine.write((Self::BASE + core::mem::offset_of!(Self, kb_flags)) as u64, flags);
-    }
 }
 
 macro_rules! bda_field {

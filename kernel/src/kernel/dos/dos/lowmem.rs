@@ -2,7 +2,6 @@
 
 use crate::Regs;
 use crate::kernel::dos::dfs;
-use crate::kernel::dos::machine::write_u16;
 
 // /// Prepare the VM86 IVT for a new process.
 // ///
@@ -128,10 +127,6 @@ pub(super) struct LowMem {
     /// SFT, CDS, CD-ROM header, allocation media), initialized in Ring 3 by
     /// `DOS.DLL` (`loader::init_dos_lowmem`).
     dos_data: [u8; dos_abi::LOWMEM_DOS_DATA_SIZE],
-    /// Diskette drive parameter table. IVT vector 1Eh points here (a real
-    /// BIOS convention DOS-era code follows to tune step/settle times), and
-    /// INT 13h AH=08h returns it in ES:DI.
-    pub(super) ddpt: [u8; 11],
     /// DPMI 0.9 §3.1.2 locked PM stack (referred to as "host_stack" in
     /// the implementation). 4 KB host-provided buffer used for HW IRQ /
     /// exception / RM-callback handling in PM. Switched onto on the
@@ -614,10 +609,6 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: 
     let hdr = &dll.header;
     let d = |off: usize| hdr.data as u64 + off as u64;
     machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, sp)), hdr.main_stack_top);
-    machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, cdrom_header)), dos_abi::LOWMEM_CDROM_HDR_ADDR);
-    machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, indos_flag)), dos_abi::LOWMEM_INDOS_FLAG_ADDR);
-    machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, lol)), dos_abi::LOWMEM_LOL_ADDR);
-    machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, alloc_media)), dos_abi::LOWMEM_ALLOC_MEDIA_ADDR);
     machine.write::<u64>(d(core::mem::offset_of!(dos_abi::DosDllData, fallback_now)), machine.now());
     machine.write::<u8>(
         d(core::mem::offset_of!(dos_abi::DosDllData, sb_hw_present)),
@@ -642,70 +633,6 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: 
     // implementation detail of BiosDisplayWorkspace and is never entered in
     // a personality's address space.
     crate::kernel::dos::bios::install(machine);
-
-    // Wire pure guest-local VM86 ROM handlers and VM86 -> 32-bit DOS.DLL bridges
-    // (still in segment ROM_SEG so `ivt_seg != ROM_SEG` hook detection remains exact).
-    for &(int_num, off) in &[
-        (0x08u8, dos_abi::ROM_VM86_INT08_OFF),
-        (0x09u8, dos_abi::ROM_BIOS_INT09_OFF),
-        (0x0Au8, dos_abi::ROM_VM86_EOI_MASTER_OFF),
-        (0x0Bu8, dos_abi::ROM_VM86_EOI_MASTER_OFF),
-        (0x0Cu8, dos_abi::ROM_VM86_EOI_MASTER_OFF),
-        (0x0Du8, dos_abi::ROM_VM86_EOI_MASTER_OFF),
-        (0x0Eu8, dos_abi::ROM_VM86_EOI_MASTER_OFF),
-        (0x0Fu8, dos_abi::ROM_VM86_EOI_MASTER_OFF),
-        (0x10u8, dos_abi::ROM_VM86_INT10_OFF),
-        (0x11u8, dos_abi::ROM_BIOS_INT11_OFF),
-        (0x12u8, dos_abi::ROM_BIOS_INT12_OFF),
-        (0x13u8, dos_abi::ROM_VM86_INT13_OFF),
-        (0x14u8, dos_abi::ROM_VM86_INT14_OFF),
-        (0x15u8, dos_abi::ROM_VM86_INT15_OFF),
-        (0x16u8, dos_abi::ROM_BIOS_INT16_OFF),
-        (0x1Au8, dos_abi::ROM_BIOS_INT1A_OFF),
-        (0x1Cu8, ROM_IRET_OFF),
-        (0x21u8, dos_abi::ROM_VM86_INT21_OFF),
-        (0x25u8, dos_abi::ROM_VM86_INT25_26_OFF),
-        (0x26u8, dos_abi::ROM_VM86_INT25_26_OFF),
-        (0x28u8, ROM_IRET_OFF),
-        (0x29u8, dos_abi::ROM_VM86_INT29_OFF),
-        (0x2Fu8, dos_abi::ROM_VM86_INT2F_OFF),
-        (0x33u8, dos_abi::ROM_BIOS_INT33_OFF),
-        (0x4Bu8, ROM_IRET_OFF),
-        (0x67u8, dos_abi::ROM_VM86_INT67_OFF),
-        (0x70u8, dos_abi::ROM_VM86_EOI_SLAVE_OFF),
-        (0x71u8, dos_abi::ROM_VM86_EOI_SLAVE_OFF),
-        (0x72u8, dos_abi::ROM_VM86_EOI_SLAVE_OFF),
-        (0x73u8, dos_abi::ROM_VM86_EOI_SLAVE_OFF),
-        (0x74u8, dos_abi::ROM_VM86_EOI_SLAVE_OFF),
-        (0x75u8, dos_abi::ROM_VM86_EOI_SLAVE_OFF),
-        (0x76u8, dos_abi::ROM_VM86_EOI_SLAVE_OFF),
-        (0x77u8, dos_abi::ROM_VM86_EOI_SLAVE_OFF),
-        (0x7Au8, dos_abi::ROM_VM86_INT7A_OFF),
-    ] {
-        write_u16(machine, 0, (int_num as u32) * 4, off);
-        write_u16(machine, 0, (int_num as u32) * 4 + 2, ROM_SEG);
-    }
-
-    // Hook the DOS/BIOS soft INTs we still intercept directly in the kernel
-    // ROM trap table (`0xF000:FE70 + int_num`).
-    for &int_num in &[0x20u8, 0x2E] {
-        write_u16(machine, 0, (int_num as u32) * 4, vector_slot_off(int_num));
-        write_u16(machine, 0, (int_num as u32) * 4 + 2, ROM_SEG);
-    }
-
-    // Diskette parameter table (1.44M defaults: 512-byte sectors, 18 spt),
-    // pointed at by IVT 1Eh per BIOS convention and returned by INT 13h AH=08h.
-    let ddpt_addr = LOW_MEM_BASE + core::mem::offset_of!(LowMem, ddpt) as u32;
-    machine.write::<[u8; 11]>(
-        ddpt_addr as u64,
-        [0xAF, 0x02, 0x25, 0x02, 18, 0x1B, 0xFF, 0x6C, 0xF6, 0x0F, 0x08],
-    );
-    write_u16(machine, 0, 0x1E * 4, (ddpt_addr & 0xF) as u16);
-    write_u16(machine, 0, 0x1E * 4 + 2, (ddpt_addr >> 4) as u16);
-
-    // Force NumLock OFF in the BIOS keyboard-flags byte (40:17 bit 5).
-    let kbd_flags = crate::kernel::dos::Bda::keyboard_flags(machine) & !0x20;
-    crate::kernel::dos::Bda::set_keyboard_flags(machine, kbd_flags);
 }
 
 /// Publish the active locale/codepage IDs and case-map far pointer into
