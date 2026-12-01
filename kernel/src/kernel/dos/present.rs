@@ -101,34 +101,11 @@ fn scanout<'a, A: crate::Core>(
     ))
 }
 
-/// Whole-frame throttle for the hosted window sink, off the same tick clock
-/// the 0x3DA vertical-retrace fabrication reads. The direct-framebuffer path
-/// does not use this: its render/publish state machine owns that cadence.
+/// Frame throttle for the synchronous Voodoo fallback path (60 Hz).
 fn frame_due(now_ns: u64, hz: u64) -> bool {
     let frame = (u128::from(now_ns) * u128::from(hz) / 1_000_000_000) as u32;
     static LAST: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(u32::MAX);
     LAST.swap(frame, Ordering::Relaxed) != frame
-}
-
-/// Trigger hosted whole-frame capture at the end of active display (`vertical_display`),
-/// locked to the exact `beam::Timing` that `IN 0x3DA` reports so capture does not
-/// drift through the guest's retrace palette/VRAM update window.
-fn beam_frame_due(vga: &VgaState, now_ns: u64) -> bool {
-    let timing = match vga {
-        VgaState::Legacy(leg) => ::vga::beam::Timing::from_registers(
-            leg.misc_output.get(),
-            &leg.seq.read(),
-            &leg.crtc.read(),
-        ),
-        VgaState::Vbe(svga) => svga.timing(),
-    };
-    let epoch = timing.latch_epoch(now_ns, timing.vertical_display);
-    if epoch == 0 {
-        return frame_due(now_ns, 70);
-    }
-    static LAST_EPOCH: core::sync::atomic::AtomicU32 =
-        core::sync::atomic::AtomicU32::new(u32::MAX);
-    LAST_EPOCH.swap(epoch as u32, Ordering::Relaxed) != epoch as u32
 }
 
 /// Drive the Voodoo's display: report the vertical retrace it paces swaps on,
@@ -477,31 +454,5 @@ pub fn display_tick<A: crate::Core>(
                 }
             }
         }
-        return;
-    }
-    // Window sink (hosted): capture one whole frame per VGA beam period at end of active display.
-    if !beam_frame_due(vga, now_ns) {
-        return;
-    }
-    // Whole-frame sink: `render` walks every row, so capture the full frame.
-    let Some(frame) = scanout(vga, machine, regs, svga_start, false) else { return };
-    let (w, h) = ::vga::dimensions(frame.mode);
-    let rendered = crate::kernel::display::render_frame(
-        &mut pc.scanout,
-        display.rgb,
-        &frame,
-    );
-    if !rendered { return }
-    if crate::kernel::startup::trace_enabled() {
-        let (nonzero, hash) = crate::kernel::display::shadow_sample(&pc.scanout);
-        diagnose_shadow(vga, frame.mode, nonzero, hash);
-    }
-    display.shadow_width = w;
-    if let Some((desktop, endpoint)) = presentation {
-        publish_vga_surface(w, h, desktop, endpoint);
-    } else {
-        let pixels = crate::kernel::display::take_shadow(&mut pc.scanout);
-        display.present_dos(machine, bios, w, h, &pixels);
-        crate::kernel::display::recycle_shadow(&mut pc.scanout, pixels);
     }
 }
