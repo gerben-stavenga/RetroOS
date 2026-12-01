@@ -2136,18 +2136,20 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
     };
     let ip = regs.ip32();
     let at_resume_park = in_rom && ip == resume_park_ip;
-    let in_vm86_resume = (in_rom
-        && ip >= u32::from(dos_abi::ROM_VM86_RESUME_OFF)
+    let in_rm_bridge = (in_rom
+        && ip >= dos_abi::ROM_RETF16_OFF
         && ip < u32::from(dos_abi::ROM_VM86_RESUME_END_OFF))
         || (vm86 && regs.code_seg() == 0 && ip == dos_abi::LOWMEM_VM86_RESUME_ADDR + 0x2A);
     let in_dos_dll = !vm86 && regs.code_seg() == arch_abi::USER_CS;
-    if at_resume_park || in_dos_dll || in_vm86_resume {
+    if at_resume_park || in_dos_dll || in_rm_bridge {
         // Never inject a virtual IRQ or mouse callback while inside Ring-3
-        // DOS.DLL / trap reflection or the VM86 resume trampoline: those paths
-        // use non-reentrant scratch buffers and flat Ring-3 segments. Do NOT
-        // latch VIP here: `rm_resume_vm86` ends with a VM86 `iret`, which
-        // under VME would trap #GP(0) with VIP=1 while still inside
-        // `in_vm86_resume`, causing an infinite livelock.
+        // DOS.DLL / trap reflection or any `rm_bridge.asm` mode/stack-switch
+        // trampoline (`rm_toggle_vm86`, `rm_to_dll_16`, `rm_from_dll_16`,
+        // `rm_resume_vm86`, etc.): those paths execute on the 32-byte
+        // `dpmi_toggle_stack` (`0000:0D30`) or private `SS=0` bridge stack
+        // (`0000:1800..1A00`). Do NOT latch VIP here: `rm_resume_vm86` /
+        // `rm_from_dll_16` execute `popf`/`iret` under VME, which would trap
+        // #GP(0) with VIP=1 while still inside the bridge.
         regs.clear_flag32(eflags::VIP_FLAG);
         if dos.pc.has_pending_ring_work(now) {
             dos.pc.event_deferred = true;
