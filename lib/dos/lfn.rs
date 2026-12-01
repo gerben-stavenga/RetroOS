@@ -762,6 +762,9 @@ pub(crate) fn handle_int21_lfn(
         0x43 => {
             let mut raw = [0u8; 264];
             let len = read_lfn_string(is_vm86, use32, *ds, *edx, &mut raw)?;
+            if len == 0 || matches!(raw[len - 1], b'\\' | b'/') {
+                return Err(2);
+            }
             let r = resolve_lfn_full(&raw[..len], false)?;
             match (*ebx & 0xFF) as u8 {
                 0 => {

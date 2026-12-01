@@ -145,6 +145,11 @@ pub(crate) fn set_drive_cwd(drive: u8, cwd: &[u8]) {
     unsafe { flat_write_u8(addr + n as u32, 0) };
 }
 
+#[inline]
+fn missing_file_name(raw: &[u8]) -> bool {
+    raw.is_empty() || matches!(raw[raw.len() - 1], b'\\' | b'/')
+}
+
 /// Collapse `.` and `..` and strip trailing spaces on components in `out[3..len]`.
 fn canonicalize_components(out: &mut [u8; 128], len: usize) -> usize {
     let mut wp = 3usize;
@@ -1334,6 +1339,11 @@ pub(crate) fn handle_int21_dfs(
         0x3C => {
             let mut raw = [0u8; 128];
             let len = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw);
+            if missing_file_name(&raw[..len]) {
+                *eax = (*eax & !0xFFFF) | 3;
+                *flags |= EFLAGS_CF;
+                return true;
+            }
             if is_nul_device(&raw[..len]) {
                 *eax = (*eax & !0xFFFF) | crate::NULL_FILE_HANDLE;
                 *flags &= !EFLAGS_CF;
@@ -1380,7 +1390,7 @@ pub(crate) fn handle_int21_dfs(
         0x3D => {
             let mut raw = [0u8; 128];
             let len = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw);
-            if len == 0 {
+            if missing_file_name(&raw[..len]) {
                 *eax = (*eax & !0xFFFF) | 2;
                 *flags |= EFLAGS_CF;
                 return true;
@@ -1454,6 +1464,11 @@ pub(crate) fn handle_int21_dfs(
         0x41 => {
             let mut raw = [0u8; 128];
             let len = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw);
+            if missing_file_name(&raw[..len]) {
+                *eax = (*eax & !0xFFFF) | 2;
+                *flags |= EFLAGS_CF;
+                return true;
+            }
             let mut abs = [0u8; 128];
             let mut vfs = [0u8; dos_abi::VFS_PATH_CAPACITY];
             let mut st = [0u32; 4];
@@ -1493,6 +1508,11 @@ pub(crate) fn handle_int21_dfs(
             }
             let mut raw = [0u8; 128];
             let len = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw);
+            if missing_file_name(&raw[..len]) {
+                *eax = (*eax & !0xFFFF) | 2;
+                *flags |= EFLAGS_CF;
+                return true;
+            }
             let mut abs = [0u8; 128];
             let mut vfs = [0u8; dos_abi::VFS_PATH_CAPACITY];
             let mut st = [0u32; 4];
@@ -1579,6 +1599,11 @@ pub(crate) fn handle_int21_dfs(
         0x4E => {
             let mut raw = [0u8; 128];
             let len = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw);
+            if missing_file_name(&raw[..len]) {
+                *eax = (*eax & !0xFFFF) | 2;
+                *flags |= EFLAGS_CF;
+                return true;
+            }
             let mut abs = [0u8; 128];
             let alen = match resolve_dos_path(&raw[..len], &mut abs) {
                 Ok(n) => n,
@@ -1765,6 +1790,11 @@ pub(crate) fn handle_int21_dfs(
         0x5B => {
             let mut raw = [0u8; 128];
             let len = read_guest_asciiz(is_vm86, use32, *ds, *edx, &mut raw);
+            if missing_file_name(&raw[..len]) {
+                *eax = (*eax & !0xFFFF) | 3;
+                *flags |= EFLAGS_CF;
+                return true;
+            }
             if is_nul_device(&raw[..len]) {
                 *eax = (*eax & !0xFFFF) | crate::NULL_FILE_HANDLE;
                 *flags &= !EFLAGS_CF;
@@ -1820,6 +1850,11 @@ pub(crate) fn handle_int21_dfs(
             }
             let mut raw = [0u8; 128];
             let len = read_guest_asciiz(is_vm86, use32, *ds, *esi, &mut raw);
+            if missing_file_name(&raw[..len]) {
+                *eax = (*eax & !0xFFFF) | 2;
+                *flags |= EFLAGS_CF;
+                return true;
+            }
             if is_nul_device(&raw[..len]) {
                 *eax = (*eax & !0xFFFF) | crate::NULL_FILE_HANDLE;
                 *ecx = (*ecx & !0xFFFF) | 1;
