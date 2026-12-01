@@ -2252,12 +2252,12 @@ fn dos_reset_blocks<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, base
     dos_abi::mcb::reset(&mut CoreMcbMem(machine), base_seg);
 }
 
-fn dos_alloc_block<A: crate::Core>(machine: &mut A, dos: &DosState<A>, need: u16) -> Result<u16, u16> {
+pub(in crate::kernel::dos) fn dos_alloc_block<A: crate::Core>(machine: &mut A, dos: &DosState<A>, need: u16) -> Result<u16, u16> {
     let strategy = machine.read::<u16>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, alloc_strategy)));
     dos_abi::mcb::alloc(&mut CoreMcbMem(machine), dos.heap_base_seg, dos.current_psp, need, strategy)
 }
 
-fn dos_free_block<A: crate::Core>(machine: &mut A, dos: &DosState<A>, seg: u16) -> Result<(), u16> {
+pub(in crate::kernel::dos) fn dos_free_block<A: crate::Core>(machine: &mut A, dos: &DosState<A>, seg: u16) -> Result<(), u16> {
     dos_abi::mcb::free(&mut CoreMcbMem(machine), dos.heap_base_seg, seg)
 }
 

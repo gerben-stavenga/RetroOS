@@ -19,8 +19,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// Main-loop period: pump input + present at ~60 Hz.
-const TICK: Duration = Duration::from_millis(16);
+/// Main-loop input/present poll period (~250 Hz). Presentation only runs when
+/// a new frame arrives, so polling at 4 ms keeps mouse/keyboard latency low
+/// without extra GPU work or 16 ms beat jitter against 60/70 Hz VGA scanout.
+const TICK: Duration = Duration::from_millis(4);
 
 struct Frame {
     layout: FrameLayout,
@@ -91,6 +93,15 @@ pub fn run(sdl: &sdl2::Sdl) -> ! {
 
     loop {
         let mut redraw = false;
+        let mut pending_mouse = (0i32, 0i32);
+        let flush_mouse = |pending: &mut (i32, i32), buttons: u8| {
+            if pending.0 != 0 || pending.1 != 0 {
+                let dx = pending.0.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+                let dy = pending.1.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+                *pending = (0, 0);
+                arch::post_irq(Irq::Mouse { dx, dy, buttons });
+            }
+        };
         for event in event_pump.poll_iter() {
             match event {
                 Event::Quit { .. } => std::process::exit(0),
@@ -105,21 +116,26 @@ pub fn run(sdl: &sdl2::Sdl) -> ! {
                     let _ = canvas.window_mut().set_title("RetroOS — DOS");
                 }
                 Event::MouseMotion { xrel, yrel, .. } => {
-                    // Convert window coordinates through the rendered picture,
-                    // then to the INT 33h space (640×200).
+                    // Convert window coordinates through the rendered picture
+                    // into the active INT 33h virtual space (640×200 in low-res
+                    // modes, full source width/height in 640×480+ SVGA/VBE).
                     let (w, h) = canvas.window().size();
-                    acc.0 += xrel as f32 * 640.0 * pane.0 as f32
-                        / (w.max(1) as f32 * target.width() as f32);
-                    acc.1 += yrel as f32 * 200.0 * pane.1 as f32
-                        / (h.max(1) as f32 * target.height() as f32);
-                    let (dx, dy) = (acc.0 as i16, acc.1 as i16);
+                    let virt_w = source.0.max(640) as f32;
+                    let virt_h = source.1.max(200) as f32;
+                    acc.0 += xrel as f32 * virt_w * pane.0 as f32
+                        / (w.max(1) as f32 * target.width().max(1) as f32);
+                    acc.1 += yrel as f32 * virt_h * pane.1 as f32
+                        / (h.max(1) as f32 * target.height().max(1) as f32);
+                    let (dx, dy) = (acc.0 as i32, acc.1 as i32);
                     if dx != 0 || dy != 0 {
                         acc.0 -= dx as f32;
                         acc.1 -= dy as f32;
-                        arch::post_irq(Irq::Mouse { dx, dy, buttons });
+                        pending_mouse.0 += dx;
+                        pending_mouse.1 += dy;
                     }
                 }
                 Event::MouseButtonDown { mouse_btn, .. } => {
+                    flush_mouse(&mut pending_mouse, buttons);
                     if !captured {
                         captured = true; // first click grabs the pointer
                         sdl.mouse().set_relative_mouse_mode(true);
@@ -133,6 +149,7 @@ pub fn run(sdl: &sdl2::Sdl) -> ! {
                     }
                 }
                 Event::MouseButtonUp { mouse_btn, .. } => {
+                    flush_mouse(&mut pending_mouse, buttons);
                     if let Some(bit) = button_bit(mouse_btn) {
                         buttons &= !bit;
                         arch::post_irq(Irq::Mouse { dx: 0, dy: 0, buttons });
@@ -141,6 +158,7 @@ pub fn run(sdl: &sdl2::Sdl) -> ! {
                 _ => keyboard.event(event, start.elapsed().as_nanos() as u64, post_key),
             }
         }
+        flush_mouse(&mut pending_mouse, buttons);
         // Deliver releases first if one arrived during the same event pump.
         keyboard.poll(start.elapsed().as_nanos() as u64, post_key);
 

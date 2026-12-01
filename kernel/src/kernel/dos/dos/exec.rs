@@ -166,9 +166,8 @@ pub(super) fn exec_replace<A: crate::Core>(
 /// drivers remain visible; standalone commands may fork into new threads.
 pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, dos: &mut thread::DosState<A>, regs: &mut Regs) -> thread::KernelAction {
     let al = regs.rax as u8;
-    if al != 0x00 {
+    if al != 0x00 && al != 0x01 {
         // AL=03 (load overlay) is handled in Ring 3 by `DOS.DLL`.
-        // AL=01 (load only) and AL=02 (reserved) are not implemented.
         regs.rax = (regs.rax & !0xFFFF) | 1;
         regs.set_flag32(eflags::CF_FLAG);
         return thread::KernelAction::Done;
@@ -242,9 +241,13 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
         if hdr_size > buf.len()
             || load_size > buf.len() - hdr_size
             || reloc_off + reloc_count * 4 > buf.len()
-            || avail < floor.saturating_add(dos_abi::DOS_ENV_PARAS + 2)
         {
             regs.rax = (regs.rax & !0xFFFF) | 11;
+            regs.set_flag32(eflags::CF_FLAG);
+            return thread::KernelAction::Done;
+        }
+        if avail < floor.saturating_add(dos_abi::DOS_ENV_PARAS + 2) {
+            regs.rax = (regs.rax & !0xFFFF) | 8;
             regs.set_flag32(eflags::CF_FLAG);
             return thread::KernelAction::Done;
         }
@@ -268,6 +271,166 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
         _ => Psp::env_seg(machine, parent_rm_psp),
     };
     let parent_env_vec = snapshot_env(machine, parent_env_seg);
+
+    // AL=01h: Load Program Without Executing (debugger / loader API).
+    // Allocates env + PSP + image, relocates MZ, writes initial SS:SP and CS:IP
+    // into caller's parameter block at ES:BX+0Eh..+15h, sets current PSP to
+    // the loaded child, and returns to the caller with CF=0.
+    if al == 0x01 {
+        let req_env_seg = machine.read::<u16>(pb as u64);
+        let (env_seg, own_env) = if req_env_seg != 0 {
+            (req_env_seg, false)
+        } else {
+            let Ok(seg) = crate::kernel::dos::dos_alloc_block(machine, dos, dos_abi::DOS_ENV_PARAS) else {
+                regs.rax = (regs.rax & !0xFFFF) | 8;
+                regs.set_flag32(eflags::CF_FLAG);
+                return thread::KernelAction::Done;
+            };
+            let env_base = (seg as u32) << 4;
+            let cap = (dos_abi::DOS_ENV_PARAS as usize) * 16;
+            let mut env_buf = alloc::vec![0u8; cap];
+            let suffix_need = 2 + abs_len + 1;
+            let vars_cap = cap.saturating_sub(suffix_need);
+            let mut off = 0usize;
+            let mut prev_nul = false;
+            let mut terminated = false;
+            for &b in &parent_env_vec {
+                if off >= vars_cap { break; }
+                env_buf[off] = b;
+                off += 1;
+                if b == 0 && prev_nul { terminated = true; break; }
+                prev_nul = b == 0;
+            }
+            if !terminated {
+                off = (off + if off == 0 || !prev_nul { 2 } else { 1 }).min(vars_cap);
+            }
+            if off + 2 <= cap {
+                env_buf[off] = 0x01;
+                env_buf[off + 1] = 0x00;
+                off += 2;
+            }
+            for &b in &abs_dos[..abs_len] {
+                if off + 1 >= cap { break; }
+                env_buf[off] = b;
+                off += 1;
+            }
+            machine.copy_to(env_base as u64, &env_buf);
+            (seg, true)
+        };
+
+        let avail = crate::kernel::dos::largest_dos_block(machine, dos);
+        let (psp_seg, alloc_paras, init_cs, init_ip, init_ss, init_sp) = if is_exe {
+            let w = |off: usize| u16::from_le_bytes([buf[off], buf[off + 1]]);
+            let last_page = w(0x02) as u32;
+            let total_pages = w(0x04) as u32;
+            let reloc_count = w(0x06) as usize;
+            let hdr_paras = w(0x08) as u32;
+            let min_extra = w(0x0A);
+            let max_extra = w(0x0C);
+            let exe_ss = w(0x0E);
+            let exe_sp = w(0x10);
+            let exe_ip = w(0x14);
+            let exe_cs = w(0x16);
+            let reloc_off = w(0x18) as usize;
+            let file_size = if last_page == 0 {
+                total_pages.saturating_mul(512)
+            } else {
+                total_pages.saturating_sub(1).saturating_mul(512).saturating_add(last_page)
+            };
+            let hdr_size = hdr_paras.saturating_mul(16) as usize;
+            let load_size = (file_size as usize).saturating_sub(hdr_size);
+            let load_paras = (load_size as u32).div_ceil(16) as u16;
+            let floor = 0x10u16.saturating_add(load_paras).saturating_add(min_extra);
+            let ceiling = 0x10u16.saturating_add(load_paras).saturating_add(max_extra);
+            let want = avail.min(ceiling);
+            let Some(seg) = (want >= floor)
+                .then(|| crate::kernel::dos::dos_alloc_block(machine, dos, want).ok())
+                .flatten()
+            else {
+                if own_env { let _ = crate::kernel::dos::dos_free_block(machine, dos, env_seg); }
+                regs.rax = (regs.rax & !0xFFFF) | 8;
+                regs.set_flag32(eflags::CF_FLAG);
+                return thread::KernelAction::Done;
+            };
+            let reloc_seg = seg.wrapping_add(0x10);
+            let load_base = (reloc_seg as u32) << 4;
+            machine.copy_to(load_base as u64, &buf[hdr_size..hdr_size + load_size]);
+            for i in 0..reloc_count {
+                let off = w(reloc_off + i * 4) as u32;
+                let rseg = w(reloc_off + i * 4 + 2) as u32;
+                let addr = load_base.wrapping_add((rseg << 4) + off);
+                let v = machine.read::<u16>(addr as u64);
+                machine.write::<u16>(addr as u64, v.wrapping_add(reloc_seg));
+            }
+            (seg, want, reloc_seg.wrapping_add(exe_cs), exe_ip, reloc_seg.wrapping_add(exe_ss), exe_sp)
+        } else {
+            let com_paras = (buf.len() as u32).div_ceil(16) as u16;
+            let floor = 0x10u16.saturating_add(com_paras).max(0x20);
+            let Some(seg) = (avail >= floor)
+                .then(|| crate::kernel::dos::dos_alloc_block(machine, dos, avail).ok())
+                .flatten()
+            else {
+                if own_env { let _ = crate::kernel::dos::dos_free_block(machine, dos, env_seg); }
+                regs.rax = (regs.rax & !0xFFFF) | 8;
+                regs.set_flag32(eflags::CF_FLAG);
+                return thread::KernelAction::Done;
+            };
+            let load_base = ((seg as u32) << 4) + 0x100;
+            machine.copy_to(load_base as u64, &buf);
+            let sp = if avail >= 0x1000 { 0xFFFE } else { (avail << 4).saturating_sub(2) };
+            write_u16(machine, seg as u32, sp as u32, 0);
+            (seg, avail, seg, 0x0100, seg, sp)
+        };
+
+        // Mark MCB owners to the child PSP.
+        if own_env {
+            machine.write::<u16>((((env_seg.wrapping_sub(1)) as u32) << 4) as u64 + 1, psp_seg);
+        }
+        machine.write::<u16>((((psp_seg.wrapping_sub(1)) as u32) << 4) as u64 + 1, psp_seg);
+
+        // Build child PSP.
+        let psp_base = (psp_seg as u32) << 4;
+        let mut psp_bytes = [0u8; 256];
+        psp_bytes[0x00] = 0xCD;
+        psp_bytes[0x01] = 0x20;
+        let top_mem = psp_seg.saturating_add(alloc_paras);
+        psp_bytes[0x02..0x04].copy_from_slice(&top_mem.to_le_bytes());
+        let int22_off = read_u16(machine, 0, 0x22 * 4);
+        let int22_seg = read_u16(machine, 0, 0x22 * 4 + 2);
+        psp_bytes[0x0A..0x0C].copy_from_slice(&int22_off.to_le_bytes());
+        psp_bytes[0x0C..0x0E].copy_from_slice(&int22_seg.to_le_bytes());
+        psp_bytes[0x16..0x18].copy_from_slice(&parent_rm_psp.to_le_bytes());
+        psp_bytes[0x18] = 0;
+        psp_bytes[0x19] = 1;
+        psp_bytes[0x1A] = 2;
+        for b in &mut psp_bytes[0x1B..0x2C] { *b = 0xFF; }
+        psp_bytes[0x2C..0x2E].copy_from_slice(&env_seg.to_le_bytes());
+        psp_bytes[0x32..0x34].copy_from_slice(&20u16.to_le_bytes());
+        psp_bytes[0x34..0x36].copy_from_slice(&0x0018u16.to_le_bytes());
+        psp_bytes[0x36..0x38].copy_from_slice(&psp_seg.to_le_bytes());
+        let tlen = tail[..copy_len].iter().position(|&b| b == 0x0D).unwrap_or(copy_len).min(126);
+        psp_bytes[0x80] = tlen as u8;
+        psp_bytes[0x81..0x81 + tlen].copy_from_slice(&tail[..tlen]);
+        psp_bytes[0x81 + tlen] = 0x0D;
+        machine.copy_to(psp_base as u64, &psp_bytes);
+
+        // MS-DOS 4B01h pushes initial AX (0x0000) onto the child's stack and
+        // writes SS:SP and CS:IP into ES:BX+0Eh..+15h.
+        let child_sp = init_sp.wrapping_sub(2);
+        write_u16(machine, init_ss as u32, child_sp as u32, 0);
+        machine.write::<u16>((pb + 0x0E) as u64, child_sp);
+        machine.write::<u16>((pb + 0x10) as u64, init_ss);
+        machine.write::<u16>((pb + 0x12) as u64, init_ip);
+        machine.write::<u16>((pb + 0x14) as u64, init_cs);
+
+        // Make the loaded child the active PSP (matching MS-DOS 4B01h).
+        dos.current_psp = psp_seg;
+        let d = super::dos_dll_data_addr;
+        machine.write::<u16>(d(core::mem::offset_of!(dos_abi::DosDllData, current_psp)), psp_seg);
+        machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dta)), psp_base + 0x80);
+        regs.clear_flag32(eflags::CF_FLAG);
+        return thread::KernelAction::Done;
+    }
 
     // Save parent state before handing off to Ring-3 `DOS.DLL` (`dos_boot_entry`).
     let d = super::dos_dll_data_addr;

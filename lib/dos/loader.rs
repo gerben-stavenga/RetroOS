@@ -257,10 +257,20 @@ fn load_com(
 ) -> Option<[u32; 5]> {
     let mut mem = FlatMcbMem;
     let env_seg = dos_abi::mcb::alloc(&mut mem, first_mcb, parent_psp, DOS_ENV_PARAS, 0).ok()?;
-    let Ok(psp_seg) = dos_abi::mcb::alloc(&mut mem, first_mcb, parent_psp, 0x1000, 0) else {
+    // Real MS-DOS gives a .COM program the entire largest free conventional-memory
+    // block (not just 64 KiB); loaders like lemvga.com copy themselves above +64 KiB
+    // before shrinking their PSP block with AH=4Ah.
+    let com_paras = image_len.min(0xFF00).div_ceil(16) as u16;
+    let min_paras = 0x10u16.saturating_add(com_paras).max(0x20);
+    let avail = dos_abi::mcb::largest_free(&mut mem, first_mcb);
+    let Ok(psp_seg) = (avail >= min_paras)
+        .then(|| dos_abi::mcb::alloc(&mut mem, first_mcb, parent_psp, avail, 0))
+        .unwrap_or(Err(avail))
+    else {
         let _ = dos_abi::mcb::free(&mut mem, first_mcb, env_seg);
         return None;
     };
+    let com_sp: u16 = if avail >= 0x1000 { COM_SP } else { (avail << 4).saturating_sub(2) };
     fill_env((env_seg as u32) << 4, parent_env, prog_name);
     init_psp(psp_seg, env_seg, parent_psp, cmdtail);
     set_program_owners(env_seg, psp_seg);
@@ -273,7 +283,7 @@ fn load_com(
     Some([
         psp_seg as u32,
         psp_seg as u32,
-        COM_SP as u32,
+        com_sp as u32,
         psp_seg as u32,
         COM_OFFSET as u32,
     ])

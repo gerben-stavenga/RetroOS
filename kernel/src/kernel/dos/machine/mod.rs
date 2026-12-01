@@ -474,8 +474,8 @@ impl MouseState {
         if released & 0x04 != 0 { cond |= 0x40; }
 
         sm.pending_cond |= cond;
-        sm.last_dx = dx;
-        sm.last_dy = dy;
+        sm.last_dx = sm.last_dx.saturating_add(dx);
+        sm.last_dy = sm.last_dy.saturating_add(dy);
         machine.copy_to(dos_abi::DLL_MOUSE_STATE_ADDR as u64, &sm.to_bytes());
         cond
     }

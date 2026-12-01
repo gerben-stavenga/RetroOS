@@ -648,6 +648,23 @@ fn deliver_pm_irq(
 
     let handler_use32 = client_use32();
     let in_pm = current_side(regs) == Side::Pm;
+    if !in_pm && default_vector {
+        // Already in VM86 with no PM handler hooked for this IRQ: deliver
+        // directly on the guest's real-mode stack via IVT[vector], matching
+        // real hardware without touching the DPMI locked-stack continuations.
+        let flags = guest_flags(regs) as u16;
+        vm86_push(regs, flags);
+        vm86_push(regs, regs.code_seg());
+        vm86_push(regs, regs.ip32() as u16);
+        regs.set_user_tf(false);
+        regs.frame.rflags &= !u64::from(eflags::VIF_FLAG | eflags::TF_FLAG);
+        regs.project_tf();
+        let ivt_off = unsafe { flat_read_u16(u32::from(vector) * 4) };
+        let ivt_seg = unsafe { flat_read_u16(u32::from(vector) * 4 + 2) };
+        regs.set_cs32(u32::from(ivt_seg));
+        regs.set_ip32(u32::from(ivt_off));
+        return 2;
+    }
     let nested_on_pm = in_pm && ls.stacks.pm_active != 0;
     let interrupted_segs = (regs.ds, regs.es, regs.fs, regs.gs);
 
@@ -843,6 +860,8 @@ fn deliver_mouse_callback(ls: &mut SharedLockedStack, regs: &mut Regs) {
     let cb_seg = sm.cb_seg;
     let cb_off = sm.cb_off;
     sm.pending_cond = 0;
+    sm.last_dx = 0;
+    sm.last_dy = 0;
 
     if cb_is_pm {
         let (_, handler_use32) = seg_base_and_32(cb_seg);

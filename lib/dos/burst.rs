@@ -241,9 +241,20 @@ struct Vm86ResumeBlock {
 /// - PM32/PM16: pure Ring-3 `popfd` + segment restore + `lss` + `jmp far cs:[...]` (0 Ring-0 transitions).
 /// - VM86: jumps to `BIOS.ROM` `rm_resume_vm86` which toggles via `INT 0xDF` (`TOGGLE_VM86_VECTOR`).
 fn resume_user_frame(regs: &Regs) -> ! {
+    // `rm_resume_vm86` pushes 6 bytes (FLAGS/CS/IP) onto guest `SS:SP` before
+    // `iret`. Never touch guest `SS:SP` when `SS:SP` points into the VGA/ROM
+    // region (`>= 0xA0000`), would wrap below 0 (`sp < 6`), or when guest
+    // interrupts are disabled (`VIF == 0`, e.g. 16-bit games like Keen 4 that
+    // temporarily hijack `SS:SP` as a data/blitter pointer under `CLI`).
+    let vm86_unsafe_stack = regs.flags32() & VM_FLAG != 0 && {
+        let sp = regs.sp32() as u16;
+        let lin_sp = (u32::from(regs.stack_seg()) << 4).wrapping_add(u32::from(sp));
+        (regs.flags32() & VIF_FLAG) == 0 || sp < 6 || lin_sp >= 0xA0000
+    };
     if unsafe { core::ptr::read_volatile(&dos_data().irq_deferred) } != 0
         || regs.flags32() & TF_FLAG != 0
         || regs.flags32() & (VIF_FLAG | VIP_FLAG) == (VIF_FLAG | VIP_FLAG)
+        || vm86_unsafe_stack
     {
         unsafe {
             core::ptr::write_volatile(&mut dos_data().irq_deferred, 0);
