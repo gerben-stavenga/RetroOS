@@ -265,6 +265,9 @@ pub struct DosState<A: crate::Core> {
     pub heap_base_seg: u16,
     /// Current PSP segment as seen by INT 21h/AH=50h (set), 51h (get), 62h (get).
     pub current_psp: u16,
+    /// Root DOS PSP acting only as a command-launch helper (`INT 31h AH=0Ch`).
+    /// An EXEC child has a different PSP and may present its own window.
+    pub launcher_psp: u16,
     /// Last child termination status (INT 21h/AH=4Dh): AL = code, AH = type.
     pub last_child_exit_status: u16,
     pub exec_parent: Option<ExecParent>,
@@ -328,6 +331,7 @@ impl<A: crate::Core> DosState<A> {
             pc: machine::PcMachine::new_boxed(machine, vga),
             heap_base_seg: 0xA000,
             current_psp: dos::heap_start() + 0x10,
+            launcher_psp: 0,
             last_child_exit_status: 0,
             exec_parent: None,
             tsr_session: false,

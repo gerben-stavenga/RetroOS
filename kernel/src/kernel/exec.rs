@@ -343,7 +343,6 @@ pub fn init_thread<A: crate::Core>(machine: &mut A, threads: &mut crate::kernel:
     // Name the thread for the F12 switch picker — the one path every launch
     // (boot init and fork-exec) flows through, so every task is named.
     threads[tid].kernel.set_comm(path);
-    threads[tid].kernel.launcher_psp = 0;
     let format = if personality_name == Some(crate::kernel::thread::PersonalityName::Dos) {
         detect_format_for_dos(&data, path)
     } else {

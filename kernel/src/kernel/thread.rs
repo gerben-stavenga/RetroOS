@@ -727,9 +727,6 @@ pub struct KernelThread<A: crate::Core> {
     /// path the way Linux's `exec_path` does). Set from the launch path's
     /// basename at fork-exec; empty until then. NUL-padded.
     pub comm: [u8; 16],
-    /// Root DOS PSP acting only as a command-launch helper. An EXEC child
-    /// has a different PSP and may present its own window.
-    pub launcher_psp: u16,
 }
 
 /// Thread control block = kernel state + OS personality
@@ -772,8 +769,8 @@ impl<A: crate::Core> Thread<A> {
 
     pub fn has_primary_window(&self) -> bool {
         !matches!(&self.personality, Personality::Dos(dos)
-            if self.kernel.launcher_psp != 0
-                && dos.current_psp == self.kernel.launcher_psp)
+            if dos.launcher_psp != 0
+                && dos.current_psp == dos.launcher_psp)
     }
 }
 
@@ -821,7 +818,6 @@ impl<A: crate::Core> KernelThread<A> {
             fds: empty_fds(),
             cloexec: FdSet::empty(),
             comm: [0; 16],
-            launcher_psp: 0,
         }
     }
 

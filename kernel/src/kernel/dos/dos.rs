@@ -388,7 +388,7 @@ pub(super) fn rm_native_syscall<A: crate::Core>(machine: &mut A, kt: &mut thread
         0x0C => {
             let dll_psp = machine.read::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)));
             if dll_psp != 0 { dos.current_psp = dll_psp; }
-            if dos.exec_parent.is_none() { kt.launcher_psp = dos.current_psp; }
+            if dos.exec_parent.is_none() { dos.launcher_psp = dos.current_psp; }
             regs.rax &= !0xFFFF;
             regs.clear_flag32(eflags::CF_FLAG);
             thread::KernelAction::Done
