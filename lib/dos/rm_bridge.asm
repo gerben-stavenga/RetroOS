@@ -139,21 +139,25 @@ rm_vm86_int25_26:
     pop bp
     iret
 
+TO_DLL_16 MACRO vec
+    push ds
+    push 0
+    pop ds
+    mov word ptr ds:[17B6h], vec
+    jmp rm_to_dll_16
+ENDM
+
 rm_vm86_int29:
-    db  66h, 6Ah, 29h      ; push dword 29h (FAST_CON_OUT)
-    jmp short rm_to_dll_16
+    TO_DLL_16 29h
 
 rm_vm86_dpmi_enter:
-    db  66h, 6Ah, 0FDh     ; push dword 0FDh (DPMI entry)
-    jmp short rm_to_dll_16
+    TO_DLL_16 0FDh
 
 rm_vm86_xms:
-    db  66h, 6Ah, 0FEh     ; push dword 0FEh
-    jmp short rm_to_dll_16
+    TO_DLL_16 0FEh
 
 rm_vm86_int67:
-    db  66h, 6Ah, 67h      ; push dword 67h
-    jmp short rm_to_dll_16
+    TO_DLL_16 67h
 
 rm_vm86_int21:
     jmp i21_fast
@@ -163,32 +167,48 @@ rm_vm86_int2f:
 
 rm_from_dll_16:
     call rm_toggle_vm86
-    mov ss, dx
-    mov sp, bx
-    push ds
-    xor dx, dx
-    mov ds, dx
-    mov byte ptr ds:[177Ch], 0       ; leaving DOS.DLL
-    pop ds
+    mov sp, bx                       ; SS=0, SP = priv_sp (TrapFrame16)
+    mov bp, sp
+    mov es, word ptr ss:[bp + 52]    ; guest SS
+    mov di, word ptr ss:[bp + 50]    ; guest SP (pointing at [IP, CS, FLAGS])
+    mov dx, word ptr ss:[bp + 44]    ; IP
+    mov word ptr es:[di + 0], dx
+    mov dx, word ptr ss:[bp + 46]    ; CS
+    mov word ptr es:[di + 2], dx
+    cmp ax, 1
+    je  short fd_no_flags
+    mov dx, word ptr ss:[bp + 48]    ; FLAGS (for INT nn, not far call)
+    mov word ptr es:[di + 4], dx
+fd_no_flags:
+    mov word ptr ss:[17B2h], di      ; guest SP
+    mov word ptr ss:[17B4h], es      ; guest SS
+    lea dx, [bp + 54]
+    mov word ptr ss:[17B0h], dx      ; pop 54-byte private bridge frame
+    cmp dx, 1A00h
+    jne short fd_keep_indll
+    mov byte ptr ss:[177Ch], 0       ; leaving outermost DOS.DLL
+fd_keep_indll:
     test ax, ax
     jz  short fd_iret
     cmp ax, 1
     je  short fd_retf
-    mov bp, sp
-    mov word ptr ss:[bp + 40], ax
+    sub di, 2                        ; kernel fallback: push ROM target onto guest stack
+    mov word ptr es:[di], ax
+    mov word ptr ss:[17B2h], di
     pop gs
     pop fs
     pop es
     pop ds
     popad
-    ret 2
+    lss sp, dword ptr ss:[17B2h]
+    ret
 fd_iret:
     pop gs
     pop fs
     pop es
     pop ds
     popad
-    add sp, 4
+    lss sp, dword ptr ss:[17B2h]
     iret
 fd_retf:
     pop gs
@@ -196,24 +216,48 @@ fd_retf:
     pop es
     pop ds
     popad
-    add sp, 4
+    lss sp, dword ptr ss:[17B2h]
     retf
 
 rm_to_dll_16:
-    pushad
-    push ds
-    push es
-    push fs
-    push gs
-    mov dx, ss
-    mov bx, sp
+    ; Entered via TO_DLL_16: DS = 0, ds:[17B6h] = vec (u16), all GPRs and
+    ; ES/FS/GS untouched, guest stack: [sp+0]=guest_ds, [sp+2]=ip, [sp+4]=cs,
+    ; [sp+6]=flags. Peak extra guest-stack usage is only 4 bytes (preserving
+    ; adjacent MCB headers on 48-byte stacks like DASHC.PES).
+    mov byte ptr ds:[177Ch], 1       ; entering DOS.DLL
+    mov word ptr ds:[17B2h], ss      ; save guest SS
+    mov word ptr ds:[17B4h], sp      ; save guest SP (at saved guest_ds)
+    mov ss, word ptr ds:[17B8h]      ; SS = 0 (17B8h is always 0)
+    mov sp, word ptr ds:[17B0h]      ; SP = current private bridge stack top
+    sub sp, 14                       ; reserve [vec(4), ip, cs, flags, guest_sp, guest_ss]
+    pushad                           ; all 8 GPRs saved unmodified
+    mov bp, sp
+    mov ax, word ptr ss:[17B6h]      ; vec
+    mov word ptr ss:[bp + 32], ax    ; vector low
+    mov word ptr ss:[bp + 34], 0     ; vector high
+    mov bx, word ptr ss:[17B4h]      ; guest SP (pointing at [guest_ds, ip, cs, flags])
+    mov ax, word ptr ss:[17B2h]      ; guest SS
+    mov word ptr ss:[bp + 44], ax    ; guest_ss
+    lea dx, [bx + 2]
+    mov word ptr ss:[bp + 42], dx    ; guest_sp (pointing at [ip, cs, flags])
+    mov ds, ax                       ; DS = guest SS
+    mov ax, word ptr [bx + 2]        ; ip
+    mov word ptr ss:[bp + 36], ax
+    mov ax, word ptr [bx + 4]        ; cs
+    mov word ptr ss:[bp + 38], ax
+    mov ax, word ptr [bx + 6]        ; flags
+    mov word ptr ss:[bp + 40], ax
+    push word ptr [bx + 0]           ; [priv+6] = guest DS
+    push es                          ; [priv+4] = guest ES
+    push fs                          ; [priv+2] = guest FS
+    push gs                          ; [priv+0] = guest GS
+    mov word ptr ss:[17B0h], sp      ; publish new private stack top (re-entrant)
+    mov bx, sp                       ; BX = priv_sp (linear address of TrapFrame16)
     xor ax, ax
     mov ds, ax
-    mov byte ptr ds:[177Ch], 1       ; entering DOS.DLL
-    mov ss, ax
     mov sp, DPMI_TOGGLE_STACK_TOP
     call rm_toggle_vm86
-    db  0EAh               ; jmp far USER_INT_SEL:DLL_VM86_ENTRY_OFF
+    db  0EAh                         ; jmp far USER_INT_SEL:DLL_VM86_ENTRY_OFF
     dw  DLL_VM86_ENTRY_OFF
     dw  USER_INT_SEL
 
@@ -381,8 +425,7 @@ i2f_fast:
     je  short i2f_to_dll
     iret
 i2f_to_dll:
-    db  66h, 6Ah, 2Fh      ; push dword 2Fh
-    jmp rm_to_dll_16
+    TO_DLL_16 2Fh
 
 ; ── Guest-local VM86 INT 21h fast path (AH=0Bh stdin status, AH=2Ch time) ───
 i21_fast:
@@ -390,8 +433,7 @@ i21_fast:
     je  short i21_stdin_status
     cmp ah, 2Ch
     je  short i21_get_time
-    db  66h, 6Ah, 21h      ; push dword 21h
-    jmp rm_to_dll_16
+    TO_DLL_16 21h
 
 i21_stdin_status:
     push ds
@@ -482,31 +524,26 @@ rm_country_upcase:
 rm_upcase_hi:
     cmp al, 80h
     jb  rm_upcase_done
-    db  66h, 6Ah, 0FAh     ; push dword 0FAh (CALL FAR upcase -> DOS.DLL)
-    jmp rm_to_dll_16
+    TO_DLL_16 0FAh
 rm_upcase_done:
     retf
 
 ; ── Ring-3 BIOS Disk (INT 13h), COM1 (INT 14h), System (INT 15h), Clock (INT 1Ah)
 rm_vm86_int13:
-    db  66h, 6Ah, 13h      ; push dword 13h (INT 13h)
-    jmp rm_to_dll_16
+    TO_DLL_16 13h
 
 rm_vm86_int14:
-    db  66h, 6Ah, 14h      ; push dword 14h (INT 14h)
-    jmp rm_to_dll_16
+    TO_DLL_16 14h
 
 rm_vm86_int15:
-    db  66h, 6Ah, 15h      ; push dword 15h (INT 15h)
-    jmp rm_to_dll_16
+    TO_DLL_16 15h
 
 rm_vm86_int1a:
     cmp ah, 00h
     je  rm_int1a_get_ticks
     cmp ah, 01h
     je  rm_int1a_set_ticks
-    db  66h, 6Ah, 1Ah      ; push dword 1Ah (INT 1Ah RTC -> DOS.DLL)
-    jmp rm_to_dll_16
+    TO_DLL_16 1Ah
 rm_int1a_get_ticks:
     push ds
     xor ax, ax
@@ -529,12 +566,10 @@ rm_int1a_set_ticks:
 
 ; ── Ring-3 IPX entry points & real-mode ESR trampoline ───────────────────────
 rm_vm86_int7a:
-    db  66h, 6Ah, 7Ah      ; push dword 7Ah (INT 7Ah)
-    jmp rm_to_dll_16
+    TO_DLL_16 7Ah
 
 rm_vm86_ipx_far:
-    db  66h, 6Ah, 0FCh     ; push dword 0FCh (CALL FAR [ipx_driver])
-    jmp rm_to_dll_16
+    TO_DLL_16 0FCh
 
 rm_ipx_esr_iret:
     call rm_ipx_run_esr
@@ -580,8 +615,7 @@ rm_vm86_int08:
     pushf
     push cs
     call bios_int08_                 ; call bios_int08 (tick + EOI + INT 1Ch)
-    db  66h, 6Ah, 0FBh               ; push dword 0FBh (IPX background poll + ESR)
-    jmp rm_to_dll_16
+    TO_DLL_16 0FBh                   ; IPX background poll + ESR
 i08_no_ipx:
     pop ax
     pop ds

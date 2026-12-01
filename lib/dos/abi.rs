@@ -249,7 +249,12 @@ pub const LOWMEM_DDPT_ADDR: u32 = LOWMEM_CDROM_RETF_ADDR + 1;          // 0x1761
 pub const LOWMEM_IPX_ESR_ADDR: u32 = LOWMEM_DOS_DATA_BASE + 0x09F0;    // 0x1770 (16 B)
 /// 48-byte VM86 trap-resume handoff block (`0x1780..0x17AF`), read by `rm_resume_vm86`.
 pub const LOWMEM_VM86_RESUME_ADDR: u32 = LOWMEM_DOS_DATA_BASE + 0x0A00; // 0x1780 (48 B)
-pub const LOWMEM_DOS_DATA_SIZE: usize = 0x0A00;
+/// Private re-entrant `SS=0` stack for `rm_to_dll_16` (`0x1800..0x1A00`, 512 B)
+/// so VM86 software interrupts (`INT 21h`, `INT 13h`, etc.) never push a 44-byte
+/// `TrapFrame16` onto a guest with a tiny stack (e.g. `SP=0x30` in `WINGS.COM`/`DASHC.PES`).
+pub const LOWMEM_VM86_SP_ADDR: u32 = LOWMEM_DOS_DATA_BASE + 0x0A30;     // 0x17B0 (2 B)
+pub const LOWMEM_VM86_STACK_TOP: u32 = LOWMEM_DOS_DATA_BASE + 0x0C80;   // 0x1A00
+pub const LOWMEM_DOS_DATA_SIZE: usize = 0x0C80;
 /// Ring-3 IRQ delivery / continuation-resume entry offset in `DOS.DLL` (`0xBF00_0FD0`).
 pub const DLL_IRQ_ENTRY_OFF: u32 = 0x0FD0;
 /// Ring-3 direct `#PF` planar VGA handler entry offset in `DOS.DLL` (`0xBF00_0FE0`).

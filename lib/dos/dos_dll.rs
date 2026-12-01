@@ -1127,28 +1127,29 @@ unsafe extern "C" fn dpmi_rm_call_done_32() {
 }
 
 /// 32-bit flat handler for VM86 software interrupts bridged via `rm_to_dll_16`.
-/// Entered with `CS = USER_CS`, `DS = ES = GS = SS = USER_DS`, `DX = rm_ss`, `BX = rm_sp`.
+/// Entered with `CS = USER_CS`, `DS = ES = GS = SS = USER_DS`, `BX = priv_sp`
+/// (linear address of the 50-byte `TrapFrame16` on the private `SS=0` bridge stack,
+/// followed by `[guest_sp: u16, guest_ss: u16]` at `+50..+54`).
 #[unsafe(naked)]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn dos_vm86_32() {
     naked_asm!(
-        "movzx edx, dx",
         "movzx ebx, bx",
+        "movzx edx, word ptr [ebx + 52]",
+        "movzx ecx, word ptr [ebx + 50]",
         "mov eax, dword ptr [{dll_sp}]",
         "sub eax, 16",
         "mov dword ptr [{dll_sp}], eax",
         "mov esp, eax",
+        "mov dword ptr [esp + 12], ebx",
+        "mov dword ptr [esp + 8], ecx",
         "mov dword ptr [esp + 4], edx",
-        "mov dword ptr [esp + 8], ebx",
-        "shl edx, 4",
-        "add edx, ebx",
-        "mov dword ptr [esp], edx",
+        "mov dword ptr [esp], ebx",
         "cld",
         "call {dispatch}",
         "cmp eax, 0xFFFFFFFF",
         "je 1f",
-        "mov edx, dword ptr [esp + 4]",
-        "mov ebx, dword ptr [esp + 8]",
+        "mov ebx, dword ptr [esp + 12]",
         "lea ecx, [esp + 16]",
         "mov dword ptr [{dll_sp}], ecx",
         "mov cx, {low_mem_sel}",
@@ -1158,8 +1159,10 @@ unsafe extern "C" fn dos_vm86_32() {
         "push {rm_from_dll}",
         "retf",
         "1:",
-        // DPMI entry completed in Ring 3: switch directly to the PM client!
-        "mov ebp, dword ptr [esp]",
+        // DPMI entry completed in Ring 3: pop private bridge frame & switch to PM!
+        "mov ebp, dword ptr [esp + 12]",
+        "lea eax, [ebp + 54]",
+        "mov word ptr [{vm86_sp}], ax",
         "lea ecx, [esp + 16]",
         "mov dword ptr [{dll_sp}], ecx",
         "movzx eax, word ptr [ebp + 44]",  // ret_ip
@@ -1189,6 +1192,7 @@ unsafe extern "C" fn dos_vm86_32() {
         "retf",
         dll_sp = sym crate::irq::DOS_DATA,
         dispatch = sym dos_vm86_dispatch,
+        vm86_sp = const dos_abi::LOWMEM_VM86_SP_ADDR,
         low_mem_sel = const LOW_MEM_SEL,
         toggle_top = const DPMI_TOGGLE_STACK_TOP,
         rom_sel = const ROM_SEL,
@@ -3416,7 +3420,7 @@ fn dos_dpmi_enter(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32) -> u32 {
     let use32 = (frame.eax & 0xFFFF) != 0;
     let ret_cs = frame.cs;
     let real_ss = (rm_ss & 0xFFFF) as u16;
-    let real_sp = (rm_sp as u16).wrapping_add(48);
+    let real_sp = (rm_sp as u16).wrapping_add(4);
     let rm_ds = frame.ds;
     let rm_psp = dos_data().current_psp;
 
@@ -3769,7 +3773,7 @@ extern "C" fn dos_vm86_dispatch(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32)
         if psp_seg != 0 {
             let psp_base = (psp_seg as u32) << 4;
             if unsafe { flat_read_u16(psp_base) } == 0x20CD {
-                let caller_sp = (rm_sp as u16).wrapping_add(44);
+                let caller_sp = rm_sp as u16;
                 let saved = ((rm_ss & 0xFFFF) << 16) | (caller_sp as u32);
                 unsafe { flat_write_u32(psp_base + 0x2E, saved) };
             }

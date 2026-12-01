@@ -47,7 +47,8 @@ if [ -c /dev/retroos-control ]; then
         PATH=TC ./TC/TCC.EXE $TCC_FLAGS '-ITC\INCLUDE' '-LTC\LIB' "$GUEST_SRC"
     ) < /dev/null > "$STAGE/run.log" 2>&1 || true
 else
-    "$HOST" --c-root / --cmd "TC/TCC.EXE $TCC_FLAGS -ITC\INCLUDE -LTC\LIB $GUEST_SRC" --cwd / \
+    "$HOST" --c-root / --boot-runtime "$STAGE/RETROOS" \
+        --cmd "TC/TCC.EXE $TCC_FLAGS -ITC\INCLUDE -LTC\LIB $GUEST_SRC" --cwd / \
         "$STAGE" < /dev/null > "$STAGE/run.log" 2>&1 || true
 fi
 

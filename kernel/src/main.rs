@@ -184,7 +184,10 @@ fn main() {
     config.is_qemu = true;
     if let Some(c) = &cmd { config.set_cmdline(c.as_bytes()); }
     if let Some(c) = &cwd { config.set_cwd(c.as_bytes()); }
-    if boot_runtime.is_none() {
+    let input_has_dos_dll = input
+        .as_deref()
+        .is_some_and(|dir| std::path::Path::new(dir).join("RETROOS/DOS.DLL").is_file());
+    if boot_runtime.is_none() && !input_has_dos_dll {
         let candidate = std::path::Path::new("bazel-bin/lib/dos/DOS.DLL")
             .is_file()
             .then(|| std::path::PathBuf::from("bazel-bin/lib/dos/DOS.DLL"))
