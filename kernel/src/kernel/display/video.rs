@@ -269,7 +269,9 @@ impl Display {
         let Some(service) = self.video_service() else { return false };
         if let Some(mut video) = service.try_lock() {
             if video.device.as_ref().is_none_or(|old| !old.same_device(device))
-                || video.device_epoch != epoch || video.owner != owner {
+                || video.device_epoch != epoch || video.owner != owner
+                || (owner.is_none() && video.scene.is_some())
+            {
                 video.device = Some(vga::scanout::Scanout::new(device, memory,
                     video.format, crate::kernel::portio::now_ns()));
                 video.device_epoch = epoch;

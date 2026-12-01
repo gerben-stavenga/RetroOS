@@ -2048,9 +2048,15 @@ fn event_loop<A: crate::Core>(
             stats.post_run(machine, &kevent, &ctx.regs, ctx.device_cycles, parallel.take_kernel_cycles());
             let event_dispatch = event_sample.returned(machine, &kevent, &ctx.regs, &thread.personality);
             super::media::kernel_entry();
+            if let thread::Personality::Dos(dos) = &mut thread.personality {
+                dos.sync_current_psp(machine);
+            }
             let had_window = thread.has_primary_window();
             let action = if let Some(action) = thread.kernel.pending_action.take() { action }
                 else { dispatch(machine, &mut *bios_workspace, thread, &mut ctx.regs, kevent) };
+            if let thread::Personality::Dos(dos) = &mut thread.personality {
+                dos.sync_current_psp(machine);
+            }
             let hide_window = had_window && !thread.has_primary_window();
             let old_endpoint = thread.window_endpoint();
             event_dispatch.finish(machine);

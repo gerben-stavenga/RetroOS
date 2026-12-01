@@ -378,6 +378,18 @@ impl<A: crate::Core> DosState<A> {
         pc.audio.lock().spk.reset();
     }
 
+    /// Sync `current_psp` from Ring-3 `DOS.DLL` (`DosDllData::current_psp`),
+    /// which updates directly on Ring-3 `INT 21h AH=4Bh/4Ch/50h` without
+    /// trapping to the kernel.
+    pub fn sync_current_psp(&mut self, machine: &mut A) {
+        let dll_psp = machine.read::<u16>(dos::dos_dll_data_addr(
+            core::mem::offset_of!(dos_abi::DosDllData, current_psp),
+        ));
+        if dll_psp != 0 {
+            self.current_psp = dll_psp;
+        }
+    }
+
     /// Called by the context-switch code when this thread becomes the running
     /// DOS thread. Restores its shared VGA store and points LDTR at its LDT.
     /// Keeps the LDT layout private to the dos

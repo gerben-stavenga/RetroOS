@@ -536,6 +536,7 @@ impl<A: crate::Core> Personality<A> {
                 // probe and expects the completion back-to-back; a 1 ms
                 // floor loses it — 35e3b27, regressed once by a full
                 // early-out here).
+                dos.sync_current_psp(machine);
                 crate::kernel::dos::audio_service(
                     machine, dos, now_ns, dt_ns, audio_pushed);
             }
