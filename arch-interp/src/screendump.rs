@@ -141,15 +141,23 @@ pub fn maybe_dump() {
                 buf.push(px as u8);
             }
             let _ = std::fs::write(path, buf);
-            return;
         }
+        return;
     }
-    let mem = crate::vcpu::mem();
+    let mut cells = [0u8; ROWS * COLS * 2];
+    if arch_abi::GuestBytes::copy_from(
+        &crate::backend::Interp::local(),
+        TEXT_BASE as u64,
+        &mut cells,
+        Default::default(),
+    ).0.is_none() {
+        return;
+    }
     let mut out = String::with_capacity(ROWS * (COLS + 1));
     for row in 0..ROWS {
         for col in 0..COLS {
-            let cell: u16 = mem.read(TEXT_BASE + (row * COLS + col) * 2);
-            out.push(lib::codepage::current_codepage().decode_glyph(cell as u8));
+            let off = (row * COLS + col) * 2;
+            out.push(lib::codepage::current_codepage().decode_glyph(cells[off]));
         }
         out.push('\n');
     }

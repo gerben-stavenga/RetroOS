@@ -43,8 +43,13 @@ fn deadline(now: u64) -> u64 {
     }
 }
 
+enum VideoSink {
+    Framebuffer(Framebuffer),
+    Host,
+}
+
 pub(super) struct Video {
-    fb: Framebuffer,
+    sink: VideoSink,
     format: PixelFormat,
     device: Option<vga::scanout::Scanout>,
     device_epoch: u32,
@@ -62,10 +67,16 @@ pub(super) struct Video {
     next_present_ns: u64,
 }
 impl Video {
-    fn new(fb: Framebuffer, format: PixelFormat) -> Self {
-        let canvas = (fb.width, fb.height);
-        Self { fb, format, device: None, device_epoch: 0, device_ready: None, presented: Vec::new(), owner: None, voodoo: None, scanout: Scanout::new_boxed(),
-            scene: None, composed: Vec::new(), row: alloc::vec![0; canvas.0 * usize::from(format.bytes_per_pixel)],
+    fn new(sink: VideoSink, format: PixelFormat) -> Self {
+        let (canvas, row) = match &sink {
+            VideoSink::Framebuffer(fb) => (
+                (fb.width, fb.height),
+                alloc::vec![0; fb.width * usize::from(format.bytes_per_pixel)],
+            ),
+            VideoSink::Host => ((0, 0), Vec::new()),
+        };
+        Self { sink, format, device: None, device_epoch: 0, device_ready: None, presented: Vec::new(), owner: None, voodoo: None, scanout: Scanout::new_boxed(),
+            scene: None, composed: Vec::new(), row,
             canvas, last_output: None, announced: false, next_present_ns: 0 }
     }
     pub(super) fn invalidate(&mut self) {
@@ -134,14 +145,29 @@ impl Video {
                     }
                 }
             };
-            present_image(&self.fb, self.format, self.canvas, &mut self.last_output,
-                &mut self.scene, &mut self.composed, &mut self.row,
-                Some((self.scanout.geo.0, self.scanout.geo.1, self.format, &self.presented)),
-                &mut cooperate);
+            match &self.sink {
+                VideoSink::Framebuffer(fb) => {
+                    present_image(fb, self.format, self.canvas, &mut self.last_output,
+                        &mut self.scene, &mut self.composed, &mut self.row,
+                        Some((self.scanout.geo.0, self.scanout.geo.1, self.format, &self.presented)),
+                        &mut cooperate);
+                }
+                VideoSink::Host => {
+                    present_host_image(self.format, self.canvas, &mut self.scene, &mut self.composed,
+                        Some((self.scanout.geo.0, self.scanout.geo.1, self.format, &self.presented)));
+                }
+            }
         } else {
             let image = self.voodoo.as_ref().and_then(|_| self.scanout.surface());
-            present_image(&self.fb, self.format, self.canvas, &mut self.last_output,
-                &mut self.scene, &mut self.composed, &mut self.row, image, &mut media::checkpoint);
+            match &self.sink {
+                VideoSink::Framebuffer(fb) => {
+                    present_image(fb, self.format, self.canvas, &mut self.last_output,
+                        &mut self.scene, &mut self.composed, &mut self.row, image, &mut media::checkpoint);
+                }
+                VideoSink::Host => {
+                    present_host_image(self.format, self.canvas, &mut self.scene, &mut self.composed, image);
+                }
+            }
         }
         finish_present();
         if !self.announced {
@@ -195,17 +221,43 @@ fn present_image(fb: &Framebuffer, format: PixelFormat, canvas: (usize, usize),
         PackedSource { width, height, pixels, row }, cooperate);
 }
 
+fn present_host_image(
+    format: PixelFormat,
+    canvas: (usize, usize),
+    scene: &mut Option<gui::ResidentScene>,
+    composed: &mut Vec<u8>,
+    image: Option<(usize, usize, PixelFormat, &[u8])>,
+) {
+    if let Some(scene) = scene {
+        let live = image.and_then(|(w, h, pixel_format, pixels)| {
+            gui::PixelBuffer::new(w, h, w * usize::from(pixel_format.bytes_per_pixel), pixel_format, pixels).ok()
+        });
+        scene.render(live, canvas.0, canvas.1, format, composed);
+        present_host_shadow(FrameLayout::Desktop, canvas.0, canvas.1, format, composed);
+    } else if let Some((width, height, pixel_format, pixels)) = image {
+        present_host_shadow(FrameLayout::Dos(dos_scaling()), width, height, pixel_format, pixels);
+    }
+}
+
 impl Display {
-    pub(crate) fn resident_video(&self) -> bool { self.framebuffer().is_some() }
+    pub(crate) fn resident_video(&self) -> bool {
+        self.framebuffer().is_some() || self.is_host()
+    }
     pub(crate) fn pause_video(&self) {
         if let Some(service) = &self.video { service.pause(); }
     }
     fn video_service(&mut self) -> Option<&media::VideoService<Video>> {
-        let fb = self.framebuffer()?.clone();
+        let sink = if let Some(fb) = self.framebuffer() {
+            VideoSink::Framebuffer(fb.clone())
+        } else if self.is_host() {
+            VideoSink::Host
+        } else {
+            return None;
+        };
         // Retire the earlier one-shot presenter before transferring its sink.
         if let Some(work) = self.presentation.take() { drop(work); }
         if self.video.is_none() {
-            self.video = Some(media::VideoService::new(Video::new(fb, self.rgb), due, deadline, Video::render));
+            self.video = Some(media::VideoService::new(Video::new(sink, self.rgb), due, deadline, Video::render));
         }
         self.video.as_ref()
     }
@@ -308,7 +360,7 @@ mod tests {
     #[test]
     fn terminal_handoff_renders_after_outgoing_vga_epoch_stops() {
         let (framebuffer, pixels) = super::super::tests::test_framebuffer(4, 2, 16, 0, 0);
-        let mut video = Video::new(framebuffer, PixelFormat::NATIVE);
+        let mut video = Video::new(VideoSink::Framebuffer(framebuffer), PixelFormat::NATIVE);
         let displayed = || pixels.iter().map(|byte| byte.load(core::sync::atomic::Ordering::Relaxed))
             .collect::<alloc::vec::Vec<_>>();
         let dos = crate::kernel::bios_display::EmulatedVga::initial_mode3();

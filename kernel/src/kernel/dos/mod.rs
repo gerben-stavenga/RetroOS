@@ -1537,18 +1537,20 @@ fn handle_event_inner<A: crate::Core>(
                     A::seg_base(regs.code_seg()).wrapping_add(regs.ip32())
                 };
                 let mut bytes = [0u8; 8];
-                machine.copy_from(lin as u64, &mut bytes);
+                let _ = machine.high_copy(lin as u64, &mut bytes, false);
                 let ss_lin = if is_vm86 {
                     ((regs.stack_seg() as u32) << 4).wrapping_add(regs.sp32() & 0xFFFF)
                 } else {
                     A::seg_base(regs.stack_seg()).wrapping_add(regs.sp32())
                 };
-                let s0 = machine.read::<u16>(ss_lin as u64);
-                let s1 = machine.read::<u16>((ss_lin.wrapping_add(2)) as u64);
-                let s2 = machine.read::<u16>((ss_lin.wrapping_add(4)) as u64);
-                let s3 = machine.read::<u16>((ss_lin.wrapping_add(6)) as u64);
-                let s4 = machine.read::<u16>((ss_lin.wrapping_add(8)) as u64);
-                let s5 = machine.read::<u16>((ss_lin.wrapping_add(10)) as u64);
+                let mut stk_bytes = [0u8; 12];
+                let _ = machine.high_copy(ss_lin as u64, &mut stk_bytes, false);
+                let s0 = u16::from_le_bytes([stk_bytes[0], stk_bytes[1]]);
+                let s1 = u16::from_le_bytes([stk_bytes[2], stk_bytes[3]]);
+                let s2 = u16::from_le_bytes([stk_bytes[4], stk_bytes[5]]);
+                let s3 = u16::from_le_bytes([stk_bytes[6], stk_bytes[7]]);
+                let s4 = u16::from_le_bytes([stk_bytes[8], stk_bytes[9]]);
+                let s5 = u16::from_le_bytes([stk_bytes[10], stk_bytes[11]]);
                 crate::compact_println!("DOS: CPU exception {} at CS:EIP={:04x}:{:#x} ss:sp={:04x}:{:08x} psp={:04x} (vm86={}) bytes={:02x?} stack={:04x} {:04x} {:04x} {:04x} {:04x} {:04x}",
                     n, regs.code_seg(), regs.ip32(),
                     regs.stack_seg(), regs.sp32(),
@@ -1573,7 +1575,7 @@ fn handle_event_inner<A: crate::Core>(
             if is_vm86 {
                 let lin = (regs.code_seg() as u32) * 16 + regs.ip32() as u16 as u32;
                 let mut bytes = [0u8; 8];
-                machine.copy_from(lin as u64, &mut bytes);
+                let _ = machine.high_copy(lin as u64, &mut bytes, false);
                 // A plain `push ds` etc. cannot #GP in genuine VM86, so
                 // SS:SP/flags and the last reflected IRQ help explain the
                 // fault. Terminate this DOS process, not the whole kernel.

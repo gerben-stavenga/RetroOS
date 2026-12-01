@@ -47,6 +47,7 @@ const ENOENT: i32 = -2;
 const EBADF: i32 = -9;
 const ENOMEM: i32 = -12;
 const EACCES: i32 = -13;
+const EFAULT: i32 = -14;
 const EEXIST: i32 = -17;
 const ENODEV: i32 = -19;
 const EINVAL: i32 = -22;
@@ -249,7 +250,10 @@ pub fn dispatch<A: crate::Core>(
                         break;
                     }
                     let got = n as usize;
-                    machine.copy_to(dst, &bounce[..got]);
+                    if !machine.high_copy(dst, &mut bounce[..got], true) {
+                        err = EFAULT;
+                        break;
+                    }
                     dst += got as u64;
                     rem -= got;
                     total += got;
@@ -334,7 +338,9 @@ pub fn dispatch<A: crate::Core>(
                 let mut bounce = [0u8; 256];
                 while rem > 0 {
                     let chunk = rem.min(bounce.len());
-                    machine.copy_from(src, &mut bounce[..chunk]);
+                    if !machine.high_copy(src, &mut bounce[..chunk], false) {
+                        break;
+                    }
                     console_write(machine, &bounce[..chunk]);
                     src += chunk as u64;
                     rem -= chunk;
@@ -353,7 +359,10 @@ pub fn dispatch<A: crate::Core>(
                 let mut err = 0i32;
                 while rem > 0 {
                     let chunk = rem.min(bounce.len());
-                    machine.copy_from(src, &mut bounce[..chunk]);
+                    if !machine.high_copy(src, &mut bounce[..chunk], false) {
+                        err = EFAULT;
+                        break;
+                    }
                     let n = crate::kernel::vfs::write(machine, fd, &bounce[..chunk], &kt.fds);
                     if n < 0 {
                         err = n;

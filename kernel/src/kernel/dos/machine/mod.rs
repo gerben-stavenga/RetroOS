@@ -357,7 +357,11 @@ impl AudioDevices {
     }
     pub fn mix_guest<A: crate::Core>(&mut self, machine: &mut A, now_ns: u64,
         span: crate::kernel::sound::AudioSpan<'_>) -> usize {
-        self.mix_with(now_ns, span, Some(&mut |addr, bytes| machine.copy_from(addr as u64, bytes)))
+        self.mix_with(now_ns, span, Some(&mut |addr, bytes| {
+            if !machine.high_copy(addr as u64, bytes, false) {
+                bytes.fill(0);
+            }
+        }))
     }
     fn mix_with(&mut self, now_ns: u64, span: crate::kernel::sound::AudioSpan<'_>,
         copy: Option<vsb::DmaCopy<'_>>) -> usize {
