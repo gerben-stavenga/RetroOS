@@ -63,6 +63,25 @@ fn init() -> KvmCpu {
         if (0x40000000..=0x400000ff).contains(&e.function) { e.eax = 0; e.ebx = 0; e.ecx = 0; e.edx = 0; }
     }
     vcpu.set_cpuid2(&cpuid).expect("KVM_SET_CPUID2");
+    if let Ok(khz) = vcpu.get_tsc_khz() {
+        if khz > 0 {
+            let mult = ((1_000_000u128 << 32) / u128::from(khz)) as u64;
+            if mult > 0 {
+                let now_ns = crate::machine::now();
+                let target_tsc = ((u128::from(now_ns) << 32) / u128::from(mult)) as u64;
+                if let Ok(mut msrs) = kvm_bindings::Msrs::new(1) {
+                    msrs.as_mut_slice()[0] = kvm_bindings::kvm_msr_entry {
+                        index: 0x10, // MSR_IA32_TSC
+                        data: target_tsc,
+                        ..Default::default()
+                    };
+                    if vcpu.set_msrs(&msrs).is_ok() {
+                        USER_TSC_MULT.store(mult, Ordering::Relaxed);
+                    }
+                }
+            }
+        }
+    }
     super::entry::boot(&vcpu, entry);
     let tid = unsafe { libc::gettid() };
     install_alarm(&mut vcpu, tid);
@@ -83,6 +102,13 @@ fn init() -> KvmCpu {
 use core::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 // Only the currently executing thread is a target for device-input kicks.
 pub(super) static CPU_TID: AtomicI32 = AtomicI32::new(0);
+static USER_TSC_MULT: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn user_tsc_clock() -> Option<(u64, u64)> {
+    with(|_| {});
+    let mult = USER_TSC_MULT.load(Ordering::Relaxed);
+    (mult != 0).then_some((0, mult))
+}
 thread_local! {
     static IMMEDIATE_EXIT: std::cell::Cell<*mut u8> = const { std::cell::Cell::new(core::ptr::null_mut()) };
     static TIMER: std::cell::Cell<Option<libc::timer_t>> = const { std::cell::Cell::new(None) };

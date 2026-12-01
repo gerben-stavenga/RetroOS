@@ -164,6 +164,7 @@ pub enum VolumeUuid {
 /// straight from its CLI args. It lives here — the boot boundary contract — so
 /// the entry (which constructs it) and the kernel (which consumes it) share one
 /// type across the crate split.
+#[derive(Clone)]
 pub struct BootConfig {
     cmdline: [u8; 4096],
     cmdline_len: Option<usize>, // None = no headless cmdline (interactive DN loop)

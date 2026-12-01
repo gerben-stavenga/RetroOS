@@ -1,7 +1,7 @@
 //! Hosted kernel transport to the freestanding arch-metal supervisor.
 mod entry;
 mod run;
-mod setup;
+pub(crate) mod setup;
 #[cfg(test)] mod tests;
 pub use run::execute;
 pub(crate) use setup::kick;

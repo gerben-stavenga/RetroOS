@@ -135,6 +135,14 @@ pub unsafe fn boot<S>(
     kernel_entry: fn(&mut crate::Interp, &arch_abi::BootConfig, S) -> !,
 ) -> ! {
     unsafe { boot_cpu(crate::phys::boot_paging_frames().start, ownership); }
+    #[cfg(not(feature = "tcg"))]
+    let config = &{
+        let mut cfg = config.clone();
+        if cfg.user_tsc_clock.is_none() {
+            cfg.user_tsc_clock = crate::kvm::setup::user_tsc_clock();
+        }
+        cfg
+    };
     kernel_entry(&mut crate::Interp::local(), config, storage)
 }
 
