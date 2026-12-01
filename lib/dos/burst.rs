@@ -219,42 +219,32 @@ static mut IN3DA_POLLS: u32 = 0;
 
 #[repr(C)]
 struct Vm86ResumeBlock {
-    eax: u32,   // +0x00
-    ebx: u32,   // +0x04
-    ecx: u32,   // +0x08
-    edx: u32,   // +0x0C
-    esi: u32,   // +0x10
-    edi: u32,   // +0x14
-    ebp: u32,   // +0x18
-    sp: u16,    // +0x1C
-    ss: u16,    // +0x1E
-    ip: u16,    // +0x20
-    cs: u16,    // +0x22
-    flags: u16, // +0x24
-    ds: u16,    // +0x26
-    es: u16,    // +0x28
-    fs: u16,    // +0x2A
-    gs: u16,    // +0x2C
+    eax: u32,       // +0x00
+    ebx: u32,       // +0x04
+    ecx: u32,       // +0x08
+    edx: u32,       // +0x0C
+    esi: u32,       // +0x10
+    edi: u32,       // +0x14
+    ebp: u32,       // +0x18
+    sp: u16,        // +0x1C
+    ss: u16,        // +0x1E
+    flags: u16,     // +0x20
+    ds: u16,        // +0x22
+    es: u16,        // +0x24
+    fs: u16,        // +0x26
+    gs: u16,        // +0x28
+    jmp_far: [u8; 5], // +0x2A: `EA ip_lo ip_hi cs_lo cs_hi`
+    _pad: u8,       // +0x2F
 }
 
 /// Resume the client directly from Ring 3:
 /// - PM32/PM16: pure Ring-3 `popfd` + segment restore + `lss` + `jmp far cs:[...]` (0 Ring-0 transitions).
-/// - VM86: jumps to `BIOS.ROM` `rm_resume_vm86` which toggles via `INT 0xDF` (`TOGGLE_VM86_VECTOR`).
+/// - VM86: jumps to `BIOS.ROM` `rm_resume_vm86` which toggles via `INT 0xDF` (`TOGGLE_VM86_VECTOR`)
+///   and restores `FLAGS`, `SS:SP`, and `CS:IP` without touching guest stack memory.
 fn resume_user_frame(regs: &Regs) -> ! {
-    // `rm_resume_vm86` pushes 6 bytes (FLAGS/CS/IP) onto guest `SS:SP` before
-    // `iret`. Never touch guest `SS:SP` when `SS:SP` points into the VGA/ROM
-    // region (`>= 0xA0000`), would wrap below 0 (`sp < 6`), or when guest
-    // interrupts are disabled (`VIF == 0`, e.g. 16-bit games like Keen 4 that
-    // temporarily hijack `SS:SP` as a data/blitter pointer under `CLI`).
-    let vm86_unsafe_stack = regs.flags32() & VM_FLAG != 0 && {
-        let sp = regs.sp32() as u16;
-        let lin_sp = (u32::from(regs.stack_seg()) << 4).wrapping_add(u32::from(sp));
-        (regs.flags32() & VIF_FLAG) == 0 || sp < 6 || lin_sp >= 0xA0000
-    };
     if unsafe { core::ptr::read_volatile(&dos_data().irq_deferred) } != 0
         || regs.flags32() & TF_FLAG != 0
         || regs.flags32() & (VIF_FLAG | VIP_FLAG) == (VIF_FLAG | VIP_FLAG)
-        || vm86_unsafe_stack
     {
         unsafe {
             core::ptr::write_volatile(&mut dos_data().irq_deferred, 0);
@@ -272,6 +262,8 @@ fn resume_user_frame(regs: &Regs) -> ! {
         } else {
             flags &= !(IF_FLAG as u16);
         }
+        let ip = (regs.ip32() as u16).to_le_bytes();
+        let cs = regs.code_seg().to_le_bytes();
         let vm = Vm86ResumeBlock {
             eax: regs.rax as u32,
             ebx: regs.rbx as u32,
@@ -282,13 +274,13 @@ fn resume_user_frame(regs: &Regs) -> ! {
             ebp: regs.rbp as u32,
             sp: regs.sp32() as u16,
             ss: regs.stack_seg(),
-            ip: regs.ip32() as u16,
-            cs: regs.code_seg(),
             flags,
             ds: regs.ds as u16,
             es: regs.es as u16,
             fs: regs.fs as u16,
             gs: regs.gs as u16,
+            jmp_far: [0xEA, ip[0], ip[1], cs[0], cs[1]],
+            _pad: 0,
         };
         unsafe {
             core::ptr::write_volatile(LOWMEM_VM86_RESUME_ADDR as *mut Vm86ResumeBlock, vm);

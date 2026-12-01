@@ -590,20 +590,22 @@ i08_no_ipx:
 ; ── VM86 trap-handler resume via TOGGLE_VM86_VECTOR (INT 0DFh) ────────────────
 ; Entered in PM16 (ROM_SEL:rm_resume_vm86) after DOS.DLL fills LOWMEM_VM86_RESUME_ADDR (1780h):
 ;   +00h..+18h: EAX, EBX, ECX, EDX, ESI, EDI, EBP (7 dwords)
-;   +1Ch: SP (u16), +1Eh: SS (u16), +20h: IP (u16), +22h: CS (u16), +24h: FLAGS (u16)
-;   +26h: DS (u16), +28h: ES (u16), +2Ah: FS (u16), +2Ch: GS (u16)
+;   +1Ch: SP (u16), +1Eh: SS (u16), +20h: FLAGS (u16), +22h: DS (u16),
+;   +24h: ES (u16), +26h: FS (u16), +28h: GS (u16),
+;   +2Ah..+2Eh: `jmp far guest_cs:guest_ip` (5 bytes: 0EAh, ip, cs)
+; Restores FLAGS on our private SS=0 stack and transfers via far jump so guest
+; SS:SP memory is never touched (even if a game points SS:SP into planar VGA
+; or hijacks SS:SP as a data pointer under CLI).
 rm_resume_vm86:
     mov ax, LOW_MEM_SEL
     mov ss, ax
     mov esp, DPMI_TOGGLE_STACK_TOP
     int 0DFh                         ; PM16 -> VM86 (CS=F000h, SS=DS=ES=FS=GS=0)
-    lss sp, dword ptr ds:[179Ch]     ; switch to guest SS:SP
-    push word ptr ds:[17A4h]         ; guest FLAGS (IF = VIF)
-    push word ptr ds:[17A2h]         ; guest CS
-    push word ptr ds:[17A0h]         ; guest IP
-    mov es, word ptr ds:[17A8h]
-    mov fs, word ptr ds:[17AAh]
-    mov gs, word ptr ds:[17ACh]
+    push word ptr ds:[17A0h]         ; guest FLAGS (IF = VIF) on private stack
+    popf
+    mov es, word ptr ds:[17A4h]
+    mov fs, word ptr ds:[17A6h]
+    mov gs, word ptr ds:[17A8h]
     mov eax, dword ptr ds:[1780h]
     mov ebx, dword ptr ds:[1784h]
     mov ecx, dword ptr ds:[1788h]
@@ -611,8 +613,10 @@ rm_resume_vm86:
     mov esi, dword ptr ds:[1790h]
     mov edi, dword ptr ds:[1794h]
     mov ebp, dword ptr ds:[1798h]
-    mov ds, word ptr ds:[17A6h]
-    iret
+    lss sp, dword ptr ds:[179Ch]     ; switch to guest SS:SP without touching stack
+    mov ds, word ptr ds:[17A2h]
+    db  0EAh                         ; jmp far 0000:17AAh
+    dw  17AAh, 0000h
 rm_resume_vm86_end:
 
 ; ── Default PIC EOI stubs for unhooked real-mode IRQ2-7 (0Ah-0Fh) & IRQ8-15 (70h-77h) ─

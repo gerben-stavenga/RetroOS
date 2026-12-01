@@ -2136,9 +2136,10 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
     };
     let ip = regs.ip32();
     let at_resume_park = in_rom && ip == resume_park_ip;
-    let in_vm86_resume = in_rom
+    let in_vm86_resume = (in_rom
         && ip >= u32::from(dos_abi::ROM_VM86_RESUME_OFF)
-        && ip < u32::from(dos_abi::ROM_VM86_RESUME_END_OFF);
+        && ip < u32::from(dos_abi::ROM_VM86_RESUME_END_OFF))
+        || (vm86 && regs.code_seg() == 0 && ip == dos_abi::LOWMEM_VM86_RESUME_ADDR + 0x2A);
     let in_dos_dll = !vm86 && regs.code_seg() == arch_abi::USER_CS;
     if at_resume_park || in_dos_dll || in_vm86_resume {
         // Never inject a virtual IRQ or mouse callback while inside Ring-3
