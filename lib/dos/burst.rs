@@ -386,7 +386,14 @@ fn dos_now_ns() -> Option<u64> {
 
 #[inline(always)]
 fn dos_chipset_now_ns() -> u64 {
-    dos_now_ns().unwrap_or_else(fallback_now_ns)
+    dos_now_ns().unwrap_or_else(|| {
+        let mut now = 0u64;
+        if crate::os_syscall3(crate::SYS_CLOCK_GETTIME, 1, &mut now as *mut u64 as u32, 0) == 0 {
+            now
+        } else {
+            fallback_now_ns()
+        }
+    })
 }
 
 /// Direct Ring-0 → Ring-3 `#PF` / `IN` / `OUT` handler for trapped planar VGA accesses

@@ -1046,6 +1046,9 @@ pub fn dispatch<A: crate::Core>(
                 machine.write::<u32>(a2 as u64, local);
                 machine.write::<u32>((a2 + 4) as u64, nsec);
                 0
+            } else if a1 == 1 {
+                machine.write::<u64>(a2 as u64, machine.now());
+                0
             } else {
                 EINVAL
             }
