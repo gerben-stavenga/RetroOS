@@ -655,6 +655,7 @@ fn download_request(
 
 /// Allocate firmware DMA storage during device setup. All mappings
 /// remain reserved for boot lifetime even when a subsequent RPC fails.
+#[inline(never)]
 pub(super) fn initialize<R: Registers>(
     transport: &mut mhi::Transport<R, Dma>,
     router: &mut qrtr::Router,

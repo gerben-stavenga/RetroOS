@@ -238,7 +238,7 @@ pub struct BiosDisplayWorkspace<A: Core> {
     active: PhysicalVideoState,
     /// Optional real-mode firmware driver. It is an implementation detail of
     /// BIOS machines, never the owner of DOS-visible VBE state.
-    native: Option<NativeBiosWorkspace<A>>,
+    native: Option<alloc::boxed::Box<NativeBiosWorkspace<A>>>,
 }
 
 enum BankedSource<'a> {
@@ -440,7 +440,7 @@ impl<A: Core> BiosDisplayWorkspace<A> {
     pub fn new(machine: &mut A) -> Self {
         let native = (crate::kernel::platform::get().firmware
             == crate::kernel::platform::Firmware::NativeBios)
-            .then(|| NativeBiosWorkspace::new(machine)).flatten();
+            .then(|| NativeBiosWorkspace::new(machine).map(alloc::boxed::Box::new)).flatten();
         Self { active: PhysicalVideoState::Legacy, native }
     }
 
@@ -1485,14 +1485,14 @@ impl crate::kernel::platform::VgaCap {
         &self,
         bios: &'a mut BiosDisplayWorkspace<A>,
     ) -> Result<&'a mut NativeBiosWorkspace<A>, BiosError> {
-        bios.native.as_mut().ok_or(BiosError::NoNativeBios)
+        bios.native.as_deref_mut().ok_or(BiosError::NoNativeBios)
     }
 
     fn bios_ref<'a, A: Core>(
         &self,
         bios: &'a BiosDisplayWorkspace<A>,
     ) -> Result<&'a NativeBiosWorkspace<A>, BiosError> {
-        bios.native.as_ref().ok_or(BiosError::NoNativeBios)
+        bios.native.as_deref().ok_or(BiosError::NoNativeBios)
     }
 
     pub fn bios_mode<A: Core>(

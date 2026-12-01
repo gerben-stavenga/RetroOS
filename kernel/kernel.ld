@@ -47,7 +47,7 @@ SECTIONS
      * linker already starts a new PT_LOAD here. */
     .kstack (NOLOAD) : ALIGN(4K) {
         KERNEL_STACK_GUARD = .;     . += 0x1000;   /* 4 KB */
-        KERNEL_STACK       = .;     . += 0x10000;  /* 64 KB */
+        KERNEL_STACK       = .;     . += 0x20000;  /* 128 KB */
         KERNEL_STACK_TOP   = .;
     }
 

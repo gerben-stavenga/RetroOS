@@ -769,6 +769,16 @@ fn try_toggle_vm86(regs: &mut Regs) -> bool {
 #[track_caller]
 fn panic_with_regs(msg: &str, regs: &Regs) -> ! {
     x86::cli();
-    lib::compact_println!("{:?}", regs);
-    lib::compact_panic!("{}", msg);
+    let cr2 = x86::read_cr2_full();
+    lib::compact_println!("{:?} cr2={:#x}", regs, cr2);
+    lib::compact_panic!(
+        "{}: cr2={:#x} err={:#x} at {:#x}:{:#x} esp={:#x} ebp={:#x}",
+        msg,
+        cr2,
+        regs.err_code,
+        regs.frame.cs,
+        regs.frame.rip,
+        regs.frame.rsp,
+        regs.rbp,
+    );
 }

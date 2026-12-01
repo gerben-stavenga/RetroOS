@@ -189,7 +189,7 @@ pub fn init<A: crate::Core>(machine: &mut A) {
         );
     }
     // Driver selection is the only place the service names a chipset.
-    *DEVICE.lock() = wcn785x::probe(machine).map(|radio| Box::new(radio) as Box<dyn Radio>);
+    *DEVICE.lock() = wcn785x::probe(machine).map(|radio| radio as Box<dyn Radio>);
     SCAN_REQUEST.store(DEVICE.lock().is_some(), Ordering::Release);
 }
 pub fn poll() {

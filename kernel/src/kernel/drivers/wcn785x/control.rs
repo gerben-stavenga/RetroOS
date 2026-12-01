@@ -37,6 +37,7 @@ pub(super) struct Control {
     station_events: alloc::collections::VecDeque<wmi::station::Event>,
 }
 impl Control {
+    #[inline(never)]
     pub(super) fn start<R: Registers>(
         transport: &mut mhi::Transport<R, Dma>,
         router: &mut qrtr::Router,
@@ -45,9 +46,10 @@ impl Control {
         buffers: Buffers,
         chip: &Chip,
         stage: &mut &'static str,
-    ) -> Result<Self> {
+    ) -> Result<alloc::boxed::Box<Self>> {
+        use pinned_init::{InPlaceInit, init};
         let Buffers { receive, frames } = buffers;
-        let mut this = Self {
+        let mut this = alloc::boxed::Box::init(init!(Self {
             htc: htc::State::new(),
             htt: htt::State::default(),
             receive,
@@ -69,7 +71,8 @@ impl Control {
             stopping: false,
             running: false,
             station_events: alloc::collections::VecDeque::new(),
-        };
+        }))
+        .map_err(|_| mhi::Error::Allocation)?;
         *stage = "HTC target ready";
         this.wait(transport, router, ce, |this| this.htc.ready)?;
         crate::compact_println!(

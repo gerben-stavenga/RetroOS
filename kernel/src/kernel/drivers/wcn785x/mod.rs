@@ -27,7 +27,7 @@ pub struct Device {
     address: (u8, u8, u8),
     failed: bool,
     ce: crate::kernel::drivers::ce::Engine<Dma>,
-    control: control::Control,
+    control: alloc::boxed::Box<control::Control>,
     _dump: mhi::dump::CrashDump<Dma>,
     packet_engine: super::qca_dp::Bootstrap<Dma>,
 }
@@ -137,7 +137,7 @@ fn prepare_pci<A: crate::Core>(machine: &mut A, address: (u8, u8, u8)) -> Option
     Some((base, command))
 }
 
-pub fn probe<A: crate::Core>(machine: &mut A) -> Option<Device> {
+pub fn probe<A: crate::Core>(machine: &mut A) -> Option<alloc::boxed::Box<Device>> {
     let (address, chip) =
         pci::find_classes(machine, 2, 0x80)
             .into_iter()
@@ -176,8 +176,22 @@ pub fn probe<A: crate::Core>(machine: &mut A) -> Option<Device> {
         crate::kernel::wifi::report("WCN785x invalid or unassigned PCI BAR");
         return None;
     };
+    init_device(machine, address, chip, subsystem, &bytes, base, command)
+}
+
+#[inline(never)]
+fn init_device<A: crate::Core>(
+    machine: &mut A,
+    address: (u8, u8, u8),
+    chip: &'static hardware::Chip,
+    subsystem: u32,
+    bytes: &[u8],
+    base: u64,
+    command: u32,
+) -> Option<alloc::boxed::Box<Device>> {
+    let (bus, dev, func) = address;
     let mut stage = "PCI BAR mapping";
-    let result: core::result::Result<Device, wlanfw::Error> = (|| {
+    let result: core::result::Result<alloc::boxed::Box<Device>, wlanfw::Error> = (|| {
         let registers = Mmio::map(base, chip.bar_bytes).ok_or(mhi::Error::Registers)?;
         let mut soc = Soc {
             registers,
@@ -352,7 +366,8 @@ pub fn probe<A: crate::Core>(machine: &mut A) -> Option<Device> {
         }
         let control = started?;
         crate::kernel::wifi::report("WCN785x firmware ready; disconnected");
-        Ok(Device {
+        use pinned_init::{InPlaceInit, init};
+        let device = alloc::boxed::Box::init(init!(Device {
             transport,
             _image: image,
             _control_memory: boot.memory,
@@ -364,7 +379,9 @@ pub fn probe<A: crate::Core>(machine: &mut A) -> Option<Device> {
             control,
             _dump: dump,
             packet_engine,
-        })
+        }))
+        .map_err(|_| mhi::Error::Allocation)?;
+        Ok(device)
     })();
     match result {
         Ok(device) => Some(device),
