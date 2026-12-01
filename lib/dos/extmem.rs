@@ -783,9 +783,7 @@ pub(crate) fn handle_xms(
                 .min(u32::from(physical)) as u16;
             *eax = (*eax & !0xFFFF) | u32::from(largest);
             *edx = (*edx & !0xFFFF) | u32::from(physical);
-            if physical == 0 {
-                *ebx = (*ebx & !0xFF) | 0xA0;
-            }
+            *ebx = (*ebx & !0xFF) | if physical == 0 { 0xA0 } else { 0 };
         }
         0x09 => {
             let size_kb = *edx & 0xFFFF;

@@ -39,6 +39,13 @@ use crate::{Core, Regs, UserMode};
 // EFLAGS bits.
 const CARRIER_FLAGS: u32 = eflags::TF_FLAG | eflags::NT_FLAG;
 
+/// Cap single-step learning on an open `CLI` window. Genuine `pushf; cli; ...;
+/// popf` critical sections are short (tens to hundreds of instructions); long
+/// interrupts-off computations (e.g. Death Rally decrypting a 1 MB song under
+/// `CLI`) must not be single-stepped for millions of instructions — dropping
+/// out of learning lets them run at native speed while `STI` still `#GP`s.
+const MAX_LEARN_STEPS: u32 = 4096;
+
 /// How a window exits, learned per CLI site.
 #[derive(Clone, Copy)]
 enum Class {
@@ -69,6 +76,7 @@ struct Active {
     cli_ip: u32,
     cli_sp: u32,
     learning: bool,
+    steps: u32,
     /// `Some(r)` while this learning window is a PROBE: we set TF in `r` at the
     /// CLI and are stepping to observe whether the exit's popped word carries
     /// it (see [`Class::RegProbe`]).
@@ -135,7 +143,7 @@ impl VifMap {
         let cli_linear = A::seg_base(regs.code_seg()).wrapping_add(cli_ip);
         let cli_sp = regs.sp32();
         self.active = Some(Active {
-            cli_linear, cli_ip, cli_sp, learning: false, probe: None, snap: [0; 8],
+            cli_linear, cli_ip, cli_sp, learning: false, steps: 0, probe: None, snap: [0; 8],
         });
         self.stats[0] = self.stats[0].wrapping_add(1);
         // vIOPL=3 is the slow reference mode: learn the exit afresh for every
@@ -190,7 +198,33 @@ impl VifMap {
             // A word BELOW cli_sp with no register idiom: the exit builds its own
             // flags image after the CLI and we can't predict it — step every time.
             Some(Class::Flags(_)) => self.begin_learn(regs, None),
-            None => self.begin_learn(regs, None),
+            None => {
+                // Pre-tag an immediately preceding `pushf` (`9C`) or `pushf; pop r`
+                // (`9C 58..5F`) even on the first visit: if the window exceeds
+                // `MAX_LEARN_STEPS` (e.g. Death Rally decrypting a song under
+                // `pushfd; pop eax; cli`), the carrier tag still rides through
+                // `flags` so the eventual `popfd` restores VIF via `#DB`.
+                let mut probe = None;
+                let prev1 = arch.read::<u8>(cli_linear.wrapping_sub(1) as u64);
+                let prev2 = arch.read::<u8>(cli_linear.wrapping_sub(2) as u64);
+                if prev1 == 0x9C {
+                    let addr = stack_base::<A>(regs).wrapping_add(cli_sp);
+                    let w: u32 = arch.read(addr as u64);
+                    if looks_like_flags(w) {
+                        arch.write(addr as u64, w | CARRIER_FLAGS);
+                    }
+                } else if prev2 == 0x9C && (0x58..=0x5F).contains(&prev1) {
+                    let r = prev1 - 0x58;
+                    if r != 4 {
+                        let v = reg32(regs, r);
+                        if looks_like_flags(v) {
+                            set_reg32(regs, r, v | CARRIER_FLAGS);
+                            probe = Some(r);
+                        }
+                    }
+                }
+                self.begin_learn(regs, probe);
+            }
         }
     }
 
@@ -247,6 +281,7 @@ impl VifMap {
     fn begin_learn(&mut self, regs: &mut Regs, probe: Option<u8>) {
         if let Some(a) = &mut self.active {
             a.learning = true;
+            a.steps = 0;
             a.probe = probe;
             for (i, s) in a.snap.iter_mut().enumerate() {
                 *s = reg32(regs, i as u8);
@@ -262,6 +297,13 @@ impl VifMap {
             if regs.flags32() & eflags::VIF_FLAG != 0 {
                 self.active = None;
                 return DbResult::Resume;
+            }
+            if let Some(a) = &mut self.active {
+                a.steps = a.steps.saturating_add(1);
+                if a.steps > MAX_LEARN_STEPS {
+                    a.learning = false;
+                    return DbResult::Resume;
+                }
             }
             let (cs_base, cs_32) = code_view::<A>(regs);
             let mut p = regs.ip32();

@@ -132,6 +132,11 @@ pub(super) fn dpmi_api<A: crate::Core>(_machine: &mut A, dos: &mut thread::DosSt
         0x0901 => {
             let prev = if regs.frame.rflags & (eflags::VIF_FLAG as u64) != 0 { 1u64 } else { 0u64 };
             regs.frame.rflags |= eflags::VIF_FLAG as u64;
+            if let Some(dpmi) = dos.dpmi.as_mut() {
+                dpmi.vif.on_sti(regs);
+            }
+            super::refresh_learning_tf(dos);
+            regs.project_tf();
             regs.rax = (regs.rax & !0xFF) | prev;
             regs.clear_flag32(eflags::CF_FLAG);
         }

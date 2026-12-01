@@ -745,7 +745,7 @@ fn is_burst_trigger_port(port: u16, gus_base: u16) -> bool {
     }
     if gus_base != 0 {
         let off = port.wrapping_sub(gus_base);
-        if matches!(off, 0x104 | 0x107) {
+        if matches!(off, 0x104 | 0x105 | 0x107) {
             return true;
         }
     }
@@ -779,7 +779,9 @@ fn try_enter_burst<A: crate::Core>(
         || regs.mode() == crate::UserMode::Mode64
         || dos.tf_sources != 0
         || dos.pc.sb_probe_delay.is_some()
-        || regs.flags32() & (eflags::TF_FLAG | eflags::VIP_FLAG) != 0
+        || regs.flags32() & eflags::TF_FLAG != 0
+        || regs.flags32() & (eflags::VIF_FLAG | eflags::VIP_FLAG)
+            == (eflags::VIF_FLAG | eflags::VIP_FLAG)
     {
         return;
     }

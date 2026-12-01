@@ -25,7 +25,7 @@ fn is_batchable_port(port: u16, gus_base: u16) -> bool {
     }
     if gus_base != 0 {
         let off = port.wrapping_sub(gus_base);
-        if matches!(off, 0x103 | 0x104 | 0x107) {
+        if matches!(off, 0x103 | 0x104 | 0x105 | 0x107) {
             return true;
         }
     }
