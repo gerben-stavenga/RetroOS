@@ -37,7 +37,8 @@ use dos_abi::{
     ROM_CB_RET_16_OFF, ROM_CB_STRIDE, ROM_COUNTRY_UPCASE_OFF, ROM_CTRL_PMDOS_INT10_OFF, ROM_FROM_DLL_16_OFF,
     ROM_IPX_ESR_IRET_OFF, ROM_IPX_ESR_RETF_OFF, ROM_RAW_PM_TO_RM_OFF, ROM_RAW_RM_TO_PM_OFF,
     ROM_RETF16_OFF, ROM_RM_CALL_16_OFF, ROM_SEG, ROM_SEL, ROM_VEC_OFF, ROM_VM86_DPMI_ENTER_OFF,
-    ROM_VM86_XMS_OFF, SharedMouseState, USER_CS, USER_DS, USER_INT_SEL,
+    ROM_VM86_XMS_OFF, SharedMouseState, USER_CS, USER_DS, USER_INT_SEL, VGA_USER_REGS_BASE,
+    VGA_USER_VRAM_BASE,
 };
 
 static mut LDT_SHADOW: [u64; 8192] = [0; 8192];
@@ -46,6 +47,68 @@ static mut CB_DEPTH: u32 = 0;
 static mut CB_STACK: [(u32, u16); 8] = [(0, 0); 8];
 static mut VERIFY_FLAG: u8 = 0;
 static mut UMB_LINK: u16 = 0;
+
+#[inline]
+fn overlaps_trapped_vga(addr: u32, len: u32) -> bool {
+    if len == 0 {
+        return false;
+    }
+    let end = addr.saturating_add(len);
+    if end <= 0xA0000 || addr >= 0xB0000 {
+        return false;
+    }
+    let vga_regs = unsafe { &*(VGA_USER_REGS_BASE as *const planar::Registers) };
+    let bits = vga_regs.trap_mode_bits.get();
+    (bits & 0xFF) == 0xA0 && ((bits >> 8) & 0xFF) >= 0xB0
+}
+
+#[inline(never)]
+fn write_dos_linear(dst: u32, src: &[u8]) {
+    let len = src.len() as u32;
+    if !overlaps_trapped_vga(dst, len) {
+        unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), dst as *mut u8, src.len()) };
+        return;
+    }
+    let vga_regs = unsafe { &*(VGA_USER_REGS_BASE as *const planar::Registers) };
+    let planes = planar::Memory::from_bytes(unsafe {
+        core::slice::from_raw_parts(
+            VGA_USER_VRAM_BASE as *const core::sync::atomic::AtomicU8,
+            4 * 65536,
+        )
+    });
+    for (i, &b) in src.iter().enumerate() {
+        let a = dst.wrapping_add(i as u32);
+        if (0xA0000..0xB0000).contains(&a) {
+            vga_regs.write(planes, (a - 0xA0000) as usize, b);
+        } else {
+            unsafe { flat_write_u8(a, b) };
+        }
+    }
+}
+
+#[inline(never)]
+fn read_dos_linear(src: u32, dst: &mut [u8]) {
+    let len = dst.len() as u32;
+    if !overlaps_trapped_vga(src, len) {
+        unsafe { core::ptr::copy_nonoverlapping(src as *const u8, dst.as_mut_ptr(), dst.len()) };
+        return;
+    }
+    let vga_regs = unsafe { &*(VGA_USER_REGS_BASE as *const planar::Registers) };
+    let planes = planar::Memory::from_bytes(unsafe {
+        core::slice::from_raw_parts(
+            VGA_USER_VRAM_BASE as *const core::sync::atomic::AtomicU8,
+            4 * 65536,
+        )
+    });
+    for (i, slot) in dst.iter_mut().enumerate() {
+        let a = src.wrapping_add(i as u32);
+        if (0xA0000..0xB0000).contains(&a) {
+            *slot = vga_regs.read(planes, (a - 0xA0000) as usize);
+        } else {
+            *slot = unsafe { flat_read_u8(a) };
+        }
+    }
+}
 
 pub(crate) struct FlatMcbMem;
 
@@ -2428,16 +2491,22 @@ fn handle_dos_int21(
                     if n > 0 {
                         if is_vm86 {
                             let dst = ((*ds as u32) << 4).wrapping_add(*edx & 0xFFFF);
-                            unsafe {
-                                core::ptr::copy_nonoverlapping(
-                                    (base_va + pos) as *const u8,
-                                    dst as *mut u8,
-                                    n as usize,
-                                );
-                            }
+                            let src = unsafe {
+                                core::slice::from_raw_parts((base_va + pos) as *const u8, n as usize)
+                            };
+                            write_dos_linear(dst, src);
                         } else {
                             let dst_off = if use32 { *edx } else { *edx & 0xFFFF };
-                            unsafe { copy_flat_to_sel(base_va + pos, *ds, dst_off, n) };
+                            if let Some(flat_dst) = sel_flat_range(*ds, dst_off, n)
+                                && overlaps_trapped_vga(flat_dst, n)
+                            {
+                                let src = unsafe {
+                                    core::slice::from_raw_parts((base_va + pos) as *const u8, n as usize)
+                                };
+                                write_dos_linear(flat_dst, src);
+                            } else {
+                                unsafe { copy_flat_to_sel(base_va + pos, *ds, dst_off, n) };
+                            }
                         }
                         unsafe {
                             flat_write_u32(slot + 8, pos + n);
@@ -2453,6 +2522,41 @@ fn handle_dos_int21(
             let count = *ecx & 0xFFFF;
             if is_vm86 {
                 let dst = ((*ds as u32) << 4).wrapping_add(*edx & 0xFFFF);
+                if overlaps_trapped_vga(dst, count) {
+                    let mut bounce = [0u8; 4096];
+                    let mut rem = count;
+                    let mut total = 0u32;
+                    while rem > 0 {
+                        let chunk = if rem < 4096 { rem } else { 4096 };
+                        let rc = os_syscall3(SYS_READ, h, bounce.as_mut_ptr() as u32, chunk);
+                        if rc == -19 && total == 0 {
+                            *eax &= !0xFFFF;
+                            *flags &= !EFLAGS_CF;
+                            return true;
+                        }
+                        if rc < 0 {
+                            if total == 0 {
+                                *eax = (*eax & !0xFFFF) | errno_to_dos(rc) as u32;
+                                *flags |= EFLAGS_CF;
+                                return true;
+                            }
+                            break;
+                        }
+                        let got = rc as u32;
+                        if got == 0 {
+                            break;
+                        }
+                        write_dos_linear(dst.wrapping_add(total), &bounce[..got as usize]);
+                        rem -= got;
+                        total += got;
+                        if got < chunk {
+                            break;
+                        }
+                    }
+                    *eax = (*eax & !0xFFFF) | (total & 0xFFFF);
+                    *flags &= !EFLAGS_CF;
+                    return true;
+                }
                 let rc = os_syscall3(SYS_READ, h, dst, count);
                 if rc == -19 {
                     *eax &= !0xFFFF;
@@ -2469,7 +2573,9 @@ fn handle_dos_int21(
                 true
             } else {
                 let mut dst_off = if use32 { *edx } else { *edx & 0xFFFF };
-                if let Some(flat_dst) = sel_flat_range(*ds, dst_off, count) {
+                if let Some(flat_dst) = sel_flat_range(*ds, dst_off, count)
+                    && !overlaps_trapped_vga(flat_dst, count)
+                {
                     let rc = os_syscall3(SYS_READ, h, flat_dst, count);
                     if rc == -19 {
                         *eax &= !0xFFFF;
@@ -2508,7 +2614,13 @@ fn handle_dos_int21(
                     if got == 0 {
                         break;
                     }
-                    unsafe { copy_flat_to_sel(bounce.as_ptr() as u32, *ds, dst_off, got) };
+                    if let Some(flat_dst) = sel_flat_range(*ds, dst_off, got)
+                        && overlaps_trapped_vga(flat_dst, got)
+                    {
+                        write_dos_linear(flat_dst, &bounce[..got as usize]);
+                    } else {
+                        unsafe { copy_flat_to_sel(bounce.as_ptr() as u32, *ds, dst_off, got) };
+                    }
                     dst_off = dst_off.wrapping_add(got);
                     rem -= got;
                     total += got;
@@ -2554,6 +2666,36 @@ fn handle_dos_int21(
             }
             if is_vm86 {
                 let src = ((*ds as u32) << 4).wrapping_add(*edx & 0xFFFF);
+                if overlaps_trapped_vga(src, count) {
+                    let mut bounce = [0u8; 4096];
+                    let mut rem = count;
+                    let mut total = 0u32;
+                    while rem > 0 {
+                        let chunk = if rem < 4096 { rem } else { 4096 };
+                        read_dos_linear(src.wrapping_add(total), &mut bounce[..chunk as usize]);
+                        let rc = os_syscall3(SYS_WRITE, h, bounce.as_ptr() as u32, chunk);
+                        if rc == -19 && total == 0 {
+                            return false;
+                        }
+                        if rc < 0 {
+                            if total == 0 {
+                                *eax = (*eax & !0xFFFF) | errno_to_dos(rc) as u32;
+                                *flags |= EFLAGS_CF;
+                                return true;
+                            }
+                            break;
+                        }
+                        let put = rc as u32;
+                        rem -= put;
+                        total += put;
+                        if put < chunk {
+                            break;
+                        }
+                    }
+                    *eax = (*eax & !0xFFFF) | (total & 0xFFFF);
+                    *flags &= !EFLAGS_CF;
+                    return true;
+                }
                 let rc = os_syscall3(SYS_WRITE, h, src, count);
                 if rc == -19 {
                     return false;
