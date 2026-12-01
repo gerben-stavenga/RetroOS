@@ -7,7 +7,7 @@ use arch_abi::eflags::{IF_FLAG, TF_FLAG, VIF_FLAG, VIP_FLAG, VM_FLAG};
 use arch_abi::interpreter::{self, Access, SegmentView, Segments, Stop};
 use arch_abi::{IoSize, Regs};
 use dos_abi::{
-    BURST_MODE_IO, BURST_MODE_PLANAR, BurstOp, DLL_BURST_MAX_OPS, DOS_CLOCK_PAGE_BASE,
+    BURST_MODE_IO, BurstOp, DLL_BURST_MAX_OPS, DOS_CLOCK_PAGE_BASE,
     DosClockPage, FAST_FILE_MAP_BASE, LOWMEM_VM86_RESUME_ADDR, ROM_SEL, ROM_VM86_RESUME_OFF,
     USER_CS, USER_DS, VGA_USER_REGS_BASE, VGA_USER_VRAM_BASE,
 };
@@ -96,32 +96,7 @@ pub(crate) extern "C" fn dos_burst_run() -> ! {
                 return Err(Stop::Unsupported);
             }
             if ap_end > ap_start && end > ap_start && address < ap_end {
-                if mode != BURST_MODE_PLANAR
-                    || access != Access::Write
-                    || address < ap_start
-                    || end > ap_end
-                {
-                    return Err(Stop::Unsupported);
-                }
-                let cur = count.get();
-                if cur + bytes.len() > DLL_BURST_MAX_OPS {
-                    return Err(Stop::Budget);
-                }
-                let base_off = (address - ap_start) as u16;
-                for (i, &b) in bytes.iter().enumerate() {
-                    unsafe {
-                        core::ptr::write(
-                            buf_ptr.add(cur + i),
-                            BurstOp {
-                                target: base_off.wrapping_add(i as u16),
-                                value: b,
-                                _pad: 0,
-                            },
-                        );
-                    }
-                }
-                count.set(cur + bytes.len());
-                return Ok(true);
+                return Err(Stop::Unsupported);
             }
             match access {
                 Access::Fetch | Access::Read { .. } => unsafe {

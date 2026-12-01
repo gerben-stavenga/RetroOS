@@ -3472,15 +3472,16 @@ fn dos_dpmi_enter(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32) -> u32 {
         flat_write_u16(crate::irq::pm_vectors_addr() + 0x10 * 8 + 4, ROM_SEL);
     }
 
-    // Attach kernel DpmiState (for Ring-0 VIF + pm_dos + saved_rm_psp/env) and set VIF=1.
-    let args: [u32; 5] = [
-        owner,
-        mem_start,
-        u32::from(use32),
-        (rm_psp as u32) | ((env_seg as u32) << 16),
-        env_ldt_idx,
-    ];
-    let _ = os_syscall3(SYS_MODIFY_LDT, 4, args.as_ptr() as u32, 0);
+    // Publish DPMI client metadata in DosDllData and attach kernel VIF state + VIF=1.
+    {
+        let d = dos_data();
+        d.dpmi_exc_depth = 0;
+        d.dpmi_saved_rm_psp = rm_psp;
+        d.dpmi_saved_rm_env = env_seg;
+        d.dpmi_env_ldt_idx = env_ldt_idx as u16;
+        d.dpmi_client_use32 = u8::from(use32);
+    }
+    let _ = os_syscall3(SYS_MODIFY_LDT, 4, u32::from(use32), 0);
 
     // Pack CLIENT_SS_SEL (low 16) and real_sp (high 16) into `frame.vector` for `dos_vm86_32`.
     frame.vector = (CLIENT_SS_SEL as u32) | ((real_sp as u32) << 16);

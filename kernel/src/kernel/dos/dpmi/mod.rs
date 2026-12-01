@@ -21,9 +21,9 @@ use crate::kernel::startup;
 use super::machine;
 
 pub(in crate::kernel::dos) mod vif;
-pub(in crate::kernel::dos) use self::vif::DbResult;
+pub(in crate::kernel::dos) use self::vif::{DbResult, VifMap};
 mod state;
-pub(in crate::kernel::dos) use self::state::{DpmiState, LDT_ENTRIES, LOW_MEM_SEL};
+pub(in crate::kernel::dos) use self::state::{LDT_ENTRIES, LOW_MEM_SEL};
 use self::state::{LOW_MEM_LDT_IDX, PSP_LDT_IDX};
 mod descriptors;
 pub(in crate::kernel::dos) use self::descriptors::{
@@ -77,28 +77,18 @@ pub(in crate::kernel::dos) fn pm_stub_dispatch<A: crate::Core>(
 // DPMI session activation (called by Ring-3 `DOS.DLL` via `SYS_MODIFY_LDT` op 4)
 // ============================================================================
 
-/// Attach per-thread `DpmiState` after Ring-3 `DOS.DLL` (`dos_dpmi_enter`) has
+/// Attach kernel VIF state after Ring-3 `DOS.DLL` (`dos_dpmi_enter`) has
 /// installed `LDT[16..19]`, converted `PSP[0x2C]`, seeded `DLL_PSP_CACHE_ADDR`,
-/// and populated `PM_VECTORS`. Enables `VIF` so the client starts with virtual
-/// interrupts enabled.
+/// populated `PM_VECTORS`, and written client metadata to `DosDllData`.
+/// Enables `VIF` so the client starts with virtual interrupts enabled.
 pub(in crate::kernel::dos) fn activate_from_dll<A: crate::Core>(
-    machine: &mut A,
+    _machine: &mut A,
     dos: &mut thread::DosState<A>,
     regs: &mut Regs,
 ) {
-    let ptr = (regs.rcx as u32) as u64;
-    let owner = machine.read::<u32>(ptr);
-    let mem_start = machine.read::<u32>(ptr + 4);
-    let use32 = machine.read::<u32>(ptr + 8) != 0;
-    let psp_env = machine.read::<u32>(ptr + 12);
-    let env_ldt_idx = machine.read::<u32>(ptr + 16) as usize;
-    let mut dpmi = DpmiState::new(owner, mem_start);
-    dpmi.client_use32 = use32;
-    dpmi.saved_rm_psp = (psp_env & 0xFFFF) as u16;
-    dpmi.saved_rm_env = (psp_env >> 16) as u16;
-    dpmi.env_ldt_idx = env_ldt_idx;
+    let use32 = (regs.rcx as u32) != 0;
     dos.pm_dos = !use32;
-    dos.dpmi = Some(Box::new(dpmi));
+    dos.vif = Some(Box::new(VifMap::new()));
     regs.frame.rflags |= eflags::VIF_FLAG as u64;
     regs.rax = 0;
 }
@@ -115,7 +105,7 @@ pub(in crate::kernel::dos) fn activate_from_dll<A: crate::Core>(
 
 #[inline(never)]
 pub(super) fn dpmi_api<A: crate::Core>(_machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs) -> thread::KernelAction {
-    if dos.dpmi.is_none() {
+    if dos.vif.is_none() {
         crate::compact_println!("DPMI: INT 31h from client but no DPMI state!");
         regs.set_flag32(eflags::CF_FLAG);
         return thread::KernelAction::Done;
@@ -132,8 +122,8 @@ pub(super) fn dpmi_api<A: crate::Core>(_machine: &mut A, dos: &mut thread::DosSt
         0x0901 => {
             let prev = if regs.frame.rflags & (eflags::VIF_FLAG as u64) != 0 { 1u64 } else { 0u64 };
             regs.frame.rflags |= eflags::VIF_FLAG as u64;
-            if let Some(dpmi) = dos.dpmi.as_mut() {
-                dpmi.vif.on_sti(regs);
+            if let Some(vif) = dos.vif.as_mut() {
+                vif.on_sti(regs);
             }
             super::refresh_learning_tf(dos);
             regs.project_tf();
@@ -162,8 +152,10 @@ pub(super) fn refresh_physical_mappings<A: crate::Core>(
     machine: &mut A,
     dos: &mut super::DosState<A>,
 ) {
-    let Some(dpmi) = dos.dpmi.as_ref() else { return };
-    let owner = dpmi.memory_owner();
+    if dos.vif.is_none() { return; }
+    let owner = machine.read::<u32>(super::dosabi::dos_dll_data_addr(
+        core::mem::offset_of!(dos_abi::DosDllData, dpmi_owner),
+    ));
     let phys_map_base = super::dosabi::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, phys_map));
     for i in 0..dos_abi::MAX_PHYS_MAPPINGS {
         let slot = phys_map_base + (i as u64) * 20;
@@ -195,9 +187,9 @@ pub(in crate::kernel::dos) fn dispatch_dpmi_exception<A: crate::Core>(
     regs: &mut Regs,
     exc_num: u32,
 ) -> thread::KernelAction {
-    let Some(dpmi) = dos.dpmi.as_ref() else {
+    if dos.vif.is_none() {
         return thread::KernelAction::Exit(0x0200 | (exc_num as i32 & 0xFF));
-    };
+    }
     let from_vm86 = regs.mode() == crate::UserMode::VM86;
     let read_exc = |tbl: u64, n: usize| -> (u16, u32) {
         let addr = tbl + (n as u64) * 8;
@@ -239,7 +231,10 @@ pub(in crate::kernel::dos) fn dispatch_dpmi_exception<A: crate::Core>(
         return thread::KernelAction::Exit(0x0200 | (exc_num as i32 & 0xFF));
     }
 
-    let depth = dpmi.exc_depth as u32;
+    let depth_addr = super::dosabi::dos_dll_data_addr(
+        core::mem::offset_of!(dos_abi::DosDllData, dpmi_exc_depth),
+    );
+    let depth = machine.read::<u32>(depth_addr);
     if depth >= dos::EXC_STACK_TOP / dos::EXC_STACK_SLOT {
         return thread::KernelAction::Exit(0x0200 | (exc_num as i32 & 0xFF));
     }
@@ -254,9 +249,7 @@ pub(in crate::kernel::dos) fn dispatch_dpmi_exception<A: crate::Core>(
     let f_gs = regs.gs as u32;
     let err_code = regs.err_code as u32;
     let exc_cursor_sp = dos::EXC_STACK_TOP - depth * dos::EXC_STACK_SLOT;
-    if let Some(d) = dos.dpmi.as_mut() {
-        d.exc_depth += 1;
-    }
+    machine.write::<u32>(depth_addr, depth + 1);
 
     let ctx = super::dosabi::dos_dll_header().exc_ctx as u64;
     machine.write::<u32>(ctx + 0x00, handler_off);
@@ -283,11 +276,15 @@ pub(in crate::kernel::dos) fn sigreturn<A: crate::Core>(
     dos: &mut thread::DosState<A>,
     regs: &mut Regs,
 ) -> thread::KernelAction {
-    let Some(d) = dos.dpmi.as_mut() else {
+    if dos.vif.is_none() {
         return thread::KernelAction::Done;
-    };
-    if d.exc_depth > 0 {
-        d.exc_depth -= 1;
+    }
+    let depth_addr = super::dosabi::dos_dll_data_addr(
+        core::mem::offset_of!(dos_abi::DosDllData, dpmi_exc_depth),
+    );
+    let depth = machine.read::<u32>(depth_addr);
+    if depth > 0 {
+        machine.write::<u32>(depth_addr, depth - 1);
     }
     super::enter_user_irq(machine, regs, 11, 0);
     thread::KernelAction::Done

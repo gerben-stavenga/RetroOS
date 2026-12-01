@@ -290,7 +290,9 @@ pub struct DosState<A: crate::Core> {
     pub ldt: alloc::boxed::Box<[u64; dpmi::LDT_ENTRIES]>,
     pub ldt_alloc: [u32; dpmi::LDT_ENTRIES / 32],
 
-    pub dpmi: Option<alloc::boxed::Box<dpmi::DpmiState>>,
+    /// Virtual-IF learning map for an active DPMI client (`Some` iff DPMI is
+    /// active). All other per-client DPMI state lives in Ring-3 `DosDllData`.
+    pub vif: Option<alloc::boxed::Box<dpmi::VifMap>>,
 
     /// Kernel-owned reasons the physical CPU must run with TF set. Guest TF
     /// lives in `Regs::user_tf`; the live EFLAGS bit is only their projection.
@@ -340,7 +342,7 @@ impl<A: crate::Core> DosState<A> {
             dfs: dfs::DfsState::new(),
             ldt,
             ldt_alloc <- init_zeroed(),
-            dpmi: None,
+            vif: None,
             tf_sources: 0,
             pm_dos: false,
             bios_clock: None,
@@ -462,6 +464,59 @@ impl<A: crate::Core> DosState<A> {
 
 }
 
+/// Snapshot of the Ring-3 `DosDllData` DPMI metadata saved across nested EXEC.
+#[derive(Clone, Copy)]
+pub struct DpmiDllSnapshot {
+    pub owner: u32,
+    pub mem_start: u32,
+    pub exc_depth: u32,
+    pub saved_rm_psp: u16,
+    pub saved_rm_env: u16,
+    pub env_ldt_idx: u16,
+    pub client_use32: bool,
+}
+
+impl DpmiDllSnapshot {
+    pub fn capture<A: crate::Core>(machine: &A) -> Self {
+        let d = |off: usize| dos::dos_dll_data_addr(off);
+        Self {
+            owner: machine.read::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_owner))),
+            mem_start: machine.read::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_mem_start))),
+            exc_depth: machine.read::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_exc_depth))),
+            saved_rm_psp: machine.read::<u16>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_saved_rm_psp))),
+            saved_rm_env: machine.read::<u16>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_saved_rm_env))),
+            env_ldt_idx: machine.read::<u16>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_env_ldt_idx))),
+            client_use32: machine.read::<u8>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_client_use32))) != 0,
+        }
+    }
+
+    pub fn restore<A: crate::Core>(&self, machine: &mut A) {
+        let d = |off: usize| dos::dos_dll_data_addr(off);
+        machine.write::<u8>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_active)), 1);
+        machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_owner)), self.owner);
+        machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_mem_start)), self.mem_start);
+        machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_exc_depth)), self.exc_depth);
+        machine.write::<u16>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_saved_rm_psp)), self.saved_rm_psp);
+        machine.write::<u16>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_saved_rm_env)), self.saved_rm_env);
+        machine.write::<u16>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_env_ldt_idx)), self.env_ldt_idx);
+        machine.write::<u8>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_client_use32)), u8::from(self.client_use32));
+        dos::set_dpmi_client_use32(machine, self.client_use32);
+    }
+
+    pub fn clear<A: crate::Core>(machine: &mut A) {
+        let d = |off: usize| dos::dos_dll_data_addr(off);
+        machine.write::<u8>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_active)), 0);
+        machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_owner)), 0);
+        machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_mem_start)), 0);
+        machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_exc_depth)), 0);
+        machine.write::<u16>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_saved_rm_psp)), 0);
+        machine.write::<u16>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_saved_rm_env)), 0);
+        machine.write::<u16>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_env_ldt_idx)), 0);
+        machine.write::<u8>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_client_use32)), 0);
+        dos::set_dpmi_client_use32(machine, false);
+    }
+}
+
 /// Saved parent state for returning from EXEC'd child.
 /// Chained via `prev` so nested exec works (e.g. DN.COM→DN.PRG→gfx.com).
 pub struct ExecParent {
@@ -482,12 +537,10 @@ pub struct ExecParent {
     /// installed transient hooks into their own address space; the child runs
     /// with clean kernel stubs and normal exits restore the parent view.
     pub ivt_vectors: [(u8, u16, u16); 11],
-    /// Parent's DPMI state, suspended during child execution. Per DPMI 0.9:
-    /// each DPMI client has independent state (LDT, pm_vectors, etc.); a
-    /// DPMI parent's state must not be observable to a (non-DPMI) child.
-    /// Restored on `exec_return`. A child that itself enters DPMI allocates
-    /// its own DpmiState (independent of parent's, dropped on child exit).
-    pub dpmi: Option<alloc::boxed::Box<dpmi::DpmiState>>,
+    /// Parent's DPMI VIF map + Ring-3 metadata snapshot, suspended during child
+    /// execution and restored on `exec_return`.
+    pub vif: Option<alloc::boxed::Box<dpmi::VifMap>>,
+    pub dpmi_dll: Option<DpmiDllSnapshot>,
     /// Parent's PM interrupt-vector table, suspended alongside dpmi so the
     /// child sees the default (reflect-to-RM) stubs for every vector. The
     /// child may install its own hooks (e.g. it enters DPMI itself) and those
@@ -728,7 +781,6 @@ pub fn try_vga_fault<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
         let voodoo = dos.pc.voodoo.as_mut().unwrap();
         return machine::mmio::voodoo_fault(machine, regs, voodoo, &segments, def32, off);
     }
-    let old_ip = regs.ip32();
     let (segments, def32) = fault_segment_bases(dos, regs);
     let cs = regs.code_seg();
     let limit = if regs.mode() == crate::UserMode::VM86 { 65535 }
@@ -736,11 +788,7 @@ pub fn try_vga_fault<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
         else { u32::MAX };
     let Some(dev) = dos.pc.vga.emulated_mut() else { return false };
     let Some(state) = dev.state.legacy_mut() else { return false };
-    let handled = machine::mmio::planar_fault(machine, regs, state, &segments, limit, def32, addr);
-    if handled && regs.ip32() != old_ip {
-        try_enter_burst(machine, dos, regs, dos_abi::BURST_MODE_PLANAR);
-    }
-    handled
+    machine::mmio::planar_fault(machine, regs, state, &segments, limit, def32, addr)
 }
 
 fn trapped_planar_aperture<A: crate::Core>(dos: &thread::DosState<A>) -> (u32, u32) {
@@ -807,9 +855,6 @@ fn try_enter_burst<A: crate::Core>(
         return;
     }
     let (ap_start, ap_end) = trapped_planar_aperture(dos);
-    if mode == dos_abi::BURST_MODE_PLANAR && ap_end <= ap_start {
-        return;
-    }
     let gus_base = dos.pc.audio.lock().gus.base;
     let dll_sp = machine.read::<u32>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, sp)));
     if dll_sp < dos::dos_dll_header().main_stack_bottom + 4096 {
@@ -903,24 +948,6 @@ fn commit_burst<A: crate::Core>(
                 }
                 done += n;
             }
-        } else if ctx.mode == dos_abi::BURST_MODE_PLANAR
-            && let Some(dev) = dos.pc.vga.emulated_mut()
-            && let Some(state) = dev.state.legacy_mut()
-        {
-            while done < count {
-                let n = (count - done).min(chunk.len());
-                let byte_len = n * core::mem::size_of::<dos_abi::BurstOp>();
-                let src = dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, burst_buf))
-                    + (done * core::mem::size_of::<dos_abi::BurstOp>()) as u64;
-                let dst_bytes = unsafe {
-                    core::slice::from_raw_parts_mut(chunk.as_mut_ptr().cast::<u8>(), byte_len)
-                };
-                machine.copy_from(src, dst_bytes);
-                for op in &chunk[..n] {
-                    machine::vga::vram_write(machine, state, u32::from(op.target), op.value);
-                }
-                done += n;
-            }
         }
     }
     saved.rax = (saved.rax & !0xFFFF_FFFF) | u64::from(ctx.eax);
@@ -980,7 +1007,7 @@ pub(crate) fn prepare_user_tf<A: crate::Core>(
     let forced = effective_tf_sources(dos, regs) != 0;
     regs.set_forced_tf(forced);
     regs.project_tf();
-    if dos.dpmi.is_some() {
+    if dos.vif.is_some() {
         let strip = u8::from(forced && !regs.user_tf());
         if machine.read::<u8>(0x0D01) != strip {
             machine.write::<u8>(0x0D01, strip);
@@ -993,7 +1020,7 @@ fn effective_tf_sources<A: crate::Core>(dos: &thread::DosState<A>, regs: &Regs) 
     if !vm86 && regs.code_seg() == arch_abi::USER_CS {
         return 0;
     }
-    if vm86 && !dos.dpmi.as_ref().is_some_and(|d| d.vif.is_carrier_trap(regs)) {
+    if vm86 && !dos.vif.as_ref().is_some_and(|vif| vif.is_carrier_trap(regs)) {
         dos.tf_sources & !TF_LEARNING
     } else {
         dos.tf_sources
@@ -1015,9 +1042,9 @@ fn enter_kernel_tf<A: crate::Core>(
     // the projected TF was active for the retired instruction.
     let actual = regs.flags32() & eflags::TF_FLAG != 0
         || matches!(event, crate::KernelEvent::DebugTrap | crate::KernelEvent::Exception(1));
-    let vif = dos.dpmi.as_ref().is_some_and(|d| {
-        d.vif.is_carrier_trap(regs)
-            || (regs.mode() != crate::UserMode::VM86 && d.vif.owns_db())
+    let vif = dos.vif.as_ref().is_some_and(|vif| {
+        vif.is_carrier_trap(regs)
+            || (regs.mode() != crate::UserMode::VM86 && vif.owns_db())
     });
     if actual && vif {
         dos.tf_sources |= TF_LEARNING;
@@ -1030,7 +1057,7 @@ fn enter_kernel_tf<A: crate::Core>(
 }
 
 fn refresh_learning_tf<A: crate::Core>(dos: &mut thread::DosState<A>) {
-    let learning = dos.dpmi.as_ref().is_some_and(|d| d.vif.is_learning());
+    let learning = dos.vif.as_ref().is_some_and(|vif| vif.is_learning());
     set_tf_source(dos, TF_LEARNING, learning);
 }
 
@@ -1047,17 +1074,17 @@ fn continue_vif<A: crate::Core>(
     regs: &mut Regs,
 ) -> thread::KernelAction {
     loop {
-        let result = dos.dpmi.as_mut().filter(|d| {
-            d.vif.owns_db() || d.vif.is_carrier_trap(regs)
+        let result = dos.vif.as_mut().filter(|vif| {
+            vif.owns_db() || vif.is_carrier_trap(regs)
         })
-            .map(|d| d.vif.on_db(machine, regs));
+            .map(|vif| vif.on_db(machine, regs));
         refresh_learning_tf(dos);
         regs.project_tf();
         match result {
             Some(dpmi::DbResult::Event(ev)) => {
                 let action = handle_event(machine, &mut *bios_display, kt, dos, regs, ev);
                 if !matches!(action, thread::KernelAction::Done)
-                    || !dos.dpmi.as_ref().is_some_and(|d| d.vif.is_learning())
+                    || !dos.vif.as_ref().is_some_and(|vif| vif.is_learning())
                 {
                     return action;
                 }
@@ -1103,7 +1130,7 @@ fn handle_debug_trap<A: crate::Core>(
                 regs.project_tf();
             }
             thread::KernelAction::Done
-        } else if dos.dpmi.is_some() {
+        } else if dos.vif.is_some() {
             dpmi::dispatch_dpmi_exception(machine, dos, regs, 1)
         } else {
             regs.set_user_tf(false);
@@ -1146,7 +1173,7 @@ pub fn handle_event<A: crate::Core>(
     // A completed RM call may restore a learning caller. Inspect its next
     // instruction now, before a native POPF/IRET can retire without repair.
     let sources = sources | if regs.mode() != crate::UserMode::VM86
-        && dos.dpmi.as_ref().is_some_and(|d| d.vif.is_learning()) {
+        && dos.vif.as_ref().is_some_and(|vif| vif.is_learning()) {
         TF_LEARNING
     } else { 0 };
     let sources = (sources & effective_tf_sources(dos, regs))
@@ -1182,12 +1209,12 @@ fn handle_event_inner<A: crate::Core>(
             // vIOPL=2 learns/caches exits; vIOPL=3 always single-steps them.
             let viopl = (regs.flags32() & eflags::IOPL_MASK) >> eflags::IOPL_SHIFT;
             let in_hw_irq = IN_HW_IRQ_CONTEXT.load(core::sync::atomic::Ordering::Relaxed);
-            if viopl >= 2 && !in_hw_irq && let Some(dpmi) = dos.dpmi.as_mut() {
+            if viopl >= 2 && !in_hw_irq && let Some(vif) = dos.vif.as_mut() {
                 let vif_now = regs.flags32() & eflags::VIF_FLAG != 0;
                 if vif_was_on && !vif_now {
-                    dpmi.vif.on_cli(machine, regs, entry_ip, viopl == 3);
+                    vif.on_cli(machine, regs, entry_ip, viopl == 3);
                 } else if !vif_was_on && vif_now {
-                    dpmi.vif.on_sti(regs);
+                    vif.on_sti(regs);
                 }
             }
             refresh_learning_tf(dos);
@@ -1373,9 +1400,9 @@ fn handle_event_inner<A: crate::Core>(
                     );
                     if let Some(dst) = read_destination
                         && (regs.rax as u32 as i32) > 0
-                        && let Some(dpmi) = dos.dpmi.as_mut()
+                        && let Some(vif) = dos.vif.as_mut()
                     {
-                        dpmi.vif.invalidate_written_range(dst, regs.rax as u32);
+                        vif.invalidate_written_range(dst, regs.rax as u32);
                     }
                     return action;
                 }
@@ -1405,7 +1432,7 @@ fn handle_event_inner<A: crate::Core>(
                 }
             }
             if n == 0x31 {
-                if !is_vm86 && dos.dpmi.is_some() {
+                if !is_vm86 && dos.vif.is_some() {
                     enter_user_irq(machine, regs, 6, 0x31);
                     thread::KernelAction::Done
                 } else {
@@ -1435,7 +1462,7 @@ fn handle_event_inner<A: crate::Core>(
                     }
                     thread::KernelAction::Done
                 } else {
-                    debug_assert!(dos.dpmi.is_some(),
+                    debug_assert!(dos.vif.is_some(),
                         "PM SoftInt({:#x}) without an active DPMI session", n);
                     enter_user_irq(machine, regs, 4, u32::from(n));
                     thread::KernelAction::Done
@@ -1505,9 +1532,9 @@ fn handle_event_inner<A: crate::Core>(
             // applied through the ordinary monitor path.
             if n == 10 && regs.err_code == 0
                 && regs.flags32() & eflags::NT_FLAG != 0
-                && let Some(dpmi) = dos.dpmi.as_mut()
+                && let Some(vif) = dos.vif.as_mut()
             {
-                dpmi.vif.finish_carrier(regs);
+                vif.finish_carrier(regs);
                 refresh_learning_tf(dos);
                 regs.project_tf();
                 return match machine.monitor(regs) {
@@ -1520,7 +1547,7 @@ fn handle_event_inner<A: crate::Core>(
 
             // DPMI dispatch selects the PM exception handler or the RM
             // handler/IVT according to the mode where the fault occurred.
-            if dos.dpmi.is_some() {
+            if dos.vif.is_some() {
                 // A #GP reflected to a PM client is almost always a segment
                 // limit the client thinks is wider than it is — the Glide
                 // tests fault on an aperture read whose linear address lies
@@ -1605,7 +1632,7 @@ fn handle_event_inner<A: crate::Core>(
                     bytes[0], bytes[1], bytes[2], bytes[3],
                     bytes[4], bytes[5], bytes[6], bytes[7]);
                 thread::KernelAction::Exit(0x0200 | 13) // #GP
-            } else if dos.dpmi.is_some() {
+            } else if dos.vif.is_some() {
                 log_pm_gp(machine, dos, regs);
                 dpmi::dispatch_dpmi_exception(machine, dos, regs, 13)
             } else {
@@ -1971,11 +1998,16 @@ fn snapshot_env<A: crate::Core>(machine: &mut A, env_seg: u16) -> alloc::vec::Ve
 pub fn snapshot_parent_env<A: crate::Core>(machine: &mut A, _regs: &mut Regs, dos: &thread::DosState<A>) -> alloc::vec::Vec<u8> {
     let dll_psp = machine.read::<u16>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)));
     let psp_seg = if dll_psp != 0 { dll_psp } else { dos.current_psp };
-    let env_seg = match dos.dpmi.as_ref() {
-        Some(dpmi) if dpmi.env_ldt_idx != 0 && dpmi.saved_rm_psp == psp_seg => {
-            dpmi.saved_rm_env
+    let env_seg = if dos.vif.is_some() {
+        let saved_psp = machine.read::<u16>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, dpmi_saved_rm_psp)));
+        let env_ldt = machine.read::<u16>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, dpmi_env_ldt_idx)));
+        if env_ldt != 0 && saved_psp == psp_seg {
+            machine.read::<u16>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, dpmi_saved_rm_env)))
+        } else {
+            dos::Psp::env_seg(machine, psp_seg)
         }
-        _ => dos::Psp::env_seg(machine, psp_seg),
+    } else {
+        dos::Psp::env_seg(machine, psp_seg)
     };
     snapshot_env(machine, env_seg)
 }
@@ -1989,14 +2021,14 @@ pub fn dump_if_ring() {
 /// Virtual-IF activity for the focused DPMI client: windows opened, predicted
 /// exits, post-tag debug traps, and instructions stepped while learning.
 pub(in crate::kernel) fn vif_stats<A: crate::Core>(dos: &DosState<A>) -> Option<(u32, u32, u32, u32)> {
-    dos.dpmi.as_ref().map(|dpmi| {
-        let [windows, predicted, debug_traps, steps] = dpmi.vif.stats;
+    dos.vif.as_ref().map(|vif| {
+        let [windows, predicted, debug_traps, steps] = vif.stats;
         (windows, predicted, debug_traps, steps)
     })
 }
 
 pub(in crate::kernel) fn vif_profile_site<A: crate::Core>(dos: &DosState<A>) -> Option<u32> {
-    dos.dpmi.as_ref().and_then(|dpmi| dpmi.vif.active_site())
+    dos.vif.as_ref().and_then(|vif| vif.active_site())
 }
 
 /// Dump the zero-perturbation GUS port-access ring (F12 state key). Pairs with
@@ -2007,10 +2039,10 @@ pub fn dump_gus_ring() {
 }
 
 pub fn dump_dpmi_state<A: crate::Core>(machine: &mut A, dos: &thread::DosState<A>, regs: &Regs) {
-    let Some(dpmi) = dos.dpmi.as_ref() else { return };
+    let Some(vif) = dos.vif.as_ref() else { return };
     crate::compact_dbg_println!("[DBG] VIF windows={} predicted={} traps={} steps={} active={:08x}",
-        dpmi.vif.stats[0], dpmi.vif.stats[1], dpmi.vif.stats[2], dpmi.vif.stats[3],
-        dpmi.vif.active_site().unwrap_or(0));
+        vif.stats[0], vif.stats[1], vif.stats[2], vif.stats[3],
+        vif.active_site().unwrap_or(0));
     for (name, sel) in [
         ("CS", regs.code_seg()), ("SS", regs.stack_seg()),
         ("DS", regs.ds as u16), ("ES", regs.es as u16),

@@ -264,11 +264,16 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
     // to a selector at `dpmi_enter` — use `saved_rm_env` in that case so
     // the child's parent link / copied env stay in segment form.
     let parent_rm_psp = dos.current_psp;
-    let parent_env_seg = match dos.dpmi.as_ref() {
-        Some(dpmi) if dpmi.env_ldt_idx != 0 && dpmi.saved_rm_psp == parent_rm_psp => {
-            dpmi.saved_rm_env
+    let parent_env_seg = if dos.vif.is_some() {
+        let saved_psp = machine.read::<u16>(super::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, dpmi_saved_rm_psp)));
+        let env_ldt = machine.read::<u16>(super::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, dpmi_env_ldt_idx)));
+        if env_ldt != 0 && saved_psp == parent_rm_psp {
+            machine.read::<u16>(super::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, dpmi_saved_rm_env)))
+        } else {
+            Psp::env_seg(machine, parent_rm_psp)
         }
-        _ => Psp::env_seg(machine, parent_rm_psp),
+    } else {
+        Psp::env_seg(machine, parent_rm_psp)
     };
     let parent_env_vec = snapshot_env(machine, parent_env_seg);
 
@@ -451,7 +456,8 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
     // child (no PM handlers fire; child's DPMI entry, if any, allocates a
     // fresh DpmiState). Suspend DPMI state + pm_vectors + LDT, restore in
     // `exec_return`.
-    let suspended_dpmi = dos.dpmi.take();
+    let suspended_vif = dos.vif.take();
+    let suspended_dpmi_dll = suspended_vif.as_ref().map(|_| crate::kernel::dos::DpmiDllSnapshot::capture(machine));
     let suspended_pm_vectors = super::read_all_pm_vectors(machine);
     let suspended_pm_dos = core::mem::replace(&mut dos.pm_dos, false);
     let suspended_ldt = core::mem::replace(&mut dos.ldt, crate::kernel::dos::fresh_ldt());
@@ -503,9 +509,7 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
     }
     crate::kernel::dos::dpmi::install_kernel_ldt_slots(machine, dos);
     machine.copy_to(d(core::mem::offset_of!(dos_abi::DosDllData, ldt_valid)), &[0u8; 1024]);
-    machine.write::<u8>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_active)), 0);
-    machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_owner)), 0);
-    machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_mem_start)), 0);
+    crate::kernel::dos::DpmiDllSnapshot::clear(machine);
     super::files::unmap_all_fast_files(machine, kt);
     machine.write::<u8>(d(core::mem::offset_of!(dos_abi::DosDllData, has_exec_parent)), 1);
     dos.exec_parent = Some(ExecParent {
@@ -521,7 +525,8 @@ pub(super) fn exec_program<A: crate::Core>(machine: &mut A, kt: &mut thread::Ker
         psp: parent_rm_psp,
         dta: parent_dta,
         ivt_vectors: parent_ivt,
-        dpmi: suspended_dpmi,
+        vif: suspended_vif,
+        dpmi_dll: suspended_dpmi_dll,
         pm_vectors: suspended_pm_vectors,
         ldt: suspended_ldt,
         ldt_alloc: suspended_ldt_alloc,
@@ -600,25 +605,21 @@ pub(super) fn exec_return<A: crate::Core>(machine: &mut A, kt: &mut thread::Kern
     //     the same PM session via the raw-switch trampoline.
     //   - TSR exit when child has no dpmi: nothing to preserve, fall back
     //     to parent's (might itself be Some if parent is the DPMI client).
-    if preserve_pm_env && dos.dpmi.is_some() {
-        if let Some(ref parent_dpmi) = parent.dpmi {
-            crate::kernel::dos::release_dll_extmem_owner(machine, parent_dpmi.memory_owner());
+    if preserve_pm_env && dos.vif.is_some() {
+        if let Some(parent_dpmi) = parent.dpmi_dll {
+            crate::kernel::dos::release_dll_extmem_owner(machine, parent_dpmi.owner);
         }
     } else {
-        if let Some(ref child_dpmi) = dos.dpmi {
-            crate::kernel::dos::release_dll_extmem_owner(machine, child_dpmi.memory_owner());
+        if dos.vif.is_some() {
+            let child_owner = machine.read::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_owner)));
+            crate::kernel::dos::release_dll_extmem_owner(machine, child_owner);
         }
-        dos.dpmi = parent.dpmi;
+        dos.vif = parent.vif;
         super::write_all_pm_vectors(machine, &parent.pm_vectors);
-        super::set_dpmi_client_use32(machine, dos.dpmi.as_ref().is_some_and(|d| d.client_use32));
-        if let Some(ref p) = dos.dpmi {
-            machine.write::<u8>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_active)), 1);
-            machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_owner)), p.memory_owner());
-            machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_mem_start)), p.mem_start);
+        if let Some(p) = parent.dpmi_dll {
+            p.restore(machine);
         } else {
-            machine.write::<u8>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_active)), 0);
-            machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_owner)), 0);
-            machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_mem_start)), 0);
+            crate::kernel::dos::DpmiDllSnapshot::clear(machine);
         }
         dos.ldt = parent.ldt;
         dos.ldt_alloc = parent.ldt_alloc;

@@ -70,6 +70,10 @@ pub struct DosDllData {
     pub alloc_media: u32,
     pub dpmi_owner: u32,
     pub dpmi_mem_start: u32,
+    pub dpmi_exc_depth: u32,
+    pub dpmi_saved_rm_psp: u16,
+    pub dpmi_saved_rm_env: u16,
+    pub dpmi_env_ldt_idx: u16,
     pub current_psp: u16,
     pub alloc_strategy: u16,
     pub last_error: u16,
@@ -84,6 +88,7 @@ pub struct DosDllData {
     pub win16_mode: u8,
     pub has_exec_parent: u8,
     pub dpmi_active: u8,
+    pub dpmi_client_use32: u8,
     pub sb_hw_present: u8,
     pub irq_deferred: u8,
     pub upcase_hi: [u8; 128],
@@ -453,7 +458,6 @@ pub struct DosClockPage {
 pub const DLL_BURST_ENTRY_OFF: u32 = 0x0FF0;
 pub const DLL_BURST_MAX_OPS: usize = 2048;
 pub const BURST_MODE_IO: u32 = 1;
-pub const BURST_MODE_PLANAR: u32 = 2;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
