@@ -93,7 +93,31 @@ pub fn idle(max_time: core::time::Duration) {
     drop(INPUT_READY.wait_timeout(wake, max_time).unwrap());
 }
 
+#[cfg(all(feature = "kvm", target_arch = "x86_64"))]
+static TSC_EPOCH: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+#[cfg(all(feature = "kvm", target_arch = "x86_64"))]
+static TSC_MULT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Switch `now()` to the same hardware TSC epoch and multiplier exposed to the
+/// KVM guest's `DosClockPage`, eliminating host/guest clock drift (`CLOCK_MONOTONIC`
+/// NTP slew vs raw TSC kHz).
+#[cfg(all(feature = "kvm", target_arch = "x86_64"))]
+pub(crate) fn install_tsc_clock(epoch_tsc: u64, mult: u64) {
+    TSC_EPOCH.store(epoch_tsc, core::sync::atomic::Ordering::Relaxed);
+    TSC_MULT.store(mult, core::sync::atomic::Ordering::Release);
+}
+
 pub fn now() -> u64 {
+    #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
+    {
+        let mult = TSC_MULT.load(core::sync::atomic::Ordering::Acquire);
+        if mult != 0 {
+            let epoch = TSC_EPOCH.load(core::sync::atomic::Ordering::Relaxed);
+            let tsc = unsafe { core::arch::x86_64::_rdtsc() };
+            let delta = tsc.wrapping_sub(epoch);
+            return ((u128::from(delta) * u128::from(mult)) >> 32) as u64;
+        }
+    }
     static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     EPOCH.get_or_init(std::time::Instant::now).elapsed().as_nanos()
         .min(u128::from(u64::MAX)) as u64

@@ -75,7 +75,17 @@ fn init() -> KvmCpu {
                         data: target_tsc,
                         ..Default::default()
                     };
-                    if vcpu.set_msrs(&msrs).is_ok() {
+                    #[cfg(target_arch = "x86_64")]
+                    let t0 = unsafe { core::arch::x86_64::_rdtsc() };
+                    let ok = vcpu.set_msrs(&msrs).is_ok();
+                    #[cfg(target_arch = "x86_64")]
+                    let t1 = unsafe { core::arch::x86_64::_rdtsc() };
+                    if ok {
+                        #[cfg(target_arch = "x86_64")]
+                        {
+                            let t_mid = t0.wrapping_add(t1.wrapping_sub(t0) / 2);
+                            crate::machine::install_tsc_clock(t_mid.wrapping_sub(target_tsc), mult);
+                        }
                         USER_TSC_MULT.store(mult, Ordering::Relaxed);
                     }
                 }
@@ -138,6 +148,9 @@ fn install_alarm(vcpu: &mut VcpuFd, tid: libc::pid_t) {
         sev.sigev_notify_thread_id = tid;
         let mut timer: libc::timer_t = core::mem::zeroed();
         assert_eq!(libc::timer_create(libc::CLOCK_MONOTONIC, &mut sev, &mut timer), 0);
+        // Reduce Linux's default 50 us timer slack so PIT Mode 0 raster-split
+        // deadlines wake tightly on time.
+        let _ = libc::prctl(libc::PR_SET_TIMERSLACK, 1, 0, 0, 0);
         TIMER.with(|slot| slot.set(Some(timer)));
     }
 }
