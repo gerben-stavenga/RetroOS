@@ -693,7 +693,6 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
                         decline_user_frame();
                     };
                     regs.rax = (regs.rax & !0xFF) | u64::from(val);
-                    resume_user_frame(&regs);
                 }
                 2 => {
                     let Some(lo) = chipset.port_in(port, now_ns) else {
@@ -703,10 +702,30 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
                         decline_user_frame();
                     };
                     regs.rax = (regs.rax & !0xFFFF) | u64::from(lo) | (u64::from(hi) << 8);
-                    resume_user_frame(&regs);
                 }
                 _ => decline_user_frame(),
             }
+            if matches!(port, 0x60 | 0x64) {
+                let next_dl = chipset.next_deadline_ns();
+                if next_dl < chipset.armed_deadline_ns() || chipset.vpic.peek().is_some() {
+                    chipset.set_armed_deadline_ns(next_dl);
+                    let status = (u32::from(chipset.vpic.peek().is_some()) << 16)
+                        | u32::from(chipset.vpic.irr_mask());
+                    unsafe { core::ptr::write(ctx_ptr, regs) };
+                    let _ = os_syscall5(
+                        SYS_SIGRETURN,
+                        5,
+                        0, // SyncIrq
+                        next_dl as u32,
+                        (next_dl >> 32) as u32,
+                        status,
+                    );
+                    loop {
+                        unsafe { core::arch::asm!("ud2", options(noreturn)) };
+                    }
+                }
+            }
+            resume_user_frame(&regs);
         }
         let vga_regs = unsafe { &*(VGA_USER_REGS_BASE as *const planar::Registers) };
         if port == 0x3DA && regs.err_code == 1 {
