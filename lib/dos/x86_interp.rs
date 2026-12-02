@@ -252,7 +252,7 @@ pub fn run_segmented(
 
 /// Memory and port-output bus for `run_bus`. Returning `Ok(true)` refreshes the
 /// lookahead budget after the instruction or REP element completes.
-pub trait Bus {
+pub trait CpuBus {
     fn transfer(&mut self, access: Access, address: u64, bytes: &mut [u8]) -> Result<bool, Stop>;
     fn port_out(&mut self, port: u16, size: IoSize, value: u32) -> Result<bool, Stop>;
     #[inline(always)]
@@ -314,7 +314,7 @@ struct ClosureBus<T, P, I> {
     port_in: I,
 }
 
-impl<T, P, I> Bus for ClosureBus<T, P, I>
+impl<T, P, I> CpuBus for ClosureBus<T, P, I>
 where
     T: FnMut(Access, u64, &mut [u8]) -> Result<bool, Stop>,
     P: FnMut(u16, IoSize, u32) -> Result<bool, Stop>,
@@ -493,7 +493,7 @@ unsafe fn ea_linear<const IS16: bool>(
 }
 
 #[inline(always)]
-fn bus_read_wide<const IS16: bool>(bus: &mut impl Bus, address: u64) -> Result<(u32, bool), Stop> {
+fn bus_read_wide<const IS16: bool>(bus: &mut impl CpuBus, address: u64) -> Result<(u32, bool), Stop> {
     if IS16 {
         let (v, r) = bus.read_u16(Access::Read { destination: None }, address)?;
         Ok((u32::from(v), r))
@@ -504,7 +504,7 @@ fn bus_read_wide<const IS16: bool>(bus: &mut impl Bus, address: u64) -> Result<(
 
 #[inline(always)]
 fn bus_write_wide<const IS16: bool>(
-    bus: &mut impl Bus,
+    bus: &mut impl CpuBus,
     address: u64,
     value: u32,
 ) -> Result<bool, Stop> {
@@ -586,7 +586,7 @@ fn step_slow(
     budget: usize,
     work: &mut usize,
     remaining: &mut usize,
-    bus: &mut impl Bus,
+    bus: &mut impl CpuBus,
 ) -> Result<(), Stop> {
     let ip = if vm86 { st.eip & 0xffff } else { st.eip };
     let available = code.bytes_remaining(ip).ok_or(Stop::SegmentLimit)?;
@@ -761,12 +761,12 @@ fn step_slow(
     }
 }
 
-/// Run with the active x86 segment views against a trait `Bus`.
+/// Run with the active x86 segment views against a trait `CpuBus`.
 ///
 /// Dispatches to `run_fast::<false>` for flat 32-bit Ring-3 code and
 /// `run_fast::<true>` for 16-bit code (shared by VM86 and PM16); rare/prefixed
 /// instructions fall back to `#[cold] step_slow`.
-pub fn run_bus<B: Bus>(
+pub fn run_bus<B: CpuBus>(
     regs: &mut Regs,
     segments: &Segments,
     budget: usize,
@@ -833,7 +833,7 @@ fn run_fast<const IS16: bool>(
     vm86: bool,
     budget: usize,
     max_work: usize,
-    bus: &mut impl Bus,
+    bus: &mut impl CpuBus,
 ) -> Stop {
     let wide: IoSize = if IS16 { IoSize::Word } else { IoSize::Dword };
     let wide_bytes: usize = if IS16 { 2 } else { 4 };
@@ -1476,7 +1476,7 @@ fn execute(
     segments: &Segments,
     decoded: instruction::Instruction,
     operand: Option<Address>,
-    bus: &mut impl Bus,
+    bus: &mut impl CpuBus,
     refresh: &mut bool,
 ) -> Result<bool, Stop> {
     match decoded.operation {
@@ -1926,7 +1926,7 @@ fn branch_taken(condition: u8, flags: u32) -> bool {
 
 #[inline(always)]
 fn read(
-    bus: &mut impl Bus,
+    bus: &mut impl CpuBus,
     refresh: &mut bool,
     access: Access,
     address: u64,
@@ -1953,7 +1953,7 @@ fn read(
 
 #[inline(always)]
 fn write(
-    bus: &mut impl Bus,
+    bus: &mut impl CpuBus,
     refresh: &mut bool,
     address: u64,
     size: IoSize,

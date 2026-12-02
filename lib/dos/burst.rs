@@ -123,7 +123,7 @@ impl<'a> DosBus<'a> {
     }
 }
 
-impl<'a> interpreter::Bus for DosBus<'a> {
+impl<'a> interpreter::CpuBus for DosBus<'a> {
     #[inline(always)]
     fn irq_pending(&self) -> bool {
         unsafe { core::ptr::read_volatile(&dos_data().irq_deferred) != 0 }
@@ -136,7 +136,9 @@ impl<'a> interpreter::Bus for DosBus<'a> {
             return None;
         }
         let end = u64::from(address) + min_len as u64;
-        if end > FAST_FILE_MAP_BASE as u64 || (end > 0xA0000 && address < 0xB0000) {
+        if end > FAST_FILE_MAP_BASE as u64
+            || (self.trapped_a0 && end > 0xA0000 && address < 0xB0000)
+        {
             return None;
         }
         Some(address as *const u8)
@@ -144,7 +146,9 @@ impl<'a> interpreter::Bus for DosBus<'a> {
 
     #[inline(always)]
     fn read_u8(&mut self, access: Access, address: u64) -> Result<(u8, bool), Stop> {
-        if address < 0xA0000 || (address >= 0xB0000 && address < FAST_FILE_MAP_BASE as u64) {
+        if address < FAST_FILE_MAP_BASE as u64
+            && (!self.trapped_a0 || address < 0xA0000 || address >= 0xB0000)
+        {
             return Ok((unsafe { *(address as u32 as *const u8) }, false));
         }
         let mut b = [0u8; 1];
@@ -154,7 +158,9 @@ impl<'a> interpreter::Bus for DosBus<'a> {
 
     #[inline(always)]
     fn read_u16(&mut self, access: Access, address: u64) -> Result<(u16, bool), Stop> {
-        if address + 2 <= 0xA0000 || (address >= 0xB0000 && address + 2 <= FAST_FILE_MAP_BASE as u64) {
+        if address + 2 <= FAST_FILE_MAP_BASE as u64
+            && (!self.trapped_a0 || address + 2 <= 0xA0000 || address >= 0xB0000)
+        {
             return Ok((unsafe { core::ptr::read_unaligned(address as u32 as *const u16) }, false));
         }
         let mut b = [0u8; 2];
@@ -164,7 +170,9 @@ impl<'a> interpreter::Bus for DosBus<'a> {
 
     #[inline(always)]
     fn read_u32(&mut self, access: Access, address: u64) -> Result<(u32, bool), Stop> {
-        if address + 4 <= 0xA0000 || (address >= 0xB0000 && address + 4 <= FAST_FILE_MAP_BASE as u64) {
+        if address + 4 <= FAST_FILE_MAP_BASE as u64
+            && (!self.trapped_a0 || address + 4 <= 0xA0000 || address >= 0xB0000)
+        {
             return Ok((unsafe { core::ptr::read_unaligned(address as u32 as *const u32) }, false));
         }
         let mut b = [0u8; 4];
@@ -174,10 +182,7 @@ impl<'a> interpreter::Bus for DosBus<'a> {
 
     #[inline(always)]
     fn write_u8(&mut self, address: u64, value: u8) -> Result<bool, Stop> {
-        if (0xA0000..0xB0000).contains(&address) {
-            if !self.trapped_a0 {
-                return Err(Stop::Unsupported);
-            }
+        if self.trapped_a0 && (0xA0000..0xB0000).contains(&address) {
             let offset = (address - 0xA0000) as usize;
             if let Some(plane) = self.single_plane {
                 self.planes.put((offset << 2) | plane, value);
@@ -190,7 +195,7 @@ impl<'a> interpreter::Bus for DosBus<'a> {
             self.vga_regs.write(self.planes, offset, value);
             return Ok(true);
         }
-        if address < 0xA0000 || (address >= 0xB0000 && address < FAST_FILE_MAP_BASE as u64) {
+        if address < FAST_FILE_MAP_BASE as u64 {
             unsafe { *(address as u32 as *mut u8) = value; }
             return Ok(false);
         }
@@ -199,7 +204,9 @@ impl<'a> interpreter::Bus for DosBus<'a> {
 
     #[inline(always)]
     fn write_u16(&mut self, address: u64, value: u16) -> Result<bool, Stop> {
-        if address + 2 <= 0xA0000 || (address >= 0xB0000 && address + 2 <= FAST_FILE_MAP_BASE as u64) {
+        if address + 2 <= FAST_FILE_MAP_BASE as u64
+            && (!self.trapped_a0 || address + 2 <= 0xA0000 || address >= 0xB0000)
+        {
             unsafe { core::ptr::write_unaligned(address as u32 as *mut u16, value); }
             return Ok(false);
         }
@@ -209,7 +216,9 @@ impl<'a> interpreter::Bus for DosBus<'a> {
 
     #[inline(always)]
     fn write_u32(&mut self, address: u64, value: u32) -> Result<bool, Stop> {
-        if address + 4 <= 0xA0000 || (address >= 0xB0000 && address + 4 <= FAST_FILE_MAP_BASE as u64) {
+        if address + 4 <= FAST_FILE_MAP_BASE as u64
+            && (!self.trapped_a0 || address + 4 <= 0xA0000 || address >= 0xB0000)
+        {
             unsafe { core::ptr::write_unaligned(address as u32 as *mut u32, value); }
             return Ok(false);
         }
@@ -228,8 +237,8 @@ impl<'a> interpreter::Bus for DosBus<'a> {
         if end > FAST_FILE_MAP_BASE as u64 {
             return Err(Stop::Unsupported);
         }
-        if end > AP_START && address < AP_END {
-            if !self.trapped_a0 || access == Access::Fetch || address < AP_START || end > AP_END {
+        if self.trapped_a0 && end > AP_START && address < AP_END {
+            if access == Access::Fetch || address < AP_START || end > AP_END {
                 return Err(Stop::Unsupported);
             }
             if let Access::Read { destination: Some(target) } = access
