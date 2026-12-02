@@ -638,38 +638,64 @@ pub fn syscall<A: crate::Core>(
     }
 }
 
+fn abort_burst<A: crate::Core>(
+    machine: &mut A,
+    dos: &mut thread::DosState<A>,
+    regs: &mut Regs,
+) -> bool {
+    if regs.mode() != crate::UserMode::VM86
+        && regs.code_seg() == arch_abi::USER_CS
+        && let Some(saved) = dos.burst_saved_regs.take()
+    {
+        if dos.dpmi_active
+            && saved.mode() == crate::UserMode::Mode32
+            && saved.flags32() & eflags::VIF_FLAG == 0
+        {
+            set_tf_source(dos, TF_LEARNING, true);
+        }
+        *regs = saved;
+        prepare_user_tf(machine, dos, regs);
+        return true;
+    }
+    false
+}
+
 /// Page-fault hook for the planar VGA trap: when a guest unchained-graphics
 /// access to the VGA window faults, finish operations declined by the resident
 /// handler (for example, a string destination requiring COW). TCG and Voodoo
 /// use the same decoder here for every intercepted memory access.
 /// Returns true if handled (resume), false → real SEGV.
 pub fn try_vga_fault<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs, addr: u32) -> bool {
-    if regs.mode() != crate::UserMode::VM86
-        && regs.code_seg() == arch_abi::USER_CS
-        && let Some(saved) = dos.burst_saved_regs.take()
-    {
-        *regs = saved;
-        prepare_user_tf(machine, dos, regs);
+    if abort_burst(machine, dos, regs) {
         return true;
     }
     // The Voodoo's aperture is trapped the same way, through the same decoder
     // — a different window and a different device behind it, nothing else.
-    if let Some(off) = dos.pc.voodoo.as_ref()
+    let handled = if let Some(off) = dos.pc.voodoo.as_ref()
         .and_then(|voodoo| voodoo.aperture_offset(addr))
     {
         let _sample = super::voodoo_profile::Sample::start(super::voodoo_profile::Stage::Mmio);
         let (segments, def32) = fault_segment_bases(dos, regs);
         let voodoo = dos.pc.voodoo.as_mut().unwrap();
-        return machine::mmio::voodoo_fault(machine, regs, voodoo, &segments, def32, off);
+        machine::mmio::voodoo_fault(machine, regs, voodoo, &segments, def32, off)
+    } else {
+        let (segments, def32) = fault_segment_bases(dos, regs);
+        let cs = regs.code_seg();
+        let limit = if regs.mode() == crate::UserMode::VM86 { 65535 }
+            else if cs & 4 != 0 { dpmi::seg_limit(&dos.ldt[..], cs) }
+            else { u32::MAX };
+        let Some(dev) = dos.pc.vga.emulated_mut() else { return false };
+        let Some(state) = dev.state.legacy_mut() else { return false };
+        machine::mmio::planar_fault(machine, regs, state, &segments, limit, def32, addr)
+    };
+    if handled
+        && dos.dpmi_active
+        && (dos.tf_sources & TF_LEARNING) != 0
+        && regs.mode() == crate::UserMode::Mode32
+    {
+        try_enter_vif(machine, dos, regs, dos_abi::BURST_MODE_VIF_STEP, 0, 0);
     }
-    let (segments, def32) = fault_segment_bases(dos, regs);
-    let cs = regs.code_seg();
-    let limit = if regs.mode() == crate::UserMode::VM86 { 65535 }
-        else if cs & 4 != 0 { dpmi::seg_limit(&dos.ldt[..], cs) }
-        else { u32::MAX };
-    let Some(dev) = dos.pc.vga.emulated_mut() else { return false };
-    let Some(state) = dev.state.legacy_mut() else { return false };
-    machine::mmio::planar_fault(machine, regs, state, &segments, limit, def32, addr)
+    handled
 }
 
 fn trapped_planar_aperture<A: crate::Core>(dos: &thread::DosState<A>) -> (u32, u32) {
@@ -1564,12 +1590,7 @@ fn handle_event_inner<A: crate::Core>(
             thread::KernelAction::Done
         }
         KE::Exception(n) => {
-            if !is_vm86
-                && regs.code_seg() == arch_abi::USER_CS
-                && let Some(saved) = dos.burst_saved_regs.take()
-            {
-                *regs = saved;
-                prepare_user_tf(machine, dos, regs);
+            if abort_burst(machine, dos, regs) {
                 return thread::KernelAction::Done;
             }
             // CLI/STI never arrive here: a CPL-3 CLI/STI #GP is a sensitive
@@ -1669,12 +1690,7 @@ fn handle_event_inner<A: crate::Core>(
             }
         }
         KE::Fault => {
-            if !is_vm86
-                && regs.code_seg() == arch_abi::USER_CS
-                && let Some(saved) = dos.burst_saved_regs.take()
-            {
-                *regs = saved;
-                prepare_user_tf(machine, dos, regs);
+            if abort_burst(machine, dos, regs) {
                 return thread::KernelAction::Done;
             }
             if is_vm86 {

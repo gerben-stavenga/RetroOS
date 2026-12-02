@@ -541,7 +541,7 @@ fn learn_loop(v: &mut VifState, regs: &mut Regs) -> bool {
                 let Some(end) = address.checked_add(len) else {
                     return Err(Stop::Unsupported);
                 };
-                if end > u64::from(FAST_FILE_MAP_BASE) {
+                if end > u64::from(FAST_FILE_MAP_BASE) || (end > 0xA_0000 && address < 0xC_0000) {
                     return Err(Stop::Unsupported);
                 }
                 match access {
