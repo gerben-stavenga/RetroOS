@@ -620,35 +620,6 @@ fn apply_aperture_write<A: crate::Core>(machine: &mut A, write: ::vga::PortWrite
     install_aperture(machine, write.new_aperture);
 }
 
-/// Apply a Ring-3 VGA aperture/layout transition requested by `DOS.DLL` via
-/// `SYS_SIGRETURN(3)`. Only performs PTE remapping + VRAM plane reordering;
-/// all VGA register emulation already completed in Ring 3.
-pub(in crate::kernel::dos) fn apply_user_vga_aperture<A: crate::Core>(
-    machine: &mut A,
-    old_packed: u32,
-    new_packed: u32,
-    trans_packed: u32,
-) {
-    if trans_packed != 0 {
-        let decode = |v: u32| match v {
-            1 => ::vga::VramLayout::PlaneMinor,
-            _ => ::vga::VramLayout::OddEven,
-        };
-        let from = decode(trans_packed & 0xFF);
-        let to = decode((trans_packed >> 8) & 0xFF);
-        rebind_scanout();
-        live_memory()
-            .range(0, PLANES_LEN)
-            .transition(::vga::VramTransition::between(from, to));
-    }
-    let write = ::vga::PortWrite {
-        old_aperture: ::vga::CpuAperture::unpack(old_packed),
-        new_aperture: ::vga::CpuAperture::unpack(new_packed),
-        vram_transition: None,
-    };
-    apply_aperture_write(machine, write);
-}
-
 /// One complete VGA port operation: `lib/vga` updates registers and VRAM
 /// representation together; the kernel merely applies its returned mapping.
 pub fn port_write<A: crate::Core>(

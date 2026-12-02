@@ -1852,6 +1852,7 @@ pub(crate) const SYS_SYSINFO: u32 = 116;
 const SYS_FSYNC: u32 = 118;
 pub(crate) const SYS_SIGRETURN: u32 = 119;
 pub(crate) const SYS_MODIFY_LDT: u32 = 123;
+pub(crate) const SYS_MPROTECT: u32 = 125;
 pub(crate) const SYS_GETDENTS: u32 = 141;
 pub(crate) const SYS_MREMAP: u32 = 163;
 pub(crate) const SYS_MMAP_PHYS: u32 = 192;

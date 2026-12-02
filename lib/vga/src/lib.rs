@@ -2548,17 +2548,11 @@ impl VramTransition {
     /// Reorder all 256K. Every logical `(plane, offset)` appears exactly once
     /// in either ordering, so no bytes are discarded or parked in holes.
     pub fn apply(self, vram: &mut [u8]) {
-        assert!(vram.len() >= 4 * VGA_PLANE_BYTES);
-        if self.from == self.to {
-            return;
-        }
-        let old = vram[..4 * VGA_PLANE_BYTES].to_vec();
-        for offset in 0..VGA_PLANE_BYTES {
-            for plane in 0..4 {
-                vram[self.to.index(plane, offset)] =
-                    old[self.from.index(plane, offset)];
-            }
-        }
+        VramLayout::transition_slice(vram, self.from, self.to);
+    }
+
+    pub fn apply_memory(self, mem: planar::Memory<'_>) {
+        VramLayout::transition_memory(mem, self.from, self.to);
     }
 }
 

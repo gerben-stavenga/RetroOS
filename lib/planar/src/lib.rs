@@ -181,6 +181,89 @@ impl VramLayout {
             Self::OddEven => (plane >> 1) * 0x20000 + 2 * offset + (plane & 1),
         }
     }
+
+    /// In-place permutation of the 256 KiB VGA plane store between `PlaneMinor`
+    /// and `OddEven`. Each 2-byte pair `(plane 0,1)` or `(plane 2,3)` moves via
+    /// a 17-bit bit rotation (`2^17 - 1 = 131071` is prime, so every non-fixed
+    /// index lies in a cycle of length 17). Zero heap or stack allocation.
+    pub fn transition_memory(mem: Memory<'_>, from: Self, to: Self) {
+        if from == to {
+            return;
+        }
+        assert!(mem.len() >= 4 * 65536);
+        let to_odd_even = matches!(to, Self::OddEven);
+        for start in 1..0x1FFFFusize {
+            let mut x = ((start & 0xFFFF) << 1) | (start >> 16);
+            let mut is_min = true;
+            for _ in 0..16 {
+                if x < start {
+                    is_min = false;
+                    break;
+                }
+                x = ((x & 0xFFFF) << 1) | (x >> 16);
+            }
+            if !is_min {
+                continue;
+            }
+            let mut cur = start;
+            let mut v0 = mem.get(2 * cur).unwrap();
+            let mut v1 = mem.get(2 * cur + 1).unwrap();
+            for _ in 0..17 {
+                let nxt = if to_odd_even {
+                    (cur >> 1) | ((cur & 1) << 16)
+                } else {
+                    ((cur & 0xFFFF) << 1) | (cur >> 16)
+                };
+                let t0 = mem.get(2 * nxt).unwrap();
+                let t1 = mem.get(2 * nxt + 1).unwrap();
+                mem.put(2 * nxt, v0);
+                mem.put(2 * nxt + 1, v1);
+                v0 = t0;
+                v1 = t1;
+                cur = nxt;
+            }
+        }
+    }
+
+    /// In-place permutation of a 256 KiB byte slice between `PlaneMinor` and `OddEven`.
+    pub fn transition_slice(vram: &mut [u8], from: Self, to: Self) {
+        if from == to {
+            return;
+        }
+        assert!(vram.len() >= 4 * 65536);
+        let to_odd_even = matches!(to, Self::OddEven);
+        for start in 1..0x1FFFFusize {
+            let mut x = ((start & 0xFFFF) << 1) | (start >> 16);
+            let mut is_min = true;
+            for _ in 0..16 {
+                if x < start {
+                    is_min = false;
+                    break;
+                }
+                x = ((x & 0xFFFF) << 1) | (x >> 16);
+            }
+            if !is_min {
+                continue;
+            }
+            let mut cur = start;
+            let mut v0 = vram[2 * cur];
+            let mut v1 = vram[2 * cur + 1];
+            for _ in 0..17 {
+                let nxt = if to_odd_even {
+                    (cur >> 1) | ((cur & 1) << 16)
+                } else {
+                    ((cur & 0xFFFF) << 1) | (cur >> 16)
+                };
+                let t0 = vram[2 * nxt];
+                let t1 = vram[2 * nxt + 1];
+                vram[2 * nxt] = v0;
+                vram[2 * nxt + 1] = v1;
+                v0 = t0;
+                v1 = t1;
+                cur = nxt;
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]

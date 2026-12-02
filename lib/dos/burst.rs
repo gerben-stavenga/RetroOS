@@ -15,7 +15,7 @@ use dos_abi::{
 
 use crate::irq::{USER_PF_CTX_DATA, dos_data, fallback_now_ns};
 
-use crate::{SYS_SIGRETURN, ldt_read_sel, os_syscall3, os_syscall5};
+use crate::{SYS_MPROTECT, SYS_MREMAP, SYS_MUNMAP, SYS_SIGRETURN, ldt_read_sel, os_syscall3, os_syscall5};
 
 const LOOKAHEAD: usize = 32;
 const MAX_WORK: usize = 16384;
@@ -54,6 +54,76 @@ fn build_segments(regs: &Regs) -> Segments {
 }
 
 #[inline(always)]
+fn aperture_range(ap: planar::CpuAperture) -> Option<planar::ApertureRange> {
+    match ap {
+        planar::CpuAperture::Direct { range, .. }
+        | planar::CpuAperture::Trapped { range } => Some(range),
+        planar::CpuAperture::None => None,
+    }
+}
+
+fn install_vga_aperture(ap: planar::CpuAperture) {
+    match ap {
+        planar::CpuAperture::None => {}
+        planar::CpuAperture::Direct { range, pages } => {
+            let count = usize::from(pages.min(range.end_page - range.start_page));
+            if count > 0 {
+                let _ = os_syscall5(
+                    SYS_MREMAP,
+                    VGA_USER_VRAM_BASE,
+                    (count * 4096) as u32,
+                    u32::from(range.start_page) * 4096,
+                    1,
+                    0,
+                );
+            }
+        }
+        planar::CpuAperture::Trapped { range } => {
+            let count = usize::from(range.end_page - range.start_page);
+            if count > 0 {
+                let _ = os_syscall3(
+                    SYS_MPROTECT,
+                    u32::from(range.start_page) * 4096,
+                    (count * 4096) as u32,
+                    0,
+                );
+            }
+        }
+    }
+}
+
+pub(crate) fn apply_vga_aperture(old_ap: planar::CpuAperture, new_ap: planar::CpuAperture) {
+    if old_ap == new_ap {
+        return;
+    }
+    if aperture_range(old_ap) == aperture_range(new_ap) {
+        if let (
+            planar::CpuAperture::Direct { range, pages: old_pages },
+            planar::CpuAperture::Direct { pages: new_pages, .. },
+        ) = (old_ap, new_ap)
+            && old_pages > new_pages
+        {
+            let _ = os_syscall3(
+                SYS_MPROTECT,
+                u32::from(range.start_page + new_pages) * 4096,
+                u32::from(old_pages - new_pages) * 4096,
+                0,
+            );
+        }
+        install_vga_aperture(new_ap);
+        return;
+    }
+    if let Some(old) = aperture_range(old_ap) {
+        let _ = os_syscall3(
+            SYS_MUNMAP,
+            u32::from(old.start_page) * 4096,
+            u32::from(old.end_page - old.start_page) * 4096,
+            0,
+        );
+    }
+    install_vga_aperture(new_ap);
+}
+
 fn single_plane(vga_regs: &planar::Registers, seq: Option<planar::SequentialWrite>) -> Option<usize> {
     seq?;
     match vga_regs.seq.get(2) & 0x0F {
@@ -865,25 +935,14 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
             else {
                 decline_user_frame();
             };
-            if old_ap != new_ap || trans.is_some() {
-                let trans_packed = match trans {
-                    Some((from, to)) => {
-                        let enc = |l: planar::VramLayout| match l {
-                            planar::VramLayout::PlaneMinor => 1u32,
-                            planar::VramLayout::OddEven => 2u32,
-                        };
-                        enc(from) | (enc(to) << 8)
-                    }
-                    None => 0,
+            if let Some((from, to)) = trans {
+                let planes = unsafe {
+                    planar::Memory::mapped(VGA_USER_VRAM_BASE as *mut u8, 4 * 65536)
                 };
-                let _ = os_syscall5(
-                    SYS_SIGRETURN,
-                    3,
-                    old_ap.pack(),
-                    new_ap.pack(),
-                    trans_packed,
-                    0,
-                );
+                planar::VramLayout::transition_memory(planes, from, to);
+            }
+            if old_ap != new_ap {
+                apply_vga_aperture(old_ap, new_ap);
             }
             vga_regs.refresh_trap_mode();
             resume_user_frame(&regs);

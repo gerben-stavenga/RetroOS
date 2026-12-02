@@ -19,9 +19,7 @@ impl Memory<'_> {
     }
 
     pub fn transition(self, transition: crate::VramTransition) {
-        let mut bytes: alloc::vec::Vec<u8> = (0..self.len()).map(|i| self.get(i).unwrap()).collect();
-        transition.apply(&mut bytes);
-        self.copy_from(&bytes);
+        transition.apply_memory(self.0);
     }
     pub fn load_font(self, layout: crate::VramLayout, map: usize,
         first: usize, font: &[u8], glyph_h: usize) {
