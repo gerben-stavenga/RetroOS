@@ -25,6 +25,7 @@ mod irq;
 mod lfn;
 mod loader;
 mod uart;
+mod video;
 mod vif;
 
 use core::arch::{asm, naked_asm};
@@ -35,7 +36,7 @@ use dos_abi::{
     DPMI_ACTIVE_FRAME, DPMI_CLIENT_USE32, DPMI_FORCED_TF, DPMI_JMP_OFF, DPMI_JMP_SEL, DPMI_RM_SP,
     DPMI_TOGGLE_STACK_TOP, FAST_FILE_MAP_BASE, FAST_FILE_MAX, HOST_STACK_PM16_SEL,
     HOST_STACK_PM32_SEL, LOW_MEM_SEL, MAX_CALLBACKS, ROM_BOOT_ENTER_16_OFF, ROM_CB_BASE_OFF,
-    ROM_CB_RET_16_OFF, ROM_CB_STRIDE, ROM_COUNTRY_UPCASE_OFF, ROM_CTRL_PMDOS_INT10_OFF, ROM_FROM_DLL_16_OFF,
+    ROM_CB_RET_16_OFF, ROM_CB_STRIDE, ROM_COUNTRY_UPCASE_OFF, ROM_FROM_DLL_16_OFF,
     ROM_IPX_ESR_IRET_OFF, ROM_IPX_ESR_RETF_OFF, ROM_RAW_PM_TO_RM_OFF, ROM_RAW_RM_TO_PM_OFF,
     ROM_RETF16_OFF, ROM_RM_CALL_16_OFF, ROM_SEG, ROM_SEL, ROM_VEC_OFF, ROM_VM86_DPMI_ENTER_OFF,
     ROM_VM86_XMS_OFF, SharedMouseState, USER_CS, USER_DS, USER_INT_SEL, VGA_USER_REGS_BASE,
@@ -3459,14 +3460,12 @@ fn dos_dpmi_enter(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32) -> u32 {
         }
     }
 
-    // Install crate::irq::pm_vectors_addr() for 16-bit PMDOS INT 21h and INT 10h stub (INT 33h runs in DOS.DLL).
+    // Install crate::irq::pm_vectors_addr() for 16-bit PMDOS INT 21h (INT 10h and INT 33h run in DOS.DLL).
     unsafe {
         if !use32 {
             flat_write_u32(crate::irq::pm_vectors_addr() + 0x21 * 8, DLL_CHAIN_INT21_OFF);
             flat_write_u16(crate::irq::pm_vectors_addr() + 0x21 * 8 + 4, USER_INT_SEL);
         }
-        flat_write_u32(crate::irq::pm_vectors_addr() + 0x10 * 8, ROM_CTRL_PMDOS_INT10_OFF);
-        flat_write_u16(crate::irq::pm_vectors_addr() + 0x10 * 8 + 4, ROM_SEL);
     }
 
     // Publish DPMI client metadata in DosDllData and attach kernel VIF state + VIF=1.
@@ -3932,17 +3931,23 @@ extern "C" fn dos_vm86_dispatch(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32)
     let mut edx = frame.edx;
     let mut esi = frame.esi;
     let mut edi = frame.edi;
+    let mut ebp = frame.ebp;
     let mut ds = frame.ds;
     let mut es = frame.es;
     let mut flags = frame.flags as u32;
     let handled = match vec {
+        0x10 => video::handle_int10(
+            true, false, &mut eax, &mut ebx, &mut ecx, &mut edx, edi, &mut ebp, &mut es,
+        ),
         0x21 => handle_dos_int21(
             true, false, &mut eax, &mut ebx, &mut ecx, &mut edx, &mut esi, &mut edi,
             &mut ds, &mut es, &mut flags,
         ),
         0x29 => {
             let ch = (eax & 0xFF) as u8;
-            let _ = os_syscall3(SYS_WRITE, 1, &ch as *const u8 as u32, 1);
+            if !video::teletype_emulated(ch, 0x07) {
+                let _ = os_syscall3(SYS_WRITE, 1, &ch as *const u8 as u32, 1);
+            }
             true
         }
         0x2F => handle_int2f(
@@ -3962,6 +3967,7 @@ extern "C" fn dos_vm86_dispatch(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32)
         frame.edx = edx;
         frame.esi = esi;
         frame.edi = edi;
+        frame.ebp = ebp;
         frame.ds = ds;
         frame.es = es;
         frame.flags = flags as u16;
@@ -4032,6 +4038,18 @@ extern "C" fn dpmi_dispatch(
             frame.eax, frame.ebx, frame.ecx, frame.edx, frame.esi, frame.edi, frame.ebp,
             frame.eflags as u16, client_ss as u16, raw_esp, masked_sp, vec, 1,
         );
+    }
+    if vec == 0x10 && (win16 || is_rm_unhooked(0x10)) {
+        let use32 = !win16 && unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
+        let mut es = frame.es;
+        if video::handle_int10(
+            false, use32, &mut frame.eax, &mut frame.ebx, &mut frame.ecx, &mut frame.edx,
+            frame.edi, &mut frame.ebp, &mut es,
+        ) {
+            frame.es = es;
+            return 0;
+        }
+        return 2;
     }
     if vec == 0x33 {
         let use32 = !win16 && unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;

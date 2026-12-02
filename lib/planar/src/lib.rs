@@ -2,6 +2,8 @@
 #![no_std]
 #[cfg(test)] extern crate alloc;
 pub mod beam;
+pub mod modes;
+pub use modes::*;
 pub mod instruction;
 use core::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, Ordering};
 #[repr(transparent)]
@@ -278,6 +280,17 @@ impl<'a> Memory<'a> {
     pub fn from_bytes(bytes: &'a [AtomicU8]) -> Self { Self { bytes } }
     pub fn len(self) -> usize { self.bytes.len() }
     pub fn is_empty(self) -> bool { self.bytes.is_empty() }
+    pub fn load_font(self, layout: VramLayout, map: usize, first: usize, font: &[u8], glyph_h: usize) {
+        assert!(map < 8 && (1..=32).contains(&glyph_h));
+        assert!(self.len() >= 4 * 65536);
+        assert!(font.len().is_multiple_of(glyph_h) && first + font.len() / glyph_h <= 256);
+        for i in 0..font.len() / glyph_h {
+            for row in 0..32 {
+                let value = if row < glyph_h { font[i * glyph_h + row] } else { 0 };
+                self.put(layout.index(2, map * 0x2000 + (first + i) * 32 + row), value);
+            }
+        }
+    }
     #[inline] pub fn get(self, index: usize) -> Option<u8> {
         self.bytes.get(index).map(|v| v.load(Ordering::Relaxed))
     }

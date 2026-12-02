@@ -1471,6 +1471,9 @@ fn handle_event_inner<A: crate::Core>(
                         // Non-0x31 vector fallback from `dpmi_vec_fallback` (`0x0800`):
                         // `[SS:SP]` holds 4-byte vector + caller's 12-byte 32-bit IRET frame.
                         let vec = crate::kernel::user_int::pop_dpmi_vec_fallback(machine, &dos.ldt[..], regs);
+                        if vec == 0x10 {
+                            return dos::pmdos_int10_handler(machine, bios_display, dos, regs);
+                        }
                         enter_user_irq(machine, regs, 4, u32::from(vec));
                         return thread::KernelAction::Done;
                     }
@@ -1478,6 +1481,9 @@ fn handle_event_inner<A: crate::Core>(
                         // Chainable default handler fallback from `dpmi_chain_fallback` (`0x0804`):
                         // `[SS:SP]` holds 4-byte vector on top of a `client_use32`-sized IRET frame.
                         let vec = crate::kernel::user_int::pop_dpmi_chain_fallback(machine, &dos.ldt[..], regs);
+                        if vec == 0x10 {
+                            return dos::pmdos_int10_handler(machine, bios_display, dos, regs);
+                        }
                         if vec == 0x21 && dos.pm_dos {
                             return dos::pmdos_int21_handler(machine, bios_display, kt, dos, regs);
                         }

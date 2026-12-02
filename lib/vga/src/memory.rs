@@ -23,14 +23,6 @@ impl Memory<'_> {
     }
     pub fn load_font(self, layout: crate::VramLayout, map: usize,
         first: usize, font: &[u8], glyph_h: usize) {
-        assert!(map < 8 && (1..=32).contains(&glyph_h));
-        assert!(self.len() >= 4 * 65536);
-        assert!(font.len().is_multiple_of(glyph_h) && first + font.len() / glyph_h <= 256);
-        for i in 0..font.len() / glyph_h {
-            for row in 0..32 {
-                let value = if row < glyph_h { font[i * glyph_h + row] } else { 0 };
-                self.put(layout.index(2, map * 0x2000 + (first + i) * 32 + row), value);
-            }
-        }
+        self.0.load_font(layout, map, first, font, glyph_h);
     }
 }

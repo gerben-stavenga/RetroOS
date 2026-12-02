@@ -91,6 +91,8 @@ pub struct DosDllData {
     pub dpmi_client_use32: u8,
     pub sb_hw_present: u8,
     pub irq_deferred: u8,
+    pub native_vga: u8,
+    pub video_static_info: u32,
     pub upcase_hi: [u8; 128],
     pub psp_cache: [u8; DLL_PSP_CACHE_SLOTS * 4],
     pub fast_file_table: [u8; (FAST_FILE_MAX as usize) * 16],
@@ -444,6 +446,11 @@ const _: () = assert!(core::mem::size_of::<SharedLockedStack>() <= 0x600);
 pub const VGA_USER_VRAM_BASE: u32 = 0xBFF0_0000;
 pub const VGA_USER_REGS_BASE: u32 = 0xBFF4_0000;
 pub const DOS_CLOCK_PAGE_BASE: u32 = 0xBFF4_1000;
+
+/// Fixed ROM font offsets inside the 64 KiB BIOS ROM (`0xF0000..0xFFFFF`).
+pub const ROM_FONT_8X8_OFF: u32 = 0xC000;
+pub const ROM_FONT_8X14_OFF: u32 = 0xC800;
+pub const ROM_FONT_8X16_OFF: u32 = 0xD600;
 
 /// Read-only calibrated monotonic TSC clock parameters exposed to `DOS.DLL`.
 /// `now_ns = mul_u64_u64_shr32(rdtsc().wrapping_sub(tsc_epoch), tsc_ns_mult)`.

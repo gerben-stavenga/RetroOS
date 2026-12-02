@@ -583,6 +583,10 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: 
         d(core::mem::offset_of!(dos_abi::DosDllData, sb_hw_present)),
         crate::kernel::platform::sound_blaster_present() as u8,
     );
+    machine.write::<u32>(
+        d(core::mem::offset_of!(dos_abi::DosDllData, video_static_info)),
+        video_static_info_addr(),
+    );
 
     reset_pm_vectors_mem(machine);
     crate::kernel::dos::write_locked_stack(

@@ -24,43 +24,14 @@
 extern crate alloc;
 
 pub use planar::beam;
+pub use planar::modes::{
+    EGA16, Regs, VGA_TEXT_AC_PALETTE, VgaMode, bios_mode13_regs, bios_mode3_regs, bios_mode_regs,
+    classify, dimensions, ega_200line_dac, ega_dac, fallback_palette, fill_fallback_palette,
+    fill_vga_palette, is_standard_text, palette_rgb332,
+};
 pub mod registers;
 pub mod memory;
 pub mod scanout;
-
-/// Which VGA mode the video memory is laid out for. The caller derives this from
-/// the CRTC/SEQ/GC registers (or the INT 10h mode set); only the renderable
-/// distinctions are named here.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum VgaMode {
-    /// Alphanumeric mode: each cell is (char, attribute) at 2 bytes in the
-    /// linear B8000 window. Geometry comes entirely from the sequencer/CRTC;
-    /// notably modes 0/1 are 40 columns with doubled character dots.
-    Text { cols: u16, rows: u16, cell_w: u8, cell_h: u8 },
-    /// Mode 13h: 320×200, 8-bit palette index per pixel, chained (linear) at
-    /// the start of the A0000 window. Read from linear `vram`.
-    Mode13h,
-    /// CGA 320×200×4: 2 bits/pixel at B8000, even scanlines at +0x0000 and odd
-    /// at +0x2000 (the CGA bank interleave). Fixed CGA palette. Linear `vram`.
-    Cga4,
-    /// CGA 640×200×2: 1 bit/pixel at B8000, same +0x2000 odd-bank interleave.
-    /// Linear `vram`.
-    Cga2,
-    /// Planar 16-colour (EGA/VGA modes 0Dh/0Eh/10h/12h): 4 bit-planes, one bit
-    /// per pixel per plane assembled into a 4-bit attribute → AC palette → DAC.
-    /// Read from `planes` (the complete 4×64K VGA model). `row_bytes` is the
-    /// per-plane bytes per scanline (CRTC offset × 2).
-    Planar16 { w: u16, h: u16, row_bytes: u16 },
-    /// Unchained 256-colour ("Mode X", 320×240 etc.): 4 planes, pixel x uses
-    /// plane `x & 3` at byte `y*row_bytes + x/4`. Read from `planes`.
-    ModeX { w: u16, h: u16, row_bytes: u16 },
-    /// Linear SVGA (VESA): a flat framebuffer at arbitrary `w`×`h`. `bpp` 8 =
-    /// palette index/byte; 15 = 5:5:5, 16 = 5:6:5 direct colour; 24/32 =
-    /// 0x00RRGGBB packed little-endian (the channel layout we report via VBE).
-    /// `pitch` is bytes per scanline. Read from linear `vram` (the VESA
-    /// framebuffer aperture).
-    LinearSvga { w: u16, h: u16, bpp: u8, pitch: u16 },
-}
 
 /// The hardware text cursor, resolved from the CRTC for this blink phase.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,203 +129,6 @@ pub struct Frame<'a> {
     /// mode geometry unchanged. `usize::MAX` = no blanking inside the frame.
     pub blank_start: usize,
 }
-
-/// Output framebuffer dimensions for a mode.
-pub const fn dimensions(mode: VgaMode) -> (usize, usize) {
-    match mode {
-        VgaMode::Mode13h => (320, 200),
-        VgaMode::Text { cols, rows, cell_w, cell_h } =>
-            (cols as usize * cell_w as usize, rows as usize * cell_h as usize),
-        VgaMode::Cga4 => (320, 200),
-        VgaMode::Cga2 => (640, 200),
-        VgaMode::Planar16 { w, h, .. } => (w as usize, h as usize),
-        VgaMode::ModeX { w, h, .. } => (w as usize, h as usize),
-        VgaMode::LinearSvga { w, h, .. } => (w as usize, h as usize),
-    }
-}
-
-/// A captured VGA register set, just the fields the renderer needs to classify
-/// the active mode and address video memory. The caller fills it from its
-/// `VgaState` (or a real card). Keeping classification here — beside the
-/// renderer that consumes it — means one source of truth across every consumer
-/// (interp window, UEFI GOP, RetroOS-on-metal window compositing).
-#[derive(Clone, Copy)]
-pub struct Regs {
-    /// CRTC registers 0..24 (0x3D4/0x3D5 index/data).
-    pub crtc: [u8; 25],
-    /// Sequencer registers 0..4 (0x3C4/0x3C5).
-    pub seq: [u8; 5],
-    /// Graphics Controller registers 0..8 (0x3CE/0x3CF).
-    pub gc: [u8; 9],
-    /// Miscellaneous Output register (0x3CC read / 0x3C2 write).
-    pub misc: u8,
-}
-
-/// Derive the renderable `VgaMode` from the captured registers — REGISTERS
-/// ONLY, the way the hardware itself decides what to scan out. (The BIOS
-/// mode byte plays no part: a real VGA never consults BIOS data, and the
-/// substitute BIOS keeps this honest by programming the full canonical
-/// register file on every mode set — [`bios_mode_regs`] — so a register
-/// tweaker always starts from the same coherent state it would have found
-/// on real hardware.) Returns `None` for a mode this renderer doesn't draw.
-pub fn classify(r: &Regs) -> Option<VgaMode> {
-    // GC[6] bit0: 1 = graphics, 0 = alphanumeric (text).
-    if r.gc[6] & 0x01 == 0 {
-        let cols = r.crtc[1] as u16 + 1;
-        let cell_h = (r.crtc[9] & 0x1F) + 1;
-        let v_end = r.crtc[0x12] as u16
-            | (((r.crtc[7] >> 1) & 1) as u16) << 8
-            | (((r.crtc[7] >> 6) & 1) as u16) << 9;
-        let rows = (v_end + 1) / u16::from(cell_h);
-        let dot_w = if r.seq[1] & 0x01 != 0 { 8 } else { 9 };
-        let h_repeat = if r.seq[1] & 0x08 != 0 { 2 } else { 1 };
-        return Some(VgaMode::Text {
-            cols: cols.max(1),
-            rows: rows.max(1),
-            cell_w: dot_w * h_repeat,
-            cell_h,
-        });
-    }
-
-    // Resolution from the CRTC display-end registers. Horizontal display end
-    // (CRTC[1]) is in character clocks (8 px); vertical display end (CRTC[0x12]
-    // plus the two overflow bits in CRTC[7]) is in scanlines.
-    let chars = r.crtc[1] as u16 + 1;
-    let w = chars * 8;
-    let v_end = r.crtc[0x12] as u16
-        | (((r.crtc[7] >> 1) & 1) as u16) << 8
-        | (((r.crtc[7] >> 6) & 1) as u16) << 9;
-    let mut h = v_end + 1;
-    // Double-scan (CRTC[9] bit7) halves the visible line count (200-line modes
-    // program 400 scan lines at 2× each).
-    if r.crtc[9] & 0x80 != 0 {
-        h /= 2;
-    }
-    // Per-plane bytes per scanline: CRTC offset (0x13) counts words.
-    let row_bytes = (r.crtc[0x13] as u16) * 2;
-
-    // 256-colour: GC[5] bit6 (256-colour shift).
-    if r.gc[5] & 0x40 != 0 {
-        // Chain-4 (SEQ[4] bit3) → linear mode 13h; unchained → Mode X. In
-        // chain-4 the dot clock is halved, so the char count already gives the
-        // true pixel width.
-        if r.seq[4] & 0x08 != 0 {
-            return Some(VgaMode::Mode13h);
-        }
-        // Mode X: the 256-colour half-dot clock makes each char clock 4
-        // visible pixels, so the CRTC gives the viewport directly. Height
-        // honours the full max-scanline divisor, not just double-scan —
-        // tweaked modes repeat rows via the low bits (Dyna Blaster: 464
-        // scanlines at 2 each = 232 rows). `row_bytes` stays the CRTC Offset
-        // stride, which a smooth-scroller sets wider than the viewport
-        // (Dyna Blaster pans a 256-wide window over a 512-wide playfield).
-        let mut w = chars * 4;
-        let scan_div = ((r.crtc[9] & 0x1F) as u16 + 1)
-            * if r.crtc[9] & 0x80 != 0 { 2 } else { 1 };
-        let mut h = (v_end + 1) / scan_div.max(1);
-        if !(160..=800).contains(&w) {
-            w = if row_bytes != 0 { row_bytes * 4 } else { 320 };
-        }
-        if !(64..=480).contains(&h) {
-            h = 200;
-        }
-        let row_bytes = if row_bytes != 0 { row_bytes } else { w / 4 };
-        return Some(VgaMode::ModeX { w, h, row_bytes });
-    }
-
-    // The CGA modes decode the B8000 window (GC[6] memory map bits 2-3 =
-    // 11b): interleaved 4-colour when the GC shift-interleave bit is on
-    // (modes 4/5), 1 bpp otherwise (mode 6).
-    if r.gc[6] & 0x0C == 0x0C {
-        return Some(if r.gc[5] & 0x20 != 0 { VgaMode::Cga4 } else { VgaMode::Cga2 });
-    }
-
-    // Planar 16-colour (the EGA/VGA default graphics family).
-    Some(VgaMode::Planar16 { w, h, row_bytes })
-}
-
-/// Whether `r` describes the conventional colour 80x25 text environment a
-/// DOS shell may safely return to without resetting the adapter. This is
-/// intentionally narrower than merely `VgaMode::Text`: 40-column, monochrome,
-/// 80x50 and tweaked alphanumeric modes are valid VGA modes, but not the
-/// standard B8000 odd/even screen expected by a caller such as DOS Navigator.
-pub fn is_standard_text(r: &Regs) -> bool {
-    matches!(
-        classify(r),
-        Some(VgaMode::Text { cols: 80, rows: 25, cell_w: 9, cell_h: 16 })
-    )
-        && r.misc & 0x01 != 0          // colour CRTC / B800 family
-        && r.seq[0] & 0x03 == 0x03     // sequencer running
-        && r.seq[1] & 0x20 == 0        // scanout enabled
-        && r.seq[4] & 0x0C == 0        // odd/even text, not chain-4
-        && r.gc[5] & 0x10 != 0         // GC odd/even addressing
-        && r.gc[6] & 0x0D == 0x0C      // alphanumeric, B8000 32K map
-}
-
-/// The canonical register file an IBM VGA BIOS programs for a mode-set —
-/// misc/SEQ/GC/CRTC straight from the video parameter table. The substitute
-/// BIOS applies this on every INT 10h AH=00 so [`classify`] can be pure
-/// register-driven and a register tweaker (Mode X unchain, Dyna Blaster's
-/// 256×232, PF's 320×240) starts from the same coherent state it would
-/// have found after a real BIOS mode set. `None` for modes the table
-/// doesn't cover (VESA modes travel their own path).
-pub fn bios_mode_regs(mode: u8) -> Option<Regs> {
-    // CRTC timing families. Line-compare is its no-split default in every
-    // one (0x18=0xFF plus both overflow bits) — page-flippers rely on it.
-    #[rustfmt::skip]
-    const TEXT80: [u8; 25] = [0x5F,0x4F,0x50,0x82,0x55,0x81,0xBF,0x1F,0x00,0x4F,0x0D,0x0E,0,0,0,0,0x9C,0x8E,0x8F,0x28,0x1F,0x96,0xB9,0xA3,0xFF];
-    #[rustfmt::skip]
-    const TEXT40: [u8; 25] = [0x2D,0x27,0x28,0x90,0x2B,0xA0,0xBF,0x1F,0x00,0x4F,0x0D,0x0E,0,0,0,0,0x9C,0x8E,0x8F,0x14,0x1F,0x96,0xB9,0xA3,0xFF];
-    #[rustfmt::skip]
-    const CGA320: [u8; 25] = [0x2D,0x27,0x28,0x90,0x2B,0x80,0xBF,0x1F,0x00,0xC1,0,0,0,0,0,0,0x9C,0x8E,0x8F,0x14,0x00,0x96,0xB9,0xA2,0xFF];
-    #[rustfmt::skip]
-    const CGA640: [u8; 25] = [0x5F,0x4F,0x50,0x82,0x54,0x80,0xBF,0x1F,0x00,0xC1,0,0,0,0,0,0,0x9C,0x8E,0x8F,0x28,0x00,0x96,0xB9,0xC2,0xFF];
-    #[rustfmt::skip]
-    const EGA320: [u8; 25] = [0x2D,0x27,0x28,0x90,0x2B,0x80,0xBF,0x1F,0x00,0xC0,0,0,0,0,0,0,0x9C,0x8E,0x8F,0x14,0x00,0x96,0xB9,0xE3,0xFF];
-    #[rustfmt::skip]
-    const EGA640: [u8; 25] = [0x5F,0x4F,0x50,0x82,0x54,0x80,0xBF,0x1F,0x00,0xC0,0,0,0,0,0,0,0x9C,0x8E,0x8F,0x28,0x00,0x96,0xB9,0xE3,0xFF];
-    #[rustfmt::skip]
-    const EGA350: [u8; 25] = [0x5F,0x4F,0x50,0x82,0x54,0x80,0xBF,0x1F,0x00,0x40,0,0,0,0,0,0,0x83,0x85,0x5D,0x28,0x0F,0x63,0xBA,0xE3,0xFF];
-    #[rustfmt::skip]
-    const VGA480: [u8; 25] = [0x5F,0x4F,0x50,0x82,0x54,0x80,0x0B,0x3E,0x00,0x40,0,0,0,0,0,0,0xEA,0x8C,0xDF,0x28,0x00,0xE7,0x04,0xE3,0xFF];
-    #[rustfmt::skip]
-    const M13:    [u8; 25] = [0x5F,0x4F,0x50,0x82,0x54,0x80,0xBF,0x1F,0x00,0x41,0,0,0,0,0,0,0x9C,0x8E,0x8F,0x28,0x40,0x96,0xB9,0xA3,0xFF];
-
-    // Per mode: misc output, SEQ clocking (seq[1]) / map mask (seq[2]) /
-    // memory mode (seq[4]), GC mode (gc[5]) / miscellaneous (gc[6]) /
-    // colour-don't-care (gc[7]), CRTC family.
-    let (misc, s1, s2, s4, g5, g6, g7, crtc): (u8, u8, u8, u8, u8, u8, u8, &[u8; 25]) = match mode {
-        0x00 | 0x01 => (0x67, 0x08, 0x03, 0x02, 0x10, 0x0E, 0x00, &TEXT40),
-        0x02 | 0x03 | 0x07 => (0x67, 0x00, 0x03, 0x02, 0x10, 0x0E, 0x00, &TEXT80),
-        0x04 | 0x05 => (0x63, 0x09, 0x03, 0x02, 0x30, 0x0F, 0x00, &CGA320),
-        0x06 => (0x63, 0x01, 0x01, 0x06, 0x00, 0x0D, 0x00, &CGA640),
-        0x0D => (0x63, 0x09, 0x0F, 0x06, 0x00, 0x05, 0x0F, &EGA320),
-        0x0E => (0x63, 0x01, 0x0F, 0x06, 0x00, 0x05, 0x0F, &EGA640),
-        0x0F => (0xA2, 0x01, 0x0F, 0x06, 0x00, 0x05, 0x0F, &EGA350),
-        0x10 => (0xA3, 0x01, 0x0F, 0x06, 0x00, 0x05, 0x0F, &EGA350),
-        0x11 => (0xE3, 0x01, 0x01, 0x06, 0x00, 0x05, 0x0F, &VGA480),
-        0x12 => (0xE3, 0x01, 0x0F, 0x06, 0x00, 0x05, 0x0F, &VGA480),
-        0x13 => (0x63, 0x01, 0x0F, 0x0E, 0x40, 0x05, 0x0F, &M13),
-        _ => return None,
-    };
-    let mut gc = [0u8; 9];
-    gc[5] = g5;
-    gc[6] = g6;
-    gc[7] = g7;
-    gc[8] = 0xFF;
-    Some(Regs { crtc: *crtc, seq: [0x03, s1, s2, 0x00, s4], gc, misc })
-}
-
-fn required_bios_mode_regs(mode: u8) -> Regs {
-    bios_mode_regs(mode)
-        .unwrap_or_else(|| panic!("required BIOS mode {:#x} has no register table", mode))
-}
-
-/// Canonical standard 80x25 text-mode register file.
-pub fn bios_mode3_regs() -> Regs { required_bios_mode_regs(3) }
-
-/// Canonical standard 320x200x256 graphics-mode register file.
-pub fn bios_mode13_regs() -> Regs { required_bios_mode_regs(0x13) }
 
 /// Copy a standard chained 64K aperture into plane-minor VRAM. In plane-minor
 /// order byte `n` is already plane `n&3`, offset `n>>2`, so this is a prefix
@@ -457,68 +231,6 @@ pub use planar::{planar_write, planar_read};
 /// The 16 standard CGA/EGA text colours as 6-bit DAC triples (R,G,B each 0..63),
 /// in attribute-index order (0 = black … 15 = white). These occupy DAC entries
 /// 0..15 in the generic 256-colour fallback palette. Text modes use the
-/// full EGA DAC, whose default AC mapping selects scattered entries 0..63.
-#[rustfmt::skip]
-pub const EGA16: [(u8, u8, u8); 16] = [
-    ( 0,  0,  0), ( 0,  0, 42), ( 0, 42,  0), ( 0, 42, 42),
-    (42,  0,  0), (42,  0, 42), (42, 21,  0), (42, 42, 42),
-    (21, 21, 21), (21, 21, 63), (21, 63, 21), (21, 63, 63),
-    (63, 21, 21), (63, 21, 63), (63, 63, 21), (63, 63, 63),
-];
-
-/// Initial 256-colour VGA palette, also used before a guest programs its DAC.
-pub fn fill_fallback_palette(p: &mut [u8; 768]) {
-    fill_vga_palette(p);
-}
-
-/// The DAC ramp that makes mode 13h a packed [`PixelFormat::RGB332`] surface:
-/// entry `i` is the colour the byte `i` encodes. VGA DAC channels are 6-bit.
-pub fn palette_rgb332() -> [u8; 768] {
-    let mut p = [0u8; 768];
-    for i in 0..256usize {
-        p[i * 3] = (((i >> 5) & 0x7) * 63 / 7) as u8;
-        p[i * 3 + 1] = (((i >> 2) & 0x7) * 63 / 7) as u8;
-        p[i * 3 + 2] = ((i & 0x3) * 63 / 3) as u8;
-    }
-    p
-}
-
-/// Standard VGA 256-colour BIOS palette: RGBI, greys, nine 24-colour hue
-/// rings, and eight black entries. Six-bit RGB, as consumed by the DAC.
-pub fn fill_vga_palette(p: &mut [u8; 768]) {
-    p.fill(0);
-    for (entry, &(r, g, b)) in p.chunks_exact_mut(3).zip(EGA16.iter()) {
-        entry.copy_from_slice(&[r, g, b]);
-    }
-    let greys = [0, 5, 8, 11, 14, 17, 20, 24, 28, 32, 36, 40, 45, 50, 56, 63];
-    for (entry, grey) in p[16 * 3..32 * 3].chunks_exact_mut(3).zip(greys) {
-        entry.fill(grey);
-    }
-    let rings = [
-        [0, 16, 31, 47, 63], [31, 39, 47, 55, 63], [45, 49, 54, 58, 63],
-        [0, 7, 14, 21, 28], [14, 17, 21, 24, 28], [20, 22, 24, 26, 28],
-        [0, 4, 8, 12, 16], [8, 10, 12, 14, 16], [11, 12, 13, 15, 16],
-    ];
-    for (ring, levels) in rings.iter().enumerate() {
-        let lo = levels[0];
-        let hi = levels[4];
-        for hue in 0..24 {
-            let up = levels[hue % 4];
-            let down = levels[4 - hue % 4];
-            let rgb = match hue / 4 {
-                0 => [up, lo, hi],
-                1 => [hi, lo, down],
-                2 => [hi, up, lo],
-                3 => [down, hi, lo],
-                4 => [lo, hi, up],
-                _ => [lo, down, hi],
-            };
-            let offset = (32 + ring * 24 + hue) * 3;
-            p[offset..offset + 3].copy_from_slice(&rgb);
-        }
-    }
-}
-
 /// Complete palette/ramp and compatibility-DAC state for one SVGA device.
 /// Components are canonical eight-bit values; six-bit VBE/DAC interfaces
 /// convert only while entering or leaving this object.
@@ -909,53 +621,6 @@ impl SvgaState {
                 .min(u32::from(u16::MAX)) as u16,
         })
     }
-}
-
-pub fn fallback_palette() -> [u8; 768] {
-    let mut p = [0u8; 768];
-    fill_fallback_palette(&mut p);
-    p
-}
-
-/// The VGA BIOS default DAC for normal EGA/VGA 16-colour modes: entries
-/// 0..=63 hold the full EGA 64-colour palette, so the standard Attribute
-/// Controller values (0x00,0x01,…,0x14 = brown,…,0x38..0x3F = the bright bank)
-/// index the correct colours. The unused 64..255 tail is black.
-///
-/// EGA encodes each colour in 6 bits `r' g' b' R G B` (bit 5..0): the primary
-/// R/G/B bits contribute 42, the secondary r'/g'/b' bits add 21 — matching the
-/// [`EGA16`] triples at their scattered AC slots. VGA uses this normal palette
-/// for 350-line, 480-line, and text modes.
-pub fn ega_dac() -> [u8; 768] {
-    let mut p = [0; 768];
-    for v in 0..64usize {
-        p[v * 3] = (42 * ((v >> 2) & 1) + 21 * ((v >> 5) & 1)) as u8; // red
-        p[v * 3 + 1] = (42 * ((v >> 1) & 1) + 21 * ((v >> 4) & 1)) as u8; // green
-        p[v * 3 + 2] = (42 * (v & 1) + 21 * ((v >> 3) & 1)) as u8; // blue
-    }
-    p
-}
-
-/// VGA's DAC for EGA 200-line graphics modes (0Dh/0Eh), which VGA scans as
-/// 400-line double-scanned modes. An EGA monitor interprets 200-line timings as
-/// CGA/RGBI compatibility: primary R/G/B come from EGA bits 2/1/0, while the
-/// global intensity bit comes from green's secondary bit (bit 4). The VGA BIOS
-/// emulates that monitor behaviour in DAC entries 0..63, so arbitrary EGA
-/// palette values alias to the 16 RGBI colours instead of producing all 64
-/// normal EGA colours.
-pub fn ega_200line_dac() -> [u8; 768] {
-    let mut p = [0; 768];
-    for v in 0..64usize {
-        let rgbi = (((v >> 4) & 1) << 3) // I = green secondary bit
-            | (((v >> 2) & 1) << 2)      // R = red primary bit
-            | (((v >> 1) & 1) << 1)      // G = green primary bit
-            | (v & 1); // B = blue primary bit
-        let (r, g, b) = EGA16[rgbi];
-        p[v * 3] = r;
-        p[v * 3 + 1] = g;
-        p[v * 3 + 2] = b;
-    }
-    p
 }
 
 /// Expand a 6-bit VGA DAC component (0..63) to 8-bit (0..255).
@@ -1763,13 +1428,6 @@ fn render_cga2(frame: &Frame, out: &mut [u32], w: usize, h: usize) {
         }
     }
 }
-
-/// The DAC index a 4-bit planar value selects, through the attribute
-/// controller palette and colour-select register.
-pub const VGA_TEXT_AC_PALETTE: [u8; 16] = [
-    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x14, 0x07,
-    0x38, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F,
-];
 
 fn planar_dac_index(ac: &[u8; 21], val: u8) -> u8 {
     let pal = ac[(val & 0x0F) as usize] & 0x3F;

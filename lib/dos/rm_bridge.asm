@@ -354,9 +354,7 @@ rm_vm86_int10:
     cmp ah, 0Fh
     je  short i10_get_mode
 i10_fallback:
-    db  0EAh               ; jmp far 0F000h:0FE80h (ROM_VEC_OFF + 10h)
-    dw  0FE80h
-    dw  0F000h
+    TO_DLL_16 10h
 
 i10_get_cursor:
     push ds
