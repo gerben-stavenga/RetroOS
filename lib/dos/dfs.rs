@@ -289,9 +289,50 @@ fn is_dos_device_name(name: &[u8]) -> bool {
         || eq_ascii_ci(base, b"COM1")
 }
 
+/// Truncate an overlong DOS SFN component to MS-DOS 8.3 (`base[..8]` + optional `.ext[..3]`).
+/// Returns `0` if `comp` is already a valid 8.3 name (or `.`/`..`).
+fn truncate_dos_8_3(comp: &[u8], out: &mut [u8; 12]) -> usize {
+    if comp.is_empty() || comp == b"." || comp == b".." {
+        return 0;
+    }
+    let dot = comp.iter().position(|&b| b == b'.');
+    let (raw_base, raw_ext) = match dot {
+        Some(p) => {
+            let after = &comp[p + 1..];
+            let ext_end = after.iter().position(|&b| b == b'.').unwrap_or(after.len());
+            (&comp[..p], &after[..ext_end])
+        }
+        None => (comp, &b""[..]),
+    };
+    let mut base_len = raw_base.len().min(8);
+    while base_len > 0 && raw_base[base_len - 1] == b' ' {
+        base_len -= 1;
+    }
+    let mut ext_len = raw_ext.len().min(3);
+    while ext_len > 0 && raw_ext[ext_len - 1] == b' ' {
+        ext_len -= 1;
+    }
+    if base_len == 0 {
+        return 0;
+    }
+    out[..base_len].copy_from_slice(&raw_base[..base_len]);
+    let mut len = base_len;
+    if ext_len > 0 {
+        out[len] = b'.';
+        len += 1;
+        out[len..len + ext_len].copy_from_slice(&raw_ext[..ext_len]);
+        len += ext_len;
+    }
+    if len == comp.len() && &out[..len] == comp {
+        0
+    } else {
+        len
+    }
+}
+
 /// Convert canonical `"X:\..."` DOS path to VFS path by walking components via
 /// `SYS_STAT` (fast exact/lowercase check) + batched `SYS_GETDENTS` (including
-/// DOS 8.3 `BASE~1.EXT` tilde aliases).
+/// DOS 8.3 `BASE~1.EXT` tilde aliases and MS-DOS 8.3 truncation).
 pub(crate) fn to_vfs_path(
     abs_dos: &[u8],
     allow_missing_last: bool,
@@ -388,6 +429,42 @@ pub(crate) fn to_vfs_path(
             continue;
         }
 
+        // Fast path 3: if `comp` exceeds MS-DOS 8.3 (e.g. `ACTIVISIO` -> `ACTIVISI`),
+        // try the DOS 8.3 truncated name (uppercase then lowercase) via SYS_STAT.
+        let mut trunc = [0u8; 12];
+        let trunc_len = truncate_dos_8_3(comp, &mut trunc);
+        if trunc_len != 0 {
+            if sep != 0 {
+                out[parent_len] = b'/';
+            }
+            out[parent_len + sep..parent_len + sep + trunc_len].copy_from_slice(&trunc[..trunc_len]);
+            let tcand_len = parent_len + sep + trunc_len;
+            if os_syscall3(SYS_STAT, out.as_ptr() as u32, tcand_len as u32, st.as_mut_ptr() as u32) == 0 {
+                pos = tcand_len;
+                if !is_last {
+                    i += 1;
+                }
+                continue;
+            }
+            let mut t_upper = false;
+            for k in 0..trunc_len {
+                let lo = trunc[k].to_ascii_lowercase();
+                if lo != trunc[k] {
+                    t_upper = true;
+                }
+                out[parent_len + sep + k] = lo;
+            }
+            if t_upper
+                && os_syscall3(SYS_STAT, out.as_ptr() as u32, tcand_len as u32, st.as_mut_ptr() as u32) == 0
+            {
+                pos = tcand_len;
+                if !is_last {
+                    i += 1;
+                }
+                continue;
+            }
+        }
+
         // Slow path: batched SYS_GETDENTS scan of `parent/` for mixed-case match.
         let mut dir_key_len = parent_len;
         if dir_key_len > 0 {
@@ -418,11 +495,13 @@ pub(crate) fn to_vfs_path(
                 }
                 let name_len = dent_buf[off + 12] as usize;
                 let name = &dent_buf[off + 13..off + 13 + name_len];
-                let matched = eq_ascii_ci(name, comp) || {
-                    let mut alias = [0u8; 12];
-                    let alen = format_dos_8_3(name, &mut alias);
-                    eq_ascii_ci(&alias[..alen], comp)
-                };
+                let matched = eq_ascii_ci(name, comp)
+                    || (trunc_len != 0 && eq_ascii_ci(name, &trunc[..trunc_len]))
+                    || {
+                        let mut alias = [0u8; 12];
+                        let alen = format_dos_8_3(name, &mut alias);
+                        eq_ascii_ci(&alias[..alen], comp)
+                    };
                 if matched {
                     if parent_len + sep + name_len >= out.len() {
                         return Err(3);
