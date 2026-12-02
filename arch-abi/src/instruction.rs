@@ -713,11 +713,27 @@ fn decode_inner<const ADDRESS: bool, F: ByteSource>(
                 size,
             }
         }
-        0xfe => match bytes.memory_operand::<ADDRESS>(address32)? {
-            0 => IncDecByte { decrement: false },
-            1 => IncDecByte { decrement: true },
-            _ => return None,
-        },
+        0xfe => {
+            let modrm = bytes.byte()?;
+            let decrement = match (modrm >> 3) & 7 {
+                0 => false,
+                1 => true,
+                _ => return None,
+            };
+            if modrm >> 6 == 3 {
+                if !ADDRESS {
+                    return None;
+                }
+                IncDecRegister {
+                    register: modrm & 7,
+                    size: IoSize::Byte,
+                    decrement,
+                }
+            } else {
+                bytes.memory::<ADDRESS>(modrm, address32)?;
+                IncDecByte { decrement }
+            }
+        }
         0xd9 | 0xdb | 0xdd | 0xdf => {
             let extension = bytes.memory_operand::<ADDRESS>(address32)?;
             let format = match (opcode, extension) {
