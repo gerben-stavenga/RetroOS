@@ -680,8 +680,11 @@ fn trapped_planar_aperture<A: crate::Core>(dos: &thread::DosState<A>) -> (u32, u
     }
 }
 
-fn is_burst_trigger_port(port: u16, gus_base: u16) -> bool {
+fn is_burst_trigger_port(port: u16, gus_base: u16, mpu_base: u16) -> bool {
     if matches!(port, 0x3C8 | 0x3C9) {
+        return true;
+    }
+    if mpu_base != 0 && port == mpu_base {
         return true;
     }
     if gus_base != 0 {
@@ -693,8 +696,11 @@ fn is_burst_trigger_port(port: u16, gus_base: u16) -> bool {
     false
 }
 
-fn is_burst_commit_port(port: u16, gus_base: u16) -> bool {
+fn is_burst_commit_port(port: u16, gus_base: u16, mpu_base: u16) -> bool {
     if matches!(port, 0x3C8 | 0x3C9) {
+        return true;
+    }
+    if mpu_base != 0 && port == mpu_base {
         return true;
     }
     if gus_base != 0 {
@@ -732,7 +738,10 @@ fn try_enter_burst<A: crate::Core>(
         return;
     }
     let (ap_start, ap_end) = trapped_planar_aperture(dos);
-    let gus_base = dos.pc.audio.lock().gus.base;
+    let (gus_base, mpu_base) = {
+        let audio = dos.pc.audio.lock();
+        (audio.gus.base, audio.mpu.burst_base())
+    };
     let dll_sp = machine.read::<u32>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, sp)));
     if dll_sp < dos::dos_dll_header().main_stack_bottom + 4096 {
         return;
@@ -757,7 +766,7 @@ fn try_enter_burst<A: crate::Core>(
         gs: regs.gs as u16,
         mode,
         gus_base,
-        _pad: 0,
+        mpu_base,
         aperture_start: ap_start,
         aperture_end: ap_end,
         count: 0,
@@ -792,7 +801,7 @@ fn commit_burst<A: crate::Core>(
     let mut ctx = dos_abi::BurstCtx {
         eax: 0, ebx: 0, ecx: 0, edx: 0, esi: 0, edi: 0, ebp: 0, esp: 0,
         eip: 0, eflags: 0, cs: 0, ss: 0, ds: 0, es: 0, fs: 0, gs: 0,
-        mode: 0, gus_base: 0, _pad: 0, aperture_start: 0, aperture_end: 0, count: 0,
+        mode: 0, gus_base: 0, mpu_base: 0, aperture_start: 0, aperture_end: 0, count: 0,
     };
     let ctx_bytes = unsafe {
         core::slice::from_raw_parts_mut(
@@ -806,7 +815,10 @@ fn commit_burst<A: crate::Core>(
         let mut chunk = [dos_abi::BurstOp { target: 0, value: 0, _pad: 0 }; 256];
         let mut done = 0usize;
         if ctx.mode == dos_abi::BURST_MODE_IO {
-            let gus_base = dos.pc.audio.lock().gus.base;
+            let (gus_base, mpu_base) = {
+                let audio = dos.pc.audio.lock();
+                (audio.gus.base, audio.mpu.burst_base())
+            };
             while done < count {
                 let n = (count - done).min(chunk.len());
                 let byte_len = n * core::mem::size_of::<dos_abi::BurstOp>();
@@ -817,7 +829,7 @@ fn commit_burst<A: crate::Core>(
                 };
                 machine.copy_from(src, dst_bytes);
                 for op in &chunk[..n] {
-                    if is_burst_commit_port(op.target, gus_base) {
+                    if is_burst_commit_port(op.target, gus_base, mpu_base) {
                         machine::guest_outb(
                             machine, bios_display, &mut dos.pc, &mut saved, op.target, op.value,
                         );
@@ -1234,12 +1246,19 @@ fn handle_event_inner<A: crate::Core>(
                                         set_tf_source(dos, TF_DELAY, delay);
                                     }
                                     regs.project_tf();
-                                    let gus_base = dos.pc.audio.lock().gus.base;
-                                    if is_burst_trigger_port(port, gus_base) {
+                                    let (gus_base, mpu_base) = {
+                                        let audio = dos.pc.audio.lock();
+                                        (audio.gus.base, audio.mpu.burst_base())
+                                    };
+                                    if is_burst_trigger_port(port, gus_base, mpu_base) {
                                         try_enter_burst(machine, dos, regs, dos_abi::BURST_MODE_IO);
                                     }
                                 } else {
                                     machine::handle_in_event(machine, bios_display, &mut dos.pc, regs, port, size);
+                                    let mpu_base = dos.pc.audio.lock().mpu.burst_base();
+                                    if size == 1 && mpu_base != 0 && port == mpu_base.wrapping_add(1) {
+                                        try_enter_burst(machine, dos, regs, dos_abi::BURST_MODE_IO);
+                                    }
                                 }
                                 return thread::KernelAction::Done;
                             }
@@ -1416,6 +1435,10 @@ fn handle_event_inner<A: crate::Core>(
         }
         KE::In { port, size } => {
             machine::handle_in_event(machine, bios_display, &mut dos.pc, regs, port, size.bytes());
+            let mpu_base = dos.pc.audio.lock().mpu.burst_base();
+            if size == arch_abi::IoSize::Byte && mpu_base != 0 && port == mpu_base.wrapping_add(1) {
+                try_enter_burst(machine, dos, regs, dos_abi::BURST_MODE_IO);
+            }
             thread::KernelAction::Done
         }
         KE::Out { port, size } => {
@@ -1424,8 +1447,11 @@ fn handle_event_inner<A: crate::Core>(
                 set_tf_source(dos, TF_DELAY, delay);
             }
             regs.project_tf();
-            let gus_base = dos.pc.audio.lock().gus.base;
-            if is_burst_trigger_port(port, gus_base) {
+            let (gus_base, mpu_base) = {
+                let audio = dos.pc.audio.lock();
+                (audio.gus.base, audio.mpu.burst_base())
+            };
+            if is_burst_trigger_port(port, gus_base, mpu_base) {
                 try_enter_burst(machine, dos, regs, dos_abi::BURST_MODE_IO);
             }
             thread::KernelAction::Done
@@ -1441,8 +1467,11 @@ fn handle_event_inner<A: crate::Core>(
                 set_tf_source(dos, TF_DELAY, delay);
             }
             regs.project_tf();
-            let gus_base = dos.pc.audio.lock().gus.base;
-            if is_burst_trigger_port(port, gus_base) {
+            let (gus_base, mpu_base) = {
+                let audio = dos.pc.audio.lock();
+                (audio.gus.base, audio.mpu.burst_base())
+            };
+            if is_burst_trigger_port(port, gus_base, mpu_base) {
                 try_enter_burst(machine, dos, regs, dos_abi::BURST_MODE_IO);
             }
             thread::KernelAction::Done

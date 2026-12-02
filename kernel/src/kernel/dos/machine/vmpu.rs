@@ -55,6 +55,17 @@ impl Mpu {
         self.present && self.card.owns(p)
     }
 
+    /// Base port when MPU-401 is in UART mode with no pending ACK — safe for
+    /// Ring-3 `BURST_MODE_IO` to answer `in(base+1)` with `0x80` and batch
+    /// `out(base)` SysEx streams without per-byte VM exits.
+    pub fn burst_base(&self) -> u16 {
+        if self.present && self.card.in_uart() && !self.card.ack_pending() {
+            self.base
+        } else {
+            0
+        }
+    }
+
     /// Apply the guest's environment: the MPU port comes from `BLASTER`'s
     /// `P<port>` token (our RETROOS.INI ships `P330`).
     pub fn configure_from_env(&mut self, env: &[u8], bank: Option<&'static sound::midi::Bank>) {

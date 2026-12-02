@@ -212,9 +212,15 @@ pub fn run_segmented(
     max_work: usize,
     transfer: impl FnMut(Access, u64, &mut [u8]) -> Result<bool, Stop>,
 ) -> Stop {
-    run_segmented_io(regs, segments, budget, max_work, transfer, |_, _, _| {
-        Err(Stop::Unsupported)
-    })
+    run_segmented_io(
+        regs,
+        segments,
+        budget,
+        max_work,
+        transfer,
+        |_, _, _| Err(Stop::Unsupported),
+        |_, _| Err(Stop::Unsupported),
+    )
 }
 
 /// Memory and port-output bus for `run_bus`. Returning `Ok(true)` refreshes the
@@ -227,6 +233,10 @@ pub trait Bus {
 
     fn transfer(&mut self, access: Access, address: u64, bytes: &mut [u8]) -> Result<bool, Stop>;
     fn port_out(&mut self, port: u16, size: IoSize, value: u32) -> Result<bool, Stop>;
+    #[inline(always)]
+    fn port_in(&mut self, _port: u16, _size: IoSize) -> Result<(u32, bool), Stop> {
+        Err(Stop::Unsupported)
+    }
 
     /// Direct pointer to at least `min_len` readable code bytes at `address`
     /// when the bus backs guest memory directly (e.g. Ring-3 `PfBus`).
@@ -276,15 +286,17 @@ pub trait Bus {
     }
 }
 
-struct ClosureBus<T, P> {
+struct ClosureBus<T, P, I> {
     transfer: T,
     port_out: P,
+    port_in: I,
 }
 
-impl<T, P> Bus for ClosureBus<T, P>
+impl<T, P, I> Bus for ClosureBus<T, P, I>
 where
     T: FnMut(Access, u64, &mut [u8]) -> Result<bool, Stop>,
     P: FnMut(u16, IoSize, u32) -> Result<bool, Stop>,
+    I: FnMut(u16, IoSize) -> Result<(u32, bool), Stop>,
 {
     #[inline(always)]
     fn transfer(&mut self, access: Access, address: u64, bytes: &mut [u8]) -> Result<bool, Stop> {
@@ -294,10 +306,14 @@ where
     fn port_out(&mut self, port: u16, size: IoSize, value: u32) -> Result<bool, Stop> {
         (self.port_out)(port, size, value)
     }
+    #[inline(always)]
+    fn port_in(&mut self, port: u16, size: IoSize) -> Result<(u32, bool), Stop> {
+        (self.port_in)(port, size)
+    }
 }
 
-/// Run with the active x86 segment views plus a port-output sink (`OUT`/`OUTS`).
-/// Returning `Ok(true)` from `transfer` or `port_out` refreshes the lookahead
+/// Run with the active x86 segment views plus port-output (`OUT`/`OUTS`) and
+/// port-input (`IN`) callbacks. Returning `Ok(true)` refreshes the lookahead
 /// budget after the instruction or REP element completes.
 pub fn run_segmented_io(
     regs: &mut Regs,
@@ -306,8 +322,9 @@ pub fn run_segmented_io(
     max_work: usize,
     transfer: impl FnMut(Access, u64, &mut [u8]) -> Result<bool, Stop>,
     port_out: impl FnMut(u16, IoSize, u32) -> Result<bool, Stop>,
+    port_in: impl FnMut(u16, IoSize) -> Result<(u32, bool), Stop>,
 ) -> Stop {
-    let mut bus = ClosureBus { transfer, port_out };
+    let mut bus = ClosureBus { transfer, port_out, port_in };
     run_bus(regs, segments, budget, max_work, &mut bus)
 }
 
@@ -1463,6 +1480,19 @@ fn execute(
             let val = read(bus, refresh, Access::Read { destination: None }, lin, size)?;
             set_register(regs, 4, sp_size, old_sp.wrapping_add(size.bytes()));
             set_register(regs, reg, size, val);
+        }
+        Operation::Port {
+            port,
+            size,
+            output: false,
+        } => {
+            let port_num = match port {
+                PortOperand::Immediate(imm) => u16::from(imm),
+                PortOperand::Dx => regs.gpr[2] as u16,
+            };
+            let (value, ref_flag) = bus.port_in(port_num, size)?;
+            *refresh |= ref_flag;
+            set_register(regs, 0, size, value);
         }
         Operation::Port {
             port,

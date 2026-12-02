@@ -480,7 +480,7 @@ pub struct BurstCtx {
     pub gs: u16,
     pub mode: u32,
     pub gus_base: u16,
-    pub _pad: u16,
+    pub mpu_base: u16,
     pub aperture_start: u32,
     pub aperture_end: u32,
     pub count: u32,

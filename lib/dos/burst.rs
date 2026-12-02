@@ -19,8 +19,11 @@ use crate::{SYS_SIGRETURN, ldt_read_sel, os_syscall3, os_syscall5};
 const LOOKAHEAD: usize = 32;
 const MAX_WORK: usize = 16384;
 
-fn is_batchable_port(port: u16, gus_base: u16) -> bool {
+fn is_batchable_port(port: u16, gus_base: u16, mpu_base: u16) -> bool {
     if matches!(port, 0x3C8 | 0x3C9) {
+        return true;
+    }
+    if mpu_base != 0 && port == mpu_base {
         return true;
     }
     if gus_base != 0 {
@@ -77,6 +80,7 @@ pub(crate) extern "C" fn dos_burst_run() -> ! {
     let segments = build_segments(&regs);
     let mode = ctx.mode;
     let gus_base = ctx.gus_base;
+    let mpu_base = ctx.mpu_base;
     let ap_start = ctx.aperture_start as u64;
     let ap_end = ctx.aperture_end as u64;
     let count = core::cell::Cell::new(0usize);
@@ -117,7 +121,7 @@ pub(crate) extern "C" fn dos_burst_run() -> ! {
             Ok(false)
         },
         |port, size: IoSize, value| {
-            if mode != BURST_MODE_IO || !is_batchable_port(port, gus_base) {
+            if mode != BURST_MODE_IO || !is_batchable_port(port, gus_base, mpu_base) {
                 return Err(Stop::Unsupported);
             }
             let n = size.bytes() as usize;
@@ -139,6 +143,17 @@ pub(crate) extern "C" fn dos_burst_run() -> ! {
             }
             count.set(cur + n);
             Ok(true)
+        },
+        |port, size: IoSize| {
+            if mode == BURST_MODE_IO
+                && mpu_base != 0
+                && port == mpu_base.wrapping_add(1)
+                && size == IoSize::Byte
+            {
+                Ok((0x80, true))
+            } else {
+                Err(Stop::Unsupported)
+            }
         },
     );
 

@@ -140,6 +140,11 @@ impl Mpu401 {
         self.uart
     }
 
+    /// True while a command ACK (`0xFE`) is waiting to be read from the data port.
+    pub fn ack_pending(&self) -> bool {
+        self.ack_pending != 0
+    }
+
     /// Drop all state: program exit.
     pub fn reset(&mut self) {
         self.uart = false;
