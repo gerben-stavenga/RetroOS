@@ -21,10 +21,11 @@ use arch_abi::eflags::{
     VIF_FLAG, ZF_FLAG,
 };
 use arch_abi::instruction::{self, Address, Operation, Segment};
-use arch_abi::interpreter::{self, Access, SegmentView, Segments, Stop};
-use arch_abi::{IoSize, Regs};
+use arch_abi::Regs;
 use dos_abi::{FAST_FILE_MAP_BASE, USER_CS, USER_DS};
+use x86_interp::{SegmentView, Segments, Stop};
 
+use crate::burst::{DosBus, run_dos_interp};
 use crate::ldt_read_sel;
 
 const CARRIER_FLAGS: u32 = TF_FLAG | NT_FLAG;
@@ -511,10 +512,11 @@ pub(crate) fn on_step(regs: &mut Regs) -> bool {
 ///  - an unsupported instruction / port I/O / fault is reached (returns `true`
 ///    so the kernel steps that single instruction natively and calls `on_step`).
 fn learn_loop(v: &mut VifState, regs: &mut Regs) -> bool {
-    // Strip TF while interpreting so `run_segmented_io` doesn't immediately stop
+    // Strip TF while interpreting so `run_dos_interp` doesn't immediately stop
     // with `Stop::DebugOrInterrupt`.
     regs.clear_flag32(TF_FLAG);
     let mut segments = build_segments(regs);
+    let mut bus = DosBus::new();
 
     loop {
         if regs.flags32() & VIF_FLAG != 0 {
@@ -536,40 +538,7 @@ fn learn_loop(v: &mut VifState, regs: &mut Regs) -> bool {
 
         let rem = (MAX_LEARN_STEPS - a.steps) as usize;
         let chunk = rem.min(INTERP_CHUNK);
-        let stop = interpreter::run_segmented_io(
-            regs,
-            &segments,
-            chunk,
-            chunk * 2,
-            |access, address, bytes| {
-                let len = bytes.len() as u64;
-                let Some(end) = address.checked_add(len) else {
-                    return Err(Stop::Unsupported);
-                };
-                if end > u64::from(FAST_FILE_MAP_BASE) || (end > 0xA_0000 && address < 0xC_0000) {
-                    return Err(Stop::Unsupported);
-                }
-                match access {
-                    Access::Fetch | Access::Read { .. } => unsafe {
-                        core::ptr::copy_nonoverlapping(
-                            address as u32 as *const u8,
-                            bytes.as_mut_ptr(),
-                            bytes.len(),
-                        );
-                    },
-                    Access::Write => unsafe {
-                        core::ptr::copy_nonoverlapping(
-                            bytes.as_ptr(),
-                            address as u32 as *mut u8,
-                            bytes.len(),
-                        );
-                    },
-                }
-                Ok(false)
-            },
-            |_port, _size: IoSize, _value| Err(Stop::Unsupported),
-            |_port, _size: IoSize| Err(Stop::Unsupported),
-        );
+        let stop = run_dos_interp(regs, &segments, chunk, chunk * 2, &mut bus);
 
         match stop {
             Stop::Budget => {

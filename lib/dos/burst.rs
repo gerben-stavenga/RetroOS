@@ -4,8 +4,8 @@
 //! atomically to the kernel via `SYS_SIGRETURN(1)`.
 
 use arch_abi::eflags::{IF_FLAG, NT_FLAG, TF_FLAG, VIF_FLAG, VIP_FLAG, VM_FLAG};
-use arch_abi::interpreter::{self, Access, SegmentView, Segments, Stop};
 use arch_abi::{IoSize, Regs};
+use x86_interp::{self as interpreter, Access, SegmentView, Segments, Stop};
 use dos_abi::{
     BURST_MODE_IO, BURST_MODE_VIF_CLI, BURST_MODE_VIF_STEP, BURST_MODE_VIF_STI, BurstOp,
     DLL_BURST_MAX_OPS, DOS_CLOCK_PAGE_BASE, DosClockPage, FAST_FILE_MAP_BASE,
@@ -53,6 +53,300 @@ fn build_segments(regs: &Regs) -> Segments {
     })
 }
 
+#[inline(always)]
+fn single_plane(vga_regs: &planar::Registers, seq: Option<planar::SequentialWrite>) -> Option<usize> {
+    seq?;
+    match vga_regs.seq.get(2) & 0x0F {
+        1 => Some(0),
+        2 => Some(1),
+        4 => Some(2),
+        8 => Some(3),
+        _ => None,
+    }
+}
+
+struct IoBatch {
+    buf: *mut BurstOp,
+    count: usize,
+    gus_base: u16,
+    mpu_base: u16,
+}
+
+/// Unified Ring-3 guest bus for `DOS.DLL`: flat RAM, trapped planar VGA
+/// (`0xA0000..0xB0000`), Ring-3 VGA `port_out`, and optional GUS/MPU/DAC
+/// `burst_buf` batching. Shared by planar `#PF`, I/O bursts, and VIF learning.
+pub(crate) struct DosBus<'a> {
+    vga_regs: &'a planar::Registers,
+    planes: planar::Memory<'a>,
+    sequential: Option<planar::SequentialWrite>,
+    single_plane: Option<usize>,
+    trapped_a0: bool,
+    io_batch: Option<IoBatch>,
+}
+
+impl<'a> DosBus<'a> {
+    pub(crate) fn new() -> Self {
+        let vga_regs = unsafe { &*(VGA_USER_REGS_BASE as *const planar::Registers) };
+        let planes = planar::Memory::from_bytes(unsafe {
+            core::slice::from_raw_parts(
+                VGA_USER_VRAM_BASE as *const core::sync::atomic::AtomicU8,
+                4 * 65536,
+            )
+        });
+        let bits = vga_regs.trap_mode_bits.get();
+        let trapped_a0 = (bits & 0xFF) == 0xA0 && ((bits >> 8) & 0xFF) >= 0xB0;
+        let sequential = vga_regs.sequential_write();
+        Self {
+            vga_regs,
+            planes,
+            sequential,
+            single_plane: single_plane(vga_regs, sequential),
+            trapped_a0,
+            io_batch: None,
+        }
+    }
+
+    pub(crate) fn with_io_batch(buf: *mut BurstOp, gus_base: u16, mpu_base: u16) -> Self {
+        let mut bus = Self::new();
+        bus.io_batch = Some(IoBatch {
+            buf,
+            count: 0,
+            gus_base,
+            mpu_base,
+        });
+        bus
+    }
+
+    #[inline(always)]
+    pub(crate) fn batch_count(&self) -> usize {
+        self.io_batch.as_ref().map_or(0, |b| b.count)
+    }
+}
+
+impl<'a> interpreter::Bus for DosBus<'a> {
+    #[inline(always)]
+    fn irq_pending(&self) -> bool {
+        unsafe { core::ptr::read_volatile(&dos_data().irq_deferred) != 0 }
+    }
+
+    #[inline(always)]
+    fn code_ptr(&self, address: u32, min_len: usize) -> Option<*const u8> {
+        let page_off = (address as usize) & 0xfff;
+        if page_off + min_len > 4096 {
+            return None;
+        }
+        let end = u64::from(address) + min_len as u64;
+        if end > FAST_FILE_MAP_BASE as u64 || (end > 0xA0000 && address < 0xB0000) {
+            return None;
+        }
+        Some(address as *const u8)
+    }
+
+    #[inline(always)]
+    fn read_u8(&mut self, access: Access, address: u64) -> Result<(u8, bool), Stop> {
+        if address < 0xA0000 || (address >= 0xB0000 && address < FAST_FILE_MAP_BASE as u64) {
+            return Ok((unsafe { *(address as u32 as *const u8) }, false));
+        }
+        let mut b = [0u8; 1];
+        let r = self.transfer(access, address, &mut b)?;
+        Ok((b[0], r))
+    }
+
+    #[inline(always)]
+    fn read_u16(&mut self, access: Access, address: u64) -> Result<(u16, bool), Stop> {
+        if address + 2 <= 0xA0000 || (address >= 0xB0000 && address + 2 <= FAST_FILE_MAP_BASE as u64) {
+            return Ok((unsafe { core::ptr::read_unaligned(address as u32 as *const u16) }, false));
+        }
+        let mut b = [0u8; 2];
+        let r = self.transfer(access, address, &mut b)?;
+        Ok((u16::from_le_bytes(b), r))
+    }
+
+    #[inline(always)]
+    fn read_u32(&mut self, access: Access, address: u64) -> Result<(u32, bool), Stop> {
+        if address + 4 <= 0xA0000 || (address >= 0xB0000 && address + 4 <= FAST_FILE_MAP_BASE as u64) {
+            return Ok((unsafe { core::ptr::read_unaligned(address as u32 as *const u32) }, false));
+        }
+        let mut b = [0u8; 4];
+        let r = self.transfer(access, address, &mut b)?;
+        Ok((u32::from_le_bytes(b), r))
+    }
+
+    #[inline(always)]
+    fn write_u8(&mut self, address: u64, value: u8) -> Result<bool, Stop> {
+        if (0xA0000..0xB0000).contains(&address) {
+            if !self.trapped_a0 {
+                return Err(Stop::Unsupported);
+            }
+            let offset = (address - 0xA0000) as usize;
+            if let Some(plane) = self.single_plane {
+                self.planes.put((offset << 2) | plane, value);
+                return Ok(true);
+            }
+            if let Some(write) = self.sequential {
+                write.write(self.planes, offset, 1, |_| value);
+                return Ok(true);
+            }
+            self.vga_regs.write(self.planes, offset, value);
+            return Ok(true);
+        }
+        if address < 0xA0000 || (address >= 0xB0000 && address < FAST_FILE_MAP_BASE as u64) {
+            unsafe { *(address as u32 as *mut u8) = value; }
+            return Ok(false);
+        }
+        Err(Stop::Unsupported)
+    }
+
+    #[inline(always)]
+    fn write_u16(&mut self, address: u64, value: u16) -> Result<bool, Stop> {
+        if address + 2 <= 0xA0000 || (address >= 0xB0000 && address + 2 <= FAST_FILE_MAP_BASE as u64) {
+            unsafe { core::ptr::write_unaligned(address as u32 as *mut u16, value); }
+            return Ok(false);
+        }
+        let mut b = value.to_le_bytes();
+        self.transfer(Access::Write, address, &mut b)
+    }
+
+    #[inline(always)]
+    fn write_u32(&mut self, address: u64, value: u32) -> Result<bool, Stop> {
+        if address + 4 <= 0xA0000 || (address >= 0xB0000 && address + 4 <= FAST_FILE_MAP_BASE as u64) {
+            unsafe { core::ptr::write_unaligned(address as u32 as *mut u32, value); }
+            return Ok(false);
+        }
+        let mut b = value.to_le_bytes();
+        self.transfer(Access::Write, address, &mut b)
+    }
+
+    #[inline(never)]
+    fn transfer(&mut self, access: Access, address: u64, bytes: &mut [u8]) -> Result<bool, Stop> {
+        const AP_START: u64 = 0xA0000;
+        const AP_END: u64 = 0xB0000;
+        let len = bytes.len() as u64;
+        let Some(end) = address.checked_add(len) else {
+            return Err(Stop::Unsupported);
+        };
+        if end > FAST_FILE_MAP_BASE as u64 {
+            return Err(Stop::Unsupported);
+        }
+        if end > AP_START && address < AP_END {
+            if !self.trapped_a0 || access == Access::Fetch || address < AP_START || end > AP_END {
+                return Err(Stop::Unsupported);
+            }
+            if let Access::Read { destination: Some(target) } = access
+                && (target < AP_START || target + len > AP_END)
+            {
+                return Err(Stop::Unsupported);
+            }
+            let offset = (address - AP_START) as usize;
+            if access == Access::Write {
+                if let Some(plane) = self.single_plane {
+                    for (i, &b) in bytes.iter().enumerate() {
+                        self.planes.put(((offset + i) << 2) | plane, b);
+                    }
+                    return Ok(true);
+                }
+                if let Some(write) = self.sequential {
+                    write.write(self.planes, offset, bytes.len(), |i| bytes[i]);
+                    return Ok(true);
+                }
+            }
+            for (i, byte) in bytes.iter_mut().enumerate() {
+                if access == Access::Write {
+                    self.vga_regs.write(self.planes, offset + i, *byte);
+                } else {
+                    *byte = self.vga_regs.read(self.planes, offset + i);
+                }
+            }
+            return Ok(true);
+        }
+        let ptr = address as u32;
+        match access {
+            Access::Fetch | Access::Read { .. } => unsafe {
+                match bytes.len() {
+                    1 => bytes[0] = *(ptr as *const u8),
+                    2 => bytes.copy_from_slice(&core::ptr::read_unaligned(ptr as *const [u8; 2])),
+                    4 => bytes.copy_from_slice(&core::ptr::read_unaligned(ptr as *const [u8; 4])),
+                    n => core::ptr::copy_nonoverlapping(ptr as *const u8, bytes.as_mut_ptr(), n),
+                }
+            },
+            Access::Write => unsafe {
+                match bytes.len() {
+                    1 => *(ptr as *mut u8) = bytes[0],
+                    2 => core::ptr::write_unaligned(ptr as *mut [u8; 2], [bytes[0], bytes[1]]),
+                    4 => core::ptr::write_unaligned(
+                        ptr as *mut [u8; 4],
+                        [bytes[0], bytes[1], bytes[2], bytes[3]],
+                    ),
+                    n => core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, n),
+                }
+            },
+        }
+        Ok(false)
+    }
+
+    #[inline(always)]
+    fn port_out(&mut self, port: u16, size: IoSize, value: u32) -> Result<bool, Stop> {
+        if let Some(batch) = &mut self.io_batch
+            && is_batchable_port(port, batch.gus_base, batch.mpu_base)
+        {
+            let n = size.bytes() as usize;
+            if batch.count + n > DLL_BURST_MAX_OPS {
+                return Err(Stop::Budget);
+            }
+            for i in 0..n {
+                unsafe {
+                    core::ptr::write(
+                        batch.buf.add(batch.count + i),
+                        BurstOp {
+                            target: port.wrapping_add(i as u16),
+                            value: ((value >> (i * 8)) & 0xFF) as u8,
+                            _pad: 0,
+                        },
+                    );
+                }
+            }
+            batch.count += n;
+            return Ok(true);
+        }
+        let word = match size {
+            IoSize::Byte => false,
+            IoSize::Word => true,
+            IoSize::Dword => return Err(Stop::Unsupported),
+        };
+        if self.vga_regs.vga_out(port, value as u16, word) {
+            self.sequential = self.vga_regs.sequential_write();
+            self.single_plane = single_plane(self.vga_regs, self.sequential);
+            Ok(true)
+        } else {
+            Err(Stop::Unsupported)
+        }
+    }
+
+    #[inline(always)]
+    fn port_in(&mut self, port: u16, size: IoSize) -> Result<(u32, bool), Stop> {
+        if let Some(batch) = &self.io_batch
+            && batch.mpu_base != 0
+            && port == batch.mpu_base.wrapping_add(1)
+            && size == IoSize::Byte
+        {
+            Ok((0x80, true))
+        } else {
+            Err(Stop::Unsupported)
+        }
+    }
+}
+
+#[inline(always)]
+pub(crate) fn run_dos_interp(
+    regs: &mut Regs,
+    segments: &Segments,
+    budget: usize,
+    max_work: usize,
+    bus: &mut DosBus<'_>,
+) -> Stop {
+    interpreter::run_bus(regs, segments, budget, max_work, bus)
+}
+
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn dos_burst_run() -> ! {
     let data = dos_data();
@@ -85,86 +379,13 @@ pub(crate) extern "C" fn dos_burst_run() -> ! {
         u32::from(crate::vif::on_sti(&mut regs))
     } else if mode == BURST_MODE_VIF_STEP {
         u32::from(crate::vif::on_step(&mut regs))
-    } else {
+    } else if mode == BURST_MODE_IO {
         let segments = build_segments(&regs);
-        let gus_base = ctx.gus_base;
-        let mpu_base = ctx.mpu_base;
-        let ap_start = ctx.aperture_start as u64;
-        let ap_end = ctx.aperture_end as u64;
-        let count = core::cell::Cell::new(0usize);
-
-        let _stop = interpreter::run_segmented_io(
-            &mut regs,
-            &segments,
-            LOOKAHEAD,
-            MAX_WORK,
-            |access, address, bytes| {
-                let len = bytes.len() as u64;
-                let Some(end) = address.checked_add(len) else {
-                    return Err(Stop::Unsupported);
-                };
-                // Never allow guest bursts to touch DOS.DLL, fast-file maps, or high memory.
-                if end > FAST_FILE_MAP_BASE as u64 {
-                    return Err(Stop::Unsupported);
-                }
-                if ap_end > ap_start && end > ap_start && address < ap_end {
-                    return Err(Stop::Unsupported);
-                }
-                match access {
-                    Access::Fetch | Access::Read { .. } => unsafe {
-                        core::ptr::copy_nonoverlapping(
-                            address as u32 as *const u8,
-                            bytes.as_mut_ptr(),
-                            bytes.len(),
-                        );
-                    },
-                    Access::Write => unsafe {
-                        core::ptr::copy_nonoverlapping(
-                            bytes.as_ptr(),
-                            address as u32 as *mut u8,
-                            bytes.len(),
-                        );
-                    },
-                }
-                Ok(false)
-            },
-            |port, size: IoSize, value| {
-                if mode != BURST_MODE_IO || !is_batchable_port(port, gus_base, mpu_base) {
-                    return Err(Stop::Unsupported);
-                }
-                let n = size.bytes() as usize;
-                let cur = count.get();
-                if cur + n > DLL_BURST_MAX_OPS {
-                    return Err(Stop::Budget);
-                }
-                for i in 0..n {
-                    unsafe {
-                        core::ptr::write(
-                            buf_ptr.add(cur + i),
-                            BurstOp {
-                                target: port.wrapping_add(i as u16),
-                                value: ((value >> (i * 8)) & 0xFF) as u8,
-                                _pad: 0,
-                            },
-                        );
-                    }
-                }
-                count.set(cur + n);
-                Ok(true)
-            },
-            |port, size: IoSize| {
-                if mode == BURST_MODE_IO
-                    && mpu_base != 0
-                    && port == mpu_base.wrapping_add(1)
-                    && size == IoSize::Byte
-                {
-                    Ok((0x80, true))
-                } else {
-                    Err(Stop::Unsupported)
-                }
-            },
-        );
-        count.get() as u32
+        let mut bus = DosBus::with_io_batch(buf_ptr, ctx.gus_base, ctx.mpu_base);
+        let _stop = run_dos_interp(&mut regs, &segments, LOOKAHEAD, MAX_WORK, &mut bus);
+        bus.batch_count() as u32
+    } else {
+        0
     };
 
     ctx.eax = regs.rax as u32;
@@ -650,225 +871,11 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     let orig_edi = regs.rdi as u32;
     let orig_esi = regs.rsi as u32;
 
-    let vga_regs = unsafe { &*(VGA_USER_REGS_BASE as *const planar::Registers) };
     let segments = build_segments(&regs);
-    let planes = planar::Memory::from_bytes(unsafe {
-        core::slice::from_raw_parts(
-            VGA_USER_VRAM_BASE as *const core::sync::atomic::AtomicU8,
-            4 * 65536,
-        )
-    });
-    #[inline(always)]
-    fn single_plane(vga_regs: &planar::Registers, seq: Option<planar::SequentialWrite>) -> Option<usize> {
-        seq?;
-        match vga_regs.seq.get(2) & 0x0F {
-            1 => Some(0),
-            2 => Some(1),
-            4 => Some(2),
-            8 => Some(3),
-            _ => None,
-        }
-    }
-    struct PfBus<'a> {
-        vga_regs: &'a planar::Registers,
-        planes: planar::Memory<'a>,
-        sequential: Option<planar::SequentialWrite>,
-        single_plane: Option<usize>,
-        trapped_a0: bool,
-    }
-    impl<'a> interpreter::Bus for PfBus<'a> {
-        const HAS_DIRECT_CODE: bool = true;
-
-        #[inline(always)]
-        fn irq_pending(&self) -> bool {
-            unsafe { core::ptr::read_volatile(&dos_data().irq_deferred) != 0 }
-        }
-
-        #[inline(always)]
-        fn code_ptr(&self, address: u32, min_len: usize) -> Option<*const u8> {
-            let page_off = (address as usize) & 0xfff;
-            if page_off + min_len > 4096 {
-                return None;
-            }
-            let end = u64::from(address) + min_len as u64;
-            if end > FAST_FILE_MAP_BASE as u64 || (end > 0xA0000 && address < 0xB0000) {
-                return None;
-            }
-            Some(address as *const u8)
-        }
-
-        #[inline(always)]
-        fn read_u8(&mut self, access: Access, address: u64) -> Result<(u8, bool), Stop> {
-            if address < 0xA0000 || (address >= 0xB0000 && address < FAST_FILE_MAP_BASE as u64) {
-                return Ok((unsafe { *(address as u32 as *const u8) }, false));
-            }
-            let mut b = [0u8; 1];
-            let r = self.transfer(access, address, &mut b)?;
-            Ok((b[0], r))
-        }
-
-        #[inline(always)]
-        fn read_u16(&mut self, access: Access, address: u64) -> Result<(u16, bool), Stop> {
-            if address + 2 <= 0xA0000 || (address >= 0xB0000 && address + 2 <= FAST_FILE_MAP_BASE as u64) {
-                return Ok((unsafe { core::ptr::read_unaligned(address as u32 as *const u16) }, false));
-            }
-            let mut b = [0u8; 2];
-            let r = self.transfer(access, address, &mut b)?;
-            Ok((u16::from_le_bytes(b), r))
-        }
-
-        #[inline(always)]
-        fn read_u32(&mut self, access: Access, address: u64) -> Result<(u32, bool), Stop> {
-            if address + 4 <= 0xA0000 || (address >= 0xB0000 && address + 4 <= FAST_FILE_MAP_BASE as u64) {
-                return Ok((unsafe { core::ptr::read_unaligned(address as u32 as *const u32) }, false));
-            }
-            let mut b = [0u8; 4];
-            let r = self.transfer(access, address, &mut b)?;
-            Ok((u32::from_le_bytes(b), r))
-        }
-
-        #[inline(always)]
-        fn write_u8(&mut self, address: u64, value: u8) -> Result<bool, Stop> {
-            if (0xA0000..0xB0000).contains(&address) {
-                if !self.trapped_a0 {
-                    return Err(Stop::Unsupported);
-                }
-                let offset = (address - 0xA0000) as usize;
-                if let Some(plane) = self.single_plane {
-                    self.planes.put((offset << 2) | plane, value);
-                    return Ok(true);
-                }
-                if let Some(write) = self.sequential {
-                    write.write(self.planes, offset, 1, |_| value);
-                    return Ok(true);
-                }
-                self.vga_regs.write(self.planes, offset, value);
-                return Ok(true);
-            }
-            if address < 0xA0000 || (address >= 0xB0000 && address < FAST_FILE_MAP_BASE as u64) {
-                unsafe { *(address as u32 as *mut u8) = value; }
-                return Ok(false);
-            }
-            Err(Stop::Unsupported)
-        }
-
-        #[inline(always)]
-        fn write_u16(&mut self, address: u64, value: u16) -> Result<bool, Stop> {
-            if address + 2 <= 0xA0000 || (address >= 0xB0000 && address + 2 <= FAST_FILE_MAP_BASE as u64) {
-                unsafe { core::ptr::write_unaligned(address as u32 as *mut u16, value); }
-                return Ok(false);
-            }
-            let mut b = value.to_le_bytes();
-            self.transfer(Access::Write, address, &mut b)
-        }
-
-        #[inline(always)]
-        fn write_u32(&mut self, address: u64, value: u32) -> Result<bool, Stop> {
-            if address + 4 <= 0xA0000 || (address >= 0xB0000 && address + 4 <= FAST_FILE_MAP_BASE as u64) {
-                unsafe { core::ptr::write_unaligned(address as u32 as *mut u32, value); }
-                return Ok(false);
-            }
-            let mut b = value.to_le_bytes();
-            self.transfer(Access::Write, address, &mut b)
-        }
-
-        #[inline(never)]
-        fn transfer(&mut self, access: Access, address: u64, bytes: &mut [u8]) -> Result<bool, Stop> {
-            const AP_START: u64 = 0xA0000;
-            const AP_END: u64 = 0xB0000;
-            let len = bytes.len() as u64;
-            let Some(end) = address.checked_add(len) else {
-                return Err(Stop::Unsupported);
-            };
-            if end > FAST_FILE_MAP_BASE as u64 {
-                return Err(Stop::Unsupported);
-            }
-            if end > AP_START && address < AP_END {
-                if !self.trapped_a0 || access == Access::Fetch || address < AP_START || end > AP_END {
-                    return Err(Stop::Unsupported);
-                }
-                if let Access::Read { destination: Some(target) } = access
-                    && (target < AP_START || target + len > AP_END)
-                {
-                    return Err(Stop::Unsupported);
-                }
-                let offset = (address - AP_START) as usize;
-                if access == Access::Write {
-                    if let Some(plane) = self.single_plane {
-                        for (i, &b) in bytes.iter().enumerate() {
-                            self.planes.put(((offset + i) << 2) | plane, b);
-                        }
-                        return Ok(true);
-                    }
-                    if let Some(write) = self.sequential {
-                        write.write(self.planes, offset, bytes.len(), |i| bytes[i]);
-                        return Ok(true);
-                    }
-                }
-                for (i, byte) in bytes.iter_mut().enumerate() {
-                    if access == Access::Write {
-                        self.vga_regs.write(self.planes, offset + i, *byte);
-                    } else {
-                        *byte = self.vga_regs.read(self.planes, offset + i);
-                    }
-                }
-                return Ok(true);
-            }
-            let ptr = address as u32;
-            match access {
-                Access::Fetch | Access::Read { .. } => unsafe {
-                    match bytes.len() {
-                        1 => bytes[0] = *(ptr as *const u8),
-                        2 => bytes.copy_from_slice(&core::ptr::read_unaligned(ptr as *const [u8; 2])),
-                        4 => bytes.copy_from_slice(&core::ptr::read_unaligned(ptr as *const [u8; 4])),
-                        n => core::ptr::copy_nonoverlapping(ptr as *const u8, bytes.as_mut_ptr(), n),
-                    }
-                },
-                Access::Write => unsafe {
-                    match bytes.len() {
-                        1 => *(ptr as *mut u8) = bytes[0],
-                        2 => core::ptr::write_unaligned(ptr as *mut [u8; 2], [bytes[0], bytes[1]]),
-                        4 => core::ptr::write_unaligned(
-                            ptr as *mut [u8; 4],
-                            [bytes[0], bytes[1], bytes[2], bytes[3]],
-                        ),
-                        n => core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, n),
-                    }
-                },
-            }
-            Ok(false)
-        }
-
-        #[inline(always)]
-        fn port_out(&mut self, port: u16, size: IoSize, value: u32) -> Result<bool, Stop> {
-            let word = match size {
-                IoSize::Byte => false,
-                IoSize::Word => true,
-                IoSize::Dword => return Err(Stop::Unsupported),
-            };
-            if self.vga_regs.vga_out(port, value as u16, word) {
-                self.sequential = self.vga_regs.sequential_write();
-                self.single_plane = single_plane(self.vga_regs, self.sequential);
-                Ok(true)
-            } else {
-                Err(Stop::Unsupported)
-            }
-        }
-    }
-
-    let bits = vga_regs.trap_mode_bits.get();
-    let trapped_a0 = (bits & 0xFF) == 0xA0 && ((bits >> 8) & 0xFF) >= 0xB0;
-    let sequential = vga_regs.sequential_write();
-    let mut bus = PfBus {
-        vga_regs,
-        planes,
-        sequential,
-        single_plane: single_plane(vga_regs, sequential),
-        trapped_a0,
-    };
+    let mut bus = DosBus::new();
     const PF_MAX_WORK: usize = 16384;
 
-    let _stop = interpreter::run_bus(&mut regs, &segments, LOOKAHEAD, PF_MAX_WORK, &mut bus);
+    let _stop = run_dos_interp(&mut regs, &segments, LOOKAHEAD, PF_MAX_WORK, &mut bus);
 
     let unchanged = !handled_out
         && regs.ip32() == orig_ip

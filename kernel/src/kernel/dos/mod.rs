@@ -671,31 +671,22 @@ pub fn try_vga_fault<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
     }
     // The Voodoo's aperture is trapped the same way, through the same decoder
     // — a different window and a different device behind it, nothing else.
-    let handled = if let Some(off) = dos.pc.voodoo.as_ref()
+    if let Some(off) = dos.pc.voodoo.as_ref()
         .and_then(|voodoo| voodoo.aperture_offset(addr))
     {
         let _sample = super::voodoo_profile::Sample::start(super::voodoo_profile::Stage::Mmio);
         let (segments, def32) = fault_segment_bases(dos, regs);
         let voodoo = dos.pc.voodoo.as_mut().unwrap();
-        machine::mmio::voodoo_fault(machine, regs, voodoo, &segments, def32, off)
-    } else {
-        let (segments, def32) = fault_segment_bases(dos, regs);
-        let cs = regs.code_seg();
-        let limit = if regs.mode() == crate::UserMode::VM86 { 65535 }
-            else if cs & 4 != 0 { dpmi::seg_limit(&dos.ldt[..], cs) }
-            else { u32::MAX };
-        let Some(dev) = dos.pc.vga.emulated_mut() else { return false };
-        let Some(state) = dev.state.legacy_mut() else { return false };
-        machine::mmio::planar_fault(machine, regs, state, &segments, limit, def32, addr)
-    };
-    if handled
-        && dos.dpmi_active
-        && (dos.tf_sources & TF_LEARNING) != 0
-        && regs.mode() == crate::UserMode::Mode32
-    {
-        try_enter_vif(machine, dos, regs, dos_abi::BURST_MODE_VIF_STEP, 0, 0);
+        return machine::mmio::voodoo_fault(machine, regs, voodoo, &segments, def32, off);
     }
-    handled
+    let (segments, def32) = fault_segment_bases(dos, regs);
+    let cs = regs.code_seg();
+    let limit = if regs.mode() == crate::UserMode::VM86 { 65535 }
+        else if cs & 4 != 0 { dpmi::seg_limit(&dos.ldt[..], cs) }
+        else { u32::MAX };
+    let Some(dev) = dos.pc.vga.emulated_mut() else { return false };
+    let Some(state) = dev.state.legacy_mut() else { return false };
+    machine::mmio::planar_fault(machine, regs, state, &segments, limit, def32, addr)
 }
 
 fn trapped_planar_aperture<A: crate::Core>(dos: &thread::DosState<A>) -> (u32, u32) {

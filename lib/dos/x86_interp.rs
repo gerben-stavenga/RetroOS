@@ -1,12 +1,14 @@
 //! Bounded execution of basic 16-bit and 32-bit x86 instructions against guest memory.
 
-use crate::eflags::{
+#![no_std]
+
+use arch_abi::eflags::{
     AF_FLAG, CF_FLAG, DF_FLAG, OF_FLAG, PF_FLAG, RF_FLAG, SF_FLAG, TF_FLAG, VIF_FLAG, VIP_FLAG,
     ZF_FLAG,
 };
-use crate::instruction::{self, Address, Alu, Operation, PortOperand, Segment, Shift, StoreSource};
-use crate::page_supply::{FAULT_PAGES, PageInput};
-use crate::{GuestBytes, IoSize, PAGE_SIZE, Regs, UserMode};
+use arch_abi::instruction::{self, Address, Alu, Operation, PortOperand, Segment, Shift, StoreSource};
+use arch_abi::page_supply::{FAULT_PAGES, PageInput};
+use arch_abi::{GuestBytes, IoSize, PAGE_SIZE, Regs, UserMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stop {
@@ -251,11 +253,6 @@ pub fn run_segmented(
 /// Memory and port-output bus for `run_bus`. Returning `Ok(true)` refreshes the
 /// lookahead budget after the instruction or REP element completes.
 pub trait Bus {
-    /// True when `code_ptr` can return direct pointers to guest code bytes.
-    /// Compile-time constant so Ring-0 fallback buses dead-code-eliminate the
-    /// direct fast loops.
-    const HAS_DIRECT_CODE: bool = false;
-
     fn transfer(&mut self, access: Access, address: u64, bytes: &mut [u8]) -> Result<bool, Stop>;
     fn port_out(&mut self, port: u16, size: IoSize, value: u32) -> Result<bool, Stop>;
     #[inline(always)]
@@ -786,10 +783,9 @@ pub fn run_bus<B: Bus>(
         return Stop::SegmentLimit;
     }
     let vm86 = regs.mode() == UserMode::VM86;
-    if B::HAS_DIRECT_CODE && !code.default32 {
+    if !code.default32 {
         run_fast::<true>(regs, segments, code, vm86, budget, max_work, bus)
-    } else if B::HAS_DIRECT_CODE
-        && !vm86
+    } else if !vm86
         && code.base == 0
         && code.first == 0
         && code.last == u32::MAX
@@ -2048,7 +2044,7 @@ fn register_view(index: u8, size: IoSize) -> (u8, u8, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::eflags::VM_FLAG;
+    use arch_abi::eflags::VM_FLAG;
 
     struct Memory([u8; 3 * PAGE_SIZE]);
 
@@ -2105,7 +2101,7 @@ mod tests {
         memory.0[..code.len()].copy_from_slice(code);
         let mut pages = PageInput::new();
         for page in 1..=FAULT_PAGES as u64 {
-            pages.push(unsafe { crate::page_supply::OwnedPage::from_number(page) });
+            pages.push(unsafe { arch_abi::page_supply::OwnedPage::from_number(page) });
         }
         (regs, memory, pages)
     }

@@ -1,8 +1,38 @@
-load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+load("//toolchain:host_transition.bzl", "host_platform_test")
 load("//toolchain:panic.bzl", "panic_strategy")
 load("//toolchain:retro_platform.bzl", "retro_platform_files")
 
 package(default_visibility = ["//visibility:public"])
+
+# Bounded 16/32-bit x86 interpreter used by Ring-3 DOS.DLL (planar VGA, I/O bursts, VIF learning).
+rust_library(
+    name = "x86_interp",
+    srcs = ["x86_interp.rs"],
+    crate_name = "x86_interp",
+    crate_root = "x86_interp.rs",
+    edition = "2024",
+    deps = ["//arch-abi"],
+    rustc_flags = [
+        "-Crelocation-model=static",
+    ] + panic_strategy(),
+)
+
+rust_test(
+    name = "x86_interp_test_host",
+    tags = ["manual"],
+    crate = ":x86_interp",
+    rustc_flags = [
+        "-Cpanic=abort",
+        "-Zpanic_abort_tests",
+        "-Crelocation-model=static",
+    ],
+)
+
+host_platform_test(
+    name = "x86_interp_test",
+    test = ":x86_interp_test_host",
+)
 
 # Shared no_std ABI constants between kernel, DOS.DLL, and BIOS.ROM.
 rust_library(
@@ -30,7 +60,7 @@ rust_binary(
     crate_name = "dos_dll",
     crate_root = "dos_dll.rs",
     edition = "2024",
-    deps = [":dos_abi", "//arch-abi", "//lib:planar", "//lib:pc_chipset"],
+    deps = [":dos_abi", ":x86_interp", "//arch-abi", "//lib:planar", "//lib:pc_chipset"],
     compile_data = [":dos_dll_ld"],
     rustc_flags = [
         "-Copt-level=2",

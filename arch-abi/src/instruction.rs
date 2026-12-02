@@ -57,7 +57,7 @@ pub enum Alu {
 }
 
 impl Alu {
-    pub(crate) const BY_ENCODING: [Self; 8] = [
+    pub const BY_ENCODING: [Self; 8] = [
         Self::Add,
         Self::Or,
         Self::Adc,
@@ -414,7 +414,7 @@ pub fn decode(
 }
 
 #[inline(always)]
-pub(crate) fn decode_addressed(
+pub fn decode_addressed(
     read: impl FnMut(usize) -> Option<u8>,
     available: usize,
     default32: bool,
