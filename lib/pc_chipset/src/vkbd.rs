@@ -1,6 +1,6 @@
 //! Virtual PS/2 keyboard controller (shared `#[repr(C)]` layout between `DOS.DLL` and kernel).
 
-const KBD_BUF_SIZE: usize = 128;
+const KBD_BUF_SIZE: usize = 32;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
