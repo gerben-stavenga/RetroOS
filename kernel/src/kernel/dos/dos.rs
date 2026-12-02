@@ -276,7 +276,7 @@ fn finish_dos_call<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A
         machine::vm86_iret(machine, regs);
     } else {
         let post_handler_status = regs.flags32() & eflags::STATUS_MASK;
-        let client_use32 = if dos.vif.is_some() {
+        let client_use32 = if dos.dpmi_active {
             machine.read::<u8>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, dpmi_client_use32))) != 0
         } else {
             dos.pm_dos && A::seg_is_32(regs.code_seg())

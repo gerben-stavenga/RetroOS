@@ -92,7 +92,32 @@ impl SegmentView {
     }
 
     #[inline(always)]
-    fn bytes_remaining(self, offset: u32) -> Option<u64> {
+    pub fn base(self) -> u32 {
+        self.base
+    }
+
+    #[inline(always)]
+    pub fn default32(self) -> bool {
+        self.default32
+    }
+
+    #[inline(always)]
+    pub fn executable(self) -> bool {
+        self.executable
+    }
+
+    #[inline(always)]
+    pub fn readable(self) -> bool {
+        self.readable
+    }
+
+    #[inline(always)]
+    pub fn writable(self) -> bool {
+        self.writable
+    }
+
+    #[inline(always)]
+    pub fn bytes_remaining(self, offset: u32) -> Option<u64> {
         if offset < self.first {
             return None;
         }

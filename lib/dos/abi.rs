@@ -458,6 +458,9 @@ pub struct DosClockPage {
 pub const DLL_BURST_ENTRY_OFF: u32 = 0x0FF0;
 pub const DLL_BURST_MAX_OPS: usize = 2048;
 pub const BURST_MODE_IO: u32 = 1;
+pub const BURST_MODE_VIF_CLI: u32 = 2;
+pub const BURST_MODE_VIF_STI: u32 = 3;
+pub const BURST_MODE_VIF_STEP: u32 = 4;
 
 #[repr(C)]
 #[derive(Clone, Copy)]

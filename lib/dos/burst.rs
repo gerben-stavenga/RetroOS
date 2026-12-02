@@ -7,9 +7,10 @@ use arch_abi::eflags::{IF_FLAG, TF_FLAG, VIF_FLAG, VIP_FLAG, VM_FLAG};
 use arch_abi::interpreter::{self, Access, SegmentView, Segments, Stop};
 use arch_abi::{IoSize, Regs};
 use dos_abi::{
-    BURST_MODE_IO, BurstOp, DLL_BURST_MAX_OPS, DOS_CLOCK_PAGE_BASE,
-    DosClockPage, FAST_FILE_MAP_BASE, LOWMEM_VM86_RESUME_ADDR, ROM_SEL, ROM_VM86_RESUME_OFF,
-    USER_CS, USER_DS, VGA_USER_REGS_BASE, VGA_USER_VRAM_BASE,
+    BURST_MODE_IO, BURST_MODE_VIF_CLI, BURST_MODE_VIF_STEP, BURST_MODE_VIF_STI, BurstOp,
+    DLL_BURST_MAX_OPS, DOS_CLOCK_PAGE_BASE, DosClockPage, FAST_FILE_MAP_BASE,
+    LOWMEM_VM86_RESUME_ADDR, ROM_SEL, ROM_VM86_RESUME_OFF, USER_CS, USER_DS, VGA_USER_REGS_BASE,
+    VGA_USER_VRAM_BASE,
 };
 
 use crate::irq::{USER_PF_CTX_DATA, dos_data, fallback_now_ns};
@@ -77,85 +78,94 @@ pub(crate) extern "C" fn dos_burst_run() -> ! {
     regs.fs = ctx.fs as u64;
     regs.gs = ctx.gs as u64;
 
-    let segments = build_segments(&regs);
     let mode = ctx.mode;
-    let gus_base = ctx.gus_base;
-    let mpu_base = ctx.mpu_base;
-    let ap_start = ctx.aperture_start as u64;
-    let ap_end = ctx.aperture_end as u64;
-    let count = core::cell::Cell::new(0usize);
+    let out_count: u32 = if mode == BURST_MODE_VIF_CLI {
+        u32::from(crate::vif::on_cli(&mut regs, ctx.aperture_start, ctx.aperture_end != 0))
+    } else if mode == BURST_MODE_VIF_STI {
+        u32::from(crate::vif::on_sti(&mut regs))
+    } else if mode == BURST_MODE_VIF_STEP {
+        u32::from(crate::vif::on_step(&mut regs))
+    } else {
+        let segments = build_segments(&regs);
+        let gus_base = ctx.gus_base;
+        let mpu_base = ctx.mpu_base;
+        let ap_start = ctx.aperture_start as u64;
+        let ap_end = ctx.aperture_end as u64;
+        let count = core::cell::Cell::new(0usize);
 
-    let _stop = interpreter::run_segmented_io(
-        &mut regs,
-        &segments,
-        LOOKAHEAD,
-        MAX_WORK,
-        |access, address, bytes| {
-            let len = bytes.len() as u64;
-            let Some(end) = address.checked_add(len) else {
-                return Err(Stop::Unsupported);
-            };
-            // Never allow guest bursts to touch DOS.DLL, fast-file maps, or high memory.
-            if end > FAST_FILE_MAP_BASE as u64 {
-                return Err(Stop::Unsupported);
-            }
-            if ap_end > ap_start && end > ap_start && address < ap_end {
-                return Err(Stop::Unsupported);
-            }
-            match access {
-                Access::Fetch | Access::Read { .. } => unsafe {
-                    core::ptr::copy_nonoverlapping(
-                        address as u32 as *const u8,
-                        bytes.as_mut_ptr(),
-                        bytes.len(),
-                    );
-                },
-                Access::Write => unsafe {
-                    core::ptr::copy_nonoverlapping(
-                        bytes.as_ptr(),
-                        address as u32 as *mut u8,
-                        bytes.len(),
-                    );
-                },
-            }
-            Ok(false)
-        },
-        |port, size: IoSize, value| {
-            if mode != BURST_MODE_IO || !is_batchable_port(port, gus_base, mpu_base) {
-                return Err(Stop::Unsupported);
-            }
-            let n = size.bytes() as usize;
-            let cur = count.get();
-            if cur + n > DLL_BURST_MAX_OPS {
-                return Err(Stop::Budget);
-            }
-            for i in 0..n {
-                unsafe {
-                    core::ptr::write(
-                        buf_ptr.add(cur + i),
-                        BurstOp {
-                            target: port.wrapping_add(i as u16),
-                            value: ((value >> (i * 8)) & 0xFF) as u8,
-                            _pad: 0,
-                        },
-                    );
+        let _stop = interpreter::run_segmented_io(
+            &mut regs,
+            &segments,
+            LOOKAHEAD,
+            MAX_WORK,
+            |access, address, bytes| {
+                let len = bytes.len() as u64;
+                let Some(end) = address.checked_add(len) else {
+                    return Err(Stop::Unsupported);
+                };
+                // Never allow guest bursts to touch DOS.DLL, fast-file maps, or high memory.
+                if end > FAST_FILE_MAP_BASE as u64 {
+                    return Err(Stop::Unsupported);
                 }
-            }
-            count.set(cur + n);
-            Ok(true)
-        },
-        |port, size: IoSize| {
-            if mode == BURST_MODE_IO
-                && mpu_base != 0
-                && port == mpu_base.wrapping_add(1)
-                && size == IoSize::Byte
-            {
-                Ok((0x80, true))
-            } else {
-                Err(Stop::Unsupported)
-            }
-        },
-    );
+                if ap_end > ap_start && end > ap_start && address < ap_end {
+                    return Err(Stop::Unsupported);
+                }
+                match access {
+                    Access::Fetch | Access::Read { .. } => unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            address as u32 as *const u8,
+                            bytes.as_mut_ptr(),
+                            bytes.len(),
+                        );
+                    },
+                    Access::Write => unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            bytes.as_ptr(),
+                            address as u32 as *mut u8,
+                            bytes.len(),
+                        );
+                    },
+                }
+                Ok(false)
+            },
+            |port, size: IoSize, value| {
+                if mode != BURST_MODE_IO || !is_batchable_port(port, gus_base, mpu_base) {
+                    return Err(Stop::Unsupported);
+                }
+                let n = size.bytes() as usize;
+                let cur = count.get();
+                if cur + n > DLL_BURST_MAX_OPS {
+                    return Err(Stop::Budget);
+                }
+                for i in 0..n {
+                    unsafe {
+                        core::ptr::write(
+                            buf_ptr.add(cur + i),
+                            BurstOp {
+                                target: port.wrapping_add(i as u16),
+                                value: ((value >> (i * 8)) & 0xFF) as u8,
+                                _pad: 0,
+                            },
+                        );
+                    }
+                }
+                count.set(cur + n);
+                Ok(true)
+            },
+            |port, size: IoSize| {
+                if mode == BURST_MODE_IO
+                    && mpu_base != 0
+                    && port == mpu_base.wrapping_add(1)
+                    && size == IoSize::Byte
+                {
+                    Ok((0x80, true))
+                } else {
+                    Err(Stop::Unsupported)
+                }
+            },
+        );
+        count.get() as u32
+    };
 
     ctx.eax = regs.rax as u32;
     ctx.ebx = regs.rbx as u32;
@@ -167,7 +177,13 @@ pub(crate) extern "C" fn dos_burst_run() -> ! {
     ctx.esp = regs.frame.rsp as u32;
     ctx.eip = regs.frame.rip as u32;
     ctx.eflags = regs.frame.rflags as u32;
-    ctx.count = count.get() as u32;
+    ctx.cs = regs.frame.cs as u16;
+    ctx.ss = regs.frame.ss as u16;
+    ctx.ds = regs.ds as u16;
+    ctx.es = regs.es as u16;
+    ctx.fs = regs.fs as u16;
+    ctx.gs = regs.gs as u16;
+    ctx.count = out_count;
     unsafe { core::ptr::write_volatile(ctx_ptr, ctx) };
 
     let _ = os_syscall3(SYS_SIGRETURN, 1, 0, 0);

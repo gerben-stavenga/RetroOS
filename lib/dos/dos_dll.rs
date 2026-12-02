@@ -25,6 +25,7 @@ mod irq;
 mod lfn;
 mod loader;
 mod uart;
+mod vif;
 
 use core::arch::{asm, naked_asm};
 use crate::irq::{dos_data, exc_ctx_addr};
@@ -2495,19 +2496,23 @@ fn handle_dos_int21(
                     if n > 0 {
                         if is_vm86 {
                             let dst = ((*ds as u32) << 4).wrapping_add(*edx & 0xFFFF);
+                            vif::invalidate_written_range(dst, n);
                             let src = unsafe {
                                 core::slice::from_raw_parts((base_va + pos) as *const u8, n as usize)
                             };
                             write_dos_linear(dst, src);
                         } else {
                             let dst_off = if use32 { *edx } else { *edx & 0xFFFF };
-                            if let Some(flat_dst) = sel_flat_range(*ds, dst_off, n)
-                                && overlaps_trapped_vga(flat_dst, n)
-                            {
-                                let src = unsafe {
-                                    core::slice::from_raw_parts((base_va + pos) as *const u8, n as usize)
-                                };
-                                write_dos_linear(flat_dst, src);
+                            if let Some(flat_dst) = sel_flat_range(*ds, dst_off, n) {
+                                vif::invalidate_written_range(flat_dst, n);
+                                if overlaps_trapped_vga(flat_dst, n) {
+                                    let src = unsafe {
+                                        core::slice::from_raw_parts((base_va + pos) as *const u8, n as usize)
+                                    };
+                                    write_dos_linear(flat_dst, src);
+                                } else {
+                                    unsafe { copy_flat_to_sel(base_va + pos, *ds, dst_off, n) };
+                                }
                             } else {
                                 unsafe { copy_flat_to_sel(base_va + pos, *ds, dst_off, n) };
                             }
@@ -2571,6 +2576,9 @@ fn handle_dos_int21(
                     *eax = (*eax & !0xFFFF) | errno_to_dos(rc) as u32;
                     *flags |= EFLAGS_CF;
                 } else {
+                    if rc > 0 {
+                        vif::invalidate_written_range(dst, rc as u32);
+                    }
                     *eax = (*eax & !0xFFFF) | (rc as u32 & 0xFFFF);
                     *flags &= !EFLAGS_CF;
                 }
@@ -2590,6 +2598,9 @@ fn handle_dos_int21(
                         *eax = (*eax & !0xFFFF) | errno_to_dos(rc) as u32;
                         *flags |= EFLAGS_CF;
                     } else {
+                        if rc > 0 {
+                            vif::invalidate_written_range(flat_dst, rc as u32);
+                        }
                         *eax = (*eax & !0xFFFF) | (rc as u32 & 0xFFFF);
                         *flags &= !EFLAGS_CF;
                     }
@@ -2618,10 +2629,13 @@ fn handle_dos_int21(
                     if got == 0 {
                         break;
                     }
-                    if let Some(flat_dst) = sel_flat_range(*ds, dst_off, got)
-                        && overlaps_trapped_vga(flat_dst, got)
-                    {
-                        write_dos_linear(flat_dst, &bounce[..got as usize]);
+                    if let Some(flat_dst) = sel_flat_range(*ds, dst_off, got) {
+                        vif::invalidate_written_range(flat_dst, got);
+                        if overlaps_trapped_vga(flat_dst, got) {
+                            write_dos_linear(flat_dst, &bounce[..got as usize]);
+                        } else {
+                            unsafe { copy_flat_to_sel(bounce.as_ptr() as u32, *ds, dst_off, got) };
+                        }
                     } else {
                         unsafe { copy_flat_to_sel(bounce.as_ptr() as u32, *ds, dst_off, got) };
                     }
@@ -3463,6 +3477,7 @@ fn dos_dpmi_enter(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32) -> u32 {
         d.dpmi_env_ldt_idx = env_ldt_idx as u16;
         d.dpmi_client_use32 = u8::from(use32);
     }
+    vif::reset();
     let _ = os_syscall3(SYS_MODIFY_LDT, 4, u32::from(use32), 0);
 
     // Pack CLIENT_SS_SEL (low 16) and real_sp (high 16) into `frame.vector` for `dos_vm86_32`.

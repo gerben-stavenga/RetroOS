@@ -14,14 +14,11 @@ extern crate alloc;
 
 use arch_abi::eflags;
 use crate::Regs;
-use alloc::boxed::Box;
 use crate::kernel::thread;
 use crate::kernel::dos;
 use crate::kernel::startup;
 use super::machine;
 
-pub(in crate::kernel::dos) mod vif;
-pub(in crate::kernel::dos) use self::vif::{DbResult, VifMap};
 mod state;
 pub(in crate::kernel::dos) use self::state::{LDT_ENTRIES, LOW_MEM_SEL};
 use self::state::{LOW_MEM_LDT_IDX, PSP_LDT_IDX};
@@ -88,7 +85,7 @@ pub(in crate::kernel::dos) fn activate_from_dll<A: crate::Core>(
 ) {
     let use32 = (regs.rcx as u32) != 0;
     dos.pm_dos = !use32;
-    dos.vif = Some(Box::new(VifMap::new()));
+    dos.dpmi_active = true;
     regs.frame.rflags |= eflags::VIF_FLAG as u64;
     regs.rax = 0;
 }
@@ -104,8 +101,8 @@ pub(in crate::kernel::dos) fn activate_from_dll<A: crate::Core>(
 // ============================================================================
 
 #[inline(never)]
-pub(super) fn dpmi_api<A: crate::Core>(_machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs) -> thread::KernelAction {
-    if dos.vif.is_none() {
+pub(super) fn dpmi_api<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs) -> thread::KernelAction {
+    if !dos.dpmi_active {
         crate::compact_println!("DPMI: INT 31h from client but no DPMI state!");
         regs.set_flag32(eflags::CF_FLAG);
         return thread::KernelAction::Done;
@@ -122,13 +119,9 @@ pub(super) fn dpmi_api<A: crate::Core>(_machine: &mut A, dos: &mut thread::DosSt
         0x0901 => {
             let prev = if regs.frame.rflags & (eflags::VIF_FLAG as u64) != 0 { 1u64 } else { 0u64 };
             regs.frame.rflags |= eflags::VIF_FLAG as u64;
-            if let Some(vif) = dos.vif.as_mut() {
-                vif.on_sti(regs);
-            }
-            super::refresh_learning_tf(dos);
-            regs.project_tf();
             regs.rax = (regs.rax & !0xFF) | prev;
             regs.clear_flag32(eflags::CF_FLAG);
+            super::on_vif_sti(machine, dos, regs);
         }
         0x0902 => {
             regs.rax = (regs.rax & !0xFF) | if regs.frame.rflags & (eflags::VIF_FLAG as u64) != 0 { 1 } else { 0 };
@@ -152,7 +145,7 @@ pub(super) fn refresh_physical_mappings<A: crate::Core>(
     machine: &mut A,
     dos: &mut super::DosState<A>,
 ) {
-    if dos.vif.is_none() { return; }
+    if !dos.dpmi_active { return; }
     let owner = machine.read::<u32>(super::dosabi::dos_dll_data_addr(
         core::mem::offset_of!(dos_abi::DosDllData, dpmi_owner),
     ));
@@ -187,7 +180,7 @@ pub(in crate::kernel::dos) fn dispatch_dpmi_exception<A: crate::Core>(
     regs: &mut Regs,
     exc_num: u32,
 ) -> thread::KernelAction {
-    if dos.vif.is_none() {
+    if !dos.dpmi_active {
         return thread::KernelAction::Exit(0x0200 | (exc_num as i32 & 0xFF));
     }
     let from_vm86 = regs.mode() == crate::UserMode::VM86;
@@ -276,7 +269,7 @@ pub(in crate::kernel::dos) fn sigreturn<A: crate::Core>(
     dos: &mut thread::DosState<A>,
     regs: &mut Regs,
 ) -> thread::KernelAction {
-    if dos.vif.is_none() {
+    if !dos.dpmi_active {
         return thread::KernelAction::Done;
     }
     let depth_addr = super::dosabi::dos_dll_data_addr(

@@ -894,7 +894,7 @@ impl<A: crate::Core> Thread<A> {
 
     /// Check if this DOS thread has DPMI state active
     pub fn has_dpmi(&self) -> bool {
-        matches!(&self.personality, Personality::Dos(dos) if dos.vif.is_some())
+        matches!(&self.personality, Personality::Dos(dos) if dos.dpmi_active)
     }
 
     /// Get mutable reference to DosState (panics if not a DOS thread)

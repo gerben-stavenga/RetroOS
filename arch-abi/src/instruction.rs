@@ -216,6 +216,14 @@ pub enum Operation {
         format: FloatFormat,
         pop: bool,
     },
+    LoadSegment {
+        segment: Segment,
+        source: Option<u8>,
+    },
+    PopSegment {
+        segment: Segment,
+        size: IoSize,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -230,7 +238,7 @@ pub struct Instruction {
 
 /// Legacy effective address before adding the segment base.
 #[derive(Clone, Copy)]
-pub(crate) struct Address {
+pub struct Address {
     pub base: Option<u8>,
     pub index: Option<u8>,
     pub scale: u8,
@@ -415,7 +423,7 @@ pub(crate) fn decode_addressed(
 }
 
 #[inline(always)]
-pub(crate) fn decode_addressed_slice(
+pub fn decode_addressed_slice(
     bytes: &[u8],
     default32: bool,
 ) -> Option<(Instruction, Option<Address>)> {
@@ -492,6 +500,36 @@ fn decode_inner<const ADDRESS: bool, F: ByteSource>(
         }
         0x8d if ADDRESS => LoadAddress {
             register: bytes.memory_operand::<ADDRESS>(address32)?,
+            size: wide,
+        },
+        0x8e if ADDRESS => {
+            let modrm = bytes.byte()?;
+            let segment = match (modrm >> 3) & 7 {
+                0 => Segment::Es,
+                2 => Segment::Ss,
+                3 => Segment::Ds,
+                4 => Segment::Fs,
+                5 => Segment::Gs,
+                _ => return None,
+            };
+            let source = if modrm >> 6 == 3 {
+                Some(modrm & 7)
+            } else {
+                bytes.memory::<ADDRESS>(modrm, address32)?;
+                None
+            };
+            LoadSegment { segment, source }
+        }
+        0x07 if ADDRESS => PopSegment {
+            segment: Segment::Es,
+            size: wide,
+        },
+        0x17 if ADDRESS => PopSegment {
+            segment: Segment::Ss,
+            size: wide,
+        },
+        0x1f if ADDRESS => PopSegment {
+            segment: Segment::Ds,
             size: wide,
         },
         0x40..=0x4f if ADDRESS => IncDecRegister {
@@ -767,6 +805,14 @@ fn decode_inner<const ADDRESS: bool, F: ByteSource>(
                     write: opcode == 0x22,
                 }
             }
+            0xa1 if ADDRESS => PopSegment {
+                segment: Segment::Fs,
+                size: wide,
+            },
+            0xa9 if ADDRESS => PopSegment {
+                segment: Segment::Gs,
+                size: wide,
+            },
             0xa4 if ADDRESS => {
                 let modrm = bytes.byte()?;
                 if modrm >> 6 != 3 {

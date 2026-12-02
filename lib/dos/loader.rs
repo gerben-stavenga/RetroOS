@@ -962,6 +962,7 @@ pub(crate) fn exec_int21_4b(
     let child_psp = child_psp_u32 as u16;
 
     // Push kernel EXEC scope (captures FDs, LDT, VIF, pm_dos, cpu_pacer, window_hidden).
+    crate::vif::reset();
     let _ = os_syscall3(SYS_MODIFY_LDT, 5, 0, 0);
 
     // Commit parent onto EXEC_STACK and reset Ring-3 PM/DPMI state for the child.
@@ -1068,6 +1069,9 @@ pub(crate) fn exec_terminate(status: u16, resident_paras: Option<u16>, caller: &
         let child_dpmi_active = d.dpmi_active != 0;
         let child_dpmi_owner = d.dpmi_owner;
         let kept_child_pm = os_syscall3(SYS_MODIFY_LDT, 6, u32::from(preserve_pm), 0) > 0;
+        if !kept_child_pm {
+            crate::vif::reset();
+        }
         if kept_child_pm {
             if parent.dpmi.active != 0 {
                 crate::extmem::release_owner(parent.dpmi.owner);
