@@ -53,7 +53,7 @@ fn unmap_fast_file<A: crate::Core>(
 }
 
 /// Unmap all fast-file slots (called on EXEC before entering child).
-pub(super) fn unmap_all_fast_files<A: crate::Core>(
+pub(in crate::kernel::dos) fn unmap_all_fast_files<A: crate::Core>(
     machine: &mut A,
     kt: &thread::KernelThread<A>,
 ) {

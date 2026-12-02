@@ -218,27 +218,6 @@ pub(crate) fn read_pm_vector<A: crate::Core>(machine: &A, vector: u8) -> (u16, u
     (sel, off)
 }
 
-/// Snapshot all 256 PM interrupt vectors from `DOS.DLL`'s `.bss` `PM_VECTORS` (on EXEC).
-pub(crate) fn read_all_pm_vectors<A: crate::Core>(machine: &A) -> [(u16, u32); 256] {
-    let mut out = [(0u16, 0u32); 256];
-    for (i, slot) in out.iter_mut().enumerate() {
-        *slot = read_pm_vector(machine, i as u8);
-    }
-    out
-}
-
-/// Restore all 256 PM interrupt vectors into `DOS.DLL`'s `.bss` `PM_VECTORS` (on EXEC return).
-pub(crate) fn write_all_pm_vectors<A: crate::Core>(
-    machine: &mut A,
-    vecs: &[(u16, u32); 256],
-) {
-    let mut entries = [PmVectorEntry::default(); 256];
-    for (i, &(sel, off)) in vecs.iter().enumerate() {
-        entries[i] = PmVectorEntry { off, sel, _pad: 0 };
-    }
-    machine.copy_to(dos_dll_header().pm_vectors as u64, bytemuck::bytes_of(&entries));
-}
-
 /// Fill `DOS.DLL`'s `.bss` `PM_VECTORS` with default entries and clear `dpmi_client_use32`.
 pub(crate) fn reset_pm_vectors_mem<A: crate::Core>(machine: &mut A) {
     let mut entries = [PmVectorEntry::default(); 256];
@@ -340,8 +319,6 @@ pub(crate) const ROM_VEC_OFF: u16 = 0xFE70;
 pub(crate) const ROM_VEC_COUNT: u16 = 256;
 pub(crate) const ROM_CTRL_OFF: u16 = 0xFF70;
 pub(crate) const ROM_CTRL_COUNT: u16 = 64;
-/// Real `IRET` (`0xCF`) dummy handler in ROM (`0xFFFB0`).
-pub(crate) const ROM_IRET_OFF: u16 = 0xFFB0;
 /// ROM offset of default interrupt vector `vector` (`0xFE70 + vector`).
 pub(crate) const fn vector_slot_off(vector: u8) -> u16 {
     ROM_VEC_OFF + vector as u16
@@ -425,14 +402,6 @@ pub(in crate::kernel::dos) fn rm_stack_base() -> u32 {
 }
 pub(in crate::kernel::dos) fn rm_stack_size() -> u32 {
     RM_STACK_SIZE as u32
-}
-pub(in crate::kernel::dos) fn rm_stack_seg() -> u16 {
-    (rm_stack_base() >> 4) as u16
-}
-/// Sub-paragraph offset of the buffer's base within `rm_stack_seg()`.
-/// `rm_stack_seg() << 4 + rm_stack_align_offset()` == `rm_stack_base()`.
-pub(in crate::kernel::dos) fn rm_stack_align_offset() -> u16 {
-    (rm_stack_base() & 0xF) as u16
 }
 
 pub(crate) const fn vbe_window_ptr() -> u32 {
@@ -620,8 +589,8 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: 
         machine,
         &dos_abi::SharedLockedStack::new_with_stacks(
             host_stack_empty_sp(),
-            rm_stack_seg(),
-            rm_stack_align_offset() + (rm_stack_size() as u16) - 2,
+            0,
+            (rm_stack_base() + rm_stack_size() - 2) as u16,
         ),
     );
     let rom_start_page = (ROM_BASE as usize) / 4096;

@@ -1850,7 +1850,7 @@ pub(crate) const SYS_FSTAT: u32 = 108;
 pub(crate) const SYS_SYSINFO: u32 = 116;
 const SYS_FSYNC: u32 = 118;
 pub(crate) const SYS_SIGRETURN: u32 = 119;
-const SYS_MODIFY_LDT: u32 = 123;
+pub(crate) const SYS_MODIFY_LDT: u32 = 123;
 pub(crate) const SYS_GETDENTS: u32 = 141;
 pub(crate) const SYS_MREMAP: u32 = 163;
 pub(crate) const SYS_MMAP_PHYS: u32 = 192;
@@ -2908,28 +2908,10 @@ fn handle_dos_int21(
             }
             true
         }
-        // AH=00h / AH=4Ch: Terminate process. Top-level processes exit directly
-        // via `SYS_EXIT`; nested `AH=4Bh` EXEC or `AH=55h` child PSPs fall back
-        // to the kernel to restore the parent context.
+        // AH=00h / AH=4Ch / AH=31h are handled before `handle_dos_int21` via
+        // `loader::exec_terminate` in `dos_vm86_dispatch` / `dpmi_dispatch` /
+        // `dpmi_chain_dispatch`.
         0x00 | 0x4C | 0x31 => {
-            if dos_data().has_exec_parent != 0 {
-                return false;
-            }
-            if is_vm86 {
-                let child_seg = dos_data().current_psp;
-                let child_base = (child_seg as u32) << 4;
-                let int20 = unsafe { flat_read_u16(child_base) };
-                let parent_psp = unsafe { flat_read_u16(child_base + 0x16) };
-                let term_addr = unsafe { flat_read_u32(child_base + 0x0A) };
-                if int20 == 0x20CD && parent_psp != child_seg && term_addr != 0 {
-                    let parent_base = (parent_psp as u32) << 4;
-                    let p_int20 = unsafe { flat_read_u16(parent_base) };
-                    let p_ss_sp = unsafe { flat_read_u32(parent_base + 0x2E) };
-                    if p_int20 == 0x20CD && p_ss_sp != 0 {
-                        return false;
-                    }
-                }
-            }
             let status = match ah {
                 0x00 => 0,
                 0x31 => 0x0300 | (*eax & 0xFF),
@@ -3612,6 +3594,110 @@ fn handle_int33(
     }
 }
 
+fn vm86_exec_caller(frame: &TrapFrame16, rm_ss: u32, rm_sp: u32) -> loader::ExecCaller {
+    let mut regs = arch_abi::Regs::empty();
+    regs.rax = u64::from(frame.eax);
+    regs.rbx = u64::from(frame.ebx);
+    regs.rcx = u64::from(frame.ecx);
+    regs.rdx = u64::from(frame.edx);
+    regs.rsi = u64::from(frame.esi);
+    regs.rdi = u64::from(frame.edi);
+    regs.rbp = u64::from(frame.ebp);
+    regs.ds = u64::from(frame.ds);
+    regs.es = u64::from(frame.es);
+    regs.fs = u64::from(frame.fs);
+    regs.gs = u64::from(frame.gs);
+    regs.frame.cs = u64::from(frame.cs);
+    regs.frame.rip = u64::from(frame.ip);
+    regs.frame.ss = u64::from(rm_ss as u16);
+    regs.frame.rsp = u64::from((rm_sp as u16).wrapping_add(6));
+    let fl = (u32::from(frame.flags) & !EFLAGS_CF & !arch_abi::eflags::TF_FLAG)
+        | arch_abi::eflags::VM_FLAG
+        | arch_abi::eflags::IF_FLAG
+        | 0x2
+        | (1 << arch_abi::eflags::IOPL_SHIFT);
+    regs.frame.rflags = u64::from(fl);
+    loader::ExecCaller {
+        is_vm86: true,
+        use32: false,
+        regs,
+        dll_sp: dos_data().sp.wrapping_add(16),
+        bridge_sp: unsafe { flat_read_u16(dos_abi::LOWMEM_VM86_SP_ADDR) }.wrapping_add(54),
+    }
+}
+
+fn pm_exec_caller(frame: &TrapFrame, client_ss: u16, raw_esp: u32, use32: bool) -> loader::ExecCaller {
+    let mut regs = arch_abi::Regs::empty();
+    regs.rax = u64::from(frame.eax);
+    regs.rbx = u64::from(frame.ebx);
+    regs.rcx = u64::from(frame.ecx);
+    regs.rdx = u64::from(frame.edx);
+    regs.rsi = u64::from(frame.esi);
+    regs.rdi = u64::from(frame.edi);
+    regs.rbp = u64::from(frame.ebp);
+    regs.ds = u64::from(frame.ds);
+    regs.es = u64::from(frame.es);
+    regs.fs = u64::from(frame.fs);
+    regs.gs = u64::from(frame.gs);
+    regs.frame.cs = u64::from(frame.cs as u16);
+    regs.frame.rip = u64::from(frame.eip);
+    regs.frame.ss = u64::from(client_ss);
+    regs.frame.rsp = u64::from(raw_esp.wrapping_add(56));
+    let vif = if (frame.eflags & arch_abi::eflags::IF_FLAG) != 0 {
+        arch_abi::eflags::VIF_FLAG
+    } else {
+        0
+    };
+    let fl = (frame.eflags & !EFLAGS_CF & !arch_abi::eflags::TF_FLAG & !arch_abi::eflags::VM_FLAG)
+        | arch_abi::eflags::IF_FLAG
+        | 0x2
+        | vif;
+    regs.frame.rflags = u64::from(fl);
+    loader::ExecCaller {
+        is_vm86: false,
+        use32,
+        regs,
+        dll_sp: dos_data().sp.wrapping_add(68),
+        bridge_sp: unsafe { flat_read_u16(dos_abi::LOWMEM_VM86_SP_ADDR) },
+    }
+}
+
+fn pm16_chain_exec_caller(frame: &TrapFrame16, client_ss: u16, raw_esp: u32) -> loader::ExecCaller {
+    let mut regs = arch_abi::Regs::empty();
+    regs.rax = u64::from(frame.eax);
+    regs.rbx = u64::from(frame.ebx);
+    regs.rcx = u64::from(frame.ecx);
+    regs.rdx = u64::from(frame.edx);
+    regs.rsi = u64::from(frame.esi);
+    regs.rdi = u64::from(frame.edi);
+    regs.rbp = u64::from(frame.ebp);
+    regs.ds = u64::from(frame.ds);
+    regs.es = u64::from(frame.es);
+    regs.fs = u64::from(frame.fs);
+    regs.gs = u64::from(frame.gs);
+    regs.frame.cs = u64::from(frame.cs);
+    regs.frame.rip = u64::from(frame.ip);
+    regs.frame.ss = u64::from(client_ss);
+    regs.frame.rsp = u64::from(raw_esp.wrapping_add(50));
+    let vif = if (u32::from(frame.flags) & arch_abi::eflags::IF_FLAG) != 0 {
+        arch_abi::eflags::VIF_FLAG
+    } else {
+        0
+    };
+    let fl = (u32::from(frame.flags) & !EFLAGS_CF & !arch_abi::eflags::TF_FLAG)
+        | arch_abi::eflags::IF_FLAG
+        | 0x2
+        | vif;
+    regs.frame.rflags = u64::from(fl);
+    loader::ExecCaller {
+        is_vm86: false,
+        use32: false,
+        regs,
+        dll_sp: dos_data().sp.wrapping_add(68),
+        bridge_sp: unsafe { flat_read_u16(dos_abi::LOWMEM_VM86_SP_ADDR) },
+    }
+}
+
 /// Rust dispatcher for VM86 software interrupts bridged via `rm_to_dll_16`.
 /// Returns `0` if handled in Ring 3, `1` for RETF, `0xFFFF_FFFF` for DPMI enter,
 /// or `ROM_VEC_OFF + vec` to fall back to kernel.
@@ -3766,6 +3852,18 @@ extern "C" fn dos_vm86_dispatch(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32)
         frame.esi = esi;
         return 1;
     }
+    if vec == 0x20 {
+        let caller = vm86_exec_caller(frame, rm_ss, rm_sp);
+        loader::exec_terminate(0, None, &caller);
+        return 0;
+    }
+    if vec == 0x27 {
+        let keep = (frame.edx as u16).div_ceil(16).max(0x10);
+        let status = 0x0300 | (frame.eax & 0xFF) as u16;
+        let caller = vm86_exec_caller(frame, rm_ss, rm_sp);
+        loader::exec_terminate(status, Some(keep), &caller);
+        return 0;
+    }
     if vec == 0x21 {
         // Save the caller's SS:SP (pointing at the INT 21h IRET frame) in
         // PSP[0x2E], matching DOS and kernel `rm_vector_dispatch` so a child
@@ -3780,6 +3878,34 @@ extern "C" fn dos_vm86_dispatch(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32)
             }
         }
         let ah = ((frame.eax >> 8) & 0xFF) as u8;
+        let al = (frame.eax & 0xFF) as u8;
+        if matches!(ah, 0x00 | 0x4C | 0x31) {
+            let status = match ah {
+                0x00 => 0,
+                0x31 => 0x0300 | u16::from(al),
+                _ => u16::from(al),
+            };
+            let resident = (ah == 0x31).then_some(frame.edx as u16);
+            let caller = vm86_exec_caller(frame, rm_ss, rm_sp);
+            loader::exec_terminate(status, resident, &caller);
+            return 0;
+        }
+        if ah == 0x4B && (al == 0x00 || al == 0x01) {
+            let caller = vm86_exec_caller(frame, rm_ss, rm_sp);
+            return match loader::exec_int21_4b(al, frame.ds, frame.edx, frame.es, frame.ebx, &caller) {
+                loader::ExecResult::Ok => {
+                    frame.flags &= !1;
+                    0
+                }
+                loader::ExecResult::Err(code) => {
+                    frame.eax = (frame.eax & !0xFFFF) | u32::from(code);
+                    dos_data().last_error = code;
+                    frame.flags |= 1;
+                    0
+                }
+                loader::ExecResult::Elf => (ROM_VEC_OFF + 0x21) as u32,
+            };
+        }
         if matches!(ah, 0x01 | 0x07 | 0x08 | 0x0A) {
             return u32::from(dos_abi::ROM_DOS_INT21_CONIN_OFF);
         }
@@ -3845,6 +3971,35 @@ extern "C" fn dpmi_dispatch(
         let sel = unsafe { flat_read_u16(crate::irq::pm_vectors_addr() + 0x21 * 8 + 4) };
         if win16 || sel == USER_INT_SEL {
             let use32 = !win16 && unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
+            let ah = ((frame.eax >> 8) & 0xFF) as u8;
+            let al = (frame.eax & 0xFF) as u8;
+            if matches!(ah, 0x00 | 0x4C | 0x31) {
+                let status = match ah {
+                    0x00 => 0,
+                    0x31 => 0x0300 | u16::from(al),
+                    _ => u16::from(al),
+                };
+                let resident = (ah == 0x31).then_some(frame.edx as u16);
+                let caller = pm_exec_caller(frame, client_ss as u16, raw_esp, use32);
+                loader::exec_terminate(status, resident, &caller);
+                return 0;
+            }
+            if ah == 0x4B && (al == 0x00 || al == 0x01) {
+                let caller = pm_exec_caller(frame, client_ss as u16, raw_esp, use32);
+                return match loader::exec_int21_4b(al, frame.ds, frame.edx, frame.es, frame.ebx, &caller) {
+                    loader::ExecResult::Ok => {
+                        frame.eflags &= !EFLAGS_CF;
+                        0
+                    }
+                    loader::ExecResult::Err(code) => {
+                        frame.eax = (frame.eax & !0xFFFF) | u32::from(code);
+                        dos_data().last_error = code;
+                        frame.eflags |= EFLAGS_CF;
+                        0
+                    }
+                    loader::ExecResult::Elf => 2,
+                };
+            }
             let mut ds = frame.ds;
             let mut es = frame.es;
             if handle_dos_int21(
@@ -3905,6 +4060,35 @@ extern "C" fn dpmi_chain_dispatch(
         let frame = unsafe { &mut *frame_ptr };
         let vec = (frame.vector & 0xFF) as u8;
         if vec == 0x21 {
+            let ah = ((frame.eax >> 8) & 0xFF) as u8;
+            let al = (frame.eax & 0xFF) as u8;
+            if matches!(ah, 0x00 | 0x4C | 0x31) {
+                let status = match ah {
+                    0x00 => 0,
+                    0x31 => 0x0300 | u16::from(al),
+                    _ => u16::from(al),
+                };
+                let resident = (ah == 0x31).then_some(frame.edx as u16);
+                let caller = pm_exec_caller(frame, client_ss as u16, raw_esp, true);
+                loader::exec_terminate(status, resident, &caller);
+                return 0;
+            }
+            if ah == 0x4B && (al == 0x00 || al == 0x01) {
+                let caller = pm_exec_caller(frame, client_ss as u16, raw_esp, true);
+                return match loader::exec_int21_4b(al, frame.ds, frame.edx, frame.es, frame.ebx, &caller) {
+                    loader::ExecResult::Ok => {
+                        frame.eflags &= !EFLAGS_CF;
+                        0
+                    }
+                    loader::ExecResult::Err(code) => {
+                        frame.eax = (frame.eax & !0xFFFF) | u32::from(code);
+                        dos_data().last_error = code;
+                        frame.eflags |= EFLAGS_CF;
+                        0
+                    }
+                    loader::ExecResult::Elf => 2,
+                };
+            }
             let mut ds = frame.ds;
             let mut es = frame.es;
             if handle_dos_int21(
@@ -3938,6 +4122,35 @@ extern "C" fn dpmi_chain_dispatch(
         let mut es = frame.es;
         let mut flags = frame.flags as u32;
         if vec == 0x21 {
+            let ah = ((eax >> 8) & 0xFF) as u8;
+            let al = (eax & 0xFF) as u8;
+            if matches!(ah, 0x00 | 0x4C | 0x31) {
+                let status = match ah {
+                    0x00 => 0,
+                    0x31 => 0x0300 | u16::from(al),
+                    _ => u16::from(al),
+                };
+                let resident = (ah == 0x31).then_some(edx as u16);
+                let caller = pm16_chain_exec_caller(frame, client_ss as u16, raw_esp);
+                loader::exec_terminate(status, resident, &caller);
+                return 1;
+            }
+            if ah == 0x4B && (al == 0x00 || al == 0x01) {
+                let caller = pm16_chain_exec_caller(frame, client_ss as u16, raw_esp);
+                return match loader::exec_int21_4b(al, ds, edx, es, ebx, &caller) {
+                    loader::ExecResult::Ok => {
+                        frame.flags &= !1;
+                        1
+                    }
+                    loader::ExecResult::Err(code) => {
+                        frame.eax = (frame.eax & !0xFFFF) | u32::from(code);
+                        dos_data().last_error = code;
+                        frame.flags |= 1;
+                        1
+                    }
+                    loader::ExecResult::Elf => 2,
+                };
+            }
             if handle_dos_int21(
                 false, false, &mut eax, &mut ebx, &mut ecx, &mut edx, &mut esi, &mut edi,
                 &mut ds, &mut es, &mut flags,

@@ -55,22 +55,6 @@ mod dosabi;
 use self::dosabi as dos;
 pub(crate) use self::dosabi::dos_dll_data_addr;
 
-/// Read `SharedLockedStack` from `DosDllData` in Ring-3 `.bss`.
-pub(super) fn read_locked_stack<A: crate::Core>(machine: &A) -> dos_abi::SharedLockedStack {
-    let mut ls = dos_abi::SharedLockedStack::new();
-    let bytes = unsafe {
-        core::slice::from_raw_parts_mut(
-            (&mut ls as *mut dos_abi::SharedLockedStack).cast::<u8>(),
-            core::mem::size_of::<dos_abi::SharedLockedStack>(),
-        )
-    };
-    machine.copy_from(
-        dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, locked_stack)),
-        bytes,
-    );
-    ls
-}
-
 /// Write `SharedLockedStack` to `DosDllData` in Ring-3 `.bss`.
 pub(super) fn write_locked_stack<A: crate::Core>(machine: &mut A, ls: &dos_abi::SharedLockedStack) {
     let bytes = unsafe {
@@ -263,20 +247,19 @@ pub struct DosState<A: crate::Core> {
     pub pc: alloc::boxed::Box<machine::PcMachine>,
 
     pub heap_base_seg: u16,
-    /// Current PSP segment as seen by INT 21h/AH=50h (set), 51h (get), 62h (get).
-    pub current_psp: u16,
-    /// Root DOS PSP acting only as a command-launch helper (`INT 31h AH=0Ch`).
-    /// An EXEC child has a different PSP and may present its own window.
-    pub launcher_psp: u16,
     /// Last child termination status (INT 21h/AH=4Dh): AL = code, AH = type.
     pub last_child_exit_status: u16,
-    pub exec_parent: Option<ExecParent>,
+    /// Hardware/OS-owned state suspended across in-process nested DOS `EXEC`
+    /// (`SYS_MODIFY_LDT` ops 5/6). All DOS-level state (PSP, MCB, IVT, DTA,
+    /// `pm_vectors`, `DosExecParent` frames) lives in Ring-3 `DOS.DLL`.
+    pub exec_scopes: alloc::vec::Vec<KernelExecScope>,
     /// A DOS session begun by the outer /C or /B shell. Nested interpreters
     /// EXEC in this address space so resident code and interrupt hooks remain
     /// visible until the launched program exits.
     pub tsr_session: bool,
     pub cpu_pacer: cpu_pacing::CpuPacer,
     pub cpu_limit_override: u8,
+    pub bios_clock: Option<(u32, u64)>,
 
     /// DOS File System wrapper — sole DOS↔VFS translator.
     /// Tracks cwd in DOS form (uppercase, backslashes, no drive/root).
@@ -308,7 +291,6 @@ pub struct DosState<A: crate::Core> {
     /// 0300 and don't need this — leaving it off for them keeps spec-strict
     /// reflect-to-RM behaviour for INT 21 hooks installed in the IVT.
     pub pm_dos: bool,
-    pub bios_clock: Option<(u32, u64)>,
     /// Pre-burst guest `Regs` while Ring-3 `DOS.DLL` (`dos_burst_run`) is
     /// interpreting a VGA/GUS port-output or planar-VGA write burst.
     burst_saved_regs: Option<Regs>,
@@ -332,20 +314,18 @@ impl<A: crate::Core> DosState<A> {
         Box::init(init!(Self {
             pc: machine::PcMachine::new_boxed(machine, vga),
             heap_base_seg: 0xA000,
-            current_psp: dos::heap_start() + 0x10,
-            launcher_psp: 0,
             last_child_exit_status: 0,
-            exec_parent: None,
+            exec_scopes: alloc::vec::Vec::new(),
             tsr_session: false,
             cpu_pacer: cpu_pacing::CpuPacer::default(),
             cpu_limit_override: 0,
+            bios_clock: None,
             dfs: dfs::DfsState::new(),
             ldt,
             ldt_alloc <- init_zeroed(),
             vif: None,
             tf_sources: 0,
             pm_dos: false,
-            bios_clock: None,
             burst_saved_regs: None,
             _marker: core::marker::PhantomData,
         }))
@@ -363,7 +343,7 @@ impl<A: crate::Core> DosState<A> {
     /// framebuffer. Called from `thread::exit_thread`.
     pub fn on_exit(&mut self, machine: &mut A, regs: &mut Regs, capture_vga: bool) {
         planar::uninstall(machine);
-        self.exec_parent = None; // Release descriptors owned by suspended EXEC parents.
+        self.exec_scopes.clear(); // Release descriptors owned by suspended EXEC scopes.
         if capture_vga {
             // The live aperture belongs to this address space. Complete the
             // detached snapshot before the address space disappears. Normal
@@ -382,18 +362,6 @@ impl<A: crate::Core> DosState<A> {
         pc.audio.lock().gus.reset(machine, &mut pc.irq_lines);
         pc.audio.lock().mpu.reset();
         pc.audio.lock().spk.reset();
-    }
-
-    /// Sync `current_psp` from Ring-3 `DOS.DLL` (`DosDllData::current_psp`),
-    /// which updates directly on Ring-3 `INT 21h AH=4Bh/4Ch/50h` without
-    /// trapping to the kernel.
-    pub fn sync_current_psp(&mut self, machine: &mut A) {
-        let dll_psp = machine.read::<u16>(dos::dos_dll_data_addr(
-            core::mem::offset_of!(dos_abi::DosDllData, current_psp),
-        ));
-        if dll_psp != 0 {
-            self.current_psp = dll_psp;
-        }
     }
 
     /// Called by the context-switch code when this thread becomes the running
@@ -464,109 +432,18 @@ impl<A: crate::Core> DosState<A> {
 
 }
 
-/// Snapshot of the Ring-3 `DosDllData` DPMI metadata saved across nested EXEC.
-#[derive(Clone, Copy)]
-pub struct DpmiDllSnapshot {
-    pub owner: u32,
-    pub mem_start: u32,
-    pub exc_depth: u32,
-    pub saved_rm_psp: u16,
-    pub saved_rm_env: u16,
-    pub env_ldt_idx: u16,
-    pub client_use32: bool,
-}
-
-impl DpmiDllSnapshot {
-    pub fn capture<A: crate::Core>(machine: &A) -> Self {
-        let d = |off: usize| dos::dos_dll_data_addr(off);
-        Self {
-            owner: machine.read::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_owner))),
-            mem_start: machine.read::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_mem_start))),
-            exc_depth: machine.read::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_exc_depth))),
-            saved_rm_psp: machine.read::<u16>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_saved_rm_psp))),
-            saved_rm_env: machine.read::<u16>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_saved_rm_env))),
-            env_ldt_idx: machine.read::<u16>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_env_ldt_idx))),
-            client_use32: machine.read::<u8>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_client_use32))) != 0,
-        }
-    }
-
-    pub fn restore<A: crate::Core>(&self, machine: &mut A) {
-        let d = |off: usize| dos::dos_dll_data_addr(off);
-        machine.write::<u8>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_active)), 1);
-        machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_owner)), self.owner);
-        machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_mem_start)), self.mem_start);
-        machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_exc_depth)), self.exc_depth);
-        machine.write::<u16>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_saved_rm_psp)), self.saved_rm_psp);
-        machine.write::<u16>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_saved_rm_env)), self.saved_rm_env);
-        machine.write::<u16>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_env_ldt_idx)), self.env_ldt_idx);
-        machine.write::<u8>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_client_use32)), u8::from(self.client_use32));
-        dos::set_dpmi_client_use32(machine, self.client_use32);
-    }
-
-    pub fn clear<A: crate::Core>(machine: &mut A) {
-        let d = |off: usize| dos::dos_dll_data_addr(off);
-        machine.write::<u8>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_active)), 0);
-        machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_owner)), 0);
-        machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_mem_start)), 0);
-        machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_exc_depth)), 0);
-        machine.write::<u16>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_saved_rm_psp)), 0);
-        machine.write::<u16>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_saved_rm_env)), 0);
-        machine.write::<u16>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_env_ldt_idx)), 0);
-        machine.write::<u8>(d(core::mem::offset_of!(dos_abi::DosDllData, dpmi_client_use32)), 0);
-        dos::set_dpmi_client_use32(machine, false);
-    }
-}
-
-/// Saved parent state for returning from EXEC'd child.
-/// Chained via `prev` so nested exec works (e.g. DN.COM→DN.PRG→gfx.com).
-pub struct ExecParent {
+/// Minimal kernel-owned execution scope suspended across an in-process nested
+/// DOS `EXEC` (`SYS_MODIFY_LDT` ops 5/6). Contains only host FDs, hardware LDT,
+/// VIF/PM routing, CPU pacing, and window visibility — zero DOS structures.
+pub struct KernelExecScope {
     pub(crate) files: thread::SavedFdTable,
-    pub cpu_pacer: cpu_pacing::CpuPacer,
-    pub cpu_limit_override: u8,
-    /// PSP loaded by this EXEC. A guest-created AH=55h child may run inside
-    /// it without ending the EXEC relationship when that child terminates.
-    pub child_psp: u16,
-    pub ss: u16,
-    pub sp: u16,
-    pub ds: u16,
-    pub es: u16,
-    pub heap_base_seg: u16,
-    pub psp: u16,
-    pub dta: u32,
-    /// Real-mode IVT entries owned by kernel services. PM parents may have
-    /// installed transient hooks into their own address space; the child runs
-    /// with clean kernel stubs and normal exits restore the parent view.
-    pub ivt_vectors: [(u8, u16, u16); 11],
-    /// Parent's DPMI VIF map + Ring-3 metadata snapshot, suspended during child
-    /// execution and restored on `exec_return`.
-    pub vif: Option<alloc::boxed::Box<dpmi::VifMap>>,
-    pub dpmi_dll: Option<DpmiDllSnapshot>,
-    /// Parent's PM interrupt-vector table, suspended alongside dpmi so the
-    /// child sees the default (reflect-to-RM) stubs for every vector. The
-    /// child may install its own hooks (e.g. it enters DPMI itself) and those
-    /// get dropped here on return; parent's hooks are reinstated by
-    /// `exec_return`.
-    pub pm_vectors: [(u16, u32); 256],
-    /// Parent's LDT + alloc bitmap. Swapped out on EXEC so the child starts
-    /// with a clean (kernel-slots-only) LDT and can't observe or clobber
-    /// parent's dynamic selector allocations. Swapping the box is cheap; only
-    /// the fresh child-LDT allocation happens in the EXEC fast path.
     pub ldt: alloc::boxed::Box<[u64; dpmi::LDT_ENTRIES]>,
     pub ldt_alloc: [u32; dpmi::LDT_ENTRIES / 32],
-    pub psp_cache: [u8; dos_abi::DLL_PSP_CACHE_SLOTS * 4],
-    pub cb_table: [u8; dos_abi::MAX_CALLBACKS * 16],
-    pub exc_tables: [u8; dos_abi::DLL_EXC_TABLES_SIZE],
-    /// Parent's PMDOS routing flag, suspended alongside dpmi/pm_vectors so
-    /// the child runs with the default reflect-to-RM INT 21 path.
+    pub vif: Option<alloc::boxed::Box<dpmi::VifMap>>,
     pub pm_dos: bool,
-    /// Parent's complete locked-stack chain, including host continuations.
-    /// The child starts with an independent empty chain.
-    pub locked_stack: dos_abi::SharedLockedStack,
-    /// Parent was running in PM at EXEC time. The child is always VM86;
-    /// `exec_return` uses this to flip `VM_FLAG` back so the dispatch tail
-    /// runs the PM iret-frame pop instead of the VM86 one.
-    pub pm_mode: bool,
-    pub prev: Option<alloc::boxed::Box<ExecParent>>,
+    pub cpu_pacer: cpu_pacing::CpuPacer,
+    pub cpu_limit_override: u8,
+    pub window_hidden: bool,
 }
 
 /// Translate a `seg:off` client pointer to a flat linear address.
@@ -1313,6 +1190,27 @@ fn handle_event_inner<A: crate::Core>(
                             *regs = saved;
                             return thread::KernelAction::Done;
                         }
+                        if regs.rbx as u32 == 6 {
+                            let mut saved = Regs::empty();
+                            let bytes = unsafe {
+                                core::slice::from_raw_parts_mut(
+                                    (&mut saved as *mut Regs).cast::<u8>(),
+                                    core::mem::size_of::<Regs>(),
+                                )
+                            };
+                            machine.copy_from(u64::from(dos::dos_dll_header().user_pf_ctx), bytes);
+                            let pvi = regs.pvi_policy();
+                            let vm = saved.frame.rflags & u64::from(eflags::VM_FLAG) != 0;
+                            if !vm {
+                                saved.frame.cs |= 3;
+                                saved.frame.ss |= 3;
+                            }
+                            saved.frame.rflags = (saved.frame.rflags & !u64::from(eflags::TF_FLAG))
+                                | u64::from(eflags::IF_FLAG | 0x2);
+                            saved.set_pvi_policy(pvi);
+                            *regs = saved;
+                            return thread::KernelAction::Done;
+                        }
                         if regs.rbx as u32 == 2 {
                             let mut saved = Regs::empty();
                             let bytes = unsafe {
@@ -1362,6 +1260,53 @@ fn handle_event_inner<A: crate::Core>(
                     if regs.rax as u32 == crate::kernel::os_syscall::SYS_MODIFY_LDT {
                         if regs.rbx as u32 == 4 {
                             dpmi::activate_from_dll(machine, dos, regs);
+                            return thread::KernelAction::Done;
+                        }
+                        if regs.rbx as u32 == 5 {
+                            let scope = KernelExecScope {
+                                files: thread::SavedFdTable::capture(kt),
+                                ldt: core::mem::replace(&mut dos.ldt, fresh_ldt()),
+                                ldt_alloc: core::mem::replace(
+                                    &mut dos.ldt_alloc,
+                                    [0u32; dpmi::LDT_ENTRIES / 32],
+                                ),
+                                vif: dos.vif.take(),
+                                pm_dos: core::mem::replace(&mut dos.pm_dos, false),
+                                cpu_pacer: core::mem::take(&mut dos.cpu_pacer),
+                                cpu_limit_override: core::mem::replace(&mut dos.cpu_limit_override, 0),
+                                window_hidden: core::mem::replace(&mut kt.window_hidden, false),
+                            };
+                            dos.exec_scopes.push(scope);
+                            dos.tf_sources = 0;
+                            dpmi::install_kernel_ldt_slots(machine, dos);
+                            machine.load_ldt(&dos.ldt[..]);
+                            dos::files::unmap_all_fast_files(machine, kt);
+                            regs.rax = 0;
+                            return thread::KernelAction::Done;
+                        }
+                        if regs.rbx as u32 == 6 {
+                            let preserve_pm = (regs.rcx as u32) != 0;
+                            let Some(scope) = dos.exec_scopes.pop() else {
+                                regs.rax = (-22i32) as u32 as u64;
+                                return thread::KernelAction::Done;
+                            };
+                            dos::files::unmap_all_fast_files(machine, kt);
+                            if !preserve_pm {
+                                scope.files.restore(kt);
+                            }
+                            let kept_child_pm = preserve_pm && dos.vif.is_some();
+                            if !kept_child_pm {
+                                dos.vif = scope.vif;
+                                dos.ldt = scope.ldt;
+                                dos.ldt_alloc = scope.ldt_alloc;
+                                dos.pm_dos = scope.pm_dos;
+                            }
+                            dos.tf_sources = 0;
+                            machine.load_ldt(&dos.ldt[..]);
+                            dos.cpu_pacer = scope.cpu_pacer;
+                            dos.cpu_limit_override = scope.cpu_limit_override;
+                            kt.window_hidden = scope.window_hidden;
+                            regs.rax = u64::from(kept_child_pm);
                             return thread::KernelAction::Done;
                         }
                         let view = crate::kernel::os_syscall::LdtView {
@@ -1596,10 +1541,11 @@ fn handle_event_inner<A: crate::Core>(
                 let s3 = u16::from_le_bytes([stk_bytes[6], stk_bytes[7]]);
                 let s4 = u16::from_le_bytes([stk_bytes[8], stk_bytes[9]]);
                 let s5 = u16::from_le_bytes([stk_bytes[10], stk_bytes[11]]);
+                let psp = machine.read::<u16>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)));
                 crate::compact_println!("DOS: CPU exception {} at CS:EIP={:04x}:{:#x} ss:sp={:04x}:{:08x} psp={:04x} (vm86={}) bytes={:02x?} stack={:04x} {:04x} {:04x} {:04x} {:04x} {:04x}",
                     n, regs.code_seg(), regs.ip32(),
                     regs.stack_seg(), regs.sp32(),
-                    dos.current_psp,
+                    psp,
                     is_vm86, &bytes[..],
                     s0, s1, s2, s3, s4, s5);
                 // DOS termination type 02h (critical error) | low byte = vector.
@@ -1996,8 +1942,7 @@ fn snapshot_env<A: crate::Core>(machine: &mut A, env_seg: u16) -> alloc::vec::Ve
 /// converted to a selector at DPMI entry, so use `saved_rm_env` when the
 /// active PSP matches the one whose env we patched.
 pub fn snapshot_parent_env<A: crate::Core>(machine: &mut A, _regs: &mut Regs, dos: &thread::DosState<A>) -> alloc::vec::Vec<u8> {
-    let dll_psp = machine.read::<u16>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)));
-    let psp_seg = if dll_psp != 0 { dll_psp } else { dos.current_psp };
+    let psp_seg = machine.read::<u16>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)));
     let env_seg = if dos.vif.is_some() {
         let saved_psp = machine.read::<u16>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, dpmi_saved_rm_psp)));
         let env_ldt = machine.read::<u16>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, dpmi_env_ldt_idx)));
@@ -2294,40 +2239,14 @@ impl<A: crate::Core> dos_abi::mcb::McbMem for CoreMcbMem<'_, A> {
     fn write_u16(&mut self, linear: u32, val: u16) { self.0.write::<u16>(linear as u64, val); }
 }
 
-/// Largest free *data* paragraphs across all gaps + trailing region.
-fn largest_dos_block<A: crate::Core>(machine: &mut A, dos: &DosState<A>) -> u16 {
-    dos_abi::mcb::largest_free(&mut CoreMcbMem(machine), dos.heap_base_seg)
-}
-
 fn dos_reset_blocks<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, base_seg: u16) {
     dos.heap_base_seg = base_seg;
     dos::set_first_mcb_seg(machine, base_seg);
     dos_abi::mcb::reset(&mut CoreMcbMem(machine), base_seg);
 }
 
-pub(in crate::kernel::dos) fn dos_alloc_block<A: crate::Core>(machine: &mut A, dos: &DosState<A>, need: u16) -> Result<u16, u16> {
-    let strategy = machine.read::<u16>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, alloc_strategy)));
-    dos_abi::mcb::alloc(&mut CoreMcbMem(machine), dos.heap_base_seg, dos.current_psp, need, strategy)
-}
-
-pub(in crate::kernel::dos) fn dos_free_block<A: crate::Core>(machine: &mut A, dos: &DosState<A>, seg: u16) -> Result<(), u16> {
-    dos_abi::mcb::free(&mut CoreMcbMem(machine), dos.heap_base_seg, seg)
-}
-
 fn dos_keep_resident_block<A: crate::Core>(machine: &mut A, dos: &DosState<A>, seg: u16, paras: u16, owner: u16) {
     dos_abi::mcb::keep_resident(&mut CoreMcbMem(machine), dos.heap_base_seg, seg, paras, owner);
-}
-
-fn dos_resize_block<A: crate::Core>(machine: &mut A, dos: &DosState<A>, seg: u16, paras: u16) -> Result<(), (u16, u16)> {
-    dos_abi::mcb::resize(&mut CoreMcbMem(machine), dos.heap_base_seg, seg, paras)
-}
-
-fn dos_free_by_owner<A: crate::Core>(machine: &mut A, dos: &DosState<A>, owner: u16) {
-    dos_abi::mcb::free_by_owner(&mut CoreMcbMem(machine), dos.heap_base_seg, owner);
-}
-
-fn dos_contains_block<A: crate::Core>(machine: &mut A, dos: &DosState<A>, seg: u16) -> bool {
-    dos_abi::mcb::contains_block(&CoreMcbMem(machine), dos.heap_base_seg, seg)
 }
 
 /// Descriptor state at a client #GP: which selectors were loaded, what they
@@ -2492,12 +2411,6 @@ fn release_dll_extmem<A: crate::Core>(machine: &mut A, owner: Option<u32>) {
     }
 }
 
-/// Release all Ring-3 extended-memory blocks belonging to `owner` (used on
-/// nested `EXEC` return).
-pub(in crate::kernel::dos) fn release_dll_extmem_owner<A: crate::Core>(machine: &mut A, owner: u32) {
-    release_dll_extmem(machine, Some(owner));
-}
-
 // Win16 shares the same PM DOS state, selector decoder, handle table, and
 // interrupt continuations as a 16-bit DOS extender.
 pub(crate) fn new_win16<A: crate::Core>(machine: &mut A, psp: u16) -> alloc::boxed::Box<DosState<A>> {
@@ -2505,7 +2418,6 @@ pub(crate) fn new_win16<A: crate::Core>(machine: &mut A, psp: u16) -> alloc::box
     let mut dos = DosState::new_boxed(machine, DosVideo::Vga(EmulatedVga::initial_mode3()));
     dpmi::install_kernel_ldt_slots(machine, &mut dos);
     dos.pm_dos = true;
-    dos.current_psp = psp;
     machine.write::<u16>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)), psp);
     let dta = (u32::from(psp) << 4) + 0x80;
     machine.write::<u32>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, dta)), dta);
@@ -2579,18 +2491,25 @@ pub(crate) fn win16_memory<A: crate::Core>(machine: &mut A, dos: &DosState<A>,
     op: u32, address: u32, bytes: u32, exact: bool) -> u32
 {
     if op == 0 { return 1; } // new_win16 already installed the DOS memory image.
-    if op == 4 { return u32::from(largest_dos_block(machine, dos)) * 16; }
+    if op == 4 {
+        return u32::from(dos_abi::mcb::largest_free(&mut CoreMcbMem(machine), dos.heap_base_seg)) * 16;
+    }
     let paras = match bytes.checked_add(15).map(|n| n / 16).and_then(|n| u16::try_from(n).ok()) {
         Some(n) => n, None => return if op == 3 { u32::MAX } else { 0 },
     };
-    if op == 1 { return dos_alloc_block(machine, dos, paras).map_or(0, |seg| u32::from(seg) * 16); }
+    if op == 1 {
+        let strategy = machine.read::<u16>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, alloc_strategy)));
+        let owner = machine.read::<u16>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)));
+        return dos_abi::mcb::alloc(&mut CoreMcbMem(machine), dos.heap_base_seg, owner, paras, strategy)
+            .map_or(0, |seg| u32::from(seg) * 16);
+    }
     if address & 15 != 0 || address >= 0xa0000 { return if op == 3 { u32::MAX } else { 0 }; }
     let seg = (address / 16) as u16;
-    if op == 2 { return dos_free_block(machine, dos, seg).is_ok() as u32; }
+    if op == 2 { return dos_abi::mcb::free(&mut CoreMcbMem(machine), dos.heap_base_seg, seg).is_ok() as u32; }
     if op == 3 {
-        return match dos_resize_block(machine, dos, seg, paras) {
+        return match dos_abi::mcb::resize(&mut CoreMcbMem(machine), dos.heap_base_seg, seg, paras) {
             Ok(()) => u32::from(paras) * 16,
-            Err((8, max)) if !exact => dos_resize_block(machine, dos, seg, max)
+            Err((8, max)) if !exact => dos_abi::mcb::resize(&mut CoreMcbMem(machine), dos.heap_base_seg, seg, max)
                 .map_or(u32::MAX, |_| u32::from(max) * 16),
             Err(_) => u32::MAX,
         };

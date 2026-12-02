@@ -3,24 +3,27 @@
 //! Runs in flat 32-bit Ring 3 (`USER_CS` / `USER_DS`) at `dos_boot_entry`
 //! before handing off to VM86 via `rm_boot_enter_16`.
 
+use arch_abi::{Regs, eflags};
 use dos_abi::{
-    DLL_DRIVE_COUNT, DLL_DRIVE_FLAG_VALID, DLL_DRIVE_PREFIX_STRIDE, DOS_BOOT_IMAGE_BASE,
-    DOS_BOOT_META_BASE, DOS_ENV_PARAS, LOWMEM_ALLOC_MEDIA_ADDR, LOWMEM_BOOT_PSP_ADDR,
-    LOWMEM_BOOT_PSP_SEG, LOWMEM_CDROM_HDR_ADDR, LOWMEM_CDROM_RETF_ADDR, LOWMEM_CDS_ADDR,
-    LOWMEM_DDPT_ADDR, LOWMEM_DOS_DATA_BASE, LOWMEM_DOS_DATA_SIZE, LOWMEM_FIRST_MCB_ADDR,
-    LOWMEM_INDOS_FLAG_ADDR, LOWMEM_LOL_ADDR, LOWMEM_SFT_ADDR, LOWMEM_VM86_SP_ADDR,
-    LOWMEM_VM86_STACK_TOP, ROM_BIOS_INT09_OFF,
-    ROM_BIOS_INT11_OFF, ROM_BIOS_INT12_OFF, ROM_BIOS_INT16_OFF, ROM_BIOS_INT1A_OFF,
-    ROM_BIOS_INT33_OFF, ROM_IRET_OFF, ROM_SEG, ROM_VEC_OFF, ROM_VM86_EOI_MASTER_OFF,
-    ROM_VM86_EOI_SLAVE_OFF, ROM_VM86_INT08_OFF, ROM_VM86_INT10_OFF, ROM_VM86_INT13_OFF,
-    ROM_VM86_INT14_OFF, ROM_VM86_INT15_OFF, ROM_VM86_INT21_OFF, ROM_VM86_INT25_26_OFF,
-    ROM_VM86_INT29_OFF, ROM_VM86_INT2F_OFF, ROM_VM86_INT67_OFF, ROM_VM86_INT7A_OFF,
+    DLL_DRIVE_COUNT, DLL_DRIVE_FLAG_VALID, DLL_DRIVE_PREFIX_STRIDE, DLL_EXC_TABLES_SIZE,
+    DLL_PSP_CACHE_SLOTS, DOS_BOOT_IMAGE_BASE, DOS_BOOT_META_BASE, DOS_ENV_PARAS,
+    DPMI_CLIENT_USE32, LOWMEM_ALLOC_MEDIA_ADDR, LOWMEM_BOOT_PSP_ADDR, LOWMEM_BOOT_PSP_SEG,
+    LOWMEM_CDROM_HDR_ADDR, LOWMEM_CDROM_RETF_ADDR, LOWMEM_CDS_ADDR, LOWMEM_DDPT_ADDR,
+    LOWMEM_DOS_DATA_BASE, LOWMEM_DOS_DATA_SIZE, LOWMEM_FIRST_MCB_ADDR, LOWMEM_INDOS_FLAG_ADDR,
+    LOWMEM_LOL_ADDR, LOWMEM_SFT_ADDR, LOWMEM_VM86_SP_ADDR, LOWMEM_VM86_STACK_TOP, MAX_CALLBACKS,
+    ROM_BIOS_INT09_OFF, ROM_BIOS_INT11_OFF, ROM_BIOS_INT12_OFF, ROM_BIOS_INT16_OFF,
+    ROM_BIOS_INT1A_OFF, ROM_BIOS_INT33_OFF, ROM_IRET_OFF, ROM_SEG, ROM_VEC_OFF,
+    ROM_VM86_EOI_MASTER_OFF, ROM_VM86_EOI_SLAVE_OFF, ROM_VM86_INT08_OFF, ROM_VM86_INT10_OFF,
+    ROM_VM86_INT13_OFF, ROM_VM86_INT14_OFF, ROM_VM86_INT15_OFF, ROM_VM86_INT20_OFF,
+    ROM_VM86_INT21_OFF, ROM_VM86_INT25_26_OFF, ROM_VM86_INT27_OFF, ROM_VM86_INT29_OFF,
+    ROM_VM86_INT2F_OFF, ROM_VM86_INT67_OFF, ROM_VM86_INT7A_OFF, SharedLockedStack,
 };
 
-use crate::irq::dos_data;
+use crate::irq::{dos_data, main_stack_top, pm_vectors_addr, user_pf_ctx_mut};
 use crate::{
-    FlatMcbMem, SYS_EXIT, SYS_MUNMAP, flat_read_u8, flat_read_u16, flat_read_u32, flat_write_u8,
-    flat_write_u16, flat_write_u32, os_syscall3,
+    FlatMcbMem, SYS_CLOSE, SYS_EXIT, SYS_LSEEK, SYS_MMAP, SYS_MODIFY_LDT, SYS_MUNMAP, SYS_OPEN,
+    SYS_READ, SYS_SIGRETURN, flat_read_u8, flat_read_u16, flat_read_u32, flat_write_u8,
+    flat_write_u16, flat_write_u32, os_syscall3, os_syscall5, sel_read_u8, sel_write_u8,
 };
 
 /// Initialize the DOS internal tables in `LowMem` (`0x0D80..0x1760`):
@@ -114,9 +117,11 @@ fn init_dos_lowmem(heap_start: u16) {
             (0x16u8, ROM_BIOS_INT16_OFF),
             (0x1Au8, ROM_BIOS_INT1A_OFF),
             (0x1Cu8, ROM_IRET_OFF),
+            (0x20u8, ROM_VM86_INT20_OFF),
             (0x21u8, ROM_VM86_INT21_OFF),
             (0x25u8, ROM_VM86_INT25_26_OFF),
             (0x26u8, ROM_VM86_INT25_26_OFF),
+            (0x27u8, ROM_VM86_INT27_OFF),
             (0x28u8, ROM_IRET_OFF),
             (0x29u8, ROM_VM86_INT29_OFF),
             (0x2Fu8, ROM_VM86_INT2F_OFF),
@@ -137,11 +142,9 @@ fn init_dos_lowmem(heap_start: u16) {
             flat_write_u16(u32::from(int_num) * 4 + 2, ROM_SEG);
         }
 
-        // Kernel-owned process-control soft INTs (`0xF000:FE70 + int_num`).
-        for &int_num in &[0x20u8, 0x2E] {
-            flat_write_u16(u32::from(int_num) * 4, ROM_VEC_OFF + u16::from(int_num));
-            flat_write_u16(u32::from(int_num) * 4 + 2, ROM_SEG);
-        }
+        // Kernel-owned cross-thread shell execute soft INT (`0xF000:FE70 + 0x2E`).
+        flat_write_u16(0x2E * 4, ROM_VEC_OFF + 0x2E);
+        flat_write_u16(0x2E * 4 + 2, ROM_SEG);
 
         // Diskette parameter table (1.44M defaults) pointed at by IVT 1Eh.
         let ddpt: [u8; 11] = [0xAF, 0x02, 0x25, 0x02, 18, 0x1B, 0xFF, 0x6C, 0xF6, 0x0F, 0x08];
@@ -282,6 +285,8 @@ fn load_com(
     let copy_len = (image_len as usize).min(0xFF00);
     unsafe {
         core::ptr::copy_nonoverlapping(image_base as *const u8, load_addr as *mut u8, copy_len);
+        // Push 0x0000 onto the .COM stack so `RET` jumps to PSP:0000 (`INT 20h`).
+        flat_write_u16(((psp_seg as u32) << 4) + com_sp as u32, 0);
     }
     Some([
         psp_seg as u32,
@@ -463,4 +468,704 @@ pub(crate) extern "C" fn boot_load(out: &mut [u32; 5]) {
         d.exec_child_psp = psp_seg;
     }
     *out = res;
+}
+
+// ============================================================================
+// Ring-3 In-Process DOS EXEC (`AH=4Bh AL=00h/01h`), Exit (`AH=00h/4Ch`, `INT 20h`),
+// TSR (`AH=31h`, `INT 27h`), and `AH=55h` Child PSP Return
+// ============================================================================
+
+const MAX_EXEC_DEPTH: usize = 8;
+const LOWMEM_IN_DLL_ADDR: u32 = 0x177C;
+const EXEC_SAVED_IVT_VECTORS: [u8; 11] =
+    [0x13, 0x20, 0x21, 0x25, 0x26, 0x28, 0x29, 0x2E, 0x2F, 0x33, 0x67];
+
+pub(crate) struct ExecCaller {
+    pub is_vm86: bool,
+    pub use32: bool,
+    pub regs: Regs,
+    pub dll_sp: u32,
+    pub bridge_sp: u16,
+}
+
+pub(crate) enum ExecResult {
+    Ok,
+    Err(u16),
+    Elf,
+}
+
+#[derive(Clone, Copy)]
+struct DpmiSnapshot {
+    active: u8,
+    owner: u32,
+    mem_start: u32,
+    exc_depth: u32,
+    saved_rm_psp: u16,
+    saved_rm_env: u16,
+    env_ldt_idx: u16,
+    client_use32: u8,
+}
+
+impl DpmiSnapshot {
+    const ZERO: Self = Self {
+        active: 0,
+        owner: 0,
+        mem_start: 0,
+        exc_depth: 0,
+        saved_rm_psp: 0,
+        saved_rm_env: 0,
+        env_ldt_idx: 0,
+        client_use32: 0,
+    };
+
+    fn capture() -> Self {
+        let d = dos_data();
+        Self {
+            active: d.dpmi_active,
+            owner: d.dpmi_owner,
+            mem_start: d.dpmi_mem_start,
+            exc_depth: d.dpmi_exc_depth,
+            saved_rm_psp: d.dpmi_saved_rm_psp,
+            saved_rm_env: d.dpmi_saved_rm_env,
+            env_ldt_idx: d.dpmi_env_ldt_idx,
+            client_use32: d.dpmi_client_use32,
+        }
+    }
+
+    fn restore(&self) {
+        let d = dos_data();
+        d.dpmi_active = self.active;
+        d.dpmi_owner = self.owner;
+        d.dpmi_mem_start = self.mem_start;
+        d.dpmi_exc_depth = self.exc_depth;
+        d.dpmi_saved_rm_psp = self.saved_rm_psp;
+        d.dpmi_saved_rm_env = self.saved_rm_env;
+        d.dpmi_env_ldt_idx = self.env_ldt_idx;
+        d.dpmi_client_use32 = self.client_use32;
+        unsafe { flat_write_u8(DPMI_CLIENT_USE32, self.client_use32) };
+    }
+
+    fn clear() {
+        Self::ZERO.restore();
+    }
+}
+
+#[derive(Clone, Copy)]
+struct DosExecParent {
+    regs: Regs,
+    psp: u16,
+    child_psp: u16,
+    dta: u32,
+    dll_sp: u32,
+    bridge_sp: u16,
+    pm_mode: bool,
+    ivt_vectors: [(u8, u16, u16); EXEC_SAVED_IVT_VECTORS.len()],
+    pm_vectors: [u8; 256 * 8],
+    psp_cache: [u8; DLL_PSP_CACHE_SLOTS * 4],
+    cb_table: [u8; MAX_CALLBACKS * 16],
+    exc_tables: [u8; DLL_EXC_TABLES_SIZE],
+    locked_stack: SharedLockedStack,
+    dpmi: DpmiSnapshot,
+}
+
+static mut EXEC_STACK: core::mem::MaybeUninit<[DosExecParent; MAX_EXEC_DEPTH]> =
+    core::mem::MaybeUninit::zeroed();
+static mut EXEC_DEPTH: usize = 0;
+
+#[inline]
+fn guest_read_u8(is_vm86: bool, use32: bool, seg: u16, off: u32) -> u8 {
+    if is_vm86 {
+        unsafe { flat_read_u8(((seg as u32) << 4).wrapping_add(off & 0xFFFF)) }
+    } else {
+        let o = if use32 { off } else { off & 0xFFFF };
+        unsafe { sel_read_u8(seg, o) }
+    }
+}
+
+#[inline]
+fn guest_read_u16(is_vm86: bool, use32: bool, seg: u16, off: u32) -> u16 {
+    let lo = guest_read_u8(is_vm86, use32, seg, off) as u16;
+    let hi = guest_read_u8(is_vm86, use32, seg, off.wrapping_add(1)) as u16;
+    lo | (hi << 8)
+}
+
+#[inline]
+fn guest_write_u16(is_vm86: bool, use32: bool, seg: u16, off: u32, val: u16) {
+    if is_vm86 {
+        let addr = ((seg as u32) << 4).wrapping_add(off & 0xFFFF);
+        unsafe { flat_write_u16(addr, val) };
+    } else {
+        let o = if use32 { off } else { off & 0xFFFF };
+        unsafe {
+            sel_write_u8(seg, o, val as u8);
+            sel_write_u8(seg, o.wrapping_add(1), (val >> 8) as u8);
+        }
+    }
+}
+
+fn snapshot_parent_env(env_seg: u16, out: &mut [u8; 512]) -> usize {
+    if env_seg == 0 {
+        return 0;
+    }
+    let base = (env_seg as u32) << 4;
+    let mut len = 0usize;
+    let mut prev_nul = false;
+    while len < out.len() {
+        let b = unsafe { flat_read_u8(base + len as u32) };
+        out[len] = b;
+        len += 1;
+        if b == 0 && prev_nul {
+            break;
+        }
+        prev_nul = b == 0;
+    }
+    len
+}
+
+fn prevalidate_mz(image_base: u32, image_len: u32, first_mcb: u16) -> Result<(), u16> {
+    let w = |off: u32| unsafe { flat_read_u16(image_base + off) };
+    let last_page = w(0x02) as u32;
+    let total_pages = w(0x04) as u32;
+    let reloc_count = w(0x06) as u32;
+    let hdr_paras = w(0x08) as u32;
+    let min_extra = w(0x0A);
+    let reloc_off = w(0x18) as u32;
+    let file_size = if last_page == 0 {
+        total_pages.saturating_mul(512)
+    } else {
+        total_pages.saturating_sub(1).saturating_mul(512).saturating_add(last_page)
+    };
+    let hdr_size = hdr_paras.saturating_mul(16);
+    let load_size = file_size.saturating_sub(hdr_size);
+    let reloc_end = reloc_off.saturating_add(reloc_count.saturating_mul(4));
+    if hdr_size > image_len || load_size > image_len - hdr_size || reloc_end > image_len {
+        return Err(11);
+    }
+    let load_paras = load_size.div_ceil(16) as u16;
+    let floor = 0x10u16.saturating_add(load_paras).saturating_add(min_extra);
+    let avail = dos_abi::mcb::largest_free(&mut FlatMcbMem, first_mcb);
+    if avail < floor.saturating_add(DOS_ENV_PARAS + 2) {
+        return Err(8);
+    }
+    Ok(())
+}
+
+/// Ring-3 DOS `INT 21h AH=4Bh AL=00h` (load & execute) and `AL=01h` (load only).
+pub(crate) fn exec_int21_4b(
+    al: u8,
+    ds: u16,
+    edx: u32,
+    es: u16,
+    ebx: u32,
+    caller: &ExecCaller,
+) -> ExecResult {
+    if al != 0x00 && al != 0x01 {
+        return ExecResult::Err(1);
+    }
+
+    let mut raw_name = [0u8; 128];
+    let name_len = crate::dfs::read_guest_asciiz(caller.is_vm86, caller.use32, ds, edx, &mut raw_name);
+    if name_len == 0 {
+        return ExecResult::Err(2);
+    }
+
+    // Read parameter block at ES:(E)BX.
+    let req_env_seg = guest_read_u16(caller.is_vm86, caller.use32, es, ebx);
+    let cmdtail_off = guest_read_u16(caller.is_vm86, caller.use32, es, ebx.wrapping_add(2)) as u32;
+    let cmdtail_seg = guest_read_u16(caller.is_vm86, caller.use32, es, ebx.wrapping_add(4));
+    let tail_len = guest_read_u8(caller.is_vm86, false, cmdtail_seg, cmdtail_off) as usize;
+    let copy_len = tail_len.min(127);
+    let mut tail = [0u8; 128];
+    for i in 0..copy_len {
+        tail[i] = guest_read_u8(caller.is_vm86, false, cmdtail_seg, cmdtail_off.wrapping_add(1 + i as u32));
+    }
+
+    // Resolve DOS path -> VFS path and open.
+    let mut abs_dos = [0u8; 128];
+    let Ok(abs_len) = crate::dfs::resolve_dos_path(&raw_name[..name_len], &mut abs_dos) else {
+        return ExecResult::Err(2);
+    };
+    let mut vfs_path = [0u8; dos_abi::VFS_PATH_CAPACITY];
+    let Ok((vfs_len, _)) = crate::dfs::to_vfs_path(&abs_dos[..abs_len], false, &mut vfs_path) else {
+        return ExecResult::Err(2);
+    };
+    let fd = os_syscall5(SYS_OPEN, vfs_path.as_ptr() as u32, vfs_len as u32, 0, 0, 0);
+    if fd < 0 {
+        return ExecResult::Err(2);
+    }
+    let size_i = os_syscall3(SYS_LSEEK, fd as u32, 0, 2);
+    if size_i <= 0 {
+        let _ = os_syscall3(SYS_CLOSE, fd as u32, 0, 0);
+        return ExecResult::Err(2);
+    }
+    let image_len = size_i as u32;
+    let _ = os_syscall3(SYS_LSEEK, fd as u32, 0, 0);
+
+    // Check for Linux ELF binary -> delegate to kernel `fork_exec`.
+    let mut magic = [0u8; 4];
+    let got_magic = os_syscall3(SYS_READ, fd as u32, magic.as_mut_ptr() as u32, image_len.min(4));
+    if got_magic >= 4 && magic == [0x7F, b'E', b'L', b'F'] {
+        let _ = os_syscall3(SYS_CLOSE, fd as u32, 0, 0);
+        return ExecResult::Elf;
+    }
+
+    // Map temporary buffer at DOS_BOOT_IMAGE_BASE and read the full image.
+    let map_len = (image_len.saturating_add(0xFFF)) & !0xFFF;
+    let mapped = os_syscall5(SYS_MMAP, DOS_BOOT_IMAGE_BASE, map_len, 3, u32::MAX, 0);
+    if mapped < 0 {
+        let _ = os_syscall3(SYS_CLOSE, fd as u32, 0, 0);
+        return ExecResult::Err(8);
+    }
+    let _ = os_syscall3(SYS_LSEEK, fd as u32, 0, 0);
+    let mut read_done = 0u32;
+    while read_done < image_len {
+        let rc = os_syscall3(
+            SYS_READ,
+            fd as u32,
+            DOS_BOOT_IMAGE_BASE.wrapping_add(read_done),
+            image_len - read_done,
+        );
+        if rc <= 0 {
+            break;
+        }
+        read_done += rc as u32;
+    }
+    let _ = os_syscall3(SYS_CLOSE, fd as u32, 0, 0);
+    if read_done < image_len {
+        let _ = os_syscall3(SYS_MUNMAP, DOS_BOOT_IMAGE_BASE, map_len, 0);
+        return ExecResult::Err(11);
+    }
+
+    let first_mcb = unsafe { flat_read_u16(LOWMEM_FIRST_MCB_ADDR) };
+    let is_exe = image_len >= 28
+        && unsafe { flat_read_u8(DOS_BOOT_IMAGE_BASE) } == b'M'
+        && unsafe { flat_read_u8(DOS_BOOT_IMAGE_BASE + 1) } == b'Z';
+    if is_exe {
+        if let Err(code) = prevalidate_mz(DOS_BOOT_IMAGE_BASE, image_len, first_mcb) {
+            let _ = os_syscall3(SYS_MUNMAP, DOS_BOOT_IMAGE_BASE, map_len, 0);
+            return ExecResult::Err(code);
+        }
+    }
+
+    // Snapshot parent's environment block.
+    let d = dos_data();
+    let parent_rm_psp = d.current_psp;
+    let parent_env_seg = if d.dpmi_active != 0
+        && d.dpmi_env_ldt_idx != 0
+        && d.dpmi_saved_rm_psp == parent_rm_psp
+    {
+        d.dpmi_saved_rm_env
+    } else {
+        unsafe { flat_read_u16(((parent_rm_psp as u32) << 4) + 0x2C) }
+    };
+    let mut parent_env = [0u8; 512];
+    let parent_env_len = snapshot_parent_env(parent_env_seg, &mut parent_env);
+
+    // AL=01h: Load Program Without Executing (debugger / loader API).
+    if al == 0x01 {
+        let mut mem = FlatMcbMem;
+        let (env_seg, own_env) = if req_env_seg != 0 {
+            (req_env_seg, false)
+        } else {
+            let Ok(seg) = dos_abi::mcb::alloc(&mut mem, first_mcb, parent_rm_psp, DOS_ENV_PARAS, 0) else {
+                let _ = os_syscall3(SYS_MUNMAP, DOS_BOOT_IMAGE_BASE, map_len, 0);
+                return ExecResult::Err(8);
+            };
+            fill_env((seg as u32) << 4, &parent_env[..parent_env_len], &abs_dos[..abs_len]);
+            (seg, true)
+        };
+
+        let avail = dos_abi::mcb::largest_free(&mut mem, first_mcb);
+        let loaded = if is_exe {
+            let w = |off: u32| unsafe { flat_read_u16(DOS_BOOT_IMAGE_BASE + off) };
+            let last_page = w(0x02) as u32;
+            let total_pages = w(0x04) as u32;
+            let reloc_count = w(0x06) as u32;
+            let hdr_paras = w(0x08) as u32;
+            let min_extra = w(0x0A);
+            let max_extra = w(0x0C);
+            let exe_ss = w(0x0E);
+            let exe_sp = w(0x10);
+            let exe_ip = w(0x14);
+            let exe_cs = w(0x16);
+            let reloc_off = w(0x18) as u32;
+            let file_size = if last_page == 0 {
+                total_pages.saturating_mul(512)
+            } else {
+                total_pages.saturating_sub(1).saturating_mul(512).saturating_add(last_page)
+            };
+            let hdr_size = hdr_paras.saturating_mul(16);
+            let load_size = file_size.saturating_sub(hdr_size);
+            let load_paras = load_size.div_ceil(16) as u16;
+            let floor = 0x10u16.saturating_add(load_paras).saturating_add(min_extra);
+            let ceiling = 0x10u16.saturating_add(load_paras).saturating_add(max_extra);
+            let want = avail.min(ceiling);
+            (want >= floor)
+                .then(|| dos_abi::mcb::alloc(&mut mem, first_mcb, parent_rm_psp, want, 0).ok())
+                .flatten()
+                .map(|seg| {
+                    let reloc_seg = seg.wrapping_add(0x10);
+                    let load_base = (reloc_seg as u32) << 4;
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            (DOS_BOOT_IMAGE_BASE + hdr_size) as *const u8,
+                            load_base as *mut u8,
+                            load_size as usize,
+                        );
+                    }
+                    for i in 0..reloc_count {
+                        let entry = reloc_off + i * 4;
+                        let off = w(entry) as u32;
+                        let rseg = w(entry + 2) as u32;
+                        let addr = load_base.wrapping_add((rseg << 4) + off);
+                        let v = unsafe { flat_read_u16(addr) };
+                        unsafe { flat_write_u16(addr, v.wrapping_add(reloc_seg)) };
+                    }
+                    (seg, want, reloc_seg.wrapping_add(exe_cs), exe_ip, reloc_seg.wrapping_add(exe_ss), exe_sp)
+                })
+        } else {
+            let com_paras = image_len.min(0xFF00).div_ceil(16) as u16;
+            let floor = 0x10u16.saturating_add(com_paras).max(0x20);
+            (avail >= floor)
+                .then(|| dos_abi::mcb::alloc(&mut mem, first_mcb, parent_rm_psp, avail, 0).ok())
+                .flatten()
+                .map(|seg| {
+                    let load_base = ((seg as u32) << 4) + 0x100;
+                    let copy_n = (image_len as usize).min(0xFF00);
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            DOS_BOOT_IMAGE_BASE as *const u8,
+                            load_base as *mut u8,
+                            copy_n,
+                        );
+                    }
+                    let sp = if avail >= 0x1000 { 0xFFFE } else { (avail << 4).saturating_sub(2) };
+                    unsafe { flat_write_u16(((seg as u32) << 4) + sp as u32, 0) };
+                    (seg, avail, seg, 0x0100, seg, sp)
+                })
+        };
+
+        let _ = os_syscall3(SYS_MUNMAP, DOS_BOOT_IMAGE_BASE, map_len, 0);
+
+        let Some((psp_seg, alloc_paras, init_cs, init_ip, init_ss, init_sp)) = loaded else {
+            if own_env {
+                let _ = dos_abi::mcb::free(&mut mem, first_mcb, env_seg);
+            }
+            return ExecResult::Err(8);
+        };
+
+        if own_env {
+            unsafe { flat_write_u16(((env_seg.wrapping_sub(1) as u32) << 4) + 1, psp_seg) };
+        }
+        unsafe { flat_write_u16(((psp_seg.wrapping_sub(1) as u32) << 4) + 1, psp_seg) };
+
+        init_psp(psp_seg, env_seg, parent_rm_psp, &tail[..copy_len]);
+        let psp_base = (psp_seg as u32) << 4;
+        unsafe {
+            flat_write_u16(psp_base + 0x02, psp_seg.saturating_add(alloc_paras));
+            flat_write_u32(psp_base + 0x0A, flat_read_u32(0x22 * 4));
+        }
+
+        let child_sp = init_sp.wrapping_sub(2);
+        unsafe { flat_write_u16(((init_ss as u32) << 4) + child_sp as u32, 0) };
+        guest_write_u16(caller.is_vm86, caller.use32, es, ebx.wrapping_add(0x0E), child_sp);
+        guest_write_u16(caller.is_vm86, caller.use32, es, ebx.wrapping_add(0x10), init_ss);
+        guest_write_u16(caller.is_vm86, caller.use32, es, ebx.wrapping_add(0x12), init_ip);
+        guest_write_u16(caller.is_vm86, caller.use32, es, ebx.wrapping_add(0x14), init_cs);
+
+        d.current_psp = psp_seg;
+        d.dta = psp_base + 0x80;
+        return ExecResult::Ok;
+    }
+
+    // AL=00h: Load and Execute Program in-process.
+    let depth = unsafe { EXEC_DEPTH };
+    if depth >= MAX_EXEC_DEPTH {
+        let _ = os_syscall3(SYS_MUNMAP, DOS_BOOT_IMAGE_BASE, map_len, 0);
+        return ExecResult::Err(8);
+    }
+
+    let parent_pm_mode = !caller.is_vm86;
+
+    // Save parent state into EXEC_STACK[depth].
+    let mut parent_ivt = [(0u8, 0u16, 0u16); EXEC_SAVED_IVT_VECTORS.len()];
+    for (slot, &int_num) in parent_ivt.iter_mut().zip(EXEC_SAVED_IVT_VECTORS.iter()) {
+        let off = unsafe { flat_read_u16((int_num as u32) * 4) };
+        let seg = unsafe { flat_read_u16((int_num as u32) * 4 + 2) };
+        *slot = (int_num, off, seg);
+    }
+
+    let mut parent_pm_vectors = [0u8; 256 * 8];
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            pm_vectors_addr() as *const u8,
+            parent_pm_vectors.as_mut_ptr(),
+            256 * 8,
+        );
+    }
+    let mut parent_exc_tables = [0u8; DLL_EXC_TABLES_SIZE];
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            d.exc_vectors.as_ptr(),
+            parent_exc_tables.as_mut_ptr(),
+            DLL_EXC_TABLES_SIZE,
+        );
+    }
+    let parent_locked_stack = d.locked_stack;
+    let parent_dpmi = DpmiSnapshot::capture();
+
+    let parent = DosExecParent {
+        regs: caller.regs,
+        psp: parent_rm_psp,
+        child_psp: d.exec_child_psp,
+        dta: d.dta,
+        dll_sp: caller.dll_sp,
+        bridge_sp: caller.bridge_sp,
+        pm_mode: parent_pm_mode,
+        ivt_vectors: parent_ivt,
+        pm_vectors: parent_pm_vectors,
+        psp_cache: d.psp_cache,
+        cb_table: d.cb_table,
+        exc_tables: parent_exc_tables,
+        locked_stack: parent_locked_stack,
+        dpmi: parent_dpmi,
+    };
+
+    // Load the child .COM or .EXE before tearing down kernel EXEC scope so OOM
+    // returns cleanly to the parent without disturbing parent state.
+    let loaded = if is_exe {
+        load_exe(
+            first_mcb,
+            parent_rm_psp,
+            DOS_BOOT_IMAGE_BASE,
+            image_len,
+            &parent_env[..parent_env_len],
+            &abs_dos[..abs_len],
+            &tail[..copy_len],
+        )
+    } else {
+        load_com(
+            first_mcb,
+            parent_rm_psp,
+            DOS_BOOT_IMAGE_BASE,
+            image_len,
+            &parent_env[..parent_env_len],
+            &abs_dos[..abs_len],
+            &tail[..copy_len],
+        )
+    };
+    let _ = os_syscall3(SYS_MUNMAP, DOS_BOOT_IMAGE_BASE, map_len, 0);
+
+    let Some([child_psp_u32, child_ss, child_sp, child_cs, child_ip]) = loaded else {
+        return ExecResult::Err(8);
+    };
+    let child_psp = child_psp_u32 as u16;
+
+    // Push kernel EXEC scope (captures FDs, LDT, VIF, pm_dos, cpu_pacer, window_hidden).
+    let _ = os_syscall3(SYS_MODIFY_LDT, 5, 0, 0);
+
+    // Commit parent onto EXEC_STACK and reset Ring-3 PM/DPMI state for the child.
+    unsafe {
+        (&raw mut EXEC_STACK).cast::<DosExecParent>().add(depth).write(parent);
+        EXEC_DEPTH = depth + 1;
+    }
+
+    d.psp_cache.fill(0);
+    d.cb_table.fill(0);
+    unsafe {
+        core::ptr::write_bytes(d.exc_vectors.as_mut_ptr(), 0, DLL_EXC_TABLES_SIZE);
+    }
+    d.ldt_valid.fill(0);
+    d.locked_stack = SharedLockedStack::new_with_stacks(
+        parent_locked_stack.pm_fresh_sp,
+        parent_locked_stack.rm_fresh_seg,
+        parent_locked_stack.rm_fresh_sp,
+    );
+    DpmiSnapshot::clear();
+
+    if parent_pm_mode {
+        for &int_num in EXEC_SAVED_IVT_VECTORS.iter() {
+            let off = match int_num {
+                0x13 => ROM_VM86_INT13_OFF,
+                0x20 => ROM_VM86_INT20_OFF,
+                0x21 => ROM_VM86_INT21_OFF,
+                0x25 | 0x26 => ROM_VM86_INT25_26_OFF,
+                0x28 => ROM_IRET_OFF,
+                0x29 => ROM_VM86_INT29_OFF,
+                0x2F => ROM_VM86_INT2F_OFF,
+                0x33 => ROM_BIOS_INT33_OFF,
+                0x67 => ROM_VM86_INT67_OFF,
+                _ => ROM_VEC_OFF + u16::from(int_num),
+            };
+            unsafe {
+                flat_write_u16((int_num as u32) * 4, off);
+                flat_write_u16((int_num as u32) * 4 + 2, ROM_SEG);
+            }
+        }
+    }
+
+    d.current_psp = child_psp;
+    d.dta = ((child_psp as u32) << 4) + 0x80;
+    d.exec_child_psp = child_psp;
+    d.has_exec_parent = 1;
+    d.sp = main_stack_top();
+    unsafe {
+        flat_write_u16(LOWMEM_VM86_SP_ADDR, LOWMEM_VM86_STACK_TOP as u16);
+        flat_write_u8(LOWMEM_IN_DLL_ADDR, 0);
+    }
+
+    // Transfer directly into the child VM86 program via SYS_SIGRETURN(6).
+    let ctx = user_pf_ctx_mut();
+    *ctx = Regs::empty();
+    ctx.ds = u64::from(child_psp);
+    ctx.es = u64::from(child_psp);
+    ctx.frame.cs = u64::from(child_cs);
+    ctx.frame.rip = u64::from(child_ip);
+    ctx.frame.ss = u64::from(child_ss);
+    ctx.frame.rsp = u64::from(child_sp);
+    ctx.frame.rflags = u64::from(
+        eflags::VM_FLAG | eflags::IF_FLAG | eflags::VIF_FLAG | 0x2 | (1 << eflags::IOPL_SHIFT),
+    );
+    let _ = os_syscall3(SYS_SIGRETURN, 6, 0, 0);
+    ExecResult::Ok
+}
+
+/// Terminate the current DOS program (`AH=00h`/`4Ch`/`31h`, `INT 20h`, `INT 27h`).
+/// Handles in-process `EXEC` return, `AH=55h` child PSP return, or top-level `SYS_EXIT`.
+pub(crate) fn exec_terminate(status: u16, resident_paras: Option<u16>, caller: &ExecCaller) {
+    let d = dos_data();
+    let depth = unsafe { EXEC_DEPTH };
+    if depth > 0 && d.exec_child_psp != 0 && d.exec_child_psp == d.current_psp {
+        let child_psp = d.current_psp;
+        let preserve_pm = resident_paras.is_some();
+        d.last_child_status = status;
+
+        let parent = unsafe {
+            EXEC_DEPTH = depth - 1;
+            (&raw const EXEC_STACK).cast::<DosExecParent>().add(depth - 1).read()
+        };
+        d.has_exec_parent = u8::from(depth > 1);
+        d.current_psp = parent.psp;
+        d.dta = parent.dta;
+        d.exec_child_psp = parent.child_psp;
+
+        let first_mcb = unsafe { flat_read_u16(LOWMEM_FIRST_MCB_ADDR) };
+        if let Some(keep) = resident_paras {
+            dos_abi::mcb::keep_resident(&mut FlatMcbMem, first_mcb, child_psp, keep, child_psp);
+        } else {
+            dos_abi::mcb::free_by_owner(&mut FlatMcbMem, first_mcb, child_psp);
+        }
+
+        if parent.pm_mode && !preserve_pm {
+            for &(int_num, off, seg) in parent.ivt_vectors.iter() {
+                unsafe {
+                    flat_write_u16((int_num as u32) * 4, off);
+                    flat_write_u16((int_num as u32) * 4 + 2, seg);
+                }
+            }
+        }
+
+        let child_dpmi_active = d.dpmi_active != 0;
+        let child_dpmi_owner = d.dpmi_owner;
+        let kept_child_pm = os_syscall3(SYS_MODIFY_LDT, 6, u32::from(preserve_pm), 0) > 0;
+        if kept_child_pm {
+            if parent.dpmi.active != 0 {
+                crate::extmem::release_owner(parent.dpmi.owner);
+            }
+        } else {
+            if child_dpmi_active {
+                crate::extmem::release_owner(child_dpmi_owner);
+            }
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    parent.pm_vectors.as_ptr(),
+                    pm_vectors_addr() as *mut u8,
+                    256 * 8,
+                );
+                core::ptr::copy_nonoverlapping(
+                    parent.exc_tables.as_ptr(),
+                    d.exc_vectors.as_mut_ptr(),
+                    DLL_EXC_TABLES_SIZE,
+                );
+            }
+            parent.dpmi.restore();
+            d.ldt_valid.fill(0);
+            d.psp_cache = parent.psp_cache;
+            d.cb_table = parent.cb_table;
+            d.locked_stack = parent.locked_stack;
+        }
+
+        d.sp = parent.dll_sp;
+        unsafe {
+            flat_write_u16(LOWMEM_VM86_SP_ADDR, parent.bridge_sp);
+            flat_write_u8(
+                LOWMEM_IN_DLL_ADDR,
+                u8::from(parent.bridge_sp != LOWMEM_VM86_STACK_TOP as u16),
+            );
+        }
+
+        let ctx = user_pf_ctx_mut();
+        *ctx = parent.regs;
+        let _ = os_syscall3(SYS_SIGRETURN, 6, 0, 0);
+        return;
+    }
+
+    // Check for AH=55h manually-created child PSP in VM86.
+    if caller.is_vm86 {
+        let child_seg = d.current_psp;
+        let child_base = (child_seg as u32) << 4;
+        let int20 = unsafe { flat_read_u16(child_base) };
+        let parent_psp = unsafe { flat_read_u16(child_base + 0x16) };
+        let term_addr = unsafe { flat_read_u32(child_base + 0x0A) };
+        if int20 == 0x20CD && parent_psp != child_seg && term_addr != 0 {
+            let parent_base = (parent_psp as u32) << 4;
+            let p_int20 = unsafe { flat_read_u16(parent_base) };
+            let saved_ss_sp = unsafe { flat_read_u32(parent_base + 0x2E) };
+            if p_int20 == 0x20CD && saved_ss_sp != 0 {
+                let ctrl_break = unsafe { flat_read_u32(child_base + 0x0E) };
+                let crit_err = unsafe { flat_read_u32(child_base + 0x12) };
+                unsafe {
+                    flat_write_u32(0x22 * 4, term_addr);
+                    flat_write_u32(0x23 * 4, ctrl_break);
+                    flat_write_u32(0x24 * 4, crit_err);
+                }
+                d.current_psp = parent_psp;
+                d.last_child_status = status;
+
+                let first_mcb = unsafe { flat_read_u16(LOWMEM_FIRST_MCB_ADDR) };
+                if let Some(keep) = resident_paras {
+                    if dos_abi::mcb::contains_block(&FlatMcbMem, first_mcb, child_seg) {
+                        let _ = dos_abi::mcb::resize(&mut FlatMcbMem, first_mcb, child_seg, keep.max(6));
+                    }
+                } else {
+                    dos_abi::mcb::free_by_owner(&mut FlatMcbMem, first_mcb, child_seg);
+                }
+
+                d.sp = caller.dll_sp;
+                unsafe {
+                    flat_write_u16(LOWMEM_VM86_SP_ADDR, caller.bridge_sp);
+                    flat_write_u8(
+                        LOWMEM_IN_DLL_ADDR,
+                        u8::from(caller.bridge_sp != LOWMEM_VM86_STACK_TOP as u16),
+                    );
+                }
+
+                let ss = (saved_ss_sp >> 16) as u16;
+                let sp = (saved_ss_sp as u16).wrapping_add(6);
+                let ctx = user_pf_ctx_mut();
+                *ctx = caller.regs;
+                ctx.frame.cs = u64::from((term_addr >> 16) as u16);
+                ctx.frame.rip = u64::from(term_addr as u16);
+                ctx.frame.ss = u64::from(ss);
+                ctx.frame.rsp = u64::from(sp);
+                ctx.frame.rflags = u64::from(
+                    eflags::VM_FLAG | eflags::IF_FLAG | 0x2 | (1 << eflags::IOPL_SHIFT),
+                );
+                let _ = os_syscall3(SYS_SIGRETURN, 6, 0, 0);
+                return;
+            }
+        }
+    }
+
+    let _ = os_syscall3(SYS_EXIT, u32::from(status), 0, 0);
 }

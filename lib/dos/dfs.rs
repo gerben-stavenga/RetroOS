@@ -40,7 +40,7 @@ const O_EXCL: u32 = 0o200;
 const O_TRUNC: u32 = 0o1000;
 
 /// Read a guest ASCIIZ string from `seg:off` (VM86 or PM16/PM32) into `out`.
-fn read_guest_asciiz(
+pub(crate) fn read_guest_asciiz(
     is_vm86: bool,
     use32: bool,
     seg: u16,
@@ -197,7 +197,7 @@ fn canonicalize_components(out: &mut [u8; 128], len: usize) -> usize {
 }
 
 /// Resolve a DOS input path into canonical `"X:\UPPER\PATH"` form.
-fn resolve_dos_path(dos_in: &[u8], out: &mut [u8; 128]) -> Result<usize, u16> {
+pub(crate) fn resolve_dos_path(dos_in: &[u8], out: &mut [u8; 128]) -> Result<usize, u16> {
     let (drive, rest) = if dos_in.len() >= 2 && dos_in[1] == b':' {
         (dos_in[0].to_ascii_uppercase(), &dos_in[2..])
     } else {
@@ -292,7 +292,7 @@ fn is_dos_device_name(name: &[u8]) -> bool {
 /// Convert canonical `"X:\..."` DOS path to VFS path by walking components via
 /// `SYS_STAT` (fast exact/lowercase check) + batched `SYS_GETDENTS` (including
 /// DOS 8.3 `BASE~1.EXT` tilde aliases).
-fn to_vfs_path(
+pub(crate) fn to_vfs_path(
     abs_dos: &[u8],
     allow_missing_last: bool,
     out: &mut [u8; dos_abi::VFS_PATH_CAPACITY],

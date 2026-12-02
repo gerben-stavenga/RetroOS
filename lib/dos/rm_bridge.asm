@@ -23,7 +23,7 @@ EXTRN bios_int08_:NEAR
 
 PUBLIC rm_retf16, rm_toggle_vm86, rm_raw_pm_to_rm, rm_raw_rm_to_pm
 PUBLIC rm_call_16, rm_vm86_int25_26, rm_vm86_int29, rm_vm86_dpmi_enter
-PUBLIC rm_vm86_xms, rm_vm86_int67, rm_vm86_int21, rm_vm86_int2f
+PUBLIC rm_vm86_xms, rm_vm86_int67, rm_vm86_int20, rm_vm86_int21, rm_vm86_int27, rm_vm86_int2f
 PUBLIC rm_from_dll_16, rm_cb_base, rm_cb_ret_16, rm_vm86_int10
 PUBLIC rm_boot_enter_16, rm_country_upcase, rm_vm86_int13, rm_vm86_int14, rm_vm86_int15, rm_vm86_int1a, rm_vm86_int7a, rm_vm86_ipx_far
 PUBLIC rm_ipx_esr_iret, rm_ipx_esr_retf, rm_vm86_int08
@@ -146,6 +146,12 @@ TO_DLL_16 MACRO vec
     mov word ptr ds:[17B6h], vec
     jmp rm_to_dll_16
 ENDM
+
+rm_vm86_int20:
+    TO_DLL_16 20h
+
+rm_vm86_int27:
+    TO_DLL_16 27h
 
 rm_vm86_int29:
     TO_DLL_16 29h
@@ -293,6 +299,10 @@ rm_cb_base:
 ; SP = DPMI_TOGGLE_STACK_TOP, BP = LowMem offset of updated 50-byte RmCallStruct.
 rm_cb_ret_16:
     call rm_toggle_vm86
+    cmp word ptr ds:[17B0h], 1A00h
+    jne short cbr_keep_indll
+    mov byte ptr ds:[177Ch], 0
+cbr_keep_indll:
     mov ss, word ptr ds:[bp + 30h]
     mov sp, word ptr ds:[bp + 2Eh]
     push word ptr ds:[bp + 20h]      ; updated RM FLAGS

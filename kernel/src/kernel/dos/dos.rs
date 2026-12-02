@@ -1,7 +1,7 @@
 //! DOS interrupt dispatch and suspended-call continuations.
 
 #[path = "dos/files.rs"]
-mod files;
+pub(super) mod files;
 #[path = "dos/console.rs"]
 mod console;
 #[path = "dos/exec.rs"]
@@ -20,9 +20,9 @@ use crate::kernel::dos::machine::{
 pub(crate) use self::lowmem::{
     ControlSlot, ROM_BASE, ROM_CTRL_COUNT, ROM_CTRL_OFF,
     ROM_SEG, ROM_VEC_COUNT, ROM_VEC_OFF, dos_dll_data_addr, dos_dll_header,
-    publish_dfs_to_dll, read_all_pm_vectors, read_pm_vector,
-    reset_pm_vectors_mem, set_dpmi_client_use32, sync_dfs_from_dll, vbe_window_ptr,
-    vector_slot_off, write_all_pm_vectors,
+    publish_dfs_to_dll, read_pm_vector,
+    reset_pm_vectors_mem, sync_dfs_from_dll, vbe_window_ptr,
+    vector_slot_off,
 };
 pub(super) use self::lowmem::{
     EXC_STACK_SLOT, EXC_STACK_TOP, Psp, VBE_MODE_LIST_CAPACITY,
@@ -32,13 +32,13 @@ pub(super) use self::lowmem::{
 };
 pub(super) use self::console::dos_putchar;
 use self::console::log_dos_byte;
-use self::exec::{exec_program, exec_replace, exec_return, fork_exec, int_2eh, return_to_psp_parent, terminate_resident};
+use self::exec::{exec_elf_fallback, exec_replace, fork_exec, int_2eh};
 use self::lowmem::publish_locale_to_dll;
 
-/// Minimal kernel fallback for the few INT 21h services that still require
-/// kernel process control (`00h`/`31h`/`4Bh`/`4Ch`) or VGA codepage font
-/// installation (`6602h`). Everything else is handled in Ring 3 by
-/// `DOS.DLL` + `BIOS.ROM`.
+/// Minimal kernel fallback for the two INT 21h services that require kernel
+/// capabilities: cross-thread ELF `fork_exec` (`4Bh` when `DOS.DLL` sees
+/// `\x7fELF`) and VGA codepage font installation (`6602h`). Everything else
+/// runs in Ring 3 inside `DOS.DLL` + `BIOS.ROM`.
 fn int_21h<A: crate::Core>(
     machine: &mut A,
     bios_display: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
@@ -47,27 +47,9 @@ fn int_21h<A: crate::Core>(
     regs: &mut Regs,
 ) -> thread::KernelAction {
     sync_dfs_from_dll(machine, &mut dos.dfs);
-    let dll_psp = machine.read::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)));
-    if dll_psp != 0 { dos.current_psp = dll_psp; }
     let ah = (regs.rax >> 8) as u8;
     let err: Option<u16> = match ah {
-        0x00 | 0x4C => {
-            let status = if ah == 0 { 0 } else { regs.rax as u8 };
-            let active_child = machine.read::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, exec_child_psp)));
-            if dos.exec_parent.is_some() && active_child != 0 && active_child == dos.current_psp
-                && let Some(parent) = dos.exec_parent.take()
-            {
-                dos.last_child_exit_status = u16::from(status);
-                machine.write::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, last_child_status)), dos.last_child_exit_status);
-                return exec_return(machine, kt, dos, regs, parent, /*preserve_pm_env=*/false);
-            }
-            if return_to_psp_parent(machine, dos, regs, u16::from(status), None) {
-                return thread::KernelAction::Done;
-            }
-            return thread::KernelAction::Exit(i32::from(status));
-        }
-        0x31 => return terminate_resident(machine, kt, dos, regs, regs.rdx as u16),
-        0x4B => return exec_program(machine, kt, dos, regs),
+        0x4B => return exec_elf_fallback(machine, kt, dos, regs),
         0x66 if regs.rax as u8 == 0x02 => {
             let id = regs.rbx as u16;
             match lib::codepage::codepage(id) {
@@ -105,31 +87,8 @@ fn dispatch_kernel_syscall<A: crate::Core>(
     regs: &mut Regs,
     vector: u8,
 ) -> thread::KernelAction {
-    let dll_psp = machine.read::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)));
-    if dll_psp != 0 { dos.current_psp = dll_psp; }
     match vector {
-        0x20 => {
-            let active_child = machine.read::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, exec_child_psp)));
-            if dos.exec_parent.is_some() && active_child != 0 && active_child == dos.current_psp
-                && let Some(parent) = dos.exec_parent.take()
-            {
-                dos.last_child_exit_status = 0x0000;
-                machine.write::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, last_child_status)), 0x0000);
-                return exec_return(machine, kt, dos, regs, parent, /*preserve_pm_env=*/false);
-            }
-            if return_to_psp_parent(machine, dos, regs, 0, None) {
-                thread::KernelAction::Done
-            } else {
-                thread::KernelAction::Exit(0)
-            }
-        }
         0x21 => int_21h(machine, bios_display, kt, dos, regs),
-        // DOS 1.x TSR entry: DX is the byte offset of the first byte after
-        // the resident image, measured from the PSP segment.
-        0x27 => {
-            let keep = (regs.rdx as u16).div_ceil(16).max(0x10);
-            terminate_resident(machine, kt, dos, regs, keep)
-        }
         0x2E => int_2eh(machine, kt, dos, regs),
         _ => thread::KernelAction::Done,
     }
@@ -148,45 +107,13 @@ pub(super) fn rm_vector_dispatch<A: crate::Core>(machine: &mut A, bios_display: 
     let vector = ip.wrapping_sub(ROM_VEC_OFF + 1) as u8;
 
     match vector {
-        0x13 | 0x20 | 0x21 | 0x27 | 0x2E => {
-            // DOS keeps the interrupted register frame in the current PSP.
-            // A manually loaded child created with AH=55h returns through
-            // its parent's saved frame when it terminates.
-            if vector == 0x21 && regs.mode() == crate::UserMode::VM86 {
-                let dll_psp = machine.read::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)));
-                if dll_psp != 0 { dos.current_psp = dll_psp; }
-                let psp_addr = Psp::base(dos.current_psp);
-                if machine.read::<[u8; 2]>(psp_addr as u64) == [0xCD, 0x20] {
-                    let saved = (u32::from(vm86_ss(regs)) << 16) | u32::from(vm86_sp(regs));
-                    machine.write::<u32>((psp_addr + core::mem::offset_of!(Psp, _ss_sp)) as u64, saved);
-                }
-            }
-            // Restore caller FLAGS into regs so handlers may mutate them
-            // (CF/ZF returns); then write back so normal IRET-style pop
-            // restores the handler's result to the caller.
+        0x13 | 0x21 | 0x2E => {
             let caller_flags = read_u16(machine, vm86_ss(regs) as u32, (vm86_sp(regs) as u32).wrapping_add(4));
             machine::set_vm86_flags(regs, caller_flags as u32);
             let action = dispatch_kernel_syscall(machine, bios_display, kt, dos, regs, vector);
-            // Exit replaces thread state outright — skip the iret-frame
-            // pop entirely. Anything else (Done, ForkExec, Yield, Switch)
-            // leaves the issuing thread alive and needs regs.CS:EIP
-            // popped to the user's post-INT instruction; otherwise the
-            // saved cpu_state retains the kernel stub address and the
-            // thread re-traps on its next slice.
             if matches!(action, thread::KernelAction::Exit(_)) {
                 return action;
             }
-            if regs.mode() != crate::UserMode::VM86
-                && regs.code_seg() == arch_abi::USER_CS
-                && regs.ip32() == dos_abi::DOS_DLL_BASE + dos_abi::DLL_BOOT_ENTRY_OFF
-            {
-                return action;
-            }
-            // Flag-writeback only when we're still in VM86. AH=4C with a
-            // PM parent flips mode to PM mid-dispatch via exec_return; in
-            // that case regs.SS:SP is the parent's PM stack and the flag
-            // writeback would scribble garbage. finish_dos_call below
-            // takes the PM branch and merges flags through pop_iret_frame.
             if regs.mode() == crate::UserMode::VM86 {
                 let ss = vm86_ss(regs) as u32;
                 let off = (vm86_sp(regs) as u32).wrapping_add(4);
@@ -261,17 +188,9 @@ pub(super) fn rm_ctrl_dispatch<A: crate::Core>(
 /// sees `regs.mode() == PM` and resolves DS:DX through the LDT base.
 /// On exit `finish_dos_call` does the mode-aware iret-frame pop.
 pub(super) fn pmdos_int21_handler<A: crate::Core>(machine: &mut A, bios_display: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>, kt: &mut thread::KernelThread<A>, dos: &mut thread::DosState<A>, regs: &mut Regs) -> thread::KernelAction {
-    let dll_psp = machine.read::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)));
-    if dll_psp != 0 { dos.current_psp = dll_psp; }
     let action = int_21h(machine, bios_display, kt, dos, regs);
 
     if !matches!(action, thread::KernelAction::Done) { return action; }
-    if regs.mode() != crate::UserMode::VM86
-        && regs.code_seg() == arch_abi::USER_CS
-        && regs.ip32() == dos_abi::DOS_DLL_BASE + dos_abi::DLL_BOOT_ENTRY_OFF
-    {
-        return action;
-    }
     finish_dos_call(machine, dos, regs);
     thread::KernelAction::Done
 }
@@ -390,9 +309,7 @@ pub(super) fn rm_native_syscall<A: crate::Core>(machine: &mut A, kt: &mut thread
         // launch helper, rather than an independently selectable console.
         // In-process EXEC inside DN must keep DN's outer window selectable.
         0x0C => {
-            let dll_psp = machine.read::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)));
-            if dll_psp != 0 { dos.current_psp = dll_psp; }
-            if dos.exec_parent.is_none() { dos.launcher_psp = dos.current_psp; }
+            if dos.exec_scopes.is_empty() { kt.window_hidden = true; }
             regs.rax &= !0xFFFF;
             regs.clear_flag32(eflags::CF_FLAG);
             thread::KernelAction::Done
@@ -601,10 +518,11 @@ pub(super) fn init_win16_psp<A: crate::Core>(machine: &mut A, psp: u16) {
 /// guest-visible handle metadata before servicing a call, including handles
 /// opened or closed through KERNEL32 since the previous DOS entry.
 pub(super) fn sync_win16_handles<A: crate::Core>(
-    machine: &mut A, kt: &thread::KernelThread<A>, dos: &thread::DosState<A>,
+    machine: &mut A, kt: &thread::KernelThread<A>, _dos: &thread::DosState<A>,
 ) {
-    let count = usize::from(lowmem::Psp::max_files(machine, dos.current_psp)).min(thread::MAX_DOS_FDS);
-    let address = lowmem::Psp::jft_addr(machine, dos.current_psp);
+    let psp = machine.read::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)));
+    let count = usize::from(lowmem::Psp::max_files(machine, psp)).min(thread::MAX_DOS_FDS);
+    let address = lowmem::Psp::jft_addr(machine, psp);
     let mut entries = [0xff; thread::MAX_DOS_FDS];
     for (i, fd) in kt.fds.iter().enumerate().take(count) {
         if !fd.is_none() { entries[i] = i as u8; }

@@ -536,7 +536,6 @@ impl<A: crate::Core> Personality<A> {
                 // probe and expects the completion back-to-back; a 1 ms
                 // floor loses it — 35e3b27, regressed once by a full
                 // early-out here).
-                dos.sync_current_psp(machine);
                 crate::kernel::dos::audio_service(
                     machine, dos, now_ns, dt_ns, audio_pushed);
             }
@@ -727,6 +726,9 @@ pub struct KernelThread<A: crate::Core> {
     /// path the way Linux's `exec_path` does). Set from the launch path's
     /// basename at fork-exec; empty until then. NUL-padded.
     pub comm: [u8; 16],
+    /// True while this thread is acting only as a non-interactive launch helper
+    /// (hidden from the F12 window picker until it launches a child).
+    pub window_hidden: bool,
 }
 
 /// Thread control block = kernel state + OS personality
@@ -768,9 +770,7 @@ impl<A: crate::Core> Thread<A> {
     }
 
     pub fn has_primary_window(&self) -> bool {
-        !matches!(&self.personality, Personality::Dos(dos)
-            if dos.launcher_psp != 0
-                && dos.current_psp == dos.launcher_psp)
+        !self.kernel.window_hidden
     }
 }
 
@@ -818,6 +818,7 @@ impl<A: crate::Core> KernelThread<A> {
             fds: empty_fds(),
             cloexec: FdSet::empty(),
             comm: [0; 16],
+            window_hidden: false,
         }
     }
 

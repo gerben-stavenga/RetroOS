@@ -36,6 +36,55 @@ pub(crate) fn alloc_dpmi_owner() -> (u32, u32) {
     }
     (next, start)
 }
+
+/// Release all extended-memory blocks and physical mappings owned by `owner`.
+pub(crate) fn release_owner(owner: u32) {
+    let base = dos_data().extmem.as_mut_ptr() as u32;
+    let mut n = (unsafe { flat_read_u32(base + 8) } as usize).min(EXTMEM_MAX_BLOCKS);
+    let mut i = 0usize;
+    while i < n {
+        let slot = base + 16 + (i as u32) * 12;
+        let blk_owner = unsafe { flat_read_u32(slot + 8) };
+        if blk_owner == owner {
+            let blk_base = unsafe { flat_read_u32(slot) };
+            let blk_size = unsafe { flat_read_u32(slot + 4) };
+            if blk_size > 0 {
+                let _ = os_syscall3(SYS_MUNMAP, blk_base, blk_size, 0);
+            }
+            n -= 1;
+            if i < n {
+                let last = base + 16 + (n as u32) * 12;
+                unsafe {
+                    flat_write_u32(slot, flat_read_u32(last));
+                    flat_write_u32(slot + 4, flat_read_u32(last + 4));
+                    flat_write_u32(slot + 8, flat_read_u32(last + 8));
+                }
+            }
+            let last = base + 16 + (n as u32) * 12;
+            unsafe {
+                flat_write_u32(last, 0);
+                flat_write_u32(last + 4, 0);
+                flat_write_u32(last + 8, 0);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    unsafe { flat_write_u32(base + 8, n as u32) };
+
+    let phys_base = dos_data().phys_map.as_mut_ptr() as u32;
+    for idx in 0..MAX_PHYS_MAPPINGS {
+        let slot = phys_base + (idx as u32) * 20;
+        let pc = unsafe { flat_read_u32(slot + 12) };
+        if pc != 0 && unsafe { flat_read_u32(slot + 16) } == owner {
+            let vb = unsafe { flat_read_u32(slot + 8) };
+            let _ = os_syscall3(SYS_MUNMAP, vb, pc.saturating_mul(PAGE), 0);
+            for w in 0..5u32 {
+                unsafe { flat_write_u32(slot + w * 4, 0) };
+            }
+        }
+    }
+}
 const HOST_RESERVE: usize = 1024 * 1024 / PAGE as usize;
 const CLIENT_PAGES: usize = 32 * 1024 * 1024 / PAGE as usize;
 const MAX_DPMI_BLOCKS: usize = 256;

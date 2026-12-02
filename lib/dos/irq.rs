@@ -87,6 +87,16 @@ pub(crate) fn exc_ctx_addr() -> u32 {
     (&raw const EXC_CTX_DATA) as u32
 }
 
+#[inline(always)]
+pub(crate) fn main_stack_top() -> u32 {
+    (&raw const MAIN_STACK).cast::<u8>().wrapping_add(32768) as u32
+}
+
+#[inline(always)]
+pub(crate) fn user_pf_ctx_mut() -> &'static mut Regs {
+    unsafe { &mut *(&raw mut USER_PF_CTX_DATA) }
+}
+
 use crate::{
     flat_read_u8, flat_read_u16, flat_read_u32, flat_write_u8, flat_write_u16, flat_write_u32,
     ldt_read_sel, os_syscall5,
