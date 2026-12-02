@@ -103,16 +103,21 @@ impl compact_fmt::Format for BiosError {
 /// but must never become runnable process state.
 pub(crate) struct FirmwareCheckpoint(Vec<u8>);
 
-/// Software VGA state owned by the core INT 10h/video-BIOS driver.
+/// Software VGA state owned by a DOS process (and borrowed by scanout while
+/// foreground). Each process owns its own refcounted `SharedPages` for registers
+/// and VRAM; switching processes never copies VRAM.
 pub struct EmulatedVga {
     /// Stable device storage borrowed by the installed planar handler.
     pub(crate) planar: vga::registers::RegisterFile,
-    /// Registers plus a suspended VRAM snapshot. Empty `planes` means this
-    /// device occupies the shared live store; capacity is retained for saving.
+    /// Per-process refcounted shared VRAM backing (`VGA_USER_VRAM_BASE` / `SVGA_LFB_BASE`).
+    pub(crate) vram: Option<crate::kernel::memory::SharedPages>,
+    /// Per-process refcounted 4 KiB shared register page (`VGA_USER_REGS_BASE`).
+    pub(crate) regs_page: Option<crate::kernel::memory::SharedPages>,
+    /// Registers plus optional pre-materialization VRAM snapshot.
     pub state: vga::VgaState,
     /// Size of the active shared framebuffer mapping.
     pub svga_pages: usize,
-    /// Suspended SVGA framebuffer. Empty while this device owns LiveVram.
+    /// Pre-materialization SVGA framebuffer snapshot.
     pub(crate) svga_vram: Vec<u8>,
 }
 
@@ -210,7 +215,19 @@ impl EmulatedVga {
             Some(legacy) => legacy.registers.share(),
             None => { let registers = vga::registers::RegisterFile::default(); registers.enabled.set(0); registers },
         };
-        Self { state, planar, svga_pages, svga_vram: Vec::new() }
+        Self { state, planar, vram: None, regs_page: None, svga_pages, svga_vram: Vec::new() }
+    }
+
+    pub(crate) fn vram_memory(&self) -> Option<vga::memory::Memory<'_>> {
+        self.vram.as_ref().map(|v| v.memory())
+    }
+
+    pub(crate) fn vram_planes(&self) -> Option<vga::memory::Memory<'_>> {
+        self.vram.as_ref().map(|v| v.memory().range(0, 4 * 0x10000))
+    }
+
+    pub(crate) fn shared_memory(&self) -> Option<vga::memory::SharedMemory> {
+        self.vram.as_ref().map(|v| v.shared_memory())
     }
 
     pub(crate) fn set_state(&mut self, mut state: vga::VgaState) {
@@ -223,7 +240,22 @@ impl EmulatedVga {
 
     pub(crate) fn clone_for_fork(&self) -> Self {
         let mut child = Self::from_state(self.state.clone(), self.svga_pages);
-        child.svga_vram = self.svga_vram.clone();
+        if let Some(live) = self.vram_memory() {
+            if let Some(legacy) = child.state.legacy_mut() {
+                if legacy.planes.is_empty() {
+                    live.range(0, 4 * 0x10000).append_to(&mut legacy.planes);
+                }
+                if legacy.svga.active.get() != 0 {
+                    let bytes = (legacy.svga.framebuffer_bytes.get() as usize).min(live.len());
+                    live.range(0, bytes).append_to(&mut child.svga_vram);
+                }
+            } else if let Some(svga) = child.state.svga() {
+                let bytes = (svga.config.framebuffer_bytes as usize).min(live.len());
+                live.range(0, bytes).append_to(&mut child.svga_vram);
+            }
+        } else {
+            child.svga_vram = self.svga_vram.clone();
+        }
         child
     }
 }

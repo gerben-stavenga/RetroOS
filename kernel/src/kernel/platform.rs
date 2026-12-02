@@ -809,27 +809,62 @@ impl PhysicalView {
     }
 }
 
-/// Resident RAM shared with guest mappings. The backing stays allocated for
-/// the boot session, so views and guest mappings can outlive a VGA mode change.
-pub(crate) struct ResidentSharedPages(&'static [core::sync::atomic::AtomicU8]);
+struct SharedPagesInner {
+    base: core::ptr::NonNull<u8>,
+    pages: usize,
+}
 
-impl ResidentSharedPages {
+unsafe impl Send for SharedPagesInner {}
+unsafe impl Sync for SharedPagesInner {}
+
+impl Drop for SharedPagesInner {
+    fn drop(&mut self) {
+        // Safety: all guest address spaces that mapped these pages are destroyed
+        // before the owning EmulatedVga drops, and Scanout holds its own Arc clone.
+        unsafe { super::phys_mm::free_shared_pages(self.base, self.pages); }
+    }
+}
+
+impl AsRef<[core::sync::atomic::AtomicU8]> for SharedPagesInner {
+    fn as_ref(&self) -> &[core::sync::atomic::AtomicU8] {
+        let bytes = self.pages * crate::PAGE_SIZE;
+        unsafe { core::slice::from_raw_parts(self.base.as_ptr().cast(), bytes) }
+    }
+}
+
+/// Reference-counted shared RAM owned by a process (e.g. VGA registers + VRAM)
+/// and borrowed by the scanout service while foreground. Freed cleanly via
+/// `phys_mm::free_shared_pages` once both the process and scanout drop it.
+#[derive(Clone)]
+pub(crate) struct SharedPages(alloc::sync::Arc<SharedPagesInner>);
+
+impl SharedPages {
     pub(crate) fn allocate(pages: usize) -> Self {
         let base = super::phys_mm::alloc_shared_pages(pages);
-        let bytes = pages.checked_mul(crate::PAGE_SIZE).unwrap();
-        // This allocation is never freed. Kernel accesses use byte atomics
-        // because the active guest and scanout worker can share the backing.
-        Self(unsafe { core::slice::from_raw_parts(base.as_ptr().cast(), bytes) })
+        Self(alloc::sync::Arc::new(SharedPagesInner { base, pages }))
     }
 
-    pub(crate) fn bytes(&self) -> &'static [core::sync::atomic::AtomicU8] { self.0 }
+    pub(crate) fn bytes(&self) -> &[core::sync::atomic::AtomicU8] {
+        self.0.as_ref().as_ref()
+    }
+
+    pub(crate) fn memory(&self) -> ::vga::memory::Memory<'_> {
+        ::vga::memory::Memory::from_bytes(self.bytes())
+    }
+
+    pub(crate) fn shared_memory(&self) -> ::vga::memory::SharedMemory {
+        ::vga::memory::SharedMemory::new(self.0.clone())
+    }
+
+    pub(crate) fn register_file(&self) -> ::vga::registers::RegisterFile {
+        ::vga::registers::RegisterFile::from_mapped(self.0.clone())
+    }
 
     pub(crate) fn map(
         &self, machine: &mut impl Core, page: usize, pages: usize, accessible: bool,
     ) {
-        assert!(pages <= self.0.len() / crate::PAGE_SIZE);
-        let base = core::ptr::NonNull::from(&self.0[0]).cast();
-        // The allocation outlives all guest aliases.
+        assert!(pages <= self.0.pages);
+        let base = self.0.base;
         unsafe {
             if accessible {
                 map_shared_pages(machine, page, base, pages);

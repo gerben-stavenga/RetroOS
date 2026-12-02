@@ -81,11 +81,12 @@ fn mode_name(mode: vga::VgaMode) -> &'static str {
 /// line-compare that select the visible window. `None` means the current
 /// register state does not describe a renderable mode.
 fn scanout<'a, A: crate::Core>(
-    state: &'a VgaState, machine: &'a A, _regs: &Regs,
+    dev: &'a crate::kernel::bios_display::EmulatedVga, machine: &'a A, _regs: &Regs,
     svga_start: usize, autonomous: bool,
 ) -> Option<::vga::Frame<'a>>
 {
-    let live = super::machine::vga::live_memory();
+    let live = dev.vram_memory()?;
+    let state = &dev.state;
     if let Some(svga) = state.svga() {
         let end = svga_start.checked_add(svga.visible_frame_bytes())?;
         if end > live.len() { return None; }
@@ -284,7 +285,7 @@ pub(super) fn snapshot_retained_surface<A: crate::Core>(
     let (vga, output) = (&mut pc.vga, &mut pc.scanout);
     let DosVideo::Vga(dev) = vga else { return };
     let svga_start = dev.state.svga().map_or(0, |svga| svga.display_byte_offset());
-    let Some(frame) = scanout(&dev.state, machine, regs, svga_start, false) else { return };
+    let Some(frame) = scanout(dev, machine, regs, svga_start, false) else { return };
     let format = output.format();
     let _ = crate::kernel::display::render_frame(output, format, &frame);
 }
@@ -374,8 +375,9 @@ pub fn display_tick<A: crate::Core>(
     if display.is_headless() { return; }
     if display.resident_video() {
         let owner = presentation.as_ref().map(|(_, endpoint)| *endpoint);
-        if display.bind_vga(vga, super::machine::vga::live_memory(),
-            super::machine::vga::scanout_epoch(), owner) {
+        if let Some(shared) = dev.shared_memory()
+            && display.bind_vga(vga, shared, super::machine::vga::scanout_epoch(), owner)
+        {
             if let Some(mode) = vga.current_mode() {
                 let (w, h) = ::vga::dimensions(mode);
                 if let Some((desktop, endpoint)) = presentation.as_mut() {
@@ -415,7 +417,7 @@ pub fn display_tick<A: crate::Core>(
                 // The source aperture, registers and DAC are captured once for
                 // the whole shadow; no palette generation can split the image.
                 let Some(frame) =
-                    scanout(vga, machine, regs, svga_start, false)
+                    scanout(dev, machine, regs, svga_start, false)
                 else {
                     return;
                 };

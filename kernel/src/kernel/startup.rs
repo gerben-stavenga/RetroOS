@@ -453,7 +453,7 @@ fn select_display<A: crate::Core>(
         .vga_capability()
         .and_then(|native| native.bios_discover_vbe(machine, bios_workspace));
     crate::kernel::platform::set_vbe_mode(vbe_mode);
-    crate::kernel::dos::reserve_live_vram(bios_workspace.curated_modes());
+    // Each DOS process owns its own refcounted VGA SharedPages on demand.
     crate::kernel::platform::set_voodoo_vbe_mode(
         bios_workspace.curated_modes(),
         !display.is_headless(),

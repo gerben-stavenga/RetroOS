@@ -31,8 +31,8 @@ pub fn install<A: crate::Core>(machine: &mut A, video: &crate::kernel::bios_disp
     );
     let state = video
         .emulated()
-        .map(|vga| &vga.planar)
-        .filter(|_| super::machine::vga::live_planes().is_some());
+        .filter(|vga| vga.vram.is_some())
+        .map(|vga| &vga.planar);
     // Display handoffs may keep the same device. They do not reinstall it.
     match (&*INSTALLED.borrow(), state) {
         (Installed::Planar(old), Some(new)) if old.same_device(new) => return,

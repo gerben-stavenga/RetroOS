@@ -531,9 +531,9 @@ pub(in crate::kernel::dos) fn int10<A: crate::Core>(
                     machine, bios_display, ax & 0xFF);
             } else if let Some(display) = dos.pc.vga.emulated_mut() {
                 machine::vga::set_emulated_mode(machine, display, mode, clear);
-                if let Some(state) = display.state.legacy_mut() {
-                    machine::vga::port_write(machine, state, 0x3D8, mode_ctl);
-                    machine::vga::port_write(machine, state, 0x3D9, palette);
+                if display.state.legacy().is_some() {
+                    machine::vga::port_write(machine, display, 0x3D8, mode_ctl);
+                    machine::vga::port_write(machine, display, 0x3D9, palette);
                 }
                 if clear {
                     machine::vga::bios_clear_framebuffer(machine, &mut dos.pc.vga, mode);

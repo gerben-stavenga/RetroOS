@@ -265,10 +265,10 @@ impl Display {
     /// Bind a device lifetime and backing store. Register writes are already
     /// visible to the consumer; there is no per-write configuration to publish.
     pub(crate) fn bind_vga(&mut self, device: &vga::VgaState,
-        memory: vga::memory::Memory<'static>, epoch: u32, owner: Option<gui::EndpointId>) -> bool {
+        memory: vga::memory::SharedMemory, epoch: u32, owner: Option<gui::EndpointId>) -> bool {
         let Some(service) = self.video_service() else { return false };
         if let Some(mut video) = service.try_lock() {
-            if video.device.as_ref().is_none_or(|old| !old.same_device(device))
+            if video.device.as_ref().is_none_or(|old| !old.same_device(device, &memory))
                 || video.device_epoch != epoch || video.owner != owner
                 || (owner.is_none() && video.scene.is_some())
             {

@@ -166,7 +166,6 @@ pub(super) fn pop_iret_frame<A: crate::Core>(
 pub use machine::vsb::SbDevice;
 pub use machine::vga::physical_vga_present;
 pub(crate) use machine::vga::release_fullscreen;
-pub(crate) use machine::vga::reserve_live_vram;
 pub(crate) use machine::vga::{scanout_epoch};
 use crate::kernel::bios_display::{DosVideo, EmulatedVga};
 /// FS-layout policy: DOS C: → this VFS subtree. Set once at boot from
@@ -684,9 +683,8 @@ pub fn try_vga_fault<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
     let limit = if regs.mode() == crate::UserMode::VM86 { 65535 }
         else if cs & 4 != 0 { dpmi::seg_limit(&dos.ldt[..], cs) }
         else { u32::MAX };
-    let Some(dev) = dos.pc.vga.emulated_mut() else { return false };
-    let Some(state) = dev.state.legacy_mut() else { return false };
-    machine::mmio::planar_fault(machine, regs, state, &segments, limit, def32, addr)
+    let Some(dev) = dos.pc.vga.emulated() else { return false };
+    machine::mmio::planar_fault(machine, regs, dev, &segments, limit, def32, addr)
 }
 
 fn trapped_planar_aperture<A: crate::Core>(dos: &thread::DosState<A>) -> (u32, u32) {

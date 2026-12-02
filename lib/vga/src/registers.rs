@@ -6,6 +6,7 @@ pub use planar::{Byte, Bytes, Word, Dword, Registers};
 enum Backing {
     Owned(Arc<Registers>),
     Shared(&'static Registers),
+    Mapped(Arc<dyn AsRef<[AtomicU8]> + Send + Sync>),
 }
 
 /// Cloning a saved process creates an independent device. Scanout explicitly
@@ -19,7 +20,11 @@ impl Clone for RegisterFile {
 }
 impl RegisterFile {
     pub fn from_static(regs: &'static Registers) -> Self { Self(Backing::Shared(regs)) }
-    pub fn is_shared(&self) -> bool { matches!(self.0, Backing::Shared(_)) }
+    pub fn from_mapped(backing: Arc<dyn AsRef<[AtomicU8]> + Send + Sync>) -> Self {
+        let _ = Registers::from_page(backing.as_ref().as_ref());
+        Self(Backing::Mapped(backing))
+    }
+    pub fn is_shared(&self) -> bool { matches!(self.0, Backing::Shared(_) | Backing::Mapped(_)) }
 
     fn allocate(source: Option<&Registers>) -> Self {
         let mut allocation = Arc::<Registers>::new_uninit();
@@ -87,6 +92,7 @@ impl RegisterFile {
         match &self.0 {
             Backing::Owned(arc) => Self(Backing::Owned(arc.clone())),
             Backing::Shared(regs) => Self(Backing::Shared(regs)),
+            Backing::Mapped(arc) => Self(Backing::Mapped(arc.clone())),
         }
     }
     pub fn same_device(&self, other: &Self) -> bool {
@@ -99,6 +105,7 @@ impl core::ops::Deref for RegisterFile {
         match &self.0 {
             Backing::Owned(arc) => arc,
             Backing::Shared(regs) => regs,
+            Backing::Mapped(arc) => Registers::from_page(arc.as_ref().as_ref()),
         }
     }
 }

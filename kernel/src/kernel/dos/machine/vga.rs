@@ -8,7 +8,7 @@
 #![forbid(unsafe_code)]
 
 use crate::Regs;
-use crate::kernel::memory::ResidentSharedPages;
+use crate::kernel::memory::SharedPages;
 use ::vga::memory::Memory;
 use crate::kernel::dos::bios::{bda_field, Bda, BdaVideo};
 use super::*;
@@ -28,43 +28,61 @@ pub fn physical_vga_present() -> bool {
     crate::kernel::platform::get().vga_passthrough
 }
 
-impl EmulatedVga {
-    fn save_vram(&mut self, live: Memory<'_>) {
-        match &mut self.state {
-            VgaState::Legacy(state) if state.planes.is_empty() => {
-                live.range(0, PLANES_LEN).append_to(&mut state.planes);
-                if state.svga.active.get() != 0 && self.svga_vram.is_empty() {
-                    let bytes = (state.svga.framebuffer_bytes.get() as usize).min(live.len());
-                    live.range(0, bytes).append_to(&mut self.svga_vram);
-                }
-                if state.registers.is_shared() {
-                    let owned = state.registers.clone();
-                    self.planar = owned.share();
-                    state.registers = owned;
-                }
-            }
-            VgaState::Vbe(svga) if self.svga_vram.is_empty() => {
-                let bytes = svga.config.framebuffer_bytes as usize;
-                live.range(0, bytes).append_to(&mut self.svga_vram);
-            }
-            _ => {}
+fn default_vram_pages() -> usize {
+    #[cfg(test)]
+    {
+        PLANES_LEN >> 12
+    }
+    #[cfg(not(test))]
+    {
+        let min_pages = PLANES_LEN >> 12;
+        let max_pages = SVGA_LFB_MAX_BYTES >> 12;
+        // Reserve full 16 MiB VBE VRAM when physical memory allows; fall back to
+        // 256 KiB legacy planes in small environments.
+        if crate::kernel::phys_mm::free_page_count() >= max_pages * 2 {
+            max_pages
+        } else {
+            min_pages
         }
     }
+}
 
-    #[cfg(test)]
-    fn restore_vram(&mut self, live: Memory<'_>) {
-        match &mut self.state {
-            VgaState::Legacy(state) if !state.planes.is_empty() => {
-                live.range(0, PLANES_LEN).copy_from(&state.planes);
-                state.planes.clear();
+impl EmulatedVga {
+    fn ensure_regs_page(&mut self) -> &SharedPages {
+        if self.regs_page.is_none() {
+            let page = SharedPages::allocate(1);
+            let live_regs = ::vga::registers::Registers::from_page(page.bytes());
+            if let Some(state) = self.state.legacy_mut() {
+                live_regs.copy_from(&state.registers);
+                let shared = page.register_file();
+                self.planar = shared.share();
+                state.registers = shared;
+            } else {
+                live_regs.enabled.set(0);
+                self.planar = page.register_file();
             }
-            VgaState::Vbe(svga) if !self.svga_vram.is_empty() => {
-                let bytes = svga.config.framebuffer_bytes as usize;
-                live.range(0, bytes).copy_from(&self.svga_vram[..bytes]);
-                self.svga_vram.clear();
-            }
-            _ => {}
+            self.regs_page = Some(page);
         }
+        self.regs_page.as_ref().unwrap()
+    }
+
+    fn ensure_vram(&mut self, required_pages: usize) -> &SharedPages {
+        let need = required_pages.max(PLANES_LEN >> 12);
+        let needs_alloc = self.vram.as_ref().is_none_or(|v| (v.bytes().len() >> 12) < need);
+        if needs_alloc {
+            let alloc_pages = need.max(default_vram_pages());
+            let new_vram = SharedPages::allocate(alloc_pages);
+            if let Some(old) = self.vram.as_ref() {
+                let copy_len = old.bytes().len().min(new_vram.bytes().len());
+                let old_mem = old.memory();
+                let new_mem = new_vram.memory();
+                for i in 0..copy_len {
+                    new_mem.put(i, old_mem.get(i).unwrap());
+                }
+            }
+            self.vram = Some(new_vram);
+        }
+        self.vram.as_ref().unwrap()
     }
 
     /// The single native-to-emulated transition. Legacy VGA state is captured
@@ -81,9 +99,10 @@ impl EmulatedVga {
         let current = bios.vbe_state().cloned();
         if let Some(active) = current {
             let mode = active.mode;
-            let pages = capture_native_vbe(
+            let (pages, vram) = capture_native_vbe(
                 machine, bios, native.cap_mut(), mode, active.svga.clone());
             let mut emulated = Self::from_state(VgaState::Vbe(alloc::boxed::Box::new(active.svga)), pages);
+            emulated.vram = Some(vram);
             materialize_emulated_aperture(&mut emulated, machine);
             return emulated;
         }
@@ -134,8 +153,10 @@ impl EmulatedVga {
             VgaState::Vbe(svga) => {
                 let svga = (**svga).clone();
                 native.bios_set_mode_request(machine, &mut *bios, svga.mode_value());
-                if let Some(mode) = bios.vbe_state().map(|state| state.mode) {
-                    restore_native_vbe(machine, bios, &mut native, mode, svga.clone());
+                if let Some(mode) = bios.vbe_state().map(|state| state.mode)
+                    && let Some(vram) = self.vram.as_ref()
+                {
+                    restore_native_vbe(machine, bios, &mut native, mode, svga.clone(), vram.memory());
                 }
                 discard_emulated_svga(machine, &mut self);
                 if let Some(mode) = bios.vbe_state().map(|state| state.mode) {
@@ -143,8 +164,10 @@ impl EmulatedVga {
                 }
             }
             VgaState::Legacy(state) => {
-                if state.planes.is_empty() {
-                    live_memory().range(0, PLANES_LEN).append_to(&mut state.planes);
+                if state.planes.is_empty()
+                    && let Some(vram) = self.vram.as_ref()
+                {
+                    vram.memory().range(0, PLANES_LEN).append_to(&mut state.planes);
                 }
                 // A register restore alone cannot leave an active VBE mode:
                 // the adapter's SVGA scanout engine may remain enabled and
@@ -257,34 +280,25 @@ impl DosVideo {
 
     pub fn clone_detached_for_child(&mut self) -> Option<Self> {
         let Self::Vga(vga) = self else { return None };
-        vga.save_vram(live_memory());
-        let child = vga.clone_for_fork();
-        // Fork took a snapshot, but the parent still owns live VRAM until the
-        // actual execution handoff. Keep its allocation, not a stale image.
-        if let Some(state) = vga.state.legacy_mut() { state.planes.clear(); }
-        vga.svga_vram.clear();
-        Some(Self::Vga(child))
+        Some(Self::Vga(vga.clone_for_fork()))
     }
 
     pub fn capture_address_space_vram(&mut self) {
-        if let Some(vga) = self.emulated_mut() {
-            vga.save_vram(live_memory());
-        }
+        // Each process owns its own refcounted SharedPages; no copy needed on suspend.
     }
 
     pub fn resume_vram<A: crate::Core>(&mut self, machine: &mut A) {
         if let Some(vga) = self.emulated_mut() {
-            materialize_emulated_aperture(vga, machine);
+            if vga.vram.is_none() || vga.regs_page.is_none() {
+                materialize_emulated_aperture(vga, machine);
+            } else {
+                rebind_scanout();
+            }
         }
     }
 
     pub fn release_for_parent_replace(&mut self) -> Self {
-        self.map(|mut returned| {
-            if let Some(vga) = returned.emulated_mut() {
-                vga.save_vram(live_memory());
-            }
-            (Self::Vga(EmulatedVga::initial_mode3()), returned)
-        })
+        self.map(|returned| (Self::Vga(EmulatedVga::initial_mode3()), returned))
     }
 
     pub(in crate::kernel::dos) fn acquire_parent_replace<A: crate::Core>(
@@ -439,70 +453,61 @@ pub fn is_standard_text(device: &DosVideo) -> bool {
 }
 
 /// Present the emulated planes to the guest at A0000/B8000 — map the window
-/// and fill it from suspended state, or mark it trapped when writes must
-/// go through the planar ALU. Needs an address space, so it is not the card's.
+/// and fill it from any pre-materialization snapshot, or mark it trapped when
+/// writes must go through the planar ALU. Needs an address space, so it is not
+/// the card's.
 fn materialize_emulated_aperture<A: crate::Core>(dev: &mut EmulatedVga, machine: &mut A) {
     rebind_scanout();
-    match &mut dev.state {
-        VgaState::Legacy(state) => {
-            let live_vram = initialize_live_vram(PLANES_LEN >> 12);
-            live_vram.map(machine, VGA_VRAM_BASE >> 12, PLANES_LEN >> 12, true);
-            let svga_pages = live_vram.bytes().len() >> 12;
-            live_vram.map(machine, SVGA_LFB_BASE >> 12, svga_pages, true);
-            let reg_page = initialize_live_planar_regs();
+    install_dos_clock_page(machine);
+    match &dev.state {
+        VgaState::Legacy(_) => {
+            let vram = dev.ensure_vram(PLANES_LEN >> 12).clone();
+            vram.map(machine, VGA_VRAM_BASE >> 12, PLANES_LEN >> 12, true);
+            let svga_pages = vram.bytes().len() >> 12;
+            vram.map(machine, SVGA_LFB_BASE >> 12, svga_pages, true);
+            let reg_page = dev.ensure_regs_page().clone();
             reg_page.map(machine, (dos_abi::VGA_USER_REGS_BASE as usize) >> 12, 1, true);
-            install_dos_clock_page(machine);
-            let live_regs = ::vga::registers::Registers::from_page(reg_page.bytes());
-            if !state.registers.is_shared() {
-                live_regs.copy_from(&state.registers);
-                let shared = ::vga::registers::RegisterFile::from_static(live_regs);
-                dev.planar = shared.share();
-                state.registers = shared;
+            if let VgaState::Legacy(state) = &mut dev.state {
+                if !state.planes.is_empty() {
+                    assert_eq!(state.planes.len(), PLANES_LEN);
+                    vram.memory().range(0, PLANES_LEN).copy_from(&state.planes);
+                    state.planes.clear();
+                }
+                if !dev.svga_vram.is_empty() {
+                    let bytes = dev.svga_vram.len().min(vram.bytes().len());
+                    vram.memory().range(0, bytes).copy_from(&dev.svga_vram[..bytes]);
+                    dev.svga_vram.clear();
+                }
+                if state.svga.active.get() != 0 {
+                    let bank = usize::from(state.svga.bank.get());
+                    crate::kernel::memory::alias(
+                        machine,
+                        (SVGA_LFB_BASE >> 12) + bank * WINDOW_PAGES,
+                        A0000 >> 12,
+                        WINDOW_PAGES,
+                    );
+                } else {
+                    install_aperture(machine, &vram, state.cpu_aperture());
+                }
+                state.registers.refresh_trap_mode();
             }
-            // An empty image means this device already resides in LiveVram.
-            // `initialize_active_address_space` and the subsequent resume hook
-            // may both bind it; rebinding must not erase the resident planes.
-            if !state.planes.is_empty() {
-                assert_eq!(state.planes.len(), PLANES_LEN);
-                live_memory().range(0, PLANES_LEN).copy_from(&state.planes);
-                state.planes.clear();
-            }
-            if !dev.svga_vram.is_empty() {
-                let bytes = dev.svga_vram.len().min(live_memory().len());
-                live_memory().range(0, bytes).copy_from(&dev.svga_vram[..bytes]);
-                dev.svga_vram.clear();
-            }
-            if state.svga.active.get() != 0 {
-                let bank = usize::from(state.svga.bank.get());
-                crate::kernel::memory::alias(
-                    machine,
-                    (SVGA_LFB_BASE >> 12) + bank * WINDOW_PAGES,
-                    A0000 >> 12,
-                    WINDOW_PAGES,
-                );
-            } else {
-                install_aperture(machine, state.cpu_aperture());
-            }
-            state.registers.refresh_trap_mode();
         }
         VgaState::Vbe(svga) => {
-            let reg_page = initialize_live_planar_regs();
-            reg_page.map(machine, (dos_abi::VGA_USER_REGS_BASE as usize) >> 12, 1, true);
-            install_dos_clock_page(machine);
-            let live_regs = ::vga::registers::Registers::from_page(reg_page.bytes());
-            live_regs.enabled.set(0);
-            dev.planar = ::vga::registers::RegisterFile::from_static(live_regs);
             let pages = (svga.config.framebuffer_bytes as usize).div_ceil(crate::PAGE_SIZE);
-            initialize_live_vram(pages).map(machine, SVGA_LFB_BASE >> 12, pages, true);
+            let bank = usize::from(svga.bank().map_or(0, |b| b));
+            let reg_page = dev.ensure_regs_page().clone();
+            reg_page.map(machine, (dos_abi::VGA_USER_REGS_BASE as usize) >> 12, 1, true);
+            let vram = dev.ensure_vram(pages).clone();
+            vram.map(machine, SVGA_LFB_BASE >> 12, pages, true);
             dev.svga_pages = pages;
             if !dev.svga_vram.is_empty() {
-                let bytes = svga.config.framebuffer_bytes as usize;
-                live_memory().range(0, bytes).copy_from(&dev.svga_vram[..bytes]);
+                let bytes = dev.svga_vram.len().min(vram.bytes().len());
+                vram.memory().range(0, bytes).copy_from(&dev.svga_vram[..bytes]);
                 dev.svga_vram.clear();
             }
-            crate::kernel::memory::alias(machine,
-                (SVGA_LFB_BASE >> 12)
-                    + usize::from(svga.bank().map_or(0, |bank| bank)) * WINDOW_PAGES,
+            crate::kernel::memory::alias(
+                machine,
+                (SVGA_LFB_BASE >> 12) + bank * WINDOW_PAGES,
                 A0000 >> 12,
                 WINDOW_PAGES,
             );
@@ -510,32 +515,8 @@ fn materialize_emulated_aperture<A: crate::Core>(dev: &mut EmulatedVga, machine:
     }
 }
 
-// ============================================================================
-// Emulated VGA planar VRAM (trap-backed A0000)
-// ============================================================================
-//
-// Planar/Mode-X graphics route a single CPU store to A0000 through the VGA's
-// plane logic into 1-4 of the 4 planes — the result is not what lands in
-// linear RAM, so it must be modelled at write time. A0000 is mapped as an MMIO
-// trap window while planar modes are active; the #PF path decodes guest CPU
-// accesses and kernel-side transfers use `copy_to_guest`. On the chain↔unchain
-// hop the chained (mode-13h linear) content is synced into/out of the planes
-// (chain4 split/merge). Interp and metal use the same trap marker contract.
-
-
-/// The shared live VGA store. `VgaState::layout()` maps logical
-/// `(plane, offset)` to its byte. Suspended owners retain a private snapshot;
-/// the running owner, guest aperture and renderer use the kernel store.
 pub(in crate::kernel::dos) const PLANES_LEN: usize = 4 * 0x10000;
 const A0000: usize = 0xA0000;
-
-// Boot reserves the resident store before any DOS address space is started.
-static LIVE_VRAM: spin::Once<ResidentSharedPages> = spin::Once::new();
-static LIVE_PLANAR_REGS: spin::Once<ResidentSharedPages> = spin::Once::new();
-
-fn initialize_live_planar_regs() -> &'static ResidentSharedPages {
-    LIVE_PLANAR_REGS.call_once(|| ResidentSharedPages::allocate(1))
-}
 
 fn install_dos_clock_page<A: crate::Core>(machine: &mut A) {
     let page = (dos_abi::DOS_CLOCK_PAGE_BASE as usize) >> 12;
@@ -544,25 +525,6 @@ fn install_dos_clock_page<A: crate::Core>(machine: &mut A) {
     machine.write::<u64>(u64::from(dos_abi::DOS_CLOCK_PAGE_BASE), epoch);
     machine.write::<u64>(u64::from(dos_abi::DOS_CLOCK_PAGE_BASE + 8), mult);
     crate::kernel::memory::protect(machine, page, 1, false, true);
-}
-
-/// Commit the largest framebuffer this machine's DOS VBE boundary can expose
-/// before XMS/EMS/DPMI report free memory. A native BIOS supplies its exact
-/// curated capacity; the firmware-independent VBE uses RetroOS's own aperture.
-pub(crate) fn reserve_live_vram(
-    native_modes: Option<&[crate::kernel::platform::VbeMode]>,
-) {
-    let bytes = native_modes.map_or(SVGA_LFB_MAX_BYTES, |modes| {
-        modes.iter().map(|mode| mode.framebuffer_bytes as usize)
-            .max().unwrap_or(PLANES_LEN)
-    });
-    initialize_live_vram(bytes.max(PLANES_LEN).div_ceil(crate::PAGE_SIZE));
-}
-
-fn initialize_live_vram(required_pages: usize) -> &'static ResidentSharedPages {
-    let pages = LIVE_VRAM.call_once(|| ResidentSharedPages::allocate(required_pages));
-    assert!(required_pages <= pages.bytes().len() / crate::PAGE_SIZE);
-    pages
 }
 
 static MEMORY_EPOCH: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
@@ -577,14 +539,6 @@ fn rebind_scanout() {
 /// aperture maps or intercepts accesses separately, according to VGA mode.
 const VGA_VRAM_BASE: usize = 0xBFF0_0000;
 
-pub(in crate::kernel::dos) fn live_planes() -> Option<Memory<'static>> {
-    LIVE_VRAM.get().map(|pages| Memory::from_bytes(&pages.bytes()[..PLANES_LEN]))
-}
-
-pub(crate) fn live_memory() -> Memory<'static> {
-    Memory::from_bytes(LIVE_VRAM.get().expect("VRAM used before initialization").bytes())
-}
-
 fn aperture_range(aperture: ::vga::CpuAperture) -> Option<::vga::ApertureRange> {
     match aperture {
         ::vga::CpuAperture::Direct { range, .. }
@@ -593,16 +547,23 @@ fn aperture_range(aperture: ::vga::CpuAperture) -> Option<::vga::ApertureRange> 
     }
 }
 
-fn install_aperture<A: crate::Core>(machine: &mut A, aperture: ::vga::CpuAperture) {
+fn install_aperture<A: crate::Core>(
+    machine: &mut A,
+    vram: &SharedPages,
+    aperture: ::vga::CpuAperture,
+) {
     match aperture {
         ::vga::CpuAperture::None => {}
         ::vga::CpuAperture::Direct { range, pages } => {
-            LIVE_VRAM.get().expect("VGA aperture without plane storage").map(
-                machine, usize::from(range.start_page),
-                usize::from(pages.min(range.end_page - range.start_page)), true,
+            vram.map(
+                machine,
+                usize::from(range.start_page),
+                usize::from(pages.min(range.end_page - range.start_page)),
+                true,
             );
         }
-        ::vga::CpuAperture::Trapped { range } => crate::kernel::memory::map_physical(machine,
+        ::vga::CpuAperture::Trapped { range } => crate::kernel::memory::map_physical(
+            machine,
             usize::from(range.start_page),
             usize::from(range.end_page - range.start_page),
             0,
@@ -611,51 +572,59 @@ fn install_aperture<A: crate::Core>(machine: &mut A, aperture: ::vga::CpuApertur
     }
 }
 
-fn apply_aperture_write<A: crate::Core>(machine: &mut A, write: ::vga::PortWrite) {
+fn apply_aperture_write<A: crate::Core>(
+    machine: &mut A,
+    vram: &SharedPages,
+    write: ::vga::PortWrite,
+) {
     if write.old_aperture == write.new_aperture {
         return;
     }
     if aperture_range(write.old_aperture) == aperture_range(write.new_aperture) {
-        // Mode X changes its map mask many times per frame. The window is
-        // already device-owned: replace the existing PTEs in place. Allocating
-        // and zeroing fresh RAM for every register write dominated level loads.
-        if let (::vga::CpuAperture::Direct { range, pages: old_pages, .. },
-                ::vga::CpuAperture::Direct { pages: new_pages, .. }) =
-            (write.old_aperture, write.new_aperture) && old_pages > new_pages {
-            crate::kernel::memory::map_physical(machine,
+        if let (
+            ::vga::CpuAperture::Direct { range, pages: old_pages, .. },
+            ::vga::CpuAperture::Direct { pages: new_pages, .. },
+        ) = (write.old_aperture, write.new_aperture)
+            && old_pages > new_pages
+        {
+            crate::kernel::memory::map_physical(
+                machine,
                 usize::from(range.start_page + new_pages),
-                usize::from(old_pages - new_pages), 0, arch_abi::MAP_MMIO,
+                usize::from(old_pages - new_pages),
+                0,
+                arch_abi::MAP_MMIO,
             );
         }
-        install_aperture(machine, write.new_aperture);
+        install_aperture(machine, vram, write.new_aperture);
         return;
     }
-    // When the decoded window moves, release the pages outside the new window
-    // before installing its device view.
     if let Some(old) = aperture_range(write.old_aperture) {
-        crate::kernel::memory::fresh(machine,
+        crate::kernel::memory::fresh(
+            machine,
             usize::from(old.start_page),
             usize::from(old.end_page - old.start_page),
         );
     }
-    install_aperture(machine, write.new_aperture);
+    install_aperture(machine, vram, write.new_aperture);
 }
 
 /// One complete VGA port operation: `lib/vga` updates registers and VRAM
 /// representation together; the kernel merely applies its returned mapping.
 pub fn port_write<A: crate::Core>(
     machine: &mut A,
-    state: &mut LegacyVgaState,
+    dev: &mut EmulatedVga,
     port: u16,
     value: u8,
 ) {
+    let vram = dev.ensure_vram(PLANES_LEN >> 12).clone();
+    let Some(state) = dev.state.legacy_mut() else { return };
     let write = state.port_write(port, value);
     profile_port_write(state, port, value);
     if let Some(transition) = write.vram_transition {
         rebind_scanout();
-        live_memory().range(0, PLANES_LEN).transition(transition);
+        vram.memory().range(0, PLANES_LEN).transition(transition);
     }
-    apply_aperture_write(machine, write);
+    apply_aperture_write(machine, &vram, write);
     state.registers.refresh_trap_mode();
 }
 
@@ -684,8 +653,9 @@ pub fn bios_load_font(
     glyph_h: usize,
 ) {
     let Some(dev) = device.emulated_mut() else { return };
+    let vram = dev.ensure_vram(PLANES_LEN >> 12).clone();
     let Some(vga) = dev.state.legacy_mut() else { return };
-    live_memory().range(0, PLANES_LEN).load_font(
+    vram.memory().range(0, PLANES_LEN).load_font(
         vga.layout(),
         map,
         first,
@@ -766,16 +736,17 @@ fn capture_native_vbe<A: crate::Core>(
     display: &mut crate::kernel::platform::VgaCap,
     mode: crate::kernel::platform::VbeMode,
     svga: ::vga::SvgaState,
-) -> usize {
+) -> (usize, SharedPages) {
     let bytes = mode.framebuffer_bytes as usize;
     let pages = svga_shadow_pages(bytes);
-    initialize_live_vram(pages).map(machine, SVGA_LFB_BASE >> 12, pages, true);
+    let vram = SharedPages::allocate(pages.max(PLANES_LEN >> 12));
+    vram.map(machine, SVGA_LFB_BASE >> 12, pages, true);
 
     let mut scratch = alloc::vec![0; crate::PAGE_SIZE];
     if matches!(svga.access, ::vga::SvgaAccess::Linear) && mode.physical_base != 0 {
-        crate::kernel::drivers::vga_hw::transfer_linear_vbe(display, mode, live_memory(), &mut scratch, false);
+        crate::kernel::drivers::vga_hw::transfer_linear_vbe(display, mode, vram.memory(), &mut scratch, false);
     } else if let Some(current_bank) = svga.bank() {
-        copy_banked_from_card(machine, bios, display, mode, current_bank, &mut scratch);
+        copy_banked_from_card(machine, bios, display, mode, current_bank, vram.memory(), &mut scratch);
     }
 
     crate::kernel::memory::alias(machine,
@@ -785,7 +756,7 @@ fn capture_native_vbe<A: crate::Core>(
     );
     crate::compact_println!("VBE: detached guest mode {:#x} {}x{}x{} into shadow",
         mode.number, mode.width, mode.height, mode.bits_per_pixel);
-    pages
+    (pages, vram)
 }
 
 fn restore_native_vbe<A: crate::Core>(
@@ -794,6 +765,7 @@ fn restore_native_vbe<A: crate::Core>(
     display: &mut crate::kernel::platform::VgaCap,
     mode: crate::kernel::platform::VbeMode,
     svga: ::vga::SvgaState,
+    live: Memory<'_>,
 ) {
     let (display_start, logical_pitch) = (svga.start(), svga.logical_pitch.get());
     let banked = matches!(svga.access, ::vga::SvgaAccess::Banked { .. });
@@ -807,14 +779,11 @@ fn restore_native_vbe<A: crate::Core>(
     }
     let mut scratch = alloc::vec![0; crate::PAGE_SIZE];
     if !banked && mode.physical_base != 0 {
-        crate::kernel::drivers::vga_hw::transfer_linear_vbe(display, mode, live_memory(), &mut scratch, true);
+        crate::kernel::drivers::vga_hw::transfer_linear_vbe(display, mode, live, &mut scratch, true);
     } else if let ::vga::SvgaAccess::Banked { bank } = svga.access {
         copy_banked_to_card(
-            machine, bios, display, mode, bank, &mut scratch,
+            machine, bios, display, mode, bank, live, &mut scratch,
         );
-        // The bulk copier restores this physical bank through its private
-        // low-level helper. Commit the same value to the authoritative VBE
-        // shadow through the public operation as well.
         let _ = display.guest_bios_window(machine, bios, Some(bank));
     }
     if matches!(mode.format, crate::kernel::display::FormatSpec::Indexed8)
@@ -854,6 +823,7 @@ fn copy_banked_from_card<A: crate::Core>(
     display: &mut crate::kernel::platform::VgaCap,
     mode: crate::kernel::platform::VbeMode,
     current_bank: u16,
+    live: Memory<'_>,
     scratch: &mut [u8],
 ) {
     let granularity = usize::from(mode.window_granularity_kb).max(1) * 1024;
@@ -861,7 +831,6 @@ fn copy_banked_from_card<A: crate::Core>(
     let Some(card) = crate::kernel::drivers::vga_hw::banked_framebuffer(
         display, mode.window_segment, window_bytes,
     ) else { return };
-    let live = live_memory();
     let bytes = mode.framebuffer_bytes as usize;
     for offset in (0..bytes).step_by(window_bytes) {
         let bank = (offset / granularity) as u16;
@@ -882,6 +851,7 @@ fn copy_banked_to_card<A: crate::Core>(
     display: &mut crate::kernel::platform::VgaCap,
     mode: crate::kernel::platform::VbeMode,
     current_bank: u16,
+    live: Memory<'_>,
     scratch: &mut [u8],
 ) {
     let granularity = usize::from(mode.window_granularity_kb).max(1) * 1024;
@@ -889,7 +859,6 @@ fn copy_banked_to_card<A: crate::Core>(
     let Some(card) = crate::kernel::drivers::vga_hw::banked_framebuffer(
         display, mode.window_segment, window_bytes,
     ) else { return };
-    let live = live_memory();
     let bytes = mode.framebuffer_bytes as usize;
     for offset in (0..bytes).step_by(window_bytes) {
         let bank = (offset / granularity) as u16;
@@ -983,9 +952,10 @@ pub fn svga_set_curated_mode<A: crate::Core>(
     let Some(dev) = pc.vga.emulated_mut() else { return };
     svga_leave(machine, dev);
     let pages = (mode.framebuffer_bytes as usize).div_ceil(crate::PAGE_SIZE);
-    initialize_live_vram(pages).map(machine, SVGA_LFB_BASE >> 12, pages, true);
+    let vram = dev.ensure_vram(pages).clone();
+    vram.map(machine, SVGA_LFB_BASE >> 12, pages, true);
     if request & 0x8000 == 0 {
-        live_memory().range(0, mode.framebuffer_bytes as usize).fill(0);
+        vram.memory().range(0, mode.framebuffer_bytes as usize).fill(0);
     }
     let access = if request & 0x4000 != 0 {
         ::vga::SvgaAccess::Linear
@@ -1065,8 +1035,9 @@ pub fn set_emulated_mode<A: crate::Core>(
 ) {
     rebind_scanout();
     svga_leave(machine, dev);
+    let vram = dev.ensure_vram(PLANES_LEN >> 12).clone();
     let Some(vga) = dev.state.legacy_mut() else { return };
-    let planes = live_memory().range(0, PLANES_LEN);
+    let planes = vram.memory().range(0, PLANES_LEN);
     let old_layout = vga.layout();
     // Program the full canonical register file, exactly as a real BIOS does
     // from its video parameter table. This is what keeps classification
@@ -1151,23 +1122,14 @@ pub fn set_emulated_mode<A: crate::Core>(
             16,
         );
     }
-    install_aperture(machine, vga.cpu_aperture());
+    install_aperture(machine, &vram, vga.cpu_aperture());
     vga.registers.refresh_trap_mode();
 }
 
 /// Trapped planar VRAM write: run the Graphics Controller write-mode logic for a
 /// CPU store of `byte` at A0000 offset `off`, fanning it into the 4 planes
-/// in the page-backed planes. Used when a linear alias can't model the access —
-/// write mode 1 (Mode X latched copy), write modes 2/3, or a multi-plane EGA
-/// write. Latches must have been loaded by a prior `vram_read`.
+/// in the page-backed planes.
 pub fn vram_write<A: crate::GuestBytes>(machine: &mut A, vga: &mut LegacyVgaState, off: u32, byte: u8) {
-    if let Some(planes) = live_planes() {
-        vram_write_live(planes, vga, off, byte);
-        return;
-    }
-
-    // Unit-test/early-construction fallback before the DOS VGA singleton has
-    // installed its permanent kernel mapping.
     let (off, map_mask) = vga.cpu_write_address(off as usize);
     let layout = vga.layout();
     let cur = core::array::from_fn(|p| {
@@ -1186,20 +1148,17 @@ pub fn vram_write<A: crate::GuestBytes>(machine: &mut A, vga: &mut LegacyVgaStat
 #[inline(always)]
 pub(in crate::kernel::dos) fn vram_write_live(planes: ::vga::memory::Memory<'_>, vga: &mut LegacyVgaState, off: u32, byte: u8) {
     vga.registers.write(planes.planar(), off as usize, byte);
-
 }
 
 /// Copy bytes into guest memory, routing any VGA aperture overlap through
-/// the device's atomic write path (including directly mapped text/chain-4). DOS services can legally transfer
-/// file/device data straight into video memory; on a real VGA those CPU stores
-/// still honour map mask/write-mode/latches, while the emulated path has the aperture
-/// unmapped so raw `machine.copy_to` would fault in the kernel.
+/// the device's atomic write path (including directly mapped text/chain-4).
 pub fn copy_to_guest<A: crate::GuestBytes>(machine: &mut A, vga: &mut DosVideo, addr: usize, src: &[u8]) {
-    let Some(vga) = vga.emulated_mut() else {
+    let Some(dev) = vga.emulated_mut() else {
         machine.copy_to(addr as u64, src);
         return;
     };
-    let Some(vga) = vga.state.legacy_mut() else {
+    let vram = dev.vram.clone();
+    let Some(vga) = dev.state.legacy_mut() else {
         machine.copy_to(addr as u64, src);
         return;
     };
@@ -1231,7 +1190,8 @@ pub fn copy_to_guest<A: crate::GuestBytes>(machine: &mut A, vga: &mut DosVideo, 
             break;
         }
         let n = (window_end - cur).min(src.len() - pos);
-        if let Some(planes) = live_planes() {
+        if let Some(ref vram) = vram {
+            let planes = vram.memory().range(0, PLANES_LEN);
             for (i, &byte) in src[pos..pos + n].iter().enumerate() {
                 vram_write_live(planes, vga, (cur + i - window_base) as u32, byte);
             }
@@ -1247,18 +1207,10 @@ pub fn copy_to_guest<A: crate::GuestBytes>(machine: &mut A, vga: &mut DosVideo, 
 /// Trapped planar VRAM read: load the 4 latches from the planes at A0000 offset
 /// `off` and return the byte the CPU sees (read map select, or color compare).
 pub fn vram_read<A: crate::GuestBytes>(machine: &mut A, vga: &mut LegacyVgaState, off: u32) -> u8 {
-    if let Some(planes) = live_planes() {
-        return vram_read_live(planes, vga, off);
-    }
     let (off, read_plane) = vga.cpu_read_address(off as usize);
     let layout = vga.layout();
     let cur = core::array::from_fn(|p| machine.read::<u8>((VGA_VRAM_BASE + layout.index(p, off)) as u64));
     finish_read(vga, read_plane, cur)
-}
-
-pub(in crate::kernel::dos) fn vram_read_live(planes: ::vga::memory::Memory<'_>, vga: &mut LegacyVgaState, off: u32) -> u8 {
-    vga.registers.read(planes.planar(), off as usize)
-
 }
 
 fn finish_read(vga: &mut LegacyVgaState, read_plane: usize, cur: [u8; 4]) -> u8 {
@@ -1417,12 +1369,11 @@ pub fn bios_draw_glyph<A: crate::GuestBytes>(
         // pixel from the 4-bit colour, in page-backed VRAM (what the renderer
         // scans out). Stride follows the CRTC Offset like `classify_mode`.
         0x0D..=0x12 => {
-            // Native planar drawing must go through the adapter's GC/latches;
-            // this software plane store exists only for the emulated card.
             let Some(dev) = device.emulated_mut() else { return false };
+            let vram = dev.vram.clone();
             let Some(vga) = dev.state.legacy_mut() else { return false };
             let layout = vga.layout();
-            let planes = live_planes();
+            let planes = vram.as_ref().map(|v| v.memory().range(0, PLANES_LEN));
             let width: u32 = if mode == 0x0D { 320 } else { 640 };
             let rb = if vga.crtc.get(0x13) != 0 { vga.crtc.get(0x13) as u32 * 2 } else { width / 8 };
             for gy in 0..cell_h {
@@ -1521,43 +1472,27 @@ mod bios_memory_tests {
 
     #[test]
     fn shared_vram_owner_switch_and_fork_preserve_independent_images() {
-        let bytes: Vec<_> = (0..PLANES_LEN).map(|_| core::sync::atomic::AtomicU8::new(0)).collect();
-        let live = ::vga::memory::Memory::from_bytes(&bytes);
         let mut parent = EmulatedVga::initial_mode3();
-        parent.restore_vram(live);
+        let parent_vram = parent.ensure_vram(PLANES_LEN >> 12).clone();
         let expected: Vec<_> = (0..PLANES_LEN).map(|i| (i * 37 + i / 256) as u8).collect();
-        live.copy_from(&expected);
-        let snapshot = || {
-            let mut image = Vec::new();
-            live.append_to(&mut image);
-            image
-        };
-        // A kernel re-entry/resume of the same owner must not restore stale
-        // saved pixels over guest writes.
-        parent.restore_vram(live);
-        assert_eq!(snapshot(), expected);
-        parent.save_vram(live);
-        let allocation = parent.state.legacy().map(|state| state.planes.as_ptr());
+        parent_vram.memory().range(0, PLANES_LEN).copy_from(&expected);
+
         let mut child = parent.clone_for_fork();
         assert_eq!(child.state.legacy().map(|state| state.planes.len()), Some(PLANES_LEN));
-        child.restore_vram(live);
-        assert_eq!(snapshot(), expected);
-        live.fill(0xC7);
-        // Repeated suspend cannot capture the next owner's screen.
-        parent.save_vram(live);
-        child.save_vram(live);
-        parent.restore_vram(live);
-        assert_eq!(snapshot(), expected);
-        assert_eq!(parent.state.legacy().map(|state| state.planes.as_ptr()), allocation);
-        parent.save_vram(live);
-        child.restore_vram(live);
-        assert!(snapshot().iter().all(|&b| b == 0xC7));
-        // DOS return transfers the child's image, not the saved parent's.
-        child.save_vram(live);
-        parent = child;
-        live.fill(0);
-        parent.restore_vram(live);
-        assert!(snapshot().iter().all(|&b| b == 0xC7));
+        let child_vram = child.ensure_vram(PLANES_LEN >> 12).clone();
+        if let Some(state) = child.state.legacy_mut() {
+            child_vram.memory().range(0, PLANES_LEN).copy_from(&state.planes);
+            state.planes.clear();
+        }
+        // Mutating child VRAM does not affect parent's independent SharedPages.
+        child_vram.memory().range(0, PLANES_LEN).fill(0xC7);
+        let mut parent_snap = Vec::new();
+        parent_vram.memory().range(0, PLANES_LEN).append_to(&mut parent_snap);
+        assert_eq!(parent_snap, expected);
+
+        let mut child_snap = Vec::new();
+        child_vram.memory().range(0, PLANES_LEN).append_to(&mut child_snap);
+        assert!(child_snap.iter().all(|&b| b == 0xC7));
     }
 
     struct Memory {

@@ -693,24 +693,24 @@ pub fn emulate_outb<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, _regs: 
         // index, which hardware can't read back), or the emulated register
         // file when no card is present (it has its own per-thread flip-flop).
         0x3C0 => {
-            use crate::kernel::bios_display::LegacyVgaIo;
-            match pc.vga.legacy_vga_io() {
-                LegacyVgaIo::Emulated(state) => vga::port_write(machine, state, port, val),
-                LegacyVgaIo::Native => {
-                    // The flip-flop and index are write-only in the silicon,
-                    // so the card's own driver tracks them.
-                    crate::kernel::drivers::vga_hw::track_ac_write(val);
-                    machine.outb(port, val);
+            if let Some(dev) = pc.vga.emulated_mut() {
+                match &mut dev.state {
+                    ::vga::VgaState::Legacy(_) => vga::port_write(machine, dev, port, val),
+                    ::vga::VgaState::Vbe(state) => state.port_write(port, val),
                 }
-                LegacyVgaIo::Vbe(state) => state.port_write(port, val),
+            } else {
+                crate::kernel::drivers::vga_hw::track_ac_write(val);
+                machine.outb(port, val);
             }
         }
         0x3C1..=0x3DF => {
-            use crate::kernel::bios_display::LegacyVgaIo;
-            match pc.vga.legacy_vga_io() {
-                LegacyVgaIo::Emulated(state) => vga::port_write(machine, state, port, val),
-                LegacyVgaIo::Native => machine.outb(port, val),
-                LegacyVgaIo::Vbe(state) => state.port_write(port, val),
+            if let Some(dev) = pc.vga.emulated_mut() {
+                match &mut dev.state {
+                    ::vga::VgaState::Legacy(_) => vga::port_write(machine, dev, port, val),
+                    ::vga::VgaState::Vbe(state) => state.port_write(port, val),
+                }
+            } else {
+                machine.outb(port, val);
             }
         }
         // Chipset VBE ports remain private to firmware backends.

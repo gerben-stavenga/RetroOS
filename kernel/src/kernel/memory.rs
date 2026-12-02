@@ -100,7 +100,7 @@ pub(crate) fn map_cached_private<A: Core>(machine: &mut A, vpage: usize, frame: 
         Attributes::default().with_executable(executable))])
 }
 
-pub(crate) use super::platform::ResidentSharedPages;
+pub(crate) use super::platform::SharedPages;
 
 /// Map a platform-owned physical view or an intercepted guest aperture.
 pub(crate) fn map_physical<A: Core>(machine: &mut A, vpage: usize, count: usize, physical: u64, flags: u64) {

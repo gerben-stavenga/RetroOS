@@ -1,7 +1,7 @@
 //! One scanout consumer, driven synchronously on CPU entry or asynchronously
 //! by a media core. Only the consumer owns latches and the partial image.
 use alloc::vec::Vec;
-use crate::{beam::{Phase, Sequencer, Timing}, memory::Memory, Frame, LegacyVgaState,
+use crate::{beam::{Phase, Sequencer, Timing}, memory::{Memory, SharedMemory}, Frame, LegacyVgaState,
     Pal, PixelFormat, VgaMode, VgaState, SvgaState, dimensions, render_row_packed, PACKED_ROW_PADDING};
 
 // Scanout observes address/panning latches and row fetches. Horizontal blank
@@ -40,7 +40,7 @@ impl Device {
 pub struct Scanout {
     device: Device,
     beam: Sequencer,
-    memory: Memory<'static>,
+    memory: SharedMemory,
     back: Vec<u8>,
     mode: Option<VgaMode>,
     pal: Pal,
@@ -52,19 +52,20 @@ pub struct Scanout {
     last_ns: u64,
 }
 impl Scanout {
-    pub fn new(device: impl Into<Device>, memory: Memory<'static>, format: PixelFormat, now: u64) -> Self {
+    pub fn new(device: impl Into<Device>, memory: impl Into<SharedMemory>, format: PixelFormat, now: u64) -> Self {
         let device = device.into();
         let timing = device.timing();
-        Self { device, beam: Sequencer::new(timing, now), memory,
+        Self { device, beam: Sequencer::new(timing, now), memory: memory.into(),
             back: Vec::new(), mode: None, pal: Pal::new(), palette: [0; 768], format,
             collecting: false, rows: 0, split: usize::MAX, last_ns: now }
     }
-    pub fn same_device(&self, device: &VgaState) -> bool {
-        match (&self.device, device) {
-            (Device::Legacy(a), VgaState::Legacy(b)) => a.registers.same_device(&b.registers),
-            (Device::Vbe(a), VgaState::Vbe(b)) => a.same_device(b),
-            _ => false,
-        }
+    pub fn same_device(&self, device: &VgaState, memory: &SharedMemory) -> bool {
+        self.memory.same_backing(memory)
+            && match (&self.device, device) {
+                (Device::Legacy(a), VgaState::Legacy(b)) => a.registers.same_device(&b.registers),
+                (Device::Vbe(a), VgaState::Vbe(b)) => a.same_device(b),
+                _ => false,
+            }
     }
     /// Allocation is done by the owner before/while binding, never by advance.
     /// Rebinding an unchanged device only reserves capacity, not register state.
@@ -155,9 +156,10 @@ impl Scanout {
                     if line >= usize::from(timing.vertical_display) || !line.is_multiple_of(repeat) { continue; }
                     let row = line / repeat;
                     if row >= h || row != self.rows { continue; }
+                    let mem = self.memory.as_memory();
                     let mut frame = match &self.device {
-                        Device::Legacy(v) => legacy_frame(v, self.memory, mode, (now / 250_000_000).is_multiple_of(2)),
-                        Device::Vbe(v) => v.frame(self.memory),
+                        Device::Legacy(v) => legacy_frame(v, mem, mode, (now / 250_000_000).is_multiple_of(2)),
+                        Device::Vbe(v) => v.frame(mem),
                     };
                     frame.line_compare = self.split;
                     if matches!(frame.mode, VgaMode::LinearSvga { .. }) {
