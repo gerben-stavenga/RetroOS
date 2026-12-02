@@ -116,11 +116,12 @@ struct MouseCbSaved {
     rdx: u64,
     rsi: u64,
     rdi: u64,
+    rbp: u64,
     cb_is_pm: u8,
 }
 
 static mut MOUSE_CB_SAVED: MouseCbSaved = MouseCbSaved {
-    rax: 0, rbx: 0, rcx: 0, rdx: 0, rsi: 0, rdi: 0, cb_is_pm: 0,
+    rax: 0, rbx: 0, rcx: 0, rdx: 0, rsi: 0, rdi: 0, rbp: 0, cb_is_pm: 0,
 };
 
 const BDA_BASE: u32 = 0x0400;
@@ -860,6 +861,7 @@ fn deliver_mouse_callback(ls: &mut SharedLockedStack, regs: &mut Regs) {
         saved.rdx = regs.rdx;
         saved.rsi = regs.rsi;
         saved.rdi = regs.rdi;
+        saved.rbp = regs.rbp;
     }
     let cond = sm.pending_cond;
     let buttons = u16::from(sm.buttons);
@@ -914,6 +916,7 @@ fn mouse_callback_return(ls: &mut SharedLockedStack, regs: &mut Regs) -> u32 {
     regs.rdx = saved.rdx;
     regs.rsi = saved.rsi;
     regs.rdi = saved.rdi;
+    regs.rbp = saved.rbp;
     resume_continuation_from_stub(ls, regs)
 }
 
