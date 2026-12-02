@@ -1334,13 +1334,15 @@ fn handle_event_inner<A: crate::Core>(
                             };
                             machine.copy_from(u64::from(dos::dos_dll_header().user_pf_ctx), bytes);
                             let pvi = regs.pvi_policy();
+                            let iopl = regs.frame.rflags & u64::from(eflags::IOPL_MASK);
                             let vm = saved.frame.rflags & u64::from(eflags::VM_FLAG) != 0;
                             if !vm {
                                 saved.frame.cs |= 3;
                                 saved.frame.ss |= 3;
                             }
-                            saved.frame.rflags = (saved.frame.rflags & !u64::from(eflags::TF_FLAG))
-                                | u64::from(eflags::IF_FLAG | 0x2);
+                            saved.frame.rflags = (saved.frame.rflags & !u64::from(eflags::TF_FLAG | eflags::IOPL_MASK))
+                                | u64::from(eflags::IF_FLAG | 0x2)
+                                | iopl;
                             saved.set_pvi_policy(pvi);
                             *regs = saved;
                             return thread::KernelAction::Done;
