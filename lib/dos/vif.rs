@@ -142,6 +142,11 @@ pub(crate) fn reset() {
     v.active = None;
 }
 
+#[inline(always)]
+pub(crate) fn is_learning() -> bool {
+    vif_mut().active.is_some_and(|a| a.learning)
+}
+
 pub(crate) fn invalidate_written_range(start: u32, len: u32) {
     vif_mut().sites.invalidate_written_range(start, len);
 }

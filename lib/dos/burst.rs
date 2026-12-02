@@ -3,7 +3,7 @@
 //! buffering device operations into `DLL_BURST_BUF_ADDR` and committing them
 //! atomically to the kernel via `SYS_SIGRETURN(1)`.
 
-use arch_abi::eflags::{IF_FLAG, TF_FLAG, VIF_FLAG, VIP_FLAG, VM_FLAG};
+use arch_abi::eflags::{IF_FLAG, NT_FLAG, TF_FLAG, VIF_FLAG, VIP_FLAG, VM_FLAG};
 use arch_abi::interpreter::{self, Access, SegmentView, Segments, Stop};
 use arch_abi::{IoSize, Regs};
 use dos_abi::{
@@ -249,7 +249,8 @@ struct Vm86ResumeBlock {
 ///   and restores `FLAGS`, `SS:SP`, and `CS:IP` without touching guest stack memory.
 fn resume_user_frame(regs: &Regs) -> ! {
     if unsafe { core::ptr::read_volatile(&dos_data().irq_deferred) } != 0
-        || regs.flags32() & TF_FLAG != 0
+        || regs.flags32() & (TF_FLAG | NT_FLAG) != 0
+        || (regs.flags32() & VM_FLAG == 0 && crate::vif::is_learning())
         || regs.flags32() & (VIF_FLAG | VIP_FLAG) == (VIF_FLAG | VIP_FLAG)
     {
         unsafe {
