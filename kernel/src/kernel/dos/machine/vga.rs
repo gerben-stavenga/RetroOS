@@ -33,6 +33,10 @@ impl EmulatedVga {
         match &mut self.state {
             VgaState::Legacy(state) if state.planes.is_empty() => {
                 live.range(0, PLANES_LEN).append_to(&mut state.planes);
+                if state.svga.active.get() != 0 && self.svga_vram.is_empty() {
+                    let bytes = (state.svga.framebuffer_bytes.get() as usize).min(live.len());
+                    live.range(0, bytes).append_to(&mut self.svga_vram);
+                }
                 if state.registers.is_shared() {
                     let owned = state.registers.clone();
                     self.planar = owned.share();
@@ -441,8 +445,10 @@ fn materialize_emulated_aperture<A: crate::Core>(dev: &mut EmulatedVga, machine:
     rebind_scanout();
     match &mut dev.state {
         VgaState::Legacy(state) => {
-            initialize_live_vram(PLANES_LEN >> 12)
-                .map(machine, VGA_VRAM_BASE >> 12, PLANES_LEN >> 12, true);
+            let live_vram = initialize_live_vram(PLANES_LEN >> 12);
+            live_vram.map(machine, VGA_VRAM_BASE >> 12, PLANES_LEN >> 12, true);
+            let svga_pages = live_vram.bytes().len() >> 12;
+            live_vram.map(machine, SVGA_LFB_BASE >> 12, svga_pages, true);
             let reg_page = initialize_live_planar_regs();
             reg_page.map(machine, (dos_abi::VGA_USER_REGS_BASE as usize) >> 12, 1, true);
             install_dos_clock_page(machine);
@@ -461,7 +467,22 @@ fn materialize_emulated_aperture<A: crate::Core>(dev: &mut EmulatedVga, machine:
                 live_memory().range(0, PLANES_LEN).copy_from(&state.planes);
                 state.planes.clear();
             }
-            install_aperture(machine, state.cpu_aperture());
+            if !dev.svga_vram.is_empty() {
+                let bytes = dev.svga_vram.len().min(live_memory().len());
+                live_memory().range(0, bytes).copy_from(&dev.svga_vram[..bytes]);
+                dev.svga_vram.clear();
+            }
+            if state.svga.active.get() != 0 {
+                let bank = usize::from(state.svga.bank.get());
+                crate::kernel::memory::alias(
+                    machine,
+                    (SVGA_LFB_BASE >> 12) + bank * WINDOW_PAGES,
+                    A0000 >> 12,
+                    WINDOW_PAGES,
+                );
+            } else {
+                install_aperture(machine, state.cpu_aperture());
+            }
             state.registers.refresh_trap_mode();
         }
         VgaState::Vbe(svga) => {

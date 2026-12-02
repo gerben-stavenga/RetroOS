@@ -93,6 +93,12 @@ pub struct DosDllData {
     pub irq_deferred: u8,
     pub native_vga: u8,
     pub video_static_info: u32,
+    pub vbe_mode_list: u32,
+    pub vbe_pm_interface: u32,
+    pub vbe_window_ptr: u32,
+    pub vram_max_bytes: u32,
+    pub fb_max_width: u16,
+    pub fb_max_height: u16,
     pub upcase_hi: [u8; 128],
     pub psp_cache: [u8; DLL_PSP_CACHE_SLOTS * 4],
     pub fast_file_table: [u8; (FAST_FILE_MAX as usize) * 16],
@@ -446,6 +452,9 @@ const _: () = assert!(core::mem::size_of::<SharedLockedStack>() <= 0x600);
 pub const VGA_USER_VRAM_BASE: u32 = 0xBFF0_0000;
 pub const VGA_USER_REGS_BASE: u32 = 0xBFF4_0000;
 pub const DOS_CLOCK_PAGE_BASE: u32 = 0xBFF4_1000;
+pub const SVGA_LFB_BASE: u32 = 0x4000_0000;
+pub const SVGA_LFB_MAX_BYTES: u32 = 16 * 1024 * 1024;
+pub const VBE_MODE_LIST_CAPACITY: usize = 64;
 
 /// Fixed ROM font offsets inside the 64 KiB BIOS ROM (`0xF0000..0xFFFFF`).
 pub const ROM_FONT_8X8_OFF: u32 = 0xC000;

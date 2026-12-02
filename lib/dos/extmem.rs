@@ -550,14 +550,25 @@ pub(crate) fn handle_dpmi_mem(
                 *flags |= EFLAGS_CF;
                 return true;
             };
-            let rc = os_syscall5(
-                SYS_MMAP_PHYS,
-                physical,
-                size,
-                virtual_base,
-                page_count,
-                returned_linear,
-            );
+            let vram_max = dos_data().vram_max_bytes;
+            let svga_base = dos_abi::SVGA_LFB_BASE;
+            let phys_aligned = physical & !0xFFF;
+            let bytes = page_count.saturating_mul(0x1000);
+            let is_emulated_lfb = unsafe { core::ptr::read_volatile(&dos_data().native_vga) == 0 }
+                && phys_aligned >= svga_base
+                && phys_aligned.saturating_add(bytes) <= svga_base.saturating_add(vram_max);
+            let rc = if is_emulated_lfb {
+                os_syscall5(crate::SYS_MREMAP, phys_aligned, bytes, virtual_base, 1, 0)
+            } else {
+                os_syscall5(
+                    SYS_MMAP_PHYS,
+                    physical,
+                    size,
+                    virtual_base,
+                    page_count,
+                    returned_linear,
+                )
+            };
             if rc != 0 {
                 *eax = (*eax & !0xFFFF) | 0x8021;
                 *flags |= EFLAGS_CF;

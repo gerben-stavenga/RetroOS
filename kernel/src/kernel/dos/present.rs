@@ -96,9 +96,14 @@ fn scanout<'a, A: crate::Core>(
     let legacy = state.legacy()?;
     let mode = legacy.classify_mode()?;
     let cursor_phase = autonomous || (machine.now() / 250_000_000).is_multiple_of(2);
-    Some(::vga::scanout::legacy_frame(
-        legacy, live.range(0, super::machine::vga::PLANES_LEN), mode, cursor_phase,
-    ))
+    let mem = if matches!(mode, ::vga::VgaMode::LinearSvga { .. }) {
+        let end = legacy.svga.display_byte_offset().checked_add(legacy.svga.visible_frame_bytes())?;
+        if end > live.len() { return None; }
+        live.range(0, end)
+    } else {
+        live.range(0, super::machine::vga::PLANES_LEN)
+    };
+    Some(::vga::scanout::legacy_frame(legacy, mem, mode, cursor_phase))
 }
 
 /// Frame throttle for the synchronous Voodoo fallback path (60 Hz).

@@ -23,6 +23,7 @@ impl From<&VgaState> for Device {
 impl Device {
     fn timing(&self) -> Timing {
         match self {
+            Self::Legacy(v) if v.svga.active.get() != 0 => v.svga.timing(),
             Self::Legacy(v) => Timing::from_registers(v.misc_output.get(), &v.seq.read(), &v.crtc.read()),
             Self::Vbe(v) => v.timing(),
         }
@@ -144,6 +145,7 @@ impl Scanout {
                     let line = usize::from(event.line);
                     let repeat = (usize::from(timing.vertical_display) / h).max(1);
                     let split = match &self.device {
+                        Device::Legacy(v) if v.svga.active.get() != 0 => usize::MAX,
                         Device::Legacy(v) => (usize::from(v.crtc.get(0x18))
                             | (usize::from(v.crtc.get(7) & 0x10) << 4)
                             | (usize::from(v.crtc.get(9) & 0x40) << 3)) + 1,
@@ -185,6 +187,18 @@ impl Scanout {
 pub fn legacy_frame<'a>(
     state: &LegacyVgaState, memory: Memory<'a>, mode: VgaMode, cursor_phase: bool,
 ) -> Frame<'a> {
+    if matches!(mode, VgaMode::LinearSvga { .. }) {
+        return Frame {
+            memory: Some(memory), mode, vram: &[], planes: &[],
+            plane_layout: crate::VramLayout::PlaneMinor, ac: [0; 21],
+            palette: state.svga.palette.read(), dac_mask: state.dac_mask.get(),
+            font: &[], font_b: &[], font_maps: None, blink: false,
+            text_cursor: None, cga_palette: [0; 4],
+            start_offset: state.svga.display_byte_offset(),
+            pixel_pan: 0, split_pixel_pan: 0,
+            line_compare: usize::MAX, blank_start: usize::MAX,
+        };
+    }
     let (_, h) = dimensions(mode);
     let planar = matches!(mode, VgaMode::Planar16 { .. } | VgaMode::ModeX { .. });
     let mode13 = matches!(mode, VgaMode::Mode13h);

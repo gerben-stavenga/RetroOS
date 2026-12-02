@@ -3937,7 +3937,7 @@ extern "C" fn dos_vm86_dispatch(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32)
     let mut flags = frame.flags as u32;
     let handled = match vec {
         0x10 => video::handle_int10(
-            true, false, &mut eax, &mut ebx, &mut ecx, &mut edx, edi, &mut ebp, &mut es,
+            true, false, &mut eax, &mut ebx, &mut ecx, &mut edx, &mut edi, &mut ebp, &mut es,
         ),
         0x21 => handle_dos_int21(
             true, false, &mut eax, &mut ebx, &mut ecx, &mut edx, &mut esi, &mut edi,
@@ -3975,6 +3975,76 @@ extern "C" fn dos_vm86_dispatch(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32)
     } else {
         (ROM_VEC_OFF + vec as u16) as u32
     }
+}
+
+#[repr(C)]
+pub(crate) struct VbePmFrame {
+    pub gs: u32,
+    pub fs: u32,
+    pub es: u32,
+    pub ds: u32,
+    pub edi: u32,
+    pub esi: u32,
+    pub ebp: u32,
+    pub _esp: u32,
+    pub ebx: u32,
+    pub edx: u32,
+    pub ecx: u32,
+    pub eax: u32,
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn vbe_pm_rust(frame: &mut VbePmFrame) {
+    let mut es = frame.es as u16;
+    let _ = video::handle_vbe(
+        false,
+        true,
+        &mut frame.eax,
+        &mut frame.ebx,
+        &mut frame.ecx,
+        &mut frame.edx,
+        &mut frame.edi,
+        &mut es,
+    );
+    frame.es = u32::from(es);
+}
+
+/// Direct 32-bit far-call entry for VBE 4F0Ah PM interface (`4F05h`, `4F07h`, `4F09h`).
+/// Saves registers, switches to `USER_DS` + `DOS.DLL` stack, calls `vbe_pm_rust`, and `retf`s.
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn vbe_pm_entry() {
+    naked_asm!(
+        "pushad",
+        "push ds",
+        "push es",
+        "push fs",
+        "push gs",
+        "mov ax, {user_ds}",
+        "mov ds, ax",
+        "mov es, ax",
+        "mov ecx, esp",
+        "mov dx, ss",
+        "movzx edx, dx",
+        "lar eax, edx",
+        "test eax, 0x00400000",
+        "jnz 1f",
+        "movzx ecx, cx",
+        "1:",
+        // Resolve SS base? For 32-bit flat PM (standard VBE 2.0 PM interface), SS is flat or has base 0;
+        // pass the frame pointer directly on the current stack (we only need USER_DS for DOS.DLL globals).
+        "push ecx",
+        "call {rust_fn}",
+        "add esp, 4",
+        "pop gs",
+        "pop fs",
+        "pop es",
+        "pop ds",
+        "popad",
+        "retf",
+        user_ds = const USER_DS,
+        rust_fn = sym vbe_pm_rust,
+    );
 }
 
 #[unsafe(no_mangle)]
@@ -4044,7 +4114,7 @@ extern "C" fn dpmi_dispatch(
         let mut es = frame.es;
         if video::handle_int10(
             false, use32, &mut frame.eax, &mut frame.ebx, &mut frame.ecx, &mut frame.edx,
-            frame.edi, &mut frame.ebp, &mut es,
+            &mut frame.edi, &mut frame.ebp, &mut es,
         ) {
             frame.es = es;
             return 0;

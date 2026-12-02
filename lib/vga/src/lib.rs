@@ -2503,7 +2503,15 @@ impl LegacyVgaState {
     /// tweaker's register writes (Doom's unchain, Jazz's wide-stride level,
     /// Dyna Blaster's 256×232) land on top of that base.
     pub fn classify_mode(&self) -> Option<VgaMode> {
-                let rregs = Regs { crtc: self.crtc.read(), seq: self.seq.read(), gc: self.gc.read(), misc: self.misc_output.get() };
+        if self.svga.active.get() != 0 {
+            return Some(VgaMode::LinearSvga {
+                w: self.svga.width.get(),
+                h: self.svga.height.get(),
+                bpp: self.svga.bpp.get(),
+                pitch: self.svga.logical_pitch.get(),
+            });
+        }
+        let rregs = Regs { crtc: self.crtc.read(), seq: self.seq.read(), gc: self.gc.read(), misc: self.misc_output.get() };
         classify(&rregs)
     }
 

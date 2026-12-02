@@ -587,6 +587,27 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: 
         d(core::mem::offset_of!(dos_abi::DosDllData, video_static_info)),
         video_static_info_addr(),
     );
+    machine.write::<u32>(
+        d(core::mem::offset_of!(dos_abi::DosDllData, vbe_mode_list)),
+        vbe_mode_list_addr(),
+    );
+    machine.write::<u32>(
+        d(core::mem::offset_of!(dos_abi::DosDllData, vbe_pm_interface)),
+        vbe_pm_interface_addr(),
+    );
+    machine.write::<u32>(
+        d(core::mem::offset_of!(dos_abi::DosDllData, vbe_window_ptr)),
+        vbe_window_ptr(),
+    );
+    machine.write::<u32>(
+        d(core::mem::offset_of!(dos_abi::DosDllData, vram_max_bytes)),
+        dos_abi::SVGA_LFB_MAX_BYTES,
+    );
+    let (fb_w, fb_h) = crate::kernel::platform::get()
+        .framebuffer_size
+        .map_or((0u16, 0u16), |(w, h)| (w.min(u16::MAX as usize) as u16, h.min(u16::MAX as usize) as u16));
+    machine.write::<u16>(d(core::mem::offset_of!(dos_abi::DosDllData, fb_max_width)), fb_w);
+    machine.write::<u16>(d(core::mem::offset_of!(dos_abi::DosDllData, fb_max_height)), fb_h);
 
     reset_pm_vectors_mem(machine);
     crate::kernel::dos::write_locked_stack(
