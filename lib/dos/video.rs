@@ -625,7 +625,6 @@ fn font_service(
     regs: &planar::Registers,
     planes: planar::Memory<'_>,
     is_rm: bool,
-    use32: bool,
     eax: &mut u32,
     ebx: &mut u32,
     ecx: &mut u32,
@@ -682,7 +681,7 @@ fn font_service(
             if glyph_h == 0 || glyph_h > 32 || first + count > 256 {
                 return;
             }
-            let src = resolve_seg_off(is_rm, use32, *es, *ebp);
+            let src = resolve_seg_off(is_rm, false, *es, *ebp);
             let font = unsafe { core::slice::from_raw_parts(src as *const u8, count * glyph_h) };
             planes.load_font(regs.layout(), map, first, font, glyph_h);
             (first, glyph_h)
@@ -732,11 +731,11 @@ fn font_service(
     }
 }
 
-fn state_info(is_rm: bool, use32: bool, eax: &mut u32, ebx: u32, edi: u32, es: u16) {
+fn state_info(is_rm: bool, eax: &mut u32, ebx: u32, edi: u32, es: u16) {
     if (ebx & 0xFFFF) != 0 {
         return;
     }
-    let lin = resolve_seg_off(is_rm, use32, es, edi);
+    let lin = resolve_seg_off(is_rm, false, es, edi);
     unsafe { core::ptr::write_bytes(lin as *mut u8, 0, 64) };
     let mode = bda_video_mode();
     let columns = unsafe { flat_read_u16(BDA_COLUMNS) };
@@ -969,7 +968,7 @@ pub(crate) fn handle_int10(
                     vga_ac_write(regs, 0x11, val);
                 }
                 0x02 => {
-                    let tbl = resolve_seg_off(is_rm, use32, *es, *edx);
+                    let tbl = resolve_seg_off(is_rm, false, *es, *edx);
                     regs.ac_pending_data.set(0);
                     for i in 0..16u8 {
                         let b = unsafe { flat_read_u8(tbl + u32::from(i)) };
@@ -994,7 +993,7 @@ pub(crate) fn handle_int10(
                     let _ = regs.vga_out(0x3C9, (*ecx & 0xFF) as u16, false);
                 }
                 0x12 => {
-                    let tbl = resolve_seg_off(is_rm, use32, *es, *edx);
+                    let tbl = resolve_seg_off(is_rm, false, *es, *edx);
                     let n = ((*ecx & 0xFFFF) as u32) * 3;
                     let _ = regs.vga_out(0x3C8, (*ebx & 0xFF) as u16, false);
                     for i in 0..n {
@@ -1011,7 +1010,7 @@ pub(crate) fn handle_int10(
                     *ecx = (*ecx & !0xFFFF) | (g << 8) | b;
                 }
                 0x17 => {
-                    let tbl = resolve_seg_off(is_rm, use32, *es, *edx);
+                    let tbl = resolve_seg_off(is_rm, false, *es, *edx);
                     let n = ((*ecx & 0xFFFF) as u32) * 3;
                     let _ = regs.vga_out(0x3C7, (*ebx & 0xFF) as u16, false);
                     for i in 0..n {
@@ -1022,7 +1021,7 @@ pub(crate) fn handle_int10(
                 _ => {}
             }
         }
-        0x11 => font_service(regs, planes, is_rm, use32, eax, ebx, ecx, edx, ebp, es),
+        0x11 => font_service(regs, planes, is_rm, eax, ebx, ecx, edx, ebp, es),
         0x12 => {
             if (*ebx & 0xFF) == 0x10 {
                 *ebx = (*ebx & !0xFFFF) | 0x0003;
@@ -1035,7 +1034,7 @@ pub(crate) fn handle_int10(
                 *ebx = (*ebx & !0xFFFF) | 0x0008;
             }
         }
-        0x1B => state_info(is_rm, use32, eax, *ebx, *edi, *es),
+        0x1B => state_info(is_rm, eax, *ebx, *edi, *es),
         _ => {}
     }
     true
