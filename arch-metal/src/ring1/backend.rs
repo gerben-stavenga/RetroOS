@@ -8,8 +8,8 @@
 
 use crate::mapping::{Edit, Replace, Fill, invoke};
 use arch_abi::{MappingFailure, UserPage};
-use super::paging2::AddressSpace;
-use super::x86::FxState;
+use crate::paging2::AddressSpace;
+use crate::x86::FxState;
 use arch_abi::{X86, Memory, Diagnostics, ExecutionProfile, ExecutionProfileStage};
 
 #[cfg(not(feature = "kvm"))]
@@ -46,7 +46,7 @@ impl X86 for Metal {
 
     fn isa_enable_irq(&mut self, line: u8) {
         #[cfg(not(feature = "kvm"))]
-        super::irq::isa_enable_irq(line);
+        crate::irq::isa_enable_irq(line);
         #[cfg(feature = "kvm")]
         panic!("no physical ISA controller in KVM (line {line})");
     }
@@ -57,22 +57,22 @@ impl X86 for Metal {
 
     fn fx_state_bytes_mut(fx: &mut Self::Fx) -> Option<&mut [u8; 512]> { Some(&mut fx.0) }
 
-    fn inb(&mut self, port: u16) -> u8 { super::x86::inb(port) }
+    fn inb(&mut self, port: u16) -> u8 { crate::x86::inb(port) }
 
-    fn inw(&mut self, port: u16) -> u16 { super::x86::inw(port) }
+    fn inw(&mut self, port: u16) -> u16 { crate::x86::inw(port) }
 
-    fn inl(&mut self, port: u16) -> u32 { super::x86::inl(port) }
+    fn inl(&mut self, port: u16) -> u32 { crate::x86::inl(port) }
 
-    fn outb(&mut self, port: u16, val: u8) { super::x86::outb(port, val) }
+    fn outb(&mut self, port: u16, val: u8) { crate::x86::outb(port, val) }
 
-    fn outw(&mut self, port: u16, val: u16) { super::x86::outw(port, val) }
+    fn outw(&mut self, port: u16, val: u16) { crate::x86::outw(port, val) }
 
-    fn outl(&mut self, port: u16, val: u32) { super::x86::outl(port, val) }
+    fn outl(&mut self, port: u16, val: u32) { crate::x86::outl(port, val) }
 
     fn user_64_supported(&self) -> bool {
         // Long mode is toggled per-thread on demand (traps::toggle_mode_if_needed),
         // so CPU support is the whole capability.
-        super::paging2::cpu_supports_long_mode()
+        crate::paging2::cpu_supports_long_mode()
     }
 
     fn switch_fx(&mut self, fx: &mut Self::Fx) {
@@ -87,17 +87,17 @@ impl X86 for Metal {
         super::calls::arch_set_tls_entry(index, base, limit, limit_in_pages)
     }
 
-    fn clean_fx_template(&self) -> FxState { super::x86::clean_fx_template() }
+    fn clean_fx_template(&self) -> FxState { crate::x86::clean_fx_template() }
 
-    fn fpu_st0(&self) -> [u8; 10] { super::x86::fpu_st0() }
+    fn fpu_st0(&self) -> [u8; 10] { crate::x86::fpu_st0() }
 
-    fn fpu_pop(&mut self) { super::x86::fpu_pop() }
+    fn fpu_pop(&mut self) { crate::x86::fpu_pop() }
 
-    fn seg_base(sel: u16) -> u32 { super::descriptors::seg_base(sel) }
+    fn seg_base(sel: u16) -> u32 { crate::descriptors::seg_base(sel) }
 
-    fn seg_is_32(sel: u16) -> bool { super::descriptors::seg_is_32(sel) }
+    fn seg_is_32(sel: u16) -> bool { crate::descriptors::seg_is_32(sel) }
 
-    fn int_intercepted(vector: u8) -> bool { super::descriptors::int_intercepted(vector) }
+    fn int_intercepted(vector: u8) -> bool { crate::descriptors::int_intercepted(vector) }
 }
 
 impl Memory for Metal {
@@ -170,33 +170,33 @@ impl Memory for Metal {
 #[cfg(not(feature = "kvm"))]
 impl Core for Metal {
     fn interrupt_processor(&mut self, processor: u32) {
-        unsafe { crate::x86::int80(crate::arch_call::INTERRUPT_PROCESSOR as u32, processor, 0, 0, 0); }
+        unsafe { super::calls::int80(crate::arch_call::INTERRUPT_PROCESSOR as u32, processor, 0, 0, 0); }
     }
 
     #[allow(clippy::deref_addrof)]
     fn execute(&mut self, regs: &mut Regs, io: &arch_abi::IoPolicy, max_time: core::time::Duration) -> (KernelEvent, arch_abi::page_supply::SupplyStatus) {
-        super::descriptors::install_io_policy(io);
-        super::exec_profile::time(ExecutionProfileStage::PolicyInstall);
+        crate::descriptors::install_io_policy(io);
+        crate::exec_profile::time(ExecutionProfileStage::PolicyInstall);
         // The ring transitions exchange their physical frames directly with
         // this loop-owned register object.  Its borrow remains live until the
         // matching INT 80 returns, so no intermediate register copy is needed.
-        super::traps::set_execute_regs(regs);
-        super::exec_profile::time(ExecutionProfileStage::BridgeIn);
+        crate::traps::set_execute_regs(regs);
+        crate::exec_profile::time(ExecutionProfileStage::BridgeIn);
         let (event, extra) = super::calls::do_arch_execute_raw(max_time.as_nanos().min(u64::MAX as u128) as u64);
-        super::traps::set_execute_regs(core::ptr::null_mut());
-        super::exec_profile::time(ExecutionProfileStage::BridgeOut);
+        crate::traps::set_execute_regs(core::ptr::null_mut());
+        crate::exec_profile::time(ExecutionProfileStage::BridgeOut);
         let ev = KernelEvent::decode(event, extra);
-        super::exec_profile::time(ExecutionProfileStage::Decode);
-        (ev, super::memory::supply_status())
+        crate::exec_profile::time(ExecutionProfileStage::Decode);
+        (ev, crate::memory::supply_status())
     }
 
-    fn now(&self) -> u64 { super::irq::now(false) }
+    fn now(&self) -> u64 { crate::irq::now(false) }
 
     fn idle(&mut self, max_time: core::time::Duration) -> KernelEvent { super::calls::arch_idle(max_time.as_nanos().min(u64::MAX as u128) as u64); KernelEvent::Irq }
 
-    fn shutdown(&mut self) -> ! { super::x86::shutdown() }
+    fn shutdown(&mut self) -> ! { crate::x86::shutdown() }
 
-    fn halt_forever(&mut self) -> ! { super::halt_forever() }
+    fn halt_forever(&mut self) -> ! { crate::halt_forever() }
 }
 
 impl Diagnostics for Metal {
@@ -204,13 +204,13 @@ impl Diagnostics for Metal {
         super::calls::arch_check_address_space(expected)
     }
 
-    fn execution_profile_set(&mut self, enabled: bool) { super::exec_profile::set(enabled) }
+    fn execution_profile_set(&mut self, enabled: bool) { crate::exec_profile::set(enabled) }
 
-    fn execution_profile_reset(&mut self) { super::exec_profile::reset() }
+    fn execution_profile_reset(&mut self) { crate::exec_profile::reset() }
 
-    fn execution_profile_begin(&mut self) { super::exec_profile::begin() }
+    fn execution_profile_begin(&mut self) { crate::exec_profile::begin() }
 
-    fn execution_profile_time(&mut self, stage: ExecutionProfileStage) { super::exec_profile::time(stage) }
+    fn execution_profile_time(&mut self, stage: ExecutionProfileStage) { crate::exec_profile::time(stage) }
 
-    fn execution_profile(&self) -> ExecutionProfile { super::exec_profile::snapshot() }
+    fn execution_profile(&self) -> ExecutionProfile { crate::exec_profile::snapshot() }
 }

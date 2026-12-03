@@ -36,7 +36,7 @@ pub(crate) struct ReadRun {
 
 // Safety: the call number must name the handler for T.
 pub(crate) unsafe fn invoke<T>(call: u64, arguments: &mut T) {
-    unsafe { crate::x86::int80(call as u32, arguments as *mut T as u32, 0, 0, 0); }
+    unsafe { crate::ring1::calls::int80(call as u32, arguments as *mut T as u32, 0, 0, 0); }
 }
 
 pub(crate) fn read_run(page: UserPage, maximum: usize) -> Result<(PageEntry, usize), MappingError> {

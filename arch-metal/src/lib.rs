@@ -27,8 +27,7 @@
 #![no_std]
 #![feature(thread_local)]
 
-mod backend;
-mod calls;
+mod ring1;
 mod exec_profile;
 pub mod mem;
 pub mod descriptors;
@@ -127,16 +126,16 @@ pub const MULTIBOOT_INFO_FRAMEBUFFER: u32 = 1 << 12;
 // --- Re-exports for the kernel layer (ring 1) ---
 
 // Types
-pub use backend::Metal;
+pub use ring1::backend::Metal;
 pub use paging2::{RawPage, AddressSpace, PAGE_SIZE, LOW_MEM_BASE, HEAP_END, heap_base, heap_end};
 pub use vcpu::Vcpu;
 pub use arch_abi::Irq;
 pub use descriptors::{USER_CS, USER_CS64, USER_DS};
 
-// Core call constants + the ring-1 wrappers that issue them (the kernel-facing
-// arch API; the HW backend implements them as INT 0x80 stubs in `calls.rs`).
+// Core call constants + the ring-1 wrappers that issue them (untrusted Ring-1
+// client boundary in `ring1/calls.rs`, outside the Ring-0 TCB).
 pub use traps::arch_call;
-pub use calls::*;
+pub use ring1::calls::*;
 
 // Power/halt entry points. The kernel layer must not toggle IF directly —
 // `cli`/`sti` stay arch-private; use `halt_forever` (panic) and
@@ -153,7 +152,7 @@ pub fn halt_forever() -> ! {
         x86::cli();
         loop { x86::hlt(); }
     }
-    unsafe { x86::int80_noreturn(traps::arch_call::HALT as u32) }
+    unsafe { ring1::calls::int80_noreturn(traps::arch_call::HALT as u32) }
 }
 
 // TODO: migrate to arch calls

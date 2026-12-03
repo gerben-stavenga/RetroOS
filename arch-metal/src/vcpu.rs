@@ -1,10 +1,10 @@
 //! Explicit byte transfers over the active user address space.
 use arch_abi::GuestBytes;
-pub type Vcpu = arch_abi::Vcpu<crate::backend::Metal>;
+pub type Vcpu = arch_abi::Vcpu<crate::ring1::backend::Metal>;
 
 /// User bytes are translated explicitly and copied through the resident
 /// physical window. No supervisor access dereferences a guest address.
-impl GuestBytes for crate::backend::Metal {
+impl GuestBytes for crate::ring1::backend::Metal {
     fn read<T: Copy>(&self, addr: u64) -> T {
         let mut value = core::mem::MaybeUninit::<T>::uninit();
         transfer(addr, value.as_mut_ptr().cast(), core::mem::size_of::<T>(), false);

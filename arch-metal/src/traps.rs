@@ -438,7 +438,7 @@ pub(crate) fn guest_trap(regs: &mut Regs) -> Outcome {
             let stepped = arch_abi::monitor::stepping(regs);
             let user_was = regs.user_tf();
             // The kernel's access is suspended until this trap returns.
-            let mut core = unsafe { crate::backend::Metal::bind_current() };
+            let mut core = unsafe { crate::ring1::backend::Metal::bind_current() };
             match arch_abi::monitor::monitor(&mut core, regs) {
                 MonitorResult::Resume => {
                     // A PM CLI/STI toggled virtual IF: reflect the window to

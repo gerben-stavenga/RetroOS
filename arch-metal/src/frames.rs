@@ -10,7 +10,7 @@ fn invoke(operation: u32, frame: u64, address: usize, flags: u32) -> u64 {
 }
 fn dispatch(request: &mut Request) {
     if crate::x86::cpl() == 0 { handle(request); }
-    else { unsafe { crate::x86::int80(crate::arch_call::FRAME_OPERATION as u32, request as *mut Request as u32, 0, 0, 0); } }
+    else { unsafe { crate::ring1::calls::int80(crate::arch_call::FRAME_OPERATION as u32, request as *mut Request as u32, 0, 0, 0); } }
 }
 
 /// Install caller-owned resident heap storage. Returns whether the supplied
