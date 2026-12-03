@@ -559,7 +559,7 @@ fn try_handle_page_fault(error: u64, legacy_mode: bool) -> Option<()> {
     if address >= crate::high_paging::START {
         return crate::high_paging::fault(address, error).then_some(());
     }
-    if address >= 0xc0000000 || !legacy_mode && address < 0x10000 { return None; }
+    if address >= 0xc0000000 || !legacy_mode && address < 0x10000 && error & 1 == 0 { return None; }
     fn resolve<E: paging2::Entry>(entries: &mut [E], address: usize, error: u64, legacy: bool) -> Option<()> {
         let index = address / 4096;
         // Make the recursive walk resident and writable before dereferencing

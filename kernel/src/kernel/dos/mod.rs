@@ -1044,7 +1044,7 @@ pub(crate) fn prepare_user_tf<A: crate::Core>(
 
 fn effective_tf_sources<A: crate::Core>(dos: &thread::DosState<A>, regs: &Regs) -> u8 {
     let vm86 = regs.mode() == crate::UserMode::VM86;
-    if !vm86 && regs.code_seg() == arch_abi::USER_CS {
+    if !vm86 && matches!(regs.code_seg(), arch_abi::USER_CS | dos_abi::USER_INT_SEL) {
         return 0;
     }
     if vm86 && !(dos.dpmi_active && is_vif_carrier_trap(regs)) {
@@ -1099,6 +1099,14 @@ fn handle_debug_trap<A: crate::Core>(
     if sources & TF_LEARNING != 0 {
         if is_vif_carrier_trap(regs) {
             finish_vif_carrier(dos, regs);
+        } else if regs.mode() != crate::UserMode::VM86
+            && matches!(regs.code_seg(), arch_abi::USER_CS | dos_abi::USER_INT_SEL)
+        {
+            // #DB fired on entry to a Ring-3 IDT trap gate (`INT 31h`, etc.)
+            // while `TF_LEARNING` was active. Keep `TF_LEARNING` armed so the
+            // `IRETD` back to the guest (which pops the saved `TF=1`) resumes
+            // VIF learning instead of being misclassified as a guest `#DB`.
+            return thread::KernelAction::Done;
         } else if regs.mode() != crate::UserMode::VM86
             && dos.dpmi_active
             && try_enter_vif(machine, dos, regs, dos_abi::BURST_MODE_VIF_STEP, 0, 0)
