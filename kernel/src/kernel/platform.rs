@@ -1010,14 +1010,31 @@ pub fn init_memory(
     occupied: &[core::ops::Range<u64>],
     zero_page: u64,
 ) -> FrameOwnership {
+    init_phys(layout, occupied);
+    let storage = FrameOwnership::storage_layout(layout.frame_count());
+    let counts = unsafe { alloc::alloc::alloc_zeroed(storage) };
+    assert!(!counts.is_null(), "cannot allocate resident frame references");
+    unsafe { init_frame_ownership(layout, counts, zero_page) }
+}
+
+/// Initialize only the physical frame allocator (no heap allocation).
+pub fn init_phys(layout: &'static FrameLayout, occupied: &[core::ops::Range<u64>]) {
     FRAME_LAYOUT.call_once(|| layout);
     super::phys_mm::bootstrap(layout, occupied).finish();
-    *FRAME_OWNERSHIP.call_once(|| {
-        let storage = FrameOwnership::storage_layout(layout.frame_count());
-        let counts = unsafe { alloc::alloc::alloc_zeroed(storage) };
-        assert!(!counts.is_null(), "cannot allocate resident frame references");
-        unsafe { FrameOwnership::from_layout(layout, counts, zero_page) }
-    })
+}
+
+/// Install `FrameOwnership` backed by caller-provided zeroed resident storage
+/// (e.g. `arch::paging2::reserve_boot_pages` during alloc-free metal boot).
+///
+/// # Safety
+/// `counts` must point to at least `FrameOwnership::storage_layout(layout.frame_count()).size()`
+/// zeroed, page-aligned, permanently mapped bytes.
+pub unsafe fn init_frame_ownership(
+    layout: &'static FrameLayout,
+    counts: *mut u8,
+    zero_page: u64,
+) -> FrameOwnership {
+    *FRAME_OWNERSHIP.call_once(|| unsafe { FrameOwnership::from_layout(layout, counts, zero_page) })
 }
 
 /// Drop one reference through arch. True transfers the exclusive frame back

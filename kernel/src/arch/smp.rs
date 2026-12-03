@@ -2,11 +2,11 @@
 //! remaining APs execute pinned Linux processes. Kernel services stay on the BSP.
 use arch::{smp, x86};
 use arch_abi::page_supply::FrameLayout;
-use core::alloc::Layout;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 const MAX_CPUS: usize = arch::smp::MAX_CORES;
 static READY: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
+static PROCESSOR_IDS: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
 static TICKS_PER_US: AtomicU32 = AtomicU32::new(0);
 static MEDIA_START: AtomicBool = AtomicBool::new(false);
 static WORKER_TIMER: spin::Once<arch::irq::WorkerTimer> = spin::Once::new();
@@ -14,8 +14,8 @@ static MEDIA_AVAILABLE: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn park(id: u32, _argument: usize) -> ! {
     if id != 1 {
-        let slot = crate::kernel::parallel::slot_for_core::<arch::Metal>(id as usize);
         while !crate::kernel::parallel::started() { core::hint::spin_loop(); }
+        let slot = crate::kernel::parallel::slot_for_core::<arch::Metal>(id as usize);
         arch::paging2::refresh_kernel_mappings();
         let Some(timer) = WORKER_TIMER.get().copied() else {
             crate::kernel::parallel::disable(slot);
@@ -41,6 +41,10 @@ extern "C" fn park(id: u32, _argument: usize) -> ! {
 }
 
 pub(super) fn enable_parallel() {
+    let slots = crate::kernel::parallel::provision::<arch::Metal>(MAX_CPUS);
+    for (slot, id) in slots.iter().zip(PROCESSOR_IDS.iter()).skip(1) {
+        slot.processor.store(id.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
     if let Some(timer) = arch::irq::worker_timer() { WORKER_TIMER.call_once(|| timer); }
     crate::kernel::parallel::enable();
 }
@@ -118,7 +122,6 @@ pub(super) unsafe fn start(
     rsdp: &[u8],
     page: Option<u32>,
 ) {
-    let slots = crate::kernel::parallel::provision::<arch::Metal>(MAX_CPUS);
     let mut ids = [0; MAX_CPUS];
     let own = x86::current_apic_id();
     let count = arch::acpi::processor_ids(rsdp, &mut ids)
@@ -144,9 +147,8 @@ pub(super) unsafe fn start(
     };
     if can_start {
         let x2 = x86::rdmsr(0x1b) & (1 << 10) != 0;
-        let trap = Layout::from_size_align(16384, 16384).unwrap();
         let tls = smp::tls_layout();
-        let stack = Layout::from_size_align(65536, 16).unwrap();
+        let alloc_frame = || crate::kernel::phys_mm::alloc_phys_page().map(|p| p.into_number());
         for &id in &ids[..count.unwrap()] {
             if Some(id) == own || (!x2 && id >= 255) {
                 continue;
@@ -160,16 +162,14 @@ pub(super) unsafe fn start(
                     break;
                 }
             };
-            // Stacks only need resident mappings; their frames can be high.
-            let resident = |layout: Layout| {
-                let storage = unsafe { alloc::alloc::alloc_zeroed(layout) };
-                assert!(!storage.is_null(), "cannot allocate resident AP storage");
-                storage
-            };
-            let trap = resident(trap);
-            let stack = resident(stack);
+            // Permanent AP stacks sit below `heap_base()` with an unmapped
+            // 4 KiB guard page under each stack (no heap allocator needed).
+            let trap = arch::paging2::reserve_boot_pages(4, true, alloc_frame)
+                .expect("cannot reserve AP trap stack");
+            let stack = arch::paging2::reserve_boot_pages(16, true, alloc_frame)
+                .expect("cannot reserve AP kernel stack");
             let logical = selected + 1;
-            slots[logical].processor.store(id, Ordering::Relaxed);
+            PROCESSOR_IDS[logical].store(id, Ordering::Relaxed);
             starts[selected] = Some((
                 id,
                 smp::CoreStart {
@@ -187,7 +187,7 @@ pub(super) unsafe fn start(
         }
     }
     if selected != 0 {
-        lib::compact_screenln!(screen, "SMP: AP TLS uses low BSS pool; stacks use resident heap");
+        lib::compact_screenln!(screen, "SMP: AP TLS uses low BSS pool; stacks use guarded boot pages");
     }
     let mut online = 1;
     for (id, start) in starts.iter_mut().flatten() {

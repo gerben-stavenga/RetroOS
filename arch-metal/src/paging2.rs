@@ -124,8 +124,46 @@ pub const HEAP_END: usize = arch_abi::DEVICE_WINDOW_BASE;
 /// VA window for physical framebuffers. Carved off the top of the heap window.
 pub use arch_abi::{FB_WINDOW_BASE, FB_WINDOW_END};
 
+static HEAP_LIMIT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(HEAP_END);
+static HEAP_LIMIT_FROZEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 /// First page after the kernel image, including the entire reserved boot pool.
 pub fn heap_base() -> usize { crate::boot_mem::end() }
+
+/// Upper bound of the kernel heap window (below permanent boot pages carved
+/// downward from `HEAP_END`).
+pub fn heap_end() -> usize {
+    HEAP_LIMIT.load(core::sync::atomic::Ordering::Acquire)
+}
+
+/// Permanently reserve `pages` zeroed kernel pages by carving downward from
+/// `heap_end()`, optionally placing one unmapped guard page immediately below
+/// the mapping.
+///
+/// Must run during single-threaded BSP boot before `finish_setup_paging()`
+/// freezes `heap_end()`.
+pub fn reserve_boot_pages(
+    pages: usize,
+    guard: bool,
+    mut alloc_frame: impl FnMut() -> Option<u64>,
+) -> Option<*mut u8> {
+    assert!(!HEAP_LIMIT_FROZEN.load(core::sync::atomic::Ordering::Acquire), "heap_end already frozen");
+    assert!(pages > 0);
+    let top = heap_end() & !(PAGE_SIZE - 1);
+    let bytes = pages.checked_mul(PAGE_SIZE)?;
+    let va = top.checked_sub(bytes)?;
+    let new_limit = if guard { va.checked_sub(PAGE_SIZE)? } else { va };
+    if new_limit < heap_base() {
+        return None;
+    }
+    for i in 0..pages {
+        let frame = alloc_frame()?;
+        map_kernel_page(va / PAGE_SIZE + i, frame, 0);
+    }
+    unsafe { core::ptr::write_bytes(va as *mut u8, 0, bytes); }
+    HEAP_LIMIT.store(new_limit, core::sync::atomic::Ordering::Release);
+    Some(va as *mut u8)
+}
 
 /// Capacity of the existing initial kernel mapping (image including boot pool).
 pub const BOOT_KERNEL_BYTES: usize = 5 * 1024 * 1024;
@@ -922,7 +960,7 @@ pub fn unmap_kernel_image_pages(vaddr: usize, count: usize) {
 /// heap retains its virtual range and faults these pages back in on reuse.
 pub fn release_heap_pages(addr: usize, bytes: usize) {
     let _mapping = PagingGuard::lock();
-    assert!(addr >= heap_base() && addr.checked_add(bytes).is_some_and(|end| end <= HEAP_END));
+    assert!(addr >= heap_base() && addr.checked_add(bytes).is_some_and(|end| end <= heap_end()));
     assert!(addr.is_multiple_of(PAGE_SIZE) && bytes.is_multiple_of(PAGE_SIZE));
     fn present<E: Entry>(entries: &[E], idx: usize) -> bool {
         let parent = parent_index::<E>(idx);
@@ -1058,6 +1096,7 @@ pub fn finish_setup_paging() {
             invalidate_tlb();
         }
     }
+    HEAP_LIMIT_FROZEN.store(true, core::sync::atomic::Ordering::Release);
 }
 
 /// Check if CPU supports PAE (CPUID.1:EDX bit 6)
@@ -1799,7 +1838,7 @@ pub fn clear_trampoline(saved: u64) {
 
 /// Map one heap page using only caller-supplied data and table storage.
 pub(crate) fn map_heap_page(address: usize, frame: u64, table: u64) -> bool {
-    assert!(address.is_multiple_of(PAGE_SIZE) && (heap_base()..HEAP_END).contains(&address));
+    assert!(address.is_multiple_of(PAGE_SIZE) && (heap_base()..heap_end()).contains(&address));
     let _guard = PagingGuard::lock();
     refresh_kernel_mappings();
     fn install<E: Entry>(e: &mut [E], address: usize, frame: u64, table: u64) -> bool {

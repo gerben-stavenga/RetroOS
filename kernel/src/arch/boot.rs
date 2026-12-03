@@ -43,7 +43,7 @@ unsafe impl core::alloc::GlobalAlloc for KernelHeap {
             let start = self.end.load(Relaxed);
             let wanted = layout.size().saturating_add(layout.align()).max(16 * 1024);
             let limit = start.saturating_add(wanted).saturating_add(4095) & !4095;
-            let limit = limit.min(arch::HEAP_END);
+            let limit = limit.min(arch::heap_end());
             let mut end = start;
             let mut table = None;
             while start != 0 && end < limit {
@@ -423,14 +423,13 @@ unsafe fn prepare_boot(
     crate::kernel::bios_display::set_native_memory(conventional_pages);
     let trampoline = smp::trampoline(layout);
     let trampoline_frame = trampoline.map(|address| u64::from(address) / PAGE_SIZE as u64);
-    // The heap maps backing frames from the bootstrap pool as it grows.
+    // The heap grows upward from `heap_base()`; permanent boot pages (frame
+    // ownership + guarded AP stacks) are carved downward from `heap_end()`.
     ALLOCATOR.end.store(arch::heap_base(), core::sync::atomic::Ordering::Relaxed);
     ALLOCATOR.heap.enable_small_cache();
     let mut occupied = [kernel_low_page..kernel_high_page, 0..0];
     if let Some(page) = trampoline_frame { occupied[1] = page..page + 1; }
-    let zero_page = paging2::physical_page(&arch::ZERO_PAGE as *const _ as usize);
-    let ownership = crate::kernel::platform::init_memory(layout, &occupied, zero_page);
-    arch::memory::configure(ownership);
+    crate::kernel::platform::init_phys(layout, &occupied);
     install_isa_dma_memory();
     crate::kernel::platform::allocate_text_frame();
     crate::kernel::klog::init();
@@ -448,6 +447,23 @@ unsafe fn prepare_boot(
         }
     }
     phys_mm::free_phys_page(table);
+
+    // Reserve permanent boot tables (frame ownership + AP stacks) downward from
+    // `heap_end()` without using the kernel heap allocator.
+    let zero_page = paging2::physical_page(&arch::ZERO_PAGE as *const _ as usize);
+    let ownership_pages = arch_abi::page_supply::FrameOwnership::storage_layout(layout.frame_count())
+        .size()
+        .div_ceil(PAGE_SIZE)
+        .max(1);
+    let ownership_storage = paging2::reserve_boot_pages(
+        ownership_pages,
+        false,
+        || phys_mm::alloc_phys_page().map(|p| p.into_number()),
+    ).expect("cannot reserve frame ownership table");
+    let ownership = unsafe {
+        crate::kernel::platform::init_frame_ownership(layout, ownership_storage, zero_page)
+    };
+    arch::memory::configure(ownership);
 
     // APs borrow the BSP bootstrap root, then acknowledge their private roots.
     // Retain the existing identity mapping until every startup has completed.

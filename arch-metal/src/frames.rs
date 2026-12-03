@@ -36,7 +36,7 @@ pub(crate) fn handle(request: &mut Request) {
                 static _erodata: u8;
             }
             let rodata = (&raw const _etext as usize)..(&raw const _erodata as usize);
-            let heap = paging2::heap_base()..paging2::HEAP_END;
+            let heap = paging2::heap_base()..paging2::heap_end();
             assert!(request.address & 4095 == 0
                 && (heap.contains(&request.address) || rodata.contains(&request.address)));
             paging2::physical_page(request.address)
