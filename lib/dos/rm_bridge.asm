@@ -678,4 +678,44 @@ rm_eoi_slave:
     iret
 
 _TEXT ENDS
+
+; ── 32-bit protected-mode trampolines (executed via flat USER_CS at 0xF0000+) ─
+USER_DS              EQU 002Bh
+DLL_VBE_PM_RUST_ADDR EQU 0BF000E00h
+
+_TEXT32 SEGMENT PARA PUBLIC USE32 'CODE32'
+ASSUME CS:_TEXT32
+
+PUBLIC pm_vbe_entry
+
+pm_vbe_entry:
+    pushad
+    push ds
+    push es
+    push fs
+    push gs
+    mov ax, USER_DS
+    mov ds, ax
+    mov es, ax
+    mov ecx, esp
+    mov dx, ss
+    movzx edx, dx
+    lar eax, edx
+    test eax, 00400000h
+    jnz short @f
+    movzx ecx, cx
+@@:
+    push ecx
+    mov eax, DLL_VBE_PM_RUST_ADDR
+    call eax
+    add esp, 4
+    pop gs
+    pop fs
+    pop es
+    pop ds
+    popad
+    retf
+
+_TEXT32 ENDS
+
 END
