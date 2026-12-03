@@ -147,19 +147,11 @@ pub use x86::shutdown;
 /// #GPs, which used to bounce every ring-1 panic/shutdown through a second
 /// "Unexpected interrupt in kernel" panic before coming to rest at ring 0.
 pub fn halt_forever() -> ! {
-    let cs: u16;
-    unsafe { core::arch::asm!("mov {0:x}, cs", out(reg) cs, options(nomem, nostack)) };
-    if cs & 3 == 0 {
+    if x86::in_ring0() {
         x86::cli();
         loop { x86::hlt(); }
     }
-    unsafe {
-        core::arch::asm!(
-            "int 0x80",
-            in("eax") traps::arch_call::HALT as u32,
-            options(noreturn),
-        );
-    }
+    unsafe { x86::int80_0_noreturn(traps::arch_call::HALT as u32) }
 }
 
 // TODO: migrate to arch calls

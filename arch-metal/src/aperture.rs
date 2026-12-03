@@ -7,7 +7,6 @@
 //! exclusion and the cached physical base are global. Each CPU flushes its
 //! own translations after another CPU changes the mapping.
 
-use core::arch::asm;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::arch_call;
@@ -74,15 +73,13 @@ pub fn init(table: u64) -> bool {
 
 /// Request one fixed aperture remap from the ring-1 kernel to ring 0.
 fn request_remap(base: u64) -> bool {
-    let mut result: u32;
-    unsafe {
-        asm!(
-            "int 0x80",
-            inlateout("eax") arch_call::REMAP_PHYSICAL_APERTURE as u32 => result,
-            in("edx") base as u32,
-            in("ecx") (base >> 32) as u32,
-        );
-    }
+    let result = unsafe {
+        crate::x86::int80_2_ret(
+            arch_call::REMAP_PHYSICAL_APERTURE as u32,
+            base as u32,
+            (base >> 32) as u32,
+        )
+    };
     result != 0
 }
 

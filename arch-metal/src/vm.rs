@@ -40,8 +40,7 @@ fn handoff() {
     // instruction denotes a completed arch call or a returned kernel event.
     // Unlike ordinary port I/O, the host reads and replaces the mailbox while
     // this instruction is suspended. The asm must therefore clobber memory.
-    unsafe { core::arch::asm!("out dx, eax", in("dx") vm::EXIT_PORT,
-        in("eax") exchange() as u32, options(nostack, preserves_flags)); }
+    unsafe { crate::x86::vm_exit(vm::EXIT_PORT, exchange() as u32); }
 }
 pub(crate) fn return_to_kernel(frame: &mut Regs, event: arch_abi::KernelEvent) {
     let message = unsafe { &mut *exchange() };

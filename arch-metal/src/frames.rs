@@ -9,11 +9,8 @@ fn invoke(operation: u32, frame: u64, address: usize, flags: u32) -> u64 {
     request.result
 }
 fn dispatch(request: &mut Request) {
-    let cs: u16;
-    unsafe { core::arch::asm!("mov {0:x}, cs", out(reg) cs); }
-    if cs & 3 == 0 { handle(request); }
-    else { unsafe { core::arch::asm!("int 0x80", in("eax") crate::arch_call::FRAME_OPERATION as u32,
-        in("edx") request as *mut Request as usize); } }
+    if crate::x86::in_ring0() { handle(request); }
+    else { unsafe { crate::x86::int80_1(crate::arch_call::FRAME_OPERATION as u32, request as *mut Request as u32); } }
 }
 
 /// Install caller-owned resident heap storage. Returns whether the supplied

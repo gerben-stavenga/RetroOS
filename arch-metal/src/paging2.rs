@@ -312,19 +312,9 @@ pub(crate) fn replace_entry<E: Entry>(slot: &mut E, incoming: E) -> E {
     // bit paired with half of the old physical address. Saved tables and
     // stack snapshots have no concurrent hardware reader.
     let outgoing = if core::mem::size_of::<E>() == 8 && (PAGE_TABLE_BASE..KERNEL_BASE).contains(&address) {
-        let old_low: u32;
-        let old_high: u32;
-        let raw = incoming.raw();
-        unsafe { core::arch::asm!(
-            "mov eax, [edi]", "mov edx, [edi + 4]",
-            "2:", "lock cmpxchg8b [edi]", "jnz 2b",
-            in("edi") slot as *mut E,
-            in("ebx") raw as u32, in("ecx") (raw >> 32) as u32,
-            lateout("eax") old_low, lateout("edx") old_high,
-            options(nostack),
-        ); }
+        let old = unsafe { crate::x86::atomic_swap_u64((slot as *mut E).cast::<u64>(), incoming.raw()) };
         let mut outgoing = E::default();
-        outgoing.set_raw(u64::from(old_low) | (u64::from(old_high) << 32));
+        outgoing.set_raw(old);
         outgoing
     } else { core::mem::replace(slot, incoming) };
     // The kernel portion of each private root is universal. Lower tables are

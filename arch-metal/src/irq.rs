@@ -1217,7 +1217,7 @@ fn init_lapic_alarm() {
         lapic_write(LAPIC_LVT_TIMER, LAPIC_TIMER_VECTOR | (2 << 17));
         // Order the xAPIC mode write before accessing the deadline MSR.
         unsafe {
-            core::arch::asm!("mfence", options(nostack, preserves_flags));
+            crate::x86::mfence();
             crate::x86::wrmsr(IA32_TSC_DEADLINE, 0);
         }
     } else {
@@ -1260,7 +1260,7 @@ pub fn idle(max_ns: u64) {
     if max_ns == 0 { return; }
     arm_alarm(now(false).saturating_add(max_ns));
     // INT 80 entered with IF clear; STI/HLT accepts an IRQ atomically.
-    unsafe { core::arch::asm!("sti", "hlt", "cli", options(nomem, nostack)); }
+    unsafe { crate::x86::sti_hlt_cli(); }
 }
 
 fn clock_maintenance_interval() -> Option<u64> {

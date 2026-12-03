@@ -118,21 +118,10 @@ pub fn stack_return_addresses(mut frame: u32) -> impl Iterator<Item = u32> {
         if !frame.is_multiple_of(4) || !stacks.iter().any(|stack| frame >= stack.start && end <= stack.end) {
             return None;
         }
-        let next: u32;
-        let pc: u32;
         // Inspect machine words within the current CPU's stack. The frame
         // pointer may be corrupt, so load the words as data and range-check
         // the successor before using it as an address.
-        unsafe {
-            core::arch::asm!(
-                "mov {next}, [{frame}]",
-                "mov {pc}, [{frame} + 4]",
-                frame = in(reg) frame,
-                next = out(reg) next,
-                pc = lateout(reg) pc,
-                options(readonly, nostack, preserves_flags),
-            );
-        }
+        let (next, pc) = unsafe { crate::x86::read_stack_frame(frame) };
         frame = if next > frame { next } else { 0 };
         (pc >= 0x1000 && pc != boundary).then_some(pc)
     })

@@ -554,7 +554,7 @@ pub fn setup_descriptor_tables(arch_stack_top: u32) {
         // Initialize x87 state: BIOS/QEMU may leave the FSW with stale
         // exception flags set, which would fire a spurious #MF at the
         // first WAIT/FPU op in user code.
-        core::arch::asm!("fninit", options(nomem, nostack));
+        x86::fninit();
     }
     // Snapshot the clean FPU state — new threads are initialized from
     // this template so they don't inherit whatever user code ran last.
@@ -761,10 +761,7 @@ unsafe extern "fastcall" {
 ///
 /// Safety: Requires trampoline copied to 0xF000 and identity-mapped.
 pub fn toggle_mode(new_cr3: u32) {
-    let flags: u32;
-    unsafe {
-        core::arch::asm!("pushfd", "pop {flags:e}", "cli", flags = out(reg) flags);
-    }
+    let flags = unsafe { x86::save_flags_and_cli() };
     unsafe { toggle_prot_compat(new_cr3); }
     // Reload IDT/TSS for the new mode. The long-mode reload runs HERE, in compat
     // mode (LMA=1), so a 32-bit lidt zero-extends the base into the now-64-bit
@@ -786,9 +783,7 @@ pub fn toggle_mode(new_cr3: u32) {
     }
     // A trap-handler caller entered with IF clear; only its final IRET may
     // re-enable interrupts. Other callers recover their original flags.
-    unsafe {
-        core::arch::asm!("push {flags:e}", "popfd", flags = in(reg) flags);
-    }
+    unsafe { x86::restore_flags(flags); }
 }
 
 /// SYSCALL/SYSRET MSR addresses
@@ -834,34 +829,5 @@ pub fn setup_syscall() {
 ///
 /// IRETDs to the next instruction with ring-1 CS/SS selectors and IOPL=1.
 pub fn enter_ring1() {
-    unsafe {
-        core::arch::asm!(
-            // Load ring-1 data segments
-            "mov ds, {ds:e}",
-            "mov es, {ds:e}",
-            "mov fs, {ds:e}",
-            "mov gs, {tls:e}",
-            // Save ESP before pushes — this is the ESP we want after IRET
-            "mov {tmp:e}, esp",
-            // Build IRET frame: SS, ESP, EFLAGS, CS, EIP
-            "push {ss:e}",            // SS = RING1_DS
-            "push {tmp:e}",           // ESP = pre-push value (restored by IRET)
-            "pushfd",                 // EFLAGS
-            // IOPL=1 (0x1000) so ring-1 can do I/O, and IF (0x200) so HW IRQs
-            // (timer/keyboard) are delivered once we drop to the kernel. This is
-            // the sole place interrupts are enabled — `sti`/`cli` stay
-            // arch-private; the kernel never toggles IF.
-            "or dword ptr [esp], 0x1200",
-            "push {cs:e}",            // CS = RING1_CS
-            "lea {tmp:e}, [2f]",
-            "push {tmp:e}",           // EIP = label after IRET
-            "iretd",
-            "2:",
-            tmp = out(reg) _,
-            ss = in(reg) RING1_DS as u32,
-            cs = in(reg) RING1_CS as u32,
-            ds = in(reg) RING1_DS as u32,
-            tls = in(reg) KERNEL_TLS_SEL as u32,
-        );
-    }
+    unsafe { x86::enter_ring1(RING1_CS, RING1_DS, KERNEL_TLS_SEL); }
 }

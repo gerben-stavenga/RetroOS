@@ -24,14 +24,9 @@ pub(crate) fn invoke(request: Request) -> i32 {
     { self::request(&request) }
     #[cfg(not(feature = "kvm"))]
     {
-        let cs: u16;
-        unsafe { core::arch::asm!("mov {0:x}, cs", out(reg) cs); }
-        if cs & 3 == 0 { return self::request(&request); }
+        if crate::x86::in_ring0() { return self::request(&request); }
         let mut request = request;
-        unsafe { core::arch::asm!("int 0x80",
-            in("eax") crate::arch_call::HIGH_MEMORY as u32,
-            in("edx") &mut request as *mut Request as usize,
-        ); }
+        unsafe { crate::x86::int80_1(crate::arch_call::HIGH_MEMORY as u32, &mut request as *mut Request as u32); }
         request.result
     }
 }

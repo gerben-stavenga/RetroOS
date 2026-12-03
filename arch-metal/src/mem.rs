@@ -28,16 +28,7 @@
 /// `dest` must be valid for `n` writes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn memset(dest: *mut u8, c: i32, n: usize) -> *mut u8 {
-    unsafe {
-        core::arch::asm!(
-            "cld",
-            "rep stosb",
-            inout("edi") dest => _,
-            inout("ecx") n => _,
-            in("eax") c as u32,
-            options(nostack, preserves_flags),
-        );
-    }
+    unsafe { crate::x86::rep_stosb(dest, c as u8, n); }
     dest
 }
 
@@ -47,21 +38,7 @@ pub unsafe extern "C" fn memset(dest: *mut u8, c: i32, n: usize) -> *mut u8 {
 /// Both pointers must be valid for `n` bytes, and the regions disjoint.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn memcpy(dest: *mut u8, src: *const u8, n: usize) -> *mut u8 {
-    // ESI is reserved by LLVM on x86-32, so it is saved and loaded inside the
-    // block rather than named as an operand (hence no `nostack`: we push).
-    unsafe {
-        core::arch::asm!(
-            "push esi",
-            "mov esi, {src}",
-            "cld",
-            "rep movsb",
-            "pop esi",
-            src = in(reg) src,
-            inout("edi") dest => _,
-            inout("ecx") n => _,
-            options(preserves_flags),
-        );
-    }
+    unsafe { crate::x86::rep_movsb(dest, src, n); }
     dest
 }
 
@@ -75,24 +52,9 @@ pub unsafe extern "C" fn memmove(dest: *mut u8, src: *const u8, n: usize) -> *mu
         return unsafe { memcpy(dest, src, n) };
     }
     // Overlapping with dest above src: copy downward so a byte is read before
-    // it is overwritten. `std` (direction flag set) makes the string ops step
-    // backwards; it must be cleared again before returning — the rest of the
-    // kernel, and the ABI, assume DF=0.
+    // it is overwritten.
     if n != 0 {
-        unsafe {
-            core::arch::asm!(
-                "push esi",
-                "mov esi, {src}",
-                "std",
-                "rep movsb",
-                "cld",
-                "pop esi",
-                src = in(reg) src.add(n - 1),
-                inout("edi") dest.add(n - 1) => _,
-                inout("ecx") n => _,
-                options(preserves_flags),
-            );
-        }
+        unsafe { crate::x86::rep_movsb_backward(dest.add(n - 1), src.add(n - 1), n); }
     }
     dest
 }
