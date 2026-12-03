@@ -418,6 +418,7 @@ pub(crate) extern "C" fn boot_load(out: &mut [u32; 5]) {
     if reset_mcb {
         // Initial process boot: initialize DOS LowMem tables + fresh MCB chain.
         init_dos_lowmem(heap_start);
+        crate::video::sync_bda_cursor_from_crtc();
         let mut mem = FlatMcbMem;
         dos_abi::mcb::reset(&mut mem, heap_start);
     }

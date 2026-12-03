@@ -361,6 +361,50 @@ fn scroll_text_page(regs: &planar::Registers, planes: planar::Memory<'_>, page: 
     }
 }
 
+pub(crate) fn sync_bda_cursor_from_crtc() {
+    let cursor_off = if is_emulated_legacy() {
+        let regs = vga_regs();
+        let start = (u16::from(regs.crtc.get(0x0C)) << 8) | u16::from(regs.crtc.get(0x0D));
+        let pos = (u16::from(regs.crtc.get(0x0E)) << 8) | u16::from(regs.crtc.get(0x0F));
+        pos.saturating_sub(start)
+    } else {
+        // Native VGA passthrough: hardware CRTC ports 0x3D4/0x3D5 are unmasked in IOPB.
+        let (hi, lo): (u8, u8);
+        unsafe {
+            core::arch::asm!(
+                "out dx, al",
+                in("dx") 0x3D4u16,
+                in("al") 0x0Eu8,
+                options(nomem, nostack, preserves_flags),
+            );
+            core::arch::asm!(
+                "in al, dx",
+                in("dx") 0x3D5u16,
+                out("al") hi,
+                options(nomem, nostack, preserves_flags),
+            );
+            core::arch::asm!(
+                "out dx, al",
+                in("dx") 0x3D4u16,
+                in("al") 0x0Fu8,
+                options(nomem, nostack, preserves_flags),
+            );
+            core::arch::asm!(
+                "in al, dx",
+                in("dx") 0x3D5u16,
+                out("al") lo,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
+        (u16::from(hi) << 8) | u16::from(lo)
+    };
+    let cols = unsafe { flat_read_u16(BDA_COLUMNS) }.max(1);
+    let max_row = u16::from(unsafe { flat_read_u8(BDA_ROWS_MINUS1) });
+    let col = (cursor_off % cols) as u8;
+    let row = (cursor_off / cols).min(max_row) as u8;
+    unsafe { flat_write_u16(BDA_CURSOR_POS, (u16::from(row) << 8) | u16::from(col)) };
+}
+
 pub(crate) fn teletype_emulated(ch: u8, fg: u8) -> bool {
     if !is_emulated_legacy() {
         return false;
