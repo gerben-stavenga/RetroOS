@@ -1014,7 +1014,9 @@ pub fn init_memory(
     let storage = FrameOwnership::storage_layout(layout.frame_count());
     let counts = unsafe { alloc::alloc::alloc_zeroed(storage) };
     assert!(!counts.is_null(), "cannot allocate resident frame references");
-    unsafe { init_frame_ownership(layout, counts, zero_page) }
+    let ownership = unsafe { FrameOwnership::from_layout(layout, counts, zero_page) };
+    install_frame_ownership(ownership);
+    ownership
 }
 
 /// Initialize only the physical frame allocator (no heap allocation).
@@ -1023,18 +1025,9 @@ pub fn init_phys(layout: &'static FrameLayout, occupied: &[core::ops::Range<u64>
     super::phys_mm::bootstrap(layout, occupied).finish();
 }
 
-/// Install `FrameOwnership` backed by caller-provided zeroed resident storage
-/// (e.g. `arch::paging2::reserve_boot_pages` during alloc-free metal boot).
-///
-/// # Safety
-/// `counts` must point to at least `FrameOwnership::storage_layout(layout.frame_count()).size()`
-/// zeroed, page-aligned, permanently mapped bytes.
-pub unsafe fn init_frame_ownership(
-    layout: &'static FrameLayout,
-    counts: *mut u8,
-    zero_page: u64,
-) -> FrameOwnership {
-    *FRAME_OWNERSHIP.call_once(|| unsafe { FrameOwnership::from_layout(layout, counts, zero_page) })
+/// Install `FrameOwnership` constructed by Ring-0 `arch::boot`.
+pub fn install_frame_ownership(ownership: FrameOwnership) {
+    let _ = FRAME_OWNERSHIP.call_once(|| ownership);
 }
 
 /// Drop one reference through arch. True transfers the exclusive frame back
@@ -1044,14 +1037,4 @@ pub(crate) fn release_frame_reference(
 ) -> Option<arch_abi::page_supply::OwnedPage> {
     let ownership = FRAME_OWNERSHIP.get().expect("frame ownership not initialized");
     unsafe { ownership.release_shared(page.number()) }.then_some(page)
-}
-
-#[cfg(target_arch = "x86")]
-pub(crate) fn bootstrap_supply() -> arch_abi::page_supply::PageBootstrap {
-    use arch_abi::page_supply::{FAULT_PAGES, PageBootstrap};
-    let ownership = *FRAME_OWNERSHIP.get().expect("frame ownership not initialized");
-    let pages = core::array::from_fn::<_, FAULT_PAGES, _>(|_| {
-        super::phys_mm::alloc_phys_page().expect("out of AP fault reserve pages")
-    });
-    PageBootstrap::new(ownership, pages)
 }

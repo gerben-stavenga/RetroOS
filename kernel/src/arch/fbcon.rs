@@ -156,13 +156,12 @@ pub fn init(info: &arch::MultibootInfo, screen: &mut lib::term::Term) {
     let blind_signal = |bars: usize| {
         let stripe_bytes = pitch.saturating_mul(32).min(1 << 20);
         let pages = ((addr & (PAGE_SIZE as u64 - 1)) as usize + stripe_bytes).div_ceil(PAGE_SIZE);
-        for i in 0..pages {
-            paging2::map_kernel_page(
-                paging2::FB_WINDOW_BASE / PAGE_SIZE + i,
-                addr / PAGE_SIZE as u64 + i as u64,
-                paging2::flags::CACHE_DISABLE,
-            );
-        }
+        arch::arch_map_kernel_physical(
+            paging2::FB_WINDOW_BASE / PAGE_SIZE,
+            pages,
+            addr / PAGE_SIZE as u64,
+            paging2::flags::CACHE_DISABLE,
+        );
         let base = paging2::FB_WINDOW_BASE + (addr & (PAGE_SIZE as u64 - 1)) as usize;
         unsafe {
             for (row, scanline) in core::slice::from_raw_parts_mut(base as *mut u8, stripe_bytes)
@@ -222,13 +221,12 @@ pub fn init(info: &arch::MultibootInfo, screen: &mut lib::term::Term) {
         "fbcon: framebuffer larger than the FB window"
     );
     let ppage = addr / PAGE_SIZE as u64;
-    for i in 0..pages {
-        paging2::map_kernel_page(
-            paging2::FB_WINDOW_BASE / PAGE_SIZE + i,
-            ppage + i as u64,
-            policy.flags,
-        );
-    }
+    arch::arch_map_kernel_physical(
+        paging2::FB_WINDOW_BASE / PAGE_SIZE,
+        pages,
+        ppage,
+        policy.flags,
+    );
 
     lib::compact_screenln!(screen, "fbcon: format accepted, native_blit={}", format.is_native());
     GEOM.call_once(|| Geom {
@@ -259,17 +257,14 @@ pub fn init(info: &arch::MultibootInfo, screen: &mut lib::term::Term) {
     // memory; DOS processes map the SAME pages at their guest 0xB8000, so the
     // kernel console and every DOS program share one screen, like VGA hardware.
     let aperture = crate::kernel::platform::text_frame().expect("text screen backing");
-    for i in 0..8 {
-        // Cacheable, FOREIGN: RAM we allocated (not a card's MMIO), shared with
-        // every DOS process, so no address space may free or COW it. It was
-        // uncached only because CACHE_DISABLE used to double as the
-        // "externally owned" marker — see `flags::FOREIGN`.
-        paging2::map_kernel_page(
-            (paging2::LOW_MEM_BASE + 0xB8000) / PAGE_SIZE + i,
-            aperture + i as u64,
-            paging2::flags::FOREIGN,
-        );
-    }
+    // Cacheable, FOREIGN: RAM we allocated (not a card's MMIO), shared with
+    // every DOS process, so no address space may free or COW it.
+    arch::arch_map_kernel_physical(
+        (paging2::LOW_MEM_BASE + 0xB8000) / PAGE_SIZE,
+        8,
+        aperture,
+        paging2::flags::FOREIGN,
+    );
     // alloc_contig doesn't zero — blank the text aperture (space, light-gray on
     // black) so the first flush renders a clean screen, not leftover RAM.
     unsafe {

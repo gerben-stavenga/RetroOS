@@ -33,6 +33,8 @@ mod exec_profile;
 pub mod mem;
 pub mod descriptors;
 #[cfg(not(feature = "kvm"))]
+pub mod boot;
+#[cfg(not(feature = "kvm"))]
 pub mod boot_irq;
 #[cfg(not(feature = "kvm"))]
 pub mod irq;

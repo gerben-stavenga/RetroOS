@@ -11,9 +11,9 @@ use alloc::vec::Vec;
 use crate::kernel::block::{Disk, Volume};
 use crate::kernel::fs::disk::FilesystemVolume;
 
+#[cfg(test)]
 #[repr(C)]
 #[derive(Clone, Copy)]
-#[cfg_attr(not(target_arch = "x86"), allow(dead_code))]
 struct MultibootModule {
     mod_start: u32,
     mod_end: u32,
@@ -30,7 +30,7 @@ pub(crate) struct AcceptedModule {
     mount_len: usize,
 }
 
-#[cfg_attr(not(target_arch = "x86"), allow(dead_code))]
+#[cfg(test)]
 const MULTIBOOT_INFO_MODULES: u32 = 1 << 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,7 +102,7 @@ fn parse_mount(command: &[u8]) -> Option<ParsedMount> {
     Some(ParsedMount { bytes: out, len })
 }
 
-#[cfg_attr(not(target_arch = "x86"), allow(dead_code))]
+#[cfg(test)]
 pub(crate) unsafe fn capture_modules<ReadDescriptor, ReadCommand>(
     flags: u32,
     mods_count: u32,
@@ -171,7 +171,7 @@ pub(crate) fn capture_module(
     });
 }
 
-#[cfg_attr(not(target_arch = "x86"), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn module_frame_ranges(
     modules: &[Option<AcceptedModule>; arch_abi::MAX_BOOT_MODULES],
 ) -> impl Iterator<Item = (u64, u64)> + '_ {
