@@ -453,6 +453,27 @@ pub fn is_standard_text(device: &DosVideo) -> bool {
     }
 }
 
+/// Read the current text-mode CRTC cursor cell offset from either native
+/// hardware VGA or the process's emulated CRTC registers.
+pub fn crtc_cursor_offset<A: crate::Core>(machine: &mut A, device: &DosVideo) -> u16 {
+    match device {
+        DosVideo::Fullscreen(FullscreenVga::Native(_)) => {
+            machine.outb(0x3D4, 0x0E);
+            let hi = machine.inb(0x3D5) as u16;
+            machine.outb(0x3D4, 0x0F);
+            let lo = machine.inb(0x3D5) as u16;
+            (hi << 8) | lo
+        }
+        DosVideo::Vga(dev) | DosVideo::Fullscreen(FullscreenVga::Emulated(dev, _)) => {
+            dev.state.legacy().map_or(0, |state| {
+                let start = (u16::from(state.crtc.get(0x0C)) << 8) | u16::from(state.crtc.get(0x0D));
+                let pos = (u16::from(state.crtc.get(0x0E)) << 8) | u16::from(state.crtc.get(0x0F));
+                pos.saturating_sub(start)
+            })
+        }
+    }
+}
+
 /// Present the emulated planes to the guest at A0000/B8000 — map the window
 /// and fill it from any pre-materialization snapshot, or mark it trapped when
 /// writes must go through the planar ALU. Needs an address space, so it is not

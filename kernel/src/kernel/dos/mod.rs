@@ -433,6 +433,10 @@ impl<A: crate::Core> DosState<A> {
         planar::install(machine, &self.pc.vga);
     }
 
+    pub(crate) fn crtc_cursor_offset(&self, machine: &mut A) -> u16 {
+        machine::vga::crtc_cursor_offset(machine, &self.pc.vga)
+    }
+
 }
 
 /// Minimal kernel-owned execution scope suspended across an in-process nested

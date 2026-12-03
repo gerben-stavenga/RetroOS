@@ -3099,7 +3099,7 @@ pub(crate) fn handle_fork_exec<A: crate::Core>(
             child.kernel.fds[2] = thread::FdKind::ConsoleOut;
             crate::kernel::kpipe::add_reader(cpipe);
         }
-        thread::Personality::Dos(_) => {
+        thread::Personality::Dos(dos) => {
             // DOS EXEC semantics: the child inherits the parent's JFT —
             // including handles the parent just redirected. Borland's IDE
             // depends on this: it forces the transfer program's stdout into
@@ -3127,13 +3127,9 @@ pub(crate) fn handle_fork_exec<A: crate::Core>(
                     };
                 }
             }
-            machine.outb(0x3D4, 0x0E);
-            let cursor_hi = machine.inb(0x3D5) as u16;
-            machine.outb(0x3D4, 0x0F);
-            let cursor_lo = machine.inb(0x3D5) as u16;
-            let cursor_off = (cursor_hi << 8) | cursor_lo;
+            let cursor_off = dos.crtc_cursor_offset(machine);
             let col = (cursor_off % 80) as u8;
-            let row = (cursor_off / 80) as u8;
+            let row = (cursor_off / 80).min(24) as u8;
             // BDA 0040:0050 — the page-0 cursor position the child's BIOS
             // sees. Must go through the Vcpu guest accessor: a guest address
             // is a host address only on metal's low-mem identity window — on
