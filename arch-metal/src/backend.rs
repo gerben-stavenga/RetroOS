@@ -170,7 +170,7 @@ impl Memory for Metal {
 #[cfg(not(feature = "kvm"))]
 impl Core for Metal {
     fn interrupt_processor(&mut self, processor: u32) {
-        unsafe { crate::x86::int80_1(crate::arch_call::INTERRUPT_PROCESSOR as u32, processor); }
+        unsafe { crate::x86::int80(crate::arch_call::INTERRUPT_PROCESSOR as u32, processor, 0, 0, 0); }
     }
 
     #[allow(clippy::deref_addrof)]

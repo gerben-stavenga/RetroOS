@@ -73,11 +73,13 @@ pub fn init(table: u64) -> bool {
 
 /// Request one fixed aperture remap from the ring-1 kernel to ring 0.
 fn request_remap(base: u64) -> bool {
-    let result = unsafe {
-        crate::x86::int80_2_ret(
+    let (result, _, _) = unsafe {
+        crate::x86::int80(
             arch_call::REMAP_PHYSICAL_APERTURE as u32,
             base as u32,
             (base >> 32) as u32,
+            0,
+            0,
         )
     };
     result != 0

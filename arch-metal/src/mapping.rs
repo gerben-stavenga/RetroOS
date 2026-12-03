@@ -36,13 +36,7 @@ pub(crate) struct ReadRun {
 
 // Safety: the call number must name the handler for T.
 pub(crate) unsafe fn invoke<T>(call: u64, arguments: &mut T) {
-    if crate::x86::in_ring0() {
-        let mut request = arch_abi::entry::KernelCall { rax: call,
-            rdx: arguments as *mut T as u64, rbx: 0, rcx: 0, rsi: 0, rdi: 0 };
-        assert!(matches!(crate::traps::arch_dispatch(&mut request), arch_abi::entry::CallOutcome::Complete));
-        return;
-    }
-    unsafe { crate::x86::int80_1(call as u32, arguments as *mut T as u32); }
+    unsafe { crate::x86::int80(call as u32, arguments as *mut T as u32, 0, 0, 0); }
 }
 
 pub(crate) fn read_run(page: UserPage, maximum: usize) -> Result<(PageEntry, usize), MappingError> {

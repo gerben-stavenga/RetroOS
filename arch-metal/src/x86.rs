@@ -606,7 +606,6 @@ pub unsafe fn lldt(selector: u16) {
 
 /// Enable interrupts
 #[inline]
-#[cfg(not(feature = "kvm"))]
 pub(super) fn sti() {
     unsafe {
         asm!("sti", options(nomem, nostack));
@@ -813,34 +812,6 @@ pub(crate) fn thread_pointer() -> u32 {
     pointer
 }
 
-/// Read the current code segment selector (`CS`).
-#[inline]
-pub(crate) fn read_cs() -> u16 {
-    let cs: u16;
-    unsafe { asm!("mov {0:x}, cs", out(reg) cs, options(nomem, nostack, preserves_flags)); }
-    cs
-}
-
-/// True when executing at ring 0 (`CS & 3 == 0`).
-#[inline]
-pub(crate) fn in_ring0() -> bool {
-    read_cs() & 3 == 0
-}
-
-/// Save EFLAGS and disable maskable interrupts (`pushfd; pop; cli`).
-#[inline]
-pub(crate) unsafe fn save_flags_and_cli() -> u32 {
-    let flags: u32;
-    unsafe { asm!("pushfd", "pop {flags:e}", "cli", flags = out(reg) flags); }
-    flags
-}
-
-/// Restore EFLAGS (`push; popfd`).
-#[inline]
-pub(crate) unsafe fn restore_flags(flags: u32) {
-    unsafe { asm!("push {flags:e}", "popfd", flags = in(reg) flags); }
-}
-
 /// Initialize the x87 FPU without checking for pending unmasked exceptions.
 #[inline]
 pub(crate) unsafe fn fninit() {
@@ -880,19 +851,8 @@ pub(crate) unsafe fn vm_exit(port: u16, exchange: u32) {
 #[cfg(not(feature = "kvm"))]
 #[inline]
 pub(crate) unsafe fn read_stack_frame(frame: u32) -> (u32, u32) {
-    let next: u32;
-    let pc: u32;
-    unsafe {
-        asm!(
-            "mov {next}, [{frame}]",
-            "mov {pc}, [{frame} + 4]",
-            frame = in(reg) frame,
-            next = out(reg) next,
-            pc = lateout(reg) pc,
-            options(readonly, nostack, preserves_flags),
-        );
-    }
-    (next, pc)
+    let ptr = frame as *const u32;
+    unsafe { (ptr.read_volatile(), ptr.add(1).read_volatile()) }
 }
 
 /// Atomically swap a 64-bit word using `lock cmpxchg8b` (e.g. live PAE PTE).
@@ -995,74 +955,30 @@ pub(crate) unsafe fn enter_ring1(cs: u16, ds: u16, tls: u16) {
     }
 }
 
-/// Ring-1 → ring-0 `int 0x80` trap with 0 arguments.
-#[inline(always)]
-pub(crate) unsafe fn int80_0(call: u32) {
-    unsafe { asm!("int 0x80", in("eax") call); }
-}
-
 /// Ring-1 → ring-0 `int 0x80` trap that never returns (e.g. `HALT`).
 #[inline(always)]
-pub(crate) unsafe fn int80_0_noreturn(call: u32) -> ! {
+pub(crate) unsafe fn int80_noreturn(call: u32) -> ! {
     unsafe { asm!("int 0x80", in("eax") call, options(noreturn)); }
 }
 
-/// Ring-1 → ring-0 `int 0x80` trap with 1 argument (`edx`).
+/// Ring-1 → ring-0 `int 0x80` trap passing `(eax, edx, ecx, ebx, edi)` and
+/// returning `(eax, edx, ecx)`.
 #[inline(always)]
-pub(crate) unsafe fn int80_1(call: u32, edx: u32) {
-    unsafe { asm!("int 0x80", in("eax") call, in("edx") edx); }
-}
-
-/// Ring-1 → ring-0 `int 0x80` trap with 2 arguments (`edx`, `ecx`).
-#[inline(always)]
-pub(crate) unsafe fn int80_2(call: u32, edx: u32, ecx: u32) {
-    unsafe { asm!("int 0x80", in("eax") call, in("edx") edx, in("ecx") ecx); }
-}
-
-/// Ring-1 → ring-0 `int 0x80` trap with 2 arguments (`edx`, `ecx`), returning `eax`.
-#[inline(always)]
-pub(crate) unsafe fn int80_2_ret(call: u32, edx: u32, ecx: u32) -> u32 {
-    let result: u32;
+pub(crate) unsafe fn int80(call: u32, edx: u32, ecx: u32, ebx: u32, edi: u32) -> (u32, u32, u32) {
+    let eax: u32;
+    let out_edx: u32;
+    let out_ecx: u32;
     unsafe {
         asm!(
             "int 0x80",
-            inlateout("eax") call => result,
-            in("edx") edx,
-            in("ecx") ecx,
+            inout("eax") call => eax,
+            inout("edx") edx => out_edx,
+            inout("ecx") ecx => out_ecx,
+            inout("ebx") ebx => _,
+            inout("edi") edi => _,
         );
     }
-    result
-}
-
-/// Ring-1 → ring-0 `int 0x80` trap with 3 arguments (`edx`, `ecx`, `ebx`).
-#[inline(always)]
-pub(crate) unsafe fn int80_3(call: u32, edx: u32, ecx: u32, ebx: u32) {
-    unsafe {
-        asm!(
-            "int 0x80",
-            in("eax") call,
-            in("edx") edx,
-            in("ecx") ecx,
-            in("ebx") ebx,
-        );
-    }
-}
-
-/// Ring-1 → ring-0 `int 0x80` trap with 4 arguments (`edx`, `ecx`, `ebx`, `edi`), returning `eax`.
-#[inline(always)]
-pub(crate) unsafe fn int80_4_ret(call: u32, edx: u32, ecx: u32, ebx: u32, edi: u32) -> u32 {
-    let result: u32;
-    unsafe {
-        asm!(
-            "int 0x80",
-            inout("eax") call => result,
-            in("edx") edx,
-            in("ecx") ecx,
-            in("ebx") ebx,
-            in("edi") edi,
-        );
-    }
-    result
+    (eax, out_edx, out_ecx)
 }
 
 /// Ring-1 → ring-0 `int 0x80` trap with 5 arguments (`edx`, `ecx`, `ebx`, `esi`, `edi`).
@@ -1082,23 +998,4 @@ pub(crate) unsafe fn int80_5(call: u32, edx: u32, ecx: u32, ebx: u32, esi: u32, 
             in("edi") edi,
         );
     }
-}
-
-/// Ring-1 → ring-0 `int 0x80` guest-execution trap returning `(eax, edx, ecx)`.
-#[inline(always)]
-pub(crate) unsafe fn int80_execute(call: u32, edx: u32, ecx: u32) -> (u32, u32, u32) {
-    let event: u32;
-    let extra: u32;
-    let extra_high: u32;
-    unsafe {
-        asm!(
-            "int 0x80",
-            inout("eax") call => event,
-            inout("edx") edx => extra,
-            inout("ecx") ecx => extra_high,
-            out("ebx") _,
-            out("edi") _,
-        );
-    }
-    (event, extra, extra_high)
 }

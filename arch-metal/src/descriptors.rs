@@ -761,7 +761,8 @@ unsafe extern "fastcall" {
 ///
 /// Safety: Requires trampoline copied to 0xF000 and identity-mapped.
 pub fn toggle_mode(new_cr3: u32) {
-    let flags = unsafe { x86::save_flags_and_cli() };
+    let restore_if = x86::interrupts_enabled();
+    x86::cli();
     unsafe { toggle_prot_compat(new_cr3); }
     // Reload IDT/TSS for the new mode. The long-mode reload runs HERE, in compat
     // mode (LMA=1), so a 32-bit lidt zero-extends the base into the now-64-bit
@@ -782,8 +783,10 @@ pub fn toggle_mode(new_cr3: u32) {
         load_prot_mode_descriptors();
     }
     // A trap-handler caller entered with IF clear; only its final IRET may
-    // re-enable interrupts. Other callers recover their original flags.
-    unsafe { x86::restore_flags(flags); }
+    // re-enable interrupts. Other callers recover their original IF state.
+    if restore_if {
+        x86::sti();
+    }
 }
 
 /// SYSCALL/SYSRET MSR addresses
