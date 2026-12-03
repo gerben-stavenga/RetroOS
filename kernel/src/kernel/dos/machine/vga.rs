@@ -460,6 +460,11 @@ pub fn is_standard_text(device: &DosVideo) -> bool {
 fn materialize_emulated_aperture<A: crate::Core>(dev: &mut EmulatedVga, machine: &mut A) {
     rebind_scanout();
     install_dos_clock_page(machine);
+    let _ = crate::kernel::memory::unmap(
+        machine,
+        arch_abi::UserPage::new(A0000 as u64).unwrap(),
+        (0xC0000 - A0000) >> 12,
+    );
     match &dev.state {
         VgaState::Legacy(_) => {
             let vram = dev.ensure_vram(PLANES_LEN >> 12).clone();
