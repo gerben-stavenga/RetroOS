@@ -213,10 +213,9 @@ pub(crate) fn arch_dispatch(regs: &mut KernelCall) -> CallOutcome {
         },
         arch_call::CHECK_ADDRESS_SPACE => {
             let hash = unsafe { &mut *(regs.rdx as *mut u64) };
-            let actual = paging2::hash_and_record();
+            let actual = paging2::hash_address_space();
             if *hash != 0 && *hash != actual {
                 lib::compact_println!("HASH MISMATCH expected {:#018x} got {:#018x}", *hash, actual);
-                paging2::print_recorded_diff(*hash, actual);
             }
             *hash = actual;
         },

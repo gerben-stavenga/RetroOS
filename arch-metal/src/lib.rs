@@ -27,8 +27,6 @@
 #![no_std]
 #![feature(thread_local)]
 
-extern crate alloc;
-
 mod backend;
 mod calls;
 mod exec_profile;

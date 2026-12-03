@@ -809,149 +809,15 @@ pub fn is_pae() -> bool {
 const STABLE_MASK: u64 = flags::PRESENT | flags::SOFT_RO | flags::WRITE_THROUGH
     | flags::CACHE_DISABLE | flags::USER | flags::NO_EXECUTE;
 
-/// Recursive page table tree node.
-/// `bits` = canonical page ID | (stable flags << 48).
-#[derive(Clone, Hash, PartialEq, Eq)]
-pub enum Node {
-    Leaf { bits: u64, data_hash: u64 },
-    Internal { bits: u64, children: alloc::vec::Vec<(u16, Node)> },
-}
+/// FNV-1a hasher for alloc-free address-space verification.
+struct FnvHasher(u64);
 
-/// Full user address space snapshot.
-#[derive(Clone, Hash, PartialEq, Eq)]
-pub struct PageTree(pub alloc::vec::Vec<(u16, Node)>);
-
-struct CollectCtx {
-    phys_map: alloc::collections::BTreeMap<u64, u64>,
-    next_id: u64,
-}
-
-impl CollectCtx {
-    fn new() -> Self { Self { phys_map: alloc::collections::BTreeMap::new(), next_id: 0 } }
-
-    fn canon_bits(&mut self, raw: u64) -> u64 {
-        let phys = (raw >> 12) & 0xF_FFFF_FFFF;
-        let id = if raw & (flags::WRITE_THROUGH | flags::CACHE_DISABLE) != 0 {
-            phys  // MMIO: use real phys, not canonical
-        } else {
-            *self.phys_map.entry(phys).or_insert_with(|| {
-                let id = self.next_id;
-                self.next_id += 1;
-                id
-            })
-        };
-        id | ((raw & STABLE_MASK) << 48)
-    }
-}
-
-impl PageTree {
-    pub fn collect() -> Self {
-        match entries() {
-            Entries::E32(e) => Self::collect_walk(e),
-            Entries::E64(e) => Self::collect_walk(e),
-        }
-    }
-
-    // This core exclusively owns its root. Siblings can clear inherited COW
-    // write bits, but cannot replace its mappings. Snapshot individual entries
-    // under the paging lock; never allocate diagnostic storage while holding
-    // it, since heap growth itself enters paging.
-    fn snapshot<E: Entry>(ents: &[E], index: usize) -> E {
-        let _paging = PagingGuard::lock();
-        ents[index]
-    }
-
-    fn collect_walk<E: Entry>(ents: &[E]) -> Self {
-        let root = root_base();
-        let user_count = recursive_idx() - root;
-        let mut ctx = CollectCtx::new();
-        let mut nodes = alloc::vec::Vec::new();
-        for i in 0..user_count {
-            if Self::snapshot(ents, root + i).present() {
-                nodes.push((i as u16, Self::collect_node(ents, root + i, &mut ctx)));
-            }
-        }
-        PageTree(nodes)
-    }
-
-    fn collect_node<E: Entry>(ents: &[E], idx: usize, ctx: &mut CollectCtx) -> Node {
-        let raw = Self::snapshot(ents, idx).raw();
-        let bits = ctx.canon_bits(raw);
-        if idx < PAGE_TABLE_BASE_IDX {
-            let dh = if raw & (flags::WRITE_THROUGH | flags::CACHE_DISABLE) == 0 {
-                hash_page_data(idx * PAGE_SIZE)
-            } else { 0 };
-            Node::Leaf { bits, data_hash: dh }
-        } else {
-            let epp = entries_per_page::<E>();
-            let child_base = (idx - PAGE_TABLE_BASE_IDX) * epp;
-            let mut children = alloc::vec::Vec::new();
-            for j in 0..epp {
-                if Self::snapshot(ents, child_base + j).present() {
-                    children.push((j as u16, Self::collect_node(ents, child_base + j, ctx)));
-                }
-            }
-            Node::Internal { bits, children }
-        }
-    }
-
-    /// Print diff between expected (self) and actual (other).
-    pub fn diff(&self, other: &PageTree) {
-        diff_children(&self.0, &other.0, 0);
-    }
-}
-
-fn node_bits(n: &Node) -> u64 {
-    match n { Node::Leaf { bits, .. } | Node::Internal { bits, .. } => *bits }
-}
-
-fn diff_indent(depth: usize) -> &'static str {
-    const SPACES: &str = "                                ";
-    &SPACES[..(depth * 2).min(SPACES.len())]
-}
-
-fn diff_children(a: &[(u16, Node)], b: &[(u16, Node)], depth: usize) {
-    let mut ai = 0usize;
-    let mut bi = 0usize;
-    while ai < a.len() || bi < b.len() {
-        match (a.get(ai), b.get(bi)) {
-            (Some((aidx, an)), Some((bidx, bn))) if aidx == bidx => {
-                if an != bn { diff_node(*aidx, an, bn, depth); }
-                ai += 1; bi += 1;
-            }
-            (Some((aidx, an)), Some((bidx, _))) if aidx < bidx => {
-                lib::compact_println!("{}- [{}] bits={:#x}", diff_indent(depth), *aidx, node_bits(an));
-                ai += 1;
-            }
-            (_, Some((bidx, bn))) => {
-                lib::compact_println!("{}+ [{}] bits={:#x}", diff_indent(depth), *bidx, node_bits(bn));
-                bi += 1;
-            }
-            (Some((aidx, an)), None) => {
-                lib::compact_println!("{}- [{}] bits={:#x}", diff_indent(depth), *aidx, node_bits(an));
-                ai += 1;
-            }
-            (None, None) => break,
-        }
-    }
-}
-
-fn diff_node(idx: u16, a: &Node, b: &Node, depth: usize) {
-    match (a, b) {
-        (Node::Internal { bits: ab, children: ac }, Node::Internal { bits: bb, children: bc }) => {
-            if ab != bb {
-                lib::compact_println!("{}~ [{}] bits={:#x} -> {:#x}", diff_indent(depth), idx, *ab, *bb);
-            } else {
-                lib::compact_println!("{}~ [{}] bits={:#x} (children changed)", diff_indent(depth), idx, *ab);
-            }
-            diff_children(ac, bc, depth + 1);
-        }
-        (Node::Leaf { bits: ab, data_hash: ah }, Node::Leaf { bits: bb, data_hash: bh }) => {
-            lib::compact_println!("{}~ [{}] bits={:#x}dh={:#x} -> bits={:#x}dh={:#x}",
-                diff_indent(depth), idx, *ab, *ah, *bb, *bh);
-        }
-        _ => {
-            lib::compact_println!("{}~ [{}] node type changed!", diff_indent(depth), idx);
+impl core::hash::Hasher for FnvHasher {
+    fn finish(&self) -> u64 { self.0 }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 ^= b as u64;
+            self.0 = self.0.wrapping_mul(0x100000001b3);
         }
     }
 }
@@ -966,56 +832,64 @@ fn hash_page_data(va: usize) -> u64 {
     h.finish()
 }
 
-/// FNV-1a hasher
-struct FnvHasher(u64);
-
-impl core::hash::Hasher for FnvHasher {
-    fn finish(&self) -> u64 { self.0 }
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 ^= b as u64;
-            self.0 = self.0.wrapping_mul(0x100000001b3);
+fn hash_walk<E: Entry>(ents: &[E], h: &mut FnvHasher) {
+    use core::hash::Hasher;
+    let root = root_base();
+    let user_count = recursive_idx() - root;
+    for i in 0..user_count {
+        let entry = {
+            let _paging = PagingGuard::lock();
+            ents[root + i]
+        };
+        if entry.present() {
+            h.write_u16(i as u16);
+            hash_node(ents, root + i, h);
         }
     }
 }
 
-fn fnv_hash(tree: &PageTree) -> u64 {
-    use core::hash::{Hash, Hasher};
+fn hash_node<E: Entry>(ents: &[E], idx: usize, h: &mut FnvHasher) {
+    use core::hash::Hasher;
+    let raw = {
+        let _paging = PagingGuard::lock();
+        ents[idx].raw()
+    };
+    let is_mmio = raw & (flags::WRITE_THROUGH | flags::CACHE_DISABLE) != 0;
+    h.write_u64(raw & STABLE_MASK);
+    if is_mmio {
+        h.write_u64((raw >> 12) & 0xF_FFFF_FFFF);
+    }
+    if idx < PAGE_TABLE_BASE_IDX {
+        h.write_u8(0);
+        if !is_mmio {
+            h.write_u64(hash_page_data(idx * PAGE_SIZE));
+        }
+    } else {
+        h.write_u8(1);
+        let epp = entries_per_page::<E>();
+        let child_base = (idx - PAGE_TABLE_BASE_IDX) * epp;
+        for j in 0..epp {
+            let child = {
+                let _paging = PagingGuard::lock();
+                ents[child_base + j]
+            };
+            if child.present() {
+                h.write_u16(j as u16);
+                hash_node(ents, child_base + j, h);
+            }
+        }
+    }
+}
+
+/// Stream-hash the current user address space without heap allocation.
+pub fn hash_address_space() -> u64 {
+    use core::hash::Hasher;
     let mut h = FnvHasher(0xcbf29ce484222325);
-    tree.hash(&mut h);
+    match entries() {
+        Entries::E32(e) => hash_walk(e, &mut h),
+        Entries::E64(e) => hash_walk(e, &mut h),
+    }
     h.finish()
-}
-
-#[thread_local]
-static mut RECORDED_TREES: Option<alloc::collections::BTreeMap<u64, PageTree>> = None;
-
-fn recorded_trees() -> &'static mut alloc::collections::BTreeMap<u64, PageTree> {
-    unsafe {
-        let ptr = core::ptr::addr_of_mut!(RECORDED_TREES);
-        if (*ptr).is_none() {
-            *ptr = Some(alloc::collections::BTreeMap::new());
-        }
-        (*ptr).as_mut().unwrap()
-    }
-}
-
-/// Collect tree, hash it, store snapshot. Returns the hash.
-pub fn hash_and_record() -> u64 {
-    let tree = PageTree::collect();
-    let h = fnv_hash(&tree);
-    recorded_trees().insert(h, tree);
-    h
-}
-
-/// Print diff between two recorded trees.
-pub fn print_recorded_diff(expected: u64, actual: u64) {
-    let map = recorded_trees();
-    let exp = map.get(&expected);
-    let act = map.get(&actual);
-    match (exp, act) {
-        (Some(e), Some(a)) => e.diff(a),
-        _ => lib::compact_println!("  (trees not available for diff)"),
-    }
 }
 
 /// Get page index from virtual address
