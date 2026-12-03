@@ -11,7 +11,7 @@
 
 use dos_abi::{
     LOW_MEM_SEL, ROM_FONT_8X8_OFF, ROM_FONT_8X14_OFF, ROM_FONT_8X16_OFF, ROM_SEL, SVGA_LFB_BASE,
-    USER_CS, VBE_MODE_LIST_CAPACITY, VGA_USER_REGS_BASE, VGA_USER_VRAM_BASE,
+    VBE_MODE_LIST_CAPACITY, VGA_USER_REGS_BASE, VGA_USER_VRAM_BASE,
 };
 
 use crate::burst::apply_vga_aperture;
@@ -1452,35 +1452,16 @@ pub(crate) fn handle_vbe(
             if (*ebx & 0xFF) != 0 {
                 false
             } else {
-                let address = dos_data().vbe_pm_interface;
-                let target = (crate::vbe_pm_entry as *const () as usize as u32).to_le_bytes();
-                let selector = USER_CS.to_le_bytes();
-                let functions = [0x4F05u32, PM_DISPLAY_START, 0x4F09];
-                let mut code = [0u8; 51];
-                for (i, &func) in functions.iter().enumerate() {
-                    let offset = 8 + i * 13;
-                    code[i * 2] = offset as u8;
-                    code[offset] = 0xB8; // mov eax, func
-                    code[offset + 1..offset + 5].copy_from_slice(&func.to_le_bytes());
-                    code[offset + 5] = 0x9A; // call far USER_CS:vbe_pm_entry
-                    code[offset + 6..offset + 10].copy_from_slice(&target);
-                    code[offset + 10..offset + 12].copy_from_slice(&selector);
-                    code[offset + 12] = 0xC3; // ret
-                }
-                code[6] = 47;
-                code[47..51].fill(0xFF);
-                unsafe { core::ptr::copy_nonoverlapping(code.as_ptr(), address as *mut u8, code.len()) };
-                let rm_seg = (address >> 4) as u16;
-                let rm_off = (address & 15) as u16;
+                // Copyable 51-byte VBE 2.0 PM interface table lives read-only in
+                // BIOS.ROM (0xF0000), targeting `USER_CS:(0xF0000 + pm_vbe_entry)`.
                 if is_rm {
-                    *es = rm_seg;
-                    *edi = (*edi & !0xFFFF) | u32::from(rm_off);
+                    *es = dos_abi::ROM_SEG;
+                    *edi = (*edi & !0xFFFF) | u32::from(dos_abi::ROM_PM_VBE_INTERFACE_OFF);
                 } else {
-                    let (out_es, out_di) = translate_rm_low_pointer(rm_seg, rm_off);
-                    *es = out_es;
-                    *edi = u32::from(out_di);
+                    *es = ROM_SEL;
+                    *edi = u32::from(dos_abi::ROM_PM_VBE_INTERFACE_OFF);
                 }
-                *ecx = (*ecx & !0xFFFF) | (code.len() as u32);
+                *ecx = (*ecx & !0xFFFF) | u32::from(dos_abi::ROM_PM_VBE_INTERFACE_LEN);
                 true
             }
         }

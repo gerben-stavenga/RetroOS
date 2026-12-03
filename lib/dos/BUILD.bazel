@@ -95,6 +95,7 @@ genrule(
     srcs = [
         "bios_rom.c",
         "rm_bridge.asm",
+        "pm_tramp.asm",
         "pack_bios_rom.py",
         "//lib:src/vga_fonts.rs",
         "@open_watcom//:c_runtime",
@@ -117,6 +118,7 @@ genrule(
         trap 'rm -rf "$$TMP"' EXIT
         "$$WCC" -q -ms -2 -os -s -zl -zu -bt=dos -fo="$$TMP/bios_rom.obj" $(location bios_rom.c)
         "$$WASM" -q -3 -fo="$$TMP/rm_bridge.obj" $(location rm_bridge.asm)
+        "$$WASM" -q -3 -fo="$$TMP/pm_tramp.obj" $(location pm_tramp.asm)
         "$$WLINK" option quiet option nodefaultlibs option map="$$TMP/bios_rom.map" format dos \
             output raw offset=0xF0000 \
             order \
@@ -126,9 +128,14 @@ genrule(
             file "$$TMP/bios_rom.obj" \
             file "$$TMP/rm_bridge.obj" \
             name "$$TMP/bios_code.bin"
+        "$$WLINK" option quiet option nodefaultlibs option map="$$TMP/pm_tramp.map" format raw bin \
+            file "$$TMP/pm_tramp.obj" \
+            name "$$TMP/pm_tramp.bin"
         python3 $(location pack_bios_rom.py) \
             "$$TMP/bios_code.bin" \
             "$$TMP/bios_rom.map" \
+            "$$TMP/pm_tramp.bin" \
+            "$$TMP/pm_tramp.map" \
             $(location //lib:src/vga_fonts.rs) \
             "$(location BIOS.ROM)" \
             "$(location bios_syms.rs)"

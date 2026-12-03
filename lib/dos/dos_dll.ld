@@ -73,6 +73,10 @@ SECTIONS {
     .text.entry : {
         KEEP(*(.text.entry))
     } :rx
+    . = 0xBF000E00;
+    .text.vbe_pm_rust : {
+        KEEP(*(.text.vbe_pm_rust))
+    } :rx
     . = 0xBF000F00;
     .rodata.header : {
         KEEP(*(.rodata.header))

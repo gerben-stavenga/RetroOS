@@ -3979,10 +3979,10 @@ extern "C" fn dos_vm86_dispatch(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32)
 
 #[repr(C)]
 pub(crate) struct VbePmFrame {
-    pub gs: u16,
-    pub fs: u16,
-    pub es: u16,
-    pub ds: u16,
+    pub gs: u32,
+    pub fs: u32,
+    pub es: u32,
+    pub ds: u32,
     pub edi: u32,
     pub esi: u32,
     pub ebp: u32,
@@ -3992,11 +3992,13 @@ pub(crate) struct VbePmFrame {
     pub ecx: u32,
     pub eax: u32,
 }
-const _: () = assert!(core::mem::size_of::<VbePmFrame>() == 40);
+const _: () = assert!(core::mem::size_of::<VbePmFrame>() == 48);
 
+/// Fixed offset `0xBF00_0E00`: Rust target for `BIOS.ROM`'s `pm_vbe_entry` trampoline.
 #[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.vbe_pm_rust")]
 extern "C" fn vbe_pm_rust(frame: &mut VbePmFrame) {
-    let mut es = frame.es;
+    let mut es = frame.es as u16;
     let _ = video::handle_vbe(
         false,
         true,
@@ -4007,45 +4009,7 @@ extern "C" fn vbe_pm_rust(frame: &mut VbePmFrame) {
         &mut frame.edi,
         &mut es,
     );
-    frame.es = es;
-}
-
-/// Direct 32-bit far-call entry for VBE 4F0Ah PM interface (`4F05h`, `4F07h`, `4F09h`).
-/// Saves registers, switches to `USER_DS` + `DOS.DLL` stack, calls `vbe_pm_rust`, and `retf`s.
-#[unsafe(naked)]
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn vbe_pm_entry() {
-    naked_asm!(
-        "pushad",
-        "push ds",
-        "push es",
-        "push fs",
-        "push gs",
-        "mov ax, {user_ds}",
-        "mov ds, ax",
-        "mov es, ax",
-        "mov ecx, esp",
-        "mov dx, ss",
-        "movzx edx, dx",
-        "lar eax, edx",
-        "test eax, 0x00400000",
-        "jnz 1f",
-        "movzx ecx, cx",
-        "1:",
-        // Resolve SS base? For 32-bit flat PM (standard VBE 2.0 PM interface), SS is flat or has base 0;
-        // pass the frame pointer directly on the current stack (we only need USER_DS for DOS.DLL globals).
-        "push ecx",
-        "call {rust_fn}",
-        "add esp, 4",
-        "pop gs",
-        "pop fs",
-        "pop es",
-        "pop ds",
-        "popad",
-        "retf",
-        user_ds = const USER_DS,
-        rust_fn = sym vbe_pm_rust,
-    );
+    frame.es = u32::from(es);
 }
 
 #[unsafe(no_mangle)]
