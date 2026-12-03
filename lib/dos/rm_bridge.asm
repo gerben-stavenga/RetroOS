@@ -682,6 +682,7 @@ _TEXT ENDS
 ; ── 32-bit protected-mode trampolines (executed via flat USER_CS at 0xF0000+) ─
 USER_DS              EQU 002Bh
 DLL_VBE_PM_RUST_ADDR EQU 0BF000E00h
+DLL_HEADER_DATA_ADDR EQU 0BF000F14h
 
 _TEXT32 SEGMENT PARA PUBLIC USE32 'CODE32'
 ASSUME CS:_TEXT32
@@ -694,21 +695,51 @@ pm_vbe_entry:
     push es
     push fs
     push gs
-    mov ax, USER_DS
+    mov ax, ss
     mov ds, ax
-    mov es, ax
-    mov ecx, esp
-    mov dx, ss
-    movzx edx, dx
+    movzx edx, ax
     lar eax, edx
     test eax, 00400000h
+    mov esi, esp
+    mov ebx, esp
     jnz short @f
-    movzx ecx, cx
+    movzx esi, si
 @@:
-    push ecx
+    mov ax, USER_DS
+    mov es, ax
+    mov ebp, dword ptr es:[DLL_HEADER_DATA_ADDR]
+    mov edi, dword ptr es:[ebp]
+    sub edi, 60
+    mov dword ptr es:[ebp], edi
+    mov dword ptr es:[edi + 48], edx
+    mov dword ptr es:[edi + 52], ebx
+    mov dword ptr es:[edi + 56], esi
+    cld
+    mov ecx, 12
+    rep movsd
+    sub edi, 48
+    mov ds, ax
+    mov fs, ax
+    mov gs, ax
+    mov ss, ax
+    mov esp, edi
+    push esp
     mov eax, DLL_VBE_PM_RUST_ADDR
     call eax
     add esp, 4
+    mov edx, dword ptr [esp + 48]
+    mov ebx, dword ptr [esp + 52]
+    mov edi, dword ptr [esp + 56]
+    mov esi, esp
+    mov es, dx
+    cld
+    mov ecx, 12
+    rep movsd
+    mov ebp, dword ptr [DLL_HEADER_DATA_ADDR]
+    lea eax, [esp + 60]
+    mov dword ptr [ebp], eax
+    mov ss, dx
+    mov esp, ebx
     pop gs
     pop fs
     pop es
