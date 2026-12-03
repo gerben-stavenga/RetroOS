@@ -735,7 +735,7 @@ pm_vbe_entry:
     cld
     mov ecx, 12
     rep movsd
-    mov ebp, dword ptr [DLL_HEADER_DATA_ADDR]
+    mov ebp, dword ptr ds:[DLL_HEADER_DATA_ADDR]
     lea eax, [esp + 60]
     mov dword ptr [ebp], eax
     mov ss, dx
