@@ -150,7 +150,10 @@ pub(crate) struct DosBus<'a> {
     planes: planar::Memory<'a>,
     sequential: Option<planar::SequentialWrite>,
     single_plane: Option<usize>,
-    trapped_a0: bool,
+    vga_direct_start: u64,
+    vga_direct_end: u64,
+    vga_trapped_start: u64,
+    vga_trapped_end: u64,
     io_batch: Option<IoBatch>,
 }
 
@@ -163,15 +166,35 @@ impl<'a> DosBus<'a> {
                 4 * 65536,
             )
         });
-        let bits = vga_regs.trap_mode_bits.get();
-        let trapped_a0 = (bits & 0xFF) == 0xA0 && ((bits >> 8) & 0xFF) >= 0xB0;
+        let (vga_direct_start, vga_direct_end, vga_trapped_start, vga_trapped_end) =
+            if unsafe { core::ptr::read_volatile(&dos_data().native_vga) != 0 } {
+                // Native VGA passthrough: all of 0xA0000..0xC0000 is mapped to the card.
+                (0xA0000u64, 0xC0000u64, 0u64, 0u64)
+            } else if vga_regs.svga.active.get() != 0 {
+                (0xA0000u64, 0xB0000u64, 0u64, 0u64)
+            } else {
+                match vga_regs.cpu_aperture() {
+                    planar::CpuAperture::Direct { range, pages } => {
+                        let start = u64::from(range.start_page) << 12;
+                        let len = u64::from(pages.min(range.end_page - range.start_page)) << 12;
+                        (start, start + len, 0, 0)
+                    }
+                    planar::CpuAperture::Trapped { range } => {
+                        (0, 0, u64::from(range.start_page) << 12, u64::from(range.end_page) << 12)
+                    }
+                    planar::CpuAperture::None => (0, 0, 0, 0),
+                }
+            };
         let sequential = vga_regs.sequential_write();
         Self {
             vga_regs,
             planes,
             sequential,
             single_plane: single_plane(vga_regs, sequential),
-            trapped_a0,
+            vga_direct_start,
+            vga_direct_end,
+            vga_trapped_start,
+            vga_trapped_end,
             io_batch: None,
         }
     }
@@ -207,7 +230,8 @@ impl<'a> interpreter::CpuBus for DosBus<'a> {
         }
         let end = u64::from(address) + min_len as u64;
         if end > FAST_FILE_MAP_BASE as u64
-            || (self.trapped_a0 && end > 0xA0000 && address < 0xB0000)
+            || (end > 0xA0000 && u64::from(address) < 0xC0000
+                && (u64::from(address) < self.vga_direct_start || end > self.vga_direct_end))
         {
             return None;
         }
@@ -216,9 +240,7 @@ impl<'a> interpreter::CpuBus for DosBus<'a> {
 
     #[inline(always)]
     fn read_u8(&mut self, access: Access, address: u64) -> Result<(u8, bool), Stop> {
-        if address < FAST_FILE_MAP_BASE as u64
-            && (!self.trapped_a0 || address < 0xA0000 || address >= 0xB0000)
-        {
+        if address < FAST_FILE_MAP_BASE as u64 && (address < 0xA0000 || address >= 0xC0000) {
             return Ok((unsafe { *(address as u32 as *const u8) }, false));
         }
         let mut b = [0u8; 1];
@@ -228,9 +250,7 @@ impl<'a> interpreter::CpuBus for DosBus<'a> {
 
     #[inline(always)]
     fn read_u16(&mut self, access: Access, address: u64) -> Result<(u16, bool), Stop> {
-        if address + 2 <= FAST_FILE_MAP_BASE as u64
-            && (!self.trapped_a0 || address + 2 <= 0xA0000 || address >= 0xB0000)
-        {
+        if address + 2 <= FAST_FILE_MAP_BASE as u64 && (address + 2 <= 0xA0000 || address >= 0xC0000) {
             return Ok((unsafe { core::ptr::read_unaligned(address as u32 as *const u16) }, false));
         }
         let mut b = [0u8; 2];
@@ -240,9 +260,7 @@ impl<'a> interpreter::CpuBus for DosBus<'a> {
 
     #[inline(always)]
     fn read_u32(&mut self, access: Access, address: u64) -> Result<(u32, bool), Stop> {
-        if address + 4 <= FAST_FILE_MAP_BASE as u64
-            && (!self.trapped_a0 || address + 4 <= 0xA0000 || address >= 0xB0000)
-        {
+        if address + 4 <= FAST_FILE_MAP_BASE as u64 && (address + 4 <= 0xA0000 || address >= 0xC0000) {
             return Ok((unsafe { core::ptr::read_unaligned(address as u32 as *const u32) }, false));
         }
         let mut b = [0u8; 4];
@@ -252,8 +270,12 @@ impl<'a> interpreter::CpuBus for DosBus<'a> {
 
     #[inline(always)]
     fn write_u8(&mut self, address: u64, value: u8) -> Result<bool, Stop> {
-        if self.trapped_a0 && (0xA0000..0xB0000).contains(&address) {
-            let offset = (address - 0xA0000) as usize;
+        if address < 0xA0000 || (address >= 0xC0000 && address < FAST_FILE_MAP_BASE as u64) {
+            unsafe { *(address as u32 as *mut u8) = value; }
+            return Ok(false);
+        }
+        if address >= self.vga_trapped_start && address < self.vga_trapped_end {
+            let offset = ((address - self.vga_trapped_start) as usize) & 0xFFFF;
             if let Some(plane) = self.single_plane {
                 self.planes.put((offset << 2) | plane, value);
                 return Ok(true);
@@ -265,18 +287,21 @@ impl<'a> interpreter::CpuBus for DosBus<'a> {
             self.vga_regs.write(self.planes, offset, value);
             return Ok(true);
         }
-        if address < FAST_FILE_MAP_BASE as u64 {
+        if address >= self.vga_direct_start && address < self.vga_direct_end {
             unsafe { *(address as u32 as *mut u8) = value; }
             return Ok(false);
+        }
+        if (0xA0000..0xC0000).contains(&address) {
+            // Unmapped VGA hole (e.g. 0xB0000..0xB7FFF in color mode, or 0xA0000 in text mode):
+            // real VGA hardware silently ignores writes outside the active GC[6] window.
+            return Ok(true);
         }
         Err(Stop::Unsupported)
     }
 
     #[inline(always)]
     fn write_u16(&mut self, address: u64, value: u16) -> Result<bool, Stop> {
-        if address + 2 <= FAST_FILE_MAP_BASE as u64
-            && (!self.trapped_a0 || address + 2 <= 0xA0000 || address >= 0xB0000)
-        {
+        if address + 2 <= FAST_FILE_MAP_BASE as u64 && (address + 2 <= 0xA0000 || address >= 0xC0000) {
             unsafe { core::ptr::write_unaligned(address as u32 as *mut u16, value); }
             return Ok(false);
         }
@@ -286,9 +311,7 @@ impl<'a> interpreter::CpuBus for DosBus<'a> {
 
     #[inline(always)]
     fn write_u32(&mut self, address: u64, value: u32) -> Result<bool, Stop> {
-        if address + 4 <= FAST_FILE_MAP_BASE as u64
-            && (!self.trapped_a0 || address + 4 <= 0xA0000 || address >= 0xB0000)
-        {
+        if address + 4 <= FAST_FILE_MAP_BASE as u64 && (address + 4 <= 0xA0000 || address >= 0xC0000) {
             unsafe { core::ptr::write_unaligned(address as u32 as *mut u32, value); }
             return Ok(false);
         }
@@ -298,8 +321,8 @@ impl<'a> interpreter::CpuBus for DosBus<'a> {
 
     #[inline(never)]
     fn transfer(&mut self, access: Access, address: u64, bytes: &mut [u8]) -> Result<bool, Stop> {
-        const AP_START: u64 = 0xA0000;
-        const AP_END: u64 = 0xB0000;
+        const VGA_START: u64 = 0xA0000;
+        const VGA_END: u64 = 0xC0000;
         let len = bytes.len() as u64;
         let Some(end) = address.checked_add(len) else {
             return Err(Stop::Unsupported);
@@ -307,36 +330,51 @@ impl<'a> interpreter::CpuBus for DosBus<'a> {
         if end > FAST_FILE_MAP_BASE as u64 {
             return Err(Stop::Unsupported);
         }
-        if self.trapped_a0 && end > AP_START && address < AP_END {
-            if access == Access::Fetch || address < AP_START || end > AP_END {
-                return Err(Stop::Unsupported);
+        if end > VGA_START && address < VGA_END {
+            if address >= self.vga_trapped_start && end <= self.vga_trapped_end {
+                if access == Access::Fetch {
+                    return Err(Stop::Unsupported);
+                }
+                if let Access::Read { destination: Some(target) } = access
+                    && (target < self.vga_trapped_start || target + len > self.vga_trapped_end)
+                {
+                    return Err(Stop::Unsupported);
+                }
+                let offset = ((address - self.vga_trapped_start) as usize) & 0xFFFF;
+                if access == Access::Write {
+                    if let Some(plane) = self.single_plane {
+                        for (i, &b) in bytes.iter().enumerate() {
+                            self.planes.put((((offset + i) & 0xFFFF) << 2) | plane, b);
+                        }
+                        return Ok(true);
+                    }
+                    if let Some(write) = self.sequential {
+                        write.write(self.planes, offset, bytes.len(), |i| bytes[i]);
+                        return Ok(true);
+                    }
+                }
+                for (i, byte) in bytes.iter_mut().enumerate() {
+                    if access == Access::Write {
+                        self.vga_regs.write(self.planes, (offset + i) & 0xFFFF, *byte);
+                    } else {
+                        *byte = self.vga_regs.read(self.planes, (offset + i) & 0xFFFF);
+                    }
+                }
+                return Ok(true);
             }
-            if let Access::Read { destination: Some(target) } = access
-                && (target < AP_START || target + len > AP_END)
-            {
-                return Err(Stop::Unsupported);
-            }
-            let offset = (address - AP_START) as usize;
-            if access == Access::Write {
-                if let Some(plane) = self.single_plane {
-                    for (i, &b) in bytes.iter().enumerate() {
-                        self.planes.put(((offset + i) << 2) | plane, b);
+            if !(address >= self.vga_direct_start && end <= self.vga_direct_end) {
+                if access == Access::Fetch {
+                    return Err(Stop::Unsupported);
+                }
+                if address >= VGA_START && end <= VGA_END {
+                    // Inactive VGA aperture hole: reads float high (0xFF), writes ignored.
+                    if access != Access::Write {
+                        bytes.fill(0xFF);
                     }
                     return Ok(true);
                 }
-                if let Some(write) = self.sequential {
-                    write.write(self.planes, offset, bytes.len(), |i| bytes[i]);
-                    return Ok(true);
-                }
+                return Err(Stop::Unsupported);
             }
-            for (i, byte) in bytes.iter_mut().enumerate() {
-                if access == Access::Write {
-                    self.vga_regs.write(self.planes, offset + i, *byte);
-                } else {
-                    *byte = self.vga_regs.read(self.planes, offset + i);
-                }
-            }
-            return Ok(true);
         }
         let ptr = address as u32;
         match access {

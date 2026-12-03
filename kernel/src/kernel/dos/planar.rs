@@ -42,7 +42,7 @@ pub fn install<A: crate::Core>(machine: &mut A, video: &crate::kernel::bios_disp
     uninstall(machine);
     if let Some(state) = state {
         state.profile_enabled.set(crate::kernel::startup::profile_enabled() as u8);
-        machine.set_user_pf_handler(Some(user_pf_cfg(0xA0000, 0xB0000)));
+        machine.set_user_pf_handler(Some(user_pf_cfg(0xA0000, 0xC0000)));
         *INSTALLED.borrow_mut() = Installed::Planar(state.share());
     } else {
         // Native/passthrough VGA or no emulated planes: still reflect trapped

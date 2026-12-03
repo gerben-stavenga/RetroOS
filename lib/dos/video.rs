@@ -362,11 +362,15 @@ fn scroll_text_page(regs: &planar::Registers, planes: planar::Memory<'_>, page: 
 }
 
 pub(crate) fn sync_bda_cursor_from_crtc() {
-    let cursor_off = if is_emulated_legacy() {
+    let cursor_off = if is_emulated_vga() {
         let regs = vga_regs();
-        let start = (u16::from(regs.crtc.get(0x0C)) << 8) | u16::from(regs.crtc.get(0x0D));
-        let pos = (u16::from(regs.crtc.get(0x0E)) << 8) | u16::from(regs.crtc.get(0x0F));
-        pos.saturating_sub(start)
+        if regs.enabled.get() == 0 || regs.svga.active.get() != 0 {
+            0
+        } else {
+            let start = (u16::from(regs.crtc.get(0x0C)) << 8) | u16::from(regs.crtc.get(0x0D));
+            let pos = (u16::from(regs.crtc.get(0x0E)) << 8) | u16::from(regs.crtc.get(0x0F));
+            pos.saturating_sub(start)
+        }
     } else {
         // Native VGA passthrough: hardware CRTC ports 0x3D4/0x3D5 are unmasked in IOPB.
         let (hi, lo): (u8, u8);
