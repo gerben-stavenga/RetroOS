@@ -51,7 +51,7 @@ impl RegisterFile {
             core::ptr::addr_of_mut!((*p).trap_mode_bits).write(Dword::new(0));
             byte!(enabled, 1); byte!(profile_enabled, 0);
             byte!(seq_index, 0); byte!(gc_index, 0);
-            byte!(crtc_index, 0); byte!(ac_index, 0); byte!(ac_pending_data, 0);
+            byte!(crtc_index, 0); byte!(ac_index, 0x20); byte!(ac_pending_data, 0);
             byte!(dac_index, 0); byte!(dac_state, 0);
             byte!(dac_read_index, 0); byte!(dac_rsub, 0); byte!(dac_wsub, 0);
             byte!(latches_valid, 1);

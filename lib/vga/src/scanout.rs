@@ -225,6 +225,12 @@ pub fn legacy_frame<'a>(
         start_offset: if planar || matches!(mode, VgaMode::Text { .. }) { start } else if mode13 { start * 4 } else { 0 },
         pixel_pan: pan, split_pixel_pan: if ac[16] & 0x20 != 0 { 0 } else { pan },
         line_compare: if planar || mode13 { state.line_compare(h) } else { usize::MAX },
-        blank_start: if planar || mode13 { state.vertical_blank_start(h) } else { usize::MAX },
+        blank_start: if (state.seq.get(1) & 0x20 != 0) || (state.ac_index.get() & 0x20 == 0) {
+            0
+        } else if planar || mode13 {
+            state.vertical_blank_start(h)
+        } else {
+            usize::MAX
+        },
     }
 }

@@ -34,6 +34,7 @@ const BDA_CRT_MODE_CTL: u32 = BDA_BASE + 0x65;
 const BDA_CRT_PALETTE: u32 = BDA_BASE + 0x66;
 const BDA_ROWS_MINUS1: u32 = BDA_BASE + 0x84;
 const BDA_CELL_HEIGHT: u32 = BDA_BASE + 0x85;
+const BDA_VGA_FLAGS: u32 = BDA_BASE + 0x89;
 
 const ROM_BASE: u32 = 0x000F_0000;
 const VRAM_TEXT: u32 = 0x000B_8000;
@@ -514,18 +515,21 @@ fn set_emulated_mode(regs: &planar::Registers, planes: planar::Memory<'_>, mode:
     if old_layout != new_layout {
         planar::VramLayout::transition_memory(planes, old_layout, new_layout);
     }
-    if matches!(mode, 0x0D..=0x12) {
-        regs.dac.write(if matches!(mode, 0x0D | 0x0E) {
-            planar::ega_200line_dac()
-        } else {
-            planar::ega_dac()
-        });
-    } else if clear {
-        regs.dac.write(if matches!(mode, 0..=3 | 7) {
-            planar::ega_dac()
-        } else {
-            planar::fallback_palette()
-        });
+    let load_default_pal = (unsafe { flat_read_u8(BDA_VGA_FLAGS) } & 0x08) == 0;
+    if load_default_pal {
+        if matches!(mode, 0x0D..=0x12) {
+            regs.dac.write(if matches!(mode, 0x0D | 0x0E) {
+                planar::ega_200line_dac()
+            } else {
+                planar::ega_dac()
+            });
+        } else if clear {
+            regs.dac.write(if matches!(mode, 0..=3 | 7) {
+                planar::ega_dac()
+            } else {
+                planar::fallback_palette()
+            });
+        }
     }
     if matches!(mode, 0..=3 | 7) {
         regs.ac.write_range(0, &planar::VGA_TEXT_AC_PALETTE);
@@ -559,6 +563,8 @@ fn set_emulated_mode(regs: &planar::Registers, planes: planar::Memory<'_>, mode:
     if old_ap != new_ap {
         apply_vga_aperture(old_ap, new_ap);
     }
+    regs.ac_index.set(0x20);
+    regs.ac_pending_data.set(0);
     regs.refresh_trap_mode();
 }
 
@@ -1023,9 +1029,30 @@ pub(crate) fn handle_int10(
         }
         0x11 => font_service(regs, planes, is_rm, eax, ebx, ecx, edx, ebp, es),
         0x12 => {
-            if (*ebx & 0xFF) == 0x10 {
-                *ebx = (*ebx & !0xFFFF) | 0x0003;
-                *ecx = (*ecx & !0xFFFF) | 0x0009;
+            match (*ebx & 0xFF) as u8 {
+                0x10 => {
+                    *ebx = (*ebx & !0xFFFF) | 0x0003;
+                    *ecx = (*ecx & !0xFFFF) | 0x0009;
+                }
+                0x31 => {
+                    let al = (ax & 0xFF) as u8;
+                    if al <= 1 {
+                        let flags = unsafe { flat_read_u8(BDA_VGA_FLAGS) };
+                        let next = if al == 1 { flags | 0x08 } else { flags & !0x08 };
+                        unsafe { flat_write_u8(BDA_VGA_FLAGS, next) };
+                        *eax = (*eax & !0xFF) | 0x12;
+                    }
+                }
+                0x36 => {
+                    let al = (ax & 0xFF) as u8;
+                    if al <= 1 {
+                        let s1 = regs.seq.get(1);
+                        let next = if al == 1 { s1 | 0x20 } else { s1 & !0x20 };
+                        regs.seq.set(1, next);
+                        *eax = (*eax & !0xFF) | 0x12;
+                    }
+                }
+                _ => {}
             }
         }
         0x1A => {
