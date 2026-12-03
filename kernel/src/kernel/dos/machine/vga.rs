@@ -446,9 +446,10 @@ pub fn is_standard_text(device: &DosVideo) -> bool {
         DosVideo::Fullscreen(FullscreenVga::Native(native)) =>
             crate::kernel::drivers::vga_hw::is_standard_text_mode(native.cap()),
         DosVideo::Vga(dev) | DosVideo::Fullscreen(FullscreenVga::Emulated(dev, _)) =>
-            dev.state.legacy().is_some_and(|state| ::vga::is_standard_text(&::vga::Regs {
-                crtc: state.crtc.read(), seq: state.seq.read(), gc: state.gc.read(), misc: state.misc_output.get(),
-            })),
+            dev.state.legacy().is_some_and(|state| state.svga.active.get() == 0
+                && ::vga::is_standard_text(&::vga::Regs {
+                    crtc: state.crtc.read(), seq: state.seq.read(), gc: state.gc.read(), misc: state.misc_output.get(),
+                })),
     }
 }
 
@@ -1037,6 +1038,8 @@ pub fn set_emulated_mode<A: crate::Core>(
     svga_leave(machine, dev);
     let vram = dev.ensure_vram(PLANES_LEN >> 12).clone();
     let Some(vga) = dev.state.legacy_mut() else { return };
+    vga.svga.active.set(0);
+    vga.enabled.set(1);
     let planes = vram.memory().range(0, PLANES_LEN);
     let old_layout = vga.layout();
     // Program the full canonical register file, exactly as a real BIOS does

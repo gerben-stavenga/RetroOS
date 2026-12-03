@@ -3979,10 +3979,10 @@ extern "C" fn dos_vm86_dispatch(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32)
 
 #[repr(C)]
 pub(crate) struct VbePmFrame {
-    pub gs: u32,
-    pub fs: u32,
-    pub es: u32,
-    pub ds: u32,
+    pub gs: u16,
+    pub fs: u16,
+    pub es: u16,
+    pub ds: u16,
     pub edi: u32,
     pub esi: u32,
     pub ebp: u32,
@@ -3992,10 +3992,11 @@ pub(crate) struct VbePmFrame {
     pub ecx: u32,
     pub eax: u32,
 }
+const _: () = assert!(core::mem::size_of::<VbePmFrame>() == 40);
 
 #[unsafe(no_mangle)]
 extern "C" fn vbe_pm_rust(frame: &mut VbePmFrame) {
-    let mut es = frame.es as u16;
+    let mut es = frame.es;
     let _ = video::handle_vbe(
         false,
         true,
@@ -4006,7 +4007,7 @@ extern "C" fn vbe_pm_rust(frame: &mut VbePmFrame) {
         &mut frame.edi,
         &mut es,
     );
-    frame.es = u32::from(es);
+    frame.es = es;
 }
 
 /// Direct 32-bit far-call entry for VBE 4F0Ah PM interface (`4F05h`, `4F07h`, `4F09h`).
