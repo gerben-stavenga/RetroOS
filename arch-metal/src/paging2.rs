@@ -100,7 +100,7 @@ pub use arch_abi::{PAGE_SIZE, RawPage};
 pub const PAGE_TABLE_BASE: usize = 0xC000_0000;
 
 /// Page index where page tables start (PAGE_TABLE_BASE / PAGE_SIZE)
-pub use crate::pte::PAGE_TABLE_BASE_IDX;
+pub const PAGE_TABLE_BASE_IDX: usize = PAGE_TABLE_BASE / PAGE_SIZE;
 
 /// Low memory (first 1MB) mapped here for VGA, BIOS, etc. (PDPT[5] first half)
 pub use arch_abi::LOW_MEM_BASE;
@@ -259,7 +259,44 @@ impl AddressSpace {
 // Entry types - 32-bit and 64-bit page table entries
 // =============================================================================
 
-pub use crate::pte::{flags, Entry32, Entry64};
+pub mod flags {
+    pub const PRESENT: u64 = 1 << 0;
+    pub const READ_WRITE: u64 = 1 << 1;
+    pub const USER: u64 = 1 << 2;
+    pub const WRITE_THROUGH: u64 = 1 << 3;
+    pub const CACHE_DISABLE: u64 = 1 << 4;
+    #[allow(dead_code)] pub const ACCESSED: u64 = 1 << 5;
+    #[allow(dead_code)] pub const DIRTY: u64 = 1 << 6;
+    #[allow(dead_code)] pub const PAGE_SIZE_BIT: u64 = 1 << 7;
+    /// Leaf-PTE PAT bit (bit 7 in a 4 KB PTE — same bit as PAGE_SIZE_BIT, which
+    /// only means "large page" in a PDE/PDPTE). With PWT/PCD clear it selects
+    /// PAT entry 4, which `enable_wc_pat` programs to Write-Combining. Set on the
+    /// framebuffer so linear blits burst instead of going out as per-pixel UC
+    /// transactions. Only valid on a 4 KB leaf entry.
+    pub const WRITE_COMBINE: u64 = 1 << 7;
+    /// Software flag: this frame is NOT owned by the address space mapping it —
+    /// never free it on unmap/teardown, never copy-on-write it on fork.
+    ///
+    /// That ownership question used to be answered by `CACHE_DISABLE`, on the
+    /// reasoning that externally-owned frames are MMIO. They mostly are, but not
+    /// always: the shared VGA text aperture is ordinary RAM shared by the kernel
+    /// console and every DOS process, and marking it uncached purely to protect
+    /// it cost a full memory transaction per byte (and disabled fast-string, so
+    /// a 4 KB scanout read measured ~2M cycles on real hardware). Splitting the
+    /// two lets a frame be cacheable AND externally owned.
+    /// Bit 11, not 10: `arch_abi::MAP_MMIO` is `1 << 10` and is passed through
+    /// the same `extra_flags` argument, so a FOREIGN mapping on bit 10 took the
+    /// MMIO branch and mapped the page NOT PRESENT — the console's first write
+    /// then faulted.
+    pub const FOREIGN: u64 = 1 << 11;
+    /// Nonpresent leaf retaining a physical frame.
+    pub const NO_ACCESS: u64 = 1 << 10;
+    /// Software read-only flag - page is semantically read-only
+    /// When set, page can never become writable (e.g., .text, .rodata)
+    /// When clear (default), page is semantically writable
+    pub const SOFT_RO: u64 = 1 << 9;
+    pub const NO_EXECUTE: u64 = 1 << 63;  // NX bit (PAE/long mode only)
+}
 
 /// Page table entry trait — defines entry format only.
 /// Mode-specific constants (ROOT_IDX, USER_ENTRY_LIMIT) are runtime values.
@@ -349,14 +386,22 @@ pub(crate) fn replace_mapping<E: Entry>(slot: &mut E, incoming: E) {
     }
 }
 
+#[derive(Copy, Clone, Default)]
+#[repr(transparent)]
+pub struct Entry32(pub u32);
+
 impl Entry for Entry32 {
-    const ADDR_MASK: u64 = crate::pte::ADDR_MASK_32;
+    const ADDR_MASK: u64 = 0xFFFF_F000;
     fn raw(&self) -> u64 { self.0 as u64 }
     fn set_raw(&mut self, val: u64) { self.0 = val as u32; }
 }
 
+#[derive(Copy, Clone, Default)]
+#[repr(transparent)]
+pub struct Entry64(pub u64);
+
 impl Entry for Entry64 {
-    const ADDR_MASK: u64 = crate::pte::ADDR_MASK_64;
+    const ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
     fn raw(&self) -> u64 { self.0 }
     fn set_raw(&mut self, val: u64) { self.0 = val; }
 }
@@ -652,8 +697,29 @@ pub fn toggle_cr3(want_64: bool) -> u32 {
 /// hardware may set Accessed there; copying the raw entry makes a subsequent
 /// MOV CR3 fail its PDPTR check on strict implementations.
 fn hardware_pdpte(entry: Entry64) -> u64 {
-    crate::pte::encode_pae_pdpte(entry.0, crate::x86::cpu_capabilities().physical_address_bits())
+    encode_pae_pdpte(entry.0, crate::x86::cpu_capabilities().physical_address_bits())
         .expect("virtual root has a directory outside the CPU's physical address width")
+}
+
+/// Legacy PAE reserves bit 63 even with NXE enabled. A present entry's full
+/// directory address must fit MAXPHYADDR. An absent entry becomes zero.
+#[inline]
+fn encode_pae_pdpte(raw: u64, physical_bits: u32) -> Option<u64> {
+    const PRESENT: u64 = 1;
+    const CACHE_FLAGS: u64 = (1 << 3) | (1 << 4);
+    const DIRECTORY_ADDRESS: u64 = 0x000f_ffff_ffff_f000;
+
+    if !(32..=52).contains(&physical_bits) {
+        return None;
+    }
+    if raw & PRESENT == 0 {
+        return Some(0);
+    }
+    let directory = raw & DIRECTORY_ADDRESS;
+    if directory >= 1u64 << physical_bits {
+        return None;
+    }
+    Some(directory | (raw & (PRESENT | CACHE_FLAGS)))
 }
 
 pub fn sync_hw_pdpt() {
@@ -725,13 +791,20 @@ fn epp() -> usize {
 /// Divides entries[] into user (below) and kernel (at/above).
 #[inline]
 pub fn recursive_idx() -> usize {
-    crate::pte::recursive_idx_for_mode(levels(), epp())
+    let epp = epp();
+    let mut idx = PAGE_TABLE_BASE_IDX;
+    let mut i = 1;
+    while i < levels() {
+        idx = PAGE_TABLE_BASE_IDX + idx / epp;
+        i += 1;
+    }
+    idx
 }
 
 /// First child of the recursive entry — start of the root page table entries.
 #[inline]
 pub fn root_base() -> usize {
-    crate::pte::root_base_for_mode(levels(), epp())
+    (recursive_idx() - PAGE_TABLE_BASE_IDX) * epp()
 }
 
 /// Page table entries — either 32-bit or 64-bit
@@ -1487,7 +1560,7 @@ pub const fn entries_per_page<E: Entry>() -> usize {
 ///   parent(idx) = PAGE_TABLE_BASE_IDX + idx / entries_per_page
 #[inline]
 pub fn parent_index<E: Entry>(idx: usize) -> usize {
-    crate::pte::parent_index_for_epp(idx, entries_per_page::<E>())
+    PAGE_TABLE_BASE_IDX + idx / entries_per_page::<E>()
 }
 
 /// Alias: PDE index for a leaf page
