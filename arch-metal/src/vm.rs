@@ -62,6 +62,11 @@ pub(crate) fn requests(frame: &mut Regs) {
         }
         message.result = [0; 3];
         if message.operation == op::EXECUTE {
+            if !crate::memory::can_fault() {
+                let (kind, extra) = arch_abi::KernelEvent::Irq.encode();
+                message.result = [kind as u64, extra, 0];
+                continue;
+            }
             *frame = message.regs;
             // There is no physical device passthrough in this VM. All app
             // port instructions are monitored; F4 can never forge a handoff.

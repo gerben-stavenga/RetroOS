@@ -192,7 +192,7 @@ pub(crate) fn arch_dispatch(regs: &mut KernelCall) -> CallOutcome {
         #[cfg(not(feature = "kvm"))]
         arch_call::EXECUTE => {
             let max_ns = (regs.rdx as u32 as u64) | ((regs.rcx as u32 as u64) << 32);
-            if max_ns == 0 {
+            if max_ns == 0 || !crate::memory::can_fault() {
                 let (event, extra) = arch_abi::KernelEvent::Irq.encode();
                 regs.rax = event as u64;
                 regs.rdx = extra as u32 as u64;
