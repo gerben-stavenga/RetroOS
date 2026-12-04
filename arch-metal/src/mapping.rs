@@ -220,7 +220,11 @@ pub(crate) fn prepare_tables<E: Entry>(entries: &mut [E], index: usize) -> Resul
         if parent >= paging2::recursive_idx() { continue; }
         if !entries[parent].present() {
             let zero = paging2::physical_page(&crate::ZERO_PAGE as *const _ as usize);
-            paging2::replace_mapping(&mut entries[parent], E::new(zero, false, true));
+            // In 32-bit PAE, ROOT[0..3] are walked as PDEs via recursive HW_PDPT[3]
+            // (which has no USER bit), so they must stay supervisor-only (`USER = 0`);
+            // userspace walks go through HW_PDPT[0..3] instead.
+            let user = !(paging2::cpu_mode() == paging2::CpuMode::Pae && parent >= paging2::root_base());
+            paging2::replace_mapping(&mut entries[parent], E::new(zero, false, user));
             paging2::flush_tlb();
         }
         if !entries[parent].hw_writable() {

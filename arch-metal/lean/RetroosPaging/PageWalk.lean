@@ -203,6 +203,41 @@ theorem pae_root0_user_allows_guest_pt_write
   simp [hPdpt3Present, hPdpt3Frame, hRoot0Frame, hUserPd0Frame,
         h1.1, h1.2.1, h1.2.2, h2.1, h2.2.1, h2.2.2]
 
+/-- **Theorem (PAE Userspace Remains Fully Accessible Under `PaeKernelProtected`)**:
+    Clearing `USER = 0` on `ROOT[0..=2]` does NOT block Ring-3 from accessing
+    userspace `va < 0xC000_0000`: PAE hardware walks `hwPdpt[va[31:30]]` (slots
+    0, 1, or 2 — never `ROOT[0..=2]`), so any permitted user PDE + PTE translates
+    directly to the user physical frame! -/
+theorem pae_guest_can_access_userspace
+    (mem : PhysMem) (hwPdpt : Fin 4 → BitVec 64) (rootFrame : BitVec 64)
+    (va : BitVec 32) (acc : Access)
+    (_hProt : PaeKernelProtected mem hwPdpt rootFrame)
+    (hUserVa : va < 0xC000_0000#32)
+    (pdptIdx : Fin 4) (hIdx : pdptIdx.val = (va >>> 30).toNat)
+    (hPdpte : checkPaePdpte (hwPdpt pdptIdx) = true)
+    (hPde : checkPerm64 (mem.read64 (frame64 (hwPdpt pdptIdx)) ((va >>> 21) &&& 0x1FF#32).toNat) acc = true)
+    (hPte : checkPerm64
+      (mem.read64 (frame64 (mem.read64 (frame64 (hwPdpt pdptIdx)) ((va >>> 21) &&& 0x1FF#32).toNat))
+        ((va >>> 12) &&& 0x1FF#32).toNat) acc = true) :
+    pdptIdx.val < 3 ∧
+    walkPae mem hwPdpt va acc =
+      some (frame64 (mem.read64
+        (frame64 (mem.read64 (frame64 (hwPdpt pdptIdx)) ((va >>> 21) &&& 0x1FF#32).toNat))
+        ((va >>> 12) &&& 0x1FF#32).toNat), BitVec.setWidth 12 va) := by
+  have hLt3 : (va >>> 30).toNat < 3 := by
+    have : va >>> 30 < 3#32 := by clear * - hUserVa; bv_decide
+    simpa [BitVec.lt_def] using this
+  refine ⟨by omega, ?_⟩
+  unfold walkPae
+  have hFin : (⟨(va >>> 30).toNat, by
+      have : va >>> 30 < 4#32 := by clear * - va; bv_decide
+      simpa [BitVec.lt_def] using this⟩ : Fin 4) = pdptIdx := by
+    ext; exact hIdx.symm
+  rw [hFin]
+  dsimp only
+  rw [hPdpte, hPde, hPte]
+  simp
+
 -- ============================================================================
 -- 3. 4-Level Compat / Long Mode (48-bit VA: [47:39]=PML4, [38:30]=PDPT,
 --    [29:21]=PD, [20:12]=PT, [11:0]=offset)

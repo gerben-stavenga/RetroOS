@@ -233,6 +233,8 @@ impl AddressSpace {
         }
         if cpu_mode() == CpuMode::Pae {
             sync_hw_pdpt();
+        } else if cpu_mode() == CpuMode::Compat {
+            sync_pae_root_user_bits();
         }
         unsafe { crate::x86::write_cr3(self.cr3() as u32); }
     }
@@ -678,9 +680,33 @@ fn hardware_pdpte(entry: Entry64) -> u64 {
         .expect("virtual root has a directory outside the CPU's physical address width")
 }
 
+/// Enforce the `USER` bit on virtual `ROOT[0..3]` for the active paging mode:
+/// - In 32-bit PAE (`CpuMode::Pae`), `HW_PDPT[3]` has no hardware `USER` bit,
+///   so `ROOT[0..3]` MUST have `USER = 0` to block Ring-3 from reading/writing
+///   its own page tables via the recursive window `0xC000_0000..0xC05F_FFFF`.
+///   Userspace `0x0000_0000..0xBFFF_FFFF` is unaffected because PAE hardware
+///   walks `HW_PDPT[0..3]`, not `ROOT[0..3]`.
+/// - In 4-level Compat/Long (`CpuMode::Compat`), `ROOT[0..3]` are walked as
+///   level-3 PDPTEs for userspace and MUST have `USER = 1` (while `ROOT[3]`
+///   has `USER = 0`, blocking the recursive window at level 3).
+pub(crate) fn sync_pae_root_user_bits() {
+    let mode = cpu_mode();
+    if mode == CpuMode::Legacy { return; }
+    let want_user = mode == CpuMode::Compat;
+    if let Entries::E64(e) = entries() {
+        let root = root_base();
+        for i in 0..3 {
+            if e[root + i].present() {
+                e[root + i].set_user(want_user);
+            }
+        }
+    }
+}
+
 pub fn sync_hw_pdpt() {
     if cpu_mode() == CpuMode::Legacy { return; }
 
+    sync_pae_root_user_bits();
     if let Entries::E64(e) = entries() {
         let root = root_base();
         for i in 0..4 {
