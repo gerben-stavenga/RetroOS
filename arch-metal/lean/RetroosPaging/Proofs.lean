@@ -766,4 +766,569 @@ theorem free_leaf_table_e64_spec
             fun k hk hlt _ => by scalar_tac,
             fun f => by simp [ownedCountPrefix]⟩
 
+-- ============================================================================
+-- 8. 32-bit Legacy `Entry32` Bit-Exact Contracts (`bv_decide`)
+-- ============================================================================
+
+/-- Pure specification of whether a 32-bit Legacy PTE owns a physical frame. -/
+def entry32Owns (e : Entry32) : Bool :=
+  ((e.bv &&& 0x1#32) != 0#32 || (e.bv &&& 0x400#32) != 0#32) && (e.bv &&& 0x800#32) == 0#32
+
+/-- Pure specification of the 20-bit physical frame number in a 32-bit Legacy PTE (as `BitVec 64`). -/
+def entry32PageNum (e : Entry32) : BitVec 64 :=
+  (BitVec.setWidth 64 e.bv &&& 0xFFFF_F000#64) >>> 12
+
+/-- Exact number of owned 32-bit PTEs in `xs[0..n)` pointing to `frame`. -/
+def ownedCountPrefix32 (xs : List Entry32) : Nat → BitVec 64 → Nat
+  | 0, _ => 0
+  | n + 1, f =>
+    ownedCountPrefix32 xs n f +
+    (if n < xs.length then
+      if entry32Owns xs[n]! && (entry32PageNum xs[n]! == f) then 1 else 0
+    else 0)
+
+@[step]
+theorem entry32_page_num_spec (e : Entry32) :
+    Entry32.page_num e ⦃ p => p.bv = entry32PageNum e ⦄ := by
+  unfold Entry32.page_num ADDR_MASK_32 entry32PageNum
+  step*
+
+@[step]
+theorem entry32_is_present_spec (e : Entry32) :
+    Entry32.is_present e ⦃ b => b = ((e.bv &&& 0x1#32) != 0#32) ⦄ := by
+  unfold Entry32.is_present
+  step*
+  have hi : i.bv = BitVec.setWidth 64 e.bv := by rw [i_post]; rfl
+  by_cases heq : i2 = 0#u64
+  · have h64 : BitVec.setWidth 64 e.bv &&& 1#64 = 0#64 := by
+      simpa [i2_post1, hi, i1_post] using (u64_eq_zero_iff_bv i2).mp heq
+    have h32 : e.bv &&& 1#32 = 0#32 := by
+      generalize U32.bv e = x at h64 ⊢; clear * - h64; bv_decide
+    simp [heq, h32]
+  · have h64 : BitVec.setWidth 64 e.bv &&& 1#64 ≠ 0#64 := by
+      intro hc; apply heq; rw [u64_eq_zero_iff_bv]; simpa [i2_post1, hi, i1_post] using hc
+    have h32 : e.bv &&& 1#32 ≠ 0#32 := by
+      generalize U32.bv e = x at h64 ⊢; clear * - h64; bv_decide
+    rw [bne_iff_ne.mpr heq, bne_iff_ne.mpr h32]
+
+@[step]
+theorem entry32_is_no_access_spec (e : Entry32) :
+    Entry32.is_no_access e ⦃ b => b = ((e.bv &&& 0x400#32) != 0#32) ⦄ := by
+  unfold Entry32.is_no_access
+  step*
+  have hi : i.bv = BitVec.setWidth 64 e.bv := by rw [i_post]; rfl
+  by_cases heq : i2 = 0#u64
+  · have h64 : BitVec.setWidth 64 e.bv &&& 0x400#64 = 0#64 := by
+      simpa [i2_post1, hi, i1_post] using (u64_eq_zero_iff_bv i2).mp heq
+    have h32 : e.bv &&& 0x400#32 = 0#32 := by
+      generalize U32.bv e = x at h64 ⊢; clear * - h64; bv_decide
+    simp [heq, h32]
+  · have h64 : BitVec.setWidth 64 e.bv &&& 0x400#64 ≠ 0#64 := by
+      intro hc; apply heq; rw [u64_eq_zero_iff_bv]; simpa [i2_post1, hi, i1_post] using hc
+    have h32 : e.bv &&& 0x400#32 ≠ 0#32 := by
+      generalize U32.bv e = x at h64 ⊢; clear * - h64; bv_decide
+    rw [bne_iff_ne.mpr heq, bne_iff_ne.mpr h32]
+
+@[step]
+theorem entry32_is_foreign_spec (e : Entry32) :
+    Entry32.is_foreign e ⦃ b => b = ((e.bv &&& 0x800#32) != 0#32) ⦄ := by
+  unfold Entry32.is_foreign
+  step*
+  have hi : i.bv = BitVec.setWidth 64 e.bv := by rw [i_post]; rfl
+  by_cases heq : i2 = 0#u64
+  · have h64 : BitVec.setWidth 64 e.bv &&& 0x800#64 = 0#64 := by
+      simpa [i2_post1, hi, i1_post] using (u64_eq_zero_iff_bv i2).mp heq
+    have h32 : e.bv &&& 0x800#32 = 0#32 := by
+      generalize U32.bv e = x at h64 ⊢; clear * - h64; bv_decide
+    simp [heq, h32]
+  · have h64 : BitVec.setWidth 64 e.bv &&& 0x800#64 ≠ 0#64 := by
+      intro hc; apply heq; rw [u64_eq_zero_iff_bv]; simpa [i2_post1, hi, i1_post] using hc
+    have h32 : e.bv &&& 0x800#32 ≠ 0#32 := by
+      generalize U32.bv e = x at h64 ⊢; clear * - h64; bv_decide
+    rw [bne_iff_ne.mpr heq, bne_iff_ne.mpr h32]
+
+@[step]
+theorem entry32_with_hw_writable_spec (e : Entry32) :
+    Entry32.with_hw_writable e ⦃ e' =>
+      (e'.bv &&& 0x2#32) = 0x2#32 ∧
+      ((e'.bv &&& 0xFFFF_F000#32) >>> 12) = ((e.bv &&& 0xFFFF_F000#32) >>> 12) ∧
+      (e'.bv &&& 0x0E05#32) = (e.bv &&& 0x0E05#32) ⦄ := by
+  unfold Entry32.with_hw_writable
+  step*
+  simp only [UScalar.cast, UScalarTy.numBits, *]
+  bv_decide
+
+@[step]
+theorem entry32_remap_writable_spec (e : Entry32) (new_phys : Std.U64)
+    (hphys : new_phys.bv < 0x10_0000#64) :
+    Entry32.remap_writable e new_phys ⦃ e' =>
+      entry32PageNum e' = new_phys.bv ∧
+      (e'.bv &&& 0x2#32) = 0x2#32 ∧
+      (e'.bv &&& 0x800#32) = 0#32 ∧
+      (e'.bv &&& 0x0605#32) = (e.bv &&& 0x0605#32) ⦄ := by
+  unfold Entry32.remap_writable ADDR_MASK_32 entry32PageNum
+  step*
+  have hi : i.bv = BitVec.setWidth 64 e.bv := by rw [i_post]; rfl
+  have hi1 : i1.bv = ~~~ 0xFFFF_F000#64 := by rw [i1_post]; rfl
+  have hi4 : i4.bv = ~~~ 0x800#64 := by rw [i4_post]; simp [UScalar.bv_not, i3_post]
+  have hi9 : i9.bv = BitVec.setWidth 32 i8.bv := by rw [i9_post]; rfl
+  simp only [hi9, i8_post1, i7_post, i6_post1, i5_post1, kept_post1, i2_post1, hi, hi1, hi4]
+  clear * - hphys
+  bv_decide
+
+@[step]
+theorem entry32_owns_frame_spec (e : Entry32) :
+    Entry32.owns_frame e ⦃ b => b = entry32Owns e ⦄ := by
+  unfold Entry32.owns_frame entry32Owns
+  step*
+  · have hraw : raw.bv = BitVec.setWidth 64 e.bv := by rw [raw_post]; rfl
+    have h1 : BitVec.setWidth 64 e.bv &&& 1#64 ≠ 0#64 := by
+      have hne : i1 ≠ 0#u64 := by simpa [bne_iff_ne] using ‹(i1 != 0#u64) = true›
+      intro hc; apply hne; rw [u64_eq_zero_iff_bv]; simpa [i1_post1, hraw, i_post] using hc
+    have h3 : decide (i3 = 0#u64) = ((BitVec.setWidth 64 e.bv &&& 2048#64) == 0#64) := by
+      rw [u64_decide_eq_zero]; simp [i3_post1, hraw, i2_post]
+    rw [h3]; generalize U32.bv e = x at h1 ⊢; clear * - h1; bv_decide
+  · have hraw : raw.bv = BitVec.setWidth 64 e.bv := by rw [raw_post]; rfl
+    have h1 : BitVec.setWidth 64 e.bv &&& 1#64 = 0#64 := by
+      have heq : i1 = 0#u64 := by scalar_tac
+      have hbv := (u64_eq_zero_iff_bv i1).mp heq
+      simpa [i1_post1, hraw, i_post] using hbv
+    have h2 : BitVec.setWidth 64 e.bv &&& 1024#64 ≠ 0#64 := by
+      have hne : i3 ≠ 0#u64 := by simpa [bne_iff_ne] using ‹(i3 != 0#u64) = true›
+      intro hc; apply hne; rw [u64_eq_zero_iff_bv]; simpa [i3_post1, hraw, i2_post] using hc
+    have h5 : decide (i5 = 0#u64) = ((BitVec.setWidth 64 e.bv &&& 2048#64) == 0#64) := by
+      rw [u64_decide_eq_zero]; simp [i5_post1, hraw, i4_post]
+    rw [h5]; generalize U32.bv e = x at h1 h2 ⊢; clear * - h1 h2; bv_decide
+  · have hraw : raw.bv = BitVec.setWidth 64 e.bv := by rw [raw_post]; rfl
+    have h1 : BitVec.setWidth 64 e.bv &&& 1#64 = 0#64 := by
+      have heq : i1 = 0#u64 := by scalar_tac
+      have hbv := (u64_eq_zero_iff_bv i1).mp heq
+      simpa [i1_post1, hraw, i_post] using hbv
+    have h2 : BitVec.setWidth 64 e.bv &&& 1024#64 = 0#64 := by
+      have heq : i3 = 0#u64 := by scalar_tac
+      have hbv := (u64_eq_zero_iff_bv i3).mp heq
+      simpa [i3_post1, hraw, i2_post] using hbv
+    generalize U32.bv e = x at h1 h2 ⊢; clear * - h1 h2; bv_decide
+
+-- ============================================================================
+-- 9. 32-bit Legacy `share_and_copy_e32`, `cow_leaf_e32`, `free_leaf_table_e32`
+-- ============================================================================
+
+theorem share_and_copy_e32_spec
+    {H : Type _} (ops : ShareOps H)
+    (refcount : H → BitVec 64 → Nat)
+    (hInc : ∀ (hw : H) (p : Std.U64),
+      ops.inc_shared_count hw p ⦃ hw' =>
+        ∀ f, refcount hw' f = refcount hw f + (if f = p.bv then 1 else 0) ⦄)
+    (src dst : Slice Entry32) (hw : H)
+    (hlen : src.length = dst.length) :
+    share_and_copy_e32 ops src dst hw ⦃ (src', dst', hw') =>
+      src'.length = src.length ∧
+      dst'.length = dst.length ∧
+      (∀ k, k < src.length →
+        dst'.val[k]! = src'.val[k]! ∧
+        (entry32Owns src.val[k]! = true →
+          (src'.val[k]!.bv &&& 0x2#32) = 0#32 ∧
+          ((src'.val[k]!.bv &&& 0xFFFF_F000#32) >>> 12) =
+            ((src.val[k]!.bv &&& 0xFFFF_F000#32) >>> 12) ∧
+          (src'.val[k]!.bv &&& 0x0E05#32) = (src.val[k]!.bv &&& 0x0E05#32))) ∧
+      (∀ f, refcount hw' f = refcount hw f + ownedCountPrefix32 src.val src.length f) ⦄ := by
+  unfold share_and_copy_e32 share_and_copy_e32_loop
+  have hnotlt : ¬(src.len < dst.len) := by scalar_tac
+  simp only [hnotlt, ↓reduceIte, Std.bind_ok]
+  have hlenEq : dst.len.val = src.length := by scalar_tac
+  apply loop.spec_decr_nat
+    (measure := fun ((_, _, _, i) : Slice Entry32 × Slice Entry32 × H × Std.Usize) =>
+      src.length - i.val)
+    (inv := fun ((s, d, h, i) : Slice Entry32 × Slice Entry32 × H × Std.Usize) =>
+      i.val ≤ src.length ∧
+      s.length = src.length ∧
+      d.length = dst.length ∧
+      (∀ k, k < src.length → i.val ≤ k → s.val[k]! = src.val[k]!) ∧
+      (∀ k, k < src.length → k < i.val →
+        d.val[k]! = s.val[k]! ∧
+        (entry32Owns src.val[k]! = true →
+          (s.val[k]!.bv &&& 0x2#32) = 0#32 ∧
+          ((s.val[k]!.bv &&& 0xFFFF_F000#32) >>> 12) =
+            ((src.val[k]!.bv &&& 0xFFFF_F000#32) >>> 12) ∧
+          (s.val[k]!.bv &&& 0x0E05#32) = (src.val[k]!.bv &&& 0x0E05#32))) ∧
+      (∀ f, refcount h f = refcount hw f + ownedCountPrefix32 src.val i.val f))
+  · intro ⟨src_cur, dst_cur, hw_cur, i⟩ ⟨hile, hslen, hdlen, hrem, hdone, href⟩
+    unfold share_and_copy_e32_loop.body
+    step*
+    · have hi_lt : i.val < src.length := by have : i.val < dst.len.val := ‹i < dst.len›; omega
+      have hs_lt : i.val < src_cur.val.length := by change i.val < src_cur.length; omega
+      have hd_lt : i.val < dst_cur.val.length := by change i.val < dst_cur.length; omega
+      have he_orig : e = src.val[i.val]! := by
+        have h1 := hrem i.val hi_lt (by omega)
+        rw [List.getElem!_eq_getElem?_getD, List.getElem?_eq_getElem hs_lt, Option.getD_some] at h1
+        rw [e_post]; exact h1
+      have howns_orig : entry32Owns src.val[i.val]! = true := by
+        rwa [← he_orig, ← b_post]
+      have hp_orig : i1.bv = entry32PageNum src.val[i.val]! := by
+        rw [i1_post, ← he_orig]
+        unfold entry32PageNum
+        generalize U32.bv e1 = a at e1_post1 ⊢
+        generalize U32.bv e = c at e1_post1 ⊢
+        clear * - e1_post1; bv_decide
+      refine ⟨by omega, by simpa [s_post], by simpa [s1_post], ?_, ?_, ?_, by omega⟩
+      · intro k hk hge
+        have hne : k ≠ i.val := by omega
+        have hset : s.val = src_cur.val.set i.val e1 := by simp [s_post, Slice.set, Slice.setAtNat]
+        rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne hne.symm,
+            ← List.getElem!_eq_getElem?_getD]
+        exact hrem k hk (by omega)
+      · intro k hk hlt
+        have hset_s : s.val = src_cur.val.set i.val e1 := by simp [s_post, Slice.set, Slice.setAtNat]
+        have hset_d : s1.val = dst_cur.val.set i.val e1 := by simp [s1_post, Slice.set, Slice.setAtNat]
+        by_cases hki : k = i.val
+        · subst hki
+          rw [hset_s, hset_d, List.getElem!_eq_getElem?_getD, List.getElem!_eq_getElem?_getD,
+              List.getElem?_set_self hs_lt, List.getElem?_set_self hd_lt,
+              Option.getD_some]
+          refine ⟨rfl, fun _ => ?_⟩
+          rw [← he_orig]
+          exact ⟨e1_post, e1_post1, e1_post2⟩
+        · have hlt' : k < i.val := by omega
+          rw [hset_s, hset_d, List.getElem!_eq_getElem?_getD, List.getElem!_eq_getElem?_getD,
+              List.getElem?_set_ne (Ne.symm hki), List.getElem?_set_ne (Ne.symm hki),
+              ← List.getElem!_eq_getElem?_getD, ← List.getElem!_eq_getElem?_getD]
+          exact hdone k hk hlt'
+      · intro f
+        rw [i2_post, ownedCountPrefix32, ite_eq_left_iff.mpr (fun h => absurd hi_lt h),
+            hw1_post, href f, howns_orig, hp_orig]
+        simp only [Bool.true_and, beq_iff_eq]
+        by_cases hfeq : f = entry32PageNum src.val[i.val]!
+        · subst hfeq; simp; omega
+        · have hsym : ¬(entry32PageNum src.val[i.val]! = f) := Ne.symm hfeq
+          rw [ite_eq_right_iff.mpr (fun h => absurd h hfeq),
+              ite_eq_right_iff.mpr (fun h => absurd h hsym)]
+          omega
+    · have hi_lt : i.val < src.length := by have : i.val < dst.len.val := ‹i < dst.len›; omega
+      have hs_lt : i.val < src_cur.val.length := by change i.val < src_cur.length; omega
+      have hd_lt : i.val < dst_cur.val.length := by change i.val < dst_cur.length; omega
+      have he_orig : e = src.val[i.val]! := by
+        have h1 := hrem i.val hi_lt (by omega)
+        rw [List.getElem!_eq_getElem?_getD, List.getElem?_eq_getElem hs_lt, Option.getD_some] at h1
+        rw [e_post]; exact h1
+      have howns_orig : entry32Owns src.val[i.val]! = false := by
+        cases hb : b
+        · rw [← he_orig, ← b_post, hb]
+        · exact absurd hb ‹¬b = true›
+      refine ⟨by omega, hslen, by simpa [s_post], ?_, ?_, ?_, by omega⟩
+      · intro k hk hge; exact hrem k hk (by omega)
+      · intro k hk hlt
+        have hset_d : s.val = dst_cur.val.set i.val e := by simp [s_post, Slice.set, Slice.setAtNat]
+        by_cases hki : k = i.val
+        · subst hki
+          rw [hset_d, List.getElem!_eq_getElem?_getD, List.getElem?_set_self hd_lt, Option.getD_some]
+          refine ⟨?_, fun htrue => by rw [List.getElem!_eq_getElem?_getD] at howns_orig; simp [howns_orig] at htrue⟩
+          rw [List.getElem!_eq_getElem?_getD, List.getElem?_eq_getElem hs_lt, Option.getD_some, e_post]
+        · have hlt' : k < i.val := by omega
+          rw [hset_d, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hki),
+              ← List.getElem!_eq_getElem?_getD]
+          exact hdone k hk hlt'
+      · intro f
+        rw [i1_post, ownedCountPrefix32, ite_eq_left_iff.mpr (fun h => absurd hi_lt h), howns_orig, href f]
+        simp
+    · have hieq : i.val = src.length := by scalar_tac
+      refine ⟨hslen, hdlen, ?_, ?_⟩
+      · intro k hk; exact hdone k hk (by omega)
+      · intro f; simpa [hieq] using href f
+  · refine ⟨by scalar_tac, rfl, rfl,
+            fun k hk _ => rfl,
+            fun k hk hlt => by scalar_tac,
+            fun f => by simp [ownedCountPrefix32]⟩
+
+theorem cow_leaf_e32_spec
+    {H : Type _} (ops : CowLeafOps H)
+    (refOf : H → BitVec 64 → Nat)
+    (allocsOf : H → Nat)
+    (releasesOf : H → BitVec 64 → Nat)
+    (hGetRef : ∀ (hw : H) (p : Std.U64),
+      ops.get_ref_count hw p ⦃ r => r.val = refOf hw p.bv ⦄)
+    (hCopy : ∀ (hw : H) (old_phys : Std.U64),
+      ops.copy_to_fresh_page hw old_phys ⦃ (new_phys, hw') =>
+        new_phys.bv < 0x10_0000#64 ∧
+        allocsOf hw' = allocsOf hw + 1 ∧
+        (∀ f, releasesOf hw' f = releasesOf hw f) ⦄)
+    (hRel : ∀ (hw : H) (p : Std.U64),
+      ops.release_page hw p ⦃ hw' =>
+        allocsOf hw' = allocsOf hw ∧
+        (∀ f, releasesOf hw' f = releasesOf hw f + (if f = p.bv then 1 else 0)) ⦄)
+    (slot : Entry32) (hw : H) :
+    cow_leaf_e32 ops slot hw ⦃ (slot', hw') =>
+      let old_phys := entry32PageNum slot
+      (slot'.bv &&& 0x2#32) = 0x2#32 ∧
+      (slot'.bv &&& 0x0605#32) = (slot.bv &&& 0x0605#32) ∧
+      (refOf hw old_phys = 1 ∧ (slot.bv &&& 0x800#32) = 0#32 →
+        entry32PageNum slot' = old_phys ∧
+        allocsOf hw' = allocsOf hw ∧
+        (∀ f, releasesOf hw' f = releasesOf hw f)) ∧
+      (¬(refOf hw old_phys = 1 ∧ (slot.bv &&& 0x800#32) = 0#32) →
+        (slot'.bv &&& 0x800#32) = 0#32 ∧
+        allocsOf hw' = allocsOf hw + 1 ∧
+        (∀ f, releasesOf hw' f = releasesOf hw f +
+          (if entry32Owns slot && (f == old_phys) then 1 else 0))) ⦄ := by
+  unfold cow_leaf_e32
+  step as ⟨old_phys, hold_phys⟩
+  step as ⟨r, hr⟩
+  by_cases hr1 : r = 1#u8
+  · simp only [hr1, ↓reduceIte]
+    step as ⟨bfor, hbfor⟩
+    by_cases hfort : bfor = true
+    · simp only [hfort, ↓reduceIte]
+      have hfor : (slot.bv &&& 0x800#32) ≠ 0#32 := by
+        have : ((slot.bv &&& 0x800#32) != 0#32) = true := by rw [← hbfor, hfort]
+        simpa [bne_iff_ne] using this
+      step as ⟨new_phys, hw1, hphys, halloc1, hrel1⟩
+      step as ⟨slot1, hs1_phys, hs1_rw, hs1_nf, hs1_pres⟩
+      step as ⟨bowns, hbowns⟩
+      by_cases hownst : bowns = true
+      · rw [ite_eq_left_iff.mpr (fun h => absurd hownst h)]
+        step as ⟨hw2, halloc2, hrel2⟩
+        refine ⟨hs1_rw, hs1_pres, fun _ hz => absurd hz hfor, fun _ => ?_⟩
+        refine ⟨hs1_nf, by omega, fun f => ?_⟩
+        have hb1 : entry32Owns slot = true := by rw [← hbowns, hownst]
+        rw [hrel2, hrel1, hb1, hold_phys]
+        simp only [Bool.true_and, beq_iff_eq]
+      · rw [ite_eq_right_iff.mpr (fun h => absurd h hownst)]
+        simp only [WP.spec_ok]
+        refine ⟨hs1_rw, hs1_pres, fun _ hz => absurd hz hfor, fun _ => ?_⟩
+        refine ⟨hs1_nf, halloc1, fun f => ?_⟩
+        have hb1 : entry32Owns slot = false := by
+          cases h : bowns
+          · rw [← hbowns, h]
+          · exact absurd h hownst
+        rw [hrel1, hb1]; simp
+    · rw [ite_eq_right_iff.mpr (fun h => absurd h hfort)]
+      have hnotfor : (slot.bv &&& 0x800#32) = 0#32 := by
+        have : ((slot.bv &&& 0x800#32) != 0#32) = false := by
+          cases h : bfor
+          · rw [← hbfor, h]
+          · exact absurd h hfort
+        simpa [bne_iff_ne] using this
+      have href1 : refOf hw (entry32PageNum slot) = 1 := by
+        rw [← hold_phys, ← hr, hr1]; rfl
+      step as ⟨slot1, hs1_rw, hs1_phys, hs1_flags⟩
+      have hpres : (slot1.bv &&& 0x0605#32) = (slot.bv &&& 0x0605#32) := by
+        generalize U32.bv slot1 = a at hs1_flags ⊢
+        generalize U32.bv slot = c at hs1_flags ⊢
+        clear * - hs1_flags; bv_decide
+      have hpn : entry32PageNum slot1 = entry32PageNum slot := by
+        unfold entry32PageNum
+        generalize U32.bv slot1 = a at hs1_phys ⊢
+        generalize U32.bv slot = c at hs1_phys ⊢
+        clear * - hs1_phys; bv_decide
+      exact ⟨hs1_rw, hpres, fun _ _ => ⟨hpn, fun _ => trivial⟩,
+             fun hneg => absurd ⟨href1, hnotfor⟩ hneg⟩
+  · rw [ite_eq_right_iff.mpr (fun h => absurd h hr1)]
+    have hne1 : refOf hw (entry32PageNum slot) ≠ 1 := by
+      rw [← hold_phys, ← hr]; scalar_tac
+    step as ⟨new_phys, hw1, hphys, halloc1, hrel1⟩
+    step as ⟨slot1, hs1_phys, hs1_rw, hs1_nf, hs1_pres⟩
+    step as ⟨bowns, hbowns⟩
+    by_cases hownst : bowns = true
+    · rw [ite_eq_left_iff.mpr (fun h => absurd hownst h)]
+      step as ⟨hw2, halloc2, hrel2⟩
+      refine ⟨hs1_rw, hs1_pres, fun h1 _ => absurd h1 hne1, fun _ => ?_⟩
+      refine ⟨hs1_nf, by omega, fun f => ?_⟩
+      have hb : entry32Owns slot = true := by rw [← hbowns, hownst]
+      rw [hrel2, hrel1, hb, hold_phys]
+      simp only [Bool.true_and, beq_iff_eq]
+    · rw [ite_eq_right_iff.mpr (fun h => absurd h hownst)]
+      simp only [WP.spec_ok]
+      refine ⟨hs1_rw, hs1_pres, fun h1 _ => absurd h1 hne1, fun _ => ?_⟩
+      refine ⟨hs1_nf, halloc1, fun f => ?_⟩
+      have hb : entry32Owns slot = false := by
+        cases h : bowns
+        · rw [← hbowns, h]
+        · exact absurd h hownst
+      rw [hrel1, hb]; simp
+
+theorem free_leaf_table_e32_spec
+    {H : Type _} (ops : ReleaseOps H)
+    (releasesOf : H → BitVec 64 → Nat)
+    (hRel : ∀ (hw : H) (p : Std.U64),
+      ops.release_page hw p ⦃ hw' =>
+        ∀ f, releasesOf hw' f = releasesOf hw f + (if f = p.bv then 1 else 0) ⦄)
+    (table : Slice Entry32) (hw : H) :
+    free_leaf_table_e32 ops table hw ⦃ (table', hw') =>
+      table'.length = table.length ∧
+      (∀ k, k < table.length →
+        ((table.val[k]!.bv &&& 0x1#32) ≠ 0#32 ∨ (table.val[k]!.bv &&& 0x400#32) ≠ 0#32) →
+        table'.val[k]! = 0#u32) ∧
+      (∀ f, releasesOf hw' f = releasesOf hw f + ownedCountPrefix32 table.val table.length f) ⦄ := by
+  unfold free_leaf_table_e32 free_leaf_table_e32_loop
+  apply loop.spec_decr_nat
+    (measure := fun ((_, _, j) : Slice Entry32 × H × Std.Usize) => table.length - j.val)
+    (inv := fun ((t, h, j) : Slice Entry32 × H × Std.Usize) =>
+      j.val ≤ table.length ∧
+      t.length = table.length ∧
+      (∀ k, k < table.length → j.val ≤ k → t.val[k]! = table.val[k]!) ∧
+      (∀ k, k < table.length → k < j.val →
+        ((table.val[k]!.bv &&& 0x1#32) ≠ 0#32 ∨ (table.val[k]!.bv &&& 0x400#32) ≠ 0#32) →
+        t.val[k]! = 0#u32) ∧
+      (∀ f, releasesOf h f = releasesOf hw f + ownedCountPrefix32 table.val j.val f))
+  · intro ⟨t_cur, hw_cur, j⟩ ⟨hjle, htlen, hrem, hdone, hrel⟩
+    unfold free_leaf_table_e32_loop.body
+    dsimp only
+    by_cases hjlt : j < t_cur.len
+    · simp only [hjlt, ↓reduceIte]
+      have hj_lt : j.val < table.length := by
+        have : j.val < t_cur.len.val := hjlt
+        have : t_cur.len.val = t_cur.length := by scalar_tac
+        omega
+      have ht_lt : j.val < t_cur.val.length := by change j.val < t_cur.length; omega
+      step as ⟨e, he⟩
+      have he_orig : e = table.val[j.val]! := by
+        have h1 := hrem j.val hj_lt (by omega)
+        rw [List.getElem!_eq_getElem?_getD, List.getElem?_eq_getElem ht_lt, Option.getD_some] at h1
+        rw [he]; exact h1
+      step as ⟨b, hb⟩
+      by_cases hbt : b = true
+      · simp only [hbt, ↓reduceIte]
+        step as ⟨s, hs⟩
+        have hset : s.val = t_cur.val.set j.val 0#u32 := by
+          generalize (0#u32 : Entry32) = z at hs ⊢; simp [hs, Slice.set, Slice.setAtNat]
+        step as ⟨b1, hb1⟩
+        by_cases hb1t : b1 = true
+        · rw [ite_eq_left_iff.mpr (fun h => absurd hb1t h)]
+          step as ⟨i1, hi1⟩
+          step as ⟨hw_next, hhw_next⟩
+          step as ⟨j1, hj1⟩
+          have howns_orig : entry32Owns table.val[j.val]! = true := by rw [← he_orig, ← hb1, hb1t]
+          have hp_orig : i1.bv = entry32PageNum table.val[j.val]! := by rw [hi1, he_orig]
+          refine ⟨by omega, by simpa [hs], ?_, ?_, ?_, by omega⟩
+          · intro k hk hge
+            have hne : k ≠ j.val := by omega
+            rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne hne.symm, ← List.getElem!_eq_getElem?_getD]
+            exact hrem k hk (by omega)
+          · intro k hk hlt hact
+            by_cases hkj : k = j.val
+            · subst hkj
+              rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_self ht_lt, Option.getD_some]
+            · rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hkj), ← List.getElem!_eq_getElem?_getD]
+              exact hdone k hk (by omega) hact
+          · intro f
+            rw [hj1, ownedCountPrefix32, ite_eq_left_iff.mpr (fun h => absurd hj_lt h), hhw_next, hrel f, howns_orig, hp_orig]
+            simp only [Bool.true_and, beq_iff_eq]
+            by_cases hfeq : f = entry32PageNum table.val[j.val]!
+            · subst hfeq; simp; omega
+            · have hsym : ¬(entry32PageNum table.val[j.val]! = f) := Ne.symm hfeq
+              rw [ite_eq_right_iff.mpr (fun h => absurd h hfeq), ite_eq_right_iff.mpr (fun h => absurd h hsym)]; omega
+        · rw [ite_eq_right_iff.mpr (fun h => absurd h hb1t)]
+          step as ⟨j1, hj1⟩
+          have howns_orig : entry32Owns table.val[j.val]! = false := by
+            cases h : b1
+            · rw [← he_orig, ← hb1, h]
+            · exact absurd h hb1t
+          refine ⟨by omega, by simpa [hs], ?_, ?_, ?_, by omega⟩
+          · intro k hk hge
+            have hne : k ≠ j.val := by omega
+            rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne hne.symm, ← List.getElem!_eq_getElem?_getD]
+            exact hrem k hk (by omega)
+          · intro k hk hlt hact
+            by_cases hkj : k = j.val
+            · subst hkj
+              rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_self ht_lt, Option.getD_some]
+            · rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hkj), ← List.getElem!_eq_getElem?_getD]
+              exact hdone k hk (by omega) hact
+          · intro f
+            rw [hj1, ownedCountPrefix32, ite_eq_left_iff.mpr (fun h => absurd hj_lt h), howns_orig, hrel f]
+            simp
+      · rw [ite_eq_right_iff.mpr (fun h => absurd h hbt)]
+        step as ⟨b1, hb1⟩
+        by_cases hb1t : b1 = true
+        · rw [ite_eq_left_iff.mpr (fun h => absurd hb1t h)]
+          step as ⟨s, hs⟩
+          have hset : s.val = t_cur.val.set j.val 0#u32 := by
+            generalize (0#u32 : Entry32) = z at hs ⊢; simp [hs, Slice.set, Slice.setAtNat]
+          step as ⟨b2, hb2⟩
+          by_cases hb2t : b2 = true
+          · rw [ite_eq_left_iff.mpr (fun h => absurd hb2t h)]
+            step as ⟨i1, hi1⟩
+            step as ⟨hw_next, hhw_next⟩
+            step as ⟨j1, hj1⟩
+            have howns_orig : entry32Owns table.val[j.val]! = true := by rw [← he_orig, ← hb2, hb2t]
+            have hp_orig : i1.bv = entry32PageNum table.val[j.val]! := by rw [hi1, he_orig]
+            refine ⟨by omega, by simpa [hs], ?_, ?_, ?_, by omega⟩
+            · intro k hk hge
+              have hne : k ≠ j.val := by omega
+              rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne hne.symm, ← List.getElem!_eq_getElem?_getD]
+              exact hrem k hk (by omega)
+            · intro k hk hlt hact
+              by_cases hkj : k = j.val
+              · subst hkj
+                rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_self ht_lt, Option.getD_some]
+              · rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hkj), ← List.getElem!_eq_getElem?_getD]
+                exact hdone k hk (by omega) hact
+            · intro f
+              rw [hj1, ownedCountPrefix32, ite_eq_left_iff.mpr (fun h => absurd hj_lt h), hhw_next, hrel f, howns_orig, hp_orig]
+              simp only [Bool.true_and, beq_iff_eq]
+              by_cases hfeq : f = entry32PageNum table.val[j.val]!
+              · subst hfeq; simp; omega
+              · have hsym : ¬(entry32PageNum table.val[j.val]! = f) := Ne.symm hfeq
+                rw [ite_eq_right_iff.mpr (fun h => absurd h hfeq), ite_eq_right_iff.mpr (fun h => absurd h hsym)]; omega
+          · rw [ite_eq_right_iff.mpr (fun h => absurd h hb2t)]
+            step as ⟨j1, hj1⟩
+            have howns_orig : entry32Owns table.val[j.val]! = false := by
+              cases h : b2
+              · rw [← he_orig, ← hb2, h]
+              · exact absurd h hb2t
+            refine ⟨by omega, by simpa [hs], ?_, ?_, ?_, by omega⟩
+            · intro k hk hge
+              have hne : k ≠ j.val := by omega
+              rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne hne.symm, ← List.getElem!_eq_getElem?_getD]
+              exact hrem k hk (by omega)
+            · intro k hk hlt hact
+              by_cases hkj : k = j.val
+              · subst hkj
+                rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_self ht_lt, Option.getD_some]
+              · rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hkj), ← List.getElem!_eq_getElem?_getD]
+                exact hdone k hk (by omega) hact
+            · intro f
+              rw [hj1, ownedCountPrefix32, ite_eq_left_iff.mpr (fun h => absurd hj_lt h), howns_orig, hrel f]
+              simp
+        · rw [ite_eq_right_iff.mpr (fun h => absurd h hb1t)]
+          step as ⟨j1, hj1⟩
+          have hnp : (table.val[j.val]!.bv &&& 0x1#32) = 0#32 := by
+            have hbf : b = false := by
+              cases h : b
+              · rfl
+              · exact absurd h hbt
+            have : ((e.bv &&& 0x1#32) != 0#32) = false := by rw [← hb, hbf]
+            rw [← he_orig]; simpa [bne_iff_ne] using this
+          have hnna : (table.val[j.val]!.bv &&& 0x400#32) = 0#32 := by
+            have hbf : b1 = false := by
+              cases h : b1
+              · rfl
+              · exact absurd h hb1t
+            have : ((e.bv &&& 0x400#32) != 0#32) = false := by rw [← hb1, hbf]
+            rw [← he_orig]; simpa [bne_iff_ne] using this
+          have howns_orig : entry32Owns table.val[j.val]! = false := by
+            unfold entry32Owns; rw [hnp, hnna]; rfl
+          refine ⟨by omega, htlen, ?_, ?_, ?_, by omega⟩
+          · intro k hk hge; exact hrem k hk (by omega)
+          · intro k hk hlt hact
+            by_cases hkj : k = j.val
+            · subst hkj; rcases hact with h1 | h2 <;> [exact absurd hnp h1; exact absurd hnna h2]
+            · exact hdone k hk (by omega) hact
+          · intro f
+            rw [hj1, ownedCountPrefix32, ite_eq_left_iff.mpr (fun h => absurd hj_lt h), howns_orig, hrel f]
+            simp
+    · rw [ite_eq_right_iff.mpr (fun h => absurd h hjlt)]
+      simp only [WP.spec_ok]
+      have hjeq : j.val = table.length := by
+        have : ¬(j.val < t_cur.len.val) := hjlt
+        have : t_cur.len.val = t_cur.length := by scalar_tac
+        omega
+      refine ⟨htlen, ?_, ?_⟩
+      · intro k hk hact; exact hdone k hk (by omega) hact
+      · intro f; simpa [hjeq] using hrel f
+  · refine ⟨by scalar_tac, rfl,
+            fun k hk _ => rfl,
+            fun k hk hlt _ => by scalar_tac,
+            fun f => by simp [ownedCountPrefix32]⟩
+
 end RetroosPaging.Proofs
