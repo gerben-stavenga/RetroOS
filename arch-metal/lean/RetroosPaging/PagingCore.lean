@@ -461,7 +461,7 @@ structure ReleaseOps (Self : Type _) where
   release_page : Self → Std.U64 → Result Self
 
 /-- Trait declaration: [paging_core::CowLeafOps]
-    Source: 'arch-metal/src/paging_core.rs', lines 199:0-203:1
+    Source: 'arch-metal/src/paging_core.rs', lines 202:0-206:1
     Visibility: public -/
 structure CowLeafOps (Self : Type _) where
   get_ref_count : Self → Std.U64 → Result Std.U8
@@ -469,7 +469,7 @@ structure CowLeafOps (Self : Type _) where
   release_page : Self → Std.U64 → Result Self
 
 /-- [paging_core::share_and_copy_e32]: loop body 0:
-    Source: 'arch-metal/src/paging_core.rs', lines 210:4-219:5
+    Source: 'arch-metal/src/paging_core.rs', lines 213:4-222:5
     Visibility: public -/
 @[rust_loop_body]
 def share_and_copy_e32_loop.body
@@ -498,7 +498,7 @@ def share_and_copy_e32_loop.body
   else ok (done (src, dst, hw))
 
 /-- [paging_core::share_and_copy_e32]: loop 0:
-    Source: 'arch-metal/src/paging_core.rs', lines 210:4-219:5
+    Source: 'arch-metal/src/paging_core.rs', lines 213:4-222:5
     Visibility: public -/
 @[rust_loop]
 def share_and_copy_e32_loop
@@ -512,7 +512,7 @@ def share_and_copy_e32_loop
     (src, dst, hw, i)
 
 /-- [paging_core::share_and_copy_e32]:
-    Source: 'arch-metal/src/paging_core.rs', lines 207:0-220:1
+    Source: 'arch-metal/src/paging_core.rs', lines 210:0-223:1
     Visibility: public -/
 def share_and_copy_e32
   {H : Type _} (ShareOpsInst : ShareOps H) (src : Slice Entry32)
@@ -527,7 +527,7 @@ def share_and_copy_e32
   share_and_copy_e32_loop ShareOpsInst src dst hw len 0#usize
 
 /-- [paging_core::share_and_copy_e64]: loop body 0:
-    Source: 'arch-metal/src/paging_core.rs', lines 227:4-236:5
+    Source: 'arch-metal/src/paging_core.rs', lines 230:4-239:5
     Visibility: public -/
 @[rust_loop_body]
 def share_and_copy_e64_loop.body
@@ -556,7 +556,7 @@ def share_and_copy_e64_loop.body
   else ok (done (src, dst, hw))
 
 /-- [paging_core::share_and_copy_e64]: loop 0:
-    Source: 'arch-metal/src/paging_core.rs', lines 227:4-236:5
+    Source: 'arch-metal/src/paging_core.rs', lines 230:4-239:5
     Visibility: public -/
 @[rust_loop]
 def share_and_copy_e64_loop
@@ -570,7 +570,7 @@ def share_and_copy_e64_loop
     (src, dst, hw, i)
 
 /-- [paging_core::share_and_copy_e64]:
-    Source: 'arch-metal/src/paging_core.rs', lines 224:0-237:1
+    Source: 'arch-metal/src/paging_core.rs', lines 227:0-240:1
     Visibility: public -/
 def share_and_copy_e64
   {H : Type _} (ShareOpsInst : ShareOps H) (src : Slice Entry64)
@@ -585,7 +585,7 @@ def share_and_copy_e64
   share_and_copy_e64_loop ShareOpsInst src dst hw len 0#usize
 
 /-- [paging_core::cow_leaf_e32]:
-    Source: 'arch-metal/src/paging_core.rs', lines 243:0-255:1
+    Source: 'arch-metal/src/paging_core.rs', lines 246:0-258:1
     Visibility: public -/
 def cow_leaf_e32
   {H : Type _} (CowLeafOpsInst : CowLeafOps H) (slot : Entry32) (hw : H) :
@@ -617,7 +617,7 @@ def cow_leaf_e32
     else ok (slot1, hw1)
 
 /-- [paging_core::cow_leaf_e64]:
-    Source: 'arch-metal/src/paging_core.rs', lines 261:0-273:1
+    Source: 'arch-metal/src/paging_core.rs', lines 264:0-276:1
     Visibility: public -/
 def cow_leaf_e64
   {H : Type _} (CowLeafOpsInst : CowLeafOps H) (slot : Entry64) (hw : H) :
@@ -649,7 +649,7 @@ def cow_leaf_e64
     else ok (slot1, hw1)
 
 /-- [paging_core::free_leaf_table_e32]: loop body 0:
-    Source: 'arch-metal/src/paging_core.rs', lines 279:4-288:5
+    Source: 'arch-metal/src/paging_core.rs', lines 282:4-291:5
     Visibility: public -/
 @[rust_loop_body]
 def free_leaf_table_e32_loop.body
@@ -698,7 +698,7 @@ def free_leaf_table_e32_loop.body
   else ok (done (table, hw))
 
 /-- [paging_core::free_leaf_table_e32]: loop 0:
-    Source: 'arch-metal/src/paging_core.rs', lines 279:4-288:5
+    Source: 'arch-metal/src/paging_core.rs', lines 282:4-291:5
     Visibility: public -/
 @[rust_loop]
 def free_leaf_table_e32_loop
@@ -712,7 +712,7 @@ def free_leaf_table_e32_loop
     (table, hw, j)
 
 /-- [paging_core::free_leaf_table_e32]:
-    Source: 'arch-metal/src/paging_core.rs', lines 277:0-289:1
+    Source: 'arch-metal/src/paging_core.rs', lines 280:0-292:1
     Visibility: public -/
 @[reducible]
 def free_leaf_table_e32
@@ -723,7 +723,7 @@ def free_leaf_table_e32
   free_leaf_table_e32_loop ReleaseOpsInst table hw 0#usize
 
 /-- [paging_core::free_leaf_table_e64]: loop body 0:
-    Source: 'arch-metal/src/paging_core.rs', lines 295:4-304:5
+    Source: 'arch-metal/src/paging_core.rs', lines 298:4-307:5
     Visibility: public -/
 @[rust_loop_body]
 def free_leaf_table_e64_loop.body
@@ -772,7 +772,7 @@ def free_leaf_table_e64_loop.body
   else ok (done (table, hw))
 
 /-- [paging_core::free_leaf_table_e64]: loop 0:
-    Source: 'arch-metal/src/paging_core.rs', lines 295:4-304:5
+    Source: 'arch-metal/src/paging_core.rs', lines 298:4-307:5
     Visibility: public -/
 @[rust_loop]
 def free_leaf_table_e64_loop
@@ -786,7 +786,7 @@ def free_leaf_table_e64_loop
     (table, hw, j)
 
 /-- [paging_core::free_leaf_table_e64]:
-    Source: 'arch-metal/src/paging_core.rs', lines 293:0-305:1
+    Source: 'arch-metal/src/paging_core.rs', lines 296:0-308:1
     Visibility: public -/
 @[reducible]
 def free_leaf_table_e64

@@ -1609,7 +1609,7 @@ impl crate::paging_core::ReleaseOps for KernelPagingHw {
 
 impl crate::paging_core::CowLeafOps for KernelPagingHw {
     #[inline]
-    fn get_ref_count(&self, page: u64) -> u8 {
+    fn get_ref_count(&self, page: u64) -> crate::paging_core::RefCount {
         crate::memory::get_ref_count(page)
     }
 

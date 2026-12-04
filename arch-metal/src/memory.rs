@@ -105,7 +105,9 @@ pub fn take_page() -> Option<u64> {
         }
     }
 }
-pub fn get_ref_count(page: u64) -> u8 {
+pub use arch_abi::page_supply::{PERMANENT_SHARED, RefCount};
+
+pub fn get_ref_count(page: u64) -> RefCount {
     unsafe { (*supply()).ownership.references(page) }
 }
 pub fn inc_shared_count(page: u64) -> bool {

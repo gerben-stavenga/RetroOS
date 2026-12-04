@@ -195,9 +195,12 @@ pub trait ReleaseOps {
     fn release_page(&mut self, page: u64);
 }
 
+/// Reference count width (keep in sync with `arch_abi::page_supply::RefCount`).
+pub type RefCount = u8;
+
 /// Hardware/memory callbacks for leaf copy-on-write fault resolution.
 pub trait CowLeafOps {
-    fn get_ref_count(&self, page: u64) -> u8;
+    fn get_ref_count(&self, page: u64) -> RefCount;
     fn copy_to_fresh_page(&mut self, old_phys: u64) -> u64;
     fn release_page(&mut self, page: u64);
 }

@@ -1,6 +1,15 @@
 //! Resident frame reference counts and explicitly donated per-CPU pages.
 //! No allocator or reclaim operation crosses this boundary.
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::Ordering;
+
+/// Reference count width for physical frames.
+/// Change `RefCount` and `AtomicRefCount` together (e.g. `u32` / `AtomicU32`) to widen.
+pub type RefCount = u8;
+pub type AtomicRefCount = core::sync::atomic::AtomicU8;
+
+/// Sentinel value marking a permanently shared frame (like `zero_page`):
+/// never promoted in place, never decremented, and never freed.
+pub const PERMANENT_SHARED: RefCount = RefCount::MAX;
 
 pub const FAULT_PAGES: usize = 5; // data + up to four x86 page-table levels
 pub const SUPPLY_CAPACITY: usize = 64;
@@ -179,7 +188,11 @@ impl FrameOwnership {
 
     /// Layout of the zero-initialized counter storage supplied at setup.
     pub fn storage_layout(frames: usize) -> core::alloc::Layout {
-        let bytes = frames.checked_next_multiple_of(crate::PAGE_SIZE)
+        let raw_bytes = frames
+            .checked_mul(core::mem::size_of::<AtomicRefCount>())
+            .expect("frame counter storage size overflow");
+        let bytes = raw_bytes
+            .checked_next_multiple_of(crate::PAGE_SIZE)
             .expect("frame counter storage size overflow");
         core::alloc::Layout::from_size_align(bytes, crate::PAGE_SIZE).unwrap()
     }
@@ -193,15 +206,15 @@ impl FrameOwnership {
         let index = FrameRegion::index(regions, page)?;
         (index < self.active).then_some(index)
     }
-    unsafe fn count(&self, index: usize) -> Option<&AtomicU8> {
+    unsafe fn count(&self, index: usize) -> Option<&AtomicRefCount> {
         if self.counts.is_null() { return None; }
-        Some(unsafe { &*self.counts.add(index).cast::<AtomicU8>() })
+        Some(unsafe { &*self.counts.cast::<AtomicRefCount>().add(index) })
     }
     /// # Safety
     /// This descriptor and all referenced storage must be resident and valid.
-    pub unsafe fn references(&self, page: u64) -> u8 {
-        if page == self.zero_page { return 255; }
-        let Some(index) = (unsafe { self.index(page) }) else { return 255; };
+    pub unsafe fn references(&self, page: u64) -> RefCount {
+        if page == self.zero_page { return PERMANENT_SHARED; }
+        let Some(index) = (unsafe { self.index(page) }) else { return PERMANENT_SHARED; };
         let n = unsafe { self.count(index) }.map_or(0, |c| c.load(Ordering::Acquire));
         if n == 0 { 1 } else { n }
     }
@@ -211,24 +224,35 @@ impl FrameOwnership {
         if page == self.zero_page { return true; }
         let Some(index) = (unsafe { self.index(page) }) else { return false; };
         let Some(count) = (unsafe { self.count(index) }) else { return false; };
-        count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
-            assert!(old < 254, "physical page refcount overflow");
-            Some(if old == 0 { 2 } else { old + 1 })
-        }).unwrap();
+        let _ = count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+            if old == PERMANENT_SHARED {
+                None
+            } else {
+                Some(if old == 0 { 2 } else { old + 1 })
+            }
+        });
         true
     }
     /// Drop a shared reference, or transfer the last reference to the caller.
     /// An exclusive page retains count one until its new owner releases it.
+    /// Permanently shared frames (`PERMANENT_SHARED`) behave like `zero_page`
+    /// and are never decremented or freed.
     /// # Safety
     /// Metadata is resident; the caller owns the reference being transferred.
     pub unsafe fn release_shared(&self, page: u64) -> bool {
         if page == self.zero_page { return false; }
         let Some(index) = (unsafe { self.index(page) }) else { return false; };
         let Some(count) = (unsafe { self.count(index) }) else { return true; };
-        let result = count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
-            if old < 2 { None } else { Some(if old == 2 { 0 } else { old - 1 }) }
-        });
-        result.is_err()
+        match count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+            if old == PERMANENT_SHARED || old < 2 {
+                None
+            } else {
+                Some(if old == 2 { 0 } else { old - 1 })
+            }
+        }) {
+            Ok(_) => false,
+            Err(old) => old != PERMANENT_SHARED,
+        }
     }
 
 }
@@ -381,9 +405,9 @@ mod tests {
         assert_eq!(layout.index(260), None);
 
         #[repr(align(4096))]
-        struct Counters([u8; crate::PAGE_SIZE]);
+        struct Counters([RefCount; crate::PAGE_SIZE]);
         let mut counters = Counters([0; crate::PAGE_SIZE]);
-        let ownership = unsafe { FrameOwnership::from_layout(layout, counters.0.as_mut_ptr(), 0) };
+        let ownership = unsafe { FrameOwnership::from_layout(layout, counters.0.as_mut_ptr().cast::<u8>(), 0) };
         assert_eq!(ownership.regions, layout.regions().as_ptr());
         assert!(!unsafe { ownership.retain(260) });
         assert!(unsafe { ownership.retain(high + 1) });
@@ -392,7 +416,7 @@ mod tests {
 
     #[test]
     fn concurrent_sharing_preserves_the_exclusive_owner() {
-        let counts: [AtomicU8; 64] = core::array::from_fn(|_| AtomicU8::new(0));
+        let counts: [AtomicRefCount; 64] = core::array::from_fn(|_| AtomicRefCount::new(0));
         let region = [FrameRegion { first: 256, end: 320, offset: 0 }];
         std::thread::scope(|scope| {
             for _ in 0..8 {
@@ -404,11 +428,35 @@ mod tests {
                         assert!(unsafe { refs.retain(256) });
                         assert!(!unsafe { refs.release_shared(256) });
                     }
-                    assert_eq!(unsafe { refs.references(0) }, 255);
-                    assert_eq!(unsafe { refs.references(255) }, 255);
+                    assert_eq!(unsafe { refs.references(0) }, PERMANENT_SHARED);
+                    assert_eq!(unsafe { refs.references(255) }, PERMANENT_SHARED);
                 });
             }
         });
         assert_eq!(counts[0].load(Ordering::Acquire), 0, "one implicit owner remains");
+    }
+
+    #[test]
+    fn refcount_saturates_to_permanent_shared() {
+        let counts: [AtomicRefCount; 4] = core::array::from_fn(|_| AtomicRefCount::new(0));
+        let region = [FrameRegion { first: 100, end: 104, offset: 0 }];
+        let refs = FrameOwnership {
+            regions: region.as_ptr(),
+            regions_len: 1,
+            counts: counts.as_ptr().cast_mut().cast::<u8>(),
+            active: 4,
+            zero_page: 0,
+        };
+        // Start just below the permanent-shared sentinel (`MAX - 1`).
+        counts[0].store(PERMANENT_SHARED - 1, Ordering::Release);
+        assert_eq!(unsafe { refs.references(100) }, PERMANENT_SHARED - 1);
+        // One more retain transitions to `PERMANENT_SHARED` (`RefCount::MAX`).
+        assert!(unsafe { refs.retain(100) });
+        assert_eq!(unsafe { refs.references(100) }, PERMANENT_SHARED);
+        // Further retains and releases are no-ops and never free the frame.
+        assert!(unsafe { refs.retain(100) });
+        assert_eq!(unsafe { refs.references(100) }, PERMANENT_SHARED);
+        assert!(!unsafe { refs.release_shared(100) });
+        assert_eq!(unsafe { refs.references(100) }, PERMANENT_SHARED);
     }
 }
