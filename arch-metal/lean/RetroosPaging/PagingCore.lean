@@ -21,186 +21,213 @@ set_option maxRecDepth 2048
 namespace paging_core
 
 /-- [paging_core::flags::PRESENT]
-    Source: 'arch-metal/src/paging_core.rs', lines 9:4-9:36
+    Source: 'arch-metal/src/paging_core.rs', lines 10:4-10:36
     Visibility: public -/
 @[global_simps, irreducible]
 def flags.PRESENT : Result Std.U64 := 1#u64 <<< 0#i32
 
 /-- [paging_core::flags::READ_WRITE]
-    Source: 'arch-metal/src/paging_core.rs', lines 10:4-10:39
+    Source: 'arch-metal/src/paging_core.rs', lines 11:4-11:39
     Visibility: public -/
 @[global_simps, irreducible]
 def flags.READ_WRITE : Result Std.U64 := 1#u64 <<< 1#i32
 
 /-- [paging_core::flags::USER]
-    Source: 'arch-metal/src/paging_core.rs', lines 11:4-11:33
+    Source: 'arch-metal/src/paging_core.rs', lines 12:4-12:33
     Visibility: public -/
 @[global_simps, irreducible] def flags.USER : Result Std.U64 := 1#u64 <<< 2#i32
 
 /-- [paging_core::flags::WRITE_THROUGH]
-    Source: 'arch-metal/src/paging_core.rs', lines 12:4-12:42
+    Source: 'arch-metal/src/paging_core.rs', lines 13:4-13:42
     Visibility: public -/
 @[global_simps, irreducible]
 def flags.WRITE_THROUGH : Result Std.U64 := 1#u64 <<< 3#i32
 
 /-- [paging_core::flags::CACHE_DISABLE]
-    Source: 'arch-metal/src/paging_core.rs', lines 13:4-13:42
+    Source: 'arch-metal/src/paging_core.rs', lines 14:4-14:42
     Visibility: public -/
 @[global_simps, irreducible]
 def flags.CACHE_DISABLE : Result Std.U64 := 1#u64 <<< 4#i32
 
 /-- [paging_core::flags::ACCESSED]
-    Source: 'arch-metal/src/paging_core.rs', lines 15:4-15:37
+    Source: 'arch-metal/src/paging_core.rs', lines 16:4-16:37
     Visibility: public -/
 @[global_simps, irreducible]
 def flags.ACCESSED : Result Std.U64 := 1#u64 <<< 5#i32
 
 /-- [paging_core::flags::DIRTY]
-    Source: 'arch-metal/src/paging_core.rs', lines 17:4-17:34
+    Source: 'arch-metal/src/paging_core.rs', lines 18:4-18:34
     Visibility: public -/
 @[global_simps, irreducible]
 def flags.DIRTY : Result Std.U64 := 1#u64 <<< 6#i32
 
 /-- [paging_core::flags::PAGE_SIZE_BIT]
-    Source: 'arch-metal/src/paging_core.rs', lines 19:4-19:42
+    Source: 'arch-metal/src/paging_core.rs', lines 20:4-20:42
     Visibility: public -/
 @[global_simps, irreducible]
 def flags.PAGE_SIZE_BIT : Result Std.U64 := 1#u64 <<< 7#i32
 
 /-- [paging_core::flags::WRITE_COMBINE]
-    Source: 'arch-metal/src/paging_core.rs', lines 25:4-25:42
+    Source: 'arch-metal/src/paging_core.rs', lines 26:4-26:42
     Visibility: public -/
 @[global_simps, irreducible]
 def flags.WRITE_COMBINE : Result Std.U64 := 1#u64 <<< 7#i32
 
 /-- [paging_core::flags::SOFT_RO]
-    Source: 'arch-metal/src/paging_core.rs', lines 29:4-29:36
+    Source: 'arch-metal/src/paging_core.rs', lines 30:4-30:36
     Visibility: public -/
 @[global_simps, irreducible]
 def flags.SOFT_RO : Result Std.U64 := 1#u64 <<< 9#i32
 
 /-- [paging_core::flags::NO_ACCESS]
-    Source: 'arch-metal/src/paging_core.rs', lines 31:4-31:39
+    Source: 'arch-metal/src/paging_core.rs', lines 32:4-32:39
     Visibility: public -/
 @[global_simps, irreducible]
 def flags.NO_ACCESS : Result Std.U64 := 1#u64 <<< 10#i32
 
 /-- [paging_core::flags::FOREIGN]
-    Source: 'arch-metal/src/paging_core.rs', lines 34:4-34:37
+    Source: 'arch-metal/src/paging_core.rs', lines 35:4-35:37
     Visibility: public -/
 @[global_simps, irreducible]
 def flags.FOREIGN : Result Std.U64 := 1#u64 <<< 11#i32
 
 /-- [paging_core::flags::NO_EXECUTE]
-    Source: 'arch-metal/src/paging_core.rs', lines 36:4-36:40
+    Source: 'arch-metal/src/paging_core.rs', lines 37:4-37:40
     Visibility: public -/
 @[global_simps, irreducible]
 def flags.NO_EXECUTE : Result Std.U64 := 1#u64 <<< 63#i32
 
 /-- [paging_core::ADDR_MASK_32]
-    Source: 'arch-metal/src/paging_core.rs', lines 39:0-39:42
+    Source: 'arch-metal/src/paging_core.rs', lines 40:0-40:42
     Visibility: public -/
 @[global_simps, irreducible] def ADDR_MASK_32 : Std.U64 := 4294963200#u64
 
 /-- [paging_core::ADDR_MASK_64]
-    Source: 'arch-metal/src/paging_core.rs', lines 40:0-40:52
+    Source: 'arch-metal/src/paging_core.rs', lines 41:0-41:52
     Visibility: public -/
 @[global_simps, irreducible] def ADDR_MASK_64 : Std.U64 := 4503599627366400#u64
 
 /-- [paging_core::PAGE_TABLE_BASE_IDX]
-    Source: 'arch-metal/src/paging_core.rs', lines 43:0-43:47
+    Source: 'arch-metal/src/paging_core.rs', lines 44:0-44:47
     Visibility: public -/
 @[global_simps, irreducible]
 def PAGE_TABLE_BASE_IDX : Std.Usize := 786432#usize
 
 /-- [paging_core::Entry32]
-    Source: 'arch-metal/src/paging_core.rs', lines 47:0-47:28
+    Source: 'arch-metal/src/paging_core.rs', lines 48:0-48:28
     Visibility: public -/
 @[reducible]
 def Entry32 := Std.U32
 
 /-- [paging_core::{impl core::clone::Clone for paging_core::Entry32}::clone]:
-    Source: 'arch-metal/src/paging_core.rs', lines 45:15-45:20
+    Source: 'arch-metal/src/paging_core.rs', lines 46:15-46:20
     Visibility: public -/
 def Entry32.Insts.CoreCloneClone.clone (self : Entry32) : Result Entry32 := do
   ok self
 
 /-- Trait implementation: [paging_core::{impl core::clone::Clone for paging_core::Entry32}]
-    Source: 'arch-metal/src/paging_core.rs', lines 45:15-45:20 -/
+    Source: 'arch-metal/src/paging_core.rs', lines 46:15-46:20 -/
 @[reducible]
 def Entry32.Insts.CoreCloneClone : core.clone.Clone Entry32 := {
   clone := Entry32.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [paging_core::{impl core::marker::Copy for paging_core::Entry32}]
-    Source: 'arch-metal/src/paging_core.rs', lines 45:9-45:13 -/
+    Source: 'arch-metal/src/paging_core.rs', lines 46:9-46:13 -/
 @[reducible]
 def Entry32.Insts.CoreMarkerCopy : core.marker.Copy Entry32 := {
   cloneInst := Entry32.Insts.CoreCloneClone
 }
 
 /-- [paging_core::{impl core::default::Default for paging_core::Entry32}::default]:
-    Source: 'arch-metal/src/paging_core.rs', lines 45:22-45:29
+    Source: 'arch-metal/src/paging_core.rs', lines 46:22-46:29
     Visibility: public -/
 def Entry32.Insts.CoreDefaultDefault.default : Result Entry32 := do
   ok (core.default.DefaultU32.default)
 
 /-- Trait implementation: [paging_core::{impl core::default::Default for paging_core::Entry32}]
-    Source: 'arch-metal/src/paging_core.rs', lines 45:22-45:29 -/
+    Source: 'arch-metal/src/paging_core.rs', lines 46:22-46:29 -/
 @[reducible]
 def Entry32.Insts.CoreDefaultDefault : core.default.Default Entry32 := {
   default := Entry32.Insts.CoreDefaultDefault.default
 }
 
 /-- [paging_core::Entry64]
-    Source: 'arch-metal/src/paging_core.rs', lines 51:0-51:28
+    Source: 'arch-metal/src/paging_core.rs', lines 52:0-52:28
     Visibility: public -/
 @[reducible]
 def Entry64 := Std.U64
 
 /-- [paging_core::{impl core::clone::Clone for paging_core::Entry64}::clone]:
-    Source: 'arch-metal/src/paging_core.rs', lines 49:15-49:20
+    Source: 'arch-metal/src/paging_core.rs', lines 50:15-50:20
     Visibility: public -/
 def Entry64.Insts.CoreCloneClone.clone (self : Entry64) : Result Entry64 := do
   ok self
 
 /-- Trait implementation: [paging_core::{impl core::clone::Clone for paging_core::Entry64}]
-    Source: 'arch-metal/src/paging_core.rs', lines 49:15-49:20 -/
+    Source: 'arch-metal/src/paging_core.rs', lines 50:15-50:20 -/
 @[reducible]
 def Entry64.Insts.CoreCloneClone : core.clone.Clone Entry64 := {
   clone := Entry64.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [paging_core::{impl core::marker::Copy for paging_core::Entry64}]
-    Source: 'arch-metal/src/paging_core.rs', lines 49:9-49:13 -/
+    Source: 'arch-metal/src/paging_core.rs', lines 50:9-50:13 -/
 @[reducible]
 def Entry64.Insts.CoreMarkerCopy : core.marker.Copy Entry64 := {
   cloneInst := Entry64.Insts.CoreCloneClone
 }
 
 /-- [paging_core::{impl core::default::Default for paging_core::Entry64}::default]:
-    Source: 'arch-metal/src/paging_core.rs', lines 49:22-49:29
+    Source: 'arch-metal/src/paging_core.rs', lines 50:22-50:29
     Visibility: public -/
 def Entry64.Insts.CoreDefaultDefault.default : Result Entry64 := do
   ok (core.default.DefaultU64.default)
 
 /-- Trait implementation: [paging_core::{impl core::default::Default for paging_core::Entry64}]
-    Source: 'arch-metal/src/paging_core.rs', lines 49:22-49:29 -/
+    Source: 'arch-metal/src/paging_core.rs', lines 50:22-50:29 -/
 @[reducible]
 def Entry64.Insts.CoreDefaultDefault : core.default.Default Entry64 := {
   default := Entry64.Insts.CoreDefaultDefault.default
 }
 
 /-- [paging_core::{paging_core::Entry32}::page_num]:
-    Source: 'arch-metal/src/paging_core.rs', lines 55:4-57:5
+    Source: 'arch-metal/src/paging_core.rs', lines 56:4-58:5
     Visibility: public -/
 def Entry32.page_num (self : Entry32) : Result Std.U64 := do
   let i ← lift (UScalar.cast .U64 self)
   let i1 ← lift (i &&& ADDR_MASK_32)
   i1 >>> 12#i32
 
+/-- [paging_core::{paging_core::Entry32}::is_present]:
+    Source: 'arch-metal/src/paging_core.rs', lines 61:4-63:5
+    Visibility: public -/
+def Entry32.is_present (self : Entry32) : Result Bool := do
+  let i ← lift (UScalar.cast .U64 self)
+  let i1 ← flags.PRESENT
+  let i2 ← lift (i &&& i1)
+  ok (i2 != 0#u64)
+
+/-- [paging_core::{paging_core::Entry32}::is_no_access]:
+    Source: 'arch-metal/src/paging_core.rs', lines 66:4-68:5
+    Visibility: public -/
+def Entry32.is_no_access (self : Entry32) : Result Bool := do
+  let i ← lift (UScalar.cast .U64 self)
+  let i1 ← flags.NO_ACCESS
+  let i2 ← lift (i &&& i1)
+  ok (i2 != 0#u64)
+
+/-- [paging_core::{paging_core::Entry32}::is_foreign]:
+    Source: 'arch-metal/src/paging_core.rs', lines 71:4-73:5
+    Visibility: public -/
+def Entry32.is_foreign (self : Entry32) : Result Bool := do
+  let i ← lift (UScalar.cast .U64 self)
+  let i1 ← flags.FOREIGN
+  let i2 ← lift (i &&& i1)
+  ok (i2 != 0#u64)
+
 /-- [paging_core::{paging_core::Entry32}::clear_hw_writable]:
-    Source: 'arch-metal/src/paging_core.rs', lines 60:4-62:5
+    Source: 'arch-metal/src/paging_core.rs', lines 76:4-78:5
     Visibility: public -/
 def Entry32.clear_hw_writable (self : Entry32) : Result Entry32 := do
   let i ← flags.READ_WRITE
@@ -209,8 +236,35 @@ def Entry32.clear_hw_writable (self : Entry32) : Result Entry32 := do
   let i3 ← lift (self &&& i2)
   ok i3
 
+/-- [paging_core::{paging_core::Entry32}::with_hw_writable]:
+    Source: 'arch-metal/src/paging_core.rs', lines 81:4-83:5
+    Visibility: public -/
+def Entry32.with_hw_writable (self : Entry32) : Result Entry32 := do
+  let i ← flags.READ_WRITE
+  let i1 ← lift (UScalar.cast .U32 i)
+  let i2 ← lift (self ||| i1)
+  ok i2
+
+/-- [paging_core::{paging_core::Entry32}::remap_writable]:
+    Source: 'arch-metal/src/paging_core.rs', lines 86:4-89:5
+    Visibility: public -/
+def Entry32.remap_writable
+  (self : Entry32) (new_phys : Std.U64) : Result Entry32 := do
+  let i ← lift (UScalar.cast .U64 self)
+  let i1 ← lift (~~~ ADDR_MASK_32)
+  let i2 ← lift (i &&& i1)
+  let i3 ← flags.FOREIGN
+  let i4 ← lift (~~~ i3)
+  let kept ← lift (i2 &&& i4)
+  let i5 ← new_phys <<< 12#i32
+  let i6 ← lift (kept ||| i5)
+  let i7 ← flags.READ_WRITE
+  let i8 ← lift (i6 ||| i7)
+  let i9 ← lift (UScalar.cast .U32 i8)
+  ok i9
+
 /-- [paging_core::{paging_core::Entry32}::owns_frame]:
-    Source: 'arch-metal/src/paging_core.rs', lines 65:4-69:5
+    Source: 'arch-metal/src/paging_core.rs', lines 92:4-96:5
     Visibility: public -/
 def Entry32.owns_frame (self : Entry32) : Result Bool := do
   let raw ← lift (UScalar.cast .U64 self)
@@ -230,14 +284,38 @@ def Entry32.owns_frame (self : Entry32) : Result Bool := do
     else ok false
 
 /-- [paging_core::{paging_core::Entry64}::page_num]:
-    Source: 'arch-metal/src/paging_core.rs', lines 74:4-76:5
+    Source: 'arch-metal/src/paging_core.rs', lines 101:4-103:5
     Visibility: public -/
 def Entry64.page_num (self : Entry64) : Result Std.U64 := do
   let i ← lift (self &&& ADDR_MASK_64)
   i >>> 12#i32
 
+/-- [paging_core::{paging_core::Entry64}::is_present]:
+    Source: 'arch-metal/src/paging_core.rs', lines 106:4-108:5
+    Visibility: public -/
+def Entry64.is_present (self : Entry64) : Result Bool := do
+  let i ← flags.PRESENT
+  let i1 ← lift (self &&& i)
+  ok (i1 != 0#u64)
+
+/-- [paging_core::{paging_core::Entry64}::is_no_access]:
+    Source: 'arch-metal/src/paging_core.rs', lines 111:4-113:5
+    Visibility: public -/
+def Entry64.is_no_access (self : Entry64) : Result Bool := do
+  let i ← flags.NO_ACCESS
+  let i1 ← lift (self &&& i)
+  ok (i1 != 0#u64)
+
+/-- [paging_core::{paging_core::Entry64}::is_foreign]:
+    Source: 'arch-metal/src/paging_core.rs', lines 116:4-118:5
+    Visibility: public -/
+def Entry64.is_foreign (self : Entry64) : Result Bool := do
+  let i ← flags.FOREIGN
+  let i1 ← lift (self &&& i)
+  ok (i1 != 0#u64)
+
 /-- [paging_core::{paging_core::Entry64}::clear_hw_writable]:
-    Source: 'arch-metal/src/paging_core.rs', lines 79:4-81:5
+    Source: 'arch-metal/src/paging_core.rs', lines 121:4-123:5
     Visibility: public -/
 def Entry64.clear_hw_writable (self : Entry64) : Result Entry64 := do
   let i ← flags.READ_WRITE
@@ -245,8 +323,32 @@ def Entry64.clear_hw_writable (self : Entry64) : Result Entry64 := do
   let i2 ← lift (self &&& i1)
   ok i2
 
+/-- [paging_core::{paging_core::Entry64}::with_hw_writable]:
+    Source: 'arch-metal/src/paging_core.rs', lines 126:4-128:5
+    Visibility: public -/
+def Entry64.with_hw_writable (self : Entry64) : Result Entry64 := do
+  let i ← flags.READ_WRITE
+  let i1 ← lift (self ||| i)
+  ok i1
+
+/-- [paging_core::{paging_core::Entry64}::remap_writable]:
+    Source: 'arch-metal/src/paging_core.rs', lines 131:4-134:5
+    Visibility: public -/
+def Entry64.remap_writable
+  (self : Entry64) (new_phys : Std.U64) : Result Entry64 := do
+  let i ← lift (~~~ ADDR_MASK_64)
+  let i1 ← lift (self &&& i)
+  let i2 ← flags.FOREIGN
+  let i3 ← lift (~~~ i2)
+  let kept ← lift (i1 &&& i3)
+  let i4 ← new_phys <<< 12#i32
+  let i5 ← lift (kept ||| i4)
+  let i6 ← flags.READ_WRITE
+  let i7 ← lift (i5 ||| i6)
+  ok i7
+
 /-- [paging_core::{paging_core::Entry64}::owns_frame]:
-    Source: 'arch-metal/src/paging_core.rs', lines 84:4-88:5
+    Source: 'arch-metal/src/paging_core.rs', lines 137:4-141:5
     Visibility: public -/
 def Entry64.owns_frame (self : Entry64) : Result Bool := do
   let i ← flags.PRESENT
@@ -265,7 +367,7 @@ def Entry64.owns_frame (self : Entry64) : Result Bool := do
     else ok false
 
 /-- [paging_core::encode_pae_pdpte]:
-    Source: 'arch-metal/src/paging_core.rs', lines 94:0-107:1
+    Source: 'arch-metal/src/paging_core.rs', lines 147:0-160:1
     Visibility: public -/
 def encode_pae_pdpte
   (raw : Std.U64) (physical_bits : Std.U32) : Result (Option Std.U64) := do
@@ -294,7 +396,7 @@ def encode_pae_pdpte
           ok (some i7)
 
 /-- [paging_core::parent_index_for_epp]:
-    Source: 'arch-metal/src/paging_core.rs', lines 112:0-114:1
+    Source: 'arch-metal/src/paging_core.rs', lines 165:0-167:1
     Visibility: public -/
 def parent_index_for_epp
   (idx : Std.Usize) (epp : Std.Usize) : Result Std.Usize := do
@@ -302,7 +404,7 @@ def parent_index_for_epp
   PAGE_TABLE_BASE_IDX + i
 
 /-- [paging_core::recursive_idx_for_mode]: loop body 0:
-    Source: 'arch-metal/src/paging_core.rs', lines 122:4-125:5
+    Source: 'arch-metal/src/paging_core.rs', lines 175:4-178:5
     Visibility: public -/
 @[rust_loop_body]
 def recursive_idx_for_mode_loop.body
@@ -318,7 +420,7 @@ def recursive_idx_for_mode_loop.body
   else ok (done idx)
 
 /-- [paging_core::recursive_idx_for_mode]: loop 0:
-    Source: 'arch-metal/src/paging_core.rs', lines 122:4-125:5
+    Source: 'arch-metal/src/paging_core.rs', lines 175:4-178:5
     Visibility: public -/
 @[rust_loop]
 def recursive_idx_for_mode_loop
@@ -330,7 +432,7 @@ def recursive_idx_for_mode_loop
     (idx, i)
 
 /-- [paging_core::recursive_idx_for_mode]:
-    Source: 'arch-metal/src/paging_core.rs', lines 119:0-127:1
+    Source: 'arch-metal/src/paging_core.rs', lines 172:0-180:1
     Visibility: public -/
 @[reducible]
 def recursive_idx_for_mode
@@ -338,7 +440,7 @@ def recursive_idx_for_mode
   recursive_idx_for_mode_loop levels epp PAGE_TABLE_BASE_IDX 1#usize
 
 /-- [paging_core::root_base_for_mode]:
-    Source: 'arch-metal/src/paging_core.rs', lines 131:0-133:1
+    Source: 'arch-metal/src/paging_core.rs', lines 184:0-186:1
     Visibility: public -/
 def root_base_for_mode
   (levels : Std.Usize) (epp : Std.Usize) : Result Std.Usize := do
@@ -347,13 +449,27 @@ def root_base_for_mode
   i1 * epp
 
 /-- Trait declaration: [paging_core::ShareOps]
-    Source: 'arch-metal/src/paging_core.rs', lines 136:0-138:1
+    Source: 'arch-metal/src/paging_core.rs', lines 189:0-191:1
     Visibility: public -/
 structure ShareOps (Self : Type _) where
   inc_shared_count : Self → Std.U64 → Result Self
 
+/-- Trait declaration: [paging_core::ReleaseOps]
+    Source: 'arch-metal/src/paging_core.rs', lines 194:0-196:1
+    Visibility: public -/
+structure ReleaseOps (Self : Type _) where
+  release_page : Self → Std.U64 → Result Self
+
+/-- Trait declaration: [paging_core::CowLeafOps]
+    Source: 'arch-metal/src/paging_core.rs', lines 199:0-203:1
+    Visibility: public -/
+structure CowLeafOps (Self : Type _) where
+  get_ref_count : Self → Std.U64 → Result Std.U8
+  copy_to_fresh_page : Self → Std.U64 → Result (Std.U64 × Self)
+  release_page : Self → Std.U64 → Result Self
+
 /-- [paging_core::share_and_copy_e32]: loop body 0:
-    Source: 'arch-metal/src/paging_core.rs', lines 145:4-154:5
+    Source: 'arch-metal/src/paging_core.rs', lines 210:4-219:5
     Visibility: public -/
 @[rust_loop_body]
 def share_and_copy_e32_loop.body
@@ -382,7 +498,7 @@ def share_and_copy_e32_loop.body
   else ok (done (src, dst, hw))
 
 /-- [paging_core::share_and_copy_e32]: loop 0:
-    Source: 'arch-metal/src/paging_core.rs', lines 145:4-154:5
+    Source: 'arch-metal/src/paging_core.rs', lines 210:4-219:5
     Visibility: public -/
 @[rust_loop]
 def share_and_copy_e32_loop
@@ -396,7 +512,7 @@ def share_and_copy_e32_loop
     (src, dst, hw, i)
 
 /-- [paging_core::share_and_copy_e32]:
-    Source: 'arch-metal/src/paging_core.rs', lines 142:0-155:1
+    Source: 'arch-metal/src/paging_core.rs', lines 207:0-220:1
     Visibility: public -/
 def share_and_copy_e32
   {H : Type _} (ShareOpsInst : ShareOps H) (src : Slice Entry32)
@@ -411,7 +527,7 @@ def share_and_copy_e32
   share_and_copy_e32_loop ShareOpsInst src dst hw len 0#usize
 
 /-- [paging_core::share_and_copy_e64]: loop body 0:
-    Source: 'arch-metal/src/paging_core.rs', lines 162:4-171:5
+    Source: 'arch-metal/src/paging_core.rs', lines 227:4-236:5
     Visibility: public -/
 @[rust_loop_body]
 def share_and_copy_e64_loop.body
@@ -440,7 +556,7 @@ def share_and_copy_e64_loop.body
   else ok (done (src, dst, hw))
 
 /-- [paging_core::share_and_copy_e64]: loop 0:
-    Source: 'arch-metal/src/paging_core.rs', lines 162:4-171:5
+    Source: 'arch-metal/src/paging_core.rs', lines 227:4-236:5
     Visibility: public -/
 @[rust_loop]
 def share_and_copy_e64_loop
@@ -454,7 +570,7 @@ def share_and_copy_e64_loop
     (src, dst, hw, i)
 
 /-- [paging_core::share_and_copy_e64]:
-    Source: 'arch-metal/src/paging_core.rs', lines 159:0-172:1
+    Source: 'arch-metal/src/paging_core.rs', lines 224:0-237:1
     Visibility: public -/
 def share_and_copy_e64
   {H : Type _} (ShareOpsInst : ShareOps H) (src : Slice Entry64)
@@ -467,5 +583,217 @@ def share_and_copy_e64
               then ok (Slice.len src)
               else ok (Slice.len dst)
   share_and_copy_e64_loop ShareOpsInst src dst hw len 0#usize
+
+/-- [paging_core::cow_leaf_e32]:
+    Source: 'arch-metal/src/paging_core.rs', lines 243:0-255:1
+    Visibility: public -/
+def cow_leaf_e32
+  {H : Type _} (CowLeafOpsInst : CowLeafOps H) (slot : Entry32) (hw : H) :
+  Result (Entry32 × H)
+  := do
+  let old_phys ← Entry32.page_num slot
+  let i ← CowLeafOpsInst.get_ref_count hw old_phys
+  if i = 1#u8
+  then
+    let b ← Entry32.is_foreign slot
+    if b
+    then
+      let (new_phys, hw1) ← CowLeafOpsInst.copy_to_fresh_page hw old_phys
+      let slot1 ← Entry32.remap_writable slot new_phys
+      let b1 ← Entry32.owns_frame slot
+      if b1
+      then let hw2 ← CowLeafOpsInst.release_page hw1 old_phys
+           ok (slot1, hw2)
+      else ok (slot1, hw1)
+    else let slot1 ← Entry32.with_hw_writable slot
+         ok (slot1, hw)
+  else
+    let (new_phys, hw1) ← CowLeafOpsInst.copy_to_fresh_page hw old_phys
+    let slot1 ← Entry32.remap_writable slot new_phys
+    let b ← Entry32.owns_frame slot
+    if b
+    then let hw2 ← CowLeafOpsInst.release_page hw1 old_phys
+         ok (slot1, hw2)
+    else ok (slot1, hw1)
+
+/-- [paging_core::cow_leaf_e64]:
+    Source: 'arch-metal/src/paging_core.rs', lines 261:0-273:1
+    Visibility: public -/
+def cow_leaf_e64
+  {H : Type _} (CowLeafOpsInst : CowLeafOps H) (slot : Entry64) (hw : H) :
+  Result (Entry64 × H)
+  := do
+  let old_phys ← Entry64.page_num slot
+  let i ← CowLeafOpsInst.get_ref_count hw old_phys
+  if i = 1#u8
+  then
+    let b ← Entry64.is_foreign slot
+    if b
+    then
+      let (new_phys, hw1) ← CowLeafOpsInst.copy_to_fresh_page hw old_phys
+      let slot1 ← Entry64.remap_writable slot new_phys
+      let b1 ← Entry64.owns_frame slot
+      if b1
+      then let hw2 ← CowLeafOpsInst.release_page hw1 old_phys
+           ok (slot1, hw2)
+      else ok (slot1, hw1)
+    else let slot1 ← Entry64.with_hw_writable slot
+         ok (slot1, hw)
+  else
+    let (new_phys, hw1) ← CowLeafOpsInst.copy_to_fresh_page hw old_phys
+    let slot1 ← Entry64.remap_writable slot new_phys
+    let b ← Entry64.owns_frame slot
+    if b
+    then let hw2 ← CowLeafOpsInst.release_page hw1 old_phys
+         ok (slot1, hw2)
+    else ok (slot1, hw1)
+
+/-- [paging_core::free_leaf_table_e32]: loop body 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 279:4-288:5
+    Visibility: public -/
+@[rust_loop_body]
+def free_leaf_table_e32_loop.body
+  {H : Type _} (ReleaseOpsInst : ReleaseOps H) (table : Slice Entry32) 
+  (hw : H) (j : Std.Usize) :
+  Result (ControlFlow ((Slice Entry32) × H × Std.Usize) ((Slice Entry32) ×
+    H))
+  := do
+  let i := Slice.len table
+  if j < i
+  then
+    let e ← Slice.index_usize table j
+    let b ← Entry32.is_present e
+    let (table1, hw1) ←
+      if b
+      then
+        do
+        let s ← Slice.update table j 0#u32
+        let b1 ← Entry32.owns_frame e
+        let t ←
+          if b1
+          then
+            do
+            let i1 ← Entry32.page_num e
+            ReleaseOpsInst.release_page hw i1
+          else ok hw
+        ok (s, t)
+      else
+        do
+        let b1 ← Entry32.is_no_access e
+        if b1
+        then
+          let s ← Slice.update table j 0#u32
+          let b2 ← Entry32.owns_frame e
+          let t ←
+            if b2
+            then
+              do
+              let i1 ← Entry32.page_num e
+              ReleaseOpsInst.release_page hw i1
+            else ok hw
+          ok (s, t)
+        else ok (table, hw)
+    let j1 ← j + 1#usize
+    ok (cont (table1, hw1, j1))
+  else ok (done (table, hw))
+
+/-- [paging_core::free_leaf_table_e32]: loop 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 279:4-288:5
+    Visibility: public -/
+@[rust_loop]
+def free_leaf_table_e32_loop
+  {H : Type _} (ReleaseOpsInst : ReleaseOps H) (table : Slice Entry32) 
+  (hw : H) (j : Std.Usize) :
+  Result ((Slice Entry32) × H)
+  := do
+  loop
+    (fun (table1, hw1, j1) => free_leaf_table_e32_loop.body ReleaseOpsInst
+      table1 hw1 j1)
+    (table, hw, j)
+
+/-- [paging_core::free_leaf_table_e32]:
+    Source: 'arch-metal/src/paging_core.rs', lines 277:0-289:1
+    Visibility: public -/
+@[reducible]
+def free_leaf_table_e32
+  {H : Type _} (ReleaseOpsInst : ReleaseOps H) (table : Slice Entry32) 
+  (hw : H) :
+  Result ((Slice Entry32) × H)
+  := do
+  free_leaf_table_e32_loop ReleaseOpsInst table hw 0#usize
+
+/-- [paging_core::free_leaf_table_e64]: loop body 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 295:4-304:5
+    Visibility: public -/
+@[rust_loop_body]
+def free_leaf_table_e64_loop.body
+  {H : Type _} (ReleaseOpsInst : ReleaseOps H) (table : Slice Entry64) 
+  (hw : H) (j : Std.Usize) :
+  Result (ControlFlow ((Slice Entry64) × H × Std.Usize) ((Slice Entry64) ×
+    H))
+  := do
+  let i := Slice.len table
+  if j < i
+  then
+    let e ← Slice.index_usize table j
+    let b ← Entry64.is_present e
+    let (table1, hw1) ←
+      if b
+      then
+        do
+        let s ← Slice.update table j 0#u64
+        let b1 ← Entry64.owns_frame e
+        let t ←
+          if b1
+          then
+            do
+            let i1 ← Entry64.page_num e
+            ReleaseOpsInst.release_page hw i1
+          else ok hw
+        ok (s, t)
+      else
+        do
+        let b1 ← Entry64.is_no_access e
+        if b1
+        then
+          let s ← Slice.update table j 0#u64
+          let b2 ← Entry64.owns_frame e
+          let t ←
+            if b2
+            then
+              do
+              let i1 ← Entry64.page_num e
+              ReleaseOpsInst.release_page hw i1
+            else ok hw
+          ok (s, t)
+        else ok (table, hw)
+    let j1 ← j + 1#usize
+    ok (cont (table1, hw1, j1))
+  else ok (done (table, hw))
+
+/-- [paging_core::free_leaf_table_e64]: loop 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 295:4-304:5
+    Visibility: public -/
+@[rust_loop]
+def free_leaf_table_e64_loop
+  {H : Type _} (ReleaseOpsInst : ReleaseOps H) (table : Slice Entry64) 
+  (hw : H) (j : Std.Usize) :
+  Result ((Slice Entry64) × H)
+  := do
+  loop
+    (fun (table1, hw1, j1) => free_leaf_table_e64_loop.body ReleaseOpsInst
+      table1 hw1 j1)
+    (table, hw, j)
+
+/-- [paging_core::free_leaf_table_e64]:
+    Source: 'arch-metal/src/paging_core.rs', lines 293:0-305:1
+    Visibility: public -/
+@[reducible]
+def free_leaf_table_e64
+  {H : Type _} (ReleaseOpsInst : ReleaseOps H) (table : Slice Entry64) 
+  (hw : H) :
+  Result ((Slice Entry64) × H)
+  := do
+  free_leaf_table_e64_loop ReleaseOpsInst table hw 0#usize
 
 end paging_core

@@ -1,5 +1,6 @@
 //! Pure, safe x86 paging core: PTE encoding/ownership, PAE PDPTE sanitization,
-//! recursive page-table layout arithmetic, and COW `share_and_copy`.
+//! recursive page-table layout arithmetic, COW `share_and_copy`, leaf COW,
+//! mapping replacement, and leaf-table teardown.
 //!
 //! Zero `unsafe`, zero raw pointers, zero proof annotations.
 //! Compiled directly by Bazel into `arch-metal` & `arch-vm`, and translated
@@ -57,8 +58,34 @@ impl Entry32 {
     }
 
     #[inline]
+    pub fn is_present(self) -> bool {
+        ((self.0 as u64) & flags::PRESENT) != 0
+    }
+
+    #[inline]
+    pub fn is_no_access(self) -> bool {
+        ((self.0 as u64) & flags::NO_ACCESS) != 0
+    }
+
+    #[inline]
+    pub fn is_foreign(self) -> bool {
+        ((self.0 as u64) & flags::FOREIGN) != 0
+    }
+
+    #[inline]
     pub fn clear_hw_writable(self) -> Entry32 {
         Entry32(self.0 & !(flags::READ_WRITE as u32))
+    }
+
+    #[inline]
+    pub fn with_hw_writable(self) -> Entry32 {
+        Entry32(self.0 | (flags::READ_WRITE as u32))
+    }
+
+    #[inline]
+    pub fn remap_writable(self, new_phys: u64) -> Entry32 {
+        let kept = (self.0 as u64) & !ADDR_MASK_32 & !flags::FOREIGN;
+        Entry32(((kept | (new_phys << 12)) | flags::READ_WRITE) as u32)
     }
 
     #[inline]
@@ -76,8 +103,34 @@ impl Entry64 {
     }
 
     #[inline]
+    pub fn is_present(self) -> bool {
+        (self.0 & flags::PRESENT) != 0
+    }
+
+    #[inline]
+    pub fn is_no_access(self) -> bool {
+        (self.0 & flags::NO_ACCESS) != 0
+    }
+
+    #[inline]
+    pub fn is_foreign(self) -> bool {
+        (self.0 & flags::FOREIGN) != 0
+    }
+
+    #[inline]
     pub fn clear_hw_writable(self) -> Entry64 {
         Entry64(self.0 & !flags::READ_WRITE)
+    }
+
+    #[inline]
+    pub fn with_hw_writable(self) -> Entry64 {
+        Entry64(self.0 | flags::READ_WRITE)
+    }
+
+    #[inline]
+    pub fn remap_writable(self, new_phys: u64) -> Entry64 {
+        let kept = self.0 & !ADDR_MASK_64 & !flags::FOREIGN;
+        Entry64((kept | (new_phys << 12)) | flags::READ_WRITE)
     }
 
     #[inline]
@@ -137,6 +190,18 @@ pub trait ShareOps {
     fn inc_shared_count(&mut self, page: u64);
 }
 
+/// Hardware/memory callbacks for releasing displaced physical frames.
+pub trait ReleaseOps {
+    fn release_page(&mut self, page: u64);
+}
+
+/// Hardware/memory callbacks for leaf copy-on-write fault resolution.
+pub trait CowLeafOps {
+    fn get_ref_count(&self, page: u64) -> u8;
+    fn copy_to_fresh_page(&mut self, old_phys: u64) -> u64;
+    fn release_page(&mut self, page: u64);
+}
+
 /// COW-share a 32-bit page table slice: mark each owned entry hardware R/O
 /// in `src`, increment its refcount, and write the R/O copy to `dst`.
 pub fn share_and_copy_e32<H: ShareOps>(src: &mut [Entry32], dst: &mut [Entry32], hw: &mut H) {
@@ -168,5 +233,73 @@ pub fn share_and_copy_e64<H: ShareOps>(src: &mut [Entry64], dst: &mut [Entry64],
         }
         dst[i] = e;
         i += 1;
+    }
+}
+
+/// COW a single leaf 32-bit PTE:
+/// - Sole owner (`ref_count == 1` and not `FOREIGN`): promote in place.
+/// - Shared or `FOREIGN`: copy contents to a fresh frame, remap writable,
+///   and release the displaced frame if it was owned.
+pub fn cow_leaf_e32<H: CowLeafOps>(slot: &mut Entry32, hw: &mut H) {
+    let old = *slot;
+    let old_phys = old.page_num();
+    if hw.get_ref_count(old_phys) == 1 && !old.is_foreign() {
+        *slot = old.with_hw_writable();
+        return;
+    }
+    let new_phys = hw.copy_to_fresh_page(old_phys);
+    *slot = old.remap_writable(new_phys);
+    if old.owns_frame() {
+        hw.release_page(old_phys);
+    }
+}
+
+/// COW a single leaf 64-bit PTE:
+/// - Sole owner (`ref_count == 1` and not `FOREIGN`): promote in place.
+/// - Shared or `FOREIGN`: copy contents to a fresh frame, remap writable,
+///   and release the displaced frame if it was owned.
+pub fn cow_leaf_e64<H: CowLeafOps>(slot: &mut Entry64, hw: &mut H) {
+    let old = *slot;
+    let old_phys = old.page_num();
+    if hw.get_ref_count(old_phys) == 1 && !old.is_foreign() {
+        *slot = old.with_hw_writable();
+        return;
+    }
+    let new_phys = hw.copy_to_fresh_page(old_phys);
+    *slot = old.remap_writable(new_phys);
+    if old.owns_frame() {
+        hw.release_page(old_phys);
+    }
+}
+
+/// Drain every present or `NO_ACCESS` entry in a sole-owned leaf 32-bit PT,
+/// clearing each slot and releasing owned frames (never releasing `FOREIGN`).
+pub fn free_leaf_table_e32<H: ReleaseOps>(table: &mut [Entry32], hw: &mut H) {
+    let mut j = 0;
+    while j < table.len() {
+        let e = table[j];
+        if e.is_present() || e.is_no_access() {
+            table[j] = Entry32(0);
+            if e.owns_frame() {
+                hw.release_page(e.page_num());
+            }
+        }
+        j += 1;
+    }
+}
+
+/// Drain every present or `NO_ACCESS` entry in a sole-owned leaf 64-bit PT,
+/// clearing each slot and releasing owned frames (never releasing `FOREIGN`).
+pub fn free_leaf_table_e64<H: ReleaseOps>(table: &mut [Entry64], hw: &mut H) {
+    let mut j = 0;
+    while j < table.len() {
+        let e = table[j];
+        if e.is_present() || e.is_no_access() {
+            table[j] = Entry64(0);
+            if e.owns_frame() {
+                hw.release_page(e.page_num());
+            }
+        }
+        j += 1;
     }
 }

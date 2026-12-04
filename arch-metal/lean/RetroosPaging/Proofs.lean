@@ -379,4 +379,391 @@ theorem share_and_copy_e64_spec
             fun k hk hlt => by scalar_tac,
             fun f => by simp [ownedCountPrefix]⟩
 
+-- ============================================================================
+-- 5. Entry64 Predicates, `with_hw_writable`, and `remap_writable` (`bv_decide`)
+-- ============================================================================
+
+@[step]
+theorem entry64_is_present_spec (e : Entry64) :
+    Entry64.is_present e ⦃ b => b = ((e.bv &&& 0x1#64) != 0#64) ⦄ := by
+  unfold Entry64.is_present
+  step*
+  by_cases heq : i1 = 0#u64
+  · have hbv : e.bv &&& 1#64 = 0#64 := by
+      simpa [i1_post1, i_post] using (u64_eq_zero_iff_bv i1).mp heq
+    simp [heq, hbv]
+  · have hbv : e.bv &&& 1#64 ≠ 0#64 := by
+      intro hc; apply heq; rw [u64_eq_zero_iff_bv]; simpa [i1_post1, i_post] using hc
+    rw [bne_iff_ne.mpr heq, bne_iff_ne.mpr hbv]
+
+@[step]
+theorem entry64_is_no_access_spec (e : Entry64) :
+    Entry64.is_no_access e ⦃ b => b = ((e.bv &&& 0x400#64) != 0#64) ⦄ := by
+  unfold Entry64.is_no_access
+  step*
+  by_cases heq : i1 = 0#u64
+  · have hbv : e.bv &&& 0x400#64 = 0#64 := by
+      simpa [i1_post1, i_post] using (u64_eq_zero_iff_bv i1).mp heq
+    simp [heq, hbv]
+  · have hbv : e.bv &&& 0x400#64 ≠ 0#64 := by
+      intro hc; apply heq; rw [u64_eq_zero_iff_bv]; simpa [i1_post1, i_post] using hc
+    rw [bne_iff_ne.mpr heq, bne_iff_ne.mpr hbv]
+
+@[step]
+theorem entry64_is_foreign_spec (e : Entry64) :
+    Entry64.is_foreign e ⦃ b => b = ((e.bv &&& 0x800#64) != 0#64) ⦄ := by
+  unfold Entry64.is_foreign
+  step*
+  by_cases heq : i1 = 0#u64
+  · have hbv : e.bv &&& 0x800#64 = 0#64 := by
+      simpa [i1_post1, i_post] using (u64_eq_zero_iff_bv i1).mp heq
+    simp [heq, hbv]
+  · have hbv : e.bv &&& 0x800#64 ≠ 0#64 := by
+      intro hc; apply heq; rw [u64_eq_zero_iff_bv]; simpa [i1_post1, i_post] using hc
+    rw [bne_iff_ne.mpr heq, bne_iff_ne.mpr hbv]
+
+@[step]
+theorem entry64_with_hw_writable_spec (e : Entry64) :
+    Entry64.with_hw_writable e ⦃ e' =>
+      -- Bit 1 (READ_WRITE) is set:
+      (e'.bv &&& 0x2#64) = 0x2#64 ∧
+      -- Physical frame number (bits 12..51) is preserved:
+      ((e'.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) = ((e.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) ∧
+      -- Every other hardware & software flag (PRESENT, USER, SOFT_RO, NO_ACCESS, FOREIGN, NX) is preserved:
+      (e'.bv &&& 0x8000_0000_0000_0E05#64) = (e.bv &&& 0x8000_0000_0000_0E05#64) ⦄ := by
+  unfold Entry64.with_hw_writable
+  step*
+  simp only [*]
+  bv_decide
+
+@[step]
+theorem entry64_remap_writable_spec (e : Entry64) (new_phys : Std.U64)
+    (hphys : new_phys.bv < 0x100_0000_0000#64) :
+    Entry64.remap_writable e new_phys ⦃ e' =>
+      -- Points to `new_phys`:
+      ((e'.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) = new_phys.bv ∧
+      -- Hardware writable bit is set:
+      (e'.bv &&& 0x2#64) = 0x2#64 ∧
+      -- FOREIGN bit is cleared (new private frame is now owned!):
+      (e'.bv &&& 0x800#64) = 0#64 ∧
+      -- PRESENT, USER, SOFT_RO, NO_ACCESS, and NX are preserved:
+      (e'.bv &&& 0x8000_0000_0000_0605#64) = (e.bv &&& 0x8000_0000_0000_0605#64) ⦄ := by
+  unfold Entry64.remap_writable ADDR_MASK_64
+  step*
+  have hi : i.bv = ~~~ 0x000F_FFFF_FFFF_F000#64 := by rw [i_post]; rfl
+  have hi3 : i3.bv = ~~~ 0x800#64 := by rw [i3_post]; simp [UScalar.bv_not, i2_post]
+  simp only [i7_post1, i5_post1, i6_post, kept_post1, i4_post1, i1_post1, hi, hi3]
+  clear * - hphys
+  bv_decide
+
+-- ============================================================================
+-- 6. Leaf Copy-on-Write (`cow_leaf_e64`) Proof
+--    Proves BOTH paths of `paging2.rs::cow_entry` for leaf PTEs:
+--      - Sole owner (`ref == 1 ∧ ¬foreign`): promotes in place (0 allocs, 0 releases)
+--      - Shared or foreign: copies to fresh frame, remaps writable (clearing FOREIGN),
+--        and releases `old_phys` iff `entry64Owns slot`!
+-- ============================================================================
+
+theorem cow_leaf_e64_spec
+    {H : Type _} (ops : CowLeafOps H)
+    (refOf : H → BitVec 64 → Nat)
+    (allocsOf : H → Nat)
+    (releasesOf : H → BitVec 64 → Nat)
+    (hGetRef : ∀ (hw : H) (p : Std.U64),
+      ops.get_ref_count hw p ⦃ r => r.val = refOf hw p.bv ⦄)
+    (hCopy : ∀ (hw : H) (old_phys : Std.U64),
+      ops.copy_to_fresh_page hw old_phys ⦃ (new_phys, hw') =>
+        new_phys.bv < 0x100_0000_0000#64 ∧
+        allocsOf hw' = allocsOf hw + 1 ∧
+        (∀ f, releasesOf hw' f = releasesOf hw f) ⦄)
+    (hRel : ∀ (hw : H) (p : Std.U64),
+      ops.release_page hw p ⦃ hw' =>
+        allocsOf hw' = allocsOf hw ∧
+        (∀ f, releasesOf hw' f = releasesOf hw f + (if f = p.bv then 1 else 0)) ⦄)
+    (slot : Entry64) (hw : H) :
+    cow_leaf_e64 ops slot hw ⦃ (slot', hw') =>
+      let old_phys := (slot.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12
+      -- Result is always hardware-writable, preserving PRESENT, USER, SOFT_RO, NO_ACCESS, NX:
+      (slot'.bv &&& 0x2#64) = 0x2#64 ∧
+      (slot'.bv &&& 0x8000_0000_0000_0605#64) = (slot.bv &&& 0x8000_0000_0000_0605#64) ∧
+      -- Case 1: Sole owner and not FOREIGN -> in-place promotion (0 allocs, 0 releases):
+      (refOf hw old_phys = 1 ∧ (slot.bv &&& 0x800#64) = 0#64 →
+        ((slot'.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) = old_phys ∧
+        allocsOf hw' = allocsOf hw ∧
+        (∀ f, releasesOf hw' f = releasesOf hw f)) ∧
+      -- Case 2: Shared or FOREIGN -> 1 fresh copy, FOREIGN cleared, old_phys released iff owned:
+      (¬(refOf hw old_phys = 1 ∧ (slot.bv &&& 0x800#64) = 0#64) →
+        (slot'.bv &&& 0x800#64) = 0#64 ∧
+        allocsOf hw' = allocsOf hw + 1 ∧
+        (∀ f, releasesOf hw' f = releasesOf hw f +
+          (if entry64Owns slot && (f == old_phys) then 1 else 0))) ⦄ := by
+  unfold cow_leaf_e64
+  step as ⟨old_phys, hold_phys⟩
+  step as ⟨r, hr⟩
+  by_cases hr1 : r = 1#u8
+  · simp only [hr1, ↓reduceIte]
+    step as ⟨bfor, hbfor⟩
+    by_cases hfort : bfor = true
+    · simp only [hfort, ↓reduceIte]
+      have hfor : (slot.bv &&& 0x800#64) ≠ 0#64 := by
+        have : ((slot.bv &&& 0x800#64) != 0#64) = true := by rw [← hbfor, hfort]
+        simpa [bne_iff_ne] using this
+      step as ⟨new_phys, hw1, hphys, halloc1, hrel1⟩
+      step as ⟨slot1, hs1_phys, hs1_rw, hs1_nf, hs1_pres⟩
+      step as ⟨bowns, hbowns⟩
+      by_cases hownst : bowns = true
+      · rw [ite_eq_left_iff.mpr (fun h => absurd hownst h)]
+        step as ⟨hw2, halloc2, hrel2⟩
+        refine ⟨hs1_rw, hs1_pres, fun _ hz => absurd hz hfor, fun _ => ?_⟩
+        refine ⟨hs1_nf, by omega, fun f => ?_⟩
+        have hb1 : entry64Owns slot = true := by rw [← hbowns, hownst]
+        rw [hrel2, hrel1, hb1, hold_phys]
+        simp only [Bool.true_and, beq_iff_eq]
+      · rw [ite_eq_right_iff.mpr (fun h => absurd h hownst)]
+        simp only [WP.spec_ok]
+        refine ⟨hs1_rw, hs1_pres, fun _ hz => absurd hz hfor, fun _ => ?_⟩
+        refine ⟨hs1_nf, halloc1, fun f => ?_⟩
+        have hb1 : entry64Owns slot = false := by
+          cases h : bowns
+          · rw [← hbowns, h]
+          · exact absurd h hownst
+        rw [hrel1, hb1]; simp
+    · rw [ite_eq_right_iff.mpr (fun h => absurd h hfort)]
+      have hnotfor : (slot.bv &&& 0x800#64) = 0#64 := by
+        have : ((slot.bv &&& 0x800#64) != 0#64) = false := by
+          cases h : bfor
+          · rw [← hbfor, h]
+          · exact absurd h hfort
+        simpa [bne_iff_ne] using this
+      have href1 : refOf hw ((slot.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) = 1 := by
+        rw [← hold_phys, ← hr, hr1]; rfl
+      step as ⟨slot1, hs1_rw, hs1_phys, hs1_flags⟩
+      have hpres : (slot1.bv &&& 0x8000_0000_0000_0605#64) = (slot.bv &&& 0x8000_0000_0000_0605#64) := by
+        generalize U64.bv slot1 = a at hs1_flags ⊢
+        generalize U64.bv slot = c at hs1_flags ⊢
+        clear * - hs1_flags; bv_decide
+      exact ⟨hs1_rw, hpres, fun _ _ => ⟨hs1_phys, fun _ => trivial⟩,
+             fun hneg => absurd ⟨href1, hnotfor⟩ hneg⟩
+  · rw [ite_eq_right_iff.mpr (fun h => absurd h hr1)]
+    have hne1 : refOf hw ((slot.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) ≠ 1 := by
+      rw [← hold_phys, ← hr]; scalar_tac
+    step as ⟨new_phys, hw1, hphys, halloc1, hrel1⟩
+    step as ⟨slot1, hs1_phys, hs1_rw, hs1_nf, hs1_pres⟩
+    step as ⟨bowns, hbowns⟩
+    by_cases hownst : bowns = true
+    · rw [ite_eq_left_iff.mpr (fun h => absurd hownst h)]
+      step as ⟨hw2, halloc2, hrel2⟩
+      refine ⟨hs1_rw, hs1_pres, fun h1 _ => absurd h1 hne1, fun _ => ?_⟩
+      refine ⟨hs1_nf, by omega, fun f => ?_⟩
+      have hb : entry64Owns slot = true := by rw [← hbowns, hownst]
+      rw [hrel2, hrel1, hb, hold_phys]
+      simp only [Bool.true_and, beq_iff_eq]
+    · rw [ite_eq_right_iff.mpr (fun h => absurd h hownst)]
+      simp only [WP.spec_ok]
+      refine ⟨hs1_rw, hs1_pres, fun h1 _ => absurd h1 hne1, fun _ => ?_⟩
+      refine ⟨hs1_nf, halloc1, fun f => ?_⟩
+      have hb : entry64Owns slot = false := by
+        cases h : bowns
+        · rw [← hbowns, h]
+        · exact absurd h hownst
+      rw [hrel1, hb]; simp
+
+-- ============================================================================
+-- 7. Unbounded Leaf-Table Teardown (`free_leaf_table_e64`) Proof
+--    Proves for ANY slice length `table.length`:
+--      - Every present or NO_ACCESS slot is zeroed (`0#u64`)
+--      - Exact release conservation: `releasesOf[f]` increases by the exact
+--        `ownedCountPrefix table.val table.length f` (FOREIGN frames are NEVER released!)
+-- ============================================================================
+
+theorem free_leaf_table_e64_spec
+    {H : Type _} (ops : ReleaseOps H)
+    (releasesOf : H → BitVec 64 → Nat)
+    (hRel : ∀ (hw : H) (p : Std.U64),
+      ops.release_page hw p ⦃ hw' =>
+        ∀ f, releasesOf hw' f = releasesOf hw f + (if f = p.bv then 1 else 0) ⦄)
+    (table : Slice Entry64) (hw : H) :
+    free_leaf_table_e64 ops table hw ⦃ (table', hw') =>
+      table'.length = table.length ∧
+      -- Every present or NO_ACCESS slot is now cleared to 0:
+      (∀ k, k < table.length →
+        ((table.val[k]!.bv &&& 0x1#64) ≠ 0#64 ∨ (table.val[k]!.bv &&& 0x400#64) ≠ 0#64) →
+        table'.val[k]! = 0#u64) ∧
+      -- Exact release conservation across the entire table (FOREIGN frames never released):
+      (∀ f, releasesOf hw' f = releasesOf hw f + ownedCountPrefix table.val table.length f) ⦄ := by
+  unfold free_leaf_table_e64 free_leaf_table_e64_loop
+  apply loop.spec_decr_nat
+    (measure := fun ((_, _, j) : Slice Entry64 × H × Std.Usize) => table.length - j.val)
+    (inv := fun ((t, h, j) : Slice Entry64 × H × Std.Usize) =>
+      j.val ≤ table.length ∧
+      t.length = table.length ∧
+      (∀ k, k < table.length → j.val ≤ k → t.val[k]! = table.val[k]!) ∧
+      (∀ k, k < table.length → k < j.val →
+        ((table.val[k]!.bv &&& 0x1#64) ≠ 0#64 ∨ (table.val[k]!.bv &&& 0x400#64) ≠ 0#64) →
+        t.val[k]! = 0#u64) ∧
+      (∀ f, releasesOf h f = releasesOf hw f + ownedCountPrefix table.val j.val f))
+  · intro ⟨t_cur, hw_cur, j⟩ ⟨hjle, htlen, hrem, hdone, hrel⟩
+    unfold free_leaf_table_e64_loop.body
+    dsimp only
+    by_cases hjlt : j < t_cur.len
+    · simp only [hjlt, ↓reduceIte]
+      have hj_lt : j.val < table.length := by
+        have : j.val < t_cur.len.val := hjlt
+        have : t_cur.len.val = t_cur.length := by scalar_tac
+        omega
+      have ht_lt : j.val < t_cur.val.length := by change j.val < t_cur.length; omega
+      step as ⟨e, he⟩
+      have he_orig : e = table.val[j.val]! := by
+        have h1 := hrem j.val hj_lt (by omega)
+        rw [List.getElem!_eq_getElem?_getD, List.getElem?_eq_getElem ht_lt, Option.getD_some] at h1
+        rw [he]; exact h1
+      step as ⟨b, hb⟩
+      by_cases hbt : b = true
+      · simp only [hbt, ↓reduceIte]
+        step as ⟨s, hs⟩
+        have hset : s.val = t_cur.val.set j.val 0#u64 := by
+          generalize (0#u64 : Entry64) = z at hs ⊢; simp [hs, Slice.set, Slice.setAtNat]
+        step as ⟨b1, hb1⟩
+        by_cases hb1t : b1 = true
+        · rw [ite_eq_left_iff.mpr (fun h => absurd hb1t h)]
+          step as ⟨i1, hi1⟩
+          step as ⟨hw_next, hhw_next⟩
+          step as ⟨j1, hj1⟩
+          have howns_orig : entry64Owns table.val[j.val]! = true := by rw [← he_orig, ← hb1, hb1t]
+          have hp_orig : i1.bv = (table.val[j.val]!.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12 := by
+            rw [hi1, he_orig]
+          refine ⟨by omega, by simpa [hs], ?_, ?_, ?_, by omega⟩
+          · intro k hk hge
+            have hne : k ≠ j.val := by omega
+            rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne hne.symm, ← List.getElem!_eq_getElem?_getD]
+            exact hrem k hk (by omega)
+          · intro k hk hlt hact
+            by_cases hkj : k = j.val
+            · subst hkj
+              rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_self ht_lt, Option.getD_some]
+            · rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hkj), ← List.getElem!_eq_getElem?_getD]
+              exact hdone k hk (by omega) hact
+          · intro f
+            rw [hj1, ownedCountPrefix, ite_eq_left_iff.mpr (fun h => absurd hj_lt h), hhw_next, hrel f, howns_orig, hp_orig]
+            simp only [Bool.true_and, beq_iff_eq]
+            by_cases hfeq : f = (table.val[j.val]!.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12
+            · subst hfeq; simp; omega
+            · have hsym : ¬(((table.val[j.val]!.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) = f) := Ne.symm hfeq
+              rw [ite_eq_right_iff.mpr (fun h => absurd h hfeq), ite_eq_right_iff.mpr (fun h => absurd h hsym)]; omega
+        · rw [ite_eq_right_iff.mpr (fun h => absurd h hb1t)]
+          step as ⟨j1, hj1⟩
+          have howns_orig : entry64Owns table.val[j.val]! = false := by
+            cases h : b1
+            · rw [← he_orig, ← hb1, h]
+            · exact absurd h hb1t
+          refine ⟨by omega, by simpa [hs], ?_, ?_, ?_, by omega⟩
+          · intro k hk hge
+            have hne : k ≠ j.val := by omega
+            rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne hne.symm, ← List.getElem!_eq_getElem?_getD]
+            exact hrem k hk (by omega)
+          · intro k hk hlt hact
+            by_cases hkj : k = j.val
+            · subst hkj
+              rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_self ht_lt, Option.getD_some]
+            · rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hkj), ← List.getElem!_eq_getElem?_getD]
+              exact hdone k hk (by omega) hact
+          · intro f
+            rw [hj1, ownedCountPrefix, ite_eq_left_iff.mpr (fun h => absurd hj_lt h), howns_orig, hrel f]
+            simp
+      · rw [ite_eq_right_iff.mpr (fun h => absurd h hbt)]
+        step as ⟨b1, hb1⟩
+        by_cases hb1t : b1 = true
+        · rw [ite_eq_left_iff.mpr (fun h => absurd hb1t h)]
+          step as ⟨s, hs⟩
+          have hset : s.val = t_cur.val.set j.val 0#u64 := by
+            generalize (0#u64 : Entry64) = z at hs ⊢; simp [hs, Slice.set, Slice.setAtNat]
+          step as ⟨b2, hb2⟩
+          by_cases hb2t : b2 = true
+          · rw [ite_eq_left_iff.mpr (fun h => absurd hb2t h)]
+            step as ⟨i1, hi1⟩
+            step as ⟨hw_next, hhw_next⟩
+            step as ⟨j1, hj1⟩
+            have howns_orig : entry64Owns table.val[j.val]! = true := by rw [← he_orig, ← hb2, hb2t]
+            have hp_orig : i1.bv = (table.val[j.val]!.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12 := by
+              rw [hi1, he_orig]
+            refine ⟨by omega, by simpa [hs], ?_, ?_, ?_, by omega⟩
+            · intro k hk hge
+              have hne : k ≠ j.val := by omega
+              rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne hne.symm, ← List.getElem!_eq_getElem?_getD]
+              exact hrem k hk (by omega)
+            · intro k hk hlt hact
+              by_cases hkj : k = j.val
+              · subst hkj
+                rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_self ht_lt, Option.getD_some]
+              · rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hkj), ← List.getElem!_eq_getElem?_getD]
+                exact hdone k hk (by omega) hact
+            · intro f
+              rw [hj1, ownedCountPrefix, ite_eq_left_iff.mpr (fun h => absurd hj_lt h), hhw_next, hrel f, howns_orig, hp_orig]
+              simp only [Bool.true_and, beq_iff_eq]
+              by_cases hfeq : f = (table.val[j.val]!.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12
+              · subst hfeq; simp; omega
+              · have hsym : ¬(((table.val[j.val]!.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) = f) := Ne.symm hfeq
+                rw [ite_eq_right_iff.mpr (fun h => absurd h hfeq), ite_eq_right_iff.mpr (fun h => absurd h hsym)]; omega
+          · rw [ite_eq_right_iff.mpr (fun h => absurd h hb2t)]
+            step as ⟨j1, hj1⟩
+            have howns_orig : entry64Owns table.val[j.val]! = false := by
+              cases h : b2
+              · rw [← he_orig, ← hb2, h]
+              · exact absurd h hb2t
+            refine ⟨by omega, by simpa [hs], ?_, ?_, ?_, by omega⟩
+            · intro k hk hge
+              have hne : k ≠ j.val := by omega
+              rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne hne.symm, ← List.getElem!_eq_getElem?_getD]
+              exact hrem k hk (by omega)
+            · intro k hk hlt hact
+              by_cases hkj : k = j.val
+              · subst hkj
+                rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_self ht_lt, Option.getD_some]
+              · rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hkj), ← List.getElem!_eq_getElem?_getD]
+                exact hdone k hk (by omega) hact
+            · intro f
+              rw [hj1, ownedCountPrefix, ite_eq_left_iff.mpr (fun h => absurd hj_lt h), howns_orig, hrel f]
+              simp
+        · rw [ite_eq_right_iff.mpr (fun h => absurd h hb1t)]
+          step as ⟨j1, hj1⟩
+          have hnp : (table.val[j.val]!.bv &&& 0x1#64) = 0#64 := by
+            have hbf : b = false := by
+              cases h : b
+              · rfl
+              · exact absurd h hbt
+            have : ((e.bv &&& 0x1#64) != 0#64) = false := by rw [← hb, hbf]
+            rw [← he_orig]; simpa [bne_iff_ne] using this
+          have hnna : (table.val[j.val]!.bv &&& 0x400#64) = 0#64 := by
+            have hbf : b1 = false := by
+              cases h : b1
+              · rfl
+              · exact absurd h hb1t
+            have : ((e.bv &&& 0x400#64) != 0#64) = false := by rw [← hb1, hbf]
+            rw [← he_orig]; simpa [bne_iff_ne] using this
+          have howns_orig : entry64Owns table.val[j.val]! = false := by
+            unfold entry64Owns; rw [hnp, hnna]; rfl
+          refine ⟨by omega, htlen, ?_, ?_, ?_, by omega⟩
+          · intro k hk hge; exact hrem k hk (by omega)
+          · intro k hk hlt hact
+            by_cases hkj : k = j.val
+            · subst hkj; rcases hact with h1 | h2 <;> [exact absurd hnp h1; exact absurd hnna h2]
+            · exact hdone k hk (by omega) hact
+          · intro f
+            rw [hj1, ownedCountPrefix, ite_eq_left_iff.mpr (fun h => absurd hj_lt h), howns_orig, hrel f]
+            simp
+    · -- Loop exit (`¬ j < t_cur.len`)
+      rw [ite_eq_right_iff.mpr (fun h => absurd h hjlt)]
+      simp only [WP.spec_ok]
+      have hjeq : j.val = table.length := by
+        have : ¬(j.val < t_cur.len.val) := hjlt
+        have : t_cur.len.val = t_cur.length := by scalar_tac
+        omega
+      refine ⟨htlen, ?_, ?_⟩
+      · intro k hk hact; exact hdone k hk (by omega) hact
+      · intro f; simpa [hjeq] using hrel f
+  · refine ⟨by scalar_tac, rfl,
+            fun k hk _ => rfl,
+            fun k hk hlt _ => by scalar_tac,
+            fun f => by simp [ownedCountPrefix]⟩
+
 end RetroosPaging.Proofs
