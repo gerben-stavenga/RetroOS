@@ -668,16 +668,17 @@ private theorem totalOwnedCount_zero_of_fresh (tables : Nat → Slice Entry64) (
 /-- **Inductive Well-Formedness Invariant** for processes `[0..P)`:
     1. Every process table has length `N`.
     2. Processes `p ≥ P` are empty (unallocated).
-    3. **Global refcount conservation**: every frame `f`'s physical refcount is
-       at least the exact sum of live owned references across all processes `[0..P)`.
-       (Using `≥` naturally accommodates saturating `PERMANENT_SHARED` and pinned
-       frames like `zero_page`, while still guaranteeing `sharedRefGe2`!)
+    3. **Exact global refcount conservation**: every frame `f`'s physical refcount
+       EQUALS the exact sum of live owned references across all processes `[0..P)`.
+       This simultaneously gives:
+       - Lower bound (`≥`): **No Use-After-Free** and **No Double-Free**
+       - Upper bound (`≤`): **No Page Leaks** (every unreferenced frame has `refCount = 0`)
     4. **Allocator freshness**: `nextFree` is strictly above every live owned frame
        and `< 2^40`. -/
 structure InductiveWF {V : Type _} {N : Nat} (P : Nat) (st : ConcreteState V N) : Prop where
   lenEq : ∀ p, (st.tables p).length = N
   emptyOut : ∀ p, P ≤ p → ∀ k, k < N → entry64Owns (st.tables p).val[k]! = false
-  refGeTotal : ∀ f, st.phys.refCount f ≥ totalOwnedCount st.tables P N f
+  refExact : ∀ f, st.phys.refCount f = totalOwnedCount st.tables P N f
   freshAbove : ∀ p k,
     k < N →
     entry64Owns (st.tables p).val[k]! = true →
@@ -700,7 +701,7 @@ theorem InductiveWF.toWellFormed {V : Type _} {N P : Nat} {st : ConcreteState V 
       rw [howns2] at this; cases this
     have htot := totalOwnedCount_ge_two st.tables P N p k q j (pteFrame (st.tables p).val[k]!)
       hp hq (h.lenEq p) (h.lenEq q) hk hj hne howns1 rfl howns2 hfr.symm
-    have hge := h.refGeTotal (pteFrame (st.tables p).val[k]!)
+    have heq := h.refExact (pteFrame (st.tables p).val[k]!)
     omega
   freshAbove := h.freshAbove
   nextFreeBound := h.nextFreeBound
@@ -775,7 +776,7 @@ theorem fork_step_refines {V : Type _} {N P : Nat}
       rw [ht1p] at hupd2
       have hrc_f : rc' f = st.phys.refCount f + ownedCountPrefix (st.tables parent).val N f := by
         simpa [hpN] using hrc f
-      have hge := hWf.refGeTotal f
+      have hge := hWf.refExact f
       dsimp only
       dsimp only [t1] at hupd2
       omega
@@ -895,7 +896,7 @@ theorem write_step_refines {V : Type _} {N P : Nat}
         rw [hslot1_frame] at hset_cnt
         have hsame : ownedCountPrefix ((st.tables p).setAtNat idx slot1).val N f =
             ownedCountPrefix (st.tables p).val N f := by rw [hset_val]; omega
-        have hge := hWf.refGeTotal f
+        have hge := hWf.refExact f
         dsimp only
         omega
       · intro q k hk ho
@@ -996,7 +997,7 @@ theorem write_step_refines {V : Type _} {N P : Nat}
         have hset_cnt := ownedCountPrefix_set (st.tables p).val N idx slot1 f hIdx hidx_len hOwned hslot1_owns
         rw [hset_val] at hupd
         rw [hslot1_frame] at hset_cnt
-        have hge := hWf.refGeTotal f
+        have hge := hWf.refExact f
         have hrc_f : hw2.refCount f =
             (if f = st.phys.nextFree then 1 else st.phys.refCount f) - (if f = old_phys.bv then 1 else 0) := by
           rw [hrc2, hrc1]
@@ -1009,8 +1010,10 @@ theorem write_step_refines {V : Type _} {N P : Nat}
           have htot0 : totalOwnedCount st.tables P N st.phys.nextFree = 0 :=
             totalOwnedCount_zero_of_fresh st.tables P N st.phys.nextFree
               (fun q k _ hk ho => hWf.freshAbove q k hk ho)
+          have hp0 : ownedCountPrefix (st.tables p).val N st.phys.nextFree = 0 :=
+            ownedCountPrefix_zero_of_lt_nextFree _ N _ (fun k hk ho => hWf.freshAbove p k hk ho)
           have hne_old : ¬(st.phys.nextFree = old_phys.bv) := Ne.symm hold_ne_nf
-          simp only [↓reduceIte, hne_old] at hrc_f hset_cnt
+          simp only [↓reduceIte, hne_old, hold_ne_nf] at hrc_f hset_cnt
           omega
         · by_cases hfold : f = old_phys.bv
           · subst hfold
@@ -1104,7 +1107,7 @@ theorem exit_step_refines {V : Type _} {N P : Nat}
         ownedCountPrefix_zero_of_none _ N f (fun k hk => (hcleared k (by omega)).1)
       have hrel_f : rels' f = ownedCountPrefix (st.tables p).val N f := by
         simpa [hpN] using hrels f
-      have hge := hWf.refGeTotal f
+      have hge := hWf.refExact f
       dsimp only
       omega
     · intro q k hk ho
@@ -1238,7 +1241,7 @@ theorem no_use_after_free {V : Type _} {N P : Nat}
     rw [howns] at this; cases this
   have h1 := totalOwnedCount_ge_one stN.tables P N p k
     (pteFrame (stN.tables p).val[k]!) hp (hWfN.lenEq p) hk howns rfl
-  have hge := hWfN.refGeTotal (pteFrame (stN.tables p).val[k]!)
+  have hge := hWfN.refExact (pteFrame (stN.tables p).val[k]!)
   omega
 
 /-- **No Double-Free on Teardown (`no_double_free_on_exit`)**:
@@ -1270,7 +1273,7 @@ theorem no_double_free_on_exit {V : Type _} {N P : Nat}
       by_cases hpm : p = m
       · subst hpm; omega
       · have := ih (by omega); omega
-  have hge := hWfN.refGeTotal f
+  have hge := hWfN.refExact f
   omega
 
 /-- **No Double-Free on COW (`no_double_free_on_cow`)**:
@@ -1285,5 +1288,71 @@ theorem no_double_free_on_cow {V : Type _} {N P : Nat}
     (hOwned : entry64Owns (stN.tables p).val[idx]! = true) :
     stN.phys.refCount (pteFrame (stN.tables p).val[idx]!) ≥ 1 :=
   no_use_after_free hWf0 hTrace p idx hIdx hOwned
+
+-- ============================================================================
+-- 11. No Page Leaks (Exact Frame Conservation — No Pages Disappear!)
+-- ============================================================================
+
+private theorem ownedCountPrefix_zero_of_unmapped (xs : List Entry64) (n : Nat) (f : BitVec 64)
+    (hunmapped : ∀ k, k < n → entry64Owns xs[k]! = true → pteFrame xs[k]! ≠ f) :
+    ownedCountPrefix xs n f = 0 := by
+  induction n with
+  | zero => rfl
+  | succ m ih =>
+    unfold ownedCountPrefix
+    have hrest := ih (fun k hk => hunmapped k (by omega))
+    rw [hrest]
+    by_cases hml : m < xs.length
+    · simp only [hml, ↓reduceIte]
+      cases ho : entry64Owns xs[m]!
+      · simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte, Nat.add_zero]
+      · have hne := hunmapped m (by omega) ho
+        have hbeq : (((xs[m]!.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) == f) = false := by
+          simpa [pteFrame] using hne
+        simp only [hbeq, Bool.and_false, Bool.false_eq_true, ↓reduceIte, Nat.add_zero]
+    · simp [hml]
+
+private theorem totalOwnedCount_zero_of_unmapped (tables : Nat → Slice Entry64) (P N : Nat) (f : BitVec 64)
+    (hunmapped : ∀ p k, p < P → k < N → entry64Owns (tables p).val[k]! = true → pteFrame (tables p).val[k]! ≠ f) :
+    totalOwnedCount tables P N f = 0 := by
+  induction P with
+  | zero => rfl
+  | succ m ih =>
+    unfold totalOwnedCount
+    rw [ih (fun p k hp => hunmapped p k (by omega)),
+        ownedCountPrefix_zero_of_unmapped _ N f (fun k hk => hunmapped m k (by omega) hk)]
+
+/-- **No Page Leaks (`no_page_leaks`)**:
+    After ANY arbitrary trace `ops` of `fork`, `write` (COW), and `exit` from an
+    `InductiveWF P` state, EVERY physical frame `f` that is no longer mapped by
+    any live process `[0..P)` has `refCount f = 0` (completely returned to the
+    free pool — zero pages disappear, modulo hardware `PERMANENT_SHARED` saturation!). -/
+theorem no_page_leaks {V : Type _} {N P : Nat}
+    {ops : List (Op V)} {st0 stN : ConcreteState V N}
+    (hWf0 : InductiveWF P st0)
+    (hTrace : ConcreteTrace (P := P) ops st0 stN)
+    (f : BitVec 64)
+    (hUnmapped : ∀ p k, p < P → k < N →
+      entry64Owns (stN.tables p).val[k]! = true →
+      pteFrame (stN.tables p).val[k]! ≠ f) :
+    stN.phys.refCount f = 0 := by
+  have hWfN := (trace_refines_abstract hWf0 hTrace).1
+  rw [hWfN.refExact f]
+  exact totalOwnedCount_zero_of_unmapped stN.tables P N f hUnmapped
+
+/-- **Full Teardown Conservation (`all_exited_all_freed`)**:
+    If after ANY trace `ops` every process `[0..P)` has exited (no live owned
+    mappings remain), then EVERY physical frame `f` has `refCount f = 0`. -/
+theorem all_exited_all_freed {V : Type _} {N P : Nat}
+    {ops : List (Op V)} {st0 stN : ConcreteState V N}
+    (hWf0 : InductiveWF P st0)
+    (hTrace : ConcreteTrace (P := P) ops st0 stN)
+    (hAllEmpty : ∀ p k, p < P → k < N → entry64Owns (stN.tables p).val[k]! = false) :
+    ∀ f, stN.phys.refCount f = 0 := by
+  intro f
+  apply no_page_leaks hWf0 hTrace f
+  intro p k hp hk ho
+  have := hAllEmpty p k hp hk
+  rw [ho] at this; cases this
 
 end RetroosPaging.Refinement
