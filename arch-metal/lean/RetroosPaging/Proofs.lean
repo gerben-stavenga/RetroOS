@@ -256,9 +256,10 @@ theorem share_and_copy_e64_spec
     share_and_copy_e64 ops src dst hw ⦃ (src', dst', hw') =>
       src'.length = src.length ∧
       dst'.length = dst.length ∧
-      -- Every slot is identical in parent and child, and every owned slot is hardware R/O:
+      -- Every slot is identical in parent and child, preserves ownership, and every owned slot is hardware R/O:
       (∀ k, k < src.length →
         dst'.val[k]! = src'.val[k]! ∧
+        entry64Owns src'.val[k]! = entry64Owns src.val[k]! ∧
         (entry64Owns src.val[k]! = true →
           (src'.val[k]!.bv &&& 0x2#64) = 0#64 ∧
           ((src'.val[k]!.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) =
@@ -277,9 +278,10 @@ theorem share_and_copy_e64_spec
       d.length = dst.length ∧
       -- Unprocessed suffix `[i..len)` of `s` still matches original `src`:
       (∀ k, k < src.length → i.val ≤ k → s.val[k]! = src.val[k]!) ∧
-      -- Processed prefix `[0..i)` is identical in `s` and `d` and COW write-protected:
+      -- Processed prefix `[0..i)` is identical in `s` and `d`, preserves ownership, and is COW write-protected:
       (∀ k, k < src.length → k < i.val →
         d.val[k]! = s.val[k]! ∧
+        entry64Owns s.val[k]! = entry64Owns src.val[k]! ∧
         (entry64Owns src.val[k]! = true →
           (s.val[k]!.bv &&& 0x2#64) = 0#64 ∧
           ((s.val[k]!.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) =
@@ -320,7 +322,12 @@ theorem share_and_copy_e64_spec
           rw [hset_s, hset_d,
               List.getElem!_eq_getElem?_getD, List.getElem?_set_self hd_lt, Option.getD_some,
               List.getElem!_eq_getElem?_getD, List.getElem?_set_self hs_lt, Option.getD_some]
-          exact ⟨rfl, fun _ => ⟨e1_post, by rw [e1_post1, he_orig]⟩⟩
+          have howns_e1 : entry64Owns e1 = entry64Owns src.val[i.val]! := by
+            rw [← he_orig]; unfold entry64Owns
+            generalize U64.bv e1 = a at e1_post2 ⊢
+            generalize U64.bv e = c at e1_post2 ⊢
+            clear * - e1_post2; bv_decide
+          exact ⟨rfl, howns_e1, fun _ => ⟨e1_post, by rw [e1_post1, he_orig]⟩⟩
         · have hlt' : k < i.val := by omega
           have hset_s_k : s.val[k]! = src_cur.val[k]! := by
             rw [hset_s, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hki), ← List.getElem!_eq_getElem?_getD]
@@ -360,7 +367,8 @@ theorem share_and_copy_e64_spec
         by_cases hki : k = i.val
         · subst hki
           rw [hset_d, List.getElem!_eq_getElem?_getD, List.getElem?_set_self hd_lt, Option.getD_some]
-          refine ⟨?_, fun htrue => by rw [List.getElem!_eq_getElem?_getD] at howns_orig; simp [howns_orig] at htrue⟩
+          have hcur_eq : src_cur.val[i.val]! = src.val[i.val]! := hrem i.val hi_lt (by omega)
+          refine ⟨?_, by rw [hcur_eq], fun htrue => by rw [List.getElem!_eq_getElem?_getD] at howns_orig; simp [howns_orig] at htrue⟩
           rw [List.getElem!_eq_getElem?_getD, List.getElem?_eq_getElem hs_lt, Option.getD_some, e_post]
         · have hlt' : k < i.val := by omega
           rw [hset_d, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hki),
@@ -585,10 +593,11 @@ theorem free_leaf_table_e64_spec
     (table : Slice Entry64) (hw : H) :
     free_leaf_table_e64 ops table hw ⦃ (table', hw') =>
       table'.length = table.length ∧
-      -- Every present or NO_ACCESS slot is now cleared to 0:
+      -- Every present or NO_ACCESS slot is now cleared to 0, and no slot owns any frame:
       (∀ k, k < table.length →
-        ((table.val[k]!.bv &&& 0x1#64) ≠ 0#64 ∨ (table.val[k]!.bv &&& 0x400#64) ≠ 0#64) →
-        table'.val[k]! = 0#u64) ∧
+        entry64Owns table'.val[k]! = false ∧
+        (((table.val[k]!.bv &&& 0x1#64) ≠ 0#64 ∨ (table.val[k]!.bv &&& 0x400#64) ≠ 0#64) →
+          table'.val[k]! = 0#u64)) ∧
       -- Exact release conservation across the entire table (FOREIGN frames never released):
       (∀ f, releasesOf hw' f = releasesOf hw f + ownedCountPrefix table.val table.length f) ⦄ := by
   unfold free_leaf_table_e64 free_leaf_table_e64_loop
@@ -599,8 +608,9 @@ theorem free_leaf_table_e64_spec
       t.length = table.length ∧
       (∀ k, k < table.length → j.val ≤ k → t.val[k]! = table.val[k]!) ∧
       (∀ k, k < table.length → k < j.val →
-        ((table.val[k]!.bv &&& 0x1#64) ≠ 0#64 ∨ (table.val[k]!.bv &&& 0x400#64) ≠ 0#64) →
-        t.val[k]! = 0#u64) ∧
+        entry64Owns t.val[k]! = false ∧
+        (((table.val[k]!.bv &&& 0x1#64) ≠ 0#64 ∨ (table.val[k]!.bv &&& 0x400#64) ≠ 0#64) →
+          t.val[k]! = 0#u64)) ∧
       (∀ f, releasesOf h f = releasesOf hw f + ownedCountPrefix table.val j.val f))
   · intro ⟨t_cur, hw_cur, j⟩ ⟨hjle, htlen, hrem, hdone, hrel⟩
     unfold free_leaf_table_e64_loop.body
@@ -637,12 +647,13 @@ theorem free_leaf_table_e64_spec
             have hne : k ≠ j.val := by omega
             rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne hne.symm, ← List.getElem!_eq_getElem?_getD]
             exact hrem k hk (by omega)
-          · intro k hk hlt hact
+          · intro k hk hlt
             by_cases hkj : k = j.val
             · subst hkj
               rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_self ht_lt, Option.getD_some]
+              exact ⟨by unfold entry64Owns; rfl, fun _ => rfl⟩
             · rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hkj), ← List.getElem!_eq_getElem?_getD]
-              exact hdone k hk (by omega) hact
+              exact hdone k hk (by omega)
           · intro f
             rw [hj1, ownedCountPrefix, ite_eq_left_iff.mpr (fun h => absurd hj_lt h), hhw_next, hrel f, howns_orig, hp_orig]
             simp only [Bool.true_and, beq_iff_eq]
@@ -661,12 +672,13 @@ theorem free_leaf_table_e64_spec
             have hne : k ≠ j.val := by omega
             rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne hne.symm, ← List.getElem!_eq_getElem?_getD]
             exact hrem k hk (by omega)
-          · intro k hk hlt hact
+          · intro k hk hlt
             by_cases hkj : k = j.val
             · subst hkj
               rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_self ht_lt, Option.getD_some]
+              exact ⟨by unfold entry64Owns; rfl, fun _ => rfl⟩
             · rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hkj), ← List.getElem!_eq_getElem?_getD]
-              exact hdone k hk (by omega) hact
+              exact hdone k hk (by omega)
           · intro f
             rw [hj1, ownedCountPrefix, ite_eq_left_iff.mpr (fun h => absurd hj_lt h), howns_orig, hrel f]
             simp
@@ -691,12 +703,13 @@ theorem free_leaf_table_e64_spec
               have hne : k ≠ j.val := by omega
               rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne hne.symm, ← List.getElem!_eq_getElem?_getD]
               exact hrem k hk (by omega)
-            · intro k hk hlt hact
+            · intro k hk hlt
               by_cases hkj : k = j.val
               · subst hkj
                 rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_self ht_lt, Option.getD_some]
+                exact ⟨by unfold entry64Owns; rfl, fun _ => rfl⟩
               · rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hkj), ← List.getElem!_eq_getElem?_getD]
-                exact hdone k hk (by omega) hact
+                exact hdone k hk (by omega)
             · intro f
               rw [hj1, ownedCountPrefix, ite_eq_left_iff.mpr (fun h => absurd hj_lt h), hhw_next, hrel f, howns_orig, hp_orig]
               simp only [Bool.true_and, beq_iff_eq]
@@ -715,12 +728,13 @@ theorem free_leaf_table_e64_spec
               have hne : k ≠ j.val := by omega
               rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne hne.symm, ← List.getElem!_eq_getElem?_getD]
               exact hrem k hk (by omega)
-            · intro k hk hlt hact
+            · intro k hk hlt
               by_cases hkj : k = j.val
               · subst hkj
                 rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_self ht_lt, Option.getD_some]
+                exact ⟨by unfold entry64Owns; rfl, fun _ => rfl⟩
               · rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hkj), ← List.getElem!_eq_getElem?_getD]
-                exact hdone k hk (by omega) hact
+                exact hdone k hk (by omega)
             · intro f
               rw [hj1, ownedCountPrefix, ite_eq_left_iff.mpr (fun h => absurd hj_lt h), howns_orig, hrel f]
               simp
@@ -744,10 +758,12 @@ theorem free_leaf_table_e64_spec
             unfold entry64Owns; rw [hnp, hnna]; rfl
           refine ⟨by omega, htlen, ?_, ?_, ?_, by omega⟩
           · intro k hk hge; exact hrem k hk (by omega)
-          · intro k hk hlt hact
+          · intro k hk hlt
             by_cases hkj : k = j.val
-            · subst hkj; rcases hact with h1 | h2 <;> [exact absurd hnp h1; exact absurd hnna h2]
-            · exact hdone k hk (by omega) hact
+            · subst hkj
+              refine ⟨by rw [hrem j.val hj_lt (by omega)]; exact howns_orig,
+                      fun hact => by rcases hact with h1 | h2 <;> [exact absurd hnp h1; exact absurd hnna h2]⟩
+            · exact hdone k hk (by omega)
           · intro f
             rw [hj1, ownedCountPrefix, ite_eq_left_iff.mpr (fun h => absurd hj_lt h), howns_orig, hrel f]
             simp
@@ -759,11 +775,11 @@ theorem free_leaf_table_e64_spec
         have : t_cur.len.val = t_cur.length := by scalar_tac
         omega
       refine ⟨htlen, ?_, ?_⟩
-      · intro k hk hact; exact hdone k hk (by omega) hact
+      · intro k hk; exact hdone k hk (by omega)
       · intro f; simpa [hjeq] using hrel f
   · refine ⟨by scalar_tac, rfl,
             fun k hk _ => rfl,
-            fun k hk hlt _ => by scalar_tac,
+            fun k hk hlt => by scalar_tac,
             fun f => by simp [ownedCountPrefix]⟩
 
 -- ============================================================================
@@ -1156,8 +1172,9 @@ theorem free_leaf_table_e32_spec
     free_leaf_table_e32 ops table hw ⦃ (table', hw') =>
       table'.length = table.length ∧
       (∀ k, k < table.length →
-        ((table.val[k]!.bv &&& 0x1#32) ≠ 0#32 ∨ (table.val[k]!.bv &&& 0x400#32) ≠ 0#32) →
-        table'.val[k]! = 0#u32) ∧
+        entry32Owns table'.val[k]! = false ∧
+        (((table.val[k]!.bv &&& 0x1#32) ≠ 0#32 ∨ (table.val[k]!.bv &&& 0x400#32) ≠ 0#32) →
+          table'.val[k]! = 0#u32)) ∧
       (∀ f, releasesOf hw' f = releasesOf hw f + ownedCountPrefix32 table.val table.length f) ⦄ := by
   unfold free_leaf_table_e32 free_leaf_table_e32_loop
   apply loop.spec_decr_nat
@@ -1167,8 +1184,9 @@ theorem free_leaf_table_e32_spec
       t.length = table.length ∧
       (∀ k, k < table.length → j.val ≤ k → t.val[k]! = table.val[k]!) ∧
       (∀ k, k < table.length → k < j.val →
-        ((table.val[k]!.bv &&& 0x1#32) ≠ 0#32 ∨ (table.val[k]!.bv &&& 0x400#32) ≠ 0#32) →
-        t.val[k]! = 0#u32) ∧
+        entry32Owns t.val[k]! = false ∧
+        (((table.val[k]!.bv &&& 0x1#32) ≠ 0#32 ∨ (table.val[k]!.bv &&& 0x400#32) ≠ 0#32) →
+          t.val[k]! = 0#u32)) ∧
       (∀ f, releasesOf h f = releasesOf hw f + ownedCountPrefix32 table.val j.val f))
   · intro ⟨t_cur, hw_cur, j⟩ ⟨hjle, htlen, hrem, hdone, hrel⟩
     unfold free_leaf_table_e32_loop.body
@@ -1204,12 +1222,13 @@ theorem free_leaf_table_e32_spec
             have hne : k ≠ j.val := by omega
             rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne hne.symm, ← List.getElem!_eq_getElem?_getD]
             exact hrem k hk (by omega)
-          · intro k hk hlt hact
+          · intro k hk hlt
             by_cases hkj : k = j.val
             · subst hkj
               rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_self ht_lt, Option.getD_some]
+              exact ⟨by unfold entry32Owns; rfl, fun _ => rfl⟩
             · rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hkj), ← List.getElem!_eq_getElem?_getD]
-              exact hdone k hk (by omega) hact
+              exact hdone k hk (by omega)
           · intro f
             rw [hj1, ownedCountPrefix32, ite_eq_left_iff.mpr (fun h => absurd hj_lt h), hhw_next, hrel f, howns_orig, hp_orig]
             simp only [Bool.true_and, beq_iff_eq]
@@ -1228,12 +1247,13 @@ theorem free_leaf_table_e32_spec
             have hne : k ≠ j.val := by omega
             rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne hne.symm, ← List.getElem!_eq_getElem?_getD]
             exact hrem k hk (by omega)
-          · intro k hk hlt hact
+          · intro k hk hlt
             by_cases hkj : k = j.val
             · subst hkj
               rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_self ht_lt, Option.getD_some]
+              exact ⟨by unfold entry32Owns; rfl, fun _ => rfl⟩
             · rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hkj), ← List.getElem!_eq_getElem?_getD]
-              exact hdone k hk (by omega) hact
+              exact hdone k hk (by omega)
           · intro f
             rw [hj1, ownedCountPrefix32, ite_eq_left_iff.mpr (fun h => absurd hj_lt h), howns_orig, hrel f]
             simp
@@ -1257,12 +1277,13 @@ theorem free_leaf_table_e32_spec
               have hne : k ≠ j.val := by omega
               rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne hne.symm, ← List.getElem!_eq_getElem?_getD]
               exact hrem k hk (by omega)
-            · intro k hk hlt hact
+            · intro k hk hlt
               by_cases hkj : k = j.val
               · subst hkj
                 rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_self ht_lt, Option.getD_some]
+                exact ⟨by unfold entry32Owns; rfl, fun _ => rfl⟩
               · rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hkj), ← List.getElem!_eq_getElem?_getD]
-                exact hdone k hk (by omega) hact
+                exact hdone k hk (by omega)
             · intro f
               rw [hj1, ownedCountPrefix32, ite_eq_left_iff.mpr (fun h => absurd hj_lt h), hhw_next, hrel f, howns_orig, hp_orig]
               simp only [Bool.true_and, beq_iff_eq]
@@ -1281,12 +1302,13 @@ theorem free_leaf_table_e32_spec
               have hne : k ≠ j.val := by omega
               rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne hne.symm, ← List.getElem!_eq_getElem?_getD]
               exact hrem k hk (by omega)
-            · intro k hk hlt hact
+            · intro k hk hlt
               by_cases hkj : k = j.val
               · subst hkj
                 rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_self ht_lt, Option.getD_some]
+                exact ⟨by unfold entry32Owns; rfl, fun _ => rfl⟩
               · rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hkj), ← List.getElem!_eq_getElem?_getD]
-                exact hdone k hk (by omega) hact
+                exact hdone k hk (by omega)
             · intro f
               rw [hj1, ownedCountPrefix32, ite_eq_left_iff.mpr (fun h => absurd hj_lt h), howns_orig, hrel f]
               simp
@@ -1310,10 +1332,12 @@ theorem free_leaf_table_e32_spec
             unfold entry32Owns; rw [hnp, hnna]; rfl
           refine ⟨by omega, htlen, ?_, ?_, ?_, by omega⟩
           · intro k hk hge; exact hrem k hk (by omega)
-          · intro k hk hlt hact
+          · intro k hk hlt
             by_cases hkj : k = j.val
-            · subst hkj; rcases hact with h1 | h2 <;> [exact absurd hnp h1; exact absurd hnna h2]
-            · exact hdone k hk (by omega) hact
+            · subst hkj
+              refine ⟨by rw [hrem j.val hj_lt (by omega)]; exact howns_orig,
+                      fun hact => by rcases hact with h1 | h2 <;> [exact absurd hnp h1; exact absurd hnna h2]⟩
+            · exact hdone k hk (by omega)
           · intro f
             rw [hj1, ownedCountPrefix32, ite_eq_left_iff.mpr (fun h => absurd hj_lt h), howns_orig, hrel f]
             simp
@@ -1324,11 +1348,11 @@ theorem free_leaf_table_e32_spec
         have : t_cur.len.val = t_cur.length := by scalar_tac
         omega
       refine ⟨htlen, ?_, ?_⟩
-      · intro k hk hact; exact hdone k hk (by omega) hact
+      · intro k hk; exact hdone k hk (by omega)
       · intro f; simpa [hjeq] using hrel f
   · refine ⟨by scalar_tac, rfl,
             fun k hk _ => rfl,
-            fun k hk hlt _ => by scalar_tac,
+            fun k hk hlt => by scalar_tac,
             fun f => by simp [ownedCountPrefix32]⟩
 
 end RetroosPaging.Proofs

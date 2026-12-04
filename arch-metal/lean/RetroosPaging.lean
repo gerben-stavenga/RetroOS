@@ -1,3 +1,4 @@
 import RetroosPaging.PagingCore
 import RetroosPaging.Proofs
 import RetroosPaging.PageWalk
+import RetroosPaging.Refinement
