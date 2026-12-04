@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export PATH="$HOME/bin:$HOME/.elan/bin:$HOME/.cargo/bin:$PATH"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+LEAN_DIR="$ROOT/arch-metal/lean"
+
+echo "=== 1. Charon: arch-metal/src/paging_core.rs -> LLBC ==="
+charon rustc --preset=aeneas \
+    --dest-file "$LEAN_DIR/paging_core.llbc" \
+    -- --crate-type=lib --crate-name=paging_core "$ROOT/arch-metal/src/paging_core.rs"
+
+echo "=== 2. Aeneas: LLBC -> Lean 4 ==="
+aeneas -backend lean -dest "$LEAN_DIR/RetroosPaging" "$LEAN_DIR/paging_core.llbc"
+
+echo "=== 3. Lean 4: kernel-check all proofs ==="
+cd "$LEAN_DIR"
+lake build

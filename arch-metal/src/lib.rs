@@ -41,6 +41,7 @@ pub mod aperture;
 pub mod acpi;
 pub mod smp;
 pub mod boot_mem;
+pub mod paging_core;
 pub mod paging2;
 mod high_paging;
 pub mod memory;

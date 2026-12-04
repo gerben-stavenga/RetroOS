@@ -1,0 +1,10 @@
+name = "RetroosPaging"
+version = "0.1.0"
+defaultTargets = ["RetroosPaging"]
+
+[[require]]
+name = "aeneas"
+path = "/home/priv-gerben/.aeneas/backends/lean"
+
+[[lean_lib]]
+name = "RetroosPaging"
