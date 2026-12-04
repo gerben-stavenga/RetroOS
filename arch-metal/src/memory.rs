@@ -90,19 +90,22 @@ pub(crate) fn page_available() -> bool {
         else { !(*input).is_empty() }
     }
 }
-/// Consume a donated page. Faults use their guaranteed per-core reserve;
-/// ordinary operations must receive a PageInput from their kernel caller.
+/// Consume a donated page and claim exclusive ownership (`0 -> 1`).
+/// Faults use their guaranteed per-core reserve; ordinary operations must
+/// receive a PageInput from their kernel caller.
 pub fn take_page() -> Option<u64> {
     unsafe {
-        if (*supply()).fault_depth != 0 {
-            let page = (*supply()).take();
-            if page.is_some() { (*supply()).fault_pages_current += 1; (*supply()).fault_pages_used += 1; }
-            page.map(OwnedPage::into_number)
-        }
-        else {
+        let num = if (*supply()).fault_depth != 0 {
+            let page = (*supply()).take()?;
+            (*supply()).fault_pages_current += 1;
+            (*supply()).fault_pages_used += 1;
+            page.into_number()
+        } else {
             let input = &raw mut INPUT;
-            (*input).take().map(OwnedPage::into_number)
-        }
+            (*input).take()?.into_number()
+        };
+        (*supply()).ownership.acquire(num);
+        Some(num)
     }
 }
 pub use arch_abi::page_supply::{PERMANENT_SHARED, RefCount};

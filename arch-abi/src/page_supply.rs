@@ -155,7 +155,11 @@ impl FrameLayout {
 
 /// Resident reference-count arena. Allocator bitmaps are separate.
 /// Setup supplies the arena and region index; both remain resident while installed.
-/// Callers must own the frame: zero here denotes one exclusive reference, not free RAM.
+/// Stored count is the exact live reference count:
+/// - `0`: unowned (free in allocator or sitting unused in supply/reserve)
+/// - `1`: exclusively owned by one live mapping or cache holder
+/// - `2 ..= RefCount::MAX - 1`: shared across that many live references
+/// - `PERMANENT_SHARED` (`RefCount::MAX`): saturated/pinned (like `zero_page`)
 #[derive(Clone, Copy)]
 pub struct FrameOwnership {
     pub regions: *const FrameRegion,
@@ -215,11 +219,21 @@ impl FrameOwnership {
     pub unsafe fn references(&self, page: u64) -> RefCount {
         if page == self.zero_page { return PERMANENT_SHARED; }
         let Some(index) = (unsafe { self.index(page) }) else { return PERMANENT_SHARED; };
-        let n = unsafe { self.count(index) }.map_or(0, |c| c.load(Ordering::Acquire));
-        if n == 0 { 1 } else { n }
+        unsafe { self.count(index) }.map_or(0, |c| c.load(Ordering::Acquire))
     }
+    /// Claim an unowned frame (`0 -> 1`) as exclusively owned.
     /// # Safety
-    /// Metadata is resident; the caller owns a live reference to this page.
+    /// Metadata is resident; the caller holds exclusive transfer of an unowned frame.
+    pub unsafe fn acquire(&self, page: u64) {
+        if page == self.zero_page { return; }
+        let Some(index) = (unsafe { self.index(page) }) else { return; };
+        let Some(count) = (unsafe { self.count(index) }) else { return; };
+        let prev = count.swap(1, Ordering::AcqRel);
+        assert_eq!(prev, 0, "double donation: acquired physical page already had refcount {}", prev);
+    }
+    /// Add one shared reference (`n -> n + 1`, saturating at `PERMANENT_SHARED`).
+    /// # Safety
+    /// Metadata is resident; the caller owns a live reference (`>= 1`) to this page.
     pub unsafe fn retain(&self, page: u64) -> bool {
         if page == self.zero_page { return true; }
         let Some(index) = (unsafe { self.index(page) }) else { return false; };
@@ -228,30 +242,33 @@ impl FrameOwnership {
             if old == PERMANENT_SHARED {
                 None
             } else {
-                Some(if old == 0 { 2 } else { old + 1 })
+                debug_assert!(old >= 1, "retained unowned physical page");
+                Some(old + 1)
             }
         });
         true
     }
-    /// Drop a shared reference, or transfer the last reference to the caller.
-    /// An exclusive page retains count one until its new owner releases it.
+    /// Drop one reference (`n -> n - 1`). Returns `true` iff the count reached `0`
+    /// and the caller now holds the unowned frame to recycle or return to the pool.
     /// Permanently shared frames (`PERMANENT_SHARED`) behave like `zero_page`
     /// and are never decremented or freed.
     /// # Safety
-    /// Metadata is resident; the caller owns the reference being transferred.
+    /// Metadata is resident; the caller owns the reference being released.
     pub unsafe fn release_shared(&self, page: u64) -> bool {
         if page == self.zero_page { return false; }
         let Some(index) = (unsafe { self.index(page) }) else { return false; };
         let Some(count) = (unsafe { self.count(index) }) else { return true; };
         match count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
-            if old == PERMANENT_SHARED || old < 2 {
+            if old == PERMANENT_SHARED {
                 None
             } else {
-                Some(if old == 2 { 0 } else { old - 1 })
+                debug_assert!(old >= 1, "double-free of physical page");
+                if old == 0 { None } else { Some(old - 1) }
             }
         }) {
+            Ok(1) => true,
             Ok(_) => false,
-            Err(old) => old != PERMANENT_SHARED,
+            Err(_) => false,
         }
     }
 
@@ -410,6 +427,8 @@ mod tests {
         let ownership = unsafe { FrameOwnership::from_layout(layout, counters.0.as_mut_ptr().cast::<u8>(), 0) };
         assert_eq!(ownership.regions, layout.regions().as_ptr());
         assert!(!unsafe { ownership.retain(260) });
+        unsafe { ownership.acquire(high + 1) };
+        assert_eq!(unsafe { ownership.references(high + 1) }, 1);
         assert!(unsafe { ownership.retain(high + 1) });
         assert_eq!(&counters.0[..expected.len()], &[0, 0, 0, 0, 0, 2]);
     }
@@ -418,6 +437,10 @@ mod tests {
     fn concurrent_sharing_preserves_the_exclusive_owner() {
         let counts: [AtomicRefCount; 64] = core::array::from_fn(|_| AtomicRefCount::new(0));
         let region = [FrameRegion { first: 256, end: 320, offset: 0 }];
+        let init = FrameOwnership { regions: region.as_ptr(), regions_len: 1,
+            counts: counts.as_ptr().cast_mut().cast::<u8>(), active: 64,
+            zero_page: 0 };
+        unsafe { init.acquire(256) };
         std::thread::scope(|scope| {
             for _ in 0..8 {
                 scope.spawn(|| {
@@ -433,7 +456,9 @@ mod tests {
                 });
             }
         });
-        assert_eq!(counts[0].load(Ordering::Acquire), 0, "one implicit owner remains");
+        assert_eq!(counts[0].load(Ordering::Acquire), 1, "one exclusive owner remains");
+        assert!(unsafe { init.release_shared(256) }, "final release frees the frame");
+        assert_eq!(counts[0].load(Ordering::Acquire), 0, "frame is now unowned");
     }
 
     #[test]

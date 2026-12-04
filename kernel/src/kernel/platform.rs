@@ -1030,6 +1030,13 @@ pub fn install_frame_ownership(ownership: FrameOwnership) {
     let _ = FRAME_OWNERSHIP.call_once(|| ownership);
 }
 
+/// Claim exclusive ownership (`0 -> 1`) for a kernel-held frame (e.g. page cache)
+/// that may later be shared into user address spaces or released via `release_frame_reference`.
+pub(crate) fn acquire_frame_reference(page: &arch_abi::page_supply::OwnedPage) {
+    let ownership = FRAME_OWNERSHIP.get().expect("frame ownership not initialized");
+    unsafe { ownership.acquire(page.number()); }
+}
+
 /// Drop one reference through arch. True transfers the exclusive frame back
 /// to the caller, which may immediately recycle it or return it to the pool.
 pub(crate) fn release_frame_reference(

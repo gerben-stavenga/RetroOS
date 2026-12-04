@@ -25,6 +25,7 @@ impl Frame {
         assert_eq!(bytes.len(), 4096);
         if installed() {
             let physical = super::phys_mm::alloc_phys_page().ok_or(-12)?;
+            super::platform::acquire_frame_reference(&physical);
             super::platform::write_physical_frame(physical.number(), 0, bytes);
             Ok(Self { physical: Some(physical), bytes: None })
         } else {
