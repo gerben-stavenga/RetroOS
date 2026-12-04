@@ -573,6 +573,31 @@ impl core::fmt::Debug for Frame64 {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum UserMode { VM86, Mode32, Mode64 }
 
+/// Execution privilege domain derived from CPU frame state.
+/// VM86 runs at CPL=3 even when real-mode `CS & 3 != 3`, so it is always `Guest`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Privilege {
+    /// Ring 0 — arch / trap / paging core.
+    Arch,
+    /// Ring 1 — resident kernel.
+    Kernel,
+    /// Ring 3 or VM86 — unprivileged guest / user process.
+    Guest,
+}
+
+impl Privilege {
+    #[inline]
+    pub const fn from_raw(vm86: bool, cs: u64) -> Self {
+        if vm86 || (cs & 3) == 3 {
+            Self::Guest
+        } else if (cs & 3) == 0 {
+            Self::Arch
+        } else {
+            Self::Kernel
+        }
+    }
+}
+
 /// CPU register state saved by the interrupt handler.
 /// Also used as the saved CPU state in Thread (identical layout).
 #[repr(C)]
@@ -731,6 +756,21 @@ impl Regs {
         } else {
             UserMode::Mode32
         }
+    }
+
+    #[inline]
+    pub fn is_vm86(&self) -> bool {
+        self.mode() == UserMode::VM86
+    }
+
+    #[inline]
+    pub fn privilege(&self) -> Privilege {
+        Privilege::from_raw(self.is_vm86(), self.frame.cs)
+    }
+
+    #[inline]
+    pub fn is_guest(&self) -> bool {
+        self.privilege() == Privilege::Guest
     }
 
     /// Get stack pointer

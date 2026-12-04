@@ -494,7 +494,7 @@ pub(crate) fn guest_trap(regs: &mut Regs) -> Outcome {
         }
         14 => {
             assert!(crate::memory::can_fault(), "guest page fault without reserved backing");
-            if try_handle_page_fault(regs.err_code, is_vm86(regs) || regs.frame.cs & 4 != 0).is_some() {
+            if try_handle_page_fault(regs.err_code, regs.is_vm86() || regs.frame.cs & 4 != 0).is_some() {
                 return Outcome::Resume;
             } else {
                 let addr = x86::read_cr2_full();
@@ -624,7 +624,7 @@ fn reflect_to_user(regs: &mut Regs, cr2: u64, err_code: u64) -> bool {
     if regs.mode() == arch_abi::UserMode::Mode64 {
         return false;
     }
-    if !is_vm86(regs)
+    if !regs.is_vm86()
         && matches!(regs.code_seg(), arch_abi::USER_CS | arch_abi::vm::USER_INT_SEL)
     {
         return false;
@@ -699,10 +699,6 @@ fn try_reflect_user_in(regs: &mut Regs, port: u16, size: arch_abi::IoSize) -> bo
     reflect_to_user(regs, 0xFFFE_0000 | u64::from(port), u64::from(size.bytes()))
 }
 
-fn is_vm86(regs: &Regs) -> bool {
-    regs.mode() == arch_abi::UserMode::VM86
-}
-
 /// OS-agnostic Ring-0 PM16 <-> VM86 mode toggle (`TOGGLE_VM86_VECTOR`).
 ///
 /// - PM -> VM86: requires `CS` to have a paragraph-aligned base `< 1 MiB`;
@@ -715,7 +711,7 @@ fn try_toggle_vm86(regs: &mut Regs) -> bool {
     #[thread_local]
     static mut LAST_TOGGLE_CS: (u16, u16) = (0, 0);
 
-    if is_vm86(regs) {
+    if regs.is_vm86() {
         let vm86_cs = regs.code_seg();
         let target_base = u32::from(vm86_cs) << 4;
         let (cached_vm, cached_pm) = unsafe { LAST_TOGGLE_CS };

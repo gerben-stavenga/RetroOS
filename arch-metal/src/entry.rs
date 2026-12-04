@@ -1,7 +1,7 @@
 //! Native entry/return adaptation around canonical trap dispatch.
 //! Raw stack conversion is shared with KVM in arch_abi::entry.
 #![allow(static_mut_refs)]
-use arch_abi::{Regs, entry::StackFrame};
+use arch_abi::{Privilege, Regs, entry::StackFrame};
 use arch_abi::eflags::{IF_FLAG, TF_FLAG, NT_FLAG, VM_FLAG, VIF_FLAG, VIP_FLAG, IOPL_MASK, IOPL_SHIFT};
 use crate::{descriptors, paging2, x86};
 #[cfg(not(feature = "kvm"))]
@@ -9,13 +9,9 @@ use crate::traps::return_to_kernel;
 #[cfg(feature = "kvm")]
 use crate::vm::return_to_kernel;
 use crate::traps::{arch_call, handle_ring0, isr_handler_ring1, guest_trap, Outcome};
-fn is_vm86(regs: &Regs) -> bool { regs.mode() == arch_abi::UserMode::VM86 }
-
 fn toggle_mode_if_needed(regs: &Regs, is_long: bool) -> bool {
-    use arch_abi::UserMode;
-    let want_64 = regs.mode() == UserMode::Mode64;
-    let is_vm86 = regs.mode() == UserMode::VM86;
-    let need_toggle = (!is_long && want_64) || (is_long && is_vm86);
+    let want_64 = regs.mode() == arch_abi::UserMode::Mode64;
+    let need_toggle = (!is_long && want_64) || (is_long && regs.is_vm86());
     if !need_toggle {
         return is_long;
     }
@@ -166,12 +162,12 @@ fn dispatch(stack: &mut StackFrame, from_64: bool) -> bool {
     if raw_int_num == u64::from(crate::irq::LAPIC_SPURIOUS_VECTOR) {
         return from_64;
     }
-    let from_ring3 = vm86 || (raw_cs & 3) == 3;
-    if from_ring3 {
+    let from = Privilege::from_raw(vm86, raw_cs);
+    if from == Privilege::Guest {
         crate::exec_profile::time(arch_abi::ExecutionProfileStage::Guest);
     }
 
-    if !vm86 && (raw_cs & 3) == 0 {  // from ring 0?
+    if from == Privilege::Arch {  // from ring 0?
         // An unhandled ring-0 exception is headed for the panic in
         // handle_ring0. The most common cause is the exit path's `iret` /
         // segment pops rejecting a garbage guest frame (#GP at
@@ -195,7 +191,7 @@ fn dispatch(stack: &mut StackFrame, from_64: bool) -> bool {
     }
 
     let regs = unsafe { stack.canonicalize(from_64) };
-    let execute_entry = !from_ring3
+    let execute_entry = from == Privilege::Kernel
         && raw_int_num == 0x80
         && regs.rax == arch_call::EXECUTE;
 
@@ -206,7 +202,7 @@ fn dispatch(stack: &mut StackFrame, from_64: bool) -> bool {
     // the kernel's single virtual-IF home. Bit 9 (IF) is the *real* interrupt
     // flag only, never guest state. VME+VM86 and PVI+PM keep VIF/VIP in the
     // hardware frame. Other guests use the software stash below.
-    if from_ring3 {
+    if from == Privilege::Guest {
         let hardware_vif = (vm86 && x86::read_cr4() & x86::cr4::VME != 0)
             || (!vm86 && unsafe { PVI_ACTIVE });
         if !hardware_vif {
@@ -246,7 +242,7 @@ fn dispatch(stack: &mut StackFrame, from_64: bool) -> bool {
 
     // Never IRET to Ring-3 / VM86 without a full fault-page reserve:
     // bounces any under-funded entry or resume straight back to the kernel.
-    while (is_vm86(regs) || (regs.frame.cs & 3) == 3) && !crate::memory::can_fault() {
+    while regs.is_guest() && !crate::memory::can_fault() {
         return_to_kernel(regs, arch_abi::KernelEvent::Irq);
     }
 
@@ -255,9 +251,8 @@ fn dispatch(stack: &mut StackFrame, from_64: bool) -> bool {
 
     // Exit to a ring-3/VM86 guest: force real IF=1 (bit 9) so HW IRQs always
     // preempt. VIF/VIP stay in bits 19/20 (the kernel's virtual-IF home).
-    let to_vm86 = is_vm86(regs);
-    let to_ring3 = to_vm86 || (regs.frame.cs & 3) == 3;
-    if to_ring3 {
+    let to_vm86 = regs.is_vm86();
+    if regs.is_guest() {
         // Application policy, not the live vIOPL, owns PVI. A PM IRQ handler
         // temporarily runs with vIOPL=1 and must not toggle PVI inside a repair
         // client. PVI is harmless in VM86 and can remain set across RM calls.
@@ -322,7 +317,7 @@ fn dispatch(stack: &mut StackFrame, from_64: bool) -> bool {
     }
 
     unsafe { stack.decanonicalize(to_64); }
-    if from_ring3 {
+    if from == Privilege::Guest {
         crate::exec_profile::time(arch_abi::ExecutionProfileStage::Ring0ExitFrameOut);
     } else if execute_entry {
         crate::exec_profile::time(arch_abi::ExecutionProfileStage::Ring0EnterFrameOut);
