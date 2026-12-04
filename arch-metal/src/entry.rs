@@ -227,8 +227,6 @@ fn dispatch(stack: &mut StackFrame, from_64: bool) -> bool {
         crate::exec_profile::time(arch_abi::ExecutionProfileStage::Ring0ExitFrameIn);
         match guest_trap(regs) {
             Outcome::ReturnToKernel(event) => return_to_kernel(regs, event),
-            Outcome::Resume if !crate::memory::can_fault() =>
-                return_to_kernel(regs, arch_abi::KernelEvent::Irq),
             Outcome::Resume => {},
         }
         crate::exec_profile::time(arch_abi::ExecutionProfileStage::Ring0ExitDispatch);
@@ -244,6 +242,12 @@ fn dispatch(stack: &mut StackFrame, from_64: bool) -> bool {
         if execute_entry {
             crate::exec_profile::time(arch_abi::ExecutionProfileStage::Ring0EnterDispatch);
         }
+    }
+
+    // Never IRET to Ring-3 / VM86 without a full fault-page reserve:
+    // bounces any under-funded entry or resume straight back to the kernel.
+    while (is_vm86(regs) || (regs.frame.cs & 3) == 3) && !crate::memory::can_fault() {
+        return_to_kernel(regs, arch_abi::KernelEvent::Irq);
     }
 
     // Mode-toggle the CPU if the kernel's output mode differs from entry.
