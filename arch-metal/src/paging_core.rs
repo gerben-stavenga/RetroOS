@@ -542,3 +542,403 @@ pub fn sync_and_load_cr3<H: ActivateOps>(
     }
     ok
 }
+
+/// Sync PAE/Compat `USER` bits on virtual `ROOT[0..3]` and sanitize `HW_PDPT[0..4]`
+/// without writing `CR3` (used by `sync_hw_pdpt` / `flush_tlb`).
+pub fn sync_pae_hw_pdpt_core(
+    mode: CoreCpuMode,
+    root_entries: &mut [Entry64],
+    hw_pdpt: &mut [u64],
+    phys_bits: u32,
+) -> bool {
+    let mut ok = true;
+    match mode {
+        CoreCpuMode::Legacy => {}
+        CoreCpuMode::Pae => {
+            let mut i: usize = 0;
+            while i < 3 && i < root_entries.len() {
+                if root_entries[i].is_present() {
+                    root_entries[i] = Entry64(root_entries[i].0 & !flags::USER);
+                }
+                i += 1;
+            }
+            let mut j: usize = 0;
+            while ok && j < 4 && j < root_entries.len() && j < hw_pdpt.len() {
+                match encode_pae_pdpte(root_entries[j].0, phys_bits) {
+                    Some(v) => hw_pdpt[j] = v,
+                    None => ok = false,
+                }
+                j += 1;
+            }
+        }
+        CoreCpuMode::Compat => {
+            let mut i: usize = 0;
+            while i < 3 && i < root_entries.len() {
+                if root_entries[i].is_present() {
+                    root_entries[i] = Entry64(root_entries[i].0 | flags::USER);
+                }
+                i += 1;
+            }
+            let mut j: usize = 0;
+            while ok && j < 4 && j < root_entries.len() && j < hw_pdpt.len() {
+                match encode_pae_pdpte(root_entries[j].0, phys_bits) {
+                    Some(v) => hw_pdpt[j] = v,
+                    None => ok = false,
+                }
+                j += 1;
+            }
+        }
+    }
+    ok
+}
+
+// ============================================================================
+// Low 4 GiB Recursive Page-Table Operations (Legacy 32-bit + PAE/Compat 64-bit)
+// ============================================================================
+
+/// Hardware/memory callbacks for Legacy 32-bit recursive page-table operations.
+pub trait LowOps32 {
+    fn read_entry(&self, idx: usize) -> Entry32;
+    fn write_entry(&mut self, idx: usize, entry: Entry32);
+    fn replace_mapping(&mut self, idx: usize, entry: Entry32);
+    fn get_ref_count(&self, page: u64) -> RefCount;
+    fn inc_shared_count(&mut self, page: u64);
+    fn alloc_page(&mut self) -> u64;
+    fn copy_to_fresh_page(&mut self, old_phys: u64) -> u64;
+    fn release_page(&mut self, page: u64);
+    fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize);
+    fn invlpg(&mut self, page_idx: usize);
+    fn invalidate_tlb(&mut self);
+    fn flush_tlb(&mut self);
+}
+
+/// Hardware/memory callbacks for PAE/Compat 64-bit recursive page-table operations.
+pub trait LowOps64 {
+    fn read_entry(&self, idx: usize) -> Entry64;
+    fn write_entry(&mut self, idx: usize, entry: Entry64);
+    fn replace_mapping(&mut self, idx: usize, entry: Entry64);
+    fn get_ref_count(&self, page: u64) -> RefCount;
+    fn inc_shared_count(&mut self, page: u64);
+    fn alloc_page(&mut self) -> u64;
+    fn copy_to_fresh_page(&mut self, old_phys: u64) -> u64;
+    fn release_page(&mut self, page: u64);
+    fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize);
+    fn invlpg(&mut self, page_idx: usize);
+    fn invalidate_tlb(&mut self);
+    fn flush_tlb(&mut self);
+}
+
+/// COW a single 32-bit entry (leaf data page or page-table entry) and flush TLB.
+pub fn cow_entry_e32_core<H: LowOps32>(idx: usize, hw: &mut H) {
+    let cur = hw.read_entry(idx);
+    let old_phys = cur.page_num();
+    if idx < PAGE_TABLE_BASE_IDX {
+        if hw.get_ref_count(old_phys) == 1 && !cur.is_foreign() {
+            hw.write_entry(idx, cur.with_hw_writable());
+        } else {
+            let new_phys = hw.copy_to_fresh_page(old_phys);
+            hw.write_entry(idx, cur.remap_writable(new_phys));
+            if cur.owns_frame() {
+                hw.release_page(old_phys);
+            }
+        }
+        hw.invlpg(idx);
+        return;
+    }
+
+    if hw.get_ref_count(old_phys) == 1 && !cur.is_foreign() {
+        hw.write_entry(idx, cur.with_hw_writable());
+        hw.invalidate_tlb();
+        return;
+    }
+
+    let child_base = (idx - PAGE_TABLE_BASE_IDX) * 1024;
+    let user_bit = cur.0 & (flags::USER as u32);
+    let new_p = hw.alloc_page();
+    let new_entry = Entry32(
+        ((new_p as u32) << 12)
+            | (flags::PRESENT as u32)
+            | (flags::READ_WRITE as u32)
+            | user_bit,
+    );
+    hw.write_entry(idx, new_entry);
+    hw.invalidate_tlb();
+    hw.share_and_copy_from_phys(old_phys, child_base);
+    hw.invalidate_tlb();
+    hw.release_page(old_phys);
+}
+
+/// COW a single 64-bit entry (leaf data page or page-table entry) and flush TLB.
+pub fn cow_entry_e64_core<H: LowOps64>(idx: usize, hw: &mut H) {
+    let cur = hw.read_entry(idx);
+    let old_phys = cur.page_num();
+    if idx < PAGE_TABLE_BASE_IDX {
+        if hw.get_ref_count(old_phys) == 1 && !cur.is_foreign() {
+            hw.write_entry(idx, cur.with_hw_writable());
+        } else {
+            let new_phys = hw.copy_to_fresh_page(old_phys);
+            hw.write_entry(idx, cur.remap_writable(new_phys));
+            if cur.owns_frame() {
+                hw.release_page(old_phys);
+            }
+        }
+        hw.invlpg(idx);
+        return;
+    }
+
+    if hw.get_ref_count(old_phys) == 1 && !cur.is_foreign() {
+        hw.write_entry(idx, cur.with_hw_writable());
+        hw.invalidate_tlb();
+        return;
+    }
+
+    let child_base = (idx - PAGE_TABLE_BASE_IDX) * 512;
+    let user_bit = cur.0 & flags::USER;
+    let new_p = hw.alloc_page();
+    let new_entry = Entry64((new_p << 12) | flags::PRESENT | flags::READ_WRITE | user_bit);
+    hw.write_entry(idx, new_entry);
+    hw.invalidate_tlb();
+    hw.share_and_copy_from_phys(old_phys, child_base);
+    hw.invalidate_tlb();
+    hw.release_page(old_phys);
+}
+
+/// Fork the 32-bit Legacy user root (`PD[0..768]`): share-and-copy into `dst`, then flush TLB.
+pub fn fork_e32_core<H: LowOps32>(dst: &mut [Entry32], hw: &mut H) {
+    let root = root_base_for_mode(2, 1024);
+    let user_count = recursive_idx_for_mode(2, 1024) - root;
+    let mut i: usize = 0;
+    while i < user_count && i < dst.len() {
+        let mut e = hw.read_entry(root + i);
+        if e.owns_frame() {
+            e = e.clear_hw_writable();
+            hw.write_entry(root + i, e);
+            hw.inc_shared_count(e.page_num());
+        }
+        dst[i] = e;
+        i += 1;
+    }
+    hw.flush_tlb();
+}
+
+/// Fork the 64-bit PAE/Compat low user root (`PDPT[0..3]`): share-and-copy into `dst`,
+/// eagerly deshare in PAE mode (hardware ignores R/W on PAE PDPTEs), then flush TLB.
+pub fn fork_e64_core<H: LowOps64>(is_pae_mode: bool, dst: &mut [Entry64], hw: &mut H) {
+    let root = root_base_for_mode(3, 512);
+    let user_count = recursive_idx_for_mode(3, 512) - root;
+    let mut i: usize = 0;
+    while i < user_count && i < dst.len() {
+        let mut e = hw.read_entry(root + i);
+        if e.owns_frame() {
+            e = e.clear_hw_writable();
+            hw.write_entry(root + i, e);
+            hw.inc_shared_count(e.page_num());
+        }
+        dst[i] = e;
+        i += 1;
+    }
+    hw.invalidate_tlb();
+
+    if is_pae_mode {
+        let mut j: usize = 0;
+        while j < user_count {
+            let e = hw.read_entry(root + j);
+            if e.is_present() && ((e.0 & flags::READ_WRITE) == 0) {
+                cow_entry_e64_core(root + j, hw);
+            }
+            j += 1;
+        }
+    }
+
+    hw.flush_tlb();
+}
+
+/// Free one Legacy 32-bit page table (level 1 → 1024 leaf PTEs).
+pub fn free_pt_e32_core<H: LowOps32>(pt_idx: usize, hw: &mut H) {
+    let cur = hw.read_entry(pt_idx);
+    if !cur.is_present() {
+        return;
+    }
+    let phys = cur.page_num();
+    if hw.get_ref_count(phys) == 1 {
+        if ((cur.0 as u64) & flags::READ_WRITE) == 0 {
+            hw.write_entry(pt_idx, cur.with_hw_writable());
+            hw.invalidate_tlb();
+        }
+        let child_base = (pt_idx - PAGE_TABLE_BASE_IDX) * 1024;
+        let mut j: usize = 0;
+        while j < 1024 {
+            let leaf = hw.read_entry(child_base + j);
+            if leaf.owns_frame() {
+                hw.release_page(leaf.page_num());
+            }
+            hw.write_entry(child_base + j, Entry32(0));
+            j += 1;
+        }
+    }
+    hw.replace_mapping(pt_idx, Entry32(0));
+}
+
+/// Free all Legacy 32-bit user mappings (`PD[0..768]`) and flush TLB.
+pub fn free_user_e32_core<H: LowOps32>(hw: &mut H) {
+    let root = root_base_for_mode(2, 1024);
+    let user_count = recursive_idx_for_mode(2, 1024) - root;
+    let mut i: usize = 0;
+    while i < user_count {
+        free_pt_e32_core(root + i, hw);
+        i += 1;
+    }
+    hw.invalidate_tlb();
+}
+
+/// Free one PAE/Compat 64-bit page table (level 1 → 512 leaf PTEs).
+pub fn free_pt_e64_core<H: LowOps64>(pt_idx: usize, hw: &mut H) {
+    let cur = hw.read_entry(pt_idx);
+    if !cur.is_present() {
+        return;
+    }
+    let phys = cur.page_num();
+    if hw.get_ref_count(phys) == 1 {
+        if (cur.0 & flags::READ_WRITE) == 0 {
+            hw.write_entry(pt_idx, cur.with_hw_writable());
+            hw.invalidate_tlb();
+        }
+        let child_base = (pt_idx - PAGE_TABLE_BASE_IDX) * 512;
+        let mut j: usize = 0;
+        while j < 512 {
+            let leaf = hw.read_entry(child_base + j);
+            if leaf.owns_frame() {
+                hw.release_page(leaf.page_num());
+            }
+            hw.write_entry(child_base + j, Entry64(0));
+            j += 1;
+        }
+    }
+    hw.replace_mapping(pt_idx, Entry64(0));
+}
+
+/// Free one PAE/Compat 64-bit page directory (level 2 → 512 PTs).
+pub fn free_pd_e64_core<H: LowOps64>(pd_idx: usize, hw: &mut H) {
+    let cur = hw.read_entry(pd_idx);
+    if !cur.is_present() {
+        return;
+    }
+    let phys = cur.page_num();
+    if hw.get_ref_count(phys) == 1 {
+        if (cur.0 & flags::READ_WRITE) == 0 {
+            hw.write_entry(pd_idx, cur.with_hw_writable());
+            hw.invalidate_tlb();
+        }
+        let child_base = (pd_idx - PAGE_TABLE_BASE_IDX) * 512;
+        let mut j: usize = 0;
+        while j < 512 {
+            free_pt_e64_core(child_base + j, hw);
+            j += 1;
+        }
+    }
+    hw.replace_mapping(pd_idx, Entry64(0));
+}
+
+/// Free all PAE/Compat low 3 GiB user mappings (`PDPT[0..3]`) and flush TLB.
+pub fn free_user_e64_core<H: LowOps64>(hw: &mut H) {
+    let root = root_base_for_mode(3, 512);
+    let user_count = recursive_idx_for_mode(3, 512) - root;
+    let mut i: usize = 0;
+    while i < user_count {
+        free_pd_e64_core(root + i, hw);
+        i += 1;
+    }
+    hw.invalidate_tlb();
+}
+
+// ============================================================================
+// Kernel W^X Hardening & Privileged Entry Construction
+// ============================================================================
+
+/// Hardware TLB invalidation callback.
+pub trait TlbOps {
+    fn invalidate_tlb(&mut self);
+}
+
+/// Harden Legacy 32-bit kernel sections: `.text` and `.rodata` read-only (`READ_WRITE=0, SOFT_RO=1`),
+/// then invalidate TLB.
+pub fn harden_kernel_e32<H: TlbOps>(
+    entries: &mut [Entry32],
+    text_start_page: usize,
+    text_end_page: usize,
+    rodata_end_page: usize,
+    hw: &mut H,
+) {
+    let rw_mask = !(flags::READ_WRITE as u32);
+    let soft_ro = flags::SOFT_RO as u32;
+    let mut i = text_start_page;
+    while i < text_end_page && i < entries.len() {
+        entries[i] = Entry32((entries[i].0 & rw_mask) | soft_ro);
+        i += 1;
+    }
+    let mut j = text_end_page;
+    while j < rodata_end_page && j < entries.len() {
+        entries[j] = Entry32((entries[j].0 & rw_mask) | soft_ro);
+        j += 1;
+    }
+    hw.invalidate_tlb();
+}
+
+/// Harden PAE/Compat 64-bit kernel sections (W^X):
+/// - `.text`: `READ_WRITE=0, SOFT_RO=1` (executable)
+/// - `.rodata`: `READ_WRITE=0, SOFT_RO=1`, and `NO_EXECUTE=1` when `nx_enabled`
+/// - `.data`/`.bss`: `NO_EXECUTE=1` when `nx_enabled`
+/// Then invalidate TLB.
+pub fn harden_kernel_e64<H: TlbOps>(
+    entries: &mut [Entry64],
+    text_start_page: usize,
+    text_end_page: usize,
+    rodata_end_page: usize,
+    data_start_page: usize,
+    data_end_page: usize,
+    nx_enabled: bool,
+    hw: &mut H,
+) {
+    let mut i = text_start_page;
+    while i < text_end_page && i < entries.len() {
+        entries[i] = Entry64((entries[i].0 & !flags::READ_WRITE) | flags::SOFT_RO);
+        i += 1;
+    }
+    let mut j = text_end_page;
+    while j < rodata_end_page && j < entries.len() {
+        let mut raw = (entries[j].0 & !flags::READ_WRITE) | flags::SOFT_RO;
+        if nx_enabled {
+            raw |= flags::NO_EXECUTE;
+        }
+        entries[j] = Entry64(raw);
+        j += 1;
+    }
+    if nx_enabled {
+        let mut k = data_start_page;
+        while k < data_end_page && k < entries.len() {
+            entries[k] = Entry64(entries[k].0 | flags::NO_EXECUTE);
+            k += 1;
+        }
+    }
+    hw.invalidate_tlb();
+}
+
+/// Build a privileged kernel physical mapping entry (`USER = 0`, `FOREIGN = 1`).
+pub fn build_kernel_entry_e32(ppage: u64, extra_flags: u64, is_mmio: bool) -> Entry32 {
+    if is_mmio {
+        Entry32(flags::CACHE_DISABLE as u32)
+    } else {
+        let safe_flags = (extra_flags | flags::FOREIGN) & !flags::USER;
+        Entry32((((ppage << 12) | flags::PRESENT | flags::READ_WRITE) | safe_flags) as u32)
+    }
+}
+
+/// Build a privileged 64-bit kernel physical mapping entry (`USER = 0`, `FOREIGN = 1`).
+pub fn build_kernel_entry_e64(ppage: u64, extra_flags: u64, is_mmio: bool) -> Entry64 {
+    if is_mmio {
+        Entry64(flags::CACHE_DISABLE)
+    } else {
+        let safe_flags = (extra_flags | flags::FOREIGN) & !flags::USER;
+        Entry64(((ppage << 12) | flags::PRESENT | flags::READ_WRITE) | safe_flags)
+    }
+}

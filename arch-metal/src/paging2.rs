@@ -323,8 +323,15 @@ pub trait Entry: Copy + Sized + Default + 'static {
     }
 
     fn share_and_copy_slice<H: crate::paging_core::ShareOps>(src: &mut [Self], dst: &mut [Self], hw: &mut H);
-    fn cow_leaf_slot<H: crate::paging_core::CowLeafOps>(slot: &mut Self, hw: &mut H);
-    fn free_leaf_slice<H: crate::paging_core::ReleaseOps>(table: &mut [Self], hw: &mut H);
+    fn cow_entry_at(entries: &mut [Self], idx: usize);
+    fn harden_kernel_slice(
+        entries: &mut [Self],
+        text_start_page: usize,
+        text_end_page: usize,
+        rodata_end_page: usize,
+        data_start_page: usize,
+        data_end_page: usize,
+    );
 }
 
 /// Replace one hardware entry and return the displaced bits.  The store is
@@ -383,11 +390,20 @@ impl Entry for Entry32 {
     fn share_and_copy_slice<H: crate::paging_core::ShareOps>(src: &mut [Self], dst: &mut [Self], hw: &mut H) {
         crate::paging_core::share_and_copy_e32(src, dst, hw);
     }
-    fn cow_leaf_slot<H: crate::paging_core::CowLeafOps>(slot: &mut Self, hw: &mut H) {
-        crate::paging_core::cow_leaf_e32(slot, hw);
+    fn cow_entry_at(entries: &mut [Self], idx: usize) {
+        let mut hw = KernelLowHw32 { entries };
+        crate::paging_core::cow_entry_e32_core(idx, &mut hw);
     }
-    fn free_leaf_slice<H: crate::paging_core::ReleaseOps>(table: &mut [Self], hw: &mut H) {
-        crate::paging_core::free_leaf_table_e32(table, hw);
+    fn harden_kernel_slice(
+        entries: &mut [Self],
+        text_start_page: usize,
+        text_end_page: usize,
+        rodata_end_page: usize,
+        _data_start_page: usize,
+        _data_end_page: usize,
+    ) {
+        let mut hw = KernelTlbHw;
+        crate::paging_core::harden_kernel_e32(entries, text_start_page, text_end_page, rodata_end_page, &mut hw);
     }
 }
 
@@ -398,11 +414,29 @@ impl Entry for Entry64 {
     fn share_and_copy_slice<H: crate::paging_core::ShareOps>(src: &mut [Self], dst: &mut [Self], hw: &mut H) {
         crate::paging_core::share_and_copy_e64(src, dst, hw);
     }
-    fn cow_leaf_slot<H: crate::paging_core::CowLeafOps>(slot: &mut Self, hw: &mut H) {
-        crate::paging_core::cow_leaf_e64(slot, hw);
+    fn cow_entry_at(entries: &mut [Self], idx: usize) {
+        let mut hw = KernelLowHw64 { entries };
+        crate::paging_core::cow_entry_e64_core(idx, &mut hw);
     }
-    fn free_leaf_slice<H: crate::paging_core::ReleaseOps>(table: &mut [Self], hw: &mut H) {
-        crate::paging_core::free_leaf_table_e64(table, hw);
+    fn harden_kernel_slice(
+        entries: &mut [Self],
+        text_start_page: usize,
+        text_end_page: usize,
+        rodata_end_page: usize,
+        data_start_page: usize,
+        data_end_page: usize,
+    ) {
+        let mut hw = KernelTlbHw;
+        crate::paging_core::harden_kernel_e64(
+            entries,
+            text_start_page,
+            text_end_page,
+            rodata_end_page,
+            data_start_page,
+            data_end_page,
+            nx_enabled(),
+            &mut hw,
+        );
     }
 }
 
@@ -710,29 +744,23 @@ fn hardware_pdpte(entry: Entry64) -> u64 {
 /// - In 4-level Compat/Long (`CpuMode::Compat`), `ROOT[0..3]` are walked as
 ///   level-3 PDPTEs for userspace and MUST have `USER = 1` (while `ROOT[3]`
 ///   has `USER = 0`, blocking the recursive window at level 3).
-pub(crate) fn sync_pae_root_user_bits() {
-    let mode = cpu_mode();
-    if mode == CpuMode::Legacy { return; }
-    let want_user = mode == CpuMode::Compat;
-    if let Entries::E64(e) = entries() {
-        let root = root_base();
-        for i in 0..3 {
-            if e[root + i].present() {
-                e[root + i].set_user(want_user);
-            }
-        }
-    }
-}
-
 pub fn sync_hw_pdpt() {
-    if cpu_mode() == CpuMode::Legacy { return; }
-
-    sync_pae_root_user_bits();
+    let core_mode = match cpu_mode() {
+        CpuMode::Legacy => return,
+        CpuMode::Pae => crate::paging_core::CoreCpuMode::Pae,
+        CpuMode::Compat => crate::paging_core::CoreCpuMode::Compat,
+    };
+    let phys_bits = crate::x86::cpu_capabilities().physical_address_bits();
     if let Entries::E64(e) = entries() {
         let root = root_base();
-        for i in 0..4 {
-            unsafe { HW_PDPT.0[i] = hardware_pdpte(e[root + i]); }
-        }
+        let hw_pdpt_slice = unsafe { core::slice::from_raw_parts_mut((&raw mut HW_PDPT).cast::<u64>(), 4) };
+        let ok = crate::paging_core::sync_pae_hw_pdpt_core(
+            core_mode,
+            &mut e[root..root + 4],
+            hw_pdpt_slice,
+            phys_bits,
+        );
+        assert!(ok, "virtual root has a directory outside the CPU's physical address width");
     }
 }
 
@@ -1580,64 +1608,24 @@ pub fn pde_index<E: Entry>(page: usize) -> usize {
 pub(crate) fn fork_current(child_root: &mut AddressSpace) {
     let _paging = PagingGuard::lock();
     crate::high_paging::fork(child_root);
-    let user_count = recursive_idx() - root_base();
-    // Use a stack buffer for the full root page copy.
-    // share_and_copy writes all entries (including kernel), but we only
-    // need user entries for child_root.
     match entries() {
         Entries::E32(e) => {
-            let mut buf = [Entry32::default(); PAGE_SIZE / core::mem::size_of::<Entry32>()];
-            fork_generic(e, &mut buf);
-            for (i, item) in buf.iter().enumerate().take(user_count) {
-                unsafe { let _ = replace_entry(&mut child_root.e32[i], *item); }
-            }
+            let mut hw = KernelLowHw32 { entries: e };
+            unsafe { crate::paging_core::fork_e32_core(&mut child_root.e32[..768], &mut hw); }
         }
         Entries::E64(e) => {
-            let mut buf = [Entry64::default(); PAGE_SIZE / core::mem::size_of::<Entry64>()];
-            fork_generic(e, &mut buf);
-            for (i, item) in buf.iter().enumerate().take(user_count) {
-                unsafe { let _ = replace_entry(&mut child_root.e64[i], *item); }
-            }
+            let is_pae_mode = cpu_mode() == CpuMode::Pae;
+            let mut hw = KernelLowHw64 { entries: e };
+            unsafe { crate::paging_core::fork_e64_core(is_pae_mode, &mut child_root.e64[..3], &mut hw); }
         }
     }
 }
 
-/// Fork the current address space (COW).
-///
-/// All modes: share_and_copy the root (PD for legacy, PDPT for PAE/compat).
-/// PAE only: deshare user entries [0..recursive) because PAE hardware
-/// ignores R/W on PDPT entries.
-fn fork_generic<E: Entry>(entries: &mut [E], dst: &mut [E]) {
-    let root = root_base();
-    let user_count = recursive_idx() - root;
-    share_and_copy(&mut entries[root..root + user_count], &mut dst[..user_count]);
-
-    // Eagerly deshare all user PD/PDPT entries so that COW enforcement
-    // is pushed down to leaf PTEs.  This avoids cascading COW (where a
-    // PD-level fault must share_and_copy before the leaf fault can fire)
-    // which is fragile and hard to keep refcount-correct.
-    //
-    // PAE MUST do this (hardware ignores R/W on PDPT entries).
-    // Legacy benefits from the same simplification.
-    // Compat doesn't need it (PDPT entries have full R/W enforcement).
-    if cpu_mode() == CpuMode::Pae {
-        let root = root_base();
-        let user_count = recursive_idx() - root;
-        for i in 0..user_count {
-            if entries[root + i].present() && !entries[root + i].hw_writable() {
-                cow_entry(entries, root + i);
-            }
-        }
-    }
-
-    flush_tlb();
-}
-
 // =============================================================================
-// COW fault handling
+// COW fault handling & recursive teardown (hardware adapters for `paging_core`)
 // =============================================================================
 
-/// Hardware/memory adapter implementing `paging_core`'s safe callback traits.
+/// Hardware/memory adapter implementing `paging_core::ShareOps`.
 struct KernelPagingHw;
 
 impl crate::paging_core::ShareOps for KernelPagingHw {
@@ -1647,165 +1635,170 @@ impl crate::paging_core::ShareOps for KernelPagingHw {
     }
 }
 
-impl crate::paging_core::ReleaseOps for KernelPagingHw {
+/// Hardware TLB adapter implementing `paging_core::TlbOps`.
+struct KernelTlbHw;
+
+impl crate::paging_core::TlbOps for KernelTlbHw {
     #[inline]
-    fn release_page(&mut self, page: u64) {
-        crate::memory::release_page(page);
+    fn invalidate_tlb(&mut self) {
+        invalidate_tlb();
     }
 }
 
-impl crate::paging_core::CowLeafOps for KernelPagingHw {
+#[inline]
+fn copy_phys_to_fresh_page(old_phys: u64) -> u64 {
+    // Both frames are reached through the resident physical window.
+    // A COW operation must never dereference a guest virtual address.
+    let scratch = &raw mut crate::SCRATCH;
+    let saved = temp_swap(old_phys);
+    unsafe { core::ptr::copy_nonoverlapping(
+        (&raw const TEMP_PAGE).cast::<u8>(), scratch.cast::<u8>(), PAGE_SIZE); }
+    let _ = fresh_temp_page();
+    unsafe { core::ptr::copy_nonoverlapping(
+        scratch.cast::<u8>(), (&raw mut TEMP_PAGE).cast::<u8>(), PAGE_SIZE); }
+    temp_swap(saved)
+}
+
+/// Hardware/memory adapter for Legacy 32-bit `paging_core` operations.
+struct KernelLowHw32<'a> {
+    entries: &'a mut [Entry32],
+}
+
+impl crate::paging_core::LowOps32 for KernelLowHw32<'_> {
+    #[inline]
+    fn read_entry(&self, idx: usize) -> Entry32 { self.entries[idx] }
+    #[inline]
+    fn write_entry(&mut self, idx: usize, entry: Entry32) {
+        let _ = replace_entry(&mut self.entries[idx], entry);
+    }
+    #[inline]
+    fn replace_mapping(&mut self, idx: usize, entry: Entry32) {
+        replace_mapping(&mut self.entries[idx], entry);
+    }
     #[inline]
     fn get_ref_count(&self, page: u64) -> crate::paging_core::RefCount {
         crate::memory::get_ref_count(page)
     }
-
+    #[inline]
+    fn inc_shared_count(&mut self, page: u64) {
+        crate::memory::inc_shared_count(page);
+    }
+    #[inline]
+    fn alloc_page(&mut self) -> u64 {
+        crate::memory::take_page().expect("COW has no supplied backing page")
+    }
     #[inline]
     fn copy_to_fresh_page(&mut self, old_phys: u64) -> u64 {
-        // Both frames are reached through the resident physical window.
-        // A COW operation must never dereference a guest virtual address.
-        let scratch = &raw mut crate::SCRATCH;
-        let saved = temp_swap(old_phys);
-        unsafe { core::ptr::copy_nonoverlapping(
-            (&raw const TEMP_PAGE).cast::<u8>(), scratch.cast::<u8>(), PAGE_SIZE); }
-        let _ = fresh_temp_page();
-        unsafe { core::ptr::copy_nonoverlapping(
-            scratch.cast::<u8>(), (&raw mut TEMP_PAGE).cast::<u8>(), PAGE_SIZE); }
-        temp_swap(saved)
+        copy_phys_to_fresh_page(old_phys)
     }
-
     #[inline]
     fn release_page(&mut self, page: u64) {
         crate::memory::release_page(page);
     }
+    #[inline]
+    fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize) {
+        let saved = temp_swap(old_phys);
+        let src = unsafe {
+            let tp = &raw mut TEMP_PAGE;
+            core::slice::from_raw_parts_mut((*tp).0.as_mut_ptr() as *mut Entry32, 1024)
+        };
+        let mut hw = KernelPagingHw;
+        crate::paging_core::share_and_copy_e32(src, &mut self.entries[child_base..child_base + 1024], &mut hw);
+        let _ = temp_swap(saved);
+    }
+    #[inline]
+    fn invlpg(&mut self, page_idx: usize) {
+        crate::x86::invlpg(page_idx * PAGE_SIZE);
+    }
+    #[inline]
+    fn invalidate_tlb(&mut self) { invalidate_tlb(); }
+    #[inline]
+    fn flush_tlb(&mut self) { flush_tlb(); }
 }
 
-/// COW-share a page table page: mark each present non-MMIO entry R/O
-/// in `src`, increment its ref count, and write the R/O copy to `dst`.
-/// PagingGuard covers the entire transition. Other roots sharing this table
-/// already have a read-only ancestor, so clearing child write bits cannot
-/// invalidate a writable translation in a running sibling.
-fn share_and_copy<E: Entry>(src: &mut [E], dst: &mut [E]) {
-    debug_assert_eq!(src.len(), dst.len());
-    let mut hw = KernelPagingHw;
-    E::share_and_copy_slice(src, dst, &mut hw);
-    invalidate_tlb();
+/// Hardware/memory adapter for PAE/Compat 64-bit `paging_core` operations.
+struct KernelLowHw64<'a> {
+    entries: &'a mut [Entry64],
+}
+
+impl crate::paging_core::LowOps64 for KernelLowHw64<'_> {
+    #[inline]
+    fn read_entry(&self, idx: usize) -> Entry64 { self.entries[idx] }
+    #[inline]
+    fn write_entry(&mut self, idx: usize, entry: Entry64) {
+        let _ = replace_entry(&mut self.entries[idx], entry);
+    }
+    #[inline]
+    fn replace_mapping(&mut self, idx: usize, entry: Entry64) {
+        replace_mapping(&mut self.entries[idx], entry);
+    }
+    #[inline]
+    fn get_ref_count(&self, page: u64) -> crate::paging_core::RefCount {
+        crate::memory::get_ref_count(page)
+    }
+    #[inline]
+    fn inc_shared_count(&mut self, page: u64) {
+        crate::memory::inc_shared_count(page);
+    }
+    #[inline]
+    fn alloc_page(&mut self) -> u64 {
+        crate::memory::take_page().expect("COW has no supplied backing page")
+    }
+    #[inline]
+    fn copy_to_fresh_page(&mut self, old_phys: u64) -> u64 {
+        copy_phys_to_fresh_page(old_phys)
+    }
+    #[inline]
+    fn release_page(&mut self, page: u64) {
+        crate::memory::release_page(page);
+    }
+    #[inline]
+    fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize) {
+        let saved = temp_swap(old_phys);
+        let src = unsafe {
+            let tp = &raw mut TEMP_PAGE;
+            core::slice::from_raw_parts_mut((*tp).0.as_mut_ptr() as *mut Entry64, 512)
+        };
+        let mut hw = KernelPagingHw;
+        crate::paging_core::share_and_copy_e64(src, &mut self.entries[child_base..child_base + 512], &mut hw);
+        let _ = temp_swap(saved);
+    }
+    #[inline]
+    fn invlpg(&mut self, page_idx: usize) {
+        crate::x86::invlpg(page_idx * PAGE_SIZE);
+    }
+    #[inline]
+    fn invalidate_tlb(&mut self) { invalidate_tlb(); }
+    #[inline]
+    fn flush_tlb(&mut self) { flush_tlb(); }
 }
 
 /// COW a single entry (leaf data page or page table).
-///
-/// If sole owner, just sets hw_writable. Otherwise allocates a new page,
-/// copies the old contents, and updates the entry. For page table entries,
-/// also marks children R/O and increments their ref counts.
 pub fn cow_entry<E: Entry>(entries: &mut [E], idx: usize) {
     let _paging = PagingGuard::lock();
-    use crate::memory;
-
     debug_assert!(idx < recursive_idx(),
         "cow_entry: idx {} is at or above recursive entry, must be a user entry", idx);
-
-    if idx < PAGE_TABLE_BASE_IDX {
-        let mut hw = KernelPagingHw;
-        E::cow_leaf_slot(&mut entries[idx], &mut hw);
-        crate::x86::invlpg(idx * PAGE_SIZE);
-        return;
-    }
-
-    let old_phys = entries[idx].page();
-    let ref_count = memory::get_ref_count(old_phys);
-
-    if ref_count == 1 && entries[idx].raw() & flags::FOREIGN == 0 {
-        // Sole owner — just make writable
-        entries[idx].set_hw_writable(true);
-        invalidate_tlb();
-        return;
-    }
-
-    let epp = entries_per_page::<E>();
-    let child_base = (idx - PAGE_TABLE_BASE_IDX) * epp;
-    debug_assert!(child_base + epp <= NUM_PAGES,
-        "cow_entry: idx {:#x} is not a non-leaf recursive entry", idx);
-    // Point entries[idx] at a fresh page first, so the recursive view
-    // of child entries is writable (no R/O ancestor). Then temp_map
-    // the old page as src and share_and_copy into the recursive view.
-    let user = entries[idx].user();
-    let p = memory::take_page().expect("COW has no supplied backing page");
-    let displaced = replace_entry(&mut entries[idx], E::new(p, true, user));
-    debug_assert_eq!(displaced.page(), old_phys);
-    invalidate_tlb();
-    let saved = temp_swap(old_phys);
-    let src = unsafe { let tp = &raw mut TEMP_PAGE; core::slice::from_raw_parts_mut((*tp).0.as_mut_ptr() as *mut E, epp) };
-    share_and_copy(src, &mut entries[child_base..child_base + epp]);
-    memory::release_page(temp_swap(saved));
+    E::cow_entry_at(entries, idx);
 }
 
 // =============================================================================
 // Free user pages
 // =============================================================================
 
-/// Generic free: walk user root entries, recursively free subtrees.
-fn free_generic<E: Entry>(entries: &mut [E]) {
-    let root = root_base();
-    let user_count = recursive_idx() - root;
-
-    for i in 0..user_count {
-        if entries[root + i].present() {
-            free_subtree(entries, root + i);
-        }
-    }
-    invalidate_tlb();
-}
-
-/// Free all user pages in current address space.
-///
-/// Recursively walks from root user entries down to leaf pages.
-/// Shared subtrees (ref count > 1) are freed with a single dec-ref.
-/// Sole-owned subtrees are walked and freed page by page.
 /// Free all user-space pages and page tables.
 pub fn free_user_pages() {
     let _paging = PagingGuard::lock();
     crate::high_paging::clean();
     match entries() {
-        Entries::E32(e) => free_generic(e),
-        Entries::E64(e) => free_generic(e),
-    }
-}
-
-/// Recursively free a page table subtree rooted at `parent_idx`.
-///
-/// If the page at parent_idx is shared (ref > 1), just dec-ref.
-/// If sole-owned, walk children: recurse for intermediate levels,
-/// free directly for leaf pages.
-fn free_subtree<E: Entry>(entries: &mut [E], parent_idx: usize) {
-    if !entries[parent_idx].present() {
-        return;
-    }
-
-    let epp = entries_per_page::<E>();
-    let ref_count = crate::memory::get_ref_count(entries[parent_idx].page());
-
-    if ref_count == 1 {
-        // A formerly shared table can now have one owner while its ancestor
-        // remains hardware read-only. Make the recursive view writable before
-        // clearing children; teardown must not invoke the fault handler.
-        if !entries[parent_idx].hw_writable() {
-            entries[parent_idx].set_hw_writable(true);
-            invalidate_tlb();
+        Entries::E32(e) => {
+            let mut hw = KernelLowHw32 { entries: e };
+            crate::paging_core::free_user_e32_core(&mut hw);
         }
-        // Sole owner — walk children
-        let child_base = (parent_idx - PAGE_TABLE_BASE_IDX) * epp;
-        if child_base >= PAGE_TABLE_BASE_IDX {
-            for j in 0..epp {
-                free_subtree(entries, child_base + j);
-            }
-        } else {
-            let mut hw = KernelPagingHw;
-            E::free_leaf_slice(&mut entries[child_base..child_base + epp], &mut hw);
+        Entries::E64(e) => {
+            let mut hw = KernelLowHw64 { entries: e };
+            crate::paging_core::free_user_e64_core(&mut hw);
         }
     }
-    // For a shared subtree this drops only our table-page reference. For a
-    // sole-owned subtree the children have already been drained above.
-    replace_mapping(&mut entries[parent_idx], E::default());
 }
 
 // =============================================================================
@@ -1894,29 +1887,13 @@ pub fn map_kernel_physical(vpage: usize, count: usize, ppage: u64, extra_flags: 
     match entries() {
         Entries::E32(e) => {
             for i in 0..count {
-                let incoming = if mmio {
-                    let mut x = Entry32::default();
-                    x.set_raw(flags::CACHE_DISABLE);
-                    x
-                } else {
-                    let mut x = Entry32::new(ppage + i as u64, true, false);
-                    x.set_raw(x.raw() | extra_flags);
-                    x
-                };
+                let incoming = crate::paging_core::build_kernel_entry_e32(ppage + i as u64, extra_flags, mmio);
                 replace_mapping(&mut e[vpage + i], incoming);
             }
         }
         Entries::E64(e) => {
             for i in 0..count {
-                let incoming = if mmio {
-                    let mut x = Entry64::default();
-                    x.set_raw(flags::CACHE_DISABLE);
-                    x
-                } else {
-                    let mut x = Entry64::new(ppage + i as u64, true, false);
-                    x.set_raw(x.raw() | extra_flags);
-                    x
-                };
+                let incoming = crate::paging_core::build_kernel_entry_e64(ppage + i as u64, extra_flags, mmio);
                 replace_mapping(&mut e[vpage + i], incoming);
             }
         }
@@ -1957,24 +1934,13 @@ fn harden_kernel<E: Entry>(entries: &mut [E]) {
     lib::compact_println!("  .data:   {:#x}-{:#x} (pages {}-{}): RW- NX",
         data_start, data_end, data_start_page, data_end_page);
 
-    // .text: read-only, executable (no NX)
-    for slot in entries.iter_mut().take(text_end_page).skip(text_start_page) {
-        slot.set_hw_writable(false);
-        slot.set_writable(false);
-    }
-
-    // .rodata: read-only, non-executable
-    for slot in entries.iter_mut().take(rodata_end_page).skip(text_end_page) {
-        slot.set_hw_writable(false);
-        slot.set_writable(false);
-        slot.set_no_execute(true);
-    }
-
-    // .data/.bss: read-write, non-executable
-    for slot in entries.iter_mut().take(data_end_page).skip(data_start_page) {
-        slot.set_no_execute(true);
-    }
-
-    invalidate_tlb();
+    E::harden_kernel_slice(
+        entries,
+        text_start_page,
+        text_end_page,
+        rodata_end_page,
+        data_start_page,
+        data_end_page,
+    );
     lib::compact_println!("Kernel hardening complete");
 }

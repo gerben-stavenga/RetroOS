@@ -1431,4 +1431,1173 @@ def sync_and_load_cr3
     let hw1 ← ActivateOpsInst.write_cr3 hw cr3
     ok (true, root_entries1, hw_pdpt, hw1)
 
+/-- [paging_core::sync_pae_hw_pdpt_core]: loop body 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 1:0-564:13
+    Visibility: public -/
+@[rust_loop_body]
+def sync_pae_hw_pdpt_core_loop0.body
+  (root_entries : Slice Entry64) (i : Std.Usize) :
+  Result (ControlFlow ((Slice Entry64) × Std.Usize) (Slice Entry64))
+  := do
+  if i < 3#usize
+  then
+    let i1 := Slice.len root_entries
+    if i < i1
+    then
+      let e ← Slice.index_usize root_entries i
+      let b ← Entry64.is_present e
+      if b
+      then
+        let i2 ← flags.USER
+        let i3 ← lift (~~~ i2)
+        let i4 ← lift (e &&& i3)
+        let s ← Slice.update root_entries i i4
+        let i5 ← i + 1#usize
+        ok (cont (s, i5))
+      else let i2 ← i + 1#usize
+           ok (cont (root_entries, i2))
+    else ok (done root_entries)
+  else ok (done root_entries)
+
+/-- [paging_core::sync_pae_hw_pdpt_core]: loop 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 1:0-564:13
+    Visibility: public -/
+@[rust_loop]
+def sync_pae_hw_pdpt_core_loop0
+  (root_entries : Slice Entry64) (i : Std.Usize) : Result (Slice Entry64) := do
+  loop
+    (fun (root_entries1, i1) => sync_pae_hw_pdpt_core_loop0.body root_entries1
+      i1)
+    (root_entries, i)
+
+/-- [paging_core::sync_pae_hw_pdpt_core]: loop body 1:
+    Source: 'arch-metal/src/paging_core.rs', lines 1:0-572:13
+    Visibility: public -/
+@[rust_loop_body]
+def sync_pae_hw_pdpt_core_loop1.body
+  (root_entries : Slice Entry64) (phys_bits : Std.U32)
+  (hw_pdpt : Slice Std.U64) (ok1 : Bool) (j : Std.Usize) :
+  Result (ControlFlow ((Slice Std.U64) × Bool × Std.Usize) ((Slice Std.U64)
+    × Bool))
+  := do
+  if ok1
+  then
+    if j < 4#usize
+    then
+      let i := Slice.len root_entries
+      if j < i
+      then
+        let i1 := Slice.len hw_pdpt
+        if j < i1
+        then
+          let e ← Slice.index_usize root_entries j
+          let o ← encode_pae_pdpte e phys_bits
+          let (hw_pdpt1, ok2) ←
+            match o with
+            | none => ok (hw_pdpt, false)
+            | some v => do
+                        let s ← Slice.update hw_pdpt j v
+                        ok (s, ok1)
+          let j1 ← j + 1#usize
+          ok (cont (hw_pdpt1, ok2, j1))
+        else ok (done (hw_pdpt, ok1))
+      else ok (done (hw_pdpt, ok1))
+    else ok (done (hw_pdpt, ok1))
+  else ok (done (hw_pdpt, ok1))
+
+/-- [paging_core::sync_pae_hw_pdpt_core]: loop 1:
+    Source: 'arch-metal/src/paging_core.rs', lines 1:0-572:13
+    Visibility: public -/
+@[rust_loop]
+def sync_pae_hw_pdpt_core_loop1
+  (root_entries : Slice Entry64) (hw_pdpt : Slice Std.U64)
+  (phys_bits : Std.U32) (ok1 : Bool) (j : Std.Usize) :
+  Result ((Slice Std.U64) × Bool)
+  := do
+  loop
+    (fun (hw_pdpt1, ok2, j1) => sync_pae_hw_pdpt_core_loop1.body root_entries
+      phys_bits hw_pdpt1 ok2 j1)
+    (hw_pdpt, ok1, j)
+
+/-- [paging_core::sync_pae_hw_pdpt_core]: loop body 2:
+    Source: 'arch-metal/src/paging_core.rs', lines 1:0-581:13
+    Visibility: public -/
+@[rust_loop_body]
+def sync_pae_hw_pdpt_core_loop2.body
+  (root_entries : Slice Entry64) (i : Std.Usize) :
+  Result (ControlFlow ((Slice Entry64) × Std.Usize) (Slice Entry64))
+  := do
+  if i < 3#usize
+  then
+    let i1 := Slice.len root_entries
+    if i < i1
+    then
+      let e ← Slice.index_usize root_entries i
+      let b ← Entry64.is_present e
+      if b
+      then
+        let i2 ← flags.USER
+        let i3 ← lift (e ||| i2)
+        let s ← Slice.update root_entries i i3
+        let i4 ← i + 1#usize
+        ok (cont (s, i4))
+      else let i2 ← i + 1#usize
+           ok (cont (root_entries, i2))
+    else ok (done root_entries)
+  else ok (done root_entries)
+
+/-- [paging_core::sync_pae_hw_pdpt_core]: loop 2:
+    Source: 'arch-metal/src/paging_core.rs', lines 1:0-581:13
+    Visibility: public -/
+@[rust_loop]
+def sync_pae_hw_pdpt_core_loop2
+  (root_entries : Slice Entry64) (i : Std.Usize) : Result (Slice Entry64) := do
+  loop
+    (fun (root_entries1, i1) => sync_pae_hw_pdpt_core_loop2.body root_entries1
+      i1)
+    (root_entries, i)
+
+/-- [paging_core::sync_pae_hw_pdpt_core]: loop body 3:
+    Source: 'arch-metal/src/paging_core.rs', lines 1:0-589:13
+    Visibility: public -/
+@[rust_loop_body]
+def sync_pae_hw_pdpt_core_loop3.body
+  (root_entries : Slice Entry64) (phys_bits : Std.U32)
+  (hw_pdpt : Slice Std.U64) (ok1 : Bool) (j : Std.Usize) :
+  Result (ControlFlow ((Slice Std.U64) × Bool × Std.Usize) ((Slice Std.U64)
+    × Bool))
+  := do
+  if ok1
+  then
+    if j < 4#usize
+    then
+      let i := Slice.len root_entries
+      if j < i
+      then
+        let i1 := Slice.len hw_pdpt
+        if j < i1
+        then
+          let e ← Slice.index_usize root_entries j
+          let o ← encode_pae_pdpte e phys_bits
+          let (hw_pdpt1, ok2) ←
+            match o with
+            | none => ok (hw_pdpt, false)
+            | some v => do
+                        let s ← Slice.update hw_pdpt j v
+                        ok (s, ok1)
+          let j1 ← j + 1#usize
+          ok (cont (hw_pdpt1, ok2, j1))
+        else ok (done (hw_pdpt, ok1))
+      else ok (done (hw_pdpt, ok1))
+    else ok (done (hw_pdpt, ok1))
+  else ok (done (hw_pdpt, ok1))
+
+/-- [paging_core::sync_pae_hw_pdpt_core]: loop 3:
+    Source: 'arch-metal/src/paging_core.rs', lines 1:0-589:13
+    Visibility: public -/
+@[rust_loop]
+def sync_pae_hw_pdpt_core_loop3
+  (root_entries : Slice Entry64) (hw_pdpt : Slice Std.U64)
+  (phys_bits : Std.U32) (ok1 : Bool) (j : Std.Usize) :
+  Result ((Slice Std.U64) × Bool)
+  := do
+  loop
+    (fun (hw_pdpt1, ok2, j1) => sync_pae_hw_pdpt_core_loop3.body root_entries
+      phys_bits hw_pdpt1 ok2 j1)
+    (hw_pdpt, ok1, j)
+
+/-- [paging_core::sync_pae_hw_pdpt_core]:
+    Source: 'arch-metal/src/paging_core.rs', lines 548:0-593:1
+    Visibility: public -/
+def sync_pae_hw_pdpt_core
+  (mode : CoreCpuMode) (root_entries : Slice Entry64) (hw_pdpt : Slice Std.U64)
+  (phys_bits : Std.U32) :
+  Result (Bool × (Slice Entry64) × (Slice Std.U64))
+  := do
+  match mode with
+  | CoreCpuMode.Legacy => ok (true, root_entries, hw_pdpt)
+  | CoreCpuMode.Pae =>
+    let root_entries1 ← sync_pae_hw_pdpt_core_loop0 root_entries 0#usize
+    let (hw_pdpt1, ok1) ←
+      sync_pae_hw_pdpt_core_loop1 root_entries1 hw_pdpt phys_bits true 0#usize
+    ok (ok1, root_entries1, hw_pdpt1)
+  | CoreCpuMode.Compat =>
+    let root_entries1 ← sync_pae_hw_pdpt_core_loop2 root_entries 0#usize
+    let (hw_pdpt1, ok1) ←
+      sync_pae_hw_pdpt_core_loop3 root_entries1 hw_pdpt phys_bits true 0#usize
+    ok (ok1, root_entries1, hw_pdpt1)
+
+/-- Trait declaration: [paging_core::LowOps32]
+    Source: 'arch-metal/src/paging_core.rs', lines 600:0-613:1
+    Visibility: public -/
+structure LowOps32 (Self : Type _) where
+  read_entry : Self → Std.Usize → Result Entry32
+  write_entry : Self → Std.Usize → Entry32 → Result Self
+  replace_mapping : Self → Std.Usize → Entry32 → Result Self
+  get_ref_count : Self → Std.U64 → Result Std.U8
+  inc_shared_count : Self → Std.U64 → Result Self
+  alloc_page : Self → Result (Std.U64 × Self)
+  copy_to_fresh_page : Self → Std.U64 → Result (Std.U64 × Self)
+  release_page : Self → Std.U64 → Result Self
+  share_and_copy_from_phys : Self → Std.U64 → Std.Usize → Result Self
+  invlpg : Self → Std.Usize → Result Self
+  invalidate_tlb : Self → Result Self
+  flush_tlb : Self → Result Self
+
+/-- Trait declaration: [paging_core::LowOps64]
+    Source: 'arch-metal/src/paging_core.rs', lines 616:0-629:1
+    Visibility: public -/
+structure LowOps64 (Self : Type _) where
+  read_entry : Self → Std.Usize → Result Entry64
+  write_entry : Self → Std.Usize → Entry64 → Result Self
+  replace_mapping : Self → Std.Usize → Entry64 → Result Self
+  get_ref_count : Self → Std.U64 → Result Std.U8
+  inc_shared_count : Self → Std.U64 → Result Self
+  alloc_page : Self → Result (Std.U64 × Self)
+  copy_to_fresh_page : Self → Std.U64 → Result (Std.U64 × Self)
+  release_page : Self → Std.U64 → Result Self
+  share_and_copy_from_phys : Self → Std.U64 → Std.Usize → Result Self
+  invlpg : Self → Std.Usize → Result Self
+  invalidate_tlb : Self → Result Self
+  flush_tlb : Self → Result Self
+
+/-- [paging_core::cow_entry_e32_core]:
+    Source: 'arch-metal/src/paging_core.rs', lines 632:0-669:1
+    Visibility: public -/
+def cow_entry_e32_core
+  {H : Type _} (LowOps32Inst : LowOps32 H) (idx : Std.Usize) (hw : H) :
+  Result H
+  := do
+  let cur ← LowOps32Inst.read_entry hw idx
+  let old_phys ← Entry32.page_num cur
+  if idx < PAGE_TABLE_BASE_IDX
+  then
+    let i ← LowOps32Inst.get_ref_count hw old_phys
+    let hw1 ←
+      if i = 1#u8
+      then
+        do
+        let b ← Entry32.is_foreign cur
+        if b
+        then
+          let (new_phys, hw2) ← LowOps32Inst.copy_to_fresh_page hw old_phys
+          let e ← Entry32.remap_writable cur new_phys
+          let hw3 ← LowOps32Inst.write_entry hw2 idx e
+          let b1 ← Entry32.owns_frame cur
+          if b1
+          then LowOps32Inst.release_page hw3 old_phys
+          else ok hw3
+        else
+          let e ← Entry32.with_hw_writable cur
+          LowOps32Inst.write_entry hw idx e
+      else
+        do
+        let (new_phys, hw2) ← LowOps32Inst.copy_to_fresh_page hw old_phys
+        let e ← Entry32.remap_writable cur new_phys
+        let hw3 ← LowOps32Inst.write_entry hw2 idx e
+        let b ← Entry32.owns_frame cur
+        if b
+        then LowOps32Inst.release_page hw3 old_phys
+        else ok hw3
+    LowOps32Inst.invlpg hw1 idx
+  else
+    let i ← LowOps32Inst.get_ref_count hw old_phys
+    if i = 1#u8
+    then
+      let b ← Entry32.is_foreign cur
+      if b
+      then
+        let i1 ← idx - PAGE_TABLE_BASE_IDX
+        let child_base ← i1 * 1024#usize
+        let i2 ← flags.USER
+        let i3 ← lift (UScalar.cast .U32 i2)
+        let user_bit ← lift (cur &&& i3)
+        let (new_p, hw1) ← LowOps32Inst.alloc_page hw
+        let i4 ← lift (UScalar.cast .U32 new_p)
+        let i5 ← i4 <<< 12#i32
+        let i6 ← flags.PRESENT
+        let i7 ← lift (UScalar.cast .U32 i6)
+        let i8 ← lift (i5 ||| i7)
+        let i9 ← flags.READ_WRITE
+        let i10 ← lift (UScalar.cast .U32 i9)
+        let i11 ← lift (i8 ||| i10)
+        let i12 ← lift (i11 ||| user_bit)
+        let hw2 ← LowOps32Inst.write_entry hw1 idx i12
+        let hw3 ← LowOps32Inst.invalidate_tlb hw2
+        let hw4 ←
+          LowOps32Inst.share_and_copy_from_phys hw3 old_phys child_base
+        let hw5 ← LowOps32Inst.invalidate_tlb hw4
+        LowOps32Inst.release_page hw5 old_phys
+      else
+        let e ← Entry32.with_hw_writable cur
+        let hw1 ← LowOps32Inst.write_entry hw idx e
+        LowOps32Inst.invalidate_tlb hw1
+    else
+      let i1 ← idx - PAGE_TABLE_BASE_IDX
+      let child_base ← i1 * 1024#usize
+      let i2 ← flags.USER
+      let i3 ← lift (UScalar.cast .U32 i2)
+      let user_bit ← lift (cur &&& i3)
+      let (new_p, hw1) ← LowOps32Inst.alloc_page hw
+      let i4 ← lift (UScalar.cast .U32 new_p)
+      let i5 ← i4 <<< 12#i32
+      let i6 ← flags.PRESENT
+      let i7 ← lift (UScalar.cast .U32 i6)
+      let i8 ← lift (i5 ||| i7)
+      let i9 ← flags.READ_WRITE
+      let i10 ← lift (UScalar.cast .U32 i9)
+      let i11 ← lift (i8 ||| i10)
+      let i12 ← lift (i11 ||| user_bit)
+      let hw2 ← LowOps32Inst.write_entry hw1 idx i12
+      let hw3 ← LowOps32Inst.invalidate_tlb hw2
+      let hw4 ← LowOps32Inst.share_and_copy_from_phys hw3 old_phys child_base
+      let hw5 ← LowOps32Inst.invalidate_tlb hw4
+      LowOps32Inst.release_page hw5 old_phys
+
+/-- [paging_core::cow_entry_e64_core]:
+    Source: 'arch-metal/src/paging_core.rs', lines 672:0-704:1
+    Visibility: public -/
+def cow_entry_e64_core
+  {H : Type _} (LowOps64Inst : LowOps64 H) (idx : Std.Usize) (hw : H) :
+  Result H
+  := do
+  let cur ← LowOps64Inst.read_entry hw idx
+  let old_phys ← Entry64.page_num cur
+  if idx < PAGE_TABLE_BASE_IDX
+  then
+    let i ← LowOps64Inst.get_ref_count hw old_phys
+    let hw1 ←
+      if i = 1#u8
+      then
+        do
+        let b ← Entry64.is_foreign cur
+        if b
+        then
+          let (new_phys, hw2) ← LowOps64Inst.copy_to_fresh_page hw old_phys
+          let e ← Entry64.remap_writable cur new_phys
+          let hw3 ← LowOps64Inst.write_entry hw2 idx e
+          let b1 ← Entry64.owns_frame cur
+          if b1
+          then LowOps64Inst.release_page hw3 old_phys
+          else ok hw3
+        else
+          let e ← Entry64.with_hw_writable cur
+          LowOps64Inst.write_entry hw idx e
+      else
+        do
+        let (new_phys, hw2) ← LowOps64Inst.copy_to_fresh_page hw old_phys
+        let e ← Entry64.remap_writable cur new_phys
+        let hw3 ← LowOps64Inst.write_entry hw2 idx e
+        let b ← Entry64.owns_frame cur
+        if b
+        then LowOps64Inst.release_page hw3 old_phys
+        else ok hw3
+    LowOps64Inst.invlpg hw1 idx
+  else
+    let i ← LowOps64Inst.get_ref_count hw old_phys
+    if i = 1#u8
+    then
+      let b ← Entry64.is_foreign cur
+      if b
+      then
+        let i1 ← idx - PAGE_TABLE_BASE_IDX
+        let child_base ← i1 * 512#usize
+        let i2 ← flags.USER
+        let user_bit ← lift (cur &&& i2)
+        let (new_p, hw1) ← LowOps64Inst.alloc_page hw
+        let i3 ← new_p <<< 12#i32
+        let i4 ← flags.PRESENT
+        let i5 ← lift (i3 ||| i4)
+        let i6 ← flags.READ_WRITE
+        let i7 ← lift (i5 ||| i6)
+        let i8 ← lift (i7 ||| user_bit)
+        let hw2 ← LowOps64Inst.write_entry hw1 idx i8
+        let hw3 ← LowOps64Inst.invalidate_tlb hw2
+        let hw4 ←
+          LowOps64Inst.share_and_copy_from_phys hw3 old_phys child_base
+        let hw5 ← LowOps64Inst.invalidate_tlb hw4
+        LowOps64Inst.release_page hw5 old_phys
+      else
+        let e ← Entry64.with_hw_writable cur
+        let hw1 ← LowOps64Inst.write_entry hw idx e
+        LowOps64Inst.invalidate_tlb hw1
+    else
+      let i1 ← idx - PAGE_TABLE_BASE_IDX
+      let child_base ← i1 * 512#usize
+      let i2 ← flags.USER
+      let user_bit ← lift (cur &&& i2)
+      let (new_p, hw1) ← LowOps64Inst.alloc_page hw
+      let i3 ← new_p <<< 12#i32
+      let i4 ← flags.PRESENT
+      let i5 ← lift (i3 ||| i4)
+      let i6 ← flags.READ_WRITE
+      let i7 ← lift (i5 ||| i6)
+      let i8 ← lift (i7 ||| user_bit)
+      let hw2 ← LowOps64Inst.write_entry hw1 idx i8
+      let hw3 ← LowOps64Inst.invalidate_tlb hw2
+      let hw4 ← LowOps64Inst.share_and_copy_from_phys hw3 old_phys child_base
+      let hw5 ← LowOps64Inst.invalidate_tlb hw4
+      LowOps64Inst.release_page hw5 old_phys
+
+/-- [paging_core::fork_e32_core]: loop body 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 1:0-720:5
+    Visibility: public -/
+@[rust_loop_body]
+def fork_e32_core_loop.body
+  {H : Type _} (LowOps32Inst : LowOps32 H) (root : Std.Usize)
+  (user_count : Std.Usize) (dst : Slice Entry32) (hw : H) (i : Std.Usize) :
+  Result (ControlFlow ((Slice Entry32) × H × Std.Usize) ((Slice Entry32) ×
+    H))
+  := do
+  if i < user_count
+  then
+    let i1 := Slice.len dst
+    if i < i1
+    then
+      let i2 ← root + i
+      let e ← LowOps32Inst.read_entry hw i2
+      let b ← Entry32.owns_frame e
+      let (hw1, e1) ←
+        if b
+        then
+          do
+          let e2 ← Entry32.clear_hw_writable e
+          let hw2 ← LowOps32Inst.write_entry hw i2 e2
+          let i3 ← Entry32.page_num e2
+          let hw3 ← LowOps32Inst.inc_shared_count hw2 i3
+          ok (hw3, e2)
+        else ok (hw, e)
+      let s ← Slice.update dst i e1
+      let i3 ← i + 1#usize
+      ok (cont (s, hw1, i3))
+    else ok (done (dst, hw))
+  else ok (done (dst, hw))
+
+/-- [paging_core::fork_e32_core]: loop 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 1:0-720:5
+    Visibility: public -/
+@[rust_loop]
+def fork_e32_core_loop
+  {H : Type _} (LowOps32Inst : LowOps32 H) (dst : Slice Entry32) (hw : H)
+  (root : Std.Usize) (user_count : Std.Usize) (i : Std.Usize) :
+  Result ((Slice Entry32) × H)
+  := do
+  loop
+    (fun (dst1, hw1, i1) => fork_e32_core_loop.body LowOps32Inst root
+      user_count dst1 hw1 i1)
+    (dst, hw, i)
+
+/-- [paging_core::fork_e32_core]:
+    Source: 'arch-metal/src/paging_core.rs', lines 707:0-722:1
+    Visibility: public -/
+def fork_e32_core
+  {H : Type _} (LowOps32Inst : LowOps32 H) (dst : Slice Entry32) (hw : H) :
+  Result ((Slice Entry32) × H)
+  := do
+  let root ← root_base_for_mode 2#usize 1024#usize
+  let i ← recursive_idx_for_mode 2#usize 1024#usize
+  let user_count ← i - root
+  let (dst1, hw1) ←
+    fork_e32_core_loop LowOps32Inst dst hw root user_count 0#usize
+  let hw2 ← LowOps32Inst.flush_tlb hw1
+  ok (dst1, hw2)
+
+/-- [paging_core::fork_e64_core]: loop body 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 1:0-739:5
+    Visibility: public -/
+@[rust_loop_body]
+def fork_e64_core_loop0.body
+  {H : Type _} (LowOps64Inst : LowOps64 H) (root : Std.Usize)
+  (user_count : Std.Usize) (dst : Slice Entry64) (hw : H) (i : Std.Usize) :
+  Result (ControlFlow ((Slice Entry64) × H × Std.Usize) ((Slice Entry64) ×
+    H))
+  := do
+  if i < user_count
+  then
+    let i1 := Slice.len dst
+    if i < i1
+    then
+      let i2 ← root + i
+      let e ← LowOps64Inst.read_entry hw i2
+      let b ← Entry64.owns_frame e
+      let (hw1, e1) ←
+        if b
+        then
+          do
+          let e2 ← Entry64.clear_hw_writable e
+          let hw2 ← LowOps64Inst.write_entry hw i2 e2
+          let i3 ← Entry64.page_num e2
+          let hw3 ← LowOps64Inst.inc_shared_count hw2 i3
+          ok (hw3, e2)
+        else ok (hw, e)
+      let s ← Slice.update dst i e1
+      let i3 ← i + 1#usize
+      ok (cont (s, hw1, i3))
+    else ok (done (dst, hw))
+  else ok (done (dst, hw))
+
+/-- [paging_core::fork_e64_core]: loop 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 1:0-739:5
+    Visibility: public -/
+@[rust_loop]
+def fork_e64_core_loop0
+  {H : Type _} (LowOps64Inst : LowOps64 H) (dst : Slice Entry64) (hw : H)
+  (root : Std.Usize) (user_count : Std.Usize) (i : Std.Usize) :
+  Result ((Slice Entry64) × H)
+  := do
+  loop
+    (fun (dst1, hw1, i1) => fork_e64_core_loop0.body LowOps64Inst root
+      user_count dst1 hw1 i1)
+    (dst, hw, i)
+
+/-- [paging_core::fork_e64_core]: loop body 1:
+    Source: 'arch-metal/src/paging_core.rs', lines 1:0-750:9
+    Visibility: public -/
+@[rust_loop_body]
+def fork_e64_core_loop1.body
+  {H : Type _} (LowOps64Inst : LowOps64 H) (root : Std.Usize)
+  (user_count : Std.Usize) (hw : H) (j : Std.Usize) :
+  Result (ControlFlow (H × Std.Usize) H)
+  := do
+  if j < user_count
+  then
+    let i ← root + j
+    let e ← LowOps64Inst.read_entry hw i
+    let b ← Entry64.is_present e
+    let hw1 ←
+      if b
+      then
+        do
+        let i1 ← flags.READ_WRITE
+        let i2 ← lift (e &&& i1)
+        if i2 = 0#u64
+        then cow_entry_e64_core LowOps64Inst i hw
+        else ok hw
+      else ok hw
+    let j1 ← j + 1#usize
+    ok (cont (hw1, j1))
+  else ok (done hw)
+
+/-- [paging_core::fork_e64_core]: loop 1:
+    Source: 'arch-metal/src/paging_core.rs', lines 1:0-750:9
+    Visibility: public -/
+@[rust_loop]
+def fork_e64_core_loop1
+  {H : Type _} (LowOps64Inst : LowOps64 H) (hw : H) (root : Std.Usize)
+  (user_count : Std.Usize) (j : Std.Usize) :
+  Result H
+  := do
+  loop
+    (fun (hw1, j1) => fork_e64_core_loop1.body LowOps64Inst root user_count hw1
+      j1)
+    (hw, j)
+
+/-- [paging_core::fork_e64_core]:
+    Source: 'arch-metal/src/paging_core.rs', lines 726:0-754:1
+    Visibility: public -/
+def fork_e64_core
+  {H : Type _} (LowOps64Inst : LowOps64 H) (is_pae_mode : Bool)
+  (dst : Slice Entry64) (hw : H) :
+  Result ((Slice Entry64) × H)
+  := do
+  let root ← root_base_for_mode 3#usize 512#usize
+  let i ← recursive_idx_for_mode 3#usize 512#usize
+  let user_count ← i - root
+  let (dst1, hw1) ←
+    fork_e64_core_loop0 LowOps64Inst dst hw root user_count 0#usize
+  let hw2 ← LowOps64Inst.invalidate_tlb hw1
+  if is_pae_mode
+  then
+    let hw3 ← fork_e64_core_loop1 LowOps64Inst hw2 root user_count 0#usize
+    let hw4 ← LowOps64Inst.flush_tlb hw3
+    ok (dst1, hw4)
+  else let hw3 ← LowOps64Inst.flush_tlb hw2
+       ok (dst1, hw3)
+
+/-- [paging_core::free_pt_e32_core]: loop body 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 770:8-777:9
+    Visibility: public -/
+@[rust_loop_body]
+def free_pt_e32_core_loop.body
+  {H : Type _} (LowOps32Inst : LowOps32 H) (child_base : Std.Usize) (hw : H)
+  (j : Std.Usize) :
+  Result (ControlFlow (H × Std.Usize) H)
+  := do
+  if j < 1024#usize
+  then
+    let i ← child_base + j
+    let leaf ← LowOps32Inst.read_entry hw i
+    let b ← Entry32.owns_frame leaf
+    let hw1 ←
+      if b
+      then do
+           let i1 ← Entry32.page_num leaf
+           LowOps32Inst.release_page hw i1
+      else ok hw
+    let hw2 ← LowOps32Inst.write_entry hw1 i 0#u32
+    let j1 ← j + 1#usize
+    ok (cont (hw2, j1))
+  else ok (done hw)
+
+/-- [paging_core::free_pt_e32_core]: loop 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 770:8-777:9
+    Visibility: public -/
+@[rust_loop]
+def free_pt_e32_core_loop
+  {H : Type _} (LowOps32Inst : LowOps32 H) (hw : H) (child_base : Std.Usize)
+  (j : Std.Usize) :
+  Result H
+  := do
+  loop
+    (fun (hw1, j1) => free_pt_e32_core_loop.body LowOps32Inst child_base hw1
+      j1)
+    (hw, j)
+
+/-- [paging_core::free_pt_e32_core]:
+    Source: 'arch-metal/src/paging_core.rs', lines 757:0-780:1
+    Visibility: public -/
+def free_pt_e32_core
+  {H : Type _} (LowOps32Inst : LowOps32 H) (pt_idx : Std.Usize) (hw : H) :
+  Result H
+  := do
+  let cur ← LowOps32Inst.read_entry hw pt_idx
+  let b ← Entry32.is_present cur
+  if b
+  then
+    let phys ← Entry32.page_num cur
+    let i ← LowOps32Inst.get_ref_count hw phys
+    if i = 1#u8
+    then
+      let i1 ← lift (UScalar.cast .U64 cur)
+      let i2 ← flags.READ_WRITE
+      let i3 ← lift (i1 &&& i2)
+      let hw1 ←
+        if i3 = 0#u64
+        then
+          do
+          let e ← Entry32.with_hw_writable cur
+          let hw2 ← LowOps32Inst.write_entry hw pt_idx e
+          LowOps32Inst.invalidate_tlb hw2
+        else ok hw
+      let i4 ← pt_idx - PAGE_TABLE_BASE_IDX
+      let child_base ← i4 * 1024#usize
+      let hw2 ← free_pt_e32_core_loop LowOps32Inst hw1 child_base 0#usize
+      LowOps32Inst.replace_mapping hw2 pt_idx 0#u32
+    else LowOps32Inst.replace_mapping hw pt_idx 0#u32
+  else ok hw
+
+/-- [paging_core::free_user_e32_core]: loop body 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 787:4-790:5
+    Visibility: public -/
+@[rust_loop_body]
+def free_user_e32_core_loop.body
+  {H : Type _} (LowOps32Inst : LowOps32 H) (root : Std.Usize)
+  (user_count : Std.Usize) (hw : H) (i : Std.Usize) :
+  Result (ControlFlow (H × Std.Usize) H)
+  := do
+  if i < user_count
+  then
+    let i1 ← root + i
+    let hw1 ← free_pt_e32_core LowOps32Inst i1 hw
+    let i2 ← i + 1#usize
+    ok (cont (hw1, i2))
+  else ok (done hw)
+
+/-- [paging_core::free_user_e32_core]: loop 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 787:4-790:5
+    Visibility: public -/
+@[rust_loop]
+def free_user_e32_core_loop
+  {H : Type _} (LowOps32Inst : LowOps32 H) (hw : H) (root : Std.Usize)
+  (user_count : Std.Usize) (i : Std.Usize) :
+  Result H
+  := do
+  loop
+    (fun (hw1, i1) => free_user_e32_core_loop.body LowOps32Inst root user_count
+      hw1 i1)
+    (hw, i)
+
+/-- [paging_core::free_user_e32_core]:
+    Source: 'arch-metal/src/paging_core.rs', lines 783:0-792:1
+    Visibility: public -/
+def free_user_e32_core
+  {H : Type _} (LowOps32Inst : LowOps32 H) (hw : H) : Result H := do
+  let root ← root_base_for_mode 2#usize 1024#usize
+  let i ← recursive_idx_for_mode 2#usize 1024#usize
+  let user_count ← i - root
+  let hw1 ← free_user_e32_core_loop LowOps32Inst hw root user_count 0#usize
+  LowOps32Inst.invalidate_tlb hw1
+
+/-- [paging_core::free_pt_e64_core]: loop body 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 808:8-815:9
+    Visibility: public -/
+@[rust_loop_body]
+def free_pt_e64_core_loop.body
+  {H : Type _} (LowOps64Inst : LowOps64 H) (child_base : Std.Usize) (hw : H)
+  (j : Std.Usize) :
+  Result (ControlFlow (H × Std.Usize) H)
+  := do
+  if j < 512#usize
+  then
+    let i ← child_base + j
+    let leaf ← LowOps64Inst.read_entry hw i
+    let b ← Entry64.owns_frame leaf
+    let hw1 ←
+      if b
+      then do
+           let i1 ← Entry64.page_num leaf
+           LowOps64Inst.release_page hw i1
+      else ok hw
+    let hw2 ← LowOps64Inst.write_entry hw1 i 0#u64
+    let j1 ← j + 1#usize
+    ok (cont (hw2, j1))
+  else ok (done hw)
+
+/-- [paging_core::free_pt_e64_core]: loop 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 808:8-815:9
+    Visibility: public -/
+@[rust_loop]
+def free_pt_e64_core_loop
+  {H : Type _} (LowOps64Inst : LowOps64 H) (hw : H) (child_base : Std.Usize)
+  (j : Std.Usize) :
+  Result H
+  := do
+  loop
+    (fun (hw1, j1) => free_pt_e64_core_loop.body LowOps64Inst child_base hw1
+      j1)
+    (hw, j)
+
+/-- [paging_core::free_pt_e64_core]:
+    Source: 'arch-metal/src/paging_core.rs', lines 795:0-818:1
+    Visibility: public -/
+def free_pt_e64_core
+  {H : Type _} (LowOps64Inst : LowOps64 H) (pt_idx : Std.Usize) (hw : H) :
+  Result H
+  := do
+  let cur ← LowOps64Inst.read_entry hw pt_idx
+  let b ← Entry64.is_present cur
+  if b
+  then
+    let phys ← Entry64.page_num cur
+    let i ← LowOps64Inst.get_ref_count hw phys
+    if i = 1#u8
+    then
+      let i1 ← flags.READ_WRITE
+      let i2 ← lift (cur &&& i1)
+      let hw1 ←
+        if i2 = 0#u64
+        then
+          do
+          let e ← Entry64.with_hw_writable cur
+          let hw2 ← LowOps64Inst.write_entry hw pt_idx e
+          LowOps64Inst.invalidate_tlb hw2
+        else ok hw
+      let i3 ← pt_idx - PAGE_TABLE_BASE_IDX
+      let child_base ← i3 * 512#usize
+      let hw2 ← free_pt_e64_core_loop LowOps64Inst hw1 child_base 0#usize
+      LowOps64Inst.replace_mapping hw2 pt_idx 0#u64
+    else LowOps64Inst.replace_mapping hw pt_idx 0#u64
+  else ok hw
+
+/-- [paging_core::free_pd_e64_core]: loop body 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 834:8-837:9
+    Visibility: public -/
+@[rust_loop_body]
+def free_pd_e64_core_loop.body
+  {H : Type _} (LowOps64Inst : LowOps64 H) (child_base : Std.Usize) (hw : H)
+  (j : Std.Usize) :
+  Result (ControlFlow (H × Std.Usize) H)
+  := do
+  if j < 512#usize
+  then
+    let i ← child_base + j
+    let hw1 ← free_pt_e64_core LowOps64Inst i hw
+    let j1 ← j + 1#usize
+    ok (cont (hw1, j1))
+  else ok (done hw)
+
+/-- [paging_core::free_pd_e64_core]: loop 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 834:8-837:9
+    Visibility: public -/
+@[rust_loop]
+def free_pd_e64_core_loop
+  {H : Type _} (LowOps64Inst : LowOps64 H) (hw : H) (child_base : Std.Usize)
+  (j : Std.Usize) :
+  Result H
+  := do
+  loop
+    (fun (hw1, j1) => free_pd_e64_core_loop.body LowOps64Inst child_base hw1
+      j1)
+    (hw, j)
+
+/-- [paging_core::free_pd_e64_core]:
+    Source: 'arch-metal/src/paging_core.rs', lines 821:0-840:1
+    Visibility: public -/
+def free_pd_e64_core
+  {H : Type _} (LowOps64Inst : LowOps64 H) (pd_idx : Std.Usize) (hw : H) :
+  Result H
+  := do
+  let cur ← LowOps64Inst.read_entry hw pd_idx
+  let b ← Entry64.is_present cur
+  if b
+  then
+    let phys ← Entry64.page_num cur
+    let i ← LowOps64Inst.get_ref_count hw phys
+    if i = 1#u8
+    then
+      let i1 ← flags.READ_WRITE
+      let i2 ← lift (cur &&& i1)
+      let hw1 ←
+        if i2 = 0#u64
+        then
+          do
+          let e ← Entry64.with_hw_writable cur
+          let hw2 ← LowOps64Inst.write_entry hw pd_idx e
+          LowOps64Inst.invalidate_tlb hw2
+        else ok hw
+      let i3 ← pd_idx - PAGE_TABLE_BASE_IDX
+      let child_base ← i3 * 512#usize
+      let hw2 ← free_pd_e64_core_loop LowOps64Inst hw1 child_base 0#usize
+      LowOps64Inst.replace_mapping hw2 pd_idx 0#u64
+    else LowOps64Inst.replace_mapping hw pd_idx 0#u64
+  else ok hw
+
+/-- [paging_core::free_user_e64_core]: loop body 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 847:4-850:5
+    Visibility: public -/
+@[rust_loop_body]
+def free_user_e64_core_loop.body
+  {H : Type _} (LowOps64Inst : LowOps64 H) (root : Std.Usize)
+  (user_count : Std.Usize) (hw : H) (i : Std.Usize) :
+  Result (ControlFlow (H × Std.Usize) H)
+  := do
+  if i < user_count
+  then
+    let i1 ← root + i
+    let hw1 ← free_pd_e64_core LowOps64Inst i1 hw
+    let i2 ← i + 1#usize
+    ok (cont (hw1, i2))
+  else ok (done hw)
+
+/-- [paging_core::free_user_e64_core]: loop 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 847:4-850:5
+    Visibility: public -/
+@[rust_loop]
+def free_user_e64_core_loop
+  {H : Type _} (LowOps64Inst : LowOps64 H) (hw : H) (root : Std.Usize)
+  (user_count : Std.Usize) (i : Std.Usize) :
+  Result H
+  := do
+  loop
+    (fun (hw1, i1) => free_user_e64_core_loop.body LowOps64Inst root user_count
+      hw1 i1)
+    (hw, i)
+
+/-- [paging_core::free_user_e64_core]:
+    Source: 'arch-metal/src/paging_core.rs', lines 843:0-852:1
+    Visibility: public -/
+def free_user_e64_core
+  {H : Type _} (LowOps64Inst : LowOps64 H) (hw : H) : Result H := do
+  let root ← root_base_for_mode 3#usize 512#usize
+  let i ← recursive_idx_for_mode 3#usize 512#usize
+  let user_count ← i - root
+  let hw1 ← free_user_e64_core_loop LowOps64Inst hw root user_count 0#usize
+  LowOps64Inst.invalidate_tlb hw1
+
+/-- Trait declaration: [paging_core::TlbOps]
+    Source: 'arch-metal/src/paging_core.rs', lines 859:0-861:1
+    Visibility: public -/
+structure TlbOps (Self : Type _) where
+  invalidate_tlb : Self → Result Self
+
+/-- [paging_core::harden_kernel_e32]: loop body 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 1:0-878:5
+    Visibility: public -/
+@[rust_loop_body]
+def harden_kernel_e32_loop0.body
+  (text_end_page : Std.Usize) (rw_mask : Std.U32) (soft_ro : Std.U32)
+  (entries : Slice Entry32) (i : Std.Usize) :
+  Result (ControlFlow ((Slice Entry32) × Std.Usize) (Slice Entry32))
+  := do
+  if i < text_end_page
+  then
+    let i1 := Slice.len entries
+    if i < i1
+    then
+      let e ← Slice.index_usize entries i
+      let i2 ← lift (e &&& rw_mask)
+      let i3 ← lift (i2 ||| soft_ro)
+      let s ← Slice.update entries i i3
+      let i4 ← i + 1#usize
+      ok (cont (s, i4))
+    else ok (done entries)
+  else ok (done entries)
+
+/-- [paging_core::harden_kernel_e32]: loop 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 1:0-878:5
+    Visibility: public -/
+@[rust_loop]
+def harden_kernel_e32_loop0
+  (entries : Slice Entry32) (text_end_page : Std.Usize) (rw_mask : Std.U32)
+  (soft_ro : Std.U32) (i : Std.Usize) :
+  Result (Slice Entry32)
+  := do
+  loop
+    (fun (entries1, i1) => harden_kernel_e32_loop0.body text_end_page rw_mask
+      soft_ro entries1 i1)
+    (entries, i)
+
+/-- [paging_core::harden_kernel_e32]: loop body 1:
+    Source: 'arch-metal/src/paging_core.rs', lines 1:0-883:5
+    Visibility: public -/
+@[rust_loop_body]
+def harden_kernel_e32_loop1.body
+  (rodata_end_page : Std.Usize) (rw_mask : Std.U32) (soft_ro : Std.U32)
+  (entries : Slice Entry32) (j : Std.Usize) :
+  Result (ControlFlow ((Slice Entry32) × Std.Usize) (Slice Entry32))
+  := do
+  if j < rodata_end_page
+  then
+    let i := Slice.len entries
+    if j < i
+    then
+      let e ← Slice.index_usize entries j
+      let i1 ← lift (e &&& rw_mask)
+      let i2 ← lift (i1 ||| soft_ro)
+      let s ← Slice.update entries j i2
+      let j1 ← j + 1#usize
+      ok (cont (s, j1))
+    else ok (done entries)
+  else ok (done entries)
+
+/-- [paging_core::harden_kernel_e32]: loop 1:
+    Source: 'arch-metal/src/paging_core.rs', lines 1:0-883:5
+    Visibility: public -/
+@[rust_loop]
+def harden_kernel_e32_loop1
+  (entries : Slice Entry32) (rodata_end_page : Std.Usize) (rw_mask : Std.U32)
+  (soft_ro : Std.U32) (j : Std.Usize) :
+  Result (Slice Entry32)
+  := do
+  loop
+    (fun (entries1, j1) => harden_kernel_e32_loop1.body rodata_end_page rw_mask
+      soft_ro entries1 j1)
+    (entries, j)
+
+/-- [paging_core::harden_kernel_e32]:
+    Source: 'arch-metal/src/paging_core.rs', lines 865:0-885:1
+    Visibility: public -/
+def harden_kernel_e32
+  {H : Type _} (TlbOpsInst : TlbOps H) (entries : Slice Entry32)
+  (text_start_page : Std.Usize) (text_end_page : Std.Usize)
+  (rodata_end_page : Std.Usize) (hw : H) :
+  Result ((Slice Entry32) × H)
+  := do
+  let i ← flags.READ_WRITE
+  let i1 ← lift (UScalar.cast .U32 i)
+  let rw_mask ← lift (~~~ i1)
+  let i2 ← flags.SOFT_RO
+  let soft_ro ← lift (UScalar.cast .U32 i2)
+  let entries1 ←
+    harden_kernel_e32_loop0 entries text_end_page rw_mask soft_ro
+      text_start_page
+  let entries2 ←
+    harden_kernel_e32_loop1 entries1 rodata_end_page rw_mask soft_ro
+      text_end_page
+  let hw1 ← TlbOpsInst.invalidate_tlb hw
+  ok (entries2, hw1)
+
+/-- [paging_core::harden_kernel_e64]: loop body 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 1:0-906:5
+    Visibility: public -/
+@[rust_loop_body]
+def harden_kernel_e64_loop0.body
+  (text_end_page : Std.Usize) (entries : Slice Entry64) (i : Std.Usize) :
+  Result (ControlFlow ((Slice Entry64) × Std.Usize) (Slice Entry64))
+  := do
+  if i < text_end_page
+  then
+    let i1 := Slice.len entries
+    if i < i1
+    then
+      let e ← Slice.index_usize entries i
+      let i2 ← flags.READ_WRITE
+      let i3 ← lift (~~~ i2)
+      let i4 ← lift (e &&& i3)
+      let i5 ← flags.SOFT_RO
+      let i6 ← lift (i4 ||| i5)
+      let s ← Slice.update entries i i6
+      let i7 ← i + 1#usize
+      ok (cont (s, i7))
+    else ok (done entries)
+  else ok (done entries)
+
+/-- [paging_core::harden_kernel_e64]: loop 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 1:0-906:5
+    Visibility: public -/
+@[rust_loop]
+def harden_kernel_e64_loop0
+  (entries : Slice Entry64) (text_end_page : Std.Usize) (i : Std.Usize) :
+  Result (Slice Entry64)
+  := do
+  loop
+    (fun (entries1, i1) => harden_kernel_e64_loop0.body text_end_page entries1
+      i1)
+    (entries, i)
+
+/-- [paging_core::harden_kernel_e64]: loop body 1:
+    Source: 'arch-metal/src/paging_core.rs', lines 1:0-915:5
+    Visibility: public -/
+@[rust_loop_body]
+def harden_kernel_e64_loop1.body
+  (rodata_end_page : Std.Usize) (nx_enabled : Bool) (entries : Slice Entry64)
+  (j : Std.Usize) :
+  Result (ControlFlow ((Slice Entry64) × Std.Usize) (Slice Entry64))
+  := do
+  if j < rodata_end_page
+  then
+    let i := Slice.len entries
+    if j < i
+    then
+      let e ← Slice.index_usize entries j
+      let i1 ← flags.READ_WRITE
+      let i2 ← lift (~~~ i1)
+      let i3 ← lift (e &&& i2)
+      let i4 ← flags.SOFT_RO
+      let raw ← lift (i3 ||| i4)
+      let raw1 ←
+        if nx_enabled
+        then do
+             let i5 ← flags.NO_EXECUTE
+             ok (raw ||| i5)
+        else ok raw
+      let s ← Slice.update entries j raw1
+      let j1 ← j + 1#usize
+      ok (cont (s, j1))
+    else ok (done entries)
+  else ok (done entries)
+
+/-- [paging_core::harden_kernel_e64]: loop 1:
+    Source: 'arch-metal/src/paging_core.rs', lines 1:0-915:5
+    Visibility: public -/
+@[rust_loop]
+def harden_kernel_e64_loop1
+  (entries : Slice Entry64) (rodata_end_page : Std.Usize) (nx_enabled : Bool)
+  (j : Std.Usize) :
+  Result (Slice Entry64)
+  := do
+  loop
+    (fun (entries1, j1) => harden_kernel_e64_loop1.body rodata_end_page
+      nx_enabled entries1 j1)
+    (entries, j)
+
+/-- [paging_core::harden_kernel_e64]: loop body 2:
+    Source: 'arch-metal/src/paging_core.rs', lines 1:0-921:9
+    Visibility: public -/
+@[rust_loop_body]
+def harden_kernel_e64_loop2.body
+  (data_end_page : Std.Usize) (entries : Slice Entry64) (k : Std.Usize) :
+  Result (ControlFlow ((Slice Entry64) × Std.Usize) (Slice Entry64))
+  := do
+  if k < data_end_page
+  then
+    let i := Slice.len entries
+    if k < i
+    then
+      let e ← Slice.index_usize entries k
+      let i1 ← flags.NO_EXECUTE
+      let i2 ← lift (e ||| i1)
+      let s ← Slice.update entries k i2
+      let k1 ← k + 1#usize
+      ok (cont (s, k1))
+    else ok (done entries)
+  else ok (done entries)
+
+/-- [paging_core::harden_kernel_e64]: loop 2:
+    Source: 'arch-metal/src/paging_core.rs', lines 1:0-921:9
+    Visibility: public -/
+@[rust_loop]
+def harden_kernel_e64_loop2
+  (entries : Slice Entry64) (data_end_page : Std.Usize) (k : Std.Usize) :
+  Result (Slice Entry64)
+  := do
+  loop
+    (fun (entries1, k1) => harden_kernel_e64_loop2.body data_end_page entries1
+      k1)
+    (entries, k)
+
+/-- [paging_core::harden_kernel_e64]:
+    Source: 'arch-metal/src/paging_core.rs', lines 892:0-924:1
+    Visibility: public -/
+def harden_kernel_e64
+  {H : Type _} (TlbOpsInst : TlbOps H) (entries : Slice Entry64)
+  (text_start_page : Std.Usize) (text_end_page : Std.Usize)
+  (rodata_end_page : Std.Usize) (data_start_page : Std.Usize)
+  (data_end_page : Std.Usize) (nx_enabled : Bool) (hw : H) :
+  Result ((Slice Entry64) × H)
+  := do
+  let entries1 ←
+    harden_kernel_e64_loop0 entries text_end_page text_start_page
+  let entries2 ←
+    harden_kernel_e64_loop1 entries1 rodata_end_page nx_enabled text_end_page
+  if nx_enabled
+  then
+    let entries3 ←
+      harden_kernel_e64_loop2 entries2 data_end_page data_start_page
+    let hw1 ← TlbOpsInst.invalidate_tlb hw
+    ok (entries3, hw1)
+  else let hw1 ← TlbOpsInst.invalidate_tlb hw
+       ok (entries2, hw1)
+
+/-- [paging_core::build_kernel_entry_e32]:
+    Source: 'arch-metal/src/paging_core.rs', lines 927:0-934:1
+    Visibility: public -/
+def build_kernel_entry_e32
+  (ppage : Std.U64) (extra_flags : Std.U64) (is_mmio : Bool) :
+  Result Entry32
+  := do
+  if is_mmio
+  then
+    let i ← flags.CACHE_DISABLE
+    let i1 ← lift (UScalar.cast .U32 i)
+    ok i1
+  else
+    let i ← flags.FOREIGN
+    let i1 ← lift (extra_flags ||| i)
+    let i2 ← flags.USER
+    let i3 ← lift (~~~ i2)
+    let safe_flags ← lift (i1 &&& i3)
+    let i4 ← ppage <<< 12#i32
+    let i5 ← flags.PRESENT
+    let i6 ← lift (i4 ||| i5)
+    let i7 ← flags.READ_WRITE
+    let i8 ← lift (i6 ||| i7)
+    let i9 ← lift (i8 ||| safe_flags)
+    let i10 ← lift (UScalar.cast .U32 i9)
+    ok i10
+
+/-- [paging_core::build_kernel_entry_e64]:
+    Source: 'arch-metal/src/paging_core.rs', lines 937:0-944:1
+    Visibility: public -/
+def build_kernel_entry_e64
+  (ppage : Std.U64) (extra_flags : Std.U64) (is_mmio : Bool) :
+  Result Entry64
+  := do
+  if is_mmio
+  then let i ← flags.CACHE_DISABLE
+       ok i
+  else
+    let i ← flags.FOREIGN
+    let i1 ← lift (extra_flags ||| i)
+    let i2 ← flags.USER
+    let i3 ← lift (~~~ i2)
+    let safe_flags ← lift (i1 &&& i3)
+    let i4 ← ppage <<< 12#i32
+    let i5 ← flags.PRESENT
+    let i6 ← lift (i4 ||| i5)
+    let i7 ← flags.READ_WRITE
+    let i8 ← lift (i6 ||| i7)
+    let i9 ← lift (i8 ||| safe_flags)
+    ok i9
+
 end paging_core
