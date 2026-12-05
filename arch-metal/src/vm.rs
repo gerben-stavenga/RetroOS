@@ -118,6 +118,27 @@ fn operation(message: &mut Exchange) {
             ));
             crate::traps::set_user_pf_handler(cfg);
         }
+        op::TRANSFER_MEM => {
+            let address = a[0];
+            let length = a[1];
+            let to_user = a[2] != 0;
+            let use_reserve = a[3] != 0;
+            assert!(length as usize <= vm::DATA_SIZE);
+            let mut req = crate::high_paging::Request {
+                address,
+                length,
+                to_user,
+                buffer: message.data.as_mut_ptr() as usize,
+                result: 0,
+            };
+            if use_reserve {
+                let _reserve = crate::memory::FaultGuard::enter();
+                call(arch_call::TRANSFER_MEM, &mut req);
+            } else {
+                call(arch_call::TRANSFER_MEM, &mut req);
+            }
+            message.result[0] = (req.result == 0) as u64;
+        }
         op::READ_MAPPINGS | op::REPLACE_MAPPINGS | op::FILL_MAPPINGS | op::READ_RUN | op::ALIAS | op::SWAP | op::EDIT_MAPPINGS => {
             let page = match UserPage::new(a[0]) { Ok(page) => page, Err(error) => { message.mapping_result(Err(error)); return; } };
             match message.operation {

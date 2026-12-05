@@ -62,7 +62,7 @@ pub mod arch_call {
     pub const REFRESH_KERNEL: u64 = 0x12C;
     pub const INTERRUPT_PROCESSOR: u64 = 0x12D;
     pub const FRAME_OPERATION: u64 = 0x129; // EDX=frame request
-    pub const HIGH_MEMORY: u64 = 0x128; // EDX=request pointer
+    pub const TRANSFER_MEM: u64 = 0x128; // EDX=request pointer
     pub const EXECUTE: u64 = 0x100;      // Swap kernel↔user regs
     pub const ACTIVATE: u64 = 0x101;     // EDX=in/out page-table root
     pub const CHECK_ADDRESS_SPACE: u64 = 0x132; // EDX=in/out diagnostic hash
@@ -185,7 +185,7 @@ pub(crate) fn arch_dispatch(regs: &mut KernelCall) -> CallOutcome {
         arch_call::REFRESH_KERNEL => { paging2::refresh_kernel_mappings(); x86::flush_tlb(); }
         #[cfg(not(feature = "kvm"))]
         arch_call::INTERRUPT_PROCESSOR => { crate::irq::interrupt_processor(regs.rdx as u32); }
-        arch_call::HIGH_MEMORY => {
+        arch_call::TRANSFER_MEM => {
             let request = unsafe { &mut *(regs.rdx as u32 as *mut crate::high_paging::Request) };
             request.result = crate::high_paging::request(request);
         }

@@ -5,7 +5,7 @@ pub(crate) mod setup;
 #[cfg(test)] mod tests;
 pub use run::execute;
 pub(crate) use setup::kick;
-use arch_abi::{Memory, X86, GuestBytes, UserPage, MappingError, MappingFailure, page_supply::{OwnedPage, PageInput}, vm::{self, Exchange, op}};
+use arch_abi::{Memory, X86, GuestBytes, UserPage, MappingError, MappingFailure, page_supply::PageInput, vm::{self, Exchange, op}};
 use crate::{backend::Interp, space::AddressSpace};
 
 pub(crate) fn supply_status() -> arch_abi::page_supply::SupplyStatus {
@@ -106,167 +106,126 @@ impl arch_abi::mapping::InspectMappings for Interp {
     }
 }
 
-// Hosted byte access walks arch-owned live tables through the RAM mapping.
-// setup::with excludes supervisor execution and other CPUs' paging mutations.
-struct PhysicalAccess<'a> {
-    cpu: &'a mut setup::KvmCpu,
-    pages: Option<PageInput>,
-    ownership: arch_abi::page_supply::FrameOwnership,
+enum FastPath {
+    Ready(*mut u8),
+    NeedsVm,
+    Denied,
 }
-impl<'a> PhysicalAccess<'a> {
-    fn new(cpu: &'a mut setup::KvmCpu, pages: Option<PageInput>) -> Self {
-        let mut ownership = crate::phys::ownership();
-        ownership.zero_page = unsafe { (*cpu.message).memory.zero_page };
-        Self { cpu, pages, ownership }
-    }
-    fn resolve(&mut self, address: u64, write: bool) -> Option<*mut u8> {
-        let page = self.resolve_page(address, write)?;
-        Some(unsafe { self.cpu.frame(page).add(address as usize & 4095) })
-    }
 
-    /// Resolve without dereferencing a guest virtual address. The caller holds
-    /// the paging lock and invalidates translations after any table writes.
-    fn resolve_page(&mut self, address: u64, write: bool) -> Option<u64> {
-        use arch_abi::vm::UserMemory;
-        const PRESENT: u64 = 1;
-        const READ_WRITE: u64 = 2;
-        const USER: u64 = 4;
-        const FOREIGN: u64 = 1 << 11;
-        const NO_ACCESS: u64 = 1 << 10;
-        const SOFT_RO: u64 = 1 << 9;
-        let UserMemory { low_root, high_root, zero_page } = unsafe { (*self.cpu.message).memory };
-        const RESERVED: u64 = 1 << 10;
-        const BLOCKED: u64 = 1 << 8;
-        UserPage::new(address & !4095).ok()?;
-        let low = address < 0xc000_0000;
-        if !low && high_root == 0 { return None; }
-        let levels = if low { 3 } else { 4 };
-        let root = if low { low_root } else { high_root };
-        let mask = 0x000f_ffff_ffff_f000;
-        let zero = (zero_page << 12) | PRESENT | USER | FOREIGN;
-        let index = |level| ((address >> (12 + 9 * level)) & 511u64) as usize;
-        // Check the semantic leaf before consuming any donated backing.
-        let mut table = root;
-        let mut leaf = 0;
-        for level in (0..levels).rev() {
-            let entry = self.read_entry(table, index(level));
-            if entry & PRESENT == 0 {
-                leaf = if low {
-                    if level != 0 || entry == 0 { zero } else { return None; }
-                } else {
-                    if entry & RESERVED == 0 || entry & BLOCKED != 0 { return None; }
-                    (entry & !RESERVED) | PRESENT
-                };
-                break;
-            }
-            if level == 0 { leaf = entry; break; }
-            table = (entry & mask) >> 12;
-        }
-        if write && leaf & SOFT_RO != 0 { return None; }
-        if !write { return Some((leaf & mask) >> 12); }
+// Read-only fast-path translation through the shared guest RAM mapping.
+// Never mutates page tables or FrameOwnership refcounts; any write that needs
+// demand allocation or COW dedup delegates to `arch-vm` via `op::TRANSFER_MEM`.
+fn fast_resolve(cpu: &setup::KvmCpu, address: u64, write: bool) -> FastPath {
+    use arch_abi::vm::UserMemory;
+    const PRESENT: u64 = 1;
+    const READ_WRITE: u64 = 2;
+    const USER: u64 = 4;
+    const SOFT_RO: u64 = 1 << 9;
+    const RESERVED: u64 = 1 << 10;
+    const BLOCKED: u64 = 1 << 8;
+    const MASK: u64 = 0x000f_ffff_ffff_f000;
 
-        table = root;
-        for level in (1..levels).rev() {
-            let at = index(level);
-            let old = self.read_entry(table, at);
-            let mut entry = old;
-            if entry & PRESENT == 0 {
-                let page = self.take_page().expect("guest copy has insufficient supplied table pages");
-                let fill = if low { 0 } else { entry };
-                for i in 0..512 { self.write_entry(page, i, fill); }
-                entry = (page << 12) | PRESENT | READ_WRITE | USER;
-            } else if entry & READ_WRITE == 0 {
-                let old_page = (entry & mask) >> 12;
-                if self.references(old_page) == 1 && entry & FOREIGN == 0 {
-                    entry |= READ_WRITE;
+    if UserPage::new(address & !4095).is_err() { return FastPath::Denied; }
+    let UserMemory { low_root, high_root, zero_page } = unsafe { (*cpu.message).memory };
+    let low = address < 0xc000_0000;
+    if !low && high_root == 0 { return FastPath::Denied; }
+    let levels = if low { 3 } else { 4 };
+    let mut table = if low { low_root } else { high_root };
+    let index = |level| ((address >> (12 + 9 * level)) & 511u64) as usize;
+    let read_entry = |page: u64, idx: usize| -> u64 {
+        unsafe { cpu.frame(page).cast::<u64>().add(idx).read_volatile() }
+    };
+
+    let mut needs_vm = false;
+    for level in (0..levels).rev() {
+        let entry = read_entry(table, index(level));
+        if entry & PRESENT == 0 {
+            let (frame, leaf) = if low {
+                if level != 0 || entry == 0 {
+                    (zero_page, (zero_page << 12) | PRESENT | USER)
                 } else {
-                    let page = self.take_page().expect("guest copy has insufficient supplied table pages");
-                    for i in 0..512 {
-                        let mut child = self.read_entry(old_page, i);
-                        let owns = child & FOREIGN == 0 && if low {
-                            child & (PRESENT | NO_ACCESS) != 0
-                        } else { child & PRESENT != 0 || level == 1 && child & RESERVED != 0 };
-                        if owns {
-                            child &= !READ_WRITE;
-                            self.retain((child & mask) >> 12);
-                            self.write_entry(old_page, i, child);
-                        }
-                        self.write_entry(page, i, child);
-                    }
-                    if entry & FOREIGN == 0 { self.release(old_page); }
-                    entry = (page << 12) | PRESENT | READ_WRITE | USER;
+                    return FastPath::Denied;
                 }
+            } else {
+                if entry & RESERVED == 0 || entry & BLOCKED != 0 {
+                    return FastPath::Denied;
+                }
+                ((entry & MASK) >> 12, (entry & !RESERVED) | PRESENT)
+            };
+            if write {
+                if leaf & SOFT_RO != 0 || (!low && leaf & USER == 0) { return FastPath::Denied; }
+                return FastPath::NeedsVm;
             }
-            if entry != old { self.write_entry(table, at, entry); }
-            table = (entry & mask) >> 12;
+            return FastPath::Ready(unsafe { cpu.frame(frame).add(address as usize & 4095) });
         }
-        let at = index(0);
-        let old = self.read_entry(table, at);
-        let mut entry = if low && old == 0 { zero }
-            else if !low && old & PRESENT == 0 { (old & !RESERVED) | PRESENT }
-            else { old };
-        if entry & READ_WRITE == 0 {
-            let old_page = (entry & mask) >> 12;
-            if entry & FOREIGN != 0 || self.references(old_page) > 1 {
-                let page = self.take_page().expect("guest copy has insufficient supplied data pages");
-                self.copy_page(old_page, page);
-                if entry & FOREIGN == 0 { self.release(old_page); }
-                entry = (entry & !mask & !FOREIGN) | (page << 12);
-            }
-            entry |= READ_WRITE;
+        if write && entry & READ_WRITE == 0 { needs_vm = true; }
+        if level == 0 {
+            if !low && entry & USER == 0 { return FastPath::Denied; }
+            if write && entry & SOFT_RO != 0 { return FastPath::Denied; }
+            if write && needs_vm { return FastPath::NeedsVm; }
+            return FastPath::Ready(unsafe { cpu.frame((entry & MASK) >> 12).add(address as usize & 4095) });
         }
-        if entry != old { self.write_entry(table, at, entry); }
-        Some((entry & mask) >> 12)
+        table = (entry & MASK) >> 12;
     }
-
-    fn read_entry(&self, page: u64, index: usize) -> u64 {
-        unsafe { self.cpu.frame(page).cast::<u64>().add(index).read_volatile() }
-    }
-    fn write_entry(&mut self, page: u64, index: usize, entry: u64) {
-        unsafe {
-            self.cpu.frame(page).cast::<u64>().add(index).write_volatile(entry);
-            (*self.cpu.message).tables_changed = 1;
-        }
-    }
-    fn take_page(&mut self) -> Option<u64> {
-        let num = match &mut self.pages { Some(pages) => pages.take(), None => self.cpu.reserve().take() }
-            .map(OwnedPage::into_number)?;
-        unsafe { self.ownership.acquire(num); }
-        Some(num)
-    }
-    fn copy_page(&mut self, from: u64, to: u64) {
-        unsafe { core::ptr::copy_nonoverlapping(self.cpu.frame(from), self.cpu.frame(to), 4096); }
-    }
-    fn references(&self, page: u64) -> u8 { unsafe { self.ownership.references(page) } }
-    fn retain(&mut self, page: u64) { assert!(unsafe { self.ownership.retain(page) }); }
-    fn release(&mut self, page: u64) {
-        // COW replaces only shared backing. Exclusive frames are reused.
-        assert!(!unsafe { self.ownership.release_shared(page) });
-    }
+    FastPath::Denied
 }
+
+fn vm_transfer_write(
+    cpu: &mut setup::KvmCpu,
+    address: u64,
+    src: Option<*const u8>,
+    n: usize,
+    supplied: &mut Option<PageInput>,
+) -> bool {
+    let use_reserve = supplied.is_none();
+    let message = unsafe { &mut *cpu.message };
+    message.operation = op::TRANSFER_MEM;
+    message.args = [address, n as u64, 1, use_reserve as u64, 0, 0];
+    assert_eq!(message.page_count, 0, "unclaimed pages in exchange");
+    match src {
+        Some(ptr) => unsafe { core::ptr::copy_nonoverlapping(ptr, message.data.as_mut_ptr(), n); }
+        None => message.data[..n].fill(0),
+    }
+    if let Some(pages) = supplied.take() {
+        message.put_pages(pages);
+    }
+    run::until_return(cpu, false);
+    let message = unsafe { &mut *cpu.message };
+    if !use_reserve {
+        *supplied = Some(unsafe { message.take_pages() });
+    }
+    message.result[0] != 0
+}
+
 fn valid_range(address: u64, length: usize) -> bool {
     address.checked_add(length as u64).is_some_and(|end|
         end <= 0xc0000000 || address >= 1 << 39 && end <= 1 << 47)
 }
-fn transfer(address: u64, buffer: *mut u8, length: usize, supplied: Option<PageInput>, write: bool) -> (Option<()>, PageInput) {
+fn transfer(address: u64, buffer: *mut u8, length: usize, mut supplied: Option<PageInput>, write: bool) -> (Option<()>, PageInput) {
     if !valid_range(address, length) { return (None, supplied.unwrap_or_default()); }
     setup::with(|cpu| {
-        let mut access = PhysicalAccess::new(cpu, supplied);
         let mut offset = 0;
         while offset < length {
             let at = address + offset as u64;
             let n = (length - offset).min(4096 - (at as usize & 4095));
-            let Some(pointer) = access.resolve(at, write) else { return (None, access.pages.unwrap_or_default()); };
-            unsafe {
-                if write {
-                    core::ptr::copy_nonoverlapping(buffer.add(offset), pointer, n);
-                } else {
-                    core::ptr::copy_nonoverlapping(pointer, buffer.add(offset), n);
+            match fast_resolve(cpu, at, write) {
+                FastPath::Ready(pointer) => unsafe {
+                    if write {
+                        core::ptr::copy_nonoverlapping(buffer.add(offset), pointer, n);
+                    } else {
+                        core::ptr::copy_nonoverlapping(pointer, buffer.add(offset), n);
+                    }
+                },
+                FastPath::NeedsVm => {
+                    if !vm_transfer_write(cpu, at, Some(unsafe { buffer.add(offset) }), n, &mut supplied) {
+                        return (None, supplied.unwrap_or_default());
+                    }
                 }
+                FastPath::Denied => return (None, supplied.unwrap_or_default()),
             }
             offset += n;
         }
-        (Some(()), access.pages.unwrap_or_default())
+        (Some(()), supplied.unwrap_or_default())
     })
 }
 impl GuestBytes for Interp {
@@ -281,13 +240,16 @@ impl GuestBytes for Interp {
     fn zero(&mut self, address: u64, length: usize) {
         assert!(valid_range(address, length), "invalid guest zero range");
         setup::with(|cpu| {
-            let mut access = PhysicalAccess::new(cpu, None);
             let mut offset = 0;
+            let mut none = None;
             while offset < length {
                 let at = address + offset as u64;
                 let n = (length - offset).min(4096 - (at as usize & 4095));
-                let p = access.resolve(at, true).expect("inaccessible guest zero");
-                unsafe { core::ptr::write_bytes(p, 0, n); }
+                match fast_resolve(cpu, at, true) {
+                    FastPath::Ready(p) => unsafe { core::ptr::write_bytes(p, 0, n); }
+                    FastPath::NeedsVm => assert!(vm_transfer_write(cpu, at, None, n, &mut none), "inaccessible guest zero"),
+                    FastPath::Denied => panic!("inaccessible guest zero"),
+                }
                 offset += n;
             }
         });
@@ -295,8 +257,9 @@ impl GuestBytes for Interp {
     fn copy_within(&mut self, src: u64, dst: u64, length: usize) {
         assert!(valid_range(src, length) && valid_range(dst, length), "invalid guest copy range");
         setup::with(|cpu| {
-            let mut access = PhysicalAccess::new(cpu, None);
             let mut remaining = length;
+            let mut none = None;
+            let mut scratch = [0u8; 4096];
             while remaining != 0 {
                 let backwards = dst > src;
                 let (s, d, n) = if backwards {
@@ -310,11 +273,19 @@ impl GuestBytes for Interp {
                     let s = src + offset; let d = dst + offset;
                     (s, d, remaining.min(4096 - (s as usize & 4095)).min(4096 - (d as usize & 4095)))
                 };
-                let to = access.resolve(d, true).expect("inaccessible guest copy destination");
-                let from = access.resolve(s, false).expect("inaccessible guest copy source");
-                for step in 0..n {
-                    let i = if backwards { n - step - 1 } else { step };
-                    unsafe { to.add(i).write_volatile(from.add(i).read_volatile()); }
+                let FastPath::Ready(from) = fast_resolve(cpu, s, false) else { panic!("inaccessible guest copy source"); };
+                match fast_resolve(cpu, d, true) {
+                    FastPath::Ready(to) => {
+                        for step in 0..n {
+                            let i = if backwards { n - step - 1 } else { step };
+                            unsafe { to.add(i).write_volatile(from.add(i).read_volatile()); }
+                        }
+                    }
+                    FastPath::NeedsVm => {
+                        unsafe { core::ptr::copy_nonoverlapping(from, scratch.as_mut_ptr(), n); }
+                        assert!(vm_transfer_write(cpu, d, Some(scratch.as_ptr()), n, &mut none), "inaccessible guest copy destination");
+                    }
+                    FastPath::Denied => panic!("inaccessible guest copy destination"),
                 }
                 remaining -= n;
             }
@@ -322,11 +293,10 @@ impl GuestBytes for Interp {
     }
     fn copy_cstr(&self, address: u64, bytes: &mut [u8]) -> usize {
         setup::with(|cpu| {
-            let mut access = PhysicalAccess::new(cpu, None);
             let mut copied = 0;
             while copied < bytes.len() {
                 let at = address.checked_add(copied as u64).expect("guest string address overflow");
-                let p = access.resolve(at, false).expect("inaccessible guest string");
+                let FastPath::Ready(p) = fast_resolve(cpu, at, false) else { panic!("inaccessible guest string"); };
                 let n = (bytes.len() - copied).min(4096 - (at as usize & 4095));
                 for i in 0..n {
                     let b = unsafe { p.add(i).read_volatile() };

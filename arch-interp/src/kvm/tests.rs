@@ -465,11 +465,12 @@ fn kvm_engine_proofs() {
     let high = (1u64 << 39) + 0x1234_0000;
     let zero = arch_abi::mapping::read_mapping(&mut mem, UserPage::new(0x7000_0000).unwrap()).unwrap();
     unsafe { mem.fill_mappings(UserPage::new(high).unwrap(), 2, arch_abi::mapping::Install::from_entry(zero), test_memory::input(8)).0.unwrap(); }
-    let before = run::vm_entries();
     mem.copy_to(high, &[0x48, 0xff, 0x07, 0x48, 0x8b, 0x07, 0x0f, 0x05], crate::test_memory::input(5)); // inc [rdi]; mov rax,[rdi]; syscall
     mem.write::<u64>(high + 4096, 41);
+    let before = run::vm_entries();
     assert_eq!(mem.read::<u64>(high + 4096), 41);
-    assert_eq!(run::vm_entries(), before, "high-address copies must stay on the host");
+    mem.write::<u64>(high + 4096, 41);
+    assert_eq!(run::vm_entries(), before, "mapped high-address copies must stay on the host");
     let mut child = AddressSpace::empty();
     mem.user_fork(&mut child, test_memory::input(8));
     let parent = mem.activate(child);
@@ -674,10 +675,10 @@ fn host_byte_access_never_enters_the_vm() {
     let mut mem = crate::Interp::local();
     let address = 0x0450_0ffe;
     let mut expected: Vec<u8> = (0..9000).map(|i| (i % 251) as u8).collect();
-    let before = run::vm_entries();
     let reserve = supply_status();
     assert_eq!(mem.copy_to(address, &expected, test_memory::input(8)).0, Some(()));
     assert_eq!(supply_status(), reserve, "explicit backing must not consume the fault reserve");
+    let before = run::vm_entries();
     mem.copy_within(address + 7, address + 101, 8300);
     expected.copy_within(7..8307, 101);
     mem.copy_within(address + 77, address + 3, 8450);
@@ -693,15 +694,17 @@ fn host_byte_access_never_enters_the_vm() {
     let mut actual = vec![0; expected.len()];
     assert_eq!(mem.copy_from(address, &mut actual, PageInput::new()).0, Some(()));
     assert_eq!(actual, expected);
-    assert_eq!(run::vm_entries(), before, "byte access must not resume the supervisor");
+    assert_eq!(run::vm_entries(), before, "mapped writable byte access must not resume the supervisor");
 
     let mut child = AddressSpace::empty();
     mem.user_fork(&mut child, test_memory::input(8));
     let parent = mem.activate(child);
-    let before = run::vm_entries();
     assert_eq!(mem.copy_to(address, &[222], test_memory::input(5)).0, Some(()));
+    let before = run::vm_entries();
     assert_eq!(mem.read::<u8>(address), 222);
-    assert_eq!(run::vm_entries(), before, "COW must resolve on the host too");
+    mem.write::<u8>(address, 223);
+    assert_eq!(mem.read::<u8>(address), 223);
+    assert_eq!(run::vm_entries(), before, "post-COW reads/writes must not resume the supervisor");
     let mut child = mem.activate(parent);
     assert_eq!(mem.read::<u8>(address), expected[0]);
     mem.destroy_space(&mut child);
