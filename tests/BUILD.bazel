@@ -392,6 +392,15 @@ integration_test(
 )
 
 integration_test(
+    name = "vga_pm_palette",
+    command = ["python3", "test/vga_pm_palette.py"],
+    sources = ["//:integration_sources"],
+    metal = ["//test/dos/svgaprobe:vga_pm_palette_com"],
+    host = ["//kernel:retroos-host-kvm", "//:hosted_runtime_tar"],
+    tags = ["dos", "requires-kvm", "no-sandbox", "no-cache"],
+)
+
+integration_test(
     name = "vga_bios_text",
     command = ["python3", "test/vga_bios_text.py"],
     sources = ["//:integration_sources"],

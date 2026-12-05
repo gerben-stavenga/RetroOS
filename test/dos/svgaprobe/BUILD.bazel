@@ -30,3 +30,11 @@ genrule(
     cmd = "nasm -D VBE_VISUAL=1 -f bin -o $@ $<",
     visibility = ["//visibility:public"],
 )
+
+genrule(
+    name = "vga_pm_palette_com",
+    srcs = ["vga_pm_palette.asm"],
+    outs = ["PMPAL.COM"],
+    cmd = "nasm -f bin -o $@ $<",
+    visibility = ["//visibility:public"],
+)

@@ -801,10 +801,46 @@ fn enter_dpmi_host_int(regs: &mut Regs, vector: u8) {
     regs.set_ip32(u32::from(vector) * 8);
 }
 
+/// Service default emulated VGA palette calls in the original protected-mode
+/// address context. Reflecting through the real-mode IVT would interpret the
+/// client's ES selector as a paragraph address for pointer-bearing services.
+fn handle_pm_palette(regs: &mut Regs) -> bool {
+    if (regs.rax as u16 >> 8) != 0x10 || !is_ivt_default(0x10) {
+        return false;
+    }
+    let mut eax = regs.rax as u32;
+    let mut ebx = regs.rbx as u32;
+    let mut ecx = regs.rcx as u32;
+    let mut edx = regs.rdx as u32;
+    let mut edi = regs.rdi as u32;
+    let mut ebp = regs.rbp as u32;
+    let mut es = regs.es as u16;
+    if !crate::video::handle_int10(
+        false, client_use32(), &mut eax, &mut ebx, &mut ecx, &mut edx,
+        &mut edi, &mut ebp, &mut es,
+    ) {
+        return false;
+    }
+    regs.rax = u64::from(eax);
+    regs.rbx = u64::from(ebx);
+    regs.rcx = u64::from(ecx);
+    regs.rdx = u64::from(edx);
+    regs.rdi = u64::from(edi);
+    regs.rbp = u64::from(ebp);
+    regs.es = u64::from(es);
+    true
+}
+
 fn deliver_pm_int(ls: &mut SharedLockedStack, regs: &mut Regs, vector: u8) {
     let pm_addr = pm_vectors_addr() + u32::from(vector) * 8;
     let off = unsafe { flat_read_u32(pm_addr) };
     let sel = unsafe { flat_read_u16(pm_addr + 4) };
+    // INT 10h overlaps #MF, so its software interrupt can arrive through the
+    // supervisor's soft-INT dispatcher instead of the direct Ring-3 IDT gate.
+    // Keep protected-mode selectors intact for default emulated palette calls.
+    if vector == 0x10 && is_default_pm_vector(vector, sel, off) && handle_pm_palette(regs) {
+        return;
+    }
     push_iret_frame(regs, client_use32(), regs.ip32(), regs.code_seg(), guest_flags(regs));
     regs.set_user_tf(false);
     regs.project_tf();
@@ -820,6 +856,15 @@ fn deliver_pm_int(ls: &mut SharedLockedStack, regs: &mut Regs, vector: u8) {
 
 fn vector_stub_reflect(ls: &mut SharedLockedStack, regs: &mut Regs) {
     let vector = regs.ip32().wrapping_sub(u32::from(ROM_VEC_OFF) + 1) as u8;
+    // A PM hook may chain to the saved ROM default vector. Its caller has
+    // already supplied the client-width IRET frame; complete it locally.
+    if vector == 0x10 && handle_pm_palette(regs) {
+        let (eip, cs, flags) = pop_iret_frame(regs, client_use32());
+        regs.set_ip32(eip);
+        regs.set_cs32(u32::from(cs));
+        apply_guest_flags(regs, flags);
+        return;
+    }
     if vector == 0x31 {
         let (eip, cs, flags) = pop_iret_frame(regs, client_use32());
         regs.set_ip32(eip);
