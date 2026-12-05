@@ -1,0 +1,3 @@
+.lake/
+*.llbc
+lake-manifest.json

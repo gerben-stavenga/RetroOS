@@ -279,7 +279,7 @@ fn dispatch(stack: &mut StackFrame, from_64: bool) -> bool {
             FORCED_TF = regs.forced_tf();
             PVI_POLICY = regs.pvi_policy();
         }
-        regs.frame.rflags = arch_abi::descriptors_core::sanitize_ring3_rflags_core(
+        regs.frame.rflags = crate::descriptors_core::sanitize_ring3_rflags_core(
             regs.frame.rflags,
             hardware_vif,
         );

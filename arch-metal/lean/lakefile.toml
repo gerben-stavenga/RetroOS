@@ -6,5 +6,9 @@ defaultTargets = ["RetroosPaging"]
 name = "aeneas"
 path = "/home/priv-gerben/.aeneas/backends/lean"
 
+[[require]]
+name = "ArchAbi"
+path = "../../arch-abi/lean"
+
 [[lean_lib]]
 name = "RetroosPaging"

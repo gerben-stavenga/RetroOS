@@ -31,6 +31,8 @@ mod ring1;
 mod exec_profile;
 pub mod mem;
 pub mod descriptors;
+pub mod descriptors_core;
+pub mod pf_core;
 #[cfg(not(feature = "kvm"))]
 pub mod boot;
 #[cfg(not(feature = "kvm"))]

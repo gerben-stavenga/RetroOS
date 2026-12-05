@@ -122,7 +122,7 @@ impl arch_abi::page_supply::SupplyMemOps for HighPfHw {
     fn release_shared(&mut self, page: u64) -> bool { self.0.release_shared(page) }
 }
 
-impl arch_abi::pf_core::HighPfOps for HighPfHw {
+impl crate::pf_core::HighPfOps for HighPfHw {
     fn read_root(&self, index: usize) -> u64 { root(index).0 }
     fn write_root(&mut self, index: usize, raw: u64) { set_root(index, Entry64(raw)); }
     fn read_table(&self, frame: u64, index: usize) -> u64 { read(frame, index).0 }
@@ -147,7 +147,7 @@ impl arch_abi::pf_core::HighPfOps for HighPfHw {
 fn resolve(address: u64, write_access: bool, execute: bool) -> Option<u64> {
     crate::memory::with_supply_mut(|supply, input, ownership| {
         let mut hw = HighPfHw(crate::memory::MetalSupplyOps(ownership));
-        arch_abi::pf_core::resolve_high_pf_core(address, write_access, execute, supply, input, &mut hw)
+        crate::pf_core::resolve_high_pf_core(address, write_access, execute, supply, input, &mut hw)
     })
 }
 pub fn fault(address: u64, error: u64) -> bool {
@@ -155,7 +155,7 @@ pub fn fault(address: u64, error: u64) -> bool {
     if !supported() || error & 8 != 0 { return false; }
     crate::memory::with_supply_mut(|supply, input, ownership| {
         let mut hw = HighPfHw(crate::memory::MetalSupplyOps(ownership));
-        arch_abi::pf_core::handle_high_pf_guarded(
+        crate::pf_core::handle_high_pf_guarded(
             address, error & 2 != 0, error & 16 != 0, supply, input, &mut hw,
         )
     })

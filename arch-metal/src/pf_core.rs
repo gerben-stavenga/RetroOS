@@ -6,6 +6,11 @@
 //!   - PAE/Compat 64-bit low-4GiB `#PF` (`≤ 3` reserve pages: 1 PDPT + 1 PD + 1 leaf)
 //!   - Long-mode high 47-bit `#PF` (`≤ 4` reserve pages: 3 tables + 1 leaf)
 
+#[cfg(not(pf_extract))]
+use arch_abi::page_supply_core::{
+    BatchCore, RefCount, SupplyCore, SupplyMemOps, release_page_core, take_page_core,
+};
+#[cfg(pf_extract)]
 use crate::page_supply_core::{
     BatchCore, RefCount, SupplyCore, SupplyMemOps, release_page_core, take_page_core,
 };

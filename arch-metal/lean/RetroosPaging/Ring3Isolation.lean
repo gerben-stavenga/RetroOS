@@ -542,7 +542,7 @@ private theorem deliverException_ne_ring3 (cpu cpu' : CpuState) (v : Nat) :
   | none => simp
   | some g => by_cases h : gatePresent g = true <;> simp [h]
 
-private theorem step_ring3_preserves_idt (cpu cpu' : CpuState) (instr : CpuInstr)
+theorem step_ring3_preserves_idt (cpu cpu' : CpuState) (instr : CpuInstr)
     (hs : IntelCpu.step cpu instr = .ring3 cpu') : cpu'.idt = cpu.idt := by
   cases instr with
   | aluOp _ =>

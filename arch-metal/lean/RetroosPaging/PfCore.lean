@@ -655,85 +655,85 @@ def page_supply_core.release_page_core
   else ok (state, ops1)
 
 /-- [pf_core::pf_core::PRESENT]
-    Source: 'arch-metal/lean/../../arch-abi/src/pf_core.rs', lines 13:0-13:32
+    Source: 'arch-metal/lean/../src/pf_core.rs', lines 18:0-18:32
     Visibility: public -/
 @[global_simps, irreducible]
 def pf_core.PRESENT : Result Std.U64 := 1#u64 <<< 0#i32
 
 /-- [pf_core::pf_core::READ_WRITE]
-    Source: 'arch-metal/lean/../../arch-abi/src/pf_core.rs', lines 14:0-14:35
+    Source: 'arch-metal/lean/../src/pf_core.rs', lines 19:0-19:35
     Visibility: public -/
 @[global_simps, irreducible]
 def pf_core.READ_WRITE : Result Std.U64 := 1#u64 <<< 1#i32
 
 /-- [pf_core::pf_core::USER]
-    Source: 'arch-metal/lean/../../arch-abi/src/pf_core.rs', lines 15:0-15:29
+    Source: 'arch-metal/lean/../src/pf_core.rs', lines 20:0-20:29
     Visibility: public -/
 @[global_simps, irreducible]
 def pf_core.USER : Result Std.U64 := 1#u64 <<< 2#i32
 
 /-- [pf_core::pf_core::BLOCKED]
-    Source: 'arch-metal/lean/../../arch-abi/src/pf_core.rs', lines 16:0-16:32
+    Source: 'arch-metal/lean/../src/pf_core.rs', lines 21:0-21:32
     Visibility: public -/
 @[global_simps, irreducible]
 def pf_core.BLOCKED : Result Std.U64 := 1#u64 <<< 8#i32
 
 /-- [pf_core::pf_core::SOFT_RO]
-    Source: 'arch-metal/lean/../../arch-abi/src/pf_core.rs', lines 17:0-17:32
+    Source: 'arch-metal/lean/../src/pf_core.rs', lines 22:0-22:32
     Visibility: public -/
 @[global_simps, irreducible]
 def pf_core.SOFT_RO : Result Std.U64 := 1#u64 <<< 9#i32
 
 /-- [pf_core::pf_core::RESERVED]
-    Source: 'arch-metal/lean/../../arch-abi/src/pf_core.rs', lines 18:0-18:34
+    Source: 'arch-metal/lean/../src/pf_core.rs', lines 23:0-23:34
     Visibility: public -/
 @[global_simps, irreducible]
 def pf_core.RESERVED : Result Std.U64 := 1#u64 <<< 10#i32
 
 /-- [pf_core::pf_core::FOREIGN]
-    Source: 'arch-metal/lean/../../arch-abi/src/pf_core.rs', lines 19:0-19:33
+    Source: 'arch-metal/lean/../src/pf_core.rs', lines 24:0-24:33
     Visibility: public -/
 @[global_simps, irreducible]
 def pf_core.FOREIGN : Result Std.U64 := 1#u64 <<< 11#i32
 
 /-- [pf_core::pf_core::NO_EXECUTE]
-    Source: 'arch-metal/lean/../../arch-abi/src/pf_core.rs', lines 20:0-20:36
+    Source: 'arch-metal/lean/../src/pf_core.rs', lines 25:0-25:36
     Visibility: public -/
 @[global_simps, irreducible]
 def pf_core.NO_EXECUTE : Result Std.U64 := 1#u64 <<< 63#i32
 
 /-- [pf_core::pf_core::ADDR_MASK_32]
-    Source: 'arch-metal/lean/../../arch-abi/src/pf_core.rs', lines 22:0-22:42
+    Source: 'arch-metal/lean/../src/pf_core.rs', lines 27:0-27:42
     Visibility: public -/
 @[global_simps, irreducible]
 def pf_core.ADDR_MASK_32 : Std.U32 := 4294963200#u32
 
 /-- [pf_core::pf_core::ADDR_MASK_64]
-    Source: 'arch-metal/lean/../../arch-abi/src/pf_core.rs', lines 23:0-23:52
+    Source: 'arch-metal/lean/../src/pf_core.rs', lines 28:0-28:52
     Visibility: public -/
 @[global_simps, irreducible]
 def pf_core.ADDR_MASK_64 : Std.U64 := 4503599627366400#u64
 
 /-- [pf_core::pf_core::PAGE_TABLE_BASE_IDX]
-    Source: 'arch-metal/lean/../../arch-abi/src/pf_core.rs', lines 25:0-25:47
+    Source: 'arch-metal/lean/../src/pf_core.rs', lines 30:0-30:47
     Visibility: public -/
 @[global_simps, irreducible]
 def pf_core.PAGE_TABLE_BASE_IDX : Std.Usize := 786432#usize
 
 /-- [pf_core::pf_core::HIGH_START]
-    Source: 'arch-metal/lean/../../arch-abi/src/pf_core.rs', lines 26:0-26:36
+    Source: 'arch-metal/lean/../src/pf_core.rs', lines 31:0-31:36
     Visibility: public -/
 @[global_simps, irreducible]
 def pf_core.HIGH_START : Result Std.U64 := 1#u64 <<< 39#i32
 
 /-- [pf_core::pf_core::HIGH_END]
-    Source: 'arch-metal/lean/../../arch-abi/src/pf_core.rs', lines 27:0-27:34
+    Source: 'arch-metal/lean/../src/pf_core.rs', lines 32:0-32:34
     Visibility: public -/
 @[global_simps, irreducible]
 def pf_core.HIGH_END : Result Std.U64 := 1#u64 <<< 47#i32
 
 /-- Trait declaration: [pf_core::pf_core::LowPfOps32]
-    Source: 'arch-metal/lean/../../arch-abi/src/pf_core.rs', lines 32:0-42:1
+    Source: 'arch-metal/lean/../src/pf_core.rs', lines 37:0-47:1
     Visibility: public -/
 structure pf_core.LowPfOps32 (Self : Type _) where
   page_supply_coreSupplyMemOpsInst : page_supply_core.SupplyMemOps Self
@@ -748,7 +748,7 @@ structure pf_core.LowPfOps32 (Self : Type _) where
   flush_tlb : Self → Result Self
 
 /-- Trait declaration: [pf_core::pf_core::LowPfOps64]
-    Source: 'arch-metal/lean/../../arch-abi/src/pf_core.rs', lines 45:0-55:1
+    Source: 'arch-metal/lean/../src/pf_core.rs', lines 50:0-60:1
     Visibility: public -/
 structure pf_core.LowPfOps64 (Self : Type _) where
   page_supply_coreSupplyMemOpsInst : page_supply_core.SupplyMemOps Self
@@ -763,7 +763,7 @@ structure pf_core.LowPfOps64 (Self : Type _) where
   flush_tlb : Self → Result Self
 
 /-- Trait declaration: [pf_core::pf_core::HighPfOps]
-    Source: 'arch-metal/lean/../../arch-abi/src/pf_core.rs', lines 58:0-68:1
+    Source: 'arch-metal/lean/../src/pf_core.rs', lines 63:0-73:1
     Visibility: public -/
 structure pf_core.HighPfOps (Self : Type _) where
   page_supply_coreSupplyMemOpsInst : page_supply_core.SupplyMemOps Self
@@ -778,7 +778,7 @@ structure pf_core.HighPfOps (Self : Type _) where
   flush_tlb : Self → Result Self
 
 /-- [pf_core::pf_core::new_entry32]:
-    Source: 'arch-metal/lean/../../arch-abi/src/pf_core.rs', lines 70:0-79:1 -/
+    Source: 'arch-metal/lean/../src/pf_core.rs', lines 75:0-84:1 -/
 def pf_core.new_entry32
   (ppage : Std.U64) (rw : Bool) (user : Bool) : Result Std.U32 := do
   let i ← lift (UScalar.cast .U32 ppage)
@@ -802,7 +802,7 @@ def pf_core.new_entry32
   else ok raw1
 
 /-- [pf_core::pf_core::new_entry64]:
-    Source: 'arch-metal/lean/../../arch-abi/src/pf_core.rs', lines 81:0-93:1 -/
+    Source: 'arch-metal/lean/../src/pf_core.rs', lines 86:0-98:1 -/
 def pf_core.new_entry64
   (ppage : Std.U64) (rw : Bool) (user : Bool) (nx : Bool) :
   Result Std.U64
@@ -828,7 +828,7 @@ def pf_core.new_entry64
   else ok raw2
 
 /-- [pf_core::pf_core::cow_low_e32_pf]:
-    Source: 'arch-metal/lean/../../arch-abi/src/pf_core.rs', lines 95:0-139:1 -/
+    Source: 'arch-metal/lean/../src/pf_core.rs', lines 100:0-144:1 -/
 def pf_core.cow_low_e32_pf
   {H : Type _} (LowPfOps32Inst : pf_core.LowPfOps32 H) (idx : Std.Usize)
   (supply : page_supply_core.SupplyCore) (input : page_supply_core.BatchCore)
@@ -1009,7 +1009,7 @@ def pf_core.cow_low_e32_pf
       ok (supply2, input1, hw6)
 
 /-- [pf_core::pf_core::resolve_low_pf_e32_core]:
-    Source: 'arch-metal/lean/../../arch-abi/src/pf_core.rs', lines 143:0-182:1
+    Source: 'arch-metal/lean/../src/pf_core.rs', lines 148:0-187:1
     Visibility: public -/
 def pf_core.resolve_low_pf_e32_core
   {H : Type _} (LowPfOps32Inst : pf_core.LowPfOps32 H) (index : Std.Usize)
@@ -1107,7 +1107,7 @@ def pf_core.resolve_low_pf_e32_core
         ok (true, supply1, input1, hw3)
 
 /-- [pf_core::pf_core::handle_low_pf_e32_guarded]:
-    Source: 'arch-metal/lean/../../arch-abi/src/pf_core.rs', lines 185:0-197:1
+    Source: 'arch-metal/lean/../src/pf_core.rs', lines 190:0-202:1
     Visibility: public -/
 def pf_core.handle_low_pf_e32_guarded
   {H : Type _} (LowPfOps32Inst : pf_core.LowPfOps32 H) (index : Std.Usize)
@@ -1125,7 +1125,7 @@ def pf_core.handle_low_pf_e32_guarded
   ok (ok1, supply3, input1, hw1)
 
 /-- [pf_core::pf_core::cow_low_e64_pf]:
-    Source: 'arch-metal/lean/../../arch-abi/src/pf_core.rs', lines 199:0-243:1 -/
+    Source: 'arch-metal/lean/../src/pf_core.rs', lines 204:0-248:1 -/
 def pf_core.cow_low_e64_pf
   {H : Type _} (LowPfOps64Inst : pf_core.LowPfOps64 H) (idx : Std.Usize)
   (supply : page_supply_core.SupplyCore) (input : page_supply_core.BatchCore)
@@ -1288,7 +1288,7 @@ def pf_core.cow_low_e64_pf
       ok (supply2, input1, hw6)
 
 /-- [pf_core::pf_core::prep_table_e64_pf]:
-    Source: 'arch-metal/lean/../../arch-abi/src/pf_core.rs', lines 245:0-260:1 -/
+    Source: 'arch-metal/lean/../src/pf_core.rs', lines 250:0-265:1 -/
 def pf_core.prep_table_e64_pf
   {H : Type _} (LowPfOps64Inst : pf_core.LowPfOps64 H) (slot : Std.Usize)
   (user : Bool) (zero_page : Std.U64) (supply : page_supply_core.SupplyCore)
@@ -1314,7 +1314,7 @@ def pf_core.prep_table_e64_pf
   else ok (supply, input, hw1)
 
 /-- [pf_core::pf_core::resolve_low_pf_e64_core]:
-    Source: 'arch-metal/lean/../../arch-abi/src/pf_core.rs', lines 264:0-304:1
+    Source: 'arch-metal/lean/../src/pf_core.rs', lines 269:0-309:1
     Visibility: public -/
 def pf_core.resolve_low_pf_e64_core
   {H : Type _} (LowPfOps64Inst : pf_core.LowPfOps64 H) (index : Std.Usize)
@@ -1461,7 +1461,7 @@ def pf_core.resolve_low_pf_e64_core
           ok (true, supply2, input2, hw3)
 
 /-- [pf_core::pf_core::handle_low_pf_e64_guarded]:
-    Source: 'arch-metal/lean/../../arch-abi/src/pf_core.rs', lines 307:0-324:1
+    Source: 'arch-metal/lean/../src/pf_core.rs', lines 312:0-329:1
     Visibility: public -/
 def pf_core.handle_low_pf_e64_guarded
   {H : Type _} (LowPfOps64Inst : pf_core.LowPfOps64 H) (index : Std.Usize)
@@ -1479,7 +1479,7 @@ def pf_core.handle_low_pf_e64_guarded
   ok (ok1, supply3, input1, hw1)
 
 /-- [pf_core::pf_core::high_privatize_table_pf]: loop body 0:
-    Source: 'arch-metal/lean/../../arch-abi/src/pf_core.rs', lines 346:8-356:9 -/
+    Source: 'arch-metal/lean/../src/pf_core.rs', lines 351:8-361:9 -/
 @[rust_loop_body]
 def pf_core.high_privatize_table_pf_loop.body
   {H : Type _} (HighPfOpsInst : pf_core.HighPfOps H) (i : Std.U64)
@@ -1533,7 +1533,7 @@ def pf_core.high_privatize_table_pf_loop.body
   else ok (done hw)
 
 /-- [pf_core::pf_core::high_privatize_table_pf]: loop 0:
-    Source: 'arch-metal/lean/../../arch-abi/src/pf_core.rs', lines 346:8-356:9 -/
+    Source: 'arch-metal/lean/../src/pf_core.rs', lines 351:8-361:9 -/
 @[rust_loop]
 def pf_core.high_privatize_table_pf_loop
   {H : Type _} (HighPfOpsInst : pf_core.HighPfOps H) (i : Std.U64) (hw : H)
@@ -1546,7 +1546,7 @@ def pf_core.high_privatize_table_pf_loop
     (hw, index)
 
 /-- [pf_core::pf_core::high_privatize_table_pf]:
-    Source: 'arch-metal/lean/../../arch-abi/src/pf_core.rs', lines 326:0-363:1 -/
+    Source: 'arch-metal/lean/../src/pf_core.rs', lines 331:0-368:1 -/
 def pf_core.high_privatize_table_pf
   {H : Type _} (HighPfOpsInst : pf_core.HighPfOps H) (entry : Std.U64)
   (supply : page_supply_core.SupplyCore) (input : page_supply_core.BatchCore)
@@ -1604,7 +1604,7 @@ def pf_core.high_privatize_table_pf
       ok (old_page, entry1, supply, input, hw)
 
 /-- [pf_core::pf_core::cow_high_leaf_pf]:
-    Source: 'arch-metal/lean/../../arch-abi/src/pf_core.rs', lines 365:0-382:1 -/
+    Source: 'arch-metal/lean/../src/pf_core.rs', lines 370:0-387:1 -/
 def pf_core.cow_high_leaf_pf
   {H : Type _} (HighPfOpsInst : pf_core.HighPfOps H) (e0 : Std.U64)
   (supply : page_supply_core.SupplyCore) (input : page_supply_core.BatchCore)
@@ -1674,7 +1674,7 @@ def pf_core.cow_high_leaf_pf
   ok (i4, supply1, input1, hw1)
 
 /-- [pf_core::pf_core::resolve_high_leaf_pf]:
-    Source: 'arch-metal/lean/../../arch-abi/src/pf_core.rs', lines 384:0-415:1 -/
+    Source: 'arch-metal/lean/../src/pf_core.rs', lines 389:0-420:1 -/
 def pf_core.resolve_high_leaf_pf
   {H : Type _} (HighPfOpsInst : pf_core.HighPfOps H) (pt_frame : Std.U64)
   (i0 : Std.Usize) (write_access : Bool) (execute : Bool)
@@ -1922,7 +1922,7 @@ def pf_core.resolve_high_leaf_pf
             ok (some i5, supply1, input1, hw2)
 
 /-- [pf_core::pf_core::resolve_high_pf_core]:
-    Source: 'arch-metal/lean/../../arch-abi/src/pf_core.rs', lines 420:0-462:1
+    Source: 'arch-metal/lean/../src/pf_core.rs', lines 425:0-467:1
     Visibility: public -/
 def pf_core.resolve_high_pf_core
   {H : Type _} (HighPfOpsInst : pf_core.HighPfOps H) (address : Std.U64)
@@ -1976,7 +1976,7 @@ def pf_core.resolve_high_pf_core
               execute supply3 input3 hw6
 
 /-- [pf_core::pf_core::handle_high_pf_guarded]:
-    Source: 'arch-metal/lean/../../arch-abi/src/pf_core.rs', lines 465:0-478:1
+    Source: 'arch-metal/lean/../src/pf_core.rs', lines 470:0-483:1
     Visibility: public -/
 def pf_core.handle_high_pf_guarded
   {H : Type _} (HighPfOpsInst : pf_core.HighPfOps H) (address : Std.U64)

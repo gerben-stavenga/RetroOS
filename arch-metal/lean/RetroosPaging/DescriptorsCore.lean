@@ -21,191 +21,191 @@ set_option maxRecDepth 2048
 namespace descriptors_core
 
 /-- [descriptors_core::KERNEL_CS]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 9:0-9:32
+    Source: 'arch-metal/src/descriptors_core.rs', lines 9:0-9:32
     Visibility: public -/
 @[global_simps, irreducible] def KERNEL_CS : Std.U16 := 8#u16
 
 /-- [descriptors_core::KERNEL_CS64]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 10:0-10:34
+    Source: 'arch-metal/src/descriptors_core.rs', lines 10:0-10:34
     Visibility: public -/
 @[global_simps, irreducible] def KERNEL_CS64 : Std.U16 := 16#u16
 
 /-- [descriptors_core::KERNEL_DS]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 11:0-11:32
+    Source: 'arch-metal/src/descriptors_core.rs', lines 11:0-11:32
     Visibility: public -/
 @[global_simps, irreducible] def KERNEL_DS : Std.U16 := 24#u16
 
 /-- [descriptors_core::USER_CS_VAL]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 12:0-12:34
+    Source: 'arch-metal/src/descriptors_core.rs', lines 12:0-12:34
     Visibility: public -/
 @[global_simps, irreducible] def USER_CS_VAL : Std.U16 := 35#u16
 
 /-- [descriptors_core::USER_DS_VAL]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 13:0-13:34
+    Source: 'arch-metal/src/descriptors_core.rs', lines 13:0-13:34
     Visibility: public -/
 @[global_simps, irreducible] def USER_DS_VAL : Std.U16 := 43#u16
 
 /-- [descriptors_core::USER_CS64_VAL]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 14:0-14:36
+    Source: 'arch-metal/src/descriptors_core.rs', lines 14:0-14:36
     Visibility: public -/
 @[global_simps, irreducible] def USER_CS64_VAL : Std.U16 := 51#u16
 
 /-- [descriptors_core::TSS32_SEL]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 15:0-15:32
+    Source: 'arch-metal/src/descriptors_core.rs', lines 15:0-15:32
     Visibility: public -/
 @[global_simps, irreducible] def TSS32_SEL : Std.U16 := 56#u16
 
 /-- [descriptors_core::RING1_CS]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 16:0-16:31
+    Source: 'arch-metal/src/descriptors_core.rs', lines 16:0-16:31
     Visibility: public -/
 @[global_simps, irreducible] def RING1_CS : Std.U16 := 81#u16
 
 /-- [descriptors_core::RING1_DS]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 17:0-17:31
+    Source: 'arch-metal/src/descriptors_core.rs', lines 17:0-17:31
     Visibility: public -/
 @[global_simps, irreducible] def RING1_DS : Std.U16 := 89#u16
 
 /-- [descriptors_core::LDT_SEL]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 18:0-18:30
+    Source: 'arch-metal/src/descriptors_core.rs', lines 18:0-18:30
     Visibility: public -/
 @[global_simps, irreducible] def LDT_SEL : Std.U16 := 96#u16
 
 /-- [descriptors_core::TSS64_SEL]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 19:0-19:32
+    Source: 'arch-metal/src/descriptors_core.rs', lines 19:0-19:32
     Visibility: public -/
 @[global_simps, irreducible] def TSS64_SEL : Std.U16 := 128#u16
 
 /-- [descriptors_core::GDT_NULL]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 21:0-21:30
+    Source: 'arch-metal/src/descriptors_core.rs', lines 21:0-21:30
     Visibility: public -/
 @[global_simps, irreducible] def GDT_NULL : Std.Usize := 0#usize
 
 /-- [descriptors_core::GDT_KERNEL_CS]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 22:0-22:35
+    Source: 'arch-metal/src/descriptors_core.rs', lines 22:0-22:35
     Visibility: public -/
 @[global_simps, irreducible] def GDT_KERNEL_CS : Std.Usize := 1#usize
 
 /-- [descriptors_core::GDT_KERNEL_CS64]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 23:0-23:37
+    Source: 'arch-metal/src/descriptors_core.rs', lines 23:0-23:37
     Visibility: public -/
 @[global_simps, irreducible] def GDT_KERNEL_CS64 : Std.Usize := 2#usize
 
 /-- [descriptors_core::GDT_KERNEL_DS]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 24:0-24:35
+    Source: 'arch-metal/src/descriptors_core.rs', lines 24:0-24:35
     Visibility: public -/
 @[global_simps, irreducible] def GDT_KERNEL_DS : Std.Usize := 3#usize
 
 /-- [descriptors_core::GDT_USER_CS]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 25:0-25:33
+    Source: 'arch-metal/src/descriptors_core.rs', lines 25:0-25:33
     Visibility: public -/
 @[global_simps, irreducible] def GDT_USER_CS : Std.Usize := 4#usize
 
 /-- [descriptors_core::GDT_USER_DS]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 26:0-26:33
+    Source: 'arch-metal/src/descriptors_core.rs', lines 26:0-26:33
     Visibility: public -/
 @[global_simps, irreducible] def GDT_USER_DS : Std.Usize := 5#usize
 
 /-- [descriptors_core::GDT_USER_CS64]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 27:0-27:35
+    Source: 'arch-metal/src/descriptors_core.rs', lines 27:0-27:35
     Visibility: public -/
 @[global_simps, irreducible] def GDT_USER_CS64 : Std.Usize := 6#usize
 
 /-- [descriptors_core::GDT_TSS32]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 28:0-28:31
+    Source: 'arch-metal/src/descriptors_core.rs', lines 28:0-28:31
     Visibility: public -/
 @[global_simps, irreducible] def GDT_TSS32 : Std.Usize := 7#usize
 
 /-- [descriptors_core::GDT_BIOS_DATA]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 29:0-29:35
+    Source: 'arch-metal/src/descriptors_core.rs', lines 29:0-29:35
     Visibility: public -/
 @[global_simps, irreducible] def GDT_BIOS_DATA : Std.Usize := 8#usize
 
 /-- [descriptors_core::GDT_ESPFIX_SS]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 30:0-30:35
+    Source: 'arch-metal/src/descriptors_core.rs', lines 30:0-30:35
     Visibility: public -/
 @[global_simps, irreducible] def GDT_ESPFIX_SS : Std.Usize := 9#usize
 
 /-- [descriptors_core::GDT_RING1_CS]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 31:0-31:35
+    Source: 'arch-metal/src/descriptors_core.rs', lines 31:0-31:35
     Visibility: public -/
 @[global_simps, irreducible] def GDT_RING1_CS : Std.Usize := 10#usize
 
 /-- [descriptors_core::GDT_RING1_DS]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 32:0-32:35
+    Source: 'arch-metal/src/descriptors_core.rs', lines 32:0-32:35
     Visibility: public -/
 @[global_simps, irreducible] def GDT_RING1_DS : Std.Usize := 11#usize
 
 /-- [descriptors_core::GDT_LDT]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 33:0-33:30
+    Source: 'arch-metal/src/descriptors_core.rs', lines 33:0-33:30
     Visibility: public -/
 @[global_simps, irreducible] def GDT_LDT : Std.Usize := 12#usize
 
 /-- [descriptors_core::GDT_TLS_START]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 34:0-34:36
+    Source: 'arch-metal/src/descriptors_core.rs', lines 34:0-34:36
     Visibility: public -/
 @[global_simps, irreducible] def GDT_TLS_START : Std.Usize := 13#usize
 
 /-- [descriptors_core::GDT_TSS64_LO]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 35:0-35:35
+    Source: 'arch-metal/src/descriptors_core.rs', lines 35:0-35:35
     Visibility: public -/
 @[global_simps, irreducible] def GDT_TSS64_LO : Std.Usize := 16#usize
 
 /-- [descriptors_core::GDT_TSS64_HI]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 36:0-36:35
+    Source: 'arch-metal/src/descriptors_core.rs', lines 36:0-36:35
     Visibility: public -/
 @[global_simps, irreducible] def GDT_TSS64_HI : Std.Usize := 17#usize
 
 /-- [descriptors_core::GDT_KERNEL_TLS]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 37:0-37:37
+    Source: 'arch-metal/src/descriptors_core.rs', lines 37:0-37:37
     Visibility: public -/
 @[global_simps, irreducible] def GDT_KERNEL_TLS : Std.Usize := 18#usize
 
 /-- [descriptors_core::GDT_ENTRIES]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 38:0-38:34
+    Source: 'arch-metal/src/descriptors_core.rs', lines 38:0-38:34
     Visibility: public -/
 @[global_simps, irreducible] def GDT_ENTRIES : Std.Usize := 19#usize
 
 /-- [descriptors_core::IOPB_DATA_BYTES]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 40:0-40:39
+    Source: 'arch-metal/src/descriptors_core.rs', lines 40:0-40:39
     Visibility: public -/
 @[global_simps, irreducible] def IOPB_DATA_BYTES : Std.Usize := 124#usize
 
 /-- [descriptors_core::IOPB_SIZE]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 41:0-41:33
+    Source: 'arch-metal/src/descriptors_core.rs', lines 41:0-41:33
     Visibility: public -/
 @[global_simps, irreducible] def IOPB_SIZE : Std.Usize := 125#usize
 
 /-- [descriptors_core::SYSCALL_FMASK]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 43:0-43:39
+    Source: 'arch-metal/src/descriptors_core.rs', lines 43:0-43:39
     Visibility: public -/
 @[global_simps, irreducible] def SYSCALL_FMASK : Std.U64 := 292608#u64
 
 /-- [descriptors_core::IF_FLAG_U64]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 45:0-45:32 -/
+    Source: 'arch-metal/src/descriptors_core.rs', lines 45:0-45:32 -/
 @[global_simps, irreducible]
 def IF_FLAG_U64 : Result Std.U64 := 1#u64 <<< 9#i32
 
 /-- [descriptors_core::IOPL_SHIFT_U64]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 46:0-46:31 -/
+    Source: 'arch-metal/src/descriptors_core.rs', lines 46:0-46:31 -/
 @[global_simps, irreducible] def IOPL_SHIFT_U64 : Std.U64 := 12#u64
 
 /-- [descriptors_core::IOPL_MASK_U64]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 47:0-47:35 -/
+    Source: 'arch-metal/src/descriptors_core.rs', lines 47:0-47:35 -/
 @[global_simps, irreducible]
 def IOPL_MASK_U64 : Result Std.U64 := 3#u64 <<< 12#i32
 
 /-- [descriptors_core::VIF_FLAG_U64]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 48:0-48:34 -/
+    Source: 'arch-metal/src/descriptors_core.rs', lines 48:0-48:34 -/
 @[global_simps, irreducible]
 def VIF_FLAG_U64 : Result Std.U64 := 1#u64 <<< 19#i32
 
 /-- [descriptors_core::VIP_FLAG_U64]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 49:0-49:34 -/
+    Source: 'arch-metal/src/descriptors_core.rs', lines 49:0-49:34 -/
 @[global_simps, irreducible]
 def VIP_FLAG_U64 : Result Std.U64 := 1#u64 <<< 20#i32
 
 /-- [descriptors_core::SHADOW_FLAGS_U64]
-    Source: 'arch-abi/src/descriptors_core.rs', lines 50:0-50:64 -/
+    Source: 'arch-metal/src/descriptors_core.rs', lines 50:0-50:64 -/
 @[global_simps, irreducible]
 def SHADOW_FLAGS_U64 : Result Std.U64 := do
   let i ← 1#u64 <<< 32#i32
@@ -215,7 +215,7 @@ def SHADOW_FLAGS_U64 : Result Std.U64 := do
   ok (i2 ||| i3)
 
 /-- [descriptors_core::pack_gdt_entry]:
-    Source: 'arch-abi/src/descriptors_core.rs', lines 53:0-67:1
+    Source: 'arch-metal/src/descriptors_core.rs', lines 53:0-67:1
     Visibility: public -/
 def pack_gdt_entry
   (limit_low : Std.U16) (base_low : Std.U16) (base_mid : Std.U8)
@@ -240,13 +240,13 @@ def pack_gdt_entry
   ok (i12 ||| i14)
 
 /-- [descriptors_core::gdt_null]:
-    Source: 'arch-abi/src/descriptors_core.rs', lines 69:0-71:1
+    Source: 'arch-metal/src/descriptors_core.rs', lines 69:0-71:1
     Visibility: public -/
 def gdt_null : Result Std.U64 := do
   ok 0#u64
 
 /-- [descriptors_core::gdt_segment32]:
-    Source: 'arch-abi/src/descriptors_core.rs', lines 73:0-85:1
+    Source: 'arch-metal/src/descriptors_core.rs', lines 73:0-85:1
     Visibility: public -/
 def gdt_segment32
   (is_code : Bool) (dpl : Std.U8) (base : Std.U32) : Result Std.U64 := do
@@ -266,7 +266,7 @@ def gdt_segment32
   pack_gdt_entry 65535#u16 i4 i6 access 207#u8 i8
 
 /-- [descriptors_core::gdt_segment64]:
-    Source: 'arch-abi/src/descriptors_core.rs', lines 87:0-91:1
+    Source: 'arch-metal/src/descriptors_core.rs', lines 87:0-91:1
     Visibility: public -/
 def gdt_segment64 (dpl : Std.U8) : Result Std.U64 := do
   let i ← lift (dpl &&& 3#u8)
@@ -277,7 +277,7 @@ def gdt_segment64 (dpl : Std.U8) : Result Std.U64 := do
   pack_gdt_entry 65535#u16 0#u16 0#u8 access 175#u8 0#u8
 
 /-- [descriptors_core::gdt_tss_low]:
-    Source: 'arch-abi/src/descriptors_core.rs', lines 93:0-104:1
+    Source: 'arch-metal/src/descriptors_core.rs', lines 93:0-104:1
     Visibility: public -/
 def gdt_tss_low (base : Std.U64) (limit : Std.U32) : Result Std.U64 := do
   let i ← limit >>> 16#i32
@@ -292,7 +292,7 @@ def gdt_tss_low (base : Std.U64) (limit : Std.U32) : Result Std.U64 := do
   pack_gdt_entry i2 i3 i5 137#u8 granularity i7
 
 /-- [descriptors_core::gdt_espfix_ss]:
-    Source: 'arch-abi/src/descriptors_core.rs', lines 106:0-116:1
+    Source: 'arch-metal/src/descriptors_core.rs', lines 106:0-116:1
     Visibility: public -/
 def gdt_espfix_ss (base : Std.U32) (limit_low : Std.U16) : Result Std.U64 := do
   let i ← 1#u8 <<< 5#i32
@@ -307,7 +307,7 @@ def gdt_espfix_ss (base : Std.U32) (limit_low : Std.U16) : Result Std.U64 := do
   pack_gdt_entry limit_low i3 i5 access 0#u8 i7
 
 /-- [descriptors_core::gdt_ldt_desc]:
-    Source: 'arch-abi/src/descriptors_core.rs', lines 118:0-129:1
+    Source: 'arch-metal/src/descriptors_core.rs', lines 118:0-129:1
     Visibility: public -/
 def gdt_ldt_desc (base : Std.U32) (limit : Std.U32) : Result Std.U64 := do
   let i ← limit >>> 16#i32
@@ -322,7 +322,7 @@ def gdt_ldt_desc (base : Std.U32) (limit : Std.U32) : Result Std.U64 := do
   pack_gdt_entry i2 i3 i5 130#u8 granularity i7
 
 /-- [descriptors_core::gdt_tls_desc]:
-    Source: 'arch-abi/src/descriptors_core.rs', lines 131:0-150:1
+    Source: 'arch-metal/src/descriptors_core.rs', lines 131:0-150:1
     Visibility: public -/
 def gdt_tls_desc
   (base : Std.U32) (limit : Std.U32) (limit_in_pages : Bool) :
@@ -355,7 +355,7 @@ def gdt_tls_desc
   pack_gdt_entry i7 i8 i10 access granularity i12
 
 /-- [descriptors_core::build_runtime_gdt_core]:
-    Source: 'arch-abi/src/descriptors_core.rs', lines 153:0-183:1
+    Source: 'arch-metal/src/descriptors_core.rs', lines 153:0-183:1
     Visibility: public -/
 def build_runtime_gdt_core
   (tss32_addr : Std.U64) (tss32_limit : Std.U32) (espfix_base : Std.U32)
@@ -383,7 +383,7 @@ def build_runtime_gdt_core
       ])
 
 /-- [descriptors_core::set_tls_entry_core]:
-    Source: 'arch-abi/src/descriptors_core.rs', lines 187:0-203:1
+    Source: 'arch-metal/src/descriptors_core.rs', lines 187:0-203:1
     Visibility: public -/
 def set_tls_entry_core
   (gdt : Array Std.U64 19#usize) (index : Std.I32) (base : Std.U32)
@@ -410,7 +410,7 @@ def set_tls_entry_core
     else ok ((-1)#i32, gdt)
 
 /-- [descriptors_core::load_ldt_core]:
-    Source: 'arch-abi/src/descriptors_core.rs', lines 206:0-208:1
+    Source: 'arch-metal/src/descriptors_core.rs', lines 206:0-208:1
     Visibility: public -/
 def load_ldt_core
   (gdt : Array Std.U64 19#usize) (base : Std.U32) (limit : Std.U32) :
@@ -420,7 +420,7 @@ def load_ldt_core
   Array.update gdt GDT_LDT i
 
 /-- [descriptors_core::pack_idt32_gate]:
-    Source: 'arch-abi/src/descriptors_core.rs', lines 211:0-216:1
+    Source: 'arch-metal/src/descriptors_core.rs', lines 211:0-216:1
     Visibility: public -/
 def pack_idt32_gate
   (offset : Std.U32) (selector : Std.U16) (type_attr : Std.U8) :
@@ -441,7 +441,7 @@ def pack_idt32_gate
   ok (i7 ||| i11)
 
 /-- [descriptors_core::is_user_trap_vec]:
-    Source: 'arch-abi/src/descriptors_core.rs', lines 219:0-227:1
+    Source: 'arch-metal/src/descriptors_core.rs', lines 219:0-227:1
     Visibility: public -/
 def is_user_trap_vec
   (vec : Std.Usize) (user_start : Std.Usize) (user_end : Std.Usize) :
@@ -491,7 +491,7 @@ def is_user_trap_vec
              else ok false
 
 /-- [descriptors_core::build_idt32_entry_core]:
-    Source: 'arch-abi/src/descriptors_core.rs', lines 230:0-251:1
+    Source: 'arch-metal/src/descriptors_core.rs', lines 230:0-251:1
     Visibility: public -/
 def build_idt32_entry_core
   (vec : Std.Usize) (vector_base_32 : Std.U32) (user_start : Std.Usize)
@@ -529,7 +529,7 @@ def build_idt32_entry_core
     pack_idt32_gate handler KERNEL_CS type_attr
 
 /-- [descriptors_core::build_idt64_entry_lo_core]:
-    Source: 'arch-abi/src/descriptors_core.rs', lines 254:0-268:1
+    Source: 'arch-metal/src/descriptors_core.rs', lines 254:0-268:1
     Visibility: public -/
 def build_idt64_entry_lo_core
   (vec : Std.Usize) (vector_base_32 : Std.U32) (user_start : Std.Usize)
@@ -559,7 +559,7 @@ def build_idt64_entry_lo_core
   pack_idt32_gate handler KERNEL_CS64 type_attr
 
 /-- [descriptors_core::build_syscall_star_core]:
-    Source: 'arch-abi/src/descriptors_core.rs', lines 271:0-273:1
+    Source: 'arch-metal/src/descriptors_core.rs', lines 271:0-273:1
     Visibility: public -/
 def build_syscall_star_core (user_cs : Std.U16) : Result Std.U64 := do
   let i ← lift (~~~ 3#u16)
@@ -571,7 +571,7 @@ def build_syscall_star_core (user_cs : Std.U16) : Result Std.U64 := do
   ok (i3 ||| i5)
 
 /-- [descriptors_core::sanitize_ring3_rflags_core]:
-    Source: 'arch-abi/src/descriptors_core.rs', lines 282:0-289:1
+    Source: 'arch-metal/src/descriptors_core.rs', lines 282:0-289:1
     Visibility: public -/
 def sanitize_ring3_rflags_core
   (rflags : Std.U64) (hardware_vif : Bool) : Result Std.U64 := do
@@ -597,7 +597,7 @@ def sanitize_ring3_rflags_core
   ok (i5 ||| i6)
 
 /-- [descriptors_core::install_io_policy_core]: loop body 0:
-    Source: 'arch-abi/src/descriptors_core.rs', lines 295:4-298:5
+    Source: 'arch-metal/src/descriptors_core.rs', lines 295:4-298:5
     Visibility: public -/
 @[rust_loop_body]
 def install_io_policy_core_loop.body
@@ -615,7 +615,7 @@ def install_io_policy_core_loop.body
   else ok (done bitmap)
 
 /-- [descriptors_core::install_io_policy_core]: loop 0:
-    Source: 'arch-abi/src/descriptors_core.rs', lines 295:4-298:5
+    Source: 'arch-metal/src/descriptors_core.rs', lines 295:4-298:5
     Visibility: public -/
 @[rust_loop]
 def install_io_policy_core_loop
@@ -628,7 +628,7 @@ def install_io_policy_core_loop
     (bitmap, i)
 
 /-- [descriptors_core::install_io_policy_core]:
-    Source: 'arch-abi/src/descriptors_core.rs', lines 292:0-300:1
+    Source: 'arch-metal/src/descriptors_core.rs', lines 292:0-300:1
     Visibility: public -/
 def install_io_policy_core
   (denied : Array Std.U8 124#usize) : Result (Array Std.U8 125#usize) := do

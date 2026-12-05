@@ -125,7 +125,7 @@ impl GdtEntry {
     /// Create a TSS descriptor (low 8 bytes)
     /// For 64-bit mode, this is followed by TssHigh for the upper 8 bytes
     fn tss_low(base: u64, limit: u32) -> Self {
-        Self::from_raw(arch_abi::descriptors_core::gdt_tss_low(base, limit))
+        Self::from_raw(crate::descriptors_core::gdt_tss_low(base, limit))
     }
 }
 
@@ -284,7 +284,7 @@ unsafe fn setup_vm86_bitmaps(tss: *mut Tss) {
 
 /// Install the same thread-derived policy for protected and long-mode entry.
 pub fn install_io_policy(policy: &arch_abi::IoPolicy) {
-    let bitmap = arch_abi::descriptors_core::install_io_policy_core(policy.denied_bytes());
+    let bitmap = crate::descriptors_core::install_io_policy_core(policy.denied_bytes());
     unsafe {
         TSS32.iopb = bitmap;
         TSS64.iopb = bitmap;
@@ -375,25 +375,25 @@ static mut BOOT_GDT: [GdtEntry; GDT_ENTRIES] = {
 // Mutable descriptor state belongs to the executing CPU.
 #[thread_local]
 static mut GDT: [GdtEntry; GDT_ENTRIES] = [
-    GdtEntry::from_raw(arch_abi::descriptors_core::gdt_null()),
-    GdtEntry::from_raw(arch_abi::descriptors_core::gdt_segment32(true, 0, 0)),
-    GdtEntry::from_raw(arch_abi::descriptors_core::gdt_segment64(0)),
-    GdtEntry::from_raw(arch_abi::descriptors_core::gdt_segment32(false, 0, 0)),
-    GdtEntry::from_raw(arch_abi::descriptors_core::gdt_segment32(true, 3, 0)),
-    GdtEntry::from_raw(arch_abi::descriptors_core::gdt_segment32(false, 3, 0)),
-    GdtEntry::from_raw(arch_abi::descriptors_core::gdt_segment64(3)),
-    GdtEntry::from_raw(arch_abi::descriptors_core::gdt_null()),
-    GdtEntry::from_raw(arch_abi::descriptors_core::gdt_segment32(false, 3, 0x400)),
-    GdtEntry::from_raw(arch_abi::descriptors_core::gdt_null()),
-    GdtEntry::from_raw(arch_abi::descriptors_core::gdt_segment32(true, 1, 0)),
-    GdtEntry::from_raw(arch_abi::descriptors_core::gdt_segment32(false, 1, 0)),
-    GdtEntry::from_raw(arch_abi::descriptors_core::gdt_null()),
-    GdtEntry::from_raw(arch_abi::descriptors_core::gdt_null()),
-    GdtEntry::from_raw(arch_abi::descriptors_core::gdt_null()),
-    GdtEntry::from_raw(arch_abi::descriptors_core::gdt_null()),
-    GdtEntry::from_raw(arch_abi::descriptors_core::gdt_null()),
-    GdtEntry::from_raw(arch_abi::descriptors_core::gdt_null()),
-    GdtEntry::from_raw(arch_abi::descriptors_core::gdt_null()),
+    GdtEntry::from_raw(crate::descriptors_core::gdt_null()),
+    GdtEntry::from_raw(crate::descriptors_core::gdt_segment32(true, 0, 0)),
+    GdtEntry::from_raw(crate::descriptors_core::gdt_segment64(0)),
+    GdtEntry::from_raw(crate::descriptors_core::gdt_segment32(false, 0, 0)),
+    GdtEntry::from_raw(crate::descriptors_core::gdt_segment32(true, 3, 0)),
+    GdtEntry::from_raw(crate::descriptors_core::gdt_segment32(false, 3, 0)),
+    GdtEntry::from_raw(crate::descriptors_core::gdt_segment64(3)),
+    GdtEntry::from_raw(crate::descriptors_core::gdt_null()),
+    GdtEntry::from_raw(crate::descriptors_core::gdt_segment32(false, 3, 0x400)),
+    GdtEntry::from_raw(crate::descriptors_core::gdt_null()),
+    GdtEntry::from_raw(crate::descriptors_core::gdt_segment32(true, 1, 0)),
+    GdtEntry::from_raw(crate::descriptors_core::gdt_segment32(false, 1, 0)),
+    GdtEntry::from_raw(crate::descriptors_core::gdt_null()),
+    GdtEntry::from_raw(crate::descriptors_core::gdt_null()),
+    GdtEntry::from_raw(crate::descriptors_core::gdt_null()),
+    GdtEntry::from_raw(crate::descriptors_core::gdt_null()),
+    GdtEntry::from_raw(crate::descriptors_core::gdt_null()),
+    GdtEntry::from_raw(crate::descriptors_core::gdt_null()),
+    GdtEntry::from_raw(crate::descriptors_core::gdt_null()),
 ];
 
 // Fixed shared entry tables; the active device binding is CPU-local.
@@ -446,12 +446,12 @@ pub fn setup_descriptor_tables(arch_stack_top: u32) {
         let tss32_addr = core::ptr::addr_of!(TSS32) as u64;
         let tss64_addr = core::ptr::addr_of!(TSS64) as u64;
         GDT[GDT_TSS32] = GdtEntry::tss_low(tss32_addr, tss_limit);
-        GDT[GDT_ESPFIX_SS] = GdtEntry::from_raw(arch_abi::descriptors_core::gdt_espfix_ss(
+        GDT[GDT_ESPFIX_SS] = GdtEntry::from_raw(crate::descriptors_core::gdt_espfix_ss(
             (&raw const crate::entry::ESPFIX) as u32,
             (crate::entry::ESPFIX_BYTES - 1) as u16,
         ));
         GDT[GDT_TSS64_LO] = GdtEntry::tss_low(tss64_addr, tss_limit);
-        GDT[GDT_KERNEL_TLS] = GdtEntry::from_raw(arch_abi::descriptors_core::gdt_segment32(
+        GDT[GDT_KERNEL_TLS] = GdtEntry::from_raw(crate::descriptors_core::gdt_segment32(
             false,
             1,
             x86::thread_pointer(),
@@ -468,7 +468,7 @@ pub fn setup_descriptor_tables(arch_stack_top: u32) {
                     || matches!(i, 0x09 | 0x0F | 0x11 | 0x12);
                 if is_user_trap {
                     IDT32.entries[i] = IdtEntry32::from_raw(
-                        arch_abi::descriptors_core::pack_idt32_gate(
+                        crate::descriptors_core::pack_idt32_gate(
                             (i as u32) * 8,
                             arch_abi::vm::USER_INT_SEL,
                             0xEF,
@@ -478,7 +478,7 @@ pub fn setup_descriptor_tables(arch_stack_top: u32) {
                     let dpl = if i == 3 || i == 4 || i == 0x80 || i == toggle_vec { 3 } else { 0 };
                     let handler = vector_base_32 + (i as u32) * 8;
                     IDT32.entries[i] = IdtEntry32::from_raw(
-                        arch_abi::descriptors_core::pack_idt32_gate(
+                        crate::descriptors_core::pack_idt32_gate(
                             handler,
                             KERNEL_CS,
                             0x80 | ((dpl & 3) << 5) | 0x0E,
@@ -488,7 +488,7 @@ pub fn setup_descriptor_tables(arch_stack_top: u32) {
                 let dpl64 = if i == 3 || i == 4 || (user_start..user_end).contains(&i) { 3 } else { 0 };
                 let handler64 = vector_base_32 + (i as u32) * 8;
                 IDT64.entries[i] = IdtEntry64::from_raw_lo(
-                    arch_abi::descriptors_core::pack_idt32_gate(
+                    crate::descriptors_core::pack_idt32_gate(
                         handler64,
                         KERNEL_CS64,
                         0x80 | ((dpl64 & 3) << 5) | 0x0E,
@@ -584,7 +584,7 @@ pub fn load_long_mode_descriptors() {
 /// If `index` is -1 (0xFFFFFFFF), auto-allocates the first free TLS slot.
 pub fn set_tls_entry(index: i32, base: u32, limit: u32, limit_in_pages: bool) -> i32 {
     let mut raw = [0u64; GDT_ENTRIES];
-    let ret = arch_abi::descriptors_core::set_tls_entry_core(&mut raw, index, base, limit, limit_in_pages);
+    let ret = crate::descriptors_core::set_tls_entry_core(&mut raw, index, base, limit, limit_in_pages);
     if ret >= 0 {
         unsafe { GDT[ret as usize] = GdtEntry::from_raw(raw[ret as usize]); }
     }
@@ -595,7 +595,7 @@ pub fn set_tls_entry(index: i32, base: u32, limit: u32, limit_in_pages: bool) ->
 /// base = linear address of the LDT array, limit = byte size - 1.
 pub fn load_ldt(base: u32, limit: u32) {
     let mut raw = [0u64; GDT_ENTRIES];
-    arch_abi::descriptors_core::load_ldt_core(&mut raw, base, limit);
+    crate::descriptors_core::load_ldt_core(&mut raw, base, limit);
     unsafe {
         GDT[GDT_LDT] = GdtEntry::from_raw(raw[GDT_LDT]);
         x86::lldt(LDT_SEL);
@@ -750,7 +750,7 @@ pub fn setup_syscall() {
         return;
     }
     unsafe {
-        let star = arch_abi::descriptors_core::build_syscall_star_core(USER_CS);
+        let star = crate::descriptors_core::build_syscall_star_core(USER_CS);
         x86::wrmsr(STAR_MSR, star);
 
         // LSTAR: 64-bit entry point for SYSCALL
@@ -759,7 +759,7 @@ pub fn setup_syscall() {
         x86::wrmsr(LSTAR_MSR, entry_addr);
 
         // FMASK: clear TF|IF|DF|IOPL|NT|AC on SYSCALL entry
-        x86::wrmsr(FMASK_MSR, arch_abi::descriptors_core::SYSCALL_FMASK);
+        x86::wrmsr(FMASK_MSR, crate::descriptors_core::SYSCALL_FMASK);
 
         // Enable SYSCALL in EFER
         let efer = x86::rdmsr(x86::EFER_MSR);

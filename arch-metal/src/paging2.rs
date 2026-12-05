@@ -1669,7 +1669,7 @@ impl arch_abi::page_supply::SupplyMemOps for LowPfHw32<'_> {
     fn release_shared(&mut self, page: u64) -> bool { self.supply_ops.release_shared(page) }
 }
 
-impl arch_abi::pf_core::LowPfOps32 for LowPfHw32<'_> {
+impl crate::pf_core::LowPfOps32 for LowPfHw32<'_> {
     fn read_entry(&self, idx: usize) -> u32 { self.entries[idx].0 }
     fn write_entry(&mut self, idx: usize, raw: u32) { self.entries[idx] = Entry32(raw); }
     fn replace_mapping(&mut self, idx: usize, raw: u32) { replace_mapping(&mut self.entries[idx], Entry32(raw)); }
@@ -1704,7 +1704,7 @@ impl arch_abi::page_supply::SupplyMemOps for LowPfHw64<'_> {
     fn release_shared(&mut self, page: u64) -> bool { self.supply_ops.release_shared(page) }
 }
 
-impl arch_abi::pf_core::LowPfOps64 for LowPfHw64<'_> {
+impl crate::pf_core::LowPfOps64 for LowPfHw64<'_> {
     fn read_entry(&self, idx: usize) -> u64 { self.entries[idx].0 }
     fn write_entry(&mut self, idx: usize, raw: u64) { self.entries[idx] = Entry64(raw); }
     fn replace_mapping(&mut self, idx: usize, raw: u64) { replace_mapping(&mut self.entries[idx], Entry64(raw)); }
@@ -1738,11 +1738,11 @@ pub(crate) fn handle_low_pf(address: usize, error: u64, legacy: bool) -> bool {
         match entries() {
             Entries::E32(e) => {
                 let mut hw = LowPfHw32 { entries: e, supply_ops: crate::memory::MetalSupplyOps(ownership) };
-                arch_abi::pf_core::handle_low_pf_e32_guarded(index, error, zero_page, supply, input, &mut hw)
+                crate::pf_core::handle_low_pf_e32_guarded(index, error, zero_page, supply, input, &mut hw)
             }
             Entries::E64(e) => {
                 let mut hw = LowPfHw64 { entries: e, supply_ops: crate::memory::MetalSupplyOps(ownership) };
-                arch_abi::pf_core::handle_low_pf_e64_guarded(index, error, legacy, nx, pae, zero_page, supply, input, &mut hw)
+                crate::pf_core::handle_low_pf_e64_guarded(index, error, legacy, nx, pae, zero_page, supply, input, &mut hw)
             }
         }
     })

@@ -16,12 +16,12 @@
 -/
 
 import Aeneas
-import RetroosPaging.PageSupplyCore
+import ArchAbi.PageSupplyCore
 
 open Aeneas Aeneas.Std Result ControlFlow
 open page_supply_core
 
-namespace RetroosPaging.PageSupply
+namespace ArchAbi.PageSupply
 
 -- ============================================================================
 -- 0. Small Scalar Helpers
@@ -1254,4 +1254,4 @@ theorem release_page_core_spec
             fun hge hlt => ⟨trivial, (hdec hge hlt).2⟩,
             fun hc1 => by have := (h1 hc1).1; rw [hff] at this; cases this⟩
 
-end RetroosPaging.PageSupply
+end ArchAbi.PageSupply
