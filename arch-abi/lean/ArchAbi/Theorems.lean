@@ -1,27 +1,24 @@
 import ArchAbi.Invariant
 
 /-!
-# RetroOS `arch-abi` Core Architecture Theorems (Level 3)
+# Part III — Verified Kernel-Facing Guarantees (`ArchAbi.Theorems`)
 
-Proves the fundamental security, isolation, conservation, preservation, and
-failure-safety guarantees **once** on `ArchAbi.Machine` + `ArchAbi.Invariant`:
+Every theorem in this module is proved **once** on the abstract machine (`ArchAbi.Machine` +
+`ValidState`) and automatically inherited by **every** conforming backend (`arch-metal`,
+`arch-interp (KVM)`) via `ArchAbi.Refinement`.
 
-  1. **Kernel memory isolation** (`step_preserves_kernel_ram`,
-     `runAbstract_preserves_kernel_ram`): no interleaved sequence of `ArchOp`s
-     ever modifies `sharedRam` at any frame that remains `kernelOwned`.
-  2. **Cross-space isolation** (`execute_preserves_other_space`,
-     `userFork_then_execute_isolates_parent`): guest execution in `active` never
-     alters any other space's mappings or private data.
-  3. **Activation preservation** (`activate_preserves_all_data_and_regs`):
-     switching spaces preserves all mappings, page data, registers, and FPU state.
-  4. **Zero-time execute** (`execute_zero_time_nop`): `execute 0` returns `.irq`
-     without mutating memory, registers, or FPU.
-  5. **Resource ownership conservation** (`supplyPages_conserves_ownership`,
-     `step_non_supply_preserves_kernel_ownership`): kernel-owned frames only leave
-     kernel ownership via an explicit `supplyPages` donation.
-  6. **Failure & retry safety** (`aliasMappings_needPages_unchanged`,
-     `swapMappings_needPages_unchanged`, `editMappings_strict_reject_unchanged`).
-  7. **Reserved / demand-zero transparency** (`commitZero_preserves_readMapping`).
+| Theorem | Guarantee | How It Guides Kernel Code |
+|---|---|---|
+| `runAbstract_preserves_kernel_ram` | No trace of `ArchOp`s modifies `sharedRam` at any `kernelOwned` frame | Kernel memory is safe across arbitrary guest execution & mapping calls |
+| `execute_preserves_other_space` | Guest execution never mutates parked spaces | No need to tear down or lock parked spaces during `execute` |
+| `userFork_then_execute_isolates_parent` | Running guest code in a forked child never alters parent's private pages | Kernel can treat `user_fork` as an immediate deep copy; COW is invisible |
+| `activate_preserves_all_data_and_regs` | `activate` leaves all page data, regs, and FPU untouched | Scheduler can switch address spaces and FPU/regs in any order |
+| `execute_zero_time_nop` | `execute 0` returns `.irq` with zero state mutation | Safe zero-budget preemption check |
+| `supplyPages_conserves_ownership` | Frames leave `.kernelOwned` only via explicit `supplyPages` donation | Kernel frame allocator can track entrusted frames exactly |
+| `aliasMappings_needPages_unchanged` / `swapMappings_needPages_unchanged` | `NeedPages` leaves state unchanged | Safe to supply pages and retry from the beginning |
+| `editMappings_strict_reject_unchanged` | Strict pre-check failure mutates 0 pages (`completed = 0`) | No rollback logic needed on validation errors |
+| `commitZero_produces_writable_zero` / `makePrivate_preserves_readMapping` / `discard_resets_to_reserved` | Exact edit semantics matching `arch-abi/src/mapping.rs` | Kernel mmap/mprotect/`MADV_DONTNEED` can rely on exact post-states |
+| `switchFx_swap_involution` | `switchFx` returns displaced `Fx`; swapping back restores exact original | Context switch only needs one `Fx` slot per thread |
 -/
 
 namespace ArchAbi.Theorems

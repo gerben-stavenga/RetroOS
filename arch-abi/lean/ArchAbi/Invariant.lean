@@ -1,20 +1,28 @@
 import ArchAbi.Spec
 
 /-!
-# RetroOS `arch-abi` Global Abstract Invariant (Level 2)
+# Part II — Global Machine Invariants (`ArchAbi.Invariant`)
 
-Defines `ValidState` — the global abstract state invariant covering:
-  1. **Address-space lifecycle** (`active` uniqueness, uncreated/destroyed spaces empty),
-  2. **Virtual address validity** (all non-absent mappings sit at valid `UserPage`s),
-  3. **Resource ownership & kernel isolation** (every `.shared` mapping points to a
-     `.sharedResource` frame in `ledger`, never a `.kernelOwned` frame).
+`ValidState` is the inductive invariant maintained across **every** `ArchOp` — on both
+success and failure/retry paths. It formalizes five guarantees that kernel code can rely on
+unconditionally at every point in execution:
 
-Proves:
-  - `init_valid`: a canonical initial machine state satisfies `ValidState`,
-  - `step_preserves_valid`: **every** `ArchOp` (success and failure/retry paths)
-    preserves `ValidState`,
-  - `runAbstract_preserves_valid`: arbitrary interleaved `List ArchOp` traces
-    preserve `ValidState`.
+1. **`active_live`**: the current `s.active` space always has lifecycle `.active`.
+2. **`active_unique`**: at most one address space is `.active` on a core at any time.
+3. **`dead_spaces_empty`**: every `.uncreated` and `.destroyed` space has `.absent` everywhere.
+4. **`mapped_addrs_valid`**: no non-absent mapping ever exists outside `validUserPage`.
+5. **`shared_is_shared_resource`**: every `.shared` mapping references a `.sharedResource`
+   frame in `s.ledger` — **never** a `.kernelOwned` frame (`valid_shared_not_kernel`).
+
+> **Guidance for Kernel Authors — What You Must Uphold vs. What `arch` Guarantees**
+>
+> - **Kernel precondition**: when installing a `.shared` mapping via `replace_mappings` or
+>   `fill_mappings`, only pass physical frames marked `.sharedResource` (e.g., VGA/framebuffer
+>   or explicit IPC/DMA apertures). Unauthorized frames are rejected with
+>   `MappingError::InvalidFrame`.
+> - **Backend guarantee**: `init_valid`, `step_preserves_valid`, and
+>   `runAbstract_preserves_valid` prove that no sequence of operations can ever break
+>   `ValidState`, even across partial `NeedPages` failures or invalid-address errors.
 -/
 
 namespace ArchAbi.Invariant

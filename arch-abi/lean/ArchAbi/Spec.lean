@@ -1,30 +1,39 @@
 import ArchAbi.PageSupply
 
 /-!
-# RetroOS `arch-abi` Abstract Specification (COW-Free, Backend-Independent)
+# Part I — The `arch-abi` Abstract Machine Specification
 
-Specifies **what** `arch-abi` means as a pure mathematical state machine — with
-no hardware page tables, no GDT/IDT, no privilege rings, and **no Copy-on-Write**
-(COW and `#PF` are internal backend optimizations proved to refine this spec).
+This file is both the **formal Lean 4 specification** and the **human-readable reference**
+for `arch-abi` (`arch-abi/src/`). It defines *what* an `arch` backend must do as a pure,
+backend-independent mathematical state machine — with **no** hardware page tables, **no**
+GDT/IDT, **no** privilege rings, and **no** Copy-on-Write (COW).
 
-Key guarantees proved once on the abstract spec:
-  1. **Kernel isolation** (`guestRun_preserves_kernel`): no guest execution ever
-     alters any kernel physical frame.
-  2. **Cross-space isolation** (`guestRun_preserves_other_space_private`,
-     `guestRun_preserves_non_writable_shared`): guest execution in `active` never
-     alters private page data of any other address space, nor any shared frame
-     not mapped writable in `active`.
-  3. **Page-data preservation**:
-     - `guestWrite_preserves_page_data`: writing a writable private page updates
-       that page to the written value and preserves every other page's data.
-     - `activate_preserves_all_page_data`: switching address spaces preserves
-       every page's data in every space.
-     - `userFork_preserves_all_page_data`: forking gives `child` an exact copy
-       of `active`'s page data while preserving `active` and all other spaces.
-     - `userFork_then_guestRun_isolates_parent`: running arbitrary guest code in
-       the forked child never alters any private page data of the parent.
-     - `editAccess_preserves_page_data`: changing permissions on a mapped page
-       preserves its exact page data.
+COW, hardware `#PF` traps, multi-level x86 page tables, and KVM mailbox transport are all
+internal backend mechanisms proved elsewhere (`arch-metal/lean`) to refine this specification.
+
+> **Guidance for Kernel Authors — Mental Model**
+>
+> When writing kernel code against `arch_abi::Core`, `arch_abi::Memory`, and `arch_abi::X86`,
+> you never need to reason about hardware page tables, TLB shootdowns, COW refcounts, or
+> whether you are running on bare-metal (`arch-metal`) or hosted KVM (`arch-interp`).
+> Reason strictly against the abstract `MachineState` below:
+> - Every `privatePage` belongs exclusively to one address space by value.
+> - Every `reserved` page reads as `zeroData` and materializes into a `privatePage` on write.
+> - Every `shared` page aliases an explicitly authorized `.sharedResource` frame in `sharedRam`.
+> - Every `kernelOwned` frame is provably unreachable from guest execution.
+
+## 1.1 Valid User Addresses & Minimal Core Model (`ArchAbi.Spec`)
+
+User virtual addresses (`validUserPage`) must be 4 KiB-aligned and lie in one of the two
+architecturally permitted user windows:
+- **Low 32-bit compatibility window**: `[0, 0xC000_0000)` (below the 3 GiB kernel split), or
+- **High 64-bit user window**: `[512 GiB, 128 TiB)` (`[2^39, 2^47)`).
+
+> **Guidance for Kernel Authors — Address Validation**
+>
+> Always construct user addresses via `UserPage::new` / `UserPage::offset`. Any range that
+> touches or crosses `[0xC000_0000, 2^39)` or `≥ 2^47` is rejected with
+> `MappingError::InvalidAddress` before corrupting kernel mappings.
 -/
 
 namespace ArchAbi.Spec
@@ -455,9 +464,30 @@ theorem editAccess_preserves_page_data {SpaceId Data : Type} [DecidableEq SpaceI
 end ArchAbi.Spec
 
 
--- ============================================================================
--- Complete Backend-Independent Architecture Machine Specification (Level 1)
--- ============================================================================
+/-!
+## 1.2 Complete Architecture Machine (`ArchAbi.Machine`)
+
+The full `arch-abi` contract extends the minimal core with:
+1. **Five observable mapping kinds (`Mapping`)**: `absent`, `intercepted`, `reserved`
+   (demand-zero), `privatePage`, and `shared`.
+2. **Physical frame ownership ledger (`FrameOwner`)**: tracks whether each physical frame is
+   `unallocated`, `kernelOwned`, `donated` (entrusted to `arch`), `privateBacking sid`,
+   `sharedResource` (explicitly shared MMIO/DMA/framebuffer), or `returned` (retired by `arch`
+   and ready for kernel reclamation via `supply_pages`).
+3. **Address-space lifecycle (`SpaceLifecycle`)**: enforces Rust move semantics
+   (`uncreated → parked ↔ active → parked → destroyed`).
+4. **All 13 state-mutating operations (`ArchOp`)** covering `Core`, `Memory`, and `X86::switch_fx`.
+
+> **Guidance for Kernel Authors — Ownership & Lifecycle Rules**
+>
+> - **Don't touch donated frames**: once a `kernelOwned` frame is passed to `supply_pages` and
+>   accepted (`.donated`), the kernel must not read or reuse it until `supply_pages` hands it
+>   back (`.returned → .kernelOwned`).
+> - **Park before fork or destroy**: `user_fork(child)` and `destroy_space(sid)` require the
+>   target space to be `.parked` (not `.active`, `.uncreated`, or `.destroyed`).
+> - **Free active space on exit**: call `free_user_pages()` while the exiting thread's space is
+>   still `.active`, switch away with `activate()`, then reap with `destroy_space()`.
+-/
 
 namespace ArchAbi.Machine
 
@@ -730,6 +760,33 @@ def replacePrefix {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
         let nextLimit := limit.map (· - 1)
         replacePrefix (setActivePage s va e) start rest nextLimit (idx + 1)
 
+/-!
+## 1.3 Range-Edit, Alias, Swap & Supply Semantics
+
+`editOnePage` specifies the exact per-page semantics of `arch_abi::mapping::edit_range`
+(`arch-abi/src/mapping.rs`):
+
+| `EditKind` | Pre-check (`editPrecheck`) | Resulting mapping | Allocates frame? |
+|---|---|---|---|
+| `reserveZero acc nx onlyIfVacant` | If `onlyIfVacant`, every page must be `.absent` (`AlreadyMapped`) | `.reserved acc nx` | No (0) |
+| `commitZero` | Range valid | `.privatePage .writable false zeroData` (always writable & executable) | Yes (1/page) |
+| `protect acc nx missing` | If `missing = .reject`, every page must be mapped (`InvalidAddress`) | Updates `access`/`noExec`, keeps backing & data | No (0) |
+| `discard` | Every page must be mapped (`InvalidAddress`) | `.reserved acc nx` (resets data to zero, keeps permissions) | No (0) |
+| `makePrivate` | Every page must be mapped (`InvalidAddress`) | `.privatePage .writable nx data` (upgrades to writable private copy) | Yes (1/page) |
+
+> **Guidance for Kernel Authors — Strict Pre-Validation & `NeedPages` Retry**
+>
+> - For strict edits (`reserveZero` with `only_if_vacant = true`, `protect` with
+>   `Missing::Reject`, `discard`, `makePrivate`), `editPrecheck` validates the **entire** range
+>   before the first mutation: a validation error always reports `completed = 0` and leaves
+>   state untouched.
+> - On `MappingError::NeedPages`, `replace_mappings`, `fill_mappings`, and `edit_mappings`
+>   report the exact `completed` prefix so the kernel can supply more pages and resume at
+>   `start.offset(completed)`.
+> - By contrast, `alias_mappings` and `swap_mappings` are **all-or-nothing** on `NeedPages`:
+>   retry the entire call from `start` after supplying more pages.
+-/
+
 /-- Apply a single-page `EditKind` transformation in `s.active`
     (matching `arch_abi::mapping::edit_range` in `arch-abi/src/mapping.rs`):
     - `reserveZero`: installs a demand-zero `.reserved acc nx` mapping.
@@ -854,9 +911,20 @@ def countReclaimed {SpaceId : Type} [DecidableEq SpaceId]
     (ledger : BitVec 64 → FrameOwner SpaceId) (reclaimed : List (BitVec 64)) : Nat :=
   reclaimed.countP (fun f => decide (ledger f = .returned))
 
--- ============================================================================
--- Complete Abstract Transition Function (`step` and `runAbstract`)
--- ============================================================================
+/-!
+## 1.4 Complete Abstract Transition Function (`step` and `runAbstract`)
+
+`step s op` defines the exact observable state transition and `OpOutcome` for all 13 `ArchOp`s.
+Notable contracts for kernel authors:
+- **`activate incoming`**: swaps the active space and returns `.swappedActive displaced`.
+  Registers and FPU/SSE state are untouched (the kernel switches them independently).
+- **`switchFx newFx`**: swaps the live FPU/SSE image and returns `.swappedFx oldFx`
+  (matching `fn switch_fx(&mut self, fx: &mut Self::Fx)`).
+- **`execute 0 eff`**: immediately returns `.executed .irq` without mutating memory, registers,
+  or FPU state — safe to use as a timer-preemption check.
+- **`supplyPages donated reclaimed`**: transfers `kernelOwned` frames in `donated` to `.donated`
+  and `returned` frames in `reclaimed` back to `.kernelOwned`, reporting `.supplied acc recl`.
+-/
 
 /-- Single-step abstract transition for every operation in `ArchOp`. -/
 def step {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]

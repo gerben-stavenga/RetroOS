@@ -20,3 +20,6 @@ if [ ! -e "$LEAN_DIR/.lake/packages" ] && [ -d "$HOME/.aeneas/backends/lean/.lak
 fi
 cd "$LEAN_DIR"
 lake build
+
+echo "=== 4. Literate Spec: ArchAbi/*.lean -> arch-abi/SPEC.md ==="
+python3 "$LEAN_DIR/render_spec.py"

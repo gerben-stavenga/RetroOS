@@ -3,20 +3,32 @@ import ArchAbi.Invariant
 import ArchAbi.Theorems
 
 /-!
-# RetroOS `arch-abi` Refinement Obligation
+# Part IV — Backend Conformance, Resource Safety & Cross-Backend Equivalence (`ArchAbi.Refinement`)
 
-A backend (`arch-metal`, `arch-interp`) proves it **precisely satisfies**
-`ArchAbi.Spec` by exhibiting a forward simulation:
-  - an abstraction function `α : ConcreteState → AbstractState SpaceId Data`,
-  - a concrete invariant `Inv : ConcreteState → Prop` inhabited by `initState`
-    (ruling out vacuous `Inv := False`),
-  - per-step commutation: `α (stepConcrete c i) = guestStep (α c) (absOp c i)`.
+This module defines the **exact proof obligation** (`MachineRefinement`) that any concrete
+backend (`arch-metal` on bare-metal x86-64, or `arch-interp --features kvm` on hosted Linux)
+must discharge to claim conformance with `arch-abi`.
 
-From this single commutation law, `Refinement.lean` automatically derives
-for **every** refining backend:
-  1. Concrete kernel memory isolation,
-  2. Concrete cross-address-space isolation,
-  3. Concrete page-data preservation across arbitrary instruction traces.
+## Safety vs. Progress Under Finite Memory
+
+A real OS backend has a **finite** frame pool and can run out of memory (`StepError.outOfMemory`).
+`MachineRefinement` cleanly separates:
+1. **Unconditional Safety (`step_safe`, `machine_trace_safe_unconditional`)**: holds for
+   **every** operation and **every** trace regardless of available memory — an OOM failure
+   never corrupts `Inv` or leaks kernel memory.
+2. **Resource-Enabled Completion (`canRun`, `TraceEnabled`, `step_refines`)**: whenever
+   sufficient frames are available, `stepConcrete` succeeds (`.ok (c', out)`) and commutes
+   exactly with `ArchAbi.Machine.step` under the abstraction map `α`.
+3. **Explicit OOM Failure (`step_oom`)**: when `¬ canRun c op`, `stepConcrete` returns
+   `.error .outOfMemory` cleanly.
+
+> **Guidance for Kernel Authors — Backend Portability**
+>
+> `BridgeRefinement` and `backend_equivalence` prove that any two backends satisfying
+> `MachineRefinement` (in particular, bare-metal `arch-metal` and hosted `arch-interp (KVM)`,
+> linked in `RetroosPaging.KvmRefinement.metal_kvm_equivalence`) produce **identical observable
+> outcomes and identical abstract states** on every enabled trace. Kernel code verified against
+> `ArchAbi.Spec` behaves identically on both backends.
 -/
 
 namespace ArchAbi.Refinement
