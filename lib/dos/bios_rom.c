@@ -125,8 +125,16 @@ void __interrupt __far bios_int16(union INTPACK r) {
         return;
     }
 
-    if (ah == 0x02u || ah == 0x12u) {
+    if (ah == 0x02u) {
         r.h.al = bda_read_u8(BDA_KB_FLAGS_OFF);
+        return;
+    }
+
+    if (ah == 0x12u) {
+        unsigned char f2 = bda_read_u8(BDA_KB_FLAGS2_OFF);
+        unsigned char f3 = bda_read_u8(BDA_KB_FLAGS3_OFF);
+        r.h.al = bda_read_u8(BDA_KB_FLAGS_OFF);
+        r.h.ah = (unsigned char)((f2 & 0x73u) | (f3 & 0x0Cu) | ((f2 & 0x04u) ? 0x80u : 0u));
         return;
     }
 

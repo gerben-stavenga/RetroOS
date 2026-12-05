@@ -622,12 +622,6 @@ fn pick_pending_vec(chip: &mut pc_chipset::PcChipset, regs: &mut Regs) -> Option
         return None;
     };
 
-    if irq == 1 && !chip.vkbd.has_data() {
-        chip.vpic.clear_request(1);
-        regs.frame.rflags &= !u64::from(eflags::VIP_FLAG);
-        return None;
-    }
-
     chip.vpic.ack(irq);
     regs.frame.rflags &= !u64::from(eflags::VIP_FLAG);
     let vec = if irq < 8 { 0x08 + irq } else { 0x70 + (irq - 8) };
@@ -793,7 +787,7 @@ fn poll_event_ring(
         if mode != 2 {
             return mode;
         }
-        if !chip.vpic.in_service(1) && chip.vkbd.try_surface(now_ns) {
+        if !chip.kbd_irq_busy() && chip.vkbd.try_surface(now_ns) {
             chip.vpic.raise(1);
         }
     }
