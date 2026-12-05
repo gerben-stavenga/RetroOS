@@ -225,6 +225,49 @@ theorem machine_refines_kernel_isolation {C SpaceId Regs Fx Data : Type} [Decida
   have hk := runAbstract_preserves_kernel_ram (R.α c) ops hv f hf hnotDonated
   exact ⟨c', outs, hrun, hα'.symm ▸ hk.1, hα'.symm ▸ hk.2⟩
 
+/-- **Vertical Bridge Refinement (`BridgeRefinement`)**:
+    A layered backend `C_hi` (such as KVM hosting `arch-metal` inside a VM) can
+    refine an already-verified lower concrete machine `C_lo` via a bridge map
+    `proj : C_hi → C_lo`, without re-proving `C_lo`'s internal invariants or
+    paging/COW semantics. -/
+structure BridgeRefinement (C_hi C_lo SpaceId Regs Fx Data : Type) [DecidableEq SpaceId]
+    (R_lo : MachineRefinement C_lo SpaceId Regs Fx Data) where
+  proj         : C_hi → C_lo
+  BridgeInv    : C_hi → Prop
+  initHi       : C_hi
+  init_proj    : proj initHi = R_lo.initState ∧ BridgeInv initHi
+  stepHi       : C_hi → ArchOp SpaceId Regs Fx Data → Option (C_hi × OpOutcome SpaceId)
+  step_bridge  :
+    ∀ h op c_lo' out,
+      BridgeInv h → R_lo.Inv (proj h) → ValidState (R_lo.α (proj h)) →
+      R_lo.stepConcrete (proj h) op = some (c_lo', out) →
+      ∃ h', stepHi h op = some (h', out) ∧ BridgeInv h' ∧ proj h' = c_lo'
+
+/-- **Vertical Composition (`MachineRefinement.compose`)**:
+    Composing `B : BridgeRefinement C_hi C_lo ... R_lo` on top of `R_lo`
+    automatically produces a full `MachineRefinement C_hi ...` with abstraction
+    function `R_lo.α ∘ B.proj` and invariant `B.BridgeInv h ∧ R_lo.Inv (B.proj h)`. -/
+def MachineRefinement.compose {C_hi C_lo SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (R_lo : MachineRefinement C_lo SpaceId Regs Fx Data)
+    (B : BridgeRefinement C_hi C_lo SpaceId Regs Fx Data R_lo) :
+    MachineRefinement C_hi SpaceId Regs Fx Data where
+  α h := R_lo.α (B.proj h)
+  Inv h := B.BridgeInv h ∧ R_lo.Inv (B.proj h)
+  initState := B.initHi
+  init_ok := by
+    rcases B.init_proj with ⟨hproj, hbinv⟩
+    refine ⟨⟨hbinv, ?_⟩, ?_⟩
+    · rw [hproj]; exact R_lo.init_ok.1
+    · rw [hproj]; exact R_lo.init_ok.2
+  stepConcrete := B.stepHi
+  step_refines := by
+    intro h op ⟨hbinv, hloinv⟩ hwf
+    rcases R_lo.step_refines (B.proj h) op hloinv hwf with ⟨c_lo', out, hstepLo, hloinv', hα', hout'⟩
+    rcases B.step_bridge h op c_lo' out hbinv hloinv hwf hstepLo with ⟨h', hstepHi, hbinv', hproj'⟩
+    refine ⟨h', out, hstepHi, ⟨hbinv', ?_⟩, ?_, hout'⟩
+    · rw [hproj']; exact hloinv'
+    · rw [hproj']; exact hα'
+
 /-- **Backend Equivalence Theorem**:
     Any two backends `R₁` (`arch-metal`) and `R₂` (`arch-interp`) that satisfy
     `MachineRefinement` and start from abstractly equivalent states (`R₁.α c₁ = R₂.α c₂`)
