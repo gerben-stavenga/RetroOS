@@ -778,7 +778,7 @@ fn poll_event_ring(
     if chip.vrtc.take_pending_irqs(now_ns) > 0 {
         chip.vpic.raise(8);
     }
-    if !chip.vpic.in_service(1) && chip.vkbd.try_surface(now_ns) {
+    if !chip.kbd_irq_busy() && chip.vkbd.try_surface(now_ns) {
         chip.vpic.raise(1);
     }
     if crate::uart::poll_irq() {

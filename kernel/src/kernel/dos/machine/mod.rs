@@ -290,10 +290,22 @@ pub struct PcMachine {
 impl PcMachine {
     #[inline]
     pub fn push_key(&mut self, sc: u8) {
+        let used = (self.key_tail.wrapping_sub(self.key_head)) & 31;
+        let free = 31 - used;
+        if free < if sc == 0xE0 { 2 } else { 1 } {
+            return;
+        }
         let next = (self.key_tail + 1) & 31;
-        if next != self.key_head {
-            self.key_queue[self.key_tail as usize] = sc;
-            self.key_tail = next;
+        self.key_queue[self.key_tail as usize] = sc;
+        self.key_tail = next;
+    }
+
+    #[inline]
+    pub fn peek_key(&self) -> Option<u8> {
+        if self.key_head == self.key_tail {
+            None
+        } else {
+            Some(self.key_queue[self.key_head as usize])
         }
     }
 

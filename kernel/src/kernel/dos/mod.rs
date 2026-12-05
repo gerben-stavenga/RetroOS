@@ -2313,10 +2313,11 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
         )
     };
     machine.copy_from(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, event_ring)), ring_bytes);
-    while let Some(sc) = dos.pc.pop_key() {
+    while let Some(sc) = dos.pc.peek_key() {
         if !ring.push(dos_abi::USER_EV_KEY, u32::from(sc)) {
             break;
         }
+        let _ = dos.pc.pop_key();
     }
     let (raised, cleared) = dos.pc.irq_lines.take_changes();
     for irq in 0..16u32 {

@@ -30,11 +30,16 @@ impl VirtualKeyboard {
     }
 
     fn queue_scancode(&mut self, scancode: u8) {
-        let next = ((self.tail as usize) + 1) % KBD_BUF_SIZE;
-        if next != self.head as usize {
-            self.buffer[self.tail as usize] = scancode;
-            self.tail = next as u32;
+        let used = (self.tail as usize + KBD_BUF_SIZE - self.head as usize) % KBD_BUF_SIZE;
+        let free = (KBD_BUF_SIZE - 1) - used;
+        // Never enqueue a lone 0xE0 prefix when the second byte cannot fit;
+        // an orphaned 0xE0 turns the next Ctrl/Alt press into stuck Right-Ctrl/Right-Alt.
+        if free < if scancode == 0xE0 { 2 } else { 1 } {
+            return;
         }
+        let next = ((self.tail as usize) + 1) % KBD_BUF_SIZE;
+        self.buffer[self.tail as usize] = scancode;
+        self.tail = next as u32;
     }
 
     pub fn push(&mut self, scancode: u8) {

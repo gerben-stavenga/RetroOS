@@ -76,10 +76,16 @@ impl PcChipset {
         self.armed_deadline_hi.store((ns >> 32) as u32, Ordering::Relaxed);
     }
 
+    #[inline]
+    pub fn kbd_irq_busy(&self) -> bool {
+        self.vpic.in_service(1)
+            || ((self.vpic.master_imr() & 0x02) == 0 && (self.vpic.irr_mask() & 0x02) != 0)
+    }
+
     pub fn next_deadline_ns(&self) -> u64 {
         let pit = self.vpit.irq_deadline_ns();
         let rtc = self.vrtc.irq_deadline_ns().unwrap_or(u64::MAX);
-        let kbd = if !self.vpic.in_service(1) {
+        let kbd = if !self.kbd_irq_busy() {
             self.vkbd.next_deadline().unwrap_or(u64::MAX)
         } else {
             u64::MAX
@@ -135,7 +141,7 @@ impl PcChipset {
                 (self.vkbd.read_port61() & !0x20) | if out { 0x20 } else { 0 }
             }
             0x64 => {
-                if !self.vpic.in_service(1) && self.vkbd.try_surface(now_ns) {
+                if !self.kbd_irq_busy() && self.vkbd.try_surface(now_ns) {
                     self.vpic.raise(1);
                 }
                 if self.vkbd.has_data() { 1 } else { 0 }
