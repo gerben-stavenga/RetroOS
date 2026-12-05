@@ -27,7 +27,7 @@ namespace ArchAbi.PageSupply
 -- 0. Small Scalar Helpers
 -- ============================================================================
 
-@[local simp] private theorem permanent_shared_val : PERMANENT_SHARED.val = 255 := by
+@[local simp] private theorem permanent_shared_val : PERMANENT_SHARED.val = 4294967295 := by
   unfold PERMANENT_SHARED; decide
 
 @[local simp] private theorem fault_pages_val : FAULT_PAGES.val = 6 := by
@@ -73,15 +73,15 @@ private instance : Inhabited FrameRegion :=
 -- 1. Refcount State Machine
 -- ============================================================================
 
-theorem refcount_read_spec (managed is_zero : Bool) (stored : Std.U8) :
+theorem refcount_read_spec (managed is_zero : Bool) (stored : Std.U32) :
     refcount_read managed is_zero stored ⦃ r =>
       r = if is_zero || !managed then PERMANENT_SHARED else stored ⦄ := by
   unfold refcount_read
   cases is_zero <;> cases managed <;> simp
 
-theorem refcount_acquire_spec (old : Std.U8) :
+theorem refcount_acquire_spec (old : Std.U32) :
     refcount_acquire old ⦃ r =>
-      (old.val = 0 → r = some 1#u8) ∧
+      (old.val = 0 → r = some 1#u32) ∧
       (old.val ≠ 0 → r = none) ⦄ := by
   unfold refcount_acquire
   split
@@ -92,37 +92,37 @@ theorem refcount_acquire_spec (old : Std.U8) :
     have hv : old.val ≠ 0 := by scalar_tac
     simp [hv]
 
-theorem refcount_retain_spec (old : Std.U8) :
+theorem refcount_retain_spec (old : Std.U32) :
     refcount_retain old ⦃ r =>
-      (old.val = 255 → r = none) ∧
+      (old.val = 4294967295 → r = none) ∧
       (old.val = 0 → r = none) ∧
-      (1 ≤ old.val → old.val < 255 → ∃ n : Std.U8, r = some n ∧ n.val = old.val + 1) ⦄ := by
+      (1 ≤ old.val → old.val < 4294967295 → ∃ n : Std.U32, r = some n ∧ n.val = old.val + 1) ⦄ := by
   unfold refcount_retain
   split
   · rename_i h
-    have hv : old.val = 255 := by have := permanent_shared_val; scalar_tac
+    have hv : old.val = 4294967295 := by have := permanent_shared_val; scalar_tac
     simp; omega
   · split
     · rename_i h1 h2
       have hv : old.val = 0 := by scalar_tac
       simp; omega
     · rename_i h1 h2
-      have hlt : old.val < 255 := by have := permanent_shared_val; scalar_tac
+      have hlt : old.val < 4294967295 := by have := permanent_shared_val; scalar_tac
       have hpos : 1 ≤ old.val := by scalar_tac
       step as ⟨i, hi⟩
       refine ⟨by omega, by omega, fun _ _ => ⟨i, rfl, by omega⟩⟩
 
-theorem refcount_release_spec (old : Std.U8) :
+theorem refcount_release_spec (old : Std.U32) :
     refcount_release old ⦃ res =>
-      (old.val = 255 → res = (none, false)) ∧
+      (old.val = 4294967295 → res = (none, false)) ∧
       (old.val = 0 → res = (none, false)) ∧
-      (old.val = 1 → res = (some 0#u8, true)) ∧
-      (2 ≤ old.val → old.val < 255 →
-        ∃ n : Std.U8, res = (some n, false) ∧ n.val = old.val - 1) ⦄ := by
+      (old.val = 1 → res = (some 0#u32, true)) ∧
+      (2 ≤ old.val → old.val < 4294967295 →
+        ∃ n : Std.U32, res = (some n, false) ∧ n.val = old.val - 1) ⦄ := by
   unfold refcount_release
   split
   · rename_i h
-    have hv : old.val = 255 := by have := permanent_shared_val; scalar_tac
+    have hv : old.val = 4294967295 := by have := permanent_shared_val; scalar_tac
     simp; omega
   · split
     · rename_i h1 h2
@@ -133,14 +133,14 @@ theorem refcount_release_spec (old : Std.U8) :
         have hv : old.val = 1 := by scalar_tac
         simp; omega
       · rename_i h1 h2 h3
-        have hlt : old.val < 255 := by have := permanent_shared_val; scalar_tac
+        have hlt : old.val < 4294967295 := by have := permanent_shared_val; scalar_tac
         have hge : 2 ≤ old.val := by scalar_tac
         step as ⟨i, hi⟩
         refine ⟨by omega, by omega, by omega, fun _ _ => ⟨i, rfl, by omega⟩⟩
 
-/-- Retaining a non-saturating live reference (`1 ≤ old < 254`) and immediately
+/-- Retaining a non-saturating live reference (`1 ≤ old < 4294967294`) and immediately
     releasing it is an exact identity and never frees the frame. -/
-theorem retain_then_release_id (old : Std.U8) (h1 : 1 ≤ old.val) (h2 : old.val < 254) :
+theorem retain_then_release_id (old : Std.U32) (h1 : 1 ≤ old.val) (h2 : old.val < 4294967294) :
     (do
       let next ← refcount_retain old
       match next with
@@ -155,6 +155,83 @@ theorem retain_then_release_id (old : Std.U8) (h1 : 1 ≤ old.val) (h2 : old.val
   have hv : m.val = old.val := by clear hr hsome hrel hdec; omega
   have hmo : m = old := uscalar_eq_of_val hv
   simp [hmo]
+
+/-- Width-independent resource lifetime. Permanent frames remain accounted for,
+    but are no longer eligible for reclamation. -/
+inductive FrameLifetime where
+  | counted (references : Nat)
+  | permanent
+  deriving DecidableEq
+
+/-- A retain may increase the exact count or promote a live frame permanently.
+    Promotion is deliberately independent of the machine counter width. -/
+inductive RetainAllowed : FrameLifetime → FrameLifetime → Prop where
+  | unchangedFree : RetainAllowed (.counted 0) (.counted 0)
+  | increment (n : Nat) : RetainAllowed (.counted (n + 1)) (.counted (n + 2))
+  | promote (n : Nat) : RetainAllowed (.counted (n + 1)) .permanent
+  | pinned : RetainAllowed .permanent .permanent
+
+def decodeLifetime (n : Std.U32) : FrameLifetime :=
+  if n.val = 4294967295 then .permanent else .counted n.val
+
+/-- The extracted Rust retain implements the abstract retain relation, including
+    the permitted transition to permanent at the representation limit. -/
+theorem refcount_retain_lifetime (old : Std.U32) :
+    refcount_retain old ⦃ r =>
+      RetainAllowed (decodeLifetime old) (decodeLifetime (r.getD old)) ⦄ := by
+  have hs := refcount_retain_spec old
+  step as ⟨r, hp, hz, hi⟩
+  by_cases hmax : old.val = 4294967295
+  · rw [hp hmax]
+    simpa [decodeLifetime, hmax] using RetainAllowed.pinned
+  by_cases hzero : old.val = 0
+  · rw [hz hzero]
+    simpa [decodeLifetime, hzero] using RetainAllowed.unchangedFree
+  have hlt : old.val < 4294967295 := by
+    have := old.hBounds
+    scalar_tac
+  obtain ⟨n, hr, hn⟩ := hi (by omega) hlt
+  rw [hr]
+  have he : old.val = (old.val - 1) + 1 := by omega
+  by_cases hnmax : n.val = 4294967295
+  · simp only [Option.getD_some, decodeLifetime, hmax, hnmax, ite_false, ite_true]
+    exact he.symm ▸ RetainAllowed.promote (old.val - 1)
+  · have he' : n.val = (old.val - 1) + 2 := by omega
+    simp only [Option.getD_some, decodeLifetime, hmax, hnmax, ite_false]
+    exact he.symm ▸ he'.symm ▸ RetainAllowed.increment (old.val - 1)
+
+/-- Only the last counted reference frees a frame. Permanent promotion cannot
+    be undone by release. -/
+def releaseLifetime : FrameLifetime → FrameLifetime × Bool
+  | .counted 0 => (.counted 0, false)
+  | .counted (n + 1) => (.counted n, n == 0)
+  | .permanent => (.permanent, false)
+
+theorem refcount_release_lifetime (old : Std.U32) :
+    refcount_release old ⦃ r =>
+      (decodeLifetime (r.1.getD old), r.2) = releaseLifetime (decodeLifetime old) ⦄ := by
+  have hs := refcount_release_spec old
+  step as ⟨r, hp, hz, ho, hd⟩
+  by_cases hmax : old.val = 4294967295
+  · rw [hp hmax]
+    simp [decodeLifetime, hmax, releaseLifetime]
+  by_cases hzero : old.val = 0
+  · rw [hz hzero]
+    simp [decodeLifetime, hzero, releaseLifetime]
+  by_cases hone : old.val = 1
+  · rw [ho hone]
+    simp [decodeLifetime, hone, releaseLifetime]
+  have hlt : old.val < 4294967295 := by
+    have := old.hBounds
+    scalar_tac
+  obtain ⟨n, hr, hn⟩ := hd (by omega) hlt
+  rw [hr]
+  have hnmax : n.val ≠ 4294967295 := by omega
+  have hnn : n.val ≠ 0 := by omega
+  have he : old.val = n.val + 1 := by omega
+  simp only [Option.getD_some, decodeLifetime, hmax, hnmax, ite_false]
+  conv_rhs => rw [he]
+  simp [releaseLifetime, hnn]
 
 -- ============================================================================
 -- 2. Managed RAM Region Binary Search (`region_index`, `region_frame`)
@@ -753,7 +830,7 @@ theorem fault_exit_spec (s : SupplyCore) (hpos : 0 < s.fault_depth.val)
     (`refcounts`), parameterized by `managed` and `zero_page`. -/
 structure SupplyHwModel where
   links : Nat → Std.U64
-  refcounts : Nat → Std.U8
+  refcounts : Nat → Std.U32
   managed : Nat → Bool
   zero_page : Std.U64
 
@@ -1104,9 +1181,9 @@ private theorem hw_release_shared_spec (hw : SupplyHwModel) (page : Std.U64) :
       (∀ q, q ≠ page.val → hw'.refcounts q = hw.refcounts q) ∧
       ((page = hw.zero_page ∨ hw.managed page.val = false) → freed = false ∧ hw' = hw) ∧
       (page ≠ hw.zero_page → hw.managed page.val = true →
-        ((hw.refcounts page.val).val = 255 → freed = false ∧ hw' = hw) ∧
+        ((hw.refcounts page.val).val = 4294967295 → freed = false ∧ hw' = hw) ∧
         ((hw.refcounts page.val).val = 0 → freed = false ∧ hw' = hw) ∧
-        (2 ≤ (hw.refcounts page.val).val → (hw.refcounts page.val).val < 255 →
+        (2 ≤ (hw.refcounts page.val).val → (hw.refcounts page.val).val < 4294967295 →
           freed = false ∧ (hw'.refcounts page.val).val = (hw.refcounts page.val).val - 1) ∧
         ((hw.refcounts page.val).val = 1 → freed = true ∧ (hw'.refcounts page.val).val = 0)) ⦄ := by
   dsimp only [SupplyHwModel.ops]
@@ -1128,13 +1205,13 @@ private theorem hw_release_shared_spec (hw : SupplyHwModel) (page : Std.U64) :
     | none =>
       simp only [WP.spec_ok]
       have hff : freed = false := by
-        by_cases hc255 : (hw.refcounts page.val).val = 255
+        by_cases hc255 : (hw.refcounts page.val).val = 4294967295
         · exact (h255 hc255).2
         · by_cases hc0 : (hw.refcounts page.val).val = 0
           · exact (h0 hc0).2
           · by_cases hc1 : (hw.refcounts page.val).val = 1
             · cases (h1 hc1).1
-            · have hlt : (hw.refcounts page.val).val < 255 := by
+            · have hlt : (hw.refcounts page.val).val < 4294967295 := by
                 have := (hw.refcounts page.val).hBounds; simp at this; omega
               obtain ⟨_, hcontra, _⟩ := hdec (by omega) hlt
               cases hcontra
@@ -1185,11 +1262,11 @@ theorem release_page_core_spec
       ((page = hw.zero_page ∨ hw.managed page.val = false) →
         state' = state ∧ hw' = hw) ∧
       (page ≠ hw.zero_page → hw.managed page.val = true →
-        ((hw.refcounts page.val).val = 255 →
+        ((hw.refcounts page.val).val = 4294967295 →
           state' = state ∧ hw' = hw) ∧
         ((hw.refcounts page.val).val = 0 →
           state' = state ∧ hw' = hw) ∧
-        (2 ≤ (hw.refcounts page.val).val → (hw.refcounts page.val).val < 255 →
+        (2 ≤ (hw.refcounts page.val).val → (hw.refcounts page.val).val < 4294967295 →
           state' = state ∧ (hw'.refcounts page.val).val = (hw.refcounts page.val).val - 1) ∧
         ((hw.refcounts page.val).val = 1 →
           (hw'.refcounts page.val).val = 0 ∧
@@ -1209,11 +1286,11 @@ theorem release_page_core_spec
     obtain ⟨h255, h0, hdec, h1⟩ := hmanaged hnz hman
     have hc1 : (hw.refcounts page.val).val = 1 := by
       by_contra hne1
-      by_cases hc255 : (hw.refcounts page.val).val = 255
+      by_cases hc255 : (hw.refcounts page.val).val = 4294967295
       · have := (h255 hc255).1; rw [hfreed] at this; cases this
       · by_cases hc0 : (hw.refcounts page.val).val = 0
         · have := (h0 hc0).1; rw [hfreed] at this; cases this
-        · have hlt : (hw.refcounts page.val).val < 255 := by
+        · have hlt : (hw.refcounts page.val).val < 4294967295 := by
             have := (hw.refcounts page.val).hBounds; simp at this; omega
           have := (hdec (by omega) hlt).1; rw [hfreed] at this; cases this
     have hrc0 := (h1 hc1).2

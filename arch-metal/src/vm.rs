@@ -11,7 +11,8 @@ use crate::{mapping, paging2, ring1::calls::int80, traps::arch_call};
 static mut VM_EXCHANGE: Exchange = Exchange::new();
 static mut REGIONS: [arch_abi::page_supply::FrameRegion; 256] =
     [arch_abi::page_supply::FrameRegion { first: 0, end: 0, offset: 0 }; 256];
-static mut COUNTS_TABLE: paging2::RawPage = paging2::RawPage([0; 4096]);
+// Up to 2M frame counters at four bytes each, with 512 PTEs per PAE table.
+static mut COUNTS_TABLES: [paging2::RawPage; 4] = [const { paging2::RawPage([0; 4096]) }; 4];
 static mut LDT: [u64; 8192] = [0; 8192];
 
 /// Called once by the loader's shared assembly startup, before any app runs.
@@ -60,12 +61,19 @@ fn configure_ring0(message: &mut Exchange) {
             };
         }
     }
-    let table = paging2::physical_page((&raw const COUNTS_TABLE) as usize);
-    paging2::prepare_kernel_mapping(vm::COUNTS_VIRTUAL / 4096, count.div_ceil(4096), table);
+    let counter_pages = arch_abi::page_supply::FrameOwnership::storage_layout(count).size() / 4096;
+    for (index, start) in (0..counter_pages).step_by(512).enumerate() {
+        let table = paging2::physical_page(unsafe { (&raw const COUNTS_TABLES).cast::<paging2::RawPage>().add(index) } as usize);
+        paging2::prepare_kernel_mapping(
+            vm::COUNTS_VIRTUAL / 4096 + start,
+            (counter_pages - start).min(512),
+            table,
+        );
+    }
     assert!(paging2::map_kernel_foreign_range(
         vm::COUNTS_VIRTUAL / 4096,
         vm::COUNTS_PHYSICAL / 4096,
-        count.div_ceil(4096),
+        counter_pages,
     ));
     crate::memory::configure(arch_abi::page_supply::FrameOwnership {
         regions: (&raw const REGIONS).cast(),

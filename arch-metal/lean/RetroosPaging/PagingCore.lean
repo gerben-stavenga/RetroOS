@@ -487,7 +487,7 @@ structure ReleaseOps (Self : Type _) where
     Source: 'arch-metal/src/paging_core.rs', lines 202:0-206:1
     Visibility: public -/
 structure CowLeafOps (Self : Type _) where
-  get_ref_count : Self → Std.U64 → Result Std.U8
+  get_ref_count : Self → Std.U64 → Result Std.U32
   copy_to_fresh_page : Self → Std.U64 → Result (Std.U64 × Self)
   release_page : Self → Std.U64 → Result Self
 
@@ -616,7 +616,7 @@ def cow_leaf_e32
   := do
   let old_phys ← Entry32.page_num slot
   let i ← CowLeafOpsInst.get_ref_count hw old_phys
-  if i = 1#u8
+  if i = 1#u32
   then
     let b ← Entry32.is_foreign slot
     if b
@@ -648,7 +648,7 @@ def cow_leaf_e64
   := do
   let old_phys ← Entry64.page_num slot
   let i ← CowLeafOpsInst.get_ref_count hw old_phys
-  if i = 1#u8
+  if i = 1#u32
   then
     let b ← Entry64.is_foreign slot
     if b
@@ -828,7 +828,7 @@ structure HighTableOps (Self : Type _) where
   read_table : Self → Std.U64 → Std.Usize → Result Entry64
   write_table : Self → Std.U64 → Std.Usize → Entry64 → Result Self
   alloc_filled_table : Self → Entry64 → Result ((Option Std.U64) × Self)
-  get_ref_count : Self → Std.U64 → Result Std.U8
+  get_ref_count : Self → Std.U64 → Result Std.U32
   inc_shared_count : Self → Std.U64 → Result Self
   release_page : Self → Std.U64 → Result Self
   invalidate_tlb : Self → Result Self
@@ -963,7 +963,7 @@ def high_release_l1
   then
     let page ← Entry64.page_num entry
     let i ← HighTableOpsInst.get_ref_count hw page
-    if i = 1#u8
+    if i = 1#u32
     then
       let hw1 ← high_release_l1_loop HighTableOpsInst hw page 0#usize
       HighTableOpsInst.release_page hw1 page
@@ -1013,7 +1013,7 @@ def high_release_l2
   then
     let page ← Entry64.page_num entry
     let i ← HighTableOpsInst.get_ref_count hw page
-    if i = 1#u8
+    if i = 1#u32
     then
       let hw1 ← high_release_l2_loop HighTableOpsInst hw page 0#usize
       HighTableOpsInst.release_page hw1 page
@@ -1063,7 +1063,7 @@ def high_release_l3
   then
     let page ← Entry64.page_num entry
     let i ← HighTableOpsInst.get_ref_count hw page
-    if i = 1#u8
+    if i = 1#u32
     then
       let hw1 ← high_release_l3_loop HighTableOpsInst hw page 0#usize
       HighTableOpsInst.release_page hw1 page
@@ -1178,7 +1178,7 @@ def high_table_core
   then
     let old_page ← Entry64.page_num entry
     let i ← HighTableOpsInst.get_ref_count hw old_page
-    if i > 1#u8
+    if i > 1#u32
     then
       let (o, hw1) ← HighTableOpsInst.alloc_filled_table hw 0#u64
       let cf ← core.option.Option.Insts.CoreOpsTry_traitTry.branch o
@@ -1634,7 +1634,7 @@ structure LowOps32 (Self : Type _) where
   read_entry : Self → Std.Usize → Result Entry32
   write_entry : Self → Std.Usize → Entry32 → Result Self
   replace_mapping : Self → Std.Usize → Entry32 → Result Self
-  get_ref_count : Self → Std.U64 → Result Std.U8
+  get_ref_count : Self → Std.U64 → Result Std.U32
   inc_shared_count : Self → Std.U64 → Result Self
   alloc_page : Self → Result (Std.U64 × Self)
   copy_to_fresh_page : Self → Std.U64 → Result (Std.U64 × Self)
@@ -1651,7 +1651,7 @@ structure LowOps64 (Self : Type _) where
   read_entry : Self → Std.Usize → Result Entry64
   write_entry : Self → Std.Usize → Entry64 → Result Self
   replace_mapping : Self → Std.Usize → Entry64 → Result Self
-  get_ref_count : Self → Std.U64 → Result Std.U8
+  get_ref_count : Self → Std.U64 → Result Std.U32
   inc_shared_count : Self → Std.U64 → Result Self
   alloc_page : Self → Result (Std.U64 × Self)
   copy_to_fresh_page : Self → Std.U64 → Result (Std.U64 × Self)
@@ -1674,7 +1674,7 @@ def cow_entry_e32_core
   then
     let i ← LowOps32Inst.get_ref_count hw old_phys
     let hw1 ←
-      if i = 1#u8
+      if i = 1#u32
       then
         do
         let b ← Entry32.is_foreign cur
@@ -1702,7 +1702,7 @@ def cow_entry_e32_core
     LowOps32Inst.invlpg hw1 idx
   else
     let i ← LowOps32Inst.get_ref_count hw old_phys
-    if i = 1#u8
+    if i = 1#u32
     then
       let b ← Entry32.is_foreign cur
       if b
@@ -1767,7 +1767,7 @@ def cow_entry_e64_core
   then
     let i ← LowOps64Inst.get_ref_count hw old_phys
     let hw1 ←
-      if i = 1#u8
+      if i = 1#u32
       then
         do
         let b ← Entry64.is_foreign cur
@@ -1795,7 +1795,7 @@ def cow_entry_e64_core
     LowOps64Inst.invlpg hw1 idx
   else
     let i ← LowOps64Inst.get_ref_count hw old_phys
-    if i = 1#u8
+    if i = 1#u32
     then
       let b ← Entry64.is_foreign cur
       if b
@@ -2066,7 +2066,7 @@ def free_pt_e32_core
   then
     let phys ← Entry32.page_num cur
     let i ← LowOps32Inst.get_ref_count hw phys
-    if i = 1#u8
+    if i = 1#u32
     then
       let i1 ← lift (UScalar.cast .U64 cur)
       let i2 ← flags.READ_WRITE
@@ -2180,7 +2180,7 @@ def free_pt_e64_core
   then
     let phys ← Entry64.page_num cur
     let i ← LowOps64Inst.get_ref_count hw phys
-    if i = 1#u8
+    if i = 1#u32
     then
       let i1 ← flags.READ_WRITE
       let i2 ← lift (cur &&& i1)
@@ -2243,7 +2243,7 @@ def free_pd_e64_core
   then
     let phys ← Entry64.page_num cur
     let i ← LowOps64Inst.get_ref_count hw phys
-    if i = 1#u8
+    if i = 1#u32
     then
       let i1 ← flags.READ_WRITE
       let i2 ← lift (cur &&& i1)

@@ -492,7 +492,7 @@ pub mod test_memory {
         POOL.get_or_init(|| {
             let pages = bytes / 4096;
             let regions = Box::leak(Box::new([FrameRegion { first: 0, end: pages as u64, offset: 0 }]));
-            let refs = unsafe { std::alloc::alloc_zeroed(std::alloc::Layout::from_size_align(pages, 4096).unwrap()) };
+            let refs = unsafe { std::alloc::alloc_zeroed(FrameOwnership::storage_layout(pages)) };
             assert!(!refs.is_null());
             Pool { base: base as usize, bytes, next: AtomicU64::new(256),
                 view: FrameOwnership { regions: regions.as_ptr(), regions_len: 1,

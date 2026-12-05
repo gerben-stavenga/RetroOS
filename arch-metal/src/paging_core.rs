@@ -196,7 +196,7 @@ pub trait ReleaseOps {
 }
 
 /// Reference count width (keep in sync with `arch_abi::page_supply::RefCount`).
-pub type RefCount = u8;
+pub type RefCount = u32;
 
 /// Hardware/memory callbacks for leaf copy-on-write fault resolution.
 pub trait CowLeafOps {

@@ -118,7 +118,7 @@ def refReleaseOps : ReleaseOps (BitVec 64 → Nat) where
 def physCowOps (V : Type _) : CowLeafOps (PhysState V) where
   get_ref_count hw p :=
     let r := hw.refCount p.bv
-    ok (UScalar.ofNatCore (min r 255) (by scalar_tac))
+    ok (UScalar.ofNatCore (min r 4294967295) (by scalar_tac))
   copy_to_fresh_page hw old_phys :=
     let nf := hw.nextFree
     let hw' : PhysState V := {
@@ -237,15 +237,15 @@ theorem write_refines_absWrite {V : Type _} {N : Nat}
   unfold cow_leaf_e64
   step as ⟨old_phys, hold_phys⟩
   have hGetRef : (physCowOps V).get_ref_count st.phys old_phys ⦃ r =>
-      r.val = min (st.phys.refCount old_phys.bv) 255 ⦄ := by
+      r.val = min (st.phys.refCount old_phys.bv) 4294967295 ⦄ := by
     simp [physCowOps]
   step as ⟨r, hr_val⟩
-  by_cases hr1 : r = 1#u8
+  by_cases hr1 : r = 1#u32
   · -- Case 1: Sole owner (`refCount old_phys == 1`), in-place promotion!
     have href1 : st.phys.refCount (pteFrame (st.tables p).val[idx]!) = 1 := by
       have h1 : r.val = 1 := by rw [hr1]; rfl
       unfold pteFrame; rw [← hold_phys]
-      have : min (st.phys.refCount old_phys.bv) 255 = 1 := by omega
+      have : min (st.phys.refCount old_phys.bv) 4294967295 = 1 := by omega
       omega
     simp only [hr1, ↓reduceIte]
     step as ⟨bfor, hbfor⟩
@@ -857,15 +857,15 @@ theorem write_step_refines {V : Type _} {N P : Nat}
   unfold cow_leaf_e64
   step as ⟨old_phys, hold_phys⟩
   have hGetRef : (physCowOps V).get_ref_count st.phys old_phys ⦃ r =>
-      r.val = min (st.phys.refCount old_phys.bv) 255 ⦄ := by
+      r.val = min (st.phys.refCount old_phys.bv) 4294967295 ⦄ := by
     simp [physCowOps]
   step as ⟨r, hr_val⟩
-  by_cases hr1 : r = 1#u8
+  by_cases hr1 : r = 1#u32
   · -- Case 1: Sole owner (`refCount == 1`), in-place promotion!
     have href1 : st.phys.refCount (pteFrame (st.tables p).val[idx]!) = 1 := by
       have h1 : r.val = 1 := by rw [hr1]; rfl
       unfold pteFrame; rw [← hold_phys]
-      have : min (st.phys.refCount old_phys.bv) 255 = 1 := by omega
+      have : min (st.phys.refCount old_phys.bv) 4294967295 = 1 := by omega
       omega
     simp only [hr1, ↓reduceIte]
     step as ⟨bfor, hbfor⟩

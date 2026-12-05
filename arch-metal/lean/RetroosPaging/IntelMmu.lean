@@ -355,7 +355,7 @@ def highMmuOps : HighTableOps HighMmuHw where
       refCount := fun f => if f = nf then 1 else hw.refCount f
       nextFree := nf + 1#64 })
   get_ref_count := fun hw frame =>
-    ok ⟨BitVec.ofNat 8 (min (hw.refCount frame.bv) 255)⟩
+    ok ⟨BitVec.ofNat 32 (min (hw.refCount frame.bv) 4294967295)⟩
   inc_shared_count := fun hw frame =>
     ok { hw with refCount := fun f => hw.refCount f + (if f = frame.bv then 1 else 0) }
   release_page := fun hw frame =>
@@ -561,7 +561,7 @@ private theorem high_release_l1_preserves_root (e : Entry64) (hw : HighMmuHw) :
     step as ⟨page, _⟩
     have hGet : highMmuOps.get_ref_count hw page ⦃ _ => True ⦄ := by simp [highMmuOps]
     step as ⟨rc⟩
-    by_cases hrc1 : rc = 1#u8
+    by_cases hrc1 : rc = 1#u32
     · simp only [hrc1, ↓reduceIte]
       unfold high_release_l1_loop
       have hL := high_release_loop_preserves_root (high_release_l1_loop.body highMmuOps) page hw (fun h i hile => by
@@ -593,7 +593,7 @@ private theorem high_release_l2_preserves_root (e : Entry64) (hw : HighMmuHw) :
     step as ⟨page, _⟩
     have hGet : highMmuOps.get_ref_count hw page ⦃ _ => True ⦄ := by simp [highMmuOps]
     step as ⟨rc⟩
-    by_cases hrc1 : rc = 1#u8
+    by_cases hrc1 : rc = 1#u32
     · simp only [hrc1, ↓reduceIte]
       unfold high_release_l2_loop
       have hL := high_release_loop_preserves_root (high_release_l2_loop.body highMmuOps) page hw (fun h i hile => by
@@ -625,7 +625,7 @@ private theorem high_release_l3_preserves_root (e : Entry64) (hw : HighMmuHw) :
     step as ⟨page, _⟩
     have hGet : highMmuOps.get_ref_count hw page ⦃ _ => True ⦄ := by simp [highMmuOps]
     step as ⟨rc⟩
-    by_cases hrc1 : rc = 1#u8
+    by_cases hrc1 : rc = 1#u32
     · simp only [hrc1, ↓reduceIte]
       unfold high_release_l3_loop
       have hL := high_release_loop_preserves_root (high_release_l3_loop.body highMmuOps) page hw (fun h i hile => by

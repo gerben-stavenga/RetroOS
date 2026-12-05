@@ -508,7 +508,7 @@ theorem cow_leaf_e64_spec
   unfold cow_leaf_e64
   step as ⟨old_phys, hold_phys⟩
   step as ⟨r, hr⟩
-  by_cases hr1 : r = 1#u8
+  by_cases hr1 : r = 1#u32
   · simp only [hr1, ↓reduceIte]
     step as ⟨bfor, hbfor⟩
     by_cases hfort : bfor = true
@@ -1100,7 +1100,7 @@ theorem cow_leaf_e32_spec
   unfold cow_leaf_e32
   step as ⟨old_phys, hold_phys⟩
   step as ⟨r, hr⟩
-  by_cases hr1 : r = 1#u8
+  by_cases hr1 : r = 1#u32
   · simp only [hr1, ↓reduceIte]
     step as ⟨bfor, hbfor⟩
     by_cases hfort : bfor = true

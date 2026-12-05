@@ -24,7 +24,7 @@ namespace pf_core
     Source: 'arch-metal/lean/../../arch-abi/src/page_supply_core.rs', lines 10:0-10:53
     Visibility: public -/
 @[global_simps, irreducible]
-def page_supply_core.PERMANENT_SHARED : Std.U8 := core.num.U8.MAX
+def page_supply_core.PERMANENT_SHARED : Std.U32 := core.num.U32.MAX
 
 /-- [pf_core::page_supply_core::FAULT_PAGES]
     Source: 'arch-metal/lean/../../arch-abi/src/page_supply_core.rs', lines 12:0-12:33
@@ -75,7 +75,7 @@ def page_supply_core.FrameRegion.Insts.CoreMarkerCopy : core.marker.Copy
     Source: 'arch-metal/lean/../../arch-abi/src/page_supply_core.rs', lines 24:0-30:1
     Visibility: public -/
 def page_supply_core.refcount_read
-  (managed : Bool) (is_zero : Bool) (stored : Std.U8) : Result Std.U8 := do
+  (managed : Bool) (is_zero : Bool) (stored : Std.U32) : Result Std.U32 := do
   if is_zero
   then ok page_supply_core.PERMANENT_SHARED
   else if managed
@@ -86,37 +86,37 @@ def page_supply_core.refcount_read
     Source: 'arch-metal/lean/../../arch-abi/src/page_supply_core.rs', lines 34:0-40:1
     Visibility: public -/
 def page_supply_core.refcount_acquire
-  (old : Std.U8) : Result (Option Std.U8) := do
-  if old = 0#u8
-  then ok (some 1#u8)
+  (old : Std.U32) : Result (Option Std.U32) := do
+  if old = 0#u32
+  then ok (some 1#u32)
   else ok none
 
 /-- [pf_core::page_supply_core::refcount_retain]:
     Source: 'arch-metal/lean/../../arch-abi/src/page_supply_core.rs', lines 46:0-52:1
     Visibility: public -/
 def page_supply_core.refcount_retain
-  (old : Std.U8) : Result (Option Std.U8) := do
+  (old : Std.U32) : Result (Option Std.U32) := do
   if old = page_supply_core.PERMANENT_SHARED
   then ok none
-  else if old = 0#u8
+  else if old = 0#u32
        then ok none
-       else let i ← old + 1#u8
+       else let i ← old + 1#u32
             ok (some i)
 
 /-- [pf_core::page_supply_core::refcount_release]:
     Source: 'arch-metal/lean/../../arch-abi/src/page_supply_core.rs', lines 59:0-67:1
     Visibility: public -/
 def page_supply_core.refcount_release
-  (old : Std.U8) : Result ((Option Std.U8) × Bool) := do
+  (old : Std.U32) : Result ((Option Std.U32) × Bool) := do
   if old = page_supply_core.PERMANENT_SHARED
   then ok (none, false)
   else
-    if old = 0#u8
+    if old = 0#u32
     then ok (none, false)
     else
-      if old = 1#u8
-      then ok (some 0#u8, true)
-      else let i ← old - 1#u8
+      if old = 1#u32
+      then ok (some 0#u32, true)
+      else let i ← old - 1#u32
            ok (some i, false)
 
 /-- [pf_core::page_supply_core::region_index]: loop body 0:
@@ -740,7 +740,7 @@ structure pf_core.LowPfOps32 (Self : Type _) where
   read_entry : Self → Std.Usize → Result Std.U32
   write_entry : Self → Std.Usize → Std.U32 → Result Self
   replace_mapping : Self → Std.Usize → Std.U32 → Result Self
-  get_ref_count : Self → Std.U64 → Result Std.U8
+  get_ref_count : Self → Std.U64 → Result Std.U32
   copy_phys_page : Self → Std.U64 → Std.U64 → Result Self
   share_and_copy_from_phys : Self → Std.U64 → Std.Usize → Result Self
   invlpg : Self → Std.Usize → Result Self
@@ -755,7 +755,7 @@ structure pf_core.LowPfOps64 (Self : Type _) where
   read_entry : Self → Std.Usize → Result Std.U64
   write_entry : Self → Std.Usize → Std.U64 → Result Self
   replace_mapping : Self → Std.Usize → Std.U64 → Result Self
-  get_ref_count : Self → Std.U64 → Result Std.U8
+  get_ref_count : Self → Std.U64 → Result Std.U32
   copy_phys_page : Self → Std.U64 → Std.U64 → Result Self
   share_and_copy_from_phys : Self → Std.U64 → Std.Usize → Result Self
   invlpg : Self → Std.Usize → Result Self
@@ -773,7 +773,7 @@ structure pf_core.HighPfOps (Self : Type _) where
   write_table : Self → Std.U64 → Std.Usize → Std.U64 → Result Self
   fill_table : Self → Std.U64 → Std.U64 → Result Self
   copy_phys_page : Self → Std.U64 → Std.U64 → Result Self
-  get_ref_count : Self → Std.U64 → Result Std.U8
+  get_ref_count : Self → Std.U64 → Result Std.U32
   inc_shared_count : Self → Std.U64 → Result Self
   flush_tlb : Self → Result Self
 
@@ -860,7 +860,7 @@ def pf_core.cow_low_e32_pf
   then
     let i8 ← LowPfOps32Inst.get_ref_count hw old_phys
     let (supply1, input1, hw1) ←
-      if i8 = 1#u8
+      if i8 = 1#u32
       then
         if i4 != 0#u32
         then
@@ -932,7 +932,7 @@ def pf_core.cow_low_e32_pf
     ok (supply1, input1, hw2)
   else
     let i8 ← LowPfOps32Inst.get_ref_count hw old_phys
-    if i8 = 1#u8
+    if i8 = 1#u32
     then
       if i4 != 0#u32
       then
@@ -1153,7 +1153,7 @@ def pf_core.cow_low_e64_pf
   then
     let i5 ← LowPfOps64Inst.get_ref_count hw old_phys
     let (supply1, input1, hw1) ←
-      if i5 = 1#u8
+      if i5 = 1#u32
       then
         if i2 != 0#u64
         then
@@ -1218,7 +1218,7 @@ def pf_core.cow_low_e64_pf
     ok (supply1, input1, hw2)
   else
     let i5 ← LowPfOps64Inst.get_ref_count hw old_phys
-    if i5 = 1#u8
+    if i5 = 1#u32
     then
       if i2 != 0#u64
       then
@@ -1576,7 +1576,7 @@ def pf_core.high_privatize_table_pf
     let i2 ← lift (entry &&& pf_core.ADDR_MASK_64)
     let old_page ← i2 >>> 12#i32
     let i3 ← HighPfOpsInst.get_ref_count hw old_page
-    if i3 > 1#u8
+    if i3 > 1#u32
     then
       let (o, supply1, input1, hw1) ←
         page_supply_core.take_page_core
@@ -1644,7 +1644,7 @@ def pf_core.cow_high_leaf_pf
     else
       do
       let i3 ← HighPfOpsInst.get_ref_count hw old_page
-      if i3 > 1#u8
+      if i3 > 1#u32
       then
         let (o, supply2, input2, hw2) ←
           page_supply_core.take_page_core

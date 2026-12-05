@@ -7,8 +7,8 @@ pub use crate::page_supply_core::{
 };
 
 /// Reference count width for physical frames.
-/// Change `RefCount` and `AtomicRefCount` together (e.g. `u32` / `AtomicU32`) to widen.
-pub type AtomicRefCount = core::sync::atomic::AtomicU8;
+/// Keep `RefCount` and `AtomicRefCount` the same width.
+pub type AtomicRefCount = core::sync::atomic::AtomicU32;
 
 /// Owner-core reserve status on return from execution. Retired pages remain
 /// owned by arch until transferred through `Memory::supply_pages`.
@@ -429,6 +429,29 @@ mod tests {
         assert_eq!(counts[0].load(Ordering::Acquire), 1, "one exclusive owner remains");
         assert!(unsafe { init.release_shared(256) }, "final release frees the frame");
         assert_eq!(counts[0].load(Ordering::Acquire), 0, "frame is now unowned");
+    }
+
+    #[test]
+    fn refcount_reclaims_after_more_than_255_references() {
+        let counts = [AtomicRefCount::new(0)];
+        let region = [FrameRegion { first: 100, end: 101, offset: 0 }];
+        let refs = FrameOwnership {
+            regions: region.as_ptr(), regions_len: 1,
+            counts: counts.as_ptr().cast_mut().cast::<u8>(),
+            active: 1, zero_page: 0,
+        };
+        unsafe { refs.acquire(100) };
+        for _ in 0..1024 {
+            assert!(unsafe { refs.retain(100) });
+        }
+        assert_eq!(unsafe { refs.references(100) }, 1025);
+        for _ in 0..1024 {
+            assert!(!unsafe { refs.release_shared(100) });
+        }
+        assert!(unsafe { refs.release_shared(100) });
+        assert_eq!(unsafe { refs.references(100) }, 0);
+        assert_eq!(FrameOwnership::storage_layout(1024).size(), crate::PAGE_SIZE);
+        assert_eq!(FrameOwnership::storage_layout(1025).size(), 2 * crate::PAGE_SIZE);
     }
 
     #[test]

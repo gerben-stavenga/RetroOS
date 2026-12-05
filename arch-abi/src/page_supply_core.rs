@@ -3,7 +3,7 @@
 //!
 //! Plain Rust with no unsafe code, raw pointers, atomics, or platform hooks.
 
-pub type RefCount = u8;
+pub type RefCount = u32;
 
 /// Sentinel value marking a permanently shared frame (like `zero_page`):
 /// never promoted in place, never decremented, and never freed.

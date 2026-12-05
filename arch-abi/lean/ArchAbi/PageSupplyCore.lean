@@ -23,7 +23,7 @@ namespace page_supply_core
 /-- [page_supply_core::PERMANENT_SHARED]
     Source: 'arch-abi/src/page_supply_core.rs', lines 10:0-10:53
     Visibility: public -/
-@[global_simps, irreducible] def PERMANENT_SHARED : Std.U8 := core.num.U8.MAX
+@[global_simps, irreducible] def PERMANENT_SHARED : Std.U32 := core.num.U32.MAX
 
 /-- [page_supply_core::FAULT_PAGES]
     Source: 'arch-abi/src/page_supply_core.rs', lines 12:0-12:33
@@ -68,7 +68,7 @@ def FrameRegion.Insts.CoreMarkerCopy : core.marker.Copy FrameRegion := {
     Source: 'arch-abi/src/page_supply_core.rs', lines 24:0-30:1
     Visibility: public -/
 def refcount_read
-  (managed : Bool) (is_zero : Bool) (stored : Std.U8) : Result Std.U8 := do
+  (managed : Bool) (is_zero : Bool) (stored : Std.U32) : Result Std.U32 := do
   if is_zero
   then ok PERMANENT_SHARED
   else if managed
@@ -78,35 +78,35 @@ def refcount_read
 /-- [page_supply_core::refcount_acquire]:
     Source: 'arch-abi/src/page_supply_core.rs', lines 34:0-40:1
     Visibility: public -/
-def refcount_acquire (old : Std.U8) : Result (Option Std.U8) := do
-  if old = 0#u8
-  then ok (some 1#u8)
+def refcount_acquire (old : Std.U32) : Result (Option Std.U32) := do
+  if old = 0#u32
+  then ok (some 1#u32)
   else ok none
 
 /-- [page_supply_core::refcount_retain]:
     Source: 'arch-abi/src/page_supply_core.rs', lines 46:0-52:1
     Visibility: public -/
-def refcount_retain (old : Std.U8) : Result (Option Std.U8) := do
+def refcount_retain (old : Std.U32) : Result (Option Std.U32) := do
   if old = PERMANENT_SHARED
   then ok none
-  else if old = 0#u8
+  else if old = 0#u32
        then ok none
-       else let i ← old + 1#u8
+       else let i ← old + 1#u32
             ok (some i)
 
 /-- [page_supply_core::refcount_release]:
     Source: 'arch-abi/src/page_supply_core.rs', lines 59:0-67:1
     Visibility: public -/
-def refcount_release (old : Std.U8) : Result ((Option Std.U8) × Bool) := do
+def refcount_release (old : Std.U32) : Result ((Option Std.U32) × Bool) := do
   if old = PERMANENT_SHARED
   then ok (none, false)
   else
-    if old = 0#u8
+    if old = 0#u32
     then ok (none, false)
     else
-      if old = 1#u8
-      then ok (some 0#u8, true)
-      else let i ← old - 1#u8
+      if old = 1#u32
+      then ok (some 0#u32, true)
+      else let i ← old - 1#u32
            ok (some i, false)
 
 /-- [page_supply_core::region_index]: loop body 0:

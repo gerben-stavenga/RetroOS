@@ -33,8 +33,8 @@ namespace RetroosPaging.LowMmu
 -- 0. Small Helpers for `root_base_for_mode` & `recursive_idx_for_mode`
 -- ============================================================================
 
-private def mkRefU8 (n : Nat) : Std.U8 :=
-  UScalar.ofNatCore (min n 255) (by simp)
+private def mkRefU32 (n : Nat) : Std.U32 :=
+  UScalar.ofNatCore (min n 4294967295) (by simp)
 
 private def mkPhysU64 (b : BitVec 64) : Std.U64 :=
   UScalar.ofNatCore b.toNat (by simp [UScalarTy.numBits]; exact b.isLt)
@@ -539,7 +539,7 @@ def lowMmuOps32 : LowOps32 LowMmu32 where
     ok { hw with
       entries := fun k => if k = idx.val then e else hw.entries k
       tlbCoherent := false }
-  get_ref_count := fun hw page => ok (mkRefU8 (hw.refCount page.bv))
+  get_ref_count := fun hw page => ok (mkRefU32 (hw.refCount page.bv))
   inc_shared_count := fun hw page =>
     ok { hw with refCount := fun p => if p = page.bv then hw.refCount p + 1 else hw.refCount p }
   alloc_page := fun hw =>
@@ -566,7 +566,7 @@ def lowMmuOps32 : LowOps32 LowMmu32 where
       hw' = { hw with entries := fun k => if k = idx.val then e else hw.entries k, tlbCoherent := false } ⦄ := by
   simp [lowMmuOps32]
 @[local step] private theorem low32_rc (hw : LowMmu32) (p : Std.U64) :
-    lowMmuOps32.get_ref_count hw p ⦃ r => r = mkRefU8 (hw.refCount p.bv) ⦄ := by
+    lowMmuOps32.get_ref_count hw p ⦃ r => r = mkRefU32 (hw.refCount p.bv) ⦄ := by
   simp [lowMmuOps32]
 @[local step] private theorem low32_inv (hw : LowMmu32) :
     lowMmuOps32.invalidate_tlb hw ⦃ hw' => hw' = { hw with tlbCoherent := true } ⦄ := by
@@ -591,7 +591,7 @@ def lowMmuOps64 : LowOps64 LowMmu64 where
     ok { hw with
       entries := fun k => if k = idx.val then e else hw.entries k
       tlbCoherent := false }
-  get_ref_count := fun hw page => ok (mkRefU8 (hw.refCount page.bv))
+  get_ref_count := fun hw page => ok (mkRefU32 (hw.refCount page.bv))
   inc_shared_count := fun hw page =>
     ok { hw with refCount := fun p => if p = page.bv then hw.refCount p + 1 else hw.refCount p }
   alloc_page := fun hw =>
@@ -618,7 +618,7 @@ def lowMmuOps64 : LowOps64 LowMmu64 where
       hw' = { hw with entries := fun k => if k = idx.val then e else hw.entries k, tlbCoherent := false } ⦄ := by
   simp [lowMmuOps64]
 @[local step] private theorem low64_rc (hw : LowMmu64) (p : Std.U64) :
-    lowMmuOps64.get_ref_count hw p ⦃ r => r = mkRefU8 (hw.refCount p.bv) ⦄ := by
+    lowMmuOps64.get_ref_count hw p ⦃ r => r = mkRefU32 (hw.refCount p.bv) ⦄ := by
   simp [lowMmuOps64]
 @[local step] private theorem low64_inv (hw : LowMmu64) :
     lowMmuOps64.invalidate_tlb hw ⦃ hw' => hw' = { hw with tlbCoherent := true } ⦄ := by
@@ -668,7 +668,7 @@ theorem cow_entry_e32_core_spec (idx : Std.Usize) (hw : LowMmu32)
   step as ⟨old_phys, _⟩
   by_cases hleaf : idx < PAGE_TABLE_BASE_IDX
   · simp only [hleaf, ↓reduceIte]
-    by_cases hrc : mkRefU8 (hw.refCount old_phys.bv) = 1#u8
+    by_cases hrc : mkRefU32 (hw.refCount old_phys.bv) = 1#u32
     · simp only [hrc, ↓reduceIte]
       step as ⟨b, _⟩
       cases b with
@@ -697,7 +697,7 @@ theorem cow_entry_e32_core_spec (idx : Std.Usize) (hw : LowMmu32)
       have : ¬ (idx.val < 0xC0000) := by
         intro h; exact hleaf (by unfold PAGE_TABLE_BASE_IDX; scalar_tac)
       omega
-    by_cases hrc : mkRefU8 (hw.refCount old_phys.bv) = 1#u8
+    by_cases hrc : mkRefU32 (hw.refCount old_phys.bv) = 1#u32
     · simp only [hrc, ↓reduceIte]
       step as ⟨b, _⟩
       cases b with
@@ -731,7 +731,7 @@ theorem cow_entry_e64_core_spec (idx : Std.Usize) (hw : LowMmu64)
   step as ⟨old_phys, _⟩
   by_cases hleaf : idx < PAGE_TABLE_BASE_IDX
   · simp only [hleaf, ↓reduceIte]
-    by_cases hrc : mkRefU8 (hw.refCount old_phys.bv) = 1#u8
+    by_cases hrc : mkRefU32 (hw.refCount old_phys.bv) = 1#u32
     · simp only [hrc, ↓reduceIte]
       step as ⟨b, _⟩
       cases b with
@@ -760,7 +760,7 @@ theorem cow_entry_e64_core_spec (idx : Std.Usize) (hw : LowMmu64)
       have : ¬ (idx.val < 0xC0000) := by
         intro h; exact hleaf (by unfold PAGE_TABLE_BASE_IDX; scalar_tac)
       omega
-    by_cases hrc : mkRefU8 (hw.refCount old_phys.bv) = 1#u8
+    by_cases hrc : mkRefU32 (hw.refCount old_phys.bv) = 1#u32
     · simp only [hrc, ↓reduceIte]
       step as ⟨b, _⟩
       cases b with
@@ -1119,7 +1119,7 @@ private theorem free_pt_e32_spec (pt_idx : Std.Usize) (hw : LowMmu32)
     step as ⟨phys, _⟩
     step as ⟨rc, hrc_eq⟩
     subst hrc_eq
-    by_cases hrc : mkRefU8 (hw.refCount phys.bv) = 1#u8
+    by_cases hrc : mkRefU32 (hw.refCount phys.bv) = 1#u32
     · simp only [hrc, ↓reduceIte]
       unfold PAGE_TABLE_BASE_IDX
       step as ⟨i1, hi1⟩
@@ -1269,7 +1269,7 @@ private theorem free_pt_e64_spec (pt_idx : Std.Usize) (hw : LowMmu64)
     simp only [↓reduceIte]
     step as ⟨phys, _⟩
     step as ⟨rc, hrc_eq⟩; subst hrc_eq
-    by_cases hrc : mkRefU8 (hw.refCount phys.bv) = 1#u8
+    by_cases hrc : mkRefU32 (hw.refCount phys.bv) = 1#u32
     · simp only [hrc, ↓reduceIte]
       unfold PAGE_TABLE_BASE_IDX
       step as ⟨i1, _⟩
@@ -1350,7 +1350,7 @@ private theorem free_pd_e64_spec (pd_idx : Std.Usize) (hw : LowMmu64)
     simp only [↓reduceIte]
     step as ⟨phys, _⟩
     step as ⟨rc, hrc_eq⟩; subst hrc_eq
-    by_cases hrc : mkRefU8 (hw.refCount phys.bv) = 1#u8
+    by_cases hrc : mkRefU32 (hw.refCount phys.bv) = 1#u32
     · simp only [hrc, ↓reduceIte]
       unfold PAGE_TABLE_BASE_IDX
       step as ⟨i1, _⟩

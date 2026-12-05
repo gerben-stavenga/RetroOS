@@ -760,12 +760,12 @@ private theorem cow_leaf_e64_high_spec {V : Type} (slot : Entry64) (phys0 : Phys
   step as ⟨old_phys, hold_phys⟩
   have hold_eq : old_phys.bv = pteFrame64 slot := hold_phys
   have hGetRef : (physCowOps V).get_ref_count phys0 old_phys ⦃ r =>
-      r.val = min (phys0.refCount old_phys.bv) 255 ⦄ := by
+      r.val = min (phys0.refCount old_phys.bv) 4294967295 ⦄ := by
     simp only [physCowOps, WP.spec_ok]
-    change (BitVec.ofNat 8 (min (phys0.refCount old_phys.bv) 255)).toNat = _
+    change (BitVec.ofNat 32 (min (phys0.refCount old_phys.bv) 4294967295)).toNat = _
     rw [BitVec.toNat_ofNat]; omega
   step as ⟨r, hr_val⟩
-  by_cases hr1 : r = 1#u8
+  by_cases hr1 : r = 1#u32
   · have hrc1 : phys0.refCount (pteFrame64 slot) = 1 := by
       have h1 : r.val = 1 := by rw [hr1]; rfl
       rw [← hold_eq]; omega
