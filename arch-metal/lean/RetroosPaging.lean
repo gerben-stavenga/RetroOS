@@ -10,3 +10,6 @@ import RetroosPaging.PageSupplyCore
 import RetroosPaging.PageSupply
 import RetroosPaging.PfCore
 import RetroosPaging.PageFaultBound
+import RetroosPaging.DescriptorsCore
+import RetroosPaging.IntelCpu
+import RetroosPaging.Ring3Isolation

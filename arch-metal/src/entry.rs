@@ -268,49 +268,21 @@ fn dispatch(stack: &mut StackFrame, from_64: bool) -> bool {
         let hardware_vif = (to_vm86 && x86::read_cr4() & x86::cr4::VME != 0)
             || (!to_vm86 && use_pvi);
         if !hardware_vif {
-            // no-VME / PM: the hardware can't carry VIF/VIP across the iret —
-            // bits 19/20 must be 0 or the CPU applies VME virtual-interrupt
-            // semantics to the client (the Bochs Doom/Jazz/Duke3D timer-ISR
-            // wedge: a stale VIF flips on CLI/STI, the dispatcher's EOI never
-            // lands, IRQ0 wedges in-service). So stash them in the statics and
-            // clear the bits; the next entry restores them into the frame.
-            // VME+VM86 leaves bits 19/20 in the frame for the hardware.
             unsafe {
                 VIF = regs.frame.rflags & u64::from(VIF_FLAG) != 0;
                 VIP = regs.frame.rflags & u64::from(VIP_FLAG) != 0;
             }
-            regs.frame.rflags &= !u64::from(VIF_FLAG | VIP_FLAG);
         }
-        regs.frame.rflags |= u64::from(IF_FLAG);
-        // Pin IOPL=1 for every ring-3 guest. The whole system runs at IOPL=1:
-        // the ring-1 kernel does port I/O directly, while ring-3 guests (VM86
-        // and PM/DPMI) sit at CPL(3) > IOPL(1) so every IN/OUT is filtered
-        // through the TSS I/O bitmap — open ports (VGA regs, AdLib) pass
-        // straight through at full speed, closed ports (0x3DA, PIC, keyboard)
-        // trap into the raster emu / vPIC / vkbd. There is no reason for a
-        // client to run at IOPL=3: it gains nothing (the bitmap already grants
-        // the VGA ports) and loses everything (IOPL=3 bypasses the bitmap, so
-        // 0x3DA/0x20/0x60 go direct to the host — the Bochs keyboard/IRQ
-        // breakage). IOPL is a preserved flag the guest can't change, so the
-        // various cross-mode transitions that copy flags around can leak an
-        // IOPL=3 into a client's eflags; normalize it here — the one ring-3
-        // exit — rather than in each setter. (Where the 3 originates is still
-        // open; see TODO "DPMI client IOPL=3 leak".)
-        //
-        // vIOPL: stash the virtual IOPL (bits 12-13) for the next entry, THEN
-        // pin the real run IOPL=1. This replaces the old unconditional squash —
-        // the kernel now owns the virtual IOPL and we carry it across the iret
-        // like VIF/VIP, while the client always actually runs at IOPL=1.
         unsafe { VIOPL = ((regs.frame.rflags >> IOPL_SHIFT) & 3) as u8; }
         unsafe {
             USER_TF = regs.user_tf();
             FORCED_TF = regs.forced_tf();
             PVI_POLICY = regs.pvi_policy();
         }
-        regs.frame.rflags &= !(arch_abi::USER_TF_SHADOW
-            | arch_abi::FORCED_TF_SHADOW
-            | arch_abi::PVI_POLICY_SHADOW);
-        regs.frame.rflags = (regs.frame.rflags & !u64::from(IOPL_MASK)) | (1 << IOPL_SHIFT);
+        regs.frame.rflags = arch_abi::descriptors_core::sanitize_ring3_rflags_core(
+            regs.frame.rflags,
+            hardware_vif,
+        );
     }
 
     unsafe { stack.decanonicalize(to_64); }
