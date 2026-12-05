@@ -3,3 +3,4 @@ import RetroosPaging.Proofs
 import RetroosPaging.PageWalk
 import RetroosPaging.Refinement
 import RetroosPaging.TreeRefinement
+import RetroosPaging.HighTreeRefinement

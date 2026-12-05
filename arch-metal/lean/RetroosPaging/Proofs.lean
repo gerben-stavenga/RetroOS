@@ -596,6 +596,7 @@ theorem free_leaf_table_e64_spec
       -- Every present or NO_ACCESS slot is now cleared to 0, and no slot owns any frame:
       (∀ k, k < table.length →
         entry64Owns table'.val[k]! = false ∧
+        (table'.val[k]!.bv &&& 0x1#64) = 0#64 ∧
         (((table.val[k]!.bv &&& 0x1#64) ≠ 0#64 ∨ (table.val[k]!.bv &&& 0x400#64) ≠ 0#64) →
           table'.val[k]! = 0#u64)) ∧
       -- Exact release conservation across the entire table (FOREIGN frames never released):
@@ -609,6 +610,7 @@ theorem free_leaf_table_e64_spec
       (∀ k, k < table.length → j.val ≤ k → t.val[k]! = table.val[k]!) ∧
       (∀ k, k < table.length → k < j.val →
         entry64Owns t.val[k]! = false ∧
+        (t.val[k]!.bv &&& 0x1#64) = 0#64 ∧
         (((table.val[k]!.bv &&& 0x1#64) ≠ 0#64 ∨ (table.val[k]!.bv &&& 0x400#64) ≠ 0#64) →
           t.val[k]! = 0#u64)) ∧
       (∀ f, releasesOf h f = releasesOf hw f + ownedCountPrefix table.val j.val f))
@@ -651,7 +653,7 @@ theorem free_leaf_table_e64_spec
             by_cases hkj : k = j.val
             · subst hkj
               rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_self ht_lt, Option.getD_some]
-              exact ⟨by unfold entry64Owns; rfl, fun _ => rfl⟩
+              exact ⟨by unfold entry64Owns; rfl, rfl, fun _ => rfl⟩
             · rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hkj), ← List.getElem!_eq_getElem?_getD]
               exact hdone k hk (by omega)
           · intro f
@@ -676,7 +678,7 @@ theorem free_leaf_table_e64_spec
             by_cases hkj : k = j.val
             · subst hkj
               rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_self ht_lt, Option.getD_some]
-              exact ⟨by unfold entry64Owns; rfl, fun _ => rfl⟩
+              exact ⟨by unfold entry64Owns; rfl, rfl, fun _ => rfl⟩
             · rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hkj), ← List.getElem!_eq_getElem?_getD]
               exact hdone k hk (by omega)
           · intro f
@@ -707,7 +709,7 @@ theorem free_leaf_table_e64_spec
               by_cases hkj : k = j.val
               · subst hkj
                 rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_self ht_lt, Option.getD_some]
-                exact ⟨by unfold entry64Owns; rfl, fun _ => rfl⟩
+                exact ⟨by unfold entry64Owns; rfl, rfl, fun _ => rfl⟩
               · rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hkj), ← List.getElem!_eq_getElem?_getD]
                 exact hdone k hk (by omega)
             · intro f
@@ -732,7 +734,7 @@ theorem free_leaf_table_e64_spec
               by_cases hkj : k = j.val
               · subst hkj
                 rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_self ht_lt, Option.getD_some]
-                exact ⟨by unfold entry64Owns; rfl, fun _ => rfl⟩
+                exact ⟨by unfold entry64Owns; rfl, rfl, fun _ => rfl⟩
               · rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hkj), ← List.getElem!_eq_getElem?_getD]
                 exact hdone k hk (by omega)
             · intro f
@@ -762,6 +764,7 @@ theorem free_leaf_table_e64_spec
             by_cases hkj : k = j.val
             · subst hkj
               refine ⟨by rw [hrem j.val hj_lt (by omega)]; exact howns_orig,
+                      by rw [hrem j.val hj_lt (by omega)]; exact hnp,
                       fun hact => by rcases hact with h1 | h2 <;> [exact absurd hnp h1; exact absurd hnna h2]⟩
             · exact hdone k hk (by omega)
           · intro f
