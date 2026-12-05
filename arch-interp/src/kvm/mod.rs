@@ -229,8 +229,10 @@ impl<'a> PhysicalAccess<'a> {
         }
     }
     fn take_page(&mut self) -> Option<u64> {
-        match &mut self.pages { Some(pages) => pages.take(), None => self.cpu.reserve().take() }
-            .map(OwnedPage::into_number)
+        let num = match &mut self.pages { Some(pages) => pages.take(), None => self.cpu.reserve().take() }
+            .map(OwnedPage::into_number)?;
+        unsafe { self.ownership.acquire(num); }
+        Some(num)
     }
     fn copy_page(&mut self, from: u64, to: u64) {
         unsafe { core::ptr::copy_nonoverlapping(self.cpu.frame(from), self.cpu.frame(to), 4096); }

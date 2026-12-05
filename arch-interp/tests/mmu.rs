@@ -177,6 +177,7 @@ fn typed_mapping_ownership_and_protection() {
     let mut machine = current_core();
     let page = UserPage::new(HI as u64).unwrap();
     let owner = test_memory::alloc_owned_page();
+    unsafe { test_memory::ownership().acquire(owner.number()); }
     let frame = PhysicalFrame::new(owner.number()).unwrap();
     let mapping = Mapping { backing: Backing::Owned(frame), attributes: Attributes::EXECUTABLE };
     unsafe { arch::physical_ram().0.add(frame.number() as usize * 4096).write(0x42); }
@@ -500,15 +501,22 @@ pub mod test_memory {
     }
     fn pool() -> &'static Pool { POOL.get().unwrap() }
     pub fn ownership() -> FrameOwnership { pool().view }
-    pub fn alloc_backed_pages(count: usize) -> u64 {
+    fn alloc_raw_pages(count: usize) -> u64 {
         let p = pool();
         let frame = p.next.fetch_add(count as u64, Ordering::Relaxed);
         assert!((frame as usize + count) * 4096 <= p.bytes);
         unsafe { std::ptr::write_bytes((p.base + frame as usize * 4096) as *mut u8, 0, count * 4096); }
         frame
     }
+    pub fn alloc_backed_pages(count: usize) -> u64 {
+        let frame = alloc_raw_pages(count);
+        for i in 0..count as u64 {
+            unsafe { ownership().acquire(frame + i); }
+        }
+        frame
+    }
     pub fn alloc_owned_page() -> arch_abi::page_supply::OwnedPage {
-        unsafe { arch_abi::page_supply::OwnedPage::from_number(alloc_backed_pages(1)) }
+        unsafe { arch_abi::page_supply::OwnedPage::from_number(alloc_raw_pages(1)) }
     }
     #[cfg(feature = "tcg")]
     pub fn is_shared(frame: u64) -> bool { unsafe { ownership().references(frame) > 1 } }
@@ -526,7 +534,9 @@ pub mod test_memory {
 
     pub fn input(count: usize) -> PageInput {
         let mut pages = PageInput::new();
-        for _ in 0..count { pages.push(alloc_owned_page()); }
+        for _ in 0..count {
+            pages.push(unsafe { arch_abi::page_supply::OwnedPage::from_number(alloc_raw_pages(1)) });
+        }
         pages
     }
     pub fn refill(machine: &impl arch_abi::Memory) {

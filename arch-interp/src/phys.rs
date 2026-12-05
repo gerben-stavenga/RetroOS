@@ -227,7 +227,9 @@ pub(crate) fn supply_pages(mut pages: PageInput) -> (usize, PageInput) {
 pub(crate) fn can_fault() -> bool { unsafe { (*supply()).reserve.len() >= FAULT_PAGES } }
 #[cfg(feature = "tcg")]
 pub(crate) fn take_input() -> Option<u64> {
-    INPUT.with(|p| p.borrow_mut().take()).map(|page| zero(page.into_number()))
+    let num = INPUT.with(|p| p.borrow_mut().take()).map(|page| zero(page.into_number()))?;
+    unsafe { (*supply()).ownership.acquire(num); }
+    Some(num)
 }
 #[cfg(feature = "tcg")]
 pub(crate) fn take_fault() -> Option<u64> {
@@ -235,7 +237,9 @@ pub(crate) fn take_fault() -> Option<u64> {
         let state = &mut *supply();
         let page = state.take()?;
         state.fault_pages_used += 1;
-        Some(zero(page.into_number()))
+        let num = zero(page.into_number());
+        state.ownership.acquire(num);
+        Some(num)
     }
 }
 #[cfg(feature = "tcg")]
