@@ -63,6 +63,11 @@ def absWrite32 {V : Type} (abs : AbstractSpace32 V) (p : Nat) (va : BitVec 32) (
     AbstractSpace32 V :=
   fun q va' => if q = p ∧ vpageOf va' = vpageOf va then some val else abs q va'
 
+/-- Abstract `exit`: process `p`'s entire 4 GiB virtual address space becomes
+    unmapped (`none`); all other processes `q ≠ p` are completely unchanged. -/
+def absExit32 {V : Type} (abs : AbstractSpace32 V) (p : Nat) : AbstractSpace32 V :=
+  fun q va => if q = p then none else abs q va
+
 -- ============================================================================
 -- 2. Concrete Physical Memory & RefCount Callbacks (Shared by ALL Formats)
 -- ============================================================================
@@ -93,17 +98,34 @@ def physCowOps (V : Type) : CowLeafOps (PhysState V) where
   release_page := fun s phys =>
     ok { s with refCount := fun f => if f = phys.bv then s.refCount f - 1 else s.refCount f }
 
+/-- Concrete `ReleaseOps` counting cumulative releases per physical frame. -/
+def relCountOps : ReleaseOps (BitVec 64 → Nat) where
+  release_page := fun rel phys =>
+    ok (fun f => rel f + (if f = phys.bv then 1 else 0))
+
+/-- Generic owned-frame count over the first `n` entries of a slice. -/
+def ownedCountSlice {Entry : Type} [Inhabited Entry]
+    (owns : Entry → Bool) (frame : Entry → BitVec 64)
+    (xs : List Entry) : Nat → BitVec 64 → Nat
+  | 0, _ => 0
+  | n + 1, f =>
+    ownedCountSlice owns frame xs n f +
+    (if n < xs.length then
+      if owns xs[n]! && (frame xs[n]! == f) then 1 else 0
+     else 0)
+
 -- ============================================================================
 -- 3. Parameterized Paging Format (`Entry32` / `Entry64`, 2 / 3 / 4 levels)
 -- ============================================================================
 
 /-- Abstract interface capturing an x86 multi-level paging format (Legacy 2-level,
     PAE 3-level, or Compat/Long 4-level) wired directly to Aeneas-translated
-    Rust `share_and_copy` and `cow_leaf`. -/
+    Rust `share_and_copy`, `cow_leaf`, and `free_leaf_table`. -/
 structure PagingFormat where
   Entry : Type
   instInhab : Inhabited Entry
   owns : Entry → Bool
+  owns_default : owns instInhab.default = false
   frame : Entry → BitVec 64
   /-- Maximum physical frame number accepted by `cow_leaf` (`2^20` for 32-bit, `2^40` for 64-bit). -/
   frameBound : BitVec 64
@@ -151,6 +173,13 @@ structure PagingFormat where
       (phys0.refCount (frame slot) ≠ 1 →
         frame slot' = phys0.nextFree ∧
         phys1.ram = (fun f => if f = phys0.nextFree then phys0.ram (frame slot) else phys0.ram f)) ⦄
+  /-- Real Aeneas-translated Rust `free_leaf_table`. -/
+  freeLeafTable : {H : Type} → ReleaseOps H → Slice Entry → H → Result (Slice Entry × H)
+  freeLeafTable_spec : ∀ (tbl : Slice Entry) (rel : BitVec 64 → Nat),
+    freeLeafTable relCountOps tbl rel ⦃ (tbl', rel') =>
+      tbl'.length = tbl.length ∧
+      (∀ k, k < tbl.length → owns tbl'.val[k]! = false) ∧
+      (∀ f, rel' f = rel f + @ownedCountSlice Entry instInhab owns frame tbl.val tbl.length f) ⦄
 
 instance (fmt : PagingFormat) : Inhabited fmt.Entry := fmt.instInhab
 
@@ -977,6 +1006,387 @@ theorem tree_write_refines {fmt : PagingFormat} {V : Type}
       · simp only [hLimQ, ↓reduceIte]; rfl
 
 -- ============================================================================
+-- 9b. Theorem 5: Full Recursive Multi-Level `exit` (`free_subtree`) Refines `absExit32`
+--     Matches `paging2.rs::free_generic` + `free_subtree` line-for-line across
+--     ALL levels (2-level Legacy, 3-level PAE, 4-level Compat/Long), calling
+--     real Rust `free_leaf_table_e32`/`e64` at every sole-owned leaf PT!
+-- ============================================================================
+
+/-- Clear and recursively free the first `n` slots of `tbl`. -/
+def freeSlots {fmt : PagingFormat}
+    (freeChild : BitVec 64 → (BitVec 64 → Slice fmt.Entry) → (BitVec 64 → Nat) →
+      Result ((BitVec 64 → Slice fmt.Entry) × (BitVec 64 → Nat)))
+    (tbl : Slice fmt.Entry) :
+    Nat → (BitVec 64 → Slice fmt.Entry) → (BitVec 64 → Nat) →
+    Result (Slice fmt.Entry × (BitVec 64 → Slice fmt.Entry) × (BitVec 64 → Nat))
+  | 0, tables, rc => ok (tbl, tables, rc)
+  | n + 1, tables, rc => do
+    let (tbl1, tables1, rc1) ← freeSlots freeChild tbl n tables rc
+    let e := tbl1.val[n]!
+    if fmt.owns e then
+      let (tables2, rc2) ← freeChild (fmt.frame e) tables1 rc1
+      ok (tbl1.setAtNat n default, tables2, rc2)
+    else
+      ok (tbl1, tables1, rc1)
+
+/-- Recursively free a page-table subtree rooted at frame `f` at level `k` (`1 ≤ k ≤ fmt.depth`):
+    - If `rc f == 1` and `k < fmt.depth` (sole-owned inner table): recursively free all
+      `innerSize` child slots and update `tables f`.
+    - If `rc f == 1` and `k == fmt.depth` (sole-owned leaf PT): call real Aeneas-translated
+      Rust `fmt.freeLeafTable` (`free_leaf_table_e32` / `free_leaf_table_e64`), release all
+      owned data frames, and clear every slot.
+    - If `rc f ≠ 1` (shared table): do NOT descend or modify `tables f` at all.
+    - In all cases, decrement `rc f` by 1. -/
+def freeSubtree {fmt : PagingFormat} :
+    (k : Nat) → (hk : k ≤ fmt.depth) → BitVec 64 →
+    (BitVec 64 → Slice fmt.Entry) → (BitVec 64 → Nat) →
+    Result ((BitVec 64 → Slice fmt.Entry) × (BitVec 64 → Nat))
+  | k, _hk, f, tables, rc => do
+    if rc f = 1 then
+      if hlt : k < fmt.depth then
+        let (tbl', tables1, rc1) ←
+          freeSlots (freeSubtree (k + 1) hlt) (tables f) fmt.innerSize tables rc
+        ok (fun g => if g = f then tbl' else tables1 g,
+            fun g => if g = f then rc1 g - 1 else rc1 g)
+      else
+        let (tbl', rel) ← fmt.freeLeafTable relCountOps (tables f) (fun _ => 0)
+        ok (fun g => if g = f then tbl' else tables g,
+            fun g => (rc g - rel g) - (if g = f then 1 else 0))
+    else
+      ok (tables, fun g => if g = f then rc g - 1 else rc g)
+termination_by k _ _ _ _ => fmt.depth - k
+
+/-- Full multi-level process teardown (`free_user_pages` / `free_generic`):
+    recursively frees all user root slots `0 .. userLimit[0]` of process `p`. -/
+def treeExit {fmt : PagingFormat} {V : Type} (st : MachineState fmt V) (p : Nat)
+    (hdepth : 0 < fmt.depth) : Result (MachineState fmt V) := do
+  let (root', tables', rc') ←
+    freeSlots (freeSubtree 1 hdepth) (st.roots p)
+      (fmt.userLimit ⟨0, Nat.zero_lt_succ _⟩) st.tables st.refCount
+  ok { st with
+    roots    := fun q => if q = p then root' else st.roots q
+    tables   := tables'
+    refCount := rc'
+  }
+
+/-- Any table frame reachable from a surviving process `q ≠ p`. -/
+def ProtectedTable {fmt : PagingFormat} {V : Type} (st : MachineState fmt V)
+    (p : Nat) (g : BitVec 64) : Prop :=
+  ∃ (q : Nat) (_ : q ≠ p) (va : BitVec 32) (t : Nat) (h0 : 0 < t) (ht : t ≤ fmt.depth),
+    reachFrame st q va t h0 ht = some g
+
+/-- Any data frame mapped by a surviving process `q ≠ p`. -/
+def ProtectedData {fmt : PagingFormat} {V : Type} (st : MachineState fmt V)
+    (p : Nat) (d : BitVec 64) : Prop :=
+  ∃ (q : Nat) (_ : q ≠ p) (va : BitVec 32), hwWalk st q va = some d
+
+/-- Any frame (table OR data) still in use by any surviving process `q ≠ p`. -/
+def Protected {fmt : PagingFormat} {V : Type} (st : MachineState fmt V)
+    (p : Nat) (g : BitVec 64) : Prop :=
+  ProtectedTable st p g ∨ ProtectedData st p g
+
+/-- Upper bound on the number of references to `g` dropped when freeing the first `n` slots
+    of `tbl`, given a per-child release bound `childBound`. -/
+def slotsMaxReleases {fmt : PagingFormat}
+    (childBound : BitVec 64 → BitVec 64 → Nat) (tbl : Slice fmt.Entry) :
+    Nat → BitVec 64 → Nat
+  | 0, _ => 0
+  | n + 1, g =>
+    slotsMaxReleases childBound tbl n g +
+    (if fmt.owns tbl.val[n]! then childBound (fmt.frame tbl.val[n]!) g else 0)
+
+/-- Upper bound on the number of references to `g` dropped when `freeSubtree k f` runs
+    against `st.tables` without descending into any `Protected` frame. -/
+noncomputable def subtreeMaxReleases {fmt : PagingFormat} (tables : BitVec 64 → Slice fmt.Entry)
+    (Prot : BitVec 64 → Prop) [DecidablePred Prot] :
+    (k : Nat) → (hk : k ≤ fmt.depth) → BitVec 64 → BitVec 64 → Nat
+  | k, hk, f, g =>
+    (if g = f then 1 else 0) +
+    if Prot f then 0
+    else if hlt : k < fmt.depth then
+      slotsMaxReleases (subtreeMaxReleases tables Prot (k + 1) hlt) (tables f) fmt.innerSize g
+    else
+      ownedCountSlice fmt.owns fmt.frame (tables f).val (tables f).length g
+termination_by k _ _ _ => fmt.depth - k
+
+/-- Total maximum references to `g` dropped by `treeExit st p`. -/
+noncomputable def exitMaxReleases {fmt : PagingFormat} {V : Type}
+    (st : MachineState fmt V) (p : Nat) (hdepth : 0 < fmt.depth)
+    [DecidablePred (Protected st p)] (g : BitVec 64) : Nat :=
+  slotsMaxReleases (subtreeMaxReleases st.tables (Protected st p) 1 hdepth)
+    (st.roots p) (fmt.userLimit ⟨0, Nat.zero_lt_succ _⟩) g
+
+/-- Monotonicity of `ownedCountSlice`: clearing entries can only decrease or preserve counts. -/
+private theorem ownedCountSlice_le_of_sub {fmt : PagingFormat}
+    (xs ys : List fmt.Entry) (n : Nat) (g : BitVec 64)
+    (hlen : xs.length = ys.length)
+    (hSub : ∀ j, j < n → fmt.owns xs[j]! = true → xs[j]! = ys[j]!) :
+    ownedCountSlice fmt.owns fmt.frame xs n g ≤ ownedCountSlice fmt.owns fmt.frame ys n g := by
+  induction n with
+  | zero => exact Nat.le_refl 0
+  | succ k ih =>
+    unfold ownedCountSlice
+    have h1 := ih (fun j hj => hSub j (by omega))
+    rw [hlen]
+    by_cases hlt : k < ys.length
+    · simp only [hlt, ↓reduceIte]
+      cases ho : fmt.owns xs[k]!
+      · simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte]; omega
+      · have heq := hSub k (Nat.lt_succ_self k) ho
+        rw [heq]; simp only [heq] at ho; simp only [ho]; omega
+    · simp only [hlt, ↓reduceIte]; omega
+
+/-- Monotonicity of `slotsMaxReleases`: clearing entries can only decrease or preserve counts. -/
+private theorem slotsMaxReleases_le_of_sub {fmt : PagingFormat}
+    (childBound : BitVec 64 → BitVec 64 → Nat) (tbl1 tbl2 : Slice fmt.Entry) (n : Nat) (g : BitVec 64)
+    (hSub : ∀ j, j < n → fmt.owns tbl1.val[j]! = true → tbl1.val[j]! = tbl2.val[j]!) :
+    slotsMaxReleases childBound tbl1 n g ≤ slotsMaxReleases childBound tbl2 n g := by
+  induction n with
+  | zero => exact Nat.le_refl 0
+  | succ k ih =>
+    unfold slotsMaxReleases
+    have h1 := ih (fun j hj => hSub j (by omega))
+    cases ho : fmt.owns tbl1.val[k]!
+    · simp only [Bool.false_eq_true, ↓reduceIte]; omega
+    · have heq := hSub k (Nat.lt_succ_self k) ho
+      rw [heq]; simp only [heq] at ho; simp only [ho]; omega
+
+/-- Invariant preserved across every recursive call of `freeSlots` and `freeSubtree`:
+    1. Every table frame keeps length `fmt.innerSize`.
+    2. Every `Prot` table frame is 100% untouched (`tables g = st_tables g`).
+    3. Every non-`Prot` table frame has only had slots cleared (never overwritten with a new owned entry). -/
+private def TablesMono {fmt : PagingFormat} (st_tables tables : BitVec 64 → Slice fmt.Entry)
+    (Prot : BitVec 64 → Prop) : Prop :=
+  (∀ f, (tables f).length = fmt.innerSize) ∧
+  (∀ g, Prot g → tables g = st_tables g) ∧
+  (∀ f j, j < fmt.innerSize → fmt.owns (tables f).val[j]! = true →
+    (tables f).val[j]! = (st_tables f).val[j]!)
+
+private theorem freeSlots_spec {fmt : PagingFormat}
+    (st_tables : BitVec 64 → Slice fmt.Entry) (Prot : BitVec 64 → Prop)
+    (freeChild : BitVec 64 → (BitVec 64 → Slice fmt.Entry) → (BitVec 64 → Nat) →
+      Result ((BitVec 64 → Slice fmt.Entry) × (BitVec 64 → Nat)))
+    (childBound : BitVec 64 → BitVec 64 → Nat)
+    (hChild : ∀ (f : BitVec 64) (tables : BitVec 64 → Slice fmt.Entry)
+        (rc rem : BitVec 64 → Nat),
+      TablesMono st_tables tables Prot →
+      (∀ g, Prot g → rc g ≥ 1 + childBound f g + rem g) →
+      freeChild f tables rc ⦃ (tables', rc') =>
+        TablesMono st_tables tables' Prot ∧
+        (∀ g, Prot g → rc' g ≥ 1 + rem g) ⦄)
+    (tbl : Slice fmt.Entry) (n : Nat) (hn : n ≤ tbl.length)
+    (tables : BitVec 64 → Slice fmt.Entry) (rc rem : BitVec 64 → Nat)
+    (hMono : TablesMono st_tables tables Prot)
+    (hRC : ∀ g, Prot g → rc g ≥ 1 + slotsMaxReleases childBound tbl n g + rem g) :
+    freeSlots freeChild tbl n tables rc ⦃ (tbl', tables', rc') =>
+      tbl'.length = tbl.length ∧
+      (∀ j, j < n → fmt.owns tbl'.val[j]! = false) ∧
+      (∀ j, n ≤ j → j < tbl.length → tbl'.val[j]! = tbl.val[j]!) ∧
+      TablesMono st_tables tables' Prot ∧
+      (∀ g, Prot g → rc' g ≥ 1 + rem g) ⦄ := by
+  induction n generalizing rem with
+  | zero =>
+    unfold freeSlots
+    simp only [WP.spec_ok]
+    exact ⟨rfl, fun _ hj => absurd hj (Nat.not_lt_zero _), fun _ _ _ => rfl, hMono,
+      fun g hg => by have := hRC g hg; unfold slotsMaxReleases at this; omega⟩
+  | succ k ih =>
+    unfold freeSlots
+    let rem1 : BitVec 64 → Nat :=
+      fun g => (if fmt.owns tbl.val[k]! then childBound (fmt.frame tbl.val[k]!) g else 0) + rem g
+    have hRC1 : ∀ g, Prot g → rc g ≥ 1 + slotsMaxReleases childBound tbl k g + rem1 g := by
+      intro g hg
+      have := hRC g hg
+      unfold slotsMaxReleases at this
+      dsimp only [rem1]; omega
+    have hStep1 := ih (by omega) rem1 hRC1
+    step as ⟨tbl1, tables1, rc1, hlen1, hclr1, hrem1, hMono1, hRC1'⟩
+    have heq_k : tbl1.val[k]! = tbl.val[k]! := hrem1 k (Nat.le_refl k) (by omega)
+    rw [heq_k]
+    cases ho : fmt.owns tbl.val[k]!
+    · simp only [Bool.false_eq_true, ↓reduceIte, WP.spec_ok]
+      refine ⟨hlen1, ?_, fun j hj hlt => hrem1 j (by omega) hlt, hMono1, fun g hg => ?_⟩
+      · intro j hj
+        by_cases hjk : j = k
+        · subst hjk; rw [heq_k]; exact ho
+        · exact hclr1 j (by omega)
+      · have := hRC1' g hg; simp only [ho, Bool.false_eq_true, ↓reduceIte] at this; omega
+    · simp only [↓reduceIte]
+      have hRC2 : ∀ g, Prot g → rc1 g ≥ 1 + childBound (fmt.frame tbl.val[k]!) g + rem g := by
+        intro g hg
+        have := hRC1' g hg; simp only [ho, ↓reduceIte] at this; omega
+      have hStep2 := hChild (fmt.frame tbl.val[k]!) tables1 rc1 rem hMono1 hRC2
+      step as ⟨tables2, rc2, hMono2, hRC2'⟩
+      have hset_val : (tbl1.setAtNat k default).val = tbl1.val.set k default := by simp [Slice.setAtNat]
+      have hk_len : k < tbl1.val.length := by change k < tbl1.length; omega
+      refine ⟨by simpa [Slice.length, hset_val] using hlen1, ?_, ?_, hMono2, hRC2'⟩
+      · intro j hj
+        rw [hset_val]
+        by_cases hjk : j = k
+        · subst hjk
+          rw [List.getElem!_eq_getElem?_getD, List.getElem?_set_self hk_len, Option.getD_some]
+          exact fmt.owns_default
+        · rw [List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hjk), ← List.getElem!_eq_getElem?_getD]
+          exact hclr1 j (by omega)
+      · intro j hj hlt
+        rw [hset_val, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (by omega),
+            ← List.getElem!_eq_getElem?_getD]
+        exact hrem1 j (by omega) hlt
+
+private theorem freeSubtree_spec {fmt : PagingFormat}
+    (st_tables : BitVec 64 → Slice fmt.Entry) (hStLen : ∀ f, (st_tables f).length = fmt.innerSize)
+    (Prot : BitVec 64 → Prop) [DecidablePred Prot]
+    (k : Nat) (hk : k ≤ fmt.depth) (f : BitVec 64)
+    (tables : BitVec 64 → Slice fmt.Entry) (rc rem : BitVec 64 → Nat)
+    (hMono : TablesMono st_tables tables Prot)
+    (hRC : ∀ g, Prot g → rc g ≥ 1 + subtreeMaxReleases st_tables Prot k hk f g + rem g) :
+    freeSubtree k hk f tables rc ⦃ (tables', rc') =>
+      TablesMono st_tables tables' Prot ∧
+      (∀ g, Prot g → rc' g ≥ 1 + rem g) ⦄ := by
+  unfold freeSubtree
+  by_cases hProt : Prot f
+  · -- Protected frame: `rc f ≥ 2`, so `rc f ≠ 1`! Never descends or modifies `tables`!
+    have hrc_ge2 : rc f ≥ 2 := by
+      have h := hRC f hProt
+      unfold subtreeMaxReleases at h
+      simp only [↓reduceIte] at h
+      omega
+    have hne1 : ¬(rc f = 1) := by omega
+    simp only [hne1, ↓reduceIte, WP.spec_ok]
+    refine ⟨hMono, fun g hg => ?_⟩
+    have h := hRC g hg
+    unfold subtreeMaxReleases at h
+    simp only [hProt, ↓reduceIte] at h
+    by_cases hgf : g = f
+    · subst hgf; simp only [↓reduceIte] at h ⊢; omega
+    · simp only [hgf, ↓reduceIte] at h ⊢; omega
+  · -- Unprotected frame (`¬Prot f`): safe to descend when `rc f = 1`!
+    by_cases hrc1 : rc f = 1
+    · simp only [hrc1, ↓reduceIte]
+      by_cases hlt : k < fmt.depth
+      · simp only [hlt, ↓reduceDIte]
+        have hlen_f : fmt.innerSize ≤ (tables f).length := by rw [hMono.1 f]
+        have hRC_slots : ∀ g, Prot g →
+            rc g ≥ 1 + slotsMaxReleases (subtreeMaxReleases st_tables Prot (k + 1) hlt)
+              (tables f) fmt.innerSize g + rem g := by
+          intro g hg
+          have h := hRC g hg
+          unfold subtreeMaxReleases at h
+          simp only [hProt, ↓reduceIte, hlt, ↓reduceDIte] at h
+          have hle := slotsMaxReleases_le_of_sub
+            (subtreeMaxReleases st_tables Prot (k + 1) hlt)
+            (tables f) (st_tables f) fmt.innerSize g (fun j hj ho => hMono.2.2 f j hj ho)
+          omega
+        have hSlots := freeSlots_spec st_tables Prot (freeSubtree (k + 1) hlt)
+          (subtreeMaxReleases st_tables Prot (k + 1) hlt)
+          (fun f' t' rc' rem' hm' hr' => freeSubtree_spec st_tables hStLen Prot (k + 1) hlt f' t' rc' rem' hm' hr')
+          (tables f) fmt.innerSize hlen_f tables rc rem hMono hRC_slots
+        step as ⟨tbl', tables1, rc1, hlen', hclr', _, hMono1, hRC1⟩
+        refine ⟨⟨?_, ?_, ?_⟩, ?_⟩
+        · intro g; by_cases hgf : g = f
+          · subst hgf; simp only [↓reduceIte]; rw [hlen', hMono.1 g]
+          · simp only [hgf, ↓reduceIte]; exact hMono1.1 g
+        · intro g hg
+          have hne : g ≠ f := fun heq => hProt (heq ▸ hg)
+          simp only [hne, ↓reduceIte]; exact hMono1.2.1 g hg
+        · intro g j hj ho
+          by_cases hgf : g = f
+          · subst hgf; simp only [↓reduceIte] at ho
+            exact absurd ho (by rw [hclr' j hj]; decide)
+          · simp only [hgf, ↓reduceIte] at ho ⊢
+            exact hMono1.2.2 g j hj ho
+        · intro g hg
+          have hne : g ≠ f := fun heq => hProt (heq ▸ hg)
+          simp only [hne, ↓reduceIte]; exact hRC1 g hg
+      · -- Sole-owned leaf PT (`k = fmt.depth`): call real Rust `fmt.freeLeafTable`!
+        simp only [hlt, ↓reduceDIte]
+        have hLeaf := fmt.freeLeafTable_spec (tables f) (fun _ => 0)
+        step as ⟨tbl', rel, hlen', hclr', hrel⟩
+        refine ⟨⟨?_, ?_, ?_⟩, ?_⟩
+        · intro g; by_cases hgf : g = f
+          · subst hgf; simp only [↓reduceIte]; rw [hlen', hMono.1 g]
+          · simp only [hgf, ↓reduceIte]; exact hMono.1 g
+        · intro g hg
+          have hne : g ≠ f := fun heq => hProt (heq ▸ hg)
+          simp only [hne, ↓reduceIte]; exact hMono.2.1 g hg
+        · intro g j hj ho
+          by_cases hgf : g = f
+          · subst hgf; simp only [↓reduceIte] at ho
+            have hj' : j < (tables g).length := by rw [hMono.1 g]; exact hj
+            exact absurd ho (by rw [hclr' j hj']; decide)
+          · simp only [hgf, ↓reduceIte] at ho ⊢
+            exact hMono.2.2 g j hj ho
+        · intro g hg
+          have hne : g ≠ f := fun heq => hProt (heq ▸ hg)
+          have h := hRC g hg
+          unfold subtreeMaxReleases at h
+          simp only [hProt, hne, ↓reduceIte, hlt, ↓reduceDIte] at h ⊢
+          have hlen_eq : (tables f).length = (st_tables f).length := by
+            rw [hMono.1 f, hStLen f]
+          have hle : ownedCountSlice fmt.owns fmt.frame (tables f).val (tables f).length g ≤
+                     ownedCountSlice fmt.owns fmt.frame (st_tables f).val (st_tables f).length g := by
+            rw [hlen_eq]
+            apply ownedCountSlice_le_of_sub
+            · exact hlen_eq
+            · intro j hj ho
+              exact hMono.2.2 f j (by rw [← hlen_eq, hMono.1 f] at hj; exact hj) ho
+          have hrel_g := hrel g
+          omega
+    · simp only [hrc1, ↓reduceIte, WP.spec_ok]
+      refine ⟨hMono, fun g hg => ?_⟩
+      have hne : g ≠ f := fun heq => hProt (heq ▸ hg)
+      have h := hRC g hg
+      simp only [hne, ↓reduceIte] at h ⊢
+      omega
+termination_by fmt.depth - k
+
+/-- **Theorem 5 (Full Recursive Multi-Level `exit` — ALL Paging Modes)**:
+    Running full recursive `treeExit st p` across ALL levels (calling real Rust
+    `free_leaf_table_e32`/`e64` at every sole-owned leaf PT and stopping at every
+    shared table):
+    1. **Exactly refines `absExit32`** across ALL 4 GiB (`interp st' = absExit32 (interp st) p`),
+    2. **Preserves all surviving processes' refcounts ≥ 1** (zero use-after-free on any
+       table or data frame of any surviving process `q ≠ p`). -/
+theorem tree_exit_refines {fmt : PagingFormat} {V : Type}
+    (st : MachineState fmt V) (p : Nat)
+    (hWf : TreeWF st) (hdepth : 0 < fmt.depth)
+    [DecidablePred (Protected st p)]
+    (hProtectedRC : ∀ g, Protected st p g →
+      st.refCount g ≥ 1 + exitMaxReleases st p hdepth g) :
+    treeExit st p hdepth ⦃ st' =>
+      interp st' = absExit32 (interp st) p ∧
+      (∀ g, Protected st p g → st'.refCount g ≥ 1) ⦄ := by
+  unfold treeExit
+  have hLimLe : fmt.userLimit ⟨0, Nat.zero_lt_succ _⟩ ≤ (st.roots p).length := by
+    rw [hWf.rootLen p]; exact fmt.userLimit_root_le
+  have hMono0 : TablesMono st.tables st.tables (Protected st p) :=
+    ⟨hWf.tableLen, fun _ _ => rfl, fun _ _ _ _ => rfl⟩
+  have hSlots := freeSlots_spec st.tables (Protected st p) (freeSubtree 1 hdepth)
+    (subtreeMaxReleases st.tables (Protected st p) 1 hdepth)
+    (fun f t rc rem hm hr => freeSubtree_spec st.tables hWf.tableLen (Protected st p) 1 hdepth f t rc rem hm hr)
+    (st.roots p) (fmt.userLimit ⟨0, Nat.zero_lt_succ _⟩) hLimLe st.tables st.refCount (fun _ => 0)
+    hMono0 (fun g hg => by simpa [exitMaxReleases] using hProtectedRC g hg)
+  step as ⟨root', tables', rc', _, hclr_root, _, hMono', hRC'⟩
+  refine ⟨?_, fun g hg => by simpa using hRC' g hg⟩
+  funext q va
+  unfold interp absExit32 hwWalk
+  by_cases hqp : q = p
+  · subst hqp
+    simp only [↓reduceIte]
+    unfold walkFrom
+    by_cases hlim : fmt.levelIdx ⟨0, Nat.zero_lt_succ _⟩ va < fmt.userLimit ⟨0, Nat.zero_lt_succ _⟩
+    · simp only [hlim, ↓reduceIte, hclr_root _ hlim, Bool.false_eq_true, Option.map_none]
+    · simp only [hlim, ↓reduceIte, Option.map_none]
+  · simp only [hqp, ↓reduceIte]
+    congr 1
+    apply walkFrom_congr st.tables tables' va 0 (Nat.zero_le _) (st.roots q) (st.roots q)
+    · exact ⟨rfl, fun _ => rfl⟩
+    · intro t h0t ht f hrf
+      have hProtF : Protected st p f := Or.inl ⟨q, hqp, va, t, h0t, ht, hrf⟩
+      rw [hMono'.2.1 f hProtF]
+      exact ⟨rfl, fun _ => rfl⟩
+
+-- ============================================================================
 -- 10. Concrete Instantiations for ALL THREE x86 Paging Modes!
 -- ============================================================================
 
@@ -1232,6 +1642,20 @@ def legacyFormat : PagingFormat where
     clear * - hfr32; bv_decide
   cowLeaf := fun ops slot hw => cow_leaf_e32 ops slot hw
   cowLeaf_spec := fun slot phys0 hOwns hBound => cow_leaf_e32_phys_spec slot phys0 hOwns hBound
+  owns_default := by decide
+  freeLeafTable := fun ops tbl hw => free_leaf_table_e32 ops tbl hw
+  freeLeafTable_spec := fun tbl rel => by
+    have h := free_leaf_table_e32_spec relCountOps (fun r f => r f)
+      (fun r p => by simp [relCountOps]) tbl rel
+    step as ⟨tbl', rel', hlen, hclr, hrel⟩
+    refine ⟨hlen, fun k hk => (hclr k hk).1, fun f => ?_⟩
+    rw [hrel f]
+    congr 1
+    induction tbl.length with
+    | zero => rfl
+    | succ n ih =>
+      unfold ownedCountPrefix32 ownedCountSlice
+      rw [ih]; rfl
 
 /-- **Mode 2: 32-bit PAE 3-level Paging** (`Entry64`, `PDPT[0..2] → PD[0..511] → PT[0..511]`). -/
 def paeFormat : PagingFormat where
@@ -1314,6 +1738,20 @@ def paeFormat : PagingFormat where
   shareAndCopy_spec := share_and_copy_e64_format_spec
   cowLeaf := fun ops slot hw => cow_leaf_e64 ops slot hw
   cowLeaf_spec := fun slot phys0 hOwns hBound => cow_leaf_e64_phys_spec slot phys0 hOwns hBound
+  owns_default := by decide
+  freeLeafTable := fun ops tbl hw => free_leaf_table_e64 ops tbl hw
+  freeLeafTable_spec := fun tbl rel => by
+    have h := free_leaf_table_e64_spec relCountOps (fun r f => r f)
+      (fun r p => by simp [relCountOps]) tbl rel
+    step as ⟨tbl', rel', hlen, hclr, hrel⟩
+    refine ⟨hlen, fun k hk => (hclr k hk).1, fun f => ?_⟩
+    rw [hrel f]
+    congr 1
+    induction tbl.length with
+    | zero => rfl
+    | succ n ih =>
+      unfold ownedCountPrefix ownedCountSlice
+      rw [ih]; rfl
 
 /-- **Mode 3: 64-bit Compat/Long 4-level Paging**
     (`Entry64`, `PML4[0] → PDPT[0..2] → PD[0..511] → PT[0..511]`). -/
@@ -1404,5 +1842,19 @@ def compatFormat : PagingFormat where
   shareAndCopy_spec := share_and_copy_e64_format_spec
   cowLeaf := fun ops slot hw => cow_leaf_e64 ops slot hw
   cowLeaf_spec := fun slot phys0 hOwns hBound => cow_leaf_e64_phys_spec slot phys0 hOwns hBound
+  owns_default := by decide
+  freeLeafTable := fun ops tbl hw => free_leaf_table_e64 ops tbl hw
+  freeLeafTable_spec := fun tbl rel => by
+    have h := free_leaf_table_e64_spec relCountOps (fun r f => r f)
+      (fun r p => by simp [relCountOps]) tbl rel
+    step as ⟨tbl', rel', hlen, hclr, hrel⟩
+    refine ⟨hlen, fun k hk => (hclr k hk).1, fun f => ?_⟩
+    rw [hrel f]
+    congr 1
+    induction tbl.length with
+    | zero => rfl
+    | succ n ih =>
+      unfold ownedCountPrefix ownedCountSlice
+      rw [ih]; rfl
 
 end RetroosPaging.TreeRefinement
