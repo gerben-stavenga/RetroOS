@@ -1320,6 +1320,12 @@ pub(crate) fn handle_vbe(
                 let linear = (req & 0x4000) != 0;
                 regs.enabled.set(0);
                 regs.refresh_trap_mode();
+                let mut crtc = [0u8; 25];
+                crtc[7] = 0x10;
+                crtc[9] = 0x40 | if m.width <= 360 && m.height <= 240 { 1 } else { 0 };
+                crtc[0x18] = 0xFF;
+                regs.crtc.write(crtc);
+                regs.crtc_index.set(0);
                 regs.svga.mode_number.set(want);
                 regs.svga.width.set(m.width);
                 regs.svga.height.set(m.height);

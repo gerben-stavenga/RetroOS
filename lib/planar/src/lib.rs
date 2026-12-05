@@ -568,37 +568,54 @@ impl Registers {
     /// handle a mode/aperture remap or VBE compatibility write (`enabled == 0`).
     pub fn vga_out(&self, port: u16, value: u16, word: bool) -> bool {
         if self.enabled.get() == 0 {
-            if self.svga.active.get() != 0 && !word && matches!(port, 0x3C6..=0x3C9) {
-                let v = value as u8;
-                match port {
-                    0x3C6 => self.dac_mask.set(v),
-                    0x3C7 => {
-                        self.dac_read_index.set(v);
-                        self.dac_rsub.set(0);
-                        self.dac_state.set(3);
+            if self.svga.active.get() != 0 {
+                if port == 0x3D4 {
+                    let idx = value as u8;
+                    self.crtc_index.set(idx);
+                    if word && idx < 25 {
+                        self.crtc.set(usize::from(idx), (value >> 8) as u8);
                     }
-                    0x3C8 => {
-                        self.dac_index.set(v);
-                        self.dac_wsub.set(0);
-                        self.dac_state.set(0);
-                    }
-                    0x3C9 => {
-                        let idx = self.dac_index.get();
-                        let sub = self.dac_wsub.get();
-                        let c6 = v & 0x3F;
-                        self.dac.set(usize::from(idx) * 3 + usize::from(sub), c6);
-                        self.svga.palette.set(usize::from(idx) * 3 + usize::from(sub), (c6 << 2) | (c6 >> 4));
-                        let next_sub = sub + 1;
-                        if next_sub == 3 {
-                            self.dac_wsub.set(0);
-                            self.dac_index.set(idx.wrapping_add(1));
-                        } else {
-                            self.dac_wsub.set(next_sub);
-                        }
-                    }
-                    _ => {}
+                    return true;
                 }
-                return true;
+                if port == 0x3D5 && !word {
+                    let idx = self.crtc_index.get();
+                    if idx < 25 {
+                        self.crtc.set(usize::from(idx), value as u8);
+                    }
+                    return true;
+                }
+                if !word && matches!(port, 0x3C6..=0x3C9) {
+                    let v = value as u8;
+                    match port {
+                        0x3C6 => self.dac_mask.set(v),
+                        0x3C7 => {
+                            self.dac_read_index.set(v);
+                            self.dac_rsub.set(0);
+                            self.dac_state.set(3);
+                        }
+                        0x3C8 => {
+                            self.dac_index.set(v);
+                            self.dac_wsub.set(0);
+                            self.dac_state.set(0);
+                        }
+                        0x3C9 => {
+                            let idx = self.dac_index.get();
+                            let sub = self.dac_wsub.get();
+                            let c6 = v & 0x3F;
+                            self.dac.set(usize::from(idx) * 3 + usize::from(sub), c6);
+                            self.svga.palette.set(usize::from(idx) * 3 + usize::from(sub), (c6 << 2) | (c6 >> 4));
+                            let next_sub = sub + 1;
+                            if next_sub == 3 {
+                                self.dac_wsub.set(0);
+                                self.dac_index.set(idx.wrapping_add(1));
+                            } else {
+                                self.dac_wsub.set(next_sub);
+                            }
+                        }
+                        _ => {}
+                    }
+                    return true;
+                }
             }
             return false;
         }
@@ -725,6 +742,11 @@ impl Registers {
         if self.enabled.get() == 0 {
             if self.svga.active.get() != 0 {
                 return match port {
+                    0x3D4 => Some(self.crtc_index.get()),
+                    0x3D5 => {
+                        let idx = self.crtc_index.get();
+                        Some(if idx < 25 { self.crtc.get(usize::from(idx)) } else { 0xFF })
+                    }
                     0x3C6 => Some(self.dac_mask.get()),
                     0x3C7 => Some(self.dac_state.get()),
                     0x3C8 => Some(self.dac_index.get()),

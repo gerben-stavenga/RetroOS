@@ -146,7 +146,7 @@ impl Scanout {
                     let line = usize::from(event.line);
                     let repeat = (usize::from(timing.vertical_display) / h).max(1);
                     let split = match &self.device {
-                        Device::Legacy(v) if v.svga.active.get() != 0 => usize::MAX,
+                        Device::Legacy(v) if v.svga.active.get() != 0 => v.line_compare(h),
                         Device::Legacy(v) => (usize::from(v.crtc.get(0x18))
                             | (usize::from(v.crtc.get(7) & 0x10) << 4)
                             | (usize::from(v.crtc.get(9) & 0x40) << 3)) + 1,
@@ -198,7 +198,7 @@ pub fn legacy_frame<'a>(
             text_cursor: None, cga_palette: [0; 4],
             start_offset: state.svga.display_byte_offset(),
             pixel_pan: 0, split_pixel_pan: 0,
-            line_compare: usize::MAX, blank_start: usize::MAX,
+            line_compare: state.line_compare(usize::from(state.svga.height.get())), blank_start: usize::MAX,
         };
     }
     let (_, h) = dimensions(mode);
