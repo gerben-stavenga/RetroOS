@@ -18,6 +18,7 @@ Results (0 `sorry`, explicitly proved non-vacuous by `kvmInv_inhabited`):
 -/
 
 namespace RetroosPaging.KvmRefinement
+noncomputable section
 
 open ArchAbi.Spec ArchAbi.Machine ArchAbi.Invariant ArchAbi.Refinement
 open RetroosPaging.MetalMachine
@@ -58,14 +59,14 @@ def initKvmState {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
 def kvmStep {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (k : KvmMachineState SpaceId Regs Fx Data)
     (op : ArchOp SpaceId Regs Fx Data) :
-    Option (KvmMachineState SpaceId Regs Fx Data × OpOutcome SpaceId) :=
+    Except StepError (KvmMachineState SpaceId Regs Fx Data × OpOutcome SpaceId) :=
   if k.exchange.pendingPages != 0 || k.exchange.inFlight then
-    none
+    .error .outOfMemory
   else
-    match metalStep k.supervisor op with
-    | none => none
-    | some (sup', out) =>
-      some ({
+    match metalCheckedStep k.supervisor op with
+    | .error e => .error e
+    | .ok (sup', out) =>
+      .ok ({
         supervisor := sup'
         exchange   := { pendingPages := 0, inFlight := false, lastOutcome := some out }
         hostRegs   := sup'.regs
@@ -98,12 +99,17 @@ def kvmBridgeRefinement {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
   initHi := initKvmState initActive zeroData initRegs initFx initLedger initPool
   init_proj := ⟨rfl, rfl, rfl, rfl, rfl⟩
   stepHi := kvmStep
-  step_bridge := by
-    intro k op sup' out ⟨hp0, hif, _, _⟩ _ _ _ hmetal
+  step_bridge_ok := by
+    intro k op sup' out ⟨hp0, hif, _, _⟩ _ hmetal
     simp only [metalMachineRefinement, kvmProj] at hmetal
     simp only [kvmStep, kvmProj, hp0, hif, bne_self_eq_false, Bool.or_self, Bool.false_eq_true, ↓reduceIte]
     rw [hmetal]
     exact ⟨_, rfl, ⟨rfl, rfl, rfl, rfl⟩, rfl⟩
+  step_bridge_oom := by
+    intro k op ⟨hp0, hif, _, _⟩ _ hmetal
+    simp only [metalMachineRefinement, kvmProj] at hmetal
+    simp only [kvmStep, hp0, hif, bne_self_eq_false, Bool.or_self, Bool.false_eq_true, ↓reduceIte]
+    rw [hmetal]
 
 def kvmMachineRefinement {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (initActive : SpaceId) (zeroData : Data) (initRegs : Regs) (initFx : Fx)
@@ -129,8 +135,8 @@ theorem metal_kvm_equivalence {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId
     let R_metal := metalMachineRefinement initActive zeroData initRegs initFx initLedger initPool hnodup hpool
     let R_kvm   := kvmMachineRefinement   initActive zeroData initRegs initFx initLedger initPool hnodup hpool
     ∃ c_metal' c_kvm' outs,
-      runConcreteOps R_metal.stepConcrete R_metal.initState ops = some (c_metal', outs) ∧
-      runConcreteOps R_kvm.stepConcrete   R_kvm.initState   ops = some (c_kvm', outs) ∧
+      runConcreteOps R_metal.stepConcrete R_metal.initState ops = .ok (c_metal', outs) ∧
+      runConcreteOps R_kvm.stepConcrete   R_kvm.initState   ops = .ok (c_kvm', outs) ∧
       R_metal.α c_metal' = R_kvm.α c_kvm' :=
   backend_equivalence
     (metalMachineRefinement initActive zeroData initRegs initFx initLedger initPool hnodup hpool)
@@ -141,4 +147,5 @@ theorem metal_kvm_equivalence {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId
     (metalMachineRefinement initActive zeroData initRegs initFx initLedger initPool hnodup hpool).init_ok.2
     henM henK rfl
 
+end
 end RetroosPaging.KvmRefinement

@@ -119,44 +119,60 @@ structure StutterRefinement (C SpaceId Data : Type) where
 
 open ArchAbi.Machine ArchAbi.Invariant ArchAbi.Theorems
 
-/-- Run an arbitrary interleaved sequence of `ArchOp`s on a concrete backend,
-    threading `Option` (where `none` denotes an invariant or isolation breach)
-    and collecting the observable `OpOutcome` list. -/
+/-- Explicit concrete step failure (resource exhaustion). -/
+inductive StepError where
+  | outOfMemory
+  deriving DecidableEq, Repr
+
+/-- Execute a list of concrete fallible transitions, stopping cleanly on
+    `.error .outOfMemory` (leaving the last valid state intact). -/
 def runConcreteOps {C SpaceId Regs Fx Data : Type}
-    (stepC : C → ArchOp SpaceId Regs Fx Data → Option (C × OpOutcome SpaceId)) :
-    C → List (ArchOp SpaceId Regs Fx Data) → Option (C × List (OpOutcome SpaceId))
-  | c, [] => some (c, [])
-  | c, op :: rest =>
+    (stepC : C → ArchOp SpaceId Regs Fx Data → Except StepError (C × OpOutcome SpaceId))
+    (c : C) : List (ArchOp SpaceId Regs Fx Data) →
+    Except StepError (C × List (OpOutcome SpaceId))
+  | [] => .ok (c, [])
+  | op :: rest =>
     match stepC c op with
-    | none => none
-    | some (c1, out) =>
+    | .error e => .error e
+    | .ok (c1, out) =>
       match runConcreteOps stepC c1 rest with
-      | none => none
-      | some (cFinal, outs) => some (cFinal, out :: outs)
+      | .error e => .error e
+      | .ok (cFinal, outs) => .ok (cFinal, out :: outs)
 
 /-- **Complete Backend Conformance Obligation (`MachineRefinement`)**:
     A backend (`arch-metal`, `arch-interp`) proves full conformance to `ArchAbi`
     by exhibiting:
       1. **One** abstraction function `α : C → MachineState SpaceId Regs Fx Data`,
       2. **One** global concrete invariant `Inv : C → Prop` established by `initState`,
-      3. An explicit resource precondition `canRun c op` (e.g. finite physical RAM
-         capacity sufficient for `op`'s private allocations — always `True` for
-         non-allocating ops),
-      4. Per-operation forward simulation for every enabled `(c, op)` (commuting
-         both state under `α` and observable `OpOutcome`). -/
+      3. An authoritative **fallible** transition `stepConcrete` returning
+         `Except StepError (C × OpOutcome SpaceId)`,
+      4. **Unconditional safety** (`step_safe`): holds regardless of resources,
+      5. **Successful completion + forward simulation** (`step_refines`): when
+         `canRun c op` holds, `stepConcrete` returns `.ok (c', out)` commuting
+         with `ArchAbi.Machine.step`,
+      6. **Explicit OOM failure** (`step_oom`): when `¬ canRun c op`, `stepConcrete`
+         returns `.error .outOfMemory`. -/
 structure MachineRefinement (C SpaceId Regs Fx Data : Type) [DecidableEq SpaceId] where
   α            : C → MachineState SpaceId Regs Fx Data
   Inv          : C → Prop
   initState    : C
   init_ok      : Inv initState ∧ ValidState (α initState)
   canRun       : C → ArchOp SpaceId Regs Fx Data → Prop
-  stepConcrete : C → ArchOp SpaceId Regs Fx Data → Option (C × OpOutcome SpaceId)
+  stepConcrete : C → ArchOp SpaceId Regs Fx Data → Except StepError (C × OpOutcome SpaceId)
+  step_safe    :
+    ∀ c op, Inv c →
+      match stepConcrete c op with
+      | .ok (c', _)         => Inv c'
+      | .error .outOfMemory => True
   step_refines :
     ∀ c op, Inv c → ValidState (α c) → canRun c op →
-      ∃ c' out, stepConcrete c op = some (c', out) ∧
+      ∃ c' out, stepConcrete c op = .ok (c', out) ∧
         Inv c' ∧
         α c' = (ArchAbi.Machine.step (α c) op).1 ∧
         out = (ArchAbi.Machine.step (α c) op).2
+  step_oom     :
+    ∀ c op, Inv c → ¬ canRun c op →
+      stepConcrete c op = .error .outOfMemory
 
 /-- Whether every step of a finite operation trace satisfies `R.canRun`. -/
 def TraceEnabled {C SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
@@ -164,7 +180,34 @@ def TraceEnabled {C SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     C → List (ArchOp SpaceId Regs Fx Data) → Prop
   | _, [] => True
   | c, op :: rest =>
-    R.canRun c op ∧ ∀ c' out, R.stepConcrete c op = some (c', out) → TraceEnabled R c' rest
+    R.canRun c op ∧ ∀ c' out, R.stepConcrete c op = .ok (c', out) → TraceEnabled R c' rest
+
+/-- **Unconditional Arbitrary-Trace Safety Theorem (ZERO `TraceEnabled` assumption!)**:
+    For **any** interleaved trace `ops` (even one that exhausts memory mid-way),
+    `runConcreteOps R.stepConcrete c ops` NEVER violates `R.Inv`:
+      - If it completes (`.ok (c', _)`), `R.Inv c'` holds.
+      - If it fails (`.error .outOfMemory`), it fails cleanly without corrupting state. -/
+theorem machine_trace_safe_unconditional {C SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (R : MachineRefinement C SpaceId Regs Fx Data)
+    (c : C) (ops : List (ArchOp SpaceId Regs Fx Data))
+    (hinv : R.Inv c) :
+    match runConcreteOps R.stepConcrete c ops with
+    | .ok (c', _)         => R.Inv c'
+    | .error .outOfMemory => True := by
+  induction ops generalizing c with
+  | nil => exact hinv
+  | cons op rest ih =>
+    simp only [runConcreteOps]
+    have hs := R.step_safe c op hinv
+    cases hst : R.stepConcrete c op with
+    | error e => cases e; trivial
+    | ok res =>
+      rcases res with ⟨c1, out1⟩
+      rw [hst] at hs
+      have hrec := ih c1 hs
+      cases hrun : runConcreteOps R.stepConcrete c1 rest with
+      | error e => cases e; simp [hrun]
+      | ok res' => rcases res' with ⟨c', outs'⟩; simp [hrun]; rw [hrun] at hrec; exact hrec
 
 /-- **Internal Stuttering Obligation (`MachineStutterRefinement`)**:
     Internal backend representation transitions (COW split, lazy `#PF` allocation,
@@ -179,7 +222,7 @@ structure MachineStutterRefinement (C SpaceId Regs Fx Data : Type) where
 /-- **Global Inductive Refinement Theorem**:
     For any backend satisfying `MachineRefinement` and any enabled interleaved
     sequence `ops : List (ArchOp ...)`:
-      1. `runConcreteOps` never breaches isolation (`= some (c', outs)`),
+      1. `runConcreteOps` succeeds (`.ok (c', outs)`),
       2. `Inv c'` and `ValidState (α c')` hold at the end,
       3. `α c' = (runAbstract (α c) ops).1`,
       4. `outs = (runAbstract (α c) ops).2`. -/
@@ -187,7 +230,7 @@ theorem machine_refines_trace {C SpaceId Regs Fx Data : Type} [DecidableEq Space
     (R : MachineRefinement C SpaceId Regs Fx Data)
     (c : C) (ops : List (ArchOp SpaceId Regs Fx Data))
     (hinv : R.Inv c) (hv : ValidState (R.α c)) (hen : TraceEnabled R c ops) :
-    ∃ c' outs, runConcreteOps R.stepConcrete c ops = some (c', outs) ∧
+    ∃ c' outs, runConcreteOps R.stepConcrete c ops = .ok (c', outs) ∧
       R.Inv c' ∧
       ValidState (R.α c') ∧
       R.α c' = (runAbstract (R.α c) ops).1 ∧
@@ -215,7 +258,7 @@ theorem machine_refines_from_init {C SpaceId Regs Fx Data : Type} [DecidableEq S
     (R : MachineRefinement C SpaceId Regs Fx Data)
     (ops : List (ArchOp SpaceId Regs Fx Data))
     (hen : TraceEnabled R R.initState ops) :
-    ∃ c' outs, runConcreteOps R.stepConcrete R.initState ops = some (c', outs) ∧
+    ∃ c' outs, runConcreteOps R.stepConcrete R.initState ops = .ok (c', outs) ∧
       R.Inv c' ∧
       ValidState (R.α c') ∧
       R.α c' = (runAbstract (R.α R.initState) ops).1 ∧
@@ -232,7 +275,7 @@ theorem machine_refines_kernel_isolation {C SpaceId Regs Fx Data : Type} [Decida
     (hinv : R.Inv c) (hv : ValidState (R.α c)) (hen : TraceEnabled R c ops)
     (f : BitVec 64) (hf : (R.α c).ledger f = .kernelOwned)
     (hnotDonated : ∀ d r, .supplyPages d r ∈ ops → f ∉ d) :
-    ∃ c' outs, runConcreteOps R.stepConcrete c ops = some (c', outs) ∧
+    ∃ c' outs, runConcreteOps R.stepConcrete c ops = .ok (c', outs) ∧
       (R.α c').sharedRam f = (R.α c).sharedRam f ∧
       (R.α c').ledger f = .kernelOwned := by
   rcases machine_refines_trace R c ops hinv hv hen with ⟨c', outs, hrun, _, _, hα', _⟩
@@ -242,25 +285,29 @@ theorem machine_refines_kernel_isolation {C SpaceId Regs Fx Data : Type} [Decida
 /-- **Vertical Bridge Refinement (`BridgeRefinement`)**:
     A layered backend `C_hi` (such as KVM hosting `arch-metal` inside a VM) can
     refine an already-verified lower concrete machine `C_lo` via a bridge map
-    `proj : C_hi → C_lo`, without re-proving `C_lo`'s internal invariants or
-    paging/COW semantics. -/
+    `proj : C_hi → C_lo`, propagating both normal transitions and explicit OOM
+    failures without re-proving `C_lo`'s internal invariants or paging/COW semantics. -/
 structure BridgeRefinement (C_hi C_lo SpaceId Regs Fx Data : Type) [DecidableEq SpaceId]
     (R_lo : MachineRefinement C_lo SpaceId Regs Fx Data) where
-  proj         : C_hi → C_lo
-  BridgeInv    : C_hi → Prop
-  initHi       : C_hi
-  init_proj    : proj initHi = R_lo.initState ∧ BridgeInv initHi
-  stepHi       : C_hi → ArchOp SpaceId Regs Fx Data → Option (C_hi × OpOutcome SpaceId)
-  step_bridge  :
+  proj           : C_hi → C_lo
+  BridgeInv      : C_hi → Prop
+  initHi         : C_hi
+  init_proj      : proj initHi = R_lo.initState ∧ BridgeInv initHi
+  stepHi         : C_hi → ArchOp SpaceId Regs Fx Data → Except StepError (C_hi × OpOutcome SpaceId)
+  step_bridge_ok :
     ∀ h op c_lo' out,
-      BridgeInv h → R_lo.Inv (proj h) → ValidState (R_lo.α (proj h)) →
-      R_lo.canRun (proj h) op →
-      R_lo.stepConcrete (proj h) op = some (c_lo', out) →
-      ∃ h', stepHi h op = some (h', out) ∧ BridgeInv h' ∧ proj h' = c_lo'
+      BridgeInv h → R_lo.Inv (proj h) →
+      R_lo.stepConcrete (proj h) op = .ok (c_lo', out) →
+      ∃ h', stepHi h op = .ok (h', out) ∧ BridgeInv h' ∧ proj h' = c_lo'
+  step_bridge_oom :
+    ∀ h op,
+      BridgeInv h → R_lo.Inv (proj h) →
+      R_lo.stepConcrete (proj h) op = .error .outOfMemory →
+      stepHi h op = .error .outOfMemory
 
 /-- **Vertical Composition (`MachineRefinement.compose`)**:
     Composing `B : BridgeRefinement C_hi C_lo ... R_lo` on top of `R_lo`
-    automatically produces a full `MachineRefinement C_hi ...` with abstraction
+    automatically produces a full fallible `MachineRefinement C_hi ...` with abstraction
     function `R_lo.α ∘ B.proj` and invariant `B.BridgeInv h ∧ R_lo.Inv (B.proj h)`. -/
 def MachineRefinement.compose {C_hi C_lo SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (R_lo : MachineRefinement C_lo SpaceId Regs Fx Data)
@@ -276,13 +323,30 @@ def MachineRefinement.compose {C_hi C_lo SpaceId Regs Fx Data : Type} [Decidable
     · rw [hproj]; exact R_lo.init_ok.2
   canRun h op := R_lo.canRun (B.proj h) op
   stepConcrete := B.stepHi
+  step_safe := by
+    intro h op ⟨hbinv, hloinv⟩
+    have hlos := R_lo.step_safe (B.proj h) op hloinv
+    cases hst : R_lo.stepConcrete (B.proj h) op with
+    | error e =>
+      cases e
+      rw [B.step_bridge_oom h op hbinv hloinv hst]
+      trivial
+    | ok res =>
+      rcases res with ⟨c_lo', out⟩
+      rw [hst] at hlos
+      rcases B.step_bridge_ok h op c_lo' out hbinv hloinv hst with ⟨h', hhi, hbinv', hproj'⟩
+      rw [hhi]
+      exact ⟨hbinv', hproj'.symm ▸ hlos⟩
   step_refines := by
     intro h op ⟨hbinv, hloinv⟩ hwf hcan
     rcases R_lo.step_refines (B.proj h) op hloinv hwf hcan with ⟨c_lo', out, hstepLo, hloinv', hα', hout'⟩
-    rcases B.step_bridge h op c_lo' out hbinv hloinv hwf hcan hstepLo with ⟨h', hstepHi, hbinv', hproj'⟩
+    rcases B.step_bridge_ok h op c_lo' out hbinv hloinv hstepLo with ⟨h', hstepHi, hbinv', hproj'⟩
     refine ⟨h', out, hstepHi, ⟨hbinv', ?_⟩, ?_, hout'⟩
     · rw [hproj']; exact hloinv'
     · rw [hproj']; exact hα'
+  step_oom := by
+    intro h op ⟨hbinv, hloinv⟩ hnot
+    exact B.step_bridge_oom h op hbinv hloinv (R_lo.step_oom (B.proj h) op hloinv hnot)
 
 /-- **Backend Equivalence Theorem**:
     Any two backends `R₁` (`arch-metal`) and `R₂` (`arch-interp`) that satisfy
@@ -298,8 +362,8 @@ theorem backend_equivalence {C₁ C₂ SpaceId Regs Fx Data : Type} [DecidableEq
     (hen₁ : TraceEnabled R₁ c₁ ops) (hen₂ : TraceEnabled R₂ c₂ ops)
     (heq : R₁.α c₁ = R₂.α c₂) :
     ∃ c₁' c₂' outs,
-      runConcreteOps R₁.stepConcrete c₁ ops = some (c₁', outs) ∧
-      runConcreteOps R₂.stepConcrete c₂ ops = some (c₂', outs) ∧
+      runConcreteOps R₁.stepConcrete c₁ ops = .ok (c₁', outs) ∧
+      runConcreteOps R₂.stepConcrete c₂ ops = .ok (c₂', outs) ∧
       R₁.α c₁' = R₂.α c₂' := by
   have hv₂ : ValidState (R₂.α c₂) := heq ▸ hv₁
   rcases machine_refines_trace R₁ c₁ ops hinv₁ hv₁ hen₁ with ⟨c₁', outs₁, hrun₁, _, _, hα₁, houts₁⟩

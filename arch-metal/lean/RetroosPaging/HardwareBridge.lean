@@ -853,4 +853,551 @@ theorem rust_high_expand_reserved_stutters_archAbi {Regs Fx Data : Type}
   rw [congrFun (congrFun hexp.1 sid) va]
   exact hcoup sid va hlo hhi halign
 
+-- ============================================================================
+-- 4. Hardware `#PF` → Internal COW Split → Resumed Guest Write Refinement
+-- ============================================================================
+
+/-- **Generalized Hardware-to-Metal Coupling Allowing Writable COW & Reserved Pages**:
+    Unlike `CpuMetalCoupling`, `CpuMetalCowCoupling` **allows** writable `.cowShared`
+    and `.reserved` entries in `m.pt` (mapped read-only or non-present in hardware so
+    that Ring-3 writes trap `#PF` to Ring 0 for kernel COW-split / demand-zero handling). -/
+structure CpuMetalCowCoupling {SpaceId Regs Fx : Type}
+    (vectorBase : BitVec 32) (kernelCs userIntSel : BitVec 16)
+    (cpu : CpuState) (m : MetalMachineState SpaceId Regs Fx Nat) : Prop where
+  ram_eq : cpu.ram = m.ram
+  metal_inv : MetalInv m
+  ring3_inv : RetroosRing3Inv cpu (fun f => m.ledger f = .kernelOwned)
+                vectorBase kernelCs userIntSel
+  idt_gp_safe : ∀ g, cpu.idt[13]? = some g → gateSelector g ≠ userIntSel
+  idt_pf_safe : ∀ g, cpu.idt[14]? = some g → gateSelector g ≠ userIntSel
+  hwWalk_coherent :
+    ∀ va,
+      match IntelCpu.hwWalk cpu.pagingMode cpu.phys cpu.cr3 cpu.paePdpt va
+              { user := true, write := true, exec := false, nx := cpu.nxe } with
+      | some pframe =>
+        (∃ nx, m.pt m.active (pageBase va) = .ownedExclusive .writable nx pframe) ∨
+        (∃ nx, m.pt m.active (pageBase va) = .borrowed .writable nx pframe)
+      | none =>
+        (∀ nx f, m.pt m.active (pageBase va) ≠ .ownedExclusive .writable nx f) ∧
+        (∀ nx f, m.pt m.active (pageBase va) ≠ .borrowed .writable nx f)
+
+/-- **4-Stage Hardware `#PF` → Kernel COW Split → Hardware PTE Update → Resumed Ring-3 Write**:
+    Given ANY coupled state `(cpu, m)` where `(m.active, pageBase va)` is a writable
+    `.cowShared` page and at least 1 frame is available in `m.privPool`:
+      1. **Hardware `#PF`**: `IntelCpu.step cpu (.memWrite va val)` traps to Ring 0
+         with vector 14 (`#PF`) — never `.escaped`, never `.ring3`.
+      2. **Internal COW Split**: `metalTryCowSplit m.active (pageBase va) m = some m_res`
+         promotes `(m.active, pageBase va)` to `.ownedExclusive .writable nx nf` while
+         leaving `metalAlpha m_res = metalAlpha m` (abstractly invisible!).
+      3. **Hardware PTE Install**: Installing `phys_res` (which maps `pageBase va` to `nf`
+         and leaves all other page walks unchanged) restores `CpuMetalCowCoupling` for
+         `(cpu_res, m_res)`.
+      4. **Resumed Guest Write**: `IntelCpu.step cpu_res (.memWrite va val)` succeeds in
+         Ring 3 (`.ring3 cpu'`), preserves `CpuMetalCowCoupling` against `m'`, preserves
+         all `kernelOwned` RAM, and commutes with `ArchAbi.Machine.applyGuestOp`:
+           `metalAlpha m' = applyGuestOp (metalAlpha m) (.write (pageBase va) val)`. -/
+theorem intelCpu_cow_pf_resume_refines {SpaceId Regs Fx : Type} [DecidableEq SpaceId]
+    {vectorBase : BitVec 32} {kernelCs userIntSel : BitVec 16}
+    {cpu : CpuState} {m : MetalMachineState SpaceId Regs Fx Nat}
+    (hc : CpuMetalCowCoupling vectorBase kernelCs userIntSel cpu m)
+    {va : BitVec 64} {nx : Bool} {oldFrame : BitVec 64} (val : Nat)
+    (hcow : m.pt m.active (pageBase va) = .cowShared .writable nx oldFrame)
+    (havail : 1 ≤ m.privPool.length)
+    (mkPhysRes : BitVec 64 → PhysMem)
+    (hphysRes : ∀ nf, (nf ∈ m.privPool ∨ nf = oldFrame) → ∀ va',
+      IntelCpu.hwWalk cpu.pagingMode (mkPhysRes nf) cpu.cr3 cpu.paePdpt va'
+        { user := true, write := true, exec := false, nx := cpu.nxe } =
+      if pageBase va' = pageBase va then some nf
+      else IntelCpu.hwWalk cpu.pagingMode cpu.phys cpu.cr3 cpu.paePdpt va'
+        { user := true, write := true, exec := false, nx := cpu.nxe }) :
+    -- Stage 1: Hardware `#PF` trap to Ring 0 (vector 14)
+    (∃ targetSel targetOff, IntelCpu.step cpu (.memWrite va val) = .trapRing0 14 targetSel targetOff) ∧
+    -- Stages 2–4: COW split → PTE update → resumed Ring-3 write refines `applyGuestOp`
+    (∃ m_res nf cpu',
+      metalTryCowSplit m.active (pageBase va) m = some m_res ∧
+      MetalInv m_res ∧
+      metalAlpha m_res = metalAlpha m ∧
+      m_res.pt m_res.active (pageBase va) = .ownedExclusive .writable nx nf ∧
+      let cpu_res : CpuState := { cpu with phys := mkPhysRes nf, ram := m_res.ram }
+      let m' := metalApplyGuestOp m_res (.write (pageBase va) val)
+      CpuMetalCowCoupling vectorBase kernelCs userIntSel cpu_res m_res ∧
+      IntelCpu.step cpu_res (.memWrite va val) = .ring3 cpu' ∧
+      CpuMetalCowCoupling vectorBase kernelCs userIntSel cpu' m' ∧
+      metalAlpha m' = applyGuestOp (metalAlpha m) (.write (pageBase va) val) ∧
+      (∀ f, m.ledger f = .kernelOwned → cpu'.ram f = cpu.ram f)) := by
+  have hcpl : (cpu.cpl == 3) = true := by simp [hc.ring3_inv.cpl_eq_3]
+  -- Stage 1: hardware write walk returns `none` → `#PF` trap to Ring 0
+  have hwalk_none : IntelCpu.hwWalk cpu.pagingMode cpu.phys cpu.cr3 cpu.paePdpt va
+      { user := true, write := true, exec := false, nx := cpu.nxe } = none := by
+    have hcoh := hc.hwWalk_coherent va
+    cases hw : IntelCpu.hwWalk cpu.pagingMode cpu.phys cpu.cr3 cpu.paePdpt va
+        { user := true, write := true, exec := false, nx := cpu.nxe } with
+    | none => rfl
+    | some pframe =>
+      rw [hw] at hcoh
+      rcases hcoh with ⟨_, hp⟩ | ⟨_, hp⟩ <;> (rw [hcow] at hp; cases hp)
+  have hstage1 : ∃ targetSel targetOff,
+      IntelCpu.step cpu (.memWrite va val) = .trapRing0 14 targetSel targetOff := by
+    have hstep := ring3_cannot_escalate cpu (fun f => m.ledger f = .kernelOwned)
+      vectorBase kernelCs userIntSel hc.ring3_inv hc.idt_gp_safe hc.idt_pf_safe (.memWrite va val)
+    simp only [IntelCpu.step, hcpl, hwalk_none] at hstep ⊢
+    cases hd : deliverException cpu 14 with
+    | escaped _ => rw [hd] at hstep; exact False.elim hstep
+    | trapRing0 vec sel off =>
+      have hvec : vec = 14 := by
+        simp only [deliverException] at hd
+        split at hd
+        · cases hd
+        · split at hd
+          · injection hd with hv _ _; exact hv.symm
+          · cases hd
+      subst hvec
+      exact ⟨sel, off, rfl⟩
+    | ring3 _ =>
+      simp only [deliverException] at hd
+      split at hd
+      · cases hd
+      · split at hd <;> cases hd
+  -- Stage 2: COW split succeeds with progress and stutters under `metalAlpha`
+  rcases metalTryCowSplit_progress hc.metal_inv hcow havail with
+    ⟨m_res, nf, htry, hinv_res, hα_res, hpt_res, _, _, _⟩
+  have hm_res_eq : m_res = allocPrivateAt m m.active (pageBase va) .writable nx (m.ram oldFrame) := by
+    cases hpool : m.privPool with
+    | nil => rw [hpool] at havail; simp at havail
+    | cons _ _ =>
+      simp only [metalTryCowSplit, hcow, hpool] at htry
+      injection htry with h; exact h.symm
+  have hact_res : m_res.active = m.active := by
+    rw [hm_res_eq]; exact allocPrivateAt_active m m.active (pageBase va) .writable nx (m.ram oldFrame)
+  have hled_res : m_res.ledger = m.ledger := by
+    rw [hm_res_eq]; exact allocPrivateAt_ledger m m.active (pageBase va) .writable nx (m.ram oldFrame)
+  have hpt_res_other : ∀ va', pageBase va' ≠ pageBase va →
+      m_res.pt m_res.active (pageBase va') = m.pt m.active (pageBase va') := by
+    intro va' hne
+    rw [hact_res, hm_res_eq]
+    unfold allocPrivateAt; dsimp only
+    cases (releasePrivateAt m m.active (pageBase va)).privPool with
+    | nil =>
+      unfold releasePrivateAt; rw [hcow]; dsimp only
+      split <;> simp [hne]
+    | cons _ _ =>
+      dsimp only
+      simp only [hne, and_false, ↓reduceIte]
+      unfold releasePrivateAt; rw [hcow]; dsimp only
+      split <;> simp [hne]
+  have hpt_res_act : m_res.pt m_res.active (pageBase va) = .ownedExclusive .writable nx nf := by
+    rw [hact_res]; exact hpt_res
+  have hnf_unalloc : m.ledger nf = .unallocated := by
+    have := (hinv_res.exclusive_unique m_res.active (pageBase va) .writable nx nf hpt_res_act).1
+    rwa [hled_res] at this
+  have hnf_src : nf ∈ m.privPool ∨ nf = oldFrame := by
+    rw [hm_res_eq] at hpt_res
+    unfold allocPrivateAt at hpt_res; dsimp only at hpt_res
+    unfold releasePrivateAt at hpt_res; rw [hcow] at hpt_res; dsimp only at hpt_res
+    by_cases hlast : ∀ s a, (s = m.active ∧ a = pageBase va) ∨ ¬ pteUsesFrame oldFrame (m.pt s a)
+    · simp [hlast] at hpt_res
+      exact Or.inr hpt_res.symm
+    · cases hpool : m.privPool with
+      | nil => rw [hpool] at havail; simp at havail
+      | cons nf0 rest =>
+        simp [hlast, hpool] at hpt_res
+        exact Or.inl (by rw [← hpt_res]; simp)
+  have hphys_nf := hphysRes nf hnf_src
+  -- Stage 3: Coupling holds for `(cpu_res, m_res)`
+  let cpu_res : CpuState := { cpu with phys := mkPhysRes nf, ram := m_res.ram }
+  have hring_res : RetroosRing3Inv cpu_res (fun f => m_res.ledger f = .kernelOwned)
+      vectorBase kernelCs userIntSel := {
+    cpl_eq_3 := hc.ring3_inv.cpl_eq_3
+    iopl_lt_3 := hc.ring3_inv.iopl_lt_3
+    if_enabled := hc.ring3_inv.if_enabled
+    gdt_safe := hc.ring3_inv.gdt_safe
+    ldt_safe := hc.ring3_inv.ldt_safe
+    kernel_cs_sel := hc.ring3_inv.kernel_cs_sel
+    user_int_sel_ring3 := hc.ring3_inv.user_int_sel_ring3
+    idt_len := hc.ring3_inv.idt_len
+    idt_safe := hc.ring3_inv.idt_safe
+    kernel_mem_protected := by
+      intro va' pframe hw
+      rw [hphys_nf va'] at hw
+      by_cases hpb : pageBase va' = pageBase va
+      · simp only [hpb, ↓reduceIte] at hw
+        injection hw with hf; subst hf
+        rw [hled_res, hnf_unalloc]; intro h; cases h
+      · simp only [hpb, ↓reduceIte] at hw
+        rw [hled_res]
+        exact hc.ring3_inv.kernel_mem_protected va' pframe hw
+  }
+  have hc_res : CpuMetalCowCoupling vectorBase kernelCs userIntSel cpu_res m_res := {
+    ram_eq := rfl
+    metal_inv := hinv_res
+    ring3_inv := hring_res
+    idt_gp_safe := hc.idt_gp_safe
+    idt_pf_safe := hc.idt_pf_safe
+    hwWalk_coherent := by
+      intro va'
+      simp only [cpu_res]
+      rw [hphys_nf va']
+      by_cases hpb : pageBase va' = pageBase va
+      · simp only [hpb, ↓reduceIte]
+        exact Or.inl ⟨nx, hpt_res_act⟩
+      · simp only [hpb, ↓reduceIte]
+        rw [hpt_res_other va' hpb]
+        exact hc.hwWalk_coherent va'
+  }
+  -- Stage 4: Resumed Ring-3 write succeeds and refines `applyGuestOp`
+  have hwalk_res : IntelCpu.hwWalk cpu_res.pagingMode cpu_res.phys cpu_res.cr3 cpu_res.paePdpt va
+      { user := true, write := true, exec := false, nx := cpu_res.nxe } = some nf := by
+    simp only [cpu_res]; rw [hphys_nf va]; simp
+  let cpu' : CpuState := { cpu_res with ram := fun f => if f == nf then val else cpu_res.ram f }
+  have hstep_res : IntelCpu.step cpu_res (.memWrite va val) = .ring3 cpu' := by
+    have hcpl_res : (cpu_res.cpl == 3) = true := hcpl
+    simp only [IntelCpu.step, hcpl_res, hwalk_res]; rfl
+  let m' := metalApplyGuestOp m_res (.write (pageBase va) val)
+  have hmref := metalApplyGuestOp_refines hinv_res (.write (pageBase va) val) (by
+    intro _ _ heq hrc
+    injection heq with hva _
+    subst hva
+    rcases hrc with ⟨_, hp⟩ | ⟨_, _, hp⟩ <;> (rw [hpt_res_act] at hp; cases hp))
+  have hram_m' : m'.ram = cpu'.ram := by
+    funext f
+    simp only [m', metalApplyGuestOp, hpt_res_act, cpu', cpu_res]
+    by_cases hfeq : f = nf <;> simp [hfeq]
+  have hpt_m' : m'.pt = m_res.pt := by simp [m', metalApplyGuestOp, hpt_res_act]
+  have hact_m' : m'.active = m_res.active := by simp [m', metalApplyGuestOp, hpt_res_act]
+  have hled_m' : m'.ledger = m_res.ledger := by simp [m', metalApplyGuestOp, hpt_res_act]
+  have hc' : CpuMetalCowCoupling vectorBase kernelCs userIntSel cpu' m' := {
+    ram_eq := hram_m'.symm
+    metal_inv := hmref.1
+    ring3_inv := {
+      cpl_eq_3 := hc_res.ring3_inv.cpl_eq_3
+      iopl_lt_3 := hc_res.ring3_inv.iopl_lt_3
+      if_enabled := hc_res.ring3_inv.if_enabled
+      gdt_safe := hc_res.ring3_inv.gdt_safe
+      ldt_safe := hc_res.ring3_inv.ldt_safe
+      kernel_cs_sel := hc_res.ring3_inv.kernel_cs_sel
+      user_int_sel_ring3 := hc_res.ring3_inv.user_int_sel_ring3
+      idt_len := hc_res.ring3_inv.idt_len
+      idt_safe := hc_res.ring3_inv.idt_safe
+      kernel_mem_protected := by rw [hled_m']; exact hc_res.ring3_inv.kernel_mem_protected
+    }
+    idt_gp_safe := hc.idt_gp_safe
+    idt_pf_safe := hc.idt_pf_safe
+    hwWalk_coherent := by
+      intro va'
+      simp only [cpu', hpt_m', hact_m']
+      exact hc_res.hwWalk_coherent va'
+  }
+  have hkern : ∀ f, m.ledger f = .kernelOwned → cpu'.ram f = cpu.ram f := by
+    intro f hf
+    have hne : f ≠ nf := by intro h; subst h; rw [hnf_unalloc] at hf; cases hf
+    simp only [cpu', cpu_res, hne, beq_iff_eq, ↓reduceIte]
+    rw [hc.ram_eq, hm_res_eq]
+    exact allocPrivateAt_preserves_kernel_ram hc.metal_inv m.active (pageBase va) .writable nx (m.ram oldFrame) hf
+  refine ⟨hstage1, m_res, nf, cpu', htry, hinv_res, hα_res, hpt_res_act, hc_res, hstep_res, hc', ?_, hkern⟩
+  rw [hmref.2, hα_res]
+
+/-- **Unconditional Non-Vacuity Witness for `CpuMetalCowCoupling` + End-to-End COW `#PF` Resume**:
+    Constructs a concrete 4-level x86-64 `CpuState` where `va = 0x1000#64` is mapped
+    **read-only** in hardware (`0x02005#64`: `P=1, RW=0, US=1`, PFN `0x2#64`) and
+    `.cowShared .writable false 0x2#64` in `m.pt` (with `refCount = 2`, kernel frame
+    `0x3#64`, and `privPool = [0x4#64, 0x5#64]`). Proves unconditionally (0 hypotheses,
+    0 `sorry`) that:
+      1. `CpuMetalCowCoupling` holds,
+      2. Hardware Ring-3 read at `0x1000#64` succeeds (`= some 0x2#64`),
+      3. Hardware Ring-3 write at `0x1234#64` traps `#PF` to Ring 0,
+      4. After COW split (`0x4#64`) + PTE upgrade (`0x04007#64`), the resumed hardware
+         write succeeds in Ring 3, writes `42` to `0x4#64`, leaves the shared COW frame
+         `0x2#64` and kernel frame `0x3#64` untouched, and refines `applyGuestOp`! -/
+theorem cpuMetalCowCoupling_cow_inhabited :
+    ∃ (cpu : CpuState) (m : MetalMachineState Bool Unit Unit Nat),
+      CpuMetalCowCoupling 0x100000#32 0x08#16 0x1B#16 cpu m ∧
+      IntelCpu.hwWalk cpu.pagingMode cpu.phys cpu.cr3 cpu.paePdpt 0x1000#64
+        { user := true, write := false, exec := false, nx := cpu.nxe } = some 0x2#64 ∧
+      (∃ sel off, IntelCpu.step cpu (.memWrite 0x1234#64 42) = .trapRing0 14 sel off) ∧
+      (∃ (m_res : MetalMachineState Bool Unit Unit Nat) (nf : BitVec 64) (cpu' : CpuState),
+        metalTryCowSplit m.active (pageBase 0x1234#64) m = some m_res ∧
+        metalAlpha m_res = metalAlpha m ∧
+        m_res.pt m_res.active 0x1000#64 = .ownedExclusive .writable false nf ∧
+        cpu'.ram nf = 42 ∧
+        cpu'.ram 0x2#64 = cpu.ram 0x2#64 ∧
+        cpu'.ram 0x3#64 = cpu.ram 0x3#64 ∧
+        metalAlpha (metalApplyGuestOp m_res (.write 0x1000#64 42)) =
+          applyGuestOp (metalAlpha m) (.write 0x1000#64 42)) := by
+  let gdt0 : List (BitVec 64) :=
+    [0#64, 0x00CF9A000000FFFF#64, 0x00AF9A000000FFFF#64] ++ List.replicate 16 0#64
+  let idt0 : List (BitVec 64) :=
+    List.ofFn (fun v : Fin 256 => mkKernelIdtGate 0x08#16 (0x100000#32 + BitVec.ofNat 32 (v.val * 8)))
+  -- 4-level x86-64 page table: `va = 0x1000#64` mapped READ-ONLY (`0x02005#64`: P=1, RW=0, US=1)
+  let phys0 : PhysMem := {
+    read32 := fun _ _ => 0#32
+    read64 := fun frame idx =>
+      if frame = 0x10#64 ∧ idx = 0 then 0x11007#64
+      else if frame = 0x11#64 ∧ idx = 0 then 0x12007#64
+      else if frame = 0x12#64 ∧ idx = 0 then 0x13007#64
+      else if frame = 0x13#64 ∧ idx = 1 then 0x02005#64
+      else 0#64
+  }
+  let mkPhysRes (nf : BitVec 64) : PhysMem := {
+    read32 := fun _ _ => 0#32
+    read64 := fun frame idx =>
+      if frame = 0x10#64 ∧ idx = 0 then 0x11007#64
+      else if frame = 0x11#64 ∧ idx = 0 then 0x12007#64
+      else if frame = 0x12#64 ∧ idx = 0 then 0x13007#64
+      else if frame = 0x13#64 ∧ idx = 1 then (nf <<< 12) ||| 0x7#64
+      else 0#64
+  }
+  let cpu0 : CpuState := {
+    cpl := 3, rflags := 0x202#64, cs := 0x1B#16, ds := 0x23#16,
+    gdt := gdt0, ldt := [], idt := idt0, iopb := [],
+    pagingMode := .long64, cr3 := 0x10#64, paePdpt := fun _ => 0#64, nxe := false,
+    phys := phys0, ram := fun f => if f = 0x2#64 then 7 else 0
+  }
+  let m0 : MetalMachineState Bool Unit Unit Nat := {
+    active    := true
+    lifecycle := fun s => if s then .active else .parked
+    pt        := fun _ a => if a = 0x1000#64 then .cowShared .writable false 0x2#64 else .absent
+    ram       := fun f => if f = 0x2#64 then 7 else 0
+    refCount  := fun f => if f = 0x2#64 then 2 else 0
+    ledger    := fun f => if f = 0x3#64 then .kernelOwned else .unallocated
+    privPool  := [0x4#64, 0x5#64]
+    zeroData  := 0
+    regs      := ()
+    fx        := ()
+  }
+  have hf1 : frame64 0x11007#64 = 0x11#64 := by decide
+  have hf2 : frame64 0x12007#64 = 0x12#64 := by decide
+  have hf3 : frame64 0x13007#64 = 0x13#64 := by decide
+  have hp0w : checkPerm64 0#64 { user := true, write := true, exec := false, nx := false } = false := by decide
+  have hprow : checkPerm64 0x02005#64 { user := true, write := true, exec := false, nx := false } = false := by decide
+  have hp1w : checkPerm64 0x11007#64 { user := true, write := true, exec := false, nx := false } = true := by decide
+  have hp2w : checkPerm64 0x12007#64 { user := true, write := true, exec := false, nx := false } = true := by decide
+  have hp3w : checkPerm64 0x13007#64 { user := true, write := true, exec := false, nx := false } = true := by decide
+  have hwalk_w_none : ∀ va : BitVec 64,
+      IntelCpu.hwWalk cpu0.pagingMode cpu0.phys cpu0.cr3 cpu0.paePdpt va
+        { user := true, write := true, exec := false, nx := cpu0.nxe } = none := by
+    intro va
+    simp only [IntelCpu.hwWalk, walkLong4, cpu0, phys0]
+    have hne11_10 : (0x11#64 : BitVec 64) ≠ 0x10#64 := by decide
+    have hne12_10 : (0x12#64 : BitVec 64) ≠ 0x10#64 := by decide
+    have hne12_11 : (0x12#64 : BitVec 64) ≠ 0x11#64 := by decide
+    have hne13_10 : (0x13#64 : BitVec 64) ≠ 0x10#64 := by decide
+    have hne13_11 : (0x13#64 : BitVec 64) ≠ 0x11#64 := by decide
+    have hne13_12 : (0x13#64 : BitVec 64) ≠ 0x12#64 := by decide
+    have hne10_11 : (0x10#64 : BitVec 64) ≠ 0x11#64 := by decide
+    have hne10_12 : (0x10#64 : BitVec 64) ≠ 0x12#64 := by decide
+    have hne10_13 : (0x10#64 : BitVec 64) ≠ 0x13#64 := by decide
+    have hne11_12 : (0x11#64 : BitVec 64) ≠ 0x12#64 := by decide
+    have hne11_13 : (0x11#64 : BitVec 64) ≠ 0x13#64 := by decide
+    have hne12_13 : (0x12#64 : BitVec 64) ≠ 0x13#64 := by decide
+    by_cases h0 : ((va >>> 39) &&& 0x1FF#64).toNat = 0
+    · by_cases h1 : ((va >>> 30) &&& 0x1FF#64).toNat = 0
+      · by_cases h2 : ((va >>> 21) &&& 0x1FF#64).toNat = 0
+        · by_cases h3 : ((va >>> 12) &&& 0x1FF#64).toNat = 1
+          · simp only [h0, h1, h2, h3, and_self, false_and, ↓reduceIte,
+              hf1, hf2, hf3, hprow, hp1w, hp2w, hp3w, Bool.not_true, Bool.not_false,
+              Bool.false_eq_true, Option.map_none,
+              hne11_10, hne12_10, hne12_11, hne13_10, hne13_11, hne13_12]
+          · simp only [h0, h1, h2, h3, and_self, and_false, false_and, ↓reduceIte,
+              hf1, hf2, hf3, hp0w, hp1w, hp2w, hp3w, Bool.not_true, Bool.not_false,
+              Bool.false_eq_true, Option.map_none,
+              hne11_10, hne12_10, hne12_11, hne13_10, hne13_11, hne13_12]
+        · simp only [h0, h1, h2, and_self, and_false, false_and, ↓reduceIte,
+            hf1, hf2, hp0w, hp1w, hp2w, Bool.not_true, Bool.not_false,
+            Bool.false_eq_true, Option.map_none,
+            hne11_10, hne12_10, hne12_11, hne12_13]
+      · simp only [h0, h1, and_self, and_false, false_and, ↓reduceIte,
+          hf1, hp0w, hp1w, Bool.not_true, Bool.not_false,
+          Bool.false_eq_true, Option.map_none,
+          hne11_10, hne11_12, hne11_13]
+    · simp only [h0, and_false, false_and, ↓reduceIte, hp0w, Bool.not_false,
+        Option.map_none, hne10_11, hne10_12, hne10_13]
+  have hm0 : MetalInv m0 := {
+    active_live := rfl
+    active_unique := by intro s hs; cases s <;> simp [m0] at hs ⊢
+    dead_spaces_empty := by intro s a hd; cases s <;> simp [m0] at hd
+    mapped_addrs_valid := by
+      intro s a hne; simp only [m0] at hne
+      by_cases h : a = 0x1000#64
+      · subst h; simp [validUserPage]
+      · simp [h] at hne
+    exclusive_unique := by
+      intro s a acc nx f hm; simp only [m0] at hm
+      by_cases h : a = 0x1000#64 <;> simp [h] at hm
+    cow_valid := by
+      intro s a acc nx f hm; simp only [m0] at hm
+      by_cases h : a = 0x1000#64
+      · simp only [h, ↓reduceIte] at hm; injection hm with _ _ hf; subst hf
+        exact ⟨by decide, by simp [m0]⟩
+      · simp [h] at hm
+    borrowed_valid := by
+      intro s a acc nx f hm; simp only [m0] at hm
+      by_cases h : a = 0x1000#64 <;> simp [h] at hm
+    pool_nodup := by decide
+    pool_fresh := by
+      intro f hf
+      simp only [m0, List.mem_cons, List.not_mem_nil, or_false] at hf
+      rcases hf with rfl | rfl
+      · refine ⟨by decide, fun s a hu => ?_⟩
+        simp only [m0] at hu
+        by_cases h : a = 0x1000#64 <;> simp [h, pteUsesFrame] at hu
+      · refine ⟨by decide, fun s a hu => ?_⟩
+        simp only [m0] at hu
+        by_cases h : a = 0x1000#64 <;> simp [h, pteUsesFrame] at hu
+  }
+  have hr3 : RetroosRing3Inv cpu0 (fun f => m0.ledger f = .kernelOwned)
+      0x100000#32 0x08#16 0x1B#16 := {
+    cpl_eq_3 := rfl
+    iopl_lt_3 := by decide
+    if_enabled := by decide
+    gdt_safe := {
+      len_eq := by decide
+      no_call_gate := by
+        intro d hd
+        simp only [cpu0, gdt0, List.mem_append, List.mem_cons, List.not_mem_nil, or_false,
+          List.mem_replicate] at hd
+        rcases hd with (rfl | rfl | rfl) | ⟨_, rfl⟩ <;> (unfold NoRing3CallGate; decide)
+      kernel_cs_code := by
+        intro d hd; simp only [cpu0, gdt0] at hd; injection hd with h; subst h; decide
+      kernel_cs64_code := by
+        intro d hd; simp only [cpu0, gdt0] at hd; injection hd with h; subst h; decide
+    }
+    ldt_safe := by intro d hd; simp [cpu0] at hd
+    kernel_cs_sel := Or.inl rfl
+    user_int_sel_ring3 := by
+      intro d hd hp
+      have : lookupDesc cpu0.gdt cpu0.ldt 0x1B#16 = some 0#64 := by decide
+      rw [this] at hd; injection hd with h; subst h; simp [descPresent] at hp
+    idt_len := by dsimp only [cpu0, idt0]; exact List.length_ofFn
+    idt_safe := by
+      intro v hv g hg
+      simp only [cpu0, idt0, List.getElem?_ofFn, hv, ↓reduceDIte] at hg
+      injection hg with h; subst h
+      have hf := mkKernelIdtGate_fields 0x08#16 (0x100000#32 + BitVec.ofNat 32 (v * 8))
+      refine ⟨hf.1, Or.inr ⟨hf.2.1, ?_⟩⟩
+      rw [hf.2.2, Nat.mod_eq_of_lt hv]
+    kernel_mem_protected := by
+      intro va pframe hw; rw [hwalk_w_none va] at hw; cases hw
+  }
+  have hc0 : CpuMetalCowCoupling 0x100000#32 0x08#16 0x1B#16 cpu0 m0 := {
+    ram_eq := rfl
+    metal_inv := hm0
+    ring3_inv := hr3
+    idt_gp_safe := by
+      intro g hg
+      simp only [cpu0, idt0, List.getElem?_ofFn, show 13 < 256 by omega, ↓reduceDIte] at hg
+      injection hg with h; subst h
+      rw [(mkKernelIdtGate_fields _ _).2.1]; decide
+    idt_pf_safe := by
+      intro g hg
+      simp only [cpu0, idt0, List.getElem?_ofFn, show 14 < 256 by omega, ↓reduceDIte] at hg
+      injection hg with h; subst h
+      rw [(mkKernelIdtGate_fields _ _).2.1]; decide
+    hwWalk_coherent := by
+      intro va
+      rw [hwalk_w_none va]
+      by_cases hpb : pageBase va = 0x1000#64
+      · have hpt : m0.pt m0.active (pageBase va) = .cowShared .writable false 0x2#64 := by
+          simp [m0, hpb]
+        refine ⟨fun _ _ h => ?_, fun _ _ h => ?_⟩ <;> (rw [hpt] at h; cases h)
+      · have hpt : m0.pt m0.active (pageBase va) = .absent := by
+          simp [m0, hpb]
+        refine ⟨fun _ _ h => ?_, fun _ _ h => ?_⟩ <;> (rw [hpt] at h; cases h)
+  }
+  have hpb1234 : pageBase 0x1234#64 = 0x1000#64 := by decide
+  have hcow0 : m0.pt m0.active (pageBase 0x1234#64) = .cowShared .writable false 0x2#64 := by
+    simp [m0, hpb1234]
+  have hphys_ok : ∀ nf, (nf ∈ m0.privPool ∨ nf = 0x2#64) → ∀ va',
+      IntelCpu.hwWalk cpu0.pagingMode (mkPhysRes nf) cpu0.cr3 cpu0.paePdpt va'
+        { user := true, write := true, exec := false, nx := cpu0.nxe } =
+      if pageBase va' = pageBase 0x1234#64 then some nf
+      else IntelCpu.hwWalk cpu0.pagingMode cpu0.phys cpu0.cr3 cpu0.paePdpt va'
+        { user := true, write := true, exec := false, nx := cpu0.nxe } := by
+    intro nf hnf va'
+    rw [hwalk_w_none va', hpb1234]
+    have hf_nf : frame64 ((nf <<< 12) ||| 0x7#64) = nf := by
+      simp only [m0, List.mem_cons, List.not_mem_nil, or_false] at hnf
+      rcases hnf with (rfl | rfl) | rfl <;> decide
+    have hp_nf : checkPerm64 ((nf <<< 12) ||| 0x7#64) { user := true, write := true, exec := false, nx := false } = true := by
+      simp only [m0, List.mem_cons, List.not_mem_nil, or_false] at hnf
+      rcases hnf with (rfl | rfl) | rfl <;> decide
+    have hne11_10 : (0x11#64 : BitVec 64) ≠ 0x10#64 := by decide
+    have hne12_10 : (0x12#64 : BitVec 64) ≠ 0x10#64 := by decide
+    have hne12_11 : (0x12#64 : BitVec 64) ≠ 0x11#64 := by decide
+    have hne13_10 : (0x13#64 : BitVec 64) ≠ 0x10#64 := by decide
+    have hne13_11 : (0x13#64 : BitVec 64) ≠ 0x11#64 := by decide
+    have hne13_12 : (0x13#64 : BitVec 64) ≠ 0x12#64 := by decide
+    have hne10_11 : (0x10#64 : BitVec 64) ≠ 0x11#64 := by decide
+    have hne10_12 : (0x10#64 : BitVec 64) ≠ 0x12#64 := by decide
+    have hne10_13 : (0x10#64 : BitVec 64) ≠ 0x13#64 := by decide
+    have hne11_12 : (0x11#64 : BitVec 64) ≠ 0x12#64 := by decide
+    have hne11_13 : (0x11#64 : BitVec 64) ≠ 0x13#64 := by decide
+    have hne12_13 : (0x12#64 : BitVec 64) ≠ 0x13#64 := by decide
+    simp only [IntelCpu.hwWalk, walkLong4, cpu0, mkPhysRes]
+    by_cases hpb : pageBase va' = 0x1000#64
+    · have hidx := (walkLong4_idx_iff_pageBase va').mpr hpb
+      rcases hidx with ⟨h0, h1, h2, h3⟩
+      simp only [hpb, h0, h1, h2, h3, ↓reduceIte, and_self, hf1, hf2, hf3, hf_nf,
+        hp1w, hp2w, hp3w, hp_nf, Bool.not_true, Bool.false_eq_true, Option.map_some,
+        hne11_10, hne12_10, hne12_11, hne13_10, hne13_11, hne13_12, false_and]
+    · simp only [hpb, ↓reduceIte]
+      have hnot : ¬ (((va' >>> 39) &&& 0x1FF#64).toNat = 0 ∧
+                     ((va' >>> 30) &&& 0x1FF#64).toNat = 0 ∧
+                     ((va' >>> 21) &&& 0x1FF#64).toNat = 0 ∧
+                     ((va' >>> 12) &&& 0x1FF#64).toNat = 1) :=
+        fun h => hpb ((walkLong4_idx_iff_pageBase va').mp h)
+      by_cases h0 : ((va' >>> 39) &&& 0x1FF#64).toNat = 0
+      · by_cases h1 : ((va' >>> 30) &&& 0x1FF#64).toNat = 0
+        · by_cases h2 : ((va' >>> 21) &&& 0x1FF#64).toNat = 0
+          · have h3 : ((va' >>> 12) &&& 0x1FF#64).toNat ≠ 1 := fun h => hnot ⟨h0, h1, h2, h⟩
+            simp only [h0, h1, h2, h3, and_self, and_false, false_and, ↓reduceIte,
+              hf1, hf2, hf3, hp0w, hp1w, hp2w, hp3w, Bool.not_true, Bool.not_false,
+              Bool.false_eq_true, Option.map_none,
+              hne11_10, hne12_10, hne12_11, hne13_10, hne13_11, hne13_12]
+          · simp only [h0, h1, h2, and_self, and_false, false_and, ↓reduceIte,
+              hf1, hf2, hp0w, hp1w, hp2w, Bool.not_true, Bool.not_false,
+              Bool.false_eq_true, Option.map_none,
+              hne11_10, hne12_10, hne12_11, hne12_13]
+        · simp only [h0, h1, and_self, and_false, false_and, ↓reduceIte,
+            hf1, hp0w, hp1w, Bool.not_true, Bool.not_false,
+            Bool.false_eq_true, Option.map_none,
+            hne11_10, hne11_12, hne11_13]
+      · simp only [h0, and_false, false_and, ↓reduceIte, hp0w, Bool.not_false,
+          Option.map_none, hne10_11, hne10_12, hne10_13]
+  have hnotlast0 : ¬ (∀ s a, (s = true ∧ a = 0x1000#64) ∨ ¬ pteUsesFrame 0x2#64 (m0.pt s a)) := by
+    intro hall
+    rcases hall false 0x1000#64 with ⟨h, _⟩ | hnu
+    · cases h
+    · exact hnu (by simp [m0, pteUsesFrame])
+  have hres := intelCpu_cow_pf_resume_refines hc0 42 hcow0 (by simp [m0]) mkPhysRes hphys_ok
+  exact ⟨cpu0, m0, hc0, by decide, hres.1, by
+    rcases hres.2 with ⟨m_res, nf, cpu', htry, _, hα_res, hpt_res, _, hstep_res, _, hα', hkern⟩
+    have hnf4 : nf = 0x4#64 := by
+      simp only [metalTryCowSplit, m0] at htry
+      injection htry with hm; subst hm
+      simp only [allocPrivateAt, releasePrivateAt, hpb1234, m0, hnotlast0, ↓reduceIte] at hpt_res
+      injection hpt_res with _ _ h; exact h.symm
+    subst hnf4
+    have hphys4 : IntelCpu.hwWalk cpu0.pagingMode (mkPhysRes 0x4#64) cpu0.cr3 cpu0.paePdpt 0x1234#64
+        { user := true, write := true, exec := false, nx := cpu0.nxe } = some 0x4#64 := by
+      simpa using hphys_ok 0x4#64 (by simp [m0]) 0x1234#64
+    have hcpu_eq : cpu' = { cpu0 with phys := mkPhysRes 0x4#64, ram := fun f => if f == 0x4#64 then 42 else m_res.ram f } := by
+      have hcpl0 : (cpu0.cpl == 3) = true := rfl
+      simp only [IntelCpu.step, hcpl0, hphys4] at hstep_res
+      injection hstep_res with h; exact h.symm
+    refine ⟨m_res, 0x4#64, cpu', htry, hα_res, by simpa [hpb1234] using hpt_res, ?_, ?_, hkern 0x3#64 (by simp [m0]), by simpa [hpb1234] using hα'⟩
+    · rw [hcpu_eq]; simp
+    · rw [hcpu_eq]; dsimp only
+      simp only [show (0x2#64 == 0x4#64) = false by decide, Bool.false_eq_true, ↓reduceIte]
+      rw [hpb1234] at htry
+      simp only [metalTryCowSplit, m0] at htry
+      injection htry with hm; rw [← hm]
+      unfold allocPrivateAt; dsimp only
+      have hrel_m0 : releasePrivateAt m0 true 0x1000#64 = { m0 with
+          pt := fun s a => if s = true ∧ a = 0x1000#64 then .absent else m0.pt s a
+          refCount := fun f => if f = 0x2#64 then max 1 (m0.refCount 0x2#64 - 1) else m0.refCount f } := by
+        unfold releasePrivateAt
+        have hpt0 : m0.pt true 0x1000#64 = .cowShared .writable false 0x2#64 := rfl
+        rw [hpt0]; dsimp only; simp only [hnotlast0, ↓reduceIte]
+      rw [hrel_m0]; simp [m0, cpu0]⟩
+
 end RetroosPaging.HardwareBridge
