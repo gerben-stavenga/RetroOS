@@ -638,46 +638,12 @@ fn emulated_mpu(pc: &PcMachine, p: u16) -> bool {
 
 pub fn emulate_inb<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, port: u16) -> u8 {
     match port {
-        // VGA Input Status Register 1: bit 3 (vertical retrace) and bit 0
-        // (blanking). An EMULATED card has no raster, so the value is
-        // synthesized from the same phase clock that schedules whole-shadow
-        // render/publication. A card the guest actually holds answers for
-        // itself — it has a raster, and second-guessing it is how a poll loop
-        // ends up waiting on an edge nobody produces.
-        //
-        // QEMU's BIOS/VGA path used to be special-cased here: its 0x3DA does
-        // not sweep, so we read the real register (for the flip-flop side
-        // effect), threw the value away, and returned a fabricated one. That
-        // made every retrace poll a device exit AND a fabrication — measured
-        // at ~23,000 cycles each, and Duke3D polling 54,000 times in one
-        // profile window spent 64% of the machine in dispatch. The special
-        // case is gone: QEMU is not a VGA reference, and `--firmware uefi` is
-        // the supported way to run it (run.sh warns on the BIOS combination).
-        0x3DA => {
-            use crate::kernel::bios_display::LegacyVgaIo;
-            match pc.vga.legacy_vga_io() {
-                LegacyVgaIo::Emulated(state) => {
-                    state.read_input_status_1(machine.now()).unwrap_or(0xFF)
-                }
-                LegacyVgaIo::Native => {
-                    crate::kernel::drivers::vga_hw::track_ac_reset();
-                    machine.inb(0x3DA)
-                }
-                LegacyVgaIo::Vbe(state) => state.timing().status(machine.now()),
-            }
+        // Hardware VGA passthrough only; emulated VGA/VBE ports live in Ring-3 DOS.DLL.
+        0x3DA if pc.vga.is_native() => {
+            crate::kernel::drivers::vga_hw::track_ac_reset();
+            machine.inb(0x3DA)
         }
-        // VGA ports — pass through to legacy hardware, use the emulated VGA
-        // register file, or expose only the VBE DAC compatibility window.
-        0x3C0..=0x3D9 | 0x3DB..=0x3DF => {
-            use crate::kernel::bios_display::LegacyVgaIo;
-            match pc.vga.legacy_vga_io() {
-                LegacyVgaIo::Emulated(state) => {
-                    state.port_read(port)
-                }
-                LegacyVgaIo::Native => machine.inb(port),
-                LegacyVgaIo::Vbe(state) => state.port_read(port),
-            }
-        }
+        0x3C0..=0x3D9 | 0x3DB..=0x3DF if pc.vga.is_native() => machine.inb(port),
         // Chipset VBE ports remain private to firmware backends.
         0x01CE..=0x01D0 => 0xFF,
         // SB DSP/mixer/OPL → straight to the real QEMU sb16/adlib.
@@ -706,30 +672,12 @@ pub fn emulate_inb<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, port: u1
 /// Emulate OUT to a port.
 pub fn emulate_outb<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, _regs: &mut Regs, port: u16, val: u8) {
     match port {
-        // VGA ports — pass through to hardware (tracking the AC flip-flop +
-        // index, which hardware can't read back), or the emulated register
-        // file when no card is present (it has its own per-thread flip-flop).
-        0x3C0 => {
-            if let Some(dev) = pc.vga.emulated_mut() {
-                match &mut dev.state {
-                    ::vga::VgaState::Legacy(_) => vga::port_write(machine, dev, port, val),
-                    ::vga::VgaState::Vbe(state) => state.port_write(port, val),
-                }
-            } else {
-                crate::kernel::drivers::vga_hw::track_ac_write(val);
-                machine.outb(port, val);
-            }
+        // Hardware VGA passthrough only; emulated VGA/VBE ports live in Ring-3 DOS.DLL.
+        0x3C0 if pc.vga.is_native() => {
+            crate::kernel::drivers::vga_hw::track_ac_write(val);
+            machine.outb(port, val);
         }
-        0x3C1..=0x3DF => {
-            if let Some(dev) = pc.vga.emulated_mut() {
-                match &mut dev.state {
-                    ::vga::VgaState::Legacy(_) => vga::port_write(machine, dev, port, val),
-                    ::vga::VgaState::Vbe(state) => state.port_write(port, val),
-                }
-            } else {
-                machine.outb(port, val);
-            }
-        }
+        0x3C1..=0x3DF if pc.vga.is_native() => machine.outb(port, val),
         // Chipset VBE ports remain private to firmware backends.
         0x01CE..=0x01D0 => {}
         // SB DSP/mixer/OPL → straight to the real QEMU sb16/adlib.

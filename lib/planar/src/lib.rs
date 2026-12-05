@@ -644,6 +644,7 @@ impl Registers {
                     }
                     return true;
                 }
+                return true;
             }
             return false;
         }
@@ -791,7 +792,7 @@ impl Registers {
                         }
                         Some(v)
                     }
-                    _ => None,
+                    _ => Some(0xFF),
                 };
             }
             return None;
