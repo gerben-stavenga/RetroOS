@@ -477,19 +477,13 @@ unsafe fn ea_linear<const IS16: bool>(
     size: IoSize,
     write: bool,
 ) -> Result<(u64, usize), Stop> {
-    if IS16 {
-        let (off, extra, def_seg) = unsafe { ea16(p, modrm, gpr) };
-        let addr = segments.linear(seg_override.unwrap_or(def_seg), off, size, write)?;
-        Ok((addr, extra))
+    let (offset, extra, default_seg) = if IS16 {
+        unsafe { ea16(p, modrm, gpr) }
     } else {
-        let (ea, extra) = unsafe { ea32(p, modrm, gpr) };
-        if let Some(seg) = seg_override {
-            let addr = segments.linear(seg, ea, size, write)?;
-            Ok((addr, extra))
-        } else {
-            Ok((u64::from(ea), extra))
-        }
-    }
+        unsafe { ea32(p, modrm, gpr) }
+    };
+    let address = segments.linear(seg_override.unwrap_or(default_seg), offset, size, write)?;
+    Ok((address, extra))
 }
 
 #[inline(always)]
@@ -520,59 +514,32 @@ fn bus_write_wide<const IS16: bool>(
 }
 
 /// Decode 32-bit ModRM effective address (`mod != 3`) directly from `p` (byte after ModRM).
-/// Returns `(effective_address, extra_bytes_after_modrm)`.
+/// Returns `(offset, extra_bytes_after_modrm, default_segment)`.
 #[inline]
-unsafe fn ea32(p: *const u8, modrm: u8, gpr: &[u32; 8]) -> (u32, usize) {
+unsafe fn ea32(p: *const u8, modrm: u8, gpr: &[u32; 8]) -> (u32, usize, Segment) {
     let md = modrm >> 6;
     let rm = (modrm & 7) as usize;
-    if rm != 4 {
-        match md {
-            0 => {
-                if rm == 5 {
-                    (unsafe { core::ptr::read_unaligned(p.cast::<u32>()) }, 4)
-                } else {
-                    (gpr[rm], 0)
-                }
-            }
-            1 => (gpr[rm].wrapping_add((unsafe { *p } as i8) as i32 as u32), 1),
-            _ => (
-                gpr[rm].wrapping_add(unsafe { core::ptr::read_unaligned(p.cast::<u32>()) }),
-                4,
-            ),
-        }
-    } else {
+    let (base, index, extra, base_reg) = if rm == 4 {
         let sib = unsafe { *p };
-        let scale = sib >> 6;
         let idx = ((sib >> 3) & 7) as usize;
-        let base_r = (sib & 7) as usize;
-        let index_val = if idx == 4 { 0 } else { gpr[idx] << scale };
-        match md {
-            0 => {
-                if base_r == 5 {
-                    (
-                        index_val.wrapping_add(unsafe {
-                            core::ptr::read_unaligned(p.add(1).cast::<u32>())
-                        }),
-                        5,
-                    )
-                } else {
-                    (gpr[base_r].wrapping_add(index_val), 1)
-                }
-            }
-            1 => (
-                gpr[base_r]
-                    .wrapping_add(index_val)
-                    .wrapping_add((unsafe { *p.add(1) } as i8) as i32 as u32),
-                2,
-            ),
-            _ => (
-                gpr[base_r]
-                    .wrapping_add(index_val)
-                    .wrapping_add(unsafe { core::ptr::read_unaligned(p.add(1).cast::<u32>()) }),
-                5,
-            ),
-        }
+        let base_reg = (sib & 7) as usize;
+        let index = if idx == 4 { 0 } else { gpr[idx] << (sib >> 6) };
+        (gpr[base_reg], index, 1, base_reg)
+    } else {
+        (gpr[rm], 0, 0, rm)
+    };
+    let disp_ptr = unsafe { p.add(extra) };
+    if md == 0 && base_reg == 5 {
+        let disp = unsafe { core::ptr::read_unaligned(disp_ptr.cast::<u32>()) };
+        return (index.wrapping_add(disp), extra + 4, Segment::Ds);
     }
+    let segment = if matches!(base_reg, 4 | 5) { Segment::Ss } else { Segment::Ds };
+    let (disp, disp_len) = match md {
+        0 => (0, 0),
+        1 => ((unsafe { *disp_ptr } as i8) as i32 as u32, 1),
+        _ => (unsafe { core::ptr::read_unaligned(disp_ptr.cast::<u32>()) }, 4),
+    };
+    (base.wrapping_add(index).wrapping_add(disp), extra + disp_len, segment)
 }
 
 #[cold]
@@ -763,9 +730,8 @@ fn step_slow(
 
 /// Run with the active x86 segment views against a trait `CpuBus`.
 ///
-/// Dispatches to `run_fast::<false>` for flat 32-bit Ring-3 code and
-/// `run_fast::<true>` for 16-bit code (shared by VM86 and PM16); rare/prefixed
-/// instructions fall back to `#[cold] step_slow`.
+/// Both flat and relocated protected-mode segments use the direct decoder;
+/// uncommon instructions fall back to `step_slow` irrespective of segment base.
 pub fn run_bus<B: CpuBus>(
     regs: &mut Regs,
     segments: &Segments,
@@ -785,43 +751,8 @@ pub fn run_bus<B: CpuBus>(
     let vm86 = regs.mode() == UserMode::VM86;
     if !code.default32 {
         run_fast::<true>(regs, segments, code, vm86, budget, max_work, bus)
-    } else if !vm86
-        && code.base == 0
-        && code.first == 0
-        && code.last == u32::MAX
-        && segments.get(Segment::Ds).is_ok_and(|s| s.flat_rw)
-        && segments.get(Segment::Ss).is_ok_and(|s| s.flat_rw)
-    {
-        run_fast::<false>(regs, segments, code, false, budget, max_work, bus)
     } else {
-        let mut st = CpuState::load(regs);
-        let mut work = max_work;
-        let mut remaining = budget;
-        let mut stop = Stop::Budget;
-        while remaining != 0 && work != 0 {
-            let flags = st.eflags;
-            if flags & TF_FLAG != 0
-                || (flags & VIF_FLAG != 0 && (flags & VIP_FLAG != 0 || bus.irq_pending()))
-            {
-                stop = Stop::DebugOrInterrupt;
-                break;
-            }
-            if let Err(s) = step_slow(
-                &mut st,
-                segments,
-                code,
-                vm86,
-                budget,
-                &mut work,
-                &mut remaining,
-                bus,
-            ) {
-                stop = s;
-                break;
-            }
-        }
-        st.store(regs);
-        stop
+        run_fast::<false>(regs, segments, code, vm86, budget, max_work, bus)
     }
 }
 
@@ -859,31 +790,22 @@ fn run_fast<const IS16: bool>(
             stop = Stop::Unsupported;
             break;
         }
-        let linear = if IS16 {
-            let Some(avail) = code.bytes_remaining(ip) else {
-                stop = Stop::SegmentLimit;
-                break;
-            };
-            if avail < instruction::MAX_LEN as u64 {
-                if let Err(s) = step_slow(
-                    &mut st,
-                    segments,
-                    code,
-                    vm86,
-                    budget,
-                    &mut work,
-                    &mut remaining,
-                    bus,
-                ) {
-                    stop = s;
-                    break;
-                }
-                continue;
-            }
-            code.base.wrapping_add(ip)
-        } else {
-            ip
+        let Some(avail) = code.bytes_remaining(ip) else {
+            stop = Stop::SegmentLimit;
+            break;
         };
+        let linear = code.base.wrapping_add(ip);
+        if avail < instruction::MAX_LEN as u64
+            || linear.checked_add(instruction::MAX_LEN as u32 - 1).is_none()
+        {
+            if let Err(s) = step_slow(
+                &mut st, segments, code, vm86, budget, &mut work, &mut remaining, bus,
+            ) {
+                stop = s;
+                break;
+            }
+            continue;
+        }
 
         let Some(p0) = bus.code_ptr(linear, instruction::MAX_LEN) else {
             if let Err(s) = step_slow(
@@ -903,12 +825,19 @@ fn run_fast<const IS16: bool>(
         };
 
         let mut refresh = false;
-        // Handle ES: (0x26) prefix inline — ubiquitous in 16-bit VGA loops (`mov [es:di], al`).
-        let (p, seg_override, pfx_len) = if unsafe { *p0 } == 0x26 {
-            (unsafe { p0.add(1) }, Some(Segment::Es), 1u32)
-        } else {
-            (p0, None, 0u32)
+        // A single segment override selects the same descriptor array as default addressing.
+        // Multiple/other prefixes continue through the generic decoder.
+        let seg_override = match unsafe { *p0 } {
+            0x26 => Some(Segment::Es),
+            0x2e => Some(Segment::Cs),
+            0x36 => Some(Segment::Ss),
+            0x3e => Some(Segment::Ds),
+            0x64 => Some(Segment::Fs),
+            0x65 => Some(Segment::Gs),
+            _ => None,
         };
+        let pfx_len = u32::from(seg_override.is_some());
+        let p = unsafe { p0.add(pfx_len as usize) };
         let op = unsafe { *p };
         let res: Result<Option<u32>, Stop> = (|| {
             let next_ip = match op {
@@ -1044,9 +973,8 @@ fn run_fast<const IS16: bool>(
                     if modrm >> 6 == 3 {
                         return Err(Stop::Unsupported);
                     }
-                    let (ea, extra) = if IS16 {
-                        let (off, ex, _) = unsafe { ea16(p.add(2), modrm, &st.gpr) };
-                        (off, ex)
+                    let (ea, extra, _) = if IS16 {
+                        unsafe { ea16(p.add(2), modrm, &st.gpr) }
                     } else {
                         unsafe { ea32(p.add(2), modrm, &st.gpr) }
                     };
@@ -1101,7 +1029,7 @@ fn run_fast<const IS16: bool>(
                     let disp = (unsafe { *p.add(1) } as i8) as i32;
                     let taken = i32::from(branch_taken(op & 15, st.eflags));
                     let target = ip.wrapping_add(pfx_len + 2).wrapping_add_signed(taken * disp);
-                    if IS16 && !vm86 && (target > 0xffff || code.bytes_remaining(target).is_none()) {
+                    if !vm86 && ((IS16 && target > 0xffff) || code.bytes_remaining(target).is_none()) {
                         return Err(Stop::SegmentLimit);
                     }
                     target
@@ -1109,20 +1037,20 @@ fn run_fast<const IS16: bool>(
                 // LOOP rel8
                 0xe2 => {
                     let disp = (unsafe { *p.add(1) } as i8) as i32;
-                    let next_cx = read_wide::<IS16>(&st.gpr, 1).wrapping_sub(1);
-                    write_wide::<IS16>(&mut st.gpr, 1, next_cx);
+                    let next_cx = read_wide::<IS16>(&st.gpr, 1).wrapping_sub(1) & if IS16 { 0xffff } else { u32::MAX };
                     let taken = i32::from(next_cx != 0);
                     let target = ip.wrapping_add(pfx_len + 2).wrapping_add_signed(taken * disp);
-                    if IS16 && !vm86 && (target > 0xffff || code.bytes_remaining(target).is_none()) {
+                    if !vm86 && ((IS16 && target > 0xffff) || code.bytes_remaining(target).is_none()) {
                         return Err(Stop::SegmentLimit);
                     }
+                    write_wide::<IS16>(&mut st.gpr, 1, next_cx);
                     target
                 }
                 // JMP rel8
                 0xeb => {
                     let disp = (unsafe { *p.add(1) } as i8) as i32;
                     let target = ip.wrapping_add(pfx_len + 2).wrapping_add_signed(disp);
-                    if IS16 && !vm86 && (target > 0xffff || code.bytes_remaining(target).is_none()) {
+                    if !vm86 && ((IS16 && target > 0xffff) || code.bytes_remaining(target).is_none()) {
                         return Err(Stop::SegmentLimit);
                     }
                     target
@@ -1137,7 +1065,7 @@ fn run_fast<const IS16: bool>(
                     let target = ip
                         .wrapping_add(pfx_len + 1 + wide_bytes as u32)
                         .wrapping_add_signed(disp);
-                    if IS16 && !vm86 && (target > 0xffff || code.bytes_remaining(target).is_none()) {
+                    if !vm86 && ((IS16 && target > 0xffff) || code.bytes_remaining(target).is_none()) {
                         return Err(Stop::SegmentLimit);
                     }
                     target
@@ -1410,7 +1338,7 @@ fn run_fast<const IS16: bool>(
                         let target = ip
                             .wrapping_add(pfx_len + 2 + wide_bytes as u32)
                             .wrapping_add_signed(taken * disp);
-                        if IS16 && !vm86 && (target > 0xffff || code.bytes_remaining(target).is_none()) {
+                        if !vm86 && ((IS16 && target > 0xffff) || code.bytes_remaining(target).is_none()) {
                             return Err(Stop::SegmentLimit);
                         }
                         target
@@ -2172,6 +2100,107 @@ mod tests {
             | (u64::from(limit & 0x000f_0000) << 32)
             | (u64::from(default32) << 54)
             | (u64::from(base & 0xff00_0000) << 32)
+    }
+
+    // Unlike the closure-backed tests, this bus exercises the direct decoder.
+    struct DirectBus {
+        memory: [u8; 3 * PAGE_SIZE],
+        fetches: usize,
+    }
+
+    impl CpuBus for DirectBus {
+        fn transfer(&mut self, access: Access, address: u64, bytes: &mut [u8]) -> Result<bool, Stop> {
+            if access == Access::Fetch { self.fetches += 1; }
+            let write = access == Access::Write;
+            let at = address as usize;
+            let data = self.memory.get_mut(at..at + bytes.len())
+                .ok_or(Stop::Memory { address, write })?;
+            if write { data.copy_from_slice(bytes); } else { bytes.copy_from_slice(data); }
+            Ok(false)
+        }
+        fn port_out(&mut self, _: u16, _: IoSize, _: u32) -> Result<bool, Stop> {
+            Err(Stop::Unsupported)
+        }
+        fn code_ptr(&self, address: u32, min_len: usize) -> Option<*const u8> {
+            let at = address as usize;
+            Some(self.memory.get(at..at + min_len)?.as_ptr())
+        }
+    }
+
+    #[test]
+    fn relocated_32bit_direct_decoder_uses_default_and_override_segments() {
+        let mut regs = Regs::empty();
+        regs.set_cs32(0x0f);
+        regs.ds = 0x17;
+        regs.frame.ss = 0x1f;
+        regs.es = 0x27;
+        regs.fs = 0x2f;
+        regs.gs = 0x37;
+        regs.rax = 0x5a;
+        regs.rbp = 0x20;
+        regs.frame.rsp = 0x30;
+        regs.rdi = 0xffff_fc10; // DS base wraps to 0x10, as DJGPP near pointers do.
+        regs.rcx = 2;
+        let segments = Segments::from_regs(&regs, |sel| {
+            let (base, code) = match sel {
+                0x0f => (0x100, true),
+                0x17 => (0x400, false),
+                0x1f => (0x500, false),
+                0x27 => (0x600, false),
+                0x2f => (0x700, false),
+                0x37 => (0x800, false),
+                _ => return None,
+            };
+            Some(SegmentView::user_segment(base, u32::MAX, code))
+        });
+        let program = [
+            0x88, 0x07, // mov [edi], al (DS, wrapping)
+            0x88, 0x45, 0x00, // mov [ebp], al (SS)
+            0x88, 0x04, 0x24, // mov [esp], al (SS via SIB)
+            0x88, 0x04, 0x8d, 0x10, 0, 0, 0, // mov [ecx*4+0x10], al (DS, no base)
+            0x88, 0x05, 0x24, 0, 0, 0, // mov [0x24], al (DS, disp32)
+            0x26, 0x88, 0x45, 0, // mov es:[ebp], al
+            0x64, 0x88, 0x45, 0, // mov fs:[ebp], al
+            0x65, 0x88, 0x45, 0, // mov gs:[ebp], al
+            0x8d, 0x55, 1, // lea edx, [ebp+1] (offset, not linear address)
+            0x8a, 0x45, 0, // mov al, [ebp] (SS)
+        ];
+        let mut bus = DirectBus { memory: [0; 3 * PAGE_SIZE], fetches: 0 };
+        bus.memory[0x100..0x100 + program.len()].copy_from_slice(&program);
+        assert_eq!(run_bus(&mut regs, &segments, 10, 10, &mut bus), Stop::Budget);
+        assert_eq!(regs.ip32(), program.len() as u32);
+        assert_eq!(regs.rdx, 0x21);
+        assert_eq!(bus.fetches, 0, "relocated code must use direct fetch");
+        for addr in [0x10, 0x520, 0x530, 0x418, 0x424, 0x620, 0x720, 0x820] {
+            assert_eq!(bus.memory[addr], 0x5a, "wrong segment for {addr:#x}");
+        }
+    }
+
+    #[test]
+    fn direct_decoder_preserves_segment_bounds() {
+        let mut regs = Regs::empty();
+        regs.set_cs32(0x0f);
+        regs.ds = 0x17;
+        regs.rax = 0x11223344;
+        regs.rdi = 0x1e;
+        let segments = Segments::from_regs(&regs, |sel| match sel {
+            0x0f => Some(SegmentView::user_segment(0x100, 0x30, true)),
+            0x17 => Some(SegmentView::user_segment(0x400, 0x1f, false)),
+            _ => None,
+        });
+        let mut bus = DirectBus { memory: [0; 3 * PAGE_SIZE], fetches: 0 };
+        bus.memory[0x100..0x102].copy_from_slice(&[0x89, 0x07]); // mov [edi], eax
+        assert_eq!(run_bus(&mut regs, &segments, 1, 1, &mut bus), Stop::SegmentLimit);
+        assert_eq!(regs.ip32(), 0);
+        assert_eq!(bus.fetches, 0);
+        assert_eq!(&bus.memory[0x41e..0x422], &[0; 4]);
+        // Near the CS limit, the decoder may fetch only the available instruction bytes.
+        regs.set_ip32(0x30);
+        bus.memory[0x130] = 0x90;
+        assert_eq!(run_bus(&mut regs, &segments, 1, 1, &mut bus), Stop::Budget);
+        assert_eq!(regs.ip32(), 0x31);
+        assert_eq!(bus.fetches, 1);
+        assert_eq!(run_bus(&mut regs, &segments, 1, 1, &mut bus), Stop::SegmentLimit);
     }
 
     #[test]
