@@ -139,6 +139,46 @@ structure MetalInv {SpaceId Regs Fx Data : Type}
       ∀ sid va, ¬ pteUsesFrame f (c.pt sid va)
   mappedVas_complete :
     ∀ sid va, c.pt sid va ≠ .absent → va ∈ c.mappedVas sid
+  /-- **Exact Reference-Count Conservation**: for every unallocated (private/COW/pool)
+      frame `f`, `c.refCount f` equals the exact cardinality of `{(s, a) | pteUsesFrame f (c.pt s a)}`. -/
+  refCount_exact :
+    ∀ f, c.ledger f = .unallocated →
+      ∃ holders : List (SpaceId × BitVec 64),
+        holders.Nodup ∧
+        holders.length = c.refCount f ∧
+        ∀ s a, (s, a) ∈ holders ↔ pteUsesFrame f (c.pt s a)
+  /-- Within any single address space, an unallocated (private/COW) frame is mapped
+      at most once (so forking a space adds at most 1 reference per frame). -/
+  space_frame_unique :
+    ∀ s a₁ a₂ f, c.ledger f = .unallocated →
+      pteUsesFrame f (c.pt s a₁) → pteUsesFrame f (c.pt s a₂) → a₁ = a₂
+
+/-- Corollary of `refCount_exact`: an unallocated frame has `refCount = 0` iff
+    it is referenced by no PTE in any address space. -/
+theorem zero_refcount_iff_unreferenced {SpaceId Regs Fx Data : Type}
+    {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
+    {f : BitVec 64} (hun : c.ledger f = .unallocated) :
+    c.refCount f = 0 ↔ ∀ s a, ¬ pteUsesFrame f (c.pt s a) := by
+  rcases hinv.refCount_exact f hun with ⟨holders, _, hlen, hmem⟩
+  constructor
+  · intro h0 s a hu
+    have hin : (s, a) ∈ holders := (hmem s a).mpr hu
+    have hnil : holders = [] := List.eq_nil_of_length_eq_zero (hlen.trans h0)
+    rw [hnil] at hin; cases hin
+  · intro hnone
+    have hnil : holders = [] := by
+      cases holders with
+      | nil => rfl
+      | cons p _ => exact absurd ((hmem p.1 p.2).mp (by simp)) (hnone p.1 p.2)
+    rw [← hlen, hnil]; rfl
+
+/-- Corollary of `refCount_exact`: every frame in `c.privPool` has `refCount = 0`. -/
+theorem pool_frames_have_zero_refcount {SpaceId Regs Fx Data : Type}
+    {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
+    {f : BitVec 64} (hf : f ∈ c.privPool) :
+    c.refCount f = 0 := by
+  have hfr := hinv.pool_fresh f hf
+  exact (zero_refcount_iff_unreferenced hinv hfr.1).mpr hfr.2
 
 /-- `MetalInv c` immediately implies `ArchAbi.Invariant.ValidState (metalAlpha c)`. -/
 theorem metalInv_implies_valid {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
@@ -217,6 +257,11 @@ theorem metalInit_ok {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
       intro f hf
       exact ⟨hpool f hf, fun _ _ hu => hu⟩
     mappedVas_complete := by intro _ _ h; exact absurd rfl h
+    refCount_exact := by
+      intro f _
+      exact ⟨[], List.nodup_nil, rfl, fun _ _ => by simp [initMetalState, pteUsesFrame]⟩
+    space_frame_unique := by
+      intro s a₁ a₂ f _ h1; simp [initMetalState, pteUsesFrame] at h1
   }
   exact ⟨hinv, metalInv_implies_valid hinv⟩
 
@@ -234,17 +279,18 @@ theorem metalInv_inhabited :
 -- 5. Core Concrete Primitive: Pop One Frame from `privPool`
 -- ============================================================================
 
-/-- Release any `ownedExclusive` or `cowShared` private frame at `(sid, va)`:
+/-- **Refcount-Driven Frame Release (`releasePrivateAt`)**:
+    Releases any `ownedExclusive` or `cowShared` private frame at `(sid, va)` using
+    ONLY `c.refCount` (no global address-space scan!):
     - `ownedExclusive _ _ oldFrame`: zeroes `refCount oldFrame`, clears PTE to `.absent`,
       and returns `oldFrame` to `privPool`.
-    - `cowShared _ _ oldFrame`: decrements `refCount oldFrame` and clears PTE to `.absent`;
-      if `(sid, va)` was the **final** reference to `oldFrame`, zeroes `refCount oldFrame`
-      and returns `oldFrame` to `privPool`.
+    - `cowShared _ _ oldFrame`: if `c.refCount oldFrame ≤ 1`, zeroes `refCount oldFrame`,
+      clears PTE to `.absent`, and returns `oldFrame` to `privPool`; otherwise decrements
+      `c.refCount oldFrame` by `1` and clears PTE to `.absent`.
     - All other PTEs: no-op. -/
 def releasePrivateAt {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (c : MetalMachineState SpaceId Regs Fx Data) (sid : SpaceId) (va : BitVec 64) :
     MetalMachineState SpaceId Regs Fx Data :=
-  open Classical in
   match c.pt sid va with
   | .ownedExclusive _ _ oldFrame =>
     { c with
@@ -252,7 +298,7 @@ def releasePrivateAt {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
       refCount := fun f => if f = oldFrame then 0 else c.refCount f
       privPool := oldFrame :: c.privPool }
   | .cowShared _ _ oldFrame =>
-    if ∀ s a, (s = sid ∧ a = va) ∨ ¬ pteUsesFrame oldFrame (c.pt s a) then
+    if c.refCount oldFrame ≤ 1 then
       { c with
         pt       := fun s a => if s = sid ∧ a = va then .absent else c.pt s a
         refCount := fun f => if f = oldFrame then 0 else c.refCount f
@@ -260,7 +306,7 @@ def releasePrivateAt {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     else
       { c with
         pt       := fun s a => if s = sid ∧ a = va then .absent else c.pt s a
-        refCount := fun f => if f = oldFrame then max 1 (c.refCount oldFrame - 1) else c.refCount f }
+        refCount := fun f => if f = oldFrame then c.refCount oldFrame - 1 else c.refCount f }
   | _ => c
 
 theorem releasePrivateAt_active {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
@@ -396,15 +442,56 @@ theorem releasePrivateAt_preserves_inv {SpaceId Regs Fx Data : Type} [DecidableE
         by_cases h : s = sid ∧ a = va
         · simp [h] at hne
         · simp only [h, ↓reduceIte] at hne; exact hinv.mappedVas_complete s a hne
+      refCount_exact := by
+        intro f hun
+        by_cases hfeq : f = oldFrame
+        · subst hfeq
+          refine ⟨[], List.nodup_nil, by simp, fun s a => ?_⟩
+          simp only [List.not_mem_nil, false_iff]
+          by_cases h : s = sid ∧ a = va
+          · simp [h, pteUsesFrame]
+          · simp only [h, ↓reduceIte]; intro hu; exact h (hex.2.2 s a hu)
+        · rcases hinv.refCount_exact f hun with ⟨holders, hndH, hlenH, hmemH⟩
+          refine ⟨holders, hndH, by simp [hfeq, hlenH], fun s a => ?_⟩
+          rw [hmemH s a]
+          by_cases h : s = sid ∧ a = va
+          · rcases h with ⟨rfl, rfl⟩
+            simp [hp, pteUsesFrame, Ne.symm hfeq]
+          · simp [h]
+      space_frame_unique := by
+        intro s a₁ a₂ f hun h1 h2; dsimp only at h1 h2
+        by_cases ha1 : s = sid ∧ a₁ = va
+        · simp [ha1, pteUsesFrame] at h1
+        · by_cases ha2 : s = sid ∧ a₂ = va
+          · simp [ha2, pteUsesFrame] at h2
+          · simp only [ha1, ↓reduceIte] at h1; simp only [ha2, ↓reduceIte] at h2
+            exact hinv.space_frame_unique s a₁ a₂ f hun h1 h2
     }
   | cowShared acc nx oldFrame =>
     have hcow := hinv.cow_valid sid va acc nx oldFrame hp
     have hnotin : oldFrame ∉ c.privPool := by
       intro hmem
       exact (hinv.pool_fresh oldFrame hmem).2 sid va (by rw [hp]; rfl)
+    rcases hinv.refCount_exact oldFrame hcow.1 with ⟨holders, hndH, hlenH, hmemH⟩
+    have hinH : (sid, va) ∈ holders := (hmemH sid va).mpr (by rw [hp]; rfl)
+    let holders' := holders.erase (sid, va)
+    have hndH' : holders'.Nodup := hndH.erase _
+    have hlenH' : holders'.length = c.refCount oldFrame - 1 := by
+      simp [holders', List.length_erase_of_mem hinH, hlenH]
+    have hmemH' : ∀ s a, (s, a) ∈ holders' ↔ ¬ (s = sid ∧ a = va) ∧ pteUsesFrame oldFrame (c.pt s a) := by
+      intro s a
+      simp only [holders', hndH.mem_erase_iff, hmemH, ne_eq, Prod.mk.injEq]
     dsimp only
     split
-    · next hlast =>
+    · next hrc1 =>
+      have hnilH' : holders' = [] := List.eq_nil_of_length_eq_zero (by omega)
+      have hlast : ∀ s a, (s = sid ∧ a = va) ∨ ¬ pteUsesFrame oldFrame (c.pt s a) := by
+        intro s a
+        by_cases h : s = sid ∧ a = va
+        · exact Or.inl h
+        · right; intro hu
+          have := (hmemH' s a).mpr ⟨h, hu⟩
+          rw [hnilH'] at this; cases this
       refine {
         active_live := hinv.active_live
         active_unique := hinv.active_unique
@@ -476,8 +563,36 @@ theorem releasePrivateAt_preserves_inv {SpaceId Regs Fx Data : Type} [DecidableE
           by_cases h : s = sid ∧ a = va
           · simp [h] at hne
           · simp only [h, ↓reduceIte] at hne; exact hinv.mappedVas_complete s a hne
+        refCount_exact := by
+          intro f hun
+          by_cases hfeq : f = oldFrame
+          · subst hfeq
+            refine ⟨[], List.nodup_nil, by simp, fun s a => ?_⟩
+            simp only [List.not_mem_nil, false_iff]
+            by_cases h : s = sid ∧ a = va
+            · simp [h, pteUsesFrame]
+            · simp only [h, ↓reduceIte]
+              rcases hlast s a with h1 | h1
+              · exact absurd h1 h
+              · exact h1
+          · rcases hinv.refCount_exact f hun with ⟨hs, hndHs, hlenHs, hmemHs⟩
+            refine ⟨hs, hndHs, by simp [hfeq, hlenHs], fun s a => ?_⟩
+            rw [hmemHs s a]
+            by_cases h : s = sid ∧ a = va
+            · rcases h with ⟨rfl, rfl⟩
+              simp [hp, pteUsesFrame, Ne.symm hfeq]
+            · simp [h]
+        space_frame_unique := by
+          intro s a₁ a₂ f hun h1 h2; dsimp only at h1 h2
+          by_cases ha1 : s = sid ∧ a₁ = va
+          · simp [ha1, pteUsesFrame] at h1
+          · by_cases ha2 : s = sid ∧ a₂ = va
+            · simp [ha2, pteUsesFrame] at h2
+            · simp only [ha1, ↓reduceIte] at h1; simp only [ha2, ↓reduceIte] at h2
+              exact hinv.space_frame_unique s a₁ a₂ f hun h1 h2
       }
-    · refine {
+    · next hrc2 =>
+      refine {
         active_live := hinv.active_live
         active_unique := hinv.active_unique
         dead_spaces_empty := by
@@ -512,7 +627,7 @@ theorem releasePrivateAt_preserves_inv {SpaceId Regs Fx Data : Type} [DecidableE
           · simp only [h, ↓reduceIte] at hm
             have hc := hinv.cow_valid s a acc' nx' f hm
             by_cases hfeq : f = oldFrame
-            · subst hfeq; exact ⟨hc.1, by simp⟩
+            · subst hfeq; exact ⟨hc.1, by simp; omega⟩
             · exact ⟨hc.1, by simp [hfeq, hc.2]⟩
         borrowed_valid := by
           intro s a acc' nx' f hm; dsimp only at hm
@@ -534,6 +649,30 @@ theorem releasePrivateAt_preserves_inv {SpaceId Regs Fx Data : Type} [DecidableE
           by_cases h : s = sid ∧ a = va
           · simp [h] at hne
           · simp only [h, ↓reduceIte] at hne; exact hinv.mappedVas_complete s a hne
+        refCount_exact := by
+          intro f hun
+          by_cases hfeq : f = oldFrame
+          · subst hfeq
+            refine ⟨holders', hndH', by simp [hlenH'], fun s a => ?_⟩
+            rw [hmemH' s a]
+            by_cases h : s = sid ∧ a = va
+            · simp [h, pteUsesFrame]
+            · simp [h]
+          · rcases hinv.refCount_exact f hun with ⟨hs, hndHs, hlenHs, hmemHs⟩
+            refine ⟨hs, hndHs, by simp [hfeq, hlenHs], fun s a => ?_⟩
+            rw [hmemHs s a]
+            by_cases h : s = sid ∧ a = va
+            · rcases h with ⟨rfl, rfl⟩
+              simp [hp, pteUsesFrame, Ne.symm hfeq]
+            · simp [h]
+        space_frame_unique := by
+          intro s a₁ a₂ f hun h1 h2; dsimp only at h1 h2
+          by_cases ha1 : s = sid ∧ a₁ = va
+          · simp [ha1, pteUsesFrame] at h1
+          · by_cases ha2 : s = sid ∧ a₂ = va
+            · simp [ha2, pteUsesFrame] at h2
+            · simp only [ha1, ↓reduceIte] at h1; simp only [ha2, ↓reduceIte] at h2
+              exact hinv.space_frame_unique s a₁ a₂ f hun h1 h2
       }
 
 theorem releasePrivateAt_alpha_other {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
@@ -544,6 +683,22 @@ theorem releasePrivateAt_alpha_other {SpaceId Regs Fx Data : Type} [DecidableEq 
   cases hp : c.pt sid va with
   | cowShared _ _ _ => dsimp only; split <;> simp [metalAlpha, hne]
   | _ => simp [metalAlpha, hne]
+
+/-- After `releasePrivateAt c sid va`, no unallocated (private/COW) frame is referenced
+    at `(sid, va)` (either the PTE was cleared to `.absent`, or it was non-private/borrowed). -/
+theorem releasePrivateAt_pt_not_unalloc {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
+    (sid : SpaceId) (va : BitVec 64) {f : BitVec 64} (hun : c.ledger f = .unallocated) :
+    ¬ pteUsesFrame f ((releasePrivateAt c sid va).pt sid va) := by
+  unfold releasePrivateAt
+  cases hp : c.pt sid va with
+  | absent | intercepted | reserved _ _ => simp [hp, pteUsesFrame]
+  | ownedExclusive _ _ _ => simp [pteUsesFrame]
+  | cowShared _ _ _ => dsimp only; split <;> simp [pteUsesFrame]
+  | borrowed acc nx f' =>
+    have hsr := hinv.borrowed_valid sid va acc nx f' hp
+    simp only [hp, pteUsesFrame]
+    intro h; subst h; rw [hun] at hsr; cases hsr
 
 /-- Clear `(sid, va)` to `.absent`, releasing any `ownedExclusive` or `cowShared`
     private frame back to `privPool` (when its final reference disappears). -/
@@ -607,6 +762,26 @@ theorem clearPteAt_preserves_inv {SpaceId Regs Fx Data : Type} [DecidableEq Spac
       by_cases h : s = sid ∧ a = va
       · simp [h] at hne
       · simp only [h, ↓reduceIte] at hne; exact hinv0.mappedVas_complete s a hne
+    refCount_exact := by
+      intro f hun
+      rcases hinv0.refCount_exact f hun with ⟨holders, hndH, hlenH, hmemH⟩
+      refine ⟨holders, hndH, hlenH, fun s a => ?_⟩
+      rw [hmemH s a]
+      by_cases h : s = sid ∧ a = va
+      · rcases h with ⟨rfl, rfl⟩
+        have hnot : ¬ pteUsesFrame f (c0.pt s a) :=
+          releasePrivateAt_pt_not_unalloc hinv s a (by rwa [← releasePrivateAt_ledger c s a])
+        simp only [and_self, ↓reduceIte]
+        exact ⟨fun hu => absurd hu hnot, fun hu => by simp [pteUsesFrame] at hu⟩
+      · simp [h]
+    space_frame_unique := by
+      intro s a₁ a₂ f hun h1 h2; dsimp only at h1 h2
+      by_cases ha1 : s = sid ∧ a₁ = va
+      · simp [ha1, pteUsesFrame] at h1
+      · by_cases ha2 : s = sid ∧ a₂ = va
+        · simp [ha2, pteUsesFrame] at h2
+        · simp only [ha1, ↓reduceIte] at h1; simp only [ha2, ↓reduceIte] at h2
+          exact hinv0.space_frame_unique s a₁ a₂ f hun h1 h2
   }
 
 /-- Fold `clearPteAt` over a finite list of virtual addresses in space `sid`. -/
@@ -724,6 +899,8 @@ theorem releaseSpace_preserves_inv {SpaceId Regs Fx Data : Type} [DecidableEq Sp
         exact absurd habs hne
       · simp only [releaseSpace, hs, ↓reduceIte]
         exact hinv1.mappedVas_complete s a hne
+    refCount_exact := hinv1.refCount_exact
+    space_frame_unique := hinv1.space_frame_unique
   }
 
 theorem releaseSpace_fields {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
@@ -883,6 +1060,40 @@ theorem allocPrivateAt_preserves_inv {SpaceId Regs Fx Data : Type} [DecidableEq 
           by_cases hs : s = sid
           · subst hs; simp [hinv0.mappedVas_complete s a hne]
           · simp only [hs, ↓reduceIte]; exact hinv0.mappedVas_complete s a hne
+      refCount_exact := by
+        intro f hun
+        by_cases hfeq : f = nf
+        · subst hfeq
+          refine ⟨[(sid, va)], List.nodup_singleton _, by simp, fun s a => ?_⟩
+          by_cases h : s = sid ∧ a = va
+          · rcases h with ⟨rfl, rfl⟩; simp [pteUsesFrame]
+          · simp only [List.mem_singleton, Prod.mk.injEq, h, ↓reduceIte, false_iff]
+            exact hfr.2 s a
+        · rcases hinv0.refCount_exact f hun with ⟨holders, hndH, hlenH, hmemH⟩
+          refine ⟨holders, hndH, by simp [hfeq, hlenH], fun s a => ?_⟩
+          rw [hmemH s a]
+          by_cases h : s = sid ∧ a = va
+          · rcases h with ⟨rfl, rfl⟩
+            have hnot : ¬ pteUsesFrame f (c0.pt s a) :=
+              releasePrivateAt_pt_not_unalloc hinv s a (by rwa [← releasePrivateAt_ledger c s a])
+            simp only [and_self, ↓reduceIte]
+            exact ⟨fun hu => absurd hu hnot, fun hu => by simp [pteUsesFrame, Ne.symm hfeq] at hu⟩
+          · simp [h]
+      space_frame_unique := by
+        intro s a₁ a₂ f hun h1 h2; dsimp only at h1 h2
+        by_cases ha1 : s = sid ∧ a₁ = va
+        · rcases ha1 with ⟨rfl, rfl⟩
+          simp only [and_self, ↓reduceIte, pteUsesFrame] at h1; subst h1
+          by_cases ha2 : a₂ = a₁
+          · exact ha2.symm
+          · simp only [ha2, and_false, ↓reduceIte] at h2; exact absurd h2 (hfr.2 s a₂)
+        · by_cases ha2 : s = sid ∧ a₂ = va
+          · rcases ha2 with ⟨rfl, rfl⟩
+            simp only [and_self, ↓reduceIte, pteUsesFrame] at h2; subst h2
+            have ha1' : a₁ ≠ a₂ := fun h => ha1 ⟨rfl, h⟩
+            simp only [ha1', and_false, ↓reduceIte] at h1; exact absurd h1 (hfr.2 s a₁)
+          · simp only [ha1, ↓reduceIte] at h1; simp only [ha2, ↓reduceIte] at h2
+            exact hinv0.space_frame_unique s a₁ a₂ f hun h1 h2
     }
 
 theorem allocPrivateAt_alpha {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
@@ -1056,19 +1267,19 @@ theorem metalTryCowSplit_progress {SpaceId Regs Fx Data : Type} [DecidableEq Spa
         · simp [hsa]
       rw [hsp]
     have hinv' := allocPrivateAt_preserves_inv hinv hlive hva acc nx (c.ram oldFrame)
-    by_cases hlast : ∀ s a, (s = sid ∧ a = va) ∨ ¬ pteUsesFrame oldFrame (c.pt s a)
+    by_cases hrc1 : c.refCount oldFrame ≤ 1
     · refine ⟨allocPrivateAt c sid va acc nx (c.ram oldFrame), oldFrame, ?_, hinv', hα_eq, ?_, ?_, ?_, ?_⟩
       · simp [metalTryCowSplit, hp, hpool]
-      · simp [allocPrivateAt, releasePrivateAt, hp, hlast]
-      · simp [allocPrivateAt, releasePrivateAt, hp, hlast]
-      · simp [allocPrivateAt, releasePrivateAt, hp, hlast, hpool]
-      · simp [allocPrivateAt, releasePrivateAt, hp, hlast, hpool]
+      · simp [allocPrivateAt, releasePrivateAt, hp, hrc1]
+      · simp [allocPrivateAt, releasePrivateAt, hp, hrc1]
+      · simp [allocPrivateAt, releasePrivateAt, hp, hrc1, hpool]
+      · simp [allocPrivateAt, releasePrivateAt, hp, hrc1, hpool]
     · refine ⟨allocPrivateAt c sid va acc nx (c.ram oldFrame), nf0, ?_, hinv', hα_eq, ?_, ?_, ?_, ?_⟩
       · simp [metalTryCowSplit, hp, hpool]
-      · simp [allocPrivateAt, releasePrivateAt, hp, hlast, hpool]
-      · simp [allocPrivateAt, releasePrivateAt, hp, hlast, hpool]
-      · simp [allocPrivateAt, releasePrivateAt, hp, hlast, hpool]
-      · simp [allocPrivateAt, releasePrivateAt, hp, hlast, hpool]
+      · simp [allocPrivateAt, releasePrivateAt, hp, hrc1, hpool]
+      · simp [allocPrivateAt, releasePrivateAt, hp, hrc1, hpool]
+      · simp [allocPrivateAt, releasePrivateAt, hp, hrc1, hpool]
+      · simp [allocPrivateAt, releasePrivateAt, hp, hrc1, hpool]
 
 -- ============================================================================
 -- 7. Concrete COW-Based `user_fork` Refines COW-Free Abstract `userFork`
@@ -1117,7 +1328,8 @@ theorem abstractPte_cowForkPte {Data : Type} (ram : BitVec 64 → Data) (p : Met
 
 theorem metalUserForkCore_preserves_inv {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (c : MetalMachineState SpaceId Regs Fx Data) (child : SpaceId)
-    (hinv : MetalInv c) (hparked : c.lifecycle child = .parked) :
+    (hinv : MetalInv c) (hparked : c.lifecycle child = .parked)
+    (hchild_empty : ∀ va, c.pt child va = .absent) :
     MetalInv (metalUserForkCore c child) where
   active_live := hinv.active_live
   active_unique := hinv.active_unique
@@ -1223,6 +1435,103 @@ theorem metalUserForkCore_preserves_inv {SpaceId Regs Fx Data : Type} [Decidable
       have hne_c : sid ≠ child := fun h => hnot (Or.inl h)
       simp only [hne_c, ↓reduceIte]
       exact hinv.mappedVas_complete sid va hne
+  refCount_exact := by
+    intro f hun
+    rcases hinv.refCount_exact f hun with ⟨holders, hndH, hlenH, hmemH⟩
+    have hne_ca : child ≠ c.active := by
+      intro h; rw [h, hinv.active_live] at hparked; cases hparked
+    by_cases hhas : spaceHasPrivateOrCow c c.active f
+    · rcases hhas with ⟨va0, a0, nx0, hp0 | hp0⟩
+      · have hu0 : pteUsesFrame f (c.pt c.active va0) := by rw [hp0]; rfl
+        have hnotin : (child, va0) ∉ holders := by
+          intro hin
+          have := (hmemH child va0).mp hin
+          rw [hchild_empty va0] at this; exact this
+        refine ⟨(child, va0) :: holders, List.nodup_cons.mpr ⟨hnotin, hndH⟩, ?_, fun s a => ?_⟩
+        · simp only [List.length_cons, hlenH, metalUserForkCore]
+          have hhas' : spaceHasPrivateOrCow c c.active f := ⟨va0, a0, nx0, Or.inl hp0⟩
+          simp [hhas']
+        · simp only [List.mem_cons, Prod.mk.injEq, hmemH, metalUserForkCore]
+          by_cases hsc : s = child
+          · subst hsc
+            simp only [true_or, ↓reduceIte, true_and]
+            constructor
+            · rintro (rfl | h)
+              · rw [hp0]; rfl
+              · rw [hchild_empty a] at h; exact False.elim h
+            · intro hu
+              have huAct : pteUsesFrame f (c.pt c.active a) := by
+                cases hp : c.pt c.active a <;> rw [hp] at hu <;> simp [cowForkPte, pteUsesFrame] at hu ⊢ <;> exact hu
+              exact Or.inl (hinv.space_frame_unique c.active a va0 f hun huAct hu0)
+          · simp only [hsc, false_and, false_or]
+            by_cases hsa : s = c.active
+            · subst hsa
+              simp only [↓reduceIte]
+              cases c.pt c.active a <;> simp [cowForkPte, pteUsesFrame]
+            · simp [hsa]
+      · have hu0 : pteUsesFrame f (c.pt c.active va0) := by rw [hp0]; rfl
+        have hnotin : (child, va0) ∉ holders := by
+          intro hin
+          have := (hmemH child va0).mp hin
+          rw [hchild_empty va0] at this; exact this
+        refine ⟨(child, va0) :: holders, List.nodup_cons.mpr ⟨hnotin, hndH⟩, ?_, fun s a => ?_⟩
+        · simp only [List.length_cons, hlenH, metalUserForkCore]
+          have hhas' : spaceHasPrivateOrCow c c.active f := ⟨va0, a0, nx0, Or.inr hp0⟩
+          simp [hhas']
+        · simp only [List.mem_cons, Prod.mk.injEq, hmemH, metalUserForkCore]
+          by_cases hsc : s = child
+          · subst hsc
+            simp only [true_or, ↓reduceIte, true_and]
+            constructor
+            · rintro (rfl | h)
+              · rw [hp0]; rfl
+              · rw [hchild_empty a] at h; exact False.elim h
+            · intro hu
+              have huAct : pteUsesFrame f (c.pt c.active a) := by
+                cases hp : c.pt c.active a <;> rw [hp] at hu <;> simp [cowForkPte, pteUsesFrame] at hu ⊢ <;> exact hu
+              exact Or.inl (hinv.space_frame_unique c.active a va0 f hun huAct hu0)
+          · simp only [hsc, false_and, false_or]
+            by_cases hsa : s = c.active
+            · subst hsa
+              simp only [↓reduceIte]
+              cases c.pt c.active a <;> simp [cowForkPte, pteUsesFrame]
+            · simp [hsa]
+    · refine ⟨holders, hndH, by simp [metalUserForkCore, hhas, hlenH], fun s a => ?_⟩
+      rw [hmemH s a]
+      simp only [metalUserForkCore]
+      by_cases hsc : s = child
+      · subst hsc
+        simp only [true_or, ↓reduceIte, hchild_empty a, pteUsesFrame, false_iff]
+        intro hu
+        cases hp : c.pt c.active a with
+        | ownedExclusive a' nx' f' =>
+          rw [hp] at hu; simp only [cowForkPte] at hu; subst hu
+          exact hhas ⟨a, a', nx', Or.inl hp⟩
+        | cowShared a' nx' f' =>
+          rw [hp] at hu; simp only [cowForkPte] at hu; subst hu
+          exact hhas ⟨a, a', nx', Or.inr hp⟩
+        | borrowed a' nx' f' =>
+          rw [hp] at hu; simp only [cowForkPte] at hu
+          simp only [metalUserForkCore] at hun
+          have := hinv.borrowed_valid c.active a a' nx' f' hp; rw [hu, hun] at this; cases this
+        | absent | intercepted | reserved _ _ => rw [hp] at hu; simp [cowForkPte] at hu
+      · by_cases hsa : s = c.active
+        · subst hsa
+          simp only [or_true, ↓reduceIte]
+          cases c.pt c.active a <;> simp [cowForkPte, pteUsesFrame]
+        · simp [hsc, hsa]
+  space_frame_unique := by
+    intro s a₁ a₂ f hun h1 h2
+    simp only [metalUserForkCore] at h1 h2
+    by_cases hca : s = child ∨ s = c.active
+    · simp only [hca, ↓reduceIte] at h1 h2
+      have hu1 : pteUsesFrame f (c.pt c.active a₁) := by
+        cases hp : c.pt c.active a₁ <;> rw [hp] at h1 <;> simp [cowForkPte, pteUsesFrame] at h1 ⊢ <;> exact h1
+      have hu2 : pteUsesFrame f (c.pt c.active a₂) := by
+        cases hp : c.pt c.active a₂ <;> rw [hp] at h2 <;> simp [cowForkPte, pteUsesFrame] at h2 ⊢ <;> exact h2
+      exact hinv.space_frame_unique c.active a₁ a₂ f hun hu1 hu2
+    · simp only [hca, ↓reduceIte] at h1 h2
+      exact hinv.space_frame_unique s a₁ a₂ f hun h1 h2
 
 theorem metalUserFork_preserves_inv {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (c : MetalMachineState SpaceId Regs Fx Data) (child : SpaceId)
@@ -1231,6 +1540,7 @@ theorem metalUserFork_preserves_inv {SpaceId Regs Fx Data : Type} [DecidableEq S
   metalUserForkCore_preserves_inv (releaseSpace c child) child
     (releaseSpace_preserves_inv hinv child)
     (by rw [(releaseSpace_fields c child).2.1]; exact hparked)
+    (fun va => by rw [releaseSpace_pt hinv child child va]; simp)
 
 /-- When `c.mappedVas child = []`, `releaseSpace c child = c` (up to `mappedVas`),
     so `metalUserFork c child` reduces directly to `metalUserForkCore c child`. -/
@@ -1298,53 +1608,22 @@ theorem fork_unmap_conserves_pool {SpaceId Regs Fx Data : Type} [DecidableEq Spa
     rw [hc2_core]; simp [metalUserForkCore, hc1_act, hc1_pt, cowForkPte]
   have hc2_pt_c : c2.pt child va = .cowShared acc nx f1 := by
     rw [hc2_core]; simp [metalUserForkCore, hc1_act, hc1_pt, cowForkPte]
-  have hnotlast_p : ¬ (∀ s a, (s = c.active ∧ a = va) ∨ ¬ pteUsesFrame f1 (c2.pt s a)) := by
-    intro hall
-    rcases hall child va with ⟨hc_eq, _⟩ | hnu
-    · exact hne_ca hc_eq
-    · exact hnu (by rw [hc2_pt_c]; rfl)
   have hc3_eq : c3 = { c2 with
       pt := fun s a => if s = c.active ∧ a = va then .absent else c2.pt s a
-      refCount := fun f => if f = f1 then max 1 (c2.refCount f1 - 1) else c2.refCount f } := by
+      refCount := fun f => if f = f1 then c2.refCount f1 - 1 else c2.refCount f } := by
     show releasePrivateAt c2 c.active va = _
     unfold releasePrivateAt
-    rw [hc2_pt_p]
-    dsimp only
-    simp only [hnotlast_p, ↓reduceIte]
+    rw [hc2_pt_p]; dsimp only
+    simp [hc2_rc]
   have hc3_rc : c3.refCount f1 = 1 := by rw [hc3_eq]; simp [hc2_rc]
   have hc3_pool : c3.privPool = rest := by rw [hc3_eq]; exact hc2_pool
   have hc3_pt_c : c3.pt child va = .cowShared acc nx f1 := by
     rw [hc3_eq]; simp [hne_ca, hc2_pt_c]
-  have hlast_c : ∀ s a, (s = child ∧ a = va) ∨ ¬ pteUsesFrame f1 (c3.pt s a) := by
-    intro s a
-    by_cases hsc : s = child ∧ a = va
-    · exact Or.inl hsc
-    · right
-      rw [hc3_eq]; dsimp only
-      by_cases hsp : s = c.active ∧ a = va
-      · simp [hsp, pteUsesFrame]
-      · simp only [hsp, ↓reduceIte, hc2_core, metalUserForkCore, hc1_act]
-        split
-        · next hca =>
-          have hva_ne : a ≠ va := by
-            intro ha; subst ha
-            rcases hca with rfl | rfl
-            · exact hsc ⟨rfl, rfl⟩
-            · exact hsp ⟨rfl, rfl⟩
-          rw [hc1_pt]
-          simp only [hva_ne, and_false, ↓reduceIte]
-          cases hp : c.pt c.active a <;> simp [cowForkPte, pteUsesFrame]
-          · intro hf; subst hf; exact hfr1.2 c.active a (by rw [hp]; rfl)
-          · intro hf; subst hf; exact hfr1.2 c.active a (by rw [hp]; rfl)
-          · intro hf; subst hf; exact hfr1.2 c.active a (by rw [hp]; rfl)
-        · rw [hc1_pt]
-          simp only [hsp, ↓reduceIte]
-          exact hfr1.2 s a
   have hc4_eq : releasePrivateAt c3 child va = { c3 with
       pt := fun s a => if s = child ∧ a = va then .absent else c3.pt s a
       refCount := fun f => if f = f1 then 0 else c3.refCount f
       privPool := f1 :: c3.privPool } := by
-    unfold releasePrivateAt; rw [hc3_pt_c]; dsimp only; simp [hlast_c]
+    unfold releasePrivateAt; rw [hc3_pt_c]; dsimp only; simp [hc3_rc]
   refine ⟨hc2_rc, hc3_rc, ?_, ?_⟩
   · rw [hc4_eq]; simp
   · rw [hc4_eq]; simp [hc3_pool, hpool]
@@ -1415,15 +1694,10 @@ theorem fork_cowSplit_unmap_conserves_pool {SpaceId Regs Fx Data : Type} [Decida
     rw [hc2_core]; simp [metalUserForkCore, hc1_act, hc1_pt, cowForkPte]
   have hc2_pt_c : c2.pt child va = .cowShared acc nx f1 := by
     rw [hc2_core]; simp [metalUserForkCore, hc1_act, hc1_pt, cowForkPte]
-  have hnotlast_c : ¬ (∀ s a, (s = child ∧ a = va) ∨ ¬ pteUsesFrame f1 (c2.pt s a)) := by
-    intro hall
-    rcases hall c.active va with ⟨hp_eq, _⟩ | hnu
-    · exact hne_ca hp_eq.symm
-    · exact hnu (by rw [hc2_pt_p]; rfl)
   have hrel_c2 : releasePrivateAt c2 child va = { c2 with
       pt := fun s a => if s = child ∧ a = va then .absent else c2.pt s a
-      refCount := fun f => if f = f1 then max 1 (c2.refCount f1 - 1) else c2.refCount f } := by
-    unfold releasePrivateAt; rw [hc2_pt_c]; dsimp only; simp only [hnotlast_c, ↓reduceIte]
+      refCount := fun f => if f = f1 then c2.refCount f1 - 1 else c2.refCount f } := by
+    unfold releasePrivateAt; rw [hc2_pt_c]; dsimp only; simp [hc2_rc]
   have hc3_eq : c3 = { releasePrivateAt c2 child va with
       pt := fun s a => if s = child ∧ a = va then .ownedExclusive acc nx f2 else (releasePrivateAt c2 child va).pt s a
       ram := fun f => if f = f2 then c2.ram f1 else (releasePrivateAt c2 child va).ram f
@@ -1444,39 +1718,12 @@ theorem fork_cowSplit_unmap_conserves_pool {SpaceId Regs Fx Data : Type} [Decida
     rw [hrel_c2]; simp [hne_ca.symm, hc2_pt_p]
   have hc3_pt_c : c3.pt child va = .ownedExclusive acc nx f2 := by
     rw [hc3_eq]; simp
-  have hlast_p : ∀ s a, (s = c.active ∧ a = va) ∨ ¬ pteUsesFrame f1 (c3.pt s a) := by
-    intro s a
-    by_cases hsp : s = c.active ∧ a = va
-    · exact Or.inl hsp
-    · right
-      rw [hc3_eq]; dsimp only
-      by_cases hsc : s = child ∧ a = va
-      · simp [hsc, pteUsesFrame, hf12.symm]
-      · simp only [hsc, ↓reduceIte]
-        rw [hrel_c2]; dsimp only
-        simp only [hsc, ↓reduceIte, hc2_core, metalUserForkCore, hc1_act]
-        split
-        · next hca =>
-          have hva_ne : a ≠ va := by
-            intro ha; subst ha
-            rcases hca with rfl | rfl
-            · exact hsc ⟨rfl, rfl⟩
-            · exact hsp ⟨rfl, rfl⟩
-          rw [hc1_pt]
-          simp only [hva_ne, and_false, ↓reduceIte]
-          cases hp : c.pt c.active a <;> simp [cowForkPte, pteUsesFrame]
-          · intro hf; subst hf; exact hfr1.2 c.active a (by rw [hp]; rfl)
-          · intro hf; subst hf; exact hfr1.2 c.active a (by rw [hp]; rfl)
-          · intro hf; subst hf; exact hfr1.2 c.active a (by rw [hp]; rfl)
-        · rw [hc1_pt]
-          simp only [hsp, ↓reduceIte]
-          exact hfr1.2 s a
   have hc4_eq : c4 = { c3 with
       pt := fun s a => if s = c.active ∧ a = va then .absent else c3.pt s a
       refCount := fun f => if f = f1 then 0 else c3.refCount f
       privPool := f1 :: c3.privPool } := by
     show releasePrivateAt c3 c.active va = _
-    unfold releasePrivateAt; rw [hc3_pt_p]; dsimp only; simp [hlast_p]
+    unfold releasePrivateAt; rw [hc3_pt_p]; dsimp only; simp [hc3_rc1]
   have hc4_rc1 : c4.refCount f1 = 0 := by rw [hc4_eq]; simp
   have hc4_pool : c4.privPool = f1 :: rest := by rw [hc4_eq]; simp [hc3_pool]
   have hc4_pt_c : c4.pt child va = .ownedExclusive acc nx f2 := by
@@ -1665,6 +1912,26 @@ theorem installActiveMapping_preserves_inv {SpaceId Regs Fx Data : Type} [Decida
           by_cases hs : s = c0.active
           · subst hs; simp [hinv0.mappedVas_complete c0.active a hne]
           · simp only [hs, ↓reduceIte]; exact hinv0.mappedVas_complete s a hne
+      refCount_exact := by
+        intro f hun
+        rcases hinv0.refCount_exact f hun with ⟨holders, hndH, hlenH, hmemH⟩
+        refine ⟨holders, hndH, hlenH, fun s a => ?_⟩
+        rw [hmemH s a]
+        by_cases h : s = c0.active ∧ a = va
+        · rcases h with ⟨rfl, rfl⟩
+          have hnot : ¬ pteUsesFrame f (c0.pt c0.active a) := by
+            rw [hact0]; exact releasePrivateAt_pt_not_unalloc hinv c.active a (by rwa [← hled0])
+          simp only [and_self, ↓reduceIte]
+          exact ⟨fun hu => absurd hu hnot, fun hu => by simp [pteUsesFrame] at hu⟩
+        · simp [h]
+      space_frame_unique := by
+        intro s a₁ a₂ f hun h1 h2; dsimp only at h1 h2
+        by_cases ha1 : s = c0.active ∧ a₁ = va
+        · simp [ha1, pteUsesFrame] at h1
+        · by_cases ha2 : s = c0.active ∧ a₂ = va
+          · simp [ha2, pteUsesFrame] at h2
+          · simp only [ha1, ↓reduceIte] at h1; simp only [ha2, ↓reduceIte] at h2
+            exact hinv0.space_frame_unique s a₁ a₂ f hun h1 h2
     }
   | intercepted =>
     simp only [installActiveMapping, setActivePte]
@@ -1718,6 +1985,26 @@ theorem installActiveMapping_preserves_inv {SpaceId Regs Fx Data : Type} [Decida
           by_cases hs : s = c0.active
           · subst hs; simp [hinv0.mappedVas_complete c0.active a hne]
           · simp only [hs, ↓reduceIte]; exact hinv0.mappedVas_complete s a hne
+      refCount_exact := by
+        intro f hun
+        rcases hinv0.refCount_exact f hun with ⟨holders, hndH, hlenH, hmemH⟩
+        refine ⟨holders, hndH, hlenH, fun s a => ?_⟩
+        rw [hmemH s a]
+        by_cases h : s = c0.active ∧ a = va
+        · rcases h with ⟨rfl, rfl⟩
+          have hnot : ¬ pteUsesFrame f (c0.pt c0.active a) := by
+            rw [hact0]; exact releasePrivateAt_pt_not_unalloc hinv c.active a (by rwa [← hled0])
+          simp only [and_self, ↓reduceIte]
+          exact ⟨fun hu => absurd hu hnot, fun hu => by simp [pteUsesFrame] at hu⟩
+        · simp [h]
+      space_frame_unique := by
+        intro s a₁ a₂ f hun h1 h2; dsimp only at h1 h2
+        by_cases ha1 : s = c0.active ∧ a₁ = va
+        · simp [ha1, pteUsesFrame] at h1
+        · by_cases ha2 : s = c0.active ∧ a₂ = va
+          · simp [ha2, pteUsesFrame] at h2
+          · simp only [ha1, ↓reduceIte] at h1; simp only [ha2, ↓reduceIte] at h2
+            exact hinv0.space_frame_unique s a₁ a₂ f hun h1 h2
     }
   | reserved acc nx =>
     simp only [installActiveMapping, setActivePte]
@@ -1771,6 +2058,26 @@ theorem installActiveMapping_preserves_inv {SpaceId Regs Fx Data : Type} [Decida
           by_cases hs : s = c0.active
           · subst hs; simp [hinv0.mappedVas_complete c0.active a hne]
           · simp only [hs, ↓reduceIte]; exact hinv0.mappedVas_complete s a hne
+      refCount_exact := by
+        intro f hun
+        rcases hinv0.refCount_exact f hun with ⟨holders, hndH, hlenH, hmemH⟩
+        refine ⟨holders, hndH, hlenH, fun s a => ?_⟩
+        rw [hmemH s a]
+        by_cases h : s = c0.active ∧ a = va
+        · rcases h with ⟨rfl, rfl⟩
+          have hnot : ¬ pteUsesFrame f (c0.pt c0.active a) := by
+            rw [hact0]; exact releasePrivateAt_pt_not_unalloc hinv c.active a (by rwa [← hled0])
+          simp only [and_self, ↓reduceIte]
+          exact ⟨fun hu => absurd hu hnot, fun hu => by simp [pteUsesFrame] at hu⟩
+        · simp [h]
+      space_frame_unique := by
+        intro s a₁ a₂ f hun h1 h2; dsimp only at h1 h2
+        by_cases ha1 : s = c0.active ∧ a₁ = va
+        · simp [ha1, pteUsesFrame] at h1
+        · by_cases ha2 : s = c0.active ∧ a₂ = va
+          · simp [ha2, pteUsesFrame] at h2
+          · simp only [ha1, ↓reduceIte] at h1; simp only [ha2, ↓reduceIte] at h2
+            exact hinv0.space_frame_unique s a₁ a₂ f hun h1 h2
     }
   | shared acc nx frame =>
     have hsr : (releasePrivateAt c c.active va).ledger frame = .sharedResource := by
@@ -1826,6 +2133,28 @@ theorem installActiveMapping_preserves_inv {SpaceId Regs Fx Data : Type} [Decida
           by_cases hs : s = c0.active
           · subst hs; simp [hinv0.mappedVas_complete c0.active a hne]
           · simp only [hs, ↓reduceIte]; exact hinv0.mappedVas_complete s a hne
+      refCount_exact := by
+        intro f hun
+        have hne_fr : frame ≠ f := by intro h; subst h; rw [hun] at hsr; cases hsr
+        rcases hinv0.refCount_exact f hun with ⟨holders, hndH, hlenH, hmemH⟩
+        refine ⟨holders, hndH, hlenH, fun s a => ?_⟩
+        rw [hmemH s a]
+        by_cases h : s = c0.active ∧ a = va
+        · rcases h with ⟨rfl, rfl⟩
+          have hnot : ¬ pteUsesFrame f (c0.pt c0.active a) := by
+            rw [hact0]; exact releasePrivateAt_pt_not_unalloc hinv c.active a (by rwa [← hled0])
+          simp only [and_self, ↓reduceIte]
+          exact ⟨fun hu => absurd hu hnot, fun hu => by simp [pteUsesFrame, hne_fr] at hu⟩
+        · simp [h]
+      space_frame_unique := by
+        intro s a₁ a₂ f hun h1 h2; dsimp only at h1 h2
+        have hne_fr : frame ≠ f := by intro h; subst h; rw [hun] at hsr; cases hsr
+        by_cases ha1 : s = c0.active ∧ a₁ = va
+        · simp [ha1, pteUsesFrame, hne_fr] at h1
+        · by_cases ha2 : s = c0.active ∧ a₂ = va
+          · simp [ha2, pteUsesFrame, hne_fr] at h2
+          · simp only [ha1, ↓reduceIte] at h1; simp only [ha2, ↓reduceIte] at h2
+            exact hinv0.space_frame_unique s a₁ a₂ f hun h1 h2
     }
 
 theorem installActiveMapping_alpha {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
@@ -2029,7 +2358,8 @@ theorem metalApplyGuestOp_safe_unconditional {SpaceId Regs Fx Data : Type} [Deci
           dead_spaces_empty := hinv.dead_spaces_empty, mapped_addrs_valid := hinv.mapped_addrs_valid,
           exclusive_unique := hinv.exclusive_unique, cow_valid := hinv.cow_valid,
           borrowed_valid := hinv.borrowed_valid, pool_nodup := hinv.pool_nodup,
-          pool_fresh := hinv.pool_fresh, mappedVas_complete := hinv.mappedVas_complete
+          pool_fresh := hinv.pool_fresh, mappedVas_complete := hinv.mappedVas_complete,
+          refCount_exact := hinv.refCount_exact, space_frame_unique := hinv.space_frame_unique
         }, trivial, fun f hf => by
           have hne : f ≠ f0 := by intro heq; subst heq; rw [hex.1] at hf; cases hf
           simp [hne]⟩
@@ -2045,7 +2375,8 @@ theorem metalApplyGuestOp_safe_unconditional {SpaceId Regs Fx Data : Type} [Deci
           dead_spaces_empty := hinv.dead_spaces_empty, mapped_addrs_valid := hinv.mapped_addrs_valid,
           exclusive_unique := hinv.exclusive_unique, cow_valid := hinv.cow_valid,
           borrowed_valid := hinv.borrowed_valid, pool_nodup := hinv.pool_nodup,
-          pool_fresh := hinv.pool_fresh, mappedVas_complete := hinv.mappedVas_complete
+          pool_fresh := hinv.pool_fresh, mappedVas_complete := hinv.mappedVas_complete,
+          refCount_exact := hinv.refCount_exact, space_frame_unique := hinv.space_frame_unique
         }, trivial, fun f hf => by
           have hne : f ≠ f0 := by intro heq; subst heq; rw [hsr] at hf; cases hf
           simp [hne]⟩
@@ -2131,6 +2462,8 @@ theorem metalApplyGuestOp_refines {SpaceId Regs Fx Data : Type} [DecidableEq Spa
           pool_nodup := hinv.pool_nodup
           pool_fresh := hinv.pool_fresh
           mappedVas_complete := hinv.mappedVas_complete
+          refCount_exact := hinv.refCount_exact
+          space_frame_unique := hinv.space_frame_unique
         }, ?_⟩
         congr 1
         · funext s a
@@ -2173,6 +2506,8 @@ theorem metalApplyGuestOp_refines {SpaceId Regs Fx Data : Type} [DecidableEq Spa
           pool_nodup := hinv.pool_nodup
           pool_fresh := hinv.pool_fresh
           mappedVas_complete := hinv.mappedVas_complete
+          refCount_exact := hinv.refCount_exact
+          space_frame_unique := hinv.space_frame_unique
         }, ?_⟩
         congr 1
         · funext s a
@@ -2831,6 +3166,19 @@ theorem metalStep_refines {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
               intro x a hne; by_cases hxs : x = sid
               · simp [hxs] at hne
               · simp only [hxs, ↓reduceIte] at hne; exact hinv.mappedVas_complete x a hne
+            refCount_exact := by
+              intro f hun
+              rcases hinv.refCount_exact f hun with ⟨holders, hndH, hlenH, hmemH⟩
+              refine ⟨holders, hndH, hlenH, fun x a => ?_⟩
+              rw [hmemH x a]
+              by_cases hxs : x = sid
+              · subst hxs; simp [hinv.dead_spaces_empty x a (Or.inl hlc), pteUsesFrame]
+              · simp [hxs]
+            space_frame_unique := by
+              intro x a₁ a₂ f hun h1 h2
+              by_cases hxs : x = sid
+              · simp [hxs, pteUsesFrame] at h1
+              · simp only [hxs, ↓reduceIte] at h1 h2; exact hinv.space_frame_unique x a₁ a₂ f hun h1 h2
           }
         · congr 1; funext x a; by_cases hxs : x = sid <;> simp [hxs, abstractPte]
       | active | parked | destroyed =>
@@ -2864,6 +3212,8 @@ theorem metalStep_refines {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
           pool_nodup := hinv.pool_nodup
           pool_fresh := hinv.pool_fresh
           mappedVas_complete := hinv.mappedVas_complete
+          refCount_exact := hinv.refCount_exact
+          space_frame_unique := hinv.space_frame_unique
         }
       | uncreated | active | destroyed =>
         exact ⟨c, .failed .unsupported, rfl, hinv, rfl, rfl⟩
@@ -2911,6 +3261,8 @@ theorem metalStep_refines {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
             pool_nodup := hinv1.pool_nodup
             pool_fresh := hinv1.pool_fresh
             mappedVas_complete := hinv1.mappedVas_complete
+            refCount_exact := hinv1.refCount_exact
+            space_frame_unique := hinv1.space_frame_unique
           }
         · simp only [hf1.1, hf1.2.1, hf1.2.2.1, hf1.2.2.2.1, hf1.2.2.2.2.1, hf1.2.2.2.2.2.1, hf1.2.2.2.2.2.2]
           congr 1; funext x a
@@ -2946,6 +3298,20 @@ theorem metalStep_refines {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
             intro f hf; have hfr := hinv1.pool_fresh f hf
             exact ⟨by simp [hfr.1], hfr.2⟩
           mappedVas_complete := hinv1.mappedVas_complete
+          refCount_exact := by
+            intro f hun
+            have hun1 : (releaseSpace c c.active).ledger f = .unallocated := by
+              by_cases hp : (releaseSpace c c.active).ledger f = .privateBacking (releaseSpace c c.active).active
+              · simp [hp] at hun
+              · simpa [hp] using hun
+            exact hinv1.refCount_exact f hun1
+          space_frame_unique := by
+            intro x a₁ a₂ f hun h1 h2
+            have hun1 : (releaseSpace c c.active).ledger f = .unallocated := by
+              by_cases hp : (releaseSpace c c.active).ledger f = .privateBacking (releaseSpace c c.active).active
+              · simp [hp] at hun
+              · simpa [hp] using hun
+            exact hinv1.space_frame_unique x a₁ a₂ f hun1 h1 h2
         }
       · simp only [hf1.1, hf1.2.1, hf1.2.2.1, hf1.2.2.2.1, hf1.2.2.2.2.1, hf1.2.2.2.2.2.1, hf1.2.2.2.2.2.2]
         congr 1
@@ -3068,6 +3434,22 @@ theorem metalStep_refines {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
             have hfr := hinv.pool_fresh f hf
             exact ⟨by simp [applySupplyLedger, hfr.1], hfr.2⟩
           mappedVas_complete := hinv.mappedVas_complete
+          refCount_exact := by
+            intro f hun
+            have hun0 : c.ledger f = .unallocated := by
+              cases hl : c.ledger f <;> simp [applySupplyLedger, hl] at hun
+              · rfl
+              · split at hun <;> cases hun
+              · split at hun <;> cases hun
+            exact hinv.refCount_exact f hun0
+          space_frame_unique := by
+            intro x a₁ a₂ f hun h1 h2
+            have hun0 : c.ledger f = .unallocated := by
+              cases hl : c.ledger f <;> simp [applySupplyLedger, hl] at hun
+              · rfl
+              · split at hun <;> cases hun
+              · split at hun <;> cases hun
+            exact hinv.space_frame_unique x a₁ a₂ f hun0 h1 h2
         }
       · congr 1
         funext f
@@ -3095,6 +3477,8 @@ theorem metalStep_refines {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
           pool_nodup := hr.1.pool_nodup
           pool_fresh := hr.1.pool_fresh
           mappedVas_complete := hr.1.mappedVas_complete
+          refCount_exact := hr.1.refCount_exact
+          space_frame_unique := hr.1.space_frame_unique
         }, ?_, rfl⟩
         exact congrArg (fun m => { m with regs := eff.postRegs, fx := eff.postFx }) hr.2
 
@@ -3110,6 +3494,8 @@ theorem metalStep_refines {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
         pool_nodup := hinv.pool_nodup
         pool_fresh := hinv.pool_fresh
         mappedVas_complete := hinv.mappedVas_complete
+        refCount_exact := hinv.refCount_exact
+        space_frame_unique := hinv.space_frame_unique
       }, rfl, rfl⟩
 
 -- ============================================================================
@@ -3258,7 +3644,8 @@ theorem metalStep_safe_unconditional {SpaceId Regs Fx Data : Type} [DecidableEq 
         dead_spaces_empty := hs.1.dead_spaces_empty, mapped_addrs_valid := hs.1.mapped_addrs_valid,
         exclusive_unique := hs.1.exclusive_unique, cow_valid := hs.1.cow_valid,
         borrowed_valid := hs.1.borrowed_valid, pool_nodup := hs.1.pool_nodup,
-        pool_fresh := hs.1.pool_fresh, mappedVas_complete := hs.1.mappedVas_complete
+        pool_fresh := hs.1.pool_fresh, mappedVas_complete := hs.1.mappedVas_complete,
+        refCount_exact := hs.1.refCount_exact, space_frame_unique := hs.1.space_frame_unique
       }, hs.2.2⟩
   | switchFx newFx =>
     rcases metalStep_refines c (.switchFx newFx) hinv hv (Nat.zero_le _) with ⟨c', out, hst, hinv', _, _⟩
@@ -3464,23 +3851,18 @@ theorem alloc_fork_destroy_freeUserPages_conserves_all_frames
     cases s <;> by_cases ha : a = va <;> simp [ha, cowForkPte]
   have hc3_mv : c3.mappedVas false = [va] ∧ c3.mappedVas true = [va] := by
     rw [hc3_core]; simp [metalUserForkCore, hc2_eq, c1, c0, initMetalState]
-  have hnotlast3 : ¬ (∀ s a, (s = false ∧ a = va) ∨ ¬ pteUsesFrame f1 (c3.pt s a)) := by
-    intro hall
-    rcases hall true va with ⟨h, _⟩ | hnu
-    · cases h
-    · exact hnu (by rw [hc3_pt true va]; simp [pteUsesFrame])
   have hrel_c3 : releaseSpace c3 false = { c3 with
       pt := fun s a => if s = false ∧ a = va then .absent else c3.pt s a
-      refCount := fun f => if f = f1 then max 1 (c3.refCount f1 - 1) else c3.refCount f
+      refCount := fun f => if f = f1 then c3.refCount f1 - 1 else c3.refCount f
       mappedVas := fun s => if s = false then [] else c3.mappedVas s } := by
     unfold releaseSpace
     rw [hc3_mv.1]
     simp only [releaseVaList, clearPteAt]
     have hrel_one : releasePrivateAt c3 false va = { c3 with
         pt := fun s a => if s = false ∧ a = va then .absent else c3.pt s a
-        refCount := fun f => if f = f1 then max 1 (c3.refCount f1 - 1) else c3.refCount f } := by
+        refCount := fun f => if f = f1 then c3.refCount f1 - 1 else c3.refCount f } := by
       unfold releasePrivateAt
-      rw [hc3_pt false va]; simp only [↓reduceIte, hnotlast3]
+      rw [hc3_pt false va]; simp only [↓reduceIte, hc3_rc]; rfl
     rw [hrel_one]
     congr 1; funext s a; by_cases h : s = false ∧ a = va <;> simp [h]
   set c4 : MetalMachineState Bool Unit Unit Nat := { releaseSpace c3 false with
@@ -3495,11 +3877,6 @@ theorem alloc_fork_destroy_freeUserPages_conserves_all_frames
     intro s a
     simp only [c4, hrel_c3]
     cases s <;> by_cases ha : a = va <;> simp [ha, hc3_pt]
-  have hlast4 : ∀ s a, (s = true ∧ a = va) ∨ ¬ pteUsesFrame f1 (c4.pt s a) := by
-    intro s a
-    by_cases h : s = true ∧ a = va
-    · exact Or.inl h
-    · right; rw [hc4_pt]; simp [h, pteUsesFrame]
   have hrel_c4 : releaseSpace c4 true = { c4 with
       pt := fun s a => if s = true ∧ a = va then .absent else c4.pt s a
       refCount := fun f => if f = f1 then 0 else c4.refCount f
@@ -3514,7 +3891,7 @@ theorem alloc_fork_destroy_freeUserPages_conserves_all_frames
         refCount := fun f => if f = f1 then 0 else c4.refCount f
         privPool := f1 :: c4.privPool } := by
       unfold releasePrivateAt
-      rw [hc4_pt true va]; simp only [and_self, ↓reduceIte]; simp [hlast4]
+      rw [hc4_pt true va]; simp only [and_self, ↓reduceIte, hc4_rc]; rfl
     rw [hrel_one]
     congr 1; funext s a; by_cases h : s = true ∧ a = va <;> simp [h]
   set c5 : MetalMachineState Bool Unit Unit Nat := { releaseSpace c4 true with
@@ -3667,21 +4044,16 @@ theorem fork_overwriting_nonempty_child_conserves_all_frames
     show (metalUserForkCore (releaseSpace c5 false) false).mappedVas false = [va] ∧
          (metalUserForkCore (releaseSpace c5 false) false).mappedVas true = [va]
     simp only [metalUserForkCore]; rw [hrel5]; simp [hc5_eq, c4]
-  have hnotlast6 : ¬ (∀ s a, (s = false ∧ a = va) ∨ ¬ pteUsesFrame f_parent (c6.pt s a)) := by
-    intro hall
-    rcases hall true va with ⟨h, _⟩ | hnu
-    · cases h
-    · exact hnu (by rw [hc6_pt true va]; simp [pteUsesFrame])
   have hrel6 : releaseSpace c6 false = { c6 with
       pt := fun s a => if s = false ∧ a = va then .absent else c6.pt s a
-      refCount := fun f => if f = f_parent then max 1 (c6.refCount f_parent - 1) else c6.refCount f
+      refCount := fun f => if f = f_parent then c6.refCount f_parent - 1 else c6.refCount f
       mappedVas := fun s => if s = false then [] else c6.mappedVas s } := by
     unfold releaseSpace; rw [hc6_mv.1]
     simp only [releaseVaList, clearPteAt]
     have hrel_one : releasePrivateAt c6 false va = { c6 with
         pt := fun s a => if s = false ∧ a = va then .absent else c6.pt s a
-        refCount := fun f => if f = f_parent then max 1 (c6.refCount f_parent - 1) else c6.refCount f } := by
-      unfold releasePrivateAt; rw [hc6_pt false va]; simp only [↓reduceIte, hnotlast6]
+        refCount := fun f => if f = f_parent then c6.refCount f_parent - 1 else c6.refCount f } := by
+      unfold releasePrivateAt; rw [hc6_pt false va]; simp only [↓reduceIte, hc6_rc_p]; rfl
     rw [hrel_one]
     congr 1; funext s a; by_cases h : s = false ∧ a = va <;> simp [h]
   set c7 : MetalMachineState Bool Unit Unit Nat := { releaseSpace c6 false with
@@ -3695,11 +4067,6 @@ theorem fork_overwriting_nonempty_child_conserves_all_frames
   have hc7_pt : ∀ s a, c7.pt s a = if s = true ∧ a = va then .cowShared .writable false f_parent else .absent := by
     intro s a; simp only [c7, hrel6]
     cases s <;> by_cases ha : a = va <;> simp [ha, hc6_pt]
-  have hlast7 : ∀ s a, (s = true ∧ a = va) ∨ ¬ pteUsesFrame f_parent (c7.pt s a) := by
-    intro s a
-    by_cases h : s = true ∧ a = va
-    · exact Or.inl h
-    · right; rw [hc7_pt]; simp [h, pteUsesFrame]
   have hrel7 : releaseSpace c7 true = { c7 with
       pt := fun s a => if s = true ∧ a = va then .absent else c7.pt s a
       refCount := fun f => if f = f_parent then 0 else c7.refCount f
@@ -3712,7 +4079,7 @@ theorem fork_overwriting_nonempty_child_conserves_all_frames
         pt := fun s a => if s = true ∧ a = va then .absent else c7.pt s a
         refCount := fun f => if f = f_parent then 0 else c7.refCount f
         privPool := f_parent :: c7.privPool } := by
-      unfold releasePrivateAt; rw [hc7_pt true va]; simp only [and_self, ↓reduceIte]; simp [hlast7]
+      unfold releasePrivateAt; rw [hc7_pt true va]; simp only [and_self, ↓reduceIte, hc7_rc_p]; rfl
     rw [hrel_one]
     congr 1; funext s a; by_cases h : s = true ∧ a = va <;> simp [h]
   set c8 : MetalMachineState Bool Unit Unit Nat := { releaseSpace c7 true with

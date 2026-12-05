@@ -318,6 +318,30 @@ theorem cpuMetalCoupling_inhabited :
       by_cases h : s = true ∧ a = 0x1000#64
       · rcases h with ⟨_, rfl⟩; simp
       · simp [h] at hne
+    refCount_exact := by
+      intro f _
+      by_cases hf : f = 0x2#64
+      · subst hf
+        refine ⟨[(true, 0x1000#64)], by decide, by simp [m0], ?_⟩
+        intro s a
+        simp only [List.mem_singleton, Prod.mk.injEq, m0]
+        by_cases h : s = true ∧ a = 0x1000#64
+        · simp [h, pteUsesFrame]
+        · simp [h, pteUsesFrame]
+      · refine ⟨[], List.nodup_nil, by simp [m0, hf], ?_⟩
+        intro s a
+        simp only [List.not_mem_nil, false_iff, m0]
+        by_cases h : s = true ∧ a = 0x1000#64
+        · simp [h, pteUsesFrame, Ne.symm hf]
+        · simp [h, pteUsesFrame]
+    space_frame_unique := by
+      intro s a₁ a₂ f _ hu₁ hu₂
+      simp only [m0] at hu₁ hu₂
+      by_cases h1 : s = true ∧ a₁ = 0x1000#64
+      · by_cases h2 : s = true ∧ a₂ = 0x1000#64
+        · exact h1.2.trans h2.2.symm
+        · simp [h2, pteUsesFrame] at hu₂
+      · simp [h1, pteUsesFrame] at hu₁
   }
   have hr3 : RetroosRing3Inv cpu0 (fun f => m0.ledger f = .kernelOwned)
       0x100000#32 0x08#16 0x1B#16 := {
@@ -1000,13 +1024,13 @@ theorem intelCpu_cow_pf_resume_refines {SpaceId Regs Fx : Type} [DecidableEq Spa
     rw [hm_res_eq] at hpt_res
     unfold allocPrivateAt at hpt_res; dsimp only at hpt_res
     unfold releasePrivateAt at hpt_res; rw [hcow] at hpt_res; dsimp only at hpt_res
-    by_cases hlast : ∀ s a, (s = m.active ∧ a = pageBase va) ∨ ¬ pteUsesFrame oldFrame (m.pt s a)
-    · simp [hlast] at hpt_res
+    by_cases hrc1 : m.refCount oldFrame ≤ 1
+    · simp [hrc1] at hpt_res
       exact Or.inr hpt_res.symm
     · cases hpool : m.privPool with
       | nil => rw [hpool] at havail; simp at havail
       | cons nf0 rest =>
-        simp [hlast, hpool] at hpt_res
+        simp [hrc1, hpool] at hpt_res
         exact Or.inl (by rw [← hpt_res]; simp)
   have hphys_nf := hphysRes nf hnf_src
   -- Stage 3: Coupling holds for `(cpu_res, m_res)`
@@ -1255,6 +1279,28 @@ theorem cpuMetalCowCoupling_cow_inhabited :
       by_cases h : a = 0x1000#64
       · subst h; simp
       · simp [h] at hne
+    refCount_exact := by
+      intro f _
+      by_cases hf : f = 0x2#64
+      · subst hf
+        refine ⟨[(true, 0x1000#64), (false, 0x1000#64)], by decide, by simp [m0], ?_⟩
+        intro s a
+        simp only [List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq, m0]
+        cases s <;> by_cases h : a = 0x1000#64 <;> simp [h, pteUsesFrame]
+      · refine ⟨[], List.nodup_nil, by simp [m0, hf], ?_⟩
+        intro s a
+        simp only [List.not_mem_nil, false_iff, m0]
+        by_cases h : a = 0x1000#64
+        · simp [h, pteUsesFrame, Ne.symm hf]
+        · simp [h, pteUsesFrame]
+    space_frame_unique := by
+      intro s a₁ a₂ f _ hu₁ hu₂
+      simp only [m0] at hu₁ hu₂
+      by_cases h1 : a₁ = 0x1000#64
+      · by_cases h2 : a₂ = 0x1000#64
+        · exact h1.trans h2.symm
+        · simp [h2, pteUsesFrame] at hu₂
+      · simp [h1, pteUsesFrame] at hu₁
   }
   have hr3 : RetroosRing3Inv cpu0 (fun f => m0.ledger f = .kernelOwned)
       0x100000#32 0x08#16 0x1B#16 := {
@@ -1375,18 +1421,14 @@ theorem cpuMetalCowCoupling_cow_inhabited :
             hne11_10, hne11_12, hne11_13]
       · simp only [h0, and_false, false_and, ↓reduceIte, hp0w, Bool.not_false,
           Option.map_none, hne10_11, hne10_12, hne10_13]
-  have hnotlast0 : ¬ (∀ s a, (s = true ∧ a = 0x1000#64) ∨ ¬ pteUsesFrame 0x2#64 (m0.pt s a)) := by
-    intro hall
-    rcases hall false 0x1000#64 with ⟨h, _⟩ | hnu
-    · cases h
-    · exact hnu (by simp [m0, pteUsesFrame])
   have hres := intelCpu_cow_pf_resume_refines hc0 42 hcow0 (by simp [m0]) mkPhysRes hphys_ok
   exact ⟨cpu0, m0, hc0, by decide, hres.1, by
     rcases hres.2 with ⟨m_res, nf, cpu', htry, _, hα_res, hpt_res, _, hstep_res, _, hα', hkern⟩
     have hnf4 : nf = 0x4#64 := by
       simp only [metalTryCowSplit, m0] at htry
       injection htry with hm; subst hm
-      simp only [allocPrivateAt, releasePrivateAt, hpb1234, m0, hnotlast0, ↓reduceIte] at hpt_res
+      simp only [allocPrivateAt, releasePrivateAt, hpb1234,
+        show ¬ (2 ≤ 1) by omega, ↓reduceIte] at hpt_res
       injection hpt_res with _ _ h; exact h.symm
     subst hnf4
     have hphys4 : IntelCpu.hwWalk cpu0.pagingMode (mkPhysRes 0x4#64) cpu0.cr3 cpu0.paePdpt 0x1234#64
@@ -1406,10 +1448,11 @@ theorem cpuMetalCowCoupling_cow_inhabited :
       unfold allocPrivateAt; dsimp only
       have hrel_m0 : releasePrivateAt m0 true 0x1000#64 = { m0 with
           pt := fun s a => if s = true ∧ a = 0x1000#64 then .absent else m0.pt s a
-          refCount := fun f => if f = 0x2#64 then max 1 (m0.refCount 0x2#64 - 1) else m0.refCount f } := by
+          refCount := fun f => if f = 0x2#64 then m0.refCount 0x2#64 - 1 else m0.refCount f } := by
         unfold releasePrivateAt
         have hpt0 : m0.pt true 0x1000#64 = .cowShared .writable false 0x2#64 := rfl
-        rw [hpt0]; dsimp only; simp only [hnotlast0, ↓reduceIte]
+        have hrc0 : ¬ (m0.refCount 0x2#64 ≤ 1) := by simp [m0]
+        rw [hpt0]; dsimp only; simp only [hrc0, ↓reduceIte]
       rw [hrel_m0]; simp [m0, cpu0]⟩
 
 end RetroosPaging.HardwareBridge
