@@ -18,19 +18,19 @@ This package has ZERO dependency on `arch-metal` or `arch-interp`:
 
 namespace ArchAbi
 
-/-- Backend-independent outcome of executing one or more Ring-3 instructions. -/
+/-- Backend-independent outcome of executing one or more guest instructions. -/
 inductive GuestExecOutcome (S : Type) where
-  | stayedInRing3   (s' : S)
+  | stayedInGuest   (s' : S)
   | trappedToKernel (vec : Nat)
   | escaped         (reason : String)
 
-/-- **Contract 1: Ring-3 Non-Escalation & Kernel Memory Isolation**.
-    Every `arch_abi::Core` backend must guarantee that from any valid Ring-3
-    state (`Inv s`), executing ANY finite sequence of Ring-3 instructions:
-      1. NEVER escapes Ring 3 (`≠ .escaped _`),
+/-- **Contract 1: Guest Non-Escalation & Kernel Memory Isolation**.
+    Every `arch_abi::Core` backend must guarantee that from any valid guest
+    state (`Inv s`), executing ANY finite sequence of guest instructions:
+      1. NEVER escapes guest isolation (`≠ .escaped _`),
       2. NEVER modifies any supervisor/kernel physical frame (`readFrame s' f = readFrame s f`),
-      3. Preserves `Inv` whenever execution remains in Ring 3. -/
-structure Ring3IsolationContract (S Instr : Type) where
+      3. Preserves `Inv` whenever execution remains in guest mode. -/
+structure GuestIsolationContract (S Instr : Type) where
   Inv          : S → Prop
   KernelFrame  : BitVec 64 → Prop
   readFrame    : S → BitVec 64 → Nat
@@ -39,13 +39,13 @@ structure Ring3IsolationContract (S Instr : Type) where
     ∀ s instrs, Inv s →
       match execSteps s instrs with
       | .escaped _ => False
-      | .stayedInRing3 s' =>
+      | .stayedInGuest s' =>
         Inv s' ∧ (∀ f, KernelFrame f → readFrame s' f = readFrame s f)
       | .trappedToKernel _ => True
 
-/-- **Contract 2: Page-Fault Reserve Bound (Ring 3 Cannot OOM/Panic Ring 0)**.
+/-- **Contract 2: Page-Fault Reserve Bound (Guest Cannot OOM/Panic Supervisor)**.
     Every `arch_abi::Core` backend must guarantee that from a ready fault reserve
-    (`fault_depth = 0`, `reserve.count ≥ FAULT_PAGES = 6`), handling a Ring-3
+    (`fault_depth = 0`, `reserve.count ≥ FAULT_PAGES = 6`), handling a guest
     page fault succeeds without panicking and consumes at most `maxPages ≤ FAULT_PAGES`
     reserve pages. -/
 structure PageFaultBoundContract (FaultInput : Type) where
@@ -58,7 +58,7 @@ structure PageFaultBoundContract (FaultInput : Type) where
     A backend (`arch-metal`, `arch-interp`) proves conformance to `arch-abi`
     by exhibiting a value of `BackendContract` for its own extracted code. -/
 structure BackendContract (S Instr FaultInput : Type) where
-  ring3Isolation : Ring3IsolationContract S Instr
+  guestIsolation : GuestIsolationContract S Instr
   pfBound        : PageFaultBoundContract FaultInput
 
 end ArchAbi

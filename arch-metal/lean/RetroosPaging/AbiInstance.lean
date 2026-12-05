@@ -7,10 +7,9 @@ import RetroosPaging.PageFaultBound
 
 Proves that the bare-metal x86-64 implementation (`arch-metal`) instantiates
 the backend-independent formal contracts defined in `arch-abi/lean/ArchAbi/Contract.lean`:
-  1. `archMetalRing3Contract` — `ArchAbi.Ring3IsolationContract` via `ring3_cannot_escalate_steps`
+  1. `archMetalGuestIsolation` — `ArchAbi.GuestIsolationContract` via `ring3_cannot_escalate_steps`
   2. `archMetalPfHighContract` — `ArchAbi.PageFaultBoundContract` (≤ 4 ≤ 6) via `handle_high_pf_guarded_never_ooms`
-  3. `archMetalMonitorTwoPageContract` — `ArchAbi.PageFaultBoundContract` (≤ 6 ≤ 6) via `monitor_two_page_pae_never_ooms`
-  4. `archMetalBackendContract` — unified `ArchAbi.BackendContract` witness
+  3. `archMetalBackendContract` — unified `ArchAbi.BackendContract` witness
 -/
 
 namespace RetroosPaging.AbiInstance
@@ -21,16 +20,16 @@ open RetroosPaging.IntelCpu RetroosPaging.Ring3Isolation RetroosPaging.PageFault
 
 /-- Map `IntelCpu.StepOutcome` to the backend-independent `ArchAbi.GuestExecOutcome`. -/
 def toGuestOutcome : StepOutcome → GuestExecOutcome CpuState
-  | .ring3 cpu'          => .stayedInRing3 cpu'
+  | .ring3 cpu'          => .stayedInGuest cpu'
   | .trapRing0 vec _ _   => .trappedToKernel vec
   | .escaped reason      => .escaped reason
 
-/-- `arch-metal` satisfies `ArchAbi.Ring3IsolationContract` against the Intel SDM 7-primitive CPU. -/
-def archMetalRing3Contract
+/-- `arch-metal` satisfies `ArchAbi.GuestIsolationContract` against the Intel SDM 7-primitive CPU. -/
+def archMetalGuestIsolation
     (kernelFrames : BitVec 64 → Prop)
     (vectorBase : BitVec 32)
     (kernelCs userIntSel : BitVec 16) :
-    Ring3IsolationContract CpuState CpuInstr where
+    GuestIsolationContract CpuState CpuInstr where
   Inv cpu :=
     RetroosRing3Inv cpu kernelFrames vectorBase kernelCs userIntSel ∧
     (∀ g, cpu.idt[13]? = some g → gateSelector g ≠ userIntSel) ∧
@@ -105,7 +104,7 @@ def archMetalBackendContract {H : Type}
     (kernelFrames : BitVec 64 → Prop) (vectorBase : BitVec 32)
     (kernelCs userIntSel : BitVec 16) :
     BackendContract CpuState CpuInstr (HighPfInput H ops) where
-  ring3Isolation := archMetalRing3Contract kernelFrames vectorBase kernelCs userIntSel
+  guestIsolation := archMetalGuestIsolation kernelFrames vectorBase kernelCs userIntSel
   pfBound := archMetalPfHighContract ops htot
 
 end RetroosPaging.AbiInstance
