@@ -113,49 +113,52 @@ fn table(entry: &mut Entry64) -> Result<u64, i32> {
 
 
 
-fn resolve(address: u64, write_access: bool, execute: bool) -> Option<u64> {
-    if !(START..END).contains(&address) { return None; }
-    fn walk(entry: &mut Entry64, level: u32, address: u64, write_access: bool, execute: bool) -> Option<u64> {
-        if entry.raw() == 0 { return None; }
-        if level == 0 {
-            if !entry.present() {
-                if entry.raw() & RESERVED == 0 || entry.raw() & BLOCKED != 0 { return None; }
-                entry.0 = (entry.0 & !RESERVED) | PRESENT;
-            }
-            if !entry.user() || write_access && !entry.writable()
-                || execute && entry.raw() & NO_EXECUTE != 0 { return None; }
-            if write_access && !entry.hw_writable() {
-                if entry.raw() & FOREIGN != 0 || crate::memory::get_ref_count(entry.page()) > 1 {
-                    let page = allocate(Entry64(0)).expect("user access has no supplied data page");
-                    let scratch = (&raw mut crate::SCRATCH).cast::<u8>();
-                    with_frame(entry.page(), |p| unsafe { core::ptr::copy_nonoverlapping(p, scratch, 4096); });
-                    with_frame(page, |p| unsafe { core::ptr::copy_nonoverlapping(scratch, p, 4096); });
-                    if entry.raw() & FOREIGN == 0 { crate::memory::release_page(entry.page()); }
-                    entry.0 = (entry.0 & !Entry64::ADDR_MASK & !FOREIGN) | (page << 12);
-                }
-                entry.set_hw_writable(true);
-            }
-            return Some(entry.page());
-        }
-        let page = table(entry).expect("user access has no supplied table page");
-        let index = ((address >> (12 + 9 * (level - 1))) & 511) as usize;
-        let mut child = read(page, index);
-        let result = walk(&mut child, level - 1, address, write_access, execute);
-        write(page, index, child);
-        result
+struct HighPfHw(crate::memory::MetalSupplyOps);
+
+impl arch_abi::page_supply::SupplyMemOps for HighPfHw {
+    fn read_link(&self, page: u64) -> u64 { self.0.read_link(page) }
+    fn write_link(&mut self, page: u64, next: u64) { self.0.write_link(page, next); }
+    fn acquire(&mut self, page: u64) { self.0.acquire(page); }
+    fn release_shared(&mut self, page: u64) -> bool { self.0.release_shared(page) }
+}
+
+impl arch_abi::pf_core::HighPfOps for HighPfHw {
+    fn read_root(&self, index: usize) -> u64 { root(index).0 }
+    fn write_root(&mut self, index: usize, raw: u64) { set_root(index, Entry64(raw)); }
+    fn read_table(&self, frame: u64, index: usize) -> u64 { read(frame, index).0 }
+    fn write_table(&mut self, frame: u64, index: usize, raw: u64) { write(frame, index, Entry64(raw)); }
+    fn fill_table(&mut self, frame: u64, fill: u64) {
+        with_frame(frame, |p| {
+            for index in 0..512 { unsafe { p.cast::<Entry64>().add(index).write(Entry64(fill)); } }
+        });
     }
-    let index = (address >> 39) as usize;
-    let mut entry = root(index);
-    let result = walk(&mut entry, 3, address, write_access, execute);
-    set_root(index, entry);
-    result
+    fn copy_phys_page(&mut self, src_page: u64, dst_page: u64) {
+        paging2::copy_phys_page(src_page, dst_page);
+    }
+    fn get_ref_count(&self, page: u64) -> crate::memory::RefCount {
+        unsafe { self.0.0.references(page) }
+    }
+    fn inc_shared_count(&mut self, page: u64) {
+        unsafe { self.0.0.retain(page); }
+    }
+    fn flush_tlb(&mut self) { paging2::flush_tlb(); }
+}
+
+fn resolve(address: u64, write_access: bool, execute: bool) -> Option<u64> {
+    crate::memory::with_supply_mut(|supply, input, ownership| {
+        let mut hw = HighPfHw(crate::memory::MetalSupplyOps(ownership));
+        arch_abi::pf_core::resolve_high_pf_core(address, write_access, execute, supply, input, &mut hw)
+    })
 }
 pub fn fault(address: u64, error: u64) -> bool {
     let _paging = paging2::PagingGuard::lock();
     if !supported() || error & 8 != 0 { return false; }
-    let result = resolve(address, error & 2 != 0, error & 16 != 0).is_some();
-    paging2::flush_tlb();
-    result
+    crate::memory::with_supply_mut(|supply, input, ownership| {
+        let mut hw = HighPfHw(crate::memory::MetalSupplyOps(ownership));
+        arch_abi::pf_core::handle_high_pf_guarded(
+            address, error & 2 != 0, error & 16 != 0, supply, input, &mut hw,
+        )
+    })
 }
 /// Fast single-page copy for an already-writable low (< 3 GiB) user page.
 /// Avoids `flush_tlb()` (and the expensive KVM `MOV CR3` exit) when no PTE

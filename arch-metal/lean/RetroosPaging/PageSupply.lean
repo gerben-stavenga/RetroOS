@@ -30,7 +30,7 @@ namespace RetroosPaging.PageSupply
 @[local simp] private theorem permanent_shared_val : PERMANENT_SHARED.val = 255 := by
   unfold PERMANENT_SHARED; decide
 
-@[local simp] private theorem fault_pages_val : FAULT_PAGES.val = 5 := by
+@[local simp] private theorem fault_pages_val : FAULT_PAGES.val = 6 := by
   unfold FAULT_PAGES; decide
 
 @[local simp] private theorem supply_capacity_val : SUPPLY_CAPACITY.val = 64 := by
@@ -674,7 +674,7 @@ theorem batch_pop_spec (b : BatchCore) (hle : b.count.val ≤ 64) :
 
 theorem can_fault_spec (s : SupplyCore) (hle : s.reserve.count.val ≤ 64) :
     SupplyCore.can_fault s ⦃ b =>
-      b = decide (s.fault_depth.val ≠ 0 ∨ s.reserve.count.val ≥ 5) ⦄ := by
+      b = decide (s.fault_depth.val ≠ 0 ∨ s.reserve.count.val ≥ 6) ⦄ := by
   unfold SupplyCore.can_fault
   split
   · rename_i hne
@@ -686,7 +686,7 @@ theorem can_fault_spec (s : SupplyCore) (hle : s.reserve.count.val ≤ 64) :
     have hmax := usize_max_bounds.1
     have hcast := u64_cast_usize_val s.reserve.count (by omega)
     simp only [Std.bind_ok, WP.spec_ok, hv, ne_eq, not_true_eq_false, false_or]
-    have hge : (UScalar.cast .Usize s.reserve.count ≥ FAULT_PAGES) ↔ (s.reserve.count.val ≥ 5) := by
+    have hge : (UScalar.cast .Usize s.reserve.count ≥ FAULT_PAGES) ↔ (s.reserve.count.val ≥ 6) := by
       have := fault_pages_val
       constructor <;> intro h <;> scalar_tac
     simp [hge]
@@ -712,12 +712,12 @@ theorem fault_enter_spec (s : SupplyCore) (hdepth : s.fault_depth.val < UScalar.
     simp [hv, hd']
 
 theorem fault_exit_spec (s : SupplyCore) (hpos : 0 < s.fault_depth.val)
-    (hbound : s.fault_depth.val = 1 → s.fault_pages_current.val ≤ 5) :
+    (hbound : s.fault_depth.val = 1 → s.fault_pages_current.val ≤ 6) :
     SupplyCore.fault_exit s ⦃ s' =>
       s'.fault_depth.val = s.fault_depth.val - 1 ∧
       (s.fault_depth.val = 1 →
         s'.fault_pages_peak.val = max s.fault_pages_peak.val s.fault_pages_current.val ∧
-        s.fault_pages_current.val ≤ 5) ∧
+        s.fault_pages_current.val ≤ 6) ∧
       s'.reserve = s.reserve ∧
       s'.returned_head = s.returned_head ∧
       s'.returned_count = s.returned_count ⦄ := by

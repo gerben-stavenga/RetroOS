@@ -1646,6 +1646,109 @@ impl crate::paging_core::TlbOps for KernelTlbHw {
 }
 
 #[inline]
+pub(crate) fn copy_phys_page(src: u64, dst: u64) {
+    let scratch = &raw mut crate::SCRATCH;
+    let saved = temp_swap(src);
+    unsafe { core::ptr::copy_nonoverlapping(
+        (&raw const TEMP_PAGE).cast::<u8>(), scratch.cast::<u8>(), PAGE_SIZE); }
+    let _ = temp_swap(dst);
+    unsafe { core::ptr::copy_nonoverlapping(
+        scratch.cast::<u8>(), (&raw mut TEMP_PAGE).cast::<u8>(), PAGE_SIZE); }
+    let _ = temp_swap(saved);
+}
+
+struct LowPfHw32<'a> {
+    entries: &'a mut [Entry32],
+    supply_ops: crate::memory::MetalSupplyOps,
+}
+
+impl arch_abi::page_supply::SupplyMemOps for LowPfHw32<'_> {
+    fn read_link(&self, page: u64) -> u64 { self.supply_ops.read_link(page) }
+    fn write_link(&mut self, page: u64, next: u64) { self.supply_ops.write_link(page, next); }
+    fn acquire(&mut self, page: u64) { self.supply_ops.acquire(page); }
+    fn release_shared(&mut self, page: u64) -> bool { self.supply_ops.release_shared(page) }
+}
+
+impl arch_abi::pf_core::LowPfOps32 for LowPfHw32<'_> {
+    fn read_entry(&self, idx: usize) -> u32 { self.entries[idx].0 }
+    fn write_entry(&mut self, idx: usize, raw: u32) { self.entries[idx] = Entry32(raw); }
+    fn replace_mapping(&mut self, idx: usize, raw: u32) { replace_mapping(&mut self.entries[idx], Entry32(raw)); }
+    fn get_ref_count(&self, page: u64) -> crate::memory::RefCount {
+        unsafe { self.supply_ops.0.references(page) }
+    }
+    fn copy_phys_page(&mut self, src_page: u64, dst_page: u64) { copy_phys_page(src_page, dst_page); }
+    fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize) {
+        let saved = temp_swap(old_phys);
+        let src = unsafe {
+            let tp = &raw mut TEMP_PAGE;
+            core::slice::from_raw_parts_mut((*tp).0.as_mut_ptr() as *mut Entry32, 1024)
+        };
+        let mut hw = KernelPagingHw;
+        crate::paging_core::share_and_copy_e32(src, &mut self.entries[child_base..child_base + 1024], &mut hw);
+        let _ = temp_swap(saved);
+    }
+    fn invlpg(&mut self, page_idx: usize) { crate::x86::invlpg(page_idx * PAGE_SIZE); }
+    fn invalidate_tlb(&mut self) { invalidate_tlb(); }
+    fn flush_tlb(&mut self) { flush_tlb(); }
+}
+
+struct LowPfHw64<'a> {
+    entries: &'a mut [Entry64],
+    supply_ops: crate::memory::MetalSupplyOps,
+}
+
+impl arch_abi::page_supply::SupplyMemOps for LowPfHw64<'_> {
+    fn read_link(&self, page: u64) -> u64 { self.supply_ops.read_link(page) }
+    fn write_link(&mut self, page: u64, next: u64) { self.supply_ops.write_link(page, next); }
+    fn acquire(&mut self, page: u64) { self.supply_ops.acquire(page); }
+    fn release_shared(&mut self, page: u64) -> bool { self.supply_ops.release_shared(page) }
+}
+
+impl arch_abi::pf_core::LowPfOps64 for LowPfHw64<'_> {
+    fn read_entry(&self, idx: usize) -> u64 { self.entries[idx].0 }
+    fn write_entry(&mut self, idx: usize, raw: u64) { self.entries[idx] = Entry64(raw); }
+    fn replace_mapping(&mut self, idx: usize, raw: u64) { replace_mapping(&mut self.entries[idx], Entry64(raw)); }
+    fn get_ref_count(&self, page: u64) -> crate::memory::RefCount {
+        unsafe { self.supply_ops.0.references(page) }
+    }
+    fn copy_phys_page(&mut self, src_page: u64, dst_page: u64) { copy_phys_page(src_page, dst_page); }
+    fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize) {
+        let saved = temp_swap(old_phys);
+        let src = unsafe {
+            let tp = &raw mut TEMP_PAGE;
+            core::slice::from_raw_parts_mut((*tp).0.as_mut_ptr() as *mut Entry64, 512)
+        };
+        let mut hw = KernelPagingHw;
+        crate::paging_core::share_and_copy_e64(src, &mut self.entries[child_base..child_base + 512], &mut hw);
+        let _ = temp_swap(saved);
+    }
+    fn invlpg(&mut self, page_idx: usize) { crate::x86::invlpg(page_idx * PAGE_SIZE); }
+    fn invalidate_tlb(&mut self) { invalidate_tlb(); }
+    fn flush_tlb(&mut self) { flush_tlb(); }
+}
+
+/// Handle a low (< 3 GiB) user page fault via the verified `arch_abi::pf_core`
+/// guarded fault path (calling `take_page_core`/`release_page_core` directly).
+pub(crate) fn handle_low_pf(address: usize, error: u64, legacy: bool) -> bool {
+    let index = address / PAGE_SIZE;
+    let zero_page = physical_page((&raw const crate::ZERO_PAGE) as usize);
+    let nx = nx_enabled();
+    let pae = cpu_mode() == CpuMode::Pae;
+    crate::memory::with_supply_mut(|supply, input, ownership| {
+        match entries() {
+            Entries::E32(e) => {
+                let mut hw = LowPfHw32 { entries: e, supply_ops: crate::memory::MetalSupplyOps(ownership) };
+                arch_abi::pf_core::handle_low_pf_e32_guarded(index, error, zero_page, supply, input, &mut hw)
+            }
+            Entries::E64(e) => {
+                let mut hw = LowPfHw64 { entries: e, supply_ops: crate::memory::MetalSupplyOps(ownership) };
+                arch_abi::pf_core::handle_low_pf_e64_guarded(index, error, legacy, nx, pae, zero_page, supply, input, &mut hw)
+            }
+        }
+    })
+}
+
+#[inline]
 fn copy_phys_to_fresh_page(old_phys: u64) -> u64 {
     // Both frames are reached through the resident physical window.
     // A COW operation must never dereference a guest virtual address.

@@ -7,7 +7,7 @@ static mut SUPPLY: PageSupply = PageSupply::new();
 #[thread_local]
 static mut INPUT: PageInput = PageInput::new();
 
-struct MetalSupplyOps(FrameOwnership);
+pub(crate) struct MetalSupplyOps(pub FrameOwnership);
 
 impl SupplyMemOps for MetalSupplyOps {
     fn read_link(&self, page: u64) -> u64 {
@@ -37,6 +37,16 @@ impl SupplyMemOps for MetalSupplyOps {
 
     fn release_shared(&mut self, page: u64) -> bool {
         unsafe { self.0.release_shared(page) }
+    }
+}
+
+pub(crate) fn with_supply_mut<R>(
+    f: impl FnOnce(&mut arch_abi::page_supply::SupplyCore, &mut arch_abi::page_supply::BatchCore, FrameOwnership) -> R,
+) -> R {
+    unsafe {
+        let state = &mut *supply();
+        let input = &mut *(&raw mut INPUT);
+        f(&mut state.core, &mut input.0, state.ownership)
     }
 }
 

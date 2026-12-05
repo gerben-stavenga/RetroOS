@@ -9,7 +9,7 @@ pub type RefCount = u8;
 /// never promoted in place, never decremented, and never freed.
 pub const PERMANENT_SHARED: RefCount = RefCount::MAX;
 
-pub const FAULT_PAGES: usize = 5; // data + up to four x86 page-table levels
+pub const FAULT_PAGES: usize = 6; // worst-case: 4-page 64-bit #PF or 2-page PAE CoW write in monitor (3 + 3)
 pub const SUPPLY_CAPACITY: usize = 64;
 
 #[derive(Clone, Copy)]

@@ -28,7 +28,7 @@ namespace page_supply_core
 /-- [page_supply_core::FAULT_PAGES]
     Source: 'arch-abi/src/page_supply_core.rs', lines 12:0-12:33
     Visibility: public -/
-@[global_simps, irreducible] def FAULT_PAGES : Std.Usize := 5#usize
+@[global_simps, irreducible] def FAULT_PAGES : Std.Usize := 6#usize
 
 /-- [page_supply_core::SUPPLY_CAPACITY]
     Source: 'arch-abi/src/page_supply_core.rs', lines 13:0-13:38

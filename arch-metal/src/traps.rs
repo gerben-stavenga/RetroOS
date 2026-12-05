@@ -556,7 +556,6 @@ pub(crate) fn isr_handler_ring1(regs: &mut Regs) {
 /// Try to handle a page fault. Returns Some(()) if resolved, None if not.
 fn try_handle_page_fault(error: u64, legacy_mode: bool) -> Option<()> {
     let _paging = paging2::PagingGuard::lock();
-    let _reserve = crate::memory::FaultGuard::enter();
     let _sample = crate::exec_profile::FaultSample::start(true);
     let address = x86::read_cr2_full();
     if error & 8 != 0 { return None; }
@@ -564,33 +563,7 @@ fn try_handle_page_fault(error: u64, legacy_mode: bool) -> Option<()> {
         return crate::high_paging::fault(address, error).then_some(());
     }
     if address >= 0xc0000000 || !legacy_mode && address < 0x10000 && error & 1 == 0 { return None; }
-    fn resolve<E: paging2::Entry>(entries: &mut [E], address: usize, error: u64, legacy: bool) -> Option<()> {
-        let index = address / 4096;
-        // Make the recursive walk resident and writable before dereferencing
-        // a leaf. The trap handler must never fault on its own page tables.
-        crate::mapping::prepare_tables(entries, index).expect("guest fault exhausted its reserve");
-        let mut entry = entries[index];
-        if !entry.present() {
-            if entry.raw() != 0 { return None; }
-            let zero = paging2::physical_page((&raw const crate::ZERO_PAGE) as usize);
-            entry = E::new(zero, false, true);
-            entry.set_no_execute(paging2::nx_enabled() && !legacy);
-            paging2::replace_mapping(&mut entries[index], entry);
-        }
-        if !entry.user() || error & 16 != 0 && entry.raw() & paging2::flags::NO_EXECUTE != 0 {
-            return None;
-        }
-        if error & 2 != 0 {
-            if !entry.writable() { return None; }
-            if !entry.hw_writable() { paging2::cow_entry(entries, index); }
-        }
-        x86::invlpg(address);
-        Some(())
-    }
-    match paging2::entries() {
-        paging2::Entries::E32(e) => resolve(e, address as usize, error, legacy_mode),
-        paging2::Entries::E64(e) => resolve(e, address as usize, error, legacy_mode),
-    }
+    paging2::handle_low_pf(address as usize, error, legacy_mode).then_some(())
 }
 
 // =============================================================================

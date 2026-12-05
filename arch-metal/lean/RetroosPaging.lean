@@ -8,3 +8,5 @@ import RetroosPaging.IntelMmu
 import RetroosPaging.LowMmu
 import RetroosPaging.PageSupplyCore
 import RetroosPaging.PageSupply
+import RetroosPaging.PfCore
+import RetroosPaging.PageFaultBound
