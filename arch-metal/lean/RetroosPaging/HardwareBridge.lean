@@ -205,6 +205,7 @@ theorem cpuMetalCoupling_inhabited :
     zeroData  := 0
     regs      := ()
     fx        := ()
+    mappedVas := fun _ => [0x1000#64]
   }
   have hwalk_char : ∀ va : BitVec 64,
       IntelCpu.hwWalk cpu0.pagingMode cpu0.phys cpu0.cr3 cpu0.paePdpt va
@@ -312,6 +313,11 @@ theorem cpuMetalCoupling_inhabited :
       · refine ⟨by decide, ?_⟩
         intro s a hu; simp only [m0] at hu
         by_cases h : s = true ∧ a = 0x1000#64 <;> simp [h, pteUsesFrame] at hu
+    mappedVas_complete := by
+      intro s a hne; simp only [m0] at hne ⊢
+      by_cases h : s = true ∧ a = 0x1000#64
+      · rcases h with ⟨_, rfl⟩; simp
+      · simp [h] at hne
   }
   have hr3 : RetroosRing3Inv cpu0 (fun f => m0.ledger f = .kernelOwned)
       0x100000#32 0x08#16 0x1B#16 := {
@@ -1163,6 +1169,7 @@ theorem cpuMetalCowCoupling_cow_inhabited :
     zeroData  := 0
     regs      := ()
     fx        := ()
+    mappedVas := fun _ => [0x1000#64]
   }
   have hf1 : frame64 0x11007#64 = 0x11#64 := by decide
   have hf2 : frame64 0x12007#64 = 0x12#64 := by decide
@@ -1243,6 +1250,11 @@ theorem cpuMetalCowCoupling_cow_inhabited :
       · refine ⟨by decide, fun s a hu => ?_⟩
         simp only [m0] at hu
         by_cases h : a = 0x1000#64 <;> simp [h, pteUsesFrame] at hu
+    mappedVas_complete := by
+      intro s a hne; simp only [m0] at hne ⊢
+      by_cases h : a = 0x1000#64
+      · subst h; simp
+      · simp [h] at hne
   }
   have hr3 : RetroosRing3Inv cpu0 (fun f => m0.ledger f = .kernelOwned)
       0x100000#32 0x08#16 0x1B#16 := {
