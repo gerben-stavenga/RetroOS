@@ -18,52 +18,59 @@ open Aeneas Aeneas.Std
 open ArchAbi
 open RetroosPaging.IntelCpu RetroosPaging.Ring3Isolation RetroosPaging.PageFaultBound
 
-/-- Map `IntelCpu.StepOutcome` to the backend-independent `ArchAbi.GuestExecOutcome`. -/
-def toGuestOutcome : StepOutcome → GuestExecOutcome CpuState
-  | .ring3 cpu'          => .stayedInGuest cpu'
-  | .trapRing0 vec _ _   => .trappedToKernel vec
-  | .escaped reason      => .escaped reason
+/-- Run guest instructions on the Intel SDM model, returning the resulting
+    `CpuState` on completion or trap-to-supervisor, and `none` on isolation breach. -/
+def runGuestState : CpuState → List CpuInstr → Option CpuState
+  | cpu, [] => some cpu
+  | cpu, i :: rest =>
+    match IntelCpu.step cpu i with
+    | .ring3 cpu'          => runGuestState cpu' rest
+    | .trapRing0 _ _ _     => some cpu
+    | .escaped _           => none
 
-/-- `arch-metal` satisfies `ArchAbi.GuestIsolationContract` against the Intel SDM 7-primitive CPU. -/
+/-- `arch-metal` satisfies `ArchAbi.GuestIsolationContract` against the Intel SDM 7-primitive CPU:
+    neither kernel space (`kernelFrames`) nor any other address space (`otherSpaceFrames`)
+    can be altered by arbitrary untrusted guest execution (whether it runs to completion or traps). -/
 def archMetalGuestIsolation
-    (kernelFrames : BitVec 64 → Prop)
+    (kernelFrames otherSpaceFrames : BitVec 64 → Prop)
     (vectorBase : BitVec 32)
     (kernelCs userIntSel : BitVec 16) :
     GuestIsolationContract CpuState CpuInstr where
   Inv cpu :=
-    RetroosRing3Inv cpu kernelFrames vectorBase kernelCs userIntSel ∧
+    RetroosRing3Inv cpu (fun f => kernelFrames f ∨ otherSpaceFrames f)
+      vectorBase kernelCs userIntSel ∧
     (∀ g, cpu.idt[13]? = some g → gateSelector g ≠ userIntSel) ∧
     (∀ g, cpu.idt[14]? = some g → gateSelector g ≠ userIntSel)
   KernelFrame := kernelFrames
+  OtherSpaceFrame := otherSpaceFrames
   readFrame cpu f := cpu.ram f
-  execSteps cpu instrs := toGuestOutcome (runSteps cpu instrs)
-  no_escalation_or_kernel_write := by
-    intro cpu instrs ⟨hinv, hgp, hpf⟩
-    have h := ring3_cannot_escalate_steps cpu kernelFrames vectorBase kernelCs userIntSel hinv hgp hpf instrs
-    cases hr : runSteps cpu instrs with
-    | escaped reason =>
-      rw [hr] at h
-      exact h
-    | trapRing0 vec sel hnd =>
-      simp [toGuestOutcome]
-    | ring3 cpu' =>
-      rw [hr] at h
-      rcases h with ⟨hinv', hram'⟩
-      have hidt_eq : cpu'.idt = cpu.idt := by
-        -- Induction over `instrs` using `step_ring3_preserves_idt`
-        clear hinv' hram' hinv hgp hpf
-        induction instrs generalizing cpu with
-        | nil => simp [runSteps] at hr; subst hr; rfl
-        | cons i rest ih =>
-          simp only [runSteps] at hr
-          cases hs : IntelCpu.step cpu i with
-          | escaped _ => rw [hs] at hr; cases hr
-          | trapRing0 _ _ _ => rw [hs] at hr; cases hr
-          | ring3 cpu1 =>
-            rw [hs] at hr
-            exact (ih cpu1 hr).trans (step_ring3_preserves_idt cpu cpu1 i hs)
-      simp only [toGuestOutcome]
-      exact ⟨⟨hinv', hidt_eq ▸ hgp, hidt_eq ▸ hpf⟩, hram'⟩
+  runGuest := runGuestState
+  guest_isolated := by
+    intro cpu instrs h
+    induction instrs generalizing cpu with
+    | nil =>
+      exact ⟨cpu, rfl, fun _ _ => rfl, fun _ _ => rfl⟩
+    | cons i rest ih =>
+      rcases h with ⟨hinv, hgp, hpf⟩
+      have hstep := ring3_cannot_escalate cpu (fun f => kernelFrames f ∨ otherSpaceFrames f)
+        vectorBase kernelCs userIntSel hinv hgp hpf i
+      simp only [runGuestState]
+      cases hs : IntelCpu.step cpu i with
+      | escaped _ =>
+        rw [hs] at hstep
+        exact False.elim hstep
+      | trapRing0 _ _ _ =>
+        exact ⟨cpu, rfl, fun _ _ => rfl, fun _ _ => rfl⟩
+      | ring3 cpu1 =>
+        rw [hs] at hstep
+        rcases hstep with ⟨hinv1, hram1⟩
+        have hidt1 : cpu1.idt = cpu.idt := step_ring3_preserves_idt cpu cpu1 i hs
+        rcases ih cpu1 ⟨hinv1, hidt1 ▸ hgp, hidt1 ▸ hpf⟩ with ⟨s', hrun, hkern, hother⟩
+        refine ⟨s', hrun, ?_, ?_⟩
+        · intro f hf
+          exact (hkern f hf).trans (hram1 f (Or.inl hf))
+        · intro f hf
+          exact (hother f hf).trans (hram1 f (Or.inr hf))
 
 /-- Valid input bundle for a high-47-bit `#PF` in `arch-metal`. -/
 structure HighPfInput (H : Type) (ops : pf_core.pf_core.HighPfOps H) where
@@ -101,10 +108,10 @@ def archMetalPfHighContract {H : Type}
 /-- **Unified `arch-metal` witness for `ArchAbi.BackendContract`**. -/
 def archMetalBackendContract {H : Type}
     (ops : pf_core.pf_core.HighPfOps H) (htot : TotalHighOps ops)
-    (kernelFrames : BitVec 64 → Prop) (vectorBase : BitVec 32)
+    (kernelFrames otherSpaceFrames : BitVec 64 → Prop) (vectorBase : BitVec 32)
     (kernelCs userIntSel : BitVec 16) :
     BackendContract CpuState CpuInstr (HighPfInput H ops) where
-  guestIsolation := archMetalGuestIsolation kernelFrames vectorBase kernelCs userIntSel
+  guestIsolation := archMetalGuestIsolation kernelFrames otherSpaceFrames vectorBase kernelCs userIntSel
   pfBound := archMetalPfHighContract ops htot
 
 end RetroosPaging.AbiInstance

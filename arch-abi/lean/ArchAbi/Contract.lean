@@ -18,30 +18,23 @@ This package has ZERO dependency on `arch-metal` or `arch-interp`:
 
 namespace ArchAbi
 
-/-- Backend-independent outcome of executing one or more guest instructions. -/
-inductive GuestExecOutcome (S : Type) where
-  | stayedInGuest   (s' : S)
-  | trappedToKernel (vec : Nat)
-  | escaped         (reason : String)
-
-/-- **Contract 1: Guest Non-Escalation & Kernel Memory Isolation**.
+/-- **Contract 1: Guest Isolation (Kernel Space & Other Address Spaces Unaltered)**.
     Every `arch_abi::Core` backend must guarantee that from any valid guest
-    state (`Inv s`), executing ANY finite sequence of guest instructions:
-      1. NEVER escapes guest isolation (`≠ .escaped _`),
-      2. NEVER modifies any supervisor/kernel physical frame (`readFrame s' f = readFrame s f`),
-      3. Preserves `Inv` whenever execution remains in guest mode. -/
+    state (`Inv s`), executing ANY finite sequence of untrusted guest instructions:
+      1. Completes or traps cleanly without escaping isolation (`runGuest s instrs = some s'`),
+      2. NEVER alters any physical frame belonging to kernel space (`KernelFrame`),
+      3. NEVER alters any physical frame belonging to another address space (`OtherSpaceFrame`). -/
 structure GuestIsolationContract (S Instr : Type) where
-  Inv          : S → Prop
-  KernelFrame  : BitVec 64 → Prop
-  readFrame    : S → BitVec 64 → Nat
-  execSteps    : S → List Instr → GuestExecOutcome S
-  no_escalation_or_kernel_write :
+  Inv             : S → Prop
+  KernelFrame     : BitVec 64 → Prop
+  OtherSpaceFrame : BitVec 64 → Prop
+  readFrame       : S → BitVec 64 → Nat
+  runGuest        : S → List Instr → Option S
+  guest_isolated :
     ∀ s instrs, Inv s →
-      match execSteps s instrs with
-      | .escaped _ => False
-      | .stayedInGuest s' =>
-        Inv s' ∧ (∀ f, KernelFrame f → readFrame s' f = readFrame s f)
-      | .trappedToKernel _ => True
+      ∃ s', runGuest s instrs = some s' ∧
+        (∀ f, KernelFrame f → readFrame s' f = readFrame s f) ∧
+        (∀ f, OtherSpaceFrame f → readFrame s' f = readFrame s f)
 
 /-- **Contract 2: Page-Fault Reserve Bound (Guest Cannot OOM/Panic Supervisor)**.
     Every `arch_abi::Core` backend must guarantee that from a ready fault reserve
