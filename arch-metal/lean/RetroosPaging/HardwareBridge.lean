@@ -182,7 +182,20 @@ theorem intelCpu_step_refines_metal {SpaceId Regs Fx : Type} [DecidableEq SpaceI
       metalAlpha m' = applyGuestOp (metalAlpha m) (cpuInstrToGuestOp i) := by
   have hstep := ring3_cannot_escalate cpu (fun f => m.ledger f = .kernelOwned)
     vectorBase kernelCs userIntSel hc.ring3_inv hc.idt_gp_safe hc.idt_pf_safe i
-  have hmref := metalApplyGuestOp_refines hc.metal_inv (cpuInstrToGuestOp i)
+  have hmref := metalApplyGuestOp_refines hc.metal_inv (cpuInstrToGuestOp i) (by
+    intro va val heq hrc
+    have hcoh := hc.hwWalk_coherent va
+    cases hw : hwWalk cpu.pagingMode cpu.phys cpu.cr3 cpu.paePdpt va
+        { user := true, write := true, exec := false, nx := cpu.nxe } with
+    | none =>
+      rw [hw] at hcoh
+      rcases hrc with ⟨nx, hp⟩ | ⟨nx, f, hp⟩
+      · exact absurd hp (hcoh.2.2.1 nx)
+      · exact absurd hp (hcoh.2.2.2 nx f)
+    | some pframe =>
+      rw [hw] at hcoh
+      rcases hcoh with ⟨nx', hp'⟩ | ⟨nx', hp'⟩ <;>
+      · rcases hrc with ⟨nx, hp⟩ | ⟨nx, f, hp⟩ <;> (rw [hp] at hp'; cases hp'))
   cases i with
   | memWrite va val =>
     have hcpl : (cpu.cpl == 3) = true := by simp [hc.ring3_inv.cpl_eq_3]
@@ -335,9 +348,9 @@ theorem intelCpu_run_refines_archAbi {SpaceId Regs Fx : Type} [DecidableEq Space
           simp only [m1, metalApplyGuestOp, hp]
           cases m.pt m.active va with
           | absent | intercepted => rfl
-          | reserved acc _ => cases acc <;> rfl
+          | reserved acc _ => cases acc <;> (unfold allocPrivateAt; cases m.privPool <;> rfl)
           | ownedExclusive acc _ _ => cases acc <;> rfl
-          | cowShared acc _ _ => cases acc <;> rfl
+          | cowShared acc _ _ => cases acc <;> (unfold allocPrivateAt; cases m.privPool <;> rfl)
           | borrowed acc _ _ => cases acc <;> rfl
       have hled1 : m1.ledger = m.ledger := by
         cases hp : cpuInstrToGuestOp i with
@@ -347,9 +360,9 @@ theorem intelCpu_run_refines_archAbi {SpaceId Regs Fx : Type} [DecidableEq Space
           simp only [m1, metalApplyGuestOp, hp]
           cases m.pt m.active va with
           | absent | intercepted => rfl
-          | reserved acc _ => cases acc <;> rfl
+          | reserved acc _ => cases acc <;> (unfold allocPrivateAt; cases m.privPool <;> rfl)
           | ownedExclusive acc _ _ => cases acc <;> rfl
-          | cowShared acc _ _ => cases acc <;> rfl
+          | cowShared acc _ _ => cases acc <;> (unfold allocPrivateAt; cases m.privPool <;> rfl)
           | borrowed acc _ _ => cases acc <;> rfl
       refine ⟨cpu', cpuInstrToGuestOp i :: ops', by simp [hrun], hc', ?_, ?_, ?_⟩
       · simp only [metalApplyGuestOps, applyGuestOps]
