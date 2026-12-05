@@ -852,17 +852,10 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
             let Some(now_ns) = dos_now_ns() else {
                 decline_user_frame();
             };
-            let timing = if legacy_on {
+            if legacy_on {
                 vga_regs.ac_pending_data.set(0);
-                planar::beam::Timing::from_registers(
-                    vga_regs.misc_output.get(),
-                    &vga_regs.seq.read(),
-                    &vga_regs.crtc.read(),
-                )
-            } else {
-                vga_regs.svga.timing()
-            };
-            let status = timing.status(now_ns);
+            }
+            let status = vga_regs.timing().status(now_ns);
             regs.rax = (regs.rax & !0xFF) | u64::from(status);
             resume_user_frame(&regs);
         }

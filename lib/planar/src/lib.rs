@@ -415,6 +415,20 @@ impl<'a> Memory<'a> {
 }
 
 impl Registers {
+    /// Authoritative beam timing for this register file, shared by Ring-3
+    /// `0x3DA` polling, Ring-0 `LegacyVgaState::beam`, and `Scanout`.
+    pub fn timing(&self) -> beam::Timing {
+        if self.svga.active.get() != 0 {
+            self.svga.timing()
+        } else {
+            beam::Timing::from_registers(
+                self.misc_output.get(),
+                &self.seq.read(),
+                &self.crtc.read(),
+            )
+        }
+    }
+
     /// Complete physical ordering implied by the sequencer memory-mode
     /// register. Chain-4 and sequential access use plane-minor storage;
     /// odd/even access interleaves the selected plane pair into its 128K set.

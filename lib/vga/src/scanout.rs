@@ -23,8 +23,7 @@ impl From<&VgaState> for Device {
 impl Device {
     fn timing(&self) -> Timing {
         match self {
-            Self::Legacy(v) if v.svga.active.get() != 0 => v.svga.timing(),
-            Self::Legacy(v) => Timing::from_registers(v.misc_output.get(), &v.seq.read(), &v.crtc.read()),
+            Self::Legacy(v) => v.timing(),
             Self::Vbe(v) => v.timing(),
         }
     }
