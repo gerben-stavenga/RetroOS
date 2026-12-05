@@ -1,4 +1,6 @@
 import ArchAbi.Spec
+import ArchAbi.Invariant
+import ArchAbi.Theorems
 
 /-!
 # RetroOS `arch-abi` Refinement Obligation
@@ -110,5 +112,141 @@ structure StutterRefinement (C SpaceId Data : Type) where
   Inv        : C → Prop
   internalOp : C → Option C
   stutters   : ∀ c, Inv c → ∃ c', internalOp c = some c' ∧ Inv c' ∧ α c' = α c
+
+-- ============================================================================
+-- Complete Architecture Machine Refinement Obligation (Level 4)
+-- ============================================================================
+
+open ArchAbi.Machine ArchAbi.Invariant ArchAbi.Theorems
+
+/-- Run an arbitrary interleaved sequence of `ArchOp`s on a concrete backend,
+    threading `Option` (where `none` denotes an invariant or isolation breach)
+    and collecting the observable `OpOutcome` list. -/
+def runConcreteOps {C SpaceId Regs Fx Data : Type}
+    (stepC : C → ArchOp SpaceId Regs Fx Data → Option (C × OpOutcome SpaceId)) :
+    C → List (ArchOp SpaceId Regs Fx Data) → Option (C × List (OpOutcome SpaceId))
+  | c, [] => some (c, [])
+  | c, op :: rest =>
+    match stepC c op with
+    | none => none
+    | some (c1, out) =>
+      match runConcreteOps stepC c1 rest with
+      | none => none
+      | some (cFinal, outs) => some (cFinal, out :: outs)
+
+/-- **Complete Backend Conformance Obligation (`MachineRefinement`)**:
+    A backend (`arch-metal`, `arch-interp`) proves full conformance to `ArchAbi`
+    by exhibiting:
+      1. **One** abstraction function `α : C → MachineState SpaceId Regs Fx Data`,
+      2. **One** global concrete invariant `Inv : C → Prop` established by `initState`,
+      3. Per-operation forward simulation for every `ArchOp` (commuting both state
+         under `α` and observable `OpOutcome`). -/
+structure MachineRefinement (C SpaceId Regs Fx Data : Type) [DecidableEq SpaceId] where
+  α            : C → MachineState SpaceId Regs Fx Data
+  Inv          : C → Prop
+  initState    : C
+  init_ok      : Inv initState ∧ ValidState (α initState)
+  stepConcrete : C → ArchOp SpaceId Regs Fx Data → Option (C × OpOutcome SpaceId)
+  step_refines :
+    ∀ c op, Inv c → ValidState (α c) →
+      ∃ c' out, stepConcrete c op = some (c', out) ∧
+        Inv c' ∧
+        α c' = (ArchAbi.Machine.step (α c) op).1 ∧
+        out = (ArchAbi.Machine.step (α c) op).2
+
+/-- **Internal Stuttering Obligation (`MachineStutterRefinement`)**:
+    Internal backend representation transitions (COW split, lazy `#PF` allocation,
+    page-table reclamation, TLB maintenance) must succeed, preserve the global
+    invariant `Inv`, and leave `α c` bit-for-bit identical. -/
+structure MachineStutterRefinement (C SpaceId Regs Fx Data : Type) where
+  α          : C → MachineState SpaceId Regs Fx Data
+  Inv        : C → Prop
+  internalOp : C → Option C
+  stutters   : ∀ c, Inv c → ∃ c', internalOp c = some c' ∧ Inv c' ∧ α c' = α c
+
+/-- **Global Inductive Refinement Theorem**:
+    For any backend satisfying `MachineRefinement` and any arbitrary interleaved
+    sequence `ops : List (ArchOp ...)`:
+      1. `runConcreteOps` never breaches isolation (`= some (c', outs)`),
+      2. `Inv c'` and `ValidState (α c')` hold at the end,
+      3. `α c' = (runAbstract (α c) ops).1`,
+      4. `outs = (runAbstract (α c) ops).2`. -/
+theorem machine_refines_trace {C SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (R : MachineRefinement C SpaceId Regs Fx Data)
+    (c : C) (ops : List (ArchOp SpaceId Regs Fx Data))
+    (hinv : R.Inv c) (hv : ValidState (R.α c)) :
+    ∃ c' outs, runConcreteOps R.stepConcrete c ops = some (c', outs) ∧
+      R.Inv c' ∧
+      ValidState (R.α c') ∧
+      R.α c' = (runAbstract (R.α c) ops).1 ∧
+      outs = (runAbstract (R.α c) ops).2 := by
+  induction ops generalizing c with
+  | nil =>
+    exact ⟨c, [], rfl, hinv, hv, rfl, rfl⟩
+  | cons op rest ih =>
+    rcases R.step_refines c op hinv hv with ⟨c1, out1, hstep, hinv1, hα1, hout1⟩
+    have hv1 : ValidState (R.α c1) := hα1 ▸ step_preserves_valid (R.α c) op hv
+    rcases ih c1 hinv1 hv1 with ⟨c', outs', hrun, hinv', hv', hα', houts'⟩
+    refine ⟨c', out1 :: outs', ?_, hinv', hv', ?_, ?_⟩
+    · simp only [runConcreteOps, hstep, hrun]
+    · simp only [runAbstract]
+      rw [← hα1]
+      exact hα'
+    · simp only [runAbstract]
+      rw [hout1, ← hα1, houts']
+
+/-- **Refinement from Initialization**:
+    Starting from `R.initState`, every finite operation trace preserves `Inv` and
+    `ValidState` and refines `runAbstract`. -/
+theorem machine_refines_from_init {C SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (R : MachineRefinement C SpaceId Regs Fx Data)
+    (ops : List (ArchOp SpaceId Regs Fx Data)) :
+    ∃ c' outs, runConcreteOps R.stepConcrete R.initState ops = some (c', outs) ∧
+      R.Inv c' ∧
+      ValidState (R.α c') ∧
+      R.α c' = (runAbstract (R.α R.initState) ops).1 ∧
+      outs = (runAbstract (R.α R.initState) ops).2 :=
+  machine_refines_trace R R.initState ops R.init_ok.1 R.init_ok.2
+
+/-- **Automatic Concrete Kernel Isolation**:
+    Any backend satisfying `MachineRefinement` automatically preserves every
+    non-donated `kernelOwned` frame's contents and ownership across arbitrary
+    interleaved operation sequences. -/
+theorem machine_refines_kernel_isolation {C SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (R : MachineRefinement C SpaceId Regs Fx Data)
+    (c : C) (ops : List (ArchOp SpaceId Regs Fx Data))
+    (hinv : R.Inv c) (hv : ValidState (R.α c))
+    (f : BitVec 64) (hf : (R.α c).ledger f = .kernelOwned)
+    (hnotDonated : ∀ d r, .supplyPages d r ∈ ops → f ∉ d) :
+    ∃ c' outs, runConcreteOps R.stepConcrete c ops = some (c', outs) ∧
+      (R.α c').sharedRam f = (R.α c).sharedRam f ∧
+      (R.α c').ledger f = .kernelOwned := by
+  rcases machine_refines_trace R c ops hinv hv with ⟨c', outs, hrun, _, _, hα', _⟩
+  have hk := runAbstract_preserves_kernel_ram (R.α c) ops hv f hf hnotDonated
+  exact ⟨c', outs, hrun, hα'.symm ▸ hk.1, hα'.symm ▸ hk.2⟩
+
+/-- **Backend Equivalence Theorem**:
+    Any two backends `R₁` (`arch-metal`) and `R₂` (`arch-interp`) that satisfy
+    `MachineRefinement` and start from abstractly equivalent states (`R₁.α c₁ = R₂.α c₂`)
+    produce **identical** observable outcomes and **identical** post-execution
+    abstract states on every operation sequence `ops`. -/
+theorem backend_equivalence {C₁ C₂ SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (R₁ : MachineRefinement C₁ SpaceId Regs Fx Data)
+    (R₂ : MachineRefinement C₂ SpaceId Regs Fx Data)
+    (c₁ : C₁) (c₂ : C₂) (ops : List (ArchOp SpaceId Regs Fx Data))
+    (hinv₁ : R₁.Inv c₁) (hinv₂ : R₂.Inv c₂)
+    (hv₁ : ValidState (R₁.α c₁))
+    (heq : R₁.α c₁ = R₂.α c₂) :
+    ∃ c₁' c₂' outs,
+      runConcreteOps R₁.stepConcrete c₁ ops = some (c₁', outs) ∧
+      runConcreteOps R₂.stepConcrete c₂ ops = some (c₂', outs) ∧
+      R₁.α c₁' = R₂.α c₂' := by
+  have hv₂ : ValidState (R₂.α c₂) := heq ▸ hv₁
+  rcases machine_refines_trace R₁ c₁ ops hinv₁ hv₁ with ⟨c₁', outs₁, hrun₁, _, _, hα₁, houts₁⟩
+  rcases machine_refines_trace R₂ c₂ ops hinv₂ hv₂ with ⟨c₂', outs₂, hrun₂, _, _, hα₂, houts₂⟩
+  have houts_eq : outs₁ = outs₂ := by rw [houts₁, houts₂, heq]
+  have hα_eq : R₁.α c₁' = R₂.α c₂' := by rw [hα₁, hα₂, heq]
+  subst houts_eq
+  exact ⟨c₁', c₂', outs₁, hrun₁, hrun₂, hα_eq⟩
 
 end ArchAbi.Refinement

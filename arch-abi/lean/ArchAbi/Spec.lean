@@ -453,3 +453,508 @@ theorem editAccess_preserves_page_data {SpaceId Data : Type} [DecidableEq SpaceI
   · simp [h]
 
 end ArchAbi.Spec
+
+
+-- ============================================================================
+-- Complete Backend-Independent Architecture Machine Specification (Level 1)
+-- ============================================================================
+
+namespace ArchAbi.Machine
+
+open ArchAbi.Spec
+
+/-- Page-aligned virtual address arithmetic: `start + k * 4096`. -/
+def pageAddr (start : BitVec 64) (k : Nat) : BitVec 64 :=
+  start + BitVec.ofNat 64 (k * 4096)
+
+/-- Whether `[start, start + count * 4096)` is a valid contiguous user range
+    (every page in the range satisfies `validUserPage`, and it does not cross
+    the compatibility kernel window at `0xC000_0000`). -/
+def validUserRange (start : BitVec 64) (count : Nat) : Prop :=
+  ∀ k, k < count → validUserPage (pageAddr start k)
+
+/-- All 6 observable abstract mapping kinds (no COW, no page tables, no refcounts):
+    - `absent`: unmapped
+    - `intercepted`: access produces an architectural event
+    - `reserved`: logical zero-filled private memory awaiting materialization
+    - `privatePage`: independent logical memory (read-only when `access = .readOnly`,
+      writable when `access = .writable`, no-access when `access = .noAccess`)
+    - `shared`: explicitly aliased physical frame in `sharedRam` -/
+inductive Mapping (Data : Type) where
+  | absent
+  | intercepted
+  | reserved    (access : Access) (noExec : Bool)
+  | privatePage (access : Access) (noExec : Bool) (data : Data)
+  | shared      (access : Access) (noExec : Bool) (frame : BitVec 64)
+  deriving DecidableEq
+
+/-- Observable logical page data at a mapping, given `zeroData` for reserved pages
+    and `sharedRam` for explicitly shared frames. -/
+def readMapping {Data : Type} (zeroData : Data) (sharedRam : BitVec 64 → Data) :
+    Mapping Data → Option Data
+  | .absent                  => none
+  | .intercepted             => none
+  | .reserved _ _            => some zeroData
+  | .privatePage _ _ data    => some data
+  | .shared _ _ frame        => some (sharedRam frame)
+
+/-- Whether a mapping currently holds logical memory (non-absent, non-intercepted). -/
+def isMapped {Data : Type} : Mapping Data → Bool
+  | .absent | .intercepted => false
+  | _                      => true
+
+/-- Abstract physical frame ownership ledger (hides refcounts, exposes ABI-visible
+    ownership classes so conservation can be proved without prescribing backend bookkeeping). -/
+inductive FrameOwner (SpaceId : Type) where
+  | unallocated
+  | kernelOwned
+  | donated
+  | privateBacking (sid : SpaceId)
+  | sharedResource
+  | returned
+  deriving DecidableEq
+
+/-- Address-space lifecycle matching Rust `Memory::AddressSpace` move semantics:
+    `uncreated → parked ↔ active → parked → destroyed`. -/
+inductive SpaceLifecycle where
+  | uncreated
+  | active
+  | parked
+  | destroyed
+  deriving DecidableEq, Repr
+
+/-- I/O operand width, matching `arch_abi::IoSize`. -/
+inductive IoSize where
+  | byte | word | dword
+  deriving DecidableEq, Repr
+
+/-- Observable architectural outcome of `Core::execute`, matching `arch_abi::KernelEvent`. -/
+inductive KernelEvent where
+  | irq
+  | pageFault (addr : BitVec 64)
+  | exception (vector : UInt8)
+  | softInt (vector : UInt8)
+  | syscall
+  | hlt
+  | ioIn (port : UInt16) (size : IoSize)
+  | ioOut (port : UInt16) (size : IoSize)
+  | ins (size : IoSize) (rep : Bool) (addr32 : Bool)
+  | outs (size : IoSize) (rep : Bool) (addr32 : Bool)
+  | fault
+  | vifWindow (entryIp : UInt32) (vifWasOn : Bool)
+  | debugTrap
+  deriving DecidableEq, Repr
+
+/-- Mapping failure reasons, matching `arch_abi::mapping::MappingError`. -/
+inductive MappingError where
+  | invalidAddress
+  | alreadyMapped
+  | invalidFrame
+  | unsupported
+  | needPages
+  deriving DecidableEq, Repr
+
+/-- Policy for unmapped pages during `edit_mappings(Protect)`, matching `arch_abi::mapping::Missing`. -/
+inductive MissingPolicy where
+  | skip
+  | reject
+  deriving DecidableEq, Repr
+
+/-- Range-edit operations, matching `arch_abi::mapping::Edit`. -/
+inductive EditKind where
+  | reserveZero (access : Access) (noExec : Bool) (onlyIfVacant : Bool)
+  | commitZero
+  | protect (access : Access) (noExec : Bool) (missing : MissingPolicy)
+  | discard
+  | makePrivate
+  deriving DecidableEq, Repr
+
+/-- Observable outcome of any `ArchOp`. -/
+inductive OpOutcome (SpaceId : Type) where
+  | ok
+  | executed (event : KernelEvent)
+  | swappedActive (displaced : SpaceId)
+  | failed (err : MappingError)
+  | partialFailure (completed : Nat) (err : MappingError)
+  | supplied (accepted : Nat) (reclaimed : Nat)
+  deriving DecidableEq
+
+/-- Abstract effect of a `Core::execute` call: a finite sequence of observable
+    guest memory writes (bounded by `maxTime`), resulting register/FPU state,
+    and the terminating `KernelEvent`. -/
+structure ExecuteEffect (Regs Fx Data : Type) where
+  writes   : List (GuestOp Data)
+  postRegs : Regs
+  postFx   : Fx
+  event    : KernelEvent
+
+/-- Explicit failure/budget hint for operations that consume supplied pages:
+    `none` means sufficient pages were supplied; `some k` means the supply ran
+    out after `k` pages (`NeedPages`). -/
+abbrev PageBudget := Option Nat
+
+/-- Complete set of state-mutating operations exposed by `arch_abi::Core`, `Memory`,
+    and `X86` FPU switching. -/
+inductive ArchOp (SpaceId Regs Fx Data : Type) where
+  | createSpace (sid : SpaceId)
+  | activate (incoming : SpaceId)
+  | userFork (child : SpaceId)
+  | destroySpace (sid : SpaceId)
+  | freeUserPages
+  | replaceMappings (start : BitVec 64) (entries : List (Mapping Data)) (budget : PageBudget)
+  | fillMappings (start : BitVec 64) (count : Nat) (entry : Mapping Data) (budget : PageBudget)
+  | editMappings (start : BitVec 64) (count : Nat) (edit : EditKind) (budget : PageBudget)
+  | aliasMappings (src dst : BitVec 64) (count : Nat) (budget : PageBudget)
+  | swapMappings (a b : BitVec 64) (count : Nat) (budget : PageBudget)
+  | supplyPages (donated : List (BitVec 64)) (reclaimed : List (BitVec 64))
+  | execute (maxTime : Nat) (effect : ExecuteEffect Regs Fx Data)
+  | switchFx (newFx : Fx)
+
+/-- Complete abstract state of a single `arch_abi::Core` machine. -/
+structure MachineState (SpaceId Regs Fx Data : Type) where
+  active    : SpaceId
+  lifecycle : SpaceId → SpaceLifecycle
+  spaces    : SpaceId → BitVec 64 → Mapping Data
+  sharedRam : BitVec 64 → Data
+  ledger    : BitVec 64 → FrameOwner SpaceId
+  zeroData  : Data
+  regs      : Regs
+  fx        : Fx
+
+/-- Observable page data at `(sid, va)`. -/
+def readPage {SpaceId Regs Fx Data : Type}
+    (s : MachineState SpaceId Regs Fx Data) (sid : SpaceId) (va : BitVec 64) : Option Data :=
+  readMapping s.zeroData s.sharedRam (s.spaces sid va)
+
+/-- Whether a `Mapping` is authorized to be installed into `s`:
+    shared mappings must point to a `sharedResource` frame (never `kernelOwned`). -/
+def authorizedMapping {SpaceId Regs Fx Data : Type}
+    (s : MachineState SpaceId Regs Fx Data) : Mapping Data → Prop
+  | .shared _ _ f => s.ledger f = .sharedResource
+  | _             => True
+
+/-- Decidable check for `authorizedMapping` when `SpaceId` has `DecidableEq`. -/
+def isAuthorized {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (s : MachineState SpaceId Regs Fx Data) : Mapping Data → Bool
+  | .shared _ _ f => decide (s.ledger f = .sharedResource)
+  | _             => true
+
+/-- Decidable check for `validUserPage`. -/
+def isValidUserPage (va : BitVec 64) : Bool :=
+  (va &&& 0xFFF#64 == 0#64) &&
+  (va.toNat < 0xC000_0000 || (2 ^ 39 ≤ va.toNat && va.toNat < 2 ^ 47))
+
+theorem isValidUserPage_iff (va : BitVec 64) :
+    isValidUserPage va = true ↔ validUserPage va := by
+  simp [isValidUserPage, validUserPage]
+
+/-- Decidable check that `[start, start + count * 4096)` is a valid user range. -/
+def isValidUserRange (start : BitVec 64) : Nat → Bool
+  | 0     => true
+  | n + 1 => isValidUserRange start n && isValidUserPage (pageAddr start n)
+
+theorem isValidUserRange_iff (start : BitVec 64) (count : Nat) :
+    isValidUserRange start count = true ↔ validUserRange start count := by
+  induction count with
+  | zero =>
+    simp [isValidUserRange, validUserRange]
+  | succ n ih =>
+    constructor
+    · intro h k hk
+      simp only [isValidUserRange, Bool.and_eq_true] at h
+      by_cases hkn : k < n
+      · exact ih.mp h.1 k hkn
+      · have hkeq : k = n := by omega
+        subst hkeq
+        exact (isValidUserPage_iff _).mp h.2
+    · intro h
+      simp only [isValidUserRange, Bool.and_eq_true]
+      exact ⟨ih.mpr (fun k hk => h k (by omega)), (isValidUserPage_iff _).mpr (h n (by omega))⟩
+
+-- ============================================================================
+-- Helper transitions for range and memory operations
+-- ============================================================================
+
+/-- Update a single page in `s.active`. -/
+def setActivePage {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (s : MachineState SpaceId Regs Fx Data) (va : BitVec 64) (m : Mapping Data) :
+    MachineState SpaceId Regs Fx Data :=
+  { s with
+    spaces := fun sid a =>
+      if sid = s.active ∧ a = va then m else s.spaces sid a }
+
+/-- Apply one abstract guest memory write in `s.active`.
+    - Writing a writable `privatePage` updates that page's private data.
+    - Writing a writable `reserved` page materializes it as a writable `privatePage`.
+    - Writing a writable `shared` page updates `sharedRam frame`.
+    - Any other access (absent, intercepted, read-only, no-access) leaves state unchanged. -/
+def applyGuestOp {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (s : MachineState SpaceId Regs Fx Data) : GuestOp Data → MachineState SpaceId Regs Fx Data
+  | .nop  => s
+  | .trap => s
+  | .write va val =>
+    match s.spaces s.active va with
+    | .privatePage .writable nx _ =>
+      setActivePage s va (.privatePage .writable nx val)
+    | .reserved .writable nx =>
+      setActivePage s va (.privatePage .writable nx val)
+    | .shared .writable _ frame =>
+      { s with sharedRam := fun f => if f = frame then val else s.sharedRam f }
+    | _ => s
+
+/-- Fold a list of guest memory operations. -/
+def applyGuestOps {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId] :
+    MachineState SpaceId Regs Fx Data → List (GuestOp Data) → MachineState SpaceId Regs Fx Data
+  | s, [] => s
+  | s, op :: rest => applyGuestOps (applyGuestOp s op) rest
+
+/-- Apply a prefix of `replaceMappings` (at most `limit` entries, stopping at the
+    first invalid address or unauthorized frame). -/
+def replacePrefix {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (s : MachineState SpaceId Regs Fx Data) (start : BitVec 64)
+    (entries : List (Mapping Data)) (limit : Option Nat) (idx : Nat) :
+    MachineState SpaceId Regs Fx Data × OpOutcome SpaceId :=
+  match entries with
+  | [] => (s, .ok)
+  | e :: rest =>
+    match limit with
+    | some 0 => (s, .partialFailure idx .needPages)
+    | _ =>
+      let va := pageAddr start idx
+      if !isValidUserPage va then
+        (s, .partialFailure idx .invalidAddress)
+      else if !isAuthorized s e then
+        (s, .partialFailure idx .invalidFrame)
+      else
+        let nextLimit := limit.map (· - 1)
+        replacePrefix (setActivePage s va e) start rest nextLimit (idx + 1)
+
+/-- Apply a single-page `EditKind` transformation in `s.active`. -/
+def editOnePage {Data : Type} (zeroData : Data) (sharedRam : BitVec 64 → Data)
+    (edit : EditKind) (cur : Mapping Data) : Mapping Data :=
+  match edit with
+  | .reserveZero acc nx _ => .reserved acc nx
+  | .commitZero =>
+    match cur with
+    | .reserved acc nx => .privatePage acc nx zeroData
+    | other            => other
+  | .protect acc nx _ =>
+    match cur with
+    | .reserved _ _          => .reserved acc nx
+    | .privatePage _ _ data  => .privatePage acc nx data
+    | .shared _ _ frame      => .shared acc nx frame
+    | other                  => other
+  | .discard => .absent
+  | .makePrivate =>
+    match cur with
+    | .reserved acc nx     => .privatePage acc nx zeroData
+    | .shared acc nx frame => .privatePage acc nx (sharedRam frame)
+    | other                => other
+
+/-- Strict pre-validation for `editMappings` (matches `arch_abi::mapping::edit_range`):
+    validates the entire range before the first mutation. -/
+def editPrecheck {SpaceId Regs Fx Data : Type}
+    (s : MachineState SpaceId Regs Fx Data) (start : BitVec 64)
+    (edit : EditKind) : Nat → Option MappingError
+  | 0 => none
+  | n + 1 =>
+    match editPrecheck s start edit n with
+    | some err => some err
+    | none =>
+      let cur := s.spaces s.active (pageAddr start n)
+      match edit with
+      | .reserveZero _ _ true =>
+        match cur with
+        | .absent => none
+        | _       => some .alreadyMapped
+      | .protect _ _ .reject | .discard | .makePrivate =>
+        if isMapped cur then none else some .invalidAddress
+      | _ => none
+
+/-- Apply `editMappings` over `count` pages starting at `idx`, stopping if `limit` hits 0. -/
+def editPrefix {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (s : MachineState SpaceId Regs Fx Data) (start : BitVec 64)
+    (edit : EditKind) (remaining : Nat) (limit : Option Nat) (idx : Nat) :
+    MachineState SpaceId Regs Fx Data × OpOutcome SpaceId :=
+  match remaining with
+  | 0 => (s, .ok)
+  | rem + 1 =>
+    match limit with
+    | some 0 => (s, .partialFailure idx .needPages)
+    | _ =>
+      let va := pageAddr start idx
+      let cur := s.spaces s.active va
+      let next := editOnePage s.zeroData s.sharedRam edit cur
+      editPrefix (setActivePage s va next) start edit rem (limit.map (· - 1)) (idx + 1)
+
+/-- Snapshot a contiguous source range before `aliasMappings` (gives exact memmove
+    overlap semantics independent of direction). -/
+def snapshotRange {SpaceId Regs Fx Data : Type}
+    (s : MachineState SpaceId Regs Fx Data) (src : BitVec 64) :
+    Nat → List (Mapping Data)
+  | 0     => []
+  | n + 1 => snapshotRange s src n ++ [s.spaces s.active (pageAddr src n)]
+
+/-- Write a list of entries into `s.active` starting at `dst + idx * 4096`. -/
+def writeEntries {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (s : MachineState SpaceId Regs Fx Data) (dst : BitVec 64)
+    (entries : List (Mapping Data)) (idx : Nat) : MachineState SpaceId Regs Fx Data :=
+  match entries with
+  | []        => s
+  | e :: rest => writeEntries (setActivePage s (pageAddr dst idx) e) dst rest (idx + 1)
+
+/-- Ascending pairwise swap of `[a, a+count)` and `[b, b+count)` in `s.active`
+    (exact ascending-order semantics, including overlapping ranges). -/
+def swapPairs {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (s : MachineState SpaceId Regs Fx Data) (a b : BitVec 64) :
+    Nat → Nat → MachineState SpaceId Regs Fx Data
+  | 0, _       => s
+  | n + 1, idx =>
+    let va := pageAddr a idx
+    let vb := pageAddr b idx
+    let ma := s.spaces s.active va
+    let mb := s.spaces s.active vb
+    let s1 := setActivePage s va mb
+    let s2 := setActivePage s1 vb ma
+    swapPairs s2 a b n (idx + 1)
+
+/-- Update the frame ownership ledger for `supplyPages`:
+    - `kernelOwned` frames in `donated` transition to `donated`.
+    - `returned` frames in `reclaimed` transition to `kernelOwned`.
+    All other frames keep their existing owner. -/
+def applySupplyLedger {SpaceId : Type}
+    (ledger : BitVec 64 → FrameOwner SpaceId)
+    (donated reclaimed : List (BitVec 64)) : BitVec 64 → FrameOwner SpaceId :=
+  fun f =>
+    match ledger f with
+    | .kernelOwned => if f ∈ donated then .donated else .kernelOwned
+    | .returned    => if f ∈ reclaimed then .kernelOwned else .returned
+    | other        => other
+
+/-- Count how many frames in `donated` were actually `kernelOwned` and accepted. -/
+def countAccepted {SpaceId : Type} [DecidableEq SpaceId]
+    (ledger : BitVec 64 → FrameOwner SpaceId) (donated : List (BitVec 64)) : Nat :=
+  donated.countP (fun f => decide (ledger f = .kernelOwned))
+
+/-- Count how many frames in `reclaimed` were actually `returned` and reclaimed. -/
+def countReclaimed {SpaceId : Type} [DecidableEq SpaceId]
+    (ledger : BitVec 64 → FrameOwner SpaceId) (reclaimed : List (BitVec 64)) : Nat :=
+  reclaimed.countP (fun f => decide (ledger f = .returned))
+
+-- ============================================================================
+-- Complete Abstract Transition Function (`step` and `runAbstract`)
+-- ============================================================================
+
+/-- Single-step abstract transition for every operation in `ArchOp`. -/
+def step {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (s : MachineState SpaceId Regs Fx Data) :
+    ArchOp SpaceId Regs Fx Data → MachineState SpaceId Regs Fx Data × OpOutcome SpaceId
+  | .createSpace sid =>
+    match s.lifecycle sid with
+    | .uncreated =>
+      ({ s with
+          lifecycle := fun x => if x = sid then .parked else s.lifecycle x,
+          spaces    := fun x a => if x = sid then .absent else s.spaces x a },
+       .ok)
+    | _ => (s, .failed .unsupported)
+
+  | .activate incoming =>
+    match s.lifecycle incoming with
+    | .parked =>
+      let displaced := s.active
+      ({ s with
+          active    := incoming,
+          lifecycle := fun x =>
+            if x = incoming then .active
+            else if x = displaced then .parked
+            else s.lifecycle x },
+       .swappedActive displaced)
+    | _ => (s, .failed .unsupported)
+
+  | .userFork child =>
+    match s.lifecycle child with
+    | .parked =>
+      ({ s with
+          spaces := fun sid a =>
+            if sid = child then s.spaces s.active a else s.spaces sid a },
+       .ok)
+    | _ => (s, .failed .unsupported)
+
+  | .destroySpace sid =>
+    match s.lifecycle sid with
+    | .parked =>
+      ({ s with
+          lifecycle := fun x => if x = sid then .destroyed else s.lifecycle x,
+          spaces    := fun x a => if x = sid then .absent else s.spaces x a },
+       .ok)
+    | _ => (s, .failed .unsupported)
+
+  | .freeUserPages =>
+    ({ s with
+        spaces := fun sid a => if sid = s.active then .absent else s.spaces sid a,
+        ledger := fun f =>
+          if s.ledger f = .privateBacking s.active then .returned else s.ledger f },
+     .ok)
+
+  | .replaceMappings start entries budget =>
+    replacePrefix s start entries budget 0
+
+  | .fillMappings start count entry budget =>
+    replacePrefix s start (List.replicate count entry) budget 0
+
+  | .editMappings start count edit budget =>
+    if !isValidUserRange start count then
+      (s, .partialFailure 0 .invalidAddress)
+    else
+      match editPrecheck s start edit count with
+      | some err => (s, .partialFailure 0 err)
+      | none     => editPrefix s start edit count budget 0
+
+  | .aliasMappings src dst count budget =>
+    if !isValidUserRange src count || !isValidUserRange dst count then
+      (s, .failed .invalidAddress)
+    else
+      match budget with
+      | some _ => (s, .failed .needPages)
+      | none   =>
+        let snap := snapshotRange s src count
+        (writeEntries s dst snap 0, .ok)
+
+  | .swapMappings a b count budget =>
+    if !isValidUserRange a count || !isValidUserRange b count then
+      (s, .failed .invalidAddress)
+    else
+      match budget with
+      | some _ => (s, .failed .needPages)
+      | none   => (swapPairs s a b count 0, .ok)
+
+  | .supplyPages donated reclaimed =>
+    let acc := countAccepted s.ledger donated
+    let recl := countReclaimed s.ledger reclaimed
+    ({ s with ledger := applySupplyLedger s.ledger donated reclaimed },
+     .supplied acc recl)
+
+  | .execute maxTime eff =>
+    if maxTime == 0 then
+      (s, .executed .irq)
+    else
+      let s1 := applyGuestOps s eff.writes
+      ({ s1 with regs := eff.postRegs, fx := eff.postFx },
+       .executed eff.event)
+
+  | .switchFx newFx =>
+    ({ s with fx := newFx }, .ok)
+
+/-- Run an arbitrary interleaved sequence of architecture operations, collecting
+    the final state and the list of observable outcomes. -/
+def runAbstract {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (s : MachineState SpaceId Regs Fx Data) :
+    List (ArchOp SpaceId Regs Fx Data) →
+    MachineState SpaceId Regs Fx Data × List (OpOutcome SpaceId)
+  | [] => (s, [])
+  | op :: rest =>
+    let (s1, out) := step s op
+    let (sFinal, outs) := runAbstract s1 rest
+    (sFinal, out :: outs)
+
+end ArchAbi.Machine
