@@ -127,9 +127,9 @@ inductive StepError where
 /-- Execute a list of concrete fallible transitions, stopping cleanly on
     `.error .outOfMemory` (leaving the last valid state intact). -/
 def runConcreteOps {C SpaceId Regs Fx Data : Type}
-    (stepC : C → ArchOp SpaceId Regs Fx Data → Except StepError (C × OpOutcome SpaceId))
+    (stepC : C → ArchOp SpaceId Regs Fx Data → Except StepError (C × OpOutcome SpaceId Fx))
     (c : C) : List (ArchOp SpaceId Regs Fx Data) →
-    Except StepError (C × List (OpOutcome SpaceId))
+    Except StepError (C × List (OpOutcome SpaceId Fx))
   | [] => .ok (c, [])
   | op :: rest =>
     match stepC c op with
@@ -145,7 +145,7 @@ def runConcreteOps {C SpaceId Regs Fx Data : Type}
       1. **One** abstraction function `α : C → MachineState SpaceId Regs Fx Data`,
       2. **One** global concrete invariant `Inv : C → Prop` established by `initState`,
       3. An authoritative **fallible** transition `stepConcrete` returning
-         `Except StepError (C × OpOutcome SpaceId)`,
+         `Except StepError (C × OpOutcome SpaceId Fx)`,
       4. **Unconditional safety** (`step_safe`): holds regardless of resources,
       5. **Successful completion + forward simulation** (`step_refines`): when
          `canRun c op` holds, `stepConcrete` returns `.ok (c', out)` commuting
@@ -158,7 +158,7 @@ structure MachineRefinement (C SpaceId Regs Fx Data : Type) [DecidableEq SpaceId
   initState    : C
   init_ok      : Inv initState ∧ ValidState (α initState)
   canRun       : C → ArchOp SpaceId Regs Fx Data → Prop
-  stepConcrete : C → ArchOp SpaceId Regs Fx Data → Except StepError (C × OpOutcome SpaceId)
+  stepConcrete : C → ArchOp SpaceId Regs Fx Data → Except StepError (C × OpOutcome SpaceId Fx)
   step_safe    :
     ∀ c op, Inv c →
       match stepConcrete c op with
@@ -293,7 +293,7 @@ structure BridgeRefinement (C_hi C_lo SpaceId Regs Fx Data : Type) [DecidableEq 
   BridgeInv      : C_hi → Prop
   initHi         : C_hi
   init_proj      : proj initHi = R_lo.initState ∧ BridgeInv initHi
-  stepHi         : C_hi → ArchOp SpaceId Regs Fx Data → Except StepError (C_hi × OpOutcome SpaceId)
+  stepHi         : C_hi → ArchOp SpaceId Regs Fx Data → Except StepError (C_hi × OpOutcome SpaceId Fx)
   step_bridge_ok :
     ∀ h op c_lo' out,
       BridgeInv h → R_lo.Inv (proj h) →

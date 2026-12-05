@@ -570,10 +570,11 @@ inductive EditKind where
   deriving DecidableEq, Repr
 
 /-- Observable outcome of any `ArchOp`. -/
-inductive OpOutcome (SpaceId : Type) where
+inductive OpOutcome (SpaceId Fx : Type) where
   | ok
   | executed (event : KernelEvent)
   | swappedActive (displaced : SpaceId)
+  | swappedFx (displaced : Fx)
   | failed (err : MappingError)
   | partialFailure (completed : Nat) (err : MappingError)
   | supplied (accepted : Nat) (reclaimed : Nat)
@@ -713,7 +714,7 @@ def applyGuestOps {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId] :
 def replacePrefix {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (s : MachineState SpaceId Regs Fx Data) (start : BitVec 64)
     (entries : List (Mapping Data)) (limit : Option Nat) (idx : Nat) :
-    MachineState SpaceId Regs Fx Data × OpOutcome SpaceId :=
+    MachineState SpaceId Regs Fx Data × OpOutcome SpaceId Fx :=
   match entries with
   | [] => (s, .ok)
   | e :: rest =>
@@ -729,27 +730,39 @@ def replacePrefix {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
         let nextLimit := limit.map (· - 1)
         replacePrefix (setActivePage s va e) start rest nextLimit (idx + 1)
 
-/-- Apply a single-page `EditKind` transformation in `s.active`. -/
+/-- Apply a single-page `EditKind` transformation in `s.active`
+    (matching `arch_abi::mapping::edit_range` in `arch-abi/src/mapping.rs`):
+    - `reserveZero`: installs a demand-zero `.reserved acc nx` mapping.
+    - `commitZero`: unconditionally commits a writable, executable (`noExec := false`)
+      private zero-filled page (even if previously absent/read-only/shared).
+    - `protect`: updates permissions on any mapped page while keeping its backing/data.
+    - `discard`: replaces any mapped page's backing with the shared zero page
+      (`.reserved acc nx`) while preserving its access and execute permissions.
+    - `makePrivate`: makes any mapped page a writable private copy, preserving its
+      `noExec` bit and observable page data. -/
 def editOnePage {Data : Type} (zeroData : Data) (sharedRam : BitVec 64 → Data)
     (edit : EditKind) (cur : Mapping Data) : Mapping Data :=
   match edit with
   | .reserveZero acc nx _ => .reserved acc nx
-  | .commitZero =>
-    match cur with
-    | .reserved acc nx => .privatePage acc nx zeroData
-    | other            => other
+  | .commitZero => .privatePage .writable false zeroData
   | .protect acc nx _ =>
     match cur with
     | .reserved _ _          => .reserved acc nx
     | .privatePage _ _ data  => .privatePage acc nx data
     | .shared _ _ frame      => .shared acc nx frame
     | other                  => other
-  | .discard => .absent
+  | .discard =>
+    match cur with
+    | .reserved acc nx       => .reserved acc nx
+    | .privatePage acc nx _  => .reserved acc nx
+    | .shared acc nx _       => .reserved acc nx
+    | other                  => other
   | .makePrivate =>
     match cur with
-    | .reserved acc nx     => .privatePage acc nx zeroData
-    | .shared acc nx frame => .privatePage acc nx (sharedRam frame)
-    | other                => other
+    | .reserved _ nx         => .privatePage .writable nx zeroData
+    | .privatePage _ nx data => .privatePage .writable nx data
+    | .shared _ nx frame     => .privatePage .writable nx (sharedRam frame)
+    | other                  => other
 
 /-- Strict pre-validation for `editMappings` (matches `arch_abi::mapping::edit_range`):
     validates the entire range before the first mutation. -/
@@ -775,7 +788,7 @@ def editPrecheck {SpaceId Regs Fx Data : Type}
 def editPrefix {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (s : MachineState SpaceId Regs Fx Data) (start : BitVec 64)
     (edit : EditKind) (remaining : Nat) (limit : Option Nat) (idx : Nat) :
-    MachineState SpaceId Regs Fx Data × OpOutcome SpaceId :=
+    MachineState SpaceId Regs Fx Data × OpOutcome SpaceId Fx :=
   match remaining with
   | 0 => (s, .ok)
   | rem + 1 =>
@@ -848,7 +861,7 @@ def countReclaimed {SpaceId : Type} [DecidableEq SpaceId]
 /-- Single-step abstract transition for every operation in `ArchOp`. -/
 def step {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (s : MachineState SpaceId Regs Fx Data) :
-    ArchOp SpaceId Regs Fx Data → MachineState SpaceId Regs Fx Data × OpOutcome SpaceId
+    ArchOp SpaceId Regs Fx Data → MachineState SpaceId Regs Fx Data × OpOutcome SpaceId Fx
   | .createSpace sid =>
     match s.lifecycle sid with
     | .uncreated =>
@@ -943,14 +956,14 @@ def step {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
        .executed eff.event)
 
   | .switchFx newFx =>
-    ({ s with fx := newFx }, .ok)
+    ({ s with fx := newFx }, .swappedFx s.fx)
 
 /-- Run an arbitrary interleaved sequence of architecture operations, collecting
     the final state and the list of observable outcomes. -/
 def runAbstract {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (s : MachineState SpaceId Regs Fx Data) :
     List (ArchOp SpaceId Regs Fx Data) →
-    MachineState SpaceId Regs Fx Data × List (OpOutcome SpaceId)
+    MachineState SpaceId Regs Fx Data × List (OpOutcome SpaceId Fx)
   | [] => (s, [])
   | op :: rest =>
     let (s1, out) := step s op

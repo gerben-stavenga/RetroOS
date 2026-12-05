@@ -201,19 +201,15 @@ theorem editOnePage_authorized {SpaceId Regs Fx Data : Type}
     authorizedMapping s (editOnePage s.zeroData s.sharedRam edit (s.spaces s.active va)) := by
   cases edit with
   | reserveZero _ _ _ => trivial
-  | discard => trivial
-  | commitZero =>
-    cases hm : s.spaces s.active va with
-    | shared acc nx f => exact hv.shared_is_shared_resource s.active va acc nx f hm
-    | _ => trivial
+  | commitZero => trivial
+  | discard =>
+    cases hm : s.spaces s.active va <;> trivial
   | protect _ _ _ =>
     cases hm : s.spaces s.active va with
     | shared acc nx f => exact hv.shared_is_shared_resource s.active va acc nx f hm
     | _ => trivial
   | makePrivate =>
-    cases hm : s.spaces s.active va with
-    | shared _ _ _ => trivial
-    | _ => trivial
+    cases hm : s.spaces s.active va <;> trivial
 
 theorem editPrefix_preserves_valid {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (s : MachineState SpaceId Regs Fx Data) (start : BitVec 64) (edit : EditKind)

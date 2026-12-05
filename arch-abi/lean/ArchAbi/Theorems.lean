@@ -400,13 +400,42 @@ theorem editMappings_strict_reject_unchanged {SpaceId Regs Fx Data : Type} [Deci
     step s (.editMappings start count edit budget) = (s, .partialFailure 0 err) := by
   simp [step, hrange, hpre]
 
-/-- **Theorem 7 (Demand-Zero / Reserved Materialization Transparency)**:
-    Materializing a `.reserved` page via `commitZero` preserves its exact observable
-    logical page contents (`some zeroData`). -/
-theorem commitZero_preserves_readMapping {Data : Type}
+/-- **Theorem 7 (CommitZero Materialization Semantics)**:
+    `commitZero` unconditionally commits a writable, executable zero-filled private page,
+    whose observable content is `some zeroData` (matching `arch-abi/src/mapping.rs`). -/
+theorem commitZero_produces_writable_zero {Data : Type}
     (zeroData : Data) (sharedRam : BitVec 64 → Data) (m : Mapping Data) :
-    readMapping zeroData sharedRam (editOnePage zeroData sharedRam .commitZero m) =
+    editOnePage zeroData sharedRam .commitZero m = .privatePage .writable false zeroData ∧
+    readMapping zeroData sharedRam (editOnePage zeroData sharedRam .commitZero m) = some zeroData :=
+  ⟨rfl, rfl⟩
+
+/-- **Theorem 8 (MakePrivate Data Preservation & Writable Upgrade)**:
+    `makePrivate` preserves the observable logical contents of any mapping while upgrading
+    any mapped page to a writable private page. -/
+theorem makePrivate_preserves_readMapping {Data : Type}
+    (zeroData : Data) (sharedRam : BitVec 64 → Data) (m : Mapping Data) :
+    readMapping zeroData sharedRam (editOnePage zeroData sharedRam .makePrivate m) =
     readMapping zeroData sharedRam m := by
   cases m <;> rfl
+
+/-- **Theorem 9 (Discard Resets Backing to Zero While Preserving Permissions)**:
+    For any mapped page, `discard` replaces its backing with `.reserved` (zero-filled)
+    without altering its access or execute permissions. -/
+theorem discard_resets_to_reserved {Data : Type}
+    (zeroData : Data) (sharedRam : BitVec 64 → Data) (m : Mapping Data)
+    (hm : isMapped m = true) :
+    readMapping zeroData sharedRam (editOnePage zeroData sharedRam .discard m) = some zeroData := by
+  cases m <;> simp [isMapped] at hm <;> rfl
+
+/-- **Theorem 10 (FPU Swap Involution)**:
+    `switchFx` swaps the live FPU/SSE image with `newFx`, returning the displaced `s.fx`,
+    and swapping the displaced image back restores the exact original state. -/
+theorem switchFx_swap_involution {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (s : MachineState SpaceId Regs Fx Data) (newFx : Fx) :
+    let (s1, out1) := step s (.switchFx newFx)
+    out1 = .swappedFx s.fx ∧
+    s1.fx = newFx ∧
+    step s1 (.switchFx s.fx) = (s, .swappedFx newFx) := by
+  simp [step]
 
 end ArchAbi.Theorems

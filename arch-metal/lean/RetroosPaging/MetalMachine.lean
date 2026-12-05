@@ -2560,7 +2560,7 @@ theorem metalApplyGuestOps_refines {SpaceId Regs Fx Data : Type} [DecidableEq Sp
 def metalReplacePrefix {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (c : MetalMachineState SpaceId Regs Fx Data) (start : BitVec 64)
     (entries : List (Mapping Data)) (limit : Option Nat) (idx : Nat) :
-    MetalMachineState SpaceId Regs Fx Data × OpOutcome SpaceId :=
+    MetalMachineState SpaceId Regs Fx Data × OpOutcome SpaceId Fx :=
   match entries with
   | [] => (c, .ok)
   | e :: rest =>
@@ -2682,7 +2682,7 @@ theorem metalReplacePrefix_refines {SpaceId Regs Fx Data : Type} [DecidableEq Sp
 def metalEditPrefix {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (c : MetalMachineState SpaceId Regs Fx Data) (start : BitVec 64) (edit : EditKind)
     (rem : Nat) (limit : Option Nat) (idx : Nat) :
-    MetalMachineState SpaceId Regs Fx Data × OpOutcome SpaceId :=
+    MetalMachineState SpaceId Regs Fx Data × OpOutcome SpaceId Fx :=
   match rem with
   | 0 => (c, .ok)
   | r + 1 =>
@@ -2971,7 +2971,7 @@ theorem metalSwapPairs_refines {SpaceId Regs Fx Data : Type} [DecidableEq SpaceI
 def metalStep {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (c : MetalMachineState SpaceId Regs Fx Data) :
     ArchOp SpaceId Regs Fx Data →
-    Option (MetalMachineState SpaceId Regs Fx Data × OpOutcome SpaceId)
+    Option (MetalMachineState SpaceId Regs Fx Data × OpOutcome SpaceId Fx)
   | .createSpace sid =>
     match c.lifecycle sid with
     | .uncreated =>
@@ -3059,7 +3059,7 @@ def metalStep {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
       some ({ c1 with regs := eff.postRegs, fx := eff.postFx }, .executed eff.event)
 
   | .switchFx newFx =>
-    some ({ c with fx := newFx }, .ok)
+    some ({ c with fx := newFx }, .swappedFx c.fx)
 
 -- ============================================================================
 -- 9. Complete, Genuinely Inhabited `MachineRefinement` Witness for `arch-metal`
@@ -3096,7 +3096,7 @@ theorem entriesAllocNeeded_replicate {Data : Type} (n : Nat) (e : Mapping Data) 
 def metalCheckedStep {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (c : MetalMachineState SpaceId Regs Fx Data)
     (op : ArchOp SpaceId Regs Fx Data) :
-    Except StepError (MetalMachineState SpaceId Regs Fx Data × OpOutcome SpaceId) :=
+    Except StepError (MetalMachineState SpaceId Regs Fx Data × OpOutcome SpaceId Fx) :=
   if allocUpperBound c op ≤ c.privPool.length then
     match metalStep c op with
     | some res => .ok res
@@ -3483,7 +3483,7 @@ theorem metalStep_refines {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
         exact congrArg (fun m => { m with regs := eff.postRegs, fx := eff.postFx }) hr.2
 
     | switchFx newFx =>
-      exact ⟨{ c with fx := newFx }, .ok, rfl, {
+      exact ⟨{ c with fx := newFx }, .swappedFx c.fx, rfl, {
         active_live := hinv.active_live
         active_unique := hinv.active_unique
         dead_spaces_empty := hinv.dead_spaces_empty
@@ -4522,7 +4522,7 @@ theorem metalSwapPairs_conserves_managed {SpaceId Regs Fx Data : Type} [Decidabl
     set of managed private frames (`isManagedFrame c' f ↔ isManagedFrame c f`). -/
 theorem metalStep_conserves_managed {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     {c c' : MetalMachineState SpaceId Regs Fx Data}
-    {op : ArchOp SpaceId Regs Fx Data} {out : OpOutcome SpaceId}
+    {op : ArchOp SpaceId Regs Fx Data} {out : OpOutcome SpaceId Fx}
     (hinv : MetalInv c)
     (hstep : metalStep c op = some (c', out)) :
     ∀ f, isManagedFrame c' f ↔ isManagedFrame c f := by
@@ -4668,7 +4668,7 @@ theorem metalStep_conserves_managed {SpaceId Regs Fx Data : Type} [DecidableEq S
     partition cardinality `|privPool| + |liveFrames| = |managed|`. -/
 theorem metalCheckedStep_conserves_resources {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     {c c' : MetalMachineState SpaceId Regs Fx Data}
-    {op : ArchOp SpaceId Regs Fx Data} {out : OpOutcome SpaceId}
+    {op : ArchOp SpaceId Regs Fx Data} {out : OpOutcome SpaceId Fx}
     (hinv : MetalInv c)
     (hstep : metalCheckedStep c op = .ok (c', out))
     {managed : List (BitVec 64)} (hnd : managed.Nodup)
@@ -4703,7 +4703,7 @@ theorem metalCheckedStep_conserves_resources {SpaceId Regs Fx Data : Type} [Deci
     conservation scenario across all 13 architecture operations. -/
 theorem metalTrace_conserves_resources {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     {c c' : MetalMachineState SpaceId Regs Fx Data}
-    {ops : List (ArchOp SpaceId Regs Fx Data)} {outs : List (OpOutcome SpaceId)}
+    {ops : List (ArchOp SpaceId Regs Fx Data)} {outs : List (OpOutcome SpaceId Fx)}
     (hinv : MetalInv c)
     (htrace : runConcreteOps metalCheckedStep c ops = .ok (c', outs))
     {managed : List (BitVec 64)} (hnd : managed.Nodup)
@@ -4743,7 +4743,7 @@ theorem metalTrace_conserves_resources {SpaceId Regs Fx Data : Type} [DecidableE
       3. `c'.privPool.length = managed.length`. -/
 theorem metalTrace_teardown_recovers_all_frames {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     {c c' : MetalMachineState SpaceId Regs Fx Data}
-    {ops : List (ArchOp SpaceId Regs Fx Data)} {outs : List (OpOutcome SpaceId)}
+    {ops : List (ArchOp SpaceId Regs Fx Data)} {outs : List (OpOutcome SpaceId Fx)}
     (hinv : MetalInv c)
     (htrace : runConcreteOps metalCheckedStep c ops = .ok (c', outs))
     {managed : List (BitVec 64)} (hnd : managed.Nodup)
@@ -4784,7 +4784,7 @@ theorem metalInit_trace_teardown_recovers_all_frames {SpaceId Regs Fx Data : Typ
     (initPool : List (BitVec 64)) (hnd : initPool.Nodup)
     (hdisj : ∀ f ∈ initPool, initLedger f = .unallocated)
     {c' : MetalMachineState SpaceId Regs Fx Data}
-    {ops : List (ArchOp SpaceId Regs Fx Data)} {outs : List (OpOutcome SpaceId)}
+    {ops : List (ArchOp SpaceId Regs Fx Data)} {outs : List (OpOutcome SpaceId Fx)}
     (htrace : runConcreteOps metalCheckedStep
       (initMetalState initActive zeroData initRegs initFx initLedger initPool) ops = .ok (c', outs))
     (hempty : ∀ s a f, c'.ledger f = .unallocated → ¬ pteUsesFrame f (c'.pt s a)) :
