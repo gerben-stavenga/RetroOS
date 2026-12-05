@@ -429,6 +429,20 @@ impl Registers {
         }
     }
 
+    /// Read port `0x3DA` (Input Status #1): resets the AC flip-flop in legacy
+    /// mode and returns the beam status, or `None` if neither legacy VGA nor
+    /// Ring-3 SVGA is active.
+    pub fn read_input_status_1(&self, now_ns: u64) -> Option<u8> {
+        let legacy_on = self.enabled.get() != 0;
+        if !legacy_on && self.svga.active.get() == 0 {
+            return None;
+        }
+        if legacy_on {
+            self.ac_pending_data.set(0);
+        }
+        Some(self.timing().status(now_ns))
+    }
+
     /// Complete physical ordering implied by the sequencer memory-mode
     /// register. Chain-4 and sequential access use plane-minor storage;
     /// odd/even access interleaves the selected plane pair into its 128K set.

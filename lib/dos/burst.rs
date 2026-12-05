@@ -837,11 +837,6 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
         }
         let vga_regs = unsafe { &*(VGA_USER_REGS_BASE as *const planar::Registers) };
         if port == 0x3DA && regs.err_code == 1 {
-            let legacy_on = vga_regs.enabled.get() != 0;
-            let svga_on = vga_regs.svga.active.get() != 0;
-            if !legacy_on && !svga_on {
-                decline_user_frame();
-            }
             // Periodically yield 1-in-256 polls to Ring 0 so display_tick and
             // virtual timers never starve even during a CLI vsync spin.
             let polls = unsafe { &mut *(&raw mut IN3DA_POLLS) };
@@ -852,10 +847,9 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
             let Some(now_ns) = dos_now_ns() else {
                 decline_user_frame();
             };
-            if legacy_on {
-                vga_regs.ac_pending_data.set(0);
-            }
-            let status = vga_regs.timing().status(now_ns);
+            let Some(status) = vga_regs.read_input_status_1(now_ns) else {
+                decline_user_frame();
+            };
             regs.rax = (regs.rax & !0xFF) | u64::from(status);
             resume_user_frame(&regs);
         }
