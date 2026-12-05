@@ -209,22 +209,33 @@ thread_local! {
 #[cfg(feature = "kvm")]
 pub(crate) fn configure(ownership: arch_abi::page_supply::FrameOwnership) { OWNERSHIP.with(|slot| slot.set(ownership)); }
 #[cfg(feature = "tcg")]
+struct TcgSupplyOps(arch_abi::page_supply::FrameOwnership);
+
+#[cfg(feature = "tcg")]
+impl arch_abi::page_supply::SupplyMemOps for TcgSupplyOps {
+    fn read_link(&self, page: u64) -> u64 {
+        unsafe { frame_ptr(page).cast::<u64>().read() }
+    }
+    fn write_link(&mut self, page: u64, next: u64) {
+        unsafe { frame_ptr(page).cast::<u64>().write(next); }
+    }
+    fn acquire(&mut self, page: u64) {
+        unsafe { self.0.acquire(page); }
+    }
+    fn release_shared(&mut self, page: u64) -> bool {
+        unsafe { self.0.release_shared(page) }
+    }
+}
+
+#[cfg(feature = "tcg")]
 pub(crate) fn supply_pages(mut pages: PageInput) -> (usize, PageInput) {
     let state = unsafe { &mut *supply() };
-    while state.reserve.len() < arch_abi::page_supply::SUPPLY_CAPACITY {
-        let Some(page) = pages.take() else { break; };
-        state.donate(page);
-    }
-    while pages.len() < arch_abi::page_supply::SUPPLY_CAPACITY && state.returned_head != 0 {
-        let page = state.returned_head;
-        state.returned_head = unsafe { frame_ptr(page).cast::<u64>().read() };
-        state.returned_count -= 1;
-        pages.push(unsafe { OwnedPage::from_number(page) });
-    }
-    (arch_abi::page_supply::SUPPLY_CAPACITY - state.reserve.len(), pages)
+    let ops = TcgSupplyOps(state.ownership);
+    let needed = arch_abi::page_supply_core::supply_pages_core(&mut state.core, &mut pages.0, &ops);
+    (needed, pages)
 }
 #[cfg(feature = "tcg")]
-pub(crate) fn can_fault() -> bool { unsafe { (*supply()).reserve.len() >= FAULT_PAGES } }
+pub(crate) fn can_fault() -> bool { unsafe { (*supply()).core.can_fault() } }
 #[cfg(feature = "tcg")]
 pub(crate) fn take_input() -> Option<u64> {
     let num = INPUT.with(|p| p.borrow_mut().take()).map(|page| zero(page.into_number()))?;
@@ -236,7 +247,7 @@ pub(crate) fn take_fault() -> Option<u64> {
     unsafe {
         let state = &mut *supply();
         let page = state.take()?;
-        state.fault_pages_used += 1;
+        state.core.fault_pages_used += 1;
         let num = zero(page.into_number());
         state.ownership.acquire(num);
         Some(num)
@@ -259,13 +270,8 @@ pub(crate) fn shared(page: u64) -> bool {
 pub(crate) fn release(page: u64) {
     unsafe {
         let state = &mut *supply();
-        if !state.ownership.release_shared(page) { return; }
-        if state.reserve.len() < arch_abi::page_supply::SUPPLY_CAPACITY { state.donate(OwnedPage::from_number(page)); }
-        else {
-            frame_ptr(page).cast::<u64>().write(state.returned_head);
-            state.returned_head = page;
-            state.returned_count += 1;
-        }
+        let mut ops = TcgSupplyOps(state.ownership);
+        arch_abi::page_supply_core::release_page_core(&mut state.core, page, &mut ops);
     }
 }
 

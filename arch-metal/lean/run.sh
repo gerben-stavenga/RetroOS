@@ -10,8 +10,14 @@ charon rustc --preset=aeneas \
     --dest-file "$LEAN_DIR/paging_core.llbc" \
     -- --crate-type=lib --crate-name=paging_core "$ROOT/arch-metal/src/paging_core.rs"
 
+echo "=== 1b. Charon: arch-abi/src/page_supply_core.rs -> LLBC ==="
+charon rustc --preset=aeneas \
+    --dest-file "$LEAN_DIR/page_supply_core.llbc" \
+    -- --crate-type=lib --crate-name=page_supply_core "$ROOT/arch-abi/src/page_supply_core.rs"
+
 echo "=== 2. Aeneas: LLBC -> Lean 4 ==="
 aeneas -backend lean -dest "$LEAN_DIR/RetroosPaging" "$LEAN_DIR/paging_core.llbc"
+aeneas -backend lean -dest "$LEAN_DIR/RetroosPaging" "$LEAN_DIR/page_supply_core.llbc"
 
 echo "=== 3. Lean 4: kernel-check all proofs ==="
 cd "$LEAN_DIR"

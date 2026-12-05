@@ -1,18 +1,14 @@
 //! Resident frame reference counts and explicitly donated per-CPU pages.
 //! No allocator or reclaim operation crosses this boundary.
 use core::sync::atomic::Ordering;
+pub use crate::page_supply_core::{
+    BatchCore, FAULT_PAGES, FrameRegion, PERMANENT_SHARED, RefCount, ReserveCore,
+    SUPPLY_CAPACITY, SupplyCore, SupplyMemOps,
+};
 
 /// Reference count width for physical frames.
 /// Change `RefCount` and `AtomicRefCount` together (e.g. `u32` / `AtomicU32`) to widen.
-pub type RefCount = u8;
 pub type AtomicRefCount = core::sync::atomic::AtomicU8;
-
-/// Sentinel value marking a permanently shared frame (like `zero_page`):
-/// never promoted in place, never decremented, and never freed.
-pub const PERMANENT_SHARED: RefCount = RefCount::MAX;
-
-pub const FAULT_PAGES: usize = 5; // data + up to four x86 page-table levels
-pub const SUPPLY_CAPACITY: usize = 64;
 
 /// Owner-core reserve status on return from execution. Retired pages remain
 /// owned by arch until transferred through `Memory::supply_pages`.
@@ -22,16 +18,8 @@ pub struct SupplyStatus {
     pub returned: usize,
 }
 
-#[derive(Clone, Copy)]
-pub struct FrameRegion { pub first: u64, pub end: u64, pub offset: usize }
-
-impl FrameRegion {
-    fn index(regions: &[Self], page: u64) -> Option<usize> {
-        let at = regions.partition_point(|r| r.end <= page);
-        let region = regions.get(at)?;
-        if page < region.first { return None; }
-        Some(region.offset + usize::try_from(page - region.first).ok()?)
-    }
+fn region_index(regions: &[FrameRegion], page: u64) -> Option<usize> {
+    crate::page_supply_core::region_index(regions, page)
 }
 
 /// Platform-supplied physical byte range. Reservations override usable RAM.
@@ -142,14 +130,12 @@ impl FrameLayout {
     }
 
     pub fn index(&self, page: u64) -> Option<usize> {
-        FrameRegion::index(self.regions(), page)
+        region_index(self.regions(), page)
     }
 
     pub fn frame(&self, index: usize) -> u64 {
-        assert!(index < self.pages);
-        let at = self.regions().partition_point(|r| r.offset <= index) - 1;
-        let region = self.regions[at];
-        region.first + (index - region.offset) as u64
+        crate::page_supply_core::region_frame(self.regions(), self.pages, index)
+            .expect("frame index out of bounds")
     }
 }
 
@@ -207,7 +193,7 @@ impl FrameOwnership {
     unsafe fn index(&self, page: u64) -> Option<usize> {
         if self.regions_len == 0 { return None; }
         let regions = unsafe { core::slice::from_raw_parts(self.regions, self.regions_len) };
-        let index = FrameRegion::index(regions, page)?;
+        let index = region_index(regions, page)?;
         (index < self.active).then_some(index)
     }
     unsafe fn count(&self, index: usize) -> Option<&AtomicRefCount> {
@@ -217,9 +203,13 @@ impl FrameOwnership {
     /// # Safety
     /// This descriptor and all referenced storage must be resident and valid.
     pub unsafe fn references(&self, page: u64) -> RefCount {
-        if page == self.zero_page { return PERMANENT_SHARED; }
-        let Some(index) = (unsafe { self.index(page) }) else { return PERMANENT_SHARED; };
-        unsafe { self.count(index) }.map_or(0, |c| c.load(Ordering::Acquire))
+        let is_zero = page == self.zero_page;
+        let idx = if is_zero { None } else { unsafe { self.index(page) } };
+        let stored = match idx {
+            Some(index) => unsafe { self.count(index) }.map_or(0, |c| c.load(Ordering::Acquire)),
+            None => 0,
+        };
+        crate::page_supply_core::refcount_read(idx.is_some(), is_zero, stored)
     }
     /// Claim an unowned frame (`0 -> 1`) as exclusively owned.
     /// # Safety
@@ -229,7 +219,11 @@ impl FrameOwnership {
         let Some(index) = (unsafe { self.index(page) }) else { return; };
         let Some(count) = (unsafe { self.count(index) }) else { return; };
         let prev = count.swap(1, Ordering::AcqRel);
-        assert_eq!(prev, 0, "double donation: acquired physical page already had refcount {}", prev);
+        assert!(
+            crate::page_supply_core::refcount_acquire(prev).is_some(),
+            "double donation: acquired physical page already had refcount {}",
+            prev,
+        );
     }
     /// Add one shared reference (`n -> n + 1`, saturating at `PERMANENT_SHARED`).
     /// # Safety
@@ -239,12 +233,8 @@ impl FrameOwnership {
         let Some(index) = (unsafe { self.index(page) }) else { return false; };
         let Some(count) = (unsafe { self.count(index) }) else { return false; };
         let _ = count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
-            if old == PERMANENT_SHARED {
-                None
-            } else {
-                debug_assert!(old >= 1, "retained unowned physical page");
-                Some(old + 1)
-            }
+            debug_assert!(old != 0, "retained unowned physical page");
+            crate::page_supply_core::refcount_retain(old)
         });
         true
     }
@@ -258,18 +248,14 @@ impl FrameOwnership {
         if page == self.zero_page { return false; }
         let Some(index) = (unsafe { self.index(page) }) else { return false; };
         let Some(count) = (unsafe { self.count(index) }) else { return true; };
-        match count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
-            if old == PERMANENT_SHARED {
-                None
-            } else {
-                debug_assert!(old >= 1, "double-free of physical page");
-                if old == 0 { None } else { Some(old - 1) }
-            }
-        }) {
-            Ok(1) => true,
-            Ok(_) => false,
-            Err(_) => false,
-        }
+        let mut freed = false;
+        let _ = count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+            debug_assert!(old != 0, "double-free of physical page");
+            let (next, was_freed) = crate::page_supply_core::refcount_release(old);
+            freed = was_freed;
+            next
+        });
+        freed
     }
 
 }
@@ -297,54 +283,42 @@ impl OwnedPage {
 
 /// Fixed-width donated-page stack shared by the hosted arch and its supervisor.
 /// Access is exclusive to the owning CPU while it is stopped in the host.
-#[repr(C, align(8))]
-pub struct PageReserve {
-    pages: [u64; SUPPLY_CAPACITY],
-    count: u64,
-}
+#[repr(transparent)]
+pub struct PageReserve(pub ReserveCore);
 impl Default for PageReserve {
     fn default() -> Self { Self::new() }
 }
 
 impl PageReserve {
-    pub const fn new() -> Self { Self { pages: [0; SUPPLY_CAPACITY], count: 0 } }
-    pub fn len(&self) -> usize { self.count as usize }
-    pub fn is_empty(&self) -> bool { self.count == 0 }
+    pub const fn new() -> Self { Self(ReserveCore::new()) }
+    pub fn len(&self) -> usize { self.0.len() }
+    pub fn is_empty(&self) -> bool { self.0.is_empty() }
     pub fn take(&mut self) -> Option<OwnedPage> {
-        if self.count == 0 { return None; }
-        self.count -= 1;
         // Only donate() puts an owned reference in a live slot.
-        Some(unsafe { OwnedPage::from_number(self.pages[self.count as usize]) })
+        self.0.pop().map(|num| unsafe { OwnedPage::from_number(num) })
     }
     pub fn donate(&mut self, page: OwnedPage) {
-        assert!(self.len() < SUPPLY_CAPACITY, "page reserve is full");
-        self.pages[self.count as usize] = page.into_number();
-        self.count += 1;
+        self.0.push(page.into_number());
     }
 }
 
 /// Owner-core-only exchange state. Kernel supplies owned pages; arch consumes
 /// them without allocating. Retired pages remain owned until returned to kernel.
 pub struct PageSupply {
-    pub reserve: PageReserve,
-    pub returned_head: u64,
-    pub returned_count: usize,
-    pub fault_depth: usize,
-    pub fault_pages_used: usize,
-    pub fault_pages_current: usize,
-    pub fault_pages_peak: usize,
+    pub core: SupplyCore,
     pub ownership: FrameOwnership,
 }
 impl PageSupply {
     pub fn status(&self) -> SupplyStatus {
-        SupplyStatus { needed: SUPPLY_CAPACITY - self.reserve.len(), returned: self.returned_count }
+        SupplyStatus { needed: SUPPLY_CAPACITY - self.core.reserve.len(), returned: self.core.returned_count }
     }
-    pub const fn new() -> Self { Self { reserve: PageReserve::new(),
-        returned_head: 0, returned_count: 0,
-        fault_depth: 0, fault_pages_used: 0, fault_pages_current: 0,
-        fault_pages_peak: 0, ownership: FrameOwnership::EMPTY } }
-    pub fn take(&mut self) -> Option<OwnedPage> { self.reserve.take() }
-    pub fn donate(&mut self, page: OwnedPage) { self.reserve.donate(page); }
+    pub const fn new() -> Self {
+        Self { core: SupplyCore::new(), ownership: FrameOwnership::EMPTY }
+    }
+    pub fn take(&mut self) -> Option<OwnedPage> {
+        self.core.reserve.pop().map(|num| unsafe { OwnedPage::from_number(num) })
+    }
+    pub fn donate(&mut self, page: OwnedPage) { self.core.reserve.push(page.into_number()); }
 }
 impl Default for PageSupply { fn default() -> Self { Self::new() } }
 
@@ -365,33 +339,29 @@ impl PageBootstrap {
 }
 
 /// Explicitly owned backing pages for one kernel-to-arch mapping operation.
-pub struct PageInput { pages: [u64; SUPPLY_CAPACITY], count: usize }
+pub struct PageInput(pub BatchCore);
 impl PageInput {
     pub fn push(&mut self, page: OwnedPage) {
-        assert!(self.count < SUPPLY_CAPACITY, "page batch is full");
-        self.pages[self.count] = page.into_number();
-        self.count += 1;
+        self.0.push(page.into_number());
     }
-    pub const fn new() -> Self { Self { pages: [0; SUPPLY_CAPACITY], count: 0 } }
+    pub const fn new() -> Self { Self(BatchCore::new()) }
     pub fn take(&mut self) -> Option<OwnedPage> {
-        if self.count == 0 { return None; }
-        self.count -= 1;
         // push() or the wire handoff transferred this reference into the batch.
-        Some(unsafe { OwnedPage::from_number(self.pages[self.count]) })
+        self.0.pop().map(|num| unsafe { OwnedPage::from_number(num) })
     }
-    pub const fn len(&self) -> usize { self.count }
-    pub const fn is_empty(&self) -> bool { self.count == 0 }
-    pub fn numbers(&self) -> &[u64] { &self.pages[..self.count] }
+    pub const fn len(&self) -> usize { self.0.len() }
+    pub const fn is_empty(&self) -> bool { self.0.is_empty() }
+    pub fn numbers(&self) -> &[u64] { &self.0.pages[..self.0.count] }
 
     pub(crate) fn into_raw_parts(self) -> ([u64; SUPPLY_CAPACITY], usize) {
-        (self.pages, self.count)
+        (self.0.pages, self.0.count)
     }
 
     /// # Safety
     /// The first `count` entries must each transfer one owned reference.
     pub(crate) unsafe fn from_raw_parts(pages: [u64; SUPPLY_CAPACITY], count: usize) -> Self {
         assert!(count <= SUPPLY_CAPACITY);
-        Self { pages, count }
+        Self(BatchCore { pages, count })
     }
 }
 impl Default for PageInput { fn default() -> Self { Self::new() } }

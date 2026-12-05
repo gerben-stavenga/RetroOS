@@ -9,6 +9,7 @@
 mod arch;
 pub use arch::{Core, X86, Memory, Diagnostics, GuestBytes, Vcpu};
 pub mod page_entry;
+pub mod page_supply_core;
 pub mod mapping;
 pub use mapping::{MappingError, MappingFailure, UserPage};
 

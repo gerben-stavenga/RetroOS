@@ -6,3 +6,5 @@ import RetroosPaging.TreeRefinement
 import RetroosPaging.HighTreeRefinement
 import RetroosPaging.IntelMmu
 import RetroosPaging.LowMmu
+import RetroosPaging.PageSupplyCore
+import RetroosPaging.PageSupply

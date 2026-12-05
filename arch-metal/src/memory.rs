@@ -1,17 +1,51 @@
 //! CPU-local donated pages, with no allocator dependency or allocation callbacks.
-use arch_abi::page_supply::{FrameOwnership, OwnedPage, PageBootstrap, PageInput, PageSupply, FAULT_PAGES};
+use arch_abi::page_supply::{FrameOwnership, PageBootstrap, PageInput, PageSupply, SupplyMemOps};
+use arch_abi::page_supply_core::{release_page_core, supply_pages_core, take_page_core};
 use crate::paging2;
 #[thread_local]
 static mut SUPPLY: PageSupply = PageSupply::new();
 #[thread_local]
 static mut INPUT: PageInput = PageInput::new();
 
+struct MetalSupplyOps(FrameOwnership);
+
+impl SupplyMemOps for MetalSupplyOps {
+    fn read_link(&self, page: u64) -> u64 {
+        if crate::x86::cpl() == 0 {
+            let saved = paging2::temp_swap(page);
+            let next = unsafe { (&raw const paging2::TEMP_PAGE).cast::<u64>().read() };
+            let _ = paging2::temp_swap(saved);
+            next
+        } else {
+            let mut bytes = [0; 8];
+            crate::frames::read(page, 0, &mut bytes);
+            u64::from_ne_bytes(bytes)
+        }
+    }
+
+    fn write_link(&mut self, page: u64, next: u64) {
+        // The last reference becomes a returned-page list link. Preserve the
+        // temporary window even when a COW operation already owns its mapping.
+        let saved = paging2::temp_swap(page);
+        unsafe { (&raw mut paging2::TEMP_PAGE).cast::<u64>().write(next); }
+        let _ = paging2::temp_swap(saved);
+    }
+
+    fn acquire(&mut self, page: u64) {
+        unsafe { self.0.acquire(page); }
+    }
+
+    fn release_shared(&mut self, page: u64) -> bool {
+        unsafe { self.0.release_shared(page) }
+    }
+}
+
 fn supply() -> *mut PageSupply { &raw mut SUPPLY }
 pub(crate) fn supply_status() -> arch_abi::page_supply::SupplyStatus {
     unsafe { (*supply()).status() }
 }
 #[cfg(feature = "kvm")]
-pub(crate) fn reserve_address() -> usize { unsafe { &raw mut (*supply()).reserve as usize } }
+pub(crate) fn reserve_address() -> usize { unsafe { &raw mut (*supply()).core.reserve as usize } }
 /// Kernel supplies resident ownership metadata, never executable callbacks.
 pub fn configure(ownership: FrameOwnership) {
     unsafe { (*supply()).ownership = ownership; }
@@ -34,60 +68,31 @@ pub(crate) fn with_input<R>(pages: PageInput, operation: impl FnOnce() -> R) -> 
 }
 pub fn supply_pages(mut pages: PageInput) -> (usize, PageInput) {
     let state = unsafe { &mut *supply() };
-    assert!(state.fault_depth == 0);
-    while state.reserve.len() < arch_abi::page_supply::SUPPLY_CAPACITY {
-        let Some(page) = pages.take() else { break; };
-        state.donate(page);
-    }
-    while pages.len() < arch_abi::page_supply::SUPPLY_CAPACITY && state.returned_head != 0 {
-        let page = state.returned_head;
-        let next = if crate::x86::cpl() == 0 {
-            let saved = paging2::temp_swap(page);
-            let next = unsafe { (&raw const paging2::TEMP_PAGE).cast::<u64>().read() };
-            let _ = paging2::temp_swap(saved);
-            next
-        } else {
-            let mut bytes = [0; 8];
-            crate::frames::read(page, 0, &mut bytes);
-            u64::from_ne_bytes(bytes)
-        };
-        state.returned_head = next;
-        state.returned_count -= 1;
-        pages.push(unsafe { OwnedPage::from_number(page) });
-    }
-    (arch_abi::page_supply::SUPPLY_CAPACITY - state.reserve.len(), pages)
+    let ops = MetalSupplyOps(state.ownership);
+    let needed = supply_pages_core(&mut state.core, &mut pages.0, &ops);
+    (needed, pages)
 }
-pub fn fault_pages_used() -> usize { unsafe { (*supply()).fault_pages_used } }
+pub fn fault_pages_used() -> usize { unsafe { (*supply()).core.fault_pages_used } }
 pub fn can_fault() -> bool {
-    unsafe { (*supply()).fault_depth != 0 || (*supply()).reserve.len() >= FAULT_PAGES }
+    unsafe { (*supply()).core.can_fault() }
 }
 pub struct FaultGuard;
 impl FaultGuard {
     pub fn enter() -> Self {
-        unsafe {
-            if (*supply()).fault_depth == 0 { (*supply()).fault_pages_current = 0; }
-            (*supply()).fault_depth += 1;
-        }
+        unsafe { (*supply()).core.fault_enter(); }
         Self
     }
 }
 impl Drop for FaultGuard {
     fn drop(&mut self) {
-        unsafe {
-            let state = &mut *supply();
-            state.fault_depth -= 1;
-            if state.fault_depth == 0 {
-                state.fault_pages_peak = state.fault_pages_peak.max(state.fault_pages_current);
-                assert!(state.fault_pages_current <= FAULT_PAGES, "fault exceeded donated-page bound");
-            }
-        }
+        unsafe { (*supply()).core.fault_exit(); }
     }
 }
 /// Whether this operation's explicit input or guest fault reserve has backing.
 pub(crate) fn page_available() -> bool {
     unsafe {
         let input = &raw const INPUT;
-        if (*supply()).fault_depth != 0 { !(*supply()).reserve.is_empty() }
+        if (*supply()).core.fault_depth != 0 { !(*supply()).core.reserve.is_empty() }
         else { !(*input).is_empty() }
     }
 }
@@ -96,17 +101,10 @@ pub(crate) fn page_available() -> bool {
 /// receive a PageInput from their kernel caller.
 pub fn take_page() -> Option<u64> {
     unsafe {
-        let num = if (*supply()).fault_depth != 0 {
-            let page = (*supply()).take()?;
-            (*supply()).fault_pages_current += 1;
-            (*supply()).fault_pages_used += 1;
-            page.into_number()
-        } else {
-            let input = &raw mut INPUT;
-            (*input).take()?.into_number()
-        };
-        (*supply()).ownership.acquire(num);
-        Some(num)
+        let state = &mut *supply();
+        let input = &mut *(&raw mut INPUT);
+        let mut ops = MetalSupplyOps(state.ownership);
+        take_page_core(&mut state.core, &mut input.0, &mut ops)
     }
 }
 pub use arch_abi::page_supply::{PERMANENT_SHARED, RefCount};
@@ -118,17 +116,10 @@ pub fn inc_shared_count(page: u64) -> bool {
     unsafe { (*supply()).ownership.retain(page) }
 }
 pub fn release_page(page: u64) {
-    if !unsafe { (*supply()).ownership.release_shared(page) } { return; }
     unsafe {
         let state = &mut *supply();
-        if state.reserve.len() < arch_abi::page_supply::SUPPLY_CAPACITY { state.donate(OwnedPage::from_number(page)); return; }
-        // The last reference becomes a returned-page list link. Preserve the
-        // temporary window even when a COW operation already owns its mapping.
-        let saved = paging2::temp_swap(page);
-        (&raw mut paging2::TEMP_PAGE).cast::<u64>().write(state.returned_head);
-        let _ = paging2::temp_swap(saved);
-        state.returned_head = page;
-        state.returned_count += 1;
+        let mut ops = MetalSupplyOps(state.ownership);
+        release_page_core(&mut state.core, page, &mut ops);
     }
 }
 
