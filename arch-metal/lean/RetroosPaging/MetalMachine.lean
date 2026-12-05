@@ -1084,11 +1084,10 @@ def spaceHasPrivateOrCow {SpaceId Regs Fx Data : Type}
     (c : MetalMachineState SpaceId Regs Fx Data) (sid : SpaceId) (f : BitVec 64) : Prop :=
   ∃ va acc nx, c.pt sid va = .ownedExclusive acc nx f ∨ c.pt sid va = .cowShared acc nx f
 
-/-- Concrete COW-based `user_fork`:
-    - Promotes every `ownedExclusive` PTE in `c.active` to `cowShared` in both `c.active`
-      and `child`,
-    - Increments `refCount f` by 1 for every private/COW frame `f` mapped in `c.active`. -/
-def metalUserFork {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+/-- Internal fork step on an already-released `child` space:
+    promotes every `ownedExclusive` PTE in `c.active` to `cowShared` in both `c.active`
+    and `child`, and increments `refCount f` by 1 for every private/COW frame in `c.active`. -/
+def metalUserForkCore {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (c : MetalMachineState SpaceId Regs Fx Data) (child : SpaceId) :
     MetalMachineState SpaceId Regs Fx Data :=
   open Classical in
@@ -1101,19 +1100,30 @@ def metalUserFork {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     mappedVas := fun sid =>
       if sid = child then c.mappedVas c.active else c.mappedVas sid }
 
+/-- Concrete COW-based `user_fork`:
+    1. First releases all existing mappings in `child` via `releaseSpace c child`
+       (returning any frames solely owned by `child` back to `privPool` and decrementing
+       shared COW refcounts — preventing frame leaks when overwriting a non-empty child!),
+    2. Then promotes every `ownedExclusive` PTE in `c.active` to `cowShared` in both
+       `c.active` and `child` and increments `refCount f` for every forked private/COW frame. -/
+def metalUserFork {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (c : MetalMachineState SpaceId Regs Fx Data) (child : SpaceId) :
+    MetalMachineState SpaceId Regs Fx Data :=
+  metalUserForkCore (releaseSpace c child) child
+
 theorem abstractPte_cowForkPte {Data : Type} (ram : BitVec 64 → Data) (p : MetalPte) :
     abstractPte ram (cowForkPte p) = abstractPte ram p := by
   cases p <;> rfl
 
-theorem metalUserFork_preserves_inv {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+theorem metalUserForkCore_preserves_inv {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (c : MetalMachineState SpaceId Regs Fx Data) (child : SpaceId)
     (hinv : MetalInv c) (hparked : c.lifecycle child = .parked) :
-    MetalInv (metalUserFork c child) where
+    MetalInv (metalUserForkCore c child) where
   active_live := hinv.active_live
   active_unique := hinv.active_unique
   dead_spaces_empty := by
     intro sid va hd
-    simp only [metalUserFork] at hd ⊢
+    simp only [metalUserForkCore] at hd ⊢
     split
     · next hca =>
       rcases hca with rfl | rfl
@@ -1122,14 +1132,14 @@ theorem metalUserFork_preserves_inv {SpaceId Regs Fx Data : Type} [DecidableEq S
     · exact hinv.dead_spaces_empty sid va hd
   mapped_addrs_valid := by
     intro sid va hne
-    simp only [metalUserFork] at hne
+    simp only [metalUserForkCore] at hne
     split at hne
     · apply hinv.mapped_addrs_valid c.active va
       intro habs; rw [habs] at hne; exact hne rfl
     · exact hinv.mapped_addrs_valid sid va hne
   exclusive_unique := by
     intro sid va acc nx f hm
-    simp only [metalUserFork] at hm
+    simp only [metalUserForkCore] at hm
     split at hm
     · cases hp : c.pt c.active va <;> rw [hp] at hm <;> simp [cowForkPte] at hm
     · next hnot =>
@@ -1140,9 +1150,9 @@ theorem metalUserFork_preserves_inv {SpaceId Regs Fx Data : Type} [DecidableEq S
           exact hnot (Or.inr heq.1.symm)
         · have heq := hex.2.2 c.active va' (by rw [hp']; rfl)
           exact hnot (Or.inr heq.1.symm)
-      refine ⟨hex.1, by simp [metalUserFork, hnotInAct, hex.2.1], ?_⟩
+      refine ⟨hex.1, by simp [metalUserForkCore, hnotInAct, hex.2.1], ?_⟩
       intro sid' va' hu
-      simp only [metalUserFork] at hu
+      simp only [metalUserForkCore] at hu
       split at hu
       · have huseAct : pteUsesFrame f (c.pt c.active va') := by
           cases hp : c.pt c.active va' <;> rw [hp] at hu <;> simp [cowForkPte, pteUsesFrame] at hu ⊢ <;> exact hu
@@ -1151,7 +1161,7 @@ theorem metalUserFork_preserves_inv {SpaceId Regs Fx Data : Type} [DecidableEq S
       · exact hex.2.2 sid' va' hu
   cow_valid := by
     intro sid va acc nx f hm
-    simp only [metalUserFork] at hm
+    simp only [metalUserForkCore] at hm
     split at hm
     · cases hp : c.pt c.active va with
       | ownedExclusive a' nx' f' =>
@@ -1159,24 +1169,24 @@ theorem metalUserFork_preserves_inv {SpaceId Regs Fx Data : Type} [DecidableEq S
         injection hm with _ _ hf; subst hf
         have hex := hinv.exclusive_unique c.active va a' nx' f' hp
         have hin : spaceHasPrivateOrCow c c.active f' := ⟨va, a', nx', Or.inl hp⟩
-        exact ⟨hex.1, by simp [metalUserFork, hin]⟩
+        exact ⟨hex.1, by simp [metalUserForkCore, hin]⟩
       | cowShared a' nx' f' =>
         rw [hp] at hm; simp only [cowForkPte] at hm
         injection hm with _ _ hf; subst hf
         have hc := hinv.cow_valid c.active va a' nx' f' hp
         have hin : spaceHasPrivateOrCow c c.active f' := ⟨va, a', nx', Or.inr hp⟩
-        exact ⟨hc.1, by simp [metalUserFork, hin]⟩
+        exact ⟨hc.1, by simp [metalUserForkCore, hin]⟩
       | absent | intercepted | reserved _ _ | borrowed _ _ _ =>
         rw [hp] at hm; simp [cowForkPte] at hm
     · have hc := hinv.cow_valid sid va acc nx f hm
       refine ⟨hc.1, ?_⟩
-      simp only [metalUserFork]
+      simp only [metalUserForkCore]
       split
       · omega
       · exact hc.2
   borrowed_valid := by
     intro sid va acc nx f hm
-    simp only [metalUserFork] at hm
+    simp only [metalUserForkCore] at hm
     split at hm
     · cases hp : c.pt c.active va with
       | borrowed a' nx' f' =>
@@ -1192,14 +1202,14 @@ theorem metalUserFork_preserves_inv {SpaceId Regs Fx Data : Type} [DecidableEq S
     have hfr := hinv.pool_fresh f hf
     refine ⟨hfr.1, ?_⟩
     intro sid va hu
-    simp only [metalUserFork] at hu
+    simp only [metalUserForkCore] at hu
     split at hu
     · apply hfr.2 c.active va
       cases hp : c.pt c.active va <;> rw [hp] at hu <;> simp [cowForkPte, pteUsesFrame] at hu ⊢ <;> exact hu
     · exact hfr.2 sid va hu
   mappedVas_complete := by
     intro sid va hne
-    simp only [metalUserFork] at hne ⊢
+    simp only [metalUserForkCore] at hne ⊢
     split at hne
     · next hca =>
       have hneAct : c.pt c.active va ≠ .absent := by
@@ -1214,6 +1224,23 @@ theorem metalUserFork_preserves_inv {SpaceId Regs Fx Data : Type} [DecidableEq S
       simp only [hne_c, ↓reduceIte]
       exact hinv.mappedVas_complete sid va hne
 
+theorem metalUserFork_preserves_inv {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (c : MetalMachineState SpaceId Regs Fx Data) (child : SpaceId)
+    (hinv : MetalInv c) (hparked : c.lifecycle child = .parked) :
+    MetalInv (metalUserFork c child) :=
+  metalUserForkCore_preserves_inv (releaseSpace c child) child
+    (releaseSpace_preserves_inv hinv child)
+    (by rw [(releaseSpace_fields c child).2.1]; exact hparked)
+
+/-- When `c.mappedVas child = []`, `releaseSpace c child = c` (up to `mappedVas`),
+    so `metalUserFork c child` reduces directly to `metalUserForkCore c child`. -/
+theorem releaseSpace_of_empty {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (c : MetalMachineState SpaceId Regs Fx Data) (sid : SpaceId)
+    (hempty : c.mappedVas sid = []) :
+    releaseSpace c sid = c := by
+  cases c; simp only [releaseSpace] at hempty ⊢; rw [hempty]; simp only [releaseVaList]
+  congr 1; funext s; by_cases h : s = sid <;> simp [h, hempty]
+
 /-- **Global Multi-Space Frame Conservation (Alloc → Fork → Teardown Parent & Child)**:
     Starting from any `MetalInv c` with a fresh frame `f1 :: rest = c.privPool` and a
     parked `child`:
@@ -1225,6 +1252,7 @@ theorem metalUserFork_preserves_inv {SpaceId Regs Fx Data : Type} [DecidableEq S
 theorem fork_unmap_conserves_pool {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
     {child : SpaceId} (hparked : c.lifecycle child = .parked)
+    (hchild_empty : c.mappedVas child = [])
     {va : BitVec 64} (hnotex : ∀ acc nx f, c.pt c.active va ≠ .ownedExclusive acc nx f)
     (hnotcow : ∀ acc nx f, c.pt c.active va ≠ .cowShared acc nx f)
     {f1 : BitVec 64} {rest : List (BitVec 64)} (hpool : c.privPool = f1 :: rest)
@@ -1250,6 +1278,11 @@ theorem fork_unmap_conserves_pool {SpaceId Regs Fx Data : Type} [DecidableEq Spa
     | ownedExclusive a0 nx0 f0 => exact absurd hp (hnotex a0 nx0 f0)
     | cowShared a0 nx0 f0 => exact absurd hp (hnotcow a0 nx0 f0)
     | _ => rfl
+  have hc1_mv_child : c1.mappedVas child = [] := by
+    simp [c1, allocPrivateAt, hrel0, hpool, hne_ca, hchild_empty]
+  have hc2_core : c2 = metalUserForkCore c1 child := by
+    show metalUserForkCore (releaseSpace c1 child) child = metalUserForkCore c1 child
+    rw [releaseSpace_of_empty c1 child hc1_mv_child]
   have hc1_pt : ∀ s a, c1.pt s a =
       if s = c.active ∧ a = va then .ownedExclusive acc nx f1 else c.pt s a := by
     intro s a; simp [c1, allocPrivateAt, hrel0, hpool]
@@ -1259,12 +1292,12 @@ theorem fork_unmap_conserves_pool {SpaceId Regs Fx Data : Type} [DecidableEq Spa
   have hhas1 : spaceHasPrivateOrCow c1 c1.active f1 := by
     refine ⟨va, acc, nx, Or.inl ?_⟩
     rw [hc1_act, hc1_pt]; simp
-  have hc2_rc : c2.refCount f1 = 2 := by simp [c2, metalUserFork, hhas1, hc1_rc]
-  have hc2_pool : c2.privPool = rest := hc1_pool
+  have hc2_rc : c2.refCount f1 = 2 := by rw [hc2_core]; simp [metalUserForkCore, hhas1, hc1_rc]
+  have hc2_pool : c2.privPool = rest := by rw [hc2_core]; exact hc1_pool
   have hc2_pt_p : c2.pt c.active va = .cowShared acc nx f1 := by
-    simp [c2, metalUserFork, hc1_act, hc1_pt, cowForkPte]
+    rw [hc2_core]; simp [metalUserForkCore, hc1_act, hc1_pt, cowForkPte]
   have hc2_pt_c : c2.pt child va = .cowShared acc nx f1 := by
-    simp [c2, metalUserFork, hc1_act, hc1_pt, cowForkPte]
+    rw [hc2_core]; simp [metalUserForkCore, hc1_act, hc1_pt, cowForkPte]
   have hnotlast_p : ¬ (∀ s a, (s = c.active ∧ a = va) ∨ ¬ pteUsesFrame f1 (c2.pt s a)) := by
     intro hall
     rcases hall child va with ⟨hc_eq, _⟩ | hnu
@@ -1290,7 +1323,7 @@ theorem fork_unmap_conserves_pool {SpaceId Regs Fx Data : Type} [DecidableEq Spa
       rw [hc3_eq]; dsimp only
       by_cases hsp : s = c.active ∧ a = va
       · simp [hsp, pteUsesFrame]
-      · simp only [hsp, ↓reduceIte, c2, metalUserFork, hc1_act]
+      · simp only [hsp, ↓reduceIte, hc2_core, metalUserForkCore, hc1_act]
         split
         · next hca =>
           have hva_ne : a ≠ va := by
@@ -1329,6 +1362,7 @@ theorem fork_unmap_conserves_pool {SpaceId Regs Fx Data : Type} [DecidableEq Spa
 theorem fork_cowSplit_unmap_conserves_pool {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
     {child : SpaceId} (hparked : c.lifecycle child = .parked)
+    (hchild_empty : c.mappedVas child = [])
     {va : BitVec 64} (hnotex : ∀ acc nx f, c.pt c.active va ≠ .ownedExclusive acc nx f)
     (hnotcow : ∀ acc nx f, c.pt c.active va ≠ .cowShared acc nx f)
     {f1 f2 : BitVec 64} {rest : List (BitVec 64)} (hpool : c.privPool = f1 :: f2 :: rest)
@@ -1361,6 +1395,11 @@ theorem fork_cowSplit_unmap_conserves_pool {SpaceId Regs Fx Data : Type} [Decida
     | ownedExclusive a0 nx0 f0 => exact absurd hp (hnotex a0 nx0 f0)
     | cowShared a0 nx0 f0 => exact absurd hp (hnotcow a0 nx0 f0)
     | _ => rfl
+  have hc1_mv_child : c1.mappedVas child = [] := by
+    simp [c1, allocPrivateAt, hrel0, hpool, hne_ca, hchild_empty]
+  have hc2_core : c2 = metalUserForkCore c1 child := by
+    show metalUserForkCore (releaseSpace c1 child) child = metalUserForkCore c1 child
+    rw [releaseSpace_of_empty c1 child hc1_mv_child]
   have hc1_pt : ∀ s a, c1.pt s a =
       if s = c.active ∧ a = va then .ownedExclusive acc nx f1 else c.pt s a := by
     intro s a; simp [c1, allocPrivateAt, hrel0, hpool]
@@ -1370,12 +1409,12 @@ theorem fork_cowSplit_unmap_conserves_pool {SpaceId Regs Fx Data : Type} [Decida
   have hhas1 : spaceHasPrivateOrCow c1 c1.active f1 := by
     refine ⟨va, acc, nx, Or.inl ?_⟩
     rw [hc1_act, hc1_pt]; simp
-  have hc2_rc : c2.refCount f1 = 2 := by simp [c2, metalUserFork, hhas1, hc1_rc]
-  have hc2_pool : c2.privPool = f2 :: rest := hc1_pool
+  have hc2_rc : c2.refCount f1 = 2 := by rw [hc2_core]; simp [metalUserForkCore, hhas1, hc1_rc]
+  have hc2_pool : c2.privPool = f2 :: rest := by rw [hc2_core]; exact hc1_pool
   have hc2_pt_p : c2.pt c.active va = .cowShared acc nx f1 := by
-    simp [c2, metalUserFork, hc1_act, hc1_pt, cowForkPte]
+    rw [hc2_core]; simp [metalUserForkCore, hc1_act, hc1_pt, cowForkPte]
   have hc2_pt_c : c2.pt child va = .cowShared acc nx f1 := by
-    simp [c2, metalUserFork, hc1_act, hc1_pt, cowForkPte]
+    rw [hc2_core]; simp [metalUserForkCore, hc1_act, hc1_pt, cowForkPte]
   have hnotlast_c : ¬ (∀ s a, (s = child ∧ a = va) ∨ ¬ pteUsesFrame f1 (c2.pt s a)) := by
     intro hall
     rcases hall c.active va with ⟨hp_eq, _⟩ | hnu
@@ -1415,7 +1454,7 @@ theorem fork_cowSplit_unmap_conserves_pool {SpaceId Regs Fx Data : Type} [Decida
       · simp [hsc, pteUsesFrame, hf12.symm]
       · simp only [hsc, ↓reduceIte]
         rw [hrel_c2]; dsimp only
-        simp only [hsc, ↓reduceIte, c2, metalUserFork, hc1_act]
+        simp only [hsc, ↓reduceIte, hc2_core, metalUserForkCore, hc1_act]
         split
         · next hca =>
           have hva_ne : a ≠ va := by
@@ -1454,17 +1493,23 @@ theorem fork_cowSplit_unmap_conserves_pool {SpaceId Regs Fx Data : Type} [Decida
 
 theorem metalUserFork_refines {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (c : MetalMachineState SpaceId Regs Fx Data) (child : SpaceId)
-    (hparked : c.lifecycle child = .parked) :
+    (hparked : c.lifecycle child = .parked) (hne : c.active ≠ child) :
     metalAlpha (metalUserFork c child) = (ArchAbi.Machine.step (metalAlpha c) (.userFork child)).1 := by
-  simp only [metalAlpha, metalUserFork, ArchAbi.Machine.step, hparked]
+  have hf := releaseSpace_fields c child
+  simp only [metalAlpha, metalUserFork, metalUserForkCore, ArchAbi.Machine.step, hparked,
+    hf.1, hf.2.1, hf.2.2.1, hf.2.2.2.1, hf.2.2.2.2.1, hf.2.2.2.2.2.1, hf.2.2.2.2.2.2]
   congr 1
   funext sid va
+  have hpt_act : (releaseSpace c child).pt c.active va = c.pt c.active va := by
+    simp [releaseSpace, releaseVaList_pt, hne]
   by_cases hchild : sid = child
-  · simp [hchild, abstractPte_cowForkPte]
-  · by_cases hact : sid = c.active
+  · simp [hchild, hpt_act, abstractPte_cowForkPte]
+  · have hpt_s : (releaseSpace c child).pt sid va = c.pt sid va := by
+      simp [releaseSpace, releaseVaList_pt, hchild]
+    by_cases hact : sid = c.active
     · subst hact
-      simp [hchild, abstractPte_cowForkPte]
-    · simp [hchild, hact]
+      simp [hchild, hpt_act, abstractPte_cowForkPte]
+    · simp [hchild, hact, hpt_s]
 
 -- ============================================================================
 -- 8. Complete Concrete Transitions for All 13 `ArchOp`s + Finite Pool Bound
@@ -2827,9 +2872,11 @@ theorem metalStep_refines {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
       simp only [metalStep]
       cases hlc : c.lifecycle child with
       | parked =>
+        have hne : c.active ≠ child := by
+          intro h; have := hinv.active_live; rw [h, hlc] at this; cases this
         refine ⟨metalUserFork c child, .ok, rfl,
           metalUserFork_preserves_inv c child hinv hlc,
-          metalUserFork_refines c child hlc, by simp [ArchAbi.Machine.step, metalAlpha, hlc]⟩
+          metalUserFork_refines c child hlc hne, by simp [ArchAbi.Machine.step, metalAlpha, hlc]⟩
       | uncreated | active | destroyed =>
         exact ⟨c, .failed .unsupported, rfl, hinv,
           by simp [ArchAbi.Machine.step, metalAlpha, hlc],
@@ -3097,7 +3144,12 @@ theorem metalStep_safe_unconditional {SpaceId Regs Fx Data : Type} [DecidableEq 
     rcases metalStep_refines c (.userFork child) hinv hv (Nat.zero_le _) with ⟨c', out, hst, hinv', _, _⟩
     refine ⟨c', out, hst, hinv', fun f _ => ?_⟩
     simp only [metalStep] at hst
-    cases hlc : c.lifecycle child <;> simp [hlc] at hst <;> (rcases hst with ⟨rfl, _⟩; rfl)
+    cases hlc : c.lifecycle child with
+    | parked =>
+      simp only [hlc] at hst; rcases hst with ⟨rfl, _⟩
+      exact congrFun (releaseSpace_fields c child).2.2.1 f
+    | uncreated | active | destroyed =>
+      simp only [hlc] at hst; rcases hst with ⟨rfl, _⟩; rfl
   | destroySpace sid =>
     rcases metalStep_refines c (.destroySpace sid) hinv hv (Nat.zero_le _) with ⟨c', out, hst, hinv', _, _⟩
     refine ⟨c', out, hst, hinv', fun f _ => ?_⟩
@@ -3397,17 +3449,21 @@ theorem alloc_fork_destroy_freeUserPages_conserves_all_frames
   have hhas2 : spaceHasPrivateOrCow c2 c2.active f1 := by
     refine ⟨va, .writable, false, Or.inl ?_⟩
     rw [hc2_eq]; simp [c1, c0, initMetalState]
+  have hc2_mv_f : c2.mappedVas false = [] := by rw [hc2_eq]; simp
+  have hc3_core : c3 = metalUserForkCore c2 false := by
+    show metalUserForkCore (releaseSpace c2 false) false = metalUserForkCore c2 false
+    rw [releaseSpace_of_empty c2 false hc2_mv_f]
   have hc3_rc : c3.refCount f1 = 2 := by
-    simp only [c3, metalUserFork, hhas2, ↓reduceIte]
+    rw [hc3_core]; simp only [metalUserForkCore, hhas2, ↓reduceIte]
     rw [hc2_eq]; simp
   have hc3_pt : ∀ s a, c3.pt s a = if a = va then .cowShared .writable false f1 else .absent := by
     intro s a
-    simp only [c3, metalUserFork]
+    rw [hc3_core]; simp only [metalUserForkCore]
     have hact2 : c2.active = true := by rw [hc2_eq]; rfl
     rw [hact2, hc2_eq]
     cases s <;> by_cases ha : a = va <;> simp [ha, cowForkPte]
   have hc3_mv : c3.mappedVas false = [va] ∧ c3.mappedVas true = [va] := by
-    simp [c3, metalUserFork, hc2_eq, c1, c0, initMetalState]
+    rw [hc3_core]; simp [metalUserForkCore, hc2_eq, c1, c0, initMetalState]
   have hnotlast3 : ¬ (∀ s a, (s = false ∧ a = va) ∨ ¬ pteUsesFrame f1 (c3.pt s a)) := by
     intro hall
     rcases hall true va with ⟨h, _⟩ | hnu
@@ -3473,7 +3529,213 @@ theorem alloc_fork_destroy_freeUserPages_conserves_all_frames
   · show (releaseSpace c4 true).privPool = f1 :: rest
     rw [hrel_c4]; dsimp only
     show f1 :: (releaseSpace c3 false).privPool = f1 :: rest
-    rw [hrel_c3]; simp [c3, metalUserFork, hc2_eq]
+    rw [hrel_c3]; rw [hc3_core]; simp [metalUserForkCore, hc2_eq]
+
+/-- **Fork Overwriting a Non-Empty Parked Child Reclaims the Child's Frame (Zero Leaks!)**:
+    Directly covers the two-frame non-empty-child fork scenario via `metalCheckedStep`:
+      1. Start with `privPool = [f_child, f_parent]`,
+      2. Create `false`, activate `false`, allocate `f_child` in `false` (`refCount f_child = 1`),
+      3. Activate `true`, allocate `f_parent` in `true` (`refCount f_parent = 1`, `privPool = []`),
+      4. Fork `true` into the **non-empty** parked `false`:
+         - `f_child` is immediately reclaimed (`refCount f_child = 0`, `privPool = [f_child]`),
+         - `f_parent` becomes COW-shared (`refCount f_parent = 2`),
+      5. Destroy `false` (`refCount f_parent = 1`) and `freeUserPages` on `true`
+         (`refCount f_parent = 0`, `privPool = [f_parent, f_child]`).
+    Both frames are returned; zero frames leaked. -/
+theorem fork_overwriting_nonempty_child_conserves_all_frames
+    (f_child f_parent : BitVec 64) (hne : f_child ≠ f_parent)
+    (va : BitVec 64) (hva : isValidUserPage va = true) :
+    let c0 : MetalMachineState Bool Unit Unit Nat :=
+      initMetalState true 0 () () (fun _ => .unallocated) [f_child, f_parent]
+    ∃ c1 c2 c3 c4 c5 c6 c7 c8,
+      metalCheckedStep c0 (.createSpace false) = .ok (c1, .ok) ∧
+      metalCheckedStep c1 (.activate false) = .ok (c2, .swappedActive true) ∧
+      metalCheckedStep c2 (.replaceMappings va [.privatePage .writable false 11] none) = .ok (c3, .ok) ∧
+      metalCheckedStep c3 (.activate true) = .ok (c4, .swappedActive false) ∧
+      metalCheckedStep c4 (.replaceMappings va [.privatePage .writable false 22] none) = .ok (c5, .ok) ∧
+      c5.privPool = [] ∧
+      c5.refCount f_child = 1 ∧
+      c5.refCount f_parent = 1 ∧
+      metalCheckedStep c5 (.userFork false) = .ok (c6, .ok) ∧
+      c6.refCount f_child = 0 ∧
+      c6.refCount f_parent = 2 ∧
+      c6.privPool = [f_child] ∧
+      metalCheckedStep c6 (.destroySpace false) = .ok (c7, .ok) ∧
+      c7.refCount f_parent = 1 ∧
+      metalCheckedStep c7 .freeUserPages = .ok (c8, .ok) ∧
+      c8.refCount f_child = 0 ∧
+      c8.refCount f_parent = 0 ∧
+      c8.privPool = [f_parent, f_child] := by
+  dsimp only
+  set c0 : MetalMachineState Bool Unit Unit Nat :=
+    initMetalState true 0 () () (fun _ => .unallocated) [f_child, f_parent]
+  have hpa : pageAddr va 0 = va := by simp [pageAddr]
+  set c1 : MetalMachineState Bool Unit Unit Nat := { c0 with
+      lifecycle := fun x => if x = false then .parked else c0.lifecycle x
+      pt := fun x a => if x = false then .absent else c0.pt x a }
+  have hc1_step : metalCheckedStep c0 (.createSpace false) = .ok (c1, .ok) := by
+    simp [metalCheckedStep, allocUpperBound, metalStep, c0, initMetalState, c1]
+  set c2 : MetalMachineState Bool Unit Unit Nat := { c1 with
+      active := false
+      lifecycle := fun x => if x = false then .active else if x = true then .parked else c1.lifecycle x }
+  have hc2_step : metalCheckedStep c1 (.activate false) = .ok (c2, .swappedActive true) := by
+    simp [metalCheckedStep, allocUpperBound, metalStep, c1, c0, initMetalState, c2]
+  set c3 := installActiveMapping c2 va (.privatePage .writable false 11)
+  have hc3_step : metalCheckedStep c2 (.replaceMappings va [.privatePage .writable false 11] none) = .ok (c3, .ok) := by
+    simp [metalCheckedStep, allocUpperBound, entriesAllocNeeded, mappingNeedsFrame,
+      metalStep, metalReplacePrefix, hpa, hva, isAuthorized, c2, c1, c0, initMetalState, c3]
+  have hc3_eq : c3 = { c2 with
+      pt := fun s a => if s = false ∧ a = va then .ownedExclusive .writable false f_child else .absent
+      ram := fun f => if f = f_child then 11 else 0
+      refCount := fun f => if f = f_child then 1 else 0
+      privPool := [f_parent]
+      mappedVas := fun s => if s = false then [va] else [] } := by
+    simp [c3, installActiveMapping, allocPrivateAt, releasePrivateAt, c2, c1, c0, initMetalState]
+  set c4 : MetalMachineState Bool Unit Unit Nat := { c3 with
+      active := true
+      lifecycle := fun x => if x = true then .active else if x = false then .parked else c3.lifecycle x }
+  have hc4_step : metalCheckedStep c3 (.activate true) = .ok (c4, .swappedActive false) := by
+    have hlc3 : c3.lifecycle true = .parked := by rw [hc3_eq]; simp [c2]
+    have hact3 : c3.active = false := by rw [hc3_eq]
+    simp [metalCheckedStep, allocUpperBound, metalStep, hlc3, hact3, c4]
+  set c5 := installActiveMapping c4 va (.privatePage .writable false 22)
+  have hc5_step : metalCheckedStep c4 (.replaceMappings va [.privatePage .writable false 22] none) = .ok (c5, .ok) := by
+    have hpool4 : c4.privPool = [f_parent] := by show c3.privPool = [f_parent]; rw [hc3_eq]
+    simp [metalCheckedStep, allocUpperBound, entriesAllocNeeded, mappingNeedsFrame,
+      metalStep, metalReplacePrefix, hpa, hva, isAuthorized, hpool4, c5]
+  have hc5_eq : c5 = { c4 with
+      pt := fun s a => if s = true ∧ a = va then .ownedExclusive .writable false f_parent
+                       else if s = false ∧ a = va then .ownedExclusive .writable false f_child
+                       else .absent
+      ram := fun f => if f = f_parent then 22 else if f = f_child then 11 else 0
+      refCount := fun f => if f = f_parent then 1 else if f = f_child then 1 else 0
+      privPool := []
+      mappedVas := fun s => if s = true then [va] else if s = false then [va] else [] } := by
+    simp [c5, installActiveMapping, allocPrivateAt, releasePrivateAt, c4, hc3_eq]
+  have hc5_pool : c5.privPool = [] := by rw [hc5_eq]
+  have hc5_rc_c : c5.refCount f_child = 1 := by rw [hc5_eq]; simp [hne]
+  have hc5_rc_p : c5.refCount f_parent = 1 := by rw [hc5_eq]; simp
+  set c6 := metalUserFork c5 false
+  have hc6_step : metalCheckedStep c5 (.userFork false) = .ok (c6, .ok) := by
+    have hlc5 : c5.lifecycle false = .parked := by rw [hc5_eq]; simp [c4]
+    simp [metalCheckedStep, allocUpperBound, metalStep, hlc5, c6]
+  have hrel5 : releaseSpace c5 false = { c5 with
+      pt := fun s a => if s = false ∧ a = va then .absent else c5.pt s a
+      refCount := fun f => if f = f_child then 0 else c5.refCount f
+      privPool := [f_child]
+      mappedVas := fun s => if s = false then [] else c5.mappedVas s } := by
+    have hmv5 : c5.mappedVas false = [va] := by rw [hc5_eq]; simp
+    have hpt5 : c5.pt false va = .ownedExclusive .writable false f_child := by rw [hc5_eq]; simp
+    unfold releaseSpace; rw [hmv5]
+    simp only [releaseVaList, clearPteAt]
+    have hrel_one : releasePrivateAt c5 false va = { c5 with
+        pt := fun s a => if s = false ∧ a = va then .absent else c5.pt s a
+        refCount := fun f => if f = f_child then 0 else c5.refCount f
+        privPool := [f_child] } := by
+      unfold releasePrivateAt; rw [hpt5, hc5_pool]
+    rw [hrel_one]
+    congr 1; funext s a; by_cases h : s = false ∧ a = va <;> simp [h]
+  have hhas5 : spaceHasPrivateOrCow (releaseSpace c5 false) (releaseSpace c5 false).active f_parent := by
+    refine ⟨va, .writable, false, Or.inl ?_⟩
+    rw [hrel5]; simp [hc5_eq, c4]
+  have hnohas5 : ¬ spaceHasPrivateOrCow (releaseSpace c5 false) (releaseSpace c5 false).active f_child := by
+    rintro ⟨va', a', nx', hp | hp⟩ <;>
+    · rw [hrel5] at hp; simp only [hc5_eq, c4, Bool.true_eq_false, false_and, ↓reduceIte] at hp
+      by_cases hva' : va' = va
+      · simp [hva', hne.symm] at hp
+      · simp [hva'] at hp
+  have hc6_rc_c : c6.refCount f_child = 0 := by
+    show (metalUserForkCore (releaseSpace c5 false) false).refCount f_child = 0
+    simp only [metalUserForkCore, hnohas5, ↓reduceIte]
+    rw [hrel5]; simp
+  have hc6_rc_p : c6.refCount f_parent = 2 := by
+    show (metalUserForkCore (releaseSpace c5 false) false).refCount f_parent = 2
+    simp only [metalUserForkCore, hhas5, ↓reduceIte]
+    rw [hrel5]; simp [hne.symm, hc5_rc_p]
+  have hc6_pool : c6.privPool = [f_child] := by
+    show (releaseSpace c5 false).privPool = [f_child]
+    rw [hrel5]
+  have hc6_pt : ∀ s a, c6.pt s a = if a = va then .cowShared .writable false f_parent else .absent := by
+    intro s a
+    show (metalUserForkCore (releaseSpace c5 false) false).pt s a = _
+    simp only [metalUserForkCore]
+    rw [hrel5]
+    have hact5 : c5.active = true := by rw [hc5_eq]
+    rw [hact5, hc5_eq]
+    cases s <;> by_cases ha : a = va <;> simp [ha, cowForkPte]
+  have hc6_mv : c6.mappedVas false = [va] ∧ c6.mappedVas true = [va] := by
+    show (metalUserForkCore (releaseSpace c5 false) false).mappedVas false = [va] ∧
+         (metalUserForkCore (releaseSpace c5 false) false).mappedVas true = [va]
+    simp only [metalUserForkCore]; rw [hrel5]; simp [hc5_eq, c4]
+  have hnotlast6 : ¬ (∀ s a, (s = false ∧ a = va) ∨ ¬ pteUsesFrame f_parent (c6.pt s a)) := by
+    intro hall
+    rcases hall true va with ⟨h, _⟩ | hnu
+    · cases h
+    · exact hnu (by rw [hc6_pt true va]; simp [pteUsesFrame])
+  have hrel6 : releaseSpace c6 false = { c6 with
+      pt := fun s a => if s = false ∧ a = va then .absent else c6.pt s a
+      refCount := fun f => if f = f_parent then max 1 (c6.refCount f_parent - 1) else c6.refCount f
+      mappedVas := fun s => if s = false then [] else c6.mappedVas s } := by
+    unfold releaseSpace; rw [hc6_mv.1]
+    simp only [releaseVaList, clearPteAt]
+    have hrel_one : releasePrivateAt c6 false va = { c6 with
+        pt := fun s a => if s = false ∧ a = va then .absent else c6.pt s a
+        refCount := fun f => if f = f_parent then max 1 (c6.refCount f_parent - 1) else c6.refCount f } := by
+      unfold releasePrivateAt; rw [hc6_pt false va]; simp only [↓reduceIte, hnotlast6]
+    rw [hrel_one]
+    congr 1; funext s a; by_cases h : s = false ∧ a = va <;> simp [h]
+  set c7 : MetalMachineState Bool Unit Unit Nat := { releaseSpace c6 false with
+      lifecycle := fun x => if x = false then .destroyed else (releaseSpace c6 false).lifecycle x }
+  have hc7_step : metalCheckedStep c6 (.destroySpace false) = .ok (c7, .ok) := by
+    have hlc6 : c6.lifecycle false = .parked := by
+      show (releaseSpace c5 false).lifecycle false = .parked
+      rw [hrel5, hc5_eq]; simp [c4]
+    simp [metalCheckedStep, allocUpperBound, metalStep, hlc6, c7]
+  have hc7_rc_p : c7.refCount f_parent = 1 := by simp [c7, hrel6, hc6_rc_p]
+  have hc7_pt : ∀ s a, c7.pt s a = if s = true ∧ a = va then .cowShared .writable false f_parent else .absent := by
+    intro s a; simp only [c7, hrel6]
+    cases s <;> by_cases ha : a = va <;> simp [ha, hc6_pt]
+  have hlast7 : ∀ s a, (s = true ∧ a = va) ∨ ¬ pteUsesFrame f_parent (c7.pt s a) := by
+    intro s a
+    by_cases h : s = true ∧ a = va
+    · exact Or.inl h
+    · right; rw [hc7_pt]; simp [h, pteUsesFrame]
+  have hrel7 : releaseSpace c7 true = { c7 with
+      pt := fun s a => if s = true ∧ a = va then .absent else c7.pt s a
+      refCount := fun f => if f = f_parent then 0 else c7.refCount f
+      privPool := f_parent :: c7.privPool
+      mappedVas := fun s => if s = true then [] else c7.mappedVas s } := by
+    have hmv7 : c7.mappedVas true = [va] := by simp [c7, hrel6, hc6_mv.2]
+    unfold releaseSpace; rw [hmv7]
+    simp only [releaseVaList, clearPteAt]
+    have hrel_one : releasePrivateAt c7 true va = { c7 with
+        pt := fun s a => if s = true ∧ a = va then .absent else c7.pt s a
+        refCount := fun f => if f = f_parent then 0 else c7.refCount f
+        privPool := f_parent :: c7.privPool } := by
+      unfold releasePrivateAt; rw [hc7_pt true va]; simp only [and_self, ↓reduceIte]; simp [hlast7]
+    rw [hrel_one]
+    congr 1; funext s a; by_cases h : s = true ∧ a = va <;> simp [h]
+  set c8 : MetalMachineState Bool Unit Unit Nat := { releaseSpace c7 true with
+      ledger := fun f => if (releaseSpace c7 true).ledger f = FrameOwner.privateBacking (releaseSpace c7 true).active then .returned else (releaseSpace c7 true).ledger f }
+  have hc8_step : metalCheckedStep c7 .freeUserPages = .ok (c8, .ok) := by
+    have hact7 : c7.active = true := by
+      show (releaseSpace c6 false).active = true
+      rw [hrel6]; show (releaseSpace c5 false).active = true
+      rw [hrel5, hc5_eq]
+    simp [metalCheckedStep, allocUpperBound, metalStep, hact7, c8]
+  refine ⟨c1, c2, c3, c4, c5, c6, c7, c8, hc1_step, hc2_step, hc3_step, hc4_step, hc5_step,
+    hc5_pool, hc5_rc_c, hc5_rc_p, hc6_step, hc6_rc_c, hc6_rc_p, hc6_pool, hc7_step, hc7_rc_p,
+    hc8_step, ?_, ?_, ?_⟩
+  · show (releaseSpace c7 true).refCount f_child = 0
+    rw [hrel7]; dsimp only; simp only [hne, ↓reduceIte]
+    show (releaseSpace c6 false).refCount f_child = 0
+    rw [hrel6]; dsimp only; simp only [hne, ↓reduceIte]; exact hc6_rc_c
+  · show (releaseSpace c7 true).refCount f_parent = 0
+    rw [hrel7]; simp
+  · show (releaseSpace c7 true).privPool = [f_parent, f_child]
+    rw [hrel7]; dsimp only
+    show f_parent :: (releaseSpace c6 false).privPool = [f_parent, f_child]
+    rw [hrel6]; exact congrArg (f_parent :: ·) hc6_pool
 
 end
 end RetroosPaging.MetalMachine

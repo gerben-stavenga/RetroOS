@@ -736,11 +736,11 @@ theorem rust_tree_fork_refines_archAbi {fmt : PagingFormat} {Regs Fx Data : Type
         metalAlpha m' = (ArchAbi.Machine.step (metalAlpha m) (.userFork child)).1 ⦄ := by
   have hfork := tree_fork_refines st m.active child hWf hNe
   step as ⟨parentRoot', childRoot', rc', hinterp⟩
-  refine ⟨?_, metalUserFork_refines m child hparked⟩
+  refine ⟨?_, metalUserFork_refines m child hparked hNe⟩
   intro sid va hlt halign
   have hi := congrFun (congrFun hinterp sid) va
   rw [hi]
-  rw [metalUserFork_refines m child hparked]
+  rw [metalUserFork_refines m child hparked hNe]
   simp only [absFork32, ArchAbi.Machine.readPage, ArchAbi.Machine.step, metalAlpha, hparked]
   by_cases hsc : sid = child
   · subst hsc
@@ -821,10 +821,10 @@ theorem rust_high_fork_refines_archAbi {Regs Fx Data : Type}
         metalAlpha m' = (ArchAbi.Machine.step (metalAlpha m) (.userFork child)).1 ⦄ := by
   have hfork := high_fork_refines st m.active child hWf hNe
   step as ⟨parentRoot', childRoot', rc', hinterp, _, _⟩
-  refine ⟨?_, metalUserFork_refines m child hparked⟩
+  refine ⟨?_, metalUserFork_refines m child hparked hNe⟩
   intro sid va hlo hhi halign
   rw [congrFun (congrFun hinterp sid) va]
-  rw [metalUserFork_refines m child hparked]
+  rw [metalUserFork_refines m child hparked hNe]
   simp only [absFork48, ArchAbi.Machine.readPage, ArchAbi.Machine.step, metalAlpha, hparked]
   by_cases hsc : sid = child
   · subst hsc
