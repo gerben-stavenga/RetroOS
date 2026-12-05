@@ -14,7 +14,7 @@ use dos_abi::{
     VBE_MODE_LIST_CAPACITY, VGA_USER_REGS_BASE, VGA_USER_VRAM_BASE,
 };
 
-use crate::burst::apply_vga_aperture;
+use crate::burst::{apply_vga_aperture, install_vga_aperture};
 use crate::irq::dos_data;
 use crate::{
     SYS_MREMAP, flat_read_u8, flat_read_u16, flat_write_u8, flat_write_u16, flat_write_u32,
@@ -562,6 +562,11 @@ fn set_emulated_mode(regs: &planar::Registers, planes: planar::Memory<'_>, mode:
     let new_ap = regs.cpu_aperture();
     if old_ap != new_ap {
         apply_vga_aperture(old_ap, new_ap);
+    } else if was_vbe {
+        // Leaving VBE for a mode whose aperture is also 0xA0000..0xB0000 (e.g.
+        // 640x480 VBE 101h -> Mode 13h): 0xA0000 may still be aliased to a
+        // non-zero VBE bank, so always re-alias it onto VGA_USER_VRAM_BASE.
+        install_vga_aperture(new_ap);
     }
     regs.ac_index.set(0x20);
     regs.ac_pending_data.set(0);

@@ -62,7 +62,7 @@ fn aperture_range(ap: planar::CpuAperture) -> Option<planar::ApertureRange> {
     }
 }
 
-fn install_vga_aperture(ap: planar::CpuAperture) {
+pub(crate) fn install_vga_aperture(ap: planar::CpuAperture) {
     match ap {
         planar::CpuAperture::None => {}
         planar::CpuAperture::Direct { range, pages } => {

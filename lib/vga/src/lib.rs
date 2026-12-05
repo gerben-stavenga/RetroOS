@@ -2327,7 +2327,11 @@ impl LegacyVgaState {
     /// Time is in nanoseconds; character clocks come from the programmed
     /// oscillator and sequencer, scanline/frame lengths from the CRTC.
     pub fn beam(&self, now_ns: u64) -> Beam {
-        let timing = beam::Timing::from_registers(self.misc_output.get(), &self.seq.read(), &self.crtc.read());
+        let timing = if self.svga.active.get() != 0 {
+            self.svga.timing()
+        } else {
+            beam::Timing::from_registers(self.misc_output.get(), &self.seq.read(), &self.crtc.read())
+        };
         Beam {
             status: timing.status(now_ns),
             address_epoch: timing.latch_epoch(now_ns, timing.retrace_start),
