@@ -309,6 +309,15 @@ impl PcMachine {
         }
     }
 
+    pub fn recent_keys(&self) -> [u8; 16] {
+        let mut out = [0u8; 16];
+        let start = self.key_tail.wrapping_sub(16) & 31;
+        for (i, slot) in out.iter_mut().enumerate() {
+            *slot = self.key_queue[((start as usize) + i) & 31];
+        }
+        out
+    }
+
     #[inline]
     pub fn pop_key(&mut self) -> Option<u8> {
         if self.key_head == self.key_tail {
@@ -648,10 +657,7 @@ pub fn emulate_inb<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, port: u1
             use crate::kernel::bios_display::LegacyVgaIo;
             match pc.vga.legacy_vga_io() {
                 LegacyVgaIo::Emulated(state) => {
-                    state.read_input_status_1(machine.now()).unwrap_or_else(|| {
-                        state.ac_pending_data.set(0);
-                        state.beam(machine.now()).status
-                    })
+                    state.read_input_status_1(machine.now()).unwrap_or(0xFF)
                 }
                 LegacyVgaIo::Native => {
                     crate::kernel::drivers::vga_hw::track_ac_reset();

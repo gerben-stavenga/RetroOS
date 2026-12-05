@@ -2396,7 +2396,7 @@ fn handle_dos_int21(
                 *flags |= EFLAGS_ZF;
                 return true;
             }
-            let word = unsafe { flat_read_u16(0x0400u32 + head as u32) };
+            let word = conventional_key(unsafe { flat_read_u16(0x0400u32 + head as u32) });
             let next = if head + 2 >= BDA_KB_RING_END { BDA_KB_RING_FIRST } else { head + 2 };
             unsafe { flat_write_u16(BDA_KB_HEAD, next) };
             let ascii = (word & 0xFF) as u8;

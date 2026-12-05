@@ -3390,9 +3390,10 @@ fn dump_virtual_hw<A: crate::Core>(machine: &mut A, dos: &thread::DosState<A>) {
         } else {
             0
         };
+        let recent = dos.pc.recent_keys();
         crate::compact_dbg_println!(
-            "[KBD] bda_flags={:02X}/{:02X}/{:02X} head={:04X} tail={:04X} peek={:04X}",
-            f1, f2, f3, head, tail, peek,
+            "[KBD] bda_flags={:02X}/{:02X}/{:02X} head={:04X} tail={:04X} peek={:04X} recent={:02X?}",
+            f1, f2, f3, head, tail, peek, &recent[..],
         );
     }
 
