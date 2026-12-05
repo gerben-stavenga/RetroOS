@@ -19,15 +19,10 @@ pub(crate) struct Request {
     pub result: i32,
 }
 
-pub(crate) fn invoke(request: Request) -> i32 {
-    #[cfg(feature = "kvm")]
-    { self::request(&request) }
-    #[cfg(not(feature = "kvm"))]
-    {
-        let mut request = request;
-        unsafe { crate::ring1::calls::int80(crate::arch_call::TRANSFER_MEM as u32, &mut request as *mut Request as u32, 0, 0, 0); }
-        request.result
-    }
+pub(crate) fn invoke(mut request: Request) -> i32 {
+    if crate::x86::cpl() == 0 { return self::request(&request); }
+    unsafe { crate::ring1::calls::int80(crate::arch_call::TRANSFER_MEM as u32, &mut request as *mut Request as u32, 0, 0, 0); }
+    request.result
 }
 
 fn supported() -> bool { paging2::cpu_mode() == paging2::CpuMode::Compat }
@@ -171,7 +166,7 @@ pub(crate) fn copy_writable_low(address: u64, buffer: *mut u8, len: usize, to_us
     }
     let at = (address & 4095) as usize;
     if address >= 0xc000_0000 || at + len > 4096 {
-        return invoke(Request { address, length: len as u64, to_user, buffer: buffer as usize, result: 0 }) == 0;
+        return request(&Request { address, length: len as u64, to_user, buffer: buffer as usize, result: 0 }) == 0;
     }
     let Ok(page) = UserPage::new(address & !4095) else {
         return false;
@@ -189,7 +184,7 @@ pub(crate) fn copy_writable_low(address: u64, buffer: *mut u8, len: usize, to_us
         return true;
     }
     drop(_paging);
-    invoke(Request { address, length: len as u64, to_user, buffer: buffer as usize, result: 0 }) == 0
+    request(&Request { address, length: len as u64, to_user, buffer: buffer as usize, result: 0 }) == 0
 }
 
 /// Byte access is independent of mapping policy.

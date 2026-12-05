@@ -659,21 +659,3 @@ ap_entry:
     push ebx
     call boot_kernel           ; same Rust entry, paging on for APs
     ud2
-
-
-%ifdef KVM_SUPERVISOR
-bits 32
-section .text
-global vm_supervisor_start
-extern ARCH_STACK_TOP
-vm_supervisor_start:
-    mov esp, ARCH_STACK_TOP - 256
-    mov edi, esp
-    mov ecx, 64
-    xor eax, eax
-    rep stosd
-    mov dword [esp + 188], 0x80
-    mov dword [esp + 200], 1
-    xor ebx, ebx
-    jmp common_call
-%endif

@@ -1,12 +1,16 @@
-//! KVM kernel transition. The supervisor owns recursive paging, descriptors,
-//! traps and guest return. Host byte access uses its live physical tables.
-use arch_abi::{Regs, UserPage, MappingError, MappingFailure};
+//! KVM Ring-1 proxy over the unified `arch-metal` Ring-0 supervisor.
+//!
+//! Boot runs in Ring 0 (identical to Metal), completes one-time `CONFIGURE`,
+//! drops to Ring 1 via `descriptors::enter_ring1()`, and then loops forever:
+//! `out 0xf4` (VM exit to host) → real Ring-1 → Ring-0 `int 0x80` (`arch_call::*`).
+use arch_abi::{UserPage, MappingError, MappingFailure};
 use arch_abi::vm::{self, Exchange, op};
-use crate::{mapping, paging2, traps::{arch_call, arch_dispatch}};
+use crate::{mapping, paging2, ring1::calls::int80, traps::arch_call};
 
 #[unsafe(no_mangle)]
 static mut VM_EXCHANGE: Exchange = Exchange::new();
-static mut REGIONS: [arch_abi::page_supply::FrameRegion; 256] = [arch_abi::page_supply::FrameRegion { first: 0, end: 0, offset: 0 }; 256];
+static mut REGIONS: [arch_abi::page_supply::FrameRegion; 256] =
+    [arch_abi::page_supply::FrameRegion { first: 0, end: 0, offset: 0 }; 256];
 static mut COUNTS_TABLE: paging2::RawPage = paging2::RawPage([0; 4096]);
 static mut LDT: [u64; 8192] = [0; 8192];
 
@@ -24,99 +28,115 @@ pub unsafe fn boot() -> ! {
     unsafe { crate::boot_mem::BootMemory::new().finish(); }
     unsafe {
         (*exchange()).memory = paging2::user_memory();
-        (*exchange()).reserve_address = (crate::memory::reserve_address() - vm::IMAGE_VIRTUAL + vm::IMAGE_PHYSICAL) as u64;
+        (*exchange()).reserve_address =
+            (crate::memory::reserve_address() - vm::IMAGE_VIRTUAL + vm::IMAGE_PHYSICAL) as u64;
     }
-    unsafe extern "C" { fn vm_supervisor_start() -> !; }
-    unsafe { vm_supervisor_start() }
+
+    // Complete one-time Ring-0 memory/ownership configuration from the host,
+    // then drop permanently to Ring 1 — identical to Metal's boot sequence.
+    handoff();
+    let message = unsafe { &mut *exchange() };
+    assert_eq!(message.operation, op::CONFIGURE, "first VM op must be CONFIGURE");
+    configure_ring0(message);
+
+    crate::descriptors::enter_ring1();
+    // Ring 1 runs at IOPL=1: mask IRQs while proxying host mailbox calls so
+    // KVM's INTERRUPT_VECTOR only preempts Ring-3 guests (where entry.rs sets IF=1).
+    crate::x86::cli();
+    ring1_loop()
+}
+
+fn configure_ring0(message: &mut Exchange) {
+    let a = message.args;
+    let region_count = a[0] as usize;
+    let count = usize::try_from(a[1]).unwrap();
+    assert!(region_count <= 256 && count <= 2 * 1024 * 1024);
+    for (index, bytes) in message.data[..region_count * 24].chunks_exact(24).enumerate() {
+        unsafe {
+            REGIONS[index] = arch_abi::page_supply::FrameRegion {
+                first: u64::from_le_bytes(bytes[..8].try_into().unwrap()),
+                end: u64::from_le_bytes(bytes[8..16].try_into().unwrap()),
+                offset: u64::from_le_bytes(bytes[16..24].try_into().unwrap()) as usize,
+            };
+        }
+    }
+    let table = paging2::physical_page((&raw const COUNTS_TABLE) as usize);
+    paging2::prepare_kernel_mapping(vm::COUNTS_VIRTUAL / 4096, count.div_ceil(4096), table);
+    assert!(paging2::map_kernel_foreign_range(
+        vm::COUNTS_VIRTUAL / 4096,
+        vm::COUNTS_PHYSICAL / 4096,
+        count.div_ceil(4096),
+    ));
+    crate::memory::configure(arch_abi::page_supply::FrameOwnership {
+        regions: (&raw const REGIONS).cast(),
+        regions_len: region_count,
+        counts: vm::COUNTS_VIRTUAL as *mut u8,
+        active: count,
+        zero_page: paging2::physical_page((&raw const crate::ZERO_PAGE) as usize),
+    });
+    message.result = [0; 3];
 }
 
 fn exchange() -> *mut Exchange { &raw mut VM_EXCHANGE }
+
 fn handoff() {
     let status = crate::memory::supply_status();
     unsafe {
         (*exchange()).supply_returned = status.returned as u64;
     }
-    // A user OUT on this port stays denied in the TSS. Only this CPL0
-    // instruction denotes a completed arch call or a returned kernel event.
-    // Unlike ordinary port I/O, the host reads and replaces the mailbox while
-    // this instruction is suspended. The asm must therefore clobber memory.
+    // IOPL=1 allows Ring 1 (and Ring 0 during boot) to execute OUT 0xf4, while
+    // Ring-3 guests (CPL 3 > IOPL 1) still trap and can never forge a handoff.
     unsafe { crate::x86::vm_exit(vm::EXIT_PORT, exchange() as u32); }
 }
-pub(crate) fn return_to_kernel(frame: &mut Regs, event: arch_abi::KernelEvent) {
-    let message = unsafe { &mut *exchange() };
-    message.regs = *frame;
-    let (kind, extra) = event.encode();
-    message.result = [kind as u64, extra, 0];
-    requests(frame);
-}
 
-/// One loop, on the existing trap stack. Execute breaks it, allowing the
-/// ordinary entry call chain to unwind into the shared IRET epilogue.
-pub(crate) fn requests(frame: &mut Regs) {
+/// Trivial Ring-1 proxy loop: `out 0xf4` (VM exit to host) → real `int 0x80` into Ring 0.
+fn ring1_loop() -> ! {
     loop {
         handoff();
         let message = unsafe { &mut *exchange() };
-        if message.tables_changed != 0 {
-            paging2::flush_tlb();
-            message.tables_changed = 0;
-        }
         message.result = [0; 3];
         if message.operation == op::EXECUTE {
-            *frame = message.regs;
-            // There is no physical device passthrough in this VM. All app
-            // port instructions are monitored; F4 can never forge a handoff.
+            // No physical device passthrough in this VM; all guest ports trap.
             crate::descriptors::install_io_policy(&arch_abi::IoPolicy::deny_all());
-            break;
+            crate::traps::set_execute_regs(&mut message.regs);
+            let (event, extra) = crate::ring1::calls::do_arch_execute_raw(u64::MAX);
+            crate::traps::set_execute_regs(core::ptr::null_mut());
+            message.result = [event as u64, extra, 0];
+            continue;
         }
         // The stopped host transferred the frames in this request.
         let pages = unsafe { message.take_pages() };
         if message.operation == op::SUPPLY {
-            let (needed, unused) = crate::memory::supply_pages(pages);
-            message.result[0] = needed as u64;
-            message.put_pages(unused);
+            let mut req = (pages, 0usize);
+            call(arch_call::SUPPLY_PAGES, &mut req);
+            message.result[0] = req.1 as u64;
+            message.put_pages(req.0);
         } else {
             let (_, unused) = crate::memory::with_input(pages, || operation(message));
             message.put_pages(unused);
         }
     }
 }
+
+#[inline]
 fn call<T>(number: u64, value: &mut T) {
-    let mut call = arch_abi::entry::KernelCall { rax: number, rdx: value as *mut T as u64,
-        rbx: 0, rcx: 0, rsi: 0, rdi: 0 };
-    assert!(matches!(arch_dispatch(&mut call), arch_abi::entry::CallOutcome::Complete));
+    unsafe { int80(number as u32, value as *mut T as u32, 0, 0, 0); }
 }
+
 fn batch(message: &mut Exchange, result: Result<(), MappingFailure>) {
     message.result[1] = result.as_ref().err().map_or(message.args[1], |failure| failure.completed as u64);
     message.mapping_result(result.map_err(|failure| failure.error));
 }
+
 fn operation(message: &mut Exchange) {
     let a = message.args;
     let count = usize::try_from(a[1]).unwrap();
     match message.operation {
-        op::CONFIGURE => {
-            let region_count = a[0] as usize;
-            assert!(region_count <= 256 && count <= 2 * 1024 * 1024);
-            for (index, bytes) in message.data[..region_count * 24].chunks_exact(24).enumerate() {
-                unsafe { REGIONS[index] = arch_abi::page_supply::FrameRegion {
-                    first: u64::from_le_bytes(bytes[..8].try_into().unwrap()),
-                    end: u64::from_le_bytes(bytes[8..16].try_into().unwrap()),
-                    offset: u64::from_le_bytes(bytes[16..24].try_into().unwrap()) as usize,
-                }; }
-            }
-            let table = paging2::physical_page((&raw const COUNTS_TABLE) as usize);
-            paging2::prepare_kernel_mapping(vm::COUNTS_VIRTUAL / 4096, count.div_ceil(4096), table);
-            assert!(paging2::map_kernel_foreign_range(vm::COUNTS_VIRTUAL / 4096, vm::COUNTS_PHYSICAL / 4096, count.div_ceil(4096)));
-            crate::memory::configure(arch_abi::page_supply::FrameOwnership {
-                regions: (&raw const REGIONS).cast(), regions_len: region_count,
-                counts: vm::COUNTS_VIRTUAL as *mut u8, active: count,
-                zero_page: paging2::physical_page((&raw const crate::ZERO_PAGE) as usize),
-            });
-        }
         op::SET_USER_PF_HANDLER => {
-            let cfg = (a[0] != 0).then_some((
+            let mut cfg = (a[0] != 0).then_some((
                 a[0] as u32, a[1] as u32, a[2] as u32, a[3] as u32, a[4] as u32, a[5] as u32,
             ));
-            crate::traps::set_user_pf_handler(cfg);
+            call(arch_call::SET_USER_PF_HANDLER, &mut cfg);
         }
         op::TRANSFER_MEM => {
             let address = a[0];
@@ -139,8 +159,12 @@ fn operation(message: &mut Exchange) {
             }
             message.result[0] = (req.result == 0) as u64;
         }
-        op::READ_MAPPINGS | op::REPLACE_MAPPINGS | op::FILL_MAPPINGS | op::READ_RUN | op::ALIAS | op::SWAP | op::EDIT_MAPPINGS => {
-            let page = match UserPage::new(a[0]) { Ok(page) => page, Err(error) => { message.mapping_result(Err(error)); return; } };
+        op::READ_MAPPINGS | op::REPLACE_MAPPINGS | op::FILL_MAPPINGS | op::READ_RUN
+        | op::ALIAS | op::SWAP | op::EDIT_MAPPINGS => {
+            let page = match UserPage::new(a[0]) {
+                Ok(page) => page,
+                Err(error) => { message.mapping_result(Err(error)); return; }
+            };
             match message.operation {
                 op::EDIT_MAPPINGS => {
                     let mut request = mapping::Edit { page, count, operation: message.edit(), result: Ok(()) };
@@ -172,7 +196,10 @@ fn operation(message: &mut Exchange) {
                     }
                 }
                 _ => {
-                    let b = match UserPage::new(a[2]) { Ok(page) => page, Err(error) => { message.mapping_result(Err(error)); return; } };
+                    let b = match UserPage::new(a[2]) {
+                        Ok(page) => page,
+                        Err(error) => { message.mapping_result(Err(error)); return; }
+                    };
                     let mut request = mapping::Rearrange { a: page, b, count, swap: message.operation == op::SWAP, result: Ok(()) };
                     call(arch_call::REARRANGE_MAPPINGS, &mut request);
                     message.mapping_result(request.result);
@@ -184,7 +211,11 @@ fn operation(message: &mut Exchange) {
             match message.operation {
                 op::ACTIVATE => call(arch_call::ACTIVATE, root),
                 op::FORK => call(arch_call::FORK, root),
-                _ => { root.swap_and_activate(); paging2::free_user_pages(); root.swap_and_activate(); },
+                _ => {
+                    call(arch_call::ACTIVATE, root);
+                    call(arch_call::CLEAN, &mut ());
+                    call(arch_call::ACTIVATE, root);
+                }
             }
         }
         op::CLEAN => call(arch_call::CLEAN, &mut ()),
@@ -199,22 +230,33 @@ fn operation(message: &mut Exchange) {
                 );
             }
             if a[2] == 0 {
-                crate::descriptors::load_ldt((&raw const LDT) as u32, (count * 8).saturating_sub(1) as u32);
+                unsafe {
+                    int80(
+                        arch_call::LOAD_LDT as u32,
+                        (&raw const LDT) as u32,
+                        (count * 8).saturating_sub(1) as u32,
+                        0,
+                        0,
+                    );
+                }
             }
         }
         op::DEBUG_WATCH => {
-            let mut call = arch_abi::entry::KernelCall { rax: arch_call::SET_DEBUG_WATCH,
-                rbx: a[0], rdx: a[1], rcx: a[2], rsi: 0, rdi: 0 };
-            let _ = arch_dispatch(&mut call);
+            unsafe { int80(arch_call::SET_DEBUG_WATCH as u32, a[1] as u32, a[2] as u32, a[0] as u32, 0); }
         }
         op::TLS => {
-            let mut call = arch_abi::entry::KernelCall { rax: arch_call::SET_TLS_ENTRY,
-                rdx: a[0], rcx: a[1], rbx: a[2], rdi: a[3], rsi: 0 };
-            let _ = arch_dispatch(&mut call);
-            message.result[0] = call.rax;
+            let (eax, _, _) = unsafe {
+                int80(arch_call::SET_TLS_ENTRY as u32, a[0] as u32, a[1] as u32, a[2] as u32, a[3] as u32)
+            };
+            message.result[0] = eax as u64;
         }
-        op::SEGMENT => { message.result[0] = crate::descriptors::seg_base(a[0] as u16) as u64; message.result[1] = crate::descriptors::seg_is_32(a[0] as u16) as u64; }
-        op::INTERCEPTED => message.result[0] = crate::descriptors::int_intercepted(a[0] as u8) as u64,
+        op::SEGMENT => {
+            message.result[0] = crate::descriptors::seg_base(a[0] as u16) as u64;
+            message.result[1] = crate::descriptors::seg_is_32(a[0] as u16) as u64;
+        }
+        op::INTERCEPTED => {
+            message.result[0] = crate::descriptors::int_intercepted(a[0] as u8) as u64;
+        }
         op::FX_SWITCH => {
             let mut fx = crate::FxState::zeroed();
             fx.0.copy_from_slice(&message.data[..512]);

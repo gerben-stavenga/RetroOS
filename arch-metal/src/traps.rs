@@ -24,7 +24,6 @@ use arch_abi::entry::{KernelCall, CallOutcome};
 
 /// Parked app frame between kernel calls. During a syscall it holds the
 /// kernel continuation while the app frame is on the physical trap stack.
-#[cfg(not(feature = "kvm"))]
 #[thread_local]
 static mut REGS: Regs = Regs::empty();
 
@@ -32,11 +31,9 @@ static mut REGS: Regs = Regs::empty();
 // register object.  The ring-1 entry and ring-3 exit can then exchange their
 // physical trap frames with that object instead of bouncing the same 216-byte
 // register file through REGS before and after every run.
-#[cfg(not(feature = "kvm"))]
 #[thread_local]
 static mut EXECUTE_REGS: *mut Regs = core::ptr::null_mut();
 
-#[cfg(not(feature = "kvm"))]
 pub(crate) fn set_execute_regs(regs: *mut Regs) {
     unsafe {
         // Once execute returns, retain the current app frame for ordinary
@@ -51,6 +48,7 @@ pub(crate) fn set_execute_regs(regs: *mut Regs) {
 
 /// Core call numbers (ring-1 kernel → ring-0, via INT 0x80 with EAX=call#)
 pub mod arch_call {
+    pub const SUPPLY_PAGES: u64 = 0x138;
     pub const SET_USER_PF_HANDLER: u64 = 0x137;
     pub const EDIT_MAPPINGS: u64 = 0x135;
     pub const UNMAP_KERNEL_IMAGE: u64 = 0x136; // EDX=virtual byte address, ECX=page count
@@ -185,28 +183,38 @@ pub(crate) fn arch_dispatch(regs: &mut KernelCall) -> CallOutcome {
         arch_call::REFRESH_KERNEL => { paging2::refresh_kernel_mappings(); x86::flush_tlb(); }
         #[cfg(not(feature = "kvm"))]
         arch_call::INTERRUPT_PROCESSOR => { crate::irq::interrupt_processor(regs.rdx as u32); }
+        arch_call::SUPPLY_PAGES => {
+            let req = unsafe { &mut *(regs.rdx as u32 as *mut (arch_abi::page_supply::PageInput, usize)) };
+            let (needed, unused) = crate::memory::supply_pages(core::mem::take(&mut req.0));
+            req.0 = unused;
+            req.1 = needed;
+        }
         arch_call::TRANSFER_MEM => {
             let request = unsafe { &mut *(regs.rdx as u32 as *mut crate::high_paging::Request) };
             request.result = crate::high_paging::request(request);
         }
-        #[cfg(not(feature = "kvm"))]
         arch_call::EXECUTE => {
-            let max_ns = (regs.rdx as u32 as u64) | ((regs.rcx as u32 as u64) << 32);
-            if max_ns == 0 {
-                let (event, extra) = arch_abi::KernelEvent::Irq.encode();
-                regs.rax = event as u64;
-                regs.rdx = extra as u32 as u64;
-                regs.rcx = extra >> 32;
-            } else {
-                let now = super::irq::now(false);
-                let deadline = now.saturating_add(max_ns);
-                // An earlier pending alarm also bounds this execution. An
-                // expired one must be replaced even if its IRQ is still pending.
-                if !super::irq::alarm_deadline().is_some_and(|armed| now < armed && armed <= deadline) {
-                    super::irq::arm_alarm(deadline);
+            #[cfg(not(feature = "kvm"))]
+            {
+                let max_ns = (regs.rdx as u32 as u64) | ((regs.rcx as u32 as u64) << 32);
+                if max_ns == 0 {
+                    let (event, extra) = arch_abi::KernelEvent::Irq.encode();
+                    regs.rax = event as u64;
+                    regs.rdx = extra as u32 as u64;
+                    regs.rcx = extra >> 32;
+                } else {
+                    let now = super::irq::now(false);
+                    let deadline = now.saturating_add(max_ns);
+                    // An earlier pending alarm also bounds this execution. An
+                    // expired one must be replaced even if its IRQ is still pending.
+                    if !super::irq::alarm_deadline().is_some_and(|armed| now < armed && armed <= deadline) {
+                        super::irq::arm_alarm(deadline);
+                    }
+                    return CallOutcome::Execute;
                 }
-                return CallOutcome::Execute;
             }
+            #[cfg(feature = "kvm")]
+            return CallOutcome::Execute;
         },
         arch_call::ACTIVATE => unsafe {
             (&mut *(regs.rdx as *mut paging2::AddressSpace)).swap_and_activate();
@@ -321,7 +329,6 @@ pub(crate) fn arch_dispatch(regs: &mut KernelCall) -> CallOutcome {
     CallOutcome::Complete
 }
 
-#[cfg(not(feature = "kvm"))]
 pub(crate) fn dispatch_parked_call() -> CallOutcome {
     let execute = unsafe { EXECUTE_REGS };
     let parked = if execute.is_null() { &raw mut REGS } else { execute };
@@ -331,7 +338,6 @@ pub(crate) fn dispatch_parked_call() -> CallOutcome {
     outcome
 }
 
-#[cfg(not(feature = "kvm"))]
 pub(crate) fn swap_regs(regs: &mut Regs) {
     let execute = unsafe { EXECUTE_REGS };
     if execute.is_null() {
@@ -343,7 +349,6 @@ pub(crate) fn swap_regs(regs: &mut Regs) {
 }
 
 /// Native kernel handoff: save the user frame and restore the suspended caller.
-#[cfg(not(feature = "kvm"))]
 pub(crate) fn return_to_kernel(regs: &mut Regs, event: arch_abi::KernelEvent) {
     crate::traps::swap_regs(regs);
     let (event, extra) = event.encode();

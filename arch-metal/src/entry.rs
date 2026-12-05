@@ -4,10 +4,7 @@
 use arch_abi::{Privilege, Regs, entry::StackFrame};
 use arch_abi::eflags::{IF_FLAG, TF_FLAG, NT_FLAG, VM_FLAG, VIF_FLAG, VIP_FLAG, IOPL_MASK, IOPL_SHIFT};
 use crate::{descriptors, paging2, x86};
-#[cfg(not(feature = "kvm"))]
 use crate::traps::return_to_kernel;
-#[cfg(feature = "kvm")]
-use crate::vm::return_to_kernel;
 use crate::traps::{arch_call, handle_ring0, isr_handler_ring1, guest_trap, Outcome};
 fn toggle_mode_if_needed(regs: &Regs, is_long: bool) -> bool {
     let want_64 = regs.mode() == arch_abi::UserMode::Mode64;
@@ -242,7 +239,7 @@ fn dispatch(stack: &mut StackFrame, from_64: bool) -> bool {
 
     // Never IRET to Ring-3 / VM86 without a full fault-page reserve:
     // bounces any under-funded entry or resume straight back to the kernel.
-    while regs.is_guest() && !crate::memory::can_fault() {
+    if regs.is_guest() && !crate::memory::can_fault() {
         return_to_kernel(regs, arch_abi::KernelEvent::Irq);
     }
 
@@ -326,10 +323,9 @@ fn dispatch(stack: &mut StackFrame, from_64: bool) -> bool {
 }
 
 
-/// Normalize a metal syscall before dispatch: the physical entry frame is
+/// Normalize a kernel syscall before dispatch: the physical entry frame is
 /// always the app frame while an operation runs. The syscall frame, including
 /// its kernel continuation and result registers, stays in separate storage.
-#[cfg(not(feature = "kvm"))]
 fn kernel_call(frame: &mut Regs) {
     // swap_regs parks the kernel continuation and installs the app frame.
     // The operation reads/writes the parked call, never the app's registers.
@@ -339,6 +335,3 @@ fn kernel_call(frame: &mut Regs) {
     }
     // execute leaves the app frame in place for the assembly IRET epilogue.
 }
-
-#[cfg(feature = "kvm")]
-fn kernel_call(frame: &mut Regs) { crate::vm::requests(frame); }
