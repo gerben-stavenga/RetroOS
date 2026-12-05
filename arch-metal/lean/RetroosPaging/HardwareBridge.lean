@@ -52,9 +52,15 @@ open RetroosPaging.PageFaultBound RetroosPaging.MetalMachine RetroosPaging.KvmRe
 -- 1. Intel SDM `IntelCpu` + `Ring3Isolation` → `MetalMachine` → `ArchAbi.Machine`
 -- ============================================================================
 
-/-- Map an x86-64 `CpuInstr` to its observable abstract `GuestOp Nat`. -/
+/-- Canonical 48-bit page base of a byte virtual address (clears the 12-bit byte
+    offset and upper non-canonical bits above bit 47, matching `walkLong4`). -/
+def pageBase (va : BitVec 64) : BitVec 64 :=
+  va &&& 0x0000_FFFF_FFFF_F000#64
+
+/-- Map an x86-64 `CpuInstr` to its observable abstract `GuestOp Nat`
+    (byte-addressed hardware writes map to their containing page `pageBase va`). -/
 def cpuInstrToGuestOp : CpuInstr → GuestOp Nat
-  | .memWrite va val => .write va val
+  | .memWrite va val => .write (pageBase va) val
   | _                => .nop
 
 /-- Coupling between an Intel SDM `CpuState` and a `MetalMachineState`:
@@ -81,13 +87,301 @@ structure CpuMetalCoupling {SpaceId Regs Fx : Type}
       match hwWalk cpu.pagingMode cpu.phys cpu.cr3 cpu.paePdpt va
               { user := true, write := true, exec := false, nx := cpu.nxe } with
       | some pframe =>
-        (∃ nx, m.pt m.active va = .ownedExclusive .writable nx pframe) ∨
-        (∃ nx, m.pt m.active va = .borrowed .writable nx pframe)
+        (∃ nx, m.pt m.active (pageBase va) = .ownedExclusive .writable nx pframe) ∨
+        (∃ nx, m.pt m.active (pageBase va) = .borrowed .writable nx pframe)
       | none =>
-        (∀ nx f, m.pt m.active va ≠ .ownedExclusive .writable nx f) ∧
-        (∀ nx f, m.pt m.active va ≠ .borrowed .writable nx f) ∧
-        (∀ nx, m.pt m.active va ≠ .reserved .writable nx) ∧
-        (∀ nx f, m.pt m.active va ≠ .cowShared .writable nx f)
+        (∀ nx f, m.pt m.active (pageBase va) ≠ .ownedExclusive .writable nx f) ∧
+        (∀ nx f, m.pt m.active (pageBase va) ≠ .borrowed .writable nx f) ∧
+        (∀ nx, m.pt m.active (pageBase va) ≠ .reserved .writable nx) ∧
+        (∀ nx f, m.pt m.active (pageBase va) ≠ .cowShared .writable nx f)
+
+/-- Helper: construct a present Ring-0 32-bit interrupt gate targeting `sel` at `off`. -/
+private def mkKernelIdtGate (sel : BitVec 16) (off : BitVec 32) : BitVec 64 :=
+  let lo16 : BitVec 64 := BitVec.zeroExtend 64 (off &&& 0xFFFF#32)
+  let hi16 : BitVec 64 := BitVec.zeroExtend 64 ((off >>> 16) &&& 0xFFFF#32)
+  let sel64 : BitVec 64 := BitVec.zeroExtend 64 sel
+  -- P=1 (bit 47), DPL=0 (bits 46..45), Type=0xE (32-bit interrupt gate, bits 43..40)
+  lo16 ||| (sel64 <<< 16) ||| (0x8E00#64 <<< 32) ||| (hi16 <<< 48)
+
+private theorem mkKernelIdtGate_fields (sel : BitVec 16) (off : BitVec 32) :
+    gatePresent (mkKernelIdtGate sel off) = true ∧
+    gateSelector (mkKernelIdtGate sel off) = sel ∧
+    gateOffset32 (mkKernelIdtGate sel off) = off := by
+  refine ⟨?_, ?_, ?_⟩
+  · unfold gatePresent mkKernelIdtGate; bv_decide
+  · unfold gateSelector mkKernelIdtGate
+    have hlt : sel.toNat < 2 ^ 64 := Nat.lt_trans sel.isLt (by decide)
+    have h : ((mkKernelIdtGate sel off >>> 16) &&& 0xFFFF#64).toNat = sel.toNat := by
+      have hbv : ((mkKernelIdtGate sel off >>> 16) &&& 0xFFFF#64) = BitVec.zeroExtend 64 sel := by
+        unfold mkKernelIdtGate; bv_decide
+      rw [hbv]; simp [BitVec.toNat_setWidth]; omega
+    unfold mkKernelIdtGate at h
+    rw [h]; simp
+  · unfold gateOffset32 mkKernelIdtGate; bv_decide
+
+private theorem walkLong4_idx_iff_pageBase (va : BitVec 64) :
+    (((va >>> 39) &&& 0x1FF#64).toNat = 0 ∧
+     ((va >>> 30) &&& 0x1FF#64).toNat = 0 ∧
+     ((va >>> 21) &&& 0x1FF#64).toNat = 0 ∧
+     ((va >>> 12) &&& 0x1FF#64).toNat = 1) ↔
+    pageBase va = 0x1000#64 := by
+  have h1 : ((va >>> 39) &&& 0x1FF#64).toNat = 0 ↔ ((va >>> 39) &&& 0x1FF#64) = 0#64 := by
+    constructor
+    · intro h; apply BitVec.eq_of_toNat_eq; simpa using h
+    · intro h; simp [h]
+  have h2 : ((va >>> 30) &&& 0x1FF#64).toNat = 0 ↔ ((va >>> 30) &&& 0x1FF#64) = 0#64 := by
+    constructor
+    · intro h; apply BitVec.eq_of_toNat_eq; simpa using h
+    · intro h; simp [h]
+  have h3 : ((va >>> 21) &&& 0x1FF#64).toNat = 0 ↔ ((va >>> 21) &&& 0x1FF#64) = 0#64 := by
+    constructor
+    · intro h; apply BitVec.eq_of_toNat_eq; simpa using h
+    · intro h; simp [h]
+  have h4 : ((va >>> 12) &&& 0x1FF#64).toNat = 1 ↔ ((va >>> 12) &&& 0x1FF#64) = 1#64 := by
+    constructor
+    · intro h; apply BitVec.eq_of_toNat_eq; simpa using h
+    · intro h; simp [h]
+  rw [h1, h2, h3, h4]
+  unfold pageBase
+  bv_decide
+
+/-- **Unconditional Non-Vacuity Witness for `CpuMetalCoupling` with Real Mapped Memory**:
+    Constructs a concrete Intel SDM `CpuState` (4-level x86-64 paging, real 19-entry GDT,
+    real 256-entry IDT) coupled to a `MetalMachineState Bool Unit Unit Nat` with:
+      1. A genuinely **mapped, writable Ring-3 user page** at `va = 0x1000#64` backed by
+         physical frame `0x2000#64` (verified for both page-aligned `0x1000#64` and
+         mid-page byte address `0x1234#64`!),
+      2. A genuine **kernel-owned frame** `0x3000#64` (`m.ledger 0x3000#64 = .kernelOwned`)
+         inaccessible from Ring 3,
+      3. A non-empty private frame pool `[0x4000#64, 0x5000#64]`.
+    Zero hypotheses, zero `sorry`. -/
+theorem cpuMetalCoupling_inhabited :
+    ∃ (cpu : CpuState) (m : MetalMachineState Bool Unit Unit Nat),
+      CpuMetalCoupling 0x100000#32 0x08#16 0x1B#16 cpu m ∧
+      IntelCpu.hwWalk cpu.pagingMode cpu.phys cpu.cr3 cpu.paePdpt 0x1000#64
+        { user := true, write := true, exec := false, nx := cpu.nxe } = some 0x2#64 ∧
+      IntelCpu.hwWalk cpu.pagingMode cpu.phys cpu.cr3 cpu.paePdpt 0x1234#64
+        { user := true, write := true, exec := false, nx := cpu.nxe } = some 0x2#64 ∧
+      m.pt m.active 0x1000#64 = .ownedExclusive .writable false 0x2#64 ∧
+      m.ledger 0x3#64 = .kernelOwned ∧
+      m.privPool.length = 2 := by
+  let gdt0 : List (BitVec 64) :=
+    [0#64, 0x00CF9A000000FFFF#64, 0x00AF9A000000FFFF#64] ++ List.replicate 16 0#64
+  let idt0 : List (BitVec 64) :=
+    List.ofFn (fun v : Fin 256 => mkKernelIdtGate 0x08#16 (0x100000#32 + BitVec.ofNat 32 (v.val * 8)))
+  let phys0 : PhysMem := {
+    read32 := fun _ _ => 0#32
+    read64 := fun frame idx =>
+      if frame = 0x10#64 ∧ idx = 0 then 0x11007#64
+      else if frame = 0x11#64 ∧ idx = 0 then 0x12007#64
+      else if frame = 0x12#64 ∧ idx = 0 then 0x13007#64
+      else if frame = 0x13#64 ∧ idx = 1 then 0x02007#64
+      else 0#64
+  }
+  let cpu0 : CpuState := {
+    cpl        := 3
+    rflags     := 0x202#64
+    cs         := 0x1B#16
+    ds         := 0x23#16
+    gdt        := gdt0
+    ldt        := []
+    idt        := idt0
+    iopb       := []
+    pagingMode := .long64
+    cr3        := 0x10#64
+    paePdpt    := fun _ => 0#64
+    nxe        := false
+    phys       := phys0
+    ram        := fun _ => 0
+  }
+  let m0 : MetalMachineState Bool Unit Unit Nat := {
+    active    := true
+    lifecycle := fun s => if s then .active else .uncreated
+    pt        := fun s a => if s = true ∧ a = 0x1000#64 then .ownedExclusive .writable false 0x2#64 else .absent
+    ram       := fun _ => 0
+    refCount  := fun f => if f = 0x2#64 then 1 else 0
+    ledger    := fun f => if f = 0x3#64 then .kernelOwned else .unallocated
+    privPool  := [0x4#64, 0x5#64]
+    zeroData  := 0
+    regs      := ()
+    fx        := ()
+  }
+  have hwalk_char : ∀ va : BitVec 64,
+      IntelCpu.hwWalk cpu0.pagingMode cpu0.phys cpu0.cr3 cpu0.paePdpt va
+        { user := true, write := true, exec := false, nx := cpu0.nxe } =
+      if pageBase va = 0x1000#64 then some 0x2#64 else none := by
+    have hf1 : frame64 0x11007#64 = 0x11#64 := by decide
+    have hf2 : frame64 0x12007#64 = 0x12#64 := by decide
+    have hf3 : frame64 0x13007#64 = 0x13#64 := by decide
+    have hf4 : frame64 0x02007#64 = 0x2#64 := by decide
+    have hp0 : checkPerm64 0#64 { user := true, write := true, exec := false, nx := false } = false := by decide
+    have hp1 : checkPerm64 0x11007#64 { user := true, write := true, exec := false, nx := false } = true := by decide
+    have hp2 : checkPerm64 0x12007#64 { user := true, write := true, exec := false, nx := false } = true := by decide
+    have hp3 : checkPerm64 0x13007#64 { user := true, write := true, exec := false, nx := false } = true := by decide
+    have hp4 : checkPerm64 0x02007#64 { user := true, write := true, exec := false, nx := false } = true := by decide
+    intro va
+    simp only [IntelCpu.hwWalk, walkLong4, cpu0, phys0]
+    by_cases hpb : pageBase va = 0x1000#64
+    · have hidx := (walkLong4_idx_iff_pageBase va).mpr hpb
+      rcases hidx with ⟨h0, h1, h2, h3⟩
+      simp only [hpb, h0, h1, h2, h3, ↓reduceIte, and_self, hf1, hf2, hf3, hf4,
+        hp1, hp2, hp3, hp4, Bool.not_true, Bool.false_eq_true, Option.map_some,
+        (by decide : (0x11#64 : BitVec 64) ≠ 0x10#64),
+        (by decide : (0x12#64 : BitVec 64) ≠ 0x10#64),
+        (by decide : (0x12#64 : BitVec 64) ≠ 0x11#64),
+        (by decide : (0x13#64 : BitVec 64) ≠ 0x10#64),
+        (by decide : (0x13#64 : BitVec 64) ≠ 0x11#64),
+        (by decide : (0x13#64 : BitVec 64) ≠ 0x12#64), false_and]
+    · simp only [hpb, ↓reduceIte]
+      have hnot : ¬ (((va >>> 39) &&& 0x1FF#64).toNat = 0 ∧
+                     ((va >>> 30) &&& 0x1FF#64).toNat = 0 ∧
+                     ((va >>> 21) &&& 0x1FF#64).toNat = 0 ∧
+                     ((va >>> 12) &&& 0x1FF#64).toNat = 1) :=
+        fun h => hpb ((walkLong4_idx_iff_pageBase va).mp h)
+      have hne11_10 : (0x11#64 : BitVec 64) ≠ 0x10#64 := by decide
+      have hne12_10 : (0x12#64 : BitVec 64) ≠ 0x10#64 := by decide
+      have hne12_11 : (0x12#64 : BitVec 64) ≠ 0x11#64 := by decide
+      have hne13_10 : (0x13#64 : BitVec 64) ≠ 0x10#64 := by decide
+      have hne13_11 : (0x13#64 : BitVec 64) ≠ 0x11#64 := by decide
+      have hne13_12 : (0x13#64 : BitVec 64) ≠ 0x12#64 := by decide
+      have hne10_11 : (0x10#64 : BitVec 64) ≠ 0x11#64 := by decide
+      have hne10_12 : (0x10#64 : BitVec 64) ≠ 0x12#64 := by decide
+      have hne10_13 : (0x10#64 : BitVec 64) ≠ 0x13#64 := by decide
+      have hne11_12 : (0x11#64 : BitVec 64) ≠ 0x12#64 := by decide
+      have hne11_13 : (0x11#64 : BitVec 64) ≠ 0x13#64 := by decide
+      have hne12_13 : (0x12#64 : BitVec 64) ≠ 0x13#64 := by decide
+      by_cases h0 : ((va >>> 39) &&& 0x1FF#64).toNat = 0
+      · by_cases h1 : ((va >>> 30) &&& 0x1FF#64).toNat = 0
+        · by_cases h2 : ((va >>> 21) &&& 0x1FF#64).toNat = 0
+          · have h3 : ((va >>> 12) &&& 0x1FF#64).toNat ≠ 1 := fun h => hnot ⟨h0, h1, h2, h⟩
+            simp only [h0, h1, h2, h3, and_self, and_false, false_and, ↓reduceIte,
+              hf1, hf2, hf3, hp0, hp1, hp2, hp3, Bool.not_true, Bool.not_false,
+              Bool.false_eq_true, Option.map_none,
+              hne11_10, hne12_10, hne12_11, hne13_10, hne13_11, hne13_12]
+          · simp only [h0, h1, h2, and_self, and_false, false_and, ↓reduceIte,
+              hf1, hf2, hp0, hp1, hp2, Bool.not_true, Bool.not_false,
+              Bool.false_eq_true, Option.map_none,
+              hne11_10, hne12_10, hne12_11, hne12_13]
+        · simp only [h0, h1, and_self, and_false, false_and, ↓reduceIte,
+            hf1, hp0, hp1, Bool.not_true, Bool.not_false,
+            Bool.false_eq_true, Option.map_none,
+            hne11_10, hne11_12, hne11_13]
+      · simp only [h0, and_false, false_and, ↓reduceIte, hp0, Bool.not_false,
+          Option.map_none, hne10_11, hne10_12, hne10_13]
+  have hm0 : MetalInv m0 := {
+    active_live := rfl
+    active_unique := by intro s hs; cases s <;> simp [m0] at hs ⊢
+    dead_spaces_empty := by
+      intro s a hd; cases s
+      · simp [m0]
+      · simp [m0] at hd
+    mapped_addrs_valid := by
+      intro s a hne
+      simp only [m0] at hne
+      by_cases h : s = true ∧ a = 0x1000#64
+      · rcases h with ⟨_, rfl⟩; simp [validUserPage]
+      · simp [h] at hne
+    exclusive_unique := by
+      intro s a acc nx f hm
+      simp only [m0] at hm
+      by_cases h : s = true ∧ a = 0x1000#64
+      · rcases h with ⟨rfl, rfl⟩
+        simp only [and_self, ↓reduceIte] at hm
+        injection hm with _ _ hf; subst hf
+        refine ⟨by decide, by simp [m0], ?_⟩
+        intro s' a' hu
+        simp only [m0] at hu
+        by_cases h' : s' = true ∧ a' = 0x1000#64
+        · exact h'
+        · simp [h', pteUsesFrame] at hu
+      · simp [h] at hm
+    cow_valid := by
+      intro s a acc nx f hm; simp only [m0] at hm
+      by_cases h : s = true ∧ a = 0x1000#64 <;> simp [h] at hm
+    borrowed_valid := by
+      intro s a acc nx f hm; simp only [m0] at hm
+      by_cases h : s = true ∧ a = 0x1000#64 <;> simp [h] at hm
+    pool_nodup := by decide
+    pool_fresh := by
+      intro f hf
+      simp only [m0, List.mem_cons, List.not_mem_nil, or_false] at hf
+      rcases hf with rfl | rfl
+      · refine ⟨by decide, ?_⟩
+        intro s a hu; simp only [m0] at hu
+        by_cases h : s = true ∧ a = 0x1000#64 <;> simp [h, pteUsesFrame] at hu
+      · refine ⟨by decide, ?_⟩
+        intro s a hu; simp only [m0] at hu
+        by_cases h : s = true ∧ a = 0x1000#64 <;> simp [h, pteUsesFrame] at hu
+  }
+  have hr3 : RetroosRing3Inv cpu0 (fun f => m0.ledger f = .kernelOwned)
+      0x100000#32 0x08#16 0x1B#16 := {
+    cpl_eq_3 := rfl
+    iopl_lt_3 := by decide
+    if_enabled := by decide
+    gdt_safe := {
+      len_eq := by decide
+      no_call_gate := by
+        intro d hd
+        simp only [cpu0, gdt0, List.mem_append, List.mem_cons, List.not_mem_nil, or_false,
+          List.mem_replicate] at hd
+        rcases hd with (rfl | rfl | rfl) | ⟨_, rfl⟩ <;> (unfold NoRing3CallGate; decide)
+      kernel_cs_code := by
+        intro d hd; simp only [cpu0, gdt0] at hd
+        injection hd with h; subst h; decide
+      kernel_cs64_code := by
+        intro d hd; simp only [cpu0, gdt0] at hd
+        injection hd with h; subst h; decide
+    }
+    ldt_safe := by intro d hd; simp [cpu0] at hd
+    kernel_cs_sel := Or.inl rfl
+    user_int_sel_ring3 := by
+      intro d hd hp
+      have : lookupDesc cpu0.gdt cpu0.ldt 0x1B#16 = some 0#64 := by decide
+      rw [this] at hd; injection hd with h; subst h; simp [descPresent] at hp
+    idt_len := by dsimp only [cpu0, idt0]; exact List.length_ofFn
+    idt_safe := by
+      intro v hv g hg
+      simp only [cpu0, idt0, List.getElem?_ofFn, hv, ↓reduceDIte] at hg
+      injection hg with h; subst h
+      have hf := mkKernelIdtGate_fields 0x08#16 (0x100000#32 + BitVec.ofNat 32 (v * 8))
+      refine ⟨hf.1, Or.inr ⟨hf.2.1, ?_⟩⟩
+      rw [hf.2.2, Nat.mod_eq_of_lt hv]
+    kernel_mem_protected := by
+      intro va pframe hw
+      rw [hwalk_char va] at hw
+      by_cases hpb : pageBase va = 0x1000#64
+      · simp only [hpb, ↓reduceIte] at hw
+        injection hw with hf; subst hf; decide
+      · simp [hpb] at hw
+  }
+  refine ⟨cpu0, m0, {
+    ram_eq := rfl
+    metal_inv := hm0
+    ring3_inv := hr3
+    idt_gp_safe := by
+      intro g hg
+      simp only [cpu0, idt0, List.getElem?_ofFn, show 13 < 256 by omega, ↓reduceDIte] at hg
+      injection hg with h; subst h
+      rw [(mkKernelIdtGate_fields _ _).2.1]; decide
+    idt_pf_safe := by
+      intro g hg
+      simp only [cpu0, idt0, List.getElem?_ofFn, show 14 < 256 by omega, ↓reduceDIte] at hg
+      injection hg with h; subst h
+      rw [(mkKernelIdtGate_fields _ _).2.1]; decide
+    hwWalk_coherent := by
+      intro va
+      rw [hwalk_char va]
+      by_cases hpb : pageBase va = 0x1000#64
+      · simp only [hpb, ↓reduceIte, m0]
+        exact Or.inl ⟨false, rfl⟩
+      · simp only [hpb, ↓reduceIte]
+        have hpt_abs : m0.pt m0.active (pageBase va) = .absent := by
+          simp [m0, hpb]
+        refine ⟨fun _ _ h => ?_, fun _ _ h => ?_, fun _ h => ?_, fun _ _ h => ?_⟩ <;>
+          (rw [hpt_abs] at h; cases h)
+  }, ?_, ?_, rfl, rfl, rfl⟩
+  · rw [hwalk_char 0x1000#64]; decide
+  · rw [hwalk_char 0x1234#64]; decide
 
 /-- Helper: any `.ring3` step on a non-`memWrite` instruction leaves `cpu.ram`,
     `cpu.pagingMode`, `cpu.phys`, `cpu.cr3`, `cpu.paePdpt`, and `cpu.nxe` unchanged. -/
@@ -184,18 +478,24 @@ theorem intelCpu_step_refines_metal {SpaceId Regs Fx : Type} [DecidableEq SpaceI
     vectorBase kernelCs userIntSel hc.ring3_inv hc.idt_gp_safe hc.idt_pf_safe i
   have hmref := metalApplyGuestOp_refines hc.metal_inv (cpuInstrToGuestOp i) (by
     intro va val heq hrc
-    have hcoh := hc.hwWalk_coherent va
-    cases hw : hwWalk cpu.pagingMode cpu.phys cpu.cr3 cpu.paePdpt va
-        { user := true, write := true, exec := false, nx := cpu.nxe } with
-    | none =>
-      rw [hw] at hcoh
-      rcases hrc with ⟨nx, hp⟩ | ⟨nx, f, hp⟩
-      · exact absurd hp (hcoh.2.2.1 nx)
-      · exact absurd hp (hcoh.2.2.2 nx f)
-    | some pframe =>
-      rw [hw] at hcoh
-      rcases hcoh with ⟨nx', hp'⟩ | ⟨nx', hp'⟩ <;>
-      · rcases hrc with ⟨nx, hp⟩ | ⟨nx, f, hp⟩ <;> (rw [hp] at hp'; cases hp'))
+    cases i with
+    | memWrite rva rval =>
+      simp only [cpuInstrToGuestOp] at heq
+      injection heq with hva _
+      subst hva
+      have hcoh := hc.hwWalk_coherent rva
+      cases hw : hwWalk cpu.pagingMode cpu.phys cpu.cr3 cpu.paePdpt rva
+          { user := true, write := true, exec := false, nx := cpu.nxe } with
+      | none =>
+        rw [hw] at hcoh
+        rcases hrc with ⟨nx, hp⟩ | ⟨nx, f, hp⟩
+        · exact absurd hp (hcoh.2.2.1 nx)
+        · exact absurd hp (hcoh.2.2.2 nx f)
+      | some pframe =>
+        rw [hw] at hcoh
+        rcases hcoh with ⟨nx', hp'⟩ | ⟨nx', hp'⟩ <;>
+        · rcases hrc with ⟨nx, hp⟩ | ⟨nx, f, hp⟩ <;> (rw [hp] at hp'; cases hp')
+    | _ => simp [cpuInstrToGuestOp] at heq)
   cases i with
   | memWrite va val =>
     have hcpl : (cpu.cpl == 3) = true := by simp [hc.ring3_inv.cpl_eq_3]
@@ -207,7 +507,7 @@ theorem intelCpu_step_refines_metal {SpaceId Regs Fx : Type} [DecidableEq SpaceI
       rw [hwalk] at hstep hcoh
       have hm_eq : metalApplyGuestOp m (cpuInstrToGuestOp (.memWrite va val)) = m := by
         simp only [metalApplyGuestOp, cpuInstrToGuestOp]
-        cases hp : m.pt m.active va with
+        cases hp : m.pt m.active (pageBase va) with
         | absent | intercepted => rfl
         | reserved acc nx =>
           cases acc with
@@ -348,9 +648,9 @@ theorem intelCpu_run_refines_archAbi {SpaceId Regs Fx : Type} [DecidableEq Space
           simp only [m1, metalApplyGuestOp, hp]
           cases m.pt m.active va with
           | absent | intercepted => rfl
-          | reserved acc _ => cases acc <;> (unfold allocPrivateAt; cases m.privPool <;> rfl)
+          | reserved acc _ => cases acc with | writable => exact allocPrivateAt_active m m.active va .writable _ val | _ => rfl
           | ownedExclusive acc _ _ => cases acc <;> rfl
-          | cowShared acc _ _ => cases acc <;> (unfold allocPrivateAt; cases m.privPool <;> rfl)
+          | cowShared acc _ _ => cases acc with | writable => exact allocPrivateAt_active m m.active va .writable _ val | _ => rfl
           | borrowed acc _ _ => cases acc <;> rfl
       have hled1 : m1.ledger = m.ledger := by
         cases hp : cpuInstrToGuestOp i with
@@ -360,9 +660,9 @@ theorem intelCpu_run_refines_archAbi {SpaceId Regs Fx : Type} [DecidableEq Space
           simp only [m1, metalApplyGuestOp, hp]
           cases m.pt m.active va with
           | absent | intercepted => rfl
-          | reserved acc _ => cases acc <;> (unfold allocPrivateAt; cases m.privPool <;> rfl)
+          | reserved acc _ => cases acc with | writable => exact allocPrivateAt_ledger m m.active va .writable _ val | _ => rfl
           | ownedExclusive acc _ _ => cases acc <;> rfl
-          | cowShared acc _ _ => cases acc <;> (unfold allocPrivateAt; cases m.privPool <;> rfl)
+          | cowShared acc _ _ => cases acc with | writable => exact allocPrivateAt_ledger m m.active va .writable _ val | _ => rfl
           | borrowed acc _ _ => cases acc <;> rfl
       refine ⟨cpu', cpuInstrToGuestOp i :: ops', by simp [hrun], hc', ?_, ?_, ?_⟩
       · simp only [metalApplyGuestOps, applyGuestOps]

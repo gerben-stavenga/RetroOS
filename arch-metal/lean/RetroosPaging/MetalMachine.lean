@@ -228,26 +228,171 @@ theorem metalInv_inhabited :
 -- 5. Core Concrete Primitive: Pop One Frame from `privPool`
 -- ============================================================================
 
-/-- Pop one frame from `c.privPool` to install a fresh `ownedExclusive` private
-    page at `(sid, va)` with contents `val`. No-op if `c.privPool` is empty. -/
+/-- Release any `ownedExclusive` private frame at `(sid, va)`, returning it to
+    `c.privPool` and clearing its PTE to `.absent` and its `refCount` to `0`.
+    No-op if `(sid, va)` is not `ownedExclusive`. -/
+def releasePrivateAt {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (c : MetalMachineState SpaceId Regs Fx Data) (sid : SpaceId) (va : BitVec 64) :
+    MetalMachineState SpaceId Regs Fx Data :=
+  match c.pt sid va with
+  | .ownedExclusive _ _ oldFrame =>
+    { c with
+      pt       := fun s a => if s = sid ∧ a = va then .absent else c.pt s a
+      refCount := fun f => if f = oldFrame then 0 else c.refCount f
+      privPool := oldFrame :: c.privPool }
+  | _ => c
+
+theorem releasePrivateAt_active {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (c : MetalMachineState SpaceId Regs Fx Data) (sid : SpaceId) (va : BitVec 64) :
+    (releasePrivateAt c sid va).active = c.active := by
+  unfold releasePrivateAt; cases c.pt sid va <;> rfl
+
+theorem releasePrivateAt_ledger {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (c : MetalMachineState SpaceId Regs Fx Data) (sid : SpaceId) (va : BitVec 64) :
+    (releasePrivateAt c sid va).ledger = c.ledger := by
+  unfold releasePrivateAt; cases c.pt sid va <;> rfl
+
+theorem releasePrivateAt_ram {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (c : MetalMachineState SpaceId Regs Fx Data) (sid : SpaceId) (va : BitVec 64) :
+    (releasePrivateAt c sid va).ram = c.ram := by
+  unfold releasePrivateAt; cases c.pt sid va <;> rfl
+
+theorem releasePrivateAt_pool_ge {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (c : MetalMachineState SpaceId Regs Fx Data) (sid : SpaceId) (va : BitVec 64) :
+    c.privPool.length ≤ (releasePrivateAt c sid va).privPool.length := by
+  unfold releasePrivateAt; cases c.pt sid va <;> simp
+
+theorem releasePrivateAt_preserves_inv {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
+    (sid : SpaceId) (va : BitVec 64) :
+    MetalInv (releasePrivateAt c sid va) := by
+  unfold releasePrivateAt
+  cases hp : c.pt sid va with
+  | absent | intercepted | reserved _ _ | cowShared _ _ _ | borrowed _ _ _ => exact hinv
+  | ownedExclusive acc nx oldFrame =>
+    have hex := hinv.exclusive_unique sid va acc nx oldFrame hp
+    have hnotin : oldFrame ∉ c.privPool := by
+      intro hmem
+      exact (hinv.pool_fresh oldFrame hmem).2 sid va (by rw [hp]; rfl)
+    refine {
+      active_live := hinv.active_live
+      active_unique := hinv.active_unique
+      dead_spaces_empty := by
+        intro s a hd; dsimp only
+        by_cases h : s = sid ∧ a = va
+        · simp [h]
+        · simp only [h, ↓reduceIte]; exact hinv.dead_spaces_empty s a hd
+      mapped_addrs_valid := by
+        intro s a hne; dsimp only at hne
+        by_cases h : s = sid ∧ a = va
+        · simp [h] at hne
+        · simp only [h, ↓reduceIte] at hne; exact hinv.mapped_addrs_valid s a hne
+      exclusive_unique := by
+        intro s a acc' nx' f hm; dsimp only at hm
+        by_cases h : s = sid ∧ a = va
+        · simp [h] at hm
+        · simp only [h, ↓reduceIte] at hm
+          have hex' := hinv.exclusive_unique s a acc' nx' f hm
+          have hne : f ≠ oldFrame := by
+            intro heq; subst heq
+            exact h (hex.2.2 s a (by rw [hm]; rfl))
+          refine ⟨hex'.1, by simp [hne, hex'.2.1], ?_⟩
+          intro s' a' hu; dsimp only at hu
+          by_cases h' : s' = sid ∧ a' = va
+          · simp [h', pteUsesFrame] at hu
+          · simp only [h', ↓reduceIte] at hu; exact hex'.2.2 s' a' hu
+      cow_valid := by
+        intro s a acc' nx' f hm; dsimp only at hm
+        by_cases h : s = sid ∧ a = va
+        · simp [h] at hm
+        · simp only [h, ↓reduceIte] at hm
+          have hc := hinv.cow_valid s a acc' nx' f hm
+          have hne : f ≠ oldFrame := by
+            intro heq; subst heq
+            exact h (hex.2.2 s a (by rw [hm]; rfl))
+          exact ⟨hc.1, by simp [hne, hc.2]⟩
+      borrowed_valid := by
+        intro s a acc' nx' f hm; dsimp only at hm
+        by_cases h : s = sid ∧ a = va
+        · simp [h] at hm
+        · simp only [h, ↓reduceIte] at hm; exact hinv.borrowed_valid s a acc' nx' f hm
+      pool_nodup := List.nodup_cons.mpr ⟨hnotin, hinv.pool_nodup⟩
+      pool_fresh := by
+        intro f hf
+        simp only [List.mem_cons] at hf
+        rcases hf with rfl | hmem
+        · refine ⟨hex.1, ?_⟩
+          intro s a hu; dsimp only at hu
+          by_cases h : s = sid ∧ a = va
+          · simp [h, pteUsesFrame] at hu
+          · simp only [h, ↓reduceIte] at hu
+            exact h (hex.2.2 s a hu)
+        · have hfr := hinv.pool_fresh f hmem
+          refine ⟨hfr.1, ?_⟩
+          intro s a hu; dsimp only at hu
+          by_cases h : s = sid ∧ a = va
+          · simp [h, pteUsesFrame] at hu
+          · simp only [h, ↓reduceIte] at hu
+            exact hfr.2 s a hu
+    }
+
+theorem releasePrivateAt_alpha_other {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (c : MetalMachineState SpaceId Regs Fx Data) (sid : SpaceId) (va : BitVec 64)
+    {s : SpaceId} {a : BitVec 64} (hne : ¬ (s = sid ∧ a = va)) :
+    (metalAlpha (releasePrivateAt c sid va)).spaces s a = (metalAlpha c).spaces s a := by
+  unfold releasePrivateAt
+  cases hp : c.pt sid va <;> simp [metalAlpha, hne]
+
+/-- Pop one frame from `privPool` (after first returning any existing `ownedExclusive`
+    frame at `(sid, va)` to `privPool`) to install a fresh `ownedExclusive` private
+    page at `(sid, va)` with contents `val`. Overwriting an existing `ownedExclusive`
+    page reuses its frame at zero net pool cost. No-op if the pool is empty. -/
 def allocPrivateAt {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (c : MetalMachineState SpaceId Regs Fx Data)
     (sid : SpaceId) (va : BitVec 64) (acc : Access) (nx : Bool) (val : Data) :
     MetalMachineState SpaceId Regs Fx Data :=
-  match c.privPool with
+  let c0 := releasePrivateAt c sid va
+  match c0.privPool with
   | nf :: rest =>
-    { c with
-      pt       := fun s a => if s = sid ∧ a = va then .ownedExclusive acc nx nf else c.pt s a
-      ram      := fun f => if f = nf then val else c.ram f
-      refCount := fun f => if f = nf then 1 else c.refCount f
+    { c0 with
+      pt       := fun s a => if s = sid ∧ a = va then .ownedExclusive acc nx nf else c0.pt s a
+      ram      := fun f => if f = nf then val else c0.ram f
+      refCount := fun f => if f = nf then 1 else c0.refCount f
       privPool := rest }
-  | [] => c
+  | [] => c0
 
-theorem allocPrivateAt_pool_len {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+theorem allocPrivateAt_active {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (c : MetalMachineState SpaceId Regs Fx Data)
     (sid : SpaceId) (va : BitVec 64) (acc : Access) (nx : Bool) (val : Data) :
-    (allocPrivateAt c sid va acc nx val).privPool.length = c.privPool.length - 1 := by
-  cases h : c.privPool <;> simp [allocPrivateAt, h]
+    (allocPrivateAt c sid va acc nx val).active = c.active := by
+  unfold allocPrivateAt; dsimp only
+  cases (releasePrivateAt c sid va).privPool <;> simp [releasePrivateAt_active]
+
+theorem allocPrivateAt_ledger {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (c : MetalMachineState SpaceId Regs Fx Data)
+    (sid : SpaceId) (va : BitVec 64) (acc : Access) (nx : Bool) (val : Data) :
+    (allocPrivateAt c sid va acc nx val).ledger = c.ledger := by
+  unfold allocPrivateAt; dsimp only
+  cases (releasePrivateAt c sid va).privPool <;> simp [releasePrivateAt_ledger]
+
+theorem allocPrivateAt_pool_ge {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (c : MetalMachineState SpaceId Regs Fx Data)
+    (sid : SpaceId) (va : BitVec 64) (acc : Access) (nx : Bool) (val : Data) :
+    c.privPool.length - 1 ≤ (allocPrivateAt c sid va acc nx val).privPool.length := by
+  have hge := releasePrivateAt_pool_ge c sid va
+  unfold allocPrivateAt; dsimp only
+  cases h : (releasePrivateAt c sid va).privPool with
+  | nil => rw [h] at hge; simp only [List.length_nil] at hge; simp [h]; omega
+  | cons nf rest => rw [h] at hge; simp at hge ⊢; omega
+
+/-- Overwriting an already-`ownedExclusive` page with `allocPrivateAt` consumes 0
+    pool frames (reusing its old frame even when `c.privPool = []`). -/
+theorem allocPrivateAt_overwrite_exclusive_pool {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (c : MetalMachineState SpaceId Regs Fx Data)
+    {sid : SpaceId} {va : BitVec 64} {acc0 acc : Access} {nx0 nx : Bool} {oldFrame : BitVec 64}
+    (hp : c.pt sid va = .ownedExclusive acc0 nx0 oldFrame) (val : Data) :
+    (allocPrivateAt c sid va acc nx val).privPool = c.privPool := by
+  simp [allocPrivateAt, releasePrivateAt, hp]
 
 theorem allocPrivateAt_preserves_inv {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
@@ -255,31 +400,36 @@ theorem allocPrivateAt_preserves_inv {SpaceId Regs Fx Data : Type} [DecidableEq 
     (hlive : c.lifecycle sid ≠ .uncreated ∧ c.lifecycle sid ≠ .destroyed)
     (hva : validUserPage va) (acc : Access) (nx : Bool) (val : Data) :
     MetalInv (allocPrivateAt c sid va acc nx val) := by
-  cases hpool : c.privPool with
-  | nil => simp [allocPrivateAt, hpool, hinv]
+  have hinv0 : MetalInv (releasePrivateAt c sid va) := releasePrivateAt_preserves_inv hinv sid va
+  have hlive0 : (releasePrivateAt c sid va).lifecycle sid ≠ .uncreated ∧
+                (releasePrivateAt c sid va).lifecycle sid ≠ .destroyed := by
+    unfold releasePrivateAt; cases c.pt sid va <;> exact hlive
+  unfold allocPrivateAt; dsimp only
+  set c0 := releasePrivateAt c sid va
+  cases hpool : c0.privPool with
+  | nil => exact hinv0
   | cons nf rest =>
-    have hnd := hinv.pool_nodup
+    have hnd := hinv0.pool_nodup
     rw [hpool, List.nodup_cons] at hnd
-    have hfr := hinv.pool_fresh nf (by rw [hpool]; simp)
-    simp only [allocPrivateAt, hpool]
+    have hfr := hinv0.pool_fresh nf (by rw [hpool]; simp)
     refine {
-      active_live := hinv.active_live
-      active_unique := hinv.active_unique
+      active_live := hinv0.active_live
+      active_unique := hinv0.active_unique
       dead_spaces_empty := by
         intro s a hd
         dsimp only
         by_cases h : s = sid ∧ a = va
         · rcases h with ⟨rfl, _⟩
           rcases hd with h1 | h1
-          · exact absurd h1 hlive.1
-          · exact absurd h1 hlive.2
-        · simp only [h, ↓reduceIte]; exact hinv.dead_spaces_empty s a hd
+          · exact absurd h1 hlive0.1
+          · exact absurd h1 hlive0.2
+        · simp only [h, ↓reduceIte]; exact hinv0.dead_spaces_empty s a hd
       mapped_addrs_valid := by
         intro s a hne
         dsimp only at hne
         by_cases h : s = sid ∧ a = va
         · rcases h with ⟨_, rfl⟩; exact hva
-        · simp only [h, ↓reduceIte] at hne; exact hinv.mapped_addrs_valid s a hne
+        · simp only [h, ↓reduceIte] at hne; exact hinv0.mapped_addrs_valid s a hne
       exclusive_unique := by
         intro s a acc' nx' f hm
         dsimp only at hm
@@ -294,7 +444,7 @@ theorem allocPrivateAt_preserves_inv {SpaceId Regs Fx Data : Type} [DecidableEq 
           · exact h'
           · simp only [h', ↓reduceIte] at hu; exact absurd hu (hfr.2 s' a')
         · simp only [h, ↓reduceIte] at hm
-          have hex := hinv.exclusive_unique s a acc' nx' f hm
+          have hex := hinv0.exclusive_unique s a acc' nx' f hm
           have hne : f ≠ nf := by
             intro heq; subst heq; exact hfr.2 s a (by rw [hm]; rfl)
           refine ⟨hex.1, by simp [hex.2.1], ?_⟩
@@ -309,7 +459,7 @@ theorem allocPrivateAt_preserves_inv {SpaceId Regs Fx Data : Type} [DecidableEq 
         by_cases h : s = sid ∧ a = va
         · simp only [h] at hm; cases hm
         · simp only [h, ↓reduceIte] at hm
-          have hc := hinv.cow_valid s a acc' nx' f hm
+          have hc := hinv0.cow_valid s a acc' nx' f hm
           have hne : f ≠ nf := by
             intro heq; subst heq; exact hfr.2 s a (by rw [hm]; rfl)
           exact ⟨hc.1, by simp [hne, hc.2]⟩
@@ -318,11 +468,11 @@ theorem allocPrivateAt_preserves_inv {SpaceId Regs Fx Data : Type} [DecidableEq 
         dsimp only at hm
         by_cases h : s = sid ∧ a = va
         · simp only [h] at hm; cases hm
-        · simp only [h, ↓reduceIte] at hm; exact hinv.borrowed_valid s a acc' nx' f hm
+        · simp only [h, ↓reduceIte] at hm; exact hinv0.borrowed_valid s a acc' nx' f hm
       pool_nodup := hnd.2
       pool_fresh := by
         intro f hf
-        have hff := hinv.pool_fresh f (by rw [hpool]; simp [hf])
+        have hff := hinv0.pool_fresh f (by rw [hpool]; simp [hf])
         have hne : f ≠ nf := by intro heq; subst heq; exact hnd.1 hf
         refine ⟨hff.1, ?_⟩
         intro s a hu
@@ -334,35 +484,59 @@ theorem allocPrivateAt_preserves_inv {SpaceId Regs Fx Data : Type} [DecidableEq 
 
 theorem allocPrivateAt_alpha {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
-    (hnonempty : 1 ≤ c.privPool.length)
-    (sid : SpaceId) (va : BitVec 64) (acc : Access) (nx : Bool) (val : Data) :
+    {sid : SpaceId} {va : BitVec 64}
+    (hnonempty : 1 ≤ (releasePrivateAt c sid va).privPool.length)
+    (acc : Access) (nx : Bool) (val : Data) :
     metalAlpha (allocPrivateAt c sid va acc nx val) =
       { metalAlpha c with
         spaces := fun s a =>
           if s = sid ∧ a = va then .privatePage acc nx val else (metalAlpha c).spaces s a } := by
-  cases hpool : c.privPool with
+  have hinv0 := releasePrivateAt_preserves_inv hinv sid va
+  unfold allocPrivateAt; dsimp only
+  set c0 := releasePrivateAt c sid va
+  cases hpool : c0.privPool with
   | nil => rw [hpool] at hnonempty; simp at hnonempty
   | cons nf rest =>
-    have hfr := hinv.pool_fresh nf (by rw [hpool]; simp)
-    simp only [metalAlpha, allocPrivateAt, hpool]
+    have hfr := hinv0.pool_fresh nf (by rw [hpool]; simp)
+    have hact0 : c0.active = c.active := releasePrivateAt_active c sid va
+    have hled0 : c0.ledger = c.ledger := releasePrivateAt_ledger c sid va
+    have hram0 : c0.ram = c.ram := releasePrivateAt_ram c sid va
+    have hlc0 : c0.lifecycle = c.lifecycle := by
+      show (releasePrivateAt c sid va).lifecycle = c.lifecycle
+      unfold releasePrivateAt; cases c.pt sid va <;> rfl
+    have hzd0 : c0.zeroData = c.zeroData := by
+      show (releasePrivateAt c sid va).zeroData = c.zeroData
+      unfold releasePrivateAt; cases c.pt sid va <;> rfl
+    have hreg0 : c0.regs = c.regs := by
+      show (releasePrivateAt c sid va).regs = c.regs
+      unfold releasePrivateAt; cases c.pt sid va <;> rfl
+    have hfx0 : c0.fx = c.fx := by
+      show (releasePrivateAt c sid va).fx = c.fx
+      unfold releasePrivateAt; cases c.pt sid va <;> rfl
+    simp only [metalAlpha, hact0, hled0, hlc0, hzd0, hreg0, hfx0]
     congr 1
     · funext s a
       by_cases hsa : s = sid ∧ a = va
       · simp [hsa, abstractPte]
       · simp only [hsa, ↓reduceIte]
-        cases hp : c.pt s a with
+        have hother := releasePrivateAt_alpha_other c sid va hsa
+        simp only [metalAlpha] at hother
+        rw [← hother]
+        cases hp : c0.pt s a with
         | absent | intercepted | reserved _ _ | borrowed _ _ _ => rfl
         | ownedExclusive a' nx' f' =>
           have hne : f' ≠ nf := by intro heq; subst heq; exact hfr.2 s a (by rw [hp]; rfl)
-          simp [abstractPte, hne]
+          simp [abstractPte, hne, c0]
         | cowShared a' nx' f' =>
           have hne : f' ≠ nf := by intro heq; subst heq; exact hfr.2 s a (by rw [hp]; rfl)
-          simp [abstractPte, hne]
+          simp [abstractPte, hne, c0]
     · funext f
       by_cases hun : c.ledger f = .unallocated
       · simp [hun]
-      · have hne : f ≠ nf := by intro heq; subst heq; exact hun hfr.1
-        simp [hun, hne]
+      · have hne : f ≠ nf := by
+          intro heq; subst heq
+          have h1 := hfr.1; rw [hled0] at h1; exact hun h1
+        simp [hun, hne, hram0]
 
 -- ============================================================================
 -- 6. Concrete Internal COW Split (`MachineStutterRefinement`)
@@ -400,10 +574,11 @@ def metalCowSplitStutter {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
           · have := hinv.dead_spaces_empty sid va (Or.inl hd); rw [hp] at this; cases this
           · have := hinv.dead_spaces_empty sid va (Or.inr hd); rw [hp] at this; cases this
         have hva : validUserPage va := hinv.mapped_addrs_valid sid va (by rw [hp]; intro h; cases h)
-        have hne : 1 ≤ c.privPool.length := by rw [hpool]; simp
+        have hne : 1 ≤ (releasePrivateAt c sid va).privPool.length := by
+          simp [releasePrivateAt, hp, hpool]
         refine ⟨allocPrivateAt c sid va acc nx (c.ram oldFrame), rfl,
           allocPrivateAt_preserves_inv hinv hlive hva acc nx (c.ram oldFrame), ?_⟩
-        rw [allocPrivateAt_alpha hinv hne sid va acc nx (c.ram oldFrame)]
+        rw [allocPrivateAt_alpha hinv hne acc nx (c.ram oldFrame)]
         have hsp : (fun s a => if s = sid ∧ a = va then Mapping.privatePage acc nx (c.ram oldFrame) else (metalAlpha c).spaces s a) = (metalAlpha c).spaces := by
           funext s a
           by_cases hsa : s = sid ∧ a = va
@@ -413,6 +588,77 @@ def metalCowSplitStutter {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
         rw [hsp]
     | absent | intercepted | reserved _ _ | ownedExclusive _ _ _ | borrowed _ _ _ =>
       exact ⟨c, rfl, hinv, rfl⟩
+
+/-- **Fallible COW Split** (distinguishes genuine split from OOM):
+    - Returns `some c'` with `(sid, va)` promoted to `ownedExclusive` when `c.privPool`
+      is non-empty (or when `(sid, va)` is not `cowShared`, no-op).
+    - Returns `none` (explicit OOM) when `(sid, va)` is `cowShared` and `c.privPool = []`. -/
+def metalTryCowSplit {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (sid : SpaceId) (va : BitVec 64)
+    (c : MetalMachineState SpaceId Regs Fx Data) :
+    Option (MetalMachineState SpaceId Regs Fx Data) :=
+  match c.pt sid va, c.privPool with
+  | .cowShared acc nx oldFrame, _ :: _ =>
+    some (allocPrivateAt c sid va acc nx (c.ram oldFrame))
+  | .cowShared _ _ _, [] =>
+    none
+  | _, _ =>
+    some c
+
+/-- On an empty pool, `metalTryCowSplit` explicitly reports OOM (`none`) instead
+    of silently returning an unsplit state. -/
+theorem metalTryCowSplit_oom {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    {c : MetalMachineState SpaceId Regs Fx Data} {sid : SpaceId} {va : BitVec 64}
+    {acc : Access} {nx : Bool} {oldFrame : BitVec 64}
+    (hp : c.pt sid va = .cowShared acc nx oldFrame)
+    (hempty : c.privPool = []) :
+    metalTryCowSplit sid va c = none := by
+  simp [metalTryCowSplit, hp, hempty]
+
+/-- **COW Split Progress + Stuttering Refinement**:
+    Whenever `(sid, va)` is `cowShared` and at least 1 frame is available in `privPool`,
+    `metalTryCowSplit` succeeds (`some c'`) and establishes:
+      1. `MetalInv c'` holds,
+      2. `metalAlpha c' = metalAlpha c` (abstractly invisible stutter),
+      3. **Progress**: `(sid, va)` is now genuinely `.ownedExclusive acc nx nf` with
+         copied contents `c'.ram nf = c.ram oldFrame`,
+      4. **Exact pool accounting**: `c'.privPool.length + 1 = c.privPool.length`. -/
+theorem metalTryCowSplit_progress {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
+    {sid : SpaceId} {va : BitVec 64} {acc : Access} {nx : Bool} {oldFrame : BitVec 64}
+    (hp : c.pt sid va = .cowShared acc nx oldFrame)
+    (havail : 1 ≤ c.privPool.length) :
+    ∃ c' nf,
+      metalTryCowSplit sid va c = some c' ∧
+      MetalInv c' ∧
+      metalAlpha c' = metalAlpha c ∧
+      c'.pt sid va = .ownedExclusive acc nx nf ∧
+      c'.ram nf = c.ram oldFrame ∧
+      c'.privPool.length + 1 = c.privPool.length := by
+  cases hpool : c.privPool with
+  | nil => rw [hpool] at havail; simp at havail
+  | cons nf rest =>
+    have hlive : c.lifecycle sid ≠ .uncreated ∧ c.lifecycle sid ≠ .destroyed := by
+      constructor <;> intro hd
+      · have := hinv.dead_spaces_empty sid va (Or.inl hd); rw [hp] at this; cases this
+      · have := hinv.dead_spaces_empty sid va (Or.inr hd); rw [hp] at this; cases this
+    have hva : validUserPage va := hinv.mapped_addrs_valid sid va (by rw [hp]; intro h; cases h)
+    have hne : 1 ≤ (releasePrivateAt c sid va).privPool.length := by
+      simp [releasePrivateAt, hp, hpool]
+    refine ⟨allocPrivateAt c sid va acc nx (c.ram oldFrame), nf, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · simp [metalTryCowSplit, hp, hpool]
+    · exact allocPrivateAt_preserves_inv hinv hlive hva acc nx (c.ram oldFrame)
+    · rw [allocPrivateAt_alpha hinv hne acc nx (c.ram oldFrame)]
+      have hsp : (fun s a => if s = sid ∧ a = va then Mapping.privatePage acc nx (c.ram oldFrame) else (metalAlpha c).spaces s a) = (metalAlpha c).spaces := by
+        funext s a
+        by_cases hsa : s = sid ∧ a = va
+        · rcases hsa with ⟨rfl, rfl⟩
+          simp [metalAlpha, hp, abstractPte]
+        · simp [hsa]
+      rw [hsp]
+    · simp [allocPrivateAt, releasePrivateAt, hp, hpool]
+    · simp [allocPrivateAt, releasePrivateAt, hp, hpool]
+    · simp [allocPrivateAt, releasePrivateAt, hp, hpool]
 
 -- ============================================================================
 -- 7. Concrete COW-Based `user_fork` Refines COW-Free Abstract `userFork`
@@ -531,26 +777,38 @@ theorem metalUserFork_refines {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId
 -- 8. Complete Concrete Transitions for All 13 `ArchOp`s + Finite Pool Bound
 -- ============================================================================
 
-/-- Worst-case number of fresh private frames an `ArchOp` may consume from `privPool`. -/
-def allocNeeded {SpaceId Regs Fx Data : Type} : ArchOp SpaceId Regs Fx Data → Nat
-  | .replaceMappings _ entries _ => entries.length
-  | .fillMappings _ count _ _    => count
-  | .editMappings _ count _ _    => count
-  | .aliasMappings _ _ count _   => count
-  | .swapMappings _ _ count _    => 2 * count
-  | .execute maxTime eff         => if maxTime == 0 then 0 else eff.writes.length
-  | _                            => 0
+/-- Number of fresh private frames needed to install a single `Mapping`:
+    only `.privatePage` needs a frame; `.absent`, `.intercepted`, `.reserved`,
+    and `.shared` need **0** frames. -/
+def mappingNeedsFrame {Data : Type} : Mapping Data → Nat
+  | .privatePage _ _ _ => 1
+  | _                  => 0
 
-/-- Total worst-case private frames needed by an entire trace of operations. -/
-def traceAllocNeeded {SpaceId Regs Fx Data : Type} :
-    List (ArchOp SpaceId Regs Fx Data) → Nat
-  | []         => 0
-  | op :: rest => allocNeeded op + traceAllocNeeded rest
+/-- Exact number of private-page entries in a `replaceMappings` / `fillMappings` list. -/
+def entriesAllocNeeded {Data : Type} : List (Mapping Data) → Nat
+  | []        => 0
+  | e :: rest => mappingNeedsFrame e + entriesAllocNeeded rest
 
+/-- Exact number of pool frames needed for an `EditKind` over `count` pages:
+    `.discard` and `.reserveZero` never allocate private frames (0 needed). -/
+def editAllocNeeded (edit : EditKind) (count : Nat) : Nat :=
+  match edit with
+  | .discard           => 0
+  | .reserveZero _ _ _ => 0
+  | _                  => count
+
+/-- Set a non-exclusive PTE at `(c.active, va)`, first returning any previously
+    `ownedExclusive` private frame at `(c.active, va)` back to `c.privPool`. -/
 def setActivePte {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (c : MetalMachineState SpaceId Regs Fx Data) (va : BitVec 64) (p : MetalPte) :
     MetalMachineState SpaceId Regs Fx Data :=
-  { c with pt := fun sid a => if sid = c.active ∧ a = va then p else c.pt sid a }
+  let c0 := releasePrivateAt c c.active va
+  { c0 with pt := fun sid a => if sid = c0.active ∧ a = va then p else c0.pt sid a }
+
+theorem setActivePte_pool_ge {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (c : MetalMachineState SpaceId Regs Fx Data) (va : BitVec 64) (p : MetalPte) :
+    c.privPool.length ≤ (setActivePte c va p).privPool.length :=
+  releasePrivateAt_pool_ge c c.active va
 
 def installActiveMapping {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (c : MetalMachineState SpaceId Regs Fx Data) (va : BitVec 64) :
@@ -563,8 +821,40 @@ def installActiveMapping {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
 
 theorem installActiveMapping_pool_le {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (c : MetalMachineState SpaceId Regs Fx Data) (va : BitVec 64) (m : Mapping Data) :
-    c.privPool.length - 1 ≤ (installActiveMapping c va m).privPool.length := by
-  cases m <;> simp [installActiveMapping, setActivePte, allocPrivateAt_pool_len]
+    c.privPool.length - mappingNeedsFrame m ≤ (installActiveMapping c va m).privPool.length := by
+  cases m with
+  | privatePage acc nx data =>
+    simpa [installActiveMapping, mappingNeedsFrame] using allocPrivateAt_pool_ge c c.active va acc nx data
+  | absent | intercepted | reserved _ _ | shared _ _ _ =>
+    simpa [installActiveMapping, mappingNeedsFrame] using setActivePte_pool_ge c va _
+
+/-- **Pool Replenishment**: Unmapping (or overwriting with a non-private mapping)
+    an `ownedExclusive` page returns its frame to `privPool`, increasing pool length by 1. -/
+theorem installActiveMapping_unmap_replenishes {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (c : MetalMachineState SpaceId Regs Fx Data) {va : BitVec 64}
+    {acc : Access} {nx : Bool} {oldFrame : BitVec 64}
+    (hp : c.pt c.active va = .ownedExclusive acc nx oldFrame) :
+    (installActiveMapping c va .absent).privPool = oldFrame :: c.privPool ∧
+    (installActiveMapping c va .absent).privPool.length = c.privPool.length + 1 := by
+  simp [installActiveMapping, setActivePte, releasePrivateAt, hp]
+
+/-- **Exact Round-Trip Private Frame Conservation**:
+    Allocating a `.privatePage` at a vacant (or non-exclusive) `va` and then unmapping `va`
+    restores `privPool` to the **exact same list** (so repeated alloc/unmap cycles never
+    exhaust the pool). -/
+theorem alloc_then_unmap_conserves_pool {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (c : MetalMachineState SpaceId Regs Fx Data) {va : BitVec 64}
+    (hnotex : ∀ acc nx f, c.pt c.active va ≠ .ownedExclusive acc nx f)
+    (havail : 1 ≤ c.privPool.length) (acc : Access) (nx : Bool) (val : Data) :
+    (installActiveMapping (installActiveMapping c va (.privatePage acc nx val)) va .absent).privPool =
+      c.privPool := by
+  cases hpool : c.privPool with
+  | nil => rw [hpool] at havail; simp at havail
+  | cons nf rest =>
+    cases hp : c.pt c.active va with
+    | ownedExclusive a0 nx0 f0 => exact absurd hp (hnotex a0 nx0 f0)
+    | absent | intercepted | reserved _ _ | cowShared _ _ _ | borrowed _ _ _ =>
+      simp [installActiveMapping, allocPrivateAt, setActivePte, releasePrivateAt, hp, hpool]
 
 theorem installActiveMapping_preserves_inv {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
@@ -574,178 +864,190 @@ theorem installActiveMapping_preserves_inv {SpaceId Regs Fx Data : Type} [Decida
     MetalInv (installActiveMapping c va m) := by
   have hlive : c.lifecycle c.active ≠ .uncreated ∧ c.lifecycle c.active ≠ .destroyed := by
     rw [hinv.active_live]; exact ⟨by decide, by decide⟩
+  have hinv0 : MetalInv (releasePrivateAt c c.active va) := releasePrivateAt_preserves_inv hinv c.active va
+  have hact0 : (releasePrivateAt c c.active va).active = c.active := releasePrivateAt_active c c.active va
+  have hled0 : (releasePrivateAt c c.active va).ledger = c.ledger := releasePrivateAt_ledger c c.active va
   cases m with
   | privatePage acc nx data =>
     exact allocPrivateAt_preserves_inv hinv hlive (hva (by intro h; cases h)) acc nx data
   | absent =>
+    simp only [installActiveMapping, setActivePte]
+    set c0 := releasePrivateAt c c.active va
     refine {
-      active_live := hinv.active_live
-      active_unique := hinv.active_unique
+      active_live := hinv0.active_live
+      active_unique := hinv0.active_unique
       dead_spaces_empty := by
-        intro s a hd; simp only [installActiveMapping, setActivePte]
+        intro s a hd; dsimp only
         split
         · rfl
-        · exact hinv.dead_spaces_empty s a hd
+        · exact hinv0.dead_spaces_empty s a hd
       mapped_addrs_valid := by
-        intro s a hne; simp only [installActiveMapping, setActivePte] at hne
+        intro s a hne; dsimp only at hne
         split at hne
         · exact absurd rfl hne
-        · exact hinv.mapped_addrs_valid s a hne
+        · exact hinv0.mapped_addrs_valid s a hne
       exclusive_unique := by
-        intro s a acc' nx' f hm; simp only [installActiveMapping, setActivePte] at hm
+        intro s a acc' nx' f hm; dsimp only at hm
         split at hm
         · cases hm
-        · have hex := hinv.exclusive_unique s a acc' nx' f hm
+        · have hex := hinv0.exclusive_unique s a acc' nx' f hm
           refine ⟨hex.1, hex.2.1, ?_⟩
-          intro s' a' hu; simp only [installActiveMapping, setActivePte] at hu
+          intro s' a' hu; dsimp only at hu
           split at hu
           · exact False.elim hu
           · exact hex.2.2 s' a' hu
       cow_valid := by
-        intro s a acc' nx' f hm; simp only [installActiveMapping, setActivePte] at hm
+        intro s a acc' nx' f hm; dsimp only at hm
         split at hm
         · cases hm
-        · exact hinv.cow_valid s a acc' nx' f hm
+        · exact hinv0.cow_valid s a acc' nx' f hm
       borrowed_valid := by
-        intro s a acc' nx' f hm; simp only [installActiveMapping, setActivePte] at hm
+        intro s a acc' nx' f hm; dsimp only at hm
         split at hm
         · cases hm
-        · exact hinv.borrowed_valid s a acc' nx' f hm
-      pool_nodup := hinv.pool_nodup
+        · exact hinv0.borrowed_valid s a acc' nx' f hm
+      pool_nodup := hinv0.pool_nodup
       pool_fresh := by
-        intro f hf; have hfr := hinv.pool_fresh f hf
+        intro f hf; have hfr := hinv0.pool_fresh f hf
         refine ⟨hfr.1, ?_⟩
-        intro s a hu; simp only [installActiveMapping, setActivePte] at hu
+        intro s a hu; dsimp only at hu
         split at hu
         · exact False.elim hu
         · exact hfr.2 s a hu
     }
   | intercepted =>
+    simp only [installActiveMapping, setActivePte]
+    set c0 := releasePrivateAt c c.active va
     refine {
-      active_live := hinv.active_live
-      active_unique := hinv.active_unique
+      active_live := hinv0.active_live
+      active_unique := hinv0.active_unique
       dead_spaces_empty := by
-        intro s a hd; simp only [installActiveMapping, setActivePte] at hd ⊢
+        intro s a hd; dsimp only at hd ⊢
         split
-        · next h => rcases h with ⟨rfl, _⟩; rcases hd with h1 | h1 <;> (rw [hinv.active_live] at h1; cases h1)
-        · exact hinv.dead_spaces_empty s a hd
+        · next h => rcases h with ⟨rfl, _⟩; rcases hd with h1 | h1 <;> (rw [hinv0.active_live] at h1; cases h1)
+        · exact hinv0.dead_spaces_empty s a hd
       mapped_addrs_valid := by
-        intro s a hne; simp only [installActiveMapping, setActivePte] at hne
+        intro s a hne; dsimp only at hne
         split at hne
         · next h => rcases h with ⟨_, rfl⟩; exact hva (by intro h; cases h)
-        · exact hinv.mapped_addrs_valid s a hne
+        · exact hinv0.mapped_addrs_valid s a hne
       exclusive_unique := by
-        intro s a acc' nx' f hm; simp only [installActiveMapping, setActivePte] at hm
+        intro s a acc' nx' f hm; dsimp only at hm
         split at hm
         · cases hm
-        · have hex := hinv.exclusive_unique s a acc' nx' f hm
+        · have hex := hinv0.exclusive_unique s a acc' nx' f hm
           refine ⟨hex.1, hex.2.1, ?_⟩
-          intro s' a' hu; simp only [installActiveMapping, setActivePte] at hu
+          intro s' a' hu; dsimp only at hu
           split at hu
           · exact False.elim hu
           · exact hex.2.2 s' a' hu
       cow_valid := by
-        intro s a acc' nx' f hm; simp only [installActiveMapping, setActivePte] at hm
+        intro s a acc' nx' f hm; dsimp only at hm
         split at hm
         · cases hm
-        · exact hinv.cow_valid s a acc' nx' f hm
+        · exact hinv0.cow_valid s a acc' nx' f hm
       borrowed_valid := by
-        intro s a acc' nx' f hm; simp only [installActiveMapping, setActivePte] at hm
+        intro s a acc' nx' f hm; dsimp only at hm
         split at hm
         · cases hm
-        · exact hinv.borrowed_valid s a acc' nx' f hm
-      pool_nodup := hinv.pool_nodup
+        · exact hinv0.borrowed_valid s a acc' nx' f hm
+      pool_nodup := hinv0.pool_nodup
       pool_fresh := by
-        intro f hf; have hfr := hinv.pool_fresh f hf
+        intro f hf; have hfr := hinv0.pool_fresh f hf
         refine ⟨hfr.1, ?_⟩
-        intro s a hu; simp only [installActiveMapping, setActivePte] at hu
+        intro s a hu; dsimp only at hu
         split at hu
         · exact False.elim hu
         · exact hfr.2 s a hu
     }
   | reserved acc nx =>
+    simp only [installActiveMapping, setActivePte]
+    set c0 := releasePrivateAt c c.active va
     refine {
-      active_live := hinv.active_live
-      active_unique := hinv.active_unique
+      active_live := hinv0.active_live
+      active_unique := hinv0.active_unique
       dead_spaces_empty := by
-        intro s a hd; simp only [installActiveMapping, setActivePte] at hd ⊢
+        intro s a hd; dsimp only at hd ⊢
         split
-        · next h => rcases h with ⟨rfl, _⟩; rcases hd with h1 | h1 <;> (rw [hinv.active_live] at h1; cases h1)
-        · exact hinv.dead_spaces_empty s a hd
+        · next h => rcases h with ⟨rfl, _⟩; rcases hd with h1 | h1 <;> (rw [hinv0.active_live] at h1; cases h1)
+        · exact hinv0.dead_spaces_empty s a hd
       mapped_addrs_valid := by
-        intro s a hne; simp only [installActiveMapping, setActivePte] at hne
+        intro s a hne; dsimp only at hne
         split at hne
         · next h => rcases h with ⟨_, rfl⟩; exact hva (by intro h; cases h)
-        · exact hinv.mapped_addrs_valid s a hne
+        · exact hinv0.mapped_addrs_valid s a hne
       exclusive_unique := by
-        intro s a acc' nx' f hm; simp only [installActiveMapping, setActivePte] at hm
+        intro s a acc' nx' f hm; dsimp only at hm
         split at hm
         · cases hm
-        · have hex := hinv.exclusive_unique s a acc' nx' f hm
+        · have hex := hinv0.exclusive_unique s a acc' nx' f hm
           refine ⟨hex.1, hex.2.1, ?_⟩
-          intro s' a' hu; simp only [installActiveMapping, setActivePte] at hu
+          intro s' a' hu; dsimp only at hu
           split at hu
           · exact False.elim hu
           · exact hex.2.2 s' a' hu
       cow_valid := by
-        intro s a acc' nx' f hm; simp only [installActiveMapping, setActivePte] at hm
+        intro s a acc' nx' f hm; dsimp only at hm
         split at hm
         · cases hm
-        · exact hinv.cow_valid s a acc' nx' f hm
+        · exact hinv0.cow_valid s a acc' nx' f hm
       borrowed_valid := by
-        intro s a acc' nx' f hm; simp only [installActiveMapping, setActivePte] at hm
+        intro s a acc' nx' f hm; dsimp only at hm
         split at hm
         · cases hm
-        · exact hinv.borrowed_valid s a acc' nx' f hm
-      pool_nodup := hinv.pool_nodup
+        · exact hinv0.borrowed_valid s a acc' nx' f hm
+      pool_nodup := hinv0.pool_nodup
       pool_fresh := by
-        intro f hf; have hfr := hinv.pool_fresh f hf
+        intro f hf; have hfr := hinv0.pool_fresh f hf
         refine ⟨hfr.1, ?_⟩
-        intro s a hu; simp only [installActiveMapping, setActivePte] at hu
+        intro s a hu; dsimp only at hu
         split at hu
         · exact False.elim hu
         · exact hfr.2 s a hu
     }
   | shared acc nx frame =>
-    have hsr : c.ledger frame = .sharedResource := hauth
+    have hsr : (releasePrivateAt c c.active va).ledger frame = .sharedResource := by
+      rw [hled0]; exact hauth
+    simp only [installActiveMapping, setActivePte]
+    set c0 := releasePrivateAt c c.active va
     refine {
-      active_live := hinv.active_live
-      active_unique := hinv.active_unique
+      active_live := hinv0.active_live
+      active_unique := hinv0.active_unique
       dead_spaces_empty := by
-        intro s a hd; simp only [installActiveMapping, setActivePte] at hd ⊢
+        intro s a hd; dsimp only at hd ⊢
         split
-        · next h => rcases h with ⟨rfl, _⟩; rcases hd with h1 | h1 <;> (rw [hinv.active_live] at h1; cases h1)
-        · exact hinv.dead_spaces_empty s a hd
+        · next h => rcases h with ⟨rfl, _⟩; rcases hd with h1 | h1 <;> (rw [hinv0.active_live] at h1; cases h1)
+        · exact hinv0.dead_spaces_empty s a hd
       mapped_addrs_valid := by
-        intro s a hne; simp only [installActiveMapping, setActivePte] at hne
+        intro s a hne; dsimp only at hne
         split at hne
         · next h => rcases h with ⟨_, rfl⟩; exact hva (by intro h; cases h)
-        · exact hinv.mapped_addrs_valid s a hne
+        · exact hinv0.mapped_addrs_valid s a hne
       exclusive_unique := by
-        intro s a acc' nx' f hm; simp only [installActiveMapping, setActivePte] at hm
+        intro s a acc' nx' f hm; dsimp only at hm
         split at hm
         · cases hm
-        · have hex := hinv.exclusive_unique s a acc' nx' f hm
+        · have hex := hinv0.exclusive_unique s a acc' nx' f hm
           refine ⟨hex.1, hex.2.1, ?_⟩
-          intro s' a' hu; simp only [installActiveMapping, setActivePte] at hu
+          intro s' a' hu; dsimp only at hu
           split at hu
           · simp [pteUsesFrame] at hu; subst hu; rw [hex.1] at hsr; cases hsr
           · exact hex.2.2 s' a' hu
       cow_valid := by
-        intro s a acc' nx' f hm; simp only [installActiveMapping, setActivePte] at hm
+        intro s a acc' nx' f hm; dsimp only at hm
         split at hm
         · cases hm
-        · exact hinv.cow_valid s a acc' nx' f hm
+        · exact hinv0.cow_valid s a acc' nx' f hm
       borrowed_valid := by
-        intro s a acc' nx' f hm; simp only [installActiveMapping, setActivePte] at hm
+        intro s a acc' nx' f hm; dsimp only at hm
         split at hm
         · injection hm with _ _ hf; subst hf; exact hsr
-        · exact hinv.borrowed_valid s a acc' nx' f hm
-      pool_nodup := hinv.pool_nodup
+        · exact hinv0.borrowed_valid s a acc' nx' f hm
+      pool_nodup := hinv0.pool_nodup
       pool_fresh := by
-        intro f hf; have hfr := hinv.pool_fresh f hf
+        intro f hf; have hfr := hinv0.pool_fresh f hf
         refine ⟨hfr.1, ?_⟩
-        intro s a hu; simp only [installActiveMapping, setActivePte] at hu
+        intro s a hu; dsimp only at hu
         split at hu
         · simp [pteUsesFrame] at hu; subst hu; rw [hfr.1] at hsr; cases hsr
         · exact hfr.2 s a hu
@@ -753,23 +1055,63 @@ theorem installActiveMapping_preserves_inv {SpaceId Regs Fx Data : Type} [Decida
 
 theorem installActiveMapping_alpha {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
-    (hpool : 1 ≤ c.privPool.length) (va : BitVec 64) (m : Mapping Data) :
+    (va : BitVec 64) (m : Mapping Data)
+    (hpool : mappingNeedsFrame m ≤ c.privPool.length) :
     metalAlpha (installActiveMapping c va m) = setActivePage (metalAlpha c) va m := by
-  cases m with
+  have hact0 : (releasePrivateAt c c.active va).active = c.active := releasePrivateAt_active c c.active va
+  have hled0 : (releasePrivateAt c c.active va).ledger = c.ledger := releasePrivateAt_ledger c c.active va
+  have hram0 : (releasePrivateAt c c.active va).ram = c.ram := releasePrivateAt_ram c c.active va
+  have hlc0 : (releasePrivateAt c c.active va).lifecycle = c.lifecycle := by
+    unfold releasePrivateAt; cases c.pt c.active va <;> rfl
+  have hzd0 : (releasePrivateAt c c.active va).zeroData = c.zeroData := by
+    unfold releasePrivateAt; cases c.pt c.active va <;> rfl
+  have hreg0 : (releasePrivateAt c c.active va).regs = c.regs := by
+    unfold releasePrivateAt; cases c.pt c.active va <;> rfl
+  have hfx0 : (releasePrivateAt c c.active va).fx = c.fx := by
+    unfold releasePrivateAt; cases c.pt c.active va <;> rfl
+  cases hm : m with
   | privatePage acc nx data =>
-    exact allocPrivateAt_alpha hinv hpool c.active va acc nx data
+    have hge := releasePrivateAt_pool_ge c c.active va
+    rw [hm] at hpool
+    have h1 : 1 ≤ (releasePrivateAt c c.active va).privPool.length := by
+      simp only [mappingNeedsFrame] at hpool; omega
+    exact allocPrivateAt_alpha hinv h1 acc nx data
   | absent =>
-    simp only [installActiveMapping, setActivePte, metalAlpha, setActivePage]
-    congr 1; funext s a; by_cases h : s = c.active ∧ a = va <;> simp [h, abstractPte]
+    simp only [installActiveMapping, setActivePte, metalAlpha, setActivePage,
+      hact0, hled0, hram0, hlc0, hzd0, hreg0, hfx0]
+    congr 1; funext s a
+    by_cases h : s = c.active ∧ a = va
+    · simp [h, abstractPte]
+    · simp only [h, ↓reduceIte]
+      have ho := releasePrivateAt_alpha_other c c.active va h
+      simpa [metalAlpha, hram0] using ho
   | intercepted =>
-    simp only [installActiveMapping, setActivePte, metalAlpha, setActivePage]
-    congr 1; funext s a; by_cases h : s = c.active ∧ a = va <;> simp [h, abstractPte]
+    simp only [installActiveMapping, setActivePte, metalAlpha, setActivePage,
+      hact0, hled0, hram0, hlc0, hzd0, hreg0, hfx0]
+    congr 1; funext s a
+    by_cases h : s = c.active ∧ a = va
+    · simp [h, abstractPte]
+    · simp only [h, ↓reduceIte]
+      have ho := releasePrivateAt_alpha_other c c.active va h
+      simpa [metalAlpha, hram0] using ho
   | reserved acc nx =>
-    simp only [installActiveMapping, setActivePte, metalAlpha, setActivePage]
-    congr 1; funext s a; by_cases h : s = c.active ∧ a = va <;> simp [h, abstractPte]
+    simp only [installActiveMapping, setActivePte, metalAlpha, setActivePage,
+      hact0, hled0, hram0, hlc0, hzd0, hreg0, hfx0]
+    congr 1; funext s a
+    by_cases h : s = c.active ∧ a = va
+    · simp [h, abstractPte]
+    · simp only [h, ↓reduceIte]
+      have ho := releasePrivateAt_alpha_other c c.active va h
+      simpa [metalAlpha, hram0] using ho
   | shared acc nx frame =>
-    simp only [installActiveMapping, setActivePte, metalAlpha, setActivePage]
-    congr 1; funext s a; by_cases h : s = c.active ∧ a = va <;> simp [h, abstractPte]
+    simp only [installActiveMapping, setActivePte, metalAlpha, setActivePage,
+      hact0, hled0, hram0, hlc0, hzd0, hreg0, hfx0]
+    congr 1; funext s a
+    by_cases h : s = c.active ∧ a = va
+    · simp [h, abstractPte]
+    · simp only [h, ↓reduceIte]
+      have ho := releasePrivateAt_alpha_other c c.active va h
+      simpa [metalAlpha, hram0] using ho
 
 def metalApplyGuestOp {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (c : MetalMachineState SpaceId Regs Fx Data) :
@@ -788,25 +1130,168 @@ def metalApplyGuestOp {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
       { c with ram := fun f' => if f' = f then val else c.ram f' }
     | _ => c
 
+/-- Exact number of pool frames needed by a single `GuestOp` in state `c`:
+    1 iff writing to a `.reserved .writable` or `.cowShared .writable` page;
+    **0** for writes to already-`.ownedExclusive` or `.borrowed` pages, non-writable
+    pages, `.nop`, and `.trap`. -/
+def guestOpNeedsFrame {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (c : MetalMachineState SpaceId Regs Fx Data) : GuestOp Data → Nat
+  | .write va _ =>
+    match c.pt c.active va with
+    | .reserved .writable _    => 1
+    | .cowShared .writable _ _ => 1
+    | _                        => 0
+  | _ => 0
+
+/-- Exact state-dependent number of pool frames needed by a sequence of `GuestOp`s
+    starting from `c`. Writing 100 times to already-owned pages needs **0** frames. -/
+def guestOpsAllocNeeded {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (c : MetalMachineState SpaceId Regs Fx Data) : List (GuestOp Data) → Nat
+  | []         => 0
+  | op :: rest => guestOpNeedsFrame c op + guestOpsAllocNeeded (metalApplyGuestOp c op) rest
+
 theorem metalApplyGuestOp_pool_le {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (c : MetalMachineState SpaceId Regs Fx Data) (op : GuestOp Data) :
-    c.privPool.length - 1 ≤ (metalApplyGuestOp c op).privPool.length := by
+    c.privPool.length - guestOpNeedsFrame c op ≤ (metalApplyGuestOp c op).privPool.length := by
   cases op with
-  | nop | trap => simp [metalApplyGuestOp]
+  | nop | trap => simp [metalApplyGuestOp, guestOpNeedsFrame]
   | write va val =>
-    simp only [metalApplyGuestOp]
+    simp only [metalApplyGuestOp, guestOpNeedsFrame]
     cases c.pt c.active va with
     | absent | intercepted => simp
-    | reserved acc _ => cases acc <;> simp [allocPrivateAt_pool_len]
+    | reserved acc _ =>
+      cases acc with
+      | noAccess | readOnly => simp
+      | writable => exact allocPrivateAt_pool_ge c c.active va .writable _ val
     | ownedExclusive acc _ _ => cases acc <;> simp
-    | cowShared acc _ _ => cases acc <;> simp [allocPrivateAt_pool_len]
+    | cowShared acc _ _ =>
+      cases acc with
+      | noAccess | readOnly => simp
+      | writable => exact allocPrivateAt_pool_ge c c.active va .writable _ val
     | borrowed acc _ _ => cases acc <;> simp
+
+theorem allocPrivateAt_preserves_kernel_ram {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
+    (sid : SpaceId) (va : BitVec 64) (acc : Access) (nx : Bool) (val : Data)
+    {f : BitVec 64} (hf : c.ledger f = .kernelOwned) :
+    (allocPrivateAt c sid va acc nx val).ram f = c.ram f := by
+  have hinv0 := releasePrivateAt_preserves_inv hinv sid va
+  have hled0 := releasePrivateAt_ledger c sid va
+  have hram0 := releasePrivateAt_ram c sid va
+  unfold allocPrivateAt; dsimp only
+  set c0 := releasePrivateAt c sid va
+  cases hpool : c0.privPool with
+  | nil => exact hram0 ▸ rfl
+  | cons nf rest =>
+    have hfr := hinv0.pool_fresh nf (by rw [hpool]; simp)
+    have hne : f ≠ nf := by
+      intro heq; subst heq
+      have h1 := hfr.1; rw [hled0, hf] at h1; cases h1
+    simp [hne, hram0]
+
+theorem installActiveMapping_preserves_kernel_ram {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
+    (va : BitVec 64) (m : Mapping Data)
+    {f : BitVec 64} (hf : c.ledger f = .kernelOwned) :
+    (installActiveMapping c va m).ram f = c.ram f := by
+  cases m with
+  | privatePage acc nx data =>
+    exact allocPrivateAt_preserves_kernel_ram hinv c.active va acc nx data hf
+  | absent | intercepted | reserved _ _ | shared _ _ _ =>
+    simp only [installActiveMapping, setActivePte]
+    exact congrFun (releasePrivateAt_ram c c.active va) f
+
+theorem installActiveMapping_ledger {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (c : MetalMachineState SpaceId Regs Fx Data) (va : BitVec 64) (m : Mapping Data) :
+    (installActiveMapping c va m).ledger = c.ledger := by
+  cases m with
+  | privatePage acc nx data => exact allocPrivateAt_ledger c c.active va acc nx data
+  | absent | intercepted | reserved _ _ | shared _ _ _ =>
+    exact releasePrivateAt_ledger c c.active va
 
 def metalApplyGuestOps {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId] :
     MetalMachineState SpaceId Regs Fx Data → List (GuestOp Data) →
     MetalMachineState SpaceId Regs Fx Data
   | c, [] => c
   | c, op :: rest => metalApplyGuestOps (metalApplyGuestOp c op) rest
+
+/-- **Unconditional safety of `metalApplyGuestOp`**: holds regardless of `c.privPool`. -/
+theorem metalApplyGuestOp_safe_unconditional {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c) (op : GuestOp Data) :
+    MetalInv (metalApplyGuestOp c op) ∧
+    (metalApplyGuestOp c op).ledger = c.ledger ∧
+    (∀ f, c.ledger f = .kernelOwned → (metalApplyGuestOp c op).ram f = c.ram f) := by
+  have hlive : c.lifecycle c.active ≠ .uncreated ∧ c.lifecycle c.active ≠ .destroyed := by
+    rw [hinv.active_live]; exact ⟨by decide, by decide⟩
+  cases op with
+  | nop | trap => exact ⟨hinv, rfl, fun _ _ => rfl⟩
+  | write va val =>
+    cases hp : c.pt c.active va with
+    | absent | intercepted => exact ⟨by simp [metalApplyGuestOp, hp, hinv], by simp [metalApplyGuestOp, hp], fun _ _ => by simp [metalApplyGuestOp, hp]⟩
+    | reserved acc nx =>
+      cases acc with
+      | noAccess | readOnly =>
+        exact ⟨by simp [metalApplyGuestOp, hp, hinv], by simp [metalApplyGuestOp, hp], fun _ _ => by simp [metalApplyGuestOp, hp]⟩
+      | writable =>
+        have hva := hinv.mapped_addrs_valid c.active va (by rw [hp]; intro h; cases h)
+        refine ⟨by simpa [metalApplyGuestOp, hp] using allocPrivateAt_preserves_inv hinv hlive hva .writable nx val,
+                by simpa [metalApplyGuestOp, hp] using allocPrivateAt_ledger c c.active va .writable nx val,
+                fun f hf => by simpa [metalApplyGuestOp, hp] using allocPrivateAt_preserves_kernel_ram hinv c.active va .writable nx val hf⟩
+    | cowShared acc nx oldFrame =>
+      cases acc with
+      | noAccess | readOnly =>
+        exact ⟨by simp [metalApplyGuestOp, hp, hinv], by simp [metalApplyGuestOp, hp], fun _ _ => by simp [metalApplyGuestOp, hp]⟩
+      | writable =>
+        have hva := hinv.mapped_addrs_valid c.active va (by rw [hp]; intro h; cases h)
+        refine ⟨by simpa [metalApplyGuestOp, hp] using allocPrivateAt_preserves_inv hinv hlive hva .writable nx val,
+                by simpa [metalApplyGuestOp, hp] using allocPrivateAt_ledger c c.active va .writable nx val,
+                fun f hf => by simpa [metalApplyGuestOp, hp] using allocPrivateAt_preserves_kernel_ram hinv c.active va .writable nx val hf⟩
+    | ownedExclusive acc nx f0 =>
+      cases acc with
+      | noAccess | readOnly =>
+        exact ⟨by simp [metalApplyGuestOp, hp, hinv], by simp [metalApplyGuestOp, hp], fun _ _ => by simp [metalApplyGuestOp, hp]⟩
+      | writable =>
+        have hex := hinv.exclusive_unique c.active va .writable nx f0 hp
+        simp only [metalApplyGuestOp, hp]
+        refine ⟨{
+          active_live := hinv.active_live, active_unique := hinv.active_unique,
+          dead_spaces_empty := hinv.dead_spaces_empty, mapped_addrs_valid := hinv.mapped_addrs_valid,
+          exclusive_unique := hinv.exclusive_unique, cow_valid := hinv.cow_valid,
+          borrowed_valid := hinv.borrowed_valid, pool_nodup := hinv.pool_nodup,
+          pool_fresh := hinv.pool_fresh
+        }, trivial, fun f hf => by
+          have hne : f ≠ f0 := by intro heq; subst heq; rw [hex.1] at hf; cases hf
+          simp [hne]⟩
+    | borrowed acc nx f0 =>
+      cases acc with
+      | noAccess | readOnly =>
+        exact ⟨by simp [metalApplyGuestOp, hp, hinv], by simp [metalApplyGuestOp, hp], fun _ _ => by simp [metalApplyGuestOp, hp]⟩
+      | writable =>
+        have hsr := hinv.borrowed_valid c.active va .writable nx f0 hp
+        simp only [metalApplyGuestOp, hp]
+        refine ⟨{
+          active_live := hinv.active_live, active_unique := hinv.active_unique,
+          dead_spaces_empty := hinv.dead_spaces_empty, mapped_addrs_valid := hinv.mapped_addrs_valid,
+          exclusive_unique := hinv.exclusive_unique, cow_valid := hinv.cow_valid,
+          borrowed_valid := hinv.borrowed_valid, pool_nodup := hinv.pool_nodup,
+          pool_fresh := hinv.pool_fresh
+        }, trivial, fun f hf => by
+          have hne : f ≠ f0 := by intro heq; subst heq; rw [hsr] at hf; cases hf
+          simp [hne]⟩
+
+/-- **Unconditional safety of `metalApplyGuestOps`**: holds regardless of `c.privPool`. -/
+theorem metalApplyGuestOps_safe_unconditional {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (c : MetalMachineState SpaceId Regs Fx Data) (ops : List (GuestOp Data))
+    (hinv : MetalInv c) :
+    MetalInv (metalApplyGuestOps c ops) ∧
+    (metalApplyGuestOps c ops).ledger = c.ledger ∧
+    (∀ f, c.ledger f = .kernelOwned → (metalApplyGuestOps c ops).ram f = c.ram f) := by
+  induction ops generalizing c with
+  | nil => exact ⟨hinv, rfl, fun _ _ => rfl⟩
+  | cons op rest ih =>
+    rcases metalApplyGuestOp_safe_unconditional hinv op with ⟨hinv1, hled1, hram1⟩
+    rcases ih (metalApplyGuestOp c op) hinv1 with ⟨hinv', hled', hram'⟩
+    exact ⟨hinv', hled'.trans hled1, fun f hf => (hram' f (hled1.symm ▸ hf)).trans (hram1 f hf)⟩
 
 theorem metalApplyGuestOp_refines {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
@@ -834,26 +1319,28 @@ theorem metalApplyGuestOp_refines {SpaceId Regs Fx Data : Type} [DecidableEq Spa
         exact ⟨by simp [metalApplyGuestOp, hp, hinv], by simp [metalApplyGuestOp, applyGuestOp, metalAlpha, hp, abstractPte]⟩
       | writable =>
         have hva := hinv.mapped_addrs_valid c.active va (by rw [hp]; intro h; cases h)
-        have hne := hpool va val rfl (Or.inl ⟨nx, hp⟩)
+        have hne : 1 ≤ (releasePrivateAt c c.active va).privPool.length := by
+          simpa [releasePrivateAt, hp] using hpool va val rfl (Or.inl ⟨nx, hp⟩)
         refine ⟨by simpa [metalApplyGuestOp, hp] using allocPrivateAt_preserves_inv hinv hlive hva .writable nx val, ?_⟩
         simp only [metalApplyGuestOp, applyGuestOp, hp]
         have hsp : (metalAlpha c).spaces (metalAlpha c).active va = .reserved .writable nx := by
           simp [metalAlpha, hp, abstractPte]
         rw [hsp]
-        exact allocPrivateAt_alpha hinv hne c.active va .writable nx val
+        exact allocPrivateAt_alpha hinv hne .writable nx val
     | cowShared acc nx oldFrame =>
       cases acc with
       | noAccess | readOnly =>
         exact ⟨by simp [metalApplyGuestOp, hp, hinv], by simp [metalApplyGuestOp, applyGuestOp, metalAlpha, hp, abstractPte]⟩
       | writable =>
         have hva := hinv.mapped_addrs_valid c.active va (by rw [hp]; intro h; cases h)
-        have hne := hpool va val rfl (Or.inr ⟨nx, oldFrame, hp⟩)
+        have hne : 1 ≤ (releasePrivateAt c c.active va).privPool.length := by
+          simpa [releasePrivateAt, hp] using hpool va val rfl (Or.inr ⟨nx, oldFrame, hp⟩)
         refine ⟨by simpa [metalApplyGuestOp, hp] using allocPrivateAt_preserves_inv hinv hlive hva .writable nx val, ?_⟩
         simp only [metalApplyGuestOp, applyGuestOp, hp]
         have hsp : (metalAlpha c).spaces (metalAlpha c).active va = .privatePage .writable nx (c.ram oldFrame) := by
           simp [metalAlpha, hp, abstractPte]
         rw [hsp]
-        exact allocPrivateAt_alpha hinv hne c.active va .writable nx val
+        exact allocPrivateAt_alpha hinv hne .writable nx val
     | ownedExclusive acc nx f =>
       cases acc with
       | noAccess | readOnly =>
@@ -936,17 +1423,25 @@ theorem metalApplyGuestOp_refines {SpaceId Regs Fx Data : Type} [DecidableEq Spa
 
 theorem metalApplyGuestOps_refines {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (c : MetalMachineState SpaceId Regs Fx Data) (ops : List (GuestOp Data))
-    (hinv : MetalInv c) (hpool : ops.length ≤ c.privPool.length) :
+    (hinv : MetalInv c) (hpool : guestOpsAllocNeeded c ops ≤ c.privPool.length) :
     MetalInv (metalApplyGuestOps c ops) ∧
     metalAlpha (metalApplyGuestOps c ops) = applyGuestOps (metalAlpha c) ops := by
   induction ops generalizing c with
   | nil => exact ⟨hinv, rfl⟩
   | cons op rest ih =>
-    have h1pool : 1 ≤ c.privPool.length := by simp at hpool; omega
-    rcases metalApplyGuestOp_refines hinv op (fun _ _ _ _ => h1pool) with ⟨hinv1, hα1⟩
+    simp only [guestOpsAllocNeeded] at hpool
+    have h1pool : ∀ va val, op = .write va val →
+        ((∃ nx, c.pt c.active va = .reserved .writable nx) ∨
+         (∃ nx f, c.pt c.active va = .cowShared .writable nx f)) →
+        1 ≤ c.privPool.length := by
+      intro va val hop hcases
+      subst hop
+      rcases hcases with ⟨nx, hp⟩ | ⟨nx, f, hp⟩ <;>
+        (simp only [guestOpNeedsFrame, hp] at hpool; omega)
+    rcases metalApplyGuestOp_refines hinv op h1pool with ⟨hinv1, hα1⟩
     have hle1 := metalApplyGuestOp_pool_le c op
-    have hrestPool : rest.length ≤ (metalApplyGuestOp c op).privPool.length := by
-      simp at hpool; omega
+    have hrestPool : guestOpsAllocNeeded (metalApplyGuestOp c op) rest ≤ (metalApplyGuestOp c op).privPool.length := by
+      omega
     rcases ih (metalApplyGuestOp c op) hinv1 hrestPool with ⟨hinv', hα'⟩
     refine ⟨hinv', ?_⟩
     simp only [metalApplyGuestOps, applyGuestOps]
@@ -971,10 +1466,60 @@ def metalReplacePrefix {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
       else
         metalReplacePrefix (installActiveMapping c va e) start rest (limit.map (· - 1)) (idx + 1)
 
+theorem metalReplacePrefix_safe_unconditional {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (c : MetalMachineState SpaceId Regs Fx Data) (start : BitVec 64)
+    (entries : List (Mapping Data)) (limit : Option Nat) (idx : Nat)
+    (hinv : MetalInv c) :
+    let (c', _) := metalReplacePrefix c start entries limit idx
+    MetalInv c' ∧ c'.ledger = c.ledger ∧
+    (∀ f, c.ledger f = .kernelOwned → c'.ram f = c.ram f) := by
+  induction entries generalizing c limit idx with
+  | nil => exact ⟨hinv, rfl, fun _ _ => rfl⟩
+  | cons e rest ih =>
+    simp only [metalReplacePrefix]
+    cases limit with
+    | some k =>
+      cases k with
+      | zero => exact ⟨hinv, rfl, fun _ _ => rfl⟩
+      | succ k' =>
+        by_cases hva : isValidUserPage (pageAddr start idx) = true
+        · simp only [hva, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+          by_cases hauth : isAuthorized (metalAlpha c) e = true
+          · simp only [hauth, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+            have hvalidva : validUserPage (pageAddr start idx) := (isValidUserPage_iff _).mp hva
+            have hauthP : authorizedMapping (metalAlpha c) e := by
+              cases e with
+              | shared _ _ f => simp [isAuthorized, authorizedMapping] at hauth ⊢; exact hauth
+              | _ => trivial
+            have hinv1 := installActiveMapping_preserves_inv hinv (fun _ => hvalidva) hauthP
+            have hled1 := installActiveMapping_ledger c (pageAddr start idx) e
+            have hrec := ih (installActiveMapping c (pageAddr start idx) e) (Option.map (· - 1) (some (k' + 1))) (idx + 1) hinv1
+            refine ⟨hrec.1, hrec.2.1.trans hled1, fun f hf => ?_⟩
+            exact (hrec.2.2 f (hled1.symm ▸ hf)).trans (installActiveMapping_preserves_kernel_ram hinv (pageAddr start idx) e hf)
+          · simp [hauth, hinv]
+        · simp [hva, hinv]
+    | none =>
+      by_cases hva : isValidUserPage (pageAddr start idx) = true
+      · simp only [hva, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+        by_cases hauth : isAuthorized (metalAlpha c) e = true
+        · simp only [hauth, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+          have hvalidva : validUserPage (pageAddr start idx) := (isValidUserPage_iff _).mp hva
+          have hauthP : authorizedMapping (metalAlpha c) e := by
+            cases e with
+            | shared _ _ f => simp [isAuthorized, authorizedMapping] at hauth ⊢; exact hauth
+            | _ => trivial
+          have hinv1 := installActiveMapping_preserves_inv hinv (fun _ => hvalidva) hauthP
+          have hled1 := installActiveMapping_ledger c (pageAddr start idx) e
+          have hrec := ih (installActiveMapping c (pageAddr start idx) e) none (idx + 1) hinv1
+          refine ⟨hrec.1, hrec.2.1.trans hled1, fun f hf => ?_⟩
+          exact (hrec.2.2 f (hled1.symm ▸ hf)).trans (installActiveMapping_preserves_kernel_ram hinv (pageAddr start idx) e hf)
+        · simp [hauth, hinv]
+      · simp [hva, hinv]
+
 theorem metalReplacePrefix_refines {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (c : MetalMachineState SpaceId Regs Fx Data) (start : BitVec 64)
     (entries : List (Mapping Data)) (limit : Option Nat) (idx : Nat)
-    (hinv : MetalInv c) (hpool : entries.length ≤ c.privPool.length) :
+    (hinv : MetalInv c) (hpool : entriesAllocNeeded entries ≤ c.privPool.length) :
     let (c', out) := metalReplacePrefix c start entries limit idx
     let (s', sout) := replacePrefix (metalAlpha c) start entries limit idx
     MetalInv c' ∧ metalAlpha c' = s' ∧ out = sout := by
@@ -982,7 +1527,8 @@ theorem metalReplacePrefix_refines {SpaceId Regs Fx Data : Type} [DecidableEq Sp
   | nil => exact ⟨hinv, rfl, rfl⟩
   | cons e rest ih =>
     simp only [metalReplacePrefix, replacePrefix]
-    have h1 : 1 ≤ c.privPool.length := by simp at hpool; omega
+    simp only [entriesAllocNeeded] at hpool
+    have h1 : mappingNeedsFrame e ≤ c.privPool.length := by omega
     cases limit with
     | some k =>
       cases k with
@@ -998,9 +1544,9 @@ theorem metalReplacePrefix_refines {SpaceId Regs Fx Data : Type} [DecidableEq Sp
               | shared _ _ f => simp [isAuthorized, authorizedMapping] at hauth ⊢; exact hauth
               | _ => trivial
             have hinv1 := installActiveMapping_preserves_inv hinv (fun _ => hvalidva) hauthP
-            have hα1 := installActiveMapping_alpha hinv h1 (pageAddr start idx) e
+            have hα1 := installActiveMapping_alpha hinv (pageAddr start idx) e h1
             have hle1 := installActiveMapping_pool_le c (pageAddr start idx) e
-            have hrec := ih (installActiveMapping c (pageAddr start idx) e) (Option.map (· - 1) (some (k' + 1))) (idx + 1) hinv1 (by simp at hpool; omega)
+            have hrec := ih (installActiveMapping c (pageAddr start idx) e) (Option.map (· - 1) (some (k' + 1))) (idx + 1) hinv1 (by omega)
             rw [hα1] at hrec
             exact hrec
           · simp [hauth, hinv]
@@ -1016,9 +1562,9 @@ theorem metalReplacePrefix_refines {SpaceId Regs Fx Data : Type} [DecidableEq Sp
             | shared _ _ f => simp [isAuthorized, authorizedMapping] at hauth ⊢; exact hauth
             | _ => trivial
           have hinv1 := installActiveMapping_preserves_inv hinv (fun _ => hvalidva) hauthP
-          have hα1 := installActiveMapping_alpha hinv h1 (pageAddr start idx) e
+          have hα1 := installActiveMapping_alpha hinv (pageAddr start idx) e h1
           have hle1 := installActiveMapping_pool_le c (pageAddr start idx) e
-          have hrec := ih (installActiveMapping c (pageAddr start idx) e) none (idx + 1) hinv1 (by simp at hpool; omega)
+          have hrec := ih (installActiveMapping c (pageAddr start idx) e) none (idx + 1) hinv1 (by omega)
           rw [hα1] at hrec
           exact hrec
         · simp [hauth, hinv]
@@ -1039,19 +1585,24 @@ def metalEditPrefix {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
       let next := editOnePage c.zeroData (metalAlpha c).sharedRam edit cur
       metalEditPrefix (installActiveMapping c va next) start edit r (limit.map (· - 1)) (idx + 1)
 
-theorem metalEditPrefix_refines {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+theorem editOnePage_needsFrame_le {Data : Type} (zd : Data) (sram : BitVec 64 → Data)
+    (edit : EditKind) (cur : Mapping Data) :
+    mappingNeedsFrame (editOnePage zd sram edit cur) ≤ editAllocNeeded edit 1 := by
+  cases edit <;> simp [editOnePage, editAllocNeeded, mappingNeedsFrame]
+  all_goals (cases cur <;> simp)
+
+theorem metalEditPrefix_safe_unconditional {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (c : MetalMachineState SpaceId Regs Fx Data) (start : BitVec 64) (edit : EditKind)
     (rem : Nat) (limit : Option Nat) (idx : Nat)
-    (hinv : MetalInv c) (hpool : rem ≤ c.privPool.length)
+    (hinv : MetalInv c)
     (hrange : ∀ k, k < rem → validUserPage (pageAddr start (idx + k))) :
-    let (c', out) := metalEditPrefix c start edit rem limit idx
-    let (s', sout) := editPrefix (metalAlpha c) start edit rem limit idx
-    MetalInv c' ∧ metalAlpha c' = s' ∧ out = sout := by
+    let (c', _) := metalEditPrefix c start edit rem limit idx
+    MetalInv c' ∧ c'.ledger = c.ledger ∧
+    (∀ f, c.ledger f = .kernelOwned → c'.ram f = c.ram f) := by
   induction rem generalizing c limit idx with
-  | zero => exact ⟨hinv, rfl, rfl⟩
+  | zero => exact ⟨hinv, rfl, fun _ _ => rfl⟩
   | succ r ih =>
-    simp only [metalEditPrefix, editPrefix]
-    have h1 : 1 ≤ c.privPool.length := by omega
+    simp only [metalEditPrefix]
     have hva : validUserPage (pageAddr start idx) := by simpa using hrange 0 (Nat.zero_lt_succ r)
     have hnextRange : ∀ k, k < r → validUserPage (pageAddr start (idx + 1 + k)) := by
       intro k hk
@@ -1063,19 +1614,66 @@ theorem metalEditPrefix_refines {SpaceId Regs Fx Data : Type} [DecidableEq Space
     cases limit with
     | some k =>
       cases k with
-      | zero => exact ⟨hinv, rfl, rfl⟩
+      | zero => exact ⟨hinv, rfl, fun _ _ => rfl⟩
       | succ k' =>
         let next := editOnePage c.zeroData (metalAlpha c).sharedRam edit ((metalAlpha c).spaces c.active (pageAddr start idx))
         have hinv1 := installActiveMapping_preserves_inv hinv (fun _ => hva) hauth
-        have hα1 := installActiveMapping_alpha hinv h1 (pageAddr start idx) next
+        have hled1 := installActiveMapping_ledger c (pageAddr start idx) next
+        have hrec := ih (installActiveMapping c (pageAddr start idx) next) (Option.map (· - 1) (some (k' + 1))) (idx + 1) hinv1 hnextRange
+        refine ⟨hrec.1, hrec.2.1.trans hled1, fun f hf => ?_⟩
+        exact (hrec.2.2 f (hled1.symm ▸ hf)).trans (installActiveMapping_preserves_kernel_ram hinv (pageAddr start idx) next hf)
+    | none =>
+      let next := editOnePage c.zeroData (metalAlpha c).sharedRam edit ((metalAlpha c).spaces c.active (pageAddr start idx))
+      have hinv1 := installActiveMapping_preserves_inv hinv (fun _ => hva) hauth
+      have hled1 := installActiveMapping_ledger c (pageAddr start idx) next
+      have hrec := ih (installActiveMapping c (pageAddr start idx) next) none (idx + 1) hinv1 hnextRange
+      refine ⟨hrec.1, hrec.2.1.trans hled1, fun f hf => ?_⟩
+      exact (hrec.2.2 f (hled1.symm ▸ hf)).trans (installActiveMapping_preserves_kernel_ram hinv (pageAddr start idx) next hf)
+
+theorem metalEditPrefix_refines {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (c : MetalMachineState SpaceId Regs Fx Data) (start : BitVec 64) (edit : EditKind)
+    (rem : Nat) (limit : Option Nat) (idx : Nat)
+    (hinv : MetalInv c) (hpool : editAllocNeeded edit rem ≤ c.privPool.length)
+    (hrange : ∀ k, k < rem → validUserPage (pageAddr start (idx + k))) :
+    let (c', out) := metalEditPrefix c start edit rem limit idx
+    let (s', sout) := editPrefix (metalAlpha c) start edit rem limit idx
+    MetalInv c' ∧ metalAlpha c' = s' ∧ out = sout := by
+  induction rem generalizing c limit idx with
+  | zero => exact ⟨hinv, rfl, rfl⟩
+  | succ r ih =>
+    simp only [metalEditPrefix, editPrefix]
+    have hva : validUserPage (pageAddr start idx) := by simpa using hrange 0 (Nat.zero_lt_succ r)
+    have hnextRange : ∀ k, k < r → validUserPage (pageAddr start (idx + 1 + k)) := by
+      intro k hk
+      have h := hrange (k + 1) (by omega)
+      have heq : idx + (k + 1) = idx + 1 + k := by omega
+      rwa [heq] at h
+    have hv := metalInv_implies_valid hinv
+    have hauth := editOnePage_authorized hv (pageAddr start idx) edit
+    have hsplit : editAllocNeeded edit (r + 1) = editAllocNeeded edit 1 + editAllocNeeded edit r := by
+      cases edit <;> simp [editAllocNeeded] <;> omega
+    cases limit with
+    | some k =>
+      cases k with
+      | zero => exact ⟨hinv, rfl, rfl⟩
+      | succ k' =>
+        set next := editOnePage c.zeroData (metalAlpha c).sharedRam edit ((metalAlpha c).spaces c.active (pageAddr start idx))
+        have hnf : mappingNeedsFrame next ≤ editAllocNeeded edit 1 :=
+          editOnePage_needsFrame_le c.zeroData (metalAlpha c).sharedRam edit ((metalAlpha c).spaces c.active (pageAddr start idx))
+        have h1 : mappingNeedsFrame next ≤ c.privPool.length := by omega
+        have hinv1 := installActiveMapping_preserves_inv hinv (fun _ => hva) hauth
+        have hα1 := installActiveMapping_alpha hinv (pageAddr start idx) next h1
         have hle1 := installActiveMapping_pool_le c (pageAddr start idx) next
         have hrec := ih (installActiveMapping c (pageAddr start idx) next) (Option.map (· - 1) (some (k' + 1))) (idx + 1) hinv1 (by omega) hnextRange
         rw [hα1] at hrec
         exact hrec
     | none =>
-      let next := editOnePage c.zeroData (metalAlpha c).sharedRam edit ((metalAlpha c).spaces c.active (pageAddr start idx))
+      set next := editOnePage c.zeroData (metalAlpha c).sharedRam edit ((metalAlpha c).spaces c.active (pageAddr start idx))
+      have hnf : mappingNeedsFrame next ≤ editAllocNeeded edit 1 :=
+        editOnePage_needsFrame_le c.zeroData (metalAlpha c).sharedRam edit ((metalAlpha c).spaces c.active (pageAddr start idx))
+      have h1 : mappingNeedsFrame next ≤ c.privPool.length := by omega
       have hinv1 := installActiveMapping_preserves_inv hinv (fun _ => hva) hauth
-      have hα1 := installActiveMapping_alpha hinv h1 (pageAddr start idx) next
+      have hα1 := installActiveMapping_alpha hinv (pageAddr start idx) next h1
       have hle1 := installActiveMapping_pool_le c (pageAddr start idx) next
       have hrec := ih (installActiveMapping c (pageAddr start idx) next) none (idx + 1) hinv1 (by omega) hnextRange
       rw [hα1] at hrec
@@ -1088,10 +1686,39 @@ def metalWriteEntries {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
   | []        => c
   | e :: rest => metalWriteEntries (installActiveMapping c (pageAddr dst idx) e) dst rest (idx + 1)
 
+theorem metalWriteEntries_safe_unconditional {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (c : MetalMachineState SpaceId Regs Fx Data) (dst : BitVec 64)
+    (entries : List (Mapping Data)) (idx : Nat)
+    (hinv : MetalInv c)
+    (hrange : ∀ k, k < entries.length → validUserPage (pageAddr dst (idx + k)))
+    (hauth : ∀ e ∈ entries, authorizedMapping (metalAlpha c) e) :
+    MetalInv (metalWriteEntries c dst entries idx) ∧
+    (metalWriteEntries c dst entries idx).ledger = c.ledger ∧
+    (∀ f, c.ledger f = .kernelOwned → (metalWriteEntries c dst entries idx).ram f = c.ram f) := by
+  induction entries generalizing c idx with
+  | nil => exact ⟨hinv, rfl, fun _ _ => rfl⟩
+  | cons e rest ih =>
+    simp only [metalWriteEntries]
+    have hva : validUserPage (pageAddr dst idx) := by simpa using hrange 0 (by simp)
+    have hinv1 := installActiveMapping_preserves_inv hinv (fun _ => hva) (hauth e (by simp))
+    have hled1 := installActiveMapping_ledger c (pageAddr dst idx) e
+    have hrec := ih (installActiveMapping c (pageAddr dst idx) e) (idx + 1) hinv1
+      (fun k hk => by
+        have h := hrange (k + 1) (by simp; omega)
+        have heq : idx + (k + 1) = idx + 1 + k := by omega
+        rwa [heq] at h)
+      (fun e' he' => by
+        have h := hauth e' (by simp [he'])
+        cases e' with
+        | shared acc nx f => simpa [authorizedMapping, metalAlpha, hled1] using h
+        | _ => trivial)
+    refine ⟨hrec.1, hrec.2.1.trans hled1, fun f hf => ?_⟩
+    exact (hrec.2.2 f (hled1.symm ▸ hf)).trans (installActiveMapping_preserves_kernel_ram hinv (pageAddr dst idx) e hf)
+
 theorem metalWriteEntries_refines {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (c : MetalMachineState SpaceId Regs Fx Data) (dst : BitVec 64)
     (entries : List (Mapping Data)) (idx : Nat)
-    (hinv : MetalInv c) (hpool : entries.length ≤ c.privPool.length)
+    (hinv : MetalInv c) (hpool : entriesAllocNeeded entries ≤ c.privPool.length)
     (hrange : ∀ k, k < entries.length → validUserPage (pageAddr dst (idx + k)))
     (hauth : ∀ e ∈ entries, authorizedMapping (metalAlpha c) e) :
     MetalInv (metalWriteEntries c dst entries idx) ∧
@@ -1100,12 +1727,13 @@ theorem metalWriteEntries_refines {SpaceId Regs Fx Data : Type} [DecidableEq Spa
   | nil => exact ⟨hinv, rfl⟩
   | cons e rest ih =>
     simp only [metalWriteEntries, writeEntries]
-    have h1 : 1 ≤ c.privPool.length := by simp at hpool; omega
+    simp only [entriesAllocNeeded] at hpool
+    have h1 : mappingNeedsFrame e ≤ c.privPool.length := by omega
     have hva : validUserPage (pageAddr dst idx) := by simpa using hrange 0 (by simp)
     have hinv1 := installActiveMapping_preserves_inv hinv (fun _ => hva) (hauth e (by simp))
-    have hα1 := installActiveMapping_alpha hinv h1 (pageAddr dst idx) e
+    have hα1 := installActiveMapping_alpha hinv (pageAddr dst idx) e h1
     have hle1 := installActiveMapping_pool_le c (pageAddr dst idx) e
-    have hrec := ih (installActiveMapping c (pageAddr dst idx) e) (idx + 1) hinv1 (by simp at hpool; omega)
+    have hrec := ih (installActiveMapping c (pageAddr dst idx) e) (idx + 1) hinv1 (by omega)
       (fun k hk => by
         have h := hrange (k + 1) (by simp; omega)
         have heq : idx + (k + 1) = idx + 1 + k := by omega
@@ -1127,6 +1755,57 @@ def metalSwapPairs {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     let c2 := installActiveMapping c1 vb ma
     metalSwapPairs c2 a b n (idx + 1)
 
+theorem metalSwapPairs_safe_unconditional {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (c : MetalMachineState SpaceId Regs Fx Data) (a b : BitVec 64)
+    (rem idx : Nat) (hinv : MetalInv c)
+    (ha : ∀ k, k < rem → validUserPage (pageAddr a (idx + k)))
+    (hb : ∀ k, k < rem → validUserPage (pageAddr b (idx + k))) :
+    MetalInv (metalSwapPairs c a b rem idx) ∧
+    (metalSwapPairs c a b rem idx).ledger = c.ledger ∧
+    (∀ f, c.ledger f = .kernelOwned → (metalSwapPairs c a b rem idx).ram f = c.ram f) := by
+  induction rem generalizing c idx with
+  | zero => exact ⟨hinv, rfl, fun _ _ => rfl⟩
+  | succ r ih =>
+    simp only [metalSwapPairs]
+    have hva : validUserPage (pageAddr a idx) := by simpa using ha 0 (Nat.zero_lt_succ r)
+    have hvb : validUserPage (pageAddr b idx) := by simpa using hb 0 (Nat.zero_lt_succ r)
+    have hv := metalInv_implies_valid hinv
+    have hauthA : authorizedMapping (metalAlpha c) ((metalAlpha c).spaces c.active (pageAddr a idx)) := by
+      cases hm : (metalAlpha c).spaces c.active (pageAddr a idx) with
+      | shared acc nx f => exact hv.shared_is_shared_resource _ _ _ _ _ hm
+      | _ => trivial
+    have hauthB : authorizedMapping (metalAlpha c) ((metalAlpha c).spaces c.active (pageAddr b idx)) := by
+      cases hm : (metalAlpha c).spaces c.active (pageAddr b idx) with
+      | shared acc nx f => exact hv.shared_is_shared_resource _ _ _ _ _ hm
+      | _ => trivial
+    let c1 := installActiveMapping c (pageAddr a idx) ((metalAlpha c).spaces c.active (pageAddr b idx))
+    have hinv1 : MetalInv c1 := installActiveMapping_preserves_inv hinv (fun _ => hva) hauthB
+    have hled1 : c1.ledger = c.ledger := installActiveMapping_ledger c (pageAddr a idx) _
+    have hauthA1 : authorizedMapping (metalAlpha c1) ((metalAlpha c).spaces c.active (pageAddr a idx)) := by
+      cases hm : (metalAlpha c).spaces c.active (pageAddr a idx) with
+      | shared acc nx f =>
+        have h := hv.shared_is_shared_resource _ _ _ _ _ hm
+        simpa [authorizedMapping, metalAlpha, hled1] using h
+      | _ => trivial
+    let c2 := installActiveMapping c1 (pageAddr b idx) ((metalAlpha c).spaces c.active (pageAddr a idx))
+    have hinv2 : MetalInv c2 := installActiveMapping_preserves_inv hinv1 (fun _ => hvb) hauthA1
+    have hled2 : c2.ledger = c1.ledger := installActiveMapping_ledger c1 (pageAddr b idx) _
+    have hrec := ih c2 (idx + 1) hinv2
+      (fun k hk => by
+        have h := ha (k + 1) (by omega)
+        have heq : idx + (k + 1) = idx + 1 + k := by omega
+        rwa [heq] at h)
+      (fun k hk => by
+        have h := hb (k + 1) (by omega)
+        have heq : idx + (k + 1) = idx + 1 + k := by omega
+        rwa [heq] at h)
+    refine ⟨hrec.1, hrec.2.1.trans (hled2.trans hled1), fun f hf => ?_⟩
+    have hf1 : c1.ledger f = .kernelOwned := hled1.symm ▸ hf
+    have hf2 : c2.ledger f = .kernelOwned := hled2.symm ▸ hf1
+    exact (hrec.2.2 f hf2).trans
+      ((installActiveMapping_preserves_kernel_ram hinv1 (pageAddr b idx) _ hf1).trans
+        (installActiveMapping_preserves_kernel_ram hinv (pageAddr a idx) _ hf))
+
 theorem metalSwapPairs_refines {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (c : MetalMachineState SpaceId Regs Fx Data) (a b : BitVec 64)
     (rem idx : Nat) (hinv : MetalInv c) (hpool : 2 * rem ≤ c.privPool.length)
@@ -1138,7 +1817,9 @@ theorem metalSwapPairs_refines {SpaceId Regs Fx Data : Type} [DecidableEq SpaceI
   | zero => exact ⟨hinv, rfl⟩
   | succ r ih =>
     simp only [metalSwapPairs, swapPairs]
-    have h1 : 1 ≤ c.privPool.length := by omega
+    have hmnB0 : mappingNeedsFrame ((metalAlpha c).spaces c.active (pageAddr b idx)) ≤ 1 := by
+      cases (metalAlpha c).spaces c.active (pageAddr b idx) <;> simp [mappingNeedsFrame]
+    have h1 : mappingNeedsFrame ((metalAlpha c).spaces c.active (pageAddr b idx)) ≤ c.privPool.length := by omega
     have hva : validUserPage (pageAddr a idx) := by simpa using ha 0 (Nat.zero_lt_succ r)
     have hvb : validUserPage (pageAddr b idx) := by simpa using hb 0 (Nat.zero_lt_succ r)
     have hv := metalInv_implies_valid hinv
@@ -1151,13 +1832,18 @@ theorem metalSwapPairs_refines {SpaceId Regs Fx Data : Type} [DecidableEq SpaceI
       | shared acc nx f => exact hv.shared_is_shared_resource _ _ _ _ _ hm
       | _ => trivial
     have hinv1 := installActiveMapping_preserves_inv hinv (fun _ => hva) hauthB
-    have hα1 := installActiveMapping_alpha hinv h1 (pageAddr a idx) ((metalAlpha c).spaces c.active (pageAddr b idx))
+    have hα1 := installActiveMapping_alpha hinv (pageAddr a idx) ((metalAlpha c).spaces c.active (pageAddr b idx)) h1
     have hle1 := installActiveMapping_pool_le c (pageAddr a idx) ((metalAlpha c).spaces c.active (pageAddr b idx))
-    have h1' : 1 ≤ (installActiveMapping c (pageAddr a idx) ((metalAlpha c).spaces c.active (pageAddr b idx))).privPool.length := by omega
+    have hmnB : mappingNeedsFrame ((metalAlpha c).spaces c.active (pageAddr b idx)) ≤ 1 := by
+      cases (metalAlpha c).spaces c.active (pageAddr b idx) <;> simp [mappingNeedsFrame]
+    have hmnA : mappingNeedsFrame ((metalAlpha c).spaces c.active (pageAddr a idx)) ≤ 1 := by
+      cases (metalAlpha c).spaces c.active (pageAddr a idx) <;> simp [mappingNeedsFrame]
+    have h1' : mappingNeedsFrame ((metalAlpha c).spaces c.active (pageAddr a idx)) ≤
+        (installActiveMapping c (pageAddr a idx) ((metalAlpha c).spaces c.active (pageAddr b idx))).privPool.length := by omega
     have hauthA1 : authorizedMapping (metalAlpha (installActiveMapping c (pageAddr a idx) ((metalAlpha c).spaces c.active (pageAddr b idx))))
         ((metalAlpha c).spaces c.active (pageAddr a idx)) := by rw [hα1]; exact hauthA
     have hinv2 := installActiveMapping_preserves_inv hinv1 (fun _ => hvb) hauthA1
-    have hα2 := installActiveMapping_alpha hinv1 h1' (pageAddr b idx) ((metalAlpha c).spaces c.active (pageAddr a idx))
+    have hα2 := installActiveMapping_alpha hinv1 (pageAddr b idx) ((metalAlpha c).spaces c.active (pageAddr a idx)) h1'
     have hle2 := installActiveMapping_pool_le (installActiveMapping c (pageAddr a idx) ((metalAlpha c).spaces c.active (pageAddr b idx))) (pageAddr b idx) ((metalAlpha c).spaces c.active (pageAddr a idx))
     rw [hα1] at hα2
     have hrec := ih _ (idx + 1) hinv2 (by omega)
@@ -1272,10 +1958,32 @@ def metalStep {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
 -- 9. Complete, Genuinely Inhabited `MachineRefinement` Witness for `arch-metal`
 -- ============================================================================
 
+/-- Exact state-dependent number of fresh private frames an `ArchOp` needs from `c.privPool`:
+    - Unmapping (`fillMappings` with `.absent`, `editMappings` with `.discard`,
+      `replaceMappings` with non-private entries) needs **0** frames.
+    - Guest execution (`execute`) needs **only** the writes that actually hit
+      `.reserved .writable` or `.cowShared .writable` (writing 100 times to an
+      already-`.ownedExclusive` or `.borrowed` page needs **0** frames!). -/
+def exactAllocNeeded {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (c : MetalMachineState SpaceId Regs Fx Data) : ArchOp SpaceId Regs Fx Data → Nat
+  | .replaceMappings _ entries _ => entriesAllocNeeded entries
+  | .fillMappings _ count e _    => count * mappingNeedsFrame e
+  | .editMappings _ count edit _ => editAllocNeeded edit count
+  | .aliasMappings src _ count _ => entriesAllocNeeded (snapshotRange (metalAlpha c) src count)
+  | .swapMappings _ _ count _    => 2 * count
+  | .execute maxTime eff         => if maxTime == 0 then 0 else guestOpsAllocNeeded c eff.writes
+  | _                            => 0
+
+theorem entriesAllocNeeded_replicate {Data : Type} (n : Nat) (e : Mapping Data) :
+    entriesAllocNeeded (List.replicate n e) = n * mappingNeedsFrame e := by
+  induction n with
+  | zero => simp [entriesAllocNeeded]
+  | succ k ih => simp [List.replicate_succ, entriesAllocNeeded, ih, Nat.succ_mul, Nat.add_comm]
+
 /-- **Complete `arch-metal` Conformance Proof (`MachineRefinement`)**:
     Proves that `MetalMachineState` (with a real finite `Nodup` `List (BitVec 64)`
-    frame pool!) refines `ArchAbi.Machine` across **all 13 `ArchOp`s** under the
-    single abstraction function `metalAlpha` and global invariant `MetalInv`. -/
+    frame pool with replenishment!) refines `ArchAbi.Machine` across **all 13 `ArchOp`s**
+    under the single abstraction function `metalAlpha` and global invariant `MetalInv`. -/
 def metalMachineRefinement {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (initActive : SpaceId) (zeroData : Data) (initRegs : Regs) (initFx : Fx)
     (initLedger : BitVec 64 → FrameOwner SpaceId)
@@ -1287,7 +1995,7 @@ def metalMachineRefinement {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
   Inv := MetalInv
   initState := initMetalState initActive zeroData initRegs initFx initLedger initPool
   init_ok := metalInit_ok initActive zeroData initRegs initFx initLedger initPool hnodup hpool
-  canRun c op := allocNeeded op ≤ c.privPool.length
+  canRun c op := exactAllocNeeded c op ≤ c.privPool.length
   stepConcrete := metalStep
   step_refines := by
     intro c op hinv hv hcan
@@ -1498,8 +2206,8 @@ def metalMachineRefinement {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
              hr.1, hr.2.1, hr.2.2⟩
 
     | fillMappings start count entry budget =>
-      have hcan' : (List.replicate count entry).length ≤ c.privPool.length := by
-        simpa [allocNeeded] using hcan
+      have hcan' : entriesAllocNeeded (List.replicate count entry) ≤ c.privPool.length := by
+        rw [entriesAllocNeeded_replicate]; exact hcan
       have hr := metalReplacePrefix_refines c start (List.replicate count entry) budget 0 hinv hcan'
       exact ⟨(metalReplacePrefix c start (List.replicate count entry) budget 0).1,
              (metalReplacePrefix c start (List.replicate count entry) budget 0).2, rfl,
@@ -1531,9 +2239,7 @@ def metalMachineRefinement {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
         | some _ => exact ⟨c, .failed .needPages, rfl, hinv, rfl, rfl⟩
         | none =>
           have hvr := (isValidUserRange_iff dst count).mp hdst
-          have hsnap : (snapshotRange (metalAlpha c) src count).length ≤ c.privPool.length := by
-            rw [snapshotRange_length]; exact hcan
-          have hw := metalWriteEntries_refines c dst (snapshotRange (metalAlpha c) src count) 0 hinv hsnap
+          have hw := metalWriteEntries_refines c dst (snapshotRange (metalAlpha c) src count) 0 hinv hcan
             (fun k hk => by rw [snapshotRange_length] at hk; simpa using hvr k hk)
             (snapshotRange_authorized hv src count)
           exact ⟨metalWriteEntries c dst (snapshotRange (metalAlpha c) src count) 0, .ok, rfl,
@@ -1618,8 +2324,8 @@ def metalMachineRefinement {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
       · simp only [h0, ↓reduceIte]
         exact ⟨c, .executed .irq, rfl, hinv, rfl, rfl⟩
       · simp only [h0, Bool.false_eq_true, ↓reduceIte]
-        have hcan' : eff.writes.length ≤ c.privPool.length := by
-          simpa [allocNeeded, h0] using hcan
+        have hcan' : guestOpsAllocNeeded c eff.writes ≤ c.privPool.length := by
+          simpa [exactAllocNeeded, h0] using hcan
         have hr := metalApplyGuestOps_refines c eff.writes hinv hcan'
         refine ⟨_, .executed eff.event, rfl, {
           active_live := hr.1.active_live
@@ -1646,5 +2352,220 @@ def metalMachineRefinement {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
         pool_nodup := hinv.pool_nodup
         pool_fresh := hinv.pool_fresh
       }, rfl, rfl⟩
+
+-- ============================================================================
+-- 10. Unconditional Safety & Explicit Fallible Step (Safety vs. Completion vs. OOM)
+-- ============================================================================
+
+/-- **Unconditional Safety of `metalStep` (ZERO `canRun` / `privPool` assumptions!)**:
+    For **every** `MetalInv c` (even when `c.privPool = []`) and **every** `ArchOp`,
+    `metalStep c op` ALWAYS preserves:
+      1. `MetalInv c'` (structural invariant, no dangling frames, pool Nodup/fresh),
+      2. Kernel RAM integrity: every `kernelOwned` frame's RAM contents are untouched. -/
+theorem metalStep_safe_unconditional {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
+    (op : ArchOp SpaceId Regs Fx Data) :
+    ∃ c' out,
+      metalStep c op = some (c', out) ∧
+      MetalInv c' ∧
+      (∀ f, c.ledger f = .kernelOwned → c'.ram f = c.ram f) := by
+  have hv := metalInv_implies_valid hinv
+  have hRef := (metalMachineRefinement c.active c.zeroData c.regs c.fx c.ledger []
+    List.nodup_nil (fun _ h => nomatch h)).step_refines
+  cases op with
+  | createSpace sid =>
+    rcases hRef c (.createSpace sid) hinv hv (Nat.zero_le _) with ⟨c', out, hst, hinv', _, _⟩
+    change metalStep c (.createSpace sid) = some (c', out) at hst
+    refine ⟨c', out, hst, hinv', fun f _ => ?_⟩
+    simp only [metalStep] at hst
+    cases hlc : c.lifecycle sid <;> simp [hlc] at hst <;> (rcases hst with ⟨rfl, _⟩; rfl)
+  | activate incoming =>
+    rcases hRef c (.activate incoming) hinv hv (Nat.zero_le _) with ⟨c', out, hst, hinv', _, _⟩
+    change metalStep c (.activate incoming) = some (c', out) at hst
+    refine ⟨c', out, hst, hinv', fun f _ => ?_⟩
+    simp only [metalStep] at hst
+    cases hlc : c.lifecycle incoming <;> simp [hlc] at hst <;> (rcases hst with ⟨rfl, _⟩; rfl)
+  | userFork child =>
+    rcases hRef c (.userFork child) hinv hv (Nat.zero_le _) with ⟨c', out, hst, hinv', _, _⟩
+    change metalStep c (.userFork child) = some (c', out) at hst
+    refine ⟨c', out, hst, hinv', fun f _ => ?_⟩
+    simp only [metalStep] at hst
+    cases hlc : c.lifecycle child <;> simp [hlc] at hst <;> (rcases hst with ⟨rfl, _⟩; rfl)
+  | destroySpace sid =>
+    rcases hRef c (.destroySpace sid) hinv hv (Nat.zero_le _) with ⟨c', out, hst, hinv', _, _⟩
+    change metalStep c (.destroySpace sid) = some (c', out) at hst
+    refine ⟨c', out, hst, hinv', fun f _ => ?_⟩
+    simp only [metalStep] at hst
+    cases hlc : c.lifecycle sid <;> simp [hlc] at hst <;> (rcases hst with ⟨rfl, _⟩; rfl)
+  | freeUserPages =>
+    rcases hRef c .freeUserPages hinv hv (Nat.zero_le _) with ⟨c', out, hst, hinv', _, _⟩
+    change metalStep c .freeUserPages = some (c', out) at hst
+    refine ⟨c', out, hst, hinv', fun f _ => ?_⟩
+    simp only [metalStep] at hst
+    rcases hst with ⟨rfl, _⟩; rfl
+  | replaceMappings start entries budget =>
+    have hs := metalReplacePrefix_safe_unconditional c start entries budget 0 hinv
+    exact ⟨(metalReplacePrefix c start entries budget 0).1,
+           (metalReplacePrefix c start entries budget 0).2, rfl, hs.1, hs.2.2⟩
+  | fillMappings start count entry budget =>
+    have hs := metalReplacePrefix_safe_unconditional c start (List.replicate count entry) budget 0 hinv
+    exact ⟨(metalReplacePrefix c start (List.replicate count entry) budget 0).1,
+           (metalReplacePrefix c start (List.replicate count entry) budget 0).2, rfl, hs.1, hs.2.2⟩
+  | editMappings start count edit budget =>
+    simp only [metalStep]
+    by_cases hrange : isValidUserRange start count = true
+    · simp only [hrange, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      cases editPrecheck (metalAlpha c) start edit count with
+      | some err => exact ⟨c, .partialFailure 0 err, rfl, hinv, fun _ _ => rfl⟩
+      | none =>
+        have hvr := (isValidUserRange_iff start count).mp hrange
+        have hs := metalEditPrefix_safe_unconditional c start edit count budget 0 hinv
+          (fun k hk => by simpa using hvr k hk)
+        exact ⟨(metalEditPrefix c start edit count budget 0).1,
+               (metalEditPrefix c start edit count budget 0).2, rfl, hs.1, hs.2.2⟩
+    · simp only [hrange, Bool.not_false, ↓reduceIte]
+      exact ⟨c, .partialFailure 0 .invalidAddress, rfl, hinv, fun _ _ => rfl⟩
+  | aliasMappings src dst count budget =>
+    simp only [metalStep]
+    by_cases hr : (isValidUserRange src count && isValidUserRange dst count) = true
+    · have hsrc := (Bool.and_eq_true _ _).mp hr |>.1
+      have hdst := (Bool.and_eq_true _ _).mp hr |>.2
+      simp only [hsrc, hdst, Bool.not_true, Bool.or_self, Bool.false_eq_true, ↓reduceIte]
+      cases budget with
+      | some _ => exact ⟨c, .failed .needPages, rfl, hinv, fun _ _ => rfl⟩
+      | none =>
+        have hvr := (isValidUserRange_iff dst count).mp hdst
+        have hs := metalWriteEntries_safe_unconditional c dst (snapshotRange (metalAlpha c) src count) 0 hinv
+          (fun k hk => by rw [snapshotRange_length] at hk; simpa using hvr k hk)
+          (snapshotRange_authorized hv src count)
+        exact ⟨metalWriteEntries c dst (snapshotRange (metalAlpha c) src count) 0, .ok, rfl,
+               hs.1, hs.2.2⟩
+    · simp only [Bool.and_eq_true, not_and] at hr
+      by_cases hs : isValidUserRange src count = true
+      · have hd : isValidUserRange dst count = false := by
+          cases h : isValidUserRange dst count
+          · rfl
+          · exact absurd h (hr hs)
+        simp only [hs, hd, Bool.not_true, Bool.not_false, Bool.false_or, ↓reduceIte]
+        exact ⟨c, .failed .invalidAddress, rfl, hinv, fun _ _ => rfl⟩
+      · have hsf : isValidUserRange src count = false := by
+          cases h : isValidUserRange src count <;> simp_all
+        simp only [hsf, Bool.not_false, Bool.true_or, ↓reduceIte]
+        exact ⟨c, .failed .invalidAddress, rfl, hinv, fun _ _ => rfl⟩
+  | swapMappings a b count budget =>
+    simp only [metalStep]
+    by_cases hr : (isValidUserRange a count && isValidUserRange b count) = true
+    · have ha := (Bool.and_eq_true _ _).mp hr |>.1
+      have hb := (Bool.and_eq_true _ _).mp hr |>.2
+      simp only [ha, hb, Bool.not_true, Bool.or_self, Bool.false_eq_true, ↓reduceIte]
+      cases budget with
+      | some _ => exact ⟨c, .failed .needPages, rfl, hinv, fun _ _ => rfl⟩
+      | none =>
+        have hvra := (isValidUserRange_iff a count).mp ha
+        have hvrb := (isValidUserRange_iff b count).mp hb
+        have hs := metalSwapPairs_safe_unconditional c a b count 0 hinv
+          (fun k hk => by simpa using hvra k hk)
+          (fun k hk => by simpa using hvrb k hk)
+        exact ⟨metalSwapPairs c a b count 0, .ok, rfl, hs.1, hs.2.2⟩
+    · simp only [Bool.and_eq_true, not_and] at hr
+      by_cases ha : isValidUserRange a count = true
+      · have hbf : isValidUserRange b count = false := by
+          cases h : isValidUserRange b count
+          · rfl
+          · exact absurd h (hr ha)
+        simp only [ha, hbf, Bool.not_true, Bool.not_false, Bool.false_or, ↓reduceIte]
+        exact ⟨c, .failed .invalidAddress, rfl, hinv, fun _ _ => rfl⟩
+      · have haf : isValidUserRange a count = false := by
+          cases h : isValidUserRange a count <;> simp_all
+        simp only [haf, Bool.not_false, Bool.true_or, ↓reduceIte]
+        exact ⟨c, .failed .invalidAddress, rfl, hinv, fun _ _ => rfl⟩
+  | supplyPages donated reclaimed =>
+    rcases hRef c (.supplyPages donated reclaimed) hinv hv (Nat.zero_le _) with ⟨c', out, hst, hinv', _, _⟩
+    change metalStep c (.supplyPages donated reclaimed) = some (c', out) at hst
+    refine ⟨c', out, hst, hinv', fun f _ => ?_⟩
+    simp only [metalStep] at hst; rcases hst with ⟨rfl, _⟩; rfl
+  | execute maxTime eff =>
+    simp only [metalStep]
+    by_cases h0 : maxTime == 0
+    · simp only [h0, ↓reduceIte]
+      exact ⟨c, .executed .irq, rfl, hinv, fun _ _ => rfl⟩
+    · simp only [h0, Bool.false_eq_true, ↓reduceIte]
+      have hs := metalApplyGuestOps_safe_unconditional c eff.writes hinv
+      refine ⟨_, .executed eff.event, rfl, {
+        active_live := hs.1.active_live, active_unique := hs.1.active_unique,
+        dead_spaces_empty := hs.1.dead_spaces_empty, mapped_addrs_valid := hs.1.mapped_addrs_valid,
+        exclusive_unique := hs.1.exclusive_unique, cow_valid := hs.1.cow_valid,
+        borrowed_valid := hs.1.borrowed_valid, pool_nodup := hs.1.pool_nodup,
+        pool_fresh := hs.1.pool_fresh
+      }, hs.2.2⟩
+  | switchFx newFx =>
+    rcases hRef c (.switchFx newFx) hinv hv (Nat.zero_le _) with ⟨c', out, hst, hinv', _, _⟩
+    change metalStep c (.switchFx newFx) = some (c', out) at hst
+    refine ⟨c', out, hst, hinv', fun f _ => ?_⟩
+    simp only [metalStep] at hst; rcases hst with ⟨rfl, _⟩; rfl
+
+/-- Explicit error returned by `metalCheckedStep` when `privPool` is exhausted. -/
+inductive MetalStepError where
+  | outOfMemory
+  deriving DecidableEq, Repr
+
+/-- **Resource-Checked Fallible Transition**:
+    Explicitly distinguishes successful completion (`.ok (c', out)`) from resource
+    exhaustion (`.error .outOfMemory`, leaving state `c` unchanged). -/
+def metalCheckedStep {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (c : MetalMachineState SpaceId Regs Fx Data)
+    (op : ArchOp SpaceId Regs Fx Data) :
+    Except MetalStepError (MetalMachineState SpaceId Regs Fx Data × OpOutcome SpaceId) :=
+  if exactAllocNeeded c op ≤ c.privPool.length then
+    match metalStep c op with
+    | some res => .ok res
+    | none     => .error .outOfMemory
+  else
+    .error .outOfMemory
+
+/-- **(1) Unconditional Safety of `metalCheckedStep`**:
+    Holds for ALL `c` with `MetalInv c` and ALL `op`, regardless of `c.privPool`. -/
+theorem metalCheckedStep_safe {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
+    (op : ArchOp SpaceId Regs Fx Data) :
+    match metalCheckedStep c op with
+    | .ok (c', _) => MetalInv c' ∧ (∀ f, c.ledger f = .kernelOwned → c'.ram f = c.ram f)
+    | .error .outOfMemory => MetalInv c := by
+  by_cases hcan : exactAllocNeeded c op ≤ c.privPool.length
+  · rcases metalStep_safe_unconditional hinv op with ⟨c', out, hst, hinv', hk⟩
+    simp [metalCheckedStep, hcan, hst]
+    exact ⟨hinv', hk⟩
+  · simp [metalCheckedStep, hcan, hinv]
+
+/-- **(2) Successful Completion + Exact Refinement of `metalCheckedStep`**:
+    Whenever `exactAllocNeeded c op ≤ c.privPool.length`, `metalCheckedStep` succeeds
+    with `.ok (c', out)` and refines `ArchAbi.Machine.step` exactly. -/
+theorem metalCheckedStep_ok {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
+    (op : ArchOp SpaceId Regs Fx Data)
+    (hcan : exactAllocNeeded c op ≤ c.privPool.length) :
+    ∃ c' out,
+      metalCheckedStep c op = .ok (c', out) ∧
+      MetalInv c' ∧
+      metalAlpha c' = (ArchAbi.Machine.step (metalAlpha c) op).1 ∧
+      out = (ArchAbi.Machine.step (metalAlpha c) op).2 := by
+  have hv := metalInv_implies_valid hinv
+  have hRef := (metalMachineRefinement c.active c.zeroData c.regs c.fx c.ledger []
+    List.nodup_nil (fun _ h => nomatch h)).step_refines
+  rcases hRef c op hinv hv hcan with ⟨c', out, hst, hinv', hα, hout⟩
+  change metalStep c op = some (c', out) at hst
+  refine ⟨c', out, ?_, hinv', hα, hout⟩
+  simp [metalCheckedStep, hcan, hst]
+
+/-- **(3) Explicit OOM Failure of `metalCheckedStep`**:
+    Whenever `c.privPool.length < exactAllocNeeded c op`, `metalCheckedStep` returns
+    `.error .outOfMemory` (preserving `c` unchanged). -/
+theorem metalCheckedStep_oom {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (c : MetalMachineState SpaceId Regs Fx Data)
+    (op : ArchOp SpaceId Regs Fx Data)
+    (hoom : c.privPool.length < exactAllocNeeded c op) :
+    metalCheckedStep c op = .error .outOfMemory := by
+  have hnot : ¬ (exactAllocNeeded c op ≤ c.privPool.length) := by omega
+  simp [metalCheckedStep, hnot]
 
 end RetroosPaging.MetalMachine
