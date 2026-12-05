@@ -4104,5 +4104,698 @@ theorem fork_overwriting_nonempty_child_conserves_all_frames
     show f_parent :: (releaseSpace c6 false).privPool = [f_parent, f_child]
     rw [hrel6]; exact congrArg (f_parent :: ·) hc6_pool
 
+-- ============================================================================
+-- 12. Global Inductive Resource-Conservation Theorem (All 13 ArchOps & Traces)
+-- ============================================================================
+
+/-- A physical frame `f` is **managed** by the private-frame allocator in state `c`
+    iff it is either currently free in `c.privPool` or currently live (unallocated
+    in the external ledger with positive reference count). -/
+def isManagedFrame {SpaceId Regs Fx Data : Type}
+    (c : MetalMachineState SpaceId Regs Fx Data) (f : BitVec 64) : Prop :=
+  f ∈ c.privPool ∨ (c.ledger f = .unallocated ∧ 0 < c.refCount f)
+
+/-- Given a finite duplicate-free list `managed` of all managed frames, the currently
+    **live** (allocated private/COW) frames are those not currently in `c.privPool`. -/
+def liveFrames {SpaceId Regs Fx Data : Type}
+    (c : MetalMachineState SpaceId Regs Fx Data) (managed : List (BitVec 64)) : List (BitVec 64) :=
+  managed.filter (fun f => decide (f ∉ c.privPool))
+
+private theorem nodup_length_le_of_subset {α : Type} [DecidableEq α] :
+    ∀ (l1 l2 : List α), l1.Nodup → (∀ x, x ∈ l1 → x ∈ l2) → l1.length ≤ l2.length
+  | [], _, _, _ => Nat.zero_le _
+  | a :: t, l2, hnd, hsub => by
+    have hnd' := List.nodup_cons.mp hnd
+    have ha : a ∈ l2 := hsub a (by simp)
+    have hsub' : ∀ x, x ∈ t → x ∈ l2.erase a := fun x hx =>
+      (List.mem_erase_of_ne (fun h => hnd'.1 (by rw [← h]; exact hx))).mpr (hsub x (by simp [hx]))
+    have hle := nodup_length_le_of_subset t (l2.erase a) hnd'.2 hsub'
+    have her : (l2.erase a).length + 1 = l2.length := by
+      rw [List.length_erase_of_mem ha]
+      exact Nat.sub_add_cancel (List.length_pos_of_mem ha)
+    simp only [List.length_cons]
+    omega
+
+private theorem nodup_length_eq_of_mem_iff {α : Type} [DecidableEq α]
+    {l1 l2 : List α} (h1 : l1.Nodup) (h2 : l2.Nodup)
+    (hiff : ∀ x, x ∈ l1 ↔ x ∈ l2) : l1.length = l2.length :=
+  Nat.le_antisymm
+    (nodup_length_le_of_subset l1 l2 h1 (fun x hx => (hiff x).mp hx))
+    (nodup_length_le_of_subset l2 l1 h2 (fun x hx => (hiff x).mpr hx))
+
+private theorem filter_length_add_not {α : Type} (p : α → Bool) :
+    ∀ (l : List α), (l.filter p).length + (l.filter (fun x => !p x)).length = l.length
+  | [] => rfl
+  | a :: t => by
+    have ih := filter_length_add_not p t
+    cases hp : p a <;> simp [hp] <;> omega
+
+/-- Under `MetalInv c`, the free pool `c.privPool` and the live frames `liveFrames c managed`
+    form an exact disjoint partition of `managed`, so `|privPool| + |liveFrames| = |managed|`. -/
+theorem managed_partition_exact {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
+    {managed : List (BitVec 64)} (hnd : managed.Nodup)
+    (hm : ∀ f, f ∈ managed ↔ isManagedFrame c f) :
+    (∀ f, f ∈ liveFrames c managed ↔ c.ledger f = .unallocated ∧ 0 < c.refCount f) ∧
+    (∀ f, ¬ (f ∈ c.privPool ∧ f ∈ liveFrames c managed)) ∧
+    c.privPool.length + (liveFrames c managed).length = managed.length := by
+  have hlive_iff : ∀ f, f ∈ liveFrames c managed ↔ c.ledger f = .unallocated ∧ 0 < c.refCount f := by
+    intro f
+    simp only [liveFrames, List.mem_filter, decide_eq_true_eq]
+    constructor
+    · rintro ⟨hmem, hnotin⟩
+      rcases (hm f).mp hmem with hin | hlive
+      · exact absurd hin hnotin
+      · exact hlive
+    · intro hlive
+      refine ⟨(hm f).mpr (Or.inr hlive), fun hin => ?_⟩
+      have hrc0 := pool_frames_have_zero_refcount hinv hin
+      omega
+  have hdisj : ∀ f, ¬ (f ∈ c.privPool ∧ f ∈ liveFrames c managed) := by
+    intro f ⟨hin, hlv⟩
+    simp only [liveFrames, List.mem_filter, decide_eq_true_eq] at hlv
+    exact hlv.2 hin
+  have hpool_eq : c.privPool.length = (managed.filter (fun f => decide (f ∈ c.privPool))).length := by
+    apply nodup_length_eq_of_mem_iff hinv.pool_nodup (hnd.filter _)
+    intro f
+    simp only [List.mem_filter, decide_eq_true_eq]
+    exact ⟨fun hin => ⟨(hm f).mpr (Or.inl hin), hin⟩, fun h => h.2⟩
+  have hlive_eq : liveFrames c managed = managed.filter (fun f => !decide (f ∈ c.privPool)) := by
+    unfold liveFrames
+    apply List.filter_congr
+    intro f _
+    by_cases h : f ∈ c.privPool <;> simp [h]
+  refine ⟨hlive_iff, hdisj, ?_⟩
+  rw [hpool_eq, hlive_eq]
+  exact filter_length_add_not (fun f => decide (f ∈ c.privPool)) managed
+
+theorem releasePrivateAt_conserves_managed {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
+    (sid : SpaceId) (va : BitVec 64) :
+    ∀ f, isManagedFrame (releasePrivateAt c sid va) f ↔ isManagedFrame c f := by
+  intro f
+  unfold releasePrivateAt
+  cases hp : c.pt sid va with
+  | absent | intercepted | reserved _ _ | borrowed _ _ _ => rfl
+  | ownedExclusive acc nx oldFrame =>
+    have hex := hinv.exclusive_unique sid va acc nx oldFrame hp
+    simp only [isManagedFrame, List.mem_cons]
+    by_cases hfeq : f = oldFrame
+    · subst hfeq
+      simp only [true_or, true_iff]
+      exact Or.inr ⟨hex.1, by omega⟩
+    · simp [hfeq]
+  | cowShared acc nx oldFrame =>
+    have hcow := hinv.cow_valid sid va acc nx oldFrame hp
+    dsimp only
+    by_cases hrc1 : c.refCount oldFrame ≤ 1
+    · simp only [hrc1, ↓reduceIte, isManagedFrame, List.mem_cons]
+      by_cases hfeq : f = oldFrame
+      · subst hfeq
+        simp only [true_or, true_iff]
+        exact Or.inr ⟨hcow.1, by omega⟩
+      · simp [hfeq]
+    · simp only [hrc1, ↓reduceIte, isManagedFrame]
+      by_cases hfeq : f = oldFrame
+      · subst hfeq
+        simp only [↓reduceIte]
+        have hpos1 : 0 < c.refCount f - 1 := by omega
+        have hpos0 : 0 < c.refCount f := by omega
+        simp [hpos1, hpos0]
+      · simp [hfeq]
+
+theorem clearPteAt_conserves_managed {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
+    (sid : SpaceId) (va : BitVec 64) :
+    ∀ f, isManagedFrame (clearPteAt c sid va) f ↔ isManagedFrame c f :=
+  releasePrivateAt_conserves_managed hinv sid va
+
+theorem releaseVaList_conserves_managed {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
+    (sid : SpaceId) (vas : List (BitVec 64)) :
+    ∀ f, isManagedFrame (releaseVaList c sid vas) f ↔ isManagedFrame c f := by
+  induction vas generalizing c with
+  | nil => intro f; rfl
+  | cons va rest ih =>
+    intro f
+    have hinv1 := clearPteAt_preserves_inv hinv sid va
+    exact (ih hinv1 f).trans (clearPteAt_conserves_managed hinv sid va f)
+
+theorem releaseSpace_conserves_managed {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
+    (sid : SpaceId) :
+    ∀ f, isManagedFrame (releaseSpace c sid) f ↔ isManagedFrame c f :=
+  releaseVaList_conserves_managed hinv sid (c.mappedVas sid)
+
+theorem allocPrivateAt_conserves_managed {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
+    (sid : SpaceId) (va : BitVec 64) (acc : Access) (nx : Bool) (val : Data) :
+    ∀ f, isManagedFrame (allocPrivateAt c sid va acc nx val) f ↔ isManagedFrame c f := by
+  intro f
+  have hrel := releasePrivateAt_conserves_managed hinv sid va f
+  have hinv0 := releasePrivateAt_preserves_inv hinv sid va
+  unfold allocPrivateAt; dsimp only
+  set c0 := releasePrivateAt c sid va
+  cases hpool : c0.privPool with
+  | nil => exact hrel
+  | cons nf rest =>
+    dsimp only
+    have hfr := hinv0.pool_fresh nf (by rw [hpool]; simp)
+    have hstep : isManagedFrame
+        { c0 with
+          pt := fun s a => if s = sid ∧ a = va then .ownedExclusive acc nx nf else c0.pt s a
+          ram := fun f => if f = nf then val else c0.ram f
+          refCount := fun f => if f = nf then 1 else c0.refCount f
+          privPool := rest
+          mappedVas := fun s => if s = sid then va :: c0.mappedVas sid else c0.mappedVas s } f ↔
+        isManagedFrame c0 f := by
+      simp only [isManagedFrame]
+      rw [hpool]
+      simp only [List.mem_cons]
+      by_cases hfeq : f = nf
+      · subst hfeq
+        simp [hfr.1]
+      · simp [hfeq]
+    exact hstep.trans hrel
+
+theorem metalTryCowSplit_conserves_managed {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    {c c' : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
+    {sid : SpaceId} {va : BitVec 64}
+    (htry : metalTryCowSplit sid va c = some c') :
+    ∀ f, isManagedFrame c' f ↔ isManagedFrame c f := by
+  unfold metalTryCowSplit at htry
+  cases hp : c.pt sid va with
+  | cowShared acc nx oldFrame =>
+    rw [hp] at htry
+    cases hpool : c.privPool with
+    | nil => rw [hpool] at htry; cases htry
+    | cons nf rest =>
+      rw [hpool] at htry; injection htry with h; subst h
+      exact allocPrivateAt_conserves_managed hinv sid va acc nx (c.ram oldFrame)
+  | absent | intercepted | reserved _ _ | ownedExclusive _ _ _ | borrowed _ _ _ =>
+    rw [hp] at htry; dsimp only at htry
+    injection htry with h; subst h; intro f; rfl
+
+theorem metalUserForkCore_conserves_managed {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
+    (child : SpaceId) :
+    ∀ f, isManagedFrame (metalUserForkCore c child) f ↔ isManagedFrame c f := by
+  intro f
+  simp only [isManagedFrame, metalUserForkCore]
+  by_cases hhas : spaceHasPrivateOrCow c c.active f
+  · rcases hhas with ⟨va0, a0, nx0, hp0 | hp0⟩
+    · have hex := hinv.exclusive_unique c.active va0 a0 nx0 f hp0
+      have hpos : 0 < c.refCount f := by omega
+      simp [show spaceHasPrivateOrCow c c.active f from ⟨va0, a0, nx0, Or.inl hp0⟩, hpos]
+    · have hcow := hinv.cow_valid c.active va0 a0 nx0 f hp0
+      have hpos : 0 < c.refCount f := by omega
+      simp [show spaceHasPrivateOrCow c c.active f from ⟨va0, a0, nx0, Or.inr hp0⟩, hpos]
+  · simp [hhas]
+
+theorem metalUserFork_conserves_managed {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
+    (child : SpaceId) :
+    ∀ f, isManagedFrame (metalUserFork c child) f ↔ isManagedFrame c f := by
+  intro f
+  have hinv1 := releaseSpace_preserves_inv hinv child
+  exact (metalUserForkCore_conserves_managed hinv1 child f).trans
+    (releaseSpace_conserves_managed hinv child f)
+
+theorem installActiveMapping_conserves_managed {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
+    (va : BitVec 64) (m : Mapping Data) :
+    ∀ f, isManagedFrame (installActiveMapping c va m) f ↔ isManagedFrame c f := by
+  cases m with
+  | absent | intercepted | reserved _ _ | shared _ _ _ =>
+    exact releasePrivateAt_conserves_managed hinv c.active va
+  | privatePage acc nx val =>
+    exact allocPrivateAt_conserves_managed hinv c.active va acc nx val
+
+theorem metalApplyGuestOp_conserves_managed {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
+    (op : GuestOp Data) :
+    ∀ f, isManagedFrame (metalApplyGuestOp c op) f ↔ isManagedFrame c f := by
+  cases op with
+  | nop | trap => intro f; rfl
+  | write va val =>
+    simp only [metalApplyGuestOp]
+    cases hp : c.pt c.active va with
+    | absent | intercepted => intro f; rfl
+    | reserved acc nx =>
+      cases acc with
+      | noAccess | readOnly => intro f; rfl
+      | writable => exact allocPrivateAt_conserves_managed hinv c.active va .writable nx val
+    | ownedExclusive acc nx frame =>
+      cases acc <;> (intro f; rfl)
+    | cowShared acc nx oldFrame =>
+      cases acc with
+      | noAccess | readOnly => intro f; rfl
+      | writable => exact allocPrivateAt_conserves_managed hinv c.active va .writable nx val
+    | borrowed acc nx frame =>
+      cases acc <;> (intro f; rfl)
+
+theorem metalApplyGuestOps_conserves_managed {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
+    (ops : List (GuestOp Data)) :
+    ∀ f, isManagedFrame (metalApplyGuestOps c ops) f ↔ isManagedFrame c f := by
+  induction ops generalizing c with
+  | nil => intro f; rfl
+  | cons op rest ih =>
+    intro f
+    have hinv1 := (metalApplyGuestOp_safe_unconditional hinv op).1
+    exact (ih hinv1 f).trans (metalApplyGuestOp_conserves_managed hinv op f)
+
+theorem metalReplacePrefix_conserves_managed {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (c : MetalMachineState SpaceId Regs Fx Data) (start : BitVec 64)
+    (entries : List (Mapping Data)) (limit : Option Nat) (idx : Nat)
+    (hinv : MetalInv c) :
+    ∀ f, isManagedFrame (metalReplacePrefix c start entries limit idx).1 f ↔ isManagedFrame c f := by
+  induction entries generalizing c limit idx with
+  | nil => intro f; rfl
+  | cons e rest ih =>
+    simp only [metalReplacePrefix]
+    cases limit with
+    | none =>
+      by_cases hva : isValidUserPage (pageAddr start idx) = true
+      · simp only [hva, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+        by_cases hauth : isAuthorized (metalAlpha c) e = true
+        · simp only [hauth, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+          have hva' : validUserPage (pageAddr start idx) := (isValidUserPage_iff _).mp hva
+          have hauth' : authorizedMapping (metalAlpha c) e := by
+            cases e <;> simp [isAuthorized, authorizedMapping] at hauth ⊢; exact hauth
+          have hinv1 := installActiveMapping_preserves_inv hinv (fun _ => hva') hauth'
+          intro f
+          exact (ih _ none (idx + 1) hinv1 f).trans (installActiveMapping_conserves_managed hinv (pageAddr start idx) e f)
+        · intro f; simp [hauth]
+      · intro f; simp [hva]
+    | some b =>
+      cases b with
+      | zero => intro f; rfl
+      | succ b' =>
+        by_cases hva : isValidUserPage (pageAddr start idx) = true
+        · simp only [hva, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+          by_cases hauth : isAuthorized (metalAlpha c) e = true
+          · simp only [hauth, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+            have hva' : validUserPage (pageAddr start idx) := (isValidUserPage_iff _).mp hva
+            have hauth' : authorizedMapping (metalAlpha c) e := by
+              cases e <;> simp [isAuthorized, authorizedMapping] at hauth ⊢; exact hauth
+            have hinv1 := installActiveMapping_preserves_inv hinv (fun _ => hva') hauth'
+            intro f
+            exact (ih _ (Option.map (· - 1) (some (b' + 1))) (idx + 1) hinv1 f).trans
+              (installActiveMapping_conserves_managed hinv (pageAddr start idx) e f)
+          · intro f; simp [hauth]
+        · intro f; simp [hva]
+
+theorem metalEditPrefix_conserves_managed {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (c : MetalMachineState SpaceId Regs Fx Data) (start : BitVec 64) (edit : EditKind)
+    (rem : Nat) (limit : Option Nat) (idx : Nat)
+    (hinv : MetalInv c)
+    (hrange : ∀ k, k < rem → validUserPage (pageAddr start (idx + k))) :
+    ∀ f, isManagedFrame (metalEditPrefix c start edit rem limit idx).1 f ↔ isManagedFrame c f := by
+  induction rem generalizing c limit idx with
+  | zero => intro f; rfl
+  | succ r ih =>
+    simp only [metalEditPrefix]
+    have hva : validUserPage (pageAddr start idx) := by simpa using hrange 0 (Nat.zero_lt_succ r)
+    have hnextRange : ∀ k, k < r → validUserPage (pageAddr start (idx + 1 + k)) := by
+      intro k hk
+      have h := hrange (k + 1) (by omega)
+      have heq : idx + (k + 1) = idx + 1 + k := by omega
+      rwa [heq] at h
+    have hv := metalInv_implies_valid hinv
+    have hauth := editOnePage_authorized hv (pageAddr start idx) edit
+    cases limit with
+    | none =>
+      have hinv1 := installActiveMapping_preserves_inv hinv (fun _ => hva) hauth
+      intro f
+      exact (ih _ none (idx + 1) hinv1 hnextRange f).trans
+        (installActiveMapping_conserves_managed hinv (pageAddr start idx) _ f)
+    | some b =>
+      cases b with
+      | zero => intro f; rfl
+      | succ b' =>
+        have hinv1 := installActiveMapping_preserves_inv hinv (fun _ => hva) hauth
+        intro f
+        exact (ih _ (Option.map (· - 1) (some (b' + 1))) (idx + 1) hinv1 hnextRange f).trans
+          (installActiveMapping_conserves_managed hinv (pageAddr start idx) _ f)
+
+theorem metalWriteEntries_conserves_managed {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (c : MetalMachineState SpaceId Regs Fx Data) (dst : BitVec 64)
+    (entries : List (Mapping Data)) (idx : Nat)
+    (hinv : MetalInv c)
+    (hrange : ∀ k, k < entries.length → validUserPage (pageAddr dst (idx + k)))
+    (hauth : ∀ e ∈ entries, authorizedMapping (metalAlpha c) e) :
+    ∀ f, isManagedFrame (metalWriteEntries c dst entries idx) f ↔ isManagedFrame c f := by
+  induction entries generalizing c idx with
+  | nil => intro f; rfl
+  | cons e rest ih =>
+    simp only [metalWriteEntries]
+    have hva : validUserPage (pageAddr dst idx) := by simpa using hrange 0 (Nat.zero_lt_succ _)
+    have hauth_e : authorizedMapping (metalAlpha c) e := hauth e (by simp)
+    have hinv1 := installActiveMapping_preserves_inv hinv (fun _ => hva) hauth_e
+    have hled1 : (installActiveMapping c (pageAddr dst idx) e).ledger = c.ledger :=
+      installActiveMapping_ledger c (pageAddr dst idx) e
+    have hauth_rest : ∀ e' ∈ rest, authorizedMapping (metalAlpha (installActiveMapping c (pageAddr dst idx) e)) e' := by
+      intro e' he'
+      have h := hauth e' (by simp [he'])
+      cases e' with
+      | shared _ _ f => simp only [authorizedMapping, metalAlpha, hled1] at h ⊢; exact h
+      | _ => trivial
+    have hnextRange : ∀ k, k < rest.length → validUserPage (pageAddr dst (idx + 1 + k)) := by
+      intro k hk
+      have h := hrange (k + 1) (by simp; omega)
+      have heq : idx + (k + 1) = idx + 1 + k := by omega
+      rwa [heq] at h
+    intro f
+    exact (ih _ (idx + 1) hinv1 hnextRange hauth_rest f).trans
+      (installActiveMapping_conserves_managed hinv (pageAddr dst idx) e f)
+
+theorem metalSwapPairs_conserves_managed {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (c : MetalMachineState SpaceId Regs Fx Data) (a b : BitVec 64) (rem idx : Nat)
+    (hinv : MetalInv c)
+    (hrangeA : ∀ k, k < rem → validUserPage (pageAddr a (idx + k)))
+    (hrangeB : ∀ k, k < rem → validUserPage (pageAddr b (idx + k))) :
+    ∀ f, isManagedFrame (metalSwapPairs c a b rem idx) f ↔ isManagedFrame c f := by
+  induction rem generalizing c idx with
+  | zero => intro f; rfl
+  | succ r ih =>
+    simp only [metalSwapPairs]
+    have hva : validUserPage (pageAddr a idx) := by simpa using hrangeA 0 (Nat.zero_lt_succ r)
+    have hvb : validUserPage (pageAddr b idx) := by simpa using hrangeB 0 (Nat.zero_lt_succ r)
+    have hv := metalInv_implies_valid hinv
+    have hauthA : authorizedMapping (metalAlpha c) ((metalAlpha c).spaces c.active (pageAddr a idx)) := by
+      cases hm : (metalAlpha c).spaces c.active (pageAddr a idx) with
+      | shared _ _ _ => exact hv.shared_is_shared_resource _ _ _ _ _ hm
+      | _ => trivial
+    have hauthB : authorizedMapping (metalAlpha c) ((metalAlpha c).spaces c.active (pageAddr b idx)) := by
+      cases hm : (metalAlpha c).spaces c.active (pageAddr b idx) with
+      | shared _ _ _ => exact hv.shared_is_shared_resource _ _ _ _ _ hm
+      | _ => trivial
+    set c1 := installActiveMapping c (pageAddr a idx) ((metalAlpha c).spaces c.active (pageAddr b idx))
+    have hinv1 := installActiveMapping_preserves_inv hinv (fun _ => hva) hauthB
+    have hled1 : c1.ledger = c.ledger := installActiveMapping_ledger c (pageAddr a idx) _
+    have hauthA1 : authorizedMapping (metalAlpha c1) ((metalAlpha c).spaces c.active (pageAddr a idx)) := by
+      cases hm : (metalAlpha c).spaces c.active (pageAddr a idx) with
+      | shared _ _ f =>
+        rw [hm] at hauthA
+        simp only [authorizedMapping, metalAlpha, hled1] at hauthA ⊢
+        exact hauthA
+      | _ => trivial
+    have hinv2 := installActiveMapping_preserves_inv hinv1 (fun _ => hvb) hauthA1
+    have hnextA : ∀ k, k < r → validUserPage (pageAddr a (idx + 1 + k)) := by
+      intro k hk
+      have h := hrangeA (k + 1) (by omega)
+      have heq : idx + (k + 1) = idx + 1 + k := by omega
+      rwa [heq] at h
+    have hnextB : ∀ k, k < r → validUserPage (pageAddr b (idx + 1 + k)) := by
+      intro k hk
+      have h := hrangeB (k + 1) (by omega)
+      have heq : idx + (k + 1) = idx + 1 + k := by omega
+      rwa [heq] at h
+    intro f
+    exact (ih _ (idx + 1) hinv2 hnextA hnextB f).trans
+      ((installActiveMapping_conserves_managed hinv1 (pageAddr b idx) _ f).trans
+        (installActiveMapping_conserves_managed hinv (pageAddr a idx) _ f))
+
+/-- **Single-Step Global Resource Conservation (All 13 `ArchOp`s, Unconditional)**:
+    Every transition of `metalStep` — across all 13 `ArchOp`s — preserves the exact
+    set of managed private frames (`isManagedFrame c' f ↔ isManagedFrame c f`). -/
+theorem metalStep_conserves_managed {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    {c c' : MetalMachineState SpaceId Regs Fx Data}
+    {op : ArchOp SpaceId Regs Fx Data} {out : OpOutcome SpaceId}
+    (hinv : MetalInv c)
+    (hstep : metalStep c op = some (c', out)) :
+    ∀ f, isManagedFrame c' f ↔ isManagedFrame c f := by
+  have hv := metalInv_implies_valid hinv
+  cases op with
+  | createSpace sid =>
+    simp only [metalStep] at hstep
+    cases hlc : c.lifecycle sid <;> simp [hlc] at hstep <;> (rcases hstep with ⟨rfl, _⟩; intro f; rfl)
+  | activate incoming =>
+    simp only [metalStep] at hstep
+    cases hlc : c.lifecycle incoming <;> simp [hlc] at hstep <;> (rcases hstep with ⟨rfl, _⟩; intro f; rfl)
+  | userFork child =>
+    simp only [metalStep] at hstep
+    cases hlc : c.lifecycle child with
+    | parked =>
+      simp only [hlc] at hstep; rcases hstep with ⟨rfl, _⟩
+      exact metalUserFork_conserves_managed hinv child
+    | uncreated | active | destroyed =>
+      simp only [hlc] at hstep; rcases hstep with ⟨rfl, _⟩; intro f; rfl
+  | destroySpace sid =>
+    simp only [metalStep] at hstep
+    cases hlc : c.lifecycle sid with
+    | parked =>
+      simp only [hlc] at hstep; rcases hstep with ⟨rfl, _⟩
+      exact releaseSpace_conserves_managed hinv sid
+    | uncreated | active | destroyed =>
+      simp only [hlc] at hstep; rcases hstep with ⟨rfl, _⟩; intro f; rfl
+  | freeUserPages =>
+    simp only [metalStep] at hstep; rcases hstep with ⟨rfl, _⟩
+    intro f
+    have hrel := releaseSpace_conserves_managed hinv c.active f
+    have hled : (if (releaseSpace c c.active).ledger f = .privateBacking (releaseSpace c c.active).active
+        then .returned else (releaseSpace c c.active).ledger f) = .unallocated ↔
+        (releaseSpace c c.active).ledger f = .unallocated := by
+      by_cases h : (releaseSpace c c.active).ledger f = .privateBacking (releaseSpace c c.active).active
+      · simp [h]
+      · simp [h]
+    simp only [isManagedFrame, hled]
+    exact hrel
+  | replaceMappings start entries budget =>
+    simp only [metalStep] at hstep; injection hstep with h
+    have hc' : c' = (metalReplacePrefix c start entries budget 0).1 := (congrArg Prod.fst h).symm
+    rw [hc']
+    exact metalReplacePrefix_conserves_managed c start entries budget 0 hinv
+  | fillMappings start count entry budget =>
+    simp only [metalStep] at hstep; injection hstep with h
+    have hc' : c' = (metalReplacePrefix c start (List.replicate count entry) budget 0).1 := (congrArg Prod.fst h).symm
+    rw [hc']
+    exact metalReplacePrefix_conserves_managed c start (List.replicate count entry) budget 0 hinv
+  | editMappings start count edit budget =>
+    simp only [metalStep] at hstep
+    by_cases hrange : isValidUserRange start count = true
+    · simp only [hrange, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hstep
+      cases he : editPrecheck (metalAlpha c) start edit count with
+      | some err => rw [he] at hstep; rcases hstep with ⟨rfl, _⟩; intro f; rfl
+      | none =>
+        rw [he] at hstep; injection hstep with h
+        have hc' : c' = (metalEditPrefix c start edit count budget 0).1 := (congrArg Prod.fst h).symm
+        rw [hc']
+        have hvr := (isValidUserRange_iff start count).mp hrange
+        exact metalEditPrefix_conserves_managed c start edit count budget 0 hinv
+          (fun k hk => by simpa using hvr k hk)
+    · simp only [hrange, Bool.not_false, ↓reduceIte] at hstep
+      rcases hstep with ⟨rfl, _⟩; intro f; rfl
+  | aliasMappings src dst count budget =>
+    simp only [metalStep] at hstep
+    by_cases hr : (isValidUserRange src count && isValidUserRange dst count) = true
+    · have hsrc := (Bool.and_eq_true _ _).mp hr |>.1
+      have hdst := (Bool.and_eq_true _ _).mp hr |>.2
+      simp only [hsrc, hdst, Bool.not_true, Bool.or_self, Bool.false_eq_true, ↓reduceIte] at hstep
+      cases budget with
+      | some _ => rcases hstep with ⟨rfl, _⟩; intro f; rfl
+      | none =>
+        rcases hstep with ⟨rfl, _⟩
+        have hvr := (isValidUserRange_iff dst count).mp hdst
+        exact metalWriteEntries_conserves_managed c dst (snapshotRange (metalAlpha c) src count) 0 hinv
+          (fun k hk => by rw [snapshotRange_length] at hk; simpa using hvr k hk)
+          (snapshotRange_authorized hv src count)
+    · simp only [Bool.and_eq_true, not_and] at hr
+      by_cases hs : isValidUserRange src count = true
+      · have hd : isValidUserRange dst count = false := by
+          cases h : isValidUserRange dst count
+          · rfl
+          · exact absurd h (hr hs)
+        simp only [hs, hd, Bool.not_true, Bool.not_false, Bool.false_or, ↓reduceIte] at hstep
+        rcases hstep with ⟨rfl, _⟩; intro f; rfl
+      · have hsf : isValidUserRange src count = false := by
+          cases h : isValidUserRange src count
+          · rfl
+          · exact absurd h hs
+        simp only [hsf, Bool.not_false, Bool.true_or, ↓reduceIte] at hstep
+        rcases hstep with ⟨rfl, _⟩; intro f; rfl
+  | swapMappings a b count budget =>
+    simp only [metalStep] at hstep
+    by_cases hr : (isValidUserRange a count && isValidUserRange b count) = true
+    · have ha := (Bool.and_eq_true _ _).mp hr |>.1
+      have hb := (Bool.and_eq_true _ _).mp hr |>.2
+      simp only [ha, hb, Bool.not_true, Bool.or_self, Bool.false_eq_true, ↓reduceIte] at hstep
+      cases budget with
+      | some _ => rcases hstep with ⟨rfl, _⟩; intro f; rfl
+      | none =>
+        rcases hstep with ⟨rfl, _⟩
+        have hvra := (isValidUserRange_iff a count).mp ha
+        have hvrb := (isValidUserRange_iff b count).mp hb
+        exact metalSwapPairs_conserves_managed c a b count 0 hinv
+          (fun k hk => by simpa using hvra k hk)
+          (fun k hk => by simpa using hvrb k hk)
+    · simp only [Bool.and_eq_true, not_and] at hr
+      by_cases ha : isValidUserRange a count = true
+      · have hb : isValidUserRange b count = false := by
+          cases h : isValidUserRange b count
+          · rfl
+          · exact absurd h (hr ha)
+        simp only [ha, hb, Bool.not_true, Bool.not_false, Bool.false_or, ↓reduceIte] at hstep
+        rcases hstep with ⟨rfl, _⟩; intro f; rfl
+      · have haf : isValidUserRange a count = false := by
+          cases h : isValidUserRange a count
+          · rfl
+          · exact absurd h ha
+        simp only [haf, Bool.not_false, Bool.true_or, ↓reduceIte] at hstep
+        rcases hstep with ⟨rfl, _⟩; intro f; rfl
+  | supplyPages donated reclaimed =>
+    simp only [metalStep] at hstep; rcases hstep with ⟨rfl, _⟩
+    intro f
+    have hled : applySupplyLedger c.ledger donated reclaimed f = .unallocated ↔
+        c.ledger f = .unallocated := by
+      simp only [applySupplyLedger]
+      cases c.ledger f <;> simp <;> split <;> simp
+    simp only [isManagedFrame, hled]
+  | execute maxTime eff =>
+    simp only [metalStep] at hstep
+    by_cases ht : (maxTime == 0) = true
+    · simp only [ht, ↓reduceIte] at hstep; rcases hstep with ⟨rfl, _⟩; intro f; rfl
+    · simp only [ht] at hstep
+      simp only [Bool.false_eq_true, ↓reduceIte] at hstep; rcases hstep with ⟨rfl, _⟩
+      exact metalApplyGuestOps_conserves_managed hinv eff.writes
+  | switchFx newFx =>
+    simp only [metalStep] at hstep; rcases hstep with ⟨rfl, _⟩; intro f; rfl
+
+/-- **Authoritative Fallible Single-Step Resource Conservation**:
+    For every `ArchOp`, if `metalCheckedStep c op = .ok (c', out)`, then `c'` preserves
+    `MetalInv`, preserves the exact set of managed frames, and maintains the exact
+    partition cardinality `|privPool| + |liveFrames| = |managed|`. -/
+theorem metalCheckedStep_conserves_resources {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    {c c' : MetalMachineState SpaceId Regs Fx Data}
+    {op : ArchOp SpaceId Regs Fx Data} {out : OpOutcome SpaceId}
+    (hinv : MetalInv c)
+    (hstep : metalCheckedStep c op = .ok (c', out))
+    {managed : List (BitVec 64)} (hnd : managed.Nodup)
+    (hm : ∀ f, f ∈ managed ↔ isManagedFrame c f) :
+    MetalInv c' ∧
+    (∀ f, f ∈ managed ↔ isManagedFrame c' f) ∧
+    (∀ f, f ∈ liveFrames c' managed ↔ c'.ledger f = .unallocated ∧ 0 < c'.refCount f) ∧
+    c'.privPool.length + (liveFrames c' managed).length = managed.length := by
+  unfold metalCheckedStep at hstep
+  split at hstep
+  · cases hs : metalStep c op with
+    | none => rw [hs] at hstep; cases hstep
+    | some p =>
+      rw [hs] at hstep; injection hstep with hp; subst hp
+      rcases metalStep_safe_unconditional hinv op with ⟨c1, out1, hs1, hinv1, _⟩
+      rw [hs] at hs1; injection hs1 with hp1; rcases hp1 with ⟨rfl, rfl⟩
+      have hcons := metalStep_conserves_managed hinv hs
+      have hm' : ∀ f, f ∈ managed ↔ isManagedFrame c' f := fun f => (hm f).trans (hcons f).symm
+      have hpart := managed_partition_exact hinv1 hnd hm'
+      exact ⟨hinv1, hm', hpart.1, hpart.2.2⟩
+  · cases hstep
+
+/-- **Global Inductive Resource-Conservation Theorem (Arbitrary Traces)**:
+    For ANY finite trace `ops : List (ArchOp SpaceId Regs Fx Data)` executed through
+    the authoritative fallible transition `runConcreteOps metalCheckedStep`:
+      1. `MetalInv c'` holds,
+      2. No private frame is ever lost or fabricated: `∀ f, f ∈ managed ↔ isManagedFrame c' f`,
+      3. `liveFrames c' managed` characterizes exactly the unallocated frames with `refCount > 0`,
+      4. Exact global cardinality conservation holds: `c'.privPool.length + (liveFrames c' managed).length = managed.length`.
+
+    This single inductive theorem subsumes every individual allocation/fork/COW/unmap/teardown
+    conservation scenario across all 13 architecture operations. -/
+theorem metalTrace_conserves_resources {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    {c c' : MetalMachineState SpaceId Regs Fx Data}
+    {ops : List (ArchOp SpaceId Regs Fx Data)} {outs : List (OpOutcome SpaceId)}
+    (hinv : MetalInv c)
+    (htrace : runConcreteOps metalCheckedStep c ops = .ok (c', outs))
+    {managed : List (BitVec 64)} (hnd : managed.Nodup)
+    (hm : ∀ f, f ∈ managed ↔ isManagedFrame c f) :
+    MetalInv c' ∧
+    (∀ f, f ∈ managed ↔ isManagedFrame c' f) ∧
+    (∀ f, f ∈ liveFrames c' managed ↔ c'.ledger f = .unallocated ∧ 0 < c'.refCount f) ∧
+    c'.privPool.length + (liveFrames c' managed).length = managed.length := by
+  induction ops generalizing c outs with
+  | nil =>
+    simp only [runConcreteOps] at htrace
+    injection htrace with h; rcases h with ⟨rfl, rfl⟩
+    have hpart := managed_partition_exact hinv hnd hm
+    exact ⟨hinv, hm, hpart.1, hpart.2.2⟩
+  | cons op rest ih =>
+    simp only [runConcreteOps] at htrace
+    cases h1 : metalCheckedStep c op with
+    | error e => rw [h1] at htrace; cases htrace
+    | ok p1 =>
+      rcases p1 with ⟨c1, out1⟩
+      rw [h1] at htrace; dsimp only at htrace
+      cases h2 : runConcreteOps metalCheckedStep c1 rest with
+      | error e => rw [h2] at htrace; cases htrace
+      | ok p2 =>
+        rcases p2 with ⟨c2, outs2⟩
+        rw [h2] at htrace; dsimp only at htrace
+        injection htrace with hp; rcases hp with ⟨rfl, rfl⟩
+        have hcons1 := metalCheckedStep_conserves_resources hinv h1 hnd hm
+        exact ih hcons1.1 h2 hcons1.2.1
+
+/-- **Global Zero-Leak Teardown Corollary**:
+    After ANY arbitrary trace `ops` starting from ANY `MetalInv c` with managed frame set
+    `managed`, if all private/COW mappings in the final state `c'` have been torn down
+    (`∀ s a f, c'.ledger f = .unallocated → ¬ pteUsesFrame f (c'.pt s a)`), then:
+      1. Every unallocated frame has `c'.refCount f = 0`,
+      2. Every single frame in `managed` has been returned to `c'.privPool`,
+      3. `c'.privPool.length = managed.length`. -/
+theorem metalTrace_teardown_recovers_all_frames {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    {c c' : MetalMachineState SpaceId Regs Fx Data}
+    {ops : List (ArchOp SpaceId Regs Fx Data)} {outs : List (OpOutcome SpaceId)}
+    (hinv : MetalInv c)
+    (htrace : runConcreteOps metalCheckedStep c ops = .ok (c', outs))
+    {managed : List (BitVec 64)} (hnd : managed.Nodup)
+    (hm : ∀ f, f ∈ managed ↔ isManagedFrame c f)
+    (hempty : ∀ s a f, c'.ledger f = .unallocated → ¬ pteUsesFrame f (c'.pt s a)) :
+    (∀ f, c'.ledger f = .unallocated → c'.refCount f = 0) ∧
+    (∀ f, f ∈ c'.privPool ↔ f ∈ managed) ∧
+    c'.privPool.length = managed.length := by
+  rcases metalTrace_conserves_resources hinv htrace hnd hm with ⟨hinv', hm', hlive', hcard'⟩
+  have hrc0 : ∀ f, c'.ledger f = .unallocated → c'.refCount f = 0 := fun f hun =>
+    (zero_refcount_iff_unreferenced hinv' hun).mpr (fun s a => hempty s a f hun)
+  have hlive_nil : liveFrames c' managed = [] := by
+    cases hl : liveFrames c' managed with
+    | nil => rfl
+    | cons f _ =>
+      have ⟨hun, hpos⟩ := (hlive' f).mp (by rw [hl]; simp)
+      have := hrc0 f hun
+      omega
+  have hmem_iff : ∀ f, f ∈ c'.privPool ↔ f ∈ managed := by
+    intro f
+    constructor
+    · intro hin; exact (hm' f).mpr (Or.inl hin)
+    · intro hmem
+      rcases (hm' f).mp hmem with hin | ⟨hun, hpos⟩
+      · exact hin
+      · have := hrc0 f hun; omega
+  refine ⟨hrc0, hmem_iff, ?_⟩
+  rw [hlive_nil, List.length_nil, Nat.add_zero] at hcard'
+  exact hcard'
+
+/-- **Specialization to `initMetalState`**:
+    Starting from `initMetalState` with any duplicate-free `initPool` (disjoint from the
+    initial ledger), EVERY arbitrary trace `ops` preserves `|privPool| + |liveFrames| = initPool.length`,
+    and whenever all spaces are torn down, the exact initial frame pool is recovered in full. -/
+theorem metalInit_trace_teardown_recovers_all_frames {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (initActive : SpaceId) (zeroData : Data) (initRegs : Regs) (initFx : Fx)
+    (initLedger : BitVec 64 → FrameOwner SpaceId)
+    (initPool : List (BitVec 64)) (hnd : initPool.Nodup)
+    (hdisj : ∀ f ∈ initPool, initLedger f = .unallocated)
+    {c' : MetalMachineState SpaceId Regs Fx Data}
+    {ops : List (ArchOp SpaceId Regs Fx Data)} {outs : List (OpOutcome SpaceId)}
+    (htrace : runConcreteOps metalCheckedStep
+      (initMetalState initActive zeroData initRegs initFx initLedger initPool) ops = .ok (c', outs))
+    (hempty : ∀ s a f, c'.ledger f = .unallocated → ¬ pteUsesFrame f (c'.pt s a)) :
+    (∀ f, c'.ledger f = .unallocated → c'.refCount f = 0) ∧
+    (∀ f, f ∈ c'.privPool ↔ f ∈ initPool) ∧
+    c'.privPool.length = initPool.length := by
+  have hinv0 := (metalInit_ok initActive zeroData initRegs initFx initLedger initPool hnd hdisj).1
+  have hm0 : ∀ f, f ∈ initPool ↔
+      isManagedFrame (initMetalState initActive zeroData initRegs initFx initLedger initPool) f := by
+    intro f; simp [isManagedFrame, initMetalState]
+  exact metalTrace_teardown_recovers_all_frames hinv0 htrace hnd hm0 hempty
+
 end
 end RetroosPaging.MetalMachine
