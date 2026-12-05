@@ -544,6 +544,7 @@ fn handle_default_int09_32(chip: &mut pc_chipset::PcChipset) {
         if ctrl {
             ascii = if ascii.is_ascii_lowercase() { ascii - b'a' + 1 }
             else if ascii.is_ascii_uppercase() { ascii - b'A' + 1 }
+            else if base == 0x01 { 27 }
             else if base == 0x1C { 10 }
             else if base == 0x0E { 127 }
             else if base == 0x1A { 27 }

@@ -560,6 +560,7 @@ void __interrupt __far bios_int09(union INTPACK r) {
         if (ctrl) {
             if (ascii >= 'a' && ascii <= 'z') ascii = (unsigned char)(ascii - 'a' + 1u);
             else if (ascii >= 'A' && ascii <= 'Z') ascii = (unsigned char)(ascii - 'A' + 1u);
+            else if (base == 0x01u) ascii = 27u;
             else if (base == 0x1Cu) ascii = 10u;
             else if (base == 0x0Eu) ascii = 127u;
             else if (base == 0x1Au) ascii = 27u;

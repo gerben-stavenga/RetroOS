@@ -3379,6 +3379,22 @@ fn dump_virtual_hw<A: crate::Core>(machine: &mut A, dos: &thread::DosState<A>) {
         dos.pc.irq_pending as u8,
         dos.pc.event_deferred as u8,
     );
+    {
+        let f1 = machine.read::<u8>(0x0417);
+        let f2 = machine.read::<u8>(0x0418);
+        let f3 = machine.read::<u8>(0x0496);
+        let head = machine.read::<u16>(0x041A);
+        let tail = machine.read::<u16>(0x041C);
+        let peek = if head != tail && (0x1E..0x3E).contains(&head) {
+            machine.read::<u16>(0x0400 + u64::from(head))
+        } else {
+            0
+        };
+        crate::compact_dbg_println!(
+            "[KBD] bda_flags={:02X}/{:02X}/{:02X} head={:04X} tail={:04X} peek={:04X}",
+            f1, f2, f3, head, tail, peek,
+        );
+    }
 
     crate::kernel::dos::dump_if_ring();
     let audio = dos.pc.audio.lock();
