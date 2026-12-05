@@ -943,6 +943,7 @@ theorem share_and_copy_e32_spec
       dst'.length = dst.length ∧
       (∀ k, k < src.length →
         dst'.val[k]! = src'.val[k]! ∧
+        entry32Owns src'.val[k]! = entry32Owns src.val[k]! ∧
         (entry32Owns src.val[k]! = true →
           (src'.val[k]!.bv &&& 0x2#32) = 0#32 ∧
           ((src'.val[k]!.bv &&& 0xFFFF_F000#32) >>> 12) =
@@ -963,6 +964,7 @@ theorem share_and_copy_e32_spec
       (∀ k, k < src.length → i.val ≤ k → s.val[k]! = src.val[k]!) ∧
       (∀ k, k < src.length → k < i.val →
         d.val[k]! = s.val[k]! ∧
+        entry32Owns s.val[k]! = entry32Owns src.val[k]! ∧
         (entry32Owns src.val[k]! = true →
           (s.val[k]!.bv &&& 0x2#32) = 0#32 ∧
           ((s.val[k]!.bv &&& 0xFFFF_F000#32) >>> 12) =
@@ -1002,9 +1004,14 @@ theorem share_and_copy_e32_spec
           rw [hset_s, hset_d, List.getElem!_eq_getElem?_getD, List.getElem!_eq_getElem?_getD,
               List.getElem?_set_self hs_lt, List.getElem?_set_self hd_lt,
               Option.getD_some]
-          refine ⟨rfl, fun _ => ?_⟩
-          rw [← he_orig]
-          exact ⟨e1_post, e1_post1, e1_post2⟩
+          refine ⟨rfl, ?_, fun _ => ?_⟩
+          · rw [← he_orig]
+            unfold entry32Owns
+            generalize U32.bv e1 = a at e1_post2 ⊢
+            generalize U32.bv e = c at e1_post2 ⊢
+            clear * - e1_post2; bv_decide
+          · rw [← he_orig]
+            exact ⟨e1_post, e1_post1, e1_post2⟩
         · have hlt' : k < i.val := by omega
           rw [hset_s, hset_d, List.getElem!_eq_getElem?_getD, List.getElem!_eq_getElem?_getD,
               List.getElem?_set_ne (Ne.symm hki), List.getElem?_set_ne (Ne.symm hki),
@@ -1038,8 +1045,9 @@ theorem share_and_copy_e32_spec
         by_cases hki : k = i.val
         · subst hki
           rw [hset_d, List.getElem!_eq_getElem?_getD, List.getElem?_set_self hd_lt, Option.getD_some]
-          refine ⟨?_, fun htrue => by rw [List.getElem!_eq_getElem?_getD] at howns_orig; simp [howns_orig] at htrue⟩
-          rw [List.getElem!_eq_getElem?_getD, List.getElem?_eq_getElem hs_lt, Option.getD_some, e_post]
+          refine ⟨?_, ?_, fun htrue => by rw [List.getElem!_eq_getElem?_getD] at howns_orig; simp [howns_orig] at htrue⟩
+          · rw [List.getElem!_eq_getElem?_getD, List.getElem?_eq_getElem hs_lt, Option.getD_some, e_post]
+          · rw [List.getElem!_eq_getElem?_getD, List.getElem?_eq_getElem hs_lt, Option.getD_some, ← e_post, he_orig]
         · have hlt' : k < i.val := by omega
           rw [hset_d, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hki),
               ← List.getElem!_eq_getElem?_getD]

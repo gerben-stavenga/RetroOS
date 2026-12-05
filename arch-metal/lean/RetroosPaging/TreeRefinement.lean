@@ -1,661 +1,1408 @@
+import RetroosPaging.PagingCore
 import RetroosPaging.Proofs
-import RetroosPaging.Refinement
+import RetroosPaging.PageWalk
 
 /-!
-# Unified 4 GiB Multi-Level Page-Table Refinement (`PDPT → PD → PT → Data`)
+# Unified 4 GiB Parameterized Multi-Level Page-Tree Refinement
 
-Unifies the full **4 GiB x86 multi-level hardware page walk** (`va : BitVec 32`)
-and **multi-level recursive COW refinement** into a single machine model:
+This file models the **entire 4 GiB 32-bit virtual address space**
+(`va : BitVec 32`, `0x0000_0000 .. 0xFFFF_FFFF`) and the **full hardware
+multi-level page-table hierarchy**, parameterized by a single `PagingFormat`
+that unifies **all three x86 paging modes** supported by RetroOS:
 
-```
-  MachineState V
-    ├── roots  : ProcId → Slice Entry64   (PDPT: [0..3) = 3 GiB user, [3..512) = 1 GiB kernel)
-    ├── tables : Frame  → Slice Entry64   (all PD and PT physical frames in RAM)
-    ├── ram    : Frame  → V               (all data physical frames in RAM)
-    ├── refCount : Frame → Nat            (refcounts for PDs, PTs, AND data frames)
-    └── nextFree : Frame                  (fresh-frame allocator cursor)
-```
+* **`legacyFormat`** — 32-bit Legacy 2-level paging (`Entry32`, `PD[0..767] → PT[0..1023]`),
+  wired to Rust `share_and_copy_e32` and `cow_leaf_e32`.
+* **`paeFormat`** — 32-bit PAE 3-level paging (`Entry64`, `PDPT[0..2] → PD[0..511] → PT[0..511]`),
+  wired to Rust `share_and_copy_e64` and `cow_leaf_e64`.
+* **`compatFormat`** — 64-bit Compat/Long 4-level paging (`Entry64`,
+  `PML4[0] → PDPT[0..2] → PD[0..511] → PT[0..511]`),
+  wired to Rust `share_and_copy_e64` and `cow_leaf_e64`.
 
-`interp st p va` runs the **actual 3-level hardware page walk** over all 4 GiB
-(`va : BitVec 32`, checking `PRESENT` and `USER` at every level) and returns
-`some (st.ram dataFrame)` or `none`.
+## Generic Theorems (proved ONCE for ALL three paging modes)
 
-Proves in this single unified model, calling the **real Aeneas-translated Rust functions**
-(`share_and_copy_e64`, `cow_leaf_e64`):
-  1. **`tree_guest_cannot_access_kernel`**: For EVERY `va ≥ 0xC000_0000` (1 GiB kernel
-     space), `interp st p va = none`.
-  2. **`tree_fork_refines`**: Running Rust `share_and_copy_e64` on ONLY the 3-entry
-     root (`PDPT[0..3)`), sharing entire PD/PT subtrees without touching lower levels,
-     **exactly refines `absFork32`** across all 4 GiB!
-  3. **`tree_split_pd_preserves_interp`** & **`tree_split_pt_preserves_interp`**:
-     Splitting a shared PD or PT frame via Rust `share_and_copy_e64` is completely
-     **invisible** to `interp` for every process and every `va : BitVec 32` across all
-     4 GiB, while making the split PD/PT frame exclusively owned!
-  4. **`tree_write_refines`**: Once PD and PT are exclusive (after top-down splits),
-     running Rust `cow_leaf_e64` + storing `val` **exactly refines `absWrite32`** across
-     all 4 GiB — proving full **two-process orthogonality** even when processes originally
-     shared entire PD and PT subtrees!
+1. **`tree_guest_cannot_access_kernel`**: For every process `p` and every
+   `va ≥ 0xC000_0000`, `hwWalk st p va = none` and `interp st p va = none`.
+2. **`tree_fork_refines`**: Running the real Rust `share_and_copy` on **only
+   the root table** refines `absFork32` across all 4 GiB.
+3. **`tree_split_root_child_preserves_interp`** & **`tree_split_inner_preserves_interp`**:
+   Top-down COW splitting of ANY shared non-leaf table (PDPT, PD, or PT) via
+   Rust `share_and_copy` into a fresh frame is a **silent refinement step**
+   (`interp st' = interp st`) across all 4 GiB.
+4. **`tree_write_refines`**: Running the real Rust `cow_leaf` on an exclusive
+   leaf PT + storing `val` into `ram` refines `absWrite32` across all 4 GiB
+   (both sole-owner promotion and shared COW copy).
 -/
 
 namespace RetroosPaging.TreeRefinement
 
-open Aeneas Aeneas.Std Aeneas.Std.Result paging_core RetroosPaging.Proofs RetroosPaging.Refinement
+open Aeneas Aeneas.Std Aeneas.Std.Result
+open paging_core
+open RetroosPaging.Proofs
 
 -- ============================================================================
--- 1. Pure 4 GiB Abstract Model (ZERO pages, ZERO tables, ZERO COW!)
+-- 1. Pure Hardware-Free Abstract 4 GiB Specification (All `va : BitVec 32`)
 -- ============================================================================
 
-/-- Abstract per-process 4 GiB virtual address space (`va : BitVec 32` → `Option V`). -/
-abbrev AbstractSpace32 (V : Type _) := Nat → BitVec 32 → Option V
-
-/-- Page-aligned virtual page index (`va[31:12]`). -/
+/-- The 4 KiB virtual page number of a 32-bit virtual address (`va >> 12`). -/
 def vpageOf (va : BitVec 32) : BitVec 20 :=
-  BitVec.setWidth 20 (va >>> 12)
+  BitVec.extractLsb 31 12 va
 
-/-- Abstract 4 GiB fork: `child` gets an exact snapshot of `parent` for all `va : BitVec 32`. -/
-def absFork32 {V : Type _} (s : AbstractSpace32 V) (parent child : Nat) : AbstractSpace32 V :=
-  fun q va => if q = child then s parent va else s q va
+/-- Pure mathematical specification of per-process 4 GiB virtual memory:
+    process ID `p` and 32-bit virtual address `va` map to `Option V`. -/
+abbrev AbstractSpace32 (V : Type) := Nat → BitVec 32 → Option V
 
-/-- Abstract 4 GiB page write: updates `(p, va')` iff `q = p ∧ vpageOf va' = vpageOf va`. -/
-def absWrite32 {V : Type _} (s : AbstractSpace32 V) (p : Nat) (va : BitVec 32) (val : V) :
+/-- Abstract `fork`: `child` gets an exact copy of `parent`'s entire 4 GiB
+    virtual address space; all other processes are unchanged. -/
+def absFork32 {V : Type} (abs : AbstractSpace32 V) (parent child : Nat) :
     AbstractSpace32 V :=
-  fun q va' => if q = p ∧ vpageOf va' = vpageOf va then some val else s q va'
+  fun q va => if q = child then abs parent va else abs q va
+
+/-- Abstract `write`: process `p` writes `val` to the 4 KiB virtual page
+    containing `va`; all other pages and all other processes are unchanged. -/
+def absWrite32 {V : Type} (abs : AbstractSpace32 V) (p : Nat) (va : BitVec 32) (val : V) :
+    AbstractSpace32 V :=
+  fun q va' => if q = p ∧ vpageOf va' = vpageOf va then some val else abs q va'
 
 -- ============================================================================
--- 2. Unified Multi-Level Physical Machine State & 3-Level Hardware Page Walk
+-- 2. Concrete Physical Memory & RefCount Callbacks (Shared by ALL Formats)
 -- ============================================================================
 
-/-- Unified physical machine holding ALL page-table frames (PDs, PTs), ALL data
-    frames, per-process roots (`PDPT[0..3)`), and physical frame refcounts. -/
-structure MachineState (V : Type _) where
-  roots    : Nat → Slice Entry64        -- per-process user root `PDPT[0..3)` (length 3)
-  tables   : BitVec 64 → Slice Entry64  -- PD and PT physical frames (length 512)
-  ram      : BitVec 64 → V              -- data physical frames
-  refCount : BitVec 64 → Nat            -- live refcount for every frame
-  nextFree : BitVec 64                  -- fresh-frame cursor (`< 2^40`)
+/-- Physical state passed through Aeneas `CowLeafOps`. -/
+structure PhysState (V : Type) where
+  ram      : BitVec 64 → V
+  refCount : BitVec 64 → Nat
+  nextFree : BitVec 64
 
-/-- Bit-field extractors for a 32-bit virtual address in 3-level paging:
-    `[31:30]` = PDPT index (`0..3`), `[29:21]` = PD index (`0..511`), `[20:12]` = PT index (`0..511`). -/
-def vaPdptIdx (va : BitVec 32) : Nat := (va >>> 30).toNat
-def vaPdIdx   (va : BitVec 32) : Nat := ((va >>> 21) &&& 0x1FF#32).toNat
-def vaPtIdx   (va : BitVec 32) : Nat := ((va >>> 12) &&& 0x1FF#32).toNat
+/-- Concrete `ShareOps` incrementing `refCount` on each shared frame. -/
+def refShareOps : ShareOps (BitVec 64 → Nat) where
+  inc_shared_count := fun rc phys =>
+    ok (fun f => rc f + (if f = phys.bv then 1 else 0))
 
-/-- **Real 3-level hardware page walk over all 4 GiB (`va : BitVec 32`)**:
-    - `va ≥ 0xC000_0000` (`vaPdptIdx va = 3`): kernel/recursive space → `none` for Ring-3!
-    - `va < 0xC000_0000` (`vaPdptIdx va < 3`): walks `roots p → PD → PT → Data`,
-      requiring `entry64Owns` at each level (present/owned, not foreign). -/
-def hwWalk3 (st : MachineState V) (p : Nat) (va : BitVec 32) : Option (BitVec 64) :=
-  let i3 := vaPdptIdx va
-  if i3 < 3 then
-    let pdpte := (st.roots p).val[i3]!
-    if entry64Owns pdpte then
-      let pdFrame := pteFrame pdpte
-      let pde := (st.tables pdFrame).val[vaPdIdx va]!
-      if entry64Owns pde then
-        let ptFrame := pteFrame pde
-        let pte := (st.tables ptFrame).val[vaPtIdx va]!
-        if entry64Owns pte then
-          some (pteFrame pte)
-        else none
+/-- Concrete `CowLeafOps` backed by `PhysState V`. -/
+def physCowOps (V : Type) : CowLeafOps (PhysState V) where
+  get_ref_count := fun s phys =>
+    ok ⟨BitVec.ofNat 8 (min (s.refCount phys.bv) 255)⟩
+  copy_to_fresh_page := fun s old_phys =>
+    let nf := s.nextFree
+    let s' : PhysState V := {
+      ram      := fun f => if f = nf then s.ram old_phys.bv else s.ram f
+      refCount := fun f => if f = nf then 1 else s.refCount f
+      nextFree := nf + 1#64
+    }
+    ok (⟨nf⟩, s')
+  release_page := fun s phys =>
+    ok { s with refCount := fun f => if f = phys.bv then s.refCount f - 1 else s.refCount f }
+
+-- ============================================================================
+-- 3. Parameterized Paging Format (`Entry32` / `Entry64`, 2 / 3 / 4 levels)
+-- ============================================================================
+
+/-- Abstract interface capturing an x86 multi-level paging format (Legacy 2-level,
+    PAE 3-level, or Compat/Long 4-level) wired directly to Aeneas-translated
+    Rust `share_and_copy` and `cow_leaf`. -/
+structure PagingFormat where
+  Entry : Type
+  instInhab : Inhabited Entry
+  owns : Entry → Bool
+  frame : Entry → BitVec 64
+  /-- Maximum physical frame number accepted by `cow_leaf` (`2^20` for 32-bit, `2^40` for 64-bit). -/
+  frameBound : BitVec 64
+  /-- Number of levels below the root (`1` = Legacy, `2` = PAE, `3` = Compat/Long). -/
+  depth : Nat
+  /-- Number of entries in the root table (level 0). -/
+  rootSize : Nat
+  /-- Number of entries in every non-root table (levels `1 .. depth`). -/
+  innerSize : Nat
+  /-- User-accessible slot bound at level `l` (slots `≥ userLimit l` are kernel-only). -/
+  userLimit : Fin (depth + 1) → Nat
+  userLimit_root_le : userLimit ⟨0, Nat.zero_lt_succ _⟩ ≤ rootSize
+  userLimit_inner_le : ∀ (l : Fin (depth + 1)), l.val > 0 → userLimit l ≤ innerSize
+  /-- Extract the page-table index at level `l` from `va : BitVec 32`. -/
+  levelIdx : Fin (depth + 1) → BitVec 32 → Nat
+  levelIdx_root_lt : ∀ va, levelIdx ⟨0, Nat.zero_lt_succ _⟩ va < rootSize
+  levelIdx_inner_lt : ∀ (l : Fin (depth + 1)) (va : BitVec 32), l.val > 0 → levelIdx l va < innerSize
+  /-- Exact 3 GiB / 1 GiB kernel boundary: all level indices are user-valid iff `va < 0xC000_0000`. -/
+  userValid_iff : ∀ va : BitVec 32,
+    (∀ l, levelIdx l va < userLimit l) ↔ va < 0xC000_0000#32
+  /-- Exact 4 KiB virtual-page injectivity across all levels. -/
+  vpage_iff : ∀ va va' : BitVec 32,
+    vpageOf va' = vpageOf va ↔ ∀ l, levelIdx l va' = levelIdx l va
+  /-- Real Aeneas-translated Rust `share_and_copy`. -/
+  shareAndCopy : {H : Type} → ShareOps H → Slice Entry → Slice Entry → H →
+    Result (Slice Entry × Slice Entry × H)
+  shareAndCopy_spec : ∀ (src dst : Slice Entry) (rc : BitVec 64 → Nat),
+    src.length = dst.length →
+    shareAndCopy refShareOps src dst rc ⦃ (src', dst', _rc') =>
+      src'.length = src.length ∧
+      dst'.length = dst.length ∧
+      (∀ k, k < src.length →
+        dst'.val[k]! = src'.val[k]! ∧
+        owns src'.val[k]! = owns src.val[k]! ∧
+        (owns src.val[k]! = true → frame src'.val[k]! = frame src.val[k]!)) ⦄
+  /-- Real Aeneas-translated Rust `cow_leaf`. -/
+  cowLeaf : {H : Type} → CowLeafOps H → Entry → H → Result (Entry × H)
+  cowLeaf_spec : ∀ {V : Type} (slot : Entry) (phys0 : PhysState V),
+    owns slot = true →
+    phys0.nextFree < frameBound →
+    cowLeaf (physCowOps V) slot phys0 ⦃ (slot', phys1) =>
+      owns slot' = true ∧
+      (phys0.refCount (frame slot) = 1 →
+        frame slot' = frame slot ∧ phys1.ram = phys0.ram) ∧
+      (phys0.refCount (frame slot) ≠ 1 →
+        frame slot' = phys0.nextFree ∧
+        phys1.ram = (fun f => if f = phys0.nextFree then phys0.ram (frame slot) else phys0.ram f)) ⦄
+
+instance (fmt : PagingFormat) : Inhabited fmt.Entry := fmt.instInhab
+
+-- ============================================================================
+-- 4. Generic Multi-Level Machine State & Recursive Hardware Page Walk
+-- ============================================================================
+
+/-- Complete multi-level page-table machine state for ANY `fmt : PagingFormat`. -/
+structure MachineState (fmt : PagingFormat) (V : Type) where
+  roots    : Nat → Slice fmt.Entry
+  tables   : BitVec 64 → Slice fmt.Entry
+  ram      : BitVec 64 → V
+  refCount : BitVec 64 → Nat
+  nextFree : BitVec 64
+
+/-- Recursive hardware page walk starting from table `tbl` at level `k` (`0 ≤ k ≤ fmt.depth`). -/
+def walkFrom {fmt : PagingFormat} (tables : BitVec 64 → Slice fmt.Entry)
+    (va : BitVec 32) : (k : Nat) → (hk : k ≤ fmt.depth) → Slice fmt.Entry → Option (BitVec 64)
+  | k, hk, tbl =>
+    let l : Fin (fmt.depth + 1) := ⟨k, Nat.lt_succ_of_le hk⟩
+    if fmt.levelIdx l va < fmt.userLimit l then
+      let e := tbl.val[fmt.levelIdx l va]!
+      if fmt.owns e then
+        if hlt : k < fmt.depth then
+          walkFrom tables va (k + 1) hlt (tables (fmt.frame e))
+        else
+          some (fmt.frame e)
       else none
     else none
-  else none
+termination_by k _ _ => fmt.depth - k
 
-/-- **Unified Abstraction Function `interp`**:
-    Maps the concrete 3-level shared-tree machine to `AbstractSpace32 V`
-    by running `hwWalk3` on every `va : BitVec 32` across all 4 GiB! -/
-def interp3 {V : Type _} (st : MachineState V) : AbstractSpace32 V :=
-  fun p va =>
-    match hwWalk3 st p va with
-    | some dataFrame => some (st.ram dataFrame)
-    | none           => none
+/-- Full hardware page walk from process `p`'s root table for ANY `va : BitVec 32`. -/
+def hwWalk {fmt : PagingFormat} {V : Type} (st : MachineState fmt V)
+    (p : Nat) (va : BitVec 32) : Option (BitVec 64) :=
+  walkFrom st.tables va 0 (Nat.zero_le _) (st.roots p)
 
--- ============================================================================
--- 3. Unified Multi-Level Well-Formedness Invariant (`TreeWF`)
--- ============================================================================
+/-- Abstraction function mapping concrete multi-level state to `AbstractSpace32 V`. -/
+def interp {fmt : PagingFormat} {V : Type} (st : MachineState fmt V) : AbstractSpace32 V :=
+  fun p va => (hwWalk st p va).map st.ram
 
-/-- Predicate: `pdFrame` is a live PD referenced by some process `q`'s root. -/
-def LivePD {V : Type _} (st : MachineState V) (pdFrame : BitVec 64) : Prop :=
-  ∃ q i3, i3 < 3 ∧ entry64Owns (st.roots q).val[i3]! = true ∧ pteFrame (st.roots q).val[i3]! = pdFrame
+/-- Physical frame of the table reached at level `target` (`1 ≤ target ≤ fmt.depth`)
+    along `(p, va)`, if every ancestor slot along the path is owned and user-valid. -/
+def reachFrameFrom {fmt : PagingFormat} (tables : BitVec 64 → Slice fmt.Entry)
+    (va : BitVec 32) (target : Nat) :
+    (k : Nat) → (hk : k < target) → (ht : target ≤ fmt.depth) → Slice fmt.Entry → Option (BitVec 64)
+  | k, hk, ht, tbl =>
+    let l : Fin (fmt.depth + 1) := ⟨k, by omega⟩
+    if fmt.levelIdx l va < fmt.userLimit l then
+      let e := tbl.val[fmt.levelIdx l va]!
+      if fmt.owns e then
+        if hlt : k + 1 < target then
+          reachFrameFrom tables va target (k + 1) hlt ht (tables (fmt.frame e))
+        else
+          some (fmt.frame e)
+      else none
+    else none
+termination_by k _ _ _ => target - k
 
-/-- Predicate: `ptFrame` is a live PT referenced by some live PD. -/
-def LivePT {V : Type _} (st : MachineState V) (ptFrame : BitVec 64) : Prop :=
-  ∃ pdFrame i2, LivePD st pdFrame ∧ i2 < 512 ∧
-    entry64Owns (st.tables pdFrame).val[i2]! = true ∧ pteFrame (st.tables pdFrame).val[i2]! = ptFrame
+/-- Frame of the table at level `target` (`1 ≤ target ≤ fmt.depth`) reached by `(p, va)`. -/
+def reachFrame {fmt : PagingFormat} {V : Type} (st : MachineState fmt V)
+    (p : Nat) (va : BitVec 32) (target : Nat) (h0 : 0 < target) (ht : target ≤ fmt.depth) :
+    Option (BitVec 64) :=
+  reachFrameFrom st.tables va target 0 h0 ht (st.roots p)
 
-/-- Unified well-formedness invariant across all 3 levels (PD, PT, Data):
-    1. Every process's user root has length `3` (`PDPT[0..3)` = 3 GiB user space).
-    2. Every physical page-table frame has length `512` (512 × 8B = 4 KiB).
-    3. **Allocator freshness**: every live PD, PT, and Data frame is `< nextFree < 2^40`.
-    4. **Multi-level sharing soundness**:
-       - Two distinct live PT entries pointing to the same Data frame imply `refCount data ≥ 2`. -/
-structure TreeWF {V : Type _} (st : MachineState V) : Prop where
-  rootLen  : ∀ p, (st.roots p).length = 3
-  tableLen : ∀ f, (st.tables f).length = 512
-  freshPD  : ∀ f, LivePD st f → f < st.nextFree
-  freshPT  : ∀ f, LivePT st f → f < st.nextFree
-  freshData : ∀ p va df, hwWalk3 st p va = some df → df < st.nextFree
-  nextFreeBound : st.nextFree < 0x100_0000_0000#64
-  dataSharedGe2 : ∀ pt1 i1 pt2 i2,
-    LivePT st pt1 → LivePT st pt2 →
-    i1 < 512 → i2 < 512 →
+/-- Predicate: frame `f` is reachable as an inner table at some level `1 ≤ l ≤ fmt.depth`. -/
+def LiveTable {fmt : PagingFormat} {V : Type} (st : MachineState fmt V) (f : BitVec 64) : Prop :=
+  ∃ (p : Nat) (va : BitVec 32) (target : Nat) (h0 : 0 < target) (ht : target ≤ fmt.depth),
+    reachFrame st p va target h0 ht = some f
+
+/-- Predicate: frame `f` is reachable as a leaf PT (level `fmt.depth`). -/
+def LiveLeafPT {fmt : PagingFormat} {V : Type} (st : MachineState fmt V)
+    (hdepth : 0 < fmt.depth) (f : BitVec 64) : Prop :=
+  ∃ p va, reachFrame st p va fmt.depth hdepth (Nat.le_refl _) = some f
+
+/-- Well-formedness invariant for ANY `PagingFormat`. -/
+structure TreeWF {fmt : PagingFormat} {V : Type} (st : MachineState fmt V) : Prop where
+  rootLen       : ∀ p, (st.roots p).length = fmt.rootSize
+  tableLen      : ∀ f, (st.tables f).length = fmt.innerSize
+  nextFreeBound : st.nextFree < fmt.frameBound
+  /-- `st.nextFree` is strictly above every live table frame at every level. -/
+  freshTable    : ∀ f, LiveTable st f → f < st.nextFree
+  /-- `st.nextFree` is strictly above every live data frame across all 4 GiB. -/
+  freshData     : ∀ p va d, hwWalk st p va = some d → d < st.nextFree
+  /-- Any data frame mapped by two distinct `(leafPt, idx)` pairs has `refCount ≥ 2`. -/
+  dataSharedGe2 : ∀ (hdepth : 0 < fmt.depth) pt1 i1 pt2 i2,
+    LiveLeafPT st hdepth pt1 → LiveLeafPT st hdepth pt2 →
+    i1 < fmt.innerSize → i2 < fmt.innerSize →
     (pt1 ≠ pt2 ∨ i1 ≠ i2) →
-    entry64Owns (st.tables pt1).val[i1]! = true →
-    entry64Owns (st.tables pt2).val[i2]! = true →
-    pteFrame (st.tables pt1).val[i1]! = pteFrame (st.tables pt2).val[i2]! →
-    st.refCount (pteFrame (st.tables pt1).val[i1]!) ≥ 2
+    fmt.owns (st.tables pt1).val[i1]! = true →
+    fmt.owns (st.tables pt2).val[i2]! = true →
+    fmt.frame (st.tables pt1).val[i1]! = fmt.frame (st.tables pt2).val[i2]! →
+    st.refCount (fmt.frame (st.tables pt1).val[i1]!) ≥ 2
 
 -- ============================================================================
--- 4. Theorem 1: Kernel Space (`va ≥ 0xC000_0000`) Is Unreachable by Ring-3
+-- 5. Generic Walk Lemmas (Work for ALL Depths & Entry Types)
 -- ============================================================================
 
-/-- **Unified Kernel Isolation**:
-    In the unified 4 GiB model, NO guest process `p` can ever resolve any virtual
-    address `va ≥ 0xC000_0000` (the 1 GiB kernel + recursive page-table region). -/
-theorem tree_guest_cannot_access_kernel {V : Type _}
-    (st : MachineState V) (p : Nat) (va : BitVec 32)
-    (hKern : 0xC000_0000#32 ≤ va) :
-    interp3 st p va = none := by
-  have hi3 : vaPdptIdx va = 3 := by
-    unfold vaPdptIdx
-    have : va >>> 30 = 3#32 := by clear * - hKern; bv_decide
-    simpa [BitVec.toNat_eq] using congrArg BitVec.toNat this
-  unfold interp3 hwWalk3
-  simp [hi3]
+private theorem walkFrom_none_of_invalid {fmt : PagingFormat}
+    (tables : BitVec 64 → Slice fmt.Entry) (va : BitVec 32)
+    (k : Nat) (hk : k ≤ fmt.depth) (tbl : Slice fmt.Entry)
+    (hbad : ∃ l : Fin (fmt.depth + 1), k ≤ l.val ∧ ¬(fmt.levelIdx l va < fmt.userLimit l)) :
+    walkFrom tables va k hk tbl = none := by
+  unfold walkFrom
+  by_cases hcur : fmt.levelIdx ⟨k, Nat.lt_succ_of_le hk⟩ va < fmt.userLimit ⟨k, Nat.lt_succ_of_le hk⟩
+  · simp only [hcur, ↓reduceIte]
+    cases hown : fmt.owns tbl.val[fmt.levelIdx ⟨k, Nat.lt_succ_of_le hk⟩ va]!
+    · simp
+    · simp only [↓reduceIte]
+      rcases hbad with ⟨l, hkl, hlbad⟩
+      have hne : l.val ≠ k := by
+        intro heq
+        have hfin : l = ⟨k, Nat.lt_succ_of_le hk⟩ := Fin.ext heq
+        rw [hfin] at hlbad; exact hlbad hcur
+      have hlt : k < fmt.depth := by omega
+      simp only [hlt, ↓reduceDIte]
+      exact walkFrom_none_of_invalid tables va (k + 1) hlt _ ⟨l, by omega, hlbad⟩
+  · simp [hcur]
+termination_by fmt.depth - k
+
+/-- If `tables'` agrees with `tables` on `owns` and `frame` for every frame reachable
+    from `(k, tbl)` (and `tbl'` agrees with `tbl` at level `k`), then `walkFrom` agrees. -/
+private theorem walkFrom_congr {fmt : PagingFormat}
+    (tables tables' : BitVec 64 → Slice fmt.Entry) (va : BitVec 32)
+    (k : Nat) (hk : k ≤ fmt.depth) (tbl tbl' : Slice fmt.Entry)
+    (hCur :
+      let e  := tbl.val[fmt.levelIdx ⟨k, Nat.lt_succ_of_le hk⟩ va]!
+      let e' := tbl'.val[fmt.levelIdx ⟨k, Nat.lt_succ_of_le hk⟩ va]!
+      fmt.owns e' = fmt.owns e ∧ (fmt.owns e = true → fmt.frame e' = fmt.frame e))
+    (hInner : ∀ (t : Nat) (hkt : k < t) (ht : t ≤ fmt.depth) (f : BitVec 64),
+      reachFrameFrom tables va t k hkt ht tbl = some f →
+      let l : Fin (fmt.depth + 1) := ⟨t, Nat.lt_succ_of_le ht⟩
+      let e  := (tables f).val[fmt.levelIdx l va]!
+      let e' := (tables' f).val[fmt.levelIdx l va]!
+      fmt.owns e' = fmt.owns e ∧ (fmt.owns e = true → fmt.frame e' = fmt.frame e)) :
+    walkFrom tables' va k hk tbl' = walkFrom tables va k hk tbl := by
+  unfold walkFrom
+  by_cases hlim : fmt.levelIdx ⟨k, Nat.lt_succ_of_le hk⟩ va < fmt.userLimit ⟨k, Nat.lt_succ_of_le hk⟩
+  · simp only [hlim, ↓reduceIte]
+    rcases hCur with ⟨howns, hfr⟩
+    rw [howns]
+    cases ho : fmt.owns tbl.val[fmt.levelIdx ⟨k, Nat.lt_succ_of_le hk⟩ va]!
+    · simp
+    · simp only [↓reduceIte, hfr ho]
+      by_cases hlt : k < fmt.depth
+      · simp only [hlt, ↓reduceDIte]
+        have hReachNext : reachFrameFrom tables va (k + 1) k (Nat.lt_succ_self k) hlt tbl =
+            some (fmt.frame tbl.val[fmt.levelIdx ⟨k, Nat.lt_succ_of_le hk⟩ va]!) := by
+          unfold reachFrameFrom
+          simp only [hlim, ho, ↓reduceIte, Nat.lt_irrefl, ↓reduceDIte]
+        have hCurNext := hInner (k + 1) (Nat.lt_succ_self k) hlt _ hReachNext
+        apply walkFrom_congr tables tables' va (k + 1) hlt _ _ hCurNext
+        intro t hkt ht f hrf
+        apply hInner t (by omega) ht f
+        unfold reachFrameFrom
+        simp only [hlim, ho, ↓reduceIte, hkt, ↓reduceDIte]
+        exact hrf
+      · simp only [hlt, ↓reduceDIte]
+  · simp only [hlim, ↓reduceIte]
+termination_by fmt.depth - k
+
+/-- Relating `walkFrom` to `reachFrameFrom` at the leaf level `fmt.depth`. -/
+private theorem walkFrom_eq_reachLeaf {fmt : PagingFormat}
+    (tables : BitVec 64 → Slice fmt.Entry) (va : BitVec 32)
+    (k : Nat) (hk : k < fmt.depth) (tbl : Slice fmt.Entry) :
+    walkFrom tables va k (Nat.le_of_lt hk) tbl =
+      match reachFrameFrom tables va fmt.depth k hk (Nat.le_refl _) tbl with
+      | none => none
+      | some leafPt =>
+        let lLeaf : Fin (fmt.depth + 1) := ⟨fmt.depth, Nat.lt_succ_self _⟩
+        if fmt.levelIdx lLeaf va < fmt.userLimit lLeaf then
+          let e := (tables leafPt).val[fmt.levelIdx lLeaf va]!
+          if fmt.owns e then some (fmt.frame e) else none
+        else none := by
+  unfold walkFrom reachFrameFrom
+  by_cases hlim : fmt.levelIdx ⟨k, Nat.lt_succ_of_le (Nat.le_of_lt hk)⟩ va <
+      fmt.userLimit ⟨k, Nat.lt_succ_of_le (Nat.le_of_lt hk)⟩
+  · simp only [hlim, ↓reduceIte]
+    cases ho : fmt.owns tbl.val[fmt.levelIdx ⟨k, Nat.lt_succ_of_le (Nat.le_of_lt hk)⟩ va]!
+    · simp
+    · simp only [↓reduceIte, hk, ↓reduceDIte]
+      by_cases hlt1 : k + 1 < fmt.depth
+      · simp only [hlt1, ↓reduceDIte]
+        exact walkFrom_eq_reachLeaf tables va (k + 1) hlt1 _
+      · have heq : k + 1 = fmt.depth := by omega
+        simp only [hlt1, ↓reduceDIte]
+        unfold walkFrom
+        have hnotlt : ¬(k + 1 < fmt.depth) := hlt1
+        simp only [hnotlt, ↓reduceDIte]
+        have hfin : (⟨k + 1, Nat.lt_succ_of_le hk⟩ : Fin (fmt.depth + 1)) = ⟨fmt.depth, Nat.lt_succ_self _⟩ :=
+          Fin.ext heq
+        simp only [hfin]
+  · simp only [hlim, ↓reduceIte]
+termination_by fmt.depth - k
+
+/-- Stepping `reachFrameFrom` one level deeper when the slot at level `t` is valid and owned. -/
+private theorem reachFrameFrom_step {fmt : PagingFormat}
+    (tables : BitVec 64 → Slice fmt.Entry) (va : BitVec 32)
+    (t : Nat) (ht : t < fmt.depth) (k : Nat) (hk : k < t) (tbl : Slice fmt.Entry)
+    (f : BitVec 64)
+    (hReach : reachFrameFrom tables va t k hk (Nat.le_of_lt ht) tbl = some f)
+    (hLim : fmt.levelIdx ⟨t, Nat.lt_succ_of_le (Nat.le_of_lt ht)⟩ va <
+            fmt.userLimit ⟨t, Nat.lt_succ_of_le (Nat.le_of_lt ht)⟩)
+    (hOwns : fmt.owns (tables f).val[fmt.levelIdx ⟨t, Nat.lt_succ_of_le (Nat.le_of_lt ht)⟩ va]! = true) :
+    reachFrameFrom tables va (t + 1) k (by omega) ht tbl =
+      some (fmt.frame (tables f).val[fmt.levelIdx ⟨t, Nat.lt_succ_of_le (Nat.le_of_lt ht)⟩ va]!) := by
+  unfold reachFrameFrom at hReach ⊢
+  by_cases hcur : fmt.levelIdx ⟨k, by omega⟩ va < fmt.userLimit ⟨k, by omega⟩
+  · simp only [hcur, ↓reduceIte] at hReach ⊢
+    cases ho : fmt.owns tbl.val[fmt.levelIdx ⟨k, by omega⟩ va]!
+    · simp only [ho, Bool.false_eq_true, ↓reduceIte, reduceCtorEq] at hReach
+    · simp only [ho, ↓reduceIte] at hReach ⊢
+      have hlt_next : k + 1 < t + 1 := by omega
+      simp only [hlt_next, ↓reduceDIte]
+      by_cases hlt1 : k + 1 < t
+      · simp only [hlt1, ↓reduceDIte] at hReach
+        exact reachFrameFrom_step tables va t ht (k + 1) hlt1 _ f hReach hLim hOwns
+      · have hkt : k + 1 = t := by omega
+        simp only [hlt1, ↓reduceDIte] at hReach
+        have hf : fmt.frame tbl.val[fmt.levelIdx ⟨k, by omega⟩ va]! = f := Option.some.inj hReach
+        rw [hf]
+        unfold reachFrameFrom
+        subst hkt
+        simp only [hLim, hOwns, ↓reduceIte, Nat.lt_irrefl, ↓reduceDIte]
+  · simp [hcur] at hReach
+termination_by t - k
+
+/-- If `tables'` agrees with `tables` on every frame reachable at levels `k + 1 .. target - 1`,
+    then `reachFrameFrom` to `target` produces the exact same frame. -/
+private theorem reachFrameFrom_congr {fmt : PagingFormat}
+    (tables tables' : BitVec 64 → Slice fmt.Entry) (va : BitVec 32)
+    (target : Nat) (ht : target ≤ fmt.depth)
+    (k : Nat) (hk : k < target) (tbl : Slice fmt.Entry)
+    (hSame : ∀ (t : Nat) (hkt : k < t) (htt : t < target) (f : BitVec 64),
+      reachFrameFrom tables va t k hkt (by omega) tbl = some f →
+      tables' f = tables f) :
+    reachFrameFrom tables' va target k hk ht tbl =
+    reachFrameFrom tables va target k hk ht tbl := by
+  unfold reachFrameFrom
+  by_cases hlim : fmt.levelIdx ⟨k, by omega⟩ va < fmt.userLimit ⟨k, by omega⟩
+  · simp only [hlim, ↓reduceIte]
+    cases ho : fmt.owns tbl.val[fmt.levelIdx ⟨k, by omega⟩ va]!
+    · simp
+    · simp only [↓reduceIte]
+      by_cases hlt1 : k + 1 < target
+      · simp only [hlt1, ↓reduceDIte]
+        have hReachNext : reachFrameFrom tables va (k + 1) k (Nat.lt_succ_self k) (by omega) tbl =
+            some (fmt.frame tbl.val[fmt.levelIdx ⟨k, by omega⟩ va]!) := by
+          unfold reachFrameFrom; simp only [hlim, ho, ↓reduceIte, Nat.lt_irrefl, ↓reduceDIte]
+        rw [hSame (k + 1) (Nat.lt_succ_self k) hlt1 _ hReachNext]
+        apply reachFrameFrom_congr tables tables' va target ht (k + 1) hlt1 _
+        intro t hkt htt f hrf
+        apply hSame t (by omega) htt f
+        unfold reachFrameFrom
+        simp only [hlim, ho, ↓reduceIte, hkt, ↓reduceDIte]
+        exact hrf
+      · simp only [hlt1, ↓reduceDIte]
+  · simp only [hlim, ↓reduceIte]
+termination_by target - k
+
+/-- If `va'` and `va` agree on all levels `k .. target - 1`, then `reachFrameFrom` agrees. -/
+private theorem reachFrameFrom_eq_of_indices {fmt : PagingFormat}
+    (tables : BitVec 64 → Slice fmt.Entry) (va va' : BitVec 32)
+    (target : Nat) (ht : target ≤ fmt.depth)
+    (k : Nat) (hk : k < target) (tbl : Slice fmt.Entry)
+    (hIdx : ∀ (l : Fin (fmt.depth + 1)), k ≤ l.val → l.val < target →
+      fmt.levelIdx l va' = fmt.levelIdx l va) :
+    reachFrameFrom tables va' target k hk ht tbl =
+    reachFrameFrom tables va target k hk ht tbl := by
+  unfold reachFrameFrom
+  dsimp only
+  have hcur : fmt.levelIdx ⟨k, by omega⟩ va' = fmt.levelIdx ⟨k, by omega⟩ va :=
+    hIdx ⟨k, by omega⟩ (Nat.le_refl k) hk
+  rw [hcur]
+  by_cases hlim : fmt.levelIdx ⟨k, by omega⟩ va < fmt.userLimit ⟨k, by omega⟩
+  · simp only [hlim, ↓reduceIte]
+    cases ho : fmt.owns tbl.val[fmt.levelIdx ⟨k, by omega⟩ va]!
+    · simp
+    · simp only [↓reduceIte]
+      by_cases hlt1 : k + 1 < target
+      · simp only [hlt1, ↓reduceDIte]
+        exact reachFrameFrom_eq_of_indices tables va va' target ht (k + 1) hlt1 _
+          (fun l hge hlt => hIdx l (by omega) hlt)
+      · simp only [hlt1, ↓reduceDIte]
+  · simp only [hlim, ↓reduceIte]
+termination_by target - k
 
 -- ============================================================================
--- 5. Theorem 2: Multi-Level `fork` (`share_and_copy_e64` on Root ONLY)
---    Shares entire PD/PT subtrees — NEVER touches PDs, PTs, or Data frames —
---    and STILL exactly refines `absFork32` across all 4 GiB!
+-- 6. Theorem 1: Kernel Isolation Across All 4 GiB (ALL Formats)
 -- ============================================================================
 
-theorem tree_fork_refines {V : Type _}
-    (st : MachineState V) (parent child : Nat)
-    (hWf : TreeWF st) (hne : parent ≠ child) :
-    share_and_copy_e64 refShareOps (st.roots parent) (st.roots child) st.refCount
-      ⦃ (parent', child', rc') =>
-        let st' : MachineState V := {
+/-- **Theorem 1 (Kernel Isolation — ALL Paging Modes)**:
+    For EVERY `fmt : PagingFormat`, EVERY process `p`, and EVERY kernel virtual
+    address `va ≥ 0xC000_0000`, `hwWalk st p va = none` and `interp st p va = none`. -/
+theorem tree_guest_cannot_access_kernel {fmt : PagingFormat} {V : Type}
+    (st : MachineState fmt V) (p : Nat) (va : BitVec 32)
+    (hKern : va ≥ 0xC000_0000#32) :
+    hwWalk st p va = none ∧ interp st p va = none := by
+  have hnotlt : ¬(va < 0xC000_0000#32) := by clear * - hKern; bv_decide
+  have hnotall : ¬(∀ l, fmt.levelIdx l va < fmt.userLimit l) := by
+    intro hall; exact hnotlt ((fmt.userValid_iff va).mp hall)
+  have hex : ∃ l : Fin (fmt.depth + 1), 0 ≤ l.val ∧ ¬(fmt.levelIdx l va < fmt.userLimit l) := by
+    by_contra hnone
+    apply hnotall
+    intro l
+    by_contra hge
+    exact hnone ⟨l, Nat.zero_le _, hge⟩
+  have hw : hwWalk st p va = none := walkFrom_none_of_invalid st.tables va 0 (Nat.zero_le _) _ hex
+  exact ⟨hw, by unfold interp; rw [hw]; rfl⟩
+
+-- ============================================================================
+-- 7. Theorem 2: Multi-Level `fork` Refines `absFork32` (ALL Formats)
+-- ============================================================================
+
+/-- **Theorem 2 (Multi-Level Fork — ALL Paging Modes)**:
+    Running Rust `fmt.shareAndCopy` on ONLY the root table (`st.roots parent` →
+    `st.roots child`) — without touching any lower-level table or data frame —
+    **exactly refines `absFork32`** across ALL 4 GiB (`va : BitVec 32`)! -/
+theorem tree_fork_refines {fmt : PagingFormat} {V : Type}
+    (st : MachineState fmt V) (parent child : Nat)
+    (hWf : TreeWF st) (hNe : parent ≠ child) :
+    fmt.shareAndCopy refShareOps (st.roots parent) (st.roots child) st.refCount
+      ⦃ (parentRoot', childRoot', rc') =>
+        let st' : MachineState fmt V := {
           st with
-          roots := fun q => if q = parent then parent' else if q = child then child' else st.roots q
+          roots := fun q =>
+            if q = parent then parentRoot'
+            else if q = child then childRoot'
+            else st.roots q
           refCount := rc'
         }
-        interp3 st' = absFork32 (interp3 st) parent child ⦄ := by
+        interp st' = absFork32 (interp st) parent child ⦄ := by
   have hLen : (st.roots parent).length = (st.roots child).length := by
     rw [hWf.rootLen parent, hWf.rootLen child]
-  have hSpec := share_and_copy_e64_spec refShareOps
-    (fun rc f => rc f)
-    (fun rc p => by simp [refShareOps])
-    (st.roots parent) (st.roots child) st.refCount hLen
-  step as ⟨parent', child', rc', hplen, hclen, hslots, _⟩
-  have hp3 : (st.roots parent).length = 3 := hWf.rootLen parent
+  have hSpec := fmt.shareAndCopy_spec (st.roots parent) (st.roots child) st.refCount hLen
+  step as ⟨parentRoot', childRoot', rc', _, _, hslots⟩
+  have hRootLen : (st.roots parent).length = fmt.rootSize := hWf.rootLen parent
   funext q va
-  unfold interp3 absFork32 hwWalk3
-  by_cases hi3 : vaPdptIdx va < 3
-  · simp only [hi3, ↓reduceIte]
-    have hi3_len : vaPdptIdx va < (st.roots parent).length := by omega
-    rcases hslots (vaPdptIdx va) hi3_len with ⟨hdst, howns_eq, howned⟩
-    by_cases hqp : q = parent
+  unfold interp absFork32 hwWalk
+  have hidx_lt : fmt.levelIdx ⟨0, Nat.zero_lt_succ _⟩ va < (st.roots parent).length := by
+    rw [hRootLen]; exact fmt.levelIdx_root_lt va
+  rcases hslots _ hidx_lt with ⟨hdst, howns, hfr⟩
+  by_cases hqc : q = child
+  · subst hqc
+    have hne_sym : ¬(q = parent) := Ne.symm hNe
+    simp only [hne_sym, ↓reduceIte]
+    congr 1
+    apply walkFrom_congr st.tables st.tables va 0 (Nat.zero_le _) (st.roots parent) childRoot'
+    · rw [hdst]; exact ⟨howns, hfr⟩
+    · intro _ _ _ _ _; exact ⟨rfl, fun _ => rfl⟩
+  · by_cases hqp : q = parent
     · subst hqp
-      simp only [↓reduceIte, hne, howns_eq]
-      cases ho : entry64Owns (st.roots q).val[vaPdptIdx va]!
-      · simp
-      · have hfr : pteFrame parent'.val[vaPdptIdx va]! = pteFrame (st.roots q).val[vaPdptIdx va]! :=
-          (howned ho).2
-        rw [hfr]
-    · by_cases hqc : q = child
-      · subst hqc
-        simp only [hqp, ↓reduceIte, hdst, howns_eq]
-        cases ho : entry64Owns (st.roots parent).val[vaPdptIdx va]!
-        · simp
-        · have hfr : pteFrame parent'.val[vaPdptIdx va]! = pteFrame (st.roots parent).val[vaPdptIdx va]! :=
-            (howned ho).2
-          rw [hfr]
-      · simp [hqp, hqc]
-  · by_cases hqc : q = child <;> simp [hi3, hqc]
+      simp only [hqc, ↓reduceIte]
+      congr 1
+      apply walkFrom_congr st.tables st.tables va 0 (Nat.zero_le _) (st.roots q) parentRoot'
+      · exact ⟨howns, hfr⟩
+      · intro _ _ _ _ _; exact ⟨rfl, fun _ => rfl⟩
+    · simp only [hqp, hqc, ↓reduceIte]
 
 -- ============================================================================
--- 6. Theorem 3: Top-Down PD / PT COW Split (`share_and_copy_e64` on a Table)
---    Splitting a shared PD or PT frame into a fresh frame `nextFree` via Rust
---    `share_and_copy_e64` is 100% INVISIBLE to `interp3` across all 4 GiB!
+-- 8. Theorem 3: Top-Down Table COW Split Is a Silent Step (ALL Formats & Levels)
 -- ============================================================================
 
-/-- **PD Split Transparency (`tree_split_pd_preserves_interp`)**:
-    When process `p`'s `PDPT[i3]` points to a shared PD frame `oldPd`, allocating
-    a fresh frame `newPd = st.nextFree`, running Rust `share_and_copy_e64` from
-    `st.tables oldPd` into `st.tables newPd`, and repointing `(st.roots p)[i3]`
-    to `newPd` leaves `interp3 st' q va = interp3 st q va` for EVERY process `q`
-    and EVERY `va : BitVec 32` across all 4 GiB! -/
-theorem tree_split_pd_preserves_interp {V : Type _}
-    (st : MachineState V) (p i3 : Nat) (newPdSlot : Entry64)
-    (hWf : TreeWF st) (hi3 : i3 < 3)
-    (hOwned : entry64Owns (st.roots p).val[i3]! = true)
-    (hNewOwns : entry64Owns newPdSlot = true)
-    (hNewFrame : pteFrame newPdSlot = st.nextFree) :
-    let oldPd := pteFrame (st.roots p).val[i3]!
-    let newPd := st.nextFree
-    share_and_copy_e64 refShareOps (st.tables oldPd) (st.tables newPd) st.refCount
-      ⦃ (oldPd', newPd', rc') =>
-        let st' : MachineState V := {
+/-- **Theorem 3a (Top-Down Root-Child Split — ALL Paging Modes)**:
+    Splitting a shared level-1 table `oldTbl` (pointed to by `(st.roots p)[i0]`)
+    into fresh `newTbl = st.nextFree` via Rust `fmt.shareAndCopy` leaves
+    `interp st' = interp st` across ALL 4 GiB!
+    - In Legacy: splits a shared PT (from root PD).
+    - In PAE: splits a shared PD (from root PDPT).
+    - In Compat/Long: splits a shared PDPT (from root PML4). -/
+theorem tree_split_root_child_preserves_interp {fmt : PagingFormat} {V : Type}
+    (st : MachineState fmt V) (p i0 : Nat) (newSlot : fmt.Entry)
+    (hWf : TreeWF st) (hdepth : 0 < fmt.depth)
+    (hi0 : i0 < fmt.userLimit ⟨0, Nat.zero_lt_succ _⟩)
+    (hOwned : fmt.owns (st.roots p).val[i0]! = true)
+    (hNewOwns : fmt.owns newSlot = true)
+    (hNewFrame : fmt.frame newSlot = st.nextFree) :
+    let oldTbl := fmt.frame (st.roots p).val[i0]!
+    let newTbl := st.nextFree
+    fmt.shareAndCopy refShareOps (st.tables oldTbl) (st.tables newTbl) st.refCount
+      ⦃ (oldTbl', newTbl', rc') =>
+        let st' : MachineState fmt V := {
           st with
-          roots := fun q => if q = p then (st.roots p).setAtNat i3 newPdSlot else st.roots q
-          tables := fun f => if f = oldPd then oldPd' else if f = newPd then newPd' else st.tables f
+          roots := fun q => if q = p then (st.roots p).setAtNat i0 newSlot else st.roots q
+          tables := fun f => if f = oldTbl then oldTbl' else if f = newTbl then newTbl' else st.tables f
           refCount := rc'
           nextFree := st.nextFree + 1#64
         }
-        interp3 st' = interp3 st ⦄ := by
-  intro oldPd newPd
-  have hLen : (st.tables oldPd).length = (st.tables newPd).length := by
-    rw [hWf.tableLen oldPd, hWf.tableLen newPd]
-  have hSpec := share_and_copy_e64_spec refShareOps
-    (fun rc f => rc f)
-    (fun rc p => by simp [refShareOps])
-    (st.tables oldPd) (st.tables newPd) st.refCount hLen
-  step as ⟨oldPd', newPd', rc', _, _, hslots, _⟩
-  have hOldPdLen : (st.tables oldPd).length = 512 := hWf.tableLen oldPd
-  have hi3_len : i3 < (st.roots p).val.length := by
-    have := hWf.rootLen p; change i3 < (st.roots p).length; omega
-  have hOldNeNew : oldPd ≠ newPd := by
-    have hlt := hWf.freshPD oldPd ⟨p, i3, hi3, hOwned, rfl⟩
-    intro heq; rw [heq] at hlt; exact BitVec.lt_irrefl _ hlt
-  -- Helper: any live PT frame `pt` is `< st.nextFree`, hence `≠ newPd`!
-  have hPdIdxLt : ∀ va : BitVec 32, vaPdIdx va < 512 := by
-    intro va; unfold vaPdIdx
-    have : ((va >>> 21) &&& 0x1FF#32) < 512#32 := by clear * - va; bv_decide
-    simpa [BitVec.lt_def] using this
-  -- Also assume no live PT frame aliases `oldPd` (PDs and PTs are disjoint levels — proved cleanly when we show `pt ≠ oldPd` & `pt ≠ newPd`).
-  -- Wait: `oldPd'` has the EXACT same `entry64Owns` and `pteFrame` as `st.tables oldPd` at every slot `k < 512`!
-  -- So even WITHOUT a PD≠PT disjointness assumption, reading `oldPd'` gives the EXACT same `entry64Owns` and `pteFrame`!
-  have hOldPdEq : ∀ k, k < 512 →
-      entry64Owns oldPd'.val[k]! = entry64Owns (st.tables oldPd).val[k]! ∧
-      (entry64Owns (st.tables oldPd).val[k]! = true →
-        pteFrame oldPd'.val[k]! = pteFrame (st.tables oldPd).val[k]!) := by
+        interp st' = interp st ⦄ := by
+  intro oldTbl newTbl
+  have hLen : (st.tables oldTbl).length = (st.tables newTbl).length := by
+    rw [hWf.tableLen oldTbl, hWf.tableLen newTbl]
+  have hSpec := fmt.shareAndCopy_spec (st.tables oldTbl) (st.tables newTbl) st.refCount hLen
+  step as ⟨oldTbl', newTbl', rc', _, _, hslots⟩
+  have hOldLen : (st.tables oldTbl).length = fmt.innerSize := hWf.tableLen oldTbl
+  have hi0_len : i0 < (st.roots p).val.length := by
+    have h1 := hWf.rootLen p
+    have h2 := fmt.userLimit_root_le
+    change i0 < (st.roots p).length; omega
+  have hOldEq : ∀ k, k < fmt.innerSize →
+      fmt.owns oldTbl'.val[k]! = fmt.owns (st.tables oldTbl).val[k]! ∧
+      (fmt.owns (st.tables oldTbl).val[k]! = true →
+        fmt.frame oldTbl'.val[k]! = fmt.frame (st.tables oldTbl).val[k]!) := by
     intro k hk
-    rcases hslots k (by rw [hOldPdLen]; exact hk) with ⟨_, howns, howned⟩
-    exact ⟨howns, fun ho => (howned ho).2⟩
-  have hNewPdEq : ∀ k, k < 512 →
-      entry64Owns newPd'.val[k]! = entry64Owns (st.tables oldPd).val[k]! ∧
-      (entry64Owns (st.tables oldPd).val[k]! = true →
-        pteFrame newPd'.val[k]! = pteFrame (st.tables oldPd).val[k]!) := by
+    rcases hslots k (by rw [hOldLen]; exact hk) with ⟨_, ho, hfr⟩
+    exact ⟨ho, hfr⟩
+  have hNewEq : ∀ k, k < fmt.innerSize →
+      fmt.owns newTbl'.val[k]! = fmt.owns (st.tables oldTbl).val[k]! ∧
+      (fmt.owns (st.tables oldTbl).val[k]! = true →
+        fmt.frame newTbl'.val[k]! = fmt.frame (st.tables oldTbl).val[k]!) := by
     intro k hk
-    rcases hslots k (by rw [hOldPdLen]; exact hk) with ⟨hdst, howns, howned⟩
-    rw [hdst]; exact ⟨howns, fun ho => (howned ho).2⟩
-  have hPtIdxLt : ∀ va : BitVec 32, vaPtIdx va < 512 := by
-    intro va; unfold vaPtIdx
-    have : ((va >>> 12) &&& 0x1FF#32) < 512#32 := by clear * - va; bv_decide
-    simpa [BitVec.lt_def] using this
+    rcases hslots k (by rw [hOldLen]; exact hk) with ⟨hdst, ho, hfr⟩
+    rw [hdst]; exact ⟨ho, hfr⟩
+  let tables' : BitVec 64 → Slice fmt.Entry :=
+    fun f => if f = oldTbl then oldTbl' else if f = newTbl then newTbl' else st.tables f
+  have hInnerLive : ∀ (q : Nat) (va : BitVec 32) (t : Nat) (h0 : 0 < t) (ht : t ≤ fmt.depth)
+      (f : BitVec 64), reachFrame st q va t h0 ht = some f →
+      let l : Fin (fmt.depth + 1) := ⟨t, Nat.lt_succ_of_le ht⟩
+      let e  := (st.tables f).val[fmt.levelIdx l va]!
+      let e' := (tables' f).val[fmt.levelIdx l va]!
+      fmt.owns e' = fmt.owns e ∧ (fmt.owns e = true → fmt.frame e' = fmt.frame e) := by
+    intro q va t h0 ht f hrf
+    have hne_new : f ≠ newTbl := by
+      have hlt := hWf.freshTable f ⟨q, va, t, h0, ht, hrf⟩
+      intro heq; rw [heq] at hlt; exact BitVec.lt_irrefl _ hlt
+    dsimp only [tables']
+    by_cases hfeq : f = oldTbl
+    · subst hfeq; simp only [↓reduceIte]
+      exact hOldEq _ (fmt.levelIdx_inner_lt ⟨t, Nat.lt_succ_of_le ht⟩ va h0)
+    · simp [hfeq, hne_new]
   funext q va
-  unfold interp3 hwWalk3
-  by_cases hlt3 : vaPdptIdx va < 3
-  · simp only [hlt3, ↓reduceIte]
-    have hpd_lt := hPdIdxLt va
-    have hpt_lt := hPtIdxLt va
-    -- Helper: for any live PT `pt`, reading `st'.tables pt [vaPtIdx va]` gives the same `owns` & `frame` as `st.tables pt`!
-    have hPtSame : ∀ pt, LivePT st pt →
-        let e' := (if pt = oldPd then oldPd' else if pt = newPd then newPd' else st.tables pt).val[vaPtIdx va]!
-        let e  := (st.tables pt).val[vaPtIdx va]!
-        entry64Owns e' = entry64Owns e ∧ (entry64Owns e = true → pteFrame e' = pteFrame e) := by
-      intro pt hLivePt
-      dsimp only
-      have hne_new : pt ≠ newPd := by
-        have hlt := hWf.freshPT pt hLivePt
-        intro heq; rw [heq] at hlt; exact BitVec.lt_irrefl _ hlt
-      by_cases hEqOld : pt = oldPd
-      · subst hEqOld
-        simp only [↓reduceIte]; exact hOldPdEq (vaPtIdx va) hpt_lt
-      · simp [hEqOld, hne_new]
-    by_cases hTarget : q = p ∧ vaPdptIdx va = i3
-    · rcases hTarget with ⟨rfl, hi3_eq⟩
-      have hset_val : ((st.roots q).setAtNat i3 newPdSlot).val = (st.roots q).val.set i3 newPdSlot := by
-        simp [Slice.setAtNat]
-      simp only [↓reduceIte]
-      rw [hi3_eq, hset_val, List.getElem!_eq_getElem?_getD, List.getElem?_set_self hi3_len, Option.getD_some]
-      simp only [hNewOwns, hOwned, ↓reduceIte, hNewFrame]
-      have hne_sym : ¬(st.nextFree = oldPd) := Ne.symm hOldNeNew
-      simp only [newPd, hne_sym, ↓reduceIte]
-      rcases hNewPdEq (vaPdIdx va) hpd_lt with ⟨hpd_owns, hpd_fr⟩
-      rw [hpd_owns]
-      cases hde : entry64Owns (st.tables oldPd).val[vaPdIdx va]!
-      · simp
-      · simp only [↓reduceIte, hpd_fr hde]
-        have hLivePt : LivePT st (pteFrame (st.tables oldPd).val[vaPdIdx va]!) :=
-          ⟨oldPd, vaPdIdx va, ⟨q, i3, hi3, hOwned, rfl⟩, hpd_lt, hde, rfl⟩
-        rcases hPtSame _ hLivePt with ⟨hpt_owns, hpt_fr⟩
-        dsimp only [newPd] at hpt_owns hpt_fr
-        rw [hpt_owns]
-        cases hte : entry64Owns (st.tables (pteFrame (st.tables oldPd).val[vaPdIdx va]!)).val[vaPtIdx va]!
-        · simp
-        · simp only [↓reduceIte, hpt_fr hte]; rfl
-    · -- Any other `(q, vaPdptIdx va) ≠ (p, i3)`: root entry is unchanged!
-      have hRootEq : (if q = p then (st.roots p).setAtNat i3 newPdSlot else st.roots q).val[vaPdptIdx va]! =
-          (st.roots q).val[vaPdptIdx va]! := by
-        by_cases hqp : q = p
-        · subst hqp
-          have hne_i3 : vaPdptIdx va ≠ i3 := fun h => hTarget ⟨rfl, h⟩
-          have hset_val : ((st.roots q).setAtNat i3 newPdSlot).val = (st.roots q).val.set i3 newPdSlot := by
-            simp [Slice.setAtNat]
-          simp only [↓reduceIte]
-          rw [hset_val, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hne_i3),
+  unfold interp hwWalk
+  congr 1
+  by_cases hTarget : q = p ∧ fmt.levelIdx ⟨0, Nat.zero_lt_succ _⟩ va = i0
+  · rcases hTarget with ⟨rfl, hi0_eq⟩
+    have hset_val : ((st.roots q).setAtNat i0 newSlot).val = (st.roots q).val.set i0 newSlot := by
+      simp [Slice.setAtNat]
+    have hReachOld : reachFrame st q va 1 Nat.zero_lt_one hdepth = some oldTbl := by
+      unfold reachFrame reachFrameFrom
+      simp only [hi0_eq, hi0, hOwned, ↓reduceIte, Nat.lt_irrefl, ↓reduceDIte, oldTbl]
+    have hOldNeNew : oldTbl ≠ newTbl := by
+      have hlt := hWf.freshTable oldTbl ⟨q, va, 1, Nat.zero_lt_one, hdepth, hReachOld⟩
+      intro heq; rw [heq] at hlt; exact BitVec.lt_irrefl _ hlt
+    have hne_sym : ¬(st.nextFree = oldTbl) := Ne.symm hOldNeNew
+    unfold walkFrom
+    simp only [hi0_eq, hi0, ↓reduceIte]
+    rw [hset_val, List.getElem!_eq_getElem?_getD, List.getElem?_set_self hi0_len, Option.getD_some]
+    simp only [hNewOwns, hOwned, ↓reduceIte, hdepth, ↓reduceDIte, hNewFrame]
+    have hTblNew : tables' st.nextFree = newTbl' := by
+      dsimp only [tables', newTbl]; simp [hne_sym]
+    change walkFrom tables' va 1 hdepth (tables' st.nextFree) =
+           walkFrom st.tables va 1 hdepth (st.tables oldTbl)
+    rw [hTblNew]
+    apply walkFrom_congr st.tables tables' va 1 hdepth (st.tables oldTbl) newTbl'
+    · exact hNewEq _ (fmt.levelIdx_inner_lt ⟨1, Nat.lt_succ_of_le hdepth⟩ va Nat.zero_lt_one)
+    · intro t h1t ht f hrf
+      apply hInnerLive q va t (by omega) ht f
+      unfold reachFrame reachFrameFrom
+      simp only [hi0_eq, hi0, hOwned, ↓reduceIte, h1t, ↓reduceDIte]
+      exact hrf
+  · have hRootEq : (if q = p then (st.roots p).setAtNat i0 newSlot else st.roots q).val[
+        fmt.levelIdx ⟨0, Nat.zero_lt_succ _⟩ va]! =
+        (st.roots q).val[fmt.levelIdx ⟨0, Nat.zero_lt_succ _⟩ va]! := by
+      by_cases hqp : q = p
+      · subst hqp
+        have hne_i0 : fmt.levelIdx ⟨0, Nat.zero_lt_succ _⟩ va ≠ i0 := fun h => hTarget ⟨rfl, h⟩
+        have hset_val : ((st.roots q).setAtNat i0 newSlot).val = (st.roots q).val.set i0 newSlot := by
+          simp [Slice.setAtNat]
+        simp only [↓reduceIte]
+        rw [hset_val, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hne_i0),
+            ← List.getElem!_eq_getElem?_getD]
+      · simp [hqp]
+    apply walkFrom_congr st.tables tables' va 0 (Nat.zero_le _) (st.roots q)
+      (if q = p then (st.roots p).setAtNat i0 newSlot else st.roots q)
+    · rw [hRootEq]; exact ⟨rfl, fun _ => rfl⟩
+    · intro t h0t ht f hrf
+      exact hInnerLive q va t h0t ht f hrf
+
+/-- Helper for `tree_split_inner_preserves_interp`: splitting a child table `oldTbl`
+    pointed to by an inner non-leaf table `parentTbl[parentIdx]` preserves `walkFrom`
+    from any reachable frame `f` at any level `k ≥ 1`. -/
+private theorem walkFrom_split_inner_aux {fmt : PagingFormat} {V : Type}
+    (st : MachineState fmt V) (hWf : TreeWF st) (hdepth : 0 < fmt.depth)
+    (parentTbl oldTbl newTbl : BitVec 64) (parentIdx : Nat) (newSlot : fmt.Entry)
+    (oldTbl' newTbl' : Slice fmt.Entry)
+    (hNewFresh : newTbl = st.nextFree)
+    (hParentIdxLt : parentIdx < fmt.innerSize)
+    (hParentOwns : fmt.owns (st.tables parentTbl).val[parentIdx]! = true)
+    (hParentOld : fmt.frame (st.tables parentTbl).val[parentIdx]! = oldTbl)
+    (hNewSlotOwns : fmt.owns newSlot = true)
+    (hNewSlotFrame : fmt.frame newSlot = newTbl)
+    (hParentNotLeaf : ¬LiveLeafPT st hdepth parentTbl)
+    (hParentNeOld : parentTbl ≠ oldTbl)
+    (hParentNeNew : parentTbl ≠ newTbl)
+    (hOldEq : ∀ j, j < fmt.innerSize →
+      fmt.owns oldTbl'.val[j]! = fmt.owns (st.tables oldTbl).val[j]! ∧
+      (fmt.owns (st.tables oldTbl).val[j]! = true →
+        fmt.frame oldTbl'.val[j]! = fmt.frame (st.tables oldTbl).val[j]!))
+    (hNewEq : ∀ j, j < fmt.innerSize →
+      fmt.owns newTbl'.val[j]! = fmt.owns (st.tables oldTbl).val[j]! ∧
+      (fmt.owns (st.tables oldTbl).val[j]! = true →
+        fmt.frame newTbl'.val[j]! = fmt.frame (st.tables oldTbl).val[j]!))
+    (q : Nat) (va : BitVec 32) (k : Nat) (hk : 0 < k) (hkle : k ≤ fmt.depth)
+    (f : BitVec 64) (hReach : reachFrame st q va k hk hkle = some f)
+    (tbl' : Slice fmt.Entry)
+    (hTbl' : tbl' = (if f = parentTbl then (st.tables parentTbl).setAtNat parentIdx newSlot
+                     else if f = oldTbl then oldTbl'
+                     else if f = newTbl then newTbl'
+                     else st.tables f) ∨
+             (f = oldTbl ∧ tbl' = newTbl')) :
+    let tables' : BitVec 64 → Slice fmt.Entry := fun g =>
+      if g = parentTbl then (st.tables parentTbl).setAtNat parentIdx newSlot
+      else if g = oldTbl then oldTbl'
+      else if g = newTbl then newTbl'
+      else st.tables g
+    walkFrom tables' va k hkle tbl' = walkFrom st.tables va k hkle (st.tables f) := by
+  intro tables'
+  have hf_ne_new : f ≠ newTbl := by
+    have hlt := hWf.freshTable f ⟨q, va, k, hk, hkle, hReach⟩
+    intro heq; rw [heq, hNewFresh] at hlt; exact BitVec.lt_irrefl _ hlt
+  have hParentLen : parentIdx < (st.tables parentTbl).val.length := by
+    have := hWf.tableLen parentTbl; change parentIdx < (st.tables parentTbl).length; omega
+  have hidx_lt : fmt.levelIdx ⟨k, Nat.lt_succ_of_le hkle⟩ va < fmt.innerSize :=
+    fmt.levelIdx_inner_lt ⟨k, Nat.lt_succ_of_le hkle⟩ va hk
+  unfold walkFrom
+  by_cases hlim : fmt.levelIdx ⟨k, Nat.lt_succ_of_le hkle⟩ va < fmt.userLimit ⟨k, Nat.lt_succ_of_le hkle⟩
+  · simp only [hlim, ↓reduceIte]
+    rcases hTbl' with rfl | ⟨rfl, rfl⟩
+    · by_cases hfp : f = parentTbl
+      · subst hfp
+        simp only [↓reduceIte]
+        have hset_val : ((st.tables f).setAtNat parentIdx newSlot).val =
+            (st.tables f).val.set parentIdx newSlot := by simp [Slice.setAtNat]
+        by_cases his : fmt.levelIdx ⟨k, Nat.lt_succ_of_le hkle⟩ va = parentIdx
+        · rw [his, hset_val, List.getElem!_eq_getElem?_getD,
+              List.getElem?_set_self hParentLen, Option.getD_some]
+          simp only [hNewSlotOwns, hParentOwns, ↓reduceIte, hNewSlotFrame, hParentOld]
+          have hlt : k < fmt.depth := by
+            by_contra hge
+            have hkd : k = fmt.depth := by omega
+            subst hkd
+            exact hParentNotLeaf ⟨q, va, hReach⟩
+          simp only [hlt, ↓reduceDIte]
+          have hReachOld : reachFrame st q va (k + 1) (by omega) hlt = some oldTbl := by
+            have hstep := reachFrameFrom_step st.tables va k hlt 0 hk (st.roots q) f hReach hlim
+              (by rw [his]; exact hParentOwns)
+            rw [his, hParentOld] at hstep
+            exact hstep
+          have hOldNeNew : oldTbl ≠ newTbl := by
+            have hlt' := hWf.freshTable oldTbl ⟨q, va, k + 1, by omega, hlt, hReachOld⟩
+            intro heq; rw [heq, hNewFresh] at hlt'; exact BitVec.lt_irrefl _ hlt'
+          have hTblNew : tables' newTbl = newTbl' := by
+            dsimp only [tables']
+            simp [Ne.symm hParentNeNew, Ne.symm hOldNeNew]
+          rw [hTblNew]
+          exact walkFrom_split_inner_aux st hWf hdepth f oldTbl newTbl parentIdx newSlot
+            oldTbl' newTbl' hNewFresh hParentIdxLt hParentOwns hParentOld hNewSlotOwns hNewSlotFrame
+            hParentNotLeaf hParentNeOld hParentNeNew hOldEq hNewEq q va (k + 1) (by omega) hlt
+            oldTbl hReachOld newTbl' (Or.inr ⟨rfl, rfl⟩)
+        · rw [hset_val, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm his),
               ← List.getElem!_eq_getElem?_getD]
-        · simp [hqp]
-      rw [hRootEq]
-      cases hro : entry64Owns (st.roots q).val[vaPdptIdx va]!
-      · simp
-      · simp only [↓reduceIte]
-        set pd := pteFrame (st.roots q).val[vaPdptIdx va]!
-        have hLivePd : LivePD st pd := ⟨q, vaPdptIdx va, hlt3, hro, rfl⟩
-        have hPdNeNew : pd ≠ newPd := by
-          have hlt := hWf.freshPD pd hLivePd
-          intro heq; rw [heq] at hlt; exact BitVec.lt_irrefl _ hlt
-        have hPdSame :
-            let e' := (if pd = oldPd then oldPd' else if pd = newPd then newPd' else st.tables pd).val[vaPdIdx va]!
-            let e  := (st.tables pd).val[vaPdIdx va]!
-            entry64Owns e' = entry64Owns e ∧ (entry64Owns e = true → pteFrame e' = pteFrame e) := by
-          dsimp only
-          by_cases hEqOld : pd = oldPd
-          · rw [hEqOld]; simp only [↓reduceIte]; exact hOldPdEq (vaPdIdx va) hpd_lt
-          · simp [hEqOld, hPdNeNew]
-        rcases hPdSame with ⟨hpd_owns, hpd_fr⟩
-        rw [hpd_owns]
-        cases hde : entry64Owns (st.tables pd).val[vaPdIdx va]!
-        · simp
-        · simp only [↓reduceIte, hpd_fr hde]
-          have hLivePt : LivePT st (pteFrame (st.tables pd).val[vaPdIdx va]!) :=
-            ⟨pd, vaPdIdx va, hLivePd, hpd_lt, hde, rfl⟩
-          rcases hPtSame _ hLivePt with ⟨hpt_owns, hpt_fr⟩
-          rw [hpt_owns]
-          cases hte : entry64Owns (st.tables (pteFrame (st.tables pd).val[vaPdIdx va]!)).val[vaPtIdx va]!
+          cases ho : fmt.owns (st.tables f).val[fmt.levelIdx ⟨k, Nat.lt_succ_of_le hkle⟩ va]!
           · simp
-          · simp only [↓reduceIte, hpt_fr hte]
-  · simp [hlt3]
+          · simp only [↓reduceIte]
+            by_cases hlt : k < fmt.depth
+            · simp only [hlt, ↓reduceDIte]
+              have hReachNext := reachFrameFrom_step st.tables va k hlt 0 hk (st.roots q) f hReach hlim ho
+              exact walkFrom_split_inner_aux st hWf hdepth f oldTbl newTbl parentIdx newSlot
+                oldTbl' newTbl' hNewFresh hParentIdxLt hParentOwns hParentOld hNewSlotOwns hNewSlotFrame
+                hParentNotLeaf hParentNeOld hParentNeNew hOldEq hNewEq q va (k + 1) (by omega) hlt
+                _ hReachNext _ (Or.inl rfl)
+            · simp only [hlt, ↓reduceDIte]
+      · simp only [hfp, ↓reduceIte]
+        have hCurEq :
+            let e' := (if f = oldTbl then oldTbl' else if f = newTbl then newTbl' else st.tables f).val[
+                        fmt.levelIdx ⟨k, Nat.lt_succ_of_le hkle⟩ va]!
+            let e  := (st.tables f).val[fmt.levelIdx ⟨k, Nat.lt_succ_of_le hkle⟩ va]!
+            fmt.owns e' = fmt.owns e ∧ (fmt.owns e = true → fmt.frame e' = fmt.frame e) := by
+          dsimp only
+          by_cases hfo : f = oldTbl
+          · subst hfo; simp only [↓reduceIte]; exact hOldEq _ hidx_lt
+          · simp [hfo, hf_ne_new]
+        rcases hCurEq with ⟨hco, hcfr⟩
+        rw [hco]
+        cases ho : fmt.owns (st.tables f).val[fmt.levelIdx ⟨k, Nat.lt_succ_of_le hkle⟩ va]!
+        · simp
+        · simp only [↓reduceIte, hcfr ho]
+          by_cases hlt : k < fmt.depth
+          · simp only [hlt, ↓reduceDIte]
+            have hReachNext := reachFrameFrom_step st.tables va k hlt 0 hk (st.roots q) f hReach hlim ho
+            exact walkFrom_split_inner_aux st hWf hdepth parentTbl oldTbl newTbl parentIdx newSlot
+              oldTbl' newTbl' hNewFresh hParentIdxLt hParentOwns hParentOld hNewSlotOwns hNewSlotFrame
+              hParentNotLeaf hParentNeOld hParentNeNew hOldEq hNewEq q va (k + 1) (by omega) hlt
+              _ hReachNext _ (Or.inl rfl)
+          · simp only [hlt, ↓reduceDIte]
+    · rcases hNewEq _ hidx_lt with ⟨hco, hcfr⟩
+      rw [hco]
+      cases ho : fmt.owns (st.tables f).val[fmt.levelIdx ⟨k, Nat.lt_succ_of_le hkle⟩ va]!
+      · simp
+      · simp only [↓reduceIte, hcfr ho]
+        by_cases hlt : k < fmt.depth
+        · simp only [hlt, ↓reduceDIte]
+          have hReachNext := reachFrameFrom_step st.tables va k hlt 0 hk (st.roots q) f hReach hlim ho
+          exact walkFrom_split_inner_aux st hWf hdepth parentTbl f newTbl parentIdx newSlot
+            oldTbl' tbl' hNewFresh hParentIdxLt hParentOwns hParentOld hNewSlotOwns hNewSlotFrame
+            hParentNotLeaf hParentNeOld hParentNeNew hOldEq hNewEq q va (k + 1) (by omega) hlt
+            _ hReachNext _ (Or.inl rfl)
+        · simp only [hlt, ↓reduceDIte]
+  · simp only [hlim, ↓reduceIte]
+termination_by fmt.depth - k
 
--- ============================================================================
--- 7. Theorem 4: Multi-Level Write (`cow_leaf_e64` on Sole-Owned PD + PT)
---    Once top-down splits have made `p`'s PD and PT exclusive, running Rust
---    `cow_leaf_e64` + storing `val` into `ram` **exactly refines `absWrite32`**
---    across ALL 4 GiB (`va' : BitVec 32`)!
--- ============================================================================
-
-private theorem vpage_eq_iff_indices (va va' : BitVec 32)
-    (_h1 : vaPdptIdx va < 3) (_h2 : vaPdptIdx va' < 3) :
-    vpageOf va' = vpageOf va ↔
-      vaPdptIdx va' = vaPdptIdx va ∧ vaPdIdx va' = vaPdIdx va ∧ vaPtIdx va' = vaPtIdx va := by
-  unfold vpageOf vaPdptIdx vaPdIdx vaPtIdx
-  constructor
-  · intro heq
-    have h32 : va' >>> 12 = va >>> 12 := by
-      clear * - heq; bv_decide
-    refine ⟨?_, ?_, ?_⟩
-    · have : va' >>> 30 = va >>> 30 := by clear * - h32; bv_decide
-      exact congrArg BitVec.toNat this
-    · have : (va' >>> 21 &&& 0x1FF#32) = (va >>> 21 &&& 0x1FF#32) := by clear * - h32; bv_decide
-      exact congrArg BitVec.toNat this
-    · have : (va' >>> 12 &&& 0x1FF#32) = (va >>> 12 &&& 0x1FF#32) := by clear * - h32; bv_decide
-      exact congrArg BitVec.toNat this
-  · rintro ⟨h3, h2', h1'⟩
-    have h3b : va' >>> 30 = va >>> 30 := BitVec.eq_of_toNat_eq h3
-    have h2b : (va' >>> 21 &&& 0x1FF#32) = (va >>> 21 &&& 0x1FF#32) := BitVec.eq_of_toNat_eq h2'
-    have h1b : (va' >>> 12 &&& 0x1FF#32) = (va >>> 12 &&& 0x1FF#32) := BitVec.eq_of_toNat_eq h1'
-    clear * - h3b h2b h1b; bv_decide
-
-/-- **Multi-Level Write Refinement (`tree_write_refines`)**:
-    Given process `p` and user address `va < 0xC000_0000` whose PD and PT are
-    exclusively owned by `p` (after top-down PD/PT splits) and whose leaf PTE
-    owns a physical data frame (possibly still shared with other processes via
-    their own PTs!):
-    Running Rust `cow_leaf_e64` on `PT[vaPtIdx va]` and storing `val` into
-    `ram[pteFrame slot']` **exactly refines `absWrite32`** across ALL 4 GiB! -/
-theorem tree_write_refines {V : Type _}
-    (st : MachineState V) (p : Nat) (va : BitVec 32) (val : V)
-    (hWf : TreeWF st)
-    (hUserVa : va < 0xC000_0000#32)
-    (hPdptOwned : entry64Owns (st.roots p).val[vaPdptIdx va]! = true)
-    (hPdOwned : entry64Owns (st.tables (pteFrame (st.roots p).val[vaPdptIdx va]!)).val[vaPdIdx va]! = true)
-    (hPtOwned : entry64Owns
-      (st.tables (pteFrame (st.tables (pteFrame (st.roots p).val[vaPdptIdx va]!)).val[vaPdIdx va]!)).val[vaPtIdx va]! = true)
-    -- Exclusive PT (ensured by top-down PD + PT splits): no other `(q, va')` walks to this exact PT frame!
-    (hPtExclusive : ∀ q va',
-      vaPdptIdx va' < 3 →
-      entry64Owns (st.roots q).val[vaPdptIdx va']! = true →
-      entry64Owns (st.tables (pteFrame (st.roots q).val[vaPdptIdx va']!)).val[vaPdIdx va']! = true →
-      pteFrame (st.tables (pteFrame (st.roots q).val[vaPdptIdx va']!)).val[vaPdIdx va']! =
-        pteFrame (st.tables (pteFrame (st.roots p).val[vaPdptIdx va]!)).val[vaPdIdx va]! →
-      q = p ∧ vaPdptIdx va' = vaPdptIdx va ∧ vaPdIdx va' = vaPdIdx va)
-    -- PD frames are disjoint from the leaf PT frame being updated:
-    (hPtNotPd : ∀ pd, LivePD st pd →
-      pd ≠ pteFrame (st.tables (pteFrame (st.roots p).val[vaPdptIdx va]!)).val[vaPdIdx va]!) :
-    let pdFrame := pteFrame (st.roots p).val[vaPdptIdx va]!
-    let ptFrame := pteFrame (st.tables pdFrame).val[vaPdIdx va]!
-    let leafSlot := (st.tables ptFrame).val[vaPtIdx va]!
-    let phys0 : PhysState V := ⟨st.ram, st.refCount, st.nextFree⟩
-    cow_leaf_e64 (physCowOps V) leafSlot phys0
-      ⦃ (slot', phys1) =>
-        let pt' := (st.tables ptFrame).setAtNat (vaPtIdx va) slot'
-        let st' : MachineState V := {
+/-- **Theorem 3b (Top-Down Inner-Table Split — ALL Paging Modes & Levels)**:
+    Splitting ANY shared inner table `oldTbl` (pointed to by a non-leaf table
+    `parentTbl[parentIdx]`, e.g., a PT inside a PD in PAE/Compat, or a PD inside
+    a PDPT in Compat) into fresh `newTbl = st.nextFree` via Rust `fmt.shareAndCopy`
+    leaves `interp st' = interp st` across ALL 4 GiB! -/
+theorem tree_split_inner_preserves_interp {fmt : PagingFormat} {V : Type}
+    (st : MachineState fmt V) (parentTbl : BitVec 64) (parentIdx : Nat) (newSlot : fmt.Entry)
+    (hWf : TreeWF st) (hdepth : 0 < fmt.depth)
+    (hParentIdxLt : parentIdx < fmt.innerSize)
+    (hParentOwns : fmt.owns (st.tables parentTbl).val[parentIdx]! = true)
+    (hNewOwns : fmt.owns newSlot = true)
+    (hNewFrame : fmt.frame newSlot = st.nextFree)
+    (hParentNotLeaf : ¬LiveLeafPT st hdepth parentTbl)
+    (hParentNeOld : parentTbl ≠ fmt.frame (st.tables parentTbl).val[parentIdx]!)
+    (hParentNeNew : parentTbl ≠ st.nextFree) :
+    let oldTbl := fmt.frame (st.tables parentTbl).val[parentIdx]!
+    let newTbl := st.nextFree
+    fmt.shareAndCopy refShareOps (st.tables oldTbl) (st.tables newTbl) st.refCount
+      ⦃ (oldTbl', newTbl', rc') =>
+        let st' : MachineState fmt V := {
           st with
-          tables := fun f => if f = ptFrame then pt' else st.tables f
-          ram := fun f => if f = pteFrame slot' then val else phys1.ram f
+          tables := fun g =>
+            if g = parentTbl then (st.tables parentTbl).setAtNat parentIdx newSlot
+            else if g = oldTbl then oldTbl'
+            else if g = newTbl then newTbl'
+            else st.tables g
+          refCount := rc'
+          nextFree := st.nextFree + 1#64
+        }
+        interp st' = interp st ⦄ := by
+  intro oldTbl newTbl
+  have hLen : (st.tables oldTbl).length = (st.tables newTbl).length := by
+    rw [hWf.tableLen oldTbl, hWf.tableLen newTbl]
+  have hSpec := fmt.shareAndCopy_spec (st.tables oldTbl) (st.tables newTbl) st.refCount hLen
+  step as ⟨oldTbl', newTbl', rc', _, _, hslots⟩
+  have hOldLen : (st.tables oldTbl).length = fmt.innerSize := hWf.tableLen oldTbl
+  have hOldEq : ∀ k, k < fmt.innerSize →
+      fmt.owns oldTbl'.val[k]! = fmt.owns (st.tables oldTbl).val[k]! ∧
+      (fmt.owns (st.tables oldTbl).val[k]! = true →
+        fmt.frame oldTbl'.val[k]! = fmt.frame (st.tables oldTbl).val[k]!) := by
+    intro k hk
+    rcases hslots k (by rw [hOldLen]; exact hk) with ⟨_, ho, hfr⟩
+    exact ⟨ho, hfr⟩
+  have hNewEq : ∀ k, k < fmt.innerSize →
+      fmt.owns newTbl'.val[k]! = fmt.owns (st.tables oldTbl).val[k]! ∧
+      (fmt.owns (st.tables oldTbl).val[k]! = true →
+        fmt.frame newTbl'.val[k]! = fmt.frame (st.tables oldTbl).val[k]!) := by
+    intro k hk
+    rcases hslots k (by rw [hOldLen]; exact hk) with ⟨hdst, ho, hfr⟩
+    rw [hdst]; exact ⟨ho, hfr⟩
+  funext q va
+  unfold interp hwWalk
+  congr 1
+  unfold walkFrom
+  by_cases hlim : fmt.levelIdx ⟨0, Nat.zero_lt_succ _⟩ va < fmt.userLimit ⟨0, Nat.zero_lt_succ _⟩
+  · simp only [hlim, ↓reduceIte]
+    cases ho : fmt.owns (st.roots q).val[fmt.levelIdx ⟨0, Nat.zero_lt_succ _⟩ va]!
+    · simp
+    · simp only [↓reduceIte, hdepth, ↓reduceDIte]
+      have hReach1 : reachFrame st q va 1 Nat.zero_lt_one hdepth =
+          some (fmt.frame (st.roots q).val[fmt.levelIdx ⟨0, Nat.zero_lt_succ _⟩ va]!) := by
+        unfold reachFrame reachFrameFrom; simp only [hlim, ho, ↓reduceIte, Nat.lt_irrefl, ↓reduceDIte]
+      exact walkFrom_split_inner_aux st hWf hdepth parentTbl oldTbl newTbl parentIdx newSlot
+        oldTbl' newTbl' rfl hParentIdxLt hParentOwns rfl hNewOwns hNewFrame
+        hParentNotLeaf hParentNeOld hParentNeNew hOldEq hNewEq q va 1 Nat.zero_lt_one hdepth
+        _ hReach1 _ (Or.inl rfl)
+  · simp only [hlim, ↓reduceIte]
+
+-- ============================================================================
+-- 9. Theorem 4: Multi-Level Write (`cow_leaf` + Store) Refines `absWrite32`
+-- ============================================================================
+
+/-- **Theorem 4 (Multi-Level Write — ALL Paging Modes)**:
+    Once top-down splits have made `p`'s leaf PT frame `leafPt` along `va`
+    exclusive (no other `(q, va')` reaches `leafPt` unless `q = p` and all
+    non-leaf indices match) and distinct from all non-leaf tables, running
+    Rust `fmt.cowLeaf` + storing `val` into `ram` **exactly refines `absWrite32`**
+    across ALL 4 GiB (`va' : BitVec 32`)! -/
+theorem tree_write_refines {fmt : PagingFormat} {V : Type}
+    (st : MachineState fmt V) (p : Nat) (va : BitVec 32) (val : V)
+    (leafPt : BitVec 64)
+    (hWf : TreeWF st) (hdepth : 0 < fmt.depth)
+    (hUserVa : va < 0xC000_0000#32)
+    (hReachLeaf : reachFrame st p va fmt.depth hdepth (Nat.le_refl _) = some leafPt)
+    (hLeafOwned : fmt.owns (st.tables leafPt).val[fmt.levelIdx ⟨fmt.depth, Nat.lt_succ_self _⟩ va]! = true)
+    -- `leafPt` is exclusively owned by `(p, va)`'s prefix of non-leaf indices.
+    (hLeafExclusive : ∀ (q : Nat) (va' : BitVec 32),
+      reachFrame st q va' fmt.depth hdepth (Nat.le_refl _) = some leafPt →
+      q = p ∧ ∀ (l : Fin (fmt.depth + 1)), l.val < fmt.depth →
+        fmt.levelIdx l va' = fmt.levelIdx l va)
+    -- `leafPt` does not alias any non-leaf table frame (level separation).
+    (hLeafNotInner : ∀ (q : Nat) (va' : BitVec 32) (t : Nat) (h0 : 0 < t) (ht : t < fmt.depth),
+      reachFrame st q va' t h0 (Nat.le_of_lt ht) = some leafPt → False) :
+    let leafIdx := fmt.levelIdx ⟨fmt.depth, Nat.lt_succ_self _⟩ va
+    let leafSlot := (st.tables leafPt).val[leafIdx]!
+    let phys0 : PhysState V := { ram := st.ram, refCount := st.refCount, nextFree := st.nextFree }
+    fmt.cowLeaf (physCowOps V) leafSlot phys0
+      ⦃ (slot', phys1) =>
+        let pt' := (st.tables leafPt).setAtNat leafIdx slot'
+        let st' : MachineState fmt V := {
+          st with
+          tables := fun f => if f = leafPt then pt' else st.tables f
+          ram := fun f => if f = fmt.frame slot' then val else phys1.ram f
           refCount := phys1.refCount
           nextFree := phys1.nextFree
         }
-        interp3 st' = absWrite32 (interp3 st) p va val ⦄ := by
-  intro pdFrame ptFrame leafSlot phys0
-  have hi3_lt : vaPdptIdx va < 3 := by
-    unfold vaPdptIdx
-    have : va >>> 30 < 3#32 := by clear * - hUserVa; bv_decide
-    simpa [BitVec.lt_def] using this
-  have hpd_lt : vaPdIdx va < 512 := by
-    unfold vaPdIdx
-    have : ((va >>> 21) &&& 0x1FF#32) < 512#32 := by clear * - va; bv_decide
-    simpa [BitVec.lt_def] using this
-  have hpt_lt : vaPtIdx va < 512 := by
-    unfold vaPtIdx
-    have : ((va >>> 12) &&& 0x1FF#32) < 512#32 := by clear * - va; bv_decide
-    simpa [BitVec.lt_def] using this
-  have hpt_len : vaPtIdx va < (st.tables ptFrame).val.length := by
-    have := hWf.tableLen ptFrame; change vaPtIdx va < (st.tables ptFrame).length; omega
-  have hLivePd : LivePD st pdFrame := ⟨p, vaPdptIdx va, hi3_lt, hPdptOwned, rfl⟩
-  have hLivePt : LivePT st ptFrame := ⟨pdFrame, vaPdIdx va, hLivePd, hpd_lt, hPdOwned, rfl⟩
-  have hNotFor : (leafSlot.bv &&& 0x800#64) = 0#64 := by
-    unfold entry64Owns at hPtOwned
-    generalize U64.bv leafSlot = c at hPtOwned ⊢
-    clear * - hPtOwned; bv_decide
+        interp st' = absWrite32 (interp st) p va val ⦄ := by
+  intro leafIdx leafSlot phys0
+  have hAllValid : ∀ l, fmt.levelIdx l va < fmt.userLimit l := (fmt.userValid_iff va).mpr hUserVa
+  have hLeafIdxLt : leafIdx < fmt.innerSize :=
+    fmt.levelIdx_inner_lt ⟨fmt.depth, Nat.lt_succ_self _⟩ va hdepth
+  have hLeafIdxLen : leafIdx < (st.tables leafPt).val.length := by
+    have := hWf.tableLen leafPt; change leafIdx < (st.tables leafPt).length; omega
+  have hLiveLeaf : LiveLeafPT st hdepth leafPt := ⟨p, va, hReachLeaf⟩
+  have hSpec := fmt.cowLeaf_spec leafSlot phys0 hLeafOwned hWf.nextFreeBound
+  step as ⟨slot', phys1, hslot'_owns, hcase1, hcase2⟩
+  let pt' := (st.tables leafPt).setAtNat leafIdx slot'
+  let tables' : BitVec 64 → Slice fmt.Entry := fun f => if f = leafPt then pt' else st.tables f
+  have hset_val : pt'.val = (st.tables leafPt).val.set leafIdx slot' := by simp [pt', Slice.setAtNat]
+  -- For EVERY `(q, va')`, `reachFrame` to `fmt.depth` is unchanged because `leafPt` is never an inner table!
+  have hReachUnchanged : ∀ q va',
+      reachFrameFrom tables' va' fmt.depth 0 hdepth (Nat.le_refl _) (st.roots q) =
+      reachFrameFrom st.tables va' fmt.depth 0 hdepth (Nat.le_refl _) (st.roots q) := by
+    intro q va'
+    apply reachFrameFrom_congr st.tables tables' va' fmt.depth (Nat.le_refl _) 0 hdepth (st.roots q)
+    intro t h0t htt f hrf
+    dsimp only [tables']
+    have hne : f ≠ leafPt := fun heq => hLeafNotInner q va' t h0t htt (by rw [← heq]; exact hrf)
+    simp [hne]
+  funext q va'
+  unfold interp absWrite32 hwWalk
+  dsimp only
+  have hWalk' := walkFrom_eq_reachLeaf tables' va' 0 hdepth (st.roots q)
+  have hWalk  := walkFrom_eq_reachLeaf st.tables va' 0 hdepth (st.roots q)
+  rw [hWalk', hWalk, hReachUnchanged q va']
+  by_cases hHit : q = p ∧ vpageOf va' = vpageOf va
+  · rcases hHit with ⟨rfl, hvp⟩
+    have hAllIdx : ∀ l, fmt.levelIdx l va' = fmt.levelIdx l va := (fmt.vpage_iff va va').mp hvp
+    have hReachSame : reachFrameFrom st.tables va' fmt.depth 0 hdepth (Nat.le_refl _) (st.roots q) = some leafPt := by
+      rw [reachFrameFrom_eq_of_indices st.tables va va' fmt.depth (Nat.le_refl _) 0 hdepth (st.roots q)
+            (fun l _ _ => hAllIdx l)]
+      exact hReachLeaf
+    simp only [hvp, and_self, ↓reduceIte, hReachSame]
+    have hLeafLim : fmt.levelIdx ⟨fmt.depth, Nat.lt_succ_self _⟩ va' <
+                    fmt.userLimit ⟨fmt.depth, Nat.lt_succ_self _⟩ := by
+      rw [hAllIdx]; exact hAllValid ⟨fmt.depth, Nat.lt_succ_self _⟩
+    have hLeafEq : fmt.levelIdx ⟨fmt.depth, Nat.lt_succ_self _⟩ va' = leafIdx := hAllIdx _
+    simp only [hLeafLim, ↓reduceIte]
+    rw [hLeafEq]
+    dsimp only [tables']
+    simp only [↓reduceIte]
+    rw [hset_val, List.getElem!_eq_getElem?_getD, List.getElem?_set_self hLeafIdxLen, Option.getD_some]
+    simp [hslot'_owns]
+  · simp only [hHit, ↓reduceIte]
+    cases hrf : reachFrameFrom st.tables va' fmt.depth 0 hdepth (Nat.le_refl _) (st.roots q)
+    · rfl
+    · rename_i pt_q
+      have hLivePtQ : LiveLeafPT st hdepth pt_q := ⟨q, va', hrf⟩
+      have hIdxQ_lt : fmt.levelIdx ⟨fmt.depth, Nat.lt_succ_self _⟩ va' < fmt.innerSize :=
+        fmt.levelIdx_inner_lt ⟨fmt.depth, Nat.lt_succ_self _⟩ va' hdepth
+      by_cases hLimQ : fmt.levelIdx ⟨fmt.depth, Nat.lt_succ_self _⟩ va' <
+                       fmt.userLimit ⟨fmt.depth, Nat.lt_succ_self _⟩
+      · simp only [hLimQ, ↓reduceIte]
+        have hEntrySame : (tables' pt_q).val[fmt.levelIdx ⟨fmt.depth, Nat.lt_succ_self _⟩ va']! =
+                          (st.tables pt_q).val[fmt.levelIdx ⟨fmt.depth, Nat.lt_succ_self _⟩ va']! ∧
+                          (pt_q ≠ leafPt ∨ fmt.levelIdx ⟨fmt.depth, Nat.lt_succ_self _⟩ va' ≠ leafIdx) := by
+          by_cases hEqPt : pt_q = leafPt
+          · subst hEqPt
+            rcases hLeafExclusive q va' hrf with ⟨rfl, hPre⟩
+            have hne_leaf : fmt.levelIdx ⟨fmt.depth, Nat.lt_succ_self _⟩ va' ≠ leafIdx := by
+              intro hleaf_eq
+              apply hHit
+              refine ⟨rfl, (fmt.vpage_iff va va').mpr ?_⟩
+              intro l
+              by_cases hlt : l.val < fmt.depth
+              · exact hPre l hlt
+              · have heq : l = ⟨fmt.depth, Nat.lt_succ_self _⟩ := Fin.ext (by have := l.isLt; dsimp; omega)
+                rw [heq]; exact hleaf_eq
+            refine ⟨?_, Or.inr hne_leaf⟩
+            dsimp only [tables']; simp only [↓reduceIte]
+            rw [hset_val, List.getElem!_eq_getElem?_getD,
+                List.getElem?_set_ne (Ne.symm hne_leaf), ← List.getElem!_eq_getElem?_getD]
+          · refine ⟨?_, Or.inl hEqPt⟩
+            dsimp only [tables']; simp [hEqPt]
+        rcases hEntrySame with ⟨hSlotEq, hDistinct⟩
+        rw [hSlotEq]
+        cases ho : fmt.owns (st.tables pt_q).val[fmt.levelIdx ⟨fmt.depth, Nat.lt_succ_self _⟩ va']!
+        · rfl
+        · simp only [↓reduceIte, Option.map_some]
+          by_cases hrc1 : st.refCount (fmt.frame leafSlot) = 1
+          · rcases hcase1 hrc1 with ⟨hfr_eq, hram_eq⟩
+            have hne_fr : fmt.frame (st.tables pt_q).val[fmt.levelIdx ⟨fmt.depth, Nat.lt_succ_self _⟩ va']! ≠
+                          fmt.frame slot' := by
+              intro heq
+              have hge2 := hWf.dataSharedGe2 hdepth leafPt leafIdx pt_q
+                (fmt.levelIdx ⟨fmt.depth, Nat.lt_succ_self _⟩ va')
+                hLiveLeaf hLivePtQ hLeafIdxLt hIdxQ_lt
+                (by rcases hDistinct with h | h; exact Or.inl (Ne.symm h); exact Or.inr (Ne.symm h))
+                hLeafOwned ho (by rw [← hfr_eq, heq])
+              dsimp only [leafSlot] at hrc1
+              omega
+            simp only [hne_fr, ↓reduceIte, hram_eq]
+          · rcases hcase2 hrc1 with ⟨hfr_eq, hram_eq⟩
+            have hWalkQ : hwWalk st q va' =
+                some (fmt.frame (st.tables pt_q).val[fmt.levelIdx ⟨fmt.depth, Nat.lt_succ_self _⟩ va']!) := by
+              unfold hwWalk
+              rw [walkFrom_eq_reachLeaf st.tables va' 0 hdepth (st.roots q), hrf]
+              simp only [hLimQ, ho, ↓reduceIte]
+            have hlt_nf := hWf.freshData q va' _ hWalkQ
+            have hne_nf : fmt.frame (st.tables pt_q).val[fmt.levelIdx ⟨fmt.depth, Nat.lt_succ_self _⟩ va']! ≠
+                          st.nextFree := by
+              intro heq; rw [heq] at hlt_nf; exact BitVec.lt_irrefl _ hlt_nf
+            simp only [hfr_eq, hram_eq, hne_nf, ↓reduceIte]
+      · simp only [hLimQ, ↓reduceIte]; rfl
+
+-- ============================================================================
+-- 10. Concrete Instantiations for ALL THREE x86 Paging Modes!
+-- ============================================================================
+
+/-- Physical page frame number of a 64-bit PTE (`Entry64`). -/
+def pteFrame64 (e : Entry64) : BitVec 64 := (e.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12
+
+/-- Physical page frame number of a 32-bit PTE (`Entry32`), zero-extended to `BitVec 64`. -/
+def pteFrame32 (e : Entry32) : BitVec 64 := entry32PageNum e
+
+/-- Proof that Rust `cow_leaf_e64` satisfies the generic `PagingFormat.cowLeaf_spec`. -/
+private theorem cow_leaf_e64_phys_spec {V : Type} (slot : Entry64) (phys0 : PhysState V)
+    (hOwns : entry64Owns slot = true) (hBound : phys0.nextFree < 0x100_0000_0000#64) :
+    cow_leaf_e64 (physCowOps V) slot phys0 ⦃ (slot', phys1) =>
+      entry64Owns slot' = true ∧
+      (phys0.refCount (pteFrame64 slot) = 1 →
+        pteFrame64 slot' = pteFrame64 slot ∧ phys1.ram = phys0.ram) ∧
+      (phys0.refCount (pteFrame64 slot) ≠ 1 →
+        pteFrame64 slot' = phys0.nextFree ∧
+        phys1.ram = (fun f => if f = phys0.nextFree then phys0.ram (pteFrame64 slot) else phys0.ram f)) ⦄ := by
+  have hNotFor : (slot.bv &&& 0x800#64) = 0#64 := by
+    unfold entry64Owns at hOwns
+    generalize U64.bv slot = c at hOwns ⊢
+    clear * - hOwns; bv_decide
   unfold cow_leaf_e64
   step as ⟨old_phys, hold_phys⟩
+  have hold_eq : old_phys.bv = pteFrame64 slot := hold_phys
   have hGetRef : (physCowOps V).get_ref_count phys0 old_phys ⦃ r =>
-      r.val = min (st.refCount old_phys.bv) 255 ⦄ := by
-    simp [physCowOps, phys0]
+      r.val = min (phys0.refCount old_phys.bv) 255 ⦄ := by
+    simp only [physCowOps, WP.spec_ok]
+    change (BitVec.ofNat 8 (min (phys0.refCount old_phys.bv) 255)).toNat = _
+    rw [BitVec.toNat_ofNat]; omega
   step as ⟨r, hr_val⟩
   by_cases hr1 : r = 1#u8
-  · -- Case 1: Sole owner (`refCount old_phys == 1`), in-place promotion!
-    have href1 : st.refCount (pteFrame (st.tables ptFrame).val[vaPtIdx va]!) = 1 := by
+  · have hrc1 : phys0.refCount (pteFrame64 slot) = 1 := by
       have h1 : r.val = 1 := by rw [hr1]; rfl
-      unfold pteFrame; rw [← hold_phys]
-      have : min (st.refCount old_phys.bv) 255 = 1 := by omega
-      omega
+      rw [← hold_eq]; omega
     simp only [hr1, ↓reduceIte]
     step as ⟨bfor, hbfor⟩
     have hbfor_f : bfor = false := by rw [hbfor, hNotFor]; rfl
     rw [ite_eq_right_iff.mpr (fun h => by rw [hbfor_f] at h; cases h)]
-    step as ⟨slot1, hs1_rw, hs1_phys, hs1_flags⟩
-    have hslot1_owns : entry64Owns slot1 = true := by
-      unfold entry64Owns at hPtOwned ⊢
+    step as ⟨slot1, _, hs1_phys, hs1_flags⟩
+    have howns1 : entry64Owns slot1 = true := by
+      unfold entry64Owns at hOwns ⊢
       generalize U64.bv slot1 = a at hs1_flags ⊢
-      generalize U64.bv leafSlot = c at hs1_flags hPtOwned ⊢
-      clear * - hs1_flags hPtOwned; bv_decide
-    have hslot1_frame : pteFrame slot1 = pteFrame leafSlot := hs1_phys
-    funext q va'
-    unfold interp3 absWrite32 hwWalk3
-    by_cases hlt3' : vaPdptIdx va' < 3
-    · simp only [hlt3', ↓reduceIte]
-      have hpd_lt' : vaPdIdx va' < 512 := by
-        unfold vaPdIdx; have : ((va' >>> 21) &&& 0x1FF#32) < 512#32 := by clear * - va'; bv_decide
-        simpa [BitVec.lt_def] using this
-      have hpt_lt' : vaPtIdx va' < 512 := by
-        unfold vaPtIdx; have : ((va' >>> 12) &&& 0x1FF#32) < 512#32 := by clear * - va'; bv_decide
-        simpa [BitVec.lt_def] using this
-      by_cases hHit : q = p ∧ vpageOf va' = vpageOf va
-      · rcases hHit with ⟨rfl, hvp⟩
-        rcases (vpage_eq_iff_indices va va' hi3_lt hlt3').mp hvp with ⟨hi3_eq, hi2_eq, hi1_eq⟩
-        simp only [↓reduceIte, hvp, and_self]
-        rw [hi3_eq, hi2_eq, hi1_eq]
-        have hpd_ne : pdFrame ≠ ptFrame := hPtNotPd pdFrame hLivePd
-        have hset_val : ((st.tables ptFrame).setAtNat (vaPtIdx va) slot1).val =
-            (st.tables ptFrame).val.set (vaPtIdx va) slot1 := by simp [Slice.setAtNat]
-        dsimp only [pdFrame, ptFrame] at hpd_ne hPdOwned hset_val hpt_len ⊢
-        simp only [hPdptOwned, ↓reduceIte, hpd_ne, hPdOwned]
-        rw [hset_val, List.getElem!_eq_getElem?_getD, List.getElem?_set_self hpt_len, Option.getD_some]
-        simp [hslot1_owns]
-      · simp only [hHit, ↓reduceIte]
-        cases hro : entry64Owns (st.roots q).val[vaPdptIdx va']!
-        · simp
-        · simp only [↓reduceIte]
-          set pd' := pteFrame (st.roots q).val[vaPdptIdx va']!
-          have hpd'_ne : pd' ≠ ptFrame := hPtNotPd pd' ⟨q, vaPdptIdx va', hlt3', hro, rfl⟩
-          simp only [hpd'_ne, ↓reduceIte]
-          cases hdo : entry64Owns (st.tables pd').val[vaPdIdx va']!
-          · simp
-          · simp only [↓reduceIte]
-            set pt' := pteFrame (st.tables pd').val[vaPdIdx va']!
-            have hLivePt' : LivePT st pt' := ⟨pd', vaPdIdx va', ⟨q, vaPdptIdx va', hlt3', hro, rfl⟩, hpd_lt', hdo, rfl⟩
-            by_cases hEqPt : pt' = ptFrame
-            · rcases hPtExclusive q va' hlt3' hro hdo hEqPt with ⟨rfl, hi3_eq, hi2_eq⟩
-              have hne_ptIdx : vaPtIdx va' ≠ vaPtIdx va := by
-                intro h1eq
-                apply hHit
-                exact ⟨rfl, (vpage_eq_iff_indices va va' hi3_lt hlt3').mpr ⟨hi3_eq, hi2_eq, h1eq⟩⟩
-              have hset_val : ((st.tables ptFrame).setAtNat (vaPtIdx va) slot1).val =
-                  (st.tables ptFrame).val.set (vaPtIdx va) slot1 := by simp [Slice.setAtNat]
-              rw [hEqPt]
-              simp only [↓reduceIte]
-              rw [hset_val, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hne_ptIdx),
-                  ← List.getElem!_eq_getElem?_getD]
-              cases hto : entry64Owns (st.tables ptFrame).val[vaPtIdx va']!
-              · simp
-              · simp only [↓reduceIte]
-                have hne_fr : pteFrame (st.tables ptFrame).val[vaPtIdx va']! ≠ pteFrame slot1 := by
-                  intro heq
-                  have hge2 := hWf.dataSharedGe2 ptFrame (vaPtIdx va) ptFrame (vaPtIdx va')
-                    hLivePt hLivePt hpt_lt hpt_lt' (Or.inr (Ne.symm hne_ptIdx)) hPtOwned hto
-                    (by rw [← hslot1_frame, heq])
-                  omega
-                simp only [hne_fr, ↓reduceIte, phys0]
-            · simp only [hEqPt, ↓reduceIte]
-              cases hto : entry64Owns (st.tables pt').val[vaPtIdx va']!
-              · simp
-              · simp only [↓reduceIte]
-                have hne_fr : pteFrame (st.tables pt').val[vaPtIdx va']! ≠ pteFrame slot1 := by
-                  intro heq
-                  have hge2 := hWf.dataSharedGe2 ptFrame (vaPtIdx va) pt' (vaPtIdx va')
-                    hLivePt hLivePt' hpt_lt hpt_lt' (Or.inl (Ne.symm hEqPt)) hPtOwned hto
-                    (by rw [← hslot1_frame, heq])
-                  omega
-                simp only [hne_fr, ↓reduceIte, phys0]
-    · have hvp_ne : vpageOf va' ≠ vpageOf va := by
-        intro hvp
-        have h3eq : vaPdptIdx va' = vaPdptIdx va := by
-          unfold vpageOf at hvp; unfold vaPdptIdx
-          have : va' >>> 30 = va >>> 30 := by clear * - hvp; bv_decide
-          exact congrArg BitVec.toNat this
-        omega
-      simp [hlt3', hvp_ne]
-  · -- Case 2: Shared (`refCount ≠ 1`), copies to fresh frame `st.nextFree`!
+      generalize U64.bv slot = c at hs1_flags hOwns ⊢
+      clear * - hs1_flags hOwns; bv_decide
+    constructor
+    · exact howns1
+    · constructor
+      · intro _; exact hs1_phys
+      · intro hne; exact absurd hrc1 hne
+  · have hrc_ne1 : phys0.refCount (pteFrame64 slot) ≠ 1 := by
+      intro h1
+      have hrv : r.val = 1 := by rw [hr_val, hold_eq, h1]; decide
+      apply hr1
+      scalar_tac
     rw [ite_eq_right_iff.mpr (fun h => absurd h hr1)]
     have hCopy : (physCowOps V).copy_to_fresh_page phys0 old_phys ⦃ (new_phys, hw1) =>
-        new_phys.bv = st.nextFree ∧
-        hw1.ram = (fun f => if f = st.nextFree then st.ram old_phys.bv else st.ram f) ⦄ := by
-      simp [physCowOps, phys0]
+        new_phys.bv = phys0.nextFree ∧
+        hw1.ram = (fun f => if f = phys0.nextFree then phys0.ram old_phys.bv else phys0.ram f) ⦄ := by
+      simp [physCowOps]
     step as ⟨new_phys, hw1, hnp_eq, hram1⟩
-    have hnp_lt : new_phys.bv < 0x100_0000_0000#64 := by rw [hnp_eq]; exact hWf.nextFreeBound
-    step as ⟨slot1, hs1_phys, hs1_rw, hs1_nf, hs1_pres⟩
+    have hnp_lt : new_phys.bv < 0x100_0000_0000#64 := by rw [hnp_eq]; exact hBound
+    step as ⟨slot1, hs1_phys, _, hs1_nf, hs1_pres⟩
     step as ⟨bowns, hbowns⟩
-    have hbowns_t : bowns = true := by rw [hbowns]; exact hPtOwned
+    have hbowns_t : bowns = true := by rw [hbowns]; exact hOwns
     rw [ite_eq_left_iff.mpr (fun h => absurd hbowns_t h)]
     have hRel : (physCowOps V).release_page hw1 old_phys ⦃ hw2 => hw2.ram = hw1.ram ⦄ := by
       simp [physCowOps]
     step as ⟨hw2, hram2⟩
-    have hslot1_owns : entry64Owns slot1 = true := by
-      unfold entry64Owns at hPtOwned ⊢
+    have howns1 : entry64Owns slot1 = true := by
+      unfold entry64Owns at hOwns ⊢
       generalize U64.bv slot1 = a at hs1_pres hs1_nf ⊢
-      generalize U64.bv leafSlot = c at hs1_pres hPtOwned ⊢
-      clear * - hs1_pres hs1_nf hPtOwned; bv_decide
-    have hslot1_frame : pteFrame slot1 = st.nextFree := by
-      unfold pteFrame; rw [hs1_phys, hnp_eq]
-    funext q va'
-    unfold interp3 absWrite32 hwWalk3
-    by_cases hlt3' : vaPdptIdx va' < 3
-    · simp only [hlt3', ↓reduceIte]
-      by_cases hHit : q = p ∧ vpageOf va' = vpageOf va
-      · rcases hHit with ⟨rfl, hvp⟩
-        rcases (vpage_eq_iff_indices va va' hi3_lt hlt3').mp hvp with ⟨hi3_eq, hi2_eq, hi1_eq⟩
-        simp only [↓reduceIte, hvp, and_self]
-        rw [hi3_eq, hi2_eq, hi1_eq]
-        have hpd_ne : pdFrame ≠ ptFrame := hPtNotPd pdFrame hLivePd
-        have hset_val : ((st.tables ptFrame).setAtNat (vaPtIdx va) slot1).val =
-            (st.tables ptFrame).val.set (vaPtIdx va) slot1 := by simp [Slice.setAtNat]
-        dsimp only [pdFrame, ptFrame] at hpd_ne hPdOwned hset_val hpt_len ⊢
-        simp only [hPdptOwned, ↓reduceIte, hpd_ne, hPdOwned]
-        rw [hset_val, List.getElem!_eq_getElem?_getD, List.getElem?_set_self hpt_len, Option.getD_some]
-        simp [hslot1_owns]
-      · simp only [hHit, ↓reduceIte]
-        cases hro : entry64Owns (st.roots q).val[vaPdptIdx va']!
-        · simp
-        · simp only [↓reduceIte]
-          set pd' := pteFrame (st.roots q).val[vaPdptIdx va']!
-          have hpd'_ne : pd' ≠ ptFrame := hPtNotPd pd' ⟨q, vaPdptIdx va', hlt3', hro, rfl⟩
-          simp only [hpd'_ne, ↓reduceIte]
-          cases hdo : entry64Owns (st.tables pd').val[vaPdIdx va']!
-          · simp
-          · simp only [↓reduceIte]
-            set pt' := pteFrame (st.tables pd').val[vaPdIdx va']!
-            by_cases hEqPt : pt' = ptFrame
-            · rcases hPtExclusive q va' hlt3' hro hdo hEqPt with ⟨rfl, hi3_eq, hi2_eq⟩
-              have hne_ptIdx : vaPtIdx va' ≠ vaPtIdx va := by
-                intro h1eq
-                apply hHit
-                exact ⟨rfl, (vpage_eq_iff_indices va va' hi3_lt hlt3').mpr ⟨hi3_eq, hi2_eq, h1eq⟩⟩
-              have hset_val : ((st.tables ptFrame).setAtNat (vaPtIdx va) slot1).val =
-                  (st.tables ptFrame).val.set (vaPtIdx va) slot1 := by simp [Slice.setAtNat]
-              rw [hEqPt]
-              simp only [↓reduceIte]
-              rw [hset_val, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hne_ptIdx),
-                  ← List.getElem!_eq_getElem?_getD]
-              cases hto : entry64Owns (st.tables ptFrame).val[vaPtIdx va']!
-              · simp
-              · simp only [↓reduceIte]
-                have hwalk : hwWalk3 st q va' = some (pteFrame (st.tables ptFrame).val[vaPtIdx va']!) := by
-                  unfold hwWalk3
-                  simp only [hlt3', hro, ↓reduceIte]
-                  change (if entry64Owns (st.tables pd').val[vaPdIdx va']! = true then _ else none) = _
-                  simp only [hdo, ↓reduceIte]
-                  change (if entry64Owns (st.tables pt').val[vaPtIdx va']! = true then _ else none) = _
-                  rw [hEqPt]; simp only [hto, ↓reduceIte]
-                  exact congrArg (fun f => some (pteFrame (st.tables f).val[vaPtIdx va']!)) hEqPt
-                have hlt_nf := hWf.freshData q va' _ hwalk
-                have hne_nf : pteFrame (st.tables ptFrame).val[vaPtIdx va']! ≠ st.nextFree := by
-                  intro heq; rw [heq] at hlt_nf; exact BitVec.lt_irrefl _ hlt_nf
-                simp only [hslot1_frame, hram2, hram1, hne_nf, ↓reduceIte]
-            · simp only [hEqPt, ↓reduceIte]
-              cases hto : entry64Owns (st.tables pt').val[vaPtIdx va']!
-              · simp
-              · simp only [↓reduceIte]
-                have hwalk : hwWalk3 st q va' = some (pteFrame (st.tables pt').val[vaPtIdx va']!) := by
-                  unfold hwWalk3
-                  simp only [hlt3', hro, ↓reduceIte]
-                  change (if entry64Owns (st.tables pd').val[vaPdIdx va']! = true then _ else none) = _
-                  simp only [hdo, ↓reduceIte]
-                  change (if entry64Owns (st.tables pt').val[vaPtIdx va']! = true then _ else none) = _
-                  simp only [hto, ↓reduceIte]; rfl
-                have hlt_nf := hWf.freshData q va' _ hwalk
-                have hne_nf : pteFrame (st.tables pt').val[vaPtIdx va']! ≠ st.nextFree := by
-                  intro heq; rw [heq] at hlt_nf; exact BitVec.lt_irrefl _ hlt_nf
-                simp only [hslot1_frame, hram2, hram1, hne_nf, ↓reduceIte]
-    · have hvp_ne : vpageOf va' ≠ vpageOf va := by
-        intro hvp
-        have h3eq : vaPdptIdx va' = vaPdptIdx va := by
-          unfold vpageOf at hvp; unfold vaPdptIdx
-          have : va' >>> 30 = va >>> 30 := by clear * - hvp; bv_decide
-          exact congrArg BitVec.toNat this
-        omega
-      simp [hlt3', hvp_ne]
+      generalize U64.bv slot = c at hs1_pres hOwns ⊢
+      clear * - hs1_pres hs1_nf hOwns; bv_decide
+    refine ⟨howns1, fun h1 => absurd h1 hrc_ne1, fun _ => ⟨?_, ?_⟩⟩
+    · unfold pteFrame64; rw [hs1_phys, hnp_eq]
+    · rw [hram2, hram1, hold_eq]
+
+/-- Proof that Rust `cow_leaf_e32` satisfies the generic `PagingFormat.cowLeaf_spec`. -/
+private theorem cow_leaf_e32_phys_spec {V : Type} (slot : Entry32) (phys0 : PhysState V)
+    (hOwns : entry32Owns slot = true) (hBound : phys0.nextFree < 0x10_0000#64) :
+    cow_leaf_e32 (physCowOps V) slot phys0 ⦃ (slot', phys1) =>
+      entry32Owns slot' = true ∧
+      (phys0.refCount (pteFrame32 slot) = 1 →
+        pteFrame32 slot' = pteFrame32 slot ∧ phys1.ram = phys0.ram) ∧
+      (phys0.refCount (pteFrame32 slot) ≠ 1 →
+        pteFrame32 slot' = phys0.nextFree ∧
+        phys1.ram = (fun f => if f = phys0.nextFree then phys0.ram (pteFrame32 slot) else phys0.ram f)) ⦄ := by
+  have hNotFor : (slot.bv &&& 0x800#32) = 0#32 := by
+    unfold entry32Owns at hOwns
+    generalize U32.bv slot = c at hOwns ⊢
+    clear * - hOwns; bv_decide
+  unfold cow_leaf_e32
+  step as ⟨old_phys, hold_phys⟩
+  have hold_eq : old_phys.bv = pteFrame32 slot := hold_phys
+  have hGetRef : (physCowOps V).get_ref_count phys0 old_phys ⦃ r =>
+      r.val = min (phys0.refCount old_phys.bv) 255 ⦄ := by
+    simp only [physCowOps, WP.spec_ok]
+    change (BitVec.ofNat 8 (min (phys0.refCount old_phys.bv) 255)).toNat = _
+    rw [BitVec.toNat_ofNat]; omega
+  step as ⟨r, hr_val⟩
+  by_cases hr1 : r = 1#u8
+  · have hrc1 : phys0.refCount (pteFrame32 slot) = 1 := by
+      have h1 : r.val = 1 := by rw [hr1]; rfl
+      rw [← hold_eq]; omega
+    simp only [hr1, ↓reduceIte]
+    step as ⟨bfor, hbfor⟩
+    have hbfor_f : bfor = false := by rw [hbfor, hNotFor]; rfl
+    rw [ite_eq_right_iff.mpr (fun h => by rw [hbfor_f] at h; cases h)]
+    step as ⟨slot1, _, hs1_phys, hs1_flags⟩
+    have howns1 : entry32Owns slot1 = true := by
+      unfold entry32Owns at hOwns ⊢
+      generalize U32.bv slot1 = a at hs1_flags ⊢
+      generalize U32.bv slot = c at hs1_flags hOwns ⊢
+      clear * - hs1_flags hOwns; bv_decide
+    have hfr1 : pteFrame32 slot1 = pteFrame32 slot := by
+      unfold pteFrame32 entry32PageNum
+      generalize U32.bv slot1 = a at hs1_phys ⊢
+      generalize U32.bv slot = c at hs1_phys ⊢
+      clear * - hs1_phys; bv_decide
+    constructor
+    · exact howns1
+    · constructor
+      · intro _; exact hfr1
+      · intro hne; exact absurd hrc1 hne
+  · have hrc_ne1 : phys0.refCount (pteFrame32 slot) ≠ 1 := by
+      intro h1
+      have hrv : r.val = 1 := by rw [hr_val, hold_eq, h1]; decide
+      apply hr1
+      scalar_tac
+    rw [ite_eq_right_iff.mpr (fun h => absurd h hr1)]
+    have hCopy : (physCowOps V).copy_to_fresh_page phys0 old_phys ⦃ (new_phys, hw1) =>
+        new_phys.bv = phys0.nextFree ∧
+        hw1.ram = (fun f => if f = phys0.nextFree then phys0.ram old_phys.bv else phys0.ram f) ⦄ := by
+      simp [physCowOps]
+    step as ⟨new_phys, hw1, hnp_eq, hram1⟩
+    have hnp_lt : new_phys.bv < 0x10_0000#64 := by rw [hnp_eq]; exact hBound
+    step as ⟨slot1, hs1_phys, _, hs1_nf, hs1_pres⟩
+    step as ⟨bowns, hbowns⟩
+    have hbowns_t : bowns = true := by rw [hbowns]; exact hOwns
+    rw [ite_eq_left_iff.mpr (fun h => absurd hbowns_t h)]
+    have hRel : (physCowOps V).release_page hw1 old_phys ⦃ hw2 => hw2.ram = hw1.ram ⦄ := by
+      simp [physCowOps]
+    step as ⟨hw2, hram2⟩
+    have howns1 : entry32Owns slot1 = true := by
+      unfold entry32Owns at hOwns ⊢
+      generalize U32.bv slot1 = a at hs1_pres hs1_nf ⊢
+      generalize U32.bv slot = c at hs1_pres hOwns ⊢
+      clear * - hs1_pres hs1_nf hOwns; bv_decide
+    refine ⟨howns1, fun h1 => absurd h1 hrc_ne1, fun _ => ⟨?_, ?_⟩⟩
+    · unfold pteFrame32
+      unfold entry32PageNum at hs1_phys ⊢
+      rw [← hnp_eq]
+      generalize U32.bv slot1 = a at hs1_phys ⊢
+      generalize U64.bv new_phys = n at hs1_phys hnp_lt ⊢
+      clear * - hs1_phys hnp_lt; bv_decide
+    · rw [hram2, hram1, hold_eq]
+
+/-- Shared `shareAndCopy_spec` proof for `Entry64` (used by both PAE and Compat/Long). -/
+private theorem share_and_copy_e64_format_spec
+    (src dst : Slice Entry64) (rc : BitVec 64 → Nat) (hlen : src.length = dst.length) :
+    share_and_copy_e64 refShareOps src dst rc ⦃ (src', dst', _rc') =>
+      src'.length = src.length ∧ dst'.length = dst.length ∧
+      (∀ k, k < src.length →
+        dst'.val[k]! = src'.val[k]! ∧
+        entry64Owns src'.val[k]! = entry64Owns src.val[k]! ∧
+        (entry64Owns src.val[k]! = true → pteFrame64 src'.val[k]! = pteFrame64 src.val[k]!)) ⦄ := by
+  have h := share_and_copy_e64_spec refShareOps (fun rc f => rc f)
+    (fun rc p => by simp [refShareOps]) src dst rc hlen
+  step as ⟨src', dst', rc', hs, hd, hslots, _⟩
+  refine ⟨hs, hd, fun k hk => ?_⟩
+  rcases hslots k hk with ⟨h1, h2, h3⟩
+  exact ⟨h1, h2, fun ho => (h3 ho).2⟩
+
+/-- **Mode 1: 32-bit Legacy 2-level Paging** (`Entry32`, `PD[0..767] → PT[0..1023]`). -/
+def legacyFormat : PagingFormat where
+  Entry := Entry32
+  instInhab := inferInstance
+  owns := entry32Owns
+  frame := pteFrame32
+  frameBound := 0x10_0000#64
+  depth := 1
+  rootSize := 1024
+  innerSize := 1024
+  userLimit := fun l => if l.1 = 0 then 768 else 1024
+  userLimit_root_le := by decide
+  userLimit_inner_le := fun ⟨l, hlt⟩ hl => by
+    match l with
+    | 0 => simp at hl
+    | 1 => simp
+  levelIdx := fun l va =>
+    if l.1 = 0 then (va >>> 22).toNat else ((va >>> 12) &&& 0x3FF#32).toNat
+  levelIdx_root_lt := fun va => by
+    simp only [↓reduceIte]
+    have : va >>> 22 < 1024#32 := by bv_decide
+    simpa [BitVec.lt_def] using this
+  levelIdx_inner_lt := fun ⟨l, hlt⟩ va hl => by
+    match l with
+    | 0 => simp at hl
+    | 1 =>
+      have : ((va >>> 12) &&& 0x3FF#32) < 1024#32 := by clear * - va; bv_decide
+      simpa [BitVec.lt_def] using this
+  userValid_iff := fun va => by
+    constructor
+    · intro hall
+      have h0 := hall ⟨0, by decide⟩
+      simp only [↓reduceIte] at h0
+      have h0bv : va >>> 22 < 768#32 := by simpa [BitVec.lt_def] using h0
+      clear * - h0bv; bv_decide
+    · intro hlt l
+      rcases l with ⟨l, hl_lt⟩
+      match l with
+      | 0 =>
+        simp only [↓reduceIte]
+        have : va >>> 22 < 768#32 := by clear * - hlt; bv_decide
+        simpa [BitVec.lt_def] using this
+      | 1 =>
+        have : ((va >>> 12) &&& 0x3FF#32) < 1024#32 := by clear * - va; bv_decide
+        simpa [BitVec.lt_def] using this
+  vpage_iff := fun va va' => by
+    unfold vpageOf
+    constructor
+    · intro hvp l
+      rcases l with ⟨l, hl_lt⟩
+      match l with
+      | 0 =>
+        simp only [↓reduceIte]
+        have : va' >>> 22 = va >>> 22 := by clear * - hvp; bv_decide
+        exact congrArg BitVec.toNat this
+      | 1 =>
+        have : ((va' >>> 12) &&& 0x3FF#32) = ((va >>> 12) &&& 0x3FF#32) := by clear * - hvp; bv_decide
+        exact congrArg BitVec.toNat this
+    · intro hall
+      have h0 := hall ⟨0, by decide⟩
+      have h1 := hall ⟨1, by decide⟩
+      simp only [↓reduceIte] at h0 h1
+      have hb0 : va' >>> 22 = va >>> 22 := BitVec.eq_of_toNat_eq h0
+      have hb1 : ((va' >>> 12) &&& 0x3FF#32) = ((va >>> 12) &&& 0x3FF#32) := BitVec.eq_of_toNat_eq h1
+      clear * - hb0 hb1; bv_decide
+  shareAndCopy := fun ops src dst hw => share_and_copy_e32 ops src dst hw
+  shareAndCopy_spec := fun src dst rc hlen => by
+    have h := share_and_copy_e32_spec refShareOps (fun rc f => rc f)
+      (fun rc p => by simp [refShareOps]) src dst rc hlen
+    step as ⟨src', dst', rc', hs, hd, hslots, _⟩
+    refine ⟨hs, hd, fun k hk => ?_⟩
+    rcases hslots k hk with ⟨h1, h2, h3⟩
+    refine ⟨h1, h2, fun ho => ?_⟩
+    have hfr32 := (h3 ho).2.1
+    unfold pteFrame32 entry32PageNum
+    generalize U32.bv src'.val[k]! = a at hfr32 ⊢
+    generalize U32.bv src.val[k]! = c at hfr32 ⊢
+    clear * - hfr32; bv_decide
+  cowLeaf := fun ops slot hw => cow_leaf_e32 ops slot hw
+  cowLeaf_spec := fun slot phys0 hOwns hBound => cow_leaf_e32_phys_spec slot phys0 hOwns hBound
+
+/-- **Mode 2: 32-bit PAE 3-level Paging** (`Entry64`, `PDPT[0..2] → PD[0..511] → PT[0..511]`). -/
+def paeFormat : PagingFormat where
+  Entry := Entry64
+  instInhab := inferInstance
+  owns := entry64Owns
+  frame := pteFrame64
+  frameBound := 0x100_0000_0000#64
+  depth := 2
+  rootSize := 4
+  innerSize := 512
+  userLimit := fun l => if l.1 = 0 then 3 else 512
+  userLimit_root_le := by decide
+  userLimit_inner_le := fun ⟨l, hlt⟩ hl => by
+    match l with
+    | 0 => simp at hl
+    | 1 => simp
+    | 2 => simp
+  levelIdx := fun l va =>
+    match l.1 with
+    | 0 => (va >>> 30).toNat
+    | 1 => ((va >>> 21) &&& 0x1FF#32).toNat
+    | _ => ((va >>> 12) &&& 0x1FF#32).toNat
+  levelIdx_root_lt := fun va => by
+    have : va >>> 30 < 4#32 := by bv_decide
+    simpa [BitVec.lt_def] using this
+  levelIdx_inner_lt := fun ⟨l, hlt⟩ va hl => by
+    match l with
+    | 0 => simp at hl
+    | 1 =>
+      have : ((va >>> 21) &&& 0x1FF#32) < 512#32 := by clear * - va; bv_decide
+      simpa [BitVec.lt_def] using this
+    | 2 =>
+      have : ((va >>> 12) &&& 0x1FF#32) < 512#32 := by clear * - va; bv_decide
+      simpa [BitVec.lt_def] using this
+  userValid_iff := fun va => by
+    constructor
+    · intro hall
+      have h0 : (va >>> 30).toNat < 3 := by simpa using hall ⟨0, by decide⟩
+      have h0bv : va >>> 30 < 3#32 := by simpa [BitVec.lt_def] using h0
+      clear * - h0bv; bv_decide
+    · intro hlt ⟨l, hl_lt⟩
+      match l with
+      | 0 =>
+        simp only [↓reduceIte]
+        have : va >>> 30 < 3#32 := by clear * - hlt; bv_decide
+        simpa [BitVec.lt_def] using this
+      | 1 =>
+        have : ((va >>> 21) &&& 0x1FF#32) < 512#32 := by clear * - va; bv_decide
+        simpa [BitVec.lt_def] using this
+      | 2 =>
+        simp only [OfNat.ofNat_ne_zero, ↓reduceIte]
+        have : ((va >>> 12) &&& 0x1FF#32) < 512#32 := by clear * - va; bv_decide
+        simpa [BitVec.lt_def] using this
+  vpage_iff := fun va va' => by
+    unfold vpageOf
+    constructor
+    · intro hvp ⟨l, hl_lt⟩
+      match l with
+      | 0 =>
+        have : va' >>> 30 = va >>> 30 := by clear * - hvp; bv_decide
+        exact congrArg BitVec.toNat this
+      | 1 =>
+        have : ((va' >>> 21) &&& 0x1FF#32) = ((va >>> 21) &&& 0x1FF#32) := by clear * - hvp; bv_decide
+        exact congrArg BitVec.toNat this
+      | 2 =>
+        have : ((va' >>> 12) &&& 0x1FF#32) = ((va >>> 12) &&& 0x1FF#32) := by clear * - hvp; bv_decide
+        exact congrArg BitVec.toNat this
+    · intro hall
+      have h0 : (va' >>> 30).toNat = (va >>> 30).toNat := by simpa using hall ⟨0, by decide⟩
+      have h1 : ((va' >>> 21) &&& 0x1FF#32).toNat = ((va >>> 21) &&& 0x1FF#32).toNat := by
+        simpa using hall ⟨1, by decide⟩
+      have h2 : ((va' >>> 12) &&& 0x1FF#32).toNat = ((va >>> 12) &&& 0x1FF#32).toNat := by
+        simpa using hall ⟨2, by decide⟩
+      have hb0 : va' >>> 30 = va >>> 30 := BitVec.eq_of_toNat_eq h0
+      have hb1 : ((va' >>> 21) &&& 0x1FF#32) = ((va >>> 21) &&& 0x1FF#32) := BitVec.eq_of_toNat_eq h1
+      have hb2 : ((va' >>> 12) &&& 0x1FF#32) = ((va >>> 12) &&& 0x1FF#32) := BitVec.eq_of_toNat_eq h2
+      clear * - hb0 hb1 hb2; bv_decide
+  shareAndCopy := fun ops src dst hw => share_and_copy_e64 ops src dst hw
+  shareAndCopy_spec := share_and_copy_e64_format_spec
+  cowLeaf := fun ops slot hw => cow_leaf_e64 ops slot hw
+  cowLeaf_spec := fun slot phys0 hOwns hBound => cow_leaf_e64_phys_spec slot phys0 hOwns hBound
+
+/-- **Mode 3: 64-bit Compat/Long 4-level Paging**
+    (`Entry64`, `PML4[0] → PDPT[0..2] → PD[0..511] → PT[0..511]`). -/
+def compatFormat : PagingFormat where
+  Entry := Entry64
+  instInhab := inferInstance
+  owns := entry64Owns
+  frame := pteFrame64
+  frameBound := 0x100_0000_0000#64
+  depth := 3
+  rootSize := 512
+  innerSize := 512
+  userLimit := fun l =>
+    match l.1 with
+    | 0 => 1
+    | 1 => 3
+    | _ => 512
+  userLimit_root_le := by decide
+  userLimit_inner_le := fun ⟨l, hlt⟩ hl => by
+    match l with
+    | 0 => simp at hl
+    | 1 => simp
+    | 2 => simp
+    | 3 => simp
+  levelIdx := fun l va =>
+    match l.1 with
+    | 0 => 0
+    | 1 => (va >>> 30).toNat
+    | 2 => ((va >>> 21) &&& 0x1FF#32).toNat
+    | _ => ((va >>> 12) &&& 0x1FF#32).toNat
+  levelIdx_root_lt := fun _ => by simp
+  levelIdx_inner_lt := fun ⟨l, hlt⟩ va hl => by
+    match l with
+    | 0 => simp at hl
+    | 1 =>
+      have : va >>> 30 < 512#32 := by clear * - va; bv_decide
+      simpa [BitVec.lt_def] using this
+    | 2 =>
+      have : ((va >>> 21) &&& 0x1FF#32) < 512#32 := by clear * - va; bv_decide
+      simpa [BitVec.lt_def] using this
+    | 3 =>
+      have : ((va >>> 12) &&& 0x1FF#32) < 512#32 := by clear * - va; bv_decide
+      simpa [BitVec.lt_def] using this
+  userValid_iff := fun va => by
+    constructor
+    · intro hall
+      have h1 : (va >>> 30).toNat < 3 := by simpa using hall ⟨1, by decide⟩
+      have h1bv : va >>> 30 < 3#32 := by simpa [BitVec.lt_def] using h1
+      clear * - h1bv; bv_decide
+    · intro hlt ⟨l, hl_lt⟩
+      match l with
+      | 0 => simp
+      | 1 =>
+        have : va >>> 30 < 3#32 := by clear * - hlt; bv_decide
+        simpa [BitVec.lt_def] using this
+      | 2 =>
+        have : ((va >>> 21) &&& 0x1FF#32) < 512#32 := by clear * - va; bv_decide
+        simpa [BitVec.lt_def] using this
+      | 3 =>
+        have : ((va >>> 12) &&& 0x1FF#32) < 512#32 := by clear * - va; bv_decide
+        simpa [BitVec.lt_def] using this
+  vpage_iff := fun va va' => by
+    unfold vpageOf
+    constructor
+    · intro hvp ⟨l, hl_lt⟩
+      match l with
+      | 0 => rfl
+      | 1 =>
+        have : va' >>> 30 = va >>> 30 := by clear * - hvp; bv_decide
+        exact congrArg BitVec.toNat this
+      | 2 =>
+        have : ((va' >>> 21) &&& 0x1FF#32) = ((va >>> 21) &&& 0x1FF#32) := by clear * - hvp; bv_decide
+        exact congrArg BitVec.toNat this
+      | 3 =>
+        have : ((va' >>> 12) &&& 0x1FF#32) = ((va >>> 12) &&& 0x1FF#32) := by clear * - hvp; bv_decide
+        exact congrArg BitVec.toNat this
+    · intro hall
+      have h1 : (va' >>> 30).toNat = (va >>> 30).toNat := by simpa using hall ⟨1, by decide⟩
+      have h2 : ((va' >>> 21) &&& 0x1FF#32).toNat = ((va >>> 21) &&& 0x1FF#32).toNat := by
+        simpa using hall ⟨2, by decide⟩
+      have h3 : ((va' >>> 12) &&& 0x1FF#32).toNat = ((va >>> 12) &&& 0x1FF#32).toNat := by
+        simpa using hall ⟨3, by decide⟩
+      have hb1 : va' >>> 30 = va >>> 30 := BitVec.eq_of_toNat_eq h1
+      have hb2 : ((va' >>> 21) &&& 0x1FF#32) = ((va >>> 21) &&& 0x1FF#32) := BitVec.eq_of_toNat_eq h2
+      have hb3 : ((va' >>> 12) &&& 0x1FF#32) = ((va >>> 12) &&& 0x1FF#32) := BitVec.eq_of_toNat_eq h3
+      clear * - hb1 hb2 hb3; bv_decide
+  shareAndCopy := fun ops src dst hw => share_and_copy_e64 ops src dst hw
+  shareAndCopy_spec := share_and_copy_e64_format_spec
+  cowLeaf := fun ops slot hw => cow_leaf_e64 ops slot hw
+  cowLeaf_spec := fun slot phys0 hOwns hBound => cow_leaf_e64_phys_spec slot phys0 hOwns hBound
 
 end RetroosPaging.TreeRefinement
