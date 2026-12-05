@@ -265,11 +265,10 @@ pub struct PcMachine {
     pub next_timer_ns: u64,
     pub irq_pending: bool,
     pub event_deferred: bool,
-    pub key_queue: [u8; 32],
+    pub key_queue: [u16; 32],
     pub key_head: u8,
     pub key_tail: u8,
     pub mouse: MouseState,
-    pub e0_pending: bool,
     pub vga: DosVideo,
     /// The 3dfx Voodoo board. Native-BIOS machines expose it only when boot
     /// discovery found a display mode capable of showing its output.
@@ -289,28 +288,26 @@ pub struct PcMachine {
 
 impl PcMachine {
     #[inline]
-    pub fn push_key(&mut self, sc: u8) {
-        let used = (self.key_tail.wrapping_sub(self.key_head)) & 31;
-        let free = 31 - used;
-        if free < if sc == 0xE0 { 2 } else { 1 } {
+    pub fn push_key(&mut self, key: crate::KeyEvent) {
+        let next = (self.key_tail + 1) & 31;
+        if next == self.key_head {
             return;
         }
-        let next = (self.key_tail + 1) & 31;
-        self.key_queue[self.key_tail as usize] = sc;
+        self.key_queue[self.key_tail as usize] = key.to_u16();
         self.key_tail = next;
     }
 
     #[inline]
-    pub fn peek_key(&self) -> Option<u8> {
+    pub fn peek_key(&self) -> Option<crate::KeyEvent> {
         if self.key_head == self.key_tail {
             None
         } else {
-            Some(self.key_queue[self.key_head as usize])
+            Some(crate::KeyEvent::from_u16(self.key_queue[self.key_head as usize]))
         }
     }
 
-    pub fn recent_keys(&self) -> [u8; 16] {
-        let mut out = [0u8; 16];
+    pub fn recent_keys(&self) -> [u16; 16] {
+        let mut out = [0u16; 16];
         let start = self.key_tail.wrapping_sub(16) & 31;
         for (i, slot) in out.iter_mut().enumerate() {
             *slot = self.key_queue[((start as usize) + i) & 31];
@@ -319,13 +316,13 @@ impl PcMachine {
     }
 
     #[inline]
-    pub fn pop_key(&mut self) -> Option<u8> {
+    pub fn pop_key(&mut self) -> Option<crate::KeyEvent> {
         if self.key_head == self.key_tail {
             return None;
         }
-        let sc = self.key_queue[self.key_head as usize];
+        let key = crate::KeyEvent::from_u16(self.key_queue[self.key_head as usize]);
         self.key_head = (self.key_head + 1) & 31;
-        Some(sc)
+        Some(key)
     }
 
     #[inline]
@@ -591,7 +588,6 @@ impl PcMachine {
             key_head: 0,
             key_tail: 0,
             mouse: MouseState::new(),
-            e0_pending: false,
             vga,
             voodoo: crate::kernel::platform::get().voodoo_emulation.then(vvoodoo::VVoodoo::new),
             scanout: crate::kernel::display::Scanout::new_boxed(),
@@ -604,18 +600,6 @@ impl PcMachine {
 }
 
 const KBD_TRACE: bool = false;
-
-pub(super) fn normalize_scancode(pc: &mut PcMachine, scancode: u8) -> Option<(bool, u8)> {
-    if scancode == 0xE0 {
-        pc.e0_pending = true;
-        return None;
-    }
-    let e0 = core::mem::take(&mut pc.e0_pending);
-    if e0 && matches!(scancode, 0x2A | 0xAA | 0x36 | 0xB6) {
-        return None;
-    }
-    Some((e0, scancode))
-}
 // ============================================================================
 // I/O port emulation
 // ============================================================================
@@ -964,16 +948,12 @@ pub fn audio_service<A: crate::Core>(
 pub fn queue_irq<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, regs: &mut Regs, event: crate::Irq) {
     use crate::Irq;
     match event {
-        Irq::Key(sc) => {
+        Irq::Key(key) => {
             if KBD_TRACE {
-                crate::compact_dbg_println!("[kbd] raw {:02X}{} e0p={}", sc,
-                    if sc & 0x80 != 0 { " REL" } else { "" }, pc.e0_pending as u8);
+                crate::compact_dbg_println!("[kbd] code={:02X}{}", key.code,
+                    if !key.pressed { " REL" } else { "" });
             }
-            let Some((e0, sc)) = normalize_scancode(pc, sc) else { return };
-            if e0 {
-                pc.push_key(0xE0);
-            }
-            pc.push_key(sc);
+            pc.push_key(key);
         }
         Irq::Mouse { dx, dy, buttons } => {
             let _ = pc.mouse.apply_packet(machine, &mut pc.vga, regs, dx, dy, buttons);

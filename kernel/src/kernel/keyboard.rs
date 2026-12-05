@@ -15,16 +15,16 @@ pub(crate) fn key_down(key: u8) -> bool {
     keyboard.0.down(key, false) || keyboard.0.down(key, true)
 }
 
-pub fn update_key_state(scancode: u8) -> bool {
+pub fn update_key_state(key: crate::KeyEvent) -> bool {
     let mut keyboard = KEYBOARD.lock();
-    let event = keyboard.0.feed(lib::keyboard::current(), scancode);
+    let event = keyboard.0.feed(lib::keyboard::current(), key.code, key.pressed);
     keyboard.1 = event;
     event.pressed
 }
 
 /// Keep lock/dead-key state with the console that owns this input stream.
-pub fn update_console(state: &mut State, scancode: u8) -> bool {
-    let event = state.feed(lib::keyboard::current(), scancode);
+pub fn update_console(state: &mut State, key: crate::KeyEvent) -> bool {
+    let event = state.feed(lib::keyboard::current(), key.code, key.pressed);
     *KEYBOARD.lock() = (*state, event);
     event.pressed
 }
@@ -42,8 +42,13 @@ pub fn control_state() -> u32 {
 pub fn oem_character(character: char) -> u8 {
     lib::codepage::current_codepage().encode_exact(character).unwrap_or(b'?')
 }
-pub fn ascii_to_scancodes(byte: u8) -> ([u8;16],usize) {
-    lib::keyboard::sequence(lib::keyboard::current(),char::from(byte))
+pub fn ascii_to_keys(byte: u8) -> ([crate::KeyEvent; 16], usize) {
+    let (seq, len) = lib::keyboard::sequence(lib::keyboard::current(), char::from(byte));
+    let mut out = [crate::KeyEvent::release(0); 16];
+    for i in 0..len {
+        out[i] = crate::KeyEvent::new(seq[i].0, seq[i].1);
+    }
+    (out, len)
 }
 
 #[cfg(test)]
@@ -73,39 +78,38 @@ mod tests {
     #[test]
     fn dead_keys_compose_or_preserve_both_characters() {
         let mut state = State::new();
-        assert!(state.feed(Layout::De,0x0d).dead);
-        state.feed(Layout::De,0x8d);
-        assert_eq!(state.feed(Layout::De,0x12).characters(), &['é']);
-        state.feed(Layout::De,0x92);
-        state.feed(Layout::De,0x29); state.feed(Layout::De,0xa9);
-        assert_eq!(state.feed(Layout::De,0x2d).characters(), &['^','x']);
-        state.feed(Layout::De,0x29); state.feed(Layout::De,0xa9);
-        assert_eq!(state.feed(Layout::De,0x39).characters(), &['^']);
+        assert!(state.feed(Layout::De, 0x0d, true).dead);
+        state.feed(Layout::De, 0x0d, false);
+        assert_eq!(state.feed(Layout::De, 0x12, true).characters(), &['é']);
+        state.feed(Layout::De, 0x12, false);
+        state.feed(Layout::De, 0x29, true); state.feed(Layout::De, 0x29, false);
+        assert_eq!(state.feed(Layout::De, 0x2d, true).characters(), &['^','x']);
+        state.feed(Layout::De, 0x29, true); state.feed(Layout::De, 0x29, false);
+        assert_eq!(state.feed(Layout::De, 0x39, true).characters(), &['^']);
     }
     #[test]
     fn right_alt_is_distinct_and_caps_toggles_once_per_press() {
         let mut state = State::new();
-        assert!(!state.feed(Layout::It,0xe0).pressed);
-        state.feed(Layout::It,0x38);
+        state.feed(Layout::It, 0xb8, true);
         assert!(state.altgr());
         assert!(!state.down(0x38,false));
-        assert_eq!(state.feed(Layout::It,0x27).characters(), &['@']);
-        state.feed(Layout::It,0xe0); state.feed(Layout::It,0xb8);
+        assert_eq!(state.feed(Layout::It, 0x27, true).characters(), &['@']);
+        state.feed(Layout::It, 0xb8, false);
         assert!(!state.altgr());
-        state.feed(Layout::It,0x3a); state.feed(Layout::It,0x3a);
-        assert_eq!(state.feed(Layout::It,0x1e).characters(), &['A']);
-        state.feed(Layout::It,0xba); state.feed(Layout::It,0x3a);
-        assert_eq!(state.feed(Layout::It,0x1e).characters(), &['a']);
+        state.feed(Layout::It, 0x3a, true); state.feed(Layout::It, 0x3a, true);
+        assert_eq!(state.feed(Layout::It, 0x1e, true).characters(), &['A']);
+        state.feed(Layout::It, 0x3a, false); state.feed(Layout::It, 0x3a, true);
+        assert_eq!(state.feed(Layout::It, 0x1e, true).characters(), &['a']);
     }
     #[test]
     fn text_injection_roundtrips_across_layouts() {
         for layout in [Layout::Us,Layout::De,Layout::It,Layout::Pl] {
             for character in "C:\\RETROOS\\NDN.EXE /? [x] {y} @ ^\n".chars() {
-                let (bytes,length) = sequence(layout,character);
+                let (keys,length) = sequence(layout,character);
                 assert_ne!(length,0,"{layout:?}: {character}");
                 let mut state = State::new();
                 let mut output = alloc::vec::Vec::new();
-                for &byte in &bytes[..length] { output.extend_from_slice(state.feed(layout,byte).characters()); }
+                for &(code, pressed) in &keys[..length] { output.extend_from_slice(state.feed(layout, code, pressed).characters()); }
                 assert_eq!(output, [character],"{layout:?}: {character}");
             }
         }
@@ -113,12 +117,12 @@ mod tests {
     #[test]
     fn left_alt_keeps_shortcut_identity_without_selecting_altgr() {
         let mut state = State::new();
-        state.feed(Layout::It,0x38);
+        state.feed(Layout::It, 0x38, true);
         assert!(!state.altgr());
-        assert_eq!(state.feed(Layout::It,0x2d).characters(),&['x']);
-        state.feed(Layout::It,0xb8);
-        state.feed(Layout::It,0xe0); state.feed(Layout::It,0x38);
-        assert_eq!(state.feed(Layout::It,0x27).characters(),&['@']);
+        assert_eq!(state.feed(Layout::It, 0x2d, true).characters(),&['x']);
+        state.feed(Layout::It, 0x38, false);
+        state.feed(Layout::It, 0xb8, true);
+        assert_eq!(state.feed(Layout::It, 0x27, true).characters(),&['@']);
     }
     #[test]
     fn russian_and_polish_are_unicode_before_guest_encoding() {

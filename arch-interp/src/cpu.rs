@@ -1173,12 +1173,12 @@ mod execution_tests {
         regs.set_ip32(0x7c00);
         assert!(matches!(machine.execute(&mut regs, &io, core::time::Duration::ZERO).0, KernelEvent::Irq));
         assert_eq!(regs.ip32(), 0x7c00, "zero budget must not retire instructions");
-        crate::machine::post_irq(Irq::Key(0x2e));
+        crate::machine::post_irq(Irq::Key(arch_abi::KeyEvent::press(0x2e)));
         regs.set_ip32(0x7c00);
         assert!(matches!(machine.execute(&mut regs, &io, core::time::Duration::from_millis(100)).0, KernelEvent::SoftInt(0x31)));
         let mut queued = 0;
         drain_input(&mut |event, _| {
-            assert!(matches!(event, Irq::Key(0x2e)));
+            assert!(matches!(event, Irq::Key(k) if k == arch_abi::KeyEvent::press(0x2e)));
             queued += 1;
         });
         assert_eq!(queued, 1);
@@ -1191,14 +1191,14 @@ mod execution_tests {
 
         let poster = std::thread::spawn(|| {
             std::thread::sleep(std::time::Duration::from_millis(20));
-            crate::machine::post_irq(Irq::Key(0xae));
+            crate::machine::post_irq(Irq::Key(arch_abi::KeyEvent::release(0x2e)));
         });
         regs.set_ip32(0x7e00);
         assert!(matches!(machine.execute(&mut regs, &io, core::time::Duration::from_millis(100)).0, KernelEvent::Irq));
         poster.join().unwrap();
         regs.set_ip32(0x7c00);
         assert!(matches!(machine.execute(&mut regs, &io, core::time::Duration::from_millis(100)).0, KernelEvent::SoftInt(0x31)));
-        drain_input(&mut |event, _| assert!(matches!(event, Irq::Key(0xae))));
+        drain_input(&mut |event, _| assert!(matches!(event, Irq::Key(k) if k == arch_abi::KeyEvent::release(0x2e))));
     }
 
 }

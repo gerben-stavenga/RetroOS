@@ -340,12 +340,12 @@ impl LinuxState {
     }
 
     /// Feed console input through the terminal settings shared by forked processes.
-    pub fn process_key<A: crate::Core>(&mut self, _machine: &mut A, _fds: &[FdKind; MAX_FDS], scancode: u8) {
+    pub fn process_key<A: crate::Core>(&mut self, _machine: &mut A, _fds: &[FdKind; MAX_FDS], key: crate::KeyEvent) {
         let mut keyboard = self.keyboard.lock();
-        if !crate::kernel::keyboard::update_console(&mut keyboard,scancode) { return; }
+        if !crate::kernel::keyboard::update_console(&mut keyboard, key) { return; }
         let event = crate::kernel::keyboard::event();
         let navigation = !((0x47..=0x53).contains(&event.scan) && event.length != 0);
-        let sequence: &[u8] = match if navigation { scancode } else { 0 } {
+        let sequence: &[u8] = match if navigation { event.scan } else { 0 } {
             0x48 => b"\x1b[A", 0x50 => b"\x1b[B", 0x4d => b"\x1b[C", 0x4b => b"\x1b[D",
             0x47 => b"\x1b[H", 0x4f => b"\x1b[F", 0x49 => b"\x1b[5~", 0x51 => b"\x1b[6~",
             0x52 => b"\x1b[2~", 0x53 => b"\x1b[3~",

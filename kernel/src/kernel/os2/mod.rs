@@ -256,11 +256,11 @@ impl Os2State {
         self.exec_path_len = n;
     }
 
-    pub fn process_key(&mut self, fds: &[thread::FdKind; thread::MAX_FDS], scancode: u8, milliseconds: u32) {
-        let scan = scancode & 0x7f;
+    pub fn process_key(&mut self, fds: &[thread::FdKind; thread::MAX_FDS], key: crate::KeyEvent, milliseconds: u32) {
+        let scan = key.scan();
         let held = self.keyboard.down(scan,false) || self.keyboard.down(scan,true);
-        if !crate::kernel::keyboard::update_console(&mut self.keyboard,scancode) { return; }
-        if matches!(scancode & 0x7f, 0x1d | 0x2a | 0x36 | 0x38 | 0x3a | 0x45 | 0x46) {return;}
+        if !crate::kernel::keyboard::update_console(&mut self.keyboard, key) { return; }
+        if matches!(scan, 0x1d | 0x2a | 0x36 | 0x38 | 0x3a | 0x45 | 0x46) {return;}
         let shift = extra::shift_state();
         let event = crate::kernel::keyboard::event();
         if event.dead && event.length == 0 { return; }
@@ -1992,24 +1992,19 @@ mod tests {
     fn keyboard_preserves_enter_alt_chords_and_arrow_scan_codes() {
         let mut state = Os2State::new();
         let fds = [thread::FdKind::None; thread::MAX_FDS];
-        state.process_key(&fds, 0x1c, 100);
-        state.process_key(&fds, 0x9c, 100);
-        state.process_key(&fds, 0x38, 100); // Alt down
-        state.process_key(&fds, 0x2d, 100); // X down
-        state.process_key(&fds, 0xad, 100);
-        state.process_key(&fds, 0xb8, 100); // Alt up
-        state.process_key(&fds, 0x2d, 100);
-        state.process_key(&fds, 0xad, 100);
-        state.process_key(&fds, 0xe0, 100);
-        state.process_key(&fds, 0x50, 100); // Down arrow
-        state.process_key(&fds, 0xe0, 100);
-        state.process_key(&fds, 0xd0, 100);
-        state.process_key(&fds, 0xe0, 200);
-        state.process_key(&fds, 0x50, 200);
-        state.process_key(&fds, 0xe0, 300);
-        state.process_key(&fds, 0x50, 300); // held: same press timestamp
-        state.process_key(&fds, 0xe0, 400);
-        state.process_key(&fds, 0xd0, 400);
+        state.process_key(&fds, crate::KeyEvent::press(0x1c), 100);
+        state.process_key(&fds, crate::KeyEvent::release(0x1c), 100);
+        state.process_key(&fds, crate::KeyEvent::press(0x38), 100); // Alt down
+        state.process_key(&fds, crate::KeyEvent::press(0x2d), 100); // X down
+        state.process_key(&fds, crate::KeyEvent::release(0x2d), 100);
+        state.process_key(&fds, crate::KeyEvent::release(0x38), 100); // Alt up
+        state.process_key(&fds, crate::KeyEvent::press(0x2d), 100);
+        state.process_key(&fds, crate::KeyEvent::release(0x2d), 100);
+        state.process_key(&fds, crate::KeyEvent::from_scan(0x50, true, true), 100); // Down arrow
+        state.process_key(&fds, crate::KeyEvent::from_scan(0x50, true, false), 100);
+        state.process_key(&fds, crate::KeyEvent::from_scan(0x50, true, true), 200);
+        state.process_key(&fds, crate::KeyEvent::from_scan(0x50, true, true), 300); // held: same press timestamp
+        state.process_key(&fds, crate::KeyEvent::from_scan(0x50, true, false), 400);
         assert_eq!(state.keys.len(), 6);
         assert_eq!(state.keys[0].0, b'\r');
         assert_eq!(state.keys[0].1, 0x1c);

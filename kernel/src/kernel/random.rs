@@ -164,11 +164,11 @@ impl Pool {
     }
     fn event(&mut self, event: &crate::Irq, now: u64) -> bool {
         match *event {
-            crate::Irq::Key(sc) if sc < 0xe0 => {
-                let index = usize::from(sc & 0x7f);
+            crate::Irq::Key(key) => {
+                let index = usize::from(key.scan());
                 let was_down = self.keys[index];
-                self.keys[index] = sc & 0x80 == 0;
-                sc & 0x80 == 0 && !was_down && self.input(0, now, &[sc])
+                self.keys[index] = key.pressed;
+                key.pressed && !was_down && self.input(0, now, &[key.code])
             }
             crate::Irq::Mouse { dx, dy, buttons } => {
                 let changed = dx != 0 || dy != 0 || buttons != self.buttons;
@@ -184,7 +184,6 @@ impl Pool {
             crate::Irq::Hw(0) => false,
             crate::Irq::Hw(irq) => self.mix(irq.wrapping_add(2), now, &[], false),
             crate::Irq::Msi(source) => self.mix(source.wrapping_add(128), now, &[], false),
-            _ => false,
         }
     }
 
@@ -278,14 +277,13 @@ mod tests {
         let mut now = 0;
         for i in 1..1000u64 {
             now += i * i + 1;
-            pool.event(&crate::Irq::Key(0x1e), now);
+            pool.event(&crate::Irq::Key(crate::KeyEvent::press(0x1e)), now);
             pool.event(&crate::Irq::Hw(0), now + 1);
         }
         assert_eq!(pool.credited, 0);
         for i in 1..1000u64 {
             now += i * i + 1;
-            pool.event(&crate::Irq::Key(0x9e), now);
-            pool.event(&crate::Irq::Key(0xe0), now + 1);
+            pool.event(&crate::Irq::Key(crate::KeyEvent::release(0x1e)), now);
         }
         assert_eq!(pool.credited, 0);
         assert!(pool.generator.is_none());
@@ -307,8 +305,8 @@ mod tests {
                         now,
                     );
                 } else {
-                    pool.event(&crate::Irq::Key(0x1e), now);
-                    pool.event(&crate::Irq::Key(0x9e), now + 1);
+                    pool.event(&crate::Irq::Key(crate::KeyEvent::press(0x1e)), now);
+                    pool.event(&crate::Irq::Key(crate::KeyEvent::release(0x1e)), now + 1);
                 }
             }
             assert!(pool.generator.is_some());

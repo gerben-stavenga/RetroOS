@@ -30,7 +30,7 @@ pub const IRQ_OFFSET: u8 = 0xE0;
 
 /// Typed IRQ event — the backend-agnostic contract, defined in `arch-abi` and
 /// re-exported so `crate::Irq` keeps resolving.
-pub use arch_abi::Irq;
+pub use arch_abi::{Irq, KeyEvent, Ps2Decoder};
 
 /// Kernel MSI sources immediately follow the 16 ISA/IOAPIC IRQs inside the
 /// unified `0xE0..=0xFF` hardware-interrupt range.
@@ -97,13 +97,21 @@ static mut CLOCK: Clock = Clock {
 pub(crate) fn clock() -> Clock { unsafe { CLOCK } }
 pub(crate) fn set_clock(clock: Clock) { unsafe { CLOCK = clock; } }
 
+/// PS/2 keyboard Set-1 prefix decoder (i8042 ingress only).
+static mut PS2_KBD: Ps2Decoder = Ps2Decoder::new();
+
 /// PS/2 mouse 3-byte packet assembly state.
 static mut MOUSE_PACKET: [u8; 3] = [0; 3];
 static mut MOUSE_PACKET_IDX: u8 = 0;
 
-/// Push a keyboard scancode into the queue from a non-IRQ source (xHCI USB-HID).
-pub fn push_key(sc: u8) {
-    post(Irq::Key(sc), now(false));
+/// Decode one PS/2 Set-1 byte from port 0x60 into an atomic [`Irq::Key`].
+fn ps2_key_byte(byte: u8) -> Option<Irq> {
+    unsafe { (*core::ptr::addr_of_mut!(PS2_KBD)).feed(byte).map(Irq::Key) }
+}
+
+/// Push a decoded key event into the queue from a non-IRQ source (xHCI USB-HID).
+pub fn push_key(key: KeyEvent) {
+    post(Irq::Key(key), now(false));
 }
 
 /// Push one already-decoded pointing-device report (USB HID / i8042).
@@ -318,7 +326,11 @@ pub fn handle_irq(regs: &mut Regs) {
         lapic_write(LAPIC_EOI, 0);
         match irq {
             0 => {},
-            1 => { post(Irq::Key(inb(0x60)), timestamp_ns); },
+            1 => {
+                if let Some(e) = ps2_key_byte(inb(0x60)) {
+                    post(e, timestamp_ns);
+                }
+            }
             12 => {
                 if let Some(e) = mouse_packet_byte(inb(0x60)) {
                     post(e, timestamp_ns);
@@ -351,7 +363,7 @@ pub fn handle_irq(regs: &mut Regs) {
 
     let event = match irq {
         0 => None,
-        1 => Some(Irq::Key(inb(0x60))),
+        1 => ps2_key_byte(inb(0x60)),
         12 => mouse_packet_byte(inb(0x60)),
         _ => Some(Irq::Hw(irq)),
     };

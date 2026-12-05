@@ -111,7 +111,7 @@ fn kvm_engine_proofs() {
 
     // A queued event is historical data, not an execution interruption.
     mem.copy_to(0x7E10, &[0xcd, 0x31], crate::test_memory::input(5));
-    crate::machine::post_irq(arch_abi::Irq::Key(0x2e));
+    crate::machine::post_irq(arch_abi::Irq::Key(arch_abi::KeyEvent::press(0x2e)));
     // Let the host signal arrive while outside KVM_RUN.
     std::thread::sleep(std::time::Duration::from_millis(10));
     let mut resumed = r;
@@ -120,7 +120,7 @@ fn kvm_engine_proofs() {
     assert!(matches!(execute(core::time::Duration::from_millis(100)), KernelEvent::SoftInt(0x31)));
     let mut count = 0;
     drain_input(&mut |event, _| {
-        assert!(matches!(event, arch_abi::Irq::Key(0x2e)));
+        assert!(matches!(event, arch_abi::Irq::Key(k) if k == arch_abi::KeyEvent::press(0x2e)));
         count += 1;
     });
     assert_eq!(count, 1, "execution must leave queued data alone");
@@ -129,22 +129,22 @@ fn kvm_engine_proofs() {
     set_regs(spinning);
     let poster = std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_millis(20));
-        crate::machine::post_irq(arch_abi::Irq::Key(0xae));
+        crate::machine::post_irq(arch_abi::Irq::Key(arch_abi::KeyEvent::release(0x2e)));
     });
     assert!(matches!(execute(core::time::Duration::from_millis(100)), KernelEvent::Irq));
     poster.join().unwrap();
     set_regs(resumed);
     assert!(matches!(execute(core::time::Duration::from_millis(100)), KernelEvent::SoftInt(0x31)));
-    drain_input(&mut |event, _| assert!(matches!(event, arch_abi::Irq::Key(0xae))));
+    drain_input(&mut |event, _| assert!(matches!(event, arch_abi::Irq::Key(k) if k == arch_abi::KeyEvent::release(0x2e))));
     // Input must wake an idle CPU even with the timer completely disarmed.
     let poster = std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_millis(3));
-        crate::machine::post_irq(arch_abi::Irq::Key(0x1e));
+        crate::machine::post_irq(arch_abi::Irq::Key(arch_abi::KeyEvent::press(0x1e)));
     });
     mem.idle(core::time::Duration::from_millis(100));
     poster.join().unwrap();
     let mut input = false;
-    drain_input(&mut |event, _| input |= matches!(event, arch_abi::Irq::Key(0x1e)));
+    drain_input(&mut |event, _| input |= matches!(event, arch_abi::Irq::Key(k) if k == arch_abi::KeyEvent::press(0x1e)));
     assert!(input, "input was lost during the idle transition");
 
     // Returning through a software interrupt must leave the one-shot usable by

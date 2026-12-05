@@ -27,14 +27,14 @@ impl Slot {
     fn publish(&self, event: crate::Irq, timestamp: u64) {
         use crate::Irq;
         let (tag, value, motion) = match event {
-            Irq::Key(key) => (0, key, 0),
-            Irq::Hw(line) => (1, line, 0),
-            Irq::Msi(source) => (2, source, 0),
+            Irq::Key(key) => (0u32, u32::from(key.to_u16()), 0),
+            Irq::Hw(line) => (1, u32::from(line), 0),
+            Irq::Msi(source) => (2, u32::from(source), 0),
             Irq::Mouse { dx, dy, buttons } => {
-                (3, buttons, u32::from(dx as u16) | (u32::from(dy as u16) << 16))
+                (3, u32::from(buttons), u32::from(dx as u16) | (u32::from(dy as u16) << 16))
             }
         };
-        self.header.store((tag << 8) | u32::from(value), Ordering::Relaxed);
+        self.header.store((tag << 16) | value, Ordering::Relaxed);
         self.motion.store(motion, Ordering::Relaxed);
         self.timestamp_low.store(timestamp as u32, Ordering::Relaxed);
         self.timestamp_high.store((timestamp >> 32) as u32, Ordering::Relaxed);
@@ -44,14 +44,14 @@ impl Slot {
     fn read(&self) -> (crate::Irq, u64) {
         use crate::Irq;
         let header = self.header.load(Ordering::Relaxed);
-        let value = header as u8;
-        let event = match header >> 8 {
-            0 => Irq::Key(value),
-            1 => Irq::Hw(value),
-            2 => Irq::Msi(value),
+        let value = (header & 0xFFFF) as u16;
+        let event = match header >> 16 {
+            0 => Irq::Key(crate::KeyEvent::from_u16(value)),
+            1 => Irq::Hw(value as u8),
+            2 => Irq::Msi(value as u8),
             3 => {
                 let motion = self.motion.load(Ordering::Relaxed);
-                Irq::Mouse { dx: motion as i16, dy: (motion >> 16) as i16, buttons: value }
+                Irq::Mouse { dx: motion as i16, dy: (motion >> 16) as i16, buttons: value as u8 }
             }
             _ => unreachable!("invalid device event"),
         };
@@ -140,20 +140,22 @@ mod tests {
         });
         assert_eq!(expected, [32; 4]);
         // Exercise wraparound, capacity and posts from inside a consumer.
+        let a_down = crate::KeyEvent::press(0x1e);
+        let a_up = crate::KeyEvent::release(0x1e);
         for _ in 0..3 {
-            for timestamp in 0..CAPACITY as u64 { post(crate::Irq::Key(0x1e), timestamp); }
-            post(crate::Irq::Key(0xff), 999); // full: drop new input
+            for timestamp in 0..CAPACITY as u64 { post(crate::Irq::Key(a_down), timestamp); }
+            post(crate::Irq::Key(crate::KeyEvent::press(0xff)), 999); // full: drop new input
             let mut expected = 0;
             drain(|event, timestamp| {
-                assert!(matches!(event, crate::Irq::Key(0x1e)));
+                assert!(matches!(event, crate::Irq::Key(k) if k == a_down));
                 assert_eq!(timestamp, expected);
                 expected += 1;
-                if timestamp == 0 { post(crate::Irq::Key(0x9e), 1000); }
+                if timestamp == 0 { post(crate::Irq::Key(a_up), 1000); }
             });
             assert_eq!(expected, CAPACITY as u64);
             let mut received = 0;
             drain(|event, timestamp| {
-                assert!(matches!(event, crate::Irq::Key(0x9e)));
+                assert!(matches!(event, crate::Irq::Key(k) if k == a_up));
                 assert_eq!(timestamp, 1000);
                 received += 1;
             });
@@ -174,15 +176,17 @@ mod tests {
     #[test]
     fn input_order_and_storage_survive_repeated_drains() {
         let mut pending = PendingEvents::default();
-        pending.push(crate::Irq::Key(0x1e));
+        let a_down = crate::KeyEvent::press(0x1e);
+        let a_up = crate::KeyEvent::release(0x1e);
+        pending.push(crate::Irq::Key(a_down));
         pending.push(crate::Irq::Hw(5));
-        pending.push(crate::Irq::Key(0x9e));
+        pending.push(crate::Irq::Key(a_up));
         assert!(matches!(pending.events.as_slice(),
-            [crate::Irq::Key(0x1e), crate::Irq::Hw(5), crate::Irq::Key(0x9e)]));
+            [crate::Irq::Key(k1), crate::Irq::Hw(5), crate::Irq::Key(k2)] if *k1 == a_down && *k2 == a_up));
         let capacity = pending.events.capacity();
         let storage = pending.events.as_ptr();
         pending.events.clear();
-        pending.push(crate::Irq::Key(0x30));
+        pending.push(crate::Irq::Key(crate::KeyEvent::press(0x30)));
         assert_eq!(pending.events.capacity(), capacity);
         assert_eq!(pending.events.as_ptr(), storage);
     }

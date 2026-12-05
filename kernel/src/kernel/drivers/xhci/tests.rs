@@ -2,7 +2,7 @@ use lib::keyboard::{REPEAT_DELAY_NS, REPEAT_INTERVAL_NS};
 mod input {
     extern crate std;
     std::thread_local! {
-        pub static KEYS: std::cell::RefCell<alloc::vec::Vec<u8>> = const { std::cell::RefCell::new(alloc::vec::Vec::new()) };
+        pub static KEYS: std::cell::RefCell<alloc::vec::Vec<crate::KeyEvent>> = const { std::cell::RefCell::new(alloc::vec::Vec::new()) };
         pub static MOUSE: std::cell::RefCell<alloc::vec::Vec<(i16, i16, u8)>> = const { std::cell::RefCell::new(alloc::vec::Vec::new()) };
     }
 }
@@ -103,7 +103,7 @@ fn setup_finishes_before_any_keyboard_or_mouse_transfer_is_published() {
     f.event(1, 32, 1, 3, 1, 0);
     f.event(2, 32, 1, 5, 13, 5);
     f.controller.poll();
-    input::KEYS.with(|keys| assert_eq!(*keys.borrow(), [0x1e]));
+    input::KEYS.with(|keys| assert_eq!(*keys.borrow(), [crate::KeyEvent::press(0x1e)]));
     input::MOUSE.with(|events| assert_eq!(*events.borrow(), [(2, 3, 1)]));
     assert_eq!(f.controller.pipes[0].enq, 2);
     assert_eq!(f.controller.pipes[MOUSE_PIPE].enq, 2);
@@ -182,16 +182,27 @@ fn boot_keyboard_layout_is_independent_of_endpoint_packet_size() {
     f.report(0, &[2, 0, 4, 0, 0, 0, 0, 0]);
     f.event(0, 32, 1, 3, 13, 8);
     f.controller.poll();
-    input::KEYS.with(|keys| assert_eq!(*keys.borrow(), [0x2a, 0x1e]));
+    input::KEYS.with(|keys| assert_eq!(*keys.borrow(), [
+        crate::KeyEvent::press(0x2a),
+        crate::KeyEvent::press(0x1e),
+    ]));
     // A truncated next report must leave both held keys intact.
     f.report(0, &[0, 0]);
     f.event(1, 32, 1, 3, 13, 14);
     f.controller.poll();
-    input::KEYS.with(|keys| assert_eq!(*keys.borrow(), [0x2a, 0x1e]));
+    input::KEYS.with(|keys| assert_eq!(*keys.borrow(), [
+        crate::KeyEvent::press(0x2a),
+        crate::KeyEvent::press(0x1e),
+    ]));
     f.report(0, &[0; 8]);
     f.event(2, 32, 1, 3, 13, 8);
     f.controller.poll();
-    input::KEYS.with(|keys| assert_eq!(*keys.borrow(), [0x2a, 0x1e, 0xaa, 0x9e]));
+    input::KEYS.with(|keys| assert_eq!(*keys.borrow(), [
+        crate::KeyEvent::press(0x2a),
+        crate::KeyEvent::press(0x1e),
+        crate::KeyEvent::release(0x2a),
+        crate::KeyEvent::release(0x1e),
+    ]));
 }
 
 #[test]
@@ -203,11 +214,17 @@ fn legacy_report_id_keyboard_keeps_its_layout_for_short_packets() {
     f.report(0, &[1, 2, 4, 0, 0, 0, 0, 0]);
     f.event(0, 32, 1, 3, 13, 8);
     f.controller.poll();
-    input::KEYS.with(|keys| assert_eq!(*keys.borrow(), [0x2a, 0x1e]));
+    input::KEYS.with(|keys| assert_eq!(*keys.borrow(), [
+        crate::KeyEvent::press(0x2a),
+        crate::KeyEvent::press(0x1e),
+    ]));
     f.report(0, &[2, 0, 0, 0, 0, 0, 0, 0]); // unrelated consumer report
     f.event(1, 32, 1, 3, 13, 8);
     f.controller.poll();
-    input::KEYS.with(|keys| assert_eq!(*keys.borrow(), [0x2a, 0x1e]));
+    input::KEYS.with(|keys| assert_eq!(*keys.borrow(), [
+        crate::KeyEvent::press(0x2a),
+        crate::KeyEvent::press(0x1e),
+    ]));
 }
 
 #[test]
@@ -218,31 +235,36 @@ fn rollover_preserves_held_keys_until_a_valid_report() {
     Controller::process_keyboard_report(&mut previous, &report, 8, false);
     report[2..8].fill(1);
     Controller::process_keyboard_report(&mut previous, &report, 8, false);
-    input::KEYS.with(|keys| assert_eq!(*keys.borrow(), [0x1e]));
+    input::KEYS.with(|keys| assert_eq!(*keys.borrow(), [crate::KeyEvent::press(0x1e)]));
     Controller::process_keyboard_report(&mut previous, &[0; 16], 8, false);
-    input::KEYS.with(|keys| assert_eq!(*keys.borrow(), [0x1e, 0x9e]));
+    input::KEYS.with(|keys| assert_eq!(*keys.borrow(), [
+        crate::KeyEvent::press(0x1e),
+        crate::KeyEvent::release(0x1e),
+    ]));
 }
 
 #[test]
 fn held_arrow_repeats_without_reports_and_release_at_deadline_stops_it() {
     let mut f = Fixture::new();
+    let right_down = crate::KeyEvent::from_scan(0x4d, true, true);
+    let right_up = crate::KeyEvent::from_scan(0x4d, true, false);
     f.pipe(0, 1, 3, 8);
     f.controller.start_pipes();
     f.report(0, &[0, 0, 0x4f, 0, 0, 0, 0, 0]); // Right
     f.event(0, 32, 1, 3, 1, 0);
     f.controller.poll_with_buttons(0, 0);
     f.controller.poll_with_buttons(0, REPEAT_DELAY_NS - 1);
-    input::KEYS.with(|keys| assert_eq!(*keys.borrow(), [0xe0, 0x4d]));
+    input::KEYS.with(|keys| assert_eq!(*keys.borrow(), [right_down]));
     f.controller.poll_with_buttons(0, REPEAT_DELAY_NS);
     f.controller.poll_with_buttons(0, REPEAT_DELAY_NS + REPEAT_INTERVAL_NS - 1);
-    input::KEYS.with(|keys| assert_eq!(*keys.borrow(), [0xe0, 0x4d, 0xe0, 0x4d]));
+    input::KEYS.with(|keys| assert_eq!(*keys.borrow(), [right_down, right_down]));
     f.controller.poll_with_buttons(0, REPEAT_DELAY_NS + REPEAT_INTERVAL_NS);
     f.report(0, &[0; 8]);
     f.event(1, 32, 1, 3, 1, 0);
     f.controller.poll_with_buttons(0, REPEAT_DELAY_NS + 2 * REPEAT_INTERVAL_NS);
     f.controller.poll_with_buttons(0, REPEAT_DELAY_NS * 10);
     input::KEYS.with(|keys| assert_eq!(*keys.borrow(),
-        [0xe0, 0x4d, 0xe0, 0x4d, 0xe0, 0x4d, 0xe0, 0xcd]));
+        [right_down, right_down, right_down, right_up]));
 }
 
 #[test]
@@ -255,7 +277,10 @@ fn unchanged_keyboard_reports_do_not_restart_repeat_delay() {
         f.event(event, 32, 1, 3, 1, 0);
         f.controller.poll_with_buttons(0, event as u64 * REPEAT_DELAY_NS / 2);
     }
-    input::KEYS.with(|keys| assert_eq!(*keys.borrow(), [0x1e, 0x1e]));
+    input::KEYS.with(|keys| assert_eq!(*keys.borrow(), [
+        crate::KeyEvent::press(0x1e),
+        crate::KeyEvent::press(0x1e),
+    ]));
 }
 
 #[test]
@@ -283,7 +308,8 @@ fn invalid_or_unrelated_reports_preserve_the_repeat_of_a_held_key() {
         f.event(event, 32, 1, 3, 13, 12);
         f.controller.poll_with_buttons(0, event as u64 * REPEAT_DELAY_NS / 2);
     }
-    input::KEYS.with(|keys| assert_eq!(*keys.borrow(), [0xe0, 0x48, 0xe0, 0x48]));
+    let up = crate::KeyEvent::from_scan(0x48, true, true);
+    input::KEYS.with(|keys| assert_eq!(*keys.borrow(), [up, up]));
 }
 
 #[test]
@@ -296,7 +322,7 @@ fn failed_keyboard_transfer_stops_repeat() {
     f.controller.poll();
     f.event(1, 32, 1, 3, 6, 0);
     f.controller.poll_with_buttons(0, REPEAT_DELAY_NS);
-    input::KEYS.with(|keys| assert_eq!(*keys.borrow(), [0x1e]));
+    input::KEYS.with(|keys| assert_eq!(*keys.borrow(), [crate::KeyEvent::press(0x1e)]));
 }
 
 #[test]
@@ -408,7 +434,8 @@ fn every_device_lane_can_deliver_keyboard_reports() {
     }
     f.controller.poll();
     input::KEYS.with(|keys| assert_eq!(*keys.borrow(),
-        [0x1e, 0x30, 0x2e, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26]));
+        [0x1e, 0x30, 0x2e, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26]
+            .map(crate::KeyEvent::press)));
     input::MOUSE.with(|events| assert!(events.borrow().is_empty()));
     assert!(f.controller.pipes[..KEYBOARD_PIPES].iter().all(|p| p.enq == 2));
 }

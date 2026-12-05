@@ -16,7 +16,7 @@ pub struct Platform {
     pub allocate_dma: fn(usize) -> Option<u64>,
     pub allocate_permanent: fn(core::alloc::Layout) -> Result<*mut u8, ()>,
     pub now: fn() -> u64,
-    pub push_key: fn(u8),
+    pub push_key: fn(crate::KeyEvent),
     pub push_mouse: fn(i16, i16, u8),
 }
 
@@ -184,10 +184,9 @@ const HID_SC: [u8; 0x68] = [
     0,0,0,0,                                              // 64-67
 ];
 
-// Modifier byte bits → scancode (LCtrl/LShift/LAlt/LGui, RCtrl/RShift/RAlt/RGui).
-// Right-side Ctrl/Alt collapse to the base code (E0 prefix omitted); GUI keys
-// dropped for now.
-const MOD_SC: [u8; 8] = [0x1D, 0x2A, 0x38, 0, 0x1D, 0x36, 0x38, 0];
+// Modifier byte bits → unique key code (LCtrl/LShift/LAlt/LGui, RCtrl/RShift/RAlt/RGui).
+// Right-side Ctrl/Alt carry bit 7 (`0x80 | scan`) as distinct extended keys; GUI keys dropped for now.
+const MOD_SC: [u8; 8] = [0x1D, 0x2A, 0x38, 0, 0x9D, 0x36, 0xB8, 0];
 
 fn update_key_repeat(repeat: &mut KeyRepeat, previous: &[u8], current: &[u8], now: u64) {
     for &usage in previous {
@@ -259,13 +258,9 @@ fn hid_to_scancode(usage: u8) -> Option<(u8, bool)> {
     Some((ext, true))
 }
 
-/// Push one key event: an extended key gets the 0xE0 prefix byte first, then
-/// the make (or `| 0x80` break) code — exactly what a PS/2 keyboard sends.
+/// Push one atomic key press or release event directly (no PS/2 `0xE0` framing).
 fn emit_key(sc: u8, extended: bool, release: bool) {
-    if extended {
-        (platform().push_key)(0xE0);
-    }
-    (platform().push_key)(if release { sc | 0x80 } else { sc });
+    (platform().push_key)(crate::KeyEvent::from_scan(sc, extended, !release));
 }
 
 /// Decode the HID boot-mouse prefix: buttons, signed X, signed Y. HID mouse Y
@@ -882,11 +877,11 @@ impl Controller {
         if keys.iter().any(|k| (1..=3).contains(k)) {
             return; // rollover/error reports do not describe released keys
         }
-        // Modifier keys: one make/break per changed bit.
-        for (b, &sc) in MOD_SC.iter().enumerate() {
+        // Modifier keys: one press/release per changed bit.
+        for (b, &code) in MOD_SC.iter().enumerate() {
             let (now, was) = (r[mod_off] & (1 << b), previous[mod_off] & (1 << b));
-            if now != was && sc != 0 {
-                (platform().push_key)(if now != 0 { sc } else { sc | 0x80 });
+            if now != was && code != 0 {
+                (platform().push_key)(crate::KeyEvent::new(code, now != 0));
             }
         }
         // Regular keys: newly present → make; newly absent → break.

@@ -5,8 +5,8 @@
 // Irq, RawPage, PAGE_SIZE, LOW_MEM_BASE, USER_CS, ...}` resolve here exactly as
 // they do through the metal backend.
 pub use arch_abi::{
-    Frame64, Irq, IoSize, KernelEvent, LOW_MEM_BASE, PAGE_SIZE, RawPage, Regs, UserMode,
-    USER_CS, USER_CS64, USER_DS,
+    Frame64, Irq, IoSize, KernelEvent, KeyEvent, LOW_MEM_BASE, PAGE_SIZE, Ps2Decoder, RawPage,
+    Regs, UserMode, USER_CS, USER_CS64, USER_DS,
 };
 
 // Exactly one execution engine must be selected (`tcg` is the default feature).

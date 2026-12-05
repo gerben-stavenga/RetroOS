@@ -306,7 +306,7 @@ rust_test(
     tags = ["manual"],
     srcs = ["xhci_test.rs", "src/kernel/drivers/xhci.rs"] + glob(["src/kernel/drivers/xhci/*.rs"]),
     crate_root = "xhci_test.rs",
-    deps = ["//lib", "//lib:compact_fmt", "@crates//:spin"],
+    deps = ["//arch-abi", "//lib", "//lib:compact_fmt", "@crates//:spin"],
     edition = "2024",
     rustc_flags = ["-Cpanic=abort", "-Zpanic_abort_tests"],
 )

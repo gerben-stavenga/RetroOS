@@ -30,20 +30,35 @@ impl VirtualKeyboard {
     }
 
     fn queue_scancode(&mut self, scancode: u8) {
-        let used = (self.tail as usize + KBD_BUF_SIZE - self.head as usize) % KBD_BUF_SIZE;
-        let free = (KBD_BUF_SIZE - 1) - used;
-        // Never enqueue a lone 0xE0 prefix when the second byte cannot fit;
-        // an orphaned 0xE0 turns the next Ctrl/Alt press into stuck Right-Ctrl/Right-Alt.
-        if free < if scancode == 0xE0 { 2 } else { 1 } {
+        let next = ((self.tail as usize) + 1) % KBD_BUF_SIZE;
+        if next == self.head as usize {
             return;
         }
-        let next = ((self.tail as usize) + 1) % KBD_BUF_SIZE;
         self.buffer[self.tail as usize] = scancode;
         self.tail = next as u32;
     }
 
     pub fn push(&mut self, scancode: u8) {
         self.queue_scancode(scancode);
+    }
+
+    /// Encode one atomic physical key press/release into PS/2 Set-1 bytes at
+    /// the emulated 8042 boundary. Extended keys (`code & 0x80 != 0`) reserve
+    /// both FIFO slots atomically so an `0xE0` prefix can never be split from
+    /// its payload byte.
+    pub fn push_key(&mut self, code: u8, pressed: bool) {
+        let extended = (code & 0x80) != 0;
+        let used = (self.tail as usize + KBD_BUF_SIZE - self.head as usize) % KBD_BUF_SIZE;
+        let free = (KBD_BUF_SIZE - 1) - used;
+        let needed = if extended { 2 } else { 1 };
+        if free < needed {
+            return;
+        }
+        if extended {
+            self.queue_scancode(0xE0);
+        }
+        let scan = code & 0x7F;
+        self.queue_scancode(if pressed { scan } else { scan | 0x80 });
     }
 
     pub fn next_deadline(&self) -> Option<u64> {

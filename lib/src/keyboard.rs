@@ -127,13 +127,13 @@ impl Event { pub fn characters(&self) -> &[char] { &self.text[..self.length] } }
 /// pending accent. Protected console input uses the foreground input stream.
 #[derive(Clone, Copy)]
 pub struct State {
-    keys: [u8; 32], prefix: bool, pause: u8,
+    keys: [u8; 32],
     pub caps: bool, pub num: bool, pub scroll: bool,
     dead: Option<char>, latin: bool,
 }
 impl Default for State { fn default() -> Self { Self::new() } }
 impl State {
-    pub const fn new() -> Self { Self { keys: [0;32], prefix: false, pause: 0, caps: false, num: false, scroll: false, dead: None, latin: false } }
+    pub const fn new() -> Self { Self { keys: [0;32], caps: false, num: false, scroll: false, dead: None, latin: false } }
     pub fn down(&self, scan: u8, extended: bool) -> bool {
         let index = usize::from(scan & 0x7f) + if extended { 128 } else { 0 };
         self.keys[index / 8] & (1 << (index % 8)) != 0
@@ -142,17 +142,11 @@ impl State {
     pub fn ctrl(&self) -> bool { self.down(0x1d,false) || self.down(0x1d,true) }
     pub fn alt(&self) -> bool { self.down(0x38,false) || self.down(0x38,true) }
     pub fn altgr(&self) -> bool { self.down(0x38,true) }
-    pub fn feed(&mut self, layout: Layout, byte: u8) -> Event {
-        if self.pause != 0 { self.pause -= 1; return Event::default(); }
-        if byte == 0xe1 { self.pause = 5; return Event::default(); }
-        if byte == 0xe0 { self.prefix = true; return Event::default(); }
-        let extended = core::mem::take(&mut self.prefix);
-        let scan = byte & 0x7f;
-        // Print Screen's E0 fake shifts must never change Shift state.
-        if extended && matches!(scan, 0x2a | 0x36) { return Event::default(); }
-        let pressed = byte & 0x80 == 0;
+    pub fn feed(&mut self, layout: Layout, code: u8, pressed: bool) -> Event {
+        let scan = code & 0x7f;
+        let extended = code & 0x80 != 0;
         let repeat = self.down(scan,extended);
-        let index = usize::from(scan) + if extended {128} else {0};
+        let index = usize::from(code);
         if pressed { self.keys[index/8] |= 1 << (index%8); } else { self.keys[index/8] &= !(1 << (index%8)); }
         let mut event = Event { scan, extended, pressed, repeat, ..Event::default() };
         if !pressed { return event; }
@@ -209,9 +203,9 @@ fn compose(accent: char, character: char) -> Option<char> {
 }
 
 /// Reverse translation for host/serial text injection, using the same map.
-/// Physical scancode injection stays available for tests and real keyboards.
-pub fn sequence(layout: Layout, character: char) -> ([u8;16],usize) {
-    let mut result = [0;16];
+/// Returns atomic `(code, pressed)` key events (never raw `0xE0` bytes).
+pub fn sequence(layout: Layout, character: char) -> ([(u8, bool); 16], usize) {
+    let mut result = [(0u8, false); 16];
     let mut length = 0;
     let character = if character == '\r' { '\n' } else if character == '\x7f' { '\x08' } else { character };
     for ctrl in [false,true] {
@@ -220,15 +214,15 @@ pub fn sequence(layout: Layout, character: char) -> ([u8;16],usize) {
                 for scan in 1..=0x56 {
                     let value = symbol(layout,scan,shift,altgr,false,ctrl);
                     if !matches!(value, C(c) | D(c) if c == character) { continue; }
-                    let mut append = |byte| { result[length] = byte; length += 1; };
-                    if ctrl { append(0x1d); }
-                    if shift { append(0x2a); }
-                    if altgr { append(0xe0); append(0x38); }
-                    append(scan); append(scan|0x80);
-                    if altgr { append(0xe0); append(0xb8); }
-                    if shift { append(0xaa); }
-                    if ctrl { append(0x9d); }
-                    if matches!(value,D(_)) { append(0x39); append(0xb9); }
+                    let mut append = |code, pressed| { result[length] = (code, pressed); length += 1; };
+                    if ctrl { append(0x1d, true); }
+                    if shift { append(0x2a, true); }
+                    if altgr { append(0xb8, true); }
+                    append(scan, true); append(scan, false);
+                    if altgr { append(0xb8, false); }
+                    if shift { append(0x2a, false); }
+                    if ctrl { append(0x1d, false); }
+                    if matches!(value,D(_)) { append(0x39, true); append(0x39, false); }
                     return (result,length);
                 }
             }
@@ -241,7 +235,7 @@ pub fn sequence(layout: Layout, character: char) -> ([u8;16],usize) {
             let (second,m) = sequence(layout,base);
             // The spacing accent sequence ends with Space; remove that tap
             // so the following letter composes instead.
-            if n >= 2 && first[n-2] == 0x39 && m != 0 && n-2+m <= result.len() {
+            if n >= 2 && first[n-2] == (0x39, true) && m != 0 && n-2+m <= result.len() {
                 result[..n-2].copy_from_slice(&first[..n-2]);
                 result[n-2..n-2+m].copy_from_slice(&second[..m]);
                 return (result,n-2+m);
@@ -253,9 +247,10 @@ pub fn sequence(layout: Layout, character: char) -> ([u8;16],usize) {
     if layout == Layout::Ru && character.is_ascii() {
         let (latin,n) = sequence(Layout::Us,character);
         if n != 0 && n+8 <= result.len() {
-            result[..4].copy_from_slice(&[0x38,0x2a,0xaa,0xb8]);
+            let toggle = [(0x38, true), (0x2a, true), (0x2a, false), (0x38, false)];
+            result[..4].copy_from_slice(&toggle);
             result[4..4+n].copy_from_slice(&latin[..n]);
-            result[4+n..8+n].copy_from_slice(&[0x38,0x2a,0xaa,0xb8]);
+            result[4+n..8+n].copy_from_slice(&toggle);
             return (result,n+8);
         }
     }

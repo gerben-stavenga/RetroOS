@@ -124,13 +124,13 @@ fn monitor_key<A: crate::Core>(
     machine: &mut A,
     bios_workspace: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
     _regs: &mut Regs,
-    sc: u8,
+    key: crate::KeyEvent,
     personality: &mut thread::Personality<A>,
     display: &mut Option<crate::kernel::display::Display>,
     sound: crate::kernel::osd::SoundView,
 ) -> bool {
     if crate::kernel::osd::is_open() {
-        crate::kernel::osd::key(sc, sound);
+        crate::kernel::osd::key(key, sound);
         if !crate::kernel::osd::is_open() {
             restore_from_monitor(machine, &mut *bios_workspace, personality, display);
             personality.repaint_osd();
@@ -139,7 +139,7 @@ fn monitor_key<A: crate::Core>(
         }
         return true;
     }
-    if sc == F12_PRESS {
+    if key.pressed && key.code == F12_PRESS {
         let borrowed_fullscreen = display.is_none();
         if borrowed_fullscreen {
             let handoff = personality.release_display(machine, bios_workspace);

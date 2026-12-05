@@ -7,7 +7,7 @@
 
 use retroos_arch_interp as arch;
 
-use arch::Irq;
+use arch::{Irq, KeyEvent};
 use kernel::kernel::display::{ExternalDisplay, FrameLayout};
 use lib::keyboard::KeyRepeat;
 use sdl2::event::{Event, WindowEvent};
@@ -72,7 +72,7 @@ pub fn run(sdl: &sdl2::Sdl) -> ! {
     let mut event_pump = sdl.event_pump().expect("SDL event pump");
     let start = Instant::now();
     let mut keyboard = WindowKeyboard::new();
-    let post_key = |byte| arch::post_irq(Irq::Key(byte));
+    let post_key = |key| arch::post_irq(Irq::Key(key));
 
     // INT 33h button mask (bit 0 left, 1 right, 2 middle) — the kernel's mouse
     // packet wants the current mask, not edge events.
@@ -230,7 +230,7 @@ impl WindowKeyboard {
         Self { held: [false; 256], repeat: KeyRepeat::empty() }
     }
 
-    fn event(&mut self, event: Event, now: u64, mut emit: impl FnMut(u8)) {
+    fn event(&mut self, event: Event, now: u64, mut emit: impl FnMut(KeyEvent)) {
         let (scancode, pressed) = match event {
             // SDL's desktop repeat is ignored so the same schedule used by
             // USB HID drives the window, even when host repeat is disabled.
@@ -240,7 +240,7 @@ impl WindowKeyboard {
                 self.repeat = KeyRepeat::empty();
                 for (index, held) in self.held.iter_mut().enumerate() {
                     if core::mem::take(held) {
-                        emit_key((index as u8 & 0x7f, index >= 128), false, &mut emit);
+                        emit(KeyEvent::release(index as u8));
                     }
                 }
                 return;
@@ -256,19 +256,14 @@ impl WindowKeyboard {
         } else {
             self.repeat.release(key);
         }
-        emit_key(key, pressed, &mut emit);
+        emit(KeyEvent::from_scan(key.0, key.1, pressed));
     }
 
-    fn poll(&mut self, now: u64, mut emit: impl FnMut(u8)) {
+    fn poll(&mut self, now: u64, mut emit: impl FnMut(KeyEvent)) {
         if let Some(key) = self.repeat.poll(now) {
-            emit_key(key, true, &mut emit);
+            emit(KeyEvent::from_scan(key.0, key.1, true));
         }
     }
-}
-
-fn emit_key((scan, extended): (u8, bool), pressed: bool, emit: &mut impl FnMut(u8)) {
-    if extended { emit(0xe0); }
-    emit(if pressed { scan } else { scan | 0x80 });
 }
 
 /// SDL scancode to PC Set-1 make code and E0 prefix flag.
@@ -317,35 +312,42 @@ mod tests {
     #[test]
     fn one_sdl_arrow_press_repeats_with_extended_scancodes_until_release() {
         let mut keyboard = WindowKeyboard::new();
-        let mut bytes = Vec::new();
-        keyboard.event(key_down(Scancode::Right, false), 0, |byte| bytes.push(byte));
-        keyboard.event(key_down(Scancode::Right, true), 1, |byte| bytes.push(byte));
-        keyboard.poll(REPEAT_DELAY_NS - 1, |byte| bytes.push(byte));
-        assert_eq!(bytes, [0xe0, 0x4d]);
+        let mut keys = Vec::new();
+        let right_down = KeyEvent::from_scan(0x4d, true, true);
+        let right_up = KeyEvent::from_scan(0x4d, true, false);
+        keyboard.event(key_down(Scancode::Right, false), 0, |k| keys.push(k));
+        keyboard.event(key_down(Scancode::Right, true), 1, |k| keys.push(k));
+        keyboard.poll(REPEAT_DELAY_NS - 1, |k| keys.push(k));
+        assert_eq!(keys, [right_down]);
 
-        keyboard.poll(REPEAT_DELAY_NS + 1, |byte| bytes.push(byte));
-        keyboard.poll(REPEAT_DELAY_NS + REPEAT_INTERVAL_NS, |byte| bytes.push(byte));
-        assert_eq!(bytes, [0xe0, 0x4d, 0xe0, 0x4d, 0xe0, 0x4d]);
+        keyboard.poll(REPEAT_DELAY_NS + 1, |k| keys.push(k));
+        keyboard.poll(REPEAT_DELAY_NS + REPEAT_INTERVAL_NS, |k| keys.push(k));
+        assert_eq!(keys, [right_down, right_down, right_down]);
 
         let release = Event::KeyUp {
             timestamp: 0, window_id: 1, keycode: None, scancode: Some(Scancode::Right),
             keymod: Mod::NOMOD, repeat: false,
         };
         let next = REPEAT_DELAY_NS + 2 * REPEAT_INTERVAL_NS;
-        keyboard.event(release, next, |byte| bytes.push(byte));
-        keyboard.poll(next, |byte| bytes.push(byte));
-        assert_eq!(bytes, [0xe0, 0x4d, 0xe0, 0x4d, 0xe0, 0x4d, 0xe0, 0xcd]);
+        keyboard.event(release, next, |k| keys.push(k));
+        keyboard.poll(next, |k| keys.push(k));
+        assert_eq!(keys, [right_down, right_down, right_down, right_up]);
     }
 
     #[test]
     fn losing_sdl_focus_releases_all_held_keys_and_cancels_repeat() {
         let mut keyboard = WindowKeyboard::new();
-        let mut bytes = Vec::new();
-        keyboard.event(key_down(Scancode::LShift, false), 0, |byte| bytes.push(byte));
-        keyboard.event(key_down(Scancode::Up, false), 0, |byte| bytes.push(byte));
+        let mut keys = Vec::new();
+        keyboard.event(key_down(Scancode::LShift, false), 0, |k| keys.push(k));
+        keyboard.event(key_down(Scancode::Up, false), 0, |k| keys.push(k));
         let lost = Event::Window { timestamp: 0, window_id: 1, win_event: WindowEvent::FocusLost };
-        keyboard.event(lost, REPEAT_DELAY_NS, |byte| bytes.push(byte));
-        keyboard.poll(REPEAT_DELAY_NS, |byte| bytes.push(byte));
-        assert_eq!(bytes, [0x2a, 0xe0, 0x48, 0xaa, 0xe0, 0xc8]);
+        keyboard.event(lost, REPEAT_DELAY_NS, |k| keys.push(k));
+        keyboard.poll(REPEAT_DELAY_NS, |k| keys.push(k));
+        assert_eq!(keys, [
+            KeyEvent::from_scan(0x2a, false, true),
+            KeyEvent::from_scan(0x48, true, true),
+            KeyEvent::from_scan(0x2a, false, false),
+            KeyEvent::from_scan(0x48, true, false),
+        ]);
     }
 }

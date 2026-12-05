@@ -284,6 +284,7 @@ fn spawn_suite_control() {
         if arch::suite_control::enabled() { arch::suite_control::wait_paused(); }
         println!("READY");
         std::io::stdout().flush().unwrap();
+        let mut ps2 = arch::Ps2Decoder::new();
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { break; };
             let mut words = line.split_whitespace();
@@ -298,7 +299,11 @@ fn spawn_suite_control() {
                 Some("scan") => {
                     for word in words {
                         match u8::from_str_radix(word, 16) {
-                            Ok(code) => arch::post_irq(arch::Irq::Key(code)),
+                            Ok(code) => {
+                                if let Some(key) = ps2.feed(code) {
+                                    arch::post_irq(arch::Irq::Key(key));
+                                }
+                            }
                             Err(_) => { println!("ERROR invalid scancode"); std::process::exit(2); }
                         }
                     }
@@ -361,11 +366,9 @@ fn spawn_keyboard() {
                     // terminal these are always the gray keys, never the
                     // keypad duplicates that share their scancodes.
                     let gray = GRAY_KEYS.contains(&sc);
-                    if gray { arch::post_irq(arch::Irq::Key(0xE0)); }
-                    arch::post_irq(arch::Irq::Key(sc));
+                    arch::post_irq(arch::Irq::Key(arch::KeyEvent::from_scan(sc, gray, true)));
                     std::thread::sleep(TAP_GAP);
-                    if gray { arch::post_irq(arch::Irq::Key(0xE0)); }
-                    arch::post_irq(arch::Irq::Key(sc | 0x80));
+                    arch::post_irq(arch::Irq::Key(arch::KeyEvent::from_scan(sc, gray, false)));
                     continue;
                 }
             let character = if b.is_ascii() { char::from(b) } else {
@@ -375,8 +378,8 @@ fn spawn_keyboard() {
                 let Ok(text) = std::str::from_utf8(&bytes[..length]) else { continue; };
                 text.chars().next().unwrap()
             };
-            for sc in character_to_scancodes(character) {
-                arch::post_irq(arch::Irq::Key(sc));
+            for (code, pressed) in character_to_keys(character) {
+                arch::post_irq(arch::Irq::Key(arch::KeyEvent::new(code, pressed)));
                 std::thread::sleep(TAP_GAP);
             }
         }
@@ -447,7 +450,7 @@ fn read_escape_seq(stdin: &mut std::io::Stdin) -> Option<u8> {
 }
 
 /// Host text injection uses the same selected layout as the guest.
-fn character_to_scancodes(character: char) -> Vec<u8> {
-    let (sequence,length) = lib::keyboard::sequence(lib::keyboard::current(),character);
+fn character_to_keys(character: char) -> Vec<(u8, bool)> {
+    let (sequence, length) = lib::keyboard::sequence(lib::keyboard::current(), character);
     sequence[..length].to_vec()
 }

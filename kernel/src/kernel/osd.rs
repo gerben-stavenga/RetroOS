@@ -843,12 +843,13 @@ const K_RIGHT: u8 = 0x4D;
 const K_F12: u8 = 0x58;
 
 /// Drive the panel from one key event. Only called while [`is_open`]; releases
-/// (bit 7) are swallowed so no break code leaks to the guest. Dumps are
-/// deferred to the event-loop owner, which can inspect all processes.
-pub fn key(sc: u8, sound: SoundView) {
-    if sc & 0x80 != 0 {
+/// are swallowed so no break code leaks to the guest. Dumps are deferred to
+/// the event-loop owner, which can inspect all processes.
+pub fn key(key: crate::KeyEvent, sound: SoundView) {
+    if !key.pressed {
         return; // release: swallowed, no action
     }
+    let sc = key.scan();
     REPAINT.store(true, Ordering::Relaxed);
     if PICKER.load(Ordering::Relaxed) {
         pick_key(sc);

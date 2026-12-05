@@ -336,8 +336,8 @@ impl<A: crate::Core> DosState<A> {
     }
 
     /// Process a raw PS/2 scancode — queue as virtual keyboard IRQ.
-    pub fn process_key(&mut self, machine: &mut A, regs: &mut Regs, scancode: u8) {
-        machine::queue_irq(machine, &mut self.pc, regs, crate::Irq::Key(scancode));
+    pub fn process_key(&mut self, machine: &mut A, regs: &mut Regs, key: crate::KeyEvent) {
+        machine::queue_irq(machine, &mut self.pc, regs, crate::Irq::Key(key));
     }
 
     /// Per-thread cleanup at exit: free EMS-backed pages, drop XMS/EMS
@@ -2313,8 +2313,8 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
         )
     };
     machine.copy_from(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, event_ring)), ring_bytes);
-    while let Some(sc) = dos.pc.peek_key() {
-        if !ring.push(dos_abi::USER_EV_KEY, u32::from(sc)) {
+    while let Some(key) = dos.pc.peek_key() {
+        if !ring.push(dos_abi::USER_EV_KEY, u32::from(key.to_u16())) {
             break;
         }
         let _ = dos.pc.pop_key();

@@ -758,7 +758,7 @@ fn poll_event_ring(
     let ring = &mut dos_data().event_ring;
     while let Some((kind, payload)) = ring.pop() {
         match kind {
-            USER_EV_KEY => chip.vkbd.push(payload as u8),
+            USER_EV_KEY => chip.vkbd.push_key(payload as u8, (payload & 0x0100) == 0),
             USER_EV_HW_IRQ_RAISE => chip.vpic.raise(payload as u8),
             USER_EV_HW_IRQ_CLEAR => chip.vpic.clear_request(payload as u8),
             USER_EV_TICK | USER_EV_VIP | USER_EV_PIC_SYNC => {}

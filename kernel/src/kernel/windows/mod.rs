@@ -394,8 +394,8 @@ impl WindowsState {
             threads::signal(&mut self.threads, event);
         }
     }
-    pub fn process_key(&mut self, fds: &[thread::FdKind; thread::MAX_FDS], scancode: u8, now: u64) {
-        let pressed = crate::kernel::keyboard::update_console(&mut self.console.keyboard,scancode);
+    pub fn process_key(&mut self, fds: &[thread::FdKind; thread::MAX_FDS], key: crate::KeyEvent, now: u64) {
+        let pressed = crate::kernel::keyboard::update_console(&mut self.console.keyboard, key);
         if crate::kernel::keyboard::event().scan == 0 { return; }
         console::key(self, crate::kernel::keyboard::event(), crate::kernel::keyboard::control_state());
         user_queue::keyboard_event(self, crate::kernel::keyboard::event(), crate::kernel::keyboard::control_state(), now);

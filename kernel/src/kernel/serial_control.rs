@@ -72,12 +72,12 @@ static RX: spin::Mutex<Receiver> = spin::Mutex::new(Receiver {
     bytes: [0; RX_CAPACITY], len: 0, discarding: false,
 });
 struct Injection {
-    bytes: [u8; INJECT_CAPACITY],
+    keys: [crate::KeyEvent; INJECT_CAPACITY],
     head: usize,
     tail: usize,
 }
 static INJECT: spin::Mutex<Injection> = spin::Mutex::new(Injection {
-    bytes: [0; INJECT_CAPACITY], head: 0, tail: 0,
+    keys: [crate::KeyEvent::release(0); INJECT_CAPACITY], head: 0, tail: 0,
 });
 
 fn uart() -> Option<Uart16550> {
@@ -309,27 +309,25 @@ fn injection_free() -> usize {
     (queue.head + INJECT_CAPACITY - queue.tail - 1) % INJECT_CAPACITY
 }
 
-fn inject(scancode: u8) {
+fn inject(key: crate::KeyEvent) {
     let mut queue = INJECT.lock();
     let tail = queue.tail;
-    queue.bytes[tail] = scancode;
+    queue.keys[tail] = key;
     queue.tail = (tail + 1) % INJECT_CAPACITY;
 }
 
-fn pop_injected() -> Option<u8> {
+fn pop_injected() -> Option<crate::KeyEvent> {
     let mut queue = INJECT.lock();
     if queue.head == queue.tail { return None; }
-    let scancode = queue.bytes[queue.head];
+    let key = queue.keys[queue.head];
     queue.head = (queue.head + 1) % INJECT_CAPACITY;
-    Some(scancode)
+    Some(key)
 }
 
 fn queue_tap(scancode: u8, extended: bool) -> usize {
-    if extended { inject(0xE0); }
-    inject(scancode);
-    if extended { inject(0xE0); }
-    inject(scancode | 0x80);
-    if extended { 4 } else { 2 }
+    inject(crate::KeyEvent::from_scan(scancode, extended, true));
+    inject(crate::KeyEvent::from_scan(scancode, extended, false));
+    2
 }
 
 fn named_key(name: &[u8]) -> Option<(u8, bool)> {
@@ -507,8 +505,7 @@ fn execute<A: crate::Core>(machine: &mut A, line: &[u8], stats: &mut super::star
         return true;
     } else if let Some(name) = line.strip_prefix(b"key ") {
         if let Some((scancode, extended)) = named_key(trim(name)) {
-            let count = if extended { 4 } else { 2 };
-            if injection_free() >= count {
+            if injection_free() >= 2 {
                 queued(queue_tap(scancode, extended));
             } else {
                 send(b"{\"ok\":false,\"error\":\"key queue full\"}\n");
@@ -527,7 +524,7 @@ fn execute<A: crate::Core>(machine: &mut A, line: &[u8], stats: &mut super::star
                 send(b"{\"ok\":false,\"error\":\"invalid text encoding\"}\n");
                 return false;
             };
-            let length = super::keyboard::ascii_to_scancodes(byte).1;
+            let length = super::keyboard::ascii_to_keys(byte).1;
             if length == 0 {
                 send(b"{\"ok\":false,\"error\":\"invalid text encoding\"}\n");
                 return false;
@@ -543,9 +540,9 @@ fn execute<A: crate::Core>(machine: &mut A, line: &[u8], stats: &mut super::star
                 send(b"{\"ok\":false,\"error\":\"invalid text encoding\"}\n");
                 return false;
             };
-            let (sequence, length) = super::keyboard::ascii_to_scancodes(byte);
-            for &scancode in &sequence[..length] {
-                inject(scancode);
+            let (sequence, length) = super::keyboard::ascii_to_keys(byte);
+            for &key in &sequence[..length] {
+                inject(key);
             }
         }
         queued(count);
@@ -600,10 +597,11 @@ mod tests {
 
     #[test]
     fn uart_irq_is_consumed_without_disturbing_other_events() {
-        use crate::Irq;
-        let mut events = alloc::vec![Irq::Hw(0), Irq::Hw(3), Irq::Key(0x1e), Irq::Hw(4), Irq::Hw(3)];
+        use crate::{Irq, KeyEvent};
+        let a = KeyEvent::press(0x1e);
+        let mut events = alloc::vec![Irq::Hw(0), Irq::Hw(3), Irq::Key(a), Irq::Hw(4), Irq::Hw(3)];
         assert!(take_irq(&mut events, 3));
-        assert!(matches!(events.as_slice(), [Irq::Hw(0), Irq::Key(0x1e), Irq::Hw(4)]));
+        assert!(matches!(events.as_slice(), [Irq::Hw(0), Irq::Key(k), Irq::Hw(4)] if *k == a));
         assert!(!take_irq(&mut events, 3));
         assert_eq!(events.len(), 3);
     }

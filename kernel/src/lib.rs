@@ -61,7 +61,7 @@ pub use lib::{
 
 // Backend-neutral data types. Kernel byte-transfer policy is composed below.
 pub use arch_abi::{
-    BootConfig, ComPort, Frame64, Irq, KernelEvent, Regs, UserMode, Vcpu,
+    BootConfig, ComPort, Frame64, Irq, KernelEvent, KeyEvent, Ps2Decoder, Regs, UserMode, Vcpu,
     parse_debug_watch, LOW_MEM_BASE, PAGE_SIZE, RawPage,
 };
 
