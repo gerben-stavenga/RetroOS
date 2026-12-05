@@ -559,8 +559,6 @@ static mut PM_RESUME_BLK: PmResumeBlock = PmResumeBlock {
     eax: 0, ebx: 0, ecx: 0, edx: 0, esi: 0, edi: 0, ebp: 0,
 };
 
-static mut IN3DA_POLLS: u32 = 0;
-
 #[repr(C)]
 struct Vm86ResumeBlock {
     eax: u32,       // +0x00
@@ -837,16 +835,7 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
         }
         let vga_regs = unsafe { &*(VGA_USER_REGS_BASE as *const planar::Registers) };
         if port == 0x3DA && regs.err_code == 1 {
-            // Periodically yield 1-in-256 polls to Ring 0 so display_tick and
-            // virtual timers never starve even during a CLI vsync spin.
-            let polls = unsafe { &mut *(&raw mut IN3DA_POLLS) };
-            *polls = polls.wrapping_add(1);
-            if *polls & 0xFF == 0 {
-                decline_user_frame();
-            }
-            let Some(now_ns) = dos_now_ns() else {
-                decline_user_frame();
-            };
+            let now_ns = dos_chipset_now_ns();
             let Some(status) = vga_regs.read_input_status_1(now_ns) else {
                 decline_user_frame();
             };
