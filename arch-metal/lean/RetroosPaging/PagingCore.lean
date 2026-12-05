@@ -18,7 +18,30 @@ set_option maxHeartbeats 1000000
 /- You can set the `maxRecDepth` value with the `-max-recdepth` CLI option -/
 set_option maxRecDepth 2048
 
+/- You can remove the following line by using the CLI option `-all-computable`: -/
+noncomputable section
+
 namespace paging_core
+
+/-- [core::option::{impl core::ops::try_trait::Try for core::option::Option<T>}::branch]:
+    Source: '/rustc/library/core/src/option.rs', lines 2875:4-2875:64
+    Name pattern: [core::option::{core::ops::try_trait::Try<core::option::Option<@T>>}::branch]
+    Visibility: public -/
+@[rust_fun
+  "core::option::{core::ops::try_trait::Try<core::option::Option<@T>>}::branch"]
+axiom core.option.Option.Insts.CoreOpsTry_traitTry.branch
+  {T : Type _} :
+  Option T → Result (core.ops.control_flow.ControlFlow (Option Never) T)
+
+/-- [core::option::{impl core::ops::try_trait::FromResidual<core::option::Option<!>> for core::option::Option<T>}::from_residual]:
+    Source: '/rustc/library/core/src/option.rs', lines 2889:4-2889:49
+    Name pattern: [core::option::{core::ops::try_trait::FromResidual<core::option::Option<@T>, core::option::Option<!>>}::from_residual]
+    Visibility: public -/
+@[rust_fun
+  "core::option::{core::ops::try_trait::FromResidual<core::option::Option<@T>, core::option::Option<!>>}::from_residual"]
+axiom
+  core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual
+  (T : Type _) : Option Never → Result (Option T)
 
 /-- [paging_core::flags::PRESENT]
     Source: 'arch-metal/src/paging_core.rs', lines 10:4-10:36
@@ -795,5 +818,617 @@ def free_leaf_table_e64
   Result ((Slice Entry64) × H)
   := do
   free_leaf_table_e64_loop ReleaseOpsInst table hw 0#usize
+
+/-- Trait declaration: [paging_core::HighTableOps]
+    Source: 'arch-metal/src/paging_core.rs', lines 318:0-328:1
+    Visibility: public -/
+structure HighTableOps (Self : Type _) where
+  read_root : Self → Std.Usize → Result Entry64
+  write_root : Self → Std.Usize → Entry64 → Result Self
+  read_table : Self → Std.U64 → Std.Usize → Result Entry64
+  write_table : Self → Std.U64 → Std.Usize → Entry64 → Result Self
+  alloc_filled_table : Self → Entry64 → Result ((Option Std.U64) × Self)
+  get_ref_count : Self → Std.U64 → Result Std.U8
+  inc_shared_count : Self → Std.U64 → Result Self
+  release_page : Self → Std.U64 → Result Self
+  invalidate_tlb : Self → Result Self
+
+/-- [paging_core::high_fork_core]: loop body 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 1:0-343:5
+    Visibility: public -/
+@[rust_loop_body]
+def high_fork_core_loop.body
+  {H : Type _} (HighTableOpsInst : HighTableOps H)
+  (child_slots : Slice Entry64) (hw : H) (index : Std.Usize) :
+  Result (ControlFlow ((Slice Entry64) × H × Std.Usize) ((Slice Entry64) ×
+    H))
+  := do
+  if index < 256#usize
+  then
+    let i ← index - 1#usize
+    let i1 := Slice.len child_slots
+    if i < i1
+    then
+      let entry ← HighTableOpsInst.read_root hw index
+      let b ← Entry64.is_present entry
+      let (hw1, entry1) ←
+        if b
+        then
+          do
+          let entry2 ← Entry64.clear_hw_writable entry
+          let i2 ← Entry64.page_num entry2
+          let hw2 ← HighTableOpsInst.inc_shared_count hw i2
+          let hw3 ← HighTableOpsInst.write_root hw2 index entry2
+          ok (hw3, entry2)
+        else ok (hw, entry)
+      let s ← Slice.update child_slots i entry1
+      let index1 ← index + 1#usize
+      ok (cont (s, hw1, index1))
+    else ok (done (child_slots, hw))
+  else ok (done (child_slots, hw))
+
+/-- [paging_core::high_fork_core]: loop 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 1:0-343:5
+    Visibility: public -/
+@[rust_loop]
+def high_fork_core_loop
+  {H : Type _} (HighTableOpsInst : HighTableOps H)
+  (child_slots : Slice Entry64) (hw : H) (index : Std.Usize) :
+  Result ((Slice Entry64) × H)
+  := do
+  loop
+    (fun (child_slots1, hw1, index1) => high_fork_core_loop.body
+      HighTableOpsInst child_slots1 hw1 index1)
+    (child_slots, hw, index)
+
+/-- [paging_core::high_fork_core]:
+    Source: 'arch-metal/src/paging_core.rs', lines 332:0-345:1
+    Visibility: public -/
+def high_fork_core
+  {H : Type _} (HighTableOpsInst : HighTableOps H)
+  (child_slots : Slice Entry64) (hw : H) :
+  Result ((Slice Entry64) × H)
+  := do
+  let (child_slots1, hw1) ←
+    high_fork_core_loop HighTableOpsInst child_slots hw 1#usize
+  let hw2 ← HighTableOpsInst.invalidate_tlb hw1
+  ok (child_slots1, hw2)
+
+/-- [paging_core::high_release_l0]:
+    Source: 'arch-metal/src/paging_core.rs', lines 348:0-356:1
+    Visibility: public -/
+def high_release_l0
+  {H : Type _} (HighTableOpsInst : HighTableOps H) (entry : Entry64) (hw : H) :
+  Result H
+  := do
+  let b ← Entry64.is_present entry
+  if b
+  then
+    let b1 ← Entry64.is_foreign entry
+    if b1
+    then ok hw
+    else let i ← Entry64.page_num entry
+         HighTableOpsInst.release_page hw i
+  else
+    let b1 ← Entry64.is_no_access entry
+    if b1
+    then
+      let b2 ← Entry64.is_foreign entry
+      if b2
+      then ok hw
+      else let i ← Entry64.page_num entry
+           HighTableOpsInst.release_page hw i
+    else ok hw
+
+/-- [paging_core::high_release_l1]: loop body 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 366:8-370:9
+    Visibility: public -/
+@[rust_loop_body]
+def high_release_l1_loop.body
+  {H : Type _} (HighTableOpsInst : HighTableOps H) (page : Std.U64) (hw : H)
+  (index : Std.Usize) :
+  Result (ControlFlow (H × Std.Usize) H)
+  := do
+  if index < 512#usize
+  then
+    let child ← HighTableOpsInst.read_table hw page index
+    let hw1 ← high_release_l0 HighTableOpsInst child hw
+    let index1 ← index + 1#usize
+    ok (cont (hw1, index1))
+  else ok (done hw)
+
+/-- [paging_core::high_release_l1]: loop 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 366:8-370:9
+    Visibility: public -/
+@[rust_loop]
+def high_release_l1_loop
+  {H : Type _} (HighTableOpsInst : HighTableOps H) (hw : H) (page : Std.U64)
+  (index : Std.Usize) :
+  Result H
+  := do
+  loop
+    (fun (hw1, index1) => high_release_l1_loop.body HighTableOpsInst page hw1
+      index1)
+    (hw, index)
+
+/-- [paging_core::high_release_l1]:
+    Source: 'arch-metal/src/paging_core.rs', lines 359:0-373:1
+    Visibility: public -/
+def high_release_l1
+  {H : Type _} (HighTableOpsInst : HighTableOps H) (entry : Entry64) (hw : H) :
+  Result H
+  := do
+  let b ← Entry64.is_present entry
+  if b
+  then
+    let page ← Entry64.page_num entry
+    let i ← HighTableOpsInst.get_ref_count hw page
+    if i = 1#u8
+    then
+      let hw1 ← high_release_l1_loop HighTableOpsInst hw page 0#usize
+      HighTableOpsInst.release_page hw1 page
+    else HighTableOpsInst.release_page hw page
+  else ok hw
+
+/-- [paging_core::high_release_l2]: loop body 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 383:8-387:9
+    Visibility: public -/
+@[rust_loop_body]
+def high_release_l2_loop.body
+  {H : Type _} (HighTableOpsInst : HighTableOps H) (page : Std.U64) (hw : H)
+  (index : Std.Usize) :
+  Result (ControlFlow (H × Std.Usize) H)
+  := do
+  if index < 512#usize
+  then
+    let child ← HighTableOpsInst.read_table hw page index
+    let hw1 ← high_release_l1 HighTableOpsInst child hw
+    let index1 ← index + 1#usize
+    ok (cont (hw1, index1))
+  else ok (done hw)
+
+/-- [paging_core::high_release_l2]: loop 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 383:8-387:9
+    Visibility: public -/
+@[rust_loop]
+def high_release_l2_loop
+  {H : Type _} (HighTableOpsInst : HighTableOps H) (hw : H) (page : Std.U64)
+  (index : Std.Usize) :
+  Result H
+  := do
+  loop
+    (fun (hw1, index1) => high_release_l2_loop.body HighTableOpsInst page hw1
+      index1)
+    (hw, index)
+
+/-- [paging_core::high_release_l2]:
+    Source: 'arch-metal/src/paging_core.rs', lines 376:0-390:1
+    Visibility: public -/
+def high_release_l2
+  {H : Type _} (HighTableOpsInst : HighTableOps H) (entry : Entry64) (hw : H) :
+  Result H
+  := do
+  let b ← Entry64.is_present entry
+  if b
+  then
+    let page ← Entry64.page_num entry
+    let i ← HighTableOpsInst.get_ref_count hw page
+    if i = 1#u8
+    then
+      let hw1 ← high_release_l2_loop HighTableOpsInst hw page 0#usize
+      HighTableOpsInst.release_page hw1 page
+    else HighTableOpsInst.release_page hw page
+  else ok hw
+
+/-- [paging_core::high_release_l3]: loop body 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 400:8-404:9
+    Visibility: public -/
+@[rust_loop_body]
+def high_release_l3_loop.body
+  {H : Type _} (HighTableOpsInst : HighTableOps H) (page : Std.U64) (hw : H)
+  (index : Std.Usize) :
+  Result (ControlFlow (H × Std.Usize) H)
+  := do
+  if index < 512#usize
+  then
+    let child ← HighTableOpsInst.read_table hw page index
+    let hw1 ← high_release_l2 HighTableOpsInst child hw
+    let index1 ← index + 1#usize
+    ok (cont (hw1, index1))
+  else ok (done hw)
+
+/-- [paging_core::high_release_l3]: loop 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 400:8-404:9
+    Visibility: public -/
+@[rust_loop]
+def high_release_l3_loop
+  {H : Type _} (HighTableOpsInst : HighTableOps H) (hw : H) (page : Std.U64)
+  (index : Std.Usize) :
+  Result H
+  := do
+  loop
+    (fun (hw1, index1) => high_release_l3_loop.body HighTableOpsInst page hw1
+      index1)
+    (hw, index)
+
+/-- [paging_core::high_release_l3]:
+    Source: 'arch-metal/src/paging_core.rs', lines 393:0-407:1
+    Visibility: public -/
+def high_release_l3
+  {H : Type _} (HighTableOpsInst : HighTableOps H) (entry : Entry64) (hw : H) :
+  Result H
+  := do
+  let b ← Entry64.is_present entry
+  if b
+  then
+    let page ← Entry64.page_num entry
+    let i ← HighTableOpsInst.get_ref_count hw page
+    if i = 1#u8
+    then
+      let hw1 ← high_release_l3_loop HighTableOpsInst hw page 0#usize
+      HighTableOpsInst.release_page hw1 page
+    else HighTableOpsInst.release_page hw page
+  else ok hw
+
+/-- [paging_core::high_release_core]:
+    Source: 'arch-metal/src/paging_core.rs', lines 410:0-417:1
+    Visibility: public -/
+def high_release_core
+  {H : Type _} (HighTableOpsInst : HighTableOps H) (entry : Entry64)
+  (level : Std.U32) (hw : H) :
+  Result H
+  := do
+  match level with
+  | 0#uscalar => high_release_l0 HighTableOpsInst entry hw
+  | 1#uscalar => high_release_l1 HighTableOpsInst entry hw
+  | 2#uscalar => high_release_l2 HighTableOpsInst entry hw
+  | _ => high_release_l3 HighTableOpsInst entry hw
+
+/-- [paging_core::high_clean_core]: loop body 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 423:4-428:5
+    Visibility: public -/
+@[rust_loop_body]
+def high_clean_core_loop.body
+  {H : Type _} (HighTableOpsInst : HighTableOps H) (hw : H) (index : Std.Usize)
+  :
+  Result (ControlFlow (H × Std.Usize) H)
+  := do
+  if index < 256#usize
+  then
+    let entry ← HighTableOpsInst.read_root hw index
+    let hw1 ← HighTableOpsInst.write_root hw index 0#u64
+    let hw2 ← high_release_l3 HighTableOpsInst entry hw1
+    let index1 ← index + 1#usize
+    ok (cont (hw2, index1))
+  else ok (done hw)
+
+/-- [paging_core::high_clean_core]: loop 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 423:4-428:5
+    Visibility: public -/
+@[rust_loop]
+def high_clean_core_loop
+  {H : Type _} (HighTableOpsInst : HighTableOps H) (hw : H) (index : Std.Usize)
+  :
+  Result H
+  := do
+  loop
+    (fun (hw1, index1) => high_clean_core_loop.body HighTableOpsInst hw1
+      index1)
+    (hw, index)
+
+/-- [paging_core::high_clean_core]:
+    Source: 'arch-metal/src/paging_core.rs', lines 421:0-430:1
+    Visibility: public -/
+def high_clean_core
+  {H : Type _} (HighTableOpsInst : HighTableOps H) (hw : H) : Result H := do
+  let hw1 ← high_clean_core_loop HighTableOpsInst hw 1#usize
+  HighTableOpsInst.invalidate_tlb hw1
+
+/-- [paging_core::high_table_core]: loop body 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 448:8-457:9
+    Visibility: public -/
+@[rust_loop_body]
+def high_table_core_loop.body
+  {H : Type _} (HighTableOpsInst : HighTableOps H) (old_page : Std.U64)
+  (page : Std.U64) (hw : H) (index : Std.Usize) :
+  Result (ControlFlow (H × Std.Usize) H)
+  := do
+  if index < 512#usize
+  then
+    let child ← HighTableOpsInst.read_table hw old_page index
+    let b ← Entry64.owns_frame child
+    let (hw1, child1) ←
+      if b
+      then
+        do
+        let child2 ← Entry64.clear_hw_writable child
+        let i ← Entry64.page_num child2
+        let hw2 ← HighTableOpsInst.inc_shared_count hw i
+        let hw3 ← HighTableOpsInst.write_table hw2 old_page index child2
+        ok (hw3, child2)
+      else ok (hw, child)
+    let hw2 ← HighTableOpsInst.write_table hw1 page index child1
+    let index1 ← index + 1#usize
+    ok (cont (hw2, index1))
+  else ok (done hw)
+
+/-- [paging_core::high_table_core]: loop 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 448:8-457:9
+    Visibility: public -/
+@[rust_loop]
+def high_table_core_loop
+  {H : Type _} (HighTableOpsInst : HighTableOps H) (hw : H)
+  (old_page : Std.U64) (page : Std.U64) (index : Std.Usize) :
+  Result H
+  := do
+  loop
+    (fun (hw1, index1) => high_table_core_loop.body HighTableOpsInst old_page
+      page hw1 index1)
+    (hw, index)
+
+/-- [paging_core::high_table_core]:
+    Source: 'arch-metal/src/paging_core.rs', lines 437:0-464:1
+    Visibility: public -/
+def high_table_core
+  {H : Type _} (HighTableOpsInst : HighTableOps H) (entry : Entry64) (hw : H) :
+  Result ((Option Std.U64) × Entry64 × H)
+  := do
+  let b ← Entry64.is_present entry
+  if b
+  then
+    let old_page ← Entry64.page_num entry
+    let i ← HighTableOpsInst.get_ref_count hw old_page
+    if i > 1#u8
+    then
+      let (o, hw1) ← HighTableOpsInst.alloc_filled_table hw 0#u64
+      let cf ← core.option.Option.Insts.CoreOpsTry_traitTry.branch o
+      match cf with
+      | core.ops.control_flow.ControlFlow.Continue val =>
+        let hw2 ←
+          high_table_core_loop HighTableOpsInst hw1 old_page val 0#usize
+        let hw3 ← HighTableOpsInst.release_page hw2 old_page
+        let i1 ← val <<< 12#i32
+        let i2 ← flags.PRESENT
+        let i3 ← lift (i1 ||| i2)
+        let i4 ← flags.READ_WRITE
+        let i5 ← lift (i3 ||| i4)
+        let i6 ← flags.USER
+        let i7 ← lift (i5 ||| i6)
+        ok (some val, i7, hw3)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let o1 ←
+          core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual
+            Std.U64 residual
+        ok (o1, entry, hw1)
+    else
+      let entry1 ← Entry64.with_hw_writable entry
+      ok (some old_page, entry1, hw)
+  else
+    let (o, hw1) ← HighTableOpsInst.alloc_filled_table hw entry
+    let cf ← core.option.Option.Insts.CoreOpsTry_traitTry.branch o
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      let i ← val <<< 12#i32
+      let i1 ← flags.PRESENT
+      let i2 ← lift (i ||| i1)
+      let i3 ← flags.READ_WRITE
+      let i4 ← lift (i2 ||| i3)
+      let i5 ← flags.USER
+      let i6 ← lift (i4 ||| i5)
+      ok (some val, i6, hw1)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let o1 ←
+        core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual
+          Std.U64 residual
+      ok (o1, entry, hw1)
+
+/-- [paging_core::CoreCpuMode]
+    Source: 'arch-metal/src/paging_core.rs', lines 472:0-476:1
+    Visibility: public -/
+@[discriminant isize]
+inductive CoreCpuMode where
+| Legacy : CoreCpuMode
+| Pae : CoreCpuMode
+| Compat : CoreCpuMode
+
+/-- [paging_core::{impl core::clone::Clone for paging_core::CoreCpuMode}::clone]:
+    Source: 'arch-metal/src/paging_core.rs', lines 471:15-471:20
+    Visibility: public -/
+def CoreCpuMode.Insts.CoreCloneClone.clone
+  (self : CoreCpuMode) : Result CoreCpuMode := do
+  ok self
+
+/-- Trait implementation: [paging_core::{impl core::clone::Clone for paging_core::CoreCpuMode}]
+    Source: 'arch-metal/src/paging_core.rs', lines 471:15-471:20 -/
+@[reducible]
+def CoreCpuMode.Insts.CoreCloneClone : core.clone.Clone CoreCpuMode := {
+  clone := CoreCpuMode.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [paging_core::{impl core::marker::Copy for paging_core::CoreCpuMode}]
+    Source: 'arch-metal/src/paging_core.rs', lines 471:9-471:13 -/
+@[reducible]
+def CoreCpuMode.Insts.CoreMarkerCopy : core.marker.Copy CoreCpuMode := {
+  cloneInst := CoreCpuMode.Insts.CoreCloneClone
+}
+
+/-- Trait declaration: [paging_core::ActivateOps]
+    Source: 'arch-metal/src/paging_core.rs', lines 479:0-481:1
+    Visibility: public -/
+structure ActivateOps (Self : Type _) where
+  write_cr3 : Self → Std.U64 → Result Self
+
+/-- [paging_core::target_cr3_for_mode]:
+    Source: 'arch-metal/src/paging_core.rs', lines 484:0-495:1
+    Visibility: public -/
+def target_cr3_for_mode
+  (mode : CoreCpuMode) (root_pd_phys : Std.U64) (hw_pdpt_phys : Std.U64)
+  (pml4_phys : Std.U64) :
+  Result Std.U64
+  := do
+  match mode with
+  | CoreCpuMode.Legacy => ok root_pd_phys
+  | CoreCpuMode.Pae => ok hw_pdpt_phys
+  | CoreCpuMode.Compat => ok pml4_phys
+
+/-- [paging_core::sync_and_load_cr3]: loop body 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 1:0-519:13
+    Visibility: public -/
+@[rust_loop_body]
+def sync_and_load_cr3_loop0.body
+  (root_entries : Slice Entry64) (i : Std.Usize) :
+  Result (ControlFlow ((Slice Entry64) × Std.Usize) (Slice Entry64))
+  := do
+  if i < 3#usize
+  then
+    let i1 := Slice.len root_entries
+    if i < i1
+    then
+      let e ← Slice.index_usize root_entries i
+      let b ← Entry64.is_present e
+      if b
+      then
+        let i2 ← flags.USER
+        let i3 ← lift (~~~ i2)
+        let i4 ← lift (e &&& i3)
+        let s ← Slice.update root_entries i i4
+        let i5 ← i + 1#usize
+        ok (cont (s, i5))
+      else let i2 ← i + 1#usize
+           ok (cont (root_entries, i2))
+    else ok (done root_entries)
+  else ok (done root_entries)
+
+/-- [paging_core::sync_and_load_cr3]: loop 0:
+    Source: 'arch-metal/src/paging_core.rs', lines 1:0-519:13
+    Visibility: public -/
+@[rust_loop]
+def sync_and_load_cr3_loop0
+  (root_entries : Slice Entry64) (i : Std.Usize) : Result (Slice Entry64) := do
+  loop
+    (fun (root_entries1, i1) => sync_and_load_cr3_loop0.body root_entries1 i1)
+    (root_entries, i)
+
+/-- [paging_core::sync_and_load_cr3]: loop body 1:
+    Source: 'arch-metal/src/paging_core.rs', lines 1:0-527:13
+    Visibility: public -/
+@[rust_loop_body]
+def sync_and_load_cr3_loop1.body
+  (root_entries : Slice Entry64) (phys_bits : Std.U32)
+  (hw_pdpt : Slice Std.U64) (ok1 : Bool) (j : Std.Usize) :
+  Result (ControlFlow ((Slice Std.U64) × Bool × Std.Usize) ((Slice Std.U64)
+    × Bool))
+  := do
+  if ok1
+  then
+    if j < 4#usize
+    then
+      let i := Slice.len root_entries
+      if j < i
+      then
+        let i1 := Slice.len hw_pdpt
+        if j < i1
+        then
+          let e ← Slice.index_usize root_entries j
+          let o ← encode_pae_pdpte e phys_bits
+          let (hw_pdpt1, ok2) ←
+            match o with
+            | none => ok (hw_pdpt, false)
+            | some v => do
+                        let s ← Slice.update hw_pdpt j v
+                        ok (s, ok1)
+          let j1 ← j + 1#usize
+          ok (cont (hw_pdpt1, ok2, j1))
+        else ok (done (hw_pdpt, ok1))
+      else ok (done (hw_pdpt, ok1))
+    else ok (done (hw_pdpt, ok1))
+  else ok (done (hw_pdpt, ok1))
+
+/-- [paging_core::sync_and_load_cr3]: loop 1:
+    Source: 'arch-metal/src/paging_core.rs', lines 1:0-527:13
+    Visibility: public -/
+@[rust_loop]
+def sync_and_load_cr3_loop1
+  (root_entries : Slice Entry64) (hw_pdpt : Slice Std.U64)
+  (phys_bits : Std.U32) (ok1 : Bool) (j : Std.Usize) :
+  Result ((Slice Std.U64) × Bool)
+  := do
+  loop
+    (fun (hw_pdpt1, ok2, j1) => sync_and_load_cr3_loop1.body root_entries
+      phys_bits hw_pdpt1 ok2 j1)
+    (hw_pdpt, ok1, j)
+
+/-- [paging_core::sync_and_load_cr3]: loop body 2:
+    Source: 'arch-metal/src/paging_core.rs', lines 1:0-536:13
+    Visibility: public -/
+@[rust_loop_body]
+def sync_and_load_cr3_loop2.body
+  (root_entries : Slice Entry64) (i : Std.Usize) :
+  Result (ControlFlow ((Slice Entry64) × Std.Usize) (Slice Entry64))
+  := do
+  if i < 3#usize
+  then
+    let i1 := Slice.len root_entries
+    if i < i1
+    then
+      let e ← Slice.index_usize root_entries i
+      let b ← Entry64.is_present e
+      if b
+      then
+        let i2 ← flags.USER
+        let i3 ← lift (e ||| i2)
+        let s ← Slice.update root_entries i i3
+        let i4 ← i + 1#usize
+        ok (cont (s, i4))
+      else let i2 ← i + 1#usize
+           ok (cont (root_entries, i2))
+    else ok (done root_entries)
+  else ok (done root_entries)
+
+/-- [paging_core::sync_and_load_cr3]: loop 2:
+    Source: 'arch-metal/src/paging_core.rs', lines 1:0-536:13
+    Visibility: public -/
+@[rust_loop]
+def sync_and_load_cr3_loop2
+  (root_entries : Slice Entry64) (i : Std.Usize) : Result (Slice Entry64) := do
+  loop
+    (fun (root_entries1, i1) => sync_and_load_cr3_loop2.body root_entries1 i1)
+    (root_entries, i)
+
+/-- [paging_core::sync_and_load_cr3]:
+    Source: 'arch-metal/src/paging_core.rs', lines 499:0-544:1
+    Visibility: public -/
+def sync_and_load_cr3
+  {H : Type _} (ActivateOpsInst : ActivateOps H) (mode : CoreCpuMode)
+  (root_entries : Slice Entry64) (hw_pdpt : Slice Std.U64)
+  (phys_bits : Std.U32) (root_pd_phys : Std.U64) (hw_pdpt_phys : Std.U64)
+  (pml4_phys : Std.U64) (hw : H) :
+  Result (Bool × (Slice Entry64) × (Slice Std.U64) × H)
+  := do
+  match mode with
+  | CoreCpuMode.Legacy =>
+    let cr3 ←
+      target_cr3_for_mode CoreCpuMode.Legacy root_pd_phys hw_pdpt_phys
+        pml4_phys
+    let hw1 ← ActivateOpsInst.write_cr3 hw cr3
+    ok (true, root_entries, hw_pdpt, hw1)
+  | CoreCpuMode.Pae =>
+    let root_entries1 ← sync_and_load_cr3_loop0 root_entries 0#usize
+    let (hw_pdpt1, ok1) ←
+      sync_and_load_cr3_loop1 root_entries1 hw_pdpt phys_bits true 0#usize
+    if ok1
+    then
+      let cr3 ←
+        target_cr3_for_mode CoreCpuMode.Pae root_pd_phys hw_pdpt_phys pml4_phys
+      let hw1 ← ActivateOpsInst.write_cr3 hw cr3
+      ok (ok1, root_entries1, hw_pdpt1, hw1)
+    else ok (ok1, root_entries1, hw_pdpt1, hw)
+  | CoreCpuMode.Compat =>
+    let root_entries1 ← sync_and_load_cr3_loop2 root_entries 0#usize
+    let cr3 ←
+      target_cr3_for_mode CoreCpuMode.Compat root_pd_phys hw_pdpt_phys
+        pml4_phys
+    let hw1 ← ActivateOpsInst.write_cr3 hw cr3
+    ok (true, root_entries1, hw_pdpt, hw1)
 
 end paging_core

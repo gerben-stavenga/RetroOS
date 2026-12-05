@@ -306,3 +306,239 @@ pub fn free_leaf_table_e64<H: ReleaseOps>(table: &mut [Entry64], hw: &mut H) {
         j += 1;
     }
 }
+
+// ============================================================================
+// 64-bit sparse high-memory paging core (`high_paging.rs` outer loops)
+// ============================================================================
+
+/// Hardware/table operations for 64-bit sparse paging (`PML4[1..255]`, `512 GiB .. 128 TiB`).
+/// Monomorphized at compile time (zero runtime overhead); translated by Aeneas into a Lean
+/// state-transformer record so TLB coherence and page-table refinement are proved directly
+/// on the real Rust loops.
+pub trait HighTableOps {
+    fn read_root(&self, index: usize) -> Entry64;
+    fn write_root(&mut self, index: usize, entry: Entry64);
+    fn read_table(&self, frame: u64, index: usize) -> Entry64;
+    fn write_table(&mut self, frame: u64, index: usize, entry: Entry64);
+    fn alloc_filled_table(&mut self, fill: Entry64) -> Option<u64>;
+    fn get_ref_count(&self, frame: u64) -> RefCount;
+    fn inc_shared_count(&mut self, frame: u64);
+    fn release_page(&mut self, frame: u64);
+    fn invalidate_tlb(&mut self);
+}
+
+/// Share `PML4[1..255]` between the active process and `child_slots[0..255]`,
+/// clearing `READ_WRITE` and retaining refcounts on present entries, then flush TLB.
+pub fn high_fork_core<H: HighTableOps>(child_slots: &mut [Entry64], hw: &mut H) {
+    let mut index: usize = 1;
+    while index < 256 && (index - 1) < child_slots.len() {
+        let mut entry = hw.read_root(index);
+        if entry.is_present() {
+            entry = entry.clear_hw_writable();
+            hw.inc_shared_count(entry.page_num());
+            hw.write_root(index, entry);
+        }
+        child_slots[index - 1] = entry;
+        index += 1;
+    }
+    hw.invalidate_tlb();
+}
+
+/// Release a leaf (level 0) 64-bit sparse entry: skips non-present non-`RESERVED` and `FOREIGN`.
+pub fn high_release_l0<H: HighTableOps>(entry: Entry64, hw: &mut H) {
+    if !entry.is_present() && !entry.is_no_access() {
+        return;
+    }
+    if entry.is_foreign() {
+        return;
+    }
+    hw.release_page(entry.page_num());
+}
+
+/// Release a level-1 (PT) 64-bit sparse entry: if present & sole-owned, drain all 512 leaves.
+pub fn high_release_l1<H: HighTableOps>(entry: Entry64, hw: &mut H) {
+    if !entry.is_present() {
+        return;
+    }
+    let page = entry.page_num();
+    if hw.get_ref_count(page) == 1 {
+        let mut index: usize = 0;
+        while index < 512 {
+            let child = hw.read_table(page, index);
+            high_release_l0(child, hw);
+            index += 1;
+        }
+    }
+    hw.release_page(page);
+}
+
+/// Release a level-2 (PD) 64-bit sparse entry: if present & sole-owned, drain all 512 PTs.
+pub fn high_release_l2<H: HighTableOps>(entry: Entry64, hw: &mut H) {
+    if !entry.is_present() {
+        return;
+    }
+    let page = entry.page_num();
+    if hw.get_ref_count(page) == 1 {
+        let mut index: usize = 0;
+        while index < 512 {
+            let child = hw.read_table(page, index);
+            high_release_l1(child, hw);
+            index += 1;
+        }
+    }
+    hw.release_page(page);
+}
+
+/// Release a level-3 (PDPT / PML4 child) 64-bit sparse entry: if present & sole-owned, drain all 512 PDs.
+pub fn high_release_l3<H: HighTableOps>(entry: Entry64, hw: &mut H) {
+    if !entry.is_present() {
+        return;
+    }
+    let page = entry.page_num();
+    if hw.get_ref_count(page) == 1 {
+        let mut index: usize = 0;
+        while index < 512 {
+            let child = hw.read_table(page, index);
+            high_release_l2(child, hw);
+            index += 1;
+        }
+    }
+    hw.release_page(page);
+}
+
+/// Dispatch `high_paging.rs::release(entry, level)` for `level ∈ 0..=3`.
+pub fn high_release_core<H: HighTableOps>(entry: Entry64, level: u32, hw: &mut H) {
+    match level {
+        0 => high_release_l0(entry, hw),
+        1 => high_release_l1(entry, hw),
+        2 => high_release_l2(entry, hw),
+        _ => high_release_l3(entry, hw),
+    }
+}
+
+/// Clean all 64-bit sparse mappings (`PML4[1..255]`) of the active process, leaving
+/// `PML4[0]` (32-bit user + 1 GiB kernel) and `PML4[256..511]` untouched, then flush TLB.
+pub fn high_clean_core<H: HighTableOps>(hw: &mut H) {
+    let mut index: usize = 1;
+    while index < 256 {
+        let entry = hw.read_root(index);
+        hw.write_root(index, Entry64(0));
+        high_release_l3(entry, hw);
+        index += 1;
+    }
+    hw.invalidate_tlb();
+}
+
+/// Return a private writable child table for `entry`:
+/// - Non-present (`RESERVED` uniform marker): expand into a fresh 512-entry table filled with `*entry`.
+/// - Present & shared (`ref_count > 1`): allocate a fresh table, share-and-copy all 512 children,
+///   release the old table reference, and repoint `*entry` to the new table.
+/// - Present & sole-owned: promote `*entry` to hardware writable.
+pub fn high_table_core<H: HighTableOps>(entry: &mut Entry64, hw: &mut H) -> Option<u64> {
+    let cur = *entry;
+    if !cur.is_present() {
+        let page = hw.alloc_filled_table(cur)?;
+        *entry = Entry64((page << 12) | flags::PRESENT | flags::READ_WRITE | flags::USER);
+        return Some(page);
+    }
+    let old_page = cur.page_num();
+    if hw.get_ref_count(old_page) > 1 {
+        let page = hw.alloc_filled_table(Entry64(0))?;
+        let mut index: usize = 0;
+        while index < 512 {
+            let mut child = hw.read_table(old_page, index);
+            if child.owns_frame() {
+                child = child.clear_hw_writable();
+                hw.inc_shared_count(child.page_num());
+                hw.write_table(old_page, index, child);
+            }
+            hw.write_table(page, index, child);
+            index += 1;
+        }
+        hw.release_page(old_page);
+        *entry = Entry64((page << 12) | flags::PRESENT | flags::READ_WRITE | flags::USER);
+        return Some(page);
+    }
+    *entry = cur.with_hw_writable();
+    Some(old_page)
+}
+
+// ============================================================================
+// Intel MMU CR3 + PAE USER-bit + HW_PDPT synchronization core
+// ============================================================================
+
+/// Active x86 paging mode (mirrors `paging2::CpuMode` for Aeneas translation).
+#[derive(Copy, Clone)]
+pub enum CoreCpuMode {
+    Legacy,
+    Pae,
+    Compat,
+}
+
+/// Hardware CR3 write callback (loading CR3 also flushes the non-global TLB).
+pub trait ActivateOps {
+    fn write_cr3(&mut self, cr3: u64);
+}
+
+/// Compute the exact hardware CR3 root physical address for `mode`.
+pub fn target_cr3_for_mode(
+    mode: CoreCpuMode,
+    root_pd_phys: u64,
+    hw_pdpt_phys: u64,
+    pml4_phys: u64,
+) -> u64 {
+    match mode {
+        CoreCpuMode::Legacy => root_pd_phys,
+        CoreCpuMode::Pae => hw_pdpt_phys,
+        CoreCpuMode::Compat => pml4_phys,
+    }
+}
+
+/// Enforce mode-appropriate `USER` bits on virtual `ROOT[0..3]`, sanitize `HW_PDPT[0..4]`
+/// in PAE mode via `encode_pae_pdpte`, and load the exact target `CR3` (flushing the TLB).
+pub fn sync_and_load_cr3<H: ActivateOps>(
+    mode: CoreCpuMode,
+    root_entries: &mut [Entry64],
+    hw_pdpt: &mut [u64],
+    phys_bits: u32,
+    root_pd_phys: u64,
+    hw_pdpt_phys: u64,
+    pml4_phys: u64,
+    hw: &mut H,
+) -> bool {
+    let mut ok = true;
+    match mode {
+        CoreCpuMode::Legacy => {}
+        CoreCpuMode::Pae => {
+            let mut i: usize = 0;
+            while i < 3 && i < root_entries.len() {
+                if root_entries[i].is_present() {
+                    root_entries[i] = Entry64(root_entries[i].0 & !flags::USER);
+                }
+                i += 1;
+            }
+            let mut j: usize = 0;
+            while ok && j < 4 && j < root_entries.len() && j < hw_pdpt.len() {
+                match encode_pae_pdpte(root_entries[j].0, phys_bits) {
+                    Some(v) => hw_pdpt[j] = v,
+                    None => ok = false,
+                }
+                j += 1;
+            }
+        }
+        CoreCpuMode::Compat => {
+            let mut i: usize = 0;
+            while i < 3 && i < root_entries.len() {
+                if root_entries[i].is_present() {
+                    root_entries[i] = Entry64(root_entries[i].0 | flags::USER);
+                }
+                i += 1;
+            }
+        }
+    }
+    if ok {
+        let cr3 = target_cr3_for_mode(mode, root_pd_phys, hw_pdpt_phys, pml4_phys);
+        hw.write_cr3(cr3);
+    }
+    ok
+}

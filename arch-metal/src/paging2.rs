@@ -231,30 +231,51 @@ impl AddressSpace {
                 }
             }
         }
-        if cpu_mode() == CpuMode::Pae {
-            sync_hw_pdpt();
-        } else if cpu_mode() == CpuMode::Compat {
-            sync_pae_root_user_bits();
+        struct KernelActivateHw;
+        impl crate::paging_core::ActivateOps for KernelActivateHw {
+            #[inline]
+            fn write_cr3(&mut self, cr3: u64) {
+                unsafe { crate::x86::write_cr3(cr3 as u32); }
+            }
         }
-        unsafe { crate::x86::write_cr3(self.cr3() as u32); }
+        let core_mode = match cpu_mode() {
+            CpuMode::Legacy => crate::paging_core::CoreCpuMode::Legacy,
+            CpuMode::Pae => crate::paging_core::CoreCpuMode::Pae,
+            CpuMode::Compat => crate::paging_core::CoreCpuMode::Compat,
+        };
+        let root_pd_phys = current_root_phys();
+        let hw_pdpt_vaddr = (&raw const HW_PDPT) as usize;
+        let hw_pdpt_phys = physical_page(hw_pdpt_vaddr) * PAGE_SIZE as u64 + (hw_pdpt_vaddr % PAGE_SIZE) as u64;
+        let pml4_phys = unsafe { self.e64[3].0 & !(PAGE_SIZE as u64 - 1) };
+        let phys_bits = crate::x86::cpu_capabilities().physical_address_bits();
+        let mut hw = KernelActivateHw;
+        let ok = if let Entries::E64(e) = entries() {
+            let root = root_base();
+            let hw_pdpt_slice = unsafe { core::slice::from_raw_parts_mut((&raw mut HW_PDPT).cast::<u64>(), 4) };
+            crate::paging_core::sync_and_load_cr3(
+                core_mode,
+                &mut e[root..root + 4],
+                hw_pdpt_slice,
+                phys_bits,
+                root_pd_phys,
+                hw_pdpt_phys,
+                pml4_phys,
+                &mut hw,
+            )
+        } else {
+            crate::paging_core::sync_and_load_cr3(
+                core_mode,
+                &mut [],
+                &mut [],
+                phys_bits,
+                root_pd_phys,
+                hw_pdpt_phys,
+                pml4_phys,
+                &mut hw,
+            )
+        };
+        assert!(ok, "virtual root has a directory outside the CPU's physical address width");
     }
-
-    /// CR3 value for this address space.
-    /// - Legacy: constant PD phys
-    /// - PAE: constant hardware PDPT phys
-    /// - Compat: PML4 phys from e64[3] (saved from PDPT[4] back-pointer)
-    fn cr3(&self) -> u64 {
-        match cpu_mode() {
-            CpuMode::Legacy => current_root_phys(),
-            CpuMode::Pae => {
-                let vaddr = (&raw const HW_PDPT) as usize;
-                let page = physical_page(vaddr);
-                page * PAGE_SIZE as u64 + (vaddr % PAGE_SIZE) as u64
-            },
-            CpuMode::Compat => unsafe { self.e64[3].0 & !(PAGE_SIZE as u64 - 1) },
-        }
-    }
-
 }
 
 // =============================================================================

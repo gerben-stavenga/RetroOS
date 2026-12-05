@@ -49,18 +49,34 @@ pub fn swap(space: &mut AddressSpace) {
         unsafe { space.e64[index + 3] = old; }
     }
 }
+struct HighPagingHw;
+
+impl crate::paging_core::HighTableOps for HighPagingHw {
+    #[inline]
+    fn read_root(&self, index: usize) -> Entry64 { root(index) }
+    #[inline]
+    fn write_root(&mut self, index: usize, entry: Entry64) { set_root(index, entry); }
+    #[inline]
+    fn read_table(&self, frame: u64, index: usize) -> Entry64 { read(frame, index) }
+    #[inline]
+    fn write_table(&mut self, frame: u64, index: usize, entry: Entry64) { write(frame, index, entry); }
+    #[inline]
+    fn alloc_filled_table(&mut self, fill: Entry64) -> Option<u64> { allocate(fill).ok() }
+    #[inline]
+    fn get_ref_count(&self, frame: u64) -> crate::paging_core::RefCount { crate::memory::get_ref_count(frame) }
+    #[inline]
+    fn inc_shared_count(&mut self, frame: u64) { crate::memory::inc_shared_count(frame); }
+    #[inline]
+    fn release_page(&mut self, frame: u64) { crate::memory::release_page(frame); }
+    #[inline]
+    fn invalidate_tlb(&mut self) { paging2::flush_tlb(); }
+}
+
 pub fn fork(space: &mut AddressSpace) {
     let _paging = paging2::PagingGuard::lock();
     if !paging2::is_pae() { return; }
-    for index in 1..256 {
-        let mut entry = root(index);
-        if entry.present() {
-            entry.set_hw_writable(false);
-            crate::memory::inc_shared_count(entry.page());
-            set_root(index, entry);
-        }
-        unsafe { space.e64[index + 3] = entry; }
-    }
+    let mut hw = HighPagingHw;
+    unsafe { crate::paging_core::high_fork_core(&mut space.e64[4..259], &mut hw); }
 }
 
 fn with_frame<T>(page: u64, f: impl FnOnce(*mut u8) -> T) -> T {
@@ -83,43 +99,21 @@ fn allocate(fill: Entry64) -> Result<u64, i32> {
     Ok(page)
 }
 fn release(entry: Entry64, level: u32) {
-    if !entry.present() && !(level == 0 && entry.raw() & RESERVED != 0) { return; }
-    if level == 0 && entry.raw() & FOREIGN != 0 { return; }
-    if level > 0 && crate::memory::get_ref_count(entry.page()) == 1 {
-        for index in 0..512 { release(read(entry.page(), index), level - 1); }
-    }
-    crate::memory::release_page(entry.page());
+    let mut hw = HighPagingHw;
+    crate::paging_core::high_release_core(entry, level, &mut hw);
 }
 pub fn clean() {
     let _paging = paging2::PagingGuard::lock();
     if !paging2::is_pae() { return; }
-    for index in 1..256 {
-        let entry = root(index);
-        set_root(index, Entry64(0));
-        release(entry, 3);
-    }
+    let mut hw = HighPagingHw;
+    crate::paging_core::high_clean_core(&mut hw);
 }
 
 // Return a private child table. A reserved parent expands into 512 identical
 // reservation markers. A shared table retains its children before being copied.
 fn table(entry: &mut Entry64) -> Result<u64, i32> {
-    if !entry.present() {
-        *entry = Entry64::new(allocate(*entry)?, true, true);
-    } else if crate::memory::get_ref_count(entry.page()) > 1 {
-        let page = allocate(Entry64(0))?;
-        for index in 0..512 {
-            let mut child = read(entry.page(), index);
-            if (child.present() || child.raw() & RESERVED != 0) && child.raw() & FOREIGN == 0 {
-                child.set_hw_writable(false);
-                crate::memory::inc_shared_count(child.page());
-                write(entry.page(), index, child);
-            }
-            write(page, index, child);
-        }
-        crate::memory::release_page(entry.page());
-        *entry = Entry64::new(page, true, true);
-    } else { entry.set_hw_writable(true); }
-    Ok(entry.page())
+    let mut hw = HighPagingHw;
+    crate::paging_core::high_table_core(entry, &mut hw).ok_or(-11)
 }
 
 
