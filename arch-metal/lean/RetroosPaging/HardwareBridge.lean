@@ -911,17 +911,188 @@ structure CpuMetalCowCoupling {SpaceId Regs Fx : Type}
         (∀ nx f, m.pt m.active (pageBase va) ≠ .ownedExclusive .writable nx f) ∧
         (∀ nx f, m.pt m.active (pageBase va) ≠ .borrowed .writable nx f)
 
-/-- **4-Stage Hardware `#PF` → Kernel COW Split → Hardware PTE Update → Resumed Ring-3 Write**:
-    Given ANY coupled state `(cpu, m)` where `(m.active, pageBase va)` is a writable
-    `.cowShared` page and at least 1 frame is available in `m.privPool`:
+/-- Write a 64-bit leaf PTE `newPte` directly into the leaf PT slot for `va`
+    in a 4-level x86-64 page table rooted at `cr3`. Walks PML4 → PDPT → PD in
+    `phys` to locate the leaf PT frame `ptFrame` and updates ONLY `(ptFrame, i3)`. -/
+def writeLeafPte4 (phys : PhysMem) (cr3 va newPte : BitVec 64) : PhysMem :=
+  let i0 := ((va >>> 39) &&& 0x1FF#64).toNat
+  let i1 := ((va >>> 30) &&& 0x1FF#64).toNat
+  let i2 := ((va >>> 21) &&& 0x1FF#64).toNat
+  let i3 := ((va >>> 12) &&& 0x1FF#64).toNat
+  let pdptFrame := frame64 (phys.read64 cr3 i0)
+  let pdFrame   := frame64 (phys.read64 pdptFrame i1)
+  let ptFrame   := frame64 (phys.read64 pdFrame i2)
+  { phys with
+    read64 := fun frame idx =>
+      if frame = ptFrame ∧ idx = i3 then newPte else phys.read64 frame idx }
+
+/-- Concrete x86-64 4-level leaf-path well-formedness for `(phys, cr3, va, nxe)`:
+    1. Upper-level entries along `va`'s path (PML4E, PDPTE, PDE) permit Ring-3 writes.
+    2. The leaf PT frame `ptFrame` is disjoint from `cr3`, every PML4-referenced PDPT
+       frame, and every PDPT-referenced PD frame (no cross-level aliasing).
+    3. No other `(j0, j1, j2)` path points to `ptFrame` (the leaf PT is exclusively
+       owned, not COW-shared with another virtual subtree). -/
+structure Long4LeafPathWF (phys : PhysMem) (cr3 va : BitVec 64) (nxe : Bool) : Prop where
+  pml4_perm :
+    checkPerm64 (phys.read64 cr3 ((va >>> 39) &&& 0x1FF#64).toNat)
+      { user := true, write := true, exec := false, nx := nxe } = true
+  pdpt_perm :
+    let f1 := frame64 (phys.read64 cr3 ((va >>> 39) &&& 0x1FF#64).toNat)
+    checkPerm64 (phys.read64 f1 ((va >>> 30) &&& 0x1FF#64).toNat)
+      { user := true, write := true, exec := false, nx := nxe } = true
+  pd_perm :
+    let f1 := frame64 (phys.read64 cr3 ((va >>> 39) &&& 0x1FF#64).toNat)
+    let f2 := frame64 (phys.read64 f1 ((va >>> 30) &&& 0x1FF#64).toNat)
+    checkPerm64 (phys.read64 f2 ((va >>> 21) &&& 0x1FF#64).toNat)
+      { user := true, write := true, exec := false, nx := nxe } = true
+  pt_ne_cr3 :
+    let f1 := frame64 (phys.read64 cr3 ((va >>> 39) &&& 0x1FF#64).toNat)
+    let f2 := frame64 (phys.read64 f1 ((va >>> 30) &&& 0x1FF#64).toNat)
+    let ptFrame := frame64 (phys.read64 f2 ((va >>> 21) &&& 0x1FF#64).toNat)
+    ptFrame ≠ cr3
+  pt_ne_pdpt :
+    let f1 := frame64 (phys.read64 cr3 ((va >>> 39) &&& 0x1FF#64).toNat)
+    let f2 := frame64 (phys.read64 f1 ((va >>> 30) &&& 0x1FF#64).toNat)
+    let ptFrame := frame64 (phys.read64 f2 ((va >>> 21) &&& 0x1FF#64).toNat)
+    ∀ j0, frame64 (phys.read64 cr3 j0) ≠ ptFrame
+  pt_ne_pd :
+    let f1 := frame64 (phys.read64 cr3 ((va >>> 39) &&& 0x1FF#64).toNat)
+    let f2 := frame64 (phys.read64 f1 ((va >>> 30) &&& 0x1FF#64).toNat)
+    let ptFrame := frame64 (phys.read64 f2 ((va >>> 21) &&& 0x1FF#64).toNat)
+    ∀ j0 j1, frame64 (phys.read64 (frame64 (phys.read64 cr3 j0)) j1) ≠ ptFrame
+  pt_unique_path :
+    let f1 := frame64 (phys.read64 cr3 ((va >>> 39) &&& 0x1FF#64).toNat)
+    let f2 := frame64 (phys.read64 f1 ((va >>> 30) &&& 0x1FF#64).toNat)
+    let ptFrame := frame64 (phys.read64 f2 ((va >>> 21) &&& 0x1FF#64).toNat)
+    ∀ j0 j1 j2,
+      frame64 (phys.read64 (frame64 (phys.read64 (frame64 (phys.read64 cr3 j0)) j1)) j2) = ptFrame →
+      j0 = ((va >>> 39) &&& 0x1FF#64).toNat ∧
+      j1 = ((va >>> 30) &&& 0x1FF#64).toNat ∧
+      j2 = ((va >>> 21) &&& 0x1FF#64).toNat
+
+private theorem long4_indices_eq_iff_pageBase (va' va : BitVec 64) :
+    (((va' >>> 39) &&& 0x1FF#64).toNat = ((va >>> 39) &&& 0x1FF#64).toNat ∧
+     ((va' >>> 30) &&& 0x1FF#64).toNat = ((va >>> 30) &&& 0x1FF#64).toNat ∧
+     ((va' >>> 21) &&& 0x1FF#64).toNat = ((va >>> 21) &&& 0x1FF#64).toNat ∧
+     ((va' >>> 12) &&& 0x1FF#64).toNat = ((va >>> 12) &&& 0x1FF#64).toNat) ↔
+    pageBase va' = pageBase va := by
+  have heq : ∀ a b : BitVec 64, a.toNat = b.toNat ↔ a = b :=
+    fun a b => ⟨BitVec.eq_of_toNat_eq, congrArg BitVec.toNat⟩
+  rw [heq, heq, heq, heq]
+  unfold pageBase
+  bv_decide
+
+private theorem frame64_mkWritablePte (nf : BitVec 64) (hbound : nf < 0x100_0000_0000#64) :
+    frame64 ((nf <<< 12) ||| 0x7#64) = nf := by
+  unfold frame64; bv_decide
+
+private theorem checkPerm64_mkWritablePte (nf : BitVec 64) (hbound : nf < 0x100_0000_0000#64)
+    (nxe : Bool) :
+    checkPerm64 ((nf <<< 12) ||| 0x7#64) { user := true, write := true, exec := false, nx := nxe } = true := by
+  unfold checkPerm64; cases nxe <;> bv_decide
+
+/-- **Constructive 4-Level Hardware PTE Write Coherence Theorem**:
+    Under `Long4LeafPathWF phys cr3 va nxe`, writing `(nf <<< 12) ||| 0x7#64` directly
+    into the leaf PT slot for `va` via `writeLeafPte4` makes `hwWalk .long64` return
+    `some nf` for every `va'` with `pageBase va' = pageBase va`, and leaves `hwWalk`
+    unchanged for every `va'` with `pageBase va' ≠ pageBase va`. -/
+theorem walkLong4_writeLeafPte4 (phys : PhysMem) (cr3 : BitVec 64)
+    (paePdpt : Fin 4 → BitVec 64) (va nf : BitVec 64) (nxe : Bool)
+    (hpath : Long4LeafPathWF phys cr3 va nxe)
+    (hbound : nf < 0x100_0000_0000#64) :
+    ∀ va',
+      IntelCpu.hwWalk .long64 (writeLeafPte4 phys cr3 va ((nf <<< 12) ||| 0x7#64)) cr3 paePdpt va'
+        { user := true, write := true, exec := false, nx := nxe } =
+      if pageBase va' = pageBase va then some nf
+      else IntelCpu.hwWalk .long64 phys cr3 paePdpt va'
+        { user := true, write := true, exec := false, nx := nxe } := by
+  intro va'
+  set i0 := ((va >>> 39) &&& 0x1FF#64).toNat
+  set i1 := ((va >>> 30) &&& 0x1FF#64).toNat
+  set i2 := ((va >>> 21) &&& 0x1FF#64).toNat
+  set i3 := ((va >>> 12) &&& 0x1FF#64).toNat
+  set f1 := frame64 (phys.read64 cr3 i0)
+  set f2 := frame64 (phys.read64 f1 i1)
+  set ptFrame := frame64 (phys.read64 f2 i2)
+  set j0 := ((va' >>> 39) &&& 0x1FF#64).toNat
+  set j1 := ((va' >>> 30) &&& 0x1FF#64).toNat
+  set j2 := ((va' >>> 21) &&& 0x1FF#64).toNat
+  set j3 := ((va' >>> 12) &&& 0x1FF#64).toNat
+  have hcr3_ne : cr3 ≠ ptFrame := Ne.symm hpath.pt_ne_cr3
+  have hpdpt_ne : frame64 (phys.read64 cr3 j0) ≠ ptFrame := hpath.pt_ne_pdpt j0
+  have hpd_ne : frame64 (phys.read64 (frame64 (phys.read64 cr3 j0)) j1) ≠ ptFrame := hpath.pt_ne_pd j0 j1
+  have hr0 : (writeLeafPte4 phys cr3 va ((nf <<< 12) ||| 0x7#64)).read64 cr3 j0 = phys.read64 cr3 j0 := by
+    change (if cr3 = ptFrame ∧ j0 = i3 then _ else phys.read64 cr3 j0) = phys.read64 cr3 j0
+    simp [hcr3_ne]
+  have hr1 : (writeLeafPte4 phys cr3 va ((nf <<< 12) ||| 0x7#64)).read64 (frame64 (phys.read64 cr3 j0)) j1 =
+      phys.read64 (frame64 (phys.read64 cr3 j0)) j1 := by
+    change (if frame64 (phys.read64 cr3 j0) = ptFrame ∧ j1 = i3 then _ else _) = _
+    simp [hpdpt_ne]
+  have hr2 : (writeLeafPte4 phys cr3 va ((nf <<< 12) ||| 0x7#64)).read64
+      (frame64 (phys.read64 (frame64 (phys.read64 cr3 j0)) j1)) j2 =
+      phys.read64 (frame64 (phys.read64 (frame64 (phys.read64 cr3 j0)) j1)) j2 := by
+    change (if frame64 (phys.read64 (frame64 (phys.read64 cr3 j0)) j1) = ptFrame ∧ j2 = i3 then _ else _) = _
+    simp [hpd_ne]
+  simp only [IntelCpu.hwWalk, walkLong4]
+  change Option.map Prod.fst (
+    let pml4e := (writeLeafPte4 phys cr3 va ((nf <<< 12) ||| 0x7#64)).read64 cr3 j0
+    if !checkPerm64 pml4e { user := true, write := true, exec := false, nx := nxe } then none
+    else
+      let pdpte := (writeLeafPte4 phys cr3 va ((nf <<< 12) ||| 0x7#64)).read64 (frame64 pml4e) j1
+      if !checkPerm64 pdpte { user := true, write := true, exec := false, nx := nxe } then none
+      else
+        let pde := (writeLeafPte4 phys cr3 va ((nf <<< 12) ||| 0x7#64)).read64 (frame64 pdpte) j2
+        if !checkPerm64 pde { user := true, write := true, exec := false, nx := nxe } then none
+        else
+          let pte := (writeLeafPte4 phys cr3 va ((nf <<< 12) ||| 0x7#64)).read64 (frame64 pde) j3
+          if !checkPerm64 pte { user := true, write := true, exec := false, nx := nxe } then none
+          else some (frame64 pte, BitVec.setWidth 12 va')) = _
+  dsimp only
+  rw [hr0, hr1, hr2]
+  by_cases hpb : pageBase va' = pageBase va
+  · simp only [hpb, ↓reduceIte]
+    rcases (long4_indices_eq_iff_pageBase va' va).mpr hpb with ⟨hj0, hj1, hj2, hj3⟩
+    have h0 : j0 = i0 := hj0
+    have h1 : j1 = i1 := hj1
+    have h2 : j2 = i2 := hj2
+    have h3 : j3 = i3 := hj3
+    rw [h0, h1, h2, h3]
+    have hp0 : checkPerm64 (phys.read64 cr3 i0) { user := true, write := true, exec := false, nx := nxe } = true := hpath.pml4_perm
+    have hp1 : checkPerm64 (phys.read64 (frame64 (phys.read64 cr3 i0)) i1) { user := true, write := true, exec := false, nx := nxe } = true := hpath.pdpt_perm
+    have hp2 : checkPerm64 (phys.read64 (frame64 (phys.read64 (frame64 (phys.read64 cr3 i0)) i1)) i2) { user := true, write := true, exec := false, nx := nxe } = true := hpath.pd_perm
+    simp only [hp0, hp1, hp2, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    have hr3 : (writeLeafPte4 phys cr3 va ((nf <<< 12) ||| 0x7#64)).read64 ptFrame i3 =
+        ((nf <<< 12) ||| 0x7#64) := by
+      change (if ptFrame = ptFrame ∧ i3 = i3 then ((nf <<< 12) ||| 0x7#64) else _) = _
+      simp
+    rw [show frame64 (phys.read64 (frame64 (phys.read64 (frame64 (phys.read64 cr3 i0)) i1)) i2) = ptFrame from rfl]
+    rw [hr3, checkPerm64_mkWritablePte nf hbound nxe, frame64_mkWritablePte nf hbound]
+    rfl
+  · simp only [hpb, ↓reduceIte]
+    have hne_leaf : ¬ (frame64 (phys.read64 (frame64 (phys.read64 (frame64 (phys.read64 cr3 j0)) j1)) j2) = ptFrame ∧ j3 = i3) := by
+      rintro ⟨hpt_eq, hj3⟩
+      rcases hpath.pt_unique_path j0 j1 j2 hpt_eq with ⟨hj0, hj1, hj2⟩
+      exact hpb ((long4_indices_eq_iff_pageBase va' va).mp ⟨hj0, hj1, hj2, hj3⟩)
+    have hr3 : (writeLeafPte4 phys cr3 va ((nf <<< 12) ||| 0x7#64)).read64
+        (frame64 (phys.read64 (frame64 (phys.read64 (frame64 (phys.read64 cr3 j0)) j1)) j2)) j3 =
+        phys.read64
+        (frame64 (phys.read64 (frame64 (phys.read64 (frame64 (phys.read64 cr3 j0)) j1)) j2)) j3 := by
+      change (if frame64 (phys.read64 (frame64 (phys.read64 (frame64 (phys.read64 cr3 j0)) j1)) j2) = ptFrame ∧ j3 = i3 then _ else _) = _
+      simp [hne_leaf]
+    rw [hr3]
+
+/-- **4-Stage Hardware `#PF` → Kernel COW Split → Concrete 4-Level PTE Write → Resumed Ring-3 Write**:
+    Given ANY coupled 4-level x86-64 state `(cpu, m)` where `(m.active, pageBase va)` is a
+    writable `.cowShared` page, `Long4LeafPathWF cpu.phys cpu.cr3 va cpu.nxe` holds, and at
+    least 1 valid PFN frame is available in `m.privPool`:
       1. **Hardware `#PF`**: `IntelCpu.step cpu (.memWrite va val)` traps to Ring 0
          with vector 14 (`#PF`) — never `.escaped`, never `.ring3`.
       2. **Internal COW Split**: `metalTryCowSplit m.active (pageBase va) m = some m_res`
          promotes `(m.active, pageBase va)` to `.ownedExclusive .writable nx nf` while
          leaving `metalAlpha m_res = metalAlpha m` (abstractly invisible!).
-      3. **Hardware PTE Install**: Installing `phys_res` (which maps `pageBase va` to `nf`
-         and leaves all other page walks unchanged) restores `CpuMetalCowCoupling` for
-         `(cpu_res, m_res)`.
+      3. **Concrete Hardware PTE Install (`writeLeafPte4`)**: Writing `(nf <<< 12) ||| 0x7#64`
+         directly into the leaf PT slot via `writeLeafPte4` **provably** restores
+         `CpuMetalCowCoupling` (via `walkLong4_writeLeafPte4`, no `mkPhysRes`/`hphysRes` oracle!).
       4. **Resumed Guest Write**: `IntelCpu.step cpu_res (.memWrite va val)` succeeds in
          Ring 3 (`.ring3 cpu'`), preserves `CpuMetalCowCoupling` against `m'`, preserves
          all `kernelOwned` RAM, and commutes with `ArchAbi.Machine.applyGuestOp`:
@@ -931,24 +1102,22 @@ theorem intelCpu_cow_pf_resume_refines {SpaceId Regs Fx : Type} [DecidableEq Spa
     {cpu : CpuState} {m : MetalMachineState SpaceId Regs Fx Nat}
     (hc : CpuMetalCowCoupling vectorBase kernelCs userIntSel cpu m)
     {va : BitVec 64} {nx : Bool} {oldFrame : BitVec 64} (val : Nat)
+    (hmode : cpu.pagingMode = .long64)
+    (hpath : Long4LeafPathWF cpu.phys cpu.cr3 va cpu.nxe)
     (hcow : m.pt m.active (pageBase va) = .cowShared .writable nx oldFrame)
     (havail : 1 ≤ m.privPool.length)
-    (mkPhysRes : BitVec 64 → PhysMem)
-    (hphysRes : ∀ nf, (nf ∈ m.privPool ∨ nf = oldFrame) → ∀ va',
-      IntelCpu.hwWalk cpu.pagingMode (mkPhysRes nf) cpu.cr3 cpu.paePdpt va'
-        { user := true, write := true, exec := false, nx := cpu.nxe } =
-      if pageBase va' = pageBase va then some nf
-      else IntelCpu.hwWalk cpu.pagingMode cpu.phys cpu.cr3 cpu.paePdpt va'
-        { user := true, write := true, exec := false, nx := cpu.nxe }) :
+    (hpool_pfn : ∀ f ∈ m.privPool, f < 0x100_0000_0000#64)
+    (hold_pfn : oldFrame < 0x100_0000_0000#64) :
     -- Stage 1: Hardware `#PF` trap to Ring 0 (vector 14)
     (∃ targetSel targetOff, IntelCpu.step cpu (.memWrite va val) = .trapRing0 14 targetSel targetOff) ∧
-    -- Stages 2–4: COW split → PTE update → resumed Ring-3 write refines `applyGuestOp`
+    -- Stages 2–4: COW split → concrete `writeLeafPte4` → resumed Ring-3 write refines `applyGuestOp`
     (∃ m_res nf cpu',
       metalTryCowSplit m.active (pageBase va) m = some m_res ∧
       MetalInv m_res ∧
       metalAlpha m_res = metalAlpha m ∧
       m_res.pt m_res.active (pageBase va) = .ownedExclusive .writable nx nf ∧
-      let cpu_res : CpuState := { cpu with phys := mkPhysRes nf, ram := m_res.ram }
+      let phys_res := writeLeafPte4 cpu.phys cpu.cr3 va ((nf <<< 12) ||| 0x7#64)
+      let cpu_res : CpuState := { cpu with phys := phys_res, ram := m_res.ram }
       let m' := metalApplyGuestOp m_res (.write (pageBase va) val)
       CpuMetalCowCoupling vectorBase kernelCs userIntSel cpu_res m_res ∧
       IntelCpu.step cpu_res (.memWrite va val) = .ring3 cpu' ∧
@@ -1032,9 +1201,21 @@ theorem intelCpu_cow_pf_resume_refines {SpaceId Regs Fx : Type} [DecidableEq Spa
       | cons nf0 rest =>
         simp [hrc1, hpool] at hpt_res
         exact Or.inl (by rw [← hpt_res]; simp)
-  have hphys_nf := hphysRes nf hnf_src
+  have hnf_bound : nf < 0x100_0000_0000#64 := by
+    rcases hnf_src with hmem | rfl
+    · exact hpool_pfn nf hmem
+    · exact hold_pfn
+  have hphys_nf : ∀ va',
+      IntelCpu.hwWalk cpu.pagingMode (writeLeafPte4 cpu.phys cpu.cr3 va ((nf <<< 12) ||| 0x7#64)) cpu.cr3 cpu.paePdpt va'
+        { user := true, write := true, exec := false, nx := cpu.nxe } =
+      if pageBase va' = pageBase va then some nf
+      else IntelCpu.hwWalk cpu.pagingMode cpu.phys cpu.cr3 cpu.paePdpt va'
+        { user := true, write := true, exec := false, nx := cpu.nxe } := by
+    rw [hmode]
+    exact walkLong4_writeLeafPte4 cpu.phys cpu.cr3 cpu.paePdpt va nf cpu.nxe hpath hnf_bound
   -- Stage 3: Coupling holds for `(cpu_res, m_res)`
-  let cpu_res : CpuState := { cpu with phys := mkPhysRes nf, ram := m_res.ram }
+  let phys_res := writeLeafPte4 cpu.phys cpu.cr3 va ((nf <<< 12) ||| 0x7#64)
+  let cpu_res : CpuState := { cpu with phys := phys_res, ram := m_res.ram }
   have hring_res : RetroosRing3Inv cpu_res (fun f => m_res.ledger f = .kernelOwned)
       vectorBase kernelCs userIntSel := {
     cpl_eq_3 := hc.ring3_inv.cpl_eq_3
@@ -1165,15 +1346,6 @@ theorem cpuMetalCowCoupling_cow_inhabited :
       else if frame = 0x11#64 ∧ idx = 0 then 0x12007#64
       else if frame = 0x12#64 ∧ idx = 0 then 0x13007#64
       else if frame = 0x13#64 ∧ idx = 1 then 0x02005#64
-      else 0#64
-  }
-  let mkPhysRes (nf : BitVec 64) : PhysMem := {
-    read32 := fun _ _ => 0#32
-    read64 := fun frame idx =>
-      if frame = 0x10#64 ∧ idx = 0 then 0x11007#64
-      else if frame = 0x11#64 ∧ idx = 0 then 0x12007#64
-      else if frame = 0x12#64 ∧ idx = 0 then 0x13007#64
-      else if frame = 0x13#64 ∧ idx = 1 then (nf <<< 12) ||| 0x7#64
       else 0#64
   }
   let cpu0 : CpuState := {
@@ -1364,64 +1536,71 @@ theorem cpuMetalCowCoupling_cow_inhabited :
   have hpb1234 : pageBase 0x1234#64 = 0x1000#64 := by decide
   have hcow0 : m0.pt m0.active (pageBase 0x1234#64) = .cowShared .writable false 0x2#64 := by
     simp [m0, hpb1234]
-  have hphys_ok : ∀ nf, (nf ∈ m0.privPool ∨ nf = 0x2#64) → ∀ va',
-      IntelCpu.hwWalk cpu0.pagingMode (mkPhysRes nf) cpu0.cr3 cpu0.paePdpt va'
-        { user := true, write := true, exec := false, nx := cpu0.nxe } =
-      if pageBase va' = pageBase 0x1234#64 then some nf
-      else IntelCpu.hwWalk cpu0.pagingMode cpu0.phys cpu0.cr3 cpu0.paePdpt va'
-        { user := true, write := true, exec := false, nx := cpu0.nxe } := by
-    intro nf hnf va'
-    rw [hwalk_w_none va', hpb1234]
-    have hf_nf : frame64 ((nf <<< 12) ||| 0x7#64) = nf := by
-      simp only [m0, List.mem_cons, List.not_mem_nil, or_false] at hnf
-      rcases hnf with (rfl | rfl) | rfl <;> decide
-    have hp_nf : checkPerm64 ((nf <<< 12) ||| 0x7#64) { user := true, write := true, exec := false, nx := false } = true := by
-      simp only [m0, List.mem_cons, List.not_mem_nil, or_false] at hnf
-      rcases hnf with (rfl | rfl) | rfl <;> decide
-    have hne11_10 : (0x11#64 : BitVec 64) ≠ 0x10#64 := by decide
-    have hne12_10 : (0x12#64 : BitVec 64) ≠ 0x10#64 := by decide
-    have hne12_11 : (0x12#64 : BitVec 64) ≠ 0x11#64 := by decide
-    have hne13_10 : (0x13#64 : BitVec 64) ≠ 0x10#64 := by decide
-    have hne13_11 : (0x13#64 : BitVec 64) ≠ 0x11#64 := by decide
-    have hne13_12 : (0x13#64 : BitVec 64) ≠ 0x12#64 := by decide
-    have hne10_11 : (0x10#64 : BitVec 64) ≠ 0x11#64 := by decide
-    have hne10_12 : (0x10#64 : BitVec 64) ≠ 0x12#64 := by decide
-    have hne10_13 : (0x10#64 : BitVec 64) ≠ 0x13#64 := by decide
-    have hne11_12 : (0x11#64 : BitVec 64) ≠ 0x12#64 := by decide
-    have hne11_13 : (0x11#64 : BitVec 64) ≠ 0x13#64 := by decide
-    have hne12_13 : (0x12#64 : BitVec 64) ≠ 0x13#64 := by decide
-    simp only [IntelCpu.hwWalk, walkLong4, cpu0, mkPhysRes]
-    by_cases hpb : pageBase va' = 0x1000#64
-    · have hidx := (walkLong4_idx_iff_pageBase va').mpr hpb
-      rcases hidx with ⟨h0, h1, h2, h3⟩
-      simp only [hpb, h0, h1, h2, h3, ↓reduceIte, and_self, hf1, hf2, hf3, hf_nf,
-        hp1w, hp2w, hp3w, hp_nf, Bool.not_true, Bool.false_eq_true, Option.map_some,
-        hne11_10, hne12_10, hne12_11, hne13_10, hne13_11, hne13_12, false_and]
-    · simp only [hpb, ↓reduceIte]
-      have hnot : ¬ (((va' >>> 39) &&& 0x1FF#64).toNat = 0 ∧
-                     ((va' >>> 30) &&& 0x1FF#64).toNat = 0 ∧
-                     ((va' >>> 21) &&& 0x1FF#64).toNat = 0 ∧
-                     ((va' >>> 12) &&& 0x1FF#64).toNat = 1) :=
-        fun h => hpb ((walkLong4_idx_iff_pageBase va').mp h)
-      by_cases h0 : ((va' >>> 39) &&& 0x1FF#64).toNat = 0
-      · by_cases h1 : ((va' >>> 30) &&& 0x1FF#64).toNat = 0
-        · by_cases h2 : ((va' >>> 21) &&& 0x1FF#64).toNat = 0
-          · have h3 : ((va' >>> 12) &&& 0x1FF#64).toNat ≠ 1 := fun h => hnot ⟨h0, h1, h2, h⟩
-            simp only [h0, h1, h2, h3, and_self, and_false, false_and, ↓reduceIte,
-              hf1, hf2, hf3, hp0w, hp1w, hp2w, hp3w, Bool.not_true, Bool.not_false,
-              Bool.false_eq_true, Option.map_none,
-              hne11_10, hne12_10, hne12_11, hne13_10, hne13_11, hne13_12]
-          · simp only [h0, h1, h2, and_self, and_false, false_and, ↓reduceIte,
-              hf1, hf2, hp0w, hp1w, hp2w, Bool.not_true, Bool.not_false,
-              Bool.false_eq_true, Option.map_none,
-              hne11_10, hne12_10, hne12_11, hne12_13]
-        · simp only [h0, h1, and_self, and_false, false_and, ↓reduceIte,
-            hf1, hp0w, hp1w, Bool.not_true, Bool.not_false,
-            Bool.false_eq_true, Option.map_none,
-            hne11_10, hne11_12, hne11_13]
-      · simp only [h0, and_false, false_and, ↓reduceIte, hp0w, Bool.not_false,
-          Option.map_none, hne10_11, hne10_12, hne10_13]
-  have hres := intelCpu_cow_pf_resume_refines hc0 42 hcow0 (by simp [m0]) mkPhysRes hphys_ok
+  have hpath0 : Long4LeafPathWF cpu0.phys cpu0.cr3 0x1234#64 cpu0.nxe := {
+    pml4_perm := by decide
+    pdpt_perm := by decide
+    pd_perm   := by decide
+    pt_ne_cr3 := by decide
+    pt_ne_pdpt := by
+      dsimp only; intro j0
+      have hpt13 : frame64 (cpu0.phys.read64 (frame64 (cpu0.phys.read64 (frame64 (cpu0.phys.read64 cpu0.cr3 ((0x1234#64 >>> 39) &&& 0x1FF#64).toNat)) ((0x1234#64 >>> 30) &&& 0x1FF#64).toNat)) ((0x1234#64 >>> 21) &&& 0x1FF#64).toNat) = 0x13#64 := by decide
+      rw [hpt13]
+      simp only [cpu0, phys0]
+      by_cases h0 : j0 = 0
+      · subst h0; decide
+      · simp [h0]; decide
+    pt_ne_pd := by
+      dsimp only; intro j0 j1
+      have hpt13 : frame64 (cpu0.phys.read64 (frame64 (cpu0.phys.read64 (frame64 (cpu0.phys.read64 cpu0.cr3 ((0x1234#64 >>> 39) &&& 0x1FF#64).toNat)) ((0x1234#64 >>> 30) &&& 0x1FF#64).toNat)) ((0x1234#64 >>> 21) &&& 0x1FF#64).toNat) = 0x13#64 := by decide
+      rw [hpt13]
+      simp only [cpu0, phys0]
+      by_cases h0 : j0 = 0
+      · subst h0
+        simp only [and_self, ↓reduceIte, hf1]
+        by_cases h1 : j1 = 0
+        · subst h1; decide
+        · simp [h1, show (0x11#64 : BitVec 64) ≠ 0x10#64 by decide,
+            show (0x11#64 : BitVec 64) ≠ 0x12#64 by decide,
+            show (0x11#64 : BitVec 64) ≠ 0x13#64 by decide]; decide
+      · simp [h0, show frame64 0#64 = 0#64 by decide,
+          show (0#64 : BitVec 64) ≠ 0x10#64 by decide,
+          show (0#64 : BitVec 64) ≠ 0x11#64 by decide,
+          show (0#64 : BitVec 64) ≠ 0x12#64 by decide,
+          show (0#64 : BitVec 64) ≠ 0x13#64 by decide]
+    pt_unique_path := by
+      dsimp only; intro j0 j1 j2 hpt
+      have hpt13 : frame64 (cpu0.phys.read64 (frame64 (cpu0.phys.read64 (frame64 (cpu0.phys.read64 cpu0.cr3 ((0x1234#64 >>> 39) &&& 0x1FF#64).toNat)) ((0x1234#64 >>> 30) &&& 0x1FF#64).toNat)) ((0x1234#64 >>> 21) &&& 0x1FF#64).toNat) = 0x13#64 := by decide
+      rw [hpt13] at hpt
+      simp only [cpu0, phys0] at hpt
+      by_cases h0 : j0 = 0
+      · subst h0
+        simp only [and_self, ↓reduceIte, hf1] at hpt
+        by_cases h1 : j1 = 0
+        · subst h1
+          simp only [show (0x11#64 : BitVec 64) ≠ 0x10#64 by decide, false_and, and_self, ↓reduceIte, hf2] at hpt
+          by_cases h2 : j2 = 0
+          · subst h2; exact ⟨by decide, by decide, by decide⟩
+          · simp [h2, show (0x12#64 : BitVec 64) ≠ 0x10#64 by decide,
+              show (0x12#64 : BitVec 64) ≠ 0x11#64 by decide,
+              show (0x12#64 : BitVec 64) ≠ 0x13#64 by decide,
+              show frame64 0#64 = 0#64 by decide] at hpt
+        · simp [h1, show (0x11#64 : BitVec 64) ≠ 0x10#64 by decide,
+            show (0x11#64 : BitVec 64) ≠ 0x12#64 by decide,
+            show (0x11#64 : BitVec 64) ≠ 0x13#64 by decide,
+            show frame64 0#64 = 0#64 by decide,
+            show (0#64 : BitVec 64) ≠ 0x10#64 by decide,
+            show (0#64 : BitVec 64) ≠ 0x11#64 by decide,
+            show (0#64 : BitVec 64) ≠ 0x12#64 by decide,
+            show (0#64 : BitVec 64) ≠ 0x13#64 by decide] at hpt
+      · simp [h0, show frame64 0#64 = 0#64 by decide,
+          show (0#64 : BitVec 64) ≠ 0x10#64 by decide,
+          show (0#64 : BitVec 64) ≠ 0x11#64 by decide,
+          show (0#64 : BitVec 64) ≠ 0x12#64 by decide,
+          show (0#64 : BitVec 64) ≠ 0x13#64 by decide] at hpt
+  }
+  have hres := intelCpu_cow_pf_resume_refines hc0 42 rfl hpath0 hcow0 (by simp [m0])
+    (by intro f hf; simp only [m0, List.mem_cons, List.not_mem_nil, or_false] at hf; rcases hf with rfl | rfl <;> decide)
+    (by decide)
   exact ⟨cpu0, m0, hc0, by decide, hres.1, by
     rcases hres.2 with ⟨m_res, nf, cpu', htry, _, hα_res, hpt_res, _, hstep_res, _, hα', hkern⟩
     have hnf4 : nf = 0x4#64 := by
@@ -1431,10 +1610,13 @@ theorem cpuMetalCowCoupling_cow_inhabited :
         show ¬ (2 ≤ 1) by omega, ↓reduceIte] at hpt_res
       injection hpt_res with _ _ h; exact h.symm
     subst hnf4
-    have hphys4 : IntelCpu.hwWalk cpu0.pagingMode (mkPhysRes 0x4#64) cpu0.cr3 cpu0.paePdpt 0x1234#64
+    have hphys4 : IntelCpu.hwWalk cpu0.pagingMode
+        (writeLeafPte4 cpu0.phys cpu0.cr3 0x1234#64 ((0x4#64 <<< 12) ||| 0x7#64)) cpu0.cr3 cpu0.paePdpt 0x1234#64
         { user := true, write := true, exec := false, nx := cpu0.nxe } = some 0x4#64 := by
-      simpa using hphys_ok 0x4#64 (by simp [m0]) 0x1234#64
-    have hcpu_eq : cpu' = { cpu0 with phys := mkPhysRes 0x4#64, ram := fun f => if f == 0x4#64 then 42 else m_res.ram f } := by
+      simpa using walkLong4_writeLeafPte4 cpu0.phys cpu0.cr3 cpu0.paePdpt 0x1234#64 0x4#64 cpu0.nxe hpath0 (by decide) 0x1234#64
+    have hcpu_eq : cpu' = { cpu0 with
+        phys := writeLeafPte4 cpu0.phys cpu0.cr3 0x1234#64 ((0x4#64 <<< 12) ||| 0x7#64),
+        ram := fun f => if f == 0x4#64 then 42 else m_res.ram f } := by
       have hcpl0 : (cpu0.cpl == 3) = true := rfl
       simp only [IntelCpu.step, hcpl0, hphys4] at hstep_res
       injection hstep_res with h; exact h.symm
