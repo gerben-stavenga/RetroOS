@@ -17,3 +17,4 @@ import RetroosPaging.MetalMachine
 import RetroosPaging.KvmRefinement
 import RetroosPaging.HardwareBridge
 import RetroosPaging.SupplyRefinement
+import RetroosPaging.UnifiedCpuIsolation
