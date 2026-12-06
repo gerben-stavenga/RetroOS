@@ -5,3 +5,5 @@ import ArchAbi.Invariant
 import ArchAbi.Theorems
 import ArchAbi.Refinement
 import ArchAbi.Contract
+import ArchAbi.MappingCore
+import ArchAbi.MappingProofs

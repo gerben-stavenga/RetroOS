@@ -42,8 +42,11 @@ impl Backing {
 
 // Byte-aligned fields: entry tag (1), backing tag + frame (6), attributes (1).
 // No repr(packed), unaligned integer references, or hidden fork/write policy.
+#[cfg(not(mapping_extract))]
 const _: () = assert!(core::mem::size_of::<PageEntry>() == 8);
+#[cfg(not(mapping_extract))]
 const _: () = assert!(core::mem::align_of::<PageEntry>() == 1);
+#[cfg(not(mapping_extract))]
 const _: () = assert!(core::mem::size_of::<Mapping>() == 7);
 
 /// 40-bit physical page number, covering 52-bit physical byte addresses.
@@ -52,7 +55,7 @@ const _: () = assert!(core::mem::size_of::<Mapping>() == 7);
 pub struct PhysicalFrame([u8; 5]);
 impl PhysicalFrame {
     pub const fn new(page: u64) -> Result<Self, EncodingError> {
-        if page >= 1 << 40 { return Err(EncodingError::FrameOutOfRange); }
+        if page >= 0x0000_0100_0000_0000 { return Err(EncodingError::FrameOutOfRange); }
         let b = page.to_le_bytes();
         Ok(Self([b[0], b[1], b[2], b[3], b[4]]))
     }
@@ -95,22 +98,37 @@ pub enum EncodingError {
     InvalidEncoding,
 }
 
+#[cfg(not(mapping_extract))]
 const P: u64 = 1;
+#[cfg(not(mapping_extract))]
 const RW: u64 = 1 << 1;
+#[cfg(not(mapping_extract))]
 const US: u64 = 1 << 2;
+#[cfg(not(mapping_extract))]
 const PWT: u64 = 1 << 3;
+#[cfg(not(mapping_extract))]
 const PCD: u64 = 1 << 4;
+#[cfg(not(mapping_extract))]
 const A: u64 = 1 << 5;
+#[cfg(not(mapping_extract))]
 const D: u64 = 1 << 6;
+#[cfg(not(mapping_extract))]
 const PAT: u64 = 1 << 7;
+#[cfg(not(mapping_extract))]
 const COW: u64 = 1 << 9;
+#[cfg(not(mapping_extract))]
 const NO_ACCESS: u64 = 1 << 10;
+#[cfg(not(mapping_extract))]
 const BORROWED: u64 = 1 << 11;
+#[cfg(not(mapping_extract))]
 const NX: u64 = 1 << 63;
 // With P=0, this bit denotes interception rather than COW.
+#[cfg(not(mapping_extract))]
 const TRAP: u64 = COW;
+#[cfg(not(mapping_extract))]
 const KERNEL_START: u64 = 0xc000_0000;
 
+#[cfg(not(mapping_extract))]
 impl X86PteFormat {
     fn layout(self) -> Result<(u64, bool), EncodingError> {
         match self {
@@ -125,6 +143,7 @@ impl X86PteFormat {
 /// The low 32-bit layout reserves [0xC0000000, 4 GiB) for the kernel.
 /// Sparse long-mode user mappings remain above its PML4 slot, as in high_paging.
 /// This is a virtual-address classification, independent of the physical frame.
+#[cfg(not(mapping_extract))]
 fn user_bit(address: u64, format: X86PteFormat) -> Result<u64, EncodingError> {
     if address & 4095 != 0 { return Err(EncodingError::InvalidVirtualAddress); }
     if address < 1 << 32 { return Ok(if address < KERNEL_START { US } else { 0 }); }
@@ -134,6 +153,7 @@ fn user_bit(address: u64, format: X86PteFormat) -> Result<u64, EncodingError> {
     Err(EncodingError::InvalidVirtualAddress)
 }
 
+#[cfg(not(mapping_extract))]
 impl PageEntry {
     /// Encode a leaf for a page-aligned virtual address. This does not install
     /// it, retain a frame, or invalidate translations. Execute-disable requests
@@ -194,6 +214,7 @@ impl PageEntry {
             else { Self::ReadOnly(mapping) })
     }
 }
+#[cfg(not(mapping_extract))]
 const fn flag(enabled: bool, bits: u64) -> u64 { if enabled { bits } else { 0 } }
 
 #[cfg(test)]

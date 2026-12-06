@@ -10,10 +10,18 @@ charon rustc --preset=aeneas \
     --dest-file "$LEAN_DIR/page_supply_core.llbc" \
     -- --crate-type=lib --crate-name=page_supply_core "$ROOT/arch-abi/src/page_supply_core.rs"
 
-echo "=== 2. Aeneas: LLBC -> Lean 4 ==="
+echo "=== 2. Aeneas: page_supply_core.llbc -> Lean 4 ==="
 aeneas -backend lean -dest "$LEAN_DIR/ArchAbi" "$LEAN_DIR/page_supply_core.llbc"
 
-echo "=== 3. Lean 4: kernel-check arch-abi contract & shared proofs ==="
+echo "=== 3. Charon: arch-abi/src/mapping.rs -> LLBC ==="
+charon rustc --preset=aeneas \
+    --dest-file "$LEAN_DIR/mapping_core.llbc" \
+    -- --edition=2021 --crate-type=lib --crate-name=mapping_core --cfg mapping_extract "$LEAN_DIR/mapping_extract.rs"
+
+echo "=== 4. Aeneas: mapping_core.llbc -> Lean 4 ==="
+aeneas -backend lean -dest "$LEAN_DIR/ArchAbi" "$LEAN_DIR/mapping_core.llbc"
+
+echo "=== 5. Lean 4: kernel-check arch-abi contract & shared proofs ==="
 mkdir -p "$LEAN_DIR/.lake"
 if [ ! -e "$LEAN_DIR/.lake/packages" ] && [ -d "$HOME/.aeneas/backends/lean/.lake/packages" ]; then
     ln -s "$HOME/.aeneas/backends/lean/.lake/packages" "$LEAN_DIR/.lake/packages"
@@ -21,5 +29,5 @@ fi
 cd "$LEAN_DIR"
 lake build
 
-echo "=== 4. Literate Spec: ArchAbi/*.lean -> arch-abi/SPEC.md ==="
+echo "=== 6. Literate Spec: ArchAbi/*.lean -> arch-abi/SPEC.md ==="
 python3 "$LEAN_DIR/render_spec.py"
