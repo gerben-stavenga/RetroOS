@@ -7,3 +7,4 @@ import ArchAbi.Refinement
 import ArchAbi.Contract
 import ArchAbi.MappingCore
 import ArchAbi.MappingProofs
+import ArchAbi.TrustBase
