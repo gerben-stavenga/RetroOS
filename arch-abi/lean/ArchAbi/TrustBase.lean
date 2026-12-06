@@ -144,4 +144,34 @@ theorem real_rearrange_alias_memmove_safe
     (ArchAbi.MappingProofs.rearrange_alias_total_spec
       (RealRearrangeBackend.toModel b) src dst count hsrc hdst hcsrc hcdst)
 
+-- ============================================================================
+-- 3. Axiom Satisfiability (Consistency Witness — Zero Custom Axioms)
+-- ============================================================================
+
+/-- Proves that the `ArchAbi.TrustBase` axioms are satisfiable (consistent):
+    instantiating `RealEditBackend := EditModel` and `RealRearrangeBackend := RearrangeModel`
+    satisfies both conformance axioms identically, using ZERO custom axioms. -/
+theorem archAbi_trustbase_axioms_satisfiable :
+    (∃ (B : Type) (inst : mapping.EditMappings B) (toModel : B → ArchAbi.MappingProofs.EditModel)
+       (freshFrame : Nat → page_entry.PhysicalFrame),
+      ∀ (b : B) (start : mapping.UserPage) (count : Std.Usize)
+        (op : mapping.Edit) (zero : page_entry.PhysicalFrame)
+        (P : core.result.Result Unit mapping.MappingFailure → ArchAbi.MappingProofs.EditModel → Prop),
+        mapping.edit_range (ArchAbi.MappingProofs.EditModel.ops freshFrame)
+          (toModel b) start count op zero ⦃ mres => P mres.1 mres.2 ⦄ →
+        mapping.edit_range inst b start count op zero ⦃ res => P res.1 (toModel res.2) ⦄) ∧
+    (∃ (B : Type) (inst : mapping.Rearrange B) (toModel : B → ArchAbi.MappingProofs.RearrangeModel),
+      ∀ (b : B) (a dst : mapping.UserPage) (count : Std.Usize) (swap : Bool)
+        (P : core.result.Result Unit mapping.MappingError → ArchAbi.MappingProofs.RearrangeModel → Prop),
+        mapping.rearrange ArchAbi.MappingProofs.RearrangeModel.ops
+          (toModel b) a dst count swap ⦃ mres => P mres.1 mres.2 ⦄ →
+        mapping.rearrange inst b a dst count swap ⦃ res => P res.1 (toModel res.2) ⦄) := by
+  let zeroFrame : page_entry.PhysicalFrame := Array.repeat 5#usize 0#u8
+  refine ⟨⟨ArchAbi.MappingProofs.EditModel,
+      ArchAbi.MappingProofs.EditModel.ops (fun _ => zeroFrame),
+      id, fun _ => zeroFrame, fun _ _ _ _ _ _ h => h⟩,
+    ⟨ArchAbi.MappingProofs.RearrangeModel,
+      ArchAbi.MappingProofs.RearrangeModel.ops,
+      id, fun _ _ _ _ _ _ h => h⟩⟩
+
 end ArchAbi.TrustBase

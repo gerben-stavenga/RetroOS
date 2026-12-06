@@ -982,6 +982,20 @@ private theorem long4_indices_eq_iff_pageBase (va' va : BitVec 64) :
   unfold pageBase
   bv_decide
 
+theorem long4LeafPathWF_of_pageBase_eq {phys : PhysMem} {cr3 va va' : BitVec 64} {nxe : Bool}
+    (hpath : Long4LeafPathWF phys cr3 va nxe) (heq : pageBase va' = pageBase va) :
+    Long4LeafPathWF phys cr3 va' nxe := by
+  have ⟨h0, h1, h2, _⟩ := (long4_indices_eq_iff_pageBase va' va).mpr heq
+  exact {
+    pml4_perm := by rw [h0]; exact hpath.pml4_perm
+    pdpt_perm := by rw [h0, h1]; exact hpath.pdpt_perm
+    pd_perm := by rw [h0, h1, h2]; exact hpath.pd_perm
+    pt_ne_cr3 := by rw [h0, h1, h2]; exact hpath.pt_ne_cr3
+    pt_ne_pdpt := by rw [h0, h1, h2]; exact hpath.pt_ne_pdpt
+    pt_ne_pd := by rw [h0, h1, h2]; exact hpath.pt_ne_pd
+    pt_unique_path := by rw [h0, h1, h2]; exact hpath.pt_unique_path
+  }
+
 private theorem frame64_mkWritablePte (nf : BitVec 64) (hbound : nf < 0x100_0000_0000#64) :
     frame64 ((nf <<< 12) ||| 0x7#64) = nf := by
   unfold frame64; bv_decide
@@ -1322,6 +1336,12 @@ theorem intelCpu_cow_pf_resume_refines {SpaceId Regs Fx : Type} [DecidableEq Spa
 theorem cpuMetalCowCoupling_cow_inhabited :
     ∃ (cpu : CpuState) (m : MetalMachineState Bool Unit Unit Nat),
       CpuMetalCowCoupling 0x100000#32 0x08#16 0x1B#16 cpu m ∧
+      cpu.pagingMode = .long64 ∧
+      1 ≤ m.privPool.length ∧
+      (∀ f ∈ m.privPool, f < 0x100_0000_0000#64) ∧
+      (∀ s va acc nx f, m.pt s va = .cowShared acc nx f → f < 0x100_0000_0000#64) ∧
+      (∀ va nx f, m.pt m.active (pageBase va) = .cowShared .writable nx f →
+        Long4LeafPathWF cpu.phys cpu.cr3 va cpu.nxe) ∧
       IntelCpu.hwWalk cpu.pagingMode cpu.phys cpu.cr3 cpu.paePdpt 0x1000#64
         { user := true, write := false, exec := false, nx := cpu.nxe } = some 0x2#64 ∧
       (∃ sel off, IntelCpu.step cpu (.memWrite 0x1234#64 42) = .trapRing0 14 sel off) ∧
@@ -1598,10 +1618,26 @@ theorem cpuMetalCowCoupling_cow_inhabited :
           show (0#64 : BitVec 64) ≠ 0x12#64 by decide,
           show (0#64 : BitVec 64) ≠ 0x13#64 by decide] at hpt
   }
+  have hpool_pfn0 : ∀ f ∈ m0.privPool, f < 0x100_0000_0000#64 := by
+    intro f hf; simp only [m0, List.mem_cons, List.not_mem_nil, or_false] at hf
+    rcases hf with rfl | rfl <;> decide
+  have hcow_pfn0 : ∀ s va acc nx f, m0.pt s va = .cowShared acc nx f → f < 0x100_0000_0000#64 := by
+    intro s va acc nx f hpt
+    simp only [m0] at hpt
+    split at hpt
+    · injection hpt with _ _ hf; subst hf; decide
+    · cases hpt
+  have hcow_path0 : ∀ va nx f, m0.pt m0.active (pageBase va) = .cowShared .writable nx f →
+      Long4LeafPathWF cpu0.phys cpu0.cr3 va cpu0.nxe := by
+    intro va nx f hpt
+    simp only [m0] at hpt
+    split at hpt
+    · rename_i hpb
+      exact long4LeafPathWF_of_pageBase_eq hpath0 (by rw [hpb, hpb1234])
+    · cases hpt
   have hres := intelCpu_cow_pf_resume_refines hc0 42 rfl hpath0 hcow0 (by simp [m0])
-    (by intro f hf; simp only [m0, List.mem_cons, List.not_mem_nil, or_false] at hf; rcases hf with rfl | rfl <;> decide)
-    (by decide)
-  exact ⟨cpu0, m0, hc0, by decide, hres.1, by
+    hpool_pfn0 (by decide)
+  exact ⟨cpu0, m0, hc0, rfl, by simp [m0], hpool_pfn0, hcow_pfn0, hcow_path0, by decide, hres.1, by
     rcases hres.2 with ⟨m_res, nf, cpu', htry, _, hα_res, hpt_res, _, hstep_res, _, hα', hkern⟩
     have hnf4 : nf = 0x4#64 := by
       simp only [metalTryCowSplit, m0] at htry

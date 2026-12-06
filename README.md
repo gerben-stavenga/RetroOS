@@ -513,3 +513,46 @@ directory does not yet exist. Existing C: directories skip copying by default.
 Use `--copy-showcase` or `--no-copy-showcase` for scripted preparation.
 Copying adds missing ordinary files and preserves existing files and symlink
 directories. These are disk files, with no showcase mount or RAM image.
+
+## Formal Verification & Trusted Computing Base
+
+The `arch-abi` and `arch-metal` Lean 4 proof suites live in `arch-abi/lean/` and
+`arch-metal/lean/` (with real Rust code extracted via Charon + Aeneas from
+`arch-abi/src/page_supply_core.rs`, `arch-abi/src/mapping.rs`, and
+`arch-metal/src/pf_core.rs`).
+
+All headline correctness theorems live in `TrustBase.lean` (`arch-abi/lean/ArchAbi/TrustBase.lean`
+and `arch-metal/lean/RetroosPaging/TrustBase.lean`) and obey two rules enforced
+at `lake build` time by `Audit.lean` (`ArchAbi/Audit.lean` and `RetroosPaging/Audit.lean`):
+
+1. **No hidden system hypotheses**: unproved assumptions about RetroOS's state or
+   unextracted Rust code are declared as explicit `axiom`s (never hidden as `A → C`
+   hypotheses on headline theorems), and `Audit.lean` rejects any `sorryAx` or
+   unapproved axiom.
+2. **Satisfiability checked**: every `TrustBase` axiom has a zero-custom-axiom
+   consistency witness (`axioms_1_2_3_satisfiable`, `axiom_4_satisfiable`,
+   `axiom_5_satisfiable`, `archAbi_trustbase_axioms_satisfiable`), also checked by
+   `Audit.lean`, guaranteeing the axioms cannot derive `False`.
+
+### What Is Currently Assumed (Explicit TCB Axioms)
+
+- **`ring0_handler_preserves_ring3_inv`** (`arch-metal`): **this assumes that the
+  kernel's Ring-0 trap handlers and `iret` path keep Ring 3 isolated**, which is
+  most of the kernel-side security claim. Extracting and verifying `traps.rs` and
+  `paging2.rs` is what shrinks and eventually eliminates this axiom.
+- **`boot_establishes_unified_ring3_inv` & `boot_idt_gp_pf_safe`** (`arch-metal`):
+  assumes boot/ring-3 setup establishes the unified physical memory isolation
+  invariant and safe `#GP`/`#PF` IDT gates.
+- **`boot_establishes_supply_metal_coupling`** (`arch-metal`): assumes boot and
+  `PageSupply` initialization establish the frame-accounting invariant.
+- **`boot_establishes_cow_coupling`** (`arch-metal`): covers **x86-64 long mode
+  from the booted state** (`retroos_cow_pf_resume_long64_from_boot`); 386 legacy
+  and 686 PAE paging modes, and COW faults after arbitrary reachable kernel states,
+  are not yet proved.
+- **`real_edit_range_conforms` & `real_rearrange_conforms`** (`arch-abi`): assumes
+  the unextracted backend `EditMappings` / `Rearrange` trait implementations refine
+  the abstract models verified against the extracted `arch-abi/src/mapping.rs`.
+- **Unconnected boot states**: `bootedCpu` (unified memory model), `bootedSupplyState`
+  (`PageSupply` + `MetalMachine`), and `bootedCowCpu`/`bootedCowMetal` (split-memory
+  `IntelCpu` + `MetalMachine`) are currently separate model instances; unifying them
+  into a single machine is an open refinement gap.

@@ -981,6 +981,8 @@ private theorem mkKernelIdtGate_fields (sel : BitVec 16) (off : BitVec 32) :
 theorem unifiedRing3Inv_inhabited :
     ∃ (cpu : UnifiedCpuState) (cpu' : UnifiedCpuState),
       UnifiedRing3Inv cpu (fun f => f = 0x3#64) 0x100000#32 0x08#16 0x1B#16 ∧
+      (∀ g, cpu.idt[13]? = some g → gateSelector g ≠ 0x1B#16) ∧
+      (∀ g, cpu.idt[14]? = some g → gateSelector g ≠ 0x1B#16) ∧
       unifiedStep cpu (.memWrite 0x1000#64 0 0xDEADBEEF#64) = .ring3 cpu' ∧
       cpu'.mem 0x2#64 0 = 0xDEADBEEF#64 ∧
       UnifiedRing3Inv cpu' (fun f => f = 0x3#64) 0x100000#32 0x08#16 0x1B#16 ∧
@@ -1184,7 +1186,7 @@ theorem unifiedRing3Inv_inhabited :
     rcases unifiedDeliverException_valid cpu0 (fun f => f = 0x3#64) 0x100000#32 0x08#16 0x1B#16
       hinv0 14 (by omega) hpf0 with ⟨sel, off, heq, _, _⟩
     exact ⟨sel, off, heq⟩
-  exact ⟨cpu0, cpu1, hinv0, hstep1, by simp [cpu1, writeUnifiedMem],
+  exact ⟨cpu0, cpu1, hinv0, hgp0, hpf0, hstep1, by simp [cpu1, writeUnifiedMem],
     hsafe1.1,
     hsafe1.2.2.1 0x10#64 0 (Or.inl rfl),
     hsafe1.2.2.2.1 0x20#64 1 (Or.inl rfl),
