@@ -1705,6 +1705,73 @@ theorem rearrange_alias_memmove_safe
       simp only [Std.bind_ok]
       exact rearrange_apply_alias_spec m a b count ha hb hab hca hcb
 
+/-- Total `memmove`-safe aliasing theorem for real Rust `mapping::rearrange`
+    (`swap = false`), taking NO assumption on `m.failPrepAt`:
+    either `prepare` hits `NeedPages` and `rearrange` returns `Err NeedPages`
+    with ZERO mutations (`res.2 = m`), OR `rearrange` returns `Ok ()` with the
+    exact `memmove`-safe alias result. -/
+theorem rearrange_alias_total_spec
+    (m : RearrangeModel) (a b : mapping.UserPage) (count : Std.Usize)
+    (ha : ArchAbi.Spec.validUserPage a.bv)
+    (hb : ArchAbi.Spec.validUserPage b.bv)
+    (hca : count.val > 0 → validUserOffset a (count.val - 1))
+    (hcb : count.val > 0 → validUserOffset b (count.val - 1)) :
+    mapping.rearrange RearrangeModel.ops m a b count false ⦃ res =>
+      (res.1 = core.result.Result.Err mapping.MappingError.NeedPages ∧ res.2 = m) ∨
+      (res.1 = core.result.Result.Ok () ∧
+       res.2.netRetain = m.netRetain ∧
+       (∀ k, k < count.val →
+         res.2.entries (b.val + k * 4096) = m.entries (a.val + k * 4096)) ∧
+       (∀ va, ¬ inPageRange b.val count.val va →
+         res.2.entries va = m.entries va)) ⦄ := by
+  by_cases h0 : count = 0#usize
+  · subst h0
+    have hz := rearrange_zero_or_same m a b 0#usize false (Or.inl rfl)
+    step as ⟨res, hres⟩
+    subst hres
+    dsimp only
+    have hc0 : (0#usize).val = 0 := by scalar_tac
+    exact Or.inr ⟨rfl, rfl, by intro k hk; omega, fun _ _ => rfl⟩
+  · have hpos : count.val > 0 := by scalar_tac
+    by_cases hab : a = b
+    · subst hab
+      have hs := rearrange_zero_or_same m a a count false (Or.inr ⟨rfl, hca hpos⟩)
+      step as ⟨res, hres⟩
+      subst hres
+      dsimp only
+      exact Or.inr ⟨rfl, rfl, fun _ _ => rfl, fun _ _ => rfl⟩
+    · by_cases hfail : ∃ va, (inPageRange a.val count.val va ∨ inPageRange b.val count.val va) ∧
+          m.failPrepAt = some va
+      · have herr := rearrange_need_pages_retry_safe m a b count false ha hb hpos hab
+          (hca hpos) (hcb hpos) hfail
+        step as ⟨res, hres⟩
+        subst hres
+        exact Or.inl ⟨rfl, rfl⟩
+      · unfold mapping.rearrange
+        simp only [h0, ↓reduceIte]
+        step as ⟨last, hlast⟩
+        have hlast_val : last.val = count.val - 1 := by
+          have h1 : (1#usize).val = 1 := by scalar_tac
+          omega
+        have hoff_a := userPage_offset_spec a last
+        step as ⟨ra, _, hok_a, _⟩
+        obtain ⟨pa, rfl, _⟩ := hok_a (by rw [hlast_val]; exact hca hpos)
+        simp only [core.result.Result.Insts.CoreOpsTry.branch, Std.bind_ok]
+        have hoff_b := userPage_offset_spec b last
+        step as ⟨rb, _, hok_b, _⟩
+        obtain ⟨pb, rfl, _⟩ := hok_b (by rw [hlast_val]; exact hcb hpos)
+        simp only [userPage_eq_spec, Std.bind_ok, decide_eq_true_eq, hab, ↓reduceIte]
+        have hprep := rearrange_prepare_spec m a b count false ha hb hca hcb
+        step as ⟨r_prep, ops1, hops1, hprep_ok, _⟩
+        subst ops1
+        have hno : ∀ va, (inPageRange a.val count.val va ∨ inPageRange b.val count.val va) →
+            m.failPrepAt ≠ some va := fun va hmem hf => hfail ⟨va, hmem, hf⟩
+        rw [hprep_ok hno]
+        simp only [Std.bind_ok]
+        have happly := rearrange_apply_alias_spec m a b count ha hb hab hca hcb
+        step as ⟨res, hok, hnr, hin, hout⟩
+        exact Or.inr ⟨hok, hnr, hin, hout⟩
+
 /-- Core disjoint swap loop proof for `mapping.rearrange_apply` (`swap = true`):
     swaps every pair `(a + k*4096, b + k*4096)` in ascending order with balanced
     `retain`/`release` (`netRetain` unchanged) and leaves all pages outside both

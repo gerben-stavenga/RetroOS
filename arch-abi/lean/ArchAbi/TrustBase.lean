@@ -109,34 +109,39 @@ theorem real_edit_range_reserve_zero
       (RealEditBackend.toModel b) start count access executable only_if_vacant zero
       hstart hcount hvac)
 
-/-- **Unconditional** `memmove`-safe aliasing on the real `RealRearrangeBackend`.
+/-- **Unconditional** `memmove`-safe aliasing on the real `RealRearrangeBackend`
+    (no hypothesis on backend internal state: either `NeedPages` with zero
+    mutations, or `Ok ()` with the exact overlapping-safe alias result).
     `#print axioms` on this theorem explicitly reports `real_rearrange_conforms`. -/
 theorem real_rearrange_alias_memmove_safe
     (b : RealRearrangeBackend) (src dst : mapping.UserPage) (count : Std.Usize)
     (hsrc : ArchAbi.Spec.validUserPage src.bv)
     (hdst : ArchAbi.Spec.validUserPage dst.bv)
     (hcsrc : count.val > 0 → ArchAbi.MappingProofs.validUserOffset src (count.val - 1))
-    (hcdst : count.val > 0 → ArchAbi.MappingProofs.validUserOffset dst (count.val - 1))
-    (hno_fail : (RealRearrangeBackend.toModel b).failPrepAt = none) :
+    (hcdst : count.val > 0 → ArchAbi.MappingProofs.validUserOffset dst (count.val - 1)) :
     mapping.rearrange RealRearrangeBackend.inst b src dst count false ⦃ res =>
-      res.1 = core.result.Result.Ok () ∧
-      (RealRearrangeBackend.toModel res.2).netRetain = (RealRearrangeBackend.toModel b).netRetain ∧
-      (∀ k, k < count.val →
-        (RealRearrangeBackend.toModel res.2).entries (dst.val + k * 4096) =
-          (RealRearrangeBackend.toModel b).entries (src.val + k * 4096)) ∧
-      (∀ va, ¬ ArchAbi.MappingProofs.inPageRange dst.val count.val va →
-        (RealRearrangeBackend.toModel res.2).entries va =
-          (RealRearrangeBackend.toModel b).entries va) ⦄ :=
+      (res.1 = core.result.Result.Err mapping.MappingError.NeedPages ∧
+       RealRearrangeBackend.toModel res.2 = RealRearrangeBackend.toModel b) ∨
+      (res.1 = core.result.Result.Ok () ∧
+       (RealRearrangeBackend.toModel res.2).netRetain = (RealRearrangeBackend.toModel b).netRetain ∧
+       (∀ k, k < count.val →
+         (RealRearrangeBackend.toModel res.2).entries (dst.val + k * 4096) =
+           (RealRearrangeBackend.toModel b).entries (src.val + k * 4096)) ∧
+       (∀ va, ¬ ArchAbi.MappingProofs.inPageRange dst.val count.val va →
+         (RealRearrangeBackend.toModel res.2).entries va =
+           (RealRearrangeBackend.toModel b).entries va)) ⦄ :=
   real_rearrange_conforms b src dst count false
     (fun r m =>
-      r = core.result.Result.Ok () ∧
-      m.netRetain = (RealRearrangeBackend.toModel b).netRetain ∧
-      (∀ k, k < count.val →
-        m.entries (dst.val + k * 4096) =
-          (RealRearrangeBackend.toModel b).entries (src.val + k * 4096)) ∧
-      (∀ va, ¬ ArchAbi.MappingProofs.inPageRange dst.val count.val va →
-        m.entries va = (RealRearrangeBackend.toModel b).entries va))
-    (ArchAbi.MappingProofs.rearrange_alias_memmove_safe
-      (RealRearrangeBackend.toModel b) src dst count hsrc hdst hcsrc hcdst hno_fail)
+      (r = core.result.Result.Err mapping.MappingError.NeedPages ∧
+       m = RealRearrangeBackend.toModel b) ∨
+      (r = core.result.Result.Ok () ∧
+       m.netRetain = (RealRearrangeBackend.toModel b).netRetain ∧
+       (∀ k, k < count.val →
+         m.entries (dst.val + k * 4096) =
+           (RealRearrangeBackend.toModel b).entries (src.val + k * 4096)) ∧
+       (∀ va, ¬ ArchAbi.MappingProofs.inPageRange dst.val count.val va →
+         m.entries va = (RealRearrangeBackend.toModel b).entries va)))
+    (ArchAbi.MappingProofs.rearrange_alias_total_spec
+      (RealRearrangeBackend.toModel b) src dst count hsrc hdst hcsrc hcdst)
 
 end ArchAbi.TrustBase
