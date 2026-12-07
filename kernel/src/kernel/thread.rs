@@ -474,11 +474,11 @@ impl<A: crate::Core> Personality<A> {
     pub fn acquire_display_replace(
         &mut self,
         machine: &mut A,
-        _bios_workspace: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
+        bios_workspace: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
         display: crate::kernel::display::DisplayHandoff,
     ) {
         match self {
-            Self::Dos(d) => d.acquire_display_replace(machine, display),
+            Self::Dos(d) => d.acquire_display_replace(machine, bios_workspace, display),
             Self::Linux(_) | Self::Os2(_) | Self::Windows(_) => panic!("composited personality cannot acquire a fullscreen display"),
         }
     }

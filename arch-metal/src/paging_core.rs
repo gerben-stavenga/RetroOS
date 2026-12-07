@@ -942,3 +942,133 @@ pub fn build_kernel_entry_e64(ppage: u64, extra_flags: u64, is_mmio: bool) -> En
         Entry64(((ppage << 12) | flags::PRESENT | flags::READ_WRITE) | safe_flags)
     }
 }
+
+// ============================================================================
+// Kernel-half page-table writes
+// ============================================================================
+//
+// After boot, every write metal makes to a kernel slot of the recursive
+// `entries[]` view goes through a `KernelWrite32`/`KernelWrite64`. Their fields
+// are private to this module, so the constructors below are the only way to
+// name a slot and an entry. The Lean proofs (`RetroosPaging/KernelHalf.lean`)
+// show each constructed write:
+//   * names a slot strictly above the recursive entry, so it is never a user
+//     leaf, a user page-table entry, the recursive entry or (64-bit) the PML4
+//     back-pointer; and
+//   * stores an entry with `USER = 0`, so ring 3 cannot reach what it maps.
+
+/// One past the last `entries[]` leaf index (the low 4 GiB).
+pub const NUM_ENTRIES: usize = 0x10_0000;
+
+/// First leaf index a kernel mapping may write: `LOW_MEM_BASE / 4096`.
+/// Below it lie user space, the recursive page-table window and the
+/// compat-mode PML4 region.
+pub const KERNEL_LEAF_FIRST: usize = 0xC0A00;
+
+/// Physical windows the ring-1 kernel may remap (`MAP_KERNEL_PHYSICAL`), as
+/// page ranges `[FIRST, END)`. They mirror `arch_abi::{LOW_MEM_BASE,
+/// DEVICE_WINDOW_BASE, DEVICE_WINDOW_END, FB_WINDOW_BASE, FB_WINDOW_END,
+/// USB_WINDOW_BASE, USB_WINDOW_END}`;
+/// `paging2` asserts the match at compile time.
+pub const LOW_WINDOW_FIRST: usize = 0xC0A00;
+pub const LOW_WINDOW_END: usize = 0xC0B00;
+pub const DEVICE_WINDOW_FIRST: usize = 0xF7FF0;
+pub const DEVICE_WINDOW_END: usize = 0xFBFF0;
+pub const FB_WINDOW_FIRST: usize = 0xFC000;
+pub const FB_WINDOW_END: usize = 0xFFF00;
+pub const USB_WINDOW_FIRST: usize = 0xFFF10;
+pub const USB_WINDOW_END: usize = 0xFFFF0;
+
+/// Largest frame number a 32-bit entry can address.
+const FRAME_LIMIT_32: u64 = 0x10_0000;
+/// Largest frame number a 64-bit entry can address (52-bit physical).
+const FRAME_LIMIT_64: u64 = 0x100_0000_0000;
+
+/// A legacy-mode write to one kernel slot of `entries[]`.
+#[derive(Copy, Clone)]
+pub struct KernelWrite32 {
+    index: usize,
+    entry: Entry32,
+}
+
+/// A PAE/compat-mode write to one kernel slot of `entries[]`.
+#[derive(Copy, Clone)]
+pub struct KernelWrite64 {
+    index: usize,
+    entry: Entry64,
+}
+
+impl KernelWrite32 {
+    #[inline]
+    pub fn index(self) -> usize { self.index }
+    #[inline]
+    pub fn entry(self) -> Entry32 { self.entry }
+}
+
+impl KernelWrite64 {
+    #[inline]
+    pub fn index(self) -> usize { self.index }
+    #[inline]
+    pub fn entry(self) -> Entry64 { self.entry }
+}
+
+// Explicit comparisons: Aeneas does not model `Range::contains`.
+#[allow(clippy::manual_range_contains)]
+#[inline]
+fn is_kernel_leaf(vpage: usize) -> bool {
+    vpage >= KERNEL_LEAF_FIRST && vpage < NUM_ENTRIES
+}
+
+/// Store `raw` (with `USER` cleared) in the leaf for kernel page `vpage`.
+pub fn kernel_leaf_e32(vpage: usize, raw: u32) -> Option<KernelWrite32> {
+    if !is_kernel_leaf(vpage) {
+        return None;
+    }
+    let entry = Entry32(raw & !(flags::USER as u32));
+    Some(KernelWrite32 { index: vpage, entry })
+}
+
+/// Store `raw` (with `USER` cleared) in the leaf for kernel page `vpage`.
+pub fn kernel_leaf_e64(vpage: usize, raw: u64) -> Option<KernelWrite64> {
+    if !is_kernel_leaf(vpage) {
+        return None;
+    }
+    let entry = Entry64(raw & !flags::USER);
+    Some(KernelWrite64 { index: vpage, entry })
+}
+
+/// Install `table` as the supervisor page table covering kernel page `vpage`.
+/// The table is never owned by an address space (`FOREIGN`).
+pub fn kernel_table_e32(vpage: usize, table: u64) -> Option<KernelWrite32> {
+    if !is_kernel_leaf(vpage) || table >= FRAME_LIMIT_32 {
+        return None;
+    }
+    let raw = (table << 12) | flags::PRESENT | flags::READ_WRITE | flags::FOREIGN;
+    let index = parent_index_for_epp(vpage, 1024);
+    Some(KernelWrite32 { index, entry: Entry32(raw as u32) })
+}
+
+/// Install `table` as the supervisor page table covering kernel page `vpage`.
+/// The table is never owned by an address space (`FOREIGN`).
+pub fn kernel_table_e64(vpage: usize, table: u64) -> Option<KernelWrite64> {
+    if !is_kernel_leaf(vpage) || table >= FRAME_LIMIT_64 {
+        return None;
+    }
+    let raw = (table << 12) | flags::PRESENT | flags::READ_WRITE | flags::FOREIGN;
+    let index = parent_index_for_epp(vpage, 512);
+    Some(KernelWrite64 { index, entry: Entry64(raw) })
+}
+
+/// Whether pages `[vpage, vpage + count)` lie inside one ring-1 physical
+/// window. Those windows are disjoint from the kernel image, the heap, the
+/// physical aperture, the LAPIC/HPET/IOAPIC pages and the page tables.
+pub fn ring1_window(vpage: usize, count: usize) -> bool {
+    if vpage > NUM_ENTRIES || count > NUM_ENTRIES {
+        return false;
+    }
+    let end = vpage + count;
+    (vpage >= LOW_WINDOW_FIRST && end <= LOW_WINDOW_END)
+        || (vpage >= DEVICE_WINDOW_FIRST && end <= DEVICE_WINDOW_END)
+        || (vpage >= FB_WINDOW_FIRST && end <= FB_WINDOW_END)
+        || (vpage >= USB_WINDOW_FIRST && end <= USB_WINDOW_END)
+}

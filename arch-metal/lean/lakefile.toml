@@ -12,3 +12,4 @@ path = "../../arch-abi/lean"
 
 [[lean_lib]]
 name = "RetroosPaging"
+globs = ["RetroosPaging", "RetroosPaging.+", "ArchitectureOverview"]

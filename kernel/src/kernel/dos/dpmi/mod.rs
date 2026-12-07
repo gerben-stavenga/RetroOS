@@ -52,21 +52,6 @@ pub(in crate::kernel::dos) fn pm_stub_dispatch<A: crate::Core>(
             super::enter_user_irq(machine, regs, 9, 0);
             thread::KernelAction::Done
         }
-        ControlSlot::VbePm => {
-            super::bios::video::int10(machine, bios_display, dos, regs);
-            let ss_base = seg_base(&dos.ldt[..], regs.stack_seg());
-            let ss_32 = seg_is_32(&dos.ldt[..], regs.stack_seg());
-            let sp = if ss_32 { regs.sp32() } else { regs.sp32() & 0xFFFF };
-            let ret_eip = machine.read::<u32>((ss_base.wrapping_add(sp)) as u64);
-            let ret_cs = machine.read::<u32>((ss_base.wrapping_add(sp + 4)) as u64);
-            let new_sp = sp.wrapping_add(8);
-            if ss_32 { regs.set_sp32(new_sp); }
-            else { let cur = regs.sp32(); regs.set_sp32((cur & !0xFFFF) | (new_sp & 0xFFFF)); }
-            regs.set_ip32(ret_eip);
-            regs.set_cs32(ret_cs);
-            thread::KernelAction::Done
-        }
-        _ => lib::compact_panic!("pm_stub_dispatch: unhandled slot {}", slot.id()),
     }
 }
 

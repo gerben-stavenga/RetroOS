@@ -1,0 +1,243 @@
+# Unified Verso collection. Native literate artifacts are built in their owning Lake packages.
+order = [
+  "ArchitectureOverview",
+  "ArchAbi.Interface",
+  "ArchAbi.Spec",
+  "ArchAbi.Invariant",
+  "ArchAbi.Theorems",
+  "ArchAbi.Refinement",
+  "ArchAbi.Contract",
+  "ArchAbi.PageSupply",
+  "ArchAbi.MappingProofs",
+  "ArchAbi.TrustBase",
+  "ArchAbi.Audit",
+  "ArchAbi.AuditLib",
+  "ArchAbi.ProofOverview",
+  "RetroosPaging.RustGuarantees",
+  "RetroosPaging.ProofOverview",
+  "RetroosPaging.Proofs",
+  "RetroosPaging.PageWalk",
+  "RetroosPaging.Refinement",
+  "RetroosPaging.TreeRefinement",
+  "RetroosPaging.HighTreeRefinement",
+  "RetroosPaging.IntelMmu",
+  "RetroosPaging.LowMmu",
+  "RetroosPaging.PageFaultBound",
+  "RetroosPaging.IntelCpu",
+  "RetroosPaging.Ring3Isolation",
+  "RetroosPaging.UnifiedCpuIsolation",
+  "RetroosPaging.AbiInstance",
+  "RetroosPaging.MetalMachine",
+  "RetroosPaging.HardwareBridge",
+  "RetroosPaging.SupplyRefinement",
+  "RetroosPaging.TrustBase",
+  "RetroosPaging.Audit",
+  "RetroosPaging.KvmRefinement",
+]
+landing_page = "ArchitectureOverview"
+docstrings_as_text = true
+
+[[targets]]
+module = "ArchitectureOverview"
+
+[[targets]]
+module = "ArchAbi.Interface"
+
+[[targets]]
+module = "ArchAbi.ProofOverview"
+
+[[targets]]
+module = "ArchAbi.Spec"
+
+[[targets]]
+module = "ArchAbi.Invariant"
+
+[[targets]]
+module = "ArchAbi.Theorems"
+
+[[targets]]
+module = "ArchAbi.Refinement"
+
+[[targets]]
+module = "ArchAbi.Contract"
+
+[[targets]]
+module = "ArchAbi.PageSupply"
+
+[[targets]]
+module = "ArchAbi.MappingProofs"
+
+[[targets]]
+module = "ArchAbi.TrustBase"
+
+[[targets]]
+module = "ArchAbi.Audit"
+
+[[targets]]
+module = "ArchAbi.AuditLib"
+
+[[targets]]
+module = "RetroosPaging.RustGuarantees"
+
+[[targets]]
+module = "RetroosPaging.ProofOverview"
+
+[[targets]]
+module = "RetroosPaging.Proofs"
+
+[[targets]]
+module = "RetroosPaging.PageWalk"
+
+[[targets]]
+module = "RetroosPaging.Refinement"
+
+[[targets]]
+module = "RetroosPaging.TreeRefinement"
+
+[[targets]]
+module = "RetroosPaging.HighTreeRefinement"
+
+[[targets]]
+module = "RetroosPaging.IntelMmu"
+
+[[targets]]
+module = "RetroosPaging.LowMmu"
+
+[[targets]]
+module = "RetroosPaging.PageFaultBound"
+
+[[targets]]
+module = "RetroosPaging.IntelCpu"
+
+[[targets]]
+module = "RetroosPaging.Ring3Isolation"
+
+[[targets]]
+module = "RetroosPaging.UnifiedCpuIsolation"
+
+[[targets]]
+module = "RetroosPaging.AbiInstance"
+
+[[targets]]
+module = "RetroosPaging.MetalMachine"
+
+[[targets]]
+module = "RetroosPaging.HardwareBridge"
+
+[[targets]]
+module = "RetroosPaging.SupplyRefinement"
+
+[[targets]]
+module = "RetroosPaging.TrustBase"
+
+[[targets]]
+module = "RetroosPaging.Audit"
+
+[[targets]]
+module = "RetroosPaging.KvmRefinement"
+
+[metadata]
+title = "RetroOS Architecture Verification"
+description = "Shared architecture ABI, bare-metal proofs, and hosted KVM refinement."
+
+[modules."ArchitectureOverview"]
+title = "What is RetroOS arch?"
+show_imports = false
+
+[modules."ArchAbi.Interface"]
+title = "ABI · Rust interface and functions"
+show_imports = false
+
+[modules."ArchAbi.ProofOverview"]
+title = "ABI · Verification overview and axiom dependencies"
+
+[modules."ArchAbi.Spec"]
+title = "ABI · Abstract machine specification"
+
+[modules."ArchAbi.Invariant"]
+title = "ABI · Global machine invariants"
+
+[modules."ArchAbi.Theorems"]
+title = "ABI · Kernel-facing guarantees"
+
+[modules."ArchAbi.Refinement"]
+title = "ABI · Backend refinement"
+
+[modules."ArchAbi.Contract"]
+title = "ABI · Backend contracts"
+
+[modules."ArchAbi.PageSupply"]
+title = "ABI · Page supply and reference counts"
+
+[modules."ArchAbi.MappingProofs"]
+title = "ABI · Mapping algorithms"
+
+[modules."ArchAbi.TrustBase"]
+title = "ABI · Trusted computing base and headline theorems"
+
+[modules."ArchAbi.Audit"]
+title = "ABI · Axiom audit"
+
+[modules."ArchAbi.AuditLib"]
+title = "ABI · Shared audit implementation"
+
+[modules."RetroosPaging.RustGuarantees"]
+title = "Metal · Rust memory guarantees"
+show_imports = false
+
+[modules."RetroosPaging.ProofOverview"]
+title = "Metal · Verification overview and axiom dependencies"
+
+[modules."RetroosPaging.Proofs"]
+title = "Metal · Paging core proofs"
+
+[modules."RetroosPaging.PageWalk"]
+title = "Metal · Hardware page walks"
+
+[modules."RetroosPaging.Refinement"]
+title = "Metal · Paging refinement"
+
+[modules."RetroosPaging.TreeRefinement"]
+title = "Metal · Low paging trees"
+
+[modules."RetroosPaging.HighTreeRefinement"]
+title = "Metal · High paging trees"
+
+[modules."RetroosPaging.IntelMmu"]
+title = "Metal · Intel MMU"
+
+[modules."RetroosPaging.LowMmu"]
+title = "Metal · Low MMU"
+
+[modules."RetroosPaging.PageFaultBound"]
+title = "Metal · Page-fault bounds"
+
+[modules."RetroosPaging.IntelCpu"]
+title = "Metal · CPU model"
+
+[modules."RetroosPaging.Ring3Isolation"]
+title = "Metal · Ring-3 isolation"
+
+[modules."RetroosPaging.UnifiedCpuIsolation"]
+title = "Metal · Unified physical memory isolation"
+
+[modules."RetroosPaging.AbiInstance"]
+title = "Metal · ABI contracts"
+
+[modules."RetroosPaging.MetalMachine"]
+title = "Metal · Concrete machine refinement"
+
+[modules."RetroosPaging.HardwareBridge"]
+title = "Metal · Hardware refinement bridge"
+
+[modules."RetroosPaging.SupplyRefinement"]
+title = "Metal · Frame supply refinement"
+
+[modules."RetroosPaging.TrustBase"]
+title = "Metal · Trusted computing base and headline theorems"
+
+[modules."RetroosPaging.Audit"]
+title = "Metal · Axiom audit"
+
+[modules."RetroosPaging.KvmRefinement"]
+title = "KVM · Hosted backend refinement and equivalence"

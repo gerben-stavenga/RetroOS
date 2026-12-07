@@ -422,7 +422,7 @@ fn concurrent_forks_detach_replace_and_destroy_shared_tables() {
                 let mut machine = current_core();
                 machine.activate(root);
                 for round in 0..16 {
-                    test_memory::refill(&machine);
+                    test_memory::refill(&mut machine);
                     let mut child = arch::AddressSpace::default();
                     machine.user_fork(&mut child, test_memory::input(5));
                     let parent = machine.activate(child);
@@ -453,7 +453,7 @@ fn concurrent_forks_detach_replace_and_destroy_shared_tables() {
                     }
                 }
                 machine.free_user_pages();
-                test_memory::refill(&machine);
+                test_memory::refill(&mut machine);
             });
         }
     });
@@ -476,7 +476,7 @@ fn init() {
         unsafe { test_memory::init_direct_ram(base, bytes); }
     });
     unsafe { crate::vcpu::boot_cpu(test_memory::alloc_backed_pages(crate::paging::PAGING_PAGES), test_memory::ownership()); }
-    test_memory::refill(&current_core());
+    test_memory::refill(&mut current_core());
 }
 
 /// A deliberately simple test caller. Core receives ownership metadata and
@@ -539,7 +539,7 @@ pub mod test_memory {
         }
         pages
     }
-    pub fn refill(machine: &impl arch_abi::Memory) {
+    pub fn refill(machine: &mut impl arch_abi::Memory) {
         let (needed, mut returned) = machine.supply_pages(PageInput::new());
         while let Some(page) = returned.take() { free_phys_page(page.into_number()); }
         assert_eq!(machine.supply_pages(input(needed)).1.len(), 0);

@@ -21,7 +21,7 @@ proofs and the unified `MetalMachineState → ArchAbi.Machine` refinement:
      executing arbitrary x86-64 `CpuInstr` traces on `IntelCpu.step` under
      `CpuMetalCoupling` (shared physical `ram`, `RetroosRing3Inv`, and `hwWalk`
      coherence with `MetalMachineState.pt`) never escapes Ring 3, preserves
-     `MetalInv` and `RetroosRing3Inv`, preserves every `kernelOwned` frame and
+     `MetalInv` and `RetroosRing3Inv`, preserves every `callerOwned` frame and
      every non-active space, and commutes with `ArchAbi.Machine.applyGuestOps`.
 
   2. **Aeneas `paging_core` 2/3/4-Level Trees → `MetalMachine.pt` → `ArchAbi.Machine`**:
@@ -66,7 +66,7 @@ def cpuInstrToGuestOp : CpuInstr → GuestOp Nat
 /-- Coupling between an Intel SDM `CpuState` and a `MetalMachineState`:
     1. Same flat physical RAM (`cpu.ram = m.ram`),
     2. `MetalInv m` holds,
-    3. `RetroosRing3Inv` holds for `kernelOwned` frames, and `#GP`/`#PF` IDT
+    3. `RetroosRing3Inv` holds for `callerOwned` frames, and `#GP`/`#PF` IDT
        gates never point to `userIntSel`,
     4. **Hardware page-table coherence**: a Ring-3 hardware write walk (`hwWalk`)
        succeeds at `(va, pframe)` iff `m.pt m.active va` is hardware-writable
@@ -78,7 +78,7 @@ structure CpuMetalCoupling {SpaceId Regs Fx : Type}
     (cpu : CpuState) (m : MetalMachineState SpaceId Regs Fx Nat) : Prop where
   ram_eq : cpu.ram = m.ram
   metal_inv : MetalInv m
-  ring3_inv : RetroosRing3Inv cpu (fun f => m.ledger f = .kernelOwned)
+  ring3_inv : RetroosRing3Inv cpu (fun f => m.ledger f = .callerOwned)
                 vectorBase kernelCs userIntSel
   idt_gp_safe : ∀ g, cpu.idt[13]? = some g → gateSelector g ≠ userIntSel
   idt_pf_safe : ∀ g, cpu.idt[14]? = some g → gateSelector g ≠ userIntSel
@@ -151,7 +151,7 @@ private theorem walkLong4_idx_iff_pageBase (va : BitVec 64) :
       1. A genuinely **mapped, writable Ring-3 user page** at `va = 0x1000#64` backed by
          physical frame `0x2000#64` (verified for both page-aligned `0x1000#64` and
          mid-page byte address `0x1234#64`!),
-      2. A genuine **kernel-owned frame** `0x3000#64` (`m.ledger 0x3000#64 = .kernelOwned`)
+      2. A genuine **kernel-owned frame** `0x3000#64` (`m.ledger 0x3000#64 = .callerOwned`)
          inaccessible from Ring 3,
       3. A non-empty private frame pool `[0x4000#64, 0x5000#64]`.
     Zero hypotheses, zero `sorry`. -/
@@ -163,7 +163,7 @@ theorem cpuMetalCoupling_inhabited :
       IntelCpu.hwWalk cpu.pagingMode cpu.phys cpu.cr3 cpu.paePdpt 0x1234#64
         { user := true, write := true, exec := false, nx := cpu.nxe } = some 0x2#64 ∧
       m.pt m.active 0x1000#64 = .ownedExclusive .writable false 0x2#64 ∧
-      m.ledger 0x3#64 = .kernelOwned ∧
+      m.ledger 0x3#64 = .callerOwned ∧
       m.privPool.length = 2 := by
   let gdt0 : List (BitVec 64) :=
     [0#64, 0x00CF9A000000FFFF#64, 0x00AF9A000000FFFF#64] ++ List.replicate 16 0#64
@@ -200,7 +200,7 @@ theorem cpuMetalCoupling_inhabited :
     pt        := fun s a => if s = true ∧ a = 0x1000#64 then .ownedExclusive .writable false 0x2#64 else .absent
     ram       := fun _ => 0
     refCount  := fun f => if f = 0x2#64 then 1 else 0
-    ledger    := fun f => if f = 0x3#64 then .kernelOwned else .unallocated
+    ledger    := fun f => if f = 0x3#64 then .callerOwned else .unallocated
     privPool  := [0x4#64, 0x5#64]
     zeroData  := 0
     regs      := ()
@@ -343,7 +343,7 @@ theorem cpuMetalCoupling_inhabited :
         · simp [h2, pteUsesFrame] at hu₂
       · simp [h1, pteUsesFrame] at hu₁
   }
-  have hr3 : RetroosRing3Inv cpu0 (fun f => m0.ledger f = .kernelOwned)
+  have hr3 : RetroosRing3Inv cpu0 (fun f => m0.ledger f = .callerOwned)
       0x100000#32 0x08#16 0x1B#16 := {
     cpl_eq_3 := rfl
     iopl_lt_3 := by decide
@@ -504,7 +504,7 @@ theorem intelCpu_step_refines_metal {SpaceId Regs Fx : Type} [DecidableEq SpaceI
     | .ring3 cpu'      =>
       CpuMetalCoupling vectorBase kernelCs userIntSel cpu' m' ∧
       metalAlpha m' = applyGuestOp (metalAlpha m) (cpuInstrToGuestOp i) := by
-  have hstep := ring3_cannot_escalate cpu (fun f => m.ledger f = .kernelOwned)
+  have hstep := ring3_cannot_escalate cpu (fun f => m.ledger f = .callerOwned)
     vectorBase kernelCs userIntSel hc.ring3_inv hc.idt_gp_safe hc.idt_pf_safe i
   have hmref := metalApplyGuestOp_refines hc.metal_inv (cpuInstrToGuestOp i) (by
     intro va val heq hrc
@@ -631,7 +631,7 @@ def runCpuTrace : CpuState → List CpuInstr → Option (CpuState × List (Guest
       1. Never escapes Ring 3 (`runCpuTrace = some (cpu', guestOps)`),
       2. Preserves `CpuMetalCoupling` and `MetalInv`,
       3. Commutes with `ArchAbi.Machine.applyGuestOps` under `metalAlpha`,
-      4. Preserves every `kernelOwned` frame in `cpu.ram` and every non-active
+      4. Preserves every `callerOwned` frame in `cpu.ram` and every non-active
          address space's mappings and private data! -/
 theorem intelCpu_run_refines_archAbi {SpaceId Regs Fx : Type} [DecidableEq SpaceId]
     {vectorBase : BitVec 32} {kernelCs userIntSel : BitVec 16}
@@ -643,7 +643,7 @@ theorem intelCpu_run_refines_archAbi {SpaceId Regs Fx : Type} [DecidableEq Space
       let m' := metalApplyGuestOps m guestOps
       CpuMetalCoupling vectorBase kernelCs userIntSel cpu' m' ∧
       metalAlpha m' = applyGuestOps (metalAlpha m) guestOps ∧
-      (∀ f, m.ledger f = .kernelOwned → cpu'.ram f = cpu.ram f) ∧
+      (∀ f, m.ledger f = .callerOwned → cpu'.ram f = cpu.ram f) ∧
       (∀ sid va, sid ≠ m.active → (metalAlpha m').spaces sid va = (metalAlpha m).spaces sid va) := by
   induction instrs generalizing cpu m with
   | nil =>
@@ -698,16 +698,12 @@ theorem intelCpu_run_refines_archAbi {SpaceId Regs Fx : Type} [DecidableEq Space
       · simp only [metalApplyGuestOps, applyGuestOps]
         rw [← hα1]; exact hα'
       · intro f hf
-        have hf1 : m1.ledger f = .kernelOwned := hled1.symm ▸ hf
+        have hf1 : m1.ledger f = .callerOwned := hled1.symm ▸ hf
         have hk1 : cpu1.ram f = cpu.ram f := by
-          have hk_abs := (ArchAbi.Theorems.applyGuestOp_preserves_kernel_ram
-            (metalInv_implies_valid hc.metal_inv) (cpuInstrToGuestOp i) f hf).1
-          have hram1 := congrFun (congrArg (fun s => s.sharedRam) hα1) f
-          have hnotun : m.ledger f ≠ .unallocated := by rw [hf]; intro h; cases h
-          have hnotun1 : m1.ledger f ≠ .unallocated := by rw [hf1]; intro h; cases h
-          simp only [metalAlpha, hnotun, hnotun1, ↓reduceIte] at hram1 hk_abs
+          have hframe := (metalApplyGuestOp_safe_unconditional hc.metal_inv
+            (cpuInstrToGuestOp i)).2.2 f hf
           rw [hc1.ram_eq, hc.ram_eq]
-          exact hram1.trans hk_abs
+          exact hframe
         exact (hkern' f hf1).trans hk1
       · intro sid va hne
         have hne1 : sid ≠ m1.active := hact1.symm ▸ hne
@@ -896,7 +892,7 @@ structure CpuMetalCowCoupling {SpaceId Regs Fx : Type}
     (cpu : CpuState) (m : MetalMachineState SpaceId Regs Fx Nat) : Prop where
   ram_eq : cpu.ram = m.ram
   metal_inv : MetalInv m
-  ring3_inv : RetroosRing3Inv cpu (fun f => m.ledger f = .kernelOwned)
+  ring3_inv : RetroosRing3Inv cpu (fun f => m.ledger f = .callerOwned)
                 vectorBase kernelCs userIntSel
   idt_gp_safe : ∀ g, cpu.idt[13]? = some g → gateSelector g ≠ userIntSel
   idt_pf_safe : ∀ g, cpu.idt[14]? = some g → gateSelector g ≠ userIntSel
@@ -1109,7 +1105,7 @@ theorem walkLong4_writeLeafPte4 (phys : PhysMem) (cr3 : BitVec 64)
          `CpuMetalCowCoupling` (via `walkLong4_writeLeafPte4`, no `mkPhysRes`/`hphysRes` oracle!).
       4. **Resumed Guest Write**: `IntelCpu.step cpu_res (.memWrite va val)` succeeds in
          Ring 3 (`.ring3 cpu'`), preserves `CpuMetalCowCoupling` against `m'`, preserves
-         all `kernelOwned` RAM, and commutes with `ArchAbi.Machine.applyGuestOp`:
+         all `callerOwned` RAM, and commutes with `ArchAbi.Machine.applyGuestOp`:
            `metalAlpha m' = applyGuestOp (metalAlpha m) (.write (pageBase va) val)`. -/
 theorem intelCpu_cow_pf_resume_refines {SpaceId Regs Fx : Type} [DecidableEq SpaceId]
     {vectorBase : BitVec 32} {kernelCs userIntSel : BitVec 16}
@@ -1137,7 +1133,7 @@ theorem intelCpu_cow_pf_resume_refines {SpaceId Regs Fx : Type} [DecidableEq Spa
       IntelCpu.step cpu_res (.memWrite va val) = .ring3 cpu' ∧
       CpuMetalCowCoupling vectorBase kernelCs userIntSel cpu' m' ∧
       metalAlpha m' = applyGuestOp (metalAlpha m) (.write (pageBase va) val) ∧
-      (∀ f, m.ledger f = .kernelOwned → cpu'.ram f = cpu.ram f)) := by
+      (∀ f, m.ledger f = .callerOwned → cpu'.ram f = cpu.ram f)) := by
   have hcpl : (cpu.cpl == 3) = true := by simp [hc.ring3_inv.cpl_eq_3]
   -- Stage 1: hardware write walk returns `none` → `#PF` trap to Ring 0
   have hwalk_none : IntelCpu.hwWalk cpu.pagingMode cpu.phys cpu.cr3 cpu.paePdpt va
@@ -1151,7 +1147,7 @@ theorem intelCpu_cow_pf_resume_refines {SpaceId Regs Fx : Type} [DecidableEq Spa
       rcases hcoh with ⟨_, hp⟩ | ⟨_, hp⟩ <;> (rw [hcow] at hp; cases hp)
   have hstage1 : ∃ targetSel targetOff,
       IntelCpu.step cpu (.memWrite va val) = .trapRing0 14 targetSel targetOff := by
-    have hstep := ring3_cannot_escalate cpu (fun f => m.ledger f = .kernelOwned)
+    have hstep := ring3_cannot_escalate cpu (fun f => m.ledger f = .callerOwned)
       vectorBase kernelCs userIntSel hc.ring3_inv hc.idt_gp_safe hc.idt_pf_safe (.memWrite va val)
     simp only [IntelCpu.step, hcpl, hwalk_none] at hstep ⊢
     cases hd : deliverException cpu 14 with
@@ -1230,7 +1226,7 @@ theorem intelCpu_cow_pf_resume_refines {SpaceId Regs Fx : Type} [DecidableEq Spa
   -- Stage 3: Coupling holds for `(cpu_res, m_res)`
   let phys_res := writeLeafPte4 cpu.phys cpu.cr3 va ((nf <<< 12) ||| 0x7#64)
   let cpu_res : CpuState := { cpu with phys := phys_res, ram := m_res.ram }
-  have hring_res : RetroosRing3Inv cpu_res (fun f => m_res.ledger f = .kernelOwned)
+  have hring_res : RetroosRing3Inv cpu_res (fun f => m_res.ledger f = .callerOwned)
       vectorBase kernelCs userIntSel := {
     cpl_eq_3 := hc.ring3_inv.cpl_eq_3
     iopl_lt_3 := hc.ring3_inv.iopl_lt_3
@@ -1312,7 +1308,7 @@ theorem intelCpu_cow_pf_resume_refines {SpaceId Regs Fx : Type} [DecidableEq Spa
       simp only [cpu', hpt_m', hact_m']
       exact hc_res.hwWalk_coherent va'
   }
-  have hkern : ∀ f, m.ledger f = .kernelOwned → cpu'.ram f = cpu.ram f := by
+  have hkern : ∀ f, m.ledger f = .callerOwned → cpu'.ram f = cpu.ram f := by
     intro f hf
     have hne : f ≠ nf := by intro h; subst h; rw [hnf_unalloc] at hf; cases hf
     simp only [cpu', cpu_res, hne, beq_iff_eq, ↓reduceIte]
@@ -1380,7 +1376,7 @@ theorem cpuMetalCowCoupling_cow_inhabited :
     pt        := fun _ a => if a = 0x1000#64 then .cowShared .writable false 0x2#64 else .absent
     ram       := fun f => if f = 0x2#64 then 7 else 0
     refCount  := fun f => if f = 0x2#64 then 2 else 0
-    ledger    := fun f => if f = 0x3#64 then .kernelOwned else .unallocated
+    ledger    := fun f => if f = 0x3#64 then .callerOwned else .unallocated
     privPool  := [0x4#64, 0x5#64]
     zeroData  := 0
     regs      := ()
@@ -1494,7 +1490,7 @@ theorem cpuMetalCowCoupling_cow_inhabited :
         · simp [h2, pteUsesFrame] at hu₂
       · simp [h1, pteUsesFrame] at hu₁
   }
-  have hr3 : RetroosRing3Inv cpu0 (fun f => m0.ledger f = .kernelOwned)
+  have hr3 : RetroosRing3Inv cpu0 (fun f => m0.ledger f = .callerOwned)
       0x100000#32 0x08#16 0x1B#16 := {
     cpl_eq_3 := rfl
     iopl_lt_3 := by decide

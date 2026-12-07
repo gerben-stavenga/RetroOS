@@ -10,11 +10,15 @@ import RetroosPaging.PageFaultBound
 Proves that the bare-metal x86-64 implementation (`arch-metal`) instantiates
 the backend-independent formal contracts defined in `arch-abi/lean/ArchAbi/Contract.lean`:
   1. `archMetalGuestIsolation` — `ArchAbi.GuestIsolationContract` via `ring3_cannot_escalate_steps`
-  2. `archMetalPfHighContract` — `ArchAbi.PageFaultBoundContract` (≤ 4 ≤ 6) via `handle_high_pf_guarded_never_ooms`
-  3. `archMetalBackendContract` — unified `ArchAbi.BackendContract` witness
+  2. `archMetalRustGuestFrame` — mandatory concrete caller-memory preservation
+  3. `archMetalPfHighContract` — `ArchAbi.PageFaultBoundContract` (≤ 4 ≤ 6) via `handle_high_pf_guarded_never_ooms`
+  4. `archMetalBackendContract` — unified `ArchAbi.BackendContract` witness
 -/
 
 namespace RetroosPaging.AbiInstance
+
+noncomputable section
+open Classical
 
 open Aeneas Aeneas.Std
 open ArchAbi
@@ -30,49 +34,76 @@ def runGuestState : CpuState → List CpuInstr → Option CpuState
     | .trapRing0 _ _ _     => some cpu
     | .escaped _           => none
 
-/-- `arch-metal` satisfies `ArchAbi.GuestIsolationContract` against the Intel SDM 7-primitive CPU:
-    neither kernel space (`kernelFrames`) nor any other address space (`otherSpaceFrames`)
-    can be altered by arbitrary untrusted guest execution (whether it runs to completion or traps). -/
+/-- The same finite modeled guest run preserves every frame outside its
+    authorized write domain. This is proved over concrete CPU RAM. -/
+theorem runGuestState_preserves_frames
+    (protectedFrames : BitVec 64 → Prop) (vectorBase : BitVec 32)
+    (kernelCs userIntSel : BitVec 16)
+    (cpu : CpuState) (instrs : List CpuInstr)
+    (hinv : RetroosRing3Inv cpu protectedFrames vectorBase kernelCs userIntSel)
+    (hgp : ∀ g, cpu.idt[13]? = some g → gateSelector g ≠ userIntSel)
+    (hpf : ∀ g, cpu.idt[14]? = some g → gateSelector g ≠ userIntSel) :
+    ∃ s', runGuestState cpu instrs = some s' ∧
+      (∀ f, protectedFrames f → s'.ram f = cpu.ram f) := by
+  induction instrs generalizing cpu with
+  | nil => exact ⟨cpu, rfl, fun _ _ => rfl⟩
+  | cons i rest ih =>
+    have hstep := ring3_cannot_escalate cpu protectedFrames vectorBase kernelCs userIntSel hinv hgp hpf i
+    simp only [runGuestState]
+    cases hs : IntelCpu.step cpu i with
+    | escaped _ =>
+      rw [hs] at hstep
+      exact False.elim hstep
+    | trapRing0 _ _ _ =>
+      exact ⟨cpu, rfl, fun _ _ => rfl⟩
+    | ring3 cpu1 =>
+      rw [hs] at hstep
+      rcases hstep with ⟨hinv1, hram1⟩
+      have hidt1 : cpu1.idt = cpu.idt := step_ring3_preserves_idt cpu cpu1 i hs
+      rcases ih cpu1 hinv1 (hidt1 ▸ hgp) (hidt1 ▸ hpf) with ⟨s', hrun, hram⟩
+      exact ⟨s', hrun, fun f hf => (hram f hf).trans (hram1 f hf)⟩
+
+/-- User-space isolation is the first obligation: other programs' private
+    frames remain unchanged. Metal also establishes a concrete invariant that
+    covers caller memory; that second obligation is exposed separately below. -/
 def archMetalGuestIsolation
     (kernelFrames otherSpaceFrames : BitVec 64 → Prop)
     (vectorBase : BitVec 32)
     (kernelCs userIntSel : BitVec 16) :
-    GuestIsolationContract CpuState CpuInstr where
+    GuestIsolationContract CpuState CpuInstr (BitVec 64) Nat where
   Inv cpu :=
     RetroosRing3Inv cpu (fun f => kernelFrames f ∨ otherSpaceFrames f)
       vectorBase kernelCs userIntSel ∧
     (∀ g, cpu.idt[13]? = some g → gateSelector g ≠ userIntSel) ∧
     (∀ g, cpu.idt[14]? = some g → gateSelector g ≠ userIntSel)
-  KernelFrame := kernelFrames
-  OtherSpaceFrame := otherSpaceFrames
-  readFrame cpu f := cpu.ram f
+  OtherSpaceLocation := otherSpaceFrames
+  readLocation cpu f := cpu.ram f
   runGuest := runGuestState
   guest_isolated := by
-    intro cpu instrs h
-    induction instrs generalizing cpu with
-    | nil =>
-      exact ⟨cpu, rfl, fun _ _ => rfl, fun _ _ => rfl⟩
-    | cons i rest ih =>
-      rcases h with ⟨hinv, hgp, hpf⟩
-      have hstep := ring3_cannot_escalate cpu (fun f => kernelFrames f ∨ otherSpaceFrames f)
-        vectorBase kernelCs userIntSel hinv hgp hpf i
-      simp only [runGuestState]
-      cases hs : IntelCpu.step cpu i with
-      | escaped _ =>
-        rw [hs] at hstep
-        exact False.elim hstep
-      | trapRing0 _ _ _ =>
-        exact ⟨cpu, rfl, fun _ _ => rfl, fun _ _ => rfl⟩
-      | ring3 cpu1 =>
-        rw [hs] at hstep
-        rcases hstep with ⟨hinv1, hram1⟩
-        have hidt1 : cpu1.idt = cpu.idt := step_ring3_preserves_idt cpu cpu1 i hs
-        rcases ih cpu1 ⟨hinv1, hidt1 ▸ hgp, hidt1 ▸ hpf⟩ with ⟨s', hrun, hkern, hother⟩
-        refine ⟨s', hrun, ?_, ?_⟩
-        · intro f hf
-          exact (hkern f hf).trans (hram1 f (Or.inl hf))
-        · intro f hf
-          exact (hother f hf).trans (hram1 f (Or.inr hf))
+    intro cpu instrs ⟨hinv, hgp, hpf⟩
+    rcases runGuestState_preserves_frames (fun f => kernelFrames f ∨ otherSpaceFrames f)
+      vectorBase kernelCs userIntSel cpu instrs hinv hgp hpf with ⟨s', hrun, hram⟩
+    exact ⟨s', hrun, fun f hf => hram f (Or.inr hf)⟩
+
+/-- Metal's mandatory Rust frame condition: modeled guest execution cannot
+    modify protected Ring-0/1 RAM outside the permitted guest domain.
+    The same concrete execution and invariant are used for user isolation.
+    This theorem covers a guest burst until the first trap; initialization
+    and the full Rust/assembly trap-resume path remain implementation obligations. -/
+def archMetalRustGuestFrame
+    (kernelFrames otherSpaceFrames : BitVec 64 → Prop)
+    (vectorBase : BitVec 32) (kernelCs userIntSel : BitVec 16) :
+    RustGuestFrameContract
+      (archMetalGuestIsolation kernelFrames otherSpaceFrames vectorBase kernelCs userIntSel) where
+  callerLocation := kernelFrames
+  preservesCaller := by
+    intro cpu instrs s' ⟨hinv, hgp, hpf⟩ hrun f hf
+    rcases runGuestState_preserves_frames (fun f => kernelFrames f ∨ otherSpaceFrames f)
+      vectorBase kernelCs userIntSel cpu instrs hinv hgp hpf with ⟨s'', hrun', hram⟩
+    change runGuestState cpu instrs = some s' at hrun
+    rw [hrun] at hrun'
+    cases hrun'
+    exact hram f (Or.inl hf)
 
 /-- Valid input bundle for a high-47-bit `#PF` in `arch-metal`. -/
 structure HighPfInput (H : Type) (ops : pf_core.pf_core.HighPfOps H) where
@@ -112,8 +143,9 @@ def archMetalBackendContract {H : Type}
     (ops : pf_core.pf_core.HighPfOps H) (htot : TotalHighOps ops)
     (kernelFrames otherSpaceFrames : BitVec 64 → Prop) (vectorBase : BitVec 32)
     (kernelCs userIntSel : BitVec 16) :
-    BackendContract CpuState CpuInstr (HighPfInput H ops) where
+    BackendContract CpuState CpuInstr (BitVec 64) Nat (HighPfInput H ops) where
   guestIsolation := archMetalGuestIsolation kernelFrames otherSpaceFrames vectorBase kernelCs userIntSel
+  rustFrame := archMetalRustGuestFrame kernelFrames otherSpaceFrames vectorBase kernelCs userIntSel
   pfBound := archMetalPfHighContract ops htot
 
 -- ============================================================================
@@ -138,8 +170,8 @@ def metalAlpha
       | none        => .absent
     else
       otherSpace va
-  sharedRam := cpu.ram
-  kernelFrames := kernelFrames
+  sharedRam := fun f => if kernelFrames f then 0 else cpu.ram f
+  sharedResources := fun f => ¬ kernelFrames f
 
 /-- Single-step concrete transition for `arch-metal`: returns `some cpu'` on
     normal completion or trap-to-supervisor, `none` on isolation breach. -/
@@ -223,7 +255,7 @@ private theorem step_non_memWrite_preserves_alpha
 
 /-- **`arch-metal` precisely refines `ArchAbi.Spec` (`GuestRefinement`)**:
     Every x86-64 guest instruction commutes with `ArchAbi.Spec.guestStep` under `metalAlpha`,
-    automatically inheriting kernel isolation, cross-space isolation, and exact page-data
+    automatically inheriting user-space isolation and exact page-data
     preservation from `ArchAbi.Refinement.refines_multi_step`. -/
 def archMetalGuestRefinement
     (kernelFrames : BitVec 64 → Prop)
@@ -274,7 +306,10 @@ def archMetalGuestRefinement
         simp only [guestStep, metalAlpha, hwalk, ↓reduceIte]
         congr 1
         funext f
-        by_cases hfeq : f = pframe <;> simp [hfeq]
+        have hallowed := hinv.kernel_mem_protected va pframe hwalk
+        by_cases hfeq : f = pframe
+        · subst f; simp [hallowed]
+        · simp [hfeq]
     | aluOp _ | loadDataSeg _ | farTransfer _ | softInt _ | ioPortOp _ | cliStiOp | cpl0Op =>
       simp only [metalStepConcrete, metalAbsOp, guestStep]
       cases hs : IntelCpu.step cpu _ with
@@ -289,4 +324,5 @@ def archMetalGuestRefinement
             (by intro _ _ h; cases h) hs
         exact ⟨cpu1, rfl, ⟨hinv1, hidt1 ▸ hgp, hidt1 ▸ hpf⟩, hα1⟩
 
+end
 end RetroosPaging.AbiInstance

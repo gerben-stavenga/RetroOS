@@ -3,18 +3,22 @@ import ArchAbi.Invariant
 /-!
 # Part III — Verified Kernel-Facing Guarantees (`ArchAbi.Theorems`)
 
+User-space isolation is a functional requirement: private data and mappings of other
+spaces stay unchanged, while explicitly shared data may change through authorized
+mappings. Caller Rust memory is outside this abstract model. The concrete
+frame condition is required separately by backend refinement.
+
 Every theorem in this module is proved **once** on the abstract machine (`ArchAbi.Machine` +
 `ValidState`) and automatically inherited by **every** conforming backend (`arch-metal`,
 `arch-interp (KVM)`) via `ArchAbi.Refinement`.
 
 | Theorem | Guarantee | How It Guides Kernel Code |
 |---|---|---|
-| `runAbstract_preserves_kernel_ram` | No trace of `ArchOp`s modifies `sharedRam` at any `kernelOwned` frame | Kernel memory is safe across arbitrary guest execution & mapping calls |
-| `execute_preserves_other_space` | Guest execution never mutates parked spaces | No need to tear down or lock parked spaces during `execute` |
-| `userFork_then_execute_isolates_parent` | Running guest code in a forked child never alters parent's private pages | Kernel can treat `user_fork` as an immediate deep copy; COW is invisible |
+| `execute_preserves_other_space` | Guest execution never changes mappings or private data of parked spaces | No need to tear down or lock parked spaces during `execute` |
+| `userFork_then_execute_isolates_parent` | Running guest code in a forked child never alters parent's private pages or mappings | Kernel can treat `user_fork` as an immediate deep copy; COW is invisible |
 | `activate_preserves_all_data_and_regs` | `activate` leaves all page data, regs, and FPU untouched | Scheduler can switch address spaces and FPU/regs in any order |
 | `execute_zero_time_nop` | `execute 0` returns `.irq` with zero state mutation | Safe zero-budget preemption check |
-| `supplyPages_conserves_ownership` | Frames leave `.kernelOwned` only via explicit `supplyPages` donation | Kernel frame allocator can track entrusted frames exactly |
+| `supplyPages_conserves_ownership` | Frames leave `.callerOwned` only via explicit `supplyPages` donation | Kernel frame allocator can track entrusted frames exactly |
 | `aliasMappings_needPages_unchanged` / `swapMappings_needPages_unchanged` | `NeedPages` leaves state unchanged | Safe to supply pages and retry from the beginning |
 | `editMappings_strict_reject_unchanged` | Strict pre-check failure mutates 0 pages (`completed = 0`) | No rollback logic needed on validation errors |
 | `commitZero_produces_writable_zero` / `makePrivate_preserves_readMapping` / `discard_resets_to_reserved` | Exact edit semantics matching `arch-abi/src/mapping.rs` | Kernel mmap/mprotect/`MADV_DONTNEED` can rely on exact post-states |
@@ -26,14 +30,14 @@ namespace ArchAbi.Theorems
 open ArchAbi.Spec ArchAbi.Machine ArchAbi.Invariant
 
 -- ============================================================================
--- 1. Kernel Memory Isolation across Arbitrary Interleaved `ArchOp`s
+-- 1. Caller Resource Ownership across Arbitrary Interleaved `ArchOp`s
 -- ============================================================================
 
-theorem applyGuestOp_preserves_kernel_ram {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+theorem applyGuestOp_preserves_caller_resource {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     {s : MachineState SpaceId Regs Fx Data} (hv : ValidState s)
-    (op : GuestOp Data) (f : BitVec 64) (hf : s.ledger f = .kernelOwned) :
+    (op : GuestOp Data) (f : BitVec 64) (hf : s.ledger f = .callerOwned) :
     (applyGuestOp s op).sharedRam f = s.sharedRam f ∧
-    (applyGuestOp s op).ledger f = .kernelOwned := by
+    (applyGuestOp s op).ledger f = .callerOwned := by
   cases op with
   | nop => exact ⟨rfl, hf⟩
   | trap => exact ⟨rfl, hf⟩
@@ -52,18 +56,18 @@ theorem applyGuestOp_preserves_kernel_ram {SpaceId Regs Fx Data : Type} [Decidab
       | writable =>
         have hne : f ≠ frame := by
           intro heq; subst heq
-          exact valid_shared_not_kernel hv hm hf
+          exact valid_shared_not_caller hv hm hf
         simp [hne, hf]
 
-theorem applyGuestOps_preserves_kernel_ram {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+theorem applyGuestOps_preserves_caller_resource {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (s : MachineState SpaceId Regs Fx Data) (ops : List (GuestOp Data)) (hv : ValidState s)
-    (f : BitVec 64) (hf : s.ledger f = .kernelOwned) :
+    (f : BitVec 64) (hf : s.ledger f = .callerOwned) :
     (applyGuestOps s ops).sharedRam f = s.sharedRam f ∧
-    (applyGuestOps s ops).ledger f = .kernelOwned := by
+    (applyGuestOps s ops).ledger f = .callerOwned := by
   induction ops generalizing s with
   | nil => exact ⟨rfl, hf⟩
   | cons op rest ih =>
-    have h1 := applyGuestOp_preserves_kernel_ram hv op f hf
+    have h1 := applyGuestOp_preserves_caller_resource hv op f hf
     have hv1 := applyGuestOp_preserves_valid hv op
     have h2 := ih (applyGuestOp s op) hv1 h1.2
     exact ⟨h2.1.trans h1.1, h2.2⟩
@@ -131,11 +135,11 @@ theorem swapPairs_preserves_sharedRam {SpaceId Regs Fx Data : Type} [DecidableEq
   | zero => exact ⟨rfl, rfl⟩
   | succ _ ih => exact ih _ _
 
-/-- **Theorem 1a (Single-Step Kernel RAM Isolation)**:
-    No `ArchOp` ever alters `sharedRam f` for any `kernelOwned` frame `f`. -/
-theorem step_preserves_kernel_ram {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+/-- **Theorem 1a (Caller resource placeholder preservation)**:
+    No `ArchOp` ever alters `sharedRam f` for any `callerOwned` frame `f`. -/
+theorem step_preserves_caller_placeholder {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (s : MachineState SpaceId Regs Fx Data) (op : ArchOp SpaceId Regs Fx Data)
-    (hv : ValidState s) (f : BitVec 64) (hf : s.ledger f = .kernelOwned) :
+    (hv : ValidState s) (f : BitVec 64) (hf : s.ledger f = .callerOwned) :
     (step s op).1.sharedRam f = s.sharedRam f := by
   cases op with
   | createSpace sid => simp only [step]; cases s.lifecycle sid <;> rfl
@@ -173,16 +177,16 @@ theorem step_preserves_kernel_ram {SpaceId Regs Fx Data : Type} [DecidableEq Spa
     simp only [step]
     split
     · rfl
-    · exact (applyGuestOps_preserves_kernel_ram s eff.writes hv f hf).1
+    · exact (applyGuestOps_preserves_caller_resource s eff.writes hv f hf).1
   | switchFx _ => rfl
 
-/-- **Theorem 1b (Kernel Ownership Conservation for Non-Supply Ops)**:
-    Every `ArchOp` other than `supplyPages` preserves `.kernelOwned` on every kernel frame. -/
-theorem step_non_supply_preserves_kernel_ownership {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+/-- **Theorem 1b (Caller Ownership Conservation for Non-Supply Ops)**:
+    Every `ArchOp` other than `supplyPages` preserves `.callerOwned` on every caller-owned resource. -/
+theorem step_non_supply_preserves_caller_ownership {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (s : MachineState SpaceId Regs Fx Data) (op : ArchOp SpaceId Regs Fx Data)
     (hv : ValidState s) (hns : ∀ d r, op ≠ .supplyPages d r)
-    (f : BitVec 64) (hf : s.ledger f = .kernelOwned) :
-    (step s op).1.ledger f = .kernelOwned := by
+    (f : BitVec 64) (hf : s.ledger f = .callerOwned) :
+    (step s op).1.ledger f = .callerOwned := by
   cases op with
   | supplyPages d r => exact absurd rfl (hns d r)
   | createSpace sid => simp only [step]; cases s.lifecycle sid <;> exact hf
@@ -221,31 +225,31 @@ theorem step_non_supply_preserves_kernel_ownership {SpaceId Regs Fx Data : Type}
     simp only [step]
     split
     · exact hf
-    · exact (applyGuestOps_preserves_kernel_ram s eff.writes hv f hf).2
+    · exact (applyGuestOps_preserves_caller_resource s eff.writes hv f hf).2
   | switchFx _ => exact hf
 
-/-- **Theorem 1c (Multi-Op Kernel RAM Isolation)**:
+/-- **Theorem 1c (Multi-Op Caller Resource Conservation)**:
     Across an arbitrary interleaved sequence of `ArchOp`s, any frame `f` that is
-    `kernelOwned` and never explicitly donated via `supplyPages` keeps both its
-    `kernelOwned` status and its exact `sharedRam f` contents. -/
-theorem runAbstract_preserves_kernel_ram {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    `callerOwned` and never explicitly donated via `supplyPages` keeps both its
+    `callerOwned` status and its unobservable `sharedRam f` placeholder. -/
+theorem runAbstract_preserves_caller_resources {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (s : MachineState SpaceId Regs Fx Data) (ops : List (ArchOp SpaceId Regs Fx Data))
-    (hv : ValidState s) (f : BitVec 64) (hf : s.ledger f = .kernelOwned)
+    (hv : ValidState s) (f : BitVec 64) (hf : s.ledger f = .callerOwned)
     (hnotDonated : ∀ d r, .supplyPages d r ∈ ops → f ∉ d) :
     (runAbstract s ops).1.sharedRam f = s.sharedRam f ∧
-    (runAbstract s ops).1.ledger f = .kernelOwned := by
+    (runAbstract s ops).1.ledger f = .callerOwned := by
   induction ops generalizing s with
   | nil => exact ⟨rfl, hf⟩
   | cons op rest ih =>
     simp only [runAbstract]
-    have hram1 := step_preserves_kernel_ram s op hv f hf
-    have hown1 : (step s op).1.ledger f = .kernelOwned := by
+    have hram1 := step_preserves_caller_placeholder s op hv f hf
+    have hown1 : (step s op).1.ledger f = .callerOwned := by
       cases op with
       | supplyPages d r =>
         have hnd : f ∉ d := hnotDonated d r (by simp)
         simp [step, applySupplyLedger, hf, hnd]
       | _ =>
-        exact step_non_supply_preserves_kernel_ownership s _ hv (fun _ _ h => by cases h) f hf
+        exact step_non_supply_preserves_caller_ownership s _ hv (fun _ _ h => by cases h) f hf
     have hv1 := step_preserves_valid s op hv
     have hndRest : ∀ d r, .supplyPages d r ∈ rest → f ∉ d :=
       fun d r hmem => hnotDonated d r (by simp [hmem])
@@ -351,14 +355,14 @@ theorem execute_zero_time_nop {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId
 
 /-- **Theorem 5 (`supplyPages` Ownership Conservation)**:
     `supplyPages donated reclaimed` transitions ONLY:
-      - `kernelOwned` frames in `donated` → `donated`,
-      - `returned` frames in `reclaimed` → `kernelOwned`,
+      - `callerOwned` frames in `donated` → `donated`,
+      - `returned` frames in `reclaimed` → `callerOwned`,
     and leaves every other frame's owner unchanged. -/
 theorem supplyPages_conserves_ownership {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (s : MachineState SpaceId Regs Fx Data) (donated reclaimed : List (BitVec 64)) (f : BitVec 64) :
     let s' := (step s (.supplyPages donated reclaimed)).1
-    (s.ledger f = .kernelOwned ∧ f ∈ donated → s'.ledger f = .donated) ∧
-    (s.ledger f = .returned ∧ f ∈ reclaimed → s'.ledger f = .kernelOwned) ∧
+    (s.ledger f = .callerOwned ∧ f ∈ donated → s'.ledger f = .donated) ∧
+    (s.ledger f = .returned ∧ f ∈ reclaimed → s'.ledger f = .callerOwned) ∧
     (f ∉ donated ∧ f ∉ reclaimed → s'.ledger f = s.ledger f) := by
   refine ⟨?_, ?_, ?_⟩
   · rintro ⟨hk, hd⟩; simp [step, applySupplyLedger, hk, hd]

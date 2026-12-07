@@ -2568,7 +2568,7 @@ fn switch_focus_and_run<A: crate::Core>(
                 let thread::Personality::Dos(dos) = &mut new.personality else {
                     unreachable!("DOS VGA returned to non-DOS parent")
                 };
-                dos.adopt_child_video(machine, video, bios_video);
+                dos.adopt_child_video(machine, bios_workspace, video, bios_video);
                 crate::kernel::dos::snapshot_retained_surface(machine, dos, &new.kernel.vcpu.regs);
                 windows.desktop_mut().damage_surface(
                     crate::kernel::gui::EndpointId(new_tid as u32),
@@ -2642,7 +2642,7 @@ fn switch_focus_and_run<A: crate::Core>(
             let thread::Personality::Dos(dos) = &mut new.personality else {
                 unreachable!("DOS VGA returned to non-DOS parent")
             };
-            dos.adopt_child_video(machine, video, bios_video);
+            dos.adopt_child_video(machine, bios_workspace, video, bios_video);
             crate::kernel::dos::snapshot_retained_surface(machine, dos, &new.kernel.vcpu.regs);
             windows.desktop_mut().damage_surface(
                 crate::kernel::gui::EndpointId(new_tid as u32),

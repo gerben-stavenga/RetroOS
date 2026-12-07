@@ -245,6 +245,11 @@ pub(crate) fn hpet_counter(mask: u64) -> u64 {
 
 const IOAPIC_PHYS: u64 = 0xFEC0_0000;
 const IOAPIC_MMIO_VA: usize = 0xFFF0_2000;
+// Ring-0 MMIO pages sit between the framebuffer and USB windows, outside every
+// window the ring-1 kernel may remap (`paging_core::ring1_window`).
+const _: () = assert!(LAPIC_MMIO_VA >= arch_abi::FB_WINDOW_END
+    && HPET_MMIO_VA >= arch_abi::FB_WINDOW_END
+    && IOAPIC_MMIO_VA + crate::paging2::PAGE_SIZE <= arch_abi::USB_WINDOW_BASE);
 static mut IOAPIC_READY: bool = false;
 
 fn ioapic_write(reg: u32, val: u32) {

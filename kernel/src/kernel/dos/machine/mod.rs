@@ -770,7 +770,7 @@ fn pci_config_out(pc: &mut PcMachine, port: u16, size: u32, val: u32) -> bool {
 }
 
 /// Complete an `IN AL/AX/EAX, port` the arch monitor bubbled up.
-pub fn handle_in_event<A: crate::Core>(machine: &mut A, bios: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>, pc: &mut PcMachine, regs: &mut Regs, port: u16, size: u32) {
+pub fn handle_in_event<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, regs: &mut Regs, port: u16, size: u32) {
     // PCI configuration space (mechanism #1), served whole rather than through
     // the per-byte path below: 0xCF8 is a latched dword and a config read must
     // answer as a unit, where four ISA byte reads would each fall to the
@@ -784,33 +784,33 @@ pub fn handle_in_event<A: crate::Core>(machine: &mut A, bios: &mut crate::kernel
 
     let mut val: u64 = 0;
     for i in 0..size {
-        val |= (guest_inb(machine, bios, pc, port + i as u16) as u64) << (i * 8);
+        val |= (emulate_inb(machine, pc, port + i as u16) as u64) << (i * 8);
     }
     let mask: u64 = if size >= 4 { 0xFFFF_FFFF } else { (1u64 << (size * 8)) - 1 };
     regs.rax = (regs.rax & !mask) | (val & mask);
 }
 
 /// Complete an `OUT port, AL/AX/EAX` the arch monitor bubbled up.
-pub fn handle_out_event<A: crate::Core>(machine: &mut A, bios: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>, pc: &mut PcMachine, regs: &mut Regs, port: u16, size: u32) {
+pub fn handle_out_event<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, regs: &mut Regs, port: u16, size: u32) {
     let val = regs.rax;
     if pci_config_out(pc, port, size, val as u32) {
         return;
     }
 
     for i in 0..size {
-        guest_outb(machine, bios, pc, regs, port + i as u16, (val >> (i * 8)) as u8);
+        emulate_outb(machine, pc, regs, port + i as u16, (val >> (i * 8)) as u8);
     }
 }
 
 /// Complete one `INSB/INSW/INSD` element (ES:DI ← port, advance DI). On `rep`
 /// the monitor re-faults per iteration (leaving IP on the instruction), so this
 /// does a single element and decrements the count — `dec_rep_count` — each time.
-pub fn handle_ins_event<A: crate::Core>(machine: &mut A, bios: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>, pc: &mut PcMachine, regs: &mut Regs, size: u32, rep: bool, addr32: bool) {
+pub fn handle_ins_event<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, regs: &mut Regs, size: u32, rep: bool, addr32: bool) {
     let port = regs.rdx as u16;
     let es_base = seg_base_for::<A>(regs, regs.es as u16);
     let di = string_index(regs.rdi, addr32);
     for i in 0..size {
-        let b = guest_inb(machine, bios, pc, port + i as u16);
+        let b = emulate_inb(machine, pc, port + i as u16);
         machine.write::<u8>((es_base.wrapping_add(di.wrapping_add(i))) as u64, b);
     }
     let df = regs.flags32() & eflags::DF_FLAG != 0;
@@ -820,55 +820,17 @@ pub fn handle_ins_event<A: crate::Core>(machine: &mut A, bios: &mut crate::kerne
 
 /// Complete one `OUTSB/OUTSW/OUTSD` element (port ← DS:SI, advance SI). Same
 /// per-iteration `rep` contract as `handle_ins_event`.
-pub fn handle_outs_event<A: crate::Core>(machine: &mut A, bios: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>, pc: &mut PcMachine, regs: &mut Regs, size: u32, rep: bool, addr32: bool) {
+pub fn handle_outs_event<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, regs: &mut Regs, size: u32, rep: bool, addr32: bool) {
     let port = regs.rdx as u16;
     let ds_base = seg_base_for::<A>(regs, regs.ds as u16);
     let si = string_index(regs.rsi, addr32);
     for i in 0..size {
         let b = machine.read::<u8>((ds_base.wrapping_add(si.wrapping_add(i))) as u64);
-        guest_outb(machine, bios, pc, regs, port + i as u16, b);
+        emulate_outb(machine, pc, regs, port + i as u16, b);
     }
     let df = regs.flags32() & eflags::DF_FLAG != 0;
     advance_string_index(&mut regs.rsi, size, addr32, df);
     if rep { dec_rep_count(regs, addr32); }
-}
-
-fn guest_inb<A: crate::Core>(
-    machine: &mut A,
-    bios: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
-    pc: &mut PcMachine,
-    port: u16,
-) -> u8 {
-    if pc.vga.native().is_some() && !bios.native_legacy_active() {
-        return match port {
-            0x3DA => bios.vbe_state().map_or(0xFF, |state| state.svga.timing().status(machine.now())),
-            0x3C6..=0x3C9 => bios.vbe_port_read(port).map_or(0xFF, |value| value),
-            0x3C0..=0x3DF => 0xFF,
-            _ => emulate_inb(machine, pc, port),
-        };
-    }
-    emulate_inb(machine, pc, port)
-}
-
-pub(in crate::kernel::dos) fn guest_outb<A: crate::Core>(
-    machine: &mut A,
-    bios: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
-    pc: &mut PcMachine,
-    regs: &mut Regs,
-    port: u16,
-    value: u8,
-) {
-    if pc.vga.native().is_some() && !bios.native_legacy_active() {
-        match port {
-            0x3C6..=0x3C9 => {
-                let _ = bios.vbe_port_write(port, value);
-            }
-            0x3C0..=0x3DF => {}
-            _ => emulate_outb(machine, pc, regs, port, value),
-        }
-        return;
-    }
-    emulate_outb(machine, pc, regs, port, value)
 }
 
 /// Select and advance an offset register at the instruction's effective

@@ -460,6 +460,34 @@ bare metal) or `arch-interp` (`std`, hosted) and behaves the same.
 All ring-3 execution is normalized into the same kernel-facing flow: run a task,
 capture an event, handle it, repeat.
 
+### Trust model
+
+Each layer is held to a different standard, and failures are handled
+accordingly:
+
+| Layer | Standard | On failure |
+|---|---|---|
+| **arch** (`arch-abi`, `arch-metal`, `arch-interp`) | **Proven correct.** Its behaviour is specified and proved in Lean against the extracted Rust. The only unproved code allowed is `entry.asm` and very thin shells around single instructions or trivial glue. | Should never fail. An unproved step is an explicit, audited TrustBase axiom, never an unstated assumption. |
+| **kernel** (ring 1) | **Expected correct.** Safe Rust, trusted but not proved. | A violated invariant is a kernel bug: **panic**, no recovery and no error path. |
+| **user code** (ring 3: DOS, Linux, OS/2, Win32 programs) | **Adversarial garbage.** Every pointer, length, register and byte may be hostile. | Never crashes the kernel. Bad input gets an error (`EFAULT`, `EINVAL`, a DOS error code), a reflected fault, or the process is killed. |
+
+What this means for code:
+
+- **arch checks the kernel's requests with assertions, not error returns.** A
+  kernel request outside its contract is a kernel bug, so arch panics. For
+  example, the ring-0 `MAP_KERNEL_PHYSICAL` handler asserts `ring1_window`. Arch
+  never panics on anything user code controls.
+- **The kernel asserts its own invariants freely** and never adds a recovery
+  path for its own bugs.
+- **A panic reachable from user input is always a kernel bug.** Code that
+  touches guest memory or guest-supplied values must turn bad input into an
+  error, never into an `expect` or an `assert`.
+- **Proofs cover the arch layer, not the kernel.** The Lean headlines say what
+  arch guarantees whatever the kernel does through the safe interface: ring-3
+  isolation, frame conservation, and that metal's kernel-half page-table
+  writes never reach ring 3 or the user page tables. Kernel memory safety comes
+  from safe Rust, and the arch proofs must hold for any sequence of safe calls.
+
 ### Compatibility
 
 Compatibility work should live above the `arch` boundary. The long-term goal is:
@@ -521,18 +549,56 @@ The `arch-abi` and `arch-metal` Lean 4 proof suites live in `arch-abi/lean/` and
 `arch-abi/src/page_supply_core.rs`, `arch-abi/src/mapping.rs`, and
 `arch-metal/src/pf_core.rs`).
 
-All headline correctness theorems live in `TrustBase.lean` (`arch-abi/lean/ArchAbi/TrustBase.lean`
-and `arch-metal/lean/RetroosPaging/TrustBase.lean`) and obey two rules enforced
-at `lake build` time by `Audit.lean` (`ArchAbi/Audit.lean` and `RetroosPaging/Audit.lean`):
+### Literate specification
 
-1. **No hidden system hypotheses**: unproved assumptions about RetroOS's state or
-   unextracted Rust code are declared as explicit `axiom`s (never hidden as `A → C`
-   hypotheses on headline theorems), and `Audit.lean` rejects any `sorryAx` or
-   unapproved axiom.
-2. **Satisfiability checked**: every `TrustBase` axiom has a zero-custom-axiom
-   consistency witness (`axioms_1_2_3_satisfiable`, `axiom_4_satisfiable`,
-   `axiom_5_satisfiable`, `archAbi_trustbase_axioms_satisfiable`), also checked by
-   `Audit.lean`, guaranteeing the axioms cannot derive `False`.
+The original Lean sources are rendered by [Verso](https://verso.lean-lang.org/)
+into one searchable HTML collection covering the ABI, metal and hosted KVM
+refinement, with semantic code highlighting, module navigation,
+and Lean-reported headline axiom dependencies. After setting up the proof
+toolchain, build the collection with:
+
+```sh
+tools/lean_ci.sh docs
+```
+
+The collection is generated under
+`arch-metal/lean/.lake/build/architecture-html/`.
+See [the specification entry point](arch-abi/SPEC.md) for local browsing
+and dependency setup.
+CI builds the collection after the proof and audit checks.
+
+### Headline theorems and auditing
+
+All headline correctness theorems live in `TrustBase.lean` (`arch-abi/lean/ArchAbi/TrustBase.lean`
+and `arch-metal/lean/RetroosPaging/TrustBase.lean`) and carry `@[retroos_headline]`.
+`Audit.lean` (`ArchAbi/Audit.lean`, `RetroosPaging/Audit.lean`, both built on
+`ArchAbi/AuditLib.lean`) fails `lake build` unless:
+
+1. **Registration is complete**: every `@[retroos_headline]` theorem is listed in
+   `Audit.lean` with its axiom allowlist, and every public theorem in `TrustBase`
+   that rests on an unproved axiom is a registered headline.
+2. **Axioms are reviewed**: each headline uses only Lean's standard axioms,
+   `bv_decide`'s native-evaluation axioms, and the `TrustBase` axioms on its
+   allowlist; `sorryAx` is always rejected. Extending an allowlist is the review
+   point for a new assumption.
+3. **No hidden system hypotheses**: a headline may take hypotheses about its
+   inputs, but not about internal invariants or couplings (`UnifiedRing3Inv`,
+   `*Coupling`, `MetalInv`, `ValidState`, the axiom bodies, …); those must be
+   `axiom`s so they appear under rule 2.
+4. **Jointly satisfiable**: each axiom's statement is a named body (`Ax1Body` …
+   `Ax5Body`, `EditConformsBody`, `RearrangeConformsBody`) used by both the axiom
+   and its witness. `all_axioms_satisfiable` instantiates all `arch-metal` axioms
+   at once, with the same values for the constants they share;
+   `archAbi_trustbase_axioms_satisfiable` does the same for `arch-abi`. Witnesses
+   may use no `TrustBase` axioms, so the axioms cannot derive `False`.
+
+Whether a headline's *conclusion* is as strong as its name suggests cannot be
+checked mechanically; keep names honest (`…_until_first_trap`, `…_from_boot`).
+
+CI (`.github/workflows/validate.yml`) runs `tools/lean_ci.sh proofs` (builds
+both projects, including the audits) and `tools/lean_ci.sh drift` (re-extracts
+the Rust with the Charon/Aeneas revision pinned in `arch-abi/lean/aeneas-rev`
+and fails if the committed `*Core.lean` files change).
 
 ### What Is Currently Assumed (Explicit TCB Axioms)
 

@@ -113,7 +113,7 @@ pub fn worker<A: Core>(mut machine: A, slot: &'static Slot<A>) -> ! {
             continue;
         }
         super::platform::refresh_kernel_mappings();
-        super::memory::service(&machine);
+        super::memory::service(&mut machine);
         let mut guard = slot.loan.lock();
         let loan = &mut *guard;
         let (entry, base, limit, pages) = loan.tls;

@@ -26,6 +26,9 @@ All proofs below are complete with **0 `sorry`**:
   5. `metalMachineRefinement`: full `ArchAbi.Refinement.MachineRefinement` witness
      covering **all 13 `ArchOp`s** under the single `metalAlpha` and `MetalInv`,
      parameterized by the honest finite-RAM precondition `allocNeeded op ≤ c.privPool.length`.
+  6. **Rust frame preservation**: the required concrete caller-memory observer
+     is `ram`; `metalCheckedStep_safe` proves that caller-owned backing is
+     unchanged. The abstraction deliberately erases that backing's contents.
 -/
 
 namespace RetroosPaging.MetalMachine
@@ -95,11 +98,20 @@ def metalAlpha {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
   lifecycle := c.lifecycle
   spaces    := fun sid va => abstractPte c.ram (c.pt sid va)
   sharedRam := fun f =>
-    if c.ledger f = .unallocated then c.zeroData else c.ram f
+    if c.ledger f = .sharedResource then c.ram f else c.zeroData
   ledger    := c.ledger
   zeroData  := c.zeroData
   regs      := c.regs
   fx        := c.fx
+
+/-- Caller-owned, private, donated and returned backing contents are not part
+    of the user-machine shared-resource view. Private data is observed only
+    through its logical mappings. -/
+theorem metalAlpha_hides_unshared {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    (c : MetalMachineState SpaceId Regs Fx Data) (f : BitVec 64)
+    (h : c.ledger f ≠ .sharedResource) :
+    (metalAlpha c).sharedRam f = c.zeroData := by
+  simp [metalAlpha, h]
 
 -- ============================================================================
 -- 3. Global Concrete Inductive Invariant (`MetalInv`) — Genuinely Inhabited!
@@ -195,6 +207,7 @@ theorem metalInv_implies_valid {SpaceId Regs Fx Data : Type} [DecidableEq SpaceI
     intro habs
     apply hne
     simp [metalAlpha, habs, abstractPte]
+  canonical_shared_data := metalAlpha_hides_unshared c
   shared_is_shared_resource := by
     intro sid va acc nx f hm
     simp only [metalAlpha] at hm
@@ -208,6 +221,33 @@ theorem metalInv_implies_valid {SpaceId Regs Fx Data : Type} [DecidableEq SpaceI
     | absent | intercepted | reserved _ _ | ownedExclusive _ _ _ | cowShared _ _ _ =>
       rw [hp] at hm
       simp [abstractPte] at hm
+
+/-- **Abstraction boundary:** the user-machine view is independent of the
+    contents of caller-owned RAM. This is an observation theorem, not a
+    preservation theorem; the latter must be proved over concrete RAM. -/
+theorem metalAlpha_ignores_caller_memory {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+    {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
+    (ram' : BitVec 64 → Data)
+    (h : ∀ f, c.ledger f ≠ .callerOwned → ram' f = c.ram f) :
+    metalAlpha {c with ram := ram'} = metalAlpha c := by
+  simp only [metalAlpha]
+  congr 1
+  · funext sid va
+    cases hp : c.pt sid va with
+    | absent | intercepted | reserved _ _ | borrowed _ _ _ => rfl
+    | ownedExclusive acc nx f =>
+      have hown := (hinv.exclusive_unique sid va acc nx f hp).1
+      have hn : c.ledger f ≠ .callerOwned := by rw [hown]; intro hc; cases hc
+      simp [abstractPte, h f hn]
+    | cowShared acc nx f =>
+      have hown := (hinv.cow_valid sid va acc nx f hp).1
+      have hn : c.ledger f ≠ .callerOwned := by rw [hown]; intro hc; cases hc
+      simp [abstractPte, h f hn]
+  · funext f
+    by_cases hs : c.ledger f = .sharedResource
+    · have hn : c.ledger f ≠ .callerOwned := by rw [hs]; intro hc; cases hc
+      simp [hs, h f hn]
+    · simp [hs]
 
 -- ============================================================================
 -- 4. Concrete Initialization & Unconditional Non-Vacuity Witness
@@ -1137,12 +1177,12 @@ theorem allocPrivateAt_alpha {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
           have hne : f' ≠ nf := by intro heq; subst heq; exact hfr.2 s a (by rw [hp]; rfl)
           simp [abstractPte, hne, c0]
     · funext f
-      by_cases hun : c.ledger f = .unallocated
-      · simp [hun]
+      by_cases hshared : c.ledger f = .sharedResource
       · have hne : f ≠ nf := by
           intro heq; subst heq
-          have h1 := hfr.1; rw [hled0] at h1; exact hun h1
-        simp [hun, hne, hram0]
+          have h1 := hfr.1; rw [hled0, hshared] at h1; cases h1
+        simp [hshared, hne, hram0]
+      · simp [hshared]
 
 -- ============================================================================
 -- 6. Concrete Internal COW Split (`MachineStutterRefinement`)
@@ -2273,7 +2313,7 @@ theorem metalApplyGuestOp_pool_le {SpaceId Regs Fx Data : Type} [DecidableEq Spa
 theorem allocPrivateAt_preserves_kernel_ram {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
     (sid : SpaceId) (va : BitVec 64) (acc : Access) (nx : Bool) (val : Data)
-    {f : BitVec 64} (hf : c.ledger f = .kernelOwned) :
+    {f : BitVec 64} (hf : c.ledger f = .callerOwned) :
     (allocPrivateAt c sid va acc nx val).ram f = c.ram f := by
   have hinv0 := releasePrivateAt_preserves_inv hinv sid va
   have hled0 := releasePrivateAt_ledger c sid va
@@ -2292,7 +2332,7 @@ theorem allocPrivateAt_preserves_kernel_ram {SpaceId Regs Fx Data : Type} [Decid
 theorem installActiveMapping_preserves_kernel_ram {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
     (va : BitVec 64) (m : Mapping Data)
-    {f : BitVec 64} (hf : c.ledger f = .kernelOwned) :
+    {f : BitVec 64} (hf : c.ledger f = .callerOwned) :
     (installActiveMapping c va m).ram f = c.ram f := by
   cases m with
   | privatePage acc nx data =>
@@ -2320,7 +2360,7 @@ theorem metalApplyGuestOp_safe_unconditional {SpaceId Regs Fx Data : Type} [Deci
     {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c) (op : GuestOp Data) :
     MetalInv (metalApplyGuestOp c op) ∧
     (metalApplyGuestOp c op).ledger = c.ledger ∧
-    (∀ f, c.ledger f = .kernelOwned → (metalApplyGuestOp c op).ram f = c.ram f) := by
+    (∀ f, c.ledger f = .callerOwned → (metalApplyGuestOp c op).ram f = c.ram f) := by
   have hlive : c.lifecycle c.active ≠ .uncreated ∧ c.lifecycle c.active ≠ .destroyed := by
     rw [hinv.active_live]; exact ⟨by decide, by decide⟩
   cases op with
@@ -2387,7 +2427,7 @@ theorem metalApplyGuestOps_safe_unconditional {SpaceId Regs Fx Data : Type} [Dec
     (hinv : MetalInv c) :
     MetalInv (metalApplyGuestOps c ops) ∧
     (metalApplyGuestOps c ops).ledger = c.ledger ∧
-    (∀ f, c.ledger f = .kernelOwned → (metalApplyGuestOps c ops).ram f = c.ram f) := by
+    (∀ f, c.ledger f = .callerOwned → (metalApplyGuestOps c ops).ram f = c.ram f) := by
   induction ops generalizing c with
   | nil => exact ⟨hinv, rfl, fun _ _ => rfl⟩
   | cons op rest ih =>
@@ -2484,10 +2524,10 @@ theorem metalApplyGuestOp_refines {SpaceId Regs Fx Data : Type} [DecidableEq Spa
                 exact hsa (hex.2.2 s a (by rw [hpt]; rfl))
               simp [hne]
         · funext f'
-          by_cases hun : c.ledger f' = .unallocated
-          · simp [hun]
-          · have hne : f' ≠ f := by intro heq; subst heq; exact hun hex.1
-            simp [hun, hne]
+          by_cases hshared : c.ledger f' = .sharedResource
+          · have hne : f' ≠ f := by intro heq; subst heq; have h := hex.1; rw [hshared] at h; cases h
+            simp [hshared, hne]
+          · simp [hshared]
     | borrowed acc nx f =>
       cases acc with
       | noAccess | readOnly =>
@@ -2581,7 +2621,7 @@ theorem metalReplacePrefix_safe_unconditional {SpaceId Regs Fx Data : Type} [Dec
     (hinv : MetalInv c) :
     let (c', _) := metalReplacePrefix c start entries limit idx
     MetalInv c' ∧ c'.ledger = c.ledger ∧
-    (∀ f, c.ledger f = .kernelOwned → c'.ram f = c.ram f) := by
+    (∀ f, c.ledger f = .callerOwned → c'.ram f = c.ram f) := by
   induction entries generalizing c limit idx with
   | nil => exact ⟨hinv, rfl, fun _ _ => rfl⟩
   | cons e rest ih =>
@@ -2707,7 +2747,7 @@ theorem metalEditPrefix_safe_unconditional {SpaceId Regs Fx Data : Type} [Decida
     (hrange : ∀ k, k < rem → validUserPage (pageAddr start (idx + k))) :
     let (c', _) := metalEditPrefix c start edit rem limit idx
     MetalInv c' ∧ c'.ledger = c.ledger ∧
-    (∀ f, c.ledger f = .kernelOwned → c'.ram f = c.ram f) := by
+    (∀ f, c.ledger f = .callerOwned → c'.ram f = c.ram f) := by
   induction rem generalizing c limit idx with
   | zero => exact ⟨hinv, rfl, fun _ _ => rfl⟩
   | succ r ih =>
@@ -2803,7 +2843,7 @@ theorem metalWriteEntries_safe_unconditional {SpaceId Regs Fx Data : Type} [Deci
     (hauth : ∀ e ∈ entries, authorizedMapping (metalAlpha c) e) :
     MetalInv (metalWriteEntries c dst entries idx) ∧
     (metalWriteEntries c dst entries idx).ledger = c.ledger ∧
-    (∀ f, c.ledger f = .kernelOwned → (metalWriteEntries c dst entries idx).ram f = c.ram f) := by
+    (∀ f, c.ledger f = .callerOwned → (metalWriteEntries c dst entries idx).ram f = c.ram f) := by
   induction entries generalizing c idx with
   | nil => exact ⟨hinv, rfl, fun _ _ => rfl⟩
   | cons e rest ih =>
@@ -2871,7 +2911,7 @@ theorem metalSwapPairs_safe_unconditional {SpaceId Regs Fx Data : Type} [Decidab
     (hb : ∀ k, k < rem → validUserPage (pageAddr b (idx + k))) :
     MetalInv (metalSwapPairs c a b rem idx) ∧
     (metalSwapPairs c a b rem idx).ledger = c.ledger ∧
-    (∀ f, c.ledger f = .kernelOwned → (metalSwapPairs c a b rem idx).ram f = c.ram f) := by
+    (∀ f, c.ledger f = .callerOwned → (metalSwapPairs c a b rem idx).ram f = c.ram f) := by
   induction rem generalizing c idx with
   | zero => exact ⟨hinv, rfl, fun _ _ => rfl⟩
   | succ r ih =>
@@ -2909,8 +2949,8 @@ theorem metalSwapPairs_safe_unconditional {SpaceId Regs Fx Data : Type} [Decidab
         have heq : idx + (k + 1) = idx + 1 + k := by omega
         rwa [heq] at h)
     refine ⟨hrec.1, hrec.2.1.trans (hled2.trans hled1), fun f hf => ?_⟩
-    have hf1 : c1.ledger f = .kernelOwned := hled1.symm ▸ hf
-    have hf2 : c2.ledger f = .kernelOwned := hled2.symm ▸ hf1
+    have hf1 : c1.ledger f = .callerOwned := hled1.symm ▸ hf
+    have hf2 : c2.ledger f = .callerOwned := hled2.symm ▸ hf1
     exact (hrec.2.2 f hf2).trans
       ((installActiveMapping_preserves_kernel_ram hinv1 (pageAddr b idx) _ hf1).trans
         (installActiveMapping_preserves_kernel_ram hinv (pageAddr a idx) _ hf))
@@ -3506,14 +3546,14 @@ theorem metalStep_refines {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     For **every** `MetalInv c` (even when `c.privPool = []`) and **every** `ArchOp`,
     `metalStep c op` ALWAYS preserves:
       1. `MetalInv c'` (structural invariant, no dangling frames, pool Nodup/fresh),
-      2. Kernel RAM integrity: every `kernelOwned` frame's RAM contents are untouched. -/
+      2. Rust frame condition (modeled RAM): every `callerOwned` frame's contents are untouched. -/
 theorem metalStep_safe_unconditional {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
     (op : ArchOp SpaceId Regs Fx Data) :
     ∃ c' out,
       metalStep c op = some (c', out) ∧
       MetalInv c' ∧
-      (∀ f, c.ledger f = .kernelOwned → c'.ram f = c.ram f) := by
+      (∀ f, c.ledger f = .callerOwned → c'.ram f = c.ram f) := by
   have hv := metalInv_implies_valid hinv
   cases op with
   | createSpace sid =>
@@ -3658,7 +3698,7 @@ theorem metalCheckedStep_safe {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId
     {c : MetalMachineState SpaceId Regs Fx Data} (hinv : MetalInv c)
     (op : ArchOp SpaceId Regs Fx Data) :
     match metalCheckedStep c op with
-    | .ok (c', _) => MetalInv c' ∧ (∀ f, c.ledger f = .kernelOwned → c'.ram f = c.ram f)
+    | .ok (c', _) => MetalInv c' ∧ (∀ f, c.ledger f = .callerOwned → c'.ram f = c.ram f)
     | .error .outOfMemory => MetalInv c := by
   by_cases hcan : allocUpperBound c op ≤ c.privPool.length
   · rcases metalStep_safe_unconditional hinv op with ⟨c', out, hst, hinv', hk⟩
@@ -3696,7 +3736,7 @@ theorem metalCheckedStep_oom {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
 
 /-- **Complete Authoritative `arch-metal` Conformance Proof (`MachineRefinement`)**:
     Uses the fallible `metalCheckedStep` as its authoritative `stepConcrete`,
-    establishing unconditional safety (`step_safe`), exact forward simulation
+    establishing concrete caller-memory preservation, unconditional safety (`step_safe`), exact forward simulation
     (`step_refines`), and explicit OOM failure (`step_oom`) across all 13 `ArchOp`s. -/
 def metalMachineRefinement {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (initActive : SpaceId) (zeroData : Data) (initRegs : Regs) (initFx : Fx)
@@ -3719,6 +3759,13 @@ def metalMachineRefinement {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     | ok res => rw [hst] at hs; exact hs.1
   step_refines := fun c op hinv _ hcan => metalCheckedStep_ok hinv op hcan
   step_oom := fun c op _ hnot => metalCheckedStep_oom c op (Nat.lt_of_not_ge hnot)
+  callerMemory c := c.ram
+  callerMemory_preserved := by
+    intro c op c' out hinv hstep f hf
+    have hs := metalCheckedStep_safe hinv op
+    rw [hstep] at hs
+    exact hs.2 f hf
+
 
 -- ============================================================================
 -- 11. Whole-Address-Space Teardown Frame Conservation (Zero Leaks!)

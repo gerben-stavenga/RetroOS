@@ -1,7 +1,7 @@
 ; VIFIRET.COM — ring-3 DPMI IRETD must not load VIF.
 ;
-; RetroOS DPMI clients run at CPL 3 with real IOPL=1. Spec-strict mode
-; (vIOPL=1) also sets CR4.PVI, so VIF is a hardware flag. The SDM's
+; RetroOS DPMI clients run at CPL 3 with real IOPL=1 and never get CR4.PVI
+; (CLI/STI always trap), so VIF is not visible to PUSHFD there. The SDM's
 ; IRETD at CPL>0 does not load VIF/VIP from the frame; 86Box used to
 ; copy the whole high EFLAGS word (pmodeiret is32 path) and Dark Forces
 ; hung with VIF=0. That path is a 32-bit CS IRET, so this probe builds a
@@ -10,7 +10,7 @@
 ;
 ; This program:
 ;   1. Unless `/H` is on the command line, pins RetroOS spec-strict mode
-;      (INT 31h AH=09 CL=1) so --cmd launches still get PVI.
+;      (INT 31h AH=09 CL=1).
 ;      `/H` means an external host (HDPMI32I + SETPVI) already set CR4.PVI;
 ;      do not call that RetroOS-only real-mode INT 31h.
 ;   2. Enters 32-bit DPMI (INT 2Fh AX=1687h, AX=1 on the mode switch).

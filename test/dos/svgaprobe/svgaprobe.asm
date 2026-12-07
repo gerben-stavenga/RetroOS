@@ -119,6 +119,28 @@ start:
         mov dx, ok_bank
         call emit
 
+        ; WinFuncPtr: a far call that switches the bank like 4F05h.
+        mov ax, 0x4F01
+        mov cx, 0x0103
+        mov di, mode_info
+        int 0x10
+        cmp ax, 0x004F
+        jne fail_win
+        cmp dword [mode_info + 0x0C], 0
+        je fail_win
+        xor bx, bx
+        xor dx, dx
+        call far [mode_info + 0x0C]
+        mov ax, 0x4F05
+        mov bx, 0x0100
+        int 0x10
+        cmp ax, 0x004F
+        jne fail_win
+        or dx, dx
+        jne fail_win
+        mov dx, ok_win
+        call emit
+
         ; Palette entry 7: VBE tables are B,G,R,reserved, six-bit channels.
         mov byte [palette], 3
         mov byte [palette + 1], 17
@@ -148,6 +170,50 @@ start:
         cmp byte [palette + 2], 55
         jne fail_palette
         mov dx, ok_palette
+        call emit
+
+        ; Raw VGA DAC ports still address the one DAC in a VBE mode.
+        mov dx, 0x3DA                  ; status read must answer, not hang
+        in al, dx
+        mov dx, 0x3C8
+        mov al, 9
+        out dx, al
+        inc dx
+        mov al, 10
+        out dx, al
+        mov al, 20
+        out dx, al
+        mov al, 30
+        out dx, al
+        mov dword [palette], 0
+        mov ax, 0x4F09
+        mov bx, 1
+        mov cx, 1
+        mov dx, 9
+        mov di, palette
+        int 0x10
+        cmp ax, 0x004F
+        jne fail_dac
+        cmp byte [palette], 30         ; VBE entries are B, G, R
+        jne fail_dac
+        cmp byte [palette + 1], 20
+        jne fail_dac
+        cmp byte [palette + 2], 10
+        jne fail_dac
+        mov dx, 0x3C7
+        mov al, 9
+        out dx, al
+        mov dx, 0x3C9
+        in al, dx
+        cmp al, 10
+        jne fail_dac
+        in al, dx
+        cmp al, 20
+        jne fail_dac
+        in al, dx
+        cmp al, 30
+        jne fail_dac
+        mov dx, ok_dac
         call emit
 
         ; Stay in a direct-colour LFB mode while waiting. Besides leaving the
@@ -190,7 +256,11 @@ fail_lfb:     mov dx, bad_lfb
               jmp fail
 fail_bank:    mov dx, bad_bank
               jmp fail
+fail_win:     mov dx, bad_win
+              jmp fail
 fail_palette: mov dx, bad_palette
+              jmp fail
+fail_dac:     mov dx, bad_dac
 fail:
         push dx
         mov ax, 3
@@ -233,13 +303,17 @@ ok_info:      db 'VBE-INFO-OK', 13, 10, '$'
 ok_modes:     db 'VBE-MODES-OK', 13, 10, '$'
 ok_lfb:       db 'VBE-LFB-OK', 13, 10, '$'
 ok_bank:      db 'VBE-BANK-OK', 13, 10, '$'
+ok_win:       db 'VBE-WIN-OK', 13, 10, '$'
 ok_palette:   db 'VBE-PAL-OK', 13, 10, '$'
+ok_dac:       db 'VBE-DAC-OK', 13, 10, '$'
 ok_all:       db 'VBE-ALL-OK', 13, 10, '$'
 bad_info:     db 'VBE-INFO-FAIL', 13, 10, '$'
 bad_modes:    db 'VBE-MODES-FAIL', 13, 10, '$'
 bad_lfb:      db 'VBE-LFB-FAIL', 13, 10, '$'
 bad_bank:     db 'VBE-BANK-FAIL', 13, 10, '$'
+bad_win:      db 'VBE-WIN-FAIL', 13, 10, '$'
 bad_palette:  db 'VBE-PAL-FAIL', 13, 10, '$'
+bad_dac:      db 'VBE-DAC-FAIL', 13, 10, '$'
 bad_mode_num: db 'VBE-MODE-FAIL mode=', '$'
 newline:      db 13, 10, '$'
 

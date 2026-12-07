@@ -118,6 +118,51 @@ jobs:
     - name: Trim build cache
       if: always()
       uses: ./.github/actions/trim-cache
+  lean-proofs:
+    name: Lean proofs and axiom audit
+    # Builds arch-abi/lean and arch-metal/lean. Each build runs its Audit.lean,
+    # which fails on sorryAx, unreviewed axioms, unregistered headline theorems,
+    # and headlines that assume internal invariants.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ inputs.commit }}
+        persist-credentials: false
+    - name: Install elan
+      run: |
+        curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+          | sh -s -- -y --default-toolchain none
+        echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+    - name: Build proofs and run audits
+      run: tools/lean_ci.sh proofs
+    - name: Build unified Verso architecture documentation
+      run: tools/lean_ci.sh docs
+  lean-extraction:
+    name: Lean extraction matches Rust
+    # Re-extracts the verified Rust with the pinned Charon + Aeneas and fails if
+    # the committed *Core.lean files change, i.e. the proofs went stale.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ inputs.commit }}
+        persist-credentials: false
+    - name: Install nix
+      uses: nixbuild/nix-quick-install-action@v30
+      with:
+        nix_conf: |
+          extra-substituters = https://hacl.cachix.org
+          extra-trusted-public-keys = hacl.cachix.org-1:FzsZ2xsByOwKwIWNPII7yMOelJNDZ12mDAj3d1eGX0c=
+    - name: Build pinned Charon and Aeneas
+      run: |
+        rev="$(tr -d '[:space:]' < arch-abi/lean/aeneas-rev)"
+        nix build -L "github:AeneasVerif/aeneas/$rev#aeneas" -o "$RUNNER_TEMP/aeneas"
+        echo "$RUNNER_TEMP/aeneas/bin" >> "$GITHUB_PATH"
+    - name: Re-extract and compare
+      run: tools/lean_ci.sh drift
   required:
     name: Required checks
     if: always()
@@ -125,6 +170,8 @@ jobs:
     - quality
     - runtime
     - package
+    - lean-proofs
+    - lean-extraction
     runs-on: ubuntu-24.04
     steps:
     - name: Check all results
@@ -132,8 +179,12 @@ jobs:
         QUALITY: ${{ needs.quality.result }}
         RUNTIME: ${{ needs.runtime.result }}
         PACKAGE: ${{ needs.package.result }}
+        LEAN_PROOFS: ${{ needs.lean-proofs.result }}
+        LEAN_EXTRACTION: ${{ needs.lean-extraction.result }}
         PACKAGE_REQUIRED: ${{ inputs.package_release }}
       run: |-
         test "$QUALITY" = success
         test "$RUNTIME" = success
+        test "$LEAN_PROOFS" = success
+        test "$LEAN_EXTRACTION" = success
         if [ "$PACKAGE_REQUIRED" = true ]; then test "$PACKAGE" = success; fi

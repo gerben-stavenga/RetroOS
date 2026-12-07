@@ -7,12 +7,25 @@ use arch_abi::page_supply::{OwnedPage, PageInput, SupplyStatus, SUPPLY_CAPACITY,
 #[thread_local]
 static SPARES: core::cell::RefCell<PageInput> = const { core::cell::RefCell::new(PageInput::new()) };
 
+/// End of the user range a program may have mapped, unmapped or protected on
+/// its own request. Above it, up to 3 GiB, lie kernel- and arch-provided
+/// pages (`elf::USER_STACK_TOP` reservation; arch fixed pages). Arch panics
+/// on a kernel mapping request naming its fixed pages, so every
+/// program-driven range must be checked against this first.
+pub const USER_MAP_END: u64 = arch_abi::landing::RESERVED_BASE;
+const _: () = assert!(USER_MAP_END == super::elf::USER_STACK_TOP as u64);
+
+/// Whether pages `[vpage, vpage + count)` lie below [`USER_MAP_END`].
+pub fn user_pages(vpage: usize, count: usize) -> bool {
+    vpage.checked_add(count).is_some_and(|end| (end as u64) * 4096 <= USER_MAP_END)
+}
+
 fn release(mut pages: PageInput) {
     while let Some(page) = pages.take() { phys_mm::free_phys_page(page); }
 }
 
 /// Drain retired frames before asking the allocator for more backing.
-fn collect<A: arch_abi::Memory>(machine: &A) -> usize {
+fn collect<A: arch_abi::Memory>(machine: &mut A) -> usize {
     loop {
         let (needed, returned) = machine.supply_pages(PageInput::new());
         let empty = returned.is_empty();
@@ -21,13 +34,13 @@ fn collect<A: arch_abi::Memory>(machine: &A) -> usize {
     }
 }
 
-pub fn service<A: arch_abi::Memory>(machine: &A) {
+pub fn service<A: arch_abi::Memory>(machine: &mut A) {
     let needed = collect(machine);
     replenish(machine, SupplyStatus { needed, returned: 0 });
 }
 
 /// Execution already reports the reserve; only enter arch to transfer pages.
-pub fn replenish<A: arch_abi::Memory>(machine: &A, status: SupplyStatus) {
+pub fn replenish<A: arch_abi::Memory>(machine: &mut A, status: SupplyStatus) {
     let SupplyStatus { mut needed, mut returned } = status;
     while returned != 0 {
         let (remaining, pages) = machine.supply_pages(PageInput::new());

@@ -85,6 +85,7 @@ pub(crate) fn read_mappings(arguments: &mut Read<'_>) {
     });
 }
 pub(crate) fn replace_mappings(arguments: &mut Replace<'_>) {
+    arch_abi::landing::assert_not_fixed(arguments.page, arguments.entries.len());
     let _paging = paging2::PagingGuard::lock();
     arguments.result = batch(arguments.page, arguments.entries.len(), |page, index| {
         replace_page(page, arguments.entries[index])
@@ -103,12 +104,14 @@ fn fill(page: UserPage, count: usize, entry: PageEntry) -> Result<(), MappingFai
 }
 
 pub(crate) fn fill_mappings(arguments: &mut Fill) {
+    arch_abi::landing::assert_not_fixed(arguments.page, arguments.count);
     let _paging = paging2::PagingGuard::lock();
     arguments.result = fill(arguments.page, arguments.count, arguments.entry);
     paging2::flush_tlb();
 }
 
 pub(crate) fn edit_mappings(arguments: &mut Edit) {
+    arch_abi::landing::assert_not_fixed(arguments.page, arguments.count);
     let _paging = paging2::PagingGuard::lock();
     arguments.result = arch_abi::mapping::edit_range(&mut Mappings,
         arguments.page, arguments.count, arguments.operation, zero_mapping().backing.frame());
@@ -240,6 +243,14 @@ pub(crate) fn prepare_tables<E: Entry>(entries: &mut [E], index: usize) -> Resul
 pub(crate) fn resolve(address: u64, write: bool) -> Option<u64> {
     let page = UserPage::new(address & !4095).ok()?;
     fn access<E: Entry>(entries: &mut [E], page: UserPage, write: bool) -> Option<u64> {
+        // A kernel access to the arch fixed pages before the space first ran
+        // (a personality writing its handler table) installs them first, so
+        // the write lands in the real table instead of a demand-zero page.
+        if (arch_abi::landing::FIXED_FIRST..arch_abi::landing::FIXED_END).contains(&page.address())
+            && crate::fixed_pages::ensure_in(entries)
+        {
+            paging2::flush_tlb();
+        }
         let entry = read(entries, page).ok()?;
         let mapping = match entry {
             PageEntry::ReadOnly(m) if !write => m,
@@ -343,6 +354,8 @@ pub(crate) struct Rearrange {
     pub result: Result<(), MappingError>,
 }
 pub(crate) fn rearrange_mappings(args: &mut Rearrange) {
+    arch_abi::landing::assert_not_fixed(args.a, args.count);
+    arch_abi::landing::assert_not_fixed(args.b, args.count);
     let _paging = paging2::PagingGuard::lock();
     args.result = arch_abi::mapping::rearrange(&mut Mappings, args.a, args.b, args.count, args.swap);
     paging2::flush_tlb();

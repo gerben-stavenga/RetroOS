@@ -83,7 +83,7 @@ private theorem length_filter_not_mem_subset {α : Type} [DecidableEq α] :
     omega
 
 /-- Exact entrusted-frame update under `ArchOp.supplyPages donated reclaimed`:
-    given duplicate-free `donated` (all `.kernelOwned`) and `reclaimed` (all `.returned`),
+    given duplicate-free `donated` (all `.callerOwned`) and `reclaimed` (all `.returned`),
     the new entrusted list `donated ++ entrusted.filter (· ∉ reclaimed)` is duplicate-free,
     matches `isArchEntrusted (applySupplyLedger ledger donated reclaimed)`, and satisfies
     `|entrusted'| + |reclaimed| = |entrusted| + |donated|`. -/
@@ -92,7 +92,7 @@ theorem supplyPages_entrusted_update {SpaceId : Type}
     (entrusted donated reclaimed : List (BitVec 64))
     (hndE : entrusted.Nodup) (hndD : donated.Nodup) (hndR : reclaimed.Nodup)
     (hent : ∀ f, f ∈ entrusted ↔ isArchEntrusted ledger f)
-    (hdon : ∀ f ∈ donated, ledger f = .kernelOwned)
+    (hdon : ∀ f ∈ donated, ledger f = .callerOwned)
     (hrec : ∀ f ∈ reclaimed, ledger f = .returned) :
     let entrusted' := donated ++ entrusted.filter (fun f => decide (f ∉ reclaimed))
     entrusted'.Nodup ∧
@@ -121,7 +121,7 @@ theorem supplyPages_entrusted_update {SpaceId : Type}
         · rw [hr]; simp [hfr]
     · intro hent'
       cases hl : ledger f with
-      | kernelOwned =>
+      | callerOwned =>
         rw [hl] at hent'
         by_cases hfd : f ∈ donated
         · exact Or.inl hfd
@@ -474,7 +474,7 @@ theorem rust_supply_pages_refines_abi {SpaceId Regs Fx Data : Type} [DecidableEq
     (hdepth : supply.fault_depth.val = 0)
     (hb : batch.count.val ≤ 64)
     (hndD : donated.Nodup) (hndR : reclaimed.Nodup)
-    (hdon : ∀ f ∈ donated, m.ledger f = .kernelOwned)
+    (hdon : ∀ f ∈ donated, m.ledger f = .callerOwned)
     (hrec : ∀ f ∈ reclaimed, m.ledger f = .returned) :
     supply_pages_core SupplyHwModel.ops supply batch hw ⦃ res =>
       let supply' := res.2.1
@@ -639,7 +639,7 @@ inductive CoupledStep {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId] :
       st.supply.fault_depth.val = 0 →
       batch.count.val ≤ 64 →
       donated.Nodup → reclaimed.Nodup →
-      (∀ f ∈ donated, st.metal.ledger f = .kernelOwned) →
+      (∀ f ∈ donated, st.metal.ledger f = .callerOwned) →
       (∀ f ∈ reclaimed, st.metal.ledger f = .returned) →
       supply_pages_core SupplyHwModel.ops st.supply batch st.hw = Result.ok (needed, supply', batch') →
       donated.length + batch'.count.val = reclaimed.length + batch.count.val →

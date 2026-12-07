@@ -170,9 +170,6 @@ pub(super) struct LowMem {
     /// controller-info buffer for each 4F01h mode-info query while it walks
     /// this list, so the list cannot live inside the caller's output buffer.
     vbe_mode_list: [u16; VBE_MODE_LIST_CAPACITY],
-
-    /// Copyable 32-bit VBE entry points published by INT 10h AX=4F0Ah.
-    vbe_pm_interface: [u8; super::super::bios::vbe::VBE_PM_INTERFACE.len()],
 }
 const _: () = assert!(core::mem::offset_of!(LowMem, dos_bios_scratch) == 0);
 const _: () = assert!(core::mem::offset_of!(LowMem, dpmi_client_use32) == 0x800);
@@ -304,12 +301,6 @@ pub(in crate::kernel::dos) fn vbe_mode_list_addr() -> u32 {
     address
 }
 
-pub(in crate::kernel::dos) fn vbe_pm_interface_addr() -> u32 {
-    let address = LOW_MEM_BASE + core::mem::offset_of!(LowMem, vbe_pm_interface) as u32;
-    debug_assert!(address + super::super::bios::vbe::VBE_PM_INTERFACE.len() as u32 <= 0x1_0000);
-    address
-}
-
 /// Real-mode segment and linear base of the synthetic BIOS ROM (`0xF0000..0xFFFFF`).
 pub(crate) const ROM_SEG: u16 = 0xF000;
 pub(crate) const ROM_BASE: u32 = (ROM_SEG as u32) << 4;
@@ -329,8 +320,6 @@ pub(crate) const fn vector_slot_off(vector: u8) -> u16 {
 pub(crate) enum ControlSlot {
     ResumeContinuation,
     MouseCbRet,
-    VbeWindow,
-    VbePm,
     PmdosInt10,
 }
 
@@ -339,8 +328,6 @@ impl ControlSlot {
         match self {
             Self::ResumeContinuation => 0x02,
             Self::MouseCbRet => 0x13,
-            Self::VbeWindow => 0x14,
-            Self::VbePm => 0x19,
             Self::PmdosInt10 => 0x1A,
         }
     }
@@ -349,8 +336,6 @@ impl ControlSlot {
         match id {
             0x02 => Some(Self::ResumeContinuation),
             0x13 => Some(Self::MouseCbRet),
-            0x14 => Some(Self::VbeWindow),
-            0x19 => Some(Self::VbePm),
             0x1A => Some(Self::PmdosInt10),
             _ => None,
         }
@@ -359,11 +344,6 @@ impl ControlSlot {
     /// ROM offset of this slot (`0xFF70 + id`).
     pub(crate) const fn offset(self) -> u16 {
         ROM_CTRL_OFF + self.id() as u16
-    }
-
-    /// Packed real-mode far pointer `(ROM_SEG << 16) | offset`.
-    pub(crate) const fn rm_far_ptr(self) -> u32 {
-        ((ROM_SEG as u32) << 16) | (self.offset() as u32)
     }
 }
 
@@ -404,8 +384,9 @@ pub(in crate::kernel::dos) fn rm_stack_size() -> u32 {
     RM_STACK_SIZE as u32
 }
 
+/// VBE WinFuncPtr: the BIOS.ROM stub that enters DOS.DLL's 4F05h.
 pub(crate) const fn vbe_window_ptr() -> u32 {
-    ControlSlot::VbeWindow.rm_far_ptr()
+    ((dos_abi::ROM_SEG as u32) << 16) | dos_abi::ROM_VBE_WINDOW_OFF as u32
 }
 
 /// Complete 64 KiB BIOS ROM image (`0xF0000..0xFFFFF`), page-aligned in kernel
@@ -590,10 +571,6 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: 
     machine.write::<u32>(
         d(core::mem::offset_of!(dos_abi::DosDllData, vbe_mode_list)),
         vbe_mode_list_addr(),
-    );
-    machine.write::<u32>(
-        d(core::mem::offset_of!(dos_abi::DosDllData, vbe_pm_interface)),
-        vbe_pm_interface_addr(),
     );
     machine.write::<u32>(
         d(core::mem::offset_of!(dos_abi::DosDllData, vbe_window_ptr)),

@@ -288,4 +288,4 @@ pub(crate) fn refill_test_reserve() {
 #[cfg(feature = "kvm")]
 pub(crate) fn ownership() -> arch_abi::page_supply::FrameOwnership { OWNERSHIP.with(|slot| slot.get()) }
 #[cfg(all(feature = "kvm", test))]
-pub(crate) fn supply_pages(pages: PageInput) -> (usize, PageInput) { arch_abi::Memory::supply_pages(&crate::Interp::local(), pages) }
+pub(crate) fn supply_pages(pages: PageInput) -> (usize, PageInput) { arch_abi::Memory::supply_pages(&mut crate::Interp::local(), pages) }

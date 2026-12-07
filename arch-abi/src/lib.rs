@@ -11,6 +11,7 @@ pub use arch::{Core, X86, Memory, Diagnostics, GuestBytes, Vcpu};
 pub mod page_entry;
 pub mod page_supply_core;
 pub mod mapping;
+pub mod landing;
 pub use mapping::{MappingError, MappingFailure, UserPage};
 
 /// Flat, exclusive cycle totals for one guest-entry path. Each elapsed
@@ -488,10 +489,6 @@ pub mod eflags {
 /// FORCED_TF says the personality also needs physical single stepping.
 pub const USER_TF_SHADOW: u64 = 1 << 32;
 pub const FORCED_TF_SHADOW: u64 = 1 << 33;
-/// The application's virtual-interrupt policy permits hardware PVI. Unlike
-/// the live virtual IOPL in low EFLAGS, this does not change while a protected-
-/// mode IRQ handler temporarily runs with strict interrupt semantics.
-pub const PVI_POLICY_SHADOW: u64 = 1 << 34;
 
 /// Legacy physical-window flag: map the range as an **emulated MMIO aperture** —
 /// present=0 with the regular Cache-Disable (PCD) attribute the kernel already
@@ -531,6 +528,12 @@ pub const DEVICE_WINDOW_END: usize = FB_WINDOW_BASE - 64 * 1024;
 // their register BAR, transport rings, and other active devices' mappings.
 // This reserves virtual addresses; physical RAM is allocated only as needed.
 pub const DEVICE_WINDOW_BASE: usize = DEVICE_WINDOW_END - 64 * 1024 * 1024;
+
+/// USB host-controller windows (MMIO, DMA rings, scratchpads), above the
+/// LAPIC/HPET/IOAPIC pages at `FB_WINDOW_END`. The ring-1 kernel may remap
+/// only this, the device, framebuffer and low-memory windows.
+pub const USB_WINDOW_BASE: usize = 0xFFF1_0000;
+pub const USB_WINDOW_END: usize = 0xFFFF_0000;
 
 /// Low memory (first 1MB) is mapped here for VGA/BIOS/VM86 on the metal
 /// backend; the interpreter reuses the same constant value.
@@ -669,7 +672,7 @@ impl Regs {
 
     pub fn set_flags32(&mut self, flags: u32) {
         let shadows = self.frame.rflags
-            & (USER_TF_SHADOW | FORCED_TF_SHADOW | PVI_POLICY_SHADOW);
+            & (USER_TF_SHADOW | FORCED_TF_SHADOW);
         self.frame.rflags = flags as u64 | shadows;
     }
 
@@ -699,14 +702,6 @@ impl Regs {
         else { self.frame.rflags &= !FORCED_TF_SHADOW; }
     }
 
-    pub fn pvi_policy(&self) -> bool {
-        self.frame.rflags & PVI_POLICY_SHADOW != 0
-    }
-
-    pub fn set_pvi_policy(&mut self, on: bool) {
-        if on { self.frame.rflags |= PVI_POLICY_SHADOW; }
-        else { self.frame.rflags &= !PVI_POLICY_SHADOW; }
-    }
 
     /// Materialize the hardware TF from its two independent owners.
     pub fn project_tf(&mut self) {
@@ -855,11 +850,9 @@ mod tf_shadow_tests {
         let mut r = Regs::empty();
         r.set_user_tf(true);
         r.set_forced_tf(true);
-        r.set_pvi_policy(true);
         r.set_flags32(2);
         assert!(r.user_tf());
         assert!(r.forced_tf());
-        assert!(r.pvi_policy());
     }
 }
 

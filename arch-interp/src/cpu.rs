@@ -506,6 +506,8 @@ pub fn fx_switch(fx: &mut crate::machine::FxState) {
 #[allow(clippy::deref_addrof)]
 pub fn execute(core: &mut crate::Interp, max_time: core::time::Duration) -> KernelEvent {
     if max_time.is_zero() { return KernelEvent::Irq; }
+    // The arch fixed pages; installing them may first need a reserve refill.
+    if !crate::fixed_pages::ensure() { return KernelEvent::Irq; }
     let deadline = crate::machine::now().saturating_add(max_time.as_nanos().min(u64::MAX as u128) as u64);
     let input_sequence = crate::machine::input_sequence();
     io_with(|uc| loop {
@@ -678,7 +680,7 @@ pub fn execute(core: &mut crate::Interp, max_time: core::time::Duration) -> Kern
                         {
                             return KernelEvent::VifWindow { entry_ip, vif_was_on };
                         }
-                        // Match native VME/PVI: an emulated flag-changing
+                        // Match native VME: an emulated flag-changing
                         // instruction made the frame's pending IRQ deliverable.
                         const VIF_VIP: u32 = eflags::VIF_FLAG | eflags::VIP_FLAG;
                         if vcpu.flags32() & VIF_VIP == VIF_VIP {
@@ -721,6 +723,20 @@ pub fn execute(core: &mut crate::Interp, max_time: core::time::Duration) -> Kern
             // needs to demand-load the right overlay segment).
             if is_int {
                 if n == arch_abi::entry::TOGGLE_VM86_VECTOR && try_toggle_vm86(&mut vcpu.regs) {
+                    continue;
+                }
+                // Ring-3 gates never enter the kernel on metal; match it.
+                // Transitional exceptions keep the kernel `SoftInt` path:
+                //  * a push that faults;
+                //  * an `INT` retired under TF. The CPU would push TF = 1 and
+                //    trap at the handler's first instruction, but the kernel /
+                //    DOS.DLL forced-TF protocol loses virtual-IF learning across
+                //    that path (DOS/4GW then sees the client's step as its own
+                //    #DB). Stage 3 moves that learning into the ring-3 handler.
+                let stepped = vcpu.flags32() & eflags::TF_FLAG != 0;
+                if mode == UserMode::Mode32 && !stepped && arch_abi::landing::user_gate(n)
+                    && deliver_user_gate(&mut vcpu.regs, n)
+                {
                     continue;
                 }
                 return KernelEvent::SoftInt(n);
@@ -918,6 +934,45 @@ fn run_trampoline(uc: &mut Unicorn<'static, Ctx>, frame: &[u32], pre_segs: Optio
 }
 
 /// Configure Unicorn for `mode`, load `REGS`, and return the linear start PC.
+/// The EFLAGS a protected-mode client runs with on the CPU: virtual IF in the
+/// IF slot, real IOPL pinned to 1, NT and VM clear.
+fn pm_hardware_flags(r: &Regs) -> u32 {
+    vif_to_if((r.flags32() & !eflags::VM_FLAG & !eflags::IOPL_MASK & !eflags::NT_FLAG) | (1 << eflags::IOPL_SHIFT) | eflags::FIXED_ONE)
+}
+
+/// `INT v` through its ring-3 trap gate, as the metal IDT delivers it: push a
+/// 32-bit `EIP, CS, EFLAGS` frame (the flags the CPU ran with) on `SS:ESP`,
+/// clear TF/NT/RF, and continue at the landing slot `USER_CS:slot32_va(v)`.
+/// `false` when the push faults; nothing has changed then.
+fn deliver_user_gate(r: &mut Regs, v: u8) -> bool {
+    let ss = r.stack_seg();
+    let base = crate::desc::seg_base(ss);
+    let stack_32 = crate::desc::seg_is_32(ss);
+    let sp_in = r.sp32();
+    let sp = if stack_32 { sp_in.wrapping_sub(12) } else { (sp_in & !0xFFFF) | (sp_in as u16).wrapping_sub(12) as u32 };
+    let offset = if stack_32 { sp } else { sp & 0xFFFF };
+    let mut frame = [0u8; 12];
+    frame[0..4].copy_from_slice(&r.ip32().to_le_bytes());
+    frame[4..8].copy_from_slice(&u32::from(r.code_seg()).to_le_bytes());
+    frame[8..12].copy_from_slice(&pm_hardware_flags(r).to_le_bytes());
+    let mut dst = [core::ptr::null_mut::<u8>(); 12];
+    for (i, slot) in dst.iter_mut().enumerate() {
+        // A 16-bit stack wraps within its segment, exactly like the CPU's push.
+        let off = if stack_32 { offset.wrapping_add(i as u32) } else { (offset as u16).wrapping_add(i as u16) as u32 };
+        match crate::paging::cpu_write_resolve(base.wrapping_add(off)) {
+            Some(p) => *slot = p,
+            None => return false,
+        }
+    }
+    for (p, b) in dst.iter().zip(frame) { unsafe { p.write_volatile(b); } }
+    crate::engine::invalidate_code_range(base.wrapping_add(offset), 12);
+    r.set_sp32(sp);
+    r.set_cs32(u32::from(arch_abi::USER_CS));
+    r.set_ip32(arch_abi::landing::slot_va(v) as u32);
+    r.frame.rflags &= !u64::from(eflags::TF_FLAG | eflags::NT_FLAG | eflags::RF_FLAG);
+    true
+}
+
 fn configure(uc: &mut Unicorn<'static, Ctx>, r: &Regs, mode: UserMode) -> u64 {
     // DIAGNOSTIC "no-translation-cache" mode (RETRO_FLUSH_TB=1): flush ALL
     // translation blocks at every slice entry, forcing Unicorn to re-decode every
@@ -949,7 +1004,7 @@ fn configure(uc: &mut Unicorn<'static, Ctx>, r: &Regs, mode: UserMode) -> u64 {
             && [cs, ss, ds, es, fs, gs].map(|seg| seg as u16)
                 == [r.code_seg(), r.stack_seg(), r.ds as u16, r.es as u16, r.fs as u16, r.gs as u16]
     } {
-        let flags = vif_to_if((r.flags32() & !eflags::VM_FLAG & !eflags::IOPL_MASK & !eflags::NT_FLAG) | (1 << eflags::IOPL_SHIFT) | eflags::FIXED_ONE);
+        let flags = pm_hardware_flags(r);
         w(uc, RegisterX86::EFLAGS, flags as u64);
         w(uc, RegisterX86::ESP, r.sp32() as u64);
         return r.ip32() as u64;
@@ -992,7 +1047,7 @@ fn configure(uc: &mut Unicorn<'static, Ctx>, r: &Regs, mode: UserMode) -> u64 {
             // *virtual* IOPL rides in the saved flags too and must not reach the
             // CPU: the real IOPL is pinned to 1 (never 3 — that would let the
             // client toggle the host's interrupt flag and bypass the I/O bitmap).
-            let flags = vif_to_if((r.flags32() & !eflags::VM_FLAG & !eflags::IOPL_MASK & !eflags::NT_FLAG) | (1 << eflags::IOPL_SHIFT) | eflags::FIXED_ONE);
+            let flags = pm_hardware_flags(r);
             let frame = [r.ip32(), r.code_seg() as u32, flags, r.sp32(), r.frame.ss as u32];
             let segs = [r.ds as u16, r.es as u16, r.fs as u16, r.gs as u16];
             run_trampoline(uc, &frame, Some(segs))
@@ -1132,6 +1187,8 @@ mod execution_tests {
         regs.set_cs32(0x0f);
         regs.set_ss32(0x17);
         regs.ds = 0x17; regs.es = 0x17; regs.fs = 0x17; regs.gs = 0x17;
+        // The stack sits below the null guard, so the ring-3 gate push faults
+        // and `INT 31h` takes the kernel `SoftInt` path this test observes.
         regs.set_sp32(0x7000);
         let io = arch_abi::IoPolicy::deny_all();
         for (carry, expected) in [(1, 0x11), (0, 0x10), (0, 0x30)] {
@@ -1145,6 +1202,42 @@ mod execution_tests {
             assert!(matches!(machine.execute(&mut regs, &io, core::time::Duration::from_millis(100)).0, KernelEvent::SoftInt(0x31)));
             assert_eq!(regs.rax as u8, expected);
         }
+    }
+
+    #[test]
+    fn ring3_gate_delivers_through_landing_slot_and_table() {
+        use arch_abi::landing;
+        crate::phys::init_test_ram();
+        let mut machine = crate::backend::Interp::local();
+        let ldt = [0,
+            crate::sysdesc::gdt_desc(0, 0xfffff, 0xfa, 0xc),
+            crate::sysdesc::gdt_desc(0, 0xfffff, 0xf2, 0xc)];
+        crate::desc::load_ldt(&ldt);
+        crate::phys::refill_test_reserve();
+        assert!(crate::fixed_pages::ensure());
+        // INT 31h, then a handler (ud2) installed in this space's table.
+        machine.copy_to(0x8000, &[0xcd, 0x31], crate::test_memory::input(5));
+        machine.copy_to(0x8100, &[0x0f, 0x0b], crate::test_memory::input(5));
+        machine.copy_to(landing::entry_va(landing::int_entry(0x31)), &0x8100u32.to_le_bytes(), crate::test_memory::input(5));
+        crate::phys::refill_test_reserve();
+        let mut regs = Regs::empty();
+        regs.set_cs32(0x0f);
+        regs.set_ss32(0x17);
+        regs.ds = 0x17; regs.es = 0x17; regs.fs = 0x17; regs.gs = 0x17;
+        regs.set_sp32(0x2_0000); // demand-zero: the push commits it
+        regs.set_ip32(0x8000);
+        regs.set_flags32(eflags::VIF_FLAG | 2);
+        let io = arch_abi::IoPolicy::deny_all();
+        let event = machine.execute(&mut regs, &io, core::time::Duration::from_millis(100)).0;
+        assert!(matches!(event, KernelEvent::Exception(6)), "{event:?}");
+        assert_eq!((regs.code_seg(), regs.ip32()), (arch_abi::USER_CS, 0x8100));
+        assert_eq!(regs.sp32(), 0x2_0000 - 12);
+        let mut frame = [0u8; 12];
+        let _ = machine.copy_from(0x2_0000 - 12, &mut frame, crate::test_memory::input(5));
+        let word = |i: usize| u32::from_le_bytes([frame[i], frame[i + 1], frame[i + 2], frame[i + 3]]);
+        assert_eq!((word(0), word(4)), (0x8002, 0x0f));
+        // The flags the CPU ran with: virtual IF in the IF slot, IOPL pinned to 1.
+        assert_eq!(word(8) & (eflags::IF_FLAG | eflags::IOPL_MASK), eflags::IF_FLAG | (1 << eflags::IOPL_SHIFT));
     }
 
     static INPUT: std::sync::Mutex<std::vec::Vec<(arch_abi::Irq, u64)>> = std::sync::Mutex::new(std::vec::Vec::new());

@@ -44,7 +44,7 @@ impl Memory for Interp {
         assert!(root_operation(op::ACTIVATE, &mut root, PageInput::new()).is_empty());
         root
     }
-    fn supply_pages(&self, pages: PageInput) -> (usize, PageInput) {
+    fn supply_pages(&mut self, pages: PageInput) -> (usize, PageInput) {
         request(op::SUPPLY, [0; 6], |m| m.put_pages(pages), |m| (m.result[0] as usize, unsafe { m.take_pages() }))
     }
     fn user_fork(&mut self, root: &mut AddressSpace, pages: PageInput) -> ((), PageInput) { ((), root_operation(op::FORK, root, pages)) }

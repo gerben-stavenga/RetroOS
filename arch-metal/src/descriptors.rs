@@ -464,13 +464,13 @@ pub fn setup_descriptor_tables(arch_stack_top: u32) {
             let toggle_vec = arch_abi::entry::TOGGLE_VM86_VECTOR as usize;
             let vector_base_32 = int_vector.as_ptr() as u32;
             for i in 0..256 {
-                let is_user_trap = ((user_start..user_end).contains(&i) && i != 0x80)
-                    || matches!(i, 0x09 | 0x0F | 0x11 | 0x12);
-                if is_user_trap {
+                if arch_abi::landing::user_gate(i as u8) {
+                    // Ring-3 trap gate into the universal landing page: the
+                    // slot jumps through this process's handler table.
                     IDT32.entries[i] = IdtEntry32::from_raw(
                         crate::descriptors_core::pack_idt32_gate(
-                            (i as u32) * 8,
-                            arch_abi::vm::USER_INT_SEL,
+                            arch_abi::landing::slot_va(i as u8) as u32,
+                            arch_abi::USER_CS,
                             0xEF,
                         ),
                     );

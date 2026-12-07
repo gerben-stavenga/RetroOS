@@ -1,4 +1,8 @@
-/-
+import ArchAbi.MappingProofs
+import ArchAbi.PageSupply
+import ArchAbi.Headline
+
+/-!
   RetroOS `arch-abi` Explicit Trusted Computing Base (Axioms)
   ===========================================================
 
@@ -9,15 +13,42 @@
   set of unproved assumptions that the theorem depends on. To shrink the TCB,
   each axiom below must be replaced by a proof over the Aeneas-extracted real
   Rust backend (`arch-metal` / `arch-interp`).
--/
 
-import ArchAbi.MappingProofs
-import ArchAbi.PageSupply
+  Each axiom's statement is a named `…Body` definition used by BOTH the axiom
+  and the satisfiability witness, so the two cannot drift apart. Headline
+  theorems carry `@[retroos_headline]` and are checked by `ArchAbi/Audit.lean`.
+-/
 
 open Aeneas Aeneas.Std Result
 open mapping_core
 
 namespace ArchAbi.TrustBase
+
+-- ============================================================================
+-- 0. Axiom Bodies (shared by the axioms and the satisfiability witness)
+-- ============================================================================
+
+/-- Body of `real_edit_range_conforms`: running the extracted `mapping.edit_range`
+    on backend `inst` refines running it on `EditModel.ops freshFrame`. -/
+abbrev EditConformsBody (B : Type) (inst : mapping.EditMappings B)
+    (toModel : B → ArchAbi.MappingProofs.EditModel)
+    (freshFrame : Nat → page_entry.PhysicalFrame) : Prop :=
+  ∀ (b : B) (start : mapping.UserPage) (count : Std.Usize)
+    (op : mapping.Edit) (zero : page_entry.PhysicalFrame)
+    (P : core.result.Result Unit mapping.MappingFailure → ArchAbi.MappingProofs.EditModel → Prop),
+    mapping.edit_range (ArchAbi.MappingProofs.EditModel.ops freshFrame)
+      (toModel b) start count op zero ⦃ mres => P mres.1 mres.2 ⦄ →
+    mapping.edit_range inst b start count op zero ⦃ res => P res.1 (toModel res.2) ⦄
+
+/-- Body of `real_rearrange_conforms`: running the extracted `mapping.rearrange`
+    on backend `inst` refines running it on `RearrangeModel.ops`. -/
+abbrev RearrangeConformsBody (B : Type) (inst : mapping.Rearrange B)
+    (toModel : B → ArchAbi.MappingProofs.RearrangeModel) : Prop :=
+  ∀ (b : B) (a dst : mapping.UserPage) (count : Std.Usize) (swap : Bool)
+    (P : core.result.Result Unit mapping.MappingError → ArchAbi.MappingProofs.RearrangeModel → Prop),
+    mapping.rearrange ArchAbi.MappingProofs.RearrangeModel.ops
+      (toModel b) a dst count swap ⦃ mres => P mres.1 mres.2 ⦄ →
+    mapping.rearrange inst b a dst count swap ⦃ res => P res.1 (toModel res.2) ⦄
 
 -- ============================================================================
 -- 1. Explicit TCB Axioms (Unproved Backend Conformance Assumptions)
@@ -40,14 +71,9 @@ axiom RealEditBackend.freshFrame : Nat → page_entry.PhysicalFrame
     on `RealEditBackend.inst` refines running it on `EditModel.ops RealEditBackend.freshFrame`.
     *To eliminate*: extract `arch-metal`'s `impl EditMappings` via Charon + Aeneas
     and prove it refines `EditModel.ops`. -/
-axiom real_edit_range_conforms
-    (b : RealEditBackend) (start : mapping.UserPage) (count : Std.Usize)
-    (op : mapping.Edit) (zero : page_entry.PhysicalFrame)
-    (P : core.result.Result Unit mapping.MappingFailure → ArchAbi.MappingProofs.EditModel → Prop) :
-    mapping.edit_range (ArchAbi.MappingProofs.EditModel.ops RealEditBackend.freshFrame)
-      (RealEditBackend.toModel b) start count op zero ⦃ mres => P mres.1 mres.2 ⦄ →
-    mapping.edit_range RealEditBackend.inst b start count op zero ⦃ res =>
-      P res.1 (RealEditBackend.toModel res.2) ⦄
+axiom real_edit_range_conforms :
+  EditConformsBody RealEditBackend RealEditBackend.inst RealEditBackend.toModel
+    RealEditBackend.freshFrame
 
 /-- Opaque type representing a real Rust `Rearrange` backend, not yet extracted. -/
 axiom RealRearrangeBackend : Type
@@ -62,13 +88,9 @@ axiom RealRearrangeBackend.toModel : RealRearrangeBackend → ArchAbi.MappingPro
     on `RealRearrangeBackend.inst` refines running it on `RearrangeModel.ops`.
     *To eliminate*: extract `arch-metal`'s `impl Rearrange` via Charon + Aeneas
     and prove it refines `RearrangeModel.ops`. -/
-axiom real_rearrange_conforms
-    (b : RealRearrangeBackend) (a dst : mapping.UserPage) (count : Std.Usize) (swap : Bool)
-    (P : core.result.Result Unit mapping.MappingError → ArchAbi.MappingProofs.RearrangeModel → Prop) :
-    mapping.rearrange ArchAbi.MappingProofs.RearrangeModel.ops
-      (RealRearrangeBackend.toModel b) a dst count swap ⦃ mres => P mres.1 mres.2 ⦄ →
-    mapping.rearrange RealRearrangeBackend.inst b a dst count swap ⦃ res =>
-      P res.1 (RealRearrangeBackend.toModel res.2) ⦄
+axiom real_rearrange_conforms :
+  RearrangeConformsBody RealRearrangeBackend RealRearrangeBackend.inst
+    RealRearrangeBackend.toModel
 
 -- ============================================================================
 -- 2. Unconditional Theorems Over Real Backends (Exposing the Exact TCB)
@@ -76,6 +98,7 @@ axiom real_rearrange_conforms
 
 /-- **Unconditional** `ReserveZero` correctness on the real `RealEditBackend`.
     `#print axioms` on this theorem explicitly reports `real_edit_range_conforms`. -/
+@[retroos_headline]
 theorem real_edit_range_reserve_zero
     (b : RealEditBackend) (start : mapping.UserPage) (count : Std.Usize)
     (access : mapping.Protection) (executable : Bool) (only_if_vacant : Bool)
@@ -113,6 +136,7 @@ theorem real_edit_range_reserve_zero
     (no hypothesis on backend internal state: either `NeedPages` with zero
     mutations, or `Ok ()` with the exact overlapping-safe alias result).
     `#print axioms` on this theorem explicitly reports `real_rearrange_conforms`. -/
+@[retroos_headline]
 theorem real_rearrange_alias_memmove_safe
     (b : RealRearrangeBackend) (src dst : mapping.UserPage) (count : Std.Usize)
     (hsrc : ArchAbi.Spec.validUserPage src.bv)
@@ -152,20 +176,13 @@ theorem real_rearrange_alias_memmove_safe
     instantiating `RealEditBackend := EditModel` and `RealRearrangeBackend := RearrangeModel`
     satisfies both conformance axioms identically, using ZERO custom axioms. -/
 theorem archAbi_trustbase_axioms_satisfiable :
+    -- The two axiom groups share no constants, so independent witnesses
+    -- establish that they hold simultaneously.
     (∃ (B : Type) (inst : mapping.EditMappings B) (toModel : B → ArchAbi.MappingProofs.EditModel)
        (freshFrame : Nat → page_entry.PhysicalFrame),
-      ∀ (b : B) (start : mapping.UserPage) (count : Std.Usize)
-        (op : mapping.Edit) (zero : page_entry.PhysicalFrame)
-        (P : core.result.Result Unit mapping.MappingFailure → ArchAbi.MappingProofs.EditModel → Prop),
-        mapping.edit_range (ArchAbi.MappingProofs.EditModel.ops freshFrame)
-          (toModel b) start count op zero ⦃ mres => P mres.1 mres.2 ⦄ →
-        mapping.edit_range inst b start count op zero ⦃ res => P res.1 (toModel res.2) ⦄) ∧
+      EditConformsBody B inst toModel freshFrame) ∧
     (∃ (B : Type) (inst : mapping.Rearrange B) (toModel : B → ArchAbi.MappingProofs.RearrangeModel),
-      ∀ (b : B) (a dst : mapping.UserPage) (count : Std.Usize) (swap : Bool)
-        (P : core.result.Result Unit mapping.MappingError → ArchAbi.MappingProofs.RearrangeModel → Prop),
-        mapping.rearrange ArchAbi.MappingProofs.RearrangeModel.ops
-          (toModel b) a dst count swap ⦃ mres => P mres.1 mres.2 ⦄ →
-        mapping.rearrange inst b a dst count swap ⦃ res => P res.1 (toModel res.2) ⦄) := by
+      RearrangeConformsBody B inst toModel) := by
   let zeroFrame : page_entry.PhysicalFrame := Array.repeat 5#usize 0#u8
   refine ⟨⟨ArchAbi.MappingProofs.EditModel,
       ArchAbi.MappingProofs.EditModel.ops (fun _ => zeroFrame),

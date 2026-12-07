@@ -93,6 +93,26 @@ existing GRUB (`kernel.elf` is multiboot-loadable — see BOOTING.md).
 0xC0B00000 - 0xFFFFFFFF  Kernel space
 ```
 
+### Trust Model
+
+- **arch: proven correct, should never fail.** Specified and proved in Lean
+  against extracted Rust. Anything not yet proved is an explicit TrustBase
+  axiom in the audit, never an unstated assumption. The only unproved arch code
+  allowed is `entry.asm` and very thin shells around single instructions or
+  trivial glue (`mov cr3`, `invlpg`, `wrmsr`, port I/O, a store of a value an
+  extracted core computed). Every decision about what to map, what to
+  dispatch or what to trust lives in an extracted `*_core.rs` module, using
+  private-field tokens such as `paging_core::KernelWrite32/64` where glue must
+  apply the result.
+- **kernel (ring 1): expected correct.** On an invariant violation, or a
+  kernel request outside the arch contract, **panic**, no questions asked. Arch
+  checks kernel requests with `assert!`, not error returns. Never add recovery
+  paths for kernel bugs.
+- **user code (ring 3): adversarial garbage.** It must never crash the kernel.
+  Bad pointers, lengths and values become errors (EFAULT/EINVAL/DOS error), a
+  reflected fault, or killing the process. A panic reachable from user input
+  is a kernel bug: no `expect`/`unwrap`/`assert` on guest-controlled data.
+
 ### Key Design Patterns
 
 - **Canonicalization**: normalize mode/ABI differences into shared kernel abstractions

@@ -1,43 +1,15 @@
 //! One scanout consumer, driven synchronously on CPU entry or asynchronously
 //! by a media core. Only the consumer owns latches and the partial image.
 use alloc::vec::Vec;
-use crate::{beam::{Phase, Sequencer, Timing}, memory::{Memory, SharedMemory}, Frame, LegacyVgaState,
-    Pal, PixelFormat, VgaMode, VgaState, SvgaState, dimensions, render_row_packed, PACKED_ROW_PADDING};
+use crate::{beam::{Phase, Sequencer}, memory::{Memory, SharedMemory}, Frame, VgaState,
+    Pal, PixelFormat, VgaMode, dimensions, render_row_packed, PACKED_ROW_PADDING};
 
 // Scanout observes address/panning latches and row fetches. Horizontal blank
 // edges do not change its state and must not cause extra CPU wakeups.
 const PHASES: &[Phase] = &[Phase::RetraceStart, Phase::RetraceEnd, Phase::FrameStart, Phase::RowStart];
 
-pub enum Device { Legacy(LegacyVgaState), Vbe(SvgaState) }
-impl From<&LegacyVgaState> for Device {
-    fn from(value: &LegacyVgaState) -> Self { Self::Legacy(value.scanout_view()) }
-}
-impl From<&SvgaState> for Device {
-    fn from(value: &SvgaState) -> Self { Self::Vbe(value.scanout_view()) }
-}
-impl From<&VgaState> for Device {
-    fn from(value: &VgaState) -> Self {
-        match value { VgaState::Legacy(v) => Self::from(&**v), VgaState::Vbe(v) => Self::from(&**v) }
-    }
-}
-impl Device {
-    fn timing(&self) -> Timing {
-        match self {
-            Self::Legacy(v) => v.timing(),
-            Self::Vbe(v) => v.timing(),
-        }
-    }
-    fn mode(&self) -> Option<VgaMode> {
-        match self {
-            Self::Legacy(v) => v.classify_mode(),
-            Self::Vbe(v) => Some(VgaMode::LinearSvga { w: v.config.width, h: v.config.height,
-                bpp: v.config.bits_per_pixel, pitch: v.logical_pitch.get() }),
-        }
-    }
-}
-
 pub struct Scanout {
-    device: Device,
+    device: VgaState,
     beam: Sequencer,
     memory: SharedMemory,
     back: Vec<u8>,
@@ -51,8 +23,8 @@ pub struct Scanout {
     last_ns: u64,
 }
 impl Scanout {
-    pub fn new(device: impl Into<Device>, memory: impl Into<SharedMemory>, format: PixelFormat, now: u64) -> Self {
-        let device = device.into();
+    pub fn new(device: &VgaState, memory: impl Into<SharedMemory>, format: PixelFormat, now: u64) -> Self {
+        let device = device.scanout_view();
         let timing = device.timing();
         Self { device, beam: Sequencer::new(timing, now), memory: memory.into(),
             back: Vec::new(), mode: None, pal: Pal::new(), palette: [0; 768], format,
@@ -60,11 +32,7 @@ impl Scanout {
     }
     pub fn same_device(&self, device: &VgaState, memory: &SharedMemory) -> bool {
         self.memory.same_backing(memory)
-            && match (&self.device, device) {
-                (Device::Legacy(a), VgaState::Legacy(b)) => a.registers.same_device(&b.registers),
-                (Device::Vbe(a), VgaState::Vbe(b)) => a.same_device(b),
-                _ => false,
-            }
+            && self.device.registers.same_device(&device.registers)
     }
     /// Allocation is done by the owner before/while binding, never by advance.
     /// Rebinding an unchanged device only reserves capacity, not register state.
@@ -122,10 +90,10 @@ impl Scanout {
         let mut completed = None;
         while let Some(event) = self.beam.next_row_event(now, PHASES, timing.vertical_display, self.row_step()) {
             match event.phase {
-                Phase::RetraceStart => { if let Device::Legacy(v) = &mut self.device { v.latch_display_start(event.frame + 1); } }
-                Phase::RetraceEnd => { if let Device::Legacy(v) = &mut self.device { v.latch_pixel_pan(event.frame + 1); } }
+                Phase::RetraceStart => { self.device.latch_display_start(event.frame + 1); }
+                Phase::RetraceEnd => { self.device.latch_pixel_pan(event.frame + 1); }
                 Phase::FrameStart => {
-                    self.mode = self.device.mode();
+                    self.mode = self.device.classify_mode();
                     self.rows = 0;
                     self.split = usize::MAX;
                     self.collecting = false;
@@ -144,22 +112,20 @@ impl Scanout {
                     let (w, h) = dimensions(mode);
                     let line = usize::from(event.line);
                     let repeat = (usize::from(timing.vertical_display) / h).max(1);
-                    let split = match &self.device {
-                        Device::Legacy(v) if v.svga.active.get() != 0 => v.line_compare(h),
-                        Device::Legacy(v) => (usize::from(v.crtc.get(0x18))
+                    let v = &self.device;
+                    let split = if v.vbe_mode().is_some() {
+                        v.line_compare(h)
+                    } else {
+                        (usize::from(v.crtc.get(0x18))
                             | (usize::from(v.crtc.get(7) & 0x10) << 4)
-                            | (usize::from(v.crtc.get(9) & 0x40) << 3)) + 1,
-                        Device::Vbe(v) => v.line_compare(),
+                            | (usize::from(v.crtc.get(9) & 0x40) << 3)) + 1
                     };
                     if line == split { self.split = line.div_ceil(repeat); }
                     if line >= usize::from(timing.vertical_display) || !line.is_multiple_of(repeat) { continue; }
                     let row = line / repeat;
                     if row >= h || row != self.rows { continue; }
                     let mem = self.memory.as_memory();
-                    let mut frame = match &self.device {
-                        Device::Legacy(v) => legacy_frame(v, mem, mode, (now / 250_000_000).is_multiple_of(2)),
-                        Device::Vbe(v) => v.frame(mem),
-                    };
+                    let mut frame = legacy_frame(&self.device, mem, mode, (now / 250_000_000).is_multiple_of(2));
                     frame.line_compare = self.split;
                     if matches!(frame.mode, VgaMode::LinearSvga { .. }) {
                         self.pal.sync_vbe(&frame.palette, frame.dac_mask, self.format, &mut self.palette);
@@ -186,18 +152,18 @@ impl Scanout {
 
 /// Decode display registers for the supplied live plane storage.
 pub fn legacy_frame<'a>(
-    state: &LegacyVgaState, memory: Memory<'a>, mode: VgaMode, cursor_phase: bool,
+    state: &VgaState, memory: Memory<'a>, mode: VgaMode, cursor_phase: bool,
 ) -> Frame<'a> {
-    if matches!(mode, VgaMode::LinearSvga { .. }) {
+    if let Some(vbe) = state.vbe_mode() {
         return Frame {
             memory: Some(memory), mode, vram: &[], planes: &[],
             plane_layout: crate::VramLayout::PlaneMinor, ac: [0; 21],
-            palette: state.svga.palette.read(), dac_mask: state.dac_mask.get(),
+            palette: state.dac_rgb8(), dac_mask: state.dac_mask.get(),
             font: &[], font_b: &[], font_maps: None, blink: false,
             text_cursor: None, cga_palette: [0; 4],
-            start_offset: state.svga.display_byte_offset(),
+            start_offset: state.svga.display_byte_offset(&vbe),
             pixel_pan: 0, split_pixel_pan: 0,
-            line_compare: state.line_compare(usize::from(state.svga.height.get())), blank_start: usize::MAX,
+            line_compare: state.line_compare(usize::from(vbe.height)), blank_start: usize::MAX,
         };
     }
     let (_, h) = dimensions(mode);

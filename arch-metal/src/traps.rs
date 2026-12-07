@@ -13,6 +13,18 @@ use crate::x86;
 use arch_abi::{Regs, UserMode, KernelEvent as KE};
 use arch_abi::monitor::MonitorResult;
 use arch_abi::entry::{KernelCall, CallOutcome};
+use crate::trap_core::{self, TrapClass, TrapMode};
+
+// The ring-3 soft-interrupt range trap_core reflects is the landing one.
+const _: () = {
+    let mut v = trap_core::USER_INT_FIRST;
+    while v < 256 {
+        let reflected = v < trap_core::USER_INT_END && v != trap_core::LINUX_INT;
+        assert!(reflected == (v >= 0x14 && arch_abi::landing::user_gate(v as u8)));
+        v += 1;
+    }
+};
+const _: () = assert!(trap_core::TOGGLE_VM86 == arch_abi::entry::TOGGLE_VM86_VECTOR as u64);
 
 // =============================================================================
 // Core call interface (ring-1 kernel → ring-0 arch via INT 0x80)
@@ -91,10 +103,9 @@ static DEBUG_WATCH_USER_HITS: core::sync::atomic::AtomicU32 = core::sync::atomic
 #[thread_local]
 static DEBUG_WATCH_KERNEL_HITS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
-fn debug_watch_value(addr: u32) -> u16 {
-    unsafe { core::ptr::read_unaligned(addr as *const u16) }
-}
-
+/// Debug-register watchpoint hit (`debug_watch=` boot arg). Ring 0 never reads
+/// memory here: the watched addresses and the trapping code may be user
+/// memory, so the report is registers only.
 fn debug_watch_trap(regs: &Regs, dr6: u32, kernel: bool) -> bool {
     use core::sync::atomic::Ordering;
 
@@ -105,8 +116,6 @@ fn debug_watch_trap(regs: &Regs, dr6: u32, kernel: bool) -> bool {
 
     let addr0 = DEBUG_WATCH_ADDR0.load(Ordering::Relaxed);
     let addr1 = DEBUG_WATCH_ADDR1.load(Ordering::Relaxed);
-    let value0 = if count >= 1 { debug_watch_value(addr0) } else { 0 };
-    let value1 = if count >= 2 { debug_watch_value(addr1) } else { 0 };
     let hits = if kernel {
         DEBUG_WATCH_KERNEL_HITS.fetch_add(1, Ordering::Relaxed) + 1
     } else {
@@ -114,54 +123,14 @@ fn debug_watch_trap(regs: &Regs, dr6: u32, kernel: bool) -> bool {
     };
 
     if hits <= 32 {
-        if kernel {
-            lib::compact_dbg_println!(
-                "[WATCH-K] hit={} dr6={:08X} at {:04X}:{:08X} watch0={:08X}:{:04X} watch1={:08X}:{:04X} AX={:08X} BX={:08X} CX={:08X} DX={:08X} SI={:08X} DI={:08X}",
-                hits,
-                dr6,
-                regs.code_seg(),
-                regs.ip32(),
-                addr0,
-                value0,
-                addr1,
-                value1,
-                regs.rax as u32,
-                regs.rbx as u32,
-                regs.rcx as u32,
-                regs.rdx as u32,
-                regs.rsi as u32,
-                regs.rdi as u32,
-            );
-        } else {
-            let cs_base = if regs.mode() == arch_abi::UserMode::VM86 {
-                (regs.code_seg() as u32) << 4
-            } else {
-                crate::descriptors::seg_base(regs.code_seg())
-            };
-            let ip = regs.ip32();
-            let lin = cs_base.wrapping_add(ip);
-            let bytes = unsafe { core::slice::from_raw_parts(lin as *const u8, 8) };
-            let ss_base = if regs.mode() == arch_abi::UserMode::VM86 {
-                (regs.stack_seg() as u32) << 4
-            } else {
-                crate::descriptors::seg_base(regs.stack_seg())
-            };
-            let bp_addr = ss_base.wrapping_add(regs.rbp as u32);
-            let st0 = unsafe { core::ptr::read_unaligned(bp_addr as *const u16) };
-            let st1 = unsafe { core::ptr::read_unaligned(bp_addr.wrapping_add(2) as *const u16) };
-            let st2 = unsafe { core::ptr::read_unaligned(bp_addr.wrapping_add(4) as *const u16) };
-            let st3 = unsafe { core::ptr::read_unaligned(bp_addr.wrapping_add(6) as *const u16) };
-            let st4 = unsafe { core::ptr::read_unaligned(bp_addr.wrapping_add(8) as *const u16) };
-            let st5 = unsafe { core::ptr::read_unaligned(bp_addr.wrapping_add(10) as *const u16) };
-            lib::compact_dbg_println!(
-                "[WATCH] hit={} dr6={:08X} after {:04X}:{:08X} next={:02X?} watch0={:08X}:{:04X} watch1={:08X}:{:04X} AX={:08X} BX={:08X} CX={:08X} DX={:08X} SI={:08X} DI={:08X} BP={:08X} DS={:04X} ES={:04X} SS:SP={:04X}:{:08X} stack={:04X} {:04X} {:04X} {:04X} {:04X} {:04X}",
-                hits, dr6, regs.code_seg(), ip, bytes, addr0, value0, addr1, value1,
-                regs.rax as u32, regs.rbx as u32, regs.rcx as u32, regs.rdx as u32,
-                regs.rsi as u32, regs.rdi as u32, regs.rbp as u32,
-                regs.ds as u16, regs.es as u16, regs.stack_seg(), regs.sp32(),
-                st0, st1, st2, st3, st4, st5,
-            );
-        }
+        lib::compact_dbg_println!(
+            "[WATCH{}] hit={} dr6={:08X} after {:04X}:{:08X} watch0={:08X} watch1={:08X} AX={:08X} BX={:08X} CX={:08X} DX={:08X} SI={:08X} DI={:08X} BP={:08X} DS={:04X} ES={:04X} SS:SP={:04X}:{:08X}",
+            if kernel { "-K" } else { "" },
+            hits, dr6, regs.code_seg(), regs.ip32(), addr0, addr1,
+            regs.rax as u32, regs.rbx as u32, regs.rcx as u32, regs.rdx as u32,
+            regs.rsi as u32, regs.rdi as u32, regs.rbp as u32,
+            regs.ds as u16, regs.es as u16, regs.stack_seg(), regs.sp32(),
+        );
     }
 
     unsafe { x86::write_dr6(0); }
@@ -194,6 +163,7 @@ pub(crate) fn arch_dispatch(regs: &mut KernelCall) -> CallOutcome {
             request.result = crate::high_paging::request(request);
         }
         arch_call::EXECUTE => {
+            crate::fixed_pages::ensure();
             #[cfg(not(feature = "kvm"))]
             {
                 let max_ns = (regs.rdx as u32 as u64) | ((regs.rcx as u32 as u64) << 32);
@@ -265,6 +235,11 @@ pub(crate) fn arch_dispatch(regs: &mut KernelCall) -> CallOutcome {
             // place an NVMe BAR above 4 GB on a wide-MAXPHYADDR CPU).
             let ppage_start = (regs.rbx as u32 as u64) | ((regs.rsi as u32 as u64) << 32);
             let flags = regs.rdi;
+            // Ring 1 may only remap its physical windows, never the image,
+            // heap, aperture, APIC pages or page tables (proved disjoint in
+            // RetroosPaging/KernelHalf.lean).
+            assert!(crate::paging_core::ring1_window(vpage_start, num_pages),
+                "MAP_KERNEL_PHYSICAL outside the ring-1 physical windows");
             paging2::map_kernel_physical(vpage_start, num_pages, ppage_start, flags);
         }
         arch_call::REMAP_PHYSICAL_APERTURE => {
@@ -373,57 +348,28 @@ pub(crate) fn guest_trap(regs: &mut Regs) -> Outcome {
         return Outcome::Resume;
     }
     #[cfg(not(feature = "kvm"))]
-    let interruption = crate::irq::is_hardware_irq(regs.int_num);
+    let hardware_irq = crate::irq::is_hardware_irq(regs.int_num);
     #[cfg(feature = "kvm")]
-    let interruption = regs.int_num == arch_abi::vm::INTERRUPT_VECTOR as u64;
-    if interruption {
-        #[cfg(not(feature = "kvm"))]
-        handle_irq(regs);
-        return Outcome::ReturnToKernel(arch_abi::KernelEvent::Irq);
-    }
-    if regs.int_num == 10 {
-        let carrier_iret = regs.err_code == 0 && regs.flags32() & eflags::NT_FLAG != 0;
-        if !carrier_iret {
-            let cs_base = if regs.mode() == UserMode::VM86 {
-                (regs.code_seg() as u32) << 4
-            } else {
-                crate::descriptors::seg_base(regs.code_seg())
-            };
-            let lin = cs_base.wrapping_add(regs.ip32());
-            let bytes = unsafe { core::slice::from_raw_parts(lin as *const u8, 8) };
-            let ss_base = if regs.mode() == UserMode::VM86 {
-                (regs.stack_seg() as u32) << 4
-            } else {
-                crate::descriptors::seg_base(regs.stack_seg())
-            };
-            let sp = regs.sp32();
-            let stack = unsafe { core::slice::from_raw_parts(ss_base.wrapping_add(sp) as *const u32, 6) };
-            lib::compact_dbg_println!("#TS at {:04x}:{:#x} err={:#x} bytes={:02x?} SS:ESP={:04x}:{:#x} stack={:08x?}",
-                regs.code_seg(), regs.ip32(), regs.err_code, bytes,
-                regs.stack_seg(), sp, stack);
+    let hardware_irq = regs.int_num == arch_abi::vm::INTERRUPT_VECTOR as u64;
+    let mode = match regs.mode() {
+        UserMode::VM86 => TrapMode::Vm86,
+        UserMode::Mode32 => TrapMode::Mode32,
+        UserMode::Mode64 => TrapMode::Mode64,
+    };
+    let stepping = arch_abi::monitor::stepping(regs);
+    let class = trap_core::classify(regs.int_num, mode, hardware_irq, stepping);
+    let event = match class {
+        TrapClass::HardwareIrq => {
+            #[cfg(not(feature = "kvm"))]
+            handle_irq(regs);
+            KE::Irq
         }
-    }
-    let event = match regs.int_num {
-        // #DB has two owners. PM clients use TF for virtual-IF learning, while
-        // VM86 programs may deliberately single-step through a hooked INT 1
-        // vector (ST3's packer does this). Preserve the latter as a guest CPU
-        // exception so DOS can reflect it through the real-mode IVT.
-        1 => {
-            match regs.mode() {
-                UserMode::VM86 => KE::Exception(1),
-                UserMode::Mode32 => KE::DebugTrap,
-                _ => {
-                    regs.clear_flag32(eflags::TF_FLAG); // stale internal TF
-                    return Outcome::Resume;
-                }
-            }
+        TrapClass::ClearStaleTf => {
+            regs.clear_flag32(eflags::TF_FLAG);
+            return Outcome::Resume;
         }
-        // The legacy sensitive-instruction decoder uses 32-bit addresses.
-        // A native long-mode #GP must retain its full faulting RIP rather
-        // than decoding unrelated bytes at the truncated low address.
-        13 if regs.mode() == UserMode::Mode64 => KE::Exception(13),
-        13 if !crate::memory::can_fault() => KE::Irq,
-        13 => {
+        TrapClass::DebugTrap => KE::DebugTrap,
+        TrapClass::Monitor => {
             // VME raises #GP with VIF=1 && VIP=1 to ask the host to inject the
             // pending virtual interrupt. It normally lands on STI/POPF/IRET
             // (monitor Resume), but the STI interrupt-shadow can defer it onto
@@ -497,7 +443,7 @@ pub(crate) fn guest_trap(regs: &mut Regs) -> Outcome {
                 MonitorResult::Event(e) => e,
             }
         }
-        14 => {
+        TrapClass::PageFault => {
             assert!(crate::memory::can_fault(), "guest page fault without reserved backing");
             if try_handle_page_fault(regs.err_code, regs.is_vm86() || regs.frame.cs & 4 != 0).is_some() {
                 return Outcome::Resume;
@@ -509,23 +455,26 @@ pub(crate) fn guest_trap(regs: &mut Regs) -> Outcome {
                 KE::PageFault { addr }
             }
         }
-        v if v == u64::from(arch_abi::entry::TOGGLE_VM86_VECTOR) => {
+        TrapClass::ToggleVm86 => {
             if try_toggle_vm86(regs) {
                 return Outcome::Resume;
             }
             KE::SoftInt(arch_abi::entry::TOGGLE_VM86_VECTOR)
         }
-        // Vectors 3/4 (#BP/#OF) are only reachable from user INT3/INTO, so
-        // they're soft ints. Other n<=0x13 are genuine CPU exceptions.
-        3 | 4 => KE::SoftInt(regs.int_num as u8),
-        0..=0x13 => KE::Exception(regs.int_num as u8),
-        // SYSCALL instruction: `syscall_entry_64` tags it with the synthetic
-        // 256, distinct from any IDT vector — keep it before the catch-all so
-        // `INT 0x80` (which lands as SoftInt(0x80)) stays a different event.
-        256 => KE::Syscall,
-        // Direct-IDT soft interrupts: 0x14..=0xDF (plus VM86 INT3/0xCC bypass
-        // of VME landing here too).
-        _ => KE::SoftInt(regs.int_num as u8),
+        TrapClass::Exception(v) => KE::Exception(v),
+        TrapClass::SoftInt(v) => KE::SoftInt(v),
+        TrapClass::Reflect(v) => {
+            // Long mode: a 32-bit `INT v` the IDT64 gate could not deliver to
+            // ring 3 directly. Hand the frame facts to the landing reflection
+            // stub, which pushes the gate frame and continues at slot v.
+            let record = arch_abi::landing::reflect_record(v, regs.code_seg(), regs.ip32());
+            crate::fixed_pages::write_scratch(&record);
+            regs.set_cs32(arch_abi::USER_CS as u32);
+            regs.set_ip32(arch_abi::landing::REFLECT_VA as u32);
+            return Outcome::Resume;
+        }
+        TrapClass::Syscall => KE::Syscall,
+        TrapClass::Impossible => panic_with_regs("trap vector entry.asm never produces", regs),
     };
     Outcome::ReturnToKernel(event)
 }

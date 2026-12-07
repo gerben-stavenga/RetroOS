@@ -322,6 +322,12 @@ pub trait Entry: Copy + Sized + Default + 'static {
         e
     }
 
+    /// The verified kernel-half write for this width (`paging_core::KernelWrite*`).
+    type KernelWrite: Copy;
+    fn kernel_leaf(vpage: usize, raw: u64) -> Option<Self::KernelWrite>;
+    fn kernel_table(vpage: usize, table: u64) -> Option<Self::KernelWrite>;
+    fn kernel_slot(write: Self::KernelWrite) -> (usize, Self);
+
     fn share_and_copy_slice<H: crate::paging_core::ShareOps>(src: &mut [Self], dst: &mut [Self], hw: &mut H);
     fn cow_entry_at(entries: &mut [Self], idx: usize);
     fn harden_kernel_slice(
@@ -383,10 +389,60 @@ pub(crate) fn replace_mapping<E: Entry>(slot: &mut E, incoming: E) {
     }
 }
 
+/// Leaf write for kernel page `vpage`; `USER` is cleared. Panics outside the
+/// kernel half (see `paging_core::kernel_leaf_e32`).
+fn kernel_leaf<E: Entry>(vpage: usize, raw: u64) -> E::KernelWrite {
+    E::kernel_leaf(vpage, raw).expect("kernel leaf write outside the kernel half")
+}
+
+/// Supervisor page-table install covering kernel page `vpage`.
+fn kernel_table<E: Entry>(vpage: usize, table: u64) -> E::KernelWrite {
+    E::kernel_table(vpage, table).expect("kernel table write outside the kernel half")
+}
+
+/// Every post-boot store into a kernel slot of `entries[]` goes through here
+/// (the one exception is the mode-toggle trampoline, which borrows a user root
+/// slot while no user code runs). Returns the displaced entry.
+#[must_use]
+fn write_kernel<E: Entry>(entries: &mut [E], write: E::KernelWrite) -> E {
+    let (index, entry) = E::kernel_slot(write);
+    replace_entry(&mut entries[index], entry)
+}
+
+/// `write_kernel`, then release the displaced frame if the slot owned it.
+fn replace_kernel_mapping<E: Entry>(entries: &mut [E], write: E::KernelWrite) {
+    let outgoing = write_kernel(entries, write);
+    if owns_frame(outgoing) {
+        crate::memory::release_page(outgoing.page());
+    }
+}
+
+const _: () = {
+    use crate::paging_core as core_;
+    assert!(core_::LOW_WINDOW_FIRST == arch_abi::LOW_MEM_BASE / PAGE_SIZE);
+    assert!(core_::KERNEL_LEAF_FIRST == arch_abi::LOW_MEM_BASE / PAGE_SIZE);
+    assert!(core_::LOW_WINDOW_END == KERNEL_BASE / PAGE_SIZE);
+    assert!(core_::DEVICE_WINDOW_FIRST == arch_abi::DEVICE_WINDOW_BASE / PAGE_SIZE);
+    assert!(core_::DEVICE_WINDOW_END == arch_abi::DEVICE_WINDOW_END / PAGE_SIZE);
+    assert!(core_::FB_WINDOW_FIRST == arch_abi::FB_WINDOW_BASE / PAGE_SIZE);
+    assert!(core_::FB_WINDOW_END == arch_abi::FB_WINDOW_END / PAGE_SIZE);
+    assert!(core_::USB_WINDOW_FIRST == arch_abi::USB_WINDOW_BASE / PAGE_SIZE);
+    assert!(core_::USB_WINDOW_END == arch_abi::USB_WINDOW_END / PAGE_SIZE);
+    assert!(core_::NUM_ENTRIES == NUM_PAGES);
+};
+
 impl Entry for Entry32 {
     const ADDR_MASK: u64 = crate::paging_core::ADDR_MASK_32;
     fn raw(&self) -> u64 { self.0 as u64 }
     fn set_raw(&mut self, val: u64) { self.0 = val as u32; }
+    type KernelWrite = crate::paging_core::KernelWrite32;
+    fn kernel_leaf(vpage: usize, raw: u64) -> Option<Self::KernelWrite> {
+        crate::paging_core::kernel_leaf_e32(vpage, raw as u32)
+    }
+    fn kernel_table(vpage: usize, table: u64) -> Option<Self::KernelWrite> {
+        crate::paging_core::kernel_table_e32(vpage, table)
+    }
+    fn kernel_slot(write: Self::KernelWrite) -> (usize, Self) { (write.index(), write.entry()) }
     fn share_and_copy_slice<H: crate::paging_core::ShareOps>(src: &mut [Self], dst: &mut [Self], hw: &mut H) {
         crate::paging_core::share_and_copy_e32(src, dst, hw);
     }
@@ -411,6 +467,14 @@ impl Entry for Entry64 {
     const ADDR_MASK: u64 = crate::paging_core::ADDR_MASK_64;
     fn raw(&self) -> u64 { self.0 }
     fn set_raw(&mut self, val: u64) { self.0 = val; }
+    type KernelWrite = crate::paging_core::KernelWrite64;
+    fn kernel_leaf(vpage: usize, raw: u64) -> Option<Self::KernelWrite> {
+        crate::paging_core::kernel_leaf_e64(vpage, raw)
+    }
+    fn kernel_table(vpage: usize, table: u64) -> Option<Self::KernelWrite> {
+        crate::paging_core::kernel_table_e64(vpage, table)
+    }
+    fn kernel_slot(write: Self::KernelWrite) -> (usize, Self) { (write.index(), write.entry()) }
     fn share_and_copy_slice<H: crate::paging_core::ShareOps>(src: &mut [Self], dst: &mut [Self], hw: &mut H) {
         crate::paging_core::share_and_copy_e64(src, dst, hw);
     }
@@ -967,13 +1031,12 @@ pub fn unmap_kernel_image_pages(vaddr: usize, count: usize) {
     let end = start.checked_add(count).expect("kernel image page range overflow");
     assert!(end <= page_idx(heap_base()));
     let _paging = PagingGuard::lock();
+    fn unmap<E: Entry>(entries: &mut [E], start: usize, end: usize) {
+        for vpage in start..end { let _ = write_kernel(entries, kernel_leaf::<E>(vpage, 0)); }
+    }
     match entries() {
-        Entries::E32(e) => {
-            for entry in &mut e[start..end] { let _ = replace_entry(entry, Entry32(0)); }
-        }
-        Entries::E64(e) => {
-            for entry in &mut e[start..end] { let _ = replace_entry(entry, Entry64(0)); }
-        }
+        Entries::E32(e) => unmap(e, start, end),
+        Entries::E64(e) => unmap(e, start, end),
     }
     for page in start..end {
         crate::x86::invlpg(page * PAGE_SIZE);
@@ -994,7 +1057,7 @@ pub fn release_heap_pages(addr: usize, bytes: usize) {
         let mut changed = false;
         for idx in addr / PAGE_SIZE..(addr + bytes) / PAGE_SIZE {
             if present(entries, idx) {
-                replace_mapping(&mut entries[idx], E::default());
+                replace_kernel_mapping(entries, kernel_leaf::<E>(idx, 0));
                 crate::x86::invlpg(idx * PAGE_SIZE);
                 changed = true;
             }
@@ -1417,12 +1480,12 @@ pub(crate) fn map_boot_mmio(va: usize, phys: u64) -> bool {
             let Ok(table) = crate::boot_mem::allocate_permanent(core::alloc::Layout::new::<RawPage>()) else { return false; };
             unsafe { core::ptr::write_bytes(table, 0, PAGE_SIZE); }
             let physical = (table as usize - KERNEL_BASE + KERNEL_PHYS) / PAGE_SIZE;
-            let _ = replace_entry(&mut entries[parent], E::new(physical as u64, true, false));
+            let _ = write_kernel(entries, kernel_table::<E>(page, physical as u64));
             flush_tlb();
         }
         let mut entry = E::new(phys / PAGE_SIZE as u64, true, false);
         entry.set_raw(entry.raw() | flags::CACHE_DISABLE);
-        let _ = replace_entry(&mut entries[page], entry);
+        let _ = write_kernel(entries, kernel_leaf::<E>(page, entry.raw()));
         true
     }
     let mapped = match entries() {
@@ -1454,9 +1517,7 @@ fn prepare_kernel_mapping_entries<E: Entry>(entries: &mut [E], vpage_start: usiz
             let saved = temp_swap(table);
             unsafe { core::ptr::write_bytes((&raw mut TEMP_PAGE).cast::<u8>(), 0, PAGE_SIZE); }
             let _ = temp_swap(saved);
-            let mut entry = E::new(table, true, false);
-            entry.set_raw(entry.raw() | flags::FOREIGN);
-            let _ = replace_entry(&mut entries[parent], entry);
+            let _ = write_kernel(entries, kernel_table::<E>(vpage, table));
             changed = true;
         }
     }
@@ -1490,25 +1551,18 @@ pub(crate) fn map_kernel_foreign_range(
         return false;
     }
 
+    fn map<E: Entry>(entries: &mut [E], vpage_start: usize, ppage_start: u64, count: usize) {
+        for i in 0..count {
+            assert!(entries[parent_index::<E>(vpage_start + i)].present());
+            let mut entry = E::new(ppage_start + i as u64, true, false);
+            entry.set_no_execute(true);
+            entry.set_raw(entry.raw() | flags::FOREIGN);
+            replace_kernel_mapping(entries, kernel_leaf::<E>(vpage_start + i, entry.raw()));
+        }
+    }
     match entries() {
-        Entries::E32(entries) => {
-            for i in 0..count {
-                assert!(entries[parent_index::<Entry32>(vpage_start + i)].present());
-                let mut entry = Entry32::new(ppage_start + i as u64, true, false);
-                entry.set_no_execute(true);
-                entry.set_raw(entry.raw() | flags::FOREIGN);
-                replace_mapping(&mut entries[vpage_start + i], entry);
-            }
-        }
-        Entries::E64(entries) => {
-            for i in 0..count {
-                assert!(entries[parent_index::<Entry64>(vpage_start + i)].present());
-                let mut entry = Entry64::new(ppage_start + i as u64, true, false);
-                entry.set_no_execute(true);
-                entry.set_raw(entry.raw() | flags::FOREIGN);
-                replace_mapping(&mut entries[vpage_start + i], entry);
-            }
-        }
+        Entries::E32(entries) => map(entries, vpage_start, ppage_start, count),
+        Entries::E64(entries) => map(entries, vpage_start, ppage_start, count),
     }
     flush_tlb();
     true
@@ -1553,10 +1607,12 @@ pub fn temp_swap(page: u64) -> u64 {
     let old_page = unsafe {
         if is_pae() {
             let entries = PAGE_TABLE_BASE as *mut Entry64;
-            replace_entry(&mut *entries.add(vpage), Entry64::new(page, true, false)).page()
+            let (index, entry) = Entry64::kernel_slot(kernel_leaf::<Entry64>(vpage, Entry64::new(page, true, false).raw()));
+            replace_entry(&mut *entries.add(index), entry).page()
         } else {
             let entries = PAGE_TABLE_BASE as *mut Entry32;
-            replace_entry(&mut *entries.add(vpage), Entry32::new(page, true, false)).page()
+            let (index, entry) = Entry32::kernel_slot(kernel_leaf::<Entry32>(vpage, Entry32::new(page, true, false).raw()));
+            replace_entry(&mut *entries.add(index), entry).page()
         }
     };
     // Only TEMP_PAGE's leaf changed. Reloading CR3 here discarded every
@@ -1956,9 +2012,7 @@ pub(crate) fn map_heap_page(address: usize, frame: u64, table: u64) -> bool {
             let saved = temp_swap(table);
             unsafe { core::ptr::write_bytes((&raw mut TEMP_PAGE).cast::<u8>(), 0, PAGE_SIZE); }
             let _ = temp_swap(saved);
-            let mut entry = E::new(table, true, false);
-            entry.set_raw(entry.raw() | flags::FOREIGN);
-            let _ = replace_entry(&mut e[parent], entry);
+            let _ = write_kernel(e, kernel_table::<E>(index, table));
             flush_tlb();
         }
         assert!(!e[index].present(), "heap page already mapped");
@@ -1968,7 +2022,7 @@ pub(crate) fn map_heap_page(address: usize, frame: u64, table: u64) -> bool {
         let mut entry = E::new(frame, true, false);
         entry.set_no_execute(true);
         entry.set_raw(entry.raw() | flags::FOREIGN);
-        let _ = replace_entry(&mut e[index], entry);
+        let _ = write_kernel(e, kernel_leaf::<E>(index, entry.raw()));
         crate::x86::invlpg(address);
         consumed
     }
@@ -1991,13 +2045,13 @@ pub fn map_kernel_physical(vpage: usize, count: usize, ppage: u64, extra_flags: 
         Entries::E32(e) => {
             for i in 0..count {
                 let incoming = crate::paging_core::build_kernel_entry_e32(ppage + i as u64, extra_flags, mmio);
-                replace_mapping(&mut e[vpage + i], incoming);
+                replace_kernel_mapping(e, kernel_leaf::<Entry32>(vpage + i, incoming.raw()));
             }
         }
         Entries::E64(e) => {
             for i in 0..count {
                 let incoming = crate::paging_core::build_kernel_entry_e64(ppage + i as u64, extra_flags, mmio);
-                replace_mapping(&mut e[vpage + i], incoming);
+                replace_kernel_mapping(e, kernel_leaf::<Entry64>(vpage + i, incoming.raw()));
             }
         }
     }

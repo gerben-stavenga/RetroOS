@@ -1,57 +1,37 @@
-/-
+import ArchAbi.AuditLib
+import ArchAbi.Invariant
+import RetroosPaging.TrustBase
+import RetroosPaging.RustGuarantees
+import RetroosPaging.KvmRefinement
+import RetroosPaging.KernelHalf
+import RetroosPaging.TrapClassify
+
+/-!
   RetroOS `arch-metal` Compile-Time Axiom Audit (`Audit.lean`)
   ============================================================
 
-  Enforces at `lake build` time that:
-    1. No headline theorem in `RetroosPaging.TrustBase` uses `sorryAx` or any
-       axiom outside its explicit allowlist.
-    2. All three axiom satisfiability witnesses (`axioms_1_2_3_satisfiable`,
-       `axiom_4_satisfiable`, `axiom_5_satisfiable`) use ZERO custom `TrustBase`
-       axioms and ZERO `sorryAx` — guaranteeing the TCB axioms cannot derive `False`.
+  Runs `ArchAbi.AuditLib.runAudit` at `lake build` time. The build fails unless:
+    * every `@[retroos_headline]` theorem in `RetroosPaging.TrustBase`,
+      `RetroosPaging.KernelHalf` and `RetroosPaging.TrapClassify` is listed
+      below (and everything listed is tagged),
+    * each headline depends only on base axioms plus its reviewed allowlist,
+      never `sorryAx`,
+    * no headline takes a hypothesis assuming an internal invariant or coupling
+      (Rule 1) — those must be TrustBase axioms,
+    * the joint witness `all_axioms_satisfiable` uses no RetroOS axioms, and
+    * the modeled Rust frame-preservation obligations and their concrete
+      instances use only base axioms, and
+    * no other public theorem in `RetroosPaging.TrustBase` uses a RetroOS axiom.
+
+  Adding an axiom to an allowlist below is the review point: it is the one
+  place where a new unproved assumption becomes part of a headline's meaning.
 -/
 
-import Lean
-import RetroosPaging.TrustBase
-
-open Lean
+open Lean ArchAbi.AuditLib
 
 namespace RetroosPaging.Audit
 
-private def stdAxioms : List Name :=
-  [``propext, ``Classical.choice, ``Quot.sound]
-
-private def isBvDecideAxiom (ax : Name) : Bool :=
-  ((toString ax).splitOn "_native.bv_decide.").length > 1
-
-private def checkAxiomAllowlist (decl : Name) (extraAllowed : List Name)
-    (allowBvDecide : Bool := false) : CoreM Unit := do
-  let axioms ← Lean.collectAxioms decl
-  let allowed := stdAxioms ++ extraAllowed
-  for ax in axioms do
-    if ax == ``sorryAx then
-      throwError "AUDIT FAILURE: `{decl}` depends on `sorryAx`!"
-    if !allowed.contains ax && !(allowBvDecide && isBvDecideAxiom ax) then
-      throwError "AUDIT FAILURE: `{decl}` depends on unapproved axiom `{ax}`!\nAllowed extra axioms: {extraAllowed}"
-
--- 1. Satisfiability witnesses: ZERO custom TrustBase axioms allowed!
-#eval checkAxiomAllowlist ``RetroosPaging.TrustBase.axioms_1_2_3_satisfiable [] (allowBvDecide := true)
-#eval checkAxiomAllowlist ``RetroosPaging.TrustBase.axiom_4_satisfiable [] (allowBvDecide := false)
-#eval checkAxiomAllowlist ``RetroosPaging.TrustBase.axiom_5_satisfiable [] (allowBvDecide := true)
-
--- 2. Headline theorems: ONLY their explicit TrustBase axioms allowed!
-#eval checkAxiomAllowlist ``RetroosPaging.TrustBase.retroos_ring3_isolation_full_run
-  [``RetroosPaging.TrustBase.bootedCpu,
-   ``RetroosPaging.TrustBase.bootedKernelFrames,
-   ``RetroosPaging.TrustBase.bootedVectorBase,
-   ``RetroosPaging.TrustBase.bootedKernelCs,
-   ``RetroosPaging.TrustBase.bootedUserIntSel,
-   ``RetroosPaging.TrustBase.boot_establishes_unified_ring3_inv,
-   ``RetroosPaging.TrustBase.boot_idt_gp_pf_safe,
-   ``RetroosPaging.TrustBase.ring0HandleAndResume,
-   ``RetroosPaging.TrustBase.ring0_handler_preserves_ring3_inv]
-  (allowBvDecide := true)
-
-#eval checkAxiomAllowlist ``RetroosPaging.TrustBase.retroos_ring3_isolation_until_first_trap
+private def bootRing3 : List Name :=
   [``RetroosPaging.TrustBase.bootedCpu,
    ``RetroosPaging.TrustBase.bootedKernelFrames,
    ``RetroosPaging.TrustBase.bootedVectorBase,
@@ -59,25 +39,75 @@ private def checkAxiomAllowlist (decl : Name) (extraAllowed : List Name)
    ``RetroosPaging.TrustBase.bootedUserIntSel,
    ``RetroosPaging.TrustBase.boot_establishes_unified_ring3_inv,
    ``RetroosPaging.TrustBase.boot_idt_gp_pf_safe]
-  (allowBvDecide := true)
 
-#eval checkAxiomAllowlist ``RetroosPaging.TrustBase.retroos_frame_conservation_unconditional
+private def ring0Handler : List Name :=
+  [``RetroosPaging.TrustBase.ring0HandleAndResume,
+   ``RetroosPaging.TrustBase.ring0_handler_preserves_ring3_inv]
+
+private def bootSupply : List Name :=
   [``RetroosPaging.TrustBase.bootedSupplyState,
    ``RetroosPaging.TrustBase.boot_establishes_supply_metal_coupling]
-  (allowBvDecide := false)
 
-#eval checkAxiomAllowlist ``RetroosPaging.TrustBase.retroos_teardown_zero_leak_unconditional
-  [``RetroosPaging.TrustBase.bootedSupplyState,
-   ``RetroosPaging.TrustBase.boot_establishes_supply_metal_coupling]
-  (allowBvDecide := false)
-
-#eval checkAxiomAllowlist ``RetroosPaging.TrustBase.retroos_cow_pf_resume_long64_from_boot
+private def bootCow : List Name :=
   [``RetroosPaging.TrustBase.bootedVectorBase,
    ``RetroosPaging.TrustBase.bootedKernelCs,
    ``RetroosPaging.TrustBase.bootedUserIntSel,
    ``RetroosPaging.TrustBase.bootedCowCpu,
    ``RetroosPaging.TrustBase.bootedCowMetal,
    ``RetroosPaging.TrustBase.boot_establishes_cow_coupling]
-  (allowBvDecide := true)
+
+def config : Config where
+  scanModules := [`RetroosPaging.TrustBase, `RetroosPaging.KernelHalf,
+                  `RetroosPaging.TrapClassify]
+  headlines :=
+    [{ decl := ``RetroosPaging.TrustBase.retroos_ring3_isolation_full_run,
+       axioms := bootRing3 ++ ring0Handler },
+     { decl := ``RetroosPaging.TrustBase.retroos_ring3_isolation_until_first_trap,
+       axioms := bootRing3 },
+     { decl := ``RetroosPaging.TrustBase.retroos_frame_conservation_unconditional,
+       axioms := bootSupply },
+     { decl := ``RetroosPaging.TrustBase.retroos_teardown_zero_leak_unconditional,
+       axioms := bootSupply },
+     { decl := ``RetroosPaging.TrustBase.retroos_cow_pf_resume_long64_from_boot,
+       axioms := bootCow },
+     -- Metal's kernel-half page-table writes: proved outright, no axioms.
+     { decl := ``RetroosPaging.KernelHalf.kernel_half_isolated_e32 },
+     { decl := ``RetroosPaging.KernelHalf.kernel_half_isolated_e64 },
+     { decl := ``RetroosPaging.KernelHalf.ring1_window_spec },
+     -- Metal's ring-3 trap classification: proved outright, no axioms.
+     { decl := ``RetroosPaging.TrapClassify.classify_spec }]
+  witnesses := [``RetroosPaging.TrustBase.all_axioms_satisfiable]
+  deniedInHypotheses :=
+    [``RetroosPaging.UnifiedCpuIsolation.UnifiedRing3Inv,
+     ``RetroosPaging.Ring3Isolation.RetroosRing3Inv,
+     ``RetroosPaging.HardwareBridge.CpuMetalCoupling,
+     ``RetroosPaging.HardwareBridge.CpuMetalCowCoupling,
+     ``RetroosPaging.HardwareBridge.LowTreeCoupling,
+     ``RetroosPaging.HardwareBridge.HighTreeCoupling,
+     ``RetroosPaging.HardwareBridge.Long4LeafPathWF,
+     ``RetroosPaging.SupplyRefinement.SupplyMetalCoupling,
+     ``RetroosPaging.MetalMachine.MetalInv,
+     ``ArchAbi.Invariant.ValidState,
+     ``RetroosPaging.TrustBase.Ax1Body,
+     ``RetroosPaging.TrustBase.Ax2Body,
+     ``RetroosPaging.TrustBase.Ax3Body,
+     ``RetroosPaging.TrustBase.Ax4Body,
+     ``RetroosPaging.TrustBase.Ax5Body]
+
+run_meta runAudit config
+
+-- Unlike headlines about the booted implementation, these are model-level
+-- conformance proofs and must not rely on any RetroOS behavioral axiom.
+run_meta do
+  let checks := [``ArchAbi.Refinement.machine_refines_caller_isolation,
+    ``RetroosPaging.MetalMachine.metalAlpha_ignores_caller_memory,
+    ``RetroosPaging.MetalMachine.metalMachineRefinement,
+    ``RetroosPaging.AbiInstance.archMetalBackendContract,
+    ``RetroosPaging.RustGuarantees.metal_rust_frame_condition,
+    ``RetroosPaging.KvmRefinement.kvmMachineRefinement]
+  for decl in checks do
+    checkAxioms { decl := decl, axioms := [] }
+  logInfo m!"Rust frame audit passed: {checks.length} model-level conformance checks"
+
 
 end RetroosPaging.Audit

@@ -29,6 +29,11 @@ pub fn install<A: crate::Core>(machine: &mut A, video: &crate::kernel::bios_disp
         hdr.data as u64 + core::mem::offset_of!(dos_abi::DosDllData, native_vga) as u64,
         video.is_native() as u8,
     );
+    // The physical display's owner keeps its registers on its own page,
+    // where DOS.DLL emulates the VGA ports a native VBE mode traps.
+    if let Some(page) = video.native_registers() {
+        page.map(machine, (dos_abi::VGA_USER_REGS_BASE as usize) >> 12, 1, true);
+    }
     let state = video
         .emulated()
         .filter(|vga| vga.vram.is_some())

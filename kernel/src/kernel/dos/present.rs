@@ -43,13 +43,13 @@ fn diagnose_shadow(state: &VgaState, mode: ::vga::VgaMode, nonzero: usize, hash:
     if DIAG_LINES.fetch_add(1, Ordering::Relaxed) >= 512 {
         return;
     }
-    let Some(state) = state.legacy() else {
+    if state.vbe_mode().is_some() {
         crate::compact_dbg_println!(
             "[vgascan] mode={:?} black={} nz={} hash={:08X}",
             mode_name(mode), black as u8, nonzero, hash,
         );
         return;
-    };
+    }
     let (width, height) = ::vga::dimensions(mode);
     let start = u16::from_be_bytes([state.crtc.get(0x0C), state.crtc.get(0x0D)]);
     crate::compact_dbg_println!(
@@ -82,23 +82,15 @@ fn mode_name(mode: vga::VgaMode) -> &'static str {
 /// register state does not describe a renderable mode.
 fn scanout<'a, A: crate::Core>(
     dev: &'a crate::kernel::bios_display::EmulatedVga, machine: &'a A, _regs: &Regs,
-    svga_start: usize, autonomous: bool,
+    autonomous: bool,
 ) -> Option<::vga::Frame<'a>>
 {
     let live = dev.vram_memory()?;
-    let state = &dev.state;
-    if let Some(svga) = state.svga() {
-        let end = svga_start.checked_add(svga.visible_frame_bytes())?;
-        if end > live.len() { return None; }
-        let mut frame = svga.frame(live.range(0, end));
-        frame.start_offset = svga_start;
-        return Some(frame);
-    }
-    let legacy = state.legacy()?;
+    let legacy = &dev.state;
     let mode = legacy.classify_mode()?;
     let cursor_phase = autonomous || (machine.now() / 250_000_000).is_multiple_of(2);
-    let mem = if matches!(mode, ::vga::VgaMode::LinearSvga { .. }) {
-        let end = legacy.svga.display_byte_offset().checked_add(legacy.svga.visible_frame_bytes())?;
+    let mem = if let Some(vbe) = legacy.vbe_mode() {
+        let end = legacy.svga.display_byte_offset(&vbe).checked_add(legacy.svga.visible_frame_bytes(&vbe))?;
         if end > live.len() { return None; }
         live.range(0, end)
     } else {
@@ -156,7 +148,7 @@ fn voodoo_display_tick<A: crate::Core>(
     // background still swaps, it just is not seen.
     let display = external.or(match &mut pc.vga {
         DosVideo::Fullscreen(FullscreenVga::Emulated(_, display)) => Some(display),
-        DosVideo::Vga(_) | DosVideo::Fullscreen(FullscreenVga::Native(_)) => None,
+        DosVideo::Vga(_) | DosVideo::Fullscreen(FullscreenVga::Native(..)) => None,
     });
     if let Some(display) = display {
         // Hosted windows track the card's native geometry. A framebuffer's
@@ -284,8 +276,7 @@ pub(super) fn snapshot_retained_surface<A: crate::Core>(
     let pc = &mut dos.pc;
     let (vga, output) = (&mut pc.vga, &mut pc.scanout);
     let DosVideo::Vga(dev) = vga else { return };
-    let svga_start = dev.state.svga().map_or(0, |svga| svga.display_byte_offset());
-    let Some(frame) = scanout(dev, machine, regs, svga_start, false) else { return };
+    let Some(frame) = scanout(dev, machine, regs, false) else { return };
     let format = output.format();
     let _ = crate::kernel::display::render_frame(output, format, &frame);
 }
@@ -353,10 +344,13 @@ pub fn display_tick<A: crate::Core>(
         return;
     }
     // Native VBE scans out the guest's directly mapped framebuffer. Its only
-    // present-side work is publishing batched raw-DAC compatibility writes;
-    // native legacy VGA makes that flush a no-op and also returns here.
-    if let DosVideo::Fullscreen(FullscreenVga::Native(native)) = &mut pc.vga {
-        bios.flush_vbe_ports(machine, native.cap_mut());
+    // present-side work is loading the DAC DOS.DLL programmed (raw port
+    // writes) into the card. Native legacy VGA owns its real DAC.
+    if let DosVideo::Fullscreen(FullscreenVga::Native(native, page)) = &mut pc.vga {
+        if !bios.native_legacy_active() {
+            let registers = page.register_file();
+            let _ = bios.load_palette(machine, native.cap_mut(), &registers);
+        }
         return;
     }
     // A real legacy card scans out its own VRAM: there is no register file to
@@ -367,10 +361,9 @@ pub fn display_tick<A: crate::Core>(
             (dev, display)
         }
         DosVideo::Fullscreen(FullscreenVga::Emulated(dev, display)) => (dev, display),
-        DosVideo::Fullscreen(FullscreenVga::Native(_)) => return,
+        DosVideo::Fullscreen(FullscreenVga::Native(..)) => return,
     };
     display.restore_voodoo_ramp(machine, bios);
-    let svga_start = dev.state.svga().map_or(0, |svga| svga.display_byte_offset());
     let vga = &dev.state;
     if display.is_headless() { return; }
     if display.resident_video() {
@@ -417,7 +410,7 @@ pub fn display_tick<A: crate::Core>(
                 // The source aperture, registers and DAC are captured once for
                 // the whole shadow; no palette generation can split the image.
                 let Some(frame) =
-                    scanout(dev, machine, regs, svga_start, false)
+                    scanout(dev, machine, regs, false)
                 else {
                     return;
                 };

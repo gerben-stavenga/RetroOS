@@ -122,11 +122,12 @@ pub struct EmulatedVga {
 }
 
 /// A VGA paired with an output target. Native VGA intrinsically owns physical
-/// scanout; an emulated VGA targets a real, composited, hosted, or headless
-/// display.
+/// scanout, together with the process's register page, where DOS.DLL keeps
+/// the VGA/VBE registers it programs through the display driver; an emulated
+/// VGA targets a real, composited, hosted, or headless display.
 #[allow(clippy::large_enum_variant)] // Inline output ownership avoids allocation on display handoff.
 pub enum FullscreenVga {
-    Native(crate::kernel::platform::NativeVga),
+    Native(crate::kernel::platform::NativeVga, crate::kernel::memory::SharedPages),
     Emulated(EmulatedVga, crate::kernel::display::Display),
 }
 
@@ -142,59 +143,57 @@ impl DosVideo {
     pub fn emulated(&self) -> Option<&EmulatedVga> {
         match self {
             Self::Vga(vga) | Self::Fullscreen(FullscreenVga::Emulated(vga, _)) => Some(vga),
-            Self::Fullscreen(FullscreenVga::Native(_)) => None,
+            Self::Fullscreen(FullscreenVga::Native(..)) => None,
         }
     }
 
     pub fn emulated_mut(&mut self) -> Option<&mut EmulatedVga> {
         match self {
             Self::Vga(vga) | Self::Fullscreen(FullscreenVga::Emulated(vga, _)) => Some(vga),
-            Self::Fullscreen(FullscreenVga::Native(_)) => None,
+            Self::Fullscreen(FullscreenVga::Native(..)) => None,
         }
     }
 
     pub fn native(&self) -> Option<&crate::kernel::platform::NativeVga> {
         match self {
-            Self::Fullscreen(FullscreenVga::Native(native)) => Some(native),
+            Self::Fullscreen(FullscreenVga::Native(native, _)) => Some(native),
             _ => None,
         }
     }
 
     pub fn native_mut(&mut self) -> Option<&mut crate::kernel::platform::NativeVga> {
         match self {
-            Self::Fullscreen(FullscreenVga::Native(native)) => Some(native),
+            Self::Fullscreen(FullscreenVga::Native(native, _)) => Some(native),
             _ => None,
         }
     }
 
     pub fn is_native(&self) -> bool { self.native().is_some() }
+
+    /// The register page of a process that owns the physical display.
+    pub(crate) fn native_registers(&self) -> Option<&crate::kernel::memory::SharedPages> {
+        match self {
+            Self::Fullscreen(FullscreenVga::Native(_, page)) => Some(page),
+            _ => None,
+        }
+    }
     pub fn is_fullscreen(&self) -> bool { matches!(self, Self::Fullscreen(_)) }
 
     pub(crate) fn native_legacy_vga<A: Core>(&self, bios: &BiosDisplayWorkspace<A>) -> bool {
         matches!(self,
-            Self::Fullscreen(FullscreenVga::Native(_))
+            Self::Fullscreen(FullscreenVga::Native(..))
                 if bios.native_legacy_active())
     }
 
 }
 
 impl EmulatedVga {
-    pub(crate) fn vbe_state_mut(&mut self) -> Option<&mut vga::SvgaState> {
-        match &mut self.state {
-            vga::VgaState::Vbe(state) => Some(state),
-            vga::VgaState::Legacy(_) => None,
-        }
-    }
-
     /// Construct the conventional initial PC text display image without
     /// publishing it into any particular guest address space.
     pub fn initial_mode3() -> Self { Self::from_state(vga::VgaState::new_mode3(), 0) }
 
     pub(crate) fn from_state(state: vga::VgaState, svga_pages: usize) -> Self {
-        let planar = match state.legacy() {
-            Some(legacy) => legacy.registers.share(),
-            None => { let registers = vga::registers::RegisterFile::default(); registers.enabled.set(0); registers },
-        };
+        let planar = state.registers.share();
         Self { state, planar, vram: None, regs_page: None, svga_pages, svga_vram: Vec::new() }
     }
 
@@ -210,27 +209,15 @@ impl EmulatedVga {
         self.vram.as_ref().map(|v| v.shared_memory())
     }
 
-    pub(crate) fn set_state(&mut self, mut state: vga::VgaState) {
-        if let Some(legacy) = state.legacy_mut() {
-            self.planar.copy_from(&legacy.registers);
-            legacy.registers = self.planar.share();
-        } else { self.planar.enabled.set(0); }
-        self.state = state;
-    }
-
     pub(crate) fn clone_for_fork(&self) -> Self {
         let mut child = Self::from_state(self.state.clone(), self.svga_pages);
         if let Some(live) = self.vram_memory() {
-            if let Some(legacy) = child.state.legacy_mut() {
-                if legacy.planes.is_empty() {
-                    live.range(0, 4 * 0x10000).append_to(&mut legacy.planes);
-                }
-                if legacy.svga.active.get() != 0 {
-                    let bytes = (legacy.svga.framebuffer_bytes.get() as usize).min(live.len());
-                    live.range(0, bytes).append_to(&mut child.svga_vram);
-                }
-            } else if let Some(svga) = child.state.svga() {
-                let bytes = (svga.config.framebuffer_bytes as usize).min(live.len());
+            let state = &mut child.state;
+            if state.planes.is_empty() {
+                live.range(0, 4 * 0x10000).append_to(&mut state.planes);
+            }
+            if let Some(mode) = state.vbe_mode() {
+                let bytes = (mode.framebuffer_bytes as usize).min(live.len());
                 live.range(0, bytes).append_to(&mut child.svga_vram);
             }
         } else {
@@ -429,13 +416,50 @@ impl VbeModeInfo {
     }
 }
 
-#[derive(Clone, Debug)]
+/// The one physical display in a VBE mode, as the driver programmed it. The
+/// guest's VGA registers are DOS.DLL's; this is only what the card holds.
 pub(crate) struct PhysicalVbeState {
     pub mode: crate::kernel::platform::VbeMode,
-    pub svga: vga::SvgaState,
+    /// The scanned-out mode: geometry, access path and framebuffer size.
+    pub vbe: vga::VbeMode,
+    pub pitch: u16,
+    pub start: (u16, u16),
+    pub bank: u16,
+    /// The DAC loaded into the card, as 8-bit components.
+    published: [u8; 768],
 }
 
-#[derive(Clone, Debug)]
+impl PhysicalVbeState {
+    fn new(mode: crate::kernel::platform::VbeMode, request: u16) -> Self {
+        let vga::Display::SvgaVbe { mode: vbe } = mode.display(request) else {
+            unreachable!("a curated VBE mode is a VBE display")
+        };
+        // A mode set loads the standard palette.
+        let published = vga::registers::RegisterFile::default().dac_rgb8();
+        Self { mode, vbe, pitch: mode.pitch(request), start: (0, 0), bank: 0, published }
+    }
+
+    /// The entries of `current` that differ from the card's DAC.
+    fn dirty_range(&self, current: &[u8; 768]) -> Option<core::ops::Range<u16>> {
+        let differs = |i: &usize| current[i * 3..i * 3 + 3] != self.published[i * 3..i * 3 + 3];
+        let first = (0..256).find(differs)?;
+        let last = (0..256).rev().find(differs)?;
+        Some(first as u16..last as u16 + 1)
+    }
+
+    /// Describe the programmed display as guest registers.
+    fn describe(&self, registers: &vga::registers::Registers) {
+        registers.set_display(vga::Display::SvgaVbe { mode: self.vbe });
+        registers.svga.logical_pitch.set(self.pitch);
+        let _ = registers.vbe_window(Some(self.bank));
+        let _ = registers.vbe_set_display_start(self.start.0, self.start.1);
+        assert!(registers.set_dac_width(8));
+        for (index, rgb) in self.published.chunks_exact(3).enumerate() {
+            registers.set_dac_entry(index as u8, [rgb[0], rgb[1], rgb[2]]);
+        }
+    }
+}
+
 enum PhysicalVideoState { Legacy, Vbe(PhysicalVbeState) }
 
 struct NativeBiosWorkspace<A: Core> {
@@ -474,63 +498,36 @@ impl<A: Core> BiosDisplayWorkspace<A> {
         match &self.active { PhysicalVideoState::Vbe(state) => Some(state), _ => None }
     }
 
-    pub(crate) fn vbe_state_mut(&mut self) -> Option<&mut PhysicalVbeState> {
-        match &mut self.active { PhysicalVideoState::Vbe(state) => Some(state), _ => None }
-    }
-
-    pub(crate) fn vbe_port_read(&mut self, port: u16) -> Option<u8> {
-        Some(self.vbe_state_mut()?.svga.palette.port_read(port))
-    }
-
-    pub(crate) fn vbe_port_write(
-        &mut self,
-        port: u16,
-        value: u8,
-    ) -> bool {
-        let Some(state) = self.vbe_state_mut() else { return false };
-        state.svga.palette.port_write(port, value);
-        true
-    }
-
-    /// Publish raw DAC compatibility writes as one VBE operation. The guest
-    /// never touches physical VGA ports, and a 256-entry palette load does not
-    /// turn into 256 real-mode BIOS excursions.
-    pub(crate) fn flush_vbe_ports(
+    /// Load the card's DAC from the owning process's registers, sending only
+    /// the entries that changed.
+    pub(crate) fn load_palette(
         &mut self,
         machine: &mut A,
         display: &mut crate::kernel::platform::VgaCap,
-    ) {
+        registers: &vga::registers::Registers,
+    ) -> Result<(), BiosError> {
         let BiosDisplayWorkspace { active, native } = self;
-        let PhysicalVideoState::Vbe(state) = active else { return };
-        let Some(range) = state.svga.palette.dirty_range() else { return };
-        let (start, end) = (range.start, range.end);
-        let mut entries = alloc::vec![0; usize::from(end - start) * 4];
-        assert!(state.svga.palette.read(start, &mut entries), "dirty palette range");
-        let physical_dac = state.mode.vga_compatible
-            && matches!(state.mode.format, crate::kernel::display::FormatSpec::Indexed8);
-        let published = native.as_mut().is_some_and(|firmware| {
-            firmware.indexed_palette_call(
-                machine, display, &mut state.svga.palette, physical_dac,
-                0, start, &mut entries,
-            ).is_ok()
-        });
-        if published {
-            state.svga.palette.clear_dirty();
+        let PhysicalVideoState::Vbe(state) = active else { return Err(BiosError::Rejected(0x014F)) };
+        if !state.mode.palette_capable() { return Ok(()); }
+        let current = registers.dac_rgb8();
+        let Some(range) = state.dirty_range(&current) else { return Ok(()) };
+        native.as_mut().ok_or(BiosError::NoNativeBios)?
+            .push_palette(machine, display, state, range, &current)
+    }
+
+    /// Describe the physical display as guest registers: the state a new
+    /// owner inherits when the hardware state wins.
+    pub(crate) fn describe(&self, registers: &vga::registers::Registers) {
+        match &self.active {
+            PhysicalVideoState::Legacy => registers.set_display(vga::Display::Vga),
+            PhysicalVideoState::Vbe(state) => state.describe(registers),
         }
     }
 
     fn mark_legacy(&mut self) { self.active = PhysicalVideoState::Legacy; }
 
     fn mark_vbe(&mut self, mode: crate::kernel::platform::VbeMode, request: u16) {
-        let access = if request & 0x4000 != 0 {
-            vga::SvgaAccess::Linear
-        } else {
-            vga::SvgaAccess::Banked { bank: 0 }
-        };
-        self.active = PhysicalVideoState::Vbe(PhysicalVbeState {
-            mode,
-            svga: vga::SvgaState::new(mode.number, access, mode.svga_config()),
-        });
+        self.active = PhysicalVideoState::Vbe(PhysicalVbeState::new(mode, request));
     }
 }
 
@@ -761,150 +758,108 @@ impl<A: Core> NativeBiosWorkspace<A> {
         }
     }
 
-    /// Apply VBE 4F07h display-start changes to the physical backend. Reads
-    /// are answered exclusively from RetroOS's authoritative shadow.
+    /// Scan out from pixel `x`, line `y` of the programmed pitch.
     fn display_start(
         &mut self,
         machine: &mut A,
         display: &mut crate::kernel::platform::VgaCap,
         state: &mut PhysicalVbeState,
-        caller: &mut Regs,
+        (x, y): (u16, u16),
+        wait: bool,
     ) -> Result<(), BiosError> {
+        let offset = state.vbe.start_offset(state.pitch, x, y).ok_or(BiosError::InvalidFrame)?;
         if self.nvidia_workarounds {
-            return nvidia_display_start(display, state, caller);
+            // NEWAX's display-start replacement: firmware is bypassed.
+            if !crate::kernel::drivers::nvidia_vga::set_start(display, offset, wait) {
+                return Err(BiosError::InvalidFrame);
+            }
+        } else {
+            let mut regs = Regs::empty();
+            regs.rax = 0x4F07;
+            regs.rbx = if wait { 0x80 } else { 0 };
+            regs.rcx = u64::from(x);
+            regs.rdx = u64::from(y);
+            self.call_buffer(machine, display, &mut regs, BiosTransfer::None)?;
+            let status = regs.rax as u16;
+            if status != 0x004F { return Err(BiosError::Rejected(status)); }
         }
-        if caller.rbx as u8 == 1 {
-            let (x, y) = state.svga.display_start(None)
-                .ok_or(BiosError::InvalidFrame)?;
-            caller.rax = (caller.rax & !0xFFFF) | 0x004F;
-            caller.rcx = (caller.rcx & !0xFFFF) | u64::from(x);
-            caller.rdx = (caller.rdx & !0xFFFF) | u64::from(y);
-            return Ok(());
-        }
-        if !matches!(caller.rbx as u8, 0 | 0x80) {
-            return Err(BiosError::Rejected(0x014F));
-        }
-        let input = [caller.rax, caller.rbx, caller.rcx, caller.rdx];
-        let mut next = state.svga.clone();
-        next.display_start(Some((input[2] as u16, input[3] as u16)))
-            .ok_or(BiosError::InvalidFrame)?;
-        let mut regs = Regs::empty();
-        regs.rax = input[0];
-        regs.rbx = input[1];
-        regs.rcx = input[2];
-        regs.rdx = input[3];
-        self.call_buffer(machine, display, &mut regs, BiosTransfer::None)?;
-        let status = regs.rax as u16;
-        caller.rax = regs.rax;
-        caller.rbx = regs.rbx;
-        caller.rcx = regs.rcx;
-        caller.rdx = regs.rdx;
-        if status != 0x004F { return Err(BiosError::Rejected(status)); }
-        state.svga = next;
+        state.start = (x, y);
         Ok(())
     }
 
-    /// Apply VBE 4F06h logical scan-line changes to the physical backend.
-    /// Query operations are answered from RetroOS's authoritative shadow.
-    fn scan_line_length(
+    /// Program a logical scan line of `pitch` bytes. Returns the pitch the
+    /// card actually uses.
+    fn scan_line(
         &mut self,
         machine: &mut A,
         display: &mut crate::kernel::platform::VgaCap,
         state: &mut PhysicalVbeState,
-        caller: &mut Regs,
-    ) -> Result<(), BiosError> {
+        pitch: u16,
+    ) -> Result<u16, BiosError> {
         if self.nvidia_workarounds {
-            let (next, result) = nvidia_scan_line(state.svga.clone(), caller.rbx as u8, caller.rcx as u16)
+            use crate::kernel::drivers::nvidia_vga as nv;
+            let (pitch, _) = nvidia_scan_line(state.vbe, state.pitch, 2, pitch)
                 .ok_or(BiosError::InvalidFrame)?;
-            if matches!(caller.rbx as u8, 0 | 2) {
-                use crate::kernel::drivers::nvidia_vga as nv;
-                nv::set_pitch(display, next.logical_pitch.get());
-                // Our shadow retains X/Y across pitch changes, so the byte
-                // address must move with the pitch as well (including OSD restore).
-                if !nv::set_start(display, next.display_byte_offset() as u32, false) {
-                    return Err(BiosError::InvalidFrame);
-                }
-                state.svga = next;
+            // The start address is in bytes, so it moves with the pitch.
+            let offset = state.vbe.start_offset(pitch, state.start.0, state.start.1)
+                .ok_or(BiosError::InvalidFrame)?;
+            nv::set_pitch(display, pitch);
+            if !nv::set_start(display, offset, false) {
+                return Err(BiosError::InvalidFrame);
             }
-            caller.rax = (caller.rax & !0xFFFF) | 0x004F;
-            caller.rbx = (caller.rbx & !0xFFFF) | u64::from(result.bytes);
-            caller.rcx = (caller.rcx & !0xFFFF) | u64::from(result.pixels);
-            caller.rdx = (caller.rdx & !0xFFFF) | u64::from(result.lines);
-            return Ok(());
+            state.pitch = pitch;
+            return Ok(pitch);
         }
-        if matches!(caller.rbx as u8, 1 | 3) {
-            let result = state.svga.scan_line(None)
-                .ok_or(BiosError::InvalidFrame)?;
-            caller.rax = (caller.rax & !0xFFFF) | 0x004F;
-            caller.rbx = (caller.rbx & !0xFFFF) | u64::from(result.bytes);
-            caller.rcx = (caller.rcx & !0xFFFF) | u64::from(result.pixels);
-            caller.rdx = (caller.rdx & !0xFFFF) | u64::from(result.lines);
-            return Ok(());
-        }
-        if !matches!(caller.rbx as u8, 0 | 2) {
-            return Err(BiosError::Rejected(0x014F));
-        }
-        let input = [caller.rax, caller.rbx, caller.rcx, caller.rdx];
-        let mut next = state.svga.clone();
-        next.scan_line(Some((input[2] as u16, caller.rbx as u8 == 2)))
-            .ok_or(BiosError::InvalidFrame)?;
+        state.vbe.scan_line_pitch(pitch, true).ok_or(BiosError::InvalidFrame)?;
         let mut regs = Regs::empty();
-        regs.rax = input[0];
-        regs.rbx = input[1];
-        regs.rcx = input[2];
-        regs.rdx = input[3];
+        regs.rax = 0x4F06;
+        regs.rbx = 2;
+        regs.rcx = u64::from(pitch);
         self.call_buffer(machine, display, &mut regs, BiosTransfer::None)?;
         let status = regs.rax as u16;
-        caller.rax = regs.rax;
-        caller.rbx = regs.rbx;
-        caller.rcx = regs.rcx;
-        caller.rdx = regs.rdx;
         if status != 0x004F { return Err(BiosError::Rejected(status)); }
-        let pitch = regs.rbx as u16;
-        if pitch == 0 { return Err(BiosError::InvalidFrame); }
-        next.scan_line(Some((pitch, true)))
-            .ok_or(BiosError::InvalidFrame)?;
-        state.svga = next;
-        Ok(())
+        let programmed = regs.rbx as u16;
+        state.vbe.scan_line_pitch(programmed, true).ok_or(BiosError::InvalidFrame)?;
+        state.pitch = programmed;
+        Ok(programmed)
     }
 
-    /// Apply VBE 4F05h bank changes to the physical backend. Bank queries are
-    /// answered from the RetroOS shadow, including calls through WinFuncPtr.
+    /// Map 64 KiB bank `bank` of the framebuffer at the A000h window.
     fn window(
         &mut self,
         machine: &mut A,
         display: &mut crate::kernel::platform::VgaCap,
         state: &mut PhysicalVbeState,
-        set: Option<u16>,
-    ) -> Result<u16, BiosError> {
-        let current = state.svga.window(None).ok_or(BiosError::Rejected(0x014F))?;
-        let Some(bank) = set else { return Ok(current); };
+        bank: u16,
+    ) -> Result<(), BiosError> {
+        if state.vbe.linear { return Err(BiosError::Rejected(0x014F)); }
+        if u32::from(bank) * 0x10000 >= state.mode.framebuffer_bytes {
+            return Err(BiosError::InvalidFrame);
+        }
         if state.mode.window_segment == 0 && state.mode.physical_base != 0 {
-            let physical = u64::from(state.mode.physical_base)
-                + u64::from(bank) * 64 * 1024;
+            let physical = u64::from(state.mode.physical_base) + u64::from(bank) * 64 * 1024;
             crate::kernel::memory::map_physical(machine,
                 0xA0000 >> 12,
                 0x10,
                 physical >> 12,
                 arch_abi::MAP_PHYS_CACHE_DISABLE | arch_abi::MAP_PHYS_FOREIGN,
             );
-            state.svga.window(Some(bank)).ok_or(BiosError::InvalidFrame)?;
-            return Ok(bank);
+        } else {
+            let granularity = state.mode.window_granularity_kb;
+            if granularity == 0 { return Err(BiosError::InvalidFrame); }
+            let physical_bank = bank.checked_mul(64)
+                .map(|offset_kb| offset_kb / granularity)
+                .ok_or(BiosError::InvalidFrame)?;
+            let mut regs = Regs::empty();
+            regs.rax = 0x4F05;
+            regs.rbx = 0;
+            regs.rdx = u64::from(physical_bank);
+            self.call_buffer(machine, display, &mut regs, BiosTransfer::None)?;
+            let status = regs.rax as u16;
+            if status != 0x004F { return Err(BiosError::Rejected(status)); }
         }
-        let granularity = state.mode.window_granularity_kb;
-        if granularity == 0 { return Err(BiosError::InvalidFrame); }
-        let physical_bank = bank.checked_mul(64)
-            .map(|offset_kb| offset_kb / granularity)
-            .ok_or(BiosError::InvalidFrame)?;
-        let mut regs = Regs::empty();
-        regs.rax = 0x4F05;
-        regs.rbx = 0;
-        regs.rdx = u64::from(physical_bank);
-        self.call_buffer(machine, display, &mut regs, BiosTransfer::None)?;
-        let status = regs.rax as u16;
-        if status != 0x004F { return Err(BiosError::Rejected(status)); }
-        state.svga.window(Some(bank)).ok_or(BiosError::InvalidFrame)?;
-        Ok(bank)
+        state.bank = bank;
+        Ok(())
     }
 
     pub fn mode(&self, number: u16) -> Option<crate::kernel::platform::VbeMode> {
@@ -929,49 +884,36 @@ impl<A: Core> NativeBiosWorkspace<A> {
         completed
     }
 
-    /// RetroOS VBE palette/ramp service. Reads never enter the physical ROM or
-    /// access the DAC. Successful writes commit the same values to the shadow.
-    #[allow(clippy::too_many_arguments)] // Explicit BIOS register/buffer contract.
-    fn indexed_palette_call(
+    /// Load DAC entries `range` of `rgb` (8-bit components) into the card,
+    /// which is programmed with 6-bit components.
+    fn push_palette(
         &mut self,
         machine: &mut A,
         display: &mut crate::kernel::platform::VgaCap,
-        palette: &mut vga::VbePalette,
-        physical_dac: bool,
-        subfn: u8,
-        start: u16,
-        entries: &mut [u8],
+        state: &mut PhysicalVbeState,
+        range: core::ops::Range<u16>,
+        rgb: &[u8; 768],
     ) -> Result<(), BiosError> {
-        if !vga::VbePalette::valid_range(start, entries.len()) {
-            return Err(BiosError::InvalidFrame);
-        }
-        match subfn {
-            1 => return palette.read(start, entries)
-                .then_some(()).ok_or(BiosError::InvalidFrame),
-            0 | 0x80 => {}
-            _ => return Err(BiosError::Rejected(0x014F)),
-        }
-        if entries.is_empty() { return Ok(()); }
-        let mut next = palette.clone();
-        if !next.write(start, entries) { return Err(BiosError::InvalidFrame); }
-        let mut physical = alloc::vec![0; entries.len()];
-        let mut six = next.clone();
-        six.width = 6;
-        if !six.read(start, &mut physical) { return Err(BiosError::InvalidFrame); }
+        let bytes = usize::from(range.start) * 3..usize::from(range.end) * 3;
+        let mut physical: alloc::vec::Vec<u8> = rgb[bytes.clone()].chunks_exact(3)
+            .flat_map(|c| [c[2] >> 2, c[1] >> 2, c[0] >> 2, 0])
+            .collect();
+        let physical_dac = state.mode.vga_compatible
+            && matches!(state.mode.format, crate::kernel::display::FormatSpec::Indexed8);
         if physical_dac {
-            crate::kernel::drivers::vga_hw::set_vbe_palette(display, start as u8, &physical);
+            crate::kernel::drivers::vga_hw::set_vbe_palette(display, range.start as u8, &physical);
         } else {
             let mut regs = Regs::empty();
             regs.rax = 0x4F09;
-            regs.rbx = u64::from(subfn);
-            regs.rcx = (entries.len() / 4) as u64;
-            regs.rdx = u64::from(start);
+            regs.rbx = 0;
+            regs.rcx = u64::from(range.end - range.start);
+            regs.rdx = u64::from(range.start);
             if let Err(error) = self.palette_call(machine, display, &mut regs, Some(&mut physical), true, true) {
                 crate::compact_println!("VBE: physical palette write failed: {:?}", error);
                 return Err(error);
             }
         }
-        *palette = next;
+        state.published[bytes.clone()].copy_from_slice(&rgb[bytes]);
         Ok(())
     }
 
@@ -1587,21 +1529,20 @@ impl crate::kernel::platform::VgaCap {
             Some(self.bios_ref(bios)?.mode(number).ok_or(BiosError::Rejected(0x014F))?)
         } else { None };
         self.bios(bios)?.set_mode_request(machine, self, request)?;
-        if let Some(mode) = mode {
-            if matches!(mode.format, crate::kernel::display::FormatSpec::Indexed8)
-                || mode.programmable_ramp
-            {
-                let mut entries = alloc::vec![0; 1024];
-                if !vga::VbePalette::new().read(0, &mut entries) {
-                    return Err(BiosError::InvalidFrame);
+        match mode {
+            Some(mode) => {
+                bios.mark_vbe(mode, request);
+                if matches!(mode.format, crate::kernel::display::FormatSpec::Indexed8)
+                    || mode.programmable_ramp
+                {
+                    let BiosDisplayWorkspace { active, native } = bios;
+                    let PhysicalVideoState::Vbe(state) = active else { unreachable!() };
+                    let standard = state.published;
+                    native.as_mut().ok_or(BiosError::NoNativeBios)?
+                        .push_palette(machine, self, state, 0..256, &standard)?;
                 }
-                bios.mark_vbe(mode, request);
-                self.bios_indexed_palette_call(machine, bios, 0, 0, &mut entries)?;
-            } else {
-                bios.mark_vbe(mode, request);
             }
-        } else {
-            bios.mark_legacy();
+            None => bios.mark_legacy(),
         }
         Ok(())
     }
@@ -1615,54 +1556,33 @@ impl crate::kernel::platform::VgaCap {
         self.bios(bios)?.set_bank(machine, self, bank)
     }
 
-    pub fn guest_bios_window<A: Core>(
+    /// The VBE state and firmware for an operation on the active VBE mode.
+    fn vbe_op<A: Core, R>(
         &mut self,
-        machine: &mut A,
         bios: &mut BiosDisplayWorkspace<A>,
-        set: Option<u16>,
+        op: impl FnOnce(&mut Self, &mut NativeBiosWorkspace<A>, &mut PhysicalVbeState) -> Result<R, BiosError>,
+    ) -> Result<R, BiosError> {
+        let BiosDisplayWorkspace { active, native } = bios;
+        let PhysicalVideoState::Vbe(state) = active else { return Err(BiosError::Rejected(0x014F)) };
+        op(self, native.as_deref_mut().ok_or(BiosError::NoNativeBios)?, state)
+    }
+
+    pub(crate) fn display_window<A: Core>(
+        &mut self, machine: &mut A, bios: &mut BiosDisplayWorkspace<A>, bank: u16,
+    ) -> Result<(), BiosError> {
+        self.vbe_op(bios, |display, native, state| native.window(machine, display, state, bank))
+    }
+
+    pub(crate) fn display_scan_line<A: Core>(
+        &mut self, machine: &mut A, bios: &mut BiosDisplayWorkspace<A>, pitch: u16,
     ) -> Result<u16, BiosError> {
-        let BiosDisplayWorkspace { active, native } = bios;
-        let PhysicalVideoState::Vbe(state) = active else { return Err(BiosError::Rejected(0x014F)); };
-        native.as_mut().ok_or(BiosError::NoNativeBios)?.window(machine, self, state, set)
+        self.vbe_op(bios, |display, native, state| native.scan_line(machine, display, state, pitch))
     }
 
-    pub fn guest_bios_display_start<A: Core>(
-        &mut self,
-        machine: &mut A,
-        bios: &mut BiosDisplayWorkspace<A>,
-        caller: &mut Regs,
+    pub(crate) fn display_start<A: Core>(
+        &mut self, machine: &mut A, bios: &mut BiosDisplayWorkspace<A>, start: (u16, u16), wait: bool,
     ) -> Result<(), BiosError> {
-        let BiosDisplayWorkspace { active, native } = bios;
-        let PhysicalVideoState::Vbe(state) = active else { return Err(BiosError::Rejected(0x014F)); };
-        native.as_mut().ok_or(BiosError::NoNativeBios)?.display_start(machine, self, state, caller)
-    }
-
-    pub fn guest_bios_scan_line_length<A: Core>(
-        &mut self,
-        machine: &mut A,
-        bios: &mut BiosDisplayWorkspace<A>,
-        caller: &mut Regs,
-    ) -> Result<(), BiosError> {
-        let BiosDisplayWorkspace { active, native } = bios;
-        let PhysicalVideoState::Vbe(state) = active else { return Err(BiosError::Rejected(0x014F)); };
-        native.as_mut().ok_or(BiosError::NoNativeBios)?.scan_line_length(machine, self, state, caller)
-    }
-
-    pub(crate) fn bios_indexed_palette_call<A: Core>(
-        &mut self,
-        machine: &mut A,
-        bios: &mut BiosDisplayWorkspace<A>,
-        subfn: u8,
-        start: u16,
-        entries: &mut [u8],
-    ) -> Result<(), BiosError> {
-        let BiosDisplayWorkspace { active, native } = bios;
-        let PhysicalVideoState::Vbe(state) = active else { return Err(BiosError::Rejected(0x014F)); };
-        let physical_dac = state.mode.vga_compatible
-            && matches!(state.mode.format, crate::kernel::display::FormatSpec::Indexed8);
-        native.as_mut().ok_or(BiosError::NoNativeBios)?.indexed_palette_call(
-            machine, self, &mut state.svga.palette, physical_dac, subfn, start, entries,
-        )
+        self.vbe_op(bios, |display, native, state| native.display_start(machine, display, state, start, wait))
     }
 
     pub fn bios_palette_call<A: Core>(
@@ -1810,85 +1730,28 @@ fn call_bank<A: Core>(
 }
 
 /// NEWAX-inspired scanline service. Keep memory validation in RetroOS and
-/// publish only the aligned, validated pitch to the NVIDIA registers.
-fn nvidia_scan_line(mut next: vga::SvgaState, subfn: u8, value: u16)
-    -> Option<(vga::SvgaState, vga::SvgaScanLine)>
+/// publish only the aligned, validated pitch to the NVIDIA registers. Returns
+/// the pitch to program and the 4F06h result.
+fn nvidia_scan_line(mode: vga::VbeMode, pitch: u16, subfn: u8, value: u16)
+    -> Option<(u16, vga::ScanLine)>
 {
-    let mut query = next.clone();
     match subfn {
         0 | 2 => {
-            let requested = next.scan_line(Some((value, subfn == 2)))?.bytes;
+            let requested = mode.scan_line_pitch(value, subfn == 2)?;
             let pitch = crate::kernel::drivers::nvidia_vga::aligned_pitch(requested)?;
-            next.scan_line(Some((pitch, true)))?;
-            if u32::from(pitch) * u32::from(next.config.height) > next.config.framebuffer_bytes {
+            if u32::from(pitch) * u32::from(mode.height) > mode.framebuffer_bytes {
                 return None;
             }
-            let (x, y) = next.start();
-            next = nvidia_start(next, x, y)?;
-            query = next.clone();
+            Some((pitch, mode.scan_line(pitch)))
         }
-        1 => {}
+        1 => Some((pitch, mode.scan_line(pitch))),
         3 => {
-            let max = (next.config.framebuffer_bytes / u32::from(next.config.height.max(1)))
+            let max = (mode.framebuffer_bytes / u32::from(mode.height.max(1)))
                 .min(u32::from(u16::MAX)) & !7;
-            query.scan_line(Some((max as u16, true)))?;
+            Some((pitch, mode.scan_line(mode.scan_line_pitch(max as u16, true)?)))
         }
-        _ => return None,
+        _ => None,
     }
-    Some((next, query.scan_line(None)?))
-}
-
-/// Check the entire viewport with wide arithmetic before writing hardware.
-/// A malicious 16-bit X/Y request can overflow the generic u32 calculation.
-fn nvidia_start(mut next: vga::SvgaState, x: u16, y: u16) -> Option<vga::SvgaState> {
-    let pitch = u64::from(next.logical_pitch.get());
-    let step = u64::from(next.config.bits_per_pixel.div_ceil(8));
-    let start = u64::from(y) * pitch + u64::from(x) * step;
-    let visible = u64::from(next.config.height.saturating_sub(1)) * pitch
-        + u64::from(next.config.width) * step;
-    if start + visible > u64::from(next.config.framebuffer_bytes) { return None; }
-    next.display_start(Some((x, y)))?;
-    Some(next)
-}
-
-/// NEWAX's display-start replacement: firmware is bypassed, while the same
-/// validated shadow is used for get operations and display-owner handovers.
-fn nvidia_display_start(
-    display: &crate::kernel::platform::VgaCap,
-    state: &mut PhysicalVbeState,
-    caller: &mut Regs,
-) -> Result<(), BiosError> {
-    use crate::kernel::drivers::nvidia_vga as nv;
-    let subfn = caller.rbx as u8;
-    let mut next = state.svga.clone();
-    match subfn {
-        1 => {
-            let (x, y) = next.start();
-            caller.rcx = (caller.rcx & !0xFFFF) | u64::from(x);
-            caller.rdx = (caller.rdx & !0xFFFF) | u64::from(y);
-        }
-        4 => { caller.rcx &= !0xFFFF; } // We complete flips synchronously.
-        0 | 0x80 | 2 | 0x82 => {
-            let (x, y) = if matches!(subfn, 2 | 0x82) {
-                let offset = caller.rcx as u32;
-                let pitch = u32::from(next.logical_pitch.get());
-                let step = u32::from(next.config.bits_per_pixel.div_ceil(8));
-                if pitch == 0 || step == 0 || !(offset % pitch).is_multiple_of(step) {
-                    return Err(BiosError::InvalidFrame);
-                }
-                (u16::try_from(offset % pitch / step).map_err(|_| BiosError::InvalidFrame)?,
-                    u16::try_from(offset / pitch).map_err(|_| BiosError::InvalidFrame)?)
-            } else { (caller.rcx as u16, caller.rdx as u16) };
-            next = nvidia_start(next, x, y).ok_or(BiosError::InvalidFrame)?;
-            if !nv::set_start(display, next.display_byte_offset() as u32, subfn & 0x80 != 0) {
-                return Err(BiosError::InvalidFrame);
-            }
-            state.svga = next;
-        }
-        _ => return Err(BiosError::Rejected(0x014F)),
-    }
-    caller.rax = (caller.rax & !0xFFFF) | 0x004F;
-    Ok(())
 }
 
 fn parse_vbe_mode(
@@ -1985,75 +1848,61 @@ fn parse_vbe_mode(
 mod nvidia_tests {
     use super::*;
 
-    fn surface() -> vga::SvgaState {
-        vga::SvgaState::new(0x101, vga::SvgaAccess::Linear, vga::SvgaConfig {
-            width: 640, height: 480, bits_per_pixel: 8,
-            banked_pitch: 640, linear_pitch: 640, framebuffer_bytes: 640 * 480 * 2,
-            palette_capable: true,
-        })
+    fn surface() -> vga::VbeMode {
+        vga::VbeMode { number: 0x101, width: 640, height: 480, bpp: 8, linear: true,
+            framebuffer_bytes: 640 * 480 * 2 }
     }
 
     #[test]
     fn mode_changes_keep_the_installed_register_page_and_fork_gets_its_own() {
-        let mut device = EmulatedVga::initial_mode3();
+        let device = EmulatedVga::initial_mode3();
         let installed = device.planar.share();
-        assert!(installed.same_device(&device.state.legacy().unwrap().registers));
-        device.set_state(vga::VgaState::Vbe(alloc::boxed::Box::new(surface())));
-        assert!(installed.same_device(&device.planar));
+        assert!(installed.same_device(&device.state.registers));
+        device.state.set_display(vga::Display::SvgaVbe { mode: surface() });
         assert_eq!(installed.enabled.get(), 0);
-        device.set_state(vga::VgaState::new_mode3());
-        assert!(installed.same_device(&device.state.legacy().unwrap().registers));
+        assert_eq!(installed.vbe_mode(), Some(surface()));
+        device.state.set_display(vga::Display::Vga);
+        assert!(installed.same_device(&device.state.registers));
         assert_eq!(installed.enabled.get(), 1);
         let child = device.clone_for_fork();
         assert!(!installed.same_device(&child.planar));
-        assert!(child.planar.same_device(&child.state.legacy().unwrap().registers));
+        assert!(child.planar.same_device(&child.state.registers));
         child.planar.seq.set(2, 7);
         assert_ne!(installed.seq.get(2), 7);
     }
 
     #[test]
     fn pitch_is_aligned_and_bounded_by_complete_visible_frame() {
-        let original = surface();
-        let (next, result) = nvidia_scan_line(original.clone(), 2, 641).unwrap();
-        assert_eq!(next.logical_pitch.get(), 648);
+        let (pitch, result) = nvidia_scan_line(surface(), 640, 2, 641).unwrap();
+        assert_eq!(pitch, 648);
         assert_eq!(result.bytes, 648);
         assert_eq!(result.lines, 948);
-        assert!(nvidia_scan_line(original.clone(), 2, 639).is_none());
-        assert!(nvidia_scan_line(original.clone(), 2, 1281).is_none());
-        assert!(nvidia_scan_line(original.clone(), 2, 65535).is_none());
-        let mut flipped = original.clone();
-        flipped.display_start(Some((0, 480))).unwrap();
-        assert!(nvidia_scan_line(flipped, 2, 648).is_none());
+        assert!(nvidia_scan_line(surface(), 640, 2, 639).is_none());
+        assert!(nvidia_scan_line(surface(), 640, 2, 1281).is_none());
+        assert!(nvidia_scan_line(surface(), 640, 2, 65535).is_none());
+        // A page flipped to the second image no longer fits at the wider pitch.
+        assert!(surface().start_offset(648, 0, 480).is_none());
     }
 
     #[test]
     fn max_pitch_query_does_not_change_current_pitch() {
-        let (next, result) = nvidia_scan_line(surface(), 3, 0).unwrap();
-        assert_eq!(next.logical_pitch.get(), 640);
+        let (pitch, result) = nvidia_scan_line(surface(), 640, 3, 0).unwrap();
+        assert_eq!(pitch, 640);
         assert_eq!(result.bytes, 1280);
         assert_eq!(result.lines, 480);
-        let (_, current) = nvidia_scan_line(next, 1, 0).unwrap();
+        let (_, current) = nvidia_scan_line(surface(), pitch, 1, 0).unwrap();
         assert_eq!(current.bytes, 640);
-        let mut rgb = surface();
-        rgb.config.bits_per_pixel = 32;
-        rgb.config.framebuffer_bytes *= 4;
-        rgb.logical_pitch.set(2560);
-        let (_, result) = nvidia_scan_line(rgb, 0, 641).unwrap();
+        let rgb = vga::VbeMode { bpp: 32, framebuffer_bytes: 640 * 480 * 8, ..surface() };
+        let (_, result) = nvidia_scan_line(rgb, 2560, 0, 641).unwrap();
         assert_eq!((result.bytes, result.pixels), (2568, 642));
     }
 
     #[test]
-    fn page_flip_rejects_offscreen_and_overflow_without_changing_state() {
-        let original = surface();
-        let flipped = nvidia_start(original.clone(), 0, 480).unwrap();
-        assert_eq!(flipped.display_byte_offset(), 640 * 480);
-        assert!(nvidia_start(original.clone(), 1, 480).is_none());
-        assert!(nvidia_start(original.clone(), 0, 481).is_none());
-        let mut huge = original.clone();
-        huge.logical_pitch.set(65528);
-        huge.config.bits_per_pixel = 32;
-        huge.config.framebuffer_bytes = u32::MAX;
-        assert!(nvidia_start(huge, u16::MAX, u16::MAX).is_none());
-        assert_eq!(original.start(), (0, 0));
+    fn page_flip_rejects_offscreen_and_overflow() {
+        assert_eq!(surface().start_offset(640, 0, 480), Some(640 * 480));
+        assert!(surface().start_offset(640, 1, 480).is_none());
+        assert!(surface().start_offset(640, 0, 481).is_none());
+        let huge = vga::VbeMode { bpp: 32, framebuffer_bytes: u32::MAX, ..surface() };
+        assert!(huge.start_offset(65528, u16::MAX, u16::MAX).is_none());
     }
 }

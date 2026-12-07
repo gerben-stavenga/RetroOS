@@ -9,18 +9,19 @@ const TEXT40: VgaMode = VgaMode::Text { cols: 40, rows: 25, cell_w: 18, cell_h: 
 
 #[test]
 fn vbe_status_bar_restarts_at_zero_below_scrolled_playfield() {
-    let mut state = vga::SvgaState::new(0x140, vga::SvgaAccess::Linear, vga::SvgaConfig {
-        width: 320, height: 240, bits_per_pixel: 8, banked_pitch: 336,
-        linear_pitch: 336, framebuffer_bytes: 1024 * 1024, palette_capable: true,
-    });
-    assert_eq!(state.line_compare(), usize::MAX);
+    let state = vga::VgaState::new();
+    state.set_display(vga::Display::SvgaVbe { mode: vga::VbeMode {
+        number: 0x140, width: 320, height: 240, bpp: 8, linear: true, framebuffer_bytes: 1024 * 1024,
+    } });
+    state.svga.logical_pitch.set(336);
+    assert_eq!(state.line_compare(240), usize::MAX);
     // Stargunner's 200-line playfield uses 400 physical VGA scanlines.
-    for (index, value) in [(0x18, 0x8F), (7, 0x10), (9, 1)] {
-        state.port_write(0x3D4, index);
-        state.port_write(0x3D5, value);
-        assert_eq!(state.port_read(0x3D5), value);
+    for (index, value) in [(0x18u8, 0x8Fu8), (7, 0x10), (9, 1)] {
+        assert!(state.vga_out(0x3D4, u16::from(index), false));
+        assert!(state.vga_out(0x3D5, u16::from(value), false));
+        assert_eq!(state.vga_in(0x3D5), Some(value));
     }
-    assert_eq!(state.line_compare(), 200);
+    assert_eq!(state.line_compare(240), 200);
 
     // Distinct rows at the viewport and status-bar origins, with padding
     // between scanlines. Exercise both complete-frame and packed-row paths.
@@ -166,7 +167,7 @@ fn packed_rows_share_tail_storage_without_corrupting_following_rows() {
 
 #[test]
 fn packed_text_reads_cells_and_font_directly_from_vga_planes() {
-    let mut state = vga::LegacyVgaState::new_mode3_boxed();
+    let mut state = vga::VgaState::new_mode3_boxed();
     let layout = state.layout();
     state.planes[layout.index(0, 0)] = b'A';
     state.planes[layout.index(1, 0)] = 0x0F;
@@ -277,7 +278,7 @@ fn standard_text_requires_live_mode3_environment() {
 
 #[test]
 fn initial_mode3_state_is_complete() {
-    let state = vga_render::LegacyVgaState::new_mode3_boxed();
+    let state = vga_render::VgaState::new_mode3_boxed();
     assert_eq!(state.classify_mode(), Some(TEXT80));
     assert_eq!(state.planes.len(), 4 * 0x10000);
 
@@ -339,7 +340,7 @@ fn both_layouts_are_complete_bijections() {
 
 #[test]
 fn register_writes_move_vram_with_the_cpu_aperture() {
-    let mut state = *vga::LegacyVgaState::new_mode3_boxed();
+    let mut state = *vga::VgaState::new_mode3_boxed();
     let mut vram = state.planes.clone();
     // Materializing mode 3 produces the complete odd/even ordering. Its first
     // 32K is exactly the B800 CPU view, while plane set 2/3 remains preserved
@@ -376,7 +377,7 @@ fn register_writes_move_vram_with_the_cpu_aperture() {
 
 #[test]
 fn trapped_addressing_is_independent_of_backing_layout() {
-    let mut state = *vga::LegacyVgaState::new_mode3_boxed();
+    let mut state = *vga::VgaState::new_mode3_boxed();
     let mut vram = state.planes.clone();
     assert_eq!(state.layout(), VramLayout::OddEven);
 
@@ -413,7 +414,7 @@ fn trapped_addressing_is_independent_of_backing_layout() {
 
 #[test]
 fn cpu_reads_and_writes_translate_to_the_same_plane_offset() {
-    let state = *vga::LegacyVgaState::new_mode3_boxed();
+    let state = *vga::VgaState::new_mode3_boxed();
     for seq_mode in (0..16).step_by(2) {
         state.seq.set(4, seq_mode);
         for read_mode in [0, 8, 0x10, 0x18] {
@@ -442,7 +443,7 @@ fn cpu_reads_and_writes_translate_to_the_same_plane_offset() {
 
 #[test]
 fn paired_addressing_survives_independent_read_and_write_plane_selection() {
-    let state = *vga::LegacyVgaState::new_mode3_boxed();
+    let state = *vga::VgaState::new_mode3_boxed();
     state.seq.set(2, 1);
     state.gc.set(5, 0); // VChess reads plane 0 while writes remain odd/even.
     assert_eq!(state.cpu_write_address(0x2000), (0x1000, 1));
@@ -462,7 +463,7 @@ fn paired_addressing_survives_independent_read_and_write_plane_selection() {
 
 #[test]
 fn byte_mode_odd_even_blits_preserve_full_plane_offsets() {
-    let state = vga::LegacyVgaState::new();
+    let state = vga::VgaState::new();
     let regs = vga::bios_mode_regs(0x13).unwrap();
     state.seq.write(regs.seq);
     state.gc.write(regs.gc);
@@ -501,7 +502,7 @@ fn byte_mode_odd_even_blits_preserve_full_plane_offsets() {
 
 #[test]
 fn byte_mode_odd_even_cannot_use_compact_text_alias() {
-    let mut state = *vga::LegacyVgaState::new_mode3_boxed();
+    let mut state = *vga::VgaState::new_mode3_boxed();
     assert!(matches!(state.cpu_aperture(), vga::CpuAperture::Direct { .. }));
     state.port_write(0x3D4, 0x17);
     let write = state.port_write(0x3D5, state.crtc.get(0x17) | 0x40);
@@ -516,7 +517,7 @@ fn byte_mode_odd_even_cannot_use_compact_text_alias() {
 
 #[test]
 fn odd_even_map_zero_exposes_the_full_128k_aperture() {
-    let state = vga::LegacyVgaState::new();
+    let state = vga::VgaState::new();
     let regs = vga::bios_mode_regs(3).unwrap();
     state.seq.write(regs.seq);
     state.gc.write(regs.gc);
@@ -535,7 +536,7 @@ fn odd_even_map_zero_exposes_the_full_128k_aperture() {
 
 #[test]
 fn unchained_single_plane_reads_still_trap() {
-    let state = vga::LegacyVgaState::new();
+    let state = vga::VgaState::new();
     state.seq.set(4, 0x04);
     state.seq.set(2, 0x04);
     state.gc.set(4, 2);
@@ -545,7 +546,7 @@ fn unchained_single_plane_reads_still_trap() {
 
 #[test]
 fn mode6_is_sequential_plane_zero_and_trapped() {
-    let state = vga::LegacyVgaState::new();
+    let state = vga::VgaState::new();
     let regs = vga::bios_mode_regs(6).unwrap();
     state.seq.write(regs.seq);
     state.gc.write(regs.gc);
@@ -891,8 +892,8 @@ fn initial_vga_palette_has_standard_greys_and_hue_rings() {
     }
     assert!(p[248 * 3..].iter().all(|&v| v == 0));
     assert!(p.iter().all(|&v| v <= 63));
-    assert_eq!(vga::LegacyVgaState::new().dac.read(), p);
-    assert_eq!(vga::LegacyVgaState::new_boxed().dac.read(), p);
+    assert_eq!(vga::VgaState::new().dac.read(), p);
+    assert_eq!(vga::VgaState::new_boxed().dac.read(), p);
 }
 
 #[test]
@@ -1080,7 +1081,7 @@ fn text_cursor_tracks_page_shape_disable_and_blink_in_both_renderers() {
 
 #[test]
 fn display_start_waits_for_retrace_before_fine_pan_wrap() {
-    let mut state = vga::LegacyVgaState::new();
+    let mut state = vga::VgaState::new();
     state.crtc.set(0x0d, 29);
     state.latch_display_start(10);
     state.latch_pixel_pan(10);
@@ -1103,7 +1104,7 @@ fn display_start_waits_for_retrace_before_fine_pan_wrap() {
 
 #[test]
 fn active_frame_scroll_writes_keep_both_old_latches_until_retrace() {
-    let mut state = vga::LegacyVgaState::new_boxed();
+    let mut state = vga::VgaState::new_boxed();
     state.crtc.set(0x0d, 29);
     state.latch_display_start(10);
     state.latch_pixel_pan(10);
@@ -1124,7 +1125,7 @@ fn active_frame_scroll_writes_keep_both_old_latches_until_retrace() {
 
 #[test]
 fn display_start_latches_before_next_frames_write() {
-    let mut state = vga::LegacyVgaState::new_boxed();
+    let mut state = vga::VgaState::new_boxed();
     state.latch_display_start(1);
     state.crtc.set(0x0c, 0x21);
     state.crtc.set(0x0d, 0x1d);
@@ -1140,7 +1141,7 @@ fn display_start_latches_before_next_frames_write() {
 
 #[test]
 fn beam_status_and_scroll_latches_share_programmed_edges() {
-    let mut state = vga::LegacyVgaState::new_boxed();
+    let mut state = vga::VgaState::new_boxed();
     let regs = vga::bios_mode_regs(0x0d).unwrap();
     state.crtc.write(regs.crtc);
     state.seq.write(regs.seq);
@@ -1183,7 +1184,7 @@ fn beam_status_and_scroll_latches_share_programmed_edges() {
 
 #[test]
 fn beam_uses_mode_specific_refresh_and_wrapped_retrace_end() {
-    let state = vga::LegacyVgaState::new_boxed();
+    let state = vga::VgaState::new_boxed();
     let regs = vga::bios_mode_regs(0x12).unwrap();
     state.crtc.write(regs.crtc);
     state.seq.write(regs.seq);
@@ -1324,7 +1325,7 @@ fn beam_retrace_can_wrap_through_frame_start() {
 #[test]
 fn beam_deadline_rounding_never_fires_early() {
     use vga::beam::Timing;
-    let state = vga::LegacyVgaState::new_mode3_boxed();
+    let state = vga::VgaState::new_mode3_boxed();
     let timing = Timing::from_registers(state.misc_output.get(), &state.seq.read(), &state.crtc.read());
     for clock in [1, 7, 100, 999, 45_000, 1_000_000, 9_000_000_000] {
         let deadline = timing.time_at(clock);
@@ -1349,9 +1350,9 @@ fn beam_reprogramming_does_not_replay_old_rows() {
     assert_eq!(clock.next(80).unwrap().clock, 80);
 }
 
-fn tiny_scanout_device() -> (vga::LegacyVgaState, vga::memory::Memory<'static>, vga::beam::Timing) {
+fn tiny_scanout_device() -> (vga::VgaState, vga::memory::Memory<'static>, vga::beam::Timing) {
     use std::sync::atomic::AtomicU8;
-    let state = vga::LegacyVgaState::new();
+    let state = vga::VgaState::new();
     state.seq.set(1, 1);
     state.seq.set(4, 4);
     state.gc.set(6, 1);
@@ -1461,7 +1462,7 @@ fn scanout_sync_and_async_drivers_produce_identical_images() {
 
 #[test]
 fn scanout_shares_registers_but_process_clone_does_not() {
-    let original = vga::LegacyVgaState::new();
+    let original = vga::VgaState::new();
     let consumer = original.scanout_view();
     let child = original.clone();
     original.crtc.set(0x0d, 42);
@@ -1487,14 +1488,72 @@ fn stalled_scanout_discards_partial_frame_and_recovers() {
 }
 
 
+fn vbe_640x480() -> vga::VbeMode {
+    vga::VbeMode { number: 0x101, width: 640, height: 480, bpp: 8, linear: true,
+        framebuffer_bytes: 640 * 480 * 2 }
+}
+
+#[test]
+fn vbe_is_a_display_of_the_one_register_file() {
+    let state = vga::VgaState::new();
+    assert_eq!(state.display(), vga::Display::Vga);
+    state.set_display(vga::Display::SvgaVbe { mode: vbe_640x480() });
+    assert_eq!(state.enabled.get(), 0);
+    assert_eq!(state.vbe_window(None), None, "linear modes have no bank window");
+    assert_eq!(state.vbe_scan_line(Some((800, true))).map(|line| line.bytes), Some(800));
+    assert!(state.vbe_set_display_start(4, 200));
+    assert_eq!(state.svga.display_byte_offset(&vbe_640x480()), 200 * 800 + 4);
+    assert_eq!(state.svga.visible_frame_bytes(&vbe_640x480()), 480 * 800);
+    assert!(!state.vbe_set_display_start(0, 481), "viewport must fit");
+    assert_eq!(state.vbe_display_start(), (4, 200));
+    state.set_display(vga::Display::Vga);
+    assert_eq!(state.enabled.get(), 1);
+    assert_eq!(state.vbe_mode(), None);
+}
+
+#[test]
+fn dac_width_switch_keeps_colours() {
+    let state = vga::VgaState::new();
+    state.set_display(vga::Display::SvgaVbe { mode: vbe_640x480() });
+    assert!(state.vbe_palette_write(7, &[1, 17, 63, 0]));
+    assert_eq!(&state.dac_rgb8()[7 * 3..8 * 3], &[255, 69, 4]);
+    assert!(state.set_dac_width(8));
+    let mut entry = [0; 4];
+    assert!(state.vbe_palette_read(7, &mut entry));
+    assert_eq!(entry, [4, 69, 255, 0]);
+    assert_eq!(&state.dac_rgb8()[7 * 3..8 * 3], &[255, 69, 4]);
+    assert!(!state.set_dac_width(7));
+}
+
+#[test]
+fn vbe_compatibility_dac_uses_device_palette() {
+    let state = vga::VgaState::new();
+    state.set_display(vga::Display::SvgaVbe { mode: vbe_640x480() });
+    assert!(state.vga_out(0x3C8, 12, false));
+    for value in [2, 3, 4] { assert!(state.vga_out(0x3C9, value, false)); }
+    let mut entry = [0; 4];
+    assert!(state.vbe_palette_read(12, &mut entry));
+    assert_eq!(entry, [4, 3, 2, 0]);
+    assert!(state.vga_out(0x3C7, 12, false));
+    assert_eq!(state.vga_in(0x3C9), Some(2));
+    assert_eq!(state.vga_in(0x3C9), Some(3));
+    assert_eq!(state.vga_in(0x3C9), Some(4));
+}
+
+/// An 8x4 packed VBE mode with room for several images.
+fn tiny_vbe() -> vga::VgaState {
+    let state = vga::VgaState::new();
+    state.set_display(vga::Display::SvgaVbe { mode: vga::VbeMode {
+        number: 0x140, width: 8, height: 4, bpp: 8, linear: true, framebuffer_bytes: 256,
+    } });
+    state
+}
+
 #[test]
 fn vbe_scanout_fetches_live_registers_and_pixels_without_publication() {
     use std::sync::atomic::AtomicU8;
-    let mut device = vga::SvgaState::new(0x140, vga::SvgaAccess::Linear, vga::SvgaConfig {
-        width: 8, height: 4, bits_per_pixel: 8, banked_pitch: 8,
-        linear_pitch: 8, framebuffer_bytes: 256, palette_capable: true,
-    });
-    device.palette.write(1, &[0, 0, 63, 0, 0, 63, 0, 0]);
+    let device = tiny_vbe();
+    assert!(device.vbe_palette_write(1, &[0, 0, 63, 0, 0, 63, 0, 0]));
     let bytes = Box::leak((0..256).map(|_| AtomicU8::new(0)).collect::<Vec<_>>().into_boxed_slice());
     let memory = vga::memory::Memory::from_bytes(bytes);
     memory.range(0, 32).fill(1);
@@ -1507,21 +1566,21 @@ fn vbe_scanout_fetches_live_registers_and_pixels_without_publication() {
         front.clone()
     };
     assert_packed_colour(&advance(0, 20_000), 0, 4, 0x00ff0000);
-    device.display_start(Some((0, 8))).unwrap();
+    assert!(device.vbe_set_display_start(0, 8));
     assert_packed_colour(&advance(20_000, 40_000), 0, 4, 0x0000ff00);
-    device.palette.write(2, &[63, 0, 0, 0]);
+    assert!(device.vbe_palette_write(2, &[63, 0, 0, 0]));
     assert_packed_colour(&advance(40_000, 60_000), 0, 4, 0x000000ff);
     memory.range(64, 32).fill(1);
     assert_packed_colour(&advance(60_000, 80_000), 0, 4, 0x00ff0000);
     // A pitch change and page flip require no consumer rebind either.
-    device.scan_line(Some((16, true))).unwrap();
-    device.display_start(Some((0, 4))).unwrap();
+    device.vbe_scan_line(Some((16, true))).unwrap();
+    assert!(device.vbe_set_display_start(0, 4));
     for row in 0..4 { memory.range(64 + row * 16, 8).fill(2); }
     assert_packed_colour(&advance(80_000, 100_000), 0, 4, 0x000000ff);
     // CRTC Line Compare resets the address generator below row two.
-    for (index, value) in [(0x18, 1), (7, 0), (9, 0)] {
-        device.port_write(0x3d4, index);
-        device.port_write(0x3d5, value);
+    for (index, value) in [(0x18u16, 1u16), (7, 0), (9, 0)] {
+        assert!(device.vga_out(0x3d4, index, false));
+        assert!(device.vga_out(0x3d5, value, false));
     }
     let image = advance(100_000, 120_000);
     assert_packed_colour(&image, 0, 2, 0x000000ff);
@@ -1530,31 +1589,28 @@ fn vbe_scanout_fetches_live_registers_and_pixels_without_publication() {
 
 #[test]
 fn vbe_scanout_reference_and_process_clone_have_distinct_ownership() {
-    let mut original = vga::SvgaState::new(0x140, vga::SvgaAccess::Linear, vga::SvgaConfig {
-        width: 8, height: 4, bits_per_pixel: 8, banked_pitch: 8,
-        linear_pitch: 8, framebuffer_bytes: 256, palette_capable: true,
-    });
-    original.palette.write(7, &[0, 0, 0, 0]);
+    let original = tiny_vbe();
+    assert!(original.vbe_palette_write(7, &[0, 0, 0, 0]));
     let consumer = original.scanout_view();
     let child = original.clone();
-    original.display_start(Some((0, 8))).unwrap();
-    original.scan_line(Some((16, true))).unwrap();
-    original.palette.write(7, &[0, 0, 63, 0]);
-    assert_eq!(consumer.start(), (0, 8));
-    assert_eq!(consumer.logical_pitch.get(), 16);
-    assert_eq!(consumer.palette.rgb.get(21), 255);
-    assert_eq!(child.start(), (0, 0));
-    assert_eq!(child.logical_pitch.get(), 8);
-    assert_ne!(child.palette.rgb.get(21), 255);
+    original.vbe_scan_line(Some((16, true))).unwrap();
+    assert!(original.vbe_set_display_start(0, 8));
+    assert!(original.vbe_palette_write(7, &[0, 0, 63, 0]));
+    assert_eq!(consumer.vbe_display_start(), (0, 8));
+    assert_eq!(consumer.svga.logical_pitch.get(), 16);
+    assert_eq!(consumer.dac_rgb8()[21], 255);
+    assert_eq!(child.vbe_display_start(), (0, 0));
+    assert_eq!(child.svga.logical_pitch.get(), 8);
+    assert_ne!(child.dac_rgb8()[21], 255);
     drop(original);
-    assert_eq!(consumer.start(), (0, 8));
+    assert_eq!(consumer.vbe_display_start(), (0, 8));
 }
 
 
 #[test]
 fn sequential_write_span_matches_vga_alu_for_every_plane_mask_and_wrap() {
     use std::sync::atomic::{AtomicU8, Ordering};
-    let state = vga::LegacyVgaState::new();
+    let state = vga::VgaState::new();
     state.seq.set(4, 4);
     state.gc.set(6, 1);
     state.gc.set(8, 255);
@@ -1587,7 +1643,7 @@ fn sequential_write_span_matches_vga_alu_for_every_plane_mask_and_wrap() {
 #[test]
 fn sequential_write_span_declines_other_addressing_and_alu_modes_without_accesses() {
     use std::sync::atomic::{AtomicU8, Ordering};
-    let state = vga::LegacyVgaState::new();
+    let state = vga::VgaState::new();
     state.seq.set(4, 4);
     state.gc.set(6, 1);
     state.gc.set(8, 255);
@@ -1614,8 +1670,8 @@ fn sequential_write_span_declines_other_addressing_and_alu_modes_without_accesse
                 (0x3c4, 0x0404, true), (0x3c5, 8, false),
                 (0x3c5, 0x0402, true),
             ] {
-                let mut actual = ::vga::LegacyVgaState::new_boxed();
-                let mut expected = ::vga::LegacyVgaState::new_boxed();
+                let mut actual = ::vga::VgaState::new_boxed();
+                let mut expected = ::vga::VgaState::new_boxed();
                 for state in [&mut actual, &mut expected] {
                     state.seq.set(4, memory_mode);
                     state.seq_index.set(2);

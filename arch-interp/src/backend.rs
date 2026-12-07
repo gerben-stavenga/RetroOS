@@ -84,26 +84,33 @@ impl X86 for Interp {
 impl Memory for Interp {
     fn alias_mappings(&mut self, a: arch_abi::UserPage, b: arch_abi::UserPage, count: usize,
         pages: arch_abi::page_supply::PageInput) -> (Result<(), arch_abi::MappingError>, arch_abi::page_supply::PageInput) {
+        arch_abi::landing::assert_not_fixed(a, count);
+        arch_abi::landing::assert_not_fixed(b, count);
         crate::phys::with_input(pages, || crate::paging::rearrange_mappings(a, b, count, false))
     }
 
     fn swap_mappings(&mut self, a: arch_abi::UserPage, b: arch_abi::UserPage, count: usize,
         pages: arch_abi::page_supply::PageInput) -> (Result<(), arch_abi::MappingError>, arch_abi::page_supply::PageInput) {
+        arch_abi::landing::assert_not_fixed(a, count);
+        arch_abi::landing::assert_not_fixed(b, count);
         crate::phys::with_input(pages, || crate::paging::rearrange_mappings(a, b, count, true))
     }
 
     fn edit_mappings(&mut self, start: arch_abi::UserPage, count: usize, operation: arch_abi::mapping::Edit,
         pages: arch_abi::page_supply::PageInput) -> (Result<(), arch_abi::MappingFailure>, arch_abi::page_supply::PageInput) {
+        arch_abi::landing::assert_not_fixed(start, count);
         crate::phys::with_input(pages, || crate::paging::edit_mappings(start, count, operation))
     }
 
     fn replace_mappings(&mut self, start: arch_abi::UserPage, entries: &[arch_abi::mapping::Install<'_>], pages: arch_abi::page_supply::PageInput) -> (Result<(), arch_abi::MappingFailure>, arch_abi::page_supply::PageInput) {
+        arch_abi::landing::assert_not_fixed(start, entries.len());
         crate::phys::with_input(pages, || {
             crate::paging::mapping_batch(start, entries.len(), |page, index| crate::paging::replace_user_mapping(page, entries[index].entry()))
         })
     }
 
     fn fill_mappings(&mut self, start: arch_abi::UserPage, count: usize, entry: arch_abi::mapping::Install<'_>, pages: arch_abi::page_supply::PageInput) -> (Result<(), arch_abi::MappingFailure>, arch_abi::page_supply::PageInput) {
+        arch_abi::landing::assert_not_fixed(start, count);
         crate::phys::with_input(pages, || {
             crate::paging::mapping_batch(start, count, |page, _| crate::paging::replace_user_mapping(page, entry.entry()))
         })
@@ -118,7 +125,7 @@ impl Memory for Interp {
         old
     }
 
-    fn supply_pages(&self, pages: arch_abi::page_supply::PageInput) -> (usize, arch_abi::page_supply::PageInput) {
+    fn supply_pages(&mut self, pages: arch_abi::page_supply::PageInput) -> (usize, arch_abi::page_supply::PageInput) {
         crate::phys::supply_pages(pages)
     }
     fn user_fork(&mut self, child: &mut AddressSpace, pages: arch_abi::page_supply::PageInput) -> ((), arch_abi::page_supply::PageInput) {

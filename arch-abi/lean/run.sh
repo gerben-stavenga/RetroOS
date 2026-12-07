@@ -21,6 +21,10 @@ charon rustc --preset=aeneas \
 echo "=== 4. Aeneas: mapping_core.llbc -> Lean 4 ==="
 aeneas -backend lean -dest "$LEAN_DIR/ArchAbi" "$LEAN_DIR/mapping_core.llbc"
 
+# LEAN_EXTRACT_ONLY=1 regenerates the Aeneas output and stops: CI uses it to
+# check that the committed *Core.lean files still match the Rust sources.
+if [ "${LEAN_EXTRACT_ONLY:-0}" = 1 ]; then exit 0; fi
+
 echo "=== 5. Lean 4: kernel-check arch-abi contract & shared proofs ==="
 mkdir -p "$LEAN_DIR/.lake"
 if [ ! -e "$LEAN_DIR/.lake/packages" ] && [ -d "$HOME/.aeneas/backends/lean/.lake/packages" ]; then
@@ -29,5 +33,7 @@ fi
 cd "$LEAN_DIR"
 lake build
 
-echo "=== 6. Literate Spec: ArchAbi/*.lean -> arch-abi/SPEC.md ==="
-python3 "$LEAN_DIR/render_spec.py"
+if [ "${LEAN_SKIP_DOCS:-0}" != 1 ]; then
+    echo "=== 6. Verso literate specification (HTML) ==="
+    lake query :literateHtml
+fi

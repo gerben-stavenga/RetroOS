@@ -1,0 +1,81 @@
+# Verso literate HTML: render the original checked Lean modules.
+order = ["ArchAbi.Interface", "ArchAbi.Spec", "ArchAbi.Invariant", "ArchAbi.Theorems", "ArchAbi.Refinement", "ArchAbi.Contract", "ArchAbi.PageSupply", "ArchAbi.MappingProofs", "ArchAbi.TrustBase", "ArchAbi.Audit", "ArchAbi.AuditLib", "ArchAbi.ProofOverview"]
+docstrings_as_text = true
+landing_page = "ArchAbi.Interface"
+
+[[targets]]
+module = "ArchAbi.Interface"
+
+[[targets]]
+module = "ArchAbi.ProofOverview"
+
+[[targets]]
+module = "ArchAbi.Spec"
+
+[[targets]]
+module = "ArchAbi.Invariant"
+
+[[targets]]
+module = "ArchAbi.Theorems"
+
+[[targets]]
+module = "ArchAbi.Refinement"
+
+[[targets]]
+module = "ArchAbi.Contract"
+
+[[targets]]
+module = "ArchAbi.PageSupply"
+
+[[targets]]
+module = "ArchAbi.MappingProofs"
+
+[[targets]]
+module = "ArchAbi.TrustBase"
+
+[[targets]]
+module = "ArchAbi.Audit"
+
+[[targets]]
+module = "ArchAbi.AuditLib"
+
+[metadata]
+title = "RetroOS Architecture ABI"
+description = "Literate Lean specification, proofs, refinement and explicit trusted assumptions."
+
+[modules."ArchAbi.Interface"]
+title = "Rust interface and functions"
+show_imports = false
+
+[modules."ArchAbi.Spec"]
+title = "Abstract machine specification"
+
+[modules."ArchAbi.Invariant"]
+title = "Global machine invariants"
+
+[modules."ArchAbi.Theorems"]
+title = "Kernel-facing guarantees"
+
+[modules."ArchAbi.Refinement"]
+title = "Backend refinement"
+
+[modules."ArchAbi.Contract"]
+title = "Backend contracts"
+
+[modules."ArchAbi.PageSupply"]
+title = "Page supply and reference counts"
+
+[modules."ArchAbi.MappingProofs"]
+title = "Mapping algorithms"
+
+[modules."ArchAbi.TrustBase"]
+title = "Trusted computing base and headline theorems"
+
+[modules."ArchAbi.Audit"]
+title = "Axiom audit"
+
+[modules."ArchAbi.AuditLib"]
+title = "Shared audit implementation"
+
+[modules."ArchAbi.ProofOverview"]
+title = "Verification overview and axiom dependencies"

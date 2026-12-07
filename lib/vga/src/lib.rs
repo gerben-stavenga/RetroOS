@@ -228,401 +228,6 @@ pub fn load_font_map(
 pub use planar::{planar_write, planar_read};
 
 
-/// The 16 standard CGA/EGA text colours as 6-bit DAC triples (R,G,B each 0..63),
-/// in attribute-index order (0 = black … 15 = white). These occupy DAC entries
-/// 0..15 in the generic 256-colour fallback palette. Text modes use the
-/// Complete palette/ramp and compatibility-DAC state for one SVGA device.
-/// Components are canonical eight-bit values; six-bit VBE/DAC interfaces
-/// convert only while entering or leaving this object.
-#[derive(Debug)]
-pub struct PaletteRegisters {
-    pub rgb: registers::Bytes<768>,
-    mask: registers::Byte,
-}
-#[derive(Debug)]
-pub struct VbePalette {
-    registers: alloc::sync::Arc<PaletteRegisters>,
-    pub width: u8,
-    write_index: u8,
-    read_index: u8,
-    write_sub: u8,
-    read_sub: u8,
-    read_mode: bool,
-    dirty_lo: u16,
-    dirty_hi: u16,
-}
-
-impl core::ops::Deref for VbePalette {
-    type Target = PaletteRegisters;
-    fn deref(&self) -> &PaletteRegisters { &self.registers }
-}
-impl Clone for VbePalette {
-    fn clone(&self) -> Self {
-        let mut result = self.share();
-        result.registers = alloc::sync::Arc::new(PaletteRegisters {
-            rgb: registers::Bytes::new(self.rgb.read()), mask: registers::Byte::new(self.mask()),
-        });
-        result
-    }
-}
-impl VbePalette {
-    fn share(&self) -> Self {
-        Self { registers: self.registers.clone(), width: self.width,
-            write_index: self.write_index, read_index: self.read_index,
-            write_sub: self.write_sub, read_sub: self.read_sub, read_mode: self.read_mode,
-            dirty_lo: self.dirty_lo, dirty_hi: self.dirty_hi }
-    }
-}
-
-impl Default for VbePalette {
-    fn default() -> Self { Self::new() }
-}
-
-impl VbePalette {
-    pub fn new() -> Self {
-        let mut six = [0; 768];
-        fill_vga_palette(&mut six);
-        let palette = Self {
-            registers: alloc::sync::Arc::new(PaletteRegisters {
-                rgb: registers::Bytes::new([0; 768]), mask: registers::Byte::new(255),
-            }), width: 6,
-            write_index: 0, read_index: 0, write_sub: 0, read_sub: 0,
-            read_mode: false, dirty_lo: 256, dirty_hi: 0,
-        };
-        for (i, src) in six.into_iter().enumerate() {
-            palette.rgb.set(i, Self::six_to_eight(src));
-        }
-        palette
-    }
-
-    #[inline]
-    fn six_to_eight(v: u8) -> u8 {
-        let v = v & 63;
-        (v << 2) | (v >> 4)
-    }
-
-    #[inline]
-    fn input(&self, v: u8) -> u8 {
-        if self.width == 6 { Self::six_to_eight(v) } else { v }
-    }
-
-    #[inline]
-    fn output(&self, v: u8) -> u8 {
-        if self.width == 6 { v >> 2 } else { v }
-    }
-
-    fn range(start: u16, bytes: usize) -> Option<core::ops::Range<usize>> {
-        let start = usize::from(start);
-        if !bytes.is_multiple_of(4) || start >= 256 || bytes / 4 > 256 - start {
-            return None;
-        }
-        Some(start * 3..(start + bytes / 4) * 3)
-    }
-
-    pub fn valid_range(start: u16, bytes: usize) -> bool {
-        Self::range(start, bytes).is_some()
-    }
-
-    /// Read VBE B,G,R,align entries in the currently exposed component width.
-    pub fn read(&self, start: u16, entries: &mut [u8]) -> bool {
-        let Some(range) = Self::range(start, entries.len()) else { return false };
-        for (entry, rgb) in entries.chunks_exact_mut(4).zip(self.rgb.read()[range].chunks_exact(3)) {
-            entry.copy_from_slice(&[
-                self.output(rgb[2]), self.output(rgb[1]), self.output(rgb[0]), 0,
-            ]);
-        }
-        true
-    }
-
-    /// Write VBE B,G,R,align entries in the currently exposed component width.
-    pub fn write(&mut self, start: u16, entries: &[u8]) -> bool {
-        let Some(range) = Self::range(start, entries.len()) else { return false };
-        let width = self.width;
-        for (index, entry) in (range.start..range.end).step_by(3).zip(entries.chunks_exact(4)) {
-            let cvt = |v| if width == 6 { Self::six_to_eight(v) } else { v };
-            self.rgb.write_range(index, &[cvt(entry[2]), cvt(entry[1]), cvt(entry[0])]);
-        }
-        true
-    }
-
-    pub fn set_width(&mut self, width: u8) -> bool {
-        if matches!(width, 6 | 8) { self.width = width; true } else { false }
-    }
-
-    pub fn mask(&self) -> u8 { self.mask.get() }
-
-    pub fn clear_dirty(&mut self) {
-        self.dirty_lo = 256;
-        self.dirty_hi = 0;
-    }
-
-    pub fn dirty_range(&self) -> Option<core::ops::Range<u16>> {
-        (self.dirty_lo < self.dirty_hi).then_some(self.dirty_lo..self.dirty_hi)
-    }
-
-    pub fn port_read(&mut self, port: u16) -> u8 {
-        match port {
-            0x3C6 => self.mask.get(),
-            0x3C7 => if self.read_mode { 3 } else { 0 },
-            0x3C8 => self.write_index,
-            0x3C9 => {
-                let at = usize::from(self.read_index) * 3 + usize::from(self.read_sub);
-                let value = self.output(self.rgb.get(at));
-                self.read_sub += 1;
-                if self.read_sub == 3 {
-                    self.read_sub = 0;
-                    self.read_index = self.read_index.wrapping_add(1);
-                }
-                value
-            }
-            _ => 0xFF,
-        }
-    }
-
-    pub fn port_write(&mut self, port: u16, value: u8) {
-        match port {
-            0x3C6 => self.mask.set(value),
-            0x3C7 => { self.read_index = value; self.read_sub = 0; self.read_mode = true; }
-            0x3C8 => { self.write_index = value; self.write_sub = 0; self.read_mode = false; }
-            0x3C9 => {
-                let at = usize::from(self.write_index) * 3 + usize::from(self.write_sub);
-                self.rgb.set(at, self.input(value));
-                self.write_sub += 1;
-                if self.write_sub == 3 {
-                    self.write_sub = 0;
-                    let completed = self.write_index;
-                    self.write_index = self.write_index.wrapping_add(1);
-                    self.dirty_lo = self.dirty_lo.min(u16::from(completed));
-                    self.dirty_hi = self.dirty_hi.max(u16::from(completed) + 1);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// Backend-independent geometry needed by the VBE control state machine.
-#[derive(Clone, Copy, Debug)]
-pub struct SvgaConfig {
-    pub width: u16,
-    pub height: u16,
-    pub bits_per_pixel: u8,
-    pub banked_pitch: u16,
-    pub linear_pitch: u16,
-    pub framebuffer_bytes: u32,
-    pub palette_capable: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SvgaScanLine {
-    pub bytes: u16,
-    pub pixels: u16,
-    pub lines: u16,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SvgaAccess {
-    Linear,
-    Banked { bank: u16 },
-}
-
-/// Complete DOS-visible control state for one SVGA device. Framebuffer pages
-/// are supplied by the owner (physical display or private DOS address space);
-/// all VBE-visible state transitions are shared here.
-#[derive(Debug)]
-pub struct SvgaRegisters {
-    pub logical_pitch: registers::Word,
-    display_start: registers::Dword,
-    crtc: registers::Bytes<25>,
-}
-#[derive(Clone, Debug)]
-pub struct SvgaState {
-    pub config: SvgaConfig,
-    pub mode_number: u16,
-    pub access: SvgaAccess,
-    registers: SvgaRegisterFile,
-    pub palette: VbePalette,
-    // Legacy scanout registers remain useful in packed VBE modes: games
-    // program Line Compare to keep a status bar at VRAM zero while scrolling.
-    crtc_index: u8,
-}
-
-#[derive(Debug)]
-struct SvgaRegisterFile(alloc::sync::Arc<SvgaRegisters>);
-impl Clone for SvgaRegisterFile {
-    fn clone(&self) -> Self {
-        Self(alloc::sync::Arc::new(SvgaRegisters {
-            logical_pitch: registers::Word::new(self.0.logical_pitch.get()),
-            display_start: registers::Dword::new(self.0.display_start.get()),
-            crtc: registers::Bytes::new(self.0.crtc.read()),
-        }))
-    }
-}
-impl core::ops::Deref for SvgaState {
-    type Target = SvgaRegisters;
-    fn deref(&self) -> &SvgaRegisters { &self.registers.0 }
-}
-
-impl SvgaState {
-    /// The mode's beam clock is used by both scanout and Input Status #1.
-    pub fn timing(&self) -> beam::Timing {
-        let w = self.config.width;
-        let h = self.config.height;
-        let horizontal = w + 80;
-        let vertical = h + 20;
-        beam::Timing { dot_hz: u32::from(horizontal) * u32::from(vertical) * 70,
-            dots_per_clock: 1, horizontal_total: horizontal, horizontal_display: w,
-            horizontal_blank_start: w, horizontal_blank_end: horizontal,
-            vertical_total: vertical, vertical_display: h,
-            blank_start: h, blank_end: vertical,
-            retrace_start: h + 1, retrace_end: h + 4 }
-    }
-
-    /// Fetch current device registers and atomic VRAM, just like legacy VGA.
-    pub fn frame<'a>(&self, memory: memory::Memory<'a>) -> Frame<'a> {
-        Frame { memory: Some(memory), mode: VgaMode::LinearSvga {
-            w: self.config.width, h: self.config.height, bpp: self.config.bits_per_pixel,
-            pitch: self.logical_pitch.get() }, vram: &[], planes: &[],
-            plane_layout: VramLayout::PlaneMinor, ac: [0; 21], palette: self.palette.rgb.read(),
-            dac_mask: self.palette.mask(), cga_palette: [0; 4], font: &[], font_b: &[],
-            font_maps: None, blink: false, text_cursor: None,
-            start_offset: self.display_byte_offset(), pixel_pan: 0, split_pixel_pan: 0,
-            line_compare: self.line_compare(), blank_start: usize::MAX }
-    }
-    pub fn scanout_view(&self) -> Self {
-        Self { config: self.config, mode_number: self.mode_number, access: self.access,
-            registers: SvgaRegisterFile(self.registers.0.clone()),
-            palette: self.palette.share(), crtc_index: self.crtc_index }
-    }
-    pub fn same_device(&self, other: &Self) -> bool {
-        alloc::sync::Arc::ptr_eq(&self.registers.0, &other.registers.0)
-    }
-    pub fn start(&self) -> (u16, u16) {
-        let value = self.registers.0.display_start.get();
-        (value as u16, (value >> 16) as u16)
-    }
-    pub fn new(mode_number: u16, access: SvgaAccess, mode: SvgaConfig) -> Self {
-        let linear = matches!(access, SvgaAccess::Linear);
-        let mut crtc = [0; 25];
-        crtc[7] = 0x10;
-        crtc[9] = 0x40 | if mode.width <= 360 && mode.height <= 240 { 1 } else { 0 };
-        crtc[0x18] = 0xFF; // disabled Line Compare (1023 physical scanlines)
-        Self {
-            config: mode,
-            mode_number,
-            access,
-            registers: SvgaRegisterFile(alloc::sync::Arc::new(SvgaRegisters {
-                display_start: registers::Dword::new(0),
-                logical_pitch: registers::Word::new(if linear { mode.linear_pitch } else { mode.banked_pitch }),
-                crtc: registers::Bytes::new(crtc),
-            })),
-            palette: VbePalette::new(),
-            crtc_index: 0,
-        }
-    }
-
-    pub fn port_read(&mut self, port: u16) -> u8 {
-        match port {
-            0x3D4 => self.crtc_index,
-            0x3D5 => if self.crtc_index < 25 { self.crtc.get(usize::from(self.crtc_index)) } else { 255 },
-            0x3C6..=0x3C9 => self.palette.port_read(port),
-            _ => 0xFF,
-        }
-    }
-
-    pub fn port_write(&mut self, port: u16, value: u8) {
-        match port {
-            0x3D4 => self.crtc_index = value,
-            0x3D5 => {
-                if self.crtc_index < 25 {
-                    self.crtc.set(usize::from(self.crtc_index), value);
-                }
-            }
-            0x3C6..=0x3C9 => self.palette.port_write(port, value),
-            _ => {}
-        }
-    }
-
-    /// First logical row whose address counter restarts at zero. Low VGA
-    /// resolutions repeat physical scanlines, just as Mode X does.
-    pub fn line_compare(&self) -> usize {
-        let compare = usize::from(self.crtc.get(0x18))
-            | (usize::from(self.crtc.get(7) & 0x10) << 4)
-            | (usize::from(self.crtc.get(9) & 0x40) << 3);
-        let repeat = usize::from(self.crtc.get(9) & 0x1F) + 1;
-        let repeat = repeat * if self.crtc.get(9) & 0x80 != 0 { 2 } else { 1 };
-        let row = (compare + 1).div_ceil(repeat);
-        if row < usize::from(self.config.height) { row } else { usize::MAX }
-    }
-
-    pub fn window(&mut self, set: Option<u16>) -> Option<u16> {
-        let SvgaAccess::Banked { bank } = &mut self.access else { return None };
-        if let Some(next) = set { *bank = next; }
-        Some(*bank)
-    }
-
-    pub fn mode_value(&self) -> u16 {
-        self.mode_number | if matches!(self.access, SvgaAccess::Linear) { 0x4000 } else { 0 }
-    }
-
-    pub fn bank(&self) -> Option<u16> {
-        match self.access {
-            SvgaAccess::Linear => None,
-            SvgaAccess::Banked { bank } => Some(bank),
-        }
-    }
-
-    #[inline]
-    pub fn display_byte_offset(&self) -> usize {
-        let (x, y) = self.start();
-        usize::from(y) * usize::from(self.logical_pitch.get())
-            + usize::from(x)
-                * usize::from(self.config.bits_per_pixel.div_ceil(8))
-    }
-
-    #[inline]
-    pub fn visible_frame_bytes(&self) -> usize {
-        usize::from(self.logical_pitch.get()) * usize::from(self.config.height)
-    }
-
-    pub fn display_start(
-        &mut self,
-        set: Option<(u16, u16)>,
-    ) -> Option<(u16, u16)> {
-        let Some((x, y)) = set else { return Some(self.start()) };
-        let mode = self.config;
-        let step = u32::from(mode.bits_per_pixel.div_ceil(8));
-        let start = u32::from(y) * u32::from(self.logical_pitch.get()) + u32::from(x) * step;
-        let visible = u32::from(mode.height.saturating_sub(1))
-            * u32::from(self.logical_pitch.get())
-            + u32::from(mode.width) * step;
-        if start.saturating_add(visible) > mode.framebuffer_bytes { return None; }
-        self.registers.0.display_start.set(u32::from(x) | (u32::from(y) << 16));
-        Some((x, y))
-    }
-
-    /// Set/query logical scanline length. `set` is `(value, in_bytes)`;
-    /// `None` performs either VBE query form because their result is identical.
-    pub fn scan_line(
-        &mut self,
-        set: Option<(u16, bool)>,
-    ) -> Option<SvgaScanLine> {
-        let mode = self.config;
-        let step = u16::from(mode.bits_per_pixel.div_ceil(8)).max(1);
-        if let Some((value, in_bytes)) = set {
-            let pitch = if in_bytes { value } else { value.checked_mul(step)? };
-            if pitch < mode.width.saturating_mul(step) { return None; }
-            self.logical_pitch.set(pitch);
-        }
-        Some(SvgaScanLine {
-            bytes: self.logical_pitch.get(),
-            pixels: self.logical_pitch.get() / step,
-            lines: (mode.framebuffer_bytes / u32::from(self.logical_pitch.get().max(1)))
-                .min(u32::from(u16::MAX)) as u16,
-        })
-    }
-}
-
 /// Expand a 6-bit VGA DAC component (0..63) to 8-bit (0..255).
 #[inline]
 fn c6to8(v: u8) -> u32 {
@@ -1761,53 +1366,6 @@ mod tests {
         Regs { crtc: [0; 25], seq: [0; 5], gc: [0; 9], misc: 0 }
     }
 
-    fn svga_config() -> SvgaConfig {
-        SvgaConfig {
-            width: 640,
-            height: 480,
-            bits_per_pixel: 8,
-            banked_pitch: 640,
-            linear_pitch: 640,
-            framebuffer_bytes: 640 * 480 * 2,
-            palette_capable: true,
-        }
-    }
-
-    #[test]
-    fn svga_owns_mode_and_control_state() {
-        let mut svga = SvgaState::new(0x101, SvgaAccess::Linear, svga_config());
-        assert_eq!(svga.access, SvgaAccess::Linear);
-        assert_eq!(svga.scan_line(Some((800, true))).map(|line| line.bytes), Some(800));
-        assert_eq!(svga.display_start(Some((4, 200))), Some((4, 200)));
-        assert_eq!(svga.display_byte_offset(), 200 * 800 + 4);
-        assert_eq!(svga.visible_frame_bytes(), 480 * 800);
-    }
-
-    #[test]
-    fn vbe_palette_width_is_an_interface_conversion() {
-        let mut palette = VbePalette::new();
-        assert!(palette.write(7, &[1, 17, 63, 0]));
-        assert_eq!(&palette.rgb.read()[7 * 3..8 * 3], &[255, 69, 4]);
-        assert!(palette.set_width(8));
-        let mut entry = [0; 4];
-        assert!(palette.read(7, &mut entry));
-        assert_eq!(entry, [4, 69, 255, 0]);
-    }
-
-    #[test]
-    fn vbe_compatibility_dac_uses_device_palette() {
-        let mut palette = VbePalette::new();
-        palette.port_write(0x3C8, 12);
-        for value in [2, 3, 4] { palette.port_write(0x3C9, value); }
-        let mut entry = [0; 4];
-        assert!(palette.read(12, &mut entry));
-        assert_eq!(entry, [4, 3, 2, 0]);
-        palette.port_write(0x3C7, 12);
-        assert_eq!(palette.port_read(0x3C9), 2);
-        assert_eq!(palette.port_read(0x3C9), 3);
-        assert_eq!(palette.port_read(0x3C9), 4);
-    }
-
     #[test]
     fn classify_text() {
         let mut r = regs();
@@ -1997,7 +1555,7 @@ mod tests {
 
     #[test]
     fn tim_vertical_blank_starts_at_row_470() {
-        let mut state = LegacyVgaState::new();
+        let mut state = VgaState::new();
         state.crtc.write(bios_mode_regs(0x12).unwrap().crtc);
         state.crtc.set(0x15, 0xD6);
         assert_eq!(state.vertical_blank_start(480), 470);
@@ -2191,6 +1749,7 @@ impl AcState {
 /// backing. This is state, not something callers may infer from registers:
 /// the register write and the byte permutation form one atomic card operation.
 pub use planar::VramLayout;
+pub use planar::{Display, ScanLine, VbeMode, vbe_palette_range};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VramTransition {
@@ -2231,10 +1790,13 @@ pub struct Beam {
     pub panning_epoch: u64,
 }
 
-/// Per-process VGA state: 256KB framebuffer (4 planes) + all registers.
-/// Saved/restored on context switch so each process has its own screen.
+/// The emulated video device: the register file plus the 256KB plane
+/// snapshot. `display()` says whether the card scans out VGA or a VBE mode;
+/// VBE is the same device with its extended registers selecting a packed
+/// framebuffer. Saved/restored on context switch so each process has its own
+/// screen.
 #[derive(Clone)]
-pub struct LegacyVgaState {
+pub struct VgaState {
     /// 4 planes × 64KB = 256KB framebuffer (flat: plane 0 at [0..65536], etc.)
     pub planes: alloc::vec::Vec<u8>,
     pub registers: registers::RegisterFile,
@@ -2248,18 +1810,18 @@ pub struct LegacyVgaState {
     pub ac_pas_valid: bool,
 }
 
-impl core::ops::Deref for LegacyVgaState {
+impl core::ops::Deref for VgaState {
     type Target = registers::Registers;
     fn deref(&self) -> &Self::Target { &self.registers }
 }
 
-impl Default for LegacyVgaState {
+impl Default for VgaState {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl LegacyVgaState {
+impl VgaState {
     /// The large register file lives behind its own shared allocation; the
     /// CPU-side indices and latches now fit in a small boxed value.
     pub fn new_boxed() -> alloc::boxed::Box<Self> {
@@ -2270,6 +1832,8 @@ impl LegacyVgaState {
     /// the substitute BIOS publishes in the BDA: registers, palette, blank
     /// text cells and the 8x16 font plane are all present, so it can be
     /// rendered in software or restored directly to a real VGA.
+    pub fn new_mode3() -> Self { *Self::new_mode3_boxed() }
+
     pub fn new_mode3_boxed() -> alloc::boxed::Box<Self> {
         let mut state = Self::new_boxed();
         state.dac.write(ega_dac());
@@ -2503,11 +2067,11 @@ impl LegacyVgaState {
     /// tweaker's register writes (Doom's unchain, Jazz's wide-stride level,
     /// Dyna Blaster's 256×232) land on top of that base.
     pub fn classify_mode(&self) -> Option<VgaMode> {
-        if self.svga.active.get() != 0 {
+        if let Some(mode) = self.vbe_mode() {
             return Some(VgaMode::LinearSvga {
-                w: self.svga.width.get(),
-                h: self.svga.height.get(),
-                bpp: self.svga.bpp.get(),
+                w: mode.width,
+                h: mode.height,
+                bpp: mode.bpp,
                 pitch: self.svga.logical_pitch.get(),
             });
         }
@@ -2546,48 +2110,3 @@ impl LegacyVgaState {
     }
 }
 
-/// The complete emulated video device. Exactly one programming model is
-/// authoritative: port-programmed legacy VGA or BIOS-programmed VBE/SVGA.
-#[derive(Clone)]
-pub enum VgaState {
-    Legacy(alloc::boxed::Box<LegacyVgaState>),
-    Vbe(alloc::boxed::Box<SvgaState>),
-}
-
-impl Default for VgaState {
-    fn default() -> Self { Self::new() }
-}
-
-impl VgaState {
-    pub fn new() -> Self { Self::Legacy(LegacyVgaState::new_boxed()) }
-
-    pub fn new_mode3() -> Self { Self::Legacy(LegacyVgaState::new_mode3_boxed()) }
-
-    pub fn legacy(&self) -> Option<&LegacyVgaState> {
-        match self { Self::Legacy(state) => Some(state), Self::Vbe(_) => None }
-    }
-
-    pub fn legacy_mut(&mut self) -> Option<&mut LegacyVgaState> {
-        match self { Self::Legacy(state) => Some(state), Self::Vbe(_) => None }
-    }
-
-    pub fn svga(&self) -> Option<&SvgaState> {
-        match self { Self::Vbe(state) => Some(state), Self::Legacy(_) => None }
-    }
-
-    pub fn svga_mut(&mut self) -> Option<&mut SvgaState> {
-        match self { Self::Vbe(state) => Some(state), Self::Legacy(_) => None }
-    }
-
-    pub fn current_mode(&self) -> Option<VgaMode> {
-        match self {
-            Self::Legacy(state) => state.current_mode(),
-            Self::Vbe(svga) => Some(VgaMode::LinearSvga {
-                w: svga.config.width,
-                h: svga.config.height,
-                bpp: svga.config.bits_per_pixel,
-                pitch: svga.logical_pitch.get(),
-            }),
-        }
-    }
-}

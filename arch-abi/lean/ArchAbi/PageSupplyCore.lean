@@ -21,22 +21,22 @@ set_option maxRecDepth 2048
 namespace page_supply_core
 
 /-- [page_supply_core::PERMANENT_SHARED]
-    Source: 'arch-abi/src/page_supply_core.rs', lines 10:0-10:53
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 10:0-10:53
     Visibility: public -/
 @[global_simps, irreducible] def PERMANENT_SHARED : Std.U32 := core.num.U32.MAX
 
 /-- [page_supply_core::FAULT_PAGES]
-    Source: 'arch-abi/src/page_supply_core.rs', lines 12:0-12:33
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 12:0-12:33
     Visibility: public -/
 @[global_simps, irreducible] def FAULT_PAGES : Std.Usize := 6#usize
 
 /-- [page_supply_core::SUPPLY_CAPACITY]
-    Source: 'arch-abi/src/page_supply_core.rs', lines 13:0-13:38
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 13:0-13:38
     Visibility: public -/
 @[global_simps, irreducible] def SUPPLY_CAPACITY : Std.Usize := 64#usize
 
 /-- [page_supply_core::FrameRegion]
-    Source: 'arch-abi/src/page_supply_core.rs', lines 16:0-20:1
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 16:0-20:1
     Visibility: public -/
 structure FrameRegion where
   first : Std.U64
@@ -44,28 +44,28 @@ structure FrameRegion where
   offset : Std.Usize
 
 /-- [page_supply_core::{impl core::clone::Clone for page_supply_core::FrameRegion}::clone]:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 15:9-15:14
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 15:9-15:14
     Visibility: public -/
 def FrameRegion.Insts.CoreCloneClone.clone
   (self : FrameRegion) : Result FrameRegion := do
   ok self
 
 /-- Trait implementation: [page_supply_core::{impl core::clone::Clone for page_supply_core::FrameRegion}]
-    Source: 'arch-abi/src/page_supply_core.rs', lines 15:9-15:14 -/
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 15:9-15:14 -/
 @[reducible]
 def FrameRegion.Insts.CoreCloneClone : core.clone.Clone FrameRegion := {
   clone := FrameRegion.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [page_supply_core::{impl core::marker::Copy for page_supply_core::FrameRegion}]
-    Source: 'arch-abi/src/page_supply_core.rs', lines 15:16-15:20 -/
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 15:16-15:20 -/
 @[reducible]
 def FrameRegion.Insts.CoreMarkerCopy : core.marker.Copy FrameRegion := {
   cloneInst := FrameRegion.Insts.CoreCloneClone
 }
 
 /-- [page_supply_core::refcount_read]:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 24:0-30:1
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 24:0-30:1
     Visibility: public -/
 def refcount_read
   (managed : Bool) (is_zero : Bool) (stored : Std.U32) : Result Std.U32 := do
@@ -76,7 +76,7 @@ def refcount_read
        else ok PERMANENT_SHARED
 
 /-- [page_supply_core::refcount_acquire]:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 34:0-40:1
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 34:0-40:1
     Visibility: public -/
 def refcount_acquire (old : Std.U32) : Result (Option Std.U32) := do
   if old = 0#u32
@@ -84,7 +84,7 @@ def refcount_acquire (old : Std.U32) : Result (Option Std.U32) := do
   else ok none
 
 /-- [page_supply_core::refcount_retain]:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 46:0-52:1
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 46:0-52:1
     Visibility: public -/
 def refcount_retain (old : Std.U32) : Result (Option Std.U32) := do
   if old = PERMANENT_SHARED
@@ -95,7 +95,7 @@ def refcount_retain (old : Std.U32) : Result (Option Std.U32) := do
             ok (some i)
 
 /-- [page_supply_core::refcount_release]:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 59:0-67:1
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 59:0-67:1
     Visibility: public -/
 def refcount_release (old : Std.U32) : Result ((Option Std.U32) × Bool) := do
   if old = PERMANENT_SHARED
@@ -110,7 +110,7 @@ def refcount_release (old : Std.U32) : Result ((Option Std.U32) × Bool) := do
            ok (some i, false)
 
 /-- [page_supply_core::region_index]: loop body 0:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 74:4-81:5
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 74:4-81:5
     Visibility: public -/
 @[rust_loop_body]
 def region_index_loop.body
@@ -131,7 +131,7 @@ def region_index_loop.body
   else ok (done lo)
 
 /-- [page_supply_core::region_index]: loop 0:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 74:4-81:5
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 74:4-81:5
     Visibility: public -/
 @[rust_loop]
 def region_index_loop
@@ -144,7 +144,7 @@ def region_index_loop
     (lo, hi)
 
 /-- [page_supply_core::region_index]:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 71:0-94:1
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 71:0-94:1
     Visibility: public -/
 def region_index
   (regions : Slice FrameRegion) (page : Std.U64) :
@@ -169,7 +169,7 @@ def region_index
         ok (Usize.checked_add region.offset i2)
 
 /-- [page_supply_core::region_frame]: loop body 0:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 104:4-111:5
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 104:4-111:5
     Visibility: public -/
 @[rust_loop_body]
 def region_frame_loop.body
@@ -190,7 +190,7 @@ def region_frame_loop.body
   else ok (done lo)
 
 /-- [page_supply_core::region_frame]: loop 0:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 104:4-111:5
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 104:4-111:5
     Visibility: public -/
 @[rust_loop]
 def region_frame_loop
@@ -203,7 +203,7 @@ def region_frame_loop
     (lo, hi)
 
 /-- [page_supply_core::region_frame]:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 98:0-117:1
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 98:0-117:1
     Visibility: public -/
 def region_frame
   (regions : Slice FrameRegion) (total_pages : Std.Usize) (index : Std.Usize) :
@@ -229,54 +229,54 @@ def region_frame
         ok (some i3)
 
 /-- [page_supply_core::ReserveCore]
-    Source: 'arch-abi/src/page_supply_core.rs', lines 122:0-125:1
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 122:0-125:1
     Visibility: public -/
 structure ReserveCore where
   pages : Array Std.U64 64#usize
   count : Std.U64
 
 /-- [page_supply_core::{impl core::clone::Clone for page_supply_core::ReserveCore}::clone]:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 121:9-121:14
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 121:9-121:14
     Visibility: public -/
 def ReserveCore.Insts.CoreCloneClone.clone
   (self : ReserveCore) : Result ReserveCore := do
   ok self
 
 /-- Trait implementation: [page_supply_core::{impl core::clone::Clone for page_supply_core::ReserveCore}]
-    Source: 'arch-abi/src/page_supply_core.rs', lines 121:9-121:14 -/
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 121:9-121:14 -/
 @[reducible]
 def ReserveCore.Insts.CoreCloneClone : core.clone.Clone ReserveCore := {
   clone := ReserveCore.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [page_supply_core::{impl core::marker::Copy for page_supply_core::ReserveCore}]
-    Source: 'arch-abi/src/page_supply_core.rs', lines 121:16-121:20 -/
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 121:16-121:20 -/
 @[reducible]
 def ReserveCore.Insts.CoreMarkerCopy : core.marker.Copy ReserveCore := {
   cloneInst := ReserveCore.Insts.CoreCloneClone
 }
 
 /-- [page_supply_core::{page_supply_core::ReserveCore}::new]:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 128:4-133:5
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 128:4-133:5
     Visibility: public -/
 def ReserveCore.new : Result ReserveCore := do
   let a := Array.repeat 64#usize 0#u64
   ok { pages := a, count := 0#u64 }
 
 /-- [page_supply_core::{page_supply_core::ReserveCore}::len]:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 135:4-137:5
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 135:4-137:5
     Visibility: public -/
 def ReserveCore.len (self : ReserveCore) : Result Std.Usize := do
   ok (UScalar.cast .Usize self.count)
 
 /-- [page_supply_core::{page_supply_core::ReserveCore}::is_empty]:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 139:4-141:5
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 139:4-141:5
     Visibility: public -/
 def ReserveCore.is_empty (self : ReserveCore) : Result Bool := do
   ok (self.count = 0#u64)
 
 /-- [page_supply_core::{page_supply_core::ReserveCore}::pop]:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 143:4-149:5
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 143:4-149:5
     Visibility: public -/
 def ReserveCore.pop
   (self : ReserveCore) : Result ((Option Std.U64) × ReserveCore) := do
@@ -289,7 +289,7 @@ def ReserveCore.pop
     ok (some i2, { self with count := i })
 
 /-- [page_supply_core::{page_supply_core::ReserveCore}::push]:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 151:4-155:5
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 151:4-155:5
     Visibility: public -/
 def ReserveCore.push
   (self : ReserveCore) (page : Std.U64) : Result ReserveCore := do
@@ -301,54 +301,54 @@ def ReserveCore.push
   ok { pages := a, count := i2 }
 
 /-- [page_supply_core::BatchCore]
-    Source: 'arch-abi/src/page_supply_core.rs', lines 160:0-163:1
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 160:0-163:1
     Visibility: public -/
 structure BatchCore where
   pages : Array Std.U64 64#usize
   count : Std.Usize
 
 /-- [page_supply_core::{impl core::clone::Clone for page_supply_core::BatchCore}::clone]:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 159:9-159:14
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 159:9-159:14
     Visibility: public -/
 def BatchCore.Insts.CoreCloneClone.clone
   (self : BatchCore) : Result BatchCore := do
   ok self
 
 /-- Trait implementation: [page_supply_core::{impl core::clone::Clone for page_supply_core::BatchCore}]
-    Source: 'arch-abi/src/page_supply_core.rs', lines 159:9-159:14 -/
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 159:9-159:14 -/
 @[reducible]
 def BatchCore.Insts.CoreCloneClone : core.clone.Clone BatchCore := {
   clone := BatchCore.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [page_supply_core::{impl core::marker::Copy for page_supply_core::BatchCore}]
-    Source: 'arch-abi/src/page_supply_core.rs', lines 159:16-159:20 -/
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 159:16-159:20 -/
 @[reducible]
 def BatchCore.Insts.CoreMarkerCopy : core.marker.Copy BatchCore := {
   cloneInst := BatchCore.Insts.CoreCloneClone
 }
 
 /-- [page_supply_core::{page_supply_core::BatchCore}::new]:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 166:4-171:5
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 166:4-171:5
     Visibility: public -/
 def BatchCore.new : Result BatchCore := do
   let a := Array.repeat 64#usize 0#u64
   ok { pages := a, count := 0#usize }
 
 /-- [page_supply_core::{page_supply_core::BatchCore}::len]:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 173:4-175:5
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 173:4-175:5
     Visibility: public -/
 def BatchCore.len (self : BatchCore) : Result Std.Usize := do
   ok self.count
 
 /-- [page_supply_core::{page_supply_core::BatchCore}::is_empty]:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 177:4-179:5
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 177:4-179:5
     Visibility: public -/
 def BatchCore.is_empty (self : BatchCore) : Result Bool := do
   ok (self.count = 0#usize)
 
 /-- [page_supply_core::{page_supply_core::BatchCore}::pop]:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 181:4-187:5
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 181:4-187:5
     Visibility: public -/
 def BatchCore.pop
   (self : BatchCore) : Result ((Option Std.U64) × BatchCore) := do
@@ -360,7 +360,7 @@ def BatchCore.pop
     ok (some i1, { self with count := i })
 
 /-- [page_supply_core::{page_supply_core::BatchCore}::push]:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 189:4-193:5
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 189:4-193:5
     Visibility: public -/
 def BatchCore.push (self : BatchCore) (page : Std.U64) : Result BatchCore := do
   massert (self.count < SUPPLY_CAPACITY)
@@ -369,7 +369,7 @@ def BatchCore.push (self : BatchCore) (page : Std.U64) : Result BatchCore := do
   ok { pages := a, count := i }
 
 /-- [page_supply_core::SupplyCore]
-    Source: 'arch-abi/src/page_supply_core.rs', lines 198:0-206:1
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 198:0-206:1
     Visibility: public -/
 structure SupplyCore where
   reserve : ReserveCore
@@ -381,28 +381,28 @@ structure SupplyCore where
   fault_pages_peak : Std.Usize
 
 /-- [page_supply_core::{impl core::clone::Clone for page_supply_core::SupplyCore}::clone]:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 197:9-197:14
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 197:9-197:14
     Visibility: public -/
 def SupplyCore.Insts.CoreCloneClone.clone
   (self : SupplyCore) : Result SupplyCore := do
   ok self
 
 /-- Trait implementation: [page_supply_core::{impl core::clone::Clone for page_supply_core::SupplyCore}]
-    Source: 'arch-abi/src/page_supply_core.rs', lines 197:9-197:14 -/
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 197:9-197:14 -/
 @[reducible]
 def SupplyCore.Insts.CoreCloneClone : core.clone.Clone SupplyCore := {
   clone := SupplyCore.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [page_supply_core::{impl core::marker::Copy for page_supply_core::SupplyCore}]
-    Source: 'arch-abi/src/page_supply_core.rs', lines 197:16-197:20 -/
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 197:16-197:20 -/
 @[reducible]
 def SupplyCore.Insts.CoreMarkerCopy : core.marker.Copy SupplyCore := {
   cloneInst := SupplyCore.Insts.CoreCloneClone
 }
 
 /-- [page_supply_core::{page_supply_core::SupplyCore}::new]:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 209:4-219:5
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 209:4-219:5
     Visibility: public -/
 def SupplyCore.new : Result SupplyCore := do
   let rc ← ReserveCore.new
@@ -418,7 +418,7 @@ def SupplyCore.new : Result SupplyCore := do
     }
 
 /-- [page_supply_core::{page_supply_core::SupplyCore}::can_fault]:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 221:4-223:5
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 221:4-223:5
     Visibility: public -/
 def SupplyCore.can_fault (self : SupplyCore) : Result Bool := do
   if self.fault_depth != 0#usize
@@ -427,7 +427,7 @@ def SupplyCore.can_fault (self : SupplyCore) : Result Bool := do
        ok (i >= FAULT_PAGES)
 
 /-- [page_supply_core::{page_supply_core::SupplyCore}::fault_enter]:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 225:4-230:5
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 225:4-230:5
     Visibility: public -/
 def SupplyCore.fault_enter (self : SupplyCore) : Result SupplyCore := do
   let i ←
@@ -438,7 +438,7 @@ def SupplyCore.fault_enter (self : SupplyCore) : Result SupplyCore := do
   ok { self with fault_depth := i1, fault_pages_current := i }
 
 /-- [page_supply_core::{page_supply_core::SupplyCore}::fault_exit]:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 232:4-240:5
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 232:4-240:5
     Visibility: public -/
 def SupplyCore.fault_exit (self : SupplyCore) : Result SupplyCore := do
   let i ← self.fault_depth - 1#usize
@@ -453,7 +453,7 @@ def SupplyCore.fault_exit (self : SupplyCore) : Result SupplyCore := do
   else ok { self with fault_depth := i }
 
 /-- Trait declaration: [page_supply_core::SupplyMemOps]
-    Source: 'arch-abi/src/page_supply_core.rs', lines 244:0-249:1
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 244:0-249:1
     Visibility: public -/
 structure SupplyMemOps (Self : Type _) where
   read_link : Self → Std.U64 → Result Std.U64
@@ -462,7 +462,7 @@ structure SupplyMemOps (Self : Type _) where
   release_shared : Self → Std.U64 → Result (Bool × Self)
 
 /-- [page_supply_core::supply_pages_core]: loop body 0:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 1:0-265:5
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 1:0-265:5
     Visibility: public -/
 @[rust_loop_body]
 def supply_pages_core_loop0.body
@@ -480,7 +480,7 @@ def supply_pages_core_loop0.body
   else ok (done (rc, batch))
 
 /-- [page_supply_core::supply_pages_core]: loop 0:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 1:0-265:5
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 1:0-265:5
     Visibility: public -/
 @[rust_loop]
 def supply_pages_core_loop0
@@ -492,7 +492,7 @@ def supply_pages_core_loop0
     (rc, batch)
 
 /-- [page_supply_core::supply_pages_core]: loop body 1:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 1:0-272:5
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 1:0-272:5
     Visibility: public -/
 @[rust_loop_body]
 def supply_pages_core_loop1.body
@@ -514,7 +514,7 @@ def supply_pages_core_loop1.body
   else ok (done (page, i, batch))
 
 /-- [page_supply_core::supply_pages_core]: loop 1:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 1:0-272:5
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 1:0-272:5
     Visibility: public -/
 @[rust_loop]
 def supply_pages_core_loop1
@@ -528,7 +528,7 @@ def supply_pages_core_loop1
     (page, i, batch)
 
 /-- [page_supply_core::supply_pages_core]:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 254:0-274:1
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 254:0-274:1
     Visibility: public -/
 def supply_pages_core
   {O : Type _} (SupplyMemOpsInst : SupplyMemOps O) (state : SupplyCore)
@@ -547,7 +547,7 @@ def supply_pages_core
     batch2)
 
 /-- [page_supply_core::take_page_core]:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 278:0-299:1
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 278:0-299:1
     Visibility: public -/
 def take_page_core
   {O : Type _} (SupplyMemOpsInst : SupplyMemOps O) (state : SupplyCore)
@@ -578,7 +578,7 @@ def take_page_core
       ok (o, state, input1, ops1)
 
 /-- [page_supply_core::release_page_core]:
-    Source: 'arch-abi/src/page_supply_core.rs', lines 303:0-318:1
+    Source: '/home/priv-gerben/project/RetroOS/arch-abi/src/page_supply_core.rs', lines 303:0-318:1
     Visibility: public -/
 def release_page_core
   {O : Type _} (SupplyMemOpsInst : SupplyMemOps O) (state : SupplyCore)

@@ -84,9 +84,10 @@ fn for_each_xhci(mut found: impl FnMut(u8, u8, u8)) {
 // Four disjoint windows above the framebuffer and LAPIC/HPET/IOAPIC mappings.
 // Each reserves 64 KiB MMIO + 152 KiB DMA + one scratchpad mapping page.
 // The 224 KiB stride leaves space between controllers and below the VA ceiling.
-const MMIO_BASE: usize = 0xFFF1_0000;
+const MMIO_BASE: usize = arch_abi::USB_WINDOW_BASE;
 const CONTROLLER_STRIDE: usize = 0x38000;
 const MAX_CONTROLLERS: usize = 4;
+const _: () = assert!(MMIO_BASE + MAX_CONTROLLERS * CONTROLLER_STRIDE <= arch_abi::USB_WINDOW_END);
 
 // ── DMA region: DCBAA + command ring + event ring + ERST in one contiguous
 // block, mapped at a fixed VA, cache-disabled (simple + coherent, as NVMe does).

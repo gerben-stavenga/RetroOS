@@ -14,21 +14,21 @@ use crate::Regs;
 use crate::kernel::thread;
 use crate::kernel::dos::{machine, seg_offset};
 use crate::kernel::dos::machine::{
-    read_u16, set_vm86_cs, set_vm86_ip, vm86_cs, vm86_ip, vm86_pop, vm86_sp, vm86_ss,
+    read_u16, vm86_cs, vm86_ip, vm86_sp, vm86_ss,
     write_u16,
 };
 pub(crate) use self::lowmem::{
     ControlSlot, ROM_BASE, ROM_CTRL_COUNT, ROM_CTRL_OFF,
     ROM_SEG, ROM_VEC_COUNT, ROM_VEC_OFF, dos_dll_data_addr, dos_dll_header,
     publish_dfs_to_dll, read_pm_vector,
-    reset_pm_vectors_mem, sync_dfs_from_dll, vbe_window_ptr,
+    reset_pm_vectors_mem, sync_dfs_from_dll,
     vector_slot_off,
 };
 pub(super) use self::lowmem::{
-    EXC_STACK_SLOT, EXC_STACK_TOP, Psp, VBE_MODE_LIST_CAPACITY,
+    EXC_STACK_SLOT, EXC_STACK_TOP, Psp,
     font_8x14_addr, font_8x16_addr, font_8x8_addr,
     heap_start, host_stack_base, host_stack_size, set_first_mcb_seg, setup_ivt,
-    vbe_mode_list_addr, vbe_pm_interface_addr, video_static_info_addr,
+    video_static_info_addr,
 };
 pub(super) use self::console::dos_putchar;
 use self::console::log_dos_byte;
@@ -136,7 +136,6 @@ pub(super) fn rm_vector_dispatch<A: crate::Core>(machine: &mut A, bios_display: 
 #[inline(never)]
 pub(super) fn rm_ctrl_dispatch<A: crate::Core>(
     machine: &mut A,
-    bios_display: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
     _kt: &mut thread::KernelThread<A>,
     dos: &mut thread::DosState<A>,
     regs: &mut Regs,
@@ -149,13 +148,6 @@ pub(super) fn rm_ctrl_dispatch<A: crate::Core>(
             super::enter_user_irq(machine, regs, 1, 0);
             thread::KernelAction::Done
         }
-        ControlSlot::VbeWindow => {
-            let ok = super::bios::vbe::vbe_window(
-                machine, bios_display, dos, regs,
-            );
-            regs.rax = (regs.rax & !0xFFFF) | if ok { 0x004F } else { 0x014F };
-            thread::KernelAction::Done
-        }
         ControlSlot::MouseCbRet => {
             dos.pc.mouse.cb_in_flight = false;
             super::enter_user_irq(machine, regs, 9, 0);
@@ -166,14 +158,6 @@ pub(super) fn rm_ctrl_dispatch<A: crate::Core>(
                 slot.id(), ROM_SEG, vm86_ip(regs));
         }
     };
-
-    // Far-call entries that return to their caller: pop the CALL FAR's CS/IP.
-    if matches!(slot, ControlSlot::VbeWindow) {
-        let ret_ip = vm86_pop(machine, regs);
-        let ret_cs = vm86_pop(machine, regs);
-        set_vm86_ip(regs, ret_ip);
-        set_vm86_cs(regs, ret_cs);
-    }
 
     action
 }
@@ -407,7 +391,6 @@ pub(super) fn rm_native_syscall<A: crate::Core>(machine: &mut A, kt: &mut thread
             let mode = u64::from(policy.viopl);
             let f = &mut regs.frame.rflags;
             *f = (*f & !u64::from(eflags::IOPL_MASK)) | (mode << eflags::IOPL_SHIFT);
-            regs.set_pvi_policy(mode == 1);
             regs.clear_flag32(eflags::CF_FLAG);
             thread::KernelAction::Done
         }

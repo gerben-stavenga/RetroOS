@@ -415,9 +415,10 @@ impl<A: crate::Core> DosState<A> {
     pub(super) fn acquire_display_replace(
         &mut self,
         machine: &mut A,
+        bios_workspace: &crate::kernel::bios_display::BiosDisplayWorkspace<A>,
         display: crate::kernel::display::DisplayHandoff,
     ) {
-        machine::vga::acquire_fullscreen_replace(&mut self.pc.vga, machine, display);
+        machine::vga::acquire_fullscreen_replace(&mut self.pc.vga, machine, bios_workspace, display);
         dpmi::refresh_physical_mappings(machine, self);
         planar::install(machine, &self.pc.vga);
     }
@@ -425,10 +426,11 @@ impl<A: crate::Core> DosState<A> {
     pub(crate) fn adopt_child_video(
         &mut self,
         machine: &mut A,
+        bios_workspace: &crate::kernel::bios_display::BiosDisplayWorkspace<A>,
         video: DosVideo,
         bios_video: BdaVideo,
     ) {
-        self.pc.vga.acquire_parent_replace(machine, video, bios_video);
+        self.pc.vga.acquire_parent_replace(machine, bios_workspace, video, bios_video);
         dpmi::refresh_physical_mappings(machine, self);
         planar::install(machine, &self.pc.vga);
     }
@@ -614,7 +616,7 @@ fn dispatch_rom_trap<A: crate::Core>(
     trace_interrupt(mode, cs, regs, 3);
     match (mode, trap) {
         (UserMode::VM86, RomTrap::Vec(_))     => dos::rm_vector_dispatch(machine, bios_display, kt, dos, regs),
-        (UserMode::VM86, RomTrap::Ctrl(slot)) => dos::rm_ctrl_dispatch(machine, bios_display, kt, dos, regs, slot),
+        (UserMode::VM86, RomTrap::Ctrl(slot)) => dos::rm_ctrl_dispatch(machine, kt, dos, regs, slot),
         (_, RomTrap::Vec(_))                  => { enter_user_irq(machine, regs, 5, 0); thread::KernelAction::Done }
         (_, RomTrap::Ctrl(slot))              => dpmi::pm_stub_dispatch(machine, bios_display, kt, dos, regs, slot),
     }
@@ -689,7 +691,7 @@ pub fn try_vga_fault<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
 
 fn trapped_planar_aperture<A: crate::Core>(dos: &thread::DosState<A>) -> (u32, u32) {
     let Some(dev) = dos.pc.vga.emulated() else { return (0, 0); };
-    let Some(state) = dev.state.legacy() else { return (0, 0); };
+    let state = &dev.state;
     match state.cpu_aperture() {
         ::vga::CpuAperture::Trapped { range } => (
             u32::from(range.start_page) * 4096,
@@ -874,7 +876,6 @@ fn try_enter_vif<A: crate::Core>(
 
 fn commit_burst<A: crate::Core>(
     machine: &mut A,
-    bios_display: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
     dos: &mut thread::DosState<A>,
     regs: &mut Regs,
 ) -> thread::KernelAction {
@@ -918,8 +919,8 @@ fn commit_burst<A: crate::Core>(
                     machine.copy_from(src, dst_bytes);
                     for op in &chunk[..n] {
                         if is_burst_commit_port(op.target, gus_base, mpu_base) {
-                            machine::guest_outb(
-                                machine, bios_display, &mut dos.pc, &mut saved, op.target, op.value,
+                            machine::emulate_outb(
+                                machine, &mut dos.pc, &mut saved, op.target, op.value,
                             );
                         }
                     }
@@ -1251,7 +1252,7 @@ fn handle_event_inner<A: crate::Core>(
                     // SYS_MODIFY_LDT mutates dos.ldt/ldt_alloc; SYS_WRITE uses dos for putchar.
                     if regs.rax as u32 == crate::kernel::os_syscall::SYS_SIGRETURN {
                         if regs.rbx as u32 == 1 {
-                            return commit_burst(machine, bios_display, dos, regs);
+                            return commit_burst(machine, dos, regs);
                         }
                         if regs.rbx as u32 == 4 {
                             let hw_irq_mode = regs.rcx as u32;
@@ -1320,7 +1321,6 @@ fn handle_event_inner<A: crate::Core>(
                                 )
                             };
                             machine.copy_from(u64::from(dos::dos_dll_header().user_pf_ctx), bytes);
-                            let pvi = regs.pvi_policy();
                             let iopl = regs.frame.rflags & u64::from(eflags::IOPL_MASK);
                             let vm = saved.frame.rflags & u64::from(eflags::VM_FLAG) != 0;
                             if !vm {
@@ -1330,7 +1330,6 @@ fn handle_event_inner<A: crate::Core>(
                             saved.frame.rflags = (saved.frame.rflags & !u64::from(eflags::TF_FLAG | eflags::IOPL_MASK))
                                 | u64::from(eflags::IF_FLAG | 0x2)
                                 | iopl;
-                            saved.set_pvi_policy(pvi);
                             *regs = saved;
                             return thread::KernelAction::Done;
                         }
@@ -1352,7 +1351,7 @@ fn handle_event_inner<A: crate::Core>(
                                     _ => 4u32,
                                 };
                                 if saved.cr2 >= 0xFFFF_0000 {
-                                    machine::handle_out_event(machine, bios_display, &mut dos.pc, regs, port, size);
+                                    machine::handle_out_event(machine, &mut dos.pc, regs, port, size);
                                     if let Some(delay) = dos.pc.sb_probe_delay.take() {
                                         set_tf_source(dos, TF_DELAY, delay);
                                     }
@@ -1365,7 +1364,7 @@ fn handle_event_inner<A: crate::Core>(
                                         try_enter_burst(machine, dos, regs, dos_abi::BURST_MODE_IO);
                                     }
                                 } else {
-                                    machine::handle_in_event(machine, bios_display, &mut dos.pc, regs, port, size);
+                                    machine::handle_in_event(machine, &mut dos.pc, regs, port, size);
                                     let mpu_base = dos.pc.audio.lock().mpu.burst_base();
                                     if size == 1 && mpu_base != 0 && port == mpu_base.wrapping_add(1) {
                                         try_enter_burst(machine, dos, regs, dos_abi::BURST_MODE_IO);
@@ -1446,6 +1445,10 @@ fn handle_event_inner<A: crate::Core>(
                         return crate::kernel::os_syscall::dispatch(
                             machine, kt, regs, Some(view), |_, _| {}, |_, _, _, _, _, _| false,
                         );
+                    }
+                    if regs.rax as u32 == dos_abi::SYS_DISPLAY {
+                        machine::vga::display_call(machine, bios_display, dos, regs);
+                        return thread::KernelAction::Done;
                     }
                     if regs.rax as u32 == crate::kernel::os_syscall::SYS_MMAP_PHYS {
                         return crate::kernel::os_syscall::dispatch(
@@ -1542,7 +1545,7 @@ fn handle_event_inner<A: crate::Core>(
             }
         }
         KE::In { port, size } => {
-            machine::handle_in_event(machine, bios_display, &mut dos.pc, regs, port, size.bytes());
+            machine::handle_in_event(machine, &mut dos.pc, regs, port, size.bytes());
             let mpu_base = dos.pc.audio.lock().mpu.burst_base();
             if size == arch_abi::IoSize::Byte && mpu_base != 0 && port == mpu_base.wrapping_add(1) {
                 try_enter_burst(machine, dos, regs, dos_abi::BURST_MODE_IO);
@@ -1550,7 +1553,7 @@ fn handle_event_inner<A: crate::Core>(
             thread::KernelAction::Done
         }
         KE::Out { port, size } => {
-            machine::handle_out_event(machine, bios_display, &mut dos.pc, regs, port, size.bytes());
+            machine::handle_out_event(machine, &mut dos.pc, regs, port, size.bytes());
             if let Some(delay) = dos.pc.sb_probe_delay.take() {
                 set_tf_source(dos, TF_DELAY, delay);
             }
@@ -1565,12 +1568,12 @@ fn handle_event_inner<A: crate::Core>(
             thread::KernelAction::Done
         }
         KE::Ins { size, rep, addr32 } => {
-            machine::handle_ins_event(machine, bios_display, &mut dos.pc, regs, size.bytes(), rep, addr32);
+            machine::handle_ins_event(machine, &mut dos.pc, regs, size.bytes(), rep, addr32);
             thread::KernelAction::Done
         }
         KE::Outs { size, rep, addr32 } => {
             let port = regs.rdx as u16;
-            machine::handle_outs_event(machine, bios_display, &mut dos.pc, regs, size.bytes(), rep, addr32);
+            machine::handle_outs_event(machine, &mut dos.pc, regs, size.bytes(), rep, addr32);
             if let Some(delay) = dos.pc.sb_probe_delay.take() {
                 set_tf_source(dos, TF_DELAY, delay);
             }
@@ -1973,7 +1976,6 @@ pub(super) fn stage_dos_boot_handoff_raw<A: crate::Core>(
         rsp: dos::dos_dll_header().main_stack_top as u64,
         ss: arch_abi::USER_DS as u64,
     };
-    regs.set_pvi_policy(viopl == 1);
     dos_state.on_resume(machine);
 }
 
@@ -2501,8 +2503,11 @@ fn release_dll_extmem<A: crate::Core>(machine: &mut A, owner: Option<u32>) {
         if owner.is_none_or(|o| machine.read::<u32>(slot + 8) == o) {
             let blk_base = machine.read::<u32>(slot);
             let blk_size = machine.read::<u32>(slot + 4);
-            if blk_size > 0 {
-                crate::kernel::memory::reset(machine, (blk_base >> 12) as usize, (blk_size >> 12) as usize);
+            // DOS.DLL's table is client-writable: only reset a range a
+            // program could own.
+            let (vpage, count) = ((blk_base >> 12) as usize, (blk_size >> 12) as usize);
+            if blk_size > 0 && crate::kernel::memory::user_pages(vpage, count) {
+                crate::kernel::memory::reset(machine, vpage, count);
             }
             n -= 1;
             if i < n {
@@ -2528,7 +2533,9 @@ fn release_dll_extmem<A: crate::Core>(machine: &mut A, owner: Option<u32>) {
         let pc = machine.read::<u32>(slot + 12);
         if pc != 0 && owner.is_none_or(|o| machine.read::<u32>(slot + 16) == o) {
             let vb = machine.read::<u32>(slot + 8);
-            crate::kernel::memory::reset(machine, (vb >> 12) as usize, pc as usize);
+            if crate::kernel::memory::user_pages((vb >> 12) as usize, pc as usize) {
+                crate::kernel::memory::reset(machine, (vb >> 12) as usize, pc as usize);
+            }
             for w in 0..5u64 {
                 machine.write::<u32>(slot + w * 4, 0);
             }

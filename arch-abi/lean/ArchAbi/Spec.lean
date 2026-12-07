@@ -8,6 +8,17 @@ for `arch-abi` (`arch-abi/src/`). It defines *what* an `arch` backend must do as
 backend-independent mathematical state machine — with **no** hardware page tables, **no**
 GDT/IDT, **no** privilege rings, and **no** Copy-on-Write (COW).
 
+The abstract machine describes **user address spaces only**. There is no kernel
+address space and no representation of the caller's Rust memory. The contents
+of private pages belong to individual user spaces; explicitly shared resources
+are the only shared data visible in the model. Resource identifiers in the
+ownership ledger describe transfers through the Rust API, not the caller's
+address space. Nonshared entries of the total shared-data function are canonical
+zero placeholders, as required by `ValidState`.
+
+Preserving the caller's Rust memory is a separate, mandatory concrete backend
+refinement obligation; it is not derived from abstract user-space isolation.
+
 COW, hardware `#PF` traps, multi-level x86 page tables, and KVM mailbox transport are all
 internal backend mechanisms proved elsewhere (`arch-metal/lean`) to refine this specification.
 
@@ -20,20 +31,20 @@ internal backend mechanisms proved elsewhere (`arch-metal/lean`) to refine this 
 > - Every `privatePage` belongs exclusively to one address space by value.
 > - Every `reserved` page reads as `zeroData` and materializes into a `privatePage` on write.
 > - Every `shared` page aliases an explicitly authorized `.sharedResource` frame in `sharedRam`.
-> - Every `kernelOwned` frame is provably unreachable from guest execution.
+> - Private memory is independent across address spaces; shared memory is accessible only through explicitly authorized mappings.
 
 ## 1.1 Valid User Addresses & Minimal Core Model (`ArchAbi.Spec`)
 
 User virtual addresses (`validUserPage`) must be 4 KiB-aligned and lie in one of the two
 architecturally permitted user windows:
-- **Low 32-bit compatibility window**: `[0, 0xC000_0000)` (below the 3 GiB kernel split), or
+- **Low 32-bit compatibility window**: `[0, 0xC000_0000)` (below the 3 GiB user-window limit), or
 - **High 64-bit user window**: `[512 GiB, 128 TiB)` (`[2^39, 2^47)`).
 
 > **Guidance for Kernel Authors — Address Validation**
 >
 > Always construct user addresses via `UserPage::new` / `UserPage::offset`. Any range that
 > touches or crosses `[0xC000_0000, 2^39)` or `≥ 2^47` is rejected with
-> `MappingError::InvalidAddress` before corrupting kernel mappings.
+> `MappingError::InvalidAddress` without changing out-of-range mappings.
 -/
 
 namespace ArchAbi.Spec
@@ -60,12 +71,13 @@ inductive AbstractEntry (Data : Type) where
   | borrowed    (access : Access) (noExec : Bool) (frame : BitVec 64)
   deriving DecidableEq
 
-/-- Abstract state of an `arch_abi::Core` machine. -/
+/-- Minimal user-space state: only logical mappings and explicitly authorized shared resources.
+    Entries of `sharedRam` outside `sharedResources` are unobservable placeholders. -/
 structure AbstractState (SpaceId Data : Type) where
   active       : SpaceId
   spaces       : SpaceId → BitVec 64 → AbstractEntry Data
   sharedRam    : BitVec 64 → Data
-  kernelFrames : BitVec 64 → Prop
+  sharedResources : BitVec 64 → Prop
 
 /-- Observable page data at `(sid, va)`, if mapped. -/
 def readPage {SpaceId Data : Type} (s : AbstractState SpaceId Data)
@@ -77,17 +89,17 @@ def readPage {SpaceId Data : Type} (s : AbstractState SpaceId Data)
   | .borrowed _ _ frame      => some (s.sharedRam frame)
 
 /-- Well-formedness of an abstract state:
-    1. No address space ever maps a kernel frame as a borrowed/shared user page.
+    1. Every borrowed/shared mapping names an explicitly authorized shared resource.
     2. Only valid `UserPage` addresses can hold non-absent mappings. -/
 def WellFormed {SpaceId Data : Type} (s : AbstractState SpaceId Data) : Prop :=
-  (∀ sid va acc nx f, s.spaces sid va = .borrowed acc nx f → ¬ s.kernelFrames f) ∧
+  (∀ sid va acc nx f, s.spaces sid va = .borrowed acc nx f → s.sharedResources f) ∧
   (∀ sid va, s.spaces sid va ≠ .absent → validUserPage va)
 
 /-- Whether an entry is authorized to be installed into a user space. -/
 def ValidInstall {SpaceId Data : Type} (s : AbstractState SpaceId Data)
     (entry : AbstractEntry Data) : Prop :=
   match entry with
-  | .borrowed _ _ f => ¬ s.kernelFrames f
+  | .borrowed _ _ f => s.sharedResources f
   | _               => True
 
 -- ============================================================================
@@ -129,7 +141,7 @@ def userFork {SpaceId Data : Type} [DecidableEq SpaceId]
     spaces := fun sid =>
       if sid = child then s.spaces s.active else s.spaces sid }
 
-/-- `free_user_pages`: clear all mappings in `active`; other spaces and kernel RAM untouched. -/
+/-- `free_user_pages`: clear all mappings in `active`; other spaces and shared resources untouched. -/
 def freeUserPages {SpaceId Data : Type} [DecidableEq SpaceId]
     (s : AbstractState SpaceId Data) :
     AbstractState SpaceId Data :=
@@ -265,10 +277,10 @@ theorem guestRun_wf {SpaceId Data : Type} [DecidableEq SpaceId]
 -- Core Abstract Theorems: Isolation & Page-Data Preservation
 -- ============================================================================
 
-/-- **Theorem 1 (Kernel Isolation)**: `guestStep` NEVER alters any kernel frame. -/
-theorem guestStep_preserves_kernel {SpaceId Data : Type} [DecidableEq SpaceId]
+/-- **Theorem 1 (Shared Resource Authorization)**: a guest step leaves unshared entries unchanged. -/
+theorem guestStep_preserves_unshared {SpaceId Data : Type} [DecidableEq SpaceId]
     (s : AbstractState SpaceId Data) (op : GuestOp Data) (hwf : WellFormed s)
-    (f : BitVec 64) (hf : s.kernelFrames f) :
+    (f : BitVec 64) (hf : ¬ s.sharedResources f) :
     (guestStep s op).sharedRam f = s.sharedRam f := by
   cases op with
   | nop => rfl
@@ -287,13 +299,13 @@ theorem guestStep_preserves_kernel {SpaceId Data : Type} [DecidableEq SpaceId]
       | writable =>
         have hne : f ≠ frame := by
           intro heq; subst heq
-          exact hwf.1 s.active va .writable nx f he hf
+          exact hf (hwf.1 s.active va .writable nx f he)
         simp [hne]
 
-/-- **Theorem 1b (Multi-Step Kernel Isolation)**: `guestRun` NEVER alters any kernel frame. -/
-theorem guestRun_preserves_kernel {SpaceId Data : Type} [DecidableEq SpaceId]
+/-- **Theorem 1b (Shared Resource Authorization Over Traces)**: unshared entries stay unchanged. -/
+theorem guestRun_preserves_unshared {SpaceId Data : Type} [DecidableEq SpaceId]
     (s : AbstractState SpaceId Data) (ops : List (GuestOp Data)) (hwf : WellFormed s)
-    (f : BitVec 64) (hf : s.kernelFrames f) :
+    (f : BitVec 64) (hf : ¬ s.sharedResources f) :
     (guestRun s ops).sharedRam f = s.sharedRam f := by
   induction ops generalizing s with
   | nil => rfl
@@ -302,7 +314,7 @@ theorem guestRun_preserves_kernel {SpaceId Data : Type} [DecidableEq SpaceId]
     | trap => rfl
     | nop => exact ih s hwf hf
     | write va val =>
-      have hkf : (guestStep s (.write va val)).kernelFrames f := by
+      have hkf : ¬ (guestStep s (.write va val)).sharedResources f := by
         simp only [guestStep]
         cases hsp : s.spaces s.active va with
         | absent => exact hf
@@ -310,7 +322,7 @@ theorem guestRun_preserves_kernel {SpaceId Data : Type} [DecidableEq SpaceId]
         | privatePage acc _ _ => cases acc <;> exact hf
         | borrowed acc _ _ => cases acc <;> exact hf
       exact (ih (guestStep s (.write va val)) (guestStep_wf s (.write va val) hwf) hkf).trans
-        (guestStep_preserves_kernel s (.write va val) hwf f hf)
+        (guestStep_preserves_unshared s (.write va val) hwf f hf)
 
 /-- **Theorem 2 (Other Address Spaces Unaltered)**:
     `guestStep` in `s.active` NEVER alters any mapping or private page data
@@ -412,7 +424,7 @@ theorem guestWrite_preserves_page_data {SpaceId Data : Type} [DecidableEq SpaceI
 
 /-- **Theorem 5 (`activate` Preserves All Page Data)**:
     Switching the active address space preserves every page's data in every space
-    and all shared/kernel RAM. -/
+    and all shared resources. -/
 theorem activate_preserves_all_page_data {SpaceId Data : Type}
     (s : AbstractState SpaceId Data) (incoming sid : SpaceId) (va : BitVec 64) :
     readPage (activate s incoming) sid va = readPage s sid va ∧
@@ -470,8 +482,8 @@ end ArchAbi.Spec
 The full `arch-abi` contract extends the minimal core with:
 1. **Five observable mapping kinds (`Mapping`)**: `absent`, `intercepted`, `reserved`
    (demand-zero), `privatePage`, and `shared`.
-2. **Physical frame ownership ledger (`FrameOwner`)**: tracks whether each physical frame is
-   `unallocated`, `kernelOwned`, `donated` (entrusted to `arch`), `privateBacking sid`,
+2. **Backing-resource ownership ledger (`FrameOwner`)**: tracks whether each supplied resource identifier is
+   `unallocated`, `callerOwned`, `donated` (entrusted to `arch`), `privateBacking sid`,
    `sharedResource` (explicitly shared MMIO/DMA/framebuffer), or `returned` (retired by `arch`
    and ready for kernel reclamation via `supply_pages`).
 3. **Address-space lifecycle (`SpaceLifecycle`)**: enforces Rust move semantics
@@ -480,9 +492,9 @@ The full `arch-abi` contract extends the minimal core with:
 
 > **Guidance for Kernel Authors — Ownership & Lifecycle Rules**
 >
-> - **Don't touch donated frames**: once a `kernelOwned` frame is passed to `supply_pages` and
+> - **Don't touch donated frames**: once a `callerOwned` frame is passed to `supply_pages` and
 >   accepted (`.donated`), the kernel must not read or reuse it until `supply_pages` hands it
->   back (`.returned → .kernelOwned`).
+>   back (`.returned → .callerOwned`).
 > - **Park before fork or destroy**: `user_fork(child)` and `destroy_space(sid)` require the
 >   target space to be `.parked` (not `.active`, `.uncreated`, or `.destroyed`).
 > - **Free active space on exit**: call `free_user_pages()` while the exiting thread's space is
@@ -499,11 +511,11 @@ def pageAddr (start : BitVec 64) (k : Nat) : BitVec 64 :=
 
 /-- Whether `[start, start + count * 4096)` is a valid contiguous user range
     (every page in the range satisfies `validUserPage`, and it does not cross
-    the compatibility kernel window at `0xC000_0000`). -/
+    the gap between permitted user windows at `0xC000_0000`). -/
 def validUserRange (start : BitVec 64) (count : Nat) : Prop :=
   ∀ k, k < count → validUserPage (pageAddr start k)
 
-/-- All 6 observable abstract mapping kinds (no COW, no page tables, no refcounts):
+/-- All 5 observable abstract mapping kinds (no COW, no page tables, no refcounts):
     - `absent`: unmapped
     - `intercepted`: access produces an architectural event
     - `reserved`: logical zero-filled private memory awaiting materialization
@@ -533,11 +545,12 @@ def isMapped {Data : Type} : Mapping Data → Bool
   | .absent | .intercepted => false
   | _                      => true
 
-/-- Abstract physical frame ownership ledger (hides refcounts, exposes ABI-visible
-    ownership classes so conservation can be proved without prescribing backend bookkeeping). -/
+/-- Abstract backing-resource ownership ledger. Resource identifiers represent explicit
+    transfers across the Rust ABI; caller-owned resources have no observable data.
+    This does not describe the caller's address space or physical memory layout. -/
 inductive FrameOwner (SpaceId : Type) where
   | unallocated
-  | kernelOwned
+  | callerOwned
   | donated
   | privateBacking (sid : SpaceId)
   | sharedResource
@@ -641,7 +654,9 @@ inductive ArchOp (SpaceId Regs Fx Data : Type) where
   | execute (maxTime : Nat) (effect : ExecuteEffect Regs Fx Data)
   | switchFx (newFx : Fx)
 
-/-- Complete abstract state of a single `arch_abi::Core` machine. -/
+/-- Complete user-visible abstract state of a single `arch_abi::Core` machine.
+    Only authorized shared resources have meaningful contents in `sharedRam`.
+    Other entries are opaque placeholders; no caller memory is part of the view. -/
 structure MachineState (SpaceId Regs Fx Data : Type) where
   active    : SpaceId
   lifecycle : SpaceId → SpaceLifecycle
@@ -658,7 +673,7 @@ def readPage {SpaceId Regs Fx Data : Type}
   readMapping s.zeroData s.sharedRam (s.spaces sid va)
 
 /-- Whether a `Mapping` is authorized to be installed into `s`:
-    shared mappings must point to a `sharedResource` frame (never `kernelOwned`). -/
+    shared mappings must name an explicitly authorized `sharedResource`. -/
 def authorizedMapping {SpaceId Regs Fx Data : Type}
     (s : MachineState SpaceId Regs Fx Data) : Mapping Data → Prop
   | .shared _ _ f => s.ledger f = .sharedResource
@@ -889,22 +904,22 @@ def swapPairs {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     swapPairs s2 a b n (idx + 1)
 
 /-- Update the frame ownership ledger for `supplyPages`:
-    - `kernelOwned` frames in `donated` transition to `donated`.
-    - `returned` frames in `reclaimed` transition to `kernelOwned`.
+    - `callerOwned` frames in `donated` transition to `donated`.
+    - `returned` frames in `reclaimed` transition to `callerOwned`.
     All other frames keep their existing owner. -/
 def applySupplyLedger {SpaceId : Type}
     (ledger : BitVec 64 → FrameOwner SpaceId)
     (donated reclaimed : List (BitVec 64)) : BitVec 64 → FrameOwner SpaceId :=
   fun f =>
     match ledger f with
-    | .kernelOwned => if f ∈ donated then .donated else .kernelOwned
-    | .returned    => if f ∈ reclaimed then .kernelOwned else .returned
+    | .callerOwned => if f ∈ donated then .donated else .callerOwned
+    | .returned    => if f ∈ reclaimed then .callerOwned else .returned
     | other        => other
 
-/-- Count how many frames in `donated` were actually `kernelOwned` and accepted. -/
+/-- Count how many frames in `donated` were actually `callerOwned` and accepted. -/
 def countAccepted {SpaceId : Type} [DecidableEq SpaceId]
     (ledger : BitVec 64 → FrameOwner SpaceId) (donated : List (BitVec 64)) : Nat :=
-  donated.countP (fun f => decide (ledger f = .kernelOwned))
+  donated.countP (fun f => decide (ledger f = .callerOwned))
 
 /-- Count how many frames in `reclaimed` were actually `returned` and reclaimed. -/
 def countReclaimed {SpaceId : Type} [DecidableEq SpaceId]
@@ -922,8 +937,8 @@ Notable contracts for kernel authors:
   (matching `fn switch_fx(&mut self, fx: &mut Self::Fx)`).
 - **`execute 0 eff`**: immediately returns `.executed .irq` without mutating memory, registers,
   or FPU state — safe to use as a timer-preemption check.
-- **`supplyPages donated reclaimed`**: transfers `kernelOwned` frames in `donated` to `.donated`
-  and `returned` frames in `reclaimed` back to `.kernelOwned`, reporting `.supplied acc recl`.
+- **`supplyPages donated reclaimed`**: transfers `callerOwned` frames in `donated` to `.donated`
+  and `returned` frames in `reclaimed` back to `.callerOwned`, reporting `.supplied acc recl`.
 -/
 
 /-- Single-step abstract transition for every operation in `ArchOp`. -/

@@ -226,7 +226,7 @@ enum Backend {
 enum VgaScanout {
     Mode13 {
         framebuffer: Framebuffer,
-        saved: alloc::boxed::Box<vga::LegacyVgaState>,
+        saved: alloc::boxed::Box<vga::VgaState>,
     },
     VbeLinear {
         framebuffer: Framebuffer,
@@ -373,7 +373,7 @@ impl Display {
 
     /// Establish the VGA adapter as a known packed linear Mode 13h display.
     pub fn new_vga(native: crate::kernel::platform::VgaCap) -> Self {
-        let mut saved = vga::LegacyVgaState::new_boxed();
+        let mut saved = vga::VgaState::new_boxed();
         // A legacy owner must be restored register-for-register. A VBE owner
         // is restored by its firmware mode set and framebuffer handoff; running
         // the legacy save algorithm over a live banked VBE mode corrupts it.
@@ -382,7 +382,7 @@ impl Display {
             &mut saved,
             crate::kernel::platform::get().vga_readback,
         );
-        let mut state = vga::LegacyVgaState::new();
+        let mut state = vga::VgaState::new();
         let regs = vga::bios_mode13_regs();
         state.misc_output.set(regs.misc);
         state.seq.write(regs.seq);

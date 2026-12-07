@@ -116,19 +116,9 @@ unsafe fn prepare_espfix(stack: &mut StackFrame, long_mode: bool) {
 #[inline(never)]
 fn dispatch(stack: &mut StackFrame, from_64: bool) -> bool {
     #[thread_local]
-    static mut VIF: bool = false;
-    #[thread_local]
-    static mut VIP: bool = false;
-    #[thread_local]
     static mut USER_TF: bool = false;
     #[thread_local]
     static mut FORCED_TF: bool = false;
-    #[thread_local]
-    static mut PVI_POLICY: bool = false;
-    // This handler is the sole owner of CR4.PVI. Keep its state here so the
-    // overwhelmingly common trap path does not execute serializing CR4 reads.
-    #[thread_local]
-    static mut PVI_ACTIVE: bool = false;
     // Per-thread virtual IOPL (EFLAGS bits 12-13), carried across the iret like
     // VIF/VIP. The run pins the *real* IOPL=1 (so CLI/STI/IN/OUT trap); this
     // stash holds the level the client is *treated* as having, so the dispatch
@@ -197,16 +187,15 @@ fn dispatch(stack: &mut StackFrame, from_64: bool) -> bool {
 
     // The guest's virtual-IF lives in EFLAGS bit 19 (VIF) of the saved frame —
     // the kernel's single virtual-IF home. Bit 9 (IF) is the *real* interrupt
-    // flag only, never guest state. VME+VM86 and PVI+PM keep VIF/VIP in the
-    // hardware frame. Other guests use the software stash below.
+    // flag only, never guest state. VME+VM86 keeps VIF/VIP in the hardware
+    // frame. Everything else (no PVI: protected-mode CLI/STI always trap)
+    // keeps them in the arch virtual-IF word in the guest's table page, where
+    // ring-3 code may change them while the guest runs.
     if from == Privilege::Guest {
-        let hardware_vif = (vm86 && x86::read_cr4() & x86::cr4::VME != 0)
-            || (!vm86 && unsafe { PVI_ACTIVE });
+        let hardware_vif = vm86 && x86::read_cr4() & x86::cr4::VME != 0;
         if !hardware_vif {
-            unsafe {
-                if VIF { regs.frame.rflags |= u64::from(VIF_FLAG); } else { regs.frame.rflags &= !u64::from(VIF_FLAG); }
-                if VIP { regs.frame.rflags |= u64::from(VIP_FLAG); } else { regs.frame.rflags &= !u64::from(VIP_FLAG); }
-            }
+            let bits = u64::from(crate::fixed_pages::load_vcpu());
+            regs.frame.rflags = (regs.frame.rflags & !u64::from(VIF_FLAG | VIP_FLAG)) | bits;
         }
         // Restore the per-thread virtual IOPL: the run pinned real IOPL=1 on
         // exit, so the just-pushed frame reads 1; put the virtual level back in
@@ -215,7 +204,6 @@ fn dispatch(stack: &mut StackFrame, from_64: bool) -> bool {
         unsafe {
             regs.set_user_tf(USER_TF);
             regs.set_forced_tf(FORCED_TF);
-            regs.set_pvi_policy(PVI_POLICY);
         }
         crate::exec_profile::time(arch_abi::ExecutionProfileStage::Ring0ExitFrameIn);
         match guest_trap(regs) {
@@ -250,34 +238,15 @@ fn dispatch(stack: &mut StackFrame, from_64: bool) -> bool {
     // preempt. VIF/VIP stay in bits 19/20 (the kernel's virtual-IF home).
     let to_vm86 = regs.is_vm86();
     if regs.is_guest() {
-        // Application policy, not the live vIOPL, owns PVI. A PM IRQ handler
-        // temporarily runs with vIOPL=1 and must not toggle PVI inside a repair
-        // client. PVI is harmless in VM86 and can remain set across RM calls.
-        let pvi_enabled = unsafe { PVI_ACTIVE };
-        // VME and PVI arrived together. Probe CR4 only when first enabling
-        // PVI; after that PVI_ACTIVE is authoritative because this is the
-        // sole code which changes CR4.PVI.
-        let use_pvi = regs.pvi_policy()
-            && (pvi_enabled || x86::read_cr4() & x86::cr4::VME != 0);
-        if use_pvi != pvi_enabled {
-            let mut cr4 = x86::read_cr4();
-            if use_pvi { cr4 |= x86::cr4::PVI; } else { cr4 &= !x86::cr4::PVI; }
-            unsafe { x86::write_cr4(cr4); }
-            unsafe { PVI_ACTIVE = use_pvi; }
-        }
-        let hardware_vif = (to_vm86 && x86::read_cr4() & x86::cr4::VME != 0)
-            || (!to_vm86 && use_pvi);
+        // CR4.PVI is never set: protected-mode CLI/STI always trap.
+        let hardware_vif = to_vm86 && x86::read_cr4() & x86::cr4::VME != 0;
         if !hardware_vif {
-            unsafe {
-                VIF = regs.frame.rflags & u64::from(VIF_FLAG) != 0;
-                VIP = regs.frame.rflags & u64::from(VIP_FLAG) != 0;
-            }
+            crate::fixed_pages::store_vcpu(regs.flags32() & (VIF_FLAG | VIP_FLAG));
         }
         unsafe { VIOPL = ((regs.frame.rflags >> IOPL_SHIFT) & 3) as u8; }
         unsafe {
             USER_TF = regs.user_tf();
             FORCED_TF = regs.forced_tf();
-            PVI_POLICY = regs.pvi_policy();
         }
         regs.frame.rflags = crate::descriptors_core::sanitize_ring3_rflags_core(
             regs.frame.rflags,

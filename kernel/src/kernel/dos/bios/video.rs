@@ -531,7 +531,7 @@ pub(in crate::kernel::dos) fn int10<A: crate::Core>(
                     machine, bios_display, ax & 0xFF);
             } else if let Some(display) = dos.pc.vga.emulated_mut() {
                 machine::vga::set_emulated_mode(machine, display, mode, clear);
-                if display.state.legacy().is_some() {
+                if display.state.vbe_mode().is_none() {
                     machine::vga::port_write(machine, display, 0x3D8, mode_ctl);
                     machine::vga::port_write(machine, display, 0x3D9, palette);
                 }
@@ -846,7 +846,8 @@ pub(in crate::kernel::dos) fn int10<A: crate::Core>(
             }
         }
         0x1B => state_info(machine, dos, regs),
-        0x4F => super::vbe::vbe(machine, bios_display, dos, regs),
+        // VBE is DOS.DLL's: it never forwards AH=4Fh.
+        0x4F => regs.rax = (regs.rax & !0xFFFF) | 0x014F,
         _ => {}
     }
 }

@@ -33,6 +33,7 @@ pub mod mem;
 pub mod descriptors;
 pub mod descriptors_core;
 pub mod pf_core;
+pub mod trap_core;
 #[cfg(not(feature = "kvm"))]
 pub mod boot;
 #[cfg(not(feature = "kvm"))]
@@ -45,6 +46,7 @@ pub mod smp;
 pub mod boot_mem;
 pub mod paging_core;
 pub mod paging2;
+mod fixed_pages;
 mod high_paging;
 pub mod memory;
 mod entry;

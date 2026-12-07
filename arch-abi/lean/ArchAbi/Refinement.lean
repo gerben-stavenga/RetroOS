@@ -9,13 +9,22 @@ This module defines the **exact proof obligation** (`MachineRefinement`) that an
 backend (`arch-metal` on bare-metal x86-64, or `arch-interp --features kvm` on hosted Linux)
 must discharge to claim conformance with `arch-abi`.
 
+Functional refinement is about the user-space view. It can never establish
+caller-memory preservation by comparing abstract states, because the abstract
+state deliberately hides that memory. Accordingly, `MachineRefinement` requires
+a separate concrete observation of caller-owned backing (`callerMemory`) and
+a proof of the frame condition (`callerMemory_preserved`) for the very same
+transition. The metal backend binds this observation to physical RAM.
+The KVM bridge transports the modeled supervisor guarantee; it does not thereby
+verify arbitrary host Rust memory.
+
 ## Safety vs. Progress Under Finite Memory
 
 A real OS backend has a **finite** frame pool and can run out of memory (`StepError.outOfMemory`).
 `MachineRefinement` cleanly separates:
 1. **Unconditional Safety (`step_safe`, `machine_trace_safe_unconditional`)**: holds for
    **every** operation and **every** trace regardless of available memory — an OOM failure
-   never corrupts `Inv` or leaks kernel memory.
+   preserves the backend invariant.
 2. **Resource-Enabled Completion (`canRun`, `TraceEnabled`, `step_refines`)**: whenever
    sufficient frames are available, `stepConcrete` succeeds (`.ok (c', out)`) and commutes
    exactly with `ArchAbi.Machine.step` under the abstraction map `α`.
@@ -68,7 +77,7 @@ structure GuestRefinement (C I SpaceId Data : Type) [DecidableEq SpaceId] where
     Any backend satisfying `GuestRefinement` automatically satisfies:
       1. Never breaches isolation (`runConcrete = some c'`),
       2. Preserves `Inv` and `WellFormed`,
-      3. Never alters any kernel frame,
+      3. Never alters unshared resource entries,
       4. Never alters any other address space's mappings or private page data. -/
 theorem refines_multi_step {C I SpaceId Data : Type} [DecidableEq SpaceId]
     (R : GuestRefinement C I SpaceId Data)
@@ -78,8 +87,8 @@ theorem refines_multi_step {C I SpaceId Data : Type} [DecidableEq SpaceId]
       R.Inv c' ∧
       WellFormed (R.α c') ∧
       (R.α c').active = (R.α c).active ∧
-      (R.α c').kernelFrames = (R.α c).kernelFrames ∧
-      (∀ f, (R.α c).kernelFrames f → (R.α c').sharedRam f = (R.α c).sharedRam f) ∧
+      (R.α c').sharedResources = (R.α c).sharedResources ∧
+      (∀ f, ¬ (R.α c).sharedResources f → (R.α c').sharedRam f = (R.α c).sharedRam f) ∧
       (∀ sid va, sid ≠ (R.α c).active → (R.α c').spaces sid va = (R.α c).spaces sid va) := by
   induction instrs generalizing c with
   | nil =>
@@ -89,7 +98,7 @@ theorem refines_multi_step {C I SpaceId Data : Type} [DecidableEq SpaceId]
     have hwf1 : WellFormed (R.α c1) := hα1 ▸ guestStep_wf (R.α c) (R.absOp c i) hwf
     have hact1 : (R.α c1).active = (R.α c).active :=
       hα1 ▸ guestStep_preserves_active (R.α c) (R.absOp c i)
-    have hkf1 : (R.α c1).kernelFrames = (R.α c).kernelFrames := by
+    have hkf1 : (R.α c1).sharedResources = (R.α c).sharedResources := by
       rw [hα1]
       cases R.absOp c i with
       | nop => rfl
@@ -105,9 +114,9 @@ theorem refines_multi_step {C I SpaceId Data : Type} [DecidableEq SpaceId]
     refine ⟨c', ?_, hinv', hwf', hact'.trans hact1, hkf'.trans hkf1, ?_, ?_⟩
     · simp only [runConcrete, hstep]; exact hrun
     · intro f hf
-      have hf1 : (R.α c1).kernelFrames f := hkf1.symm ▸ hf
+      have hf1 : ¬ (R.α c1).sharedResources f := hkf1.symm ▸ hf
       have hk1 : (R.α c1).sharedRam f = (R.α c).sharedRam f :=
-        hα1 ▸ guestStep_preserves_kernel (R.α c) (R.absOp c i) hwf f hf
+        hα1 ▸ guestStep_preserves_unshared (R.α c) (R.absOp c i) hwf f hf
       exact (hkern' f hf1).trans hk1
     · intro sid va hne
       have hne1 : sid ≠ (R.α c1).active := hact1.symm ▸ hne
@@ -118,7 +127,7 @@ theorem refines_multi_step {C I SpaceId Data : Type} [DecidableEq SpaceId]
 /-- **Internal stuttering refinement** (e.g. lazy `#PF` / COW copy):
     An internal backend step that does not exist in `ArchAbi.Spec` must succeed
     without panicking, preserve `Inv`, and leave the entire abstract state `α c`
-    (all page data in all spaces + kernel RAM) bit-for-bit identical. -/
+    (all user page data and shared resources) bit-for-bit identical. -/
 structure StutterRefinement (C SpaceId Data : Type) where
   α          : C → AbstractState SpaceId Data
   Inv        : C → Prop
@@ -163,7 +172,8 @@ def runConcreteOps {C SpaceId Regs Fx Data : Type}
          `canRun c op` holds, `stepConcrete` returns `.ok (c', out)` commuting
          with `ArchAbi.Machine.step`,
       6. **Explicit OOM failure** (`step_oom`): when `¬ canRun c op`, `stepConcrete`
-         returns `.error .outOfMemory`. -/
+         returns `.error .outOfMemory`,
+      7. **Concrete Rust frame condition** for caller-owned backing. -/
 structure MachineRefinement (C SpaceId Regs Fx Data : Type) [DecidableEq SpaceId] where
   α            : C → MachineState SpaceId Regs Fx Data
   Inv          : C → Prop
@@ -185,6 +195,15 @@ structure MachineRefinement (C SpaceId Regs Fx Data : Type) [DecidableEq SpaceId
   step_oom     :
     ∀ c op, Inv c → ¬ canRun c op →
       stepConcrete c op = .error .outOfMemory
+  /-- Concrete observation of backing owned by the caller, outside the
+      abstract user machine. A backend must bind this to its real storage model. -/
+  callerMemory : C → BitVec 64 → Data
+  /-- Mandatory Rust frame condition for the modeled ABI operations.
+      No successful operation alters caller-owned backing, even when the
+      abstraction erases its contents. -/
+  callerMemory_preserved :
+    ∀ c op c' out, Inv c → stepConcrete c op = .ok (c', out) →
+      ∀ f, (α c).ledger f = .callerOwned → callerMemory c' f = callerMemory c f
 
 /-- Whether every step of a finite operation trace satisfies `R.canRun`. -/
 def TraceEnabled {C SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
@@ -277,22 +296,40 @@ theorem machine_refines_from_init {C SpaceId Regs Fx Data : Type} [DecidableEq S
       outs = (runAbstract (R.α R.initState) ops).2 :=
   machine_refines_trace R R.initState ops R.init_ok.1 R.init_ok.2 hen
 
-/-- **Automatic Concrete Kernel Isolation**:
-    Any backend satisfying `MachineRefinement` automatically preserves every
-    non-donated `kernelOwned` frame's contents and ownership across arbitrary
-    enabled interleaved operation sequences. -/
-theorem machine_refines_kernel_isolation {C SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
+/-- **Concrete caller-memory frame condition over enabled traces.**
+    A resource that remains owned by the caller is not modified by the
+    backend. Unlike abstract refinement, this statement refers to concrete
+    storage outside the user-space view. -/
+theorem machine_refines_caller_isolation {C SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (R : MachineRefinement C SpaceId Regs Fx Data)
     (c : C) (ops : List (ArchOp SpaceId Regs Fx Data))
     (hinv : R.Inv c) (hv : ValidState (R.α c)) (hen : TraceEnabled R c ops)
-    (f : BitVec 64) (hf : (R.α c).ledger f = .kernelOwned)
+    (f : BitVec 64) (hf : (R.α c).ledger f = .callerOwned)
     (hnotDonated : ∀ d r, .supplyPages d r ∈ ops → f ∉ d) :
     ∃ c' outs, runConcreteOps R.stepConcrete c ops = .ok (c', outs) ∧
-      (R.α c').sharedRam f = (R.α c).sharedRam f ∧
-      (R.α c').ledger f = .kernelOwned := by
-  rcases machine_refines_trace R c ops hinv hv hen with ⟨c', outs, hrun, _, _, hα', _⟩
-  have hk := runAbstract_preserves_kernel_ram (R.α c) ops hv f hf hnotDonated
-  exact ⟨c', outs, hrun, hα'.symm ▸ hk.1, hα'.symm ▸ hk.2⟩
+      R.callerMemory c' f = R.callerMemory c f ∧
+      (R.α c').ledger f = .callerOwned := by
+  induction ops generalizing c with
+  | nil => exact ⟨c, [], rfl, rfl, hf⟩
+  | cons op rest ih =>
+    rcases hen with ⟨hcan, hnext⟩
+    rcases R.step_refines c op hinv hv hcan with ⟨c1, out, hstep, hinv1, hα1, _⟩
+    have hv1 : ValidState (R.α c1) := hα1 ▸ step_preserves_valid (R.α c) op hv
+    have hf1 : (R.α c1).ledger f = .callerOwned := by
+      rw [hα1]
+      cases op with
+      | supplyPages d r =>
+        have hnd : f ∉ d := hnotDonated d r (by simp)
+        simp [step, applySupplyLedger, hf, hnd]
+      | _ =>
+        exact step_non_supply_preserves_caller_ownership (R.α c) _ hv
+          (fun _ _ h => by cases h) f hf
+    have hndRest : ∀ d r, .supplyPages d r ∈ rest → f ∉ d :=
+      fun d r hmem => hnotDonated d r (by simp [hmem])
+    rcases ih c1 hinv1 hv1 (hnext c1 out hstep) hf1 hndRest with
+      ⟨c', outs, hrun, hmemory, hown⟩
+    exact ⟨c', out :: outs, by simp [runConcreteOps, hstep, hrun],
+      hmemory.trans (R.callerMemory_preserved c op c1 out hinv hstep f hf), hown⟩
 
 /-- **Vertical Bridge Refinement (`BridgeRefinement`)**:
     A layered backend `C_hi` (such as KVM hosting `arch-metal` inside a VM) can
@@ -359,6 +396,22 @@ def MachineRefinement.compose {C_hi C_lo SpaceId Regs Fx Data : Type} [Decidable
   step_oom := by
     intro h op ⟨hbinv, hloinv⟩ hnot
     exact B.step_bridge_oom h op hbinv hloinv (R_lo.step_oom (B.proj h) op hloinv hnot)
+  callerMemory h := R_lo.callerMemory (B.proj h)
+  callerMemory_preserved := by
+    intro h op h' out ⟨hbinv, hloinv⟩ hstep f hf
+    cases hlo : R_lo.stepConcrete (B.proj h) op with
+    | error e =>
+      cases e
+      rw [B.step_bridge_oom h op hbinv hloinv hlo] at hstep
+      cases hstep
+    | ok res =>
+      rcases res with ⟨clo', out'⟩
+      rcases B.step_bridge_ok h op clo' out' hbinv hloinv hlo with ⟨h1, hhi, _, hp⟩
+      rw [hhi] at hstep
+      cases hstep
+      rw [hp]
+      exact R_lo.callerMemory_preserved (B.proj h) op clo' _ hloinv hlo f hf
+
 
 /-- **Backend Equivalence Theorem**:
     Any two backends `R₁` (`arch-metal`) and `R₂` (`arch-interp`) that satisfy

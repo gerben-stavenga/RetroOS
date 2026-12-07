@@ -59,7 +59,7 @@ pub(super) fn call<A: crate::Core>(machine: &mut A, linux: &LinuxState, a: &Args
     if a.a0 > u32::MAX as u64 || a.a1 > u32::MAX as u64 { return SyscallResult::val(-EINVAL); }
     if a.a0 & 4095 != 0 { return SyscallResult::val(-EINVAL); }
     let Some(end) = a.a0.checked_add(a.a1).and_then(|n| n.checked_add(4095))
-        .map(|n| n & !4095).filter(|end| *end <= 0xc0000000)
+        .map(|n| n & !4095).filter(|end| *end <= crate::kernel::memory::USER_MAP_END)
         else { return SyscallResult::val(-EINVAL); };
     match a.a2 {
         // Access, merging, huge-page and dump hints do not change contents.

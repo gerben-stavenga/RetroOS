@@ -398,8 +398,11 @@ thread_local! {
 }
 // The first core's reserved zero page stays resident across address-space migration.
 static ZERO_FRAME: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-/// Fixed supervisor storage: directory, SYS table, zero, SYS pages and long twin.
-pub const PAGING_PAGES: usize = 28 + 2054;
+/// Fixed supervisor storage: directory, SYS table, zero, SYS pages, long twin
+/// and the two global landing frames (`fixed_pages`).
+pub const PAGING_PAGES: usize = LANDING_STORAGE + arch_abi::landing::LANDING_PAGES;
+/// Offset of the landing frames in the paging storage.
+pub(crate) const LANDING_STORAGE: usize = 28 + 2054;
 
 /// Storage is caller-owned, contiguous, zeroed and resident for this CPU's life.
 pub unsafe fn initialize(storage: u64) {
@@ -414,6 +417,7 @@ pub unsafe fn initialize(storage: u64) {
             (((storage + 3 + i as u64) as u32) << 12) | PRESENT | WRITABLE);
     }
     crate::sysdesc::initialize(storage + 3);
+    crate::fixed_pages::initialize(storage + LANDING_STORAGE as u64);
 }
 pub fn active_pd() -> u64 {
     STORAGE.with(|s| { assert_ne!(s.get(), u64::MAX, "paging not initialized"); s.get() })
@@ -537,6 +541,27 @@ pub(crate) fn copy_resolve(vaddr: u32, write: bool) -> Option<*mut u8> {
         write_entry(table, pte_index(vaddr), (frame as u32) << 12 | ENTRY_FLAGS);
         (frame as u32) << 12 | (vaddr & 4095)
     };
+    Some(unsafe { phys::frame_ptr(u64::from(physical >> 12)).add((physical & 4095) as usize) })
+}
+
+/// Host pointer for a byte the software CPU itself writes (an interrupt
+/// gate's frame push), resolved exactly as the CPU's own `#PF` would be:
+/// demand-zero and copy-on-write consume the fault reserve. `None` is a
+/// genuine fault. Never panics on a guest-chosen address.
+pub(crate) fn cpu_write_resolve(vaddr: u32) -> Option<*mut u8> {
+    let writable = || {
+        let pd = active_pd();
+        let raw = pte_raw(pd, vaddr);
+        raw & PRESENT != 0 && raw & WRITABLE != 0 && raw & COW == 0
+            && read_entry(pd, pde_index(vaddr)) & COW == 0
+    };
+    if vaddr >= 0xC000_0000 || !phys::can_fault() { return None; }
+    if !writable() {
+        let resolved = if translate(active_pd(), vaddr).is_some() { space_cow_fault(vaddr) }
+            else { space_demand(vaddr) && (writable() || space_cow_fault(vaddr)) };
+        if !resolved || !writable() { return None; }
+    }
+    let physical = translate(active_pd(), vaddr)?;
     Some(unsafe { phys::frame_ptr(u64::from(physical >> 12)).add((physical & 4095) as usize) })
 }
 
@@ -1166,6 +1191,13 @@ pub(crate) fn read_mapping(page: arch_abi::UserPage) -> Result<arch_abi::page_en
 }
 
 pub(crate) fn replace_user_mapping(page: arch_abi::UserPage, entry: arch_abi::page_entry::PageEntry) -> Result<(), arch_abi::MappingError> {
+    replace_mapping_from(page, entry, false)
+}
+
+/// `replace_user_mapping` with page tables from the kernel's input (`fault =
+/// false`) or from the CPU's fault reserve (`fault = true`, arch's own fixed
+/// pages installed on execute).
+pub(crate) fn replace_mapping_from(page: arch_abi::UserPage, entry: arch_abi::page_entry::PageEntry, fault: bool) -> Result<(), arch_abi::MappingError> {
     let _paging = PagingGuard::lock();
     use arch_abi::{MappingError, page_entry::{Backing, PageEntry, X86PteFormat}};
     if page.address() >= 0xc000_0000 { return Err(MappingError::Unsupported); }
@@ -1181,7 +1213,7 @@ pub(crate) fn replace_user_mapping(page: arch_abi::UserPage, entry: arch_abi::pa
     };
     let address = page.address() as u32;
     with_active_pd(|pd| {
-        let pt = private_table(pd, pde_index(address), false).ok_or(MappingError::NeedPages)?;
+        let pt = private_table(pd, pde_index(address), fault).ok_or(MappingError::NeedPages)?;
         if let Some(m) = mapping {
             if let Backing::Owned(frame) = m.backing { phys::retain(frame.number()); }
         }

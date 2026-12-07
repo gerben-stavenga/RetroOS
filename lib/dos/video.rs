@@ -365,7 +365,7 @@ fn scroll_text_page(regs: &planar::Registers, planes: planar::Memory<'_>, page: 
 pub(crate) fn sync_bda_cursor_from_crtc() {
     let cursor_off = if is_emulated_vga() {
         let regs = vga_regs();
-        if regs.enabled.get() == 0 || regs.svga.active.get() != 0 {
+        if regs.enabled.get() == 0 || regs.display() != planar::Display::Vga {
             0
         } else {
             let start = (u16::from(regs.crtc.get(0x0C)) << 8) | u16::from(regs.crtc.get(0x0D));
@@ -488,10 +488,9 @@ fn scroll_window(
 }
 
 fn set_emulated_mode(regs: &planar::Registers, planes: planar::Memory<'_>, mode: u8, clear: bool) {
-    let was_vbe = regs.svga.active.get() != 0;
+    let was_vbe = regs.display() != planar::Display::Vga;
     if was_vbe {
-        regs.svga.active.set(0);
-        regs.enabled.set(1);
+        regs.set_display(planar::Display::Vga);
     }
     let old_ap = if was_vbe {
         planar::CpuAperture::Direct {
@@ -819,13 +818,18 @@ pub(crate) fn handle_int10(
     ebp: &mut u32,
     es: &mut u16,
 ) -> bool {
-    if !is_emulated_vga() {
-        return false;
-    }
     let ax = (*eax & 0xFFFF) as u16;
     let ah = (ax >> 8) as u8;
     if ah == 0x4F {
         return handle_vbe(is_rm, use32, eax, ebx, ecx, edx, edi, es);
+    }
+    if !is_emulated_vga() {
+        // The real video BIOS performs legacy services on the physical
+        // display; a legacy mode set leaves any VBE mode.
+        if ah == 0x00 {
+            vga_regs().set_display(planar::Display::Vga);
+        }
+        return false;
     }
     let regs = vga_regs();
     let planes = vga_planes();
@@ -1193,6 +1197,116 @@ fn find_vbe_mode(number: u16) -> Option<VbeModeSpec> {
     })
 }
 
+/// Ask the kernel display driver to program the physical display.
+fn display_call(op: u32, a: u32, b: u32, c: u32) -> i32 {
+    os_syscall5(dos_abi::SYS_DISPLAY, op, a, b, c, 0)
+}
+
+/// The native display's mode catalogue, as published by the driver.
+fn native_vbe_modes() -> &'static [dos_abi::VbeModeDesc] {
+    if display_call(dos_abi::DISPLAY_QUERY_MODES, 0, 0, 0) != 0 {
+        return &[];
+    }
+    let data = dos_data();
+    let count = (data.native_vbe_count as usize).min(data.native_vbe_modes.len());
+    &data.native_vbe_modes[..count]
+}
+
+/// A mode of the emulated SVGA: every mode is both banked and linear.
+fn emulated_vbe_desc(number: u16) -> Option<dos_abi::VbeModeDesc> {
+    let m = find_vbe_mode(number)?;
+    let direct = m.bpp > 8;
+    let masks: [u8; 8] = match m.bpp {
+        15 => [5, 10, 5, 5, 5, 0, 1, 15],
+        16 => [5, 11, 6, 5, 5, 0, 0, 16],
+        24 => [8, 16, 8, 8, 8, 0, 0, 24],
+        8 => [0; 8],
+        _ => [8, 16, 8, 8, 8, 0, 8, 24],
+    };
+    Some(dos_abi::VbeModeDesc {
+        number,
+        width: m.width,
+        height: m.height,
+        banked_pitch: m.pitch,
+        linear_pitch: m.pitch,
+        bpp: m.bpp,
+        flags: dos_abi::VBE_MODE_LINEAR | dos_abi::VBE_MODE_BANKED
+            | if direct { dos_abi::VBE_MODE_DIRECT } else { 0 },
+        banked_pages: m.image_pages,
+        linear_pages: m.image_pages,
+        masks,
+        _pad: [0; 2],
+        framebuffer_bytes: m.framebuffer_bytes,
+    })
+}
+
+fn vbe_mode_desc(number: u16) -> Option<dos_abi::VbeModeDesc> {
+    if is_emulated_vga() {
+        emulated_vbe_desc(number)
+    } else {
+        native_vbe_modes().iter().copied().find(|mode| mode.number == number)
+    }
+}
+
+/// VBE 4F01h mode information for `m` into the 256-byte block at `lin`.
+fn write_mode_info(lin: u32, m: &dos_abi::VbeModeDesc) {
+    let linear = m.flags & dos_abi::VBE_MODE_LINEAR != 0;
+    let banked = m.flags & dos_abi::VBE_MODE_BANKED != 0;
+    let direct = m.flags & dos_abi::VBE_MODE_DIRECT != 0;
+    unsafe {
+        core::ptr::write_bytes(lin as *mut u8, 0, 256);
+        // Supported | colour | graphics, plus LFB only when there is one.
+        flat_write_u16(lin, 0x003B | if linear { 0x0080 } else { 0 });
+        flat_write_u8(lin + 0x02, if banked { 0x07 } else { 0 });
+        flat_write_u16(lin + 0x04, if banked { 64 } else { 0 });
+        flat_write_u16(lin + 0x06, if banked { 64 } else { 0 });
+        flat_write_u16(lin + 0x08, if banked { 0xA000 } else { 0 });
+        flat_write_u32(lin + 0x0C, if banked { dos_data().vbe_window_ptr } else { 0 });
+        flat_write_u16(lin + 0x10, m.banked_pitch);
+        flat_write_u16(lin + 0x12, m.width);
+        flat_write_u16(lin + 0x14, m.height);
+        flat_write_u8(lin + 0x16, 8);
+        flat_write_u8(lin + 0x17, 16);
+        flat_write_u8(lin + 0x18, 1);
+        flat_write_u8(lin + 0x19, m.bpp);
+        flat_write_u8(lin + 0x1A, 1);
+        flat_write_u8(lin + 0x1B, if direct { 6 } else { 4 });
+        flat_write_u8(lin + 0x1C, if banked { 64 } else { 0 });
+        flat_write_u8(lin + 0x1D, m.banked_pages);
+        flat_write_u8(lin + 0x1E, 1);
+        if direct {
+            for i in 0..4u32 {
+                let (size, pos) = (m.masks[i as usize * 2], m.masks[i as usize * 2 + 1]);
+                flat_write_u8(lin + 0x1F + i * 2, size);
+                flat_write_u8(lin + 0x20 + i * 2, pos);
+                flat_write_u8(lin + 0x36 + i * 2, size);
+                flat_write_u8(lin + 0x37 + i * 2, pos);
+            }
+            flat_write_u8(lin + 0x27, 1);
+        }
+        flat_write_u32(lin + 0x28, if linear { SVGA_LFB_BASE } else { 0 });
+        flat_write_u16(lin + 0x32, m.linear_pitch);
+        flat_write_u8(lin + 0x35, m.linear_pages);
+    }
+}
+
+/// Enter VBE mode `m` in the register file: geometry, packed pitch and the
+/// standard 6-bit palette the BIOS loads on a mode set.
+fn enter_vbe_mode(regs: &planar::Registers, m: &dos_abi::VbeModeDesc, linear: bool) {
+    regs.set_display(planar::Display::SvgaVbe { mode: planar::VbeMode {
+        number: m.number,
+        width: m.width,
+        height: m.height,
+        bpp: m.bpp,
+        linear,
+        framebuffer_bytes: m.framebuffer_bytes,
+    } });
+    regs.svga.logical_pitch.set(if linear { m.linear_pitch } else { m.banked_pitch });
+    let mut pal6 = [0u8; 768];
+    planar::fill_fallback_palette(&mut pal6);
+    regs.dac.write(pal6);
+}
+
 fn svga_alias_bank(bank: u16, fb_bytes: u32) {
     let offset = u32::from(bank) * 0x10000;
     if offset >= fb_bytes {
@@ -1227,243 +1341,181 @@ pub(crate) fn handle_vbe(
     edi: &mut u32,
     es: &mut u16,
 ) -> bool {
-    if !is_emulated_vga() {
-        return false;
-    }
     let regs = vga_regs();
+    let native = !is_emulated_vga();
     let al = (*eax & 0xFF) as u8;
     let ok = match al {
         0x00 => {
             let lin = resolve_seg_off(is_rm, use32, *es, *edi);
+            let list = dos_data().vbe_mode_list;
+            let mut p = list;
+            let mut count = 0usize;
+            let mut memory = dos_data().vram_max_bytes;
+            let mut add = |number: u16| unsafe {
+                if count < VBE_MODE_LIST_CAPACITY - 1 {
+                    flat_write_u16(p, number);
+                    p += 2;
+                    count += 1;
+                }
+            };
+            if native {
+                memory = 0;
+                for mode in native_vbe_modes() {
+                    add(mode.number);
+                    memory = memory.max(mode.framebuffer_bytes);
+                }
+            } else {
+                for &(num, ..) in VBE_MODES {
+                    if find_vbe_mode(num).is_some() {
+                        add(num);
+                    }
+                }
+            }
             unsafe {
+                flat_write_u16(p, 0xFFFF);
                 core::ptr::write_bytes(lin as *mut u8, 0, 256);
                 flat_write_u8(lin, b'V');
                 flat_write_u8(lin + 1, b'E');
                 flat_write_u8(lin + 2, b'S');
                 flat_write_u8(lin + 3, b'A');
                 flat_write_u16(lin + 0x04, 0x0200);
+                // Bit 0: the DAC switches between 6- and 8-bit components.
                 flat_write_u32(lin + 0x0A, 1);
-                let list = dos_data().vbe_mode_list;
                 flat_write_u32(lin + 0x0E, list);
-                flat_write_u16(lin + 0x12, (dos_data().vram_max_bytes / 0x10000) as u16);
-                let mut p = list;
-                let mut count = 0usize;
-                for &(num, ..) in VBE_MODES {
-                    if count >= VBE_MODE_LIST_CAPACITY - 1 {
-                        break;
-                    }
-                    if find_vbe_mode(num).is_some() {
-                        flat_write_u16(p, num);
-                        p += 2;
-                        count += 1;
-                    }
-                }
-                flat_write_u16(p, 0xFFFF);
+                flat_write_u16(lin + 0x12, memory.div_ceil(0x10000).max(1) as u16);
             }
             true
         }
-        0x01 => {
-            if let Some(m) = find_vbe_mode((*ecx & 0x3FFF) as u16) {
-                let lin = resolve_seg_off(is_rm, use32, *es, *edi);
-                let direct = m.bpp > 8;
-                unsafe {
-                    core::ptr::write_bytes(lin as *mut u8, 0, 256);
-                    flat_write_u16(lin, 0x00BB); // supported | colour | graphics | LFB
-                    flat_write_u8(lin + 0x02, 0x07);
-                    flat_write_u8(lin + 0x03, 0x00);
-                    flat_write_u16(lin + 0x04, 64);
-                    flat_write_u16(lin + 0x06, 64);
-                    flat_write_u16(lin + 0x08, 0xA000);
-                    flat_write_u32(lin + 0x0C, dos_data().vbe_window_ptr);
-                    flat_write_u16(lin + 0x10, m.pitch);
-                    flat_write_u16(lin + 0x12, m.width);
-                    flat_write_u16(lin + 0x14, m.height);
-                    flat_write_u8(lin + 0x16, 8);
-                    flat_write_u8(lin + 0x17, 16);
-                    flat_write_u8(lin + 0x18, 1);
-                    flat_write_u8(lin + 0x19, m.bpp);
-                    flat_write_u8(lin + 0x1A, 1);
-                    flat_write_u8(lin + 0x1B, if direct { 6 } else { 4 });
-                    flat_write_u8(lin + 0x1C, 64);
-                    flat_write_u8(lin + 0x1D, m.image_pages);
-                    flat_write_u8(lin + 0x1E, 1);
-                    if direct {
-                        let masks: [(u8, u8); 4] = match m.bpp {
-                            15 => [(5, 10), (5, 5), (5, 0), (1, 15)],
-                            16 => [(5, 11), (6, 5), (5, 0), (0, 16)],
-                            24 => [(8, 16), (8, 8), (8, 0), (0, 24)],
-                            _ => [(8, 16), (8, 8), (8, 0), (8, 24)],
-                        };
-                        for (i, &(sz, pos)) in masks.iter().enumerate() {
-                            let off = (i * 2) as u32;
-                            flat_write_u8(lin + 0x1F + off, sz);
-                            flat_write_u8(lin + 0x20 + off, pos);
-                            flat_write_u8(lin + 0x36 + off, sz);
-                            flat_write_u8(lin + 0x37 + off, pos);
-                        }
-                        flat_write_u8(lin + 0x27, 1);
-                    }
-                    flat_write_u32(lin + 0x28, SVGA_LFB_BASE);
-                    flat_write_u16(lin + 0x32, m.pitch);
-                    flat_write_u8(lin + 0x35, m.image_pages);
-                }
+        0x01 => match vbe_mode_desc((*ecx & 0x3FFF) as u16) {
+            Some(m) => {
+                write_mode_info(resolve_seg_off(is_rm, use32, *es, *edi), &m);
                 true
-            } else {
-                false
             }
-        }
+            None => false,
+        },
         0x02 => {
             let req = (*ebx & 0xFFFF) as u16;
             let want = req & 0x3FFF;
-            if let Some(m) = find_vbe_mode(want) {
-                let clear = (req & 0x8000) == 0;
-                let linear = (req & 0x4000) != 0;
-                regs.enabled.set(0);
+            let linear = (req & 0x4000) != 0;
+            if native {
+                // A legacy number through 4F02h is a plain BIOS mode set.
+                let mode = if want > 0xFF {
+                    vbe_mode_desc(want).filter(|m| {
+                        m.flags & if linear { dos_abi::VBE_MODE_LINEAR } else { dos_abi::VBE_MODE_BANKED } != 0
+                    })
+                } else {
+                    None
+                };
+                if want > 0xFF && mode.is_none() {
+                    false
+                } else if display_call(dos_abi::DISPLAY_SET_MODE, u32::from(req), 0, 0) != 0 {
+                    false
+                } else {
+                    match mode {
+                        Some(m) => enter_vbe_mode(regs, &m, linear),
+                        None => regs.set_display(planar::Display::Vga),
+                    }
+                    true
+                }
+            } else if let Some(m) = emulated_vbe_desc(want) {
+                enter_vbe_mode(regs, &m, linear);
                 regs.refresh_trap_mode();
-                let mut crtc = [0u8; 25];
-                crtc[7] = 0x10;
-                crtc[9] = 0x40 | if m.width <= 360 && m.height <= 240 { 1 } else { 0 };
-                crtc[0x18] = 0xFF;
-                regs.crtc.write(crtc);
-                regs.crtc_index.set(0);
-                regs.svga.mode_number.set(want);
-                regs.svga.width.set(m.width);
-                regs.svga.height.set(m.height);
-                regs.svga.bpp.set(m.bpp);
-                regs.svga.logical_pitch.set(m.pitch);
-                regs.svga.bank.set(0);
-                regs.svga.display_start_x.set(0);
-                regs.svga.display_start_y.set(0);
-                regs.svga.dac_bits.set(6);
-                regs.svga.linear_mode.set(u8::from(linear));
-                regs.svga.framebuffer_bytes.set(m.framebuffer_bytes);
-                if clear {
+                if (req & 0x8000) == 0 {
                     let fb_len = (m.framebuffer_bytes as usize).min(dos_data().vram_max_bytes as usize);
                     unsafe { core::ptr::write_bytes(SVGA_LFB_BASE as *mut u8, 0, fb_len) };
                 }
-                // Initialize 8-bit SVGA palette from standard VGA fallback palette.
-                let mut pal6 = [0u8; 768];
-                planar::fill_fallback_palette(&mut pal6);
-                for (i, &c6) in pal6.iter().enumerate() {
-                    regs.dac.set(i, c6);
-                    regs.svga.palette.set(i, (c6 << 2) | (c6 >> 4));
-                }
                 svga_alias_bank(0, m.framebuffer_bytes);
-                regs.svga.active.set(1);
                 true
             } else {
                 false
             }
         }
         0x03 => {
-            let cur = if regs.svga.active.get() != 0 {
-                regs.svga.mode_number.get() | if regs.svga.linear_mode.get() != 0 { 0x4000 } else { 0 }
-            } else {
-                0
-            };
+            let cur = regs.vbe_mode().map_or(0, |mode| mode.value());
             *ebx = (*ebx & !0xFFFF) | u32::from(cur);
             true
         }
         0x05 => {
-            if regs.svga.active.get() == 0 || regs.svga.linear_mode.get() != 0 {
-                false
-            } else if ((*ebx >> 8) & 0xFF) == 0 {
-                let bank = (*edx & 0xFFFF) as u16;
-                regs.svga.bank.set(bank);
-                svga_alias_bank(bank, regs.svga.framebuffer_bytes.get());
-                true
-            } else {
-                *edx = (*edx & !0xFFFF) | u32::from(regs.svga.bank.get());
-                true
+            let set = (((*ebx >> 8) & 0xFF) == 0).then_some((*edx & 0xFFFF) as u16);
+            let programmed = match set {
+                Some(bank) if native => regs.vbe_window(None).is_some()
+                    && display_call(dos_abi::DISPLAY_SET_WINDOW, u32::from(bank), 0, 0) == 0,
+                _ => true,
+            };
+            match regs.vbe_window(set).filter(|_| programmed) {
+                Some(bank) => {
+                    if set.is_some() && !native {
+                        svga_alias_bank(bank, regs.vbe_mode().map_or(0, |mode| mode.framebuffer_bytes));
+                    } else {
+                        *edx = (*edx & !0xFFFF) | u32::from(bank);
+                    }
+                    true
+                }
+                None => false,
             }
         }
         0x06 => {
-            if regs.svga.active.get() == 0 {
-                false
-            } else {
-                let step = u16::from(regs.svga.bpp.get().div_ceil(8)).max(1);
-                let min_pitch = regs.svga.width.get().saturating_mul(step);
-                let ok_set = match (*ebx & 0xFF) as u8 {
-                    0 => {
-                        let req = (*ecx & 0xFFFF) as u16;
-                        if let Some(p) = req.checked_mul(step).filter(|&p| p >= min_pitch) {
-                            regs.svga.logical_pitch.set(p);
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    2 => {
-                        let p = (*ecx & 0xFFFF) as u16;
-                        if p >= min_pitch {
-                            regs.svga.logical_pitch.set(p);
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    1 | 3 => true,
-                    _ => false,
-                };
-                if ok_set {
-                    let pitch = regs.svga.logical_pitch.get().max(1);
-                    let lines = (regs.svga.framebuffer_bytes.get() / u32::from(pitch)).min(u32::from(u16::MAX)) as u16;
-                    *ebx = (*ebx & !0xFFFF) | u32::from(pitch);
-                    *ecx = (*ecx & !0xFFFF) | u32::from(pitch / step);
-                    *edx = (*edx & !0xFFFF) | u32::from(lines);
+            let set = match (*ebx & 0xFF) as u8 {
+                0 => Some(Some(((*ecx & 0xFFFF) as u16, false))),
+                2 => Some(Some(((*ecx & 0xFFFF) as u16, true))),
+                1 | 3 => Some(None),
+                _ => None,
+            };
+            // The physical display may round the pitch; it reports the one
+            // it programmed.
+            let set = match set {
+                Some(Some((value, in_bytes))) if native => regs.vbe_mode()
+                    .and_then(|mode| mode.scan_line_pitch(value, in_bytes))
+                    .map(|pitch| display_call(dos_abi::DISPLAY_SET_SCAN_LINE, u32::from(pitch), 0, 0))
+                    .and_then(|pitch| u16::try_from(pitch).ok().filter(|&pitch| pitch != 0))
+                    .map(|pitch| Some((pitch, true))),
+                set => set,
+            };
+            match set.and_then(|set| regs.vbe_scan_line(set)) {
+                Some(line) => {
+                    *ebx = (*ebx & !0xFFFF) | u32::from(line.bytes);
+                    *ecx = (*ecx & !0xFFFF) | u32::from(line.pixels);
+                    *edx = (*edx & !0xFFFF) | u32::from(line.lines);
+                    true
                 }
-                ok_set
+                None => false,
             }
         }
         0x07 => {
             let protected_start = *eax == PM_DISPLAY_START;
             let saved = (*ecx, *edx);
             let subfn = (*ebx & 0xFF) as u8;
-            let ok = if regs.svga.active.get() == 0 {
+            let ok = if let Some(mode) = regs.vbe_mode() {
+                let start = if protected_start {
+                    if !matches!((*ebx & 0xFFFF) as u16, 0 | 0x80) {
+                        None
+                    } else {
+                        let addr = ((*edx & 0xFFFF) << 16) | (*ecx & 0xFFFF);
+                        pm_display_coordinates(addr, regs.svga.logical_pitch.get(), mode.bpp)
+                    }
+                } else {
+                    Some(((*ecx & 0xFFFF) as u16, (*edx & 0xFFFF) as u16))
+                };
+                match (subfn, start) {
+                    (0x00 | 0x80, Some((x, y))) => {
+                        let fits = mode.start_offset(regs.svga.logical_pitch.get(), x, y).is_some();
+                        fits && (!native || display_call(dos_abi::DISPLAY_SET_START,
+                            u32::from(x), u32::from(y), u32::from(subfn == 0x80)) == 0)
+                            && regs.vbe_set_display_start(x, y)
+                    }
+                    (0x01, Some(_)) => {
+                        let (x, y) = regs.vbe_display_start();
+                        *ecx = (*ecx & !0xFFFF) | u32::from(x);
+                        *edx = (*edx & !0xFFFF) | u32::from(y);
+                        true
+                    }
+                    _ => false,
+                }
+            } else {
                 subfn == 0x01 && {
                     *ecx &= !0xFFFF;
                     *edx &= !0xFFFF;
                     true
-                }
-            } else {
-                let (x_in, y_in, valid) = if protected_start {
-                    if !matches!((*ebx & 0xFFFF) as u16, 0 | 0x80) {
-                        (0, 0, false)
-                    } else {
-                        let addr = ((*edx & 0xFFFF) << 16) | (*ecx & 0xFFFF);
-                        match pm_display_coordinates(addr, regs.svga.logical_pitch.get(), regs.svga.bpp.get()) {
-                            Some((x, y)) => (x, y, true),
-                            None => (0, 0, false),
-                        }
-                    }
-                } else {
-                    ((*ecx & 0xFFFF) as u16, (*edx & 0xFFFF) as u16, true)
-                };
-                if !valid {
-                    false
-                } else {
-                    match subfn {
-                        0x00 | 0x80 => {
-                            let step = u32::from(regs.svga.bpp.get().div_ceil(8));
-                            let pitch = u32::from(regs.svga.logical_pitch.get());
-                            let start = u32::from(y_in) * pitch + u32::from(x_in) * step;
-                            let visible = u32::from(regs.svga.height.get().saturating_sub(1)) * pitch
-                                + u32::from(regs.svga.width.get()) * step;
-                            if start.saturating_add(visible) <= regs.svga.framebuffer_bytes.get() {
-                                regs.svga.display_start_x.set(x_in);
-                                regs.svga.display_start_y.set(y_in);
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        0x01 => {
-                            *ecx = (*ecx & !0xFFFF) | u32::from(regs.svga.display_start_x.get());
-                            *edx = (*edx & !0xFFFF) | u32::from(regs.svga.display_start_y.get());
-                            true
-                        }
-                        _ => false,
-                    }
                 }
             };
             if protected_start {
@@ -1472,30 +1524,24 @@ pub(crate) fn handle_vbe(
             ok
         }
         0x08 => {
-            if regs.svga.active.get() == 0 || regs.svga.bpp.get() != 8 {
+            if !regs.vbe_mode().is_some_and(|mode| mode.bpp == 8) {
                 false
             } else {
                 let ok_w = match (*ebx & 0xFF) as u8 {
                     0 => {
-                        let bits = ((*ebx >> 8) & 0xFF) as u8;
-                        if matches!(bits, 6 | 8) {
-                            regs.svga.dac_bits.set(bits);
-                            true
-                        } else {
-                            false
-                        }
+                        regs.set_dac_width(((*ebx >> 8) & 0xFF) as u8)
                     }
                     1 => true,
                     _ => false,
                 };
                 if ok_w {
-                    *ebx = (*ebx & !0xFF00) | (u32::from(regs.svga.dac_bits.get()) << 8);
+                    *ebx = (*ebx & !0xFF00) | (u32::from(regs.dac_bits.get()) << 8);
                 }
                 ok_w
             }
         }
         0x09 => {
-            if regs.svga.active.get() == 0 || regs.svga.bpp.get() != 8 {
+            if !regs.vbe_mode().is_some_and(|mode| mode.bpp == 8) {
                 false
             } else {
                 let count = (*ecx & 0xFFFF) as usize;
@@ -1511,13 +1557,14 @@ pub(crate) fn handle_vbe(
                                 let b = unsafe { flat_read_u8(e) };
                                 let g = unsafe { flat_read_u8(e + 1) };
                                 let r = unsafe { flat_read_u8(e + 2) };
-                                regs.svga.write_vbe_palette(start + i, b, g, r);
+                                regs.set_dac_entry((start + i) as u8, [r, g, b]);
                             }
-                            true
+                            !native || display_call(dos_abi::DISPLAY_LOAD_PALETTE, 0, 0, 0) == 0
                         }
                         0x01 => {
                             for i in 0..count {
-                                let entry = regs.svga.read_vbe_palette(start + i);
+                                let [r, g, b] = regs.dac_entry((start + i) as u8);
+                                let entry = [b, g, r];
                                 let e = tbl + (i * 4) as u32;
                                 unsafe {
                                     flat_write_u8(e, entry[0]);

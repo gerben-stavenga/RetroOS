@@ -28,6 +28,7 @@ PUBLIC rm_from_dll_16, rm_cb_base, rm_cb_ret_16, rm_vm86_int10
 PUBLIC rm_boot_enter_16, rm_country_upcase, rm_vm86_int13, rm_vm86_int14, rm_vm86_int15, rm_vm86_int1a, rm_vm86_int7a, rm_vm86_ipx_far
 PUBLIC rm_ipx_esr_iret, rm_ipx_esr_retf, rm_vm86_int08
 PUBLIC rm_resume_vm86, rm_resume_vm86_end, rm_eoi_master, rm_eoi_slave
+PUBLIC rm_vbe_window
 
 rm_retf16:
     retf
@@ -344,6 +345,16 @@ rm_cb_to_dll_16:
 ; Eliminates kernel traps for idle cursor get/set and video-mode queries.
 ; All other subfunctions (and actual active cursor moves/shape changes)
 ; tail-jump to 0FE80h (ROM_VEC_OFF + 10h) with all registers & stack intact.
+; VBE WinFuncPtr: a far call with BH/BL/DX as for 4F05h (AX is clobbered,
+; as VBE allows). Enter DOS.DLL's INT 10h service directly, not through a
+; possibly hooked IVT entry.
+rm_vbe_window:
+    mov ax, 4F05h
+    pushf
+    push cs
+    call rm_vm86_int10
+    retf
+
 rm_vm86_int10:
     cmp ah, 03h
     je  short i10_get_cursor

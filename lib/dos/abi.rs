@@ -15,6 +15,24 @@ pub use bios_syms::*;
 /// Args: path pointer/length, output pointer/capacity. Returns output length.
 pub const SYS_LOOKUP_CASE: u32 = 321;
 
+/// The kernel display driver, called by `DOS.DLL` while the process owns the
+/// physical display. `DOS.DLL` owns the VGA/VBE registers; each operation
+/// asks the driver to program the hardware and reports success (0) or
+/// failure (negative). Args: operation, then its operands.
+pub const SYS_DISPLAY: u32 = 322;
+/// Set VBE mode request (or legacy mode number) `a2`.
+pub const DISPLAY_SET_MODE: u32 = 0;
+/// Map 64 KiB bank `a2` at the A000h window.
+pub const DISPLAY_SET_WINDOW: u32 = 1;
+/// Program a logical scan line of `a2` bytes; returns the pitch programmed.
+pub const DISPLAY_SET_SCAN_LINE: u32 = 2;
+/// Scan out from pixel `a2`, line `a3`; `a4` = wait for vertical retrace.
+pub const DISPLAY_SET_START: u32 = 3;
+/// Load the DAC from the process's register page.
+pub const DISPLAY_LOAD_PALETTE: u32 = 4;
+/// Publish the native mode catalogue into `DosDllData::native_vbe_modes`.
+pub const DISPLAY_QUERY_MODES: u32 = 5;
+
 /// Native paths include the DOS drive mount prefix as well as the guest path.
 /// A 260-byte LFN plus a 126-byte mount prefix must fit without truncation.
 pub const VFS_PATH_CAPACITY: usize = 512;
@@ -94,7 +112,6 @@ pub struct DosDllData {
     pub native_vga: u8,
     pub video_static_info: u32,
     pub vbe_mode_list: u32,
-    pub vbe_pm_interface: u32,
     pub vbe_window_ptr: u32,
     pub vram_max_bytes: u32,
     pub fb_max_width: u16,
@@ -117,6 +134,9 @@ pub struct DosDllData {
     pub burst_buf: [BurstOp; DLL_BURST_MAX_OPS],
     pub locked_stack: SharedLockedStack,
     pub event_ring: UserEventRing,
+    /// Native display mode catalogue, filled by `DISPLAY_QUERY_MODES`.
+    pub native_vbe_count: u32,
+    pub native_vbe_modes: [VbeModeDesc; VBE_MODE_LIST_CAPACITY - 1],
 }
 
 const _: () = assert!(core::mem::offset_of!(DosDllData, sp) == 0);
@@ -455,6 +475,54 @@ pub const DOS_CLOCK_PAGE_BASE: u32 = 0xBFF4_1000;
 pub const SVGA_LFB_BASE: u32 = 0x4000_0000;
 pub const SVGA_LFB_MAX_BYTES: u32 = 16 * 1024 * 1024;
 pub const VBE_MODE_LIST_CAPACITY: usize = 64;
+
+/// Mode-descriptor access bits.
+pub const VBE_MODE_LINEAR: u8 = 1;
+pub const VBE_MODE_BANKED: u8 = 2;
+pub const VBE_MODE_DIRECT: u8 = 4;
+
+/// One VBE mode as `DOS.DLL` reports it in 4F01h: geometry, apertures and
+/// pixel format, nothing vendor-specific.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VbeModeDesc {
+    pub number: u16,
+    pub width: u16,
+    pub height: u16,
+    pub banked_pitch: u16,
+    pub linear_pitch: u16,
+    pub bpp: u8,
+    /// `VBE_MODE_*` bits.
+    pub flags: u8,
+    pub banked_pages: u8,
+    pub linear_pages: u8,
+    /// (size, position) of red, green, blue and reserved, for direct colour.
+    pub masks: [u8; 8],
+    pub _pad: [u8; 2],
+    pub framebuffer_bytes: u32,
+}
+const _: () = assert!(core::mem::size_of::<VbeModeDesc>() == 28);
+
+impl VbeModeDesc {
+    /// The descriptor's in-memory (little-endian, `repr(C)`) image.
+    pub fn to_bytes(&self) -> [u8; 28] {
+        let mut b = [0; 28];
+        b[0..2].copy_from_slice(&self.number.to_le_bytes());
+        b[2..4].copy_from_slice(&self.width.to_le_bytes());
+        b[4..6].copy_from_slice(&self.height.to_le_bytes());
+        b[6..8].copy_from_slice(&self.banked_pitch.to_le_bytes());
+        b[8..10].copy_from_slice(&self.linear_pitch.to_le_bytes());
+        b[10] = self.bpp;
+        b[11] = self.flags;
+        b[12] = self.banked_pages;
+        b[13] = self.linear_pages;
+        b[14..22].copy_from_slice(&self.masks);
+        b[24..28].copy_from_slice(&self.framebuffer_bytes.to_le_bytes());
+        b
+    }
+}
+const _: () = assert!(core::mem::offset_of!(VbeModeDesc, masks) == 14);
+const _: () = assert!(core::mem::offset_of!(VbeModeDesc, framebuffer_bytes) == 24);
 
 /// Fixed ROM font offsets inside the 64 KiB BIOS ROM (`0xF0000..0xFFFFF`).
 pub const ROM_FONT_8X8_OFF: u32 = 0xC000;

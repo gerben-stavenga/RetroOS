@@ -73,6 +73,7 @@ EXPORTED_SYMS = [
     ("ROM_VM86_EOI_MASTER_OFF", "u16", "rm_eoi_master"),
     ("ROM_VM86_EOI_SLAVE_OFF", "u16", "rm_eoi_slave"),
     ("ROM_PM_VBE_ENTRY_OFF", "u16", "pm_vbe_entry"),
+    ("ROM_VBE_WINDOW_OFF", "u16", "rm_vbe_window"),
 ]
 
 

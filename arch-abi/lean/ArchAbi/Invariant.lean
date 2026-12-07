@@ -4,7 +4,7 @@ import ArchAbi.Spec
 # Part II — Global Machine Invariants (`ArchAbi.Invariant`)
 
 `ValidState` is the inductive invariant maintained across **every** `ArchOp` — on both
-success and failure/retry paths. It formalizes five guarantees that kernel code can rely on
+success and failure/retry paths. It formalizes six guarantees that kernel code can rely on
 unconditionally at every point in execution:
 
 1. **`active_live`**: the current `s.active` space always has lifecycle `.active`.
@@ -12,7 +12,9 @@ unconditionally at every point in execution:
 3. **`dead_spaces_empty`**: every `.uncreated` and `.destroyed` space has `.absent` everywhere.
 4. **`mapped_addrs_valid`**: no non-absent mapping ever exists outside `validUserPage`.
 5. **`shared_is_shared_resource`**: every `.shared` mapping references a `.sharedResource`
-   frame in `s.ledger` — **never** a `.kernelOwned` frame (`valid_shared_not_kernel`).
+   resource in `s.ledger` — never a caller-owned resource.
+6. **`canonical_shared_data`**: all nonshared entries are the same zero placeholder.
+   The abstract machine does not store the contents of caller-owned memory.
 
 > **Guidance for Kernel Authors — What You Must Uphold vs. What `arch` Guarantees**
 >
@@ -44,13 +46,15 @@ structure ValidState {SpaceId Regs Fx Data : Type}
   shared_is_shared_resource :
     ∀ sid va acc nx f, s.spaces sid va = .shared acc nx f →
       s.ledger f = .sharedResource
+  canonical_shared_data :
+    ∀ f, s.ledger f ≠ .sharedResource → s.sharedRam f = s.zeroData
 
-/-- Corollary: in any valid state, no shared mapping ever aliases a kernel-owned frame. -/
-theorem valid_shared_not_kernel {SpaceId Regs Fx Data : Type}
+/-- Corollary: in any valid state, no shared mapping ever aliases a caller-owned resource. -/
+theorem valid_shared_not_caller {SpaceId Regs Fx Data : Type}
     {s : MachineState SpaceId Regs Fx Data} (hv : ValidState s)
     {sid : SpaceId} {va : BitVec 64} {acc : Access} {nx : Bool} {f : BitVec 64}
     (hm : s.spaces sid va = .shared acc nx f) :
-    s.ledger f ≠ .kernelOwned := by
+    s.ledger f ≠ .callerOwned := by
   rw [hv.shared_is_shared_resource sid va acc nx f hm]
   intro h; cases h
 
@@ -82,6 +86,7 @@ theorem init_valid {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
   dead_spaces_empty := by intro _ _ _; rfl
   mapped_addrs_valid := by intro _ _ h; exact absurd rfl h
   shared_is_shared_resource := by intro _ _ _ _ _ h; cases h
+  canonical_shared_data := by intro _ _; rfl
 
 -- ============================================================================
 -- Helper preservation lemmas
@@ -118,6 +123,7 @@ theorem setActivePage_preserves_valid {SpaceId Regs Fx Data : Type} [DecidableEq
     · rw [hm] at hauth
       exact hauth
     · exact hv.shared_is_shared_resource sid a acc nx f hm
+  canonical_shared_data := hv.canonical_shared_data
 
 theorem applyGuestOp_preserves_valid {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     {s : MachineState SpaceId Regs Fx Data} (hv : ValidState s) (op : GuestOp Data) :
@@ -154,6 +160,12 @@ theorem applyGuestOp_preserves_valid {SpaceId Regs Fx Data : Type} [DecidableEq 
           dead_spaces_empty := hv.dead_spaces_empty
           mapped_addrs_valid := hv.mapped_addrs_valid
           shared_is_shared_resource := hv.shared_is_shared_resource
+          canonical_shared_data := by
+            intro f hf
+            have hne : f ≠ frame := by
+              intro heq; subst f
+              exact hf (hv.shared_is_shared_resource s.active va .writable nx frame hm)
+            simp [hne, hv.canonical_shared_data f hf]
         }
 
 theorem applyGuestOps_preserves_valid {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
@@ -366,6 +378,7 @@ theorem step_preserves_valid {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
           · subst hxs; simp at hne
           · simp only [hxs, ↓reduceIte] at hne
             exact hv.mapped_addrs_valid x a hne
+        canonical_shared_data := hv.canonical_shared_data
         shared_is_shared_resource := by
           intro x a acc nx f hm
           by_cases hxs : x = sid
@@ -402,6 +415,7 @@ theorem step_preserves_valid {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
             · simp only [hxa, ↓reduceIte] at hx
               exact hv.dead_spaces_empty x a hx
         mapped_addrs_valid := hv.mapped_addrs_valid
+        canonical_shared_data := hv.canonical_shared_data
         shared_is_shared_resource := hv.shared_is_shared_resource
       }
     | uncreated | active | destroyed => exact hv
@@ -426,6 +440,7 @@ theorem step_preserves_valid {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
             exact hv.mapped_addrs_valid s.active a hne
           · simp only [hxc, ↓reduceIte] at hne
             exact hv.mapped_addrs_valid x a hne
+        canonical_shared_data := hv.canonical_shared_data
         shared_is_shared_resource := by
           intro x a acc nx f hm
           by_cases hxc : x = child
@@ -462,6 +477,7 @@ theorem step_preserves_valid {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
           · subst hxs; simp at hne'
           · simp only [hxs, ↓reduceIte] at hne'
             exact hv.mapped_addrs_valid x a hne'
+        canonical_shared_data := hv.canonical_shared_data
         shared_is_shared_resource := by
           intro x a acc nx f hm
           by_cases hxs : x = sid
@@ -488,6 +504,11 @@ theorem step_preserves_valid {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
         · simp [hxa] at hne
         · simp only [hxa, ↓reduceIte] at hne
           exact hv.mapped_addrs_valid x a hne
+      canonical_shared_data := by
+        intro f hf
+        apply hv.canonical_shared_data f
+        intro hs
+        exact hf (by simp [hs])
       shared_is_shared_resource := by
         intro x a acc nx f hm
         by_cases hxa : x = s.active
@@ -573,6 +594,11 @@ theorem step_preserves_valid {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
       active_unique := hv.active_unique
       dead_spaces_empty := hv.dead_spaces_empty
       mapped_addrs_valid := hv.mapped_addrs_valid
+      canonical_shared_data := by
+        intro f hf
+        apply hv.canonical_shared_data f
+        intro hs
+        exact hf (by simp [applySupplyLedger, hs])
       shared_is_shared_resource := by
         intro x a acc nx f hm
         have hsr := hv.shared_is_shared_resource x a acc nx f hm
@@ -590,6 +616,7 @@ theorem step_preserves_valid {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
         active_unique := hv1.active_unique
         dead_spaces_empty := hv1.dead_spaces_empty
         mapped_addrs_valid := hv1.mapped_addrs_valid
+        canonical_shared_data := hv1.canonical_shared_data
         shared_is_shared_resource := hv1.shared_is_shared_resource
       }
 
@@ -599,6 +626,7 @@ theorem step_preserves_valid {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
       active_unique := hv.active_unique
       dead_spaces_empty := hv.dead_spaces_empty
       mapped_addrs_valid := hv.mapped_addrs_valid
+      canonical_shared_data := hv.canonical_shared_data
       shared_is_shared_resource := hv.shared_is_shared_resource
     }
 

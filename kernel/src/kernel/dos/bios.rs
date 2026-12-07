@@ -182,7 +182,6 @@ macro_rules! bda_field {
 }
 pub(super) use bda_field;
 
-pub(super) mod vbe;
 pub(super) mod video;
 
 const KB_RING_FIRST: u16 = core::mem::offset_of!(Bda, kb_ring) as u16;

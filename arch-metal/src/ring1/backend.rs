@@ -162,7 +162,7 @@ impl Memory for Metal {
     fn destroy_space(&mut self, _root: &mut AddressSpace) {}
 
 
-    fn supply_pages(&self, pages: arch_abi::page_supply::PageInput) -> (usize, arch_abi::page_supply::PageInput) {
+    fn supply_pages(&mut self, pages: arch_abi::page_supply::PageInput) -> (usize, arch_abi::page_supply::PageInput) {
         crate::memory::supply_pages(pages)
     }
 }

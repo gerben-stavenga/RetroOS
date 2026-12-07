@@ -1,4 +1,9 @@
-/-
+import RetroosPaging.UnifiedCpuIsolation
+import RetroosPaging.SupplyRefinement
+import RetroosPaging.HardwareBridge
+import ArchAbi.Headline
+
+/-!
   RetroOS `arch-metal` Explicit Trusted Computing Base (Axioms)
   =============================================================
 
@@ -26,14 +31,17 @@
   no theorem yet states that they are views of one single machine.
 
   **Axiom Consistency**:
-  Section 4 proves `axioms_1_2_3_satisfiable`, `axiom_4_satisfiable`, and
-  `axiom_5_satisfiable` using ONLY standard Lean axioms (checked by `Audit.lean`),
-  guaranteeing that our TCB axioms cannot derive `False`.
--/
+  Each axiom's statement is a named `AxNBody` definition (section 0) used by BOTH
+  the axiom and the single joint witness `all_axioms_satisfiable` (section 4), so
+  the two cannot drift apart. The witness instantiates every axiom at once with
+  the SAME shared constants (`bootedVectorBase`, `bootedKernelCs`,
+  `bootedUserIntSel` appear in axioms 1–3 and 5) and uses only standard Lean
+  axioms (checked by `Audit.lean`), so the TCB axioms cannot derive `False`.
 
-import RetroosPaging.UnifiedCpuIsolation
-import RetroosPaging.SupplyRefinement
-import RetroosPaging.HardwareBridge
+  Headline theorems carry `@[retroos_headline]`; `Audit.lean` fails the build if
+  one is unregistered, uses an unreviewed axiom or `sorryAx`, or assumes an
+  internal invariant as a hypothesis.
+-/
 
 namespace RetroosPaging.TrustBase
 
@@ -43,6 +51,47 @@ open MetalMachine
 open HardwareBridge
 open SupplyRefinement
 open ArchAbi.Machine
+
+-- ============================================================================
+-- 0. Axiom Bodies (shared by the axioms and the joint satisfiability witness)
+-- ============================================================================
+
+/-- Body of Axiom 1: the ring-3 isolation invariant holds. -/
+abbrev Ax1Body (cpu : UnifiedCpuState) (kf : BitVec 64 → Prop)
+    (vb : BitVec 32) (kcs uis : BitVec 16) : Prop :=
+  UnifiedRing3Inv cpu kf vb kcs uis
+
+/-- Body of Axiom 2: the `#GP` and `#PF` gates never target the user selector. -/
+abbrev Ax2Body (cpu : UnifiedCpuState) (uis : BitVec 16) : Prop :=
+  (∀ g, cpu.idt[13]? = some g → gateSelector g ≠ uis) ∧
+  (∀ g, cpu.idt[14]? = some g → gateSelector g ≠ uis)
+
+/-- Body of Axiom 3: `handler` preserves Axioms 1 and 2 across every trap. -/
+abbrev Ax3Body (kf : BitVec 64 → Prop) (vb : BitVec 32) (kcs uis : BitVec 16)
+    (handler : UnifiedCpuState → Nat → UnifiedCpuState) : Prop :=
+  ∀ (cpu : UnifiedCpuState) (vec : Nat),
+    UnifiedRing3Inv cpu kf vb kcs uis →
+    (∀ g, cpu.idt[13]? = some g → gateSelector g ≠ uis) →
+    (∀ g, cpu.idt[14]? = some g → gateSelector g ≠ uis) →
+    let cpu' := handler cpu vec
+    UnifiedRing3Inv cpu' kf vb kcs uis ∧
+    (∀ g, cpu'.idt[13]? = some g → gateSelector g ≠ uis) ∧
+    (∀ g, cpu'.idt[14]? = some g → gateSelector g ≠ uis)
+
+/-- Body of Axiom 4: frame-supply coupling. -/
+abbrev Ax4Body (st : CoupledSystemState Bool Unit Unit Nat) : Prop :=
+  SupplyMetalCoupling st.metal st.supply st.hw st.managed st.ptFrames st.entrusted
+
+/-- Body of Axiom 5: long-mode COW `#PF` coupling. -/
+abbrev Ax5Body (vb : BitVec 32) (kcs uis : BitVec 16)
+    (cpu : IntelCpu.CpuState) (m : MetalMachineState Bool Unit Unit Nat) : Prop :=
+  CpuMetalCowCoupling vb kcs uis cpu m ∧
+  cpu.pagingMode = .long64 ∧
+  1 ≤ m.privPool.length ∧
+  (∀ f ∈ m.privPool, f < 0x100_0000_0000#64) ∧
+  (∀ s va acc nx f, m.pt s va = .cowShared acc nx f → f < 0x100_0000_0000#64) ∧
+  (∀ va nx f, m.pt m.active (pageBase va) = .cowShared .writable nx f →
+    Long4LeafPathWF cpu.phys cpu.cr3 va cpu.nxe)
 
 -- ============================================================================
 -- 1. Booted System Constants & Explicit TCB Axioms
@@ -66,15 +115,13 @@ axiom bootedUserIntSel : BitVec 16
     LDT, IDT, and kernel frames) before entering Ring 3.
     *To eliminate*: extract and verify `arch-metal` boot / GDT / IDT / paging init. -/
 axiom boot_establishes_unified_ring3_inv :
-  UnifiedRing3Inv bootedCpu bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel
+  Ax1Body bootedCpu bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel
 
 /-- **AXIOM 2 (Unproved Boot Invariant — IDT `#GP`/`#PF` Gates)**:
     The real Rust IDT setup in `arch-metal/src/` installs ring-0 kernel gates for
     vector 13 (`#GP`) and vector 14 (`#PF`), never targeting `bootedUserIntSel`.
     *To eliminate*: extract and verify `arch-metal` IDT initialization. -/
-axiom boot_idt_gp_pf_safe :
-  (∀ g, bootedCpu.idt[13]? = some g → gateSelector g ≠ bootedUserIntSel) ∧
-  (∀ g, bootedCpu.idt[14]? = some g → gateSelector g ≠ bootedUserIntSel)
+axiom boot_idt_gp_pf_safe : Ax2Body bootedCpu bootedUserIntSel
 
 /-- Opaque Ring-0 trap handler + `iret` resume transition in `arch-metal`. -/
 axiom ring0HandleAndResume : UnifiedCpuState → Nat → UnifiedCpuState
@@ -88,15 +135,9 @@ axiom ring0HandleAndResume : UnifiedCpuState → Nat → UnifiedCpuState
     returning to Ring 3).
     *To eliminate*: extract and verify `arch-metal`'s `traps.rs` and `paging2.rs`
     (trap dispatch, syscall/`#PF`/`#GP` handlers, and `iret` return path). -/
-axiom ring0_handler_preserves_ring3_inv
-    (cpu : UnifiedCpuState) (vec : Nat)
-    (hinv : UnifiedRing3Inv cpu bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel)
-    (hgp : ∀ g, cpu.idt[13]? = some g → gateSelector g ≠ bootedUserIntSel)
-    (hpf : ∀ g, cpu.idt[14]? = some g → gateSelector g ≠ bootedUserIntSel) :
-    let cpu' := ring0HandleAndResume cpu vec
-    UnifiedRing3Inv cpu' bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel ∧
-    (∀ g, cpu'.idt[13]? = some g → gateSelector g ≠ bootedUserIntSel) ∧
-    (∀ g, cpu'.idt[14]? = some g → gateSelector g ≠ bootedUserIntSel)
+axiom ring0_handler_preserves_ring3_inv :
+  Ax3Body bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel
+    ring0HandleAndResume
 
 /-- Concrete booted coupled supply + `MetalMachine` state (currently separate from
     `bootedCpu` and `bootedCowCpu`). -/
@@ -107,10 +148,7 @@ axiom bootedSupplyState : CoupledSystemState Bool Unit Unit Nat
     `SupplyMetalCoupling` (all entrusted frames accounted for across `reserve + returned +
     liveData + ptFrames`).
     *To eliminate*: extract and verify `arch-metal` allocator/boot initialization. -/
-axiom boot_establishes_supply_metal_coupling :
-  SupplyMetalCoupling
-    bootedSupplyState.metal bootedSupplyState.supply bootedSupplyState.hw
-    bootedSupplyState.managed bootedSupplyState.ptFrames bootedSupplyState.entrusted
+axiom boot_establishes_supply_metal_coupling : Ax4Body bootedSupplyState
 
 /-- Concrete booted x86-64 `CpuState` + `MetalMachineState` pair for COW `#PF`
     execution (currently separate from `bootedCpu` and `bootedSupplyState`). -/
@@ -130,13 +168,7 @@ axiom bootedCowMetal : MetalMachineState Bool Unit Unit Nat
     *To eliminate*: extract and verify `arch-metal`'s `paging2.rs` / `traps.rs`
     COW `#PF` path and `FaultGuard`, and extend to legacy/PAE modes. -/
 axiom boot_establishes_cow_coupling :
-  CpuMetalCowCoupling bootedVectorBase bootedKernelCs bootedUserIntSel bootedCowCpu bootedCowMetal ∧
-  bootedCowCpu.pagingMode = .long64 ∧
-  1 ≤ bootedCowMetal.privPool.length ∧
-  (∀ f ∈ bootedCowMetal.privPool, f < 0x100_0000_0000#64) ∧
-  (∀ s va acc nx f, bootedCowMetal.pt s va = .cowShared acc nx f → f < 0x100_0000_0000#64) ∧
-  (∀ va nx f, bootedCowMetal.pt bootedCowMetal.active (pageBase va) = .cowShared .writable nx f →
-    Long4LeafPathWF bootedCowCpu.phys bootedCowCpu.cr3 va bootedCowCpu.nxe)
+  Ax5Body bootedVectorBase bootedKernelCs bootedUserIntSel bootedCowCpu bootedCowMetal
 
 -- ============================================================================
 -- 2. Full-Run Ring-3 → Trap → Ring-0 → Resume Execution Model
@@ -201,6 +233,7 @@ private theorem fullSystemTrace_preserves_inv
     Starting from `bootedCpu`, for ANY finite instruction trace `instrs`,
     Ring 3 NEVER escapes (`fullSystemTrace` never returns `none`), and
     `UnifiedRing3Inv` holds at every resume point and at the end of the run. -/
+@[retroos_headline]
 theorem retroos_ring3_isolation_full_run (instrs : List UnifiedCpuInstr) :
     ∃ cpu', fullSystemTrace bootedCpu instrs = some cpu' ∧
       UnifiedRing3Inv cpu' bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel := by
@@ -213,6 +246,7 @@ theorem retroos_ring3_isolation_full_run (instrs : List UnifiedCpuInstr) :
     execution never escapes, any trap enters Ring 0 at `bootedKernelCs` with the
     exact stub offset, and while still in Ring 3 every kernel frame, page-table frame,
     descriptor-table frame, hardware page walk, and GDT/LDT/IDT is unchanged. -/
+@[retroos_headline]
 theorem retroos_ring3_isolation_until_first_trap (instrs : List UnifiedCpuInstr) :
     match unifiedRunTrace bootedCpu instrs with
     | .escaped _ => False
@@ -237,6 +271,7 @@ theorem retroos_ring3_isolation_until_first_trap (instrs : List UnifiedCpuInstr)
     `take_page_core`, and `release_page_core` starting from `bootedSupplyState`,
     the frames retained internally (`reserve + returned + liveData + ptFrames`)
     equal the exact number of frames entrusted through the ABI. -/
+@[retroos_headline]
 theorem retroos_frame_conservation_unconditional
     {st' : CoupledSystemState Bool Unit Unit Nat}
     (htrace : CoupledTrace bootedSupplyState st') :
@@ -247,6 +282,7 @@ theorem retroos_frame_conservation_unconditional
 /-- **UNCONDITIONAL Zero-Leak Teardown Theorem**:
     After ANY trace from `bootedSupplyState`, once all user mappings and internal
     page tables are torn down, 100% of entrusted frames are back in `reserve + returned`. -/
+@[retroos_headline]
 theorem retroos_teardown_zero_leak_unconditional
     {st' : CoupledSystemState Bool Unit Unit Nat}
     (htrace : CoupledTrace bootedSupplyState st')
@@ -261,11 +297,12 @@ theorem retroos_teardown_zero_leak_unconditional
     For ANY active COW user page `va` and write value `val` in the booted x86-64
     long-mode state (`bootedCowCpu` / `bootedCowMetal`), a Ring-3 write traps with
     `#PF` (vector 14), splits the COW frame, writes the leaf PTE via `writeLeafPte4`,
-    and resumes to refine `ArchAbi.Spec` without modifying any `kernelOwned` RAM.
+    and resumes to refine `ArchAbi.Spec` without modifying any `callerOwned` RAM.
 
     *Scope*: covers x86-64 long mode from `bootedCowCpu`/`bootedCowMetal`; 386 legacy
     and 686 PAE paging modes, and COW faults after arbitrary reachable kernel states,
     are not yet proved. -/
+@[retroos_headline]
 theorem retroos_cow_pf_resume_long64_from_boot
     {va : BitVec 64} {nx : Bool} {oldFrame : BitVec 64} (val : Nat)
     (hcow : bootedCowMetal.pt bootedCowMetal.active (pageBase va) =
@@ -284,7 +321,7 @@ theorem retroos_cow_pf_resume_long64_from_boot
       IntelCpu.step cpu_res (.memWrite va val) = .ring3 cpu' ∧
       CpuMetalCowCoupling bootedVectorBase bootedKernelCs bootedUserIntSel cpu' m' ∧
       metalAlpha m' = applyGuestOp (metalAlpha bootedCowMetal) (.write (pageBase va) val) ∧
-      (∀ f, bootedCowMetal.ledger f = .kernelOwned → cpu'.ram f = bootedCowCpu.ram f)) := by
+      (∀ f, bootedCowMetal.ledger f = .callerOwned → cpu'.ram f = bootedCowCpu.ram f)) := by
   have ⟨hc, hmode, havail, hpool, hcow_pfn, hpath⟩ := boot_establishes_cow_coupling
   exact intelCpu_cow_pf_resume_refines hc val hmode (hpath va nx oldFrame hcow) hcow havail hpool
     (hcow_pfn bootedCowMetal.active (pageBase va) .writable nx oldFrame hcow)
@@ -293,51 +330,27 @@ theorem retroos_cow_pf_resume_long64_from_boot
 -- 4. Axiom Satisfiability Proofs (Consistency Witnesses — Zero Custom Axioms)
 -- ============================================================================
 
-/-- **Consistency Witness for Axioms 1, 2, and 3**:
-    Exhibits a concrete `UnifiedCpuState`, `kernelFrames`, selectors, and Ring-0
-    handler satisfying Axioms 1, 2, and 3 simultaneously (using ZERO custom axioms). -/
-theorem axioms_1_2_3_satisfiable :
-    ∃ (cpu : UnifiedCpuState) (kf : BitVec 64 → Prop)
-      (vb : BitVec 32) (kcs uis : BitVec 16)
-      (handler : UnifiedCpuState → Nat → UnifiedCpuState),
-      UnifiedRing3Inv cpu kf vb kcs uis ∧
-      (∀ g, cpu.idt[13]? = some g → gateSelector g ≠ uis) ∧
-      (∀ g, cpu.idt[14]? = some g → gateSelector g ≠ uis) ∧
-      (∀ c vec,
-        UnifiedRing3Inv c kf vb kcs uis →
-        (∀ g, c.idt[13]? = some g → gateSelector g ≠ uis) →
-        (∀ g, c.idt[14]? = some g → gateSelector g ≠ uis) →
-        let c' := handler c vec
-        UnifiedRing3Inv c' kf vb kcs uis ∧
-        (∀ g, c'.idt[13]? = some g → gateSelector g ≠ uis) ∧
-        (∀ g, c'.idt[14]? = some g → gateSelector g ≠ uis)) := by
+/-- **Joint Consistency Witness for ALL TrustBase axioms**:
+    One assignment of every axiom-declared constant under which Axioms 1–5 hold
+    SIMULTANEOUSLY. The shared constants (vector base `0x100000`, kernel CS
+    `0x08`, user interrupt selector `0x1B`) take the same value in every body,
+    so the axioms are jointly consistent, not merely group by group. Statements
+    are the `AxNBody` definitions the axioms themselves use. Uses ZERO custom
+    axioms (checked by `Audit.lean`). -/
+theorem all_axioms_satisfiable :
+    ∃ (cpu : UnifiedCpuState) (kf : BitVec 64 → Prop) (vb : BitVec 32) (kcs uis : BitVec 16)
+      (handler : UnifiedCpuState → Nat → UnifiedCpuState)
+      (st : CoupledSystemState Bool Unit Unit Nat)
+      (cowCpu : IntelCpu.CpuState) (cowM : MetalMachineState Bool Unit Unit Nat),
+      Ax1Body cpu kf vb kcs uis ∧ Ax2Body cpu uis ∧ Ax3Body kf vb kcs uis handler ∧
+      Ax4Body st ∧ Ax5Body vb kcs uis cowCpu cowM := by
   rcases unifiedRing3Inv_inhabited with ⟨cpu, _, hinv, hgp, hpf, _⟩
+  rcases supplyMetalCoupling_inhabited with ⟨m, s, hw, managed, pt, ent, hsupply, _⟩
+  rcases cpuMetalCowCoupling_cow_inhabited with
+    ⟨cowCpu, cowM, hc, hmode, havail, hpool, hcow_pfn, hpath, _⟩
   exact ⟨cpu, (fun f => f = 0x3#64), 0x100000#32, 0x08#16, 0x1B#16, (fun c _ => c),
-    hinv, hgp, hpf, fun _ _ h1 h2 h3 => ⟨h1, h2, h3⟩⟩
-
-/-- **Consistency Witness for Axiom 4**:
-    Exhibits a concrete `CoupledSystemState` satisfying `SupplyMetalCoupling`
-    (using ZERO custom axioms). -/
-theorem axiom_4_satisfiable :
-    ∃ (st : CoupledSystemState Bool Unit Unit Nat),
-      SupplyMetalCoupling st.metal st.supply st.hw st.managed st.ptFrames st.entrusted := by
-  rcases supplyMetalCoupling_inhabited with ⟨m, s, hw, managed, pt, ent, hc, _⟩
-  exact ⟨⟨m, s, hw, managed, pt, ent⟩, hc⟩
-
-/-- **Consistency Witness for Axiom 5**:
-    Exhibits a concrete x86-64 `CpuState` and `MetalMachineState` satisfying
-    the exact body of `boot_establishes_cow_coupling` (using ZERO custom axioms). -/
-theorem axiom_5_satisfiable :
-    ∃ (vb : BitVec 32) (kcs uis : BitVec 16)
-      (cpu : IntelCpu.CpuState) (m : MetalMachineState Bool Unit Unit Nat),
-      CpuMetalCowCoupling vb kcs uis cpu m ∧
-      cpu.pagingMode = .long64 ∧
-      1 ≤ m.privPool.length ∧
-      (∀ f ∈ m.privPool, f < 0x100_0000_0000#64) ∧
-      (∀ s va acc nx f, m.pt s va = .cowShared acc nx f → f < 0x100_0000_0000#64) ∧
-      (∀ va nx f, m.pt m.active (pageBase va) = .cowShared .writable nx f →
-        Long4LeafPathWF cpu.phys cpu.cr3 va cpu.nxe) := by
-  rcases cpuMetalCowCoupling_cow_inhabited with ⟨cpu, m, hc, hmode, havail, hpool, hcow_pfn, hpath, _⟩
-  exact ⟨0x100000#32, 0x08#16, 0x1B#16, cpu, m, hc, hmode, havail, hpool, hcow_pfn, hpath⟩
+    ⟨m, s, hw, managed, pt, ent⟩, cowCpu, cowM,
+    hinv, ⟨hgp, hpf⟩, (fun _ _ h1 h2 h3 => ⟨h1, h2, h3⟩), hsupply,
+    ⟨hc, hmode, havail, hpool, hcow_pfn, hpath⟩⟩
 
 end RetroosPaging.TrustBase

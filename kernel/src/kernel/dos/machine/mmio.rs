@@ -56,7 +56,7 @@ pub fn voodoo_fault<A: crate::Core>(machine: &mut A, regs: &mut Regs, device: &m
 
 pub fn planar_fault<A: crate::Core>(machine: &mut A, regs: &mut Regs, dev: &crate::kernel::bios_display::EmulatedVga,
     segments: &[u32; 6], limit: u32, default32: bool, address: u32) -> bool {
-    let Some(state) = dev.state.legacy() else { return false };
+    let state = &dev.state;
     let Some(planes) = dev.vram_planes() else { return false };
     operands(regs, |regs| planar::instruction::planar_fault(&state.registers, planes.planar(),
         &mut GuestAccess(machine), regs, segments, limit, default32, address))

@@ -83,13 +83,7 @@ pub const fn code32_desc(base: u32, limit: u32) -> u64 {
         | (base_hi << 56)
 }
 
-/// Map the shared trampoline page at `TRAMPOLINE_VA` (RO+X) and install its
-/// descriptor into `ldt[USER_INT_LDT_IDX]`.
-pub fn install<A: crate::Core>(machine: &mut A, ldt: &mut Vec<u64>) {
-    if ldt.len() <= USER_INT_LDT_IDX {
-        ldt.resize(USER_INT_LDT_IDX + 1, 0);
-    }
-    ldt[USER_INT_LDT_IDX] = code32_desc(TRAMPOLINE_VA, 0x0FFF);
+fn map_trampoline<A: crate::Core>(machine: &mut A) {
     unsafe {
         crate::kernel::platform::map_shared_ro_pages(
             machine,
@@ -100,19 +94,22 @@ pub fn install<A: crate::Core>(machine: &mut A, ldt: &mut Vec<u64>) {
     }
 }
 
+/// Map the shared trampoline page at `TRAMPOLINE_VA` (RO+X) and install its
+/// descriptor into `ldt[USER_INT_LDT_IDX]`.
+pub fn install<A: crate::Core>(machine: &mut A, ldt: &mut Vec<u64>) {
+    if ldt.len() <= USER_INT_LDT_IDX {
+        ldt.resize(USER_INT_LDT_IDX + 1, 0);
+    }
+    ldt[USER_INT_LDT_IDX] = code32_desc(TRAMPOLINE_VA, 0x0FFF);
+    map_trampoline(machine);
+}
+
 /// Map the shared trampoline page and return a minimal 8-entry LDT for
 /// personalities (like 32-bit Linux) that don't otherwise maintain an LDT.
 pub fn install_minimal<A: crate::Core>(machine: &mut A) -> [u64; USER_INT_LDT_IDX + 1] {
     let mut ldt = [0u64; USER_INT_LDT_IDX + 1];
     ldt[USER_INT_LDT_IDX] = code32_desc(TRAMPOLINE_VA, 0x0FFF);
-    unsafe {
-        crate::kernel::platform::map_shared_ro_pages(
-            machine,
-            (TRAMPOLINE_VA as usize) / 4096,
-            shared_trampoline_ptr(),
-            1,
-        );
-    }
+    map_trampoline(machine);
     ldt
 }
 

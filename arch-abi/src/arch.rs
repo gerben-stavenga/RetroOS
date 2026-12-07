@@ -196,7 +196,7 @@ pub trait Memory {
     /// Transfer owned pages into this core's private fault reserve.
     /// Returns its remaining capacity and a batch of rejected or retired pages.
     /// Call again with an empty batch to drain further retired pages.
-    fn supply_pages(&self, pages: PageInput) -> (usize, PageInput);
+    fn supply_pages(&mut self, pages: PageInput) -> (usize, PageInput);
 
 }
 

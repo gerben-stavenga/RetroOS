@@ -206,7 +206,7 @@ fn shutdown<A: crate::Core>(
     if native_bios {
         let cap = match &mut threads[tid].personality {
             thread::Personality::Dos(dos) => match &mut dos.pc.vga {
-                DosVideo::Fullscreen(FullscreenVga::Native(native)) => Some(native.cap_mut()),
+                DosVideo::Fullscreen(FullscreenVga::Native(native, _)) => Some(native.cap_mut()),
                 DosVideo::Fullscreen(FullscreenVga::Emulated(_, surface)) => surface.vga_capability_mut(),
                 DosVideo::Vga(_) => display.as_mut().and_then(|surface| surface.vga_capability_mut()),
             },

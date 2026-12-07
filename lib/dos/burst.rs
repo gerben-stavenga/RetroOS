@@ -170,7 +170,7 @@ impl<'a> DosBus<'a> {
             if unsafe { core::ptr::read_volatile(&dos_data().native_vga) != 0 } {
                 // Native VGA passthrough: all of 0xA0000..0xC0000 is mapped to the card.
                 (0xA0000u64, 0xC0000u64, 0u64, 0u64)
-            } else if vga_regs.svga.active.get() != 0 {
+            } else if vga_regs.display() != planar::Display::Vga {
                 (0xA0000u64, 0xB0000u64, 0u64, 0u64)
             } else {
                 match vga_regs.cpu_aperture() {

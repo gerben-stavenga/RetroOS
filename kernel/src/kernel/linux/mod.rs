@@ -3145,7 +3145,7 @@ fn sys_futex<A: crate::Core>(machine: &mut A, _kt: &mut thread::KernelThread<A>,
 }
 
 fn sys_mmap2<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, linux: &mut LinuxState, a: &Args, offset_bytes: usize) -> SyscallResult {
-    const USER_END: u64 = 0xc0000000;
+    const USER_END: u64 = crate::kernel::memory::USER_MAP_END;
     if a.a1 == 0 { return SyscallResult::val(-EINVAL); }
     let Some(rounded) = a.a1.checked_add(4095).map(|n| n & !4095) else { return SyscallResult::val(-ENOMEM) };
     if rounded > USER_END { return SyscallResult::val(-ENOMEM); }
@@ -3217,7 +3217,7 @@ fn sys_mmap2<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, 
 fn sys_mprotect<A: crate::Core>(machine: &mut A, linux: &LinuxState, a: &Args) -> SyscallResult {
     if a.a0 & 4095 != 0 || a.a2 & !7 != 0 { return SyscallResult::val(-EINVAL); }
     let Some(end) = a.a0.checked_add(a.a1).and_then(|n| n.checked_add(4095)).map(|n| n & !4095)
-        .filter(|&n| n <= 0xc0000000) else { return SyscallResult::val(-ENOMEM); };
+        .filter(|&n| n <= crate::kernel::memory::USER_MAP_END) else { return SyscallResult::val(-ENOMEM); };
     if let Err(error) = linux.shared_mappings.protect(a.a0 as usize, end as usize, a.a2 & 2 != 0) {
         return SyscallResult::val(error);
     }

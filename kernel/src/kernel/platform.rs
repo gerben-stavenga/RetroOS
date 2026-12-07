@@ -48,17 +48,26 @@ pub struct VbeMode {
 }
 
 impl VbeMode {
-    pub(crate) fn svga_config(self) -> vga::SvgaConfig {
-        vga::SvgaConfig {
+    /// A VBE 4F02h request for this mode as the emulated VGA's registers see it.
+    pub(crate) fn display(self, request: u16) -> vga::Display {
+        vga::Display::SvgaVbe { mode: vga::VbeMode {
+            number: self.number,
             width: self.width,
             height: self.height,
-            bits_per_pixel: self.bits_per_pixel,
-            banked_pitch: self.banked_pitch,
-            linear_pitch: self.linear_pitch,
+            bpp: self.bits_per_pixel,
+            linear: request & 0x4000 != 0,
             framebuffer_bytes: self.framebuffer_bytes,
-            palette_capable: matches!(self.format, crate::kernel::display::FormatSpec::Indexed8)
-                || self.programmable_ramp,
-        }
+        } }
+    }
+
+    /// The firmware's pitch for the access path a 4F02h request selected.
+    pub(crate) fn pitch(self, request: u16) -> u16 {
+        if request & 0x4000 != 0 { self.linear_pitch } else { self.banked_pitch }
+    }
+
+    /// Indexed modes and programmable ramps accept VBE palette calls.
+    pub(crate) fn palette_capable(self) -> bool {
+        matches!(self.format, crate::kernel::display::FormatSpec::Indexed8) || self.programmable_ramp
     }
 }
 
@@ -836,7 +845,7 @@ impl AsRef<[core::sync::atomic::AtomicU8]> for SharedPagesInner {
 /// and borrowed by the scanout service while foreground. Freed cleanly via
 /// `phys_mm::free_shared_pages` once both the process and scanout drop it.
 #[derive(Clone)]
-pub(crate) struct SharedPages(alloc::sync::Arc<SharedPagesInner>);
+pub struct SharedPages(alloc::sync::Arc<SharedPagesInner>);
 
 impl SharedPages {
     pub(crate) fn allocate(pages: usize) -> Self {

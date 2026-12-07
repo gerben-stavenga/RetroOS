@@ -1,0 +1,129 @@
+# Verso literate HTML: render the original checked Lean modules.
+order = ["RetroosPaging.RustGuarantees", "RetroosPaging.ProofOverview", "RetroosPaging.Proofs", "RetroosPaging.PageWalk", "RetroosPaging.Refinement", "RetroosPaging.TreeRefinement", "RetroosPaging.HighTreeRefinement", "RetroosPaging.IntelMmu", "RetroosPaging.LowMmu", "RetroosPaging.PageFaultBound", "RetroosPaging.IntelCpu", "RetroosPaging.Ring3Isolation", "RetroosPaging.UnifiedCpuIsolation", "RetroosPaging.AbiInstance", "RetroosPaging.MetalMachine", "RetroosPaging.KvmRefinement", "RetroosPaging.HardwareBridge", "RetroosPaging.SupplyRefinement", "RetroosPaging.TrustBase", "RetroosPaging.Audit"]
+docstrings_as_text = true
+landing_page = "RetroosPaging.RustGuarantees"
+
+[[targets]]
+module = "RetroosPaging.RustGuarantees"
+
+[[targets]]
+module = "RetroosPaging.ProofOverview"
+
+[[targets]]
+module = "RetroosPaging.Proofs"
+
+[[targets]]
+module = "RetroosPaging.PageWalk"
+
+[[targets]]
+module = "RetroosPaging.Refinement"
+
+[[targets]]
+module = "RetroosPaging.TreeRefinement"
+
+[[targets]]
+module = "RetroosPaging.HighTreeRefinement"
+
+[[targets]]
+module = "RetroosPaging.IntelMmu"
+
+[[targets]]
+module = "RetroosPaging.LowMmu"
+
+[[targets]]
+module = "RetroosPaging.PageFaultBound"
+
+[[targets]]
+module = "RetroosPaging.IntelCpu"
+
+[[targets]]
+module = "RetroosPaging.Ring3Isolation"
+
+[[targets]]
+module = "RetroosPaging.UnifiedCpuIsolation"
+
+[[targets]]
+module = "RetroosPaging.AbiInstance"
+
+[[targets]]
+module = "RetroosPaging.MetalMachine"
+
+[[targets]]
+module = "RetroosPaging.KvmRefinement"
+
+[[targets]]
+module = "RetroosPaging.HardwareBridge"
+
+[[targets]]
+module = "RetroosPaging.SupplyRefinement"
+
+[[targets]]
+module = "RetroosPaging.TrustBase"
+
+[[targets]]
+module = "RetroosPaging.Audit"
+
+[metadata]
+title = "RetroOS Metal Architecture"
+description = "Literate Lean specification, proofs, refinement and explicit trusted assumptions."
+
+[modules."RetroosPaging.RustGuarantees"]
+title = "Rust memory guarantees"
+show_imports = false
+
+[modules."RetroosPaging.Proofs"]
+title = "Paging core proofs"
+
+[modules."RetroosPaging.PageWalk"]
+title = "Hardware page walks"
+
+[modules."RetroosPaging.Refinement"]
+title = "Paging refinement"
+
+[modules."RetroosPaging.TreeRefinement"]
+title = "Low paging trees"
+
+[modules."RetroosPaging.HighTreeRefinement"]
+title = "High paging trees"
+
+[modules."RetroosPaging.IntelMmu"]
+title = "Intel MMU"
+
+[modules."RetroosPaging.LowMmu"]
+title = "Low MMU"
+
+[modules."RetroosPaging.PageFaultBound"]
+title = "Page-fault bounds"
+
+[modules."RetroosPaging.IntelCpu"]
+title = "CPU model"
+
+[modules."RetroosPaging.Ring3Isolation"]
+title = "Ring-3 isolation"
+
+[modules."RetroosPaging.UnifiedCpuIsolation"]
+title = "Unified physical memory isolation"
+
+[modules."RetroosPaging.AbiInstance"]
+title = "ABI contracts"
+
+[modules."RetroosPaging.MetalMachine"]
+title = "Concrete machine refinement"
+
+[modules."RetroosPaging.KvmRefinement"]
+title = "KVM refinement"
+
+[modules."RetroosPaging.HardwareBridge"]
+title = "Hardware refinement bridge"
+
+[modules."RetroosPaging.SupplyRefinement"]
+title = "Frame supply refinement"
+
+[modules."RetroosPaging.TrustBase"]
+title = "Trusted computing base and headline theorems"
+
+[modules."RetroosPaging.Audit"]
+title = "Axiom audit"
+
+[modules."RetroosPaging.ProofOverview"]
+title = "Verification overview and axiom dependencies"
