@@ -1932,9 +1932,9 @@ pub(crate) use dos_abi::{
     dos_datetime_to_local_unix, local_unix_to_dos_datetime, unix_to_dos_date,
 };
 
-/// Invoke the RetroOS kernel's generic OS syscall (`int3` from flat `USER_CS`).
+/// Raw 3-argument `int3` syscall (no IPC marshaling).
 #[inline(always)]
-pub(crate) fn os_syscall3(nr: u32, a1: u32, a2: u32, a3: u32) -> i32 {
+fn raw_os_syscall3(nr: u32, a1: u32, a2: u32, a3: u32) -> i32 {
     let ret: i32;
     unsafe {
         asm!(
@@ -1952,9 +1952,9 @@ pub(crate) fn os_syscall3(nr: u32, a1: u32, a2: u32, a3: u32) -> i32 {
     ret
 }
 
-/// 5-argument OS syscall (`int3` from flat `USER_CS`).
+/// Raw 5-argument `int3` syscall (no IPC marshaling).
 #[inline(always)]
-pub(crate) fn os_syscall5(nr: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32) -> i32 {
+fn raw_os_syscall5(nr: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32) -> i32 {
     let triple = [nr, a1, a4];
     let ret: i32;
     unsafe {
@@ -1975,6 +1975,190 @@ pub(crate) fn os_syscall5(nr: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32) 
         );
     }
     ret
+}
+
+#[inline(never)]
+fn ipc_os_syscall(nr: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32) -> i32 {
+    const IPC_CAP: usize = arch_abi::PAGE_SIZE;
+    let ipc = arch_abi::landing::IPC_VA as usize as *mut u8;
+    match nr {
+        SYS_READ => {
+            if a3 == 0 {
+                return raw_os_syscall3(SYS_READ, a1, 0, 0);
+            }
+            let mut rem = a3 as usize;
+            let mut total = 0usize;
+            while rem > 0 {
+                let chunk = rem.min(IPC_CAP);
+                let n = raw_os_syscall3(SYS_READ, a1, 0, chunk as u32);
+                if n < 0 {
+                    return if total == 0 { n } else { total as i32 };
+                }
+                if n == 0 {
+                    break;
+                }
+                let got = (n as usize).min(chunk);
+                unsafe {
+                    core::ptr::copy_nonoverlapping(ipc, (a2 as usize + total) as *mut u8, got);
+                }
+                total += got;
+                rem -= got;
+                if got < chunk {
+                    break;
+                }
+            }
+            total as i32
+        }
+        SYS_WRITE => {
+            if a3 == 0 {
+                return raw_os_syscall3(SYS_WRITE, a1, 0, 0);
+            }
+            let mut rem = a3 as usize;
+            let mut total = 0usize;
+            while rem > 0 {
+                let chunk = rem.min(IPC_CAP);
+                unsafe {
+                    core::ptr::copy_nonoverlapping((a2 as usize + total) as *const u8, ipc, chunk);
+                }
+                let n = raw_os_syscall3(SYS_WRITE, a1, 0, chunk as u32);
+                if n < 0 {
+                    return if total == 0 { n } else { total as i32 };
+                }
+                if n == 0 {
+                    break;
+                }
+                let put = (n as usize).min(chunk);
+                total += put;
+                rem -= put;
+                if put < chunk {
+                    break;
+                }
+            }
+            total as i32
+        }
+        SYS_OPEN | SYS_UNLINK | SYS_MKDIR | SYS_RMDIR | SYS_CHMOD => {
+            let len = a2 as usize;
+            if len > IPC_CAP {
+                return -36; // ENAMETOOLONG
+            }
+            if len > 0 {
+                unsafe { core::ptr::copy_nonoverlapping(a1 as usize as *const u8, ipc, len); }
+            }
+            raw_os_syscall5(nr, 0, a2, a3, a4, a5)
+        }
+        SYS_RENAME => {
+            let old_len = a2 as usize;
+            let new_len = a4 as usize;
+            if old_len.saturating_add(new_len) > IPC_CAP {
+                return -36; // ENAMETOOLONG
+            }
+            unsafe {
+                if old_len > 0 {
+                    core::ptr::copy_nonoverlapping(a1 as usize as *const u8, ipc, old_len);
+                }
+                if new_len > 0 {
+                    core::ptr::copy_nonoverlapping(a3 as usize as *const u8, ipc.add(old_len), new_len);
+                }
+            }
+            raw_os_syscall5(SYS_RENAME, 0, a2, a2, a4, 0)
+        }
+        SYS_STAT | SYS_STATFS => {
+            let len = a2 as usize;
+            if len > IPC_CAP {
+                return -36;
+            }
+            if len > 0 {
+                unsafe { core::ptr::copy_nonoverlapping(a1 as usize as *const u8, ipc, len); }
+            }
+            let rc = raw_os_syscall3(nr, 0, a2, 0);
+            if rc == 0 {
+                unsafe { core::ptr::copy_nonoverlapping(ipc, a3 as usize as *mut u8, 16); }
+            }
+            rc
+        }
+        dos_abi::SYS_LOOKUP_CASE => {
+            let len = a2 as usize;
+            if len > IPC_CAP {
+                return -36;
+            }
+            if len > 0 {
+                unsafe { core::ptr::copy_nonoverlapping(a1 as usize as *const u8, ipc, len); }
+            }
+            let cap = (a4 as usize).min(IPC_CAP);
+            let rc = raw_os_syscall5(nr, 0, a2, 0, cap as u32, 0);
+            if rc > 0 {
+                let got = (rc as usize).min(cap);
+                unsafe { core::ptr::copy_nonoverlapping(ipc, a3 as usize as *mut u8, got); }
+            }
+            rc
+        }
+        SYS_GETDENTS => {
+            let len = a2 as usize;
+            if len > IPC_CAP {
+                return -36;
+            }
+            if len > 0 {
+                unsafe { core::ptr::copy_nonoverlapping(a1 as usize as *const u8, ipc, len); }
+            }
+            let cap = (a5 as usize).min(IPC_CAP);
+            let rc = raw_os_syscall5(SYS_GETDENTS, 0, a2, a3, 0, cap as u32);
+            if rc > 0 {
+                let got = (rc as usize).min(cap);
+                unsafe { core::ptr::copy_nonoverlapping(ipc, a4 as usize as *mut u8, got); }
+            }
+            rc
+        }
+        SYS_FSTAT => {
+            let rc = raw_os_syscall3(SYS_FSTAT, a1, 0, a3);
+            if rc == 0 {
+                let bytes = if a3 == 1 { 24 } else { 12 };
+                unsafe { core::ptr::copy_nonoverlapping(ipc, a2 as usize as *mut u8, bytes); }
+            }
+            rc
+        }
+        SYS_MODIFY_LDT => match a1 {
+            0 => {
+                let rc = raw_os_syscall3(SYS_MODIFY_LDT, 0, a2, 0);
+                if rc >= 0 {
+                    unsafe { core::ptr::copy_nonoverlapping(ipc, a3 as usize as *mut u8, 8); }
+                }
+                rc
+            }
+            1 | 2 => {
+                unsafe { core::ptr::copy_nonoverlapping(a3 as usize as *const u8, ipc, 8); }
+                raw_os_syscall3(SYS_MODIFY_LDT, a1, a2, 0)
+            }
+            _ => raw_os_syscall5(nr, a1, a2, a3, a4, a5),
+        },
+        SYS_FCNTL => {
+            if a2 == 6 {
+                unsafe { core::ptr::copy_nonoverlapping(a3 as usize as *const u8, ipc, 12); }
+                raw_os_syscall3(SYS_FCNTL, a1, a2, 0)
+            } else {
+                raw_os_syscall3(SYS_FCNTL, a1, a2, a3)
+            }
+        }
+        SYS_CLOCK_GETTIME => {
+            let rc = raw_os_syscall3(SYS_CLOCK_GETTIME, a1, 0, 0);
+            if rc == 0 {
+                unsafe { core::ptr::copy_nonoverlapping(ipc, a2 as usize as *mut u8, 8); }
+            }
+            rc
+        }
+        _ => raw_os_syscall5(nr, a1, a2, a3, a4, a5),
+    }
+}
+
+/// Invoke the RetroOS kernel's generic OS syscall (`int3` from flat `USER_CS`).
+#[inline(always)]
+pub(crate) fn os_syscall3(nr: u32, a1: u32, a2: u32, a3: u32) -> i32 {
+    ipc_os_syscall(nr, a1, a2, a3, 0, 0)
+}
+
+/// 5-argument OS syscall (`int3` from flat `USER_CS`).
+#[inline(always)]
+pub(crate) fn os_syscall5(nr: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32) -> i32 {
+    ipc_os_syscall(nr, a1, a2, a3, a4, a5)
 }
 
 #[inline(always)]

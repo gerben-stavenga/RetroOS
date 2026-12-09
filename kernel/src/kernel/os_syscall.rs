@@ -48,7 +48,6 @@ const ENOENT: i32 = -2;
 const EBADF: i32 = -9;
 const ENOMEM: i32 = -12;
 const EACCES: i32 = -13;
-const EFAULT: i32 = -14;
 const EEXIST: i32 = -17;
 const ENODEV: i32 = -19;
 const EINVAL: i32 = -22;
@@ -56,20 +55,50 @@ const EMFILE: i32 = -24;
 const ENAMETOOLONG: i32 = -36;
 const ENOSYS: i32 = -38;
 
-fn read_user_path<A: crate::Core>(
-    machine: &A,
-    ptr: u32,
+fn read_ipc_path<A: crate::Core>(
+    machine: &mut A,
+    off: u32,
     len: u32,
     buf: &mut [u8],
 ) -> Result<usize, i32> {
+    let o = off as usize;
     let n = len as usize;
-    if n > buf.len() {
+    let ipc = machine.ipc();
+    if n > buf.len() || o.saturating_add(n) > ipc.len() {
         return Err(ENAMETOOLONG);
     }
     if n > 0 {
-        machine.copy_from(ptr as u64, &mut buf[..n]);
+        buf[..n].copy_from_slice(&ipc[o..o + n]);
     }
     Ok(n)
+}
+
+#[inline]
+fn ipc_write_u32(ipc: &mut [u8], off: usize, val: u32) {
+    ipc[off..off + 4].copy_from_slice(&val.to_le_bytes());
+}
+
+#[inline]
+fn ipc_write_u64(ipc: &mut [u8], off: usize, val: u64) {
+    ipc[off..off + 8].copy_from_slice(&val.to_le_bytes());
+}
+
+#[inline]
+fn ipc_read_u16(ipc: &[u8], off: usize) -> u16 {
+    u16::from_le_bytes([ipc[off], ipc[off + 1]])
+}
+
+#[inline]
+fn ipc_read_u32(ipc: &[u8], off: usize) -> u32 {
+    u32::from_le_bytes([ipc[off], ipc[off + 1], ipc[off + 2], ipc[off + 3]])
+}
+
+#[inline]
+fn ipc_read_u64(ipc: &[u8], off: usize) -> u64 {
+    u64::from_le_bytes([
+        ipc[off], ipc[off + 1], ipc[off + 2], ipc[off + 3],
+        ipc[off + 4], ipc[off + 5], ipc[off + 6], ipc[off + 7],
+    ])
 }
 
 fn lan_session<A: crate::Core>(
@@ -154,15 +183,16 @@ pub fn dispatch<A: crate::Core>(
         SYS_EXIT => return thread::KernelAction::Exit(a1 as i32),
         SYS_READ => {
             let fd = a1 as i32;
+            let count = (a3 as usize).min(arch_abi::PAGE_SIZE);
             if let Some(session) = lan_session(kt, fd) {
                 if !crate::kernel::net::lan::valid(session) {
                     ENODEV
-                } else if a3 == 10 {
-                    machine.copy_to(a2 as u64, &session.address);
+                } else if count == 10 {
+                    machine.ipc()[..10].copy_from_slice(&session.address);
                     10
                 } else if let Some(pkt) = crate::kernel::net::lan::receive(session) {
-                    let n = pkt.len().min(a3 as usize);
-                    machine.copy_to(a2 as u64, &pkt[..n]);
+                    let n = pkt.len().min(count);
+                    machine.ipc()[..n].copy_from_slice(&pkt[..n]);
                     n as i32
                 } else {
                     0
@@ -173,30 +203,27 @@ pub fn dispatch<A: crate::Core>(
                 {
                     ENODEV
                 } else {
-                    let want = (a3 as usize).min(64);
-                    let mut buf = [0u8; 64];
+                    let want = count.min(64);
+                    let ipc = machine.ipc();
                     let mut got = 0usize;
                     while got < want {
                         let Some(b) = crate::kernel::net::lan::serial_receive(owner) else {
                             break;
                         };
-                        buf[got] = b;
+                        ipc[got] = b;
                         got += 1;
-                    }
-                    if got > 0 {
-                        machine.copy_to(a2 as u64, &buf[..got]);
                     }
                     got as i32
                 }
             } else if let Some((slot, drive, mut lba)) = floppy_handle(kt, fd) {
                 use crate::kernel::fs::floppy;
                 let d = drive as usize;
-                if a3 == 1 {
-                    let changed = u8::from(floppy::take_change_line(d));
-                    machine.copy_to(a2 as u64, &[changed]);
+                if count == 1 {
+                    machine.ipc()[0] = u8::from(floppy::take_change_line(d));
                     1
-                } else if a3 == 16 {
-                    let mut out = [0u8; 16];
+                } else if count == 16 {
+                    let out = &mut machine.ipc()[..16];
+                    out.fill(0);
                     if let Some(g) = floppy::chs_geometry(d) {
                         out[0..2].copy_from_slice(&g.cylinders.to_le_bytes());
                         out[2] = g.heads;
@@ -211,19 +238,17 @@ pub fn dispatch<A: crate::Core>(
                         out[4] = 4; // 1.44M drive
                         out[5] = 0; // empty
                     }
-                    machine.copy_to(a2 as u64, &out);
                     16
-                } else if a3 >= 512 && a3.is_multiple_of(512) {
-                    let count = (a3 / 512) as usize;
-                    let mut sector = [0u8; 512];
+                } else if count >= 512 && count.is_multiple_of(512) {
+                    let sectors = count / 512;
+                    let ipc = machine.ipc();
                     let mut done = 0usize;
-                    let mut dst = a2 as u64;
-                    while done < count {
-                        if floppy::read_sector(d, lba, &mut sector).is_err() {
+                    while done < sectors {
+                        let off = done * 512;
+                        let buf: &mut [u8; 512] = (&mut ipc[off..off + 512]).try_into().unwrap();
+                        if floppy::read_sector(d, lba, buf).is_err() {
                             break;
                         }
-                        machine.copy_to(dst, &sector);
-                        dst += 512;
                         lba = lba.wrapping_add(1);
                         done += 1;
                     }
@@ -234,39 +259,15 @@ pub fn dispatch<A: crate::Core>(
                 }
             } else if !is_vfs_fd(kt, fd) {
                 ENODEV
+            } else if count == 0 {
+                0
             } else {
-                let mut dst = a2 as u64;
-                let mut rem = a3 as usize;
-                let mut total = 0usize;
-                let mut bounce = [0u8; 4096];
-                let mut err = 0i32;
-                while rem > 0 {
-                    let chunk = rem.min(bounce.len());
-                    let n = crate::kernel::vfs::read(fd, &mut bounce[..chunk], &kt.fds);
-                    if n < 0 {
-                        err = n;
-                        break;
-                    }
-                    if n == 0 {
-                        break;
-                    }
-                    let got = n as usize;
-                    if !machine.high_copy(dst, &mut bounce[..got], true) {
-                        err = EFAULT;
-                        break;
-                    }
-                    dst += got as u64;
-                    rem -= got;
-                    total += got;
-                    if got < chunk {
-                        break;
-                    }
-                }
-                if err < 0 && total == 0 { err } else { total as i32 }
+                crate::kernel::vfs::read(fd, &mut machine.ipc()[..count], &kt.fds)
             }
         }
         SYS_WRITE => {
             let fd = a1 as i32;
+            let count = (a3 as usize).min(arch_abi::PAGE_SIZE);
             let is_console = !is_vfs_fd(kt, fd)
                 && (fd == 1
                     || fd == 2
@@ -276,16 +277,14 @@ pub fn dispatch<A: crate::Core>(
             if let Some(session) = lan_session(kt, fd) {
                 if !crate::kernel::net::lan::valid(session) {
                     ENODEV
-                } else if (a3 as usize) < 6 || (a3 as usize) > 6 + 1424 {
+                } else if count < 6 || count > 6 + 1424 {
                     EINVAL
                 } else {
-                    let mut buf = [0u8; 6 + 1424];
-                    let total = a3 as usize;
-                    machine.copy_from(a2 as u64, &mut buf[..total]);
+                    let ipc = machine.ipc();
                     let mut dest = [0u8; 6];
-                    dest.copy_from_slice(&buf[..6]);
-                    if crate::kernel::net::lan::send(session, dest, &buf[6..total]) {
-                        total as i32
+                    dest.copy_from_slice(&ipc[..6]);
+                    if crate::kernel::net::lan::send(session, dest, &ipc[6..count]) {
+                        count as i32
                     } else {
                         -5 // EIO
                     }
@@ -296,14 +295,11 @@ pub fn dispatch<A: crate::Core>(
                 {
                     ENODEV
                 } else {
-                    let want = (a3 as usize).min(64);
-                    let mut buf = [0u8; 64];
-                    if want > 0 {
-                        machine.copy_from(a2 as u64, &mut buf[..want]);
-                    }
+                    let want = count.min(64);
+                    let ipc = machine.ipc();
                     let mut sent = 0usize;
                     while sent < want {
-                        if !crate::kernel::net::lan::serial_send(owner, buf[sent]) {
+                        if !crate::kernel::net::lan::serial_send(owner, ipc[sent]) {
                             break;
                         }
                         sent += 1;
@@ -312,18 +308,17 @@ pub fn dispatch<A: crate::Core>(
                 }
             } else if let Some((slot, drive, mut lba)) = floppy_handle(kt, fd) {
                 use crate::kernel::fs::floppy;
-                if a3 >= 512 && a3.is_multiple_of(512) {
+                if count >= 512 && count.is_multiple_of(512) {
                     let d = drive as usize;
-                    let count = (a3 / 512) as usize;
-                    let mut sector = [0u8; 512];
+                    let sectors = count / 512;
+                    let ipc = machine.ipc();
                     let mut done = 0usize;
-                    let mut src = a2 as u64;
-                    while done < count {
-                        machine.copy_from(src, &mut sector);
-                        if floppy::write_sector(d, lba, &sector).is_err() {
+                    while done < sectors {
+                        let off = done * 512;
+                        let buf: &[u8; 512] = ipc[off..off + 512].try_into().unwrap();
+                        if floppy::write_sector(d, lba, buf).is_err() {
                             break;
                         }
-                        src += 512;
                         lba = lba.wrapping_add(1);
                         done += 1;
                     }
@@ -333,56 +328,28 @@ pub fn dispatch<A: crate::Core>(
                     EINVAL
                 }
             } else if is_console {
-                let mut src = a2 as u64;
-                let mut rem = a3 as usize;
-                let mut total = 0usize;
-                let mut bounce = [0u8; 256];
-                while rem > 0 {
-                    let chunk = rem.min(bounce.len());
-                    if !machine.high_copy(src, &mut bounce[..chunk], false) {
-                        break;
-                    }
-                    console_write(machine, &bounce[..chunk]);
-                    src += chunk as u64;
-                    rem -= chunk;
-                    total += chunk;
+                let mut offset = 0usize;
+                let mut chunk_buf = [0u8; 256];
+                while offset < count {
+                    let n = (count - offset).min(chunk_buf.len());
+                    chunk_buf[..n].copy_from_slice(&machine.ipc()[offset..offset + n]);
+                    console_write(machine, &chunk_buf[..n]);
+                    offset += n;
                 }
-                total as i32
+                count as i32
             } else if !is_vfs_fd(kt, fd) {
                 ENODEV
-            } else if a3 == 0 {
+            } else if count == 0 {
                 crate::kernel::vfs::write(machine, fd, &[], &kt.fds)
             } else {
-                let mut src = a2 as u64;
-                let mut rem = a3 as usize;
-                let mut total = 0usize;
-                let mut bounce = [0u8; 4096];
-                let mut err = 0i32;
-                while rem > 0 {
-                    let chunk = rem.min(bounce.len());
-                    if !machine.high_copy(src, &mut bounce[..chunk], false) {
-                        err = EFAULT;
-                        break;
-                    }
-                    let n = crate::kernel::vfs::write(machine, fd, &bounce[..chunk], &kt.fds);
-                    if n < 0 {
-                        err = n;
-                        break;
-                    }
-                    let put = n as usize;
-                    src += put as u64;
-                    rem -= put;
-                    total += put;
-                    if put < chunk {
-                        break;
-                    }
-                }
-                if err < 0 && total == 0 { err } else { total as i32 }
+                let mut local = [0u8; arch_abi::PAGE_SIZE];
+                local[..count].copy_from_slice(&machine.ipc()[..count]);
+                crate::kernel::vfs::write(machine, fd, &local[..count], &kt.fds)
             }
         }
         SYS_OPEN => {
             let mut buf = [0u8; dos_abi::VFS_PATH_CAPACITY];
-            match read_user_path(machine, a1, a2, &mut buf) {
+            match read_ipc_path(machine, a1, a2, &mut buf) {
                 Err(e) => e,
                 Ok(n) => {
                     let path = &buf[..n];
@@ -505,7 +472,7 @@ pub fn dispatch<A: crate::Core>(
         }
         SYS_UNLINK => {
             let mut buf = [0u8; dos_abi::VFS_PATH_CAPACITY];
-            match read_user_path(machine, a1, a2, &mut buf) {
+            match read_ipc_path(machine, a1, a2, &mut buf) {
                 Err(e) => e,
                 Ok(n) => crate::kernel::vfs::delete(&buf[..n]),
             }
@@ -514,8 +481,8 @@ pub fn dispatch<A: crate::Core>(
             let mut old_buf = [0u8; dos_abi::VFS_PATH_CAPACITY];
             let mut new_buf = [0u8; dos_abi::VFS_PATH_CAPACITY];
             match (
-                read_user_path(machine, a1, a2, &mut old_buf),
-                read_user_path(machine, a3, a4, &mut new_buf),
+                read_ipc_path(machine, a1, a2, &mut old_buf),
+                read_ipc_path(machine, a3, a4, &mut new_buf),
             ) {
                 (Ok(on), Ok(nn)) => crate::kernel::vfs::rename(&old_buf[..on], &new_buf[..nn]),
                 (Err(e), _) | (_, Err(e)) => e,
@@ -523,14 +490,14 @@ pub fn dispatch<A: crate::Core>(
         }
         SYS_MKDIR => {
             let mut buf = [0u8; dos_abi::VFS_PATH_CAPACITY];
-            match read_user_path(machine, a1, a2, &mut buf) {
+            match read_ipc_path(machine, a1, a2, &mut buf) {
                 Err(e) => e,
                 Ok(n) => crate::kernel::vfs::mkdir(&buf[..n]),
             }
         }
         SYS_RMDIR => {
             let mut buf = [0u8; dos_abi::VFS_PATH_CAPACITY];
-            match read_user_path(machine, a1, a2, &mut buf) {
+            match read_ipc_path(machine, a1, a2, &mut buf) {
                 Err(e) => e,
                 Ok(n) => crate::kernel::vfs::rmdir(&buf[..n]),
             }
@@ -577,29 +544,30 @@ pub fn dispatch<A: crate::Core>(
         }
         SYS_STATFS => {
             let mut buf = [0u8; dos_abi::VFS_PATH_CAPACITY];
-            match read_user_path(machine, a1, a2, &mut buf) {
+            match read_ipc_path(machine, a1, a2, &mut buf) {
                 Err(e) => e,
                 Ok(n) => {
                     let path = &buf[..n];
-                    let dst = a3 as u64;
                     if path == b"floppya" || path == b"floppyb" {
                         let unit = usize::from(path[6] == b'b');
                         match crate::kernel::fs::floppy::geometry(unit) {
                             Some((spc, bps, total, free)) => {
-                                machine.write::<u32>(dst, (spc as u32) * (bps as u32));
-                                machine.write::<u32>(dst + 4, total as u32);
-                                machine.write::<u32>(dst + 8, free as u32);
-                                machine.write::<u32>(dst + 12, free as u32);
+                                let ipc = machine.ipc();
+                                ipc_write_u32(ipc, 0, (spc as u32) * (bps as u32));
+                                ipc_write_u32(ipc, 4, total as u32);
+                                ipc_write_u32(ipc, 8, free as u32);
+                                ipc_write_u32(ipc, 12, free as u32);
                                 0
                             }
                             None => ENODEV,
                         }
                     } else if path == b"cdrom" {
                         if crate::kernel::fs::cdrom::is_inserted() {
-                            machine.write::<u32>(dst, 2048);
-                            machine.write::<u32>(dst + 4, 0xFFFF);
-                            machine.write::<u32>(dst + 8, 0);
-                            machine.write::<u32>(dst + 12, 0);
+                            let ipc = machine.ipc();
+                            ipc_write_u32(ipc, 0, 2048);
+                            ipc_write_u32(ipc, 4, 0xFFFF);
+                            ipc_write_u32(ipc, 8, 0);
+                            ipc_write_u32(ipc, 12, 0);
                             0
                         } else {
                             ENODEV
@@ -607,10 +575,11 @@ pub fn dispatch<A: crate::Core>(
                     } else {
                         match crate::kernel::vfs::statfs(path) {
                             Ok(st) => {
-                                machine.write::<u32>(dst, st.block_size as u32);
-                                machine.write::<u32>(dst + 4, st.blocks.min(u32::MAX as u64) as u32);
-                                machine.write::<u32>(dst + 8, st.free_blocks.min(u32::MAX as u64) as u32);
-                                machine.write::<u32>(dst + 12, st.available_blocks.min(u32::MAX as u64) as u32);
+                                let ipc = machine.ipc();
+                                ipc_write_u32(ipc, 0, st.block_size as u32);
+                                ipc_write_u32(ipc, 4, st.blocks.min(u32::MAX as u64) as u32);
+                                ipc_write_u32(ipc, 8, st.free_blocks.min(u32::MAX as u64) as u32);
+                                ipc_write_u32(ipc, 12, st.available_blocks.min(u32::MAX as u64) as u32);
                                 0
                             }
                             Err(e) => e,
@@ -621,23 +590,23 @@ pub fn dispatch<A: crate::Core>(
         }
         SYS_STAT => {
             let mut buf = [0u8; dos_abi::VFS_PATH_CAPACITY];
-            match read_user_path(machine, a1, a2, &mut buf) {
+            match read_ipc_path(machine, a1, a2, &mut buf) {
                 Err(e) => e,
                 Ok(n) => {
                     let path = &buf[..n];
                     match crate::kernel::vfs::stat(path, true) {
                         Some(st) => {
-                            let dst = a3 as u64;
                             let mtime_local = match st.mtime {
                                 Some(u) if u != 0 => crate::kernel::clock::unix_to_local(u),
                                 _ => 0,
                             };
                             let dos_attr = crate::kernel::vfs::dos_attributes(path)
                                 .unwrap_or(if st.is_dir { 0x10 } else { 0x20 }) as u32;
-                            machine.write::<u32>(dst, st.size);
-                            machine.write::<u32>(dst + 4, mtime_local);
-                            machine.write::<u32>(dst + 8, u32::from(st.is_dir));
-                            machine.write::<u32>(dst + 12, dos_attr);
+                            let ipc = machine.ipc();
+                            ipc_write_u32(ipc, 0, st.size);
+                            ipc_write_u32(ipc, 4, mtime_local);
+                            ipc_write_u32(ipc, 8, u32::from(st.is_dir));
+                            ipc_write_u32(ipc, 12, dos_attr);
                             0
                         }
                         None => ENOENT,
@@ -647,11 +616,11 @@ pub fn dispatch<A: crate::Core>(
         }
         dos_abi::SYS_LOOKUP_CASE => {
             let mut buf = [0u8; dos_abi::VFS_PATH_CAPACITY];
-            match read_user_path(machine, a1, a2, &mut buf) {
+            match read_ipc_path(machine, a1, a2, &mut buf) {
                 Err(e) => e,
                 Ok(n) => match crate::kernel::vfs::resolve_case_path(&buf[..n]) {
-                    Some(path) if path.len() <= a4 as usize => {
-                        machine.copy_to(a3 as u64, &path);
+                    Some(path) if path.len() <= (a4 as usize).min(arch_abi::PAGE_SIZE) => {
+                        machine.ipc()[..path.len()].copy_from_slice(&path);
                         path.len() as i32
                     }
                     Some(_) => ENAMETOOLONG,
@@ -665,7 +634,7 @@ pub fn dispatch<A: crate::Core>(
             //   [rec_len: u16, flags_attr: u16, size: u32, mtime_local: u32, name_len: u8, name...]
             // Returns total bytes written (0 = end of directory), or negative errno.
             let mut buf = [0u8; dos_abi::VFS_PATH_CAPACITY];
-            match read_user_path(machine, a1, a2, &mut buf) {
+            match read_ipc_path(machine, a1, a2, &mut buf) {
                 Err(e) => e,
                 Ok(n) => {
                     let dir = &buf[..n];
@@ -717,7 +686,7 @@ pub fn dispatch<A: crate::Core>(
                         // Dangling symlinks are omitted, as before.
                         idx += 1;
                     }
-                    if pos > 0 { machine.copy_to(a4 as u64, &out[..pos]); }
+                    if pos > 0 { machine.ipc()[..pos].copy_from_slice(&out[..pos]); }
                     pos as i32
                 }
             }
@@ -881,7 +850,6 @@ pub fn dispatch<A: crate::Core>(
         }
         SYS_FSTAT => {
             let fd = a1 as i32;
-            let dst = a2 as u64;
             let hidx = fd as usize;
             if is_vfs_fd(kt, fd) {
                 let size = crate::kernel::vfs::file_size(fd, &kt.fds);
@@ -899,24 +867,27 @@ pub fn dispatch<A: crate::Core>(
                             .find(|&letter| crate::kernel::dos::extra_drive_prefix(letter) == Some(prefix))
                             .map_or(2, |letter| u32::from(letter - b'A')),
                     });
-                machine.write::<u32>(dst, size);
-                machine.write::<u32>(dst + 4, mtime_local);
-                machine.write::<u32>(dst + 8, 1 | (dev_info << 8)); // bit 0 = vfs
+                let ipc = machine.ipc();
+                ipc_write_u32(ipc, 0, size);
+                ipc_write_u32(ipc, 4, mtime_local);
+                ipc_write_u32(ipc, 8, 1 | (dev_info << 8)); // bit 0 = vfs
                 if a3 == 1 {
                     let dos_attr = crate::kernel::vfs::fd_dos_attributes(fd, &kt.fds).unwrap_or(0x20) as u32;
                     let ino = crate::kernel::vfs::fd_info(fd, &kt.fds).map_or(0u64, |(st, _)| st.ino);
-                    machine.write::<u32>(dst + 12, dos_attr);
-                    machine.write::<u32>(dst + 16, ino as u32);
-                    machine.write::<u32>(dst + 20, (ino >> 32) as u32);
+                    let ipc = machine.ipc();
+                    ipc_write_u32(ipc, 12, dos_attr);
+                    ipc_write_u32(ipc, 16, ino as u32);
+                    ipc_write_u32(ipc, 20, (ino >> 32) as u32);
                 }
                 0
             } else if fd >= 0
                 && (hidx <= 2
                     || (hidx < thread::MAX_DOS_FDS && kt.fds[hidx] == thread::FdKind::ConsoleOut))
             {
-                machine.write::<u32>(dst, 0);
-                machine.write::<u32>(dst + 4, 0);
-                machine.write::<u32>(dst + 8, 2); // bit 1 = console tty
+                let ipc = machine.ipc();
+                ipc_write_u32(ipc, 0, 0);
+                ipc_write_u32(ipc, 4, 0);
+                ipc_write_u32(ipc, 8, 2); // bit 1 = console tty
                 0
             } else {
                 ENODEV
@@ -944,7 +915,7 @@ pub fn dispatch<A: crate::Core>(
                     if idx >= n_entries {
                         EINVAL
                     } else {
-                        machine.write::<u64>(a3 as u64, view.ldt[idx]);
+                        ipc_write_u64(machine.ipc(), 0, view.ldt[idx]);
                         i32::from(is_alloc(view.alloc, idx))
                     }
                 }
@@ -954,7 +925,7 @@ pub fn dispatch<A: crate::Core>(
                     if idx < 16 || idx >= n_entries {
                         EINVAL
                     } else {
-                        let raw = machine.read::<u64>(a3 as u64);
+                        let raw = ipc_read_u64(machine.ipc(), 0);
                         if raw == 0 {
                             view.ldt[idx] = 0;
                             view.alloc[idx / 32] &= !(1 << (idx % 32));
@@ -982,7 +953,7 @@ pub fn dispatch<A: crate::Core>(
                     if count == 0 || count > n_entries.saturating_sub(16) {
                         EINVAL
                     } else {
-                        let init = sanitize_desc(machine.read::<u64>(a3 as u64));
+                        let init = sanitize_desc(ipc_read_u64(machine.ipc(), 0));
                         let mut found = None;
                         'outer: for first in 16..=(n_entries - count) {
                             for idx in first..(first + count) {
@@ -1050,7 +1021,7 @@ pub fn dispatch<A: crate::Core>(
         }
         SYS_CHMOD => {
             let mut path = [0u8; dos_abi::VFS_PATH_CAPACITY];
-            match read_user_path(machine, a1, a2, &mut path) {
+            match read_ipc_path(machine, a1, a2, &mut path) {
                 Ok(n) => crate::kernel::vfs::set_dos_attributes(&path[..n], a3 as u8),
                 Err(e) => e,
             }
@@ -1064,9 +1035,10 @@ pub fn dispatch<A: crate::Core>(
             let fd = a1 as i32;
             if a2 == F_SETLK && is_vfs_fd(kt, fd) {
                 // Linux i386 `struct flock`: type(u16), whence(u16), start(i32), len(i32), pid(i32).
-                let l_type = machine.read::<u16>(a3 as u64);
-                let start = machine.read::<u32>((a3 + 4) as u64);
-                let len = machine.read::<u32>((a3 + 8) as u64);
+                let ipc = machine.ipc();
+                let l_type = ipc_read_u16(ipc, 0);
+                let start = ipc_read_u32(ipc, 4);
+                let len = ipc_read_u32(ipc, 8);
                 crate::kernel::vfs::lock_range(fd, l_type == F_UNLCK, start, len, &kt.fds)
             } else {
                 EINVAL
@@ -1077,11 +1049,13 @@ pub fn dispatch<A: crate::Core>(
                 let unix = crate::kernel::clock::rtc_unix_timestamp().unwrap_or(1774137600);
                 let local = crate::kernel::clock::unix_to_local(unix);
                 let nsec = (machine.now() % 1_000_000_000) as u32;
-                machine.write::<u32>(a2 as u64, local);
-                machine.write::<u32>((a2 + 4) as u64, nsec);
+                let ipc = machine.ipc();
+                ipc_write_u32(ipc, 0, local);
+                ipc_write_u32(ipc, 4, nsec);
                 0
             } else if a1 == 1 {
-                machine.write::<u64>(a2 as u64, machine.now());
+                let now = machine.now();
+                ipc_write_u64(machine.ipc(), 0, now);
                 0
             } else {
                 EINVAL

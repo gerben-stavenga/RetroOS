@@ -754,6 +754,7 @@ impl<A: crate::Core> Thread<A> {
         let mut fx = self.kernel.fx_state;
         machine.switch_fx(&mut fx);
         let _empty = machine.activate(core::mem::take(&mut self.kernel.vcpu.space));
+        crate::kernel::memory::ensure_ipc(machine);
         self.personality.on_resume(machine);
         self.kernel.vcpu.regs
     }

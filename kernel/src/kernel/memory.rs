@@ -87,6 +87,10 @@ pub fn fork<A: Core>(machine: &mut A, child: &mut A::AddressSpace) {
     with_pages(machine, 3, |machine, pages| machine.user_fork(child, pages));
 }
 
+pub fn ensure_ipc<A: Core>(machine: &mut A) {
+    with_pages(machine, 3, |machine, pages| machine.ensure_ipc(pages));
+}
+
 /// Install a batch, resuming after the committed prefix if table backing runs out.
 pub(crate) fn install<A: Core>(machine: &mut A, mut page: UserPage,
     mut entries: &[Install<'_>],

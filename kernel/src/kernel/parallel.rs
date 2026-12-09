@@ -120,6 +120,7 @@ pub fn worker<A: Core>(mut machine: A, slot: &'static Slot<A>) -> ! {
         if entry >= 0 { machine.set_tls_entry(entry, base, limit, pages); }
         machine.switch_fx(&mut loan.fx);
         let old = machine.activate(core::mem::take(&mut loan.space));
+        super::memory::ensure_ipc(&mut machine);
         let active = ACTIVE.fetch_add(1, Ordering::AcqRel) + 1;
         PEAK.fetch_max(active, Ordering::Relaxed);
         loan.event = run_linux(&mut machine, loan, slot);
