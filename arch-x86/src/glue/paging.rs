@@ -173,7 +173,7 @@ pub union AddressSpace {
 #[repr(C, align(32))]
 struct HwPdpt([u64; 4]);
 #[thread_local]
-static mut HW_PDPT: HwPdpt = HwPdpt([0; 4]);
+static HW_PDPT: core::cell::UnsafeCell<HwPdpt> = core::cell::UnsafeCell::new(HwPdpt([0; 4]));
 
 impl Default for AddressSpace {
     fn default() -> Self { AddressSpace::empty() }
@@ -233,7 +233,7 @@ impl AddressSpace {
         let mut hw = KernelActivateHw;
         let ok = if let Entries::E64(e) = entries() {
             let root = root_base();
-            let hw_pdpt_slice = unsafe { core::slice::from_raw_parts_mut((&raw mut HW_PDPT).cast::<u64>(), 4) };
+            let hw_pdpt_slice = unsafe { core::slice::from_raw_parts_mut(HW_PDPT.get().cast::<u64>(), 4) };
             crate::paging::sync_and_load_cr3(
                 core_mode,
                 &mut e[root..root + 4],
@@ -550,15 +550,17 @@ struct PaePages {
 }
 
 // Shared lower tables and mode-toggle hierarchy (six pages in PAE, two in legacy).
-static mut KERNEL_PAGES: *mut RawPage = core::ptr::null_mut();
+static KERNEL_PAGES: core::sync::atomic::AtomicPtr<RawPage> =
+    core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
 
 /// Private recursive root: PD in legacy mode, virtual PDPT in PAE/compat.
 #[thread_local]
-static mut ROOT: RawPage = RawPage([0; PAGE_SIZE]);
+static ROOT: core::cell::UnsafeCell<RawPage> = core::cell::UnsafeCell::new(RawPage([0; PAGE_SIZE]));
 
 // One canonical kernel portion, copied to private roots on kernel entry.
 // The lock protects both the snapshot and its generation; it never allocates.
-static mut KERNEL_ROOT: *mut RawPage = core::ptr::null_mut();
+static KERNEL_ROOT: core::sync::atomic::AtomicPtr<RawPage> =
+    core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
 // Paging transitions involving shared tables are serialized as a whole:
 // observe ownership, retain/copy children, publish the private parent, release
 // old backing. Atomic reference counts alone cannot order these steps.
@@ -621,19 +623,20 @@ unsafe fn register_root<E: Entry>() {
     use core::sync::atomic::Ordering;
     let _guard = KernelRootGuard::lock();
     let mut generation = KERNEL_GENERATION.load(Ordering::Relaxed);
+    let kroot = KERNEL_ROOT.load(Ordering::Relaxed);
     if generation == 0 {
-        unsafe { copy_kernel_root::<E>(KERNEL_ROOT, &raw mut ROOT); }
+        unsafe { copy_kernel_root::<E>(kroot, ROOT.get()); }
         generation = 1;
         KERNEL_GENERATION.store(generation, Ordering::Release);
     } else {
-        unsafe { copy_kernel_root::<E>(&raw mut ROOT, KERNEL_ROOT); }
+        unsafe { copy_kernel_root::<E>(ROOT.get(), kroot); }
     }
     LOCAL_KERNEL_GENERATION.store(generation, Ordering::Relaxed);
 }
 
 unsafe fn publish_kernel_root<E: Entry>(index: usize, entry: E) {
     let _guard = KernelRootGuard::lock();
-    unsafe { KERNEL_ROOT.cast::<E>().add(index).write_volatile(entry); }
+    unsafe { KERNEL_ROOT.load(core::sync::atomic::Ordering::Relaxed).cast::<E>().add(index).write_volatile(entry); }
     KERNEL_GENERATION.fetch_add(1, core::sync::atomic::Ordering::Release);
 }
 
@@ -647,8 +650,9 @@ pub fn refresh_kernel_mappings() {
     {
         let _guard = KernelRootGuard::lock();
         unsafe {
-            if is_pae() { copy_kernel_root::<Entry64>(&raw mut ROOT, KERNEL_ROOT); }
-            else { copy_kernel_root::<Entry32>(&raw mut ROOT, KERNEL_ROOT); }
+            let kroot = KERNEL_ROOT.load(Ordering::Relaxed);
+            if is_pae() { copy_kernel_root::<Entry64>(ROOT.get(), kroot); }
+            else { copy_kernel_root::<Entry32>(ROOT.get(), kroot); }
         }
         LOCAL_KERNEL_GENERATION.store(KERNEL_GENERATION.load(Ordering::Relaxed), Ordering::Relaxed);
     }
@@ -656,30 +660,33 @@ pub fn refresh_kernel_mappings() {
 }
 
 unsafe fn allocate_kernel_pages(layout: core::alloc::Layout) {
-    assert!(unsafe { KERNEL_PAGES.is_null() });
+    use core::sync::atomic::Ordering;
+    assert!(KERNEL_PAGES.load(Ordering::Relaxed).is_null());
     unsafe {
-        KERNEL_ROOT = crate::boot_mem::allocate_bootstrap(core::alloc::Layout::new::<RawPage>())
+        let kroot: *mut RawPage = crate::boot_mem::allocate_bootstrap(core::alloc::Layout::new::<RawPage>())
             .expect("boot pool cannot hold canonical kernel root").cast();
-        core::ptr::write_bytes(KERNEL_ROOT, 0, 1);
+        core::ptr::write_bytes(kroot, 0, 1);
+        KERNEL_ROOT.store(kroot, Ordering::Release);
     }
     let memory = unsafe { crate::boot_mem::allocate_bootstrap(layout) }
         .expect("boot pool cannot hold shared kernel tables");
     unsafe {
         core::ptr::write_bytes(memory, 0, layout.size());
-        KERNEL_PAGES = memory.cast();
     }
+    KERNEL_PAGES.store(memory.cast(), Ordering::Release);
 }
 
 /// PML4 for long mode - shared with PAE via PML4[0] = PDPT
 #[thread_local]
-pub(crate) static mut PML4: PageTable64 = PageTable64(RawPage([0; PAGE_SIZE]));
+pub(crate) static PML4: core::cell::UnsafeCell<PageTable64> =
+    core::cell::UnsafeCell::new(PageTable64(RawPage([0; PAGE_SIZE])));
 
 /// Return `(low_root, high_root, zero_page)` physical frame numbers for KVM host setup.
 pub fn user_memory_roots() -> (u64, u64, u64) {
     assert!(is_pae(), "KVM supervisor requires PAE");
     (
-        physical_page((&raw const ROOT) as usize),
-        physical_page((&raw const PML4) as usize),
+        physical_page(ROOT.get() as usize),
+        physical_page(PML4.get() as usize),
         physical_page((&raw const crate::ZERO_PAGE) as usize),
     )
 }
@@ -691,12 +698,12 @@ pub fn root_cr3() -> u64 {
     match cpu_mode() {
         CpuMode::Legacy => current_root_phys(),
         CpuMode::Pae => {
-            let vaddr = (&raw const HW_PDPT) as usize;
+            let vaddr = HW_PDPT.get() as usize;
             let page = physical_page(vaddr);
             page * PAGE_SIZE as u64 + (vaddr % PAGE_SIZE) as u64
         },
         CpuMode::Compat => {
-            let pml4_phys = physical_page((&raw const PML4) as usize);
+            let pml4_phys = physical_page(PML4.get() as usize);
             pml4_phys * PAGE_SIZE as u64
         },
     }
@@ -708,11 +715,11 @@ pub fn root_cr3() -> u64 {
 pub fn toggle_cr3(want_64: bool) -> u32 {
     if want_64 {
         // Target is long/compat mode → CR3 = PML4 phys
-        let pml4_phys = physical_page((&raw const PML4) as usize);
+        let pml4_phys = physical_page(PML4.get() as usize);
         (pml4_phys * PAGE_SIZE as u64) as u32
     } else {
         // Target is PAE → CR3 = HW_PDPT phys
-        let vaddr = (&raw const HW_PDPT) as usize;
+        let vaddr = HW_PDPT.get() as usize;
         let page = physical_page(vaddr);
         (page * PAGE_SIZE as u64 + (vaddr % PAGE_SIZE) as u64) as u32
     }
@@ -746,7 +753,7 @@ pub fn sync_hw_pdpt() {
     let phys_bits = crate::x86::cpu_capabilities().physical_address_bits();
     if let Entries::E64(e) = entries() {
         let root = root_base();
-        let hw_pdpt_slice = unsafe { core::slice::from_raw_parts_mut((&raw mut HW_PDPT).cast::<u64>(), 4) };
+        let hw_pdpt_slice = unsafe { core::slice::from_raw_parts_mut(HW_PDPT.get().cast::<u64>(), 4) };
         let ok = crate::paging::sync_pae_hw_pdpt_core(
             core_mode,
             &mut e[root..root + 4],
@@ -1089,20 +1096,20 @@ pub fn cpu_supports_pat() -> bool {
 /// Set when `enable_wc_pat` programmed the WC PAT slot. `fbcon` checks this to
 /// decide whether the framebuffer can be mapped Write-Combining (else UC).
 #[thread_local]
-static mut WC_PAT_ENABLED: bool = false;
+static WC_PAT_ENABLED: core::cell::UnsafeCell<bool> = core::cell::UnsafeCell::new(false);
 
 /// Whether a Write-Combining PAT slot is available (see `flags::WRITE_COMBINE`).
 pub fn wc_pat_enabled() -> bool {
-    unsafe { WC_PAT_ENABLED }
+    unsafe { *WC_PAT_ENABLED.get() }
 }
 
 /// NX enabled flag (set when EFER.NXE is enabled)
 #[thread_local]
-static mut NX_ENABLED: bool = false;
+static NX_ENABLED: core::cell::UnsafeCell<bool> = core::cell::UnsafeCell::new(false);
 
 /// Check if NX is currently enabled
 pub fn nx_enabled() -> bool {
-    unsafe { NX_ENABLED }
+    unsafe { *NX_ENABLED.get() }
 }
 
 /// Ensure the recursive page-table view can represent a kernel virtual range.
@@ -1124,7 +1131,7 @@ fn prepare_kernel_mapping_entries<E: Entry>(entries: &mut [E], vpage_start: usiz
         if !entries[parent].present() {
             assert!(!changed, "kernel range needs more than one supplied table");
             let saved = temp_swap(table);
-            unsafe { core::ptr::write_bytes((&raw mut TEMP_PAGE).cast::<u8>(), 0, PAGE_SIZE); }
+            unsafe { core::ptr::write_bytes(TEMP_PAGE.get().cast::<u8>(), 0, PAGE_SIZE); }
             let _ = temp_swap(saved);
             let _ = write_kernel(entries, kernel_table::<E>(vpage, table));
             changed = true;
@@ -1136,12 +1143,8 @@ fn prepare_kernel_mapping_entries<E: Entry>(entries: &mut [E], vpage_start: usiz
     changed
 }
 
-/// Map externally owned physical pages writable into the fixed kernel aperture.
-/// Writes must reach the original RAM directly, without copy-on-write.
-///
-/// The caller must have prepared the parent page table. All entries are
-/// installed before one TLB flush, so a multi-page aperture remap does not
-/// flush once per page.
+/// Map externally owned physical pages writable into a prepared kernel range.
+/// Writes reach the original RAM directly, without copy-on-write.
 pub fn map_kernel_foreign_range(
     vpage_start: usize,
     ppage_start: u64,
@@ -1184,13 +1187,14 @@ pub fn map_kernel_foreign_range(
 /// Page-aligned BSS page whose PTE is repurposed to map arbitrary physical
 /// pages. Callers access it via `&mut TEMP_PAGE` after temp_swap.
 #[thread_local]
-pub(crate) static mut TEMP_PAGE: RawPage = RawPage([0; PAGE_SIZE]);
+pub(crate) static TEMP_PAGE: core::cell::UnsafeCell<RawPage> =
+    core::cell::UnsafeCell::new(RawPage([0; PAGE_SIZE]));
 
 /// Map a physical page at the temp mapping address. Returns the page
 /// that was previously mapped (pass back to restore).
 #[must_use]
 pub fn temp_swap(page: u64) -> u64 {
-    let vpage = (&raw const TEMP_PAGE as usize) / PAGE_SIZE;
+    let vpage = (TEMP_PAGE.get() as usize) / PAGE_SIZE;
     let old_page = unsafe {
         if is_pae() {
             let entries = PAGE_TABLE_BASE as *mut Entry64;
@@ -1290,13 +1294,13 @@ impl crate::paging::TlbOps for KernelTlbHw {
 
 #[inline]
 pub(crate) fn copy_phys_page(src: u64, dst: u64) {
-    let scratch = &raw mut crate::SCRATCH;
+    let scratch = crate::SCRATCH.get();
     let saved = temp_swap(src);
     unsafe { core::ptr::copy_nonoverlapping(
-        (&raw const TEMP_PAGE).cast::<u8>(), scratch.cast::<u8>(), PAGE_SIZE); }
+        TEMP_PAGE.get().cast::<u8>(), scratch.cast::<u8>(), PAGE_SIZE); }
     let _ = temp_swap(dst);
     unsafe { core::ptr::copy_nonoverlapping(
-        scratch.cast::<u8>(), (&raw mut TEMP_PAGE).cast::<u8>(), PAGE_SIZE); }
+        scratch.cast::<u8>(), TEMP_PAGE.get().cast::<u8>(), PAGE_SIZE); }
     let _ = temp_swap(saved);
 }
 
@@ -1323,7 +1327,7 @@ impl crate::pf::LowPfOps32 for LowPfHw32<'_> {
     fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize) {
         let saved = temp_swap(old_phys);
         let src = unsafe {
-            let tp = &raw mut TEMP_PAGE;
+            let tp = TEMP_PAGE.get();
             core::slice::from_raw_parts_mut((*tp).0.as_mut_ptr() as *mut Entry32, 1024)
         };
         let mut hw = KernelPagingHw;
@@ -1358,7 +1362,7 @@ impl crate::pf::LowPfOps64 for LowPfHw64<'_> {
     fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize) {
         let saved = temp_swap(old_phys);
         let src = unsafe {
-            let tp = &raw mut TEMP_PAGE;
+            let tp = TEMP_PAGE.get();
             core::slice::from_raw_parts_mut((*tp).0.as_mut_ptr() as *mut Entry64, 512)
         };
         let mut hw = KernelPagingHw;
@@ -1395,13 +1399,13 @@ pub(crate) fn handle_low_pf(address: usize, error: u64, legacy: bool) -> bool {
 fn copy_phys_to_fresh_page(old_phys: u64) -> u64 {
     // Both frames are reached through the resident physical window.
     // A COW operation must never dereference a guest virtual address.
-    let scratch = &raw mut crate::SCRATCH;
+    let scratch = crate::SCRATCH.get();
     let saved = temp_swap(old_phys);
     unsafe { core::ptr::copy_nonoverlapping(
-        (&raw const TEMP_PAGE).cast::<u8>(), scratch.cast::<u8>(), PAGE_SIZE); }
+        TEMP_PAGE.get().cast::<u8>(), scratch.cast::<u8>(), PAGE_SIZE); }
     let _ = fresh_temp_page();
     unsafe { core::ptr::copy_nonoverlapping(
-        scratch.cast::<u8>(), (&raw mut TEMP_PAGE).cast::<u8>(), PAGE_SIZE); }
+        scratch.cast::<u8>(), TEMP_PAGE.get().cast::<u8>(), PAGE_SIZE); }
     temp_swap(saved)
 }
 
@@ -1445,7 +1449,7 @@ impl crate::paging::LowOps32 for KernelLowHw32<'_> {
     fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize) {
         let saved = temp_swap(old_phys);
         let src = unsafe {
-            let tp = &raw mut TEMP_PAGE;
+            let tp = TEMP_PAGE.get();
             core::slice::from_raw_parts_mut((*tp).0.as_mut_ptr() as *mut Entry32, 1024)
         };
         let mut hw = KernelPagingHw;
@@ -1502,7 +1506,7 @@ impl crate::paging::LowOps64 for KernelLowHw64<'_> {
     fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize) {
         let saved = temp_swap(old_phys);
         let src = unsafe {
-            let tp = &raw mut TEMP_PAGE;
+            let tp = TEMP_PAGE.get();
             core::slice::from_raw_parts_mut((*tp).0.as_mut_ptr() as *mut Entry64, 512)
         };
         let mut hw = KernelPagingHw;
@@ -1564,7 +1568,7 @@ pub fn ensure_trampoline_mapped() -> u64 {
     if let Entries::E64(e) = entries() {
         let root = root_base();
         let saved = e[root].0;
-        let table = unsafe { &*KERNEL_PAGES.cast::<PaePages>() };
+        let table = unsafe { &*KERNEL_PAGES.load(core::sync::atomic::Ordering::Acquire).cast::<PaePages>() };
         let _ = replace_entry(&mut e[root], Entry64::new(boot_phys_page(&table.trampoline_pd.0), true, false));
         // Needed when the target is PAE; harmless when the target is compat.
         sync_hw_pdpt();
@@ -1597,14 +1601,14 @@ pub(crate) fn map_heap_page(address: usize, frame: u64, table: u64) -> bool {
         let consumed = !e[parent].present();
         if consumed {
             let saved = temp_swap(table);
-            unsafe { core::ptr::write_bytes((&raw mut TEMP_PAGE).cast::<u8>(), 0, PAGE_SIZE); }
+            unsafe { core::ptr::write_bytes(TEMP_PAGE.get().cast::<u8>(), 0, PAGE_SIZE); }
             let _ = temp_swap(saved);
             let _ = write_kernel(e, kernel_table::<E>(index, table));
             flush_tlb();
         }
         assert!(!e[index].present(), "heap page already mapped");
         let saved = temp_swap(frame);
-        unsafe { core::ptr::write_bytes((&raw mut TEMP_PAGE).cast::<u8>(), 0, PAGE_SIZE); }
+        unsafe { core::ptr::write_bytes(TEMP_PAGE.get().cast::<u8>(), 0, PAGE_SIZE); }
         let _ = temp_swap(saved);
         let mut entry = E::new(frame, true, false);
         entry.set_no_execute(true);

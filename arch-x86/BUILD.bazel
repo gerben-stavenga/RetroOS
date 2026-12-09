@@ -53,8 +53,8 @@ host_platform_test(
 rust_test(
     name = "entry_frame_test_host",
     tags = ["manual"],
-    srcs = ["src/glue/entry_frame.rs", "src/trap.rs"],
-    crate_root = "src/glue/entry_frame.rs",
+    srcs = ["src/glue/entry.rs", "src/trap.rs"],
+    crate_root = "src/glue/entry.rs",
     edition = "2024",
     rustc_flags = ["-Cpanic=abort", "-Zpanic_abort_tests"],
     deps = ["//arch-abi"],

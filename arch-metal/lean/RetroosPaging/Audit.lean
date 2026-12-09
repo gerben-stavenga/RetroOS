@@ -79,10 +79,9 @@ def config : Config where
      { decl := ``RetroosPaging.KernelHalf.kernel_half_isolated_e32 },
      { decl := ``RetroosPaging.KernelHalf.kernel_half_isolated_e64 },
      { decl := ``RetroosPaging.KernelHalf.ring1_window_spec },
-     -- Metal's ring-3 trap classification and register-only #GP route:
+     -- Metal's ring-3 guest trap routing (including register-only #GP route):
      -- proved outright, no axioms.
-     { decl := ``RetroosPaging.TrapClassify.classify_spec },
-     { decl := ``RetroosPaging.TrapClassify.gp_route_spec },
+     { decl := ``RetroosPaging.TrapClassify.route_guest_trap_spec },
      -- Metal's ring-0 -> ring-3 exit funnel: proved outright, no axioms.
      { decl := ``RetroosPaging.Ring0Trap.guest_exit_core_spec }]
   witnesses := [``RetroosPaging.TrustBase.all_axioms_satisfiable]

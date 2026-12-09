@@ -163,7 +163,7 @@ const IOAPIC_MMIO_VA: usize = 0xFFF0_2000;
 const _: () = assert!(LAPIC_MMIO_VA >= arch_abi::FB_WINDOW_END
     && HPET_MMIO_VA >= arch_abi::FB_WINDOW_END
     && IOAPIC_MMIO_VA + crate::paging::PAGE_SIZE <= arch_abi::USB_WINDOW_BASE);
-static mut IOAPIC_READY: bool = false;
+static IOAPIC_READY: core::cell::SyncUnsafeCell<bool> = core::cell::SyncUnsafeCell::new(false);
 
 fn ioapic_write(reg: u32, val: u32) {
     unsafe {
@@ -199,9 +199,9 @@ pub(crate) fn ioapic_route(gsi: u8, vector: u8) {
     let restore_if = crate::x86::interrupts_enabled();
     crate::x86::cli();
     unsafe {
-        if !IOAPIC_READY {
+        if !*IOAPIC_READY.get() {
             map_mmio_page(IOAPIC_MMIO_VA, IOAPIC_PHYS);
-            IOAPIC_READY = true;
+            *IOAPIC_READY.get() = true;
         }
     }
     let idx = 0x10 + 2 * gsi as u32;

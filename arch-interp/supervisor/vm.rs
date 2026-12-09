@@ -250,9 +250,6 @@ fn operation(message: &mut Exchange) {
                 }
             }
         }
-        op::DEBUG_WATCH => {
-            unsafe { trap(arch_call::SET_DEBUG_WATCH as u32, a[1] as u32, a[2] as u32, a[0] as u32, 0); }
-        }
         op::TLS => {
             let (eax, _, _) = unsafe {
                 trap(arch_call::SET_TLS_ENTRY as u32, a[0] as u32, a[1] as u32, a[2] as u32, a[3] as u32)

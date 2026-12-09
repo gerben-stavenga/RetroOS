@@ -24,7 +24,7 @@ pub mod input;
 pub mod net;
 pub mod serial;
 pub use boot_config::{
-    parse_debug_watch, BootConfig, BootModule, BootPhysicalIo, VolumeUuid, BOOT_MODULE_MOUNT_MAX,
+    BootConfig, BootModule, BootPhysicalIo, VolumeUuid, BOOT_MODULE_MOUNT_MAX,
     MAX_BOOT_MODULES,
 };
 pub use input::{Irq, KeyEvent, Ps2Decoder};

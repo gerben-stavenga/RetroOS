@@ -27,10 +27,10 @@ pub fn invoke(mut request: Request) -> i32 {
 
 fn supported() -> bool { paging::cpu_mode() == paging::CpuMode::Compat }
 fn root(index: usize) -> Entry64 {
-    unsafe { (&raw const paging::PML4).cast::<Entry64>().add(index).read_volatile() }
+    unsafe { paging::PML4.get().cast::<Entry64>().add(index).read_volatile() }
 }
 fn set_root(index: usize, entry: Entry64) {
-    unsafe { (&raw mut paging::PML4).cast::<Entry64>().add(index).write_volatile(entry); }
+    unsafe { paging::PML4.get().cast::<Entry64>().add(index).write_volatile(entry); }
 }
 
 // The save area still fits in the union's legacy 768-dword storage.
@@ -76,7 +76,7 @@ pub fn fork(space: &mut AddressSpace) {
 
 fn with_frame<T>(page: u64, f: impl FnOnce(*mut u8) -> T) -> T {
     let saved = paging::temp_swap(page);
-    let result = f((&raw mut paging::TEMP_PAGE).cast::<u8>());
+    let result = f(paging::TEMP_PAGE.get().cast::<u8>());
     let _ = paging::temp_swap(saved);
     result
 }

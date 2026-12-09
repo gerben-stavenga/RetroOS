@@ -3,14 +3,16 @@
 //! Ring-0 interrupt handler. Zero imports from kernel/ — all policy decisions
 //! are returned to the ring-1 kernel as events via the execute() interface.
 
-#![allow(static_mut_refs)]
-
+use core::cell::UnsafeCell;
 use arch_abi::eflags;
 use crate::glue::paging;
 use crate::x86;
 use arch_abi::{Regs, UserMode, KernelEvent as KE};
-use crate::entry_frame::{KernelCall, CallOutcome};
-use crate::trap::{self, TrapClass, TrapMode};
+use crate::entry::{KernelCall, CallOutcome};
+use crate::trap::{
+    self, ExceptionTarget, GuestTrapAction, IrqAckAction, PfRoute, Ring1TrapAction, TrapMode,
+};
+pub use crate::trap::IrqController;
 
 // The ring-3 soft-interrupt range trap reflects is the landing one.
 const _: () = {
@@ -46,23 +48,24 @@ const _: () = assert!(
 /// Parked app frame between kernel calls. During a syscall it holds the
 /// kernel continuation while the app frame is on the physical trap stack.
 #[thread_local]
-static mut REGS: Regs = Regs::empty();
+static REGS: UnsafeCell<Regs> = UnsafeCell::new(Regs::empty());
 
 // While Core::execute is in flight, point directly at the event loop's
 // register object.  The ring-1 entry and ring-3 exit can then exchange their
 // physical trap frames with that object instead of bouncing the same 216-byte
 // register file through REGS before and after every run.
 #[thread_local]
-static mut EXECUTE_REGS: *mut Regs = core::ptr::null_mut();
+static EXECUTE_REGS: UnsafeCell<*mut Regs> = UnsafeCell::new(core::ptr::null_mut());
 
 pub fn set_execute_regs(regs: *mut Regs) {
     unsafe {
         // Once execute returns, retain the current app frame for ordinary
         // kernel calls too. The caller-owned register borrow ends here.
-        if regs.is_null() && !EXECUTE_REGS.is_null() {
-            REGS = *EXECUTE_REGS;
+        let cur = *EXECUTE_REGS.get();
+        if regs.is_null() && !cur.is_null() {
+            *REGS.get() = *cur;
         }
-        EXECUTE_REGS = regs;
+        *EXECUTE_REGS.get() = regs;
     }
 }
 
@@ -76,19 +79,6 @@ pub use trap::{HW_IRQ_FIRST, HW_IRQ_LAST, SPURIOUS_IRQ, is_hw_irq};
 /// drains and services devices synchronously (never via async stack signaling).
 #[thread_local]
 static PENDING_IRQS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-
-/// Interrupt controller mode for Ring-0 ACK/mask.
-/// Defaults to `None` (hosted KVM injects `0xE0` with no physical PIC/APIC);
-/// bare-metal `arch-metal` selects `Pic` during PIC remap and `Apic`/`ApicX2`
-/// during Local APIC bring-up.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum IrqController {
-    None = 0,
-    Pic = 1,
-    Apic = 2,
-    ApicX2 = 3,
-}
 
 #[thread_local]
 static IRQ_CONTROLLER: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
@@ -124,73 +114,53 @@ pub fn take_pending_timer_irq() -> bool {
     PENDING_IRQS.fetch_and(!1u32, core::sync::atomic::Ordering::AcqRel) & 1 != 0
 }
 
-/// Controller-only ACK/mask (PIC/IOAPIC/LAPIC EOI + mask; zero device I/O,
-/// zero locks). Returns `false` for spurious 8259 PIC IRQs (7 / 15).
-fn ack_irq_controller(vector: u8) -> bool {
-    const MSI_VECTOR_BASE: u8 = HW_IRQ_FIRST as u8 + 16;
+#[inline]
+fn send_lapic_eoi(x2: bool) {
     const LAPIC_MMIO_EOI: usize = 0xFFF0_00B0;
+    if x2 {
+        unsafe { x86::wrmsr(0x80B, 0); }
+    } else {
+        unsafe { core::ptr::write_volatile(LAPIC_MMIO_EOI as *mut u32, 0); }
+    }
+}
+
+/// Execute the pure [`trap::plan_irq_ack`] decision: controller-only EOI/mask
+/// (zero device I/O, zero locks) and set the bit in `PENDING_IRQS`.
+#[inline]
+fn ack_and_queue_irq(vector: u8) {
     const IOAPIC_MMIO_VA: usize = 0xFFF0_2000;
-    const MASTER_CMD: u16 = 0x20;
-    const SLAVE_CMD: u16 = 0xA0;
     const EOI: u8 = 0x20;
-
-    let ctrl = irq_controller();
-    if ctrl == IrqController::None {
-        return false;
-    }
-
-    let lapic_eoi = || {
-        if ctrl == IrqController::ApicX2 {
-            unsafe { x86::wrmsr(0x80B, 0); }
-        } else {
-            unsafe { core::ptr::write_volatile(LAPIC_MMIO_EOI as *mut u32, 0); }
+    let pending_bit = match trap::plan_irq_ack(irq_controller(), vector) {
+        IrqAckAction::Noop => return,
+        IrqAckAction::LapicEoi(x2, bit) => {
+            send_lapic_eoi(x2);
+            bit
         }
-    };
-
-    if vector >= MSI_VECTOR_BASE {
-        lapic_eoi();
-        return true;
-    }
-    let irq = vector - HW_IRQ_FIRST as u8;
-    if matches!(ctrl, IrqController::Apic | IrqController::ApicX2) {
-        if irq != 0 {
-            let reg = 0x10 + 2 * u32::from(irq);
+        IrqAckAction::IoapicMaskAndLapicEoi(reg, x2, bit) => {
             unsafe {
                 core::ptr::write_volatile(IOAPIC_MMIO_VA as *mut u32, reg);
                 let entry = core::ptr::read_volatile((IOAPIC_MMIO_VA + 0x10) as *const u32);
                 core::ptr::write_volatile(IOAPIC_MMIO_VA as *mut u32, reg);
                 core::ptr::write_volatile((IOAPIC_MMIO_VA + 0x10) as *mut u32, entry | (1 << 16));
             }
+            send_lapic_eoi(x2);
+            bit
         }
-        lapic_eoi();
-        return true;
-    }
-
-    let (pic_port, irq_bit) = if irq < 8 {
-        (MASTER_CMD, 1u8 << irq)
-    } else {
-        x86::outb(MASTER_CMD, EOI);
-        (SLAVE_CMD, 1u8 << (irq - 8))
+        IrqAckAction::PicMaskAndEoi(pic_port, irq_bit, send_master_eoi, check_spurious, bit) => {
+            if send_master_eoi {
+                x86::outb(trap::PIC_MASTER_CMD, EOI);
+            }
+            if check_spurious && (x86::inb(pic_port) & irq_bit) == 0 {
+                return;
+            }
+            let data_port = pic_port + 1;
+            let mask = x86::inb(data_port);
+            x86::outb(data_port, mask | irq_bit);
+            x86::outb(pic_port, EOI);
+            bit
+        }
     };
-    if irq_bit == 0x80 && (x86::inb(pic_port) & irq_bit) == 0 {
-        return false;
-    }
-    let data_port = pic_port + 1;
-    let mask = x86::inb(data_port);
-    x86::outb(data_port, mask | irq_bit);
-    x86::outb(pic_port, EOI);
-    true
-}
-
-#[inline]
-fn ack_and_queue_irq(vector: u8) {
-    if !ack_irq_controller(vector) {
-        return;
-    }
-    let bit = vector.wrapping_sub(HW_IRQ_FIRST as u8);
-    if bit < 31 {
-        PENDING_IRQS.fetch_or(1u32 << bit, core::sync::atomic::Ordering::Release);
-    }
+    PENDING_IRQS.fetch_or(1u32 << pending_bit, core::sync::atomic::Ordering::Release);
 }
 
 #[inline]
@@ -223,58 +193,11 @@ pub mod arch_call {
     pub const SET_TLS_ENTRY: u64 = 0x117; // EDX=index(-1=auto), ECX=base, EBX=limit, ESI=flags. Returns index in EAX.
     #[allow(dead_code)]
     pub const HASH_PHYS_PAGE: u64 = 0x118; // EDX=phys_page_num. Returns FNV-1a u64 hash of that physical page in EAX.
-    pub const SET_DEBUG_WATCH: u64 = 0x119; // EBX=count, EDX/ECX=watched linear addrs
     pub const HALT: u64 = 0x11F;              // cli + hlt forever at ring 0 (never returns)
-    pub const REMAP_PHYSICAL_APERTURE: u64 = 0x121; // EDX/ECX=physical base low/high
     pub const RELEASE_HEAP: u64 = 0x122; // EDX=heap address, ECX=byte length
     pub const HALT_UNTIL_IRQ: u64 = 0x126; // sti; hlt; cli → returns wake IRQ vector in EAX
     pub const RDMSR: u64 = 0x139; // EDX=msr → returns low in EAX, high in EDX (x2APIC / TSC-deadline only)
     pub const WRMSR: u64 = 0x13A; // EDX=msr, ECX=lo, EBX=hi (x2APIC / TSC-deadline only)
-}
-
-#[thread_local]
-static DEBUG_WATCH_COUNT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-#[thread_local]
-static DEBUG_WATCH_ADDR0: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-#[thread_local]
-static DEBUG_WATCH_ADDR1: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-#[thread_local]
-static DEBUG_WATCH_USER_HITS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-#[thread_local]
-static DEBUG_WATCH_KERNEL_HITS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-
-/// Debug-register watchpoint hit (`debug_watch=` boot arg). Ring 0 never reads
-/// memory here: the watched addresses and the trapping code may be user
-/// memory, so the report is registers only.
-fn debug_watch_trap(regs: &Regs, dr6: u32, kernel: bool) -> bool {
-    use core::sync::atomic::Ordering;
-
-    let count = DEBUG_WATCH_COUNT.load(Ordering::Relaxed);
-    if count == 0 || dr6 & 0x3 == 0 {
-        return false;
-    }
-
-    let addr0 = DEBUG_WATCH_ADDR0.load(Ordering::Relaxed);
-    let addr1 = DEBUG_WATCH_ADDR1.load(Ordering::Relaxed);
-    let hits = if kernel {
-        DEBUG_WATCH_KERNEL_HITS.fetch_add(1, Ordering::Relaxed) + 1
-    } else {
-        DEBUG_WATCH_USER_HITS.fetch_add(1, Ordering::Relaxed) + 1
-    };
-
-    if hits <= 32 {
-        lib::compact_dbg_println!(
-            "[WATCH{}] hit={} dr6={:08X} after {:04X}:{:08X} watch0={:08X} watch1={:08X} AX={:08X} BX={:08X} CX={:08X} DX={:08X} SI={:08X} DI={:08X} BP={:08X} DS={:04X} ES={:04X} SS:SP={:04X}:{:08X}",
-            if kernel { "-K" } else { "" },
-            hits, dr6, regs.code_seg(), regs.ip32(), addr0, addr1,
-            regs.rax as u32, regs.rbx as u32, regs.rcx as u32, regs.rdx as u32,
-            regs.rsi as u32, regs.rdi as u32, regs.rbp as u32,
-            regs.ds as u16, regs.es as u16, regs.stack_seg(), regs.sp32(),
-        );
-    }
-
-    unsafe { x86::write_dr6(0); }
-    true
 }
 
 // Architecture calls include operations with page-sized scratch storage.
@@ -361,16 +284,11 @@ pub(crate) fn arch_dispatch(regs: &mut KernelCall) -> CallOutcome {
             let ppage_start = (regs.rbx as u32 as u64) | ((regs.rsi as u32 as u64) << 32);
             let flags = regs.rdi;
             // Ring 1 may only remap its physical windows, never the image,
-            // heap, aperture, APIC pages or page tables (proved disjoint in
+            // heap, APIC pages or page tables (proved disjoint in
             // RetroosPaging/KernelHalf.lean).
             assert!(crate::paging::ring1_window(vpage_start, num_pages),
                 "MAP_KERNEL_PHYSICAL outside the ring-1 physical windows");
             paging::map_kernel_physical(vpage_start, num_pages, ppage_start, flags);
-        }
-        arch_call::REMAP_PHYSICAL_APERTURE => {
-            let physical_base = (regs.rdx as u32 as u64)
-                | ((regs.rcx as u32 as u64) << 32);
-            regs.rax = crate::aperture::remap(physical_base) as u64;
         }
         // HALT: the ring-1 kernel cannot `hlt` (CPL-0-only, #GPs); panic and
         // shutdown funnel here to die quietly at ring 0.
@@ -410,27 +328,6 @@ pub(crate) fn arch_dispatch(regs: &mut KernelCall) -> CallOutcome {
                 unsafe { crate::x86::wrmsr(0xC000_0100, base as u64); }
             }
         }
-        arch_call::SET_DEBUG_WATCH => {
-            unsafe {
-                let count = (regs.rbx as u32).min(2);
-                DEBUG_WATCH_COUNT.store(count, core::sync::atomic::Ordering::Relaxed);
-                DEBUG_WATCH_ADDR0.store(regs.rdx as u32, core::sync::atomic::Ordering::Relaxed);
-                DEBUG_WATCH_ADDR1.store(regs.rcx as u32, core::sync::atomic::Ordering::Relaxed);
-                DEBUG_WATCH_USER_HITS.store(0, core::sync::atomic::Ordering::Relaxed);
-                DEBUG_WATCH_KERNEL_HITS.store(0, core::sync::atomic::Ordering::Relaxed);
-                if count != 0 {
-                    x86::write_dr0(regs.rdx as u32);
-                    if count > 1 {
-                        x86::write_dr1(regs.rcx as u32);
-                    }
-                    x86::write_dr6(0);
-                    x86::write_dr7(if count > 1 { 0x0055_0005 } else { 0x0005_0001 });
-                } else {
-                    x86::write_dr7(0);
-                    x86::write_dr6(0);
-                }
-            }
-        }
         arch_call::SET_USER_PF_HANDLER => unsafe {
             set_user_pf_handler(*(regs.rdx as *const Option<(u32, u32, u32, u32, u32, u32)>));
         },
@@ -440,8 +337,8 @@ pub(crate) fn arch_dispatch(regs: &mut KernelCall) -> CallOutcome {
 }
 
 pub(crate) fn dispatch_parked_call() -> CallOutcome {
-    let execute = unsafe { EXECUTE_REGS };
-    let parked = if execute.is_null() { &raw mut REGS } else { execute };
+    let execute = unsafe { *EXECUTE_REGS.get() };
+    let parked = if execute.is_null() { REGS.get() } else { execute };
     let mut call = KernelCall::from_regs(unsafe { &*parked });
     let outcome = arch_dispatch(&mut call);
     call.write_result(unsafe { &mut *parked });
@@ -449,10 +346,9 @@ pub(crate) fn dispatch_parked_call() -> CallOutcome {
 }
 
 pub(crate) fn swap_regs(regs: &mut Regs) {
-    let execute = unsafe { EXECUTE_REGS };
+    let execute = unsafe { *EXECUTE_REGS.get() };
     if execute.is_null() {
-        let p = &raw mut REGS;
-        unsafe { core::ptr::swap(regs, p); }
+        unsafe { core::ptr::swap(regs, REGS.get()); }
     } else {
         unsafe { core::ptr::swap(regs, execute); }
     }
@@ -476,146 +372,99 @@ pub(crate) enum Outcome {
     ReturnToKernel(KE, u64),
 }
 
-/// Dispatch a guest trap over canonical registers. Entry owns the return frame
-/// and the transition to the kernel, on both metal and KVM.
-pub(crate) fn guest_trap(regs: &mut Regs) -> Outcome {
-    if regs.int_num == 1 && debug_watch_trap(regs, unsafe { x86::read_dr6() }, false) {
-        return Outcome::Resume;
+fn reflect_softint(regs: &mut Regs, vector: u8, advance_ip: bool) {
+    if advance_ip {
+        regs.set_ip32(regs.ip32().wrapping_add(2));
     }
-    let hardware_irq = is_hw_irq(regs.int_num);
-    let mode = match regs.mode() {
+    let pushed = crate::descriptors::sanitize_ring3_rflags_core(regs.frame.rflags, false) as u32;
+    let record = arch_abi::landing::reflect_record(vector, regs.code_seg(), regs.ip32(), pushed);
+    crate::fixed_pages::write_scratch(&record);
+    regs.frame.rflags = trap::reflect_softint_rflags_core(regs.frame.rflags);
+    regs.set_cs32(arch_abi::USER_CS as u32);
+    regs.set_ip32(arch_abi::landing::REFLECT_VA as u32);
+}
+
+fn trap_mode(regs: &Regs) -> TrapMode {
+    match regs.mode() {
         UserMode::VM86 => TrapMode::Vm86,
         UserMode::Mode32 => TrapMode::Mode32,
         UserMode::Mode64 => TrapMode::Mode64,
-    };
-    let class = trap::classify(regs.int_num, mode, hardware_irq);
-    let event = match class {
-        TrapClass::HardwareIrq => {
-            ack_and_queue_irq(regs.int_num as u8);
-            return Outcome::ReturnToKernel(KE::Irq, 0);
+    }
+}
+
+/// Dispatch a guest trap over canonical registers via the single-step pure
+/// router [`trap::route_guest_trap`].
+pub(crate) fn guest_trap(regs: &mut Regs) -> Outcome {
+    match trap::route_guest_trap(regs.int_num, trap_mode(regs), regs.err_code, regs.frame.rflags, flat_code(regs)) {
+        GuestTrapAction::HardwareIrq(v) => {
+            ack_and_queue_irq(v);
+            Outcome::ReturnToKernel(KE::Irq, 0)
         }
-        TrapClass::Gp => {
-            // VME and the STI shadow raise #GP with VIF = VIP = 1 to ask for
-            // the pending virtual interrupt, possibly on the instruction after
-            // the STI (the Bochs BIOS INT 9 `push ds`): a delivery request, not
-            // a fault. IP stays put; the instruction re-runs after the handler.
-            const VIF_VIP: u32 = eflags::VIF_FLAG | eflags::VIP_FLAG;
-            let route = trap::gp_route(
-                regs.err_code,
-                regs.flags32() & VIF_VIP == VIF_VIP,
-                !flat_code(regs),
-            );
-            match route {
-                trap::GpRoute::SoftInt(v) => {
-                    regs.set_ip32(regs.ip32().wrapping_add(2));
-                    let pushed = crate::descriptors::sanitize_ring3_rflags_core(regs.frame.rflags, false) as u32;
-                    let record = arch_abi::landing::reflect_record(v, regs.code_seg(), regs.ip32(), pushed);
-                    crate::fixed_pages::write_scratch(&record);
-                    regs.frame.rflags = trap::reflect_softint_rflags_core(regs.frame.rflags);
-                    regs.set_cs32(arch_abi::USER_CS as u32);
-                    regs.set_ip32(arch_abi::landing::REFLECT_VA as u32);
-                    return Outcome::Resume;
-                }
-                trap::GpRoute::Irq => KE::Irq,
-                trap::GpRoute::Fault => return user_exception(regs, 13, regs.err_code as u32),
-                trap::GpRoute::Reflect => {
-                    reflect_gp(regs);
-                    return Outcome::Resume;
-                }
-            }
-        }
-        TrapClass::PageFault => {
+        GuestTrapAction::ReturnIrq => Outcome::ReturnToKernel(KE::Irq, 0),
+        GuestTrapAction::Syscall => Outcome::ReturnToKernel(KE::Syscall, 0),
+        GuestTrapAction::PageFault => {
             assert!(crate::memory::can_fault(), "guest page fault without reserved backing");
             if try_handle_page_fault(regs.err_code, regs.is_vm86() || regs.frame.cs & 4 != 0).is_some() {
                 return Outcome::Resume;
-            } else {
-                let addr = x86::read_cr2_full();
-                if try_reflect_user_pf(regs, addr) {
-                    return Outcome::Resume;
-                }
-                regs.cr2 = addr;
-                return user_exception(regs, 14, regs.err_code as u32);
             }
-        }
-        TrapClass::ToggleVm86 => {
-            if try_toggle_vm86(regs) {
+            let addr = x86::read_cr2_full();
+            if try_reflect_user_pf(regs, addr) {
                 return Outcome::Resume;
             }
-            let pushed = crate::descriptors::sanitize_ring3_rflags_core(regs.frame.rflags, false) as u32;
-            let record = arch_abi::landing::reflect_record(arch_abi::TOGGLE_VM86_VECTOR, regs.code_seg(), regs.ip32(), pushed);
-            crate::fixed_pages::write_scratch(&record);
-            regs.frame.rflags = trap::reflect_softint_rflags_core(regs.frame.rflags);
-            regs.set_cs32(arch_abi::USER_CS as u32);
-            regs.set_ip32(arch_abi::landing::REFLECT_VA as u32);
-            return Outcome::Resume;
+            regs.cr2 = addr;
+            let target = trap::classify_user_exception_target(trap_mode(regs), 14, flat_code(regs));
+            apply_user_exception(regs, target, 14, regs.err_code as u32)
         }
-        TrapClass::Exception(v) => {
-            let dr6 = if v == 1 {
+        GuestTrapAction::ToggleVm86 => {
+            if !try_toggle_vm86(regs) {
+                reflect_softint(regs, arch_abi::TOGGLE_VM86_VECTOR, false);
+            }
+            Outcome::Resume
+        }
+        GuestTrapAction::ReflectSoftInt(v, advance_ip) => {
+            reflect_softint(regs, v, advance_ip);
+            Outcome::Resume
+        }
+        GuestTrapAction::ReflectGp => {
+            reflect_to_user_trap(regs, arch_abi::landing::GP_HANDLER_VA);
+            Outcome::Resume
+        }
+        GuestTrapAction::ReflectException(target, v) => {
+            let detail = if v == 1 {
                 let dr6 = unsafe { x86::read_dr6() };
                 unsafe { x86::write_dr6(0); }
                 dr6
             } else {
                 regs.err_code as u32
             };
-            return user_exception(regs, v, dr6);
+            apply_user_exception(regs, target, v, detail)
         }
-        TrapClass::Reflect(v) => {
-            // Long mode: a 32-bit `INT v` the IDT64 gate could not deliver to
-            // ring 3 directly. Hand the frame facts to the landing reflection
-            // stub, which pushes the gate frame and continues at slot v.
-            // The frame carries the flags the CPU would push (TF included);
-            // the handler runs with TF/NT/RF clear, as behind a trap gate.
-            let pushed = crate::descriptors::sanitize_ring3_rflags_core(regs.frame.rflags, false) as u32;
-            let record = arch_abi::landing::reflect_record(v, regs.code_seg(), regs.ip32(), pushed);
-            crate::fixed_pages::write_scratch(&record);
-            regs.frame.rflags = trap::reflect_softint_rflags_core(regs.frame.rflags);
-            regs.set_cs32(arch_abi::USER_CS as u32);
-            regs.set_ip32(arch_abi::landing::REFLECT_VA as u32);
-            return Outcome::Resume;
-        }
-        TrapClass::Syscall => KE::Syscall,
-        TrapClass::Impossible => panic_with_regs("trap vector entry.asm never produces", regs),
-    };
-    Outcome::ReturnToKernel(event, 0)
+        GuestTrapAction::Impossible => panic_with_regs("trap vector entry.asm never produces", regs),
+    }
 }
 
-/// Ring-1 (kernel) trap dispatch: hardware IRQs ACK/mask the controller and
-/// record the vector in `PENDING_IRQS` without touching Ring 1's stack; Ring 1
-/// drains the bitmap synchronously in its event loop. Page faults are bugs.
+/// Ring-1 (kernel) trap dispatch via [`trap::route_ring1_trap`].
 pub(crate) fn isr_handler_ring1(regs: &mut Regs) {
-    // A fault on `espfix_return`'s `iretd` means the guest's 16-bit-stack IRET
-    // frame itself was invalid (e.g., EIP > CS.limit or bad CS/SS selector).
-    // Restore the guest frame from the core's ESPFIX slot and hand the fault
-    // back to Ring 1 as a guest exception instead of panicking the kernel.
-    if regs.frame.ss as u16 == crate::glue::descriptors::ESPFIX_SS
-        && matches!(regs.int_num, 10..=13)
-    {
-        let core = crate::current_core_id() as usize;
-        let slot = unsafe { (&raw const crate::entry::ESPFIX).cast::<[u32; 6]>().add(core).read() };
-        lib::compact_println!(
-            "[espfix] guest iret fault vec={} err={:#x} target={:04x}:{:#x} ss:sp={:04x}:{:#x} fl={:#x}",
-            regs.int_num, regs.err_code, slot[2] as u16, slot[1], slot[5] as u16, slot[4], slot[3],
-        );
-        regs.frame.rip = u64::from(slot[1]);
-        regs.frame.cs = u64::from(slot[2]);
-        regs.frame.rflags = u64::from(slot[3]);
-        regs.frame.rsp = u64::from(slot[4]);
-        regs.frame.ss = u64::from(slot[5]);
-        let _ = user_exception(regs, regs.int_num as u8, regs.err_code as u32);
-        return;
-    }
-    match regs.int_num {
-        1 => {
-            let dr6 = unsafe { x86::read_dr6() };
-            if debug_watch_trap(regs, dr6, true) {
-                return;
-            }
-            panic_with_regs("Unexpected debug exception in kernel", regs);
+    match trap::route_ring1_trap(regs.int_num, regs.frame.ss as u16, crate::glue::descriptors::ESPFIX_SS) {
+        Ring1TrapAction::EspfixGuestFault(v) => {
+            let core = crate::current_core_id() as usize;
+            let slot = unsafe { crate::entry::ESPFIX.get().cast::<[u32; 6]>().add(core).read() };
+            lib::compact_println!(
+                "[espfix] guest iret fault vec={} err={:#x} target={:04x}:{:#x} ss:sp={:04x}:{:#x} fl={:#x}",
+                v, regs.err_code, slot[2] as u16, slot[1], slot[5] as u16, slot[4], slot[3],
+            );
+            regs.frame.rip = u64::from(slot[1]);
+            regs.frame.cs = u64::from(slot[2]);
+            regs.frame.rflags = u64::from(slot[3]);
+            regs.frame.rsp = u64::from(slot[4]);
+            regs.frame.ss = u64::from(slot[5]);
+            let target = trap::classify_user_exception_target(trap_mode(regs), v, flat_code(regs));
+            let _ = apply_user_exception(regs, target, v, regs.err_code as u32);
         }
-        14 => panic_with_regs("Page fault in resident kernel", regs),
-        v if is_hw_irq(v) => ack_and_queue_irq(v as u8),
-        3 => unreachable!("kernel calls enter through entry::kernel_call"),
-        _ => panic_with_regs("Unexpected interrupt in kernel", regs),
+        Ring1TrapAction::Debug => panic_with_regs("Unexpected debug exception in kernel", regs),
+        Ring1TrapAction::HardwareIrq(v) => ack_and_queue_irq(v),
+        Ring1TrapAction::PageFaultPanic => panic_with_regs("Page fault in resident kernel", regs),
+        Ring1TrapAction::UnexpectedPanic => panic_with_regs("Unexpected interrupt in kernel", regs),
     }
 }
 
@@ -623,17 +472,16 @@ pub(crate) fn isr_handler_ring1(regs: &mut Regs) {
 // Page fault handler (arch-level: demand paging + COW)
 // =============================================================================
 
-/// Try to handle a page fault. Returns Some(()) if resolved, None if not.
+/// Try to handle a page fault via [`trap::route_page_fault`].
 fn try_handle_page_fault(error: u64, legacy_mode: bool) -> Option<()> {
     let _paging = paging::PagingGuard::lock();
     let _sample = crate::exec_profile::FaultSample::start(true);
     let address = x86::read_cr2_full();
-    if error & 8 != 0 { return None; }
-    if address >= crate::high_paging::START {
-        return crate::high_paging::fault(address, error).then_some(());
+    match trap::route_page_fault(address, error, legacy_mode, crate::high_paging::START) {
+        PfRoute::Unhandled => None,
+        PfRoute::High => crate::high_paging::fault(address, error).then_some(()),
+        PfRoute::Low => paging::handle_low_pf(address as usize, error, legacy_mode).then_some(()),
     }
-    if address >= 0xc0000000 || !legacy_mode && address < 0x10000 && error & 1 == 0 { return None; }
-    paging::handle_low_pf(address as usize, error, legacy_mode).then_some(())
 }
 
 // =============================================================================
@@ -652,29 +500,31 @@ pub(crate) fn handle_ring0(int_num: u64, error: u64, cs: u64, eip: u64) {
 }
 
 #[thread_local]
-static mut USER_PF_HANDLER: Option<(u32, u32, u32, u32, u32, u32)> = None;
+static USER_PF_HANDLER: UnsafeCell<Option<(u32, u32, u32, u32, u32, u32)>> = UnsafeCell::new(None);
 
 pub(crate) fn set_user_pf_handler(cfg: Option<(u32, u32, u32, u32, u32, u32)>) {
     unsafe {
-        USER_PF_HANDLER = cfg;
+        *USER_PF_HANDLER.get() = cfg;
     }
 }
 
-fn reflect_to_user(regs: &mut Regs, cr2: u64, err_code: u64) -> bool {
-    let Some((entry_eip, ctx_va, stack_top, _, _, _)) = (unsafe { USER_PF_HANDLER }) else {
+fn try_reflect_user_pf(regs: &mut Regs, addr: u64) -> bool {
+    let Some((entry_eip, ctx_va, stack_top, range_start, range_end, _)) = (unsafe { *USER_PF_HANDLER.get() }) else {
         return false;
     };
-    if regs.mode() == arch_abi::UserMode::Mode64 {
-        return false;
-    }
-    if !regs.is_vm86()
-        && matches!(regs.code_seg(), arch_abi::USER_CS | arch_abi::USER_INT_SEL)
-    {
+    if !trap::should_reflect_user_pf(
+        trap_mode(regs),
+        flat_code(regs),
+        regs.frame.rflags,
+        addr,
+        range_start,
+        range_end,
+    ) {
         return false;
     }
     let mut user_regs = *regs;
-    user_regs.cr2 = cr2;
-    user_regs.err_code = err_code;
+    user_regs.cr2 = addr;
+    user_regs.err_code = regs.err_code;
     if !crate::high_paging::copy_user_bytes(
         u64::from(ctx_va),
         (&user_regs as *const Regs).cast_mut().cast(),
@@ -699,19 +549,6 @@ fn reflect_to_user(regs: &mut Regs, cr2: u64, err_code: u64) -> bool {
     true
 }
 
-fn try_reflect_user_pf(regs: &mut Regs, addr: u64) -> bool {
-    let Some((_, _, _, range_start, range_end, _)) = (unsafe { USER_PF_HANDLER }) else {
-        return false;
-    };
-    if regs.flags32() & eflags::TF_FLAG != 0
-        || addr < u64::from(range_start)
-        || addr >= u64::from(range_end)
-    {
-        return false;
-    }
-    reflect_to_user(regs, addr, regs.err_code)
-}
-
 /// The flat user code segments: the arch landing code and the ring-3
 /// runtimes (DOS.DLL). Their traps are never a personality's client's.
 fn flat_code(regs: &Regs) -> bool {
@@ -719,20 +556,9 @@ fn flat_code(regs: &Regs) -> bool {
         && matches!(regs.code_seg(), arch_abi::USER_CS | arch_abi::USER_INT_SEL)
 }
 
-/// A user exception (`detail`: DR6 for `#DB`, else the error code). If the
-/// code is a client's (VM86 or non-flat 32-bit, or `#DB`), ring 0
-/// unconditionally records the client in the scratch page and resumes at
-/// arch-ring3's `EXC_DISPATCH_VA` with `eax = vector`; arch-ring3 reads the
-/// process's table and stack, and unhandled entries trap back to the kernel
-/// through `UNHANDLED_VA`. Ring 0 never reads the process's table or stack.
-fn user_exception(regs: &mut Regs, vector: u8, detail: u32) -> Outcome {
-    let mode = match regs.mode() {
-        UserMode::VM86 => TrapMode::Vm86,
-        UserMode::Mode32 => TrapMode::Mode32,
-        UserMode::Mode64 => TrapMode::Mode64,
-    };
-    match trap::classify_user_exception_target(mode, vector, flat_code(regs)) {
-        trap::ExceptionTarget::Unhandled64 => {
+fn apply_user_exception(regs: &mut Regs, target: ExceptionTarget, vector: u8, detail: u32) -> Outcome {
+    match target {
+        ExceptionTarget::Unhandled64 => {
             regs.int_num = u64::from(vector);
             regs.err_code = u64::from(detail);
             let bytes = unsafe {
@@ -751,26 +577,19 @@ fn user_exception(regs: &mut Regs, vector: u8, detail: u32) -> Outcome {
             regs.rax = u64::from(vector);
             Outcome::Resume
         }
-        trap::ExceptionTarget::ExcDispatch32 => {
+        ExceptionTarget::ExcDispatch32 => {
             regs.err_code = u64::from(detail);
             reflect_to_user_trap(regs, arch_abi::landing::EXC_DISPATCH_VA);
             regs.rax = u64::from(vector);
             Outcome::Resume
         }
-        trap::ExceptionTarget::Unhandled32 => {
+        ExceptionTarget::Unhandled32 => {
             regs.err_code = u64::from(detail);
             reflect_to_user_trap(regs, arch_abi::landing::UNHANDLED_VA);
             regs.rax = u64::from(vector);
             Outcome::Resume
         }
     }
-}
-
-/// Hand a protected-mode `#GP` to the arch ring-3 handler. The client state
-/// goes to the scratch page; the client stack is never touched. The handler
-/// runs in flat user segments on the arch stack, with TF/DF/NT/AC/RF clear.
-fn reflect_gp(regs: &mut Regs) {
-    reflect_to_user_trap(regs, arch_abi::landing::GP_HANDLER_VA);
 }
 
 /// Record the client state in the scratch page and resume ring 3 at `entry`

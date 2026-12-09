@@ -175,8 +175,9 @@ mod tests {
     fn init_test_pool() {
         #[repr(align(4096))]
         struct TestPool([u8; 2 * 1024 * 1024]);
-        static mut TEST_POOL: TestPool = TestPool([0; 2 * 1024 * 1024]);
-        let start = unsafe { (&raw mut TEST_POOL.0) as usize };
+        static TEST_POOL: core::cell::SyncUnsafeCell<TestPool> =
+            core::cell::SyncUnsafeCell::new(TestPool([0; 2 * 1024 * 1024]));
+        let start = TEST_POOL.get() as usize;
         set_pool(start, start + 2 * 1024 * 1024);
     }
     #[test]

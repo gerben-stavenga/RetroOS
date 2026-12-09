@@ -292,9 +292,9 @@ fn copy_frame(source: PhysicalFrame) -> Result<PhysicalFrame, MappingError> {
     let mut bytes = [0; 4096];
     // The paging lock protects the temporary window; this runs at ring 0.
     let saved = paging::temp_swap(source.number());
-    unsafe { core::ptr::copy_nonoverlapping((&raw const paging::TEMP_PAGE).cast::<u8>(), bytes.as_mut_ptr(), 4096); }
+    unsafe { core::ptr::copy_nonoverlapping(paging::TEMP_PAGE.get().cast::<u8>(), bytes.as_mut_ptr(), 4096); }
     let _ = paging::temp_swap(frame.number());
-    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), (&raw mut paging::TEMP_PAGE).cast::<u8>(), 4096); }
+    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), paging::TEMP_PAGE.get().cast::<u8>(), 4096); }
     let _ = paging::temp_swap(saved);
     Ok(frame)
 }

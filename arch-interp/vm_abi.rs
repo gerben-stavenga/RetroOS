@@ -38,7 +38,6 @@ pub mod op {
     pub const FX_SWITCH: u64 = 21;
     pub const FPU_ST0: u64 = 22;
     pub const FPU_POP: u64 = 23;
-    pub const DEBUG_WATCH: u64 = 26;
 }
 
 /// Physical roots of the active user space. Frame numbers, never host pointers.

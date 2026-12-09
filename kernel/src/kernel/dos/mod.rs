@@ -1672,6 +1672,10 @@ fn stage_dos_boot_handoff<A: crate::Core>(
         dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, xms_report_limit)),
         if xms32k { i16::MAX as u16 } else { u16::MAX },
     );
+    machine.write::<u8>(
+        dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, viopl)),
+        viopl,
+    );
     let regs = &mut thread.kernel.vcpu;
     let dos_state = match &mut thread.personality {
         thread::Personality::Dos(d) => d,

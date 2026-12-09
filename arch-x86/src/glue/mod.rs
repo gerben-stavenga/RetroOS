@@ -4,11 +4,9 @@
 //! Lean-verified `*_core` modules at the crate root (`descriptors`,
 //! `paging`, `pf`, `trap`).
 
-pub mod aperture;
 pub mod calls;
 pub mod descriptors;
 pub(crate) mod entry;
-pub(crate) mod entry_frame;
 pub mod exec_profile;
 pub mod fixed_pages;
 pub mod frames;

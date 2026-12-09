@@ -14,10 +14,10 @@ pub(crate) const PIT_COMMAND: u16 = 0x43;
 pub(crate) const NS_SHIFT: u32 = 32;
 
 pub(crate) const HPET_MMIO_VA: usize = 0xFFF0_1000;
-static mut HPET_REGISTER_OFFSET: usize = 0;
+static HPET_REGISTER_OFFSET: core::cell::SyncUnsafeCell<usize> = core::cell::SyncUnsafeCell::new(0);
 
 pub(crate) fn set_hpet_register_offset(offset: usize) {
-    unsafe { core::ptr::write_volatile(&raw mut HPET_REGISTER_OFFSET, offset); }
+    unsafe { core::ptr::write_volatile(HPET_REGISTER_OFFSET.get(), offset); }
 }
 
 /// Program PIT channel 0 as a one-shot interrupt source.
@@ -36,7 +36,7 @@ pub(crate) fn pit2_count() -> u16 {
 
 /// Read the HPET main counter without tearing on this 32-bit kernel.
 pub(crate) fn hpet_counter(mask: u64) -> u64 {
-    let offset = unsafe { core::ptr::read_volatile(&raw const HPET_REGISTER_OFFSET) };
+    let offset = unsafe { core::ptr::read_volatile(HPET_REGISTER_OFFSET.get()) };
     let lo = (HPET_MMIO_VA + offset + 0xF0) as *const u32;
     if mask == u64::from(u32::MAX) {
         return u64::from(unsafe { core::ptr::read_volatile(lo) });
@@ -73,45 +73,45 @@ pub(crate) struct Clock {
     pub(crate) hpet_mask: u64,
 }
 
-static mut CLOCK: Clock = Clock {
+static CLOCK: core::cell::SyncUnsafeCell<Clock> = core::cell::SyncUnsafeCell::new(Clock {
     source: ClockSource::Uninitialized,
     ns_mult: 0,
     epoch: 0,
     hpet_hz: 0,
     hpet_mask: 0,
-};
+});
 
-pub(crate) fn clock() -> Clock { unsafe { CLOCK } }
-pub(crate) fn set_clock(clock: Clock) { unsafe { CLOCK = clock; } }
+pub(crate) fn clock() -> Clock { unsafe { *CLOCK.get() } }
+pub(crate) fn set_clock(clock: Clock) { unsafe { *CLOCK.get() = clock; } }
 
 /// Frozen calibration for a user-space clock reader.
 pub fn user_tsc_clock() -> Option<(u64, u64)> {
-    let clock = unsafe { CLOCK };
+    let clock = clock();
     matches!(clock.source, ClockSource::Tsc).then_some((clock.epoch, clock.ns_mult))
 }
 
 /// High-resolution monotonic time in nanoseconds.
 pub fn now(init: bool) -> u64 {
     static CLOCK_LOCK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-    static mut PIT2_LAST_COUNT: u16 = 0;
-    static mut PIT2_CYCLES: u64 = 0;
-    static mut HPET_LAST_COUNTER: u64 = 0;
-    static mut HPET_CYCLES: u64 = 0;
+    static PIT2_LAST_COUNT: core::cell::SyncUnsafeCell<u16> = core::cell::SyncUnsafeCell::new(0);
+    static PIT2_CYCLES: core::cell::SyncUnsafeCell<u64> = core::cell::SyncUnsafeCell::new(0);
+    static HPET_LAST_COUNTER: core::cell::SyncUnsafeCell<u64> = core::cell::SyncUnsafeCell::new(0);
+    static HPET_CYCLES: core::cell::SyncUnsafeCell<u64> = core::cell::SyncUnsafeCell::new(0);
 
-    let clock = unsafe { CLOCK };
+    let clock = clock();
     if init {
         unsafe {
             match clock.source {
-                ClockSource::Tsc => CLOCK.epoch = crate::x86::rdtsc(),
+                ClockSource::Tsc => (*CLOCK.get()).epoch = crate::x86::rdtsc(),
                 ClockSource::Hpet if clock.hpet_mask == u64::MAX =>
-                    CLOCK.epoch = hpet_counter(clock.hpet_mask),
+                    (*CLOCK.get()).epoch = hpet_counter(clock.hpet_mask),
                 ClockSource::Hpet => {
-                    HPET_LAST_COUNTER = hpet_counter(clock.hpet_mask);
-                    HPET_CYCLES = 0;
+                    *HPET_LAST_COUNTER.get() = hpet_counter(clock.hpet_mask);
+                    *HPET_CYCLES.get() = 0;
                 }
                 ClockSource::Pit2 => {
-                    PIT2_LAST_COUNT = pit2_count();
-                    PIT2_CYCLES = 0;
+                    *PIT2_LAST_COUNT.get() = pit2_count();
+                    *PIT2_CYCLES.get() = 0;
                 }
                 ClockSource::Uninitialized => {}
             }
@@ -131,10 +131,10 @@ pub fn now(init: bool) -> u64 {
             }
             let total = unsafe {
                 let count = hpet_counter(clock.hpet_mask);
-                let elapsed = count.wrapping_sub(HPET_LAST_COUNTER) & clock.hpet_mask;
-                HPET_LAST_COUNTER = count;
-                HPET_CYCLES = HPET_CYCLES.wrapping_add(elapsed);
-                HPET_CYCLES
+                let elapsed = count.wrapping_sub(*HPET_LAST_COUNTER.get()) & clock.hpet_mask;
+                *HPET_LAST_COUNTER.get() = count;
+                *HPET_CYCLES.get() = (*HPET_CYCLES.get()).wrapping_add(elapsed);
+                *HPET_CYCLES.get()
             };
             CLOCK_LOCK.store(false, Ordering::Release);
             if restore_if { crate::x86::sti(); }
@@ -148,10 +148,10 @@ pub fn now(init: bool) -> u64 {
             }
             let count = pit2_count();
             let total = unsafe {
-                let elapsed = PIT2_LAST_COUNT.wrapping_sub(count) as u64;
-                PIT2_LAST_COUNT = count;
-                PIT2_CYCLES = PIT2_CYCLES.wrapping_add(elapsed);
-                PIT2_CYCLES
+                let elapsed = (*PIT2_LAST_COUNT.get()).wrapping_sub(count) as u64;
+                *PIT2_LAST_COUNT.get() = count;
+                *PIT2_CYCLES.get() = (*PIT2_CYCLES.get()).wrapping_add(elapsed);
+                *PIT2_CYCLES.get()
             };
             CLOCK_LOCK.store(false, Ordering::Release);
             if restore_if { crate::x86::sti(); }
@@ -179,22 +179,22 @@ fn mul_u64_u64_shr32(a: u64, b: u64) -> u64 {
 // ============================================================================
 
 #[thread_local]
-static mut LAPIC_HZ: u64 = 0;
+static LAPIC_HZ: core::cell::UnsafeCell<u64> = core::cell::UnsafeCell::new(0);
 #[thread_local]
-static mut TSC_DEADLINE: bool = false;
+static TSC_DEADLINE: core::cell::UnsafeCell<bool> = core::cell::UnsafeCell::new(false);
 #[thread_local]
-static mut ARMED_DEADLINE: Option<u64> = None;
+static ARMED_DEADLINE: core::cell::UnsafeCell<Option<u64>> = core::cell::UnsafeCell::new(None);
 pub(crate) const IA32_TSC_DEADLINE: u32 = 0x6e0;
 
-pub(crate) fn lapic_timer_config() -> (u64, bool) { unsafe { (LAPIC_HZ, TSC_DEADLINE) } }
+pub(crate) fn lapic_timer_config() -> (u64, bool) { unsafe { (*LAPIC_HZ.get(), *TSC_DEADLINE.get()) } }
 pub(crate) fn set_lapic_timer_config(hz: u64, deadline: bool) {
-    unsafe { LAPIC_HZ = hz; TSC_DEADLINE = deadline; }
+    unsafe { *LAPIC_HZ.get() = hz; *TSC_DEADLINE.get() = deadline; }
 }
 
-pub(crate) fn alarm_deadline() -> Option<u64> { unsafe { ARMED_DEADLINE } }
+pub(crate) fn alarm_deadline() -> Option<u64> { unsafe { *ARMED_DEADLINE.get() } }
 
 pub(crate) fn on_timer_irq(timestamp_ns: u64) {
-    unsafe { ARMED_DEADLINE = None; }
+    unsafe { *ARMED_DEADLINE.get() = None; }
     if let Some(interval) = clock_maintenance_interval() {
         arm_alarm(timestamp_ns.saturating_add(interval));
     }
@@ -205,16 +205,17 @@ pub(crate) fn arm_alarm(deadline: u64) {
     let current = now(false);
     let deadline = clock_maintenance_interval()
         .map_or(deadline, |interval| deadline.min(current.saturating_add(interval)));
-    unsafe { ARMED_DEADLINE = Some(deadline); }
+    unsafe { *ARMED_DEADLINE.get() = Some(deadline); }
     if lapic_timer_active() {
-        if unsafe { TSC_DEADLINE } {
-            let clock = unsafe { CLOCK };
+        let (lapic_hz, tsc_deadline) = lapic_timer_config();
+        if tsc_deadline {
+            let clock = clock();
             let offset = ((u128::from(deadline) << 32).div_ceil(u128::from(clock.ns_mult)))
                 .min(u128::from(u64::MAX)) as u64;
             let cycles = clock.epoch.saturating_add(offset).max(crate::x86::rdtsc().saturating_add(1));
             msr_write(IA32_TSC_DEADLINE, cycles);
         } else {
-            let count = (u128::from(deadline.saturating_sub(current)) * u128::from(unsafe { LAPIC_HZ }))
+            let count = (u128::from(deadline.saturating_sub(current)) * u128::from(lapic_hz))
                 .div_ceil(1_000_000_000).clamp(1, u128::from(u32::MAX)) as u32;
             lapic_write(LAPIC_INIT_COUNT, count);
         }
@@ -248,7 +249,7 @@ pub fn idle(max_ns: u64) {
 }
 
 fn clock_maintenance_interval() -> Option<u64> {
-    let clock = unsafe { CLOCK };
+    let clock = clock();
     match clock.source {
         ClockSource::Pit2 => Some(20_000_000),
         ClockSource::Hpet if clock.hpet_mask != u64::MAX =>

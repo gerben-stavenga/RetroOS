@@ -22,7 +22,7 @@
 //! continues it.
 
 use arch_abi::eflags::{
-    self, ID_FLAG, IF_FLAG, IOPL_MASK, IOPL_SHIFT, OF_FLAG, RF_FLAG, TF_FLAG, VIF_FLAG, VIP_FLAG,
+    self, ID_FLAG, IF_FLAG, IOPL_MASK, OF_FLAG, RF_FLAG, TF_FLAG, VIF_FLAG, VIP_FLAG,
     VM_FLAG,
 };
 use arch_abi::landing;
@@ -314,7 +314,7 @@ pub(crate) extern "C" fn dos_gp_run() -> ! {
                 crate::burst::resume_user_frame(&regs);
             }
             advance(&mut regs, cs32, len);
-            let viopl = (regs.flags32() & IOPL_MASK) >> IOPL_SHIFT;
+            let viopl = unsafe { core::ptr::read_volatile(&crate::dos_data().viopl) };
             if !on && was_on && viopl >= 2 && !unsafe { crate::irq::IN_HW_IRQ }
                 && crate::vif::on_cli(&mut regs, ip, viopl == 3)
             {

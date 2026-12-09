@@ -17,7 +17,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use crate::boot_irq::WorkerTimer;
 use crate::paging::{KERNEL_BASE, LOW_MEM_BASE, PAGE_SIZE};
 use crate::KERNEL_PHYS;
-use crate::{acpi, aperture, boot_irq, boot_mem, descriptors, irq, memory, paging, smp, x86};
+use crate::{acpi, boot_irq, boot_mem, descriptors, irq, memory, paging, smp, x86};
 
 /// Multiboot memory map entry (from the bootloader's info block).
 #[repr(C, packed)]
@@ -131,14 +131,17 @@ impl BootHandoff {
     }
 }
 
-static mut HANDOFF: MaybeUninit<BootHandoff> = MaybeUninit::uninit();
+static HANDOFF: core::cell::SyncUnsafeCell<MaybeUninit<BootHandoff>> =
+    core::cell::SyncUnsafeCell::new(MaybeUninit::uninit());
 
 // AP bring-up synchronization (single-use during boot).
 static READY: [AtomicU32; smp::MAX_CORES] = [const { AtomicU32::new(0) }; smp::MAX_CORES];
 static TICKS_PER_US: AtomicU32 = AtomicU32::new(0);
 static AP_RELEASE: AtomicBool = AtomicBool::new(false);
-static mut WORKER_TIMER: Option<WorkerTimer> = None;
-static mut AP_RING1_ENTRY: Option<fn(u32) -> !> = None;
+static WORKER_TIMER: core::cell::SyncUnsafeCell<Option<WorkerTimer>> =
+    core::cell::SyncUnsafeCell::new(None);
+static AP_RING1_ENTRY: core::cell::SyncUnsafeCell<Option<fn(u32) -> !>> =
+    core::cell::SyncUnsafeCell::new(None);
 
 /// Alloc-free physical frame carver over `FrameLayout` for one-shot Ring-0
 /// boot allocations (resident kernel page tables, aperture, `FrameOwnership`,
@@ -458,7 +461,7 @@ extern "C" fn ap_ring0_park(id: u32, _argument: usize) -> ! {
     }
     paging::refresh_kernel_mappings();
     if id != 1 {
-        if let Some(timer) = unsafe { WORKER_TIMER } {
+        if let Some(timer) = unsafe { *WORKER_TIMER.get() } {
             boot_irq::init_worker_timer(timer);
         }
         if paging::is_pae() {
@@ -468,7 +471,7 @@ extern "C" fn ap_ring0_park(id: u32, _argument: usize) -> ! {
     }
     x86::flush_tlb();
     descriptors::enter_ring1();
-    let entry = unsafe { AP_RING1_ENTRY.expect("AP ring-1 entry not installed") };
+    let entry = unsafe { (*AP_RING1_ENTRY.get()).expect("AP ring-1 entry not installed") };
     entry(id)
 }
 
@@ -622,10 +625,6 @@ unsafe fn prepare_ring0(
     let trampoline_frame = trampoline.map(|addr| u64::from(addr) / PAGE_SIZE as u64);
     let mut carver = BootFrameCarver::new(layout, kernel_low_page..kernel_high_page, trampoline_frame);
 
-    // Physical aperture table.
-    let ap_table = carver.alloc_resident().expect("physical aperture table");
-    let _ = aperture::init(ap_table);
-
     // Pre-populate shared resident kernel page-table parents before AP startup.
     let mut pt = carver.alloc_resident().expect("kernel page table");
     for page in (LOW_MEM_BASE / PAGE_SIZE..1 << 20).step_by(512) {
@@ -649,7 +648,7 @@ unsafe fn prepare_ring0(
     memory::configure(ownership);
 
     // Start APs (trampoline + guarded AP stacks carved from heap_end()).
-    unsafe { AP_RING1_ENTRY = Some(ap_entry); }
+    unsafe { *AP_RING1_ENTRY.get() = Some(ap_entry); }
     let (online_cpus, apic_ids, has_media_core) =
         unsafe { start_aps(&acpi_rsdp[..acpi_rsdp_len], trampoline, ownership, &mut carver) };
 
@@ -674,10 +673,10 @@ unsafe fn prepare_ring0(
     // Release APs with the calibrated BSP worker timer so they finish Ring-0
     // setup and enter Ring 1.
     let worker_timer = boot_irq::worker_timer();
-    unsafe { WORKER_TIMER = worker_timer; }
+    unsafe { *WORKER_TIMER.get() = worker_timer; }
     AP_RELEASE.store(true, Ordering::Release);
 
-    let dst = (&raw mut HANDOFF).cast::<BootHandoff>();
+    let dst = HANDOFF.get().cast::<BootHandoff>();
     unsafe {
         dst.write(BootHandoff {
             info: boot_info,

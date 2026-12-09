@@ -15,8 +15,10 @@ struct KernelHeap {
     limit: AtomicUsize,
 }
 
-static mut ALLOC_PAGE: Option<fn() -> Option<OwnedPage>> = None;
-static mut FREE_PAGE: Option<fn(OwnedPage)> = None;
+static ALLOC_PAGE: core::cell::SyncUnsafeCell<Option<fn() -> Option<OwnedPage>>> =
+    core::cell::SyncUnsafeCell::new(None);
+static FREE_PAGE: core::cell::SyncUnsafeCell<Option<fn(OwnedPage)>> =
+    core::cell::SyncUnsafeCell::new(None);
 
 #[global_allocator]
 static ALLOCATOR: KernelHeap = KernelHeap {
@@ -34,8 +36,8 @@ pub fn init(
     free_page: fn(OwnedPage),
 ) {
     unsafe {
-        ALLOC_PAGE = Some(alloc_page);
-        FREE_PAGE = Some(free_page);
+        *ALLOC_PAGE.get() = Some(alloc_page);
+        *FREE_PAGE.get() = Some(free_page);
     }
     ALLOCATOR.end.store(start, Ordering::Relaxed);
     ALLOCATOR.limit.store(limit, Ordering::Relaxed);
@@ -73,8 +75,8 @@ unsafe impl GlobalAlloc for KernelHeap {
             let wanted = layout.size().saturating_add(layout.align()).max(16 * 1024);
             let limit = start.saturating_add(wanted).saturating_add(4095) & !4095;
             let limit = limit.min(ceiling);
-            let alloc_page = unsafe { ALLOC_PAGE };
-            let free_page = unsafe { FREE_PAGE };
+            let alloc_page = unsafe { *ALLOC_PAGE.get() };
+            let free_page = unsafe { *FREE_PAGE.get() };
             let mut end = start;
             let mut table = None;
             if let Some(alloc_page) = alloc_page {

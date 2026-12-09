@@ -56,7 +56,7 @@ pub use kernel::term;
 // `crate::compact_println!` / `crate::compact_dbg_println!` paths the kernel uses resolve.
 pub use lib::{
     compact_dbg_println, compact_println, compact_screenln, dbg_print, dbg_println, print,
-    println, screenln, BootConfig, ComPort, Irq, KeyEvent, Ps2Decoder, parse_debug_watch,
+    println, screenln, BootConfig, ComPort, Irq, KeyEvent, Ps2Decoder,
 };
 
 // Backend-neutral data types. Kernel byte-transfer policy is composed below.

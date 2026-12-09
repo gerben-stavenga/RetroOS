@@ -59,8 +59,6 @@ pub struct BootConfig {
     c_root: [u8; 128],
     c_root_len: usize,
     c_root_explicit: bool,
-    /// Debug write-watch addresses (metal QEMU `opt/debug-watch`), if any.
-    pub debug_watch: Option<(u32, u32)>,
     /// Host is QEMU-like: fabricate the synthetic 0x3DA vtrace etc. (vs Bochs /
     /// real hardware, whose 0x3DA is passed through).
     pub is_qemu: bool,
@@ -101,7 +99,7 @@ impl BootConfig {
             cmdline: [0; 4096], cmdline_len: None,
             cwd: [0; 256], cwd_len: None,
             c_root: [0; 128], c_root_len: 0, c_root_explicit: false,
-            debug_watch: None, is_qemu: false, audio_mixed: false,
+            is_qemu: false, audio_mixed: false,
             ram_overlay: false, boot_log_only: false, isa_lpc_disappointment: false,
             serial_console_port: None,
             mcp_port: None,
@@ -192,43 +190,6 @@ impl BootConfig {
     pub fn c_root(&self) -> &[u8] { &self.c_root[..self.c_root_len] }
     /// Whether the owner selected a C: mapping instead of the mount default.
     pub fn c_root_explicit(&self) -> bool { self.c_root_explicit }
-}
-
-/// Parse an `opt/debug-watch` value (`"addr0[,addr1]"`, hex with optional `0x`)
-/// into write-watch addresses, for the metal entry to fill
-/// `BootConfig::debug_watch`. Returns `None` if empty/unparseable.
-pub fn parse_debug_watch(raw: &[u8]) -> Option<(u32, u32)> {
-    fn trim(s: &[u8]) -> &[u8] {
-        let start = s.iter().position(|&c| c > b' ').unwrap_or(s.len());
-        let end = s.iter().rposition(|&c| c > b' ').map_or(start, |i| i + 1);
-        &s[start..end]
-    }
-    fn parse_u32(mut s: &[u8]) -> Option<u32> {
-        s = trim(s);
-        if s.starts_with(b"0x") || s.starts_with(b"0X") { s = &s[2..]; }
-        if s.is_empty() { return None; }
-        let mut value = 0u32;
-        for &b in s {
-            let digit = match b {
-                b'0'..=b'9' => (b - b'0') as u32,
-                b'a'..=b'f' => (b - b'a' + 10) as u32,
-                b'A'..=b'F' => (b - b'A' + 10) as u32,
-                b'_' => continue,
-                _ => return None,
-            };
-            value = value.checked_mul(16)?.checked_add(digit)?;
-        }
-        Some(value)
-    }
-    let raw = trim(raw);
-    if raw.is_empty() { return None; }
-    let split = raw.iter().position(|&b| b == b',' || b == b' ' || b == b';');
-    let addr0 = parse_u32(raw.get(..split.unwrap_or(raw.len()))?)?;
-    let addr1 = match split {
-        Some(idx) => parse_u32(trim(&raw[idx + 1..])).unwrap_or(0),
-        None => 0,
-    };
-    Some((addr0, addr1))
 }
 
 #[cfg(test)]

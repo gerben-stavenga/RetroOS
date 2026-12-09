@@ -386,10 +386,6 @@ impl X86 for Interp {
         request(op::SET_USER_PF_HANDLER, args, |_| {}, |_| {});
     }
     fn isa_unmask_irq(&mut self, _: u8) { panic!("hosted has no physical ISA interrupt controller"); }
-    fn set_debug_watch(&mut self, addresses: Option<(u32, u32)>) {
-        let (n, a, b) = addresses.map_or((0, 0, 0), |(a, b)| (if b == 0 { 1 } else { 2 }, a, b));
-        request(op::DEBUG_WATCH, [n, a as u64, b as u64, 0, 0, 0], |_| {}, |_| {});
-    }
     type Fx = crate::machine::FxState;
     fn fx_state_bytes(fx: &Self::Fx) -> Option<&[u8; 512]> { Some(&fx.0) }
     fn fx_state_bytes_mut(fx: &mut Self::Fx) -> Option<&mut [u8; 512]> { Some(&mut fx.0) }

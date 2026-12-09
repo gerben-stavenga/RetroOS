@@ -25,7 +25,7 @@ unsafe extern "C" {
 }
 
 #[thread_local]
-static mut START: Option<CoreStart> = None;
+static START: core::cell::UnsafeCell<Option<CoreStart>> = core::cell::UnsafeCell::new(None);
 
 /// Caller-owned stacks and TLS; all addresses are linked virtual addresses.
 pub struct CoreStart {
@@ -63,7 +63,7 @@ pub unsafe fn init_core(core_id: u32) {
     unsafe { arch_x86::set_core_id(core_id); }
     unsafe { x86::init_cpu_capabilities(false); }
     let stack = unsafe {
-        let start = &raw mut START;
+        let start = START.get();
         let start = (*start).as_mut().expect("AP missing startup context");
         crate::memory::bootstrap(&mut start.memory);
         start.trap_stack_top
@@ -87,7 +87,7 @@ pub fn stack_return_addresses(mut frame: u32) -> impl Iterator<Item = u32> {
             (&raw const ARCH_STACK as u32)..(&raw const ARCH_STACK_TOP as u32),
         ]
     } else {
-        let start = &raw const START;
+        let start = START.get();
         let start = unsafe { (*start).as_ref().expect("AP missing startup context") };
         [
             start.stack_top - 65536..start.stack_top,
@@ -116,7 +116,7 @@ pub fn stack_return_addresses(mut frame: u32) -> impl Iterator<Item = u32> {
 /// `init_core` must have completed on this AP, with interrupts still disabled.
 pub unsafe fn run_secondary() -> ! {
     paging::refresh_kernel_mappings();
-    let start = &raw const START;
+    let start = START.get();
     let start = unsafe { (*start).as_ref().expect("not a secondary core") };
     // The active GDT is now private TLS storage; the trampoline can be reused.
     start.ready.store(start.core_id, Ordering::Release);
@@ -212,7 +212,7 @@ pub unsafe fn start_core(
         );
         let tp = start.tls.add((&raw const TLS_SIZE) as usize);
         tp.cast::<u32>().write(tp as u32);
-        let offset = ((&raw const START) as usize).wrapping_sub(x86::thread_pointer() as usize);
+        let offset = (START.get() as usize).wrapping_sub(x86::thread_pointer() as usize);
         let memory = arch_abi::backend::PageBootstrap::new(
             start.memory.ownership, start.memory.take_pages(),
         );

@@ -3,142 +3,190 @@ import RetroosPaging.TrapCore
 import ArchAbi.Headline
 
 /-!
-  # Ring-3 trap classification (`arch-metal/src/trap_core.rs`)
+  # Ring-3 guest trap routing (`arch-x86/src/trap.rs`)
 
-  `traps::guest_trap` is glue: it reads the CPU state, calls the extracted
-  `trap_core::classify`, and performs the action for the returned class. This
-  file proves, with no axioms, that the classification
+  `glue/traps.rs::guest_trap` is a thin shell: it reads the CPU state, calls
+  the extracted `trap_core::route_guest_trap`, and applies the returned
+  `GuestTrapAction`. This file proves, with no axioms, that `route_guest_trap`:
 
-  * is total: it never panics or fails, for any 64-bit vector, mode and flags;
-  * services every hardware interrupt as one;
-  * reports CPU exceptions and soft interrupts with their exact vector, keeps
-    `INT3`/`INTO` (the only user-raisable exception vectors) as soft
-    interrupts, and keeps `SYSCALL` (synthetic vector 256) distinct from every
-    `INT n`;
-  * reflects a ring-3 soft interrupt back to ring 3 (`Reflect`, never the
-    kernel) exactly for a user-range `INT n` from 32-bit code, and keeps
-    64-bit and VM86 ones as kernel soft interrupts;
-  * routes a non-64-bit `#GP` from registers (`gp_route`), never decoding it;
-  * interprets no TF: `#DB` is an ordinary exception in every mode, which
-    the glue hands to the personality;
-  * reaches `Impossible` (the glue's panic) exactly for vectors above 256,
-    which `entry.asm` never produces.
+  * is total: it never panics or fails, for any 64-bit vector, mode, error
+    code, flags, and code-segment classification;
+  * services every hardware interrupt (`0xE0..=0xFE`) as `HardwareIrq`;
+  * routes `#PF` (14) to `PageFault`, `0xDF` to `ToggleVm86`, and `INT3` (3) /
+    `SYSCALL` (256) to `Syscall`;
+  * never reflects a `#GP` to the ring-3 `#GP` handler (`ReflectGp`) unless
+    `vector = 13`, `mode ≠ Mode64`, `flat_code = false`, and `err_code = 0`;
+  * reflects a non-`#GP` soft interrupt (`ReflectSoftInt v false`) iff
+    `0x13 < vector < 0xDF` and `mode = Mode32`;
+  * routes `#DB` (1) as an ordinary `ReflectException` in every mode;
+  * reaches `Impossible` iff `vector > 256` (which `entry.asm` never produces).
 -/
 
 open Aeneas Aeneas.Std Result trap_core
 
 namespace RetroosPaging.TrapClassify
 
-/-- What `classify` promises about its result `c` for vector `v`. -/
-def ClassifySpec (v : Nat) (mode : TrapMode) (hw : Bool) (c : TrapClass) : Prop :=
-  (hw = true → c = .HardwareIrq) ∧
-  (hw = false → (c = .Impossible ↔ 256 < v)) ∧
-  (c = .Syscall ↔ hw = false ∧ (v = 3 ∨ v = 256)) ∧
-  (c = .PageFault ↔ hw = false ∧ v = 14) ∧
-  (c = .ToggleVm86 ↔ hw = false ∧ v = 0xDF) ∧
-  (∀ e, c = .Exception e → e.val = v ∧ v ≤ 255 ∧ v ≠ 3 ∧ v ≠ 14 ∧ v ≠ 0xDF) ∧
-  (c = .Gp ↔ hw = false ∧ v = 13 ∧ mode ≠ .Mode64) ∧
-  (hw = false → v = 1 → ∃ e, c = .Exception e) ∧
-  (∀ e, c = .Reflect e → e.val = v ∧ 0x13 < v ∧ v < 0xDF ∧ mode = .Mode32) ∧
-  (hw = false → 0x13 < v → v < 0xDF → mode = .Mode32 → ∃ e, c = .Reflect e)
+/-- What `route_guest_trap` promises about its returned `GuestTrapAction`. -/
+def RouteSpec (v : Nat) (mode : TrapMode) (err : Nat) (flat : Bool)
+    (a : GuestTrapAction) : Prop :=
+  let hw := 0xE0 ≤ v ∧ v ≤ 0xFE
+  (hw → ∃ irq, a = .HardwareIrq irq ∧ irq.val = v) ∧
+  (a = .Impossible ↔ 256 < v) ∧
+  (a = .Syscall ↔ v = 3 ∨ v = 256) ∧
+  (a = .PageFault ↔ v = 14) ∧
+  (a = .ToggleVm86 ↔ v = 0xDF) ∧
+  (a = .ReflectGp → v = 13 ∧ mode ≠ .Mode64 ∧ flat = false ∧ err = 0) ∧
+  (v = 1 → ∃ t, a = .ReflectException t 1#u8) ∧
+  (∀ e, a = .ReflectSoftInt e false → e.val = v ∧ 0x13 < v ∧ v < 0xDF ∧ mode = .Mode32) ∧
+  (0x13 < v → v < 0xDF → mode = .Mode32 → ∃ e, a = .ReflectSoftInt e false ∧ e.val = v)
 
-private theorem cast_u8_val (v : U64) (h : v.val ≤ 255) :
-    (UScalar.cast .U8 v).val = v.val :=
-  UScalar.cast_val_mod_pow_of_inBounds_eq _ _ (by simp [UScalarTy.numBits]; omega)
+@[local step]
+private theorem u64_shr_3 (x : Std.U64) : (x >>> 3#i32) ⦃ _ => True ⦄ := by step*
 
-private theorem ne_of_val {v : U64} {n : U64} (h : v.val ≠ n.val) : ¬ v = n :=
-  fun e => h (by rw [e])
+@[local step]
+private theorem classify_target_total (mode : TrapMode) (vec : Std.U8) (flat : Bool) :
+    classify_user_exception_target mode vec flat ⦃ _ => True ⦄ := by
+  unfold classify_user_exception_target
+  cases mode <;> split_ifs <;> simp only [WP.spec_ok]
 
-/-- The extracted `trap_core::classify` is total and meets `ClassifySpec`. -/
+@[local step]
+private theorem is_hw_irq_spec_local (v : Std.U64) :
+    is_hw_irq v ⦃ b => b = true ↔ 0xE0 ≤ v.val ∧ v.val ≤ 0xFE ⦄ := by
+  unfold is_hw_irq HW_IRQ_FIRST HW_IRQ_LAST
+  split_ifs <;> simp only [WP.spec_ok] <;> constructor <;> intros <;> scalar_tac
+
+@[local step]
+private theorem is_mode32_spec_local (mode : TrapMode) :
+    is_mode32 mode ⦃ b => b = true ↔ mode = .Mode32 ⦄ := by
+  cases mode <;> simp [is_mode32, WP.spec_ok]
+
+@[local step]
+private theorem is_mode64_spec_local (mode : TrapMode) :
+    is_mode64 mode ⦃ b => b = true ↔ mode = .Mode64 ⦄ := by
+  cases mode <;> simp [is_mode64, WP.spec_ok]
+
+/-- The extracted `trap_core::route_guest_trap` is total and meets `RouteSpec`. -/
 @[retroos_headline]
-theorem classify_spec (v : U64) (mode : TrapMode) (hw : Bool) :
-    ∃ c, classify v mode hw = ok c ∧ ClassifySpec v.val mode hw c := by
-  unfold classify VEC_GP VEC_PF TOGGLE_VM86 VEC_BREAKPOINT
+theorem route_guest_trap_spec (v : U64) (mode : TrapMode)
+    (err rflags : U64) (flat : Bool) :
+    route_guest_trap v mode err rflags flat ⦃ a => RouteSpec v.val mode err.val flat a ⦄ := by
+  unfold route_guest_trap VEC_GP VEC_PF TOGGLE_VM86 VEC_BREAKPOINT
     LAST_EXCEPTION SYSCALL LAST_IDT_VECTOR USER_INT_FIRST USER_INT_END
-  cases hw
-  case true => exact ⟨_, rfl, by simp [ClassifySpec]⟩
-  case false =>
-  simp only [Bool.false_eq_true, ↓reduceIte, lift]
-  by_cases h13 : v.val = 13
-  · have e : v = 13#u64 := by scalar_tac
-    subst e
-    cases mode <;> exact ⟨_, rfl, by simp [ClassifySpec]⟩
-  simp only [ne_of_val (n := 13#u64) (by simpa using h13), ↓reduceIte]
-  by_cases h14 : v.val = 14
-  · have e : v = 14#u64 := by scalar_tac
-    subst e
-    exact ⟨_, rfl, by simp [ClassifySpec]⟩
-  simp only [ne_of_val (n := 14#u64) (by simpa using h14), ↓reduceIte]
-  by_cases hdf : v.val = 223
-  · have e : v = 223#u64 := by scalar_tac
-    subst e
-    exact ⟨_, rfl, by simp [ClassifySpec]⟩
-  simp only [ne_of_val (n := 223#u64) (by simpa using hdf), ↓reduceIte]
-  by_cases h3 : v.val = 3
-  · have e : v = 3#u64 := by scalar_tac
-    subst e
-    exact ⟨_, rfl, by simp [ClassifySpec]⟩
-  simp only [ne_of_val (n := 3#u64) (by simpa using h3), ↓reduceIte]
-  by_cases h256 : v.val = 256
-  · have e : v = 256#u64 := by scalar_tac
-    subst e
-    exact ⟨_, rfl, by simp [ClassifySpec]⟩
-  simp only [ne_of_val (n := 256#u64) (by simpa using h256), ↓reduceIte]
-  by_cases hex : v.val ≤ 19
-  · simp only [show v ≤ 19#u64 from by scalar_tac, ↓reduceIte]
-    refine ⟨.Exception (UScalar.cast .U8 v), by simp, ?_⟩
-    have hc := cast_u8_val v (by omega)
-    simp only [ClassifySpec]
-    refine ⟨by simp, by simp; omega, by simp; omega, by simp; omega, by simp; omega,
-      ?_, by simp; omega, fun _ _ => ⟨_, rfl⟩, by simp, ?_⟩
-    · rintro e ⟨⟩; omega
-    · intros; omega
-  simp only [show ¬ v ≤ 19#u64 from by scalar_tac, ↓reduceIte]
-  by_cases hidt : v.val ≤ 255
-  · have hc := cast_u8_val v hidt
-    have hle : v ≤ 255#u64 := by scalar_tac
-    by_cases hr : 0x13 < v.val ∧ v.val < 0xDF ∧ mode = .Mode32
-    · obtain ⟨_, h2, rfl⟩ := hr
-      simp only [show 20#u64 ≤ v from by scalar_tac, show v < 223#u64 from by scalar_tac,
-        is_mode32, bind_ok, ↓reduceIte, hle]
-      refine ⟨.Reflect (UScalar.cast .U8 v), rfl, ?_⟩
-      simp only [ClassifySpec]
-      refine ⟨by simp, by simp; omega, by simp; omega, by simp; omega, by simp; omega,
-        by simp, by simp; omega, by intros; omega, ?_, fun _ _ _ _ => ⟨_, rfl⟩⟩
-      rintro e ⟨⟩; simp_all
-    · refine ⟨.Exception (UScalar.cast .U8 v), ?_, ?_⟩
-      · cases mode <;>
-          simp only [is_mode32, bind_ok, hle, ↓reduceIte, Bool.false_eq_true] <;>
-          split_ifs <;> first
-            | rfl
-            | (exfalso; apply hr; exact ⟨by omega, by scalar_tac, rfl⟩)
-      · simp only [ClassifySpec]
-        refine ⟨by simp, by simp; omega, by simp; omega, by simp; omega, by simp; omega,
-          ?_, by simp; omega, by intros; omega, by simp, ?_⟩
-        · rintro e ⟨⟩; omega
-        · intro _ h1 h2 h3; exact absurd ⟨h1, h2, h3⟩ hr
-  · have hgt : ¬ v ≤ 255#u64 := by scalar_tac
-    refine ⟨.Impossible, ?_, ?_⟩
-    · cases mode <;>
-        simp only [is_mode32, bind_ok, hgt, ↓reduceIte, Bool.false_eq_true] <;>
-        split_ifs <;> first | rfl | (exfalso; scalar_tac)
-    · simp only [ClassifySpec]
-      refine ⟨by simp, by simp; omega, by simp; omega, by simp; omega, by simp; omega,
-        by simp, by simp; omega, by intros; omega, by simp, by intros; omega⟩
-
-/-- What `gp_route` promises: it is total and never reflects a `#GP` to
-  arch-ring3 unless the code is a client's and the error code is zero. -/
-def GpRouteSpec (err : Nat) (client : Bool) (r : GpRoute) : Prop :=
-  r = .Reflect → client = true ∧ err = 0
-
-@[local step] private theorem u64_shr_3 (x : Std.U64) : (x >>> 3#i32) ⦃ _ => True ⦄ := by step*
-
-/-- The extracted `trap_core::gp_route` is total and meets `GpRouteSpec`. -/
-@[retroos_headline]
-theorem gp_route_spec (err : U64) (vif_vip client : Bool) :
-    gp_route err vif_vip client ⦃ r => GpRouteSpec err.val client r ⦄ := by
-  unfold gp_route
-  simp only [lift]
-  split_ifs <;> step* <;> simp_all [GpRouteSpec]
+  step as ⟨hw, hhw⟩
+  by_cases hwt : hw = true
+  · simp only [hwt, ↓reduceIte]
+    have hrange := hhw.mp hwt
+    step as ⟨i, hi⟩
+    simp only [RouteSpec]
+    refine ⟨fun _ => ⟨i, rfl, by scalar_tac⟩, by simp; omega, by simp; omega,
+      by simp; omega, by simp; omega, by simp, by intros; omega, by simp, by intros; omega⟩
+  · simp only [hwt, Bool.false_eq_true, ↓reduceIte]
+    have hnohw : ¬(0xE0 ≤ v.val ∧ v.val ≤ 0xFE) := fun h => hwt (hhw.mpr h)
+    by_cases h13 : v = 13#u64
+    · subst h13
+      simp only [↓reduceIte]
+      step as ⟨m64, hm64⟩
+      by_cases hm64t : m64 = true
+      · simp only [hm64t, ↓reduceIte, WP.spec_ok]
+        simp [RouteSpec]
+      · have hne64 : mode ≠ .Mode64 := fun h => hm64t (hm64.mpr h)
+        simp only [hm64t, Bool.false_eq_true, ↓reduceIte]
+        step as ⟨i, _, _⟩
+        step as ⟨i1, _, _⟩
+        by_cases hsoft : i1 = ERR_IDT
+        · simp only [hsoft, ↓reduceIte]
+          step*
+          simp [RouteSpec]
+        · simp only [hsoft, ↓reduceIte]
+          step as ⟨i2, _, _⟩
+          by_cases hvif : i2 = EFLAGS_VIF_VIP
+          · simp only [hvif, ↓reduceIte, WP.spec_ok]
+            simp [RouteSpec]
+          · simp only [hvif, ↓reduceIte]
+            by_cases herr : err = 0#u64
+            · simp only [herr, ↓reduceIte]
+              by_cases hflat : flat = true
+              · simp only [hflat, ↓reduceIte]
+                step*
+                simp [RouteSpec]
+              · simp only [hflat, Bool.false_eq_true, ↓reduceIte, WP.spec_ok]
+                simp [RouteSpec, hne64]
+            · simp only [herr, ↓reduceIte]
+              step*
+              simp [RouteSpec]
+    · simp only [h13, ↓reduceIte]
+      by_cases h14 : v = 14#u64
+      · subst h14
+        simp only [↓reduceIte, WP.spec_ok]
+        simp [RouteSpec]
+      · simp only [h14, ↓reduceIte]
+        by_cases hdf : v = 223#u64
+        · subst hdf
+          simp only [↓reduceIte, WP.spec_ok]
+          simp [RouteSpec]
+        · simp only [hdf, ↓reduceIte]
+          by_cases h3 : v = 3#u64
+          · subst h3
+            simp only [↓reduceIte, WP.spec_ok]
+            simp [RouteSpec]
+          · simp only [h3, ↓reduceIte]
+            by_cases h256 : v = 256#u64
+            · subst h256
+              simp only [↓reduceIte, WP.spec_ok]
+              simp [RouteSpec]
+            · simp only [h256, ↓reduceIte]
+              have hv3 : v.val ≠ 3 := fun h => h3 (by scalar_tac)
+              have hv14 : v.val ≠ 14 := fun h => h14 (by scalar_tac)
+              have hvdf : v.val ≠ 223 := fun h => hdf (by scalar_tac)
+              have hv256 : v.val ≠ 256 := fun h => h256 (by scalar_tac)
+              by_cases hex : v ≤ 19#u64
+              · simp only [hex, ↓reduceIte]
+                step as ⟨v8, hv8⟩
+                step as ⟨t⟩
+                simp only [RouteSpec]
+                refine ⟨by omega, by simp; scalar_tac, by simp; omega, by simp; omega,
+                  by simp; omega, by simp, ?_, by simp, by intros; scalar_tac⟩
+                intro hv1
+                have hv8_1 : v8 = 1#u8 := by scalar_tac
+                exact ⟨t, by rw [hv8_1]⟩
+              · simp only [hex, ↓reduceIte]
+                by_cases hge20 : v ≥ 20#u64
+                · simp only [hge20, ↓reduceIte]
+                  by_cases hltdf : v < 223#u64
+                  · simp only [hltdf, ↓reduceIte]
+                    step as ⟨m32, hm32⟩
+                    by_cases hm32t : m32 = true
+                    · simp only [hm32t, ↓reduceIte]
+                      have hm32eq := hm32.mp hm32t
+                      step as ⟨v8, hv8⟩
+                      simp only [RouteSpec]
+                      refine ⟨by omega, by simp; scalar_tac, by simp; omega, by simp; omega,
+                        by simp; omega, by simp, by intro; scalar_tac, ?_, ?_⟩
+                      · rintro e ⟨⟩; exact ⟨by scalar_tac, by scalar_tac, by scalar_tac, hm32eq⟩
+                      · intros; exact ⟨v8, rfl, by scalar_tac⟩
+                    · simp only [hm32t, Bool.false_eq_true, ↓reduceIte]
+                      have hnem32 : mode ≠ .Mode32 := fun h => hm32t (hm32.mpr h)
+                      have hle255 : v ≤ 255#u64 := by scalar_tac
+                      simp only [hle255, ↓reduceIte]
+                      step as ⟨v8, hv8⟩
+                      step as ⟨t⟩
+                      simp only [RouteSpec]
+                      refine ⟨by omega, by simp; scalar_tac, by simp; omega, by simp; omega,
+                        by simp; omega, by simp, by intro; scalar_tac, by simp,
+                        fun _ _ h => absurd h hnem32⟩
+                  · simp only [hltdf, ↓reduceIte]
+                    by_cases hle255 : v ≤ 255#u64
+                    · simp only [hle255, ↓reduceIte]
+                      step as ⟨v8, hv8⟩
+                      step as ⟨t⟩
+                      simp only [RouteSpec]
+                      refine ⟨fun h => absurd h hnohw, by simp; scalar_tac, by simp; omega,
+                        by simp; omega, by simp; omega, by simp, by intro; scalar_tac,
+                        by simp, by intros; scalar_tac⟩
+                    · simp only [hle255, ↓reduceIte, WP.spec_ok, RouteSpec]
+                      refine ⟨fun h => absurd h hnohw, by simp; scalar_tac, by simp; omega,
+                        by simp; omega, by simp; omega, by simp, by intro; scalar_tac,
+                        by simp, by intros; scalar_tac⟩
+                · exfalso; scalar_tac
 
 end RetroosPaging.TrapClassify

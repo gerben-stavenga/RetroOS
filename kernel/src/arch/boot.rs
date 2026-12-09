@@ -179,8 +179,8 @@ fn prepare_ring1(handoff: &'static BootHandoff) -> &'static crate::BootConfig {
     config.user_tsc_clock = handoff.user_tsc_clock;
     if config.boot_modules.iter().any(Option::is_some) {
         config.boot_physical_io = Some(lib::BootPhysicalIo {
-            read: arch::aperture::copy_from_physical,
-            write: arch::aperture::copy_to_physical,
+            read: arch::frames::copy_from_physical,
+            write: arch::frames::copy_to_physical,
         });
     }
 
@@ -255,10 +255,6 @@ fn read_boot_config(multiboot_cmdline: &[u8]) -> crate::BootConfig {
     if let Some(n) = read_named(b"opt/cwd", &mut cwd) { cfg.set_cwd(&cwd[..n]); }
     let mut c_root = [0u8; 128];
     if let Some(n) = read_named(b"opt/c_root", &mut c_root) { cfg.set_c_root(&c_root[..n]); }
-    let mut dw = [0u8; 64];
-    if let Some(n) = read_named(b"opt/debug-watch", &mut dw) {
-        cfg.debug_watch = crate::parse_debug_watch(&dw[..n]);
-    }
     let mut audio = [0u8; 16];
     if let Some(n) = read_named(b"opt/audio", &mut audio) {
         cfg.audio_mixed = audio[..n].starts_with(b"mixed");

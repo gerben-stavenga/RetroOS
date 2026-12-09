@@ -32,7 +32,7 @@ pub unsafe fn init_bsp(kernel_phys: usize, boot_pool: (usize, usize)) {
         "boot storage exceeds the physical 4 MiB identity window"
     );
     let pages = (boot_mem::end() - (&raw const _kernel_start) as usize).div_ceil(4096);
-    paging::enable_paging(&raw mut SCRATCH, kernel_phys, pages);
+    paging::enable_paging(SCRATCH.get(), kernel_phys, pages);
     let stack = (&raw const ARCH_STACK_TOP) as u32 - 16;
     descriptors::setup_descriptor_tables(stack);
     descriptors::setup_syscall();

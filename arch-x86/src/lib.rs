@@ -4,6 +4,7 @@
 //! All `unsafe` hardware/assembly/MMIO wrapper shells live in [`glue`].
 
 #![no_std]
+#![feature(sync_unsafe_cell)]
 #![feature(thread_local)]
 
 // --- Pure, Lean-verified modules ---
@@ -21,22 +22,22 @@ pub mod glue;
 
 pub use boot::{boot_mem, init_bsp};
 pub use glue::{
-    aperture, calls, exec_profile, fixed_pages, frames,
+    calls, exec_profile, fixed_pages, frames,
     high_paging, mapping, memory, traps, x86,
 };
-pub(crate) use glue::{entry, entry_frame};
+pub(crate) use glue::entry;
 pub use traps::arch_call;
 
 /// Capacity of the fixed per-core arch storage.
 pub const MAX_CORES: usize = 64;
 
 #[thread_local]
-static mut CORE_ID: u32 = 0;
+static CORE_ID: core::cell::UnsafeCell<u32> = core::cell::UnsafeCell::new(0);
 
 /// Dense, caller-assigned identity. The ELF boot CPU is always zero.
 #[inline]
 pub fn current_core_id() -> u32 {
-    unsafe { CORE_ID }
+    unsafe { *CORE_ID.get() }
 }
 
 /// Set the current CPU's dense core id during early bring-up.
@@ -46,13 +47,14 @@ pub fn current_core_id() -> u32 {
 #[inline]
 pub unsafe fn set_core_id(core_id: u32) {
     assert!((core_id as usize) < MAX_CORES);
-    unsafe { CORE_ID = core_id; }
+    unsafe { *CORE_ID.get() = core_id; }
 }
 
 /// Scratch / zero page frames the paging bring-up uses.
-pub static ZERO_PAGE: glue::paging::RawPage = unsafe { core::mem::zeroed() };
+pub static ZERO_PAGE: glue::paging::RawPage = glue::paging::RawPage([0; glue::paging::PAGE_SIZE]);
 #[thread_local]
-pub static mut SCRATCH: glue::paging::RawPage = unsafe { core::mem::zeroed() };
+pub static SCRATCH: core::cell::UnsafeCell<glue::paging::RawPage> =
+    core::cell::UnsafeCell::new(glue::paging::RawPage([0; glue::paging::PAGE_SIZE]));
 
 /// Disable interrupts and halt forever. Callable from Ring 0 or Ring 1.
 pub fn halt_forever() -> ! {

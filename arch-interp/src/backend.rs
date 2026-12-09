@@ -55,8 +55,6 @@ impl X86 for Interp {
         crate::desc::mark_ldt_dirty();
     }
 
-    fn set_debug_watch(&mut self, _addrs: Option<(u32, u32)>) {}
-
     fn set_user_pf_handler(&mut self, cfg: Option<(u32, u32, u32, u32, u32, u32)>) {
         crate::cpu::set_user_pf_handler(cfg);
     }

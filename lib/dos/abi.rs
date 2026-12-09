@@ -110,6 +110,7 @@ pub struct DosDllData {
     pub sb_hw_present: u8,
     pub irq_deferred: u8,
     pub native_vga: u8,
+    pub viopl: u8,
     pub video_static_info: u32,
     pub vbe_mode_list: u32,
     pub vbe_window_ptr: u32,

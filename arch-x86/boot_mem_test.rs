@@ -1,3 +1,5 @@
+#![feature(sync_unsafe_cell)]
+
 mod glue {
     pub mod paging {
         pub const KERNEL_BASE: usize = 0;

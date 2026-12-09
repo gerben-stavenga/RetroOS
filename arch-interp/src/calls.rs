@@ -15,7 +15,6 @@ pub mod arch_call {
     pub const SET_TLS_ENTRY: u64 = 0x117;
     #[allow(dead_code)]
     pub const HASH_PHYS_PAGE: u64 = 0x118;
-    pub const SET_DEBUG_WATCH: u64 = 0x119;
     pub const ISA_UNMASK_IRQ: u64 = 0x11C;
 }
 

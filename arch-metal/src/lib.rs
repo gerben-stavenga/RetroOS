@@ -5,6 +5,7 @@
 //! runtime (`ring1::{alloc, backend, clock}`).
 
 #![no_std]
+#![feature(sync_unsafe_cell)]
 #![feature(thread_local)]
 
 mod ring1;
@@ -23,24 +24,26 @@ pub const KERNEL_PHYS: usize = 0x0010_0000;
 
 /// Boot-pool capacity (2 MiB, placed last in kernel BSS via `.boot_pool`).
 const BOOT_POOL_CAPACITY: usize = 2 * 1024 * 1024;
+#[allow(dead_code)]
 #[repr(align(4096))]
 struct BootPool([u8; BOOT_POOL_CAPACITY]);
 #[used]
 #[unsafe(link_section = ".boot_pool")]
-static mut BOOT_POOL: BootPool = BootPool([0; BOOT_POOL_CAPACITY]);
+static BOOT_POOL: core::cell::SyncUnsafeCell<BootPool> =
+    core::cell::SyncUnsafeCell::new(BootPool([0; BOOT_POOL_CAPACITY]));
 
 pub(crate) fn boot_pool() -> (usize, usize) {
-    let start = unsafe { (&raw mut BOOT_POOL.0) as usize };
+    let start = BOOT_POOL.get() as usize;
     (start, start + BOOT_POOL_CAPACITY)
 }
 
 /// Boot GDT referenced by `arch-x86/src/glue/entry.asm` (`extern BOOT_GDT`).
 #[unsafe(no_mangle)]
-static mut BOOT_GDT: [arch_x86::glue::descriptors::GdtEntry; arch_x86::glue::descriptors::GDT_ENTRIES] =
+static BOOT_GDT: [arch_x86::glue::descriptors::GdtEntry; arch_x86::glue::descriptors::GDT_ENTRIES] =
     arch_x86::glue::descriptors::boot_gdt(KERNEL_PHYS);
 
 // Re-export the shared Ring-0 core modules that kernel bring-up / smp_example use.
-pub use arch_x86::{aperture, boot_mem, memory, x86};
+pub use arch_x86::{boot_mem, frames, memory, x86};
 pub use arch_x86::glue::paging;
 pub use arch_x86::{ZERO_PAGE, halt_forever};
 use arch_x86::{calls, exec_profile, high_paging, mapping, traps};

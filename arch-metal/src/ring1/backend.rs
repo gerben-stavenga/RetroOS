@@ -71,8 +71,6 @@ impl X86 for Metal {
         calls::arch_switch_fx(fx);
     }
 
-    fn set_debug_watch(&mut self, addrs: Option<(u32, u32)>) { calls::arch_set_debug_watch(addrs) }
-
     fn load_ldt(&mut self, ldt: &[u64]) { calls::arch_load_ldt(ldt) }
 
     fn set_tls_entry(&mut self, index: i32, base: u32, limit: u32, limit_in_pages: bool) -> i32 {

@@ -115,12 +115,6 @@ pub trait X86 {
     /// Whether this CPU/backend supports executing 64-bit user code.
     fn user_64_supported(&self) -> bool;
 
-    /// Arm hardware write-watchpoints at up to two guest-linear addresses
-    /// (`None`/missing entry disables): a `#DB` fires when the guest writes one,
-    /// for catching memory corruption. Real on metal (programs the debug
-    /// registers); a no-op on backends with no debug-register feature.
-    fn set_debug_watch(&mut self, addrs: Option<(u32, u32)>);
-
     /// Register a Ring-3 handler `(entry_eip, ctx_va, stack_top, range_start, range_end, io_range_packed)`
     /// for direct Ring-0 → Ring-3 `#PF` / `OUT` reflection (0 kernel/KVM exits).
     fn set_user_pf_handler(&mut self, _cfg: Option<(u32, u32, u32, u32, u32, u32)>) {}

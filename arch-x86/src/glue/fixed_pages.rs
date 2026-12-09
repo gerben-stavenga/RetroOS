@@ -20,6 +20,7 @@
 //! writes `< 0xC000_0000` user addresses here: `write_scratch`, `load_vcpu`
 //! and `store_vcpu` access their own kernel-image static frames directly.
 
+use core::cell::SyncUnsafeCell;
 use arch_abi::landing::{self, ARCH_STACK_VA, LANDING_PAGES, LANDING_VA, SCRATCH_VA, TABLE_VA, VCPU_VA};
 use arch_abi::page_entry::{Attributes, Backing, Mapping, PageEntry, PhysicalFrame};
 use arch_abi::UserPage;
@@ -34,11 +35,11 @@ static LANDING: LandingPages = LandingPages(landing::landing_image());
 
 /// Kernel-owned reflection scratch frame, mapped read-only to ring 3 at
 /// `SCRATCH_VA`. Ring 0 writes it directly through this kernel static.
-static mut SCRATCH: RawPage = RawPage([0; PAGE_SIZE]);
+static SCRATCH: SyncUnsafeCell<RawPage> = SyncUnsafeCell::new(RawPage([0; PAGE_SIZE]));
 
 /// Kernel-owned virtual-IF frame, mapped read/write to ring 3 at `VCPU_VA`.
 /// Ring 0 reads and writes it directly through this kernel static.
-static mut VCPU: RawPage = RawPage([0; PAGE_SIZE]);
+static VCPU: SyncUnsafeCell<RawPage> = SyncUnsafeCell::new(RawPage([0; PAGE_SIZE]));
 
 fn static_frame(va: usize) -> PhysicalFrame {
     PhysicalFrame::new(paging::physical_page(va)).expect("arch static frame")
@@ -50,12 +51,12 @@ fn landing_entry(page: usize) -> PageEntry {
 }
 
 fn scratch_entry() -> PageEntry {
-    let frame = static_frame((&raw const SCRATCH) as usize);
+    let frame = static_frame(SCRATCH.get() as usize);
     PageEntry::ReadOnly(Mapping { backing: Backing::Borrowed(frame), attributes: Attributes::default() })
 }
 
 fn vcpu_entry() -> PageEntry {
-    let frame = static_frame((&raw const VCPU) as usize);
+    let frame = static_frame(VCPU.get() as usize);
     PageEntry::Writable(Mapping { backing: Backing::Borrowed(frame), attributes: Attributes::default() })
 }
 
@@ -119,7 +120,7 @@ fn install<E: Entry>(entries: &mut [E], va: u64, entry: E) {
 fn fresh_frame(contents: &[u8; PAGE_SIZE]) -> PhysicalFrame {
     let frame = crate::memory::take_page().expect("fault reserve covers the fixed pages");
     let saved = paging::temp_swap(frame);
-    unsafe { core::ptr::copy_nonoverlapping(contents.as_ptr(), (&raw mut paging::TEMP_PAGE).cast::<u8>(), PAGE_SIZE); }
+    unsafe { core::ptr::copy_nonoverlapping(contents.as_ptr(), paging::TEMP_PAGE.get().cast::<u8>(), PAGE_SIZE); }
     let _ = paging::temp_swap(saved);
     PhysicalFrame::new(frame).expect("reserve frame")
 }
@@ -133,19 +134,19 @@ pub(crate) fn write_scratch(record: &[u8]) {
 pub(crate) fn write_scratch_at(offset: usize, record: &[u8]) {
     let n = record.len().min(PAGE_SIZE.saturating_sub(offset));
     unsafe {
-        core::ptr::copy_nonoverlapping(record.as_ptr(), (&raw mut SCRATCH).cast::<u8>().add(offset), n);
+        core::ptr::copy_nonoverlapping(record.as_ptr(), SCRATCH.get().cast::<u8>().add(offset), n);
     }
 }
 
 /// The running guest's virtual VIF/VIP, read directly from the kernel static.
 pub(crate) fn load_vcpu() -> u32 {
-    unsafe { core::ptr::read_volatile((&raw const VCPU).cast::<u32>()) & landing::VCPU_BITS }
+    unsafe { core::ptr::read_volatile(VCPU.get().cast::<u32>()) & landing::VCPU_BITS }
 }
 
 /// Store the virtual VIF/VIP directly to the kernel static before resuming.
 pub(crate) fn store_vcpu(bits: u32) {
     let bits = bits & landing::VCPU_BITS;
-    unsafe { core::ptr::write_volatile((&raw mut VCPU).cast::<u32>(), bits) };
+    unsafe { core::ptr::write_volatile(VCPU.get().cast::<u32>(), bits) };
 }
 
 const _: () = assert!(landing::FIXED_FIRST % PAGE_SIZE as u64 == 0 && landing::FIXED_END % PAGE_SIZE as u64 == 0);

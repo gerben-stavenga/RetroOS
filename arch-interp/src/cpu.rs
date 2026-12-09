@@ -1161,9 +1161,7 @@ fn store_regs(uc: &mut Unicorn<'static, Ctx>, r: &mut Regs, mode: UserMode) {
             // across the run, exactly as metal stashes it (see `store_regs` for
             // Mode32: forcing it to 1 here would erase the thread's IF policy on
             // its first exit).
-            let viopl = r.frame.rflags & u64::from(eflags::IOPL_MASK);
-            let uc_fl = u64::from(if_to_vif(flags));
-            r.frame.rflags = (uc_fl & !u64::from(eflags::IOPL_MASK)) | viopl | u64::from(eflags::VM_FLAG);
+            r.frame.rflags = u64::from(if_to_vif(flags)) | u64::from(eflags::VM_FLAG);
         }
         UserMode::Mode32 => {
             // The guest ran at CPL=3/IOPL=1, so CLI/STI #GP'd into the monitor;
@@ -1180,9 +1178,7 @@ fn store_regs(uc: &mut Unicorn<'static, Ctx>, r: &mut Regs, mode: UserMode) {
             // hardware step, and it is the monitor that clears it when the window
             // closes. (Nothing else can set it: the client's own PUSHF/POPF go
             // through the monitor while a window is open.)
-            let viopl = r.frame.rflags & u64::from(eflags::IOPL_MASK);
-            let uc_fl = u64::from(if_to_vif(flags));
-            r.frame.rflags = (uc_fl & !u64::from(eflags::IOPL_MASK)) | viopl;
+            r.frame.rflags = u64::from(if_to_vif(flags));
             // On a 16-bit stack/code segment only SP / IP are meaningful. The
             // ring-0 → ring-3 `iretd` trampoline leaves the high half of ESP
             // (and possibly EIP) holding stale bits from the trampoline's own

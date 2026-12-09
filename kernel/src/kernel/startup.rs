@@ -951,7 +951,6 @@ fn run<A: crate::Core>(
                 tail,
                 cwd,
                 master_env,
-                boot.debug_watch,
                 screen,
                 sb,
                 &mut sink,
@@ -1009,7 +1008,6 @@ fn run<A: crate::Core>(
             &start_tail,
             b"",
             master_env,
-            boot.debug_watch,
             screen,
             sb,
             &mut sink,
@@ -1028,7 +1026,6 @@ fn run_program_with_screen<A: crate::Core>(
     cmdline_tail: &[u8],
     cwd: &[u8],
     env: &[u8],
-    debug_watch: Option<(u32, u32)>,
     screen: crate::kernel::console::Console,
     sb: Option<crate::kernel::drivers::sb16::Sb16>,
     sink: &mut Option<crate::kernel::sound::Sink>,
@@ -1050,7 +1047,6 @@ fn run_program_with_screen<A: crate::Core>(
         cmdline_tail,
         cwd,
         env,
-        debug_watch,
         display,
         sb,
         sink,
@@ -1075,7 +1071,6 @@ fn run_program<A: crate::Core>(
     cmdline_tail: &[u8],
     cwd: &[u8],
     env: &[u8],
-    debug_watch: Option<(u32, u32)>,
     display: crate::kernel::display::Display,
     sb: Option<crate::kernel::drivers::sb16::Sb16>,
     sink: &mut Option<crate::kernel::sound::Sink>,
@@ -1092,7 +1087,6 @@ fn run_program<A: crate::Core>(
         cmdline_tail,
         cwd,
         env,
-        debug_watch,
         display,
     );
     event_loop(machine, bios_workspace, threads, tid, sb, sink, display)
@@ -1112,7 +1106,6 @@ fn prepare_program<A: crate::Core>(
     cmdline_tail: &[u8],
     cwd: &[u8],
     env: &[u8],
-    debug_watch: Option<(u32, u32)>,
     display: crate::kernel::display::Display,
 ) -> (usize, Option<crate::kernel::display::Display>) {
     use crate::kernel::{dos, exec};
@@ -1192,8 +1185,6 @@ fn prepare_program<A: crate::Core>(
     // dos_putchar's direct VGA writes are the program's own output, not
     // kernel text, and keep working for text-mode programs.
 
-    machine.set_debug_watch(None);
-
     // Format-detect: protected-mode native formats get their personalities;
     // everything else is DOS. (The
     // cmdline launcher used to force every program through the DOS loader,
@@ -1230,19 +1221,6 @@ fn prepare_program<A: crate::Core>(
     };
     crate::compact_dbg_println!("boot launch: display adopted");
     crate::kernel::klog::sync_live();
-
-    if let Some((addr0, addr1)) = debug_watch {
-        machine.set_debug_watch(Some((addr0, addr1)));
-        if addr1 != 0 {
-            crate::compact_dbg_println!(
-                "[WATCH] armed write watchpoints at {:08X} and {:08X}",
-                addr0,
-                addr1
-            );
-        } else {
-            crate::compact_dbg_println!("[WATCH] armed write watchpoint at {:08X}", addr0);
-        }
-    }
     (tid, display)
 }
 

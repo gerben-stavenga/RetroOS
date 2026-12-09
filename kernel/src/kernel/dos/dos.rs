@@ -386,11 +386,12 @@ pub(super) fn rm_native_syscall<A: crate::Core>(machine: &mut A, kt: &mut thread
                 dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, xms_report_limit)),
                 if policy.xms32k { i16::MAX as u16 } else { u16::MAX },
             );
+            machine.write::<u8>(
+                dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, viopl)),
+                policy.viopl,
+            );
             dos.cpu_limit_override = policy.cpu_percent;
             dos.cpu_pacer = super::cpu_pacing::CpuPacer::from_percent(policy.cpu_percent);
-            let mode = u64::from(policy.viopl);
-            let f = &mut regs.frame.rflags;
-            *f = (*f & !u64::from(eflags::IOPL_MASK)) | (mode << eflags::IOPL_SHIFT);
             regs.clear_flag32(eflags::CF_FLAG);
             thread::KernelAction::Done
         }

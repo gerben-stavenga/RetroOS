@@ -49,17 +49,17 @@ impl CpuCapabilities {
 }
 
 static CAPABILITIES_READY: AtomicBool = AtomicBool::new(false);
-static mut CPU_CAPABILITIES: Option<CpuCapabilities> = None;
+static CPU_CAPABILITIES: core::cell::SyncUnsafeCell<Option<CpuCapabilities>> =
+    core::cell::SyncUnsafeCell::new(None);
 
 // Processor identity is inherently local, unlike architectural capabilities.
 #[thread_local]
-static mut APIC_ID: Option<u32> = None;
+static APIC_ID: core::cell::UnsafeCell<Option<u32>> = core::cell::UnsafeCell::new(None);
 
 pub fn cpu_capabilities() -> &'static CpuCapabilities {
     assert!(CAPABILITIES_READY.load(Ordering::Acquire), "CPU capabilities not initialized");
     // The BSP publishes once, before AP startup; no writes follow publication.
-    let capabilities = &raw const CPU_CAPABILITIES;
-    unsafe { (*capabilities).as_ref().unwrap() }
+    unsafe { (*CPU_CAPABILITIES.get()).as_ref().unwrap() }
 }
 
 /// Probe only during core initialization. APs must support the BSP's choices.
@@ -99,10 +99,10 @@ pub unsafe fn init_cpu_capabilities(bsp: bool) {
         CpuFrequency { base_mhz: base & 0xffff, max_mhz: max & 0xffff, bus_mhz: bus & 0xffff }
     });
     let detected = CpuCapabilities { features, physical_bits: physical_bits.clamp(32, 52), family, vendor, tsc_ratio, frequency };
-    unsafe { APIC_ID = probe_apic_id(max, basic); }
+    unsafe { *APIC_ID.get() = probe_apic_id(max, basic); }
     if bsp {
         assert!(!CAPABILITIES_READY.load(Ordering::Relaxed), "CPU capabilities already initialized");
-        unsafe { CPU_CAPABILITIES = Some(detected); }
+        unsafe { *CPU_CAPABILITIES.get() = Some(detected); }
         CAPABILITIES_READY.store(true, Ordering::Release);
     } else {
         let required = cpu_capabilities();
@@ -192,19 +192,18 @@ pub fn fpu_pop() {
 /// Clean FPU template captured at boot after `fninit` — used to seed new
 /// threads so they don't inherit stale FPU state from whoever ran before.
 #[thread_local]
-static mut CLEAN_FX: FxState = FxState::zeroed();
+static CLEAN_FX: core::cell::UnsafeCell<FxState> = core::cell::UnsafeCell::new(FxState::zeroed());
 
 /// Capture the current (just-initialized) FPU state as the template for new
 /// threads. Call once, immediately after `fninit`, during host bring-up.
 pub fn capture_clean_fx_template() {
-    let p = &raw mut CLEAN_FX;
-    unsafe { (*p).save(); }
+    unsafe { (*CLEAN_FX.get()).save(); }
 }
 
 /// Return a copy of the clean FPU template for initializing a new thread's
 /// save area.
 pub fn clean_fx_template() -> FxState {
-    unsafe { CLEAN_FX }
+    unsafe { *CLEAN_FX.get() }
 }
 
 /// Read CR0 register
@@ -388,7 +387,7 @@ fn raw_cpuid(leaf: u32, subleaf: u32) -> (u32, u32, u32, u32) {
 /// Hardware APIC ID captured during this core's initialization.
 /// IDs may be sparse; this is neither a dense core index nor a BSP indicator.
 pub fn current_apic_id() -> Option<u32> {
-    unsafe { APIC_ID }
+    unsafe { *APIC_ID.get() }
 }
 
 fn probe_apic_id(max: u32, basic: (u32, u32, u32, u32)) -> Option<u32> {
@@ -535,29 +534,12 @@ pub(super) unsafe fn write_dr6(value: u32) {
     unsafe { asm!("mov dr6, {}", in(reg) value, options(nomem, nostack)); }
 }
 
-#[inline]
-pub(super) unsafe fn write_dr0(value: u32) {
-    unsafe { asm!("mov dr0, {}", in(reg) value, options(nomem, nostack)); }
-}
-
 /// Current privilege level, from CS's low two bits.
 #[inline]
 pub fn cpl() -> u16 {
     let cs: u16;
     unsafe { asm!("mov {0:x}, cs", out(reg) cs, options(nomem, nostack)); }
     cs & 3
-}
-
-/// # Safety
-/// `MOV DR` is CPL=0-only — a ring-1 caller #GPs.
-#[inline]
-pub(super) unsafe fn write_dr1(value: u32) {
-    unsafe { asm!("mov dr1, {}", in(reg) value, options(nomem, nostack)); }
-}
-
-#[inline]
-pub(super) unsafe fn write_dr7(value: u32) {
-    unsafe { asm!("mov dr7, {}", in(reg) value, options(nomem, nostack)); }
 }
 
 /// Load Global Descriptor Table

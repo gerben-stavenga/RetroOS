@@ -193,24 +193,6 @@ pub fn arch_free_user_pages() {
     }
 }
 
-/// Arm hardware write-watchpoints at up to two addresses.
-pub fn arch_set_debug_watch(addrs: Option<(u32, u32)>) {
-    let (count, addr0, addr1) = match addrs {
-        Some((a0, a1)) if a1 != 0 => (2u32, a0, a1),
-        Some((a0, _)) => (1u32, a0, 0),
-        None => (0u32, 0, 0),
-    };
-    unsafe {
-        trap(
-            crate::arch_call::SET_DEBUG_WATCH as u32,
-            addr0,
-            addr1,
-            count,
-            0,
-        );
-    }
-}
-
 /// Halt at Ring 0 until the next hardware IRQ and return its vector (0 if none).
 pub fn arch_halt_until_irq() -> u32 {
     let (vec, _, _) = unsafe { trap(crate::arch_call::HALT_UNTIL_IRQ as u32, 0, 0, 0, 0) };
