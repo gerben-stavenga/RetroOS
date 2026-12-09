@@ -861,7 +861,12 @@ impl<A: crate::Core> KernelThread<A> {
         for i in 0..MAX_FDS {
             dst.fds[i].retain();
         }
-        dst.pcm = self.pcm.clone();
+    }
+
+    /// Duplicate per-process kernel↔user shared-memory pipes into a forked
+    /// child so parent and child each own independent endpoints.
+    pub fn fork_pipes(&self, machine: &mut A, dst: &mut Self) {
+        dst.pcm = self.pcm.fork_into(machine, &mut dst.vcpu.space);
     }
 }
 

@@ -1367,6 +1367,9 @@ pub(crate) fn handle_fork<A: crate::Core>(
     child.kernel.fx_state = snapshot;
     machine.switch_fx(&mut snapshot);
     parent.kernel.dup_all_fds(&mut child.kernel);
+    if !shared_until_exec {
+        parent.kernel.fork_pipes(machine, &mut child.kernel);
+    }
     if let (thread::Personality::Linux(pl), thread::Personality::Linux(cl)) =
         (&parent.personality, &mut child.personality)
     {

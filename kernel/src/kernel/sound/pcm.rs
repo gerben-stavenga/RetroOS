@@ -28,16 +28,62 @@ struct Stream {
     volume: u32,
 }
 static STREAMS: Shared<Vec<Arc<Shared<Stream>>>> = Shared::new(Vec::new());
-#[derive(Default, Clone)]
+#[derive(Default)]
 pub(crate) struct Handles(Vec<Option<Arc<Shared<Stream>>>>);
 impl Handles {
     pub(crate) fn clear(&mut self) {
         let mut streams = STREAMS.lock();
-        streams.retain(|s| {
-            let owned = self.0.iter().flatten().any(|owner| Arc::ptr_eq(s, owner));
-            !owned || Arc::strong_count(s) > 2
-        });
+        streams.retain(|s| !self.0.iter().flatten().any(|owner| Arc::ptr_eq(s, owner)));
         self.0.clear();
+    }
+
+    /// Duplicate every open shared-ring pipe into `child_space`: each ring
+    /// gets its own fresh `SharedPages` mapped at the same `user_va` and its
+    /// own independent `Stream` endpoint in `STREAMS`.
+    pub(crate) fn fork_into<A: crate::Core>(
+        &self,
+        machine: &mut A,
+        child_space: &mut A::AddressSpace,
+    ) -> Self {
+        let mut specs: Vec<(usize, u32, u32, bool, u32)> = Vec::new();
+        for (idx, slot) in self.0.iter().enumerate() {
+            let Some(owner) = slot else { continue };
+            let st = owner.lock();
+            if let Backing::Ring { user_va, .. } = st.backing {
+                specs.push((idx, st.rate, user_va, st.paused, st.volume));
+            }
+        }
+        if specs.is_empty() {
+            return Self::default();
+        }
+        let mut child = Self(alloc::vec![None; self.0.len()]);
+        let parent_space = machine.activate(core::mem::take(child_space));
+        for (idx, rate, user_va, paused, volume) in specs {
+            let pages = SharedPages::allocate(dos_abi::PCM_RING_PAGES);
+            let words = pages.words();
+            words[0].store(0, Ordering::Relaxed);
+            words[1].store(0, Ordering::Relaxed);
+            words[2].store(dos_abi::PCM_RING_FRAMES, Ordering::Relaxed);
+            words[3].store(rate, Ordering::Relaxed);
+            pages.map(machine, (user_va as usize) >> 12, dos_abi::PCM_RING_PAGES, true);
+            let stream = Arc::new(Shared::new(Stream {
+                backing: Backing::Ring { pages, user_va },
+                rate,
+                channels: 2,
+                bits: 16,
+                phase: 0,
+                consumed: 0,
+                last_frame: 0,
+                output_rate: rate,
+                paused,
+                volume,
+            }));
+            STREAMS.lock().push(stream.clone());
+            child.0[idx] = Some(stream);
+        }
+        *child_space = machine.activate(parent_space);
+        memory::ensure_ipc(machine);
+        child
     }
 
     /// Negotiate a zero-copy shared SPSC stereo-i16 PCM ring mapped at `user_va`.
@@ -91,7 +137,7 @@ impl Handles {
         {
             let _ = memory::unmap(machine, start, dos_abi::PCM_RING_PAGES);
         }
-        STREAMS.lock().retain(|s| !Arc::ptr_eq(s, &owner) || Arc::strong_count(s) > 2);
+        STREAMS.lock().retain(|s| !Arc::ptr_eq(s, &owner));
         true
     }
 }
@@ -198,7 +244,7 @@ pub(crate) fn call<A: crate::Core>(machine: &mut A, handles: &mut Handles, args:
     let Some(i) = handle.checked_sub(1).map(|i|i as usize) else { return 0xc0000008; };
     let Some(Some(owner)) = handles.0.get(i) else { return 0xc0000008; };
     if op == 5 {
-        STREAMS.lock().retain(|s| !Arc::ptr_eq(s, owner) || Arc::strong_count(s) > 2);
+        STREAMS.lock().retain(|s| !Arc::ptr_eq(s, owner));
         handles.0[i] = None;
         return 0;
     }
