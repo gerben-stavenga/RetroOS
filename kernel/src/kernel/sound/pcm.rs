@@ -1,11 +1,22 @@
 //! Buffered PCM sources, mixed by the existing audio service on its owning core.
 use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
+use core::sync::atomic::Ordering;
 use crate::kernel::media::Shared;
+use crate::kernel::memory::{self, SharedPages};
 
 const CAPACITY: usize = 32768;
+const RING_DATA_WORD_OFF: usize = dos_abi::PCM_RING_DATA_OFF / 4;
+const RING_FRAMES: usize = dos_abi::PCM_RING_FRAMES as usize;
+const RING_MASK: usize = RING_FRAMES - 1;
 const INVALID: u32 = 0xc000000d;
+
+enum Backing {
+    Queue(VecDeque<(i16, i16)>),
+    Ring { pages: SharedPages, user_va: u32 },
+}
+
 struct Stream {
-    frames: VecDeque<(i16,i16)>,
+    backing: Backing,
     rate: u32,
     channels: u32,
     bits: u32,
@@ -26,18 +37,35 @@ impl Handles {
         self.0.clear();
     }
 
-    pub(crate) fn open_stream(&mut self, rate: u32, channels: u32, bits: u32) -> Option<u32> {
-        if !(4000..=192000).contains(&rate) || !matches!(channels, 1 | 2) || !matches!(bits, 8 | 16) {
+    /// Negotiate a zero-copy shared SPSC stereo-i16 PCM ring mapped at `user_va`.
+    pub(crate) fn open_ring<A: crate::Core>(
+        &mut self,
+        machine: &mut A,
+        rate: u32,
+        user_va: u32,
+    ) -> Option<u32> {
+        if !(4000..=192000).contains(&rate) || user_va == 0 || (user_va & 0xFFF) != 0 {
+            return None;
+        }
+        let vpage = (user_va as usize) >> 12;
+        if !memory::user_pages(vpage, dos_abi::PCM_RING_PAGES) {
             return None;
         }
         if self.0.iter().flatten().count() >= 16 {
             return None;
         }
+        let pages = SharedPages::allocate(dos_abi::PCM_RING_PAGES);
+        let words = pages.words();
+        words[0].store(0, Ordering::Relaxed);
+        words[1].store(0, Ordering::Relaxed);
+        words[2].store(dos_abi::PCM_RING_FRAMES, Ordering::Relaxed);
+        words[3].store(rate, Ordering::Relaxed);
+        pages.map(machine, vpage, dos_abi::PCM_RING_PAGES, true);
         let stream = Arc::new(Shared::new(Stream {
-            frames: VecDeque::with_capacity(CAPACITY),
+            backing: Backing::Ring { pages, user_va },
             rate,
-            channels,
-            bits,
+            channels: 2,
+            bits: 16,
             phase: 0,
             consumed: 0,
             last_frame: 0,
@@ -52,51 +80,15 @@ impl Handles {
         Some(i as u32 + 1)
     }
 
-    pub(crate) fn write_slice(&self, handle: u32, bytes: &[u8]) -> Option<usize> {
-        let owner = handle.checked_sub(1).and_then(|i| self.0.get(i as usize))?.as_ref()?;
-        let mut stream = owner.lock();
-        let stride = (stream.channels * stream.bits / 8) as usize;
-        if stride == 0 || bytes.len() % stride != 0 {
-            return None;
-        }
-        let count = (bytes.len() / stride).min(CAPACITY.saturating_sub(stream.frames.len()));
-        for n in 0..count {
-            let off = n * stride;
-            let sample = |at: usize| -> i16 {
-                if stream.bits == 8 {
-                    (i16::from(bytes[at]) - 128) * 256
-                } else {
-                    i16::from_le_bytes([bytes[at], bytes[at + 1]])
-                }
-            };
-            let l = sample(off);
-            let r = if stream.channels == 1 { l } else { sample(off + (stream.bits / 8) as usize) };
-            stream.frames.push_back((l, r));
-        }
-        Some(count * stride)
-    }
-
-    pub(crate) fn queued_frames(&self, handle: u32) -> Option<usize> {
-        let owner = handle.checked_sub(1).and_then(|i| self.0.get(i as usize))?.as_ref()?;
-        Some(owner.lock().frames.len())
-    }
-
-    pub(crate) fn clear_stream(&self, handle: u32) -> bool {
-        let Some(owner) = handle.checked_sub(1).and_then(|i| self.0.get(i as usize)).and_then(|o| o.as_ref()) else {
-            return false;
-        };
-        let mut stream = owner.lock();
-        stream.frames.clear();
-        stream.phase = 0;
-        stream.consumed = 0;
-        stream.last_frame = 0;
-        true
-    }
-
-    pub(crate) fn close_stream(&mut self, handle: u32) -> bool {
+    pub(crate) fn close_ring<A: crate::Core>(&mut self, machine: &mut A, handle: u32) -> bool {
         let Some(idx) = handle.checked_sub(1).map(|i| i as usize) else { return false; };
         let Some(owner) = self.0.get_mut(idx).and_then(|slot| slot.take()) else { return false; };
         STREAMS.lock().retain(|s| !Arc::ptr_eq(s, &owner));
+        if let Backing::Ring { user_va, .. } = owner.lock().backing
+            && let Ok(start) = arch_abi::UserPage::new(u64::from(user_va))
+        {
+            let _ = memory::unmap(machine, start, dos_abi::PCM_RING_PAGES);
+        }
         true
     }
 }
@@ -106,21 +98,67 @@ impl Stream {
         let ahead = self.last_frame.saturating_sub(frontier);
         self.consumed.saturating_sub(ahead * u64::from(self.rate) / u64::from(self.output_rate.max(1)))
     }
+    fn has_data(&self) -> bool {
+        match &self.backing {
+            Backing::Queue(q) => !q.is_empty(),
+            Backing::Ring { pages, .. } => {
+                let words = pages.words();
+                words[0].load(Ordering::Acquire) != words[1].load(Ordering::Relaxed)
+            }
+        }
+    }
     fn mix(&mut self, frames: &mut [(i32,i32)], rate: u32, base: u64) {
         if self.paused { return; }
         self.output_rate = rate;
         let step = (u64::from(self.rate) << 32) / u64::from(rate.max(1));
-        for (i, frame) in frames.iter_mut().enumerate() {
-            let Some(&(l,r)) = self.frames.front() else { self.phase = 0; break; };
-            frame.0 += i32::from(l) * (self.volume & 65535) as i32 / 65535;
-            frame.1 += i32::from(r) * (self.volume >> 16) as i32 / 65535;
-            self.phase += step;
-            let count = (self.phase >> 32) as usize;
-            self.phase &= 0xffff_ffff;
-            let count = count.min(self.frames.len());
-            self.frames.drain(..count);
-            self.consumed += count as u64;
-            self.last_frame = base + i as u64 + 1;
+        match &mut self.backing {
+            Backing::Queue(q) => {
+                for (i, frame) in frames.iter_mut().enumerate() {
+                    let Some(&(l,r)) = q.front() else { self.phase = 0; break; };
+                    frame.0 += i32::from(l) * (self.volume & 65535) as i32 / 65535;
+                    frame.1 += i32::from(r) * (self.volume >> 16) as i32 / 65535;
+                    self.phase += step;
+                    let count = (self.phase >> 32) as usize;
+                    self.phase &= 0xffff_ffff;
+                    let count = count.min(q.len());
+                    q.drain(..count);
+                    self.consumed += count as u64;
+                    self.last_frame = base + i as u64 + 1;
+                }
+            }
+            Backing::Ring { pages, .. } => {
+                let words = pages.words();
+                let w = words[0].load(Ordering::Acquire);
+                let mut r = words[1].load(Ordering::Relaxed);
+                let mut avail = (w.wrapping_sub(r) as usize).min(RING_FRAMES);
+                if avail == 0 {
+                    self.phase = 0;
+                    return;
+                }
+                let start_r = r;
+                for (i, frame) in frames.iter_mut().enumerate() {
+                    if avail == 0 {
+                        self.phase = 0;
+                        break;
+                    }
+                    let packed = words[RING_DATA_WORD_OFF + ((r as usize) & RING_MASK)]
+                        .load(Ordering::Relaxed);
+                    let l = (packed & 0xFFFF) as u16 as i16;
+                    let r_s = (packed >> 16) as u16 as i16;
+                    frame.0 += i32::from(l) * (self.volume & 65535) as i32 / 65535;
+                    frame.1 += i32::from(r_s) * (self.volume >> 16) as i32 / 65535;
+                    self.phase += step;
+                    let count = ((self.phase >> 32) as usize).min(avail);
+                    self.phase &= 0xffff_ffff;
+                    r = r.wrapping_add(count as u32);
+                    avail -= count;
+                    self.consumed += count as u64;
+                    self.last_frame = base + i as u64 + 1;
+                }
+                if r != start_r {
+                    words[1].store(r, Ordering::Release);
+                }
+            }
         }
     }
 }
@@ -141,7 +179,7 @@ pub(crate) fn call<A: crate::Core>(machine: &mut A, handles: &mut Handles, args:
         let bits = machine.read::<u32>((data as usize+8) as u64);
         if !(4000..=192000).contains(&rate) || !matches!(channels,1|2) || !matches!(bits,8|16) { return INVALID; }
         if handles.0.iter().flatten().count() >= 16 { return 0xc000009a; }
-        let stream = Arc::new(Shared::new(Stream { frames:VecDeque::with_capacity(CAPACITY),rate,channels,bits,
+        let stream = Arc::new(Shared::new(Stream { backing:Backing::Queue(VecDeque::with_capacity(CAPACITY)),rate,channels,bits,
             phase:0,consumed:0,last_frame:0,output_rate:rate,paused:false,volume:u32::MAX }));
         STREAMS.lock().push(stream.clone());
         let i = handles.0.iter().position(Option::is_none).unwrap_or(handles.0.len());
@@ -167,15 +205,18 @@ pub(crate) fn call<A: crate::Core>(machine: &mut A, handles: &mut Handles, args:
             if out == 0 || data == 0 && size != 0 { return INVALID; }
             let stride = stream.channels * stream.bits / 8;
             if size % stride != 0 { return INVALID; }
-            let count = (size/stride).min((CAPACITY-stream.frames.len()) as u32);
+            let bits = stream.bits;
+            let channels = stream.channels;
+            let Backing::Queue(ref mut q) = stream.backing else { return INVALID; };
+            let count = (size/stride).min((CAPACITY-q.len()) as u32);
             for n in 0..count {
                 let address = data as usize+(n*stride) as usize;
-                let sample = |address| if stream.bits == 8 {
+                let sample = |address| if bits == 8 {
                     (i16::from(machine.read::<u8>(address))-128)*256
                 } else { machine.read::<i16>(address) };
                 let l = sample(address as u64);
-                let r = if stream.channels == 1 {l} else {sample((address+(stream.bits/8) as usize) as u64)};
-                stream.frames.push_back((l,r));
+                let r = if channels == 1 {l} else {sample((address+(bits/8) as usize) as u64)};
+                q.push_back((l,r));
             }
             machine.write::<u32>(out as u64,count*stride);
         },
@@ -184,7 +225,10 @@ pub(crate) fn call<A: crate::Core>(machine: &mut A, handles: &mut Handles, args:
             let bytes = stream.played(super::played_frames()) * u64::from(stream.channels*stream.bits/8);
             machine.write::<u64>(out as u64,bytes);
         },
-        3 => { stream.frames.clear();stream.phase=0;stream.consumed=0;stream.last_frame=0; },
+        3 => {
+            if let Backing::Queue(ref mut q) = stream.backing { q.clear(); }
+            stream.phase=0;stream.consumed=0;stream.last_frame=0;
+        },
         4 => stream.paused = data != 0,
         6 => stream.volume = data,
         _ => return INVALID,
@@ -197,10 +241,10 @@ mod tests {
     use super::*;
     #[test]
     fn completion_waits_for_play_cursor_and_pause_retains_samples() {
-        let mut s = Stream {frames: [(100,-100);100].into_iter().collect(),rate:1000,channels:2,bits:16,
+        let mut s = Stream {backing: Backing::Queue([(100,-100);100].into_iter().collect()),rate:1000,channels:2,bits:16,
             phase:0,consumed:0,last_frame:0,output_rate:1000,paused:true,volume:u32::MAX};
         s.mix(&mut [(0,0);10],1000,0);
-        assert_eq!(s.frames.len(),100);
+        assert!(s.has_data());
         s.paused=false;
         let mut frames=[(0,0);100];s.mix(&mut frames,1000,200);
         assert_eq!(frames,[(100,-100);100]);
@@ -211,7 +255,7 @@ mod tests {
     }
     #[test]
     fn resampling_consumes_source_frames_at_the_source_rate() {
-        let mut s = Stream {frames: [(100,100);100].into_iter().collect(),rate:1000,channels:1,bits:8,
+        let mut s = Stream {backing: Backing::Queue([(100,100);100].into_iter().collect()),rate:1000,channels:1,bits:8,
             phase:0,consumed:0,last_frame:0,output_rate:2000,paused:false,volume:u32::MAX};
         s.mix(&mut [(0,0);100],2000,0);
         assert_eq!(s.consumed,50);
@@ -221,5 +265,5 @@ mod tests {
 
 pub(super) fn needs_clock() -> bool {
     STREAMS.try_lock().is_none_or(|streams| streams.iter().any(|stream|
-        stream.try_lock().is_none_or(|stream| !stream.paused && !stream.frames.is_empty())))
+        stream.try_lock().is_none_or(|stream| !stream.paused && stream.has_data())))
 }

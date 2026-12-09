@@ -1,21 +1,24 @@
-//! Ring-3 DOS audio subsystem backed by the kernel's generic `SYS_PCM` stream
-//! over `IPC_VA`.
+//! Ring-3 DOS audio subsystem backed by a negotiated zero-copy `SharedPages`
+//! SPSC PCM ring buffer (`SYS_PCM` op 0 maps the ring once at `DOS_PCM_RING_VA`).
 //!
 //! Hosts PC Speaker (`sound::speaker::Speaker`), 8237 DMA shadow, and Gravis
-//! UltraSound (`sound::gus::Gf1`), mixing at 44.1 kHz stereo 16-bit into
-//! `SYS_PCM` with zero Ring-1 traps for audio ports and zero `GuestBytes` for DMA.
+//! UltraSound (`sound::gus::Gf1`), mixing at 44.1 kHz stereo 16-bit directly
+//! into the shared ring with zero Ring-1 traps for audio ports or sample
+//! writes and zero `GuestBytes` for DMA.
 
 use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicU32, Ordering};
 
-use dos_abi::SYS_PCM;
+use dos_abi::{DOS_PCM_RING_VA, PCM_RING_DATA_OFF, PCM_RING_FRAMES, PCM_RING_PAGES, SYS_PCM};
 use crate::{flat_read_u8, flat_read_u16, os_syscall5};
 
 const SAMPLE_RATE: u32 = 44_100;
-const CHANNELS: u32 = 2;
-const BITS: u32 = 16;
-const BYTES_PER_FRAME: usize = 4; // stereo i16
-/// Max frames per `IPC_VA` write (4096 / 4 = 1024 frames = ~23 ms).
-const MAX_CHUNK_FRAMES: usize = arch_abi::PAGE_SIZE / BYTES_PER_FRAME;
+const RING_DATA_WORD_OFF: usize = PCM_RING_DATA_OFF / 4;
+const RING_FRAMES: usize = PCM_RING_FRAMES as usize;
+const RING_MASK: usize = RING_FRAMES - 1;
+const RING_WORDS: usize = PCM_RING_PAGES * (arch_abi::PAGE_SIZE / 4);
+/// Stack scratch buffer for mixing (~23 ms per chunk).
+const MIX_CHUNK_FRAMES: usize = 1024;
 /// Cap how much audio we render in a single tick (~50 ms).
 const MAX_TICK_FRAMES: usize = 2048;
 
@@ -296,17 +299,18 @@ impl AudioState {
         g
     }
 
-    fn ensure_stream(&mut self) -> Option<u32> {
-        if self.pcm_handle != 0 {
-            return Some(self.pcm_handle);
-        }
-        let rc = os_syscall5(SYS_PCM, 0, SAMPLE_RATE, CHANNELS, BITS, 0);
-        if rc > 0 {
+    fn ensure_ring(&mut self) -> Option<&'static [AtomicU32]> {
+        if self.pcm_handle == 0 {
+            let rc = os_syscall5(SYS_PCM, 0, SAMPLE_RATE, DOS_PCM_RING_VA, 0, 0);
+            if rc <= 0 {
+                return None;
+            }
             self.pcm_handle = rc as u32;
-            Some(self.pcm_handle)
-        } else {
-            None
         }
+        // Safety: `SYS_PCM` op 0 mapped `PCM_RING_PAGES` RW pages at `DOS_PCM_RING_VA`.
+        Some(unsafe {
+            core::slice::from_raw_parts(DOS_PCM_RING_VA as usize as *const AtomicU32, RING_WORDS)
+        })
     }
 
     fn is_active(&self) -> bool {
@@ -341,17 +345,24 @@ impl AudioState {
         let total_num = elapsed.saturating_mul(u64::from(SAMPLE_RATE)) + self.frac_ns;
         let frames = (total_num / 1_000_000_000) as usize;
         self.frac_ns = total_num % 1_000_000_000;
-        let mut remaining = frames.min(MAX_TICK_FRAMES);
+        let requested = frames.min(MAX_TICK_FRAMES);
+        if requested == 0 {
+            return;
+        }
+        let Some(words) = self.ensure_ring() else {
+            return;
+        };
+        let r = words[1].load(Ordering::Acquire);
+        let mut w = words[0].load(Ordering::Relaxed);
+        let used = (w.wrapping_sub(r) as usize).min(RING_FRAMES);
+        let free = RING_FRAMES.saturating_sub(used);
+        let mut remaining = requested.min(free);
         if remaining == 0 {
             return;
         }
-        let Some(handle) = self.ensure_stream() else {
-            return;
-        };
-        let mut mix = [(0i32, 0i32); MAX_CHUNK_FRAMES];
-        let ipc = arch_abi::landing::IPC_VA as usize as *mut u8;
+        let mut mix = [(0i32, 0i32); MIX_CHUNK_FRAMES];
         while remaining > 0 {
-            let n = remaining.min(MAX_CHUNK_FRAMES);
+            let n = remaining.min(MIX_CHUNK_FRAMES);
             for slot in &mut mix[..n] {
                 *slot = (0, 0);
             }
@@ -363,19 +374,17 @@ impl AudioState {
                     gus.card.mix_into(SAMPLE_RATE, (GUS_SCALE_Q16, GUS_SCALE_Q16), &mut mix[..n]);
                 }
             }
-            unsafe {
-                for (i, &(l, r)) in mix[..n].iter().enumerate() {
-                    let li = l.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
-                    let ri = r.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
-                    let off = i * 4;
-                    core::ptr::copy_nonoverlapping(li.to_le_bytes().as_ptr(), ipc.add(off), 2);
-                    core::ptr::copy_nonoverlapping(ri.to_le_bytes().as_ptr(), ipc.add(off + 2), 2);
-                }
+            for &(l, r_s) in &mix[..n] {
+                let li = l.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16 as u16;
+                let ri = r_s.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16 as u16;
+                let packed = u32::from(li) | (u32::from(ri) << 16);
+                words[RING_DATA_WORD_OFF + ((w as usize) & RING_MASK)]
+                    .store(packed, Ordering::Relaxed);
+                w = w.wrapping_add(1);
             }
-            let bytes = (n * BYTES_PER_FRAME) as u32;
-            let _ = os_syscall5(SYS_PCM, 1, handle, bytes, 0, 0);
             remaining -= n;
         }
+        words[0].store(w, Ordering::Release);
     }
 }
 

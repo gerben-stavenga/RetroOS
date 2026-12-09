@@ -20,8 +20,18 @@ pub const SYS_LOOKUP_CASE: u32 = 321;
 /// asks the driver to program the hardware and reports success (0) or
 /// failure (negative). Args: operation, then its operands.
 pub const SYS_DISPLAY: u32 = 322;
-/// Generic PCM audio stream syscall (`op` in EBX, args in ECX/EDX/ESI, samples via `IPC_VA`).
+/// Generic PCM audio stream syscall (`op` in EBX, args in ECX/EDX/ESI/EDI).
+/// Op 0 with `user_va != 0` negotiates a zero-copy `SharedPages` SPSC ring mapped
+/// at `user_va` (`PCM_RING_PAGES` pages: 1 header page + `PCM_RING_FRAMES` stereo i16 frames).
 pub const SYS_PCM: u32 = 323;
+/// Total 4 KiB pages in a negotiated shared PCM ring (1 header + 16 sample pages = 68 KiB).
+pub const PCM_RING_PAGES: usize = 17;
+/// Power-of-two capacity in stereo `i16` frames (16 * 4096 / 4 = 16,384 frames ≈ 371 ms @ 44.1 kHz).
+pub const PCM_RING_FRAMES: u32 = 16_384;
+/// Byte offset of the stereo `i16` sample ring inside the mapped shared PCM region.
+pub const PCM_RING_DATA_OFF: usize = 4096;
+/// Ring-3 virtual address where `DOS.DLL` maps its negotiated shared PCM ring.
+pub const DOS_PCM_RING_VA: u32 = 0xBFE0_0000;
 /// Set VBE mode request (or legacy mode number) `a2`.
 pub const DISPLAY_SET_MODE: u32 = 0;
 /// Map 64 KiB bank `a2` at the A000h window.

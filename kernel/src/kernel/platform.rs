@@ -857,6 +857,12 @@ impl SharedPages {
         self.0.as_ref().as_ref()
     }
 
+    pub(crate) fn words(&self) -> &[core::sync::atomic::AtomicU32] {
+        let count = self.0.pages * (crate::PAGE_SIZE / 4);
+        // Safety: `self.0.base` is page-aligned (4096-byte aligned) and owns `self.0.pages` pages.
+        unsafe { core::slice::from_raw_parts(self.0.base.as_ptr().cast(), count) }
+    }
+
     pub(crate) fn memory(&self) -> ::vga::memory::Memory<'_> {
         ::vga::memory::Memory::from_bytes(self.bytes())
     }
