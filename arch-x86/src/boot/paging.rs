@@ -200,6 +200,7 @@ pub fn enable_legacy(scratch: &mut PageTable32, kernel_phys: usize, kernel_pages
     let _ = replace_entry(&mut root[768], Entry32::new(pd_page, true, false));
     let _ = replace_entry(&mut root[770], Entry32::new(boot_phys_page(&kpages.pt_kernel.0), true, false));
     let _ = replace_entry(&mut root[771], Entry32::new(boot_phys_page(&kpages.pt_kernel2.0), true, false));
+    let _ = replace_entry(&mut root[1023], Entry32::new(boot_phys_page(&kpages.pt_top.0), true, false));
 
     unsafe {
         register_root::<Entry32>();
@@ -259,6 +260,7 @@ pub fn enable_pae(scratch: &mut PageTable64, kernel_phys: usize, kernel_pages: u
     let _ = replace_entry(&mut root[5], Entry64::new(boot_phys_page(&kpages.pt_kernel.0), true, false));
     let _ = replace_entry(&mut root[6], Entry64::new(boot_phys_page(&kpages.pt_kernel2.0), true, false));
     let _ = replace_entry(&mut root[7], Entry64::new(boot_phys_page(&kpages.pt_kernel3.0), true, false));
+    let _ = replace_entry(&mut root[511], Entry64::new(boot_phys_page(&kpages.pt_top.0), true, false));
 
     unsafe { register_root::<Entry64>(); }
     for i in 0..4 {

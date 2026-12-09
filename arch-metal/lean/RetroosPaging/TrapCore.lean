@@ -222,7 +222,7 @@ def arch_abi.eflags.VIF_FLAG : Result Std.U32 := 1#u32 <<< 19#i32
 def arch_abi.eflags.VIP_FLAG : Result Std.U32 := 1#u32 <<< 20#i32
 
 /-- [arch_abi::Frame64]
-    Source: 'arch-abi/src/lib.rs', lines 168:0-168:18
+    Source: 'arch-abi/src/lib.rs', lines 175:0-175:18
     Name pattern: [arch_abi::Frame64]
     Visibility: public -/
 @[rust_type "arch_abi::Frame64"]
@@ -234,7 +234,7 @@ structure arch_abi.Frame64 where
   ss : Std.U64
 
 /-- [arch_abi::UserMode]
-    Source: 'arch-abi/src/lib.rs', lines 190:0-190:17
+    Source: 'arch-abi/src/lib.rs', lines 197:0-197:17
     Name pattern: [arch_abi::UserMode]
     Visibility: public -/
 @[discriminant isize, rust_type "arch_abi::UserMode"]
@@ -244,7 +244,7 @@ inductive arch_abi.UserMode where
 | Mode64 : arch_abi.UserMode
 
 /-- [arch_abi::Regs]
-    Source: 'arch-abi/src/lib.rs', lines 196:0-196:15
+    Source: 'arch-abi/src/lib.rs', lines 203:0-203:15
     Name pattern: [arch_abi::Regs]
     Visibility: public -/
 @[rust_type "arch_abi::Regs"]

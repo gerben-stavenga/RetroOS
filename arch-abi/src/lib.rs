@@ -131,7 +131,14 @@ pub const PAGE_SIZE: usize = 4096;
 
 /// Kernel virtual window reserved for physical framebuffer mappings.
 pub const FB_WINDOW_BASE: usize = 0xFC00_0000;
-pub const FB_WINDOW_END: usize = 0xFFF0_0000;
+pub const FB_WINDOW_END: usize = 0xFFE0_0000;
+
+/// Ring-0-only per-core alias window (4 pages per core × 64 cores = 1 MiB),
+/// below the LAPIC/HPET/IOAPIC pages at `0xFFF0_0000`. Outside `ring1_window`,
+/// so Ring 1 can never remap it.
+pub const PER_CORE_ALIAS_BASE: usize = FB_WINDOW_END;
+pub const PER_CORE_ALIAS_PAGES_PER_CORE: usize = 4;
+pub const PER_CORE_ALIAS_END: usize = 0xFFF0_0000;
 
 /// Boot-lifetime device mappings, below the 64 KiB physical-copy aperture.
 /// Drivers reserve disjoint spans here for MMIO and coherent DMA memory.

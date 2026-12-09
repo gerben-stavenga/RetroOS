@@ -167,7 +167,7 @@ theorem kernel_table_e64_spec (vpage : Std.Usize) (table : Std.U64) :
 /-- The pages a ring-1 window may cover. -/
 def InRing1Window (p : Nat) : Prop :=
   (0xC0A00 ≤ p ∧ p < 0xC0B00) ∨ (0xF7FF0 ≤ p ∧ p < 0xFBFF0) ∨
-  (0xFC000 ≤ p ∧ p < 0xFFF00) ∨ (0xFFF10 ≤ p ∧ p < 0xFFFF0)
+  (0xFC000 ≤ p ∧ p < 0xFFE00) ∨ (0xFFF10 ≤ p ∧ p < 0xFFFF0)
 
 /-- An accepted ring-1 remap covers only window pages. -/
 @[retroos_headline] theorem ring1_window_spec (vpage count : Std.Usize) :
@@ -184,14 +184,14 @@ def InRing1Window (p : Nat) : Prop :=
 
 /-- Window pages are kernel leaves and miss everything else metal maps: the
     kernel image and heap `[KERNEL_BASE, DEVICE_WINDOW_BASE)`, the physical
-    aperture `[DEVICE_WINDOW_END, FB_WINDOW_BASE)`, the LAPIC/HPET/IOAPIC pages
-    `[FB_WINDOW_END, USB_WINDOW_BASE)`, and the page tables (below
-    `LOW_MEM_BASE`). -/
+    aperture `[DEVICE_WINDOW_END, FB_WINDOW_BASE)`, the Ring-0-only per-core
+    alias window + LAPIC/HPET/IOAPIC pages `[FB_WINDOW_END, USB_WINDOW_BASE)`,
+    and the page tables (below `LOW_MEM_BASE`). -/
 theorem ring1_window_disjoint (p : Nat) (h : InRing1Window p) :
     0xC0A00 ≤ p ∧ p < 0x100000 ∧
     ¬ (0xC0B00 ≤ p ∧ p < 0xF7FF0) ∧
     ¬ (0xFBFF0 ≤ p ∧ p < 0xFC000) ∧
-    ¬ (0xFFF00 ≤ p ∧ p < 0xFFF10) := by
+    ¬ (0xFFE00 ≤ p ∧ p < 0xFFF10) := by
   unfold InRing1Window at h
   omega
 

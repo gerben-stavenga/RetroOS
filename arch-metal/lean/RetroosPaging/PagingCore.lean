@@ -69,10 +69,10 @@ def arch_abi.FB_WINDOW_BASE : Std.Usize := 4227858432#usize
     Name pattern: [arch_abi::FB_WINDOW_END]
     Visibility: public -/
 @[global_simps, irreducible, rust_const "arch_abi::FB_WINDOW_END"]
-def arch_abi.FB_WINDOW_END : Std.Usize := 4293918720#usize
+def arch_abi.FB_WINDOW_END : Std.Usize := 4292870144#usize
 
 /-- [arch_abi::DEVICE_WINDOW_END]
-    Source: 'arch-abi/src/lib.rs', lines 138:0-138:34
+    Source: 'arch-abi/src/lib.rs', lines 145:0-145:34
     Name pattern: [arch_abi::DEVICE_WINDOW_END]
     Visibility: public -/
 @[global_simps, irreducible, rust_const "arch_abi::DEVICE_WINDOW_END"]
@@ -81,7 +81,7 @@ def arch_abi.DEVICE_WINDOW_END : Result Std.Usize := do
   arch_abi.FB_WINDOW_BASE - i
 
 /-- [arch_abi::DEVICE_WINDOW_BASE]
-    Source: 'arch-abi/src/lib.rs', lines 142:0-142:35
+    Source: 'arch-abi/src/lib.rs', lines 149:0-149:35
     Name pattern: [arch_abi::DEVICE_WINDOW_BASE]
     Visibility: public -/
 @[global_simps, irreducible, rust_const "arch_abi::DEVICE_WINDOW_BASE"]
@@ -92,21 +92,21 @@ def arch_abi.DEVICE_WINDOW_BASE : Result Std.Usize := do
   i2 - i1
 
 /-- [arch_abi::USB_WINDOW_BASE]
-    Source: 'arch-abi/src/lib.rs', lines 147:0-147:32
+    Source: 'arch-abi/src/lib.rs', lines 154:0-154:32
     Name pattern: [arch_abi::USB_WINDOW_BASE]
     Visibility: public -/
 @[global_simps, irreducible, rust_const "arch_abi::USB_WINDOW_BASE"]
 def arch_abi.USB_WINDOW_BASE : Std.Usize := 4293984256#usize
 
 /-- [arch_abi::USB_WINDOW_END]
-    Source: 'arch-abi/src/lib.rs', lines 148:0-148:31
+    Source: 'arch-abi/src/lib.rs', lines 155:0-155:31
     Name pattern: [arch_abi::USB_WINDOW_END]
     Visibility: public -/
 @[global_simps, irreducible, rust_const "arch_abi::USB_WINDOW_END"]
 def arch_abi.USB_WINDOW_END : Std.Usize := 4294901760#usize
 
 /-- [arch_abi::LOW_MEM_BASE]
-    Source: 'arch-abi/src/lib.rs', lines 152:0-152:29
+    Source: 'arch-abi/src/lib.rs', lines 159:0-159:29
     Name pattern: [arch_abi::LOW_MEM_BASE]
     Visibility: public -/
 @[global_simps, irreducible, rust_const "arch_abi::LOW_MEM_BASE"]

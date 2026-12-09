@@ -373,7 +373,7 @@ pub(crate) fn replace_mapping<E: Entry>(slot: &mut E, incoming: E) {
 
 /// Leaf write for kernel page `vpage`; `USER` is cleared. Panics outside the
 /// kernel half (see `paging::kernel_leaf_e32`).
-fn kernel_leaf<E: Entry>(vpage: usize, raw: u64) -> E::KernelWrite {
+pub(crate) fn kernel_leaf<E: Entry>(vpage: usize, raw: u64) -> E::KernelWrite {
     E::kernel_leaf(vpage, raw).expect("kernel leaf write outside the kernel half")
 }
 
@@ -386,7 +386,7 @@ fn kernel_table<E: Entry>(vpage: usize, table: u64) -> E::KernelWrite {
 /// (the one exception is the mode-toggle trampoline, which borrows a user root
 /// slot while no user code runs). Returns the displaced entry.
 #[must_use]
-fn write_kernel<E: Entry>(entries: &mut [E], write: E::KernelWrite) -> E {
+pub(crate) fn write_kernel<E: Entry>(entries: &mut [E], write: E::KernelWrite) -> E {
     let (index, entry) = E::kernel_slot(write);
     replace_entry(&mut entries[index], entry)
 }
@@ -519,6 +519,8 @@ impl IndexMut<usize> for PageTable64 {
 struct LegacyPages {
     pt_kernel: PageTable32,
     pt_kernel2: PageTable32,
+    /// Shared top PT (`0xFFC0_0000..0xFFFF_FFFF`): per-core aliases, LAPIC/HPET/IOAPIC, USB.
+    pt_top: PageTable32,
 }
 #[repr(C)]
 struct PaePages {
@@ -528,6 +530,8 @@ struct PaePages {
     pt_kernel: PageTable64,
     pt_kernel2: PageTable64,
     pt_kernel3: PageTable64,
+    /// Shared top PT (`0xFFE0_0000..0xFFFF_FFFF`): per-core aliases, LAPIC/HPET/IOAPIC, USB.
+    pt_top: PageTable64,
     trampoline_pd: PageTable64,
     trampoline_pt: PageTable64,
 }
