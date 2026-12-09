@@ -492,9 +492,9 @@ theorem sanitize_ring3_rflags_core_spec (rflags : Std.U64) (hardware_vif : Bool)
     descriptors_core.sanitize_ring3_rflags_core rflags hardware_vif ⦃ rf' =>
       rflagsIopl rf'.bv = 1 ∧ rflagsIf rf'.bv = true ⦄ := by
   unfold descriptors_core.sanitize_ring3_rflags_core
-    descriptors_core.VIF_FLAG_U64 descriptors_core.VIP_FLAG_U64
-    descriptors_core.IF_FLAG_U64 descriptors_core.SHADOW_FLAGS_U64
-    descriptors_core.IOPL_MASK_U64 descriptors_core.IOPL_SHIFT_U64
+    descriptors_core.arch_abi.eflags.VIF_FLAG descriptors_core.arch_abi.eflags.VIP_FLAG
+    descriptors_core.arch_abi.eflags.IF_FLAG descriptors_core.SHADOW_FLAGS_U64
+    descriptors_core.arch_abi.eflags.IOPL_MASK descriptors_core.arch_abi.eflags.IOPL_SHIFT
   cases hardware_vif
   · simp only [Bool.false_eq_true, ↓reduceIte]
     step*

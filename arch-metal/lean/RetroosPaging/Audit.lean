@@ -128,8 +128,10 @@ run_meta do
     ``RetroosPaging.TrapGlue.normalize_vector_never_impossible,
     ``RetroosPaging.TrapGlue.is_allowed_ring1_msr_spec,
     ``RetroosPaging.TrapGlue.classify_user_exception_target_spec,
-    ``RetroosPaging.TrapGlue.reflect_user_trap_frame_guest_exit_safe,
-    ``RetroosPaging.TrapGlue.reflect_user_exception64_guest_exit_safe,
+    ``RetroosPaging.TrapGlue.reflect_to_user_trap_guest_exit_safe,
+    ``RetroosPaging.TrapGlue.apply_user_exception_guest_exit_safe,
+    ``RetroosPaging.TrapGlue.reflect_softint_frame_guest_exit_safe,
+    ``RetroosPaging.TrapGlue.reflect_user_pf_frame_guest_exit_safe,
     ``RetroosPaging.TrapGlue.try_toggle_vm86_guest_exit_safe]
   for decl in checks do
     checkAxioms { decl := decl, axioms := [] }

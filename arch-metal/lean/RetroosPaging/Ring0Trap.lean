@@ -52,7 +52,7 @@ theorem guest_exit_core_spec (cs rflags : Std.U64) (hardware_vif : Bool) :
       ∀ rf', r = some rf' →
         ((rflags.bv &&& 0x20000#64) ≠ 0#64 ∨ (cs.bv &&& 3#64) = 3#64) ∧
         rflagsIopl rf'.bv = 1 ∧ rflagsIf rf'.bv = true ⦄ := by
-  unfold descriptors_core.guest_exit_core descriptors_core.VM_FLAG_U64
+  unfold descriptors_core.guest_exit_core descriptors_core.arch_abi.eflags.VM_FLAG
   simp only [lift]
   step*
   intro rf' h
@@ -60,9 +60,11 @@ theorem guest_exit_core_spec (cs rflags : Std.U64) (hardware_vif : Bool) :
   refine ⟨Or.inl ?_, ‹_›, ‹_›⟩
   rename_i hne
   intro h0
-  have hz : (rflags &&& i).bv = 0#64 := by
-    rw [UScalar.bv_and, i_post1]; simpa using h0
-  have : rflags &&& i = 0#u64 := UScalar.eq_of_val_eq (by
+  have hi : UScalar.cast UScalarTy.U64 i = 0x20000#u64 := by scalar_tac
+  rw [hi] at hne
+  have hz : (rflags &&& 0x20000#u64).bv = 0#64 := by
+    rw [UScalar.bv_and]; simpa using h0
+  have : rflags &&& 0x20000#u64 = 0#u64 := UScalar.eq_of_val_eq (by
     have := congrArg BitVec.toNat hz; simpa using this)
   simp [this] at hne
 

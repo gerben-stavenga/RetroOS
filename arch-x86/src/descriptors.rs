@@ -6,12 +6,11 @@
 
 #![allow(dead_code)]
 
+use arch_abi::eflags;
+
 pub const KERNEL_CS: u16 = 0x08;
 pub const KERNEL_CS64: u16 = 0x10;
 pub const KERNEL_DS: u16 = 0x18;
-pub const USER_CS_VAL: u16 = 0x23;
-pub const USER_DS_VAL: u16 = 0x2B;
-pub const USER_CS64_VAL: u16 = 0x33;
 pub const TSS32_SEL: u16 = 0x38;
 pub const RING1_CS: u16 = 0x51;
 pub const RING1_DS: u16 = 0x59;
@@ -37,17 +36,10 @@ pub const GDT_TSS64_HI: usize = 17;
 pub const GDT_KERNEL_TLS: usize = 18;
 pub const GDT_ENTRIES: usize = 19;
 
-pub const IOPB_DATA_BYTES: usize = 124;
-pub const IOPB_SIZE: usize = 125;
+pub const IOPB_SIZE: usize = arch_abi::IO_POLICY_BYTES + 1;
 
 pub const SYSCALL_FMASK: u64 = 0x47700;
 
-const IF_FLAG_U64: u64 = 1 << 9;
-const IOPL_SHIFT_U64: u64 = 12;
-const IOPL_MASK_U64: u64 = 3 << 12;
-const VIF_FLAG_U64: u64 = 1 << 19;
-const VIP_FLAG_U64: u64 = 1 << 20;
-const VM_FLAG_U64: u64 = 1 << 17;
 const SHADOW_FLAGS_U64: u64 = (1 << 32) | (1 << 33) | (1 << 34);
 
 /// Pack an 8-byte x86 segment/system descriptor into little-endian `u64`.
@@ -282,11 +274,11 @@ pub const fn build_syscall_star_core(user_cs: u16) -> u64 {
 /// - `VIF`/`VIP` cleared when `!hardware_vif`
 pub const fn sanitize_ring3_rflags_core(mut rflags: u64, hardware_vif: bool) -> u64 {
     if !hardware_vif {
-        rflags &= !(VIF_FLAG_U64 | VIP_FLAG_U64);
+        rflags &= !((eflags::VIF_FLAG | eflags::VIP_FLAG) as u64);
     }
-    rflags |= IF_FLAG_U64;
+    rflags |= eflags::IF_FLAG as u64;
     rflags &= !SHADOW_FLAGS_U64;
-    (rflags & !IOPL_MASK_U64) | (1 << IOPL_SHIFT_U64)
+    (rflags & !(eflags::IOPL_MASK as u64)) | (1u64 << eflags::IOPL_SHIFT)
 }
 
 /// The single ring-0 -> ring-3 exit decision (`entry.rs::dispatch`): a frame
@@ -294,7 +286,7 @@ pub const fn sanitize_ring3_rflags_core(mut rflags: u64, hardware_vif: bool) -> 
 /// [`sanitize_ring3_rflags_core`] flags. `None`: the frame is not a guest's
 /// (ring 0 or the ring-1 kernel resumes).
 pub const fn guest_exit_core(cs: u64, rflags: u64, hardware_vif: bool) -> Option<u64> {
-    if rflags & VM_FLAG_U64 != 0 || cs & 3 == 3 {
+    if rflags & (eflags::VM_FLAG as u64) != 0 || cs & 3 == 3 {
         Some(sanitize_ring3_rflags_core(rflags, hardware_vif))
     } else {
         None
@@ -302,10 +294,10 @@ pub const fn guest_exit_core(cs: u64, rflags: u64, hardware_vif: bool) -> Option
 }
 
 /// Copy a 124-byte `IoPolicy` into a 125-byte TSS IOPB with mandatory `0xFF` terminator.
-pub fn install_io_policy_core(denied: &[u8; IOPB_DATA_BYTES]) -> [u8; IOPB_SIZE] {
+pub fn install_io_policy_core(denied: &[u8; arch_abi::IO_POLICY_BYTES]) -> [u8; IOPB_SIZE] {
     let mut bitmap = [0xFFu8; IOPB_SIZE];
     let mut i = 0;
-    while i < IOPB_DATA_BYTES {
+    while i < arch_abi::IO_POLICY_BYTES {
         bitmap[i] = denied[i];
         i += 1;
     }

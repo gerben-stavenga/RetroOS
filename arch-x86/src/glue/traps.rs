@@ -4,38 +4,14 @@
 //! are returned to the ring-1 kernel as events via the execute() interface.
 
 use core::cell::UnsafeCell;
-use arch_abi::eflags;
 use crate::glue::paging;
 use crate::x86;
-use arch_abi::{Regs, UserMode, KernelEvent as KE};
+use arch_abi::{Regs, KernelEvent as KE};
 use crate::entry::{KernelCall, CallOutcome};
 use crate::trap::{
-    self, ExceptionTarget, GuestTrapAction, IrqAckAction, PfRoute, Ring1TrapAction, TrapMode,
+    self, GuestTrapAction, IrqAckAction, PfRoute, Ring1TrapAction, TrapScratch,
 };
 pub use crate::trap::IrqController;
-
-// The ring-3 soft-interrupt range trap reflects is the landing one.
-const _: () = {
-    let mut v = trap::USER_INT_FIRST;
-    while v < 256 {
-        let reflected = v < trap::USER_INT_END;
-        assert!(reflected == (v >= 0x14 && arch_abi::landing::user_gate(v as u8)));
-        v += 1;
-    }
-};
-const _: () = assert!(trap::TOGGLE_VM86 == arch_abi::TOGGLE_VM86_VECTOR as u64);
-const _: () = assert!(trap::EFLAGS_VM == eflags::VM_FLAG as u64);
-const _: () = assert!(
-    trap::CLEAR_TRAP32_RFLAGS
-        == (eflags::TF_FLAG | eflags::DF_FLAG | eflags::NT_FLAG | eflags::RF_FLAG | eflags::AC_FLAG | eflags::VM_FLAG) as u64
-);
-const _: () = assert!(
-    trap::CLEAR_EXC64_RFLAGS
-        == (eflags::TF_FLAG | eflags::DF_FLAG | eflags::NT_FLAG | eflags::RF_FLAG | eflags::AC_FLAG) as u64
-);
-const _: () = assert!(
-    trap::CLEAR_SOFTINT_RFLAGS == (eflags::TF_FLAG | eflags::NT_FLAG | eflags::RF_FLAG) as u64
-);
 
 // =============================================================================
 // Core call interface (ring-1 kernel → ring-0 arch via INT 0x80)
@@ -379,23 +355,13 @@ fn reflect_softint(regs: &mut Regs, vector: u8, advance_ip: bool) {
     let pushed = crate::descriptors::sanitize_ring3_rflags_core(regs.frame.rflags, false) as u32;
     let record = arch_abi::landing::reflect_record(vector, regs.code_seg(), regs.ip32(), pushed);
     crate::fixed_pages::write_scratch(&record);
-    regs.frame.rflags = trap::reflect_softint_rflags_core(regs.frame.rflags);
-    regs.set_cs32(arch_abi::USER_CS as u32);
-    regs.set_ip32(arch_abi::landing::REFLECT_VA as u32);
-}
-
-fn trap_mode(regs: &Regs) -> TrapMode {
-    match regs.mode() {
-        UserMode::VM86 => TrapMode::Vm86,
-        UserMode::Mode32 => TrapMode::Mode32,
-        UserMode::Mode64 => TrapMode::Mode64,
-    }
+    trap::reflect_softint_frame(regs);
 }
 
 /// Dispatch a guest trap over canonical registers via the single-step pure
 /// router [`trap::route_guest_trap`].
 pub(crate) fn guest_trap(regs: &mut Regs) -> Outcome {
-    match trap::route_guest_trap(regs.int_num, trap_mode(regs), regs.err_code, regs.frame.rflags, flat_code(regs)) {
+    match trap::route_guest_trap(regs.int_num, regs.mode(), regs.err_code, regs.frame.rflags, trap::flat_code(regs)) {
         GuestTrapAction::HardwareIrq(v) => {
             ack_and_queue_irq(v);
             Outcome::ReturnToKernel(KE::Irq, 0)
@@ -412,11 +378,13 @@ pub(crate) fn guest_trap(regs: &mut Regs) -> Outcome {
                 return Outcome::Resume;
             }
             regs.cr2 = addr;
-            let target = trap::classify_user_exception_target(trap_mode(regs), 14, flat_code(regs));
-            apply_user_exception(regs, target, 14, regs.err_code as u32)
+            let target = trap::classify_user_exception_target(regs.mode(), 14, trap::flat_code(regs));
+            trap::apply_user_exception(&mut X86Scratch, regs, target, 14, regs.err_code as u32);
+            Outcome::Resume
         }
         GuestTrapAction::ToggleVm86 => {
-            if !try_toggle_vm86(regs) {
+            let base = if regs.is_vm86() { 0 } else { crate::glue::descriptors::seg_base(regs.code_seg()) };
+            if !trap::try_toggle_vm86(regs, base) {
                 reflect_softint(regs, arch_abi::TOGGLE_VM86_VECTOR, false);
             }
             Outcome::Resume
@@ -426,7 +394,8 @@ pub(crate) fn guest_trap(regs: &mut Regs) -> Outcome {
             Outcome::Resume
         }
         GuestTrapAction::ReflectGp => {
-            reflect_to_user_trap(regs, arch_abi::landing::GP_HANDLER_VA);
+            X86Scratch.write_gp_record(regs);
+            trap::reflect_to_user_trap(regs, arch_abi::landing::GP_HANDLER_VA);
             Outcome::Resume
         }
         GuestTrapAction::ReflectException(target, v) => {
@@ -437,7 +406,8 @@ pub(crate) fn guest_trap(regs: &mut Regs) -> Outcome {
             } else {
                 regs.err_code as u32
             };
-            apply_user_exception(regs, target, v, detail)
+            trap::apply_user_exception(&mut X86Scratch, regs, target, v, detail);
+            Outcome::Resume
         }
         GuestTrapAction::Impossible => panic_with_regs("trap vector entry.asm never produces", regs),
     }
@@ -458,8 +428,8 @@ pub(crate) fn isr_handler_ring1(regs: &mut Regs) {
             regs.frame.rflags = u64::from(slot[3]);
             regs.frame.rsp = u64::from(slot[4]);
             regs.frame.ss = u64::from(slot[5]);
-            let target = trap::classify_user_exception_target(trap_mode(regs), v, flat_code(regs));
-            let _ = apply_user_exception(regs, target, v, regs.err_code as u32);
+            let target = trap::classify_user_exception_target(regs.mode(), v, trap::flat_code(regs));
+            trap::apply_user_exception(&mut X86Scratch, regs, target, v, regs.err_code as u32);
         }
         Ring1TrapAction::Debug => panic_with_regs("Unexpected debug exception in kernel", regs),
         Ring1TrapAction::HardwareIrq(v) => ack_and_queue_irq(v),
@@ -513,8 +483,8 @@ fn try_reflect_user_pf(regs: &mut Regs, addr: u64) -> bool {
         return false;
     };
     if !trap::should_reflect_user_pf(
-        trap_mode(regs),
-        flat_code(regs),
+        regs.mode(),
+        trap::flat_code(regs),
         regs.frame.rflags,
         addr,
         range_start,
@@ -533,138 +503,53 @@ fn try_reflect_user_pf(regs: &mut Regs, addr: u64) -> bool {
     ) {
         return false;
     }
-    const CLEAR_ON_REFLECT: u64 =
-        (eflags::VM_FLAG | eflags::DF_FLAG | eflags::TF_FLAG | eflags::RF_FLAG | eflags::NT_FLAG)
-            as u64;
-    let flat_ds = u64::from(arch_abi::USER_DS);
-    regs.frame.cs = u64::from(arch_abi::USER_CS);
-    regs.frame.rip = u64::from(entry_eip);
-    regs.frame.ss = flat_ds;
-    regs.frame.rsp = u64::from(stack_top);
-    regs.ds = flat_ds;
-    regs.es = flat_ds;
-    regs.fs = flat_ds;
-    regs.gs = flat_ds;
-    regs.frame.rflags = (regs.frame.rflags & !CLEAR_ON_REFLECT) | u64::from(eflags::IF_FLAG | 0x2);
+    trap::reflect_user_pf_frame(regs, entry_eip, stack_top);
     true
 }
 
-/// The flat user code segments: the arch landing code and the ring-3
-/// runtimes (DOS.DLL). Their traps are never a personality's client's.
-fn flat_code(regs: &Regs) -> bool {
-    regs.mode() == UserMode::Mode32
-        && matches!(regs.code_seg(), arch_abi::USER_CS | arch_abi::USER_INT_SEL)
-}
+struct X86Scratch;
 
-fn apply_user_exception(regs: &mut Regs, target: ExceptionTarget, vector: u8, detail: u32) -> Outcome {
-    match target {
-        ExceptionTarget::Unhandled64 => {
-            regs.int_num = u64::from(vector);
-            regs.err_code = u64::from(detail);
-            let bytes = unsafe {
-                core::slice::from_raw_parts(
-                    (regs as *const Regs).cast::<u8>(),
-                    core::mem::size_of::<Regs>(),
-                )
-            };
-            crate::fixed_pages::write_scratch_at(
-                (arch_abi::landing::FAULT64_RECORD_VA - arch_abi::landing::SCRATCH_VA) as usize,
-                bytes,
-            );
-            regs.frame.cs = u64::from(arch_abi::USER_CS64);
-            regs.frame.rip = arch_abi::landing::UNHANDLED_VA;
-            regs.frame.rflags = trap::reflect_user_exception64_rflags_core(regs.frame.rflags);
-            regs.rax = u64::from(vector);
-            Outcome::Resume
-        }
-        ExceptionTarget::ExcDispatch32 => {
-            regs.err_code = u64::from(detail);
-            reflect_to_user_trap(regs, arch_abi::landing::EXC_DISPATCH_VA);
-            regs.rax = u64::from(vector);
-            Outcome::Resume
-        }
-        ExceptionTarget::Unhandled32 => {
-            regs.err_code = u64::from(detail);
-            reflect_to_user_trap(regs, arch_abi::landing::UNHANDLED_VA);
-            regs.rax = u64::from(vector);
-            Outcome::Resume
-        }
+impl TrapScratch for X86Scratch {
+    fn write_fault64_record(&mut self, regs: &Regs) {
+        let bytes = unsafe {
+            core::slice::from_raw_parts(
+                (regs as *const Regs).cast::<u8>(),
+                core::mem::size_of::<Regs>(),
+            )
+        };
+        crate::fixed_pages::write_scratch_at(
+            (arch_abi::landing::FAULT64_RECORD_VA - arch_abi::landing::SCRATCH_VA) as usize,
+            bytes,
+        );
     }
-}
 
-/// Record the client state in the scratch page and resume ring 3 at `entry`
-/// (an arch trap handler in the landing page) on the arch stack.
-fn reflect_to_user_trap(regs: &mut Regs, entry: u64) {
-    use arch_abi::landing::{self, GpRecord};
-    let record = GpRecord {
-        eip: regs.ip32(),
-        cs: u32::from(regs.code_seg()),
-        eflags: regs.flags32(),
-        esp: regs.sp32(),
-        ss: u32::from(regs.stack_seg()),
-        ds: regs.ds as u32,
-        es: regs.es as u32,
-        fs: regs.fs as u32,
-        gs: regs.gs as u32,
-        eax: regs.rax as u32,
-        ebx: regs.rbx as u32,
-        ecx: regs.rcx as u32,
-        edx: regs.rdx as u32,
-        esi: regs.rsi as u32,
-        edi: regs.rdi as u32,
-        ebp: regs.rbp as u32,
-        err: regs.err_code as u32,
-        cr2: regs.cr2 as u32,
-    };
-    crate::fixed_pages::write_scratch_at(
-        (landing::GP_RECORD_VA - landing::SCRATCH_VA) as usize,
-        &record.to_bytes(),
-    );
-    let flat = u64::from(arch_abi::USER_DS);
-    let out = trap::reflect_user_trap_frame_core(
-        regs.frame.rflags,
-        entry,
-        u64::from(arch_abi::USER_CS),
-        flat,
-        landing::ARCH_STACK_TOP,
-    );
-    regs.frame.cs = out.cs;
-    regs.frame.rip = out.rip;
-    regs.frame.ss = out.ss;
-    regs.frame.rsp = out.rsp;
-    regs.ds = flat;
-    regs.es = flat;
-    regs.fs = flat;
-    regs.gs = flat;
-    regs.frame.rflags = out.rflags;
-}
-
-/// OS-agnostic Ring-0 PM16 -> VM86 mode toggle (`TOGGLE_VM86_VECTOR`, a
-/// DPL 3 gate): requires `CS` to have a paragraph-aligned base `< 1 MiB`;
-/// sets `EFLAGS.VM = 1`, `CS = base >> 4`, `SS = DS = ES = FS = GS = 0`, and
-/// masks `RIP`/`RSP` to 16 bits. The way back (`INT 0xDF` in VM86 `#GP`s) is
-/// the personality's, in its `#GP` handler.
-fn try_toggle_vm86(regs: &mut Regs) -> bool {
-    let base = if regs.is_vm86() { 0 } else { crate::glue::descriptors::seg_base(regs.code_seg()) };
-    let Some(out) = trap::try_toggle_vm86_core(
-        regs.is_vm86(),
-        base,
-        regs.frame.rip,
-        regs.frame.rsp,
-        regs.frame.rflags,
-    ) else {
-        return false;
-    };
-    regs.frame.rflags = out.rflags;
-    regs.frame.cs = out.cs;
-    regs.frame.rip = out.rip;
-    regs.frame.ss = out.ss;
-    regs.frame.rsp = out.rsp;
-    regs.ds = 0;
-    regs.es = 0;
-    regs.fs = 0;
-    regs.gs = 0;
-    true
+    fn write_gp_record(&mut self, regs: &Regs) {
+        use arch_abi::landing::{self, GpRecord};
+        let record = GpRecord {
+            eip: regs.ip32(),
+            cs: u32::from(regs.code_seg()),
+            eflags: regs.flags32(),
+            esp: regs.sp32(),
+            ss: u32::from(regs.stack_seg()),
+            ds: regs.ds as u32,
+            es: regs.es as u32,
+            fs: regs.fs as u32,
+            gs: regs.gs as u32,
+            eax: regs.rax as u32,
+            ebx: regs.rbx as u32,
+            ecx: regs.rcx as u32,
+            edx: regs.rdx as u32,
+            esi: regs.rsi as u32,
+            edi: regs.rdi as u32,
+            ebp: regs.rbp as u32,
+            err: regs.err_code as u32,
+            cr2: regs.cr2 as u32,
+        };
+        crate::fixed_pages::write_scratch_at(
+            (landing::GP_RECORD_VA - landing::SCRATCH_VA) as usize,
+            &record.to_bytes(),
+        );
+    }
 }
 
 // =============================================================================

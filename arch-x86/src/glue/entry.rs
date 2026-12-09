@@ -186,7 +186,7 @@ use super::{CallOutcome, StackFrame};
 use arch_abi::Regs;
 use arch_abi::eflags::{IF_FLAG, TF_FLAG, NT_FLAG, VM_FLAG};
 use crate::glue::{descriptors, paging, x86};
-use crate::trap::{self, EntryFrame, EntryHw, Privilege};
+use crate::trap::{self, EntryHw, Privilege};
 use crate::traps::return_to_kernel;
 use crate::traps::{arch_call, handle_ring0, isr_handler_ring1, guest_trap, Outcome};
 fn toggle_mode_if_needed(regs: &Regs, is_long: bool) -> bool {
@@ -272,7 +272,7 @@ pub unsafe extern "C" fn isr_handler(stack: &mut StackFrame, from_64: bool) -> b
     let execute_entry = from == Privilege::Kernel
         && raw_int_num == 3
         && regs.rax == arch_call::EXECUTE;
-    let to_64 = dispatch(regs, from, raw_int_num, vm86, from_64, execute_entry);
+    let to_64 = dispatch(regs, from, raw_int_num, vm86, from_64);
     unsafe { stack.decanonicalize(to_64); }
     if from == Privilege::Guest {
         crate::exec_profile::time(arch_abi::ExecutionProfileStage::Ring0ExitFrameOut);
@@ -349,66 +349,45 @@ unsafe fn prepare_espfix(stack: &mut StackFrame, long_mode: bool) {
     }
 }
 
-struct X86Entry<'a> {
-    regs: &'a mut Regs,
-    execute_entry: bool,
-}
+struct X86Entry;
 
-impl X86Entry<'_> {
-    fn pull_frame(&self, frame: &mut EntryFrame) {
-        frame.cs = self.regs.frame.cs;
-        frame.ss = self.regs.frame.ss;
-        frame.rflags = self.regs.frame.rflags;
-    }
-    fn push_frame(&mut self, frame: &EntryFrame) {
-        self.regs.frame.cs = frame.cs;
-        self.regs.frame.ss = frame.ss;
-        self.regs.frame.rflags = frame.rflags;
-    }
-}
-
-impl EntryHw for X86Entry<'_> {
+impl EntryHw for X86Entry {
     fn vme_enabled(&self) -> bool { x86::read_cr4() & x86::cr4::VME != 0 }
     fn load_vcpu(&self) -> u32 { crate::fixed_pages::load_vcpu() }
     fn store_vcpu(&mut self, bits: u32) { crate::fixed_pages::store_vcpu(bits); }
     fn can_fault(&self) -> bool { crate::memory::can_fault() }
 
-    fn handle_guest_trap(&mut self, frame: &mut EntryFrame) {
-        self.push_frame(frame);
+    fn handle_guest_trap(&mut self, regs: &mut Regs) {
         crate::exec_profile::time(arch_abi::ExecutionProfileStage::Ring0ExitFrameIn);
-        match guest_trap(self.regs) {
-            Outcome::ReturnToKernel(event, irq_vec) => return_to_kernel(self.regs, event, irq_vec),
+        match guest_trap(regs) {
+            Outcome::ReturnToKernel(event, irq_vec) => return_to_kernel(regs, event, irq_vec),
             Outcome::Resume => {}
         }
         crate::exec_profile::time(arch_abi::ExecutionProfileStage::Ring0ExitDispatch);
-        self.pull_frame(frame);
     }
 
-    fn handle_kernel_call(&mut self, frame: &mut EntryFrame) -> bool {
-        if self.execute_entry {
+    fn handle_kernel_call(&mut self, regs: &mut Regs) -> bool {
+        let is_execute = regs.rax == arch_call::EXECUTE;
+        if is_execute {
             crate::exec_profile::time(arch_abi::ExecutionProfileStage::Ring0EnterFrameIn);
         }
-        let executes = kernel_call(self.regs);
-        if self.execute_entry {
+        let executes = kernel_call(regs);
+        if is_execute {
             crate::exec_profile::time(arch_abi::ExecutionProfileStage::Ring0EnterDispatch);
         }
-        self.pull_frame(frame);
         executes
     }
 
-    fn handle_kernel_trap(&mut self, frame: &mut EntryFrame) {
-        isr_handler_ring1(self.regs);
-        self.pull_frame(frame);
+    fn handle_kernel_trap(&mut self, regs: &mut Regs) {
+        isr_handler_ring1(regs);
     }
 
-    fn bounce_to_kernel(&mut self, frame: &mut EntryFrame) {
-        return_to_kernel(self.regs, arch_abi::KernelEvent::Irq, 0);
-        self.pull_frame(frame);
+    fn bounce_to_kernel(&mut self, regs: &mut Regs) {
+        return_to_kernel(regs, arch_abi::KernelEvent::Irq, 0);
     }
 
-    fn toggle_mode_if_needed(&mut self, frame: &EntryFrame, from_64: bool) -> bool {
-        self.push_frame(frame);
-        toggle_mode_if_needed(self.regs, from_64)
+    fn toggle_mode_if_needed(&mut self, regs: &Regs, from_64: bool) -> bool {
+        toggle_mode_if_needed(regs, from_64)
     }
 
     fn sanitize_guest_exit(&self, cs: u64, rflags: u64, hardware_vif: bool) -> Option<u64> {
@@ -428,23 +407,14 @@ fn dispatch(
     int_num: u64,
     vm86: bool,
     from_64: bool,
-    execute_entry: bool,
 ) -> bool {
-    let mut frame = EntryFrame {
-        cs: regs.frame.cs,
-        ss: regs.frame.ss,
-        rflags: regs.frame.rflags,
-    };
-    let mut hw = X86Entry { regs, execute_entry };
-    match trap::dispatch_entry(&mut hw, &mut frame, from, int_num, vm86, from_64) {
-        Some(to_64) => {
-            hw.push_frame(&frame);
-            to_64
-        }
+    let mut hw = X86Entry;
+    match trap::dispatch_entry(&mut hw, regs, from, int_num, vm86, from_64) {
+        Some(to_64) => to_64,
         None => lib::compact_panic!(
             "EXECUTE of a non-guest frame: cs {:#x} rflags {:#x}",
-            frame.cs,
-            frame.rflags
+            regs.frame.cs,
+            regs.frame.rflags
         ),
     }
 }

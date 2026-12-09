@@ -16,20 +16,11 @@
 use core::cell::{SyncUnsafeCell, UnsafeCell};
 use crate::x86::{self, GdtPtr, IdtPtr};
 
-/// Segment selectors
-pub const KERNEL_CS: u16 = 0x08;
-pub const KERNEL_CS64: u16 = 0x10;   // SYSCALL CS = STAR[47:32]
-pub const KERNEL_DS: u16 = 0x18;     // SYSCALL SS = STAR[47:32]+8
-// User selectors are guest-visible ABI values shared with the interpreter
-// backend; they live in `arch-abi` and are re-exported here (the metal GDT is
-// laid out to match). Ring 3.
+/// Segment selectors (Ring 0, Ring 1, and guest-visible Ring 3 ABI values).
+pub use crate::descriptors::{
+    KERNEL_CS, KERNEL_CS64, KERNEL_DS, RING1_CS, RING1_DS, TSS32_SEL, TSS64_SEL,
+};
 pub use arch_abi::USER_CS;
-pub const TSS32_SEL: u16 = 0x38;
-pub const TSS64_SEL: u16 = 0x80;
-
-/// Segment selectors - ring 1 (OS kernel)
-pub const RING1_CS: u16 = 0x50 | 1; // Ring 1
-pub const RING1_DS: u16 = 0x58 | 1; // Ring 1
 
 /// Number of IDT entries (full 256: 0x00-0x1F exceptions, 0x20-0x2F IRQs, 0x30-0xFF user-callable)
 const IDT_ENTRIES: usize = 256;

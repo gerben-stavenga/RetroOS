@@ -27,7 +27,7 @@ open Aeneas Aeneas.Std Result trap_core
 namespace RetroosPaging.TrapClassify
 
 /-- What `route_guest_trap` promises about its returned `GuestTrapAction`. -/
-def RouteSpec (v : Nat) (mode : TrapMode) (err : Nat) (flat : Bool)
+def RouteSpec (v : Nat) (mode : arch_abi.UserMode) (err : Nat) (flat : Bool)
     (a : GuestTrapAction) : Prop :=
   let hw := 0xE0 ≤ v ∧ v ≤ 0xFE
   (hw → ∃ irq, a = .HardwareIrq irq ∧ irq.val = v) ∧
@@ -44,7 +44,7 @@ def RouteSpec (v : Nat) (mode : TrapMode) (err : Nat) (flat : Bool)
 private theorem u64_shr_3 (x : Std.U64) : (x >>> 3#i32) ⦃ _ => True ⦄ := by step*
 
 @[local step]
-private theorem classify_target_total (mode : TrapMode) (vec : Std.U8) (flat : Bool) :
+private theorem classify_target_total (mode : arch_abi.UserMode) (vec : Std.U8) (flat : Bool) :
     classify_user_exception_target mode vec flat ⦃ _ => True ⦄ := by
   unfold classify_user_exception_target
   cases mode <;> split_ifs <;> simp only [WP.spec_ok]
@@ -56,22 +56,27 @@ private theorem is_hw_irq_spec_local (v : Std.U64) :
   split_ifs <;> simp only [WP.spec_ok] <;> constructor <;> intros <;> scalar_tac
 
 @[local step]
-private theorem is_mode32_spec_local (mode : TrapMode) :
+private theorem is_mode32_spec_local (mode : arch_abi.UserMode) :
     is_mode32 mode ⦃ b => b = true ↔ mode = .Mode32 ⦄ := by
   cases mode <;> simp [is_mode32, WP.spec_ok]
 
 @[local step]
-private theorem is_mode64_spec_local (mode : TrapMode) :
+private theorem is_mode64_spec_local (mode : arch_abi.UserMode) :
     is_mode64 mode ⦃ b => b = true ↔ mode = .Mode64 ⦄ := by
   cases mode <;> simp [is_mode64, WP.spec_ok]
 
 /-- The extracted `trap_core::route_guest_trap` is total and meets `RouteSpec`. -/
 @[retroos_headline]
-theorem route_guest_trap_spec (v : U64) (mode : TrapMode)
+theorem route_guest_trap_spec (v : U64) (mode : arch_abi.UserMode)
     (err rflags : U64) (flat : Bool) :
     route_guest_trap v mode err rflags flat ⦃ a => RouteSpec v.val mode err.val flat a ⦄ := by
-  unfold route_guest_trap VEC_GP VEC_PF TOGGLE_VM86 VEC_BREAKPOINT
-    LAST_EXCEPTION SYSCALL LAST_IDT_VECTOR USER_INT_FIRST USER_INT_END
+  unfold route_guest_trap VEC_GP VEC_PF arch_abi.TOGGLE_VM86_VECTOR VEC_BREAKPOINT
+    LAST_EXCEPTION SYSCALL LAST_IDT_VECTOR arch_abi.USER_INT_VEC_START arch_abi.USER_INT_VEC_END
+    arch_abi.eflags.VIF_FLAG arch_abi.eflags.VIP_FLAG
+  step as ⟨_, _, _⟩
+  step as ⟨_, _, _⟩
+  step as ⟨_, _, _⟩
+  step as ⟨vif_vip, _⟩
   step as ⟨hw, hhw⟩
   by_cases hwt : hw = true
   · simp only [hwt, ↓reduceIte]
@@ -99,7 +104,7 @@ theorem route_guest_trap_spec (v : U64) (mode : TrapMode)
           simp [RouteSpec]
         · simp only [hsoft, ↓reduceIte]
           step as ⟨i2, _, _⟩
-          by_cases hvif : i2 = EFLAGS_VIF_VIP
+          by_cases hvif : i2 = vif_vip
           · simp only [hvif, ↓reduceIte, WP.spec_ok]
             simp [RouteSpec]
           · simp only [hvif, ↓reduceIte]
@@ -120,6 +125,9 @@ theorem route_guest_trap_spec (v : U64) (mode : TrapMode)
         simp only [↓reduceIte, WP.spec_ok]
         simp [RouteSpec]
       · simp only [h14, ↓reduceIte]
+        step as ⟨c_df, hc_df⟩
+        have hc_df_eq : c_df = 223#u64 := by scalar_tac
+        subst hc_df_eq
         by_cases hdf : v = 223#u64
         · subst hdf
           simp only [↓reduceIte, WP.spec_ok]
@@ -150,8 +158,14 @@ theorem route_guest_trap_spec (v : U64) (mode : TrapMode)
                 have hv8_1 : v8 = 1#u8 := by scalar_tac
                 exact ⟨t, by rw [hv8_1]⟩
               · simp only [hex, ↓reduceIte]
+                step as ⟨c_start, hc_start⟩
+                have hc_start_eq : c_start = 20#u64 := by scalar_tac
+                subst hc_start_eq
                 by_cases hge20 : v ≥ 20#u64
                 · simp only [hge20, ↓reduceIte]
+                  step as ⟨c_end, hc_end⟩
+                  have hc_end_eq : c_end = 223#u64 := by scalar_tac
+                  subst hc_end_eq
                   by_cases hltdf : v < 223#u64
                   · simp only [hltdf, ↓reduceIte]
                     step as ⟨m32, hm32⟩

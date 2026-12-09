@@ -57,7 +57,7 @@ theorem is_hw_irq_spec (v : Std.U64) :
 
 /-- After `normalize_vector_core` (called by `entry::StackFrame::canonicalize`),
     every vector lies in `0..=256` and `trap_core::route_guest_trap` NEVER returns `Impossible`. -/
-theorem normalize_vector_never_impossible (raw : Std.U64) (mode : TrapMode)
+theorem normalize_vector_never_impossible (raw : Std.U64) (mode : arch_abi.UserMode)
     (err rflags : Std.U64) (flat : Bool) :
     normalize_vector_core raw ⦃ v =>
       v.val ≤ 256 ∧
@@ -112,17 +112,17 @@ theorem is_allowed_ring1_msr_spec (msr : Std.U32) :
 -- ============================================================================
 
 /-- Exact routing of `classify_user_exception_target`. -/
-theorem classify_user_exception_target_spec (mode : TrapMode) (vector : Std.U8) (is_flat : Bool) :
+theorem classify_user_exception_target_spec (mode : arch_abi.UserMode) (vector : Std.U8) (is_flat : Bool) :
     classify_user_exception_target mode vector is_flat ⦃ t =>
-      (mode = TrapMode.Mode64 → t = ExceptionTarget.Unhandled64) ∧
-      (mode = TrapMode.Vm86   → t = ExceptionTarget.ExcDispatch32) ∧
-      (mode = TrapMode.Mode32 → vector.val = 1 → t = ExceptionTarget.ExcDispatch32) ∧
-      (mode = TrapMode.Mode32 → is_flat = false → t = ExceptionTarget.ExcDispatch32) ∧
-      (mode = TrapMode.Mode32 → vector.val ≠ 1 → is_flat = true → t = ExceptionTarget.Unhandled32) ⦄ := by
+      (mode = arch_abi.UserMode.Mode64 → t = ExceptionTarget.Unhandled64) ∧
+      (mode = arch_abi.UserMode.VM86   → t = ExceptionTarget.ExcDispatch32) ∧
+      (mode = arch_abi.UserMode.Mode32 → vector.val = 1 → t = ExceptionTarget.ExcDispatch32) ∧
+      (mode = arch_abi.UserMode.Mode32 → is_flat = false → t = ExceptionTarget.ExcDispatch32) ∧
+      (mode = arch_abi.UserMode.Mode32 → vector.val ≠ 1 → is_flat = true → t = ExceptionTarget.Unhandled32) ⦄ := by
   unfold classify_user_exception_target
   cases mode with
   | Mode64 => simp [WP.spec_ok]
-  | Vm86   => simp [WP.spec_ok]
+  | VM86   => simp [WP.spec_ok]
   | Mode32 =>
     by_cases h1 : vector = 1#u8
     · subst h1; simp [WP.spec_ok]
@@ -140,19 +140,21 @@ private theorem guest_exit_core_some_of_ring3_or_vm86
     (h : (rflags.bv &&& 0x20000#64) ≠ 0#64 ∨ (cs.bv &&& 3#64) = 3#64) :
     descriptors_core.guest_exit_core cs rflags hardware_vif ⦃ r =>
       ∃ rf', r = some rf' ∧ rflagsIopl rf'.bv = 1 ∧ rflagsIf rf'.bv = true ⦄ := by
-  unfold descriptors_core.guest_exit_core descriptors_core.VM_FLAG_U64
+  unfold descriptors_core.guest_exit_core descriptors_core.arch_abi.eflags.VM_FLAG
   simp only [lift, Std.bind_ok]
   step as ⟨i, hi_eq, hi_bv⟩
-  by_cases hvm : (rflags &&& i) != 0#u64
+  have hi_u64 : UScalar.cast UScalarTy.U64 i = 0x20000#u64 := by scalar_tac
+  rw [hi_u64]
+  by_cases hvm : (rflags &&& 0x20000#u64) != 0#u64
   · simp only [hvm, ↓reduceIte]
     have hsan := sanitize_ring3_rflags_core_spec rflags hardware_vif
     step as ⟨rf', hiopl, hif⟩
     exact ⟨rf', rfl, hiopl, hif⟩
   · simp only [hvm, Bool.false_eq_true, ↓reduceIte]
     have hvm0 : (rflags.bv &&& 0x20000#64) = 0#64 := by
-      have h0 : rflags &&& i = 0#u64 := UScalar.eq_of_val_eq (by simpa [bne_iff_ne] using hvm)
+      have h0 : rflags &&& 0x20000#u64 = 0#u64 := UScalar.eq_of_val_eq (by simpa [bne_iff_ne] using hvm)
       have := congrArg UScalar.bv h0
-      rw [UScalar.bv_and, hi_bv] at this
+      rw [UScalar.bv_and] at this
       exact this
     have hcs3 : (cs.bv &&& 3#64) = 3#64 := h.resolve_left (fun hc => hc hvm0)
     have hcs_eq : cs &&& 3#u64 = 3#u64 := UScalar.eq_of_val_eq (by
@@ -163,77 +165,212 @@ private theorem guest_exit_core_some_of_ring3_or_vm86
     step as ⟨rf', hiopl, hif⟩
     exact ⟨rf', rfl, hiopl, hif⟩
 
-/-- 32-bit trap reflection (`reflect_user_trap_frame_core`) sets Ring-3 segments,
-    clears `TF | DF | NT | RF | AC | VM` + upper 32 bits, and ALWAYS passes
+/-- 32-bit trap reflection (`reflect_to_user_trap`) sets flat Ring-3 segments
+    (`USER_CS = 0x23`, `USER_DS = 0x2B`), switches to `ARCH_STACK_TOP`, clears
+    `TF | DF | NT | RF | AC | VM` + upper 32 bits, and ALWAYS passes
     `guest_exit_core` with `IOPL = 1, IF = 1`. -/
-theorem reflect_user_trap_frame_guest_exit_safe
-    (rflags entry user_cs user_ds arch_stack_top : Std.U64) (hardware_vif : Bool)
-    (hring3 : (user_cs.bv &&& 3#64) = 3#64) :
-    reflect_user_trap_frame_core rflags entry user_cs user_ds arch_stack_top ⦃ out =>
-      out.cs = user_cs ∧
-      out.ss = user_ds ∧
-      out.rip = entry ∧
-      out.rsp = arch_stack_top ∧
-      (out.rflags.bv &&& 0x0007_4500#64) = 0#64 ∧
-      (out.rflags.bv &&& 0xFFFF_FFFF_0000_0000#64) = 0#64 ∧
-      descriptors_core.guest_exit_core out.cs out.rflags hardware_vif ⦃ r =>
-        ∃ rf', r = some rf' ∧ rflagsIopl rf'.bv = 1 ∧ rflagsIf rf'.bv = true ⦄ ⦄ := by
-  unfold reflect_user_trap_frame_core CLEAR_TRAP32_RFLAGS
-  simp only [lift, Std.bind_ok, WP.spec_ok]
-  refine ⟨trivial, trivial, trivial, trivial, ?_, ?_, ?_⟩
-  · simp only [UScalar.bv_and, UScalar.bv_not]
-    change ((rflags.bv &&& (~~~0x0007_4500#64 &&& 0xFFFF_FFFF#64)) &&& 0x0007_4500#64) = 0#64
-    bv_decide
-  · simp only [UScalar.bv_and, UScalar.bv_not]
-    change ((rflags.bv &&& (~~~0x0007_4500#64 &&& 0xFFFF_FFFF#64)) &&& 0xFFFF_FFFF_0000_0000#64) = 0#64
-    bv_decide
-  · exact guest_exit_core_some_of_ring3_or_vm86 user_cs _ hardware_vif (Or.inr hring3)
+private theorem clear_trap32_spec : CLEAR_TRAP32_RFLAGS ⦃ v => v = 0x0007_4500#u64 ⦄ := by
+  unfold CLEAR_TRAP32_RFLAGS
+    arch_abi.eflags.TF_FLAG arch_abi.eflags.DF_FLAG arch_abi.eflags.NT_FLAG
+    arch_abi.eflags.RF_FLAG arch_abi.eflags.AC_FLAG arch_abi.eflags.VM_FLAG
+  step*
 
-/-- 64-bit exception reflection (`reflect_user_exception64_rflags_core`) clears
-    `TF | DF | NT | RF | AC`, and with any Ring-3 `user_cs64` ALWAYS passes
-    `guest_exit_core` with `IOPL = 1, IF = 1`. -/
-theorem reflect_user_exception64_guest_exit_safe
-    (rflags user_cs64 : Std.U64) (hardware_vif : Bool)
-    (hring3 : (user_cs64.bv &&& 3#64) = 3#64) :
-    reflect_user_exception64_rflags_core rflags ⦃ rf =>
-      (rf.bv &&& 0x0005_4500#64) = 0#64 ∧
-      descriptors_core.guest_exit_core user_cs64 rf hardware_vif ⦃ r =>
+private theorem clear_exc64_spec : CLEAR_EXC64_RFLAGS ⦃ v => v = 0x0005_4500#u64 ⦄ := by
+  unfold CLEAR_EXC64_RFLAGS
+    arch_abi.eflags.TF_FLAG arch_abi.eflags.DF_FLAG arch_abi.eflags.NT_FLAG
+    arch_abi.eflags.RF_FLAG arch_abi.eflags.AC_FLAG
+  step*
+
+private theorem clear_softint_spec : CLEAR_SOFTINT_RFLAGS ⦃ v => v = 0x0001_4100#u64 ⦄ := by
+  unfold CLEAR_SOFTINT_RFLAGS arch_abi.eflags.TF_FLAG arch_abi.eflags.NT_FLAG arch_abi.eflags.RF_FLAG
+  step*
+
+private theorem clear_user_pf_spec : CLEAR_USER_PF_RFLAGS ⦃ v => v = 0x0003_4500#u64 ⦄ := by
+  unfold CLEAR_USER_PF_RFLAGS
+    arch_abi.eflags.VM_FLAG arch_abi.eflags.DF_FLAG arch_abi.eflags.TF_FLAG
+    arch_abi.eflags.RF_FLAG arch_abi.eflags.NT_FLAG
+  step*
+
+private theorem arch_stack_top_ok : arch_abi.landing.ARCH_STACK_TOP ⦃ _ => True ⦄ := by
+  unfold arch_abi.landing.ARCH_STACK_TOP arch_abi.landing.ARCH_STACK_VA arch_abi.landing.PAGE
+  step*
+
+private theorem unhandled_va_ok : arch_abi.landing.UNHANDLED_VA ⦃ _ => True ⦄ := by
+  unfold arch_abi.landing.UNHANDLED_VA arch_abi.landing.LANDING_VA arch_abi.landing.STUBS
+  step*
+
+private theorem exc_dispatch_va_ok : arch_abi.landing.EXC_DISPATCH_VA ⦃ _ => True ⦄ := by
+  unfold arch_abi.landing.EXC_DISPATCH_VA arch_abi.landing.USER_TRAPS_VA arch_abi.landing.LANDING_VA
+  step*
+
+private theorem reflect_va_ok : arch_abi.landing.REFLECT_VA ⦃ _ => True ⦄ := by
+  unfold arch_abi.landing.REFLECT_VA arch_abi.landing.LANDING_VA arch_abi.landing.STUBS
+  step*
+
+theorem reflect_to_user_trap_guest_exit_safe
+    (regs : arch_abi.Regs) (entry : Std.U64) (hardware_vif : Bool) :
+    reflect_to_user_trap regs entry ⦃ out =>
+      out.frame.cs = 0x23#u64 ∧
+      out.frame.ss = 0x2B#u64 ∧
+      out.frame.rip = entry ∧
+      out.ds = 0x2B#u64 ∧
+      out.es = 0x2B#u64 ∧
+      out.fs = 0x2B#u64 ∧
+      out.gs = 0x2B#u64 ∧
+      (out.frame.rflags.bv &&& 0x0007_4500#64) = 0#64 ∧
+      (out.frame.rflags.bv &&& 0xFFFF_FFFF_0000_0000#64) = 0#64 ∧
+      descriptors_core.guest_exit_core out.frame.cs out.frame.rflags hardware_vif ⦃ r =>
         ∃ rf', r = some rf' ∧ rflagsIopl rf'.bv = 1 ∧ rflagsIf rf'.bv = true ⦄ ⦄ := by
-  unfold reflect_user_exception64_rflags_core CLEAR_EXC64_RFLAGS
-  simp only [lift, Std.bind_ok, WP.spec_ok]
-  refine ⟨?_, guest_exit_core_some_of_ring3_or_vm86 user_cs64 _ hardware_vif (Or.inr hring3)⟩
+  have hcs : UScalar.cast UScalarTy.U64 arch_abi.USER_CS = 0x23#u64 := by
+    unfold arch_abi.USER_CS; decide
+  have hds : UScalar.cast UScalarTy.U64 arch_abi.USER_DS = 0x2B#u64 := by
+    unfold arch_abi.USER_DS; decide
+  unfold reflect_to_user_trap
+  rw [hcs, hds]
+  simp only [lift, Std.bind_ok]
+  step with arch_stack_top_ok as ⟨_⟩
+  step with clear_trap32_spec as ⟨c, hc⟩
+  subst hc
+  refine ⟨?_, ?_, ?_⟩
+  · simp only [UScalar.bv_and, UScalar.bv_not]
+    change ((regs.frame.rflags.bv &&& (~~~0x0007_4500#64 &&& 0xFFFF_FFFF#64)) &&& 0x0007_4500#64) = 0#64
+    bv_decide
+  · simp only [UScalar.bv_and, UScalar.bv_not]
+    change ((regs.frame.rflags.bv &&& (~~~0x0007_4500#64 &&& 0xFFFF_FFFF#64)) &&& 0xFFFF_FFFF_0000_0000#64) = 0#64
+    bv_decide
+  · exact guest_exit_core_some_of_ring3_or_vm86 0x23#u64 _ hardware_vif (Or.inr (by decide))
+
+/-- Pure `TrapScratch` model whose scratch writes succeed cleanly without altering
+    control flow. -/
+def modelTrapScratch : TrapScratch Unit where
+  write_fault64_record _ _ := ok ()
+  write_gp_record _ _ := ok ()
+
+/-- `apply_user_exception` for ANY `ExceptionTarget` (`Unhandled64`, `ExcDispatch32`,
+    `Unhandled32`) sets `rax = vector`, installs a Ring-3 code segment (`0x33` or `0x23`),
+    and ALWAYS passes `guest_exit_core` with `IOPL = 1, IF = 1`. -/
+theorem apply_user_exception_guest_exit_safe
+    (regs : arch_abi.Regs) (target : ExceptionTarget) (vector : Std.U8) (detail : Std.U32)
+    (hardware_vif : Bool) :
+    apply_user_exception modelTrapScratch () regs target vector detail ⦃ res =>
+      res.2.rax.val = vector.val ∧
+      (res.2.frame.cs.bv &&& 3#64) = 3#64 ∧
+      descriptors_core.guest_exit_core res.2.frame.cs res.2.frame.rflags hardware_vif ⦃ r =>
+        ∃ rf', r = some rf' ∧ rflagsIopl rf'.bv = 1 ∧ rflagsIf rf'.bv = true ⦄ ⦄ := by
+  cases target with
+  | Unhandled64 =>
+    have hcs64 : UScalar.cast UScalarTy.U64 arch_abi.USER_CS64 = 0x33#u64 := by
+      unfold arch_abi.USER_CS64; decide
+    unfold apply_user_exception modelTrapScratch
+    rw [hcs64]
+    simp only [lift, Std.bind_ok]
+    step with unhandled_va_ok as ⟨_⟩
+    step with clear_exc64_spec as ⟨c, hc⟩
+    subst hc
+    refine ⟨by scalar_tac, by decide,
+      guest_exit_core_some_of_ring3_or_vm86 0x33#u64 _ hardware_vif (Or.inr (by decide))⟩
+  | ExcDispatch32 =>
+    unfold apply_user_exception modelTrapScratch
+    simp only [lift, Std.bind_ok]
+    step with exc_dispatch_va_ok as ⟨_⟩
+    step with reflect_to_user_trap_guest_exit_safe _ _ hardware_vif as ⟨out, hcs, _, _, _, _, _, _, _, _, hge⟩
+    refine ⟨by scalar_tac, by rw [hcs]; decide, hge⟩
+  | Unhandled32 =>
+    unfold apply_user_exception modelTrapScratch
+    simp only [lift, Std.bind_ok]
+    step with unhandled_va_ok as ⟨_⟩
+    step with reflect_to_user_trap_guest_exit_safe _ _ hardware_vif as ⟨out, hcs, _, _, _, _, _, _, _, _, hge⟩
+    refine ⟨by scalar_tac, by rw [hcs]; decide, hge⟩
+
+/-- Soft-interrupt reflection (`reflect_softint_frame`) sets `cs = USER_CS (0x23)`,
+    clears `TF | NT | RF`, and ALWAYS passes `guest_exit_core` with `IOPL = 1, IF = 1`. -/
+theorem reflect_softint_frame_guest_exit_safe
+    (regs : arch_abi.Regs) (hardware_vif : Bool) :
+    reflect_softint_frame regs ⦃ out =>
+      out.frame.cs = 0x23#u64 ∧
+      (out.frame.rflags.bv &&& 0x0001_4100#64) = 0#64 ∧
+      descriptors_core.guest_exit_core out.frame.cs out.frame.rflags hardware_vif ⦃ r =>
+        ∃ rf', r = some rf' ∧ rflagsIopl rf'.bv = 1 ∧ rflagsIf rf'.bv = true ⦄ ⦄ := by
+  have hcs : UScalar.cast UScalarTy.U64 arch_abi.USER_CS = 0x23#u64 := by
+    unfold arch_abi.USER_CS; decide
+  unfold reflect_softint_frame
+  rw [hcs]
+  simp only [lift, Std.bind_ok]
+  step with clear_softint_spec as ⟨c, hc⟩
+  subst hc
+  step with reflect_va_ok as ⟨_⟩
+  refine ⟨?_, guest_exit_core_some_of_ring3_or_vm86 0x23#u64 _ hardware_vif (Or.inr (by decide))⟩
   simp only [UScalar.bv_and, UScalar.bv_not]
-  change ((rflags.bv &&& ~~~0x0005_4500#64) &&& 0x0005_4500#64) = 0#64
+  change ((regs.frame.rflags.bv &&& ~~~0x0001_4100#64) &&& 0x0001_4100#64) = 0#64
   bv_decide
 
-/-- PM16 → VM86 toggle (`try_toggle_vm86_core`) enforces `!is_vm86`, `seg_base < 1 MiB`,
-    paragraph alignment, 16-bit `cs/rip/rsp`, `ss = 0`, `VM = 1`, and ALWAYS passes
-    `guest_exit_core` with `IOPL = 1, IF = 1`. -/
+/-- User `#PF` reflection (`reflect_user_pf_frame`) installs flat Ring-3 segments
+    (`USER_CS = 0x23`, `USER_DS = 0x2B`) and ALWAYS passes `guest_exit_core`
+    with `IOPL = 1, IF = 1`. -/
+theorem reflect_user_pf_frame_guest_exit_safe
+    (regs : arch_abi.Regs) (entry_eip stack_top : Std.U32) (hardware_vif : Bool) :
+    reflect_user_pf_frame regs entry_eip stack_top ⦃ out =>
+      out.frame.cs = 0x23#u64 ∧
+      out.frame.ss = 0x2B#u64 ∧
+      out.frame.rip.val = entry_eip.val ∧
+      out.frame.rsp.val = stack_top.val ∧
+      descriptors_core.guest_exit_core out.frame.cs out.frame.rflags hardware_vif ⦃ r =>
+        ∃ rf', r = some rf' ∧ rflagsIopl rf'.bv = 1 ∧ rflagsIf rf'.bv = true ⦄ ⦄ := by
+  have hcs : UScalar.cast UScalarTy.U64 arch_abi.USER_CS = 0x23#u64 := by
+    unfold arch_abi.USER_CS; decide
+  have hds : UScalar.cast UScalarTy.U64 arch_abi.USER_DS = 0x2B#u64 := by
+    unfold arch_abi.USER_DS; decide
+  unfold reflect_user_pf_frame arch_abi.eflags.IF_FLAG arch_abi.eflags.FIXED_ONE
+  rw [hcs, hds]
+  simp only [lift, Std.bind_ok]
+  step with clear_user_pf_spec as ⟨c, hc⟩
+  subst hc
+  step*
+  refine ⟨by scalar_tac, by scalar_tac,
+    guest_exit_core_some_of_ring3_or_vm86 0x23#u64 _ hardware_vif (Or.inr (by decide))⟩
+
+/-- PM16 → VM86 toggle (`try_toggle_vm86`) enforces `!is_vm86`, `seg_base < 1 MiB`,
+    paragraph alignment, 16-bit `cs/rip/rsp`, `ss = ds = es = fs = gs = 0`, `VM = 1`,
+    and ALWAYS passes `guest_exit_core` with `IOPL = 1, IF = 1`. -/
 theorem try_toggle_vm86_guest_exit_safe
-    (is_vm86 : Bool) (seg_base : Std.U32) (rip rsp rflags : Std.U64) (hardware_vif : Bool) :
-    try_toggle_vm86_core is_vm86 seg_base rip rsp rflags ⦃ res =>
-      (res.isSome ↔ is_vm86 = false ∧ seg_base.val < 0x10_0000 ∧ (seg_base.bv &&& 0xF#32) = 0#32) ∧
-      ∀ out, res = some out →
-        out.cs.val < 0x10000 ∧
-        out.rip.val < 0x10000 ∧
-        out.rsp.val < 0x10000 ∧
-        out.ss.val = 0 ∧
-        (out.rflags.bv &&& 0x20000#64) = 0x20000#64 ∧
-        descriptors_core.guest_exit_core out.cs out.rflags hardware_vif ⦃ r =>
-          ∃ rf', r = some rf' ∧ rflagsIopl rf'.bv = 1 ∧ rflagsIf rf'.bv = true ⦄ ⦄ := by
-  unfold try_toggle_vm86_core EFLAGS_VM
-  simp only [lift]
-  cases is_vm86 with
-  | true => simp [WP.spec_ok]
-  | false =>
-    simp only [Bool.false_eq_true, ↓reduceIte]
+    (regs : arch_abi.Regs) (seg_base : Std.U32) (hardware_vif : Bool) :
+    try_toggle_vm86 regs seg_base ⦃ res =>
+      (res.1 = true ↔ (regs.frame.rflags.bv &&& 0x20000#64) = 0#64 ∧ seg_base.val < 0x10_0000 ∧ (seg_base.bv &&& 0xF#32) = 0#32) ∧
+      (res.1 = true →
+        res.2.frame.cs.val < 0x10000 ∧
+        res.2.frame.rip.val < 0x10000 ∧
+        res.2.frame.rsp.val < 0x10000 ∧
+        res.2.frame.ss = 0#u64 ∧
+        res.2.ds = 0#u64 ∧
+        res.2.es = 0#u64 ∧
+        res.2.fs = 0#u64 ∧
+        res.2.gs = 0#u64 ∧
+        (res.2.frame.rflags.bv &&& 0x20000#64) = 0x20000#64 ∧
+        descriptors_core.guest_exit_core res.2.frame.cs res.2.frame.rflags hardware_vif ⦃ r =>
+          ∃ rf', r = some rf' ∧ rflagsIopl rf'.bv = 1 ∧ rflagsIf rf'.bv = true ⦄) ⦄ := by
+  unfold try_toggle_vm86 arch_abi.eflags.VM_FLAG
+  simp only [lift, Std.bind_ok]
+  step as ⟨vm32, hvm32, _⟩
+  have hvm_eq : UScalar.cast UScalarTy.U64 vm32 = 0x20000#u64 := by scalar_tac
+  rw [hvm_eq]
+  by_cases hvm : (regs.frame.rflags &&& 0x20000#u64) != 0#u64
+  · simp only [hvm, ↓reduceIte, WP.spec_ok]
+    refine ⟨⟨(fun h => by cases h), fun ⟨h0, _, _⟩ => ?_⟩, fun h => by cases h⟩
+    have h0' : regs.frame.rflags &&& 0x20000#u64 = 0#u64 := UScalar.eq_of_val_eq (by
+      have := congrArg BitVec.toNat h0; simpa [UScalar.bv_and] using this)
+    simp [h0'] at hvm
+  · simp only [hvm, Bool.false_eq_true, ↓reduceIte]
+    have hvm0 : (regs.frame.rflags.bv &&& 0x20000#64) = 0#64 := by
+      have h0 : regs.frame.rflags &&& 0x20000#u64 = 0#u64 := UScalar.eq_of_val_eq (by simpa [bne_iff_ne] using hvm)
+      have := congrArg UScalar.bv h0
+      simpa [UScalar.bv_and] using this
     by_cases hge : seg_base ≥ 0x100000#u32
     · simp only [hge, ↓reduceIte, WP.spec_ok]
-      refine ⟨⟨(fun h => by cases h), fun ⟨_, hlt, _⟩ => by scalar_tac⟩, fun _ h => by cases h⟩
-    · simp only [hge, ↓reduceIte, Std.bind_ok]
+      refine ⟨⟨(fun h => by cases h), fun ⟨_, hlt, _⟩ => by scalar_tac⟩, fun h => by cases h⟩
+    · simp only [hge, ↓reduceIte]
       by_cases hne : (seg_base &&& 15#u32) != 0#u32
       · simp only [hne, ↓reduceIte, WP.spec_ok]
-        refine ⟨⟨(fun h => by cases h), fun ⟨_, _, h0⟩ => ?_⟩, fun _ h => by cases h⟩
+        refine ⟨⟨(fun h => by cases h), fun ⟨_, _, h0⟩ => ?_⟩, fun h => by cases h⟩
         have hlo0 : seg_base &&& 15#u32 = 0#u32 := UScalar.eq_of_val_eq (by
           have := congrArg BitVec.toNat h0; simpa [UScalar.bv_and] using this)
         simp [hlo0] at hne
@@ -245,24 +382,23 @@ theorem try_toggle_vm86_guest_exit_safe
         have hlt : seg_base.val < 0x10_0000 := by scalar_tac
         have hshr : (seg_base >>> 4#i32) ⦃ sh => sh.val = seg_base.val / 16 ⦄ := by step*
         step as ⟨sh, hsh_val⟩
-        refine ⟨⟨fun _ => ⟨hlt, hlo0⟩, fun _ => rfl⟩, ?_⟩
-        rintro out ⟨⟩
+        refine ⟨⟨fun _ => ⟨hvm0, hlt, hlo0⟩, fun _ => trivial⟩, fun _ => ?_⟩
         have hcs_lt : (UScalar.cast .U64 sh).val < 0x10000 := by
           have h1 : sh.val < 0x10000 := by omega
           simpa [UScalar.cast_val_mod_pow_of_inBounds_eq] using h1
-        have hrip_lt : (rip &&& 65535#u64).val < 0x10000 := by
-          have : (rip &&& 65535#u64).bv < 0x10000#64 := by
-            simp only [UScalar.bv_and]; change (rip.bv &&& 65535#64) < 0x10000#64; bv_decide
+        have hrip_lt : (regs.frame.rip &&& 65535#u64).val < 0x10000 := by
+          have : (regs.frame.rip &&& 65535#u64).bv < 0x10000#64 := by
+            simp only [UScalar.bv_and]; change (regs.frame.rip.bv &&& 65535#64) < 0x10000#64; bv_decide
           simpa [BitVec.lt_def] using this
-        have hrsp_lt : (rsp &&& 65535#u64).val < 0x10000 := by
-          have : (rsp &&& 65535#u64).bv < 0x10000#64 := by
-            simp only [UScalar.bv_and]; change (rsp.bv &&& 65535#64) < 0x10000#64; bv_decide
+        have hrsp_lt : (regs.frame.rsp &&& 65535#u64).val < 0x10000 := by
+          have : (regs.frame.rsp &&& 65535#u64).bv < 0x10000#64 := by
+            simp only [UScalar.bv_and]; change (regs.frame.rsp.bv &&& 65535#64) < 0x10000#64; bv_decide
           simpa [BitVec.lt_def] using this
-        let rfVm : Std.U64 := rflags ||| 0x20000#u64
+        let rfVm : Std.U64 := regs.frame.rflags ||| 0x20000#u64
         have hvm1 : (rfVm.bv &&& 0x20000#64) = 0x20000#64 := by
-          have hor : rfVm.bv = rflags.bv ||| 0x20000#64 := rfl
+          have hor : rfVm.bv = regs.frame.rflags.bv ||| 0x20000#64 := rfl
           rw [hor]; bv_decide
-        refine ⟨hcs_lt, hrip_lt, hrsp_lt, rfl, hvm1, ?_⟩
+        refine ⟨hcs_lt, hrip_lt, hrsp_lt, hvm1, ?_⟩
         exact guest_exit_core_some_of_ring3_or_vm86 (UScalar.cast .U64 sh) rfVm hardware_vif
           (Or.inl (by rw [hvm1]; decide))
 
@@ -372,13 +508,13 @@ theorem should_reflect_user_pf_flat32 (rflags addr : Std.U64) (rs re : Std.U32) 
     should_reflect_user_pf .Mode32 true rflags addr rs re = .ok false := by
   rfl
 
-theorem should_reflect_user_pf_tf (mode : TrapMode) (flat : Bool)
+theorem should_reflect_user_pf_tf (mode : arch_abi.UserMode) (flat : Bool)
     (rflags addr : Std.U64) (rs re : Std.U32)
-    (htf : (rflags &&& EFLAGS_TF) ≠ 0#u64) :
+    (htf : (rflags &&& 0x100#u64) ≠ 0#u64) :
     should_reflect_user_pf mode flat rflags addr rs re ⦃ b => b = false ⦄ := by
   cases mode
-  · unfold should_reflect_user_pf; step*
-  · unfold should_reflect_user_pf; cases flat <;> step*
+  · unfold should_reflect_user_pf arch_abi.eflags.TF_FLAG; step*
+  · unfold should_reflect_user_pf arch_abi.eflags.TF_FLAG; cases flat <;> step*
   · unfold should_reflect_user_pf; simp only [WP.spec_ok]
 
 -- ============================================================================
@@ -397,7 +533,7 @@ theorem route_ring1_trap_espfix (vector : Std.U64) (espfix_ss : Std.U16)
   step*
 
 /-- `route_guest_trap` never returns `Impossible` for any valid IDT vector or `SYSCALL`. -/
-theorem route_guest_trap_total (vector : Std.U64) (mode : TrapMode)
+theorem route_guest_trap_total (vector : Std.U64) (mode : arch_abi.UserMode)
     (err_code rflags : Std.U64) (flat_code : Bool)
     (hvec : vector.val ≤ 256) :
     route_guest_trap vector mode err_code rflags flat_code ⦃ a => a ≠ .Impossible ⦄ := by
@@ -432,50 +568,55 @@ structure EntryState where
   deriving Repr
 
 /-- `EntryHw` model wired directly to `descriptors_core.guest_exit_core`. -/
-def modelEntryHw (onGuest : EntryState → EntryFrame → EntryState × EntryFrame)
-    (onKcall : EntryState → EntryFrame → Bool × EntryState × EntryFrame)
-    (onKtrap : EntryState → EntryFrame → EntryState × EntryFrame)
-    (onToggle : EntryState → EntryFrame → Bool → Bool × EntryState)
+def modelEntryHw (onGuest : EntryState → arch_abi.Regs → EntryState × arch_abi.Regs)
+    (onKcall : EntryState → arch_abi.Regs → Bool × EntryState × arch_abi.Regs)
+    (onKtrap : EntryState → arch_abi.Regs → EntryState × arch_abi.Regs)
+    (onToggle : EntryState → arch_abi.Regs → Bool → Bool × EntryState)
     (isEspfix : Std.U64 → Std.U64 → Bool) : EntryHw EntryState where
   vme_enabled s := ok s.vme
   load_vcpu s := ok s.vcpu
   store_vcpu s b := ok { s with vcpu := b }
   can_fault s := ok s.canFault
-  handle_guest_trap s f := ok (onGuest s f)
-  handle_kernel_call s f := ok (onKcall s f)
-  handle_kernel_trap s f := ok (onKtrap s f)
-  bounce_to_kernel s f := ok ({ s with bounced := true }, { f with cs := 0x51#u64, rflags := f.rflags &&& (~~~EFLAGS_VM) })
-  toggle_mode_if_needed s f f64 := ok (onToggle s f f64)
+  handle_guest_trap s r := ok (onGuest s r)
+  handle_kernel_call s r := ok (onKcall s r)
+  handle_kernel_trap s r := ok (onKtrap s r)
+  bounce_to_kernel s r := ok
+    ({ s with bounced := true },
+     { r with frame := { r.frame with cs := 0x51#u64, rflags := r.frame.rflags &&& (~~~0x20000#u64) } })
+  toggle_mode_if_needed s r f64 := ok (onToggle s r f64)
   sanitize_guest_exit _ cs rf hwVif := descriptors_core.guest_exit_core cs rf hwVif
   is_espfix_resume _ cs ss := ok (isEspfix cs ss)
 
 /-- `finish_entry` NEVER exits to Ring 3 / VM86 when `canFault = false`:
     any under-funded guest frame is bounced to Ring 1 before mode-toggle/IRET. -/
 theorem finish_entry_bounces_underfunded
-    (onGuest : EntryState → EntryFrame → EntryState × EntryFrame)
-    (onKcall : EntryState → EntryFrame → Bool × EntryState × EntryFrame)
-    (onKtrap : EntryState → EntryFrame → EntryState × EntryFrame)
+    (onGuest : EntryState → arch_abi.Regs → EntryState × arch_abi.Regs)
+    (onKcall : EntryState → arch_abi.Regs → Bool × EntryState × arch_abi.Regs)
+    (onKtrap : EntryState → arch_abi.Regs → EntryState × arch_abi.Regs)
     (isEspfix : Std.U64 → Std.U64 → Bool)
-    (s : EntryState) (f : EntryFrame) (from64 : Bool)
-    (hguest : ((f.rflags &&& EFLAGS_VM) != 0#u64) = true ∨ (f.cs &&& 3#u64) = 3#u64)
+    (s : EntryState) (r : arch_abi.Regs) (from64 : Bool)
+    (hguest : ((r.frame.rflags &&& 0x20000#u64) != 0#u64) = true ∨ (r.frame.cs &&& 3#u64) = 3#u64)
     (hnofault : s.canFault = false) :
-    finish_entry (modelEntryHw onGuest onKcall onKtrap (fun st _ b => (b, st)) isEspfix) s f from64 ⦃ r =>
-      r.2.1.bounced = true ∧ r.2.2.cs = 0x51#u64 ⦄ := by
-  unfold finish_entry modelEntryHw EntryFrame.is_vm86
+    finish_entry (modelEntryHw onGuest onKcall onKtrap (fun st _ b => (b, st)) isEspfix) s r from64 ⦃ res =>
+      res.2.1.bounced = true ∧ res.2.2.frame.cs = 0x51#u64 ⦄ := by
+  unfold finish_entry modelEntryHw arch_abi.eflags.VM_FLAG arch_abi.eflags.VIF_FLAG arch_abi.eflags.VIP_FLAG
   simp only [hnofault, lift, Std.bind_ok]
+  step*
+  have hvm_eq : UScalar.cast UScalarTy.U64 i = 0x20000#u64 := by scalar_tac
+  rw [hvm_eq]
   step with privilege_from_raw_spec as ⟨p, hp1, _⟩
   have hpg : p = .Guest := hp1.mpr hguest
   subst hpg
   simp only [Privilege.Insts.CoreCmpPartialEqPrivilege.eq, decide_true, ↓reduceIte,
     Std.bind_ok, Bool.false_eq_true]
   -- After bounce_to_kernel, cs = 0x51 (CPL=1) and VM=0, so guest_exit_core returns none.
-  have hvm0 : ((f.rflags &&& ~~~EFLAGS_VM) &&& EFLAGS_VM) = 0#u64 := by
-    have hbv : ((f.rflags &&& ~~~EFLAGS_VM) &&& EFLAGS_VM).bv = 0#64 := by
+  have hvm0 : ((r.frame.rflags &&& ~~~0x20000#u64) &&& 0x20000#u64) = 0#u64 := by
+    have hbv : ((r.frame.rflags &&& ~~~0x20000#u64) &&& 0x20000#u64).bv = 0#64 := by
       simp only [UScalar.bv_and, UScalar.bv_not]
-      change (f.rflags.bv &&& ~~~EFLAGS_VM.bv) &&& EFLAGS_VM.bv = 0#64
+      change (r.frame.rflags.bv &&& ~~~(0x20000#64)) &&& 0x20000#64 = 0#64
       bv_decide
-    exact UScalar.eq_of_val_eq (by change ((f.rflags &&& ~~~EFLAGS_VM) &&& EFLAGS_VM).bv.toNat = (0#64).toNat; rw [hbv])
-  have hvm_ne : (((f.rflags &&& ~~~EFLAGS_VM) &&& EFLAGS_VM) != 0#u64) = false := by
+    exact UScalar.eq_of_val_eq (by change ((r.frame.rflags &&& ~~~0x20000#u64) &&& 0x20000#u64).bv.toNat = (0#64).toNat; rw [hbv])
+  have hvm_ne : (((r.frame.rflags &&& ~~~0x20000#u64) &&& 0x20000#u64) != 0#u64) = false := by
     rw [hvm0]; decide
   step*
   simp only [hvm_ne, Bool.false_eq_true, ↓reduceIte, Std.bind_ok]
@@ -487,26 +628,25 @@ theorem finish_entry_bounces_underfunded
     have hguest_out := (hres rf rfl).1
     rcases hguest_out with hvm | hcs
     · apply hvm
-      change (f.rflags.bv &&& ~~~EFLAGS_VM.bv) &&& 131072#64 = 0#64
-      have h3 : EFLAGS_VM.bv = 131072#64 := by unfold EFLAGS_VM; decide
-      rw [h3]; bv_decide
+      change (r.frame.rflags.bv &&& ~~~(0x20000#64)) &&& 0x20000#64 = 0#64
+      bv_decide
     · exact absurd hcs (by decide)
 
 /-- `dispatch_entry` rejects any kernel `EXECUTE` (`from = Kernel`, `int_num = 3`)
     whose target frame is neither a guest frame nor an espfix resume (`returns none`). -/
 theorem dispatch_entry_rejects_non_guest_execute
-    (onGuest : EntryState → EntryFrame → EntryState × EntryFrame)
-    (onKcall : EntryState → EntryFrame → Bool × EntryState × EntryFrame)
-    (onKtrap : EntryState → EntryFrame → EntryState × EntryFrame)
-    (onToggle : EntryState → EntryFrame → Bool → Bool × EntryState)
+    (onGuest : EntryState → arch_abi.Regs → EntryState × arch_abi.Regs)
+    (onKcall : EntryState → arch_abi.Regs → Bool × EntryState × arch_abi.Regs)
+    (onKtrap : EntryState → arch_abi.Regs → EntryState × arch_abi.Regs)
+    (onToggle : EntryState → arch_abi.Regs → Bool → Bool × EntryState)
     (isEspfix : Std.U64 → Std.U64 → Bool)
-    (s : EntryState) (f : EntryFrame) (vm86 from64 : Bool)
-    (hexec : (onKcall s f).1 = true)
-    (hnonguest : descriptors_core.guest_exit_core (onKcall s f).2.2.cs (onKcall s f).2.2.rflags false = ok none)
-    (hnoespfix : isEspfix (onKcall s f).2.2.cs (onKcall s f).2.2.ss = false) :
+    (s : EntryState) (r : arch_abi.Regs) (vm86 from64 : Bool)
+    (hexec : (onKcall s r).1 = true)
+    (hnonguest : descriptors_core.guest_exit_core (onKcall s r).2.2.frame.cs (onKcall s r).2.2.frame.rflags false = ok none)
+    (hnoespfix : isEspfix (onKcall s r).2.2.frame.cs (onKcall s r).2.2.frame.ss = false) :
     dispatch_entry (modelEntryHw onGuest onKcall onKtrap onToggle isEspfix)
-      s f .Kernel 3#u64 vm86 from64 ⦃ r => r.1 = none ⦄ := by
-  rcases hk : onKcall s f with ⟨ex, s1, f1⟩
+      s r .Kernel 3#u64 vm86 from64 ⦃ res => res.1 = none ⦄ := by
+  rcases hk : onKcall s r with ⟨ex, s1, r1⟩
   simp only [hk] at hexec hnonguest hnoespfix
   subst hexec
   unfold dispatch_entry modelEntryHw VEC_BREAKPOINT
