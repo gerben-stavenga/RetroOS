@@ -43,9 +43,11 @@ pub(crate) fn install() {
     crate::exc::install();
     let entry = landing::entry_va(landing::exception_entry(13)) as usize as *mut u32;
     let stack = landing::EXC_STACK_VA as usize as *mut u32;
+    let gp_pass = landing::GP_PASSTHROUGH_VA as usize as *mut u32;
     let top = (&raw const crate::irq::PF_STACK) as usize + crate::irq::PF_STACK_BYTES;
     unsafe {
         core::ptr::write_volatile(stack, top as u32);
+        core::ptr::write_volatile(gp_pass, u32::from(crate::dos_data().viopl >= 2));
         core::ptr::write_volatile(entry, dos_gp_run as *const () as usize as u32);
     }
 }

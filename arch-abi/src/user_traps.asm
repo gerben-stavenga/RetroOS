@@ -33,14 +33,13 @@ bits 32
 G         equ 0xBFFFA020              ; landing::GP_RECORD_VA
 VCPU      equ 0xBFFFE000              ; landing::VCPU_VA
 EXC_STACK equ 0xBFFFBF04              ; landing::EXC_STACK_VA
+GP_PASS   equ 0xBFFFBF08              ; landing::GP_PASSTHROUGH_VA
 TABLE_EXC equ 0xBFFFB000 + 256*4      ; landing::entry_va(exception_entry(0))
 RESUME    equ 0xBFFF9000              ; landing::RESUME_VA
 VIF       equ 1 << 19
 VIP       equ 1 << 20
 TF        equ 1 << 8
 VM        equ 1 << 17
-IOPL      equ 3 << 12
-IOPL1     equ 1 << 12
 
 ; Offsets in G (landing::GpRecord).
 G_EIP equ 0
@@ -71,10 +70,11 @@ exc_dispatch:                         ; landing::EXC_DISPATCH_VA
 
     times 0x40 - ($ - $$) db 0xCC
 gp:                                   ; landing::GP_HANDLER_VA
+    cmp dword [GP_PASS], 0
+    jne .pass                         ; personality wants CLI/STI (learning/step mode)
     mov eax, [G + G_FL]
-    and eax, TF | VM | IOPL
-    cmp eax, IOPL1
-    jne .pass                         ; VM86, stepping or learning: the personality's
+    test eax, TF | VM
+    jnz .pass                         ; VM86 or stepping: the personality's
     mov esi, [G + G_EIP]
     mov eax, [G + G_CS]
     mov es, ax

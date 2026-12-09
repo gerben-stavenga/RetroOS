@@ -109,6 +109,10 @@ pub const VCPU_BITS: u32 = (1 << 19) | (1 << 20);
 /// Stack top the arch `#GP` / exception dispatcher switches to before
 /// continuing at the table entry (0: stay on the arch stack). The process sets it.
 pub const EXC_STACK_VA: u64 = TABLE_VA + 0xF04;
+/// When nonzero, `user_traps.asm` forwards protected-mode `CLI`/`STI` to the
+/// process's exception-13 handler instead of handling them on the strict fast path
+/// (used by DOS learning/stepping modes `viopl >= 2`).
+pub const GP_PASSTHROUGH_VA: u64 = TABLE_VA + 0xF08;
 
 /// Whether `INT v` from 32-bit protected-mode code is a ring-3 soft interrupt
 /// (slot v) rather than a kernel gate. Vectors 9, 0Fh, 11h and 12h are BIOS
@@ -384,7 +388,7 @@ const _: () = assert!(TABLE_VA + PAGE as u64 <= LANDING_VA && SCRATCH_VA + PAGE 
     && ARCH_STACK_TOP <= SCRATCH_VA);
 const _: () = assert!(GP_RECORD_VA + GP_RECORD_BYTES as u64 <= SCRATCH_VA + PAGE as u64
     && SCRATCH_VA + S_REFLECT_BYTES as u64 <= GP_RECORD_VA);
-const _: () = assert!(EXC_STACK_VA + 4 <= TABLE_VA + PAGE as u64);
+const _: () = assert!(GP_PASSTHROUGH_VA + 4 <= TABLE_VA + PAGE as u64);
 // Every fixed address fits the 32-bit offsets the table and stubs hold.
 const _: () = assert!(FIXED_END <= 1 << 32);
 
@@ -439,7 +443,7 @@ mod tests {
         // user_traps.asm spells its addresses as `equ`s; each must appear as
         // an operand in the assembled bytes.
         let has = |v: u64| USER_TRAPS.windows(4).any(|w| w == (v as u32).to_le_bytes());
-        for v in [GP_RECORD_VA, VCPU_VA, EXC_STACK_VA, entry_va(exception_entry(0)), RESUME_VA,
+        for v in [GP_RECORD_VA, VCPU_VA, EXC_STACK_VA, GP_PASSTHROUGH_VA, entry_va(exception_entry(0)), RESUME_VA,
 
                   GP_RECORD_VA + core::mem::offset_of!(GpRecord, esp) as u64,
                   GP_RECORD_VA + core::mem::offset_of!(GpRecord, ebp) as u64,

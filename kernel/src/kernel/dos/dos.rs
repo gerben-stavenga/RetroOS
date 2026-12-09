@@ -390,6 +390,10 @@ pub(super) fn rm_native_syscall<A: crate::Core>(machine: &mut A, kt: &mut thread
                 dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, viopl)),
                 policy.viopl,
             );
+            machine.write::<u32>(
+                arch_abi::landing::GP_PASSTHROUGH_VA,
+                u32::from(policy.viopl >= 2),
+            );
             dos.cpu_limit_override = policy.cpu_percent;
             dos.cpu_pacer = super::cpu_pacing::CpuPacer::from_percent(policy.cpu_percent);
             regs.clear_flag32(eflags::CF_FLAG);
