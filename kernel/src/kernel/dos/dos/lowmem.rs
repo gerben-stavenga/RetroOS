@@ -205,14 +205,6 @@ pub(crate) const fn default_pm_vector(vector: u8) -> (u16, u32) {
     (dos_abi::ROM_SEL, vector_slot_off(vector) as u32)
 }
 
-/// Read `(sel, off)` for PM interrupt `vector` from `DOS.DLL`'s `.bss` `PM_VECTORS`.
-pub(crate) fn read_pm_vector<A: crate::Core>(machine: &A, vector: u8) -> (u16, u32) {
-    let addr = dos_dll_header().pm_vectors as u64 + (vector as u64) * 8;
-    let off = machine.read::<u32>(addr);
-    let sel = machine.read::<u16>(addr + 4);
-    (sel, off)
-}
-
 /// Fill `DOS.DLL`'s `.bss` `PM_VECTORS` with default entries and clear `dpmi_client_use32`.
 pub(crate) fn reset_pm_vectors_mem<A: crate::Core>(machine: &mut A) {
     let mut entries = [PmVectorEntry::default(); 256];

@@ -843,6 +843,12 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
         }
         if !(0x3C0..=0x3DF).contains(&port) {
             let now_ns = dos_chipset_now_ns();
+            if regs.err_code == 1
+                && let Some(val) = crate::audio::port_in(port, now_ns)
+            {
+                regs.rax = (regs.rax & !0xFF) | u64::from(val);
+                resume_user_frame(&regs);
+            }
             let chipset = crate::irq::chipset_mut(now_ns);
             match regs.err_code {
                 1 => {
@@ -960,6 +966,27 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
             }
             let now_ns = dos_chipset_now_ns();
             let chipset = crate::irq::chipset_mut(now_ns);
+            if let Some(raised) = crate::audio::port_out(port, regs.rax as u8, now_ns, &mut chipset.vpic) {
+                if raised {
+                    let dl = chipset.next_deadline_ns();
+                    chipset.set_armed_deadline_ns(dl);
+                    let status = (u32::from(chipset.vpic.peek().is_some()) << 16)
+                        | u32::from(chipset.vpic.irr_mask());
+                    unsafe { core::ptr::write(ctx_ptr, regs) };
+                    let _ = os_syscall5(
+                        SYS_SIGRETURN,
+                        5,
+                        0, // SyncIrq
+                        dl as u32,
+                        (dl >> 32) as u32,
+                        status,
+                    );
+                    loop {
+                        unsafe { core::arch::asm!("ud2", options(noreturn)) };
+                    }
+                }
+                resume_user_frame(&regs);
+            }
             let res = chipset.port_out_full(port, regs.rax as u8, now_ns);
             match res {
                 pc_chipset::PortOutResult::Handled => resume_user_frame(&regs),

@@ -148,8 +148,6 @@ pub(super) mod vdma;
 pub(super) use vdma::*;
 pub(super) mod vsb;
 pub(super) use vsb::*;
-pub(super) mod vgus;
-pub(super) use vgus::*;
 pub(super) mod vmpu;
 pub(super) use vmpu::*;
 
@@ -336,14 +334,13 @@ impl PcMachine {
 /// Shared only at the sound-device boundary; guest CPU/PIC state stays local.
 pub struct AudioDevices {
     pub sb: SoundBlaster,
-    pub gus: Gus,
     pub mpu: Mpu,
     pub pending_irqs: u16,
     service_ns: Option<u64>,
 }
 impl AudioDevices {
     fn new() -> Self {
-        Self { sb: SoundBlaster::new(), gus: Gus::new(), mpu: Mpu::new(),
+        Self { sb: SoundBlaster::new(), mpu: Mpu::new(),
             pending_irqs: 0, service_ns: None }
     }
 }
@@ -353,14 +350,13 @@ impl AudioDevices {
     /// to the guest core. The surrounding Shared guard excludes port accesses.
     /// Returns the rendered prefix; the engine retains unfilled output for retry.
     pub(crate) fn needs_clock(&self) -> bool {
-        self.sb.needs_irq_service() || self.gus.needs_clock()
+        self.sb.needs_irq_service()
     }
     pub(crate) fn next_deadline(&self, now: u64) -> Option<u64> {
         if self.pending_irqs != 0 { return Some(now); }
         let last = self.service_ns.unwrap_or(now);
         let sb = self.sb.needs_irq_service().then(|| last.saturating_add(1_000_000));
-        let gus = self.gus.next_event_ns().map(|delta| last.saturating_add(delta));
-        sb.into_iter().chain(gus).chain(self.sb.clock_deadline()).min()
+        sb.into_iter().chain(self.sb.clock_deadline()).min()
     }
     pub fn mix(&mut self, now_ns: u64, span: crate::kernel::sound::AudioSpan<'_>) -> usize {
         self.mix_with(now_ns, span, None)
@@ -386,9 +382,7 @@ impl AudioDevices {
             sb.mix_resident(span.rate, span.frames, span.physical_sb, copy);
             sb.clock_tick(now_ns, &mut irq, self.sb.blaster.irq);
         }
-        self.gus.mix_into(span.rate, span.base_frame, span.frames);
         self.mpu.mix_into(span.rate, span.base_frame, span.frames);
-        self.gus.deliver_events(&mut irq);
         for line in 0..16 { if irq.is_requested(line) { self.pending_irqs |= 1 << line; } }
         count
     }
@@ -624,8 +618,6 @@ pub fn emulate_inb<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, port: u1
         p if pc.audio.with(|audio| audio.sb.owns(p)) => {
             pc.audio.lock().sb.sb_read(machine, p)
         }
-        // Gravis UltraSound (GF1) — exists only when ULTRASND declared it.
-        p if pc.audio.with(|audio| audio.gus.owns(p)) => pc.audio.lock().gus.io_read(machine, p),
         // MPU-401 / General MIDI — exists only when BLASTER declared P<port>.
         p if emulated_mpu(pc, p) => pc.audio.lock().mpu.io_read(p),
         // Virtual 8237 DMA controller. SB channel count register is
@@ -659,10 +651,6 @@ pub fn emulate_outb<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, _regs: 
             let mut audio = pc.audio.lock();
             audio.sb.sb_write(machine, &pc.dma, p, val);
             pc.sb_probe_delay = Some(audio.sb.probe_is_stepping());
-        }
-        // Gravis UltraSound (GF1) — exists only when ULTRASND declared it.
-        p if pc.audio.with(|audio| audio.gus.owns(p)) => {
-            pc.audio.lock().gus.io_write(machine, &pc.dma, &mut pc.irq_lines, p, val);
         }
         // MPU-401 / General MIDI — exists only when BLASTER declared P<port>.
         p if emulated_mpu(pc, p) => pc.audio.lock().mpu.io_write(p, val),
@@ -879,8 +867,8 @@ pub fn audio_service<A: crate::Core>(
 ) {
     let Some(mut audio) = pc.audio.try_lock() else { return };
     // A busy mixer must not discard a GF1 timer interval or DMA capture.
-    let dt_ns = audio.service_ns.replace(now_ns).map_or(dt_ns, |last| now_ns.saturating_sub(last));
-    let AudioDevices { sb, gus, mpu, pending_irqs, .. } = &mut *audio;
+    let _dt_ns = audio.service_ns.replace(now_ns).map_or(dt_ns, |last| now_ns.saturating_sub(last));
+    let AudioDevices { sb, mpu, pending_irqs, .. } = &mut *audio;
     let vpic = &mut pc.irq_lines;
     for irq in 0..16 { if *pending_irqs & (1 << irq) != 0 { vpic.raise(irq); } }
     *pending_irqs = 0;
@@ -890,9 +878,6 @@ pub fn audio_service<A: crate::Core>(
     if let SbDevice::Emulated(emu) = device {
         emu.deliver_trigger_irq(vpic, blaster.irq);
         emu.deliver_probe_irq(now_ns, vpic, blaster.irq);
-    }
-    if dt_ns != 0 {
-        gus.advance(dt_ns, vpic);
     }
     mpu.tick(machine, pushed);
 }

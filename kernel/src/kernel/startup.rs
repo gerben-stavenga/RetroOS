@@ -3382,35 +3382,6 @@ fn dump_virtual_hw<A: crate::Core>(machine: &mut A, dos: &thread::DosState<A>) {
     crate::kernel::dos::dump_if_ring();
     let audio = dos.pc.audio.lock();
     audio.sb.dump_state();
-    audio.gus.dump_state();
-    if audio.gus.present && audio.gus.irq < 16 {
-        let vector = if audio.gus.irq < 8 {
-            0x08u8 + audio.gus.irq
-        } else {
-            0x70u8 + audio.gus.irq - 8
-        };
-        let (pm_sel, pm_off) = crate::kernel::dos::read_pm_vector(machine, vector);
-        let ivt = usize::from(vector) * 4;
-        let rm_off = machine.read::<u16>(ivt as u64);
-        let rm_seg = machine.read::<u16>((ivt + 2) as u64);
-        crate::compact_dbg_println!(
-            "[GUSIRQ] irq={} vector={:02X} pm={:04X}:{:08X} rm={:04X}:{:04X}",
-            audio.gus.irq, vector, pm_sel, pm_off, rm_seg, rm_off
-        );
-        // DOS extenders may install a callback on a remapped or chained IRQ
-        // vector. Show the whole legacy IRQ ranges while diagnosing silence.
-        for vec in (0x08usize..0x10).chain(0x70..0x78) {
-            let (sel, off) = crate::kernel::dos::read_pm_vector(machine, vec as u8);
-            let ivt = vec * 4;
-            let rm_off = machine.read::<u16>(ivt as u64);
-            let rm_seg = machine.read::<u16>((ivt + 2) as u64);
-            crate::compact_dbg_println!(
-                "[IRQVEC] {:02X} pm={:04X}:{:08X} rm={:04X}:{:04X}",
-                vec, sel, off, rm_seg, rm_off
-            );
-        }
-    }
-    crate::kernel::dos::dump_gus_ring();
 }
 
 /// The monitor controls cycle profiling for the event loop and workers.

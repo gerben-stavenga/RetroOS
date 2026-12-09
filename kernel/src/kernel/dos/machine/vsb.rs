@@ -58,7 +58,6 @@ use super::*;
 /// many-voice wavetable synth, while trackers such as FT2 upload an already
 /// mixed stream and play it through one or two voices. A fixed attenuation
 /// measured from the former made the latter quieter by 11.5 dB.
-pub(super) const GUS_SCALE_Q16: i32 = 65_536;
 
 /// The General MIDI synth, level-matched the same way and for the same reason.
 ///

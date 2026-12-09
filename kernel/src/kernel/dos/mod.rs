@@ -354,7 +354,6 @@ impl<A: crate::Core> DosState<A> {
         crate::kernel::memory::reset(machine, 0xD0, 16);
         release_dll_extmem(machine, None);
         let pc = &mut self.pc;
-        pc.audio.lock().gus.reset(machine, &mut pc.irq_lines);
         pc.audio.lock().mpu.reset();
     }
 
@@ -741,10 +740,7 @@ fn try_enter_burst<A: crate::Core>(
         return;
     }
     let (ap_start, ap_end) = trapped_planar_aperture(dos);
-    let (gus_base, mpu_base) = {
-        let audio = dos.pc.audio.lock();
-        (audio.gus.base, audio.mpu.burst_base())
-    };
+    let (gus_base, mpu_base) = (0u16, dos.pc.audio.lock().mpu.burst_base());
     let dll_sp = machine.read::<u32>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, sp)));
     if dll_sp < dos::dos_dll_header().main_stack_bottom + 4096 {
         return;
@@ -899,10 +895,7 @@ fn commit_burst<A: crate::Core>(
             let mut chunk = [dos_abi::BurstOp { target: 0, value: 0, _pad: 0 }; 256];
             let mut done = 0usize;
             if ctx.mode == dos_abi::BURST_MODE_IO {
-                let (gus_base, mpu_base) = {
-                    let audio = dos.pc.audio.lock();
-                    (audio.gus.base, audio.mpu.burst_base())
-                };
+                let (gus_base, mpu_base) = (0u16, dos.pc.audio.lock().mpu.burst_base());
                 while done < count {
                     let n = (count - done).min(chunk.len());
                     let byte_len = n * core::mem::size_of::<dos_abi::BurstOp>();
@@ -1161,10 +1154,7 @@ fn handle_event_inner<A: crate::Core>(
                                     if start_probe_delay(machine, dos, regs) {
                                         return thread::KernelAction::Done;
                                     }
-                                    let (gus_base, mpu_base) = {
-                                        let audio = dos.pc.audio.lock();
-                                        (audio.gus.base, audio.mpu.burst_base())
-                                    };
+                                    let (gus_base, mpu_base) = (0u16, dos.pc.audio.lock().mpu.burst_base());
                                     if is_burst_trigger_port(port, gus_base, mpu_base) {
                                         try_enter_burst(machine, dos, regs, dos_abi::BURST_MODE_IO);
                                     }
@@ -1360,10 +1350,7 @@ fn handle_event_inner<A: crate::Core>(
             if start_probe_delay(machine, dos, regs) {
                 return thread::KernelAction::Done;
             }
-            let (gus_base, mpu_base) = {
-                let audio = dos.pc.audio.lock();
-                (audio.gus.base, audio.mpu.burst_base())
-            };
+            let (gus_base, mpu_base) = (0u16, dos.pc.audio.lock().mpu.burst_base());
             if is_burst_trigger_port(port, gus_base, mpu_base) {
                 try_enter_burst(machine, dos, regs, dos_abi::BURST_MODE_IO);
             }
@@ -1379,10 +1366,7 @@ fn handle_event_inner<A: crate::Core>(
             if start_probe_delay(machine, dos, regs) {
                 return thread::KernelAction::Done;
             }
-            let (gus_base, mpu_base) = {
-                let audio = dos.pc.audio.lock();
-                (audio.gus.base, audio.mpu.burst_base())
-            };
+            let (gus_base, mpu_base) = (0u16, dos.pc.audio.lock().mpu.burst_base());
             if is_burst_trigger_port(port, gus_base, mpu_base) {
                 try_enter_burst(machine, dos, regs, dos_abi::BURST_MODE_IO);
             }
@@ -1579,7 +1563,6 @@ pub fn exec_dos_into<A: crate::Core>(machine: &mut A, threads: &mut thread::Thre
     if let thread::Personality::Dos(old) = &mut current.personality {
         old.pc.audio.lock().sb.release_dma_pool(machine, &mut current.kernel.vcpu);
         let pc = &mut old.pc;
-        pc.audio.lock().gus.reset(machine, &mut pc.irq_lines);
         pc.audio.lock().mpu.reset();
     }
     // Construct directly in the personality's final storage. Keeping a
@@ -1708,7 +1691,6 @@ pub(super) fn stage_dos_boot_handoff_raw<A: crate::Core>(
         crate::compact_println!("DOS CPU limit: {}%", dos_state.cpu_pacer.percent());
     }
     dos_state.pc.audio.lock().sb.configure_from_env(parent_env);
-    dos_state.pc.audio.lock().gus.configure_from_env(parent_env);
     dos_state.pc.audio.lock().mpu.configure_from_env(parent_env, crate::kernel::midi_bank::get());
 
     // Stage image at DOS_BOOT_IMAGE_BASE and DosBootMeta at DOS_BOOT_META_BASE.
@@ -1771,7 +1753,6 @@ pub fn run_init_program<A: crate::Core>(machine: &mut A, dos_template: &mut DosT
     if let thread::Personality::Dos(old) = &mut t.personality {
         old.pc.audio.lock().sb.release_dma_pool(machine, &mut t.kernel.vcpu);
         let pc = &mut old.pc;
-        pc.audio.lock().gus.reset(machine, &mut pc.irq_lines);
         pc.audio.lock().mpu.reset();
     }
     let vga = DosVideo::Vga(EmulatedVga::initial_mode3());
@@ -1859,13 +1840,6 @@ pub fn snapshot_parent_env<A: crate::Core>(machine: &mut A, _regs: &mut Regs, do
 /// No-op when the thread isn't a DPMI client.
 /// Dump the zero-perturbation virtual-IF chain ring (F12 state key).
 pub fn dump_if_ring() {
-}
-
-/// Dump the zero-perturbation GUS port-access ring (F12 state key). Pairs with
-/// `dump_if_ring` to diagnose a wedged/storming GUS ISR: shows the exact
-/// register cycle the handler loops on, tagged with `irq=1` for ISR-context.
-pub fn dump_gus_ring() {
-    machine::vgus::dump_gus_ring();
 }
 
 pub fn dump_dpmi_state<A: crate::Core>(machine: &mut A, dos: &thread::DosState<A>, regs: &Regs) {
@@ -2246,7 +2220,6 @@ fn log_pm_ud<A: crate::Core>(machine: &mut A, dos: &thread::DosState<A>, regs: &
 }
 
 pub use dfs::{configure_drive, reset_configured_drives};
-pub(crate) use dos::read_pm_vector;
 
 /// Release Ring-3 extended-memory blocks and physical-device mappings
 /// matching `owner` (or all of them when `owner` is `None`, on thread exit).
