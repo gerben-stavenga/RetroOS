@@ -1,5 +1,6 @@
 import RetroosPaging.UnifiedCpuIsolation
 import RetroosPaging.Ring0Trap
+import RetroosPaging.PagingIsolation
 import RetroosPaging.SupplyRefinement
 import RetroosPaging.HardwareBridge
 import ArchAbi.Headline
@@ -16,12 +17,13 @@ import ArchAbi.Headline
        explicit `axiom` exposed by `#print axioms`.
     2. **No quietly narrowed conclusions**:
        - `retroos_ring3_isolation_full_run` covers arbitrarily many
-         Ring-3 → trap → Ring-0 → resume cycles. Ring 0's own resume paths
-         (reflection, resume gate, VM86 toggle, IRQ return: stores through
-         checked user walks, then the `guest_exit_core` funnel) are PROVED in
-         `Ring0Trap`, in every paging mode; what stays axiomatic is the glue's
-         conformance to that shape (Axiom 3a) and the paging / ring-1 kernel
-         path (Axiom 3b).
+         Ring-3 → trap → Ring-0 → resume cycles. Both Ring 0's own resume paths
+         (reflection, resume gate, VM86 toggle, IRQ return: `Ring0Trap`) AND
+         Ring 0's paging paths (leaf PTE writes, COW downgrades, kernel-half
+         mappings, and non-leaf zeroed-table installs/clears: `PagingIsolation`)
+         are PROVED in every paging mode; what stays axiomatic is the glue's
+         conformance to those shapes (Axiom 3a) and non-paging ring-1 kernel
+         calls (Axiom 3b).
        - `retroos_ring3_isolation_until_first_trap` is explicitly named for
          single-burst execution until the first trap.
        - `retroos_cow_pf_resume_long64_from_boot` is explicitly named for
@@ -57,6 +59,7 @@ open HardwareBridge
 open SupplyRefinement
 open ArchAbi.Machine
 open Ring0Trap
+open PagingIsolation
 
 -- ============================================================================
 -- 0. Axiom Bodies (shared by the axioms and the joint satisfiability witness)
@@ -72,15 +75,22 @@ abbrev Ax2Body (cpu : UnifiedCpuState) (uis : BitVec 16) : Prop :=
   (∀ g, cpu.idt[13]? = some g → gateSelector g ≠ uis) ∧
   (∀ g, cpu.idt[14]? = some g → gateSelector g ≠ uis)
 
-/-- How ring 0 leaves a ring-3 trap: resume ring 3 itself, or run the
-    paging / ring-1 kernel path and come back with some state. -/
+/-- How ring 0 leaves a ring-3 trap: resume ring 3 itself, run the proved
+    paging path (leaf PTE writes + non-leaf zeroed-table installs/clears), or
+    hand off to the ring-1 kernel for non-paging arch calls. -/
 inductive Ring0Outcome where
-  /-- Ring 0's own resume: these stores, then IRET through `guest_exit_core`
-      with this frame's CS and RFLAGS; `exitFlags` is what the funnel returned. -/
+  /-- Ring 0's own non-paging resume: these stores, then IRET through
+      `guest_exit_core` with this frame's CS and RFLAGS; `exitFlags` is what
+      the funnel returned. -/
   | resume (effs : List Ring0Effect) (cs rflags : Aeneas.Std.U64) (hardwareVif : Bool)
       (exitFlags : Aeneas.Std.U64)
-  /-- The paging path (`#PF`, copy-on-write) or the ring-1 kernel's event
-      handling and arch calls, ending in the state it resumes. -/
+  /-- Ring 0's paging path (`#PF` demand paging, COW privatization, kernel/heap
+      mappings, fork/teardown): allowed data stores, leaf PTE writes, and
+      non-leaf table clears / zeroed-table installs, then `guest_exit_core`. -/
+  | viaPaging (effs : List PagingEffect) (cs rflags : Aeneas.Std.U64) (hardwareVif : Bool)
+      (exitFlags : Aeneas.Std.U64)
+  /-- Non-paging ring-1 kernel event handling and arch calls (e.g. descriptor /
+      context switches), ending in the state it resumes. -/
   | viaKernel (cpu' : UnifiedCpuState)
 
 /-- The safety the full run needs at every resume: the invariant and the
@@ -91,19 +101,24 @@ abbrev ResumeSafe (cpu : UnifiedCpuState) (kf : BitVec 64 → Prop) (vb : BitVec
   (∀ g, cpu.idt[13]? = some g → gateSelector g ≠ uis) ∧
   (∀ g, cpu.idt[14]? = some g → gateSelector g ≠ uis)
 
-/-- Body of Axiom 3a: ring 0's own resumes have the proved shape — every
-    bookkeeping store avoids page-table and descriptor frames (user stores
-    need nothing: they are checked), and the exit funnel admits the frame. -/
+/-- Body of Axiom 3a: ring 0's own resumes (`.resume`) and paging paths
+    (`.viaPaging`) have the proved shapes — every store / PTE write / zeroed-table
+    install obeys its side condition, and `guest_exit_core` admits the frame. -/
 abbrev Ax3aBody (kf : BitVec 64 → Prop) (vb : BitVec 32) (kcs uis : BitVec 16)
     (dispatch : UnifiedCpuState → Nat → Ring0Outcome) : Prop :=
-  ∀ (cpu : UnifiedCpuState) (vec : Nat) effs cs rflags hv rf',
+  (∀ (cpu : UnifiedCpuState) (vec : Nat) effs cs rflags hv rf',
     ResumeSafe cpu kf vb kcs uis →
     dispatch cpu vec = .resume effs cs rflags hv rf' →
     EffectsAllowed cpu effs ∧
-    descriptors_core.guest_exit_core cs rflags hv = Aeneas.Std.Result.ok (some rf')
+    descriptors_core.guest_exit_core cs rflags hv = Aeneas.Std.Result.ok (some rf')) ∧
+  (∀ (cpu : UnifiedCpuState) (vec : Nat) effs cs rflags hv rf',
+    ResumeSafe cpu kf vb kcs uis →
+    dispatch cpu vec = .viaPaging effs cs rflags hv rf' →
+    PagingEffectsAllowed kf cpu effs ∧
+    descriptors_core.guest_exit_core cs rflags hv = Aeneas.Std.Result.ok (some rf'))
 
-/-- Body of Axiom 3b: the paging / ring-1 kernel path preserves the
-    invariant and the `#GP`/`#PF` gates. -/
+/-- Body of Axiom 3b: non-paging ring-1 kernel paths preserve the invariant
+    and the `#GP`/`#PF` gates. -/
 abbrev Ax3bBody (kf : BitVec 64 → Prop) (vb : BitVec 32) (kcs uis : BitVec 16)
     (dispatch : UnifiedCpuState → Nat → Ring0Outcome) : Prop :=
   ∀ (cpu : UnifiedCpuState) (vec : Nat) cpu',
@@ -159,26 +174,24 @@ axiom boot_idt_gp_pf_safe : Ax2Body bootedCpu bootedUserIntSel
 /-- What `arch-metal`'s ring 0 does with a ring-3 trap (`traps.rs`). -/
 axiom ring0Dispatch : UnifiedCpuState → Nat → Ring0Outcome
 
-/-- **AXIOM 3a (Ring-0 Resume Glue Conformance)**:
-    When ring 0 resumes ring 3 itself (exception reflection, the resume gate,
-    the VM86 toggle, a hardware interrupt), its unproved glue only stores
-    through `fixed_pages::user_store` / `copy_writable_low` (user walk checked
-    present, user and writable) or into kernel data outside page-table and
-    descriptor frames, and leaves through the extracted `guest_exit_core`
-    (`entry.rs::dispatch`), which admits the frame.
-    What the resume then guarantees is PROVED: `Ring0Trap.ring0_resume_preserves_inv`.
-    *To eliminate*: extract the reflection frame builders and the glue's store
-    sequence. -/
+/-- **AXIOM 3a (Ring-0 Resume & Paging Glue Conformance)**:
+    When ring 0 resumes ring 3 itself (`.resume`: exception reflection, resume
+    gate, VM86 toggle, hardware interrupt) or executes a paging transition
+    (`.viaPaging`: `#PF` demand paging, COW privatization, kernel/heap
+    mappings, fork/teardown), its unproved glue obeys the effect side
+    conditions (`EffectsAllowed` / `PagingEffectsAllowed`) and leaves through
+    the extracted `guest_exit_core`, which admits the frame.
+    What both paths then guarantee is PROVED: `Ring0Trap.ring0_resume_preserves_inv`
+    and `PagingIsolation.ring0_paging_preserves_inv` across all 3 paging modes. -/
 axiom ring0_resume_conforms :
   Ax3aBody bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel ring0Dispatch
 
-/-- **AXIOM 3b (Paging and Ring-1 Kernel Path)**:
-    A trap ring 0 hands to paging (`#PF`, copy-on-write privatization,
-    high-memory transfers) or to the ring-1 kernel (whose arch calls change
-    mappings, descriptors and the next frame) comes back in a state that
-    preserves `UnifiedRing3Inv` and safe `#GP`/`#PF` gates.
-    *To eliminate*: connect `paging2.rs` / `mapping.rs` (partly proved in the
-    refinement files) and the arch-call surface to `UnifiedCpuState`. -/
+/-- **AXIOM 3b (Non-Paging Ring-1 Kernel Path)**:
+    A trap ring 0 hands to the ring-1 kernel for non-paging arch calls (e.g.
+    descriptor or context switches) comes back in a state that preserves
+    `UnifiedRing3Inv` and safe `#GP`/`#PF` gates.
+    (Paging modifications themselves are now discharged by `PagingIsolation`
+    via `.viaPaging`.) -/
 axiom ring0_kernel_path_preserves_ring3_inv :
   Ax3bBody bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel ring0Dispatch
 
@@ -186,10 +199,11 @@ axiom ring0_kernel_path_preserves_ring3_inv :
 noncomputable def ring0HandleAndResume (cpu : UnifiedCpuState) (vec : Nat) : UnifiedCpuState :=
   match ring0Dispatch cpu vec with
   | .resume effs cs _ _ rf' => guestExit (applyEffects cpu effs) (cs.bv.setWidth 16) rf'.bv
+  | .viaPaging effs cs _ _ rf' => guestExit (applyPagingEffects cpu effs) (cs.bv.setWidth 16) rf'.bv
   | .viaKernel cpu' => cpu'
 
-/-- The ring-0 handler keeps the run safe: the resume case by the
-    `Ring0Trap` proof (from Axiom 3a's shape), the kernel case by Axiom 3b. -/
+/-- The ring-0 handler keeps the run safe: `.resume` by `Ring0Trap`,
+    `.viaPaging` by `PagingIsolation`, and `.viaKernel` by Axiom 3b. -/
 private theorem ring0_handler_preserves_ring3_inv (cpu : UnifiedCpuState) (vec : Nat)
     (hsafe : ResumeSafe cpu bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel) :
     ResumeSafe (ring0HandleAndResume cpu vec)
@@ -197,8 +211,15 @@ private theorem ring0_handler_preserves_ring3_inv (cpu : UnifiedCpuState) (vec :
   unfold ring0HandleAndResume
   cases hd : ring0Dispatch cpu vec with
   | resume effs cs rflags hv rf' =>
-    obtain ⟨hallowed, hexit⟩ := ring0_resume_conforms cpu vec effs cs rflags hv rf' hsafe hd
+    obtain ⟨hallowed, hexit⟩ := ring0_resume_conforms.1 cpu vec effs cs rflags hv rf' hsafe hd
     have h := ring0_resume_preserves_inv cpu bootedKernelFrames bootedVectorBase bootedKernelCs
+      bootedUserIntSel hsafe.1 effs hallowed cs rflags hv rf' hexit
+    refine ⟨h.1, ?_, ?_⟩
+    · rw [h.2]; exact hsafe.2.1
+    · rw [h.2]; exact hsafe.2.2
+  | viaPaging effs cs rflags hv rf' =>
+    obtain ⟨hallowed, hexit⟩ := ring0_resume_conforms.2 cpu vec effs cs rflags hv rf' hsafe hd
+    have h := ring0_paging_preserves_inv cpu bootedKernelFrames bootedVectorBase bootedKernelCs
       bootedUserIntSel hsafe.1 effs hallowed cs rflags hv rf' hexit
     refine ⟨h.1, ?_, ?_⟩
     · rw [h.2]; exact hsafe.2.1
@@ -418,7 +439,7 @@ theorem all_axioms_satisfiable :
     ⟨cowCpu, cowM, hc, hmode, havail, hpool, hcow_pfn, hpath, _⟩
   exact ⟨cpu, (fun f => f = 0x3#64), 0x100000#32, 0x08#16, 0x1B#16, (fun c _ => .viaKernel c),
     ⟨m, s, hw, managed, pt, ent⟩, cowCpu, cowM,
-    hinv, ⟨hgp, hpf⟩, (fun _ _ _ _ _ _ _ _ hd => nomatch hd),
+    hinv, ⟨hgp, hpf⟩, ⟨(fun _ _ _ _ _ _ _ _ hd => nomatch hd), (fun _ _ _ _ _ _ _ _ hd => nomatch hd)⟩,
     (fun _ _ _ hs hd => by cases hd; exact hs), hsupply,
     ⟨hc, hmode, havail, hpool, hcow_pfn, hpath⟩⟩
 

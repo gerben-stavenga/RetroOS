@@ -6,6 +6,7 @@ import RetroosPaging.KvmRefinement
 import RetroosPaging.KernelHalf
 import RetroosPaging.TrapClassify
 import RetroosPaging.Ring0Trap
+import RetroosPaging.PagingIsolation
 import RetroosPaging.LowCowResume
 import RetroosPaging.ModeAlignment
 import RetroosPaging.TrapGlue
@@ -132,7 +133,16 @@ run_meta do
     ``RetroosPaging.TrapGlue.apply_user_exception_guest_exit_safe,
     ``RetroosPaging.TrapGlue.reflect_softint_frame_guest_exit_safe,
     ``RetroosPaging.TrapGlue.reflect_user_pf_frame_guest_exit_safe,
-    ``RetroosPaging.TrapGlue.try_toggle_vm86_guest_exit_safe]
+    ``RetroosPaging.TrapGlue.try_toggle_vm86_guest_exit_safe,
+    ``RetroosPaging.PagingIsolation.isPtFrame_preserved_by_leaf_write,
+    ``RetroosPaging.PagingIsolation.leaf_pte_write_preserves_inv,
+    ``RetroosPaging.PagingIsolation.zeroed_table_write_preserves_inv,
+    ``RetroosPaging.PagingIsolation.zero_is_zeroed_table_word_safe,
+    ``RetroosPaging.PagingIsolation.kernel_leaf_e64_is_leaf_word_safe,
+    ``RetroosPaging.PagingIsolation.clear_hw_writable_e32_not_user_writable,
+    ``RetroosPaging.PagingIsolation.clear_hw_writable_e64_leaf_word_safe,
+    ``RetroosPaging.PagingIsolation.build_kernel_entry_e64_leaf_word_safe,
+    ``RetroosPaging.PagingIsolation.ring0_paging_preserves_inv]
   for decl in checks do
     checkAxioms { decl := decl, axioms := [] }
   logInfo m!"Rust frame audit passed: {checks.length} model-level conformance checks"

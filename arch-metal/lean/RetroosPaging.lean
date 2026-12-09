@@ -21,6 +21,7 @@ import RetroosPaging.ModeAlignment
 import RetroosPaging.SupplyRefinement
 import RetroosPaging.UnifiedCpuIsolation
 import RetroosPaging.Ring0Trap
+import RetroosPaging.PagingIsolation
 import RetroosPaging.TrapGlue
 import RetroosPaging.TrustBase
 import RetroosPaging.Audit
