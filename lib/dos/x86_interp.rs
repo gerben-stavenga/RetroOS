@@ -6,9 +6,8 @@ use arch_abi::eflags::{
     AF_FLAG, CF_FLAG, DF_FLAG, OF_FLAG, PF_FLAG, RF_FLAG, SF_FLAG, TF_FLAG, VIF_FLAG, VIP_FLAG,
     ZF_FLAG,
 };
-use arch_abi::instruction::{self, Address, Alu, Operation, PortOperand, Segment, Shift, StoreSource};
-use arch_abi::page_supply::{FAULT_PAGES, PageInput};
-use arch_abi::{GuestBytes, IoSize, PAGE_SIZE, Regs, UserMode};
+use instruction::{self, Address, Alu, IoSize, Operation, PortOperand, Segment, Shift, StoreSource};
+use arch_abi::{PAGE_SIZE, Regs, UserMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stop {
@@ -17,7 +16,6 @@ pub enum Stop {
     DebugOrInterrupt,
     SegmentLimit,
     Memory { address: u64, write: bool },
-    NeedPages,
 }
 
 /// Memory operations issued by the interpreter. A string read with a
@@ -77,6 +75,21 @@ impl SegmentView {
             writable,
             flat_rw: base == 0 && first == 0 && last == u32::MAX && readable && writable,
         })
+    }
+
+    /// A real-mode (VM86) segment: base `seg << 4`, 64 KiB, 16-bit,
+    /// readable and writable (VM86 has no segment protection).
+    pub fn real_mode(seg: u16) -> Self {
+        Self {
+            base: u32::from(seg) << 4,
+            first: 0,
+            last: 0xFFFF,
+            default32: false,
+            executable: true,
+            readable: true,
+            writable: true,
+            flat_rw: false,
+        }
     }
 
     pub fn user_segment(base: u32, limit: u32, executable: bool) -> Self {
@@ -197,24 +210,6 @@ impl Segments {
 }
 
 /// Run at most `budget` instructions, charging one unit per REP iteration.
-/// On a stop, IP identifies the next instruction or a partially completed
-/// REP, whose count and indices reflect its completed iterations.
-///
-/// The caller owns the backing supply and gets unused pages back through
-/// `pages`. Cross-page stores are left to native execution because a
-/// GuestBytes write can commit a prefix before reporting failure.
-pub fn run(
-    regs: &mut Regs,
-    memory: &mut impl GuestBytes,
-    budget: usize,
-    pages: &mut PageInput,
-) -> Stop {
-    run_with_memory(regs, budget, budget, |access, address, bytes| {
-        transfer_guest(memory, pages, access, address, bytes)?;
-        Ok(false)
-    })
-}
-
 /// Run against a memory bus. Returning true from a transfer refreshes the
 /// budget after the instruction or REP element completes. `max_work` caps
 /// the total number of executed elements even when the budget keeps refreshing.
@@ -1910,35 +1905,6 @@ fn crosses_page(address: u64, len: usize) -> bool {
     address as usize % PAGE_SIZE + len > PAGE_SIZE
 }
 
-fn transfer_guest(
-    memory: &mut impl GuestBytes,
-    pages: &mut PageInput,
-    access: Access,
-    address: u64,
-    bytes: &mut [u8],
-) -> Result<(), Stop> {
-    if access == Access::Fetch {
-        let (result, _) = memory.copy_from(address, bytes, PageInput::new());
-        return result.ok_or(Stop::Memory {
-            address,
-            write: false,
-        });
-    }
-    let touched = 1 + usize::from(crosses_page(address, bytes.len()));
-    if pages.len() < FAULT_PAGES * touched {
-        return Err(Stop::NeedPages);
-    }
-    let write = access == Access::Write;
-    let supplied = core::mem::take(pages);
-    let (result, unused) = if write {
-        memory.copy_to(address, bytes, supplied)
-    } else {
-        memory.copy_from(address, bytes, supplied)
-    };
-    *pages = unused;
-    result.ok_or(Stop::Memory { address, write })
-}
-
 #[inline(always)]
 fn store_value(regs: &CpuState, source: StoreSource, size: IoSize) -> u32 {
     match source {
@@ -1976,78 +1942,51 @@ mod tests {
 
     struct Memory([u8; 3 * PAGE_SIZE]);
 
-    impl GuestBytes for Memory {
-        fn copy_from(
-            &self,
-            address: u64,
-            dst: &mut [u8],
-            pages: PageInput,
-        ) -> (Option<()>, PageInput) {
+    impl Memory {
+        fn transfer(&mut self, access: Access, address: u64, bytes: &mut [u8]) -> Result<bool, Stop> {
+            let write = access == Access::Write;
             let at = address as usize;
-            let value = self
+            let data = self
                 .0
-                .get(at..at + dst.len())
-                .map(|bytes| dst.copy_from_slice(bytes));
-            (value, pages)
-        }
-
-        fn copy_to(
-            &mut self,
-            address: u64,
-            src: &[u8],
-            pages: PageInput,
-        ) -> (Option<()>, PageInput) {
-            let at = address as usize;
-            let result = self
-                .0
-                .get_mut(at..at + src.len())
-                .map(|bytes| bytes.copy_from_slice(src));
-            (result, pages)
-        }
-
-        fn read<T: Copy>(&self, _: u64) -> T {
-            unreachable!()
-        }
-        fn write<T: Copy>(&mut self, _: u64, _: T) {
-            unreachable!()
-        }
-        fn copy_cstr(&self, _: u64, _: &mut [u8]) -> usize {
-            unreachable!()
-        }
-        fn zero(&mut self, _: u64, _: usize) {
-            unreachable!()
-        }
-        fn copy_within(&mut self, _: u64, _: u64, _: usize) {
-            unreachable!()
+                .get_mut(at..at + bytes.len())
+                .ok_or(Stop::Memory { address, write })?;
+            if write {
+                data.copy_from_slice(bytes);
+            } else {
+                bytes.copy_from_slice(data);
+            }
+            Ok(false)
         }
     }
 
-    fn vm86(code: &[u8]) -> (Regs, Memory, PageInput) {
+    fn run(regs: &mut Regs, memory: &mut Memory, budget: usize) -> Stop {
+        run_with_memory(regs, budget, budget, |access, address, bytes| {
+            memory.transfer(access, address, bytes)
+        })
+    }
+
+    fn vm86(code: &[u8]) -> (Regs, Memory) {
         let mut regs = Regs::empty();
         regs.set_flags32(VM_FLAG);
         let mut memory = Memory([0; 3 * PAGE_SIZE]);
         memory.0[..code.len()].copy_from_slice(code);
-        let mut pages = PageInput::new();
-        for page in 1..=FAULT_PAGES as u64 {
-            pages.push(unsafe { arch_abi::page_supply::OwnedPage::from_number(page) });
-        }
-        (regs, memory, pages)
+        (regs, memory)
     }
 
     #[test]
     fn runs_a_budget_and_stops_at_the_first_unsupported_instruction() {
-        let (mut regs, mut memory, mut pages) = vm86(&[
+        let (mut regs, mut memory) = vm86(&[
             0xb4, 0x34, // mov ah, 34h
             0x8a, 0xc4, // mov al, ah
             0xa3, 0x02, 0x01, // mov [0102h], ax
             0xcd, 0x10, // int 10h
         ]);
         regs.ds = 0x10;
-        assert_eq!(run(&mut regs, &mut memory, 2, &mut pages), Stop::Budget);
+        assert_eq!(run(&mut regs, &mut memory, 2), Stop::Budget);
         assert_eq!(regs.ip32(), 4);
         assert_eq!(regs.rax, 0x3434);
         assert_eq!(
-            run(&mut regs, &mut memory, 2, &mut pages),
+            run(&mut regs, &mut memory, 2),
             Stop::Unsupported
         );
         assert_eq!(regs.ip32(), 7);
@@ -2056,7 +1995,7 @@ mod tests {
 
     #[test]
     fn resolves_legacy_and_sib_addresses_with_the_right_segment() {
-        let (mut regs, mut memory, mut pages) = vm86(&[
+        let (mut regs, mut memory) = vm86(&[
             0x8a, 0x42, 0xfd, // mov al, [bp + si - 3]
             0x64, 0x67, 0x8a, 0x44, 0x8d, 0xff, // mov al, fs:[ebp + ecx*4 - 1]
         ]);
@@ -2067,27 +2006,27 @@ mod tests {
         regs.rcx = 2;
         memory.0[0x100 + 14] = 0x52;
         memory.0[0x200 + 15] = 0xa7;
-        assert_eq!(run(&mut regs, &mut memory, 1, &mut pages), Stop::Budget);
+        assert_eq!(run(&mut regs, &mut memory, 1), Stop::Budget);
         assert_eq!(regs.rax, 0x52);
-        assert_eq!(run(&mut regs, &mut memory, 1, &mut pages), Stop::Budget);
+        assert_eq!(run(&mut regs, &mut memory, 1), Stop::Budget);
         assert_eq!(regs.rax, 0xa7);
     }
 
     #[test]
     fn rep_resumes_with_remaining_count_and_indices() {
-        let (mut regs, mut memory, mut pages) = vm86(&[0xf3, 0xa4, 0x90]);
+        let (mut regs, mut memory) = vm86(&[0xf3, 0xa4, 0x90]);
         regs.rsi = 0x102;
         regs.rdi = 0x202;
         regs.rcx = 0x1234_0003;
         regs.set_flag32(DF_FLAG);
         memory.0[0x100..0x103].copy_from_slice(&[1, 2, 3]);
 
-        assert_eq!(run(&mut regs, &mut memory, 2, &mut pages), Stop::Budget);
+        assert_eq!(run(&mut regs, &mut memory, 2), Stop::Budget);
         assert_eq!(regs.ip32(), 0);
         assert_eq!((regs.rcx, regs.rsi, regs.rdi), (0x1234_0001, 0x100, 0x200));
         assert_eq!(&memory.0[0x200..0x203], &[0, 2, 3]);
 
-        assert_eq!(run(&mut regs, &mut memory, 1, &mut pages), Stop::Budget);
+        assert_eq!(run(&mut regs, &mut memory, 1), Stop::Budget);
         assert_eq!(regs.ip32(), 2);
         assert_eq!((regs.rcx, regs.rsi, regs.rdi), (0x1234_0000, 0xff, 0x1ff));
         assert_eq!(&memory.0[0x200..0x203], &[1, 2, 3]);
@@ -2206,7 +2145,7 @@ mod tests {
     #[test]
     fn protected_code_defaults_and_data_limits_control_execution() {
         for default32 in [false, true] {
-            let (mut regs, mut memory, mut pages) = vm86(&[]);
+            let (mut regs, mut memory) = vm86(&[]);
             regs.clear_flag32(VM_FLAG);
             regs.set_cs32(0x0f);
             regs.ds = 0x17;
@@ -2225,8 +2164,7 @@ mod tests {
                 })
             });
             let stop = run_segmented(&mut regs, &segments, 2, 2, |access, address, bytes| {
-                transfer_guest(&mut memory, &mut pages, access, address, bytes)?;
-                Ok(false)
+                memory.transfer(access, address, bytes)
             });
             assert_eq!(stop, Stop::SegmentLimit);
             assert_eq!(regs.ip32(), if default32 { 5 } else { 3 });
@@ -2276,7 +2214,7 @@ mod tests {
 
     #[test]
     fn follows_a_planar_store_loop_with_lea_and_conditional_branch() {
-        let (mut regs, mut memory, mut pages) = vm86(&[
+        let (mut regs, mut memory) = vm86(&[
             0x88, 0x05, // mov [di], al
             0x49, // dec cx
             0x8d, 0x7d, 0x01, // lea di, [di+1]
@@ -2288,7 +2226,7 @@ mod tests {
         regs.rdi = 0x400;
         regs.set_flag32(CF_FLAG);
         assert_eq!(
-            run(&mut regs, &mut memory, 24, &mut pages),
+            run(&mut regs, &mut memory, 24),
             Stop::Unsupported
         );
         assert_eq!((regs.ip32(), regs.rcx, regs.rdi), (8, 0, 0x403));
@@ -2298,39 +2236,44 @@ mod tests {
 
     #[test]
     fn combines_shld_movzx_and_arithmetic_with_legacy_operand_overrides() {
-        let (mut regs, mut memory, mut pages) = vm86(&[
+        let (mut regs, mut memory) = vm86(&[
             0x66, 0x0f, 0xa4, 0xea, 0x01, // shld edx, ebp, 1
             0x66, 0x83, 0xc2, 0xff, // add edx, -1
             0x66, 0x0f, 0xb6, 0x3e, 0x20, 0x02, // movzx edi, byte [220h]
         ]);
         regs.rbp = 0x8000_0000;
         memory.0[0x220] = 0xff;
-        assert_eq!(run(&mut regs, &mut memory, 3, &mut pages), Stop::Budget);
+        assert_eq!(run(&mut regs, &mut memory, 3), Stop::Budget);
         assert_eq!((regs.rdx, regs.rdi), (0, 0xff));
         assert_eq!(regs.flags32() & (CF_FLAG | ZF_FLAG), CF_FLAG | ZF_FLAG);
     }
 
     #[test]
     fn memory_dec_preserves_carry_and_writes_before_committing_flags() {
-        let (mut regs, mut memory, mut pages) = vm86(&[0xff, 0x0e, 0x20, 0x02]);
+        let (mut regs, mut memory) = vm86(&[0xff, 0x0e, 0x20, 0x02]);
         regs.set_flag32(CF_FLAG);
         memory.0[0x220..0x222].copy_from_slice(&[0x00, 0x80]);
         assert_eq!(
-            run(&mut regs, &mut memory, 1, &mut PageInput::new()),
-            Stop::NeedPages
+            run_with_memory(&mut regs, 1, 1, |access, address, bytes| {
+                if access == Access::Write {
+                    return Err(Stop::Memory { address, write: true });
+                }
+                memory.transfer(access, address, bytes)
+            }),
+            Stop::Memory { address: 0x220, write: true }
         );
         assert_eq!(
             (regs.ip32(), regs.flags32() & (CF_FLAG | OF_FLAG)),
             (0, CF_FLAG)
         );
-        assert_eq!(run(&mut regs, &mut memory, 1, &mut pages), Stop::Budget);
+        assert_eq!(run(&mut regs, &mut memory, 1), Stop::Budget);
         assert_eq!(&memory.0[0x220..0x222], &[0xff, 0x7f]);
         assert_eq!(regs.flags32() & (CF_FLAG | OF_FLAG), CF_FLAG | OF_FLAG);
     }
 
     #[test]
     fn fetch_batches_bytes_and_checks_a_second_page_only_when_needed() {
-        let (mut regs, mut memory, mut pages) = vm86(&[0xb0, 0x56]);
+        let (mut regs, mut memory) = vm86(&[0xb0, 0x56]);
         memory.0[PAGE_SIZE - 1..PAGE_SIZE + 1].copy_from_slice(&[0xb0, 0x78]);
         let mut fetches = [(0, 0); 3];
         let mut count = 0;
@@ -2339,8 +2282,7 @@ mod tests {
                 fetches[count] = (address, bytes.len());
                 count += 1;
             }
-            transfer_guest(&mut memory, &mut pages, access, address, bytes)?;
-            Ok(false)
+            memory.transfer(access, address, bytes)
         };
         assert_eq!(
             run_with_memory(&mut regs, 1, 1, &mut transfer),
@@ -2357,9 +2299,9 @@ mod tests {
 
     #[test]
     fn device_access_refreshes_lookahead_but_total_work_is_bounded() {
-        let (mut regs, mut memory, mut pages) = vm86(&[0x90, 0xa2, 0x00, 0x01, 0x90, 0x90, 0x90]);
+        let (mut regs, mut memory) = vm86(&[0x90, 0xa2, 0x00, 0x01, 0x90, 0x90, 0x90]);
         let mut transfer = |access, address, bytes: &mut [u8]| {
-            transfer_guest(&mut memory, &mut pages, access, address, bytes)?;
+            memory.transfer(access, address, bytes)?;
             Ok(access == Access::Write && address == 0x100)
         };
 
@@ -2379,12 +2321,12 @@ mod tests {
 
     #[test]
     fn leaves_write_and_rep_registers_unmodified_when_store_cannot_complete() {
-        let (mut regs, mut memory, mut pages) = vm86(&[0xf3, 0xab]);
+        let (mut regs, mut memory) = vm86(&[0xf3, 0xab]);
         regs.rax = 0xbeef;
         regs.rdi = PAGE_SIZE as u64 - 1;
         regs.rcx = 2;
         assert_eq!(
-            run(&mut regs, &mut memory, 1, &mut pages),
+            run(&mut regs, &mut memory, 1),
             Stop::Unsupported
         );
         assert_eq!(

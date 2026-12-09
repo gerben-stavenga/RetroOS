@@ -1,7 +1,7 @@
 //! Machine services: FPU blob, port I/O, timing, halt — the interpreter's
 //! analogue of `kernel/src/arch/x86.rs` + the timer/IRQ bits of `irq.rs`.
 
-use arch_abi::Irq;
+use lib::Irq;
 #[cfg(feature = "tcg")]
 use core::sync::atomic::Ordering;
 #[cfg(feature = "tcg")]

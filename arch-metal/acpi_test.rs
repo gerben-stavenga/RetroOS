@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-mod paging2 {
+mod paging {
     pub static MEMORY: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
     pub fn read_boot_physical(address: u64, out: &mut [u8]) -> bool {
         // Give the fixture aliases above 4 GiB to exercise XSDT pointers.
@@ -38,19 +38,19 @@ fn rsdp_roots_checksums_and_high_addresses() {
     rsdp[..8].copy_from_slice(b"RSD PTR ");
     rsdp[16..20].copy_from_slice(&64u32.to_le_bytes());
     checksum(&mut rsdp[..20], 8);
-    *paging2::MEMORY.lock().unwrap() = memory.clone();
+    *paging::MEMORY.lock().unwrap() = memory.clone();
     let mut ids = [0; 4];
     assert_eq!(acpi::processor_ids(&rsdp[..20], &mut ids), Some(1));
     assert_eq!(ids[0], 7);
     // Bad MADT checksum must not publish any boot targets.
-    paging2::MEMORY.lock().unwrap()[137] ^= 1;
+    paging::MEMORY.lock().unwrap()[137] ^= 1;
     assert_eq!(acpi::processor_ids(&rsdp[..20], &mut ids), None);
     // ACPI 2.0, XSDT and MADT both above 4 GiB.
     memory[64..68].copy_from_slice(b"XSDT");
     memory[68..72].copy_from_slice(&44u32.to_le_bytes());
     memory[100..108].copy_from_slice(&0x1_0000_0080u64.to_le_bytes());
     checksum(&mut memory[64..108], 9);
-    *paging2::MEMORY.lock().unwrap() = memory;
+    *paging::MEMORY.lock().unwrap() = memory;
     rsdp[15] = 2;
     rsdp[16..20].fill(0);
     rsdp[20..24].copy_from_slice(&36u32.to_le_bytes());

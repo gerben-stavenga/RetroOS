@@ -964,15 +964,15 @@ pub(crate) struct FramebufferMapPolicy {
 pub(crate) fn framebuffer_map_policy() -> FramebufferMapPolicy {
     #[cfg(target_arch = "x86")]
     {
-        use crate::arch::{paging2, x86};
+        use crate::arch::{paging, x86};
         let cpu = x86::cpu_capabilities();
         let hypervisor = cpu.hypervisor();
         let qemu_tcg = cpu.qemu_tcg();
-        let wc = paging2::wc_pat_enabled();
-        let cache = if wc && !qemu_tcg { paging2::flags::WRITE_COMBINE }
-            else { paging2::flags::CACHE_DISABLE };
+        let wc = paging::wc_pat_enabled();
+        let cache = if wc && !qemu_tcg { paging::flags::WRITE_COMBINE }
+            else { paging::flags::CACHE_DISABLE };
         FramebufferMapPolicy {
-            flags: cache | paging2::flags::FOREIGN,
+            flags: cache | paging::flags::FOREIGN,
             slow: qemu_tcg,
             // The wide blitter needs SSE2, not merely PAT support.
             wide: wc && cpu.sse2() && !hypervisor,

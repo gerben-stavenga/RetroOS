@@ -3,15 +3,17 @@
 //! buffering device operations into `DLL_BURST_BUF_ADDR` and committing them
 //! atomically to the kernel via `SYS_SIGRETURN(1)`.
 
-use arch_abi::eflags::{IF_FLAG, NT_FLAG, TF_FLAG, VIF_FLAG, VIP_FLAG, VM_FLAG};
-use arch_abi::{IoSize, Regs};
+use arch_abi::eflags::{ID_FLAG, IF_FLAG, TF_FLAG, VIF_FLAG, VIP_FLAG, VM_FLAG};
+use arch_abi::{Regs, landing};
+use instruction::IoSize;
 use x86_interp::{self as interpreter, Access, SegmentView, Segments, Stop};
 use dos_abi::{
-    BURST_MODE_IO, BURST_MODE_VIF_CLI, BURST_MODE_VIF_STEP, BURST_MODE_VIF_STI, BurstOp,
+    BURST_MODE_IO, BURST_MODE_STEP, BurstOp,
     DLL_BURST_MAX_OPS, DOS_CLOCK_PAGE_BASE, DosClockPage, FAST_FILE_MAP_BASE,
-    LOWMEM_VM86_RESUME_ADDR, ROM_SEL, ROM_VM86_RESUME_OFF, USER_CS, USER_DS, VGA_USER_REGS_BASE,
-    VGA_USER_VRAM_BASE,
+    LOWMEM_VM86_RESUME_ADDR, ROM_SEL, ROM_VM86_RESUME_OFF, USER_CS, USER_DS,
+    VGA_USER_REGS_BASE, VGA_USER_VRAM_BASE,
 };
+const _: () = assert!((DOS_CLOCK_PAGE_BASE as u64) + 4096 <= landing::RESERVED_BASE);
 
 use crate::irq::{USER_PF_CTX_DATA, dos_data, fallback_now_ns};
 
@@ -490,13 +492,12 @@ pub(crate) extern "C" fn dos_burst_run() -> ! {
     regs.gs = ctx.gs as u64;
 
     let mode = ctx.mode;
-    let out_count: u32 = if mode == BURST_MODE_VIF_CLI {
-        u32::from(crate::vif::on_cli(&mut regs, ctx.aperture_start, ctx.aperture_end != 0))
-    } else if mode == BURST_MODE_VIF_STI {
-        u32::from(crate::vif::on_sti(&mut regs))
-    } else if mode == BURST_MODE_VIF_STEP {
-        u32::from(crate::vif::on_step(&mut regs))
-    } else if mode == BURST_MODE_IO {
+    if mode == BURST_MODE_STEP {
+        // Not a burst: the kernel handed the client over for stepping.
+        crate::exc::start_probe_delay(ctx.count);
+        resume_user_frame(&regs);
+    }
+    let out_count: u32 = if mode == BURST_MODE_IO {
         let segments = build_segments(&regs);
         let mut bus = DosBus::with_io_batch(buf_ptr, ctx.gus_base, ctx.mpu_base);
         let _stop = run_dos_interp(&mut regs, &segments, LOOKAHEAD, MAX_WORK, &mut bus);
@@ -579,26 +580,38 @@ struct Vm86ResumeBlock {
     _pad: u8,       // +0x2F
 }
 
-/// Resume the client directly from Ring 3:
+/// Resume the client directly from Ring 3, continuing whatever stepping
+/// DOS.DLL owns (VIF learning, the SB probe delay, the client's own TF):
 /// - PM32/PM16: pure Ring-3 `popfd` + segment restore + `lss` + `jmp far cs:[...]` (0 Ring-0 transitions).
 /// - VM86: jumps to `BIOS.ROM` `rm_resume_vm86` which toggles via `INT 0xDF` (`TOGGLE_VM86_VECTOR`)
 ///   and restores `FLAGS`, `SS:SP`, and `CS:IP` without touching guest stack memory.
-fn resume_user_frame(regs: &Regs) -> ! {
+/// - Stepped: [`step_user_frame`] via `SYS_SIGRETURN(6)`.
+pub(crate) fn resume_user_frame(regs: &Regs) -> ! {
+    let mut regs = *regs;
+    let vm86 = regs.flags32() & VM_FLAG != 0;
+    if !vm86 && crate::vif::is_learning() && crate::vif::on_step(&mut regs) {
+        step_user_frame(&regs);
+    }
     if unsafe { core::ptr::read_volatile(&dos_data().irq_deferred) } != 0
-        || regs.flags32() & (TF_FLAG | NT_FLAG) != 0
-        || (regs.flags32() & VM_FLAG == 0 && crate::vif::is_learning())
         || regs.flags32() & (VIF_FLAG | VIP_FLAG) == (VIF_FLAG | VIP_FLAG)
     {
+        // The kernel delivers the interrupt; DOS.DLL's own stepping cannot
+        // follow the client there, so the probe delay ends here.
+        crate::exc::finish_probe_delay();
         unsafe {
             core::ptr::write_volatile(&mut dos_data().irq_deferred, 0);
-            core::ptr::write(&raw mut USER_PF_CTX_DATA, *regs);
+            core::ptr::write(&raw mut USER_PF_CTX_DATA, regs);
         }
         let _ = os_syscall5(SYS_SIGRETURN, 5, 4 << 24, 0, 0, 0);
         loop {
             unsafe { core::arch::asm!("ud2", options(noreturn)) };
         }
     }
-    if regs.flags32() & VM_FLAG != 0 {
+    if regs.flags32() & TF_FLAG != 0 || crate::exc::probe_delay_active() {
+        step_user_frame(&regs);
+    }
+    if vm86 {
+        sync_vcpu(&regs);
         let mut flags = (regs.flags32() as u16) & 0xFEFF; // strip TF
         if regs.flags32() & VIF_FLAG != 0 {
             flags |= IF_FLAG as u16;
@@ -637,15 +650,47 @@ fn resume_user_frame(regs: &Regs) -> ! {
             );
         }
     }
+    sync_vcpu(&regs);
+    pm_jump(&regs, regs.ip32(), regs.code_seg());
+}
 
+/// Publish the client's virtual IF to the VCPU word ring 0 and the arch
+/// `#GP` handler read (VIP stays theirs).
+fn sync_vcpu(regs: &Regs) {
+    let vcpu = landing::VCPU_VA as usize as *mut u32;
+    let old = unsafe { core::ptr::read_volatile(vcpu) };
+    let new = (old & !VIF_FLAG) | (regs.flags32() & VIF_FLAG);
+    if new != old {
+        unsafe { core::ptr::write_volatile(vcpu, new) };
+    }
+}
+
+/// Resume the client for exactly one instruction with TF set, via Ring 1
+/// (`SYS_SIGRETURN(6)`). The client stack is never touched. The `#DB` after
+/// the instruction comes back to DOS.DLL's exception-1 entry.
+pub(crate) fn step_user_frame(regs: &Regs) -> ! {
+    crate::exc::arm_step(regs);
+    let mut regs = *regs;
+    regs.set_flag32(crate::exc::STEP_MARK);
+    unsafe { core::ptr::write(&raw mut USER_PF_CTX_DATA, regs) };
+    let _ = os_syscall3(SYS_SIGRETURN, 6, 0, 0);
+    loop {
+        unsafe { core::arch::asm!("ud2", options(noreturn)) };
+    }
+}
+
+/// Load the client's protected-mode state and continue at `cs:eip`. TF never
+/// travels in the flags image: only the arch step resume sets it. ID does
+/// (DOS.DLL's step mark, else the client's own).
+pub(crate) fn pm_jump(regs: &Regs, eip: u32, cs: u16) -> ! {
     let blk = PmResumeBlock {
-        eip: regs.ip32(),
-        cs: regs.code_seg(),
+        eip,
+        cs,
         _pad0: 0,
         esp: regs.sp32(),
         ss: regs.stack_seg(),
         _pad1: 0,
-        eflags: regs.flags32() & 0x0000_0CD5 | 0x202,
+        eflags: regs.flags32() & (0x0000_0CD5 | ID_FLAG) | 0x202,
         es: regs.es as u16,
         fs: regs.fs as u16,
         gs: regs.gs as u16,
@@ -751,6 +796,10 @@ fn dos_chipset_now_ns() -> u64 {
 pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     let ctx_ptr = &raw mut USER_PF_CTX_DATA;
     let mut regs = unsafe { core::ptr::read(ctx_ptr) };
+    // Declines hand the stored context to the kernel: keep it carrier-free.
+    if crate::exc::finish_carrier(&mut regs) {
+        unsafe { core::ptr::write(ctx_ptr, regs) };
+    }
 
     // Fast Ring-3 IN reflection (`regs.cr2 = 0xFFFE_0000 | port`, `regs.err_code = size`).
     if regs.cr2 >= 0xFFFE_0000 && regs.cr2 < 0xFFFF_0000 {

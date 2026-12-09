@@ -86,7 +86,7 @@ pub(in crate::kernel::dos) fn activate_from_dll<A: crate::Core>(
 // ============================================================================
 
 #[inline(never)]
-pub(super) fn dpmi_api<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs) -> thread::KernelAction {
+pub(super) fn dpmi_api<A: crate::Core>(dos: &mut thread::DosState<A>, regs: &mut Regs) -> thread::KernelAction {
     if !dos.dpmi_active {
         crate::compact_println!("DPMI: INT 31h from client but no DPMI state!");
         regs.set_flag32(eflags::CF_FLAG);
@@ -106,7 +106,6 @@ pub(super) fn dpmi_api<A: crate::Core>(machine: &mut A, dos: &mut thread::DosSta
             regs.frame.rflags |= eflags::VIF_FLAG as u64;
             regs.rax = (regs.rax & !0xFF) | prev;
             regs.clear_flag32(eflags::CF_FLAG);
-            super::on_vif_sti(machine, dos, regs);
         }
         0x0902 => {
             regs.rax = (regs.rax & !0xFF) | if regs.frame.rflags & (eflags::VIF_FLAG as u64) != 0 { 1 } else { 0 };
@@ -218,7 +217,13 @@ pub(in crate::kernel::dos) fn dispatch_dpmi_exception<A: crate::Core>(
     }
     let f_eip = regs.ip32();
     let f_cs = regs.code_seg() as u32;
-    let f_eflags = machine::guest_flags(regs);
+    let mut f_eflags = machine::guest_flags(regs);
+    // DOS.DLL tags its own single-step (VIF learning / SB probe) with TF|ID.
+    // Never leak that synthetic TF into a client DPMI exception frame.
+    const STEP_MARK: u32 = eflags::TF_FLAG | eflags::ID_FLAG;
+    if f_eflags & STEP_MARK == STEP_MARK {
+        f_eflags &= !STEP_MARK;
+    }
     let f_esp = regs.sp32();
     let f_ss = regs.stack_seg() as u32;
     let f_ds = regs.ds as u32;

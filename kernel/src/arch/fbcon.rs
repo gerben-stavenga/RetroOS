@@ -12,7 +12,7 @@
 //! `init` and keep writing real B8000 text cells the hardware scans; the kernel
 //! above notices nothing either way.
 
-use arch::paging2::{self, PAGE_SIZE};
+use arch::paging::{self, PAGE_SIZE};
 use vga::PixelFormat;
 
 /// Framebuffer geometry, set once by `init` (None until then / on legacy VGA).
@@ -72,7 +72,7 @@ pub fn present() {
     // A BIOS-created VBE sink also needs a drain even when no boot GOP
     // geometry exists. Use a full fence supported by the compilation target;
     // this also works on older CPUs without the SFENCE instruction.
-    if !paging2::wc_pat_enabled() {
+    if !paging::wc_pat_enabled() {
         return;
     }
     core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
@@ -112,7 +112,7 @@ pub fn early(info: &arch::MultibootInfo) -> bool {
 
 /// Map the framebuffer and start rendering. Called once paging, phys_mm and
 /// the #PF handler are up (the mapping writes demand-allocate page tables),
-/// still at ring 0 — so `paging2` is called directly, not via arch calls.
+/// still at ring 0 — so `paging` is called directly, not via arch calls.
 /// Multiboot `framebuffer_type`: 0 = indexed, 1 = RGB, 2 = EGA text.
 const FB_TYPE_RGB: u8 = 1;
 const FB_TYPE_EGA_TEXT: u8 = 2;
@@ -157,12 +157,12 @@ pub fn init(info: &arch::MultibootInfo, screen: &mut lib::term::Term) {
         let stripe_bytes = pitch.saturating_mul(32).min(1 << 20);
         let pages = ((addr & (PAGE_SIZE as u64 - 1)) as usize + stripe_bytes).div_ceil(PAGE_SIZE);
         arch::arch_map_kernel_physical(
-            paging2::FB_WINDOW_BASE / PAGE_SIZE,
+            paging::FB_WINDOW_BASE / PAGE_SIZE,
             pages,
             addr / PAGE_SIZE as u64,
-            paging2::flags::CACHE_DISABLE,
+            paging::flags::CACHE_DISABLE,
         );
-        let base = paging2::FB_WINDOW_BASE + (addr & (PAGE_SIZE as u64 - 1)) as usize;
+        let base = paging::FB_WINDOW_BASE + (addr & (PAGE_SIZE as u64 - 1)) as usize;
         unsafe {
             for (row, scanline) in core::slice::from_raw_parts_mut(base as *mut u8, stripe_bytes)
                 .chunks_mut(pitch.max(1))
@@ -217,12 +217,12 @@ pub fn init(info: &arch::MultibootInfo, screen: &mut lib::term::Term) {
     let page_off = (addr & (PAGE_SIZE as u64 - 1)) as usize;
     let pages = (page_off + fb_bytes).div_ceil(PAGE_SIZE);
     assert!(
-        paging2::FB_WINDOW_BASE + pages * PAGE_SIZE <= paging2::FB_WINDOW_END,
+        paging::FB_WINDOW_BASE + pages * PAGE_SIZE <= paging::FB_WINDOW_END,
         "fbcon: framebuffer larger than the FB window"
     );
     let ppage = addr / PAGE_SIZE as u64;
     arch::arch_map_kernel_physical(
-        paging2::FB_WINDOW_BASE / PAGE_SIZE,
+        paging::FB_WINDOW_BASE / PAGE_SIZE,
         pages,
         ppage,
         policy.flags,
@@ -230,7 +230,7 @@ pub fn init(info: &arch::MultibootInfo, screen: &mut lib::term::Term) {
 
     lib::compact_screenln!(screen, "fbcon: format accepted, native_blit={}", format.is_native());
     GEOM.call_once(|| Geom {
-        va: paging2::FB_WINDOW_BASE + page_off,
+        va: paging::FB_WINDOW_BASE + page_off,
         pitch,
         width,
         height,
@@ -243,7 +243,7 @@ pub fn init(info: &arch::MultibootInfo, screen: &mut lib::term::Term) {
     // paints) now that the console owns the pixels.
     unsafe {
         core::slice::from_raw_parts_mut(
-            (paging2::FB_WINDOW_BASE + page_off) as *mut u8,
+            (paging::FB_WINDOW_BASE + page_off) as *mut u8,
             pitch * height,
         )
         .fill(0)
@@ -260,15 +260,15 @@ pub fn init(info: &arch::MultibootInfo, screen: &mut lib::term::Term) {
     // Cacheable, FOREIGN: RAM we allocated (not a card's MMIO), shared with
     // every DOS process, so no address space may free or COW it.
     arch::arch_map_kernel_physical(
-        (paging2::LOW_MEM_BASE + 0xB8000) / PAGE_SIZE,
+        (paging::LOW_MEM_BASE + 0xB8000) / PAGE_SIZE,
         8,
         aperture,
-        paging2::flags::FOREIGN,
+        paging::flags::FOREIGN,
     );
     // alloc_contig doesn't zero — blank the text aperture (space, light-gray on
     // black) so the first flush renders a clean screen, not leftover RAM.
     unsafe {
-        core::slice::from_raw_parts_mut((paging2::LOW_MEM_BASE + 0xB8000) as *mut u16, 80 * 25)
+        core::slice::from_raw_parts_mut((paging::LOW_MEM_BASE + 0xB8000) as *mut u16, 80 * 25)
             .fill(0x0720);
     }
 

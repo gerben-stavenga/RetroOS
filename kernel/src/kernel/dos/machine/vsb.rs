@@ -461,15 +461,17 @@ impl SoundBlaster {
         matches!(&self.device, SbDevice::Emulated(emu) if emu.probe_steps != 0)
     }
 
-    /// Consume one retired instruction from the probe delay. Returns whether
-    /// the final delayed instruction has now retired.
-    pub fn complete_probe_step(&mut self) -> Option<bool> {
-        let SbDevice::Emulated(emu) = &mut self.device else { return None };
-        if emu.probe_steps == 0 {
-            return None;
+    /// Guest instructions the probe delay still needs to retire.
+    pub fn probe_steps(&self) -> u8 {
+        match &self.device { SbDevice::Emulated(emu) => emu.probe_steps, _ => 0 }
+    }
+
+    /// The probe delay's instructions retired (counted by the TF owner,
+    /// DOS.DLL): the tiny transfer may complete.
+    pub fn finish_probe_delay(&mut self) {
+        if let SbDevice::Emulated(emu) = &mut self.device {
+            emu.probe_steps = 0;
         }
-        emu.probe_steps -= 1;
-        Some(emu.probe_steps == 0)
     }
 
     /// Read an SB DSP/mixer/OPL port.

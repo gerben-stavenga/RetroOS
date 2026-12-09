@@ -21,25 +21,25 @@ set_option maxRecDepth 2048
 namespace pf_core
 
 /-- [pf_core::page_supply_core::PERMANENT_SHARED]
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 10:0-10:53
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 10:0-10:53
     Visibility: public -/
 @[global_simps, irreducible]
 def page_supply_core.PERMANENT_SHARED : Std.U32 := core.num.U32.MAX
 
 /-- [pf_core::page_supply_core::FAULT_PAGES]
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 12:0-12:33
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 12:0-12:33
     Visibility: public -/
 @[global_simps, irreducible]
 def page_supply_core.FAULT_PAGES : Std.Usize := 6#usize
 
 /-- [pf_core::page_supply_core::SUPPLY_CAPACITY]
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 13:0-13:38
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 13:0-13:38
     Visibility: public -/
 @[global_simps, irreducible]
 def page_supply_core.SUPPLY_CAPACITY : Std.Usize := 64#usize
 
 /-- [pf_core::page_supply_core::FrameRegion]
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 16:0-20:1
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 16:0-20:1
     Visibility: public -/
 structure page_supply_core.FrameRegion where
   first : Std.U64
@@ -47,7 +47,7 @@ structure page_supply_core.FrameRegion where
   offset : Std.Usize
 
 /-- [pf_core::page_supply_core::{impl core::clone::Clone for pf_core::page_supply_core::FrameRegion}::clone]:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 15:9-15:14
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 15:9-15:14
     Visibility: public -/
 def page_supply_core.FrameRegion.Insts.CoreCloneClone.clone
   (self : page_supply_core.FrameRegion) :
@@ -56,7 +56,7 @@ def page_supply_core.FrameRegion.Insts.CoreCloneClone.clone
   ok self
 
 /-- Trait implementation: [pf_core::page_supply_core::{impl core::clone::Clone for pf_core::page_supply_core::FrameRegion}]
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 15:9-15:14 -/
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 15:9-15:14 -/
 @[reducible]
 def page_supply_core.FrameRegion.Insts.CoreCloneClone : core.clone.Clone
   page_supply_core.FrameRegion := {
@@ -64,7 +64,7 @@ def page_supply_core.FrameRegion.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [pf_core::page_supply_core::{impl core::marker::Copy for pf_core::page_supply_core::FrameRegion}]
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 15:16-15:20 -/
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 15:16-15:20 -/
 @[reducible]
 def page_supply_core.FrameRegion.Insts.CoreMarkerCopy : core.marker.Copy
   page_supply_core.FrameRegion := {
@@ -72,7 +72,7 @@ def page_supply_core.FrameRegion.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [pf_core::page_supply_core::refcount_read]:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 24:0-30:1
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 24:0-30:1
     Visibility: public -/
 def page_supply_core.refcount_read
   (managed : Bool) (is_zero : Bool) (stored : Std.U32) : Result Std.U32 := do
@@ -83,7 +83,7 @@ def page_supply_core.refcount_read
        else ok page_supply_core.PERMANENT_SHARED
 
 /-- [pf_core::page_supply_core::refcount_acquire]:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 34:0-40:1
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 34:0-40:1
     Visibility: public -/
 def page_supply_core.refcount_acquire
   (old : Std.U32) : Result (Option Std.U32) := do
@@ -92,7 +92,7 @@ def page_supply_core.refcount_acquire
   else ok none
 
 /-- [pf_core::page_supply_core::refcount_retain]:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 46:0-52:1
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 46:0-52:1
     Visibility: public -/
 def page_supply_core.refcount_retain
   (old : Std.U32) : Result (Option Std.U32) := do
@@ -104,7 +104,7 @@ def page_supply_core.refcount_retain
             ok (some i)
 
 /-- [pf_core::page_supply_core::refcount_release]:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 59:0-67:1
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 59:0-67:1
     Visibility: public -/
 def page_supply_core.refcount_release
   (old : Std.U32) : Result ((Option Std.U32) × Bool) := do
@@ -120,7 +120,7 @@ def page_supply_core.refcount_release
            ok (some i, false)
 
 /-- [pf_core::page_supply_core::region_index]: loop body 0:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 74:4-81:5
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 74:4-81:5
     Visibility: public -/
 @[rust_loop_body]
 def page_supply_core.region_index_loop.body
@@ -141,7 +141,7 @@ def page_supply_core.region_index_loop.body
   else ok (done lo)
 
 /-- [pf_core::page_supply_core::region_index]: loop 0:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 74:4-81:5
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 74:4-81:5
     Visibility: public -/
 @[rust_loop]
 def page_supply_core.region_index_loop
@@ -155,7 +155,7 @@ def page_supply_core.region_index_loop
     (lo, hi)
 
 /-- [pf_core::page_supply_core::region_index]:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 71:0-94:1
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 71:0-94:1
     Visibility: public -/
 def page_supply_core.region_index
   (regions : Slice page_supply_core.FrameRegion) (page : Std.U64) :
@@ -180,7 +180,7 @@ def page_supply_core.region_index
         ok (Usize.checked_add region.offset i2)
 
 /-- [pf_core::page_supply_core::region_frame]: loop body 0:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 104:4-111:5
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 104:4-111:5
     Visibility: public -/
 @[rust_loop_body]
 def page_supply_core.region_frame_loop.body
@@ -201,7 +201,7 @@ def page_supply_core.region_frame_loop.body
   else ok (done lo)
 
 /-- [pf_core::page_supply_core::region_frame]: loop 0:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 104:4-111:5
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 104:4-111:5
     Visibility: public -/
 @[rust_loop]
 def page_supply_core.region_frame_loop
@@ -215,7 +215,7 @@ def page_supply_core.region_frame_loop
     (lo, hi)
 
 /-- [pf_core::page_supply_core::region_frame]:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 98:0-117:1
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 98:0-117:1
     Visibility: public -/
 def page_supply_core.region_frame
   (regions : Slice page_supply_core.FrameRegion) (total_pages : Std.Usize)
@@ -242,14 +242,14 @@ def page_supply_core.region_frame
         ok (some i3)
 
 /-- [pf_core::page_supply_core::ReserveCore]
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 122:0-125:1
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 122:0-125:1
     Visibility: public -/
 structure page_supply_core.ReserveCore where
   pages : Array Std.U64 64#usize
   count : Std.U64
 
 /-- [pf_core::page_supply_core::{impl core::clone::Clone for pf_core::page_supply_core::ReserveCore}::clone]:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 121:9-121:14
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 121:9-121:14
     Visibility: public -/
 def page_supply_core.ReserveCore.Insts.CoreCloneClone.clone
   (self : page_supply_core.ReserveCore) :
@@ -258,7 +258,7 @@ def page_supply_core.ReserveCore.Insts.CoreCloneClone.clone
   ok self
 
 /-- Trait implementation: [pf_core::page_supply_core::{impl core::clone::Clone for pf_core::page_supply_core::ReserveCore}]
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 121:9-121:14 -/
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 121:9-121:14 -/
 @[reducible]
 def page_supply_core.ReserveCore.Insts.CoreCloneClone : core.clone.Clone
   page_supply_core.ReserveCore := {
@@ -266,7 +266,7 @@ def page_supply_core.ReserveCore.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [pf_core::page_supply_core::{impl core::marker::Copy for pf_core::page_supply_core::ReserveCore}]
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 121:16-121:20 -/
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 121:16-121:20 -/
 @[reducible]
 def page_supply_core.ReserveCore.Insts.CoreMarkerCopy : core.marker.Copy
   page_supply_core.ReserveCore := {
@@ -274,7 +274,7 @@ def page_supply_core.ReserveCore.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [pf_core::page_supply_core::{pf_core::page_supply_core::ReserveCore}::new]:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 128:4-133:5
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 128:4-133:5
     Visibility: public -/
 def page_supply_core.ReserveCore.new
   : Result page_supply_core.ReserveCore := do
@@ -282,21 +282,21 @@ def page_supply_core.ReserveCore.new
   ok { pages := a, count := 0#u64 }
 
 /-- [pf_core::page_supply_core::{pf_core::page_supply_core::ReserveCore}::len]:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 135:4-137:5
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 135:4-137:5
     Visibility: public -/
 def page_supply_core.ReserveCore.len
   (self : page_supply_core.ReserveCore) : Result Std.Usize := do
   ok (UScalar.cast .Usize self.count)
 
 /-- [pf_core::page_supply_core::{pf_core::page_supply_core::ReserveCore}::is_empty]:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 139:4-141:5
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 139:4-141:5
     Visibility: public -/
 def page_supply_core.ReserveCore.is_empty
   (self : page_supply_core.ReserveCore) : Result Bool := do
   ok (self.count = 0#u64)
 
 /-- [pf_core::page_supply_core::{pf_core::page_supply_core::ReserveCore}::pop]:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 143:4-149:5
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 143:4-149:5
     Visibility: public -/
 def page_supply_core.ReserveCore.pop
   (self : page_supply_core.ReserveCore) :
@@ -311,7 +311,7 @@ def page_supply_core.ReserveCore.pop
     ok (some i2, { self with count := i })
 
 /-- [pf_core::page_supply_core::{pf_core::page_supply_core::ReserveCore}::push]:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 151:4-155:5
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 151:4-155:5
     Visibility: public -/
 def page_supply_core.ReserveCore.push
   (self : page_supply_core.ReserveCore) (page : Std.U64) :
@@ -325,21 +325,21 @@ def page_supply_core.ReserveCore.push
   ok { pages := a, count := i2 }
 
 /-- [pf_core::page_supply_core::BatchCore]
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 160:0-163:1
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 160:0-163:1
     Visibility: public -/
 structure page_supply_core.BatchCore where
   pages : Array Std.U64 64#usize
   count : Std.Usize
 
 /-- [pf_core::page_supply_core::{impl core::clone::Clone for pf_core::page_supply_core::BatchCore}::clone]:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 159:9-159:14
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 159:9-159:14
     Visibility: public -/
 def page_supply_core.BatchCore.Insts.CoreCloneClone.clone
   (self : page_supply_core.BatchCore) : Result page_supply_core.BatchCore := do
   ok self
 
 /-- Trait implementation: [pf_core::page_supply_core::{impl core::clone::Clone for pf_core::page_supply_core::BatchCore}]
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 159:9-159:14 -/
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 159:9-159:14 -/
 @[reducible]
 def page_supply_core.BatchCore.Insts.CoreCloneClone : core.clone.Clone
   page_supply_core.BatchCore := {
@@ -347,7 +347,7 @@ def page_supply_core.BatchCore.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [pf_core::page_supply_core::{impl core::marker::Copy for pf_core::page_supply_core::BatchCore}]
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 159:16-159:20 -/
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 159:16-159:20 -/
 @[reducible]
 def page_supply_core.BatchCore.Insts.CoreMarkerCopy : core.marker.Copy
   page_supply_core.BatchCore := {
@@ -355,28 +355,28 @@ def page_supply_core.BatchCore.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [pf_core::page_supply_core::{pf_core::page_supply_core::BatchCore}::new]:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 166:4-171:5
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 166:4-171:5
     Visibility: public -/
 def page_supply_core.BatchCore.new : Result page_supply_core.BatchCore := do
   let a := Array.repeat 64#usize 0#u64
   ok { pages := a, count := 0#usize }
 
 /-- [pf_core::page_supply_core::{pf_core::page_supply_core::BatchCore}::len]:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 173:4-175:5
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 173:4-175:5
     Visibility: public -/
 def page_supply_core.BatchCore.len
   (self : page_supply_core.BatchCore) : Result Std.Usize := do
   ok self.count
 
 /-- [pf_core::page_supply_core::{pf_core::page_supply_core::BatchCore}::is_empty]:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 177:4-179:5
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 177:4-179:5
     Visibility: public -/
 def page_supply_core.BatchCore.is_empty
   (self : page_supply_core.BatchCore) : Result Bool := do
   ok (self.count = 0#usize)
 
 /-- [pf_core::page_supply_core::{pf_core::page_supply_core::BatchCore}::pop]:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 181:4-187:5
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 181:4-187:5
     Visibility: public -/
 def page_supply_core.BatchCore.pop
   (self : page_supply_core.BatchCore) :
@@ -390,7 +390,7 @@ def page_supply_core.BatchCore.pop
     ok (some i1, { self with count := i })
 
 /-- [pf_core::page_supply_core::{pf_core::page_supply_core::BatchCore}::push]:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 189:4-193:5
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 189:4-193:5
     Visibility: public -/
 def page_supply_core.BatchCore.push
   (self : page_supply_core.BatchCore) (page : Std.U64) :
@@ -402,7 +402,7 @@ def page_supply_core.BatchCore.push
   ok { pages := a, count := i }
 
 /-- [pf_core::page_supply_core::SupplyCore]
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 198:0-206:1
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 198:0-206:1
     Visibility: public -/
 structure page_supply_core.SupplyCore where
   reserve : page_supply_core.ReserveCore
@@ -414,7 +414,7 @@ structure page_supply_core.SupplyCore where
   fault_pages_peak : Std.Usize
 
 /-- [pf_core::page_supply_core::{impl core::clone::Clone for pf_core::page_supply_core::SupplyCore}::clone]:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 197:9-197:14
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 197:9-197:14
     Visibility: public -/
 def page_supply_core.SupplyCore.Insts.CoreCloneClone.clone
   (self : page_supply_core.SupplyCore) :
@@ -423,7 +423,7 @@ def page_supply_core.SupplyCore.Insts.CoreCloneClone.clone
   ok self
 
 /-- Trait implementation: [pf_core::page_supply_core::{impl core::clone::Clone for pf_core::page_supply_core::SupplyCore}]
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 197:9-197:14 -/
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 197:9-197:14 -/
 @[reducible]
 def page_supply_core.SupplyCore.Insts.CoreCloneClone : core.clone.Clone
   page_supply_core.SupplyCore := {
@@ -431,7 +431,7 @@ def page_supply_core.SupplyCore.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [pf_core::page_supply_core::{impl core::marker::Copy for pf_core::page_supply_core::SupplyCore}]
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 197:16-197:20 -/
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 197:16-197:20 -/
 @[reducible]
 def page_supply_core.SupplyCore.Insts.CoreMarkerCopy : core.marker.Copy
   page_supply_core.SupplyCore := {
@@ -439,7 +439,7 @@ def page_supply_core.SupplyCore.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [pf_core::page_supply_core::{pf_core::page_supply_core::SupplyCore}::new]:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 209:4-219:5
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 209:4-219:5
     Visibility: public -/
 def page_supply_core.SupplyCore.new : Result page_supply_core.SupplyCore := do
   let rc ← page_supply_core.ReserveCore.new
@@ -455,7 +455,7 @@ def page_supply_core.SupplyCore.new : Result page_supply_core.SupplyCore := do
     }
 
 /-- [pf_core::page_supply_core::{pf_core::page_supply_core::SupplyCore}::can_fault]:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 221:4-223:5
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 221:4-223:5
     Visibility: public -/
 def page_supply_core.SupplyCore.can_fault
   (self : page_supply_core.SupplyCore) : Result Bool := do
@@ -466,7 +466,7 @@ def page_supply_core.SupplyCore.can_fault
     ok (i >= page_supply_core.FAULT_PAGES)
 
 /-- [pf_core::page_supply_core::{pf_core::page_supply_core::SupplyCore}::fault_enter]:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 225:4-230:5
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 225:4-230:5
     Visibility: public -/
 def page_supply_core.SupplyCore.fault_enter
   (self : page_supply_core.SupplyCore) :
@@ -480,7 +480,7 @@ def page_supply_core.SupplyCore.fault_enter
   ok { self with fault_depth := i1, fault_pages_current := i }
 
 /-- [pf_core::page_supply_core::{pf_core::page_supply_core::SupplyCore}::fault_exit]:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 232:4-240:5
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 232:4-240:5
     Visibility: public -/
 def page_supply_core.SupplyCore.fault_exit
   (self : page_supply_core.SupplyCore) :
@@ -498,7 +498,7 @@ def page_supply_core.SupplyCore.fault_exit
   else ok { self with fault_depth := i }
 
 /-- Trait declaration: [pf_core::page_supply_core::SupplyMemOps]
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 244:0-249:1
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 244:0-249:1
     Visibility: public -/
 structure page_supply_core.SupplyMemOps (Self : Type _) where
   read_link : Self → Std.U64 → Result Std.U64
@@ -507,7 +507,7 @@ structure page_supply_core.SupplyMemOps (Self : Type _) where
   release_shared : Self → Std.U64 → Result (Bool × Self)
 
 /-- [pf_core::page_supply_core::supply_pages_core]: loop body 0:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 260:4-265:5
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 260:4-265:5
     Visibility: public -/
 @[rust_loop_body]
 def page_supply_core.supply_pages_core_loop0.body
@@ -528,7 +528,7 @@ def page_supply_core.supply_pages_core_loop0.body
   else ok (done (rc, batch))
 
 /-- [pf_core::page_supply_core::supply_pages_core]: loop 0:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 260:4-265:5
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 260:4-265:5
     Visibility: public -/
 @[rust_loop]
 def page_supply_core.supply_pages_core_loop0
@@ -541,7 +541,7 @@ def page_supply_core.supply_pages_core_loop0
     (rc, batch)
 
 /-- [pf_core::page_supply_core::supply_pages_core]: loop body 1:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 266:4-272:5
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 266:4-272:5
     Visibility: public -/
 @[rust_loop_body]
 def page_supply_core.supply_pages_core_loop1.body
@@ -563,7 +563,7 @@ def page_supply_core.supply_pages_core_loop1.body
   else ok (done (page, i, batch))
 
 /-- [pf_core::page_supply_core::supply_pages_core]: loop 1:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 266:4-272:5
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 266:4-272:5
     Visibility: public -/
 @[rust_loop]
 def page_supply_core.supply_pages_core_loop1
@@ -578,7 +578,7 @@ def page_supply_core.supply_pages_core_loop1
     (page, i, batch)
 
 /-- [pf_core::page_supply_core::supply_pages_core]:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 254:0-274:1
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 254:0-274:1
     Visibility: public -/
 def page_supply_core.supply_pages_core
   {O : Type _} (SupplyMemOpsInst : page_supply_core.SupplyMemOps O)
@@ -600,7 +600,7 @@ def page_supply_core.supply_pages_core
     batch2)
 
 /-- [pf_core::page_supply_core::take_page_core]:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 278:0-299:1
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 278:0-299:1
     Visibility: public -/
 def page_supply_core.take_page_core
   {O : Type _} (SupplyMemOpsInst : page_supply_core.SupplyMemOps O)
@@ -633,7 +633,7 @@ def page_supply_core.take_page_core
       ok (o, state, input1, ops1)
 
 /-- [pf_core::page_supply_core::release_page_core]:
-    Source: '../../arch-abi/src/page_supply_core.rs', lines 303:0-318:1
+    Source: 'arch-metal/lean/../../arch-abi/src/backend/page_supply_core.rs', lines 303:0-318:1
     Visibility: public -/
 def page_supply_core.release_page_core
   {O : Type _} (SupplyMemOpsInst : page_supply_core.SupplyMemOps O)
@@ -655,85 +655,85 @@ def page_supply_core.release_page_core
   else ok (state, ops1)
 
 /-- [pf_core::pf_core::PRESENT]
-    Source: '../src/pf_core.rs', lines 18:0-18:32
+    Source: 'arch-metal/lean/../../arch-x86/src/pf_core.rs', lines 18:0-18:32
     Visibility: public -/
 @[global_simps, irreducible]
 def pf_core.PRESENT : Result Std.U64 := 1#u64 <<< 0#i32
 
 /-- [pf_core::pf_core::READ_WRITE]
-    Source: '../src/pf_core.rs', lines 19:0-19:35
+    Source: 'arch-metal/lean/../../arch-x86/src/pf_core.rs', lines 19:0-19:35
     Visibility: public -/
 @[global_simps, irreducible]
 def pf_core.READ_WRITE : Result Std.U64 := 1#u64 <<< 1#i32
 
 /-- [pf_core::pf_core::USER]
-    Source: '../src/pf_core.rs', lines 20:0-20:29
+    Source: 'arch-metal/lean/../../arch-x86/src/pf_core.rs', lines 20:0-20:29
     Visibility: public -/
 @[global_simps, irreducible]
 def pf_core.USER : Result Std.U64 := 1#u64 <<< 2#i32
 
 /-- [pf_core::pf_core::BLOCKED]
-    Source: '../src/pf_core.rs', lines 21:0-21:32
+    Source: 'arch-metal/lean/../../arch-x86/src/pf_core.rs', lines 21:0-21:32
     Visibility: public -/
 @[global_simps, irreducible]
 def pf_core.BLOCKED : Result Std.U64 := 1#u64 <<< 8#i32
 
 /-- [pf_core::pf_core::SOFT_RO]
-    Source: '../src/pf_core.rs', lines 22:0-22:32
+    Source: 'arch-metal/lean/../../arch-x86/src/pf_core.rs', lines 22:0-22:32
     Visibility: public -/
 @[global_simps, irreducible]
 def pf_core.SOFT_RO : Result Std.U64 := 1#u64 <<< 9#i32
 
 /-- [pf_core::pf_core::RESERVED]
-    Source: '../src/pf_core.rs', lines 23:0-23:34
+    Source: 'arch-metal/lean/../../arch-x86/src/pf_core.rs', lines 23:0-23:34
     Visibility: public -/
 @[global_simps, irreducible]
 def pf_core.RESERVED : Result Std.U64 := 1#u64 <<< 10#i32
 
 /-- [pf_core::pf_core::FOREIGN]
-    Source: '../src/pf_core.rs', lines 24:0-24:33
+    Source: 'arch-metal/lean/../../arch-x86/src/pf_core.rs', lines 24:0-24:33
     Visibility: public -/
 @[global_simps, irreducible]
 def pf_core.FOREIGN : Result Std.U64 := 1#u64 <<< 11#i32
 
 /-- [pf_core::pf_core::NO_EXECUTE]
-    Source: '../src/pf_core.rs', lines 25:0-25:36
+    Source: 'arch-metal/lean/../../arch-x86/src/pf_core.rs', lines 25:0-25:36
     Visibility: public -/
 @[global_simps, irreducible]
 def pf_core.NO_EXECUTE : Result Std.U64 := 1#u64 <<< 63#i32
 
 /-- [pf_core::pf_core::ADDR_MASK_32]
-    Source: '../src/pf_core.rs', lines 27:0-27:42
+    Source: 'arch-metal/lean/../../arch-x86/src/pf_core.rs', lines 27:0-27:42
     Visibility: public -/
 @[global_simps, irreducible]
 def pf_core.ADDR_MASK_32 : Std.U32 := 4294963200#u32
 
 /-- [pf_core::pf_core::ADDR_MASK_64]
-    Source: '../src/pf_core.rs', lines 28:0-28:52
+    Source: 'arch-metal/lean/../../arch-x86/src/pf_core.rs', lines 28:0-28:52
     Visibility: public -/
 @[global_simps, irreducible]
 def pf_core.ADDR_MASK_64 : Std.U64 := 4503599627366400#u64
 
 /-- [pf_core::pf_core::PAGE_TABLE_BASE_IDX]
-    Source: '../src/pf_core.rs', lines 30:0-30:47
+    Source: 'arch-metal/lean/../../arch-x86/src/pf_core.rs', lines 30:0-30:47
     Visibility: public -/
 @[global_simps, irreducible]
 def pf_core.PAGE_TABLE_BASE_IDX : Std.Usize := 786432#usize
 
 /-- [pf_core::pf_core::HIGH_START]
-    Source: '../src/pf_core.rs', lines 31:0-31:36
+    Source: 'arch-metal/lean/../../arch-x86/src/pf_core.rs', lines 31:0-31:36
     Visibility: public -/
 @[global_simps, irreducible]
 def pf_core.HIGH_START : Result Std.U64 := 1#u64 <<< 39#i32
 
 /-- [pf_core::pf_core::HIGH_END]
-    Source: '../src/pf_core.rs', lines 32:0-32:34
+    Source: 'arch-metal/lean/../../arch-x86/src/pf_core.rs', lines 32:0-32:34
     Visibility: public -/
 @[global_simps, irreducible]
 def pf_core.HIGH_END : Result Std.U64 := 1#u64 <<< 47#i32
 
 /-- Trait declaration: [pf_core::pf_core::LowPfOps32]
-    Source: '../src/pf_core.rs', lines 37:0-47:1
+    Source: 'arch-metal/lean/../../arch-x86/src/pf_core.rs', lines 37:0-47:1
     Visibility: public -/
 structure pf_core.LowPfOps32 (Self : Type _) where
   page_supply_coreSupplyMemOpsInst : page_supply_core.SupplyMemOps Self
@@ -748,7 +748,7 @@ structure pf_core.LowPfOps32 (Self : Type _) where
   flush_tlb : Self → Result Self
 
 /-- Trait declaration: [pf_core::pf_core::LowPfOps64]
-    Source: '../src/pf_core.rs', lines 50:0-60:1
+    Source: 'arch-metal/lean/../../arch-x86/src/pf_core.rs', lines 50:0-60:1
     Visibility: public -/
 structure pf_core.LowPfOps64 (Self : Type _) where
   page_supply_coreSupplyMemOpsInst : page_supply_core.SupplyMemOps Self
@@ -763,7 +763,7 @@ structure pf_core.LowPfOps64 (Self : Type _) where
   flush_tlb : Self → Result Self
 
 /-- Trait declaration: [pf_core::pf_core::HighPfOps]
-    Source: '../src/pf_core.rs', lines 63:0-73:1
+    Source: 'arch-metal/lean/../../arch-x86/src/pf_core.rs', lines 63:0-73:1
     Visibility: public -/
 structure pf_core.HighPfOps (Self : Type _) where
   page_supply_coreSupplyMemOpsInst : page_supply_core.SupplyMemOps Self
@@ -778,7 +778,7 @@ structure pf_core.HighPfOps (Self : Type _) where
   flush_tlb : Self → Result Self
 
 /-- [pf_core::pf_core::new_entry32]:
-    Source: '../src/pf_core.rs', lines 75:0-84:1 -/
+    Source: 'arch-metal/lean/../../arch-x86/src/pf_core.rs', lines 75:0-84:1 -/
 def pf_core.new_entry32
   (ppage : Std.U64) (rw : Bool) (user : Bool) : Result Std.U32 := do
   let i ← lift (UScalar.cast .U32 ppage)
@@ -802,7 +802,7 @@ def pf_core.new_entry32
   else ok raw1
 
 /-- [pf_core::pf_core::new_entry64]:
-    Source: '../src/pf_core.rs', lines 86:0-98:1 -/
+    Source: 'arch-metal/lean/../../arch-x86/src/pf_core.rs', lines 86:0-98:1 -/
 def pf_core.new_entry64
   (ppage : Std.U64) (rw : Bool) (user : Bool) (nx : Bool) :
   Result Std.U64
@@ -828,7 +828,7 @@ def pf_core.new_entry64
   else ok raw2
 
 /-- [pf_core::pf_core::cow_low_e32_pf]:
-    Source: '../src/pf_core.rs', lines 100:0-144:1 -/
+    Source: 'arch-metal/lean/../../arch-x86/src/pf_core.rs', lines 100:0-144:1 -/
 def pf_core.cow_low_e32_pf
   {H : Type _} (LowPfOps32Inst : pf_core.LowPfOps32 H) (idx : Std.Usize)
   (supply : page_supply_core.SupplyCore) (input : page_supply_core.BatchCore)
@@ -1009,7 +1009,7 @@ def pf_core.cow_low_e32_pf
       ok (supply2, input1, hw6)
 
 /-- [pf_core::pf_core::resolve_low_pf_e32_core]:
-    Source: '../src/pf_core.rs', lines 148:0-187:1
+    Source: 'arch-metal/lean/../../arch-x86/src/pf_core.rs', lines 148:0-187:1
     Visibility: public -/
 def pf_core.resolve_low_pf_e32_core
   {H : Type _} (LowPfOps32Inst : pf_core.LowPfOps32 H) (index : Std.Usize)
@@ -1107,7 +1107,7 @@ def pf_core.resolve_low_pf_e32_core
         ok (true, supply1, input1, hw3)
 
 /-- [pf_core::pf_core::handle_low_pf_e32_guarded]:
-    Source: '../src/pf_core.rs', lines 190:0-202:1
+    Source: 'arch-metal/lean/../../arch-x86/src/pf_core.rs', lines 190:0-202:1
     Visibility: public -/
 def pf_core.handle_low_pf_e32_guarded
   {H : Type _} (LowPfOps32Inst : pf_core.LowPfOps32 H) (index : Std.Usize)
@@ -1125,7 +1125,7 @@ def pf_core.handle_low_pf_e32_guarded
   ok (ok1, supply3, input1, hw1)
 
 /-- [pf_core::pf_core::cow_low_e64_pf]:
-    Source: '../src/pf_core.rs', lines 204:0-248:1 -/
+    Source: 'arch-metal/lean/../../arch-x86/src/pf_core.rs', lines 204:0-248:1 -/
 def pf_core.cow_low_e64_pf
   {H : Type _} (LowPfOps64Inst : pf_core.LowPfOps64 H) (idx : Std.Usize)
   (supply : page_supply_core.SupplyCore) (input : page_supply_core.BatchCore)
@@ -1288,7 +1288,7 @@ def pf_core.cow_low_e64_pf
       ok (supply2, input1, hw6)
 
 /-- [pf_core::pf_core::prep_table_e64_pf]:
-    Source: '../src/pf_core.rs', lines 250:0-265:1 -/
+    Source: 'arch-metal/lean/../../arch-x86/src/pf_core.rs', lines 250:0-265:1 -/
 def pf_core.prep_table_e64_pf
   {H : Type _} (LowPfOps64Inst : pf_core.LowPfOps64 H) (slot : Std.Usize)
   (user : Bool) (zero_page : Std.U64) (supply : page_supply_core.SupplyCore)
@@ -1314,7 +1314,7 @@ def pf_core.prep_table_e64_pf
   else ok (supply, input, hw1)
 
 /-- [pf_core::pf_core::resolve_low_pf_e64_core]:
-    Source: '../src/pf_core.rs', lines 269:0-309:1
+    Source: 'arch-metal/lean/../../arch-x86/src/pf_core.rs', lines 269:0-309:1
     Visibility: public -/
 def pf_core.resolve_low_pf_e64_core
   {H : Type _} (LowPfOps64Inst : pf_core.LowPfOps64 H) (index : Std.Usize)
@@ -1461,7 +1461,7 @@ def pf_core.resolve_low_pf_e64_core
           ok (true, supply2, input2, hw3)
 
 /-- [pf_core::pf_core::handle_low_pf_e64_guarded]:
-    Source: '../src/pf_core.rs', lines 312:0-329:1
+    Source: 'arch-metal/lean/../../arch-x86/src/pf_core.rs', lines 312:0-329:1
     Visibility: public -/
 def pf_core.handle_low_pf_e64_guarded
   {H : Type _} (LowPfOps64Inst : pf_core.LowPfOps64 H) (index : Std.Usize)
@@ -1479,7 +1479,7 @@ def pf_core.handle_low_pf_e64_guarded
   ok (ok1, supply3, input1, hw1)
 
 /-- [pf_core::pf_core::high_privatize_table_pf]: loop body 0:
-    Source: '../src/pf_core.rs', lines 351:8-361:9 -/
+    Source: 'arch-metal/lean/../../arch-x86/src/pf_core.rs', lines 351:8-361:9 -/
 @[rust_loop_body]
 def pf_core.high_privatize_table_pf_loop.body
   {H : Type _} (HighPfOpsInst : pf_core.HighPfOps H) (i : Std.U64)
@@ -1533,7 +1533,7 @@ def pf_core.high_privatize_table_pf_loop.body
   else ok (done hw)
 
 /-- [pf_core::pf_core::high_privatize_table_pf]: loop 0:
-    Source: '../src/pf_core.rs', lines 351:8-361:9 -/
+    Source: 'arch-metal/lean/../../arch-x86/src/pf_core.rs', lines 351:8-361:9 -/
 @[rust_loop]
 def pf_core.high_privatize_table_pf_loop
   {H : Type _} (HighPfOpsInst : pf_core.HighPfOps H) (i : Std.U64) (hw : H)
@@ -1546,7 +1546,7 @@ def pf_core.high_privatize_table_pf_loop
     (hw, index)
 
 /-- [pf_core::pf_core::high_privatize_table_pf]:
-    Source: '../src/pf_core.rs', lines 331:0-368:1 -/
+    Source: 'arch-metal/lean/../../arch-x86/src/pf_core.rs', lines 331:0-368:1 -/
 def pf_core.high_privatize_table_pf
   {H : Type _} (HighPfOpsInst : pf_core.HighPfOps H) (entry : Std.U64)
   (supply : page_supply_core.SupplyCore) (input : page_supply_core.BatchCore)
@@ -1604,7 +1604,7 @@ def pf_core.high_privatize_table_pf
       ok (old_page, entry1, supply, input, hw)
 
 /-- [pf_core::pf_core::cow_high_leaf_pf]:
-    Source: '../src/pf_core.rs', lines 370:0-387:1 -/
+    Source: 'arch-metal/lean/../../arch-x86/src/pf_core.rs', lines 370:0-387:1 -/
 def pf_core.cow_high_leaf_pf
   {H : Type _} (HighPfOpsInst : pf_core.HighPfOps H) (e0 : Std.U64)
   (supply : page_supply_core.SupplyCore) (input : page_supply_core.BatchCore)
@@ -1674,7 +1674,7 @@ def pf_core.cow_high_leaf_pf
   ok (i4, supply1, input1, hw1)
 
 /-- [pf_core::pf_core::resolve_high_leaf_pf]:
-    Source: '../src/pf_core.rs', lines 389:0-420:1 -/
+    Source: 'arch-metal/lean/../../arch-x86/src/pf_core.rs', lines 389:0-420:1 -/
 def pf_core.resolve_high_leaf_pf
   {H : Type _} (HighPfOpsInst : pf_core.HighPfOps H) (pt_frame : Std.U64)
   (i0 : Std.Usize) (write_access : Bool) (execute : Bool)
@@ -1922,7 +1922,7 @@ def pf_core.resolve_high_leaf_pf
             ok (some i5, supply1, input1, hw2)
 
 /-- [pf_core::pf_core::resolve_high_pf_core]:
-    Source: '../src/pf_core.rs', lines 425:0-467:1
+    Source: 'arch-metal/lean/../../arch-x86/src/pf_core.rs', lines 425:0-467:1
     Visibility: public -/
 def pf_core.resolve_high_pf_core
   {H : Type _} (HighPfOpsInst : pf_core.HighPfOps H) (address : Std.U64)
@@ -1976,7 +1976,7 @@ def pf_core.resolve_high_pf_core
               execute supply3 input3 hw6
 
 /-- [pf_core::pf_core::handle_high_pf_guarded]:
-    Source: '../src/pf_core.rs', lines 470:0-483:1
+    Source: 'arch-metal/lean/../../arch-x86/src/pf_core.rs', lines 470:0-483:1
     Visibility: public -/
 def pf_core.handle_high_pf_guarded
   {H : Type _} (HighPfOpsInst : pf_core.HighPfOps H) (address : Std.U64)

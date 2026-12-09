@@ -4,7 +4,8 @@
 //! group its supporting capabilities.
 
 use crate::page_supply::{PageInput, SupplyStatus};
-use crate::{Regs, KernelEvent, ExecutionProfile, ExecutionProfileStage};
+use crate::{Regs, KernelEvent};
+use crate::profile::Diagnostics;
 use crate::mapping::{MappingError, MappingFailure, UserPage};
 
 /// Execution and lifecycle of one core. A concrete core handle stays on its
@@ -80,10 +81,6 @@ pub trait X86 {
 
     /// Whether selector `sel` is a 32-bit (D=1) segment.
     fn seg_is_32(sel: u16) -> bool;
-
-    /// Does the VM86 redirection bitmap trap this vector (true), or should the
-    /// monitor reflect it through the real-mode IVT itself (false)?
-    fn int_intercepted(vector: u8) -> bool;
 
     // FPU/SSE state
 
@@ -198,25 +195,6 @@ pub trait Memory {
     /// Call again with an empty batch to drain further retired pages.
     fn supply_pages(&mut self, pages: PageInput) -> (usize, PageInput);
 
-}
-
-/// Optional execution profiling and address-space diagnostics.
-pub trait Diagnostics {
-    /// Diagnostic snapshot of the active page tables. A nonzero expected hash
-    /// requests a comparison and mismatch report. Returns zero if unsupported.
-    fn check_address_space(&mut self, _expected: u64) -> u64 { 0 }
-
-    /// Deterministic profiling for the kernel/arch/guest execution boundary.
-    fn execution_profile_set(&mut self, _enabled: bool) {}
-
-    /// Clear execution counters without changing whether recording is enabled.
-    fn execution_profile_reset(&mut self) {}
-
-    fn execution_profile_begin(&mut self) {}
-
-    fn execution_profile_time(&mut self, _stage: ExecutionProfileStage) {}
-
-    fn execution_profile(&self) -> ExecutionProfile { ExecutionProfile::default() }
 }
 
 // =============================================================================

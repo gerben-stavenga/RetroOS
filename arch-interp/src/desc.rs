@@ -23,27 +23,12 @@ struct Tls {
     present: bool,
 }
 
-/// Software-interrupt redirection bitmap — which VM86 `INT n` vectors trap to
-/// the kernel vs. reflect to the guest's real-mode IVT. This mirrors the metal
-/// TSS redirection bitmap set by `descriptors::setup_vm86_bitmaps`: only the DOS
-/// `STUB_INT` (0x31) traps; every other intercepted INT reaches the kernel by
-/// reflecting to an IVT stub that itself does `int 0x31`. The policy lives in
-/// this bitmap, not as a hardcoded vector in the run loop.
-const INT_REDIR_INIT: [u8; 32] = {
-    let mut a = [0u8; 32];
-    a[0x31 / 8] |= 1 << (0x31 % 8);
-    let toggle = arch_abi::entry::TOGGLE_VM86_VECTOR as usize;
-    a[toggle / 8] |= 1 << (toggle % 8);
-    a
-};
-
 struct Desc {
     // Raw parts of the kernel's LDT slice (the borrow can't live in a static;
     // the table itself outlives every read, in the kernel's DosState).
     ldt: *const u64,
     ldt_len: usize,
     tls: [Tls; TLS_SLOTS],
-    int_redir: [u8; 32],
     // The SYS-frame GDT/LDT are arch's materialized copy of the ACTIVE thread's
     // descriptors (persistent guest memory). `dirty` means they need a rewrite
     // before the next guest entry; it is set on swap / descriptor edit / TLS
@@ -59,17 +44,10 @@ thread_local! {
             ldt: core::ptr::null(),
             ldt_len: 0,
             tls: [Tls { base: 0, limit: 0, present: false }; TLS_SLOTS],
-            int_redir: INT_REDIR_INIT,
             ldt_limit: 0,
             dirty: true,
         })
     };
-}
-
-/// Whether VM86 `INT n` traps to the kernel (bit set) rather than reflecting to
-/// the real-mode IVT. Mirrors `descriptors::int_intercepted`.
-pub fn int_intercepted(n: u8) -> bool {
-    DESC.with(|d| d.borrow().int_redir[(n / 8) as usize] & (1 << (n % 8)) != 0)
 }
 
 /// Copy the loaded LDT straight into the SYS LDT frame at `dst` (no heap), for
@@ -207,27 +185,3 @@ pub fn seg_is_32(sel: u16) -> bool {
 }
 
 
-/// Scan the active LDT for a present Ring-3 16-bit code selector with linear base `base`.
-pub(crate) fn find_pm16_code_sel(base: u32) -> Option<u16> {
-    const REQUIRED: u64 = (1 << 47) | (3 << 45) | (1 << 44) | (1 << 43);
-    const MASK: u64 = REQUIRED | (1 << 54);
-    DESC.with(|desc| {
-        let d = desc.borrow();
-        if d.ldt.is_null() {
-            return None;
-        }
-        for idx in 1..d.ldt_len {
-            let entry = unsafe { core::ptr::read_unaligned(d.ldt.add(idx)) };
-            if (entry & MASK) != REQUIRED {
-                continue;
-            }
-            let b0 = ((entry >> 16) & 0xFFFF) as u32;
-            let b1 = ((entry >> 32) & 0xFF) as u32;
-            let b2 = ((entry >> 56) & 0xFF) as u32;
-            if (b0 | (b1 << 16) | (b2 << 24)) == base {
-                return Some(((idx as u16) << 3) | 4 | 3);
-            }
-        }
-        None
-    })
-}

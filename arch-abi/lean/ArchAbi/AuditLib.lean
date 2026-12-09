@@ -121,7 +121,7 @@ def runAudit (cfg : Config) : MetaM Unit := do
         would not show those axioms are consistent."
   -- 5. Every public theorem in scope that rests on an unproved RetroOS *claim*
   --    (a `Prop`-typed axiom) is a headline. Axioms that only name an opaque
-  --    value (`bootedCpu`, `ring0HandleAndResume`, …) assert nothing on their
+  --    value (`bootedCpu`, `ring0Dispatch`, …) assert nothing on their
   --    own; e.g. a definition's auto-generated equation lemma mentions them.
   for (n, ci) in env.constants.map₁ do
     unless ci matches .thmInfo _ do continue

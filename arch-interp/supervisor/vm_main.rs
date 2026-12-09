@@ -1,5 +1,8 @@
 #![no_std]
 #![no_main]
+
+mod vm;
+
 use core::alloc::{GlobalAlloc, Layout};
 struct NoAllocation;
 unsafe impl GlobalAlloc for NoAllocation {
@@ -8,21 +11,41 @@ unsafe impl GlobalAlloc for NoAllocation {
 }
 #[global_allocator]
 static ALLOCATOR: NoAllocation = NoAllocation;
+
+/// KVM supervisor boot-pool (64 KiB, placed last in BSS via `.boot_pool`).
+const BOOT_POOL_CAPACITY: usize = 64 * 1024;
+#[repr(align(4096))]
+struct BootPool([u8; BOOT_POOL_CAPACITY]);
+#[used]
+#[unsafe(link_section = ".boot_pool")]
+static mut BOOT_POOL: BootPool = BootPool([0; BOOT_POOL_CAPACITY]);
+
+pub(crate) fn boot_pool() -> (usize, usize) {
+    let start = unsafe { (&raw mut BOOT_POOL.0) as usize };
+    (start, start + BOOT_POOL_CAPACITY)
+}
+
+/// Boot GDT referenced by `arch-x86/src/entry.asm` (`extern BOOT_GDT`).
+#[unsafe(no_mangle)]
+static mut BOOT_GDT: [arch_x86::descriptors::GdtEntry; arch_x86::descriptors::GDT_ENTRIES] =
+    arch_x86::descriptors::boot_gdt(vm_abi::IMAGE_PHYSICAL);
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn boot_kernel(_: u32, _: u32, _: u32) -> ! {
-    unsafe { arch_metal::vm::boot() }
+    unsafe { vm::boot() }
 }
+
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
     use core::fmt::Write;
     struct Output;
     impl core::fmt::Write for Output {
         fn write_str(&mut self, text: &str) -> core::fmt::Result {
-            for byte in text.bytes() { arch_metal::x86::outb(0xe9, byte); }
+            for byte in text.bytes() { arch_x86::x86::outb(0xe9, byte); }
             Ok(())
         }
     }
     let _ = writeln!(Output, "arch supervisor panic: {info}");
-    arch_metal::x86::outl(arch_abi::vm::PANIC_PORT, 1);
-    loop { arch_metal::x86::hlt(); }
+    arch_x86::x86::outl(vm_abi::PANIC_PORT, 1);
+    loop { arch_x86::x86::hlt(); }
 }

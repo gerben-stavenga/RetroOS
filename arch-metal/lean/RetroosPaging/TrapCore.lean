@@ -21,67 +21,62 @@ set_option maxRecDepth 2048
 namespace trap_core
 
 /-- [trap_core::VEC_DEBUG]
-    Source: '/home/priv-gerben/project/RetroOS/arch-metal/src/trap_core.rs', lines 12:0-12:29
+    Source: 'arch-x86/src/trap_core.rs', lines 12:0-12:29
     Visibility: public -/
 @[global_simps, irreducible] def VEC_DEBUG : Std.U64 := 1#u64
 
 /-- [trap_core::VEC_BREAKPOINT]
-    Source: '/home/priv-gerben/project/RetroOS/arch-metal/src/trap_core.rs', lines 14:0-14:34
+    Source: 'arch-x86/src/trap_core.rs', lines 14:0-14:34
     Visibility: public -/
 @[global_simps, irreducible] def VEC_BREAKPOINT : Std.U64 := 3#u64
 
 /-- [trap_core::VEC_OVERFLOW]
-    Source: '/home/priv-gerben/project/RetroOS/arch-metal/src/trap_core.rs', lines 15:0-15:32
+    Source: 'arch-x86/src/trap_core.rs', lines 15:0-15:32
     Visibility: public -/
 @[global_simps, irreducible] def VEC_OVERFLOW : Std.U64 := 4#u64
 
 /-- [trap_core::VEC_GP]
-    Source: '/home/priv-gerben/project/RetroOS/arch-metal/src/trap_core.rs', lines 17:0-17:27
+    Source: 'arch-x86/src/trap_core.rs', lines 17:0-17:27
     Visibility: public -/
 @[global_simps, irreducible] def VEC_GP : Std.U64 := 13#u64
 
 /-- [trap_core::VEC_PF]
-    Source: '/home/priv-gerben/project/RetroOS/arch-metal/src/trap_core.rs', lines 19:0-19:27
+    Source: 'arch-x86/src/trap_core.rs', lines 19:0-19:27
     Visibility: public -/
 @[global_simps, irreducible] def VEC_PF : Std.U64 := 14#u64
 
 /-- [trap_core::LAST_EXCEPTION]
-    Source: '/home/priv-gerben/project/RetroOS/arch-metal/src/trap_core.rs', lines 22:0-22:37
+    Source: 'arch-x86/src/trap_core.rs', lines 22:0-22:37
     Visibility: public -/
 @[global_simps, irreducible] def LAST_EXCEPTION : Std.U64 := 19#u64
 
 /-- [trap_core::TOGGLE_VM86]
-    Source: '/home/priv-gerben/project/RetroOS/arch-metal/src/trap_core.rs', lines 24:0-24:34
+    Source: 'arch-x86/src/trap_core.rs', lines 24:0-24:34
     Visibility: public -/
 @[global_simps, irreducible] def TOGGLE_VM86 : Std.U64 := 223#u64
 
 /-- [trap_core::SYSCALL]
-    Source: '/home/priv-gerben/project/RetroOS/arch-metal/src/trap_core.rs', lines 27:0-27:29
+    Source: 'arch-x86/src/trap_core.rs', lines 27:0-27:29
     Visibility: public -/
 @[global_simps, irreducible] def SYSCALL : Std.U64 := 256#u64
 
 /-- [trap_core::LAST_IDT_VECTOR]
-    Source: '/home/priv-gerben/project/RetroOS/arch-metal/src/trap_core.rs', lines 29:0-29:37
+    Source: 'arch-x86/src/trap_core.rs', lines 29:0-29:37
     Visibility: public -/
 @[global_simps, irreducible] def LAST_IDT_VECTOR : Std.U64 := 255#u64
 
 /-- [trap_core::USER_INT_FIRST]
-    Source: '/home/priv-gerben/project/RetroOS/arch-metal/src/trap_core.rs', lines 33:0-33:37
+    Source: 'arch-x86/src/trap_core.rs', lines 32:0-32:37
     Visibility: public -/
 @[global_simps, irreducible] def USER_INT_FIRST : Std.U64 := 20#u64
 
 /-- [trap_core::USER_INT_END]
-    Source: '/home/priv-gerben/project/RetroOS/arch-metal/src/trap_core.rs', lines 34:0-34:35
+    Source: 'arch-x86/src/trap_core.rs', lines 33:0-33:35
     Visibility: public -/
 @[global_simps, irreducible] def USER_INT_END : Std.U64 := 223#u64
 
-/-- [trap_core::LINUX_INT]
-    Source: '/home/priv-gerben/project/RetroOS/arch-metal/src/trap_core.rs', lines 35:0-35:32
-    Visibility: public -/
-@[global_simps, irreducible] def LINUX_INT : Std.U64 := 128#u64
-
 /-- [trap_core::TrapMode]
-    Source: '/home/priv-gerben/project/RetroOS/arch-metal/src/trap_core.rs', lines 39:0-43:1
+    Source: 'arch-x86/src/trap_core.rs', lines 37:0-41:1
     Visibility: public -/
 @[discriminant isize]
 inductive TrapMode where
@@ -90,28 +85,28 @@ inductive TrapMode where
 | Mode64 : TrapMode
 
 /-- [trap_core::{impl core::clone::Clone for trap_core::TrapMode}::clone]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-metal/src/trap_core.rs', lines 38:15-38:20
+    Source: 'arch-x86/src/trap_core.rs', lines 36:15-36:20
     Visibility: public -/
 def TrapMode.Insts.CoreCloneClone.clone
   (self : TrapMode) : Result TrapMode := do
   ok self
 
 /-- Trait implementation: [trap_core::{impl core::clone::Clone for trap_core::TrapMode}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-metal/src/trap_core.rs', lines 38:15-38:20 -/
+    Source: 'arch-x86/src/trap_core.rs', lines 36:15-36:20 -/
 @[reducible]
 def TrapMode.Insts.CoreCloneClone : core.clone.Clone TrapMode := {
   clone := TrapMode.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [trap_core::{impl core::marker::Copy for trap_core::TrapMode}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-metal/src/trap_core.rs', lines 38:9-38:13 -/
+    Source: 'arch-x86/src/trap_core.rs', lines 36:9-36:13 -/
 @[reducible]
 def TrapMode.Insts.CoreMarkerCopy : core.marker.Copy TrapMode := {
   cloneInst := TrapMode.Insts.CoreCloneClone
 }
 
 /-- [trap_core::{impl core::cmp::PartialEq<trap_core::TrapMode> for trap_core::TrapMode}::eq]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-metal/src/trap_core.rs', lines 38:22-38:31
+    Source: 'arch-x86/src/trap_core.rs', lines 36:22-36:31
     Visibility: public -/
 def TrapMode.Insts.CoreCmpPartialEqTrapMode.eq
   (self : TrapMode) (other : TrapMode) : Result Bool := do
@@ -120,7 +115,7 @@ def TrapMode.Insts.CoreCmpPartialEqTrapMode.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [trap_core::{impl core::cmp::PartialEq<trap_core::TrapMode> for trap_core::TrapMode}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-metal/src/trap_core.rs', lines 38:22-38:31 -/
+    Source: 'arch-x86/src/trap_core.rs', lines 36:22-36:31 -/
 @[reducible]
 def TrapMode.Insts.CoreCmpPartialEqTrapMode : core.cmp.PartialEq TrapMode
   TrapMode := {
@@ -128,14 +123,14 @@ def TrapMode.Insts.CoreCmpPartialEqTrapMode : core.cmp.PartialEq TrapMode
 }
 
 /-- Trait implementation: [trap_core::{impl core::marker::StructuralPartialEq for trap_core::TrapMode}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-metal/src/trap_core.rs', lines 38:22-38:31 -/
+    Source: 'arch-x86/src/trap_core.rs', lines 36:22-36:31 -/
 @[reducible]
 def TrapMode.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq TrapMode := {
 }
 
 /-- Trait implementation: [trap_core::{impl core::cmp::Eq for trap_core::TrapMode}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-metal/src/trap_core.rs', lines 38:33-38:35 -/
+    Source: 'arch-x86/src/trap_core.rs', lines 36:33-36:35 -/
 @[reducible]
 impl_def TrapMode.Insts.CoreCmpEq : core.cmp.Eq TrapMode := {
   partialEqInst := TrapMode.Insts.CoreCmpPartialEqTrapMode
@@ -144,45 +139,42 @@ impl_def TrapMode.Insts.CoreCmpEq : core.cmp.Eq TrapMode := {
 }
 
 /-- [trap_core::TrapClass]
-    Source: '/home/priv-gerben/project/RetroOS/arch-metal/src/trap_core.rs', lines 47:0-72:1
+    Source: 'arch-x86/src/trap_core.rs', lines 45:0-64:1
     Visibility: public -/
 @[discriminant isize]
 inductive TrapClass where
 | HardwareIrq : TrapClass
-| ClearStaleTf : TrapClass
-| DebugTrap : TrapClass
-| Monitor : TrapClass
+| Gp : TrapClass
 | PageFault : TrapClass
 | ToggleVm86 : TrapClass
 | Exception : Std.U8 → TrapClass
-| SoftInt : Std.U8 → TrapClass
 | Reflect : Std.U8 → TrapClass
 | Syscall : TrapClass
 | Impossible : TrapClass
 
 /-- [trap_core::{impl core::clone::Clone for trap_core::TrapClass}::clone]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-metal/src/trap_core.rs', lines 46:15-46:20
+    Source: 'arch-x86/src/trap_core.rs', lines 44:15-44:20
     Visibility: public -/
 def TrapClass.Insts.CoreCloneClone.clone
   (self : TrapClass) : Result TrapClass := do
   ok self
 
 /-- Trait implementation: [trap_core::{impl core::clone::Clone for trap_core::TrapClass}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-metal/src/trap_core.rs', lines 46:15-46:20 -/
+    Source: 'arch-x86/src/trap_core.rs', lines 44:15-44:20 -/
 @[reducible]
 def TrapClass.Insts.CoreCloneClone : core.clone.Clone TrapClass := {
   clone := TrapClass.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [trap_core::{impl core::marker::Copy for trap_core::TrapClass}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-metal/src/trap_core.rs', lines 46:9-46:13 -/
+    Source: 'arch-x86/src/trap_core.rs', lines 44:9-44:13 -/
 @[reducible]
 def TrapClass.Insts.CoreMarkerCopy : core.marker.Copy TrapClass := {
   cloneInst := TrapClass.Insts.CoreCloneClone
 }
 
 /-- [trap_core::{impl core::cmp::PartialEq<trap_core::TrapClass> for trap_core::TrapClass}::eq]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-metal/src/trap_core.rs', lines 46:22-46:31
+    Source: 'arch-x86/src/trap_core.rs', lines 44:22-44:31
     Visibility: public -/
 def TrapClass.Insts.CoreCmpPartialEqTrapClass.eq
   (self : TrapClass) (other : TrapClass) : Result Bool := do
@@ -192,35 +184,16 @@ def TrapClass.Insts.CoreCmpPartialEqTrapClass.eq
   then
     match self with
     | TrapClass.HardwareIrq => ok true
-    | TrapClass.ClearStaleTf => ok true
-    | TrapClass.DebugTrap => ok true
-    | TrapClass.Monitor => ok true
+    | TrapClass.Gp => ok true
     | TrapClass.PageFault => ok true
     | TrapClass.ToggleVm86 => ok true
     | TrapClass.Exception __self_0 =>
       match other with
       | TrapClass.HardwareIrq => ok true
-      | TrapClass.ClearStaleTf => ok true
-      | TrapClass.DebugTrap => ok true
-      | TrapClass.Monitor => ok true
+      | TrapClass.Gp => ok true
       | TrapClass.PageFault => ok true
       | TrapClass.ToggleVm86 => ok true
       | TrapClass.Exception __arg1_0 =>
-        lift (core.cmp.impls.PartialEqU8.eq __self_0 __arg1_0)
-      | TrapClass.SoftInt _ => ok true
-      | TrapClass.Reflect _ => ok true
-      | TrapClass.Syscall => ok true
-      | TrapClass.Impossible => ok true
-    | TrapClass.SoftInt __self_0 =>
-      match other with
-      | TrapClass.HardwareIrq => ok true
-      | TrapClass.ClearStaleTf => ok true
-      | TrapClass.DebugTrap => ok true
-      | TrapClass.Monitor => ok true
-      | TrapClass.PageFault => ok true
-      | TrapClass.ToggleVm86 => ok true
-      | TrapClass.Exception _ => ok true
-      | TrapClass.SoftInt __arg1_0 =>
         lift (core.cmp.impls.PartialEqU8.eq __self_0 __arg1_0)
       | TrapClass.Reflect _ => ok true
       | TrapClass.Syscall => ok true
@@ -228,13 +201,10 @@ def TrapClass.Insts.CoreCmpPartialEqTrapClass.eq
     | TrapClass.Reflect __self_0 =>
       match other with
       | TrapClass.HardwareIrq => ok true
-      | TrapClass.ClearStaleTf => ok true
-      | TrapClass.DebugTrap => ok true
-      | TrapClass.Monitor => ok true
+      | TrapClass.Gp => ok true
       | TrapClass.PageFault => ok true
       | TrapClass.ToggleVm86 => ok true
       | TrapClass.Exception _ => ok true
-      | TrapClass.SoftInt _ => ok true
       | TrapClass.Reflect __arg1_0 =>
         lift (core.cmp.impls.PartialEqU8.eq __self_0 __arg1_0)
       | TrapClass.Syscall => ok true
@@ -244,7 +214,7 @@ def TrapClass.Insts.CoreCmpPartialEqTrapClass.eq
   else ok false
 
 /-- Trait implementation: [trap_core::{impl core::cmp::PartialEq<trap_core::TrapClass> for trap_core::TrapClass}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-metal/src/trap_core.rs', lines 46:22-46:31 -/
+    Source: 'arch-x86/src/trap_core.rs', lines 44:22-44:31 -/
 @[reducible]
 def TrapClass.Insts.CoreCmpPartialEqTrapClass : core.cmp.PartialEq TrapClass
   TrapClass := {
@@ -252,21 +222,21 @@ def TrapClass.Insts.CoreCmpPartialEqTrapClass : core.cmp.PartialEq TrapClass
 }
 
 /-- Trait implementation: [trap_core::{impl core::marker::StructuralPartialEq for trap_core::TrapClass}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-metal/src/trap_core.rs', lines 46:22-46:31 -/
+    Source: 'arch-x86/src/trap_core.rs', lines 44:22-44:31 -/
 @[reducible]
 def TrapClass.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq TrapClass := {
 }
 
 /-- [trap_core::{impl core::cmp::Eq for trap_core::TrapClass}::assert_fields_are_eq]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-metal/src/trap_core.rs', lines 46:33-46:35
+    Source: 'arch-x86/src/trap_core.rs', lines 44:33-44:35
     Visibility: public -/
 def TrapClass.Insts.CoreCmpEq.assert_fields_are_eq
   (self : TrapClass) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [trap_core::{impl core::cmp::Eq for trap_core::TrapClass}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-metal/src/trap_core.rs', lines 46:33-46:35 -/
+    Source: 'arch-x86/src/trap_core.rs', lines 44:33-44:35 -/
 @[reducible]
 def TrapClass.Insts.CoreCmpEq : core.cmp.Eq TrapClass := {
   partialEqInst := TrapClass.Insts.CoreCmpPartialEqTrapClass
@@ -274,7 +244,7 @@ def TrapClass.Insts.CoreCmpEq : core.cmp.Eq TrapClass := {
 }
 
 /-- [trap_core::is_mode32]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-metal/src/trap_core.rs', lines 74:0-79:1 -/
+    Source: 'arch-x86/src/trap_core.rs', lines 66:0-71:1 -/
 def is_mode32 (mode : TrapMode) : Result Bool := do
   match mode with
   | TrapMode.Vm86 => ok false
@@ -282,96 +252,547 @@ def is_mode32 (mode : TrapMode) : Result Bool := do
   | TrapMode.Mode64 => ok false
 
 /-- [trap_core::classify]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-metal/src/trap_core.rs', lines 92:0-141:1
+    Source: 'arch-x86/src/trap_core.rs', lines 81:0-114:1
     Visibility: public -/
 def classify
-  (vector : Std.U64) (mode : TrapMode) (hardware_irq : Bool) (stepping : Bool)
-  :
+  (vector : Std.U64) (mode : TrapMode) (hardware_irq : Bool) :
   Result TrapClass
   := do
   if hardware_irq
   then ok TrapClass.HardwareIrq
   else
-    if vector = VEC_DEBUG
+    if vector = VEC_GP
     then
       match mode with
-      | TrapMode.Vm86 => ok (TrapClass.Exception 1#u8)
-      | TrapMode.Mode32 => ok TrapClass.DebugTrap
-      | TrapMode.Mode64 => ok TrapClass.ClearStaleTf
+      | TrapMode.Vm86 => ok TrapClass.Gp
+      | TrapMode.Mode32 => ok TrapClass.Gp
+      | TrapMode.Mode64 => ok (TrapClass.Exception 13#u8)
     else
-      if vector = VEC_GP
-      then
-        match mode with
-        | TrapMode.Vm86 => ok TrapClass.Monitor
-        | TrapMode.Mode32 => ok TrapClass.Monitor
-        | TrapMode.Mode64 => ok (TrapClass.Exception 13#u8)
+      if vector = VEC_PF
+      then ok TrapClass.PageFault
       else
-        if vector = VEC_PF
-        then ok TrapClass.PageFault
+        if vector = TOGGLE_VM86
+        then ok TrapClass.ToggleVm86
         else
-          if vector = TOGGLE_VM86
-          then ok TrapClass.ToggleVm86
+          if vector = VEC_BREAKPOINT
+          then ok TrapClass.Syscall
           else
-            if vector = VEC_BREAKPOINT
-            then
-              let i ← lift (UScalar.cast .U8 vector)
-              ok (TrapClass.SoftInt i)
+            if vector = SYSCALL
+            then ok TrapClass.Syscall
             else
-              if vector = VEC_OVERFLOW
+              if vector <= LAST_EXCEPTION
               then
                 let i ← lift (UScalar.cast .U8 vector)
-                ok (TrapClass.SoftInt i)
+                ok (TrapClass.Exception i)
               else
-                if vector <= LAST_EXCEPTION
+                if vector >= USER_INT_FIRST
                 then
-                  let i ← lift (UScalar.cast .U8 vector)
-                  ok (TrapClass.Exception i)
-                else
-                  if vector = SYSCALL
-                  then ok TrapClass.Syscall
-                  else
-                    if vector >= USER_INT_FIRST
+                  if vector < USER_INT_END
+                  then
+                    let b ← is_mode32 mode
+                    if b
                     then
-                      if vector < USER_INT_END
-                      then
-                        if vector != LINUX_INT
-                        then
-                          let b ← is_mode32 mode
-                          if b
-                          then
-                            if stepping
-                            then
-                              if vector <= LAST_IDT_VECTOR
-                              then
-                                let i ← lift (UScalar.cast .U8 vector)
-                                ok (TrapClass.SoftInt i)
-                              else ok TrapClass.Impossible
-                            else
-                              let i ← lift (UScalar.cast .U8 vector)
-                              ok (TrapClass.Reflect i)
-                          else
-                            if vector <= LAST_IDT_VECTOR
-                            then
-                              let i ← lift (UScalar.cast .U8 vector)
-                              ok (TrapClass.SoftInt i)
-                            else ok TrapClass.Impossible
-                        else
-                          if vector <= LAST_IDT_VECTOR
-                          then
-                            let i ← lift (UScalar.cast .U8 vector)
-                            ok (TrapClass.SoftInt i)
-                          else ok TrapClass.Impossible
-                      else
-                        if vector <= LAST_IDT_VECTOR
-                        then
-                          let i ← lift (UScalar.cast .U8 vector)
-                          ok (TrapClass.SoftInt i)
-                        else ok TrapClass.Impossible
+                      let i ← lift (UScalar.cast .U8 vector)
+                      ok (TrapClass.Reflect i)
                     else
                       if vector <= LAST_IDT_VECTOR
                       then
                         let i ← lift (UScalar.cast .U8 vector)
-                        ok (TrapClass.SoftInt i)
+                        ok (TrapClass.Exception i)
                       else ok TrapClass.Impossible
+                  else
+                    if vector <= LAST_IDT_VECTOR
+                    then
+                      let i ← lift (UScalar.cast .U8 vector)
+                      ok (TrapClass.Exception i)
+                    else ok TrapClass.Impossible
+                else
+                  if vector <= LAST_IDT_VECTOR
+                  then
+                    let i ← lift (UScalar.cast .U8 vector)
+                    ok (TrapClass.Exception i)
+                  else ok TrapClass.Impossible
+
+/-- [trap_core::GpRoute]
+    Source: 'arch-x86/src/trap_core.rs', lines 120:0-134:1
+    Visibility: public -/
+@[discriminant isize]
+inductive GpRoute where
+| SoftInt : Std.U8 → GpRoute
+| Irq : GpRoute
+| Fault : GpRoute
+| Reflect : GpRoute
+
+/-- [trap_core::{impl core::clone::Clone for trap_core::GpRoute}::clone]:
+    Source: 'arch-x86/src/trap_core.rs', lines 119:15-119:20
+    Visibility: public -/
+def GpRoute.Insts.CoreCloneClone.clone (self : GpRoute) : Result GpRoute := do
+  ok self
+
+/-- Trait implementation: [trap_core::{impl core::clone::Clone for trap_core::GpRoute}]
+    Source: 'arch-x86/src/trap_core.rs', lines 119:15-119:20 -/
+@[reducible]
+def GpRoute.Insts.CoreCloneClone : core.clone.Clone GpRoute := {
+  clone := GpRoute.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [trap_core::{impl core::marker::Copy for trap_core::GpRoute}]
+    Source: 'arch-x86/src/trap_core.rs', lines 119:9-119:13 -/
+@[reducible]
+def GpRoute.Insts.CoreMarkerCopy : core.marker.Copy GpRoute := {
+  cloneInst := GpRoute.Insts.CoreCloneClone
+}
+
+/-- [trap_core::{impl core::cmp::PartialEq<trap_core::GpRoute> for trap_core::GpRoute}::eq]:
+    Source: 'arch-x86/src/trap_core.rs', lines 119:22-119:31
+    Visibility: public -/
+def GpRoute.Insts.CoreCmpPartialEqGpRoute.eq
+  (self : GpRoute) (other : GpRoute) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  if self1 = other1
+  then
+    match self with
+    | GpRoute.SoftInt __self_0 =>
+      match other with
+      | GpRoute.SoftInt __arg1_0 =>
+        lift (core.cmp.impls.PartialEqU8.eq __self_0 __arg1_0)
+      | GpRoute.Irq => ok true
+      | GpRoute.Fault => ok true
+      | GpRoute.Reflect => ok true
+    | GpRoute.Irq => ok true
+    | GpRoute.Fault => ok true
+    | GpRoute.Reflect => ok true
+  else ok false
+
+/-- Trait implementation: [trap_core::{impl core::cmp::PartialEq<trap_core::GpRoute> for trap_core::GpRoute}]
+    Source: 'arch-x86/src/trap_core.rs', lines 119:22-119:31 -/
+@[reducible]
+def GpRoute.Insts.CoreCmpPartialEqGpRoute : core.cmp.PartialEq GpRoute GpRoute
+  := {
+  eq := GpRoute.Insts.CoreCmpPartialEqGpRoute.eq
+}
+
+/-- Trait implementation: [trap_core::{impl core::marker::StructuralPartialEq for trap_core::GpRoute}]
+    Source: 'arch-x86/src/trap_core.rs', lines 119:22-119:31 -/
+@[reducible]
+def GpRoute.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq GpRoute := {
+}
+
+/-- [trap_core::{impl core::cmp::Eq for trap_core::GpRoute}::assert_fields_are_eq]:
+    Source: 'arch-x86/src/trap_core.rs', lines 119:33-119:35
+    Visibility: public -/
+def GpRoute.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : GpRoute) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [trap_core::{impl core::cmp::Eq for trap_core::GpRoute}]
+    Source: 'arch-x86/src/trap_core.rs', lines 119:33-119:35 -/
+@[reducible]
+def GpRoute.Insts.CoreCmpEq : core.cmp.Eq GpRoute := {
+  partialEqInst := GpRoute.Insts.CoreCmpPartialEqGpRoute
+  assert_fields_are_eq := GpRoute.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [trap_core::ERR_IDT]
+    Source: 'arch-x86/src/trap_core.rs', lines 137:0-137:27
+    Visibility: public -/
+@[global_simps, irreducible] def ERR_IDT : Std.U64 := 2#u64
+
+/-- [trap_core::ERR_EXT]
+    Source: 'arch-x86/src/trap_core.rs', lines 139:0-139:27
+    Visibility: public -/
+@[global_simps, irreducible] def ERR_EXT : Std.U64 := 1#u64
+
+/-- [trap_core::gp_route]:
+    Source: 'arch-x86/src/trap_core.rs', lines 147:0-159:1
+    Visibility: public -/
+def gp_route
+  (err : Std.U64) (vif_vip : Bool) (client : Bool) : Result GpRoute := do
+  let i ← lift (ERR_IDT ||| ERR_EXT)
+  let i1 ← lift (err &&& i)
+  if i1 = ERR_IDT
+  then
+    let i2 ← err >>> 3#i32
+    let i3 ← lift (i2 &&& 255#u64)
+    let i4 ← lift (UScalar.cast .U8 i3)
+    ok (GpRoute.SoftInt i4)
+  else
+    if vif_vip
+    then ok GpRoute.Irq
+    else
+      if err = 0#u64
+      then if client
+           then ok GpRoute.Reflect
+           else ok GpRoute.Fault
+      else ok GpRoute.Fault
+
+/-- [trap_core::HW_IRQ_FIRST]
+    Source: 'arch-x86/src/trap_core.rs', lines 166:0-166:35
+    Visibility: public -/
+@[global_simps, irreducible] def HW_IRQ_FIRST : Std.U64 := 224#u64
+
+/-- [trap_core::HW_IRQ_LAST]
+    Source: 'arch-x86/src/trap_core.rs', lines 167:0-167:34
+    Visibility: public -/
+@[global_simps, irreducible] def HW_IRQ_LAST : Std.U64 := 254#u64
+
+/-- [trap_core::SPURIOUS_IRQ]
+    Source: 'arch-x86/src/trap_core.rs', lines 169:0-169:35
+    Visibility: public -/
+@[global_simps, irreducible] def SPURIOUS_IRQ : Std.U64 := 255#u64
+
+/-- [trap_core::is_hw_irq]:
+    Source: 'arch-x86/src/trap_core.rs', lines 172:0-174:1
+    Visibility: public -/
+def is_hw_irq (vector : Std.U64) : Result Bool := do
+  if vector >= HW_IRQ_FIRST
+  then ok (vector <= HW_IRQ_LAST)
+  else ok false
+
+/-- [trap_core::normalize_vector_core]:
+    Source: 'arch-x86/src/trap_core.rs', lines 179:0-185:1
+    Visibility: public -/
+def normalize_vector_core (raw : Std.U64) : Result Std.U64 := do
+  if raw = SYSCALL
+  then ok SYSCALL
+  else ok (raw &&& LAST_IDT_VECTOR)
+
+/-- [trap_core::is_allowed_ring1_msr]:
+    Source: 'arch-x86/src/trap_core.rs', lines 190:0-192:1
+    Visibility: public -/
+def is_allowed_ring1_msr (msr : Std.U32) : Result Bool := do
+  if msr >= 2048#u32
+  then if msr <= 2111#u32
+       then ok true
+       else ok (msr = 1760#u32)
+  else ok (msr = 1760#u32)
+
+/-- [trap_core::ExceptionTarget]
+    Source: 'arch-x86/src/trap_core.rs', lines 196:0-203:1
+    Visibility: public -/
+@[discriminant isize]
+inductive ExceptionTarget where
+| Unhandled64 : ExceptionTarget
+| ExcDispatch32 : ExceptionTarget
+| Unhandled32 : ExceptionTarget
+
+/-- [trap_core::{impl core::clone::Clone for trap_core::ExceptionTarget}::clone]:
+    Source: 'arch-x86/src/trap_core.rs', lines 195:15-195:20
+    Visibility: public -/
+def ExceptionTarget.Insts.CoreCloneClone.clone
+  (self : ExceptionTarget) : Result ExceptionTarget := do
+  ok self
+
+/-- Trait implementation: [trap_core::{impl core::clone::Clone for trap_core::ExceptionTarget}]
+    Source: 'arch-x86/src/trap_core.rs', lines 195:15-195:20 -/
+@[reducible]
+def ExceptionTarget.Insts.CoreCloneClone : core.clone.Clone ExceptionTarget
+  := {
+  clone := ExceptionTarget.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [trap_core::{impl core::marker::Copy for trap_core::ExceptionTarget}]
+    Source: 'arch-x86/src/trap_core.rs', lines 195:9-195:13 -/
+@[reducible]
+def ExceptionTarget.Insts.CoreMarkerCopy : core.marker.Copy ExceptionTarget
+  := {
+  cloneInst := ExceptionTarget.Insts.CoreCloneClone
+}
+
+/-- [trap_core::{impl core::cmp::PartialEq<trap_core::ExceptionTarget> for trap_core::ExceptionTarget}::eq]:
+    Source: 'arch-x86/src/trap_core.rs', lines 195:22-195:31
+    Visibility: public -/
+def ExceptionTarget.Insts.CoreCmpPartialEqExceptionTarget.eq
+  (self : ExceptionTarget) (other : ExceptionTarget) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [trap_core::{impl core::cmp::PartialEq<trap_core::ExceptionTarget> for trap_core::ExceptionTarget}]
+    Source: 'arch-x86/src/trap_core.rs', lines 195:22-195:31 -/
+@[reducible]
+def ExceptionTarget.Insts.CoreCmpPartialEqExceptionTarget : core.cmp.PartialEq
+  ExceptionTarget ExceptionTarget := {
+  eq := ExceptionTarget.Insts.CoreCmpPartialEqExceptionTarget.eq
+}
+
+/-- Trait implementation: [trap_core::{impl core::marker::StructuralPartialEq for trap_core::ExceptionTarget}]
+    Source: 'arch-x86/src/trap_core.rs', lines 195:22-195:31 -/
+@[reducible]
+def ExceptionTarget.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq ExceptionTarget := {
+}
+
+/-- Trait implementation: [trap_core::{impl core::cmp::Eq for trap_core::ExceptionTarget}]
+    Source: 'arch-x86/src/trap_core.rs', lines 195:33-195:35 -/
+@[reducible]
+impl_def ExceptionTarget.Insts.CoreCmpEq : core.cmp.Eq ExceptionTarget := {
+  partialEqInst := ExceptionTarget.Insts.CoreCmpPartialEqExceptionTarget
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    ExceptionTarget.Insts.CoreCmpEq
+}
+
+/-- [trap_core::classify_user_exception_target]:
+    Source: 'arch-x86/src/trap_core.rs', lines 206:0-222:1
+    Visibility: public -/
+def classify_user_exception_target
+  (mode : TrapMode) (vector : Std.U8) (is_flat_code : Bool) :
+  Result ExceptionTarget
+  := do
+  match mode with
+  | TrapMode.Vm86 => ok ExceptionTarget.ExcDispatch32
+  | TrapMode.Mode32 =>
+    if vector = 1#u8
+    then ok ExceptionTarget.ExcDispatch32
+    else
+      if is_flat_code
+      then ok ExceptionTarget.Unhandled32
+      else ok ExceptionTarget.ExcDispatch32
+  | TrapMode.Mode64 => ok ExceptionTarget.Unhandled64
+
+/-- [trap_core::CLEAR_TRAP32_RFLAGS]
+    Source: 'arch-x86/src/trap_core.rs', lines 225:0-225:49
+    Visibility: public -/
+@[global_simps, irreducible] def CLEAR_TRAP32_RFLAGS : Std.U64 := 476416#u64
+
+/-- [trap_core::CLEAR_EXC64_RFLAGS]
+    Source: 'arch-x86/src/trap_core.rs', lines 227:0-227:48
+    Visibility: public -/
+@[global_simps, irreducible] def CLEAR_EXC64_RFLAGS : Std.U64 := 345344#u64
+
+/-- [trap_core::CLEAR_SOFTINT_RFLAGS]
+    Source: 'arch-x86/src/trap_core.rs', lines 229:0-229:50
+    Visibility: public -/
+@[global_simps, irreducible] def CLEAR_SOFTINT_RFLAGS : Std.U64 := 82176#u64
+
+/-- [trap_core::EFLAGS_VM]
+    Source: 'arch-x86/src/trap_core.rs', lines 231:0-231:39
+    Visibility: public -/
+@[global_simps, irreducible] def EFLAGS_VM : Std.U64 := 131072#u64
+
+/-- [trap_core::ReflectedTrapFrame]
+    Source: 'arch-x86/src/trap_core.rs', lines 235:0-241:1
+    Visibility: public -/
+structure ReflectedTrapFrame where
+  cs : Std.U64
+  rip : Std.U64
+  ss : Std.U64
+  rsp : Std.U64
+  rflags : Std.U64
+
+/-- [trap_core::{impl core::clone::Clone for trap_core::ReflectedTrapFrame}::clone]:
+    Source: 'arch-x86/src/trap_core.rs', lines 234:15-234:20
+    Visibility: public -/
+def ReflectedTrapFrame.Insts.CoreCloneClone.clone
+  (self : ReflectedTrapFrame) : Result ReflectedTrapFrame := do
+  ok self
+
+/-- Trait implementation: [trap_core::{impl core::clone::Clone for trap_core::ReflectedTrapFrame}]
+    Source: 'arch-x86/src/trap_core.rs', lines 234:15-234:20 -/
+@[reducible]
+def ReflectedTrapFrame.Insts.CoreCloneClone : core.clone.Clone
+  ReflectedTrapFrame := {
+  clone := ReflectedTrapFrame.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [trap_core::{impl core::marker::Copy for trap_core::ReflectedTrapFrame}]
+    Source: 'arch-x86/src/trap_core.rs', lines 234:9-234:13 -/
+@[reducible]
+def ReflectedTrapFrame.Insts.CoreMarkerCopy : core.marker.Copy
+  ReflectedTrapFrame := {
+  cloneInst := ReflectedTrapFrame.Insts.CoreCloneClone
+}
+
+/-- [trap_core::{impl core::cmp::PartialEq<trap_core::ReflectedTrapFrame> for trap_core::ReflectedTrapFrame}::eq]:
+    Source: 'arch-x86/src/trap_core.rs', lines 234:22-234:31
+    Visibility: public -/
+def ReflectedTrapFrame.Insts.CoreCmpPartialEqReflectedTrapFrame.eq
+  (self : ReflectedTrapFrame) (other : ReflectedTrapFrame) : Result Bool := do
+  if self.cs = other.cs
+  then
+    if self.rip = other.rip
+    then
+      if self.ss = other.ss
+      then
+        if self.rsp = other.rsp
+        then ok (self.rflags = other.rflags)
+        else ok false
+      else ok false
+    else ok false
+  else ok false
+
+/-- Trait implementation: [trap_core::{impl core::cmp::PartialEq<trap_core::ReflectedTrapFrame> for trap_core::ReflectedTrapFrame}]
+    Source: 'arch-x86/src/trap_core.rs', lines 234:22-234:31 -/
+@[reducible]
+def ReflectedTrapFrame.Insts.CoreCmpPartialEqReflectedTrapFrame :
+  core.cmp.PartialEq ReflectedTrapFrame ReflectedTrapFrame := {
+  eq := ReflectedTrapFrame.Insts.CoreCmpPartialEqReflectedTrapFrame.eq
+}
+
+/-- Trait implementation: [trap_core::{impl core::marker::StructuralPartialEq for trap_core::ReflectedTrapFrame}]
+    Source: 'arch-x86/src/trap_core.rs', lines 234:22-234:31 -/
+@[reducible]
+def ReflectedTrapFrame.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq ReflectedTrapFrame := {
+}
+
+/-- [trap_core::{impl core::cmp::Eq for trap_core::ReflectedTrapFrame}::assert_fields_are_eq]:
+    Source: 'arch-x86/src/trap_core.rs', lines 234:33-234:35
+    Visibility: public -/
+def ReflectedTrapFrame.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : ReflectedTrapFrame) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [trap_core::{impl core::cmp::Eq for trap_core::ReflectedTrapFrame}]
+    Source: 'arch-x86/src/trap_core.rs', lines 234:33-234:35 -/
+@[reducible]
+def ReflectedTrapFrame.Insts.CoreCmpEq : core.cmp.Eq ReflectedTrapFrame := {
+  partialEqInst := ReflectedTrapFrame.Insts.CoreCmpPartialEqReflectedTrapFrame
+  assert_fields_are_eq :=
+    ReflectedTrapFrame.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [trap_core::reflect_user_trap_frame_core]:
+    Source: 'arch-x86/src/trap_core.rs', lines 246:0-260:1
+    Visibility: public -/
+def reflect_user_trap_frame_core
+  (rflags : Std.U64) (entry : Std.U64) (user_cs : Std.U64) (user_ds : Std.U64)
+  (arch_stack_top : Std.U64) :
+  Result ReflectedTrapFrame
+  := do
+  let i ← lift (~~~ CLEAR_TRAP32_RFLAGS)
+  let i1 ← lift (i &&& 4294967295#u64)
+  let i2 ← lift (rflags &&& i1)
+  ok
+    {
+      cs := user_cs,
+      rip := entry,
+      ss := user_ds,
+      rsp := arch_stack_top,
+      rflags := i2
+    }
+
+/-- [trap_core::reflect_user_exception64_rflags_core]:
+    Source: 'arch-x86/src/trap_core.rs', lines 263:0-265:1
+    Visibility: public -/
+def reflect_user_exception64_rflags_core
+  (rflags : Std.U64) : Result Std.U64 := do
+  let i ← lift (~~~ CLEAR_EXC64_RFLAGS)
+  ok (rflags &&& i)
+
+/-- [trap_core::reflect_softint_rflags_core]:
+    Source: 'arch-x86/src/trap_core.rs', lines 268:0-270:1
+    Visibility: public -/
+def reflect_softint_rflags_core (rflags : Std.U64) : Result Std.U64 := do
+  let i ← lift (~~~ CLEAR_SOFTINT_RFLAGS)
+  ok (rflags &&& i)
+
+/-- [trap_core::Vm86ToggleFrame]
+    Source: 'arch-x86/src/trap_core.rs', lines 274:0-280:1
+    Visibility: public -/
+structure Vm86ToggleFrame where
+  cs : Std.U64
+  rip : Std.U64
+  ss : Std.U64
+  rsp : Std.U64
+  rflags : Std.U64
+
+/-- [trap_core::{impl core::clone::Clone for trap_core::Vm86ToggleFrame}::clone]:
+    Source: 'arch-x86/src/trap_core.rs', lines 273:15-273:20
+    Visibility: public -/
+def Vm86ToggleFrame.Insts.CoreCloneClone.clone
+  (self : Vm86ToggleFrame) : Result Vm86ToggleFrame := do
+  ok self
+
+/-- Trait implementation: [trap_core::{impl core::clone::Clone for trap_core::Vm86ToggleFrame}]
+    Source: 'arch-x86/src/trap_core.rs', lines 273:15-273:20 -/
+@[reducible]
+def Vm86ToggleFrame.Insts.CoreCloneClone : core.clone.Clone Vm86ToggleFrame
+  := {
+  clone := Vm86ToggleFrame.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [trap_core::{impl core::marker::Copy for trap_core::Vm86ToggleFrame}]
+    Source: 'arch-x86/src/trap_core.rs', lines 273:9-273:13 -/
+@[reducible]
+def Vm86ToggleFrame.Insts.CoreMarkerCopy : core.marker.Copy Vm86ToggleFrame
+  := {
+  cloneInst := Vm86ToggleFrame.Insts.CoreCloneClone
+}
+
+/-- [trap_core::{impl core::cmp::PartialEq<trap_core::Vm86ToggleFrame> for trap_core::Vm86ToggleFrame}::eq]:
+    Source: 'arch-x86/src/trap_core.rs', lines 273:22-273:31
+    Visibility: public -/
+def Vm86ToggleFrame.Insts.CoreCmpPartialEqVm86ToggleFrame.eq
+  (self : Vm86ToggleFrame) (other : Vm86ToggleFrame) : Result Bool := do
+  if self.cs = other.cs
+  then
+    if self.rip = other.rip
+    then
+      if self.ss = other.ss
+      then
+        if self.rsp = other.rsp
+        then ok (self.rflags = other.rflags)
+        else ok false
+      else ok false
+    else ok false
+  else ok false
+
+/-- Trait implementation: [trap_core::{impl core::cmp::PartialEq<trap_core::Vm86ToggleFrame> for trap_core::Vm86ToggleFrame}]
+    Source: 'arch-x86/src/trap_core.rs', lines 273:22-273:31 -/
+@[reducible]
+def Vm86ToggleFrame.Insts.CoreCmpPartialEqVm86ToggleFrame : core.cmp.PartialEq
+  Vm86ToggleFrame Vm86ToggleFrame := {
+  eq := Vm86ToggleFrame.Insts.CoreCmpPartialEqVm86ToggleFrame.eq
+}
+
+/-- Trait implementation: [trap_core::{impl core::marker::StructuralPartialEq for trap_core::Vm86ToggleFrame}]
+    Source: 'arch-x86/src/trap_core.rs', lines 273:22-273:31 -/
+@[reducible]
+def Vm86ToggleFrame.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq Vm86ToggleFrame := {
+}
+
+/-- [trap_core::{impl core::cmp::Eq for trap_core::Vm86ToggleFrame}::assert_fields_are_eq]:
+    Source: 'arch-x86/src/trap_core.rs', lines 273:33-273:35
+    Visibility: public -/
+def Vm86ToggleFrame.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : Vm86ToggleFrame) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [trap_core::{impl core::cmp::Eq for trap_core::Vm86ToggleFrame}]
+    Source: 'arch-x86/src/trap_core.rs', lines 273:33-273:35 -/
+@[reducible]
+def Vm86ToggleFrame.Insts.CoreCmpEq : core.cmp.Eq Vm86ToggleFrame := {
+  partialEqInst := Vm86ToggleFrame.Insts.CoreCmpPartialEqVm86ToggleFrame
+  assert_fields_are_eq := Vm86ToggleFrame.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [trap_core::try_toggle_vm86_core]:
+    Source: 'arch-x86/src/trap_core.rs', lines 284:0-301:1
+    Visibility: public -/
+def try_toggle_vm86_core
+  (is_vm86 : Bool) (seg_base : Std.U32) (rip : Std.U64) (rsp : Std.U64)
+  (rflags : Std.U64) :
+  Result (Option Vm86ToggleFrame)
+  := do
+  if is_vm86
+  then ok none
+  else
+    if seg_base >= 1048576#u32
+    then ok none
+    else
+      let i ← lift (seg_base &&& 15#u32)
+      if i != 0#u32
+      then ok none
+      else
+        let i1 ← seg_base >>> 4#i32
+        let i2 ← lift (UScalar.cast .U64 i1)
+        let i3 ← lift (rip &&& 65535#u64)
+        let i4 ← lift (rsp &&& 65535#u64)
+        let i5 ← lift (rflags ||| EFLAGS_VM)
+        ok (some { cs := i2, rip := i3, ss := 0#u64, rsp := i4, rflags := i5 })
 
 end trap_core

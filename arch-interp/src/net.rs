@@ -3,7 +3,7 @@
 //! this backend receives typed endpoints and returns common socket errors.
 //! Hosted TCP operations retain their existing synchronous host I/O behavior.
 
-use arch_abi::net::{Endpoint, Error, Result, Shutdown, SocketKind, SocketOption};
+use lib::net::{Endpoint, Error, Result, Shutdown, SocketKind, SocketOption};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{Read, Write};

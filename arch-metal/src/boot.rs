@@ -8,14 +8,76 @@
 //!
 //! Neither the BSP nor any AP enters `kernel` until it is already in Ring 1.
 
-use arch_abi::page_supply::{FAULT_PAGES, FrameLayout, FrameOwnership, MemoryRegion, OwnedPage, PageBootstrap};
+use arch_abi::backend::PageBootstrap;
+use arch_abi::page_supply::{FAULT_PAGES, FrameLayout, FrameOwnership, MemoryRegion, OwnedPage};
 use core::mem::MaybeUninit;
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::boot_irq::WorkerTimer;
-use crate::paging2::{KERNEL_BASE, KERNEL_PHYS, LOW_MEM_BASE, PAGE_SIZE};
-use crate::{MultibootInfo, MultibootMmapEntry, acpi, aperture, boot_irq, boot_mem, descriptors, irq, memory, paging2, smp, x86};
+use crate::paging::{KERNEL_BASE, LOW_MEM_BASE, PAGE_SIZE};
+use crate::KERNEL_PHYS;
+use crate::{acpi, aperture, boot_irq, boot_mem, descriptors, irq, memory, paging, smp, x86};
+
+/// Multiboot memory map entry (from the bootloader's info block).
+#[repr(C, packed)]
+#[derive(Clone, Copy)]
+pub struct MultibootMmapEntry {
+    pub size: u32,
+    pub base: u64,
+    pub length: u64,
+    pub typ: u32,
+}
+
+/// Multiboot info structure (from GRUB or our bootloader).
+///
+/// `repr(C)` reproduces the spec offsets exactly: the u16 run keeps
+/// `framebuffer_addr` at offset 88, which is 8-aligned, so no padding is
+/// inserted anywhere. Fields past `mmap_addr` are only valid under their
+/// `flags` bit; our legacy bootloader zero-fills them (bit 12 clear), GRUB
+/// fills the framebuffer block when the header requests video.
+#[repr(C)]
+pub struct MultibootInfo {
+    pub flags: u32,
+    pub mem_lower: u32,
+    pub mem_upper: u32,
+    pub boot_device: u32,
+    pub cmdline: u32,
+    pub mods_count: u32,
+    pub mods_addr: u32,
+    pub syms: [u32; 4],
+    pub mmap_length: u32,
+    pub mmap_addr: u32,
+    pub drives_length: u32,
+    pub drives_addr: u32,
+    pub config_table: u32,
+    pub boot_loader_name: u32,
+    pub apm_table: u32,
+    pub vbe_control_info: u32,
+    pub vbe_mode_info: u32,
+    pub vbe_mode: u16,
+    pub vbe_interface_seg: u16,
+    pub vbe_interface_off: u16,
+    pub vbe_interface_len: u16,
+    pub framebuffer_addr: u64,
+    pub framebuffer_pitch: u32,
+    pub framebuffer_width: u32,
+    pub framebuffer_height: u32,
+    pub framebuffer_bpp: u8,
+    /// 0 = indexed, 1 = direct RGB, 2 = EGA text (B8000-style cells).
+    pub framebuffer_type: u8,
+    /// The spec text puts color_info at offset 110, but GRUB fills the block
+    /// through multiboot.h's struct, where color_info is a *union containing a
+    /// u32* — 4-aligned, so it really lands at 112. Observed on GRUB 2.12/OVMF:
+    /// reading at 110 yields (0,0,16,8,…). Match GRUB, the only multiboot
+    /// loader we use (our own bootloader zero-fills all of this).
+    pub color_pad: [u8; 2],
+    /// For type 1: (red_pos, red_size, green_pos, green_size, blue_pos, blue_size).
+    pub color_info: [u8; 6],
+}
+
+/// `flags` bit: the framebuffer fields above are valid.
+pub const MULTIBOOT_INFO_FRAMEBUFFER: u32 = 1 << 12;
 
 const MULTIBOOT_BOOTLOADER_MAGIC: u32 = 0x2BAD_B002;
 const MULTIBOOT2_BOOTLOADER_MAGIC: u32 = 0x36D7_6289;
@@ -394,14 +456,14 @@ extern "C" fn ap_ring0_park(id: u32, _argument: usize) -> ! {
     while !AP_RELEASE.load(Ordering::Acquire) {
         core::hint::spin_loop();
     }
-    paging2::refresh_kernel_mappings();
+    paging::refresh_kernel_mappings();
     if id != 1 {
         if let Some(timer) = unsafe { WORKER_TIMER } {
             boot_irq::init_worker_timer(timer);
         }
-        if paging2::is_pae() {
-            paging2::setup_long_mode_tables();
-            paging2::flush_tlb();
+        if paging::is_pae() {
+            paging::setup_long_mode_tables();
+            paging::flush_tlb();
         }
     }
     x86::flush_tlb();
@@ -440,9 +502,9 @@ unsafe fn start_aps(
                 Ok(storage) => storage,
                 Err(_) => break,
             };
-            let trap = paging2::reserve_boot_pages(4, true, || carver.alloc_any())
+            let trap = paging::reserve_boot_pages(4, true, || carver.alloc_any())
                 .expect("cannot reserve AP trap stack");
-            let stack = paging2::reserve_boot_pages(16, true, || carver.alloc_any())
+            let stack = paging::reserve_boot_pages(16, true, || carver.alloc_any())
                 .expect("cannot reserve AP kernel stack");
             let fault_pages = core::array::from_fn::<_, FAULT_PAGES, _>(|_| {
                 let f = carver.alloc_any().expect("out of AP fault reserve pages");
@@ -502,7 +564,6 @@ pub unsafe fn run(
     info: *const u8,
     bsp_entry: fn(&'static BootHandoff) -> !,
     ap_entry: fn(u32) -> !,
-    input_sink: fn(irq::Irq, u64),
 ) -> ! {
     if core_id != 0 {
         unsafe {
@@ -510,7 +571,7 @@ pub unsafe fn run(
             smp::run_secondary();
         }
     }
-    let handoff = unsafe { prepare_ring0(magic, info, ap_entry, input_sink) };
+    let handoff = unsafe { prepare_ring0(magic, info, ap_entry) };
     descriptors::enter_ring1();
     bsp_entry(handoff)
 }
@@ -520,7 +581,6 @@ unsafe fn prepare_ring0(
     magic: u32,
     info: *const u8,
     ap_entry: fn(u32) -> !,
-    input_sink: fn(irq::Irq, u64),
 ) -> &'static BootHandoff {
     let mut mmap_buf = [MultibootMmapEntry { size: 0, base: 0, length: 0, typ: 0 }; 128];
     let mut boot_cmdline = [0u8; 512];
@@ -569,18 +629,18 @@ unsafe fn prepare_ring0(
     // Pre-populate shared resident kernel page-table parents before AP startup.
     let mut pt = carver.alloc_resident().expect("kernel page table");
     for page in (LOW_MEM_BASE / PAGE_SIZE..1 << 20).step_by(512) {
-        if paging2::prepare_kernel_mapping(page, 512, pt) {
+        if paging::prepare_kernel_mapping(page, 512, pt) {
             pt = carver.alloc_resident().expect("kernel page table");
         }
     }
 
     // Permanent FrameOwnership table carved downward from heap_end().
-    let zero_page = paging2::physical_page(&crate::ZERO_PAGE as *const _ as usize);
+    let zero_page = paging::physical_page(&crate::ZERO_PAGE as *const _ as usize);
     let ownership_pages = FrameOwnership::storage_layout(layout.frame_count())
         .size()
         .div_ceil(PAGE_SIZE)
         .max(1);
-    let ownership_storage = paging2::reserve_boot_pages(
+    let ownership_storage = paging::reserve_boot_pages(
         ownership_pages,
         false,
         || carver.alloc_any(),
@@ -594,7 +654,7 @@ unsafe fn prepare_ring0(
         unsafe { start_aps(&acpi_rsdp[..acpi_rsdp_len], trampoline, ownership, &mut carver) };
 
     // Drop boot identity map, enable NX/WC-PAT, harden kernel, freeze heap_end().
-    paging2::finish_setup_paging();
+    paging::finish_setup_paging();
 
     // ACPI HPET discovery + PIC/PIT/HPET/TSC/LAPIC calibration + PS/2 probe.
     let tagged_hpet = if acpi_rsdp_len != 0 {
@@ -603,13 +663,13 @@ unsafe fn prepare_ring0(
         None
     };
     let hpet_base = tagged_hpet.or_else(acpi::hpet_base_from_legacy_scan);
-    boot_irq::init_interrupts(hpet_base, |_stage| {}, input_sink);
+    boot_irq::init_interrupts(hpet_base, |_stage| {});
 
     // Stack guard pages below BSP kernel and arch stacks.
     let kstack_guard = (&raw const crate::KERNEL_STACK_GUARD) as usize;
     let astack_guard = (&raw const ARCH_STACK_GUARD) as usize;
-    paging2::unmap_kernel_image_pages(kstack_guard, 1);
-    paging2::unmap_kernel_image_pages(astack_guard, 1);
+    paging::unmap_kernel_image_pages(kstack_guard, 1);
+    paging::unmap_kernel_image_pages(astack_guard, 1);
 
     // Release APs with the calibrated BSP worker timer so they finish Ring-0
     // setup and enter Ring 1.
@@ -630,8 +690,8 @@ unsafe fn prepare_ring0(
             ownership,
             occupied: carver.occupied,
             occupied_len: carver.occupied_len,
-            heap_base: paging2::heap_base(),
-            heap_end: paging2::heap_end(),
+            heap_base: paging::heap_base(),
+            heap_end: paging::heap_end(),
             conventional_pages,
             user_tsc_clock: irq::user_tsc_clock(),
             online_cpus,

@@ -653,9 +653,9 @@ rm_resume_vm86:
     mov ax, LOW_MEM_SEL
     mov ss, ax
     mov esp, DPMI_TOGGLE_STACK_TOP
-    int 0DFh                         ; PM16 -> VM86 (CS=F000h, SS=DS=ES=FS=GS=0)
-    push word ptr ds:[17A0h]         ; guest FLAGS (IF = VIF) on private stack
+    push word ptr ss:[17A0h]         ; load guest status FLAGS in PM16 (never traps)
     popf
+    int 0DFh                         ; PM16 -> VM86 (CS=F000h, SS=DS=ES=FS=GS=0, preserves FLAGS+VIF)
     mov es, word ptr ds:[17A4h]
     mov fs, word ptr ds:[17A6h]
     mov gs, word ptr ds:[17A8h]

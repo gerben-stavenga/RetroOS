@@ -27,6 +27,7 @@ pub mod locale;
 
 // ── Machine policy: what this box is, who owns the console, what it may do ─
 pub mod focus;
+pub mod gp_monitor;
 pub mod gui;
 pub(crate) mod osd_profile;
 pub(crate) mod voodoo_profile;

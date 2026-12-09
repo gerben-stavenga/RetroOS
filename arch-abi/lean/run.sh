@@ -8,7 +8,7 @@ LEAN_DIR="$ROOT/arch-abi/lean"
 echo "=== 1. Charon: arch-abi/src/page_supply_core.rs -> LLBC ==="
 charon rustc --preset=aeneas \
     --dest-file "$LEAN_DIR/page_supply_core.llbc" \
-    -- --crate-type=lib --crate-name=page_supply_core "$ROOT/arch-abi/src/page_supply_core.rs"
+    -- --crate-type=lib --crate-name=page_supply_core "$ROOT/arch-abi/src/backend/page_supply_core.rs"
 
 echo "=== 2. Aeneas: page_supply_core.llbc -> Lean 4 ==="
 aeneas -backend lean -dest "$LEAN_DIR/ArchAbi" "$LEAN_DIR/page_supply_core.llbc"

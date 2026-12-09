@@ -5,7 +5,7 @@
 //! for their own state machines.
 
 use crate::kernel::portio::{inb, outb};
-pub use arch_abi::ComPort;
+pub use lib::ComPort;
 
 const COM1_BASE: u16 = 0x3F8;
 const COM2_BASE: u16 = 0x2F8;

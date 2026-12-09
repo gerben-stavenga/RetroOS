@@ -293,6 +293,22 @@ pub const DLL_IRQ_ENTRY_OFF: u32 = 0x0FD0;
 /// Ring-3 direct `#PF` planar VGA handler entry offset in `DOS.DLL` (`0xBF00_0FE0`).
 pub const DLL_USER_PF_ENTRY_OFF: u32 = 0x0FE0;
 
+/// `Regs::cr2` base of a `#GP` the ring-3 handler (`gp.rs`) declines to the
+/// kernel; the low bits name the event. Below the port encodings
+/// (`0xFFFE_0000` IN, `0xFFFF_0000` OUT) and above every faulting address the
+/// user-trap path reflects.
+pub const USER_TRAP_GP_EVENT: u32 = 0xFFFD_0000;
+/// A real `#GP` (EIP on the instruction): the kernel's DPMI fault path.
+pub const USER_TRAP_GP_FAULT: u32 = 0;
+/// `HLT` (EIP advanced).
+pub const USER_TRAP_GP_HLT: u32 = 1;
+/// `INS` / `OUTS` (EIP advanced). `Regs::err_code` = size | rep << 8 | addr32 << 9.
+pub const USER_TRAP_GP_INS: u32 = 2;
+pub const USER_TRAP_GP_OUTS: u32 = 3;
+/// VM86 `INT n` the kernel serves (`INT 31h`), EIP advanced; `Regs::err_code`
+/// = n.
+pub const USER_TRAP_GP_SOFTINT: u32 = 4;
+
 pub const USER_EVENT_RING_CAP: usize = 32;
 pub const USER_EV_KEY: u8 = 1;
 pub const USER_EV_HW_IRQ_RAISE: u8 = 2;
@@ -542,9 +558,11 @@ pub struct DosClockPage {
 pub const DLL_BURST_ENTRY_OFF: u32 = 0x0FF0;
 pub const DLL_BURST_MAX_OPS: usize = 2048;
 pub const BURST_MODE_IO: u32 = 1;
-pub const BURST_MODE_VIF_CLI: u32 = 2;
-pub const BURST_MODE_VIF_STI: u32 = 3;
-pub const BURST_MODE_VIF_STEP: u32 = 4;
+/// Kernel upcall: run the client `count` instructions under single step (the
+/// SB DSP probe delay), then report with `SIGRETURN 7` and resume it.
+/// (`SIGRETURN 8`, `rcx = n`: deliver exception `n` to the client stored in
+/// the user-PF context, through the DPMI host's exception dispatch.)
+pub const BURST_MODE_STEP: u32 = 2;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -584,7 +602,6 @@ pub struct BurstOp {
 
 /// Fixed `LowMem` addresses (linear `< 0x1000`, accessed directly in `USER_DS`).
 pub const DPMI_CLIENT_USE32: u32 = 0x0D00;
-pub const DPMI_FORCED_TF: u32 = 0x0D01;
 pub const DPMI_RM_SP: u32 = 0x0D02;
 pub const DPMI_TOGGLE_SP: u32 = 0x0D04;
 pub const DPMI_JMP_OFF: u32 = 0x0D06;

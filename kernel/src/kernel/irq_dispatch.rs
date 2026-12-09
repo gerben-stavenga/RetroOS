@@ -104,9 +104,30 @@ pub struct PendingEvents {
     pub events: alloc::vec::Vec<crate::Irq>,
 }
 
+/// Drain hardware IRQs queued by Ring 0 directly in the Ring-1 kernel loop.
+pub fn drain_hardware_irqs() {
+    #[cfg(target_arch = "x86")]
+    crate::arch::irq::drain_pending_irqs(|event, timestamp_ns| match event {
+        crate::Irq::Hw(1) => {
+            if let Some(ev) = crate::kernel::drivers::ps2::on_keyboard_irq() {
+                post(ev, timestamp_ns);
+            }
+            crate::arch::irq::isa_unmask_irq(1);
+        }
+        crate::Irq::Hw(12) => {
+            if let Some(ev) = crate::kernel::drivers::ps2::on_mouse_irq() {
+                post(ev, timestamp_ns);
+            }
+            crate::arch::irq::isa_unmask_irq(12);
+        }
+        other => post(other, timestamp_ns),
+    });
+}
+
 impl PendingEvents {
     #[inline(never)]
     pub fn drain(&mut self) {
+        drain_hardware_irqs();
         self.events.clear();
         drain(|event, timestamp_ns| {
             crate::kernel::random::interrupt_event(&event, timestamp_ns);

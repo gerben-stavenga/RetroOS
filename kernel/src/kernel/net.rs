@@ -4,7 +4,7 @@
 
 #![forbid(unsafe_code)]
 
-pub use arch_abi::net::{
+pub use lib::net::{
     Endpoint, Error, Readiness, Result, Shutdown, SocketHooks, SocketKind, SocketOption,
 };
 

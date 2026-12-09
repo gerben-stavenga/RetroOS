@@ -5,6 +5,10 @@ import RetroosPaging.RustGuarantees
 import RetroosPaging.KvmRefinement
 import RetroosPaging.KernelHalf
 import RetroosPaging.TrapClassify
+import RetroosPaging.Ring0Trap
+import RetroosPaging.LowCowResume
+import RetroosPaging.ModeAlignment
+import RetroosPaging.TrapGlue
 
 /-!
   RetroOS `arch-metal` Compile-Time Axiom Audit (`Audit.lean`)
@@ -41,8 +45,9 @@ private def bootRing3 : List Name :=
    ``RetroosPaging.TrustBase.boot_idt_gp_pf_safe]
 
 private def ring0Handler : List Name :=
-  [``RetroosPaging.TrustBase.ring0HandleAndResume,
-   ``RetroosPaging.TrustBase.ring0_handler_preserves_ring3_inv]
+  [``RetroosPaging.TrustBase.ring0Dispatch,
+   ``RetroosPaging.TrustBase.ring0_resume_conforms,
+   ``RetroosPaging.TrustBase.ring0_kernel_path_preserves_ring3_inv]
 
 private def bootSupply : List Name :=
   [``RetroosPaging.TrustBase.bootedSupplyState,
@@ -58,7 +63,7 @@ private def bootCow : List Name :=
 
 def config : Config where
   scanModules := [`RetroosPaging.TrustBase, `RetroosPaging.KernelHalf,
-                  `RetroosPaging.TrapClassify]
+                  `RetroosPaging.TrapClassify, `RetroosPaging.Ring0Trap]
   headlines :=
     [{ decl := ``RetroosPaging.TrustBase.retroos_ring3_isolation_full_run,
        axioms := bootRing3 ++ ring0Handler },
@@ -74,8 +79,12 @@ def config : Config where
      { decl := ``RetroosPaging.KernelHalf.kernel_half_isolated_e32 },
      { decl := ``RetroosPaging.KernelHalf.kernel_half_isolated_e64 },
      { decl := ``RetroosPaging.KernelHalf.ring1_window_spec },
-     -- Metal's ring-3 trap classification: proved outright, no axioms.
-     { decl := ``RetroosPaging.TrapClassify.classify_spec }]
+     -- Metal's ring-3 trap classification and register-only #GP route:
+     -- proved outright, no axioms.
+     { decl := ``RetroosPaging.TrapClassify.classify_spec },
+     { decl := ``RetroosPaging.TrapClassify.gp_route_spec },
+     -- Metal's ring-0 -> ring-3 exit funnel: proved outright, no axioms.
+     { decl := ``RetroosPaging.Ring0Trap.guest_exit_core_spec }]
   witnesses := [``RetroosPaging.TrustBase.all_axioms_satisfiable]
   deniedInHypotheses :=
     [``RetroosPaging.UnifiedCpuIsolation.UnifiedRing3Inv,
@@ -90,7 +99,9 @@ def config : Config where
      ``ArchAbi.Invariant.ValidState,
      ``RetroosPaging.TrustBase.Ax1Body,
      ``RetroosPaging.TrustBase.Ax2Body,
-     ``RetroosPaging.TrustBase.Ax3Body,
+     ``RetroosPaging.TrustBase.Ax3aBody,
+     ``RetroosPaging.TrustBase.Ax3bBody,
+     ``RetroosPaging.TrustBase.ResumeSafe,
      ``RetroosPaging.TrustBase.Ax4Body,
      ``RetroosPaging.TrustBase.Ax5Body]
 
@@ -104,7 +115,23 @@ run_meta do
     ``RetroosPaging.MetalMachine.metalMachineRefinement,
     ``RetroosPaging.AbiInstance.archMetalBackendContract,
     ``RetroosPaging.RustGuarantees.metal_rust_frame_condition,
-    ``RetroosPaging.KvmRefinement.kvmMachineRefinement]
+    ``RetroosPaging.KvmRefinement.kvmMachineRefinement,
+    ``RetroosPaging.LowCowResume.walkLegacy_writeLeafPteLegacy,
+    ``RetroosPaging.LowCowResume.intelCpu_cow_pf_resume_legacy_refines,
+    ``RetroosPaging.LowCowResume.walkPae_writeLeafPtePae,
+    ``RetroosPaging.LowCowResume.intelCpu_cow_pf_resume_pae_refines,
+    ``RetroosPaging.ModeAlignment.mode_geometry_core_spec,
+    ``RetroosPaging.ModeAlignment.decide_mode_toggle_core_spec,
+    ``RetroosPaging.ModeAlignment.exit_mode_toggle_preserves_alignment,
+    ``RetroosPaging.ModeAlignment.root_switch_preserves_alignment,
+    ``RetroosPaging.ModeAlignment.core_mode_trace_always_aligned,
+    ``RetroosPaging.TrapGlue.is_hw_irq_spec,
+    ``RetroosPaging.TrapGlue.normalize_vector_never_impossible,
+    ``RetroosPaging.TrapGlue.is_allowed_ring1_msr_spec,
+    ``RetroosPaging.TrapGlue.classify_user_exception_target_spec,
+    ``RetroosPaging.TrapGlue.reflect_user_trap_frame_guest_exit_safe,
+    ``RetroosPaging.TrapGlue.reflect_user_exception64_guest_exit_safe,
+    ``RetroosPaging.TrapGlue.try_toggle_vm86_guest_exit_safe]
   for decl in checks do
     checkAxioms { decl := decl, axioms := [] }
   logInfo m!"Rust frame audit passed: {checks.length} model-level conformance checks"

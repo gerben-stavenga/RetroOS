@@ -24,6 +24,7 @@ pub mod storage;
 pub mod dma;
 pub mod ahci;
 pub mod uart16550;
+pub mod ps2;
 
 pub mod isa_lpc;
 pub mod virtio_net;

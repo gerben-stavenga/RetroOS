@@ -1,6 +1,6 @@
 //! One-time ELF loading and entry into the freestanding arch supervisor.
 //! Subsequent entries resume KVM_RUN; all IRET and mode changes happen in arch.
-use arch_abi::vm;
+use vm_abi as vm;
 const IMAGE: &[u8] = include_bytes!(env!("ARCH_SUPERVISOR_IMAGE"));
 fn u16_at(at: usize) -> usize { u16::from_le_bytes(IMAGE[at..at + 2].try_into().unwrap()) as usize }
 fn u32_at(at: usize) -> usize { u32::from_le_bytes(IMAGE[at..at + 4].try_into().unwrap()) as usize }

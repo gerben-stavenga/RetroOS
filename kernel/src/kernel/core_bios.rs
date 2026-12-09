@@ -8,7 +8,7 @@
 
 use arch_abi::eflags;
 use crate::{Core, Regs, Vcpu};
-use arch_abi::IoSize;
+use instruction::IoSize;
 use alloc::vec::Vec;
 
 const CONVENTIONAL_PAGES: usize = 0xa0000 / crate::PAGE_SIZE;
@@ -1686,13 +1686,15 @@ fn run_bios<A: Core>(
     loop {
         let (event, supply) = machine.execute(regs, io, core::time::Duration::from_millis(10));
         crate::kernel::memory::replenish(machine, supply);
+        let event = crate::kernel::gp_monitor::resolve(machine, regs, event);
         if returned(regs, &event) {
             return Ok(());
         }
         match event {
             // A hardware interrupt is merely a scheduling exit. The BIOS call
-            // is deliberately non-interruptible at the Rust level.
-            crate::KernelEvent::Irq => {}
+            // is deliberately non-interruptible at the Rust level, so drain the
+            // Ring-0 IRQ bitmap before re-entering.
+            crate::KernelEvent::Irq => crate::kernel::irq_dispatch::drain_hardware_irqs(),
             crate::KernelEvent::In { port, size } => {
                 let (mask, value) = match size {
                     IoSize::Byte => (0xFF, u64::from(machine.inb(port))),
@@ -1707,7 +1709,7 @@ fn run_bios<A: Core>(
                 IoSize::Dword => machine.outl(port, regs.rax as u32),
             },
             _ => {
-                crate::compact_println!("Native BIOS: unexpected {:?} at {:04x}:{:08x}", event, regs.code_seg(), regs.ip32());
+                crate::compact_println!("Native BIOS: unexpected {} at {:04x}:{:08x}", crate::FmtEvent(event), regs.code_seg(), regs.ip32());
                 return Err(BiosError::UnexpectedEvent);
             },
         }

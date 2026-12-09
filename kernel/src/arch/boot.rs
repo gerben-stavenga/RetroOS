@@ -9,64 +9,9 @@
 mod smp;
 
 use arch::boot::BootHandoff;
-use arch::{irq, paging2, x86};
+use arch::{irq, paging, x86};
 use crate::kernel::phys_mm;
-use paging2::PAGE_SIZE;
-
-/// Heap growth belongs to the kernel. Core only installs supplied frames.
-struct KernelHeap {
-    heap: lib::heap::Heap,
-    growing: core::sync::atomic::AtomicBool,
-    end: core::sync::atomic::AtomicUsize,
-    limit: core::sync::atomic::AtomicUsize,
-}
-#[global_allocator]
-static ALLOCATOR: KernelHeap = KernelHeap {
-    heap: lib::heap::Heap::new(),
-    growing: core::sync::atomic::AtomicBool::new(false),
-    end: core::sync::atomic::AtomicUsize::new(0),
-    limit: core::sync::atomic::AtomicUsize::new(0),
-};
-
-unsafe impl core::alloc::GlobalAlloc for KernelHeap {
-    unsafe fn alloc(&self, layout: core::alloc::Layout) -> *mut u8 {
-        use core::sync::atomic::Ordering::{Acquire, Release, Relaxed};
-        let result = unsafe { self.heap.alloc(layout) };
-        if !result.is_null() { return result; }
-        while self.growing.compare_exchange(false, true, Acquire, Relaxed).is_err() {
-            core::hint::spin_loop();
-        }
-        // Another CPU may have grown the heap while we waited.
-        let mut result = unsafe { self.heap.alloc(layout) };
-        if result.is_null() {
-            let start = self.end.load(Relaxed);
-            let ceiling = self.limit.load(Relaxed);
-            let wanted = layout.size().saturating_add(layout.align()).max(16 * 1024);
-            let limit = start.saturating_add(wanted).saturating_add(4095) & !4095;
-            let limit = limit.min(ceiling);
-            let mut end = start;
-            let mut table = None;
-            while start != 0 && end < limit {
-                if table.is_none() { table = phys_mm::alloc_resident_page(); }
-                let Some(spare) = table.as_ref() else { break; };
-                let Some(frame) = phys_mm::alloc_resident_page() else { break; };
-                if arch::map_heap_page(end, frame.into_number(), spare.number()) { table = None; }
-                end += 4096;
-            }
-            if let Some(table) = table { phys_mm::free_phys_page(table); }
-            if end != start {
-                unsafe { self.heap.add_region(start, end); }
-                self.end.store(end, Relaxed);
-                result = unsafe { self.heap.alloc(layout) };
-            }
-        }
-        self.growing.store(false, Release);
-        result
-    }
-    unsafe fn dealloc(&self, pointer: *mut u8, layout: core::alloc::Layout) {
-        unsafe { self.heap.dealloc(pointer, layout); }
-    }
-}
+use paging::PAGE_SIZE;
 
 // Boot configuration is immutable after the one-shot handoff and needed for
 // the kernel's lifetime.
@@ -102,7 +47,6 @@ pub unsafe extern "C" fn boot_kernel(core_id: u32, magic: u32, info: *const u8) 
             info,
             kernel_main,
             smp::ap_entry,
-            crate::kernel::irq_dispatch::post,
         )
     }
 }
@@ -124,9 +68,12 @@ fn kernel_main(handoff: &'static BootHandoff) -> ! {
 #[inline(never)]
 fn prepare_ring1(handoff: &'static BootHandoff) -> &'static crate::BootConfig {
     // Heap bounds come directly from the frozen Ring-0 BootHandoff.
-    ALLOCATOR.end.store(handoff.heap_base, core::sync::atomic::Ordering::Relaxed);
-    ALLOCATOR.limit.store(handoff.heap_end, core::sync::atomic::Ordering::Relaxed);
-    ALLOCATOR.heap.enable_small_cache();
+    arch::alloc::init(
+        handoff.heap_base,
+        handoff.heap_end,
+        phys_mm::alloc_resident_page,
+        phys_mm::free_phys_page,
+    );
 
     init_log_context();
     crate::kernel::klog::init_early();
@@ -213,13 +160,15 @@ fn prepare_ring1(handoff: &'static BootHandoff) -> &'static crate::BootConfig {
             vpage,
             1,
             page,
-            paging2::flags::CACHE_DISABLE,
+            paging::flags::CACHE_DISABLE,
         ),
         allocate_dma: phys_mm::alloc_contig,
         allocate_permanent: |layout| arch::boot_mem::allocate_permanent(layout).map_err(|_| ()),
         now: || irq::now(false),
-        push_key: irq::push_key,
-        push_mouse: irq::push_mouse,
+        push_key: |key| crate::kernel::irq_dispatch::post(crate::Irq::Key(key), irq::now(false)),
+        push_mouse: |dx, dy, buttons| {
+            crate::kernel::irq_dispatch::post(crate::Irq::Mouse { dx, dy, buttons }, irq::now(false))
+        },
     });
     crate::kernel::pci::init_msi_targets((0..irq::MSI_SOURCE_COUNT).map(irq::msi_target));
 
@@ -229,7 +178,7 @@ fn prepare_ring1(handoff: &'static BootHandoff) -> &'static crate::BootConfig {
     config.boot_modules = boot_modules;
     config.user_tsc_clock = handoff.user_tsc_clock;
     if config.boot_modules.iter().any(Option::is_some) {
-        config.boot_physical_io = Some(arch_abi::BootPhysicalIo {
+        config.boot_physical_io = Some(lib::BootPhysicalIo {
             read: arch::aperture::copy_from_physical,
             write: arch::aperture::copy_to_physical,
         });
@@ -368,8 +317,8 @@ fn install_isa_dma_memory() {
     static DMA: phys_mm::LowDmaMemory = phys_mm::LowDmaMemory {
         reserve: |layout| {
             let storage = arch::boot_mem::allocate_permanent(layout).ok()? as usize;
-            let physical = storage.checked_sub(paging2::KERNEL_BASE)?
-                .checked_add(paging2::KERNEL_PHYS)?;
+            let physical = storage.checked_sub(paging::KERNEL_BASE)?
+                .checked_add(arch::KERNEL_PHYS)?;
             Some((storage, (physical / PAGE_SIZE) as u64))
         },
         unmap: arch::arch_unmap_kernel_image_pages,

@@ -57,7 +57,7 @@ pub(crate) fn canonical(path: &str) -> bool {
                 .all(|s| !s.is_empty() && s != "." && s != ".."))
 }
 
-pub fn uuid(value: &str) -> Result<arch_abi::VolumeUuid, &'static str> {
+pub fn uuid(value: &str) -> Result<lib::VolumeUuid, &'static str> {
     let mut hex = Vec::new();
     let expected: &[usize] = match value.len() {
         9 => &[4],
@@ -75,9 +75,9 @@ pub fn uuid(value: &str) -> Result<arch_abi::VolumeUuid, &'static str> {
     }
     let bytes: Vec<_> = hex.chunks_exact(2).map(|s| s[0] * 16 + s[1]).collect();
     Ok(if bytes.len() == 4 {
-        arch_abi::VolumeUuid::Fat(bytes.try_into().unwrap())
+        lib::VolumeUuid::Fat(bytes.try_into().unwrap())
     } else {
-        arch_abi::VolumeUuid::Ext4(bytes.try_into().unwrap())
+        lib::VolumeUuid::Ext4(bytes.try_into().unwrap())
     })
 }
 
@@ -399,7 +399,7 @@ pub fn apply(
     bundle_home: &[u8],
     volumes: &[FilesystemVolume],
     protected: bool,
-    extras: Vec<(arch_abi::BootModule, FilesystemVolume)>,
+    extras: Vec<(lib::BootModule, FilesystemVolume)>,
 ) -> Result<(), &'static str> {
     crate::kernel::linux::environment::configure_session(
         config.home.as_deref().map(str::as_bytes), config.identity, config.host_paths);
@@ -834,16 +834,16 @@ impl crate::kernel::fs::iso9660::RandomAccess for IsoFile {
         }
     }
 }
-pub fn uuid_text(id: arch_abi::VolumeUuid) -> String {
+pub fn uuid_text(id: lib::VolumeUuid) -> String {
     match id {
-        arch_abi::VolumeUuid::Fat(bytes) => alloc::format!(
+        lib::VolumeUuid::Fat(bytes) => alloc::format!(
             "{:02X}{:02X}-{:02X}{:02X}",
             bytes[0],
             bytes[1],
             bytes[2],
             bytes[3]
         ),
-        arch_abi::VolumeUuid::Ext4(bytes) => {
+        lib::VolumeUuid::Ext4(bytes) => {
             let mut out = String::new();
             for (i, b) in bytes.iter().enumerate() {
                 if matches!(i, 4 | 6 | 8 | 10) {

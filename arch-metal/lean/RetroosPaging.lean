@@ -16,7 +16,11 @@ import RetroosPaging.AbiInstance
 import RetroosPaging.MetalMachine
 import RetroosPaging.KvmRefinement
 import RetroosPaging.HardwareBridge
+import RetroosPaging.LowCowResume
+import RetroosPaging.ModeAlignment
 import RetroosPaging.SupplyRefinement
 import RetroosPaging.UnifiedCpuIsolation
+import RetroosPaging.Ring0Trap
+import RetroosPaging.TrapGlue
 import RetroosPaging.TrustBase
 import RetroosPaging.Audit

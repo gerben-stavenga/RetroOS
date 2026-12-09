@@ -415,6 +415,7 @@ pub(crate) extern "C" fn boot_load(out: &mut [u32; 5]) {
         core::ptr::copy_nonoverlapping((meta + 0x110) as *const u8, parent_env.as_mut_ptr(), env_len);
     }
 
+    crate::gp::install();
     if reset_mcb {
         // Initial process boot: initialize DOS LowMem tables + fresh MCB chain.
         init_dos_lowmem(heap_start);

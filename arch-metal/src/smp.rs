@@ -7,37 +7,25 @@
 //! roots. Caller-owned stacks/TLS need resident virtual mappings. TLS contains
 //! CR3 targets and must be physically below 4 GiB; stacks have no such limit.
 
-use crate::{descriptors, paging2, x86};
+use crate::{descriptors, paging, x86};
 use core::alloc::Layout;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-/// Capacity of the fixed per-core arch storage.
-pub const MAX_CORES: usize = 64;
+pub use arch_x86::{MAX_CORES, current_core_id};
 
 unsafe extern "C" {
-    #[cfg(not(feature = "kvm"))]
     static TLS_TEMPLATE: u8;
-    #[cfg(not(feature = "kvm"))]
     static TLS_FILE_SIZE: u8;
     static TLS_SIZE: u8;
     static TLS_ALIGN: u8;
     static ARCH_STACK_TOP: u8;
     static _kernel_start: u8;
-    #[cfg(not(feature = "kvm"))]
     static ap_trampoline: u8;
-    #[cfg(not(feature = "kvm"))]
     static ap_trampoline_end: u8;
 }
 
 #[thread_local]
-static mut CORE_ID: u32 = 0;
-#[thread_local]
 static mut START: Option<CoreStart> = None;
-
-/// Dense, caller-assigned identity. The ELF boot CPU is always zero.
-pub fn current_core_id() -> u32 {
-    unsafe { CORE_ID }
-}
 
 /// Caller-owned stacks and TLS; all addresses are linked virtual addresses.
 pub struct CoreStart {
@@ -48,7 +36,7 @@ pub struct CoreStart {
     pub tls: *mut u8,
     pub entry: extern "C" fn(u32, usize) -> !,
     pub argument: usize,
-    pub memory: arch_abi::page_supply::PageBootstrap,
+    pub memory: arch_abi::backend::PageBootstrap,
     /// Written with Release after CPU-local initialization, before `entry`.
     pub ready: &'static AtomicU32,
 }
@@ -68,30 +56,24 @@ pub fn tls_layout() -> Layout {
 /// flat segments, resident caller-owned stack/TLS. Interrupts remain masked.
 pub unsafe fn init_core(core_id: u32) {
     assert!((core_id as usize) < MAX_CORES);
-    unsafe { CORE_ID = core_id; }
-    unsafe { x86::init_cpu_capabilities(core_id == 0); }
-    let stack = if core_id == 0 {
-        assert!(crate::boot_mem::pool_start() - paging2::KERNEL_BASE + paging2::KERNEL_PHYS
-            <= paging2::BOOT_IDENTITY_END, "boot storage exceeds the physical 4 MiB identity window");
-        let pages = (crate::boot_mem::end() - (&raw const _kernel_start) as usize).div_ceil(4096);
-        paging2::enable_paging(&raw mut crate::SCRATCH, paging2::KERNEL_PHYS, pages);
-        (&raw const ARCH_STACK_TOP) as u32 - 16
-    } else {
-        let stack = unsafe {
-            let start = &raw mut START;
-            let start = (*start).as_mut().expect("AP missing startup context");
-            crate::memory::bootstrap(&mut start.memory);
-            start.trap_stack_top
-        };
-        paging2::init_secondary();
-        stack
+    if core_id == 0 {
+        unsafe { arch_x86::init_bsp(crate::KERNEL_PHYS, crate::boot_pool()); }
+        return;
+    }
+    unsafe { arch_x86::set_core_id(core_id); }
+    unsafe { x86::init_cpu_capabilities(false); }
+    let stack = unsafe {
+        let start = &raw mut START;
+        let start = (*start).as_mut().expect("AP missing startup context");
+        crate::memory::bootstrap(&mut start.memory);
+        start.trap_stack_top
     };
+    paging::init_secondary();
     descriptors::setup_descriptor_tables(stack);
     descriptors::setup_syscall();
 }
 
 /// Walk frame records in this CPU's resident kernel and trap stacks.
-#[cfg(not(feature = "kvm"))]
 pub fn stack_return_addresses(mut frame: u32) -> impl Iterator<Item = u32> {
     unsafe extern "C" {
         static KERNEL_STACK: u8;
@@ -133,7 +115,7 @@ pub fn stack_return_addresses(mut frame: u32) -> impl Iterator<Item = u32> {
 /// # Safety
 /// `init_core` must have completed on this AP, with interrupts still disabled.
 pub unsafe fn run_secondary() -> ! {
-    paging2::refresh_kernel_mappings();
+    paging::refresh_kernel_mappings();
     let start = &raw const START;
     let start = unsafe { (*start).as_ref().expect("not a secondary core") };
     // The active GDT is now private TLS storage; the trampoline can be reused.
@@ -171,7 +153,6 @@ pub enum StartError {
 /// After ANY delivery/startup timeout, retain the page and all AP storage and
 /// do not retry/reuse them: an AP may still arrive late. Callback code must
 /// synchronize shared state and must not use the unsynchronized global heap.
-#[cfg(not(feature = "kvm"))]
 pub unsafe fn start_core(
     apic_id: u32,
     page_phys: u32,
@@ -192,14 +173,14 @@ pub unsafe fn start_core(
     }
     let layout = tls_layout();
     let valid = |base: usize, size: usize| {
-        base >= paging2::KERNEL_BASE && base.checked_add(size).is_some_and(|end| {
-            end <= paging2::HEAP_END && (base / 4096..end.div_ceil(4096)).all(|page| {
-                paging2::kernel_page_resident(page * 4096)
+        base >= paging::KERNEL_BASE && base.checked_add(size).is_some_and(|end| {
+            end <= paging::HEAP_END && (base / 4096..end.div_ceil(4096)).all(|page| {
+                paging::kernel_page_resident(page * 4096)
             })
         })
     };
     if !(0x1000..0xa0000).contains(&page_phys)
-        || (paging2::is_pae() && page_phys < 0x2000)
+        || (paging::is_pae() && page_phys < 0x2000)
         || page_phys & 4095 != 0
         || start.tls as usize & (layout.align() - 1) != 0
         || !valid(start.tls as usize, layout.size())
@@ -219,7 +200,7 @@ pub unsafe fn start_core(
         return Err(StartError::InvalidCore);
     }
     let mmio = 0xfff0_0000usize;
-    if !x2 && !paging2::map_boot_mmio(mmio, base & 0x000f_ffff_ffff_f000) {
+    if !x2 && !paging::map_boot_mmio(mmio, base & 0x000f_ffff_ffff_f000) {
         return Err(StartError::OutOfMemory);
     }
     unsafe {
@@ -232,13 +213,13 @@ pub unsafe fn start_core(
         let tp = start.tls.add((&raw const TLS_SIZE) as usize);
         tp.cast::<u32>().write(tp as u32);
         let offset = ((&raw const START) as usize).wrapping_sub(x86::thread_pointer() as usize);
-        let memory = arch_abi::page_supply::PageBootstrap::new(
+        let memory = arch_abi::backend::PageBootstrap::new(
             start.memory.ownership, start.memory.take_pages(),
         );
         tp.wrapping_add(offset)
             .cast::<Option<CoreStart>>()
             .write(Some(CoreStart { memory, ..*start }));
-        let page = (paging2::LOW_MEM_BASE + page_phys as usize) as *mut u8;
+        let page = (paging::LOW_MEM_BASE + page_phys as usize) as *mut u8;
         let len = (&raw const ap_trampoline_end) as usize - (&raw const ap_trampoline) as usize;
         assert!(len <= 0x800);
         core::ptr::write_bytes(page, 0, 4096);
@@ -252,9 +233,9 @@ pub unsafe fn start_core(
             .write_unaligned(page_phys + 0x820);
         page.add(0x808).cast::<u32>().write(start.stack_top);
         page.add(0x80c).cast::<u32>().write(start.core_id);
-        page.add(0x810).cast::<u32>().write(paging2::root_cr3() as u32);
+        page.add(0x810).cast::<u32>().write(paging::root_cr3() as u32);
         page.add(0x814).cast::<u32>().write(x86::read_cr4());
-        page.add(0x818).cast::<u32>().write(if paging2::nx_enabled() { x86::efer::NXE as u32 } else { 0 });
+        page.add(0x818).cast::<u32>().write(if paging::nx_enabled() { x86::efer::NXE as u32 } else { 0 });
         let segment = |base: u32, code: bool, ring: u64| -> u64 {
             0x00cf_0000_0000_ffff
                 | ((if code { 0x9a } else { 0x92 }) | (ring << 5)) << 40

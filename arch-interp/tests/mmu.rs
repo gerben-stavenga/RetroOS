@@ -482,7 +482,8 @@ fn init() {
 /// A deliberately simple test caller. Core receives ownership metadata and
 /// donated frames; it has no dependency on any kernel allocator.
 pub mod test_memory {
-    use arch_abi::page_supply::{FrameOwnership, FrameRegion, PageInput};
+    use arch_abi::backend::FrameRegion;
+    use arch_abi::page_supply::{FrameOwnership, PageInput};
     use std::sync::{OnceLock, atomic::{AtomicU64, Ordering}};
     struct Pool { view: FrameOwnership, base: usize, bytes: usize, next: AtomicU64 }
     unsafe impl Send for Pool {}

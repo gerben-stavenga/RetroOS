@@ -102,10 +102,8 @@ pub(super) struct LowMem {
     /// `1` when the active DPMI client is 32-bit (`client_use32`), `0` for 16-bit.
     /// Placed at `0x0D00` so Ring-3 `dpmi_host` can choose PM16 vs PM32 frames.
     dpmi_client_use32: u8,
-    /// `1` when kernel `forced_tf` (`TF_DELAY`/`TF_LEARNING`) is projected
-    /// without guest `user_tf`, so Ring-3 `dpmi_vec_common` strips `TF` from
-    /// the hardware-pushed `EFLAGS` IRET frame at `0x0D01`.
-    dpmi_forced_tf: u8,
+    /// Unused (`0x0D01`).
+    _reserved_0d01: u8,
     /// Current LIFO top of `rm_stack` (`0x0D02`) used by Ring-3 `dpmi_host`
     /// `0300h`/`0301h`/`0302h` calls across `toggle_vm86`.
     dpmi_rm_sp: u16,

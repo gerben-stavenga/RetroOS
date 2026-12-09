@@ -8,7 +8,7 @@
 const RSDP_SIGNATURE: &[u8; 8] = b"RSD PTR ";
 
 fn read_physical(address: u64, out: &mut [u8]) -> bool {
-    crate::paging2::read_boot_physical(address, out)
+    crate::paging::read_boot_physical(address, out)
 }
 
 fn checksum(address: u64, length: usize) -> Option<u8> {

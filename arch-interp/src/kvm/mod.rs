@@ -5,7 +5,8 @@ pub(crate) mod setup;
 #[cfg(test)] mod tests;
 pub use run::execute;
 pub(crate) use setup::kick;
-use arch_abi::{Memory, X86, GuestBytes, UserPage, MappingError, MappingFailure, page_supply::PageInput, vm::{self, Exchange, op}};
+use arch_abi::{Memory, X86, GuestBytes, UserPage, MappingError, MappingFailure, page_supply::PageInput};
+use vm_abi::{self as vm, Exchange, op};
 use crate::{backend::Interp, space::AddressSpace};
 
 pub(crate) fn supply_status() -> arch_abi::page_supply::SupplyStatus {
@@ -116,7 +117,7 @@ enum FastPath {
 // Never mutates page tables or FrameOwnership refcounts; any write that needs
 // demand allocation or COW dedup delegates to `arch-vm` via `op::TRANSFER_MEM`.
 fn fast_resolve(cpu: &setup::KvmCpu, address: u64, write: bool) -> FastPath {
-    use arch_abi::vm::UserMemory;
+    use vm_abi::UserMemory;
     const PRESENT: u64 = 1;
     const READ_WRITE: u64 = 2;
     const USER: u64 = 4;
@@ -422,7 +423,6 @@ impl X86 for Interp {
         descriptors_ready();
         request(op::SEGMENT, [selector as u64, 0, 0, 0, 0, 0], |_| {}, |m| m.result[1] != 0)
     }
-    fn int_intercepted(vector: u8) -> bool { request(op::INTERCEPTED, [vector as u64, 0, 0, 0, 0, 0], |_| {}, |m| m.result[0] != 0) }
 }
 pub fn fx_switch(fx: &mut crate::machine::FxState) {
     let incoming = fx.0;

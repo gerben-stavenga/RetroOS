@@ -4,8 +4,9 @@
 // Re-export the backend-agnostic contract so `crate::arch::{Regs, KernelEvent,
 // Irq, RawPage, PAGE_SIZE, LOW_MEM_BASE, USER_CS, ...}` resolve here exactly as
 // they do through the metal backend.
+pub use lib::{Irq, KeyEvent, Ps2Decoder};
 pub use arch_abi::{
-    Frame64, Irq, IoSize, KernelEvent, KeyEvent, LOW_MEM_BASE, PAGE_SIZE, Ps2Decoder, RawPage,
+    Frame64, KernelEvent, LOW_MEM_BASE, PAGE_SIZE, RawPage,
     Regs, UserMode, USER_CS, USER_CS64, USER_DS,
 };
 

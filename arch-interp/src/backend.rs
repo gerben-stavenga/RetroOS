@@ -77,7 +77,6 @@ impl X86 for Interp {
 
     fn seg_is_32(sel: u16) -> bool { crate::desc::seg_is_32(sel) }
 
-    fn int_intercepted(vector: u8) -> bool { crate::desc::int_intercepted(vector) }
 }
 
 #[cfg(feature = "tcg")]
@@ -168,7 +167,7 @@ impl Core for Interp {
         // back. Swap, not copy — `Regs` is Copy but swap keeps a single source.
         let live = unsafe { &mut *(&raw mut vcpu::REGS) };
         core::mem::swap(&mut live.regs, regs);
-        let ev = crate::engine::execute(self, max_time);
+        let ev = crate::engine::execute(max_time);
         core::mem::swap(&mut live.regs, regs);
         (ev, crate::phys::supply_status())
     }
@@ -182,28 +181,41 @@ impl Core for Interp {
     fn halt_forever(&mut self) -> ! { crate::machine::halt_forever() }
 }
 
-impl Diagnostics for Interp {
-
-}
+impl Diagnostics for Interp {}
 
 /// Run inside each engine's existing single-CPU proof, not a parallel test.
+/// Ring 0 routes a VM86 `#GP` from registers only: with no personality
+/// handler installed in `TABLE_VA`, a sensitive instruction reflects to
+/// `GP_HANDLER_VA` → `UNHANDLED_VA` (`SoftInt(3)`) with the unadvanced client
+/// `eip` in `GpRecord`; a `#GP` with the virtual IF and VIP both set asks for
+/// the pending interrupt.
 #[cfg(test)]
 pub(crate) fn check_virtual_irq_frame(machine: &mut Interp) {
-    use arch_abi::GuestBytes;
-    use arch_abi::eflags;
+    use arch_abi::{GuestBytes, eflags, landing};
     const CODE: usize = 0x7f00;
     let io = arch_abi::IoPolicy::deny_all();
     let limit = core::time::Duration::from_millis(100);
-    for opcode in [0xfb, 0x9d, 0xcf] { // STI, POPF, IRET
-        machine.copy_to((CODE) as u64, &[opcode, 0xcd, 0x31], crate::test_memory::input(5));
+    let vm86 = |flags: u32| {
+        let mut regs = Regs::empty();
+        regs.set_cs32(0);
+        regs.set_ss32(0);
+        regs.set_sp32(0x7000);
+        regs.set_ip32(CODE as u32);
+        regs.set_flags32(eflags::VM_FLAG | (1 << eflags::IOPL_SHIFT) | 2 | flags);
+        regs
+    };
+    let read_gp_record = |m: &Interp| {
+        let mut raw = [0u8; core::mem::size_of::<landing::GpRecord>()];
+        assert!(m.copy_from(u64::from(landing::GP_RECORD_VA), &mut raw, arch_abi::page_supply::PageInput::new()).0.is_some());
+        landing::GpRecord::from_bytes(&raw)
+    };
+    // STI, POPF, IRET with an interrupt pending and the virtual IF off: VME
+    // (and plain IOPL 1) raise #GP before they change anything.
+    for opcode in [0xfb, 0x9d, 0xcf] {
+        machine.copy_to(CODE as u64, &[opcode, 0xcd, 0x31], crate::test_memory::input(5));
         #[cfg(feature = "kvm")]
         crate::mmu_tests::executable(CODE as u64);
-        let mut pending = Regs::empty();
-        pending.set_cs32(0);
-        pending.set_ss32(0);
-        pending.set_sp32(0x7000);
-        pending.set_ip32(CODE as u32);
-        pending.set_flags32(eflags::VM_FLAG | (1 << eflags::IOPL_SHIFT) | eflags::VIP_FLAG | 2);
+        // POPF/IRET images with IF = 1: under VME only setting IF #GPs.
         if opcode == 0xcf {
             machine.write::<u16>(0x7000, (CODE + 1) as u16);
             machine.write::<u16>(0x7002, 0);
@@ -211,21 +223,20 @@ pub(crate) fn check_virtual_irq_frame(machine: &mut Interp) {
         } else {
             machine.write::<u16>(0x7000, 0x202);
         }
+        let mut pending = vm86(eflags::VIP_FLAG);
         let (event, _) = machine.execute(&mut pending, &io, limit);
-        assert!(matches!(event, KernelEvent::Irq),
-            "opcode {opcode:x} must return when VIP becomes deliverable: {event:?}, regs={pending:?}");
-        assert_eq!(pending.ip32(), (CODE + 1) as u32);
-        assert_eq!(pending.flags32() & (eflags::VIF_FLAG | eflags::VIP_FLAG), eflags::VIF_FLAG | eflags::VIP_FLAG);
-
-        // A different context has no pending indication and must run normally.
-        let mut other = pending;
-        other.clear_flag32(eflags::VIP_FLAG);
-        assert!(matches!(machine.execute(&mut other, &io, limit).0, KernelEvent::SoftInt(0x31)));
-        assert_eq!(pending.ip32(), (CODE + 1) as u32);
-
-        // Pending alone must not interrupt execution while guest IF is off.
-        pending.clear_flag32(eflags::VIF_FLAG);
-        assert!(matches!(machine.execute(&mut pending, &io, limit).0, KernelEvent::SoftInt(0x31)));
-        assert_ne!(pending.flags32() & eflags::VIP_FLAG, 0);
+        assert!(matches!(event, KernelEvent::Syscall), "opcode {opcode:x}: {event:?}");
+        assert_eq!(u64::from(pending.ip32()), landing::UNHANDLED_VA + 1, "opcode {opcode:x}: lands at UNHANDLED_VA");
+        assert_eq!(read_gp_record(machine).eip, CODE as u32, "opcode {opcode:x}: ring 0 never decodes the instruction");
     }
+    // `INT 31h` traps (redirection bitmap): a delivery request when the
+    // virtual IF and VIP are both set, else reflected to the unhandled trap.
+    machine.copy_to(CODE as u64, &[0xcd, 0x31], crate::test_memory::input(5));
+    let mut deliverable = vm86(eflags::VIF_FLAG | eflags::VIP_FLAG);
+    assert!(matches!(machine.execute(&mut deliverable, &io, limit).0, KernelEvent::Irq));
+    assert_eq!(deliverable.ip32(), CODE as u32);
+    let mut quiet = vm86(eflags::VIF_FLAG);
+    assert!(matches!(machine.execute(&mut quiet, &io, limit).0, KernelEvent::Syscall));
+    assert_eq!(u64::from(quiet.ip32()), landing::UNHANDLED_VA + 1);
+    assert_eq!(read_gp_record(machine).eip, CODE as u32);
 }

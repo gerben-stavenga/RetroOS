@@ -1,6 +1,6 @@
 extern crate alloc;
 
-pub use arch_abi::KeyEvent;
+pub use lib::KeyEvent;
 
 #[allow(dead_code)]
 #[path = "src/kernel/drivers/xhci.rs"]

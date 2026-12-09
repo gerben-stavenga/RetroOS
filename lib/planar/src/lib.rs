@@ -797,6 +797,9 @@ impl Registers {
     /// or `layout()`; returns `false` (leaving state unchanged) if Ring 0 must
     /// handle a mode/aperture remap or VBE compatibility write (`enabled == 0`).
     pub fn vga_out(&self, port: u16, value: u16, word: bool) -> bool {
+        if !(0x3C0..=0x3DF).contains(&port) || (word && port == 0x3DF) {
+            return false;
+        }
         if self.enabled.get() == 0 {
             if self.display() != Display::Vga {
                 if port == 0x3D4 {
@@ -965,7 +968,7 @@ impl Registers {
     /// requires the beam clock). Returns `None` if `enabled == 0` (VBE active)
     /// or `port == 0x3DA`.
     pub fn vga_in(&self, port: u16) -> Option<u8> {
-        if port == 0x3DA {
+        if !(0x3C0..=0x3DF).contains(&port) || port == 0x3DA {
             return None;
         }
         if self.enabled.get() == 0 {

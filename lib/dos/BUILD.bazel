@@ -12,7 +12,7 @@ rust_library(
     crate_name = "x86_interp",
     crate_root = "x86_interp.rs",
     edition = "2024",
-    deps = ["//arch-abi"],
+    deps = ["//arch-abi", "//lib:instruction"],
     rustc_flags = [
         "-Crelocation-model=static",
     ] + panic_strategy(),
@@ -56,11 +56,11 @@ genrule(
 
 rust_binary(
     name = "dos_dll_elf",
-    srcs = ["dos_dll.rs", "dfs.rs", "disk.rs", "lfn.rs", "extmem.rs", "loader.rs", "ipx.rs", "uart.rs", "burst.rs", "irq.rs", "vif.rs", "video.rs"],
+    srcs = ["dos_dll.rs", "dfs.rs", "disk.rs", "lfn.rs", "extmem.rs", "loader.rs", "ipx.rs", "uart.rs", "burst.rs", "irq.rs", "vif.rs", "video.rs", "gp.rs", "exc.rs"],
     crate_name = "dos_dll",
     crate_root = "dos_dll.rs",
     edition = "2024",
-    deps = [":dos_abi", ":x86_interp", "//arch-abi", "//lib:planar", "//lib:pc_chipset"],
+    deps = [":dos_abi", ":x86_interp", "//arch-abi", "//lib:instruction", "//lib:planar", "//lib:pc_chipset"],
     compile_data = [":dos_dll_ld"],
     rustc_flags = [
         "-Copt-level=2",

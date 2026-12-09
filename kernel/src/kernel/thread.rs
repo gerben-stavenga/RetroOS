@@ -674,7 +674,6 @@ impl<A: crate::Core> Personality<A> {
             Self::Dos(dos) => {
                 if !blocked {
                     crate::kernel::dos::raise_pending(machine, dos, regs);
-                    crate::kernel::dos::prepare_user_tf(machine, dos, regs);
                 }
             }
             Self::Linux(linux) => {

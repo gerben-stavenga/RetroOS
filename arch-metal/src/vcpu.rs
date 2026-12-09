@@ -1,6 +1,5 @@
 //! Explicit byte transfers over the active user address space.
 use arch_abi::GuestBytes;
-pub type Vcpu = arch_abi::Vcpu<crate::ring1::backend::Metal>;
 
 /// User bytes are translated explicitly and copied through the resident
 /// physical window. No supervisor access dereferences a guest address.
@@ -64,10 +63,4 @@ fn checked_transfer(address: u64, buffer: *mut u8, len: usize, to_user: bool) ->
     (crate::high_paging::invoke(crate::high_paging::Request {
         address, length: len as u64, to_user, buffer: buffer as usize, result: 0,
     }) == 0).then_some(())
-}
-
-/// Safe single-page Ring-0 ↔ Ring-3 copy using the donated execution reserve.
-pub(crate) fn copy_user_bytes(address: u64, buffer: *mut u8, len: usize, to_user: bool) -> bool {
-    let _reserve = crate::memory::FaultGuard::enter();
-    crate::high_paging::copy_writable_low(address, buffer, len, to_user)
 }

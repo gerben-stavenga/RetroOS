@@ -381,7 +381,7 @@ impl WindowsState {
     }
     pub fn ldt(&self) -> &[u64] { &self.ldt }
     pub fn on_resume<A: crate::Core>(&mut self, machine: &mut A) {
-        if self.ldt.get(arch_abi::vm::USER_INT_LDT_IDX).copied().unwrap_or(0) == 0 {
+        if self.ldt.get(arch_abi::USER_INT_LDT_IDX).copied().unwrap_or(0) == 0 {
             crate::kernel::user_int::install(machine, &mut self.ldt);
         }
         machine.load_ldt(&self.ldt);
@@ -1672,7 +1672,7 @@ pub fn handle_event<A: crate::Core>(
             unreachable!("page faults are handled by the event loop")
         }
         _ => {
-            crate::compact_println!("Windows: unhandled event {:?} at {:#x}", event, regs.ip32());
+            crate::compact_println!("Windows: unhandled event {} at {:#x}", crate::FmtEvent(event), regs.ip32());
             crate::compact_println!("Windows fault: cs={:#x} ss={:#x} fs={:#x} ds={:#x} es={:#x} sp={:#x} ax={:#x} bx={:#x} cx={:#x} dx={:#x}",regs.frame.cs,regs.frame.ss,regs.fs,regs.ds,regs.es,regs.sp32(),regs.rax,regs.rbx,regs.rcx,regs.rdx);
             for module in &state.modules {
                 if module.contains(regs.ip32()) {

@@ -345,7 +345,7 @@ fn export_editor(editor: &mut Editor) -> Result<String, &'static str> {
     ))
 }
 
-pub fn record_mount(id: arch_abi::VolumeUuid, prefix: &'static [u8], volatile: bool) {
+pub fn record_mount(id: lib::VolumeUuid, prefix: &'static [u8], volatile: bool) {
     if let Some(volume) = EDITOR
         .lock()
         .volumes

@@ -2,16 +2,24 @@ load("@rules_rust//rust:defs.bzl", "rust_binary")
 
 package(default_visibility = ["//arch-interp:__pkg__"])
 
+genrule(
+    name = "vm_ld",
+    srcs = ["//kernel:kernel_ld"],
+    outs = ["vm-link.ld"],
+    cmd = "sed 's/KERNEL_PHYS = 0x00100000;/KERNEL_PHYS = 0x00001000;/' $< > $@ && echo 'ASSERT(_end - KERNEL_BASE + KERNEL_PHYS <= 1M, \"arch supervisor exceeds reserved low memory\")' >> $@",
+)
+
 rust_binary(
     name = "vm_supervisor",
-    srcs = ["vm_main.rs"],
+    srcs = ["vm_main.rs", "vm.rs"],
+    crate_root = "vm_main.rs",
     edition = "2024",
-    compile_data = ["//arch-metal:vm_ld", "//arch-metal:vm_entry"],
+    compile_data = [":vm_ld", "//arch-x86:vm_entry"],
     rustc_flags = [
         "-Cpanic=abort", "-Crelocation-model=static",
         "-Clink-self-contained=+linker", "-Clinker-flavor=ld.lld", "-Clinker=rust-lld",
-        "-Clink-arg=-T$(location //arch-metal:vm_ld)", "-Clink-arg=$(location //arch-metal:vm_entry)",
+        "-Clink-arg=-T$(location :vm_ld)", "-Clink-arg=$(location //arch-x86:vm_entry)",
         "-Clink-arg=-nostdlib", "-Clink-arg=-no-pie",
     ],
-    deps = ["//arch-metal:arch-vm", "//arch-abi", "//lib"],
+    deps = ["//arch-x86", "//arch-abi", "//arch-interp:vm_abi", "//lib", "//lib:compact_fmt"],
 )

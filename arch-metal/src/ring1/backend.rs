@@ -6,14 +6,12 @@
 //! CPU execution state lives in arch-owned Rust TLS. The handle addresses the
 //! current CPU; it does not own or synchronize the remaining shared devices.
 
+use crate::calls;
 use crate::mapping::{Edit, Replace, Fill, invoke};
 use arch_abi::{MappingFailure, UserPage};
-use crate::paging2::AddressSpace;
+use crate::paging::AddressSpace;
 use crate::x86::FxState;
-use arch_abi::{X86, Memory, Diagnostics, ExecutionProfile, ExecutionProfileStage};
-
-#[cfg(not(feature = "kvm"))]
-use arch_abi::{Core, KernelEvent, Regs};
+use arch_abi::{Core, Diagnostics, ExecutionProfile, ExecutionProfileStage, KernelEvent, Memory, Regs, X86};
 
 /// Zero-sized handle to the current CPU. Trap state lives in CPU-local TLS;
 /// machine-wide resources remain shared.
@@ -38,17 +36,11 @@ impl X86 for Metal {
         unsafe { invoke(crate::arch_call::SET_USER_PF_HANDLER, &mut cfg); }
     }
     fn isa_unmask_irq(&mut self, line: u8) {
-        #[cfg(not(feature = "kvm"))]
-        super::calls::arch_isa_unmask_irq(line);
-        #[cfg(feature = "kvm")]
-        panic!("no physical ISA controller in KVM (line {line})");
+        crate::irq::isa_unmask_irq(line);
     }
 
     fn isa_enable_irq(&mut self, line: u8) {
-        #[cfg(not(feature = "kvm"))]
         crate::irq::isa_enable_irq(line);
-        #[cfg(feature = "kvm")]
-        panic!("no physical ISA controller in KVM (line {line})");
     }
 
     type Fx = FxState;
@@ -72,19 +64,19 @@ impl X86 for Metal {
     fn user_64_supported(&self) -> bool {
         // Long mode is toggled per-thread on demand (traps::toggle_mode_if_needed),
         // so CPU support is the whole capability.
-        crate::paging2::cpu_supports_long_mode()
+        crate::paging::cpu_supports_long_mode()
     }
 
     fn switch_fx(&mut self, fx: &mut Self::Fx) {
-        super::calls::arch_switch_fx(fx);
+        calls::arch_switch_fx(fx);
     }
 
-    fn set_debug_watch(&mut self, addrs: Option<(u32, u32)>) { super::calls::arch_set_debug_watch(addrs) }
+    fn set_debug_watch(&mut self, addrs: Option<(u32, u32)>) { calls::arch_set_debug_watch(addrs) }
 
-    fn load_ldt(&mut self, ldt: &[u64]) { super::calls::arch_load_ldt(ldt) }
+    fn load_ldt(&mut self, ldt: &[u64]) { calls::arch_load_ldt(ldt) }
 
     fn set_tls_entry(&mut self, index: i32, base: u32, limit: u32, limit_in_pages: bool) -> i32 {
-        super::calls::arch_set_tls_entry(index, base, limit, limit_in_pages)
+        calls::arch_set_tls_entry(index, base, limit, limit_in_pages)
     }
 
     fn clean_fx_template(&self) -> FxState { crate::x86::clean_fx_template() }
@@ -97,7 +89,6 @@ impl X86 for Metal {
 
     fn seg_is_32(sel: u16) -> bool { crate::descriptors::seg_is_32(sel) }
 
-    fn int_intercepted(vector: u8) -> bool { crate::descriptors::int_intercepted(vector) }
 }
 
 impl Memory for Metal {
@@ -147,17 +138,17 @@ impl Memory for Metal {
     type AddressSpace = AddressSpace;
 
     fn activate(&mut self, mut incoming: AddressSpace) -> AddressSpace {
-        super::calls::arch_activate(&mut incoming);
+        calls::arch_activate(&mut incoming);
         incoming
     }
 
     fn user_fork(&mut self, child: &mut AddressSpace, pages: arch_abi::page_supply::PageInput) -> ((), arch_abi::page_supply::PageInput) {
         crate::memory::with_input(pages, || {
-            super::calls::arch_user_fork(child)
+            calls::arch_user_fork(child)
         })
     }
 
-    fn free_user_pages(&mut self) { super::calls::arch_free_user_pages() }
+    fn free_user_pages(&mut self) { calls::arch_free_user_pages() }
 
     fn destroy_space(&mut self, _root: &mut AddressSpace) {}
 
@@ -167,32 +158,35 @@ impl Memory for Metal {
     }
 }
 
-#[cfg(not(feature = "kvm"))]
 impl Core for Metal {
     fn interrupt_processor(&mut self, processor: u32) {
-        unsafe { super::calls::int80(crate::arch_call::INTERRUPT_PROCESSOR as u32, processor, 0, 0, 0); }
+        crate::irq::interrupt_processor(processor);
     }
 
     #[allow(clippy::deref_addrof)]
     fn execute(&mut self, regs: &mut Regs, io: &arch_abi::IoPolicy, max_time: core::time::Duration) -> (KernelEvent, arch_abi::page_supply::SupplyStatus) {
+        let max_ns = max_time.as_nanos().min(u64::MAX as u128) as u64;
+        if arch_x86::traps::has_pending_irqs() || !crate::irq::prepare_execute(max_ns) {
+            return (KernelEvent::Irq, crate::memory::supply_status());
+        }
         crate::descriptors::install_io_policy(io);
         crate::exec_profile::time(ExecutionProfileStage::PolicyInstall);
-        // The ring transitions exchange their physical frames directly with
-        // this loop-owned register object.  Its borrow remains live until the
-        // matching INT 80 returns, so no intermediate register copy is needed.
         crate::traps::set_execute_regs(regs);
         crate::exec_profile::time(ExecutionProfileStage::BridgeIn);
-        let (event, extra) = super::calls::do_arch_execute_raw(max_time.as_nanos().min(u64::MAX as u128) as u64);
+        let (event, irq_vec) = calls::do_arch_execute_raw();
         crate::traps::set_execute_regs(core::ptr::null_mut());
         crate::exec_profile::time(ExecutionProfileStage::BridgeOut);
-        let ev = KernelEvent::decode(event, extra);
+        let ev = KernelEvent::decode(event, irq_vec);
         crate::exec_profile::time(ExecutionProfileStage::Decode);
         (ev, crate::memory::supply_status())
     }
 
     fn now(&self) -> u64 { crate::irq::now(false) }
 
-    fn idle(&mut self, max_time: core::time::Duration) -> KernelEvent { super::calls::arch_idle(max_time.as_nanos().min(u64::MAX as u128) as u64); KernelEvent::Irq }
+    fn idle(&mut self, max_time: core::time::Duration) -> KernelEvent {
+        crate::irq::idle(max_time.as_nanos().min(u64::MAX as u128) as u64);
+        KernelEvent::Irq
+    }
 
     fn shutdown(&mut self) -> ! { crate::x86::shutdown() }
 
@@ -201,7 +195,7 @@ impl Core for Metal {
 
 impl Diagnostics for Metal {
     fn check_address_space(&mut self, expected: u64) -> u64 {
-        super::calls::arch_check_address_space(expected)
+        calls::arch_check_address_space(expected)
     }
 
     fn execution_profile_set(&mut self, enabled: bool) { crate::exec_profile::set(enabled) }

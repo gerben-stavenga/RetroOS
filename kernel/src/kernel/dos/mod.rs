@@ -196,10 +196,6 @@ use dos::{
 use crate::kernel::thread;
 use crate::Regs;
 
-const TF_USER: u8 = 1;
-const TF_LEARNING: u8 = 2;
-const TF_DELAY: u8 = 4;
-
 /// Per-launch compatibility policy supplied by COMMAND.COM, not inferred by name.
 #[derive(Clone, Copy)]
 pub struct LaunchPolicy {
@@ -277,11 +273,9 @@ pub struct DosState<A: crate::Core> {
     /// `DOS.DLL`.
     pub dpmi_active: bool,
     /// Virtual-IF counters `(windows, 0, carrier_traps, native_steps)`.
-    vif_stats: [u32; 4],
 
     /// Kernel-owned reasons the physical CPU must run with TF set. Guest TF
     /// lives in `Regs::user_tf`; the live EFLAGS bit is only their projection.
-    pub(super) tf_sources: u8,
 
     /// PMDOS short-circuit for INT 21 from PM. When set, `pm_vectors[0x21]`
     /// targets `SLOT_PMDOS_INT21` instead of the generic vector stub —
@@ -326,8 +320,6 @@ impl<A: crate::Core> DosState<A> {
             ldt,
             ldt_alloc <- init_zeroed(),
             dpmi_active: false,
-            vif_stats: [0; 4],
-            tf_sources: 0,
             pm_dos: false,
             burst_saved_regs: None,
             _marker: core::marker::PhantomData,
@@ -635,12 +627,11 @@ pub fn syscall<A: crate::Core>(
     if mode == UserMode::VM86 {
         dos::rm_native_syscall(machine, kt, dos, regs)
     } else {
-        dpmi::dpmi_api(machine, dos, regs)
+        dpmi::dpmi_api(dos, regs)
     }
 }
 
 fn abort_burst<A: crate::Core>(
-    machine: &mut A,
     dos: &mut thread::DosState<A>,
     regs: &mut Regs,
 ) -> bool {
@@ -648,14 +639,7 @@ fn abort_burst<A: crate::Core>(
         && regs.code_seg() == arch_abi::USER_CS
         && let Some(saved) = dos.burst_saved_regs.take()
     {
-        if dos.dpmi_active
-            && saved.mode() == crate::UserMode::Mode32
-            && saved.flags32() & eflags::VIF_FLAG == 0
-        {
-            set_tf_source(dos, TF_LEARNING, true);
-        }
         *regs = saved;
-        prepare_user_tf(machine, dos, regs);
         return true;
     }
     false
@@ -667,7 +651,7 @@ fn abort_burst<A: crate::Core>(
 /// use the same decoder here for every intercepted memory access.
 /// Returns true if handled (resume), false → real SEGV.
 pub fn try_vga_fault<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs, addr: u32) -> bool {
-    if abort_burst(machine, dos, regs) {
+    if abort_burst(dos, regs) {
         return true;
     }
     // The Voodoo's aperture is trapped the same way, through the same decoder
@@ -745,7 +729,6 @@ fn try_enter_burst<A: crate::Core>(
 ) {
     if dos.burst_saved_regs.is_some()
         || regs.mode() == crate::UserMode::Mode64
-        || dos.tf_sources != 0
         || dos.pc.sb_probe_delay.is_some()
         || regs.flags32() & eflags::TF_FLAG != 0
         || regs.flags32() & (eflags::VIF_FLAG | eflags::VIP_FLAG)
@@ -810,19 +793,37 @@ fn try_enter_burst<A: crate::Core>(
     regs.frame.rflags = u64::from(eflags::IF_FLAG | 0x2);
 }
 
-/// Hand off a PM `CLI` / `STI` / post-unsupported-step VIF learning event to
-/// the Ring-3 interpreter in `DOS.DLL` (`dos_burst_run`).
-fn try_enter_vif<A: crate::Core>(
+/// The SB DSP asked for its probe delay: hand the stepping to DOS.DLL. If the
+/// client cannot be stepped from here, the delay completes at once.
+fn start_probe_delay<A: crate::Core>(
     machine: &mut A,
     dos: &mut thread::DosState<A>,
     regs: &mut Regs,
-    mode: u32,
-    arg0: u32,
-    arg1: u32,
+) -> bool {
+    if dos.pc.sb_probe_delay.take() != Some(true) {
+        return false;
+    }
+    let steps = dos.pc.audio.lock().sb.probe_steps();
+    if enter_dll_step(machine, dos, regs, u32::from(steps)) {
+        return true;
+    }
+    dos.pc.audio.lock().sb.finish_probe_delay();
+    false
+}
+
+/// Upcall: ask DOS.DLL, the owner of TF, to run the client `steps`
+/// instructions under single step before it resumes normally (the SB DSP
+/// probe delay). DOS.DLL reports completion with `SIGRETURN 7`.
+fn enter_dll_step<A: crate::Core>(
+    machine: &mut A,
+    dos: &mut thread::DosState<A>,
+    regs: &mut Regs,
+    steps: u32,
 ) -> bool {
     if dos.burst_saved_regs.is_some()
-        || regs.mode() != crate::UserMode::Mode32
-        || matches!(regs.code_seg(), arch_abi::USER_CS | dos_abi::USER_INT_SEL)
+        || regs.mode() == crate::UserMode::Mode64
+        || (regs.mode() == crate::UserMode::Mode32
+            && matches!(regs.code_seg(), arch_abi::USER_CS | dos_abi::USER_INT_SEL))
     {
         return false;
     }
@@ -830,7 +831,6 @@ fn try_enter_vif<A: crate::Core>(
     if dll_sp < dos::dos_dll_header().main_stack_bottom + 4096 {
         return false;
     }
-    dos.burst_saved_regs = Some(*regs);
     let ctx = dos_abi::BurstCtx {
         eax: regs.rax as u32,
         ebx: regs.rbx as u32,
@@ -848,12 +848,12 @@ fn try_enter_vif<A: crate::Core>(
         es: regs.es as u16,
         fs: regs.fs as u16,
         gs: regs.gs as u16,
-        mode,
+        mode: dos_abi::BURST_MODE_STEP,
         gus_base: 0,
         mpu_base: 0,
-        aperture_start: arg0,
-        aperture_end: arg1,
-        count: 0,
+        aperture_start: 0,
+        aperture_end: 0,
+        count: steps,
     };
     let ctx_bytes = unsafe {
         core::slice::from_raw_parts(
@@ -894,11 +894,7 @@ fn commit_burst<A: crate::Core>(
         )
     };
     machine.copy_from(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, burst_ctx)), ctx_bytes);
-    let is_vif = matches!(
-        ctx.mode,
-        dos_abi::BURST_MODE_VIF_CLI | dos_abi::BURST_MODE_VIF_STI | dos_abi::BURST_MODE_VIF_STEP
-    );
-    if !is_vif {
+    {
         let count = (ctx.count as usize).min(dos_abi::DLL_BURST_MAX_OPS);
         if count > 0 {
             let mut chunk = [dos_abi::BurstOp { target: 0, value: 0, _pad: 0 }; 256];
@@ -945,29 +941,10 @@ fn commit_burst<A: crate::Core>(
         | eflags::SF_FLAG
         | eflags::DF_FLAG
         | eflags::OF_FLAG;
-    if is_vif {
-        saved.frame.cs = u64::from(ctx.cs);
-        saved.frame.ss = u64::from(ctx.ss);
-        saved.ds = u64::from(ctx.ds);
-        saved.es = u64::from(ctx.es);
-        saved.fs = u64::from(ctx.fs);
-        saved.gs = u64::from(ctx.gs);
-        const VIF_COMMIT_FLAGS: u32 = USER_STATUS_FLAGS | eflags::VIF_FLAG | eflags::NT_FLAG;
-        let new_flags = (saved.flags32() & !(VIF_COMMIT_FLAGS | eflags::RF_FLAG))
-            | (ctx.eflags & VIF_COMMIT_FLAGS);
-        saved.set_flags32(new_flags);
-        let still_learning = ctx.count != 0;
-        set_tf_source(dos, TF_LEARNING, still_learning);
-        if still_learning {
-            dos.vif_stats[3] = dos.vif_stats[3].wrapping_add(1);
-        }
-    } else {
-        let new_flags = (saved.flags32() & !(USER_STATUS_FLAGS | eflags::RF_FLAG))
-            | (ctx.eflags & USER_STATUS_FLAGS);
-        saved.set_flags32(new_flags);
-    }
+    let new_flags = (saved.flags32() & !(USER_STATUS_FLAGS | eflags::RF_FLAG))
+        | (ctx.eflags & USER_STATUS_FLAGS);
+    saved.set_flags32(new_flags);
     *regs = saved;
-    prepare_user_tf(machine, dos, regs);
     thread::KernelAction::Done
 }
 
@@ -992,156 +969,6 @@ fn fault_segment_bases<A: crate::Core>(
     (segments, def32)
 }
 
-fn set_tf_source<A: crate::Core>(dos: &mut thread::DosState<A>, source: u8, on: bool) {
-    if on { dos.tf_sources |= source; } else { dos.tf_sources &= !source; }
-}
-
-#[inline]
-fn is_vif_carrier_trap(regs: &Regs) -> bool {
-    regs.flags32() & eflags::NT_FLAG != 0
-}
-
-/// Complete a tagged VIF carrier window (`TF | NT` loaded by a learned
-/// `POPF`/`IRET`): clear `NT` + `user_tf`, restore `VIF = 1`, and clear
-/// `TF_LEARNING`. Shared by ordinary `#DB` and the `#TS(0)` fallback for an
-/// `IRET` encountered during `TF`'s one-instruction delay.
-fn finish_vif_carrier<A: crate::Core>(dos: &mut thread::DosState<A>, regs: &mut Regs) {
-    regs.clear_flag32(eflags::NT_FLAG);
-    regs.set_user_tf(false);
-    regs.set_flags32(regs.flags32() | eflags::VIF_FLAG);
-    set_tf_source(dos, TF_LEARNING, false);
-    regs.project_tf();
-    dos.vif_stats[2] = dos.vif_stats[2].wrapping_add(1);
-}
-
-pub(super) fn on_vif_sti<A: crate::Core>(
-    machine: &mut A,
-    dos: &mut thread::DosState<A>,
-    regs: &mut Regs,
-) {
-    if dos.dpmi_active && (dos.tf_sources & TF_LEARNING) != 0 {
-        if !try_enter_vif(machine, dos, regs, dos_abi::BURST_MODE_VIF_STI, 0, 0) {
-            set_tf_source(dos, TF_LEARNING, false);
-        }
-    }
-    regs.project_tf();
-}
-
-pub(crate) fn prepare_user_tf<A: crate::Core>(
-    machine: &mut A,
-    dos: &thread::DosState<A>,
-    regs: &mut Regs,
-) {
-    let forced = effective_tf_sources(dos, regs) != 0;
-    regs.set_forced_tf(forced);
-    regs.project_tf();
-    if dos.dpmi_active {
-        let strip = u8::from(forced && !regs.user_tf());
-        if machine.read::<u8>(0x0D01) != strip {
-            machine.write::<u8>(0x0D01, strip);
-        }
-    }
-}
-
-fn effective_tf_sources<A: crate::Core>(dos: &thread::DosState<A>, regs: &Regs) -> u8 {
-    let vm86 = regs.mode() == crate::UserMode::VM86;
-    if !vm86 && matches!(regs.code_seg(), arch_abi::USER_CS | dos_abi::USER_INT_SEL) {
-        return 0;
-    }
-    if vm86 && !(dos.dpmi_active && is_vif_carrier_trap(regs)) {
-        dos.tf_sources & !TF_LEARNING
-    } else {
-        dos.tf_sources
-    }
-}
-
-fn active_tf_sources<A: crate::Core>(dos: &thread::DosState<A>, regs: &Regs) -> u8 {
-    effective_tf_sources(dos, regs) | if regs.user_tf() { TF_USER } else { 0 }
-}
-
-/// Split the physical TF observed on entry back into guest and kernel state.
-/// The forced-TF shadow records whether the last user entry projected an
-/// internal source, so that projection can never be mistaken for guest TF.
-fn enter_kernel_tf<A: crate::Core>(
-    dos: &mut thread::DosState<A>, regs: &mut Regs, event: &crate::KernelEvent,
-) {
-    // KVM implements single-step through KVM_GUESTDBG and consequently strips
-    // TF from the returned RFLAGS. A debug event itself is authoritative that
-    // the projected TF was active for the retired instruction.
-    let actual = regs.flags32() & eflags::TF_FLAG != 0
-        || matches!(event, crate::KernelEvent::DebugTrap | crate::KernelEvent::Exception(1));
-    let vif = dos.dpmi_active
-        && (is_vif_carrier_trap(regs)
-            || (regs.mode() != crate::UserMode::VM86 && (dos.tf_sources & TF_LEARNING) != 0));
-    if actual && vif {
-        dos.tf_sources |= TF_LEARNING;
-    }
-    if !regs.forced_tf() && !(actual && vif) {
-        regs.set_user_tf(actual);
-    }
-    regs.set_forced_tf(false);
-    regs.project_tf();
-}
-
-/// Dispatch the #DB produced by one retired instruction to every TF source
-/// that was active for that instruction.
-fn handle_debug_trap<A: crate::Core>(
-    machine: &mut A,
-    dos: &mut thread::DosState<A>,
-    regs: &mut Regs,
-    sources: u8,
-) -> thread::KernelAction {
-    if sources & TF_DELAY != 0
-        && dos.pc.audio.lock().sb.complete_probe_step().is_some_and(|done| done)
-    {
-        set_tf_source(dos, TF_DELAY, false);
-    }
-
-    if sources & TF_LEARNING != 0 {
-        if is_vif_carrier_trap(regs) {
-            finish_vif_carrier(dos, regs);
-        } else if regs.mode() != crate::UserMode::VM86
-            && matches!(regs.code_seg(), arch_abi::USER_CS | dos_abi::USER_INT_SEL)
-        {
-            // #DB fired on entry to a Ring-3 IDT trap gate (`INT 31h`, etc.)
-            // while `TF_LEARNING` was active. Keep `TF_LEARNING` armed so the
-            // `IRETD` back to the guest (which pops the saved `TF=1`) resumes
-            // VIF learning instead of being misclassified as a guest `#DB`.
-            return thread::KernelAction::Done;
-        } else if regs.mode() != crate::UserMode::VM86
-            && dos.dpmi_active
-            && try_enter_vif(machine, dos, regs, dos_abi::BURST_MODE_VIF_STEP, 0, 0)
-        {
-            return thread::KernelAction::Done;
-        } else {
-            set_tf_source(dos, TF_LEARNING, false);
-        }
-    }
-
-    let mut action = thread::KernelAction::Done;
-    if sources & TF_USER != 0 {
-        // Exception dispatch sees only the guest's TF. Kernel-owned stepping
-        // remains in dos.tf_sources and cannot leak into the exception frame.
-        action = if regs.mode() == crate::UserMode::VM86 {
-            if machine.read::<u16>(4 + 2) != dos::ROM_SEG {
-                machine.reflect_vm86_int(regs, 1);
-            } else {
-                regs.set_user_tf(false);
-                regs.project_tf();
-            }
-            thread::KernelAction::Done
-        } else if dos.dpmi_active {
-            dpmi::dispatch_dpmi_exception(machine, dos, regs, 1)
-        } else {
-            regs.set_user_tf(false);
-            regs.project_tf();
-            thread::KernelAction::Done
-        };
-    }
-    regs.project_tf();
-    action
-}
-
 /// Single entry point the event loop calls for the DOS personality.
 /// All DOS/DPMI-specific knowledge (VM86 INT routing, DPMI INT 31, soft INT
 /// reflection, In/Out/Ins/Outs port virtualization, exception → DPMI exception
@@ -1157,40 +984,7 @@ pub fn handle_event<A: crate::Core>(
     regs: &mut Regs,
     kevent: crate::KernelEvent,
 ) -> thread::KernelAction {
-    enter_kernel_tf(dos, regs, &kevent);
-    let was_in_burst = dos.burst_saved_regs.is_some();
-    let sources = active_tf_sources(dos, regs);
-    let emulated = matches!(
-        kevent,
-        crate::KernelEvent::VifWindow { .. }
-            | crate::KernelEvent::Hlt
-            | crate::KernelEvent::SoftInt(_)
-            | crate::KernelEvent::In { .. }
-            | crate::KernelEvent::Out { .. }
-            | crate::KernelEvent::Ins { .. }
-            | crate::KernelEvent::Outs { .. }
-    );
-    let action = handle_event_inner(machine, bios_display, kt, dos, regs, kevent);
-    if was_in_burst || dos.burst_saved_regs.is_some() {
-        return action;
-    }
-    // A completed RM call may restore a learning caller. Resume Ring-3 VIF
-    // learning now, before a native POPF/IRET can retire without repair.
-    let sources = sources | if regs.mode() != crate::UserMode::VM86
-        && (dos.tf_sources & TF_LEARNING) != 0
-    {
-        TF_LEARNING
-    } else {
-        0
-    };
-    let sources = (sources & effective_tf_sources(dos, regs))
-        | if regs.user_tf() { sources & TF_USER } else { 0 };
-    if emulated && sources != 0 {
-        let debug = handle_debug_trap(machine, dos, regs, sources);
-        if matches!(debug, thread::KernelAction::Done) { action } else { debug }
-    } else {
-        action
-    }
+    handle_event_inner(machine, bios_display, kt, dos, regs, kevent)
 }
 
 fn handle_event_inner<A: crate::Core>(
@@ -1206,38 +1000,6 @@ fn handle_event_inner<A: crate::Core>(
     let is_vm86 = regs.mode() == crate::UserMode::VM86;
     match kevent {
         KE::Irq => thread::KernelAction::Done,
-        // Virtual IF: arch reflected a PM CLI/STI (window toggle); Ring-3
-        // `DOS.DLL` (`vif.rs`) owns the per-space site table and bounded
-        // interpreter learning loop.
-        KE::VifWindow { entry_ip, vif_was_on } => {
-            let viopl = (regs.flags32() & eflags::IOPL_MASK) >> eflags::IOPL_SHIFT;
-            let in_hw_irq = IN_HW_IRQ_CONTEXT.load(core::sync::atomic::Ordering::Relaxed);
-            if viopl >= 2 && !in_hw_irq && dos.dpmi_active {
-                let vif_now = regs.flags32() & eflags::VIF_FLAG != 0;
-                if vif_was_on && !vif_now {
-                    dos.vif_stats[0] = dos.vif_stats[0].wrapping_add(1);
-                    try_enter_vif(
-                        machine,
-                        dos,
-                        regs,
-                        dos_abi::BURST_MODE_VIF_CLI,
-                        entry_ip,
-                        u32::from(viopl == 3),
-                    );
-                } else if !vif_was_on && vif_now {
-                    on_vif_sti(machine, dos, regs);
-                }
-            }
-            thread::KernelAction::Done
-        }
-        KE::DebugTrap => {
-            let sources = active_tf_sources(dos, regs);
-            handle_debug_trap(machine, dos, regs, sources)
-        }
-        KE::EmulatedStep { user_was } => {
-            let sources = effective_tf_sources(dos, regs) | if user_was { TF_USER } else { 0 };
-            handle_debug_trap(machine, dos, regs, sources)
-        }
         // Cooperative focus: HLT means "park me until an IRQ arrives". It
         // must NOT yield/schedule — that would hand focus to the next Ready
         // thread on the very first idle cycle, defeating task switching. The Phase 1
@@ -1312,6 +1074,29 @@ fn handle_event_inner<A: crate::Core>(
                             *regs = saved;
                             return thread::KernelAction::Done;
                         }
+                        if regs.rbx as u32 == 8 {
+                            // DOS.DLL asks the DPMI host to deliver exception
+                            // `rcx` (the client's own #DB, a real #TS) for the
+                            // client frame it stored.
+                            let vector = regs.rcx as u8;
+                            let mut saved = Regs::empty();
+                            let bytes = unsafe {
+                                core::slice::from_raw_parts_mut(
+                                    (&mut saved as *mut Regs).cast::<u8>(),
+                                    core::mem::size_of::<Regs>(),
+                                )
+                            };
+                            machine.copy_from(u64::from(dos::dos_dll_header().user_pf_ctx), bytes);
+                            *regs = saved;
+                            regs.int_num = u64::from(vector);
+                            return handle_event_inner(machine, bios_display, kt, dos, regs, KE::Exception(vector));
+                        }
+                        if regs.rbx as u32 == 7 {
+                            // DOS.DLL ran the SB probe delay's instructions.
+                            dos.pc.audio.lock().sb.finish_probe_delay();
+                            regs.rax = 0;
+                            return thread::KernelAction::Done;
+                        }
                         if regs.rbx as u32 == 6 {
                             let mut saved = Regs::empty();
                             let bytes = unsafe {
@@ -1327,7 +1112,7 @@ fn handle_event_inner<A: crate::Core>(
                                 saved.frame.cs |= 3;
                                 saved.frame.ss |= 3;
                             }
-                            saved.frame.rflags = (saved.frame.rflags & !u64::from(eflags::TF_FLAG | eflags::IOPL_MASK))
+                            saved.frame.rflags = (saved.frame.rflags & !u64::from(eflags::IOPL_MASK))
                                 | u64::from(eflags::IF_FLAG | 0x2)
                                 | iopl;
                             *regs = saved;
@@ -1343,6 +1128,30 @@ fn handle_event_inner<A: crate::Core>(
                             };
                             machine.copy_from(u64::from(dos::dos_dll_header().user_pf_ctx), bytes);
                             *regs = saved;
+                            // A #GP the ring-3 handler (DOS.DLL gp.rs) decoded
+                            // and left to the kernel.
+                            let gp_event = u64::from(dos_abi::USER_TRAP_GP_EVENT);
+                            if (gp_event..0xFFFE_0000).contains(&saved.cr2) {
+                                let info = saved.err_code;
+                                regs.cr2 = 0;
+                                regs.int_num = 13;
+                                regs.err_code = 0;
+                                let size = match info & 0xFF {
+                                    1 => instruction::IoSize::Byte,
+                                    2 => instruction::IoSize::Word,
+                                    _ => instruction::IoSize::Dword,
+                                };
+                                let rep = info & (1 << 8) != 0;
+                                let addr32 = info & (1 << 9) != 0;
+                                let event = match (saved.cr2 - gp_event) as u32 {
+                                    dos_abi::USER_TRAP_GP_HLT => KE::Hlt,
+                                    dos_abi::USER_TRAP_GP_INS => KE::Ins { size, rep, addr32 },
+                                    dos_abi::USER_TRAP_GP_OUTS => KE::Outs { size, rep, addr32 },
+                                    dos_abi::USER_TRAP_GP_SOFTINT => KE::SoftInt(info as u8),
+                                    _ => KE::Fault,
+                                };
+                                return handle_event_inner(machine, bios_display, kt, dos, regs, event);
+                            }
                             if saved.cr2 >= 0xFFFE_0000 {
                                 let port = (saved.cr2 & 0xFFFF) as u16;
                                 let size = match saved.err_code & 0xFF {
@@ -1352,10 +1161,9 @@ fn handle_event_inner<A: crate::Core>(
                                 };
                                 if saved.cr2 >= 0xFFFF_0000 {
                                     machine::handle_out_event(machine, &mut dos.pc, regs, port, size);
-                                    if let Some(delay) = dos.pc.sb_probe_delay.take() {
-                                        set_tf_source(dos, TF_DELAY, delay);
+                                    if start_probe_delay(machine, dos, regs) {
+                                        return thread::KernelAction::Done;
                                     }
-                                    regs.project_tf();
                                     let (gus_base, mpu_base) = {
                                         let audio = dos.pc.audio.lock();
                                         (audio.gus.base, audio.mpu.burst_base())
@@ -1406,7 +1214,6 @@ fn handle_event_inner<A: crate::Core>(
                                 window_hidden: core::mem::replace(&mut kt.window_hidden, false),
                             };
                             dos.exec_scopes.push(scope);
-                            dos.tf_sources = 0;
                             dpmi::install_kernel_ldt_slots(machine, dos);
                             machine.load_ldt(&dos.ldt[..]);
                             dos::files::unmap_all_fast_files(machine, kt);
@@ -1430,7 +1237,6 @@ fn handle_event_inner<A: crate::Core>(
                                 dos.ldt_alloc = scope.ldt_alloc;
                                 dos.pm_dos = scope.pm_dos;
                             }
-                            dos.tf_sources = 0;
                             machine.load_ldt(&dos.ldt[..]);
                             dos.cpu_pacer = scope.cpu_pacer;
                             dos.cpu_limit_override = scope.cpu_limit_override;
@@ -1547,17 +1353,16 @@ fn handle_event_inner<A: crate::Core>(
         KE::In { port, size } => {
             machine::handle_in_event(machine, &mut dos.pc, regs, port, size.bytes());
             let mpu_base = dos.pc.audio.lock().mpu.burst_base();
-            if size == arch_abi::IoSize::Byte && mpu_base != 0 && port == mpu_base.wrapping_add(1) {
+            if size == instruction::IoSize::Byte && mpu_base != 0 && port == mpu_base.wrapping_add(1) {
                 try_enter_burst(machine, dos, regs, dos_abi::BURST_MODE_IO);
             }
             thread::KernelAction::Done
         }
         KE::Out { port, size } => {
             machine::handle_out_event(machine, &mut dos.pc, regs, port, size.bytes());
-            if let Some(delay) = dos.pc.sb_probe_delay.take() {
-                set_tf_source(dos, TF_DELAY, delay);
+            if start_probe_delay(machine, dos, regs) {
+                return thread::KernelAction::Done;
             }
-            regs.project_tf();
             let (gus_base, mpu_base) = {
                 let audio = dos.pc.audio.lock();
                 (audio.gus.base, audio.mpu.burst_base())
@@ -1574,10 +1379,9 @@ fn handle_event_inner<A: crate::Core>(
         KE::Outs { size, rep, addr32 } => {
             let port = regs.rdx as u16;
             machine::handle_outs_event(machine, &mut dos.pc, regs, size.bytes(), rep, addr32);
-            if let Some(delay) = dos.pc.sb_probe_delay.take() {
-                set_tf_source(dos, TF_DELAY, delay);
+            if start_probe_delay(machine, dos, regs) {
+                return thread::KernelAction::Done;
             }
-            regs.project_tf();
             let (gus_base, mpu_base) = {
                 let audio = dos.pc.audio.lock();
                 (audio.gus.base, audio.mpu.burst_base())
@@ -1588,41 +1392,9 @@ fn handle_event_inner<A: crate::Core>(
             thread::KernelAction::Done
         }
         KE::Exception(n) => {
-            if abort_burst(machine, dos, regs) {
+            if abort_burst(dos, regs) {
                 return thread::KernelAction::Done;
             }
-            // CLI/STI never arrive here: a CPL-3 CLI/STI #GP is a sensitive
-            // instruction the ARCH emulates against the virtual IF below the
-            // boundary (metal: the #GP monitor; interp: the exception path in
-            // cpu.rs) — the kernel sees identical events from both backends.
-            //
-            // PM VIF learning is paused in VM86, where IF is already
-            // virtualized by VME or the instruction monitor. A tagged flags
-            // carrier still owns its completion trap. Bare VM86 programs may
-            // also hook INT 1 and single-step themselves (ST3's packer).
-            if n == 1 {
-                let sources = active_tf_sources(dos, regs);
-                return handle_debug_trap(machine, dos, regs, sources);
-            }
-
-            // NT is RetroOS's in-band provenance marker for a VIF TF carrier.
-            // If TF's one-instruction delay encounters IRET, x86 consults the
-            // zero TSS backlink first and raises #TS(0). Complete the carrier,
-            // then emulate that same IRET with NT clear so its own IF image is
-            // applied through the ordinary monitor path.
-            if n == 10 && regs.err_code == 0
-                && is_vif_carrier_trap(regs)
-                && dos.dpmi_active
-            {
-                finish_vif_carrier(dos, regs);
-                return match machine.monitor(regs) {
-                    arch_abi::monitor::MonitorResult::Resume => thread::KernelAction::Done,
-                    arch_abi::monitor::MonitorResult::Event(event) => {
-                        handle_event(machine, bios_display, kt, dos, regs, event)
-                    }
-                };
-            }
-
             // DPMI dispatch selects the PM exception handler or the RM
             // handler/IVT according to the mode where the fault occurred.
             if dos.dpmi_active {
@@ -1688,7 +1460,7 @@ fn handle_event_inner<A: crate::Core>(
             }
         }
         KE::Fault => {
-            if abort_burst(machine, dos, regs) {
+            if abort_burst(dos, regs) {
                 return thread::KernelAction::Done;
             }
             if is_vm86 {
@@ -2090,19 +1862,6 @@ pub fn snapshot_parent_env<A: crate::Core>(machine: &mut A, _regs: &mut Regs, do
 pub fn dump_if_ring() {
 }
 
-/// Virtual-IF activity for the focused DPMI client: windows opened, predicted
-/// exits, post-tag debug traps, and instructions stepped while learning.
-pub(in crate::kernel) fn vif_stats<A: crate::Core>(dos: &DosState<A>) -> Option<(u32, u32, u32, u32)> {
-    dos.dpmi_active.then(|| {
-        let [windows, predicted, debug_traps, steps] = dos.vif_stats;
-        (windows, predicted, debug_traps, steps)
-    })
-}
-
-pub(in crate::kernel) fn vif_profile_site<A: crate::Core>(_dos: &DosState<A>) -> Option<u32> {
-    None
-}
-
 /// Dump the zero-perturbation GUS port-access ring (F12 state key). Pairs with
 /// `dump_if_ring` to diagnose a wedged/storming GUS ISR: shows the exact
 /// register cycle the handler loops on, tagged with `irq=1` for ISR-context.
@@ -2112,8 +1871,6 @@ pub fn dump_gus_ring() {
 
 pub fn dump_dpmi_state<A: crate::Core>(machine: &mut A, dos: &thread::DosState<A>, regs: &Regs) {
     if !dos.dpmi_active { return; }
-    crate::compact_dbg_println!("[DBG] VIF windows={} predicted={} traps={} steps={}",
-        dos.vif_stats[0], dos.vif_stats[1], dos.vif_stats[2], dos.vif_stats[3]);
     for (name, sel) in [
         ("CS", regs.code_seg()), ("SS", regs.stack_seg()),
         ("DS", regs.ds as u16), ("ES", regs.es as u16),
@@ -2242,7 +1999,7 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
     // Keep timer/keyboard delivery from spending the DSP delay inside an IRQ
     // handler. The short step sequence models time passing in the interrupted
     // program, where probe drivers perform their result-byte bookkeeping.
-    if dos.tf_sources & TF_DELAY != 0 {
+    if dos.pc.audio.lock().sb.probe_is_stepping() {
         regs.clear_flag32(eflags::VIP_FLAG);
         return;
     }

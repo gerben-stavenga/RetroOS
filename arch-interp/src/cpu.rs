@@ -22,8 +22,7 @@ use crate::sysdesc::{
     SYS_SIZE, TRAMP_ADDR,
 };
 use crate::vcpu;
-use arch_abi::monitor::MonitorResult;
-use arch_abi::{FORCED_TF_SHADOW, IoSize, KernelEvent, Regs, USER_TF_SHADOW, UserMode};
+use arch_abi::{KernelEvent, Regs, UserMode};
 use core::cell::RefCell;
 use core::ffi::c_void;
 use unicorn_engine::unicorn_const::{uc_error, Arch, HookType, MemType, Mode, Prot};
@@ -56,11 +55,18 @@ fn write_registers<const N: usize>(uc: &mut Unicorn<'_, Ctx>, regs: [R; N], valu
     assert_eq!(result, uc_error::OK, "write live guest registers");
 }
 
+#[derive(Debug)]
+enum PendingEvent {
+    In { port: u16, size: u32, rip: u64 },
+    Out { port: u16, size: u32, rip: u64 },
+    PageFault { addr: u64 },
+}
+
 /// Per-run hook scratch.
 #[derive(Default)]
 struct Ctx {
     /// Event a hook stopped the slice with (if any).
-    pending: Option<KernelEvent>,
+    pending: Option<PendingEvent>,
     /// `INT n` / exception vector a hook stopped on (decided in `execute`).
     pending_intr: Option<u8>,
     /// Whether `pending_intr` was a software `int n` (true) or a CPU fault
@@ -98,7 +104,7 @@ fn reflect_to_user(regs: &mut Regs, cr2: u64, err_code: u64) -> bool {
         return false;
     }
     if regs.mode() != UserMode::VM86
-        && matches!(regs.code_seg(), arch_abi::USER_CS | arch_abi::vm::USER_INT_SEL)
+        && matches!(regs.code_seg(), arch_abi::USER_CS | arch_abi::USER_INT_SEL)
     {
         return false;
     }
@@ -135,7 +141,7 @@ fn try_reflect_user_pf(regs: &mut Regs, addr: u64) -> bool {
     reflect_to_user(regs, addr, regs.err_code)
 }
 
-fn try_reflect_user_out(regs: &mut Regs, port: u16, size: IoSize) -> bool {
+fn try_reflect_user_out(regs: &mut Regs, port: u16, size: u32) -> bool {
     let Some((_, _, _, _, _, io_packed)) = USER_PF_HANDLER.with(|c| c.get()) else {
         return false;
     };
@@ -147,10 +153,10 @@ fn try_reflect_user_out(regs: &mut Regs, port: u16, size: IoSize) -> bool {
     if port < io_start || port > io_end {
         return false;
     }
-    reflect_to_user(regs, 0xFFFF_0000 | u64::from(port), u64::from(size.bytes()))
+    reflect_to_user(regs, 0xFFFF_0000 | u64::from(port), u64::from(size))
 }
 
-fn try_reflect_user_in(regs: &mut Regs, port: u16, size: IoSize) -> bool {
+fn try_reflect_user_in(regs: &mut Regs, port: u16, size: u32) -> bool {
     let Some((_, _, _, _, _, io_packed)) = USER_PF_HANDLER.with(|c| c.get()) else {
         return false;
     };
@@ -162,50 +168,36 @@ fn try_reflect_user_in(regs: &mut Regs, port: u16, size: IoSize) -> bool {
     if port < io_start || port > io_end {
         return false;
     }
-    reflect_to_user(regs, 0xFFFE_0000 | u64::from(port), u64::from(size.bytes()))
+    reflect_to_user(regs, 0xFFFE_0000 | u64::from(port), u64::from(size))
 }
 
 fn try_toggle_vm86(regs: &mut Regs) -> bool {
+    // PM16 -> VM86 only: the way back is the personality's `#GP` handler.
     if regs.mode() == UserMode::VM86 {
-        let vm86_cs = regs.code_seg();
-        let Some(pm_cs) = crate::desc::find_pm16_code_sel(u32::from(vm86_cs) << 4) else {
-            return false;
-        };
-        let flat_ds = u64::from(arch_abi::USER_DS);
-        regs.frame.rflags &= !u64::from(eflags::VM_FLAG);
-        regs.frame.cs = u64::from(pm_cs);
-        regs.frame.rip &= 0xFFFF;
-        regs.frame.ss = flat_ds;
-        regs.frame.rsp &= 0xFFFF;
-        regs.ds = flat_ds;
-        regs.es = flat_ds;
-        regs.fs = 0;
-        regs.gs = flat_ds;
-        true
-    } else {
-        let pm_cs = regs.code_seg();
-        let base = crate::desc::seg_base(pm_cs);
-        if base >= 0x10_0000 || (base & 0xF) != 0 {
-            return false;
-        }
-        regs.frame.rflags |= u64::from(eflags::VM_FLAG);
-        regs.frame.cs = u64::from((base >> 4) as u16);
-        regs.frame.rip &= 0xFFFF;
-        regs.frame.ss = 0;
-        regs.frame.rsp &= 0xFFFF;
-        regs.ds = 0;
-        regs.es = 0;
-        regs.fs = 0;
-        regs.gs = 0;
-        true
+        return false;
     }
+    let pm_cs = regs.code_seg();
+    let base = crate::desc::seg_base(pm_cs);
+    if base >= 0x10_0000 || (base & 0xF) != 0 {
+        return false;
+    }
+    regs.frame.rflags |= u64::from(eflags::VM_FLAG);
+    regs.frame.cs = u64::from((base >> 4) as u16);
+    regs.frame.rip &= 0xFFFF;
+    regs.frame.ss = 0;
+    regs.frame.rsp &= 0xFFFF;
+    regs.ds = 0;
+    regs.es = 0;
+    regs.fs = 0;
+    regs.gs = 0;
+    true
 }
 
 /// Real-mode `INT`/fault reflection done *in place* on the live Unicorn state:
 /// push FLAGS/CS/IP, vector CS:IP through the IVT, clear IF/TF. Called from the
 /// intr hook so `emu_start` runs straight through the handler (like TCG's
 /// `do_interrupt`) instead of bouncing to the kernel per int — letting the batch
-/// retire a full slice. Mirrors `monitor::sw_reflect_vm86_int`, but on `uc`.
+/// retire a full slice.
 fn reflect_vm86_inline<'a>(uc: &mut Unicorn<'a, Ctx>, vector: u8) {
     use RegisterX86 as R;
     let cs = uc.reg_read(R::CS).unwrap_or(0) as u16;
@@ -295,10 +287,10 @@ fn build() -> Unicorn<'static, Ctx> {
         //
         // At IOPL=1 the IOPL-sensitive instructions — `INT n` included — raise
         // #GP (vector 13), NOT a direct software interrupt, so they no longer
-        // arrive here as vector n: the shared monitor decodes the #GP and does
-        // the IVT reflect (or bubbles SoftInt for trapped/DPL=3 vectors). Vector
-        // 13 must therefore bubble, never reflect (reflecting it would vector
-        // through IVT[0Dh] — a guest disk/UMB handler — instead of the monitor).
+        // arrive here as vector n: the personality's #GP handler decodes the
+        // #GP and does the IVT reflect. Vector 13 must therefore bubble, never
+        // reflect (reflecting it would vector through IVT[0Dh] — a guest
+        // disk/UMB handler — instead of the #GP handler).
         // #PF (14/8) is excluded above (the paging backend's). PM faults bubble.
         let _ = is_int;
         let in_vm86 = uc.reg_read(RegisterX86::EFLAGS).unwrap_or(0) & u64::from(eflags::VM_FLAG) != 0;
@@ -336,7 +328,7 @@ fn build() -> Unicorn<'static, Ctx> {
         }
         if vector != 3 && vector != 4 && vector != 13
             && in_vm86
-            && !crate::desc::int_intercepted(vector)
+            && !matches!(vector, 0x31 | arch_abi::TOGGLE_VM86_VECTOR)
         {
             reflect_vm86_inline(uc, vector);
             return; // no emu_stop → emu_start continues at the handler
@@ -361,19 +353,21 @@ fn build() -> Unicorn<'static, Ctx> {
     })
     .expect("block hook");
 
-    // Port OUT → Out event; the value is in EAX (synced back to REGS).
+    // Port OUT → PendingEvent::Out; the value is in EAX (synced back to REGS).
     uc.add_insn_out_hook(|uc, port, size, _val| {
+        let rip = uc.reg_read(RegisterX86::RIP).unwrap_or(0);
         let d = uc.get_data_mut();
-        d.pending = Some(KernelEvent::Out { port: port as u16, size: io_size(size) });
+        d.pending = Some(PendingEvent::Out { port: port as u16, size: io_size(size), rip });
 
         let _ = uc.emu_stop();
     })
     .expect("out hook");
 
-    // Port IN → In event. The dummy 0 is overwritten by the kernel's EAX.
+    // Port IN → PendingEvent::In. The dummy 0 is overwritten by the kernel's EAX.
     uc.add_insn_in_hook(|uc, port, size| {
+        let rip = uc.reg_read(RegisterX86::RIP).unwrap_or(0);
         let d = uc.get_data_mut();
-        d.pending = Some(KernelEvent::In { port: port as u16, size: io_size(size) });
+        d.pending = Some(PendingEvent::In { port: port as u16, size: io_size(size), rip });
 
         let _ = uc.emu_stop();
         0
@@ -387,7 +381,7 @@ fn build() -> Unicorn<'static, Ctx> {
     uc.add_mem_hook(HookType::MEM_UNMAPPED, 0, u64::MAX, |uc, _t: MemType, _addr, _sz, _v| {
         let cr2 = uc.reg_read(RegisterX86::CR2).unwrap_or(0) as u32;
         let d = uc.get_data_mut();
-        d.pending = Some(KernelEvent::PageFault { addr: cr2 as u64 });
+        d.pending = Some(PendingEvent::PageFault { addr: cr2 as u64 });
 
         let _ = uc.emu_stop();
         false
@@ -406,11 +400,11 @@ fn trace_on() -> bool {
     *ON.get_or_init(|| std::env::var_os("RETRO_TRACE").is_some())
 }
 
-fn io_size(bytes: usize) -> IoSize {
+fn io_size(bytes: usize) -> u32 {
     match bytes {
-        1 => IoSize::Byte,
-        2 => IoSize::Word,
-        _ => IoSize::Dword,
+        1 => 1,
+        2 => 2,
+        _ => 4,
     }
 }
 
@@ -504,7 +498,7 @@ pub fn fx_switch(fx: &mut crate::machine::FxState) {
 // `&mut *(&raw mut REGS)` is the `&raw`-first form that avoids a
 // `static_mut_refs` reference; clippy's `deref_addrof` rewrite would reintroduce it.
 #[allow(clippy::deref_addrof)]
-pub fn execute(core: &mut crate::Interp, max_time: core::time::Duration) -> KernelEvent {
+pub fn execute(max_time: core::time::Duration) -> KernelEvent {
     if max_time.is_zero() { return KernelEvent::Irq; }
     // The arch fixed pages; installing them may first need a reserve refill.
     if !crate::fixed_pages::ensure() { return KernelEvent::Irq; }
@@ -520,13 +514,14 @@ pub fn execute(core: &mut crate::Interp, max_time: core::time::Duration) -> Kern
         crate::screendump::maybe_render_live();
         // The single `&mut Vcpu` for this iteration — the one unsafe here is
         // dereferencing the `static mut REGS`; everything downstream (register
-        // access via `Deref<Target=Regs>`, guest memory via `GuestBytes`, the
-        // monitor calls) is a safe reborrow of it.
+        // access via `Deref<Target=Regs>`) is a safe reborrow of it.
         let vcpu = unsafe { &mut *(&raw mut vcpu::REGS) };
         let mode = vcpu.mode();
-        // The projected TF in `regs` requests one hardware step. The resulting
-        // `#DB` is reflected below as `KernelEvent::DebugTrap`; DOS owns source
-        // attribution, so the interpreter only needs to let it run.
+        // Protected-mode virtual IF lives in the arch VCPU word while the
+        // guest runs (ring-3 handlers change it), as on metal without PVI.
+        if mode == UserMode::Mode32 {
+            crate::fixed_pages::store_vcpu(vcpu.flags32() & (eflags::VIF_FLAG | eflags::VIP_FLAG));
+        }
         // Internal resumes share this call's deadline. A new execute call
         // starts its own limit; no timer state survives the return.
         if crate::machine::now() >= deadline {
@@ -582,6 +577,7 @@ pub fn execute(core: &mut crate::Interp, max_time: core::time::Duration) -> Kern
                     // Check the reserve before resuming, not at the next fault.
                     if !crate::phys::can_fault() {
                         store_regs(uc, vcpu, mode);
+                        load_vcpu(vcpu);
                         return KernelEvent::Irq;
                     }
                     let eip = uc.reg_read(RegisterX86::EIP).unwrap_or(0);
@@ -600,6 +596,7 @@ pub fn execute(core: &mut crate::Interp, max_time: core::time::Duration) -> Kern
             run = uc.emu_start(eip, 0xFFFF_FFFF, 0, 1);
         }
         store_regs(uc, vcpu, mode);
+        load_vcpu(vcpu);
         // A page fault that demand-paging did not resolve is a genuine SEGV: the
         // kernel signals the thread. Carry CR2 + the #PF error code.
         if matches!(uc.get_data().pending_intr, Some(14) | Some(8)) && !uc.get_data().pending_is_int {
@@ -609,7 +606,10 @@ pub fn execute(core: &mut crate::Interp, max_time: core::time::Duration) -> Kern
             if try_reflect_user_pf(&mut vcpu.regs, cr2 as u64) {
                 continue;
             }
-            return KernelEvent::PageFault { addr: cr2 as u64 };
+            vcpu.regs.cr2 = cr2 as u64;
+            let err = vcpu.regs.err_code as u32;
+            user_exception(&mut vcpu.regs, 14, err);
+            continue;
         }
         if trace_on() {
             let intr = uc.get_data().pending_intr;
@@ -633,149 +633,122 @@ pub fn execute(core: &mut crate::Interp, max_time: core::time::Duration) -> Kern
                 // I_StartupTimer; the ISR EOIs while IF=0, i.e. single-stepped).
                 if let Some(ev) = uc.get_data_mut().pending.take() {
                     match ev {
-                        KernelEvent::Out { port, size }
+                        PendingEvent::Out { port, size, .. }
                             if try_reflect_user_out(&mut vcpu.regs, port, size) =>
                         {
                             continue;
                         }
-                        KernelEvent::In { port, size }
+                        PendingEvent::In { port, size, .. }
                             if try_reflect_user_in(&mut vcpu.regs, port, size) =>
                         {
                             continue;
                         }
-                        _ => return ev,
+                        PendingEvent::Out { rip, .. } | PendingEvent::In { rip, .. } => {
+                            vcpu.regs.frame.rip = rip;
+                            vcpu.int_num = 13;
+                            vcpu.err_code = 0;
+                            user_exception(&mut vcpu.regs, 13, 0);
+                            continue;
+                        }
+                        PendingEvent::PageFault { addr } => {
+                            vcpu.regs.cr2 = addr;
+                            user_exception(&mut vcpu.regs, 14, 0);
+                            continue;
+                        }
                     }
                 }
-                return KernelEvent::DebugTrap;
+                user_exception(&mut vcpu.regs, 1, DR6_BS);
+                continue;
             }
-            // Sensitive-instruction #GP (error code 0): decode through the shared
-            // monitor — the same decoder arch-metal runs on its real #GP, so the
-            // kernel NEVER sees an Exception(13) for these on either backend. At
-            // IOPL=1 this covers VM86 CLI/STI/PUSHF/POPF/IRET/INT (all #GP) and
-            // PM CLI/STI (PM POPF/IRET silently drop IF and are caught by TF
-            // stepping instead). `Resume` re-enters the client; `Event` bubbles
-            // (SoftInt for trapped/IVT-redirected INTs and INT3/INTO, In/Out for
-            // port I/O, Hlt for idle); `Fault` is a genuine #GP, handled below.
-            // Reproducer: DOS/4GW's IRQ epilogue STIs on every timer tick
-            // (duke3d/raptor at sound init); forwarding the #GP to the client's
-            // own handler cascaded into a wild jump.
-            if n == 13 && !is_int && uc.get_data().pending_err == 0 {
+            // A VM86 or 32-bit #GP (error code 0): metal's register-only route
+            // (`trap_core::gp_route`). Nothing here reads an instruction byte;
+            // decoding is the personality's #GP handler's.
+            if n == 13 && !is_int && uc.get_data().pending_err == 0 && mode != UserMode::Mode64 {
                 if !crate::phys::can_fault() { return KernelEvent::Irq; }
-                // Where the faulting instruction lives, and whether virtual IF
-                // was on before it ran: a 1 -> 0 transition is the site that
-                // OPENS an interrupts-off window, which is what the gate keys
-                // its learned exit breakpoints on.
-                let entry_ip = vcpu.ip32();
-                let vif_was_on = vcpu.flags32() & eflags::VIF_FLAG != 0;
-                let stepped = arch_abi::monitor::stepping(&vcpu.regs);
-                let user_was = vcpu.user_tf();
-                match arch_abi::monitor::monitor(core, &mut vcpu.regs) {
-                    MonitorResult::Resume => {
-                        // A PM CLI/STI toggled virtual IF: reflect the window
-                        // boundary to the DOS personality (dpmi::vif owns the
-                        // policy + the per-space map). VM86 handles POPF/IRET on
-                        // its own #GP and needs no tag, so it never reflects.
-                        if mode != UserMode::VM86
-                            && (vcpu.flags32() & eflags::VIF_FLAG != 0) != vif_was_on
-                        {
-                            return KernelEvent::VifWindow { entry_ip, vif_was_on };
-                        }
-                        // Match native VME: an emulated flag-changing
-                        // instruction made the frame's pending IRQ deliverable.
-                        const VIF_VIP: u32 = eflags::VIF_FLAG | eflags::VIP_FLAG;
-                        if vcpu.flags32() & VIF_VIP == VIF_VIP {
-                            return KernelEvent::Irq;
-                        }
-                        if stepped {
-                            return KernelEvent::EmulatedStep { user_was };
-                        }
-                        continue;
-                    }
-                    MonitorResult::Event(KernelEvent::Fault) => {} // genuine #GP
-                    MonitorResult::Event(KernelEvent::SoftInt(v))
-                        if v == arch_abi::entry::TOGGLE_VM86_VECTOR
-                            && try_toggle_vm86(&mut vcpu.regs) =>
-                    {
-                        continue;
-                    }
-                    MonitorResult::Event(KernelEvent::Out { port, size })
-                        if try_reflect_user_out(&mut vcpu.regs, port, size) =>
-                    {
-                        continue;
-                    }
-                    MonitorResult::Event(KernelEvent::In { port, size })
-                        if try_reflect_user_in(&mut vcpu.regs, port, size) =>
-                    {
-                        continue;
-                    }
-                    MonitorResult::Event(ev) => return ev,
+                vcpu.int_num = 13;
+                vcpu.err_code = 0;
+                const VIF_VIP: u32 = eflags::VIF_FLAG | eflags::VIP_FLAG;
+                let flat = mode == UserMode::Mode32
+                    && matches!(vcpu.code_seg(), arch_abi::USER_CS | arch_abi::USER_INT_SEL);
+                if vcpu.flags32() & VIF_VIP == VIF_VIP {
+                    return KernelEvent::Irq;
                 }
-            }
-            if mode == UserMode::VM86 {
-                // Residual VM86 traps the monitor didn't consume: genuine
-                // exceptions the intr hook bubbled, and the DPL=3 gates. Match
-                // the pre-IOPL=1 behaviour and surface them as SoftInt(n).
-                return KernelEvent::SoftInt(n);
-            }
-            // Protected mode: a software `int n` (DPL=3 gate / 0x80) becomes a
-            // SoftInt; any other CPU fault becomes a typed Exception carrying the
-            // error code (the faulting selector for #NP/#GP — what a DPMI host
-            // needs to demand-load the right overlay segment).
-            if is_int {
-                if n == arch_abi::entry::TOGGLE_VM86_VECTOR && try_toggle_vm86(&mut vcpu.regs) {
+                if !flat {
+                    reflect_to_user_trap(&mut vcpu.regs, arch_abi::landing::GP_HANDLER_VA);
                     continue;
                 }
-                // Ring-3 gates never enter the kernel on metal; match it.
-                // Transitional exceptions keep the kernel `SoftInt` path:
-                //  * a push that faults;
-                //  * an `INT` retired under TF. The CPU would push TF = 1 and
-                //    trap at the handler's first instruction, but the kernel /
-                //    DOS.DLL forced-TF protocol loses virtual-IF learning across
-                //    that path (DOS/4GW then sees the client's step as its own
-                //    #DB). Stage 3 moves that learning into the ring-3 handler.
-                let stepped = vcpu.flags32() & eflags::TF_FLAG != 0;
-                if mode == UserMode::Mode32 && !stepped && arch_abi::landing::user_gate(n)
+                user_exception(&mut vcpu.regs, 13, 0);
+                continue;
+            }
+            if mode == UserMode::VM86 {
+                if n == 3 {
+                    vcpu.int_num = 3;
+                    return KernelEvent::Syscall;
+                }
+                user_exception(&mut vcpu.regs, n, 0);
+                continue;
+            }
+            if is_int {
+                if n == arch_abi::TOGGLE_VM86_VECTOR && try_toggle_vm86(&mut vcpu.regs) {
+                    continue;
+                }
+                if mode == UserMode::Mode32 && arch_abi::landing::user_gate(n)
                     && deliver_user_gate(&mut vcpu.regs, n)
                 {
                     continue;
                 }
-                return KernelEvent::SoftInt(n);
+                if n == 3 {
+                    vcpu.int_num = 3;
+                    return KernelEvent::Syscall;
+                }
+                user_exception(&mut vcpu.regs, n, 0);
+                continue;
             }
-            vcpu.err_code = uc.get_data().pending_err as u64;
-            return KernelEvent::Exception(n);
+            let err = uc.get_data().pending_err;
+            vcpu.err_code = u64::from(err);
+            user_exception(&mut vcpu.regs, n, u32::from(err));
+            continue;
         }
         if let Some(ev) = uc.get_data_mut().pending.take() {
             match ev {
-                KernelEvent::Out { port, size }
+                PendingEvent::Out { port, size, .. }
                     if try_reflect_user_out(&mut vcpu.regs, port, size) =>
                 {
                     continue;
                 }
-                KernelEvent::In { port, size }
+                PendingEvent::In { port, size, .. }
                     if try_reflect_user_in(&mut vcpu.regs, port, size) =>
                 {
                     continue;
                 }
-                _ => return ev,
+                PendingEvent::Out { rip, .. } | PendingEvent::In { rip, .. } => {
+                    vcpu.regs.frame.rip = rip;
+                    vcpu.int_num = 13;
+                    vcpu.err_code = 0;
+                    user_exception(&mut vcpu.regs, 13, 0);
+                    continue;
+                }
+                PendingEvent::PageFault { addr } => {
+                    vcpu.regs.cr2 = addr;
+                    user_exception(&mut vcpu.regs, 14, 0);
+                    continue;
+                }
             }
         }
-        return match run {
-            // Virtual time is charged per basic block in the block hook (above),
-            // so nothing to add here. A bare `Ok` is either a full-slice retire
-            // or a block-hook IRQ stop — both just hand control to the kernel.
-            Ok(()) => {
-                // This return already delivers the elapsed timer boundary.
-                KernelEvent::Irq
-            },
-            // Unicorn can reject an invalid encoding before the interrupt
-            // hook runs. It is still a CPU #UD, including for real-mode
-            // VM-detection routines that recover through their INT 6 hook.
+        match run {
+            Ok(()) => return KernelEvent::Irq,
             Err(uc_error::INSN_INVALID) => {
                 vcpu.err_code = 0;
-                KernelEvent::Exception(6)
+                user_exception(&mut vcpu.regs, 6, 0);
+                continue;
             }
-            Err(_) => KernelEvent::Fault,
-        };
+            Err(_) => {
+                vcpu.int_num = 13;
+                vcpu.err_code = 0;
+                user_exception(&mut vcpu.regs, 13, 0);
+                continue;
+            }
+        }
     })
 }
 
@@ -788,14 +761,9 @@ fn flush_tlb(uc: &mut Unicorn<'static, Ctx>) {
     let _ = uc.ctl_flush_tlb();
 }
 
-// Virtual-IF single-stepping and sensitive-instruction decoding now live in the
-// shared `arch_abi::monitor`, driven through `InterpView` (see top of file).
-// Both backends emulate `CLI`/`STI`/`PUSHF`/`POPF`/`IRET`/`INT` identically;
-// only the guest-memory backing differs (interp = software MMU, metal = live
-// page tables). PM clients run CPL=3/IOPL=1: `CLI`/`STI` `#GP` (decoded by the
-// monitor), `POPF`/`IRET` silently drop IF at CPL>IOPL (caught by TF stepping).
-// VM86 runs CPL=3/IOPL=1 too: there *every* IF-touching op (and `INT n`) `#GP`s,
-// so the monitor sees them all and no TF stepping is needed.
+// Sensitive instructions are decoded by nobody here: a VM86 or 32-bit #GP is
+// routed from registers like metal's (`trap_core::gp_route`) and decoded by
+// the personality's ring-3 #GP handler.
 
 /// Invalidate cached translations for a range after an arch call mutated the
 /// active space's page tables. Guest re-entry can retain the current CPU
@@ -940,6 +908,103 @@ fn pm_hardware_flags(r: &Regs) -> u32 {
     vif_to_if((r.flags32() & !eflags::VM_FLAG & !eflags::IOPL_MASK & !eflags::NT_FLAG) | (1 << eflags::IOPL_SHIFT) | eflags::FIXED_ONE)
 }
 
+/// DR6.BS: the `#DB` was a single step.
+const DR6_BS: u32 = 1 << 14;
+
+/// After the guest ran: protected-mode virtual IF comes back from the VCPU
+/// word (ring-3 handlers may have changed it).
+fn load_vcpu(vcpu: &mut crate::vcpu::Vcpu) {
+    if vcpu.mode() == UserMode::Mode32 {
+        let bits = u64::from(crate::fixed_pages::load_vcpu());
+        vcpu.frame.rflags = (vcpu.frame.rflags & !u64::from(eflags::VIF_FLAG | eflags::VIP_FLAG)) | bits;
+    }
+}
+
+/// Metal's `traps::user_exception`: all exceptions reflect to Ring 3
+/// (`EXC_DISPATCH_VA` for clients, `UNHANDLED_VA` for flat runtime/64-bit).
+fn user_exception(regs: &mut Regs, vector: u8, detail: u32) {
+    if regs.mode() == UserMode::Mode64 {
+        regs.int_num = u64::from(vector);
+        regs.err_code = u64::from(detail);
+        let bytes = unsafe {
+            core::slice::from_raw_parts(
+                (regs as *const Regs).cast::<u8>(),
+                core::mem::size_of::<Regs>(),
+            )
+        };
+        crate::fixed_pages::write_scratch_at(
+            (arch_abi::landing::FAULT64_RECORD_VA - arch_abi::landing::SCRATCH_VA) as usize,
+            bytes,
+        );
+        const CLEAR: u64 = (eflags::TF_FLAG | eflags::DF_FLAG | eflags::NT_FLAG
+            | eflags::RF_FLAG | eflags::AC_FLAG) as u64;
+        regs.frame.cs = u64::from(arch_abi::USER_CS64);
+        regs.frame.rip = arch_abi::landing::UNHANDLED_VA;
+        regs.frame.rflags &= !CLEAR;
+        regs.rax = u64::from(vector);
+        return;
+    }
+    let flat = regs.mode() == UserMode::Mode32
+        && matches!(regs.code_seg(), arch_abi::USER_CS | arch_abi::USER_INT_SEL);
+    let client = match regs.mode() {
+        UserMode::VM86 => true,
+        UserMode::Mode32 => vector == 1 || !flat,
+        UserMode::Mode64 => unreachable!(),
+    };
+    regs.err_code = u64::from(detail);
+    let entry = if client {
+        arch_abi::landing::EXC_DISPATCH_VA
+    } else {
+        arch_abi::landing::UNHANDLED_VA
+    };
+    reflect_to_user_trap(regs, entry);
+    regs.rax = u64::from(vector);
+}
+
+/// Metal's `traps::reflect_to_user_trap`: the client state goes to the
+/// scratch record; ring 3 continues at `entry` in flat segments on the arch
+/// stack, TF/DF/NT/RF/AC/VM clear.
+fn reflect_to_user_trap(regs: &mut Regs, entry: u64) {
+    use arch_abi::landing::{self, GpRecord};
+    let record = GpRecord {
+        eip: regs.ip32(),
+        cs: u32::from(regs.code_seg()),
+        eflags: regs.flags32(),
+        esp: regs.sp32(),
+        ss: u32::from(regs.stack_seg()),
+        ds: regs.ds as u32,
+        es: regs.es as u32,
+        fs: regs.fs as u32,
+        gs: regs.gs as u32,
+        eax: regs.rax as u32,
+        ebx: regs.rbx as u32,
+        ecx: regs.rcx as u32,
+        edx: regs.rdx as u32,
+        esi: regs.rsi as u32,
+        edi: regs.rdi as u32,
+        ebp: regs.rbp as u32,
+        err: regs.err_code as u32,
+        cr2: regs.cr2 as u32,
+    };
+    crate::fixed_pages::write_scratch_at(
+        (landing::GP_RECORD_VA - landing::SCRATCH_VA) as usize,
+        &record.to_bytes(),
+    );
+    const CLEAR: u64 = (eflags::TF_FLAG | eflags::DF_FLAG | eflags::NT_FLAG | eflags::RF_FLAG
+        | eflags::AC_FLAG | eflags::VM_FLAG) as u64;
+    let flat = u64::from(arch_abi::USER_DS);
+    regs.frame.cs = u64::from(arch_abi::USER_CS);
+    regs.frame.rip = entry;
+    regs.frame.ss = flat;
+    regs.frame.rsp = landing::ARCH_STACK_TOP;
+    regs.ds = flat;
+    regs.es = flat;
+    regs.fs = flat;
+    regs.gs = flat;
+    regs.frame.rflags &= !CLEAR & 0xFFFF_FFFF;
+}
+
+/// The personality's resume gate: enter the target in its resume record.
 /// `INT v` through its ring-3 trap gate, as the metal IDT delivers it: push a
 /// 32-bit `EIP, CS, EFLAGS` frame (the flags the CPU ran with) on `SS:ESP`,
 /// clear TF/NT/RF, and continue at the landing slot `USER_CS:slot32_va(v)`.
@@ -1066,7 +1131,6 @@ fn configure(uc: &mut Unicorn<'static, Ctx>, r: &Regs, mode: UserMode) -> u64 {
 }
 
 fn store_regs(uc: &mut Unicorn<'static, Ctx>, r: &mut Regs, mode: UserMode) {
-    let tf_shadows = r.frame.rflags & (USER_TF_SHADOW | FORCED_TF_SHADOW);
     let [ax, cx, dx, bx, sp, bp, si, di, ip, flags, es, cs, ss, ds, fs, gs] =
         read_registers(uc, LIVE_REGS);
     r.rax = u64::from(ax);
@@ -1099,7 +1163,7 @@ fn store_regs(uc: &mut Unicorn<'static, Ctx>, r: &mut Regs, mode: UserMode) {
             // its first exit).
             let viopl = r.frame.rflags & u64::from(eflags::IOPL_MASK);
             let uc_fl = u64::from(if_to_vif(flags));
-            r.frame.rflags = (uc_fl & !u64::from(eflags::IOPL_MASK)) | viopl | u64::from(eflags::VM_FLAG) | tf_shadows;
+            r.frame.rflags = (uc_fl & !u64::from(eflags::IOPL_MASK)) | viopl | u64::from(eflags::VM_FLAG);
         }
         UserMode::Mode32 => {
             // The guest ran at CPL=3/IOPL=1, so CLI/STI #GP'd into the monitor;
@@ -1118,7 +1182,7 @@ fn store_regs(uc: &mut Unicorn<'static, Ctx>, r: &mut Regs, mode: UserMode) {
             // through the monitor while a window is open.)
             let viopl = r.frame.rflags & u64::from(eflags::IOPL_MASK);
             let uc_fl = u64::from(if_to_vif(flags));
-            r.frame.rflags = (uc_fl & !u64::from(eflags::IOPL_MASK)) | viopl | tf_shadows;
+            r.frame.rflags = (uc_fl & !u64::from(eflags::IOPL_MASK)) | viopl;
             // On a 16-bit stack/code segment only SP / IP are meaningful. The
             // ring-0 → ring-3 `iretd` trampoline leaves the high half of ESP
             // (and possibly EIP) holding stale bits from the trampoline's own
@@ -1132,7 +1196,7 @@ fn store_regs(uc: &mut Unicorn<'static, Ctx>, r: &mut Regs, mode: UserMode) {
             }
         }
         UserMode::Mode64 => {
-            r.frame.rflags = u64::from(flags) | tf_shadows;
+            r.frame.rflags = u64::from(flags);
         }
     }
 }
@@ -1140,7 +1204,8 @@ fn store_regs(uc: &mut Unicorn<'static, Ctx>, r: &mut Regs, mode: UserMode) {
 #[cfg(test)]
 mod execution_tests {
     use arch_abi::eflags;
-    use arch_abi::{Core as _, GuestBytes, Irq, KernelEvent, Regs};
+    use arch_abi::{Core as _, GuestBytes, KernelEvent, Regs};
+    use lib::Irq;
 
     #[test]
     fn port_io_stops_before_the_next_instruction() {
@@ -1180,7 +1245,7 @@ mod execution_tests {
             crate::sysdesc::gdt_desc(0, 0xfffff, 0xf2, 0xc)];
         crate::desc::load_ldt(&ldt);
         // mov al,[9000h]; adc al,0; int 31h
-        machine.copy_to(0x8000, &[0xa0, 0x00, 0x90, 0, 0, 0x14, 0, 0xcd, 0x31], crate::test_memory::input(5));
+        machine.copy_to(0x8000, &[0xa0, 0x00, 0x90, 0, 0, 0x14, 0, 0xcc], crate::test_memory::input(5));
         machine.copy_to(0x9000, &[0x10], crate::test_memory::input(5));
         machine.copy_to(0xa000, &[0x30], crate::test_memory::input(5));
         let mut regs = Regs::empty();
@@ -1199,7 +1264,7 @@ mod execution_tests {
             }
             regs.set_ip32(0x8000);
             regs.set_flags32(eflags::VIF_FLAG | 2 | carry);
-            assert!(matches!(machine.execute(&mut regs, &io, core::time::Duration::from_millis(100)).0, KernelEvent::SoftInt(0x31)));
+            assert!(matches!(machine.execute(&mut regs, &io, core::time::Duration::from_millis(100)).0, KernelEvent::Syscall));
             assert_eq!(regs.rax as u8, expected);
         }
     }
@@ -1229,9 +1294,13 @@ mod execution_tests {
         regs.set_flags32(eflags::VIF_FLAG | 2);
         let io = arch_abi::IoPolicy::deny_all();
         let event = machine.execute(&mut regs, &io, core::time::Duration::from_millis(100)).0;
-        assert!(matches!(event, KernelEvent::Exception(6)), "{event:?}");
-        assert_eq!((regs.code_seg(), regs.ip32()), (arch_abi::USER_CS, 0x8100));
-        assert_eq!(regs.sp32(), 0x2_0000 - 12);
+        assert!(matches!(event, KernelEvent::Syscall), "{event:?}");
+        assert_eq!(regs.rax, 6);
+        let mut raw = [0u8; landing::GP_RECORD_BYTES];
+        assert!(machine.copy_from(landing::GP_RECORD_VA, &mut raw, arch_abi::page_supply::PageInput::new()).0.is_some());
+        let g = landing::GpRecord::from_bytes(&raw);
+        assert_eq!((g.cs as u16, g.eip), (arch_abi::USER_CS, 0x8100));
+        assert_eq!(g.esp, 0x2_0000 - 12);
         let mut frame = [0u8; 12];
         let _ = machine.copy_from(0x2_0000 - 12, &mut frame, crate::test_memory::input(5));
         let word = |i: usize| u32::from_le_bytes([frame[i], frame[i + 1], frame[i + 2], frame[i + 3]]);
@@ -1240,9 +1309,9 @@ mod execution_tests {
         assert_eq!(word(8) & (eflags::IF_FLAG | eflags::IOPL_MASK), eflags::IF_FLAG | (1 << eflags::IOPL_SHIFT));
     }
 
-    static INPUT: std::sync::Mutex<std::vec::Vec<(arch_abi::Irq, u64)>> = std::sync::Mutex::new(std::vec::Vec::new());
-    fn receive_input(event: arch_abi::Irq, timestamp: u64) { INPUT.lock().unwrap().push((event, timestamp)); }
-    fn drain_input(f: &mut dyn FnMut(arch_abi::Irq, u64)) {
+    static INPUT: std::sync::Mutex<std::vec::Vec<(lib::Irq, u64)>> = std::sync::Mutex::new(std::vec::Vec::new());
+    fn receive_input(event: lib::Irq, timestamp: u64) { INPUT.lock().unwrap().push((event, timestamp)); }
+    fn drain_input(f: &mut dyn FnMut(lib::Irq, u64)) {
         let events = core::mem::take(&mut *INPUT.lock().unwrap());
         for (event, timestamp) in events { f(event, timestamp); }
     }
@@ -1256,42 +1325,46 @@ mod execution_tests {
         crate::backend::check_virtual_irq_frame(&mut machine);
         machine.copy_to(0x7c00, &[0xcd, 0x31], crate::test_memory::input(5));
         machine.copy_to(0x7e00, &[0xeb, 0xfe], crate::test_memory::input(5));
-        let mut regs = Regs::empty();
-        regs.set_cs32(0);
-        regs.set_ss32(0);
-        regs.set_sp32(0x7000);
-        regs.set_flags32(eflags::VM_FLAG | eflags::VIF_FLAG | 2);
+        let vm86_at = |ip: u32| {
+            let mut r = Regs::empty();
+            r.set_cs32(0);
+            r.set_ss32(0);
+            r.set_sp32(0x7000);
+            r.set_flags32(eflags::VM_FLAG | eflags::VIF_FLAG | 2);
+            r.set_ip32(ip);
+            r
+        };
         let io = arch_abi::IoPolicy::deny_all();
 
-        regs.set_ip32(0x7c00);
+        let mut regs = vm86_at(0x7c00);
         assert!(matches!(machine.execute(&mut regs, &io, core::time::Duration::ZERO).0, KernelEvent::Irq));
         assert_eq!(regs.ip32(), 0x7c00, "zero budget must not retire instructions");
-        crate::machine::post_irq(Irq::Key(arch_abi::KeyEvent::press(0x2e)));
-        regs.set_ip32(0x7c00);
-        assert!(matches!(machine.execute(&mut regs, &io, core::time::Duration::from_millis(100)).0, KernelEvent::SoftInt(0x31)));
+        crate::machine::post_irq(Irq::Key(lib::KeyEvent::press(0x2e)));
+        let mut regs = vm86_at(0x7c00);
+        assert!(matches!(machine.execute(&mut regs, &io, core::time::Duration::from_millis(100)).0, KernelEvent::Syscall));
         let mut queued = 0;
         drain_input(&mut |event, _| {
-            assert!(matches!(event, Irq::Key(k) if k == arch_abi::KeyEvent::press(0x2e)));
+            assert!(matches!(event, Irq::Key(k) if k == lib::KeyEvent::press(0x2e)));
             queued += 1;
         });
         assert_eq!(queued, 1);
 
-        regs.set_ip32(0x7e00);
+        let mut regs = vm86_at(0x7e00);
         assert!(matches!(machine.execute(&mut regs, &io, core::time::Duration::from_millis(1)).0, KernelEvent::Irq));
-        regs.set_ip32(0x7c00);
-        assert!(matches!(machine.execute(&mut regs, &io, core::time::Duration::from_millis(100)).0, KernelEvent::SoftInt(0x31)));
+        let mut regs = vm86_at(0x7c00);
+        assert!(matches!(machine.execute(&mut regs, &io, core::time::Duration::from_millis(100)).0, KernelEvent::Syscall));
 
 
         let poster = std::thread::spawn(|| {
             std::thread::sleep(std::time::Duration::from_millis(20));
-            crate::machine::post_irq(Irq::Key(arch_abi::KeyEvent::release(0x2e)));
+            crate::machine::post_irq(Irq::Key(lib::KeyEvent::release(0x2e)));
         });
-        regs.set_ip32(0x7e00);
+        let mut regs = vm86_at(0x7e00);
         assert!(matches!(machine.execute(&mut regs, &io, core::time::Duration::from_millis(100)).0, KernelEvent::Irq));
         poster.join().unwrap();
-        regs.set_ip32(0x7c00);
-        assert!(matches!(machine.execute(&mut regs, &io, core::time::Duration::from_millis(100)).0, KernelEvent::SoftInt(0x31)));
-        drain_input(&mut |event, _| assert!(matches!(event, Irq::Key(k) if k == arch_abi::KeyEvent::release(0x2e))));
+        let mut regs = vm86_at(0x7c00);
+        assert!(matches!(machine.execute(&mut regs, &io, core::time::Duration::from_millis(100)).0, KernelEvent::Syscall));
+        drain_input(&mut |event, _| assert!(matches!(event, Irq::Key(k) if k == lib::KeyEvent::release(0x2e))));
     }
 
 }

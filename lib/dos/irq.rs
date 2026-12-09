@@ -31,10 +31,11 @@ static mut CHIPSET_DATA: core::mem::MaybeUninit<pc_chipset::PcChipset> =
     core::mem::MaybeUninit::zeroed();
 
 #[repr(C, align(4096))]
-struct AlignedStack<const N: usize>([u8; N]);
+pub(crate) struct AlignedStack<const N: usize>([u8; N]);
 
 #[unsafe(link_section = ".stack.pf")]
-static mut PF_STACK: AlignedStack<16384> = AlignedStack([0; 16384]);
+pub(crate) static mut PF_STACK: AlignedStack<PF_STACK_BYTES> = AlignedStack([0; PF_STACK_BYTES]);
+pub(crate) const PF_STACK_BYTES: usize = 16384;
 #[unsafe(link_section = ".stack.irq")]
 static mut IRQ_STACK: AlignedStack<16384> = AlignedStack([0; 16384]);
 #[unsafe(link_section = ".stack.main")]
@@ -176,15 +177,13 @@ fn vif(regs: &Regs) -> bool {
 fn guest_flags(regs: &Regs) -> u32 {
     let f = regs.flags32();
     let v = (f & eflags::VIF_FLAG) != 0;
-    (f & !(eflags::IF_FLAG | eflags::VIF_FLAG | eflags::TF_FLAG))
+    (f & !(eflags::IF_FLAG | eflags::VIF_FLAG))
         | if v { eflags::IF_FLAG } else { 0 }
-        | if regs.user_tf() { eflags::TF_FLAG } else { 0 }
 }
 
 #[inline]
 fn apply_guest_flags(regs: &mut Regs, image: u32) {
     let want_vif = (image & eflags::IF_FLAG) != 0;
-    let want_tf = (image & eflags::TF_FLAG) != 0;
     let vm = regs.flags32() & eflags::VM_FLAG;
     let viopl = regs.flags32() & eflags::IOPL_MASK;
     let mut nf = (image & !(eflags::IF_FLAG | eflags::VIF_FLAG | eflags::VM_FLAG | eflags::IOPL_MASK))
@@ -195,8 +194,6 @@ fn apply_guest_flags(regs: &mut Regs, image: u32) {
         nf |= eflags::VIF_FLAG;
     }
     regs.set_flags32(nf);
-    regs.set_user_tf(want_tf);
-    regs.project_tf();
 }
 
 #[inline]
@@ -281,8 +278,7 @@ fn enter_pm_at(ls: &mut SharedLockedStack, regs: &mut Regs, cursor: Option<(u16,
     ls.push(save);
     cursor_suspend(&mut ls.stacks, current_side(regs), (regs.stack_seg(), regs.sp32()));
     ls.stacks.set_pm(Some(pm_cursor));
-    regs.set_user_tf(false);
-    regs.project_tf();
+    regs.clear_flag32(eflags::TF_FLAG);
     regs.frame.ss = u64::from(pm_cursor.0);
     regs.frame.rsp = u64::from(pm_cursor.1);
     regs.frame.rflags &= !u64::from(eflags::VM_FLAG);
@@ -296,11 +292,33 @@ fn enter_rm(ls: &mut SharedLockedStack, regs: &mut Regs) {
     ls.push(save);
     cursor_suspend(&mut ls.stacks, current_side(regs), (regs.stack_seg(), regs.sp32()));
     ls.stacks.set_rm(Some(rm_dest));
-    regs.set_user_tf(false);
-    regs.project_tf();
+    regs.clear_flag32(eflags::TF_FLAG);
     regs.frame.ss = u64::from(rm_dest.0);
     regs.frame.rsp = u64::from(rm_dest.1);
     regs.frame.rflags |= u64::from(eflags::VM_FLAG);
+}
+
+/// Whether the client runs inside a hardware IRQ handler (the mode
+/// `user_irq_dispatch` reports to the kernel: 0 = left, 1 = entered).
+pub(crate) static mut IN_HW_IRQ: bool = false;
+
+/// Reflect a VM86 exception `vector` through the client's IVT, as the CPU
+/// does in real mode: push FLAGS (TF included) / CS / IP, clear IF and TF.
+/// `false` (nothing changed): the vector still points at the ROM default.
+pub(crate) fn reflect_vm86_exception(regs: &mut Regs, vector: u8, tf: bool) -> bool {
+    if is_ivt_default(vector) {
+        return false;
+    }
+    let flags = guest_flags(regs) as u16 | if tf { eflags::TF_FLAG as u16 } else { 0 };
+    vm86_push(regs, flags);
+    vm86_push(regs, regs.code_seg());
+    vm86_push(regs, regs.ip32() as u16);
+    regs.frame.rflags &= !u64::from(eflags::VIF_FLAG | eflags::TF_FLAG);
+    let ivt_off = unsafe { flat_read_u16(u32::from(vector) * 4) };
+    let ivt_seg = unsafe { flat_read_u16(u32::from(vector) * 4 + 2) };
+    regs.set_cs32(u32::from(ivt_seg));
+    regs.set_ip32(u32::from(ivt_off));
+    true
 }
 
 fn vm86_push(regs: &mut Regs, val: u16) {
@@ -662,9 +680,7 @@ fn deliver_pm_irq(
         vm86_push(regs, flags);
         vm86_push(regs, regs.code_seg());
         vm86_push(regs, regs.ip32() as u16);
-        regs.set_user_tf(false);
         regs.frame.rflags &= !u64::from(eflags::VIF_FLAG | eflags::TF_FLAG);
-        regs.project_tf();
         let ivt_off = unsafe { flat_read_u16(u32::from(vector) * 4) };
         let ivt_seg = unsafe { flat_read_u16(u32::from(vector) * 4 + 2) };
         regs.set_cs32(u32::from(ivt_seg));
@@ -677,8 +693,7 @@ fn deliver_pm_irq(
     if nested_on_pm {
         let save = capture_continuation(regs, ls.stacks);
         ls.push(save);
-        regs.set_user_tf(false);
-        regs.project_tf();
+        regs.clear_flag32(eflags::TF_FLAG);
     } else {
         let cursor = if !in_pm && ls.stacks.pm_active != 0 {
             let fp = unsafe { flat_read_u16(DPMI_ACTIVE_FRAME) };
@@ -795,8 +810,7 @@ fn poll_event_ring(
 
 fn enter_dpmi_host_int(regs: &mut Regs, vector: u8) {
     push_iret_frame(regs, true, regs.ip32(), regs.code_seg(), guest_flags(regs));
-    regs.set_user_tf(false);
-    regs.project_tf();
+    regs.clear_flag32(eflags::TF_FLAG);
     regs.set_cs32(u32::from(USER_INT_SEL));
     regs.set_ip32(u32::from(vector) * 8);
 }
@@ -842,8 +856,7 @@ fn deliver_pm_int(ls: &mut SharedLockedStack, regs: &mut Regs, vector: u8) {
         return;
     }
     push_iret_frame(regs, client_use32(), regs.ip32(), regs.code_seg(), guest_flags(regs));
-    regs.set_user_tf(false);
-    regs.project_tf();
+    regs.clear_flag32(eflags::TF_FLAG);
     if is_default_pm_vector(vector, sel, off) {
         regs.set_cs32(u32::from(ROM_SEL));
         regs.set_ip32(SYNTHETIC_HOST_IRET_EIP);
@@ -976,8 +989,6 @@ fn dpmi_exc_enter(ls: &mut SharedLockedStack, regs: &mut Regs, exc_cursor_sp: u3
     regs.es = u64::from(USER_DS);
     regs.fs = 0;
     regs.gs = u64::from(USER_DS);
-    regs.set_forced_tf(false);
-    regs.project_tf();
 }
 
 fn dpmi_exc_sigreturn(ls: &mut SharedLockedStack, regs: &mut Regs) {
@@ -1059,6 +1070,11 @@ extern "C" fn user_irq_dispatch(op: u32, arg: u32) -> ! {
         11 => { dpmi_exc_sigreturn(ls, ctx); 2 }
         _ => 2,
     };
+    match hw_irq_mode {
+        0 => unsafe { IN_HW_IRQ = false },
+        1 => unsafe { IN_HW_IRQ = true },
+        _ => {}
+    }
     let dl = chip.next_deadline_ns();
     chip.set_armed_deadline_ns(dl);
     let status = (u32::from(chip.vpic.peek().is_some()) << 16) | u32::from(chip.vpic.irr_mask());

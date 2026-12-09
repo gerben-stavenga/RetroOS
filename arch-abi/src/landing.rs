@@ -5,9 +5,11 @@
 //!
 //! | Address        | Scope              | User access | Contents                               |
 //! |----------------|--------------------|-------------|----------------------------------------|
+//! | [`VCPU_VA`]    | kernel static      | read/write  | virtual-IF word (VIF/VIP)              |
 //! | [`LANDING_VA`] | one global frame x2| read/exec   | INT slots, stubs, time data            |
-//! | [`TABLE_VA`]   | per address space  | read/write  | handler table, virtual-IF word         |
-//! | [`SCRATCH_VA`] | per address space  | read only   | reflected trap state, written by arch  |
+//! | [`TABLE_VA`]   | per address space  | read/write  | handler table, exception stack pointer |
+//! | [`SCRATCH_VA`] | kernel static      | read only   | reflected trap state, written by arch  |
+//! | [`ARCH_STACK_VA`] | per address space | read/write | arch `#GP` handler stack + far pointer |
 //!
 //! Soft interrupts are a 32-bit (and 16-bit) protected-mode feature. 64-bit
 //! application code does not get them: there `INT n` stays a kernel matter.
@@ -23,7 +25,7 @@
 //! * long mode (IDT64, the application runs in compatibility mode): a gate
 //!   cannot target 32-bit code, so it traps to ring 0, which records the
 //!   interrupted CS:EIP and the slot in the scratch page and resumes at
-//!   [`REFLECT_VA`]: `pushfd; push cs:[S_CS]; push cs:[S_EIP]; jmp cs:[S_SLOT]`
+//!   [`REFLECT_VA`]: `push cs:[S_FLAGS]; push cs:[S_CS]; push cs:[S_EIP]; jmp cs:[S_SLOT]`
 //!   builds the same frame and continues at the same slot. Only the delivery
 //!   costs a ring-0 trip; the handler's `iretd` returns directly.
 //!
@@ -41,14 +43,28 @@ pub const RESERVED_END: u64 = 0xC000_0000;
 pub const LANDING_VA: u64 = 0xBFFF_C000;
 pub const LANDING_PAGES: usize = 2;
 pub const LANDING_BYTES: usize = LANDING_PAGES * PAGE;
+/// Arch virtual-IF page (`VIF`/`VIP`), backed by a kernel static frame so
+/// ring 0 reads and writes it directly without touching user page tables.
+pub const VCPU_VA: u64 = LANDING_VA + LANDING_BYTES as u64;
 /// Per-process handler table, user read/write.
 pub const TABLE_VA: u64 = 0xBFFF_B000;
-/// Per-process reflection scratch page, user read-only, written by arch.
+/// Reflection scratch page, user read-only: backed by a kernel static frame
+/// that ring 0 writes directly through its kernel address.
 pub const SCRATCH_VA: u64 = 0xBFFF_A000;
 
-/// The fixed pages, lowest first: `[SCRATCH_VA, LANDING_VA + LANDING_BYTES)`.
-pub const FIXED_FIRST: u64 = SCRATCH_VA;
-pub const FIXED_END: u64 = LANDING_VA + LANDING_BYTES as u64;
+/// Per-process stack of the arch `#GP` handler: a private zeroed page, user
+/// read/write. Its first 6 bytes are the [`RESUME_VA`] far pointer used by
+/// `user_traps.asm` to resume strict-mode `CLI`/`STI` in ring 3.
+pub const ARCH_STACK_VA: u64 = 0xBFFF_9000;
+/// Initial ESP of the arch `#GP` handler.
+pub const ARCH_STACK_TOP: u64 = ARCH_STACK_VA + PAGE as u64;
+/// The 6-byte `m16:32` far pointer the arch `#GP` handler resumes the client
+/// through (pure ring 3; ring 0 never reads it).
+pub const RESUME_VA: u64 = ARCH_STACK_VA;
+
+/// The fixed pages, lowest first: `[ARCH_STACK_VA, VCPU_VA + PAGE)`.
+pub const FIXED_FIRST: u64 = ARCH_STACK_VA;
+pub const FIXED_END: u64 = VCPU_VA + PAGE as u64;
 
 const PAGE: usize = 4096;
 
@@ -88,23 +104,18 @@ pub const fn entry_va(index: usize) -> u64 {
     TABLE_VA + (index * ENTRY_BYTES) as u64
 }
 
-/// Virtual interrupt state of the running guest, in the table page: an
-/// EFLAGS-shaped word of which only VIF (bit 19) and VIP (bit 20) mean
-/// anything. While a guest runs without hardware-held VIF (everything but
-/// VM86 under VME), this word is its virtual IF: arch stores the saved
-/// registers' VIF/VIP here on every resume and loads them back on every trap,
-/// so ring-3 code (the arch `#GP` handler) may change virtual IF in place.
-pub const VCPU_VA: u64 = TABLE_VA + 0xF00;
-/// The bits of [`VCPU_VA`] arch carries.
+/// The bits of [`VCPU_VA`] arch carries (VIF bit 19, VIP bit 20).
 pub const VCPU_BITS: u32 = (1 << 19) | (1 << 20);
+/// Stack top the arch `#GP` / exception dispatcher switches to before
+/// continuing at the table entry (0: stay on the arch stack). The process sets it.
+pub const EXC_STACK_VA: u64 = TABLE_VA + 0xF04;
 
 /// Whether `INT v` from 32-bit protected-mode code is a ring-3 soft interrupt
-/// (slot v) rather than a kernel gate. `0x80` stays a kernel gate until a
-/// user-space Linux library exists. Vectors 9, 0Fh, 11h and 12h are BIOS
+/// (slot v) rather than a kernel gate. Vectors 9, 0Fh, 11h and 12h are BIOS
 /// interrupts to DOS; their CPU exceptions cannot occur (no coprocessor
 /// segment overrun, CR0.AM and CR4.MCE are never set).
 pub const fn user_gate(v: u8) -> bool {
-    (v >= crate::vm::USER_INT_VEC_START && v < crate::vm::USER_INT_VEC_END && v != 0x80)
+    (v >= crate::USER_INT_VEC_START && v < crate::USER_INT_VEC_END)
         || matches!(v, 0x09 | 0x0F | 0x11 | 0x12)
 }
 
@@ -118,6 +129,22 @@ const _: () = assert!(INT_ENTRIES * SLOT_BYTES <= PAGE);
 
 /// IDT32 gate offset (and reflection target) for vector `v`.
 pub const fn slot_va(v: u8) -> u64 { LANDING_VA + (v as usize * SLOT_BYTES) as u64 }
+
+/// Arch ring-3 trap code (`user_traps.asm`), in landing page 0 after the
+/// slots. Ring 0 resumes its handlers with the client state in
+/// [`GP_RECORD_VA`], flat segments and ESP = [`ARCH_STACK_TOP`]; the client
+/// stack is never touched.
+pub const USER_TRAPS_VA: u64 = LANDING_VA + 0x700;
+const USER_TRAPS: &[u8] = include_bytes!(env!("ARCH_USER_TRAPS"));
+const _: () = assert!(INT_ENTRIES * SLOT_BYTES <= 0x700 && 0x700 + USER_TRAPS.len() <= PAGE);
+/// Arch exception dispatcher: switches to [`EXC_STACK_VA`] (if nonzero) and
+/// jumps to `TABLE_VA[256 + eax]`, leaving the vector in `eax` for
+/// [`UNHANDLED_VA`].
+pub const EXC_DISPATCH_VA: u64 = USER_TRAPS_VA;
+/// Arch `#GP` handler: owns virtual IF for strict-mode protected-mode code
+/// (unprefixed `CLI`/`STI` with TF clear) and passes every other `#GP` to
+/// [`EXC_DISPATCH_VA`] with `eax = 13`.
+pub const GP_HANDLER_VA: u64 = USER_TRAPS_VA + 0x40;
 
 // ---------------------------------------------------------------------------
 // Landing page 1: stubs and time data
@@ -160,23 +187,95 @@ pub const S_EIP: u64 = SCRATCH_VA;
 pub const S_CS: u64 = SCRATCH_VA + 4;
 /// Slot to continue at: [`slot_va`] of the vector.
 pub const S_SLOT: u64 = SCRATCH_VA + 8;
+/// EFLAGS image of the gate frame: the interrupted code's flags, TF included.
+/// The handler itself runs with TF clear, as behind a hardware trap gate.
+pub const S_FLAGS: u64 = SCRATCH_VA + 12;
 /// Bytes of the reflection record.
-pub const S_REFLECT_BYTES: usize = 12;
+pub const S_REFLECT_BYTES: usize = 16;
 
-/// The reflection record for `INT v` interrupted at `cs:eip`.
-pub const fn reflect_record(v: u8, cs: u16, eip: u32) -> [u8; S_REFLECT_BYTES] {
+/// The reflection record for `INT v` interrupted at `cs:eip` with `eflags`.
+pub const fn reflect_record(v: u8, cs: u16, eip: u32, eflags: u32) -> [u8; S_REFLECT_BYTES] {
     let mut r = [0u8; S_REFLECT_BYTES];
     let e = eip.to_le_bytes();
     let c = (cs as u32).to_le_bytes();
     let s = (slot_va(v) as u32).to_le_bytes();
+    let f = eflags.to_le_bytes();
     let mut i = 0;
     while i < 4 {
         r[i] = e[i];
         r[4 + i] = c[i];
         r[8 + i] = s[i];
+        r[12 + i] = f[i];
         i += 1;
     }
     r
+}
+
+/// The client state ring 0 records for the arch `#GP` handler, at
+/// [`GP_RECORD_VA`]. Little-endian `u32` fields; selectors zero-extended.
+/// `esp` is followed by `ss`, an `lss` operand.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct GpRecord {
+    pub eip: u32,
+    pub cs: u32,
+    pub eflags: u32,
+    pub esp: u32,
+    pub ss: u32,
+    pub ds: u32,
+    pub es: u32,
+    pub fs: u32,
+    pub gs: u32,
+    pub eax: u32,
+    pub ebx: u32,
+    pub ecx: u32,
+    pub edx: u32,
+    pub esi: u32,
+    pub edi: u32,
+    pub ebp: u32,
+    /// The exception error code (or DR6 for `#DB`).
+    pub err: u32,
+    /// Faulting linear address for `#PF` (`CR2`).
+    pub cr2: u32,
+}
+
+/// Where ring 0 writes the [`GpRecord`] (after the `INT` reflection record).
+pub const GP_RECORD_VA: u64 = SCRATCH_VA + 0x20;
+pub const GP_RECORD_BYTES: usize = core::mem::size_of::<GpRecord>();
+/// Where ring 0 writes a full 64-bit [`crate::Regs`] snapshot on a `Mode64` exception.
+pub const FAULT64_RECORD_VA: u64 = SCRATCH_VA + 0x100;
+
+impl GpRecord {
+    /// The record as bytes, for ring 0's scratch-page write.
+    pub const fn to_bytes(&self) -> [u8; GP_RECORD_BYTES] {
+        let words = [self.eip, self.cs, self.eflags, self.esp, self.ss, self.ds, self.es,
+            self.fs, self.gs, self.eax, self.ebx, self.ecx, self.edx, self.esi, self.edi,
+            self.ebp, self.err, self.cr2];
+        let mut out = [0u8; GP_RECORD_BYTES];
+        let mut i = 0;
+        while i < words.len() {
+            let b = words[i].to_le_bytes();
+            out[i * 4] = b[0];
+            out[i * 4 + 1] = b[1];
+            out[i * 4 + 2] = b[2];
+            out[i * 4 + 3] = b[3];
+            i += 1;
+        }
+        out
+    }
+
+    /// Decode a [`GpRecord`] read from [`GP_RECORD_VA`].
+    pub const fn from_bytes(b: &[u8; GP_RECORD_BYTES]) -> Self {
+        const fn w(b: &[u8; GP_RECORD_BYTES], i: usize) -> u32 {
+            u32::from_le_bytes([b[i * 4], b[i * 4 + 1], b[i * 4 + 2], b[i * 4 + 3]])
+        }
+        Self {
+            eip: w(b, 0), cs: w(b, 1), eflags: w(b, 2), esp: w(b, 3), ss: w(b, 4),
+            ds: w(b, 5), es: w(b, 6), fs: w(b, 7), gs: w(b, 8),
+            eax: w(b, 9), ebx: w(b, 10), ecx: w(b, 11), edx: w(b, 12),
+            esi: w(b, 13), edi: w(b, 14), ebp: w(b, 15), err: w(b, 16), cr2: w(b, 17),
+        }
+    }
 }
 
 /// What a vector-3 trap at `ip` (the address after the `CC`) means.
@@ -230,17 +329,17 @@ pub const fn landing_image() -> [u8; LANDING_BYTES] {
     put(&mut page, STUBS + 0x18, &[0xCC, 0xCB]);
     put(&mut page, STUBS + 0x20, &[0xCC, 0xCF]);
     // Reflection frame stub: the 32-bit gate frame, then the slot.
-    let at = STUBS + 0x40;
-    put(&mut page, at, &[0x9C]);
-    let at = cs_abs(&mut page, at + 1, 6, S_CS);
+    let at = cs_abs(&mut page, STUBS + 0x40, 6, S_FLAGS);
+    let at = cs_abs(&mut page, at, 6, S_CS);
     let at = cs_abs(&mut page, at, 6, S_EIP);
     cs_abs(&mut page, at, 4, S_SLOT);
+    put(&mut page, (USER_TRAPS_VA - LANDING_VA) as usize, USER_TRAPS);
     let mut v = 0;
     while v < INT_ENTRIES {
         let b = BRIDGE + v * BRIDGE_BYTES;
         put(&mut page, b, &[0xEA]);
         put(&mut page, b + 1, &le32((v * 8) as u32));
-        put(&mut page, b + 5, &crate::vm::USER_INT_SEL.to_le_bytes());
+        put(&mut page, b + 5, &crate::USER_INT_SEL.to_le_bytes());
         v += 1;
     }
     // Time data starts zeroed; the kernel publishes into it.
@@ -255,8 +354,7 @@ pub const fn landing_image() -> [u8; LANDING_BYTES] {
 /// Default handler for table entry `i`.
 pub const fn default_entry(i: usize) -> u64 {
     if i >= INT_ENTRIES { UNHANDLED_VA }
-    else if user_gate(i as u8) { bridge_va(i as u8) }
-    else { DEFAULT_RETURN_VA }
+    else { bridge_va(i as u8) }
 }
 
 /// The handler table a new address space starts with: every ring-3 INT goes
@@ -281,8 +379,12 @@ pub static LANDING_IMAGE: [u8; LANDING_BYTES] = landing_image();
 pub static DEFAULT_TABLE: [u8; PAGE] = default_table();
 
 const _: () = assert!(RESERVED_BASE <= FIXED_FIRST && FIXED_END <= RESERVED_END);
-const _: () = assert!(TABLE_ENTRIES * ENTRY_BYTES <= (VCPU_VA - TABLE_VA) as usize);
-const _: () = assert!(TABLE_VA + PAGE as u64 <= LANDING_VA && SCRATCH_VA + PAGE as u64 <= TABLE_VA);
+const _: () = assert!(TABLE_ENTRIES * ENTRY_BYTES <= (EXC_STACK_VA - TABLE_VA) as usize);
+const _: () = assert!(TABLE_VA + PAGE as u64 <= LANDING_VA && SCRATCH_VA + PAGE as u64 <= TABLE_VA
+    && ARCH_STACK_TOP <= SCRATCH_VA);
+const _: () = assert!(GP_RECORD_VA + GP_RECORD_BYTES as u64 <= SCRATCH_VA + PAGE as u64
+    && SCRATCH_VA + S_REFLECT_BYTES as u64 <= GP_RECORD_VA);
+const _: () = assert!(EXC_STACK_VA + 4 <= TABLE_VA + PAGE as u64);
 // Every fixed address fits the 32-bit offsets the table and stubs hold.
 const _: () = assert!(FIXED_END <= 1 << 32);
 
@@ -316,24 +418,44 @@ mod tests {
         assert_eq!(stub_trap(SYSCALL_NEAR_VA), None);
         assert_eq!(stub_trap(slot_va(3) + 1), None);
         let r = at(REFLECT_VA);
-        assert_eq!(img[r], 0x9C);
-        assert_eq!((&img[r + 1..r + 4], u64::from(rd32(&img, r + 4))), (&[0x2E, 0xFF, 0x35][..], S_CS));
-        assert_eq!((&img[r + 8..r + 11], u64::from(rd32(&img, r + 11))), (&[0x2E, 0xFF, 0x35][..], S_EIP));
-        assert_eq!((&img[r + 15..r + 18], u64::from(rd32(&img, r + 18))), (&[0x2E, 0xFF, 0x25][..], S_SLOT));
+        assert_eq!((&img[r..r + 3], u64::from(rd32(&img, r + 3))), (&[0x2E, 0xFF, 0x35][..], S_FLAGS));
+        assert_eq!((&img[r + 7..r + 10], u64::from(rd32(&img, r + 10))), (&[0x2E, 0xFF, 0x35][..], S_CS));
+        assert_eq!((&img[r + 14..r + 17], u64::from(rd32(&img, r + 17))), (&[0x2E, 0xFF, 0x35][..], S_EIP));
+        assert_eq!((&img[r + 21..r + 24], u64::from(rd32(&img, r + 24))), (&[0x2E, 0xFF, 0x25][..], S_SLOT));
         for v in 0..=255u8 {
             let b = at(bridge_va(v));
             assert_eq!(img[b], 0xEA);
             assert_eq!(rd32(&img, b + 1), u32::from(v) * 8);
-            assert_eq!(u16::from_le_bytes([img[b + 5], img[b + 6]]), crate::vm::USER_INT_SEL);
+            assert_eq!(u16::from_le_bytes([img[b + 5], img[b + 6]]), crate::USER_INT_SEL);
         }
         assert!(img[at(TIME_VA)..].iter().all(|&b| b == 0));
+        // The arch #GP handler, at its assembled origin.
+        let g = at(USER_TRAPS_VA);
+        assert_eq!(&img[g..g + USER_TRAPS.len()], USER_TRAPS);
+    }
+
+    #[test]
+    fn gp_handler_matches_the_layout() {
+        // user_traps.asm spells its addresses as `equ`s; each must appear as
+        // an operand in the assembled bytes.
+        let has = |v: u64| USER_TRAPS.windows(4).any(|w| w == (v as u32).to_le_bytes());
+        for v in [GP_RECORD_VA, VCPU_VA, EXC_STACK_VA, entry_va(exception_entry(0)), RESUME_VA,
+
+                  GP_RECORD_VA + core::mem::offset_of!(GpRecord, esp) as u64,
+                  GP_RECORD_VA + core::mem::offset_of!(GpRecord, ebp) as u64,
+                  GP_RECORD_VA + core::mem::offset_of!(GpRecord, gs) as u64] {
+            assert!(has(v), "user_traps.asm does not reference {v:#x}");
+        }
+        assert_eq!(core::mem::offset_of!(GpRecord, ss), core::mem::offset_of!(GpRecord, esp) + 4);
     }
 
     #[test]
     fn reflect_record_feeds_the_stub() {
-        let r = reflect_record(0x21, 0x87, 0x7026);
-        assert_eq!((rd32(&r, 0), rd32(&r, 4), u64::from(rd32(&r, 8))), (0x7026, 0x87, slot_va(0x21)));
-        assert_eq!((S_EIP - SCRATCH_VA, S_CS - SCRATCH_VA, S_SLOT - SCRATCH_VA), (0, 4, 8));
+        let r = reflect_record(0x21, 0x87, 0x7026, 0x1302);
+        assert_eq!((rd32(&r, 0), rd32(&r, 4), u64::from(rd32(&r, 8)), rd32(&r, 12)),
+            (0x7026, 0x87, slot_va(0x21), 0x1302));
+        assert_eq!((S_EIP - SCRATCH_VA, S_CS - SCRATCH_VA, S_SLOT - SCRATCH_VA, S_FLAGS - SCRATCH_VA),
+            (0, 4, 8, 12));
     }
 
     #[test]
@@ -341,7 +463,7 @@ mod tests {
         let t = default_table();
         for i in 0..TABLE_ENTRIES {
             let want = default_entry(i);
-            assert_eq!(want == DEFAULT_RETURN_VA, i < INT_ENTRIES && !user_gate(i as u8));
+            assert_eq!(want == UNHANDLED_VA, i >= INT_ENTRIES);
             assert_eq!(u64::from(rd32(&t, i * ENTRY_BYTES)), want);
         }
     }

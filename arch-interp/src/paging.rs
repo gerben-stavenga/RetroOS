@@ -400,7 +400,7 @@ thread_local! {
 static ZERO_FRAME: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
 /// Fixed supervisor storage: directory, SYS table, zero, SYS pages, long twin
 /// and the two global landing frames (`fixed_pages`).
-pub const PAGING_PAGES: usize = LANDING_STORAGE + arch_abi::landing::LANDING_PAGES;
+pub const PAGING_PAGES: usize = LANDING_STORAGE + arch_abi::landing::LANDING_PAGES + 2;
 /// Offset of the landing frames in the paging storage.
 pub(crate) const LANDING_STORAGE: usize = 28 + 2054;
 
@@ -769,7 +769,7 @@ mod space_ops {
         let program = [
             0xb8,0,0,0,0x20, 0xb9,96,0,0,0,
             0xc7,0,0x78,0x56,0x34,0x12, 0x05,0,0x10,0,0,
-            0x49,0x75,0xf2, 0xcd,0x80,
+            0x49,0x75,0xf2, 0xcc,
         ];
         machine.copy_to(code, &program, crate::test_memory::input(5));
         let mut regs = Regs::empty();
@@ -789,8 +789,7 @@ mod space_ops {
                         phys::refill_test_reserve();
                     }
                 }
-                KernelEvent::SoftInt(0x80) | KernelEvent::Syscall => { finished = true; break; }
-                other => panic!("unexpected event: {other:?}"),
+                KernelEvent::Syscall => { finished = true; break; }
             }
         }
         assert!(exhausted && finished);
@@ -1270,7 +1269,7 @@ pub(crate) fn edit_mappings(start: UserPage, count: usize, operation: arch_abi::
     -> Result<(), arch_abi::MappingFailure>
 {
     let _paging = PagingGuard::lock();
-    arch_abi::mapping::edit_range(&mut Mappings, start, count, operation,
+    arch_abi::backend::edit_range(&mut Mappings, start, count, operation,
         PhysicalFrame::new(zero_frame()).unwrap())
 }
 
@@ -1284,7 +1283,7 @@ fn copy_frame(source: PhysicalFrame) -> Result<PhysicalFrame, MappingError> {
 }
 
 struct Mappings;
-impl arch_abi::mapping::EditMappings for Mappings {
+impl arch_abi::backend::EditMappings for Mappings {
     fn read_run(&mut self, start: UserPage, maximum: usize) -> Result<(PageEntry, usize), MappingError> {
         read_mapping_run(start, maximum)
     }
@@ -1296,7 +1295,7 @@ impl arch_abi::mapping::EditMappings for Mappings {
     }
     fn release(&mut self, frame: PhysicalFrame) { phys::release(frame.number()); }
 }
-impl arch_abi::mapping::Rearrange for Mappings {
+impl arch_abi::backend::Rearrange for Mappings {
     fn read(&mut self, page: UserPage) -> Result<PageEntry, MappingError> { read_mapping(page) }
     fn prepare(&mut self, page: UserPage) -> Result<(), MappingError> {
         let entry = self.read(page)?;
@@ -1334,5 +1333,5 @@ pub(crate) fn rearrange_mappings(a: UserPage, b: UserPage, count: usize, swap: b
     let _paging = PagingGuard::lock();
     // Reject unsupported high ranges before any preparation on the low range.
     if count != 0 && (a.address() >= 0xc0000000 || b.address() >= 0xc0000000) { return Err(MappingError::Unsupported); }
-    arch_abi::mapping::rearrange(&mut Mappings, a, b, count, swap)
+    arch_abi::backend::rearrange(&mut Mappings, a, b, count, swap)
 }

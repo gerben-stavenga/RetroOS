@@ -7,7 +7,7 @@
 
 use crate::irq::{
     self, APIC_BASE_ENABLE, APIC_BASE_X2, Clock, ClockSource, HPET_MMIO_VA, IA32_APIC_BASE,
-    IA32_TSC_DEADLINE, IRQ_OFFSET, Irq, LAPIC_CUR_COUNT, LAPIC_DIV_1, LAPIC_DIV_CONF,
+    IA32_TSC_DEADLINE, IRQ_OFFSET, LAPIC_CUR_COUNT, LAPIC_DIV_1, LAPIC_DIV_CONF,
     LAPIC_INIT_COUNT, LAPIC_LVT_LINT0, LAPIC_LVT_TIMER, LAPIC_MMIO_VA, LAPIC_PHYS,
     LAPIC_SPURIOUS_VECTOR, LAPIC_SVR, LAPIC_SW_ENABLE, LAPIC_TIMER_VECTOR, LVT_DELIVERY_EXTINT,
     LVT_MASKED, MASTER_CMD, MASTER_DATA, NS_SHIFT, PIT_CHANNEL2, PIT_COMMAND, PIT_INPUT_HZ,
@@ -62,6 +62,7 @@ pub fn remap_pic() {
     const CASCADE_IRQ: u8 = 2;
     init_pic(MASTER_CMD, MASTER_DATA, IRQ_OFFSET, 1 << CASCADE_IRQ);
     init_pic(SLAVE_CMD, SLAVE_DATA, IRQ_OFFSET + 8, CASCADE_IRQ);
+    arch_x86::traps::set_irq_controller(arch_x86::traps::IrqController::Pic);
 }
 
 /// Reserve physical PIT channel 2 as a free-running 16-bit clock. DOS sees a
@@ -105,8 +106,8 @@ fn wait_pit2_delta(start: u16, target: u16) -> Option<u16> {
 /// `None` leaves both the clock and LAPIC calibration on PIT paths.
 fn init_hpet(physical_base: Option<u64>) -> Option<(u64, u64)> {
     let physical_base = physical_base?;
-    let page_offset = (physical_base & (crate::paging2::PAGE_SIZE as u64 - 1)) as usize;
-    if page_offset > crate::paging2::PAGE_SIZE - 0x100 {
+    let page_offset = (physical_base & (crate::paging::PAGE_SIZE as u64 - 1)) as usize;
+    if page_offset > crate::paging::PAGE_SIZE - 0x100 {
         return None;
     }
     irq::set_hpet_register_offset(page_offset);
@@ -487,10 +488,7 @@ fn init_mouse() -> bool {
 pub fn init_interrupts(
     hpet_base: Option<u64>,
     mut progress: impl FnMut(&str),
-    input_sink: fn(Irq, u64),
 ) {
-    // Installed before enabling BSP device interrupts.
-    irq::set_input_sink(input_sink);
     progress("PIC setup");
     lib::compact_println!("IRQ: PIC");
     remap_pic();
@@ -672,6 +670,7 @@ pub fn timer_selftest(screen: &mut lib::term::Term) {
 /// self-test cannot show whether the CPU accepts the selected timer interrupt
 /// and enters our IRQ0 handler.
 pub fn timer_delivery_selftest(screen: &mut lib::term::Term) {
+    irq::drain_pending_irqs(|_, _| {});
     let if_on = crate::x86::interrupts_enabled();
     let (irr, isr, imr) = master_pic_state();
     lib::compact_screenln!(

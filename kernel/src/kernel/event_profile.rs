@@ -234,20 +234,13 @@ impl Sample {
     ) -> Dispatch {
         let Some(start) = self.0 else { return Dispatch(None) };
         let run = crate::kernel::event_profile::cycles().wrapping_sub(start);
-        let site = match personality {
-            Personality::Dos(dos) => super::dos::vif_profile_site(dos).unwrap_or(0),
-            _ => 0,
-        };
         let (kind, key) = match *event {
             KernelEvent::Irq => (1, 0),
-            KernelEvent::DebugTrap => (2, site),
-            KernelEvent::VifWindow { entry_ip, .. } => (3, entry_ip),
             KernelEvent::SoftInt(n) => (4, if matches!(personality, Personality::Dos(_)) {
                 super::dos::profile_interrupt_key(regs, n)
             } else { (u32::from(n) << 16) | regs.rax as u32 & 0xFFFF }),
             KernelEvent::In { port, .. } => (5, u32::from(port)),
             KernelEvent::Out { port, .. } => (6, u32::from(port)),
-            KernelEvent::EmulatedStep { .. } => (7, site),
             KernelEvent::PageFault { addr } => (8, (addr >> 12) as u32),
             KernelEvent::Hlt => (9, 0),
             KernelEvent::Fault => (10, 0),

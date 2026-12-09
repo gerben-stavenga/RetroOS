@@ -142,11 +142,6 @@ static DISK_DEV: AtomicUsize = AtomicUsize::new(0);
 static DISK_SCROLL: AtomicUsize = AtomicUsize::new(0);
 static NETWORK_SEL: AtomicUsize = AtomicUsize::new(0);
 static DEBUG_SEL: AtomicUsize = AtomicUsize::new(0);
-static VIF_STATS_VISIBLE: AtomicBool = AtomicBool::new(false);
-static VIF_WINDOWS: AtomicU32 = AtomicU32::new(0);
-static VIF_PREDICTED: AtomicU32 = AtomicU32::new(0);
-static VIF_DEBUG_TRAPS: AtomicU32 = AtomicU32::new(0);
-static VIF_STEPS: AtomicU32 = AtomicU32::new(0);
 // Focused DOS VGA mode, snapshotted with the rest of the OSD diagnostics.
 // KIND 0 means that the focused personality has no emulated VGA register
 // image; DETAIL is row bytes, except for text (cell_w:cell_h) and SVGA (bpp).
@@ -481,10 +476,6 @@ pub fn sb_master_override() -> Option<u8> {
 }
 
 fn debug_item_count() -> usize {
-    debug_vif_base() + 2 * usize::from(VIF_STATS_VISIBLE.load(Ordering::Relaxed))
-}
-
-fn debug_vif_base() -> usize {
     DEBUG_NUM_ITEMS_BASE
         + DEBUG_PROFILE_ROWS * usize::from(crate::kernel::startup::profile_enabled())
 }
@@ -697,22 +688,6 @@ pub fn refresh_windows<A: crate::Core>(
     let old_count = WINDOW_COUNT.load(Ordering::Relaxed);
     let old_fullscreen = CURRENT_FULLSCREEN.load(Ordering::Relaxed);
     let mut changed = old_fullscreen != fullscreen;
-    let vif_stats = threads.get(focused).and_then(|thread| match &thread.personality {
-        thread::Personality::Dos(dos) => crate::kernel::dos::vif_stats(dos),
-        _ => None,
-    });
-    let vif_visible = vif_stats.is_some();
-    changed |= VIF_STATS_VISIBLE.swap(vif_visible, Ordering::Relaxed) != vif_visible;
-    if let Some((windows, predicted, debug_traps, steps)) = vif_stats {
-        for (counter, value) in [
-            (&VIF_WINDOWS, windows),
-            (&VIF_PREDICTED, predicted),
-            (&VIF_DEBUG_TRAPS, debug_traps),
-            (&VIF_STEPS, steps),
-        ] {
-            changed |= counter.swap(value, Ordering::Relaxed) != value;
-        }
-    }
     let video_mode = threads.get(focused).and_then(|thread| match &thread.personality {
         thread::Personality::Dos(dos) => dos.pc.vga.emulated()
             .and_then(|vga| vga.state.current_mode()),
@@ -1761,27 +1736,6 @@ fn item_line(tab: usize, item: usize, line: &mut Line, sound: SoundView) {
                 line.put_permille(s.parts[6]);
                 line.put(b"/");
                 line.put_permille(s.parts[7]);
-            }
-            item if item == debug_vif_base() => {
-                let windows = VIF_WINDOWS.load(Ordering::Relaxed);
-                let predicted = VIF_PREDICTED.load(Ordering::Relaxed);
-                line.put(b"VIF pred/windows ");
-                if windows == 0 {
-                    line.put(b"--");
-                } else {
-                    let thousandths = (u64::from(predicted) * 100_000
-                        / u64::from(windows)).min(100_000) as u32;
-                    line.put_num(thousandths / 1_000);
-                    line.put(b".");
-                    line.put_3digits(thousandths % 1_000);
-                    line.put(b"%");
-                }
-            }
-            item if item == debug_vif_base() + 1 => {
-                line.put(b"VIF T");
-                line.put_num(VIF_DEBUG_TRAPS.load(Ordering::Relaxed));
-                line.put(b" S");
-                line.put_num(VIF_STEPS.load(Ordering::Relaxed));
             }
             _ => {}
         },

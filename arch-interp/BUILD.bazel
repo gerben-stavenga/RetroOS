@@ -9,6 +9,21 @@ load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 #  * :arch-interp-kvm — the KVM engine (/dev/kvm); no Unicorn C core at all.
 package(default_visibility = ["//tests:__pkg__"])
 
+# Fixed-width KVM host <-> guest-supervisor mailbox ABI.
+rust_library(
+    name = "vm_abi",
+    srcs = ["vm_abi.rs"],
+    crate_name = "vm_abi",
+    crate_root = "vm_abi.rs",
+    edition = "2024",
+    rustc_flags = [
+        "-Cpanic=abort",
+        "-Crelocation-model=static",
+    ],
+    visibility = ["//visibility:public"],
+    deps = ["//arch-abi"],
+)
+
 rust_library(
     name = "arch-interp",
     srcs = glob(["src/**/*.rs", "tests/mmu.rs"]),
@@ -25,6 +40,7 @@ rust_library(
     ],
     visibility = ["//visibility:public"],
     deps = [
+        ":vm_abi",
         "//arch-abi",
         "//lib",
         "@crates//:libc",
@@ -46,6 +62,7 @@ rust_library(
     ],
     visibility = ["//visibility:public"],
     deps = [
+        ":vm_abi",
         "//arch-abi",
         "//lib",
         "@crates//:kvm-bindings",

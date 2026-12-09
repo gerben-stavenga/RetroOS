@@ -1,175 +1,64 @@
-//! `arch-metal` — the bare-metal x86 backend (ring-0 privileged supervisor:
-//! interrupt handling, paging mechanisms, descriptor tables, and the arch
-//! call interface for the ring-1 kernel).
+//! `arch-metal` — the bare-metal x86 `arch_abi::Core` backend.
 //!
-//! This is one of the two `arch_abi::Core` backends (the other is the software
-//! `arch-interp`). The kernel depends on it only as `crate::arch`; the metal
-//! *entry* (`boot.rs`, which calls `kernel::startup`) lives kernel-side and
-//! drives the bring-up functions this crate exposes.
-
-//! CPU-local runtime state uses Rust `#[thread_local]` with ELF local-exec TLS.
-//! The startup object copies `.tdata`, zeroes `.tbss`, and sets GS before the
-//! first Rust call. GS:0 contains the linked thread pointer, even under the
-//! initial offset segments.
-//! Descriptor setup changes GS's base from physical
-//! to virtual together with DS/CS; the Rust-visible pointer never changes.
-//! Interrupt entry saves the interrupted GS and installs kernel TLS before
-//! Rust; return restores the guest selector or 64-bit base. `SYSCALL` uses a
-//! separate CPU-local stack pair through IA32_KERNEL_GS_BASE before common entry.
-//!
-//! The BSP copy is reserved by the linker using TLS_SIZE/TLS_ALIGN. `smp` starts
-//! secondary CPUs using caller-allocated boot memory and the common Rust entry.
-//! Device state, the physical
-//! allocator and clock-extension state remain shared and still need an SMP
-//! synchronization design. Live TLS must only be accessed by its owning CPU;
-//! the BSP initializes each AP copy before sending its startup IPI.
+//! Built on top of the shared Ring-0 core (`arch-x86`), adding real hardware
+//! bring-up (`boot`, `boot_irq`, `irq`, `acpi`, `smp`), the Ring-1 kernel
+//! client (`ring1::backend::Metal`), and the Ring-1 global allocator (`alloc`).
 
 #![no_std]
 #![feature(thread_local)]
 
+pub mod alloc;
 mod ring1;
-mod exec_profile;
-pub mod mem;
-pub mod descriptors;
-pub mod descriptors_core;
-pub mod pf_core;
-pub mod trap_core;
-#[cfg(not(feature = "kvm"))]
 pub mod boot;
-#[cfg(not(feature = "kvm"))]
-pub mod boot_irq;
-#[cfg(not(feature = "kvm"))]
+mod boot_irq;
+mod clock;
 pub mod irq;
-pub mod aperture;
-pub mod acpi;
+mod acpi;
 pub mod smp;
-pub mod boot_mem;
-pub mod paging_core;
-pub mod paging2;
-mod fixed_pages;
-mod high_paging;
-pub mod memory;
-mod entry;
-mod traps;
 mod vcpu;
-pub mod x86;
 
-// === Metal-only boot data (consumed by the bring-up here and by the kernel's
-// `boot.rs` entry). On the interp backend none of this exists. ===
+/// Bare-metal kernel physical load address (must match `KERNEL_PHYS` in `kernel.ld`).
+pub const KERNEL_PHYS: usize = 0x0010_0000;
 
-/// Scratch / zero page frames the paging bring-up uses.
-pub static ZERO_PAGE: paging2::RawPage = unsafe { core::mem::zeroed() };
-#[thread_local]
-pub static mut SCRATCH: paging2::RawPage = unsafe { core::mem::zeroed() };
+/// Boot-pool capacity (2 MiB, placed last in kernel BSS via `.boot_pool`).
+const BOOT_POOL_CAPACITY: usize = 2 * 1024 * 1024;
+#[repr(align(4096))]
+struct BootPool([u8; BOOT_POOL_CAPACITY]);
+#[used]
+#[unsafe(link_section = ".boot_pool")]
+static mut BOOT_POOL: BootPool = BootPool([0; BOOT_POOL_CAPACITY]);
 
-// Kernel-stack guard linker symbol (defined in `kernel.ld`); the `#PF` handler
-// labels overflow faults against it.
+pub(crate) fn boot_pool() -> (usize, usize) {
+    let start = unsafe { (&raw mut BOOT_POOL.0) as usize };
+    (start, start + BOOT_POOL_CAPACITY)
+}
+
+/// Boot GDT referenced by `arch-x86/src/entry.asm` (`extern BOOT_GDT`).
+#[unsafe(no_mangle)]
+static mut BOOT_GDT: [arch_x86::descriptors::GdtEntry; arch_x86::descriptors::GDT_ENTRIES] =
+    arch_x86::descriptors::boot_gdt(KERNEL_PHYS);
+
+// Re-export the shared Ring-0 core modules that kernel bring-up / smp_example use.
+pub use arch_x86::{aperture, boot_mem, memory, paging, x86};
+pub use arch_x86::{ZERO_PAGE, halt_forever};
+use arch_x86::{calls, descriptors, exec_profile, high_paging, mapping, traps};
+pub(crate) use arch_x86::arch_call;
+
+// Kernel-stack guard linker symbol (defined in `kernel.ld`).
 unsafe extern "C" {
-    pub static KERNEL_STACK_GUARD: u8;
+    pub(crate) static KERNEL_STACK_GUARD: u8;
 }
 
-/// Multiboot memory map entry (from the bootloader's info block).
-#[repr(C, packed)]
-#[derive(Clone, Copy)]
-pub struct MultibootMmapEntry {
-    pub size: u32,
-    pub base: u64,
-    pub length: u64,
-    pub typ: u32,
-}
-
-/// Multiboot info structure (from GRUB or our bootloader).
-///
-/// `repr(C)` reproduces the spec offsets exactly: the u16 run keeps
-/// `framebuffer_addr` at offset 88, which is 8-aligned, so no padding is
-/// inserted anywhere. Fields past `mmap_addr` are only valid under their
-/// `flags` bit; our legacy bootloader zero-fills them (bit 12 clear), GRUB
-/// fills the framebuffer block when the header requests video.
-#[repr(C)]
-pub struct MultibootInfo {
-    pub flags: u32,
-    pub mem_lower: u32,
-    pub mem_upper: u32,
-    pub boot_device: u32,
-    pub cmdline: u32,
-    pub mods_count: u32,
-    pub mods_addr: u32,
-    pub syms: [u32; 4],
-    pub mmap_length: u32,
-    pub mmap_addr: u32,
-    pub drives_length: u32,
-    pub drives_addr: u32,
-    pub config_table: u32,
-    pub boot_loader_name: u32,
-    pub apm_table: u32,
-    pub vbe_control_info: u32,
-    pub vbe_mode_info: u32,
-    pub vbe_mode: u16,
-    pub vbe_interface_seg: u16,
-    pub vbe_interface_off: u16,
-    pub vbe_interface_len: u16,
-    pub framebuffer_addr: u64,
-    pub framebuffer_pitch: u32,
-    pub framebuffer_width: u32,
-    pub framebuffer_height: u32,
-    pub framebuffer_bpp: u8,
-    /// 0 = indexed, 1 = direct RGB, 2 = EGA text (B8000-style cells).
-    pub framebuffer_type: u8,
-    /// The spec text puts color_info at offset 110, but GRUB fills the block
-    /// through multiboot.h's struct, where color_info is a *union containing a
-    /// u32* — 4-aligned, so it really lands at 112. Observed on GRUB 2.12/OVMF:
-    /// reading at 110 yields (0,0,16,8,…). Match GRUB, the only multiboot
-    /// loader we use (our own bootloader zero-fills all of this).
-    pub color_pad: [u8; 2],
-    /// For type 1: (red_pos, red_size, green_pos, green_size, blue_pos, blue_size).
-    pub color_info: [u8; 6],
-}
-
-/// `flags` bit: the framebuffer fields above are valid.
-pub const MULTIBOOT_INFO_FRAMEBUFFER: u32 = 1 << 12;
-
-// --- Re-exports for the kernel layer (ring 1) ---
-
-// Types
+// --- Public surface for the ring-1 kernel & bare-metal bring-up ---
 pub use ring1::backend::Metal;
-pub use paging2::{RawPage, AddressSpace, PAGE_SIZE, LOW_MEM_BASE, HEAP_END, heap_base, heap_end};
-pub use vcpu::Vcpu;
-pub use arch_abi::{Irq, KeyEvent, Ps2Decoder};
-pub use descriptors::{USER_CS, USER_CS64, USER_DS};
-
-// Core call constants + the ring-1 wrappers that issue them (untrusted Ring-1
-// client boundary in `ring1/calls.rs`, outside the Ring-0 TCB).
-pub use traps::arch_call;
-pub use ring1::calls::*;
-
-// Power/halt entry points. The kernel layer must not toggle IF directly —
-// `cli`/`sti` stay arch-private; use `halt_forever` (panic) and
-// `without_irqs` (critical sections) instead.
-pub use x86::shutdown;
-
-/// Disable interrupts and halt forever. For panic / shutdown failure.
-/// Callable from either privilege level: `hlt` is CPL-0-only, so the ring-1
-/// kernel must drop to ring 0 via the HALT arch call — executing it directly
-/// #GPs, which used to bounce every ring-1 panic/shutdown through a second
-/// "Unexpected interrupt in kernel" panic before coming to rest at ring 0.
-pub fn halt_forever() -> ! {
-    if x86::cpl() == 0 {
-        x86::cli();
-        loop { x86::hlt(); }
-    }
-    unsafe { ring1::calls::int80_noreturn(traps::arch_call::HALT as u32) }
-}
-
-// TODO: migrate to arch calls
+pub use paging::{PAGE_SIZE, LOW_MEM_BASE, heap_base};
+pub use boot::{MultibootInfo, MultibootMmapEntry, MULTIBOOT_INFO_FRAMEBUFFER};
+pub use calls::{
+    arch_map_kernel_physical, arch_refresh_kernel_mappings, arch_unmap_kernel_image_pages,
+};
+pub use arch_x86::frames::{
+    map_heap_page, physical as kernel_frame, read as read_physical_frame,
+    write as write_physical_frame,
+};
 pub use x86::{inb, outb, inw, outw, inl, outl, insw, outsw};
-pub use x86::{rdtsc, current_apic_id};
-pub use x86::{FxState, clean_fx_template};
-#[cfg(not(feature = "kvm"))]
 pub use irq::now;
-
-mod frames;
-pub use frames::{map_heap_page, physical as kernel_frame, read as read_physical_frame, write as write_physical_frame};
-mod mapping;
-
-#[cfg(feature = "kvm")]
-pub mod vm;

@@ -602,10 +602,17 @@ and fails if the committed `*Core.lean` files change).
 
 ### What Is Currently Assumed (Explicit TCB Axioms)
 
-- **`ring0_handler_preserves_ring3_inv`** (`arch-metal`): **this assumes that the
-  kernel's Ring-0 trap handlers and `iret` path keep Ring 3 isolated**, which is
-  most of the kernel-side security claim. Extracting and verifying `traps.rs` and
-  `paging2.rs` is what shrinks and eventually eliminates this axiom.
+- **`ring0_resume_conforms`** (`arch-metal`, Axiom 3a): ring 0's own resumes
+  (exception reflection, the resume gate, the VM86 toggle, interrupt return)
+  only store through checked user walks (`fixed_pages::user_store`,
+  `copy_writable_low`) or into kernel data, and leave through the extracted
+  `guest_exit_core` funnel. That such a resume keeps Ring 3 isolated is
+  **proved** in `Ring0Trap.lean` for legacy, PAE and long paging and for
+  VM86, 32-bit and 64-bit guests; only the glue's shape is assumed.
+- **`ring0_kernel_path_preserves_ring3_inv`** (`arch-metal`, Axiom 3b): the
+  paging path (`#PF`, copy-on-write) and the ring-1 kernel's arch calls keep
+  Ring 3 isolated. Connecting `paging2.rs` and the arch-call surface to the
+  unified CPU model is what shrinks this axiom.
 - **`boot_establishes_unified_ring3_inv` & `boot_idt_gp_pf_safe`** (`arch-metal`):
   assumes boot/ring-3 setup establishes the unified physical memory isolation
   invariant and safe `#GP`/`#PF` IDT gates.

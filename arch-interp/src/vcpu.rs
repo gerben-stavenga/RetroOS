@@ -130,9 +130,9 @@ pub static mut REGS: Vcpu = Vcpu::new(Regs::empty(), AddressSpace::empty());
 /// the ownership metadata resident and reserve `boot_paging_frames()` for arch.
 pub unsafe fn boot<S>(
     ownership: arch_abi::page_supply::FrameOwnership,
-    config: &arch_abi::BootConfig,
+    config: &lib::BootConfig,
     storage: S,
-    kernel_entry: fn(&mut crate::Interp, &arch_abi::BootConfig, S) -> !,
+    kernel_entry: fn(&mut crate::Interp, &lib::BootConfig, S) -> !,
 ) -> ! {
     unsafe { boot_cpu(crate::phys::boot_paging_frames().start, ownership); }
     #[cfg(not(feature = "tcg"))]

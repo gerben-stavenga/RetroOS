@@ -1,4 +1,4 @@
-#![no_std]
+#![cfg_attr(not(test), no_std)]
 
 pub mod elf;
 pub mod heap;
@@ -18,6 +18,17 @@ mod codepage_tables;
 pub mod unicode_lookalike;
 
 pub mod worker_queue;
+pub mod boot_config;
+pub mod cmdline;
+pub mod input;
+pub mod net;
+pub mod serial;
+pub use boot_config::{
+    parse_debug_watch, BootConfig, BootModule, BootPhysicalIo, VolumeUuid, BOOT_MODULE_MOUNT_MAX,
+    MAX_BOOT_MODULES,
+};
+pub use input::{Irq, KeyEvent, Ps2Decoder};
+pub use serial::ComPort;
 
 /// Transform an owned value in place on abort-on-panic targets.
 #[cfg(panic = "abort")]

@@ -1787,8 +1787,8 @@ pub(super) fn handle_event<A: crate::Core>(
         }
         crate::KernelEvent::PageFault { .. } => unreachable!("page faults handled by event loop"),
         _ => {
-            crate::compact_dbg_println!("[win16] unhandled {:?} at {:04x}:{:04x}",
-                event, regs.code_seg(), regs.ip32() as u16);
+            crate::compact_dbg_println!("[win16] unhandled {} at {:04x}:{:04x}",
+                crate::FmtEvent(event), regs.code_seg(), regs.ip32() as u16);
             crate::compact_dbg_println!("[win16] ax={:04x} bx={:04x} cx={:04x} dx={:04x} ds={:04x} es={:04x} di={:04x}", regs.rax, regs.rbx, regs.rcx, regs.rdx, regs.ds, regs.es, regs.rdi);
             crate::compact_dbg_println!("[win16] si={:#x} dsdesc={:#x} esdesc={:#x}", regs.rsi,
                 windows.ldt.get(regs.ds as usize >> 3).copied().unwrap_or(0),

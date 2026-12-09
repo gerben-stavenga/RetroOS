@@ -56,6 +56,16 @@ rust_library(
 )
 
 rust_test(
+    name = "lib_test",
+    crate = ":lib",
+    rustc_flags = [
+        "-Cpanic=abort",
+        "-Zpanic_abort_tests",
+        "-Crelocation-model=static",
+    ],
+)
+
+rust_test(
     name = "vga_test",
     tags = ["manual"],
     srcs = ["tests/vga.rs"],
@@ -92,7 +102,7 @@ rust_library(
     rustc_flags = [
         "-Crelocation-model=static",
     ] + panic_strategy(),
-    deps = [":lib", ":planar", "//arch-abi"],
+    deps = [":lib", ":planar"],
 )
 
 # Emulated sound cards as passive, host-agnostic state machines, plus the
@@ -184,7 +194,6 @@ rust_library(
     crate_root = "planar/src/lib.rs",
     edition = "2024",
     rustc_flags = ["-Crelocation-model=static"] + panic_strategy(),
-    deps = ["//arch-abi"],
 )
 rust_test(
     name = "planar_test",
@@ -201,4 +210,19 @@ rust_library(
     crate_root = "pc_chipset/src/lib.rs",
     edition = "2024",
     rustc_flags = ["-Crelocation-model=static"] + panic_strategy(),
+)
+
+# Byte decoder for 16- and 32-bit x86 instructions (used by DOS.DLL x86_interp and vif).
+rust_library(
+    name = "instruction",
+    srcs = glob(["instruction/src/**/*.rs"]),
+    crate_name = "instruction",
+    crate_root = "instruction/src/lib.rs",
+    edition = "2024",
+    rustc_flags = ["-Crelocation-model=static"] + panic_strategy(),
+)
+rust_test(
+    name = "instruction_test",
+    crate = ":instruction",
+    rustc_flags = ["-Cpanic=abort", "-Zpanic_abort_tests"],
 )

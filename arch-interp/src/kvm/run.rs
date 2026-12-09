@@ -1,7 +1,8 @@
 //! The host only resumes arch and waits for its kernel handoff. Guest faults,
 //! instruction monitoring, and mode transitions never leave the supervisor.
 use super::setup::{self, KvmCpu};
-use arch_abi::{KernelEvent, vm::{self, Exchange}};
+use arch_abi::KernelEvent;
+use vm_abi::{self as vm, Exchange};
 use kvm_ioctls::VcpuExit;
 use std::os::fd::AsRawFd;
 use core::sync::atomic::Ordering;

@@ -13,13 +13,17 @@
 
 use alloc::vec::Vec;
 use arch_abi::eflags;
-use arch_abi::vm::{USER_INT_LDT_IDX, USER_INT_SEL};
+use arch_abi::{USER_INT_LDT_IDX, USER_INT_SEL};
 use crate::Regs;
 
 /// Virtual address where personalities map the shared 4 KiB trampoline page:
 /// the top page just below the 3 GiB kernel split (`0xC000_0000`), above
 /// `elf::USER_STACK_TOP` (`0xBFFF_0000`).
 pub const TRAMPOLINE_VA: u32 = 0xBFFF_F000;
+const _: () = assert!(
+    arch_abi::landing::FIXED_END <= TRAMPOLINE_VA as u64
+        && (TRAMPOLINE_VA as u64) + 4096 <= arch_abi::landing::RESERVED_END
+);
 
 #[repr(C, align(4096))]
 struct TrampolinePage([u8; 4096]);

@@ -3,24 +3,23 @@
 #![no_main]
 #![feature(thread_local)]
 extern crate alloc;
-use arch_abi::page_supply::{FrameOwnership, MemoryRegion, PageBootstrap};
+use arch_abi::backend::PageBootstrap;
+use arch_abi::page_supply::{FrameOwnership, MemoryRegion};
 use arch_metal::{smp, x86};
 use arch_metal as arch;
-use arch_metal::paging2;
+use arch_metal::paging;
 use arch_metal::PAGE_SIZE;
 use physical_memory as phys_mm;
 use core::alloc::Layout;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-#[global_allocator]
-static ALLOC: lib::heap::Heap = lib::heap::Heap::new();
 fn back_heap(start: usize, end: usize) {
     for address in (start..end).step_by(4096) {
         let table = phys_mm::alloc_resident_page().unwrap();
         let frame = phys_mm::alloc_resident_page().unwrap();
         if !arch::map_heap_page(address, frame.into_number(), table.number()) { phys_mm::free_phys_page(table); }
     }
-    unsafe { ALLOC.add_region(start, end); }
+    unsafe { arch::alloc::add_region(start, end); }
 }
 static READY: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 static DONE: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
@@ -103,26 +102,26 @@ fn check_local(id: u32) {
         let top = STACKS[id as usize].load(Ordering::Acquire);
         assert!(here < top && here >= top - 65536);
     }
-    use arch_metal::paging2::{self, Entries, Entry};
-    if paging2::is_pae() && paging2::cpu_supports_long_mode() {
-        paging2::setup_long_mode_tables();
-        paging2::flush_tlb();
+    use arch_metal::paging::{self, Entries, Entry};
+    if paging::is_pae() && paging::cpu_supports_long_mode() {
+        paging::setup_long_mode_tables();
+        paging::flush_tlb();
     }
-    let root = paging2::root_base();
-    let kernel_table = match paging2::entries() {
+    let root = paging::root_base();
+    let kernel_table = match paging::entries() {
         Entries::E32(e) => {
-            assert_eq!(e[root + 768].addr(), paging2::current_root_phys());
+            assert_eq!(e[root + 768].addr(), paging::current_root_phys());
             e[root + 770].page()
         }
         Entries::E64(e) => {
-            let own = paging2::current_root_phys();
+            let own = paging::current_root_phys();
             assert_eq!(e[root + 3].addr(), own);
-            if paging2::cpu_supports_long_mode() {
+            if paging::cpu_supports_long_mode() {
                 let pml4 = e[root + 4].addr();
                 // Inspect the back edge through the recursive mapping. With
                 // ROOT[3] pointing to ROOT, its leaf slot 4 maps this PML4.
                 // Heap TLS has no kernel-image affine physical alias.
-                let linked = paging2::PAGE_TABLE_BASE + 3 * (512 * PAGE_SIZE) + 4 * PAGE_SIZE;
+                let linked = paging::PAGE_TABLE_BASE + 3 * (512 * PAGE_SIZE) + 4 * PAGE_SIZE;
                 let back = unsafe { (linked as *const u64).read_volatile() };
                 assert_eq!(back & 0x000f_ffff_ffff_f000, own);
                 PML4_ROOT[id as usize].store(pml4 as u32, Ordering::Release);
@@ -149,7 +148,7 @@ extern "C" fn secondary(id: u32, argument: usize) -> ! {
     while GO.load(Ordering::Acquire) == 0 {
         core::hint::spin_loop();
     }
-    arch_metal::paging2::refresh_kernel_mappings();
+    arch_metal::paging::refresh_kernel_mappings();
     let shared = SHARED_ADDRESS.load(Ordering::Acquire) as *const u8;
     unsafe {
         assert_eq!(shared.read_volatile(), 0x5a);
@@ -202,11 +201,11 @@ pub unsafe extern "C" fn boot_kernel(core_id: u32, _magic: u32, _info: *const u8
     let (use_x2, missing_test) = if core_id == 0 && _magic == 0x2badb002 {
         unsafe {
             let info = (_info as usize)
-                .wrapping_add(arch_metal::paging2::KERNEL_BASE - arch_metal::paging2::KERNEL_PHYS)
+                .wrapping_add(arch_metal::paging::KERNEL_BASE - arch_metal::KERNEL_PHYS)
                 as *const u32;
             if info.read() & 4 != 0 {
                 let cmd = (info.add(4).read() as usize).wrapping_add(
-                    arch_metal::paging2::KERNEL_BASE - arch_metal::paging2::KERNEL_PHYS,
+                    arch_metal::paging::KERNEL_BASE - arch_metal::KERNEL_PHYS,
                 ) as *const u8;
                 let mut len = 0;
                 while len < 256 && cmd.add(len).read() != 0 {
@@ -234,7 +233,7 @@ pub unsafe extern "C" fn boot_kernel(core_id: u32, _magic: u32, _info: *const u8
     let mut starts = [const { None }; 3];
     if core_id == 0 {
         assert_eq!(_magic, 0x2badb002);
-        let delta = arch_metal::paging2::KERNEL_BASE - arch_metal::paging2::KERNEL_PHYS;
+        let delta = arch_metal::paging::KERNEL_BASE - arch_metal::KERNEL_PHYS;
         let info = unsafe {
             ((_info as usize).wrapping_add(delta) as *const arch_metal::MultibootInfo)
                 .read_unaligned()
@@ -279,8 +278,8 @@ pub unsafe extern "C" fn boot_kernel(core_id: u32, _magic: u32, _info: *const u8
         arch::boot_mem::legacy_low_reservations(conventional_pages).into_iter(),
     ).expect("cannot reserve boot RAM layout");
     memory.finish();
-    let physical_end = arch_metal::boot_mem::end() - arch_metal::paging2::KERNEL_BASE
-        + arch_metal::paging2::KERNEL_PHYS;
+    let physical_end = arch_metal::boot_mem::end() - arch_metal::paging::KERNEL_BASE
+        + arch_metal::KERNEL_PHYS;
     let image_frames = 0x100..physical_end.div_ceil(4096) as u64;
     let occupied = [image_frames.clone(), 8..9];
     let bootstrap = phys_mm::bootstrap(layout, &occupied);
@@ -289,7 +288,7 @@ pub unsafe extern "C" fn boot_kernel(core_id: u32, _magic: u32, _info: *const u8
     bootstrap.finish();
     let counts = unsafe { alloc::alloc::alloc_zeroed(FrameOwnership::storage_layout(layout.frame_count())) };
     assert!(!counts.is_null());
-    let zero_page = paging2::physical_page(&arch::ZERO_PAGE as *const _ as usize);
+    let zero_page = paging::physical_page(&arch::ZERO_PAGE as *const _ as usize);
     let ownership = unsafe { FrameOwnership::from_layout(layout, counts, zero_page) };
     arch::memory::configure(ownership);
     let missing = if missing_test {
@@ -342,7 +341,7 @@ pub unsafe extern "C" fn boot_kernel(core_id: u32, _magic: u32, _info: *const u8
     let ordinary = alloc::boxed::Box::new(0xfeed1234u32);
     assert!((&*ordinary as *const u32 as usize) >= arch_metal::boot_mem::end());
     assert_eq!(*ordinary, 0xfeed1234);
-    let frame = arch_metal::paging2::physical_page((&*ordinary as *const u32) as usize);
+    let frame = arch_metal::paging::physical_page((&*ordinary as *const u32) as usize);
     assert!(layout.index(frame).is_some() && !image_frames.contains(&frame));
     assert_ne!(frame, 8); // AP trampoline remains reserved by the example.
     for channel in [1, 5] {
@@ -352,8 +351,8 @@ pub unsafe extern "C" fn boot_kernel(core_id: u32, _magic: u32, _info: *const u8
         assert_eq!((dma * 4096) % alignment, 0);
         assert!(dma * 4096 < 0x1000000);
         assert_eq!(phys_mm::dma_channel_buf(channel), dma);
-        let dma_va = dma as usize * 4096 - arch_metal::paging2::KERNEL_PHYS
-            + arch_metal::paging2::KERNEL_BASE;
+        let dma_va = dma as usize * 4096 - arch_metal::KERNEL_PHYS
+            + arch_metal::paging::KERNEL_BASE;
         for start in starts.iter().flatten() {
             assert!(dma_va + alignment as usize <= arch_metal::heap_base());
             assert!(start.stack_top as usize >= arch_metal::heap_base());
@@ -381,7 +380,7 @@ pub unsafe extern "C" fn boot_kernel(core_id: u32, _magic: u32, _info: *const u8
             KERNEL_TABLE[0].load(Ordering::Acquire)
         );
         for other in 0..id {
-            if arch_metal::paging2::is_pae() && arch_metal::paging2::cpu_supports_long_mode() {
+            if arch_metal::paging::is_pae() && arch_metal::paging::cpu_supports_long_mode() {
                 assert_ne!(
                     PML4_ROOT[id].load(Ordering::Acquire),
                     PML4_ROOT[other].load(Ordering::Acquire)
@@ -415,11 +414,11 @@ fn install_physical_memory() {
     static DMA: phys_mm::LowDmaMemory = phys_mm::LowDmaMemory {
         reserve: |layout| {
             let storage = arch::boot_mem::allocate_permanent(layout).ok()? as usize;
-            let physical = storage.checked_sub(paging2::KERNEL_BASE)?
-                .checked_add(paging2::KERNEL_PHYS)?;
+            let physical = storage.checked_sub(paging::KERNEL_BASE)?
+                .checked_add(arch_metal::KERNEL_PHYS)?;
             Some((storage, (physical / PAGE_SIZE) as u64))
         },
-        unmap: paging2::unmap_kernel_image_pages,
+        unmap: paging::unmap_kernel_image_pages,
     };
     phys_mm::install_low_dma_memory(&DMA);
     let (needed, returned) = arch::memory::supply_pages(Default::default());

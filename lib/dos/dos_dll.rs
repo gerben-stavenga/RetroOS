@@ -20,6 +20,8 @@ mod burst;
 mod dfs;
 mod disk;
 mod extmem;
+mod exc;
+mod gp;
 mod ipx;
 mod irq;
 mod lfn;
@@ -33,7 +35,7 @@ use crate::irq::{dos_data, exc_ctx_addr};
 use dos_abi::{
     DLL_CB_RET_OFF, DLL_CHAIN_INT21_OFF, DLL_EXC_RET_V09_OFF, DLL_EXC_RET_V10_OFF,
     DLL_MOUSE_STATE_ADDR, DLL_PSP_CACHE_SLOTS, DLL_RETF32_OFF as DPMI_RETF32_OFF,
-    DPMI_ACTIVE_FRAME, DPMI_CLIENT_USE32, DPMI_FORCED_TF, DPMI_JMP_OFF, DPMI_JMP_SEL, DPMI_RM_SP,
+    DPMI_ACTIVE_FRAME, DPMI_CLIENT_USE32, DPMI_JMP_OFF, DPMI_JMP_SEL, DPMI_RM_SP,
     DPMI_TOGGLE_STACK_TOP, FAST_FILE_MAP_BASE, FAST_FILE_MAX, HOST_STACK_PM16_SEL,
     HOST_STACK_PM32_SEL, LOW_MEM_SEL, MAX_CALLBACKS, ROM_BOOT_ENTER_16_OFF, ROM_CB_BASE_OFF,
     ROM_CB_RET_16_OFF, ROM_CB_STRIDE, ROM_COUNTRY_UPCASE_OFF, ROM_FROM_DLL_16_OFF,
@@ -623,10 +625,6 @@ unsafe extern "C" fn dpmi_vec_common() {
         "je 6f",
         "cmp edx, {user_int_sel}",
         "je 6f",
-        "cmp byte ptr gs:[{forced_tf}], 0",
-        "je 10f",
-        "and dword ptr ss:[ebp + 32], ~0x0100",
-        "10:",
         "cmp byte ptr gs:[{client_use32}], 0",
         "je 8f",
 
@@ -702,7 +700,6 @@ unsafe extern "C" fn dpmi_vec_common() {
         user_int_sel = const USER_INT_SEL,
         pm_vectors = sym crate::irq::PM_VECTORS_DATA,
         client_use32 = const DPMI_CLIENT_USE32,
-        forced_tf = const DPMI_FORCED_TF,
         pm16_ret = sym pm16_hook_return,
         rust_entry = sym dpmi_rust_entry,
     );

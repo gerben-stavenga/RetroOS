@@ -20,7 +20,7 @@ use arch_abi::eflags::{
     self, AF_FLAG, CF_FLAG, DF_FLAG, IF_FLAG, NT_FLAG, OF_FLAG, PF_FLAG, SF_FLAG, TF_FLAG,
     VIF_FLAG, ZF_FLAG,
 };
-use arch_abi::instruction::{self, Address, Operation, Segment};
+use instruction::{self, Address, Operation, Segment};
 use arch_abi::Regs;
 use dos_abi::{FAST_FILE_MAP_BASE, USER_CS, USER_DS};
 use x86_interp::{SegmentView, Segments, Stop};
@@ -152,7 +152,7 @@ pub(crate) fn invalidate_written_range(start: u32, len: u32) {
     vif_mut().sites.invalidate_written_range(start, len);
 }
 
-fn seg_view(sel: u16) -> Option<SegmentView> {
+pub(crate) fn seg_view(sel: u16) -> Option<SegmentView> {
     if sel & 4 != 0 {
         return ldt_read_sel(sel).and_then(SegmentView::from_descriptor);
     }
@@ -174,7 +174,7 @@ fn can_access_linear(addr: u32, len: u32) -> bool {
         .is_some_and(|end| end <= FAST_FILE_MAP_BASE)
 }
 
-fn read_u8_checked(view: SegmentView, off: u32) -> Option<u8> {
+pub(crate) fn read_u8_checked(view: SegmentView, off: u32) -> Option<u8> {
     if view.bytes_remaining(off)? < 1 {
         return None;
     }
@@ -185,7 +185,7 @@ fn read_u8_checked(view: SegmentView, off: u32) -> Option<u8> {
     Some(unsafe { core::ptr::read_unaligned(addr as *const u8) })
 }
 
-fn read_u16_checked(view: SegmentView, off: u32) -> Option<u16> {
+pub(crate) fn read_u16_checked(view: SegmentView, off: u32) -> Option<u16> {
     if view.bytes_remaining(off)? < 2 {
         return None;
     }
@@ -196,7 +196,7 @@ fn read_u16_checked(view: SegmentView, off: u32) -> Option<u16> {
     Some(unsafe { core::ptr::read_unaligned(addr as *const u16) })
 }
 
-fn read_u32_checked(view: SegmentView, off: u32) -> Option<u32> {
+pub(crate) fn read_u32_checked(view: SegmentView, off: u32) -> Option<u32> {
     if view.bytes_remaining(off)? < 4 {
         return None;
     }
@@ -207,7 +207,7 @@ fn read_u32_checked(view: SegmentView, off: u32) -> Option<u32> {
     Some(unsafe { core::ptr::read_unaligned(addr as *const u32) })
 }
 
-fn write_u16_checked(view: SegmentView, off: u32, val: u16) -> bool {
+pub(crate) fn write_u16_checked(view: SegmentView, off: u32, val: u16) -> bool {
     if !view.writable() {
         return false;
     }
@@ -222,7 +222,7 @@ fn write_u16_checked(view: SegmentView, off: u32, val: u16) -> bool {
     true
 }
 
-fn write_u32_checked(view: SegmentView, off: u32, val: u32) -> bool {
+pub(crate) fn write_u32_checked(view: SegmentView, off: u32, val: u32) -> bool {
     if !view.writable() {
         return false;
     }
@@ -495,6 +495,27 @@ pub(crate) fn on_sti(regs: &mut Regs) -> bool {
     false
 }
 
+/// Emulate the `IRET` at CS:EIP (a carrier's `#TS(0)`: the CPU refused it
+/// because NT was set), applying its flags image to the virtual IF. `false`:
+/// not an emulable same-privilege `IRET`.
+pub(crate) fn emulate_iret(regs: &mut Regs) -> bool {
+    let Some(cs_view) = seg_view(regs.code_seg()) else { return false };
+    let ip = if cs_view.default32() { regs.ip32() } else { regs.ip32() & 0xFFFF };
+    let mut at = ip;
+    // Operand-size prefixes only; anything else is not a plain IRET.
+    loop {
+        match read_u8_checked(cs_view, at) {
+            Some(0x66) => at = at.wrapping_add(1),
+            Some(0xCF) => break,
+            _ => return false,
+        }
+        if at.wrapping_sub(ip) > 2 {
+            return false;
+        }
+    }
+    !matches!(step_special(vif_mut(), regs), SpecialOutcome::StepNatively)
+}
+
 /// Resume Ring-3 interpreter learning after a single unsupported instruction
 /// retired natively (or was kernel-emulated) under `TF_LEARNING`.
 pub(crate) fn on_step(regs: &mut Regs) -> bool {
@@ -570,8 +591,7 @@ fn learn_loop(v: &mut VifState, regs: &mut Regs) -> bool {
             }
             Stop::DebugOrInterrupt
             | Stop::SegmentLimit
-            | Stop::Memory { .. }
-            | Stop::NeedPages => {
+            | Stop::Memory { .. } => {
                 if let Some(act) = &mut v.active {
                     act.steps = act.steps.saturating_add(1);
                 }

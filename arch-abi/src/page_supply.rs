@@ -1,14 +1,9 @@
 //! Resident frame reference counts and explicitly donated per-CPU pages.
 //! No allocator or reclaim operation crosses this boundary.
 use core::sync::atomic::Ordering;
-pub use crate::page_supply_core::{
-    BatchCore, FAULT_PAGES, FrameRegion, PERMANENT_SHARED, RefCount, ReserveCore,
-    SUPPLY_CAPACITY, SupplyCore, SupplyMemOps,
-};
-
-/// Reference count width for physical frames.
-/// Keep `RefCount` and `AtomicRefCount` the same width.
-pub type AtomicRefCount = core::sync::atomic::AtomicU32;
+pub use crate::backend::page_supply_core::{FAULT_PAGES, SUPPLY_CAPACITY};
+use crate::backend::page_supply::AtomicRefCount;
+use crate::backend::page_supply_core::{BatchCore, FrameRegion, RefCount};
 
 /// Owner-core reserve status on return from execution. Retired pages remain
 /// owned by arch until transferred through `Memory::supply_pages`.
@@ -281,63 +276,6 @@ impl OwnedPage {
     pub const fn into_number(self) -> u64 { self.number() }
 }
 
-/// Fixed-width donated-page stack shared by the hosted arch and its supervisor.
-/// Access is exclusive to the owning CPU while it is stopped in the host.
-#[repr(transparent)]
-pub struct PageReserve(pub ReserveCore);
-impl Default for PageReserve {
-    fn default() -> Self { Self::new() }
-}
-
-impl PageReserve {
-    pub const fn new() -> Self { Self(ReserveCore::new()) }
-    pub fn len(&self) -> usize { self.0.len() }
-    pub fn is_empty(&self) -> bool { self.0.is_empty() }
-    pub fn take(&mut self) -> Option<OwnedPage> {
-        // Only donate() puts an owned reference in a live slot.
-        self.0.pop().map(|num| unsafe { OwnedPage::from_number(num) })
-    }
-    pub fn donate(&mut self, page: OwnedPage) {
-        self.0.push(page.into_number());
-    }
-}
-
-/// Owner-core-only exchange state. Kernel supplies owned pages; arch consumes
-/// them without allocating. Retired pages remain owned until returned to kernel.
-pub struct PageSupply {
-    pub core: SupplyCore,
-    pub ownership: FrameOwnership,
-}
-impl PageSupply {
-    pub fn status(&self) -> SupplyStatus {
-        SupplyStatus { needed: SUPPLY_CAPACITY - self.core.reserve.len(), returned: self.core.returned_count }
-    }
-    pub const fn new() -> Self {
-        Self { core: SupplyCore::new(), ownership: FrameOwnership::EMPTY }
-    }
-    pub fn take(&mut self) -> Option<OwnedPage> {
-        self.core.reserve.pop().map(|num| unsafe { OwnedPage::from_number(num) })
-    }
-    pub fn donate(&mut self, page: OwnedPage) { self.core.reserve.push(page.into_number()); }
-}
-impl Default for PageSupply { fn default() -> Self { Self::new() } }
-
-/// Initial AP donation, prepared by the BSP before the AP can fault.
-pub struct PageBootstrap {
-    pub ownership: FrameOwnership,
-    pages: Option<[OwnedPage; FAULT_PAGES]>,
-}
-
-impl PageBootstrap {
-    pub fn new(ownership: FrameOwnership, pages: [OwnedPage; FAULT_PAGES]) -> Self {
-        Self { ownership, pages: Some(pages) }
-    }
-
-    pub fn take_pages(&mut self) -> [OwnedPage; FAULT_PAGES] {
-        self.pages.take().expect("AP reserve already donated")
-    }
-}
-
 /// Explicitly owned backing pages for one kernel-to-arch mapping operation.
 pub struct PageInput(pub BatchCore);
 impl PageInput {
@@ -353,13 +291,13 @@ impl PageInput {
     pub const fn is_empty(&self) -> bool { self.0.is_empty() }
     pub fn numbers(&self) -> &[u64] { &self.0.pages[..self.0.count] }
 
-    pub(crate) fn into_raw_parts(self) -> ([u64; SUPPLY_CAPACITY], usize) {
+    pub fn into_raw_parts(self) -> ([u64; SUPPLY_CAPACITY], usize) {
         (self.0.pages, self.0.count)
     }
 
     /// # Safety
     /// The first `count` entries must each transfer one owned reference.
-    pub(crate) unsafe fn from_raw_parts(pages: [u64; SUPPLY_CAPACITY], count: usize) -> Self {
+    pub unsafe fn from_raw_parts(pages: [u64; SUPPLY_CAPACITY], count: usize) -> Self {
         assert!(count <= SUPPLY_CAPACITY);
         Self(BatchCore { pages, count })
     }
@@ -370,6 +308,7 @@ impl Default for PageInput { fn default() -> Self { Self::new() } }
 mod tests {
     extern crate std;
     use super::*;
+    use crate::backend::PERMANENT_SHARED;
     #[test]
     fn frame_ownership_uses_the_frozen_layout_across_gaps() {
         let size = crate::PAGE_SIZE as u64;

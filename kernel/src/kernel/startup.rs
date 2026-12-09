@@ -379,7 +379,7 @@ fn configure_config_serial(boot: &crate::BootConfig, master_env: &[u8]) {
     let Some(value) = value.split(|byte| *byte == b' ').next() else {
         return;
     };
-    let Some(port) = arch_abi::ComPort::parse_ascii(value) else {
+    let Some(port) = lib::ComPort::parse_ascii(value) else {
         crate::compact_println!("serial: invalid RETROOS.INI SERIAL value");
         return;
     };
@@ -405,20 +405,20 @@ fn configure_serial_control<A: crate::Core>(machine: &mut A, boot: &crate::BootC
     let Some(value) = value.split(|byte| *byte == b' ').next() else {
         return;
     };
-    let Some(port) = arch_abi::ComPort::parse_ascii(value) else {
+    let Some(port) = lib::ComPort::parse_ascii(value) else {
         crate::compact_println!("serial-control: invalid RETROOS.INI MCP value");
         return;
     };
     start_serial_control(machine, boot, master_env, port);
 }
 
-fn config_serial_port(master_env: &[u8]) -> Option<arch_abi::ComPort> {
+fn config_serial_port(master_env: &[u8]) -> Option<lib::ComPort> {
     crate::kernel::dos::config_var(master_env, b"SERIAL")
         .and_then(|value| value.split(|byte| *byte == b' ').next())
-        .and_then(arch_abi::ComPort::parse_ascii)
+        .and_then(lib::ComPort::parse_ascii)
 }
 
-fn start_serial_control<A: crate::Core>(machine: &mut A, boot: &crate::BootConfig, master_env: &[u8], port: arch_abi::ComPort) {
+fn start_serial_control<A: crate::Core>(machine: &mut A, boot: &crate::BootConfig, master_env: &[u8], port: lib::ComPort) {
     if boot.serial_console_port == Some(port)
         || config_serial_port(master_env) == Some(port)
     {
@@ -812,8 +812,8 @@ fn init_console_pipe() {
 /// Run what the boot asked for: the headless `-fw_cfg opt/cmdline` program
 /// sequence (shut down after), or the configurable interactive startup loop.
 fn is_kernel_launch_directive(key: &[u8]) -> bool {
-    arch_abi::cmdline::key_eq(key, b"serial")
-        || arch_abi::cmdline::key_eq(key, b"mcp")
+    lib::cmdline::key_eq(key, b"serial")
+        || lib::cmdline::key_eq(key, b"mcp")
 }
 
 #[cfg(test)]
@@ -842,10 +842,10 @@ mod launch_directive_tests {
 
     #[test]
     fn serial_directive_is_not_treated_as_a_program() {
-        let segment = arch_abi::cmdline::segments(b"serial=com2;mcp=com1;TESTS/X.COM arg")
+        let segment = lib::cmdline::segments(b"serial=com2;mcp=com1;TESTS/X.COM arg")
             .nth(2)
             .unwrap();
-        let launch = arch_abi::cmdline::launch(segment, is_kernel_launch_directive).unwrap();
+        let launch = lib::cmdline::launch(segment, is_kernel_launch_directive).unwrap();
         assert_eq!(launch.program(), b"TESTS/X.COM");
         let mut args = [0u8; 8];
         let len = launch.write_arguments(&mut args);
@@ -914,8 +914,8 @@ fn run<A: crate::Core>(
         // own directory.
         let explicit_cwd = boot.cwd().map(trim_ascii);
 
-        for segment in arch_abi::cmdline::segments(raw) {
-            let Some(launch) = arch_abi::cmdline::launch(segment, is_kernel_launch_directive)
+        for segment in lib::cmdline::segments(raw) {
+            let Some(launch) = lib::cmdline::launch(segment, is_kernel_launch_directive)
             else {
                 continue;
             };
@@ -2023,7 +2023,7 @@ fn event_loop<A: crate::Core>(
                     core::time::Duration::from_nanos(loan_deadline.unwrap().saturating_sub(machine.now())));
                 super::memory::replenish(machine, supply);
                 ctx.device_cycles = super::dos::planar::collect();
-                event
+                super::gp_monitor::resolve(machine, &mut ctx.regs, event)
             };
             if matches!(kevent, crate::KernelEvent::SoftInt(3))
                 && let Some(vec) = super::user_int::translate_trampoline_int3(
@@ -2418,13 +2418,8 @@ fn dispatch<A: crate::Core>(
             && crate::kernel::linux::try_signal_fault(machine, linux, thread.kernel.tid, regs, addr) {
             return thread::KernelAction::Done;
         }
-        let stepped = arch_abi::monitor::stepping(regs);
-        let user_was = regs.user_tf();
         if addr <= u32::MAX as u64 && thread.personality.try_vga_fault(machine, regs, addr as u32) {
-            return if stepped {
-                thread.personality.handle_event(machine, bios_display, &mut thread.kernel, regs,
-                    crate::KernelEvent::EmulatedStep { user_was })
-            } else { thread::KernelAction::Done };
+            return thread::KernelAction::Done;
         }
         crate::compact_println!(
             "  fault rip={:#x} addr={:#x} err={:#x}",

@@ -143,7 +143,7 @@ pub struct LinuxState {
     pub heap_base: usize,
     pub heap_end: usize,
     pub mmap_cursor: usize,
-    user_int_ldt: [u64; arch_abi::vm::USER_INT_LDT_IDX + 1],
+    user_int_ldt: [u64; arch_abi::USER_INT_LDT_IDX + 1],
     high_mappings: high_memory::State,
     occupied_ranges: alloc::vec::Vec<(usize, usize)>,
     shared_mappings: shared_mapping::State,
@@ -202,7 +202,7 @@ impl LinuxState {
             heap_base: 0,
             heap_end: 0,
             mmap_cursor: crate::kernel::elf::USER_STACK_TOP - 0x0100_0000,
-            user_int_ldt: [0; arch_abi::vm::USER_INT_LDT_IDX + 1],
+            user_int_ldt: [0; arch_abi::USER_INT_LDT_IDX + 1],
             high_mappings: high_memory::State::new(),
             occupied_ranges: alloc::vec::Vec::new(),
             shared_mappings: shared_mapping::State::default(),
@@ -323,7 +323,7 @@ impl LinuxState {
     /// Called on every swap-in (whether or not we're refocusing): rebind
     /// per-thread CPU state and finalize a deferred wait4 status write.
     pub fn on_resume<A: crate::Core>(&mut self, machine: &mut A) {
-        if self.user_int_ldt[arch_abi::vm::USER_INT_LDT_IDX] == 0 {
+        if self.user_int_ldt[arch_abi::USER_INT_LDT_IDX] == 0 {
             self.user_int_ldt = crate::kernel::user_int::install_minimal(machine);
         }
         machine.load_ldt(&self.user_int_ldt);
@@ -500,13 +500,15 @@ pub fn handle_event<A: crate::Core>(
         KE::SoftInt(0x80) | KE::Syscall => dispatch_action(machine, kt, linux, regs),
         KE::PageFault { .. } => unreachable!("PageFault handled in event loop"),
         _ => {
-            let signal = if matches!(kevent, KE::Exception(6)) { 4 } else { 11 };
+            // #UD → SIGILL (ILL_ILLOPN), #DB → SIGTRAP (TRAP_TRACE): both
+            // code 2. TF belongs to the program; the kernel never sets it.
+            let signal: i32 = match kevent { KE::Exception(6) => 4, KE::Exception(1) => 5, _ => 11 };
             let address = regs.frame.rip;
-            if signal == 4 && signals::deliver(machine, linux, kt.tid, regs, 4, 2, address) {
+            if signal != 11 && signals::deliver(machine, linux, kt.tid, regs, signal as usize, 2, address) {
                 return thread::KernelAction::Done;
             }
-            crate::compact_dbg_println!("[LINUX] fatal {:?} at RIP={:#x} RSP={:#x} tid={} image={}",
-                kevent, regs.frame.rip, regs.frame.rsp, kt.tid,
+            crate::compact_dbg_println!("[LINUX] fatal {} at RIP={:#x} RSP={:#x} tid={} image={}",
+                crate::FmtEvent(kevent), regs.frame.rip, regs.frame.rsp, kt.tid,
                 core::str::from_utf8(linux.exec_path_str()).unwrap_or("?"));
             let mut bytes = [0u8; 32];
             if regs.frame.rsp >= high_memory::START

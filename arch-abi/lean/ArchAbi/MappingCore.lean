@@ -39,553 +39,20 @@ structure core.ops.bit.BitOr (Self : Type _) (Rhs : Type _) (Self_Output :
   Type _) where
   bitor : Self → Rhs → Result Self_Output
 
-/-- [mapping_core::mapping::UserPage]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 8:0-8:25
-    Visibility: public -/
-@[reducible]
-def mapping.UserPage := Std.U64
-
-/-- [mapping_core::mapping::{impl core::clone::Clone for mapping_core::mapping::UserPage}::clone]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 7:9-7:14
-    Visibility: public -/
-def mapping.UserPage.Insts.CoreCloneClone.clone
-  (self : mapping.UserPage) : Result mapping.UserPage := do
-  ok self
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::clone::Clone for mapping_core::mapping::UserPage}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 7:9-7:14 -/
-@[reducible]
-def mapping.UserPage.Insts.CoreCloneClone : core.clone.Clone mapping.UserPage
-  := {
-  clone := mapping.UserPage.Insts.CoreCloneClone.clone
-}
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::marker::Copy for mapping_core::mapping::UserPage}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 7:16-7:20 -/
-@[reducible]
-def mapping.UserPage.Insts.CoreMarkerCopy : core.marker.Copy mapping.UserPage
-  := {
-  cloneInst := mapping.UserPage.Insts.CoreCloneClone
-}
-
-/-- [mapping_core::mapping::{impl core::fmt::Debug for mapping_core::mapping::UserPage}::fmt]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 7:22-7:27
-    Visibility: public -/
-def mapping.UserPage.Insts.CoreFmtDebug.fmt
-  (self : mapping.UserPage) (f : core.fmt.Formatter) :
-  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
-  := do
-  let dyn := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU64) self
-  core.fmt.Formatter.debug_struct_field1_finish f (toStr "UserPage") dyn
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::fmt::Debug for mapping_core::mapping::UserPage}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 7:22-7:27 -/
-@[reducible]
-def mapping.UserPage.Insts.CoreFmtDebug : core.fmt.Debug mapping.UserPage := {
-  fmt := mapping.UserPage.Insts.CoreFmtDebug.fmt
-}
-
-/-- [mapping_core::mapping::{impl core::cmp::PartialEq<mapping_core::mapping::UserPage> for mapping_core::mapping::UserPage}::eq]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 7:29-7:38
-    Visibility: public -/
-def mapping.UserPage.Insts.CoreCmpPartialEqUserPage.eq
-  (self : mapping.UserPage) (other : mapping.UserPage) : Result Bool := do
-  ok (self = other)
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::cmp::PartialEq<mapping_core::mapping::UserPage> for mapping_core::mapping::UserPage}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 7:29-7:38 -/
-@[reducible]
-impl_def mapping.UserPage.Insts.CoreCmpPartialEqUserPage : core.cmp.PartialEq
-  mapping.UserPage mapping.UserPage := {
-  eq := mapping.UserPage.Insts.CoreCmpPartialEqUserPage.eq
-  ne := core.cmp.PartialEq.ne.trait_default
-    mapping.UserPage.Insts.CoreCmpPartialEqUserPage
-}
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::marker::StructuralPartialEq for mapping_core::mapping::UserPage}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 7:29-7:38 -/
-@[reducible]
-def mapping.UserPage.Insts.CoreMarkerStructuralPartialEq :
-  core.marker.StructuralPartialEq mapping.UserPage := {
-}
-
-/-- [mapping_core::mapping::{impl core::cmp::Eq for mapping_core::mapping::UserPage}::assert_fields_are_eq]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 7:40-7:42
-    Visibility: public -/
-def mapping.UserPage.Insts.CoreCmpEq.assert_fields_are_eq
-  (self : mapping.UserPage) : Result Unit := do
-  ok ()
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::cmp::Eq for mapping_core::mapping::UserPage}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 7:40-7:42 -/
-@[reducible]
-def mapping.UserPage.Insts.CoreCmpEq : core.cmp.Eq mapping.UserPage := {
-  partialEqInst := mapping.UserPage.Insts.CoreCmpPartialEqUserPage
-  assert_fields_are_eq := mapping.UserPage.Insts.CoreCmpEq.assert_fields_are_eq
-}
-
-/-- [mapping_core::page_entry::EncodingError]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 94:0-99:1
-    Visibility: public -/
-@[discriminant isize]
-inductive page_entry.EncodingError where
-| InvalidPhysicalWidth : page_entry.EncodingError
-| FrameOutOfRange : page_entry.EncodingError
-| InvalidVirtualAddress : page_entry.EncodingError
-| InvalidEncoding : page_entry.EncodingError
-
-/-- [mapping_core::mapping::MappingError]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 28:0-35:1
-    Visibility: public -/
-@[discriminant isize]
-inductive mapping.MappingError where
-| InvalidAddress : mapping.MappingError
-| AlreadyMapped : mapping.MappingError
-| InvalidFrame : mapping.MappingError
-| Unsupported : mapping.MappingError
-| NeedPages : mapping.MappingError
-| Encoding : page_entry.EncodingError → mapping.MappingError
-
-/-- [mapping_core::mapping::{mapping_core::mapping::UserPage}::new]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 10:4-16:5
-    Visibility: public -/
-def mapping.UserPage.new
-  (address : Std.U64) :
-  Result (core.result.Result mapping.UserPage mapping.MappingError)
-  := do
-  let i ← lift (address &&& 4095#u64)
-  if i != 0#u64
-  then ok (core.result.Result.Err mapping.MappingError.InvalidAddress)
-  else
-    if address < 3221225472#u64
-    then ok (core.result.Result.Ok address)
-    else
-      if address >= 549755813888#u64
-      then
-        if address < 140737488355328#u64
-        then ok (core.result.Result.Ok address)
-        else ok (core.result.Result.Err mapping.MappingError.InvalidAddress)
-      else ok (core.result.Result.Err mapping.MappingError.InvalidAddress)
-
-/-- [mapping_core::mapping::{mapping_core::mapping::UserPage}::address]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 17:4-17:48
-    Visibility: public -/
-def mapping.UserPage.address (self : mapping.UserPage) : Result Std.U64 := do
-  ok self
-
-/-- [mapping_core::mapping::{mapping_core::mapping::UserPage}::offset]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 18:4-24:5
-    Visibility: public -/
-def mapping.UserPage.offset
-  (self : mapping.UserPage) (pages : Std.Usize) :
-  Result (core.result.Result mapping.UserPage mapping.MappingError)
-  := do
-  let i ← lift (UScalar.cast .U64 pages)
-  let o ← lift (U64.checked_mul i 4096#u64)
-  let r ← core.option.Option.ok_or o mapping.MappingError.InvalidAddress
-  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-  match cf with
-  | core.ops.control_flow.ControlFlow.Continue val =>
-    let o1 ← lift (U64.checked_add self val)
-    let r1 ← core.option.Option.ok_or o1 mapping.MappingError.InvalidAddress
-    let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
-    match cf1 with
-    | core.ops.control_flow.ControlFlow.Continue val1 =>
-      if self < 3221225472#u64
-      then
-        if val1 >= 3221225472#u64
-        then ok (core.result.Result.Err mapping.MappingError.InvalidAddress)
-        else mapping.UserPage.new val1
-      else mapping.UserPage.new val1
-    | core.ops.control_flow.ControlFlow.Break residual =>
-      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-        mapping.UserPage (core.convert.FromSame mapping.MappingError) residual
-  | core.ops.control_flow.ControlFlow.Break residual =>
-    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-      mapping.UserPage (core.convert.FromSame mapping.MappingError) residual
-
-/-- [mapping_core::mapping::{impl core::clone::Clone for mapping_core::mapping::MappingError}::clone]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 27:9-27:14
-    Visibility: public -/
-def mapping.MappingError.Insts.CoreCloneClone.clone
-  (self : mapping.MappingError) : Result mapping.MappingError := do
-  ok self
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::clone::Clone for mapping_core::mapping::MappingError}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 27:9-27:14 -/
-@[reducible]
-def mapping.MappingError.Insts.CoreCloneClone : core.clone.Clone
-  mapping.MappingError := {
-  clone := mapping.MappingError.Insts.CoreCloneClone.clone
-}
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::marker::Copy for mapping_core::mapping::MappingError}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 27:16-27:20 -/
-@[reducible]
-def mapping.MappingError.Insts.CoreMarkerCopy : core.marker.Copy
-  mapping.MappingError := {
-  cloneInst := mapping.MappingError.Insts.CoreCloneClone
-}
-
-/-- [mapping_core::page_entry::{impl core::fmt::Debug for mapping_core::page_entry::EncodingError}::fmt]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 93:22-93:27
-    Visibility: public -/
-def page_entry.EncodingError.Insts.CoreFmtDebug.fmt
-  (self : page_entry.EncodingError) (f : core.fmt.Formatter) :
-  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
-  := do
-  match self with
-  | page_entry.EncodingError.InvalidPhysicalWidth =>
-    core.fmt.Formatter.write_str f (toStr "InvalidPhysicalWidth")
-  | page_entry.EncodingError.FrameOutOfRange =>
-    core.fmt.Formatter.write_str f (toStr "FrameOutOfRange")
-  | page_entry.EncodingError.InvalidVirtualAddress =>
-    core.fmt.Formatter.write_str f (toStr "InvalidVirtualAddress")
-  | page_entry.EncodingError.InvalidEncoding =>
-    core.fmt.Formatter.write_str f (toStr "InvalidEncoding")
-
-/-- Trait implementation: [mapping_core::page_entry::{impl core::fmt::Debug for mapping_core::page_entry::EncodingError}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 93:22-93:27 -/
-@[reducible]
-def page_entry.EncodingError.Insts.CoreFmtDebug : core.fmt.Debug
-  page_entry.EncodingError := {
-  fmt := page_entry.EncodingError.Insts.CoreFmtDebug.fmt
-}
-
-/-- [mapping_core::mapping::{impl core::fmt::Debug for mapping_core::mapping::MappingError}::fmt]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 27:22-27:27
-    Visibility: public -/
-def mapping.MappingError.Insts.CoreFmtDebug.fmt
-  (self : mapping.MappingError) (f : core.fmt.Formatter) :
-  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
-  := do
-  match self with
-  | mapping.MappingError.InvalidAddress =>
-    core.fmt.Formatter.write_str f (toStr "InvalidAddress")
-  | mapping.MappingError.AlreadyMapped =>
-    core.fmt.Formatter.write_str f (toStr "AlreadyMapped")
-  | mapping.MappingError.InvalidFrame =>
-    core.fmt.Formatter.write_str f (toStr "InvalidFrame")
-  | mapping.MappingError.Unsupported =>
-    core.fmt.Formatter.write_str f (toStr "Unsupported")
-  | mapping.MappingError.NeedPages =>
-    core.fmt.Formatter.write_str f (toStr "NeedPages")
-  | mapping.MappingError.Encoding __self_0 =>
-    let __self_01 :=
-      Dyn.mk _ (core.fmt.DebugShared
-        page_entry.EncodingError.Insts.CoreFmtDebug) __self_0
-    core.fmt.Formatter.debug_struct_field1_finish f (toStr "Encoding")
-      __self_01
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::fmt::Debug for mapping_core::mapping::MappingError}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 27:22-27:27 -/
-@[reducible]
-def mapping.MappingError.Insts.CoreFmtDebug : core.fmt.Debug
-  mapping.MappingError := {
-  fmt := mapping.MappingError.Insts.CoreFmtDebug.fmt
-}
-
-/-- [mapping_core::page_entry::{impl core::cmp::PartialEq<mapping_core::page_entry::EncodingError> for mapping_core::page_entry::EncodingError}::eq]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 93:29-93:38
-    Visibility: public -/
-def page_entry.EncodingError.Insts.CoreCmpPartialEqEncodingError.eq
-  (self : page_entry.EncodingError) (other : page_entry.EncodingError) :
-  Result Bool
-  := do
-  let self1 := read_discriminant self
-  let other1 := read_discriminant other
-  ok (self1 = other1)
-
-/-- Trait implementation: [mapping_core::page_entry::{impl core::cmp::PartialEq<mapping_core::page_entry::EncodingError> for mapping_core::page_entry::EncodingError}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 93:29-93:38 -/
-@[reducible]
-impl_def page_entry.EncodingError.Insts.CoreCmpPartialEqEncodingError :
-  core.cmp.PartialEq page_entry.EncodingError page_entry.EncodingError := {
-  eq := page_entry.EncodingError.Insts.CoreCmpPartialEqEncodingError.eq
-  ne := core.cmp.PartialEq.ne.trait_default
-    page_entry.EncodingError.Insts.CoreCmpPartialEqEncodingError
-}
-
-/-- [mapping_core::mapping::{impl core::cmp::PartialEq<mapping_core::mapping::MappingError> for mapping_core::mapping::MappingError}::eq]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 27:29-27:38
-    Visibility: public -/
-def mapping.MappingError.Insts.CoreCmpPartialEqMappingError.eq
-  (self : mapping.MappingError) (other : mapping.MappingError) :
-  Result Bool
-  := do
-  let self1 := read_discriminant self
-  let other1 := read_discriminant other
-  if self1 = other1
-  then
-    match self with
-    | mapping.MappingError.InvalidAddress => ok true
-    | mapping.MappingError.AlreadyMapped => ok true
-    | mapping.MappingError.InvalidFrame => ok true
-    | mapping.MappingError.Unsupported => ok true
-    | mapping.MappingError.NeedPages => ok true
-    | mapping.MappingError.Encoding __self_0 =>
-      match other with
-      | mapping.MappingError.InvalidAddress => ok true
-      | mapping.MappingError.AlreadyMapped => ok true
-      | mapping.MappingError.InvalidFrame => ok true
-      | mapping.MappingError.Unsupported => ok true
-      | mapping.MappingError.NeedPages => ok true
-      | mapping.MappingError.Encoding __arg1_0 =>
-        page_entry.EncodingError.Insts.CoreCmpPartialEqEncodingError.eq
-          __self_0 __arg1_0
-  else ok false
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::cmp::PartialEq<mapping_core::mapping::MappingError> for mapping_core::mapping::MappingError}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 27:29-27:38 -/
-@[reducible]
-impl_def mapping.MappingError.Insts.CoreCmpPartialEqMappingError :
-  core.cmp.PartialEq mapping.MappingError mapping.MappingError := {
-  eq := mapping.MappingError.Insts.CoreCmpPartialEqMappingError.eq
-  ne := core.cmp.PartialEq.ne.trait_default
-    mapping.MappingError.Insts.CoreCmpPartialEqMappingError
-}
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::marker::StructuralPartialEq for mapping_core::mapping::MappingError}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 27:29-27:38 -/
-@[reducible]
-def mapping.MappingError.Insts.CoreMarkerStructuralPartialEq :
-  core.marker.StructuralPartialEq mapping.MappingError := {
-}
-
-/-- [mapping_core::mapping::{impl core::cmp::Eq for mapping_core::mapping::MappingError}::assert_fields_are_eq]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 27:40-27:42
-    Visibility: public -/
-def mapping.MappingError.Insts.CoreCmpEq.assert_fields_are_eq
-  (self : mapping.MappingError) : Result Unit := do
-  ok ()
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::cmp::Eq for mapping_core::mapping::MappingError}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 27:40-27:42 -/
-@[reducible]
-def mapping.MappingError.Insts.CoreCmpEq : core.cmp.Eq mapping.MappingError
-  := {
-  partialEqInst := mapping.MappingError.Insts.CoreCmpPartialEqMappingError
-  assert_fields_are_eq :=
-    mapping.MappingError.Insts.CoreCmpEq.assert_fields_are_eq
-}
-
-/-- [mapping_core::mapping::{impl core::convert::From<mapping_core::page_entry::EncodingError> for mapping_core::mapping::MappingError}::from]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 37:4-37:67
-    Visibility: public -/
-def mapping.MappingError.Insts.CoreConvertFromEncodingError.from
-  (error : page_entry.EncodingError) : Result mapping.MappingError := do
-  ok (mapping.MappingError.Encoding error)
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::convert::From<mapping_core::page_entry::EncodingError> for mapping_core::mapping::MappingError}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 36:0-38:1 -/
-@[reducible]
-def mapping.MappingError.Insts.CoreConvertFromEncodingError : core.convert.From
-  mapping.MappingError page_entry.EncodingError := {
-  «from» := mapping.MappingError.Insts.CoreConvertFromEncodingError.from
-}
-
-/-- [mapping_core::mapping::MappingFailure]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 43:0-46:1
-    Visibility: public -/
-structure mapping.MappingFailure where
-  completed : Std.Usize
-  error : mapping.MappingError
-
-/-- [mapping_core::mapping::{impl core::clone::Clone for mapping_core::mapping::MappingFailure}::clone]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 42:9-42:14
-    Visibility: public -/
-def mapping.MappingFailure.Insts.CoreCloneClone.clone
-  (self : mapping.MappingFailure) : Result mapping.MappingFailure := do
-  ok self
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::clone::Clone for mapping_core::mapping::MappingFailure}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 42:9-42:14 -/
-@[reducible]
-def mapping.MappingFailure.Insts.CoreCloneClone : core.clone.Clone
-  mapping.MappingFailure := {
-  clone := mapping.MappingFailure.Insts.CoreCloneClone.clone
-}
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::marker::Copy for mapping_core::mapping::MappingFailure}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 42:16-42:20 -/
-@[reducible]
-def mapping.MappingFailure.Insts.CoreMarkerCopy : core.marker.Copy
-  mapping.MappingFailure := {
-  cloneInst := mapping.MappingFailure.Insts.CoreCloneClone
-}
-
-/-- [mapping_core::mapping::{impl core::fmt::Debug for mapping_core::mapping::MappingFailure}::fmt]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 42:22-42:27
-    Visibility: public -/
-def mapping.MappingFailure.Insts.CoreFmtDebug.fmt
-  (self : mapping.MappingFailure) (f : core.fmt.Formatter) :
-  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
-  := do
-  let dyn := Dyn.mk _ core.fmt.DebugUsize self.completed
-  let dyn1 :=
-    Dyn.mk _ (core.fmt.DebugShared mapping.MappingError.Insts.CoreFmtDebug)
-      self.error
-  core.fmt.Formatter.debug_struct_field2_finish f (toStr
-    "MappingFailure completed error") dyn dyn1
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::fmt::Debug for mapping_core::mapping::MappingFailure}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 42:22-42:27 -/
-@[reducible]
-def mapping.MappingFailure.Insts.CoreFmtDebug : core.fmt.Debug
-  mapping.MappingFailure := {
-  fmt := mapping.MappingFailure.Insts.CoreFmtDebug.fmt
-}
-
-/-- [mapping_core::mapping::{impl core::cmp::PartialEq<mapping_core::mapping::MappingFailure> for mapping_core::mapping::MappingFailure}::eq]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 42:29-42:38
-    Visibility: public -/
-def mapping.MappingFailure.Insts.CoreCmpPartialEqMappingFailure.eq
-  (self : mapping.MappingFailure) (other : mapping.MappingFailure) :
-  Result Bool
-  := do
-  if self.completed = other.completed
-  then
-    mapping.MappingError.Insts.CoreCmpPartialEqMappingError.eq self.error
-      other.error
-  else ok false
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::cmp::PartialEq<mapping_core::mapping::MappingFailure> for mapping_core::mapping::MappingFailure}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 42:29-42:38 -/
-@[reducible]
-impl_def mapping.MappingFailure.Insts.CoreCmpPartialEqMappingFailure :
-  core.cmp.PartialEq mapping.MappingFailure mapping.MappingFailure := {
-  eq := mapping.MappingFailure.Insts.CoreCmpPartialEqMappingFailure.eq
-  ne := core.cmp.PartialEq.ne.trait_default
-    mapping.MappingFailure.Insts.CoreCmpPartialEqMappingFailure
-}
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::marker::StructuralPartialEq for mapping_core::mapping::MappingFailure}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 42:29-42:38 -/
-@[reducible]
-def mapping.MappingFailure.Insts.CoreMarkerStructuralPartialEq :
-  core.marker.StructuralPartialEq mapping.MappingFailure := {
-}
-
-/-- [mapping_core::mapping::{impl core::cmp::Eq for mapping_core::mapping::MappingFailure}::assert_fields_are_eq]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 42:40-42:42
-    Visibility: public -/
-def mapping.MappingFailure.Insts.CoreCmpEq.assert_fields_are_eq
-  (self : mapping.MappingFailure) : Result Unit := do
-  ok ()
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::cmp::Eq for mapping_core::mapping::MappingFailure}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 42:40-42:42 -/
-@[reducible]
-def mapping.MappingFailure.Insts.CoreCmpEq : core.cmp.Eq mapping.MappingFailure
-  := {
-  partialEqInst := mapping.MappingFailure.Insts.CoreCmpPartialEqMappingFailure
-  assert_fields_are_eq :=
-    mapping.MappingFailure.Insts.CoreCmpEq.assert_fields_are_eq
-}
-
-/-- [mapping_core::mapping::Access]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 65:0-65:58
-    Visibility: public -/
-@[discriminant isize]
-inductive mapping.Access where
-| None : mapping.Access
-| ReadOnly : mapping.Access
-| ReadWrite : mapping.Access
-| CopyOnWrite : mapping.Access
-
-/-- [mapping_core::mapping::{impl core::clone::Clone for mapping_core::mapping::Access}::clone]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 64:9-64:14
-    Visibility: public -/
-def mapping.Access.Insts.CoreCloneClone.clone
-  (self : mapping.Access) : Result mapping.Access := do
-  ok self
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::clone::Clone for mapping_core::mapping::Access}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 64:9-64:14 -/
-@[reducible]
-def mapping.Access.Insts.CoreCloneClone : core.clone.Clone mapping.Access := {
-  clone := mapping.Access.Insts.CoreCloneClone.clone
-}
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::marker::Copy for mapping_core::mapping::Access}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 64:16-64:20 -/
-@[reducible]
-def mapping.Access.Insts.CoreMarkerCopy : core.marker.Copy mapping.Access := {
-  cloneInst := mapping.Access.Insts.CoreCloneClone
-}
-
-/-- [mapping_core::mapping::{impl core::fmt::Debug for mapping_core::mapping::Access}::fmt]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 64:22-64:27
-    Visibility: public -/
-def mapping.Access.Insts.CoreFmtDebug.fmt
-  (self : mapping.Access) (f : core.fmt.Formatter) :
-  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
-  := do
-  match self with
-  | mapping.Access.None => core.fmt.Formatter.write_str f (toStr "None")
-  | mapping.Access.ReadOnly =>
-    core.fmt.Formatter.write_str f (toStr "ReadOnly")
-  | mapping.Access.ReadWrite =>
-    core.fmt.Formatter.write_str f (toStr "ReadWrite")
-  | mapping.Access.CopyOnWrite =>
-    core.fmt.Formatter.write_str f (toStr "CopyOnWrite")
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::fmt::Debug for mapping_core::mapping::Access}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 64:22-64:27 -/
-@[reducible]
-def mapping.Access.Insts.CoreFmtDebug : core.fmt.Debug mapping.Access := {
-  fmt := mapping.Access.Insts.CoreFmtDebug.fmt
-}
-
-/-- [mapping_core::mapping::{impl core::cmp::PartialEq<mapping_core::mapping::Access> for mapping_core::mapping::Access}::eq]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 64:29-64:38
-    Visibility: public -/
-def mapping.Access.Insts.CoreCmpPartialEqAccess.eq
-  (self : mapping.Access) (other : mapping.Access) : Result Bool := do
-  let self1 := read_discriminant self
-  let other1 := read_discriminant other
-  ok (self1 = other1)
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::cmp::PartialEq<mapping_core::mapping::Access> for mapping_core::mapping::Access}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 64:29-64:38 -/
-@[reducible]
-impl_def mapping.Access.Insts.CoreCmpPartialEqAccess : core.cmp.PartialEq
-  mapping.Access mapping.Access := {
-  eq := mapping.Access.Insts.CoreCmpPartialEqAccess.eq
-  ne := core.cmp.PartialEq.ne.trait_default
-    mapping.Access.Insts.CoreCmpPartialEqAccess
-}
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::marker::StructuralPartialEq for mapping_core::mapping::Access}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 64:29-64:38 -/
-@[reducible]
-def mapping.Access.Insts.CoreMarkerStructuralPartialEq :
-  core.marker.StructuralPartialEq mapping.Access := {
-}
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::cmp::Eq for mapping_core::mapping::Access}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 64:40-64:42 -/
-@[reducible]
-impl_def mapping.Access.Insts.CoreCmpEq : core.cmp.Eq mapping.Access := {
-  partialEqInst := mapping.Access.Insts.CoreCmpPartialEqAccess
-  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
-    mapping.Access.Insts.CoreCmpEq
-}
-
-/-- [mapping_core::page_entry::Attributes]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 73:0-73:26
-    Visibility: public -/
-@[reducible]
-def page_entry.Attributes := Std.U8
-
 /-- [mapping_core::page_entry::PhysicalFrame]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 55:0-55:34
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 55:0-55:34
     Visibility: public -/
 @[reducible]
 def page_entry.PhysicalFrame := Array Std.U8 5#usize
 
+/-- [mapping_core::page_entry::Attributes]
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 73:0-73:26
+    Visibility: public -/
+@[reducible]
+def page_entry.Attributes := Std.U8
+
 /-- [mapping_core::page_entry::Backing]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 31:0-36:1
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 31:0-36:1
     Visibility: public -/
 @[discriminant u8]
 inductive page_entry.Backing where
@@ -593,14 +60,14 @@ inductive page_entry.Backing where
 | Borrowed : page_entry.PhysicalFrame → page_entry.Backing
 
 /-- [mapping_core::page_entry::Mapping]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 24:0-27:1
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 24:0-27:1
     Visibility: public -/
 structure page_entry.Mapping where
   backing : page_entry.Backing
   attributes : page_entry.Attributes
 
 /-- [mapping_core::page_entry::PageEntry]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 11:0-20:1
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 11:0-20:1
     Visibility: public -/
 @[discriminant u8]
 inductive page_entry.PageEntry where
@@ -611,346 +78,43 @@ inductive page_entry.PageEntry where
 | Writable : page_entry.Mapping → page_entry.PageEntry
 | CopyOnWrite : page_entry.Mapping → page_entry.PageEntry
 
-/-- [mapping_core::mapping::{mapping_core::mapping::Access}::entry]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 68:4-75:5 -/
-def mapping.Access.entry
-  (self : mapping.Access) (page_map : page_entry.Mapping) :
-  Result page_entry.PageEntry
-  := do
-  match self with
-  | mapping.Access.None => ok (page_entry.PageEntry.NoAccess page_map)
-  | mapping.Access.ReadOnly => ok (page_entry.PageEntry.ReadOnly page_map)
-  | mapping.Access.ReadWrite => ok (page_entry.PageEntry.Writable page_map)
-  | mapping.Access.CopyOnWrite =>
-    ok (page_entry.PageEntry.CopyOnWrite page_map)
-
-/-- [mapping_core::mapping::Missing]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 131:0-131:33
+/-- [mapping_core::page_entry::EncodingError]
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 94:0-99:1
     Visibility: public -/
 @[discriminant isize]
-inductive mapping.Missing where
-| Skip : mapping.Missing
-| Reject : mapping.Missing
+inductive page_entry.EncodingError where
+| InvalidPhysicalWidth : page_entry.EncodingError
+| FrameOutOfRange : page_entry.EncodingError
+| InvalidVirtualAddress : page_entry.EncodingError
+| InvalidEncoding : page_entry.EncodingError
 
-/-- [mapping_core::mapping::{impl core::clone::Clone for mapping_core::mapping::Missing}::clone]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 130:9-130:14
-    Visibility: public -/
-def mapping.Missing.Insts.CoreCloneClone.clone
-  (self : mapping.Missing) : Result mapping.Missing := do
-  ok self
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::clone::Clone for mapping_core::mapping::Missing}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 130:9-130:14 -/
-@[reducible]
-def mapping.Missing.Insts.CoreCloneClone : core.clone.Clone mapping.Missing
-  := {
-  clone := mapping.Missing.Insts.CoreCloneClone.clone
-}
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::marker::Copy for mapping_core::mapping::Missing}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 130:16-130:20 -/
-@[reducible]
-def mapping.Missing.Insts.CoreMarkerCopy : core.marker.Copy mapping.Missing
-  := {
-  cloneInst := mapping.Missing.Insts.CoreCloneClone
-}
-
-/-- [mapping_core::mapping::{impl core::fmt::Debug for mapping_core::mapping::Missing}::fmt]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 130:22-130:27
-    Visibility: public -/
-def mapping.Missing.Insts.CoreFmtDebug.fmt
-  (self : mapping.Missing) (f : core.fmt.Formatter) :
-  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
-  := do
-  match self with
-  | mapping.Missing.Skip => core.fmt.Formatter.write_str f (toStr "Skip")
-  | mapping.Missing.Reject => core.fmt.Formatter.write_str f (toStr "Reject")
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::fmt::Debug for mapping_core::mapping::Missing}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 130:22-130:27 -/
-@[reducible]
-def mapping.Missing.Insts.CoreFmtDebug : core.fmt.Debug mapping.Missing := {
-  fmt := mapping.Missing.Insts.CoreFmtDebug.fmt
-}
-
-/-- [mapping_core::mapping::{impl core::cmp::PartialEq<mapping_core::mapping::Missing> for mapping_core::mapping::Missing}::eq]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 130:29-130:38
-    Visibility: public -/
-def mapping.Missing.Insts.CoreCmpPartialEqMissing.eq
-  (self : mapping.Missing) (other : mapping.Missing) : Result Bool := do
-  let self1 := read_discriminant self
-  let other1 := read_discriminant other
-  ok (self1 = other1)
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::cmp::PartialEq<mapping_core::mapping::Missing> for mapping_core::mapping::Missing}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 130:29-130:38 -/
-@[reducible]
-impl_def mapping.Missing.Insts.CoreCmpPartialEqMissing : core.cmp.PartialEq
-  mapping.Missing mapping.Missing := {
-  eq := mapping.Missing.Insts.CoreCmpPartialEqMissing.eq
-  ne := core.cmp.PartialEq.ne.trait_default
-    mapping.Missing.Insts.CoreCmpPartialEqMissing
-}
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::marker::StructuralPartialEq for mapping_core::mapping::Missing}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 130:29-130:38 -/
-@[reducible]
-def mapping.Missing.Insts.CoreMarkerStructuralPartialEq :
-  core.marker.StructuralPartialEq mapping.Missing := {
-}
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::cmp::Eq for mapping_core::mapping::Missing}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 130:40-130:42 -/
-@[reducible]
-impl_def mapping.Missing.Insts.CoreCmpEq : core.cmp.Eq mapping.Missing := {
-  partialEqInst := mapping.Missing.Insts.CoreCmpPartialEqMissing
-  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
-    mapping.Missing.Insts.CoreCmpEq
-}
-
-/-- [mapping_core::mapping::Protection]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 136:0-136:49
-    Visibility: public -/
-@[discriminant u8]
-inductive mapping.Protection where
-| None : mapping.Protection
-| ReadOnly : mapping.Protection
-| ReadWrite : mapping.Protection
-
-/-- [mapping_core::mapping::{impl core::clone::Clone for mapping_core::mapping::Protection}::clone]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 135:9-135:14
-    Visibility: public -/
-def mapping.Protection.Insts.CoreCloneClone.clone
-  (self : mapping.Protection) : Result mapping.Protection := do
-  ok self
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::clone::Clone for mapping_core::mapping::Protection}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 135:9-135:14 -/
-@[reducible]
-def mapping.Protection.Insts.CoreCloneClone : core.clone.Clone
-  mapping.Protection := {
-  clone := mapping.Protection.Insts.CoreCloneClone.clone
-}
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::marker::Copy for mapping_core::mapping::Protection}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 135:16-135:20 -/
-@[reducible]
-def mapping.Protection.Insts.CoreMarkerCopy : core.marker.Copy
-  mapping.Protection := {
-  cloneInst := mapping.Protection.Insts.CoreCloneClone
-}
-
-/-- [mapping_core::mapping::{impl core::fmt::Debug for mapping_core::mapping::Protection}::fmt]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 135:22-135:27
-    Visibility: public -/
-def mapping.Protection.Insts.CoreFmtDebug.fmt
-  (self : mapping.Protection) (f : core.fmt.Formatter) :
-  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
-  := do
-  match self with
-  | mapping.Protection.None => core.fmt.Formatter.write_str f (toStr "None")
-  | mapping.Protection.ReadOnly =>
-    core.fmt.Formatter.write_str f (toStr "ReadOnly")
-  | mapping.Protection.ReadWrite =>
-    core.fmt.Formatter.write_str f (toStr "ReadWrite")
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::fmt::Debug for mapping_core::mapping::Protection}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 135:22-135:27 -/
-@[reducible]
-def mapping.Protection.Insts.CoreFmtDebug : core.fmt.Debug mapping.Protection
-  := {
-  fmt := mapping.Protection.Insts.CoreFmtDebug.fmt
-}
-
-/-- [mapping_core::mapping::{impl core::cmp::PartialEq<mapping_core::mapping::Protection> for mapping_core::mapping::Protection}::eq]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 135:29-135:38
-    Visibility: public -/
-def mapping.Protection.Insts.CoreCmpPartialEqProtection.eq
-  (self : mapping.Protection) (other : mapping.Protection) : Result Bool := do
-  let self1 := read_discriminant self
-  let other1 := read_discriminant other
-  ok (self1 = other1)
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::cmp::PartialEq<mapping_core::mapping::Protection> for mapping_core::mapping::Protection}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 135:29-135:38 -/
-@[reducible]
-impl_def mapping.Protection.Insts.CoreCmpPartialEqProtection :
-  core.cmp.PartialEq mapping.Protection mapping.Protection := {
-  eq := mapping.Protection.Insts.CoreCmpPartialEqProtection.eq
-  ne := core.cmp.PartialEq.ne.trait_default
-    mapping.Protection.Insts.CoreCmpPartialEqProtection
-}
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::marker::StructuralPartialEq for mapping_core::mapping::Protection}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 135:29-135:38 -/
-@[reducible]
-def mapping.Protection.Insts.CoreMarkerStructuralPartialEq :
-  core.marker.StructuralPartialEq mapping.Protection := {
-}
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::cmp::Eq for mapping_core::mapping::Protection}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 135:40-135:42 -/
-@[reducible]
-impl_def mapping.Protection.Insts.CoreCmpEq : core.cmp.Eq mapping.Protection
-  := {
-  partialEqInst := mapping.Protection.Insts.CoreCmpPartialEqProtection
-  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
-    mapping.Protection.Insts.CoreCmpEq
-}
-
-/-- [mapping_core::mapping::Edit]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 140:0-146:1
+/-- [mapping_core::mapping::MappingError]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 28:0-35:1
     Visibility: public -/
 @[discriminant isize]
-inductive mapping.Edit where
-| ReserveZero : mapping.Protection → Bool → Bool → mapping.Edit
-| CommitZero : mapping.Edit
-| Protect : mapping.Protection → Bool → mapping.Missing → mapping.Edit
-| Discard : mapping.Edit
-| MakePrivate : mapping.Edit
+inductive mapping.MappingError where
+| InvalidAddress : mapping.MappingError
+| AlreadyMapped : mapping.MappingError
+| InvalidFrame : mapping.MappingError
+| Unsupported : mapping.MappingError
+| NeedPages : mapping.MappingError
+| Encoding : page_entry.EncodingError → mapping.MappingError
 
-/-- [mapping_core::mapping::{impl core::clone::Clone for mapping_core::mapping::Edit}::clone]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 139:9-139:14
+/-- [mapping_core::mapping::MappingFailure]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 43:0-46:1
     Visibility: public -/
-def mapping.Edit.Insts.CoreCloneClone.clone
-  (self : mapping.Edit) : Result mapping.Edit := do
-  ok self
+structure mapping.MappingFailure where
+  completed : Std.Usize
+  error : mapping.MappingError
 
-/-- Trait implementation: [mapping_core::mapping::{impl core::clone::Clone for mapping_core::mapping::Edit}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 139:9-139:14 -/
-@[reducible]
-def mapping.Edit.Insts.CoreCloneClone : core.clone.Clone mapping.Edit := {
-  clone := mapping.Edit.Insts.CoreCloneClone.clone
-}
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::marker::Copy for mapping_core::mapping::Edit}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 139:16-139:20 -/
-@[reducible]
-def mapping.Edit.Insts.CoreMarkerCopy : core.marker.Copy mapping.Edit := {
-  cloneInst := mapping.Edit.Insts.CoreCloneClone
-}
-
-/-- [mapping_core::mapping::{impl core::fmt::Debug for mapping_core::mapping::Edit}::fmt]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 139:22-139:27
+/-- [mapping_core::mapping::UserPage]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 8:0-8:25
     Visibility: public -/
-def mapping.Edit.Insts.CoreFmtDebug.fmt
-  (self : mapping.Edit) (f : core.fmt.Formatter) :
-  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
-  := do
-  match self with
-  | mapping.Edit.ReserveZero __self_0 __self_1 __self_2 =>
-    let __self_01 := Dyn.mk _ mapping.Protection.Insts.CoreFmtDebug __self_0
-    let __self_11 := Dyn.mk _ core.fmt.DebugBool __self_1
-    let __self_21 :=
-      Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugBool) __self_2
-    core.fmt.Formatter.debug_struct_field3_finish f (toStr
-      "ReserveZero access executable only_if_vacant") __self_01 __self_11
-      __self_21
-  | mapping.Edit.CommitZero =>
-    core.fmt.Formatter.write_str f (toStr "CommitZero")
-  | mapping.Edit.Protect __self_0 __self_1 __self_2 =>
-    let __self_01 := Dyn.mk _ mapping.Protection.Insts.CoreFmtDebug __self_0
-    let __self_11 := Dyn.mk _ core.fmt.DebugBool __self_1
-    let __self_21 :=
-      Dyn.mk _ (core.fmt.DebugShared mapping.Missing.Insts.CoreFmtDebug)
-        __self_2
-    core.fmt.Formatter.debug_struct_field3_finish f (toStr
-      "Protect access executable missing") __self_01 __self_11 __self_21
-  | mapping.Edit.Discard => core.fmt.Formatter.write_str f (toStr "Discard")
-  | mapping.Edit.MakePrivate =>
-    core.fmt.Formatter.write_str f (toStr "MakePrivate")
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::fmt::Debug for mapping_core::mapping::Edit}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 139:22-139:27 -/
 @[reducible]
-def mapping.Edit.Insts.CoreFmtDebug : core.fmt.Debug mapping.Edit := {
-  fmt := mapping.Edit.Insts.CoreFmtDebug.fmt
-}
-
-/-- [mapping_core::mapping::{impl core::cmp::PartialEq<mapping_core::mapping::Edit> for mapping_core::mapping::Edit}::eq]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 139:29-139:38
-    Visibility: public -/
-def mapping.Edit.Insts.CoreCmpPartialEqEdit.eq
-  (self : mapping.Edit) (other : mapping.Edit) : Result Bool := do
-  let self1 := read_discriminant self
-  let other1 := read_discriminant other
-  if self1 = other1
-  then
-    match self with
-    | mapping.Edit.ReserveZero __self_0 __self_1 __self_2 =>
-      match other with
-      | mapping.Edit.ReserveZero __arg1_0 __arg1_1 __arg1_2 =>
-        let b ← core.cmp.impls.PartialEqBool.eq __self_1 __arg1_1
-        if b
-        then
-          let b1 ← core.cmp.impls.PartialEqBool.eq __self_2 __arg1_2
-          if b1
-          then
-            mapping.Protection.Insts.CoreCmpPartialEqProtection.eq __self_0
-              __arg1_0
-          else ok false
-        else ok false
-      | mapping.Edit.CommitZero => ok true
-      | mapping.Edit.Protect _ _ _ => ok true
-      | mapping.Edit.Discard => ok true
-      | mapping.Edit.MakePrivate => ok true
-    | mapping.Edit.CommitZero => ok true
-    | mapping.Edit.Protect __self_0 __self_1 __self_2 =>
-      match other with
-      | mapping.Edit.ReserveZero _ _ _ => ok true
-      | mapping.Edit.CommitZero => ok true
-      | mapping.Edit.Protect __arg1_0 __arg1_1 __arg1_2 =>
-        let b ← core.cmp.impls.PartialEqBool.eq __self_1 __arg1_1
-        if b
-        then
-          let b1 ←
-            mapping.Protection.Insts.CoreCmpPartialEqProtection.eq __self_0
-              __arg1_0
-          if b1
-          then
-            mapping.Missing.Insts.CoreCmpPartialEqMissing.eq __self_2 __arg1_2
-          else ok false
-        else ok false
-      | mapping.Edit.Discard => ok true
-      | mapping.Edit.MakePrivate => ok true
-    | mapping.Edit.Discard => ok true
-    | mapping.Edit.MakePrivate => ok true
-  else ok false
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::cmp::PartialEq<mapping_core::mapping::Edit> for mapping_core::mapping::Edit}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 139:29-139:38 -/
-@[reducible]
-impl_def mapping.Edit.Insts.CoreCmpPartialEqEdit : core.cmp.PartialEq
-  mapping.Edit mapping.Edit := {
-  eq := mapping.Edit.Insts.CoreCmpPartialEqEdit.eq
-  ne := core.cmp.PartialEq.ne.trait_default
-    mapping.Edit.Insts.CoreCmpPartialEqEdit
-}
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::marker::StructuralPartialEq for mapping_core::mapping::Edit}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 139:29-139:38 -/
-@[reducible]
-def mapping.Edit.Insts.CoreMarkerStructuralPartialEq :
-  core.marker.StructuralPartialEq mapping.Edit := {
-}
-
-/-- [mapping_core::mapping::{impl core::cmp::Eq for mapping_core::mapping::Edit}::assert_fields_are_eq]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 139:40-139:42
-    Visibility: public -/
-def mapping.Edit.Insts.CoreCmpEq.assert_fields_are_eq
-  (self : mapping.Edit) : Result Unit := do
-  ok ()
-
-/-- Trait implementation: [mapping_core::mapping::{impl core::cmp::Eq for mapping_core::mapping::Edit}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 139:40-139:42 -/
-@[reducible]
-def mapping.Edit.Insts.CoreCmpEq : core.cmp.Eq mapping.Edit := {
-  partialEqInst := mapping.Edit.Insts.CoreCmpPartialEqEdit
-  assert_fields_are_eq := mapping.Edit.Insts.CoreCmpEq.assert_fields_are_eq
-}
+def mapping.UserPage := Std.U64
 
 /-- Trait declaration: [mapping_core::mapping::EditMappings]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 150:0-155:1
+    Source: 'arch-abi/lean/../src/backend/mapping.rs', lines 8:0-13:1
     Visibility: public -/
 structure mapping.EditMappings (Self : Type _) where
   read_run : Self → mapping.UserPage → Std.Usize → Result
@@ -963,7 +127,7 @@ structure mapping.EditMappings (Self : Type _) where
   release : Self → page_entry.PhysicalFrame → Result Self
 
 /-- [mapping_core::mapping::mapped]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 157:0-163:1 -/
+    Source: 'arch-abi/lean/../src/backend/mapping.rs', lines 15:0-21:1 -/
 def mapping.mapped
   (entry : page_entry.PageEntry) : Result (Option page_entry.Mapping) := do
   match entry with
@@ -975,7 +139,7 @@ def mapping.mapped
   | page_entry.PageEntry.CopyOnWrite mapping => ok (some mapping)
 
 /-- [mapping_core::page_entry::{impl core::cmp::PartialEq<mapping_core::page_entry::Attributes> for mapping_core::page_entry::Attributes}::eq]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 72:38-72:47
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 72:38-72:47
     Visibility: public -/
 def page_entry.Attributes.Insts.CoreCmpPartialEqAttributes.eq
   (self : page_entry.Attributes) (other : page_entry.Attributes) :
@@ -984,7 +148,7 @@ def page_entry.Attributes.Insts.CoreCmpPartialEqAttributes.eq
   ok (self = other)
 
 /-- [mapping_core::page_entry::{impl core::cmp::PartialEq<mapping_core::page_entry::PhysicalFrame> for mapping_core::page_entry::PhysicalFrame}::eq]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 54:29-54:38
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 54:29-54:38
     Visibility: public -/
 def page_entry.PhysicalFrame.Insts.CoreCmpPartialEqPhysicalFrame.eq
   (self : page_entry.PhysicalFrame) (other : page_entry.PhysicalFrame) :
@@ -993,7 +157,7 @@ def page_entry.PhysicalFrame.Insts.CoreCmpPartialEqPhysicalFrame.eq
   core.array.equality.PartialEqArray.eq core.cmp.PartialEqU8 self other
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::cmp::PartialEq<mapping_core::page_entry::PhysicalFrame> for mapping_core::page_entry::PhysicalFrame}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 54:29-54:38 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 54:29-54:38 -/
 @[reducible]
 impl_def page_entry.PhysicalFrame.Insts.CoreCmpPartialEqPhysicalFrame :
   core.cmp.PartialEq page_entry.PhysicalFrame page_entry.PhysicalFrame := {
@@ -1003,7 +167,7 @@ impl_def page_entry.PhysicalFrame.Insts.CoreCmpPartialEqPhysicalFrame :
 }
 
 /-- [mapping_core::page_entry::{impl core::cmp::PartialEq<mapping_core::page_entry::Backing> for mapping_core::page_entry::Backing}::eq]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 30:29-30:38
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 30:29-30:38
     Visibility: public -/
 def page_entry.Backing.Insts.CoreCmpPartialEqBacking.eq
   (self : page_entry.Backing) (other : page_entry.Backing) : Result Bool := do
@@ -1027,7 +191,7 @@ def page_entry.Backing.Insts.CoreCmpPartialEqBacking.eq
   else ok false
 
 /-- [mapping_core::page_entry::{impl core::cmp::PartialEq<mapping_core::page_entry::Mapping> for mapping_core::page_entry::Mapping}::eq]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 23:29-23:38
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 23:29-23:38
     Visibility: public -/
 def page_entry.Mapping.Insts.CoreCmpPartialEqMapping.eq
   (self : page_entry.Mapping) (other : page_entry.Mapping) : Result Bool := do
@@ -1041,7 +205,7 @@ def page_entry.Mapping.Insts.CoreCmpPartialEqMapping.eq
   else ok false
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::cmp::PartialEq<mapping_core::page_entry::Mapping> for mapping_core::page_entry::Mapping}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 23:29-23:38 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 23:29-23:38 -/
 @[reducible]
 impl_def page_entry.Mapping.Insts.CoreCmpPartialEqMapping : core.cmp.PartialEq
   page_entry.Mapping page_entry.Mapping := {
@@ -1051,7 +215,7 @@ impl_def page_entry.Mapping.Insts.CoreCmpPartialEqMapping : core.cmp.PartialEq
 }
 
 /-- [mapping_core::page_entry::{impl core::cmp::PartialEq<mapping_core::page_entry::PageEntry> for mapping_core::page_entry::PageEntry}::eq]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 10:29-10:38
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 10:29-10:38
     Visibility: public -/
 def page_entry.PageEntry.Insts.CoreCmpPartialEqPageEntry.eq
   (self : page_entry.PageEntry) (other : page_entry.PageEntry) :
@@ -1102,8 +266,110 @@ def page_entry.PageEntry.Insts.CoreCmpPartialEqPageEntry.eq
         page_entry.Mapping.Insts.CoreCmpPartialEqMapping.eq __self_0 __arg1_0
   else ok false
 
+/-- [mapping_core::page_entry::{impl core::cmp::PartialEq<mapping_core::page_entry::EncodingError> for mapping_core::page_entry::EncodingError}::eq]:
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 93:29-93:38
+    Visibility: public -/
+def page_entry.EncodingError.Insts.CoreCmpPartialEqEncodingError.eq
+  (self : page_entry.EncodingError) (other : page_entry.EncodingError) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [mapping_core::page_entry::{impl core::cmp::PartialEq<mapping_core::page_entry::EncodingError> for mapping_core::page_entry::EncodingError}]
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 93:29-93:38 -/
+@[reducible]
+impl_def page_entry.EncodingError.Insts.CoreCmpPartialEqEncodingError :
+  core.cmp.PartialEq page_entry.EncodingError page_entry.EncodingError := {
+  eq := page_entry.EncodingError.Insts.CoreCmpPartialEqEncodingError.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    page_entry.EncodingError.Insts.CoreCmpPartialEqEncodingError
+}
+
+/-- [mapping_core::mapping::{impl core::cmp::PartialEq<mapping_core::mapping::MappingError> for mapping_core::mapping::MappingError}::eq]:
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 27:29-27:38
+    Visibility: public -/
+def mapping.MappingError.Insts.CoreCmpPartialEqMappingError.eq
+  (self : mapping.MappingError) (other : mapping.MappingError) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  if self1 = other1
+  then
+    match self with
+    | mapping.MappingError.InvalidAddress => ok true
+    | mapping.MappingError.AlreadyMapped => ok true
+    | mapping.MappingError.InvalidFrame => ok true
+    | mapping.MappingError.Unsupported => ok true
+    | mapping.MappingError.NeedPages => ok true
+    | mapping.MappingError.Encoding __self_0 =>
+      match other with
+      | mapping.MappingError.InvalidAddress => ok true
+      | mapping.MappingError.AlreadyMapped => ok true
+      | mapping.MappingError.InvalidFrame => ok true
+      | mapping.MappingError.Unsupported => ok true
+      | mapping.MappingError.NeedPages => ok true
+      | mapping.MappingError.Encoding __arg1_0 =>
+        page_entry.EncodingError.Insts.CoreCmpPartialEqEncodingError.eq
+          __self_0 __arg1_0
+  else ok false
+
+/-- [mapping_core::mapping::{mapping_core::mapping::UserPage}::new]:
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 10:4-16:5
+    Visibility: public -/
+def mapping.UserPage.new
+  (address : Std.U64) :
+  Result (core.result.Result mapping.UserPage mapping.MappingError)
+  := do
+  let i ← lift (address &&& 4095#u64)
+  if i != 0#u64
+  then ok (core.result.Result.Err mapping.MappingError.InvalidAddress)
+  else
+    if address < 3221225472#u64
+    then ok (core.result.Result.Ok address)
+    else
+      if address >= 549755813888#u64
+      then
+        if address < 140737488355328#u64
+        then ok (core.result.Result.Ok address)
+        else ok (core.result.Result.Err mapping.MappingError.InvalidAddress)
+      else ok (core.result.Result.Err mapping.MappingError.InvalidAddress)
+
+/-- [mapping_core::mapping::{mapping_core::mapping::UserPage}::offset]:
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 18:4-24:5
+    Visibility: public -/
+def mapping.UserPage.offset
+  (self : mapping.UserPage) (pages : Std.Usize) :
+  Result (core.result.Result mapping.UserPage mapping.MappingError)
+  := do
+  let i ← lift (UScalar.cast .U64 pages)
+  let o ← lift (U64.checked_mul i 4096#u64)
+  let r ← core.option.Option.ok_or o mapping.MappingError.InvalidAddress
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let o1 ← lift (U64.checked_add self val)
+    let r1 ← core.option.Option.ok_or o1 mapping.MappingError.InvalidAddress
+    let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+    match cf1 with
+    | core.ops.control_flow.ControlFlow.Continue val1 =>
+      if self < 3221225472#u64
+      then
+        if val1 >= 3221225472#u64
+        then ok (core.result.Result.Err mapping.MappingError.InvalidAddress)
+        else mapping.UserPage.new val1
+      else mapping.UserPage.new val1
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        mapping.UserPage (core.convert.FromSame mapping.MappingError) residual
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      mapping.UserPage (core.convert.FromSame mapping.MappingError) residual
+
 /-- [mapping_core::mapping::precheck_range]: loop body 0:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 173:4-196:1 -/
+    Source: 'arch-abi/lean/../src/backend/mapping.rs', lines 31:4-54:1 -/
 @[rust_loop_body]
 def mapping.precheck_range_loop.body
   {T0 : Type _} (EditMappingsInst : mapping.EditMappings T0)
@@ -1156,7 +422,7 @@ def mapping.precheck_range_loop.body
   else ok (done (core.result.Result.Ok first_run, ops))
 
 /-- [mapping_core::mapping::precheck_range]: loop 0:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 173:4-196:1 -/
+    Source: 'arch-abi/lean/../src/backend/mapping.rs', lines 31:4-54:1 -/
 @[rust_loop]
 def mapping.precheck_range_loop
   {T0 : Type _} (EditMappingsInst : mapping.EditMappings T0) (ops : T0)
@@ -1172,7 +438,7 @@ def mapping.precheck_range_loop
     (ops, first_run, offset)
 
 /-- [mapping_core::mapping::precheck_range]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 165:0-196:1 -/
+    Source: 'arch-abi/lean/../src/backend/mapping.rs', lines 23:0-54:1 -/
 @[reducible]
 def mapping.precheck_range
   {T0 : Type _} (EditMappingsInst : mapping.EditMappings T0) (ops : T0)
@@ -1185,7 +451,7 @@ def mapping.precheck_range
     0#usize
 
 /-- [mapping_core::page_entry::{mapping_core::page_entry::Attributes}::with_executable]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 79:4-79:107
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 79:4-79:107
     Visibility: public -/
 def page_entry.Attributes.with_executable
   (self : page_entry.Attributes) (executable : Bool) :
@@ -1198,13 +464,13 @@ def page_entry.Attributes.with_executable
   ok i3
 
 /-- [mapping_core::page_entry::{mapping_core::page_entry::Attributes}::EXECUTABLE]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 75:4-75:41
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 75:4-75:41
     Visibility: public -/
 @[global_simps, irreducible]
 def page_entry.Attributes.EXECUTABLE : page_entry.Attributes := 1#u8
 
 /-- [mapping_core::page_entry::{mapping_core::page_entry::Backing}::frame]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 38:4-40:5
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 38:4-40:5
     Visibility: public -/
 def page_entry.Backing.frame
   (self : page_entry.Backing) : Result page_entry.PhysicalFrame := do
@@ -1212,8 +478,147 @@ def page_entry.Backing.frame
   | page_entry.Backing.Owned frame => ok frame
   | page_entry.Backing.Borrowed frame => ok frame
 
+/-- [mapping_core::mapping::Protection]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 136:0-136:49
+    Visibility: public -/
+@[discriminant u8]
+inductive mapping.Protection where
+| None : mapping.Protection
+| ReadOnly : mapping.Protection
+| ReadWrite : mapping.Protection
+
+/-- [mapping_core::mapping::Missing]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 131:0-131:33
+    Visibility: public -/
+@[discriminant isize]
+inductive mapping.Missing where
+| Skip : mapping.Missing
+| Reject : mapping.Missing
+
+/-- [mapping_core::mapping::Edit]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 140:0-146:1
+    Visibility: public -/
+@[discriminant isize]
+inductive mapping.Edit where
+| ReserveZero : mapping.Protection → Bool → Bool → mapping.Edit
+| CommitZero : mapping.Edit
+| Protect : mapping.Protection → Bool → mapping.Missing → mapping.Edit
+| Discard : mapping.Edit
+| MakePrivate : mapping.Edit
+
+/-- [mapping_core::mapping::{impl core::cmp::PartialEq<mapping_core::mapping::Protection> for mapping_core::mapping::Protection}::eq]:
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 135:29-135:38
+    Visibility: public -/
+def mapping.Protection.Insts.CoreCmpPartialEqProtection.eq
+  (self : mapping.Protection) (other : mapping.Protection) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::cmp::PartialEq<mapping_core::mapping::Protection> for mapping_core::mapping::Protection}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 135:29-135:38 -/
+@[reducible]
+impl_def mapping.Protection.Insts.CoreCmpPartialEqProtection :
+  core.cmp.PartialEq mapping.Protection mapping.Protection := {
+  eq := mapping.Protection.Insts.CoreCmpPartialEqProtection.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    mapping.Protection.Insts.CoreCmpPartialEqProtection
+}
+
+/-- [mapping_core::mapping::{impl core::cmp::PartialEq<mapping_core::mapping::Missing> for mapping_core::mapping::Missing}::eq]:
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 130:29-130:38
+    Visibility: public -/
+def mapping.Missing.Insts.CoreCmpPartialEqMissing.eq
+  (self : mapping.Missing) (other : mapping.Missing) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::cmp::PartialEq<mapping_core::mapping::Missing> for mapping_core::mapping::Missing}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 130:29-130:38 -/
+@[reducible]
+impl_def mapping.Missing.Insts.CoreCmpPartialEqMissing : core.cmp.PartialEq
+  mapping.Missing mapping.Missing := {
+  eq := mapping.Missing.Insts.CoreCmpPartialEqMissing.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    mapping.Missing.Insts.CoreCmpPartialEqMissing
+}
+
+/-- [mapping_core::mapping::{impl core::cmp::PartialEq<mapping_core::mapping::Edit> for mapping_core::mapping::Edit}::eq]:
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 139:29-139:38
+    Visibility: public -/
+def mapping.Edit.Insts.CoreCmpPartialEqEdit.eq
+  (self : mapping.Edit) (other : mapping.Edit) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  if self1 = other1
+  then
+    match self with
+    | mapping.Edit.ReserveZero __self_0 __self_1 __self_2 =>
+      match other with
+      | mapping.Edit.ReserveZero __arg1_0 __arg1_1 __arg1_2 =>
+        let b ← core.cmp.impls.PartialEqBool.eq __self_1 __arg1_1
+        if b
+        then
+          let b1 ← core.cmp.impls.PartialEqBool.eq __self_2 __arg1_2
+          if b1
+          then
+            mapping.Protection.Insts.CoreCmpPartialEqProtection.eq __self_0
+              __arg1_0
+          else ok false
+        else ok false
+      | mapping.Edit.CommitZero => ok true
+      | mapping.Edit.Protect _ _ _ => ok true
+      | mapping.Edit.Discard => ok true
+      | mapping.Edit.MakePrivate => ok true
+    | mapping.Edit.CommitZero => ok true
+    | mapping.Edit.Protect __self_0 __self_1 __self_2 =>
+      match other with
+      | mapping.Edit.ReserveZero _ _ _ => ok true
+      | mapping.Edit.CommitZero => ok true
+      | mapping.Edit.Protect __arg1_0 __arg1_1 __arg1_2 =>
+        let b ← core.cmp.impls.PartialEqBool.eq __self_1 __arg1_1
+        if b
+        then
+          let b1 ←
+            mapping.Protection.Insts.CoreCmpPartialEqProtection.eq __self_0
+              __arg1_0
+          if b1
+          then
+            mapping.Missing.Insts.CoreCmpPartialEqMissing.eq __self_2 __arg1_2
+          else ok false
+        else ok false
+      | mapping.Edit.Discard => ok true
+      | mapping.Edit.MakePrivate => ok true
+    | mapping.Edit.Discard => ok true
+    | mapping.Edit.MakePrivate => ok true
+  else ok false
+
+/-- [mapping_core::mapping::Access]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 65:0-65:58
+    Visibility: public -/
+@[discriminant isize]
+inductive mapping.Access where
+| None : mapping.Access
+| ReadOnly : mapping.Access
+| ReadWrite : mapping.Access
+| CopyOnWrite : mapping.Access
+
+/-- [mapping_core::mapping::{mapping_core::mapping::Access}::entry]:
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 68:4-75:5 -/
+def mapping.Access.entry
+  (self : mapping.Access) (page_map : page_entry.Mapping) :
+  Result page_entry.PageEntry
+  := do
+  match self with
+  | mapping.Access.None => ok (page_entry.PageEntry.NoAccess page_map)
+  | mapping.Access.ReadOnly => ok (page_entry.PageEntry.ReadOnly page_map)
+  | mapping.Access.ReadWrite => ok (page_entry.PageEntry.Writable page_map)
+  | mapping.Access.CopyOnWrite =>
+    ok (page_entry.PageEntry.CopyOnWrite page_map)
+
 /-- [mapping_core::mapping::edit_loop]: loop body 0:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 207:4-283:1 -/
+    Source: 'arch-abi/lean/../src/backend/mapping.rs', lines 65:4-141:1 -/
 @[rust_loop_body]
 def mapping.edit_loop_loop.body
   {T0 : Type _} (EditMappingsInst : mapping.EditMappings T0)
@@ -1652,7 +1057,7 @@ def mapping.edit_loop_loop.body
   else ok (done (core.result.Result.Ok (), ops))
 
 /-- [mapping_core::mapping::edit_loop]: loop 0:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 207:4-283:1 -/
+    Source: 'arch-abi/lean/../src/backend/mapping.rs', lines 65:4-141:1 -/
 @[rust_loop]
 def mapping.edit_loop_loop
   {T0 : Type _} (EditMappingsInst : mapping.EditMappings T0) (ops : T0)
@@ -1668,7 +1073,7 @@ def mapping.edit_loop_loop
     (ops, first_run, completed)
 
 /-- [mapping_core::mapping::edit_loop]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 198:0-283:1 -/
+    Source: 'arch-abi/lean/../src/backend/mapping.rs', lines 56:0-141:1 -/
 @[reducible]
 def mapping.edit_loop
   {T0 : Type _} (EditMappingsInst : mapping.EditMappings T0) (ops : T0)
@@ -1681,14 +1086,14 @@ def mapping.edit_loop
     first_run 0#usize
 
 /-- [mapping_core::page_entry::{impl core::default::Default for mapping_core::page_entry::Attributes}::default]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 72:29-72:36
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 72:29-72:36
     Visibility: public -/
 def page_entry.Attributes.Insts.CoreDefaultDefault.default
   : Result page_entry.Attributes := do
   ok (core.default.DefaultU8.default)
 
 /-- [mapping_core::mapping::edit_range]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 285:0-315:1
+    Source: 'arch-abi/lean/../src/backend/mapping.rs', lines 143:0-173:1
     Visibility: public -/
 def mapping.edit_range
   {T0 : Type _} (EditMappingsInst : mapping.EditMappings T0) (ops : T0)
@@ -1817,7 +1222,7 @@ def mapping.edit_range
       ok (core.result.Result.Err { completed := 0#usize, error }, ops)
 
 /-- Trait declaration: [mapping_core::mapping::Rearrange]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 320:0-327:1
+    Source: 'arch-abi/lean/../src/backend/mapping.rs', lines 178:0-185:1
     Visibility: public -/
 structure mapping.Rearrange (Self : Type _) where
   read : Self → mapping.UserPage → Result ((core.result.Result
@@ -1832,7 +1237,7 @@ structure mapping.Rearrange (Self : Type _) where
   release : Self → page_entry.PageEntry → Result Self
 
 /-- [mapping_core::mapping::rearrange_prepare]: loop body 0:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 337:4-348:1 -/
+    Source: 'arch-abi/lean/../src/backend/mapping.rs', lines 195:4-206:1 -/
 @[rust_loop_body]
 def mapping.rearrange_prepare_loop.body
   {T0 : Type _} (RearrangeInst : mapping.Rearrange T0) (a : mapping.UserPage)
@@ -1916,7 +1321,7 @@ def mapping.rearrange_prepare_loop.body
   else ok (done (core.result.Result.Ok (), ops))
 
 /-- [mapping_core::mapping::rearrange_prepare]: loop 0:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 337:4-348:1 -/
+    Source: 'arch-abi/lean/../src/backend/mapping.rs', lines 195:4-206:1 -/
 @[rust_loop]
 def mapping.rearrange_prepare_loop
   {T0 : Type _} (RearrangeInst : mapping.Rearrange T0) (ops : T0)
@@ -1930,7 +1335,7 @@ def mapping.rearrange_prepare_loop
     (ops, i)
 
 /-- [mapping_core::mapping::rearrange_prepare]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 329:0-348:1 -/
+    Source: 'arch-abi/lean/../src/backend/mapping.rs', lines 187:0-206:1 -/
 @[reducible]
 def mapping.rearrange_prepare
   {T0 : Type _} (RearrangeInst : mapping.Rearrange T0) (ops : T0)
@@ -1940,8 +1345,14 @@ def mapping.rearrange_prepare
   := do
   mapping.rearrange_prepare_loop RearrangeInst ops a b count swap 0#usize
 
+/-- [mapping_core::mapping::{mapping_core::mapping::UserPage}::address]:
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 17:4-17:48
+    Visibility: public -/
+def mapping.UserPage.address (self : mapping.UserPage) : Result Std.U64 := do
+  ok self
+
 /-- [mapping_core::mapping::rearrange_apply]: loop body 0:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 360:4-382:1 -/
+    Source: 'arch-abi/lean/../src/backend/mapping.rs', lines 218:4-240:1 -/
 @[rust_loop_body]
 def mapping.rearrange_apply_loop.body
   {T0 : Type _} (RearrangeInst : mapping.Rearrange T0) (a : mapping.UserPage)
@@ -2038,7 +1449,7 @@ def mapping.rearrange_apply_loop.body
   else ok (done (core.result.Result.Ok (), ops))
 
 /-- [mapping_core::mapping::rearrange_apply]: loop 0:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 360:4-382:1 -/
+    Source: 'arch-abi/lean/../src/backend/mapping.rs', lines 218:4-240:1 -/
 @[rust_loop]
 def mapping.rearrange_apply_loop
   {T0 : Type _} (RearrangeInst : mapping.Rearrange T0) (ops : T0)
@@ -2052,7 +1463,7 @@ def mapping.rearrange_apply_loop
     (ops, step)
 
 /-- [mapping_core::mapping::rearrange_apply]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 350:0-382:1 -/
+    Source: 'arch-abi/lean/../src/backend/mapping.rs', lines 208:0-240:1 -/
 @[reducible]
 def mapping.rearrange_apply
   {T0 : Type _} (RearrangeInst : mapping.Rearrange T0) (ops : T0)
@@ -2062,8 +1473,15 @@ def mapping.rearrange_apply
   := do
   mapping.rearrange_apply_loop RearrangeInst ops a b count swap 0#usize
 
+/-- [mapping_core::mapping::{impl core::cmp::PartialEq<mapping_core::mapping::UserPage> for mapping_core::mapping::UserPage}::eq]:
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 7:29-7:38
+    Visibility: public -/
+def mapping.UserPage.Insts.CoreCmpPartialEqUserPage.eq
+  (self : mapping.UserPage) (other : mapping.UserPage) : Result Bool := do
+  ok (self = other)
+
 /-- [mapping_core::mapping::rearrange]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/mapping.rs', lines 387:0-394:1
+    Source: 'arch-abi/lean/../src/backend/mapping.rs', lines 245:0-252:1
     Visibility: public -/
 def mapping.rearrange
   {T0 : Type _} (RearrangeInst : mapping.Rearrange T0) (ops : T0)
@@ -2109,15 +1527,597 @@ def mapping.rearrange
           Unit (core.convert.FromSame mapping.MappingError) residual
       ok (r1, ops)
 
+/-- [mapping_core::mapping::{impl core::clone::Clone for mapping_core::mapping::UserPage}::clone]:
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 7:9-7:14
+    Visibility: public -/
+def mapping.UserPage.Insts.CoreCloneClone.clone
+  (self : mapping.UserPage) : Result mapping.UserPage := do
+  ok self
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::clone::Clone for mapping_core::mapping::UserPage}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 7:9-7:14 -/
+@[reducible]
+def mapping.UserPage.Insts.CoreCloneClone : core.clone.Clone mapping.UserPage
+  := {
+  clone := mapping.UserPage.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::marker::Copy for mapping_core::mapping::UserPage}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 7:16-7:20 -/
+@[reducible]
+def mapping.UserPage.Insts.CoreMarkerCopy : core.marker.Copy mapping.UserPage
+  := {
+  cloneInst := mapping.UserPage.Insts.CoreCloneClone
+}
+
+/-- [mapping_core::mapping::{impl core::fmt::Debug for mapping_core::mapping::UserPage}::fmt]:
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 7:22-7:27
+    Visibility: public -/
+def mapping.UserPage.Insts.CoreFmtDebug.fmt
+  (self : mapping.UserPage) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let dyn := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU64) self
+  core.fmt.Formatter.debug_struct_field1_finish f (toStr "UserPage") dyn
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::fmt::Debug for mapping_core::mapping::UserPage}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 7:22-7:27 -/
+@[reducible]
+def mapping.UserPage.Insts.CoreFmtDebug : core.fmt.Debug mapping.UserPage := {
+  fmt := mapping.UserPage.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::cmp::PartialEq<mapping_core::mapping::UserPage> for mapping_core::mapping::UserPage}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 7:29-7:38 -/
+@[reducible]
+impl_def mapping.UserPage.Insts.CoreCmpPartialEqUserPage : core.cmp.PartialEq
+  mapping.UserPage mapping.UserPage := {
+  eq := mapping.UserPage.Insts.CoreCmpPartialEqUserPage.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    mapping.UserPage.Insts.CoreCmpPartialEqUserPage
+}
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::marker::StructuralPartialEq for mapping_core::mapping::UserPage}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 7:29-7:38 -/
+@[reducible]
+def mapping.UserPage.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq mapping.UserPage := {
+}
+
+/-- [mapping_core::mapping::{impl core::cmp::Eq for mapping_core::mapping::UserPage}::assert_fields_are_eq]:
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 7:40-7:42
+    Visibility: public -/
+def mapping.UserPage.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : mapping.UserPage) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::cmp::Eq for mapping_core::mapping::UserPage}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 7:40-7:42 -/
+@[reducible]
+def mapping.UserPage.Insts.CoreCmpEq : core.cmp.Eq mapping.UserPage := {
+  partialEqInst := mapping.UserPage.Insts.CoreCmpPartialEqUserPage
+  assert_fields_are_eq := mapping.UserPage.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [mapping_core::mapping::{impl core::clone::Clone for mapping_core::mapping::MappingError}::clone]:
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 27:9-27:14
+    Visibility: public -/
+def mapping.MappingError.Insts.CoreCloneClone.clone
+  (self : mapping.MappingError) : Result mapping.MappingError := do
+  ok self
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::clone::Clone for mapping_core::mapping::MappingError}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 27:9-27:14 -/
+@[reducible]
+def mapping.MappingError.Insts.CoreCloneClone : core.clone.Clone
+  mapping.MappingError := {
+  clone := mapping.MappingError.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::marker::Copy for mapping_core::mapping::MappingError}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 27:16-27:20 -/
+@[reducible]
+def mapping.MappingError.Insts.CoreMarkerCopy : core.marker.Copy
+  mapping.MappingError := {
+  cloneInst := mapping.MappingError.Insts.CoreCloneClone
+}
+
+/-- [mapping_core::page_entry::{impl core::fmt::Debug for mapping_core::page_entry::EncodingError}::fmt]:
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 93:22-93:27
+    Visibility: public -/
+def page_entry.EncodingError.Insts.CoreFmtDebug.fmt
+  (self : page_entry.EncodingError) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | page_entry.EncodingError.InvalidPhysicalWidth =>
+    core.fmt.Formatter.write_str f (toStr "InvalidPhysicalWidth")
+  | page_entry.EncodingError.FrameOutOfRange =>
+    core.fmt.Formatter.write_str f (toStr "FrameOutOfRange")
+  | page_entry.EncodingError.InvalidVirtualAddress =>
+    core.fmt.Formatter.write_str f (toStr "InvalidVirtualAddress")
+  | page_entry.EncodingError.InvalidEncoding =>
+    core.fmt.Formatter.write_str f (toStr "InvalidEncoding")
+
+/-- Trait implementation: [mapping_core::page_entry::{impl core::fmt::Debug for mapping_core::page_entry::EncodingError}]
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 93:22-93:27 -/
+@[reducible]
+def page_entry.EncodingError.Insts.CoreFmtDebug : core.fmt.Debug
+  page_entry.EncodingError := {
+  fmt := page_entry.EncodingError.Insts.CoreFmtDebug.fmt
+}
+
+/-- [mapping_core::mapping::{impl core::fmt::Debug for mapping_core::mapping::MappingError}::fmt]:
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 27:22-27:27
+    Visibility: public -/
+def mapping.MappingError.Insts.CoreFmtDebug.fmt
+  (self : mapping.MappingError) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | mapping.MappingError.InvalidAddress =>
+    core.fmt.Formatter.write_str f (toStr "InvalidAddress")
+  | mapping.MappingError.AlreadyMapped =>
+    core.fmt.Formatter.write_str f (toStr "AlreadyMapped")
+  | mapping.MappingError.InvalidFrame =>
+    core.fmt.Formatter.write_str f (toStr "InvalidFrame")
+  | mapping.MappingError.Unsupported =>
+    core.fmt.Formatter.write_str f (toStr "Unsupported")
+  | mapping.MappingError.NeedPages =>
+    core.fmt.Formatter.write_str f (toStr "NeedPages")
+  | mapping.MappingError.Encoding __self_0 =>
+    let __self_01 :=
+      Dyn.mk _ (core.fmt.DebugShared
+        page_entry.EncodingError.Insts.CoreFmtDebug) __self_0
+    core.fmt.Formatter.debug_struct_field1_finish f (toStr "Encoding")
+      __self_01
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::fmt::Debug for mapping_core::mapping::MappingError}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 27:22-27:27 -/
+@[reducible]
+def mapping.MappingError.Insts.CoreFmtDebug : core.fmt.Debug
+  mapping.MappingError := {
+  fmt := mapping.MappingError.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::cmp::PartialEq<mapping_core::mapping::MappingError> for mapping_core::mapping::MappingError}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 27:29-27:38 -/
+@[reducible]
+impl_def mapping.MappingError.Insts.CoreCmpPartialEqMappingError :
+  core.cmp.PartialEq mapping.MappingError mapping.MappingError := {
+  eq := mapping.MappingError.Insts.CoreCmpPartialEqMappingError.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    mapping.MappingError.Insts.CoreCmpPartialEqMappingError
+}
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::marker::StructuralPartialEq for mapping_core::mapping::MappingError}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 27:29-27:38 -/
+@[reducible]
+def mapping.MappingError.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq mapping.MappingError := {
+}
+
+/-- [mapping_core::mapping::{impl core::cmp::Eq for mapping_core::mapping::MappingError}::assert_fields_are_eq]:
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 27:40-27:42
+    Visibility: public -/
+def mapping.MappingError.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : mapping.MappingError) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::cmp::Eq for mapping_core::mapping::MappingError}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 27:40-27:42 -/
+@[reducible]
+def mapping.MappingError.Insts.CoreCmpEq : core.cmp.Eq mapping.MappingError
+  := {
+  partialEqInst := mapping.MappingError.Insts.CoreCmpPartialEqMappingError
+  assert_fields_are_eq :=
+    mapping.MappingError.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [mapping_core::mapping::{impl core::convert::From<mapping_core::page_entry::EncodingError> for mapping_core::mapping::MappingError}::from]:
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 37:4-37:67
+    Visibility: public -/
+def mapping.MappingError.Insts.CoreConvertFromEncodingError.from
+  (error : page_entry.EncodingError) : Result mapping.MappingError := do
+  ok (mapping.MappingError.Encoding error)
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::convert::From<mapping_core::page_entry::EncodingError> for mapping_core::mapping::MappingError}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 36:0-38:1 -/
+@[reducible]
+def mapping.MappingError.Insts.CoreConvertFromEncodingError : core.convert.From
+  mapping.MappingError page_entry.EncodingError := {
+  «from» := mapping.MappingError.Insts.CoreConvertFromEncodingError.from
+}
+
+/-- [mapping_core::mapping::{impl core::clone::Clone for mapping_core::mapping::MappingFailure}::clone]:
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 42:9-42:14
+    Visibility: public -/
+def mapping.MappingFailure.Insts.CoreCloneClone.clone
+  (self : mapping.MappingFailure) : Result mapping.MappingFailure := do
+  ok self
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::clone::Clone for mapping_core::mapping::MappingFailure}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 42:9-42:14 -/
+@[reducible]
+def mapping.MappingFailure.Insts.CoreCloneClone : core.clone.Clone
+  mapping.MappingFailure := {
+  clone := mapping.MappingFailure.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::marker::Copy for mapping_core::mapping::MappingFailure}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 42:16-42:20 -/
+@[reducible]
+def mapping.MappingFailure.Insts.CoreMarkerCopy : core.marker.Copy
+  mapping.MappingFailure := {
+  cloneInst := mapping.MappingFailure.Insts.CoreCloneClone
+}
+
+/-- [mapping_core::mapping::{impl core::fmt::Debug for mapping_core::mapping::MappingFailure}::fmt]:
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 42:22-42:27
+    Visibility: public -/
+def mapping.MappingFailure.Insts.CoreFmtDebug.fmt
+  (self : mapping.MappingFailure) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let dyn := Dyn.mk _ core.fmt.DebugUsize self.completed
+  let dyn1 :=
+    Dyn.mk _ (core.fmt.DebugShared mapping.MappingError.Insts.CoreFmtDebug)
+      self.error
+  core.fmt.Formatter.debug_struct_field2_finish f (toStr
+    "MappingFailure completed error") dyn dyn1
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::fmt::Debug for mapping_core::mapping::MappingFailure}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 42:22-42:27 -/
+@[reducible]
+def mapping.MappingFailure.Insts.CoreFmtDebug : core.fmt.Debug
+  mapping.MappingFailure := {
+  fmt := mapping.MappingFailure.Insts.CoreFmtDebug.fmt
+}
+
+/-- [mapping_core::mapping::{impl core::cmp::PartialEq<mapping_core::mapping::MappingFailure> for mapping_core::mapping::MappingFailure}::eq]:
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 42:29-42:38
+    Visibility: public -/
+def mapping.MappingFailure.Insts.CoreCmpPartialEqMappingFailure.eq
+  (self : mapping.MappingFailure) (other : mapping.MappingFailure) :
+  Result Bool
+  := do
+  if self.completed = other.completed
+  then
+    mapping.MappingError.Insts.CoreCmpPartialEqMappingError.eq self.error
+      other.error
+  else ok false
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::cmp::PartialEq<mapping_core::mapping::MappingFailure> for mapping_core::mapping::MappingFailure}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 42:29-42:38 -/
+@[reducible]
+impl_def mapping.MappingFailure.Insts.CoreCmpPartialEqMappingFailure :
+  core.cmp.PartialEq mapping.MappingFailure mapping.MappingFailure := {
+  eq := mapping.MappingFailure.Insts.CoreCmpPartialEqMappingFailure.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    mapping.MappingFailure.Insts.CoreCmpPartialEqMappingFailure
+}
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::marker::StructuralPartialEq for mapping_core::mapping::MappingFailure}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 42:29-42:38 -/
+@[reducible]
+def mapping.MappingFailure.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq mapping.MappingFailure := {
+}
+
+/-- [mapping_core::mapping::{impl core::cmp::Eq for mapping_core::mapping::MappingFailure}::assert_fields_are_eq]:
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 42:40-42:42
+    Visibility: public -/
+def mapping.MappingFailure.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : mapping.MappingFailure) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::cmp::Eq for mapping_core::mapping::MappingFailure}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 42:40-42:42 -/
+@[reducible]
+def mapping.MappingFailure.Insts.CoreCmpEq : core.cmp.Eq mapping.MappingFailure
+  := {
+  partialEqInst := mapping.MappingFailure.Insts.CoreCmpPartialEqMappingFailure
+  assert_fields_are_eq :=
+    mapping.MappingFailure.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [mapping_core::mapping::{impl core::clone::Clone for mapping_core::mapping::Access}::clone]:
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 64:9-64:14
+    Visibility: public -/
+def mapping.Access.Insts.CoreCloneClone.clone
+  (self : mapping.Access) : Result mapping.Access := do
+  ok self
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::clone::Clone for mapping_core::mapping::Access}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 64:9-64:14 -/
+@[reducible]
+def mapping.Access.Insts.CoreCloneClone : core.clone.Clone mapping.Access := {
+  clone := mapping.Access.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::marker::Copy for mapping_core::mapping::Access}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 64:16-64:20 -/
+@[reducible]
+def mapping.Access.Insts.CoreMarkerCopy : core.marker.Copy mapping.Access := {
+  cloneInst := mapping.Access.Insts.CoreCloneClone
+}
+
+/-- [mapping_core::mapping::{impl core::fmt::Debug for mapping_core::mapping::Access}::fmt]:
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 64:22-64:27
+    Visibility: public -/
+def mapping.Access.Insts.CoreFmtDebug.fmt
+  (self : mapping.Access) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | mapping.Access.None => core.fmt.Formatter.write_str f (toStr "None")
+  | mapping.Access.ReadOnly =>
+    core.fmt.Formatter.write_str f (toStr "ReadOnly")
+  | mapping.Access.ReadWrite =>
+    core.fmt.Formatter.write_str f (toStr "ReadWrite")
+  | mapping.Access.CopyOnWrite =>
+    core.fmt.Formatter.write_str f (toStr "CopyOnWrite")
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::fmt::Debug for mapping_core::mapping::Access}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 64:22-64:27 -/
+@[reducible]
+def mapping.Access.Insts.CoreFmtDebug : core.fmt.Debug mapping.Access := {
+  fmt := mapping.Access.Insts.CoreFmtDebug.fmt
+}
+
+/-- [mapping_core::mapping::{impl core::cmp::PartialEq<mapping_core::mapping::Access> for mapping_core::mapping::Access}::eq]:
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 64:29-64:38
+    Visibility: public -/
+def mapping.Access.Insts.CoreCmpPartialEqAccess.eq
+  (self : mapping.Access) (other : mapping.Access) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::cmp::PartialEq<mapping_core::mapping::Access> for mapping_core::mapping::Access}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 64:29-64:38 -/
+@[reducible]
+impl_def mapping.Access.Insts.CoreCmpPartialEqAccess : core.cmp.PartialEq
+  mapping.Access mapping.Access := {
+  eq := mapping.Access.Insts.CoreCmpPartialEqAccess.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    mapping.Access.Insts.CoreCmpPartialEqAccess
+}
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::marker::StructuralPartialEq for mapping_core::mapping::Access}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 64:29-64:38 -/
+@[reducible]
+def mapping.Access.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq mapping.Access := {
+}
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::cmp::Eq for mapping_core::mapping::Access}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 64:40-64:42 -/
+@[reducible]
+impl_def mapping.Access.Insts.CoreCmpEq : core.cmp.Eq mapping.Access := {
+  partialEqInst := mapping.Access.Insts.CoreCmpPartialEqAccess
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    mapping.Access.Insts.CoreCmpEq
+}
+
+/-- [mapping_core::mapping::{impl core::clone::Clone for mapping_core::mapping::Missing}::clone]:
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 130:9-130:14
+    Visibility: public -/
+def mapping.Missing.Insts.CoreCloneClone.clone
+  (self : mapping.Missing) : Result mapping.Missing := do
+  ok self
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::clone::Clone for mapping_core::mapping::Missing}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 130:9-130:14 -/
+@[reducible]
+def mapping.Missing.Insts.CoreCloneClone : core.clone.Clone mapping.Missing
+  := {
+  clone := mapping.Missing.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::marker::Copy for mapping_core::mapping::Missing}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 130:16-130:20 -/
+@[reducible]
+def mapping.Missing.Insts.CoreMarkerCopy : core.marker.Copy mapping.Missing
+  := {
+  cloneInst := mapping.Missing.Insts.CoreCloneClone
+}
+
+/-- [mapping_core::mapping::{impl core::fmt::Debug for mapping_core::mapping::Missing}::fmt]:
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 130:22-130:27
+    Visibility: public -/
+def mapping.Missing.Insts.CoreFmtDebug.fmt
+  (self : mapping.Missing) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | mapping.Missing.Skip => core.fmt.Formatter.write_str f (toStr "Skip")
+  | mapping.Missing.Reject => core.fmt.Formatter.write_str f (toStr "Reject")
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::fmt::Debug for mapping_core::mapping::Missing}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 130:22-130:27 -/
+@[reducible]
+def mapping.Missing.Insts.CoreFmtDebug : core.fmt.Debug mapping.Missing := {
+  fmt := mapping.Missing.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::marker::StructuralPartialEq for mapping_core::mapping::Missing}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 130:29-130:38 -/
+@[reducible]
+def mapping.Missing.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq mapping.Missing := {
+}
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::cmp::Eq for mapping_core::mapping::Missing}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 130:40-130:42 -/
+@[reducible]
+impl_def mapping.Missing.Insts.CoreCmpEq : core.cmp.Eq mapping.Missing := {
+  partialEqInst := mapping.Missing.Insts.CoreCmpPartialEqMissing
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    mapping.Missing.Insts.CoreCmpEq
+}
+
+/-- [mapping_core::mapping::{impl core::clone::Clone for mapping_core::mapping::Protection}::clone]:
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 135:9-135:14
+    Visibility: public -/
+def mapping.Protection.Insts.CoreCloneClone.clone
+  (self : mapping.Protection) : Result mapping.Protection := do
+  ok self
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::clone::Clone for mapping_core::mapping::Protection}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 135:9-135:14 -/
+@[reducible]
+def mapping.Protection.Insts.CoreCloneClone : core.clone.Clone
+  mapping.Protection := {
+  clone := mapping.Protection.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::marker::Copy for mapping_core::mapping::Protection}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 135:16-135:20 -/
+@[reducible]
+def mapping.Protection.Insts.CoreMarkerCopy : core.marker.Copy
+  mapping.Protection := {
+  cloneInst := mapping.Protection.Insts.CoreCloneClone
+}
+
+/-- [mapping_core::mapping::{impl core::fmt::Debug for mapping_core::mapping::Protection}::fmt]:
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 135:22-135:27
+    Visibility: public -/
+def mapping.Protection.Insts.CoreFmtDebug.fmt
+  (self : mapping.Protection) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | mapping.Protection.None => core.fmt.Formatter.write_str f (toStr "None")
+  | mapping.Protection.ReadOnly =>
+    core.fmt.Formatter.write_str f (toStr "ReadOnly")
+  | mapping.Protection.ReadWrite =>
+    core.fmt.Formatter.write_str f (toStr "ReadWrite")
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::fmt::Debug for mapping_core::mapping::Protection}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 135:22-135:27 -/
+@[reducible]
+def mapping.Protection.Insts.CoreFmtDebug : core.fmt.Debug mapping.Protection
+  := {
+  fmt := mapping.Protection.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::marker::StructuralPartialEq for mapping_core::mapping::Protection}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 135:29-135:38 -/
+@[reducible]
+def mapping.Protection.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq mapping.Protection := {
+}
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::cmp::Eq for mapping_core::mapping::Protection}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 135:40-135:42 -/
+@[reducible]
+impl_def mapping.Protection.Insts.CoreCmpEq : core.cmp.Eq mapping.Protection
+  := {
+  partialEqInst := mapping.Protection.Insts.CoreCmpPartialEqProtection
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    mapping.Protection.Insts.CoreCmpEq
+}
+
+/-- [mapping_core::mapping::{impl core::clone::Clone for mapping_core::mapping::Edit}::clone]:
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 139:9-139:14
+    Visibility: public -/
+def mapping.Edit.Insts.CoreCloneClone.clone
+  (self : mapping.Edit) : Result mapping.Edit := do
+  ok self
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::clone::Clone for mapping_core::mapping::Edit}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 139:9-139:14 -/
+@[reducible]
+def mapping.Edit.Insts.CoreCloneClone : core.clone.Clone mapping.Edit := {
+  clone := mapping.Edit.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::marker::Copy for mapping_core::mapping::Edit}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 139:16-139:20 -/
+@[reducible]
+def mapping.Edit.Insts.CoreMarkerCopy : core.marker.Copy mapping.Edit := {
+  cloneInst := mapping.Edit.Insts.CoreCloneClone
+}
+
+/-- [mapping_core::mapping::{impl core::fmt::Debug for mapping_core::mapping::Edit}::fmt]:
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 139:22-139:27
+    Visibility: public -/
+def mapping.Edit.Insts.CoreFmtDebug.fmt
+  (self : mapping.Edit) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | mapping.Edit.ReserveZero __self_0 __self_1 __self_2 =>
+    let __self_01 := Dyn.mk _ mapping.Protection.Insts.CoreFmtDebug __self_0
+    let __self_11 := Dyn.mk _ core.fmt.DebugBool __self_1
+    let __self_21 :=
+      Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugBool) __self_2
+    core.fmt.Formatter.debug_struct_field3_finish f (toStr
+      "ReserveZero access executable only_if_vacant") __self_01 __self_11
+      __self_21
+  | mapping.Edit.CommitZero =>
+    core.fmt.Formatter.write_str f (toStr "CommitZero")
+  | mapping.Edit.Protect __self_0 __self_1 __self_2 =>
+    let __self_01 := Dyn.mk _ mapping.Protection.Insts.CoreFmtDebug __self_0
+    let __self_11 := Dyn.mk _ core.fmt.DebugBool __self_1
+    let __self_21 :=
+      Dyn.mk _ (core.fmt.DebugShared mapping.Missing.Insts.CoreFmtDebug)
+        __self_2
+    core.fmt.Formatter.debug_struct_field3_finish f (toStr
+      "Protect access executable missing") __self_01 __self_11 __self_21
+  | mapping.Edit.Discard => core.fmt.Formatter.write_str f (toStr "Discard")
+  | mapping.Edit.MakePrivate =>
+    core.fmt.Formatter.write_str f (toStr "MakePrivate")
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::fmt::Debug for mapping_core::mapping::Edit}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 139:22-139:27 -/
+@[reducible]
+def mapping.Edit.Insts.CoreFmtDebug : core.fmt.Debug mapping.Edit := {
+  fmt := mapping.Edit.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::cmp::PartialEq<mapping_core::mapping::Edit> for mapping_core::mapping::Edit}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 139:29-139:38 -/
+@[reducible]
+impl_def mapping.Edit.Insts.CoreCmpPartialEqEdit : core.cmp.PartialEq
+  mapping.Edit mapping.Edit := {
+  eq := mapping.Edit.Insts.CoreCmpPartialEqEdit.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    mapping.Edit.Insts.CoreCmpPartialEqEdit
+}
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::marker::StructuralPartialEq for mapping_core::mapping::Edit}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 139:29-139:38 -/
+@[reducible]
+def mapping.Edit.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq mapping.Edit := {
+}
+
+/-- [mapping_core::mapping::{impl core::cmp::Eq for mapping_core::mapping::Edit}::assert_fields_are_eq]:
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 139:40-139:42
+    Visibility: public -/
+def mapping.Edit.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : mapping.Edit) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [mapping_core::mapping::{impl core::cmp::Eq for mapping_core::mapping::Edit}]
+    Source: 'arch-abi/lean/../src/mapping.rs', lines 139:40-139:42 -/
+@[reducible]
+def mapping.Edit.Insts.CoreCmpEq : core.cmp.Eq mapping.Edit := {
+  partialEqInst := mapping.Edit.Insts.CoreCmpPartialEqEdit
+  assert_fields_are_eq := mapping.Edit.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
 /-- [mapping_core::page_entry::{impl core::clone::Clone for mapping_core::page_entry::PageEntry}::clone]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 10:9-10:14
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 10:9-10:14
     Visibility: public -/
 def page_entry.PageEntry.Insts.CoreCloneClone.clone
   (self : page_entry.PageEntry) : Result page_entry.PageEntry := do
   ok self
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::clone::Clone for mapping_core::page_entry::PageEntry}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 10:9-10:14 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 10:9-10:14 -/
 @[reducible]
 def page_entry.PageEntry.Insts.CoreCloneClone : core.clone.Clone
   page_entry.PageEntry := {
@@ -2125,7 +2125,7 @@ def page_entry.PageEntry.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::marker::Copy for mapping_core::page_entry::PageEntry}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 10:16-10:20 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 10:16-10:20 -/
 @[reducible]
 def page_entry.PageEntry.Insts.CoreMarkerCopy : core.marker.Copy
   page_entry.PageEntry := {
@@ -2133,7 +2133,7 @@ def page_entry.PageEntry.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [mapping_core::page_entry::{impl core::fmt::Debug for mapping_core::page_entry::Attributes}::fmt]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 72:22-72:27
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 72:22-72:27
     Visibility: public -/
 def page_entry.Attributes.Insts.CoreFmtDebug.fmt
   (self : page_entry.Attributes) (f : core.fmt.Formatter) :
@@ -2143,7 +2143,7 @@ def page_entry.Attributes.Insts.CoreFmtDebug.fmt
   core.fmt.Formatter.debug_struct_field1_finish f (toStr "Attributes") dyn
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::fmt::Debug for mapping_core::page_entry::Attributes}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 72:22-72:27 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 72:22-72:27 -/
 @[reducible]
 def page_entry.Attributes.Insts.CoreFmtDebug : core.fmt.Debug
   page_entry.Attributes := {
@@ -2151,7 +2151,7 @@ def page_entry.Attributes.Insts.CoreFmtDebug : core.fmt.Debug
 }
 
 /-- [mapping_core::page_entry::{impl core::fmt::Debug for mapping_core::page_entry::PhysicalFrame}::fmt]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 54:22-54:27
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 54:22-54:27
     Visibility: public -/
 def page_entry.PhysicalFrame.Insts.CoreFmtDebug.fmt
   (self : page_entry.PhysicalFrame) (f : core.fmt.Formatter) :
@@ -2163,7 +2163,7 @@ def page_entry.PhysicalFrame.Insts.CoreFmtDebug.fmt
   core.fmt.Formatter.debug_struct_field1_finish f (toStr "PhysicalFrame") dyn
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::fmt::Debug for mapping_core::page_entry::PhysicalFrame}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 54:22-54:27 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 54:22-54:27 -/
 @[reducible]
 def page_entry.PhysicalFrame.Insts.CoreFmtDebug : core.fmt.Debug
   page_entry.PhysicalFrame := {
@@ -2171,7 +2171,7 @@ def page_entry.PhysicalFrame.Insts.CoreFmtDebug : core.fmt.Debug
 }
 
 /-- [mapping_core::page_entry::{impl core::fmt::Debug for mapping_core::page_entry::Backing}::fmt]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 30:22-30:27
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 30:22-30:27
     Visibility: public -/
 def page_entry.Backing.Insts.CoreFmtDebug.fmt
   (self : page_entry.Backing) (f : core.fmt.Formatter) :
@@ -2191,7 +2191,7 @@ def page_entry.Backing.Insts.CoreFmtDebug.fmt
       __self_01
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::fmt::Debug for mapping_core::page_entry::Backing}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 30:22-30:27 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 30:22-30:27 -/
 @[reducible]
 def page_entry.Backing.Insts.CoreFmtDebug : core.fmt.Debug page_entry.Backing
   := {
@@ -2199,7 +2199,7 @@ def page_entry.Backing.Insts.CoreFmtDebug : core.fmt.Debug page_entry.Backing
 }
 
 /-- [mapping_core::page_entry::{impl core::fmt::Debug for mapping_core::page_entry::Mapping}::fmt]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 23:22-23:27
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 23:22-23:27
     Visibility: public -/
 def page_entry.Mapping.Insts.CoreFmtDebug.fmt
   (self : page_entry.Mapping) (f : core.fmt.Formatter) :
@@ -2213,7 +2213,7 @@ def page_entry.Mapping.Insts.CoreFmtDebug.fmt
     "Mapping backing attributes") dyn dyn1
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::fmt::Debug for mapping_core::page_entry::Mapping}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 23:22-23:27 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 23:22-23:27 -/
 @[reducible]
 def page_entry.Mapping.Insts.CoreFmtDebug : core.fmt.Debug page_entry.Mapping
   := {
@@ -2221,7 +2221,7 @@ def page_entry.Mapping.Insts.CoreFmtDebug : core.fmt.Debug page_entry.Mapping
 }
 
 /-- [mapping_core::page_entry::{impl core::fmt::Debug for mapping_core::page_entry::PageEntry}::fmt]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 10:22-10:27
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 10:22-10:27
     Visibility: public -/
 def page_entry.PageEntry.Insts.CoreFmtDebug.fmt
   (self : page_entry.PageEntry) (f : core.fmt.Formatter) :
@@ -2258,7 +2258,7 @@ def page_entry.PageEntry.Insts.CoreFmtDebug.fmt
       __self_01
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::fmt::Debug for mapping_core::page_entry::PageEntry}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 10:22-10:27 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 10:22-10:27 -/
 @[reducible]
 def page_entry.PageEntry.Insts.CoreFmtDebug : core.fmt.Debug
   page_entry.PageEntry := {
@@ -2266,7 +2266,7 @@ def page_entry.PageEntry.Insts.CoreFmtDebug : core.fmt.Debug
 }
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::cmp::PartialEq<mapping_core::page_entry::PageEntry> for mapping_core::page_entry::PageEntry}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 10:29-10:38 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 10:29-10:38 -/
 @[reducible]
 impl_def page_entry.PageEntry.Insts.CoreCmpPartialEqPageEntry :
   core.cmp.PartialEq page_entry.PageEntry page_entry.PageEntry := {
@@ -2276,21 +2276,21 @@ impl_def page_entry.PageEntry.Insts.CoreCmpPartialEqPageEntry :
 }
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::marker::StructuralPartialEq for mapping_core::page_entry::PageEntry}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 10:29-10:38 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 10:29-10:38 -/
 @[reducible]
 def page_entry.PageEntry.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq page_entry.PageEntry := {
 }
 
 /-- [mapping_core::page_entry::{impl core::cmp::Eq for mapping_core::page_entry::PageEntry}::assert_fields_are_eq]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 10:40-10:42
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 10:40-10:42
     Visibility: public -/
 def page_entry.PageEntry.Insts.CoreCmpEq.assert_fields_are_eq
   (self : page_entry.PageEntry) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::cmp::Eq for mapping_core::page_entry::PageEntry}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 10:40-10:42 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 10:40-10:42 -/
 @[reducible]
 def page_entry.PageEntry.Insts.CoreCmpEq : core.cmp.Eq page_entry.PageEntry
   := {
@@ -2300,14 +2300,14 @@ def page_entry.PageEntry.Insts.CoreCmpEq : core.cmp.Eq page_entry.PageEntry
 }
 
 /-- [mapping_core::page_entry::{impl core::clone::Clone for mapping_core::page_entry::Mapping}::clone]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 23:9-23:14
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 23:9-23:14
     Visibility: public -/
 def page_entry.Mapping.Insts.CoreCloneClone.clone
   (self : page_entry.Mapping) : Result page_entry.Mapping := do
   ok self
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::clone::Clone for mapping_core::page_entry::Mapping}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 23:9-23:14 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 23:9-23:14 -/
 @[reducible]
 def page_entry.Mapping.Insts.CoreCloneClone : core.clone.Clone
   page_entry.Mapping := {
@@ -2315,7 +2315,7 @@ def page_entry.Mapping.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::marker::Copy for mapping_core::page_entry::Mapping}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 23:16-23:20 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 23:16-23:20 -/
 @[reducible]
 def page_entry.Mapping.Insts.CoreMarkerCopy : core.marker.Copy
   page_entry.Mapping := {
@@ -2323,21 +2323,21 @@ def page_entry.Mapping.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::marker::StructuralPartialEq for mapping_core::page_entry::Mapping}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 23:29-23:38 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 23:29-23:38 -/
 @[reducible]
 def page_entry.Mapping.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq page_entry.Mapping := {
 }
 
 /-- [mapping_core::page_entry::{impl core::cmp::Eq for mapping_core::page_entry::Mapping}::assert_fields_are_eq]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 23:40-23:42
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 23:40-23:42
     Visibility: public -/
 def page_entry.Mapping.Insts.CoreCmpEq.assert_fields_are_eq
   (self : page_entry.Mapping) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::cmp::Eq for mapping_core::page_entry::Mapping}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 23:40-23:42 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 23:40-23:42 -/
 @[reducible]
 def page_entry.Mapping.Insts.CoreCmpEq : core.cmp.Eq page_entry.Mapping := {
   partialEqInst := page_entry.Mapping.Insts.CoreCmpPartialEqMapping
@@ -2346,14 +2346,14 @@ def page_entry.Mapping.Insts.CoreCmpEq : core.cmp.Eq page_entry.Mapping := {
 }
 
 /-- [mapping_core::page_entry::{impl core::clone::Clone for mapping_core::page_entry::Backing}::clone]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 30:9-30:14
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 30:9-30:14
     Visibility: public -/
 def page_entry.Backing.Insts.CoreCloneClone.clone
   (self : page_entry.Backing) : Result page_entry.Backing := do
   ok self
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::clone::Clone for mapping_core::page_entry::Backing}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 30:9-30:14 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 30:9-30:14 -/
 @[reducible]
 def page_entry.Backing.Insts.CoreCloneClone : core.clone.Clone
   page_entry.Backing := {
@@ -2361,7 +2361,7 @@ def page_entry.Backing.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::marker::Copy for mapping_core::page_entry::Backing}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 30:16-30:20 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 30:16-30:20 -/
 @[reducible]
 def page_entry.Backing.Insts.CoreMarkerCopy : core.marker.Copy
   page_entry.Backing := {
@@ -2369,7 +2369,7 @@ def page_entry.Backing.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::cmp::PartialEq<mapping_core::page_entry::Backing> for mapping_core::page_entry::Backing}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 30:29-30:38 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 30:29-30:38 -/
 @[reducible]
 impl_def page_entry.Backing.Insts.CoreCmpPartialEqBacking : core.cmp.PartialEq
   page_entry.Backing page_entry.Backing := {
@@ -2379,21 +2379,21 @@ impl_def page_entry.Backing.Insts.CoreCmpPartialEqBacking : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::marker::StructuralPartialEq for mapping_core::page_entry::Backing}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 30:29-30:38 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 30:29-30:38 -/
 @[reducible]
 def page_entry.Backing.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq page_entry.Backing := {
 }
 
 /-- [mapping_core::page_entry::{impl core::cmp::Eq for mapping_core::page_entry::Backing}::assert_fields_are_eq]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 30:40-30:42
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 30:40-30:42
     Visibility: public -/
 def page_entry.Backing.Insts.CoreCmpEq.assert_fields_are_eq
   (self : page_entry.Backing) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::cmp::Eq for mapping_core::page_entry::Backing}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 30:40-30:42 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 30:40-30:42 -/
 @[reducible]
 def page_entry.Backing.Insts.CoreCmpEq : core.cmp.Eq page_entry.Backing := {
   partialEqInst := page_entry.Backing.Insts.CoreCmpPartialEqBacking
@@ -2402,14 +2402,14 @@ def page_entry.Backing.Insts.CoreCmpEq : core.cmp.Eq page_entry.Backing := {
 }
 
 /-- [mapping_core::page_entry::{impl core::clone::Clone for mapping_core::page_entry::PhysicalFrame}::clone]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 54:9-54:14
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 54:9-54:14
     Visibility: public -/
 def page_entry.PhysicalFrame.Insts.CoreCloneClone.clone
   (self : page_entry.PhysicalFrame) : Result page_entry.PhysicalFrame := do
   ok self
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::clone::Clone for mapping_core::page_entry::PhysicalFrame}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 54:9-54:14 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 54:9-54:14 -/
 @[reducible]
 def page_entry.PhysicalFrame.Insts.CoreCloneClone : core.clone.Clone
   page_entry.PhysicalFrame := {
@@ -2417,7 +2417,7 @@ def page_entry.PhysicalFrame.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::marker::Copy for mapping_core::page_entry::PhysicalFrame}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 54:16-54:20 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 54:16-54:20 -/
 @[reducible]
 def page_entry.PhysicalFrame.Insts.CoreMarkerCopy : core.marker.Copy
   page_entry.PhysicalFrame := {
@@ -2425,21 +2425,21 @@ def page_entry.PhysicalFrame.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::marker::StructuralPartialEq for mapping_core::page_entry::PhysicalFrame}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 54:29-54:38 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 54:29-54:38 -/
 @[reducible]
 def page_entry.PhysicalFrame.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq page_entry.PhysicalFrame := {
 }
 
 /-- [mapping_core::page_entry::{impl core::cmp::Eq for mapping_core::page_entry::PhysicalFrame}::assert_fields_are_eq]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 54:40-54:42
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 54:40-54:42
     Visibility: public -/
 def page_entry.PhysicalFrame.Insts.CoreCmpEq.assert_fields_are_eq
   (self : page_entry.PhysicalFrame) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::cmp::Eq for mapping_core::page_entry::PhysicalFrame}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 54:40-54:42 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 54:40-54:42 -/
 @[reducible]
 def page_entry.PhysicalFrame.Insts.CoreCmpEq : core.cmp.Eq
   page_entry.PhysicalFrame := {
@@ -2449,7 +2449,7 @@ def page_entry.PhysicalFrame.Insts.CoreCmpEq : core.cmp.Eq
 }
 
 /-- [mapping_core::page_entry::{mapping_core::page_entry::PhysicalFrame}::new]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 57:4-61:5
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 57:4-61:5
     Visibility: public -/
 def page_entry.PhysicalFrame.new
   (page : Std.U64) :
@@ -2467,7 +2467,7 @@ def page_entry.PhysicalFrame.new
     ok (core.result.Result.Ok (Array.make 5#usize [ i, i1, i2, i3, i4 ]))
 
 /-- [mapping_core::page_entry::{mapping_core::page_entry::PhysicalFrame}::number]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 62:4-65:5
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 62:4-65:5
     Visibility: public -/
 def page_entry.PhysicalFrame.number
   (self : page_entry.PhysicalFrame) : Result Std.U64 := do
@@ -2480,14 +2480,14 @@ def page_entry.PhysicalFrame.number
     (Array.make 8#usize [ i, i1, i2, i3, i4, 0#u8, 0#u8, 0#u8 ]))
 
 /-- [mapping_core::page_entry::{impl core::clone::Clone for mapping_core::page_entry::Attributes}::clone]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 72:9-72:14
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 72:9-72:14
     Visibility: public -/
 def page_entry.Attributes.Insts.CoreCloneClone.clone
   (self : page_entry.Attributes) : Result page_entry.Attributes := do
   ok self
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::clone::Clone for mapping_core::page_entry::Attributes}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 72:9-72:14 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 72:9-72:14 -/
 @[reducible]
 def page_entry.Attributes.Insts.CoreCloneClone : core.clone.Clone
   page_entry.Attributes := {
@@ -2495,7 +2495,7 @@ def page_entry.Attributes.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::marker::Copy for mapping_core::page_entry::Attributes}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 72:16-72:20 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 72:16-72:20 -/
 @[reducible]
 def page_entry.Attributes.Insts.CoreMarkerCopy : core.marker.Copy
   page_entry.Attributes := {
@@ -2503,7 +2503,7 @@ def page_entry.Attributes.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::default::Default for mapping_core::page_entry::Attributes}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 72:29-72:36 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 72:29-72:36 -/
 @[reducible]
 def page_entry.Attributes.Insts.CoreDefaultDefault : core.default.Default
   page_entry.Attributes := {
@@ -2511,7 +2511,7 @@ def page_entry.Attributes.Insts.CoreDefaultDefault : core.default.Default
 }
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::cmp::PartialEq<mapping_core::page_entry::Attributes> for mapping_core::page_entry::Attributes}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 72:38-72:47 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 72:38-72:47 -/
 @[reducible]
 impl_def page_entry.Attributes.Insts.CoreCmpPartialEqAttributes :
   core.cmp.PartialEq page_entry.Attributes page_entry.Attributes := {
@@ -2521,21 +2521,21 @@ impl_def page_entry.Attributes.Insts.CoreCmpPartialEqAttributes :
 }
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::marker::StructuralPartialEq for mapping_core::page_entry::Attributes}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 72:38-72:47 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 72:38-72:47 -/
 @[reducible]
 def page_entry.Attributes.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq page_entry.Attributes := {
 }
 
 /-- [mapping_core::page_entry::{impl core::cmp::Eq for mapping_core::page_entry::Attributes}::assert_fields_are_eq]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 72:49-72:51
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 72:49-72:51
     Visibility: public -/
 def page_entry.Attributes.Insts.CoreCmpEq.assert_fields_are_eq
   (self : page_entry.Attributes) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::cmp::Eq for mapping_core::page_entry::Attributes}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 72:49-72:51 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 72:49-72:51 -/
 @[reducible]
 def page_entry.Attributes.Insts.CoreCmpEq : core.cmp.Eq page_entry.Attributes
   := {
@@ -2545,25 +2545,25 @@ def page_entry.Attributes.Insts.CoreCmpEq : core.cmp.Eq page_entry.Attributes
 }
 
 /-- [mapping_core::page_entry::{mapping_core::page_entry::Attributes}::WRITE_THROUGH]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 76:4-76:44
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 76:4-76:44
     Visibility: public -/
 @[global_simps, irreducible]
 def page_entry.Attributes.WRITE_THROUGH : page_entry.Attributes := 2#u8
 
 /-- [mapping_core::page_entry::{mapping_core::page_entry::Attributes}::CACHE_DISABLE]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 77:4-77:44
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 77:4-77:44
     Visibility: public -/
 @[global_simps, irreducible]
 def page_entry.Attributes.CACHE_DISABLE : page_entry.Attributes := 4#u8
 
 /-- [mapping_core::page_entry::{mapping_core::page_entry::Attributes}::PAT]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 78:4-78:34
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 78:4-78:34
     Visibility: public -/
 @[global_simps, irreducible]
 def page_entry.Attributes.PAT : page_entry.Attributes := 8#u8
 
 /-- [mapping_core::page_entry::{mapping_core::page_entry::Attributes}::contains]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 80:4-80:81
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 80:4-80:81
     Visibility: public -/
 def page_entry.Attributes.contains
   (self : page_entry.Attributes) (flag : page_entry.Attributes) :
@@ -2573,7 +2573,7 @@ def page_entry.Attributes.contains
   ok (i = flag)
 
 /-- [mapping_core::page_entry::{impl core::ops::bit::BitOr<mapping_core::page_entry::Attributes, mapping_core::page_entry::Attributes> for mapping_core::page_entry::Attributes}::bitor]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 84:4-84:66
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 84:4-84:66
     Visibility: public -/
 def page_entry.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
   (self : page_entry.Attributes) (other : page_entry.Attributes) :
@@ -2583,7 +2583,7 @@ def page_entry.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
   ok i
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::ops::bit::BitOr<mapping_core::page_entry::Attributes, mapping_core::page_entry::Attributes> for mapping_core::page_entry::Attributes}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 82:0-85:1 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 82:0-85:1 -/
 @[reducible]
 def page_entry.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes :
   core.ops.bit.BitOr page_entry.Attributes page_entry.Attributes
@@ -2593,7 +2593,7 @@ def page_entry.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes :
 }
 
 /-- [mapping_core::page_entry::X86PteFormat]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 88:0-92:1
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 88:0-92:1
     Visibility: public -/
 @[discriminant isize]
 inductive page_entry.X86PteFormat where
@@ -2601,14 +2601,14 @@ inductive page_entry.X86PteFormat where
 | Wide : Std.U8 → Bool → page_entry.X86PteFormat
 
 /-- [mapping_core::page_entry::{impl core::clone::Clone for mapping_core::page_entry::X86PteFormat}::clone]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 87:9-87:14
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 87:9-87:14
     Visibility: public -/
 def page_entry.X86PteFormat.Insts.CoreCloneClone.clone
   (self : page_entry.X86PteFormat) : Result page_entry.X86PteFormat := do
   ok self
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::clone::Clone for mapping_core::page_entry::X86PteFormat}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 87:9-87:14 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 87:9-87:14 -/
 @[reducible]
 def page_entry.X86PteFormat.Insts.CoreCloneClone : core.clone.Clone
   page_entry.X86PteFormat := {
@@ -2616,7 +2616,7 @@ def page_entry.X86PteFormat.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::marker::Copy for mapping_core::page_entry::X86PteFormat}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 87:16-87:20 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 87:16-87:20 -/
 @[reducible]
 def page_entry.X86PteFormat.Insts.CoreMarkerCopy : core.marker.Copy
   page_entry.X86PteFormat := {
@@ -2624,7 +2624,7 @@ def page_entry.X86PteFormat.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [mapping_core::page_entry::{impl core::fmt::Debug for mapping_core::page_entry::X86PteFormat}::fmt]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 87:22-87:27
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 87:22-87:27
     Visibility: public -/
 def page_entry.X86PteFormat.Insts.CoreFmtDebug.fmt
   (self : page_entry.X86PteFormat) (f : core.fmt.Formatter) :
@@ -2641,7 +2641,7 @@ def page_entry.X86PteFormat.Insts.CoreFmtDebug.fmt
       "Wide physical_address_bits nx") __self_01 __self_11
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::fmt::Debug for mapping_core::page_entry::X86PteFormat}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 87:22-87:27 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 87:22-87:27 -/
 @[reducible]
 def page_entry.X86PteFormat.Insts.CoreFmtDebug : core.fmt.Debug
   page_entry.X86PteFormat := {
@@ -2649,7 +2649,7 @@ def page_entry.X86PteFormat.Insts.CoreFmtDebug : core.fmt.Debug
 }
 
 /-- [mapping_core::page_entry::{impl core::cmp::PartialEq<mapping_core::page_entry::X86PteFormat> for mapping_core::page_entry::X86PteFormat}::eq]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 87:29-87:38
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 87:29-87:38
     Visibility: public -/
 def page_entry.X86PteFormat.Insts.CoreCmpPartialEqX86PteFormat.eq
   (self : page_entry.X86PteFormat) (other : page_entry.X86PteFormat) :
@@ -2672,7 +2672,7 @@ def page_entry.X86PteFormat.Insts.CoreCmpPartialEqX86PteFormat.eq
   else ok false
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::cmp::PartialEq<mapping_core::page_entry::X86PteFormat> for mapping_core::page_entry::X86PteFormat}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 87:29-87:38 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 87:29-87:38 -/
 @[reducible]
 impl_def page_entry.X86PteFormat.Insts.CoreCmpPartialEqX86PteFormat :
   core.cmp.PartialEq page_entry.X86PteFormat page_entry.X86PteFormat := {
@@ -2682,21 +2682,21 @@ impl_def page_entry.X86PteFormat.Insts.CoreCmpPartialEqX86PteFormat :
 }
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::marker::StructuralPartialEq for mapping_core::page_entry::X86PteFormat}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 87:29-87:38 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 87:29-87:38 -/
 @[reducible]
 def page_entry.X86PteFormat.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq page_entry.X86PteFormat := {
 }
 
 /-- [mapping_core::page_entry::{impl core::cmp::Eq for mapping_core::page_entry::X86PteFormat}::assert_fields_are_eq]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 87:40-87:42
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 87:40-87:42
     Visibility: public -/
 def page_entry.X86PteFormat.Insts.CoreCmpEq.assert_fields_are_eq
   (self : page_entry.X86PteFormat) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::cmp::Eq for mapping_core::page_entry::X86PteFormat}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 87:40-87:42 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 87:40-87:42 -/
 @[reducible]
 def page_entry.X86PteFormat.Insts.CoreCmpEq : core.cmp.Eq
   page_entry.X86PteFormat := {
@@ -2706,14 +2706,14 @@ def page_entry.X86PteFormat.Insts.CoreCmpEq : core.cmp.Eq
 }
 
 /-- [mapping_core::page_entry::{impl core::clone::Clone for mapping_core::page_entry::EncodingError}::clone]:
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 93:9-93:14
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 93:9-93:14
     Visibility: public -/
 def page_entry.EncodingError.Insts.CoreCloneClone.clone
   (self : page_entry.EncodingError) : Result page_entry.EncodingError := do
   ok self
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::clone::Clone for mapping_core::page_entry::EncodingError}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 93:9-93:14 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 93:9-93:14 -/
 @[reducible]
 def page_entry.EncodingError.Insts.CoreCloneClone : core.clone.Clone
   page_entry.EncodingError := {
@@ -2721,7 +2721,7 @@ def page_entry.EncodingError.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::marker::Copy for mapping_core::page_entry::EncodingError}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 93:16-93:20 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 93:16-93:20 -/
 @[reducible]
 def page_entry.EncodingError.Insts.CoreMarkerCopy : core.marker.Copy
   page_entry.EncodingError := {
@@ -2729,14 +2729,14 @@ def page_entry.EncodingError.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::marker::StructuralPartialEq for mapping_core::page_entry::EncodingError}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 93:29-93:38 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 93:29-93:38 -/
 @[reducible]
 def page_entry.EncodingError.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq page_entry.EncodingError := {
 }
 
 /-- Trait implementation: [mapping_core::page_entry::{impl core::cmp::Eq for mapping_core::page_entry::EncodingError}]
-    Source: '/home/priv-gerben/project/RetroOS/arch-abi/lean/../src/page_entry.rs', lines 93:40-93:42 -/
+    Source: 'arch-abi/lean/../src/page_entry.rs', lines 93:40-93:42 -/
 @[reducible]
 impl_def page_entry.EncodingError.Insts.CoreCmpEq : core.cmp.Eq
   page_entry.EncodingError := {

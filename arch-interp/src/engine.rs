@@ -7,8 +7,8 @@
 //!  * `tcg` (default): the Unicorn / QEMU-TCG software core in `cpu.rs`.
 //!  * `kvm`: real hardware execution via `/dev/kvm` in `kvm/`.
 //!
-//! Everything above this seam (paging, phys frames, devices, the shared
-//! monitor, front-ends) is engine-agnostic; everything below it may be
+//! Everything above this seam (paging, phys frames, devices, front-ends) is
+//! engine-agnostic; everything below it may be
 //! engine-specific. In-crate call sites route through these functions, never
 //! through `cpu::` / `kvm::` directly.
 
@@ -28,7 +28,7 @@ mod imp {
 
 #[cfg(feature = "kvm")]
 mod imp {
-    pub fn execute(_core: &mut crate::Interp, max_time: core::time::Duration) -> arch_abi::KernelEvent {
+    pub fn execute(max_time: core::time::Duration) -> arch_abi::KernelEvent {
         crate::kvm::execute(max_time)
     }
 }

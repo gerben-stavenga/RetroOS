@@ -26,7 +26,7 @@ struct MultibootModule {
 pub(crate) struct AcceptedModule {
     start: u64,
     len: usize,
-    mount: [u8; arch_abi::BOOT_MODULE_MOUNT_MAX],
+    mount: [u8; lib::BOOT_MODULE_MOUNT_MAX],
     mount_len: usize,
 }
 
@@ -36,7 +36,7 @@ const MULTIBOOT_INFO_MODULES: u32 = 1 << 3;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(not(target_arch = "x86"), allow(dead_code))]
 struct ParsedMount {
-    bytes: [u8; arch_abi::BOOT_MODULE_MOUNT_MAX],
+    bytes: [u8; lib::BOOT_MODULE_MOUNT_MAX],
     len: usize,
 }
 
@@ -44,18 +44,18 @@ struct ParsedMount {
 /// unrelated to RetroOS and must not consume a slot or validate its payload.
 #[cfg_attr(not(target_arch = "x86"), allow(dead_code))]
 fn parse_mount(command: &[u8]) -> Option<ParsedMount> {
-    let (key, path) = arch_abi::cmdline::parse_key_value(command)?;
-    if arch_abi::cmdline::key_eq(key, b"retroos.config") {
+    let (key, path) = lib::cmdline::parse_key_value(command)?;
+    if lib::cmdline::key_eq(key, b"retroos.config") {
         let reserved: &[u8] = match path {
             b"ini" => b"__config/",
             b"boot" => b"__boot/",
             _ => panic!("retroos.config accepts boot or ini"),
         };
-        let mut bytes = [0; arch_abi::BOOT_MODULE_MOUNT_MAX];
+        let mut bytes = [0; lib::BOOT_MODULE_MOUNT_MAX];
         bytes[..reserved.len()].copy_from_slice(reserved);
         return Some(ParsedMount { bytes, len: reserved.len() });
     }
-    if !arch_abi::cmdline::key_eq(key, b"retroos.mount") {
+    if !lib::cmdline::key_eq(key, b"retroos.mount") {
         return None;
     }
     assert!(!path.is_empty(), "retroos.mount path must be absolute");
@@ -65,7 +65,7 @@ fn parse_mount(command: &[u8]) -> Option<ParsedMount> {
         "retroos.mount accepts one token only"
     );
 
-    let mut out = [0u8; arch_abi::BOOT_MODULE_MOUNT_MAX];
+    let mut out = [0u8; lib::BOOT_MODULE_MOUNT_MAX];
     let path = &path[1..];
     assert!(!matches!(path, b"__config" | b"__boot"), "configuration module path is reserved");
     if path.is_empty() {
@@ -109,12 +109,12 @@ pub(crate) unsafe fn capture_modules<ReadDescriptor, ReadCommand>(
     mods_addr: u32,
     mut read_descriptor: ReadDescriptor,
     mut read_command: ReadCommand,
-) -> [Option<AcceptedModule>; arch_abi::MAX_BOOT_MODULES]
+) -> [Option<AcceptedModule>; lib::MAX_BOOT_MODULES]
 where
     ReadDescriptor: FnMut(u32) -> [u32; 4],
     ReadCommand: FnMut(u32, &mut [u8]) -> Option<usize>,
 {
-    let mut accepted = [None; arch_abi::MAX_BOOT_MODULES];
+    let mut accepted = [None; lib::MAX_BOOT_MODULES];
     if flags & MULTIBOOT_INFO_MODULES == 0 || mods_addr == 0 {
         return accepted;
     }
@@ -147,7 +147,7 @@ pub(crate) fn capture_module(
     start: u32,
     end: u32,
     command: &[u8],
-    accepted: &mut [Option<AcceptedModule>; arch_abi::MAX_BOOT_MODULES],
+    accepted: &mut [Option<AcceptedModule>; lib::MAX_BOOT_MODULES],
 ) {
     let Some(mount) = parse_mount(command) else { return };
     assert!(end > start, "Multiboot module has an empty or wrapped range");
@@ -173,7 +173,7 @@ pub(crate) fn capture_module(
 
 #[cfg(test)]
 pub(crate) fn module_frame_ranges(
-    modules: &[Option<AcceptedModule>; arch_abi::MAX_BOOT_MODULES],
+    modules: &[Option<AcceptedModule>; lib::MAX_BOOT_MODULES],
 ) -> impl Iterator<Item = (u64, u64)> + '_ {
     let size = arch_abi::PAGE_SIZE as u64;
     modules.iter().flatten().map(move |module| {
@@ -183,12 +183,12 @@ pub(crate) fn module_frame_ranges(
 
 #[cfg_attr(not(target_arch = "x86"), allow(dead_code))]
 pub(crate) fn handoff_modules(
-    modules: [Option<AcceptedModule>; arch_abi::MAX_BOOT_MODULES],
-) -> [Option<arch_abi::BootModule>; arch_abi::MAX_BOOT_MODULES] {
-    let mut result = [None; arch_abi::MAX_BOOT_MODULES];
+    modules: [Option<AcceptedModule>; lib::MAX_BOOT_MODULES],
+) -> [Option<lib::BootModule>; lib::MAX_BOOT_MODULES] {
+    let mut result = [None; lib::MAX_BOOT_MODULES];
     for (slot, module) in modules.into_iter().enumerate() {
         let Some(module) = module else { continue };
-        result[slot] = Some(arch_abi::BootModule::new(
+        result[slot] = Some(lib::BootModule::new(
             module.start,
             module.len,
             module.mount,
@@ -201,13 +201,13 @@ pub(crate) fn handoff_modules(
 pub struct ModuleDisk {
     physical_start: u64,
     len: usize,
-    physical_io: arch_abi::BootPhysicalIo,
+    physical_io: lib::BootPhysicalIo,
 }
 
 impl ModuleDisk {
     pub fn from_boot_module(
-        module: arch_abi::BootModule,
-        physical_io: arch_abi::BootPhysicalIo,
+        module: lib::BootModule,
+        physical_io: lib::BootPhysicalIo,
     ) -> Option<Self> {
         if module.len == 0 || !module.len.is_multiple_of(512) {
             return None;
@@ -267,7 +267,7 @@ pub struct ModuleVolumes {
     pub root: Option<FilesystemVolume>,
     pub config: Option<Vec<u8>>,
     pub boot_config: Option<Vec<u8>>,
-    pub extra: Vec<(arch_abi::BootModule, FilesystemVolume)>,
+    pub extra: Vec<(lib::BootModule, FilesystemVolume)>,
 }
 
 /// Decode the transport without imposing a separate root-selection policy.
@@ -308,7 +308,7 @@ mod tests {
     use super::{Disk, ModuleDisk, capture_modules, handoff_modules, parse_mount};
     #[test]
     fn boot_and_user_ini_modules_have_separate_slots() {
-        let mut accepted = [None; arch_abi::MAX_BOOT_MODULES];
+        let mut accepted = [None; lib::MAX_BOOT_MODULES];
         super::capture_module(0x2000, 0x2003, b"retroos.config=boot", &mut accepted);
         super::capture_module(0x3000, 0x3005, b"retroos.config=ini", &mut accepted);
         assert_eq!(&accepted[0].unwrap().mount[..7], b"__boot/");
@@ -317,7 +317,7 @@ mod tests {
 
     #[test]
     fn config_module_is_not_a_sector_aligned_filesystem() {
-        let mut accepted = [None; arch_abi::MAX_BOOT_MODULES];
+        let mut accepted = [None; lib::MAX_BOOT_MODULES];
         super::capture_module(0x2000, 0x2003, b"retroos.config=ini", &mut accepted);
         assert_eq!(accepted[0].unwrap().len, 3);
         assert_eq!(&accepted[0].unwrap().mount[..9], b"__config/");
@@ -461,8 +461,8 @@ mod tests {
         true
     }
 
-    fn host_physical_io() -> arch_abi::BootPhysicalIo {
-        arch_abi::BootPhysicalIo {
+    fn host_physical_io() -> lib::BootPhysicalIo {
+        lib::BootPhysicalIo {
             read: read_host_physical,
             write: |physical, source| {
                 unsafe {
@@ -476,8 +476,8 @@ mod tests {
     #[test]
     fn module_disk_writes_original_ram_and_clamps_bounds() {
         let mut image = [0x11u8; 1024];
-        let module = arch_abi::BootModule::new(image.as_mut_ptr() as u64, image.len(),
-            [0; arch_abi::BOOT_MODULE_MOUNT_MAX], 0);
+        let module = lib::BootModule::new(image.as_mut_ptr() as u64, image.len(),
+            [0; lib::BOOT_MODULE_MOUNT_MAX], 0);
         let disk = ModuleDisk::from_boot_module(module, host_physical_io()).unwrap();
         assert_eq!(disk.write(1, &[0x22; 1024]), 1);
         assert_eq!(&image[..512], &[0x11; 512]);
@@ -496,9 +496,9 @@ mod tests {
     #[test]
     #[should_panic(expected = "Multiboot module physical write failed")]
     fn module_disk_reports_writer_failure() {
-        let module = arch_abi::BootModule::new(0x1000, 512,
-            [0; arch_abi::BOOT_MODULE_MOUNT_MAX], 0);
-        let disk = ModuleDisk::from_boot_module(module, arch_abi::BootPhysicalIo {
+        let module = lib::BootModule::new(0x1000, 512,
+            [0; lib::BOOT_MODULE_MOUNT_MAX], 0);
+        let disk = ModuleDisk::from_boot_module(module, lib::BootPhysicalIo {
             write: |_, _| false, ..host_physical_io()
         }).unwrap();
         disk.write(0, &[0; 512]);
@@ -511,8 +511,8 @@ mod tests {
     #[test]
     fn module_disk_reads_and_zero_fills() {
         static IMAGE: [u8; 1024] = [0x11; 1024];
-        let mount = [0u8; arch_abi::BOOT_MODULE_MOUNT_MAX];
-        let module = arch_abi::BootModule::new(IMAGE.as_ptr() as u64, IMAGE.len(), mount, 0);
+        let mount = [0u8; lib::BOOT_MODULE_MOUNT_MAX];
+        let module = lib::BootModule::new(IMAGE.as_ptr() as u64, IMAGE.len(), mount, 0);
         let disk = ModuleDisk::from_boot_module(module, host_physical_io()).unwrap();
         let mut output = [0xff; 1024];
         assert_eq!(disk.read(1, &mut output), 1);
@@ -523,8 +523,8 @@ mod tests {
     #[test]
     fn module_disk_reads_from_physical_offset() {
         static IMAGE: [u8; 2048] = [0x22; 2048];
-        let mount = [0u8; arch_abi::BOOT_MODULE_MOUNT_MAX];
-        let module = arch_abi::BootModule::new(IMAGE.as_ptr() as u64 - 512, IMAGE.len(), mount, 0);
+        let mount = [0u8; lib::BOOT_MODULE_MOUNT_MAX];
+        let module = lib::BootModule::new(IMAGE.as_ptr() as u64 - 512, IMAGE.len(), mount, 0);
         let disk = ModuleDisk::from_boot_module(module, host_physical_io()).unwrap();
         let mut output = [0xff; 512];
         assert_eq!(disk.read(1, &mut output), 1);
@@ -534,9 +534,9 @@ mod tests {
     #[test]
     #[should_panic(expected = "Multiboot module physical read failed")]
     fn module_disk_reports_reader_failure() {
-        let mount = [0u8; arch_abi::BOOT_MODULE_MOUNT_MAX];
-        let module = arch_abi::BootModule::new(0x1000, 512, mount, 0);
-        let disk = ModuleDisk::from_boot_module(module, arch_abi::BootPhysicalIo { read: fail_physical_read, ..host_physical_io() }).unwrap();
+        let mount = [0u8; lib::BOOT_MODULE_MOUNT_MAX];
+        let module = lib::BootModule::new(0x1000, 512, mount, 0);
+        let disk = ModuleDisk::from_boot_module(module, lib::BootPhysicalIo { read: fail_physical_read, ..host_physical_io() }).unwrap();
         let mut output = [0u8; 512];
         let _ = disk.read(0, &mut output);
     }
@@ -544,8 +544,8 @@ mod tests {
     #[test]
     #[should_panic(expected = "Multiboot module physical offset overflow")]
     fn module_disk_rejects_physical_offset_overflow() {
-        let mount = [0u8; arch_abi::BOOT_MODULE_MOUNT_MAX];
-        let module = arch_abi::BootModule::new(u64::MAX, 1024, mount, 0);
+        let mount = [0u8; lib::BOOT_MODULE_MOUNT_MAX];
+        let module = lib::BootModule::new(u64::MAX, 1024, mount, 0);
         let disk = ModuleDisk::from_boot_module(module, host_physical_io()).unwrap();
         let mut output = [0u8; 512];
         let _ = disk.read(1, &mut output);

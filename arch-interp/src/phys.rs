@@ -126,7 +126,7 @@ pub fn ram() -> (*mut u8, usize) { (region_base(), PHYS_SIZE) }
 
 /// Paging storage owned by arch before the kernel starts allocating frames.
 pub fn boot_paging_frames() -> core::ops::Range<u64> {
-    let first = (arch_abi::vm::IMAGE_LIMIT / PAGE) as u64;
+    let first = (vm_abi::IMAGE_LIMIT / PAGE) as u64;
     first..first + crate::paging::PAGING_PAGES as u64
 }
 
@@ -140,7 +140,7 @@ pub fn frame_layout() -> &'static arch_abi::page_supply::FrameLayout {
             core::iter::once(MemoryRegion { base: 0, length: PHYS_SIZE as u64, usable: true }),
             (PHYS_SIZE / PAGE) as u64,
         );
-        layout.exclude(0, (arch_abi::vm::IMAGE_LIMIT / PAGE) as u64);
+        layout.exclude(0, (vm_abi::IMAGE_LIMIT / PAGE) as u64);
         layout
     })
 }
@@ -170,7 +170,7 @@ use crate::test_memory;
 #[cfg(any(feature = "tcg", test))]
 use arch_abi::page_supply::PageInput;
 #[cfg(feature = "tcg")]
-use arch_abi::page_supply::{OwnedPage, PageSupply};
+use arch_abi::backend::PageSupply;
 #[cfg(feature = "tcg")]
 use arch_abi::page_supply::FAULT_PAGES;
 #[cfg(feature = "tcg")]
@@ -212,7 +212,7 @@ pub(crate) fn configure(ownership: arch_abi::page_supply::FrameOwnership) { OWNE
 struct TcgSupplyOps(arch_abi::page_supply::FrameOwnership);
 
 #[cfg(feature = "tcg")]
-impl arch_abi::page_supply::SupplyMemOps for TcgSupplyOps {
+impl arch_abi::backend::SupplyMemOps for TcgSupplyOps {
     fn read_link(&self, page: u64) -> u64 {
         unsafe { frame_ptr(page).cast::<u64>().read() }
     }
@@ -231,7 +231,7 @@ impl arch_abi::page_supply::SupplyMemOps for TcgSupplyOps {
 pub(crate) fn supply_pages(mut pages: PageInput) -> (usize, PageInput) {
     let state = unsafe { &mut *supply() };
     let ops = TcgSupplyOps(state.ownership);
-    let needed = arch_abi::page_supply_core::supply_pages_core(&mut state.core, &mut pages.0, &ops);
+    let needed = arch_abi::backend::page_supply_core::supply_pages_core(&mut state.core, &mut pages.0, &ops);
     (needed, pages)
 }
 #[cfg(feature = "tcg")]
@@ -271,7 +271,7 @@ pub(crate) fn release(page: u64) {
     unsafe {
         let state = &mut *supply();
         let mut ops = TcgSupplyOps(state.ownership);
-        arch_abi::page_supply_core::release_page_core(&mut state.core, page, &mut ops);
+        arch_abi::backend::page_supply_core::release_page_core(&mut state.core, page, &mut ops);
     }
 }
 

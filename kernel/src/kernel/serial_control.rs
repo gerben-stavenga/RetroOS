@@ -8,7 +8,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
-use arch_abi::ComPort;
+use lib::ComPort;
 use crate::kernel::drivers::uart16550::{Uart16550, UartConfig};
 
 pub(crate) mod local;

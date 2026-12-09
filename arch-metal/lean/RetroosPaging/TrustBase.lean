@@ -1,4 +1,5 @@
 import RetroosPaging.UnifiedCpuIsolation
+import RetroosPaging.Ring0Trap
 import RetroosPaging.SupplyRefinement
 import RetroosPaging.HardwareBridge
 import ArchAbi.Headline
@@ -15,8 +16,12 @@ import ArchAbi.Headline
        explicit `axiom` exposed by `#print axioms`.
     2. **No quietly narrowed conclusions**:
        - `retroos_ring3_isolation_full_run` covers arbitrarily many
-         Ring-3 → trap → Ring-0 → resume cycles (explicitly exposing the
-         unproved Ring-0 handler axiom `ring0_handler_preserves_ring3_inv`).
+         Ring-3 → trap → Ring-0 → resume cycles. Ring 0's own resume paths
+         (reflection, resume gate, VM86 toggle, IRQ return: stores through
+         checked user walks, then the `guest_exit_core` funnel) are PROVED in
+         `Ring0Trap`, in every paging mode; what stays axiomatic is the glue's
+         conformance to that shape (Axiom 3a) and the paging / ring-1 kernel
+         path (Axiom 3b).
        - `retroos_ring3_isolation_until_first_trap` is explicitly named for
          single-burst execution until the first trap.
        - `retroos_cow_pf_resume_long64_from_boot` is explicitly named for
@@ -51,6 +56,7 @@ open MetalMachine
 open HardwareBridge
 open SupplyRefinement
 open ArchAbi.Machine
+open Ring0Trap
 
 -- ============================================================================
 -- 0. Axiom Bodies (shared by the axioms and the joint satisfiability witness)
@@ -66,17 +72,44 @@ abbrev Ax2Body (cpu : UnifiedCpuState) (uis : BitVec 16) : Prop :=
   (∀ g, cpu.idt[13]? = some g → gateSelector g ≠ uis) ∧
   (∀ g, cpu.idt[14]? = some g → gateSelector g ≠ uis)
 
-/-- Body of Axiom 3: `handler` preserves Axioms 1 and 2 across every trap. -/
-abbrev Ax3Body (kf : BitVec 64 → Prop) (vb : BitVec 32) (kcs uis : BitVec 16)
-    (handler : UnifiedCpuState → Nat → UnifiedCpuState) : Prop :=
-  ∀ (cpu : UnifiedCpuState) (vec : Nat),
-    UnifiedRing3Inv cpu kf vb kcs uis →
-    (∀ g, cpu.idt[13]? = some g → gateSelector g ≠ uis) →
-    (∀ g, cpu.idt[14]? = some g → gateSelector g ≠ uis) →
-    let cpu' := handler cpu vec
-    UnifiedRing3Inv cpu' kf vb kcs uis ∧
-    (∀ g, cpu'.idt[13]? = some g → gateSelector g ≠ uis) ∧
-    (∀ g, cpu'.idt[14]? = some g → gateSelector g ≠ uis)
+/-- How ring 0 leaves a ring-3 trap: resume ring 3 itself, or run the
+    paging / ring-1 kernel path and come back with some state. -/
+inductive Ring0Outcome where
+  /-- Ring 0's own resume: these stores, then IRET through `guest_exit_core`
+      with this frame's CS and RFLAGS; `exitFlags` is what the funnel returned. -/
+  | resume (effs : List Ring0Effect) (cs rflags : Aeneas.Std.U64) (hardwareVif : Bool)
+      (exitFlags : Aeneas.Std.U64)
+  /-- The paging path (`#PF`, copy-on-write) or the ring-1 kernel's event
+      handling and arch calls, ending in the state it resumes. -/
+  | viaKernel (cpu' : UnifiedCpuState)
+
+/-- The safety the full run needs at every resume: the invariant and the
+    kernel's `#GP`/`#PF` gates. -/
+abbrev ResumeSafe (cpu : UnifiedCpuState) (kf : BitVec 64 → Prop) (vb : BitVec 32)
+    (kcs uis : BitVec 16) : Prop :=
+  UnifiedRing3Inv cpu kf vb kcs uis ∧
+  (∀ g, cpu.idt[13]? = some g → gateSelector g ≠ uis) ∧
+  (∀ g, cpu.idt[14]? = some g → gateSelector g ≠ uis)
+
+/-- Body of Axiom 3a: ring 0's own resumes have the proved shape — every
+    bookkeeping store avoids page-table and descriptor frames (user stores
+    need nothing: they are checked), and the exit funnel admits the frame. -/
+abbrev Ax3aBody (kf : BitVec 64 → Prop) (vb : BitVec 32) (kcs uis : BitVec 16)
+    (dispatch : UnifiedCpuState → Nat → Ring0Outcome) : Prop :=
+  ∀ (cpu : UnifiedCpuState) (vec : Nat) effs cs rflags hv rf',
+    ResumeSafe cpu kf vb kcs uis →
+    dispatch cpu vec = .resume effs cs rflags hv rf' →
+    EffectsAllowed cpu effs ∧
+    descriptors_core.guest_exit_core cs rflags hv = Aeneas.Std.Result.ok (some rf')
+
+/-- Body of Axiom 3b: the paging / ring-1 kernel path preserves the
+    invariant and the `#GP`/`#PF` gates. -/
+abbrev Ax3bBody (kf : BitVec 64 → Prop) (vb : BitVec 32) (kcs uis : BitVec 16)
+    (dispatch : UnifiedCpuState → Nat → Ring0Outcome) : Prop :=
+  ∀ (cpu : UnifiedCpuState) (vec : Nat) cpu',
+    ResumeSafe cpu kf vb kcs uis →
+    dispatch cpu vec = .viaKernel cpu' →
+    ResumeSafe cpu' kf vb kcs uis
 
 /-- Body of Axiom 4: frame-supply coupling. -/
 abbrev Ax4Body (st : CoupledSystemState Bool Unit Unit Nat) : Prop :=
@@ -123,21 +156,55 @@ axiom boot_establishes_unified_ring3_inv :
     *To eliminate*: extract and verify `arch-metal` IDT initialization. -/
 axiom boot_idt_gp_pf_safe : Ax2Body bootedCpu bootedUserIntSel
 
-/-- Opaque Ring-0 trap handler + `iret` resume transition in `arch-metal`. -/
-axiom ring0HandleAndResume : UnifiedCpuState → Nat → UnifiedCpuState
+/-- What `arch-metal`'s ring 0 does with a ring-3 trap (`traps.rs`). -/
+axiom ring0Dispatch : UnifiedCpuState → Nat → Ring0Outcome
 
-/-- **AXIOM 3 (Unproved Ring-0 Trap Handler & `iret` Soundness)**:
-    When Ring 3 traps into Ring 0 at `bootedKernelCs` with vector `vec`, the real
-    Rust Ring-0 trap dispatcher (`arch-metal`) preserves `UnifiedRing3Inv` and
-    safe `#GP`/`#PF` IDT gates before resuming Ring 3 via `iret`.
-    *What this assumes*: most of the kernel-side Ring-3 isolation claim (that
-    Ring-0 handlers do not weaken page tables, GDT/LDT/IDT, or CPL/IOPL before
-    returning to Ring 3).
-    *To eliminate*: extract and verify `arch-metal`'s `traps.rs` and `paging2.rs`
-    (trap dispatch, syscall/`#PF`/`#GP` handlers, and `iret` return path). -/
-axiom ring0_handler_preserves_ring3_inv :
-  Ax3Body bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel
-    ring0HandleAndResume
+/-- **AXIOM 3a (Ring-0 Resume Glue Conformance)**:
+    When ring 0 resumes ring 3 itself (exception reflection, the resume gate,
+    the VM86 toggle, a hardware interrupt), its unproved glue only stores
+    through `fixed_pages::user_store` / `copy_writable_low` (user walk checked
+    present, user and writable) or into kernel data outside page-table and
+    descriptor frames, and leaves through the extracted `guest_exit_core`
+    (`entry.rs::dispatch`), which admits the frame.
+    What the resume then guarantees is PROVED: `Ring0Trap.ring0_resume_preserves_inv`.
+    *To eliminate*: extract the reflection frame builders and the glue's store
+    sequence. -/
+axiom ring0_resume_conforms :
+  Ax3aBody bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel ring0Dispatch
+
+/-- **AXIOM 3b (Paging and Ring-1 Kernel Path)**:
+    A trap ring 0 hands to paging (`#PF`, copy-on-write privatization,
+    high-memory transfers) or to the ring-1 kernel (whose arch calls change
+    mappings, descriptors and the next frame) comes back in a state that
+    preserves `UnifiedRing3Inv` and safe `#GP`/`#PF` gates.
+    *To eliminate*: connect `paging2.rs` / `mapping.rs` (partly proved in the
+    refinement files) and the arch-call surface to `UnifiedCpuState`. -/
+axiom ring0_kernel_path_preserves_ring3_inv :
+  Ax3bBody bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel ring0Dispatch
+
+/-- Ring 0's trap handling and `iret` resume. -/
+noncomputable def ring0HandleAndResume (cpu : UnifiedCpuState) (vec : Nat) : UnifiedCpuState :=
+  match ring0Dispatch cpu vec with
+  | .resume effs cs _ _ rf' => guestExit (applyEffects cpu effs) (cs.bv.setWidth 16) rf'.bv
+  | .viaKernel cpu' => cpu'
+
+/-- The ring-0 handler keeps the run safe: the resume case by the
+    `Ring0Trap` proof (from Axiom 3a's shape), the kernel case by Axiom 3b. -/
+private theorem ring0_handler_preserves_ring3_inv (cpu : UnifiedCpuState) (vec : Nat)
+    (hsafe : ResumeSafe cpu bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel) :
+    ResumeSafe (ring0HandleAndResume cpu vec)
+      bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel := by
+  unfold ring0HandleAndResume
+  cases hd : ring0Dispatch cpu vec with
+  | resume effs cs rflags hv rf' =>
+    obtain ⟨hallowed, hexit⟩ := ring0_resume_conforms cpu vec effs cs rflags hv rf' hsafe hd
+    have h := ring0_resume_preserves_inv cpu bootedKernelFrames bootedVectorBase bootedKernelCs
+      bootedUserIntSel hsafe.1 effs hallowed cs rflags hv rf' hexit
+    refine ⟨h.1, ?_, ?_⟩
+    · rw [h.2]; exact hsafe.2.1
+    · rw [h.2]; exact hsafe.2.2
+  | viaKernel cpu' =>
+    exact ring0_kernel_path_preserves_ring3_inv cpu vec cpu' hsafe hd
 
 /-- Concrete booted coupled supply + `MetalMachine` state (currently separate from
     `bootedCpu` and `bootedCowCpu`). -/
@@ -176,7 +243,7 @@ axiom boot_establishes_cow_coupling :
 
 /-- Single step of the full Ring-3 + Ring-0 trap-resume loop:
     - `.ring3 cpu'` advances Ring-3 state to `cpu'`
-    - `.trapRing0 vec _ _` invokes `ring0HandleAndResume cpu vec` and resumes Ring 3
+    - `.trapRing0 vec _ _` runs `ring0HandleAndResume cpu vec` and resumes Ring 3
     - `.escaped _` returns `none` (security violation). -/
 noncomputable def fullSystemStep (cpu : UnifiedCpuState) (instr : UnifiedCpuInstr) : Option UnifiedCpuState :=
   match unifiedStep cpu instr with
@@ -221,7 +288,7 @@ private theorem fullSystemTrace_preserves_inv
         rw [hidt1]; exact hpf
       exact ih cpu1 hinv1 hgp1 hpf1
     | trapRing0 vec sel off =>
-      have ⟨hinv1, hgp1, hpf1⟩ := ring0_handler_preserves_ring3_inv cpu vec hinv hgp hpf
+      have ⟨hinv1, hgp1, hpf1⟩ := ring0_handler_preserves_ring3_inv cpu vec ⟨hinv, hgp, hpf⟩
       exact ih (ring0HandleAndResume cpu vec) hinv1 hgp1 hpf1
 
 -- ============================================================================
@@ -339,18 +406,20 @@ theorem retroos_cow_pf_resume_long64_from_boot
     axioms (checked by `Audit.lean`). -/
 theorem all_axioms_satisfiable :
     ∃ (cpu : UnifiedCpuState) (kf : BitVec 64 → Prop) (vb : BitVec 32) (kcs uis : BitVec 16)
-      (handler : UnifiedCpuState → Nat → UnifiedCpuState)
+      (dispatch : UnifiedCpuState → Nat → Ring0Outcome)
       (st : CoupledSystemState Bool Unit Unit Nat)
       (cowCpu : IntelCpu.CpuState) (cowM : MetalMachineState Bool Unit Unit Nat),
-      Ax1Body cpu kf vb kcs uis ∧ Ax2Body cpu uis ∧ Ax3Body kf vb kcs uis handler ∧
+      Ax1Body cpu kf vb kcs uis ∧ Ax2Body cpu uis ∧ Ax3aBody kf vb kcs uis dispatch ∧
+      Ax3bBody kf vb kcs uis dispatch ∧
       Ax4Body st ∧ Ax5Body vb kcs uis cowCpu cowM := by
   rcases unifiedRing3Inv_inhabited with ⟨cpu, _, hinv, hgp, hpf, _⟩
   rcases supplyMetalCoupling_inhabited with ⟨m, s, hw, managed, pt, ent, hsupply, _⟩
   rcases cpuMetalCowCoupling_cow_inhabited with
     ⟨cowCpu, cowM, hc, hmode, havail, hpool, hcow_pfn, hpath, _⟩
-  exact ⟨cpu, (fun f => f = 0x3#64), 0x100000#32, 0x08#16, 0x1B#16, (fun c _ => c),
+  exact ⟨cpu, (fun f => f = 0x3#64), 0x100000#32, 0x08#16, 0x1B#16, (fun c _ => .viaKernel c),
     ⟨m, s, hw, managed, pt, ent⟩, cowCpu, cowM,
-    hinv, ⟨hgp, hpf⟩, (fun _ _ h1 h2 h3 => ⟨h1, h2, h3⟩), hsupply,
+    hinv, ⟨hgp, hpf⟩, (fun _ _ _ _ _ _ _ _ hd => nomatch hd),
+    (fun _ _ _ hs hd => by cases hd; exact hs), hsupply,
     ⟨hc, hmode, havail, hpool, hcow_pfn, hpath⟩⟩
 
 end RetroosPaging.TrustBase

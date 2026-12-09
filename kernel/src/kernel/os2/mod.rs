@@ -1953,7 +1953,7 @@ pub fn handle_event<A: crate::Core>(
         }
         crate::KernelEvent::PageFault { .. } => unreachable!("page faults are handled by the event loop"),
         _ => {
-            crate::compact_println!("OS/2: unhandled event {:?} at {:#x}", event, regs.ip32());
+            crate::compact_println!("OS/2: unhandled event {} at {:#x}", crate::FmtEvent(event), regs.ip32());
             let mut code = [0u8; 16];
             machine.copy_from(regs.ip32() as u64, &mut code);
             let mut stack = [0u32; 8];

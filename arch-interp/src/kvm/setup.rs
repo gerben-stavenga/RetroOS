@@ -3,7 +3,7 @@
 use kvm_bindings::{kvm_userspace_memory_region, KVM_MAX_CPUID_ENTRIES};
 use kvm_ioctls::{Kvm, VcpuFd, VmFd};
 use std::cell::RefCell;
-use arch_abi::vm::{self, Exchange};
+use vm_abi::{self as vm, Exchange};
 
 pub(super) struct KvmCpu {
     pub _vm: VmFd,
@@ -18,9 +18,9 @@ impl KvmCpu {
         if address < vm::IMAGE_LIMIT { unsafe { self.image.add(address) } }
         else { crate::phys::frame_ptr(page) }
     }
-    pub(super) fn reserve(&mut self) -> &mut arch_abi::page_supply::PageReserve {
+    pub(super) fn reserve(&mut self) -> &mut arch_abi::backend::PageReserve {
         let address = unsafe { (*self.message).reserve_address as usize };
-        assert!(address % 8 == 0 && address + core::mem::size_of::<arch_abi::page_supply::PageReserve>() <= vm::IMAGE_LIMIT);
+        assert!(address % 8 == 0 && address + core::mem::size_of::<arch_abi::backend::PageReserve>() <= vm::IMAGE_LIMIT);
         unsafe { &mut *self.image.add(address).cast() }
     }
 }
