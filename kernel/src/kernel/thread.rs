@@ -861,6 +861,7 @@ impl<A: crate::Core> KernelThread<A> {
         for i in 0..MAX_FDS {
             dst.fds[i].retain();
         }
+        dst.pcm = self.pcm.clone();
     }
 }
 

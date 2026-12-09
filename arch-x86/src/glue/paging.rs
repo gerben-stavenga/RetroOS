@@ -192,6 +192,7 @@ impl AddressSpace {
         match cpu_mode() {
             CpuMode::Legacy => {
                 if let Entries::E32(e) = entries() {
+                    crate::fixed_pages::clear_all_aliases_in(e);
                     let root = root_base();
                     let user_count = recursive_idx() - root;
                     for i in 0..user_count {
@@ -201,6 +202,7 @@ impl AddressSpace {
             }
             CpuMode::Pae | CpuMode::Compat => {
                 if let Entries::E64(e) = entries() {
+                    crate::fixed_pages::clear_all_aliases_in(e);
                     let root = root_base();
                     let user_count = recursive_idx() - root;
                     // Save PML4 phys from live root before swapping
@@ -1197,11 +1199,13 @@ pub(crate) fn fork_current(child_root: &mut AddressSpace) {
         Entries::E32(e) => {
             let mut hw = KernelLowHw32 { entries: e };
             unsafe { crate::paging::fork_e32_core(&mut child_root.e32[..768], &mut hw); }
+            crate::fixed_pages::clear_ipc_alias_in(e);
         }
         Entries::E64(e) => {
             let is_pae_mode = cpu_mode() == CpuMode::Pae;
             let mut hw = KernelLowHw64 { entries: e };
             unsafe { crate::paging::fork_e64_core(is_pae_mode, &mut child_root.e64[..3], &mut hw); }
+            crate::fixed_pages::clear_ipc_alias_in(e);
         }
     }
 }
@@ -1479,10 +1483,12 @@ pub fn free_user_pages() {
     crate::high_paging::clean();
     match entries() {
         Entries::E32(e) => {
+            crate::fixed_pages::clear_all_aliases_in(e);
             let mut hw = KernelLowHw32 { entries: e };
             crate::paging::free_user_e32_core(&mut hw);
         }
         Entries::E64(e) => {
+            crate::fixed_pages::clear_all_aliases_in(e);
             let mut hw = KernelLowHw64 { entries: e };
             crate::paging::free_user_e64_core(&mut hw);
         }

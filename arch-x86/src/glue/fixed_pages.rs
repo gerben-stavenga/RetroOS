@@ -131,6 +131,29 @@ fn is_private_owned<E: Entry>(entries: &[E], va: u64) -> bool {
         && crate::memory::get_ref_count(entries[i].page()) == 1
 }
 
+fn clear_kernel_alias<E: Entry>(entries: &mut [E], alias_va: usize) {
+    let vpage = alias_va / PAGE_SIZE;
+    if !entries[vpage].present() {
+        return;
+    }
+    let _ = paging::write_kernel(entries, paging::kernel_leaf::<E>(vpage, 0));
+    crate::x86::invlpg(alias_va);
+}
+
+/// Clear this core's IPC alias slot (e.g. after `fork`, when `IPC_VA` becomes
+/// shared COW until the next `ensure_ipc`).
+pub(crate) fn clear_ipc_alias_in<E: Entry>(entries: &mut [E]) {
+    clear_kernel_alias(entries, ipc_alias_va());
+}
+
+/// Clear all three per-core kernel alias slots (`SCRATCH`, `VCPU`, `IPC`) on
+/// address-space teardown or switch so stale aliases never survive.
+pub(crate) fn clear_all_aliases_in<E: Entry>(entries: &mut [E]) {
+    clear_kernel_alias(entries, scratch_alias_va());
+    clear_kernel_alias(entries, vcpu_alias_va());
+    clear_kernel_alias(entries, ipc_alias_va());
+}
+
 fn sync_kernel_alias<E: Entry>(entries: &mut [E], alias_va: usize, phys_frame: u64) {
     let vpage = alias_va / PAGE_SIZE;
     if entries[vpage].present() && entries[vpage].page() == phys_frame {
@@ -201,6 +224,8 @@ pub(crate) fn ensure_in<E: Entry>(entries: &mut [E]) -> bool {
     if is_private_owned(entries, IPC_VA) {
         let ipc_frame = entries[index(IPC_VA)].page();
         sync_kernel_alias(entries, ipc_alias_va(), ipc_frame);
+    } else {
+        clear_kernel_alias(entries, ipc_alias_va());
     }
     user_changed
 }

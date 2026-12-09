@@ -85,6 +85,7 @@ fn keep_input(mut unused: PageInput) {
 }
 pub fn fork<A: Core>(machine: &mut A, child: &mut A::AddressSpace) {
     with_pages(machine, 3, |machine, pages| machine.user_fork(child, pages));
+    ensure_ipc(machine);
 }
 
 pub fn ensure_ipc<A: Core>(machine: &mut A) {

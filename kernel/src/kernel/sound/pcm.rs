@@ -28,12 +28,15 @@ struct Stream {
     volume: u32,
 }
 static STREAMS: Shared<Vec<Arc<Shared<Stream>>>> = Shared::new(Vec::new());
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct Handles(Vec<Option<Arc<Shared<Stream>>>>);
 impl Handles {
     pub(crate) fn clear(&mut self) {
         let mut streams = STREAMS.lock();
-        streams.retain(|s| !self.0.iter().flatten().any(|owner| Arc::ptr_eq(s,owner)));
+        streams.retain(|s| {
+            let owned = self.0.iter().flatten().any(|owner| Arc::ptr_eq(s, owner));
+            !owned || Arc::strong_count(s) > 2
+        });
         self.0.clear();
     }
 
@@ -83,12 +86,12 @@ impl Handles {
     pub(crate) fn close_ring<A: crate::Core>(&mut self, machine: &mut A, handle: u32) -> bool {
         let Some(idx) = handle.checked_sub(1).map(|i| i as usize) else { return false; };
         let Some(owner) = self.0.get_mut(idx).and_then(|slot| slot.take()) else { return false; };
-        STREAMS.lock().retain(|s| !Arc::ptr_eq(s, &owner));
         if let Backing::Ring { user_va, .. } = owner.lock().backing
             && let Ok(start) = arch_abi::UserPage::new(u64::from(user_va))
         {
             let _ = memory::unmap(machine, start, dos_abi::PCM_RING_PAGES);
         }
+        STREAMS.lock().retain(|s| !Arc::ptr_eq(s, &owner) || Arc::strong_count(s) > 2);
         true
     }
 }
@@ -195,7 +198,7 @@ pub(crate) fn call<A: crate::Core>(machine: &mut A, handles: &mut Handles, args:
     let Some(i) = handle.checked_sub(1).map(|i|i as usize) else { return 0xc0000008; };
     let Some(Some(owner)) = handles.0.get(i) else { return 0xc0000008; };
     if op == 5 {
-        STREAMS.lock().retain(|s|!Arc::ptr_eq(s,owner));
+        STREAMS.lock().retain(|s| !Arc::ptr_eq(s, owner) || Arc::strong_count(s) > 2);
         handles.0[i] = None;
         return 0;
     }
