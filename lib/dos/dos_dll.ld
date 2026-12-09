@@ -89,10 +89,6 @@ SECTIONS {
     .text.user_pf_entry : {
         KEEP(*(.text.user_pf_entry))
     } :rx
-    . = 0xBF000FF0;
-    .text.burst_entry : {
-        KEEP(*(.text.burst_entry))
-    } :rx
     . = 0xBF001000;
     .text : {
         *(.text .text.*)

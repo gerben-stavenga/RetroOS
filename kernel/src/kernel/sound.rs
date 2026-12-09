@@ -674,26 +674,16 @@ static LAST_AUDIO_MS: AtomicU32 = AtomicU32::new(u32::MAX);
 pub struct Engine {
     pub sink: Option<Sink>,
     pub clock: Clock,
-    source: Option<alloc::sync::Arc<crate::kernel::media::Shared<super::dos::AudioDevices>>>,
     last_ns: u64,
     inline_clock_active: bool,
 }
 impl Engine {
     pub fn new(sink: Option<Sink>, now_ns: u64) -> Self {
         publish_frontier(0);
-        Self { sink, clock: Clock::new(), source: None, last_ns: now_ns, inline_clock_active: false }
-    }
-    pub fn source(&mut self, source: Option<&alloc::sync::Arc<crate::kernel::media::Shared<super::dos::AudioDevices>>>) {
-        let same = match (&self.source, source) {
-            (Some(a), Some(b)) => alloc::sync::Arc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        };
-        if !same { self.source = source.cloned(); }
+        Self { sink, clock: Clock::new(), last_ns: now_ns, inline_clock_active: false }
     }
     fn needs_inline_clock(&self) -> bool {
-        self.sink.is_some() || pcm::needs_clock() || self.source.as_ref().is_some_and(|source|
-            source.try_lock().is_none_or(|source| source.needs_clock()))
+        self.sink.is_some() || pcm::needs_clock()
     }
     pub(crate) fn poll_inline_due<A: crate::Core>(&mut self, machine: &mut A, now: u64) {
         let active = self.needs_inline_clock();
@@ -712,15 +702,13 @@ impl Engine {
     }
     pub fn poll(&mut self) {
         let now = super::portio::now_ns();
-        self.advance(now, now, |source, now, span| source.mix(now, span));
+        self.advance(now, now);
     }
-    /// The same mixer, device clocks and permanent DMA buffer on one core.
-    /// Hosted backends without an ISA pool read their active guest directly.
-    pub fn poll_inline<A: crate::Core>(&mut self, machine: &mut A, now: u64) {
-        self.advance(now, crate::kernel::event_profile::cycles(), |source, now, span| source.mix_guest(machine, now, span));
+    /// The same mixer and sink on one core (hosted backends).
+    pub fn poll_inline<A: crate::Core>(&mut self, _machine: &mut A, now: u64) {
+        self.advance(now, crate::kernel::event_profile::cycles());
     }
-    fn advance(&mut self, now: u64, stamp: u64,
-        mut mix: impl FnMut(&mut super::dos::AudioDevices, u64, AudioSpan<'_>) -> usize) {
+    fn advance(&mut self, now: u64, stamp: u64) {
         let elapsed = now.saturating_sub(self.last_ns);
         if elapsed == 0 { return; }
         let _stall = super::portio::StallWatch::new("audio service");
@@ -728,16 +716,9 @@ impl Engine {
         self.last_ns = now;
         LAST_AUDIO_MS.store((now / 1_000_000) as u32, Ordering::Relaxed);
         advance_resident(&mut self.clock, self.sink.as_mut(), elapsed, stamp, |span| {
-            let AudioSpan { rate, base_frame, physical_sb, can_defer, frames } = span;
-            let n = if let Some(source) = self.source.as_ref() {
-                // Guest DSP/DMA writes and IRQ handlers need this same lock.
-                // Hold it for one bounded mix block, not for sink polling,
-                // PCM clients, output submission, or an entire catch-up batch.
-                // A busy guest leaves this span pending for the next pump.
-                let Some(mut source) = source.try_lock() else { return 0 };
-                mix(&mut source, now, AudioSpan {rate,base_frame,physical_sb,can_defer,frames:&mut *frames})
-            } else { frames.len() };
-            pcm::mix(&mut frames[..n],rate,base_frame);
+            let AudioSpan { rate, base_frame, frames, .. } = span;
+            let n = frames.len();
+            pcm::mix(&mut frames[..n], rate, base_frame);
             n
         });
     }

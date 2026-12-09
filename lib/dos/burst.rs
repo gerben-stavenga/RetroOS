@@ -1,15 +1,11 @@
-//! Ring-3 bounded x86 burst interpreter for DOS VGA/GUS port-output and planar
-//! VGA write loops. Runs natively in the guest address space (`DOS.DLL`),
-//! buffering device operations into `DLL_BURST_BUF_ADDR` and committing them
-//! atomically to the kernel via `SYS_SIGRETURN(1)`.
+//! Ring-3 planar VGA `#PF`, port I/O, and VIF-learning x86 interpreter for `DOS.DLL`.
 
 use arch_abi::eflags::{ID_FLAG, IF_FLAG, TF_FLAG, VIF_FLAG, VIP_FLAG, VM_FLAG};
 use arch_abi::{Regs, landing};
 use instruction::IoSize;
 use x86_interp::{self as interpreter, Access, SegmentView, Segments, Stop};
 use dos_abi::{
-    BURST_MODE_IO, BURST_MODE_STEP, BurstOp,
-    DLL_BURST_MAX_OPS, DOS_CLOCK_PAGE_BASE, DosClockPage, FAST_FILE_MAP_BASE,
+    DOS_CLOCK_PAGE_BASE, DosClockPage, FAST_FILE_MAP_BASE,
     LOWMEM_VM86_RESUME_ADDR, ROM_SEL, ROM_VM86_RESUME_OFF, USER_CS, USER_DS,
     VGA_USER_REGS_BASE, VGA_USER_VRAM_BASE,
 };
@@ -20,23 +16,6 @@ use crate::irq::{USER_PF_CTX_DATA, dos_data, fallback_now_ns};
 use crate::{SYS_MPROTECT, SYS_MREMAP, SYS_MUNMAP, SYS_SIGRETURN, ldt_read_sel, os_syscall3, os_syscall5};
 
 const LOOKAHEAD: usize = 32;
-const MAX_WORK: usize = 16384;
-
-fn is_batchable_port(port: u16, gus_base: u16, mpu_base: u16) -> bool {
-    if matches!(port, 0x3C8 | 0x3C9) {
-        return true;
-    }
-    if mpu_base != 0 && port == mpu_base {
-        return true;
-    }
-    if gus_base != 0 {
-        let off = port.wrapping_sub(gus_base);
-        if matches!(off, 0x103 | 0x104 | 0x105 | 0x107) {
-            return true;
-        }
-    }
-    false
-}
 
 fn build_segments(regs: &Regs) -> Segments {
     if regs.flags32() & VM_FLAG != 0 {
@@ -137,16 +116,9 @@ fn single_plane(vga_regs: &planar::Registers, seq: Option<planar::SequentialWrit
     }
 }
 
-struct IoBatch {
-    buf: *mut BurstOp,
-    count: usize,
-    gus_base: u16,
-    mpu_base: u16,
-}
-
 /// Unified Ring-3 guest bus for `DOS.DLL`: flat RAM, trapped planar VGA
-/// (`0xA0000..0xB0000`), Ring-3 VGA `port_out`, and optional GUS/MPU/DAC
-/// `burst_buf` batching. Shared by planar `#PF`, I/O bursts, and VIF learning.
+/// (`0xA0000..0xB0000`), and Ring-3 VGA `port_out`. Shared by planar `#PF`
+/// and VIF learning.
 pub(crate) struct DosBus<'a> {
     vga_regs: &'a planar::Registers,
     planes: planar::Memory<'a>,
@@ -156,7 +128,6 @@ pub(crate) struct DosBus<'a> {
     vga_direct_end: u64,
     vga_trapped_start: u64,
     vga_trapped_end: u64,
-    io_batch: Option<IoBatch>,
 }
 
 impl<'a> DosBus<'a> {
@@ -197,24 +168,7 @@ impl<'a> DosBus<'a> {
             vga_direct_end,
             vga_trapped_start,
             vga_trapped_end,
-            io_batch: None,
         }
-    }
-
-    pub(crate) fn with_io_batch(buf: *mut BurstOp, gus_base: u16, mpu_base: u16) -> Self {
-        let mut bus = Self::new();
-        bus.io_batch = Some(IoBatch {
-            buf,
-            count: 0,
-            gus_base,
-            mpu_base,
-        });
-        bus
-    }
-
-    #[inline(always)]
-    pub(crate) fn batch_count(&self) -> usize {
-        self.io_batch.as_ref().map_or(0, |b| b.count)
     }
 }
 
@@ -405,28 +359,6 @@ impl<'a> interpreter::CpuBus for DosBus<'a> {
 
     #[inline(always)]
     fn port_out(&mut self, port: u16, size: IoSize, value: u32) -> Result<bool, Stop> {
-        if let Some(batch) = &mut self.io_batch
-            && is_batchable_port(port, batch.gus_base, batch.mpu_base)
-        {
-            let n = size.bytes() as usize;
-            if batch.count + n > DLL_BURST_MAX_OPS {
-                return Err(Stop::Budget);
-            }
-            for i in 0..n {
-                unsafe {
-                    core::ptr::write(
-                        batch.buf.add(batch.count + i),
-                        BurstOp {
-                            target: port.wrapping_add(i as u16),
-                            value: ((value >> (i * 8)) & 0xFF) as u8,
-                            _pad: 0,
-                        },
-                    );
-                }
-            }
-            batch.count += n;
-            return Ok(true);
-        }
         let word = match size {
             IoSize::Byte => false,
             IoSize::Word => true,
@@ -442,16 +374,8 @@ impl<'a> interpreter::CpuBus for DosBus<'a> {
     }
 
     #[inline(always)]
-    fn port_in(&mut self, port: u16, size: IoSize) -> Result<(u32, bool), Stop> {
-        if let Some(batch) = &self.io_batch
-            && batch.mpu_base != 0
-            && port == batch.mpu_base.wrapping_add(1)
-            && size == IoSize::Byte
-        {
-            Ok((0x80, true))
-        } else {
-            Err(Stop::Unsupported)
-        }
+    fn port_in(&mut self, _port: u16, _size: IoSize) -> Result<(u32, bool), Stop> {
+        Err(Stop::Unsupported)
     }
 }
 
@@ -464,73 +388,6 @@ pub(crate) fn run_dos_interp(
     bus: &mut DosBus<'_>,
 ) -> Stop {
     interpreter::run_bus(regs, segments, budget, max_work, bus)
-}
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn dos_burst_run() -> ! {
-    let data = dos_data();
-    let ctx_ptr = &mut data.burst_ctx as *mut dos_abi::BurstCtx;
-    let buf_ptr = data.burst_buf.as_mut_ptr();
-    let mut ctx = unsafe {
-        core::ptr::read_volatile(arch_abi::landing::IPC_VA as usize as *const dos_abi::BurstCtx)
-    };
-
-    let mut regs = Regs::empty();
-    regs.rax = ctx.eax as u64;
-    regs.rbx = ctx.ebx as u64;
-    regs.rcx = ctx.ecx as u64;
-    regs.rdx = ctx.edx as u64;
-    regs.rsi = ctx.esi as u64;
-    regs.rdi = ctx.edi as u64;
-    regs.rbp = ctx.ebp as u64;
-    regs.frame.rsp = ctx.esp as u64;
-    regs.frame.rip = ctx.eip as u64;
-    regs.frame.rflags = ctx.eflags as u64;
-    regs.frame.cs = ctx.cs as u64;
-    regs.frame.ss = ctx.ss as u64;
-    regs.ds = ctx.ds as u64;
-    regs.es = ctx.es as u64;
-    regs.fs = ctx.fs as u64;
-    regs.gs = ctx.gs as u64;
-
-    let mode = ctx.mode;
-    if mode == BURST_MODE_STEP {
-        // Not a burst: the kernel handed the client over for stepping.
-        crate::exc::start_probe_delay(ctx.count);
-        resume_user_frame(&regs);
-    }
-    let out_count: u32 = if mode == BURST_MODE_IO {
-        let segments = build_segments(&regs);
-        let mut bus = DosBus::with_io_batch(buf_ptr, ctx.gus_base, ctx.mpu_base);
-        let _stop = run_dos_interp(&mut regs, &segments, LOOKAHEAD, MAX_WORK, &mut bus);
-        bus.batch_count() as u32
-    } else {
-        0
-    };
-
-    ctx.eax = regs.rax as u32;
-    ctx.ebx = regs.rbx as u32;
-    ctx.ecx = regs.rcx as u32;
-    ctx.edx = regs.rdx as u32;
-    ctx.esi = regs.rsi as u32;
-    ctx.edi = regs.rdi as u32;
-    ctx.ebp = regs.rbp as u32;
-    ctx.esp = regs.frame.rsp as u32;
-    ctx.eip = regs.frame.rip as u32;
-    ctx.eflags = regs.frame.rflags as u32;
-    ctx.cs = regs.frame.cs as u16;
-    ctx.ss = regs.frame.ss as u16;
-    ctx.ds = regs.ds as u16;
-    ctx.es = regs.es as u16;
-    ctx.fs = regs.fs as u16;
-    ctx.gs = regs.gs as u16;
-    ctx.count = out_count;
-    unsafe { core::ptr::write_volatile(ctx_ptr, ctx) };
-
-    let _ = os_syscall3(SYS_SIGRETURN, 1, 0, 0);
-    loop {
-        unsafe { core::arch::asm!("ud2", options(noreturn)) };
-    }
 }
 
 #[repr(C)]

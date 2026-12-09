@@ -55,8 +55,8 @@ pub(super) fn key<A: crate::Core>(
             key.native_sb = true;
             key.sb_base = audio.sb.blaster.io_base;
             key.sb_trap_mask = pt.trap_mask(&audio.sb.blaster);
-            if audio.mpu.present && !crate::kernel::osd::midi_hda_enabled() {
-                key.mpu_base = audio.mpu.base;
+            if audio.mpu_base != 0 && !crate::kernel::osd::midi_hda_enabled() {
+                key.mpu_base = audio.mpu_base;
             }
         }
     }

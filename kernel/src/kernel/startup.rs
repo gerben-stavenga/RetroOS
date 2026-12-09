@@ -1465,7 +1465,6 @@ fn event_loop<A: crate::Core>(
         crate::kernel::sound::Engine::due,
         crate::kernel::sound::Engine::poll,
     );
-    let mut audio_source = None;
     let mut cached_sound = crate::kernel::osd::SoundView::KernelSilent;
     let mut sound_view_tick = u64::MAX;
     let mut execution_profile_on = false;
@@ -1616,15 +1615,6 @@ fn event_loop<A: crate::Core>(
                 "desktop presentation lost the compositor display",
             );
 
-            let source = match &thread.personality {
-                thread::Personality::Dos(dos) => Some(&dos.pc.audio),
-                _ => None,
-            };
-            let source_id = source.map_or(0, |source| alloc::sync::Arc::as_ptr(source) as usize);
-            if audio_source != Some(source_id) {
-                audio.lock().source(source);
-                audio_source = Some(source_id);
-            }
             let audio_frontier = crate::kernel::sound::produced_frames();
             // Audio precedes display publication: a synchronous framebuffer
             // write may be slow, but cannot delay the samples due this tick.
@@ -1794,21 +1784,12 @@ fn event_loop<A: crate::Core>(
             if software && crate::kernel::midi_bank::get().is_none() {
                 crate::compact_println!("MIDI: HDA synth unavailable: no General MIDI bank");
             } else {
-                for tid in threads.active_ids() {
-                    let thread = &mut threads[tid];
-                    if let thread::Personality::Dos(dos) = &mut thread.personality {
-                        if software {
-                            dos.pc.audio.lock().mpu.start_software_route();
-                        } else {
-                            dos.pc.audio.lock().mpu.stop_software_route();
-                        }
-                    }
-                }
                 crate::kernel::osd::set_midi_hda(software);
                 if !software
                     && let Some(base) = thread::get_thread(threads, ctx.tid).and_then(|thread| {
                         if let thread::Personality::Dos(dos) = &thread.personality {
-                            { let audio = dos.pc.audio.lock(); audio.mpu.present.then_some(audio.mpu.base) }
+                            let base = dos.pc.audio.lock().mpu_base;
+                            (base != 0).then_some(base)
                         } else {
                             None
                         }
@@ -2148,7 +2129,7 @@ fn event_loop<A: crate::Core>(
                 // frame — hand them to whoever runs the next program.
                 {
                     let mut engine = audio.lock();
-                    engine.source(None);
+                    let _ = &mut engine;
                     *sink = engine.sink.take();
                 }
                 let display = match display.take() {

@@ -84,38 +84,6 @@ use super::*;
 /// unchanged across the ROM-bank rework, i.e. long-standing, just unmasked
 /// once the start delay and dropouts were fixed. Pending a dosemu
 /// balance-comparison pass.
-pub(super) const GM_SCALE_Q16: i32 = 15_400;
-
-/// The PC speaker, level-matched to the same reference as the other two, but
-/// *derived* rather than measured — and it can be, because a square wave's
-/// level is known exactly rather than depending on what a game plays.
-///
-/// A square's rms equals its amplitude (crest factor 1), so a full-scale
-/// square would sit at rms 32767 — 33 dB above the FM music that
-/// `GUS_SCALE_Q16` above measured at rms 727, i.e. it would arrive as a
-/// full-scale rail. Scaling so the amplitude *is* 727 puts a speaker tone at
-/// the same rms as the other devices' music, which is the same balance rule
-/// the GUS and GM constants follow: `727/32767 * 65536`.
-///
-/// Nothing plays over it in practice — a game that picks the speaker has no
-/// other device — so this is about not startling anyone when a beep lands
-/// during Sound Blaster audio, and about the constant being a decision with a
-/// derivation rather than a knob someone turned until it sounded right.
-
-/// One mix block plus trim headroom at the SB16 maximum of 16-bit stereo.
-/// A temporarily reduced output rate can consume slightly more than one DSP
-/// source frame per output frame.
-const DSP_SCRATCH_BYTES: usize = 256 * 4;
-// Allow the guest two ordinary 1 ms service opportunities to chain a buffer.
-// Returning to the worker, rather than waiting here, leaves graphics runnable.
-const DMA_REFILL_GRACE_NS: u64 = 2_000_000;
-
-// The event loop cannot schedule a 156-us one-byte transfer while KVM runs
-// guest-only code. Three TF retirements cross the usual DSP-write helper's
-// epilogue and let its caller publish the probe result before completion;
-// this also remains inside MONKEY2's narrow listen window.
-const PROBE_DELAY_STEPS: u8 = 3;
-
 /// What a DOS program was told its Sound Blaster is — the model's name for
 /// [`sound::sb::Wiring`], which lives beside the card because both halves of
 /// the XOR need it (the emulated card decodes these ports; the driver behind
@@ -199,13 +167,11 @@ impl SbDevice {
                     None => u8::from(vpic.is_requested(b.irq)),
                 };
                 shadow.core.restore_pcm_irq(pending);
-                shadow.probe_steps = 0;
                 if let Some(count) = count
                     && let Some(position) = shadow.core.sync_auto_init_dma_count(count)
                 {
                     shadow.mix_pos_q32 = position << 32;
                 }
-                shadow.bind_current_dma(machine);
                 (Self::Emulated(shadow), Some(pt.into_card()))
             }
         }
@@ -225,7 +191,6 @@ impl SbDevice {
         let Self::Emulated(mut shadow) = self else {
             panic!("SB already owns the card");
         };
-        shadow.unbind_dma(machine);
         let trigger = shadow.core.take_trigger();
         let timed = shadow.core.poll_timed_irq(machine.now());
         if trigger || timed { vpic.raise(irq); }
@@ -247,8 +212,6 @@ impl SbDevice {
 /// The machine side of the EMULATED card: `//lib:sound`'s passive chip plus
 /// the two things a passive chip cannot own — a between-pump position
 /// estimate, and somewhere to land the guest's ring bytes.
-pub(super) type DmaCopy<'a> = &'a mut dyn FnMut(usize, &mut [u8]);
-
 pub struct EmulatedSb {
     /// The library card: DSP register file + command FSM, CT1745 mixer, OPL.
     core: sound::sb::Sb,
@@ -257,44 +220,15 @@ pub struct EmulatedSb {
     dma_len: u32,
     dma_channel: usize,
     dma_count_gen: u32,
-    #[cfg(test)]
-    test_dma_image: alloc::vec::Vec<u8>,
-    dma_binding: Option<crate::kernel::drivers::isa_dma::Binding>,
-    /// Incremental DSP source position in Q32.32 frames. The output mix rate
-    /// may change to regulate physical pipe depth, so reconstructing this from
-    /// an absolute output frame and the latest rate would warp its history.
     mix_pos_q32: u64,
-    /// Between-pump DMA-cursor estimator. The card's cursor advances at CPU
-    /// pump boundaries — a MOD player that polls the
-    /// 8237 count to find the play position (Pinball Fantasies) sees it
-    /// frozen, then leaping ~512 transfers, and its coherency loop never
-    /// converges. Count reads instead extrapolate from the last pump on the
-    /// guest's fine clock (`now`): `est_frames` + elapsed·`est_slope`,
-    /// where the slope is measured pump-over-pump from the producer clock
-    /// itself (frames per nanosecond in Q32, EWMA-smoothed). Clamped to `est_cap` (nothing past what the
-    /// sink was handed, never across an un-raised block IRQ) and monotonic
-    /// via `est_served` (a pump reconciling behind the estimate holds, never
-    /// rewinds).
     est_frames: u64,
     est_ns: u64,
     est_cap: u64,
     est_slope: u64,
     est_served: u64,
-    /// A sub-millisecond DMA completion must not interrupt at the boundary
-    /// immediately after its final DSP OUT. Real hardware needs time to move
-    /// the byte; a few retired guest instructions preserve that ordering
-    /// while still meeting old drivers' very short probe windows.
-    probe_steps: u8,
-    /// Nonblocking IRQ handoff: retain the unrendered span briefly so the
-    /// guest can chain its next single-cycle buffer. An unchained effect must
-    /// not hold the other sources indefinitely.
     refill_until: u64,
     refill_phase: u64,
     refill_rate: u32,
-    /// Linearized guest DMA window for the software mixer. The emulated SB16
-    /// is capped at the canonical mix rate, so one 128-frame 16-bit stereo
-    /// block is the strict maximum. Audio mixing therefore never allocates.
-    dsp_scratch: [u8; DSP_SCRATCH_BYTES],
 }
 
 /// The machine's Sound Blaster: what the guest was told, and the one device
@@ -316,13 +250,9 @@ impl EmulatedSb {
             dma_base: 0,
             dma_len: 0,
             dma_channel: usize::MAX, dma_count_gen: 0,
-            #[cfg(test)]
-            test_dma_image: alloc::vec::Vec::new(),
-            dma_binding: None,
             mix_pos_q32: 0,
             est_frames: 0, est_ns: 0, est_cap: 0, est_slope: 0, est_served: 0,
-            probe_steps: 0, refill_until: 0, refill_phase: 0, refill_rate: 0,
-            dsp_scratch: [0; DSP_SCRATCH_BYTES],
+            refill_until: 0, refill_phase: 0, refill_rate: 0,
         })
     }
 }
@@ -348,12 +278,6 @@ impl SoundBlaster {
         }
     }
 
-    pub(super) fn clock_deadline(&self) -> Option<u64> {
-        match &self.device { SbDevice::Emulated(sb) => sb.core.clock_deadline(), _ => None }
-    }
-    pub(super) fn needs_irq_service(&self) -> bool {
-        matches!(&self.device, SbDevice::Emulated(sb) if sb.core.playing())
-    }
     pub fn physical(&self) -> Option<&Sb16> {
         match &self.device {
             SbDevice::Native { pt, .. } => Some(pt.card()),
@@ -409,7 +333,6 @@ impl SoundBlaster {
         let Self { blaster, device } = self;
         match device {
             SbDevice::Emulated(emu) => {
-                emu.unbind_dma(machine);
                 emu.core.reset_for_exit();
             }
             SbDevice::Native { pt, shadow } => {
@@ -461,25 +384,6 @@ impl SoundBlaster {
         (p >= b.io_base && p < b.io_base + 0x10) || matches!(p, 0x388..=0x38B)
     }
 
-    /// Retire a few guest instructions before a tiny DMA transfer may complete.
-    /// Whether pending IRQ injection must wait for the probe delay to retire.
-    pub fn probe_is_stepping(&self) -> bool {
-        matches!(&self.device, SbDevice::Emulated(emu) if emu.probe_steps != 0)
-    }
-
-    /// Guest instructions the probe delay still needs to retire.
-    pub fn probe_steps(&self) -> u8 {
-        match &self.device { SbDevice::Emulated(emu) => emu.probe_steps, _ => 0 }
-    }
-
-    /// The probe delay's instructions retired (counted by the TF owner,
-    /// DOS.DLL): the tiny transfer may complete.
-    pub fn finish_probe_delay(&mut self) {
-        if let SbDevice::Emulated(emu) = &mut self.device {
-            emu.probe_steps = 0;
-        }
-    }
-
     /// Read an SB DSP/mixer/OPL port.
     pub fn sb_read<A: crate::Core>(&mut self, machine: &mut A, p: u16) -> u8 {
         let Self { blaster, device } = self;
@@ -504,9 +408,7 @@ impl SoundBlaster {
         let Self { blaster, device } = self;
         match device {
             SbDevice::Emulated(emu) => {
-                if emu.program(dma, blaster, p, val, machine.now()) {
-                    emu.bind_current_dma(machine);
-                }
+                emu.program(dma, blaster, p, val, machine.now());
             }
             SbDevice::Native { pt, shadow } => {
                 // Lockstep first: the model sees what the guest wrote, whether
@@ -630,18 +532,13 @@ impl SoundBlaster {
 
     /// Release this task's channel binding before another task uses the pool.
     pub fn sb_suspend<A: crate::Core>(&mut self, machine: &mut A) {
-        match &mut self.device {
-            SbDevice::Emulated(emu) => emu.unbind_dma(machine),
-            SbDevice::Native { pt, .. } => pt.suspend(machine),
+        if let SbDevice::Native { pt, .. } = &mut self.device {
+            pt.suspend(machine);
         }
     }
 
     /// Task switched back to the foreground: re-materialize the binding.
     pub fn sb_resume<A: crate::Core>(&mut self, machine: &mut A, dma: &mut Dma8237) {
-        if let SbDevice::Emulated(emu) = &mut self.device {
-            emu.bind_current_dma(machine);
-            return;
-        }
         let SbDevice::Native { pt, .. } = &mut self.device else { return };
         if !pt.suspended() { return; }
         pt.clear_suspended();
@@ -732,11 +629,6 @@ impl EmulatedSb {
         // Count reads in the IRQ handler can precede the next mixer pass.
         // Reset their estimator with the new DSP epoch immediately.
         self.take_restart();
-        self.probe_steps = if self.core.short_probe_active() {
-            PROBE_DELAY_STEPS
-        } else {
-            0
-        };
         if super::PORT_TRACE {
             crate::compact_dbg_println!(
                 "[dsp] start bits={} single={} gpa={:08X} len={} chan={}",
@@ -744,37 +636,6 @@ impl EmulatedSb {
             );
         }
         true
-    }
-
-    fn bind_current_dma<A: crate::Core>(&mut self, machine: &mut A) {
-        if self.core.playing() && !self.core.short_probe_active() && self.dma_base >= 0x1000 {
-            self.bind_dma(machine, self.dma_channel, self.dma_base, self.dma_len);
-        }
-    }
-
-    /// Deliver a latched 0xF2/0xF3 trigger-IRQ (the BLASTER IRQ probe). A
-    /// real card answers within microseconds; the next slice is well inside
-    /// any probe's poll window.
-    pub fn deliver_trigger_irq(&mut self, vpic: &mut IrqLines, irq: u8) {
-        if self.core.take_trigger() && !vpic.is_requested(irq) {
-            vpic.raise(irq);
-        }
-    }
-
-    /// Complete a single-cycle transfer too short for the pump clock to see
-    /// (see the card's `take_probe`), on the slice alongside 0xF2's latched
-    /// trigger IRQ.
-    pub fn deliver_probe_irq(
-        &mut self,
-        now_ns: u64,
-        vpic: &mut IrqLines,
-        irq: u8,
-    ) {
-        let timed = self.core.poll_timed_irq(now_ns);
-        let probe = self.probe_steps == 0 && self.core.take_probe(now_ns);
-        if (timed || probe) && !vpic.is_requested(irq) {
-            vpic.raise(irq);
-        }
     }
 
     /// Reset the incremental producer phase when DSP playback restarts.
@@ -791,122 +652,6 @@ impl EmulatedSb {
         self.est_cap = 0;
         self.est_served = 0;
         true
-    }
-
-    fn bind_dma<A: crate::Core>(&mut self, machine: &mut A, channel: usize, gpa: u32, len: u32) {
-        if self.dma_binding.as_ref().is_some_and(|binding| binding.matches(channel, gpa as usize, len as usize)) {
-            return;
-        }
-        self.unbind_dma(machine);
-        self.dma_binding = crate::kernel::drivers::isa_dma::Binding::new(machine, channel, gpa as usize, len as usize);
-    }
-    fn unbind_dma<A: crate::Core>(&mut self, machine: &mut A) {
-        if let Some(binding) = self.dma_binding.take() { binding.unbind(machine); }
-    }
-
-    pub(super) fn mix_limit(&mut self, now: u64, rate: u32, requested: usize, can_defer: bool) -> usize {
-        self.take_restart();
-        if self.refill_until != 0 {
-            if now < self.refill_until || can_defer { return 0; }
-            self.refill_until = 0;
-        }
-        let Some(end) = self.core.single_boundary() else { return requested };
-        let step = (u64::from(self.core.rate().max(1)) << 32) / u64::from(rate.max(1));
-        ((end << 32).saturating_sub(self.mix_pos_q32).div_ceil(step.max(1)) as usize)
-            .min(requested)
-    }
-
-    pub(super) fn mix_resident(
-        &mut self, rate: u32, block: &mut [(i32, i32)], physical_sb: bool,
-        mut copy: Option<DmaCopy<'_>>,
-    ) {
-        let step_q32 = ((u64::from(self.core.rate().max(1))) << 32)
-            / u64::from(rate.max(1));
-        let start_q32 = self.mix_pos_q32;
-        let step = sound::sb::Step::Mix {
-            rate, position_q32: start_q32, step_q32, block, physical: physical_sb,
-        };
-        let request = match self.core.advance(step, None).dma {
-            Some(sound::dma::Request::Read { offset, bytes, wrap_bytes }) => Some((offset, bytes, wrap_bytes)),
-            _ => None,
-        };
-        if let Some((offset, bytes, wrap_bytes)) = request {
-            let Some(scratch) = self.dsp_scratch.get_mut(..bytes) else {
-                self.core.advance(sound::sb::Step::Mix {
-                    rate, position_q32: start_q32, step_q32, block, physical: physical_sb,
-                }, Some(sound::dma::Completion::Read { bytes: &[], terminal_count: false }));
-                return;
-            };
-            let ring = wrap_bytes.expect("SB source is cyclic");
-            let mut copied = 0;
-            while copied < bytes {
-                let pos = (offset + copied) % ring;
-                let run = (bytes - copied).min(ring - pos);
-                let destination = &mut scratch[copied..copied + run];
-                if let Some(binding) = self.dma_binding.as_ref() {
-                    binding.read(pos, destination);
-                } else if let Some(copy) = copy.as_mut() {
-                    copy(self.dma_base as usize + pos, destination);
-                } else {
-                    destination.fill(0);
-                    #[cfg(test)]
-                    if let Some(image) = self.test_dma_image.get(pos..pos + run) {
-                        destination.copy_from_slice(image);
-                    }
-                }
-                copied += run;
-            }
-            self.core.advance(sound::sb::Step::Mix {
-                rate, position_q32: start_q32, step_q32, block, physical: physical_sb,
-            }, Some(sound::dma::Completion::Read { bytes: scratch, terminal_count: false }));
-        }
-        if self.core.playing() {
-            self.mix_pos_q32 = self.mix_pos_q32
-                .wrapping_add(step_q32.wrapping_mul(block.len() as u64));
-        }
-    }
-
-    pub(super) fn clock_tick(&mut self, now_ns: u64,
-        vpic: &mut IrqLines, irq: u8) {
-        let produced = self.mix_pos_q32 >> 32;
-        let boundary = self.core.single_boundary();
-        let short_probe = self.core.short_probe_active();
-        if self.probe_steps == 0
-            && self.core.advance(sound::sb::Step::Clock { now: now_ns, produced }, None).irq
-            && !vpic.is_requested(irq)
-        {
-            vpic.raise(irq);
-        }
-        if let Some(end) = boundary && !self.core.playing() && !short_probe {
-            self.refill_until = now_ns.saturating_add(DMA_REFILL_GRACE_NS);
-            self.refill_phase = self.mix_pos_q32.saturating_sub(end << 32);
-            self.refill_rate = self.core.rate();
-        }
-        // Re-anchor the count-read estimator on the reconciled cursor and
-        // measure the frames-per-nanosecond slope from this pump interval. A cursor
-        // behind the previous anchor is a session restart — drop the
-        // monotonicity floor with it (the slope survives: the machine's
-        // clock ratio didn't change with the transfer).
-        let frames = self.core.cursor_frames();
-        if self.core.playing() {
-            let df = frames.wrapping_sub(self.est_frames);
-            let dt = now_ns.wrapping_sub(self.est_ns);
-            // Sane interval only: forward, sub-second-ish, cursor moved.
-            if (1..1 << 40).contains(&dt) && (1..1 << 20).contains(&df) {
-                let slope = (((df as u128) << 32) / dt as u128) as u64;
-                self.est_slope = if self.est_slope == 0 {
-                    slope
-                } else {
-                    (self.est_slope * 3 + slope) / 4
-                };
-            }
-        }
-        if frames < self.est_frames {
-            self.est_served = 0;
-        }
-        self.est_frames = frames;
-        self.est_ns = now_ns;
-        self.est_cap = produced.min(self.core.next_irq_frames()).max(frames);
     }
 
     /// The estimated play cursor for a count/address read *between* pumps:
@@ -1041,126 +786,4 @@ machine: &mut A,
     dma.io_read(machine, port)
 }
 
-#[cfg(test)]
-mod single_cycle_tests {
-    use super::*;
 
-    #[test]
-    fn fast_and_normal_dma_reads_share_a_latched_word() {
-        let mut card = SoundBlaster::new();
-        let mut dma = Dma8237::new();
-        if let SbDevice::Emulated(sb) = &mut card.device {
-            sb.core.begin(sound::sb::Start { bits: 16, stereo: true, signed: true,
-                single: false, block_override: Some(65535) }, 1024, true, 0);
-        }
-        assert_eq!(card.dma_poll(&mut dma, 0xd8, Some(0), 0), Some(0));
-        assert_eq!(card.dma_poll(&mut dma, 0xc6, None, 0), Some(0xff));
-        // The worker consumes half the ring between low and high reads.
-        let SbDevice::Emulated(sb) = &mut card.device else { unreachable!() };
-        sb.mix_pos_q32 = 128 << 32;
-        sb.clock_tick(1_000_000, &mut IrqLines::new(), 7);
-        assert_eq!(sb.dma_read(1_000_000, &mut dma, &card.blaster, true, 5, true), 1);
-        // A new pair now observes the new cursor, even if the normal path
-        // consumes its first byte and the shortcut consumes its second.
-        dma.io_write(0xd8, 0);
-        assert_eq!(sb.dma_read(1_000_000, &mut dma, &card.blaster, true, 5, true), 0xff);
-        assert_eq!(card.dma_poll(&mut dma, 0xc6, None, 2_000_000), Some(0));
-    }
-
-    #[test]
-    fn dma_shortcut_preserves_other_controller_and_rejects_programming() {
-        let mut card = SoundBlaster::new();
-        let mut dma = Dma8237::new();
-        dma.ch[1].prog.count = 0x1234;
-        dma.ch[5].prog.count = 0x5678;
-        assert_eq!(card.dma_poll(&mut dma, 3, None, 0), Some(0x34));
-        assert_eq!(card.dma_poll(&mut dma, 0xc6, None, 0), Some(0x78));
-        assert_eq!(card.dma_poll(&mut dma, 0xd8, Some(0xff), 0), Some(0));
-        assert_eq!(card.dma_poll(&mut dma, 3, None, 0), Some(0x12));
-        assert_eq!(card.dma_poll(&mut dma, 0xc6, None, 0), Some(0x78));
-        let before = (dma.ff_lo, dma.ff_hi, dma.read_latch, dma.ch[5].prog.count);
-        for (port, write) in [(0xc6, Some(0)), (0xc4, None), (0xca, None), (0xd0, None)] {
-            assert_eq!(card.dma_poll(&mut dma, port, write, 0), None);
-        }
-        assert_eq!((dma.ff_lo, dma.ff_hi, dma.read_latch, dma.ch[5].prog.count), before);
-    }
-
-    #[test]
-    fn resident_fm_status_tracks_timer_control_and_preserves_dsp_reads() {
-        let mut card = SoundBlaster::new();
-        assert_eq!(card.fm_status(0x388), Some(0));
-        assert_eq!(card.fm_status(0x22a), None);
-        let SbDevice::Emulated(sb) = &mut card.device else { unreachable!() };
-        sb.core.port_write(0x226, 1, 0);
-        sb.core.port_write(0x226, 0, 0); // Leave the DSP's AA response queued.
-        sb.core.port_write(0x388, 4, 0);
-        sb.core.port_write(0x389, 0x21, 0);
-        for port in 0x388..=0x38b { assert_eq!(card.fm_status(port), Some(0xc0)); }
-        let SbDevice::Emulated(sb) = &mut card.device else { unreachable!() };
-        assert_eq!(sb.core.port_read(0x22a), 0xaa);
-        sb.core.port_write(0x388, 4, 0);
-        sb.core.port_write(0x389, 0x80, 0);
-        assert_eq!(card.fm_status(0x388), Some(0));
-    }
-
-    fn start(sb: &mut EmulatedSb) {
-        sb.core.begin(sound::sb::Start { bits: 8, stereo: false, signed: false,
-            single: true, block_override: Some(879) }, 880, false, 0);
-    }
-
-    #[test]
-    fn chained_dma_yields_without_padding_and_preserves_fractional_phase() {
-        let mut sb = EmulatedSb::new();
-        sb.core.port_write(0x22c, 0x40, 0);
-        sb.core.port_write(0x22c, 0xe9, 0);
-        sb.test_dma_image.resize(880, 255);
-        start(&mut sb);
-        let mut irq = IrqLines::new();
-        let mut played = 0;
-        for tick in 1..=21 {
-            let now = tick * 1_000_000;
-            let n = sb.mix_limit(now, 48_000, 48, false);
-            let mut samples = [(0, 0); 48];
-            sb.mix_resident(48_000, &mut samples[..n], false, None);
-            assert!(samples[..n].iter().all(|&(l, r)| l > 0 && r > 0));
-            sb.clock_tick(now, &mut irq, 7);
-            played += n;
-        }
-        assert_eq!(played, 972); // ceil(880 * 48000 / 43478)
-        assert!(irq.is_requested(7));
-        assert_eq!(sb.mix_limit(21_500_000, 48_000, 48, false), 0);
-        let carry = sb.refill_phase;
-        assert!(carry > 0);
-        sb.core.port_read(0x22e);
-        start(&mut sb);
-        assert_eq!(sb.mix_limit(21_600_000, 48_000, 36, false), 36);
-        assert_eq!(sb.mix_pos_q32, carry);
-    }
-
-    #[test]
-    fn queued_output_absorbs_a_late_chained_refill_without_padding() {
-        let mut sb = EmulatedSb::new();
-        start(&mut sb);
-        sb.take_restart();
-        sb.mix_pos_q32 = (880 << 32) + 1234;
-        sb.clock_tick(100_000_000, &mut IrqLines::new(), 7);
-        // The guest can be delayed beyond two milliseconds by a disk read.
-        // While the sink still has a reserve, no silence should be committed.
-        assert_eq!(sb.mix_limit(115_000_000, 48_000, 48, true), 0);
-        start(&mut sb);
-        assert_eq!(sb.mix_limit(116_000_000, 48_000, 48, true), 48);
-        assert_eq!(sb.mix_pos_q32, 1234);
-    }
-
-    #[test]
-    fn an_unchained_effect_releases_other_audio_after_the_handoff_deadline() {
-        let mut sb = EmulatedSb::new();
-        start(&mut sb);
-        sb.take_restart();
-        sb.mix_pos_q32 = 880 << 32;
-        sb.clock_tick(100_000_000, &mut IrqLines::new(), 7);
-        assert_eq!(sb.mix_limit(101_000_000, 48_000, 48, false), 0);
-        assert_eq!(sb.mix_limit(102_000_000, 48_000, 48, false), 48);
-        assert!(!sb.core.playing());
-    }
-}

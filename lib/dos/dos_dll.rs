@@ -537,18 +537,6 @@ unsafe extern "C" fn dos_user_pf_entry() {
     );
 }
 
-/// Fixed offset `0x0FF0`: Ring-3 burst interpreter entry (`CS = USER_CS`).
-#[unsafe(naked)]
-#[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.burst_entry")]
-unsafe extern "C" fn dos_burst_entry() {
-    naked_asm!(
-        "cld",
-        "jmp {target}",
-        target = sym burst::dos_burst_run,
-    );
-}
-
 /// Fixed offset `0x0888`: Ring-3 DOS boot handoff entry (`CS = USER_CS`).
 #[unsafe(naked)]
 #[unsafe(no_mangle)]
@@ -2143,10 +2131,6 @@ fn ipc_os_syscall(nr: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32) -> i32 {
         }
         SYS_SIGRETURN => {
             match a1 {
-                1 => unsafe {
-                    let src = (&raw const crate::irq::dos_data().burst_ctx).cast::<u8>();
-                    core::ptr::copy_nonoverlapping(src, ipc, core::mem::size_of::<dos_abi::BurstCtx>());
-                },
                 2 | 5 | 6 | 8 => unsafe {
                     let src = (&raw const crate::irq::USER_PF_CTX_DATA).cast::<u8>();
                     core::ptr::copy_nonoverlapping(src, ipc, core::mem::size_of::<arch_abi::Regs>());

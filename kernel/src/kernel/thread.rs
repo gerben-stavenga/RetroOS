@@ -527,17 +527,7 @@ impl<A: crate::Core> Personality<A> {
     ) {
         match self {
             Self::Dos(dos) => {
-                // Port-polling games can exit to the kernel hundreds of
-                // thousands of times between adjacent millisecond ticks.
-                // Display and output pumping are driven by clock wakeups, so
-                // revisiting the timed devices when time did not advance
-                // is pure per-exit overhead. Device service is not:
-                // its latency contract is the slice (MI2 arms a one-byte DMA
-                // probe and expects the completion back-to-back; a 1 ms
-                // floor loses it — 35e3b27, regressed once by a full
-                // early-out here).
-                crate::kernel::dos::audio_service(
-                    machine, dos, now_ns, dt_ns, audio_pushed);
+                let _ = (machine, dos, dt_ns, audio_pushed);
             }
             Self::Os2(os2) => os2.advance_timers(now_ns),
             Self::Linux(_) | Self::Windows(_) => {}
@@ -554,13 +544,6 @@ impl<A: crate::Core> Personality<A> {
                     Some(dos.pc.next_timer_ns).filter(|&end| end > now && end != u64::MAX),
                     dos.pc.event_deferred.then(|| now.saturating_add(200_000)),
                     dos.cpu_pacer.deadline(now).filter(|_| active),
-                    dos.pc
-                        .audio
-                        .try_lock()
-                        .map_or(Some(now.saturating_add(1_000_000)), |audio| {
-                            audio.next_deadline(now)
-                        })
-                        .filter(|_| active),
                 ]
                 .into_iter()
                 .flatten()

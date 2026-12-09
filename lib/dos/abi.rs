@@ -146,8 +146,6 @@ pub struct DosDllData {
     pub phys_map: [u8; MAX_PHYS_MAPPINGS * 20],
     pub extmem: [u8; 0x3C00],
     pub ldt_valid: [u32; 256],
-    pub burst_ctx: BurstCtx,
-    pub burst_buf: [BurstOp; DLL_BURST_MAX_OPS],
     pub locked_stack: SharedLockedStack,
     pub event_ring: UserEventRing,
     /// Native display mode catalogue, filled by `DISPLAY_QUERY_MODES`.
@@ -569,50 +567,6 @@ pub const ROM_FONT_8X16_OFF: u32 = 0xD600;
 pub struct DosClockPage {
     pub tsc_epoch: u64,
     pub tsc_ns_mult: u64,
-}
-/// Ring-3 burst interpreter entry offset in `DOS.DLL` (`0xBF00_0FF0`).
-pub const DLL_BURST_ENTRY_OFF: u32 = 0x0FF0;
-pub const DLL_BURST_MAX_OPS: usize = 2048;
-pub const BURST_MODE_IO: u32 = 1;
-/// Kernel upcall: run the client `count` instructions under single step (the
-/// SB DSP probe delay), then report with `SIGRETURN 7` and resume it.
-/// (`SIGRETURN 8`, `rcx = n`: deliver exception `n` to the client stored in
-/// the user-PF context, through the DPMI host's exception dispatch.)
-pub const BURST_MODE_STEP: u32 = 2;
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct BurstCtx {
-    pub eax: u32,
-    pub ebx: u32,
-    pub ecx: u32,
-    pub edx: u32,
-    pub esi: u32,
-    pub edi: u32,
-    pub ebp: u32,
-    pub esp: u32,
-    pub eip: u32,
-    pub eflags: u32,
-    pub cs: u16,
-    pub ss: u16,
-    pub ds: u16,
-    pub es: u16,
-    pub fs: u16,
-    pub gs: u16,
-    pub mode: u32,
-    pub gus_base: u16,
-    pub mpu_base: u16,
-    pub aperture_start: u32,
-    pub aperture_end: u32,
-    pub count: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct BurstOp {
-    pub target: u16,
-    pub value: u8,
-    pub _pad: u8,
 }
 
 

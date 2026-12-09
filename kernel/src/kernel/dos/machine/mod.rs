@@ -148,8 +148,6 @@ pub(super) mod vdma;
 pub(super) use vdma::*;
 pub(super) mod vsb;
 pub(super) use vsb::*;
-pub(super) mod vmpu;
-pub(super) use vmpu::*;
 
 /// Look up `KEY` in a DOS environment block, returning its value bytes.
 /// Shared by every card's `configure_from_env` (BLASTER, ULTRASND).
@@ -272,9 +270,6 @@ pub struct PcMachine {
     /// lives here rather than inside any one card.
     pub dma: Dma8237,
     pub audio: alloc::sync::Arc<crate::kernel::media::Shared<AudioDevices>>,
-    /// Probe-delay update emitted by an SB write, consumed by the guest's
-    /// OUT handler. Unrelated I/O must not acquire the media-core audio lock.
-    pub(super) sb_probe_delay: Option<bool>,
 }
 
 impl PcMachine {
@@ -331,60 +326,28 @@ impl PcMachine {
     }
 }
 
-/// Shared only at the sound-device boundary; guest CPU/PIC state stays local.
+/// Per-DOS-thread audio passthrough state (`NativeSb` + `BLASTER=Pxxx` base
+/// for hardware MPU-401 IOPB grants). All emulated DOS audio (Speaker, GUS,
+/// SB16/OPL3, MPU-401) runs in Ring-3 `DOS.DLL` over `sound::pcm`.
 pub struct AudioDevices {
     pub sb: SoundBlaster,
-    pub mpu: Mpu,
-    pub pending_irqs: u16,
-    service_ns: Option<u64>,
+    pub mpu_base: u16,
 }
 impl AudioDevices {
     fn new() -> Self {
-        Self { sb: SoundBlaster::new(), mpu: Mpu::new(),
-            pending_irqs: 0, service_ns: None }
+        Self { sb: SoundBlaster::new(), mpu_base: 0 }
     }
-}
 
-impl AudioDevices {
-    /// Media-core mixer: resident sample storage only; IRQ delivery is deferred
-    /// to the guest core. The surrounding Shared guard excludes port accesses.
-    /// Returns the rendered prefix; the engine retains unfilled output for retry.
-    pub(crate) fn needs_clock(&self) -> bool {
-        self.sb.needs_irq_service()
-    }
-    pub(crate) fn next_deadline(&self, now: u64) -> Option<u64> {
-        if self.pending_irqs != 0 { return Some(now); }
-        let last = self.service_ns.unwrap_or(now);
-        let sb = self.sb.needs_irq_service().then(|| last.saturating_add(1_000_000));
-        sb.into_iter().chain(self.sb.clock_deadline()).min()
-    }
-    pub fn mix(&mut self, now_ns: u64, span: crate::kernel::sound::AudioSpan<'_>) -> usize {
-        self.mix_with(now_ns, span, None)
-    }
-    pub fn mix_guest<A: crate::Core>(&mut self, machine: &mut A, now_ns: u64,
-        span: crate::kernel::sound::AudioSpan<'_>) -> usize {
-        self.mix_with(now_ns, span, Some(&mut |addr, bytes| {
-            if !machine.high_copy(addr as u64, bytes, false) {
-                bytes.fill(0);
+    pub fn configure_mpu_from_env(&mut self, env: &[u8]) {
+        self.mpu_base = 0;
+        let Some(blaster) = env_var(env, b"BLASTER") else { return };
+        for tok in blaster.split(|&b| b == b' ').filter(|t| !t.is_empty()) {
+            if tok[0].eq_ignore_ascii_case(&b'P')
+                && let Some(n) = parse_uint(&tok[1..], 16)
+            {
+                self.mpu_base = n as u16;
             }
-        }))
-    }
-    fn mix_with(&mut self, now_ns: u64, span: crate::kernel::sound::AudioSpan<'_>,
-        copy: Option<vsb::DmaCopy<'_>>) -> usize {
-        let count = match &mut self.sb.device {
-            SbDevice::Emulated(sb) => sb.mix_limit(now_ns, span.rate, span.frames.len(), span.can_defer),
-            _ => span.frames.len(),
-        };
-        if count == 0 { return 0; }
-        let span = crate::kernel::sound::AudioSpan { frames: &mut span.frames[..count], ..span };
-        let mut irq = IrqLines::new();
-        if let SbDevice::Emulated(sb) = &mut self.sb.device {
-            sb.mix_resident(span.rate, span.frames, span.physical_sb, copy);
-            sb.clock_tick(now_ns, &mut irq, self.sb.blaster.irq);
         }
-        self.mpu.mix_into(span.rate, span.base_frame, span.frames);
-        for line in 0..16 { if irq.is_requested(line) { self.pending_irqs |= 1 << line; } }
-        count
     }
 }
 
@@ -577,7 +540,6 @@ impl PcMachine {
             scanout: crate::kernel::display::Scanout::new_boxed(),
             dma: Dma8237::new(),
             audio: alloc::sync::Arc::new(crate::kernel::media::Shared::new(AudioDevices::new())),
-            sb_probe_delay: None,
         }))
         .unwrap_or_else(|_| handle_alloc_error(Layout::new::<Self>()))
     }
@@ -595,15 +557,6 @@ const KBD_TRACE: bool = false;
 const PORT_TRACE: bool = false;
 
 /// Emulate IN from a port using the virtual peripherals.
-/// Whether the software MPU-401 answers at `p`. It owns MIDI when the SB is
-/// emulated or when the owner explicitly routes MIDI through HDA while keeping
-/// the physical SB's DSP and FM ports native.
-fn emulated_mpu(pc: &PcMachine, p: u16) -> bool {
-    let audio = pc.audio.lock();
-    (matches!(audio.sb.device, SbDevice::Emulated(_))
-        || crate::kernel::osd::midi_hda_enabled()) && audio.mpu.owns(p)
-}
-
 pub fn emulate_inb<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, port: u16) -> u8 {
     match port {
         // Hardware VGA passthrough only; emulated VGA/VBE ports live in Ring-3 DOS.DLL.
@@ -614,15 +567,11 @@ pub fn emulate_inb<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, port: u1
         0x3C0..=0x3D9 | 0x3DB..=0x3DF if pc.vga.is_native() => machine.inb(port),
         // Chipset VBE ports remain private to firmware backends.
         0x01CE..=0x01D0 => 0xFF,
-        // SB DSP/mixer/OPL → straight to the real QEMU sb16/adlib.
+        // Physical ISA SB passthrough only (emulated SB/OPL3/MPU/GUS live in Ring-3 DOS.DLL).
         p if pc.audio.with(|audio| audio.sb.owns(p)) => {
             pc.audio.lock().sb.sb_read(machine, p)
         }
-        // MPU-401 / General MIDI — exists only when BLASTER declared P<port>.
-        p if emulated_mpu(pc, p) => pc.audio.lock().mpu.io_read(p),
-        // Virtual 8237 DMA controller. SB channel count register is
-        // served from the interpolated current-count model (drivers
-        // poll it for DMA progress, not just completion).
+        // Physical ISA DMA passthrough only.
         p if Dma8237::owns(p) =>
             pc.audio.lock().sb.dma_read(machine, &mut pc.dma, p),
         // Unknown ports read as an unpopulated ISA bus and are logged for missing-device coverage.
@@ -646,17 +595,11 @@ pub fn emulate_outb<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, _regs: 
         0x3C1..=0x3DF if pc.vga.is_native() => machine.outb(port, val),
         // Chipset VBE ports remain private to firmware backends.
         0x01CE..=0x01D0 => {}
-        // SB DSP/mixer/OPL → straight to the real QEMU sb16/adlib.
+        // Physical ISA SB passthrough only (emulated SB/OPL3/MPU/GUS live in Ring-3 DOS.DLL).
         p if pc.audio.with(|audio| audio.sb.owns(p)) => {
-            let mut audio = pc.audio.lock();
-            audio.sb.sb_write(machine, &pc.dma, p, val);
-            pc.sb_probe_delay = Some(audio.sb.probe_is_stepping());
+            pc.audio.lock().sb.sb_write(machine, &pc.dma, p, val);
         }
-        // MPU-401 / General MIDI — exists only when BLASTER declared P<port>.
-        p if emulated_mpu(pc, p) => pc.audio.lock().mpu.io_write(p, val),
-        // Virtual 8237 DMA controller (generic). After capturing the
-        // write, re-check whether the BLASTER channel just armed and, if
-        // so, remap the guest buffer contiguous + program the real 8237.
+        // Physical ISA DMA passthrough only.
         p if Dma8237::owns(p) => {
             pc.dma.io_write(p, val);
             pc.audio.lock().sb.maybe_remap(machine, &mut pc.dma);
@@ -858,30 +801,6 @@ fn dec_rep_count(regs: &mut Regs, addr32: bool) {
 /// clock here once stamped a program's first notes seconds ahead, the GM
 /// start delay). Called on every event-loop slice, including between clock
 /// wakeups when the PCM mixer does not run.
-pub fn audio_service<A: crate::Core>(
-    machine: &mut A,
-    pc: &mut PcMachine,
-    now_ns: u64,
-    dt_ns: u64,
-    pushed: u64,
-) {
-    let Some(mut audio) = pc.audio.try_lock() else { return };
-    // A busy mixer must not discard a GF1 timer interval or DMA capture.
-    let _dt_ns = audio.service_ns.replace(now_ns).map_or(dt_ns, |last| now_ns.saturating_sub(last));
-    let AudioDevices { sb, mpu, pending_irqs, .. } = &mut *audio;
-    let vpic = &mut pc.irq_lines;
-    for irq in 0..16 { if *pending_irqs & (1 << irq) != 0 { vpic.raise(irq); } }
-    *pending_irqs = 0;
-    // Latched probe/trigger IRQs are the emulated card's business: a real one
-    // raises its own line and the relay carries it.
-    let SoundBlaster { blaster, device } = sb;
-    if let SbDevice::Emulated(emu) = device {
-        emu.deliver_trigger_irq(vpic, blaster.irq);
-        emu.deliver_probe_irq(now_ns, vpic, blaster.irq);
-    }
-    mpu.tick(machine, pushed);
-}
-
 pub fn queue_irq<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, regs: &mut Regs, event: crate::Irq) {
     use crate::Irq;
     match event {
