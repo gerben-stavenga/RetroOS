@@ -843,11 +843,22 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
         }
         if !(0x3C0..=0x3DF).contains(&port) {
             let now_ns = dos_chipset_now_ns();
-            if regs.err_code == 1
-                && let Some(val) = crate::audio::port_in(port, now_ns)
-            {
-                regs.rax = (regs.rax & !0xFF) | u64::from(val);
-                resume_user_frame(&regs);
+            match regs.err_code {
+                1 => {
+                    if let Some(val) = crate::audio::port_in(port, now_ns) {
+                        regs.rax = (regs.rax & !0xFF) | u64::from(val);
+                        resume_user_frame(&regs);
+                    }
+                }
+                2 => {
+                    if let Some(lo) = crate::audio::port_in(port, now_ns)
+                        && let Some(hi) = crate::audio::port_in(port.wrapping_add(1), now_ns)
+                    {
+                        regs.rax = (regs.rax & !0xFFFF) | u64::from(lo) | (u64::from(hi) << 8);
+                        resume_user_frame(&regs);
+                    }
+                }
+                _ => {}
             }
             let chipset = crate::irq::chipset_mut(now_ns);
             match regs.err_code {
@@ -961,12 +972,26 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
             resume_user_frame(&regs);
         }
         if !(0x3C0..=0x3DF).contains(&port) {
-            if regs.err_code != 1 {
-                decline_user_frame();
-            }
             let now_ns = dos_chipset_now_ns();
             let chipset = crate::irq::chipset_mut(now_ns);
-            if let Some(raised) = crate::audio::port_out(port, regs.rax as u8, now_ns, &mut chipset.vpic) {
+            let audio_res = match regs.err_code {
+                1 => crate::audio::port_out(port, regs.rax as u8, now_ns, &mut chipset.vpic),
+                2 => {
+                    if let Some(r0) = crate::audio::port_out(port, regs.rax as u8, now_ns, &mut chipset.vpic) {
+                        let r1 = crate::audio::port_out(
+                            port.wrapping_add(1),
+                            (regs.rax >> 8) as u8,
+                            now_ns,
+                            &mut chipset.vpic,
+                        ).unwrap_or(false);
+                        Some(r0 || r1)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            if let Some(raised) = audio_res {
                 if raised {
                     let dl = chipset.next_deadline_ns();
                     chipset.set_armed_deadline_ns(dl);
@@ -986,6 +1011,9 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
                     }
                 }
                 resume_user_frame(&regs);
+            }
+            if regs.err_code != 1 {
+                decline_user_frame();
             }
             let res = chipset.port_out_full(port, regs.rax as u8, now_ns);
             match res {

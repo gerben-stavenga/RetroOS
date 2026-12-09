@@ -1,11 +1,13 @@
 //! Ring-3 DOS audio subsystem backed by a negotiated zero-copy `SharedPages`
 //! SPSC PCM ring buffer (`SYS_PCM` op 0 maps the ring once at `DOS_PCM_RING_VA`).
 //!
-//! Hosts PC Speaker (`sound::speaker::Speaker`), 8237 DMA shadow, and Gravis
-//! UltraSound (`sound::gus::Gf1`), mixing at 44.1 kHz stereo 16-bit directly
-//! into the shared ring with zero Ring-1 traps for audio ports or sample
-//! writes and zero `GuestBytes` for DMA.
+//! Hosts PC Speaker (`sound::speaker::Speaker`), 8237 DMA controller,
+//! Sound Blaster 16 + OPL3 (`sound::sb::Sb`, when no physical ISA SB16
+//! passthrough is active), and Gravis UltraSound (`sound::gus::Gf1`), mixing
+//! at 44.1 kHz stereo 16-bit directly into the shared ring with zero Ring-1
+//! traps for audio/DMA ports or sample writes and zero `GuestBytes` for DMA.
 
+use alloc::boxed::Box;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -17,16 +19,21 @@ const RING_DATA_WORD_OFF: usize = PCM_RING_DATA_OFF / 4;
 const RING_FRAMES: usize = PCM_RING_FRAMES as usize;
 const RING_MASK: usize = RING_FRAMES - 1;
 const RING_WORDS: usize = PCM_RING_PAGES * (arch_abi::PAGE_SIZE / 4);
-/// Stack scratch buffer for mixing (~23 ms per chunk).
-const MIX_CHUNK_FRAMES: usize = 1024;
+/// Stack scratch buffer for mixing (~5.8 ms per chunk; matches SB `DSP_SCRATCH_BYTES`).
+const MIX_CHUNK_FRAMES: usize = 256;
 /// Cap how much audio we render in a single tick (~50 ms).
 const MAX_TICK_FRAMES: usize = 2048;
 
 const SPEAKER_SCALE_Q16: i32 = 1_454;
 const GUS_SCALE_Q16: i32 = 65_536;
 
+/// One mix block at SB16 max (16-bit stereo = 4 bytes/frame).
+const DSP_SCRATCH_BYTES: usize = MIX_CHUNK_FRAMES * 4;
+const DMA_REFILL_GRACE_NS: u64 = 2_000_000;
+const PROBE_DELAY_STEPS: u8 = 3;
+
 // =============================================================================
-// 8237 DMA shadow (tracks guest addr/count/page/mode for Ring-3 DMA cards)
+// Virtual 8237 DMA controller (serves Ring-3 SB16 and GUS)
 // =============================================================================
 
 #[derive(Clone, Copy, Default)]
@@ -37,30 +44,48 @@ struct DmaProg {
     mode: u8,
 }
 
+#[derive(Clone, Copy, Default)]
+struct DmaChannel {
+    prog: DmaProg,
+    masked: bool,
+}
+
 const DMA_PAGE_PORT: [(u16, usize); 7] = [
     (0x87, 0), (0x83, 1), (0x81, 2), (0x82, 3),
     (0x8B, 5), (0x89, 6), (0x8A, 7),
 ];
 
-struct DmaShadow {
-    ch: [DmaProg; 8],
+struct Dma8237 {
+    ch: [DmaChannel; 8],
     ff_lo: bool,
     ff_hi: bool,
+    count_gen: [u32; 8],
+    read_latch: u16,
 }
 
-impl DmaShadow {
+impl Dma8237 {
     const fn new() -> Self {
         Self {
-            ch: [DmaProg { addr: 0, count: 0, page: 0, mode: 0 }; 8],
+            ch: [DmaChannel {
+                prog: DmaProg { addr: 0, count: 0, page: 0, mode: 0 },
+                masked: true,
+            }; 8],
             ff_lo: false,
             ff_hi: false,
+            count_gen: [0; 8],
+            read_latch: 0,
         }
     }
 
-    fn snoop_write(&mut self, port: u16, val: u8) {
+    fn owns(port: u16) -> bool {
+        matches!(port, 0x00..=0x0F | 0xC0..=0xDF)
+            || DMA_PAGE_PORT.iter().any(|&(p, _)| p == port)
+    }
+
+    fn io_write(&mut self, port: u16, val: u8) {
         for &(p, chan) in &DMA_PAGE_PORT {
             if p == port {
-                self.ch[chan].page = val;
+                self.ch[chan].prog.page = val;
                 return;
             }
         }
@@ -77,31 +102,420 @@ impl DmaShadow {
                 let ff = if hi { &mut self.ff_hi } else { &mut self.ff_lo };
                 let flip = *ff;
                 *ff = !*ff;
-                let r = if is_count { &mut self.ch[chan].count } else { &mut self.ch[chan].addr };
+                let p = &mut self.ch[chan].prog;
+                let r = if is_count { &mut p.count } else { &mut p.addr };
                 if !flip {
                     *r = (*r & 0xFF00) | u16::from(val);
                 } else {
                     *r = (*r & 0x00FF) | (u16::from(val) << 8);
                 }
+                if is_count && flip {
+                    self.count_gen[chan] = self.count_gen[chan].wrapping_add(1);
+                }
+            }
+            0x0A => {
+                let chan = chan_base + (val & 0x03) as usize;
+                self.ch[chan].masked = val & 0x04 != 0;
             }
             0x0B => {
                 let chan = chan_base + (val & 0x03) as usize;
-                self.ch[chan].mode = val;
+                self.ch[chan].prog.mode = val;
             }
-            0x0C | 0x0D => {
+            0x0C => {
                 if hi { self.ff_hi = false; } else { self.ff_lo = false; }
+            }
+            0x0D => {
+                if hi { self.ff_hi = false; } else { self.ff_lo = false; }
+                for c in chan_base..chan_base + 4 {
+                    self.ch[c].masked = true;
+                }
+            }
+            0x0E => {
+                for c in chan_base..chan_base + 4 {
+                    self.ch[c].masked = false;
+                }
+            }
+            0x0F => {
+                for i in 0..4 {
+                    self.ch[chan_base + i].masked = val & (1 << i) != 0;
+                }
             }
             _ => {}
         }
     }
 
+    fn io_read(&mut self, port: u16) -> u8 {
+        for &(p, chan) in &DMA_PAGE_PORT {
+            if p == port {
+                return self.ch[chan].prog.page;
+            }
+        }
+        let hi = port >= 0xC0;
+        let reg = if hi { (port - 0xC0) >> 1 } else { port };
+        let chan_base = if hi { 4 } else { 0 };
+        match reg {
+            0x00..=0x07 => {
+                let chan = chan_base + (reg >> 1) as usize;
+                let is_count = reg & 1 == 1;
+                let p = self.ch[chan].prog;
+                let v = if is_count { p.count } else { p.addr };
+                let ff = if hi { &mut self.ff_hi } else { &mut self.ff_lo };
+                let byte = if !*ff { v as u8 } else { (v >> 8) as u8 };
+                *ff = !*ff;
+                byte
+            }
+            0x08 => 0x00,
+            _ => 0xFF,
+        }
+    }
+
     fn chan_gpa_len(&self, ch: usize) -> (u32, u32) {
-        let p = &self.ch[ch];
+        let p = &self.ch[ch].prog;
         if ch >= 4 {
             ((u32::from(p.page) << 16) | (u32::from(p.addr) << 1), (u32::from(p.count) + 1) * 2)
         } else {
             ((u32::from(p.page) << 16) | u32::from(p.addr), u32::from(p.count) + 1)
         }
+    }
+}
+
+// =============================================================================
+// Sound Blaster 16 + OPL3 in Ring 3
+// =============================================================================
+
+struct SbState {
+    blaster: sound::sb::Wiring,
+    configured_psp: u16,
+    core: Box<sound::sb::Sb>,
+    dma_base: u32,
+    dma_len: u32,
+    dma_channel: usize,
+    dma_count_gen: u32,
+    mix_pos_q32: u64,
+    refill_until: u64,
+    refill_phase: u64,
+    refill_rate: u32,
+    est_frames: u64,
+    est_ns: u64,
+    est_slope: u64,
+    est_cap: u64,
+    est_served: u64,
+    probe_steps: u8,
+    dsp_scratch: [u8; DSP_SCRATCH_BYTES],
+}
+
+impl SbState {
+    fn new() -> Box<Self> {
+        let blaster = sound::sb::Wiring { io_base: 0x220, irq: 7, dma8: 1, dma16: 5 };
+        let mut core = sound::sb::new_boxed();
+        core.set_wiring(blaster.io_base, blaster.irq, blaster.dma8, blaster.dma16);
+        Box::new(Self {
+            blaster,
+            configured_psp: 0,
+            core,
+            dma_base: 0,
+            dma_len: 0,
+            dma_channel: usize::MAX,
+            dma_count_gen: 0,
+            mix_pos_q32: 0,
+            refill_until: 0,
+            refill_phase: 0,
+            refill_rate: 0,
+            est_frames: 0,
+            est_ns: 0,
+            est_slope: 0,
+            est_cap: 0,
+            est_served: 0,
+            probe_steps: 0,
+            dsp_scratch: [0u8; DSP_SCRATCH_BYTES],
+        })
+    }
+
+    fn ensure_configured(&mut self) {
+        let psp = crate::irq::dos_data().current_psp;
+        if psp == 0 || psp == self.configured_psp {
+            return;
+        }
+        self.configured_psp = psp;
+        self.core.reset_for_exit();
+        self.blaster = sound::sb::Wiring { io_base: 0x220, irq: 7, dma8: 1, dma16: 5 };
+        self.dma_base = 0;
+        self.dma_len = 0;
+        self.dma_channel = usize::MAX;
+        self.dma_count_gen = 0;
+        self.mix_pos_q32 = 0;
+        self.refill_until = 0;
+        self.probe_steps = 0;
+        self.est_frames = 0;
+        self.est_ns = 0;
+        self.est_cap = 0;
+        self.est_served = 0;
+
+        let mut buf = [0u8; 128];
+        if let Some(len) = read_psp_env_var(psp, b"BLASTER=", &mut buf) {
+            for tok in buf[..len].split(|&b| b == b' ').filter(|t| !t.is_empty()) {
+                let (key, rest) = (tok[0].to_ascii_uppercase(), &tok[1..]);
+                let radix = if key == b'A' || key == b'P' { 16 } else { 10 };
+                let Some(n) = parse_uint(rest, radix) else { continue };
+                match key {
+                    b'A' => self.blaster.io_base = n as u16,
+                    b'I' => self.blaster.irq = n as u8,
+                    b'D' => self.blaster.dma8 = n as u8,
+                    b'H' => self.blaster.dma16 = n as u8,
+                    _ => {}
+                }
+            }
+        }
+        let b = &self.blaster;
+        self.core.set_wiring(b.io_base, b.irq, b.dma8, b.dma16);
+    }
+
+    fn owns(&self, p: u16) -> bool {
+        let b = &self.blaster;
+        (p >= b.io_base && p < b.io_base + 0x10) || matches!(p, 0x388..=0x38B)
+    }
+
+    fn program(&mut self, dma: &Dma8237, p: u16, val: u8, now: u64) {
+        let Some(start) = self.core.port_write(p, val, now) else { return };
+        let is16 = start.bits == 16;
+        let chan = if is16 { self.blaster.dma16 } else { self.blaster.dma8 } as usize;
+        if chan >= dma.ch.len() {
+            return;
+        }
+        let prog = dma.ch[chan].prog;
+        let (gpa, len) = dma.chan_gpa_len(chan);
+        let same_dma = self.dma_channel == chan
+            && self.dma_count_gen == dma.count_gen[chan]
+            && self.dma_base == gpa;
+        let offset_bytes = if same_dma {
+            u32::from(self.core.dma_cursor().1) * if is16 { 2 } else { 1 }
+        } else {
+            0
+        };
+        let frame_bytes = u32::from(start.bits / 8) * if start.stereo { 2 } else { 1 };
+        self.dma_base = gpa;
+        self.dma_len = len;
+        self.dma_channel = chan;
+        self.dma_count_gen = dma.count_gen[chan];
+        self.core.begin(start, len, prog.mode & 0x10 != 0, offset_bytes / frame_bytes.max(1));
+        self.take_restart();
+        self.probe_steps = if self.core.short_probe_active() {
+            PROBE_DELAY_STEPS
+        } else {
+            0
+        };
+        if self.probe_steps > 0 {
+            crate::exc::start_probe_delay(u32::from(self.probe_steps));
+        }
+    }
+
+    fn take_restart(&mut self) -> bool {
+        if !self.core.take_restart() {
+            return false;
+        }
+        self.mix_pos_q32 = if self.refill_until != 0 && self.refill_rate == self.core.rate() {
+            self.refill_phase
+        } else {
+            0
+        };
+        self.refill_until = 0;
+        self.est_frames = 0;
+        self.est_ns = 0;
+        self.est_cap = 0;
+        self.est_served = 0;
+        true
+    }
+
+    fn deliver_irqs(&mut self, now_ns: u64, vpic: &mut pc_chipset::vpic::VirtualPic) -> bool {
+        let irq = self.blaster.irq;
+        let trigger = self.core.take_trigger();
+        let timed = self.core.poll_timed_irq(now_ns);
+        let probe = self.probe_steps == 0 && self.core.take_probe(now_ns);
+        if (trigger || timed || probe) && irq < 16 {
+            vpic.raise(irq);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn mix_limit(&mut self, now: u64, rate: u32, requested: usize) -> usize {
+        self.take_restart();
+        if self.refill_until != 0 {
+            if now < self.refill_until {
+                return 0;
+            }
+            self.refill_until = 0;
+        }
+        let Some(end) = self.core.single_boundary() else { return requested };
+        let step = (u64::from(self.core.rate().max(1)) << 32) / u64::from(rate.max(1));
+        ((end << 32).saturating_sub(self.mix_pos_q32).div_ceil(step.max(1)) as usize)
+            .min(requested)
+    }
+
+    fn mix_into(&mut self, rate: u32, block: &mut [(i32, i32)]) {
+        let step_q32 = ((u64::from(self.core.rate().max(1))) << 32) / u64::from(rate.max(1));
+        let start_q32 = self.mix_pos_q32;
+        let step = sound::sb::Step::Mix {
+            rate,
+            position_q32: start_q32,
+            step_q32,
+            block,
+            physical: false,
+        };
+        let request = match self.core.advance(step, None).dma {
+            Some(sound::dma::Request::Read { offset, bytes, wrap_bytes }) => Some((offset, bytes, wrap_bytes)),
+            _ => None,
+        };
+        if let Some((offset, bytes, wrap_bytes)) = request {
+            let Some(scratch) = self.dsp_scratch.get_mut(..bytes) else {
+                self.core.advance(
+                    sound::sb::Step::Mix {
+                        rate,
+                        position_q32: start_q32,
+                        step_q32,
+                        block,
+                        physical: false,
+                    },
+                    Some(sound::dma::Completion::Read { bytes: &[], terminal_count: false }),
+                );
+                return;
+            };
+            let ring = wrap_bytes.unwrap_or(1).max(1);
+            let mut copied = 0;
+            while copied < bytes {
+                let pos = (offset + copied) % ring;
+                let run = (bytes - copied).min(ring - pos);
+                let dst = &mut scratch[copied..copied + run];
+                let addr = self.dma_base.saturating_add(pos as u32);
+                if addr.saturating_add(run as u32) <= 0x10_0000 {
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(addr as usize as *const u8, dst.as_mut_ptr(), run);
+                    }
+                } else {
+                    dst.fill(0);
+                }
+                copied += run;
+            }
+            self.core.advance(
+                sound::sb::Step::Mix {
+                    rate,
+                    position_q32: start_q32,
+                    step_q32,
+                    block,
+                    physical: false,
+                },
+                Some(sound::dma::Completion::Read { bytes: scratch, terminal_count: false }),
+            );
+        }
+        if self.core.playing() {
+            self.mix_pos_q32 = self.mix_pos_q32
+                .wrapping_add(step_q32.wrapping_mul(block.len() as u64));
+        }
+    }
+
+    fn clock_tick(&mut self, now_ns: u64, vpic: Option<&mut pc_chipset::vpic::VirtualPic>) {
+        let produced = self.mix_pos_q32 >> 32;
+        let boundary = self.core.single_boundary();
+        let short_probe = self.core.short_probe_active();
+        if self.probe_steps == 0
+            && self.core.advance(sound::sb::Step::Clock { now: now_ns, produced }, None).irq
+            && let Some(pic) = vpic
+            && self.blaster.irq < 16
+        {
+            pic.raise(self.blaster.irq);
+        }
+        if let Some(end) = boundary && !self.core.playing() && !short_probe {
+            self.refill_until = now_ns.saturating_add(DMA_REFILL_GRACE_NS);
+            self.refill_phase = self.mix_pos_q32.saturating_sub(end << 32);
+            self.refill_rate = self.core.rate();
+        }
+        let frames = self.core.cursor_frames();
+        if self.core.playing() {
+            let df = frames.wrapping_sub(self.est_frames);
+            let dt = now_ns.wrapping_sub(self.est_ns);
+            if (1..1 << 40).contains(&dt) && (1..1 << 20).contains(&df) {
+                let slope = (((df as u128) << 32) / dt as u128) as u64;
+                self.est_slope = if self.est_slope == 0 {
+                    slope
+                } else {
+                    (self.est_slope * 3 + slope) / 4
+                };
+            }
+        }
+        if frames < self.est_frames {
+            self.est_served = 0;
+        }
+        self.est_frames = frames;
+        self.est_ns = now_ns;
+        self.est_cap = produced.min(self.core.next_irq_frames()).max(frames);
+    }
+
+    fn dma_pos_estimate(&mut self, now: u64) -> u64 {
+        let dt = now.wrapping_sub(self.est_ns);
+        let adv = if dt < 1 << 40 {
+            ((dt as u128 * self.est_slope as u128) >> 32) as u64
+        } else {
+            0
+        };
+        let mut pos = self.est_frames.saturating_add(adv).min(self.est_cap);
+        if self.est_served > pos && self.est_served >= self.est_frames {
+            pos = self.est_served;
+        }
+        self.est_served = pos;
+        pos
+    }
+
+    fn dma_read(&mut self, now: u64, dma: &mut Dma8237, port: u16) -> u8 {
+        let (is_cnt, chan, hi_ctrl) = if port <= 0x07 {
+            (port & 1 == 1, (port >> 1) as usize, false)
+        } else if (0xC0..=0xCF).contains(&port) {
+            let r = (port - 0xC0) >> 1;
+            (r & 1 == 1, 4 + (r >> 1) as usize, true)
+        } else if port == 0x08 || port == 0xD0 {
+            return self.core.take_tc_status(port == 0xD0);
+        } else {
+            return dma.io_read(port);
+        };
+        let is_active = chan == self.blaster.dma8 as usize || chan == self.blaster.dma16 as usize;
+        if is_cnt && is_active {
+            self.core.mark_block_serviced();
+        }
+        let ff = if hi_ctrl { &mut dma.ff_hi } else { &mut dma.ff_lo };
+        let low = !*ff;
+        *ff = !*ff;
+        if self.core.playing() && is_active {
+            if low {
+                let pos = self.dma_pos_estimate(now);
+                let (count, consumed) = self.core.dma_cursor_at(pos);
+                dma.read_latch = if is_cnt {
+                    count
+                } else {
+                    dma.ch[chan].prog.addr.wrapping_add(consumed)
+                };
+            }
+            let v = dma.read_latch;
+            return if low { v as u8 } else { (v >> 8) as u8 };
+        }
+        let p = dma.ch[chan].prog;
+        if is_active
+            && self.dma_channel == chan
+            && self.dma_count_gen == dma.count_gen[chan]
+            && p.mode & 0x10 != 0
+            && self.core.dma_progress().0 != 0
+        {
+            let (count, consumed) = self.core.dma_cursor();
+            let value = if is_cnt { count } else { p.addr.wrapping_add(consumed) };
+            return if low { value as u8 } else { (value >> 8) as u8 };
+        }
+        let v = if is_active && self.core.at_terminal_count() {
+            if is_cnt { 0xFFFF } else { p.addr.wrapping_add(p.count).wrapping_add(1) }
+        } else if is_cnt {
+            p.count
+        } else {
+            p.addr
+        };
+        if low { v as u8 } else { (v >> 8) as u8 }
     }
 }
 
@@ -142,34 +556,9 @@ impl GusState {
         self.irq = 5;
         self.dma_ch = 3;
 
-        let env_seg = unsafe { flat_read_u16(((psp as u32) << 4) + 0x2C) };
-        if env_seg == 0 {
-            return;
-        }
-        let mut cursor = (env_seg as u32) << 4;
-        let limit = cursor.saturating_add(32768);
-        let mut line = [0u8; 128];
-        while cursor < limit {
-            let first = unsafe { flat_read_u8(cursor) };
-            if first == 0 {
-                break;
-            }
-            let mut len = 0usize;
-            while cursor < limit {
-                let b = unsafe { flat_read_u8(cursor) };
-                cursor += 1;
-                if b == 0 {
-                    break;
-                }
-                if len < line.len() {
-                    line[len] = b;
-                    len += 1;
-                }
-            }
-            if len > 9 && eq_ascii_ci(&line[..9], b"ULTRASND=") {
-                self.parse_ultrasnd(&line[9..len]);
-                break;
-            }
+        let mut buf = [0u8; 128];
+        if let Some(len) = read_psp_env_var(psp, b"ULTRASND=", &mut buf) {
+            self.parse_ultrasnd(&buf[..len]);
         }
     }
 
@@ -193,7 +582,7 @@ impl GusState {
         self.present && self.card.owns(port)
     }
 
-    fn service_dma(&mut self, dma: &DmaShadow) {
+    fn service_dma(&mut self, dma: &Dma8237) {
         let ch = self.dma_ch as usize;
         let Some(request) = self.card.advance(0, None) else { return };
         if ch >= 8 {
@@ -226,6 +615,40 @@ impl GusState {
             }
         }
     }
+}
+
+fn read_psp_env_var(psp: u16, prefix: &[u8], out: &mut [u8]) -> Option<usize> {
+    let env_seg = unsafe { flat_read_u16(((psp as u32) << 4) + 0x2C) };
+    if env_seg == 0 {
+        return None;
+    }
+    let mut cursor = (env_seg as u32) << 4;
+    let limit = cursor.saturating_add(32768);
+    let mut line = [0u8; 160];
+    while cursor < limit {
+        let first = unsafe { flat_read_u8(cursor) };
+        if first == 0 {
+            break;
+        }
+        let mut len = 0usize;
+        while cursor < limit {
+            let b = unsafe { flat_read_u8(cursor) };
+            cursor += 1;
+            if b == 0 {
+                break;
+            }
+            if len < line.len() {
+                line[len] = b;
+                len += 1;
+            }
+        }
+        if len > prefix.len() && eq_ascii_ci(&line[..prefix.len()], prefix) {
+            let val_len = (len - prefix.len()).min(out.len());
+            out[..val_len].copy_from_slice(&line[prefix.len()..prefix.len() + val_len]);
+            return Some(val_len);
+        }
+    }
+    None
 }
 
 fn eq_ascii_ci(a: &[u8], b: &[u8]) -> bool {
@@ -270,7 +693,8 @@ struct AudioState {
     frac_ns: u64,
     spk_enabled: bool,
     spk: sound::speaker::Speaker,
-    dma: DmaShadow,
+    dma: Dma8237,
+    sb: Option<Box<SbState>>,
     gus: Option<GusState>,
 }
 
@@ -283,7 +707,8 @@ static AUDIO: AudioCell = AudioCell(UnsafeCell::new(AudioState {
     frac_ns: 0,
     spk_enabled: false,
     spk: sound::speaker::Speaker::new(),
-    dma: DmaShadow::new(),
+    dma: Dma8237::new(),
+    sb: None,
     gus: None,
 }));
 
@@ -292,11 +717,22 @@ fn state_mut() -> &'static mut AudioState {
     unsafe { &mut *AUDIO.0.get() }
 }
 
+#[inline]
+fn native_sb_active() -> bool {
+    unsafe { core::ptr::read_volatile(&crate::irq::dos_data().native_sb) != 0 }
+}
+
 impl AudioState {
     fn gus_mut(&mut self) -> &mut GusState {
         let g = self.gus.get_or_insert_with(GusState::new);
         g.ensure_configured();
         g
+    }
+
+    fn sb_mut(&mut self) -> &mut SbState {
+        let s = self.sb.get_or_insert_with(SbState::new);
+        s.ensure_configured();
+        s
     }
 
     fn ensure_ring(&mut self) -> Option<&'static [AtomicU32]> {
@@ -313,12 +749,14 @@ impl AudioState {
         })
     }
 
-    fn is_active(&self) -> bool {
+    fn is_active(&self, now_ns: u64) -> bool {
         self.spk_enabled
             || self.gus.as_ref().is_some_and(|g| g.present && g.card.mixing())
+            || (!native_sb_active()
+                && self.sb.as_ref().is_some_and(|s| s.core.playing() || s.core.fm_audible(now_ns)))
     }
 
-    fn pump(&mut self, now_ns: u64, vpic: Option<&mut pc_chipset::vpic::VirtualPic>) {
+    fn pump(&mut self, now_ns: u64, mut vpic: Option<&mut pc_chipset::vpic::VirtualPic>) {
         if self.last_ns == 0 {
             self.last_ns = now_ns;
             return;
@@ -330,7 +768,7 @@ impl AudioState {
             if gus.present && elapsed > 0 {
                 let _ = gus.card.advance(elapsed, None);
                 if (gus.card.take_irq() || gus.card.wants_service())
-                    && let Some(pic) = vpic
+                    && let Some(pic) = vpic.as_deref_mut()
                     && gus.irq < 16
                 {
                     pic.raise(gus.irq);
@@ -338,7 +776,15 @@ impl AudioState {
             }
         }
 
-        if !self.is_active() {
+        let sb_emulated = !native_sb_active();
+        if sb_emulated
+            && let Some(sb) = self.sb.as_mut()
+            && let Some(pic) = vpic.as_deref_mut()
+        {
+            sb.deliver_irqs(now_ns, pic);
+        }
+
+        if !self.is_active(now_ns) {
             self.frac_ns = 0;
             return;
         }
@@ -362,12 +808,23 @@ impl AudioState {
         }
         let mut mix = [(0i32, 0i32); MIX_CHUNK_FRAMES];
         while remaining > 0 {
-            let n = remaining.min(MIX_CHUNK_FRAMES);
+            let mut n = remaining.min(MIX_CHUNK_FRAMES);
+            if sb_emulated && let Some(sb) = self.sb.as_mut() {
+                let lim = sb.mix_limit(now_ns, SAMPLE_RATE, n);
+                if lim == 0 {
+                    break;
+                }
+                n = lim;
+            }
             for slot in &mut mix[..n] {
                 *slot = (0, 0);
             }
             if self.spk_enabled {
                 self.spk.mix_into(SAMPLE_RATE, (SPEAKER_SCALE_Q16, SPEAKER_SCALE_Q16), &mut mix[..n]);
+            }
+            if sb_emulated && let Some(sb) = self.sb.as_mut() {
+                sb.mix_into(SAMPLE_RATE, &mut mix[..n]);
+                sb.clock_tick(now_ns, vpic.as_deref_mut());
             }
             if let Some(gus) = self.gus.as_mut() {
                 if gus.present {
@@ -401,18 +858,35 @@ pub(crate) fn set_speaker_port61(val: u8, now_ns: u64) {
     st.spk.set_port61(val);
 }
 
+pub(crate) fn clear_probe_delay() {
+    let st = state_mut();
+    if let Some(sb) = st.sb.as_mut() {
+        sb.probe_steps = 0;
+    }
+}
+
 pub(crate) fn port_in(port: u16, now_ns: u64) -> Option<u8> {
     let st = state_mut();
     let gus = st.gus_mut();
     if gus.owns(port) {
-        let _ = now_ns;
         return Some(gus.card.port_in(port));
+    }
+    if !native_sb_active() {
+        if Dma8237::owns(port) {
+            let _ = st.sb_mut();
+            let sb = st.sb.as_mut().unwrap();
+            return Some(sb.dma_read(now_ns, &mut st.dma, port));
+        }
+        let sb = st.sb_mut();
+        if sb.owns(port) {
+            return Some(sb.core.port_read(port));
+        }
     }
     None
 }
 
-/// Handle a Ring-3 audio port write. Returns `Some(irq_raised)` if owned by a
-/// Ring-3 audio device, or `None` to fall through to chipset/kernel.
+/// Handle a Ring-3 audio/DMA port write. Returns `Some(irq_raised)` if owned by
+/// a Ring-3 audio device, or `None` to fall through to chipset/kernel.
 pub(crate) fn port_out(
     port: u16,
     val: u8,
@@ -420,29 +894,39 @@ pub(crate) fn port_out(
     vpic: &mut pc_chipset::vpic::VirtualPic,
 ) -> Option<bool> {
     let st = state_mut();
-    st.dma.snoop_write(port, val);
-    // Avoid borrowing `st.dma` and `st.gus` simultaneously by initializing first.
+    if Dma8237::owns(port) {
+        st.dma.io_write(port, val);
+        return if native_sb_active() { None } else { Some(false) };
+    }
     let _ = st.gus_mut();
     let gus = st.gus.as_mut().unwrap();
-    if !gus.owns(port) {
-        return None;
+    if gus.owns(port) {
+        gus.card.port_out(port, val);
+        if port == gus.base.wrapping_add(0x0B)
+            && let Some(irq) = gus.card.programmed_irq()
+            && irq != gus.irq
+        {
+            gus.irq = irq;
+        }
+        gus.service_dma(&st.dma);
+        let raised = if gus.card.take_irq() && gus.irq < 16 {
+            vpic.raise(gus.irq);
+            true
+        } else {
+            false
+        };
+        return Some(raised);
     }
-    let _ = now_ns;
-    gus.card.port_out(port, val);
-    if port == gus.base.wrapping_add(0x0B)
-        && let Some(irq) = gus.card.programmed_irq()
-        && irq != gus.irq
-    {
-        gus.irq = irq;
+    if !native_sb_active() {
+        let _ = st.sb_mut();
+        let sb = st.sb.as_mut().unwrap();
+        if sb.owns(port) {
+            sb.program(&st.dma, port, val, now_ns);
+            let raised = sb.deliver_irqs(now_ns, vpic);
+            return Some(raised);
+        }
     }
-    gus.service_dma(&st.dma);
-    let raised = if gus.card.take_irq() && gus.irq < 16 {
-        vpic.raise(gus.irq);
-        true
-    } else {
-        false
-    };
-    Some(raised)
+    None
 }
 
 pub(crate) fn tick(now_ns: u64, vpic: &mut pc_chipset::vpic::VirtualPic) {

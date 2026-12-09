@@ -170,9 +170,9 @@ pub(crate) fn finish_probe_delay() {
     }
 }
 
-/// Kernel sound: the probe delay's instructions retired.
+/// Ring-3 sound: the probe delay's instructions retired.
 fn report_probe_delay() {
-    let _ = os_syscall3(SYS_SIGRETURN, 7, 0, 0);
+    crate::audio::clear_probe_delay();
 }
 
 /// Ask the kernel's DPMI host to deliver exception `vector` to the client.

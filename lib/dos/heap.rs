@@ -44,7 +44,7 @@ unsafe impl GlobalAlloc for DosAlloc {
             let grow = ((end - heap.mapped_end) + CHUNK_SIZE - 1) & !(CHUNK_SIZE - 1);
             let grow = grow.min(HEAP_LIMIT - heap.mapped_end);
             let rc = os_syscall5(SYS_MMAP, heap.mapped_end as u32, grow as u32, 3, u32::MAX, 0);
-            if rc < 0 {
+            if (rc as u32) != heap.mapped_end as u32 {
                 return null_mut();
             }
             heap.mapped_end += grow;

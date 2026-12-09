@@ -118,6 +118,7 @@ pub struct DosDllData {
     pub win16_mode: u8,
     pub has_exec_parent: u8,
     pub dpmi_active: u8,
+    pub native_sb: u8,
     pub dpmi_client_use32: u8,
     pub sb_hw_present: u8,
     pub irq_deferred: u8,

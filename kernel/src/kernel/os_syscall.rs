@@ -508,7 +508,9 @@ pub fn dispatch<A: crate::Core>(
             let addr = a1 as usize;
             let len = a2 as usize;
             let end = addr.saturating_add(len);
-            if (addr & 0xFFF) != 0 || addr < 0x10_0000 || end > 0xBF00_0000 || len == 0 {
+            let in_client = addr >= 0x10_0000 && end <= 0xBF00_0000;
+            let in_dll_heap = a4 == u32::MAX && addr >= 0xBFC0_0000 && end <= 0xBFE0_0000;
+            if (addr & 0xFFF) != 0 || len == 0 || (!in_client && !in_dll_heap) {
                 EINVAL
             } else if a4 == u32::MAX {
                 if (len & 0xFFF) != 0 {
