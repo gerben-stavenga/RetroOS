@@ -25,7 +25,7 @@ pub(crate) use self::lowmem::{
     vector_slot_off,
 };
 pub(super) use self::lowmem::{
-    EXC_STACK_SLOT, EXC_STACK_TOP, Psp,
+    Psp,
     font_8x14_addr, font_8x16_addr, font_8x8_addr,
     heap_start, host_stack_base, host_stack_size, set_first_mcb_seg, setup_ivt,
     video_static_info_addr,

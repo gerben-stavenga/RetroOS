@@ -187,9 +187,8 @@ pub fn config_var<'a>(env: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
 // `crate::kernel::dos::STUB_BASE` (etc.) regardless of which submodule
 // physically defines the constant.
 use dos::{
-    ControlSlot, ROM_BASE, ROM_SEG,
+    ControlSlot, ROM_BASE,
     host_stack_base, host_stack_size,
-    EXC_STACK_TOP, EXC_STACK_SLOT,
 };
 
 use crate::kernel::thread;
@@ -868,7 +867,10 @@ fn handle_event_inner<A: crate::Core>(
                                 KE::Exception(14),
                             );
                         }
-                        return dpmi::sigreturn(machine, dos, regs);
+                        if dos.dpmi_active {
+                            enter_user_irq(machine, regs, 11, 0);
+                        }
+                        return thread::KernelAction::Done;
                     }
                     if regs.rax as u32 == crate::kernel::os_syscall::SYS_MODIFY_LDT {
                         if regs.rbx as u32 == 4 {
@@ -1057,7 +1059,8 @@ fn handle_event_inner<A: crate::Core>(
                 } else if n == 6 {
                     log_pm_ud(machine, dos, regs);
                 }
-                dpmi::dispatch_dpmi_exception(machine, dos, regs, n as u32)
+                enter_user_irq(machine, regs, 10, u32::from(n));
+                thread::KernelAction::Done
             } else if is_vm86 && matches!(n, 0..=7 | 16 | 17 | 19)
                 && machine.read::<u16>(((n as usize) * 4 + 2) as u64) != dos::ROM_SEG
             {
@@ -1125,7 +1128,8 @@ fn handle_event_inner<A: crate::Core>(
                 thread::KernelAction::Exit(0x0200 | 13) // #GP
             } else if dos.dpmi_active {
                 log_pm_gp(machine, dos, regs);
-                dpmi::dispatch_dpmi_exception(machine, dos, regs, 13)
+                enter_user_irq(machine, regs, 10, 13);
+                thread::KernelAction::Done
             } else {
                 thread::KernelAction::Exit(0x0200 | 13) // #GP
             }

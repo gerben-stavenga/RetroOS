@@ -973,10 +973,96 @@ fn mouse_callback_return(ls: &mut SharedLockedStack, regs: &mut Regs) -> u32 {
     resume_continuation_from_stub(ls, regs)
 }
 
-fn dpmi_exc_enter(ls: &mut SharedLockedStack, regs: &mut Regs, exc_cursor_sp: u32) {
+const EXC_STACK_TOP: u32 = 2048;
+const EXC_STACK_SLOT: u32 = 1024;
+
+fn dpmi_exc_enter(ls: &mut SharedLockedStack, regs: &mut Regs, exc_num: u32) {
+    let data = dos_data();
+    let from_vm86 = regs.flags32() & eflags::VM_FLAG != 0;
+    let read_exc = |tbl: &[u8], n: usize| -> (u16, u32) {
+        let base = n * 8;
+        let off = u32::from_le_bytes([tbl[base], tbl[base + 1], tbl[base + 2], tbl[base + 3]]);
+        let sel = u16::from_le_bytes([tbl[base + 4], tbl[base + 5]]);
+        (sel, off)
+    };
+    let (handler_sel, handler_off) = if (exc_num as usize) < 32 {
+        let n = exc_num as usize;
+        if from_vm86 {
+            read_exc(&data.rm_exc_vectors, n)
+        } else {
+            let v10 = read_exc(&data.pm_exc_vectors, n);
+            if v10 != (0, 0) {
+                v10
+            } else {
+                read_exc(&data.exc_vectors, n)
+            }
+        }
+    } else {
+        (0, 0)
+    };
+
+    if handler_sel == 0 && handler_off == 0 {
+        if from_vm86
+            && matches!(exc_num, 0..=7 | 16 | 17 | 19)
+            && unsafe { flat_read_u16(exc_num * 4 + 2) } != ROM_SEG
+        {
+            let flags = guest_flags(regs) as u16;
+            let cs = regs.code_seg();
+            let ip = regs.ip32() as u16;
+            vm86_push(regs, flags);
+            vm86_push(regs, cs);
+            vm86_push(regs, ip);
+            let new_ip = unsafe { flat_read_u16(exc_num * 4) };
+            let new_cs = unsafe { flat_read_u16(exc_num * 4 + 2) };
+            regs.set_cs32(u32::from(new_cs));
+            regs.set_ip32(u32::from(new_ip));
+            regs.clear_flag32(eflags::VIF_FLAG | eflags::TF_FLAG);
+            return;
+        }
+        if matches!(exc_num, 0 | 3 | 4) {
+            reflect_exc_to_real_mode(ls, regs, exc_num as u8);
+            return;
+        }
+        let _ = os_syscall5(crate::SYS_EXIT, 0x0200 | (exc_num & 0xFF), 0, 0, 0, 0);
+        loop {
+            unsafe { core::arch::asm!("ud2", options(noreturn)) };
+        }
+    }
+
+    let depth = data.dpmi_exc_depth;
+    if depth >= EXC_STACK_TOP / EXC_STACK_SLOT {
+        let _ = os_syscall5(crate::SYS_EXIT, 0x0200 | (exc_num & 0xFF), 0, 0, 0, 0);
+        loop {
+            unsafe { core::arch::asm!("ud2", options(noreturn)) };
+        }
+    }
+    let mut f_eflags = guest_flags(regs);
+    const STEP_MARK: u32 = eflags::TF_FLAG | eflags::ID_FLAG;
+    if f_eflags & STEP_MARK == STEP_MARK {
+        f_eflags &= !STEP_MARK;
+    }
+    let exc_cursor_sp = EXC_STACK_TOP - depth * EXC_STACK_SLOT;
+    data.dpmi_exc_depth = depth + 1;
+
+    let ctx = exc_ctx_addr();
+    unsafe {
+        flat_write_u32(ctx + 0x00, handler_off);
+        flat_write_u32(ctx + 0x04, u32::from(handler_sel));
+        flat_write_u32(ctx + 0x08, regs.err_code as u32);
+        flat_write_u32(ctx + 0x0C, regs.ip32());
+        flat_write_u32(ctx + 0x10, u32::from(regs.code_seg()));
+        flat_write_u32(ctx + 0x14, f_eflags);
+        flat_write_u32(ctx + 0x18, regs.sp32());
+        flat_write_u32(ctx + 0x1C, u32::from(regs.stack_seg()));
+        flat_write_u32(ctx + 0x20, regs.ds as u32);
+        flat_write_u32(ctx + 0x24, regs.es as u32);
+        flat_write_u32(ctx + 0x28, regs.fs as u32);
+        flat_write_u32(ctx + 0x2C, regs.gs as u32);
+        flat_write_u32(ctx + 0x30, u32::from(from_vm86));
+    }
+
     let exc_cursor = (host_stack_pm_seg(), exc_cursor_sp);
     let pm_save_at = enter_pm_at(ls, regs, Some(exc_cursor));
-    let ctx = exc_ctx_addr();
     unsafe {
         flat_write_u32(ctx + 0x34, u32::from(pm_save_at.0));
         flat_write_u32(ctx + 0x38, pm_save_at.1);
@@ -984,7 +1070,7 @@ fn dpmi_exc_enter(ls: &mut SharedLockedStack, regs: &mut Regs, exc_cursor_sp: u3
     regs.frame.cs = u64::from(USER_CS);
     regs.frame.rip = u64::from(DOS_DLL_BASE + u32::from(DLL_EXC_ENTRY_OFF));
     regs.frame.ss = u64::from(USER_DS);
-    regs.frame.rsp = u64::from(dos_data().sp);
+    regs.frame.rsp = u64::from(data.sp);
     regs.ds = u64::from(USER_DS);
     regs.es = u64::from(USER_DS);
     regs.fs = 0;
@@ -992,6 +1078,10 @@ fn dpmi_exc_enter(ls: &mut SharedLockedStack, regs: &mut Regs, exc_cursor_sp: u3
 }
 
 fn dpmi_exc_sigreturn(ls: &mut SharedLockedStack, regs: &mut Regs) {
+    let data = dos_data();
+    if data.dpmi_exc_depth > 0 {
+        data.dpmi_exc_depth -= 1;
+    }
     let ctx = exc_ctx_addr();
     let (new_eip, new_cs, new_eflags, new_esp, new_ss, via_v10, orig_ds, orig_eax, orig_es, orig_gs, orig_ebx) = unsafe {
         (
