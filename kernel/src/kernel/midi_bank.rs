@@ -124,20 +124,18 @@ pub fn load(dir_vfs: &[u8]) {
 }
 
 /// Map the boot-time General MIDI ROM image read-only into the caller's address
-/// space at `user_va`. Returns the ROM byte length, or `None` if no bank is
-/// loaded or `user_va` is invalid.
+/// space at `user_va` via [`crate::kernel::channel::Direction::KernelToUser`].
 pub fn map_ro<A: crate::Core>(machine: &mut A, user_va: u32) -> Option<usize> {
-    if user_va == 0 || (user_va & 0xFFF) != 0 {
-        return None;
-    }
     let guard = ROM_PAGES.lock();
     let (shared, len) = guard.as_ref()?;
     let pages = (*len).div_ceil(crate::PAGE_SIZE);
-    let vpage = (user_va as usize) >> 12;
-    if !crate::kernel::memory::user_pages(vpage, pages) {
-        return None;
-    }
-    shared.map_ro(machine, vpage, pages);
+    let _chan = crate::kernel::channel::SharedChannel::map_existing(
+        machine,
+        shared.clone(),
+        user_va,
+        pages,
+        crate::kernel::channel::Direction::KernelToUser,
+    )?;
     Some(*len)
 }
 

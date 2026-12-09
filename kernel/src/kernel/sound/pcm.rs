@@ -1,8 +1,9 @@
 //! Buffered PCM sources, mixed by the existing audio service on its owning core.
 use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
 use core::sync::atomic::Ordering;
+use crate::kernel::channel::{Direction, SharedChannel};
 use crate::kernel::media::Shared;
-use crate::kernel::memory::{self, SharedPages};
+use crate::kernel::memory;
 
 const CAPACITY: usize = 32768;
 const RING_DATA_WORD_OFF: usize = dos_abi::PCM_RING_DATA_OFF / 4;
@@ -12,7 +13,7 @@ const INVALID: u32 = 0xc000000d;
 
 enum Backing {
     Queue(VecDeque<(i16, i16)>),
-    Ring { pages: SharedPages, user_va: u32 },
+    Ring(SharedChannel),
 }
 
 struct Stream {
@@ -37,46 +38,49 @@ impl Handles {
         self.0.clear();
     }
 
-    /// Duplicate every open shared-ring pipe into `child_space`: each ring
-    /// gets its own fresh `SharedPages` mapped at the same `user_va` and its
-    /// own independent `Stream` endpoint in `STREAMS`.
+    /// Duplicate every open shared-ring pipe into `child_space` using
+    /// [`SharedChannel::fork_into_active_child`] (`Direction::UserToKernel`):
+    /// each ring gets its own fresh `SharedPages` mapped at the same `user_va`
+    /// and its own independent `Stream` endpoint in `STREAMS`.
     pub(crate) fn fork_into<A: crate::Core>(
         &self,
         machine: &mut A,
         child_space: &mut A::AddressSpace,
     ) -> Self {
-        let mut specs: Vec<(usize, u32, u32, bool, u32)> = Vec::new();
+        let mut active: Vec<usize> = Vec::new();
         for (idx, slot) in self.0.iter().enumerate() {
-            let Some(owner) = slot else { continue };
-            let st = owner.lock();
-            if let Backing::Ring { user_va, .. } = st.backing {
-                specs.push((idx, st.rate, user_va, st.paused, st.volume));
+            if let Some(owner) = slot
+                && matches!(owner.lock().backing, Backing::Ring(_))
+            {
+                active.push(idx);
             }
         }
-        if specs.is_empty() {
+        if active.is_empty() {
             return Self::default();
         }
         let mut child = Self(alloc::vec![None; self.0.len()]);
         let parent_space = machine.activate(core::mem::take(child_space));
-        for (idx, rate, user_va, paused, volume) in specs {
-            let pages = SharedPages::allocate(dos_abi::PCM_RING_PAGES);
-            let words = pages.words();
+        for idx in active {
+            let owner = self.0[idx].as_ref().unwrap();
+            let st = owner.lock();
+            let Backing::Ring(ref chan) = st.backing else { continue };
+            let child_chan = chan.fork_into_active_child(machine, false);
+            let words = child_chan.words();
             words[0].store(0, Ordering::Relaxed);
             words[1].store(0, Ordering::Relaxed);
             words[2].store(dos_abi::PCM_RING_FRAMES, Ordering::Relaxed);
-            words[3].store(rate, Ordering::Relaxed);
-            pages.map(machine, (user_va as usize) >> 12, dos_abi::PCM_RING_PAGES, true);
+            words[3].store(st.rate, Ordering::Relaxed);
             let stream = Arc::new(Shared::new(Stream {
-                backing: Backing::Ring { pages, user_va },
-                rate,
+                backing: Backing::Ring(child_chan),
+                rate: st.rate,
                 channels: 2,
                 bits: 16,
                 phase: 0,
                 consumed: 0,
                 last_frame: 0,
-                output_rate: rate,
-                paused,
-                volume,
+                output_rate: st.rate,
+                paused: st.paused,
+                volume: st.volume,
             }));
             STREAMS.lock().push(stream.clone());
             child.0[idx] = Some(stream);
@@ -93,25 +97,25 @@ impl Handles {
         rate: u32,
         user_va: u32,
     ) -> Option<u32> {
-        if !(4000..=192000).contains(&rate) || user_va == 0 || (user_va & 0xFFF) != 0 {
-            return None;
-        }
-        let vpage = (user_va as usize) >> 12;
-        if !memory::user_pages(vpage, dos_abi::PCM_RING_PAGES) {
+        if !(4000..=192000).contains(&rate) {
             return None;
         }
         if self.0.iter().flatten().count() >= 16 {
             return None;
         }
-        let pages = SharedPages::allocate(dos_abi::PCM_RING_PAGES);
-        let words = pages.words();
+        let chan = SharedChannel::allocate(
+            machine,
+            user_va,
+            dos_abi::PCM_RING_PAGES,
+            Direction::UserToKernel,
+        )?;
+        let words = chan.words();
         words[0].store(0, Ordering::Relaxed);
         words[1].store(0, Ordering::Relaxed);
         words[2].store(dos_abi::PCM_RING_FRAMES, Ordering::Relaxed);
         words[3].store(rate, Ordering::Relaxed);
-        pages.map(machine, vpage, dos_abi::PCM_RING_PAGES, true);
         let stream = Arc::new(Shared::new(Stream {
-            backing: Backing::Ring { pages, user_va },
+            backing: Backing::Ring(chan),
             rate,
             channels: 2,
             bits: 16,
@@ -132,10 +136,8 @@ impl Handles {
     pub(crate) fn close_ring<A: crate::Core>(&mut self, machine: &mut A, handle: u32) -> bool {
         let Some(idx) = handle.checked_sub(1).map(|i| i as usize) else { return false; };
         let Some(owner) = self.0.get_mut(idx).and_then(|slot| slot.take()) else { return false; };
-        if let Backing::Ring { user_va, .. } = owner.lock().backing
-            && let Ok(start) = arch_abi::UserPage::new(u64::from(user_va))
-        {
-            let _ = memory::unmap(machine, start, dos_abi::PCM_RING_PAGES);
+        if let Backing::Ring(ref chan) = owner.lock().backing {
+            chan.unmap(machine);
         }
         STREAMS.lock().retain(|s| !Arc::ptr_eq(s, &owner));
         true
@@ -150,8 +152,8 @@ impl Stream {
     fn has_data(&self) -> bool {
         match &self.backing {
             Backing::Queue(q) => !q.is_empty(),
-            Backing::Ring { pages, .. } => {
-                let words = pages.words();
+            Backing::Ring(chan) => {
+                let words = chan.words();
                 words[0].load(Ordering::Acquire) != words[1].load(Ordering::Relaxed)
             }
         }
@@ -175,8 +177,8 @@ impl Stream {
                     self.last_frame = base + i as u64 + 1;
                 }
             }
-            Backing::Ring { pages, .. } => {
-                let words = pages.words();
+            Backing::Ring(chan) => {
+                let words = chan.words();
                 let w = words[0].load(Ordering::Acquire);
                 let mut r = words[1].load(Ordering::Relaxed);
                 let mut avail = (w.wrapping_sub(r) as usize).min(RING_FRAMES);
