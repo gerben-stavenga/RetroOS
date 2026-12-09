@@ -16,12 +16,16 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
+mod audio;
 mod burst;
 mod dfs;
 mod disk;
 mod extmem;
 mod exc;
 mod gp;
+mod heap;
 mod ipx;
 mod irq;
 mod lfn;
@@ -183,14 +187,6 @@ pub(crate) struct TrapFrame16 {
     pub(crate) cs: u16,
     pub(crate) flags: u16,
 }
-
-struct NoAlloc;
-unsafe impl core::alloc::GlobalAlloc for NoAlloc {
-    unsafe fn alloc(&self, _: core::alloc::Layout) -> *mut u8 { core::ptr::null_mut() }
-    unsafe fn dealloc(&self, _: *mut u8, _: core::alloc::Layout) {}
-}
-#[global_allocator]
-static NO_ALLOC: NoAlloc = NoAlloc;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {

@@ -102,7 +102,6 @@ pub(super) const GM_SCALE_Q16: i32 = 15_400;
 /// other device — so this is about not startling anyone when a beep lands
 /// during Sound Blaster audio, and about the constant being a decision with a
 /// derivation rather than a knob someone turned until it sounded right.
-pub(super) const SPEAKER_SCALE_Q16: i32 = 1_454;
 
 /// One mix block plus trim headroom at the SB16 maximum of 16-bit stereo.
 /// A temporarily reduced output rate can consume slightly more than one DSP

@@ -1093,6 +1093,7 @@ extern "C" fn user_irq_dispatch(op: u32, arg: u32) -> ! {
     }
     let dl = chip.next_deadline_ns();
     chip.set_armed_deadline_ns(dl);
+    crate::audio::tick(now_ns);
     let status = (u32::from(chip.vpic.peek().is_some()) << 16) | u32::from(chip.vpic.irr_mask());
     let _ = os_syscall5(
         SYS_SIGRETURN,

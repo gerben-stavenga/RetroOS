@@ -20,6 +20,8 @@ pub const SYS_LOOKUP_CASE: u32 = 321;
 /// asks the driver to program the hardware and reports success (0) or
 /// failure (negative). Args: operation, then its operands.
 pub const SYS_DISPLAY: u32 = 322;
+/// Generic PCM audio stream syscall (`op` in EBX, args in ECX/EDX/ESI, samples via `IPC_VA`).
+pub const SYS_PCM: u32 = 323;
 /// Set VBE mode request (or legacy mode number) `a2`.
 pub const DISPLAY_SET_MODE: u32 = 0;
 /// Map 64 KiB bank `a2` at the A000h window.

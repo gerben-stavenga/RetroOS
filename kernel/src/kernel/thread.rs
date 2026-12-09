@@ -719,6 +719,7 @@ pub struct KernelThread<A: crate::Core> {
     pub addr_hash: u64,
     pub cpu_hash: u64,
     pub fds: alloc::boxed::Box<[FdKind; MAX_FDS]>,
+    pub(crate) pcm: crate::kernel::sound::pcm::Handles,
     // Descriptor flags cover the complete ordinary descriptor table.
     pub cloexec: FdSet,
     /// Short program name for the F12 switch picker (DOS has no stored image
@@ -816,6 +817,7 @@ impl<A: crate::Core> KernelThread<A> {
             addr_hash: 0,
             cpu_hash: 0,
             fds: empty_fds(),
+            pcm: crate::kernel::sound::pcm::Handles::default(),
             cloexec: FdSet::empty(),
             comm: [0; 16],
             window_hidden: false,

@@ -1061,6 +1061,22 @@ pub fn dispatch<A: crate::Core>(
                 EINVAL
             }
         }
+        dos_abi::SYS_PCM => match a1 {
+            // op 0: open(rate=a2, channels=a3, bits=a4) -> handle (1..=16) or -EINVAL
+            0 => kt.pcm.open_stream(a2, a3, a4).map_or(EINVAL, |h| h as i32),
+            // op 1: write(handle=a2, bytes=a3) from IPC_VA[..bytes] -> accepted bytes or -EINVAL
+            1 => {
+                let n = (a3 as usize).min(arch_abi::PAGE_SIZE);
+                kt.pcm.write_slice(a2, &machine.ipc()[..n]).map_or(EINVAL, |w| w as i32)
+            }
+            // op 2: queued_frames(handle=a2) -> buffered frames or -EINVAL
+            2 => kt.pcm.queued_frames(a2).map_or(EINVAL, |q| q as i32),
+            // op 3: clear(handle=a2) -> 0 or -EINVAL
+            3 => if kt.pcm.clear_stream(a2) { 0 } else { EINVAL },
+            // op 4: close(handle=a2) -> 0 or -EINVAL
+            4 => if kt.pcm.close_stream(a2) { 0 } else { EINVAL },
+            _ => EINVAL,
+        },
         _ => ENOSYS,
     };
 

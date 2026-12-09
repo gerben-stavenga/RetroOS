@@ -964,14 +964,18 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
             match res {
                 pc_chipset::PortOutResult::Handled => resume_user_frame(&regs),
                 pc_chipset::PortOutResult::Declined => decline_user_frame(),
+                pc_chipset::PortOutResult::SpkDivisor(d) => {
+                    crate::audio::set_speaker_divisor(d, now_ns);
+                    resume_user_frame(&regs);
+                }
+                pc_chipset::PortOutResult::SpkGate(v) => {
+                    crate::audio::set_speaker_port61(v, now_ns);
+                    resume_user_frame(&regs);
+                }
                 pc_chipset::PortOutResult::SyncIrq
-                | pc_chipset::PortOutResult::SpkDivisor(_)
-                | pc_chipset::PortOutResult::SpkGate(_)
                 | pc_chipset::PortOutResult::SbEoi(_) => {
                     let (kind, arg) = match res {
                         pc_chipset::PortOutResult::SyncIrq => (0u32, 0u32),
-                        pc_chipset::PortOutResult::SpkDivisor(d) => (1u32, u32::from(d)),
-                        pc_chipset::PortOutResult::SpkGate(v) => (2u32, u32::from(v)),
                         pc_chipset::PortOutResult::SbEoi(irq) => (3u32, u32::from(irq)),
                         _ => unreachable!(),
                     };

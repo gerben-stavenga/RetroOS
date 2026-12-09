@@ -25,6 +25,80 @@ impl Handles {
         streams.retain(|s| !self.0.iter().flatten().any(|owner| Arc::ptr_eq(s,owner)));
         self.0.clear();
     }
+
+    pub(crate) fn open_stream(&mut self, rate: u32, channels: u32, bits: u32) -> Option<u32> {
+        if !(4000..=192000).contains(&rate) || !matches!(channels, 1 | 2) || !matches!(bits, 8 | 16) {
+            return None;
+        }
+        if self.0.iter().flatten().count() >= 16 {
+            return None;
+        }
+        let stream = Arc::new(Shared::new(Stream {
+            frames: VecDeque::with_capacity(CAPACITY),
+            rate,
+            channels,
+            bits,
+            phase: 0,
+            consumed: 0,
+            last_frame: 0,
+            output_rate: rate,
+            paused: false,
+            volume: u32::MAX,
+        }));
+        STREAMS.lock().push(stream.clone());
+        let i = self.0.iter().position(Option::is_none).unwrap_or(self.0.len());
+        if i == self.0.len() { self.0.push(None); }
+        self.0[i] = Some(stream);
+        Some(i as u32 + 1)
+    }
+
+    pub(crate) fn write_slice(&self, handle: u32, bytes: &[u8]) -> Option<usize> {
+        let owner = handle.checked_sub(1).and_then(|i| self.0.get(i as usize))?.as_ref()?;
+        let mut stream = owner.lock();
+        let stride = (stream.channels * stream.bits / 8) as usize;
+        if stride == 0 || bytes.len() % stride != 0 {
+            return None;
+        }
+        let count = (bytes.len() / stride).min(CAPACITY.saturating_sub(stream.frames.len()));
+        for n in 0..count {
+            let off = n * stride;
+            let sample = |at: usize| -> i16 {
+                if stream.bits == 8 {
+                    (i16::from(bytes[at]) - 128) * 256
+                } else {
+                    i16::from_le_bytes([bytes[at], bytes[at + 1]])
+                }
+            };
+            let l = sample(off);
+            let r = if stream.channels == 1 { l } else { sample(off + (stream.bits / 8) as usize) };
+            stream.frames.push_back((l, r));
+        }
+        Some(count * stride)
+    }
+
+    pub(crate) fn queued_frames(&self, handle: u32) -> Option<usize> {
+        let owner = handle.checked_sub(1).and_then(|i| self.0.get(i as usize))?.as_ref()?;
+        Some(owner.lock().frames.len())
+    }
+
+    pub(crate) fn clear_stream(&self, handle: u32) -> bool {
+        let Some(owner) = handle.checked_sub(1).and_then(|i| self.0.get(i as usize)).and_then(|o| o.as_ref()) else {
+            return false;
+        };
+        let mut stream = owner.lock();
+        stream.frames.clear();
+        stream.phase = 0;
+        stream.consumed = 0;
+        stream.last_frame = 0;
+        true
+    }
+
+    pub(crate) fn close_stream(&mut self, handle: u32) -> bool {
+        let Some(idx) = handle.checked_sub(1).map(|i| i as usize) else { return false; };
+        let Some(owner) = self.0.get_mut(idx).and_then(|slot| slot.take()) else { return false; };
+        STREAMS.lock().retain(|s| !Arc::ptr_eq(s, &owner));
+        true
+    }
 }
 impl Drop for Handles { fn drop(&mut self) { self.clear(); } }
 impl Stream {

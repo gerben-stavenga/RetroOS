@@ -356,7 +356,6 @@ impl<A: crate::Core> DosState<A> {
         let pc = &mut self.pc;
         pc.audio.lock().gus.reset(machine, &mut pc.irq_lines);
         pc.audio.lock().mpu.reset();
-        pc.audio.lock().spk.reset();
     }
 
     /// Called by the context-switch code when this thread becomes the running
@@ -1052,8 +1051,6 @@ fn handle_event_inner<A: crate::Core>(
                                 dos.pc.irq_lines.sync_irr(status as u16);
                                 match kind {
                                     0 => {} // SyncIrq
-                                    1 => dos.pc.audio.lock().spk.set_divisor(arg as u16),
-                                    2 => dos.pc.audio.lock().spk.set_port61(arg as u8),
                                     3 => {
                                         dos.pc.audio.lock().sb.acknowledge_irq(machine, arg as u8);
                                         dos.pc.irq_pending = true;
@@ -1584,7 +1581,6 @@ pub fn exec_dos_into<A: crate::Core>(machine: &mut A, threads: &mut thread::Thre
         let pc = &mut old.pc;
         pc.audio.lock().gus.reset(machine, &mut pc.irq_lines);
         pc.audio.lock().mpu.reset();
-        pc.audio.lock().spk.reset();
     }
     // Construct directly in the personality's final storage. Keeping a
     // `new_state: DosState` local makes rustc reserve another ~16 KiB copy on
@@ -1777,7 +1773,6 @@ pub fn run_init_program<A: crate::Core>(machine: &mut A, dos_template: &mut DosT
         let pc = &mut old.pc;
         pc.audio.lock().gus.reset(machine, &mut pc.irq_lines);
         pc.audio.lock().mpu.reset();
-        pc.audio.lock().spk.reset();
     }
     let vga = DosVideo::Vga(EmulatedVga::initial_mode3());
     t.personality = thread::Personality::Dos(DosState::new_boxed(machine, vga));

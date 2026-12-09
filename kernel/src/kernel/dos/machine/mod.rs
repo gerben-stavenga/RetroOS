@@ -338,14 +338,13 @@ pub struct AudioDevices {
     pub sb: SoundBlaster,
     pub gus: Gus,
     pub mpu: Mpu,
-    pub spk: sound::speaker::Speaker,
     pub pending_irqs: u16,
     service_ns: Option<u64>,
 }
 impl AudioDevices {
     fn new() -> Self {
         Self { sb: SoundBlaster::new(), gus: Gus::new(), mpu: Mpu::new(),
-            spk: sound::speaker::Speaker::new(), pending_irqs: 0, service_ns: None }
+            pending_irqs: 0, service_ns: None }
     }
 }
 
@@ -389,8 +388,6 @@ impl AudioDevices {
         }
         self.gus.mix_into(span.rate, span.base_frame, span.frames);
         self.mpu.mix_into(span.rate, span.base_frame, span.frames);
-        let gain = vsb::SPEAKER_SCALE_Q16;
-        self.spk.mix_into(span.rate, (gain, gain), span.frames);
         self.gus.deliver_events(&mut irq);
         for line in 0..16 { if irq.is_requested(line) { self.pending_irqs |= 1 << line; } }
         count
