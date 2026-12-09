@@ -187,11 +187,32 @@ struct Resident {
 }
 
 /// The instrument bank — parsed patches plus their shared sample pool, the
+enum Pool {
+    Owned(Vec<u8>),
+    Borrowed(&'static [u8]),
+}
+
+impl Pool {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Owned(v) => v,
+            Self::Borrowed(s) => s,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.as_slice().len()
+    }
+}
+
+const ROM_MAGIC: u32 = 0x4D4F_5247; // "GROM"
+const SAMPLE_WIRE_BYTES: usize = 64;
+
 /// GM device's ROM. Built once by the host (which owns file I/O) and shared
 /// by every synth instance by reference; the pool is exactly the GF1-DRAM
 /// shape, so the engine mixes from one `&[u8]`.
 pub struct Bank {
-    pool: Vec<u8>,
+    pool: Pool,
     /// Resident instruments by patch id, `None` where the bank has no file.
     resident: Vec<Option<Resident>>,
 }
@@ -206,7 +227,7 @@ impl Bank {
     pub fn new() -> Bank {
         let mut resident = Vec::new();
         resident.resize_with(PATCH_SLOTS, || None);
-        Bank { pool: Vec::new(), resident }
+        Bank { pool: Pool::Owned(Vec::new()), resident }
     }
 
     /// Install a `.PAT` file's bytes as patch `id`. Ignored if the bytes do
@@ -219,14 +240,140 @@ impl Bank {
         if id as usize >= PATCH_SLOTS {
             return false;
         }
-        let base = self.pool.len() as u32;
+        let Pool::Owned(ref mut pool) = self.pool else {
+            return false;
+        };
+        let base = pool.len() as u32;
         patch.relocate(base);
-        self.pool.extend_from_slice(&patch.pcm);
+        pool.extend_from_slice(&patch.pcm);
         // The PCM now lives in the pool; drop the patch's private copy so a
         // full bank does not hold every instrument twice.
         patch.pcm = Vec::new();
         self.resident[id as usize] = Some(Resident { patch });
         true
+    }
+
+    /// Pack patch metadata + PCM pool into a flat little-endian ROM image
+    /// suitable for sharing read-only across address spaces.
+    pub fn serialize_rom(&self) -> Vec<u8> {
+        let mut meta = Vec::new();
+        let mut patch_count = 0u32;
+        for (id, slot) in self.resident.iter().enumerate() {
+            let Some(res) = slot else { continue };
+            patch_count += 1;
+            meta.extend_from_slice(&(id as u16).to_le_bytes());
+            meta.extend_from_slice(&(res.patch.samples.len() as u16).to_le_bytes());
+            meta.extend_from_slice(&res.patch.name);
+            for s in &res.patch.samples {
+                let flags = (u8::from(s.bits16))
+                    | (u8::from(s.unsigned) << 1)
+                    | (u8::from(s.looped) << 2)
+                    | (u8::from(s.bidi) << 3)
+                    | (u8::from(s.reverse) << 4)
+                    | (u8::from(s.sustain) << 5)
+                    | (u8::from(s.envelope) << 6);
+                meta.extend_from_slice(&s.start.to_le_bytes());
+                meta.extend_from_slice(&s.end.to_le_bytes());
+                meta.extend_from_slice(&s.loop_start.to_le_bytes());
+                meta.extend_from_slice(&s.loop_end.to_le_bytes());
+                meta.extend_from_slice(&s.sample_rate.to_le_bytes());
+                meta.extend_from_slice(&s.root_hz_milli.to_le_bytes());
+                meta.extend_from_slice(&s.low_hz_milli.to_le_bytes());
+                meta.extend_from_slice(&s.high_hz_milli.to_le_bytes());
+                meta.extend_from_slice(&s.tune.to_le_bytes());
+                meta.push(flags);
+                meta.push(s.balance);
+                meta.extend_from_slice(&s.env_rate);
+                meta.extend_from_slice(&s.env_offset);
+            }
+        }
+        let pool = self.pool.as_slice();
+        let mut out = Vec::with_capacity(16 + meta.len() + pool.len());
+        out.extend_from_slice(&ROM_MAGIC.to_le_bytes());
+        out.extend_from_slice(&(meta.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(pool.len() as u32).to_le_bytes());
+        out.extend_from_slice(&patch_count.to_le_bytes());
+        out.extend_from_slice(&meta);
+        out.extend_from_slice(pool);
+        out
+    }
+
+    /// Reconstruct a `Bank` from a flat ROM image mapped read-only, borrowing
+    /// the PCM pool directly in place with zero copy.
+    pub fn from_rom(rom: &'static [u8]) -> Option<Bank> {
+        if rom.len() < 16 {
+            return None;
+        }
+        let magic = u32::from_le_bytes(rom[0..4].try_into().ok()?);
+        if magic != ROM_MAGIC {
+            return None;
+        }
+        let meta_len = u32::from_le_bytes(rom[4..8].try_into().ok()?) as usize;
+        let pool_len = u32::from_le_bytes(rom[8..12].try_into().ok()?) as usize;
+        let patch_count = u32::from_le_bytes(rom[12..16].try_into().ok()?) as usize;
+        let pool_off = 16usize.checked_add(meta_len)?;
+        let total = pool_off.checked_add(pool_len)?;
+        if total > rom.len() {
+            return None;
+        }
+        let meta = &rom[16..pool_off];
+        let mut resident = Vec::new();
+        resident.resize_with(PATCH_SLOTS, || None);
+        let mut cur = 0usize;
+        for _ in 0..patch_count {
+            if cur + 20 > meta.len() {
+                return None;
+            }
+            let id = u16::from_le_bytes(meta[cur..cur + 2].try_into().ok()?) as usize;
+            let sample_count = u16::from_le_bytes(meta[cur + 2..cur + 4].try_into().ok()?) as usize;
+            let mut name = [0u8; 16];
+            name.copy_from_slice(&meta[cur + 4..cur + 20]);
+            cur += 20;
+            let bytes_needed = sample_count.checked_mul(SAMPLE_WIRE_BYTES)?;
+            if cur + bytes_needed > meta.len() {
+                return None;
+            }
+            let mut samples = Vec::with_capacity(sample_count);
+            for _ in 0..sample_count {
+                let s = &meta[cur..cur + SAMPLE_WIRE_BYTES];
+                cur += SAMPLE_WIRE_BYTES;
+                let flags = s[50];
+                let mut env_rate = [0u8; 6];
+                let mut env_offset = [0u8; 6];
+                env_rate.copy_from_slice(&s[52..58]);
+                env_offset.copy_from_slice(&s[58..64]);
+                samples.push(crate::pat::Sample {
+                    start: u64::from_le_bytes(s[0..8].try_into().ok()?),
+                    end: u64::from_le_bytes(s[8..16].try_into().ok()?),
+                    loop_start: u64::from_le_bytes(s[16..24].try_into().ok()?),
+                    loop_end: u64::from_le_bytes(s[24..32].try_into().ok()?),
+                    sample_rate: u32::from_le_bytes(s[32..36].try_into().ok()?),
+                    root_hz_milli: u32::from_le_bytes(s[36..40].try_into().ok()?),
+                    low_hz_milli: u32::from_le_bytes(s[40..44].try_into().ok()?),
+                    high_hz_milli: u32::from_le_bytes(s[44..48].try_into().ok()?),
+                    tune: i16::from_le_bytes(s[48..50].try_into().ok()?),
+                    bits16: flags & 1 != 0,
+                    unsigned: flags & 2 != 0,
+                    looped: flags & 4 != 0,
+                    bidi: flags & 8 != 0,
+                    reverse: flags & 16 != 0,
+                    sustain: flags & 32 != 0,
+                    envelope: flags & 64 != 0,
+                    balance: s[51],
+                    env_rate,
+                    env_offset,
+                });
+            }
+            if id < PATCH_SLOTS {
+                resident[id] = Some(Resident {
+                    patch: Patch { name, samples, pcm: Vec::new() },
+                });
+            }
+        }
+        Some(Bank {
+            pool: Pool::Borrowed(&rom[pool_off..total]),
+            resident,
+        })
     }
 
     pub fn has_patch(&self, id: u16) -> bool {
@@ -695,7 +842,7 @@ impl Synth {
                 continue; // no voice sounding at this frame yet
             }
             let mut ev = Events::default();
-            let (l, r) = self.engine.mix_frame(&self.bank.pool, self.out_rate, self.out_rate, &mut ev);
+            let (l, r) = self.engine.mix_frame(self.bank.pool.as_slice(), self.out_rate, self.out_rate, &mut ev);
             slot.0 += ((i64::from(l) * i64::from(gain.0)) >> 16) as i32;
             slot.1 += ((i64::from(r) * i64::from(gain.1)) >> 16) as i32;
             if ev.ramp_irq != 0 {

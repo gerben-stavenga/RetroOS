@@ -14,6 +14,7 @@
 //! the DOS machine\'s MPU device only ever reads [`get`].
 
 static BANK: spin::Mutex<Option<&'static sound::midi::Bank>> = spin::Mutex::new(None);
+static ROM_PAGES: spin::Mutex<Option<(crate::kernel::memory::SharedPages, usize)>> = spin::Mutex::new(None);
 
 /// Ids swept: the GM melodic range plus percussion (128 + note).
 const BANK_IDS: u16 = 256;
@@ -109,7 +110,35 @@ pub fn load(dir_vfs: &[u8]) {
     if !missing.is_empty() {
         crate::compact_println!("midi: melodic ids absent from the bank: {}", missing.as_str());
     }
+    let rom = bank.serialize_rom();
+    let rom_pages = rom.len().div_ceil(crate::PAGE_SIZE);
+    if rom_pages > 0 {
+        let shared = crate::kernel::memory::SharedPages::allocate(rom_pages);
+        let dst = shared.bytes();
+        for (i, &b) in rom.iter().enumerate() {
+            dst[i].store(b, core::sync::atomic::Ordering::Relaxed);
+        }
+        *ROM_PAGES.lock() = Some((shared, rom.len()));
+    }
     *BANK.lock() = Some(alloc::boxed::Box::leak(alloc::boxed::Box::new(bank)));
+}
+
+/// Map the boot-time General MIDI ROM image read-only into the caller's address
+/// space at `user_va`. Returns the ROM byte length, or `None` if no bank is
+/// loaded or `user_va` is invalid.
+pub fn map_ro<A: crate::Core>(machine: &mut A, user_va: u32) -> Option<usize> {
+    if user_va == 0 || (user_va & 0xFFF) != 0 {
+        return None;
+    }
+    let guard = ROM_PAGES.lock();
+    let (shared, len) = guard.as_ref()?;
+    let pages = (*len).div_ceil(crate::PAGE_SIZE);
+    let vpage = (user_va as usize) >> 12;
+    if !crate::kernel::memory::user_pages(vpage, pages) {
+        return None;
+    }
+    shared.map_ro(machine, vpage, pages);
+    Some(*len)
 }
 
 /// The ROM, once burned. `None` on a bankless boot. Read at synth build —

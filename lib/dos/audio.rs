@@ -11,7 +11,9 @@ use alloc::boxed::Box;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use dos_abi::{DOS_PCM_RING_VA, PCM_RING_DATA_OFF, PCM_RING_FRAMES, PCM_RING_PAGES, SYS_PCM};
+use dos_abi::{
+    DOS_MIDI_ROM_VA, DOS_PCM_RING_VA, PCM_RING_DATA_OFF, PCM_RING_FRAMES, PCM_RING_PAGES, SYS_PCM,
+};
 use crate::{flat_read_u8, flat_read_u16, os_syscall5};
 
 const SAMPLE_RATE: u32 = 44_100;
@@ -26,6 +28,7 @@ const MAX_TICK_FRAMES: usize = 2048;
 
 const SPEAKER_SCALE_Q16: i32 = 1_454;
 const GUS_SCALE_Q16: i32 = 65_536;
+const GM_SCALE_Q16: i32 = 15_400;
 
 /// One mix block at SB16 max (16-bit stereo = 4 bytes/frame).
 const DSP_SCRATCH_BYTES: usize = MIX_CHUNK_FRAMES * 4;
@@ -684,6 +687,110 @@ fn parse_uint(s: &[u8], radix: u32) -> Option<u32> {
 }
 
 // =============================================================================
+// MPU-401 / General MIDI Synth in Ring 3 (RO-mapped boot GM ROM bank)
+// =============================================================================
+
+struct MpuState {
+    present: bool,
+    base: u16,
+    configured_psp: u16,
+    card: sound::mpu401::Mpu401,
+    mt32: Box<sound::mt32::Mt32Filter>,
+    synth: Option<Box<sound::midi::Synth>>,
+    bank: Option<&'static sound::midi::Bank>,
+    rom_mapped: bool,
+}
+
+impl MpuState {
+    fn new() -> Self {
+        Self {
+            present: false,
+            base: 0x330,
+            configured_psp: 0,
+            card: sound::mpu401::Mpu401::new(0x330),
+            mt32: Box::new(sound::mt32::Mt32Filter::new()),
+            synth: None,
+            bank: None,
+            rom_mapped: false,
+        }
+    }
+
+    fn ensure_configured(&mut self) {
+        let psp = crate::irq::dos_data().current_psp;
+        if psp == 0 || psp == self.configured_psp {
+            return;
+        }
+        self.configured_psp = psp;
+        self.card.reset();
+        self.synth = None;
+        self.mt32.reset();
+        self.present = false;
+        self.base = 0x330;
+
+        let mut buf = [0u8; 128];
+        if let Some(len) = read_psp_env_var(psp, b"BLASTER=", &mut buf) {
+            for tok in buf[..len].split(|&b| b == b' ').filter(|t| !t.is_empty()) {
+                if tok[0].eq_ignore_ascii_case(&b'P')
+                    && let Some(n) = parse_uint(&tok[1..], 16)
+                {
+                    self.base = n as u16;
+                    self.card.set_base(self.base);
+                    self.present = true;
+                }
+            }
+        }
+    }
+
+    fn owns(&self, port: u16) -> bool {
+        self.present && self.card.owns(port)
+    }
+
+    fn ensure_synth(&mut self) {
+        if self.synth.is_some() || !self.card.in_uart() {
+            return;
+        }
+        if self.bank.is_none() && !self.rom_mapped {
+            self.rom_mapped = true;
+            let len = os_syscall5(SYS_PCM, 2, DOS_MIDI_ROM_VA, 0, 0, 0);
+            if len > 0 {
+                // Safety: `SYS_PCM` op 2 mapped `len` RO bytes at `DOS_MIDI_ROM_VA` for process lifetime.
+                let rom = unsafe {
+                    core::slice::from_raw_parts(DOS_MIDI_ROM_VA as usize as *const u8, len as usize)
+                };
+                if let Some(bank) = sound::midi::Bank::from_rom(rom) {
+                    self.bank = Some(Box::leak(Box::new(bank)));
+                }
+            }
+        }
+        if let Some(bank) = self.bank {
+            let mut s = sound::midi::Synth::new_boxed(bank);
+            s.init();
+            self.synth = Some(s);
+        }
+    }
+
+    fn drain_bytes(&mut self, arrival_frame: u64) {
+        if !self.present {
+            return;
+        }
+        self.ensure_synth();
+        while let Some(b) = self.card.take() {
+            if let Some(s) = self.synth.as_mut() {
+                for &out in self.mt32.push(b) {
+                    s.write_at(arrival_frame, out);
+                }
+            }
+        }
+    }
+
+    fn mix_into(&mut self, rate: u32, base_frame: u64, block: &mut [(i32, i32)]) {
+        if let Some(s) = self.synth.as_mut() {
+            s.mix_into(rate, base_frame, (GM_SCALE_Q16, GM_SCALE_Q16), block);
+        }
+    }
+}
+
+// =============================================================================
 // Unified Ring-3 Audio State & Mixer
 // =============================================================================
 
@@ -691,11 +798,13 @@ struct AudioState {
     pcm_handle: u32,
     last_ns: u64,
     frac_ns: u64,
+    mix_frame: u64,
     spk_enabled: bool,
     spk: sound::speaker::Speaker,
     dma: Dma8237,
     sb: Option<Box<SbState>>,
     gus: Option<GusState>,
+    mpu: Option<MpuState>,
 }
 
 struct AudioCell(UnsafeCell<AudioState>);
@@ -705,11 +814,13 @@ static AUDIO: AudioCell = AudioCell(UnsafeCell::new(AudioState {
     pcm_handle: 0,
     last_ns: 0,
     frac_ns: 0,
+    mix_frame: 0,
     spk_enabled: false,
     spk: sound::speaker::Speaker::new(),
     dma: Dma8237::new(),
     sb: None,
     gus: None,
+    mpu: None,
 }));
 
 #[inline]
@@ -735,6 +846,12 @@ impl AudioState {
         s
     }
 
+    fn mpu_mut(&mut self) -> &mut MpuState {
+        let m = self.mpu.get_or_insert_with(MpuState::new);
+        m.ensure_configured();
+        m
+    }
+
     fn ensure_ring(&mut self) -> Option<&'static [AtomicU32]> {
         if self.pcm_handle == 0 {
             let rc = os_syscall5(SYS_PCM, 0, SAMPLE_RATE, DOS_PCM_RING_VA, 0, 0);
@@ -753,7 +870,8 @@ impl AudioState {
         self.spk_enabled
             || self.gus.as_ref().is_some_and(|g| g.present && g.card.mixing())
             || (!native_sb_active()
-                && self.sb.as_ref().is_some_and(|s| s.core.playing() || s.core.fm_audible(now_ns)))
+                && (self.sb.as_ref().is_some_and(|s| s.core.playing() || s.core.fm_audible(now_ns))
+                    || self.mpu.as_ref().is_some_and(|m| m.present && m.card.in_uart())))
     }
 
     fn pump(&mut self, now_ns: u64, mut vpic: Option<&mut pc_chipset::vpic::VirtualPic>) {
@@ -782,6 +900,9 @@ impl AudioState {
             && let Some(pic) = vpic.as_deref_mut()
         {
             sb.deliver_irqs(now_ns, pic);
+        }
+        if sb_emulated && let Some(mpu) = self.mpu.as_mut() {
+            mpu.drain_bytes(self.mix_frame);
         }
 
         if !self.is_active(now_ns) {
@@ -831,6 +952,10 @@ impl AudioState {
                     gus.card.mix_into(SAMPLE_RATE, (GUS_SCALE_Q16, GUS_SCALE_Q16), &mut mix[..n]);
                 }
             }
+            if sb_emulated && let Some(mpu) = self.mpu.as_mut() {
+                mpu.mix_into(SAMPLE_RATE, self.mix_frame, &mut mix[..n]);
+            }
+            self.mix_frame = self.mix_frame.wrapping_add(n as u64);
             for &(l, r_s) in &mix[..n] {
                 let li = l.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16 as u16;
                 let ri = r_s.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16 as u16;
@@ -881,6 +1006,10 @@ pub(crate) fn port_in(port: u16, now_ns: u64) -> Option<u8> {
         if sb.owns(port) {
             return Some(sb.core.port_read(port));
         }
+        let mpu = st.mpu_mut();
+        if mpu.owns(port) {
+            return Some(mpu.card.port_in(port));
+        }
     }
     None
 }
@@ -924,6 +1053,11 @@ pub(crate) fn port_out(
             sb.program(&st.dma, port, val, now_ns);
             let raised = sb.deliver_irqs(now_ns, vpic);
             return Some(raised);
+        }
+        let mpu = st.mpu_mut();
+        if mpu.owns(port) {
+            mpu.card.port_out(port, val);
+            return Some(false);
         }
     }
     None

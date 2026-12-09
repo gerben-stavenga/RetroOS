@@ -875,6 +875,12 @@ impl SharedPages {
         ::vga::registers::RegisterFile::from_mapped(self.0.clone())
     }
 
+    pub(crate) fn map_ro(&self, machine: &mut impl Core, page: usize, pages: usize) {
+        assert!(pages <= self.0.pages);
+        let base = self.0.base;
+        unsafe { map_shared_ro_pages(machine, page, base, pages); }
+    }
+
     pub(crate) fn map(
         &self, machine: &mut impl Core, page: usize, pages: usize, accessible: bool,
     ) {

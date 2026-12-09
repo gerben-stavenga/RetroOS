@@ -1068,6 +1068,8 @@ pub fn dispatch<A: crate::Core>(
             0 => kt.pcm.open_ring(machine, a2, a3).map_or(EINVAL, |h| h as i32),
             // op 1: close_ring(handle=a2) -> 0 or -EINVAL
             1 => if kt.pcm.close_ring(machine, a2) { 0 } else { EINVAL },
+            // op 2: map_midi_rom(user_va=a2) -> byte_len or -EINVAL
+            2 => crate::kernel::midi_bank::map_ro(machine, a2).map_or(EINVAL, |n| n as i32),
             _ => EINVAL,
         },
         _ => ENOSYS,
