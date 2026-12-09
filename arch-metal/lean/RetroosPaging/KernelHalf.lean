@@ -84,6 +84,7 @@ theorem recursive_slot_e64 (levels : Std.Usize) (h : levels.val = 3 ∨ levels.v
 @[step] theorem is_kernel_leaf_spec (vpage : Std.Usize) :
     is_kernel_leaf vpage ⦃ b => b = (0xC0A00 ≤ vpage.val ∧ vpage.val < 0x100000) ⦄ := by
   unfold is_kernel_leaf KERNEL_LEAF_FIRST NUM_ENTRIES
+    arch_abi.LOW_MEM_BASE arch_abi.PAGE_SIZE
   step*
 
 /-- A leaf write is the requested kernel page, and the entry is `raw` with
@@ -174,8 +175,12 @@ def InRing1Window (p : Nat) : Prop :=
       b = true → ∀ p, vpage.val ≤ p → p < vpage.val + count.val → InRing1Window p ⦄ := by
   unfold ring1_window NUM_ENTRIES LOW_WINDOW_FIRST LOW_WINDOW_END DEVICE_WINDOW_FIRST
     DEVICE_WINDOW_END FB_WINDOW_FIRST FB_WINDOW_END USB_WINDOW_FIRST USB_WINDOW_END
+  unfold LOW_WINDOW_FIRST arch_abi.LOW_MEM_BASE arch_abi.PAGE_SIZE arch_abi.DEVICE_WINDOW_BASE
+    arch_abi.DEVICE_WINDOW_END arch_abi.FB_WINDOW_BASE arch_abi.FB_WINDOW_END
+    arch_abi.USB_WINDOW_BASE arch_abi.USB_WINDOW_END
   unfold InRing1Window
   step*
+  intro _ p _ _; scalar_tac
 
 /-- Window pages are kernel leaves and miss everything else metal maps: the
     kernel image and heap `[KERNEL_BASE, DEVICE_WINDOW_BASE)`, the physical

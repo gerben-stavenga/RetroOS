@@ -18,8 +18,11 @@ ARCH_USER_TRAPS=/dev/null rustup run "$CHARON_TOOLCHAIN" rustc \
 
 echo "=== 1. Charon: arch-x86/src/paging.rs -> LLBC ==="
 charon rustc --preset=aeneas \
+    --include 'arch_abi::_' \
     --dest-file "$LEAN_DIR/paging_core.llbc" \
-    -- --crate-type=lib --crate-name=paging_core "$ROOT/arch-x86/src/paging.rs"
+    -- --crate-type=lib --crate-name=paging_core --edition=2024 \
+    --extern arch_abi="$ARCH_ABI_TMP/libarch_abi.rlib" \
+    "$ROOT/arch-x86/src/paging.rs"
 
 echo "=== 1b. Charon: arch-x86/src/pf.rs (+ page_supply_core.rs) -> LLBC ==="
 charon rustc --preset=aeneas \

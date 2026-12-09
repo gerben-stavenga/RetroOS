@@ -6,6 +6,8 @@
 //! Compiled directly by Bazel into `arch-metal` & `arch-vm`, and translated
 //! into Lean 4 by Charon + Aeneas for formal verification in `arch-metal/lean/`.
 
+#![forbid(unsafe_code)]
+
 pub mod flags {
     pub const PRESENT: u64 = 1 << 0;
     pub const READ_WRITE: u64 = 1 << 1;
@@ -1049,24 +1051,21 @@ pub fn build_kernel_entry_e64(ppage: u64, extra_flags: u64, is_mmio: bool) -> En
 /// One past the last `entries[]` leaf index (the low 4 GiB).
 pub const NUM_ENTRIES: usize = 0x10_0000;
 
-/// First leaf index a kernel mapping may write: `LOW_MEM_BASE / 4096`.
+/// First leaf index a kernel mapping may write: `LOW_MEM_BASE / PAGE_SIZE`.
 /// Below it lie user space, the recursive page-table window and the
 /// compat-mode PML4 region.
-pub const KERNEL_LEAF_FIRST: usize = 0xC0A00;
+pub const KERNEL_LEAF_FIRST: usize = arch_abi::LOW_MEM_BASE / arch_abi::PAGE_SIZE;
 
 /// Physical windows the ring-1 kernel may remap (`MAP_KERNEL_PHYSICAL`), as
-/// page ranges `[FIRST, END)`. They mirror `arch_abi::{LOW_MEM_BASE,
-/// DEVICE_WINDOW_BASE, DEVICE_WINDOW_END, FB_WINDOW_BASE, FB_WINDOW_END,
-/// USB_WINDOW_BASE, USB_WINDOW_END}`;
-/// `paging2` asserts the match at compile time.
-pub const LOW_WINDOW_FIRST: usize = 0xC0A00;
-pub const LOW_WINDOW_END: usize = 0xC0B00;
-pub const DEVICE_WINDOW_FIRST: usize = 0xF7FF0;
-pub const DEVICE_WINDOW_END: usize = 0xFBFF0;
-pub const FB_WINDOW_FIRST: usize = 0xFC000;
-pub const FB_WINDOW_END: usize = 0xFFF00;
-pub const USB_WINDOW_FIRST: usize = 0xFFF10;
-pub const USB_WINDOW_END: usize = 0xFFFF0;
+/// page ranges `[FIRST, END)`, derived directly from `arch_abi`.
+pub const LOW_WINDOW_FIRST: usize = arch_abi::LOW_MEM_BASE / arch_abi::PAGE_SIZE;
+pub const LOW_WINDOW_END: usize = LOW_WINDOW_FIRST + 0x100;
+pub const DEVICE_WINDOW_FIRST: usize = arch_abi::DEVICE_WINDOW_BASE / arch_abi::PAGE_SIZE;
+pub const DEVICE_WINDOW_END: usize = arch_abi::DEVICE_WINDOW_END / arch_abi::PAGE_SIZE;
+pub const FB_WINDOW_FIRST: usize = arch_abi::FB_WINDOW_BASE / arch_abi::PAGE_SIZE;
+pub const FB_WINDOW_END: usize = arch_abi::FB_WINDOW_END / arch_abi::PAGE_SIZE;
+pub const USB_WINDOW_FIRST: usize = arch_abi::USB_WINDOW_BASE / arch_abi::PAGE_SIZE;
+pub const USB_WINDOW_END: usize = arch_abi::USB_WINDOW_END / arch_abi::PAGE_SIZE;
 
 /// Largest frame number a 32-bit entry can address.
 const FRAME_LIMIT_32: u64 = 0x10_0000;
@@ -1160,4 +1159,424 @@ pub fn ring1_window(vpage: usize, count: usize) -> bool {
         || (vpage >= DEVICE_WINDOW_FIRST && end <= DEVICE_WINDOW_END)
         || (vpage >= FB_WINDOW_FIRST && end <= FB_WINDOW_END)
         || (vpage >= USB_WINDOW_FIRST && end <= USB_WINDOW_END)
+}
+
+// ============================================================================
+// Pure kernel/heap mapping operations over the recursive page-table view
+// ============================================================================
+
+/// Hardware callbacks for 32-bit legacy kernel/heap page-table operations.
+pub trait KernelMapOps32 {
+    fn read_entry(&self, idx: usize) -> Entry32;
+    fn write_entry(&mut self, idx: usize, entry: Entry32) -> Entry32;
+    fn release_frame(&mut self, frame: u64);
+    fn zero_phys_page(&mut self, frame: u64);
+    fn invlpg(&mut self, va: usize);
+    fn flush_tlb(&mut self);
+}
+
+/// Hardware callbacks for 64-bit PAE/compat kernel/heap page-table operations.
+pub trait KernelMapOps64 {
+    fn read_entry(&self, idx: usize) -> Entry64;
+    fn write_entry(&mut self, idx: usize, entry: Entry64) -> Entry64;
+    fn release_frame(&mut self, frame: u64);
+    fn zero_phys_page(&mut self, frame: u64);
+    fn invlpg(&mut self, va: usize);
+    fn flush_tlb(&mut self);
+}
+
+fn replace_kernel_e32<H: KernelMapOps32>(hw: &mut H, write: KernelWrite32) {
+    let old = hw.write_entry(write.index(), write.entry());
+    if old.owns_frame() {
+        hw.release_frame(old.page_num());
+    }
+}
+
+fn replace_kernel_e64<H: KernelMapOps64>(hw: &mut H, write: KernelWrite64) {
+    let old = hw.write_entry(write.index(), write.entry());
+    if old.owns_frame() {
+        hw.release_frame(old.page_num());
+    }
+}
+
+/// True iff `idx` and its parent page directory entry are present (2-level legacy).
+pub fn is_present_e32<H: KernelMapOps32>(hw: &H, idx: usize) -> bool {
+    let parent = parent_index_for_epp(idx, 1024);
+    hw.read_entry(parent).is_present() && hw.read_entry(idx).is_present()
+}
+
+/// True iff `idx`, its PD entry, and its PDPT entry are present (3-level PAE/compat).
+pub fn is_present_e64<H: KernelMapOps64>(hw: &H, idx: usize) -> bool {
+    let pd = parent_index_for_epp(idx, 512);
+    let pdpt = parent_index_for_epp(pd, 512);
+    hw.read_entry(pdpt).is_present()
+        && hw.read_entry(pd).is_present()
+        && hw.read_entry(idx).is_present()
+}
+
+/// Check whether a kernel leaf page is resident and hardware-writable (32-bit).
+pub fn kernel_page_resident_e32<H: KernelMapOps32>(hw: &H, page: usize) -> bool {
+    is_present_e32(hw, page) && ((hw.read_entry(page).0 as u64) & flags::READ_WRITE) != 0
+}
+
+/// Check whether a kernel leaf page is resident and hardware-writable (64-bit).
+pub fn kernel_page_resident_e64<H: KernelMapOps64>(hw: &H, page: usize) -> bool {
+    is_present_e64(hw, page) && (hw.read_entry(page).0 & flags::READ_WRITE) != 0
+}
+
+/// Unmap `[start, start + count)` from the kernel image (32-bit).
+pub fn unmap_kernel_image_e32<H: KernelMapOps32>(hw: &mut H, start: usize, count: usize) -> bool {
+    let mut ok = true;
+    let mut i: usize = 0;
+    while i < count && ok {
+        let vpage = start + i;
+        if let Some(w) = kernel_leaf_e32(vpage, 0) {
+            let _ = hw.write_entry(w.index(), w.entry());
+            hw.invlpg(vpage * arch_abi::PAGE_SIZE);
+        } else {
+            ok = false;
+        }
+        i += 1;
+    }
+    ok
+}
+
+/// Unmap `[start, start + count)` from the kernel image (64-bit).
+pub fn unmap_kernel_image_e64<H: KernelMapOps64>(hw: &mut H, start: usize, count: usize) -> bool {
+    let mut ok = true;
+    let mut i: usize = 0;
+    while i < count && ok {
+        let vpage = start + i;
+        if let Some(w) = kernel_leaf_e64(vpage, 0) {
+            let _ = hw.write_entry(w.index(), w.entry());
+            hw.invlpg(vpage * arch_abi::PAGE_SIZE);
+        } else {
+            ok = false;
+        }
+        i += 1;
+    }
+    ok
+}
+
+/// Release present heap pages in `[start, start + count)` (32-bit).
+/// Returns `true` if any page was unmapped.
+pub fn release_heap_pages_e32<H: KernelMapOps32>(hw: &mut H, start: usize, count: usize) -> bool {
+    let mut changed = false;
+    let mut i: usize = 0;
+    while i < count {
+        let idx = start + i;
+        if is_present_e32(hw, idx) {
+            if let Some(w) = kernel_leaf_e32(idx, 0) {
+                replace_kernel_e32(hw, w);
+                hw.invlpg(idx * arch_abi::PAGE_SIZE);
+                changed = true;
+            }
+        }
+        i += 1;
+    }
+    changed
+}
+
+/// Release present heap pages in `[start, start + count)` (64-bit).
+/// Returns `true` if any page was unmapped.
+pub fn release_heap_pages_e64<H: KernelMapOps64>(hw: &mut H, start: usize, count: usize) -> bool {
+    let mut changed = false;
+    let mut i: usize = 0;
+    while i < count {
+        let idx = start + i;
+        if is_present_e64(hw, idx) {
+            if let Some(w) = kernel_leaf_e64(idx, 0) {
+                replace_kernel_e64(hw, w);
+                hw.invlpg(idx * arch_abi::PAGE_SIZE);
+                changed = true;
+            }
+        }
+        i += 1;
+    }
+    changed
+}
+
+/// Ensure the parent page table for `[vpage_start, vpage_start + count)` is present (32-bit).
+/// Returns `Some(consumed)` on success, or `None` if more than one table is needed or out of range.
+pub fn prepare_kernel_mapping_e32<H: KernelMapOps32>(
+    hw: &mut H,
+    vpage_start: usize,
+    count: usize,
+    table: u64,
+) -> Option<bool> {
+    if vpage_start > NUM_ENTRIES || count > NUM_ENTRIES - vpage_start {
+        return None;
+    }
+    let mut ok = true;
+    let mut changed = false;
+    let mut i: usize = 0;
+    while i < count && ok {
+        let vpage = vpage_start + i;
+        let parent = parent_index_for_epp(vpage, 1024);
+        if parent >= NUM_ENTRIES {
+            ok = false;
+        } else if !hw.read_entry(parent).is_present() {
+            if changed {
+                ok = false;
+            } else if let Some(w) = kernel_table_e32(vpage, table) {
+                hw.zero_phys_page(table);
+                let _ = hw.write_entry(w.index(), w.entry());
+                changed = true;
+            } else {
+                ok = false;
+            }
+        }
+        i += 1;
+    }
+    if !ok {
+        return None;
+    }
+    if changed {
+        hw.flush_tlb();
+    }
+    Some(changed)
+}
+
+/// Ensure the parent page table for `[vpage_start, vpage_start + count)` is present (64-bit).
+/// Returns `Some(consumed)` on success, or `None` if more than one table is needed or out of range.
+pub fn prepare_kernel_mapping_e64<H: KernelMapOps64>(
+    hw: &mut H,
+    vpage_start: usize,
+    count: usize,
+    table: u64,
+) -> Option<bool> {
+    if vpage_start > NUM_ENTRIES || count > NUM_ENTRIES - vpage_start {
+        return None;
+    }
+    let mut ok = true;
+    let mut changed = false;
+    let mut i: usize = 0;
+    while i < count && ok {
+        let vpage = vpage_start + i;
+        let parent = parent_index_for_epp(vpage, 512);
+        if parent >= NUM_ENTRIES {
+            ok = false;
+        } else if !hw.read_entry(parent).is_present() {
+            if changed {
+                ok = false;
+            } else if let Some(w) = kernel_table_e64(vpage, table) {
+                hw.zero_phys_page(table);
+                let _ = hw.write_entry(w.index(), w.entry());
+                changed = true;
+            } else {
+                ok = false;
+            }
+        }
+        i += 1;
+    }
+    if !ok {
+        return None;
+    }
+    if changed {
+        hw.flush_tlb();
+    }
+    Some(changed)
+}
+
+/// Map externally owned physical pages `[ppage_start, ppage_start + count)` writable
+/// and non-executable into a prepared kernel range (32-bit).
+pub fn map_kernel_foreign_range_e32<H: KernelMapOps32>(
+    hw: &mut H,
+    vpage_start: usize,
+    ppage_start: u64,
+    count: usize,
+) -> bool {
+    if vpage_start > NUM_ENTRIES || count > NUM_ENTRIES - vpage_start {
+        return false;
+    }
+    let count64 = count as u64;
+    if ppage_start > FRAME_LIMIT_32 || count64 > FRAME_LIMIT_32 - ppage_start {
+        return false;
+    }
+    let mut ok = true;
+    let mut i: usize = 0;
+    while i < count && ok {
+        let vpage = vpage_start + i;
+        let parent = parent_index_for_epp(vpage, 1024);
+        if !hw.read_entry(parent).is_present() {
+            ok = false;
+        } else {
+            let raw = (((ppage_start + i as u64) << 12)
+                | flags::PRESENT
+                | flags::READ_WRITE
+                | flags::FOREIGN) as u32;
+            if let Some(w) = kernel_leaf_e32(vpage, raw) {
+                replace_kernel_e32(hw, w);
+            } else {
+                ok = false;
+            }
+        }
+        i += 1;
+    }
+    if ok {
+        hw.flush_tlb();
+    }
+    ok
+}
+
+/// Map externally owned physical pages `[ppage_start, ppage_start + count)` writable
+/// and non-executable into a prepared kernel range (64-bit).
+pub fn map_kernel_foreign_range_e64<H: KernelMapOps64>(
+    hw: &mut H,
+    vpage_start: usize,
+    ppage_start: u64,
+    count: usize,
+    nx: bool,
+) -> bool {
+    if vpage_start > NUM_ENTRIES || count > NUM_ENTRIES - vpage_start {
+        return false;
+    }
+    let count64 = count as u64;
+    if ppage_start > FRAME_LIMIT_64 || count64 > FRAME_LIMIT_64 - ppage_start {
+        return false;
+    }
+    let nx_bit = if nx { flags::NO_EXECUTE } else { 0 };
+    let mut ok = true;
+    let mut i: usize = 0;
+    while i < count && ok {
+        let vpage = vpage_start + i;
+        let parent = parent_index_for_epp(vpage, 512);
+        if !hw.read_entry(parent).is_present() {
+            ok = false;
+        } else {
+            let raw = ((ppage_start + i as u64) << 12)
+                | flags::PRESENT
+                | flags::READ_WRITE
+                | flags::FOREIGN
+                | nx_bit;
+            if let Some(w) = kernel_leaf_e64(vpage, raw) {
+                replace_kernel_e64(hw, w);
+            } else {
+                ok = false;
+            }
+        }
+        i += 1;
+    }
+    if ok {
+        hw.flush_tlb();
+    }
+    ok
+}
+
+/// Map one zeroed heap page at `vpage` using caller-supplied `frame` and optional `table` (32-bit).
+/// Returns `Some(table_consumed)` on success, or `None` if already mapped or out of range.
+pub fn map_heap_page_e32<H: KernelMapOps32>(
+    hw: &mut H,
+    vpage: usize,
+    frame: u64,
+    table: u64,
+) -> Option<bool> {
+    let parent = parent_index_for_epp(vpage, 1024);
+    let consumed = !hw.read_entry(parent).is_present();
+    if consumed {
+        let Some(tw) = kernel_table_e32(vpage, table) else {
+            return None;
+        };
+        hw.zero_phys_page(table);
+        let _ = hw.write_entry(tw.index(), tw.entry());
+        hw.flush_tlb();
+    }
+    if hw.read_entry(vpage).is_present() {
+        return None;
+    }
+    let raw = ((frame << 12) | flags::PRESENT | flags::READ_WRITE | flags::FOREIGN) as u32;
+    let Some(lw) = kernel_leaf_e32(vpage, raw) else {
+        return None;
+    };
+    hw.zero_phys_page(frame);
+    let _ = hw.write_entry(lw.index(), lw.entry());
+    hw.invlpg(vpage * arch_abi::PAGE_SIZE);
+    Some(consumed)
+}
+
+/// Map one zeroed heap page at `vpage` using caller-supplied `frame` and optional `table` (64-bit).
+/// Returns `Some(table_consumed)` on success, or `None` if already mapped or out of range.
+pub fn map_heap_page_e64<H: KernelMapOps64>(
+    hw: &mut H,
+    vpage: usize,
+    frame: u64,
+    table: u64,
+    nx: bool,
+) -> Option<bool> {
+    let parent = parent_index_for_epp(vpage, 512);
+    let consumed = !hw.read_entry(parent).is_present();
+    if consumed {
+        let Some(tw) = kernel_table_e64(vpage, table) else {
+            return None;
+        };
+        hw.zero_phys_page(table);
+        let _ = hw.write_entry(tw.index(), tw.entry());
+        hw.flush_tlb();
+    }
+    if hw.read_entry(vpage).is_present() {
+        return None;
+    }
+    let nx_bit = if nx { flags::NO_EXECUTE } else { 0 };
+    let raw = (frame << 12) | flags::PRESENT | flags::READ_WRITE | flags::FOREIGN | nx_bit;
+    let Some(lw) = kernel_leaf_e64(vpage, raw) else {
+        return None;
+    };
+    hw.zero_phys_page(frame);
+    let _ = hw.write_entry(lw.index(), lw.entry());
+    hw.invlpg(vpage * arch_abi::PAGE_SIZE);
+    Some(consumed)
+}
+
+/// Install borrowed physical storage `[ppage, ppage + count)` in a privileged kernel window (32-bit).
+pub fn map_kernel_physical_e32<H: KernelMapOps32>(
+    hw: &mut H,
+    vpage: usize,
+    count: usize,
+    ppage: u64,
+    extra_flags: u64,
+) -> bool {
+    let extra = (extra_flags | flags::FOREIGN) & !flags::USER;
+    let mmio = (extra & arch_abi::MAP_MMIO) != 0;
+    let mut ok = true;
+    let mut i: usize = 0;
+    while i < count && ok {
+        let incoming = build_kernel_entry_e32(ppage + i as u64, extra, mmio);
+        if let Some(w) = kernel_leaf_e32(vpage + i, incoming.0) {
+            replace_kernel_e32(hw, w);
+        } else {
+            ok = false;
+        }
+        i += 1;
+    }
+    if ok && count != 0 {
+        hw.flush_tlb();
+    }
+    ok
+}
+
+/// Install borrowed physical storage `[ppage, ppage + count)` in a privileged kernel window (64-bit).
+pub fn map_kernel_physical_e64<H: KernelMapOps64>(
+    hw: &mut H,
+    vpage: usize,
+    count: usize,
+    ppage: u64,
+    extra_flags: u64,
+) -> bool {
+    let extra = (extra_flags | flags::FOREIGN) & !flags::USER;
+    let mmio = (extra & arch_abi::MAP_MMIO) != 0;
+    let mut ok = true;
+    let mut i: usize = 0;
+    while i < count && ok {
+        let incoming = build_kernel_entry_e64(ppage + i as u64, extra, mmio);
+        if let Some(w) = kernel_leaf_e64(vpage + i, incoming.0) {
+            replace_kernel_e64(hw, w);
+        } else {
+            ok = false;
+        }
+        i += 1;
+    }
+    if ok && count != 0 {
+        hw.flush_tlb();
+    }
+    ok
 }
