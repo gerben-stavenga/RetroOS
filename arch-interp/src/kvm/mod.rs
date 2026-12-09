@@ -84,6 +84,15 @@ impl Memory for Interp {
     fn fill_mappings(&mut self, start: UserPage, count: usize, entry: arch_abi::mapping::Install<'_>, pages: PageInput) -> (Result<(), MappingFailure>, PageInput) {
         request(op::FILL_MAPPINGS, [start.address(), count as u64, 0, 0, 0, 0], |m| { m.entries[0] = entry.entry(); m.put_pages(pages); }, |m| (batch_result(m), unsafe { m.take_pages() }))
     }
+    fn ensure_ipc(&mut self, pages: PageInput) -> ((), PageInput) {
+        request(op::ENSURE_IPC, [0; 6], |m| m.put_pages(pages), |m| ((), unsafe { m.take_pages() }))
+    }
+    fn ipc(&mut self) -> &mut [u8; arch_abi::PAGE_SIZE] {
+        setup::with(|cpu| match fast_resolve(cpu, arch_abi::landing::IPC_VA, true) {
+            FastPath::Ready(p) => unsafe { &mut *(p as *mut [u8; arch_abi::PAGE_SIZE]) },
+            _ => panic!("Memory::ipc called before ensure_ipc on active space"),
+        })
+    }
 }
 
 #[cfg(test)]

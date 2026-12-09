@@ -168,6 +168,9 @@ fn operation(message: &mut Exchange) {
             }
             message.result[0] = (req.result == 0) as u64;
         }
+        op::ENSURE_IPC => {
+            arch_x86::calls::arch_ensure_ipc();
+        }
         op::READ_MAPPINGS | op::REPLACE_MAPPINGS | op::FILL_MAPPINGS | op::READ_RUN
         | op::ALIAS | op::SWAP | op::EDIT_MAPPINGS => {
             let page = match UserPage::new(a[0]) {

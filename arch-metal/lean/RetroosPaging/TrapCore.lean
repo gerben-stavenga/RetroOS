@@ -21,27 +21,27 @@ set_option maxRecDepth 2048
 namespace trap_core
 
 /-- [arch_abi::landing::LANDING_VA]
-    Source: 'arch-abi/src/landing.rs', lines 43:0-43:25
+    Source: 'arch-abi/src/landing.rs', lines 44:0-44:25
     Name pattern: [arch_abi::landing::LANDING_VA]
     Visibility: public -/
 @[global_simps, irreducible, rust_const "arch_abi::landing::LANDING_VA"]
 def arch_abi.landing.LANDING_VA : Std.U64 := 3221209088#u64
 
 /-- [arch_abi::landing::ARCH_STACK_VA]
-    Source: 'arch-abi/src/landing.rs', lines 58:0-58:28
+    Source: 'arch-abi/src/landing.rs', lines 59:0-59:28
     Name pattern: [arch_abi::landing::ARCH_STACK_VA]
     Visibility: public -/
 @[global_simps, irreducible, rust_const "arch_abi::landing::ARCH_STACK_VA"]
 def arch_abi.landing.ARCH_STACK_VA : Std.U64 := 3221196800#u64
 
 /-- [arch_abi::landing::PAGE]
-    Source: 'arch-abi/src/landing.rs', lines 69:0-69:17
+    Source: 'arch-abi/src/landing.rs', lines 75:0-75:17
     Name pattern: [arch_abi::landing::PAGE] -/
 @[global_simps, irreducible, rust_const "arch_abi::landing::PAGE"]
 def arch_abi.landing.PAGE : Std.Usize := 4096#usize
 
 /-- [arch_abi::landing::ARCH_STACK_TOP]
-    Source: 'arch-abi/src/landing.rs', lines 60:0-60:29
+    Source: 'arch-abi/src/landing.rs', lines 61:0-61:29
     Name pattern: [arch_abi::landing::ARCH_STACK_TOP]
     Visibility: public -/
 @[global_simps, irreducible, rust_const "arch_abi::landing::ARCH_STACK_TOP"]
@@ -50,7 +50,7 @@ def arch_abi.landing.ARCH_STACK_TOP : Result Std.U64 := do
   arch_abi.landing.ARCH_STACK_VA + i
 
 /-- [arch_abi::landing::USER_TRAPS_VA]
-    Source: 'arch-abi/src/landing.rs', lines 141:0-141:28
+    Source: 'arch-abi/src/landing.rs', lines 147:0-147:28
     Name pattern: [arch_abi::landing::USER_TRAPS_VA]
     Visibility: public -/
 @[global_simps, irreducible, rust_const "arch_abi::landing::USER_TRAPS_VA"]
@@ -58,7 +58,7 @@ def arch_abi.landing.USER_TRAPS_VA : Result Std.U64 :=
   arch_abi.landing.LANDING_VA + 1792#u64
 
 /-- [arch_abi::landing::EXC_DISPATCH_VA]
-    Source: 'arch-abi/src/landing.rs', lines 147:0-147:30
+    Source: 'arch-abi/src/landing.rs', lines 153:0-153:30
     Name pattern: [arch_abi::landing::EXC_DISPATCH_VA]
     Visibility: public -/
 @[global_simps, irreducible, rust_const "arch_abi::landing::EXC_DISPATCH_VA"]
@@ -66,13 +66,13 @@ def arch_abi.landing.EXC_DISPATCH_VA : Result Std.U64 :=
   arch_abi.landing.USER_TRAPS_VA
 
 /-- [arch_abi::landing::STUBS]
-    Source: 'arch-abi/src/landing.rs', lines 157:0-157:18
+    Source: 'arch-abi/src/landing.rs', lines 163:0-163:18
     Name pattern: [arch_abi::landing::STUBS] -/
 @[global_simps, irreducible, rust_const "arch_abi::landing::STUBS"]
 def arch_abi.landing.STUBS : Std.Usize := 4096#usize
 
 /-- [arch_abi::landing::UNHANDLED_VA]
-    Source: 'arch-abi/src/landing.rs', lines 167:0-167:27
+    Source: 'arch-abi/src/landing.rs', lines 173:0-173:27
     Name pattern: [arch_abi::landing::UNHANDLED_VA]
     Visibility: public -/
 @[global_simps, irreducible, rust_const "arch_abi::landing::UNHANDLED_VA"]
@@ -82,7 +82,7 @@ def arch_abi.landing.UNHANDLED_VA : Result Std.U64 := do
   arch_abi.landing.LANDING_VA + i1
 
 /-- [arch_abi::landing::REFLECT_VA]
-    Source: 'arch-abi/src/landing.rs', lines 170:0-170:25
+    Source: 'arch-abi/src/landing.rs', lines 176:0-176:25
     Name pattern: [arch_abi::landing::REFLECT_VA]
     Visibility: public -/
 @[global_simps, irreducible, rust_const "arch_abi::landing::REFLECT_VA"]

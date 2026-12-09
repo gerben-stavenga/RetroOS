@@ -174,6 +174,7 @@ pub mod arch_call {
     pub const HALT_UNTIL_IRQ: u64 = 0x126; // sti; hlt; cli → returns wake IRQ vector in EAX
     pub const RDMSR: u64 = 0x139; // EDX=msr → returns low in EAX, high in EDX (x2APIC / TSC-deadline only)
     pub const WRMSR: u64 = 0x13A; // EDX=msr, ECX=lo, EBX=hi (x2APIC / TSC-deadline only)
+    pub const ENSURE_IPC: u64 = 0x13B; // Ensure active space's IPC_VA page + sync per-core alias
 }
 
 // Architecture calls include operations with page-sized scratch storage.
@@ -189,6 +190,7 @@ pub(crate) fn arch_dispatch(regs: &mut KernelCall) -> CallOutcome {
         arch_call::FILL_MAPPINGS => crate::mapping::fill_mappings(unsafe { &mut *(regs.rdx as *mut crate::mapping::Fill) }),
         arch_call::READ_MAPPING_RUN => crate::mapping::read_mapping_run(unsafe { &mut *(regs.rdx as *mut crate::mapping::ReadRun) }),
         arch_call::REFRESH_KERNEL => { paging::refresh_kernel_mappings(); x86::flush_tlb(); }
+        arch_call::ENSURE_IPC => crate::fixed_pages::ensure_ipc(),
         arch_call::SUPPLY_PAGES => {
             let req = unsafe { &mut *(regs.rdx as u32 as *mut (arch_abi::page_supply::PageInput, usize)) };
             let (needed, unused) = crate::memory::supply_pages(core::mem::take(&mut req.0));

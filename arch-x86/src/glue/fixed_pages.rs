@@ -21,7 +21,7 @@
 //! and `store_vcpu` access the current core's Ring-0-only alias pages inside
 //! `arch_abi::PER_CORE_ALIAS_BASE..PER_CORE_ALIAS_END` directly.
 
-use arch_abi::landing::{self, ARCH_STACK_VA, LANDING_PAGES, LANDING_VA, SCRATCH_VA, TABLE_VA, VCPU_VA};
+use arch_abi::landing::{self, ARCH_STACK_VA, IPC_VA, LANDING_PAGES, LANDING_VA, SCRATCH_VA, TABLE_VA, VCPU_VA};
 use arch_abi::page_entry::{Attributes, Backing, Mapping, PageEntry, PhysicalFrame};
 use arch_abi::UserPage;
 use crate::glue::paging::{self, Entries, Entry, PAGE_SIZE};
@@ -50,6 +50,14 @@ fn vcpu_alias_va() -> usize {
     scratch_alias_va() + PAGE_SIZE
 }
 
+/// Kernel virtual address of the current core's 4 KiB IPC page alias (slot 2 of
+/// `PER_CORE_ALIAS_BASE`). Readable and writable by Ring 1 as ordinary kernel
+/// memory; Ring 0 maintains its PTE via `ensure_ipc` / `ensure`.
+#[inline]
+pub fn ipc_alias_va() -> usize {
+    scratch_alias_va() + 2 * PAGE_SIZE
+}
+
 fn static_frame(va: usize) -> PhysicalFrame {
     PhysicalFrame::new(paging::physical_page(va)).expect("arch static frame")
 }
@@ -59,6 +67,47 @@ fn landing_entry(page: usize) -> PageEntry {
     PageEntry::ReadOnly(Mapping { backing: Backing::Borrowed(frame), attributes: Attributes::EXECUTABLE })
 }
 
+/// Ensure the active address space has a private owned 4 KiB IPC page at
+/// `IPC_VA` (funded from the caller's supplied `PageInput`, never `FaultGuard`)
+/// and alias it into the current core's `ipc_alias_va()` slot.
+pub(crate) fn ensure_ipc() {
+    let _paging = paging::PagingGuard::lock();
+    let changed = match paging::entries() {
+        Entries::E32(e) => ensure_ipc_in(e),
+        Entries::E64(e) => ensure_ipc_in(e),
+    };
+    if changed { paging::flush_tlb(); }
+}
+
+fn ensure_ipc_in<E: Entry>(entries: &mut [E]) -> bool {
+    let mut user_changed = false;
+    if !is_private_owned(entries, IPC_VA) {
+        let mut contents = [0u8; PAGE_SIZE];
+        let i = index(IPC_VA);
+        if entries_present(entries, i) {
+            let old_frame = entries[i].page();
+            let saved = paging::temp_swap(old_frame);
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    paging::TEMP_PAGE.get().cast::<u8>(),
+                    contents.as_mut_ptr(),
+                    PAGE_SIZE,
+                );
+            }
+            let _ = paging::temp_swap(saved);
+        }
+        let ipc = fresh_frame(&contents);
+        let ipc_entry = PageEntry::Writable(Mapping {
+            backing: Backing::Owned(ipc),
+            attributes: Attributes::default(),
+        });
+        install(entries, IPC_VA, crate::mapping::encode::<E>(page(IPC_VA), ipc_entry).expect("ipc entry"));
+        user_changed = true;
+    }
+    let ipc_frame = entries[index(IPC_VA)].page();
+    sync_kernel_alias(entries, ipc_alias_va(), ipc_frame);
+    user_changed
+}
 /// Make sure the active address space has the fixed pages (with private owned
 /// `SCRATCH_VA` and `VCPU_VA` frames) and sync the current core's kernel alias
 /// slots to them.
@@ -149,6 +198,10 @@ pub(crate) fn ensure_in<E: Entry>(entries: &mut [E]) -> bool {
     let vcpu_frame = entries[index(VCPU_VA)].page();
     sync_kernel_alias(entries, scratch_alias_va(), scratch_frame);
     sync_kernel_alias(entries, vcpu_alias_va(), vcpu_frame);
+    if is_private_owned(entries, IPC_VA) {
+        let ipc_frame = entries[index(IPC_VA)].page();
+        sync_kernel_alias(entries, ipc_alias_va(), ipc_frame);
+    }
     user_changed
 }
 

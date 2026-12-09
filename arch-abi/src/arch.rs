@@ -189,6 +189,15 @@ pub trait Memory {
     /// Call again with an empty batch to drain further retired pages.
     fn supply_pages(&mut self, pages: PageInput) -> (usize, PageInput);
 
+    /// Ensure the active address space has a private owned IPC page at
+    /// `landing::IPC_VA` and alias it into this core's kernel window.
+    /// Uses only supplied `pages` (at most 3 frames: 2 user tables + 1 page).
+    fn ensure_ipc(&mut self, pages: PageInput) -> ((), PageInput);
+
+    /// Direct kernel-memory access to the active address space's 4 KiB IPC page
+    /// (`landing::IPC_VA`). Caller must have called `ensure_ipc` on this space.
+    fn ipc(&mut self) -> &mut [u8; crate::PAGE_SIZE];
+
 }
 
 // =============================================================================

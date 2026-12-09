@@ -138,8 +138,13 @@ impl Memory for Interp {
         crate::engine::flush();
     }
 
+    fn ensure_ipc(&mut self, pages: arch_abi::page_supply::PageInput) -> ((), arch_abi::page_supply::PageInput) {
+        crate::phys::with_input(pages, || crate::fixed_pages::ensure_ipc())
+    }
 
-
+    fn ipc(&mut self) -> &mut [u8; arch_abi::PAGE_SIZE] {
+        unsafe { &mut *crate::fixed_pages::ipc_ptr() }
+    }
 }
 
 #[cfg(all(feature = "tcg", test))]

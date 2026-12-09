@@ -59,6 +59,12 @@ pub fn do_arch_execute_raw() -> (u32, u64) {
     (event, u64::from(extra) | (u64::from(extra_high) << 32))
 }
 
+/// Ensure the active address space has a private owned `IPC_VA` page and
+/// alias it into this core's `ipc_alias_va()` slot.
+pub fn arch_ensure_ipc() {
+    unsafe { trap(crate::arch_call::ENSURE_IPC as u32, 0, 0, 0, 0); }
+}
+
 /// Exchange the active address space with `space`.
 pub fn arch_activate(space: &mut crate::glue::paging::AddressSpace) {
     unsafe {

@@ -154,6 +154,14 @@ impl Memory for Metal {
     fn supply_pages(&mut self, pages: arch_abi::page_supply::PageInput) -> (usize, arch_abi::page_supply::PageInput) {
         crate::memory::supply_pages(pages)
     }
+
+    fn ensure_ipc(&mut self, pages: arch_abi::page_supply::PageInput) -> ((), arch_abi::page_supply::PageInput) {
+        crate::memory::with_input(pages, || calls::arch_ensure_ipc())
+    }
+
+    fn ipc(&mut self) -> &mut [u8; arch_abi::PAGE_SIZE] {
+        unsafe { &mut *(arch_x86::fixed_pages::ipc_alias_va() as *mut [u8; arch_abi::PAGE_SIZE]) }
+    }
 }
 
 impl Core for Metal {
