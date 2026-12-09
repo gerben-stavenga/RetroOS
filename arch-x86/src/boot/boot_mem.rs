@@ -11,8 +11,8 @@ use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 // The tail can serve ISA DMA after flat segments/paging are established.
 pub const BOOT_MARGIN: usize = 128 * 1024;
 pub fn boot_limit() -> usize {
-    (crate::paging::KERNEL_BASE + crate::paging::BOOT_IDENTITY_END
-        - crate::paging::kernel_phys()
+    (crate::glue::paging::KERNEL_BASE + crate::glue::paging::BOOT_IDENTITY_END
+        - crate::glue::paging::kernel_phys()
         - BOOT_MARGIN)
         .min(pool_end())
 }

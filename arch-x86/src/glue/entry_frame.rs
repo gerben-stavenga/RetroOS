@@ -5,7 +5,8 @@ use arch_abi::eflags;
 use arch_abi::Regs;
 
 #[cfg(test)]
-mod trap_core;
+#[path = "../trap.rs"]
+mod trap;
 
 /// Hybrid 32-bit entry layout. Assembly saves the segments and general
 /// registers in the low halves of their canonical `Regs` slots, then leaves a
@@ -243,7 +244,7 @@ impl StackFrame {
         }
         let regs = unsafe { &mut self.regs };
         // PUSH imm8 sign-extends vectors 128..255. SYSCALL uses sentinel 256.
-        regs.int_num = crate::trap_core::normalize_vector_core(regs.int_num);
+        regs.int_num = crate::trap::normalize_vector_core(regs.int_num);
         regs
     }
 

@@ -5,7 +5,7 @@
 //! `out 0xf4` (VM exit to host) → real Ring-1 → Ring-0 `int 0x80` (`arch_call::*`).
 use arch_abi::{UserPage, MappingError, MappingFailure};
 use vm_abi::{self as vm, Exchange, op};
-use arch_x86::{mapping, paging, calls::trap, traps::arch_call};
+use arch_x86::{mapping, glue::{descriptors, paging}, calls::trap, traps::arch_call};
 
 #[unsafe(no_mangle)]
 static mut VM_EXCHANGE: Exchange = Exchange::new();
@@ -41,7 +41,7 @@ pub unsafe fn boot() -> ! {
     assert_eq!(message.operation, op::CONFIGURE, "first VM op must be CONFIGURE");
     configure_ring0(message);
 
-    arch_x86::descriptors::enter_ring1();
+    descriptors::enter_ring1();
     // Ring 1 runs at IOPL=1: mask IRQs while proxying host mailbox calls so
     // KVM's INTERRUPT_VECTOR only preempts Ring-3 guests (where entry.rs sets IF=1).
     arch_x86::x86::cli();
@@ -106,7 +106,7 @@ fn ring1_loop() -> ! {
         message.result = [0; 3];
         if message.operation == op::EXECUTE {
             // No physical device passthrough in this VM; all guest ports trap.
-            arch_x86::descriptors::install_io_policy(&arch_abi::IoPolicy::deny_all());
+            descriptors::install_io_policy(&arch_abi::IoPolicy::deny_all());
             arch_x86::traps::set_execute_regs(&mut message.regs);
             let (event, extra) = arch_x86::calls::do_arch_execute_raw();
             arch_x86::traps::set_execute_regs(core::ptr::null_mut());
@@ -260,8 +260,8 @@ fn operation(message: &mut Exchange) {
             message.result[0] = eax as u64;
         }
         op::SEGMENT => {
-            message.result[0] = arch_x86::descriptors::seg_base(a[0] as u16) as u64;
-            message.result[1] = arch_x86::descriptors::seg_is_32(a[0] as u16) as u64;
+            message.result[0] = descriptors::seg_base(a[0] as u16) as u64;
+            message.result[1] = descriptors::seg_is_32(a[0] as u16) as u64;
         }
         op::FX_SWITCH => {
             let mut fx = arch_x86::x86::FxState::zeroed();

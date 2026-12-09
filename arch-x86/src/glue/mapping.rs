@@ -1,8 +1,8 @@
 //! Typed user mapping operations over the live recursive tables.
 use arch_abi::{MappingError, MappingFailure, UserPage};
 use arch_abi::page_entry::{Attributes, Backing, Mapping, PageEntry, PhysicalFrame, X86PteFormat};
-use crate::paging::{self, Entry, Entries};
-use crate::paging::flags::*;
+use crate::glue::paging::{self, Entry, Entries};
+use crate::glue::paging::flags::*;
 
 // Each arch call borrows its own typed arguments until the trap returns.
 pub struct Read<'a> {

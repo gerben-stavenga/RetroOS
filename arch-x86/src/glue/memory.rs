@@ -2,7 +2,7 @@
 use arch_abi::backend::{PageBootstrap, PageSupply, SupplyMemOps};
 use arch_abi::page_supply::{FrameOwnership, PageInput};
 use arch_abi::backend::page_supply_core::{release_page_core, supply_pages_core, take_page_core};
-use crate::paging;
+use crate::glue::paging;
 #[thread_local]
 static mut SUPPLY: PageSupply = PageSupply::new();
 #[thread_local]
@@ -135,7 +135,7 @@ pub fn release_page(page: u64) {
 
 /// Physical page-number ceiling imposed by the active x86 paging mode/CPU.
 pub fn physical_page_limit() -> u64 {
-    use crate::paging::{self, CpuMode, PAGE_SIZE};
+    use crate::glue::paging::{self, CpuMode, PAGE_SIZE};
     if paging::cpu_mode() == CpuMode::Legacy { return (1u64 << 32) / PAGE_SIZE as u64; }
     (1u64 << crate::x86::cpu_capabilities().physical_address_bits()) / PAGE_SIZE as u64
 }

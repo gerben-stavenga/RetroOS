@@ -60,11 +60,11 @@ pub fn do_arch_execute_raw() -> (u32, u64) {
 }
 
 /// Exchange the active address space with `space`.
-pub fn arch_activate(space: &mut crate::paging::AddressSpace) {
+pub fn arch_activate(space: &mut crate::glue::paging::AddressSpace) {
     unsafe {
         trap(
             crate::arch_call::ACTIVATE as u32,
-            space as *mut crate::paging::AddressSpace as u32,
+            space as *mut crate::glue::paging::AddressSpace as u32,
             0,
             0,
             0,
@@ -99,7 +99,7 @@ pub fn arch_switch_fx(fx: &mut crate::x86::FxState) {
 }
 
 /// COW fork the current address space. Fills child root.
-pub fn arch_user_fork(child_root: &mut crate::paging::AddressSpace) {
+pub fn arch_user_fork(child_root: &mut crate::glue::paging::AddressSpace) {
     unsafe {
         trap(
             crate::arch_call::FORK as u32,

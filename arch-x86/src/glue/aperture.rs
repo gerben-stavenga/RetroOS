@@ -10,7 +10,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::arch_call;
-use crate::paging;
+use crate::glue::paging;
 
 pub(crate) const APERTURE_SIZE: usize = 64 * 1024;
 pub(crate) const APERTURE_END: usize = arch_abi::FB_WINDOW_BASE;

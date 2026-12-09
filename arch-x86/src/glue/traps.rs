@@ -6,33 +6,33 @@
 #![allow(static_mut_refs)]
 
 use arch_abi::eflags;
-use crate::paging;
+use crate::glue::paging;
 use crate::x86;
 use arch_abi::{Regs, UserMode, KernelEvent as KE};
 use crate::entry_frame::{KernelCall, CallOutcome};
-use crate::trap_core::{self, TrapClass, TrapMode};
+use crate::trap::{self, TrapClass, TrapMode};
 
-// The ring-3 soft-interrupt range trap_core reflects is the landing one.
+// The ring-3 soft-interrupt range trap reflects is the landing one.
 const _: () = {
-    let mut v = trap_core::USER_INT_FIRST;
+    let mut v = trap::USER_INT_FIRST;
     while v < 256 {
-        let reflected = v < trap_core::USER_INT_END;
+        let reflected = v < trap::USER_INT_END;
         assert!(reflected == (v >= 0x14 && arch_abi::landing::user_gate(v as u8)));
         v += 1;
     }
 };
-const _: () = assert!(trap_core::TOGGLE_VM86 == arch_abi::TOGGLE_VM86_VECTOR as u64);
-const _: () = assert!(trap_core::EFLAGS_VM == eflags::VM_FLAG as u64);
+const _: () = assert!(trap::TOGGLE_VM86 == arch_abi::TOGGLE_VM86_VECTOR as u64);
+const _: () = assert!(trap::EFLAGS_VM == eflags::VM_FLAG as u64);
 const _: () = assert!(
-    trap_core::CLEAR_TRAP32_RFLAGS
+    trap::CLEAR_TRAP32_RFLAGS
         == (eflags::TF_FLAG | eflags::DF_FLAG | eflags::NT_FLAG | eflags::RF_FLAG | eflags::AC_FLAG | eflags::VM_FLAG) as u64
 );
 const _: () = assert!(
-    trap_core::CLEAR_EXC64_RFLAGS
+    trap::CLEAR_EXC64_RFLAGS
         == (eflags::TF_FLAG | eflags::DF_FLAG | eflags::NT_FLAG | eflags::RF_FLAG | eflags::AC_FLAG) as u64
 );
 const _: () = assert!(
-    trap_core::CLEAR_SOFTINT_RFLAGS == (eflags::TF_FLAG | eflags::NT_FLAG | eflags::RF_FLAG) as u64
+    trap::CLEAR_SOFTINT_RFLAGS == (eflags::TF_FLAG | eflags::NT_FLAG | eflags::RF_FLAG) as u64
 );
 
 // =============================================================================
@@ -69,7 +69,7 @@ pub fn set_execute_regs(regs: *mut Regs) {
 
 /// Hardware IRQ vector range (`0xE0..=0xFE`), plus LAPIC spurious vector `0xFF`.
 /// Both bare metal and KVM use `0xE0` as the base hardware/preemption vector.
-pub use trap_core::{HW_IRQ_FIRST, HW_IRQ_LAST, SPURIOUS_IRQ, is_hw_irq};
+pub use trap::{HW_IRQ_FIRST, HW_IRQ_LAST, SPURIOUS_IRQ, is_hw_irq};
 
 /// Per-core pending hardware IRQ bitmap (bit `i` = vector `HW_IRQ_FIRST + i`).
 /// Ring 0 ACKs/masks the interrupt controller and sets the bit here; Ring 1
@@ -195,7 +195,7 @@ fn ack_and_queue_irq(vector: u8) {
 
 #[inline]
 fn is_allowed_ring1_msr(msr: u32) -> bool {
-    trap_core::is_allowed_ring1_msr(msr)
+    trap::is_allowed_ring1_msr(msr)
 }
 
 /// Core call numbers (ring-1 kernel → ring-0, via `int3` with EAX=call#)
@@ -348,7 +348,7 @@ pub(crate) fn arch_dispatch(regs: &mut KernelCall) -> CallOutcome {
             paging::unmap_kernel_image_pages(regs.rdx as usize, regs.rcx as usize);
         }
         arch_call::LOAD_LDT => {
-            crate::descriptors::load_ldt(regs.rdx as u32, regs.rcx as u32);
+            crate::glue::descriptors::load_ldt(regs.rdx as u32, regs.rcx as u32);
         }
         arch_call::FRAME_OPERATION => {
             crate::frames::handle(unsafe { &mut *(regs.rdx as *mut crate::frames::Request) });
@@ -363,7 +363,7 @@ pub(crate) fn arch_dispatch(regs: &mut KernelCall) -> CallOutcome {
             // Ring 1 may only remap its physical windows, never the image,
             // heap, aperture, APIC pages or page tables (proved disjoint in
             // RetroosPaging/KernelHalf.lean).
-            assert!(crate::paging_core::ring1_window(vpage_start, num_pages),
+            assert!(crate::paging::ring1_window(vpage_start, num_pages),
                 "MAP_KERNEL_PHYSICAL outside the ring-1 physical windows");
             paging::map_kernel_physical(vpage_start, num_pages, ppage_start, flags);
         }
@@ -402,7 +402,7 @@ pub(crate) fn arch_dispatch(regs: &mut KernelCall) -> CallOutcome {
             let base = regs.rcx as u32;
             let limit = regs.rbx as u32;
             let limit_in_pages = regs.rdi != 0;
-            regs.rax = crate::descriptors::set_tls_entry(index, base, limit, limit_in_pages) as u64;
+            regs.rax = crate::glue::descriptors::set_tls_entry(index, base, limit, limit_in_pages) as u64;
             // Also write FS_BASE MSR so 32-bit compat mode picks up the
             // correct hidden base (the 32-bit iret path doesn't touch the MSR).
             // CPUs without long mode have no FS_BASE MSR; the GDT suffices.
@@ -488,7 +488,7 @@ pub(crate) fn guest_trap(regs: &mut Regs) -> Outcome {
         UserMode::Mode32 => TrapMode::Mode32,
         UserMode::Mode64 => TrapMode::Mode64,
     };
-    let class = trap_core::classify(regs.int_num, mode, hardware_irq);
+    let class = trap::classify(regs.int_num, mode, hardware_irq);
     let event = match class {
         TrapClass::HardwareIrq => {
             ack_and_queue_irq(regs.int_num as u8);
@@ -500,25 +500,25 @@ pub(crate) fn guest_trap(regs: &mut Regs) -> Outcome {
             // the STI (the Bochs BIOS INT 9 `push ds`): a delivery request, not
             // a fault. IP stays put; the instruction re-runs after the handler.
             const VIF_VIP: u32 = eflags::VIF_FLAG | eflags::VIP_FLAG;
-            let route = trap_core::gp_route(
+            let route = trap::gp_route(
                 regs.err_code,
                 regs.flags32() & VIF_VIP == VIF_VIP,
                 !flat_code(regs),
             );
             match route {
-                trap_core::GpRoute::SoftInt(v) => {
+                trap::GpRoute::SoftInt(v) => {
                     regs.set_ip32(regs.ip32().wrapping_add(2));
-                    let pushed = crate::descriptors_core::sanitize_ring3_rflags_core(regs.frame.rflags, false) as u32;
+                    let pushed = crate::descriptors::sanitize_ring3_rflags_core(regs.frame.rflags, false) as u32;
                     let record = arch_abi::landing::reflect_record(v, regs.code_seg(), regs.ip32(), pushed);
                     crate::fixed_pages::write_scratch(&record);
-                    regs.frame.rflags = trap_core::reflect_softint_rflags_core(regs.frame.rflags);
+                    regs.frame.rflags = trap::reflect_softint_rflags_core(regs.frame.rflags);
                     regs.set_cs32(arch_abi::USER_CS as u32);
                     regs.set_ip32(arch_abi::landing::REFLECT_VA as u32);
                     return Outcome::Resume;
                 }
-                trap_core::GpRoute::Irq => KE::Irq,
-                trap_core::GpRoute::Fault => return user_exception(regs, 13, regs.err_code as u32),
-                trap_core::GpRoute::Reflect => {
+                trap::GpRoute::Irq => KE::Irq,
+                trap::GpRoute::Fault => return user_exception(regs, 13, regs.err_code as u32),
+                trap::GpRoute::Reflect => {
                     reflect_gp(regs);
                     return Outcome::Resume;
                 }
@@ -541,10 +541,10 @@ pub(crate) fn guest_trap(regs: &mut Regs) -> Outcome {
             if try_toggle_vm86(regs) {
                 return Outcome::Resume;
             }
-            let pushed = crate::descriptors_core::sanitize_ring3_rflags_core(regs.frame.rflags, false) as u32;
+            let pushed = crate::descriptors::sanitize_ring3_rflags_core(regs.frame.rflags, false) as u32;
             let record = arch_abi::landing::reflect_record(arch_abi::TOGGLE_VM86_VECTOR, regs.code_seg(), regs.ip32(), pushed);
             crate::fixed_pages::write_scratch(&record);
-            regs.frame.rflags = trap_core::reflect_softint_rflags_core(regs.frame.rflags);
+            regs.frame.rflags = trap::reflect_softint_rflags_core(regs.frame.rflags);
             regs.set_cs32(arch_abi::USER_CS as u32);
             regs.set_ip32(arch_abi::landing::REFLECT_VA as u32);
             return Outcome::Resume;
@@ -565,10 +565,10 @@ pub(crate) fn guest_trap(regs: &mut Regs) -> Outcome {
             // stub, which pushes the gate frame and continues at slot v.
             // The frame carries the flags the CPU would push (TF included);
             // the handler runs with TF/NT/RF clear, as behind a trap gate.
-            let pushed = crate::descriptors_core::sanitize_ring3_rflags_core(regs.frame.rflags, false) as u32;
+            let pushed = crate::descriptors::sanitize_ring3_rflags_core(regs.frame.rflags, false) as u32;
             let record = arch_abi::landing::reflect_record(v, regs.code_seg(), regs.ip32(), pushed);
             crate::fixed_pages::write_scratch(&record);
-            regs.frame.rflags = trap_core::reflect_softint_rflags_core(regs.frame.rflags);
+            regs.frame.rflags = trap::reflect_softint_rflags_core(regs.frame.rflags);
             regs.set_cs32(arch_abi::USER_CS as u32);
             regs.set_ip32(arch_abi::landing::REFLECT_VA as u32);
             return Outcome::Resume;
@@ -587,7 +587,7 @@ pub(crate) fn isr_handler_ring1(regs: &mut Regs) {
     // frame itself was invalid (e.g., EIP > CS.limit or bad CS/SS selector).
     // Restore the guest frame from the core's ESPFIX slot and hand the fault
     // back to Ring 1 as a guest exception instead of panicking the kernel.
-    if regs.frame.ss as u16 == crate::descriptors::ESPFIX_SS
+    if regs.frame.ss as u16 == crate::glue::descriptors::ESPFIX_SS
         && matches!(regs.int_num, 10..=13)
     {
         let core = crate::current_core_id() as usize;
@@ -731,8 +731,8 @@ fn user_exception(regs: &mut Regs, vector: u8, detail: u32) -> Outcome {
         UserMode::Mode32 => TrapMode::Mode32,
         UserMode::Mode64 => TrapMode::Mode64,
     };
-    match trap_core::classify_user_exception_target(mode, vector, flat_code(regs)) {
-        trap_core::ExceptionTarget::Unhandled64 => {
+    match trap::classify_user_exception_target(mode, vector, flat_code(regs)) {
+        trap::ExceptionTarget::Unhandled64 => {
             regs.int_num = u64::from(vector);
             regs.err_code = u64::from(detail);
             let bytes = unsafe {
@@ -747,17 +747,17 @@ fn user_exception(regs: &mut Regs, vector: u8, detail: u32) -> Outcome {
             );
             regs.frame.cs = u64::from(arch_abi::USER_CS64);
             regs.frame.rip = arch_abi::landing::UNHANDLED_VA;
-            regs.frame.rflags = trap_core::reflect_user_exception64_rflags_core(regs.frame.rflags);
+            regs.frame.rflags = trap::reflect_user_exception64_rflags_core(regs.frame.rflags);
             regs.rax = u64::from(vector);
             Outcome::Resume
         }
-        trap_core::ExceptionTarget::ExcDispatch32 => {
+        trap::ExceptionTarget::ExcDispatch32 => {
             regs.err_code = u64::from(detail);
             reflect_to_user_trap(regs, arch_abi::landing::EXC_DISPATCH_VA);
             regs.rax = u64::from(vector);
             Outcome::Resume
         }
-        trap_core::ExceptionTarget::Unhandled32 => {
+        trap::ExceptionTarget::Unhandled32 => {
             regs.err_code = u64::from(detail);
             reflect_to_user_trap(regs, arch_abi::landing::UNHANDLED_VA);
             regs.rax = u64::from(vector);
@@ -802,7 +802,7 @@ fn reflect_to_user_trap(regs: &mut Regs, entry: u64) {
         &record.to_bytes(),
     );
     let flat = u64::from(arch_abi::USER_DS);
-    let out = trap_core::reflect_user_trap_frame_core(
+    let out = trap::reflect_user_trap_frame_core(
         regs.frame.rflags,
         entry,
         u64::from(arch_abi::USER_CS),
@@ -826,8 +826,8 @@ fn reflect_to_user_trap(regs: &mut Regs, entry: u64) {
 /// masks `RIP`/`RSP` to 16 bits. The way back (`INT 0xDF` in VM86 `#GP`s) is
 /// the personality's, in its `#GP` handler.
 fn try_toggle_vm86(regs: &mut Regs) -> bool {
-    let base = if regs.is_vm86() { 0 } else { crate::descriptors::seg_base(regs.code_seg()) };
-    let Some(out) = trap_core::try_toggle_vm86_core(
+    let base = if regs.is_vm86() { 0 } else { crate::glue::descriptors::seg_base(regs.code_seg()) };
+    let Some(out) = trap::try_toggle_vm86_core(
         regs.is_vm86(),
         base,
         regs.frame.rip,

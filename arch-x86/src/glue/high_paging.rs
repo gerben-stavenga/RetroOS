@@ -2,8 +2,8 @@
 //! Rust remains 32-bit: table and data access uses a temporary physical window.
 //! Nonpresent reservation entries describe a uniform subtree without allocating
 //! its lower tables. Fork shares tables; mutations and write faults deshare them.
-use crate::paging::{self, Entry, Entry64, AddressSpace};
-use crate::paging::flags::*;
+use crate::glue::paging::{self, Entry, Entry64, AddressSpace};
+use crate::glue::paging::flags::*;
 
 pub const START: u64 = 1 << 39;
 pub const END: u64 = 1 << 47;
@@ -46,7 +46,7 @@ pub fn swap(space: &mut AddressSpace) {
 }
 struct HighPagingHw;
 
-impl crate::paging_core::HighTableOps for HighPagingHw {
+impl crate::paging::HighTableOps for HighPagingHw {
     #[inline]
     fn read_root(&self, index: usize) -> Entry64 { root(index) }
     #[inline]
@@ -58,7 +58,7 @@ impl crate::paging_core::HighTableOps for HighPagingHw {
     #[inline]
     fn alloc_filled_table(&mut self, fill: Entry64) -> Option<u64> { allocate(fill).ok() }
     #[inline]
-    fn get_ref_count(&self, frame: u64) -> crate::paging_core::RefCount { crate::memory::get_ref_count(frame) }
+    fn get_ref_count(&self, frame: u64) -> crate::paging::RefCount { crate::memory::get_ref_count(frame) }
     #[inline]
     fn inc_shared_count(&mut self, frame: u64) { crate::memory::inc_shared_count(frame); }
     #[inline]
@@ -71,7 +71,7 @@ pub fn fork(space: &mut AddressSpace) {
     let _paging = paging::PagingGuard::lock();
     if !paging::is_pae() { return; }
     let mut hw = HighPagingHw;
-    unsafe { crate::paging_core::high_fork_core(&mut space.e64[4..259], &mut hw); }
+    unsafe { crate::paging::high_fork_core(&mut space.e64[4..259], &mut hw); }
 }
 
 fn with_frame<T>(page: u64, f: impl FnOnce(*mut u8) -> T) -> T {
@@ -95,20 +95,20 @@ fn allocate(fill: Entry64) -> Result<u64, i32> {
 }
 fn release(entry: Entry64, level: u32) {
     let mut hw = HighPagingHw;
-    crate::paging_core::high_release_core(entry, level, &mut hw);
+    crate::paging::high_release_core(entry, level, &mut hw);
 }
 pub fn clean() {
     let _paging = paging::PagingGuard::lock();
     if !paging::is_pae() { return; }
     let mut hw = HighPagingHw;
-    crate::paging_core::high_clean_core(&mut hw);
+    crate::paging::high_clean_core(&mut hw);
 }
 
 // Return a private child table. A reserved parent expands into 512 identical
 // reservation markers. A shared table retains its children before being copied.
 fn table(entry: &mut Entry64) -> Result<u64, i32> {
     let mut hw = HighPagingHw;
-    crate::paging_core::high_table_core(entry, &mut hw).ok_or(-11)
+    crate::paging::high_table_core(entry, &mut hw).ok_or(-11)
 }
 
 
@@ -122,7 +122,7 @@ impl arch_abi::backend::SupplyMemOps for HighPfHw {
     fn release_shared(&mut self, page: u64) -> bool { self.0.release_shared(page) }
 }
 
-impl crate::pf_core::HighPfOps for HighPfHw {
+impl crate::pf::HighPfOps for HighPfHw {
     fn read_root(&self, index: usize) -> u64 { root(index).0 }
     fn write_root(&mut self, index: usize, raw: u64) { set_root(index, Entry64(raw)); }
     fn read_table(&self, frame: u64, index: usize) -> u64 { read(frame, index).0 }
@@ -147,7 +147,7 @@ impl crate::pf_core::HighPfOps for HighPfHw {
 fn resolve(address: u64, write_access: bool, execute: bool) -> Option<u64> {
     crate::memory::with_supply_mut(|supply, input, ownership| {
         let mut hw = HighPfHw(crate::memory::MetalSupplyOps(ownership));
-        crate::pf_core::resolve_high_pf_core(address, write_access, execute, supply, input, &mut hw)
+        crate::pf::resolve_high_pf_core(address, write_access, execute, supply, input, &mut hw)
     })
 }
 pub fn fault(address: u64, error: u64) -> bool {
@@ -155,7 +155,7 @@ pub fn fault(address: u64, error: u64) -> bool {
     if !supported() || error & 8 != 0 { return false; }
     crate::memory::with_supply_mut(|supply, input, ownership| {
         let mut hw = HighPfHw(crate::memory::MetalSupplyOps(ownership));
-        crate::pf_core::handle_high_pf_guarded(
+        crate::pf::handle_high_pf_guarded(
             address, error & 2 != 0, error & 16 != 0, supply, input, &mut hw,
         )
     })

@@ -1,21 +1,22 @@
 //! `arch-metal` — the bare-metal x86 `arch_abi::Core` backend.
 //!
 //! Built on top of the shared Ring-0 core (`arch-x86`), adding real hardware
-//! bring-up (`boot`, `boot_irq`, `irq`, `acpi`, `smp`), the Ring-1 kernel
-//! client (`ring1::backend::Metal`), and the Ring-1 global allocator (`alloc`).
+//! bring-up (`boot`, `boot_irq`, `irq`, `acpi`, `smp`) and the Ring-1 kernel
+//! runtime (`ring1::{alloc, backend, clock}`).
 
 #![no_std]
 #![feature(thread_local)]
 
-pub mod alloc;
 mod ring1;
 pub mod boot;
 mod boot_irq;
-mod clock;
 pub mod irq;
 mod acpi;
 pub mod smp;
 mod vcpu;
+
+pub use ring1::alloc;
+use ring1::clock;
 
 /// Bare-metal kernel physical load address (must match `KERNEL_PHYS` in `kernel.ld`).
 pub const KERNEL_PHYS: usize = 0x0010_0000;
@@ -33,15 +34,17 @@ pub(crate) fn boot_pool() -> (usize, usize) {
     (start, start + BOOT_POOL_CAPACITY)
 }
 
-/// Boot GDT referenced by `arch-x86/src/entry.asm` (`extern BOOT_GDT`).
+/// Boot GDT referenced by `arch-x86/src/glue/entry.asm` (`extern BOOT_GDT`).
 #[unsafe(no_mangle)]
-static mut BOOT_GDT: [arch_x86::descriptors::GdtEntry; arch_x86::descriptors::GDT_ENTRIES] =
-    arch_x86::descriptors::boot_gdt(KERNEL_PHYS);
+static mut BOOT_GDT: [arch_x86::glue::descriptors::GdtEntry; arch_x86::glue::descriptors::GDT_ENTRIES] =
+    arch_x86::glue::descriptors::boot_gdt(KERNEL_PHYS);
 
 // Re-export the shared Ring-0 core modules that kernel bring-up / smp_example use.
-pub use arch_x86::{aperture, boot_mem, memory, paging, x86};
+pub use arch_x86::{aperture, boot_mem, memory, x86};
+pub use arch_x86::glue::paging;
 pub use arch_x86::{ZERO_PAGE, halt_forever};
-use arch_x86::{calls, descriptors, exec_profile, high_paging, mapping, traps};
+use arch_x86::{calls, exec_profile, high_paging, mapping, traps};
+use arch_x86::glue::descriptors;
 pub(crate) use arch_x86::arch_call;
 
 // Kernel-stack guard linker symbol (defined in `kernel.ld`).

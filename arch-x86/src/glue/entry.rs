@@ -28,19 +28,19 @@ impl Privilege {
 }
 use crate::entry_frame::StackFrame;
 use arch_abi::eflags::{IF_FLAG, TF_FLAG, NT_FLAG, VM_FLAG, VIF_FLAG, VIP_FLAG, IOPL_MASK, IOPL_SHIFT};
-use crate::{descriptors, paging, x86};
+use crate::glue::{descriptors, paging, x86};
 use crate::traps::return_to_kernel;
 use crate::traps::{arch_call, handle_ring0, isr_handler_ring1, guest_trap, Outcome};
 fn toggle_mode_if_needed(regs: &Regs, is_long: bool) -> bool {
     let current = paging::core_cpu_mode();
     debug_assert_eq!(
         is_long,
-        crate::paging_core::mode_geometry_core(current).is_long,
+        crate::paging::mode_geometry_core(current).is_long,
         "entry wrapper mode desynced from CPU_MODE"
     );
     let want_64 = regs.mode() == arch_abi::UserMode::Mode64;
     let is_vm86 = regs.is_vm86();
-    let decision = crate::paging_core::decide_mode_toggle_core(current, want_64, is_vm86)
+    let decision = crate::paging::decide_mode_toggle_core(current, want_64, is_vm86)
         .expect("impossible mode transition for active CPU paging mode");
     if !decision.need_toggle {
         return decision.to_64;
@@ -48,7 +48,7 @@ fn toggle_mode_if_needed(regs: &Regs, is_long: bool) -> bool {
     paging::sync_hw_pdpt();
     x86::flush_tlb();
     let saved = paging::ensure_trampoline_mapped();
-    crate::descriptors::toggle_mode(paging::toggle_cr3(decision.to_64));
+    crate::glue::descriptors::toggle_mode(paging::toggle_cr3(decision.to_64));
     paging::clear_trampoline(saved);
     decision.to_64
 }
@@ -243,7 +243,7 @@ fn dispatch(stack: &mut StackFrame, from_64: bool) -> bool {
             // KVM the supervisor enters the guest in its own vCPU.)
             assert!(
                 !executes
-                    || crate::descriptors_core::guest_exit_core(regs.frame.cs, regs.frame.rflags, false).is_some()
+                    || crate::descriptors::guest_exit_core(regs.frame.cs, regs.frame.rflags, false).is_some()
                     || (regs.frame.cs == u64::from(descriptors::RING1_CS)
                         && regs.frame.ss == u64::from(descriptors::ESPFIX_SS)),
                 "EXECUTE of a non-guest frame: cs {:#x} rflags {:#x}", regs.frame.cs, regs.frame.rflags
@@ -274,7 +274,7 @@ fn dispatch(stack: &mut StackFrame, from_64: bool) -> bool {
     let hardware_vif = to_vm86 && x86::read_cr4() & x86::cr4::VME != 0;
     // The proved exit funnel decides whether this IRET enters ring 3, and with
     // which flags.
-    if let Some(rflags) = crate::descriptors_core::guest_exit_core(regs.frame.cs, regs.frame.rflags, hardware_vif) {
+    if let Some(rflags) = crate::descriptors::guest_exit_core(regs.frame.cs, regs.frame.rflags, hardware_vif) {
         if !hardware_vif {
             crate::fixed_pages::store_vcpu(regs.flags32() & (VIF_FLAG | VIP_FLAG));
         }

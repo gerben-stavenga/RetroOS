@@ -23,7 +23,7 @@
 use arch_abi::landing::{self, ARCH_STACK_VA, LANDING_PAGES, LANDING_VA, SCRATCH_VA, TABLE_VA, VCPU_VA};
 use arch_abi::page_entry::{Attributes, Backing, Mapping, PageEntry, PhysicalFrame};
 use arch_abi::UserPage;
-use crate::paging::{self, Entries, Entry, PAGE_SIZE, RawPage};
+use crate::glue::paging::{self, Entries, Entry, PAGE_SIZE, RawPage};
 
 #[repr(C, align(4096))]
 struct LandingPages([u8; landing::LANDING_BYTES]);
@@ -77,7 +77,7 @@ pub(crate) fn ensure_in<E: Entry>(entries: &mut [E]) -> bool {
     let first = crate::mapping::encode::<E>(page(LANDING_VA), landing_entry(0)).expect("landing entry");
     // The CPU sets Accessed (and could set Dirty) in the entry once ring 3
     // runs the landing code, so compare everything else.
-    const CPU_SET: u64 = crate::paging_core::flags::ACCESSED | crate::paging_core::flags::DIRTY;
+    const CPU_SET: u64 = crate::paging::flags::ACCESSED | crate::paging::flags::DIRTY;
     if entries_present(entries, index(LANDING_VA))
         && (entries[index(LANDING_VA)].raw() as u64 ^ first.raw() as u64) & !CPU_SET == 0
     {

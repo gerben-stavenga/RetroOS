@@ -10,14 +10,14 @@ package(default_visibility = ["//visibility:public"])
 # Bare-metal crt0 startup object (KERNEL_PHYS = 0x00100000).
 nasm_library(
     name = "entry",
-    srcs = ["src/entry.asm"],
+    srcs = ["src/glue/entry.asm"],
     copts = ["-f", "elf32"],
 )
 
 # KVM supervisor startup object (KERNEL_PHYS = 0x00001000).
 nasm_library(
     name = "vm_entry",
-    srcs = ["src/entry.asm"],
+    srcs = ["src/glue/entry.asm"],
     copts = ["-f", "elf32", "-DKVM_SUPERVISOR"],
 )
 
@@ -38,7 +38,7 @@ rust_library(
 rust_test(
     name = "boot_mem_test_host",
     tags = ["manual"],
-    srcs = ["boot_mem_test.rs", "src/boot_mem.rs"],
+    srcs = ["boot_mem_test.rs", "src/boot/boot_mem.rs"],
     crate_root = "boot_mem_test.rs",
     edition = "2024",
     rustc_flags = ["-Cpanic=abort", "-Zpanic_abort_tests"],
@@ -53,8 +53,8 @@ host_platform_test(
 rust_test(
     name = "entry_frame_test_host",
     tags = ["manual"],
-    srcs = ["src/entry_frame.rs", "src/trap_core.rs"],
-    crate_root = "src/entry_frame.rs",
+    srcs = ["src/glue/entry_frame.rs", "src/trap.rs"],
+    crate_root = "src/glue/entry_frame.rs",
     edition = "2024",
     rustc_flags = ["-Cpanic=abort", "-Zpanic_abort_tests"],
     deps = ["//arch-abi"],

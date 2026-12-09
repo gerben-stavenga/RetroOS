@@ -1,6 +1,6 @@
 //! Physical-frame operations only; file identities and reclamation policy
 //! belong to the kernel. Requests cross ring 1/0 with an explicit record.
-use crate::paging;
+use crate::glue::paging;
 #[repr(C)]
 pub(crate) struct Request { operation: u32, frame: u64, address: usize, flags: u32, table: u64, result: u64 }
 fn invoke(operation: u32, frame: u64, address: usize, flags: u32) -> u64 {
