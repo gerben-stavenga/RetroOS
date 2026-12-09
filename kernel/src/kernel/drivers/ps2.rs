@@ -13,15 +13,26 @@ static PS2_KBD: Mutex<Ps2Decoder> = Mutex::new(Ps2Decoder::new());
 static MOUSE_PACKET: [AtomicU8; 3] = [const { AtomicU8::new(0) }; 3];
 static MOUSE_PACKET_IDX: AtomicU8 = AtomicU8::new(0);
 
-/// Service IRQ 1: read one Set-1 scancode byte from port `0x60`.
-pub fn on_keyboard_irq() -> Option<Irq> {
-    let byte = crate::kernel::portio::inb(0x60);
-    PS2_KBD.lock().feed(byte).map(Irq::Key)
+/// Drain all pending bytes from the i8042 output buffer (routing AUX bytes
+/// to the mouse decoder and keyboard bytes to the keyboard decoder).
+pub fn drain_i8042(mut emit: impl FnMut(Irq)) {
+    for _ in 0..64 {
+        let status = crate::kernel::portio::inb(0x64);
+        if status & 0x01 == 0 {
+            break;
+        }
+        let byte = crate::kernel::portio::inb(0x60);
+        if status & 0x20 != 0 {
+            if let Some(ev) = feed_mouse(byte) {
+                emit(ev);
+            }
+        } else if let Some(ev) = PS2_KBD.lock().feed(byte).map(Irq::Key) {
+            emit(ev);
+        }
+    }
 }
 
-/// Service IRQ 12: read one 3-byte PS/2 mouse packet byte from port `0x60`.
-pub fn on_mouse_irq() -> Option<Irq> {
-    let byte = crate::kernel::portio::inb(0x60);
+fn feed_mouse(byte: u8) -> Option<Irq> {
     let idx = MOUSE_PACKET_IDX.load(Ordering::Relaxed);
     if idx == 0 && byte & 0x08 == 0 {
         return None;

@@ -670,7 +670,7 @@ pub fn timer_selftest(screen: &mut lib::term::Term) {
 /// self-test cannot show whether the CPU accepts the selected timer interrupt
 /// and enters our IRQ0 handler.
 pub fn timer_delivery_selftest(screen: &mut lib::term::Term) {
-    irq::drain_pending_irqs(|_, _| {});
+    irq::drain_timer_irq();
     let if_on = crate::x86::interrupts_enabled();
     let (irr, isr, imr) = master_pic_state();
     lib::compact_screenln!(

@@ -108,17 +108,10 @@ pub struct PendingEvents {
 pub fn drain_hardware_irqs() {
     #[cfg(target_arch = "x86")]
     crate::arch::irq::drain_pending_irqs(|event, timestamp_ns| match event {
-        crate::Irq::Hw(1) => {
-            if let Some(ev) = crate::kernel::drivers::ps2::on_keyboard_irq() {
-                post(ev, timestamp_ns);
-            }
-            crate::arch::irq::isa_unmask_irq(1);
-        }
-        crate::Irq::Hw(12) => {
-            if let Some(ev) = crate::kernel::drivers::ps2::on_mouse_irq() {
-                post(ev, timestamp_ns);
-            }
-            crate::arch::irq::isa_unmask_irq(12);
+        crate::Irq::Hw(line @ (1 | 12)) => {
+            crate::kernel::drivers::ps2::drain_i8042(|ev| post(ev, timestamp_ns));
+            crate::arch::irq::isa_unmask_irq(line);
+            crate::kernel::drivers::ps2::drain_i8042(|ev| post(ev, timestamp_ns));
         }
         other => post(other, timestamp_ns),
     });

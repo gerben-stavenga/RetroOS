@@ -216,6 +216,15 @@ pub(crate) fn ioapic_route(gsi: u8, vector: u8) {
 // Synchronous Ring-1 IRQ drain (Ring 0 already ACKed/masked the controller)
 // ============================================================================
 
+/// Drain only timer IRQ 0 (used by the boot-time timer delivery self-test so
+/// pending device IRQs remain queued for Ring 1's event loop).
+pub(crate) fn drain_timer_irq() {
+    if arch_x86::traps::take_pending_timer_irq() {
+        IRQ0_HANDLED.fetch_add(1, Ordering::Relaxed);
+        crate::clock::on_timer_irq(now(false));
+    }
+}
+
 /// Drain all pending hardware IRQs queued by Ring 0 and pass device/MSI IRQs
 /// synchronously to `consume` (called by the Ring-1 kernel loop).
 pub fn drain_pending_irqs(mut consume: impl FnMut(Irq, u64)) -> bool {

@@ -619,15 +619,13 @@ fn set_cga_compat_palette(regs: &planar::Registers, function: u8, value: u8) {
 }
 
 fn translate_rm_low_pointer(seg: u16, off: u16) -> (u16, u16) {
-    if seg == 0xF000 {
-        (ROM_SEL, off)
+    let linear = (u32::from(seg) << 4) + u32::from(off);
+    if (0xF0000..0x100000).contains(&linear) {
+        (ROM_SEL, (linear - 0xF0000) as u16)
+    } else if linear < 0x10000 {
+        (LOW_MEM_SEL, linear as u16)
     } else {
-        let linear = (u32::from(seg) << 4) + u32::from(off);
-        if linear < 0x10000 {
-            (LOW_MEM_SEL, linear as u16)
-        } else {
-            (seg, off)
-        }
+        (seg, off)
     }
 }
 

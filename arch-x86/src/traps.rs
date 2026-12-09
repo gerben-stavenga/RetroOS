@@ -117,6 +117,13 @@ pub fn take_pending_irqs() -> u32 {
     PENDING_IRQS.swap(0, core::sync::atomic::Ordering::AcqRel)
 }
 
+/// Atomically take and clear only bit 0 (timer IRQ 0) without disturbing
+/// pending device IRQs.
+#[inline]
+pub fn take_pending_timer_irq() -> bool {
+    PENDING_IRQS.fetch_and(!1u32, core::sync::atomic::Ordering::AcqRel) & 1 != 0
+}
+
 /// Controller-only ACK/mask (PIC/IOAPIC/LAPIC EOI + mask; zero device I/O,
 /// zero locks). Returns `false` for spurious 8259 PIC IRQs (7 / 15).
 fn ack_irq_controller(vector: u8) -> bool {
@@ -129,7 +136,7 @@ fn ack_irq_controller(vector: u8) -> bool {
 
     let ctrl = irq_controller();
     if ctrl == IrqController::None {
-        return true;
+        return false;
     }
 
     let lapic_eoi = || {
@@ -294,6 +301,13 @@ pub(crate) fn arch_dispatch(regs: &mut KernelCall) -> CallOutcome {
             request.result = crate::high_paging::request(request);
         }
         arch_call::EXECUTE => {
+            if has_pending_irqs() {
+                let (tag, extra) = KE::Irq.encode();
+                regs.rax = tag as u64;
+                regs.rdx = extra as u32 as u64;
+                regs.rcx = (extra >> 32) as u32 as u64;
+                return CallOutcome::Complete;
+            }
             crate::fixed_pages::ensure();
             return CallOutcome::Execute;
         },
@@ -569,6 +583,27 @@ pub(crate) fn guest_trap(regs: &mut Regs) -> Outcome {
 /// record the vector in `PENDING_IRQS` without touching Ring 1's stack; Ring 1
 /// drains the bitmap synchronously in its event loop. Page faults are bugs.
 pub(crate) fn isr_handler_ring1(regs: &mut Regs) {
+    // A fault on `espfix_return`'s `iretd` means the guest's 16-bit-stack IRET
+    // frame itself was invalid (e.g., EIP > CS.limit or bad CS/SS selector).
+    // Restore the guest frame from the core's ESPFIX slot and hand the fault
+    // back to Ring 1 as a guest exception instead of panicking the kernel.
+    if regs.frame.ss as u16 == crate::descriptors::ESPFIX_SS
+        && matches!(regs.int_num, 10..=13)
+    {
+        let core = crate::current_core_id() as usize;
+        let slot = unsafe { (&raw const crate::entry::ESPFIX).cast::<[u32; 6]>().add(core).read() };
+        lib::compact_println!(
+            "[espfix] guest iret fault vec={} err={:#x} target={:04x}:{:#x} ss:sp={:04x}:{:#x} fl={:#x}",
+            regs.int_num, regs.err_code, slot[2] as u16, slot[1], slot[5] as u16, slot[4], slot[3],
+        );
+        regs.frame.rip = u64::from(slot[1]);
+        regs.frame.cs = u64::from(slot[2]);
+        regs.frame.rflags = u64::from(slot[3]);
+        regs.frame.rsp = u64::from(slot[4]);
+        regs.frame.ss = u64::from(slot[5]);
+        let _ = user_exception(regs, regs.int_num as u8, regs.err_code as u32);
+        return;
+    }
     match regs.int_num {
         1 => {
             let dr6 = unsafe { x86::read_dr6() };

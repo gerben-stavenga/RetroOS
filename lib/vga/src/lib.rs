@@ -1847,7 +1847,7 @@ impl VgaState {
         state.ac.write_range(0, &VGA_TEXT_AC_PALETTE);
         state.ac.set(0x10, 0x0C); // text, line-graphics ninth dot, blink
         state.ac.set(0x12, 0x0F); // all colour planes enabled
-        state.ac_index.set(0);
+        state.ac_index.set(0x20); // PAS=1: palette output enabled
         state.ac_pending_data.set(0);
 
         // Mode-3 clear: 80x25 spaces with light-grey-on-black attributes.

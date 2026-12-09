@@ -1022,10 +1022,18 @@ fn dpmi_exc_sigreturn(ls: &mut SharedLockedStack, regs: &mut Regs) {
         save.rsp = u64::from(new_esp);
         save.ss = u64::from(new_ss);
     } else {
-        save.rip = (save.rip & !0xFFFF) | u64::from(new_eip);
+        save.rip = if new_cs == save.cs as u32 {
+            (save.rip & !0xFFFF) | u64::from(new_eip & 0xFFFF)
+        } else {
+            u64::from(new_eip & 0xFFFF)
+        };
         save.cs = u64::from(new_cs);
-        save.rflags = (save.rflags & !0xFFFF) | u64::from(new_eflags);
-        save.rsp = (save.rsp & !0xFFFF) | u64::from(new_esp);
+        save.rflags = (save.rflags & !0xFFFF) | u64::from(new_eflags & 0xFFFF);
+        save.rsp = if new_ss == save.ss as u32 {
+            (save.rsp & !0xFFFF) | u64::from(new_esp & 0xFFFF)
+        } else {
+            u64::from(new_esp & 0xFFFF)
+        };
         save.ss = u64::from(new_ss);
     }
     restore_continuation_regs(&save, regs);
