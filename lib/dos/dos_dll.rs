@@ -1846,6 +1846,12 @@ pub(crate) const EMS_DEVICE_HANDLE: u32 = 0xFE;
 const MAX_DOS_FDS: u32 = 128;
 
 /// Unmap a fast-file slot in Ring 3 via `SYS_MUNMAP` (syncing dirty pos if `sync_pos`).
+pub(crate) fn unmap_all_fast_files() {
+    for h in 3..dos_abi::FAST_FILE_MAX {
+        unmap_fast_file_slot(h, true);
+    }
+}
+
 fn unmap_fast_file_slot(h: u32, sync_pos: bool) {
     if h < 3 || h >= FAST_FILE_MAX {
         return;
@@ -5178,12 +5184,42 @@ fn dpmi_int31(frame: &mut TrapFrame, client_ss: u16, raw_esp: u32) -> u32 {
             frame.eflags |= EFLAGS_CF;
             0
         }
+        0x0900 => {
+            let vcpu = arch_abi::landing::VCPU_VA as usize as *mut u32;
+            let old = unsafe { core::ptr::read_volatile(vcpu) };
+            let prev = u32::from(old & arch_abi::eflags::VIF_FLAG != 0);
+            unsafe { core::ptr::write_volatile(vcpu, old & !arch_abi::eflags::VIF_FLAG) };
+            frame.eax = (frame.eax & !0xFF) | prev;
+            frame.eflags &= !EFLAGS_CF;
+            0
+        }
+        0x0901 => {
+            let vcpu = arch_abi::landing::VCPU_VA as usize as *mut u32;
+            let old = unsafe { core::ptr::read_volatile(vcpu) };
+            let prev = u32::from(old & arch_abi::eflags::VIF_FLAG != 0);
+            unsafe { core::ptr::write_volatile(vcpu, old | arch_abi::eflags::VIF_FLAG) };
+            frame.eax = (frame.eax & !0xFF) | prev;
+            frame.eflags &= !EFLAGS_CF;
+            0
+        }
+        0x0902 => {
+            let vcpu = arch_abi::landing::VCPU_VA as usize as *const u32;
+            let old = unsafe { core::ptr::read_volatile(vcpu) };
+            let cur = u32::from(old & arch_abi::eflags::VIF_FLAG != 0);
+            frame.eax = (frame.eax & !0xFF) | cur;
+            frame.eflags &= !EFLAGS_CF;
+            0
+        }
         0x0E00 => {
             frame.eax = (frame.eax & !0xFFFF) | 0x0E00;
             frame.ebx = (frame.ebx & !0xFFFF) | 0x0041;
             frame.eflags &= !EFLAGS_CF;
             0
         }
-        _ => 1,
+        _ => {
+            frame.eflags |= EFLAGS_CF;
+            frame.eax = (frame.eax & !0xFFFF) | 0x8001;
+            0
+        }
     }
 }

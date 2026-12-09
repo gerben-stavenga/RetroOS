@@ -79,75 +79,21 @@ pub(in crate::kernel::dos) fn activate_from_dll<A: crate::Core>(
 // for installed client vectors is `mode_transitions::deliver_pm_int`.
 
 
-// ============================================================================
-// INT 31h — DPMI virtual interrupt state (0900h/0901h/0902h) fallback
-// ============================================================================
-
-#[inline(never)]
-pub(super) fn dpmi_api<A: crate::Core>(dos: &mut thread::DosState<A>, regs: &mut Regs) -> thread::KernelAction {
-    if !dos.dpmi_active {
-        crate::compact_println!("DPMI: INT 31h from client but no DPMI state!");
-        regs.set_flag32(eflags::CF_FLAG);
-        return thread::KernelAction::Done;
-    }
-
-    let ax = regs.rax as u16;
-    match ax {
-        0x0900 => {
-            let prev = if regs.frame.rflags & (eflags::VIF_FLAG as u64) != 0 { 1u64 } else { 0u64 };
-            regs.frame.rflags &= !(eflags::VIF_FLAG as u64);
-            regs.rax = (regs.rax & !0xFF) | prev;
-            regs.clear_flag32(eflags::CF_FLAG);
-        }
-        0x0901 => {
-            let prev = if regs.frame.rflags & (eflags::VIF_FLAG as u64) != 0 { 1u64 } else { 0u64 };
-            regs.frame.rflags |= eflags::VIF_FLAG as u64;
-            regs.rax = (regs.rax & !0xFF) | prev;
-            regs.clear_flag32(eflags::CF_FLAG);
-        }
-        0x0902 => {
-            regs.rax = (regs.rax & !0xFF) | if regs.frame.rflags & (eflags::VIF_FLAG as u64) != 0 { 1 } else { 0 };
-            regs.clear_flag32(eflags::CF_FLAG);
-        }
-        _ => {
-            dos_trace!("  DPMI: unhandled INT 31h AX={:04X} BX={:04X} CX={:04X} DX={:04X} CS:EIP={:04x}:{:#x}",
-                ax, regs.rbx as u16, regs.rcx as u16, regs.rdx as u16,
-                regs.code_seg(), regs.ip32());
-            regs.set_flag32(eflags::CF_FLAG);
-            regs.rax = (regs.rax & !0xFFFF) | 0x8001; // unsupported function
-        }
-    }
-
-    thread::KernelAction::Done
-}
-
-/// Replay client mappings after the machine's address decoding changes, for
-/// example when a previously absent emulated aperture acquires backing.
+/// Replay client physical-device mappings after the machine's address decoding
+/// changes (e.g. when an emulated PCI/Voodoo aperture acquires backing).
 pub(super) fn refresh_physical_mappings<A: crate::Core>(
     machine: &mut A,
     dos: &mut super::DosState<A>,
 ) {
     if !dos.dpmi_active { return; }
-    let owner = machine.read::<u32>(super::dosabi::dos_dll_data_addr(
-        core::mem::offset_of!(dos_abi::DosDllData, dpmi_owner),
-    ));
-    let phys_map_base = super::dosabi::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, phys_map));
-    for i in 0..dos_abi::MAX_PHYS_MAPPINGS {
-        let slot = phys_map_base + (i as u64) * 20;
-        let page_count = machine.read::<u32>(slot + 12);
-        if page_count != 0 && machine.read::<u32>(slot + 16) == owner {
-            let physical = machine.read::<u32>(slot);
-            let returned_linear = machine.read::<u32>(slot + 4);
-            let virtual_base = machine.read::<u32>(slot + 8);
-            let size = page_count.saturating_mul(crate::PAGE_SIZE as u32);
-            dos.pc.map_physical(
-                machine,
-                physical,
-                size,
-                virtual_base,
-                page_count,
-                returned_linear,
-            );
-        }
+    for &(physical, size, virtual_base, page_count, returned_linear) in &dos.phys_maps {
+        dos.pc.map_physical(
+            machine,
+            physical,
+            size,
+            virtual_base,
+            page_count,
+            returned_linear,
+        );
     }
 }

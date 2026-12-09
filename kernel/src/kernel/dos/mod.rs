@@ -285,6 +285,9 @@ pub struct DosState<A: crate::Core> {
     /// 0300 and don't need this — leaving it off for them keeps spec-strict
     /// reflect-to-RM behaviour for INT 21 hooks installed in the IVT.
     pub pm_dos: bool,
+    /// Active physical-device mappings requested via `SYS_MMAP_PHYS`, replayed
+    /// when a PCI/Voodoo aperture changes backing (kernel-owned, no `DosDllData`).
+    pub(super) phys_maps: alloc::vec::Vec<(u32, u32, u32, u32, u32)>,
     _marker: core::marker::PhantomData<fn(&mut A)>,
 }
 
@@ -316,6 +319,7 @@ impl<A: crate::Core> DosState<A> {
             ldt_alloc <- init_zeroed(),
             dpmi_active: false,
             pm_dos: false,
+            phys_maps: alloc::vec::Vec::new(),
             _marker: core::marker::PhantomData,
         }))
         .unwrap_or_else(|_| handle_alloc_error(Layout::new::<Self>()))
@@ -346,6 +350,7 @@ impl<A: crate::Core> DosState<A> {
         // Unmap EMS page-frame aliases (0xD0000..0xDFFFF) and all Ring-3
         // extended-memory + physical-device mappings owned by this process.
         crate::kernel::memory::reset(machine, 0xD0, 16);
+        self.phys_maps.clear();
         release_dll_extmem(machine, None);
         let pc = &mut self.pc;
         pc.audio.lock().mpu_base = 0;
@@ -619,7 +624,9 @@ pub fn syscall<A: crate::Core>(
     if mode == UserMode::VM86 {
         dos::rm_native_syscall(machine, kt, dos, regs)
     } else {
-        dpmi::dpmi_api(dos, regs)
+        regs.set_flag32(eflags::CF_FLAG);
+        regs.rax = (regs.rax & !0xFFFF) | 0x8001;
+        thread::KernelAction::Done
     }
 }
 
@@ -894,7 +901,6 @@ fn handle_event_inner<A: crate::Core>(
                             dos.exec_scopes.push(scope);
                             dpmi::install_kernel_ldt_slots(machine, dos);
                             machine.load_ldt(&dos.ldt[..]);
-                            dos::files::unmap_all_fast_files(machine, kt);
                             regs.rax = 0;
                             return thread::KernelAction::Done;
                         }
@@ -904,7 +910,6 @@ fn handle_event_inner<A: crate::Core>(
                                 regs.rax = (-22i32) as u32 as u64;
                                 return thread::KernelAction::Done;
                             };
-                            dos::files::unmap_all_fast_files(machine, kt);
                             if !preserve_pm {
                                 scope.files.restore(kt);
                             }
@@ -942,7 +947,11 @@ fn handle_event_inner<A: crate::Core>(
                             None,
                             |_, _| {},
                             |m, phys, size, vbase, pages, linear| {
-                                dos.pc.map_physical(m, phys, size, vbase, pages, linear)
+                                let ok = dos.pc.map_physical(m, phys, size, vbase, pages, linear);
+                                if ok {
+                                    dos.phys_maps.push((phys, size, vbase, pages, linear));
+                                }
+                                ok
                             },
                         );
                     }

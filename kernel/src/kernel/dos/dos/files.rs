@@ -18,50 +18,6 @@ pub(super) fn read_asciiz<A: crate::Core>(machine: &mut A, address: u32, output:
     len
 }
 
-/// First handle AH=45h may hand out (0-2 are the std slots).
-pub(super) const FIRST_USER_HANDLE: usize = 3;
-
-const FAST_FILE_MAX_HANDLES: usize = dos_abi::FAST_FILE_MAX as usize;
-
-fn fast_file_slot_addr(handle: usize) -> u64 {
-    super::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, fast_file_table))
-        + (handle as u64) * 16
-}
-
-/// Unmap a fast-file slot (on close, dup, or EXEC) and sync any dirty position first.
-fn unmap_fast_file<A: crate::Core>(
-    machine: &mut A,
-    kt: &thread::KernelThread<A>,
-    handle: u16,
-) {
-    let h = handle as usize;
-    if h < FIRST_USER_HANDLE || h >= FAST_FILE_MAX_HANDLES { return; }
-    let addr = fast_file_slot_addr(h);
-    let flags = machine.read::<u32>(addr + 12);
-    if flags & 1 == 0 { return; }
-    if flags & 2 != 0 {
-        let pos = machine.read::<u32>(addr + 8);
-        let _ = crate::kernel::vfs::seek(handle as i32, pos as i32, 0, &kt.fds);
-    }
-    let base_va = machine.read::<u32>(addr);
-    let size = machine.read::<u32>(addr + 4);
-    let pages = (size as usize).div_ceil(4096);
-    if base_va != 0 && pages > 0 {
-        crate::kernel::memory::reset(machine, (base_va as usize) / 4096, pages);
-    }
-    machine.copy_to(addr, &[0u8; 16]);
-}
-
-/// Unmap all fast-file slots (called on EXEC before entering child).
-pub(in crate::kernel::dos) fn unmap_all_fast_files<A: crate::Core>(
-    machine: &mut A,
-    kt: &thread::KernelThread<A>,
-) {
-    for h in FIRST_USER_HANDLE..FAST_FILE_MAX_HANDLES {
-        unmap_fast_file(machine, kt, h as u16);
-    }
-}
-
 /// Resolve a raw DOS path to a VFS path for OPEN (all components must exist).
 /// Returns a heap-backed VFS path and its length, or a DOS error code.
 /// (2 = file not found, 3 = path not found, 15 = invalid drive).
