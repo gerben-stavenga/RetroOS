@@ -336,15 +336,20 @@ pub fn dispatch<A: crate::Core>(
                     console_write(machine, &chunk_buf[..n]);
                     offset += n;
                 }
+                machine.ipc()[0] = 1;
                 count as i32
             } else if !is_vfs_fd(kt, fd) {
+                machine.ipc()[0] = 0;
                 ENODEV
             } else if count == 0 {
+                machine.ipc()[0] = 0;
                 crate::kernel::vfs::write(machine, fd, &[], &kt.fds)
             } else {
                 let mut local = [0u8; arch_abi::PAGE_SIZE];
                 local[..count].copy_from_slice(&machine.ipc()[..count]);
-                crate::kernel::vfs::write(machine, fd, &local[..count], &kt.fds)
+                let written = crate::kernel::vfs::write(machine, fd, &local[..count], &kt.fds);
+                machine.ipc()[0] = 0;
+                written
             }
         }
         SYS_OPEN => {

@@ -18,7 +18,7 @@ use crate::kernel::thread;
 use crate::kernel::dos;
 
 mod state;
-pub(in crate::kernel::dos) use self::state::{LDT_ENTRIES, LOW_MEM_SEL};
+pub(in crate::kernel::dos) use self::state::LDT_ENTRIES;
 use self::state::{LOW_MEM_LDT_IDX, PSP_LDT_IDX};
 mod descriptors;
 pub(in crate::kernel::dos) use self::descriptors::{

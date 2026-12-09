@@ -347,11 +347,7 @@ impl<A: crate::Core> DosState<A> {
         // Hand the single global ISA-DMA pool back; a dying thread that
         // armed SB DMA must not poison it for the next program.
         self.pc.audio.lock().sb.release_dma_pool(machine, regs);
-        // Unmap EMS page-frame aliases (0xD0000..0xDFFFF) and all Ring-3
-        // extended-memory + physical-device mappings owned by this process.
-        crate::kernel::memory::reset(machine, 0xD0, 16);
         self.phys_maps.clear();
-        release_dll_extmem(machine, None);
         let pc = &mut self.pc;
         pc.audio.lock().mpu_base = 0;
     }
@@ -1868,57 +1864,6 @@ fn log_pm_ud<A: crate::Core>(machine: &mut A, dos: &thread::DosState<A>, regs: &
 }
 
 pub use dfs::{configure_drive, reset_configured_drives};
-
-/// Release Ring-3 extended-memory blocks and physical-device mappings
-/// matching `owner` (or all of them when `owner` is `None`, on thread exit).
-fn release_dll_extmem<A: crate::Core>(machine: &mut A, owner: Option<u32>) {
-    let base = dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, extmem));
-    let mut n = (machine.read::<u32>(base + 8) as usize).min(dos_abi::EXTMEM_MAX_BLOCKS);
-    let mut i = 0usize;
-    while i < n {
-        let slot = base + 16 + (i as u64) * 12;
-        if owner.is_none_or(|o| machine.read::<u32>(slot + 8) == o) {
-            let blk_base = machine.read::<u32>(slot);
-            let blk_size = machine.read::<u32>(slot + 4);
-            // DOS.DLL's table is client-writable: only reset a range a
-            // program could own.
-            let (vpage, count) = ((blk_base >> 12) as usize, (blk_size >> 12) as usize);
-            if blk_size > 0 && crate::kernel::memory::user_pages(vpage, count) {
-                crate::kernel::memory::reset(machine, vpage, count);
-            }
-            n -= 1;
-            if i < n {
-                let last = base + 16 + (n as u64) * 12;
-                let lb = machine.read::<u32>(last);
-                let ls = machine.read::<u32>(last + 4);
-                let lo = machine.read::<u32>(last + 8);
-                machine.write::<u32>(slot, lb);
-                machine.write::<u32>(slot + 4, ls);
-                machine.write::<u32>(slot + 8, lo);
-            }
-            let last = base + 16 + (n as u64) * 12;
-            machine.write::<u32>(last, 0);
-            machine.write::<u32>(last + 4, 0);
-            machine.write::<u32>(last + 8, 0);
-        } else {
-            i += 1;
-        }
-    }
-    machine.write::<u32>(base + 8, n as u32);
-    for idx in 0..dos_abi::MAX_PHYS_MAPPINGS {
-        let slot = dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, phys_map)) + (idx as u64) * 20;
-        let pc = machine.read::<u32>(slot + 12);
-        if pc != 0 && owner.is_none_or(|o| machine.read::<u32>(slot + 16) == o) {
-            let vb = machine.read::<u32>(slot + 8);
-            if crate::kernel::memory::user_pages((vb >> 12) as usize, pc as usize) {
-                crate::kernel::memory::reset(machine, (vb >> 12) as usize, pc as usize);
-            }
-            for w in 0..5u64 {
-                machine.write::<u32>(slot + w * 4, 0);
-            }
-        }
-    }
-}
 
 // Win16 shares the same PM DOS state, selector decoder, handle table, and
 // interrupt continuations as a 16-bit DOS extender.

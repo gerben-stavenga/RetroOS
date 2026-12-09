@@ -13,12 +13,7 @@ pub(super) fn log_dos_byte(c: u8) {
     }
 }
 
-pub(in crate::kernel::dos) fn dos_putchar<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, c: u8) {
-    // Mirror to the log stream. This is the half worth keeping: the log is
-    // unowned and non-ephemeral, so a program's output survives the scroll and
-    // shows up in order next to everything else, whoever holds the screen.
+pub(in crate::kernel::dos) fn dos_putchar<A: crate::Core>(_machine: &mut A, _dos: &mut thread::DosState<A>, c: u8) {
+    // Mirror to the log stream; screen teletype rendering runs in Ring-3 DOS.DLL.
     log_dos_byte(c);
-    // Render through DOS's own teletype — the same one INT 10h AH=0Eh uses,
-    // on the BDA cursor that DOS programs read directly.
-    crate::kernel::dos::bios::video::teletype(machine, dos, c, 0x07);
 }

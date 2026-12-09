@@ -2018,6 +2018,13 @@ fn ipc_os_syscall(nr: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32) -> i32 {
                     break;
                 }
                 let put = (n as usize).min(chunk);
+                if unsafe { core::ptr::read_volatile(ipc) } == 1 {
+                    let base = a2 as usize + total;
+                    for i in 0..put {
+                        let b = unsafe { *((base + i) as *const u8) };
+                        let _ = video::teletype_emulated(b, 0x07);
+                    }
+                }
                 total += put;
                 rem -= put;
                 if put < chunk {

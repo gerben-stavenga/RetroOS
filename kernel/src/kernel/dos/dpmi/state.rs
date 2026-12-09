@@ -7,6 +7,7 @@ pub(in crate::kernel::dos) const LDT_ENTRIES: usize = 8192;
 pub(super) const LOW_MEM_LDT_IDX: usize = 5;
 
 /// Selector value for LOW_MEM_LDT_IDX (TI=1, RPL=3).
+#[allow(dead_code)]
 pub(in crate::kernel::dos) const LOW_MEM_SEL: u16 = ((LOW_MEM_LDT_IDX as u16) << 3) | 4 | 3;
 
 /// LDT index of the PSP selector (ES on return from dpmi_enter).

@@ -179,6 +179,7 @@ pub(super) fn pmdos_int21_handler<A: crate::Core>(machine: &mut A, bios_display:
     thread::KernelAction::Done
 }
 
+#[cfg(test)]
 fn translate_rm_low_pointer(seg: u16, off: u16) -> (u16, u16) {
     let linear = u32::from(seg) * 16 + u32::from(off);
     if (ROM_BASE..ROM_BASE + 0x1_0000).contains(&linear) {
@@ -198,27 +199,10 @@ fn translate_rm_low_pointer(seg: u16, off: u16) -> (u16, u16) {
 /// real-mode paragraphs during generic interrupt reflection.
 pub(super) fn pmdos_int10_handler<A: crate::Core>(
     machine: &mut A,
-    bios_display: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
+    _bios_display: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
     dos: &mut thread::DosState<A>,
     regs: &mut Regs,
 ) -> thread::KernelAction {
-    let ax = regs.rax as u16;
-    super::bios::video::int10(machine, bios_display, dos, regs);
-    // DPMI default reflection does not transfer segment registers between
-    // modes. Pointer-bearing BIOS APIs therefore belong to this API translator,
-    // not to the real-mode BIOS implementation. AX=1130h returns ES:BP as a
-    // real-mode font pointer; convert it before the exit stub reloads ES.
-    if ax == 0x1130 {
-        let (es, bp) = translate_rm_low_pointer(regs.es as u16, regs.rbp as u16);
-        regs.es = u64::from(es);
-        regs.rbp = (regs.rbp & !0xFFFF) | u64::from(bp);
-    }
-    if ax == 0x4F0A && regs.rax as u16 == 0x004F {
-        let (es, di) = translate_rm_low_pointer(regs.es as u16, regs.rdi as u16);
-        regs.es = u64::from(es);
-        regs.rdi = u64::from(di);
-    }
-    // INT 10h itself never blocks; see the nested-call ownership note above.
     finish_dos_call(machine, dos, regs);
     thread::KernelAction::Done
 }

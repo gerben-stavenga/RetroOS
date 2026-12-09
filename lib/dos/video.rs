@@ -56,11 +56,6 @@ fn is_emulated_vga() -> bool {
 }
 
 #[inline]
-fn is_emulated_legacy() -> bool {
-    is_emulated_vga() && vga_regs().enabled.get() != 0
-}
-
-#[inline]
 fn is_text_mode(mode: u8) -> bool {
     matches!(mode, 0..=3 | 7)
 }
@@ -130,7 +125,44 @@ fn resolve_seg_off(is_rm: bool, use32: bool, seg: u16, off: u32) -> u32 {
 }
 
 #[inline]
+fn hw_outb(port: u16, val: u8) {
+    unsafe {
+        core::arch::asm!("out dx, al", in("dx") port, in("al") val, options(nomem, nostack, preserves_flags));
+    }
+}
+
+#[inline]
+fn hw_inb(port: u16) -> u8 {
+    let val: u8;
+    unsafe {
+        core::arch::asm!("in al, dx", in("dx") port, out("al") val, options(nomem, nostack, preserves_flags));
+    }
+    val
+}
+
+#[inline]
+fn vga_outb(regs: &planar::Registers, port: u16, val: u8) {
+    if is_emulated_vga() {
+        let _ = regs.vga_out(port, u16::from(val), false);
+    } else {
+        hw_outb(port, val);
+    }
+}
+
+#[inline]
+fn vga_inb(regs: &planar::Registers, port: u16) -> u8 {
+    if is_emulated_vga() {
+        regs.vga_in(port).unwrap_or(0)
+    } else {
+        hw_inb(port)
+    }
+}
+
+#[inline]
 fn trapped_window(regs: &planar::Registers) -> Option<(u32, u32)> {
+    if !is_emulated_vga() {
+        return None;
+    }
     match regs.cpu_aperture() {
         planar::CpuAperture::Trapped { range } => {
             Some((u32::from(range.start_page) * 4096, u32::from(range.end_page) * 4096))
@@ -178,8 +210,13 @@ fn video_write_u16(regs: &planar::Registers, planes: planar::Memory<'_>, addr: u
 
 #[inline]
 fn bios_write_crtc(regs: &planar::Registers, index: u8, value: u8) {
-    regs.crtc_index.set(index);
-    regs.crtc.set(usize::from(index), value);
+    if is_emulated_vga() {
+        regs.crtc_index.set(index);
+        regs.crtc.set(usize::from(index), value);
+    } else {
+        hw_outb(0x3D4, index);
+        hw_outb(0x3D5, value);
+    }
 }
 
 #[inline]
@@ -411,7 +448,7 @@ pub(crate) fn sync_bda_cursor_from_crtc() {
 }
 
 pub(crate) fn teletype_emulated(ch: u8, fg: u8) -> bool {
-    if !is_emulated_legacy() {
+    if is_emulated_vga() && vga_regs().enabled.get() == 0 {
         return false;
     }
     let regs = vga_regs();
@@ -589,10 +626,27 @@ fn bios_clear_framebuffer(regs: &planar::Registers, planes: planar::Memory<'_>, 
 }
 
 fn vga_ac_write(regs: &planar::Registers, idx: u8, val: u8) {
-    regs.ac_pending_data.set(0);
-    let _ = regs.vga_out(0x3C0, u16::from(idx), false);
-    let _ = regs.vga_out(0x3C0, u16::from(val), false);
-    let _ = regs.vga_out(0x3C0, 0x20, false);
+    if is_emulated_vga() {
+        regs.ac_pending_data.set(0);
+    } else {
+        let _ = hw_inb(0x3DA);
+    }
+    vga_outb(regs, 0x3C0, idx);
+    vga_outb(regs, 0x3C0, val);
+    vga_outb(regs, 0x3C0, 0x20);
+}
+
+fn vga_ac_read(regs: &planar::Registers, idx: u8) -> u8 {
+    if is_emulated_vga() {
+        regs.ac.get(usize::from(idx))
+    } else {
+        let _ = hw_inb(0x3DA);
+        hw_outb(0x3C0, idx);
+        let old = hw_inb(0x3C1);
+        let _ = hw_inb(0x3DA);
+        hw_outb(0x3C0, 0x20);
+        old
+    }
 }
 
 fn set_cga_compat_palette(regs: &planar::Registers, function: u8, value: u8) {
@@ -604,13 +658,13 @@ fn set_cga_compat_palette(regs: &planar::Registers, function: u8, value: u8) {
             }
             vga_ac_write(regs, 0, background);
             for idx in 1..4u8 {
-                let old = regs.ac.get(usize::from(idx));
+                let old = vga_ac_read(regs, idx);
                 vga_ac_write(regs, idx, (old & !0x10) | (value & 0x10));
             }
         }
         1 => {
             for idx in 1..4u8 {
-                let old = regs.ac.get(usize::from(idx));
+                let old = vga_ac_read(regs, idx);
                 vga_ac_write(regs, idx, (old & !1) | (value & 1));
             }
         }
@@ -821,14 +875,6 @@ pub(crate) fn handle_int10(
     if ah == 0x4F {
         return handle_vbe(is_rm, use32, eax, ebx, ecx, edx, edi, es);
     }
-    if !is_emulated_vga() {
-        // The real video BIOS performs legacy services on the physical
-        // display; a legacy mode set leaves any VBE mode.
-        if ah == 0x00 {
-            vga_regs().set_display(planar::Display::Vga);
-        }
-        return false;
-    }
     let regs = vga_regs();
     let planes = vga_planes();
     match ah {
@@ -840,11 +886,23 @@ pub(crate) fn handle_int10(
             };
             let palette: u8 = if mode == 6 { 0x3F } else { 0x30 };
 
-            set_emulated_mode(regs, planes, mode, clear);
-            let _ = regs.port_write_full(0x3D8, u16::from(mode_ctl), false);
-            let _ = regs.port_write_full(0x3D9, u16::from(palette), false);
-            if clear {
-                bios_clear_framebuffer(regs, planes, mode);
+            if is_emulated_vga() {
+                set_emulated_mode(regs, planes, mode, clear);
+                let _ = regs.port_write_full(0x3D8, u16::from(mode_ctl), false);
+                let _ = regs.port_write_full(0x3D9, u16::from(palette), false);
+                if clear {
+                    bios_clear_framebuffer(regs, planes, mode);
+                }
+            } else {
+                regs.set_display(planar::Display::Vga);
+                let _ = os_syscall5(
+                    dos_abi::SYS_DISPLAY,
+                    dos_abi::DISPLAY_SET_MODE,
+                    u32::from(ax & 0xFF),
+                    0,
+                    0,
+                    0,
+                );
             }
 
             let cols: u16 = match mode {
@@ -982,52 +1040,56 @@ pub(crate) fn handle_int10(
                 }
                 0x02 => {
                     let tbl = resolve_seg_off(is_rm, false, *es, *edx);
-                    regs.ac_pending_data.set(0);
+                    if is_emulated_vga() {
+                        regs.ac_pending_data.set(0);
+                    } else {
+                        let _ = hw_inb(0x3DA);
+                    }
                     for i in 0..16u8 {
                         let b = unsafe { flat_read_u8(tbl + u32::from(i)) };
-                        let _ = regs.vga_out(0x3C0, u16::from(i), false);
-                        let _ = regs.vga_out(0x3C0, u16::from(b), false);
+                        vga_outb(regs, 0x3C0, i);
+                        vga_outb(regs, 0x3C0, b);
                     }
                     let ov = unsafe { flat_read_u8(tbl + 16) };
-                    let _ = regs.vga_out(0x3C0, 0x11, false);
-                    let _ = regs.vga_out(0x3C0, u16::from(ov), false);
-                    let _ = regs.vga_out(0x3C0, 0x20, false);
+                    vga_outb(regs, 0x3C0, 0x11);
+                    vga_outb(regs, 0x3C0, ov);
+                    vga_outb(regs, 0x3C0, 0x20);
                 }
                 0x03 => {
                     let blink = (*ebx & 1) != 0;
-                    let cur = regs.ac.get(0x10);
+                    let cur = vga_ac_read(regs, 0x10);
                     let val = if blink { cur | 0x08 } else { cur & !0x08 };
                     vga_ac_write(regs, 0x10, val);
                 }
                 0x10 => {
-                    let _ = regs.vga_out(0x3C8, (*ebx & 0xFF) as u16, false);
-                    let _ = regs.vga_out(0x3C9, ((*edx >> 8) & 0xFF) as u16, false);
-                    let _ = regs.vga_out(0x3C9, ((*ecx >> 8) & 0xFF) as u16, false);
-                    let _ = regs.vga_out(0x3C9, (*ecx & 0xFF) as u16, false);
+                    vga_outb(regs, 0x3C8, (*ebx & 0xFF) as u8);
+                    vga_outb(regs, 0x3C9, ((*edx >> 8) & 0xFF) as u8);
+                    vga_outb(regs, 0x3C9, ((*ecx >> 8) & 0xFF) as u8);
+                    vga_outb(regs, 0x3C9, (*ecx & 0xFF) as u8);
                 }
                 0x12 => {
                     let tbl = resolve_seg_off(is_rm, false, *es, *edx);
                     let n = ((*ecx & 0xFFFF) as u32) * 3;
-                    let _ = regs.vga_out(0x3C8, (*ebx & 0xFF) as u16, false);
+                    vga_outb(regs, 0x3C8, (*ebx & 0xFF) as u8);
                     for i in 0..n {
                         let b = unsafe { flat_read_u8(tbl + i) };
-                        let _ = regs.vga_out(0x3C9, u16::from(b), false);
+                        vga_outb(regs, 0x3C9, b);
                     }
                 }
                 0x15 => {
-                    let _ = regs.vga_out(0x3C7, (*ebx & 0xFF) as u16, false);
-                    let r = u32::from(regs.vga_in(0x3C9).unwrap_or(0));
-                    let g = u32::from(regs.vga_in(0x3C9).unwrap_or(0));
-                    let b = u32::from(regs.vga_in(0x3C9).unwrap_or(0));
+                    vga_outb(regs, 0x3C7, (*ebx & 0xFF) as u8);
+                    let r = u32::from(vga_inb(regs, 0x3C9));
+                    let g = u32::from(vga_inb(regs, 0x3C9));
+                    let b = u32::from(vga_inb(regs, 0x3C9));
                     *edx = (*edx & !0xFF00) | (r << 8);
                     *ecx = (*ecx & !0xFFFF) | (g << 8) | b;
                 }
                 0x17 => {
                     let tbl = resolve_seg_off(is_rm, false, *es, *edx);
                     let n = ((*ecx & 0xFFFF) as u32) * 3;
-                    let _ = regs.vga_out(0x3C7, (*ebx & 0xFF) as u16, false);
+                    vga_outb(regs, 0x3C7, (*ebx & 0xFF) as u8);
                     for i in 0..n {
-                        let v = regs.vga_in(0x3C9).unwrap_or(0);
+                        let v = vga_inb(regs, 0x3C9);
                         unsafe { flat_write_u8(tbl + i, v) };
                     }
                 }

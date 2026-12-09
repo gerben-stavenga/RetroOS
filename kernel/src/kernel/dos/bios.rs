@@ -281,15 +281,16 @@ fn seed_bda<A: crate::Core>(machine: &mut A) {
 /// the old C BIOS's `interrupt` handlers.
 pub(super) fn dispatch<A: crate::Core>(
     machine: &mut A,
-    bios_display: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
-    dos: &mut super::DosState<A>,
+    _bios_display: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
+    _dos: &mut super::DosState<A>,
     regs: &mut Regs,
 ) -> thread::KernelAction {
     let ip = vm86_ip(regs);
     let int_num = ip.wrapping_sub(super::dosabi::ROM_VEC_OFF + 1) as u8;
 
     match int_num {
-        0x10 => video::int10(machine, bios_display, dos, regs),
+        // INT 10h video BIOS runs in Ring-3 DOS.DLL (`lib/dos/video.rs`).
+        0x10 => {}
         _ => {} // plain IRET — a real BIOS leaves no vector null
     }
 
