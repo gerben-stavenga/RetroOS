@@ -194,6 +194,18 @@ fn video_write_u8(regs: &planar::Registers, planes: planar::Memory<'_>, addr: u3
     }
 }
 
+pub(crate) fn mouse_read_text_attr(addr: u32) -> u8 {
+    let regs = vga_regs();
+    let planes = vga_planes();
+    (video_read_u16(regs, planes, addr) >> 8) as u8
+}
+
+pub(crate) fn mouse_write_text_attr(addr: u32, attr: u8) {
+    let regs = vga_regs();
+    let planes = vga_planes();
+    video_write_u8(regs, planes, addr, attr);
+}
+
 #[inline]
 fn video_read_u16(regs: &planar::Registers, planes: planar::Memory<'_>, addr: u32) -> u16 {
     let lo = video_read_u8(regs, planes, addr);
@@ -1262,14 +1274,33 @@ fn display_call(op: u32, a: u32, b: u32, c: u32) -> i32 {
     os_syscall5(dos_abi::SYS_DISPLAY, op, a, b, c, 0)
 }
 
-/// The native display's mode catalogue, as published by the driver.
+/// The native display's mode catalogue, fetched in chunks over `IPC_VA`.
 fn native_vbe_modes() -> &'static [dos_abi::VbeModeDesc] {
-    if display_call(dos_abi::DISPLAY_QUERY_MODES, 0, 0, 0) != 0 {
-        return &[];
-    }
     let data = dos_data();
-    let count = (data.native_vbe_count as usize).min(data.native_vbe_modes.len());
-    &data.native_vbe_modes[..count]
+    let cap = data.native_vbe_modes.len();
+    let desc_size = core::mem::size_of::<dos_abi::VbeModeDesc>();
+    let ipc = arch_abi::landing::IPC_VA as usize as *const u8;
+    let mut total = 0usize;
+    while total < cap {
+        let rc = display_call(dos_abi::DISPLAY_QUERY_MODES, total as u32, 0, 0);
+        if rc <= 0 {
+            break;
+        }
+        let got = (rc as usize).min(cap - total).min(arch_abi::PAGE_SIZE / desc_size);
+        for i in 0..got {
+            let mut bytes = [0u8; core::mem::size_of::<dos_abi::VbeModeDesc>()];
+            unsafe {
+                core::ptr::copy_nonoverlapping(ipc.add(i * desc_size), bytes.as_mut_ptr(), desc_size);
+            }
+            data.native_vbe_modes[total + i] = dos_abi::VbeModeDesc::from_bytes(bytes);
+        }
+        total += got;
+        if got < arch_abi::PAGE_SIZE / desc_size {
+            break;
+        }
+    }
+    data.native_vbe_count = total as u32;
+    &data.native_vbe_modes[..total]
 }
 
 /// A mode of the emulated SVGA: every mode is both banked and linear.

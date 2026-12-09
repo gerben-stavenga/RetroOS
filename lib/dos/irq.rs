@@ -15,7 +15,7 @@ use dos_abi::{
     DPMI_CLIENT_USE32, DosDllData, DosDllHeader, HOST_STACK_PM16_SEL, HOST_STACK_PM32_SEL,
     HostContinuation, ROM_SEG, ROM_SEL, ROM_VEC_OFF, SharedLockedStack, SharedMouseState,
     StackCursors, USER_CS, USER_DS, USER_EV_HW_IRQ_CLEAR, USER_EV_HW_IRQ_RAISE, USER_EV_KEY,
-    USER_EV_PIC_SYNC, USER_EV_TICK, USER_EV_VIP, USER_INT_SEL,
+    USER_EV_MOUSE, USER_EV_PIC_SYNC, USER_EV_TICK, USER_EV_VIP, USER_INT_SEL,
 };
 
 #[unsafe(no_mangle)]
@@ -764,6 +764,87 @@ fn resume_continuation_from_stub(ls: &mut SharedLockedStack, regs: &mut Regs) ->
     if was_outermost { 0 } else { 2 }
 }
 
+fn apply_mouse_packet(dx: i16, dy: i16, buttons: u8) {
+    let mut buf = [0u8; dos_abi::SharedMouseState::SIZE];
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            dos_abi::DLL_MOUSE_STATE_ADDR as usize as *const u8,
+            buf.as_mut_ptr(),
+            buf.len(),
+        );
+    }
+    let mut sm = dos_abi::SharedMouseState::from_bytes(buf);
+    if sm.initialized == 0 {
+        sm = dos_abi::SharedMouseState::reset_state();
+    }
+    sm.accum_dx = sm.accum_dx.saturating_add(dx as i32);
+    sm.accum_dy = sm.accum_dy.saturating_add(dy as i32);
+    sm.x = (sm.x as i32 + dx as i32).clamp(sm.min_x as i32, sm.max_x as i32) as i16;
+    sm.y = (sm.y as i32 + dy as i32).clamp(sm.min_y as i32, sm.max_y as i32) as i16;
+    let prev = sm.buttons;
+    let cur = buttons;
+    sm.buttons = cur;
+
+    if sm.show_count <= 0 {
+        let mode = unsafe { flat_read_u8(0x0449) & 0x7F };
+        if !matches!(mode, 0..=3 | 7) {
+            sm.drawn_at = 0xFFFF;
+        } else {
+            let col = (sm.x >> 3) as u32;
+            let row = (sm.y >> 3) as u32;
+            if col < 80 && row < 25 {
+                let offset = (row * 80 + col) as u16;
+                if sm.drawn_at != offset {
+                    if sm.drawn_at != 0xFFFF {
+                        let old_cell = 0xB8000u32 + u32::from(sm.drawn_at) * 2 + 1;
+                        crate::video::mouse_write_text_attr(old_cell, sm.saved_attr);
+                    }
+                    let cell = 0xB8000u32 + u32::from(offset) * 2;
+                    sm.saved_attr = crate::video::mouse_read_text_attr(cell);
+                    crate::video::mouse_write_text_attr(cell + 1, sm.saved_attr ^ 0x77);
+                    sm.drawn_at = offset;
+                }
+            }
+        }
+    }
+
+    let mut cond: u16 = 0;
+    if dx != 0 || dy != 0 { cond |= 0x01; }
+    let pressed = !prev & cur;
+    let released = prev & !cur;
+    for button in 0..3 {
+        let bit = 1u8 << button;
+        if pressed & bit != 0 {
+            sm.press_count[button] = sm.press_count[button].saturating_add(1);
+            sm.last_press_x[button] = sm.x;
+            sm.last_press_y[button] = sm.y;
+        }
+        if released & bit != 0 {
+            sm.release_count[button] = sm.release_count[button].saturating_add(1);
+            sm.last_release_x[button] = sm.x;
+            sm.last_release_y[button] = sm.y;
+        }
+    }
+    if pressed  & 0x01 != 0 { cond |= 0x02; }
+    if released & 0x01 != 0 { cond |= 0x04; }
+    if pressed  & 0x02 != 0 { cond |= 0x08; }
+    if released & 0x02 != 0 { cond |= 0x10; }
+    if pressed  & 0x04 != 0 { cond |= 0x20; }
+    if released & 0x04 != 0 { cond |= 0x40; }
+
+    sm.pending_cond |= cond;
+    sm.last_dx = sm.last_dx.saturating_add(dx);
+    sm.last_dy = sm.last_dy.saturating_add(dy);
+    let out = sm.to_bytes();
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            out.as_ptr(),
+            dos_abi::DLL_MOUSE_STATE_ADDR as usize as *mut u8,
+            out.len(),
+        );
+    }
+}
+
 fn poll_event_ring(
     ls: &mut SharedLockedStack,
     regs: &mut Regs,
@@ -771,11 +852,17 @@ fn poll_event_ring(
     now_ns: u64,
 ) -> u32 {
     let ring = &mut dos_data().event_ring;
-    while let Some((kind, payload)) = ring.pop() {
+    while let Some((kind, payload)) = ring.pop64() {
         match kind {
             USER_EV_KEY => chip.vkbd.push_key(payload as u8, (payload & 0x0100) == 0),
             USER_EV_HW_IRQ_RAISE => chip.vpic.raise(payload as u8),
             USER_EV_HW_IRQ_CLEAR => chip.vpic.clear_request(payload as u8),
+            USER_EV_MOUSE => {
+                let buttons = (payload & 0xFF) as u8;
+                let dx = ((payload >> 8) & 0xFFFF) as u16 as i16;
+                let dy = ((payload >> 24) & 0xFFFF) as u16 as i16;
+                apply_mouse_packet(dx, dy, buttons);
+            }
             USER_EV_TICK | USER_EV_VIP | USER_EV_PIC_SYNC => {}
             _ => {}
         }

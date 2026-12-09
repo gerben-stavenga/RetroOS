@@ -5,11 +5,11 @@ use arch_abi::{Regs, landing};
 use instruction::IoSize;
 use x86_interp::{self as interpreter, Access, SegmentView, Segments, Stop};
 use dos_abi::{
-    DOS_CLOCK_PAGE_BASE, DosClockPage, FAST_FILE_MAP_BASE,
+    FAST_FILE_MAP_BASE,
     LOWMEM_VM86_RESUME_ADDR, ROM_SEL, ROM_VM86_RESUME_OFF, USER_CS, USER_DS,
     VGA_USER_REGS_BASE, VGA_USER_VRAM_BASE,
 };
-const _: () = assert!((DOS_CLOCK_PAGE_BASE as u64) + 4096 <= landing::RESERVED_BASE);
+const _: () = assert!((VGA_USER_REGS_BASE as u64) + 4096 <= landing::RESERVED_BASE);
 
 use crate::irq::{USER_PF_CTX_DATA, dos_data, fallback_now_ns};
 
@@ -623,7 +623,7 @@ fn mul_u64_u64_shr32(a: u64, b: u64) -> u64 {
 
 #[inline(always)]
 fn dos_now_ns() -> Option<u64> {
-    let clk = unsafe { core::ptr::read_volatile(DOS_CLOCK_PAGE_BASE as *const DosClockPage) };
+    let clk = unsafe { core::ptr::read_volatile(landing::TIME_VA as usize as *const landing::TimeData) };
     if clk.tsc_ns_mult == 0 {
         return None;
     }

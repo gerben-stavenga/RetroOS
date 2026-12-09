@@ -257,6 +257,9 @@ pub struct PcMachine {
     pub key_queue: [u16; 32],
     pub key_head: u8,
     pub key_tail: u8,
+    pub mouse_queue: [(i16, i16, u8); 16],
+    pub mouse_head: u8,
+    pub mouse_tail: u8,
     pub mouse: MouseState,
     pub vga: DosVideo,
     /// The 3dfx Voodoo board. Native-BIOS machines expose it only when boot
@@ -317,9 +320,44 @@ impl PcMachine {
     }
 
     #[inline]
+    pub fn push_mouse(&mut self, dx: i16, dy: i16, buttons: u8) {
+        let next = (self.mouse_tail + 1) & 15;
+        if next == self.mouse_head {
+            return;
+        }
+        self.mouse_queue[self.mouse_tail as usize] = (dx, dy, buttons);
+        self.mouse_tail = next;
+    }
+
+    #[inline]
+    pub fn peek_mouse(&self) -> Option<(i16, i16, u8)> {
+        if self.mouse_head == self.mouse_tail {
+            None
+        } else {
+            Some(self.mouse_queue[self.mouse_head as usize])
+        }
+    }
+
+    #[inline]
+    pub fn pop_mouse(&mut self) -> Option<(i16, i16, u8)> {
+        if self.mouse_head == self.mouse_tail {
+            return None;
+        }
+        let m = self.mouse_queue[self.mouse_head as usize];
+        self.mouse_head = (self.mouse_head + 1) & 15;
+        Some(m)
+    }
+
+    #[inline]
+    pub fn has_mouse(&self) -> bool {
+        self.mouse_head != self.mouse_tail
+    }
+
+    #[inline]
     pub fn has_pending_ring_work(&self, now_ns: u64) -> bool {
         now_ns >= self.next_timer_ns
             || self.has_keys()
+            || self.has_mouse()
             || self.irq_lines.has_changes()
             || self.irq_pending
             || crate::kernel::net::lan::serial_has_rx()
@@ -353,96 +391,17 @@ impl AudioDevices {
 
 /// Microsoft Mouse driver (INT 33h) state. Updated by the IRQ 12 packet
 /// Ring-0 callback-in-flight bracket save for `INT 33h AX=000Ch`.
-/// The mouse driver state itself lives in Ring-3 `DOS.DLL` (`DLL_MOUSE_STATE_ADDR`).
+/// Mouse packets are delivered via `UserEventRing` (`USER_EV_MOUSE`) and
+/// processed entirely in Ring-3 `DOS.DLL`.
 pub struct MouseState {
     pub cb_in_flight: bool,
 }
-
-const VGA_TEXT_BASE: u32 = 0xB8000;
 
 impl MouseState {
     pub const fn new() -> Self {
         Self {
             cb_in_flight: false,
         }
-    }
-
-    /// Apply one PS/2 packet into `SharedMouseState` at `DLL_MOUSE_STATE_ADDR`
-    /// and update the text-mode cursor if visible.
-    pub fn apply_packet<A: crate::Core>(
-        &mut self,
-        machine: &mut A,
-        vga: &mut DosVideo,
-        _regs: &mut Regs,
-        dx: i16,
-        dy: i16,
-        buttons: u8,
-    ) -> u16 {
-        let mut buf = [0u8; dos_abi::SharedMouseState::SIZE];
-        machine.copy_from(dos_abi::DLL_MOUSE_STATE_ADDR as u64, &mut buf);
-        let mut sm = dos_abi::SharedMouseState::from_bytes(buf);
-        if sm.initialized == 0 {
-            sm = dos_abi::SharedMouseState::reset_state();
-        }
-        sm.accum_dx = sm.accum_dx.saturating_add(dx as i32);
-        sm.accum_dy = sm.accum_dy.saturating_add(dy as i32);
-        sm.x = (sm.x as i32 + dx as i32).clamp(sm.min_x as i32, sm.max_x as i32) as i16;
-        sm.y = (sm.y as i32 + dy as i32).clamp(sm.min_y as i32, sm.max_y as i32) as i16;
-        let prev = sm.buttons;
-        let cur = buttons;
-        sm.buttons = cur;
-
-        if sm.show_count <= 0 {
-            if !matches!(super::bios::Bda::video_mode(machine), 0..=3 | 7) {
-                sm.drawn_at = 0xFFFF;
-            } else {
-                let col = (sm.x >> 3) as u32;
-                let row = (sm.y >> 3) as u32;
-                if col < 80 && row < 25 {
-                    let offset = (row * 80 + col) as u16;
-                    if sm.drawn_at != offset {
-                        if sm.drawn_at != 0xFFFF {
-                            let old_cell = (VGA_TEXT_BASE + sm.drawn_at as u32 * 2 + 1) as usize;
-                            vga::copy_to_guest(machine, vga, old_cell, &[sm.saved_attr]);
-                        }
-                        let cell = (VGA_TEXT_BASE + offset as u32 * 2) as usize;
-                        sm.saved_attr = (vga::read_video_word(machine, vga, cell) >> 8) as u8;
-                        vga::copy_to_guest(machine, vga, cell + 1, &[sm.saved_attr ^ 0x77]);
-                        sm.drawn_at = offset;
-                    }
-                }
-            }
-        }
-
-        let mut cond: u16 = 0;
-        if dx != 0 || dy != 0 { cond |= 0x01; }
-        let pressed = !prev & cur;
-        let released = prev & !cur;
-        for button in 0..3 {
-            let bit = 1u8 << button;
-            if pressed & bit != 0 {
-                sm.press_count[button] = sm.press_count[button].saturating_add(1);
-                sm.last_press_x[button] = sm.x;
-                sm.last_press_y[button] = sm.y;
-            }
-            if released & bit != 0 {
-                sm.release_count[button] = sm.release_count[button].saturating_add(1);
-                sm.last_release_x[button] = sm.x;
-                sm.last_release_y[button] = sm.y;
-            }
-        }
-        if pressed  & 0x01 != 0 { cond |= 0x02; }
-        if released & 0x01 != 0 { cond |= 0x04; }
-        if pressed  & 0x02 != 0 { cond |= 0x08; }
-        if released & 0x02 != 0 { cond |= 0x10; }
-        if pressed  & 0x04 != 0 { cond |= 0x20; }
-        if released & 0x04 != 0 { cond |= 0x40; }
-
-        sm.pending_cond |= cond;
-        sm.last_dx = sm.last_dx.saturating_add(dx);
-        sm.last_dy = sm.last_dy.saturating_add(dy);
-        machine.copy_to(dos_abi::DLL_MOUSE_STATE_ADDR as u64, &sm.to_bytes());
-        cond
     }
 }
 
@@ -534,6 +493,9 @@ impl PcMachine {
             key_queue: [0; 32],
             key_head: 0,
             key_tail: 0,
+            mouse_queue: [(0, 0, 0); 16],
+            mouse_head: 0,
+            mouse_tail: 0,
             mouse: MouseState::new(),
             vga,
             voodoo: crate::kernel::platform::get().voodoo_emulation.then(vvoodoo::VVoodoo::new),
@@ -801,7 +763,7 @@ fn dec_rep_count(regs: &mut Regs, addr32: bool) {
 /// clock here once stamped a program's first notes seconds ahead, the GM
 /// start delay). Called on every event-loop slice, including between clock
 /// wakeups when the PCM mixer does not run.
-pub fn queue_irq<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, regs: &mut Regs, event: crate::Irq) {
+pub fn queue_irq<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, _regs: &mut Regs, event: crate::Irq) {
     use crate::Irq;
     match event {
         Irq::Key(key) => {
@@ -812,7 +774,7 @@ pub fn queue_irq<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, regs: &mut
             pc.push_key(key);
         }
         Irq::Mouse { dx, dy, buttons } => {
-            let _ = pc.mouse.apply_packet(machine, &mut pc.vga, regs, dx, dy, buttons);
+            pc.push_mouse(dx, dy, buttons);
         }
         Irq::Hw(line) => {
             let mut audio = pc.audio.lock();

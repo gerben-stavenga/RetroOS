@@ -330,6 +330,7 @@ pub const USER_EV_HW_IRQ_CLEAR: u8 = 3;
 pub const USER_EV_TICK: u8 = 4;
 pub const USER_EV_VIP: u8 = 5;
 pub const USER_EV_PIC_SYNC: u8 = 6;
+pub const USER_EV_MOUSE: u8 = 7;
 
 #[repr(C, align(8))]
 #[derive(Clone, Copy)]
@@ -354,24 +355,34 @@ impl UserEventRing {
     }
 
     #[inline]
-    pub fn push(&mut self, kind: u8, payload: u32) -> bool {
+    pub fn push64(&mut self, kind: u8, payload: u64) -> bool {
         let next = (self.tail + 1) % (USER_EVENT_RING_CAP as u32);
         if next == self.head {
             return false;
         }
-        self.entries[self.tail as usize] = u64::from(kind) | (u64::from(payload) << 8);
+        self.entries[self.tail as usize] = u64::from(kind) | (payload << 8);
         self.tail = next;
         true
     }
 
     #[inline]
-    pub fn pop(&mut self) -> Option<(u8, u32)> {
+    pub fn push(&mut self, kind: u8, payload: u32) -> bool {
+        self.push64(kind, u64::from(payload))
+    }
+
+    #[inline]
+    pub fn pop64(&mut self) -> Option<(u8, u64)> {
         if self.head == self.tail {
             return None;
         }
         let raw = self.entries[self.head as usize];
         self.head = (self.head + 1) % (USER_EVENT_RING_CAP as u32);
-        Some(((raw & 0xFF) as u8, (raw >> 8) as u32))
+        Some(((raw & 0xFF) as u8, raw >> 8))
+    }
+
+    #[inline]
+    pub fn pop(&mut self) -> Option<(u8, u32)> {
+        self.pop64().map(|(k, p)| (k, p as u32))
     }
 }
 
@@ -496,12 +507,10 @@ impl SharedLockedStack {
 }
 
 const _: () = assert!(core::mem::size_of::<SharedLockedStack>() <= 0x600);
-/// Userspace 256 KiB VGA planar VRAM (`0xBFF0_0000..0xBFF3_FFFF`),
-/// `planar::Registers` page (`0xBFF4_0000..0xBFF4_0FFF`), and read-only
-/// calibrated TSC clock page (`0xBFF4_1000..0xBFF4_1FFF`).
+/// Userspace 256 KiB VGA planar VRAM (`0xBFF0_0000..0xBFF3_FFFF`) and
+/// `planar::Registers` page (`0xBFF4_0000..0xBFF4_0FFF`).
 pub const VGA_USER_VRAM_BASE: u32 = 0xBFF0_0000;
 pub const VGA_USER_REGS_BASE: u32 = 0xBFF4_0000;
-pub const DOS_CLOCK_PAGE_BASE: u32 = 0xBFF4_1000;
 pub const SVGA_LFB_BASE: u32 = 0x4000_0000;
 pub const SVGA_LFB_MAX_BYTES: u32 = 16 * 1024 * 1024;
 pub const VBE_MODE_LIST_CAPACITY: usize = 64;
@@ -550,6 +559,25 @@ impl VbeModeDesc {
         b[24..28].copy_from_slice(&self.framebuffer_bytes.to_le_bytes());
         b
     }
+
+    pub fn from_bytes(b: [u8; 28]) -> Self {
+        let mut masks = [0u8; 8];
+        masks.copy_from_slice(&b[14..22]);
+        Self {
+            number: u16::from_le_bytes([b[0], b[1]]),
+            width: u16::from_le_bytes([b[2], b[3]]),
+            height: u16::from_le_bytes([b[4], b[5]]),
+            banked_pitch: u16::from_le_bytes([b[6], b[7]]),
+            linear_pitch: u16::from_le_bytes([b[8], b[9]]),
+            bpp: b[10],
+            flags: b[11],
+            banked_pages: b[12],
+            linear_pages: b[13],
+            masks,
+            _pad: [0; 2],
+            framebuffer_bytes: u32::from_le_bytes([b[24], b[25], b[26], b[27]]),
+        }
+    }
 }
 const _: () = assert!(core::mem::offset_of!(VbeModeDesc, masks) == 14);
 const _: () = assert!(core::mem::offset_of!(VbeModeDesc, framebuffer_bytes) == 24);
@@ -558,16 +586,6 @@ const _: () = assert!(core::mem::offset_of!(VbeModeDesc, framebuffer_bytes) == 2
 pub const ROM_FONT_8X8_OFF: u32 = 0xC000;
 pub const ROM_FONT_8X14_OFF: u32 = 0xC800;
 pub const ROM_FONT_8X16_OFF: u32 = 0xD600;
-
-/// Read-only calibrated monotonic TSC clock parameters exposed to `DOS.DLL`.
-/// `now_ns = mul_u64_u64_shr32(rdtsc().wrapping_sub(tsc_epoch), tsc_ns_mult)`.
-/// `tsc_ns_mult == 0` means no stable user TSC clock is available.
-#[repr(C, align(8))]
-#[derive(Clone, Copy)]
-pub struct DosClockPage {
-    pub tsc_epoch: u64,
-    pub tsc_ns_mult: u64,
-}
 
 
 /// Fixed `LowMem` addresses (linear `< 0x1000`, accessed directly in `USER_DS`).

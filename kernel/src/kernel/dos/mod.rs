@@ -1695,6 +1695,15 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
         }
         let _ = dos.pc.pop_key();
     }
+    while let Some((dx, dy, buttons)) = dos.pc.peek_mouse() {
+        let payload = u64::from(buttons)
+            | (u64::from(dx as u16) << 8)
+            | (u64::from(dy as u16) << 24);
+        if !ring.push64(dos_abi::USER_EV_MOUSE, payload) {
+            break;
+        }
+        let _ = dos.pc.pop_mouse();
+    }
     let (raised, cleared) = dos.pc.irq_lines.take_changes();
     for irq in 0..16u32 {
         if raised & (1 << irq) != 0 {

@@ -185,7 +185,19 @@ const BRIDGE_BYTES: usize = 7;
 pub const fn bridge_va(v: u8) -> u64 { LANDING_VA + (BRIDGE + v as usize * BRIDGE_BYTES) as u64 }
 /// Start of the time data block in landing page 1.
 pub const TIME_VA: u64 = LANDING_VA + (STUBS + 0x800) as u64;
+/// Byte offset of [`TIME_VA`] inside the `LANDING_BYTES` image.
+pub const TIME_OFFSET: usize = STUBS + 0x800;
 const _: () = assert!(BRIDGE + INT_ENTRIES * BRIDGE_BYTES <= STUBS + 0x800);
+
+/// Read-only calibrated monotonic TSC clock parameters at [`TIME_VA`].
+/// `now_ns = mul_u64_u64_shr32(rdtsc().wrapping_sub(tsc_epoch), tsc_ns_mult)`.
+/// `tsc_ns_mult == 0` means no stable user TSC clock is available.
+#[repr(C, align(8))]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct TimeData {
+    pub tsc_epoch: u64,
+    pub tsc_ns_mult: u64,
+}
 
 // ---------------------------------------------------------------------------
 // Scratch page: what ring 0 records for [`REFLECT_VA`] (32-bit little endian)

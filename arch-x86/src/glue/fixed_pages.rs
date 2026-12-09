@@ -27,11 +27,24 @@ use arch_abi::UserPage;
 use crate::glue::paging::{self, Entries, Entry, PAGE_SIZE};
 
 #[repr(C, align(4096))]
-struct LandingPages([u8; landing::LANDING_BYTES]);
+struct LandingPages(core::cell::UnsafeCell<[u8; landing::LANDING_BYTES]>);
+unsafe impl Sync for LandingPages {}
 
 /// The global landing frames. Part of the kernel image, so they live forever
 /// and every mapping of them is `Borrowed`.
-static LANDING: LandingPages = LandingPages(landing::landing_image());
+static LANDING: LandingPages = LandingPages(core::cell::UnsafeCell::new(landing::landing_image()));
+
+/// Populate the universal read-only [`landing::TimeData`] block at
+/// [`landing::TIME_VA`]. Must be called once during single-core Ring-0 boot
+/// before releasing APs or running user code.
+pub fn init_time_data(tsc_epoch: u64, tsc_ns_mult: u64) {
+    let base = LANDING.0.get().cast::<u8>();
+    unsafe {
+        let dst = base.add(landing::TIME_OFFSET);
+        core::ptr::copy_nonoverlapping(tsc_epoch.to_le_bytes().as_ptr(), dst, 8);
+        core::ptr::copy_nonoverlapping(tsc_ns_mult.to_le_bytes().as_ptr(), dst.add(8), 8);
+    }
+}
 
 const _: () = assert!(
     arch_abi::PER_CORE_ALIAS_BASE

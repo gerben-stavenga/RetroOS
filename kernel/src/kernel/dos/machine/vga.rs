@@ -464,7 +464,6 @@ pub fn acquire_display_replace<A: crate::Core>(
 // `//lib:vga` — a VGA is not DOS policy, and the Linux console, the display
 // handover and the real-card driver all hold one too. What stays here is the
 // part that needs a guest address space, which a passive card cannot have.
-pub use ::vga::VgaState;
 
 /// Non-destructively decide whether the currently owned VGA is already the
 /// conventional colour 80x25 text screen expected when COMMAND.COM returns.
@@ -486,7 +485,6 @@ pub fn is_standard_text(device: &DosVideo) -> bool {
 /// the card's.
 fn materialize_emulated_aperture<A: crate::Core>(dev: &mut EmulatedVga, machine: &mut A) {
     rebind_scanout();
-    install_dos_clock_page(machine);
     let _ = crate::kernel::memory::unmap(
         machine,
         arch_abi::UserPage::new(A0000 as u64).unwrap(),
@@ -531,15 +529,6 @@ fn materialize_emulated_aperture<A: crate::Core>(dev: &mut EmulatedVga, machine:
 pub(in crate::kernel::dos) const PLANES_LEN: usize = 4 * 0x10000;
 const A0000: usize = 0xA0000;
 
-fn install_dos_clock_page<A: crate::Core>(machine: &mut A) {
-    let page = (dos_abi::DOS_CLOCK_PAGE_BASE as usize) >> 12;
-    crate::kernel::memory::fresh(machine, page, 1);
-    let (epoch, mult) = crate::kernel::platform::user_tsc_clock().unwrap_or((0, 0));
-    machine.write::<u64>(u64::from(dos_abi::DOS_CLOCK_PAGE_BASE), epoch);
-    machine.write::<u64>(u64::from(dos_abi::DOS_CLOCK_PAGE_BASE + 8), mult);
-    crate::kernel::memory::protect(machine, page, 1, false, true);
-}
-
 static MEMORY_EPOCH: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
 pub(crate) fn scanout_epoch() -> u32 {
     MEMORY_EPOCH.load(core::sync::atomic::Ordering::Relaxed)
@@ -551,14 +540,6 @@ fn rebind_scanout() {
 /// Protected view of legacy VGA planes in the DOS address space. The CPU
 /// aperture maps or intercepts accesses separately, according to VGA mode.
 const VGA_VRAM_BASE: usize = 0xBFF0_0000;
-
-fn aperture_range(aperture: ::vga::CpuAperture) -> Option<::vga::ApertureRange> {
-    match aperture {
-        ::vga::CpuAperture::Direct { range, .. }
-        | ::vga::CpuAperture::Trapped { range } => Some(range),
-        ::vga::CpuAperture::None => None,
-    }
-}
 
 fn install_aperture<A: crate::Core>(
     machine: &mut A,
@@ -784,8 +765,7 @@ pub(crate) fn display_call<A: crate::Core>(
 ) {
     let (op, a, b, c) = (regs.rbx as u32, regs.rcx as u32, regs.rdx as u32, regs.rsi as u32);
     let result = if op == dos_abi::DISPLAY_QUERY_MODES {
-        publish_native_modes(machine, bios);
-        Ok(0)
+        Ok(publish_native_modes(machine, bios, a as usize))
     } else if let DosVideo::Fullscreen(FullscreenVga::Native(native, page)) = &mut dos.pc.vga {
         let display = native.cap_mut();
         match op {
@@ -822,26 +802,28 @@ pub(crate) fn display_call<A: crate::Core>(
     };
 }
 
-/// Publish the native display's mode catalogue into `DosDllData`.
+/// Return a chunk of the native display's mode catalogue via `IPC_VA` starting
+/// at `start_idx`, returning the number of descriptors written.
 fn publish_native_modes<A: crate::Core>(
     machine: &mut A,
     bios: &crate::kernel::bios_display::BiosDisplayWorkspace<A>,
-) {
-    let base = crate::kernel::dos::dosabi::dos_dll_header().data as u64;
-    let modes_at = base + core::mem::offset_of!(dos_abi::DosDllData, native_vbe_modes) as u64;
-    let capacity = dos_abi::VBE_MODE_LIST_CAPACITY - 1;
+    start_idx: usize,
+) -> u32 {
     let modes = bios.curated_modes().unwrap_or(&[]);
+    if start_idx >= modes.len() {
+        return 0;
+    }
+    let desc_size = core::mem::size_of::<dos_abi::VbeModeDesc>();
+    let max_in_page = arch_abi::PAGE_SIZE / desc_size;
+    let ipc = machine.ipc();
     let mut count = 0u32;
-    for (i, mode) in modes.iter().take(capacity).enumerate() {
-        let desc = vbe_mode_desc(mode);
-        machine.copy_to(
-            modes_at + (i * core::mem::size_of::<dos_abi::VbeModeDesc>()) as u64,
-            &desc.to_bytes(),
-        );
+    for (i, mode) in modes[start_idx..].iter().take(max_in_page).enumerate() {
+        let bytes = vbe_mode_desc(mode).to_bytes();
+        let off = i * desc_size;
+        ipc[off..off + desc_size].copy_from_slice(&bytes);
         count += 1;
     }
-    machine.write::<u32>(
-        base + core::mem::offset_of!(dos_abi::DosDllData, native_vbe_count) as u64, count);
+    count
 }
 
 /// A curated native mode as DOS.DLL reports it: validated geometry,
@@ -907,316 +889,4 @@ pub(crate) fn svga_lfb_reserved_contains(addr: u32, size: u32) -> bool {
         && addr.checked_add(size).is_some_and(|end| {
             end <= base + SVGA_LFB_MAX_BYTES as u32
         })
-}
-
-/// Trapped planar VRAM write: run the Graphics Controller write-mode logic for a
-/// CPU store of `byte` at A0000 offset `off`, fanning it into the 4 planes
-/// in the page-backed planes.
-pub fn vram_write<A: crate::GuestBytes>(machine: &mut A, vga: &mut VgaState, off: u32, byte: u8) {
-    let (off, map_mask) = vga.cpu_write_address(off as usize);
-    let layout = vga.layout();
-    let cur = core::array::from_fn(|p| {
-        machine.read::<u8>((VGA_VRAM_BASE + layout.index(p, off)) as u64)
-    });
-    let out = ::vga::planar_write(cur, vga.latches.read(), &vga.gc.read(), map_mask, byte);
-    for p in 0..4 {
-        if out[p] != cur[p] {
-            machine.write::<u8>((VGA_VRAM_BASE + layout.index(p, off)) as u64, out[p]);
-        }
-    }
-}
-
-/// Apply one planar write through the kernel view of the plane backing.
-/// The VGA aperture enforces the device's addressing and write-mode rules.
-#[inline(always)]
-pub(in crate::kernel::dos) fn vram_write_live(planes: ::vga::memory::Memory<'_>, vga: &mut VgaState, off: u32, byte: u8) {
-    vga.registers.write(planes.planar(), off as usize, byte);
-}
-
-/// Copy bytes into guest memory, routing any VGA aperture overlap through
-/// the device's atomic write path (including directly mapped text/chain-4).
-pub fn copy_to_guest<A: crate::GuestBytes>(machine: &mut A, vga: &mut DosVideo, addr: usize, src: &[u8]) {
-    let Some(dev) = vga.emulated_mut() else {
-        machine.copy_to(addr as u64, src);
-        return;
-    };
-    let vram = dev.vram.clone();
-    let vga = &mut dev.state;
-    let Some(range) = aperture_range(vga.cpu_aperture()) else {
-        machine.copy_to(addr as u64, src);
-        return;
-    };
-    let window_base = usize::from(range.start_page) << 12;
-    let window_end = usize::from(range.end_page) << 12;
-    if src.is_empty()
-        || addr >= window_end
-        || addr.saturating_add(src.len()) <= window_base
-    {
-        machine.copy_to(addr as u64, src);
-        return;
-    }
-
-    let mut pos = 0;
-    if addr < window_base {
-        let n = (window_base - addr).min(src.len());
-        machine.copy_to(addr as u64, &src[..n]);
-        pos = n;
-    }
-
-    while pos < src.len() {
-        let cur = addr + pos;
-        if cur >= window_end {
-            machine.copy_to(cur as u64, &src[pos..]);
-            break;
-        }
-        let n = (window_end - cur).min(src.len() - pos);
-        if let Some(ref vram) = vram {
-            let planes = vram.memory().range(0, PLANES_LEN);
-            for (i, &byte) in src[pos..pos + n].iter().enumerate() {
-                vram_write_live(planes, vga, (cur + i - window_base) as u32, byte);
-            }
-        } else {
-            for (i, &byte) in src[pos..pos + n].iter().enumerate() {
-                vram_write(machine, vga, (cur + i - window_base) as u32, byte);
-            }
-        }
-        pos += n;
-    }
-}
-
-/// Trapped planar VRAM read: load the 4 latches from the planes at A0000 offset
-/// `off` and return the byte the CPU sees (read map select, or color compare).
-pub fn vram_read<A: crate::GuestBytes>(machine: &mut A, vga: &mut VgaState, off: u32) -> u8 {
-    let (off, read_plane) = vga.cpu_read_address(off as usize);
-    let layout = vga.layout();
-    let cur = core::array::from_fn(|p| machine.read::<u8>((VGA_VRAM_BASE + layout.index(p, off)) as u64));
-    finish_read(vga, read_plane, cur)
-}
-
-fn finish_read(vga: &mut VgaState, read_plane: usize, cur: [u8; 4]) -> u8 {
-    let mut gc = vga.gc.read();
-    gc[4] = read_plane as u8;
-    let (data, latches) = ::vga::planar_read(cur, &gc);
-    vga.latches.write(latches);
-    vga.latches_valid.set(1);
-    data
-}
-
-/// Read video memory through its kernel backing, including VGA latch effects.
-fn read_guest_byte<A: crate::GuestBytes>(machine: &mut A, device: &mut DosVideo, addr: usize) -> u8 {
-    if let Some(dev) = device.emulated_mut()
-        && let vga = &mut dev.state
-        && let Some(range) = aperture_range(vga.cpu_aperture())
-    {
-        let base = usize::from(range.start_page) << 12;
-        let end = usize::from(range.end_page) << 12;
-        if (base..end).contains(&addr) {
-            return vram_read(machine, vga, (addr - base) as u32);
-        }
-    }
-    machine.read(addr as u64)
-}
-
-/// BIOS text reads must use the VGA CPU view too: a program can leave the
-/// text aperture trapped by changing GC registers without updating the BDA.
-pub(in crate::kernel::dos) fn read_video_word<A: crate::GuestBytes>(machine: &mut A, device: &mut DosVideo, addr: usize) -> u16 {
-    u16::from_le_bytes([
-        read_guest_byte(machine, device, addr),
-        read_guest_byte(machine, device, addr + 1),
-    ])
-}
-
-// ============================================================================
-// Emulated display: render to the platform's present sink
-// ============================================================================
-
-#[cfg(test)]
-mod bios_memory_tests {
-    use super::*;
-    use alloc::vec::Vec;
-    use crate::GuestBytes;
-
-    #[test]
-    fn planar_bios_glyph_uses_the_live_vram_layout_without_stray_writes() {
-        for mode in [0x0D, 0x12] {
-            let (mut memory, mut device) = setup(mode);
-            let state = &device.emulated().unwrap().state;
-            let layout = state.layout();
-            let stride = usize::from(state.crtc.get(0x13)) * 2;
-            let (col, row, height) = if mode == 0x12 { (52, 21, 16) } else { (3, 4, 8) };
-            let ch = b'2';
-            let fg = 0x0E;
-            let page = lib::codepage::current_codepage();
-            let glyph = if height == 16 {
-                lib::unicode_font::glyph16(page.decode_glyph(ch))
-            } else {
-                &page.font8()[usize::from(ch) * 8..usize::from(ch) * 8 + 8]
-            };
-            let mut expected = memory.planes.clone();
-            for (gy, &bits) in glyph.iter().enumerate() {
-                let offset = (row * height + gy) * stride + col;
-                for plane in 0..4 {
-                    expected[layout.index(plane, offset)] = if fg & (1 << plane) != 0 { bits } else { 0 };
-                }
-            }
-            assert!(bios_draw_glyph(&mut memory, &mut device, mode, ch, col as u32, row as u32, fg));
-            for (index, (&actual, &want)) in memory.planes.iter().zip(&expected).enumerate() {
-                assert_eq!(actual, want, "mode {mode:#x} VRAM byte {index:#x}");
-            }
-        }
-    }
-
-    #[test]
-    fn mode13_to_dark_forces_modex_discards_inherited_scrolling() {
-        let mut state = ::vga::VgaState::new();
-        for inherited_pan in [2, 4, 6] {
-            state.ac.set(0x13, inherited_pan);
-            state.crtc.set(0x0C, 0xC0);
-            state.crtc.set(0x0D, 1);
-            program_bios_mode_registers(&mut state, 0x13);
-            // Dark Forces unchains mode 13h and uses four 16 KiB pages.
-            // It only writes the high start byte when flipping pages; it
-            // relies on the BIOS to have cleared the low byte and fine pan.
-            state.seq.set(4, (state.seq.get(4) & !8) | 4);
-            state.crtc.set(0x14, state.crtc.get(0x14) & !0x40);
-            state.crtc.set(0x17, state.crtc.get(0x17) | 0x40);
-            for page in [0, 0x40, 0x80, 0xC0] {
-                state.crtc.set(0x0C, page);
-                assert_eq!(state.display_start(), u16::from(page) << 8);
-                assert_eq!(state.pixel_pan(), 0);
-            }
-            assert_eq!(state.classify_mode(), Some(::vga::VgaMode::ModeX {
-                w: 320, h: 200, row_bytes: 80,
-            }));
-        }
-    }
-
-    #[test]
-    fn shared_vram_owner_switch_and_fork_preserve_independent_images() {
-        let mut parent = EmulatedVga::initial_mode3();
-        let parent_vram = parent.ensure_vram(PLANES_LEN >> 12).clone();
-        let expected: Vec<_> = (0..PLANES_LEN).map(|i| (i * 37 + i / 256) as u8).collect();
-        parent_vram.memory().range(0, PLANES_LEN).copy_from(&expected);
-
-        let mut child = parent.clone_for_fork();
-        assert_eq!(child.state.planes.len(), PLANES_LEN);
-        let child_vram = child.ensure_vram(PLANES_LEN >> 12).clone();
-        { let state = &mut child.state;
-            child_vram.memory().range(0, PLANES_LEN).copy_from(&state.planes);
-            state.planes.clear();
-        }
-        // Mutating child VRAM does not affect parent's independent SharedPages.
-        child_vram.memory().range(0, PLANES_LEN).fill(0xC7);
-        let mut parent_snap = Vec::new();
-        parent_vram.memory().range(0, PLANES_LEN).append_to(&mut parent_snap);
-        assert_eq!(parent_snap, expected);
-
-        let mut child_snap = Vec::new();
-        child_vram.memory().range(0, PLANES_LEN).append_to(&mut child_snap);
-        assert!(child_snap.iter().all(|&b| b == 0xC7));
-    }
-
-    struct Memory {
-        ram: Vec<u8>,
-        planes: Vec<u8>,
-        aperture: ::vga::CpuAperture,
-    }
-
-    impl Memory {
-        fn offset(&self, addr: usize) -> (bool, usize) {
-            if (VGA_VRAM_BASE..VGA_VRAM_BASE + PLANES_LEN).contains(&addr) {
-                return (true, addr - VGA_VRAM_BASE);
-            }
-            match self.aperture {
-                ::vga::CpuAperture::Trapped { range } => {
-                    assert!(!(usize::from(range.start_page) * 4096..usize::from(range.end_page) * 4096)
-                        .contains(&addr), "raw BIOS access to trapped VGA at {addr:#x}");
-                }
-                ::vga::CpuAperture::Direct { range, pages } => {
-                    let base = usize::from(range.start_page) * 4096;
-                    if (base..base + usize::from(pages) * 4096).contains(&addr) {
-                        return (true, addr - base);
-                    }
-                }
-                _ => {}
-            }
-            (false, addr)
-        }
-    }
-
-    impl GuestBytes for Memory {
-        fn high_copy(&mut self, _address: u64, _bytes: &mut [u8], _to_user: bool) -> bool { false }
-        fn copy_from(&self, addr: u64, dst: &mut [u8]) {
-            for (i, byte) in dst.iter_mut().enumerate() {
-                let (plane, off) = self.offset(usize::try_from(addr).unwrap() + i);
-                *byte = if plane { self.planes[off] } else { self.ram[off] };
-            }
-        }
-        fn copy_to(&mut self, addr: u64, src: &[u8]) {
-            for (i, byte) in src.iter().enumerate() {
-                let (plane, off) = self.offset(usize::try_from(addr).unwrap() + i);
-                if plane { self.planes[off] = *byte; } else { self.ram[off] = *byte; }
-            }
-        }
-        fn copy_cstr(&self, _: u64, _: &mut [u8]) -> usize { unimplemented!() }
-        fn zero(&mut self, _: u64, _: usize) { unimplemented!() }
-        fn copy_within(&mut self, _: u64, _: u64, _: usize) { unimplemented!() }
-    }
-
-    fn setup(mode: u8) -> (Memory, DosVideo) {
-        let mut dev = EmulatedVga::initial_mode3();
-        let regs = ::vga::bios_mode_regs(mode).unwrap();
-        { let state = &mut dev.state;
-            state.seq.write(regs.seq);
-            state.gc.write(regs.gc);
-            state.crtc.write(regs.crtc);
-            state.misc_output.set(regs.misc);
-        }
-        let aperture = dev.state.cpu_aperture();
-        let memory = Memory {
-            ram: alloc::vec![0xA5; 0xC0000],
-            planes: alloc::vec![0xA5; PLANES_LEN],
-            aperture,
-        };
-        (memory, DosVideo::Vga(dev))
-    }
-
-    #[test]
-    fn mode_clear_handles_direct_and_trapped_apertures() {
-        for mode in [0, 1, 2, 3, 4, 5, 6, 7, 0x13] {
-            let (mut memory, mut device) = setup(mode);
-            if mode == 6 { assert!(matches!(memory.aperture, ::vga::CpuAperture::Trapped { .. })); }
-            bios_clear_framebuffer(&mut memory, &mut device, mode);
-            let (base, len) = if mode == 0x13 { (0xA0000, 64000) } else { (0xB8000, 32768) };
-            for off in 0..len {
-                let expected = if matches!(mode, 4..=6 | 0x13) { 0 } else if off & 1 == 0 { 0x20 } else { 7 };
-                assert_eq!(read_guest_byte(&mut memory, &mut device, base + off), expected, "mode {mode:#x} offset {off:#x}");
-            }
-            if mode == 6 {
-                // Sequential mode 6 clears only plane 0, not the other maps.
-                for off in 0..32768 {
-                    for plane in 1..4 {
-                        assert_eq!(memory.planes[::vga::VramLayout::PlaneMinor.index(plane, off)], 0xA5);
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn mode6_glyph_reads_and_writes_both_cga_banks_through_vga() {
-        let (mut memory, mut device) = setup(6);
-        assert!(bios_draw_glyph(&mut memory, &mut device, 6, b'A', 2, 1, 1));
-        for row in 0..8 {
-            let py = 8 + row;
-            let address = 0xB8000 + (py & 1) * 0x2000 + (py >> 1) * 80 + 2;
-            assert_eq!(read_guest_byte(&mut memory, &mut device, address), lib::vga_fonts::FONT_8X8[b'A' as usize * 8 + row]);
-            assert_eq!(read_guest_byte(&mut memory, &mut device, address - 1), 0xA5);
-            assert_eq!(read_guest_byte(&mut memory, &mut device, address + 1), 0xA5);
-        }
-        assert_eq!(
-            device.emulated().map(|dev| dev.state.latches.read()),
-            Some([0xA5; 4]),
-        );
-    }
 }

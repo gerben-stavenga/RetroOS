@@ -180,7 +180,6 @@ macro_rules! bda_field {
         $machine.write((Bda::BASE + core::mem::offset_of!(Bda, $field)) as u64, $val)
     };
 }
-pub(super) use bda_field;
 
 pub(super) mod video;
 
