@@ -471,7 +471,9 @@ pub(crate) extern "C" fn dos_burst_run() -> ! {
     let data = dos_data();
     let ctx_ptr = &mut data.burst_ctx as *mut dos_abi::BurstCtx;
     let buf_ptr = data.burst_buf.as_mut_ptr();
-    let mut ctx = unsafe { core::ptr::read_volatile(ctx_ptr) };
+    let mut ctx = unsafe {
+        core::ptr::read_volatile(arch_abi::landing::IPC_VA as usize as *const dos_abi::BurstCtx)
+    };
 
     let mut regs = Regs::empty();
     regs.rax = ctx.eax as u64;

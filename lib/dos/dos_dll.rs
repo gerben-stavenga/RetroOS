@@ -2145,6 +2145,24 @@ fn ipc_os_syscall(nr: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32) -> i32 {
             }
             rc
         }
+        SYS_SIGRETURN => {
+            match a1 {
+                1 => unsafe {
+                    let src = (&raw const crate::irq::dos_data().burst_ctx).cast::<u8>();
+                    core::ptr::copy_nonoverlapping(src, ipc, core::mem::size_of::<dos_abi::BurstCtx>());
+                },
+                2 | 5 | 6 | 8 => unsafe {
+                    let src = (&raw const crate::irq::USER_PF_CTX_DATA).cast::<u8>();
+                    core::ptr::copy_nonoverlapping(src, ipc, core::mem::size_of::<arch_abi::Regs>());
+                },
+                4 => unsafe {
+                    let src = (&raw const crate::irq::IRQ_CTX_DATA).cast::<u8>();
+                    core::ptr::copy_nonoverlapping(src, ipc, core::mem::size_of::<arch_abi::Regs>());
+                },
+                _ => {}
+            }
+            raw_os_syscall5(nr, a1, a2, a3, a4, a5)
+        }
         _ => raw_os_syscall5(nr, a1, a2, a3, a4, a5),
     }
 }

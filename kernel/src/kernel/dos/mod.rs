@@ -78,7 +78,7 @@ pub(super) fn enter_user_irq<A: crate::Core>(machine: &mut A, regs: &mut Regs, o
             core::mem::size_of::<Regs>(),
         )
     };
-    machine.copy_to(u64::from(hdr.irq_ctx), bytes);
+    machine.ipc()[..bytes.len()].copy_from_slice(bytes);
     *regs = Regs::empty();
     regs.frame.rip = u64::from(dos_abi::DOS_DLL_BASE + dos_abi::DLL_IRQ_ENTRY_OFF);
     regs.frame.cs = u64::from(arch_abi::USER_CS);
@@ -781,7 +781,7 @@ fn try_enter_burst<A: crate::Core>(
             core::mem::size_of::<dos_abi::BurstCtx>(),
         )
     };
-    machine.copy_to(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, burst_ctx)), ctx_bytes);
+    machine.ipc()[..ctx_bytes.len()].copy_from_slice(ctx_bytes);
     regs.frame.cs = u64::from(arch_abi::USER_CS);
     regs.frame.rip = u64::from(dos_abi::DOS_DLL_BASE + dos_abi::DLL_BURST_ENTRY_OFF);
     regs.frame.ss = u64::from(arch_abi::USER_DS);
@@ -861,7 +861,7 @@ fn enter_dll_step<A: crate::Core>(
             core::mem::size_of::<dos_abi::BurstCtx>(),
         )
     };
-    machine.copy_to(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, burst_ctx)), ctx_bytes);
+    machine.ipc()[..ctx_bytes.len()].copy_from_slice(ctx_bytes);
     regs.frame.cs = u64::from(arch_abi::USER_CS);
     regs.frame.rip = u64::from(dos_abi::DOS_DLL_BASE + dos_abi::DLL_BURST_ENTRY_OFF);
     regs.frame.ss = u64::from(arch_abi::USER_DS);
@@ -893,7 +893,7 @@ fn commit_burst<A: crate::Core>(
             core::mem::size_of::<dos_abi::BurstCtx>(),
         )
     };
-    machine.copy_from(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, burst_ctx)), ctx_bytes);
+    ctx_bytes.copy_from_slice(&machine.ipc()[..ctx_bytes.len()]);
     {
         let count = (ctx.count as usize).min(dos_abi::DLL_BURST_MAX_OPS);
         if count > 0 {
@@ -1036,7 +1036,7 @@ fn handle_event_inner<A: crate::Core>(
                                     core::mem::size_of::<Regs>(),
                                 )
                             };
-                            machine.copy_from(u64::from(dos::dos_dll_header().irq_ctx), bytes);
+                            bytes.copy_from_slice(&machine.ipc()[..bytes.len()]);
                             *regs = saved;
                             return thread::KernelAction::Done;
                         }
@@ -1070,7 +1070,7 @@ fn handle_event_inner<A: crate::Core>(
                                     core::mem::size_of::<Regs>(),
                                 )
                             };
-                            machine.copy_from(u64::from(dos::dos_dll_header().user_pf_ctx), bytes);
+                            bytes.copy_from_slice(&machine.ipc()[..bytes.len()]);
                             *regs = saved;
                             return thread::KernelAction::Done;
                         }
@@ -1086,7 +1086,7 @@ fn handle_event_inner<A: crate::Core>(
                                     core::mem::size_of::<Regs>(),
                                 )
                             };
-                            machine.copy_from(u64::from(dos::dos_dll_header().user_pf_ctx), bytes);
+                            bytes.copy_from_slice(&machine.ipc()[..bytes.len()]);
                             *regs = saved;
                             regs.int_num = u64::from(vector);
                             return handle_event_inner(machine, bios_display, kt, dos, regs, KE::Exception(vector));
@@ -1105,7 +1105,7 @@ fn handle_event_inner<A: crate::Core>(
                                     core::mem::size_of::<Regs>(),
                                 )
                             };
-                            machine.copy_from(u64::from(dos::dos_dll_header().user_pf_ctx), bytes);
+                            bytes.copy_from_slice(&machine.ipc()[..bytes.len()]);
                             let iopl = regs.frame.rflags & u64::from(eflags::IOPL_MASK);
                             let vm = saved.frame.rflags & u64::from(eflags::VM_FLAG) != 0;
                             if !vm {
@@ -1126,7 +1126,7 @@ fn handle_event_inner<A: crate::Core>(
                                     core::mem::size_of::<Regs>(),
                                 )
                             };
-                            machine.copy_from(u64::from(dos::dos_dll_header().user_pf_ctx), bytes);
+                            bytes.copy_from_slice(&machine.ipc()[..bytes.len()]);
                             *regs = saved;
                             // A #GP the ring-3 handler (DOS.DLL gp.rs) decoded
                             // and left to the kernel.

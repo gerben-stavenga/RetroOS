@@ -1044,7 +1044,15 @@ fn dpmi_exc_sigreturn(ls: &mut SharedLockedStack, regs: &mut Regs) {
 extern "C" fn user_irq_dispatch(op: u32, arg: u32) -> ! {
     let now_ns = fallback_now_ns();
     let ls = &mut dos_data().locked_stack;
-    let ctx = unsafe { &mut *(&raw mut IRQ_CTX_DATA) };
+    let ctx = unsafe {
+        let p = &raw mut IRQ_CTX_DATA;
+        core::ptr::copy_nonoverlapping(
+            arch_abi::landing::IPC_VA as usize as *const u8,
+            p.cast::<u8>(),
+            core::mem::size_of::<Regs>(),
+        );
+        &mut *p
+    };
     let chip = chipset_mut(now_ns);
     let hw_irq_mode = match op {
         0 => deliver_pm_irq(ls, ctx, chip, arg as u8),
