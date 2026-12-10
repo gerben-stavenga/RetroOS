@@ -84,7 +84,10 @@ pub(super) fn install32<A: crate::Core>(
 /// Returns true if 64-bit Linux syscall `nr` is handled in Ring-3 `linux-vdso.so`.
 #[inline]
 pub(super) fn handles_syscall64(nr: u64) -> bool {
-    matches!(nr, 63 | 96 | 97 | 99 | 137 | 138 | 201 | 228 | 229 | 302 | 318)
+    matches!(
+        nr,
+        17 | 18 | 19 | 20 | 63 | 72 | 96 | 97 | 99 | 137 | 138 | 201 | 228 | 229 | 302 | 318
+    )
 }
 
 /// Redirect a 64-bit Linux `SYSCALL` into Ring-3 `linux_syscall64_entry`.
@@ -113,7 +116,9 @@ pub(super) fn enter_syscall64<A: crate::Core>(
         ipc[i * 8..(i + 1) * 8].copy_from_slice(&w.to_le_bytes());
     }
     regs.frame.rip = (vdso_base + LINUX_SYSCALL64_ENTRY) as u64;
-    regs.frame.rsp = (vdso_base + LINUX_RT_STACK_TOP) as u64;
+    // Run on the calling thread's own user stack below the 128-byte SysV red zone,
+    // so 64-bit Ring-3 syscalls are re-entrant across async_io threads, signals, and fork.
+    regs.frame.rsp = regs.frame.rsp.wrapping_sub(128) & !15;
 }
 
 /// Recover from a Ring-3 `#PF` inside `linux-vdso.so` / `linux-vdso32.so`'s

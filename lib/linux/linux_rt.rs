@@ -32,8 +32,18 @@ const SYS_LINUX_GETTID: u32 = 3;
 const SYS_LINUX_TIME: u32 = 4;
 const SYS_LINUX_GETRANDOM: u32 = 5;
 const SYS_LINUX_YIELD: u32 = 6;
+const SYS_LINUX_RECORD_LOCK: u32 = 7;
+const SYS_LINUX_FCNTL: u32 = 8;
+const SYS_LINUX_PREAD: u32 = 9;
+const SYS_LINUX_PWRITE: u32 = 10;
+const SYS_LINUX_WRITE_CHUNK: u32 = 11;
+const SYS_LINUX_READ_CHUNK: u32 = 12;
 #[cfg(target_arch = "x86")]
 const SYS_LINUX32_LEGACY: u32 = 0x100;
+
+const ERESTARTSYS_INTERNAL: i32 = -512;
+const MAX_WRITE: usize = 0x7fff_f000;
+const IPC_CHUNK: usize = 4096;
 
 #[repr(C)]
 pub struct SyscallFrame {
@@ -194,6 +204,16 @@ fn ipc_read_u64(off: usize) -> u64 {
 #[inline]
 fn ipc_read_u32(off: usize) -> u32 {
     unsafe { core::ptr::read_unaligned((IPC_VA + off) as *const u32) }
+}
+
+#[inline]
+fn ipc_write_u32(off: usize, val: u32) {
+    unsafe { core::ptr::write_unaligned((IPC_VA + off) as *mut u32, val); }
+}
+
+#[inline]
+fn ipc_write_u64(off: usize, val: u64) {
+    unsafe { core::ptr::write_unaligned((IPC_VA + off) as *mut u64, val); }
 }
 
 fn sys_uname(buf: usize, arch: &[u8]) -> i64 {
@@ -587,12 +607,335 @@ fn sys_getrandom(buf: usize, len: usize, flags: u64) -> i64 {
     done as i64
 }
 
+// ---------------------------------------------------------------------------
+// fcntl(72 x86_64 / 55, 221 i386) + POSIX record locks
+// ---------------------------------------------------------------------------
+
+fn sys_fcntl(fd: u32, cmd: u32, arg: usize, native64: bool) -> i64 {
+    if !matches!(cmd, 5..=7 | 12..=14) {
+        return unsafe { linux_os_syscall(SYS_LINUX_FCNTL, fd, cmd, arg as u32, 0, 0) } as i64;
+    }
+    let packed64 = !native64 && matches!(cmd, 12..=14);
+    let size = if native64 { 32 } else if packed64 { 24 } else { 16 };
+    let mut raw = [0u8; 32];
+    if !copy_from_user(&mut raw[..size], arg) {
+        return -EFAULT;
+    }
+    let l_type = u16::from_le_bytes([raw[0], raw[1]]);
+    let l_whence = u16::from_le_bytes([raw[2], raw[3]]);
+    let (l_start, l_len) = if native64 {
+        (
+            i64::from_le_bytes(raw[8..16].try_into().unwrap()),
+            i64::from_le_bytes(raw[16..24].try_into().unwrap()),
+        )
+    } else if packed64 {
+        (
+            i64::from_le_bytes(raw[4..12].try_into().unwrap()),
+            i64::from_le_bytes(raw[12..20].try_into().unwrap()),
+        )
+    } else {
+        (
+            i64::from(i32::from_le_bytes(raw[4..8].try_into().unwrap())),
+            i64::from(i32::from_le_bytes(raw[8..12].try_into().unwrap())),
+        )
+    };
+    let query = matches!(cmd, 5 | 12);
+    let blocking = matches!(cmd, 7 | 14);
+    loop {
+        ipc_write_u32(0, fd);
+        ipc_write_u32(4, cmd);
+        ipc_write_u32(8, (l_type as u32) | ((l_whence as u32) << 16));
+        ipc_write_u64(12, l_start as u64);
+        ipc_write_u64(20, l_len as u64);
+        let rc = unsafe { linux_os_syscall(SYS_LINUX_RECORD_LOCK, 0, 0, 0, 0, 0) };
+        if rc == -(EAGAIN as i32) && blocking {
+            let y = unsafe { linux_os_syscall(SYS_LINUX_YIELD, 0, 0, 0, 0, 0) };
+            if y < 0 {
+                return y as i64;
+            }
+            continue;
+        }
+        if rc < 0 {
+            return rc as i64;
+        }
+        if query {
+            let has_conflict = ipc_read_u32(0) != 0;
+            if has_conflict {
+                let kind = ipc_read_u32(4) as u16;
+                let owner = ipc_read_u32(8) as i32;
+                let start = ipc_read_u64(12);
+                let end = ipc_read_u64(20);
+                let length = if end == u64::MAX { 0i64 } else { (end - start) as i64 };
+                if !native64 && !packed64 && (start > i32::MAX as u64 || length > i64::from(i32::MAX)) {
+                    return -EOVERFLOW;
+                }
+                let mut out = [0u8; 32];
+                out[0..2].copy_from_slice(&kind.to_le_bytes());
+                out[2..4].copy_from_slice(&0u16.to_le_bytes());
+                if native64 {
+                    out[8..16].copy_from_slice(&(start as i64).to_le_bytes());
+                    out[16..24].copy_from_slice(&length.to_le_bytes());
+                    out[24..28].copy_from_slice(&owner.to_le_bytes());
+                } else if packed64 {
+                    out[4..12].copy_from_slice(&(start as i64).to_le_bytes());
+                    out[12..20].copy_from_slice(&length.to_le_bytes());
+                    out[20..24].copy_from_slice(&owner.to_le_bytes());
+                } else {
+                    out[4..8].copy_from_slice(&(start as i32).to_le_bytes());
+                    out[8..12].copy_from_slice(&(length as i32).to_le_bytes());
+                    out[12..16].copy_from_slice(&owner.to_le_bytes());
+                }
+                if !copy_to_user(arg, &out[..size]) {
+                    return -EFAULT;
+                }
+            } else if !copy_to_user(arg, &2u16.to_le_bytes()) {
+                return -EFAULT;
+            }
+        }
+        return 0;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// pread64 / pwrite64 / readv / writev (usize IoVec shared across 32 & 64 bit)
+// ---------------------------------------------------------------------------
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct IoVec {
+    base: usize,
+    len: usize,
+}
+
+fn read_iovec(iov_ptr: usize, index: usize) -> Option<IoVec> {
+    let mut b = [0u8; core::mem::size_of::<IoVec>()];
+    let addr = iov_ptr.checked_add(index.checked_mul(core::mem::size_of::<IoVec>())?)?;
+    if !copy_from_user(&mut b, addr) {
+        return None;
+    }
+    let word = core::mem::size_of::<usize>();
+    let base = usize::from_ne_bytes(b[..word].try_into().unwrap());
+    let len = usize::from_ne_bytes(b[word..word * 2].try_into().unwrap());
+    Some(IoVec { base, len })
+}
+
+fn sys_pread64(fd: u32, buf: usize, len: usize, offset: u64) -> i64 {
+    if offset > u32::MAX as u64 {
+        return -EINVAL;
+    }
+    let total = len.min(MAX_WRITE);
+    if total > 0 && !valid_range(buf, total) {
+        return -EFAULT;
+    }
+    if total == 0 {
+        return unsafe { linux_os_syscall(SYS_LINUX_PREAD, fd, 0, offset as u32, 0, 0) } as i64;
+    }
+    let mut done = 0usize;
+    while done < total {
+        let chunk = (total - done).min(IPC_CHUNK);
+        let Some(pos) = offset.checked_add(done as u64).filter(|&p| p <= u32::MAX as u64) else {
+            return if done > 0 { done as i64 } else { -EINVAL };
+        };
+        let rc = unsafe { linux_os_syscall(SYS_LINUX_PREAD, fd, chunk as u32, pos as u32, 0, 0) };
+        if rc < 0 {
+            return if done > 0 { done as i64 } else { rc as i64 };
+        }
+        let got = (rc as usize).min(chunk);
+        if got > 0 {
+            let src = unsafe { core::slice::from_raw_parts(IPC_VA as *const u8, got) };
+            if !copy_to_user(buf + done, src) {
+                return if done > 0 { done as i64 } else { -EFAULT };
+            }
+            done += got;
+        }
+        if got < chunk {
+            break;
+        }
+    }
+    done as i64
+}
+
+fn sys_pwrite64(fd: u32, buf: usize, len: usize, offset: u64) -> i64 {
+    if offset > u32::MAX as u64 || len > i32::MAX as usize {
+        return -EINVAL;
+    }
+    if len > 0 && !valid_range(buf, len) {
+        return -EFAULT;
+    }
+    let total = len.min(65536);
+    if total == 0 {
+        return unsafe { linux_os_syscall(SYS_LINUX_PWRITE, fd, 0, offset as u32, 0, 0) } as i64;
+    }
+    let mut done = 0usize;
+    while done < total {
+        let chunk = (total - done).min(IPC_CHUNK);
+        let Some(pos) = offset.checked_add(done as u64).filter(|&p| p <= u32::MAX as u64) else {
+            return if done > 0 { done as i64 } else { -EINVAL };
+        };
+        let dst = unsafe { core::slice::from_raw_parts_mut(IPC_VA as *mut u8, chunk) };
+        if !copy_from_user(dst, buf + done) {
+            return if done > 0 { done as i64 } else { -EFAULT };
+        }
+        let rc = unsafe { linux_os_syscall(SYS_LINUX_PWRITE, fd, chunk as u32, pos as u32, 0, 0) };
+        if rc < 0 {
+            return if done > 0 { done as i64 } else { rc as i64 };
+        }
+        let written = (rc as usize).min(chunk);
+        done += written;
+        if written < chunk {
+            break;
+        }
+    }
+    done as i64
+}
+
+fn write_chunk_retry(fd: u32, len: usize) -> i32 {
+    loop {
+        let rc = unsafe { linux_os_syscall(SYS_LINUX_WRITE_CHUNK, fd, len as u32, 0, 0, 0) };
+        if rc == ERESTARTSYS_INTERNAL {
+            let y = unsafe { linux_os_syscall(SYS_LINUX_YIELD, 0, 0, 0, 0, 0) };
+            if y < 0 {
+                return y;
+            }
+            continue;
+        }
+        return rc;
+    }
+}
+
+fn sys_writev(fd: u32, iov_ptr: usize, iovcnt: usize) -> i64 {
+    if iovcnt > 1024 {
+        return -EINVAL;
+    }
+    if iovcnt == 0 {
+        return write_chunk_retry(fd, 0) as i64;
+    }
+    let mut total = 0usize;
+    let mut buffered = 0usize;
+    let ipc = unsafe { core::slice::from_raw_parts_mut(IPC_VA as *mut u8, IPC_CHUNK) };
+    for i in 0..iovcnt {
+        let Some(iov) = read_iovec(iov_ptr, i) else {
+            return if total > 0 { total as i64 } else { -EFAULT };
+        };
+        if iov.len == 0 {
+            continue;
+        }
+        let mut off = 0usize;
+        let cap = iov.len.min(MAX_WRITE.saturating_sub(total + buffered));
+        while off < cap {
+            let space = IPC_CHUNK - buffered;
+            let take = (cap - off).min(space);
+            if !copy_from_user(&mut ipc[buffered..buffered + take], iov.base + off) {
+                return if total > 0 { total as i64 } else { -EFAULT };
+            }
+            buffered += take;
+            off += take;
+            if buffered == IPC_CHUNK {
+                let rc = write_chunk_retry(fd, buffered);
+                if rc < 0 {
+                    return if total > 0 { total as i64 } else { rc as i64 };
+                }
+                let written = (rc as usize).min(buffered);
+                total += written;
+                let short = written < buffered;
+                buffered = 0;
+                if short || total >= MAX_WRITE {
+                    return total as i64;
+                }
+            }
+        }
+        if total + buffered >= MAX_WRITE {
+            break;
+        }
+    }
+    if buffered > 0 {
+        let rc = write_chunk_retry(fd, buffered);
+        if rc < 0 {
+            return if total > 0 { total as i64 } else { rc as i64 };
+        }
+        total += (rc as usize).min(buffered);
+    } else if total == 0 {
+        let rc = write_chunk_retry(fd, 0);
+        if rc < 0 {
+            return rc as i64;
+        }
+    }
+    total as i64
+}
+
+fn sys_readv(fd: u32, iov_ptr: usize, iovcnt: usize) -> i64 {
+    if iovcnt > 1024 {
+        return -EINVAL;
+    }
+    let mut total_req = 0usize;
+    for i in 0..iovcnt {
+        let Some(iov) = read_iovec(iov_ptr, i) else {
+            return -EFAULT;
+        };
+        if iov.len == 0 {
+            continue;
+        }
+        if !valid_range(iov.base, iov.len) {
+            return -EFAULT;
+        }
+        let Some(next) = total_req.checked_add(iov.len).filter(|&n| n <= MAX_WRITE) else {
+            return -EINVAL;
+        };
+        total_req = next;
+    }
+    if total_req == 0 {
+        return unsafe { linux_os_syscall(SYS_LINUX_READ_CHUNK, fd, 0, 1, 0, 0) } as i64;
+    }
+    let want = total_req.min(IPC_CHUNK);
+    let got = loop {
+        let rc = unsafe { linux_os_syscall(SYS_LINUX_READ_CHUNK, fd, want as u32, 1, 0, 0) };
+        if rc == ERESTARTSYS_INTERNAL {
+            let y = unsafe { linux_os_syscall(SYS_LINUX_YIELD, 0, 0, 0, 0, 0) };
+            if y < 0 {
+                return y as i64;
+            }
+            continue;
+        }
+        if rc < 0 {
+            return rc as i64;
+        }
+        break (rc as usize).min(want);
+    };
+    if got == 0 {
+        return 0;
+    }
+    let src = unsafe { core::slice::from_raw_parts(IPC_VA as *const u8, got) };
+    let mut off = 0usize;
+    for i in 0..iovcnt {
+        let Some(iov) = read_iovec(iov_ptr, i) else {
+            return if off > 0 { off as i64 } else { -EFAULT };
+        };
+        if iov.len == 0 {
+            continue;
+        }
+        let take = iov.len.min(got - off);
+        if !copy_to_user(iov.base, &src[off..off + take]) {
+            return if off > 0 { off as i64 } else { -EFAULT };
+        }
+        off += take;
+        if off == got {
+            break;
+        }
+    }
+    off as i64
+}
+
 #[cfg(target_arch = "x86_64")]
 #[unsafe(no_mangle)]
 pub extern "C" fn linux_dispatch64(frame: *mut SyscallFrame) -> i64 {
     let f = unsafe { &*frame };
     match f.nr {
+        17 => sys_pread64(f.a0 as u32, f.a1 as usize, f.a2 as usize, f.a3),
+        18 => sys_pwrite64(f.a0 as u32, f.a1 as usize, f.a2 as usize, f.a3),
+        19 => sys_readv(f.a0 as u32, f.a1 as usize, f.a2 as usize),
+        20 => sys_writev(f.a0 as u32, f.a1 as usize, f.a2 as usize),
         63 => sys_uname(f.a0 as usize, b"x86_64"),
+        72 => sys_fcntl(f.a0 as u32, f.a1 as u32, f.a2 as usize, true),
         96 => sys_gettimeofday(f.a0 as usize, f.a1 as usize, true),
         97 => sys_getrlimit(f.a0, f.a1 as usize, true),
         99 => sys_sysinfo(f.a0 as usize, true),
@@ -625,12 +968,23 @@ pub extern "C" fn linux_dispatch32(frame: *mut SyscallFrame32) -> i32 {
     let f = unsafe { &*frame };
     let res: Option<i64> = match f.nr {
         13 => Some(sys_time(f.a0 as usize, false)),
+        55 | 221 => Some(sys_fcntl(f.a0, f.a1, f.a2 as usize, false)),
         76 | 191 => Some(sys_getrlimit(f.a0 as u64, f.a1 as usize, false)),
         78 => Some(sys_gettimeofday(f.a0 as usize, f.a1 as usize, false)),
         99 => Some(sys_statfs(f.a0 as usize, f.a1 as usize, f.a2 as usize, false, false, false)),
         100 => Some(sys_statfs(f.a0 as usize, f.a1 as usize, f.a2 as usize, false, true, false)),
         116 => Some(sys_sysinfo(f.a0 as usize, false)),
         122 => Some(sys_uname(f.a0 as usize, b"i686")),
+        145 => Some(sys_readv(f.a0, f.a1 as usize, f.a2 as usize)),
+        146 => Some(sys_writev(f.a0, f.a1 as usize, f.a2 as usize)),
+        180 => {
+            let off = (f.a3 as u64) | ((f.a4 as u64) << 32);
+            Some(sys_pread64(f.a0, f.a1 as usize, f.a2 as usize, off))
+        }
+        181 => {
+            let off = (f.a3 as u64) | ((f.a4 as u64) << 32);
+            Some(sys_pwrite64(f.a0, f.a1 as usize, f.a2 as usize, off))
+        }
         265 => Some(sys_clock_gettime(f.a0 as u64, f.a1 as usize, false)),
         266 => Some(sys_clock_getres(f.a0 as u64, f.a1 as usize, false)),
         268 => Some(sys_statfs(f.a0 as usize, f.a1 as usize, f.a2 as usize, false, false, true)),

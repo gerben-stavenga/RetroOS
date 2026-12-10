@@ -1576,7 +1576,6 @@ fn event_loop<A: crate::Core>(
             let _sample = super::event_profile::FileIoScope::start(super::event_profile::LOOP_NETWORK, 0);
             crate::kernel::net::poll();
         }
-        crate::kernel::linux::wake_record_locks(threads, ctx.tid, &mut ctx.regs);
         if world_now_ns >= next_klog_sync_ns {
             let _sample = super::event_profile::FileIoScope::start(super::event_profile::LOOP_KLOG_SYNC, 0);
             crate::kernel::klog::sync_live();
@@ -1905,7 +1904,6 @@ fn event_loop<A: crate::Core>(
         // to unblock it (above) or the F12 window picker to move on.
         if kill.is_none() && threads[ctx.tid].kernel.state == thread::ThreadState::Blocked {
             let dependency_wait = match &threads[ctx.tid].personality {
-                thread::Personality::Linux(linux) => linux.waits_for_record_lock(),
                 thread::Personality::Windows(windows) => windows.waits_for_child(),
                 _ => false,
             };

@@ -40,11 +40,9 @@ enum Wait {
     Poll(u64, usize, u64),
     Select,
     Flock(i32, u32),
-    RecordLock(super::record_lock::Request),
     Read(u8, u64, usize),
     /// Blocking timerfd read: (fd, user buffer).
     TimerRead(i32, u64),
-    ReadV,
     Splice,
     Child(i32, u64),
     Socket(PendingSocket),
@@ -57,7 +55,6 @@ struct Context {
     comm: [u8; 16],
     clear_tid: u64,
     wait: Wait,
-    readv: Option<super::readv::Request>,
     splice: Option<super::splice::Request>,
     select: Option<Box<super::select::Request>>,
 }
@@ -114,10 +111,8 @@ pub(super) fn debug_waits<A: crate::Core>(kt: &thread::KernelThread<A>, state: &
             Wait::Poll(_, _, deadline) => ("poll", 0, deadline),
             Wait::Select => ("select", 0, 0),
             Wait::Flock(fd, _) => ("flock", fd as u64, 0),
-            Wait::RecordLock(_) => ("record-lock", 0, 0),
             Wait::Read(fd, _, _) => ("read", fd as u64, 0),
             Wait::TimerRead(fd, _) => ("timerfd-read", fd as u64, 0),
-            Wait::ReadV => ("readv", 0, 0),
             Wait::Splice => ("splice", 0, 0),
             Wait::Child(pid, _) => ("child", pid as u64, 0),
             Wait::Socket(request) => ("socket", request.args.a0, request.nr as u64),
@@ -154,7 +149,6 @@ fn ensure<A: crate::Core>(
         comm: kt.comm,
         clear_tid: 0,
         wait: Wait::Ready,
-        readv: None,
         splice: None,
         select: None,
     });
@@ -194,6 +188,10 @@ fn duplicate(s: &mut State, object: usize, min: i32) -> i32 {
 fn object(s: &State, fd: i32) -> Option<usize> {
     *s.handles.get((fd - FIRST_FD) as usize)?
 }
+pub(super) fn is_descriptor(s: &State, fd: i32) -> bool {
+    descriptor(s, fd).is_some()
+}
+
 fn descriptor(s: &State, fd: i32) -> Option<&Descriptor> {
     s.descriptors.get(object(s, fd)?)?.as_ref()
 }
@@ -599,19 +597,6 @@ pub(super) fn call<A: crate::Core>(
             let i = object(s, fd).unwrap();
             duplicate(s, i, FIRST_FD)
         }
-        72 if matches!(a.a1, 5..=7) && !s.contexts.is_empty() => {
-            match super::record_lock::Request::read(machine, kt, a, true) {
-                Err(e) => e,
-                Ok(request) => match request.step(machine) {
-                    Some(n) => n,
-                    None => {
-                        ensure(machine, kt, s, regs);
-                        s.contexts[s.active].wait = Wait::RecordLock(request);
-                        0
-                    }
-                }
-            }
-        }
         72 if descriptor(s, fd).is_some() => match a.a1 {
             0 | 1030 => {
                 let i = object(s, fd).unwrap();
@@ -671,22 +656,6 @@ pub(super) fn call<A: crate::Core>(
                 0
             }
         }
-        19 => {
-            if descriptor(s, fd).is_some() { return Some(SyscallResult::val(-95)); }
-            let request = match super::readv::Request::new(machine, kt, a, true) {
-                Ok(request) => request,
-                Err(error) => return Some(SyscallResult::val(error)),
-            };
-            if let Some(result) = request.step(machine) {
-                reset_edge(s, fd);
-                result
-            } else {
-                ensure(machine, kt, s, regs);
-                s.contexts[s.active].readv = Some(request);
-                s.contexts[s.active].wait = Wait::ReadV;
-                0
-            }
-        }
         56 if a.a0 & 0x100 != 0 && a.a0 != 0x4111 => {
             // CLONE_VM threads require shared files, signal handlers and group.
             const SHARED: u64 = 0x100 | 0x200 | 0x400 | 0x800 | 0x10000;
@@ -728,7 +697,6 @@ pub(super) fn call<A: crate::Core>(
                         0
                     },
                     wait: Wait::Ready,
-                    readv: None,
                     splice: None,
                     select: None,
                 };
@@ -935,7 +903,6 @@ pub(super) fn interrupt(kt: &mut thread::KernelThread<impl crate::Core>, s: &mut
         && !matches!(context.wait, Wait::Ready | Wait::Exited) {
         if s.parked { *regs = context.regs; }
         context.wait = Wait::Ready;
-        context.readv = None;
         context.splice = None;
         context.select = None;
         regs.rax = (-4i64) as u64;
@@ -1010,7 +977,6 @@ pub(super) fn schedule<A: crate::Core>(
                 if n != 0 || now >= end { Some(n) } else { None }
             }
             Wait::Select => s.contexts[i].select.as_ref().unwrap().step(machine, kt),
-            Wait::RecordLock(request) => request.step(machine),
             Wait::Flock(handle, operation) => {
                 let n = vfs::flock(handle, operation);
                 if n == -11 { None } else { Some(n) }
@@ -1032,7 +998,6 @@ pub(super) fn schedule<A: crate::Core>(
                 }
                 _ => Some(-EBADF),
             },
-            Wait::ReadV => s.contexts[i].readv.as_ref().unwrap().step(machine),
             Wait::Splice => s.contexts[i].splice.as_ref().unwrap().step(),
             _ => None,
         };
@@ -1040,7 +1005,6 @@ pub(super) fn schedule<A: crate::Core>(
             if matches!(s.contexts[i].wait, Wait::Select) {
                 super::signals::finish_wait(&mut linux.signals, s.contexts[i].id);
             }
-            s.contexts[i].readv = None;
             s.contexts[i].splice = None;
             s.contexts[i].select = None;
             s.contexts[i].regs.rax = result as i64 as u64;
@@ -1191,7 +1155,7 @@ pub(super) fn next_deadline(state: &State, now: u64) -> Option<u64> {
 pub(super) fn needs_poll(state: &State) -> bool {
     state.contexts.iter().any(|context| matches!(context.wait,
         Wait::Epoll(..) | Wait::Poll(..) | Wait::Select
-        | Wait::Flock(..) | Wait::RecordLock(..) | Wait::Read(..) | Wait::TimerRead(..) | Wait::ReadV | Wait::Socket(..)))
+        | Wait::Flock(..) | Wait::Read(..) | Wait::TimerRead(..) | Wait::Socket(..)))
 }
 
 pub(super) fn has_exited(state: &State) -> bool { !state.exited_tasks.is_empty() }
@@ -1213,7 +1177,6 @@ pub(super) fn wake_signal<A: crate::Core>(kt: &mut thread::KernelThread<A>, stat
     if let Some((index, context)) = state.contexts.iter_mut().enumerate().find(|(_, context)| context.id == target)
         && !matches!(context.wait, Wait::Ready | Wait::Exited) {
         context.wait = Wait::Ready;
-        context.readv = None;
         context.splice = None;
         context.select = None;
         context.regs.rax = (-4i64) as u64;

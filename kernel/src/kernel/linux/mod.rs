@@ -24,12 +24,10 @@ pub(crate) mod process_group;
 pub(crate) use parent_death::{child_exited, parent_exited, notify_thread_exits};
 pub(crate) use parent_death::{kill, kill_thread};
 mod async_io;
-mod record_lock;
 pub(crate) mod environment;
 mod file_mapping;
 mod shared_mapping;
 mod madvise;
-mod readv;
 mod splice;
 mod file_io;
 mod tty;
@@ -156,8 +154,6 @@ pub struct LinuxState {
     pending_socket: Option<PendingSocket>,
     pending_select:Option<select::Request>,
     pending_flock: Option<(i32, u32)>,
-    pending_record_lock: Option<record_lock::Request>,
-    pending_readv: Option<readv::Request>,
     pub wait_status_ptr: u64,            // Deferred wait4 status write
     pub wait_exit_code: i32,
     waiting_child: Option<i32>,
@@ -216,8 +212,6 @@ impl LinuxState {
             pending_socket: None,
             pending_select:None,
             pending_flock: None,
-            pending_record_lock: None,
-            pending_readv: None,
             wait_status_ptr: 0,
             wait_exit_code: 0,
             waiting_child: None,
@@ -245,8 +239,6 @@ impl LinuxState {
     }
     pub(crate) fn has_exited_threads(&self) -> bool { async_io::has_exited(&self.async_io) }
 
-    pub fn waits_for_record_lock(&self) -> bool { self.pending_record_lock.is_some() }
-
     pub(crate) fn shares_terminal(&self, other: &Self) -> bool {
         alloc::sync::Arc::ptr_eq(&self.tty, &other.tty)
     }
@@ -267,15 +259,13 @@ impl LinuxState {
     pub(crate) fn needs_io_poll(&self) -> bool {
         self.pending_poll.is_some() || self.pending_socket.is_some() || self.pending_select.is_some()
             || self.pending_flock.is_some()
-            || self.pending_record_lock.is_some() || self.pending_readv.is_some()
             || async_io::needs_poll(&self.async_io)
     }
     pub(crate) fn has_blocked_work(&self) -> bool {
         self.pending_read.is_some() || self.pending_poll.is_some()
             || self.pending_socket.is_some() || self.pending_select.is_some()
             || self.pending_flock.is_some()
-            || self.pending_record_lock.is_some() || self.waiting_child.is_some()
-            || self.pending_readv.is_some()
+            || self.waiting_child.is_some()
             || async_io::parked(&self.async_io)
     }
 
@@ -613,8 +603,202 @@ fn handle_linux_rt_int3<A: crate::Core>(
         }
         6 => {
             // SYS_LINUX_YIELD
+            async_io::schedule(machine, kt, linux, regs, true);
+            if let Some(action) = parent_death::poll(machine, kt, linux, regs)
+                .or_else(|| itimer::poll(machine, kt, linux, regs))
+            {
+                return action;
+            }
             regs.rax = 0;
             return thread::KernelAction::Yield;
+        }
+        7 => {
+            // SYS_LINUX_RECORD_LOCK
+            use crate::kernel::fs::record_locks::Kind;
+            let ipc = machine.ipc();
+            let fd = u32::from_le_bytes(ipc[0..4].try_into().unwrap()) as usize;
+            let cmd = u32::from_le_bytes(ipc[4..8].try_into().unwrap());
+            let tw = u32::from_le_bytes(ipc[8..12].try_into().unwrap());
+            let l_type = (tw & 0xffff) as u16;
+            let l_whence = (tw >> 16) as u16;
+            let l_start = i64::from_le_bytes(ipc[12..20].try_into().unwrap());
+            let l_len = i64::from_le_bytes(ipc[20..28].try_into().unwrap());
+            let handle = match kt.fds.get(fd) {
+                Some(thread::FdKind::Vfs(h)) => *h,
+                _ => -1,
+            };
+            if handle < 0 {
+                -EBADF
+            } else {
+                let kind_opt = match l_type {
+                    0 => Ok(Some(Kind::Read)),
+                    1 => Ok(Some(Kind::Write)),
+                    2 => Ok(None),
+                    _ => Err(-EINVAL),
+                };
+                let res = kind_opt.and_then(|kind| {
+                    let (offset, size) = vfs::record_lock_origin(handle)?;
+                    let origin = match l_whence {
+                        0 => 0i64,
+                        1 => i64::from(offset),
+                        2 => i64::from(size),
+                        _ => return Err(-EINVAL),
+                    };
+                    let start = origin.checked_add(l_start).ok_or(-75)?;
+                    let (start, end) = match l_len.cmp(&0) {
+                        core::cmp::Ordering::Equal => (start, u64::MAX),
+                        core::cmp::Ordering::Greater => (start, start.checked_add(l_len).ok_or(-75)? as u64),
+                        core::cmp::Ordering::Less => (start.checked_add(l_len).ok_or(-75)?, start as u64),
+                    };
+                    if start < 0 {
+                        return Err(-EINVAL);
+                    }
+                    let query = matches!(cmd, 5 | 12);
+                    if query && kind.is_none() {
+                        return Err(-EINVAL);
+                    }
+                    let conflict = vfs::record_lock(handle, kt.tid, kind, start as u64, end, query)?;
+                    if query {
+                        let ipc = machine.ipc();
+                        if let Some(lock) = conflict {
+                            ipc[0..4].copy_from_slice(&1u32.to_le_bytes());
+                            ipc[4..8].copy_from_slice(&(if lock.kind == Kind::Read { 0u32 } else { 1u32 }).to_le_bytes());
+                            ipc[8..12].copy_from_slice(&(lock.owner as u32).to_le_bytes());
+                            ipc[12..20].copy_from_slice(&lock.start.to_le_bytes());
+                            ipc[20..28].copy_from_slice(&lock.end.to_le_bytes());
+                        } else {
+                            ipc[0..4].copy_from_slice(&0u32.to_le_bytes());
+                        }
+                    }
+                    Ok(0)
+                });
+                res.unwrap_or_else(|e| e)
+            }
+        }
+        8 => {
+            // SYS_LINUX_FCNTL: a1=fd, a2=cmd, a3=arg
+            let args = Args { a0: a1 as u64, a1: a2 as u64, a2: regs.rdx as u32 as u64, a3: 0, a4: 0, a5: 0 };
+            if regs.mode() == crate::UserMode::Mode64
+                && let Some(r) = async_io::call(machine, kt, linux, regs, 72, &args)
+            {
+                r.retval as i32
+            } else {
+                sys_fcntl(kt, &args).retval as i32
+            }
+        }
+        9 => {
+            // SYS_LINUX_PREAD: a1=fd, a2=len (<=4096), a3=offset (u32)
+            let fd = a1 as usize;
+            let len = (a2 as usize).min(4096);
+            let offset = regs.rdx as u32;
+            match kt.fds.get(fd) {
+                Some(thread::FdKind::Vfs(handle)) => {
+                    let ipc = machine.ipc();
+                    vfs::read_at_by_handle(*handle, offset, &mut ipc[..len])
+                }
+                _ => -EBADF,
+            }
+        }
+        10 => {
+            // SYS_LINUX_PWRITE: a1=fd, a2=len (<=4096), a3=offset (u32), IPC[0..len]=data
+            let fd = a1 as usize;
+            let len = (a2 as usize).min(4096);
+            let offset = regs.rdx as u32;
+            match kt.fds.get(fd) {
+                Some(thread::FdKind::Vfs(handle)) => {
+                    if matches!(vfs::handle_open_access(*handle), Some(vfs::OpenAccess::Read)) {
+                        -EBADF
+                    } else {
+                        let mut buf = [0u8; 4096];
+                        buf[..len].copy_from_slice(&machine.ipc()[..len]);
+                        vfs::write_at_by_handle(*handle, offset, &buf[..len])
+                    }
+                }
+                Some(thread::FdKind::PipeRead(_) | thread::FdKind::PipeWrite(_) | thread::FdKind::Socket(_)) => -ESPIPE,
+                _ => -EBADF,
+            }
+        }
+        11 => {
+            // SYS_LINUX_WRITE_CHUNK: a1=fd, a2=len (<=4096), IPC[0..len]=data
+            let fd = a1 as usize;
+            let len = (a2 as usize).min(4096);
+            let mut buf = [0u8; 4096];
+            buf[..len].copy_from_slice(&machine.ipc()[..len]);
+            match kt.fds.get(fd).copied() {
+                Some(thread::FdKind::Vfs(handle)) => {
+                    vfs::with_file_io(handle, len, |file| file.write(&buf[..len])).unwrap_or_else(|e| e)
+                }
+                Some(thread::FdKind::ConsoleOut) => {
+                    for &b in &buf[..len] {
+                        lib::term::put_utf8(b);
+                        if fd == 2 {
+                            lib::log::debug_byte(b);
+                        }
+                    }
+                    terminal_responses(kt);
+                    crate::kernel::term::mark_dirty();
+                    len as i32
+                }
+                Some(thread::FdKind::PipeWrite(idx)) => {
+                    let r = crate::kernel::kpipe::write(idx, &buf[..len]);
+                    if r == -1 { -EPIPE } else { r }
+                }
+                Some(thread::FdKind::Socket(h)) => {
+                    if len == 0 {
+                        0
+                    } else {
+                        let r = net::sendto(h, &buf[..len], 0, &[]);
+                        if r == -11 && !net::nonblocking(h) { -512 } else { r }
+                    }
+                }
+                _ => -EBADF,
+            }
+        }
+        12 => {
+            // SYS_LINUX_READ_CHUNK: a1=fd, a2=len (<=4096), a3=is_readv
+            let fd = a1 as usize;
+            let len = (a2 as usize).min(4096);
+            let is_readv = regs.rdx as u32 != 0;
+            if is_readv && regs.mode() == crate::UserMode::Mode64 && async_io::is_descriptor(&linux.async_io, fd as i32) {
+                -95
+            } else {
+                let n = match kt.fds.get(fd).copied() {
+                    Some(thread::FdKind::Vfs(handle)) => {
+                        if len == 0 {
+                            0
+                        } else {
+                            let ipc = machine.ipc();
+                            vfs::read_by_handle(handle, &mut ipc[..len])
+                        }
+                    }
+                    Some(thread::FdKind::PipeRead(pipe)) => {
+                        if len == 0 {
+                            0
+                        } else if !crate::kernel::kpipe::has_data(pipe) {
+                            if !crate::kernel::kpipe::has_writers(pipe) {
+                                0
+                            } else if crate::kernel::kpipe::nonblocking(pipe, false) {
+                                -11
+                            } else {
+                                -512 // ERESTARTSYS_INTERNAL -> yield & retry in Ring-3
+                            }
+                        } else {
+                            let ipc = machine.ipc();
+                            match crate::kernel::kpipe::read_event(pipe, &mut ipc[..len]) {
+                                Some(got) => got as i32,
+                                None => -512,
+                            }
+                        }
+                    }
+                    Some(thread::FdKind::Socket(_)) if is_readv => -95,
+                    Some(thread::FdKind::Dir { .. }) => -21,
+                    _ => -EBADF,
+                };
+                if n >= 0 && regs.mode() == crate::UserMode::Mode64 {
+                    async_io::after_io(kt, linux, 19, &Args { a0: fd as u64, a1: 0, a2: 0, a3: 0, a4: 0, a5: 0 }, n as i64);
+                }
+                n
+            }
         }
         0x100 => {
             // SYS_LINUX32_LEGACY: 32-bit syscall forwarded from Ring-3 linux-vdso32.so.
@@ -665,23 +849,6 @@ pub fn try_uaccess_fault(linux: &LinuxState, regs: &mut Regs) -> bool {
     vdso::try_uaccess_fault(linux.vdso_base, regs.mode() == crate::UserMode::Mode64, regs)
 }
 
-/// Lock releases can wake another process without borrowing its guest memory.
-pub fn wake_record_locks<A: crate::Core>(threads: &mut thread::ThreadTable<A>, current: usize, regs: &mut Regs) {
-    if !crate::kernel::fs::record_locks::take_changed() { return; }
-    for tid in threads.active_ids() {
-        let thread = &mut threads[tid];
-        if thread.kernel.state != thread::ThreadState::Blocked { continue; }
-        if let thread::Personality::Linux(linux) = &mut thread.personality
-            && let Some(request) = linux.pending_record_lock
-            && let Some(n) = request.acquire() {
-            linux.pending_record_lock = None;
-            thread.kernel.state = thread::ThreadState::Ready;
-            thread.kernel.vcpu.regs.rax = n as i64 as u64;
-            if thread.kernel.tid as usize == current { regs.rax = n as i64 as u64; }
-        }
-    }
-}
-
 /// Complete a blocked thread's pending pipe read or poll, making it Ready
 /// when data arrived. Called from the event loop slice (the thread is not
 /// running; `regs` is its live frame).
@@ -697,22 +864,6 @@ pub fn complete_pending_io<A: crate::Core>(machine: &mut A,
     if itimer::poll(machine, kt, linux, regs).is_some() { return; }
     if async_io::parked(&linux.async_io) {
         async_io::schedule(machine, kt, linux, regs, false);
-        return;
-    }
-    if let Some(request) = &linux.pending_readv {
-        if let Some(result) = request.step(machine) {
-            regs.rax = result as i64 as u64;
-            linux.pending_readv = None;
-            kt.state = thread::ThreadState::Ready;
-        }
-        return;
-    }
-    if let Some(request) = linux.pending_record_lock {
-        if let Some(result) = request.step(machine) {
-            regs.rax = result as i64 as u64;
-            linux.pending_record_lock = None;
-            kt.state = thread::ThreadState::Ready;
-        }
         return;
     }
     if let Some((handle, operation)) = linux.pending_flock {
@@ -887,10 +1038,7 @@ fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
         42  => sys_pipe(machine, kt, a, false),
         45  => sys_brk(machine, linux, a),
         54  => sys_ioctl(machine, kt, linux, a),
-        180 => sys_pread64(machine, kt, a, false),
-        181 => sys_pwrite64(machine, kt, a, false),
-        55 | 221 if matches!(a.a1, 5..=7 | 12..=14) => record_lock::call(machine, kt, linux, a, false),
-        55  => sys_fcntl(kt, a),
+        // pread64(180) / pwrite64(181) / fcntl(55, 221) handled in Ring-3 linux-vdso32.so
         143 => sys_flock(kt, linux, a),
         144 => shared_mapping::msync(linux, a),
         118 | 148 => sys_fsync(kt, a),
@@ -921,8 +1069,7 @@ fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
         // uname(122) handled in Ring-3 linux-vdso32.so
         125 => sys_mprotect(machine, linux, a),
         140 => sys_llseek(machine, kt, a),
-        146 => sys_writev(machine, kt, a, false),
-        145 => readv::call(machine, kt, linux, a, false),
+        // readv(145) / writev(146) handled in Ring-3 linux-vdso32.so
         158 => sys_sched_yield(kt, regs),
         162 => sys_nanosleep(),
         168 => sys_poll(machine, kt, linux, a, regs),
@@ -936,7 +1083,6 @@ fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
         197 => sys_fstat64(machine, kt, a, false),
         220 => sys_getdents64(machine, kt, linux, a),
         219 => madvise::call(machine, linux, a),
-        221 => sys_fcntl(kt, a),
         238 => sys_thread_signal(a, false),
         226..=237 => sys_xattr(machine, kt, linux, a, nr - 226),
         240 => SyscallResult::val(0),
@@ -989,10 +1135,7 @@ fn dispatch_nr_64<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread
         12  => sys_brk(machine, linux, a),
         13 | 14 | 15 | 131 => signals::call(machine, kt, linux, regs, nr, a),
         16  => sys_ioctl(machine, kt, linux, a),
-        17  => sys_pread64(machine, kt, a, true),
-        18  => sys_pwrite64(machine, kt, a, true),
-        20  => sys_writev(machine, kt, a, true),
-        19  => readv::call(machine, kt, linux, a, true),
+        // pread64(17) / pwrite64(18) / readv(19) / writev(20) handled in Ring-3 linux-vdso.so
         21  => sys_access(machine, &kt.fds[..], &mut kt.vcpu, linux, a),
         22  => sys_pipe(machine, kt, a, false),
         24  => sys_sched_yield(kt, regs),
@@ -1015,9 +1158,7 @@ fn dispatch_nr_64<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread
         59  => sys_execve(machine, kt, linux, a, regs),
         60  => sys_exit(machine, tid, a),
         61  => sys_wait4(machine, kt, a, regs),
-        // uname(63) handled in Ring-3 linux-vdso.so
-        72 if matches!(a.a1, 5..=7) => record_lock::call(machine, kt, linux, a, true),
-        72  => sys_fcntl(kt, a),
+        // uname(63) / fcntl(72) handled in Ring-3 linux-vdso.so
         73 => sys_flock(kt, linux, a),
         74 | 75 => sys_fsync(kt, a),
         90 => sys_chmod(machine, &kt.fds[..], linux, a),
@@ -3073,68 +3214,6 @@ fn sys_llseek<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>,
     SyscallResult::val(0)
 }
 
-/// writev(146)
-fn sys_writev<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, a: &Args, want_64: bool) -> SyscallResult {
-    let fd = a.a0 as usize;
-    let iov_ptr = a.a1;
-    let iovcnt = a.a2 as usize;
-
-    if iovcnt > 1024 { return SyscallResult::val(-EINVAL); }
-    if fd >= thread::MAX_FDS { return SyscallResult::val(-EBADF); }
-    let fd_kind = kt.fds[fd];
-    if let thread::FdKind::Socket(h) = fd_kind { return message::writev(machine, h, a, want_64); }
-
-    let mut total = 0i32;
-
-    // struct iovec { void *iov_base; size_t iov_len; } — 8 bytes on i386,
-    // 16 bytes (two u64) on x86-64. Reading it at the wrong width drops the
-    // length (reads it from the high half of the pointer) → writes nothing.
-    let stride = if want_64 { 16 } else { 8 };
-    for i in 0..iovcnt {
-        let base_addr = iov_ptr + (i * stride) as u64;
-        let (iov_base, iov_len) = if want_64 {
-            (machine.read::<u64>(base_addr), machine.read::<u64>(base_addr + 8) as usize)
-        } else {
-            (machine.read::<u32>(base_addr) as u64, machine.read::<u32>(base_addr + 4) as usize)
-        };
-
-        if iov_len == 0 { continue; }
-
-        if let thread::FdKind::Vfs(handle) = fd_kind {
-            let count = iov_len.min(file_io::MAX_WRITE - total as usize);
-            let result = file_io::write_user(machine, handle, iov_base, count);
-            if result < 0 { return SyscallResult::val(if total == 0 { result } else { total }); }
-            total += result;
-            if result as usize != iov_len || total as usize == file_io::MAX_WRITE { return SyscallResult::val(total); }
-            continue;
-        }
-
-        let mut iov = alloc::vec![0u8; iov_len];
-        machine.copy_from(iov_base, &mut iov);
-        match fd_kind {
-            thread::FdKind::ConsoleOut => {
-                for &b in &iov {
-                    lib::term::put_utf8(b);
-                    if fd == 2 {
-                        lib::log::debug_byte(b);
-                    }
-                }
-                terminal_responses(kt);
-                crate::kernel::term::mark_dirty();
-                total += iov_len as i32;
-            }
-            thread::FdKind::PipeWrite(idx) => {
-                let r = crate::kernel::kpipe::write(idx, &iov);
-                if r < 0 { return SyscallResult::val(if r == -1 { -EPIPE } else { r }); }
-                total += r;
-            }
-            _ => return SyscallResult::val(-EBADF),
-        }
-    }
-
-    SyscallResult::val(total)
-}
-
 /// sched_yield(158)
 fn sys_sched_yield<A: crate::Core>(_kt: &mut thread::KernelThread<A>, _regs: &mut Regs) -> SyscallResult {
     // Pure: just ask the loop to reschedule. The executor's `Yield` arm marks
@@ -3237,50 +3316,6 @@ fn sys_getcwd<A: crate::Core>(machine: &mut A, _vcpu: &mut Regs, linux: &LinuxSt
         return SyscallResult::val(-14); // EFAULT
     }
     SyscallResult::val(len as i32)
-}
-
-/// mmap2(192) — anonymous private only
-/// pread64(17 / i386 180) — positioned read; does not advance the fd offset
-/// as far as the caller is concerned (each call re-seeks). ld.so reads ELF
-/// headers/sections of shared libraries this way.
-fn sys_pread64<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, a: &Args, native64: bool) -> SyscallResult {
-    let fd = a.a0 as usize;
-    let buf = a.a1;
-    let len = a.a2.min(file_io::MAX_WRITE as u64) as usize;
-    let offset = if native64 { a.a3 } else { a.a3 as u32 as u64 | ((a.a4 as u32 as u64) << 32) };
-    if fd >= thread::MAX_FDS { return SyscallResult::val(-EBADF); }
-    match kt.fds[fd] {
-        thread::FdKind::Vfs(handle) => {
-            if offset > u64::from(u32::MAX) { return SyscallResult::val(-EINVAL); }
-            if !high_memory::range(buf, len as u64) { return SyscallResult::val(-EFAULT); }
-            let mut tmp = alloc::vec![0u8; len];
-            let n = vfs::read_at_by_handle(handle, offset as u32, &mut tmp);
-            if n > 0 && !high_memory::copy_to(machine, buf, &tmp[..n as usize]) { return SyscallResult::val(-EFAULT); }
-            SyscallResult::val(n)
-        }
-        _ => SyscallResult::val(-EBADF),
-    }
-}
-
-/// Linux pwrite64 keeps the open description's offset unchanged.
-fn sys_pwrite64<A: crate::Core>(machine: &mut A, kt: &thread::KernelThread<A>, a: &Args, native64: bool) -> SyscallResult {
-    let offset = if native64 { a.a3 } else { a.a3 as u32 as u64 | ((a.a4 as u32 as u64) << 32) };
-    if offset > u64::from(u32::MAX) { return SyscallResult::val(-EINVAL); }
-    if a.a2 > i32::MAX as u64 { return SyscallResult::val(-EINVAL); }
-    if !high_memory::range(a.a1, a.a2) {
-        return SyscallResult::val(-14);
-    }
-    let handle = match kt.fds.get(a.a0 as usize) {
-        Some(thread::FdKind::Vfs(h)) => *h,
-        Some(thread::FdKind::PipeRead(_) | thread::FdKind::PipeWrite(_) | thread::FdKind::Socket(_)) => return SyscallResult::val(-ESPIPE),
-        _ => return SyscallResult::val(-EBADF),
-    };
-    if matches!(vfs::handle_open_access(handle), Some(vfs::OpenAccess::Read)) {
-        return SyscallResult::val(-EBADF);
-    }
-    let mut bytes = alloc::vec![0; (a.a2 as usize).min(65536)];
-    if !high_memory::copy_from(machine, a.a1, &mut bytes) { return SyscallResult::val(-EFAULT); }
-    SyscallResult::val(vfs::write_at_by_handle(handle, offset as u32, &bytes))
 }
 
 /// futex(202) — minimal. Single-threaded clients only reach WAIT when a lock is
