@@ -352,6 +352,7 @@ fn extra_vfs_path(path: &[u8]) -> Option<(u8, &[u8])> {
 }
 
 /// Per-thread DOS filesystem state.
+#[derive(Clone)]
 pub struct DfsState {
     cwd: [Vec<u8>; 12],
     current_drive: u8,

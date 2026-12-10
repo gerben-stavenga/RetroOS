@@ -1319,6 +1319,7 @@ pub fn exit_thread<A: crate::Core>(
         let (thread, parent) = get_two_threads(threads, tid, parent_tid as usize);
         let was_waiting = parent.kernel.state == ThreadState::Blocked
             && match &parent.personality {
+                Personality::Dos(dos) => dos.waiting_child.is_some_and(|p| p == -1 || p == thread.kernel.tid),
                 Personality::Linux(linux) => linux.waits_for_child(thread.kernel.tid),
                 Personality::Os2(os2) => !os2.waiting_for_child().is_some_and(|pid| pid != thread.kernel.tid as u32 + 1),
                 _ => true,
@@ -1326,8 +1327,11 @@ pub fn exit_thread<A: crate::Core>(
         if was_waiting {
             parent.kernel.state = ThreadState::Ready;
             match &mut parent.personality {
-                Personality::Dos(_) => {
-                    parent.kernel.vcpu.regs.rax &= !0xFFFF;
+                Personality::Dos(dos) => {
+                    parent.kernel.vcpu.regs.rax = thread.kernel.tid as u64;
+                    dos.waiting_child = None;
+                    dos.wait_exit_code = exit_code;
+                    dos.reap_child = Some(tid);
                 }
                 Personality::Linux(linux) => {
                     parent.kernel.vcpu.regs.rax = thread.kernel.tid as u64;

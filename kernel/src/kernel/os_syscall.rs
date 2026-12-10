@@ -8,11 +8,14 @@ use crate::Regs;
 use crate::kernel::thread;
 
 pub const SYS_EXIT: u32 = 1;
+pub const SYS_FORK: u32 = 2;
 pub const SYS_READ: u32 = 3;
 pub const SYS_WRITE: u32 = 4;
 pub const SYS_OPEN: u32 = 5;
 pub const SYS_CLOSE: u32 = 6;
+pub const SYS_WAITPID: u32 = 7;
 pub const SYS_UNLINK: u32 = 10;
+pub const SYS_EXECVE: u32 = 11;
 pub const SYS_CHMOD: u32 = 15;
 pub const SYS_LSEEK: u32 = 19;
 pub const SYS_RENAME: u32 = 38;
@@ -181,6 +184,86 @@ pub fn dispatch<A: crate::Core>(
 
     let res: i32 = match nr {
         SYS_EXIT => return thread::KernelAction::Exit(a1 as i32),
+        SYS_FORK => {
+            return thread::KernelAction::Fork {
+                on_done: |r, ret| {
+                    r.rax = ret as i64 as u64;
+                },
+                child_stack: 0,
+                shared_until_exec: false,
+            };
+        }
+        SYS_WAITPID => {
+            return thread::KernelAction::Wait {
+                pid: a1 as i32,
+                status_ptr: 0,
+                options: a3 as i32,
+            };
+        }
+        SYS_EXECVE => {
+            // IPC_VA layout:
+            //   [0..2] path_len, [2..4] cmdtail_len, [4..6] env_len, [6..8] cwd_len,
+            //   [8..10] flags (bit 0 = path is DOS name), [10..12] policy_raw,
+            //   followed by path, cmdtail, env, cwd bytes.
+            let ipc = machine.ipc();
+            let path_len = ipc_read_u16(ipc, 0) as usize;
+            let cmdtail_len = ipc_read_u16(ipc, 2) as usize;
+            let env_len = ipc_read_u16(ipc, 4) as usize;
+            let cwd_len = ipc_read_u16(ipc, 6) as usize;
+            let flags = ipc_read_u16(ipc, 8);
+            let policy_raw = ipc_read_u16(ipc, 10);
+            let total = 12usize
+                .saturating_add(path_len)
+                .saturating_add(cmdtail_len)
+                .saturating_add(env_len)
+                .saturating_add(cwd_len);
+            if path_len == 0 || total > ipc.len() {
+                regs.rax = (-EINVAL) as i64 as u64;
+                return thread::KernelAction::Done;
+            }
+            let p_off = 12;
+            let t_off = p_off + path_len;
+            let e_off = t_off + cmdtail_len;
+            let c_off = e_off + env_len;
+            let path = ipc[p_off..t_off].to_vec();
+            let cmdtail = ipc[t_off..e_off].to_vec();
+            let env = ipc[e_off..c_off].to_vec();
+            let cwd = ipc[c_off..c_off + cwd_len].to_vec();
+            let personality_name = if flags & 1 != 0 {
+                Some(thread::PersonalityName::Dos)
+            } else {
+                None
+            };
+            let vfs_path = if flags & 1 != 0 {
+                match crate::kernel::dos::dos_abs_to_vfs(&path) {
+                    Some(p) => p,
+                    None => {
+                        regs.rax = (-ENOENT) as i64 as u64;
+                        return thread::KernelAction::Done;
+                    }
+                }
+            } else {
+                path.clone()
+            };
+            let buffer = match crate::kernel::exec::load_executable_resolved(&vfs_path) {
+                Ok(img) => img,
+                Err(e) => {
+                    regs.rax = e as i64 as u64;
+                    return thread::KernelAction::Done;
+                }
+            };
+            let args = alloc::vec![path.clone()];
+            return thread::KernelAction::Exec {
+                buffer,
+                path,
+                args,
+                cmdtail,
+                env,
+                cwd,
+                personality_name,
+                policy: crate::kernel::dos::LaunchPolicy::from_synth(policy_raw),
+            };
+        }
         SYS_READ => {
             let fd = a1 as i32;
             let count = (a3 as usize).min(arch_abi::PAGE_SIZE);

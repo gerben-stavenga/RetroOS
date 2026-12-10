@@ -1370,6 +1370,14 @@ pub(crate) fn handle_fork<A: crate::Core>(
     if !shared_until_exec {
         parent.kernel.fork_pipes(machine, &mut child.kernel);
     }
+    if let thread::Personality::Dos(pd) = &parent.personality {
+        let child_space = core::mem::take(&mut child.kernel.vcpu.space);
+        let parent_space = machine.activate(child_space);
+        let child_dos = pd.fork_into(machine);
+        child.kernel.vcpu.space = machine.activate(parent_space);
+        child.personality = thread::Personality::Dos(child_dos);
+        crate::kernel::focus::adopt(child_tid);
+    }
     if let (thread::Personality::Linux(pl), thread::Personality::Linux(cl)) =
         (&parent.personality, &mut child.personality)
     {
@@ -2779,6 +2787,8 @@ pub(crate) fn handle_wait<A: crate::Core>(
     if child_tid >= 0 {
         if status_ptr != 0 {
             machine.write::<i32>(status_ptr, wait_status(exit_code));
+        } else {
+            machine.ipc()[0..4].copy_from_slice(&exit_code.to_le_bytes());
         }
         vcpu.rax = child_tid as i64 as u64;
         return None;
@@ -2807,9 +2817,15 @@ pub(crate) fn handle_wait<A: crate::Core>(
 
     // EAGAIN — children exist but none exited. Record the deferred status
     // pointer, block, and reschedule.
-    if let thread::Personality::Linux(linux) = &mut thread::get_thread(threads, tid).unwrap().personality {
-        linux.wait_status_ptr = status_ptr;
-        linux.waiting_child = Some(pid);
+    match &mut thread::get_thread(threads, tid).unwrap().personality {
+        thread::Personality::Linux(linux) => {
+            linux.wait_status_ptr = status_ptr;
+            linux.waiting_child = Some(pid);
+        }
+        thread::Personality::Dos(dos) => {
+            dos.waiting_child = Some(pid);
+        }
+        _ => {}
     }
     thread::block_thread(threads, tid);
     crate::kernel::sched::linux_blocked_successor(threads, tid, true)
@@ -2820,6 +2836,7 @@ pub(crate) fn handle_wait<A: crate::Core>(
 pub(crate) fn reap_waited_child<A: crate::Core>(machine: &mut A, threads: &mut thread::ThreadTable<A>, parent: usize) {
     let child = match &mut threads[parent].personality {
         thread::Personality::Linux(linux) => linux.reap_child.take(),
+        thread::Personality::Dos(dos) => dos.reap_child.take(),
         _ => None,
     };
     if let Some(child) = child

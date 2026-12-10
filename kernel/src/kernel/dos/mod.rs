@@ -230,6 +230,10 @@ impl DosRuntime {
         ).expect("dos runtime channel"))
     }
 
+    pub fn fork<A: crate::Core>(&self, machine: &mut A) -> Self {
+        Self(self.0.fork_into_active_child(machine, true))
+    }
+
     fn write_u8(&self, offset: usize, val: u8) {
         self.0.pages().memory().range(offset, 1).copy_from(&[val]);
     }
@@ -313,6 +317,24 @@ pub struct DosDllRw(alloc::vec::Vec<(usize, crate::kernel::platform::SharedPages
 impl DosDllRw {
     pub(super) fn new(segs: alloc::vec::Vec<(usize, crate::kernel::platform::SharedPages)>) -> Self {
         Self(segs)
+    }
+
+    pub fn fork<A: crate::Core>(&self, machine: &mut A) -> Self {
+        let mut out = alloc::vec::Vec::with_capacity(self.0.len());
+        for (base, pages) in &self.0 {
+            let n_bytes = pages.bytes().len();
+            let n_pages = n_bytes >> 12;
+            let copy = crate::kernel::platform::SharedPages::allocate(n_pages);
+            let mut tmp = alloc::vec![0u8; 4096];
+            for p in 0..n_pages {
+                let off = p << 12;
+                pages.copy_from(off, &mut tmp);
+                copy.copy_to(off, &tmp);
+            }
+            copy.map(machine, base >> 12, n_pages, true);
+            out.push((*base, copy));
+        }
+        Self(out)
     }
 
     fn locate(&self, va: u32) -> (&crate::kernel::platform::SharedPages, usize) {
@@ -426,6 +448,10 @@ pub struct DosState<A: crate::Core> {
     /// Active physical-device mappings requested via `SYS_MMAP_PHYS`, replayed
     /// when a PCI/Voodoo aperture changes backing (kernel-owned, no `DosDllData`).
     pub(super) phys_maps: alloc::vec::Vec<(u32, u32, u32, u32, u32)>,
+    /// Deferred `SYS_WAITPID` state when blocked waiting for a forked child.
+    pub waiting_child: Option<i32>,
+    pub wait_exit_code: i32,
+    pub reap_child: Option<usize>,
     _marker: core::marker::PhantomData<fn(&mut A)>,
 }
 
@@ -469,9 +495,62 @@ impl<A: crate::Core> DosState<A> {
             dpmi_active: false,
             pm_dos: false,
             phys_maps: alloc::vec::Vec::new(),
+            waiting_child: None,
+            wait_exit_code: 0,
+            reap_child: None,
             _marker: core::marker::PhantomData,
         }))
         .unwrap_or_else(|_| handle_alloc_error(Layout::new::<Self>()))
+    }
+
+    /// Fork this `DosState` into the currently active child address space.
+    /// Duplicates all `Bidirectional` shared backing (`runtime`, `low_mem`,
+    /// `dll_rw`) so parent and child are completely isolated.
+    pub fn fork_into(&self, machine: &mut A) -> Box<Self> {
+        let runtime = self.runtime.fork(machine);
+        let low_pages = self.low_mem.bytes().len() >> 12;
+        let low_mem = crate::kernel::platform::SharedPages::allocate(low_pages);
+        let mut tmp = alloc::vec![0u8; 4096];
+        for p in 0..low_pages {
+            let off = p << 12;
+            self.low_mem.copy_from(off, &mut tmp);
+            low_mem.copy_to(off, &tmp);
+        }
+        low_mem.map(machine, 0, low_pages, true);
+        let dll_rw = self.dll_rw.fork(machine);
+        let mut ldt = fresh_ldt();
+        ldt.copy_from_slice(&self.ldt[..]);
+        let vga = DosVideo::Vga(EmulatedVga::initial_mode3());
+        let pc = machine::PcMachine::new_boxed(machine, vga);
+        let mut child = Box::init(init!(Self {
+            runtime,
+            low_mem,
+            dll_rw,
+            custom_font: self.custom_font.clone(),
+            boot_image: None,
+            boot_meta: None,
+            pc,
+            heap_base_seg: self.heap_base_seg,
+            last_child_exit_status: self.last_child_exit_status,
+            exec_scopes: alloc::vec::Vec::new(),
+            tsr_session: self.tsr_session,
+            cpu_pacer: self.cpu_pacer,
+            cpu_limit_override: self.cpu_limit_override,
+            bios_clock: self.bios_clock,
+            dfs: self.dfs.clone(),
+            ldt,
+            ldt_alloc: self.ldt_alloc,
+            dpmi_active: self.dpmi_active,
+            pm_dos: self.pm_dos,
+            phys_maps: self.phys_maps.clone(),
+            waiting_child: None,
+            wait_exit_code: 0,
+            reap_child: None,
+            _marker: core::marker::PhantomData,
+        }))
+        .unwrap_or_else(|_| handle_alloc_error(Layout::new::<Self>()));
+        child.pc.vga.initialize_active_address_space(machine);
+        child
     }
 
     /// Process a raw PS/2 scancode — queue as virtual keyboard IRQ.
@@ -511,6 +590,9 @@ impl<A: crate::Core> DosState<A> {
         machine.load_ldt(&self.ldt[..]);
         planar::install(machine, &self.pc.vga, &self.runtime);
         self.runtime.set_last_child_status(self.last_child_exit_status);
+        if self.reap_child.is_some() {
+            machine.ipc()[0..4].copy_from_slice(&self.wait_exit_code.to_le_bytes());
+        }
     }
 
     /// Called when the thread loses focus. Snapshots the VGA framebuffer +

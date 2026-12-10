@@ -21,7 +21,8 @@ use dos_abi::{
 
 use crate::irq::{dos_data, main_stack_top, pm_vectors_addr, user_pf_ctx_mut};
 use crate::{
-    FlatMcbMem, SYS_CLOSE, SYS_EXIT, SYS_LSEEK, SYS_MMAP, SYS_MODIFY_LDT, SYS_MUNMAP, SYS_OPEN,
+    FlatMcbMem, SYS_CLOSE, SYS_EXECVE, SYS_EXIT, SYS_FORK, SYS_LSEEK, SYS_MMAP, SYS_MODIFY_LDT,
+    SYS_MUNMAP, SYS_OPEN, SYS_WAITPID,
     SYS_READ, SYS_SIGRETURN, flat_read_u8, flat_read_u16, flat_read_u32, flat_write_u8,
     flat_write_u16, flat_write_u32, os_syscall3, os_syscall5, sel_read_u8, sel_write_u8,
 };
@@ -552,6 +553,13 @@ impl DpmiSnapshot {
     }
 }
 
+/// Exit-code bit set when a forked child took over its parent's execution
+/// (via a TSR `INT 21h AH=31h` / `INT 27h`) and later exited. The parked
+/// parent sees this bit in `SYS_WAITPID` and cascades `SYS_EXIT`.
+const TSR_CONTINUED_BIT: u32 = 0x10000;
+
+static mut TOOK_OVER_PARENT: bool = false;
+
 #[derive(Clone, Copy)]
 struct DosExecParent {
     regs: Regs,
@@ -561,6 +569,7 @@ struct DosExecParent {
     dll_sp: u32,
     bridge_sp: u16,
     pm_mode: bool,
+    forked: bool,
     ivt_vectors: [(u8, u16, u16); EXEC_SAVED_IVT_VECTORS.len()],
     pm_vectors: [u8; 256 * 8],
     psp_cache: [u8; DLL_PSP_CACHE_SLOTS * 4],
@@ -703,12 +712,37 @@ pub(crate) fn exec_int21_4b(
     let image_len = size_i as u32;
     let _ = os_syscall3(SYS_LSEEK, fd as u32, 0, 0);
 
-    // Check for Linux ELF binary -> delegate to kernel `fork_exec`.
+    // Check for Linux ELF binary -> fork + SYS_EXECVE in Ring 3.
     let mut magic = [0u8; 4];
     let got_magic = os_syscall3(SYS_READ, fd as u32, magic.as_mut_ptr() as u32, image_len.min(4));
     if got_magic >= 4 && magic == [0x7F, b'E', b'L', b'F'] {
         let _ = os_syscall3(SYS_CLOSE, fd as u32, 0, 0);
-        return ExecResult::Elf;
+        let pid = os_syscall3(SYS_FORK, 0, 0, 0);
+        if pid == 0 {
+            let ipc = unsafe {
+                core::slice::from_raw_parts_mut(arch_abi::landing::IPC_VA as usize as *mut u8, 4096)
+            };
+            ipc[0..2].copy_from_slice(&(vfs_len as u16).to_le_bytes());
+            ipc[2..4].copy_from_slice(&0u16.to_le_bytes());
+            ipc[4..6].copy_from_slice(&0u16.to_le_bytes());
+            ipc[6..8].copy_from_slice(&0u16.to_le_bytes());
+            ipc[8..10].copy_from_slice(&0u16.to_le_bytes());
+            ipc[10..12].copy_from_slice(&0u16.to_le_bytes());
+            ipc[12..12 + vfs_len].copy_from_slice(&vfs_path[..vfs_len]);
+            let _ = os_syscall3(SYS_EXECVE, 0, 0, 0);
+            let _ = os_syscall3(SYS_EXIT, 127, 0, 0);
+            loop {}
+        }
+        if pid > 0 {
+            let _ = os_syscall3(SYS_WAITPID, pid as u32, 0, 0);
+            let ipc = unsafe {
+                core::slice::from_raw_parts(arch_abi::landing::IPC_VA as usize as *const u8, 4)
+            };
+            let status = u32::from_le_bytes([ipc[0], ipc[1], ipc[2], ipc[3]]);
+            crate::irq::dos_runtime().last_child_status = status as u16;
+            return ExecResult::Ok;
+        }
+        return ExecResult::Err(8);
     }
 
     // Map temporary buffer at DOS_BOOT_IMAGE_BASE and read the full image.
@@ -916,6 +950,34 @@ pub(crate) fn exec_int21_4b(
     let parent_locked_stack = d.locked_stack;
     let parent_dpmi = DpmiSnapshot::capture();
 
+    // Fork-on-4Bh (AL=00h): isolate the child in its own OS process so a
+    // crashing or misbehaving DOS app cannot corrupt the parent shell. On a
+    // normal exit (`4Ch`/`00h`) the child exits and the parent resumes cleanly;
+    // on a TSR (`31h`/`27h`) the child continues running the parent shell.
+    let mut forked = false;
+    if al == 0x00 {
+        let pid = os_syscall3(SYS_FORK, 0, 0, 0);
+        if pid > 0 {
+            let _ = os_syscall3(SYS_MUNMAP, DOS_BOOT_IMAGE_BASE, map_len, 0);
+            let _ = os_syscall3(SYS_WAITPID, pid as u32, 0, 0);
+            let ipc = unsafe {
+                core::slice::from_raw_parts(arch_abi::landing::IPC_VA as usize as *const u8, 4)
+            };
+            let status = u32::from_le_bytes([ipc[0], ipc[1], ipc[2], ipc[3]]);
+            if status & TSR_CONTINUED_BIT != 0 {
+                let cascade = (status & 0xFFFF)
+                    | if unsafe { TOOK_OVER_PARENT } { TSR_CONTINUED_BIT } else { 0 };
+                let _ = os_syscall3(SYS_EXIT, cascade, 0, 0);
+                loop {}
+            }
+            crate::irq::dos_runtime().last_child_status = status as u16;
+            return ExecResult::Ok;
+        }
+        if pid == 0 {
+            forked = true;
+        }
+    }
+
     let parent = DosExecParent {
         regs: caller.regs,
         psp: parent_rm_psp,
@@ -924,6 +986,7 @@ pub(crate) fn exec_int21_4b(
         dll_sp: caller.dll_sp,
         bridge_sp: caller.bridge_sp,
         pm_mode: parent_pm_mode,
+        forked,
         ivt_vectors: parent_ivt,
         pm_vectors: parent_pm_vectors,
         psp_cache: d.psp_cache,
@@ -1048,6 +1111,13 @@ pub(crate) fn exec_terminate(status: u16, resident_paras: Option<u16>, caller: &
             EXEC_DEPTH = depth - 1;
             (&raw const EXEC_STACK).cast::<DosExecParent>().add(depth - 1).read()
         };
+        if parent.forked {
+            if resident_paras.is_none() {
+                let _ = os_syscall3(SYS_EXIT, u32::from(status), 0, 0);
+                loop {}
+            }
+            unsafe { TOOK_OVER_PARENT = true; }
+        }
         d.has_exec_parent = u8::from(depth > 1);
         d.current_psp = parent.psp;
         d.dta = parent.dta;
@@ -1175,5 +1245,7 @@ pub(crate) fn exec_terminate(status: u16, resident_paras: Option<u16>, caller: &
         }
     }
 
-    let _ = os_syscall3(SYS_EXIT, u32::from(status), 0, 0);
+    let code = u32::from(status)
+        | if unsafe { TOOK_OVER_PARENT } { TSR_CONTINUED_BIT } else { 0 };
+    let _ = os_syscall3(SYS_EXIT, code, 0, 0);
 }

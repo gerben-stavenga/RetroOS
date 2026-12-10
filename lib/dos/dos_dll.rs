@@ -1813,11 +1813,14 @@ fn handle_int2f(
 }
 
 pub(crate) const SYS_EXIT: u32 = 1;
+pub(crate) const SYS_FORK: u32 = 2;
 pub(crate) const SYS_READ: u32 = 3;
 pub(crate) const SYS_WRITE: u32 = 4;
 pub(crate) const SYS_OPEN: u32 = 5;
 pub(crate) const SYS_CLOSE: u32 = 6;
+pub(crate) const SYS_WAITPID: u32 = 7;
 pub(crate) const SYS_UNLINK: u32 = 10;
+pub(crate) const SYS_EXECVE: u32 = 11;
 pub(crate) const SYS_CHMOD: u32 = 15;
 pub(crate) const SYS_LSEEK: u32 = 19;
 pub(crate) const SYS_RENAME: u32 = 38;
