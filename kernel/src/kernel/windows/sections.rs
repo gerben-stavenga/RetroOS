@@ -18,7 +18,7 @@ pub(super) fn call<A: crate::Core>(
     state: &mut WindowsState,
     args: [u32; 6],
 ) -> u32 {
-    let [op, handle, offset, size, flags, out] = args;
+    let [op, handle, offset, size, flags, _] = args;
     if op == 5 {
         let Some(first) = memory::query(state, handle).filter(|m|m[4] != 0x10000) else {return 0xc0000141;};
         let Some(second) = memory::query(state, offset).filter(|m|m[4] != 0x10000) else {return 0xc0000141;};
@@ -106,7 +106,7 @@ pub(super) fn call<A: crate::Core>(
             }
         }
         state.sections.handles[slot] = Some(Arc::new(Section { data, image, identity:vfs::file_ino_by_handle(file) }));
-        machine.write::<u32>(out as u64, 0x76000000 | (slot as u32 * 4));
+        ipc_write_u32(machine.ipc(), 0, 0x76000000 | (slot as u32 * 4));
         return 0;
     }
     if op == 3 {
@@ -152,8 +152,9 @@ pub(super) fn call<A: crate::Core>(
             section.data.len() as u32,
             long(opt + 64),
         ];
+        let ipc = machine.ipc();
         for (i, value) in info.into_iter().enumerate() {
-            machine.write::<u32>((out as usize + i * 4) as u64, value);
+            ipc_write_u32(ipc, i * 4, value);
         }
         return 0;
     }
@@ -168,7 +169,7 @@ pub(super) fn call<A: crate::Core>(
         if size != 0 && size < length {
             return 0xc000001f;
         }
-        let requested = machine.read::<u32>(out as u64);
+        let requested = ipc_read_u32(machine.ipc(), 0);
         let mut base = memory::call(
             machine,
             state,
@@ -220,8 +221,9 @@ pub(super) fn call<A: crate::Core>(
         }
         memory::mark_image(state, base);
         state.sections.views.push((base,length,section.clone()));
-        machine.write::<u32>(out as u64, base);
-        machine.write::<u32>((out as usize + 4) as u64, length);
+        let ipc = machine.ipc();
+        ipc_write_u32(ipc, 0, base);
+        ipc_write_u32(ipc, 4, length);
         return if base == image.header.image_base {
             0
         } else {
@@ -248,7 +250,7 @@ pub(super) fn call<A: crate::Core>(
         };
         n
     };
-    let requested = machine.read::<u32>(out as u64);
+    let requested = ipc_read_u32(machine.ipc(), 0);
     let base = memory::call(machine, state, Api::MemoryReserve, requested, length, 0);
     if base == 0 {
         return 0xc0000018;
@@ -265,7 +267,8 @@ pub(super) fn call<A: crate::Core>(
     let _ = super::change_protection(machine, state, base, length, if flags == 8 { 4 } else { 2 });
     memory::mark_mapped(state, base);
     state.sections.views.push((base,length,section.clone()));
-    machine.write::<u32>(out as u64, base);
-    machine.write::<u32>((out as usize + 4) as u64, length);
+    let ipc = machine.ipc();
+    ipc_write_u32(ipc, 0, base);
+    ipc_write_u32(ipc, 4, length);
     0
 }

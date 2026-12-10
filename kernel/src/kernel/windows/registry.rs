@@ -56,13 +56,19 @@ fn resolve_links(keys: &[Key], input: &[u16], open_link: bool) -> Result<Vec<u16
     Err(0xc0000280)
 }
 pub(super) fn call<A: crate::Core>(machine: &mut A, handles: &mut Handles, args: [u32; 7]) -> u32 {
-    let [op, handle, name, length, data, size, info] = args;
-    if length > 32766 || length & 1 != 0 || size > 16 * 1024 * 1024 {
+    const NAME_OFF: usize = 32;
+    const DATA_OFF: usize = 544;
+    const DATA_CAP: usize = 4096 - DATA_OFF;
+    let [op, handle, _, length, data, size, _] = args;
+    if length > 512 || length & 1 != 0 || size as usize > DATA_CAP {
         return 0xc000000d;
     }
-    let name: Vec<u16> = (0..length / 2)
-        .map(|i| machine.read::<u16>(((name + i * 2) as usize) as u64))
-        .collect();
+    let name: Vec<u16> = {
+        let ipc = machine.ipc();
+        (0..(length as usize) / 2)
+            .map(|i| u16::from_le_bytes([ipc[NAME_OFF + i * 2], ipc[NAME_OFF + i * 2 + 1]]))
+            .collect()
+    };
     let spelling = name.clone();
     let name = canonical(&name);
     let mut keys = KEYS.lock();
@@ -159,8 +165,9 @@ pub(super) fn call<A: crate::Core>(machine: &mut A, handles: &mut Handles, args:
         } else {
             handles.keys[slot] = Some(index);
         }
-        machine.write::<u32>(info as u64, BASE + slot as u32 * 4);
-        machine.write::<u32>((info as usize + 4) as u64, disposition);
+        let ipc = machine.ipc();
+        ipc_write_u32(ipc, 0, BASE + slot as u32 * 4);
+        ipc_write_u32(ipc, 4, disposition);
         return 0;
     }
     let Some(index) = index else {
@@ -250,12 +257,13 @@ pub(super) fn call<A: crate::Core>(machine: &mut A, handles: &mut Handles, args:
             key.values.iter().map(|v| v.3.len() * 2).max().unwrap_or(0),
             key.values.iter().map(|v| v.2.len()).max().unwrap_or(0),
         ];
+        let ipc = machine.ipc();
         for (i, n) in metadata.into_iter().enumerate() {
-            machine.write::<u32>((info as usize + i * 4) as u64, n as u32);
+            ipc_write_u32(ipc, i * 4, n as u32);
         }
-        machine.write::<u64>((info as usize + 24) as u64, key.modified);
-        for (i, c) in label.iter().take(size as usize / 2).enumerate() {
-            machine.write::<u16>((data as usize + i * 2) as u64, *c);
+        ipc_write_u64(ipc, 24, key.modified);
+        for (i, c) in label.iter().take((size as usize / 2).min(DATA_CAP / 2)).enumerate() {
+            ipc[DATA_OFF + i * 2..DATA_OFF + i * 2 + 2].copy_from_slice(&c.to_le_bytes());
         }
         return if size as usize >= label.len() * 2 {
             0
@@ -267,14 +275,15 @@ pub(super) fn call<A: crate::Core>(machine: &mut A, handles: &mut Handles, args:
         let Some(value) = keys[index].values.get(args[2] as usize) else {
             return 0x8000001a;
         };
+        let ipc = machine.ipc();
         for (i, n) in [value.1, value.3.len() as u32 * 2, value.2.len() as u32]
             .into_iter()
             .enumerate()
         {
-            machine.write::<u32>((info as usize + i * 4) as u64, n);
+            ipc_write_u32(ipc, i * 4, n);
         }
         let mut bytes = Vec::with_capacity(value.0.len() * 2 + value.2.len());
-        let mode = machine.read::<u32>((info as usize + 12) as u64);
+        let mode = ipc_read_u32(ipc, 12);
         if mode != 1 {
             for c in &value.3 {
                 bytes.extend_from_slice(&c.to_le_bytes());
@@ -283,8 +292,8 @@ pub(super) fn call<A: crate::Core>(machine: &mut A, handles: &mut Handles, args:
         if mode != 2 {
             bytes.extend_from_slice(&value.2);
         }
-        let n = (size as usize).min(bytes.len());
-        machine.copy_to(data as u64, &bytes[..n]);
+        let n = (size as usize).min(bytes.len()).min(DATA_CAP);
+        ipc[DATA_OFF..DATA_OFF + n].copy_from_slice(&bytes[..n]);
         return if n < bytes.len() { 0x80000005 } else { 0 };
     }
     let key = &mut keys[index];
@@ -297,9 +306,9 @@ pub(super) fn call<A: crate::Core>(machine: &mut A, handles: &mut Handles, args:
         return 0;
     }
     if op == 3 {
-        let mut bytes = vec![0; size as usize];
-        machine.copy_from(data as u64, &mut bytes);
-        let kind = machine.read::<u32>(info as u64);
+        let ipc = machine.ipc();
+        let bytes = ipc[DATA_OFF..DATA_OFF + size as usize].to_vec();
+        let kind = ipc_read_u32(ipc, 0);
         if key.link && (name != canonical(&"SymbolicLinkValue".encode_utf16().collect::<Vec<_>>()) || kind != 6 || size & 1 != 0) {
             return 0xc000000d;
         }
@@ -316,11 +325,12 @@ pub(super) fn call<A: crate::Core>(machine: &mut A, handles: &mut Handles, args:
         let Some(value) = key.values.iter().find(|v| v.0 == name) else {
             return 0xc0000034;
         };
-        machine.write::<u32>(info as u64, value.1);
-        machine.write::<u32>((info as usize + 4) as u64, value.2.len() as u32);
-        let count = (size as usize).min(value.2.len());
+        let ipc = machine.ipc();
+        ipc_write_u32(ipc, 0, value.1);
+        ipc_write_u32(ipc, 4, value.2.len() as u32);
+        let count = (size as usize).min(value.2.len()).min(DATA_CAP);
         if count != 0 {
-            machine.copy_to(data as u64, &value.2[..count]);
+            ipc[DATA_OFF..DATA_OFF + count].copy_from_slice(&value.2[..count]);
         }
         return if count < value.2.len() { 0x80000005 } else { 0 };
     }

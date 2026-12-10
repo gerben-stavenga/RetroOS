@@ -501,6 +501,52 @@ pub struct ObjectAttributes {
     security: u32,
     qos: u32,
 }
+unsafe fn call_retro_registry(
+    op: u32,
+    handle: u32,
+    name_or_idx: u32,
+    name_len: u32,
+    data_or_flags: u32,
+    size: u32,
+    info: &mut [u32],
+    copy_data_in: bool,
+    copy_data_out: bool,
+) -> u32 {
+    const NAME_OFF: usize = 32;
+    const DATA_OFF: usize = 544;
+    const DATA_CAP: u32 = 4096 - DATA_OFF as u32;
+    if name_len > 512 || size > DATA_CAP {
+        return INVALID_PARAMETER;
+    }
+    RetroIpcLock();
+    unsafe {
+        if !info.is_empty() {
+            let n = info.len().min(8);
+            core::ptr::copy_nonoverlapping(info.as_ptr() as *const u8, IPC_VA as *mut u8, n * 4);
+        }
+        if name_len != 0 && name_or_idx != 0 {
+            core::ptr::copy_nonoverlapping(name_or_idx as *const u8, (IPC_VA + NAME_OFF) as *mut u8, name_len as usize);
+        }
+        if copy_data_in && size != 0 && data_or_flags != 0 {
+            core::ptr::copy_nonoverlapping(data_or_flags as *const u8, (IPC_VA + DATA_OFF) as *mut u8, size as usize);
+        }
+    }
+    let arg2 = if name_len == 0 { name_or_idx } else { 0 };
+    let arg4 = if copy_data_in || copy_data_out { 0 } else { data_or_flags };
+    let status = unsafe { RetroRegistry(op, handle, arg2, name_len, arg4, size, core::ptr::null_mut()) };
+    unsafe {
+        if !info.is_empty() {
+            let n = info.len().min(8);
+            core::ptr::copy_nonoverlapping(IPC_VA as *const u8, info.as_mut_ptr() as *mut u8, n * 4);
+        }
+        if copy_data_out && (status == 0 || status == 0x80000005) && size != 0 && data_or_flags != 0 {
+            core::ptr::copy_nonoverlapping((IPC_VA + DATA_OFF) as *const u8, data_or_flags as *mut u8, size as usize);
+        }
+    }
+    RetroIpcUnlock();
+    status
+}
+
 unsafe fn registry_open(
     out: *mut u32,
     attr: *const ObjectAttributes,
@@ -518,14 +564,16 @@ unsafe fn registry_open(
     let name = unsafe { &*attr.name };
     let mut info = [0; 2];
     let result = unsafe {
-        RetroRegistry(
+        call_retro_registry(
             create as u32,
             attr.root,
             name.buffer as u32,
             name.length as u32,
             options | if attr.attributes & 0x100 != 0 { 8 } else { 0 },
             0,
-            info.as_mut_ptr(),
+            &mut info,
+            false,
+            false,
         )
     };
     if result == 0 {
@@ -613,14 +661,16 @@ pub unsafe extern "system" fn RetroNtSetValueKey(
     let name = unsafe { &*name };
     let mut info = [kind, 0];
     unsafe {
-        RetroRegistry(
+        call_retro_registry(
             3,
             handle,
             name.buffer as u32,
             name.length as u32,
             data,
             size,
-            info.as_mut_ptr(),
+            &mut info,
+            true,
+            false,
         )
     }
 }
@@ -653,14 +703,16 @@ pub unsafe extern "system" fn RetroNtQueryValueKey(
     };
     let capacity = if data == 0 { 0 } else { size - data_offset };
     let status = unsafe {
-        RetroRegistry(
+        call_retro_registry(
             2,
             handle,
             name.buffer as u32,
             name.length as u32,
             data,
             capacity,
-            info.as_mut_ptr(),
+            &mut info,
+            false,
+            data != 0,
         )
     };
     if status != 0 && status != 0x80000005 {
@@ -1477,14 +1529,22 @@ pub unsafe extern "system" fn RetroNtMapViewOfSection(
         if named_handle(handle) {
             RetroNamed(21, handle, start as u32, *size, protection, info.as_mut_ptr())
         } else if handle & 0xff000000 == 0x76000000 {
-            RetroSection(
+            RetroIpcLock();
+            core::ptr::write_unaligned(IPC_VA as *mut u32, info[0]);
+            let st = RetroSection(
                 1,
                 handle,
                 start as u32,
                 *size,
                 protection,
-                info.as_mut_ptr(),
-            )
+                core::ptr::null_mut(),
+            );
+            if (st as i32) >= 0 {
+                info[0] = core::ptr::read_unaligned(IPC_VA as *const u32);
+                info[1] = core::ptr::read_unaligned((IPC_VA + 4) as *const u32);
+            }
+            RetroIpcUnlock();
+            st
         } else {
             RetroIpcLock();
             core::ptr::write_unaligned(IPC_VA as *mut u32, info[0]);
@@ -1533,14 +1593,16 @@ pub unsafe extern "system" fn RetroNtDeleteValueKey(
         return INVALID_PARAMETER;
     }
     unsafe {
-        RetroRegistry(
+        call_retro_registry(
             5,
             handle,
             name.buffer as u32,
             u32::from(name.length),
             0,
             0,
-            core::ptr::null_mut(),
+            &mut [],
+            false,
+            false,
         )
     }
 }
@@ -1805,16 +1867,22 @@ pub unsafe extern "system" fn RetroNtCreateSection(
     if !(0..=i32::MAX as i64).contains(&size) {
         return INVALID_PARAMETER;
     }
-    unsafe {
+    RetroIpcLock();
+    let status = unsafe {
         RetroSection(
             0,
             file & 65535,
             0,
             size as u32,
             protection | attributes,
-            out,
+            core::ptr::null_mut(),
         )
+    };
+    if status == 0 {
+        unsafe { *out = core::ptr::read_unaligned(IPC_VA as *const u32); }
     }
+    RetroIpcUnlock();
+    status
 }
 
 #[unsafe(no_mangle)]
@@ -1993,7 +2061,13 @@ pub unsafe extern "system" fn RetroNtQuerySection(
     if out.is_null() {
         return INVALID_PARAMETER;
     }
-    unsafe { RetroSection(4, handle, 0, 0, 0, out as *mut u32) }
+    RetroIpcLock();
+    let status = unsafe { RetroSection(4, handle, 0, 0, 0, core::ptr::null_mut()) };
+    if status == 0 {
+        unsafe { core::ptr::copy_nonoverlapping(IPC_VA as *const u8, out, 48); }
+    }
+    RetroIpcUnlock();
+    status
 }
 
 #[unsafe(no_mangle)]
@@ -2220,7 +2294,7 @@ unsafe fn query_key_native(
     };
     let op = if enumerate { 7 } else { 6 };
     let mut info = [0u32; 8];
-    let status = unsafe { RetroRegistry(op, handle, index, 0, 0, 0, info.as_mut_ptr()) };
+    let status = unsafe { call_retro_registry(op, handle, index, 0, 0, 0, &mut info, false, false) };
     if status != 0 && status != 0x80000005 {
         return status;
     }
@@ -2261,14 +2335,16 @@ unsafe fn query_key_native(
             3 => core::ptr::write_unaligned(out as *mut u32, info[0]),
             _ => {}
         }
-        RetroRegistry(
+        call_retro_registry(
             op,
             handle,
             index,
             0,
             out.add(header as usize) as u32,
             size - header,
-            info.as_mut_ptr(),
+            &mut info,
+            false,
+            true,
         )
     }
 }
@@ -2315,7 +2391,7 @@ pub unsafe extern "system" fn RetroNtEnumerateValueKey(
         _ => return 0xc0000003,
     };
     let mut info = [0u32; 4];
-    let status = unsafe { RetroRegistry(8, handle, index, 0, 0, 0, info.as_mut_ptr()) };
+    let status = unsafe { call_retro_registry(8, handle, index, 0, 0, 0, &mut info, false, false) };
     if status != 0 && status != 0x80000005 {
         return status;
     }
@@ -2358,14 +2434,16 @@ pub unsafe extern "system" fn RetroNtEnumerateValueKey(
         if size < required {
             return 0x80000005;
         }
-        let status = RetroRegistry(
+        let status = call_retro_registry(
             8,
             handle,
             index,
             0,
             out.add(header as usize) as u32,
             size - header,
-            info.as_mut_ptr(),
+            &mut info,
+            false,
+            true,
         );
         if status == 0 && class == 1 && aligned_name != name {
             core::ptr::copy(

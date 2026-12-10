@@ -160,14 +160,21 @@ pub(super) fn call<A: crate::Core>(
     state: &mut WindowsState,
     args: [u32; 5],
 ) -> u32 {
-    let [op, params, buffer, count, out] = args;
-    let p: [u32; 8] = core::array::from_fn(|i| machine.read::<u32>((params as usize + i * 4) as u64));
-    machine.write::<u32>(out as u64, 0);
+    const OUT: usize = 32;
+    const BUF: usize = 36;
+    const BUF_CAP: usize = 4096 - BUF;
+    let [op, _, _, count, _] = args;
+    let p: [u32; 8] = {
+        let ipc = machine.ipc();
+        super::ipc_write_u32(ipc, OUT, 0);
+        core::array::from_fn(|i| super::ipc_read_u32(ipc, i * 4))
+    };
     let c = &mut state.console;
     match op {
         0 => {
-            machine.write::<u32>(buffer as u64, c.input_cp);
-            machine.write::<u32>((buffer as usize + 4) as u64, c.output_cp);
+            let ipc = machine.ipc();
+            super::ipc_write_u32(ipc, BUF, c.input_cp);
+            super::ipc_write_u32(ipc, BUF + 4, c.output_cp);
         }
         1 => {
             if p[0] & !3 != 0
@@ -184,6 +191,7 @@ pub(super) fn call<A: crate::Core>(
             }
         }
         2 => {
+            let ipc = machine.ipc();
             for (i, v) in [
                 u32::from(c.cursor_x),
                 u32::from(c.cursor_y),
@@ -196,7 +204,7 @@ pub(super) fn call<A: crate::Core>(
             .into_iter()
             .enumerate()
             {
-                machine.write::<u32>((buffer as usize + i * 4) as u64, v);
+                super::ipc_write_u32(ipc, BUF + i * 4, v);
             }
         }
         3 => {
@@ -214,21 +222,23 @@ pub(super) fn call<A: crate::Core>(
             paint(state);
         }
         5 => {
-            if count > 1024 * 1024 {
+            let need = if p[0] == 0 { (count as usize).saturating_mul(2) } else { count as usize };
+            if need > BUF_CAP {
                 return 0xc000000d;
             }
-            let text = if p[0] == 0 {
-                let units: Vec<u16> = (0..count)
-                    .map(|i| machine.read::<u16>((buffer + i * 2) as u64))
-                    .collect();
-                alloc::string::String::from_utf16_lossy(&units)
-            } else {
-                let mut bytes = vec![0; count as usize];
-                machine.copy_from(buffer as u64, &mut bytes);
-                super::encoding::page(c.output_cp)
-                    .unwrap()
-                    .decode(&bytes, false)
-                    .unwrap()
+            let text = {
+                let ipc = machine.ipc();
+                if p[0] == 0 {
+                    let units: Vec<u16> = (0..count as usize)
+                        .map(|i| u16::from_le_bytes([ipc[BUF + i * 2], ipc[BUF + i * 2 + 1]]))
+                        .collect();
+                    alloc::string::String::from_utf16_lossy(&units)
+                } else {
+                    super::encoding::page(c.output_cp)
+                        .unwrap()
+                        .decode(&ipc[BUF..BUF + count as usize], false)
+                        .unwrap()
+                }
             };
             for ch in text.chars() {
                 match ch {
@@ -262,24 +272,27 @@ pub(super) fn call<A: crate::Core>(
                     c.cursor_y -= 1;
                 }
             }
-            machine.write::<u32>(out as u64, count);
+            super::ipc_write_u32(machine.ipc(), OUT, count);
             paint(state);
         }
         6 => {
             if p[0].checked_add(p[2]).is_none_or(|x| x > u32::from(c.cols))
                 || p[1].checked_add(p[3]).is_none_or(|y| y > u32::from(c.rows))
                 || p[2].checked_mul(p[3]) != Some(count)
+                || (count as usize).saturating_mul(4) > BUF_CAP
             {
                 return 0xc000000d;
             }
+            let ipc = machine.ipc();
             for i in 0..count {
                 let at = (((p[1] + i / p[2]) * u32::from(c.cols) + p[0] + i % p[2]) * 2) as usize;
-                machine.write::<u32>(
-                    (buffer + i * 4) as u64,
+                super::ipc_write_u32(
+                    ipc,
+                    BUF + i as usize * 4,
                     c.cells[at] | (c.cells[at + 1] << 16),
                 );
             }
-            machine.write::<u32>(out as u64, count);
+            super::ipc_write_u32(ipc, OUT, count);
         }
         7 => {
             let item = if p[0] == 0 {
@@ -288,16 +301,17 @@ pub(super) fn call<A: crate::Core>(
                 c.keys.front().copied()
             };
             if let Some(item) = item {
+                let ipc = machine.ipc();
                 for (i, v) in item.into_iter().enumerate() {
-                    machine.write::<u32>((buffer as usize + i * 4) as u64, v);
+                    super::ipc_write_u32(ipc, BUF + i * 4, v);
                 }
-                machine.write::<u32>(out as u64, 1);
+                super::ipc_write_u32(ipc, OUT, 1);
             }
         }
         8 => {
             c.keys.clear();
         }
-        9 => machine.write::<u32>(out as u64, c.keys.len() as u32),
+        9 => super::ipc_write_u32(machine.ipc(), OUT, c.keys.len() as u32),
         _ => return 0xc00000bb,
     }
     0
