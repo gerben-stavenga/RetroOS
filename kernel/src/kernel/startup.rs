@@ -2046,6 +2046,7 @@ fn event_loop<A: crate::Core>(
 
         // Ask the scheduler.
         let exiting = matches!(action, thread::KernelAction::Exit(_));
+        let execed = matches!(action, thread::KernelAction::Exec { .. });
         let verdict = crate::kernel::sched::verdict(
             machine,
             &mut *bios_workspace,
@@ -2067,7 +2068,12 @@ fn event_loop<A: crate::Core>(
             windows.remove_endpoint(old_endpoint);
         }
         match verdict {
-            crate::kernel::sched::Verdict::Stay => {}
+            crate::kernel::sched::Verdict::Stay => {
+                if execed && !matches!(threads[ctx.tid].personality, thread::Personality::Dos(_)) {
+                    windows.remove_endpoint(old_endpoint);
+                    select_window_for_thread(&mut windows, &threads[ctx.tid]);
+                }
+            }
             crate::kernel::sched::Verdict::Switch(next) => {
                 switch_focus_and_run(
                     machine,

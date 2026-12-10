@@ -2053,7 +2053,10 @@ pub(crate) fn handle_exec<A: crate::Core>(
     // A DOS shell started through Win32 CreateProcess owns the display and
     // Sound Blaster while it replaces itself. Detach those resources before
     // exec_dos_into drops the old DosState, then bind them to the new image.
-    let replacing_dos = personality_name == Some(thread::PersonalityName::Dos);
+    let replacing_dos = matches!(
+        thread::get_thread(threads, tid).unwrap().personality,
+        thread::Personality::Dos(_)
+    );
     let starting_dos = matches!(format, exec::BinaryFormat::MzExe | exec::BinaryFormat::Com);
     let focused_dos = (replacing_dos || starting_dos) && crate::kernel::focus::focused() == tid;
     let exec_display = if focused_dos {
