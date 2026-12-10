@@ -88,7 +88,6 @@ pub(super) fn poll<A: crate::Core>(
     if was_blocked {
         linux.pending_read = None;
         linux.pending_poll = None;
-        linux.pending_socket = None;
         linux.pending_select = None;
         linux.pending_flock = None;
         linux.wait_status_ptr = 0;

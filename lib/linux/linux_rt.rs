@@ -72,6 +72,11 @@ const SYS_LINUX_GETCPU: u32 = 37;
 const SYS_LINUX_ASYNC_CREATE_CTL: u32 = 38;
 #[cfg(target_arch = "x86_64")]
 const SYS_LINUX_TIMERFD_TIME: u32 = 39;
+const SYS_LINUX_SOCKET_OP: u32 = 40;
+const SYS_LINUX_SENDTO: u32 = 41;
+const SYS_LINUX_RECVFROM: u32 = 42;
+const SYS_LINUX_PRCTL: u32 = 43;
+const SYS_LINUX_TLS: u32 = 44;
 #[cfg(target_arch = "x86")]
 const SYS_LINUX32_LEGACY: u32 = 0x100;
 
@@ -2038,6 +2043,330 @@ fn sys_timerfd_time(is_set: bool, fd: u32, flags: u32, new_ptr: usize, old_ptr: 
     0
 }
 
+// ---------------------------------------------------------------------------
+// Sockets, prctl, TLS (shared across 32-bit and 64-bit)
+// ---------------------------------------------------------------------------
+
+fn write_sockaddr_from_ipc(addr_ptr: usize, addrlen_ptr: usize) {
+    if addr_ptr == 0 || addrlen_ptr == 0 {
+        return;
+    }
+    let actual = ipc_read_u32(0) as usize;
+    let mut cap_bytes = [0u8; 4];
+    if !copy_from_user(&mut cap_bytes, addrlen_ptr) {
+        return;
+    }
+    let cap = u32::from_le_bytes(cap_bytes) as usize;
+    let n = cap.min(actual).min(128);
+    if n > 0 {
+        let src = unsafe { core::slice::from_raw_parts((IPC_VA + 4) as *const u8, n) };
+        let _ = copy_to_user(addr_ptr, src);
+    }
+    let _ = copy_to_user(addrlen_ptr, &(actual as u32).to_le_bytes());
+}
+
+fn sys_socket(domain: u32, ty: u32, proto: u32) -> i64 {
+    ipc_write_u32(0, proto);
+    (unsafe { linux_os_syscall(SYS_LINUX_SOCKET_OP, 0, domain, ty, 0, 0) }) as i64
+}
+
+fn sys_socketpair(domain: u32, ty: u32, proto: u32, out_ptr: usize) -> i64 {
+    if !valid_range(out_ptr, 8) {
+        return -EFAULT;
+    }
+    ipc_write_u32(0, proto);
+    let rc = unsafe { linux_os_syscall(SYS_LINUX_SOCKET_OP, 1, domain, ty, 0, 0) };
+    if rc < 0 {
+        return rc as i64;
+    }
+    let mut out = [0u8; 8];
+    out[0..4].copy_from_slice(&ipc_read_u32(0).to_le_bytes());
+    out[4..8].copy_from_slice(&ipc_read_u32(4).to_le_bytes());
+    if !copy_to_user(out_ptr, &out) {
+        return -EFAULT;
+    }
+    0
+}
+
+fn sys_bind(fd: u32, addr_ptr: usize, addr_len: usize) -> i64 {
+    let n = addr_len.min(128);
+    if addr_ptr != 0 && n > 0 {
+        let ipc = unsafe { core::slice::from_raw_parts_mut(IPC_VA as *mut u8, n) };
+        if !copy_from_user(ipc, addr_ptr) {
+            return -EFAULT;
+        }
+    }
+    (unsafe { linux_os_syscall(SYS_LINUX_SOCKET_OP, 2, fd, n as u32, 0, 0) }) as i64
+}
+
+fn sys_connect(fd: u32, addr_ptr: usize, addr_len: usize) -> i64 {
+    let n = addr_len.min(128);
+    let mut addr = [0u8; 128];
+    if addr_ptr != 0 && n > 0 && !copy_from_user(&mut addr[..n], addr_ptr) {
+        return -EFAULT;
+    }
+    let mut deadline_ms: Option<u64> = None;
+    loop {
+        if n > 0 {
+            let ipc = unsafe { core::slice::from_raw_parts_mut(IPC_VA as *mut u8, n) };
+            let mut i = 0;
+            while i < n {
+                ipc[i] = addr[i];
+                i += 1;
+            }
+        }
+        let rc = unsafe { linux_os_syscall(SYS_LINUX_SOCKET_OP, 3, fd, n as u32, 0, 0) };
+        if rc == ERESTARTSYS_INTERNAL {
+            let _ = unsafe { linux_os_syscall(SYS_LINUX_TIME, 0, 0, 0, 0, 0) };
+            let now_ms = ipc_read_u64(0);
+            let end = match deadline_ms {
+                Some(d) => d,
+                None => {
+                    let d = now_ms.saturating_add(30_000);
+                    deadline_ms = Some(d);
+                    d
+                }
+            };
+            if now_ms >= end {
+                return -110; // ETIMEDOUT
+            }
+            let y = unsafe { linux_os_syscall(SYS_LINUX_YIELD, 0, 0, 0, 0, 0) };
+            if y < 0 {
+                return y as i64;
+            }
+            continue;
+        }
+        return rc as i64;
+    }
+}
+
+fn sys_listen(fd: u32, backlog: u32) -> i64 {
+    (unsafe { linux_os_syscall(SYS_LINUX_SOCKET_OP, 4, fd, backlog, 0, 0) }) as i64
+}
+
+fn sys_accept(fd: u32, addr_ptr: usize, addrlen_ptr: usize, flags: u32) -> i64 {
+    loop {
+        let rc = unsafe { linux_os_syscall(SYS_LINUX_SOCKET_OP, 5, fd, flags, 0, 0) };
+        if rc == ERESTARTSYS_INTERNAL {
+            let y = unsafe { linux_os_syscall(SYS_LINUX_YIELD, 0, 0, 0, 0, 0) };
+            if y < 0 {
+                return y as i64;
+            }
+            continue;
+        }
+        if rc < 0 {
+            return rc as i64;
+        }
+        write_sockaddr_from_ipc(addr_ptr, addrlen_ptr);
+        return rc as i64;
+    }
+}
+
+fn sys_getsockname(fd: u32, addr_ptr: usize, addrlen_ptr: usize, peer: bool) -> i64 {
+    let rc = unsafe { linux_os_syscall(SYS_LINUX_SOCKET_OP, 6, fd, u32::from(peer), 0, 0) };
+    if rc < 0 {
+        return rc as i64;
+    }
+    write_sockaddr_from_ipc(addr_ptr, addrlen_ptr);
+    0
+}
+
+fn sys_shutdown(fd: u32, how: u32) -> i64 {
+    (unsafe { linux_os_syscall(SYS_LINUX_SOCKET_OP, 7, fd, how, 0, 0) }) as i64
+}
+
+fn sys_setsockopt(fd: u32, level: u32, optname: u32, opt_ptr: usize, opt_len: usize) -> i64 {
+    let n = opt_len.min(128);
+    ipc_write_u32(0, optname);
+    ipc_write_u32(4, n as u32);
+    if opt_ptr != 0 && n > 0 {
+        let ipc = unsafe { core::slice::from_raw_parts_mut((IPC_VA + 8) as *mut u8, n) };
+        if !copy_from_user(ipc, opt_ptr) {
+            return -EFAULT;
+        }
+    }
+    (unsafe { linux_os_syscall(SYS_LINUX_SOCKET_OP, 8, fd, level, 0, 0) }) as i64
+}
+
+fn sys_getsockopt(fd: u32, level: u32, name: u32, value_ptr: usize, length_ptr: usize) -> i64 {
+    if value_ptr == 0 || length_ptr == 0 {
+        return -EFAULT;
+    }
+    let mut cap_bytes = [0u8; 4];
+    if !copy_from_user(&mut cap_bytes, length_ptr) {
+        return -EFAULT;
+    }
+    let cap = u32::from_le_bytes(cap_bytes);
+    ipc_write_u32(0, name);
+    ipc_write_u32(4, cap);
+    let rc = unsafe { linux_os_syscall(SYS_LINUX_SOCKET_OP, 9, fd, level, 0, 0) };
+    if rc < 0 {
+        return rc as i64;
+    }
+    let count = (rc as usize).min(128);
+    if count > 0 {
+        let src = unsafe { core::slice::from_raw_parts(IPC_VA as *const u8, count) };
+        if !copy_to_user(value_ptr, src) {
+            return -EFAULT;
+        }
+    }
+    if !copy_to_user(length_ptr, &(count as u32).to_le_bytes()) {
+        return -EFAULT;
+    }
+    0
+}
+
+fn sys_sendto(fd: u32, buf_ptr: usize, len: usize, flags: u32, addr_ptr: usize, addr_len: usize) -> i64 {
+    const MAX_CHUNK: usize = IPC_CHUNK - 132;
+    let take = len.min(MAX_CHUNK);
+    let an = addr_len.min(128);
+    let mut addr = [0u8; 128];
+    if addr_ptr != 0 && an > 0 && !copy_from_user(&mut addr[..an], addr_ptr) {
+        return -EFAULT;
+    }
+    loop {
+        ipc_write_u32(0, an as u32);
+        if an > 0 {
+            let dst = unsafe { core::slice::from_raw_parts_mut((IPC_VA + 4) as *mut u8, an) };
+            let mut i = 0;
+            while i < an {
+                dst[i] = addr[i];
+                i += 1;
+            }
+        }
+        if take > 0 {
+            let dst = unsafe { core::slice::from_raw_parts_mut((IPC_VA + 132) as *mut u8, take) };
+            if !copy_from_user(dst, buf_ptr) {
+                return -EFAULT;
+            }
+        }
+        let rc = unsafe { linux_os_syscall(SYS_LINUX_SENDTO, fd, take as u32, flags, 0, 0) };
+        if rc == ERESTARTSYS_INTERNAL {
+            let y = unsafe { linux_os_syscall(SYS_LINUX_YIELD, 0, 0, 0, 0, 0) };
+            if y < 0 {
+                return y as i64;
+            }
+            continue;
+        }
+        return rc as i64;
+    }
+}
+
+fn sys_recvfrom(
+    fd: u32,
+    buf_ptr: usize,
+    len: usize,
+    flags: u32,
+    addr_ptr: usize,
+    addrlen_ptr: usize,
+) -> i64 {
+    const MAX_CHUNK: usize = IPC_CHUNK - 132;
+    let cap = len.min(MAX_CHUNK);
+    loop {
+        let rc = unsafe { linux_os_syscall(SYS_LINUX_RECVFROM, fd, cap as u32, flags, 0, 0) };
+        if rc == ERESTARTSYS_INTERNAL {
+            let y = unsafe { linux_os_syscall(SYS_LINUX_YIELD, 0, 0, 0, 0, 0) };
+            if y < 0 {
+                return y as i64;
+            }
+            continue;
+        }
+        if rc < 0 {
+            return rc as i64;
+        }
+        let n = (rc as usize).min(cap);
+        if n > 0 {
+            let src = unsafe { core::slice::from_raw_parts((IPC_VA + 132) as *const u8, n) };
+            if !copy_to_user(buf_ptr, src) {
+                return -EFAULT;
+            }
+        }
+        write_sockaddr_from_ipc(addr_ptr, addrlen_ptr);
+        return n as i64;
+    }
+}
+
+fn sys_prctl(option: u32, arg1: u64) -> i64 {
+    match option {
+        1 => {
+            ipc_write_u64(0, arg1);
+            (unsafe { linux_os_syscall(SYS_LINUX_PRCTL, 1, 0, 0, 0, 0) }) as i64
+        }
+        2 => {
+            let rc = unsafe { linux_os_syscall(SYS_LINUX_PRCTL, 2, 0, 0, 0, 0) };
+            if rc < 0 {
+                return rc as i64;
+            }
+            let sig = ipc_read_u32(0);
+            if !copy_to_user(arg1 as usize, &sig.to_le_bytes()) {
+                return -EFAULT;
+            }
+            0
+        }
+        15 => {
+            if arg1 == 0 {
+                return -EFAULT;
+            }
+            zero_ipc(16);
+            let n = cstr_from_user(IPC_VA as *mut u8, arg1 as usize, 15);
+            if n < 0 {
+                return -EFAULT;
+            }
+            (unsafe { linux_os_syscall(SYS_LINUX_PRCTL, 15, 0, 0, 0, 0) }) as i64
+        }
+        16 => {
+            if arg1 == 0 {
+                return -EFAULT;
+            }
+            let rc = unsafe { linux_os_syscall(SYS_LINUX_PRCTL, 16, 0, 0, 0, 0) };
+            if rc < 0 {
+                return rc as i64;
+            }
+            let src = unsafe { core::slice::from_raw_parts(IPC_VA as *const u8, 16) };
+            if !copy_to_user(arg1 as usize, src) {
+                return -EFAULT;
+            }
+            0
+        }
+        _ => -EINVAL,
+    }
+}
+
+#[cfg(target_arch = "x86")]
+fn sys_set_thread_area(u_info: usize) -> i64 {
+    if u_info == 0 {
+        return -EFAULT;
+    }
+    let ipc = unsafe { core::slice::from_raw_parts_mut(IPC_VA as *mut u8, 16) };
+    if !copy_from_user(ipc, u_info) {
+        return -EFAULT;
+    }
+    let idx = unsafe { linux_os_syscall(SYS_LINUX_TLS, 0, 0, 0, 0, 0) };
+    if idx < 0 {
+        return idx as i64;
+    }
+    if !copy_to_user(u_info, &idx.to_le_bytes()) {
+        return -EFAULT;
+    }
+    0
+}
+
+#[cfg(target_arch = "x86_64")]
+fn sys_arch_prctl(code: u32, addr: u64) -> i64 {
+    ipc_write_u64(0, addr);
+    let rc = unsafe { linux_os_syscall(SYS_LINUX_TLS, 1, code, 0, 0, 0) };
+    if rc < 0 {
+        return rc as i64;
+    }
+    if matches!(code, 0x1003 | 0x1004) && addr != 0 {
+        let val = ipc_read_u64(0);
+        if !copy_to_user(addr as usize, &val.to_le_bytes()) {
+            return -EFAULT;
+        }
+    }
+    0
+}
+
 #[cfg(target_arch = "x86_64")]
 #[unsafe(no_mangle)]
 pub extern "C" fn linux_dispatch64(frame: *mut SyscallFrame) -> i64 {
@@ -2066,8 +2395,21 @@ pub extern "C" fn linux_dispatch64(frame: *mut SyscallFrame) -> i64 {
         33 => sys_fd_simple(2, f.a0 as u32, f.a1 as u32, 0),
         36 => sys_itimer(f.a0, f.a1 as usize, f.a2 as usize, false),
         38 => sys_itimer(f.a0, f.a1 as usize, f.a2 as usize, true),
+        41 => sys_socket(f.a0 as u32, f.a1 as u32, f.a2 as u32),
+        42 => sys_connect(f.a0 as u32, f.a1 as usize, f.a2 as usize),
+        43 => sys_accept(f.a0 as u32, f.a1 as usize, f.a2 as usize, 0),
+        44 => sys_sendto(f.a0 as u32, f.a1 as usize, f.a2 as usize, f.a3 as u32, f.a4 as usize, f.a5 as usize),
+        45 => sys_recvfrom(f.a0 as u32, f.a1 as usize, f.a2 as usize, f.a3 as u32, f.a4 as usize, f.a5 as usize),
         46 => sendmsg_one(f.a0 as u32, f.a1 as usize, f.a2 as u32),
         47 => sys_recvmsg(f.a0 as u32, f.a1 as usize, f.a2 as u32),
+        48 => sys_shutdown(f.a0 as u32, f.a1 as u32),
+        49 => sys_bind(f.a0 as u32, f.a1 as usize, f.a2 as usize),
+        50 => sys_listen(f.a0 as u32, f.a1 as u32),
+        51 => sys_getsockname(f.a0 as u32, f.a1 as usize, f.a2 as usize, false),
+        52 => sys_getsockname(f.a0 as u32, f.a1 as usize, f.a2 as usize, true),
+        53 => sys_socketpair(f.a0 as u32, f.a1 as u32, f.a2 as u32, f.a3 as usize),
+        54 => sys_setsockopt(f.a0 as u32, f.a1 as u32, f.a2 as u32, f.a3 as usize, f.a4 as usize),
+        55 => sys_getsockopt(f.a0 as u32, f.a1 as u32, f.a2 as u32, f.a3 as usize, f.a4 as usize),
         63 => sys_uname(f.a0 as usize, b"x86_64"),
         72 => sys_fcntl(f.a0 as u32, f.a1 as u32, f.a2 as usize, true),
         74 | 75 => sys_fd_simple(4, f.a0 as u32, 0, 0),
@@ -2094,6 +2436,8 @@ pub extern "C" fn linux_dispatch64(frame: *mut SyscallFrame) -> i64 {
         131 => sys_sigaltstack(f.a0 as usize, f.a1 as usize, f.user_rsp),
         137 => sys_statfs(f.a0 as usize, f.a1 as usize, f.a2 as usize, true, false, false),
         138 => sys_statfs(f.a0 as usize, f.a1 as usize, f.a2 as usize, true, true, false),
+        157 => sys_prctl(f.a0 as u32, f.a1),
+        158 => sys_arch_prctl(f.a0 as u32, f.a1),
         188..=199 => sys_xattr(f.a0 as usize, (f.nr - 188) as u32),
         201 => sys_time(f.a0 as usize, true),
         217 => sys_getdents64(f.a0 as u32, f.a1 as usize, f.a2 as usize),
@@ -2114,6 +2458,7 @@ pub extern "C" fn linux_dispatch64(frame: *mut SyscallFrame) -> i64 {
         283 => (unsafe { linux_os_syscall(SYS_LINUX_ASYNC_CREATE_CTL, 2, f.a0 as u32, f.a1 as u32, 0, 0) }) as i64,
         286 => sys_timerfd_time(true, f.a0 as u32, f.a1 as u32, f.a2 as usize, f.a3 as usize),
         287 => sys_timerfd_time(false, f.a0 as u32, 0, 0, f.a1 as usize),
+        288 => sys_accept(f.a0 as u32, f.a1 as usize, f.a2 as usize, f.a3 as u32),
         290 => (unsafe { linux_os_syscall(SYS_LINUX_ASYNC_CREATE_CTL, 1, f.a0 as u32, f.a1 as u32, 0, 0) }) as i64,
         291 => (unsafe { linux_os_syscall(SYS_LINUX_ASYNC_CREATE_CTL, 0, f.a0 as u32, 0, 0, 0) }) as i64,
         292 => sys_fd_simple(3, f.a0 as u32, f.a1 as u32, f.a2 as u32),
@@ -2176,20 +2521,43 @@ pub extern "C" fn linux_dispatch32(frame: *mut SyscallFrame32) -> i32 {
         94 => Some(sys_fd_simple(6, f.a0, f.a1, 0)),
         99 => Some(sys_statfs(f.a0 as usize, f.a1 as usize, f.a2 as usize, false, false, false)),
         100 => Some(sys_statfs(f.a0 as usize, f.a1 as usize, f.a2 as usize, false, true, false)),
-        102 if matches!(f.a0, 16 | 17 | 20) => {
-            let mut raw = [0u8; 16];
-            let need = if f.a0 == 20 { 16 } else { 12 };
-            if !copy_from_user(&mut raw[..need], f.a1 as usize) {
+        102 => {
+            let mut raw = [0u8; 24];
+            let need = match f.a0 {
+                1 | 2 | 3 | 5 | 6 | 7 | 16 | 17 => 12,
+                4 | 13 => 8,
+                8 | 9 | 10 | 18 | 20 => 16,
+                14 | 15 => 20,
+                11 | 12 => 24,
+                _ => 0,
+            };
+            if need == 0 {
+                Some(-38) // ENOSYS
+            } else if !copy_from_user(&mut raw[..need], f.a1 as usize) {
                 Some(-EFAULT)
             } else {
-                let g0 = u32::from_le_bytes(raw[0..4].try_into().unwrap());
-                let g1 = u32::from_le_bytes(raw[4..8].try_into().unwrap()) as usize;
-                let g2 = u32::from_le_bytes(raw[8..12].try_into().unwrap());
-                let g3 = u32::from_le_bytes(raw[12..16].try_into().unwrap());
+                let g = |i: usize| u32::from_le_bytes(raw[i * 4..i * 4 + 4].try_into().unwrap());
                 Some(match f.a0 {
-                    16 => sendmsg_one(g0, g1, g2),
-                    17 => sys_recvmsg(g0, g1, g2),
-                    _ => sys_sendmmsg(g0, g1, g2 as usize, g3),
+                    1 => sys_socket(g(0), g(1), g(2)),
+                    2 => sys_bind(g(0), g(1) as usize, g(2) as usize),
+                    3 => sys_connect(g(0), g(1) as usize, g(2) as usize),
+                    4 => sys_listen(g(0), g(1)),
+                    5 => sys_accept(g(0), g(1) as usize, g(2) as usize, 0),
+                    6 => sys_getsockname(g(0), g(1) as usize, g(2) as usize, false),
+                    7 => sys_getsockname(g(0), g(1) as usize, g(2) as usize, true),
+                    8 => sys_socketpair(g(0), g(1), g(2), g(3) as usize),
+                    9 => sys_sendto(g(0), g(1) as usize, g(2) as usize, g(3), 0, 0),
+                    10 => sys_recvfrom(g(0), g(1) as usize, g(2) as usize, g(3), 0, 0),
+                    11 => sys_sendto(g(0), g(1) as usize, g(2) as usize, g(3), g(4) as usize, g(5) as usize),
+                    12 => sys_recvfrom(g(0), g(1) as usize, g(2) as usize, g(3), g(4) as usize, g(5) as usize),
+                    13 => sys_shutdown(g(0), g(1)),
+                    14 => sys_setsockopt(g(0), g(1), g(2), g(3) as usize, g(4) as usize),
+                    15 => sys_getsockopt(g(0), g(1), g(2), g(3) as usize, g(4) as usize),
+                    16 => sendmsg_one(g(0), g(1) as usize, g(2)),
+                    17 => sys_recvmsg(g(0), g(1) as usize, g(2)),
+                    18 => sys_accept(g(0), g(1) as usize, g(2) as usize, g(3)),
+                    20 => sys_sendmmsg(g(0), g(1) as usize, g(2) as usize, g(3)),
+                    _ => -38,
                 })
             }
         }
@@ -2205,6 +2573,7 @@ pub extern "C" fn linux_dispatch32(frame: *mut SyscallFrame32) -> i32 {
         140 => Some(sys_llseek(f.a0, f.a1, f.a2, f.a3 as usize, f.a4)),
         145 => Some(sys_readv(f.a0, f.a1 as usize, f.a2 as usize)),
         146 => Some(sys_writev(f.a0, f.a1 as usize, f.a2 as usize)),
+        172 => Some(sys_prctl(f.a0, f.a1 as u64)),
         180 => {
             let off = (f.a3 as u64) | ((f.a4 as u64) << 32);
             Some(sys_pread64(f.a0, f.a1 as usize, f.a2 as usize, off))
@@ -2220,6 +2589,7 @@ pub extern "C" fn linux_dispatch32(frame: *mut SyscallFrame32) -> i32 {
         219 => Some(sys_madvise(f.a0 as u64, f.a1 as u64, f.a2)),
         220 => Some(sys_getdents64(f.a0, f.a1 as usize, f.a2 as usize)),
         226..=237 => Some(sys_xattr(f.a0 as usize, f.nr - 226)),
+        243 => Some(sys_set_thread_area(f.a0 as usize)),
         265 => Some(sys_clock_gettime(f.a0 as u64, f.a1 as usize, false)),
         266 => Some(sys_clock_getres(f.a0 as u64, f.a1 as usize, false)),
         268 => Some(sys_statfs(f.a0 as usize, f.a1 as usize, f.a2 as usize, false, false, true)),
@@ -2243,6 +2613,7 @@ pub extern "C" fn linux_dispatch32(frame: *mut SyscallFrame32) -> i32 {
         }
         345 => Some(sys_sendmmsg(f.a0, f.a1 as usize, f.a2 as usize, f.a3)),
         355 => Some(sys_getrandom(f.a0 as usize, f.a1 as usize, f.a2 as u64)),
+        360 => Some(sys_socketpair(f.a0, f.a1, f.a2, f.a3 as usize)),
         370 => Some(sendmsg_one(f.a0, f.a1 as usize, f.a2)),
         372 => Some(sys_recvmsg(f.a0, f.a1 as usize, f.a2)),
         383 => Some(sys_fstatat(f.a0, f.a1 as usize, f.a4 as usize, f.a2, 3)),

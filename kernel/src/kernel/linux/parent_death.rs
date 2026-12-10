@@ -26,21 +26,28 @@ impl State {
     }
 }
 
-pub(super) fn prctl<A: crate::Core>(machine: &mut A, kt: &thread::KernelThread<A>, linux: &mut LinuxState, a: &Args) -> SyscallResult {
+pub(super) fn prctl_ipc<A: crate::Core>(
+    kt: &thread::KernelThread<A>,
+    linux: &mut LinuxState,
+    option: u32,
+    arg1: u64,
+    ipc: &mut [u8],
+) -> i32 {
     let caller = async_io::current_id(&linux.async_io, kt.tid);
-    match a.a0 {
+    match option {
         1 => {
-            if a.a1 > 64 { return SyscallResult::val(-EINVAL); }
+            if arg1 > 64 { return -EINVAL; }
             linux.parent_death.owner = kt.tid;
-            linux.parent_death.settings.insert(caller, a.a1 as u8);
+            linux.parent_death.settings.insert(caller, arg1 as u8);
+            0
         }
         2 => {
             let signal = u32::from(*linux.parent_death.settings.get(&caller).unwrap_or(&0));
-            if !high_memory::copy_to(machine, a.a1, &signal.to_ne_bytes()) { return SyscallResult::val(-EFAULT); }
+            ipc[0..4].copy_from_slice(&signal.to_ne_bytes());
+            0
         }
-        _ => return SyscallResult::val(-EINVAL),
+        _ => -EINVAL,
     }
-    SyscallResult::val(0)
 }
 
 pub(super) fn debug_state(linux: &LinuxState, process: i32) {
@@ -268,7 +275,7 @@ pub(super) fn poll<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThrea
     let interrupted = kt.state == thread::ThreadState::Blocked || linux.has_blocked_work();
     async_io::interrupt(kt, &mut linux.async_io, regs);
     if interrupted {
-        linux.pending_read = None; linux.pending_poll = None; linux.pending_socket = None;
+        linux.pending_read = None; linux.pending_poll = None;
         linux.pending_select = None; linux.pending_flock = None;
         linux.wait_status_ptr = 0; linux.waiting_child = None;
         regs.rax = (-4i64) as u64;

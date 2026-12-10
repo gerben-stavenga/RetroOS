@@ -146,7 +146,6 @@ pub struct LinuxState {
     pub tls_limit_in_pages: bool,
     pub pending_read: Option<PendingRead>,  // Blocked read on any fd kind
     pub pending_poll: Option<PendingPoll>,  // Blocked poll on a pollfd array
-    pending_socket: Option<PendingSocket>,
     pending_select:Option<select::Request>,
     pending_flock: Option<(i32, u32)>,
     pub wait_status_ptr: u64,            // Deferred wait4 status write
@@ -203,7 +202,6 @@ impl LinuxState {
             tls_limit_in_pages: false,
             pending_read: None,
             pending_poll: None,
-            pending_socket: None,
             pending_select:None,
             pending_flock: None,
             wait_status_ptr: 0,
@@ -246,18 +244,17 @@ impl LinuxState {
     pub(crate) fn alarm_deadline(&self, now: u64) -> Option<u64> {
         [self.alarm.deadline(), async_io::next_deadline(&self.async_io, now),
             self.pending_poll.as_ref().and_then(|poll| poll.deadline_ns),
-            self.pending_select.as_ref().and_then(|request| request.deadline()),
-            self.pending_socket.as_ref().and_then(|socket| socket.deadline)]
+            self.pending_select.as_ref().and_then(|request| request.deadline())]
             .into_iter().flatten().min()
     }
     pub(crate) fn needs_io_poll(&self) -> bool {
-        self.pending_poll.is_some() || self.pending_socket.is_some() || self.pending_select.is_some()
+        self.pending_poll.is_some() || self.pending_select.is_some()
             || self.pending_flock.is_some()
             || async_io::needs_poll(&self.async_io)
     }
     pub(crate) fn has_blocked_work(&self) -> bool {
         self.pending_read.is_some() || self.pending_poll.is_some()
-            || self.pending_socket.is_some() || self.pending_select.is_some()
+            || self.pending_select.is_some()
             || self.pending_flock.is_some()
             || self.waiting_child.is_some()
             || async_io::parked(&self.async_io)
@@ -372,56 +369,12 @@ struct Args {
     a5: u64,
 }
 
-#[derive(Clone, Copy)]
-struct PendingSocket {
-    nr: u32,
-    args: Args,
-    mode64: bool,
-    deadline: Option<u64>,
-}
-
-impl PendingSocket {
-    fn step<A: crate::Core>(self, machine: &mut A, kt: &mut thread::KernelThread<A>, linux: &mut LinuxState, regs: &mut Regs) -> Option<i64> {
-        let result = if self.deadline.is_some_and(|end| crate::kernel::portio::now_ns() >= end) {
-            SyscallResult::val(-110)
-        } else if self.mode64 {
-            dispatch_nr_64(machine, kt, linux, self.nr, &self.args, regs)
-        } else {
-            dispatch_nr(machine, kt, linux, self.nr, &self.args, regs)
-        };
-        (result.retval != -11).then_some(result.retval)
-    }
-}
-
-/// Only native socket operations are retried here. Hosted sockets keep their
-/// existing backend behavior; MSG_DONTWAIT and O_NONBLOCK return immediately.
-fn blocking_socket_call<A: crate::Core>(
-    machine: &mut A, kt: &thread::KernelThread<A>, nr: u32, args: Args, mode64: bool,
-) -> Option<bool> {
-    let (fd, flags, connect) = if !mode64 && nr == 102 {
-        let mut raw = [0; 24];
-        machine.copy_from(args.a1, &mut raw);
-        let word = |i: usize| u32::from_le_bytes(raw[i * 4..i * 4 + 4].try_into().unwrap());
-        match args.a0 {
-            3 => (word(0) as usize, 0, true),
-            5 | 18 => (word(0) as usize, 0, false),
-            9..=12 | 20 => (word(0) as usize, word(3), false),
-            16 | 17 => (word(0) as usize,word(2),false),
-            _ => return None,
-        }
-    } else {
-        match (mode64, nr) {
-            (false, 3 | 4 | 146) | (true, 0 | 1 | 20 | 43 | 288) => (args.a0 as usize, 0, false),
-            (true, 42) => (args.a0 as usize, 0, true),
-            (true, 44 | 45 | 307) | (false,345) => (args.a0 as usize, args.a3 as u32, false),
-            (true,46 | 47) | (false, 370 | 372)=>(args.a0 as usize,args.a2 as u32,false),
-            _ => return None,
-        }
-    };
-    let thread::FdKind::Socket(h) = *kt.fds.get(fd)? else { return None };
-    if !crate::kernel::net::local::is_local(h) && !net::native_backend() { return None; }
-    if net::nonblocking(h) || flags & 0x40 != 0 { return None; }
-    Some(connect)
+/// Whether a socket handle + flags should block (return `-512` to Ring-3) on `-EAGAIN`.
+#[inline]
+fn socket_should_block(h: i32, flags: i32) -> bool {
+    (crate::kernel::net::local::is_local(h) || net::native_backend())
+        && !net::nonblocking(h)
+        && (flags & 0x40 == 0)
 }
 
 /// Extract args from regs based on caller mode.
@@ -1608,6 +1561,286 @@ fn handle_linux_rt_int3<A: crate::Core>(
             let now = machine.now();
             async_io::timerfd_time_ipc(kt, &mut linux.async_io, now, a1 != 0, a2 as i32, regs.rdx as u32 as u64, machine.ipc())
         }
+        40 => {
+            // SYS_LINUX_SOCKET_OP:
+            // 0=socket, 1=socketpair, 2=bind, 3=connect, 4=listen, 5=accept4,
+            // 6=getsockname/getpeername, 7=shutdown, 8=setsockopt, 9=getsockopt
+            let op = a1;
+            let arg0 = a2;
+            let arg1 = regs.rdx as u32;
+            match op {
+                0 => {
+                    let proto = i32::from_le_bytes(machine.ipc()[0..4].try_into().unwrap());
+                    let h = net::socket(arg0 as i32, arg1 as i32, proto, kt.tid);
+                    if h < 0 {
+                        h
+                    } else if let Some(fd) = kt.alloc_fd(3) {
+                        kt.fds[fd] = thread::FdKind::Socket(h);
+                        kt.cloexec.set(fd, arg1 & 0x80000 != 0);
+                        fd as i32
+                    } else {
+                        net::close(h);
+                        -EMFILE
+                    }
+                }
+                1 => {
+                    let proto = i32::from_le_bytes(machine.ipc()[0..4].try_into().unwrap());
+                    match net::socketpair(arg0 as i32, arg1 as i32, proto, kt.tid) {
+                        Err(e) => e,
+                        Ok((one, two)) => {
+                            if let Some(first) = kt.alloc_fd(0) {
+                                kt.fds[first] = FdKind::Socket(one);
+                                if let Some(second) = kt.alloc_fd(0) {
+                                    kt.fds[second] = FdKind::Socket(two);
+                                    kt.cloexec.set(first, arg1 & 0x80000 != 0);
+                                    kt.cloexec.set(second, arg1 & 0x80000 != 0);
+                                    let ipc = machine.ipc();
+                                    ipc[0..4].copy_from_slice(&(first as i32).to_le_bytes());
+                                    ipc[4..8].copy_from_slice(&(second as i32).to_le_bytes());
+                                    0
+                                } else {
+                                    kt.fds[first] = FdKind::None;
+                                    net::close(one);
+                                    net::close(two);
+                                    -EMFILE
+                                }
+                            } else {
+                                net::close(one);
+                                net::close(two);
+                                -EMFILE
+                            }
+                        }
+                    }
+                }
+                2 => match sock_handle(kt, arg0 as u64) {
+                    Err(e) => e,
+                    Ok(h) => {
+                        let n = (arg1 as usize).min(128);
+                        let mut addr = [0u8; 128];
+                        addr[..n].copy_from_slice(&machine.ipc()[..n]);
+                        net::bind(&kt.fds[..], h, &addr[..n], linux)
+                    }
+                },
+                3 => match sock_handle(kt, arg0 as u64) {
+                    Err(e) => e,
+                    Ok(h) => {
+                        let n = (arg1 as usize).min(128);
+                        let mut addr = [0u8; 128];
+                        addr[..n].copy_from_slice(&machine.ipc()[..n]);
+                        let r = net::connect(&kt.fds[..], h, &addr[..n], kt.tid, linux);
+                        if r == -11 && socket_should_block(h, 0) { -512 } else { r }
+                    }
+                },
+                4 => match sock_handle(kt, arg0 as u64) {
+                    Err(e) => e,
+                    Ok(h) => net::listen(h, arg1 as i32, kt.tid),
+                },
+                5 => {
+                    let flags = arg1;
+                    if flags & !(0x800 | 0x80000) != 0 {
+                        -EINVAL
+                    } else {
+                        match sock_handle(kt, arg0 as u64) {
+                            Err(e) => e,
+                            Ok(h) => {
+                                let mut addr = [0u8; 128];
+                                let nh = net::accept(h, &mut addr);
+                                if nh < 0 {
+                                    if nh == -11 && socket_should_block(h, 0) { -512 } else { nh }
+                                } else {
+                                    let actual = net::address_length(nh, true);
+                                    match kt.alloc_fd(3) {
+                                        Some(newfd) => {
+                                            kt.fds[newfd] = thread::FdKind::Socket(nh);
+                                            net::set_nonblocking(nh, flags & 0x800 != 0);
+                                            kt.cloexec.set(newfd, flags & 0x80000 != 0);
+                                            let ipc = machine.ipc();
+                                            ipc[0..4].copy_from_slice(&(actual as u32).to_le_bytes());
+                                            ipc[4..132].copy_from_slice(&addr);
+                                            newfd as i32
+                                        }
+                                        None => {
+                                            net::close(nh);
+                                            -EMFILE
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                6 => match sock_handle(kt, arg0 as u64) {
+                    Err(e) => e,
+                    Ok(h) => {
+                        let peer = arg1 != 0;
+                        let mut addr = [0u8; 128];
+                        let r = if peer { net::getpeername(h, &mut addr) } else { net::getsockname(h, &mut addr) };
+                        if r < 0 {
+                            r
+                        } else {
+                            let actual = net::address_length(h, peer);
+                            let ipc = machine.ipc();
+                            ipc[0..4].copy_from_slice(&(actual as u32).to_le_bytes());
+                            ipc[4..132].copy_from_slice(&addr);
+                            0
+                        }
+                    }
+                },
+                7 => match sock_handle(kt, arg0 as u64) {
+                    Err(e) => e,
+                    Ok(h) => net::shutdown(h, arg1 as i32),
+                },
+                8 => match sock_handle(kt, arg0 as u64) {
+                    Err(e) => e,
+                    Ok(h) => {
+                        let ipc = machine.ipc();
+                        let optname = i32::from_le_bytes(ipc[0..4].try_into().unwrap());
+                        let opt_len = (u32::from_le_bytes(ipc[4..8].try_into().unwrap()) as usize).min(128);
+                        let mut opt = [0u8; 128];
+                        opt[..opt_len].copy_from_slice(&ipc[8..8 + opt_len]);
+                        net::setsockopt(h, arg1 as i32, optname, &opt[..opt_len])
+                    }
+                },
+                9 => match sock_handle(kt, arg0 as u64) {
+                    Err(e) => e,
+                    Ok(h) => {
+                        let ipc = machine.ipc();
+                        let level = arg1 as i32;
+                        let name = i32::from_le_bytes(ipc[0..4].try_into().unwrap());
+                        let cap = (u32::from_le_bytes(ipc[4..8].try_into().unwrap()) as usize).min(128);
+                        if crate::kernel::net::local::is_local(h) {
+                            match net::local_option(h, level, name) {
+                                Ok(bytes) => {
+                                    let count = cap.min(bytes.len());
+                                    ipc[0..count].copy_from_slice(&bytes[..count]);
+                                    count as i32
+                                }
+                                Err(error) => error,
+                            }
+                        } else if !matches!((level, name), (1, 4) | (0, 11)) {
+                            -92
+                        } else {
+                            let error = if level == 0 { net::receive_errors(h) } else { net::socket_error(h) };
+                            if error < 0 {
+                                error
+                            } else {
+                                let count = cap.min(4);
+                                ipc[0..count].copy_from_slice(&error.to_le_bytes()[..count]);
+                                count as i32
+                            }
+                        }
+                    }
+                },
+                _ => -ENOSYS,
+            }
+        }
+        41 => {
+            // SYS_LINUX_SENDTO: a1=fd, a2=data_len, a3=flags
+            // IPC[0..4]=addr_len, IPC[4..132]=addr, IPC[132..132+data_len]=data
+            let fd = a1 as u64;
+            let data_len = (a2 as usize).min(4096 - 132);
+            let flags = regs.rdx as i32;
+            match sock_handle(kt, fd) {
+                Err(e) => e,
+                Ok(h) => {
+                    let ipc = machine.ipc();
+                    let addr_len = (u32::from_le_bytes(ipc[0..4].try_into().unwrap()) as usize).min(128);
+                    let mut addr = [0u8; 128];
+                    addr[..addr_len].copy_from_slice(&ipc[4..4 + addr_len]);
+                    let mut data = [0u8; 4096 - 132];
+                    data[..data_len].copy_from_slice(&ipc[132..132 + data_len]);
+                    let n = net::sendto(h, &data[..data_len], flags, &addr[..addr_len]);
+                    if regs.mode() == crate::UserMode::Mode64 {
+                        async_io::after_io(kt, linux, 44, &Args { a0: fd, a1: 0, a2: 0, a3: 0, a4: 0, a5: 0 }, n as i64);
+                    }
+                    if n == -11 && socket_should_block(h, flags) { -512 } else { n }
+                }
+            }
+        }
+        42 => {
+            // SYS_LINUX_RECVFROM: a1=fd, a2=data_cap, a3=flags
+            // output: IPC[0..4]=actual_addr_len, IPC[4..132]=addr, IPC[132..132+n]=data
+            let fd = a1 as u64;
+            let data_cap = (a2 as usize).min(4096 - 132);
+            let flags = regs.rdx as i32;
+            match sock_handle(kt, fd) {
+                Err(e) => e,
+                Ok(h) => {
+                    let mut addr = [0u8; 128];
+                    let mut data = [0u8; 4096 - 132];
+                    let n = net::recvfrom(h, &mut data[..data_cap], flags, &mut addr);
+                    if regs.mode() == crate::UserMode::Mode64 {
+                        async_io::after_io(kt, linux, 45, &Args { a0: fd, a1: 0, a2: 0, a3: 0, a4: 0, a5: 0 }, n as i64);
+                    }
+                    if n < 0 {
+                        if n == -11 && socket_should_block(h, flags) { -512 } else { n }
+                    } else {
+                        let actual = net::address_length(h, true);
+                        let ipc = machine.ipc();
+                        ipc[0..4].copy_from_slice(&(actual as u32).to_le_bytes());
+                        ipc[4..132].copy_from_slice(&addr);
+                        ipc[132..132 + n as usize].copy_from_slice(&data[..n as usize]);
+                        n
+                    }
+                }
+            }
+        }
+        43 => {
+            // SYS_LINUX_PRCTL: a1=option (1=SET_PDEATHSIG, 2=GET_PDEATHSIG, 15=SET_NAME, 16=GET_NAME), a2=arg1_lo
+            match a1 {
+                1 | 2 => {
+                    let arg1 = u64::from_le_bytes(machine.ipc()[0..8].try_into().unwrap());
+                    parent_death::prctl_ipc(kt, linux, a1, arg1, machine.ipc())
+                }
+                15 | 16 => {
+                    let mut buf = [0u8; 16];
+                    if a1 == 15 {
+                        buf.copy_from_slice(&machine.ipc()[0..16]);
+                    }
+                    let rc = async_io::prctl_name_ipc(machine, kt, &mut linux.async_io, regs, a1, &mut buf);
+                    if rc == 0 && a1 == 16 {
+                        machine.ipc()[0..16].copy_from_slice(&buf);
+                    }
+                    rc
+                }
+                _ => -EINVAL,
+            }
+        }
+        44 => {
+            // SYS_LINUX_TLS: a1=0 (set_thread_area), a1=1 (arch_prctl, a2=code)
+            if a1 == 0 {
+                let ipc = machine.ipc();
+                let entry_number = i32::from_le_bytes(ipc[0..4].try_into().unwrap());
+                let base_addr = u32::from_le_bytes(ipc[4..8].try_into().unwrap());
+                let limit = u32::from_le_bytes(ipc[8..12].try_into().unwrap());
+                let flags = u32::from_le_bytes(ipc[12..16].try_into().unwrap());
+                let limit_in_pages = flags & (1 << 4) != 0;
+                let idx = machine.set_tls_entry(entry_number, base_addr, limit, limit_in_pages);
+                if idx < 0 {
+                    -ESRCH
+                } else {
+                    linux.tls_entry = idx;
+                    linux.tls_base = base_addr;
+                    linux.tls_limit = limit;
+                    linux.tls_limit_in_pages = limit_in_pages;
+                    idx
+                }
+            } else {
+                const ARCH_SET_GS: u32 = 0x1001;
+                const ARCH_SET_FS: u32 = 0x1002;
+                const ARCH_GET_FS: u32 = 0x1003;
+                const ARCH_GET_GS: u32 = 0x1004;
+                let ipc = machine.ipc();
+                let val = u64::from_le_bytes(ipc[0..8].try_into().unwrap());
+                match a2 {
+                    ARCH_SET_FS => { regs.fs = val; 0 }
+                    ARCH_SET_GS => { regs.gs = val; 0 }
+                    ARCH_GET_FS => { ipc[0..8].copy_from_slice(&regs.fs.to_le_bytes()); 0 }
+                    ARCH_GET_GS => { ipc[0..8].copy_from_slice(&regs.gs.to_le_bytes()); 0 }
+                    _ => -EINVAL,
+                }
+            }
+        }
         0x100 => {
             // SYS_LINUX32_LEGACY: 32-bit syscall forwarded from Ring-3 linux-vdso32.so.
             let ipc = machine.ipc();
@@ -1687,15 +1920,6 @@ pub fn complete_pending_io<A: crate::Core>(machine: &mut A,
         if let Some(result)=request.step(machine,kt) {regs.rax=result as i64 as u64;linux.pending_select=None;kt.state=thread::ThreadState::Ready;}
         return;
     }
-    if let Some(pending) = linux.pending_socket.take() {
-        if let Some(result) = pending.step(machine, kt, linux, regs) {
-            regs.rax = result as u64;
-            kt.state = thread::ThreadState::Ready;
-        } else {
-            linux.pending_socket = Some(pending);
-        }
-        return;
-    }
     if let Some(ref pr) = linux.pending_read {
         if let thread::FdKind::PipeRead(idx) = pr.fd_kind {
             let (buf_ptr, buf_len) = (pr.buf_ptr, pr.buf_len);
@@ -1769,21 +1993,6 @@ fn dispatch_action_with<A: crate::Core>(
         async_io::after_io(kt, linux, nr, &args, result.retval);
     }
 
-    if result.retval == -11
-        && let Some(connect) = blocking_socket_call(machine, kt, nr, args, regs.mode() == crate::UserMode::Mode64)
-    {
-        let pending = PendingSocket { nr, args,
-            mode64: regs.mode() == crate::UserMode::Mode64,
-            deadline: connect.then(|| crate::kernel::portio::now_ns().saturating_add(30_000_000_000)),
-        };
-        if regs.mode() == crate::UserMode::Mode64 {
-            async_io::wait_socket(machine, kt, linux, regs, pending);
-        } else {
-            linux.pending_socket = Some(pending);
-            kt.state = thread::ThreadState::Blocked;
-        }
-        return thread::KernelAction::Done;
-    }
     if trace_call { linux_trace!("[LINUX] syscall {} => {}", nr, result.retval); }
     regs.rax = result.retval as u64;
     // A lifecycle action (if the handler asked for one) is executed by the loop
@@ -1847,15 +2056,11 @@ fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
         192 => sys_mmap2(machine, kt, linux, a, (a.a5 as usize) << 12), // mmap2: offset in 4K pages
         238 => sys_thread_signal(a, false),
         240 => SyscallResult::val(0),
-        243 => sys_set_thread_area(machine, kt, linux, a),
         252 => sys_exit(machine, tid, a),
         258 => SyscallResult::val(kt.tid),
         270 => sys_thread_signal(a, true),
-        172 => parent_death::prctl(machine, kt, linux, a),
         308 => select::call(machine,kt,linux,a,regs,false),
         413 => select::call(machine,kt,linux,a,regs,true),
-        360 => sys_socketpair(machine, kt, a.a0, a.a1, a.a2, a.a3),
-        102 => sys_socketcall(machine, kt, linux, a),
         _ => {
             note_unimplemented(nr, false);
             SyscallResult::val(-ENOSYS)
@@ -1895,32 +2100,15 @@ fn dispatch_nr_64<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread
         121 => SyscallResult::val(process_group::group(if a.a0 == 0 { kt.tid } else { a.a0 as i32 })),
         124 => SyscallResult::val(process_group::session(if a.a0 == 0 { kt.tid } else { a.a0 as i32 })),
         62  => sys_kill(a),
-        158 => sys_arch_prctl(machine, kt, linux, a, regs),
         200 => sys_thread_signal(a, false),
         202 => sys_futex(machine, kt, a),
         218 => SyscallResult::val(kt.tid),
         231 => sys_exit(machine, tid, a),
         234 => sys_thread_signal(a, true),
+        270 => select::call(machine,kt,linux,a,regs,true),
         273 => SyscallResult::val(0),       // set_robust_list — no threads share
         294 => SyscallResult::val(-ENOSYS), // inotify_init1: no filesystem event queue yet
         334 => SyscallResult::val(-ENOSYS), // rseq — glibc falls back cleanly
-        // Sockets (x86-64 direct numbering).
-        41  => sys_socket(kt, a.a0, a.a1, a.a2),
-        42  => sys_connect(machine, kt, linux, a.a0, a.a1, a.a2 as usize),
-        43  => sys_accept(machine, kt, a.a0, a.a1, a.a2, 0),
-        44  => sys_sendto(machine, kt, a.a0, a.a1, a.a2 as usize, a.a3, a.a4, a.a5 as usize),
-        // sendmsg(46) / recvmsg(47) / sendmmsg(307) handled in Ring-3 linux-vdso.so
-        270 => select::call(machine,kt,linux,a,regs,true),
-        45  => sys_recvfrom(machine, kt, a.a0, a.a1, a.a2 as usize, a.a3, a.a4, a.a5),
-        48  => sys_shutdown(kt, a.a0, a.a1),
-        49  => sys_bind(machine, kt, linux, a.a0, a.a1, a.a2 as usize),
-        50  => sys_listen(kt, a.a0, a.a1),
-        51  => sys_getsockname(machine, kt, a.a0, a.a1, a.a2, false),
-        52  => sys_getsockname(machine, kt, a.a0, a.a1, a.a2, true),
-        53  => sys_socketpair(machine, kt, a.a0, a.a1, a.a2, a.a3),
-        54  => sys_setsockopt(machine, kt, a.a0, a.a1, a.a2, a.a3, a.a4 as usize),
-        55  => sys_getsockopt(machine, kt, a.a0, a.a1, a.a2, a.a3, a.a4),
-        288 => sys_accept(machine, kt, a.a0, a.a1, a.a2, a.a3), // accept4
         _ => {
             note_unimplemented(nr, true);
             SyscallResult::val(-ENOSYS)
@@ -2549,42 +2737,11 @@ fn sys_close<A: crate::Core>(kt: &mut thread::KernelThread<A>, a: &Args) -> Sysc
 }
 
 // =============================================================================
-// Sockets — hosted std::net or the native Ethernet/IP stack. Native blocking
-// calls suspend through pending_socket while the event loop services the NIC.
+// Sockets — hosted std::net or the native Ethernet/IP stack.
 // =============================================================================
 
 mod socket;
 use socket as net;
-
-/// The i386 `socketcall(2)` multiplexer (nr 102): `a0` = subcall, `a1` = a
-/// pointer to a packed array of native-word (32-bit here) arguments. x86-64
-/// reaches the same shared handlers via direct syscalls.
-fn sys_socketcall<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, linux: &LinuxState, a: &Args) -> SyscallResult {
-    let call = a.a0 as u32;
-    let argp = a.a1;
-    let mut raw = [0u8; 24]; // up to 6 u32 args
-    machine.copy_from(argp, &mut raw);
-    let g = |i: usize| u32::from_le_bytes([raw[i*4], raw[i*4+1], raw[i*4+2], raw[i*4+3]]) as u64;
-    match call {
-        1  => sys_socket(kt, g(0), g(1), g(2)),
-        2  => sys_bind(machine, kt, linux, g(0), g(1), g(2) as usize),
-        3  => sys_connect(machine, kt, linux, g(0), g(1), g(2) as usize),
-        4  => sys_listen(kt, g(0), g(1)),
-        5  => sys_accept(machine, kt, g(0), g(1), g(2), 0),
-        6  => sys_getsockname(machine, kt, g(0), g(1), g(2), false),
-        7  => sys_getsockname(machine, kt, g(0), g(1), g(2), true),
-        8  => sys_socketpair(machine, kt, g(0), g(1), g(2), g(3)),
-        9  => sys_sendto(machine, kt, g(0), g(1), g(2) as usize, g(3), 0, 0),
-        10 => sys_recvfrom(machine, kt, g(0), g(1), g(2) as usize, g(3), 0, 0),
-        11 => sys_sendto(machine, kt, g(0), g(1), g(2) as usize, g(3), g(4), g(5) as usize),
-        12 => sys_recvfrom(machine, kt, g(0), g(1), g(2) as usize, g(3), g(4), g(5)),
-        13 => sys_shutdown(kt, g(0), g(1)),
-        14 => sys_setsockopt(machine, kt, g(0), g(1), g(2), g(3), g(4) as usize),
-        15 => sys_getsockopt(machine, kt, g(0), g(1), g(2), g(3), g(4)),
-        18 => sys_accept(machine, kt, g(0), g(1), g(2), g(3)), // accept4
-        _  => SyscallResult::val(-ENOSYS),
-    }
-}
 
 /// Resolve an fd to its backend socket handle.
 fn sock_handle<A: crate::Core>(kt: &thread::KernelThread<A>, fd: u64) -> Result<i32, i32> {
@@ -2595,162 +2752,6 @@ fn sock_handle<A: crate::Core>(kt: &thread::KernelThread<A>, fd: u64) -> Result<
         thread::FdKind::None => Err(-EBADF),
         _ => Err(-ENOTSOCK),
     }
-}
-
-/// Copy a `sockaddr` of `len` bytes from guest memory (capped).
-fn read_sockaddr<A: crate::Core>(machine: &mut A, ptr: u64, len: usize) -> ([u8; 128], usize) {
-    let n = len.min(128);
-    let mut addr = [0u8; 128];
-    if ptr != 0 && n > 0 { machine.copy_from(ptr, &mut addr[..n]); }
-    (addr, n)
-}
-
-fn sys_socket<A: crate::Core>(kt: &mut thread::KernelThread<A>, domain: u64, ty: u64, proto: u64) -> SyscallResult {
-    let h = net::socket(domain as i32, ty as i32, proto as i32, kt.tid);
-    if h < 0 { return SyscallResult::val(h); }
-    match kt.alloc_fd(3) {
-        Some(fd) => {
-            kt.fds[fd] = thread::FdKind::Socket(h);
-            kt.cloexec.set(fd, ty & 0x80000 != 0);
-            SyscallResult::val(fd as i32)
-        }
-        None => { net::close(h); SyscallResult::val(-EMFILE) }
-    }
-}
-
-fn sys_socketpair<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, domain: u64, ty: u64, proto: u64, out: u64) -> SyscallResult {
-    let (one, two) = match net::socketpair(domain as i32, ty as i32, proto as i32, kt.tid) {
-        Ok(pair) => pair, Err(e) => return SyscallResult::val(e),
-    };
-    let Some(first) = kt.alloc_fd(0) else {
-        net::close(one); net::close(two); return SyscallResult::val(-EMFILE);
-    };
-    kt.fds[first] = FdKind::Socket(one);
-    let Some(second) = kt.alloc_fd(0) else {
-        kt.fds[first] = FdKind::None;
-        net::close(one); net::close(two); return SyscallResult::val(-EMFILE);
-    };
-    let mut bytes = [0; 8];
-    bytes[..4].copy_from_slice(&(first as i32).to_le_bytes());
-    bytes[4..].copy_from_slice(&(second as i32).to_le_bytes());
-    if !high_memory::copy_to(machine, out, &bytes) {
-        kt.fds[first] = FdKind::None;
-        net::close(one); net::close(two); return SyscallResult::val(-EFAULT);
-    }
-    kt.fds[second] = FdKind::Socket(two);
-    kt.cloexec.set(first, ty & 0x80000 != 0);
-    kt.cloexec.set(second, ty & 0x80000 != 0);
-    SyscallResult::val(0)
-}
-
-fn sys_connect<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, linux: &LinuxState, fd: u64, addr_ptr: u64, addr_len: usize) -> SyscallResult {
-    let h = match sock_handle(kt, fd) { Ok(h) => h, Err(e) => return SyscallResult::val(e) };
-    let (addr, n) = read_sockaddr(machine, addr_ptr, addr_len);
-    SyscallResult::val(net::connect(&kt.fds[..], h, &addr[..n], kt.tid, linux))
-}
-
-fn sys_bind<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, linux: &LinuxState, fd: u64, addr_ptr: u64, addr_len: usize) -> SyscallResult {
-    let h = match sock_handle(kt, fd) { Ok(h) => h, Err(e) => return SyscallResult::val(e) };
-    let (addr, n) = read_sockaddr(machine, addr_ptr, addr_len);
-    SyscallResult::val(net::bind(&kt.fds[..], h, &addr[..n], linux))
-}
-
-fn sys_listen<A: crate::Core>(kt: &mut thread::KernelThread<A>, fd: u64, backlog: u64) -> SyscallResult {
-    let h = match sock_handle(kt, fd) { Ok(h) => h, Err(e) => return SyscallResult::val(e) };
-    SyscallResult::val(net::listen(h, backlog as i32, kt.tid))
-}
-
-fn sys_accept<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, fd: u64, addr_ptr: u64, addrlen_ptr: u64, flags: u64) -> SyscallResult {
-    if flags & !(0x800 | 0x80000) != 0 { return SyscallResult::val(-EINVAL); }
-    let h = match sock_handle(kt, fd) { Ok(h) => h, Err(e) => return SyscallResult::val(e) };
-    let mut addr = [0u8; 128];
-    let nh = net::accept(h, &mut addr);
-    if nh < 0 { return SyscallResult::val(nh); }
-    write_sockaddr_out(machine, addr_ptr, addrlen_ptr, &addr, net::address_length(nh, true));
-    match kt.alloc_fd(3) {
-        Some(newfd) => {
-            kt.fds[newfd] = thread::FdKind::Socket(nh);
-            net::set_nonblocking(nh, flags & 0x800 != 0);
-            kt.cloexec.set(newfd, flags & 0x80000 != 0);
-            SyscallResult::val(newfd as i32)
-        }
-        None => { net::close(nh); SyscallResult::val(-EMFILE) }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn sys_sendto<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, fd: u64, buf_ptr: u64, len: usize, flags: u64, addr_ptr: u64, addr_len: usize) -> SyscallResult {
-    let h = match sock_handle(kt, fd) { Ok(h) => h, Err(e) => return SyscallResult::val(e) };
-    let mut data = alloc::vec![0u8; len.min(65536)];
-    machine.copy_from(buf_ptr, &mut data);
-    let (addr, n) = read_sockaddr(machine, addr_ptr, addr_len);
-    SyscallResult::val(net::sendto(h, &data, flags as i32, &addr[..n]))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn sys_recvfrom<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, fd: u64, buf_ptr: u64, len: usize, flags: u64, addr_ptr: u64, addrlen_ptr: u64) -> SyscallResult {
-    let h = match sock_handle(kt, fd) { Ok(h) => h, Err(e) => return SyscallResult::val(e) };
-    let mut data = alloc::vec![0u8; len.min(65536)];
-    let mut addr = [0u8; 128];
-    let n = net::recvfrom(h, &mut data, flags as i32, &mut addr);
-    if n < 0 { return SyscallResult::val(n); }
-    machine.copy_to(buf_ptr, &data[..n as usize]);
-    write_sockaddr_out(machine, addr_ptr, addrlen_ptr, &addr, net::address_length(h, true));
-    SyscallResult::val(n)
-}
-
-fn sys_setsockopt<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, fd: u64, level: u64, optname: u64, opt_ptr: u64, opt_len: usize) -> SyscallResult {
-    let h = match sock_handle(kt, fd) { Ok(h) => h, Err(e) => return SyscallResult::val(e) };
-    let (opt, n) = read_sockaddr(machine, opt_ptr, opt_len);
-    SyscallResult::val(net::setsockopt(h, level as i32, optname as i32, &opt[..n]))
-}
-
-/// `getsockname` (peer=false) / `getpeername` (peer=true).
-fn sys_getsockname<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, fd: u64, addr_ptr: u64, addrlen_ptr: u64, peer: bool) -> SyscallResult {
-    let h = match sock_handle(kt, fd) { Ok(h) => h, Err(e) => return SyscallResult::val(e) };
-    let mut addr = [0u8; 128];
-    let r = if peer { net::getpeername(h, &mut addr) } else { net::getsockname(h, &mut addr) };
-    if r < 0 { return SyscallResult::val(r); }
-    write_sockaddr_out(machine, addr_ptr, addrlen_ptr, &addr, net::address_length(h, peer));
-    SyscallResult::val(0)
-}
-
-fn sys_shutdown<A: crate::Core>(kt: &mut thread::KernelThread<A>, fd: u64, how: u64) -> SyscallResult {
-    let h = match sock_handle(kt, fd) { Ok(h) => h, Err(e) => return SyscallResult::val(e) };
-    SyscallResult::val(net::shutdown(h, how as i32))
-}
-
-fn sys_getsockopt<A: crate::Core>(machine: &mut A, kt: &thread::KernelThread<A>, fd: u64,
-    level: u64, name: u64, value: u64, length: u64) -> SyscallResult
-{
-    let h = match sock_handle(kt, fd) { Ok(h) => h, Err(e) => return SyscallResult::val(e) };
-    if crate::kernel::net::local::is_local(h) {
-        if value == 0 || length == 0 { return SyscallResult::val(-14); }
-        let bytes = match net::local_option(h, level as i32, name as i32) { Ok(bytes) => bytes, Err(error) => return SyscallResult::val(error) };
-        let count = (machine.read::<u32>(length) as usize).min(bytes.len());
-        machine.copy_to(value, &bytes[..count]); machine.write::<u32>(length, count as u32);
-        return SyscallResult::val(0);
-    }
-    if !matches!((level,name),(1,4)|(0,11)) { return SyscallResult::val(-92); }
-    if value == 0 || length == 0 { return SyscallResult::val(-14); }
-    let capacity = machine.read::<u32>(length) as usize;
-    let error=if level==0 {net::receive_errors(h)}else{net::socket_error(h)};
-    if error < 0 { return SyscallResult::val(error); }
-    machine.copy_to(value, &error.to_le_bytes()[..capacity.min(4)]);
-    machine.write::<u32>(length, capacity.min(4) as u32);
-    SyscallResult::val(0)
-}
-
-/// Write a 16-byte `sockaddr_in` back to the caller's `addr`/`addrlen`
-/// out-params (both may be null). `addrlen` is `socklen_t` (32-bit).
-fn write_sockaddr_out<A: crate::Core>(machine: &mut A, addr_ptr: u64, addrlen_ptr: u64, addr: &[u8], actual: usize) {
-    if addr_ptr == 0 || addrlen_ptr == 0 { return; }
-    let mut cap = [0u8; 4];
-    machine.copy_from(addrlen_ptr, &mut cap);
-    let cap = u32::from_le_bytes(cap) as usize;
-    let n = cap.min(actual).min(addr.len());
-    machine.copy_to(addr_ptr, &addr[..n]);
-    machine.copy_to(addrlen_ptr, &(actual as u32).to_le_bytes());
 }
 
 /// execve(11)
@@ -3672,58 +3673,6 @@ fn fd_mtime<A: crate::Core>(kt: &thread::KernelThread<A>, fd: usize) -> Option<u
         }
         thread::FdKind::Vfs(_) => vfs::handle_mtime(fd as i32, &kt.fds),
         _ => None,
-    }
-}
-
-/// set_thread_area(243) — parse user_desc struct, set GDT TLS entry, save to LinuxState
-fn sys_set_thread_area<A: crate::Core>(machine: &mut A, _kt: &mut thread::KernelThread<A>, linux: &mut LinuxState, a: &Args) -> SyscallResult {
-    let u_info = a.a0;
-    if u_info == 0 { return SyscallResult::val(-EFAULT); }
-
-    // struct user_desc { entry_number: i32, base_addr: u32, limit: u32, flags: u32 }
-    let entry_number = machine.read::<i32>(u_info);
-    let base_addr = machine.read::<u32>(u_info + 4);
-    let limit = machine.read::<u32>(u_info + 8);
-    let flags = machine.read::<u32>(u_info + 12);
-    let limit_in_pages = flags & (1 << 4) != 0;
-
-    let idx = machine.set_tls_entry(entry_number, base_addr, limit, limit_in_pages);
-    if idx < 0 { return SyscallResult::val(-ESRCH); }
-
-    // Write back the allocated entry number
-    machine.write::<i32>(u_info, idx);
-
-    // Save TLS state for context-switch restore
-    linux.tls_entry = idx;
-    linux.tls_base = base_addr;
-    linux.tls_limit = limit;
-    linux.tls_limit_in_pages = limit_in_pages;
-
-    SyscallResult::val(0)
-}
-
-/// arch_prctl(158) — x86_64 TLS via FS/GS base.
-/// Stores the base in regs.fs/gs — arch layer writes MSR on return to user.
-fn sys_arch_prctl<A: crate::Core>(machine: &mut A, _kt: &mut thread::KernelThread<A>, _linux: &mut LinuxState, a: &Args, regs: &mut Regs) -> SyscallResult {
-    const ARCH_SET_GS: u64 = 0x1001;
-    const ARCH_SET_FS: u64 = 0x1002;
-    const ARCH_GET_FS: u64 = 0x1003;
-    const ARCH_GET_GS: u64 = 0x1004;
-
-    match a.a0 {
-        ARCH_SET_FS => { regs.fs = a.a1; SyscallResult::val(0) }
-        ARCH_SET_GS => { regs.gs = a.a1; SyscallResult::val(0) }
-        ARCH_GET_FS => {
-            let ptr = a.a1;
-            if ptr != 0 { machine.write::<u64>(ptr, regs.fs); }
-            SyscallResult::val(0)
-        }
-        ARCH_GET_GS => {
-            let ptr = a.a1;
-            if ptr != 0 { machine.write::<u64>(ptr, regs.gs); }
-            SyscallResult::val(0)
-        }
-        _ => SyscallResult::val(-EINVAL),
     }
 }
 

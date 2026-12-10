@@ -42,7 +42,6 @@ enum Wait {
     Flock(i32, u32),
     Splice,
     Child(i32, u64),
-    Socket(PendingSocket),
     Exited,
 }
 struct Context {
@@ -110,7 +109,6 @@ pub(super) fn debug_waits<A: crate::Core>(kt: &thread::KernelThread<A>, state: &
             Wait::Flock(fd, _) => ("flock", fd as u64, 0),
             Wait::Splice => ("splice", 0, 0),
             Wait::Child(pid, _) => ("child", pid as u64, 0),
-            Wait::Socket(request) => ("socket", request.args.a0, request.nr as u64),
             Wait::Exited => continue,
         };
         let name = &context.comm[..context.comm.iter().position(|&byte| byte == 0).unwrap_or(context.comm.len())];
@@ -531,6 +529,40 @@ pub(super) fn timerfd_time_ipc<A: crate::Core>(
     }
 }
 
+pub(super) fn prctl_name_ipc<A: crate::Core>(
+    machine: &mut A,
+    kt: &mut thread::KernelThread<A>,
+    s: &mut State,
+    regs: &Regs,
+    option: u32,
+    ipc: &mut [u8],
+) -> i32 {
+    match option {
+        15 => {
+            ensure(machine, kt, s, regs);
+            let mut name = [0u8; 16];
+            name.copy_from_slice(&ipc[0..16]);
+            name[15] = 0;
+            s.contexts[s.active].comm = name;
+            if s.active == 0 {
+                kt.comm = name;
+            }
+            0
+        }
+        16 => {
+            let mut name = if s.contexts.is_empty() {
+                kt.comm
+            } else {
+                s.contexts[s.active].comm
+            };
+            name[15] = 0;
+            ipc[0..16].copy_from_slice(&name);
+            0
+        }
+        _ => -EINVAL,
+    }
+}
+
 pub(super) fn call<A: crate::Core>(
     machine: &mut A,
     kt: &mut thread::KernelThread<A>,
@@ -703,36 +735,6 @@ pub(super) fn call<A: crate::Core>(
                 id
             }
         }
-        157 if matches!(a.a0, 1 | 2) => return Some(super::parent_death::prctl(machine, kt, linux, a)),
-        157 => match a.a0 {
-            15 | 16 if a.a1 == 0 => -EFAULT,
-            15 => {
-                ensure(machine, kt, s, regs);
-                let mut name = [0; 16];
-                for (i, slot) in name.iter_mut().take(15).enumerate() {
-                    *slot = machine.read::<u8>(a.a1 + i as u64);
-                    if *slot == 0 {
-                        break;
-                    }
-                }
-                s.contexts[s.active].comm = name;
-                if s.active == 0 {
-                    kt.comm = name;
-                }
-                0
-            }
-            16 => {
-                let mut name = if s.contexts.is_empty() {
-                    kt.comm
-                } else {
-                    s.contexts[s.active].comm
-                };
-                name[15] = 0;
-                machine.copy_to(a.a1, &name);
-                0
-            }
-            _ => -EINVAL,
-        },
         186 => {
             if s.contexts.is_empty() {
                 kt.tid
@@ -849,15 +851,6 @@ pub(super) fn after_io<A: crate::Core>(kt: &thread::KernelThread<A>, linux: &mut
     }
 }
 
-/// Retry blocking socket syscalls per user context so a sibling can supply data.
-pub(super) fn wait_socket<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>,
-    linux: &mut LinuxState, regs: &mut Regs, request: PendingSocket) {
-    let s = &mut linux.async_io;
-    ensure(machine, kt, s, regs);
-    s.contexts[s.active].wait = Wait::Socket(request);
-    schedule(machine, kt, linux, regs, false);
-}
-
 pub(super) fn parked(state: &State) -> bool { state.parked }
 
 /// wait4 blocks the calling user thread, not the whole shared-address-space
@@ -929,18 +922,6 @@ pub(super) fn schedule<A: crate::Core>(
     }
     if !s.parked {
         s.contexts[s.active].regs = *regs;
-    }
-    // Socket retry dispatch needs LinuxState as well as the descriptor table.
-    // End the async-state borrow while retrying each saved syscall.
-    for i in 0..linux.async_io.contexts.len() {
-        let Wait::Socket(request) = linux.async_io.contexts[i].wait else { continue; };
-        let mut frame = linux.async_io.contexts[i].regs;
-        if let Some(result) = request.step(machine, kt, linux, &mut frame) {
-            after_io(kt, linux, request.nr, &request.args, result);
-            let context = &mut linux.async_io.contexts[i];
-            context.regs.rax = result as u64;
-            context.wait = Wait::Ready;
-        }
     }
     let s = &mut linux.async_io;
     let now = machine.now();
@@ -1125,14 +1106,13 @@ pub(super) fn next_deadline(state: &State, now: u64) -> Option<u64> {
         Wait::Sleep(end) | Wait::Futex(_, _, end) | Wait::Poll(_, _, end) =>
             (end != u64::MAX).then_some(end),
         Wait::Select => context.select.as_ref().unwrap().deadline(),
-        Wait::Socket(request) => request.deadline,
         _ => None,
     }).min()
 }
 pub(super) fn needs_poll(state: &State) -> bool {
     state.contexts.iter().any(|context| matches!(context.wait,
         Wait::Epoll(..) | Wait::Poll(..) | Wait::Select
-        | Wait::Flock(..) | Wait::Socket(..)))
+        | Wait::Flock(..)))
 }
 
 pub(super) fn has_exited(state: &State) -> bool { !state.exited_tasks.is_empty() }
