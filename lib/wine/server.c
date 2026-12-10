@@ -865,7 +865,12 @@ NTSTATUS WINAPI RetroNtQueryDirectoryFile(HANDLE handle,HANDLE event,PIO_APC_ROU
     if(restart) search->index=0;
     pattern.Buffer=search->mask; pattern.Length=pattern.MaximumLength=search->length;
     for(;;) {
-        status=RetroFile(5,fd,0,0,search->index,0,&entry);
+        RetroIpcLock();
+        status=RetroFile(5,fd,0,0,search->index,0,NULL);
+        if(!status) {
+            for(i=0;i<sizeof(entry);i++) ((BYTE *)&entry)[i]=((const volatile BYTE *)0xBFFF8000u)[i];
+        }
+        RetroIpcUnlock();
         if(status) { if(status==STATUS_NO_MORE_FILES && first) status=STATUS_NO_SUCH_FILE; break; }
         name.Buffer=entry.name; name.Length=name.MaximumLength=entry.name_bytes;
         if(!match_filename(name.Buffer,name.Length/2,&pattern)) {

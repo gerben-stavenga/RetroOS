@@ -8,19 +8,22 @@ pub(super) fn call<A: crate::Core>(
     state: &mut WindowsState,
     args: [u32; 7],
 ) -> u32 {
-    let [op, fd, data, length, offset, flags, out] = args;
+    let [op, fd, _data, length, offset, flags, _out] = args;
     if op == 0 || op == 4 || op == 6 {
         let disposition = if op == 0 || op == 6 { 1 } else { flags >> 24 };
         if disposition > 5 {
             return 0xc000000d;
         }
         let can_create = matches!(disposition, 0 | 2 | 3 | 5);
-        if length > 32766 || length & 1 != 0 {
+        if length > 4096 || length & 1 != 0 {
             return 0xc000000d;
         }
-        let units: Vec<u16> = (0..length / 2)
-            .map(|i| machine.read::<u16>(((data + i * 2) as usize) as u64))
-            .collect();
+        let units: Vec<u16> = {
+            let ipc = machine.ipc();
+            (0..length as usize / 2)
+                .map(|i| u16::from_le_bytes([ipc[i * 2], ipc[i * 2 + 1]]))
+                .collect()
+        };
         let Ok(path) = alloc::string::String::from_utf16(&units) else {
             return 0xc0000033;
         };
@@ -35,6 +38,7 @@ pub(super) fn call<A: crate::Core>(
             let Some(stat) = stat else {
                 return 0xc0000034;
             };
+            let ipc = machine.ipc();
             for (i, value) in [
                 stat.size,
                 if stat.is_dir { 0x10 } else { 0x20 },
@@ -43,7 +47,7 @@ pub(super) fn call<A: crate::Core>(
             .into_iter()
             .enumerate()
             {
-                machine.write::<u32>((out as usize + i * 4) as u64, value);
+                ipc_write_u32(ipc, i * 4, value);
             }
             return 0;
         }
@@ -119,9 +123,11 @@ pub(super) fn call<A: crate::Core>(
                 kt.close_fd(slot);
                 return 0xc0000022;
             }
-        machine.write::<u32>(out as u64, slot as u32);
-        machine.write::<u32>(
-            (out as usize + 4) as u64,
+        let ipc = machine.ipc();
+        ipc_write_u32(ipc, 0, slot as u32);
+        ipc_write_u32(
+            ipc,
+            4,
             if !existed {
                 2
             } else if truncate {
@@ -136,9 +142,9 @@ pub(super) fn call<A: crate::Core>(
         return 0xc0000008;
     };
     if op == 8 && matches!(kind, thread::FdKind::ConsoleOut | thread::FdKind::PipeWrite(_)) {
-        if length > 16 * 1024 * 1024 { return 0xc000000d; }
-        return if io_write(machine, kt, fd as usize, data as usize, length as usize,
-            out as usize, state.console.output_cp) != 0 { 0 } else { 0xc0000022 };
+        if length > 4092 { return 0xc000000d; }
+        return if io_write_ipc(machine, kt, fd as usize, length as usize,
+            true, state.console.output_cp) != 0 { 0 } else { 0xc0000022 };
     }
     // Stateless enumeration: userspace owns the NT mask and cursor.
     if op == 5 {
@@ -167,7 +173,8 @@ pub(super) fn call<A: crate::Core>(
         if name.len() > 255 || short.len() > 12 {
             return 0xc0000106;
         }
-        machine.zero(out as u64, 556);
+        let ipc = machine.ipc();
+        ipc[..556].fill(0);
         let attributes =
             u32::from(
                 entry
@@ -184,13 +191,13 @@ pub(super) fn call<A: crate::Core>(
         .into_iter()
         .enumerate()
         {
-            machine.write::<u32>((out as usize + i * 4) as u64, value);
+            ipc_write_u32(ipc, i * 4, value);
         }
         for (i, value) in name.into_iter().enumerate() {
-            machine.write::<u16>((out as usize + 20 + i * 2) as u64, value);
+            ipc[20 + i * 2..22 + i * 2].copy_from_slice(&value.to_le_bytes());
         }
         for (i, value) in short.into_iter().enumerate() {
-            machine.write::<u16>((out as usize + 532 + i * 2) as u64, value);
+            ipc[532 + i * 2..534 + i * 2].copy_from_slice(&value.to_le_bytes());
         }
         return 0;
     }
@@ -218,7 +225,7 @@ pub(super) fn call<A: crate::Core>(
                 vfs::seek_by_handle(handle, offset as i32, 0)
             }
             8 => {
-                if length > 16 * 1024 * 1024 {
+                if length > 4092 {
                     return 0xc000000d;
                 }
                 if flags & 1 != 0 {
@@ -231,11 +238,12 @@ pub(super) fn call<A: crate::Core>(
                 {
                     return 0xc000000d;
                 }
-                let mut buffer = vec![0; length as usize];
-                machine.copy_from(data as u64, &mut buffer);
-                let n = vfs::write_by_handle(machine, handle, &buffer);
+                let mut buffer = [0u8; 4092];
+                let len = length as usize;
+                buffer[..len].copy_from_slice(&machine.ipc()[..len]);
+                let n = vfs::write_by_handle(machine, handle, &buffer[..len]);
                 if n >= 0 {
-                    machine.write::<u32>(out as u64, n as u32);
+                    ipc_write_u32(machine.ipc(), 0, n as u32);
                 }
                 n
             }
@@ -266,19 +274,18 @@ pub(super) fn call<A: crate::Core>(
         ) {
             return 0xc0000022;
         }
-        if length > 16 * 1024 * 1024 {
+        if length > 4088 {
             return 0xc000000d;
         }
         if offset != u32::MAX && vfs::seek_by_handle(handle, offset as i32, 0) < 0 {
             return 0xc000000d;
         }
-        let mut buffer = vec![0; length as usize];
-        let n = vfs::read_by_handle(handle, &mut buffer);
+        let ipc = machine.ipc();
+        let n = vfs::read_by_handle(handle, &mut ipc[4..4 + length as usize]);
         if n < 0 {
             return 0xc0000001;
         }
-        machine.copy_to(data as u64, &buffer[..n as usize]);
-        machine.write::<u32>(out as u64, n as u32);
+        ipc_write_u32(ipc, 0, n as u32);
         return if n == 0 && length != 0 { 0xc0000011 } else { 0 };
     }
     if op == 3 {
@@ -291,8 +298,9 @@ pub(super) fn call<A: crate::Core>(
             thread::FdKind::Dir { .. } => (0, 0, 1),
             _ => return 0xc0000008,
         };
+        let ipc = machine.ipc();
         for (i, word) in [size, position, directory].into_iter().enumerate() {
-            machine.write::<u32>((out as usize + i * 4) as u64, word);
+            ipc_write_u32(ipc, i * 4, word);
         }
         return 0;
     }

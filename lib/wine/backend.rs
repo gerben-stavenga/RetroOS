@@ -171,9 +171,20 @@ pub unsafe extern "system" fn RetroDebugWrite(parameters: *const DebugWrite) -> 
         return 0xc000000d;
     }
     let parameters = unsafe { &*parameters };
-    let mut written = 0;
-    if unsafe { RetroWriteFile(2, parameters.bytes, parameters.length, &mut written, 0) } == 0 {
-        return 0xc0000001;
+    let mut done = 0usize;
+    let total = parameters.length as usize;
+    while done < total {
+        let chunk = (total - done).min(4092);
+        RetroIpcLock();
+        unsafe {
+            core::ptr::copy_nonoverlapping(parameters.bytes.add(done), IPC_VA as *mut u8, chunk);
+        }
+        let ok = unsafe { RetroWriteFile(2, core::ptr::null(), chunk as u32, core::ptr::null_mut(), 0) };
+        RetroIpcUnlock();
+        if ok == 0 {
+            return 0xc0000001;
+        }
+        done += chunk;
     }
     0
 }
@@ -338,7 +349,7 @@ pub unsafe extern "system" fn RetroNtQueryInformationProcess(
         if length != 44 && length != 48 { return 0xc0000004; }
         if output.is_null() { return 0xc0000005; }
         let mut memory = [0u32; 4];
-        let status = unsafe { RetroSystemInfo(memory.as_mut_ptr()) };
+        let status = call_retro_system_info(&mut memory);
         if status != 0 { return status; }
         // Peak counters currently report the current tracked usage.
         let words = [memory[2], memory[2], 0, memory[3], memory[3], 0, 0, 0, 0,
@@ -386,20 +397,29 @@ pub unsafe extern "system" fn RetroNtQueryInformationProcess(
 }
 
 unsafe extern "system" {
-    fn RetroMapFile(path: *const u8, address: *mut u32, size: *mut u32) -> u32;
+    fn RetroMapFile(len: u32, address: *mut u32, size: *mut u32) -> u32;
     fn RetroLocaleId() -> u32;
 }
 
 unsafe fn map_nls(name: &[u8], address: *mut u32, size: *mut u32) -> u32 {
     let prefix = b"C:\\RETROOS\\WINDOWS\\SYSTEM32\\";
-    let mut path = [0u8; 96];
-    if prefix.len() + name.len() + 5 > path.len() {
+    let len = prefix.len() + name.len() + 4;
+    if len > 96 {
         return INVALID_PARAMETER;
     }
+    RetroIpcLock();
     for (i, value) in prefix.iter().chain(name).chain(b".nls").enumerate() {
-        path[i] = *value;
+        unsafe { core::ptr::write_unaligned((IPC_VA + i) as *mut u8, *value); }
     }
-    unsafe { RetroMapFile(path.as_ptr(), address, size) }
+    let status = unsafe { RetroMapFile(len as u32, core::ptr::null_mut(), core::ptr::null_mut()) };
+    if status == 0 {
+        unsafe {
+            *address = core::ptr::read_unaligned(IPC_VA as *const u32);
+            *size = core::ptr::read_unaligned((IPC_VA + 4) as *const u32);
+        }
+    }
+    RetroIpcUnlock();
+    status
 }
 
 #[unsafe(no_mangle)]
@@ -819,13 +839,36 @@ pub unsafe extern "system" fn RetroNtQueryInformationToken(
 unsafe extern "system" {
     fn RetroClock(snapshot: *mut u64) -> u32;
 }
+fn call_retro_clock(clock: &mut [u64; 3]) -> u32 {
+    *clock = [0u64; 3];
+    RetroIpcLock();
+    let status = unsafe { RetroClock(core::ptr::null_mut()) };
+    if status == 0 {
+        unsafe {
+            core::ptr::copy_nonoverlapping(IPC_VA as *const u8, clock.as_mut_ptr() as *mut u8, 20);
+        }
+    }
+    RetroIpcUnlock();
+    status
+}
+fn call_retro_system_info(memory: &mut [u32; 4]) -> u32 {
+    RetroIpcLock();
+    let status = unsafe { RetroSystemInfo(core::ptr::null_mut()) };
+    if status == 0 {
+        unsafe {
+            core::ptr::copy_nonoverlapping(IPC_VA as *const u8, memory.as_mut_ptr() as *mut u8, 16);
+        }
+    }
+    RetroIpcUnlock();
+    status
+}
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn RetroNtQuerySystemTime(out: *mut u64) -> u32 {
     if out.is_null() {
         return INVALID_PARAMETER;
     }
     let mut clock = [0u64; 3];
-    let result = unsafe { RetroClock(clock.as_mut_ptr()) };
+    let result = call_retro_clock(&mut clock);
     if result == 0 {
         unsafe {
             *out = clock[0];
@@ -842,7 +885,7 @@ pub unsafe extern "system" fn RetroNtQueryPerformanceCounter(
         return INVALID_PARAMETER;
     }
     let mut clock = [0u64; 3];
-    let result = unsafe { RetroClock(clock.as_mut_ptr()) };
+    let result = call_retro_clock(&mut clock);
     if result == 0 {
         unsafe {
             *out = clock[1];
@@ -881,7 +924,7 @@ pub unsafe extern "system" fn RetroNtQuerySystemInformation(
     }
     if class == 0 || class == 2 {
         let mut memory = [0u32; 4];
-        let status = unsafe { RetroSystemInfo(memory.as_mut_ptr()) };
+        let status = call_retro_system_info(&mut memory);
         if status != 0 {
             return status;
         }
@@ -915,7 +958,7 @@ pub unsafe extern "system" fn RetroNtQuerySystemInformation(
         return 0;
     }
     let mut clock = [0u64; 3];
-    let status = unsafe { RetroClock(clock.as_mut_ptr()) };
+    let status = call_retro_clock(&mut clock);
     if status != 0 {
         return status;
     }
@@ -1258,18 +1301,35 @@ unsafe fn open_native(
     if disposition > 5 {
         return INVALID_PARAMETER;
     }
-    let mut info = [0; 2];
+    let path_len = u32::from(name.length) - 8;
+    if path_len > 4096 {
+        return INVALID_PARAMETER;
+    }
+    let mut info = [0u32; 2];
+    RetroIpcLock();
+    if path_len != 0 {
+        unsafe {
+            core::ptr::copy_nonoverlapping(name.buffer.add(4) as *const u8, IPC_VA as *mut u8, path_len as usize);
+        }
+    }
     let status = unsafe {
         RetroFile(
             4,
             access,
-            name.buffer.add(4) as u32,
-            u32::from(name.length) - 8,
+            0,
+            path_len,
             share,
             options | (disposition << 24),
-            info.as_mut_ptr(),
+            core::ptr::null_mut(),
         )
     };
+    if status == 0 {
+        unsafe {
+            info[0] = core::ptr::read_unaligned(IPC_VA as *const u32);
+            info[1] = core::ptr::read_unaligned((IPC_VA + 4) as *const u32);
+        }
+    }
+    RetroIpcUnlock();
     unsafe {
         (*io).status = status;
         (*io).information = if status == 0 { info[1] } else { 0 };
@@ -1376,22 +1436,58 @@ unsafe fn native_file_io(
     if position != -2 && !(write && position == -1) && !(0..=i32::MAX as i64).contains(&position) {
         return INVALID_PARAMETER;
     }
-    let mut count = 0;
-    let status = unsafe {
-        RetroFile(
-            if write { 8 } else { 2 },
-            handle & 65535,
-            buffer as u32,
-            length,
-            if position == -2 {
-                u32::MAX
-            } else {
-                position as u32
-            },
-            (write && position == -1) as u32,
-            &mut count,
-        )
-    };
+    let mut count = 0u32;
+    let mut status = 0u32;
+    let max_chunk = if write { 4092u32 } else { 4088u32 };
+    loop {
+        let chunk = (length - count).min(max_chunk);
+        let off = if count == 0 {
+            if position == -2 { u32::MAX } else { position as u32 }
+        } else {
+            u32::MAX
+        };
+        let fl = if count == 0 && write && position == -1 { 1 } else { 0 };
+        RetroIpcLock();
+        if write && chunk != 0 {
+            unsafe {
+                core::ptr::copy_nonoverlapping(buffer.add(count as usize), IPC_VA as *mut u8, chunk as usize);
+            }
+        }
+        let st = unsafe {
+            RetroFile(
+                if write { 8 } else { 2 },
+                handle & 65535,
+                0,
+                chunk,
+                off,
+                fl,
+                core::ptr::null_mut(),
+            )
+        };
+        let n = if st == 0 {
+            let n = unsafe { core::ptr::read_unaligned(IPC_VA as *const u32) };
+            if !write && n != 0 {
+                unsafe {
+                    core::ptr::copy_nonoverlapping((IPC_VA + 4) as *const u8, buffer.add(count as usize), n as usize);
+                }
+            }
+            n
+        } else {
+            0
+        };
+        RetroIpcUnlock();
+        if !write && st == 0xc0000011 && count > 0 {
+            break;
+        }
+        if st != 0 {
+            status = st;
+            break;
+        }
+        count += n;
+        if count >= length || n < chunk || length == 0 {
+            break;
+        }
+    }
     unsafe {
         (*io).status = status;
         (*io).information = count;
@@ -1425,8 +1521,15 @@ pub unsafe extern "system" fn RetroNtQueryInformationFile(
     if out.is_null() || io.is_null() {
         return INVALID_PARAMETER;
     }
-    let mut info = [0; 3];
-    let status = unsafe { RetroFile(3, handle & 65535, 0, 0, 0, 0, info.as_mut_ptr()) };
+    let mut info = [0u32; 3];
+    RetroIpcLock();
+    let status = unsafe { RetroFile(3, handle & 65535, 0, 0, 0, 0, core::ptr::null_mut()) };
+    if status == 0 {
+        unsafe {
+            core::ptr::copy_nonoverlapping(IPC_VA as *const u8, info.as_mut_ptr() as *mut u8, 12);
+        }
+    }
+    RetroIpcUnlock();
     if status != 0 {
         return status;
     }
@@ -1781,18 +1884,34 @@ unsafe fn query_attributes(attr: *const ObjectAttributes, out: *mut u8, full: bo
     if unsafe { core::slice::from_raw_parts(name.buffer, 4) } != [92, 63, 63, 92] {
         return 0xc0000033;
     }
+    let path_len = u32::from(name.length) - 8;
+    if path_len > 4096 {
+        return INVALID_PARAMETER;
+    }
     let mut info = [0u32; 3];
+    RetroIpcLock();
+    if path_len != 0 {
+        unsafe {
+            core::ptr::copy_nonoverlapping(name.buffer.add(4) as *const u8, IPC_VA as *mut u8, path_len as usize);
+        }
+    }
     let status = unsafe {
         RetroFile(
             6,
             0,
-            name.buffer.add(4) as u32,
-            u32::from(name.length) - 8,
+            0,
+            path_len,
             0,
             0,
-            info.as_mut_ptr(),
+            core::ptr::null_mut(),
         )
     };
+    if status == 0 {
+        unsafe {
+            core::ptr::copy_nonoverlapping(IPC_VA as *const u8, info.as_mut_ptr() as *mut u8, 12);
+        }
+    }
+    RetroIpcUnlock();
     if status != 0 {
         return status;
     }
@@ -1930,7 +2049,13 @@ pub unsafe extern "system" fn RetroNtQueryVirtualMemory(
     if out.is_null() {
         return INVALID_PARAMETER;
     }
-    unsafe { RetroMemoryQuery(address, out) }
+    RetroIpcLock();
+    let status = unsafe { RetroMemoryQuery(address, core::ptr::null_mut()) };
+    if status == 0 {
+        unsafe { core::ptr::copy_nonoverlapping(IPC_VA as *const u8, out, 28); }
+    }
+    RetroIpcUnlock();
+    status
 }
 
 #[unsafe(no_mangle)]
@@ -2046,8 +2171,9 @@ pub unsafe extern "system" fn RetroNtFsControlFile(
     if io.is_null() {
         return INVALID_PARAMETER;
     }
-    let mut info = [0u32; 3];
-    let status = unsafe { RetroFile(3, handle & 65535, 0, 0, 0, 0, info.as_mut_ptr()) };
+    RetroIpcLock();
+    let status = unsafe { RetroFile(3, handle & 65535, 0, 0, 0, 0, core::ptr::null_mut()) };
+    RetroIpcUnlock();
     let status = if status == 0 { 0xc0000010 } else { status }; // VFS has no FSCTL operations.
     unsafe {
         (*io).status = status;
@@ -2573,7 +2699,13 @@ pub unsafe extern "system" fn RetroNtAllocateLocallyUniqueId(out: *mut u64) -> u
     if out.is_null() {
         return INVALID_PARAMETER;
     }
-    unsafe { RetroUniqueId(out) }
+    RetroIpcLock();
+    let status = unsafe { RetroUniqueId(core::ptr::null_mut()) };
+    if status == 0 {
+        unsafe { *out = core::ptr::read_unaligned(IPC_VA as *const u64); }
+    }
+    RetroIpcUnlock();
+    status
 }
 
 unsafe extern "system" {

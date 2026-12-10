@@ -1297,36 +1297,35 @@ fn fail(state: &mut WindowsState, error: u32, result: u32) -> u32 {
     result
 }
 
-fn io_write<A: crate::Core>(
+fn io_write_ipc<A: crate::Core>(
     machine: &mut A,
     kt: &mut thread::KernelThread<A>,
     handle: usize,
-    ptr: usize,
     len: usize,
-    actual: usize,
+    write_actual: bool,
     output_cp: u32,
 ) -> u32 {
-    if handle >= thread::MAX_FDS {
+    if handle >= thread::MAX_FDS || len > 4092 {
         return 0;
     }
-    let mut data = vec![0; len];
-    machine.copy_from(ptr as u64, &mut data);
+    let mut data = [0u8; 4092];
+    data[..len].copy_from_slice(&machine.ipc()[..len]);
     let n = match kt.fds[handle] {
         thread::FdKind::ConsoleOut => {
-            let text = encoding::page(output_cp).unwrap().decode(&data, false).unwrap();
+            let text = encoding::page(output_cp).unwrap().decode(&data[..len], false).unwrap();
             for &b in text.as_bytes() { crate::term::putchar(b); }
             crate::kernel::term::mark_dirty();
             len as i32
         }
-        thread::FdKind::PipeWrite(p) => crate::kernel::kpipe::write(p, &data),
-        thread::FdKind::Vfs(h) => crate::kernel::vfs::write_by_handle(machine, h, &data),
+        thread::FdKind::PipeWrite(p) => crate::kernel::kpipe::write(p, &data[..len]),
+        thread::FdKind::Vfs(h) => crate::kernel::vfs::write_by_handle(machine, h, &data[..len]),
         _ => -1,
     };
     if n < 0 {
         return 0;
     }
-    if actual != 0 {
-        machine.write::<u32>(actual as u64, n as u32);
+    if write_actual {
+        ipc_write_u32(machine.ipc(), 0, n as u32);
     }
     1
 }
@@ -1454,7 +1453,11 @@ fn dispatch<A: crate::Core>(
         Api::Event => threads::event(machine, state, arg(machine, regs, 0), arg(machine, regs, 1), arg(machine, regs, 2), arg(machine, regs, 3)),
         Api::Atom => atoms::call(machine,core::array::from_fn(|i| arg(machine,regs,i))),
         Api::Class => classes::call(machine,state,core::array::from_fn(|i| arg(machine,regs,i))),
-        Api::UniqueId => { let out=arg(machine,regs,0); machine.write::<u64>(out as u64,user_objects::next_id()); 0 },
+        Api::UniqueId => {
+            let id = user_objects::next_id();
+            machine.ipc()[..8].copy_from_slice(&id.to_le_bytes());
+            0
+        },
         Api::Graphics => graphics::call(machine,state,core::array::from_fn(|i|arg(machine,regs,i))),
         Api::Cursor => user_objects::cursor_call(machine,state,core::array::from_fn(|i|arg(machine,regs,i))),
         Api::WindowTree => user_objects::tree_call(machine,state,core::array::from_fn(|i|arg(machine,regs,i))),
@@ -1462,8 +1465,8 @@ fn dispatch<A: crate::Core>(
         Api::UserObject => user_objects::call(machine, state, core::array::from_fn(|i| arg(machine, regs, i))),
         Api::MemoryQuery => {
             let Some(info)=memory::query(state,arg(machine,regs,0)) else {return 0xc000000d;};
-            let out=arg(machine,regs,1) as usize;
-            for (i,value) in info.into_iter().enumerate() {machine.write::<u32>((out+i*4) as u64,value);}
+            let ipc = machine.ipc();
+            for (i,value) in info.into_iter().enumerate() {ipc_write_u32(ipc, i*4, value);}
             0
         },
         Api::Section => sections::call(machine, kt, state, core::array::from_fn(|i| arg(machine, regs, i))),
@@ -1480,12 +1483,12 @@ fn dispatch<A: crate::Core>(
         },
         Api::ClearTls => threads::clear_tls(machine, &mut state.threads, arg(machine, regs, 0)),
         Api::SystemInfo => {
-            let out = arg(machine, regs, 0) as usize;
-            machine.write::<u32>(out as u64, crate::kernel::phys_mm::total_page_count() as u32);
-            machine.write::<u32>((out + 4) as u64, crate::kernel::phys_mm::free_page_count() as u32);
             let [reserved, committed] = memory::statistics(state);
-            machine.write::<u32>((out + 8) as u64, reserved);
-            machine.write::<u32>((out + 12) as u64, committed);
+            let ipc = machine.ipc();
+            ipc_write_u32(ipc, 0, crate::kernel::phys_mm::total_page_count() as u32);
+            ipc_write_u32(ipc, 4, crate::kernel::phys_mm::free_page_count() as u32);
+            ipc_write_u32(ipc, 8, reserved);
+            ipc_write_u32(ipc, 12, committed);
             0
         },
         Api::MemoryProtect => change_protection(machine, state, arg(machine, regs, 0),
@@ -1509,22 +1512,21 @@ fn dispatch<A: crate::Core>(
             0
         },
         Api::Clock => {
-            let out = arg(machine, regs, 0) as usize;
             let Some(unix) = crate::kernel::clock::rtc_unix_timestamp() else { return 0xc0000001; };
-            machine.write::<u64>(out as u64, (u64::from(unix) + 11_644_473_600) * 10_000_000);
-            machine.write::<u64>((out + 8) as u64, machine.now() / 100);
-            machine.write::<i32>((out + 16) as u64, -crate::kernel::clock::utc_offset_minutes());
+            let now = machine.now() / 100;
+            let ipc = machine.ipc();
+            ipc[0..8].copy_from_slice(&((u64::from(unix) + 11_644_473_600) * 10_000_000).to_le_bytes());
+            ipc[8..16].copy_from_slice(&now.to_le_bytes());
+            ipc[16..20].copy_from_slice(&(-crate::kernel::clock::utc_offset_minutes()).to_le_bytes());
             0
         },
         Api::Registry => registry::call(machine, &mut state.registry, core::array::from_fn(|i| arg(machine, regs, i))),
         Api::CodePage => u32::from(lib::codepage::current_codepage().id),
         Api::LocaleId => lib::locale::current().lcid,
         Api::MapFile => {
-            let name = arg(machine, regs, 0);
-            let base_out = arg(machine, regs, 1);
-            let size_out = arg(machine, regs, 2);
-            if base_out == 0 || size_out == 0 { return 0xc0000005; }
-            let Ok(name) = raw_string(machine, name) else { return 0xc000000d; };
+            let len = arg(machine, regs, 0) as usize;
+            if len == 0 || len > 4096 { return 0xc000000d; }
+            let name = machine.ipc()[..len].to_vec();
             let Ok(path) = windows_path(state, &name, false) else { return 0xc0000034; };
             let Ok(data) = crate::kernel::exec::load_file_resolved(&path) else { return 0xc0000034; };
             let Some(size) = u32::try_from(data.len()).ok().and_then(|n| n.checked_add(4095)).map(|n| n & !4095) else { return 0xc0000017; };
@@ -1537,8 +1539,9 @@ fn dispatch<A: crate::Core>(
             }
             machine.copy_to(base as u64, &data);
             crate::kernel::memory::protect(machine, base as usize / 4096, size as usize / 4096, false, false);
-            machine.write::<u32>(base_out as u64, base);
-            machine.write::<u32>(size_out as u64, data.len() as u32);
+            let ipc = machine.ipc();
+            ipc_write_u32(ipc, 0, base);
+            ipc_write_u32(ipc, 4, data.len() as u32);
             0
         },
         Api::MemoryReserve | Api::MemoryCommit | Api::MemoryDecommit | Api::MemoryRelease => {
@@ -1547,10 +1550,10 @@ fn dispatch<A: crate::Core>(
             let flags = if api == Api::MemoryCommit { arg(machine, regs, 2) } else { 0 };
             memory::call(machine, state, api, base, size, flags)
         },
-        Api::WriteFile => io_write(
+        Api::WriteFile => io_write_ipc(
             machine, kt, arg(machine, regs, 0) as usize,
-            arg(machine, regs, 1) as usize, arg(machine, regs, 2) as usize,
-            arg(machine, regs, 3) as usize, state.console.output_cp,
+            arg(machine, regs, 2) as usize,
+            arg(machine, regs, 3) != 0, state.console.output_cp,
         ),
         Api::RetroWndProcReturn => 0,
         Api::ExitProcess | Api::Unsupported | Api::Spawn | Api::Child | Api::Wait | Api::NativeThread | Api::RestoreContext => unreachable!(),
