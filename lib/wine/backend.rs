@@ -35,6 +35,82 @@ pub extern "system" fn RetroNtYieldExecution() -> u32 {
     0
 }
 
+// Direct Ring-3 PE32 export lookup into `DOS.DLL` (mapped at 0xBF00_0000 in
+// Win16 processes). Avoids kernel traps for `RetroDosMemory` and `RetroDosInterrupt`.
+const DOS_DLL_IMAGE_BASE: usize = 0xBF00_0000;
+
+unsafe fn find_dos_export(target: &[u8]) -> Option<usize> {
+    let base = DOS_DLL_IMAGE_BASE;
+    let r16 = |off: usize| unsafe { core::ptr::read_unaligned((base + off) as *const u16) };
+    let r32 = |off: usize| unsafe { core::ptr::read_unaligned((base + off) as *const u32) };
+    if r16(0) != 0x5A4D {
+        return None;
+    }
+    let lfanew = r32(0x3C) as usize;
+    if r32(lfanew) != 0x0000_4550 {
+        return None;
+    }
+    // PE32 optional header starts at lfanew + 24; DataDirectory[0] (Export) is at +96.
+    let exp_rva = r32(lfanew + 24 + 96) as usize;
+    if exp_rva == 0 {
+        return None;
+    }
+    let num_names = r32(exp_rva + 24) as usize;
+    let funcs_rva = r32(exp_rva + 28) as usize;
+    let names_rva = r32(exp_rva + 32) as usize;
+    let ords_rva = r32(exp_rva + 36) as usize;
+    for i in 0..num_names {
+        let name_rva = r32(names_rva + i * 4) as usize;
+        let ptr = (base + name_rva) as *const u8;
+        let mut matched = true;
+        for (j, &b) in target.iter().enumerate() {
+            if unsafe { *ptr.add(j) } != b {
+                matched = false;
+                break;
+            }
+        }
+        if matched && unsafe { *ptr.add(target.len()) } == 0 {
+            let ord = r16(ords_rva + i * 2) as usize;
+            let fn_rva = r32(funcs_rva + ord * 4) as usize;
+            return Some(base + fn_rva);
+        }
+    }
+    None
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn RetroDosMemory(op: u32, address: u32, bytes: u32, exact: u32) -> u32 {
+    static CACHED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+    let mut addr = CACHED.load(core::sync::atomic::Ordering::Relaxed);
+    if addr == 0 {
+        addr = unsafe { find_dos_export(b"DosWin16Memory") }.unwrap_or(0);
+        if addr == 0 {
+            return if op == 3 { u32::MAX } else { 0 };
+        }
+        CACHED.store(addr, core::sync::atomic::Ordering::Relaxed);
+    }
+    let f: extern "system" fn(u32, u32, u32, u32) -> u32 = unsafe { core::mem::transmute(addr) };
+    f(op, address, bytes, exact)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn RetroDosInterrupt(ctx: *mut u8) {
+    static CACHED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+    let mut addr = CACHED.load(core::sync::atomic::Ordering::Relaxed);
+    if addr == 0 {
+        addr = unsafe { find_dos_export(b"DosWin16Int") }.unwrap_or(0);
+        if addr == 0 {
+            return;
+        }
+        CACHED.store(addr, core::sync::atomic::Ordering::Relaxed);
+    }
+    let f: unsafe extern "system" fn(u32, *mut u8) -> u32 = unsafe { core::mem::transmute(addr) };
+    let rc = unsafe { f(0x21, ctx) };
+    if rc != u32::MAX && (rc & 0x10000) != 0 {
+        unsafe { RetroProcessExit(rc & 0xFFFF) };
+    }
+}
+
 // Name service is optional: starting Winsock must work on an offline host.
 // Report a resolver failure until the native DNS service is connected, rather
 // than refusing to load every application that imports Winsock.

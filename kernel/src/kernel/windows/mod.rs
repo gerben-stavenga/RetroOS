@@ -138,7 +138,6 @@ enum Api {
     UniqueId,
     Class,
     Atom,
-    DosMemory,
     Event,
     Sync,
     UserQueue,
@@ -941,7 +940,6 @@ const API_SPECS: &[(&[u8], &[u8], Api, u32)] = &[
     (b"RETROOS", b"RetroUniqueId", Api::UniqueId, 4),
     (b"RETROOS", b"RetroClass", Api::Class, 20),
     (b"RETROOS", b"RetroAtom", Api::Atom, 20),
-    (b"RETROOS", b"RetroDosMemory", Api::DosMemory, 16),
     (b"RETROOS", b"RetroEvent", Api::Event, 16),
     (b"RETROOS", b"RetroSync", Api::Sync, 24),
     (b"RETROOS", b"RetroQueue", Api::UserQueue, 12),
@@ -1524,7 +1522,7 @@ fn dispatch<A: crate::Core>(
             arg(machine, regs, 3) as usize, state.console.output_cp,
         ),
         Api::RetroWndProcReturn => 0,
-        Api::ExitProcess | Api::Unsupported | Api::Spawn | Api::Child | Api::DosMemory | Api::Wait | Api::NativeThread | Api::RestoreContext => unreachable!(),
+        Api::ExitProcess | Api::Unsupported | Api::Spawn | Api::Child | Api::Wait | Api::NativeThread | Api::RestoreContext => unreachable!(),
     }
 }
 
@@ -1547,6 +1545,15 @@ pub fn handle_event<A: crate::Core>(
                     return win16::dos_call_fallback(machine, bios, kt, state, dos, regs);
                 }
             }
+            return thread::KernelAction::Done;
+        }
+        if regs.rax as u32 == crate::kernel::os_syscall::SYS_MODIFY_LDT
+            && regs.rbx as u32 == 0
+        {
+            let idx = regs.rcx as usize;
+            let desc = state.ldt.get(idx).copied().unwrap_or(0);
+            machine.ipc()[..8].copy_from_slice(&desc.to_le_bytes());
+            regs.rax = if desc != 0 { 0 } else { (-22i32) as u32 as u64 };
             return thread::KernelAction::Done;
         }
         return crate::kernel::os_syscall::dispatch(
@@ -1638,14 +1645,7 @@ pub fn handle_event<A: crate::Core>(
                 finish(machine, regs, callback.gate, result);
                 return thread::KernelAction::Done;
             }
-            let result = if gate.api == Api::DosMemory {
-                if let Some(dos) = &mut process.dos {
-                    crate::kernel::dos::win16_memory(machine, dos, arg(machine, regs, 0),
-                        arg(machine, regs, 1), arg(machine, regs, 2), arg(machine, regs, 3) != 0)
-                } else { 0 }
-            } else {
-                dispatch(machine, kt, state, regs, gate.api)
-            };
+            let result = dispatch(machine, kt, state, regs, gate.api);
             if crate::kernel::startup::trace_enabled() && matches!(gate.name,
                 b"CreateFileA" | b"FindFirstFileA" | b"LoadStringA" | b"CreateThread" | b"GetLastError" | b"SetFilePointer") {
                 crate::compact_dbg_println!("[win32-result] {} arg0={:08x} arg1={:08x} result={:08x} error={}",

@@ -12,7 +12,7 @@ IMPLEMENTED.update({"RetroNtFlushVirtualMemory":16,"RetroNtRaiseException":12})
 IMPLEMENTED["RetroDosInterrupt"] = 4
 IMPLEMENTED["RetroNtAreMappedFilesTheSame"] = 8
 IMPLEMENTED.update({"RetroNet" + name: 4 for name in ("GetAddrInfo", "GetHostByAddr", "GetHostByName", "GetHostName", "GetNameInfo")})
-PRIVATE = {"RetroSpawnProcess": 4, "RetroChild": 16,"RetroCodePage": 0,"RetroConsole": 20,"RetroPcm":24,"RetroNamed":24,"RetroRestoreContext":4,"RetroThread":12,"RetroUniqueId": 4, "RetroGraphics": 12, "RetroProcessExit": 4, "RetroWriteFile": 20, "RetroYield": 0, "RetroUnsupported": 4, "RetroMemoryReserve": 8, "RetroMemoryCommit": 12, "RetroMemoryDecommit": 8, "RetroMemoryRelease": 4, "RetroMapFile": 12, "RetroLocaleId": 0, "RetroRegistry": 28, "RetroClock": 4, "RetroSetSelectors": 24, "RetroMemoryProtect": 12, "RetroSystemInfo": 4, "RetroClearTls": 4, "RetroFileKind": 4, "RetroDosMemory": 16, "RetroEvent": 16, "RetroSync": 24, "RetroQueue": 12, "RetroFile": 28, "RetroWait": 20, "RetroMemoryQuery": 8, "RetroSection": 24, "RetroSession": 24, "RetroUserObject": 24, "RetroWindow": 24, "RetroWindowTree": 12, "RetroCursor": 8, "RetroClass": 20, "RetroAtom": 20}
+PRIVATE = {"RetroSpawnProcess": 4, "RetroChild": 16,"RetroCodePage": 0,"RetroConsole": 20,"RetroPcm":24,"RetroNamed":24,"RetroRestoreContext":4,"RetroThread":12,"RetroUniqueId": 4, "RetroGraphics": 12, "RetroProcessExit": 4, "RetroWriteFile": 20, "RetroYield": 0, "RetroUnsupported": 4, "RetroMemoryReserve": 8, "RetroMemoryCommit": 12, "RetroMemoryDecommit": 8, "RetroMemoryRelease": 4, "RetroMapFile": 12, "RetroLocaleId": 0, "RetroRegistry": 28, "RetroClock": 4, "RetroSetSelectors": 24, "RetroMemoryProtect": 12, "RetroSystemInfo": 4, "RetroClearTls": 4, "RetroFileKind": 4, "RetroEvent": 16, "RetroSync": 24, "RetroQueue": 12, "RetroFile": 28, "RetroWait": 20, "RetroMemoryQuery": 8, "RetroSection": 24, "RetroSession": 24, "RetroUserObject": 24, "RetroWindow": 24, "RetroWindowTree": 12, "RetroCursor": 8, "RetroClass": 20, "RetroAtom": 20}
 
 
 def main():
@@ -85,7 +85,7 @@ _RetroCallbackRestore:
                 "import '_RtlUpcaseUnicodeChar@4' NTDLL.RtlUpcaseUnicodeChar\n"
                 "import '_RtlAcquireSRWLockExclusive@4' NTDLL.RtlAcquireSRWLockExclusive\n"
                 "import '_RtlReleaseSRWLockExclusive@4' NTDLL.RtlReleaseSRWLockExclusive\n" +
-                "export RetroWaveInit='_RetroWaveInit@4'\nexport DriverProc='_DriverProc@20'\nexport wodMessage='_wodMessage@20'\n" +
+                "export RetroWaveInit='_RetroWaveInit@4'\nexport RetroDosMemory='_RetroDosMemory@16'\nexport DriverProc='_DriverProc@20'\nexport wodMessage='_wodMessage@20'\n" +
                 "".join(f"export {name}\n" for name in PRIVATE) +
                 "".join(f"export {name}='_{name}@{size}'\n" if name in IMPLEMENTED
                         else f"export {name}\n" for name,size in contract.items()))

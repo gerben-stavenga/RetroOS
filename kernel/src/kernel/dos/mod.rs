@@ -1857,34 +1857,3 @@ pub(crate) fn win16_int21_fallback<A: crate::Core>(
         regs.ip32(), regs.code_seg(), machine::guest_flags(regs));
     dos::pmdos_int21_handler(machine, bios, kt, dos, regs)
 }
-
-/// Wine's DOS-memory adapter uses the same allocation ledger as INT 21h.
-pub(crate) fn win16_memory<A: crate::Core>(machine: &mut A, dos: &DosState<A>,
-    op: u32, address: u32, bytes: u32, exact: bool) -> u32
-{
-    if op == 0 { return 1; } // new_win16 already installed the DOS memory image.
-    if op == 4 {
-        return u32::from(dos_abi::mcb::largest_free(&mut CoreMcbMem(machine), dos.heap_base_seg)) * 16;
-    }
-    let paras = match bytes.checked_add(15).map(|n| n / 16).and_then(|n| u16::try_from(n).ok()) {
-        Some(n) => n, None => return if op == 3 { u32::MAX } else { 0 },
-    };
-    if op == 1 {
-        let strategy = dos.dll_rw.read_u16(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, alloc_strategy)) as u32);
-        let owner = dos.dll_rw.read_u16(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)) as u32);
-        return dos_abi::mcb::alloc(&mut CoreMcbMem(machine), dos.heap_base_seg, owner, paras, strategy)
-            .map_or(0, |seg| u32::from(seg) * 16);
-    }
-    if address & 15 != 0 || address >= 0xa0000 { return if op == 3 { u32::MAX } else { 0 }; }
-    let seg = (address / 16) as u16;
-    if op == 2 { return dos_abi::mcb::free(&mut CoreMcbMem(machine), dos.heap_base_seg, seg).is_ok() as u32; }
-    if op == 3 {
-        return match dos_abi::mcb::resize(&mut CoreMcbMem(machine), dos.heap_base_seg, seg, paras) {
-            Ok(()) => u32::from(paras) * 16,
-            Err((8, max)) if !exact => dos_abi::mcb::resize(&mut CoreMcbMem(machine), dos.heap_base_seg, seg, max)
-                .map_or(u32::MAX, |_| u32::from(max) * 16),
-            Err(_) => u32::MAX,
-        };
-    }
-    0
-}

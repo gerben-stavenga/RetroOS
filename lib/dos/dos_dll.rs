@@ -355,6 +355,130 @@ pub extern "C" fn DosDllVersion() -> u32 {
     1
 }
 
+/// Win16 conventional-memory MCB allocator exported from `DOS.DLL` so
+/// `RETROOS.DLL` / Wine's `DOSMEM_*` calls it directly in Ring 3.
+///   op=0: init probe (returns 1 if MCB chain is ready)
+///   op=1: alloc `bytes` -> linear address (0 on failure)
+///   op=2: free `address` -> 1 on success, 0 on failure
+///   op=3: resize `address` to `bytes` (`exact != 0` disables partial shrink) -> new bytes or `u32::MAX`
+///   op=4: largest free block in bytes
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn DosWin16Memory(op: u32, address: u32, bytes: u32, exact: u32) -> u32 {
+    let first_mcb = unsafe { flat_read_u16(dos_abi::LOWMEM_FIRST_MCB_ADDR) };
+    if op == 0 {
+        return u32::from(first_mcb != 0);
+    }
+    if first_mcb == 0 {
+        return if op == 3 { u32::MAX } else { 0 };
+    }
+    let mut mem = FlatMcbMem;
+    if op == 4 {
+        return u32::from(dos_abi::mcb::largest_free(&mut mem, first_mcb)) * 16;
+    }
+    let paras = match bytes
+        .checked_add(15)
+        .map(|n| n / 16)
+        .and_then(|n| u16::try_from(n).ok())
+    {
+        Some(n) => n,
+        None => return if op == 3 { u32::MAX } else { 0 },
+    };
+    if op == 1 {
+        let d = dos_data();
+        return dos_abi::mcb::alloc(&mut mem, first_mcb, d.current_psp, paras, d.alloc_strategy)
+            .map_or(0, |seg| u32::from(seg) * 16);
+    }
+    if address & 15 != 0 || address >= 0xA0000 {
+        return if op == 3 { u32::MAX } else { 0 };
+    }
+    let seg = (address / 16) as u16;
+    if op == 2 {
+        return u32::from(dos_abi::mcb::free(&mut mem, first_mcb, seg).is_ok());
+    }
+    if op == 3 {
+        return match dos_abi::mcb::resize(&mut mem, first_mcb, seg, paras) {
+            Ok(()) => u32::from(paras) * 16,
+            Err((8, max)) if exact == 0 => dos_abi::mcb::resize(&mut mem, first_mcb, seg, max)
+                .map_or(u32::MAX, |_| u32::from(max) * 16),
+            Err(_) => u32::MAX,
+        };
+    }
+    0
+}
+
+/// Win16 DOS interrupt entry exported from `DOS.DLL` so `RETROOS.DLL`'s
+/// `RetroDosInterrupt(CONTEXT*)` can invoke `INT 21h` / `INT 2Fh` directly in
+/// Ring 3 without trapping through `int 0x21`.
+///
+/// `ctx` points to a Wine i386 `CONTEXT`:
+///   +0x94 SegEs, +0x98 SegDs, +0x9C Edi, +0xA0 Esi, +0xA4 Ebx, +0xA8 Edx,
+///   +0xAC Ecx, +0xB0 Eax, +0xC0 EFlags.
+/// Returns `0` on normal completion, `0x10000 | code` if the program called
+/// `AH=00h`/`4Ch` exit, or `u32::MAX` if unhandled.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn DosWin16Int(vec: u32, ctx: *mut u8) -> u32 {
+    if ctx.is_null() {
+        return u32::MAX;
+    }
+    let read_u32 = |off: usize| unsafe { core::ptr::read_unaligned(ctx.add(off) as *const u32) };
+    let write_u32 =
+        |off: usize, v: u32| unsafe { core::ptr::write_unaligned(ctx.add(off) as *mut u32, v) };
+
+    let mut es = read_u32(0x94) as u16;
+    let mut ds = read_u32(0x98) as u16;
+    let mut edi = read_u32(0x9C);
+    let mut esi = read_u32(0xA0);
+    let mut ebx = read_u32(0xA4);
+    let mut edx = read_u32(0xA8);
+    let mut ecx = read_u32(0xAC);
+    let mut eax = read_u32(0xB0);
+    let orig_flags = read_u32(0xC0);
+    let mut flags = orig_flags;
+
+    // Clear LDT cache so freshly allocated Win16 selectors are fetched live.
+    dos_data().ldt_valid.fill(0);
+
+    let handled = match vec as u8 {
+        0x21 => {
+            let ah = ((eax >> 8) & 0xFF) as u8;
+            if matches!(ah, 0x00 | 0x4C) {
+                let code = if ah == 0 { 0 } else { eax & 0xFF };
+                return 0x10000 | code;
+            }
+            if matches!(ah, 0x31 | 0x4B) {
+                eax = (eax & !0xFFFF) | 1;
+                flags |= EFLAGS_CF;
+                true
+            } else {
+                handle_dos_int21(
+                    false, false, &mut eax, &mut ebx, &mut ecx, &mut edx, &mut esi, &mut edi,
+                    &mut ds, &mut es, &mut flags,
+                )
+            }
+        }
+        0x2F => handle_int2f(
+            false, false, &mut eax, &mut ebx, &mut ecx, &mut edx, &mut esi, &mut edi, &mut es,
+            &mut flags,
+        ),
+        _ => false,
+    };
+
+    if !handled {
+        return u32::MAX;
+    }
+
+    write_u32(0x94, u32::from(es));
+    write_u32(0x98, u32::from(ds));
+    write_u32(0x9C, edi);
+    write_u32(0xA0, esi);
+    write_u32(0xA4, ebx);
+    write_u32(0xA8, edx);
+    write_u32(0xAC, ecx);
+    write_u32(0xB0, eax);
+    write_u32(0xC0, (orig_flags & !0x8D5) | (flags & 0x8D5));
+    0
+}
+
 // Freestanding i686-pc-windows-msvc CRT intrinsics (no msvcrt/vcruntime).
 #[unsafe(no_mangle)]
 pub static _fltused: i32 = 0;

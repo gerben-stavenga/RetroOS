@@ -97,7 +97,10 @@ genrule(
             $(location :dos_dll_entry_obj) \
             $(location :dos_dll_lib) \
             /DLL /BASE:0xBF000000 /NOENTRY /NODEFAULTLIB /FIXED:NO \
-            /INCLUDE:_dpmi_vec_table /EXPORT:DosDllVersion \
+            /INCLUDE:_dpmi_vec_table \
+            /EXPORT:DosDllVersion \
+            /EXPORT:DosWin16Memory=_DosWin16Memory@16 \
+            /EXPORT:DosWin16Int=_DosWin16Int@8 \
             /OUT:$@
     """,
 )
