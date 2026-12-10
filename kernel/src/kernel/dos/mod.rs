@@ -586,6 +586,7 @@ impl<A: crate::Core> DosState<A> {
         planar::install(machine, &self.pc.vga, &self.runtime);
         self.runtime.set_last_child_status(self.last_child_exit_status);
         if self.reap_child.is_some() {
+            crate::kernel::memory::ensure_ipc(machine);
             machine.ipc()[0..4].copy_from_slice(&self.wait_exit_code.to_le_bytes());
         }
     }

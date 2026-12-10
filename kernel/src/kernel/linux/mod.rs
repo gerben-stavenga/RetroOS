@@ -2788,6 +2788,7 @@ pub(crate) fn handle_wait<A: crate::Core>(
         if status_ptr != 0 {
             machine.write::<i32>(status_ptr, wait_status(exit_code));
         } else {
+            crate::kernel::memory::ensure_ipc(machine);
             machine.ipc()[0..4].copy_from_slice(&exit_code.to_le_bytes());
         }
         vcpu.rax = child_tid as i64 as u64;

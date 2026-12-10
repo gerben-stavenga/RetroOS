@@ -158,6 +158,7 @@ http_archive(
 # Register toolchains
 register_toolchains(
     "@rules_nasm//nasm/toolchain",
+    "//toolchain:retro_pe_rust_toolchain",
     "//toolchain:retro_rust_toolchain",
     "//toolchain:retro_rust_toolchain_64",
     "//toolchain:bare_cc_toolchain_def",

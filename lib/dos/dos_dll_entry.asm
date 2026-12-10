@@ -1,0 +1,834 @@
+; 32-bit Ring-3 DOS/DPMI personality DLL entry stubs & mode-switch trampolines.
+;
+; Assembled with NASM (`-fwin32`) and linked FIRST into PE `DOS.DLL` so
+; `_dpmi_vec_table` lands at exact RVA 0x1000 (`DOS_DLL_BASE = 0xBF00_1000`).
+; All segment `push`/`pop` are native 32-bit in `bits 32` mode.
+
+bits 32
+
+%include "lib/dos/bios_syms.inc"
+
+%define USER_CS                 0x23
+%define USER_DS                 0x2B
+%define ROM_SEL                 0x27
+%define LOW_MEM_SEL             0x2F
+%define USER_INT_SEL            0x3F
+
+%define DPMI_CLIENT_USE32       0x0D00
+%define DPMI_JMP_OFF            0x0D06
+%define DPMI_JMP_SEL            0x0D0A
+%define DPMI_ACTIVE_FRAME       0x0D0C
+%define DPMI_TOGGLE_STACK_TOP   0x0D30
+%define LOWMEM_VM86_SP_ADDR     0x17B0
+
+%define DLL_HEADER_MAGIC        0x534F4452
+%define DLL_CB_RET_OFF          0x0868
+%define DLL_INT31_FB_OFF        0x0890
+%define DLL_VEC_FB_POP_OFF      0x0900
+%define DLL_CHAIN_FB_POP_OFF    0x0920
+%define DLL_PM16_RET_OFF        0x0940
+
+%define DOS_DATA_WIN16_OFF      58
+%define SYS_SIGRETURN           119
+
+extern _DOS_DATA
+extern _PM_VECTORS_DATA
+extern _EXC_CTX_DATA
+extern _IRQ_CTX_DATA
+extern _USER_PF_CTX_DATA
+extern _PF_STACK
+extern _IRQ_STACK
+extern _MAIN_STACK
+
+extern _boot_load
+extern _dpmi_dispatch
+extern _dpmi_chain_dispatch
+extern _dpmi_rm_call_finish
+extern _dos_vm86_dispatch
+extern _dos_cb_prepare
+extern _dos_cb_finish
+extern _dos_exc_build_frame
+extern _dos_exc_parse_return
+extern _vbe_pm_rust
+extern _user_irq_dispatch
+extern _dos_user_pf_run
+extern _dos_aulldiv
+extern _dos_aullrem
+extern _dos_alldiv
+extern _dos_allrem
+
+global _dpmi_vec_table
+global __chkstk
+global __aulldiv
+global __aullrem
+global __alldiv
+global __allrem
+
+section .text code align=4096
+
+; ============================================================================
+; Page 0 (`DOS_DLL_BASE + 0x000..0xFFF`, entered via `USER_INT_SEL`, < 0x1000)
+; ============================================================================
+
+_dpmi_vec_table:
+%assign idx 0
+%rep 256
+    db 0x6A, idx
+    jmp near _dpmi_vec_common
+    times (8 - (($ - _dpmi_vec_table) - idx * 8)) db 0x90
+%assign idx idx + 1
+%endrep
+
+; 0x0800: fallback int3 for unhooked non-specialized vectors.
+times (0x0800 - ($ - _dpmi_vec_table)) db 0x90
+L_dpmi_vec_fallback:
+    int3
+    nop
+    nop
+    nop
+
+; 0x0804: fallback int3 for chained default BIOS handlers.
+times (0x0804 - ($ - _dpmi_vec_table)) db 0x90
+L_dpmi_chain_fallback:
+    int3
+    nop
+    nop
+    nop
+
+; 0x0808: 6 x 8-byte chainable default BIOS/DOS handlers.
+times (0x0808 - ($ - _dpmi_vec_table)) db 0x90
+%macro CHAIN_STUB 1
+    db 0x6A, %1
+    jmp near _dpmi_chain_common
+    nop
+%endmacro
+    CHAIN_STUB 0x16
+    CHAIN_STUB 0x1A
+    CHAIN_STUB 0x1C
+    CHAIN_STUB 0x28
+    CHAIN_STUB 0x4B
+    CHAIN_STUB 0x21
+
+; 0x0838: 32-bit retf for 0305h PM32 state save/restore.
+times (0x0838 - ($ - _dpmi_vec_table)) db 0x90
+    retf
+
+; 0x0840: entry from rm_bridge (rm_raw_rm_to_pm) -> flat USER_CS.
+times (0x0840 - ($ - _dpmi_vec_table)) db 0x90
+    db 0xEA
+    dd _dpmi_raw_rm_to_pm_32
+    dw USER_CS
+
+; 0x0848: entry from rm_bridge (rm_call_ret_16) -> flat USER_CS.
+times (0x0848 - ($ - _dpmi_vec_table)) db 0x90
+    db 0xEA
+    dd _dpmi_rm_call_done_32
+    dw USER_CS
+
+; 0x0850: entry from rm_bridge (rm_to_dll_16) -> flat USER_CS.
+times (0x0850 - ($ - _dpmi_vec_table)) db 0x90
+    db 0xEA
+    dd _dos_vm86_32
+    dw USER_CS
+
+; 0x0858: flat USER_CS entry for Win16 INT 21h / INT 2Fh.
+times (0x0858 - ($ - _dpmi_vec_table)) db 0x90
+    jmp near _dpmi_rust_entry
+
+; 0x0860: DPMI 0303h RM callback entry from rm_cb_to_dll_16.
+times (0x0860 - ($ - _dpmi_vec_table)) db 0x90
+    db 0xEA
+    dd _dos_cb_entry_32
+    dw USER_CS
+
+; 0x0868: DPMI 0303h PM callback IRET return target.
+times (0x0868 - ($ - _dpmi_vec_table)) db 0x90
+    db 0xEA
+    dd _dos_cb_ret_32
+    dw USER_CS
+
+; 0x0870: Ring-0 -> Ring-3 DPMI exception dispatch entry (in USER_CS).
+times (0x0870 - ($ - _dpmi_vec_table)) db 0x90
+    jmp near _dos_exc_entry_32
+
+; 0x0878: DPMI 0.9 exception handler RETF target.
+times (0x0878 - ($ - _dpmi_vec_table)) db 0x90
+    db 0xEA
+    dd _dos_exc_ret_v09_32
+    dw USER_CS
+
+; 0x0880: DPMI 1.0 exception handler ADD ESP, 0x20; RETF target.
+times (0x0880 - ($ - _dpmi_vec_table)) db 0x90
+    db 0xEA
+    dd _dos_exc_ret_v10_32
+    dw USER_CS
+
+; 0x0888: Ring-3 DOS boot handoff entry (CS = USER_CS).
+times (0x0888 - ($ - _dpmi_vec_table)) db 0x90
+    jmp near _dos_boot_entry_32
+
+; 0x0890: Kernel INT 31h fallback stub in USER_INT_SEL.
+times (0x0890 - ($ - _dpmi_vec_table)) db 0x90
+L_int31_fallback:
+    o16 pop gs
+    o16 pop fs
+    o16 pop es
+    o16 pop ds
+    popad
+    add esp, 4
+    int3
+    jnc .cf_clear
+    push eax
+    mov eax, ss
+    lar eax, eax
+    test eax, 0x00400000
+    mov eax, esp
+    jnz .cf_set_32
+    movzx eax, sp
+.cf_set_32:
+    or dword [ss:eax + 12], 1
+    pop eax
+    iretd
+.cf_clear:
+    push eax
+    mov eax, ss
+    lar eax, eax
+    test eax, 0x00400000
+    mov eax, esp
+    jnz .cf_clr_32
+    movzx eax, sp
+.cf_clr_32:
+    and dword [ss:eax + 12], ~1
+    pop eax
+    iretd
+
+; 0x0900: Non-0x31 vector fallback pop stub in USER_INT_SEL.
+times (0x0900 - ($ - _dpmi_vec_table)) db 0x90
+L_dpmi_vec_fallback_pop:
+    o16 pop gs
+    o16 pop fs
+    o16 pop es
+    o16 pop ds
+    popad
+    jmp near L_dpmi_vec_fallback
+
+; 0x0920: Chainable default BIOS handler fallback pop stub in USER_INT_SEL.
+times (0x0920 - ($ - _dpmi_vec_table)) db 0x90
+L_dpmi_chain_fallback_pop:
+    o16 pop gs
+    o16 pop fs
+    o16 pop es
+    o16 pop ds
+    popad
+    jmp near L_dpmi_chain_fallback
+
+; 0x0940: Return trampoline for PM16 hooked interrupt handlers (IRETW / RETF 2).
+times (0x0940 - ($ - _dpmi_vec_table)) db 0x90
+L_pm16_hook_return:
+    pushfd
+    push eax
+    push edx
+    mov ax, ss
+    lar eax, eax
+    test eax, 0x00400000
+    mov eax, esp
+    jnz .is32
+    movzx eax, sp
+.is32:
+    mov edx, dword [ss:eax + 8]
+    and edx, 0x0CD5
+    and dword [ss:eax + 20], ~0x0CD5
+    or dword [ss:eax + 20], edx
+    pop edx
+    pop eax
+    add esp, 4
+    iretd
+
+; 0x0E00: Rust target for BIOS.ROM's pm_vbe_entry trampoline.
+times (0x0E00 - ($ - _dpmi_vec_table)) db 0x90
+    jmp near _vbe_pm_rust
+
+; 0x0F00: DosDllHeader export table.
+times (0x0F00 - ($ - _dpmi_vec_table)) db 0x00
+    dd DLL_HEADER_MAGIC
+    dd _PF_STACK + 16384
+    dd _IRQ_STACK + 16384
+    dd _MAIN_STACK + 32768
+    dd _MAIN_STACK
+    dd _DOS_DATA
+    dd _IRQ_CTX_DATA
+    dd _USER_PF_CTX_DATA
+    dd _EXC_CTX_DATA
+    dd _PM_VECTORS_DATA
+
+; 0x0FD0: Ring-0 -> Ring-3 IRQ delivery / continuation entry (CS = USER_CS).
+times (0x0FD0 - ($ - _dpmi_vec_table)) db 0x90
+    cld
+    push edx
+    push ecx
+    call _user_irq_dispatch
+    ud2
+
+; 0x0FE0: Ring-3 direct #PF planar VGA handler (CS = USER_CS).
+times (0x0FE0 - ($ - _dpmi_vec_table)) db 0x90
+    cld
+    jmp near _dos_user_pf_run
+
+times (0x1000 - ($ - _dpmi_vec_table)) db 0x90
+
+; ============================================================================
+; Ring-3 DOS/DPMI entry trampolines
+; ============================================================================
+
+; MSVC x86 __chkstk: allocates EAX bytes on the stack (preserves all regs).
+__chkstk:
+    sub esp, eax
+    push dword [esp + eax]
+    ret 4
+
+%macro STDCALL_64_WRAP 2
+%1:
+    push dword [esp + 16]
+    push dword [esp + 16]
+    push dword [esp + 16]
+    push dword [esp + 16]
+    call %2
+    add esp, 16
+    ret 16
+%endmacro
+
+STDCALL_64_WRAP __aulldiv, _dos_aulldiv
+STDCALL_64_WRAP __aullrem, _dos_aullrem
+STDCALL_64_WRAP __alldiv,  _dos_alldiv
+STDCALL_64_WRAP __allrem,  _dos_allrem
+
+_dos_boot_entry_32:
+    mov esp, dword [_DOS_DATA]
+    sub esp, 24
+    cld
+    push esp
+    call _boot_load
+    add esp, 4
+    mov eax, dword [esp + 0]
+    mov edx, dword [esp + 4]
+    mov ebx, dword [esp + 8]
+    mov esi, dword [esp + 12]
+    mov edi, dword [esp + 16]
+    mov cx, LOW_MEM_SEL
+    mov ds, cx
+    mov es, cx
+    mov ss, cx
+    mov esp, DPMI_TOGGLE_STACK_TOP
+    push dword ROM_SEL
+    push dword ROM_BOOT_ENTER_16_OFF
+    retf
+
+_dpmi_vec_common:
+    pushfd
+    push eax
+    push edx
+    push ebp
+    mov eax, gs
+    push eax
+    mov ax, ss
+    lar eax, eax
+    test eax, 0x00400000
+    mov ebp, esp
+    jnz .ss32
+    movzx ebp, sp
+.ss32:
+    mov ax, USER_DS
+    mov gs, ax
+    movzx eax, byte [ss:ebp + 20]
+    cmp eax, 0x31
+    je .to_rust
+    movzx edx, word [gs:_PM_VECTORS_DATA + eax * 8 + 4]
+    cmp edx, ROM_SEL
+    je .to_rust
+    cmp edx, USER_INT_SEL
+    je .to_rust
+    cmp byte [gs:DPMI_CLIENT_USE32], 0
+    je .pm16_hook
+
+    ; PM32 hook dispatch (0 traps)
+    sub esp, 4
+    mov edx, dword [ss:ebp + 0]
+    mov dword [ss:ebp - 4], edx
+    mov edx, dword [ss:ebp + 4]
+    mov dword [ss:ebp + 0], edx
+    mov edx, dword [ss:ebp + 8]
+    mov dword [ss:ebp + 4], edx
+    mov edx, dword [ss:ebp + 12]
+    mov dword [ss:ebp + 8], edx
+    mov edx, dword [ss:ebp + 16]
+    mov dword [ss:ebp + 12], edx
+    mov edx, dword [gs:_PM_VECTORS_DATA + eax * 8]
+    mov dword [ss:ebp + 16], edx
+    movzx edx, word [gs:_PM_VECTORS_DATA + eax * 8 + 4]
+    mov dword [ss:ebp + 20], edx
+    pop eax
+    mov gs, ax
+    pop ebp
+    pop edx
+    pop eax
+    popfd
+    retf
+
+.pm16_hook:
+    sub esp, 10
+    mov edx, dword [ss:ebp + 0]
+    mov dword [ss:ebp - 10], edx
+    mov edx, dword [ss:ebp + 4]
+    mov dword [ss:ebp - 6], edx
+    mov edx, dword [ss:ebp + 8]
+    mov dword [ss:ebp - 2], edx
+    mov edx, dword [ss:ebp + 12]
+    mov dword [ss:ebp + 2], edx
+    mov edx, dword [ss:ebp + 16]
+    mov dword [ss:ebp + 6], edx
+    movzx eax, byte [ss:ebp + 20]
+    mov edx, dword [gs:_PM_VECTORS_DATA + eax * 8]
+    mov dword [ss:ebp + 10], edx
+    movzx edx, word [gs:_PM_VECTORS_DATA + eax * 8 + 4]
+    mov dword [ss:ebp + 14], edx
+    mov word [ss:ebp + 18], DLL_PM16_RET_OFF
+    mov word [ss:ebp + 20], USER_INT_SEL
+    mov ax, word [ss:ebp + 32]
+    mov word [ss:ebp + 22], ax
+    pop eax
+    mov gs, ax
+    pop ebp
+    pop edx
+    pop eax
+    popfd
+    retf
+
+.to_rust:
+    pop eax
+    mov gs, ax
+    pop ebp
+    pop edx
+    pop eax
+    popfd
+    jmp near _dpmi_rust_entry
+
+_dpmi_rust_entry:
+    pushad
+    o16 push ds
+    o16 push es
+    o16 push fs
+    o16 push gs
+    mov ax, ss
+    mov ds, ax
+    movzx edx, ax
+    lar eax, eax
+    test eax, 0x00400000
+    mov esi, esp
+    mov ebx, esp
+    jnz .ss32
+    movzx esi, sp
+.ss32:
+    mov ax, USER_DS
+    mov es, ax
+    mov edi, dword [es:_DOS_DATA]
+    sub edi, 68
+    mov dword [es:_DOS_DATA], edi
+    mov dword [es:edi + 56], edx
+    mov dword [es:edi + 60], ebx
+    mov dword [es:edi + 64], esi
+    cld
+    mov ecx, 14
+    rep movsd
+    sub edi, 56
+    mov ds, ax
+    mov fs, ax
+    mov gs, ax
+    mov ss, ax
+    mov esp, edi
+    db 0xEA
+    dd _dpmi_rust_flat
+    dw USER_CS
+
+_dpmi_chain_common:
+    pushad
+    o16 push ds
+    o16 push es
+    o16 push fs
+    o16 push gs
+    mov ax, ss
+    mov ds, ax
+    movzx edx, ax
+    lar eax, eax
+    test eax, 0x00400000
+    mov esi, esp
+    mov ebx, esp
+    jnz .ss32
+    movzx esi, sp
+.ss32:
+    mov ax, USER_DS
+    mov es, ax
+    mov edi, dword [es:_DOS_DATA]
+    sub edi, 68
+    mov dword [es:_DOS_DATA], edi
+    mov dword [es:edi + 56], edx
+    mov dword [es:edi + 60], ebx
+    mov dword [es:edi + 64], esi
+    cld
+    mov ecx, 14
+    rep movsd
+    sub edi, 56
+    mov ds, ax
+    mov fs, ax
+    mov gs, ax
+    mov ss, ax
+    mov esp, edi
+    db 0xEA
+    dd _dpmi_chain_flat
+    dw USER_CS
+
+_dpmi_rust_flat:
+    push dword [esp + 64]
+    push dword [esp + 64]
+    push dword [esp + 64]
+    lea eax, [esp + 12]
+    push eax
+    call _dpmi_dispatch
+    add esp, 16
+    mov ebx, eax
+    cmp ebx, 3
+    je .rm_call
+    mov es, word [esp + 56]
+    mov edi, dword [esp + 64]
+    mov esi, esp
+    cld
+    mov ecx, 14
+    rep movsd
+    mov edx, dword [esp + 56]
+    mov eax, dword [esp + 60]
+    lea ecx, [esp + 68]
+    mov dword [_DOS_DATA], ecx
+    mov ss, dx
+    mov esp, eax
+    test ebx, ebx
+    jnz .fallback
+    o16 pop gs
+    o16 pop fs
+    o16 pop es
+    o16 pop ds
+    popad
+    add esp, 4
+    iretd
+.fallback:
+    cmp ebx, 2
+    je .vec_fb
+    db 0xEA
+    dd DLL_INT31_FB_OFF
+    dw USER_INT_SEL
+.vec_fb:
+    cmp byte [_DOS_DATA + DOS_DATA_WIN16_OFF], 0
+    jne .win16_fb
+    db 0xEA
+    dd DLL_VEC_FB_POP_OFF
+    dw USER_INT_SEL
+.win16_fb:
+    jmp near L_dpmi_vec_fallback_pop
+.rm_call:
+    mov ax, LOW_MEM_SEL
+    mov ss, ax
+    movzx esp, word [DPMI_ACTIVE_FRAME]
+    push dword ROM_SEL
+    push dword ROM_RM_CALL_16_OFF
+    retf
+
+_dpmi_chain_flat:
+    push dword [esp + 64]
+    push dword [esp + 64]
+    push dword [esp + 64]
+    lea eax, [esp + 12]
+    push eax
+    call _dpmi_chain_dispatch
+    add esp, 16
+    mov ebx, eax
+    cmp ebx, 3
+    je .rm_call
+    mov es, word [esp + 56]
+    mov edi, dword [esp + 64]
+    mov esi, esp
+    cld
+    mov ecx, 14
+    rep movsd
+    mov edx, dword [esp + 56]
+    mov eax, dword [esp + 60]
+    lea ecx, [esp + 68]
+    mov dword [_DOS_DATA], ecx
+    mov ss, dx
+    mov esp, eax
+    test ebx, ebx
+    jz .ret32
+    cmp ebx, 1
+    je .ret16
+    db 0xEA
+    dd DLL_CHAIN_FB_POP_OFF
+    dw USER_INT_SEL
+.ret32:
+    o16 pop gs
+    o16 pop fs
+    o16 pop es
+    o16 pop ds
+    popad
+    add esp, 4
+    iretd
+.ret16:
+    o16 pop gs
+    o16 pop fs
+    o16 pop es
+    o16 pop ds
+    popad
+    add esp, 4
+    db 0x66, 0xCF
+.rm_call:
+    mov ax, LOW_MEM_SEL
+    mov ss, ax
+    movzx esp, word [DPMI_ACTIVE_FRAME]
+    push dword ROM_SEL
+    push dword ROM_RM_CALL_16_OFF
+    retf
+
+_dpmi_raw_rm_to_pm_32:
+    push ebp
+    movzx ebp, si
+    lar ebp, ebp
+    test ebp, 0x00400000
+    jnz .cs32
+    movzx edi, di
+.cs32:
+    movzx ebp, dx
+    lar ebp, ebp
+    test ebp, 0x00400000
+    jnz .ss32
+    movzx ebx, bx
+.ss32:
+    pop ebp
+    mov dword [gs:DPMI_JMP_OFF], edi
+    mov word [gs:DPMI_JMP_SEL], si
+    mov ds, ax
+    mov es, cx
+    xor eax, eax
+    mov fs, ax
+    mov ss, dx
+    mov esp, ebx
+    jmp far [gs:DPMI_JMP_OFF]
+
+_dpmi_rm_call_done_32:
+    mov eax, esp
+    mov dx, USER_DS
+    mov ds, dx
+    mov es, dx
+    mov fs, dx
+    mov gs, dx
+    mov ss, dx
+    mov esp, dword [_DOS_DATA]
+    cld
+    push esp
+    push eax
+    call _dpmi_rm_call_finish
+    add esp, 8
+    mov ss, dx
+    mov esp, eax
+    test edx, 0x00020000
+    jnz .ret16
+    o16 pop gs
+    o16 pop fs
+    o16 pop es
+    o16 pop ds
+    popad
+    add esp, 4
+    iretd
+.ret16:
+    o16 pop gs
+    o16 pop fs
+    o16 pop es
+    o16 pop ds
+    popad
+    add esp, 4
+    db 0x66, 0xCF
+
+_dos_vm86_32:
+    movzx ebx, bx
+    movzx edx, word [ebx + 52]
+    movzx ecx, word [ebx + 50]
+    mov eax, dword [_DOS_DATA]
+    sub eax, 16
+    mov dword [_DOS_DATA], eax
+    mov esp, eax
+    mov dword [esp + 12], ebx
+    mov dword [esp + 8], ecx
+    mov dword [esp + 4], edx
+    mov dword [esp], ebx
+    cld
+    call _dos_vm86_dispatch
+    cmp eax, 0xFFFFFFFF
+    je .dpmi_enter
+    mov ebx, dword [esp + 12]
+    lea ecx, [esp + 16]
+    mov dword [_DOS_DATA], ecx
+    mov cx, LOW_MEM_SEL
+    mov ss, cx
+    mov esp, DPMI_TOGGLE_STACK_TOP
+    push dword ROM_SEL
+    push dword ROM_FROM_DLL_16_OFF
+    retf
+.dpmi_enter:
+    mov ebp, dword [esp + 12]
+    lea eax, [ebp + 54]
+    mov word [LOWMEM_VM86_SP_ADDR], ax
+    lea ecx, [esp + 16]
+    mov dword [_DOS_DATA], ecx
+    movzx eax, word [ebp + 44]
+    movzx ecx, word [ebp + 42]
+    mov dx, word [ebp + 40]
+    mov ss, dx
+    mov esp, ecx
+    push dword 0x87
+    push eax
+    mov edi, dword [ds:ebp + 8]
+    mov esi, dword [ds:ebp + 12]
+    mov ebx, dword [ds:ebp + 24]
+    mov edx, dword [ds:ebp + 28]
+    mov ecx, dword [ds:ebp + 32]
+    mov eax, dword [ds:ebp + 36]
+    mov ebp, dword [ds:ebp + 16]
+    push eax
+    mov ax, 0x97
+    mov es, ax
+    xor ax, ax
+    mov fs, ax
+    mov gs, ax
+    mov ax, 0x8F
+    mov ds, ax
+    pop eax
+    clc
+    retf
+
+_dos_cb_entry_32:
+    movzx edx, dx
+    movzx ebx, bx
+    mov eax, dword [_DOS_DATA]
+    sub eax, 48
+    mov dword [_DOS_DATA], eax
+    mov esp, eax
+    cld
+    lea ecx, [esp + 16]
+    push ecx
+    push ebx
+    push edx
+    call _dos_cb_prepare
+    add esp, 12
+    lea ebx, [esp + 16]
+    mov ss, word [ebx + 8]
+    mov esp, dword [ebx + 12]
+    cmp dword [ebx + 28], 0
+    jz .cb16
+    push dword 0x0202
+    push dword USER_INT_SEL
+    push dword DLL_CB_RET_OFF
+    jmp .launch
+.cb16:
+    push word 0x0202
+    push word USER_INT_SEL
+    push word DLL_CB_RET_OFF
+.launch:
+    push dword [ebx + 4]
+    push dword [ebx + 0]
+    mov esi, dword [ebx + 16]
+    mov edi, dword [ebx + 20]
+    mov ax, word [ebx + 24]
+    mov es, ax
+    lea eax, [ebx + 32]
+    mov dword [_DOS_DATA], eax
+    mov ax, LOW_MEM_SEL
+    mov ds, ax
+    xor eax, eax
+    mov fs, ax
+    mov gs, ax
+    xor ebp, ebp
+    retf
+
+_dos_cb_ret_32:
+    mov ax, USER_DS
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    mov ss, ax
+    mov esp, dword [_DOS_DATA]
+    cld
+    call _dos_cb_finish
+    mov ebp, eax
+    mov ax, LOW_MEM_SEL
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    mov esp, DPMI_TOGGLE_STACK_TOP
+    push dword ROM_SEL
+    push dword ROM_CB_RET_16_OFF
+    retf
+
+_dos_exc_entry_32:
+    pushad
+    cld
+    call _dos_exc_build_frame
+    popad
+    lss esp, [ _EXC_CTX_DATA + 0x50 ]
+    mov es, word [ _EXC_CTX_DATA + 0x58 ]
+    mov fs, word [ _EXC_CTX_DATA + 0x5A ]
+    mov gs, word [ _EXC_CTX_DATA + 0x5C ]
+    mov ds, word [ _EXC_CTX_DATA + 0x56 ]
+    retf
+
+_dos_exc_ret_v09_32:
+    push eax
+    o16 push ds
+    mov ax, USER_DS
+    mov ds, ax
+    mov dword [_EXC_CTX_DATA + 0x3C], 0
+    jmp near _dos_exc_ret_common
+
+_dos_exc_ret_v10_32:
+    push eax
+    o16 push ds
+    mov ax, USER_DS
+    mov ds, ax
+    mov dword [_EXC_CTX_DATA + 0x3C], 1
+    jmp near _dos_exc_ret_common
+
+_dos_exc_ret_common:
+    pop ax
+    mov word [_EXC_CTX_DATA + 0x40], ax
+    pop eax
+    mov dword [_EXC_CTX_DATA + 0x44], eax
+    mov word [_EXC_CTX_DATA + 0x48], es
+    mov word [_EXC_CTX_DATA + 0x4A], gs
+    mov dword [_EXC_CTX_DATA + 0x4C], edx
+    mov dword [_EXC_CTX_DATA + 0x50], ecx
+    mov dword [_EXC_CTX_DATA + 0x54], ebx
+    mov ax, ss
+    movzx eax, ax
+    mov edx, esp
+    mov cx, USER_DS
+    mov es, cx
+    mov gs, cx
+    mov ss, cx
+    mov esp, dword [_DOS_DATA]
+    pushad
+    cld
+    push edx
+    push eax
+    call _dos_exc_parse_return
+    add esp, 8
+    popad
+    mov edx, dword [_EXC_CTX_DATA + 0x4C]
+    mov ecx, dword [_EXC_CTX_DATA + 0x50]
+    xor ebx, ebx
+    mov eax, SYS_SIGRETURN
+    int3

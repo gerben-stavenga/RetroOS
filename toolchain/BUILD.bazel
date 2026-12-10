@@ -27,6 +27,8 @@ config_setting(
 
 constraint_setting(name = "libc")
 constraint_value(name = "musl", constraint_setting = ":libc")
+constraint_setting(name = "format")
+constraint_value(name = "pe", constraint_setting = ":format")
 
 # =============================================================================
 # Platforms
@@ -37,6 +39,15 @@ platform(
     constraint_values = [
         "@platforms//cpu:x86_32",
         "@platforms//os:none",
+    ],
+)
+
+platform(
+    name = "i686_retro_pe",
+    constraint_values = [
+        "@platforms//cpu:x86_32",
+        "@platforms//os:none",
+        ":pe",
     ],
 )
 
@@ -192,6 +203,34 @@ TARGET_JSON_32 = """{
   "exe-suffix": ".elf"
 }"""
 
+TARGET_JSON_PE32 = """{
+  "llvm-target": "i686-pc-windows-msvc",
+  "data-layout": "e-m:x-p:32:32-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32-a:0:32-S32",
+  "arch": "x86",
+  "target-endian": "little",
+  "target-pointer-width": 32,
+  "target-c-int-width": 32,
+  "os": "windows",
+  "env": "msvc",
+  "binary-format": "coff",
+  "is-like-msvc": true,
+  "is-like-windows": true,
+  "dynamic-linking": true,
+  "executables": true,
+  "linker-flavor": "lld-link",
+  "linker": "rust-lld",
+  "panic-strategy": "abort",
+  "disable-redzone": true,
+  "relocation-model": "static",
+  "stack-probes": { "kind": "none" },
+  "features": "-mmx,-sse,-sse2",
+  "dll-prefix": "lib",
+  "dll-suffix": ".dll",
+  "staticlib-prefix": "lib",
+  "staticlib-suffix": ".lib",
+  "exe-suffix": ".exe"
+}"""
+
 TARGET_JSON_64 = """{
   "llvm-target": "x86_64-unknown-none",
   "data-layout": "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128",
@@ -244,6 +283,36 @@ alias(
 # =============================================================================
 # Rust toolchains
 # =============================================================================
+
+# 32-bit PE/COFF (i686 freestanding DLL)
+rust_toolchain(
+    name = "retro_pe_rust_toolchain_impl",
+    binary_ext = ".exe",
+    dylib_ext = ".dll",
+    exec_triple = "x86_64-unknown-linux-gnu",
+    target_json = TARGET_JSON_PE32,
+    rust_doc = "@rust_toolchain_x86_64_linux//:rustdoc_bin",
+    rust_std = ":retro_stdlib",
+    rustc = "@rust_toolchain_x86_64_linux//:rustc_bin",
+    rustc_lib = "@rust_toolchain_x86_64_linux//:rustc_lib",
+    clippy_driver = "//toolchain:clippy_driver_wrapper.sh",
+    staticlib_ext = ".lib",
+    stdlib_linkflags = [],
+    extra_rustc_flags = ["-Zunstable-options"],
+    extra_exec_rustc_flags = ["-Zunstable-options"],
+)
+
+toolchain(
+    name = "retro_pe_rust_toolchain",
+    exec_compatible_with = ["@platforms//os:linux"],
+    target_compatible_with = [
+        "@platforms//cpu:x86_32",
+        "@platforms//os:none",
+        ":pe",
+    ],
+    toolchain = ":retro_pe_rust_toolchain_impl",
+    toolchain_type = "@rules_rust//rust:toolchain_type",
+)
 
 # 32-bit (i686)
 rust_toolchain(

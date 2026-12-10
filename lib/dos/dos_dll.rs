@@ -14,7 +14,6 @@
 //!   (IVT, BDA, conventional RAM, VGA, DPMI extended memory, and `mmap`'d files).
 
 #![no_std]
-#![no_main]
 
 extern crate alloc;
 
@@ -35,18 +34,18 @@ mod uart;
 mod video;
 mod vif;
 
-use core::arch::{asm, naked_asm};
+use core::arch::asm;
 use crate::irq::{dos_data, exc_ctx_addr};
 use dos_abi::{
-    DLL_CB_RET_OFF, DLL_CHAIN_INT21_OFF, DLL_EXC_RET_V09_OFF, DLL_EXC_RET_V10_OFF,
+    DLL_CHAIN_INT21_OFF, DLL_EXC_RET_V09_OFF, DLL_EXC_RET_V10_OFF,
     DLL_MOUSE_STATE_ADDR, DLL_PSP_CACHE_SLOTS, DLL_RETF32_OFF as DPMI_RETF32_OFF,
-    DPMI_ACTIVE_FRAME, DPMI_CLIENT_USE32, DPMI_JMP_OFF, DPMI_JMP_SEL, DPMI_RM_SP,
-    DPMI_TOGGLE_STACK_TOP, FAST_FILE_MAP_BASE, FAST_FILE_MAX, HOST_STACK_PM16_SEL,
-    HOST_STACK_PM32_SEL, LOW_MEM_SEL, MAX_CALLBACKS, ROM_BOOT_ENTER_16_OFF, ROM_CB_BASE_OFF,
-    ROM_CB_RET_16_OFF, ROM_CB_STRIDE, ROM_COUNTRY_UPCASE_OFF, ROM_FROM_DLL_16_OFF,
+    DPMI_ACTIVE_FRAME, DPMI_CLIENT_USE32, DPMI_RM_SP,
+    FAST_FILE_MAP_BASE, FAST_FILE_MAX, HOST_STACK_PM16_SEL,
+    HOST_STACK_PM32_SEL, LOW_MEM_SEL, MAX_CALLBACKS, ROM_CB_BASE_OFF,
+    ROM_CB_STRIDE, ROM_COUNTRY_UPCASE_OFF,
     ROM_IPX_ESR_IRET_OFF, ROM_IPX_ESR_RETF_OFF, ROM_RAW_PM_TO_RM_OFF, ROM_RAW_RM_TO_PM_OFF,
-    ROM_RETF16_OFF, ROM_RM_CALL_16_OFF, ROM_SEG, ROM_SEL, ROM_VEC_OFF, ROM_VM86_DPMI_ENTER_OFF,
-    ROM_VM86_XMS_OFF, SharedMouseState, USER_CS, USER_DS, USER_INT_SEL, VGA_USER_REGS_BASE,
+    ROM_RETF16_OFF, ROM_SEG, ROM_SEL, ROM_VEC_OFF, ROM_VM86_DPMI_ENTER_OFF,
+    ROM_VM86_XMS_OFF, SharedMouseState, USER_DS, USER_INT_SEL, VGA_USER_REGS_BASE,
     VGA_USER_VRAM_BASE,
 };
 
@@ -345,843 +344,64 @@ pub(crate) unsafe fn sel_write_u8(sel: u16, off: u32, val: u8) {
 }
 
 // ============================================================================
-// Page 0 (`0xBF00_0000..0xBF00_0FFF`, entered via `USER_INT_SEL`, offsets < 0x1000)
+// PE DLL exports & freestanding MSVC CRT intrinsics
+// (Entry stubs and mode-switch trampolines live in `dos_dll_entry.asm`.)
 // ============================================================================
 
-/// 256 × 8-byte entry stubs at `USER_INT_SEL : (v * 8)`.
-#[unsafe(naked)]
+const _: () = assert!(core::mem::offset_of!(dos_abi::DosDllData, win16_mode) == 58);
+
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.vectors")]
-pub unsafe extern "C" fn dpmi_vec_table() {
-    naked_asm!(
-        ".set idx, 0",
-        ".rept 256",
-        "    .byte 0x6A, idx",
-        "    jmp {common}",
-        "    .balign 8, 0x90",
-        "    .set idx, idx + 1",
-        ".endr",
-        common = sym dpmi_vec_common,
-    );
+pub extern "C" fn DosDllVersion() -> u32 {
+    1
 }
 
-/// Fixed offset `0x0800`: fallback `int3` for unhooked non-specialized vectors.
-#[unsafe(naked)]
+// Freestanding i686-pc-windows-msvc CRT intrinsics (no msvcrt/vcruntime).
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.fallback")]
-unsafe extern "C" fn dpmi_vec_fallback() {
-    naked_asm!("int3", "nop", "nop", "nop");
+pub static _fltused: i32 = 0;
+
+#[inline(never)]
+fn udivmod64(n: u64, d: u64) -> (u64, u64) {
+    if d == 0 {
+        return (0, 0);
+    }
+    if n < d {
+        return (0, n);
+    }
+    let mut q = 0u64;
+    let mut r = 0u64;
+    let mut i = 64u32;
+    while i > 0 {
+        i -= 1;
+        r = (r << 1) | ((n >> i) & 1);
+        if r >= d {
+            r -= d;
+            q |= 1u64 << i;
+        }
+    }
+    (q, r)
 }
 
-/// Fixed offset `0x0804`: fallback `int3` for chained default BIOS handlers.
-#[unsafe(naked)]
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.chain_fallback")]
-unsafe extern "C" fn dpmi_chain_fallback() {
-    naked_asm!("int3", "nop", "nop", "nop");
+pub extern "C" fn dos_aulldiv(n: u64, d: u64) -> u64 {
+    udivmod64(n, d).0
 }
 
-/// Fixed offset `0x0808`: 6 × 8-byte chainable default BIOS/DOS handlers.
-#[unsafe(naked)]
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.chain_table")]
-unsafe extern "C" fn dpmi_chain_table() {
-    naked_asm!(
-        ".byte 0x6A, 0x16", "jmp {chain}", ".balign 8, 0x90", // 0x0808
-        ".byte 0x6A, 0x1A", "jmp {chain}", ".balign 8, 0x90", // 0x0810
-        ".byte 0x6A, 0x1C", "jmp {chain}", ".balign 8, 0x90", // 0x0818
-        ".byte 0x6A, 0x28", "jmp {chain}", ".balign 8, 0x90", // 0x0820
-        ".byte 0x6A, 0x4B", "jmp {chain}", ".balign 8, 0x90", // 0x0828
-        ".byte 0x6A, 0x21", "jmp {chain}", ".balign 8, 0x90", // 0x0830
-        chain = sym dpmi_chain_common,
-    );
+pub extern "C" fn dos_aullrem(n: u64, d: u64) -> u64 {
+    udivmod64(n, d).1
 }
 
-/// Fixed offset `0x0830`: 32-bit `retf` for `0305h` PM32 state save/restore.
-#[unsafe(naked)]
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.retf32")]
-unsafe extern "C" fn dpmi_retf32() {
-    naked_asm!("retf");
+pub extern "C" fn dos_alldiv(n: i64, d: i64) -> i64 {
+    let neg = (n < 0) ^ (d < 0);
+    let q = udivmod64(n.unsigned_abs(), d.unsigned_abs()).0 as i64;
+    if neg { q.wrapping_neg() } else { q }
 }
 
-/// Fixed offset `0x0838`: entry from `rm_bridge` (`rm_raw_rm_to_pm`) -> flat `USER_CS`.
-#[unsafe(naked)]
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.raw_rm_to_pm")]
-unsafe extern "C" fn dpmi_raw_rm_to_pm_entry() {
-    naked_asm!(
-        ".byte 0xEA",
-        ".long {target}",
-        ".word {user_cs}",
-        target = sym dpmi_raw_rm_to_pm_32,
-        user_cs = const USER_CS,
-    );
-}
-
-/// Fixed offset `0x0848`: entry from `rm_bridge` (`rm_call_ret_16`) -> flat `USER_CS`.
-#[unsafe(naked)]
-#[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.rm_call_done")]
-unsafe extern "C" fn dpmi_rm_call_done_entry() {
-    naked_asm!(
-        ".byte 0xEA",
-        ".long {target}",
-        ".word {user_cs}",
-        target = sym dpmi_rm_call_done_32,
-        user_cs = const USER_CS,
-    );
-}
-
-/// Fixed offset `0x0850`: entry from `rm_bridge` (`rm_to_dll_16`) -> flat `USER_CS`.
-#[unsafe(naked)]
-#[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.vm86_entry")]
-unsafe extern "C" fn dos_vm86_entry() {
-    naked_asm!(
-        ".byte 0xEA",
-        ".long {target}",
-        ".word {user_cs}",
-        target = sym dos_vm86_32,
-        user_cs = const USER_CS,
-    );
-}
-
-/// Fixed offset `0x0858`: flat `USER_CS` entry for Win16 `INT 21h` / `INT 2Fh`.
-/// Expects `[vector: u32, EIP: u32, CS: u32, EFLAGS: u32]` on the caller's stack.
-#[unsafe(naked)]
-#[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.win16_entry")]
-unsafe extern "C" fn dll_win16_entry() {
-    naked_asm!(
-        "jmp {rust_entry}",
-        rust_entry = sym dpmi_rust_entry,
-    );
-}
-
-/// Fixed offset `0x0860`: DPMI `0303h` RM callback entry from `rm_cb_to_dll_16`.
-#[unsafe(naked)]
-#[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.cb_entry")]
-unsafe extern "C" fn dos_cb_entry() {
-    naked_asm!(
-        ".byte 0xEA",
-        ".long {target}",
-        ".word {user_cs}",
-        target = sym dos_cb_entry_32,
-        user_cs = const USER_CS,
-    );
-}
-
-/// Fixed offset `0x0868`: DPMI `0303h` PM callback `IRET` return target.
-#[unsafe(naked)]
-#[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.cb_ret")]
-unsafe extern "C" fn dos_cb_ret() {
-    naked_asm!(
-        ".byte 0xEA",
-        ".long {target}",
-        ".word {user_cs}",
-        target = sym dos_cb_ret_32,
-        user_cs = const USER_CS,
-    );
-}
-
-/// Fixed offset `0x0870`: Ring-0 → Ring-3 DPMI exception dispatch entry (in `USER_CS`).
-#[unsafe(naked)]
-#[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.exc_entry")]
-unsafe extern "C" fn dos_exc_entry() {
-    naked_asm!(
-        "jmp {target}",
-        target = sym dos_exc_entry_32,
-    );
-}
-
-/// Fixed offset `0x0878`: DPMI 0.9 exception handler `RETF` target (`USER_INT_SEL:0x0878`).
-#[unsafe(naked)]
-#[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.exc_ret_v09")]
-unsafe extern "C" fn dos_exc_ret_v09() {
-    naked_asm!(
-        ".byte 0xEA",
-        ".long {target}",
-        ".word {user_cs}",
-        target = sym dos_exc_ret_v09_32,
-        user_cs = const USER_CS,
-    );
-}
-
-/// Fixed offset `0x0880`: DPMI 1.0 exception handler `ADD ESP, 0x20; RETF` target.
-#[unsafe(naked)]
-#[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.exc_ret_v10")]
-unsafe extern "C" fn dos_exc_ret_v10() {
-    naked_asm!(
-        ".byte 0xEA",
-        ".long {target}",
-        ".word {user_cs}",
-        target = sym dos_exc_ret_v10_32,
-        user_cs = const USER_CS,
-    );
-}
-
-/// Fixed offset `0x0FE0`: Ring-3 direct `#PF` planar VGA handler (`CS = USER_CS`).
-#[unsafe(naked)]
-#[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.user_pf_entry")]
-unsafe extern "C" fn dos_user_pf_entry() {
-    naked_asm!(
-        "cld",
-        "jmp {target}",
-        target = sym burst::dos_user_pf_run,
-    );
-}
-
-/// Fixed offset `0x0888`: Ring-3 DOS boot handoff entry (`CS = USER_CS`).
-#[unsafe(naked)]
-#[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.boot_entry")]
-unsafe extern "C" fn dos_boot_entry() {
-    naked_asm!(
-        "jmp {target}",
-        target = sym dos_boot_entry_32,
-    );
-}
-
-#[unsafe(naked)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn dos_boot_entry_32() {
-    naked_asm!(
-        "mov esp, dword ptr [{dll_sp}]",
-        "sub esp, 24",
-        "cld",
-        "push esp",
-        "call {boot_load}",
-        "add esp, 4",
-        "mov eax, dword ptr [esp + 0]",
-        "mov edx, dword ptr [esp + 4]",
-        "mov ebx, dword ptr [esp + 8]",
-        "mov esi, dword ptr [esp + 12]",
-        "mov edi, dword ptr [esp + 16]",
-        "mov cx, {low_mem_sel}",
-        "mov ds, cx",
-        "mov es, cx",
-        "mov ss, cx",
-        "mov esp, {toggle_top}",
-        "push {rom_sel}",
-        "push {boot_enter}",
-        "retf",
-        dll_sp = sym crate::irq::DOS_DATA,
-        boot_load = sym loader::boot_load,
-        low_mem_sel = const LOW_MEM_SEL,
-        toggle_top = const DPMI_TOGGLE_STACK_TOP,
-        rom_sel = const ROM_SEL,
-        boot_enter = const ROM_BOOT_ENTER_16_OFF,
-    );
-}
-
-/// Fast Ring-3 vector dispatcher reached from `dpmi_vec_table[v]` (in `USER_INT_SEL`).
-#[unsafe(naked)]
-#[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.entry")]
-unsafe extern "C" fn dpmi_vec_common() {
-    naked_asm!(
-        "pushfd",
-        "push eax",
-        "push edx",
-        "push ebp",
-        "mov eax, gs",
-        "push eax",
-        "mov ax, ss",
-        "lar eax, eax",
-        "test eax, 0x00400000",
-        "mov ebp, esp",
-        "jnz 1f",
-        "movzx ebp, sp",
-        "1:",
-        "mov ax, {user_ds}",
-        "mov gs, ax",
-        "movzx eax, byte ptr ss:[ebp + 20]",
-        "cmp eax, 0x31",
-        "je 6f",
-        "movzx edx, word ptr gs:[{pm_vectors} + eax * 8 + 4]",
-        "cmp edx, {rom_sel}",
-        "je 6f",
-        "cmp edx, {user_int_sel}",
-        "je 6f",
-        "cmp byte ptr gs:[{client_use32}], 0",
-        "je 8f",
-
-        // ── PM32 hook dispatch (0 traps) ──
-        "sub esp, 4",
-        "mov edx, dword ptr ss:[ebp + 0]",
-        "mov dword ptr ss:[ebp - 4], edx",
-        "mov edx, dword ptr ss:[ebp + 4]",
-        "mov dword ptr ss:[ebp + 0], edx",
-        "mov edx, dword ptr ss:[ebp + 8]",
-        "mov dword ptr ss:[ebp + 4], edx",
-        "mov edx, dword ptr ss:[ebp + 12]",
-        "mov dword ptr ss:[ebp + 8], edx",
-        "mov edx, dword ptr ss:[ebp + 16]",
-        "mov dword ptr ss:[ebp + 12], edx",
-        "movzx eax, byte ptr ss:[ebp + 20]",
-        "mov edx, dword ptr gs:[{pm_vectors} + eax * 8]",
-        "mov dword ptr ss:[ebp + 16], edx",
-        "movzx edx, word ptr gs:[{pm_vectors} + eax * 8 + 4]",
-        "mov dword ptr ss:[ebp + 20], edx",
-        "pop eax",
-        "mov gs, ax",
-        "pop ebp",
-        "pop edx",
-        "pop eax",
-        "popfd",
-        "retf",
-
-        // ── PM16 hook dispatch (0 traps) ──
-        "8:",
-        "sub esp, 10",
-        "mov edx, dword ptr ss:[ebp + 0]",
-        "mov dword ptr ss:[ebp - 10], edx",
-        "mov edx, dword ptr ss:[ebp + 4]",
-        "mov dword ptr ss:[ebp - 6], edx",
-        "mov edx, dword ptr ss:[ebp + 8]",
-        "mov dword ptr ss:[ebp - 2], edx",
-        "mov edx, dword ptr ss:[ebp + 12]",
-        "mov dword ptr ss:[ebp + 2], edx",
-        "mov edx, dword ptr ss:[ebp + 16]",
-        "mov dword ptr ss:[ebp + 6], edx",
-        "movzx eax, byte ptr ss:[ebp + 20]",
-        "mov edx, dword ptr gs:[{pm_vectors} + eax * 8]",
-        "mov dword ptr ss:[ebp + 10], edx",
-        "movzx edx, word ptr gs:[{pm_vectors} + eax * 8 + 4]",
-        "mov dword ptr ss:[ebp + 14], edx",
-        // `pm16_ret` is linked at `0xBF00_0xxx`; its low 16 bits are its exact offset in `USER_INT_SEL`.
-        "lea eax, [{pm16_ret}]",
-        "mov word ptr ss:[ebp + 18], ax",
-        "mov word ptr ss:[ebp + 20], {user_int_sel}",
-        "mov ax, word ptr ss:[ebp + 32]",
-        "mov word ptr ss:[ebp + 22], ax",
-        "pop eax",
-        "mov gs, ax",
-        "pop ebp",
-        "pop edx",
-        "pop eax",
-        "popfd",
-        "retf",
-
-        // ── Ring-3 Rust handler (DPMI, BIOS/DOS fast paths, or Ring-3 RM reflection) ──
-        "6:",
-        "pop eax",
-        "mov gs, ax",
-        "pop ebp",
-        "pop edx",
-        "pop eax",
-        "popfd",
-        "jmp {rust_entry}",
-
-        user_ds = const USER_DS,
-        rom_sel = const ROM_SEL,
-        user_int_sel = const USER_INT_SEL,
-        pm_vectors = sym crate::irq::PM_VECTORS_DATA,
-        client_use32 = const DPMI_CLIENT_USE32,
-        pm16_ret = sym pm16_hook_return,
-        rust_entry = sym dpmi_rust_entry,
-    );
-}
-
-/// Return trampoline for PM16 hooked interrupt handlers (`IRETW` or `RETF 2`).
-/// Must live in `.text.entry` (`< 0x1000` inside `USER_INT_SEL`).
-#[unsafe(naked)]
-#[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.entry")]
-unsafe extern "C" fn pm16_hook_return() {
-    naked_asm!(
-        "pushfd",
-        "push eax",
-        "push edx",
-        "mov ax, ss",
-        "lar eax, eax",
-        "test eax, 0x00400000",
-        "mov eax, esp",
-        "jnz 1f",
-        "movzx eax, sp",
-        "1:",
-        "mov edx, dword ptr ss:[eax + 8]",
-        "and edx, 0x0CD5",
-        "and dword ptr ss:[eax + 20], ~0x0CD5",
-        "or dword ptr ss:[eax + 20], edx",
-        "pop edx",
-        "pop eax",
-        "add esp, 4",
-        "iretd",
-    );
-}
-
-/// Transition from `USER_INT_SEL` (client stack) into flat `USER_CS`/`USER_DS`
-/// on the DLL's 16 KiB private stack (`0xBF80_0000..0xBF80_4000`).
-#[unsafe(naked)]
-#[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.entry")]
-unsafe extern "C" fn dpmi_rust_entry() {
-    naked_asm!(
-        "pushad",
-        "push ds",
-        "push es",
-        "push fs",
-        "push gs",
-        "mov ax, ss",
-        "mov ds, ax",
-        "movzx edx, ax",          // edx = client_ss
-        "lar eax, eax",
-        "test eax, 0x00400000",
-        "mov esi, esp",           // esi = masked_sp
-        "mov ebx, esp",           // ebx = raw_client_esp
-        "jnz 1f",
-        "movzx esi, sp",
-        "1:",
-        "mov ax, {user_ds}",
-        "mov es, ax",
-        "mov edi, dword ptr es:[{dll_sp}]",
-        "sub edi, 68",
-        "mov dword ptr es:[{dll_sp}], edi",
-        "mov dword ptr es:[edi + 56], edx",  // client_ss
-        "mov dword ptr es:[edi + 60], ebx",  // raw_client_esp
-        "mov dword ptr es:[edi + 64], esi",  // masked_sp
-        "cld",
-        "mov ecx, 14",
-        "rep movsd",                         // copy 56-byte TrapFrame onto flat DLL stack
-        "sub edi, 56",
-        "mov ds, ax",
-        "mov fs, ax",
-        "mov gs, ax",
-        "mov ss, ax",
-        "mov esp, edi",
-        ".byte 0xEA",
-        ".long {rust_flat}",
-        ".word {user_cs}",
-        user_ds = const USER_DS,
-        user_cs = const USER_CS,
-        dll_sp = sym crate::irq::DOS_DATA,
-        rust_flat = sym dpmi_rust_flat,
-    );
-}
-
-/// Kernel `INT 31h` fallback stub in `USER_INT_SEL` (so kernel sees `CS == DPMI_CODE_SEL`).
-#[unsafe(naked)]
-#[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.entry")]
-unsafe extern "C" fn dpmi_int31_fallback() {
-    naked_asm!(
-        "pop gs",
-        "pop fs",
-        "pop es",
-        "pop ds",
-        "popad",
-        "add esp, 4",
-        "int3",
-        "jnc 3f",
-        "push eax",
-        "mov eax, ss",
-        "lar eax, eax",
-        "test eax, 0x00400000",
-        "mov eax, esp",
-        "jnz 31f",
-        "movzx eax, sp",
-        "31:",
-        "or dword ptr ss:[eax + 12], 1",
-        "pop eax",
-        "iretd",
-        "3:",
-        "push eax",
-        "mov eax, ss",
-        "lar eax, eax",
-        "test eax, 0x00400000",
-        "mov eax, esp",
-        "jnz 32f",
-        "movzx eax, sp",
-        "32:",
-        "and dword ptr ss:[eax + 12], ~1",
-        "pop eax",
-        "iretd",
-    );
-}
-
-/// Non-0x31 vector fallback pop stub in `USER_INT_SEL`.
-#[unsafe(naked)]
-#[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.entry")]
-unsafe extern "C" fn dpmi_vec_fallback_pop() {
-    naked_asm!(
-        "pop gs",
-        "pop fs",
-        "pop es",
-        "pop ds",
-        "popad",
-        "jmp {vec_fallback}",
-        vec_fallback = sym dpmi_vec_fallback,
-    );
-}
-
-/// Chainable default BIOS handler entry -> switches to flat `USER_CS`/`USER_DS` stack.
-#[unsafe(naked)]
-#[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.entry")]
-unsafe extern "C" fn dpmi_chain_common() {
-    naked_asm!(
-        "pushad",
-        "push ds",
-        "push es",
-        "push fs",
-        "push gs",
-        "mov ax, ss",
-        "mov ds, ax",
-        "movzx edx, ax",
-        "lar eax, eax",
-        "test eax, 0x00400000",
-        "mov esi, esp",
-        "mov ebx, esp",
-        "jnz 1f",
-        "movzx esi, sp",
-        "1:",
-        "mov ax, {user_ds}",
-        "mov es, ax",
-        "mov edi, dword ptr es:[{dll_sp}]",
-        "sub edi, 68",
-        "mov dword ptr es:[{dll_sp}], edi",
-        "mov dword ptr es:[edi + 56], edx",
-        "mov dword ptr es:[edi + 60], ebx",
-        "mov dword ptr es:[edi + 64], esi",
-        "cld",
-        "mov ecx, 14",
-        "rep movsd",
-        "sub edi, 56",
-        "mov ds, ax",
-        "mov fs, ax",
-        "mov gs, ax",
-        "mov ss, ax",
-        "mov esp, edi",
-        ".byte 0xEA",
-        ".long {chain_flat}",
-        ".word {user_cs}",
-        user_ds = const USER_DS,
-        user_cs = const USER_CS,
-        dll_sp = sym crate::irq::DOS_DATA,
-        chain_flat = sym dpmi_chain_flat,
-    );
-}
-
-/// Chainable default BIOS handler fallback pop stub in `USER_INT_SEL`.
-#[unsafe(naked)]
-#[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.entry")]
-unsafe extern "C" fn dpmi_chain_fallback_pop() {
-    naked_asm!(
-        "pop gs",
-        "pop fs",
-        "pop es",
-        "pop ds",
-        "popad",
-        "jmp {chain_fallback}",
-        chain_fallback = sym dpmi_chain_fallback,
-    );
-}
-
-// ============================================================================
-// Flat 32-bit DOS Personality DLL (`0xBF00_1000..`, `CS = USER_CS`, `DS = ES = SS = USER_DS`)
-// ============================================================================
-
-#[unsafe(naked)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn dpmi_rust_flat() {
-    naked_asm!(
-        // Stack: [esp+0..55]=TrapFrame, [esp+56]=client_ss, [esp+60]=raw_esp, [esp+64]=masked_sp
-        "push dword ptr [esp + 64]", // arg 4: masked_sp
-        "push dword ptr [esp + 64]", // arg 3: raw_client_esp
-        "push dword ptr [esp + 64]", // arg 2: client_ss
-        "lea eax, [esp + 12]",
-        "push eax",                  // arg 1: &mut TrapFrame
-        "call {dispatch}",
-        "add esp, 16",
-        "mov ebx, eax",              // ebx = return code (0=done, 1=int31, 2=vec, 3=rm_call)
-        "cmp ebx, 3",
-        "je 9f",
-        // Copy updated 56-byte TrapFrame back to client_ss:masked_sp.
-        "mov es, word ptr [esp + 56]",
-        "mov edi, dword ptr [esp + 64]",
-        "mov esi, esp",
-        "cld",
-        "mov ecx, 14",
-        "rep movsd",
-        // Release 68-byte DLL stack frame and restore client_ss:raw_client_esp.
-        "mov edx, dword ptr [esp + 56]",
-        "mov eax, dword ptr [esp + 60]",
-        "lea ecx, [esp + 68]",
-        "mov dword ptr [{dll_sp}], ecx",
-        "mov ss, dx",
-        "mov esp, eax",
-        "test ebx, ebx",
-        "jnz 2f",
-        "pop gs",
-        "pop fs",
-        "pop es",
-        "pop ds",
-        "popad",
-        "add esp, 4",
-        "iretd",
-        "2:",
-        "cmp ebx, 2",
-        "je 4f",
-        ".byte 0xEA",
-        ".long {int31_fb} - 0xBF000000",
-        ".word {user_int_sel}",
-        "4:",
-        "cmp byte ptr [{dll_sp} + {win16_off}], 0",
-        "jne 41f",
-        ".byte 0xEA",
-        ".long {vec_fb} - 0xBF000000",
-        ".word {user_int_sel}",
-        "41:",
-        "jmp {vec_fb}",
-        "9:",
-        // `0300h..0302h`: switch to LOW_MEM_SEL : active_frame and enter 16-bit ROM `rm_call_16`.
-        "mov ax, {low_mem_sel}",
-        "mov ss, ax",
-        "movzx esp, word ptr [{active_frame}]",
-        "push {rom_sel}",
-        "push {rm_call_16}",
-        "retf",
-        dispatch = sym dpmi_dispatch,
-        dll_sp = sym crate::irq::DOS_DATA,
-        win16_off = const core::mem::offset_of!(dos_abi::DosDllData, win16_mode),
-        int31_fb = sym dpmi_int31_fallback,
-        vec_fb = sym dpmi_vec_fallback_pop,
-        user_int_sel = const USER_INT_SEL,
-        low_mem_sel = const LOW_MEM_SEL,
-        active_frame = const DPMI_ACTIVE_FRAME,
-        rom_sel = const ROM_SEL,
-        rm_call_16 = const ROM_RM_CALL_16_OFF,
-    );
-}
-
-#[unsafe(naked)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn dpmi_chain_flat() {
-    naked_asm!(
-        // Stack: [esp+0..55]=TrapFrame, [esp+56]=client_ss, [esp+60]=raw_esp, [esp+64]=masked_sp
-        "push dword ptr [esp + 64]", // arg 4: masked_sp
-        "push dword ptr [esp + 64]", // arg 3: raw_client_esp
-        "push dword ptr [esp + 64]", // arg 2: client_ss
-        "lea eax, [esp + 12]",
-        "push eax",                  // arg 1: frame_ptr
-        "call {chain_dispatch}",
-        "add esp, 16",
-        "mov ebx, eax",              // 0=PM32 iretd, 1=PM16 iretw, 2=fallback, 3=rm_call
-        "cmp ebx, 3",
-        "je 12f",
-        "mov es, word ptr [esp + 56]",
-        "mov edi, dword ptr [esp + 64]",
-        "mov esi, esp",
-        "cld",
-        "mov ecx, 14",
-        "rep movsd",
-        "mov edx, dword ptr [esp + 56]",
-        "mov eax, dword ptr [esp + 60]",
-        "lea ecx, [esp + 68]",
-        "mov dword ptr [{dll_sp}], ecx",
-        "mov ss, dx",
-        "mov esp, eax",
-        "test ebx, ebx",
-        "jz 10f",
-        "cmp ebx, 1",
-        "je 11f",
-        ".byte 0xEA",
-        ".long {chain_fb} - 0xBF000000",
-        ".word {user_int_sel}",
-        "10:",
-        "pop gs",
-        "pop fs",
-        "pop es",
-        "pop ds",
-        "popad",
-        "add esp, 4",
-        "iretd",
-        "11:",
-        "pop gs",
-        "pop fs",
-        "pop es",
-        "pop ds",
-        "popad",
-        "add esp, 4",
-        ".byte 0x66, 0xCF",
-        "12:",
-        "mov ax, {low_mem_sel}",
-        "mov ss, ax",
-        "movzx esp, word ptr [{active_frame}]",
-        "push {rom_sel}",
-        "push {rm_call_16}",
-        "retf",
-        chain_dispatch = sym dpmi_chain_dispatch,
-        dll_sp = sym crate::irq::DOS_DATA,
-        chain_fb = sym dpmi_chain_fallback_pop,
-        user_int_sel = const USER_INT_SEL,
-        low_mem_sel = const LOW_MEM_SEL,
-        active_frame = const DPMI_ACTIVE_FRAME,
-        rom_sel = const ROM_SEL,
-        rm_call_16 = const ROM_RM_CALL_16_OFF,
-    );
-}
-
-/// 32-bit continuation of `rm_raw_rm_to_pm` (flat `USER_CS`).
-#[unsafe(naked)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn dpmi_raw_rm_to_pm_32() {
-    naked_asm!(
-        "push ebp",
-        "movzx ebp, si",
-        "lar ebp, ebp",
-        "test ebp, 0x00400000",
-        "jnz 1f",
-        "movzx edi, di",
-        "1:",
-        "movzx ebp, dx",
-        "lar ebp, ebp",
-        "test ebp, 0x00400000",
-        "jnz 2f",
-        "movzx ebx, bx",
-        "2:",
-        "pop ebp",
-        "mov dword ptr gs:[{jmp_off}], edi",
-        "mov word ptr gs:[{jmp_sel}], si",
-        "mov ds, ax",
-        "mov es, cx",
-        "xor eax, eax",
-        "mov fs, ax",
-        "mov ss, dx",
-        "mov esp, ebx",
-        "jmp fword ptr gs:[{jmp_off}]",
-        jmp_off = const DPMI_JMP_OFF,
-        jmp_sel = const DPMI_JMP_SEL,
-    );
-}
-
-/// 32-bit completion of `0300h`/`0301h`/`0302h` after `rm_call_ret_16` returns to PM.
-/// Entered with `CS = USER_CS`, `SS = DS = ES = GS = LOW_MEM_SEL`, `ESP = frame_sp`.
-#[unsafe(naked)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn dpmi_rm_call_done_32() {
-    naked_asm!(
-        "mov eax, esp",              // eax = frame_sp (< 64 KiB)
-        "mov dx, {user_ds}",
-        "mov ds, dx",
-        "mov es, dx",
-        "mov fs, dx",
-        "mov gs, dx",
-        "mov ss, dx",
-        "mov esp, dword ptr [{dll_sp}]",
-        "cld",
-        "push esp",                  // arg 2: dll_frame_ptr (68-byte saved frame)
-        "push eax",                  // arg 1: frame_sp
-        "call {finish}",
-        "add esp, 8",
-        // `finish` returns: EAX = saved_pm_esp, DX = saved_pm_ss, EDX[31:16] = finish_mode.
-        "mov ss, dx",
-        "mov esp, eax",
-        "test edx, 0x00020000",
-        "jnz 2f",
-        "pop gs",
-        "pop fs",
-        "pop es",
-        "pop ds",
-        "popad",
-        "add esp, 4",
-        "iretd",
-        "2:",
-        "pop gs",
-        "pop fs",
-        "pop es",
-        "pop ds",
-        "popad",
-        "add esp, 4",
-        ".byte 0x66, 0xCF",
-        user_ds = const USER_DS,
-        dll_sp = sym crate::irq::DOS_DATA,
-        finish = sym dpmi_rm_call_finish,
-    );
-}
-
-/// 32-bit flat handler for VM86 software interrupts bridged via `rm_to_dll_16`.
-/// Entered with `CS = USER_CS`, `DS = ES = GS = SS = USER_DS`, `BX = priv_sp`
-/// (linear address of the 50-byte `TrapFrame16` on the private `SS=0` bridge stack,
-/// followed by `[guest_sp: u16, guest_ss: u16]` at `+50..+54`).
-#[unsafe(naked)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn dos_vm86_32() {
-    naked_asm!(
-        "movzx ebx, bx",
-        "movzx edx, word ptr [ebx + 52]",
-        "movzx ecx, word ptr [ebx + 50]",
-        "mov eax, dword ptr [{dll_sp}]",
-        "sub eax, 16",
-        "mov dword ptr [{dll_sp}], eax",
-        "mov esp, eax",
-        "mov dword ptr [esp + 12], ebx",
-        "mov dword ptr [esp + 8], ecx",
-        "mov dword ptr [esp + 4], edx",
-        "mov dword ptr [esp], ebx",
-        "cld",
-        "call {dispatch}",
-        "cmp eax, 0xFFFFFFFF",
-        "je 1f",
-        "mov ebx, dword ptr [esp + 12]",
-        "lea ecx, [esp + 16]",
-        "mov dword ptr [{dll_sp}], ecx",
-        "mov cx, {low_mem_sel}",
-        "mov ss, cx",
-        "mov esp, {toggle_top}",
-        "push {rom_sel}",
-        "push {rm_from_dll}",
-        "retf",
-        "1:",
-        // DPMI entry completed in Ring 3: pop private bridge frame & switch to PM!
-        "mov ebp, dword ptr [esp + 12]",
-        "lea eax, [ebp + 54]",
-        "mov word ptr [{vm86_sp}], ax",
-        "lea ecx, [esp + 16]",
-        "mov dword ptr [{dll_sp}], ecx",
-        "movzx eax, word ptr [ebp + 44]",  // ret_ip
-        "movzx ecx, word ptr [ebp + 42]",  // real_sp
-        "mov dx, word ptr [ebp + 40]",     // CLIENT_SS_SEL (0x9F)
-        "mov ss, dx",
-        "mov esp, ecx",
-        "push 0x87",                       // CLIENT_CS_SEL (LDT[16])
-        "push eax",                        // ret_ip
-        "mov edi, dword ptr ds:[ebp + 8]",
-        "mov esi, dword ptr ds:[ebp + 12]",
-        "mov ebx, dword ptr ds:[ebp + 24]",
-        "mov edx, dword ptr ds:[ebp + 28]",
-        "mov ecx, dword ptr ds:[ebp + 32]",
-        "mov eax, dword ptr ds:[ebp + 36]",
-        "mov ebp, dword ptr ds:[ebp + 16]",
-        "push eax",
-        "mov ax, 0x97",                    // PSP_SEL (LDT[18])
-        "mov es, ax",
-        "xor ax, ax",
-        "mov fs, ax",
-        "mov gs, ax",
-        "mov ax, 0x8F",                    // CLIENT_DS_SEL (LDT[17])
-        "mov ds, ax",
-        "pop eax",
-        "clc",
-        "retf",
-        dll_sp = sym crate::irq::DOS_DATA,
-        dispatch = sym dos_vm86_dispatch,
-        vm86_sp = const dos_abi::LOWMEM_VM86_SP_ADDR,
-        low_mem_sel = const LOW_MEM_SEL,
-        toggle_top = const DPMI_TOGGLE_STACK_TOP,
-        rom_sel = const ROM_SEL,
-        rm_from_dll = const ROM_FROM_DLL_16_OFF,
-    );
+pub extern "C" fn dos_allrem(n: i64, d: i64) -> i64 {
+    let r = udivmod64(n.unsigned_abs(), d.unsigned_abs()).1 as i64;
+    if n < 0 { r.wrapping_neg() } else { r }
 }
 
 #[repr(C)]
@@ -1267,95 +487,6 @@ extern "C" fn dos_cb_finish() -> u32 {
     let dst = rm_sp.saturating_sub(64);
     unsafe { copy_sel_to_flat(rm_struct_sel, rm_struct_off, dst, 50) };
     dst
-}
-
-#[unsafe(naked)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn dos_cb_entry_32() {
-    naked_asm!(
-        "movzx edx, dx",
-        "movzx ebx, bx",
-        "mov eax, dword ptr [{dll_sp}]",
-        "sub eax, 48",
-        "mov dword ptr [{dll_sp}], eax",
-        "mov esp, eax",
-        "cld",
-        "lea ecx, [esp + 16]",
-        "push ecx",
-        "push ebx",
-        "push edx",
-        "call {prepare}",
-        "add esp, 12",
-        "lea ebx, [esp + 16]",
-        "mov ss, word ptr [ebx + 8]",
-        "mov esp, dword ptr [ebx + 12]",
-        "cmp dword ptr [ebx + 28], 0",
-        "jz 1f",
-        "push 0x0202",
-        "push {user_int_sel}",
-        "push {cb_ret_off}",
-        "jmp 2f",
-        "1:",
-        ".byte 0x66, 0x68",
-        ".word 0x0202",
-        ".byte 0x66, 0x68",
-        ".word {user_int_sel}",
-        ".byte 0x66, 0x68",
-        ".word {cb_ret_off}",
-        "2:",
-        "push dword ptr [ebx + 4]",
-        "push dword ptr [ebx + 0]",
-        "mov esi, dword ptr [ebx + 16]",
-        "mov edi, dword ptr [ebx + 20]",
-        "mov ax, word ptr [ebx + 24]",
-        "mov es, ax",
-        "lea eax, [ebx + 32]",
-        "mov dword ptr [{dll_sp}], eax",
-        "mov ax, {low_mem_sel}",
-        "mov ds, ax",
-        "xor eax, eax",
-        "mov fs, ax",
-        "mov gs, ax",
-        "xor ebp, ebp",
-        "retf",
-        dll_sp = sym crate::irq::DOS_DATA,
-        prepare = sym dos_cb_prepare,
-        user_int_sel = const USER_INT_SEL,
-        cb_ret_off = const DLL_CB_RET_OFF,
-        low_mem_sel = const LOW_MEM_SEL,
-    );
-}
-
-#[unsafe(naked)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn dos_cb_ret_32() {
-    naked_asm!(
-        "mov ax, {user_ds}",
-        "mov ds, ax",
-        "mov es, ax",
-        "mov fs, ax",
-        "mov gs, ax",
-        "mov ss, ax",
-        "mov esp, dword ptr [{dll_sp}]",
-        "cld",
-        "call {finish}",
-        "mov ebp, eax",
-        "mov ax, {low_mem_sel}",
-        "mov ds, ax",
-        "mov es, ax",
-        "mov ss, ax",
-        "mov esp, {toggle_top}",
-        "push {rom_sel}",
-        "push {rm_cb_ret}",
-        "retf",
-        user_ds = const USER_DS,
-        dll_sp = sym crate::irq::DOS_DATA,
-        finish = sym dos_cb_finish,
-        low_mem_sel = const LOW_MEM_SEL,
-        toggle_top = const DPMI_TOGGLE_STACK_TOP,
-        rom_sel = const ROM_SEL,
-        rm_cb_ret = const ROM_CB_RET_16_OFF,
-    );
 }
 
 /// Build the 88-byte DPMI 0.9 + 1.0 exception frame on the host exception stack
@@ -1507,98 +638,6 @@ extern "C" fn dos_exc_parse_return(live_ss: u32, live_esp: u32) {
         flat_write_u32(ctx + 0x18, new_esp);
         flat_write_u32(ctx + 0x1C, new_ss);
     }
-}
-
-#[unsafe(naked)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn dos_exc_entry_32() {
-    naked_asm!(
-        "pushad",
-        "cld",
-        "call {build}",
-        "popad",
-        "lss esp, fword ptr [{exc_ctx} + 0x50]",
-        "mov es, word ptr [{exc_ctx} + 0x58]",
-        "mov fs, word ptr [{exc_ctx} + 0x5A]",
-        "mov gs, word ptr [{exc_ctx} + 0x5C]",
-        "mov ds, word ptr [{exc_ctx} + 0x56]",
-        "retf",
-        build = sym dos_exc_build_frame,
-        exc_ctx = sym crate::irq::EXC_CTX_DATA,
-    );
-}
-
-#[unsafe(naked)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn dos_exc_ret_v09_32() {
-    naked_asm!(
-        "push eax",
-        "push ds",
-        "mov ax, {user_ds}",
-        "mov ds, ax",
-        "mov dword ptr [{exc_ctx} + 0x3C], 0",
-        "jmp {common}",
-        user_ds = const USER_DS,
-        exc_ctx = sym crate::irq::EXC_CTX_DATA,
-        common = sym dos_exc_ret_common,
-    );
-}
-
-#[unsafe(naked)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn dos_exc_ret_v10_32() {
-    naked_asm!(
-        "push eax",
-        "push ds",
-        "mov ax, {user_ds}",
-        "mov ds, ax",
-        "mov dword ptr [{exc_ctx} + 0x3C], 1",
-        "jmp {common}",
-        user_ds = const USER_DS,
-        exc_ctx = sym crate::irq::EXC_CTX_DATA,
-        common = sym dos_exc_ret_common,
-    );
-}
-
-#[unsafe(naked)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn dos_exc_ret_common() {
-    naked_asm!(
-        "pop ax",
-        "mov word ptr [{exc_ctx} + 0x40], ax",
-        "pop eax",
-        "mov dword ptr [{exc_ctx} + 0x44], eax",
-        "mov word ptr [{exc_ctx} + 0x48], es",
-        "mov word ptr [{exc_ctx} + 0x4A], gs",
-        "mov dword ptr [{exc_ctx} + 0x4C], edx",
-        "mov dword ptr [{exc_ctx} + 0x50], ecx",
-        "mov dword ptr [{exc_ctx} + 0x54], ebx",
-        "mov ax, ss",
-        "movzx eax, ax",
-        "mov edx, esp",
-        "mov cx, {user_ds}",
-        "mov es, cx",
-        "mov gs, cx",
-        "mov ss, cx",
-        "mov esp, dword ptr [{dll_sp}]",
-        "pushad",
-        "cld",
-        "push edx",
-        "push eax",
-        "call {parse}",
-        "add esp, 8",
-        "popad",
-        "mov edx, dword ptr [{exc_ctx} + 0x4C]",
-        "mov ecx, dword ptr [{exc_ctx} + 0x50]",
-        "xor ebx, ebx",
-        "mov eax, {sys_sigreturn}",
-        "int3",
-        user_ds = const USER_DS,
-        exc_ctx = sym crate::irq::EXC_CTX_DATA,
-        dll_sp = sym crate::irq::DOS_DATA,
-        parse = sym dos_exc_parse_return,
-        sys_sigreturn = const SYS_SIGRETURN,
-    );
 }
 
 #[inline(always)]
@@ -4207,9 +3246,8 @@ pub(crate) struct VbePmFrame {
 }
 const _: () = assert!(core::mem::size_of::<VbePmFrame>() == 48);
 
-/// Fixed offset `0xBF00_0E00`: Rust target for `BIOS.ROM`'s `pm_vbe_entry` trampoline.
+/// Rust target for `BIOS.ROM`'s `pm_vbe_entry` trampoline (jumped to from `0x0E00`).
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.vbe_pm_rust")]
 extern "C" fn vbe_pm_rust(frame: &mut VbePmFrame) {
     let mut es = frame.es as u16;
     let _ = video::handle_vbe(

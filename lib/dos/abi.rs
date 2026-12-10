@@ -73,8 +73,11 @@ pub const USER_INT_SEL: u16 = ((USER_INT_LDT_IDX as u16) << 3) | 4 | 3;
 pub const HOST_STACK_PM16_SEL: u16 = (8 << 3) | 4 | 3;
 pub const HOST_STACK_PM32_SEL: u16 = (9 << 3) | 4 | 3;
 
-/// Shared 32-bit Ring-3 DOS personality ELF (`RETROOS/DOS.DLL`), mapped RO+X.
-pub const DOS_DLL_BASE: u32 = 0xBF00_0000;
+/// Shared 32-bit Ring-3 DOS personality PE DLL (`RETROOS/DOS.DLL`).
+/// PE headers live at `DOS_DLL_IMAGE_BASE` (`0xBF00_0000`); `.text` (starting
+/// with page-0 stubs and `DosDllHeader`) starts at `RVA 0x1000` (`DOS_DLL_BASE`).
+pub const DOS_DLL_IMAGE_BASE: u32 = 0xBF00_0000;
+pub const DOS_DLL_BASE: u32 = 0xBF00_1000;
 /// Offset of `DosDllHeader` inside `DOS.DLL`'s RO segment (`0xBF00_0F00`).
 pub const DLL_HEADER_OFF: u32 = 0x0F00;
 pub const DLL_HEADER_MAGIC: u32 = 0x534F_4452; // "RDOS"

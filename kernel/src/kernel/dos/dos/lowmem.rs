@@ -459,54 +459,84 @@ struct DosDllImage {
     rw: alloc::vec::Vec<DosDllRwSeg>,
 }
 
-/// Shared 32-bit Ring-3 DOS personality ELF (`RETROOS/DOS.DLL`):
-/// `R-X` `PT_LOAD` segments are backed by shared RO+X pages across processes;
-/// `RW-` `PT_LOAD` segments (`.data`/`.bss`/guarded stacks) are mapped private RW per process.
+/// Shared 32-bit Ring-3 DOS personality PE DLL (`RETROOS/DOS.DLL`):
+/// PE headers and read-only sections (`.text`/`.rdata`/`.reloc`) are backed by
+/// shared RO+X pages across processes; writable sections (`.data`/`.bss`/stacks)
+/// are mapped private RW per process via `SharedPages`.
 fn shared_dos_dll() -> &'static DosDllImage {
     static IMAGE: spin::Once<DosDllImage> = spin::Once::new();
     IMAGE.call_once(|| {
         let bytes = load_vfs_dos_image("DOS.DLL")
             .filter(|b| !b.is_empty() && b.len() <= 0x0080_0000)
             .expect("RETROOS/DOS.DLL missing or invalid");
-        let elf = lib::elf::Elf::parse(&bytes).expect("RETROOS/DOS.DLL invalid ELF");
+        let pe = crate::kernel::windows::pe::Image::parse(&bytes)
+            .expect("RETROOS/DOS.DLL invalid PE");
+        assert_eq!(
+            pe.header.image_base,
+            dos_abi::DOS_DLL_IMAGE_BASE,
+            "RETROOS/DOS.DLL unexpected ImageBase"
+        );
         let mut ro = alloc::vec::Vec::new();
         let mut rw = alloc::vec::Vec::new();
         let mut header: Option<dos_abi::DosDllHeader> = None;
-        for seg in elf.segments() {
-            if seg.memsz == 0 {
+
+        // Map the PE header page(s) read-only at `ImageBase`.
+        let hdr_len = (pe.header.size_headers as usize).min(bytes.len());
+        if hdr_len > 0 {
+            let pages = hdr_len.div_ceil(4096);
+            let alloc = crate::kernel::phys_mm::alloc_shared_pages(pages);
+            unsafe {
+                core::ptr::write_bytes(alloc.as_ptr(), 0, pages * 4096);
+                core::ptr::copy_nonoverlapping(bytes.as_ptr(), alloc.as_ptr(), hdr_len);
+            }
+            ro.push(DosDllRoSeg {
+                vpage: (pe.header.image_base as usize) >> 12,
+                ptr: alloc,
+                pages,
+            });
+        }
+
+        const IMAGE_SCN_MEM_WRITE: u32 = 0x8000_0000;
+        for sec in pe.sections().expect("RETROOS/DOS.DLL invalid PE sections") {
+            let memsz = (sec.virtual_size.max(sec.raw_size)) as usize;
+            if memsz == 0 {
                 continue;
             }
-            if !seg.is_writable() {
-                assert_eq!(seg.vaddr & 0xFFF, 0, "DOS.DLL RO segment must be page-aligned");
-                let pages = seg.memsz.div_ceil(4096);
+            let vaddr = (pe.header.image_base + sec.rva) as usize;
+            let raw_start = sec.raw_offset as usize;
+            let raw_end = raw_start.saturating_add(sec.raw_size as usize).min(bytes.len());
+            let raw = if raw_start <= raw_end { &bytes[raw_start..raw_end] } else { &[] };
+            if (sec.characteristics & IMAGE_SCN_MEM_WRITE) == 0 {
+                assert_eq!(vaddr & 0xFFF, 0, "DOS.DLL RO section must be page-aligned");
+                let pages = memsz.div_ceil(4096);
                 let alloc = crate::kernel::phys_mm::alloc_shared_pages(pages);
                 unsafe {
                     core::ptr::write_bytes(alloc.as_ptr(), 0, pages * 4096);
-                    if let Some(data) = seg.data {
-                        let n = data.len().min(seg.memsz);
-                        core::ptr::copy_nonoverlapping(data.as_ptr(), alloc.as_ptr(), n);
+                    let n = raw.len().min(memsz);
+                    if n > 0 {
+                        core::ptr::copy_nonoverlapping(raw.as_ptr(), alloc.as_ptr(), n);
                     }
                 }
                 let hdr_va = (dos_abi::DOS_DLL_BASE + dos_abi::DLL_HEADER_OFF) as usize;
                 let hdr_sz = core::mem::size_of::<dos_abi::DosDllHeader>();
-                if hdr_va >= seg.vaddr && hdr_va + hdr_sz <= seg.vaddr + pages * 4096 {
+                if hdr_va >= vaddr && hdr_va + hdr_sz <= vaddr + pages * 4096 {
                     let h = unsafe {
                         core::ptr::read_unaligned(
-                            alloc.as_ptr().add(hdr_va - seg.vaddr).cast::<dos_abi::DosDllHeader>(),
+                            alloc.as_ptr().add(hdr_va - vaddr).cast::<dos_abi::DosDllHeader>(),
                         )
                     };
                     if h.magic == dos_abi::DLL_HEADER_MAGIC {
                         header = Some(h);
                     }
                 }
-                ro.push(DosDllRoSeg { vpage: seg.vaddr >> 12, ptr: alloc, pages });
+                ro.push(DosDllRoSeg { vpage: vaddr >> 12, ptr: alloc, pages });
             } else {
-                let init = seg.data.map(|d| d[..d.len().min(seg.memsz)].to_vec()).unwrap_or_default();
-                rw.push(DosDllRwSeg { vaddr: seg.vaddr, memsz: seg.memsz, init });
+                let init = raw[..raw.len().min(memsz)].to_vec();
+                rw.push(DosDllRwSeg { vaddr, memsz, init });
             }
         }
         let header = header.expect("RETROOS/DOS.DLL missing valid DosDllHeader");
-        assert!(!ro.is_empty() && !rw.is_empty(), "RETROOS/DOS.DLL missing RX/RW PT_LOAD segments");
+        assert!(!ro.is_empty() && !rw.is_empty(), "RETROOS/DOS.DLL missing RO/RW PE sections");
         DosDllImage { header, ro, rw }
     })
 }

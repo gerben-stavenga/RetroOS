@@ -1,7 +1,8 @@
-load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+load("@rules_nasm//nasm:defs.bzl", "nasm_library")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_static_library", "rust_test")
 load("//toolchain:host_transition.bzl", "host_platform_test")
 load("//toolchain:panic.bzl", "panic_strategy")
-load("//toolchain:retro_platform.bzl", "retro_platform_files")
+load("//toolchain:retro_platform.bzl", "retro_pe_platform_files")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -46,45 +47,59 @@ rust_library(
     ] + panic_strategy(),
 )
 
-# 32-bit flat Ring-3 DOS personality DLL (no_std Rust, linked at 0xBF00_0000).
+# Generate NASM %define include from BIOS.ROM's symbol map.
 genrule(
-    name = "dos_dll_ld",
-    srcs = ["dos_dll.ld"],
-    outs = ["dos_dll.generated.ld"],
-    cmd = "cp $< $@",
+    name = "bios_syms_inc",
+    srcs = [":bios_syms.rs"],
+    outs = ["bios_syms.inc"],
+    cmd = "sed -n 's/^pub const \\([A-Z0-9_]*\\): u[0-9]* = \\([^;]*\\);/%define \\1 \\2/p' $< > $@",
 )
 
-rust_binary(
-    name = "dos_dll_elf",
+# 32-bit Ring-3 DOS/DPMI entry stubs & mode-switch trampolines (NASM COFF).
+nasm_library(
+    name = "dos_dll_entry_obj",
+    srcs = ["dos_dll_entry.asm"],
+    hdrs = [":bios_syms_inc"],
+    copts = ["-fwin32"],
+)
+
+# 32-bit flat Ring-3 DOS personality PE DLL (no_std Rust staticlib + NASM entry, ImageBase 0xBF00_0000).
+rust_static_library(
+    name = "dos_dll_pe",
     srcs = ["dos_dll.rs", "dfs.rs", "disk.rs", "lfn.rs", "extmem.rs", "loader.rs", "ipx.rs", "uart.rs", "burst.rs", "irq.rs", "vif.rs", "video.rs", "gp.rs", "exc.rs", "heap.rs", "audio.rs", "voodoo.rs"],
     crate_name = "dos_dll",
     crate_root = "dos_dll.rs",
     edition = "2024",
     deps = [":dos_abi", ":x86_interp", "//arch-abi", "//lib:instruction", "//lib:planar", "//lib:pc_chipset", "//lib:sound", "//third_party/voodoo"],
-    compile_data = [":dos_dll_ld"],
     rustc_flags = [
         "-Copt-level=2",
         "-Cpanic=abort",
         "-Crelocation-model=static",
-        "-Clink-self-contained=+linker",
-        "-Clinker-flavor=ld.lld",
-        "-Clinker=rust-lld",
-        "-Clink-arg=-T$(location :dos_dll_ld)",
-        "-Clink-arg=-nostdlib",
-        "-Clink-arg=-no-pie",
     ],
 )
 
-retro_platform_files(
-    name = "dos_dll_bin",
-    dep = ":dos_dll_elf",
+retro_pe_platform_files(
+    name = "dos_dll_lib",
+    dep = ":dos_dll_pe",
 )
 
 genrule(
     name = "dos_dll",
-    srcs = [":dos_dll_bin"],
+    srcs = [":dos_dll_entry_obj", ":dos_dll_lib"],
     outs = ["DOS.DLL"],
-    cmd = "cp $< $@",
+    tools = ["@rust_toolchain_x86_64_linux//:rustc_lib"],
+    cmd = """
+        set -euo pipefail
+        LLD=$$(for f in $(locations @rust_toolchain_x86_64_linux//:rustc_lib); do
+            case "$$f" in */rust-lld) echo "$$f"; break ;; esac
+        done)
+        "$$LLD" -flavor link \
+            $(location :dos_dll_entry_obj) \
+            $(location :dos_dll_lib) \
+            /DLL /BASE:0xBF000000 /NOENTRY /NODEFAULTLIB /FIXED:NO \
+            /INCLUDE:_dpmi_vec_table /EXPORT:DosDllVersion \
+            /OUT:$@
+    """,
 )
 
 # Complete 64 KiB BIOS ROM image (0xF0000..0xFFFFF) + generated `bios_syms.rs`:

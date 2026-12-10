@@ -6,13 +6,11 @@
 //! - `op == 1`: `resume_continuation_from_stub()` — unwinds `SLOT_RESUME_CONTINUATION`.
 //! - `op == 2`: `reflect_int_to_real_mode(vec)` — reflects a PM soft INT to RM IVT.
 
-use core::arch::naked_asm;
-
 use arch_abi::eflags;
 use arch_abi::Regs;
 use dos_abi::{
-    DLL_EXC_ENTRY_OFF, DLL_HEADER_MAGIC, DLL_MOUSE_STATE_ADDR, DOS_DLL_BASE, DPMI_ACTIVE_FRAME,
-    DPMI_CLIENT_USE32, DosDllData, DosDllHeader, HOST_STACK_PM16_SEL, HOST_STACK_PM32_SEL,
+    DLL_EXC_ENTRY_OFF, DLL_MOUSE_STATE_ADDR, DOS_DLL_BASE, DPMI_ACTIVE_FRAME,
+    DPMI_CLIENT_USE32, DosDllData, HOST_STACK_PM16_SEL, HOST_STACK_PM32_SEL,
     HostContinuation, ROM_SEG, ROM_SEL, ROM_VEC_OFF, SharedLockedStack, SharedMouseState,
     StackCursors, USER_CS, USER_DS, USER_EV_HW_IRQ_CLEAR, USER_EV_HW_IRQ_RAISE, USER_EV_KEY,
     USER_EV_MOUSE, USER_EV_PIC_SYNC, USER_EV_TICK, USER_EV_VIP, USER_INT_SEL,
@@ -25,7 +23,9 @@ pub(crate) static mut DOS_DATA: core::mem::MaybeUninit<DosDllData> =
 pub(crate) static mut PM_VECTORS_DATA: [u8; 256 * 8] = [0; 256 * 8];
 #[unsafe(no_mangle)]
 pub(crate) static mut EXC_CTX_DATA: [u8; 256] = [0; 256];
+#[unsafe(no_mangle)]
 pub(crate) static mut IRQ_CTX_DATA: Regs = Regs::empty();
+#[unsafe(no_mangle)]
 pub(crate) static mut USER_PF_CTX_DATA: Regs = Regs::empty();
 static mut CHIPSET_DATA: core::mem::MaybeUninit<pc_chipset::PcChipset> =
     core::mem::MaybeUninit::zeroed();
@@ -33,45 +33,13 @@ static mut CHIPSET_DATA: core::mem::MaybeUninit<pc_chipset::PcChipset> =
 #[repr(C, align(4096))]
 pub(crate) struct AlignedStack<const N: usize>([u8; N]);
 
-#[unsafe(link_section = ".stack.pf")]
+#[unsafe(no_mangle)]
 pub(crate) static mut PF_STACK: AlignedStack<PF_STACK_BYTES> = AlignedStack([0; PF_STACK_BYTES]);
 pub(crate) const PF_STACK_BYTES: usize = 16384;
-#[unsafe(link_section = ".stack.irq")]
-static mut IRQ_STACK: AlignedStack<16384> = AlignedStack([0; 16384]);
-#[unsafe(link_section = ".stack.main")]
-static mut MAIN_STACK: AlignedStack<32768> = AlignedStack([0; 32768]);
-
-#[repr(C)]
-struct DosDllHeaderInit {
-    magic: u32,
-    pf_stack_top: *const u8,
-    irq_stack_top: *const u8,
-    main_stack_top: *const u8,
-    main_stack_bottom: *const u8,
-    data: *const u8,
-    irq_ctx: *const u8,
-    user_pf_ctx: *const u8,
-    exc_ctx: *const u8,
-    pm_vectors: *const u8,
-}
-unsafe impl Sync for DosDllHeaderInit {}
-
-const _: () = assert!(core::mem::size_of::<DosDllHeaderInit>() == core::mem::size_of::<DosDllHeader>());
-
-#[unsafe(link_section = ".rodata.header")]
-#[used]
-static DOS_DLL_HEADER: DosDllHeaderInit = DosDllHeaderInit {
-    magic: DLL_HEADER_MAGIC,
-    pf_stack_top: (&raw const PF_STACK).cast::<u8>().wrapping_add(16384),
-    irq_stack_top: (&raw const IRQ_STACK).cast::<u8>().wrapping_add(16384),
-    main_stack_top: (&raw const MAIN_STACK).cast::<u8>().wrapping_add(32768),
-    main_stack_bottom: (&raw const MAIN_STACK).cast::<u8>(),
-    data: (&raw const DOS_DATA).cast::<u8>(),
-    irq_ctx: (&raw const IRQ_CTX_DATA).cast::<u8>(),
-    user_pf_ctx: (&raw const USER_PF_CTX_DATA).cast::<u8>(),
-    exc_ctx: (&raw const EXC_CTX_DATA).cast::<u8>(),
-    pm_vectors: (&raw const PM_VECTORS_DATA).cast::<u8>(),
-};
+#[unsafe(no_mangle)]
+pub(crate) static mut IRQ_STACK: AlignedStack<16384> = AlignedStack([0; 16384]);
+#[unsafe(no_mangle)]
+pub(crate) static mut MAIN_STACK: AlignedStack<32768> = AlignedStack([0; 32768]);
 
 #[inline(always)]
 pub(crate) fn dos_data() -> &'static mut DosDllData {
@@ -136,22 +104,6 @@ const BDA_MOTOR_STAT: u32 = BDA_BASE + 0x3F;
 const BDA_MOTOR_TO: u32 = BDA_BASE + 0x40;
 const BDA_TICK_COUNT: u32 = BDA_BASE + 0x6C;
 const BDA_KB_FLAGS3: u32 = BDA_BASE + 0x96;
-
-/// Fixed offset `0x0FD0`: Ring-0 → Ring-3 IRQ delivery / continuation entry (`CS = USER_CS`).
-/// Entered with `ECX = op`, `EDX = arg`, `ESP = DLL_IRQ_STACK_TOP`.
-#[unsafe(naked)]
-#[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.irq_entry")]
-pub unsafe extern "C" fn dos_user_irq_entry() -> ! {
-    naked_asm!(
-        "cld",
-        "push edx",
-        "push ecx",
-        "call {handler}",
-        "ud2",
-        handler = sym user_irq_dispatch,
-    );
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Side {
@@ -1229,7 +1181,8 @@ fn dpmi_exc_sigreturn(ls: &mut SharedLockedStack, regs: &mut Regs) {
     apply_guest_flags(regs, regs.flags32());
 }
 
-extern "C" fn user_irq_dispatch(op: u32, arg: u32) -> ! {
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn user_irq_dispatch(op: u32, arg: u32) -> ! {
     let now_ns = fallback_now_ns();
     let ls = &mut dos_data().locked_stack;
     let ctx = unsafe {
