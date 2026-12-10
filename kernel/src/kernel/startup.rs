@@ -2315,46 +2315,11 @@ fn sound_view(
 /// is the Windows stack just below 0xBFF00000. Stops at the first link that
 /// leaves the mapped stack or jumps by more than 64 KiB, so a garbage frame
 /// pointer is not chased into an unmapped page.
-fn dump_fault_stack<A: crate::Core>(machine: &A, regs: &Regs) {
-    let rsp = regs.frame.rsp as u32;
-    if !(0xbf00_0000..0xbff0_0000).contains(&rsp) {
-        return;
-    }
-    let mut words = [0u32; 8];
-    for (i, word) in words.iter_mut().enumerate() {
-        let at = rsp.wrapping_add(i as u32 * 4);
-        if at < rsp || at >= 0xbff0_0000 {
-            break;
-        }
-        *word = machine.read::<u32>(at as u64);
-    }
+fn dump_fault_stack<A: crate::Core>(_machine: &A, regs: &Regs) {
     crate::compact_println!(
-        "  stack {:08x} {:08x} {:08x} {:08x} {:08x} {:08x} {:08x} {:08x}",
-        words[0], words[1], words[2], words[3], words[4], words[5], words[6], words[7]
+        "  rsp={:#x} rbp={:#x} rbx={:#x}",
+        regs.frame.rsp, regs.rbp, regs.rbx
     );
-    let ebx = regs.rbx as u32;
-    if (0x1000..0xc000_0000).contains(&ebx) {
-        let p34 = machine.read::<u32>((ebx as usize + 0x34) as u64);
-        let p40 = machine.read::<u32>((ebx as usize + 0x40) as u64);
-        let p1c = machine.read::<u32>((ebx as usize + 0x1c) as u64);
-        crate::compact_println!(
-            "  obj {:#x} +1c={:#x} +34={:#x} +40={:#x}",
-            ebx, p1c, p34, p40
-        );
-    }
-    let mut ebp = regs.rbp as u32;
-    for _ in 0..8 {
-        if !(0xbf00_0000..0xbff0_0000).contains(&ebp) || !ebp.is_multiple_of(4) {
-            break;
-        }
-        let prev = machine.read::<u32>(ebp as u64);
-        let ret = machine.read::<u32>(((ebp as usize).wrapping_add(4)) as u64);
-        crate::compact_println!("  frame ebp={:#x} ret={:#x}", ebp, ret);
-        if prev <= ebp || prev.wrapping_sub(ebp) > 0x1_0000 || prev >= 0xbff0_0000 {
-            break;
-        }
-        ebp = prev;
-    }
 }
 
 /// Canonicalize a kernel event into the action the scheduler decides on.
@@ -3161,10 +3126,10 @@ pub(crate) fn dump_interrupted_thread<A: crate::Core>(
         // pinned to 1 and carries nothing.
         let vif = regs.flags32() & eflags::VIF_FLAG != 0;
         let lin = (regs.cs32() << 4) + regs.ip32();
-        // Guest reads via arch::mem() (identity on metal, mmap offset on the
-        // interpreter) — raw `lin as *const u8` would fault on the interp.
         let mut b = [0u8; 8];
-        machine.copy_from(lin as u64, &mut b);
+        if let Some(d) = dos {
+            d.low_mem.copy_from(lin as usize, &mut b);
+        }
         let ticks = dos.map_or(0, |d| crate::kernel::dos::Bda::tick_count(&d.low_mem));
         crate::compact_dbg_println!(
             "[DBG] VM86 {:04X}:{:04X} AX={:04X} BX={:04X} CX={:04X} DX={:04X} DS={:04X} SS:SP={:04X}:{:04X} flags={:04X} VIF={} ticks={} code={:02X}{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}",
@@ -3257,23 +3222,21 @@ pub(crate) fn dump_interrupted_thread<A: crate::Core>(
                 crtc[0x0F]
             );
         }
-        // Dump VGA text buffer (80x25, char+attr interleaved at 0xB8000).
-        // Through arch::mem() so it works on both backends — `0xB8000` is a
-        // guest address, identity-mapped on metal but an mmap offset on the
-        // interpreter (a raw `0xB8000 as *const u8` would fault there).
-        let mut vga = [0u8; 4000];
-        machine.copy_from(0xB8000, &mut vga);
-        for row in 0..25 {
-            let mut line = [b'.'; 80];
-            for col in 0..80 {
-                let ch = vga[(row * 80 + col) * 2];
-                line[col] = if (0x20..0x7F).contains(&ch) { ch } else { b'.' };
+        if let Some(d) = dos {
+            let mut vga = [0u8; 4000];
+            d.low_mem.copy_from(0xB8000, &mut vga);
+            for row in 0..25 {
+                let mut line = [b'.'; 80];
+                for col in 0..80 {
+                    let ch = vga[(row * 80 + col) * 2];
+                    line[col] = if (0x20..0x7F).contains(&ch) { ch } else { b'.' };
+                }
+                crate::compact_dbg_println!(
+                    "[VGA {:02}] {}",
+                    row,
+                    core::str::from_utf8(&line).unwrap_or("???")
+                );
             }
-            crate::compact_dbg_println!(
-                "[VGA {:02}] {}",
-                row,
-                core::str::from_utf8(&line).unwrap_or("???")
-            );
         }
     } else {
         let fl = regs.flags32();
@@ -3325,13 +3288,13 @@ fn dump_virtual_hw<A: crate::Core>(machine: &mut A, dos: &thread::DosState<A>) {
         dos.pc.event_deferred as u8,
     );
     {
-        let f1 = machine.read::<u8>(0x0417);
-        let f2 = machine.read::<u8>(0x0418);
-        let f3 = machine.read::<u8>(0x0496);
-        let head = machine.read::<u16>(0x041A);
-        let tail = machine.read::<u16>(0x041C);
+        let f1 = dos.low_mem.read_u8(0x0417);
+        let f2 = dos.low_mem.read_u8(0x0418);
+        let f3 = dos.low_mem.read_u8(0x0496);
+        let head = dos.low_mem.read_u16(0x041A);
+        let tail = dos.low_mem.read_u16(0x041C);
         let peek = if head != tail && (0x1E..0x3E).contains(&head) {
-            machine.read::<u16>(0x0400 + u64::from(head))
+            dos.low_mem.read_u16(0x0400 + usize::from(head))
         } else {
             0
         };

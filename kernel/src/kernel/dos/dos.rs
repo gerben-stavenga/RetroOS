@@ -153,7 +153,7 @@ pub(super) fn rm_native_syscall<A: crate::Core>(_machine: &mut A, kt: &mut threa
     }
 }
 
-pub(super) fn init_win16_psp<A: crate::Core>(machine: &mut A, psp: u16) {
+pub(super) fn init_win16_psp(low_mem: &crate::kernel::platform::SharedPages, psp: u16) {
     let mut value = lowmem::Psp {
         int_20: [0xcd, 0x20],
         top_of_mem: 0xa000,
@@ -166,8 +166,9 @@ pub(super) fn init_win16_psp<A: crate::Core>(machine: &mut A, psp: u16) {
     value.jft_far_off = 0x100;
     value.jft_far_seg = psp;
     value.cmdline[0] = 0x0d;
-    lowmem::Psp::store(machine, psp, value);
+    lowmem::Psp::store_mem(low_mem, psp, value);
+    let jft_base = (usize::from(psp) << 4) + 0x100;
     for i in 0..thread::MAX_DOS_FDS {
-        machine.write::<u8>(((usize::from(psp) << 4) + 0x100 + i) as u64, if i < 3 { i as u8 } else { 0xff });
+        low_mem.write_u8(jft_base + i, if i < 3 { i as u8 } else { 0xff });
     }
 }

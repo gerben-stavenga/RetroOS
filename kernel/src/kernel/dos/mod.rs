@@ -1713,7 +1713,7 @@ pub(crate) fn new_win16<A: crate::Core>(machine: &mut A, psp: u16) -> alloc::box
     dos.dll_rw.write_u32(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, dta)) as u32, dta);
     dos.dll_rw.write_u8(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, win16_mode)) as u32, 1);
     dos::publish_dfs_to_dll(&dos.dll_rw, &dos.dfs);
-    dos::init_win16_psp(machine, psp);
+    dos::init_win16_psp(&dos.low_mem, psp);
     dos_reset_blocks(machine, &mut dos, dos::heap_start());
     // The NE loader keeps its PSP and environment in these two adjacent pages.
     dos_keep_resident_block(machine, &dos, psp, 0x200, psp);

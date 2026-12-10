@@ -49,8 +49,10 @@ impl Psp {
     /// Linear base of the 256-byte PSP at `psp_seg` (`[psp_seg<<4 ..]`).
     #[inline]
     pub(super) fn base(psp_seg: u16) -> usize { ((psp_seg as u32) << 4) as usize }
-    /// Write the whole PSP at `psp_seg`.
-    pub fn store<A: crate::Core>(machine: &mut A, psp_seg: u16, psp: Self) { machine.write::<Self>((Self::base(psp_seg)) as u64, psp); }
+    /// Write the whole PSP at `psp_seg` via `SharedPages` (zero `GuestBytes`).
+    pub fn store_mem(mem: &crate::kernel::platform::SharedPages, psp_seg: u16, psp: Self) {
+        mem.copy_to(Self::base(psp_seg), bytemuck::bytes_of(&psp));
+    }
 }
 impl Default for Psp {
     fn default() -> Self { bytemuck::Zeroable::zeroed() }
