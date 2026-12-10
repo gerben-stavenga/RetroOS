@@ -166,6 +166,102 @@ pub struct DebugWrite {
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "system" fn RetroGraphics(
+    op: u32,
+    params: *const u32,
+    out: *mut u32,
+) -> u32 {
+    unsafe extern "system" {
+        fn RetroGraphicsIpc(op: u32, params: *const u32, out: *mut u32) -> u32;
+    }
+    if op == 0 {
+        if out.is_null() {
+            return INVALID_PARAMETER;
+        }
+        RetroIpcLock();
+        let status = unsafe { RetroGraphicsIpc(0, core::ptr::null(), core::ptr::null_mut()) };
+        if status == 0 {
+            unsafe {
+                core::ptr::copy_nonoverlapping(IPC_VA as *const u32, out, 3);
+            }
+        }
+        RetroIpcUnlock();
+        return status;
+    }
+    if params.is_null() {
+        return INVALID_PARAMETER;
+    }
+    if op == 2 || op == 3 {
+        RetroIpcLock();
+        unsafe {
+            core::ptr::copy_nonoverlapping(params, IPC_VA as *mut u32, 13);
+        }
+        let status = unsafe { RetroGraphicsIpc(op, core::ptr::null(), core::ptr::null_mut()) };
+        RetroIpcUnlock();
+        return status;
+    }
+    if op != 1 {
+        return INVALID_PARAMETER;
+    }
+    let mut p = [0u32; 13];
+    unsafe {
+        core::ptr::copy_nonoverlapping(params, p.as_mut_ptr(), 13);
+    }
+    let width = p[3] as usize;
+    let stride = if p[12] == 0 { width } else { p[12] as usize };
+    let bits = p[5] as *const u8;
+    RetroIpcLock();
+    unsafe {
+        core::ptr::copy_nonoverlapping(p.as_ptr(), IPC_VA as *mut u32, 13);
+    }
+    let status = unsafe { RetroGraphicsIpc(1, core::ptr::null(), core::ptr::null_mut()) };
+    if status != 0 {
+        RetroIpcUnlock();
+        return status;
+    }
+    let hwnd = unsafe { core::ptr::read_unaligned(IPC_VA as *const u32) };
+    let left = unsafe { core::ptr::read_unaligned((IPC_VA + 4) as *const u32) as usize };
+    let top = unsafe { core::ptr::read_unaligned((IPC_VA + 8) as *const u32) as usize };
+    let right = unsafe { core::ptr::read_unaligned((IPC_VA + 12) as *const u32) as usize };
+    let bottom = unsafe { core::ptr::read_unaligned((IPC_VA + 16) as *const u32) as usize };
+    const MAX_PIXELS: usize = 3584 / 4; // 896 pixels per chunk
+    let span = right.saturating_sub(left);
+    if span > 0 && bottom > top {
+        let mut x = left;
+        while x < right {
+            let chunk_w = (right - x).min(MAX_PIXELS);
+            let rows_per_call = (MAX_PIXELS / chunk_w).max(1);
+            let mut y = top;
+            while y < bottom {
+                let rc = (bottom - y).min(rows_per_call);
+                unsafe {
+                    core::ptr::write_unaligned(IPC_VA as *mut u32, hwnd);
+                    core::ptr::write_unaligned((IPC_VA + 4) as *mut u32, y as u32);
+                    core::ptr::write_unaligned((IPC_VA + 8) as *mut u32, x as u32);
+                    core::ptr::write_unaligned((IPC_VA + 12) as *mut u32, chunk_w as u32);
+                    core::ptr::write_unaligned((IPC_VA + 16) as *mut u32, rc as u32);
+                    for r in 0..rc {
+                        let src = bits.add(((y + r) * stride + x) * 4);
+                        let dst = (IPC_VA + 64 + r * chunk_w * 4) as *mut u8;
+                        core::ptr::copy_nonoverlapping(src, dst, chunk_w * 4);
+                    }
+                }
+                let st = unsafe { RetroGraphicsIpc(4, core::ptr::null(), core::ptr::null_mut()) };
+                if st != 0 {
+                    RetroIpcUnlock();
+                    return st;
+                }
+                y += rc;
+            }
+            x += chunk_w;
+        }
+    }
+    let st = unsafe { RetroGraphicsIpc(5, core::ptr::null(), core::ptr::null_mut()) };
+    RetroIpcUnlock();
+    st
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "system" fn RetroWriteFile(
     handle: u32,
     bytes: *const u8,
@@ -176,7 +272,7 @@ pub unsafe extern "system" fn RetroWriteFile(
     let mut done = 0usize;
     let total = length as usize;
     while done < total {
-        let chunk = (total - done).min(4032);
+        let chunk = (total - done).min(3648);
         RetroIpcLock();
         unsafe {
             core::ptr::copy_nonoverlapping(bytes.add(done), IPC_VA as *mut u8, chunk);
@@ -571,7 +667,7 @@ unsafe fn call_retro_registry(
 ) -> u32 {
     const NAME_OFF: usize = 32;
     const DATA_OFF: usize = 544;
-    const DATA_CAP: u32 = 4032 - DATA_OFF as u32;
+    const DATA_CAP: u32 = 3648 - DATA_OFF as u32;
     if name_len > 512 || size > DATA_CAP {
         return INVALID_PARAMETER;
     }
@@ -1128,7 +1224,32 @@ pub unsafe extern "system" fn RetroNtSetInformationThread(
         if size != 4 || data.is_null() {
             return INVALID_PARAMETER;
         }
-        return unsafe { RetroClearTls(*data) };
+        let index = unsafe { *data };
+        RetroIpcLock();
+        let status = unsafe { RetroClearTls(index) };
+        if status == 0 {
+            let count = unsafe { core::ptr::read_unaligned(IPC_VA as *const u32) as usize }.min(900);
+            for i in 0..count {
+                let base = unsafe { core::ptr::read_unaligned((IPC_VA + 4 + i * 4) as *const u32) };
+                if index < 64 {
+                    unsafe {
+                        core::ptr::write_unaligned((base + 0xe10 + index * 4) as *mut u32, 0);
+                    }
+                } else {
+                    let slots = unsafe { core::ptr::read_unaligned((base + 0xf94) as *const u32) };
+                    if slots != 0 {
+                        unsafe {
+                            core::ptr::write_unaligned(
+                                (slots + (index - 64) * 4) as *mut u32,
+                                0,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        RetroIpcUnlock();
+        return status;
     }
     0xc0000003
 }
@@ -1357,7 +1478,7 @@ unsafe fn open_native(
         return INVALID_PARAMETER;
     }
     let path_len = u32::from(name.length) - 8;
-    if path_len > 4032 {
+    if path_len > 3648 {
         return INVALID_PARAMETER;
     }
     let mut info = [0u32; 2];
@@ -1493,7 +1614,7 @@ unsafe fn native_file_io(
     }
     let mut count = 0u32;
     let mut status = 0u32;
-    let max_chunk = if write { 4032u32 } else { 4028u32 };
+    let max_chunk = if write { 3648u32 } else { 3644u32 };
     loop {
         let chunk = (length - count).min(max_chunk);
         let off = if count == 0 {
@@ -1940,7 +2061,7 @@ unsafe fn query_attributes(attr: *const ObjectAttributes, out: *mut u8, full: bo
         return 0xc0000033;
     }
     let path_len = u32::from(name.length) - 8;
-    if path_len > 4032 {
+    if path_len > 3648 {
         return INVALID_PARAMETER;
     }
     let mut info = [0u32; 3];

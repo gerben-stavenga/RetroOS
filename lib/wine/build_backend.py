@@ -12,7 +12,7 @@ IMPLEMENTED.update({"RetroNtFlushVirtualMemory":16,"RetroNtRaiseException":12})
 IMPLEMENTED["RetroDosInterrupt"] = 4
 IMPLEMENTED["RetroNtAreMappedFilesTheSame"] = 8
 IMPLEMENTED.update({"RetroNet" + name: 4 for name in ("GetAddrInfo", "GetHostByAddr", "GetHostByName", "GetHostName", "GetNameInfo")})
-PRIVATE = {"RetroSpawnProcess": 4, "RetroChild": 16,"RetroCodePage": 0,"RetroConsole": 20,"RetroPcm":24,"RetroNamed":24,"RetroRestoreContext":4,"RetroThread":12,"RetroUniqueId": 4, "RetroGraphics": 12, "RetroProcessExit": 4, "RetroWriteFileIpc": 20, "RetroYield": 0, "RetroUnsupported": 4, "RetroMemoryReserve": 8, "RetroMemoryCommit": 12, "RetroMemoryDecommit": 8, "RetroMemoryRelease": 4, "RetroMapFile": 12, "RetroLocaleId": 0, "RetroRegistry": 28, "RetroClock": 4, "RetroSetSelectors": 24, "RetroMemoryProtect": 12, "RetroSystemInfo": 4, "RetroClearTls": 4, "RetroFileKind": 4, "RetroEvent": 16, "RetroSync": 24, "RetroQueue": 12, "RetroFile": 28, "RetroWait": 20, "RetroMemoryQuery": 8, "RetroSection": 24, "RetroSession": 24, "RetroUserObject": 24, "RetroWindow": 24, "RetroWindowTree": 12, "RetroCursor": 8, "RetroClass": 20, "RetroAtom": 20}
+PRIVATE = {"RetroSpawnProcess": 4, "RetroChild": 16,"RetroCodePage": 0,"RetroConsole": 20,"RetroPcm":24,"RetroNamed":24,"RetroRestoreContext":4,"RetroThread":12,"RetroUniqueId": 4, "RetroGraphicsIpc": 12, "RetroProcessExit": 4, "RetroWriteFileIpc": 20, "RetroYield": 0, "RetroUnsupported": 4, "RetroMemoryReserve": 8, "RetroMemoryCommit": 12, "RetroMemoryDecommit": 8, "RetroMemoryRelease": 4, "RetroMapFile": 12, "RetroLocaleId": 0, "RetroRegistry": 28, "RetroClock": 4, "RetroSetSelectors": 24, "RetroMemoryProtect": 12, "RetroSystemInfo": 4, "RetroClearTls": 4, "RetroFileKind": 4, "RetroEvent": 16, "RetroSync": 24, "RetroQueue": 12, "RetroFile": 28, "RetroWait": 20, "RetroMemoryQuery": 8, "RetroSection": 24, "RetroSession": 24, "RetroUserObject": 24, "RetroWindow": 24, "RetroWindowTree": 12, "RetroCursor": 8, "RetroClass": 20, "RetroAtom": 20}
 
 
 def main():
@@ -35,7 +35,64 @@ def main():
             text += f"global {name}, _{name}@{size}\n{name}:\n_{name}@{size}:\n"
             for i in range(n):
                 text += f"    mov eax, [esp+{4 + i * 4}]\n    mov [0xBFFF8FE0 + {i * 4}], eax\n"
+            if name == "RetroWait":
+                text += (
+                    "    push esi\n"
+                    "    push edi\n"
+                    "    mov ecx, [0xBFFF8FE0]\n"
+                    "    mov esi, [0xBFFF8FE4]\n"
+                    "    test ecx, ecx\n"
+                    "    jz .wait_no_copy\n"
+                    "    cmp ecx, 64\n"
+                    "    ja .wait_no_copy\n"
+                    "    test esi, esi\n"
+                    "    jz .wait_no_copy\n"
+                    "    mov edi, 0xBFFF8E40\n"
+                    "    cld\n"
+                    "    rep movsd\n"
+                    ".wait_no_copy:\n"
+                    "    pop edi\n"
+                    "    pop esi\n"
+                )
+            elif name == "RetroRestoreContext":
+                text += (
+                    "    push esi\n"
+                    "    push edi\n"
+                    "    mov esi, [0xBFFF8FE0]\n"
+                    "    test esi, esi\n"
+                    "    jz .restore_no_copy\n"
+                    "    mov edi, 0xBFFF8F40\n"
+                    "    mov ecx, 16\n"
+                    "    cld\n"
+                    "    rep movsd\n"
+                    ".restore_no_copy:\n"
+                    "    pop edi\n"
+                    "    pop esi\n"
+                )
             text += f"    int3\n    ret {size}\n" if size else "    int3\n    ret\n"
+        text += """
+extern _RetroDispatchFault@8
+global _RetroDispatchFaultStub
+_RetroDispatchFaultStub:
+    test esp, esp
+    jnz .have_sp
+    mov esp, [fs:0x10c]
+    sub esp, 128
+    and esp, -16
+.have_sp:
+    sub esp, 64
+    mov esi, 0xBFFF8F80
+    mov edi, esp
+    mov ecx, 16
+    cld
+    rep movsd
+    mov edx, esp
+    mov eax, [0xBFFF8FC0]
+    push eax
+    push edx
+    call _RetroDispatchFault@8
+    ud2
+"""
         text += """
 ; Save the userspace callback continuation, including its SEH chain.
 global _RetroCallbackSave, _RetroCallbackRestore
@@ -75,7 +132,7 @@ _RetroCallbackRestore:
     else:
         with tempfile.TemporaryDirectory(prefix="retroos-backend-link-") as directory:
             script = Path(directory) / "backend.lnk"
-            script.write_text("format windows nt dll\noption quiet\noption modname=RETROOS\nexport RetroDispatchFault='_RetroDispatchFault@8'\n" +
+            script.write_text("format windows nt dll\noption quiet\noption modname=RETROOS\nexport RetroDispatchFault='_RetroDispatchFaultStub'\n" +
                 f"name {args.output}\nfile {args.obj}\nfile {args.server}\nlibrary {args.library}\n" +
                 "import '_RetroWineDispatchException@8' NTDLL.RetroWineDispatchException\n"
                 "import '_RetroWineThreadStart@8' NTDLL.RetroWineThreadStart\n"
@@ -89,7 +146,7 @@ _RetroCallbackRestore:
                 "import '_RtlUpcaseUnicodeChar@4' NTDLL.RtlUpcaseUnicodeChar\n"
                 "import '_RtlAcquireSRWLockExclusive@4' NTDLL.RtlAcquireSRWLockExclusive\n"
                 "import '_RtlReleaseSRWLockExclusive@4' NTDLL.RtlReleaseSRWLockExclusive\n" +
-                "export RetroWaveInit='_RetroWaveInit@4'\nexport RetroDosMemory='_RetroDosMemory@16'\nexport RetroWriteFile='_RetroWriteFile@20'\nexport DriverProc='_DriverProc@20'\nexport wodMessage='_wodMessage@20'\n" +
+                "export RetroWaveInit='_RetroWaveInit@4'\nexport RetroDosMemory='_RetroDosMemory@16'\nexport RetroWriteFile='_RetroWriteFile@20'\nexport RetroGraphics='_RetroGraphics@12'\nexport DriverProc='_DriverProc@20'\nexport wodMessage='_wodMessage@20'\n" +
                 "".join(f"export {name}\n" for name in PRIVATE) +
                 "".join(f"export {name}='_{name}@{size}'\n" if name in IMPLEMENTED
                         else f"export {name}\n" for name,size in contract.items()))

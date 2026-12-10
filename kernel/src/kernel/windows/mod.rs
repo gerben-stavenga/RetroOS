@@ -313,6 +313,8 @@ pub struct WindowsState {
     mouse_y: i32,
     mouse_buttons: u8,
     win16_mode: bool,
+    process_data_page: Option<crate::kernel::memory::SharedPages>,
+    ldt_copy_page: Option<crate::kernel::memory::SharedPages>,
 }
 
 impl WindowsState {
@@ -374,6 +376,8 @@ impl WindowsState {
             mouse_y: 0,
             mouse_buttons: 0,
             win16_mode: false,
+            process_data_page: None,
+            ldt_copy_page: None,
         }
     }
     pub fn cwd_str(&self) -> &[u8] {
@@ -952,7 +956,7 @@ const API_SPECS: &[(&[u8], &[u8], Api, u32)] = &[
     (b"RETROOS", b"RetroWindow", Api::WindowObject, 24),
     (b"RETROOS", b"RetroWindowTree", Api::WindowTree, 12),
     (b"RETROOS", b"RetroCursor", Api::Cursor, 8),
-    (b"RETROOS", b"RetroGraphics", Api::Graphics, 12),
+    (b"RETROOS", b"RetroGraphicsIpc", Api::Graphics, 12),
     (b"RETROOS", b"RetroUniqueId", Api::UniqueId, 4),
     (b"RETROOS", b"RetroClass", Api::Class, 20),
     (b"RETROOS", b"RetroAtom", Api::Atom, 20),
@@ -983,9 +987,10 @@ fn register_module_gates(
         let Some((_, spec_name, api, arg_bytes)) = API_SPECS.iter().find(|(dll, name, _, _)|
             dll_name.eq_ignore_ascii_case(dll) && export.name == *name)
         else { continue; };
-        let int3_off = (*arg_bytes as usize / 4) * 9;
-        let Ok(stub) = image.bytes_at_rva(export.rva, int3_off + 1) else { continue; };
-        if stub[int3_off] != 0xcc { continue; }
+        let min_off = (*arg_bytes as usize / 4) * 9;
+        let Ok(stub) = image.bytes_at_rva(export.rva, min_off + 64) else { continue; };
+        let Some(rel) = stub[min_off..].iter().position(|&b| b == 0xcc) else { continue; };
+        let int3_off = min_off + rel;
         let start = module.base + export.rva;
         let int3_addr = start + int3_off as u32;
         if *stub_lo == 0 || start < *stub_lo { *stub_lo = start; }
@@ -1163,10 +1168,17 @@ fn exec_pe_common<A: crate::Core>(
         true,
         false,
     );
-    machine.zero(PROCESS_DATA as u64, 4096);
+    let process_data_page = crate::kernel::memory::SharedPages::allocate(1);
+    process_data_page.map(machine, PROCESS_DATA as usize / 4096, 1, true);
+    let ldt_copy_page = if with_dos {
+        let p = crate::kernel::memory::SharedPages::allocate(16);
+        p.map(machine, 0x7ffc_0000 / 4096, 16, true);
+        Some(p)
+    } else {
+        None
+    };
     machine.zero(TEB_BASE as u64, TEB_SIZE);
     machine.zero(PEB_BASE as u64, PEB_SIZE);
-    crate::kernel::memory::protect(machine, PROCESS_DATA as usize / 4096, 1, true, false);
     crate::kernel::memory::protect(machine, TEB_BASE as usize / 4096, TEB_SIZE / 4096, true, false);
     crate::kernel::memory::protect(machine, PEB_BASE as usize / 4096, PEB_SIZE / 4096, true, false);
 
@@ -1185,6 +1197,9 @@ fn exec_pe_common<A: crate::Core>(
     machine.write::<u32>((PEB_BASE + 0x64) as u64, 1);
     machine.write::<u32>((PEB_BASE + 8) as u64, modules[0].base);
     machine.write::<u32>((PEB_BASE + 0x10) as u64, PROCESS_DATA);
+    if ldt_copy_page.is_some() {
+        machine.write::<u32>((PEB_BASE + 0x220) as u64, 0x7ffc_0000);
+    }
 
     let win_path = guest_windows_path(main_path);
     let cmd_a = PROCESS_DATA + 0x200;
@@ -1219,6 +1234,8 @@ fn exec_pe_common<A: crate::Core>(
 
     let mut state = WindowsState::new();
     state.win16_mode = with_dos;
+    state.process_data_page = Some(process_data_page);
+    state.ldt_copy_page = ldt_copy_page;
     state.pid = tid as u32 + 1;
     state.tid = tid as u32 + 1;
     state.environment = environment::windows_environment(parent_env);

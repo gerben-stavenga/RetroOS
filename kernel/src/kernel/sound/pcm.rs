@@ -222,12 +222,12 @@ pub(super) fn mix(frames: &mut [(i32,i32)], rate: u32, base: u64) {
     }
 }
 pub(crate) fn call<A: crate::Core>(machine: &mut A, handles: &mut Handles, args: [u32;6]) -> u32 {
-    let [op,handle,data,size,_,out] = args;
+    let [op,handle,data,size,_,_] = args;
     if op == 0 {
-        if data == 0 || out == 0 { return INVALID; }
-        let rate = machine.read::<u32>(data as u64);
-        let channels = machine.read::<u32>((data as usize+4) as u64);
-        let bits = machine.read::<u32>((data as usize+8) as u64);
+        let ipc = machine.ipc();
+        let rate = u32::from_le_bytes([ipc[0], ipc[1], ipc[2], ipc[3]]);
+        let channels = u32::from_le_bytes([ipc[4], ipc[5], ipc[6], ipc[7]]);
+        let bits = u32::from_le_bytes([ipc[8], ipc[9], ipc[10], ipc[11]]);
         if !(4000..=192000).contains(&rate) || !matches!(channels,1|2) || !matches!(bits,8|16) { return INVALID; }
         if handles.0.iter().flatten().count() >= 16 { return 0xc000009a; }
         let stream = Arc::new(Shared::new(Stream { backing:Backing::Queue(VecDeque::with_capacity(CAPACITY)),rate,channels,bits,
@@ -236,7 +236,7 @@ pub(crate) fn call<A: crate::Core>(machine: &mut A, handles: &mut Handles, args:
         let i = handles.0.iter().position(Option::is_none).unwrap_or(handles.0.len());
         if i == handles.0.len() { handles.0.push(None); }
         handles.0[i] = Some(stream);
-        machine.write::<u32>(out as u64,i as u32+1);
+        ipc[0..4].copy_from_slice(&(i as u32 + 1).to_le_bytes());
         return 0;
     }
     if op == 6 && handle == 0 {
@@ -253,28 +253,29 @@ pub(crate) fn call<A: crate::Core>(machine: &mut A, handles: &mut Handles, args:
     let mut stream = owner.lock();
     match op {
         1 => {
-            if out == 0 || data == 0 && size != 0 { return INVALID; }
             let stride = stream.channels * stream.bits / 8;
-            if size % stride != 0 { return INVALID; }
+            if size as usize > 3648 || size % stride != 0 { return INVALID; }
             let bits = stream.bits;
             let channels = stream.channels;
             let Backing::Queue(ref mut q) = stream.backing else { return INVALID; };
             let count = (size/stride).min((CAPACITY-q.len()) as u32);
+            let ipc = machine.ipc();
             for n in 0..count {
-                let address = data as usize+(n*stride) as usize;
-                let sample = |address| if bits == 8 {
-                    (i16::from(machine.read::<u8>(address))-128)*256
-                } else { machine.read::<i16>(address) };
-                let l = sample(address as u64);
-                let r = if channels == 1 {l} else {sample((address+(bits/8) as usize) as u64)};
+                let off = (n * stride) as usize;
+                let sample = |at: usize| if bits == 8 {
+                    (i16::from(ipc[at]) - 128) * 256
+                } else {
+                    i16::from_le_bytes([ipc[at], ipc[at + 1]])
+                };
+                let l = sample(off);
+                let r = if channels == 1 { l } else { sample(off + (bits / 8) as usize) };
                 q.push_back((l,r));
             }
-            machine.write::<u32>(out as u64,count*stride);
+            ipc[0..4].copy_from_slice(&(count * stride).to_le_bytes());
         },
         2 => {
-            if out == 0 { return INVALID; }
             let bytes = stream.played(super::played_frames()) * u64::from(stream.channels*stream.bits/8);
-            machine.write::<u64>(out as u64,bytes);
+            machine.ipc()[0..8].copy_from_slice(&bytes.to_le_bytes());
         },
         3 => {
             if let Backing::Queue(ref mut q) = stream.backing { q.clear(); }

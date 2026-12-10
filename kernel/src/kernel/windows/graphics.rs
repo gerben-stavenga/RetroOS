@@ -3,15 +3,56 @@
 use super::*;
 
 pub(super) fn call<A: crate::Core>(machine: &mut A, state: &mut WindowsState, args: [u32; 3]) -> u32 {
-    let [op, params, out] = args;
+    let [op, _, _] = args;
     if op == 0 {
+        let ipc = machine.ipc();
         for (i, n) in [screen_size().0 as u32, screen_size().1 as u32, 32].into_iter().enumerate() {
-            machine.write::<u32>((out as usize + i * 4) as u64, n);
+            ipc_write_u32(ipc, i * 4, n);
         }
         return 0;
     }
+    if op == 4 {
+        let ipc = machine.ipc();
+        let hwnd = ipc_read_u32(ipc, 0);
+        let y_start = ipc_read_u32(ipc, 4) as usize;
+        let x_start = ipc_read_u32(ipc, 8) as usize;
+        let row_width = ipc_read_u32(ipc, 12) as usize;
+        let row_count = ipc_read_u32(ipc, 16) as usize;
+        let Some(w) = state.windows.iter_mut().find(|w| w.hwnd == hwnd) else {
+            return 0xc0010578;
+        };
+        let width = w.width as usize;
+        let height = w.height as usize;
+        let Some(total_bytes) = row_width.checked_mul(row_count).and_then(|n| n.checked_mul(4)) else {
+            return 0xc000000d;
+        };
+        if x_start + row_width > width || y_start + row_count > height || total_bytes > 3584 {
+            return 0xc000000d;
+        }
+        for r in 0..row_count {
+            let y = y_start + r;
+            let dst_start = (y * width + x_start) * 4;
+            let dst_end = dst_start + row_width * 4;
+            let src_start = 64 + r * row_width * 4;
+            let src_end = src_start + row_width * 4;
+            w.pixels[dst_start..dst_end].copy_from_slice(&ipc[src_start..src_end]);
+            for pixel in w.pixels[dst_start..dst_end].chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+                pixel[3] = 255;
+            }
+        }
+        return 0;
+    }
+    if op == 5 {
+        state.dirty = true;
+        user_objects::order_surfaces(state, state.tid);
+        return 0;
+    }
     if !(1..=3).contains(&op) { return 0xc000000d; }
-    let p: [u32; 13] = core::array::from_fn(|i| machine.read::<u32>((params as usize + i * 4) as u64));
+    let p: [u32; 13] = {
+        let ipc = machine.ipc();
+        core::array::from_fn(|i| ipc_read_u32(ipc, i * 4))
+    };
     let tid = state.tid;
     let Some((hwnd, _, pid)) = user_objects::window_owner(state, tid, p[0]) else {
         return 0xc0010578;
@@ -19,7 +60,30 @@ pub(super) fn call<A: crate::Core>(machine: &mut A, state: &mut WindowsState, ar
     if pid != state.pid { return 0xc0000022; }
     let mut p = p;
     p[0] = hwnd;
-    let status = transport(state, op, p, |address, bytes| machine.copy_from(address as u64, bytes));
+    if op == 1 {
+        let (width, height) = (p[3] as usize, p[4] as usize);
+        let stride = if p[12] == 0 { width } else { p[12] as usize };
+        if stride < width || stride > 4096 || width == 0 || height == 0 || width > 4096 || height > 4096
+            || p[5].checked_add((stride * height * 4) as u32).is_none()
+            || p[6] > p[8] || p[7] > p[9] || p[8] as usize > width || p[9] as usize > height {
+            return 0xc000000d;
+        }
+        let i = if let Some(i) = state.windows.iter().position(|w| w.hwnd == hwnd) { i } else {
+            state.windows.push(Window { hwnd, parent: 0, x: 0, y: 0, width: 0, height: 0, visible: false, pixels: Vec::new() });
+            state.windows.len() - 1
+        };
+        let w = &mut state.windows[i];
+        let resized = w.width != p[3] || w.height != p[4];
+        w.width = p[3]; w.height = p[4]; w.x = p[1] as i32; w.y = p[2] as i32; w.visible = p[10] != 0;
+        w.pixels.resize(width * height * 4, 0);
+        let [left, top, right, bottom] = if resized { [0, 0, p[3], p[4]] } else { [p[6], p[7], p[8], p[9]] };
+        let ipc = machine.ipc();
+        for (idx, val) in [hwnd, left, top, right, bottom].into_iter().enumerate() {
+            ipc_write_u32(ipc, idx * 4, val);
+        }
+        return 0;
+    }
+    let status = transport(state, op, p, |_, _| {});
     if status == 0 { user_objects::order_surfaces(state, tid); }
     status
 }

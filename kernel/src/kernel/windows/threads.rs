@@ -177,8 +177,7 @@ pub(super) fn call<A: crate::Core>(
     gate: Gate,
 ) -> Option<thread::KernelAction> {
     if gate.api == Api::RestoreContext {
-        let ctx_addr = arg(machine, regs, 0);
-        let result = exceptions::restore(machine, state, regs, ctx_addr);
+        let result = exceptions::restore(machine, state, regs);
         if result != 0 {
             finish(machine, regs, gate, result);
         }
@@ -217,9 +216,12 @@ pub(super) fn call<A: crate::Core>(
         let result = if count > 64 || (count != 0 && array == 0) || (count == 0 && all) {
             0xc000000d
         } else {
-            let handles: Vec<u32> = (0..count)
-                .map(|i| machine.read::<u32>((array + i * 4) as u64))
-                .collect();
+            let handles: Vec<u32> = {
+                let ipc = machine.ipc();
+                (0..count)
+                    .map(|i| ipc_read_u32(ipc, 3648 + i * 4))
+                    .collect()
+            };
             let duplicate = handles
                 .iter()
                 .enumerate()
@@ -331,15 +333,14 @@ pub(super) fn schedule<A: crate::Core>(
         let index = state.teb_selector as usize >> 3;
         if index != 0 && index < state.ldt.len() {
             state.ldt[index] = descriptor(c.teb, (TEB_SIZE - 1) as u32);
-            if state.win16_mode {
-                let copy = machine.read::<u32>((PEB_BASE + 0x220) as u64) as usize;
-                if copy != 0 {
-                    let bits = (TEB_SIZE - 1) as u32
-                        | (((state.ldt[index] >> 40) as u32 & 0x1f) << 24)
-                        | (1 << 30);
-                    machine.write::<u32>((copy + index * 4) as u64, c.teb);
-                    machine.write::<u32>((copy + 32768 + index * 4) as u64, bits);
-                }
+            if state.win16_mode
+                && let Some(ref copy) = state.ldt_copy_page
+            {
+                let bits = (TEB_SIZE - 1) as u32
+                    | (((state.ldt[index] >> 40) as u32 & 0x1f) << 24)
+                    | (1 << 30);
+                copy.copy_to(index * 4, &c.teb.to_le_bytes());
+                copy.copy_to(32768 + index * 4, &bits.to_le_bytes());
             }
             machine.load_ldt(&state.ldt);
         }
@@ -374,7 +375,7 @@ pub(super) fn schedule<A: crate::Core>(
     ready
 }
 
-/// TlsFree clears the released slot in every thread’s stable TEB.
+/// TlsFree clears the released slot in every thread’s stable TEB (performed in Ring 3).
 pub(super) fn clear_tls<A: crate::Core>(machine: &mut A, threads: &mut State, index: u32) -> u32 {
     if index >= 1088 {
         return 0xc000000d;
@@ -383,15 +384,11 @@ pub(super) fn clear_tls<A: crate::Core>(machine: &mut A, threads: &mut State, in
     if bases.is_empty() {
         bases.push(TEB_BASE);
     }
-    for base in bases {
-        if index < 64 {
-            machine.write::<u32>((base as usize + 0xe10 + index as usize * 4) as u64, 0);
-        } else {
-            let slots = machine.read::<u32>((base as usize + 0xf94) as u64);
-            if slots != 0 {
-                machine.write::<u32>((slots + (index - 64) * 4) as u64, 0);
-            }
-        }
+    let count = bases.len().min(900);
+    let ipc = machine.ipc();
+    ipc_write_u32(ipc, 0, count as u32);
+    for (i, &base) in bases[..count].iter().enumerate() {
+        ipc_write_u32(ipc, 4 + i * 4, base);
     }
     0
 }
@@ -687,24 +684,7 @@ fn native<A: crate::Core>(
         let parent = state.threads.contexts[state.threads.active].id;
         state.user_objects.inherit_thread(parent, id);
         let pid = state.pid;
-        for (offset, value) in [
-            (0, u32::MAX),
-            (4, stack + 4096 + size),
-            (8, stack + 4096),
-            (0x18, teb),
-            (0x20, pid),
-            (0x24, id),
-            (0x30, PEB_BASE),
-            (0xe0c, stack),
-            (TEB_STATIC_STRING + 4, teb + TEB_STATIC_BUFFER),
-        ] {
-            machine.write::<u32>((teb + offset) as u64, value);
-        }
-        machine.write::<u16>((teb + TEB_STATIC_STRING + 2) as u64, 522);
         let sp = stack + 4096 + size - 12;
-        machine.write::<u32>(sp as u64, 0);
-        machine.write::<u32>((sp as usize + 4) as u64, p[1]);
-        machine.write::<u32>((sp as usize + 8) as u64, p[2]);
         let mut child = Regs::empty();
         child.init_user_process(p[0], sp);
         child.fs = state.teb_selector as u64;
@@ -730,7 +710,7 @@ fn native<A: crate::Core>(
             stack_size: size,
         });
         let ipc = machine.ipc();
-        for (i, v) in [handle, id, teb, pid].into_iter().enumerate() {
+        for (i, v) in [handle, id, teb, pid, stack, size].into_iter().enumerate() {
             ipc_write_u32(ipc, i * 4, v);
         }
         return 0;

@@ -55,14 +55,21 @@ impl WindowsState {
     pub(crate) fn take_completed_children(&mut self) -> Vec<i32> {
         core::mem::take(&mut self.processes.completed)
     }
-    pub(crate) fn sync_process_cwd<A: crate::Core>(&self, machine: &mut A) {
+    pub(crate) fn sync_process_cwd<A: crate::Core>(&self, _machine: &mut A) {
+        let Some(ref page) = self.process_data_page else {
+            return;
+        };
         let cwd = process_cwd(self.cwd_str());
         let units = encoding::encode(&cwd, true);
         if units.len() >= 256 {
             return;
         }
-        encoding::copy(machine, (PROCESS_DATA + 0x400) as usize, 256, &cwd, true);
-        machine.write::<u16>(((PROCESS_DATA + 0x24) as usize) as u64, (units.len() * 2) as u16);
+        let mut buf = [0u8; 512];
+        for (i, &u) in units.iter().enumerate() {
+            buf[i * 2..i * 2 + 2].copy_from_slice(&u.to_le_bytes());
+        }
+        page.copy_to(0x400, &buf[..(units.len() + 1) * 2]);
+        page.copy_to(0x24, &((units.len() * 2) as u16).to_le_bytes());
     }
 }
 pub(super) fn close(state: &mut WindowsState, handle: u32) {
@@ -81,30 +88,35 @@ pub(super) fn close(state: &mut WindowsState, handle: u32) {
         }
     }
 }
-fn wide<A: crate::Core>(machine: &A, pointer: u32, length: u32) -> Option<Vec<u8>> {
-    if length & 1 != 0 || length > 32766 || pointer == 0 && length != 0 {
-        return None;
-    }
-    let units: Vec<u16> = (0..length / 2)
-        .map(|i| machine.read::<u16>(((pointer + i * 2) as usize) as u64))
-        .collect();
-    alloc::string::String::from_utf16(&units)
-        .ok()
-        .map(|s| s.into_bytes())
-}
 pub(super) fn spawn<A: crate::Core>(
     machine: &mut A,
     state: &mut WindowsState,
     regs: &mut Regs,
     gate: Gate,
 ) -> thread::KernelAction {
-    let params = arg(machine, regs, 0) as usize;
-    let p: [u32; 8] = core::array::from_fn(|i| machine.read::<u32>((params + i * 4) as u64));
     let result = (|| {
-        let path = wide(machine, p[0], p[1]).ok_or(-22)?;
-        let command = wide(machine, p[2], p[3]).ok_or(-22)?;
-        let cwd = wide(machine, p[4], p[5]).ok_or(-22)?;
-        let env = wide(machine, p[6], p[7]).ok_or(-22)?;
+        let ipc = machine.ipc();
+        let path_len = ipc_read_u32(ipc, 0) as usize;
+        let cmd_len = ipc_read_u32(ipc, 4) as usize;
+        let cwd_len = ipc_read_u32(ipc, 8) as usize;
+        let env_len = ipc_read_u32(ipc, 12) as usize;
+        let total = path_len
+            .checked_add(cmd_len)
+            .and_then(|n| n.checked_add(cwd_len))
+            .and_then(|n| n.checked_add(env_len))
+            .ok_or(-22)?;
+        if total > 3632 {
+            return Err(-22);
+        }
+        let p0 = 16;
+        let p1 = p0 + path_len;
+        let p2 = p1 + cmd_len;
+        let p3 = p2 + cwd_len;
+        let p4 = p3 + env_len;
+        let path = ipc[p0..p1].to_vec();
+        let command = ipc[p1..p2].to_vec();
+        let cwd = ipc[p2..p3].to_vec();
+        let env = ipc[p3..p4].to_vec();
         let path = windows_path(state, &path, false).map_err(|_| -2)?;
         let cwd = windows_path(state, &cwd, false).map_err(|_| -2)?;
         let mut at = 0;

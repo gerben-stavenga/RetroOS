@@ -5,6 +5,40 @@ extern NTSTATUS WINAPI RetroNtClose(HANDLE);
 static DWORD wave_volume=0xffffffff;
 extern NTSTATUS WINAPI RetroPcm(ULONG,ULONG,const void *,ULONG,ULONG,void *);
 extern NTSTATUS WINAPI RetroNtDelayExecution(BOOLEAN,const LARGE_INTEGER *);
+extern void __cdecl RetroIpcLock(void);
+extern void __cdecl RetroIpcUnlock(void);
+#define RETRO_IPC_PTR ((unsigned char *)0xBFFF8000u)
+static NTSTATUS pcm_open(const ULONG format[3], ULONG *out_handle)
+{
+    NTSTATUS status;
+    RetroIpcLock();
+    memcpy(RETRO_IPC_PTR, format, 12);
+    status = RetroPcm(0, 0, NULL, 0, 0, NULL);
+    if (!status) memcpy(out_handle, RETRO_IPC_PTR, 4);
+    RetroIpcUnlock();
+    return status;
+}
+static NTSTATUS pcm_write(ULONG handle, const void *buf, ULONG len, ULONG align, ULONG *out_accepted)
+{
+    ULONG max_chunk = align ? (3648u - (3648u % align)) : 3648u;
+    ULONG chunk = len > max_chunk ? max_chunk : len;
+    NTSTATUS status;
+    RetroIpcLock();
+    if (chunk) memcpy(RETRO_IPC_PTR, buf, chunk);
+    status = RetroPcm(1, handle, NULL, chunk, 0, NULL);
+    if (!status) memcpy(out_accepted, RETRO_IPC_PTR, 4);
+    RetroIpcUnlock();
+    return status;
+}
+static NTSTATUS pcm_pos(ULONG handle, ULONGLONG *out_played)
+{
+    NTSTATUS status;
+    RetroIpcLock();
+    status = RetroPcm(2, handle, NULL, 0, 0, NULL);
+    if (!status) memcpy(out_played, RETRO_IPC_PTR, 8);
+    RetroIpcUnlock();
+    return status;
+}
 static BOOL (WINAPI *wave_callback)(DWORD_PTR,DWORD,HDRVR,DWORD,DWORD_PTR,DWORD_PTR,DWORD_PTR);
 void WINAPI RetroWaveInit(void *callback) { wave_callback=callback; }
 struct wave_stream {
@@ -40,7 +74,7 @@ static DWORD WINAPI wave_thread(void *parameter)
         ULONGLONG played=0;
         RtlAcquireSRWLockExclusive(&s->lock);
         if(s->closing) {RtlReleaseSRWLockExclusive(&s->lock);break;}
-        RetroPcm(2,s->native,NULL,0,0,&played);
+        pcm_pos(s->native,&played);
         while(s->head && s->head!=s->sending && played>=s->completed+s->head->dwBufferLength) {
             WAVEHDR *h=s->head;s->completed+=h->dwBufferLength;s->head=h->lpNext;
             h->lpNext=NULL;*end=h;end=&h->lpNext;
@@ -51,7 +85,7 @@ static DWORD WINAPI wave_thread(void *parameter)
             ULONG accepted=0,length=h->dwBufferLength-s->offset;
             NTSTATUS status;
             if(!length) {s->offset=0;s->sending=h->lpNext;continue;}
-            status=RetroPcm(1,s->native,h->lpData+s->offset,length,0,&accepted);
+            status=pcm_write(s->native,h->lpData+s->offset,length,s->format.nBlockAlign,&accepted);
             if(status || !accepted) break;
             s->offset+=accepted;
             if(s->offset!=h->dwBufferLength) break;
@@ -104,7 +138,7 @@ DWORD WINAPI wodMessage(UINT device,UINT message,DWORD_PTR user,DWORD_PTR a,DWOR
         if(!s) return MMSYSERR_NOMEM;
         s->desc=*desc;s->flags=b;s->format=*f;
         format[0]=f->nSamplesPerSec;format[1]=f->nChannels;format[2]=f->wBitsPerSample;
-        status=RetroPcm(0,0,format,0,0,&s->native);
+        status=pcm_open(format,&s->native);
         if(!status) status=RetroNtCreateThreadEx(&thread,THREAD_ALL_ACCESS,NULL,GetCurrentProcess(),
             (void *)wave_thread,s,0,0,0,0,NULL);
         if(status) {
@@ -149,7 +183,7 @@ DWORD WINAPI wodMessage(UINT device,UINT message,DWORD_PTR user,DWORD_PTR a,DWOR
     }
     case WODM_GETPOS: {
         MMTIME *time=(void *)a;ULONGLONG position=0;LARGE_INTEGER value;
-        RetroPcm(2,s->native,NULL,0,0,&position);
+        pcm_pos(s->native,&position);
         value.QuadPart=position;
         if(time->wType==TIME_SAMPLES) time->u.sample=(DWORD)RtlExtendedLargeIntegerDivide(value.QuadPart,s->format.nBlockAlign,NULL);
         else if(time->wType==TIME_MS) {value.QuadPart=position*1000;time->u.ms=(DWORD)RtlExtendedLargeIntegerDivide(value.QuadPart,s->format.nAvgBytesPerSec,NULL);}

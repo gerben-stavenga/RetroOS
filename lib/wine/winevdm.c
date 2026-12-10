@@ -76,13 +76,16 @@ void __stdcall WineVdmMain(void) {
         while (*tail == ' ' || *tail == '\t') tail++;
     }
 
-    BYTE *ldt_copy = (BYTE *)VirtualAlloc(0, 65536, 0x3000, 0x04);
-    if (!ldt_copy) ExitProcess(1);
+    BYTE *ldt_copy = (BYTE *)(*(DWORD *)(peb + 0x220));
+    if (!ldt_copy) {
+        ldt_copy = (BYTE *)VirtualAlloc(0, 65536, 0x3000, 0x04);
+        if (!ldt_copy) ExitProcess(1);
+        *(DWORD *)(peb + 0x220) = (DWORD)ldt_copy;
+    }
     WORD teb_sel = read_fs();
     DWORD teb_idx = teb_sel >> 3;
     ((DWORD *)ldt_copy)[teb_idx] = teb;
     ((DWORD *)(ldt_copy + 32768))[teb_idx] = 4095u | (0x12u << 24) | (1u << 30);
-    *(DWORD *)(peb + 0x220) = (DWORD)ldt_copy;
 
     void *krnl386 = LoadLibraryA("C:\\RETROOS\\WINDOWS\\SYSTEM\\KRNL386.EXE16");
     if (!krnl386) ExitProcess(1);

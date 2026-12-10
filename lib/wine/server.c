@@ -100,7 +100,7 @@ static NTSTATUS call_retro_user_object(ULONG op, ULONG handle, const void *name,
 {
     NTSTATUS status;
     RetroIpcLock();
-    if (name && length && length <= 3488) memcpy(RETRO_IPC_PTR + 544, name, length);
+    if (name && length && length <= 3104) memcpy(RETRO_IPC_PTR + 544, name, length);
     status = RetroUserObject(op, handle, NULL, length, flags, out ? (struct object_info *)1 : NULL);
     if (!status && out && out_bytes) memcpy(out, RETRO_IPC_PTR, out_bytes);
     RetroIpcUnlock();
@@ -125,7 +125,7 @@ static NTSTATUS call_retro_window_tree(ULONG op, const ULONG params[16], ULONG *
     NTSTATUS status;
     RetroIpcLock();
     memcpy(RETRO_IPC_PTR, params, 64);
-    if (in_buf && in_len && in_len <= 3920) memcpy(RETRO_IPC_PTR + 112, in_buf, in_len);
+    if (in_buf && in_len && in_len <= 3536) memcpy(RETRO_IPC_PTR + 112, in_buf, in_len);
     status = RetroWindowTree(op, NULL, NULL);
     if (result && result_words) memcpy(result, RETRO_IPC_PTR + 64, result_words * 4);
     if (!status && out_buf && out_cap) {
@@ -139,7 +139,7 @@ static NTSTATUS call_retro_window_tree(ULONG op, const ULONG params[16], ULONG *
         case 16: bytes = result[10]; break;
         }
         if (bytes > out_cap) bytes = out_cap;
-        if (bytes > 3920) bytes = 3920;
+        if (bytes > 3536) bytes = 3536;
         if (bytes) memcpy(out_buf, RETRO_IPC_PTR + 112, bytes);
     }
     RetroIpcUnlock();

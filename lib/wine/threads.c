@@ -32,17 +32,30 @@ NTSTATUS WINAPI RetroNtCreateThreadEx(HANDLE *handle,ACCESS_MASK access,OBJECT_A
     RetroIpcLock();
     memcpy(RETRO_IPC_PTR, p, sizeof(p));
     status=RetroThread(0,NULL,NULL);
-    if(!status) memcpy(out, RETRO_IPC_PTR, 16);
+    if(!status) memcpy(out, RETRO_IPC_PTR, 24);
     RetroIpcUnlock();
     if(status) return status;
     {
         TEB *teb=(TEB *)out[2];
+        ULONG stack = out[4], size = out[5];
+        ULONG *sp = (ULONG *)(stack + 4096 + size - 12);
+        teb->Tib.ExceptionList = (EXCEPTION_REGISTRATION_RECORD *)(ULONG_PTR)0xffffffffu;
+        teb->Tib.StackBase = (void *)(stack + 4096 + size);
+        teb->Tib.StackLimit = (void *)(stack + 4096);
+        teb->Tib.Self = &teb->Tib;
+        teb->ClientId.UniqueProcess = ULongToHandle(out[3]);
+        teb->ClientId.UniqueThread = ULongToHandle(out[1]);
+        teb->Peb = NtCurrentTeb()->Peb;
+        teb->DeallocationStack = (void *)stack;
         teb->ActivationContextStackPointer=&teb->ActivationContextStack;
         InitializeListHead(&teb->ActivationContextStack.FrameListCache);
         teb->RealClientId=teb->ClientId;
         teb->CurrentLocale=NtCurrentTeb()->CurrentLocale;
         teb->StaticUnicodeString.Buffer=teb->StaticUnicodeBuffer;
         teb->StaticUnicodeString.MaximumLength=sizeof(teb->StaticUnicodeBuffer);
+        sp[0] = 0;
+        sp[1] = (ULONG)entry;
+        sp[2] = (ULONG)arg;
     }
     *handle=ULongToHandle(out[0]);
     for(i=0;i<count;i++){

@@ -37,24 +37,28 @@ pub(super) fn deliver<A: crate::Core>(
     };
     let mut flat = Regs::empty();
     flat.init_user_process(0, 0);
-    let top = if regs.frame.ss == flat.frame.ss {
-        regs.sp32()
+    let sp = if regs.frame.ss == flat.frame.ss {
+        let top = regs.sp32();
+        let Some(sp) = top.checked_sub(128).map(|s| s & !15) else {
+            return false;
+        };
+        if sp < state.stack_base.saturating_add(4096) || top > state.stack_base + state.stack_size {
+            return false;
+        }
+        sp
     } else {
-        machine.read::<u32>(((state.teb_base + 0x10c) as usize) as u64)
+        0
     };
-    let Some(sp) = top.checked_sub(128).map(|s| (s & !15) - 4) else {
-        return false;
-    };
-    if sp < state.stack_base.saturating_add(4096) || top > state.stack_base + state.stack_size {
-        return false;
+    let w = words(regs);
+    {
+        let ipc = machine.ipc();
+        for (i, &v) in w.iter().enumerate() {
+            ipc_write_u32(ipc, 3968 + i * 4, v);
+        }
+        ipc_write_u32(ipc, 4032, code);
+        ipc_write_u32(ipc, 4036, regs.frame.ss as u32);
+        ipc_write_u32(ipc, 4040, flat.frame.ss as u32);
     }
-    let raw = sp + 16;
-    for (i, v) in words(regs).iter().enumerate() {
-        machine.write::<u32>((raw as usize + i * 4) as u64, *v);
-    }
-    machine.write::<u32>(sp as u64, 0);
-    machine.write::<u32>((sp as usize + 4) as u64, raw);
-    machine.write::<u32>((sp as usize + 8) as u64, code);
     let mut fx = machine.clean_fx_template();
     machine.switch_fx(&mut fx);
     state.exceptions.frames.push((state.teb_base, Box::new(fx)));
@@ -95,9 +99,11 @@ pub(super) fn restore<A: crate::Core>(
     machine: &mut A,
     state: &mut WindowsState,
     regs: &mut Regs,
-    address: u32,
 ) -> u32 {
-    let w: [u32; WORDS] = core::array::from_fn(|i| machine.read::<u32>((address as usize + i * 4) as u64));
+    let w: [u32; WORDS] = {
+        let ipc = machine.ipc();
+        core::array::from_fn(|i| ipc_read_u32(ipc, 3904 + i * 4))
+    };
     if !selector(state, w[10], 0)
         || !selector(state, w[11], 1)
         || w[12..].iter().any(|&s| !selector(state, s, 2))
