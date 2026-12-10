@@ -1832,6 +1832,7 @@ const SYS_DUP2: u32 = 63;
 pub(crate) const SYS_MMAP: u32 = 90;
 pub(crate) const SYS_MUNMAP: u32 = 91;
 pub(crate) const SYS_STATFS: u32 = 99;
+pub(crate) const SYS_KLOG: u32 = 103;
 pub(crate) const SYS_STAT: u32 = 106;
 pub(crate) const SYS_FSTAT: u32 = 108;
 pub(crate) const SYS_SYSINFO: u32 = 116;
@@ -3577,6 +3578,22 @@ fn handle_dos_int21(
             }
             true
         }
+        // AX=6F00h: RetroOS kernel log line reader (BX=index, ES:DI=buf -> CX=len).
+        0x6F if (*eax & 0xFF) == 0x00 => {
+            let idx = *ebx & 0xFFFF;
+            let n = raw_os_syscall3(SYS_KLOG, idx, 0, 0);
+            if n < 0 {
+                *flags |= EFLAGS_CF;
+            } else {
+                let len = (n as usize).min(512);
+                let ipc = arch_abi::landing::IPC_VA as usize as *const u8;
+                let slice = unsafe { core::slice::from_raw_parts(ipc, len) };
+                dfs::write_guest_bytes(is_vm86, use32, *es, *edi, slice);
+                *ecx = (*ecx & !0xFFFF) | (len as u32);
+                *flags &= !EFLAGS_CF;
+            }
+            true
+        }
         0x71 => lfn::handle_int21_lfn(is_vm86, use32, eax, ebx, ecx, edx, esi, edi, ds, es, flags),
         _ => {
             let handled = dfs::handle_int21_dfs(is_vm86, use32, eax, ebx, ecx, edx, esi, edi, ds, es, flags);
@@ -3621,6 +3638,7 @@ fn dos_dpmi_enter(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32) -> u32 {
     let (owner, mem_start) = extmem::alloc_dpmi_owner();
     let d = dos_data();
     d.dpmi_active = 1;
+    crate::gp::sync_passthrough();
     d.dpmi_owner = owner;
     d.dpmi_mem_start = mem_start;
     unsafe {

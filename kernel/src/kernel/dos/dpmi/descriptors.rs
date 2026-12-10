@@ -96,15 +96,6 @@ pub(in crate::kernel::dos) fn seg_base(ldt: &[u64], sel: u16) -> u32 {
     if idx < ldt.len() { desc_base(ldt[idx]) } else { 0 }
 }
 
-/// Byte limit of a protected-mode selector (GDT flat = 0xFFFF_FFFF, LDT = descriptor limit).
-pub(in crate::kernel::dos) fn seg_limit(ldt: &[u64], sel: u16) -> u32 {
-    if sel & 4 == 0 {
-        return 0xFFFF_FFFF;
-    }
-    let idx = (sel >> 3) as usize;
-    if idx < ldt.len() { desc_limit(ldt[idx]) } else { 0 }
-}
-
 /// True if a protected-mode selector is 32-bit (D/B=1).
 pub(in crate::kernel::dos) fn seg_is_32(ldt: &[u64], sel: u16) -> bool {
     if sel & 4 == 0 {

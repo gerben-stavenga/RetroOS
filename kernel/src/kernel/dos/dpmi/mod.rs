@@ -22,7 +22,7 @@ pub(in crate::kernel::dos) use self::state::LDT_ENTRIES;
 use self::state::{LOW_MEM_LDT_IDX, PSP_LDT_IDX};
 mod descriptors;
 pub(in crate::kernel::dos) use self::descriptors::{
-    desc_base, desc_limit, install_kernel_ldt_slots, seg_base, seg_is_32, seg_limit,
+    desc_base, desc_limit, install_kernel_ldt_slots, seg_base, seg_is_32,
 };
 
 /// Dispatch PM traps from the ROM control slots (`0xFF70..0xFFAF`).

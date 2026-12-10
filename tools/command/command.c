@@ -1244,11 +1244,11 @@ static int run_command(char **argv, int prog_idx, int argc, int interactive) {
         unsigned i;
         for (i = 0; ; i++) {
             const char far *fbuf = buf;
-            r.h.ah = 0x07;
+            r.x.ax = 0x6F00;
             r.x.bx = i;
             r.x.di = FP_OFF(fbuf);
             s.es   = FP_SEG(fbuf);
-            int86x(0x31, &r, &r, &s);
+            int86x(0x21, &r, &r, &s);
             if (r.x.cflag) break;
             buf[r.x.cx] = 0;
             puts(buf);

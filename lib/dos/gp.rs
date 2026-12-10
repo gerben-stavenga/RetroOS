@@ -52,6 +52,13 @@ pub(crate) fn install() {
     }
 }
 
+pub(crate) fn sync_passthrough() {
+    let gp_pass = landing::GP_PASSTHROUGH_VA as usize as *mut u32;
+    unsafe {
+        core::ptr::write_volatile(gp_pass, u32::from(crate::irq::dos_runtime().viopl >= 2));
+    }
+}
+
 /// The client's virtual interrupt word ([`landing::VCPU_VA`]).
 fn vcpu() -> *mut u32 {
     landing::VCPU_VA as usize as *mut u32

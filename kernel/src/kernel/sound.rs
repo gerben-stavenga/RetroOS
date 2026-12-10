@@ -39,9 +39,6 @@ pub use sound::RATE_FP_SHIFT;
 static UNDERRUNS: AtomicU32 = AtomicU32::new(0);
 /// Times the dashpot pushed the mixing rate far from `s`; see [`advance`].
 static RATE_SPIKES: AtomicU32 = AtomicU32::new(0);
-pub(crate) fn diagnostic_counts() -> (u32, u32) {
-    (UNDERRUNS.load(Ordering::Relaxed), RATE_SPIKES.load(Ordering::Relaxed))
-}
 
 // One audio producer publishes 64-bit cursors to readers on 32-bit CPUs.
 struct FrameCounter { sequence: AtomicU32, low: AtomicU32, high: AtomicU32 }

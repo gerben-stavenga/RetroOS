@@ -201,10 +201,6 @@ impl EmulatedVga {
         self.vram.as_ref().map(|v| v.memory())
     }
 
-    pub(crate) fn vram_planes(&self) -> Option<vga::memory::Memory<'_>> {
-        self.vram.as_ref().map(|v| v.memory().range(0, 4 * 0x10000))
-    }
-
     pub(crate) fn shared_memory(&self) -> Option<vga::memory::SharedMemory> {
         self.vram.as_ref().map(|v| v.shared_memory())
     }

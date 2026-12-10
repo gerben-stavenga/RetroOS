@@ -32,11 +32,6 @@ fn should_trace() -> bool {
         && !IN_HW_IRQ_CONTEXT.load(core::sync::atomic::Ordering::Relaxed)
 }
 
-macro_rules! dos_trace {
-    (force $($arg:tt)*) => {{}};
-    ($($arg:tt)*) => {{}};
-}
-
 pub(crate) mod cpu_pacing;
 mod bios;
 pub(crate) use bios::{Bda, BdaVideo};
@@ -681,38 +676,6 @@ pub struct KernelExecScope {
 /// the DOS handler runs with PM regs and high-base PM selectors as buffer
 /// pointers; the regular reflect-to-RM path always reaches the handler in
 /// VM86 with RM-paragraph regs.
-/// THE one place a guest (segment-or-selector : offset) pair becomes a flat
-/// linear address. VM86 uses `seg<<4` with the A20 fold; PM walks the LDT for
-/// base+limit. Downstream the linear is used with the flat `regs.read/write/
-/// slice` memory API.
-#[inline]
-fn seg_offset<A: crate::Core>(dos: &thread::DosState<A>, regs: &Regs, seg: u16, off: u32) -> u32 {
-    if regs.mode() == crate::UserMode::VM86 {
-        let lin = ((seg as u32) << 4).wrapping_add(off & 0xFFFF);
-        // A20 is permanently wrapped (force line 20 low): the HMA
-        // (FFFF:0010..FFFF:FFFF) folds back over the first 64 KiB, the faithful
-        // A20-off default. A VM86 guest can't use a real HMA (we report none)
-        // nor unreal mode, so there is nothing to gate on — see machine::new.
-        lin & !(1 << 20)
-    } else {
-        // PM client: resolve the buffer selector through its LDT base. This is
-        // why PMDOS services 16-bit DPMI INT 21 in PM rather than reflecting to
-        // RM: Borland issues buffered calls bare from PM with selector pointers
-        // (confirmed: INT 21 AH=3Dh open, DS:DX=008F:149B = the filename). A
-        // reflect would hand RM-DOS the selector *value* as a segment (DPMI
-        // §host must not translate selectors — feedback_dpmi_host_no_seg_xlate),
-        // dereferencing garbage. Servicing in PM lets `seg_base` find the buffer.
-        let limit = dpmi::seg_limit(&dos.ldt[..], seg);
-        if off > limit {
-            // Offset past the segment limit — a #GP on real silicon. Surface it
-            // (hard #GP delivery is a follow-up; today the access proceeds and
-            // an unmapped linear still faults via #PF).
-            dos_trace!("[DOS] sel {:04X}:{:X} past limit {:X}", seg, off, limit);
-        }
-        dpmi::seg_base(&dos.ldt[..], seg).wrapping_add(off)
-    }
-}
-
 /// INT 31h is the kernel's unified syscall trap. Every kernel-owned exit
 /// trampoline ends in `CD 31`, and PM clients also raise `INT 31h` directly
 /// to call the DPMI services API. Mode + CS is the discriminator:

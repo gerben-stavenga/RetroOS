@@ -27,6 +27,7 @@ pub const SYS_DUP2: u32 = 63;
 pub const SYS_MMAP: u32 = 90;
 pub const SYS_MUNMAP: u32 = 91;
 pub const SYS_STATFS: u32 = 99;
+pub const SYS_KLOG: u32 = 103;
 pub const SYS_STAT: u32 = 106;
 pub const SYS_FSTAT: u32 = 108;
 pub const SYS_SYSINFO: u32 = 116;
@@ -1134,6 +1135,19 @@ pub fn dispatch<A: crate::Core>(
                 crate::kernel::vfs::lock_range(fd, l_type == F_UNLCK, start, len, &kt.fds)
             } else {
                 EINVAL
+            }
+        }
+        SYS_KLOG => {
+            let idx = a1 as usize;
+            let mut buf = [0u8; 512];
+            match crate::kernel::klog::line(idx, &mut buf) {
+                Some(n) => {
+                    let mut display = [0u8; 512];
+                    let len = lib::codepage::current_codepage().display_line(&buf[..n], &mut display);
+                    machine.ipc()[..len].copy_from_slice(&display[..len]);
+                    len as i32
+                }
+                None => -ENOENT,
             }
         }
         SYS_CLOCK_GETTIME => {

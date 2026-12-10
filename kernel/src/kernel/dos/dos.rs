@@ -8,7 +8,7 @@ mod lowmem;
 use arch_abi::eflags;
 use crate::Regs;
 use crate::kernel::thread;
-use crate::kernel::dos::{machine, seg_offset};
+use crate::kernel::dos::machine;
 use crate::kernel::dos::machine::{
     read_u16, vm86_cs, vm86_ip, vm86_sp, vm86_ss,
     write_u16,
@@ -262,7 +262,7 @@ fn finish_dos_call<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A
 /// INT 31h from real mode user code. AH selects subfunction.
 /// On success: AX=0, CF=0. On error: AX=errno (unsigned), CF=1.
 #[inline(never)]
-pub(super) fn rm_native_syscall<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, dos: &mut thread::DosState<A>, regs: &mut Regs) -> thread::KernelAction {
+pub(super) fn rm_native_syscall<A: crate::Core>(_machine: &mut A, kt: &mut thread::KernelThread<A>, dos: &mut thread::DosState<A>, regs: &mut Regs) -> thread::KernelAction {
     let ah = (regs.rax >> 8) as u8;
     match ah {
         // AH=0Ch — a one-shot command interpreter announces that it is a
@@ -298,10 +298,6 @@ pub(super) fn rm_native_syscall<A: crate::Core>(machine: &mut A, kt: &mut thread
             let policy = super::LaunchPolicy::from_synth(regs.rcx as u16);
             dos.runtime.set_xms_report_limit(if policy.xms32k { i16::MAX as u16 } else { u16::MAX });
             dos.runtime.set_viopl(policy.viopl);
-            machine.write::<u32>(
-                arch_abi::landing::GP_PASSTHROUGH_VA,
-                u32::from(policy.viopl >= 2),
-            );
             dos.cpu_limit_override = policy.cpu_percent;
             dos.cpu_pacer = super::cpu_pacing::CpuPacer::from_percent(policy.cpu_percent);
             regs.clear_flag32(eflags::CF_FLAG);
@@ -328,31 +324,6 @@ pub(super) fn rm_native_syscall<A: crate::Core>(machine: &mut A, kt: &mut thread
             let needs_mode3 = !super::machine::vga::is_standard_text(&dos.pc.vga);
             regs.rax = (regs.rax & !0xFF) | needs_mode3 as u64;
             regs.clear_flag32(eflags::CF_FLAG);
-            thread::KernelAction::Done
-        }
-        // AH=07h — SYNTH_LOG_LINE: read back the in-memory kernel log as DOS
-        // display text so a
-        // booted system with no serial/debug port (real metal) can surface
-        // kernel + dbg_println output. BX = line index (0 = oldest retained),
-        // ES:DI = >=512-byte buffer. Output: CX = byte length, CF=0; CF=1 once
-        // BX is past the last line (the caller's end-of-log signal). Drives
-        // COMMAND.COM's `LOG` builtin (loops BX until CF=1).
-        0x07 => {
-            let idx = (regs.rbx & 0xFFFF) as usize;
-            let mut buf = [0u8; 512];
-            match crate::kernel::klog::line(idx, &mut buf) {
-                Some(n) => {
-                    let mut display = [0u8; 512];
-                    let display_len = lib::codepage::current_codepage().display_line(&buf[..n], &mut display);
-                    let dest = seg_offset(dos, regs, regs.es as u16, regs.rdi as u32);
-                    for (i, &b) in display[..display_len].iter().enumerate() {
-                        machine.write::<u8>((dest + i as u32) as u64, b);
-                    }
-                    regs.rcx = (regs.rcx & !0xFFFF) | (display_len as u64 & 0xFFFF);
-                    regs.clear_flag32(eflags::CF_FLAG);
-                }
-                None => regs.set_flag32(eflags::CF_FLAG),
-            }
             thread::KernelAction::Done
         }
         // AH=08h — SYNTH_SHUTDOWN: park the audio hardware and halt the
