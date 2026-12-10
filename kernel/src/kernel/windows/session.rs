@@ -71,7 +71,7 @@ pub(super) fn call<A: crate::Core>(
     state: &mut WindowsState,
     args: [u32; 6],
 ) -> u32 {
-    let [op, handle, offset, size, flags, out] = args;
+    let [op, handle, offset, size, flags, _] = args;
     if op == 0 {
         let slot = state
             .session
@@ -84,7 +84,7 @@ pub(super) fn call<A: crate::Core>(
         } else {
             state.session.handles[slot] = true;
         }
-        machine.write::<u32>(out as u64, 0x73000000 | (slot as u32 * 4));
+        ipc_write_u32(machine.ipc(), 0, 0x73000000 | (slot as u32 * 4));
         return 0;
     }
     if op == 3 {
@@ -134,7 +134,7 @@ pub(super) fn call<A: crate::Core>(
         };
         n
     };
-    let requested = machine.read::<u32>(out as u64);
+    let requested = ipc_read_u32(machine.ipc(), 0);
     let base = memory::call(machine, state, Api::MemoryReserve, requested, length, 0);
     if base == 0 {
         return 0xc0000018;
@@ -148,8 +148,9 @@ pub(super) fn call<A: crate::Core>(
     crate::kernel::memory::protect(machine, base as usize / 4096, length as usize / 4096, false, false);
     memory::adopt_shared(state, base, 0);
     state.session.views.push(base);
-    machine.write::<u32>(out as u64, base);
-    machine.write::<u32>((out as usize + 4) as u64, length);
+    let ipc = machine.ipc();
+    ipc_write_u32(ipc, 0, base);
+    ipc_write_u32(ipc, 4, length);
     0
 }
 

@@ -46,6 +46,106 @@ extern NTSTATUS WINAPI RetroWindow(ULONG,ULONG,const WCHAR *,ULONG,ULONG,ULONGLO
 extern NTSTATUS WINAPI RetroClass(ULONG,const WCHAR *,ULONG,const ULONG *,ULONG *);
 extern void WINAPI RetroUnsupported(const char *);
 
+extern void __cdecl RetroIpcLock(void);
+extern void __cdecl RetroIpcUnlock(void);
+#define RETRO_IPC_PTR ((unsigned char *)0xBFFF8000u)
+
+static NTSTATUS call_retro_queue(ULONG op, const ULONG params[10], ULONG result[12], const void *keystate)
+{
+    NTSTATUS status;
+    RetroIpcLock();
+    memcpy(RETRO_IPC_PTR, params, 40);
+    if (keystate) memcpy(RETRO_IPC_PTR + 88, keystate, 256);
+    status = RetroQueue(op, 0, 0);
+    memcpy(result, RETRO_IPC_PTR + 40, 48);
+    RetroIpcUnlock();
+    return status;
+}
+
+static NTSTATUS call_retro_atom(ULONG op, ULONG atom, const WCHAR *name, ULONG length, ULONG result[131])
+{
+    NTSTATUS status;
+    RetroIpcLock();
+    if (name && length && length <= 510) memcpy(RETRO_IPC_PTR, name, length);
+    status = RetroAtom(op, atom, NULL, length, NULL);
+    if (!status && result) memcpy(result, RETRO_IPC_PTR + 512, 131 * 4);
+    RetroIpcUnlock();
+    return status;
+}
+
+static NTSTATUS call_retro_cursor(const ULONG params[9], ULONG result[11])
+{
+    NTSTATUS status;
+    RetroIpcLock();
+    memcpy(RETRO_IPC_PTR, params, 36);
+    status = RetroCursor(NULL, NULL);
+    memcpy(result, RETRO_IPC_PTR + 36, 44);
+    RetroIpcUnlock();
+    return status;
+}
+
+static NTSTATUS call_retro_class(ULONG op, const WCHAR *name, ULONG length, const ULONG params[10], ULONG result[8])
+{
+    NTSTATUS status;
+    RetroIpcLock();
+    memcpy(RETRO_IPC_PTR, params, 40);
+    if (name && length && length <= 510) memcpy(RETRO_IPC_PTR + 40, name, length);
+    status = RetroClass(op, NULL, length, NULL, NULL);
+    if (!status) memcpy(result, RETRO_IPC_PTR + 552, 32);
+    RetroIpcUnlock();
+    return status;
+}
+
+static NTSTATUS call_retro_user_object(ULONG op, ULONG handle, const void *name, ULONG length, ULONG flags, void *out, ULONG out_bytes)
+{
+    NTSTATUS status;
+    RetroIpcLock();
+    if (name && length && length <= 3552) memcpy(RETRO_IPC_PTR + 544, name, length);
+    status = RetroUserObject(op, handle, NULL, length, flags, out ? (struct object_info *)1 : NULL);
+    if (!status && out && out_bytes) memcpy(out, RETRO_IPC_PTR, out_bytes);
+    RetroIpcUnlock();
+    return status;
+}
+
+static NTSTATUS call_retro_window(ULONG op, ULONG handle, const WCHAR *name, ULONG length, ULONG atom, void *data, ULONG out_bytes, int write_in_u64)
+{
+    NTSTATUS status;
+    RetroIpcLock();
+    if (write_in_u64 && data) memcpy(RETRO_IPC_PTR, data, 8);
+    if (name && length && length <= 510) memcpy(RETRO_IPC_PTR + 128, name, length);
+    status = RetroWindow(op, handle, NULL, length, atom, NULL);
+    if (!status && data && out_bytes) memcpy(data, RETRO_IPC_PTR, out_bytes);
+    RetroIpcUnlock();
+    return status;
+}
+
+static NTSTATUS call_retro_window_tree(ULONG op, const ULONG params[16], ULONG *result, ULONG result_words,
+    const void *in_buf, ULONG in_len, void *out_buf, ULONG out_cap)
+{
+    NTSTATUS status;
+    RetroIpcLock();
+    memcpy(RETRO_IPC_PTR, params, 64);
+    if (in_buf && in_len && in_len <= 3984) memcpy(RETRO_IPC_PTR + 112, in_buf, in_len);
+    status = RetroWindowTree(op, NULL, NULL);
+    if (result && result_words) memcpy(result, RETRO_IPC_PTR + 64, result_words * 4);
+    if (!status && out_buf && out_cap) {
+        ULONG bytes = 0;
+        switch (op) {
+        case 2: case 17: bytes = result[0] * 4; break;
+        case 7: bytes = result[4]; break;
+        case 9: bytes = min(result[0], params[5]) * 4; break;
+        case 10: bytes = result[1]; break;
+        case 13: bytes = result[2]; break;
+        case 16: bytes = result[10]; break;
+        }
+        if (bytes > out_cap) bytes = out_cap;
+        if (bytes > 3984) bytes = 3984;
+        if (bytes) memcpy(out_buf, RETRO_IPC_PTR + 112, bytes);
+    }
+    RetroIpcUnlock();
+    return status;
+}
+
 NTSTATUS WINAPI RetroNtOpenDirectoryObject(HANDLE *out, ACCESS_MASK access, const OBJECT_ATTRIBUTES *attr)
 {
     static const WCHAR path[] = L"\\Sessions\\0\\Windows\\WindowStations";
@@ -81,7 +181,7 @@ NTSTATUS WINAPI RetroNtOpenDirectoryObject(HANDLE *out, ACCESS_MASK access, cons
         if(a!=b) return STATUS_OBJECT_NAME_NOT_FOUND;
     }
     if (access & ~(1|2|4|READ_CONTROL)) return STATUS_ACCESS_DENIED;
-    status=RetroUserObject(11,0,path,sizeof(path)-2,0,&info);
+    status=call_retro_user_object(11,0,path,sizeof(path)-2,0,&info,sizeof(info));
     if(!status) *out=ULongToHandle(info.handle);
     return status;
 }
@@ -146,7 +246,7 @@ NTSTATUS WINAPI RetroServerCall(struct __server_request_info *data)
             params[4]=request.get_message_request.hw_id; params[5]=request.get_message_request.wake_mask;
             params[6]=request.get_message_request.changed_mask; params[7]=request.get_message_request.internal; break;
         }
-        status=RetroQueue(operation,params,result);
+        status=call_retro_queue(operation,params,result,operation==17?(const void *)name:NULL);
         for(i=0;i<sizeof(data->u.reply);i++) ((volatile BYTE *)&data->u.reply)[i]=0;
         data->u.reply.reply_header.error=status;
         if(!status) switch(operation) {
@@ -191,7 +291,7 @@ NTSTATUS WINAPI RetroServerCall(struct __server_request_info *data)
         case REQ_set_focus_window: operation=12;params[0]=request.set_focus_window_request.handle;break;
         default: operation=13;params[0]=request.set_capture_window_request.handle;params[1]=request.set_capture_window_request.flags;break;
         }
-        status=RetroQueue(operation,params,result);
+        status=call_retro_queue(operation,params,result,NULL);
         for(i=0;i<sizeof(data->u.reply);i++)((volatile BYTE *)&data->u.reply)[i]=0;
         data->u.reply.reply_header.error=status;
         switch(operation){
@@ -213,7 +313,7 @@ NTSTATUS WINAPI RetroServerCall(struct __server_request_info *data)
             params[2]=request.set_caret_info_request.x;params[3]=request.set_caret_info_request.y;
             params[4]=request.set_caret_info_request.hide;params[5]=request.set_caret_info_request.state;
         }
-        status=RetroQueue(operation,params,result);
+        status=call_retro_queue(operation,params,result,NULL);
         for(i=0;i<sizeof(data->u.reply);i++)((volatile BYTE *)&data->u.reply)[i]=0;
         data->u.reply.reply_header.error=status;
         /* Both protocol replies have the same handle/rect/hide/state layout. */
@@ -225,7 +325,7 @@ NTSTATUS WINAPI RetroServerCall(struct __server_request_info *data)
     if(request.request_header.req==REQ_get_window_layered_info)
     {
         ULONG params[16]={request.get_window_layered_info_request.handle},result[8]={0};unsigned int i;
-        status=RetroWindowTree(15,params,result);
+        status=call_retro_window_tree(15,params,result,8,NULL,0,NULL,0);
         for(i=0;i<sizeof(data->u.reply);i++)((volatile BYTE *)&data->u.reply)[i]=0;
         data->u.reply.reply_header.error=status;
         return status;
@@ -240,7 +340,9 @@ NTSTATUS WINAPI RetroServerCall(struct __server_request_info *data)
             operation=14;params[0]=request.redraw_window_request.window;params[1]=request.redraw_window_request.flags;
             params[2]=(ULONG)name;params[3]=length;
         }
-        status=RetroWindowTree(operation,params,result);
+        status=call_retro_window_tree(operation,params,result,8,
+            operation==14?(const void *)name:NULL,operation==14?length:0,
+            operation==13?data->reply_data:NULL,operation==13&&data->reply_data?capacity:0);
         for(i=0;i<sizeof(data->u.reply);i++)((volatile BYTE *)&data->u.reply)[i]=0;
         data->u.reply.reply_header.error=status;
         if(operation==13){data->u.reply.get_update_region_reply.child=result[0];data->u.reply.get_update_region_reply.flags=result[1];
@@ -251,7 +353,7 @@ NTSTATUS WINAPI RetroServerCall(struct __server_request_info *data)
     {
         struct object_info result;
         unsigned int i;
-        status=RetroUserObject(13,0,name,length,request.set_winstation_monitors_request.increment,&result);
+        status=call_retro_user_object(13,0,name,length,request.set_winstation_monitors_request.increment,&result,sizeof(result));
         for(i=0;i<sizeof(data->u.reply);i++)((volatile BYTE *)&data->u.reply)[i]=0;
         data->u.reply.reply_header.error=status;
         if(!status)data->u.reply.set_winstation_monitors_reply.serial=(ULONGLONG)result.handle|((ULONGLONG)result.kind<<32);
@@ -260,7 +362,7 @@ NTSTATUS WINAPI RetroServerCall(struct __server_request_info *data)
     if(request.request_header.req==REQ_set_parent)
     {
         ULONG params[16]={request.set_parent_request.handle,request.set_parent_request.parent},result[8]={0};unsigned int i;
-        status=RetroWindowTree(12,params,result);
+        status=call_retro_window_tree(12,params,result,8,NULL,0,NULL,0);
         for(i=0;i<sizeof(data->u.reply);i++)((volatile BYTE *)&data->u.reply)[i]=0;
         data->u.reply.reply_header.error=status;
         if(!status){data->u.reply.set_parent_reply.old_parent=result[0];data->u.reply.set_parent_reply.full_parent=result[1];}
@@ -270,10 +372,10 @@ NTSTATUS WINAPI RetroServerCall(struct __server_request_info *data)
     {
         ULONG result[131]={0};unsigned int i;
         if(request.request_header.req==REQ_add_user_atom)
-            status=RetroAtom(0x100,0,name,length&~1u,result);
+            status=call_retro_atom(0x100,0,name,length&~1u,result);
         else if(request.get_user_atom_name_request.atom<0xc000 || request.get_user_atom_name_request.atom>0xffff)
             status=STATUS_INVALID_HANDLE;
-        else status=RetroAtom(0x103,request.get_user_atom_name_request.atom,NULL,0,result);
+        else status=call_retro_atom(0x103,request.get_user_atom_name_request.atom,NULL,0,result);
         for(i=0;i<sizeof(data->u.reply);i++)((volatile BYTE *)&data->u.reply)[i]=0;
         data->u.reply.reply_header.error=status;
         if(!status && request.request_header.req==REQ_add_user_atom)data->u.reply.add_user_atom_reply.atom=result[0];
@@ -290,7 +392,9 @@ NTSTATUS WINAPI RetroServerCall(struct __server_request_info *data)
         ULONG params[16]={0},result[8]={0};unsigned int i,operation;
         if(request.request_header.req==REQ_get_window_text){operation=10;params[0]=request.get_window_text_request.handle;params[1]=(ULONG)data->reply_data;params[2]=data->reply_data?capacity:0;}
         else {operation=11;params[0]=request.set_window_text_request.handle;params[1]=(ULONG)name;params[2]=length;}
-        status=RetroWindowTree(operation,params,result);
+        status=call_retro_window_tree(operation,params,result,8,
+            operation==11?(const void *)name:NULL,operation==11?length:0,
+            operation==10?data->reply_data:NULL,operation==10&&data->reply_data?capacity:0);
         for(i=0;i<sizeof(data->u.reply);i++)((volatile BYTE *)&data->u.reply)[i]=0;
         data->u.reply.reply_header.error=status;
         if(!status && operation==10){data->u.reply.get_window_text_reply.length=result[0];data->u.reply.reply_header.reply_size=result[1];}
@@ -300,7 +404,7 @@ NTSTATUS WINAPI RetroServerCall(struct __server_request_info *data)
     {
         const struct get_window_children_from_point_request *r=&request.get_window_children_from_point_request;
         ULONG params[16]={r->parent,r->x,r->y,r->dpi,(ULONG)data->reply_data,data->reply_data?capacity/4:0},result[8]={0};unsigned int i;
-        status=RetroWindowTree(9,params,result);
+        status=call_retro_window_tree(9,params,result,8,NULL,0,data->reply_data,data->reply_data?capacity:0);
         for(i=0;i<sizeof(data->u.reply);i++)((volatile BYTE *)&data->u.reply)[i]=0;
         data->u.reply.reply_header.error=status;
         if(!status){data->u.reply.get_window_children_from_point_reply.count=result[0];data->u.reply.reply_header.reply_size=min(result[0],params[5])*4;}
@@ -311,7 +415,9 @@ NTSTATUS WINAPI RetroServerCall(struct __server_request_info *data)
         ULONG params[16]={0},result[8]={0};unsigned int i,operation;
         if(request.request_header.req==REQ_get_window_region){operation=7;params[0]=request.get_window_region_request.window;params[1]=request.get_window_region_request.surface;params[2]=(ULONG)data->reply_data;params[3]=data->reply_data?capacity:0;}
         else {operation=8;params[0]=request.set_window_region_request.window;params[1]=request.set_window_region_request.redraw;params[2]=(ULONG)name;params[3]=length;}
-        status=RetroWindowTree(operation,params,result);
+        status=call_retro_window_tree(operation,params,result,8,
+            operation==8?(const void *)name:NULL,operation==8?length:0,
+            operation==7?data->reply_data:NULL,operation==7&&data->reply_data?capacity:0);
         for(i=0;i<sizeof(data->u.reply);i++)((volatile BYTE *)&data->u.reply)[i]=0;
         data->u.reply.reply_header.error=status;
         if(operation==7){data->u.reply.get_window_region_reply.total_size=result[4];
@@ -324,7 +430,7 @@ NTSTATUS WINAPI RetroServerCall(struct __server_request_info *data)
         const struct set_cursor_request *r=&request.set_cursor_request;
         ULONG params[9]={r->flags,r->handle,r->show_count,r->x,r->y,r->clip.left,r->clip.top,r->clip.right,r->clip.bottom},result[11]={0};
         unsigned int i;
-        status=RetroCursor(params,result);
+        status=call_retro_cursor(params,result);
         for(i=0;i<sizeof(data->u.reply);i++)((volatile BYTE *)&data->u.reply)[i]=0;
         data->u.reply.reply_header.error=status;
         if(!status){
@@ -341,7 +447,7 @@ NTSTATUS WINAPI RetroServerCall(struct __server_request_info *data)
         if(request.request_header.req==REQ_init_window_info){operation=4;params[0]=request.init_window_info_request.handle;params[1]=request.init_window_info_request.style;params[2]=request.init_window_info_request.ex_style;params[3]=request.init_window_info_request.is_unicode;}
         else if(request.request_header.req==REQ_get_window_info){operation=5;params[0]=request.get_window_info_request.handle;params[1]=request.get_window_info_request.offset;params[2]=request.get_window_info_request.size;}
         else {operation=6;params[0]=request.set_window_info_request.handle;params[1]=request.set_window_info_request.offset;params[2]=request.set_window_info_request.size;params[3]=request.set_window_info_request.new_info;params[4]=request.set_window_info_request.new_info>>32;}
-        status=RetroWindowTree(operation,params,result);
+        status=call_retro_window_tree(operation,params,result,8,NULL,0,NULL,0);
         for(i=0;i<sizeof(data->u.reply);i++)((volatile BYTE *)&data->u.reply)[i]=0;
         data->u.reply.reply_header.error=status;
         if(!status && operation==5){data->u.reply.get_window_info_reply.info=(ULONGLONG)result[0]|((ULONGLONG)result[1]<<32);data->u.reply.get_window_info_reply.is_unicode=result[2];data->u.reply.get_window_info_reply.last_active=result[3];}
@@ -372,7 +478,9 @@ NTSTATUS WINAPI RetroServerCall(struct __server_request_info *data)
             params[8]=r->client.left;params[9]=r->client.top;params[10]=r->client.right;params[11]=r->client.bottom;params[12]=(ULONG)name;params[13]=length;break;
         }
         }
-        status=RetroWindowTree(operation,params,result);
+        status=call_retro_window_tree(operation,params,result,8,
+            (operation==0||operation==3)?(const void *)name:NULL,(operation==0||operation==3)?length:0,
+            operation==2?data->reply_data:NULL,operation==2&&data->reply_data?capacity:0);
         for(i=0;i<sizeof(data->u.reply);i++)((volatile BYTE *)&data->u.reply)[i]=0;
         data->u.reply.reply_header.error=status;
         if(operation==2) data->u.reply.get_window_list_reply.count=result[0];
@@ -390,7 +498,7 @@ NTSTATUS WINAPI RetroServerCall(struct __server_request_info *data)
         params[0]=r->parent;params[1]=r->child;params[2]=r->atom;
         params[3]=(ULONG)name;params[4]=length;
         params[5]=data->reply_data?capacity/sizeof(ULONG):0;params[6]=(ULONG)data->reply_data;
-        status=RetroWindowTree(17,params,result);
+        status=call_retro_window_tree(17,params,result,8,(const void *)name,length,data->reply_data,data->reply_data?capacity:0);
         memset(&data->u.reply,0,sizeof(data->u.reply));
         data->u.reply.reply_header.error=status;
         data->u.reply.get_class_windows_reply.count=result[0];
@@ -402,7 +510,7 @@ NTSTATUS WINAPI RetroServerCall(struct __server_request_info *data)
         ULONG params[16]={0},result[12]={0};
         params[0]=request.get_visible_region_request.window;params[1]=request.get_visible_region_request.flags;
         params[2]=(ULONG)data->reply_data;params[3]=data->reply_data?capacity:0;
-        status=RetroWindowTree(16,params,result);
+        status=call_retro_window_tree(16,params,result,12,NULL,0,data->reply_data,data->reply_data?capacity:0);
         memset(&data->u.reply,0,sizeof(data->u.reply));
         data->u.reply.reply_header.error=status;
         data->u.reply.get_visible_region_reply.top_win=result[0];
@@ -424,7 +532,7 @@ NTSTATUS WINAPI RetroServerCall(struct __server_request_info *data)
         case REQ_get_window_tree: window=request.get_window_tree_request.handle; break;
         default: window=0; break;
         }
-        status=RetroWindow(5,window,NULL,0,0,(ULONGLONG *)result);
+        status=call_retro_window(5,window,NULL,0,0,result,sizeof(result),0);
         for(i=0;i<sizeof(data->u.reply);i++) ((volatile BYTE *)&data->u.reply)[i]=0;
         rect.left=result[24];rect.top=result[25];rect.right=result[26];rect.bottom=result[27];
         if(!status) switch(request.request_header.req) {
@@ -459,9 +567,9 @@ NTSTATUS WINAPI RetroServerCall(struct __server_request_info *data)
         ULONGLONG value=0;
         unsigned int i;
         if(request.request_header.req==REQ_alloc_user_handle)
-            status=RetroWindow(3,0,NULL,0,request.alloc_user_handle_request.type,&value);
+            status=call_retro_window(3,0,NULL,0,request.alloc_user_handle_request.type,&value,4,0);
         else
-            status=RetroWindow(4,request.free_user_handle_request.handle,NULL,0,request.free_user_handle_request.type,&value);
+            status=call_retro_window(4,request.free_user_handle_request.handle,NULL,0,request.free_user_handle_request.type,NULL,0,0);
         for(i=0;i<sizeof(data->u.reply);i++) ((volatile unsigned char *)&data->u.reply)[i]=0;
         data->u.reply.reply_header.error=status;
         if(!status && request.request_header.req==REQ_alloc_user_handle) data->u.reply.alloc_user_handle_reply.handle=value;
@@ -482,7 +590,7 @@ NTSTATUS WINAPI RetroServerCall(struct __server_request_info *data)
         } else {
             operation=0; window=request.get_window_property_request.window; atom=request.get_window_property_request.atom;
         }
-        status=RetroWindow(operation,window,name,length,atom,&value);
+        status=call_retro_window(operation,window,name,length,atom,&value,operation==1?0:8,operation==1);
         for(i=0;i<sizeof(data->u.reply);i++) ((volatile unsigned char *)&data->u.reply)[i]=0;
         data->u.reply.reply_header.error=status;
         if(!status && operation==0) data->u.reply.get_window_property_reply.data=value;
@@ -504,7 +612,7 @@ NTSTATUS WINAPI RetroServerCall(struct __server_request_info *data)
             params[3]=request.destroy_class_request.instance;
             params[4]=request.destroy_class_request.instance>>32;
         }
-        status=RetroClass(request.request_header.req==REQ_destroy_class,name,length,params,result);
+        status=call_retro_class(request.request_header.req==REQ_destroy_class,name,length,params,result);
         for(i=0;i<sizeof(data->u.reply);i++) ((volatile unsigned char *)&data->u.reply)[i]=0;
         data->u.reply.reply_header.error=status;
         if(!status && request.request_header.req==REQ_create_class) {
@@ -543,7 +651,7 @@ NTSTATUS WINAPI RetroServerCall(struct __server_request_info *data)
     }
     }
     { unsigned int i; for(i=0;i<sizeof(data->u.reply);i++) ((volatile unsigned char *)&data->u.reply)[i]=0; }
-    status=RetroUserObject(op,handle,name,length,flags,&info);
+    status=call_retro_user_object(op,handle,name,length,flags,&info,sizeof(info));
     if(!status)
     {
         switch(request.request_header.req)

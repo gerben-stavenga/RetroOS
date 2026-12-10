@@ -40,14 +40,20 @@ pub(super) fn call<A: crate::Core>(
     state: &mut WindowsState,
     args: [u32; 5],
 ) -> u32 {
-    let [op, name, length, params, out] = args;
+    const NAME_OFF: usize = 40;
+    const OUT_OFF: usize = 552;
+    let [op, _, length, _, _] = args;
     if length > 510 || length & 1 != 0 {
         return 0xc000000d;
     }
-    let p: [u32; 10] = core::array::from_fn(|i| machine.read::<u32>((params as usize + i * 4) as u64));
-    let mut name: Vec<u16> = (0..length / 2)
-        .map(|i| machine.read::<u16>(((name + i * 2) as usize) as u64))
-        .collect();
+    let (p, mut name): ([u32; 10], Vec<u16>) = {
+        let ipc = machine.ipc();
+        let p = core::array::from_fn(|i| ipc_read_u32(ipc, i * 4));
+        let name = (0..(length as usize) / 2)
+            .map(|i| u16::from_le_bytes([ipc[NAME_OFF + i * 2], ipc[NAME_OFF + i * 2 + 1]]))
+            .collect();
+        (p, name)
+    };
     if name.is_empty() && p[1] != 0 {
         name = alloc::format!("#{}", p[1]).encode_utf16().collect();
     }
@@ -69,7 +75,7 @@ pub(super) fn call<A: crate::Core>(
         if Arc::strong_count(&state.classes.entries[i]) != 1 {
             return 0xc0010584; // STATUS_CLASS_HAS_WINDOWS
         }
-        machine.write::<u64>((out as usize + 24) as u64, state.classes.entries[i].client);
+        ipc_write_u64(machine.ipc(), OUT_OFF + 24, state.classes.entries[i].client);
         state.classes.entries.remove(i);
         return 0;
     }
@@ -138,9 +144,10 @@ pub(super) fn call<A: crate::Core>(
         offset,
         _atoms: atoms,
     }));
-    machine.write::<u64>(out as u64, id);
-    machine.write::<u64>((out as usize + 8) as u64, offset);
-    machine.write::<u32>((out as usize + 16) as u64, base_atom);
+    let ipc = machine.ipc();
+    ipc_write_u64(ipc, OUT_OFF, id);
+    ipc_write_u64(ipc, OUT_OFF + 8, offset);
+    ipc_write_u32(ipc, OUT_OFF + 16, base_atom);
     0
 }
 

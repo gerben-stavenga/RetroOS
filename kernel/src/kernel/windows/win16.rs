@@ -928,6 +928,8 @@ fn init_bridge<A: crate::Core>(
     machine.zero(teb as u64, 4096);
     machine.write::<u32>((teb + 0x18) as u64, teb);
     machine.write::<u32>((teb + 0x24) as u64, tid as u32 + 1);
+    windows.pid = tid as u32 + 1;
+    windows.tid = tid as u32 + 1;
     crate::kernel::memory::protect(machine, teb as usize / 4096, 1, true, false);
     let teb_selector = selector(&mut windows.ldt, teb, 4096, false)?;
     const TABLE: u32 = 0x7ff8_0000;

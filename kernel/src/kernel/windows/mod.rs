@@ -290,6 +290,8 @@ pub struct WindowsState {
     next_object: u32,
     teb_base: u32,
     teb_selector: u16,
+    pid: u32,
+    tid: u32,
     stack_base: u32,
     stack_size: u32,
     windows: Vec<Window>,
@@ -349,6 +351,8 @@ impl WindowsState {
             next_object: 0x10000,
             teb_base: TEB_BASE,
             teb_selector: 0x0f,
+            pid: 0,
+            tid: 0,
             stack_base: 0,
             stack_size: 0,
             windows: Vec::new(),
@@ -1163,6 +1167,8 @@ pub fn exec_pe_into<A: crate::Core>(
     thread::init_process_thread(current, entry, stack);
 
     let mut state = WindowsState::new();
+    state.pid = tid as u32 + 1;
+    state.tid = tid as u32 + 1;
     state.environment = environment::windows_environment(parent_env);
     state.ldt.push(descriptor(TEB_BASE, 4095));
     current.kernel.vcpu.regs.fs = 0x0f;
@@ -1200,6 +1206,31 @@ pub fn exec_pe_into<A: crate::Core>(
 
 pub(super) fn arg<A: crate::Core>(machine: &A, regs: &Regs, n: usize) -> u32 {
     machine.read::<u32>((regs.sp() as usize + 4 + n * 4) as u64)
+}
+
+#[inline]
+pub(super) fn ipc_read_u32(ipc: &[u8], off: usize) -> u32 {
+    u32::from_le_bytes(ipc[off..off + 4].try_into().unwrap())
+}
+
+#[inline]
+pub(super) fn ipc_write_u32(ipc: &mut [u8], off: usize, val: u32) {
+    ipc[off..off + 4].copy_from_slice(&val.to_le_bytes());
+}
+
+#[inline]
+pub(super) fn ipc_write_i32(ipc: &mut [u8], off: usize, val: i32) {
+    ipc[off..off + 4].copy_from_slice(&val.to_le_bytes());
+}
+
+#[inline]
+pub(super) fn ipc_write_u64(ipc: &mut [u8], off: usize, val: u64) {
+    ipc[off..off + 8].copy_from_slice(&val.to_le_bytes());
+}
+
+#[inline]
+pub(super) fn ipc_zero(ipc: &mut [u8], off: usize, len: usize) {
+    ipc[off..off + len].fill(0);
 }
 
 pub(super) fn c_string<A: crate::Core>(machine: &A, address: u32) -> Result<Vec<u8>, u32> {

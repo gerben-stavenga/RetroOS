@@ -132,13 +132,15 @@ fn update_flags(w: &WindowRecord, wanted: u32) -> u32 {
     }
     flags
 }
-pub(super) fn call<A: crate::Core>(
-    machine: &mut A,
+pub(super) fn call(
+    ipc: &mut [u8],
     windows: &mut [WindowRecord],
     op: u32,
     p: [u32; 16],
-    out: u32,
+    out: usize,
+    data: usize,
 ) -> u32 {
+    let data_cap = ipc.len() - data;
     let Some(root) = windows
         .iter()
         .position(|w| matches_handle(w.handle, p[0]) || (op == 14 && p[0] == 0 && w.parent == 0))
@@ -147,13 +149,13 @@ pub(super) fn call<A: crate::Core>(
     };
     if op == 14 {
         // p: window, RDW flags, input region address, byte count.
-        if !p[3].is_multiple_of(16) || p[3] > 65536 {
+        if !p[3].is_multiple_of(16) || p[3] as usize > data_cap {
             return 0xc000000d;
         }
         let mut input = Vec::new();
         for n in 0..p[3] / 16 {
             let r = core::array::from_fn(|j| {
-                machine.read::<i32>((p[2] as usize + n as usize * 16 + j * 4) as u64)
+                ipc_read_u32(ipc, data + n as usize * 16 + j * 4) as i32
             });
             if r[0] > r[2] || r[1] > r[3] {
                 return 0xc000000d;
@@ -288,8 +290,8 @@ pub(super) fn call<A: crate::Core>(
         .find(|&i| update_flags(&windows[i], p[2]) != 0);
     let i = chosen.unwrap_or(root);
     let flags = chosen.map_or(0, |i| update_flags(&windows[i], p[2]));
-    machine.write::<u32>(out as u64, windows[i].handle);
-    machine.write::<u32>((out as usize + 4) as u64, flags);
+    ipc_write_u32(ipc, out, windows[i].handle);
+    ipc_write_u32(ipc, out + 4, flags);
     if p[2] & 0x40 != 0 {
         return 0;
     }
@@ -304,14 +306,14 @@ pub(super) fn call<A: crate::Core>(
         }
     }
     let bytes = region.len() * 16;
-    machine.write::<u32>((out as usize + 8) as u64, bytes as u32);
-    if bytes > p[4] as usize {
+    ipc_write_u32(ipc, out + 8, bytes as u32);
+    if bytes > (p[4] as usize).min(data_cap) {
         return 0x80000005;
     }
     let (x, y) = origin(windows, i);
     for (n, r) in region.iter().enumerate() {
         for (j, v) in shift(*r, x, y).iter().enumerate() {
-            machine.write::<i32>((p[3] as usize + n * 16 + j * 4) as u64, *v);
+            ipc_write_i32(ipc, data + n * 16 + j * 4, *v);
         }
     }
     if flags & 12 != 0 {
@@ -392,12 +394,14 @@ fn window_region(windows: &[WindowRecord], i: usize, rect: Rect) -> Vec<Rect> {
     }
     region
 }
-pub(super) fn visible_region<A: crate::Core>(
-    machine: &mut A,
+pub(super) fn visible_region(
+    ipc: &mut [u8],
     windows: &[WindowRecord],
     p: [u32; 16],
-    out: u32,
+    out: usize,
+    data: usize,
 ) -> u32 {
+    let data_cap = ipc.len() - data;
     let Some(i) = windows.iter().position(|w| matches_handle(w.handle, p[0])) else {
         return 0xc0010578;
     };
@@ -472,14 +476,14 @@ pub(super) fn visible_region<A: crate::Core>(
         .chain([size as u32])
         .enumerate()
     {
-        machine.write::<u32>((out as usize + j * 4) as u64, v);
+        ipc_write_u32(ipc, out + j * 4, v);
     }
-    if size > p[3] as usize {
+    if size > (p[3] as usize).min(data_cap) {
         return 0x80000005;
     }
     for (j, rect) in region.iter().enumerate() {
         for (k, v) in rect.iter().enumerate() {
-            machine.write::<i32>((p[2] as usize + j * 16 + k * 4) as u64, *v);
+            ipc_write_i32(ipc, data + j * 16 + k * 4, *v);
         }
     }
     0

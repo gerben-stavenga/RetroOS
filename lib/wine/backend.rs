@@ -35,6 +35,31 @@ pub extern "system" fn RetroNtYieldExecution() -> u32 {
     0
 }
 
+// Per-process lock guarding the shared 4 KiB `IPC_VA` page (`0xBFFF_8000`)
+// across synchronous `RETROOS.DLL` -> kernel `INT 83h` calls.
+const IPC_VA: usize = 0xBFFF_8000;
+static IPC_LOCK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+#[unsafe(no_mangle)]
+pub extern "C" fn RetroIpcLock() {
+    while IPC_LOCK
+        .compare_exchange_weak(
+            false,
+            true,
+            core::sync::atomic::Ordering::Acquire,
+            core::sync::atomic::Ordering::Relaxed,
+        )
+        .is_err()
+    {
+        unsafe { RetroYield() };
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn RetroIpcUnlock() {
+    IPC_LOCK.store(false, core::sync::atomic::Ordering::Release);
+}
+
 // Direct Ring-3 PE32 export lookup into `DOS.DLL` (mapped at 0xBF00_0000 in
 // Win16 processes). Avoids kernel traps for `RetroDosMemory` and `RetroDosInterrupt`.
 const DOS_DLL_IMAGE_BASE: usize = 0xBF00_0000;
@@ -1409,7 +1434,13 @@ pub unsafe extern "system" fn RetroNtOpenSection(
     if access & !(4 | 1 | 0x20000) != 0 {
         return 0xc0000022;
     }
-    unsafe { RetroSession(0, 0, 0, 0, 0, out) }
+    RetroIpcLock();
+    let status = unsafe { RetroSession(0, 0, 0, 0, 0, core::ptr::null_mut()) };
+    if status == 0 {
+        unsafe { *out = core::ptr::read_unaligned(0xBFFF_8000 as *const u32); }
+    }
+    RetroIpcUnlock();
+    status
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn RetroNtMapViewOfSection(
@@ -1455,14 +1486,15 @@ pub unsafe extern "system" fn RetroNtMapViewOfSection(
                 info.as_mut_ptr(),
             )
         } else {
-            RetroSession(
-                1,
-                handle,
-                start as u32,
-                *size,
-                protection,
-                info.as_mut_ptr(),
-            )
+            RetroIpcLock();
+            core::ptr::write_unaligned(IPC_VA as *mut u32, info[0]);
+            let st = RetroSession(1, handle, start as u32, *size, protection, core::ptr::null_mut());
+            if (st as i32) >= 0 {
+                info[0] = core::ptr::read_unaligned(IPC_VA as *const u32);
+                info[1] = core::ptr::read_unaligned((IPC_VA + 4) as *const u32);
+            }
+            RetroIpcUnlock();
+            st
         }
     };
     if (status as i32) >= 0 {
@@ -1546,7 +1578,15 @@ unsafe fn atom_name(op: u32, name: *const u16, length: u32, out: *mut u16) -> u3
         return 0;
     }
     let mut info = [0u32; 131];
-    let status = unsafe { RetroAtom(op, 0, name, length, info.as_mut_ptr()) };
+    RetroIpcLock();
+    if !name.is_null() && length != 0 {
+        unsafe { core::ptr::copy_nonoverlapping(name as *const u8, IPC_VA as *mut u8, length as usize); }
+    }
+    let status = unsafe { RetroAtom(op, 0, core::ptr::null(), length, core::ptr::null_mut()) };
+    if status == 0 {
+        unsafe { core::ptr::copy_nonoverlapping((IPC_VA + 512) as *const u8, info.as_mut_ptr() as *mut u8, 524); }
+    }
+    RetroIpcUnlock();
     if status == 0 {
         unsafe {
             *out = info[0] as u16;
@@ -1614,8 +1654,13 @@ pub unsafe extern "system" fn RetroNtQueryInformationAtom(
         info[1] = 1;
         info[2] = (count as u32 + 1) * 2;
     } else {
+        RetroIpcLock();
         let status =
-            unsafe { RetroAtom(3, u32::from(atom), core::ptr::null(), 0, info.as_mut_ptr()) };
+            unsafe { RetroAtom(3, u32::from(atom), core::ptr::null(), 0, core::ptr::null_mut()) };
+        if status == 0 {
+            unsafe { core::ptr::copy_nonoverlapping((IPC_VA + 512) as *const u8, info.as_mut_ptr() as *mut u8, 524); }
+        }
+        RetroIpcUnlock();
         if status != 0 {
             return status;
         }

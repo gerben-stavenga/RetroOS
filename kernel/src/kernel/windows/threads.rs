@@ -324,6 +324,7 @@ pub(super) fn schedule<A: crate::Core>(
         state.stack_base = c.stack_base;
         state.stack_size = c.stack_size;
         state.teb_base = c.teb;
+        state.tid = c.id;
         // Win16 may temporarily use FS for application data (or leave it null).
         // Rebind the designated TEB descriptor, never the interrupted FS value.
         let index = state.teb_selector as usize >> 3;

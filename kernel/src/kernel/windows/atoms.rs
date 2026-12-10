@@ -131,7 +131,7 @@ mod tests {
 
 /// NT layout marshalling remains in RETROOS.DLL; reuse the shared atom table.
 pub(super) fn call<A: crate::Core>(machine: &mut A, args: [u32; 5]) -> u32 {
-    let [op, atom, name, length, out] = args;
+    let [op, atom, _, length, _] = args;
     if length > 510 || length & 1 != 0 {
         return 0xc000000d;
     }
@@ -147,9 +147,12 @@ pub(super) fn call<A: crate::Core>(machine: &mut A, args: [u32; 5]) -> u32 {
         _ => 0xc000000d,
     };
     let atom = if op <= 1 {
-        let units: Vec<u16> = (0..length / 2)
-            .map(|i| machine.read::<u16>((name + i * 2) as u64))
-            .collect();
+        let units: Vec<u16> = {
+            let ipc = machine.ipc();
+            (0..(length as usize) / 2)
+                .map(|i| u16::from_le_bytes([ipc[i * 2], ipc[i * 2 + 1]]))
+                .collect()
+        };
         let Ok(name) = String::from_utf16(&units) else {
             return 0xc0000033;
         };
@@ -182,11 +185,14 @@ pub(super) fn call<A: crate::Core>(machine: &mut A, args: [u32; 5]) -> u32 {
             .references
     };
     let units: Vec<u16> = name.encode_utf16().collect();
-    machine.write::<u32>(out as u64, u32::from(atom));
-    machine.write::<u32>((out as usize + 4) as u64, refs);
-    machine.write::<u32>((out as usize + 8) as u64, units.len() as u32 * 2);
+    const OUT: usize = 512;
+    let ipc = machine.ipc();
+    super::ipc_write_u32(ipc, OUT, u32::from(atom));
+    super::ipc_write_u32(ipc, OUT + 4, refs);
+    super::ipc_write_u32(ipc, OUT + 8, units.len() as u32 * 2);
     for (i, c) in units.iter().enumerate() {
-        machine.write::<u16>((out as usize + 12 + i * 2) as u64, *c);
+        ipc[OUT + 12 + i * 2..OUT + 14 + i * 2].copy_from_slice(&c.to_le_bytes());
     }
+    let _ = (args[2], args[4]);
     0
 }

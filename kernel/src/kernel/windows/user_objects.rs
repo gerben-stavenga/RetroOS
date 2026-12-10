@@ -158,16 +158,17 @@ pub(super) fn call<A: crate::Core>(
     state: &mut WindowsState,
     args: [u32; 6],
 ) -> u32 {
-    let [op, handle, name, length, flags, out] = args;
+    const OUT: usize = 0;
+    const IN_DATA: usize = 544;
+    let [op, handle, _, length, flags, out] = args;
     if op == 13 {
-        if length > 40960 || length % 40 != 0 {
+        if length > 3520 || length % 40 != 0 {
             return 0xc000000d;
         }
         let Some(station) = state.user_objects.get(state.user_objects.station) else {
             return 0xc0000022;
         };
-        let mut data = vec![0u8; length as usize];
-        machine.copy_from(name as u64, &mut data);
+        let data = machine.ipc()[IN_DATA..IN_DATA + length as usize].to_vec();
         let names = NAMES.lock();
         let mut monitors = station.monitors.lock();
         if flags != 0 || monitors.1 != data {
@@ -181,13 +182,13 @@ pub(super) fn call<A: crate::Core>(
         {
             session::write_object_part(desktop.offset, 288, &monitors.0.to_le_bytes());
         }
-        machine.write::<u64>(out as u64, monitors.0);
+        ipc_write_u64(machine.ipc(), OUT, monitors.0);
         return 0;
     }
     if length > 510 || length & 1 != 0 {
         return 0xc000000d;
     }
-    let tid = machine.read::<u32>((state.teb_base + 0x24) as u64);
+    let tid = state.tid;
     let mut object = None;
     let mut result = handle;
     let mut previous = 0;
@@ -214,9 +215,10 @@ pub(super) fn call<A: crate::Core>(
             };
             roots.extend([top, message]);
         }
-        machine.zero(out as u64, 544);
-        machine.write::<u32>(out as u64, roots[0].handle);
-        machine.write::<u32>((out as usize + 4) as u64, roots[1].handle);
+        let ipc = machine.ipc();
+        ipc_zero(ipc, OUT, 544);
+        ipc_write_u32(ipc, OUT, roots[0].handle);
+        ipc_write_u32(ipc, OUT + 4, roots[1].handle);
         return 0;
     }
     if op == 0 {
@@ -256,9 +258,12 @@ pub(super) fn call<A: crate::Core>(
         if kind == 1 && handle != 0 && state.user_objects.get(handle).is_none_or(|p| p.kind != 0) {
             return 0xc0000008;
         }
-        let name: Vec<u16> = (0..length / 2)
-            .map(|i| machine.read::<u16>((name + i * 2) as u64))
-            .collect();
+        let name: Vec<u16> = {
+            let ipc = machine.ipc();
+            (0..(length as usize) / 2)
+                .map(|i| u16::from_le_bytes([ipc[IN_DATA + i * 2], ipc[IN_DATA + i * 2 + 1]]))
+                .collect()
+        };
         if name.is_empty() {
             return 0xc0000033;
         }
@@ -352,16 +357,17 @@ pub(super) fn call<A: crate::Core>(
         object = Some(o);
     }
     if out != 0 {
-        machine.zero(out as u64, 32 + 512);
-        machine.write::<u32>(out as u64, result);
+        let ipc = machine.ipc();
+        ipc_zero(ipc, OUT, 32 + 512);
+        ipc_write_u32(ipc, OUT, result);
         if let Some(o) = object {
-            machine.write::<u32>((out as usize + 4) as u64, o.kind);
-            machine.write::<u32>((out as usize + 8) as u64, previous);
-            machine.write::<u32>((out as usize + 12) as u64, o.name.len() as u32 * 2);
-            machine.write::<u64>((out as usize + 16) as u64, o.id);
-            machine.write::<u64>((out as usize + 24) as u64, o.offset);
+            ipc_write_u32(ipc, OUT + 4, o.kind);
+            ipc_write_u32(ipc, OUT + 8, previous);
+            ipc_write_u32(ipc, OUT + 12, o.name.len() as u32 * 2);
+            ipc_write_u64(ipc, OUT + 16, o.id);
+            ipc_write_u64(ipc, OUT + 24, o.offset);
             for (i, c) in o.name.iter().enumerate() {
-                machine.write::<u16>((out as usize + 32 + i * 2) as u64, *c);
+                ipc[OUT + 32 + i * 2..OUT + 34 + i * 2].copy_from_slice(&c.to_le_bytes());
             }
         }
     }
@@ -384,17 +390,16 @@ pub(super) fn window_call<A: crate::Core>(
     state: &mut WindowsState,
     args: [u32; 6],
 ) -> u32 {
-    let [op, handle, name, length, atom, data] = args;
+    const WIN_DATA: usize = 0;
+    const WIN_NAME: usize = 128;
+    let [op, handle, _, length, atom, _] = args;
     if op == 3 || op == 4 {
         // Window records have separate ownership; these are Wine client objects.
         if !matches!(atom, 2 | 3 | 4 | 8 | 15 | 17) {
             return 0xc000000d;
         }
         if op == 3 {
-            let owner = [
-                machine.read::<u32>((state.teb_base + 0x24) as u64),
-                machine.read::<u32>((state.teb_base + 0x20) as u64),
-            ];
+            let owner = [state.tid, state.pid];
             let Some(handle) = session::allocate_user(0, 0, atom as u16, owner) else {
                 return 0xc000009a;
             };
@@ -402,7 +407,7 @@ pub(super) fn window_call<A: crate::Core>(
                 .user_objects
                 .client_handles
                 .push((handle, atom as u16));
-            machine.write::<u32>(data as u64, handle);
+            ipc_write_u32(machine.ipc(), WIN_DATA, handle);
         } else {
             let Some(i) = state
                 .user_objects
@@ -425,7 +430,7 @@ pub(super) fn window_call<A: crate::Core>(
     if (op > 2 && op != 5) || length > 510 || length & 1 != 0 || atom > 0xffff {
         return 0xc000000d;
     }
-    let tid = machine.read::<u32>((state.teb_base + 0x24) as u64);
+    let tid = state.tid;
     let desktop = state
         .user_objects
         .desktops
@@ -475,6 +480,7 @@ pub(super) fn window_call<A: crate::Core>(
             (w.rect[3] - w.rect[1]) as u32,
             w.unicode,
         ];
+        let ipc = machine.ipc();
         for (i, n) in header
             .into_iter()
             .chain(w.rect.map(|n| n as u32))
@@ -482,7 +488,7 @@ pub(super) fn window_call<A: crate::Core>(
             .chain(tree)
             .enumerate()
         {
-            machine.write::<u32>((data as usize + i * 4) as u64, n);
+            ipc_write_u32(ipc, WIN_DATA + i * 4, n);
         }
         let mut origin = [0i32; 2];
         let mut parent = w.parent;
@@ -492,16 +498,19 @@ pub(super) fn window_call<A: crate::Core>(
             parent = p.parent;
         }
         for (i, n) in w.rect.into_iter().chain(w.client_rect).enumerate() {
-            machine.write::<i32>((data as usize + 96 + i * 4) as u64, n.saturating_add(origin[i % 2]));
+            ipc_write_i32(ipc, WIN_DATA + 96 + i * 4, n.saturating_add(origin[i % 2]));
         }
         return 0;
     }
     let window = &mut roots[index];
     let mut table = atoms::GLOBAL.lock();
     let key = if length != 0 {
-        let units: Vec<u16> = (0..length / 2)
-            .map(|i| machine.read::<u16>((name + i * 2) as u64))
-            .collect();
+        let units: Vec<u16> = {
+            let ipc = machine.ipc();
+            (0..(length as usize) / 2)
+                .map(|i| u16::from_le_bytes([ipc[WIN_NAME + i * 2], ipc[WIN_NAME + i * 2 + 1]]))
+                .collect()
+        };
         let Ok(name) = alloc::string::String::from_utf16(&units) else {
             return 0xc000000d;
         };
@@ -516,14 +525,14 @@ pub(super) fn window_call<A: crate::Core>(
     let key = match key {
         Ok(key) => key,
         Err(_) if op != 1 => {
-            machine.write::<u64>(data as u64, 0);
+            ipc_write_u64(machine.ipc(), WIN_DATA, 0);
             return 0;
         }
         Err(_) => return 0xc000000d,
     };
     let index = window.properties.iter().position(|p| p.atom == key);
     if op == 1 {
-        let value = machine.read::<u64>(data as u64);
+        let value = u64::from_le_bytes(machine.ipc()[WIN_DATA..WIN_DATA + 8].try_into().unwrap());
         if let Some(i) = index {
             window.properties[i].data = value;
             let _ = table.delete(key); // release temporary lookup reference
@@ -540,7 +549,7 @@ pub(super) fn window_call<A: crate::Core>(
             && let Some(i) = index {
                 window.properties.swap_remove(i);
             }
-        machine.write::<u64>(data as u64, value);
+        ipc_write_u64(machine.ipc(), WIN_DATA, value);
     }
     0
 }
@@ -554,10 +563,16 @@ pub(super) fn tree_call<A: crate::Core>(
     state: &mut WindowsState,
     args: [u32; 3],
 ) -> u32 {
-    let [op, params, out] = args;
-    let p: [u32; 16] = core::array::from_fn(|i| machine.read::<u32>((params as usize + i * 4) as u64));
-    let tid = machine.read::<u32>((state.teb_base + 0x24) as u64);
-    let pid = machine.read::<u32>((state.teb_base + 0x20) as u64);
+    const OUT: usize = 64;
+    const DATA: usize = 112;
+    const DATA_CAP: usize = 4096 - DATA;
+    let [op, _, _] = args;
+    let p: [u32; 16] = {
+        let ipc = machine.ipc();
+        core::array::from_fn(|i| ipc_read_u32(ipc, i * 4))
+    };
+    let tid = state.tid;
+    let pid = state.pid;
     let desktop = if op == 2 && p[0] != 0 {
         state.user_objects.get(p[0]).filter(|o| o.kind == 2)
     } else {
@@ -572,7 +587,7 @@ pub(super) fn tree_call<A: crate::Core>(
         return 0xc0000008;
     };
     let mut windows = desktop.windows.lock();
-    machine.zero(out as u64, 32);
+    ipc_zero(machine.ipc(), OUT, 48);
     match op {
         // FindWindowEx enumerates siblings by class; the portable Wine code
         // applies its title filter to this ordered candidate list.
@@ -580,8 +595,12 @@ pub(super) fn tree_call<A: crate::Core>(
             let mut atom = p[2];
             if atom == 0 && p[4] != 0 {
                 if p[4] > 510 || p[4] & 1 != 0 { return 0xc000000d; }
-                let name: Vec<u16> = (0..p[4] / 2)
-                    .map(|i| machine.read::<u16>((p[3] + i * 2) as u64)).collect();
+                let name: Vec<u16> = {
+                    let ipc = machine.ipc();
+                    (0..(p[4] as usize) / 2)
+                        .map(|i| u16::from_le_bytes([ipc[DATA + i * 2], ipc[DATA + i * 2 + 1]]))
+                        .collect()
+                };
                 let Ok(name) = alloc::string::String::from_utf16(&name) else { return 0xc000000d; };
                 let Ok(found) = atoms::USER.lock().lookup(&name, false) else { return 0; };
                 atom = u32::from(found);
@@ -601,14 +620,15 @@ pub(super) fn tree_call<A: crate::Core>(
                 && parent.map_or(w.parent == root || w.parent == message, |p| w.parent == p)
                 && (atom == 0 || w._class.matches_atom(atom)))
                 .map(|w| w.handle).collect();
-            machine.write::<u32>(out as u64, list.len() as u32);
-            if list.len() > p[5] as usize { return 0xc0000023; }
+            let ipc = machine.ipc();
+            ipc_write_u32(ipc, OUT, list.len() as u32);
+            if list.len() > (p[5] as usize).min(DATA_CAP / 4) { return 0xc0000023; }
             for (i, h) in list.into_iter().enumerate() {
-                machine.write::<u32>((p[6] as usize + i * 4) as u64, h);
+                ipc_write_u32(ipc, DATA + i * 4, h);
             }
         }
-        16 => return paint::visible_region(machine, &windows, p, out),
-        13 | 14 => return paint::call(machine, &mut windows, op, p, out),
+        16 => return paint::visible_region(machine.ipc(), &windows, p, OUT, DATA),
+        13 | 14 => return paint::call(machine.ipc(), &mut windows, op, p, OUT, DATA),
         // No layered attributes have been set: Wine expects this error for
         // ordinary windows (and falls back to their normal opaque surface).
         15 => return 0xc0010578,
@@ -620,9 +640,12 @@ pub(super) fn tree_call<A: crate::Core>(
             if p[12] > 510 || p[12] & 1 != 0 {
                 return 0xc000000d;
             }
-            let name: Vec<u16> = (0..p[12] / 2)
-                .map(|i| machine.read::<u16>((p[11] + i * 2) as u64))
-                .collect();
+            let name: Vec<u16> = {
+                let ipc = machine.ipc();
+                (0..(p[12] as usize) / 2)
+                    .map(|i| u16::from_le_bytes([ipc[DATA + i * 2], ipc[DATA + i * 2 + 1]]))
+                    .collect()
+            };
             let Some(class) = state
                 .classes
                 .find(p[2], &name, p[3] as u64 | ((p[4] as u64) << 32))
@@ -677,13 +700,14 @@ pub(super) fn tree_call<A: crate::Core>(
             shared[8..16].copy_from_slice(&class.offset.to_le_bytes());
             shared[16..20].copy_from_slice(&p[7].to_le_bytes());
             session::write_object(window.offset, &shared);
+            let ipc = machine.ipc();
             for (i, n) in [window.handle, parent, owner, class.win_extra]
                 .into_iter()
                 .enumerate()
             {
-                machine.write::<u32>((out as usize + i * 4) as u64, n);
+                ipc_write_u32(ipc, OUT + i * 4, n);
             }
-            machine.write::<u64>((out as usize + 16) as u64, class.client);
+            ipc_write_u64(ipc, OUT + 16, class.client);
             windows.push(window);
         }
         1 => {
@@ -768,12 +792,13 @@ pub(super) fn tree_call<A: crate::Core>(
                     list.retain(|h| windows.iter().any(|w| w.handle == *h && w.tid == p[2]));
                 }
             }
-            machine.write::<u32>(out as u64, list.len() as u32);
-            if list.len() > p[4] as usize {
+            let ipc = machine.ipc();
+            ipc_write_u32(ipc, OUT, list.len() as u32);
+            if list.len() > (p[4] as usize).min(DATA_CAP / 4) {
                 return 0xc0000023;
             }
             for (i, h) in list.into_iter().enumerate() {
-                machine.write::<u32>((p[5] as usize + i * 4) as u64, h);
+                ipc_write_u32(ipc, DATA + i * 4, h);
             }
         }
         3 => {
@@ -803,8 +828,9 @@ pub(super) fn tree_call<A: crate::Core>(
             w.rect = core::array::from_fn(|i| p[4 + i] as i32);
             w.client_rect = core::array::from_fn(|i| p[8 + i] as i32);
             w.paint_flags = p[3] & 7;
-            w.visible_rect = if p[13] >= 16 { core::array::from_fn(|i| machine.read::<i32>((p[12] as usize + i * 4) as u64)) } else { w.rect };
-            w.surface_rect = if p[13] >= 32 { core::array::from_fn(|i| machine.read::<i32>((p[12] as usize + 16 + i * 4) as u64)) } else { w.visible_rect };
+            let ipc = machine.ipc();
+            w.visible_rect = if p[13] >= 16 { core::array::from_fn(|i| ipc_read_u32(ipc, DATA + i * 4) as i32) } else { w.rect };
+            w.surface_rect = if p[13] >= 32 { core::array::from_fn(|i| ipc_read_u32(ipc, DATA + 16 + i * 4) as i32) } else { w.visible_rect };
             if p[2] & 0x40 != 0 {
                 w.style |= 0x10000000;
             }
@@ -813,19 +839,19 @@ pub(super) fn tree_call<A: crate::Core>(
             }
             w.linked = true;
             paint::positioned(w, old_rect, p[2]);
-            machine.write::<u32>(out as u64, w.style);
-            machine.write::<u32>((out as usize + 4) as u64, w.ex_style);
+            ipc_write_u32(ipc, OUT, w.style);
+            ipc_write_u32(ipc, OUT + 4, w.ex_style);
             if p[2] & (0x40 | 8) == 0x40 {
                 // Exposing a parent exposes its visible descendants as well.
                 // Controls created under a hidden dialog have no update region.
                 let mut redraw = [0; 16];
                 redraw[0] = windows[i].handle;
                 redraw[1] = 0x485; // INVALIDATE | ERASE | FRAME | ALLCHILDREN
-                paint::call(machine, &mut windows, 14, redraw, 0);
+                paint::call(ipc, &mut windows, 14, redraw, OUT, DATA);
             }
             let top = paint::surface_window(&windows, i);
             if paint::visible(&windows, top) && windows[top].paint_flags & 1 != 0 {
-                machine.write::<u32>((out as usize + 8) as u64, windows[top].handle);
+                ipc_write_u32(ipc, OUT + 8, windows[top].handle);
             }
             let w = &windows[i];
             if p[2] & 4 == 0 && !matches_handle(w.handle, p[1]) {
@@ -883,9 +909,10 @@ pub(super) fn tree_call<A: crate::Core>(
                 }
                 _ => return 0xc0010585,
             };
-            machine.write::<u64>(out as u64, old);
-            machine.write::<u32>((out as usize + 8) as u64, w.unicode);
-            machine.write::<u32>((out as usize + 12) as u64, w.last_active);
+            let ipc = machine.ipc();
+            ipc_write_u64(ipc, OUT, old);
+            ipc_write_u32(ipc, OUT + 8, w.unicode);
+            ipc_write_u32(ipc, OUT + 12, w.last_active);
             if op == 6 {
                 match offset {
                     -16 => w.style = value as u32,
@@ -908,7 +935,7 @@ pub(super) fn tree_call<A: crate::Core>(
                 if w.pid != pid {
                     return 0xc0000022;
                 }
-                if !p[3].is_multiple_of(16) || p[3] > 16 * 1024 * 1024 {
+                if !p[3].is_multiple_of(16) || p[3] as usize > DATA_CAP {
                     return 0xc000000d;
                 }
                 if w.ex_style & 0x400000 != 0 {
@@ -918,10 +945,11 @@ pub(super) fn tree_call<A: crate::Core>(
                     w.shape = None;
                     return 0;
                 }
+                let ipc = machine.ipc();
                 let mut region = Vec::new();
                 for i in 0..p[3] / 16 {
                     let r: [i32; 4] = core::array::from_fn(|j| {
-                        machine.read::<i32>((p[2] as usize + i as usize * 16 + j * 4) as u64)
+                        ipc_read_u32(ipc, DATA + i as usize * 16 + j * 4) as i32
                     });
                     if r[0] > r[2] || r[1] > r[3] {
                         return 0xc000000d;
@@ -933,8 +961,9 @@ pub(super) fn tree_call<A: crate::Core>(
                 w.shape = Some(region);
                 return 0;
             }
+            let ipc = machine.ipc();
             for (i, n) in w.rect.into_iter().enumerate() {
-                machine.write::<i32>((out as usize + i * 4) as u64, n);
+                ipc_write_i32(ipc, OUT + i * 4, n);
             }
             if p[1] != 0 && w.style & 0x10000000 == 0 {
                 return 0;
@@ -964,13 +993,13 @@ pub(super) fn tree_call<A: crate::Core>(
                 region.push([0; 4]);
             }
             let bytes = region.len() * 16;
-            machine.write::<u32>((out as usize + 16) as u64, bytes as u32);
-            if bytes > p[3] as usize {
+            ipc_write_u32(ipc, OUT + 16, bytes as u32);
+            if bytes > (p[3] as usize).min(DATA_CAP) {
                 return 0x80000005;
             }
             for (i, r) in region.iter().enumerate() {
                 for (j, n) in r.iter().enumerate() {
-                    machine.write::<i32>((p[2] as usize + i * 16 + j * 4) as u64, *n);
+                    ipc_write_i32(ipc, DATA + i * 16 + j * 4, *n);
                 }
             }
         }
@@ -999,8 +1028,9 @@ pub(super) fn tree_call<A: crate::Core>(
                 }
                 Some(windows[j].handle)
             };
-            machine.write::<u32>(out as u64, windows[i].parent);
-            machine.write::<u32>((out as usize + 4) as u64, parent.unwrap_or(0));
+            let ipc = machine.ipc();
+            ipc_write_u32(ipc, OUT, windows[i].parent);
+            ipc_write_u32(ipc, OUT + 4, parent.unwrap_or(0));
             if let Some(parent) = parent {
                 let mut w = windows.remove(i);
                 w.parent = parent;
@@ -1015,19 +1045,20 @@ pub(super) fn tree_call<A: crate::Core>(
             let Some(w) = windows.iter_mut().find(|w| matches_handle(w.handle, p[0])) else {
                 return 0xc0010578;
             };
+            let ipc = machine.ipc();
             if op == 11 {
-                if p[2] > 16 * 1024 * 1024 {
+                if p[2] as usize > DATA_CAP {
                     return 0xc000000d;
                 }
-                w.text = (0..p[2] / 2)
-                    .map(|i| machine.read::<u16>((p[1] as usize + i as usize * 2) as u64))
+                w.text = (0..(p[2] as usize) / 2)
+                    .map(|i| u16::from_le_bytes([ipc[DATA + i * 2], ipc[DATA + i * 2 + 1]]))
                     .collect();
             } else {
-                let bytes = (w.text.len() * 2).min(p[2] as usize);
-                machine.write::<u32>(out as u64, w.text.len() as u32);
-                machine.write::<u32>((out as usize + 4) as u64, bytes as u32);
+                let bytes = (w.text.len() * 2).min((p[2] as usize).min(DATA_CAP));
+                ipc_write_u32(ipc, OUT, w.text.len() as u32);
+                ipc_write_u32(ipc, OUT + 4, bytes as u32);
                 for i in 0..bytes {
-                    machine.write::<u8>((p[1] as usize + i) as u64, w.text[i / 2].to_le_bytes()[i % 2]);
+                    ipc[DATA + i] = w.text[i / 2].to_le_bytes()[i % 2];
                 }
             }
         }
@@ -1089,9 +1120,10 @@ pub(super) fn tree_call<A: crate::Core>(
                     }
                 }
             }
-            machine.write::<u32>(out as u64, hits.len() as u32);
-            for (i, h) in hits.iter().take(p[5] as usize).enumerate() {
-                machine.write::<u32>((p[4] as usize + i * 4) as u64, *h);
+            let ipc = machine.ipc();
+            ipc_write_u32(ipc, OUT, hits.len() as u32);
+            for (i, h) in hits.iter().take((p[5] as usize).min(DATA_CAP / 4)).enumerate() {
+                ipc_write_u32(ipc, DATA + i * 4, *h);
             }
         }
         _ => return 0xc000000d,
@@ -1165,12 +1197,16 @@ pub(super) fn cursor_call<A: crate::Core>(
     state: &mut WindowsState,
     args: [u32; 2],
 ) -> u32 {
-    let [params, out] = args;
-    let p: [u32; 9] = core::array::from_fn(|i| machine.read::<u32>((params as usize + i * 4) as u64));
+    let [_, _] = args;
+    const OUT: usize = 36;
+    let p: [u32; 9] = {
+        let ipc = machine.ipc();
+        core::array::from_fn(|i| ipc_read_u32(ipc, i * 4))
+    };
     if p[0] & !0x3f != 0 {
         return 0xc000000d;
     }
-    let tid = machine.read::<u32>((state.teb_base + 0x24) as u64);
+    let tid = state.tid;
     let Some(desktop) = state
         .user_objects
         .desktops
@@ -1233,6 +1269,7 @@ pub(super) fn cursor_call<A: crate::Core>(
         cursor.changed = (machine.now() / 1_000_000) as u32;
     }
     publish_cursor(&desktop,&cursor);
+    let ipc = machine.ipc();
     for (i, n) in old
         .into_iter()
         .chain([cursor.x as u32, cursor.y as u32])
@@ -1240,7 +1277,7 @@ pub(super) fn cursor_call<A: crate::Core>(
         .chain([cursor.changed])
         .enumerate()
     {
-        machine.write::<u32>((out as usize + i * 4) as u64, n);
+        ipc_write_u32(ipc, OUT + i * 4, n);
     }
     state.mouse_x = cursor.x;
     state.mouse_y = cursor.y;

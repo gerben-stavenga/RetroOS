@@ -147,12 +147,12 @@ pub(in crate::kernel::windows) fn enqueue(
     user_objects::keyboard_state(state, tid, &keys);
 }
 
-pub(super) fn read<A: crate::Core>(
-    machine: &mut A,
+pub(super) fn read(
+    ipc: &mut [u8],
     queue: &mut Queue,
     p: &[u32; 10],
     windows: &[u32],
-    out: u32,
+    out: usize,
 ) -> bool {
     if p[7] != 0 {
         return false;
@@ -167,12 +167,12 @@ pub(super) fn read<A: crate::Core>(
             .position(|m| m.message == 0x12 || hwnd_matches(m.hwnd) && msg_matches(m.message))
         {
             let m = &queue.posted[i];
-            machine.zero(out as u64, 48);
-            machine.write::<u32>(out as u64, m.hwnd);
-            machine.write::<u32>((out as usize + 4) as u64, m.message);
-            machine.write::<u64>((out as usize + 8) as u64, m.wparam);
-            machine.write::<u64>((out as usize + 16) as u64, m.lparam);
-            machine.write::<u32>((out as usize + 24) as u64, MSG_POSTED);
+            ipc_zero(ipc, out, 48);
+            ipc_write_u32(ipc, out, m.hwnd);
+            ipc_write_u32(ipc, out + 4, m.message);
+            ipc_write_u64(ipc, out + 8, m.wparam);
+            ipc_write_u64(ipc, out + 16, m.lparam);
+            ipc_write_u32(ipc, out + 24, MSG_POSTED);
             if p[0] & 1 != 0 {
                 queue.posted.remove(i);
             }
@@ -192,7 +192,7 @@ pub(super) fn read<A: crate::Core>(
     else {
         return false;
     };
-    machine.zero(out as u64, 48);
+    ipc_zero(ipc, out, 48);
     for (i, v) in [
         (0, m.hwnd),
         (1, m.message),
@@ -204,7 +204,7 @@ pub(super) fn read<A: crate::Core>(
         (9, m.time),
         (10, m.id),
     ] {
-        machine.write::<u32>((out as usize + i * 4) as u64, v);
+        ipc_write_u32(ipc, out + i * 4, v);
     }
     true
 }
