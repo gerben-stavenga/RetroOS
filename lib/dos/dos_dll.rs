@@ -44,7 +44,7 @@ use dos_abi::{
     HOST_STACK_PM32_SEL, LOW_MEM_SEL, MAX_CALLBACKS, ROM_CB_BASE_OFF,
     ROM_CB_STRIDE, ROM_COUNTRY_UPCASE_OFF,
     ROM_IPX_ESR_IRET_OFF, ROM_IPX_ESR_RETF_OFF, ROM_RAW_PM_TO_RM_OFF, ROM_RAW_RM_TO_PM_OFF,
-    ROM_RETF16_OFF, ROM_SEG, ROM_SEL, ROM_VEC_OFF, ROM_VM86_DPMI_ENTER_OFF,
+    ROM_IRET_OFF, ROM_RETF16_OFF, ROM_SEG, ROM_SEL, ROM_VM86_DPMI_ENTER_OFF,
     ROM_VM86_XMS_OFF, SharedMouseState, USER_DS, USER_INT_SEL, VGA_USER_REGS_BASE,
     VGA_USER_VRAM_BASE,
 };
@@ -3378,7 +3378,7 @@ extern "C" fn dos_vm86_dispatch(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32)
         frame.flags = flags as u16;
         0
     } else {
-        (ROM_VEC_OFF + vec as u16) as u32
+        ROM_IRET_OFF as u32
     }
 }
 

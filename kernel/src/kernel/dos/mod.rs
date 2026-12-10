@@ -722,7 +722,9 @@ fn dispatch_rom_trap<A: crate::Core>(
     let cs = if mode == UserMode::VM86 { machine::vm86_cs(regs) } else { regs.code_seg() };
     trace_interrupt(mode, cs, regs, 3);
     match (mode, trap) {
-        (UserMode::VM86, RomTrap::Vec(_))     => dos::rm_vector_dispatch(machine, regs),
+        (UserMode::VM86, RomTrap::Vec(v)) => {
+            lib::compact_panic!("VM86: unexpected ROM vector trap {:#04x}", v);
+        }
         (UserMode::VM86, RomTrap::Ctrl(slot)) => dos::rm_ctrl_dispatch(machine, kt, dos, regs, slot),
         (_, RomTrap::Vec(_))                  => { enter_user_irq(machine, regs, 5, 0); thread::KernelAction::Done }
         (_, RomTrap::Ctrl(slot))              => dpmi::pm_stub_dispatch(machine, bios_display, kt, dos, regs, slot),

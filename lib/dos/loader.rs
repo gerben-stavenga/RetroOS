@@ -12,7 +12,7 @@ use dos_abi::{
     LOWMEM_DOS_DATA_BASE, LOWMEM_DOS_DATA_SIZE, LOWMEM_FIRST_MCB_ADDR, LOWMEM_INDOS_FLAG_ADDR,
     LOWMEM_LOL_ADDR, LOWMEM_SFT_ADDR, LOWMEM_VM86_SP_ADDR, LOWMEM_VM86_STACK_TOP, MAX_CALLBACKS,
     ROM_BIOS_INT09_OFF, ROM_BIOS_INT11_OFF, ROM_BIOS_INT12_OFF, ROM_BIOS_INT16_OFF,
-    ROM_BIOS_INT1A_OFF, ROM_BIOS_INT33_OFF, ROM_IRET_OFF, ROM_SEG, ROM_VEC_OFF,
+    ROM_BIOS_INT1A_OFF, ROM_BIOS_INT33_OFF, ROM_IRET_OFF, ROM_SEG,
     ROM_VM86_EOI_MASTER_OFF, ROM_VM86_EOI_SLAVE_OFF, ROM_VM86_INT08_OFF, ROM_VM86_INT10_OFF,
     ROM_VM86_INT13_OFF, ROM_VM86_INT14_OFF, ROM_VM86_INT15_OFF, ROM_VM86_INT20_OFF,
     ROM_VM86_INT21_OFF, ROM_VM86_INT25_26_OFF, ROM_VM86_INT27_OFF, ROM_VM86_INT29_OFF,
@@ -143,8 +143,7 @@ fn init_dos_lowmem(heap_start: u16) {
             flat_write_u16(u32::from(int_num) * 4 + 2, ROM_SEG);
         }
 
-        // Kernel-owned cross-thread shell execute soft INT (`0xF000:FE70 + 0x2E`).
-        flat_write_u16(0x2E * 4, ROM_VEC_OFF + 0x2E);
+        flat_write_u16(0x2E * 4, ROM_IRET_OFF);
         flat_write_u16(0x2E * 4 + 2, ROM_SEG);
 
         // Diskette parameter table (1.44M defaults) pointed at by IVT 1Eh.
@@ -1166,7 +1165,7 @@ pub(crate) fn exec_int21_4b(
                 0x2F => ROM_VM86_INT2F_OFF,
                 0x33 => ROM_BIOS_INT33_OFF,
                 0x67 => ROM_VM86_INT67_OFF,
-                _ => ROM_VEC_OFF + u16::from(int_num),
+                _ => ROM_IRET_OFF,
             };
             unsafe {
                 flat_write_u16((int_num as u32) * 4, off);

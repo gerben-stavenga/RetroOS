@@ -23,10 +23,7 @@
 //! Keyboard and PIC services operate on the DOS machine's virtual devices.
 //! Native video firmware remains isolated in its display workspace.
 
-use crate::Regs;
-use crate::kernel::thread;
-use super::machine::vm86_iret;
-use super::dosabi::ROM_SEG;
+use crate::kernel::dos::dosabi::ROM_SEG;
 
 // ============================================================================
 // BIOS Data Area — a typed Rust projection at linear 0x400 (segment 0x40)
@@ -201,7 +198,7 @@ pub(super) fn install<A: crate::Core>(
             low_mem.write_u16(n * 4 + 2, 0);
             continue;
         }
-        low_mem.write_u16(n * 4, super::dosabi::vector_slot_off(n as u8));
+        low_mem.write_u16(n * 4, dos_abi::ROM_IRET_OFF);
         low_mem.write_u16(n * 4 + 2, ROM_SEG);
     }
     seed_bda(low_mem);
@@ -233,21 +230,4 @@ fn seed_bda(low_mem: &crate::kernel::platform::SharedPages) {
     low_mem.write_u16(Bda::BASE + core::mem::offset_of!(Bda, kb_ring_end), KB_RING_FIRST + 32);
     low_mem.write_u8(Bda::BASE + core::mem::offset_of!(Bda, kb_flags3), KB3_ENHANCED);
     video::seed_video_static_info(low_mem);
-}
-
-// ============================================================================
-// Dispatch
-// ============================================================================
-
-/// Service an INT vector the kernel-DOS dispatcher doesn't own (called from
-/// `rm_vector_dispatch`, CS == `ROM_SEG`). The guest's INT pushed
-/// FLAGS/CS/IP; the stub's `CD 31` trapped with IP = vector*2 + 2. Unless a
-/// service parks or chains, the frame is popped here — IRET semantics, like
-/// the old C BIOS's `interrupt` handlers.
-pub(super) fn dispatch<A: crate::Core>(
-    machine: &mut A,
-    regs: &mut Regs,
-) -> thread::KernelAction {
-    vm86_iret(machine, regs);
-    thread::KernelAction::Done
 }

@@ -14,7 +14,6 @@ pub(crate) use self::lowmem::{
     ROM_SEG, ROM_VEC_COUNT, ROM_VEC_OFF, dos_dll_data_addr, dos_dll_header,
     publish_dfs_to_dll, publish_locale_to_dll,
     reset_pm_vectors_mem, sync_dfs_from_dll,
-    vector_slot_off,
 };
 pub(super) use self::lowmem::{
     font_8x14_addr, font_8x16_addr, font_8x8_addr,
@@ -23,16 +22,6 @@ pub(super) use self::lowmem::{
 };
 pub(super) use self::console::dos_putchar;
 use self::console::log_dos_byte;
-
-/// Dispatch a trapped ROM vector stub (CS == `ROM_SEG`): plain BIOS IRET.
-#[inline(never)]
-pub(super) fn rm_vector_dispatch<A: crate::Core>(
-    machine: &mut A,
-    regs: &mut Regs,
-) -> thread::KernelAction {
-    debug_assert_eq!(vm86_cs(regs), ROM_SEG, "rm_vector_dispatch: CS must be ROM_SEG");
-    super::bios::dispatch(machine, regs)
-}
 
 /// Dispatch INT 31h from the stub array's CONTROL view (CS ==
 /// `ROM_SEG`): the far-call entry points and continuation parks the

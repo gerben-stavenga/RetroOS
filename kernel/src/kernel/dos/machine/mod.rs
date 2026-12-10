@@ -48,50 +48,6 @@ pub fn vm86_ip(regs: &Regs) -> u16 {
     regs.ip32() as u16
 }
 
-#[inline]
-pub fn vm86_sp(regs: &Regs) -> u16 {
-    regs.sp32() as u16
-}
-
-#[inline]
-pub fn set_vm86_cs(regs: &mut Regs, cs: u16) {
-    regs.set_cs32(cs as u32);
-}
-
-#[inline]
-pub fn set_vm86_ip(regs: &mut Regs, ip: u16) {
-    regs.set_ip32(ip as u32);
-}
-
-#[inline]
-pub fn set_vm86_sp(regs: &mut Regs, sp: u16) {
-    let full = (regs.sp32() & 0xFFFF_0000) | sp as u32;
-    regs.set_sp32(full);
-}
-
-#[inline]
-pub fn set_vm86_flags(regs: &mut Regs, flags: u32) {
-    // `flags` is the guest's view: its IF intent is in bit 9. Map it to VIF
-    // (bit 19) and set the low-16 status flags; the upper EFLAGS (VM/VIP/VIF
-    // handled below) are preserved. Canonical bit 9 is PINNED TO 1 — the host
-    // always runs the guest interruptible, the guest's IF is VIF — so a
-    // canonical flags word is well-formed wherever it lands in a frame,
-    // and bit 9 never carries guest state.
-    let want_vif = flags & eflags::IF_FLAG != 0;
-    // The guest's IOPL bits (12-13) are NOT real state: under VME the VM86 flags
-    // image reads back IOPL=3 regardless of the pinned real IOPL=1 (KVM), while
-    // TCG hands back the literal 1. Never trust them — preserve the kernel-owned
-    // virtual IOPL already in the frame (restored from the VIOPL stash on entry),
-    // the same reason bit 9 (IF) is forced and routed through VIF.
-    let viopl = regs.frame.rflags & (eflags::IOPL_MASK as u64);
-    regs.frame.rflags = (regs.frame.rflags & !0xFFFF)
-        | ((flags as u64 & 0xFFFF) & !((eflags::IF_FLAG | eflags::IOPL_MASK) as u64))
-        | eflags::IF_FLAG as u64
-        | viopl;
-    if want_vif { regs.frame.rflags |= eflags::VIF_FLAG as u64; }
-    else        { regs.frame.rflags &= !(eflags::VIF_FLAG as u64); }
-}
-
 /// Initial EFLAGS for a new VM86 process or isolated BIOS context:
 /// VM set, the guest's virtual IF on, canonical IF pinned to 1, and the
 /// current virtual IOPL riding along. DPMI RM calls must instead load their
@@ -601,30 +557,6 @@ pub fn queue_irq<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, _regs: &mu
         Irq::Msi(_) => {}
     }
 }
-
-/// Read a u16 from a real-mode seg:off address.
-pub fn read_u16<A: crate::Core>(machine: &mut A, seg: u32, off: u32) -> u16 {
-    machine.read::<u16>(((seg << 4) + off) as u64)
-}
-
-/// Pop a u16 from the VM86 stack (SS:SP).
-pub fn vm86_pop<A: crate::Core>(machine: &mut A, regs: &mut Regs) -> u16 {
-    let sp = vm86_sp(regs);
-    let val = read_u16(machine, regs.ss32(), sp as u32);
-    set_vm86_sp(regs, sp.wrapping_add(2));
-    val
-}
-
-/// Return from a 16-bit VM86 interrupt, restoring IP, CS and virtual FLAGS.
-pub fn vm86_iret<A: crate::Core>(machine: &mut A, regs: &mut Regs) {
-    let ip = vm86_pop(machine, regs);
-    let cs = vm86_pop(machine, regs);
-    let flags = vm86_pop(machine, regs);
-    set_vm86_ip(regs, ip);
-    set_vm86_cs(regs, cs);
-    set_vm86_flags(regs, u32::from(flags));
-}
-
 
 // GP-fault monitor lives in `arch/monitor.rs` now. Kernel only sees the
 // resulting `KernelEvent`s via `do_arch_execute()`; the completion helpers
