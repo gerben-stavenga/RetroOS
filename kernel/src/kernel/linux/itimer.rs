@@ -86,8 +86,6 @@ pub(super) fn poll<A: crate::Core>(
     let was_blocked = kt.state == thread::ThreadState::Blocked;
     async_io::interrupt(kt, &mut linux.async_io, regs);
     if was_blocked {
-        linux.wait_status_ptr = 0;
-        linux.waiting_child = None;
         regs.rax = (-4i64) as u64;
     }
     if !signals::deliver(machine, linux, kt.tid, regs, 14, 128, 0) {

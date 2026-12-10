@@ -88,6 +88,13 @@ const SYS_LINUX_MEM_OP: u32 = 50;
 const SYS_LINUX_ID_OP: u32 = 51;
 const SYS_LINUX_FLOCK: u32 = 52;
 const SYS_LINUX_KILL: u32 = 53;
+#[cfg(target_arch = "x86_64")]
+const SYS_LINUX_SPLICE: u32 = 54;
+#[cfg(target_arch = "x86_64")]
+const SYS_LINUX_FUTEX: u32 = 55;
+const SYS_LINUX_SET_TID_ADDRESS: u32 = 56;
+const SYS_LINUX_EXIT: u32 = 57;
+const SYS_LINUX_WAIT4_POLL: u32 = 58;
 #[cfg(target_arch = "x86")]
 const SYS_LINUX32_LEGACY: u32 = 0x100;
 
@@ -2724,6 +2731,134 @@ fn sys_kill(op: u32, a0: u32, a1: u32, a2: u32) -> i64 {
     (unsafe { linux_os_syscall(SYS_LINUX_KILL, op, a0, a1, 0, 0) }) as i64
 }
 
+// ---------------------------------------------------------------------------
+// splice, futex, set_tid_address, exit/exit_group, wait4/waitpid
+// ---------------------------------------------------------------------------
+
+#[cfg(target_arch = "x86_64")]
+fn sys_splice(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i64 {
+    let start_gen = (unsafe { linux_os_syscall(SYS_LINUX_YIELD, 2, 0, 0, 0, 0) }) as u32;
+    loop {
+        ipc_write_u64(0, a0);
+        ipc_write_u64(8, a1);
+        ipc_write_u64(16, a2);
+        ipc_write_u64(24, a3);
+        ipc_write_u64(32, a4);
+        ipc_write_u64(40, a5);
+        let rc = unsafe { linux_os_syscall(SYS_LINUX_SPLICE, 0, 0, 0, 0, 0) };
+        if rc == ERESTARTSYS_INTERNAL {
+            let y = unsafe { linux_os_syscall(SYS_LINUX_YIELD, 1, start_gen, 0, 0, 0) };
+            if y < 0 {
+                return y as i64;
+            }
+            continue;
+        }
+        return rc as i64;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn sys_futex(uaddr: u64, raw_op: u64, val: u64, timeout_ptr: u64) -> i64 {
+    let op = (raw_op as u32) & 0x7f;
+    let private = (raw_op & 128) != 0;
+    match op {
+        0 | 9 => {
+            let mut cur_bytes = [0u8; 4];
+            if !copy_from_user(&mut cur_bytes, uaddr as usize) {
+                return -EFAULT;
+            }
+            let cur = u32::from_le_bytes(cur_bytes);
+            if cur != val as u32 {
+                return -EAGAIN;
+            }
+            let until = if timeout_ptr == 0 {
+                u64::MAX
+            } else {
+                let t = match parse_timespec_ns(timeout_ptr as usize, true) {
+                    Ok(ns) => ns,
+                    Err(e) => return e,
+                };
+                if op == 9 { t } else { kernel_now_ns().saturating_add(t) }
+            };
+            if private {
+                ipc_write_u64(0, uaddr);
+                ipc_write_u64(8, val);
+                ipc_write_u64(16, until);
+                (unsafe { linux_os_syscall(SYS_LINUX_FUTEX, 0, 0, 0, 0, 0) }) as i64
+            } else {
+                // Shared futex: poll in Ring-3 with interruptible yield.
+                let start_gen = (unsafe { linux_os_syscall(SYS_LINUX_YIELD, 2, 0, 0, 0, 0) }) as u32;
+                loop {
+                    if !copy_from_user(&mut cur_bytes, uaddr as usize) {
+                        return -EFAULT;
+                    }
+                    if u32::from_le_bytes(cur_bytes) != val as u32 {
+                        return 0;
+                    }
+                    if until != u64::MAX && kernel_now_ns() >= until {
+                        return -110; // ETIMEDOUT
+                    }
+                    let y = unsafe { linux_os_syscall(SYS_LINUX_YIELD, 1, start_gen, 0, 0, 0) };
+                    if y < 0 {
+                        return y as i64;
+                    }
+                }
+            }
+        }
+        1 | 10 => {
+            ipc_write_u64(0, uaddr);
+            ipc_write_u64(8, val);
+            ipc_write_u64(16, 0);
+            (unsafe { linux_os_syscall(SYS_LINUX_FUTEX, 1, 0, 0, 0, 0) }) as i64
+        }
+        _ => -ENOSYS,
+    }
+}
+
+fn sys_set_tid_address(tidptr: u64) -> i64 {
+    ipc_write_u64(0, tidptr);
+    (unsafe { linux_os_syscall(SYS_LINUX_SET_TID_ADDRESS, 0, 0, 0, 0, 0) }) as i64
+}
+
+fn sys_exit(is_group: bool, code: u32) -> i64 {
+    let rc = unsafe { linux_os_syscall(SYS_LINUX_EXIT, u32::from(is_group), code, 0, 0, 0) };
+    if rc == 1 {
+        let ptr = ipc_read_u64(0) as usize;
+        if ptr != 0 {
+            let _ = copy_to_user(ptr, &0u32.to_le_bytes());
+        }
+        return (unsafe { linux_os_syscall(SYS_LINUX_EXIT, u32::from(is_group), code, 0, 0, 0) }) as i64;
+    }
+    rc as i64
+}
+
+fn sys_wait4(pid: u32, status_ptr: usize, options: u32) -> i64 {
+    if status_ptr != 0 && !valid_range(status_ptr, 4) {
+        return -EFAULT;
+    }
+    let start_gen = (unsafe { linux_os_syscall(SYS_LINUX_YIELD, 2, 0, 0, 0, 0) }) as u32;
+    loop {
+        let rc = unsafe { linux_os_syscall(SYS_LINUX_WAIT4_POLL, pid, options, 0, 0, 0) };
+        if rc > 0 {
+            if status_ptr != 0 {
+                let code = ipc_read_u32(0) as i32;
+                let wstatus = if (-64..0).contains(&code) { -code } else { (code & 0xff) << 8 };
+                if !copy_to_user(status_ptr, &wstatus.to_le_bytes()) {
+                    return -EFAULT;
+                }
+            }
+            return rc as i64;
+        }
+        if rc < 0 || (options & 1 != 0) {
+            return rc as i64;
+        }
+        let y = unsafe { linux_os_syscall(SYS_LINUX_YIELD, 1, start_gen, 0, 0, 0) };
+        if y < 0 {
+            return y as i64;
+        }
+    }
+}
+
 #[cfg(target_arch = "x86_64")]
 #[unsafe(no_mangle)]
 pub extern "C" fn linux_dispatch64(frame: *mut SyscallFrame) -> i64 {
@@ -2777,6 +2912,8 @@ pub extern "C" fn linux_dispatch64(frame: *mut SyscallFrame) -> i64 {
         53 => sys_socketpair(f.a0 as u32, f.a1 as u32, f.a2 as u32, f.a3 as usize),
         54 => sys_setsockopt(f.a0 as u32, f.a1 as u32, f.a2 as u32, f.a3 as usize, f.a4 as usize),
         55 => sys_getsockopt(f.a0 as u32, f.a1 as u32, f.a2 as u32, f.a3 as usize, f.a4 as usize),
+        60 => sys_exit(false, f.a0 as u32),
+        61 => sys_wait4(f.a0 as u32, f.a1 as usize, f.a2 as u32),
         62 => sys_kill(0, f.a0 as u32, f.a1 as u32, 0),
         63 => sys_uname(f.a0 as usize, b"x86_64"),
         72 => sys_fcntl(f.a0 as u32, f.a1 as u32, f.a2 as usize, true),
@@ -2820,12 +2957,15 @@ pub extern "C" fn linux_dispatch64(frame: *mut SyscallFrame) -> i64 {
         188..=199 => sys_xattr(f.a0 as usize, (f.nr - 188) as u32),
         200 => sys_kill(1, f.a0 as u32, f.a1 as u32, 0),
         201 => sys_time(f.a0 as usize, true),
+        202 => sys_futex(f.a0, f.a1, f.a2, f.a3),
         204 => sys_sched_getaffinity(f.a1 as usize, f.a2 as usize),
         217 => sys_getdents64(f.a0 as u32, f.a1 as usize, f.a2 as usize),
+        218 => sys_set_tid_address(f.a0),
         221 | 273 => 0,
         228 => sys_clock_gettime(f.a0, f.a1 as usize, true),
         229 => sys_clock_getres(f.a0, f.a1 as usize, true),
         230 => sys_nanosleep(f.a2 as usize, f.a3 as usize, true, f.a1 & 1 != 0),
+        231 => sys_exit(true, f.a0 as u32),
         232 | 281 => sys_epoll_wait(f.a0 as u32, f.a1 as usize, f.a2 as usize, f.a3 as i32),
         233 => sys_epoll_ctl(f.a0 as u32, f.a1 as u32, f.a2 as u32, f.a3 as usize),
         234 => sys_kill(2, f.a0 as u32, f.a1 as u32, f.a2 as u32),
@@ -2840,6 +2980,7 @@ pub extern "C" fn linux_dispatch64(frame: *mut SyscallFrame) -> i64 {
         268 => sys_path_op(2, f.a0 as u32, f.a1 as usize, f.a2 as u32, 0),
         269 | 439 => sys_faccessat(f.a0 as u32, f.a1 as usize, f.a2 as u32),
         270 => sys_pselect6(f.a0 as usize, f.a1 as usize, f.a2 as usize, f.a3 as usize, f.a4 as usize, f.a5 as usize, true),
+        275 => sys_splice(f.a0, f.a1, f.a2, f.a3, f.a4, f.a5),
         280 => sys_utimensat(f.a0 as u32, f.a1 as usize, f.a2 as usize, f.a3 as u32, true),
         283 => (unsafe { linux_os_syscall(SYS_LINUX_ASYNC_CREATE_CTL, 2, f.a0 as u32, f.a1 as u32, 0, 0) }) as i64,
         286 => sys_timerfd_time(true, f.a0 as u32, f.a1 as u32, f.a2 as usize, f.a3 as usize),
@@ -2879,10 +3020,12 @@ pub struct SyscallFrame32 {
 pub extern "C" fn linux_dispatch32(frame: *mut SyscallFrame32) -> i32 {
     let f = unsafe { &*frame };
     let res: Option<i64> = match f.nr {
+        1 => Some(sys_exit(false, f.a0)),
         3 => Some(sys_read(f.a0, f.a1 as usize, f.a2 as usize)),
         4 => Some(sys_write(f.a0, f.a1 as usize, f.a2 as usize)),
         5 => Some(sys_openat(AT_FDCWD, f.a0 as usize, f.a1, f.a2)),
         6 => Some(sys_fd_simple(0, f.a0, 0, 0)),
+        7 => Some(sys_wait4(f.a0, f.a1 as usize, f.a2)),
         8 => Some(sys_openat(AT_FDCWD, f.a0 as usize, 0x241, f.a1)),
         9 => Some(sys_dual_path_op(1, AT_FDCWD, f.a0 as usize, AT_FDCWD, f.a1 as usize, 0)),
         10 => Some(sys_path_op(1, AT_FDCWD, f.a0 as usize, 0, 0)),
@@ -2963,6 +3106,7 @@ pub extern "C" fn linux_dispatch32(frame: *mut SyscallFrame32) -> i32 {
         106 => Some(sys_fstatat(AT_FDCWD, f.a0 as usize, f.a1 as usize, 0, 2)),
         107 => Some(sys_fstatat(AT_FDCWD, f.a0 as usize, f.a1 as usize, 0x100, 2)),
         108 => Some(sys_fstat(f.a0, f.a1 as usize, 2)),
+        114 => Some(sys_wait4(f.a0, f.a1 as usize, f.a2)),
         116 => Some(sys_sysinfo(f.a0 as usize, false)),
         118 | 148 => Some(sys_fd_simple(4, f.a0, 0, 0)),
         122 => Some(sys_uname(f.a0 as usize, b"i686")),
@@ -3001,6 +3145,8 @@ pub extern "C" fn linux_dispatch32(frame: *mut SyscallFrame32) -> i32 {
         226..=237 => Some(sys_xattr(f.a0 as usize, f.nr - 226)),
         238 => Some(sys_kill(1, f.a0, f.a1, 0)),
         243 => Some(sys_set_thread_area(f.a0 as usize)),
+        252 => Some(sys_exit(true, f.a0)),
+        258 => Some(sys_set_tid_address(f.a0 as u64)),
         265 => Some(sys_clock_gettime(f.a0 as u64, f.a1 as usize, false)),
         266 => Some(sys_clock_getres(f.a0 as u64, f.a1 as usize, false)),
         268 => Some(sys_statfs(f.a0 as usize, f.a1 as usize, f.a2 as usize, false, false, true)),

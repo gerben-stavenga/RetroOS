@@ -10,18 +10,6 @@ use alloc::{
 };
 use spin::Mutex;
 const FIRST_FD: i32 = 1024;
-fn futex_value<A: crate::Core>(machine: &mut A, address: u64) -> Option<u32> {
-    let mut bytes = [0; 4];
-    high_memory::copy_from(machine, address, &mut bytes).then_some(u32::from_le_bytes(bytes))
-}
-fn timespec_ns<A: crate::Core>(machine: &mut A, address: u64) -> Result<u64, i32> {
-    let mut bytes = [0; 16];
-    if !high_memory::copy_from(machine, address, &mut bytes) { return Err(-EFAULT); }
-    let seconds = i64::from_le_bytes(bytes[..8].try_into().unwrap());
-    let nanos = i64::from_le_bytes(bytes[8..].try_into().unwrap());
-    if seconds < 0 || !(0..1_000_000_000).contains(&nanos) { return Err(-EINVAL); }
-    Ok((seconds as u64).saturating_mul(1_000_000_000).saturating_add(nanos as u64))
-}
 pub(super) fn proc_slots(state: &State) -> usize { state.handles.len() }
 pub(super) fn proc_target(state: &State, fd: usize) -> Option<Vec<u8>> {
     let label = match descriptor(state, i32::try_from(fd).ok()?)? {
@@ -34,9 +22,7 @@ pub(super) fn proc_target(state: &State, fd: usize) -> Option<Vec<u8>> {
 #[derive(Clone, Copy)]
 enum Wait {
     Ready,
-    Futex(u64, Option<u32>, u64),
-    Splice,
-    Child(i32, u64),
+    Futex(u64, u64),
     Exited,
 }
 struct Context {
@@ -46,7 +32,6 @@ struct Context {
     comm: [u8; 16],
     clear_tid: u64,
     wait: Wait,
-    splice: Option<super::splice::Request>,
 }
 #[derive(Clone)]
 struct Watch {
@@ -95,9 +80,7 @@ pub(super) fn debug_waits<A: crate::Core>(kt: &thread::KernelThread<A>, state: &
     for context in &state.contexts {
         let (kind, value, deadline) = match context.wait {
             Wait::Ready => ("ready", 0, 0),
-            Wait::Futex(address, _, deadline) => ("futex", address, deadline),
-            Wait::Splice => ("splice", 0, 0),
-            Wait::Child(pid, _) => ("child", pid as u64, 0),
+            Wait::Futex(address, deadline) => ("futex", address, deadline),
             Wait::Exited => continue,
         };
         let name = &context.comm[..context.comm.iter().position(|&byte| byte == 0).unwrap_or(context.comm.len())];
@@ -131,7 +114,6 @@ fn ensure<A: crate::Core>(
         comm: kt.comm,
         clear_tid: 0,
         wait: Wait::Ready,
-        splice: None,
     });
     s.next_thread = 1;
 
@@ -539,6 +521,80 @@ pub(super) fn prctl_name_ipc<A: crate::Core>(
     }
 }
 
+pub(super) fn futex_ipc<A: crate::Core>(
+    machine: &mut A,
+    kt: &mut thread::KernelThread<A>,
+    linux: &mut LinuxState,
+    regs: &mut Regs,
+    op: u32,
+    uaddr: u64,
+    val_or_count: u64,
+    until: u64,
+) -> Option<i32> {
+    if op == 0 {
+        let s = &mut linux.async_io;
+        ensure(machine, kt, s, regs);
+        s.contexts[s.active].wait = Wait::Futex(uaddr, until);
+        regs.rax = 0;
+        schedule(machine, kt, linux, regs, false);
+        None
+    } else {
+        let s = &mut linux.async_io;
+        let mut n = 0u64;
+        for c in &mut s.contexts {
+            if matches!(c.wait, Wait::Futex(addr, _) if addr == uaddr) && n < val_or_count {
+                c.wait = Wait::Ready;
+                c.regs.rax = 0;
+                n += 1;
+            }
+        }
+        Some(n as i32)
+    }
+}
+
+pub(super) fn set_tid_address_ipc<A: crate::Core>(
+    machine: &mut A,
+    kt: &thread::KernelThread<A>,
+    s: &mut State,
+    regs: &Regs,
+    tidptr: u64,
+) -> i32 {
+    ensure(machine, kt, s, regs);
+    s.contexts[s.active].clear_tid = tidptr;
+    s.contexts[s.active].id
+}
+
+/// Exit the current shared-address-space thread. Returns:
+/// - `Ok(Some(ptr))` if `clear_tid != 0` so Ring-3 zeroes `*ptr` and calls again
+/// - `Ok(None)` if switched to another runnable thread
+/// - `Err(action)` if all threads have exited (`KernelAction::Exit`)
+pub(super) fn exit_thread_ipc<A: crate::Core>(
+    machine: &mut A,
+    kt: &mut thread::KernelThread<A>,
+    linux: &mut LinuxState,
+    regs: &mut Regs,
+    code: i32,
+) -> Result<Option<u64>, thread::KernelAction> {
+    let s = &mut linux.async_io;
+    if s.contexts.is_empty() {
+        return Err(thread::KernelAction::Exit(code));
+    }
+    let c = &mut s.contexts[s.active];
+    if c.clear_tid != 0 {
+        let ptr = core::mem::replace(&mut c.clear_tid, 0);
+        return Ok(Some(ptr));
+    }
+    c.wait = Wait::Exited;
+    s.exited_tasks.push(c.id);
+    linux.parent_death.retire(c.id);
+    if s.contexts.iter().all(|c| matches!(c.wait, Wait::Exited)) {
+        return Err(thread::KernelAction::Exit(code));
+    }
+    regs.rax = 0;
+    schedule(machine, kt, linux, regs, true);
+    Ok(None)
+}
+
 pub(super) fn call<A: crate::Core>(
     machine: &mut A,
     kt: &mut thread::KernelThread<A>,
@@ -584,19 +640,6 @@ pub(super) fn call<A: crate::Core>(
             3 => 0x802,
             _ => -EINVAL,
         },
-        275 => {
-            let request = match super::splice::Request::new(kt, a) {
-                Ok(request) => request,
-                Err(error) => return Some(SyscallResult::val(-error)),
-            };
-            if let Some(result) = request.step() { result }
-            else {
-                ensure(machine, kt, s, regs);
-                s.contexts[s.active].splice = Some(request);
-                s.contexts[s.active].wait = Wait::Splice;
-                0
-            }
-        }
         56 if a.a0 & 0x100 != 0 && a.a0 != 0x4111 => {
             // CLONE_VM threads require shared files, signal handlers and group.
             const SHARED: u64 = 0x100 | 0x200 | 0x400 | 0x800 | 0x10000;
@@ -638,7 +681,6 @@ pub(super) fn call<A: crate::Core>(
                         0
                     },
                     wait: Wait::Ready,
-                    splice: None,
                 };
                 if let Some(index) = reuse {
                     s.contexts[index] = context;
@@ -646,76 +688,6 @@ pub(super) fn call<A: crate::Core>(
                     s.contexts.push(context);
                 }
                 id
-            }
-        }
-        186 => {
-            if s.contexts.is_empty() {
-                kt.tid
-            } else {
-                s.contexts[s.active].id
-            }
-        }
-        218 => {
-            ensure(machine, kt, s, regs);
-            s.contexts[s.active].clear_tid = a.a0;
-            s.contexts[s.active].id
-        }
-        60 if !s.contexts.is_empty() => {
-            let c = &mut s.contexts[s.active];
-            if c.clear_tid != 0 {
-                let _ = high_memory::copy_to(machine, c.clear_tid, &0u32.to_le_bytes());
-            }
-            c.wait = Wait::Exited;
-            s.exited_tasks.push(c.id);
-            linux.parent_death.retire(c.id);
-            if s.contexts.iter().all(|c| matches!(c.wait, Wait::Exited)) {
-                return Some(SyscallResult::act(
-                    0,
-                    thread::KernelAction::Exit(a.a0 as u8 as i32),
-                ));
-            }
-            0
-        }
-        202 => {
-            let op = a.a1 as u32 & 0x7f;
-            match op {
-                0 | 9 => {
-                    let Some(value) = futex_value(machine, a.a0) else { return Some(SyscallResult::val(-EFAULT)); };
-                    if value != a.a2 as u32 {
-                        -11
-                    } else {
-                        ensure(machine, kt, s, regs);
-                        let until = if a.a3 == 0 {
-                            u64::MAX
-                        } else {
-                            let time = match timespec_ns(machine, a.a3) {
-                                Ok(time) => time,
-                                Err(error) => return Some(SyscallResult::val(error)),
-                            };
-                            if op == 9 {
-                                time
-                            } else {
-                                machine.now().saturating_add(time)
-                            }
-                        };
-                        s.contexts[s.active].wait = Wait::Futex(a.a0, (a.a1 & 128 == 0).then_some(a.a2 as u32), until);
-                        0
-                    }
-                }
-                1 | 10 => {
-                    let mut n = 0;
-                    for c in &mut s.contexts {
-                        if matches!(c.wait, Wait::Futex(addr, _, _) if addr == a.a0)
-                            && n < a.a2
-                        {
-                            c.wait = Wait::Ready;
-                            c.regs.rax = 0;
-                            n += 1;
-                        }
-                    }
-                    n as i32
-                }
-                _ => -ENOSYS,
             }
         }
         _ => return None,
@@ -744,33 +716,7 @@ pub(super) fn after_io<A: crate::Core>(kt: &thread::KernelThread<A>, linux: &mut
 
 pub(super) fn parked(state: &State) -> bool { state.parked }
 
-/// wait4 blocks the calling user thread, not the whole shared-address-space
-/// process. Child-table access and status writes happen with the process root
-/// active in the executor, outside the syscall handler's task-table borrow.
-pub(super) fn wait_child<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>,
-    linux: &mut LinuxState, regs: &mut Regs, pid: i32, status: u64)
-{
-    ensure(machine, kt, &mut linux.async_io, regs);
-    let s = &mut linux.async_io;
-    s.contexts[s.active].wait = Wait::Child(pid, status);
-    s.children_changed = true;
-    schedule(machine, kt, linux, regs, false);
-}
-
 pub(super) fn children_changed(state: &mut State) { state.children_changed = true; }
-pub(super) fn take_child_changes(state: &mut State) -> bool { core::mem::take(&mut state.children_changed) }
-
-pub(super) fn next_child_wait(state: &State, start: usize) -> Option<(usize, i32, u64)> {
-    state.contexts.iter().enumerate().skip(start).find_map(|(index, context)| {
-        if let Wait::Child(pid, status) = context.wait { Some((index, pid, status)) } else { None }
-    })
-}
-
-pub(super) fn complete_child_wait(state: &mut State, index: usize, result: i32) {
-    let context = &mut state.contexts[index];
-    context.regs.rax = result as i64 as u64;
-    context.wait = Wait::Ready;
-}
 pub(super) fn current_id(state: &State, process: i32) -> i32 {
     state.contexts.get(state.active).map_or(process, |context| context.id)
 }
@@ -782,7 +728,6 @@ pub(super) fn interrupt(kt: &mut thread::KernelThread<impl crate::Core>, s: &mut
         && !matches!(context.wait, Wait::Ready | Wait::Exited) {
         if s.parked { *regs = context.regs; }
         context.wait = Wait::Ready;
-        context.splice = None;
         regs.rax = (-4i64) as u64;
     }
     s.parked = false;
@@ -817,27 +762,10 @@ pub(super) fn schedule<A: crate::Core>(
     let now = machine.now();
     for i in 0..s.contexts.len() {
         let result = match s.contexts[i].wait {
-            Wait::Futex(addr, val, end) => {
-                // Private waiters are made runnable by FUTEX_WAKE, not by
-                // polling user memory at every syscall/IRQ. Large JVMs have
-                // hundreds of sleeping waiters. Retain shared-memory polling
-                // for the existing cross-process fallback.
-                match val {
-                    Some(expected) => match futex_value(machine, addr) {
-                        None => Some(-EFAULT),
-                        Some(value) if value != expected => Some(0),
-                        _ if now >= end => Some(-110),
-                        _ => None,
-                    },
-                    None if now >= end => Some(-110),
-                    None => None,
-                }
-            }
-            Wait::Splice => s.contexts[i].splice.as_ref().unwrap().step(),
+            Wait::Futex(_, end) if now >= end => Some(-110),
             _ => None,
         };
         if let Some(result) = result {
-            s.contexts[i].splice = None;
             s.contexts[i].regs.rax = result as i64 as u64;
             s.contexts[i].wait = Wait::Ready;
         }
@@ -963,7 +891,7 @@ pub(super) fn exec_state(s: &State) -> State {
 /// timerfd a waiter depends on contributes its next future expiry.
 pub(super) fn next_deadline(state: &State, _now: u64) -> Option<u64> {
     state.contexts.iter().filter_map(|context| match context.wait {
-        Wait::Futex(_, _, end) => (end != u64::MAX).then_some(end),
+        Wait::Futex(_, end) => (end != u64::MAX).then_some(end),
         _ => None,
     }).min()
 }
@@ -990,7 +918,6 @@ pub(super) fn wake_signal<A: crate::Core>(kt: &mut thread::KernelThread<A>, stat
     if let Some((index, context)) = state.contexts.iter_mut().enumerate().find(|(_, context)| context.id == target)
         && !matches!(context.wait, Wait::Ready | Wait::Exited) {
         context.wait = Wait::Ready;
-        context.splice = None;
         context.regs.rax = (-4i64) as u64;
         if index == state.active && !state.parked { kt.vcpu.regs.rax = (-4i64) as u64; }
     }

@@ -275,7 +275,6 @@ pub(super) fn poll<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThrea
     let interrupted = kt.state == thread::ThreadState::Blocked || linux.has_blocked_work();
     async_io::interrupt(kt, &mut linux.async_io, regs);
     if interrupted {
-        linux.wait_status_ptr = 0; linux.waiting_child = None;
         regs.rax = (-4i64) as u64;
     }
     let delivered = if signal == 9 { false }

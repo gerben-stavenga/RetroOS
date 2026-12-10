@@ -143,10 +143,6 @@ pub struct LinuxState {
     pub tls_base: u32,
     pub tls_limit: u32,
     pub tls_limit_in_pages: bool,
-    pub wait_status_ptr: u64,            // Deferred wait4 status write
-    pub wait_exit_code: i32,
-    waiting_child: Option<i32>,
-    reap_child: Option<usize>,
     /// VFS-form cwd (lowercase, forward-slash, no leading/trailing slash).
     /// Linux personality stores cwd here; DOS personality stores it inside
     /// `DosState.dfs` in DOS-form (uppercase, backslash). KernelThread carries
@@ -195,10 +191,6 @@ impl LinuxState {
             tls_base: 0,
             tls_limit: 0,
             tls_limit_in_pages: false,
-            wait_status_ptr: 0,
-            wait_exit_code: 0,
-            waiting_child: None,
-            reap_child: None,
             cwd: [0; vfs::PATH_KEY_MAX],
             cwd_len: 0,
             exec_path: [0; vfs::PATH_KEY_MAX],
@@ -240,28 +232,19 @@ impl LinuxState {
         async_io::needs_poll(&self.async_io)
     }
     pub(crate) fn has_blocked_work(&self) -> bool {
-        self.waiting_child.is_some()
-            || async_io::parked(&self.async_io)
+        async_io::parked(&self.async_io)
     }
 
     pub(crate) fn borrowed_space_owner(&self) -> Option<usize> { self.vfork_parent }
-    pub(crate) fn has_deferred_resume(&self) -> bool {
-        self.reap_child.is_some() && self.wait_status_ptr != 0
-    }
+    pub(crate) fn has_deferred_resume(&self) -> bool { false }
 
     pub(crate) fn borrows_space_from(&self, parent: usize) -> bool {
         self.vfork_parent == Some(parent)
     }
 
-    pub(crate) fn waits_for_child(&self, child: i32) -> bool {
-        self.waiting_child.is_some_and(|pid| pid == -1 || pid == child)
-    }
+    pub(crate) fn waits_for_child(&self, _child: i32) -> bool { false }
 
-    pub(crate) fn child_wait_completed(&mut self, child: usize, code: i32) {
-        self.waiting_child = None;
-        self.wait_exit_code = code;
-        self.reap_child = Some(child);
-    }
+    pub(crate) fn child_wait_completed(&mut self, _child: usize, _code: i32) {}
 
     pub fn close_virtual_fds(&mut self) { self.async_io = async_io::State::default(); }
 
@@ -293,10 +276,6 @@ impl LinuxState {
                 self.tls_entry, self.tls_base,
                 self.tls_limit, self.tls_limit_in_pages,
             );
-        }
-        if self.reap_child.is_some() && self.wait_status_ptr != 0 {
-            machine.write::<i32>(self.wait_status_ptr, wait_status(self.wait_exit_code));
-            self.wait_status_ptr = 0;
         }
     }
 
@@ -2042,6 +2021,70 @@ fn handle_linux_rt_int3<A: crate::Core>(
             }
             r.retval as i32
         }
+        54 => {
+            // SYS_LINUX_SPLICE: IPC[0..48] = [a0..a5]; returns -512 if blocking
+            let ipc = machine.ipc();
+            let args = Args {
+                a0: u64::from_le_bytes(ipc[0..8].try_into().unwrap()),
+                a1: u64::from_le_bytes(ipc[8..16].try_into().unwrap()),
+                a2: u64::from_le_bytes(ipc[16..24].try_into().unwrap()),
+                a3: u64::from_le_bytes(ipc[24..32].try_into().unwrap()),
+                a4: u64::from_le_bytes(ipc[32..40].try_into().unwrap()),
+                a5: u64::from_le_bytes(ipc[40..48].try_into().unwrap()),
+            };
+            match splice::Request::new(kt, &args) {
+                Ok(request) => match request.step() {
+                    Some(n) => n,
+                    None => -512,
+                },
+                Err(error) => -error,
+            }
+        }
+        55 => {
+            // SYS_LINUX_FUTEX: a1=op (0=park private wait, 1=wake)
+            // IPC[0..8]=uaddr, IPC[8..16]=val_or_count, IPC[16..24]=until_ns
+            let ipc = machine.ipc();
+            let uaddr = u64::from_le_bytes(ipc[0..8].try_into().unwrap());
+            let val_or_count = u64::from_le_bytes(ipc[8..16].try_into().unwrap());
+            let until = u64::from_le_bytes(ipc[16..24].try_into().unwrap());
+            match async_io::futex_ipc(machine, kt, linux, regs, a1, uaddr, val_or_count, until) {
+                Some(n) => n,
+                None => return thread::KernelAction::Done,
+            }
+        }
+        56 => {
+            // SYS_LINUX_SET_TID_ADDRESS: IPC[0..8]=tidptr
+            if regs.mode() == crate::UserMode::Mode64 {
+                let tidptr = u64::from_le_bytes(machine.ipc()[0..8].try_into().unwrap());
+                async_io::set_tid_address_ipc(machine, kt, &mut linux.async_io, regs, tidptr)
+            } else {
+                kt.tid
+            }
+        }
+        57 => {
+            // SYS_LINUX_EXIT: a1=is_group, a2=code
+            let code = a2 as u8 as i32;
+            if a1 == 0 && regs.mode() == crate::UserMode::Mode64 {
+                match async_io::exit_thread_ipc(machine, kt, linux, regs, code) {
+                    Ok(Some(ptr)) => {
+                        machine.ipc()[0..8].copy_from_slice(&ptr.to_le_bytes());
+                        1
+                    }
+                    Ok(None) => return thread::KernelAction::Done,
+                    Err(action) => return action,
+                }
+            } else {
+                return thread::KernelAction::Exit(code);
+            }
+        }
+        58 => {
+            // SYS_LINUX_WAIT4_POLL: a1=pid, a2=options; nonblocking wait4 writing exit_code to IPC[0..4]
+            return thread::KernelAction::Wait {
+                pid: a1 as i32,
+                status_ptr: 0,
+                options: (a2 as i32) | 1,
+            };
+        }
         0x100 => {
             // SYS_LINUX32_LEGACY: 32-bit syscall forwarded from Ring-3 linux-vdso32.so.
             let ipc = machine.ipc();
@@ -2173,17 +2216,11 @@ fn dispatch_action_with<A: crate::Core>(
 }
 
 fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, linux: &mut LinuxState, nr: u32, a: &Args, regs: &mut Regs) -> SyscallResult {
-    let tid = kt.tid as usize;
     match nr {
-        1   => sys_exit(machine, tid, a),
         2   => sys_fork(machine, kt, linux, a, regs),
-        7   => sys_wait4(machine, kt, a, regs),
         11  => sys_execve(machine, kt, linux, a, regs),
-        114 => sys_wait4(machine, kt, a, regs),
         120 => sys_clone(machine, kt, linux, a, regs),
         190 => sys_vfork(a),
-        252 => sys_exit(machine, tid, a),
-        258 => SyscallResult::val(kt.tid),
         _ => {
             note_unimplemented(nr, false);
             SyscallResult::val(-ENOSYS)
@@ -2191,19 +2228,13 @@ fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
     }
 }
 
-/// x86_64 syscall number table (different numbers, same implementations)
+/// x86_64 syscall number table (only clone/fork/vfork/execve enter kernel directly)
 fn dispatch_nr_64<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, linux: &mut LinuxState, nr: u32, a: &Args, regs: &mut Regs) -> SyscallResult {
-    let tid = kt.tid as usize;
     match nr {
         56  => sys_clone(machine, kt, linux, a, regs),
         57  => sys_fork(machine, kt, linux, a, regs),
         58  => sys_vfork(a),
         59  => sys_execve(machine, kt, linux, a, regs),
-        60  => sys_exit(machine, tid, a),
-        61  => sys_wait4(machine, kt, a, regs),
-        202 => sys_futex(machine, kt, a),
-        218 => SyscallResult::val(kt.tid),
-        231 => sys_exit(machine, tid, a),
         _ => {
             note_unimplemented(nr, true);
             SyscallResult::val(-ENOSYS)
@@ -2529,14 +2560,6 @@ fn exec_elf_source_into<A: crate::Core>(machine: &mut A, threads: &mut thread::T
 // =============================================================================
 // Syscall handlers
 // =============================================================================
-
-/// exit(1) / exit_group(252)
-fn sys_exit<A: crate::Core>(_machine: &mut A, _tid: usize, a: &Args) -> SyscallResult {
-    let code = a.a0 as u8 as i32;
-    // exit_thread (zombie slot + parent wake + cleanup) runs in the executor's
-    // Exit arm, after the kt borrow releases — not inline under it.
-    SyscallResult::act(0, thread::KernelAction::Exit(code))
-}
 
 /// fork(2) — return a Fork action; `handle_fork` does the COW clone in the
 /// executor after the kt borrow releases.
@@ -3297,24 +3320,8 @@ fn sys_munmap<A: crate::Core>(machine: &mut A, linux: &mut LinuxState, a: &Args)
 
 /// Negative kernel exit codes denote signal termination; user exit codes are
 /// normalized to eight bits at the exit syscall boundary.
-fn wait_status(code: i32) -> i32 { if (-64..0).contains(&code) { -code } else { (code & 0xff) << 8 } }
-
-/// wait4(114) — return a Wait action; `handle_wait` does the child scan/reap
-/// (or block) in the executor, off the parent's borrow.
-fn sys_wait4<A: crate::Core>(_machine: &mut A, _kt: &mut thread::KernelThread<A>, a: &Args, _regs: &mut Regs) -> SyscallResult {
-    let pid = a.a0 as i32;
-    let status_ptr = a.a1;
-    let options = a.a2 as i32;
-    SyscallResult::act(0, thread::KernelAction::Wait { pid, status_ptr, options })
-}
-
 /// Executor for `KernelAction::Wait`. Runs after the handler's borrow released,
 /// so it can scan/reap other threads. `vcpu` is the live (parent) frame.
-///   - zombie ready: reap, write status to user mem, rax = child tid, stay.
-///   - no children (-ECHILD): rax = -ECHILD, stay.
-///   - children but none exited (EAGAIN): record the deferred status pointer,
-///     block the parent, reschedule (woken when a child exits; `on_resume`
-///     finalizes the status write + return value, as before).
 #[inline(never)]
 pub(crate) fn handle_wait<A: crate::Core>(
     machine: &mut A,
@@ -3322,18 +3329,14 @@ pub(crate) fn handle_wait<A: crate::Core>(
     vcpu: &mut Regs,
     tid: usize,
     pid: i32,
-    status_ptr: u64,
+    _status_ptr: u64,
     options: i32,
 ) -> Option<usize> {
     let (child_tid, exit_code) = thread::waitpid(threads, machine, tid, pid);
 
     if child_tid >= 0 {
-        if status_ptr != 0 {
-            machine.write::<i32>(status_ptr, wait_status(exit_code));
-        } else {
-            crate::kernel::memory::ensure_ipc(machine);
-            machine.ipc()[0..4].copy_from_slice(&exit_code.to_le_bytes());
-        }
+        crate::kernel::memory::ensure_ipc(machine);
+        machine.ipc()[0..4].copy_from_slice(&exit_code.to_le_bytes());
         vcpu.rax = child_tid as i64 as u64;
         return None;
     }
@@ -3343,33 +3346,14 @@ pub(crate) fn handle_wait<A: crate::Core>(
         return None;
     }
 
-    // WNOHANG is a poll, not a request to park this process. In particular,
-    // async child monitors must keep running to feed a live helper's pipes.
-    // No result leaves the caller's status storage untouched.
     if options & 1 != 0 {
         vcpu.rax = 0;
         return None;
     }
 
-    if vcpu.mode() == crate::UserMode::Mode64 {
-        let task = &mut threads[tid];
-        if let thread::Personality::Linux(linux) = &mut task.personality {
-            async_io::wait_child(machine, &mut task.kernel, linux, vcpu, pid, status_ptr);
-        }
-        return None;
-    }
-
-    // EAGAIN — children exist but none exited. Record the deferred status
-    // pointer, block, and reschedule.
-    match &mut thread::get_thread(threads, tid).unwrap().personality {
-        thread::Personality::Linux(linux) => {
-            linux.wait_status_ptr = status_ptr;
-            linux.waiting_child = Some(pid);
-        }
-        thread::Personality::Dos(dos) => {
-            dos.waiting_child = Some(pid);
-        }
-        _ => {}
+    // DOS blocking wait (Linux wait4 always polls via WNOHANG + Ring-3 yield).
+    if let thread::Personality::Dos(dos) = &mut thread::get_thread(threads, tid).unwrap().personality {
+        dos.waiting_child = Some(pid);
     }
     thread::block_thread(threads, tid);
     crate::kernel::sched::linux_blocked_successor(threads, tid, true)
@@ -3379,7 +3363,6 @@ pub(crate) fn handle_wait<A: crate::Core>(
 /// Finalize child waits with the parent's root active, after the exit transaction.
 pub(crate) fn reap_waited_child<A: crate::Core>(machine: &mut A, threads: &mut thread::ThreadTable<A>, parent: usize) {
     let child = match &mut threads[parent].personality {
-        thread::Personality::Linux(linux) => linux.reap_child.take(),
         thread::Personality::Dos(dos) => dos.reap_child.take(),
         _ => None,
     };
@@ -3387,34 +3370,6 @@ pub(crate) fn reap_waited_child<A: crate::Core>(machine: &mut A, threads: &mut t
         && threads[child].kernel.state == thread::ThreadState::Zombie
         && threads[child].kernel.parent_tid == parent as i32 {
         thread::reap(threads, machine, child as i32);
-    }
-    let changed = match &mut threads[parent].personality {
-        thread::Personality::Linux(linux) => async_io::take_child_changes(&mut linux.async_io),
-        _ => false,
-    };
-    if !changed { return; }
-    let mut cursor = 0;
-    loop {
-        let wait = match &threads[parent].personality {
-            thread::Personality::Linux(linux) => async_io::next_child_wait(&linux.async_io, cursor),
-            _ => None,
-        };
-        let Some((index, pid, status)) = wait else { break; };
-        cursor = index + 1;
-        let (child, code) = thread::peek_zombie_child(threads, parent, pid);
-        if child == -11 { continue; }
-        let mut result = child;
-        if child >= 0 {
-            if status != 0 && !high_memory::copy_to(machine, status, &wait_status(code).to_ne_bytes()) {
-                result = -EFAULT;
-            } else {
-                thread::reap(threads, machine, child);
-            }
-        }
-        let task = &mut threads[parent];
-        if let thread::Personality::Linux(linux) = &mut task.personality {
-            async_io::complete_child_wait(&mut linux.async_io, index, result);
-        }
     }
 }
 
@@ -3432,12 +3387,11 @@ pub(crate) fn debug_processes<A: crate::Core>(threads: &thread::ThreadTable<A>, 
                 thread::ThreadState::Blocked => "blocked", thread::ThreadState::Zombie => "zombie",
                 thread::ThreadState::Unused => "unused",
             };
-            crate::compact_dbg_println!("[LINUX TASK] tid={} comm={} state={} parent={} terminal_shared={} io={} parked={} wait={} vfork_parent={} reap={}",
+            crate::compact_dbg_println!("[LINUX TASK] tid={} comm={} state={} parent={} terminal_shared={} io={} parked={} vfork_parent={}",
                 tid, core::str::from_utf8(task.kernel.comm_str()).unwrap_or("?"), state, task.kernel.parent_tid,
                 owner.is_some_and(|owner| owner.shares_terminal(linux)), linux.has_blocked_work(),
                 async_io::parked(&linux.async_io),
-                linux.waiting_child.unwrap_or(-1), linux.vfork_parent.map_or(-1, |parent| parent as i32),
-                linux.reap_child.map_or(-1, |child| child as i32));
+                linux.vfork_parent.map_or(-1, |parent| parent as i32));
             async_io::debug_waits(&task.kernel, &linux.async_io);
             signals::debug_state(linux, task.kernel.tid);
             parent_death::debug_state(linux, task.kernel.tid);
@@ -3476,22 +3430,6 @@ pub(super) fn fd_readiness<A:crate::Core>(kt:&thread::KernelThread<A>,fd:usize,e
         }
     else {revents|=32;}
     revents
-}
-
-/// futex(202) — minimal. Single-threaded clients only reach WAIT when a lock is
-/// already held; correct behavior is EAGAIN when the word no longer matches.
-fn sys_futex<A: crate::Core>(machine: &mut A, _kt: &mut thread::KernelThread<A>, a: &Args) -> SyscallResult {
-    let uaddr = a.a0;
-    let op = a.a1 as u32 & 0x7f; // strip FUTEX_PRIVATE_FLAG / CLOCK_REALTIME
-    let val = a.a2 as u32;
-    const FUTEX_WAIT: u32 = 0;
-    const FUTEX_WAKE: u32 = 1;
-    let cur = machine.read::<u32>(uaddr);
-    match op {
-        FUTEX_WAIT => if cur != val { SyscallResult::val(-11) } else { SyscallResult::val(0) }, // EAGAIN
-        FUTEX_WAKE => SyscallResult::val(0),
-        _ => SyscallResult::val(0),
-    }
 }
 
 fn sys_mmap2<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, linux: &mut LinuxState, a: &Args, offset_bytes: usize) -> SyscallResult {
