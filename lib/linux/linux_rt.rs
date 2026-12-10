@@ -5,6 +5,8 @@
 //! `os_syscall` (`int3`) via `IPC_VA` for kernel primitives.
 #![no_std]
 
+mod signals;
+
 const IPC_VA: usize = 0xBFFF_8000;
 const USER_LIMIT: usize = 0xC000_0000;
 #[cfg(target_arch = "x86_64")]
@@ -12,9 +14,11 @@ const HIGH_START: usize = 1 << 39;
 #[cfg(target_arch = "x86_64")]
 const HIGH_END: usize = 1 << 47;
 
+const EPERM: i64 = 1;
 const ENOENT: i64 = 2;
 const ESRCH: i64 = 3;
 const EAGAIN: i64 = 11;
+const ENOMEM: i64 = 12;
 const EFAULT: i64 = 14;
 const EINVAL: i64 = 22;
 const ENAMETOOLONG: i64 = 36;
@@ -41,16 +45,9 @@ const SYS_LINUX_READ_CHUNK: u32 = 12;
 const SYS_LINUX_ITIMER: u32 = 13;
 const SYS_LINUX_SENDMSG: u32 = 14;
 const SYS_LINUX_RECVMSG: u32 = 15;
-#[cfg(target_arch = "x86_64")]
-const SYS_LINUX_SIGACTION: u32 = 16;
-#[cfg(target_arch = "x86_64")]
-const SYS_LINUX_SIGPROCMASK: u32 = 17;
-#[cfg(target_arch = "x86_64")]
-const SYS_LINUX_SIGALTSTACK: u32 = 18;
-#[cfg(target_arch = "x86_64")]
-const SYS_LINUX_SIGRETURN: u32 = 19;
-#[cfg(target_arch = "x86_64")]
-const SYS_LINUX_SIGFAULT: u32 = 20;
+const SYS_LINUX_EVENT_POLL: u32 = 16;
+const SYS_LINUX_EVENT_SYNC: u32 = 17;
+const SYS_LINUX_EVENT_STOP: u32 = 18;
 const SYS_LINUX_PIPE: u32 = 21;
 const SYS_LINUX_GETCWD: u32 = 22;
 const SYS_LINUX_LSEEK: u32 = 23;
@@ -83,7 +80,6 @@ const SYS_LINUX_POLL_ONCE: u32 = 46;
 #[cfg(target_arch = "x86_64")]
 const SYS_LINUX_EPOLL_ONCE: u32 = 47;
 const SYS_LINUX_PSELECT_ONCE: u32 = 48;
-const SYS_LINUX_WAIT_MASK: u32 = 49;
 const SYS_LINUX_MEM_OP: u32 = 50;
 const SYS_LINUX_ID_OP: u32 = 51;
 const SYS_LINUX_FLOCK: u32 = 52;
@@ -111,7 +107,8 @@ const READ_MORE_FLAG: i32 = 1 << 16;
 const SEND_STREAM_FLAG: i32 = 1 << 16;
 const WRITE_RESERVED_FLAG: i32 = 1 << 17;
 const MAX_WRITE: usize = 0x7fff_f000;
-const IPC_CHUNK: usize = 4096;
+const IPC_CHUNK: usize = 4032;
+const IPC_STATUS_OFF: usize = 4032;
 const SENDMSG_HDR: usize = 132;
 const SENDMSG_CHUNK: usize = IPC_CHUNK - SENDMSG_HDR;
 const RECVMSG_HDR: usize = 144;
@@ -638,7 +635,7 @@ fn sys_time(tloc: usize, wide: bool) -> i64 {
 const GRND_NONBLOCK: u64 = 1;
 const GRND_RANDOM: u64 = 2;
 const MAX_RANDOM_REQUEST: usize = 65536;
-const RANDOM_CHUNK: usize = 4096;
+const RANDOM_CHUNK: usize = IPC_CHUNK;
 
 fn sys_getrandom(buf: usize, len: usize, flags: u64) -> i64 {
     if flags & !(GRND_NONBLOCK | GRND_RANDOM) != 0 {
@@ -1398,135 +1395,7 @@ fn sys_recvmsg(fd: u32, hdr_ptr: usize, flags: u32) -> i64 {
 // Signals: rt_sigaction(13), rt_sigprocmask(14), rt_sigreturn(15), sigaltstack(131)
 // ---------------------------------------------------------------------------
 
-#[cfg(target_arch = "x86_64")]
-fn sys_rt_sigaction(sig: u64, act: usize, oldact: usize, sigsetsize: u64) -> i64 {
-    if sig == 0 || sig > 64 || sigsetsize != 8 || (act != 0 && matches!(sig, 9 | 19)) {
-        return -EINVAL;
-    }
-    if act != 0 {
-        let mut raw = [0u8; 32];
-        if !copy_from_user(&mut raw, act) {
-            return -EFAULT;
-        }
-        for i in 0..4 {
-            let v = u64::from_le_bytes(raw[i * 8..(i + 1) * 8].try_into().unwrap());
-            ipc_write_u64(i * 8, v);
-        }
-    }
-    let rc = unsafe {
-        linux_os_syscall(SYS_LINUX_SIGACTION, sig as u32, u32::from(act != 0), 0, 0, 0)
-    };
-    if rc < 0 {
-        return rc as i64;
-    }
-    if oldact != 0 {
-        let mut out = [0u8; 32];
-        for i in 0..4 {
-            out[i * 8..(i + 1) * 8].copy_from_slice(&ipc_read_u64(i * 8).to_le_bytes());
-        }
-        if !copy_to_user(oldact, &out) {
-            return -EFAULT;
-        }
-    }
-    0
-}
-
-#[cfg(target_arch = "x86_64")]
-fn sys_rt_sigprocmask(how: u64, set: usize, oldset: usize, sigsetsize: u64) -> i64 {
-    if sigsetsize != 8 || (set != 0 && how > 2) {
-        return -EINVAL;
-    }
-    if set != 0 {
-        let Some(mask) = read_user_u64(set) else {
-            return -EFAULT;
-        };
-        ipc_write_u64(0, mask);
-    }
-    let rc = unsafe {
-        linux_os_syscall(SYS_LINUX_SIGPROCMASK, how as u32, u32::from(set != 0), 0, 0, 0)
-    };
-    if rc < 0 {
-        return rc as i64;
-    }
-    if oldset != 0 {
-        let old = ipc_read_u64(0);
-        if !write_user_u64(oldset, old) {
-            return -EFAULT;
-        }
-    }
-    0
-}
-
-#[cfg(target_arch = "x86_64")]
-fn sys_sigaltstack(ss: usize, old_ss: usize, user_rsp: u64) -> i64 {
-    let mut new_flags = 0u32;
-    let mut new_stack = 0u64;
-    let mut new_size = 0u64;
-    if ss != 0 {
-        let mut raw = [0u8; 24];
-        if !copy_from_user(&mut raw, ss) {
-            return -EFAULT;
-        }
-        new_stack = u64::from_le_bytes(raw[0..8].try_into().unwrap());
-        new_flags = u32::from_le_bytes(raw[8..12].try_into().unwrap());
-        new_size = u64::from_le_bytes(raw[16..24].try_into().unwrap());
-        if new_flags != 0 && new_flags != 2 {
-            return -EINVAL;
-        }
-        if new_flags == 0 && new_size < 2048 {
-            return -12; // ENOMEM
-        }
-        if new_flags == 0 && !valid_range(new_stack as usize, new_size as usize) {
-            return -EFAULT;
-        }
-    }
-    ipc_write_u64(0, new_stack);
-    ipc_write_u64(8, new_size);
-    ipc_write_u64(16, user_rsp);
-    let rc = unsafe {
-        linux_os_syscall(SYS_LINUX_SIGALTSTACK, u32::from(ss != 0), new_flags, 0, 0, 0)
-    };
-    if rc < 0 {
-        return rc as i64;
-    }
-    if old_ss != 0 {
-        let mut out = [0u8; 24];
-        out[0..8].copy_from_slice(&ipc_read_u64(0).to_le_bytes());
-        out[8..12].copy_from_slice(&ipc_read_u32(16).to_le_bytes());
-        out[16..24].copy_from_slice(&ipc_read_u64(8).to_le_bytes());
-        if !copy_to_user(old_ss, &out) {
-            return -EFAULT;
-        }
-    }
-    0
-}
-
-#[cfg(target_arch = "x86_64")]
-fn sys_rt_sigreturn(user_rsp: u64) -> i64 {
-    const FRAME_SIZE: usize = 952;
-    const MC_FPSTATE: usize = 8 + 40 + 184;
-    let Some(base) = user_rsp.checked_sub(8) else {
-        unsafe { linux_os_syscall(SYS_LINUX_SIGFAULT, 0, 0, 0, 0, 0) };
-        return -EFAULT;
-    };
-    let ipc = unsafe { core::slice::from_raw_parts_mut(IPC_VA as *mut u8, IPC_CHUNK) };
-    if !copy_from_user(&mut ipc[0..FRAME_SIZE], base as usize) {
-        unsafe { linux_os_syscall(SYS_LINUX_SIGFAULT, 0, 0, 0, 0, 0) };
-        return -EFAULT;
-    }
-    let fp_ptr = ipc_read_u64(MC_FPSTATE);
-    let mut has_fp = 0u32;
-    if fp_ptr != 0 {
-        if !copy_from_user(&mut ipc[1024..1024 + 512], fp_ptr as usize) {
-            unsafe { linux_os_syscall(SYS_LINUX_SIGFAULT, 0, 0, 0, 0, 0) };
-            return -EFAULT;
-        }
-        has_fp = 1;
-    }
-    ipc_write_u64(960, base);
-    // On success, kernel restores regs directly to interrupted RIP and never returns here.
-    (unsafe { linux_os_syscall(SYS_LINUX_SIGRETURN, has_fp, 0, 0, 0, 0) }) as i64
-}
+// Signal syscalls live in `signals.rs` (100% Ring-3).
 
 // ---------------------------------------------------------------------------
 // Filesystem & FD syscalls (shared across 32-bit and 64-bit)
@@ -2525,6 +2394,8 @@ fn parse_timespec_ns(ptr: usize, wide: bool) -> Result<u64, i64> {
 }
 
 fn sys_pselect6(
+    pid: i32,
+    tid: i32,
     nfds: usize,
     r_ptr: usize,
     w_ptr: usize,
@@ -2599,15 +2470,12 @@ fn sys_pselect6(
             has_mask = true;
         }
     }
-    let start_gen = if has_mask {
-        ipc_write_u64(0, sigmask);
-        (unsafe { linux_os_syscall(SYS_LINUX_WAIT_MASK, 1, 0, 0, 0, 0) }) as u32
-    } else {
-        (unsafe { linux_os_syscall(SYS_LINUX_YIELD, 2, 0, 0, 0, 0) }) as u32
-    };
+    if has_mask {
+        signals::begin_wait(pid, tid, sigmask);
+    }
     let finish = |has_mask: bool| {
         if has_mask {
-            let _ = unsafe { linux_os_syscall(SYS_LINUX_WAIT_MASK, 0, 0, 0, 0, 0) };
+            signals::finish_wait(pid, tid);
         }
     };
     loop {
@@ -2642,9 +2510,11 @@ fn sys_pselect6(
             finish(has_mask);
             return rc as i64;
         }
-        let y = unsafe { linux_os_syscall(SYS_LINUX_YIELD, 1, start_gen, 0, 0, 0) };
+        let y = unsafe { linux_os_syscall(SYS_LINUX_YIELD, 1, 0, 0, 0, 0) };
         if y < 0 {
-            finish(has_mask);
+            if y != -4 {
+                finish(has_mask);
+            }
             return y as i64;
         }
     }
@@ -2824,7 +2694,10 @@ fn sys_set_tid_address(tidptr: u64) -> i64 {
     (unsafe { linux_os_syscall(SYS_LINUX_SET_TID_ADDRESS, 0, 0, 0, 0, 0) }) as i64
 }
 
-fn sys_exit(is_group: bool, code: u32) -> i64 {
+fn sys_exit(tid: i32, is_group: bool, code: u32) -> i64 {
+    if !is_group {
+        signals::retire_thread(tid);
+    }
     let rc = unsafe { linux_os_syscall(SYS_LINUX_EXIT, u32::from(is_group), code, 0, 0, 0) };
     if rc == 1 {
         let ptr = ipc_read_u64(0) as usize;
@@ -2921,6 +2794,9 @@ fn sys_clone_vm(frame: *const SyscallFrame) -> i64 {
     if id < 0 {
         return id as i64;
     }
+    let pid = (f.tid >> 32) as i32;
+    let tid = f.tid as i32;
+    signals::inherit_thread(pid, tid, id);
     if flags & 0x100000 != 0 && !copy_to_user(f.a2 as usize, &id.to_le_bytes()) {
         return -EFAULT;
     }
@@ -2991,7 +2867,7 @@ fn stage_c_argv(op: u32, mut ptr: usize, budget: &mut usize) -> Result<(), i64> 
     Ok(())
 }
 
-fn sys_execve(path_ptr: usize, argv_ptr: usize, envp_ptr: usize) -> i64 {
+fn sys_execve(pid: i32, tid: i32, path_ptr: usize, argv_ptr: usize, envp_ptr: usize) -> i64 {
     let path_len = match copy_path_to_ipc(0, path_ptr) {
         Ok(n) => n,
         Err(e) => return e,
@@ -3007,6 +2883,9 @@ fn sys_execve(path_ptr: usize, argv_ptr: usize, envp_ptr: usize) -> i64 {
     if let Err(e) = stage_c_argv(2, envp_ptr, &mut budget) {
         return e;
     }
+    let (exec_ign, exec_mask) = signals::exec_carry(pid, tid);
+    ipc_write_u64(0, exec_ign);
+    ipc_write_u64(8, exec_mask);
     (unsafe { linux_os_syscall(SYS_LINUX_EXECVE_GO, 0, 0, 0, 0, 0) }) as i64
 }
 
@@ -3014,6 +2893,9 @@ fn sys_execve(path_ptr: usize, argv_ptr: usize, envp_ptr: usize) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn linux_dispatch64(frame: *mut SyscallFrame) -> i64 {
     let f = unsafe { &*frame };
+    let pid = (f.tid >> 32) as i32;
+    let tid = f.tid as i32;
+    signals::note_active_tid(pid, tid);
     match f.nr {
         0 => sys_read(f.a0 as u32, f.a1 as usize, f.a2 as usize),
         1 => sys_write(f.a0 as u32, f.a1 as usize, f.a2 as usize),
@@ -3028,9 +2910,9 @@ pub extern "C" fn linux_dispatch64(frame: *mut SyscallFrame) -> i64 {
         10 => sys_mem_op(1, f.a0, f.a1, f.a2, 0, 0, 0),
         11 => sys_mem_op(2, f.a0, f.a1, 0, 0, 0, 0),
         12 => sys_mem_op(3, f.a0, 0, 0, 0, 0, 0),
-        13 => sys_rt_sigaction(f.a0, f.a1 as usize, f.a2 as usize, f.a3),
-        14 => sys_rt_sigprocmask(f.a0, f.a1 as usize, f.a2 as usize, f.a3),
-        15 => sys_rt_sigreturn(f.user_rsp),
+        13 => signals::sys_rt_sigaction(pid, tid, f.a0 as u32, f.a1 as usize, f.a2 as usize, f.a3 as usize),
+        14 => signals::sys_rt_sigprocmask(pid, tid, f.a0 as u32, f.a1 as usize, f.a2 as usize, f.a3 as usize),
+        15 => signals::sys_rt_sigreturn(pid, tid, f.user_rsp),
         16 => sys_ioctl(f.a0 as u32, f.a1 as u32, f.a2 as usize),
         17 => sys_pread64(f.a0 as u32, f.a1 as usize, f.a2 as usize, f.a3),
         18 => sys_pwrite64(f.a0 as u32, f.a1 as usize, f.a2 as usize, f.a3),
@@ -3064,8 +2946,8 @@ pub extern "C" fn linux_dispatch64(frame: *mut SyscallFrame) -> i64 {
         54 => sys_setsockopt(f.a0 as u32, f.a1 as u32, f.a2 as u32, f.a3 as usize, f.a4 as usize),
         55 => sys_getsockopt(f.a0 as u32, f.a1 as u32, f.a2 as u32, f.a3 as usize, f.a4 as usize),
         56 => sys_clone_vm(frame),
-        59 => sys_execve(f.a0 as usize, f.a1 as usize, f.a2 as usize),
-        60 => sys_exit(false, f.a0 as u32),
+        59 => sys_execve(pid, tid, f.a0 as usize, f.a1 as usize, f.a2 as usize),
+        60 => sys_exit(tid, false, f.a0 as u32),
         61 => sys_wait4(f.a0 as u32, f.a1 as usize, f.a2 as u32),
         62 => sys_kill(0, f.a0 as u32, f.a1 as u32, 0),
         63 => sys_uname(f.a0 as usize, b"x86_64"),
@@ -3101,7 +2983,7 @@ pub extern "C" fn linux_dispatch64(frame: *mut SyscallFrame) -> i64 {
         112 => sys_id_op(8, 0, 0),
         121 => sys_id_op(9, f.a0 as u32, 0),
         124 => sys_id_op(10, f.a0 as u32, 0),
-        131 => sys_sigaltstack(f.a0 as usize, f.a1 as usize, f.user_rsp),
+        131 => signals::sys_sigaltstack(pid, tid, f.a0 as usize, f.a1 as usize, f.user_rsp as usize),
         137 => sys_statfs(f.a0 as usize, f.a1 as usize, f.a2 as usize, true, false, false),
         138 => sys_statfs(f.a0 as usize, f.a1 as usize, f.a2 as usize, true, true, false),
         157 => sys_prctl(f.a0 as u32, f.a1),
@@ -3118,7 +3000,7 @@ pub extern "C" fn linux_dispatch64(frame: *mut SyscallFrame) -> i64 {
         228 => sys_clock_gettime(f.a0, f.a1 as usize, true),
         229 => sys_clock_getres(f.a0, f.a1 as usize, true),
         230 => sys_nanosleep(f.a2 as usize, f.a3 as usize, true, f.a1 & 1 != 0),
-        231 => sys_exit(true, f.a0 as u32),
+        231 => sys_exit(tid, true, f.a0 as u32),
         232 | 281 => sys_epoll_wait(f.a0 as u32, f.a1 as usize, f.a2 as usize, f.a3 as i32),
         233 => sys_epoll_ctl(f.a0 as u32, f.a1 as u32, f.a2 as u32, f.a3 as usize),
         234 => sys_kill(2, f.a0 as u32, f.a1 as u32, f.a2 as u32),
@@ -3132,7 +3014,7 @@ pub extern "C" fn linux_dispatch64(frame: *mut SyscallFrame) -> i64 {
         267 => sys_readlinkat(f.a0 as u32, f.a1 as usize, f.a2 as usize, f.a3 as usize),
         268 => sys_path_op(2, f.a0 as u32, f.a1 as usize, f.a2 as u32, 0),
         269 | 439 => sys_faccessat(f.a0 as u32, f.a1 as usize, f.a2 as u32),
-        270 => sys_pselect6(f.a0 as usize, f.a1 as usize, f.a2 as usize, f.a3 as usize, f.a4 as usize, f.a5 as usize, true),
+        270 => sys_pselect6(pid, tid, f.a0 as usize, f.a1 as usize, f.a2 as usize, f.a3 as usize, f.a4 as usize, f.a5 as usize, true),
         275 => sys_splice(f.a0, f.a1, f.a2, f.a3, f.a4, f.a5),
         280 => sys_utimensat(f.a0 as u32, f.a1 as usize, f.a2 as usize, f.a3 as u32, true),
         283 => (unsafe { linux_os_syscall(SYS_LINUX_ASYNC_CREATE_CTL, 2, f.a0 as u32, f.a1 as u32, 0, 0) }) as i64,
@@ -3144,7 +3026,7 @@ pub extern "C" fn linux_dispatch64(frame: *mut SyscallFrame) -> i64 {
         292 => sys_fd_simple(3, f.a0 as u32, f.a1 as u32, f.a2 as u32),
         293 => sys_pipe(f.a0 as usize, f.a1 as u32),
         294 | 334 => -ENOSYS,
-        302 => sys_prlimit64(f.tid, f.a0, f.a1, f.a2 as usize, f.a3 as usize),
+        302 => sys_prlimit64(pid as u64, f.a0, f.a1, f.a2 as usize, f.a3 as usize),
         307 => sys_sendmmsg(f.a0 as u32, f.a1 as usize, f.a2 as usize, f.a3 as u32),
         309 => sys_getcpu(f.a0 as usize, f.a1 as usize),
         316 => sys_dual_path_op(0, f.a0 as u32, f.a1 as usize, f.a2 as u32, f.a3 as usize, 0),
@@ -3173,7 +3055,7 @@ pub struct SyscallFrame32 {
 pub extern "C" fn linux_dispatch32(frame: *mut SyscallFrame32) -> i32 {
     let f = unsafe { &*frame };
     let res: Option<i64> = match f.nr {
-        1 => Some(sys_exit(false, f.a0)),
+        1 => Some(sys_exit(0, false, f.a0)),
         3 => Some(sys_read(f.a0, f.a1 as usize, f.a2 as usize)),
         4 => Some(sys_write(f.a0, f.a1 as usize, f.a2 as usize)),
         5 => Some(sys_openat(AT_FDCWD, f.a0 as usize, f.a1, f.a2)),
@@ -3182,7 +3064,7 @@ pub extern "C" fn linux_dispatch32(frame: *mut SyscallFrame32) -> i32 {
         8 => Some(sys_openat(AT_FDCWD, f.a0 as usize, 0x241, f.a1)),
         9 => Some(sys_dual_path_op(1, AT_FDCWD, f.a0 as usize, AT_FDCWD, f.a1 as usize, 0)),
         10 => Some(sys_path_op(1, AT_FDCWD, f.a0 as usize, 0, 0)),
-        11 => Some(sys_execve(f.a0 as usize, f.a1 as usize, f.a2 as usize)),
+        11 => Some(sys_execve(0, 0, f.a0 as usize, f.a1 as usize, f.a2 as usize)),
         12 => Some(sys_chdir(f.a0 as usize)),
         13 => Some(sys_time(f.a0 as usize, false)),
         15 => Some(sys_path_op(2, AT_FDCWD, f.a0 as usize, f.a1, 0)),
@@ -3299,7 +3181,7 @@ pub extern "C" fn linux_dispatch32(frame: *mut SyscallFrame32) -> i32 {
         226..=237 => Some(sys_xattr(f.a0 as usize, f.nr - 226)),
         238 => Some(sys_kill(1, f.a0, f.a1, 0)),
         243 => Some(sys_set_thread_area(f.a0 as usize)),
-        252 => Some(sys_exit(true, f.a0)),
+        252 => Some(sys_exit(0, true, f.a0)),
         258 => Some(sys_set_tid_address(f.a0 as u64)),
         265 => Some(sys_clock_gettime(f.a0 as u64, f.a1 as usize, false)),
         266 => Some(sys_clock_getres(f.a0 as u64, f.a1 as usize, false)),
@@ -3315,7 +3197,7 @@ pub extern "C" fn linux_dispatch32(frame: *mut SyscallFrame32) -> i32 {
         304 => Some(sys_dual_path_op(2, AT_FDCWD, f.a0 as usize, f.a1, f.a2 as usize, 0)),
         305 => Some(sys_readlinkat(f.a0, f.a1 as usize, f.a2 as usize, f.a3 as usize)),
         306 => Some(sys_path_op(2, f.a0, f.a1 as usize, f.a2, 0)),
-        308 => Some(sys_pselect6(f.a0 as usize, f.a1 as usize, f.a2 as usize, f.a3 as usize, f.a4 as usize, f.a5 as usize, false)),
+        308 => Some(sys_pselect6(0, 0, f.a0 as usize, f.a1 as usize, f.a2 as usize, f.a3 as usize, f.a4 as usize, f.a5 as usize, false)),
         318 => Some(sys_getcpu(f.a0 as usize, f.a1 as usize)),
         320 => Some(sys_utimensat(f.a0, f.a1 as usize, f.a2 as usize, f.a3, false)),
         330 => Some(sys_fd_simple(3, f.a0, f.a1, f.a2)),
@@ -3333,7 +3215,7 @@ pub extern "C" fn linux_dispatch32(frame: *mut SyscallFrame32) -> i32 {
         403 => Some(sys_clock_gettime(f.a0 as u64, f.a1 as usize, true)),
         406 => Some(sys_clock_getres(f.a0 as u64, f.a1 as usize, true)),
         412 => Some(sys_utimensat(f.a0, f.a1 as usize, f.a2 as usize, f.a3, true)),
-        413 => Some(sys_pselect6(f.a0 as usize, f.a1 as usize, f.a2 as usize, f.a3 as usize, f.a4 as usize, f.a5 as usize, true)),
+        413 => Some(sys_pselect6(0, 0, f.a0 as usize, f.a1 as usize, f.a2 as usize, f.a3 as usize, f.a4 as usize, f.a5 as usize, true)),
         436 => Some(sys_fd_simple(8, f.a0, f.a1, f.a2)),
         452 => Some(sys_path_op(2, f.a0, f.a1 as usize, f.a2, f.a3)),
         _ => None,

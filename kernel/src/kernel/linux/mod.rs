@@ -34,7 +34,6 @@ mod itimer;
 mod vsyscall;
 mod vdso;
 mod system;
-mod signals;
 mod proc_fd;
 mod script;
 mod close_range;
@@ -68,9 +67,28 @@ const ENOSYS: i32 = 38;
 
 pub fn repaint_console() { crate::kernel::term::mark_dirty(); }
 
-pub fn try_signal_fault<A: crate::Core>(machine: &mut A, linux: &mut LinuxState,
-    process: i32, regs: &mut Regs, addr: u64) -> bool {
-    signals::deliver_fault(machine, linux, process, regs, addr)
+pub fn try_signal_fault<A: crate::Core>(
+    machine: &mut A,
+    linux: &mut LinuxState,
+    process: i32,
+    regs: &mut Regs,
+    addr: u64,
+) -> bool {
+    if regs.mode() != crate::UserMode::Mode64 || linux.vdso_base == 0 || linux.in_vdso(regs.frame.rip) {
+        return false;
+    }
+    let tid = async_io::current_id(&linux.async_io, process);
+    let si_code = if regs.err_code & 1 == 0 { 1 } else { 2 };
+    vdso::enter_sigtrap(machine, linux.vdso_base, process, tid, regs, 11, si_code, 14, addr);
+    true
+}
+
+/// Refresh the shared Ring-0→Ring-3 `event_pending` flag at `IPC_VA[4032..4036]`
+/// right before entering user space.
+pub fn sync_ipc_status<A: crate::Core>(machine: &mut A, linux: &LinuxState, process: i32) {
+    let tid = async_io::current_id(&linux.async_io, process);
+    let pending = u32::from(parent_death::has_deliverable_for(linux, machine.now(), tid));
+    machine.ipc()[4032..4036].copy_from_slice(&pending.to_le_bytes());
 }
 
 /// One terminal presentation, independent of which Linux process runs in it.
@@ -134,7 +152,6 @@ pub struct LinuxState {
     vfork_parent: Option<usize>,
     keyboard: alloc::sync::Arc<spin::Mutex<lib::keyboard::State>>,
     async_io: async_io::State,
-    signals: signals::State,
     tty: alloc::sync::Arc<spin::Mutex<tty::Console>>,
     pub heap_base: usize,
     pub heap_end: usize,
@@ -165,6 +182,7 @@ pub struct LinuxState {
     pub exec_path: [u8; vfs::PATH_KEY_MAX],
     pub exec_path_len: usize,
     exec_stage: ExecStage,
+    exec_sig_carry: (u64, u64),
 }
 
 impl Default for LinuxState {
@@ -183,7 +201,6 @@ impl LinuxState {
             vfork_parent: None,
             keyboard: alloc::sync::Arc::new(spin::Mutex::new(lib::keyboard::State::new())),
             async_io: async_io::State::default(),
-            signals: signals::State::default(),
             tty: alloc::sync::Arc::new(spin::Mutex::new(tty::Console::new())),
             heap_base: 0,
             heap_end: 0,
@@ -204,6 +221,7 @@ impl LinuxState {
             exec_path: [0; vfs::PATH_KEY_MAX],
             exec_path_len: 0,
             exec_stage: ExecStage::default(),
+            exec_sig_carry: (0, 0),
         }
     }
 
@@ -405,16 +423,29 @@ pub fn handle_event<A: crate::Core>(
     super::fs::processes::enter_process(kt.tid);
     match kevent {
         KE::Irq => {
-            let in_vdso = linux.vdso_base != 0
-                && regs.frame.rip >= linux.vdso_base as u64
-                && regs.frame.rip < (linux.vdso_base + linux.vdso_size) as u64;
-            if in_vdso {
+            if linux.in_vdso(regs.frame.rip) {
                 thread::KernelAction::Done
             } else {
                 async_io::schedule(machine, kt, linux, regs, true);
-                parent_death::poll(machine, kt, linux, regs)
-                    .or_else(|| itimer::poll(machine, kt, linux, regs))
-                    .unwrap_or(thread::KernelAction::Done)
+                if linux.in_vdso(regs.frame.rip) {
+                    return thread::KernelAction::Done;
+                }
+                let tid = async_io::current_id(&linux.async_io, kt.tid);
+                let now = machine.now();
+                if parent_death::has_deliverable_for(linux, now, tid) {
+                    if regs.mode() == crate::UserMode::Mode64 && linux.vdso_base != 0 {
+                        vdso::enter_sigtrap(machine, linux.vdso_base, kt.tid, tid, regs, 0, 0, 0, 0);
+                        thread::KernelAction::Done
+                    } else {
+                        parent_death::poll_legacy_32(machine, kt, linux)
+                            .unwrap_or(thread::KernelAction::Done)
+                    }
+                } else if parent_death::stopped(linux) {
+                    kt.state = thread::ThreadState::Blocked;
+                    thread::KernelAction::Done
+                } else {
+                    thread::KernelAction::Done
+                }
             }
         }
         KE::SoftInt(3)
@@ -425,29 +456,31 @@ pub fn handle_event<A: crate::Core>(
             handle_linux_rt_int3(machine, kt, linux, regs)
         }
         KE::Syscall if linux.vdso_base != 0 && vdso::handles_syscall64(regs.rax, regs.rdi) => {
-            if linux.timer_due(machine.now()) {
-                regs.frame.rip = regs.frame.rip.wrapping_sub(2);
-                if let Some(action) = parent_death::poll(machine, kt, linux, regs)
-                    .or_else(|| itimer::poll(machine, kt, linux, regs))
-                {
-                    return action;
-                }
-                regs.frame.rip = regs.frame.rip.wrapping_add(2);
-            }
             let _sample = super::event_profile::SyscallScope::start(regs.rax as u32, true);
-            vdso::enter_syscall64(machine, linux.vdso_base, kt.tid, regs);
+            let tid = async_io::current_id(&linux.async_io, kt.tid);
+            vdso::enter_syscall64(machine, linux.vdso_base, kt.tid, tid, regs);
             thread::KernelAction::Done
         }
         // 32-bit INT 0x80 enters linux-vdso32.so directly in Ring-3 via USER_INT_SEL;
-        // 64-bit SYSCALL lands here only for fork/vfork/execve/non-CLONE_VM clone.
+        // 64-bit SYSCALL lands here only for fork/vfork/non-CLONE_VM clone.
         KE::Syscall => dispatch_action(machine, kt, linux, regs),
         KE::PageFault { .. } => unreachable!("PageFault handled in event loop"),
         _ => {
             // #UD → SIGILL (ILL_ILLOPN), #DB → SIGTRAP (TRAP_TRACE): both
             // code 2. TF belongs to the program; the kernel never sets it.
-            let signal: i32 = match kevent { KE::Exception(6) => 4, KE::Exception(1) => 5, _ => 11 };
+            let (signal, trapno): (i32, u64) = match kevent {
+                KE::Exception(6) => (4, 6),
+                KE::Exception(1) => (5, 1),
+                _ => (11, 14),
+            };
             let address = regs.frame.rip;
-            if signal != 11 && signals::deliver(machine, linux, kt.tid, regs, signal as usize, 2, address) {
+            if signal != 11
+                && regs.mode() == crate::UserMode::Mode64
+                && linux.vdso_base != 0
+                && !linux.in_vdso(regs.frame.rip)
+            {
+                let tid = async_io::current_id(&linux.async_io, kt.tid);
+                vdso::enter_sigtrap(machine, linux.vdso_base, kt.tid, tid, regs, signal as u32, 2, trapno, address);
                 return thread::KernelAction::Done;
             }
             crate::compact_dbg_println!("[LINUX] fatal {} at RIP={:#x} RSP={:#x} tid={} image={}",
@@ -541,34 +574,20 @@ fn handle_linux_rt_int3<A: crate::Core>(
             }
         }
         6 => {
-            // SYS_LINUX_YIELD: a1=0 normal yield, a1=1 interruptible wait (a2=start_gen), a1=2 query delivery_count
+            // SYS_LINUX_YIELD: a1=0 normal yield, a1=1 interruptible wait, a1=2 unused (returns 0)
             if a1 == 2 {
-                linux.signals.delivery_count as i32
+                0
             } else if a1 == 1 {
-                if linux.signals.delivery_count != a2 {
+                let tid = async_io::current_id(&linux.async_io, kt.tid);
+                if parent_death::has_deliverable_for(linux, machine.now(), tid) {
                     -4
                 } else {
-                    regs.rax = (-4i64) as u64;
-                    if let Some(action) = parent_death::poll(machine, kt, linux, regs)
-                        .or_else(|| itimer::poll(machine, kt, linux, regs))
-                    {
-                        return action;
-                    }
-                    if linux.signals.delivery_count != a2 {
-                        regs.rax = (-4i64) as u64;
-                        return thread::KernelAction::Done;
-                    }
                     regs.rax = 0;
                     async_io::schedule(machine, kt, linux, regs, true);
                     return thread::KernelAction::Yield;
                 }
             } else {
                 regs.rax = 0;
-                if let Some(action) = parent_death::poll(machine, kt, linux, regs)
-                    .or_else(|| itimer::poll(machine, kt, linux, regs))
-                {
-                    return action;
-                }
                 async_io::schedule(machine, kt, linux, regs, true);
                 return thread::KernelAction::Yield;
             }
@@ -889,11 +908,29 @@ fn handle_linux_rt_int3<A: crate::Core>(
                 }
             }
         }
-        16 => signals::sigaction_ipc(machine, linux, a1 as usize, a2 != 0),
-        17 => signals::sigprocmask_ipc(machine, kt, linux, a1, a2 != 0),
-        18 => signals::sigaltstack_ipc(machine, kt, linux, a1 != 0, a2),
-        19 => return signals::sigreturn_ipc(machine, kt, linux, regs, a1 != 0),
-        20 => return thread::KernelAction::Exit(-11),
+        16 => {
+            // SYS_LINUX_EVENT_POLL: pop one deliverable async event for Ring-3 signals
+            let tid = if a1 != 0 { a1 as i32 } else { async_io::current_id(&linux.async_io, kt.tid) };
+            parent_death::poll_event_ipc(machine, linux, tid)
+        }
+        17 => {
+            // SYS_LINUX_EVENT_SYNC: a1=0 set blocked mask for tid=a2, a1=1 set ignored mask
+            let val = u64::from_le_bytes(machine.ipc()[0..8].try_into().unwrap());
+            if a1 == 0 {
+                let tid = if a2 != 0 { a2 as i32 } else { async_io::current_id(&linux.async_io, kt.tid) };
+                linux.parent_death.set_blocked(tid, val);
+            } else {
+                linux.parent_death.set_ignored(val);
+            }
+            0
+        }
+        18 => {
+            // SYS_LINUX_EVENT_STOP: stop process (SIGSTOP / SIGTSTP / SIGTTIN / SIGTTOU)
+            linux.parent_death.set_stopped(true);
+            kt.state = thread::ThreadState::Blocked;
+            regs.rax = 0;
+            return thread::KernelAction::Done;
+        }
         21 => {
             // SYS_LINUX_PIPE: a1=flags; writes (read_fd, write_fd) to IPC[0..8]
             const O_CLOEXEC: u32 = 0o2000000;
@@ -1935,17 +1972,6 @@ fn handle_linux_rt_int3<A: crate::Core>(
                 count
             }
         }
-        49 => {
-            // SYS_LINUX_WAIT_MASK: a1=1 begin (IPC[0..8]=mask), a1=0 finish; returns delivery_count
-            let tid = async_io::current_id(&linux.async_io, kt.tid);
-            if a1 != 0 {
-                let mask = u64::from_le_bytes(machine.ipc()[0..8].try_into().unwrap());
-                signals::begin_wait(&mut linux.signals, tid, Some(mask));
-            } else {
-                signals::finish_wait(&mut linux.signals, tid);
-            }
-            linux.signals.delivery_count as i32
-        }
         50 => {
             // SYS_LINUX_MEM_OP: a1=op (0=mmap/mmap2, 1=mprotect, 2=munmap, 3=brk, 4=mremap, 5=msync)
             // IPC[0..48] = [a0, a1, a2, a3, a4, a5] (u64 each); output IPC[0..8] = retval (i64)
@@ -2089,8 +2115,8 @@ fn handle_linux_rt_int3<A: crate::Core>(
             }
         }
         57 => {
-            // SYS_LINUX_EXIT: a1=is_group, a2=code
-            let code = a2 as u8 as i32;
+            // SYS_LINUX_EXIT: a1=0 thread exit, a1=1 exit_group (u8 code), a1=2 signal exit (signed -sig)
+            let code = if a1 == 2 { a2 as i32 } else { a2 as u8 as i32 };
             if a1 == 0 && regs.mode() == crate::UserMode::Mode64 {
                 match async_io::exit_thread_ipc(machine, kt, linux, regs, code) {
                     Ok(Some(ptr)) => {
@@ -2151,7 +2177,12 @@ fn handle_linux_rt_int3<A: crate::Core>(
             }
         }
         61 => {
-            // SYS_LINUX_EXECVE_GO: execute staged path/argv/envp
+            // SYS_LINUX_EXECVE_GO: execute staged path/argv/envp; IPC[0..16] = (exec_ign, exec_mask)
+            let ipc = machine.ipc();
+            linux.exec_sig_carry = (
+                u64::from_le_bytes(ipc[0..8].try_into().unwrap()),
+                u64::from_le_bytes(ipc[8..16].try_into().unwrap()),
+            );
             let stage = core::mem::take(&mut linux.exec_stage);
             let r = execve_staged(machine, linux, &stage.path, stage.argv, stage.envp);
             if let Some(action) = r.action {
@@ -2219,9 +2250,11 @@ pub fn complete_pending_io<A: crate::Core>(machine: &mut A,
 ) {
     // Lifecycle actions must be dispatched by handle_event, never discarded
     // while polling a blocked process's inactive syscall.
-    if parent_death::due(linux) { kt.state = thread::ThreadState::Ready; return; }
+    if parent_death::due(linux) || linux.alarm.is_due(machine.now()) {
+        kt.state = thread::ThreadState::Ready;
+        return;
+    }
     if parent_death::stopped(linux) { kt.state = thread::ThreadState::Blocked; return; }
-    if itimer::poll(machine, kt, linux, regs).is_some() { return; }
     if async_io::parked(&linux.async_io) {
         async_io::schedule(machine, kt, linux, regs, false);
         return;
@@ -2283,7 +2316,6 @@ fn dispatch_action_with<A: crate::Core>(
         return action;
     }
     async_io::schedule(machine, kt, linux, regs, nr == 24);
-    if let Some(action) = parent_death::poll(machine, kt, linux, regs).or_else(|| itimer::poll(machine, kt, linux, regs)) { return action; }
     match result.switch_to {
         Some(next) => thread::KernelAction::Switch(next),
         None => thread::KernelAction::Done,
@@ -2720,7 +2752,7 @@ pub(crate) fn handle_fork<A: crate::Core>(
         cl.occupied_ranges = pl.occupied_ranges.clone();
         cl.shared_mappings = pl.shared_mappings.fork();
         cl.anonymous_mappings = pl.anonymous_mappings.clone();
-        cl.signals = signals::fork(&pl.signals, async_io::current_id(&pl.async_io, parent.kernel.tid), child.kernel.tid);
+        cl.parent_death = pl.parent_death.fork(async_io::current_id(&pl.async_io, parent.kernel.tid), child.kernel.tid);
         cl.tls_entry = pl.tls_entry;
         cl.tls_base = pl.tls_base;
         cl.tls_limit = pl.tls_limit;
@@ -3093,9 +3125,24 @@ pub(crate) fn handle_exec<A: crate::Core>(
 
     let inherited_async = if matches!(format, exec::BinaryFormat::Elf) {
         match &thread::get_thread(threads, tid).unwrap().personality {
-            thread::Personality::Linux(linux) => Some((async_io::exec_state(&linux.async_io), linux.tty.clone(), linux.keyboard.clone(),
-                signals::exec(&linux.signals, async_io::current_id(&linux.async_io, tid as i32), tid as i32), linux.alarm,
-                linux.parent_death.exec(async_io::current_id(&linux.async_io, tid as i32), tid as i32), linux.parent_creator, linux.creation_mask)),
+            thread::Personality::Linux(linux) => {
+                let (exec_ign, exec_mask) = linux.exec_sig_carry;
+                Some((
+                    async_io::exec_state(&linux.async_io),
+                    linux.tty.clone(),
+                    linux.keyboard.clone(),
+                    (exec_ign, exec_mask),
+                    linux.alarm,
+                    linux.parent_death.exec(
+                        async_io::current_id(&linux.async_io, tid as i32),
+                        tid as i32,
+                        exec_ign,
+                        exec_mask,
+                    ),
+                    linux.parent_creator,
+                    linux.creation_mask,
+                ))
+            }
             _ => None,
         }
     } else { None };
@@ -3131,10 +3178,14 @@ pub(crate) fn handle_exec<A: crate::Core>(
         ));
     }
 
-    if let Some(inherited) = inherited_async
+    if let Some((aio, tty, keyboard, (exec_ign, exec_mask), alarm, pd, pc, cmask)) = inherited_async
         && let thread::Personality::Linux(linux) = &mut thread::get_thread(threads, tid).unwrap().personality
     {
-        (linux.async_io, linux.tty, linux.keyboard, linux.signals, linux.alarm, linux.parent_death, linux.parent_creator, linux.creation_mask) = inherited;
+        (linux.async_io, linux.tty, linux.keyboard, linux.alarm, linux.parent_death, linux.parent_creator, linux.creation_mask) =
+            (aio, tty, keyboard, alarm, pd, pc, cmask);
+        if linux.vdso_size == vdso::IMAGE64_END {
+            vdso::write_exec_sig_carry(machine, linux.vdso_base, exec_ign, exec_mask);
+        }
     }
     if let Some(handoff) = exec_display {
         let new = thread::get_thread(threads, tid).unwrap();
@@ -3412,7 +3463,6 @@ pub(crate) fn debug_processes<A: crate::Core>(threads: &thread::ThreadTable<A>, 
                 async_io::parked(&linux.async_io),
                 linux.vfork_parent.map_or(-1, |parent| parent as i32));
             async_io::debug_waits(&task.kernel, &linux.async_io);
-            signals::debug_state(linux, task.kernel.tid);
             parent_death::debug_state(linux, task.kernel.tid);
         }
     }

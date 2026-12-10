@@ -1980,6 +1980,9 @@ fn event_loop<A: crate::Core>(
                 crate::KernelEvent::Irq
             } else {
                 machine.execution_profile_begin();
+                if let thread::Personality::Linux(linux) = &threads[ctx.tid].personality {
+                    super::linux::sync_ipc_status(machine, linux, threads[ctx.tid].kernel.tid);
+                }
                 ctx.prepare_io(bios_workspace, &threads[ctx.tid].personality);
                 machine.execution_profile_time(arch_abi::ExecutionProfileStage::PolicyLookup);
                 let (event, supply) = machine.execute(&mut ctx.regs, &ctx.io_policy,

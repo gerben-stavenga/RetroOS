@@ -1,6 +1,5 @@
 //! Wall-clock interval timers. Fork clears them; exec preserves them.
-use super::{LinuxState, async_io, signals, thread};
-use crate::Regs;
+use super::LinuxState;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Timer {
@@ -10,6 +9,11 @@ pub(super) struct Timer {
 }
 impl Timer {
     pub(super) fn deadline(&self) -> Option<u64> { self.deadline }
+    pub(super) fn pending(&self) -> bool { self.pending }
+    pub(super) fn clear_pending(&mut self) { self.pending = false; }
+    pub(super) fn is_due(&self, now: u64) -> bool {
+        self.pending || self.deadline.is_some_and(|end| end <= now)
+    }
     pub(super) fn expire(&mut self, now: u64) {
         if let Some(deadline) = self.deadline.filter(|&deadline| now >= deadline) {
             self.pending = true;
@@ -65,34 +69,6 @@ pub(super) fn call_ipc<A: crate::Core>(
         linux.alarm.deadline = deadline;
     }
     0
-}
-
-pub(super) fn poll<A: crate::Core>(
-    machine: &mut A,
-    kt: &mut thread::KernelThread<A>,
-    linux: &mut LinuxState,
-    regs: &mut Regs,
-) -> Option<thread::KernelAction> {
-    linux.alarm.expire(machine.now());
-    if !linux.alarm.pending {
-        return None;
-    }
-    let tid = async_io::current_id(&linux.async_io, kt.tid);
-    let ignored = signals::disposition(linux, tid, 14)?;
-    if ignored {
-        linux.alarm.pending = false;
-        return None;
-    }
-    let was_blocked = kt.state == thread::ThreadState::Blocked;
-    async_io::interrupt(kt, &mut linux.async_io, regs);
-    if was_blocked {
-        regs.rax = (-4i64) as u64;
-    }
-    if !signals::deliver(machine, linux, kt.tid, regs, 14, 128, 0) {
-        return Some(thread::KernelAction::Exit(-14));
-    }
-    linux.alarm.pending = false;
-    Some(thread::KernelAction::Done)
 }
 
 #[cfg(test)]

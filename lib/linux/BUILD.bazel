@@ -12,7 +12,7 @@ nasm_library(
 
 rust_static_library(
     name = "linux_rt_lib",
-    srcs = ["linux_rt.rs"],
+    srcs = ["linux_rt.rs", "signals.rs"],
     crate_name = "linux_rt",
     crate_root = "linux_rt.rs",
     edition = "2024",
@@ -63,7 +63,7 @@ genrule(
         set -euo pipefail
         nm -n $(location :linux_vdso) | awk '
             $$3 == "linux_syscall64_entry" { print "pub const LINUX_SYSCALL64_ENTRY: usize = 0x" $$1 ";" }
-            $$3 == "linux_sigdeliver_entry"{ print "pub const LINUX_SIGDELIVER_ENTRY: usize = 0x" $$1 ";" }
+            $$3 == "linux_sigtrap_entry"   { print "pub const LINUX_SIGTRAP_ENTRY: usize = 0x" $$1 ";" }
             $$3 == "linux_vsyscall_gtod"   { print "pub const LINUX_VSYSCALL_GTOD: usize = 0x" $$1 ";" }
             $$3 == "linux_vsyscall_time"   { print "pub const LINUX_VSYSCALL_TIME: usize = 0x" $$1 ";" }
             $$3 == "linux_vsyscall_getcpu" { print "pub const LINUX_VSYSCALL_GETCPU: usize = 0x" $$1 ";" }

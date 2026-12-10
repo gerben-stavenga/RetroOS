@@ -48,6 +48,20 @@ pub(super) fn install64<A: crate::Core>(
     Some(base)
 }
 
+/// Write `execve`-inherited signal state (`SIG_IGN` bitmask and signal mask)
+/// into the new process's writable `linux_rt_data` page.
+pub(super) fn write_exec_sig_carry<A: crate::Core>(
+    machine: &mut A,
+    vdso_base: usize,
+    exec_ign: u64,
+    exec_mask: u64,
+) {
+    if vdso_base != 0 {
+        machine.write::<u64>((vdso_base + LINUX_RT_DATA) as u64, exec_ign);
+        machine.write::<u64>((vdso_base + LINUX_RT_DATA + 8) as u64, exec_mask);
+    }
+}
+
 /// Install the 32-bit `linux-vdso32.so` image into the current 32-bit Linux
 /// address space, patch its `INT 0x80` far-jump target, and install its
 /// `USER_INT_SEL` LDT descriptor pointing directly to `LINUX32_VEC_TABLE`.
@@ -104,12 +118,55 @@ pub(super) fn vsyscall_rip(vdso_base: usize, number: u32) -> u64 {
     (vdso_base + off) as u64
 }
 
-#[inline]
-pub(super) fn sigdeliver_rip_rsp(vdso_base: usize) -> (u64, u64) {
-    (
-        (vdso_base + LINUX_SIGDELIVER_ENTRY) as u64,
-        (vdso_base + LINUX_RT_STACK_TOP) as u64,
-    )
+/// Redirect a 64-bit Linux hardware fault or preemptive async event into Ring-3
+/// `linux_sigtrap_entry`, passing the 192-byte `TrapContext` in `IPC_VA[0..192]`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn enter_sigtrap<A: crate::Core>(
+    machine: &mut A,
+    vdso_base: usize,
+    pid: i32,
+    tid: i32,
+    regs: &mut crate::Regs,
+    sig: u32,
+    si_code: i32,
+    trapno: u64,
+    addr: u64,
+) {
+    let ipc = machine.ipc();
+    let cs_ss = regs.frame.cs | (regs.frame.ss << 48);
+    let words: [u64; 22] = [
+        regs.r8,
+        regs.r9,
+        regs.r10,
+        regs.r11,
+        regs.r12,
+        regs.r13,
+        regs.r14,
+        regs.r15,
+        regs.rdi,
+        regs.rsi,
+        regs.rbp,
+        regs.rbx,
+        regs.rdx,
+        regs.rax,
+        regs.rcx,
+        regs.frame.rsp,
+        regs.frame.rip,
+        regs.frame.rflags,
+        cs_ss,
+        regs.err_code,
+        trapno,
+        addr,
+    ];
+    for (i, w) in words.into_iter().enumerate() {
+        ipc[i * 8..(i + 1) * 8].copy_from_slice(&w.to_le_bytes());
+    }
+    ipc[176..180].copy_from_slice(&sig.to_le_bytes());
+    ipc[180..184].copy_from_slice(&si_code.to_le_bytes());
+    ipc[184..188].copy_from_slice(&tid.to_le_bytes());
+    ipc[188..192].copy_from_slice(&pid.to_le_bytes());
+    regs.frame.rip = (vdso_base + LINUX_SIGTRAP_ENTRY) as u64;
+    regs.frame.rsp = (vdso_base + LINUX_RT_STACK_TOP) as u64;
 }
 
 /// Redirect a 64-bit Linux `SYSCALL` into Ring-3 `linux_syscall64_entry`.
@@ -117,10 +174,12 @@ pub(super) fn sigdeliver_rip_rsp(vdso_base: usize) -> (u64, u64) {
 pub(super) fn enter_syscall64<A: crate::Core>(
     machine: &mut A,
     vdso_base: usize,
+    pid: i32,
     tid: i32,
     regs: &mut crate::Regs,
 ) {
     let ipc = machine.ipc();
+    let tid_pid = ((pid as u32 as u64) << 32) | (tid as u32 as u64);
     let words: [u64; 11] = [
         regs.rax,
         regs.rdi,
@@ -132,7 +191,7 @@ pub(super) fn enter_syscall64<A: crate::Core>(
         regs.frame.rip,
         regs.frame.rflags,
         regs.frame.rsp,
-        tid as u64,
+        tid_pid,
     ];
     for (i, w) in words.into_iter().enumerate() {
         ipc[i * 8..(i + 1) * 8].copy_from_slice(&w.to_le_bytes());

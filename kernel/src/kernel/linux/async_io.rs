@@ -629,7 +629,7 @@ pub(super) fn clone_vm_ipc<A: crate::Core>(
         return -11; // EAGAIN: thread limit.
     }
     let id = (((kt.tid as u32) << 16) | s.next_thread) as i32;
-    super::signals::inherit(&mut linux.signals, s.contexts[s.active].id, id);
+    linux.parent_death.inherit_blocked(s.contexts[s.active].id, id);
     s.next_thread += 1;
     let mut child = *regs;
     child.rax = 0;
