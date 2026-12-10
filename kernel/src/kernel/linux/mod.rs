@@ -29,7 +29,6 @@ mod file_mapping;
 mod shared_mapping;
 mod madvise;
 mod splice;
-mod file_io;
 mod tty;
 mod time;
 mod itimer;
@@ -40,7 +39,6 @@ mod signals;
 mod proc_fd;
 mod script;
 mod close_range;
-mod message;
 mod select;
 mod timerfd;
 
@@ -130,8 +128,6 @@ pub struct LinuxState {
     vfork_parent: Option<usize>,
     keyboard: alloc::sync::Arc<spin::Mutex<lib::keyboard::State>>,
     async_io: async_io::State,
-    // Synchronous file reads reuse backing pages instead of demand-faulting
-    // a freshly allocated kernel buffer for every read in a large executable.
     read_buffer: alloc::vec::Vec<u8>,
     signals: signals::State,
     tty: alloc::sync::Arc<spin::Mutex<tty::Console>>,
@@ -724,51 +720,72 @@ fn handle_linux_rt_int3<A: crate::Core>(
             let len = (a2 as usize).min(4096);
             let mut buf = [0u8; 4096];
             buf[..len].copy_from_slice(&machine.ipc()[..len]);
-            match kt.fds.get(fd).copied() {
-                Some(thread::FdKind::Vfs(handle)) => {
-                    vfs::with_file_io(handle, len, |file| file.write(&buf[..len])).unwrap_or_else(|e| e)
-                }
-                Some(thread::FdKind::ConsoleOut) => {
-                    for &b in &buf[..len] {
-                        lib::term::put_utf8(b);
-                        if fd == 2 {
-                            lib::log::debug_byte(b);
+            let n = if regs.mode() == crate::UserMode::Mode64
+                && async_io::is_descriptor(&linux.async_io, fd as i32)
+            {
+                async_io::write_descriptor_ipc(&mut linux.async_io, fd as i32, len, &buf[..len])
+            } else {
+                match kt.fds.get(fd).copied() {
+                    Some(thread::FdKind::Vfs(handle)) => {
+                        vfs::with_file_io(handle, len, |file| file.write(&buf[..len])).unwrap_or_else(|e| e)
+                    }
+                    Some(thread::FdKind::ConsoleOut) => {
+                        for &b in &buf[..len] {
+                            lib::term::put_utf8(b);
+                            if fd == 2 || crate::kernel::startup::trace_enabled() {
+                                lib::log::debug_byte(b);
+                            }
+                        }
+                        terminal_responses(kt);
+                        crate::kernel::term::mark_dirty();
+                        len as i32
+                    }
+                    Some(thread::FdKind::PipeWrite(idx)) => {
+                        let r = crate::kernel::kpipe::write(idx, &buf[..len]);
+                        if r == -1 { -EPIPE } else { r }
+                    }
+                    Some(thread::FdKind::Socket(h)) => {
+                        if len == 0 {
+                            0
+                        } else {
+                            let r = net::sendto(h, &buf[..len], 0, &[]);
+                            if r == -11 && !net::nonblocking(h) { -512 } else { r }
                         }
                     }
-                    terminal_responses(kt);
-                    crate::kernel::term::mark_dirty();
-                    len as i32
+                    _ => -EBADF,
                 }
-                Some(thread::FdKind::PipeWrite(idx)) => {
-                    let r = crate::kernel::kpipe::write(idx, &buf[..len]);
-                    if r == -1 { -EPIPE } else { r }
-                }
-                Some(thread::FdKind::Socket(h)) => {
-                    if len == 0 {
-                        0
-                    } else {
-                        let r = net::sendto(h, &buf[..len], 0, &[]);
-                        if r == -11 && !net::nonblocking(h) { -512 } else { r }
-                    }
-                }
-                _ => -EBADF,
+            };
+            if n >= 0 && regs.mode() == crate::UserMode::Mode64 {
+                async_io::after_io(kt, linux, 1, &Args { a0: fd as u64, a1: 0, a2: 0, a3: 0, a4: 0, a5: 0 }, n as i64);
             }
+            n
         }
         12 => {
             // SYS_LINUX_READ_CHUNK: a1=fd, a2=len (<=4096), a3=is_readv
             let fd = a1 as usize;
             let len = (a2 as usize).min(4096);
             let is_readv = regs.rdx as u32 != 0;
-            if is_readv && regs.mode() == crate::UserMode::Mode64 && async_io::is_descriptor(&linux.async_io, fd as i32) {
-                -95
+            if regs.mode() == crate::UserMode::Mode64 && async_io::is_descriptor(&linux.async_io, fd as i32) {
+                if is_readv {
+                    -95
+                } else {
+                    let now = machine.now();
+                    let ipc = machine.ipc();
+                    async_io::read_descriptor_ipc(&mut linux.async_io, fd as i32, len, now, ipc)
+                }
             } else {
+                let mut more = false;
                 let n = match kt.fds.get(fd).copied() {
                     Some(thread::FdKind::Vfs(handle)) => {
                         if len == 0 {
                             0
                         } else {
                             let ipc = machine.ipc();
-                            vfs::read_by_handle(handle, &mut ipc[..len])
+                            let r = vfs::read_by_handle(handle, &mut ipc[..len]);
+                            if r == len as i32 && !is_readv {
+                                more = true;
+                            }
+                            r
                         }
                     }
                     Some(thread::FdKind::PipeRead(pipe)) => {
@@ -791,13 +808,103 @@ fn handle_linux_rt_int3<A: crate::Core>(
                         }
                     }
                     Some(thread::FdKind::Socket(_)) if is_readv => -95,
+                    Some(thread::FdKind::Socket(h)) => {
+                        if len == 0 {
+                            0
+                        } else {
+                            let ipc = machine.ipc();
+                            let r = net::recvfrom(h, &mut ipc[..len], 0, &mut []);
+                            if r == -11 && !net::nonblocking(h) { -512 } else { r }
+                        }
+                    }
                     Some(thread::FdKind::Dir { .. }) => -21,
                     _ => -EBADF,
                 };
                 if n >= 0 && regs.mode() == crate::UserMode::Mode64 {
-                    async_io::after_io(kt, linux, 19, &Args { a0: fd as u64, a1: 0, a2: 0, a3: 0, a4: 0, a5: 0 }, n as i64);
+                    async_io::after_io(
+                        kt,
+                        linux,
+                        if is_readv { 19 } else { 0 },
+                        &Args { a0: fd as u64, a1: 0, a2: 0, a3: 0, a4: 0, a5: 0 },
+                        n as i64,
+                    );
                 }
-                n
+                if more { n | (1 << 16) } else { n }
+            }
+        }
+        13 => {
+            // SYS_LINUX_ITIMER: a1=set, a2=has_new
+            itimer::call_ipc(machine, linux, a1 != 0, a2 != 0)
+        }
+        14 => {
+            // SYS_LINUX_SENDMSG: a1=fd, a2=data_len (<=3964), a3=flags
+            // IPC[0..4]=addr_len, IPC[4..132]=addr, IPC[132..132+len]=data
+            let flags = regs.rdx as u32 as i32;
+            match sock_handle(kt, a1 as u64) {
+                Err(e) => e,
+                Ok(h) => {
+                    let stream = match crate::kernel::net::socket_kind(h) {
+                        Ok(kind) => kind == crate::kernel::net::SocketKind::Tcp
+                            && (!crate::kernel::net::local::is_local(h)
+                                || crate::kernel::net::local::socket_type(h) == Ok(1)),
+                        Err(err) => return { regs.rax = (-net::errno(err)) as i64 as u64; thread::KernelAction::Done },
+                    };
+                    let ipc = machine.ipc();
+                    let addr_len = (u32::from_le_bytes(ipc[0..4].try_into().unwrap()) as usize).min(128);
+                    let mut addr = [0u8; 128];
+                    addr[..addr_len].copy_from_slice(&ipc[4..4 + addr_len]);
+                    let len = (a2 as usize).min(4096 - 132);
+                    let mut data = [0u8; 4096 - 132];
+                    data[..len].copy_from_slice(&ipc[132..132 + len]);
+                    let r = net::sendto(h, &data[..len], flags, &addr[..addr_len]);
+                    if r == -11 && !net::nonblocking(h) && (flags & 0x40) == 0 {
+                        -512
+                    } else if r >= 0 && stream {
+                        r | (1 << 16)
+                    } else {
+                        r
+                    }
+                }
+            }
+        }
+        15 => {
+            // SYS_LINUX_RECVMSG: a1=fd, a2=cap (<=3952), a3=flags
+            // Output: IPC[0..128]=addr, IPC[128..132]=addr_len, IPC[132..136]=orig_len,
+            // IPC[136..140]=out_flags, IPC[144..144+copied]=payload
+            let cap = (a2 as usize).min(4096 - 144);
+            let flags = regs.rdx as u32;
+            match sock_handle(kt, a1 as u64) {
+                Err(e) => e,
+                Ok(h) => {
+                    let datagram = match crate::kernel::net::socket_kind(h) {
+                        Ok(kind) => kind == crate::kernel::net::SocketKind::Udp,
+                        Err(err) => return { regs.rax = (-net::errno(err)) as i64 as u64; thread::KernelAction::Done },
+                    };
+                    if !datagram && (flags & 0x20) != 0 {
+                        -95
+                    } else {
+                        let mut bytes = alloc::vec![0u8; if datagram { 65536 } else { cap }];
+                        let mut address = [0u8; 128];
+                        let n = net::recvfrom(h, &mut bytes, (flags & !0x20) as i32, &mut address);
+                        if n == -11 && !net::nonblocking(h) && (flags & 0x40) == 0 {
+                            -512
+                        } else if n < 0 {
+                            n
+                        } else {
+                            let copied = (n as usize).min(cap);
+                            let addr_len = net::address_length(h, true) as u32;
+                            let out_flags: u32 = if (n as usize) > copied { 0x20 } else { 0 };
+                            let orig_len: u32 = if datagram && (flags & 0x20) != 0 { n as u32 } else { copied as u32 };
+                            let ipc = machine.ipc();
+                            ipc[0..128].copy_from_slice(&address);
+                            ipc[128..132].copy_from_slice(&addr_len.to_le_bytes());
+                            ipc[132..136].copy_from_slice(&orig_len.to_le_bytes());
+                            ipc[136..140].copy_from_slice(&out_flags.to_le_bytes());
+                            ipc[144..144 + copied].copy_from_slice(&bytes[..copied]);
+                            copied as i32
+                        }
+                    }
+                }
             }
         }
         0x100 => {
@@ -996,9 +1103,8 @@ fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
     match nr {
         1   => sys_exit(machine, tid, a),
         2   => sys_fork(machine, kt, linux, a, regs),
-        3   => sys_read(machine, kt, linux, a, regs),
+        // read(3) / write(4) handled in Ring-3 linux-vdso32.so
         7   => sys_wait4(machine, kt, a, regs),
-        4   => sys_write(machine, kt, a),
         5   => sys_open(machine, kt, linux, a),
         8   => sys_creat(machine, kt, linux, a),
         6   => sys_close(kt, a),
@@ -1042,8 +1148,7 @@ fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
         143 => sys_flock(kt, linux, a),
         144 => shared_mapping::msync(linux, a),
         118 | 148 => sys_fsync(kt, a),
-        370 => message::sendmsg(machine, kt, a, false),
-        372 => message::recvmsg(machine, kt, a, false),
+        // sendmsg(370) / recvmsg(372) handled in Ring-3 linux-vdso32.so
         15 => sys_chmod(machine, &kt.fds[..], linux, a),
         94 => sys_fchmod(kt, a),
         306 => sys_fchmodat(machine, kt, linux, a, false),
@@ -1100,7 +1205,7 @@ fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
         436 => close_range::call(kt, linux, a),
         308 => select::call(machine,kt,linux,a,regs,false),
         413 => select::call(machine,kt,linux,a,regs,true),
-        345 => message::sendmmsg(machine,kt,a,false),
+        // sendmmsg(345) handled in Ring-3 linux-vdso32.so
         318 => vsyscall::getcpu(machine, a, kt.execution_cpu),
         // sysinfo(116) / getrandom(355) handled in Ring-3 linux-vdso32.so
         320 => sys_utimensat(machine, kt, linux, a, false),
@@ -1119,8 +1224,7 @@ fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
 fn dispatch_nr_64<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, linux: &mut LinuxState, nr: u32, a: &Args, regs: &mut Regs) -> SyscallResult {
     let tid = kt.tid as usize;
     match nr {
-        0   => sys_read(machine, kt, linux, a, regs),
-        1   => sys_write(machine, kt, a),
+        // read(0) / write(1) handled in Ring-3 linux-vdso.so
         2   => sys_open(machine, kt, linux, a),
         85  => sys_creat(machine, kt, linux, a),
         3   => sys_close(kt, a),
@@ -1150,7 +1254,7 @@ fn dispatch_nr_64<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread
         33  => sys_dup2(kt, a),
         292 => sys_dup3(kt, a),
         35  => sys_nanosleep(),
-        36 | 38 => itimer::call(machine, linux, nr == 38, a),
+        // getitimer(36) / setitimer(38) handled in Ring-3 linux-vdso.so
         39  => SyscallResult::val(kt.tid),
         56  => sys_clone(machine, kt, linux, a, regs),
         57  => sys_fork(machine, kt, linux, a, regs),
@@ -1220,10 +1324,8 @@ fn dispatch_nr_64<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread
         42  => sys_connect(machine, kt, linux, a.a0, a.a1, a.a2 as usize),
         43  => sys_accept(machine, kt, a.a0, a.a1, a.a2, 0),
         44  => sys_sendto(machine, kt, a.a0, a.a1, a.a2 as usize, a.a3, a.a4, a.a5 as usize),
-        46 => message::sendmsg(machine,kt,a,true),
-        47 => message::recvmsg(machine,kt,a,true),
+        // sendmsg(46) / recvmsg(47) / sendmmsg(307) handled in Ring-3 linux-vdso.so
         270 => select::call(machine,kt,linux,a,regs,true),
-        307 => message::sendmmsg(machine,kt,a,true),
         45  => sys_recvfrom(machine, kt, a.a0, a.a1, a.a2 as usize, a.a3, a.a4, a.a5),
         48  => sys_shutdown(kt, a.a0, a.a1),
         49  => sys_bind(machine, kt, linux, a.a0, a.a1, a.a2 as usize),
@@ -1732,117 +1834,12 @@ pub(crate) fn release_vfork<A: crate::Core>(machine: &mut A, threads: &mut threa
 }
 
 /// read(3)
-fn sys_read<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, linux: &mut LinuxState, a: &Args, regs: &mut Regs) -> SyscallResult {
-    let fd = a.a0 as usize;
-    let buf = a.a1;
-    if fd >= thread::MAX_FDS { return SyscallResult::val(-EBADF); }
-    let fd_kind = kt.fds[fd];
-    let len = a.a2.min(file_io::MAX_WRITE as u64) as usize;
-    let len = if matches!(fd_kind, thread::FdKind::Vfs(_)) { len } else { len.min(65536) };
-    if !high_memory::range(buf, len as u64) { return SyscallResult::val(-14); }
-
-    match fd_kind {
-        thread::FdKind::PipeRead(idx) => {
-            let mut tmp = alloc::vec![0u8; len];
-            if let Some(n) = crate::kernel::kpipe::read_event(idx, &mut tmp) {
-                if !high_memory::copy_to(machine, buf, &tmp[..n]) { return SyscallResult::val(-14); }
-                return SyscallResult::val(n as i32);
-            }
-            // No data — check if writers exist
-            if !crate::kernel::kpipe::has_writers(idx) {
-                return SyscallResult::val(0); // EOF
-            }
-            if crate::kernel::kpipe::nonblocking(idx, false) { return SyscallResult::val(-11); }
-            // Block in place. The console keystroke source (process_key in
-            // the event-loop pre-execute step) only feeds the *currently
-            // running* thread's pipe — yielding here would hand keys to
-            // whoever the scheduler picks instead of us, and we'd never
-            // unblock. Keep the thread as the running tid; the Blocked
-            // drain at the top of event_loop satisfies the read as soon as
-            // bytes show up.
-            kt.vcpu.regs = *regs;
-            kt.state = thread::ThreadState::Blocked;
-            linux.pending_read = Some(thread::PendingRead {
-                fd_kind,
-                buf_ptr: buf,
-                buf_len: len,
-            });
-            SyscallResult { retval: 0, switch_to: None, action: None }
-        }
-        thread::FdKind::Vfs(handle) => {
-            SyscallResult::val(file_io::read_user(machine, handle, buf, len, &mut linux.read_buffer))
-        }
-        thread::FdKind::Socket(h) => {
-            // Native EAGAIN is suspended by dispatch_action until ready.
-            let mut tmp = alloc::vec![0u8; len.min(65536)];
-            let n = net::recvfrom(h, &mut tmp, 0, &mut []);
-            if n > 0 && !high_memory::copy_to(machine, buf, &tmp[..n as usize]) { return SyscallResult::val(-14); }
-            SyscallResult::val(n)
-        }
-        thread::FdKind::Dir { .. } => SyscallResult::val(-21), // EISDIR
-        thread::FdKind::ConsoleOut | thread::FdKind::PipeWrite(_) | thread::FdKind::Lan(_) | thread::FdKind::Serial { .. } | thread::FdKind::Floppy { .. } => {
-            SyscallResult::val(-EBADF)
-        }
-        thread::FdKind::None => SyscallResult::val(-EBADF),
-    }
-}
-
 /// Terminal queries reply through the same input endpoint as keyboard bytes.
 fn terminal_responses<A: crate::Core>(kt: &thread::KernelThread<A>) {
     let mut reply = [0; 64];
     let n = lib::term::take_response(&mut reply);
     if let FdKind::PipeRead(pipe) = kt.fds[0] && n > 0 {
         crate::kernel::kpipe::write(pipe, &reply[..n]);
-    }
-}
-
-/// write(4)
-fn sys_write<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, a: &Args) -> SyscallResult {
-    let fd = a.a0 as usize;
-    let buf = a.a1;
-    if fd >= thread::MAX_FDS { return SyscallResult::val(-EBADF); }
-    let fd_kind = kt.fds[fd];
-    let len = a.a2.min(file_io::MAX_WRITE as u64) as usize;
-    let len = if matches!(fd_kind, thread::FdKind::Vfs(_)) { len } else { len.min(65536) };
-    if !high_memory::range(buf, len as u64) { return SyscallResult::val(-14); }
-
-    match fd_kind {
-        thread::FdKind::ConsoleOut => {
-            let mut tmp = alloc::vec![0u8; len];
-            if !high_memory::copy_from(machine, buf, &mut tmp) { return SyscallResult::val(-14); }
-            for &b in &tmp {
-                lib::term::put_utf8(b);
-                // Keep startup errors after DOS restores its screen; trace stdout too.
-                if fd == 2 || crate::kernel::startup::trace_enabled() {
-                    lib::log::debug_byte(b);
-                }
-            }
-            terminal_responses(kt);
-            crate::kernel::term::mark_dirty();
-            SyscallResult::val(len as i32)
-        }
-        thread::FdKind::PipeWrite(idx) => {
-            let mut tmp = alloc::vec![0u8; len];
-            if !high_memory::copy_from(machine, buf, &mut tmp) { return SyscallResult::val(-14); }
-            let r = crate::kernel::kpipe::write(idx, &tmp);
-            if r == -1 {
-                SyscallResult::val(-EPIPE)
-            } else {
-                SyscallResult::val(r)
-            }
-        }
-        thread::FdKind::Vfs(handle) => {
-            SyscallResult::val(file_io::write_user(machine, handle, buf, len))
-        }
-        thread::FdKind::Socket(h) => {
-            // write() on a socket == send() with no flags.
-            let mut tmp = alloc::vec![0u8; len.min(65536)];
-            if !high_memory::copy_from(machine, buf, &mut tmp) { return SyscallResult::val(-14); }
-            SyscallResult::val(net::sendto(h, &tmp, 0, &[]))
-        }
-        thread::FdKind::PipeRead(_) | thread::FdKind::None | thread::FdKind::Dir { .. } | thread::FdKind::Lan(_) | thread::FdKind::Serial { .. } | thread::FdKind::Floppy { .. } => {
-            SyscallResult::val(-EBADF)
-        }
     }
 }
 
@@ -1995,10 +1992,6 @@ fn sys_socketcall<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread
         13 => sys_shutdown(kt, g(0), g(1)),
         14 => sys_setsockopt(machine, kt, g(0), g(1), g(2), g(3), g(4) as usize),
         15 => sys_getsockopt(machine, kt, g(0), g(1), g(2), g(3), g(4)),
-        17 => { let args = Args { a0:g(0), a1:g(1), a2:g(2), a3:0, a4:0, a5:0 }; message::recvmsg(machine,kt,&args,false) },
-        16 | 20 => {let args=Args {a0:g(0),a1:g(1),a2:g(2),a3:g(3),a4:0,a5:0};
-            if a.a0==16 {message::sendmsg(machine,kt,&args,false)}else{message::sendmmsg(machine,kt,&args,false)}
-        },
         18 => sys_accept(machine, kt, g(0), g(1), g(2), g(3)), // accept4
         _  => SyscallResult::val(-ENOSYS),
     }

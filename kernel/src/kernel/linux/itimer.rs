@@ -1,5 +1,5 @@
 //! Wall-clock interval timers. Fork clears them; exec preserves them.
-use super::{Args, LinuxState, SyscallResult, async_io, signals, thread};
+use super::{LinuxState, async_io, signals, thread};
 use crate::Regs;
 
 #[derive(Clone, Copy, Default)]
@@ -21,65 +21,32 @@ impl Timer {
         }
     }
 }
-fn valid(pointer: u64) -> bool {
-    pointer != 0 && pointer.checked_add(32).is_some_and(|end| end <= 0xc0000000)
-}
-fn duration(seconds: i64, micros: i64) -> Option<u64> {
-    if seconds < 0 || !(0..1_000_000).contains(&micros) {
-        return None;
-    }
-    (seconds as u64)
-        .checked_mul(1_000_000_000)?
-        .checked_add(micros as u64 * 1000)
-}
-fn store<A: crate::Core>(machine: &mut A, pointer: u64, timer: Timer, now: u64) {
-    for (offset, nanos) in [
-        (0, timer.interval),
-        (16, timer.deadline.map_or(0, |end| end.saturating_sub(now))),
-    ] {
-        let micros = nanos.div_ceil(1000);
-        machine.write::<u64>(pointer + offset as u64, micros / 1_000_000);
-        machine.write::<u64>(pointer + offset as u64 + 8, micros % 1_000_000);
-    }
-}
-pub(super) fn call<A: crate::Core>(
+
+/// IPC primitive for Ring-3 `getitimer`/`setitimer` (zero `GuestBytes`).
+/// Input (when `has_new`): `IPC[0..8] = interval_ns`, `IPC[8..16] = value_ns`.
+/// Output: `IPC[0..8] = old_interval_ns`, `IPC[8..16] = old_remaining_ns`.
+pub(super) fn call_ipc<A: crate::Core>(
     machine: &mut A,
     linux: &mut LinuxState,
     set: bool,
-    a: &Args,
-) -> SyscallResult {
-    if a.a0 > 2 {
-        return SyscallResult::val(-22);
-    }
-    // CPU-accounting timers need execution accounting rather than wall time.
-    if a.a0 != 0 {
-        return SyscallResult::val(-38);
-    }
-    let output = if set { a.a2 } else { a.a1 };
-    if (!set || output != 0) && !valid(output) || set && a.a1 != 0 && !valid(a.a1) {
-        return SyscallResult::val(-14);
-    }
+    has_new: bool,
+) -> i32 {
     let now = machine.now();
     let new = if set {
-        let (interval, value) = if a.a1 == 0 {
-            (0, 0)
+        let (interval, value) = if has_new {
+            let ipc = machine.ipc();
+            (
+                u64::from_le_bytes(ipc[0..8].try_into().unwrap()),
+                u64::from_le_bytes(ipc[8..16].try_into().unwrap()),
+            )
         } else {
-            let read = |machine: &mut A, offset| {
-                duration(
-                    machine.read(a.a1 + offset),
-                    machine.read(a.a1 + offset + 8),
-                )
-            };
-            let (Some(interval), Some(value)) = (read(machine, 0), read(machine, 16)) else {
-                return SyscallResult::val(-22);
-            };
-            (interval, value)
+            (0, 0)
         };
         let deadline = if value == 0 {
             None
         } else {
             let Some(end) = now.checked_add(value) else {
-                return SyscallResult::val(-22);
+                return -22;
             };
             Some(end)
         };
@@ -88,14 +55,16 @@ pub(super) fn call<A: crate::Core>(
         None
     };
     linux.alarm.expire(now);
-    if output != 0 {
-        store(machine, output, linux.alarm, now);
-    }
+    let old_interval = linux.alarm.interval;
+    let old_remaining = linux.alarm.deadline.map_or(0, |end| end.saturating_sub(now));
+    let ipc = machine.ipc();
+    ipc[0..8].copy_from_slice(&old_interval.to_le_bytes());
+    ipc[8..16].copy_from_slice(&old_remaining.to_le_bytes());
     if let Some((interval, deadline)) = new {
         linux.alarm.interval = interval;
         linux.alarm.deadline = deadline;
     }
-    SyscallResult::val(0)
+    0
 }
 
 pub(super) fn poll<A: crate::Core>(
@@ -137,11 +106,7 @@ pub(super) fn poll<A: crate::Core>(
 mod tests {
     use super::*;
     #[test]
-    fn validates_timevals_and_skips_missed_intervals() {
-        assert_eq!(duration(1, 999999), Some(1_999_999_000));
-        assert_eq!(duration(-1, 0), None);
-        assert_eq!(duration(0, 1000000), None);
-        assert_eq!(duration(i64::MAX, 0), None);
+    fn skips_missed_intervals() {
         let mut timer = Timer {
             deadline: Some(10),
             interval: 5,

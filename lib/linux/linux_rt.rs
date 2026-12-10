@@ -38,12 +38,21 @@ const SYS_LINUX_PREAD: u32 = 9;
 const SYS_LINUX_PWRITE: u32 = 10;
 const SYS_LINUX_WRITE_CHUNK: u32 = 11;
 const SYS_LINUX_READ_CHUNK: u32 = 12;
+const SYS_LINUX_ITIMER: u32 = 13;
+const SYS_LINUX_SENDMSG: u32 = 14;
+const SYS_LINUX_RECVMSG: u32 = 15;
 #[cfg(target_arch = "x86")]
 const SYS_LINUX32_LEGACY: u32 = 0x100;
 
 const ERESTARTSYS_INTERNAL: i32 = -512;
+const READ_MORE_FLAG: i32 = 1 << 16;
+const SEND_STREAM_FLAG: i32 = 1 << 16;
 const MAX_WRITE: usize = 0x7fff_f000;
 const IPC_CHUNK: usize = 4096;
+const SENDMSG_HDR: usize = 132;
+const SENDMSG_CHUNK: usize = IPC_CHUNK - SENDMSG_HDR;
+const RECVMSG_HDR: usize = 144;
+const RECVMSG_CHUNK: usize = IPC_CHUNK - RECVMSG_HDR;
 
 #[repr(C)]
 pub struct SyscallFrame {
@@ -925,15 +934,396 @@ fn sys_readv(fd: u32, iov_ptr: usize, iovcnt: usize) -> i64 {
     off as i64
 }
 
+// ---------------------------------------------------------------------------
+// read(0 x86_64 / 3 i386) & write(1 x86_64 / 4 i386)
+// ---------------------------------------------------------------------------
+
+fn sys_read(fd: u32, buf: usize, len: usize) -> i64 {
+    let total = len.min(MAX_WRITE);
+    if total > 0 && !valid_range(buf, total) {
+        return -EFAULT;
+    }
+    if total == 0 {
+        let rc = unsafe { linux_os_syscall(SYS_LINUX_READ_CHUNK, fd, 0, 0, 0, 0) };
+        return if rc < 0 { rc as i64 } else { 0 };
+    }
+    let mut done = 0usize;
+    while done < total {
+        let chunk = (total - done).min(IPC_CHUNK);
+        let rc = loop {
+            let r = unsafe { linux_os_syscall(SYS_LINUX_READ_CHUNK, fd, chunk as u32, 0, 0, 0) };
+            if r == ERESTARTSYS_INTERNAL {
+                if done > 0 {
+                    return done as i64;
+                }
+                let y = unsafe { linux_os_syscall(SYS_LINUX_YIELD, 0, 0, 0, 0, 0) };
+                if y < 0 {
+                    return y as i64;
+                }
+                continue;
+            }
+            break r;
+        };
+        if rc < 0 {
+            return if done > 0 { done as i64 } else { rc as i64 };
+        }
+        let more = (rc & READ_MORE_FLAG) != 0;
+        let got = ((rc & !READ_MORE_FLAG) as usize).min(chunk);
+        if got > 0 {
+            let src = unsafe { core::slice::from_raw_parts(IPC_VA as *const u8, got) };
+            if !copy_to_user(buf + done, src) {
+                return if done > 0 { done as i64 } else { -EFAULT };
+            }
+            done += got;
+        }
+        if !more || got < chunk {
+            break;
+        }
+    }
+    done as i64
+}
+
+fn sys_write(fd: u32, buf: usize, len: usize) -> i64 {
+    let total = len.min(MAX_WRITE);
+    if total > 0 && !valid_range(buf, total) {
+        return -EFAULT;
+    }
+    if total == 0 {
+        let rc = write_chunk_retry(fd, 0);
+        return if rc < 0 { rc as i64 } else { 0 };
+    }
+    let mut done = 0usize;
+    let ipc = unsafe { core::slice::from_raw_parts_mut(IPC_VA as *mut u8, IPC_CHUNK) };
+    while done < total {
+        let chunk = (total - done).min(IPC_CHUNK);
+        if !copy_from_user(&mut ipc[..chunk], buf + done) {
+            return if done > 0 { done as i64 } else { -EFAULT };
+        }
+        let rc = write_chunk_retry(fd, chunk);
+        if rc < 0 {
+            return if done > 0 { done as i64 } else { rc as i64 };
+        }
+        let written = (rc as usize).min(chunk);
+        done += written;
+        if written < chunk {
+            break;
+        }
+    }
+    done as i64
+}
+
+// ---------------------------------------------------------------------------
+// getitimer(36/105) & setitimer(38/104)
+// ---------------------------------------------------------------------------
+
+fn duration_ns(secs: i64, usecs: i64) -> Option<u64> {
+    if secs < 0 || !(0..1_000_000).contains(&usecs) {
+        return None;
+    }
+    (secs as u64)
+        .checked_mul(1_000_000_000)?
+        .checked_add((usecs as u64) * 1000)
+}
+
+fn read_itimerval(ptr: usize) -> Result<(u64, u64), i64> {
+    let word = core::mem::size_of::<usize>();
+    let mut raw = [0u8; core::mem::size_of::<usize>() * 4];
+    if !copy_from_user(&mut raw, ptr) {
+        return Err(-EFAULT);
+    }
+    let read_w = |idx: usize| -> i64 {
+        let off = idx * word;
+        isize::from_ne_bytes(raw[off..off + word].try_into().unwrap()) as i64
+    };
+    let interval = duration_ns(read_w(0), read_w(1)).ok_or(-EINVAL)?;
+    let value = duration_ns(read_w(2), read_w(3)).ok_or(-EINVAL)?;
+    Ok((interval, value))
+}
+
+fn write_itimerval(ptr: usize, interval_ns: u64, remaining_ns: u64) -> bool {
+    let word = core::mem::size_of::<usize>();
+    let mut raw = [0u8; core::mem::size_of::<usize>() * 4];
+    for (pair_idx, nanos) in [(0usize, interval_ns), (2usize, remaining_ns)] {
+        let micros = if nanos == 0 {
+            0
+        } else {
+            divmod_u64_u32(nanos.saturating_add(999), 1000).0
+        };
+        let (secs, rem_us) = divmod_u64_u32(micros, 1_000_000);
+        let s_bytes = (secs as isize).to_ne_bytes();
+        let u_bytes = (rem_us as isize).to_ne_bytes();
+        raw[pair_idx * word..(pair_idx + 1) * word].copy_from_slice(&s_bytes);
+        raw[(pair_idx + 1) * word..(pair_idx + 2) * word].copy_from_slice(&u_bytes);
+    }
+    copy_to_user(ptr, &raw)
+}
+
+fn sys_itimer(which: u64, a1: usize, a2: usize, set: bool) -> i64 {
+    if which > 2 {
+        return -EINVAL;
+    }
+    if which != 0 {
+        return -38; // ENOSYS for virtual/prof timers
+    }
+    let out_ptr = if set { a2 } else { a1 };
+    let itv_size = core::mem::size_of::<usize>() * 4;
+    if (!set || out_ptr != 0) && !valid_range(out_ptr, itv_size) {
+        return -EFAULT;
+    }
+    let has_new = set && a1 != 0;
+    if has_new {
+        let (interval, value) = match read_itimerval(a1) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        ipc_write_u64(0, interval);
+        ipc_write_u64(8, value);
+    }
+    let rc = unsafe {
+        linux_os_syscall(SYS_LINUX_ITIMER, u32::from(set), u32::from(has_new), 0, 0, 0)
+    };
+    if rc < 0 {
+        return rc as i64;
+    }
+    if out_ptr != 0 {
+        let old_interval = ipc_read_u64(0);
+        let old_remaining = ipc_read_u64(8);
+        if !write_itimerval(out_ptr, old_interval, old_remaining) {
+            return -EFAULT;
+        }
+    }
+    0
+}
+
+// ---------------------------------------------------------------------------
+// sendmsg(46/370), recvmsg(47/372), sendmmsg(307/345) — native usize MsgHdr
+// ---------------------------------------------------------------------------
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct MsgHdr {
+    name: usize,
+    namelen: u32,
+    iov: usize,
+    iovlen: usize,
+    control: usize,
+    controllen: usize,
+    flags: u32,
+}
+
+fn read_msghdr(ptr: usize) -> Option<MsgHdr> {
+    let mut raw = [0u8; core::mem::size_of::<MsgHdr>()];
+    if !copy_from_user(&mut raw, ptr) {
+        return None;
+    }
+    Some(unsafe { core::ptr::read_unaligned(raw.as_ptr() as *const MsgHdr) })
+}
+
+fn sendmsg_one(fd: u32, hdr_ptr: usize, flags: u32) -> i64 {
+    let Some(hdr) = read_msghdr(hdr_ptr) else {
+        return -EFAULT;
+    };
+    if hdr.controllen != 0 {
+        return -EOPNOTSUPP;
+    }
+    if hdr.iovlen > 1024 {
+        return -EINVAL;
+    }
+    if hdr.iovlen != 0 && hdr.iov == 0 {
+        return -EFAULT;
+    }
+    let mut addr = [0u8; 128];
+    let addr_len = if hdr.name != 0 {
+        if hdr.namelen < 16 {
+            return -EINVAL;
+        }
+        let n = (hdr.namelen as usize).min(128);
+        if !copy_from_user(&mut addr[..n], hdr.name) {
+            return -EFAULT;
+        }
+        n
+    } else {
+        0
+    };
+
+    let ipc = unsafe { core::slice::from_raw_parts_mut(IPC_VA as *mut u8, IPC_CHUNK) };
+    let flush = |ipc: &mut [u8], addr: &[u8; 128], addr_len: usize, len: usize| -> i32 {
+        loop {
+            ipc[0..4].copy_from_slice(&(addr_len as u32).to_le_bytes());
+            for j in 0..addr_len {
+                unsafe { core::ptr::write_volatile(ipc.as_mut_ptr().add(4 + j), addr[j]); }
+            }
+            let r = unsafe { linux_os_syscall(SYS_LINUX_SENDMSG, fd, len as u32, flags, 0, 0) };
+            if r == ERESTARTSYS_INTERNAL {
+                let y = unsafe { linux_os_syscall(SYS_LINUX_YIELD, 0, 0, 0, 0, 0) };
+                if y < 0 {
+                    return y;
+                }
+                continue;
+            }
+            return r;
+        }
+    };
+
+    let mut total = 0usize;
+    let mut buffered = 0usize;
+    for i in 0..hdr.iovlen {
+        let Some(iov) = read_iovec(hdr.iov, i) else {
+            return if total > 0 { total as i64 } else { -EFAULT };
+        };
+        if iov.len == 0 {
+            continue;
+        }
+        let mut off = 0usize;
+        while off < iov.len {
+            let space = SENDMSG_CHUNK - buffered;
+            let take = (iov.len - off).min(space);
+            if !copy_from_user(&mut ipc[SENDMSG_HDR + buffered..SENDMSG_HDR + buffered + take], iov.base + off) {
+                return if total > 0 { total as i64 } else { -EFAULT };
+            }
+            buffered += take;
+            off += take;
+            if buffered == SENDMSG_CHUNK {
+                let rc = flush(ipc, &addr, addr_len, buffered);
+                if rc < 0 {
+                    return if total > 0 { total as i64 } else { rc as i64 };
+                }
+                let is_stream = (rc & SEND_STREAM_FLAG) != 0;
+                let sent = ((rc & !SEND_STREAM_FLAG) as usize).min(buffered);
+                total += sent;
+                let short = sent < buffered;
+                buffered = 0;
+                if !is_stream || short {
+                    return total as i64;
+                }
+            }
+        }
+    }
+    if buffered > 0 || total == 0 {
+        let rc = flush(ipc, &addr, addr_len, buffered);
+        if rc < 0 {
+            return if total > 0 { total as i64 } else { rc as i64 };
+        }
+        total += ((rc & !SEND_STREAM_FLAG) as usize).min(buffered);
+    }
+    total as i64
+}
+
+fn sys_sendmmsg(fd: u32, msgvec: usize, vlen: usize, flags: u32) -> i64 {
+    let hdr_size = core::mem::size_of::<MsgHdr>();
+    let stride = hdr_size + core::mem::size_of::<usize>();
+    let count = vlen.min(1024);
+    for i in 0..count {
+        let Some(at) = i.checked_mul(stride).and_then(|n| msgvec.checked_add(n)) else {
+            return if i == 0 { -EFAULT } else { i as i64 };
+        };
+        let n = sendmsg_one(fd, at, flags);
+        if n < 0 {
+            return if i == 0 { n } else { i as i64 };
+        }
+        if !write_user_u32(at + hdr_size, n as u32) {
+            return if i == 0 { -EFAULT } else { i as i64 };
+        }
+    }
+    count as i64
+}
+
+fn sys_recvmsg(fd: u32, hdr_ptr: usize, flags: u32) -> i64 {
+    if flags & !(2 | 0x20 | 0x40) != 0 {
+        return -EOPNOTSUPP;
+    }
+    let Some(mut hdr) = read_msghdr(hdr_ptr) else {
+        return -EFAULT;
+    };
+    if hdr.iovlen > 1024 {
+        return -EINVAL;
+    }
+    if hdr.iovlen != 0 && hdr.iov == 0 {
+        return -EFAULT;
+    }
+    let mut capacity = 0usize;
+    for i in 0..hdr.iovlen {
+        let Some(iov) = read_iovec(hdr.iov, i) else {
+            return -EFAULT;
+        };
+        if iov.len != 0 && !valid_range(iov.base, iov.len) {
+            return -EFAULT;
+        }
+        let Some(next) = capacity.checked_add(iov.len) else {
+            return -EINVAL;
+        };
+        capacity = next;
+    }
+    let cap = capacity.min(RECVMSG_CHUNK);
+    let rc = loop {
+        let r = unsafe { linux_os_syscall(SYS_LINUX_RECVMSG, fd, cap as u32, flags, 0, 0) };
+        if r == ERESTARTSYS_INTERNAL {
+            let y = unsafe { linux_os_syscall(SYS_LINUX_YIELD, 0, 0, 0, 0, 0) };
+            if y < 0 {
+                return y as i64;
+            }
+            continue;
+        }
+        break r;
+    };
+    if rc < 0 {
+        return rc as i64;
+    }
+    let copied = (rc as usize).min(cap);
+    let src_addr_len = ipc_read_u32(128) as usize;
+    let orig_len = ipc_read_u32(132) as i64;
+    let out_flags = ipc_read_u32(136);
+    let payload = unsafe { core::slice::from_raw_parts((IPC_VA + RECVMSG_HDR) as *const u8, copied) };
+    let mut off = 0usize;
+    for i in 0..hdr.iovlen {
+        let Some(iov) = read_iovec(hdr.iov, i) else {
+            return -EFAULT;
+        };
+        let take = iov.len.min(copied - off);
+        if take > 0 && !copy_to_user(iov.base, &payload[off..off + take]) {
+            return -EFAULT;
+        }
+        off += take;
+        if off == copied {
+            break;
+        }
+    }
+    if hdr.name != 0 {
+        let copy_addr = (hdr.namelen as usize).min(src_addr_len).min(128);
+        let addr_slice = unsafe { core::slice::from_raw_parts(IPC_VA as *const u8, copy_addr) };
+        if copy_addr > 0 && !copy_to_user(hdr.name, addr_slice) {
+            return -EFAULT;
+        }
+        hdr.namelen = src_addr_len as u32;
+    } else {
+        hdr.namelen = 0;
+    }
+    hdr.controllen = 0;
+    hdr.flags = out_flags;
+    let out_bytes = unsafe {
+        core::slice::from_raw_parts(&hdr as *const MsgHdr as *const u8, core::mem::size_of::<MsgHdr>())
+    };
+    if !copy_to_user(hdr_ptr, out_bytes) {
+        return -EFAULT;
+    }
+    orig_len
+}
+
 #[cfg(target_arch = "x86_64")]
 #[unsafe(no_mangle)]
 pub extern "C" fn linux_dispatch64(frame: *mut SyscallFrame) -> i64 {
     let f = unsafe { &*frame };
     match f.nr {
+        0 => sys_read(f.a0 as u32, f.a1 as usize, f.a2 as usize),
+        1 => sys_write(f.a0 as u32, f.a1 as usize, f.a2 as usize),
         17 => sys_pread64(f.a0 as u32, f.a1 as usize, f.a2 as usize, f.a3),
         18 => sys_pwrite64(f.a0 as u32, f.a1 as usize, f.a2 as usize, f.a3),
         19 => sys_readv(f.a0 as u32, f.a1 as usize, f.a2 as usize),
         20 => sys_writev(f.a0 as u32, f.a1 as usize, f.a2 as usize),
+        36 => sys_itimer(f.a0, f.a1 as usize, f.a2 as usize, false),
+        38 => sys_itimer(f.a0, f.a1 as usize, f.a2 as usize, true),
+        46 => sendmsg_one(f.a0 as u32, f.a1 as usize, f.a2 as u32),
+        47 => sys_recvmsg(f.a0 as u32, f.a1 as usize, f.a2 as u32),
         63 => sys_uname(f.a0 as usize, b"x86_64"),
         72 => sys_fcntl(f.a0 as u32, f.a1 as u32, f.a2 as usize, true),
         96 => sys_gettimeofday(f.a0 as usize, f.a1 as usize, true),
@@ -945,6 +1335,7 @@ pub extern "C" fn linux_dispatch64(frame: *mut SyscallFrame) -> i64 {
         228 => sys_clock_gettime(f.a0, f.a1 as usize, true),
         229 => sys_clock_getres(f.a0, f.a1 as usize, true),
         302 => sys_prlimit64(f.tid, f.a0, f.a1, f.a2 as usize, f.a3 as usize),
+        307 => sys_sendmmsg(f.a0 as u32, f.a1 as usize, f.a2 as usize, f.a3 as u32),
         318 => sys_getrandom(f.a0 as usize, f.a1 as usize, f.a2),
         _ => -ENOSYS,
     }
@@ -967,12 +1358,33 @@ pub struct SyscallFrame32 {
 pub extern "C" fn linux_dispatch32(frame: *mut SyscallFrame32) -> i32 {
     let f = unsafe { &*frame };
     let res: Option<i64> = match f.nr {
+        3 => Some(sys_read(f.a0, f.a1 as usize, f.a2 as usize)),
+        4 => Some(sys_write(f.a0, f.a1 as usize, f.a2 as usize)),
         13 => Some(sys_time(f.a0 as usize, false)),
         55 | 221 => Some(sys_fcntl(f.a0, f.a1, f.a2 as usize, false)),
         76 | 191 => Some(sys_getrlimit(f.a0 as u64, f.a1 as usize, false)),
         78 => Some(sys_gettimeofday(f.a0 as usize, f.a1 as usize, false)),
         99 => Some(sys_statfs(f.a0 as usize, f.a1 as usize, f.a2 as usize, false, false, false)),
         100 => Some(sys_statfs(f.a0 as usize, f.a1 as usize, f.a2 as usize, false, true, false)),
+        102 if matches!(f.a0, 16 | 17 | 20) => {
+            let mut raw = [0u8; 16];
+            let need = if f.a0 == 20 { 16 } else { 12 };
+            if !copy_from_user(&mut raw[..need], f.a1 as usize) {
+                Some(-EFAULT)
+            } else {
+                let g0 = u32::from_le_bytes(raw[0..4].try_into().unwrap());
+                let g1 = u32::from_le_bytes(raw[4..8].try_into().unwrap()) as usize;
+                let g2 = u32::from_le_bytes(raw[8..12].try_into().unwrap());
+                let g3 = u32::from_le_bytes(raw[12..16].try_into().unwrap());
+                Some(match f.a0 {
+                    16 => sendmsg_one(g0, g1, g2),
+                    17 => sys_recvmsg(g0, g1, g2),
+                    _ => sys_sendmmsg(g0, g1, g2 as usize, g3),
+                })
+            }
+        }
+        104 => Some(sys_itimer(f.a0 as u64, f.a1 as usize, f.a2 as usize, true)),
+        105 => Some(sys_itimer(f.a0 as u64, f.a1 as usize, f.a2 as usize, false)),
         116 => Some(sys_sysinfo(f.a0 as usize, false)),
         122 => Some(sys_uname(f.a0 as usize, b"i686")),
         145 => Some(sys_readv(f.a0, f.a1 as usize, f.a2 as usize)),
@@ -993,7 +1405,10 @@ pub extern "C" fn linux_dispatch32(frame: *mut SyscallFrame32) -> i32 {
             let tid = unsafe { linux_os_syscall(SYS_LINUX_GETTID, 0, 0, 0, 0, 0) } as u64;
             Some(sys_prlimit64(tid, f.a0 as u64, f.a1 as u64, f.a2 as usize, f.a3 as usize))
         }
+        345 => Some(sys_sendmmsg(f.a0, f.a1 as usize, f.a2 as usize, f.a3)),
         355 => Some(sys_getrandom(f.a0 as usize, f.a1 as usize, f.a2 as u64)),
+        370 => Some(sendmsg_one(f.a0, f.a1 as usize, f.a2)),
+        372 => Some(sys_recvmsg(f.a0, f.a1 as usize, f.a2)),
         403 => Some(sys_clock_gettime(f.a0 as u64, f.a1 as usize, true)),
         406 => Some(sys_clock_getres(f.a0 as u64, f.a1 as usize, true)),
         _ => None,

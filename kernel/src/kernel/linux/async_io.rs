@@ -40,9 +40,6 @@ enum Wait {
     Poll(u64, usize, u64),
     Select,
     Flock(i32, u32),
-    Read(u8, u64, usize),
-    /// Blocking timerfd read: (fd, user buffer).
-    TimerRead(i32, u64),
     Splice,
     Child(i32, u64),
     Socket(PendingSocket),
@@ -111,8 +108,6 @@ pub(super) fn debug_waits<A: crate::Core>(kt: &thread::KernelThread<A>, state: &
             Wait::Poll(_, _, deadline) => ("poll", 0, deadline),
             Wait::Select => ("select", 0, 0),
             Wait::Flock(fd, _) => ("flock", fd as u64, 0),
-            Wait::Read(fd, _, _) => ("read", fd as u64, 0),
-            Wait::TimerRead(fd, _) => ("timerfd-read", fd as u64, 0),
             Wait::Splice => ("splice", 0, 0),
             Wait::Child(pid, _) => ("child", pid as u64, 0),
             Wait::Socket(request) => ("socket", request.args.a0, request.nr as u64),
@@ -205,16 +200,72 @@ fn timer<A: crate::Core>(kt: &thread::KernelThread<A>, s: &State, fd: i32)
         None => Err(-EBADF),
     }
 }
-/// Copy out and consume pending expirations; None while none are pending.
-fn read_timer<A: crate::Core>(machine: &mut A, timer: &Mutex<super::timerfd::Timer>, out: u64) -> Option<i32> {
-    let now = machine.now();
-    let mut timer = timer.lock();
-    let n = timer.expirations(now);
-    if n == 0 { return None; }
-    if !high_memory::copy_to(machine, out, &n.to_le_bytes()) { return Some(-EFAULT); }
-    timer.take(now);
-    Some(8)
+/// IPC read for virtual descriptors (eventfd / timerfd), zero `GuestBytes`.
+pub(super) fn read_descriptor_ipc(s: &mut State, fd: i32, len: usize, now: u64, ipc: &mut [u8]) -> i32 {
+    if len < 8 {
+        return -EINVAL;
+    }
+    let Some(i) = object(s, fd) else {
+        return -EBADF;
+    };
+    match s.descriptors[i].as_mut().unwrap() {
+        Descriptor::Event { count, semaphore } => {
+            let mut count = count.lock();
+            if *count == 0 {
+                -11
+            } else {
+                let value = if *semaphore { 1 } else { *count };
+                ipc[0..8].copy_from_slice(&value.to_le_bytes());
+                *count -= value;
+                drop(count);
+                reset_edge(s, fd);
+                8
+            }
+        }
+        Descriptor::Timer(timer) => {
+            let mut timer = timer.lock();
+            let n = timer.expirations(now);
+            if n == 0 {
+                if timer.nonblocking { -11 } else { -512 }
+            } else {
+                ipc[0..8].copy_from_slice(&n.to_le_bytes());
+                timer.take(now);
+                drop(timer);
+                reset_edge(s, fd);
+                8
+            }
+        }
+        _ => -EINVAL,
+    }
 }
+
+/// IPC write for virtual descriptors (eventfd), zero `GuestBytes`.
+pub(super) fn write_descriptor_ipc(s: &mut State, fd: i32, len: usize, ipc: &[u8]) -> i32 {
+    if len < 8 {
+        return -EINVAL;
+    }
+    let Some(i) = object(s, fd) else {
+        return -EBADF;
+    };
+    match s.descriptors[i].as_mut().unwrap() {
+        Descriptor::Event { count, .. } => {
+            let value = u64::from_le_bytes(ipc[0..8].try_into().unwrap());
+            let mut count = count.lock();
+            if value == u64::MAX {
+                -EINVAL
+            } else if value >= u64::MAX - *count {
+                -11
+            } else {
+                *count += value;
+                drop(count);
+                reset_edge(s, fd);
+                8
+            }
+        }
+        _ => -EINVAL,
+    }
+}
+
 fn deadline<A: crate::Core>(machine: &A, ms: i32) -> u64 {
     if ms < 0 {
         u64::MAX
@@ -417,23 +468,6 @@ pub(super) fn call<A: crate::Core>(
                 }
             }
         },
-        0 if matches!(descriptor(s, fd), Some(Descriptor::Timer(_))) => {
-            let Some(Descriptor::Timer(timer)) = descriptor(s, fd) else { unreachable!() };
-            let timer = timer.clone();
-            if a.a2 < 8 {
-                -EINVAL
-            } else {
-                match read_timer(machine, &timer, a.a1) {
-                    Some(result) => { reset_edge(s, fd); result }
-                    None if timer.lock().nonblocking => -11,
-                    None => {
-                        ensure(machine, kt, s, regs);
-                        s.contexts[s.active].wait = Wait::TimerRead(fd, a.a1);
-                        0
-                    }
-                }
-            }
-        }
         233 => {
             let watched = a.a2 as i32;
             if descriptor(s, fd).is_none() {
@@ -548,47 +582,6 @@ pub(super) fn call<A: crate::Core>(
                 n
             }
         }
-        0 | 1 if descriptor(s, fd).is_some() => {
-            if a.a2 < 8 {
-                -EINVAL
-            } else {
-                let i = object(s, fd).unwrap();
-                match s.descriptors[i].as_mut().unwrap() {
-                    Descriptor::Event { count, semaphore } if nr == 0 => {
-                        let mut count = count.lock();
-                        if *count == 0 {
-                            -11
-                        } else {
-                            let value = if *semaphore { 1 } else { *count };
-                            if !high_memory::copy_to(machine, a.a1, &value.to_le_bytes()) { return Some(SyscallResult::val(-EFAULT)); }
-                            *count -= value;
-                            drop(count);
-                            reset_edge(s, fd);
-                            8
-                        }
-                    }
-                    Descriptor::Event { count, .. } => {
-                        let mut count = count.lock();
-                        let mut bytes = [0; 8];
-                        if !high_memory::copy_from(machine, a.a1, &mut bytes) { return Some(SyscallResult::val(-EFAULT)); }
-                        let value = u64::from_le_bytes(bytes);
-                        if value == u64::MAX {
-                            -EINVAL
-                        } else if value >= u64::MAX - *count {
-                            -11
-                        } else {
-                            *count += value;
-                            drop(count);
-                            // eventfd writes notify epoll even while the counter
-                            // is already readable (Mio leaves its waker unread).
-                            reset_edge(s, fd);
-                            8
-                        }
-                    }
-                    _ => -EINVAL,
-                }
-            }
-        }
         3 if descriptor(s, fd).is_some() => {
             close_virtual(s, fd);
             0
@@ -622,27 +615,6 @@ pub(super) fn call<A: crate::Core>(
             3 => 0x802,
             _ => -EINVAL,
         },
-        0 if fd >= 0 && (fd as usize) < thread::MAX_FDS && !s.contexts.is_empty() => {
-            if let FdKind::PipeRead(i) = kt.fds[fd as usize] {
-                let sample = crate::kernel::event_profile::file_io_start();
-                let count = a.a2.min(65536) as usize;
-                if !high_memory::range(a.a1, count as u64) { return Some(SyscallResult::val(-EFAULT)); }
-                let mut data = alloc::vec![0; count];
-                crate::kernel::event_profile::file_io_finish(18, data.len(), sample);
-                if let Some(n) = crate::kernel::kpipe::read_event(i, &mut data) {
-                    if !high_memory::copy_to(machine, a.a1, &data[..n]) { return Some(SyscallResult::val(-EFAULT)); }
-                    reset_edge(s, fd);
-                    n as i32
-                } else if crate::kernel::kpipe::nonblocking(i, false) {
-                    -11
-                } else {
-                    s.contexts[s.active].wait = Wait::Read(i, a.a1, count);
-                    0
-                }
-            } else {
-                return None;
-            }
-        }
         275 => {
             let request = match super::splice::Request::new(kt, a) {
                 Ok(request) => request,
@@ -981,23 +953,6 @@ pub(super) fn schedule<A: crate::Core>(
                 let n = vfs::flock(handle, operation);
                 if n == -11 { None } else { Some(n) }
             }
-            Wait::Read(pipe, out, count) => {
-                let _wait = crate::kernel::event_profile::FileIoScope::start(17, count);
-                let sample = crate::kernel::event_profile::file_io_start();
-                let mut data = alloc::vec![0; count];
-                crate::kernel::event_profile::file_io_finish(18, data.len(), sample);
-                crate::kernel::kpipe::read_event(pipe, &mut data)
-                    .map(|n| if high_memory::copy_to(machine, out, &data[..n]) { n as i32 } else { -EFAULT })
-            }
-            Wait::TimerRead(fd, out) => match descriptor(s, fd) {
-                Some(Descriptor::Timer(timer)) => {
-                    let timer = timer.clone();
-                    let result = read_timer(machine, &timer, out);
-                    if result.is_some() { reset_edge(s, fd); }
-                    result
-                }
-                _ => Some(-EBADF),
-            },
             Wait::Splice => s.contexts[i].splice.as_ref().unwrap().step(),
             _ => None,
         };
@@ -1144,7 +1099,6 @@ pub(super) fn next_deadline(state: &State, now: u64) -> Option<u64> {
             };
             [(end != u64::MAX).then_some(end), watched].into_iter().flatten().min()
         }
-        Wait::TimerRead(fd, _) => fire(fd),
         Wait::Sleep(end) | Wait::Futex(_, _, end) | Wait::Poll(_, _, end) =>
             (end != u64::MAX).then_some(end),
         Wait::Select => context.select.as_ref().unwrap().deadline(),
@@ -1155,7 +1109,7 @@ pub(super) fn next_deadline(state: &State, now: u64) -> Option<u64> {
 pub(super) fn needs_poll(state: &State) -> bool {
     state.contexts.iter().any(|context| matches!(context.wait,
         Wait::Epoll(..) | Wait::Poll(..) | Wait::Select
-        | Wait::Flock(..) | Wait::Read(..) | Wait::TimerRead(..) | Wait::Socket(..)))
+        | Wait::Flock(..) | Wait::Socket(..)))
 }
 
 pub(super) fn has_exited(state: &State) -> bool { !state.exited_tasks.is_empty() }
