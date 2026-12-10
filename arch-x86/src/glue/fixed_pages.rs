@@ -94,9 +94,9 @@ pub(crate) fn ensure_ipc() {
 
 fn ensure_ipc_in<E: Entry>(entries: &mut [E]) -> bool {
     let mut user_changed = false;
+    let i = index(IPC_VA);
     if !is_private_owned(entries, IPC_VA) {
         let mut contents = [0u8; PAGE_SIZE];
-        let i = index(IPC_VA);
         if entries_present(entries, i) {
             let old_frame = entries[i].page();
             let saved = paging::temp_swap(old_frame);
@@ -115,6 +115,16 @@ fn ensure_ipc_in<E: Entry>(entries: &mut [E]) -> bool {
             attributes: Attributes::default(),
         });
         install(entries, IPC_VA, crate::mapping::encode::<E>(page(IPC_VA), ipc_entry).expect("ipc entry"));
+        user_changed = true;
+    } else if !entries_hw_writable(entries, i) {
+        // After a fork whose child has already exited, the frame's refcount is
+        // back to 1, but the leaf PTE and/or ancestor user tables may still be
+        // marked read-only (COW). Privatize the tables and restore R/W so both
+        // ring-3 writes and KVM's fast_resolve see a writable mapping.
+        crate::mapping::prepare_tables(entries, i).expect("ensure_ipc table allocation");
+        if !entries[i].hw_writable() {
+            entries[i].set_hw_writable(true);
+        }
         user_changed = true;
     }
     let ipc_frame = entries[index(IPC_VA)].page();
@@ -248,6 +258,18 @@ pub(crate) fn ensure_in<E: Entry>(entries: &mut [E]) -> bool {
 fn entries_present<E: Entry>(entries: &[E], index: usize) -> bool {
     let parent = paging::parent_index::<E>(index);
     (parent == index || entries_present(entries, parent)) && entries[index].present()
+}
+
+/// Whether `entries[index]` and every user table above it is present and
+/// hardware-writable (`READ_WRITE = 1`), checked from the root down.
+fn entries_hw_writable<E: Entry>(entries: &[E], index: usize) -> bool {
+    let parent = paging::parent_index::<E>(index);
+    let parent_ok = if parent == index || parent >= paging::recursive_idx() {
+        true
+    } else {
+        entries_hw_writable(entries, parent)
+    };
+    parent_ok && entries[index].present() && entries[index].hw_writable()
 }
 
 fn install<E: Entry>(entries: &mut [E], va: u64, entry: E) {
