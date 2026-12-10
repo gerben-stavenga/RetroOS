@@ -670,9 +670,9 @@ impl Display {
             fit_vga(fb.width, fb.height)
         }
     }
-    /// The desktop canvas covers the selected physical mode, independently
-    /// of window geometry. Hosted/headless sinks have no selected mode and
-    /// retain their content-sized canvas.
+    /// The desktop canvas covers the selected physical mode (or the host
+    /// window viewport on `Backend::Host`), independently of window geometry.
+    /// Headless/capture sinks with no viewport retain their content-sized canvas.
     pub fn composition_size(
         &self,
         natural_width: usize,
@@ -680,6 +680,14 @@ impl Display {
     ) -> (usize, usize) {
         if let Backend::Vga { scanout: VgaScanout::VbeBanked { mode, .. }, .. } = &self.backend {
             return (usize::from(mode.width), usize::from(mode.height));
+        }
+        if let Backend::Host = &self.backend
+            && let Some(sink) = EXTERNAL_DISPLAY.get()
+        {
+            let (_, w, h) = (sink.output)();
+            if w > 0 && h > 0 {
+                return (w, h);
+            }
         }
         self.framebuffer().map_or((natural_width, natural_height), |fb| (fb.width, fb.height))
     }

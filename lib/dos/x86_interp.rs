@@ -508,10 +508,6 @@ fn bus_write_wide<const IS16: bool>(
     address: u64,
     value: u32,
 ) -> Result<bool, Stop> {
-    let len = if IS16 { 2 } else { 4 };
-    if crosses_page(address, len) {
-        return Err(Stop::Unsupported);
-    }
     if IS16 {
         bus.write_u16(address, value as u16)
     } else {
@@ -1511,9 +1507,6 @@ fn execute(
         }
         Operation::IncDecMemory { size, decrement } => {
             let address = memory_address(regs, segments, decoded, operand, size, true)?;
-            if crosses_page(address, size.bytes() as usize) {
-                return Err(Stop::Unsupported);
-            }
             let old = read(bus, refresh, Access::Read { destination: None }, address, size)?;
             let (value, flags) = inc_dec(regs.flags32(), old, size, decrement);
             write(bus, refresh, address, size, value)?;
@@ -1541,9 +1534,6 @@ fn execute(
         } => {
             let writing = !register_destination && alu != Alu::Cmp;
             let address = memory_address(regs, segments, decoded, operand, size, writing)?;
-            if writing && crosses_page(address, size.bytes() as usize) {
-                return Err(Stop::Unsupported);
-            }
             let mem = read(bus, refresh, Access::Read { destination: None }, address, size)?;
             let reg = register(regs, gpr, size);
             let (left, right) = if register_destination {
@@ -1567,9 +1557,6 @@ fn execute(
         } => {
             let writing = alu != Alu::Cmp;
             let address = memory_address(regs, segments, decoded, operand, size, writing)?;
-            if writing && crosses_page(address, size.bytes() as usize) {
-                return Err(Stop::Unsupported);
-            }
             let old = read(bus, refresh, Access::Read { destination: None }, address, size)?;
             let (value, flags) = alu_result(regs.flags32(), alu, old, immediate, size);
             if writing {
@@ -1698,9 +1685,6 @@ fn execute(
             let di = register(regs, 7, index_size);
             let target = if destination {
                 let address = segments.linear(Segment::Es, di, size, true)?;
-                if crosses_page(address, size.bytes() as usize) {
-                    return Err(Stop::Unsupported);
-                }
                 Some(address)
             } else {
                 None
@@ -1893,10 +1877,6 @@ fn write(
     size: IoSize,
     value: u32,
 ) -> Result<(), Stop> {
-    let len = size.bytes() as usize;
-    if crosses_page(address, len) {
-        return Err(Stop::Unsupported);
-    }
     match size {
         IoSize::Byte => {
             *refresh |= bus.write_u8(address, value as u8)?;
@@ -1909,11 +1889,6 @@ fn write(
         }
     }
     Ok(())
-}
-
-#[inline(always)]
-fn crosses_page(address: u64, len: usize) -> bool {
-    address as usize % PAGE_SIZE + len > PAGE_SIZE
 }
 
 #[inline(always)]
@@ -2334,16 +2309,22 @@ mod tests {
     fn leaves_write_and_rep_registers_unmodified_when_store_cannot_complete() {
         let (mut regs, mut memory) = vm86(&[0xf3, 0xab]);
         regs.rax = 0xbeef;
-        regs.rdi = PAGE_SIZE as u64 - 1;
+        regs.rdi = 0x40;
         regs.rcx = 2;
+        let mut transfer = |access: Access, address: u64, bytes: &mut [u8]| {
+            if access == Access::Write {
+                return Err(Stop::Memory { address, write: true });
+            }
+            memory.transfer(access, address, bytes)
+        };
         assert_eq!(
-            run(&mut regs, &mut memory, 1),
-            Stop::Unsupported
+            run_with_memory(&mut regs, 1, 1, &mut transfer),
+            Stop::Memory { address: 0x40, write: true }
         );
         assert_eq!(
             (regs.ip32(), regs.rcx, regs.rdi),
-            (0, 2, PAGE_SIZE as u64 - 1)
+            (0, 2, 0x40)
         );
-        assert_eq!(&memory.0[PAGE_SIZE - 1..PAGE_SIZE + 1], &[0, 0]);
+        assert_eq!(&memory.0[0x40..0x42], &[0, 0]);
     }
 }

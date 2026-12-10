@@ -1037,9 +1037,6 @@ fn handle_event_inner<A: crate::Core>(
                                 }
                                 return thread::KernelAction::Done;
                             }
-                            if try_vga_fault(machine, dos, regs, saved.cr2 as u32) {
-                                return thread::KernelAction::Done;
-                            }
                             return handle_event_inner(
                                 machine,
                                 bios_display,
@@ -1236,8 +1233,8 @@ fn handle_event_inner<A: crate::Core>(
             } else {
                 let psp = dos.dll_rw.read_u16(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)) as u32);
                 crate::compact_println!(
-                    "DOS: CPU exception {} at CS:EIP={:04x}:{:#x} ss:sp={:04x}:{:08x} psp={:04x} (vm86={})",
-                    n, regs.code_seg(), regs.ip32(), regs.stack_seg(), regs.sp32(), psp, is_vm86,
+                    "DOS: CPU exception {} at CS:EIP={:04x}:{:#x} cr2={:#x} ss:sp={:04x}:{:08x} psp={:04x} (vm86={})",
+                    n, regs.code_seg(), regs.ip32(), regs.cr2, regs.stack_seg(), regs.sp32(), psp, is_vm86,
                 );
                 // DOS termination type 02h (critical error) | low byte = vector.
                 // exit_thread copies this verbatim into parent's

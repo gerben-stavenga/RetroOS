@@ -291,11 +291,6 @@ impl<'a> interpreter::CpuBus for DosBus<'a> {
                 if access == Access::Fetch {
                     return Err(Stop::Unsupported);
                 }
-                if let Access::Read { destination: Some(target) } = access
-                    && (target < self.vga_trapped_start || target + len > self.vga_trapped_end)
-                {
-                    return Err(Stop::Unsupported);
-                }
                 let offset = ((address - self.vga_trapped_start) as usize) & 0xFFFF;
                 if access == Access::Write {
                     if let Some(plane) = self.single_plane {
@@ -1062,14 +1057,26 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     let mut bus = DosBus::new();
     const PF_MAX_WORK: usize = 16384;
 
-    let _stop = run_dos_interp(&mut regs, &segments, LOOKAHEAD, PF_MAX_WORK, &mut bus);
+    // If a single-step (VIF learning, SB probe, or client TF) landed on a
+    // trapped planar VGA instruction, strip TF for this one emulated
+    // instruction so `run_dos_interp` doesn't immediately stop with
+    // `Stop::DebugOrInterrupt` before executing it.
+    let had_tf = !handled_out && regs.flags32() & TF_FLAG != 0;
+    if had_tf {
+        regs.clear_flag32(TF_FLAG);
+    }
+    let (lookahead, max_work) = if had_tf { (0, 1) } else { (LOOKAHEAD, PF_MAX_WORK) };
+    let stop = run_dos_interp(&mut regs, &segments, lookahead, max_work, &mut bus);
+    if had_tf && !crate::vif::is_learning() {
+        regs.set_flag32(TF_FLAG);
+    }
 
     let unchanged = !handled_out
         && regs.ip32() == orig_ip
         && regs.rcx as u32 == orig_ecx
         && regs.rdi as u32 == orig_edi
         && regs.rsi as u32 == orig_esi;
-    if unchanged {
+    if unchanged && stop != Stop::DebugOrInterrupt {
         decline_user_frame();
     } else {
         resume_user_frame(&regs);
