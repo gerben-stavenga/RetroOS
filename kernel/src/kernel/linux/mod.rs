@@ -912,6 +912,340 @@ fn handle_linux_rt_int3<A: crate::Core>(
         18 => signals::sigaltstack_ipc(machine, kt, linux, a1 != 0, a2),
         19 => return signals::sigreturn_ipc(machine, kt, linux, regs, a1 != 0),
         20 => return thread::KernelAction::Exit(-11),
+        21 => {
+            // SYS_LINUX_PIPE: a1=flags; writes (read_fd, write_fd) to IPC[0..8]
+            const O_CLOEXEC: u32 = 0o2000000;
+            let flags = a1;
+            let Some(pipe_idx) = crate::kernel::kpipe::alloc() else {
+                regs.rax = (-24i64) as u64;
+                return thread::KernelAction::Done;
+            };
+            let Some(read_fd) = kt.alloc_fd(0) else {
+                crate::kernel::kpipe::close_reader(pipe_idx);
+                crate::kernel::kpipe::close_writer(pipe_idx);
+                regs.rax = (-24i64) as u64;
+                return thread::KernelAction::Done;
+            };
+            kt.fds[read_fd] = thread::FdKind::PipeRead(pipe_idx);
+            let Some(write_fd) = kt.alloc_fd(0) else {
+                kt.close_fd(read_fd);
+                crate::kernel::kpipe::close_writer(pipe_idx);
+                regs.rax = (-24i64) as u64;
+                return thread::KernelAction::Done;
+            };
+            kt.fds[write_fd] = thread::FdKind::PipeWrite(pipe_idx);
+            crate::kernel::kpipe::set_nonblocking(pipe_idx, false, flags & 0x800 != 0);
+            crate::kernel::kpipe::set_nonblocking(pipe_idx, true, flags & 0x800 != 0);
+            if flags & O_CLOEXEC != 0 {
+                kt.cloexec.set(read_fd, true);
+                kt.cloexec.set(write_fd, true);
+            }
+            let ipc = machine.ipc();
+            ipc[0..4].copy_from_slice(&(read_fd as i32).to_le_bytes());
+            ipc[4..8].copy_from_slice(&(write_fd as i32).to_le_bytes());
+            0
+        }
+        22 => {
+            // SYS_LINUX_GETCWD: writes '/' + cwd + '\0' to IPC[0..len], returns len
+            let cwd = linux.cwd_str();
+            let len = cwd.len() + 2;
+            let mut path = [0u8; vfs::PATH_KEY_MAX + 2];
+            path[0] = b'/';
+            path[1..len - 1].copy_from_slice(cwd);
+            machine.ipc()[..len].copy_from_slice(&path[..len]);
+            len as i32
+        }
+        23 => {
+            // SYS_LINUX_LSEEK: a1=fd, a2=whence, IPC[0..8]=offset; output IPC[0..8]=new_pos
+            let fd = a1 as usize;
+            let whence = a2 as i32;
+            let offset = i64::from_le_bytes(machine.ipc()[0..8].try_into().unwrap());
+            if fd >= thread::MAX_FDS {
+                -EBADF
+            } else {
+                match kt.fds[fd] {
+                    thread::FdKind::Vfs(h) => {
+                        let r = vfs::seek64_by_handle(h, offset, whence);
+                        if r < 0 {
+                            r as i32
+                        } else {
+                            machine.ipc()[0..8].copy_from_slice(&r.to_le_bytes());
+                            0
+                        }
+                    }
+                    thread::FdKind::Dir { handle, next } => {
+                        let pos = match (whence, offset) {
+                            (0, p) if p >= 0 => u32::try_from(p).map_err(|_| -75),
+                            (1, 0) => Ok(next),
+                            _ => Err(-EINVAL),
+                        };
+                        match pos {
+                            Ok(p) => {
+                                kt.fds[fd] = thread::FdKind::Dir { handle, next: p };
+                                machine.ipc()[0..8].copy_from_slice(&(p as i64).to_le_bytes());
+                                0
+                            }
+                            Err(e) => e,
+                        }
+                    }
+                    thread::FdKind::PipeRead(_) | thread::FdKind::PipeWrite(_) => -ESPIPE,
+                    _ => -EBADF,
+                }
+            }
+        }
+        24 => {
+            // SYS_LINUX_OPENAT: a1=dirfd, a2=path_len, a3=flags, IPC[0..4]=mode, IPC[4..4+len]=path
+            let dirfd = a1 as i32;
+            let len = (a2 as usize).min(vfs::PATH_KEY_MAX);
+            let flags = regs.rdx as u32;
+            let ipc = machine.ipc();
+            let mode = u32::from_le_bytes(ipc[0..4].try_into().unwrap());
+            let mut raw = [0u8; vfs::PATH_KEY_MAX];
+            raw[..len].copy_from_slice(&ipc[4..4 + len]);
+            if len == 0 {
+                -ENOENT
+            } else if raw[0] != b'/' && dirfd != -100 {
+                match kt.fds.get(dirfd as usize) {
+                    Some(thread::FdKind::Dir { .. }) => {
+                        let mut dir = [0u8; vfs::DIR_PATH_MAX];
+                        let base = at_base(kt, linux, dirfd, &mut dir);
+                        open_path_from(kt, linux, &raw[..len], flags, mode, base)
+                    }
+                    Some(thread::FdKind::None) | None => -EBADF,
+                    _ => -20,
+                }
+            } else {
+                let mut dir = [0u8; vfs::DIR_PATH_MAX];
+                let base = at_base(kt, linux, dirfd, &mut dir);
+                open_path_from(kt, linux, &raw[..len], flags, mode, base)
+            }
+        }
+        25 => {
+            // SYS_LINUX_CHDIR: a1=is_fd, a2=fd_or_len, IPC[0..len]=path
+            if a1 != 0 {
+                match kt.fds.get(a2 as usize) {
+                    Some(thread::FdKind::Dir { handle, .. }) => {
+                        let mut path = [0u8; vfs::DIR_PATH_MAX];
+                        match vfs::dir_handle_path(*handle, &mut path) {
+                            Some(n) => {
+                                let absolute = [b"/".as_slice(), &path[..n]].concat();
+                                do_chdir(&kt.fds[..], &absolute, &mut linux.cwd, &mut linux.cwd_len)
+                            }
+                            None => -EBADF,
+                        }
+                    }
+                    Some(thread::FdKind::None) | None => -EBADF,
+                    _ => -20,
+                }
+            } else {
+                let len = (a2 as usize).min(vfs::PATH_KEY_MAX);
+                let mut raw = [0u8; vfs::PATH_KEY_MAX];
+                raw[..len].copy_from_slice(&machine.ipc()[..len]);
+                do_chdir(&kt.fds[..], &raw[..len], &mut linux.cwd, &mut linux.cwd_len)
+            }
+        }
+        26 => {
+            // SYS_LINUX_FACCESSAT: a1=dirfd, a2=path_len, IPC[0..len]=path
+            let dirfd = a1 as i32;
+            let len = (a2 as usize).min(vfs::PATH_KEY_MAX);
+            if dirfd != -100 {
+                -EBADF
+            } else {
+                let mut raw = [0u8; vfs::PATH_KEY_MAX];
+                raw[..len].copy_from_slice(&machine.ipc()[..len]);
+                let mut buf = [0u8; vfs::PATH_KEY_MAX];
+                let resolved = resolve_path(&kt.fds[..], &raw[..len], linux.cwd_str(), &mut buf);
+                if proc_fd::is_dir(resolved) || vfs::stat(resolved, true).is_some() { 0 } else { -ENOENT }
+            }
+        }
+        27 => {
+            // SYS_LINUX_PATH_OP: a1=op (0=mkdirat,1=unlinkat,2=fchmodat,3=rmdir),
+            // a2=dirfd, a3=arg, IPC[0..4]=len, IPC[4..8]=extra_flags, IPC[8..8+len]=path
+            let op = a1;
+            let dirfd = a2 as i32;
+            let arg = regs.rdx as u32;
+            let ipc = machine.ipc();
+            let len = (u32::from_le_bytes(ipc[0..4].try_into().unwrap()) as usize).min(vfs::PATH_KEY_MAX);
+            let extra_flags = u32::from_le_bytes(ipc[4..8].try_into().unwrap());
+            let mut raw = [0u8; vfs::PATH_KEY_MAX];
+            raw[..len].copy_from_slice(&ipc[8..8 + len]);
+            match op {
+                0 => match resolve_ipc_at_path(kt, linux, dirfd, &raw[..len], false) {
+                    Ok(p) => vfs::mkdir_mode(&p, arg & 0o7777 & !linux.creation_mask),
+                    Err(e) => e,
+                },
+                1 => {
+                    if arg & !0x200 != 0 {
+                        -EINVAL
+                    } else {
+                        match resolve_ipc_at_path(kt, linux, dirfd, &raw[..len], true) {
+                            Ok(p) => if arg & 0x200 != 0 { vfs::rmdir(&p) } else { vfs::delete(&p) },
+                            Err(e) => e,
+                        }
+                    }
+                }
+                2 => {
+                    if extra_flags & !0x1100 != 0 {
+                        -EINVAL
+                    } else if len == 0 {
+                        if extra_flags & 0x1000 != 0 {
+                            if dirfd == -100 {
+                                vfs::set_path_mode(linux.cwd_str(), arg & 0o7777)
+                            } else {
+                                sys_fchmod(kt, &Args { a0: dirfd as u64, a1: arg as u64, a2: 0, a3: 0, a4: 0, a5: 0 }).retval as i32
+                            }
+                        } else {
+                            -ENOENT
+                        }
+                    } else {
+                        match resolve_ipc_at_path(kt, linux, dirfd, &raw[..len], false) {
+                            Ok(p) => {
+                                if extra_flags & 0x100 != 0 && vfs::stat(&p, false).is_some_and(|s| s.is_symlink) {
+                                    -95
+                                } else {
+                                    vfs::set_path_mode(&p, arg & 0o7777)
+                                }
+                            }
+                            Err(e) => e,
+                        }
+                    }
+                }
+                3 => match resolve_ipc_at_path(kt, linux, dirfd, &raw[..len], false) {
+                    Ok(p) => vfs::rmdir(&p),
+                    Err(e) => e,
+                },
+                _ => -ENOSYS,
+            }
+        }
+        28 => {
+            // SYS_LINUX_DUAL_PATH_OP: a1=op (0=renameat, 1=linkat, 2=symlinkat),
+            // a2=dirfd1, a3=dirfd2, IPC[0..4]=len1, IPC[4..8]=len2, IPC[8..12]=flags
+            let op = a1;
+            let dirfd1 = a2 as i32;
+            let dirfd2 = regs.rdx as i32;
+            let ipc = machine.ipc();
+            let len1 = (u32::from_le_bytes(ipc[0..4].try_into().unwrap()) as usize).min(vfs::PATH_KEY_MAX);
+            let len2 = (u32::from_le_bytes(ipc[4..8].try_into().unwrap()) as usize).min(vfs::PATH_KEY_MAX);
+            let flags = u32::from_le_bytes(ipc[8..12].try_into().unwrap());
+            let mut raw1 = [0u8; vfs::PATH_KEY_MAX];
+            let mut raw2 = [0u8; vfs::PATH_KEY_MAX];
+            raw1[..len1].copy_from_slice(&ipc[12..12 + len1]);
+            raw2[..len2].copy_from_slice(&ipc[12 + len1..12 + len1 + len2]);
+            match op {
+                0 => {
+                    match resolve_ipc_at_path(kt, linux, dirfd1, &raw1[..len1], false)
+                        .and_then(|p1| resolve_ipc_at_path(kt, linux, dirfd2, &raw2[..len2], false).map(|p2| (p1, p2)))
+                    {
+                        Ok((p1, p2)) => vfs::rename_replace(&p1, &p2),
+                        Err(e) => e,
+                    }
+                }
+                1 => {
+                    if flags & !0x400 != 0 {
+                        -EINVAL
+                    } else {
+                        match resolve_ipc_at_path(kt, linux, dirfd1, &raw1[..len1], false)
+                            .and_then(|p1| resolve_ipc_at_path(kt, linux, dirfd2, &raw2[..len2], false).map(|p2| (p1, p2)))
+                        {
+                            Ok((p1, p2)) => vfs::hard_link(&p1, &p2, flags & 0x400 != 0),
+                            Err(e) => e,
+                        }
+                    }
+                }
+                2 => {
+                    match resolve_ipc_at_path(kt, linux, dirfd2, &raw2[..len2], false) {
+                        Ok(p2) => vfs::symlink(&raw1[..len1], &p2),
+                        Err(e) => e,
+                    }
+                }
+                _ => -ENOSYS,
+            }
+        }
+        29 => {
+            // SYS_LINUX_READLINKAT: a1=dirfd, a2=path_len, a3=cap (<=4096), IPC[0..len]=path
+            let dirfd = a1 as i32;
+            let len = (a2 as usize).min(vfs::PATH_KEY_MAX);
+            let cap = (regs.rdx as usize).min(4096);
+            let mut raw = [0u8; vfs::PATH_KEY_MAX];
+            raw[..len].copy_from_slice(&machine.ipc()[..len]);
+            let mut dir_buf = [0u8; vfs::DIR_PATH_MAX];
+            let base = at_base(kt, linux, dirfd, &mut dir_buf);
+            if &raw[..len] == b"/proc/self/exe" {
+                let executable = linux.exec_path_str();
+                if executable.is_empty() {
+                    -ENOENT
+                } else {
+                    let target = if executable.starts_with(b"/") {
+                        executable.to_vec()
+                    } else {
+                        [b"/".as_slice(), executable].concat()
+                    };
+                    let n = target.len().min(cap);
+                    machine.ipc()[..n].copy_from_slice(&target[..n]);
+                    n as i32
+                }
+            } else {
+                let mut resolved_buf = [0u8; vfs::DIR_PATH_MAX];
+                let resolved = resolve_path(&kt.fds[..], &raw[..len], base, &mut resolved_buf);
+                if let Some(target) = proc_fd::readlink(kt, linux, resolved) {
+                    match target {
+                        Some(target) => {
+                            let n = target.len().min(cap);
+                            machine.ipc()[..n].copy_from_slice(&target[..n]);
+                            n as i32
+                        }
+                        None => -ENOENT,
+                    }
+                } else if proc_fd::is_dir(resolved) {
+                    -EINVAL
+                } else {
+                    let mut target = [0u8; vfs::DIR_PATH_MAX];
+                    match vfs::readlink(resolved, &mut target[..cap.min(vfs::DIR_PATH_MAX)]) {
+                        Some(n) => {
+                            machine.ipc()[..n].copy_from_slice(&target[..n]);
+                            n as i32
+                        }
+                        None => if vfs::stat(resolved, false).is_some() { -EINVAL } else { -ENOENT },
+                    }
+                }
+            }
+        }
+        30 => {
+            // SYS_LINUX_FD_SIMPLE: op: 0=close, 1=dup, 2=dup2, 3=dup3, 4=fsync, 5=ftruncate, 6=fchmod, 7=umask, 8=close_range
+            let op = a1;
+            let arg0 = a2 as u64;
+            let arg1 = regs.rdx as u32 as u64;
+            let arg2 = u32::from_le_bytes(machine.ipc()[0..4].try_into().unwrap()) as u64;
+            let args = Args { a0: arg0, a1: arg1, a2: arg2, a3: 0, a4: 0, a5: 0 };
+            match op {
+                0 => {
+                    if regs.mode() == crate::UserMode::Mode64
+                        && let Some(r) = async_io::call(machine, kt, linux, regs, 3, &args)
+                    {
+                        r.retval as i32
+                    } else {
+                        sys_close(kt, &args).retval as i32
+                    }
+                }
+                1 => {
+                    if regs.mode() == crate::UserMode::Mode64
+                        && let Some(r) = async_io::call(machine, kt, linux, regs, 32, &args)
+                    {
+                        r.retval as i32
+                    } else {
+                        sys_dup(kt, &args).retval as i32
+                    }
+                }
+                2 => sys_dup2(kt, &args).retval as i32,
+                3 => sys_dup3(kt, &args).retval as i32,
+                4 => sys_fsync(kt, &args).retval as i32,
+                5 => sys_ftruncate(kt, &args).retval as i32,
+                6 => sys_fchmod(kt, &args).retval as i32,
+                7 => sys_umask(linux, &args).retval as i32,
+                8 => close_range::call(kt, linux, &args).retval as i32,
+                _ => -ENOSYS,
+            }
+        }
         0x100 => {
             // SYS_LINUX32_LEGACY: 32-bit syscall forwarded from Ring-3 linux-vdso32.so.
             let ipc = machine.ipc();
@@ -1108,22 +1442,15 @@ fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
     match nr {
         1   => sys_exit(machine, tid, a),
         2   => sys_fork(machine, kt, linux, a, regs),
-        // read(3) / write(4) handled in Ring-3 linux-vdso32.so
+        // read(3) / write(4) / open(5) / close(6) / creat(8) / link(9,303) / unlink(10) /
+        // chdir(12) / fchdir(133) / time(13) / chmod(15) / lseek(19) / access(33) /
+        // rename(38,302,354) / mkdir(39,296) / rmdir(40) / dup(41,63,330) / pipe(42,331) /
+        // fcntl(55,221) / umask(60) / symlink(83,304) / readlink(85,305) / ftruncate(93) /
+        // fchmod(94,306,452) / fsync(118,148) / llseek(140) / getcwd(183) / openat(295) /
+        // unlinkat(301) / close_range(436) handled in Ring-3 linux-vdso32.so
         7   => sys_wait4(machine, kt, a, regs),
-        5   => sys_open(machine, kt, linux, a),
-        8   => sys_creat(machine, kt, linux, a),
-        6   => sys_close(kt, a),
-        10 | 40 => sys_path_mutation(machine, &kt.fds[..], linux,a,nr),
-        9 => sys_link(machine, kt, linux, a, false),
-        303 => sys_link(machine, kt, linux, a, true),
-        38 => sys_rename(machine, &kt.fds[..], linux,a),
         37 => sys_kill(a),
-        93 => if (a.a1 as i32) < 0 { SyscallResult::val(-EINVAL) } else { sys_ftruncate(kt,a) },
         11  => sys_execve(machine, kt, linux, a, regs),
-        12  => sys_chdir(machine, &kt.fds[..], &mut kt.vcpu, linux, a),
-        133 => sys_fchdir(kt, linux, a),
-        // time(13) handled in Ring-3 linux-vdso32.so
-        19  => sys_lseek(kt, a, false),
         20  => SyscallResult::val(kt.tid),
         // Identity is derived from the configured session home.
         24 | 49 => SyscallResult::val(environment::identity().0.min(65534) as i32),
@@ -1141,31 +1468,10 @@ fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
         66 => SyscallResult::val(process_group::setsid(kt.tid)),
         132 => SyscallResult::val(process_group::group(if a.a0 == 0 { kt.tid } else { a.a0 as i32 })),
         147 => SyscallResult::val(process_group::session(if a.a0 == 0 { kt.tid } else { a.a0 as i32 })),
-        33  => sys_access(machine, &kt.fds[..], &mut kt.vcpu, linux, a),
-        39 => sys_path_mutation(machine, &kt.fds[..], linux, a, 39),
-        60 => sys_umask(linux, a),
-        // statfs/fstatfs/statfs64/fstatfs64 handled in Ring-3 linux-vdso32.so
-        296 => sys_mkdirat(machine, kt, linux, a),
-        42  => sys_pipe(machine, kt, a, false),
         45  => sys_brk(machine, linux, a),
         54  => sys_ioctl(machine, kt, linux, a),
-        // pread64(180) / pwrite64(181) / fcntl(55, 221) handled in Ring-3 linux-vdso32.so
         143 => sys_flock(kt, linux, a),
         144 => shared_mapping::msync(linux, a),
-        118 | 148 => sys_fsync(kt, a),
-        // sendmsg(370) / recvmsg(372) handled in Ring-3 linux-vdso32.so
-        15 => sys_chmod(machine, &kt.fds[..], linux, a),
-        94 => sys_fchmod(kt, a),
-        306 => sys_fchmodat(machine, kt, linux, a, false),
-        452 => sys_fchmodat(machine, kt, linux, a, true),
-        301 => sys_unlinkat(machine, kt, linux, a),
-        302 => sys_renameat(machine, kt, linux, a),
-        41  => sys_dup(kt, a),
-        63  => sys_dup2(kt, a),
-        330 => sys_dup3(kt, a),
-        83 => sys_symlink(machine, kt, linux, a, false),
-        304 => sys_symlink(machine, kt, linux, a, true),
-        85  => sys_readlink(machine, kt, linux, a),
         // Old i386 struct stat — 64-byte layout. busybox/uclibc still uses
         // these and falls back from stat64; without them mode comes back
         // zero and access(X_OK) reports "Permission denied".
@@ -1176,16 +1482,12 @@ fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
         114 => sys_wait4(machine, kt, a, regs),
         120 => sys_clone(machine, kt, linux, a, regs),
         190 => sys_vfork(a),
-        // uname(122) handled in Ring-3 linux-vdso32.so
         125 => sys_mprotect(machine, linux, a),
-        140 => sys_llseek(machine, kt, a),
-        // readv(145) / writev(146) handled in Ring-3 linux-vdso32.so
         158 => sys_sched_yield(kt, regs),
         162 => sys_nanosleep(),
         168 => sys_poll(machine, kt, linux, a, regs),
         174 => SyscallResult::val(0),
         175 => SyscallResult::val(0),
-        183 => sys_getcwd(machine, &mut kt.vcpu, linux, a),
         186 => SyscallResult::val(0),
         192 => sys_mmap2(machine, kt, linux, a, (a.a5 as usize) << 12), // mmap2: offset in 4K pages
         195 => sys_stat64(machine, kt, linux, a, false, true),
@@ -1199,20 +1501,12 @@ fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
         243 => sys_set_thread_area(machine, kt, linux, a),
         252 => sys_exit(machine, tid, a),
         258 => SyscallResult::val(kt.tid),
-        // clock_gettime/clock_getres/gettimeofday handled in Ring-3 linux-vdso32.so
         270 => sys_thread_signal(a, true),
-        295 => sys_openat(machine, kt, linux, a),
         300 => sys_fstatat64(machine, kt, linux, a, false),
-        305 => sys_readlinkat(machine, kt, linux, a),
-        331 => sys_pipe(machine, kt, a, true),
         172 => parent_death::prctl(machine, kt, linux, a),
-        // ugetrlimit(191) / prlimit64(340) handled in Ring-3 linux-vdso32.so
-        436 => close_range::call(kt, linux, a),
         308 => select::call(machine,kt,linux,a,regs,false),
         413 => select::call(machine,kt,linux,a,regs,true),
-        // sendmmsg(345) handled in Ring-3 linux-vdso32.so
         318 => vsyscall::getcpu(machine, a, kt.execution_cpu),
-        // sysinfo(116) / getrandom(355) handled in Ring-3 linux-vdso32.so
         320 => sys_utimensat(machine, kt, linux, a, false),
         412 => sys_utimensat(machine, kt, linux, a, true),
         383 => sys_statx(machine, kt, linux, a),
@@ -1229,37 +1523,22 @@ fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
 fn dispatch_nr_64<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, linux: &mut LinuxState, nr: u32, a: &Args, regs: &mut Regs) -> SyscallResult {
     let tid = kt.tid as usize;
     match nr {
-        // read(0) / write(1) handled in Ring-3 linux-vdso.so
-        2   => sys_open(machine, kt, linux, a),
-        85  => sys_creat(machine, kt, linux, a),
-        3   => sys_close(kt, a),
         4   => sys_stat64(machine, kt, linux, a, true, true),
         5   => sys_fstat64(machine, kt, a, true),
         6   => sys_stat64(machine, kt, linux, a, true, false),
         7   => sys_poll(machine, kt, linux, a, regs),
-        8   => sys_lseek(kt, a, true),
         9   => high_memory::mmap(machine, kt, linux, a), // mmap: offset in bytes
         10  => if a.a0 >= high_memory::START { high_memory::change(machine, a, 1) } else { sys_mprotect(machine, linux, a) },
         11  => sys_munmap(machine, linux, a),
         12  => sys_brk(machine, linux, a),
-        // rt_sigaction(13) / rt_sigprocmask(14) / rt_sigreturn(15) / sigaltstack(131) in Ring-3 linux-vdso.so
         16  => sys_ioctl(machine, kt, linux, a),
-        // pread64(17) / pwrite64(18) / readv(19) / writev(20) handled in Ring-3 linux-vdso.so
-        21  => sys_access(machine, &kt.fds[..], &mut kt.vcpu, linux, a),
-        22  => sys_pipe(machine, kt, a, false),
         24  => sys_sched_yield(kt, regs),
         25  => sys_mremap(machine, linux, a),
         26  => shared_mapping::msync(linux, a),
         28  => madvise::call(machine, linux, a),
-        // statfs/fstatfs handled in Ring-3 linux-vdso.so
-        // fadvise64(221) is advisory.
         332 => sys_statx(machine, kt, linux, a),
         221 => SyscallResult::val(0),
-        32  => sys_dup(kt, a),
-        33  => sys_dup2(kt, a),
-        292 => sys_dup3(kt, a),
         35  => sys_nanosleep(),
-        // getitimer(36) / setitimer(38) handled in Ring-3 linux-vdso.so
         39  => SyscallResult::val(kt.tid),
         56  => sys_clone(machine, kt, linux, a, regs),
         57  => sys_fork(machine, kt, linux, a, regs),
@@ -1267,29 +1546,7 @@ fn dispatch_nr_64<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread
         59  => sys_execve(machine, kt, linux, a, regs),
         60  => sys_exit(machine, tid, a),
         61  => sys_wait4(machine, kt, a, regs),
-        // uname(63) / fcntl(72) handled in Ring-3 linux-vdso.so
         73 => sys_flock(kt, linux, a),
-        74 | 75 => sys_fsync(kt, a),
-        90 => sys_chmod(machine, &kt.fds[..], linux, a),
-        91 => sys_fchmod(kt, a),
-        268 => sys_fchmodat(machine, kt, linux, a, false),
-        452 => sys_fchmodat(machine, kt, linux, a, true),
-        263 => sys_unlinkat(machine, kt, linux, a),
-        264 => sys_renameat(machine, kt, linux, a),
-        79  => sys_getcwd(machine, &mut kt.vcpu, linux, a),
-        80  => sys_chdir(machine, &kt.fds[..], &mut kt.vcpu, linux, a),
-        81  => sys_fchdir(kt, linux, a),
-        77 => sys_ftruncate(kt,a),
-        82 => sys_rename(machine, &kt.fds[..], linux,a),
-        95 => sys_umask(linux, a),
-        258 => sys_mkdirat(machine, kt, linux, a),
-        83 | 84 | 87 => sys_path_mutation(machine, &kt.fds[..], linux, a, match nr { 83 => 39, 84 => 40, _ => 10 }),
-        88 => sys_symlink(machine, kt, linux, a, false),
-        86 => sys_link(machine, kt, linux, a, false),
-        265 => sys_link(machine, kt, linux, a, true),
-        266 => sys_symlink(machine, kt, linux, a, true),
-        89  => sys_readlink(machine, kt, linux, a),
-        // gettimeofday(96) handled in Ring-3 linux-vdso.so
         102 | 107 => SyscallResult::val(environment::identity().0 as i32),
         104 | 108 => SyscallResult::val(environment::identity().1 as i32),
         105 | 106 | 113 | 114 | 117 | 119 => fixed_identity_change(a, nr),
@@ -1303,27 +1560,17 @@ fn dispatch_nr_64<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread
         158 => sys_arch_prctl(machine, kt, linux, a, regs),
         200 => sys_thread_signal(a, false),
         188..=199 => sys_xattr(machine, kt, linux, a, nr - 188),
-        // time(201) handled in Ring-3 linux-vdso.so
         202 => sys_futex(machine, kt, a),
         217 => sys_getdents64(machine, kt, linux, a),
         218 => SyscallResult::val(kt.tid),
-        // clock_gettime(228) / clock_getres(229) handled in Ring-3 linux-vdso.so
         231 => sys_exit(machine, tid, a),
         234 => sys_thread_signal(a, true),
-        257 => sys_openat(machine, kt, linux, a),
         262 => sys_fstatat64(machine, kt, linux, a, true),
-        267 => sys_readlinkat(machine, kt, linux, a),
-        269 => sys_faccessat(machine, &kt.fds[..], linux, a),
         273 => SyscallResult::val(0),       // set_robust_list — no threads share
         280 => sys_utimensat(machine, kt, linux, a, true),
-        293 => sys_pipe(machine, kt, a, true),
         294 => SyscallResult::val(-ENOSYS), // inotify_init1: no filesystem event queue yet
         334 => SyscallResult::val(-ENOSYS), // rseq — glibc falls back cleanly
-        439 => sys_faccessat(machine, &kt.fds[..], linux, a),
-        // getrlimit(97) / prlimit64(302) handled in Ring-3 linux-vdso.so
-        436 => close_range::call(kt, linux, a),
         309 => vsyscall::getcpu(machine, a, kt.execution_cpu),
-        // sysinfo(99) / getrandom(318) handled in Ring-3 linux-vdso.so
         // Sockets (x86-64 direct numbering).
         41  => sys_socket(kt, a.a0, a.a1, a.a2),
         42  => sys_connect(machine, kt, linux, a.a0, a.a1, a.a2 as usize),
@@ -1362,14 +1609,30 @@ pub fn resolve_path<'a>(fds: &[thread::FdKind], path: &[u8], cwd: &[u8], buf: &'
 }
 
 /// Copy a complete mutation path, rejecting overflow before touching the VFS.
-fn mutation_path<A: crate::Core>(machine: &mut A, fds: &[thread::FdKind], pointer: u64, base: &[u8]) -> Result<alloc::vec::Vec<u8>, i32> {
-    let mut raw = [0; vfs::PATH_KEY_MAX];
-    let n = high_memory::copy_cstr(machine, pointer, &mut raw)?;
-    if n == raw.len() { return Err(-36); }
-    if n == 0 { return Err(-ENOENT); }
-    if raw[0] != b'/' && base.len() + n + 1 >= vfs::PATH_KEY_MAX { return Err(-36); }
-    let mut path = [0; vfs::PATH_KEY_MAX];
-    Ok(resolve_path(fds, &raw[..n], base, &mut path).to_vec())
+fn resolve_ipc_at_path<A: crate::Core>(
+    kt: &thread::KernelThread<A>,
+    linux: &LinuxState,
+    dirfd: i32,
+    raw: &[u8],
+    ebadf_on_non_dir: bool,
+) -> Result<alloc::vec::Vec<u8>, i32> {
+    if raw.is_empty() {
+        return Err(-ENOENT);
+    }
+    if raw[0] != b'/' && dirfd != -100 {
+        match kt.fds.get(dirfd as usize) {
+            Some(thread::FdKind::Dir { .. }) => {}
+            Some(thread::FdKind::None) | None => return Err(-EBADF),
+            _ => return Err(if ebadf_on_non_dir { -EBADF } else { -20 }),
+        }
+    }
+    let mut directory = [0u8; vfs::DIR_PATH_MAX];
+    let base = at_base(kt, linux, dirfd, &mut directory);
+    if raw[0] != b'/' && base.len() + raw.len() + 1 >= vfs::PATH_KEY_MAX {
+        return Err(-36);
+    }
+    let mut path = [0u8; vfs::PATH_KEY_MAX];
+    Ok(resolve_path(&kt.fds[..], raw, base, &mut path).to_vec())
 }
 
 /// Change cwd. Validates directory exists. cwd/cwd_len are mutated in place.
@@ -1848,87 +2111,75 @@ fn terminal_responses<A: crate::Core>(kt: &thread::KernelThread<A>) {
     }
 }
 
-/// open(5)
-fn sys_open<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, linux: &LinuxState, a: &Args) -> SyscallResult {
-    sys_open_from(machine, kt, linux, a, linux.cwd_str())
-}
-
-fn sys_creat<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, linux: &LinuxState, a: &Args) -> SyscallResult {
-    sys_open(machine, kt, linux, &Args { a1: 0x241, a2: a.a1, ..*a }) // O_WRONLY | O_CREAT | O_TRUNC
-}
-
-fn sys_open_from<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, linux: &LinuxState, a: &Args, base: &[u8]) -> SyscallResult {
+fn open_path_from<A: crate::Core>(
+    kt: &mut thread::KernelThread<A>,
+    linux: &LinuxState,
+    path: &[u8],
+    flags: u32,
+    mode: u32,
+    base: &[u8],
+) -> i32 {
     const O_DIRECTORY: u32 = 0x10000;
     const O_TMPFILE_BIT: u32 = 0x400000;
-    let flags = a.a1 as u32;
-    let path_ptr = a.a0;
-    let mut path_buf = [0u8; vfs::PATH_KEY_MAX];
-    let path_len = match high_memory::copy_cstr(machine, path_ptr, &mut path_buf) { Ok(n) => n, Err(error) => return SyscallResult::val(error) };
-    if path_len == path_buf.len() { return SyscallResult::val(-36); }
-    if path_len == 0 { return SyscallResult::val(-ENOENT); }
-    let path = &path_buf[..path_len];
+    if path.is_empty() { return -ENOENT; }
 
     let mut buf = [0u8; vfs::PATH_KEY_MAX];
     let resolved = resolve_path(&kt.fds[..], path, base, &mut buf);
 
     if flags & O_TMPFILE_BIT != 0 {
         if flags & O_DIRECTORY == 0 || !matches!(flags & 3, 1 | 2) || flags & 0x40 != 0 {
-            return SyscallResult::val(-EINVAL);
+            return -EINVAL;
         }
-        // The VFS cannot create an unnamed inode. Let callers fall back to
-        // creating and unlinking a named file.
-        return SyscallResult::val(if proc_fd::is_dir(resolved) || vfs::dir_exists(resolved) {
-            -95 // EOPNOTSUPP
+        return if proc_fd::is_dir(resolved) || vfs::dir_exists(resolved) {
+            -95
         } else if vfs::path_exists(resolved) {
-            -20 // ENOTDIR
+            -20
         } else {
             -ENOENT
-        });
+        };
     }
 
-    if let Some(result) = proc_fd::open_pipe(kt, resolved, a.a1 as u32) {
-        return SyscallResult::val(result);
+    if let Some(result) = proc_fd::open_pipe(kt, resolved, flags) {
+        return result;
     }
 
-    // Directories: the fd records WHICH directory was opened (dir-handle
-    // table) so getdents64 lists it — `ls /path` opens an fd on /path.
     if proc_fd::is_dir(resolved) || vfs::dir_exists(resolved) {
         return match kt.alloc_fd(3) {
             Some(fd) => {
                 let handle = vfs::open_dir_handle(resolved);
                 if handle < 0 {
-                    return SyscallResult::val(handle); // EMFILE
+                    return handle;
                 }
                 kt.fds[fd] = thread::FdKind::Dir { handle, next: 0 };
                 linux_trace!("[LINUX] directory open {} fd={} handle={}",
                     core::str::from_utf8(resolved).unwrap_or("<non-UTF8>"), fd, handle);
-                SyscallResult::val(fd as i32)
+                fd as i32
             }
-            None => SyscallResult::val(-24), // EMFILE
+            None => -24,
         };
     }
 
     let exists = vfs::path_exists(resolved);
-    if flags & 0xc0 == 0xc0 && exists { return SyscallResult::val(-17); } // O_CREAT|O_EXCL
-    if !exists && flags & 0x40 == 0 { return SyscallResult::val(-ENOENT); }
+    if flags & 0xc0 == 0xc0 && exists { return -17; }
+    if !exists && flags & 0x40 == 0 { return -ENOENT; }
     if flags & O_DIRECTORY != 0 {
         linux_trace!("[LINUX] open O_DIRECTORY rejected {}", core::str::from_utf8(resolved).unwrap_or("<non-UTF8>"));
-        return SyscallResult::val(-20);
-    } // O_DIRECTORY
+        return -20;
+    }
     let handle = if !exists {
-        vfs::create_to_handle_mode(resolved, a.a2 as u32 & 0o7777 & !linux.creation_mask)
+        vfs::create_to_handle_mode(resolved, mode & 0o7777 & !linux.creation_mask)
     } else if flags & 0x200 != 0 {
         vfs::create_to_handle(resolved)
     } else {
         vfs::open_to_handle(resolved)
     };
-    if handle < 0 { return SyscallResult::val(handle); }
+    if handle < 0 { return handle; }
     if !exists {
-        let rc = vfs::set_handle_mode(handle, a.a2 as u32 & 0o7777 & !linux.creation_mask);
+        let rc = vfs::set_handle_mode(handle, mode & 0o7777 & !linux.creation_mask);
         if rc < 0 {
             vfs::close_vfs_handle(handle);
             vfs::delete(resolved);
-            return SyscallResult::val(rc);
+            return rc;
         }
     }
     let access = match flags & 3 {
@@ -1937,7 +2188,7 @@ fn sys_open_from<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<
     let rc = vfs::configure_handle_access(handle, access);
     if rc < 0 {
         vfs::close_vfs_handle(handle);
-        return SyscallResult::val(rc);
+        return rc;
     }
 
     vfs::set_handle_append(handle, flags & 0x400 != 0);
@@ -1946,11 +2197,11 @@ fn sys_open_from<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<
         Some(fd) => {
             kt.fds[fd] = thread::FdKind::Vfs(handle);
             kt.cloexec.set(fd, flags & 0x80000 != 0);
-            SyscallResult::val(fd as i32)
+            fd as i32
         }
         None => {
             vfs::close_vfs_handle(handle);
-            SyscallResult::val(-24) // EMFILE
+            -24
         }
     }
 }
@@ -2441,83 +2692,10 @@ pub(crate) fn handle_exec<A: crate::Core>(
 
 
 /// chdir(12)
-fn sys_chdir<A: crate::Core>(machine: &mut A, fds: &[thread::FdKind], _vcpu: &mut Regs, linux: &mut LinuxState, a: &Args) -> SyscallResult {
-    let mut path_buf = [0u8; vfs::PATH_KEY_MAX];
-    let path_len = match high_memory::copy_cstr(machine, a.a0, &mut path_buf) { Ok(n) => n, Err(error) => return SyscallResult::val(error) };
-    if path_len == path_buf.len() { return SyscallResult::val(-36); }
-    let path = &path_buf[..path_len];
-    SyscallResult::val(do_chdir(fds, path, &mut linux.cwd, &mut linux.cwd_len))
-}
-
-fn sys_fchdir<A: crate::Core>(kt: &thread::KernelThread<A>, linux: &mut LinuxState, a: &Args) -> SyscallResult {
-    let handle = match kt.fds.get(a.a0 as usize) {
-        Some(thread::FdKind::Dir { handle, .. }) => *handle,
-        Some(thread::FdKind::None) | None => return SyscallResult::val(-EBADF),
-        _ => return SyscallResult::val(-20),
-    };
-    let mut path = [0; vfs::DIR_PATH_MAX];
-    let Some(n) = vfs::dir_handle_path(handle, &mut path) else { return SyscallResult::val(-EBADF); };
-    let absolute = [b"/".as_slice(), &path[..n]].concat();
-    SyscallResult::val(do_chdir(&kt.fds[..], &absolute, &mut linux.cwd, &mut linux.cwd_len))
-}
-
-/// lseek(19)
-fn sys_rename<A: crate::Core>(machine: &mut A, fds: &[thread::FdKind], linux: &LinuxState, a: &Args) -> SyscallResult {
-    let old = match mutation_path(machine, fds, a.a0, linux.cwd_str()) { Ok(path) => path, Err(error) => return SyscallResult::val(error) };
-    let new = match mutation_path(machine, fds, a.a1, linux.cwd_str()) { Ok(path) => path, Err(error) => return SyscallResult::val(error) };
-    SyscallResult::val(vfs::rename_replace(&old, &new))
-}
-/// renameat resolves each relative path against its own directory descriptor.
-fn sys_renameat<A: crate::Core>(machine: &mut A, kt: &thread::KernelThread<A>, linux: &LinuxState, a: &Args) -> SyscallResult {
-    let mut paths = [alloc::vec::Vec::new(), alloc::vec::Vec::new()];
-    for (index, fd, pointer) in [(0, a.a0 as i32, a.a1), (1, a.a2 as i32, a.a3)] {
-        let mut raw = [0; vfs::PATH_KEY_MAX];
-        let n = match high_memory::copy_cstr(machine, pointer, &mut raw) { Ok(n) => n, Err(error) => return SyscallResult::val(error) };
-        if n == raw.len() { return SyscallResult::val(-36); }
-        if n == 0 { return SyscallResult::val(-ENOENT); }
-        if raw[0] != b'/' && fd != -100 {
-            match kt.fds.get(fd as usize) {
-                Some(thread::FdKind::Dir { .. }) => {},
-                Some(thread::FdKind::None) | None => return SyscallResult::val(-EBADF),
-                _ => return SyscallResult::val(-20),
-            }
-        }
-        let mut directory = [0; vfs::DIR_PATH_MAX];
-        let base = at_base(kt, linux, fd, &mut directory);
-        if raw[0] != b'/' && base.len() + n + 1 >= vfs::PATH_KEY_MAX { return SyscallResult::val(-36); }
-        let mut resolved = [0; vfs::PATH_KEY_MAX];
-        paths[index] = resolve_path(&kt.fds[..], &raw[..n], base, &mut resolved).to_vec();
-    }
-    SyscallResult::val(vfs::rename_replace(&paths[0], &paths[1]))
-}
-
-fn sys_path_mutation<A: crate::Core>(machine: &mut A, fds: &[thread::FdKind], linux: &LinuxState, a: &Args, nr: u32) -> SyscallResult {
-    let path = match mutation_path(machine, fds, a.a0, linux.cwd_str()) { Ok(path) => path, Err(error) => return SyscallResult::val(error) };
-    SyscallResult::val(match nr {39 => vfs::mkdir_mode(&path, a.a1 as u32 & 0o7777 & !linux.creation_mask),40 => vfs::rmdir(&path),_ => vfs::delete(&path)})
-}
 fn sys_umask(linux: &mut LinuxState, a: &Args) -> SyscallResult {
     let previous = linux.creation_mask;
     linux.creation_mask = a.a0 as u32 & 0o777;
     SyscallResult::val(previous as i32)
-}
-
-fn sys_mkdirat<A: crate::Core>(machine: &mut A, kt: &thread::KernelThread<A>, linux: &LinuxState, a: &Args) -> SyscallResult {
-    let fd = a.a0 as i32;
-    let mut raw = [0; vfs::PATH_KEY_MAX];
-    let n = match high_memory::copy_cstr(machine, a.a1, &mut raw) { Ok(n) => n, Err(error) => return SyscallResult::val(error) };
-    if n == raw.len() { return SyscallResult::val(-36); }
-    if n == 0 { return SyscallResult::val(-ENOENT); }
-    if raw[0] != b'/' && fd != -100 {
-        match kt.fds.get(fd as usize) {
-            Some(thread::FdKind::Dir { .. }) => {},
-            Some(thread::FdKind::None) | None => return SyscallResult::val(-EBADF),
-            _ => return SyscallResult::val(-20),
-        }
-    }
-    let mut directory = [0; vfs::DIR_PATH_MAX];
-    let base = at_base(kt, linux, fd, &mut directory);
-    let path = match mutation_path(machine, &kt.fds[..], a.a1, base) { Ok(path) => path, Err(error) => return SyscallResult::val(error) };
-    SyscallResult::val(vfs::mkdir_mode(&path, a.a2 as u32 & 0o7777 & !linux.creation_mask))
 }
 
 fn sys_ftruncate<A: crate::Core>(kt: &thread::KernelThread<A>, a: &Args) -> SyscallResult {
@@ -2528,31 +2706,6 @@ fn sys_ftruncate<A: crate::Core>(kt: &thread::KernelThread<A>, a: &Args) -> Sysc
     }
 }
 
-fn sys_lseek<A: crate::Core>(kt: &mut thread::KernelThread<A>, a: &Args, wide: bool) -> SyscallResult {
-    let fd = a.a0 as usize;
-    let offset = if wide { a.a1 as i64 } else { i64::from(a.a1 as i32) };
-    let whence = a.a2 as i32;
-    if fd >= thread::MAX_FDS { return SyscallResult::val(-EBADF); }
-    match kt.fds[fd] {
-        thread::FdKind::Vfs(handle) => {
-            let result = vfs::seek64_by_handle(handle, offset, whence);
-            SyscallResult::val64(if !wide && result > i64::from(i32::MAX) { -75 } else { result })
-        },
-        thread::FdKind::Dir { handle, next } => {
-            let position = match (whence, offset) {
-                (0, position) if position >= 0 => match u32::try_from(position) {
-                    Ok(position) => position, Err(_) => return SyscallResult::val(-75),
-                },
-                (1, 0) => next,
-                _ => return SyscallResult::val(-EINVAL),
-            };
-            kt.fds[fd] = thread::FdKind::Dir { handle, next: position };
-            SyscallResult::val64(i64::from(position))
-        }
-        thread::FdKind::PipeRead(_) | thread::FdKind::PipeWrite(_) => SyscallResult::val(-ESPIPE),
-        _ => SyscallResult::val(-EBADF),
-    }
-}
 
 /// Console terminal settings use the same 36-byte Linux ABI for both client sizes.
 fn sys_ioctl<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, linux: &mut LinuxState, a: &Args) -> SyscallResult {
@@ -2646,171 +2799,6 @@ fn sys_ioctl<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, 
     }
 }
 
-fn sys_symlink<A: crate::Core>(machine: &mut A, kt: &thread::KernelThread<A>, linux: &LinuxState, args: &Args, at: bool) -> SyscallResult {
-    let mut target = [0; vfs::PATH_KEY_MAX];
-    let target_len = match high_memory::copy_cstr(machine, args.a0, &mut target) { Ok(n) => n, Err(error) => return SyscallResult::val(error) };
-    let mut raw = [0; vfs::PATH_KEY_MAX];
-    let raw_len = match high_memory::copy_cstr(machine, if at { args.a2 } else { args.a1 }, &mut raw) { Ok(n) => n, Err(error) => return SyscallResult::val(error) };
-    if target_len == target.len() || raw_len == raw.len() { return SyscallResult::val(-36); }
-    if target_len == 0 || raw_len == 0 { return SyscallResult::val(-ENOENT); }
-    let dirfd = if at { args.a1 as i32 } else { -100 };
-    if raw[0] != b'/' && dirfd != -100 {
-        match kt.fds.get(dirfd as usize) {
-            Some(thread::FdKind::Dir { .. }) => {},
-            Some(thread::FdKind::None) | None => return SyscallResult::val(-EBADF),
-            _ => return SyscallResult::val(-20),
-        }
-    }
-    let mut directory = [0; vfs::DIR_PATH_MAX];
-    let base = at_base(kt, linux, dirfd, &mut directory);
-    if raw[0] != b'/' && base.len() + raw_len + 1 >= vfs::PATH_KEY_MAX { return SyscallResult::val(-36); }
-    let mut path = [0; vfs::PATH_KEY_MAX];
-    let resolved = resolve_path(&kt.fds[..], &raw[..raw_len], base, &mut path);
-    SyscallResult::val(vfs::symlink(&target[..target_len], resolved))
-}
-
-fn readlink_at<A: crate::Core>(
-    machine: &mut A,
-    kt: &thread::KernelThread<A>,
-    linux: &LinuxState,
-    path_ptr: u64,
-    base: &[u8],
-    buf: u64,
-    bufsz: usize,
-) -> SyscallResult {
-    let executable = linux.exec_path_str();
-    if bufsz == 0 { return SyscallResult::val(-EINVAL); }
-    let mut self_exe_buf = [0u8; vfs::PATH_KEY_MAX];
-    let self_exe_len = match high_memory::copy_cstr(machine, path_ptr, &mut self_exe_buf) { Ok(n) => n, Err(error) => return SyscallResult::val(error) };
-    let is_self_exe = &self_exe_buf[..self_exe_len] == b"/proc/self/exe";
-    if is_self_exe {
-        if executable.is_empty() { return SyscallResult::val(-ENOENT); }
-        let target = if executable.starts_with(b"/") { executable.to_vec() }
-            else { [b"/".as_slice(), executable].concat() };
-        let n = target.len().min(bufsz);
-        if !high_memory::copy_to(machine, buf, &target[..n]) { return SyscallResult::val(-14); }
-        return SyscallResult::val(n as i32);
-    }
-
-    let mut resolved_buf = [0u8; vfs::DIR_PATH_MAX];
-    let resolved = resolve_path(&kt.fds[..], &self_exe_buf[..self_exe_len], base, &mut resolved_buf);
-    linux_trace!("[LINUX] readlink path={} base={} resolved={}",
-        core::str::from_utf8(&self_exe_buf[..self_exe_len]).unwrap_or("<non-UTF8>"),
-        core::str::from_utf8(base).unwrap_or("<non-UTF8>"),
-        core::str::from_utf8(resolved).unwrap_or("<non-UTF8>"));
-    if let Some(target) = proc_fd::readlink(kt, linux, resolved) {
-        let Some(target) = target else { return SyscallResult::val(-ENOENT); };
-        let count = target.len().min(bufsz);
-        if !high_memory::copy_to(machine, buf, &target[..count]) { return SyscallResult::val(-14); }
-        return SyscallResult::val(count as i32);
-    }
-    if proc_fd::is_dir(resolved) { return SyscallResult::val(-EINVAL); }
-    let mut target = [0u8; vfs::DIR_PATH_MAX];
-    match vfs::readlink(resolved, &mut target[..bufsz.min(vfs::DIR_PATH_MAX)]) {
-        Some(n) => {
-            if !high_memory::copy_to(machine, buf, &target[..n]) { return SyscallResult::val(-14); }
-            SyscallResult::val(n as i32)
-        }
-        // realpath uses ENOENT to reject a missing component, and EINVAL
-        // to accept an existing component that is not a symbolic link.
-        None => SyscallResult::val(if vfs::stat(resolved, false).is_some() { -EINVAL } else { -ENOENT }),
-    }
-}
-
-/// readlink(85/89) — read the target without following the final component.
-fn sys_readlink<A: crate::Core>(
-    machine: &mut A,
-    kt: &thread::KernelThread<A>,
-    linux: &LinuxState,
-    a: &Args,
-) -> SyscallResult {
-    readlink_at(
-        machine,
-        kt,
-        linux,
-        a.a0,
-        linux.cwd_str(),
-        a.a1,
-        a.a2 as usize,
-    )
-}
-
-/// readlinkat(267), with the same dirfd handling as the other `*at` calls.
-fn sys_readlinkat<A: crate::Core>(
-    machine: &mut A,
-    kt: &thread::KernelThread<A>,
-    linux: &LinuxState,
-    a: &Args,
-) -> SyscallResult {
-    let mut dir_buf = [0u8; vfs::DIR_PATH_MAX];
-    let base = at_base(kt, linux, a.a0 as i32, &mut dir_buf);
-    readlink_at(
-        machine,
-        kt,
-        linux,
-        a.a1,
-        base,
-        a.a2,
-        a.a3 as usize,
-    )
-}
-
-/// access(33) — check file existence via VFS stat
-fn sys_link<A: crate::Core>(machine: &mut A, kt: &thread::KernelThread<A>, linux: &LinuxState, a: &Args, at: bool) -> SyscallResult {
-    let (old_dir, old_path, new_dir, new_path, flags) = if at { (a.a0 as i32, a.a1, a.a2 as i32, a.a3, a.a4) }
-        else { (-100, a.a0, -100, a.a1, 0) };
-    if flags & !0x400 != 0 { return SyscallResult::val(-EINVAL); }
-    let mut resolve = |pointer, dirfd: i32| -> Result<alloc::vec::Vec<u8>, i32> {
-        let mut path = [0; vfs::PATH_KEY_MAX];
-        let n = high_memory::copy_cstr(machine, pointer, &mut path)?;
-        if n == 0 { return Err(-ENOENT); }
-        if n == path.len() { return Err(-36); }
-        let mut directory = [0; vfs::DIR_PATH_MAX];
-        let base = if path[0] == b'/' || dirfd == -100 { linux.cwd_str() } else {
-            match kt.fds.get(dirfd as usize) {
-                Some(thread::FdKind::Dir { handle, .. }) => {
-                    let n = vfs::dir_handle_path(*handle, &mut directory).ok_or(-EBADF)?;
-                    &directory[..n]
-                },
-                None | Some(thread::FdKind::None) => return Err(-EBADF),
-                _ => return Err(-20),
-            }
-        };
-        if path[0] != b'/' && base.len() + n + 1 >= vfs::PATH_KEY_MAX { return Err(-36); }
-        let mut buffer = [0; vfs::PATH_KEY_MAX];
-        Ok(resolve_path(&kt.fds[..], &path[..n], base, &mut buffer).to_vec())
-    };
-    let result = resolve(old_path, old_dir).and_then(|source|
-        resolve(new_path, new_dir).map(|destination| vfs::hard_link(&source, &destination, flags & 0x400 != 0)));
-    SyscallResult::val(result.unwrap_or_else(|error| error))
-}
-
-fn sys_access<A: crate::Core>(machine: &mut A, fds: &[thread::FdKind], _vcpu: &mut Regs, linux: &LinuxState, a: &Args) -> SyscallResult {
-    access_at(machine, fds, linux, a.a0)
-}
-
-/// faccessat(269) / faccessat2(439) — path at a.a1; only AT_FDCWD dirfds are
-/// honored (path resolves against cwd, which is faccessat's AT_FDCWD meaning).
-/// Mode/flags are ignored like sys_access: existence = permission (single-user).
-fn sys_faccessat<A: crate::Core>(machine: &mut A, fds: &[thread::FdKind], linux: &LinuxState, a: &Args) -> SyscallResult {
-    const AT_FDCWD: i32 = -100;
-    if a.a0 as i32 != AT_FDCWD {
-        return SyscallResult::val(-EBADF);
-    }
-    access_at(machine, fds, linux, a.a1)
-}
-
-/// Existence check behind access/faccessat, including directories.
-fn access_at<A: crate::Core>(machine: &mut A, fds: &[thread::FdKind], linux: &LinuxState, path_ptr: u64) -> SyscallResult {
-    let mut path_buf = [0u8; vfs::PATH_KEY_MAX];
-    let path_len = match high_memory::copy_cstr(machine, path_ptr, &mut path_buf) { Ok(n) => n, Err(error) => return SyscallResult::val(error) };
-    if path_len == path_buf.len() { return SyscallResult::val(-36); }
-    let path = &path_buf[..path_len];
-    let mut buf = [0u8; vfs::PATH_KEY_MAX];
-    let resolved = resolve_path(fds, path, linux.cwd_str(), &mut buf);
-    SyscallResult::val(if proc_fd::is_dir(resolved) || vfs::stat(resolved, true).is_some() { 0 } else { -ENOENT })
-}
-
 /// brk(45)
 fn sys_brk<A: crate::Core>(machine: &mut A, linux: &mut LinuxState, a: &Args) -> SyscallResult {
     if a.a0 > u32::MAX as u64 { return SyscallResult::val64(linux.heap_end as i64); }
@@ -2887,58 +2875,6 @@ fn sys_fchmod<A: crate::Core>(kt: &thread::KernelThread<A>, args: &Args) -> Sysc
     };
     SyscallResult::val(result)
 }
-fn sys_unlinkat<A: crate::Core>(machine: &mut A, kt: &thread::KernelThread<A>, linux: &LinuxState, args: &Args) -> SyscallResult {
-    if args.a2 & !0x200 != 0 { return SyscallResult::val(-EINVAL); }
-    let mut raw = [0; vfs::PATH_KEY_MAX]; let n = match high_memory::copy_cstr(machine, args.a1, &mut raw) { Ok(n) => n, Err(error) => return SyscallResult::val(error) };
-    if n == raw.len() { return SyscallResult::val(-36); }
-    if n == 0 { return SyscallResult::val(-ENOENT); }
-    let fd = args.a0 as i32;
-    if raw.first() != Some(&b'/') && fd != -100
-        && !matches!(kt.fds.get(fd as usize), Some(thread::FdKind::Dir { .. })) {
-        return SyscallResult::val(-EBADF);
-    }
-    let mut base = [0; vfs::DIR_PATH_MAX];
-    let path = match mutation_path(machine, &kt.fds[..], args.a1, at_base(kt, linux, fd, &mut base)) { Ok(path) => path, Err(error) => return SyscallResult::val(error) };
-    SyscallResult::val(if args.a2 & 0x200 != 0 { vfs::rmdir(&path) } else { vfs::delete(&path) })
-}
-fn sys_chmod<A: crate::Core>(machine: &mut A, fds: &[thread::FdKind], linux: &LinuxState, args: &Args) -> SyscallResult {
-    let path = match mutation_path(machine, fds, args.a0, linux.cwd_str()) { Ok(path) => path, Err(error) => return SyscallResult::val(error) };
-    SyscallResult::val(vfs::set_path_mode(&path, args.a1 as u32 & 0o7777))
-}
-
-fn sys_fchmodat<A: crate::Core>(machine: &mut A, kt: &thread::KernelThread<A>, linux: &LinuxState, args: &Args, with_flags: bool) -> SyscallResult {
-    let flags = if with_flags { args.a3 } else { 0 };
-    if flags & !0x1100 != 0 { return SyscallResult::val(-EINVAL); }
-    let mut raw = [0; vfs::PATH_KEY_MAX];
-    let length = match high_memory::copy_cstr(machine, args.a1, &mut raw) { Ok(n) => n, Err(error) => return SyscallResult::val(error) };
-    if length == raw.len() { return SyscallResult::val(-36); }
-    if length == 0 {
-        return if flags & 0x1000 != 0 {
-            if args.a0 as i32 == -100 {
-                SyscallResult::val(vfs::set_path_mode(linux.cwd_str(), args.a2 as u32 & 0o7777))
-            } else {
-                sys_fchmod(kt, &Args { a0: args.a0, a1: args.a2, ..*args })
-            }
-        } else { SyscallResult::val(-ENOENT) };
-    }
-    let fd = args.a0 as i32;
-    if raw[0] != b'/' && fd != -100 {
-        match kt.fds.get(fd as usize) {
-            Some(thread::FdKind::Dir { .. }) => {},
-            Some(thread::FdKind::None) | None => return SyscallResult::val(-EBADF),
-            _ => return SyscallResult::val(-20),
-        }
-    }
-    let mut directory = [0; vfs::DIR_PATH_MAX];
-    let path = match mutation_path(machine, &kt.fds[..], args.a1, at_base(kt, linux, fd, &mut directory)) {
-        Ok(path) => path, Err(error) => return SyscallResult::val(error),
-    };
-    if flags & 0x100 != 0 && vfs::stat(&path, false).is_some_and(|stat| stat.is_symlink) {
-        return SyscallResult::val(-95); // Linux does not support chmod on the link itself.
-    }
-    SyscallResult::val(vfs::set_path_mode(&path, args.a2 as u32 & 0o7777))
-}
-
 /// fcntl(55) / fcntl64(221)
 fn sys_fcntl<A: crate::Core>(kt: &mut thread::KernelThread<A>, a: &Args) -> SyscallResult {
     let fd = a.a0 as usize;
@@ -3189,29 +3125,6 @@ pub(crate) fn debug_processes<A: crate::Core>(threads: &thread::ThreadTable<A>, 
     }
 }
 
-/// _llseek(140) — 64-bit lseek
-fn sys_llseek<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, a: &Args) -> SyscallResult {
-    let fd = a.a0 as usize;
-    let offset_hi = a.a1 as u32;
-    let offset_lo = a.a2 as u32;
-    let result_ptr = a.a3;
-    let whence = a.a4 as i32;
-
-    if fd >= thread::MAX_FDS { return SyscallResult::val(-EBADF); }
-    let handle = match kt.fds[fd] {
-        thread::FdKind::Vfs(h) => h,
-        thread::FdKind::PipeRead(_) | thread::FdKind::PipeWrite(_) => return SyscallResult::val(-ESPIPE),
-        _ => return SyscallResult::val(-EBADF),
-    };
-
-    let offset = ((offset_hi as i64) << 32) | (offset_lo as i64);
-    let r = vfs::seek64_by_handle(handle, offset, whence);
-    if r < 0 { return SyscallResult::val64(r); }
-
-    if result_ptr == 0 || !high_memory::copy_to(machine, result_ptr, &r.to_le_bytes()) { return SyscallResult::val(-14); }
-    SyscallResult::val(0)
-}
-
 /// sched_yield(158)
 fn sys_sched_yield<A: crate::Core>(_kt: &mut thread::KernelThread<A>, _regs: &mut Regs) -> SyscallResult {
     // Pure: just ask the loop to reschedule. The executor's `Yield` arm marks
@@ -3299,21 +3212,6 @@ fn sys_poll<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, l
         deadline_ns: (timeout >= 0).then(|| crate::kernel::portio::now_ns().saturating_add(timeout as u64 * 1_000_000)),
     });
     SyscallResult { retval: 0, switch_to: None, action: None }
-}
-
-/// getcwd(183)
-fn sys_getcwd<A: crate::Core>(machine: &mut A, _vcpu: &mut Regs, linux: &LinuxState, a: &Args) -> SyscallResult {
-    let cwd = linux.cwd_str();
-    // Linux includes the terminating NUL in the returned length.
-    let len = cwd.len() + 2;
-    if a.a1 < len as u64 { return SyscallResult::val(-34); } // ERANGE
-    let mut path = alloc::vec![0u8; len];
-    path[0] = b'/';
-    path[1..len - 1].copy_from_slice(cwd);
-    if !high_memory::copy_to(machine, a.a0, &path) {
-        return SyscallResult::val(-14); // EFAULT
-    }
-    SyscallResult::val(len as i32)
 }
 
 /// futex(202) — minimal. Single-threaded clients only reach WAIT when a lock is
@@ -3995,68 +3893,6 @@ fn sys_arch_prctl<A: crate::Core>(machine: &mut A, _kt: &mut thread::KernelThrea
         }
         _ => SyscallResult::val(-EINVAL),
     }
-}
-
-/// openat(295) — relative paths use the opened directory, even after chdir.
-fn sys_openat<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, linux: &LinuxState, a: &Args) -> SyscallResult {
-    let dirfd = a.a0 as i32;
-    let mut path = [0; vfs::PATH_KEY_MAX];
-    let length = match high_memory::copy_cstr(machine, a.a1, &mut path) { Ok(n) => n, Err(error) => return SyscallResult::val(error) };
-    if length == path.len() { return SyscallResult::val(-36); }
-    if length == 0 { return SyscallResult::val(-ENOENT); }
-    if path[0] != b'/' && dirfd != -100 {
-        match kt.fds.get(dirfd as usize) {
-            Some(thread::FdKind::Dir { .. }) => {},
-            Some(thread::FdKind::None) | None => return SyscallResult::val(-EBADF),
-            _ => return SyscallResult::val(-20),
-        }
-    }
-    let mut directory = [0; vfs::DIR_PATH_MAX];
-    let base = at_base(kt, linux, dirfd, &mut directory);
-    let shifted = Args { a0: a.a1, a1: a.a2, a2: a.a3, a3: 0, a4: 0, a5: 0 };
-    sys_open_from(machine, kt, linux, &shifted, base)
-}
-
-/// pipe(42) / pipe2(359)
-fn sys_pipe<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, a: &Args, is_pipe2: bool) -> SyscallResult {
-    let pipefd_ptr = a.a0;
-    let flags = if is_pipe2 { a.a1 as u32 } else { 0 };
-    const O_CLOEXEC: u32 = 0o2000000;
-
-    let pipe_idx = match crate::kernel::kpipe::alloc() {
-        Some(idx) => idx,
-        None => return SyscallResult::val(-24), // EMFILE
-    };
-
-    let read_fd = match kt.alloc_fd(0) {
-        Some(fd) => fd,
-        None => {
-            crate::kernel::kpipe::close_reader(pipe_idx);
-            crate::kernel::kpipe::close_writer(pipe_idx);
-            return SyscallResult::val(-24);
-        }
-    };
-    kt.fds[read_fd] = thread::FdKind::PipeRead(pipe_idx);
-
-    let write_fd = match kt.alloc_fd(0) {
-        Some(fd) => fd,
-        None => {
-            kt.close_fd(read_fd);
-            crate::kernel::kpipe::close_writer(pipe_idx);
-            return SyscallResult::val(-24);
-        }
-    };
-    kt.fds[write_fd] = thread::FdKind::PipeWrite(pipe_idx);
-    crate::kernel::kpipe::set_nonblocking(pipe_idx, false, flags & 0x800 != 0);
-    crate::kernel::kpipe::set_nonblocking(pipe_idx, true, flags & 0x800 != 0);
-
-    if flags & O_CLOEXEC != 0 {
-        kt.cloexec.set(read_fd, true); kt.cloexec.set(write_fd, true);
-    }
-
-    machine.write::<i32>(pipefd_ptr, read_fd as i32);
-    machine.write::<i32>(pipefd_ptr + 4, write_fd as i32);
-    SyscallResult::val(0)
 }
 
 /// dup shares the open description and clears close-on-exec on the new fd.
