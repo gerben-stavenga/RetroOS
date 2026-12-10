@@ -46,7 +46,6 @@ pub(crate) mod planar;
 #[path = "dos.rs"]
 mod dosabi;
 use self::dosabi as dos;
-pub(crate) use self::dosabi::dos_dll_data_addr;
 
 /// Enter Ring-3 `DOS.DLL` (`dos_user_irq_entry`) to run a mode-transition or IRQ op.
 pub(super) fn enter_user_irq<A: crate::Core>(machine: &mut A, regs: &mut Regs, op: u32, arg: u32) {
@@ -79,8 +78,7 @@ use crate::kernel::bios_display::{DosVideo, EmulatedVga};
 /// FS-layout policy: DOS C: → this VFS subtree. Set once at boot from
 /// BootConfig.c_root; read by the DN/CONFIG launch paths.
 pub use dfs::{c_root, set_c_root};
-pub(crate) use dfs::{configure_c_root, DFS_PATH_MAX, vfs_to_dos, extra_drive_prefix, drive_available};
-pub(crate) use dos::sync_dfs_from_dll;
+pub(crate) use dfs::{configure_c_root, DFS_PATH_MAX, vfs_to_dos, extra_drive_prefix};
 pub(super) use dos::publish_locale_to_dll;
 
 /// Look up `KEY` in a DOS environment block (the RETROOS.INI master

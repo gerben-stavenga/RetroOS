@@ -39,6 +39,7 @@ WINE_FILES.update({
     "//lib/wine/ntdll:KERNELBASE.DLL": "RETROOS/WINDOWS/SYSTEM32/KERNELBASE.DLL",
     "//lib/wine/ntdll:NTDLL.DLL": "RETROOS/WINDOWS/SYSTEM32/NTDLL.DLL",
     "//lib/wine:retroos_dll": "RETROOS/WINDOWS/SYSTEM32/RETROOS.DLL",
+    "//lib/wine:winevdm_exe": "RETROOS/WINDOWS/SYSTEM32/WINEVDM.EXE",
     "@wine_source//:COPYING.LIB": "RETROOS/WINDOWS/WINE-LICENSE.TXT",
     "//lib/wine:SOURCE.txt": "RETROOS/WINDOWS/WINE-SOURCE.TXT",
 })

@@ -27,7 +27,6 @@ mod encoding;
 mod threads;
 mod exceptions;
 mod wine_startup;
-mod win16;
 
 use crate::Regs;
 use crate::kernel::thread;
@@ -276,7 +275,6 @@ pub struct WindowsState {
     classes: classes::State,
     protections: Vec<(u32, u32)>,
     heap_next: u32,
-    blocks: Vec<win16::Block>,
     tls: [u32; 64],
     console: console::Console,
     last_error: u32,
@@ -313,7 +311,7 @@ pub struct WindowsState {
     mouse_x: i32,
     mouse_y: i32,
     mouse_buttons: u8,
-    win16: Option<win16::State>,
+    win16_mode: bool,
 }
 
 impl WindowsState {
@@ -337,7 +335,6 @@ impl WindowsState {
             classes: classes::State::default(),
             protections: Vec::new(),
             heap_next: HEAP_BASE,
-            blocks: Vec::new(),
             tls: [0; 64],
             console: console::Console::new(),
             last_error: 0,
@@ -373,7 +370,7 @@ impl WindowsState {
             mouse_x: 0,
             mouse_y: 0,
             mouse_buttons: 0,
-            win16: None,
+            win16_mode: false,
         }
     }
     pub fn cwd_str(&self) -> &[u8] {
@@ -433,14 +430,29 @@ pub fn exec_ne_into<A: crate::Core>(
     machine: &mut A,
     threads: &mut thread::ThreadTable<A>,
     tid: usize,
-    data: Vec<u8>,
+    _data: Vec<u8>,
     path: &[u8],
     parent_cwd: &[u8],
     launcher: Option<thread::PersonalityName>,
     cmdtail: &[u8],
     parent_env: &[u8],
 ) -> Result<(), i32> {
-    win16::exec(machine, threads, tid, data, path, parent_cwd, launcher, cmdtail, parent_env)
+    let main_path = if launcher == Some(thread::PersonalityName::Dos) {
+        crate::kernel::dos::dos_abs_to_vfs(path).unwrap_or_else(|| path.to_vec())
+    } else {
+        let mut b = [0u8; 164];
+        crate::kernel::exec::resolve_path(path, b"", &mut b).to_vec()
+    };
+    let cwd = if parent_cwd.is_empty() {
+        dirname(&main_path).to_vec()
+    } else if parent_cwd.get(1) == Some(&b':') {
+        crate::kernel::dos::dos_abs_to_vfs(&crate::kernel::exec::absolute_dos_cwd(parent_cwd)).ok_or(-2)?
+    } else {
+        parent_cwd.to_vec()
+    };
+    let vdm = crate::kernel::exec::load_file_resolved(b"/RETROOS/WINDOWS/SYSTEM32/WINEVDM.EXE")
+        .map_err(|_| -2)?;
+    exec_pe_common(machine, threads, tid, vdm, &main_path, &cwd, cmdtail, parent_env, true)
 }
 
 /// Publish guest-owned top-level surfaces. USER32 owns placement and window
@@ -913,7 +925,7 @@ fn dll_startup_stub_at<A: crate::Core>(machine: &mut A, dlls: &[(u32,u32)], exe_
 
 const API_SPECS: &[(&[u8], &[u8], Api, u32)] = &[
     (b"RETROOS", b"RetroProcessExit", Api::ExitProcess, 4),
-    (b"RETROOS", b"RetroWriteFile", Api::WriteFile, 20),
+    (b"RETROOS", b"RetroWriteFileIpc", Api::WriteFile, 20),
     (b"RETROOS", b"RetroYield", Api::Yield, 0),
     (b"RETROOS", b"RetroMapFile", Api::MapFile, 12),
     (b"RETROOS", b"RetroCodePage", Api::CodePage, 0),
@@ -1075,11 +1087,6 @@ pub fn exec_pe_into<A: crate::Core>(
     launcher: Option<thread::PersonalityName>,
     parent_env: &[u8],
 ) -> Result<(), i32> {
-    let parsed_main = pe::Image::parse(&data).map_err(|_| 8)?;
-    if parsed_main.is_dll() {
-        return Err(8);
-    }
-    let main_header = parsed_main.header;
     let main_path = if launcher == Some(thread::PersonalityName::Dos) {
         crate::kernel::dos::dos_abs_to_vfs(path).unwrap_or_else(|| path.to_vec())
     } else {
@@ -1088,9 +1095,41 @@ pub fn exec_pe_into<A: crate::Core>(
         // belongs to the child process, not to DLL/image path resolution.
         crate::kernel::exec::resolve_path(path, b"", &mut b).to_vec()
     };
+    let cwd = dirname(&main_path).to_vec();
+    exec_pe_common(machine, threads, tid, data, &main_path, &cwd, b"", parent_env, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_pe_common<A: crate::Core>(
+    machine: &mut A,
+    threads: &mut thread::ThreadTable<A>,
+    tid: usize,
+    data: Vec<u8>,
+    main_path: &[u8],
+    cwd: &[u8],
+    cmdtail: &[u8],
+    parent_env: &[u8],
+    with_dos: bool,
+) -> Result<(), i32> {
+    let parsed_main = pe::Image::parse(&data).map_err(|_| 8)?;
+    if parsed_main.is_dll() {
+        return Err(8);
+    }
+    let main_header = parsed_main.header;
+    let mut dos = if with_dos {
+        const PSP_BASE: u32 = 0x80000;
+        let d = crate::kernel::dos::new_win16(machine, (PSP_BASE >> 4) as u16);
+        let tail = &cmdtail[..cmdtail.len().min(126)];
+        machine.write::<u8>((PSP_BASE + 0x80) as u64, tail.len() as u8);
+        machine.copy_to((PSP_BASE + 0x81) as u64, tail);
+        machine.write::<u8>(((PSP_BASE + 0x81) as usize + tail.len()) as u64, 0);
+        Some(d)
+    } else {
+        None
+    };
     let mut modules = vec![Module {
         name: b"MAIN.EXE".to_vec(),
-        path: main_path.clone(),
+        path: if with_dos { b"/RETROOS/WINDOWS/SYSTEM32/WINEVDM.EXE".to_vec() } else { main_path.to_vec() },
         data,
         base: main_header.image_base,
         size: main_header.size_image,
@@ -1105,7 +1144,7 @@ pub fn exec_pe_into<A: crate::Core>(
 
     let stack_size = main_header
         .stack_reserve
-        .max(64 * 1024)
+        .max(if with_dos { 256 * 1024 } else { 64 * 1024 })
         .next_multiple_of(4096);
     let stack_base = STACK_TOP.checked_sub(stack_size).ok_or(8)?;
     machine.zero(stack_base as u64, stack_size as usize);
@@ -1129,13 +1168,16 @@ pub fn exec_pe_into<A: crate::Core>(
     machine.write::<u32>((TEB_BASE + 0x20) as u64, tid as u32 + 1);
     machine.write::<u32>((TEB_BASE + 0x24) as u64, tid as u32 + 1);
     machine.write::<u32>((TEB_BASE + 0x30) as u64, PEB_BASE);
+    if with_dos {
+        machine.write::<u32>((TEB_BASE + 0x10c) as u64, STACK_TOP - 128);
+    }
     initialize_teb_string(machine);
     machine.write::<u8>((PEB_BASE + 4096) as u64, 7);
     machine.write::<u32>((PEB_BASE + 0x64) as u64, 1);
     machine.write::<u32>((PEB_BASE + 8) as u64, modules[0].base);
     machine.write::<u32>((PEB_BASE + 0x10) as u64, PROCESS_DATA);
 
-    let win_path = guest_windows_path(&main_path);
+    let win_path = guest_windows_path(main_path);
     let cmd_a = PROCESS_DATA + 0x200;
     encoding::copy(machine, cmd_a as usize, 512, &win_path, false);
     let cmd_w = PROCESS_DATA + 0x400;
@@ -1167,18 +1209,27 @@ pub fn exec_pe_into<A: crate::Core>(
     thread::init_process_thread(current, entry, stack);
 
     let mut state = WindowsState::new();
+    state.win16_mode = with_dos;
     state.pid = tid as u32 + 1;
     state.tid = tid as u32 + 1;
     state.environment = environment::windows_environment(parent_env);
-    state.ldt.push(descriptor(TEB_BASE, 4095));
-    current.kernel.vcpu.regs.fs = 0x0f;
+    if let Some(ref mut d) = dos {
+        state.ldt = d.ldt[..32].to_vec();
+        let teb_idx = state.ldt.len();
+        state.ldt.push(descriptor(TEB_BASE, 4095));
+        let teb_sel = (teb_idx as u16) * 8 + 7;
+        state.teb_selector = teb_sel;
+        current.kernel.vcpu.regs.fs = u64::from(teb_sel);
+    } else {
+        state.ldt.push(descriptor(TEB_BASE, 4095));
+        current.kernel.vcpu.regs.fs = 0x0f;
+    }
     state.command_line_a = cmd_a;
     state.command_line_w = cmd_w;
     state.stack_base = stack_base;
     state.stack_size = stack_size;
     state.exec_path_len = main_path.len().min(state.exec_path.len());
     state.exec_path[..state.exec_path_len].copy_from_slice(&main_path[..state.exec_path_len]);
-    let cwd = dirname(&main_path);
     state.cwd_len = cwd.len().min(state.cwd.len());
     state.cwd[..state.cwd_len].copy_from_slice(&cwd[..state.cwd_len]);
 
@@ -1197,10 +1248,16 @@ pub fn exec_pe_into<A: crate::Core>(
         console::open_console(&mut state);
     }
     state.modules = modules;
-    initialize_process_strings(machine,&mut state)?;
+    initialize_process_strings(machine, &mut state, cmdtail)?;
     initialize_environment(machine,&mut state)?;
     state.on_resume(machine);
-    current.personality = thread::Personality::Windows(state.into());
+    if let Some(ref mut d) = dos {
+        d.ldt[..state.ldt.len()].copy_from_slice(&state.ldt);
+        for i in 0..state.ldt.len() { d.ldt_alloc[i / 32] |= 1 << (i % 32); }
+        d.dfs.init_from_vfs(&guest_windows_path(state.cwd_str()));
+        crate::kernel::dos::publish_dfs_to_dll(&d.dll_rw, &d.dfs);
+    }
+    current.personality = thread::Personality::Windows(WindowsProcess { state, dos });
     Ok(())
 }
 
@@ -1601,12 +1658,6 @@ pub fn handle_event<A: crate::Core>(
             |_, _, _, _, _, _| false,
         );
     }
-    if !A::seg_is_32(regs.code_seg()) && let Some(mut win16) = state.win16.take() {
-        let action = win16::handle_event(machine, kt, state, &mut win16, process.dos.as_mut().expect("NE DOS services"), regs, event);
-        state.win16 = Some(win16);
-        if matches!(event, crate::KernelEvent::Irq) && !threads::schedule(machine,state,regs) {kt.state=thread::ThreadState::Blocked;}
-        return action;
-    }
     match event {
         crate::KernelEvent::Hlt if process.dos.is_some() => thread::KernelAction::Done,
         crate::KernelEvent::Irq => {
@@ -1863,7 +1914,7 @@ fn process_cwd(path:&[u8])->Vec<u8> {
     if path.last()!=Some(&b'\\'){path.push(b'\\');}
     path
 }
-fn initialize_process_strings<A:crate::Core>(machine:&mut A,state:&mut WindowsState)->Result<(),i32>{
+fn initialize_process_strings<A:crate::Core>(machine:&mut A,state:&mut WindowsState,cmdtail:&[u8])->Result<(),i32>{
     machine.write::<u32>(PROCESS_DATA as u64,4096);
     machine.write::<u32>((PROCESS_DATA+4) as u64,0x298);
     machine.write::<u32>((PROCESS_DATA+8) as u64,1);
@@ -1874,10 +1925,15 @@ fn initialize_process_strings<A:crate::Core>(machine:&mut A,state:&mut WindowsSt
         machine.write::<u32>((PROCESS_DATA + field) as u64, 0x40000000 | fd);
     }
     let image=guest_windows_path(state.exec_path_str());
+    let mut cmdline = image.clone();
+    if !cmdtail.is_empty() {
+        cmdline.push(b' ');
+        cmdline.extend_from_slice(cmdtail);
+    }
     let cwd=process_cwd(state.cwd_str());
     for (field,buffer,value) in [(0x24u32,0x400u32,cwd.as_slice()),
         (0x30,0x600,b"C:\\RETROOS\\WINDOWS\\SYSTEM32;C:\\RETROOS\\WINDOWS\\SYSTEM".as_slice()),
-        (0x38,0x800,image.as_slice()),(0x40,0xa00,image.as_slice())] {
+        (0x38,0x800,image.as_slice()),(0x40,0xa00,cmdline.as_slice())] {
         let units=encoding::encode(value,true);
         if units.len()>=256{return Err(-8);}
         encoding::copy(machine,(PROCESS_DATA+buffer) as usize,256,value,true);

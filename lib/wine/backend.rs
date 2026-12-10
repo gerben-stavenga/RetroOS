@@ -4,7 +4,7 @@
 
 unsafe extern "system" {
     fn RetroProcessExit(status: u32) -> !;
-    fn RetroWriteFile(
+    fn RetroWriteFileIpc(
         handle: u32,
         bytes: *const u8,
         count: u32,
@@ -166,25 +166,54 @@ pub struct DebugWrite {
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "system" fn RetroWriteFile(
+    handle: u32,
+    bytes: *const u8,
+    length: u32,
+    written: *mut u32,
+    _overlapped: u32,
+) -> u32 {
+    let mut done = 0usize;
+    let total = length as usize;
+    while done < total {
+        let chunk = (total - done).min(4092);
+        RetroIpcLock();
+        unsafe {
+            core::ptr::copy_nonoverlapping(bytes.add(done), IPC_VA as *mut u8, chunk);
+        }
+        let ok = unsafe { RetroWriteFileIpc(handle, core::ptr::null(), chunk as u32, 1 as *mut u32, 0) };
+        let n = if ok != 0 {
+            unsafe { core::ptr::read_unaligned(IPC_VA as *const u32) as usize }
+        } else {
+            0
+        };
+        RetroIpcUnlock();
+        if ok == 0 {
+            if !written.is_null() {
+                unsafe { *written = done as u32; }
+            }
+            return 0;
+        }
+        done += n;
+        if n < chunk {
+            break;
+        }
+    }
+    if !written.is_null() {
+        unsafe { *written = done as u32; }
+    }
+    1
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "system" fn RetroDebugWrite(parameters: *const DebugWrite) -> u32 {
     if parameters.is_null() {
         return 0xc000000d;
     }
     let parameters = unsafe { &*parameters };
-    let mut done = 0usize;
-    let total = parameters.length as usize;
-    while done < total {
-        let chunk = (total - done).min(4092);
-        RetroIpcLock();
-        unsafe {
-            core::ptr::copy_nonoverlapping(parameters.bytes.add(done), IPC_VA as *mut u8, chunk);
-        }
-        let ok = unsafe { RetroWriteFile(2, core::ptr::null(), chunk as u32, core::ptr::null_mut(), 0) };
-        RetroIpcUnlock();
-        if ok == 0 {
-            return 0xc0000001;
-        }
-        done += chunk;
+    let mut written = 0;
+    if unsafe { RetroWriteFile(2, parameters.bytes, parameters.length, &mut written, 0) } == 0 {
+        return 0xc0000001;
     }
     0
 }

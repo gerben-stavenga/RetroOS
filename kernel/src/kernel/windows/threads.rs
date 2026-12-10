@@ -330,7 +330,7 @@ pub(super) fn schedule<A: crate::Core>(
         let index = state.teb_selector as usize >> 3;
         if index != 0 && index < state.ldt.len() {
             state.ldt[index] = descriptor(c.teb, (TEB_SIZE - 1) as u32);
-            if state.win16.is_some() {
+            if state.win16_mode {
                 let copy = machine.read::<u32>((PEB_BASE + 0x220) as u64) as usize;
                 if copy != 0 {
                     let bits = (TEB_SIZE - 1) as u32

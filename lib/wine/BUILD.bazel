@@ -52,6 +52,27 @@ genrule(
 )
 
 genrule(
+    name = "winevdm_obj",
+    srcs = ["winevdm.c"],
+    outs = ["winevdm.obj"],
+    cmd = "clang-19 -target i686-windows -O2 -ffreestanding -fno-stack-protector -c $(location winevdm.c) -o $@",
+)
+
+genrule(
+    name = "winevdm_exe",
+    srcs = [":winevdm_obj"],
+    tools = ["@open_watcom//:binl64/wlink"],
+    outs = ["WINEVDM.EXE"],
+    cmd = "printf \"format windows nt runtime windows=4.0\\noption quiet\\noption start='_WineVdmMain@0'\\n" +
+          "import '_VirtualAlloc@16' KERNEL32.VirtualAlloc\\n" +
+          "import '_LoadLibraryA@4' KERNEL32.LoadLibraryA\\n" +
+          "import '_GetProcAddress@8' KERNEL32.GetProcAddress\\n" +
+          "import '_ExitProcess@4' KERNEL32.ExitProcess\\n" +
+          "name %s\\nfile %s\\n\" $@ $(location :winevdm_obj) > $(@D)/winevdm.lnk && " +
+          "$(location @open_watcom//:binl64/wlink) @$(@D)/winevdm.lnk",
+)
+
+genrule(
     name = "common_controls_manifest",
     srcs = ["@wine_source//:dlls/comctl32_v6/comctl32.manifest"],
     outs = ["common-controls.manifest"],

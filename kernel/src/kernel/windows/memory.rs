@@ -70,20 +70,13 @@ pub(super) fn call<A: crate::Core>(
         if size == 0 || size & 4095 != 0 || base & 65535 != 0 {
             return 0;
         }
-        // The NE image, its DLL segments and resource arena occupy 16–49 MiB.
-        let start = if state.win16.is_some() {
-            0x0400_0000
-        } else {
-            START
-        };
+        let start = START;
         let mut candidate = if base == 0 { start } else { base };
         loop {
             let Some(end) = candidate.checked_add(size) else {
                 return 0;
             };
-            // Win32 has no legacy selector heap. Explicit shared-section
-            // addresses can use that range below the runtime control pages.
-            let high = base != 0 && state.win16.is_none()
+            let high = base != 0
                 && candidate >= super::HEAP_BASE && end <= 0x7ff0_0000;
             if !high && (candidate < start || end > END) {
                 return 0;
