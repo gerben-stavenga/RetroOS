@@ -1,6 +1,9 @@
 /* Native thread ABI adaptation. Execution and waits use RetroOS primitives. */
 extern NTSTATUS WINAPI RetroThread(ULONG,const ULONG *,ULONG *);
 extern void WINAPI RetroWineThreadStart(PRTL_THREAD_START_ROUTINE,void *);
+extern void __cdecl RetroIpcLock(void);
+extern void __cdecl RetroIpcUnlock(void);
+#define RETRO_IPC_PTR ((unsigned char *)0xBFFF8000u)
 
 NTSTATUS WINAPI RetroNtCreateThreadEx(HANDLE *handle,ACCESS_MASK access,OBJECT_ATTRIBUTES *attr,
     HANDLE process,PRTL_THREAD_START_ROUTINE entry,void *arg,ULONG flags,SIZE_T zero_bits,
@@ -26,7 +29,11 @@ NTSTATUS WINAPI RetroNtCreateThreadEx(HANDLE *handle,ACCESS_MASK access,OBJECT_A
     if(!reserve) reserve=1024*1024;
     if(commit>reserve) reserve=commit;
     p[3]=reserve;
-    status=RetroThread(0,p,out);
+    RetroIpcLock();
+    memcpy(RETRO_IPC_PTR, p, sizeof(p));
+    status=RetroThread(0,NULL,NULL);
+    if(!status) memcpy(out, RETRO_IPC_PTR, 16);
+    RetroIpcUnlock();
     if(status) return status;
     {
         TEB *teb=(TEB *)out[2];
@@ -45,14 +52,13 @@ NTSTATUS WINAPI RetroNtCreateThreadEx(HANDLE *handle,ACCESS_MASK access,OBJECT_A
         if(a->ReturnLength) *a->ReturnLength=a->Size;
     }
     if(!(flags & THREAD_CREATE_FLAGS_CREATE_SUSPENDED)) {
-        ULONG resume[6]={out[0]},ignored[8];
-        return RetroThread(1,resume,ignored);
+        RetroIpcLock();
+        status=RetroThread(1,(const ULONG *)(ULONG_PTR)out[0],NULL);
+        RetroIpcUnlock();
+        return status;
     }
     return STATUS_SUCCESS;
 }
-extern void __cdecl RetroIpcLock(void);
-extern void __cdecl RetroIpcUnlock(void);
-#define RETRO_IPC_PTR ((unsigned char *)0xBFFF8000u)
 
 NTSTATUS WINAPI RetroNtResumeThread(HANDLE handle,ULONG *previous)
 {
@@ -67,24 +73,31 @@ NTSTATUS WINAPI RetroNtResumeThread(HANDLE handle,ULONG *previous)
         return child_status;
     }
 
-    ULONG p[6]={(ULONG)handle},out[8]={0}; NTSTATUS status=RetroThread(1,p,out);
-    if(!status && previous) *previous=out[0];return status;
+    ULONG prev=0;
+    RetroIpcLock();
+    NTSTATUS status=RetroThread(1,(const ULONG *)(ULONG_PTR)handle,NULL);
+    if(!status) memcpy(&prev, RETRO_IPC_PTR, 4);
+    RetroIpcUnlock();
+    if(!status && previous) *previous=prev;return status;
 }
 NTSTATUS WINAPI RetroNtTerminateThread(HANDLE handle,NTSTATUS exit_code)
 {
-    ULONG p[6]={(ULONG)(handle?handle:GetCurrentThread()),exit_code},out[8]={0};
-    return RetroThread(2,p,out);
+    return RetroThread(2,(const ULONG *)(ULONG_PTR)(handle?handle:GetCurrentThread()),(ULONG *)(ULONG_PTR)exit_code);
 }
 NTSTATUS WINAPI RetroNtQueryInformationThread(HANDLE handle,THREADINFOCLASS class,void *buffer,ULONG size,ULONG *length)
 {
-    ULONG p[6]={(ULONG)handle},out[8]={0},needed; NTSTATUS status;
+    ULONG out[8]={0},needed; NTSTATUS status;
     if(class==ThreadBasicInformation) needed=sizeof(THREAD_BASIC_INFORMATION);
     else if(class==ThreadAmILastThread) needed=sizeof(ULONG);
     else return STATUS_INVALID_INFO_CLASS;
     if(length) *length=needed;
     if(size<needed) return STATUS_INFO_LENGTH_MISMATCH;
     if(!buffer) return STATUS_ACCESS_VIOLATION;
-    status=RetroThread(3,p,out);if(status)return status;
+    RetroIpcLock();
+    status=RetroThread(3,(const ULONG *)(ULONG_PTR)handle,NULL);
+    if(!status) memcpy(out, RETRO_IPC_PTR, 28);
+    RetroIpcUnlock();
+    if(status)return status;
     if(class==ThreadAmILastThread) *(ULONG *)buffer=out[4];
     else {
         THREAD_BASIC_INFORMATION *info=buffer;

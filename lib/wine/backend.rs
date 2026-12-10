@@ -1195,26 +1195,46 @@ pub unsafe extern "system" fn RetroNtCreateEvent(
             return NOT_SUPPORTED;
         }
     }
-    unsafe {
+    RetroIpcLock();
+    let status = unsafe {
         RetroEvent(
             0,
             0,
             (kind == 0) as u32 | (((initial != 0) as u32) << 1),
-            out,
+            1 as *mut u32,
         )
+    };
+    if status == 0 {
+        unsafe { *out = core::ptr::read_unaligned(IPC_VA as *const u32); }
     }
+    RetroIpcUnlock();
+    status
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn RetroNtSetEvent(handle: u32, previous: *mut u32) -> u32 {
     if named_handle(handle) {return unsafe {retro_named_out1(6,handle,0,previous)};}
 
-    unsafe { RetroEvent(1, handle, 0, previous) }
+    RetroIpcLock();
+    let out_flag = if previous.is_null() { core::ptr::null_mut() } else { 1 as *mut u32 };
+    let status = unsafe { RetroEvent(1, handle, 0, out_flag) };
+    if status == 0 && !previous.is_null() {
+        unsafe { *previous = core::ptr::read_unaligned(IPC_VA as *const u32); }
+    }
+    RetroIpcUnlock();
+    status
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn RetroNtResetEvent(handle: u32, previous: *mut u32) -> u32 {
     if named_handle(handle) {return unsafe {retro_named_out1(7,handle,0,previous)};}
 
-    unsafe { RetroEvent(2, handle, 0, previous) }
+    RetroIpcLock();
+    let out_flag = if previous.is_null() { core::ptr::null_mut() } else { 1 as *mut u32 };
+    let status = unsafe { RetroEvent(2, handle, 0, out_flag) };
+    if status == 0 && !previous.is_null() {
+        unsafe { *previous = core::ptr::read_unaligned(IPC_VA as *const u32); }
+    }
+    RetroIpcUnlock();
+    status
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn RetroNtClearEvent(handle: u32) -> u32 {
@@ -1245,8 +1265,14 @@ pub unsafe extern "system" fn RetroNtQueryEvent(
         return INVALID_PARAMETER;
     }
     if named_handle(handle) { return unsafe {retro_named_out2(12,handle,out)}; }
-    let mut flags = 0;
-    let status = unsafe { RetroEvent(4, handle, 0, &mut flags) };
+    RetroIpcLock();
+    let status = unsafe { RetroEvent(4, handle, 0, 1 as *mut u32) };
+    let flags = if status == 0 {
+        unsafe { core::ptr::read_unaligned(IPC_VA as *const u32) }
+    } else {
+        0
+    };
+    RetroIpcUnlock();
     if status == 0 {
         unsafe {
             *out = (flags & 1 == 0) as u32;
@@ -2388,7 +2414,13 @@ pub unsafe extern "system" fn RetroNtCreateSemaphore(
     if status != 0 {
         return status;
     }
-    unsafe { RetroSync(0, 0, initial as u32, maximum as u32, out, 0) }
+    RetroIpcLock();
+    let status = unsafe { RetroSync(0, 0, initial as u32, maximum as u32, 1 as *mut u32, 0) };
+    if status == 0 {
+        unsafe { *out = core::ptr::read_unaligned(IPC_VA as *const u32); }
+    }
+    RetroIpcUnlock();
+    status
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn RetroNtCreateMutant(
@@ -2407,7 +2439,13 @@ pub unsafe extern "system" fn RetroNtCreateMutant(
     if status != 0 {
         return status;
     }
-    unsafe { RetroSync(1, 0, (initial != 0) as u32, 0, out, 0) }
+    RetroIpcLock();
+    let status = unsafe { RetroSync(1, 0, (initial != 0) as u32, 0, 1 as *mut u32, 0) };
+    if status == 0 {
+        unsafe { *out = core::ptr::read_unaligned(IPC_VA as *const u32); }
+    }
+    RetroIpcUnlock();
+    status
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn RetroNtReleaseSemaphore(
@@ -2419,13 +2457,27 @@ pub unsafe extern "system" fn RetroNtReleaseSemaphore(
         return INVALID_PARAMETER;
     }
     if named_handle(handle) {return unsafe {retro_named_out1(4,handle,count as u32,previous)};}
-    unsafe { RetroSync(2, handle, count as u32, 0, previous, 0) }
+    RetroIpcLock();
+    let out_flag = if previous.is_null() { core::ptr::null_mut() } else { 1 as *mut u32 };
+    let status = unsafe { RetroSync(2, handle, count as u32, 0, out_flag, 0) };
+    if status == 0 && !previous.is_null() {
+        unsafe { *previous = core::ptr::read_unaligned(IPC_VA as *const u32); }
+    }
+    RetroIpcUnlock();
+    status
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn RetroNtReleaseMutant(handle: u32, previous: *mut u32) -> u32 {
     if named_handle(handle) {return unsafe {retro_named_out1(5,handle,0,previous)};}
 
-    unsafe { RetroSync(3, handle, 0, 0, previous, 0) }
+    RetroIpcLock();
+    let out_flag = if previous.is_null() { core::ptr::null_mut() } else { 1 as *mut u32 };
+    let status = unsafe { RetroSync(3, handle, 0, 0, out_flag, 0) };
+    if status == 0 && !previous.is_null() {
+        unsafe { *previous = core::ptr::read_unaligned(IPC_VA as *const u32); }
+    }
+    RetroIpcUnlock();
+    status
 }
 unsafe fn query_sync(
     op: u32,
@@ -2450,7 +2502,16 @@ unsafe fn query_sync(
         return INVALID_PARAMETER;
     }
     if named_handle(handle) {return unsafe {retro_named_out2(if op == 4 {10}else{11},handle,out)};}
-    unsafe { RetroSync(op, handle, 0, 0, out, 0) }
+    RetroIpcLock();
+    let status = unsafe { RetroSync(op, handle, 0, 0, 1 as *mut u32, 0) };
+    if status == 0 {
+        unsafe {
+            *out = core::ptr::read_unaligned(IPC_VA as *const u32);
+            *out.add(1) = core::ptr::read_unaligned((IPC_VA + 4) as *const u32);
+        }
+    }
+    RetroIpcUnlock();
+    status
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn RetroNtQuerySemaphore(
@@ -2713,22 +2774,18 @@ unsafe extern "system" {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn RetroNtWaitForAlertByThreadId(
-    address: u32,
+    _address: u32,
     timeout: *const i64,
 ) -> u32 {
     let ms = match unsafe { wait_milliseconds(timeout) } {
         Ok(ms) => ms,
         Err(status) => return status,
     };
-    let params = [address, ms as u32, (ms >> 32) as u32, 0, 0, 0];
-    let mut out = [0u32; 8];
-    unsafe { RetroThread(4, params.as_ptr(), out.as_mut_ptr()) }
+    unsafe { RetroThread(4, (ms as u32) as *const u32, ((ms >> 32) as u32) as *mut u32) }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn RetroNtAlertThreadByThreadId(tid: u32) -> u32 {
-    let params = [tid, 0, 0, 0, 0, 0];
-    let mut out = [0u32; 8];
-    unsafe { RetroThread(5, params.as_ptr(), out.as_mut_ptr()) }
+    unsafe { RetroThread(5, tid as *const u32, core::ptr::null_mut()) }
 }
 
 // The VFS does not store Windows ACLs. Return the unsupported status so

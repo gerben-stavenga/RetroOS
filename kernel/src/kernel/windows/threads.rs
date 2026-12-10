@@ -57,7 +57,7 @@ fn ensure<A: crate::Core>(machine: &mut A, state: &mut WindowsState, t: &mut Sta
     if !t.contexts.is_empty() {
         return;
     }
-    let id = machine.read::<u32>(((state.teb_base + 0x24) as usize) as u64);
+    let id = state.tid;
     t.contexts.push(Context {
         wait_handles: Vec::new(),
         wait_all: false,
@@ -405,7 +405,7 @@ pub(super) fn event<A: crate::Core>(
 ) -> u32 {
     if op == 0 {
         let handle = create_event(state, flags & 1 != 0, flags & 2 != 0);
-        machine.write::<u32>(out as u64, handle);
+        ipc_write_u32(machine.ipc(), 0, handle);
         return 0;
     }
     if op == 3 { processes::close(state,handle); }
@@ -432,8 +432,9 @@ pub(super) fn event<A: crate::Core>(
     }
     let event = &mut state.threads.events[index];
     if out != 0 {
-        machine.write::<u32>(
-            out as u64,
+        ipc_write_u32(
+            machine.ipc(),
+            0,
             if op == 4 {
                 (event.manual as u32) | ((event.signaled as u32) << 1)
             } else {
@@ -529,7 +530,7 @@ pub(super) fn sync<A: crate::Core>(
     args: [u32; 6],
 ) -> u32 {
     let [op, handle, value, maximum, out, _] = args;
-    let id = machine.read::<u32>((state.teb_base + 0x24) as u64);
+    let id = state.tid;
     if op <= 1 {
         if op == 0 && (maximum == 0 || maximum > i32::MAX as u32 || value > maximum) {
             return 0xc000000d;
@@ -549,7 +550,7 @@ pub(super) fn sync<A: crate::Core>(
                 recursion: if value != 0 { 1 } else { 0 },
             });
         }
-        machine.write::<u32>(out as u64, handle);
+        ipc_write_u32(machine.ipc(), 0, handle);
         return 0;
     }
     if let Some(i) = state
@@ -572,13 +573,14 @@ pub(super) fn sync<A: crate::Core>(
                     return 0xc0000047;
                 }
                 if out != 0 {
-                    machine.write::<u32>(out as u64, s.count);
+                    ipc_write_u32(machine.ipc(), 0, s.count);
                 }
                 s.count += value;
             }
             4 => {
-                machine.write::<u32>(out as u64, s.count);
-                machine.write::<u32>((out as usize + 4) as u64, s.maximum);
+                let ipc = machine.ipc();
+                ipc_write_u32(ipc, 0, s.count);
+                ipc_write_u32(ipc, 4, s.maximum);
             }
             _ => return 0xc0000024,
         }
@@ -601,7 +603,7 @@ pub(super) fn sync<A: crate::Core>(
                     return 0xc0000046;
                 }
                 if out != 0 {
-                    machine.write::<u32>(out as u64, 1u32.wrapping_sub(m.recursion));
+                    ipc_write_u32(machine.ipc(), 0, 1u32.wrapping_sub(m.recursion));
                 }
                 m.recursion -= 1;
                 if m.recursion == 0 {
@@ -609,8 +611,9 @@ pub(super) fn sync<A: crate::Core>(
                 }
             }
             5 => {
-                machine.write::<u32>(out as u64, 1u32.wrapping_sub(m.recursion));
-                machine.write::<u32>((out as usize + 4) as u64, (m.owner == id) as u32);
+                let ipc = machine.ipc();
+                ipc_write_u32(ipc, 0, 1u32.wrapping_sub(m.recursion));
+                ipc_write_u32(ipc, 4, (m.owner == id) as u32);
             }
             _ => return 0xc0000024,
         }
@@ -645,11 +648,14 @@ fn native<A: crate::Core>(
     params: u32,
     out: u32,
 ) -> u32 {
-    let p: [u32; 6] = core::array::from_fn(|i| machine.read::<u32>((params as usize + i * 4) as u64));
     let mut t = core::mem::take(&mut state.threads);
     ensure(machine, state, &mut t, regs);
     state.threads = t;
     if op == 0 {
+        let p: [u32; 6] = {
+            let ipc = machine.ipc();
+            core::array::from_fn(|i| ipc_read_u32(ipc, i * 4))
+        };
         if p[0] == 0 || p[1] == 0 || p[4] & !1 != 0 {
             return 0xc000000d;
         }
@@ -679,7 +685,7 @@ fn native<A: crate::Core>(
         let id = NEXT_THREAD.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         let parent = state.threads.contexts[state.threads.active].id;
         state.user_objects.inherit_thread(parent, id);
-        let pid = machine.read::<u32>((state.teb_base + 0x20) as u64);
+        let pid = state.pid;
         for (offset, value) in [
             (0, u32::MAX),
             (4, stack + 4096 + size),
@@ -722,11 +728,13 @@ fn native<A: crate::Core>(
             stack_base: stack + 4096,
             stack_size: size,
         });
+        let ipc = machine.ipc();
         for (i, v) in [handle, id, teb, pid].into_iter().enumerate() {
-            machine.write::<u32>((out as usize + i * 4) as u64, v);
+            ipc_write_u32(ipc, i * 4, v);
         }
         return 0;
     }
+    let pid = state.pid;
     let t = &mut state.threads;
     if op == 4 {
         let c = &mut t.contexts[t.active];
@@ -734,7 +742,7 @@ fn native<A: crate::Core>(
             c.alerted = false;
             return 0x101;
         }
-        let timeout = u64::from(p[1]) | (u64::from(p[2]) << 32);
+        let timeout = u64::from(params) | (u64::from(out) << 32);
         if timeout != 0 {
             c.status = Status::AlertWaiting(if timeout == u64::MAX {
                 u64::MAX
@@ -750,19 +758,19 @@ fn native<A: crate::Core>(
         let Some(c) = t
             .contexts
             .iter_mut()
-            .find(|c| c.id == p[0] && !matches!(c.status, Status::Exited(_)))
+            .find(|c| c.id == params && !matches!(c.status, Status::Exited(_)))
         else {
             return 0xc000000b;
         };
         c.alerted = true;
         return 0;
     }
-    let index = if p[0] == 0xffff_fffe {
+    let index = if params == 0xffff_fffe {
         Some(t.active)
     } else {
         t.contexts
             .iter()
-            .position(|c| c.handle == p[0] && p[0] != 0)
+            .position(|c| c.handle == params && params != 0)
     };
     let Some(index) = index else {
         return 0xc0000008;
@@ -788,10 +796,10 @@ fn native<A: crate::Core>(
                     Status::Suspended(previous - 1)
                 };
             }
-            machine.write::<u32>(out as u64, previous);
+            ipc_write_u32(machine.ipc(), 0, previous);
         }
         2 => {
-            c.status = Status::Exited(p[1]);
+            c.status = Status::Exited(out);
             c.wait_handles.clear();
             for m in &mut t.mutants {
                 if m.owner == c.id {
@@ -806,10 +814,11 @@ fn native<A: crate::Core>(
             } else {
                 0x103
             };
+            let ipc = machine.ipc();
             for (i, v) in [
                 code,
                 c.teb,
-                machine.read::<u32>((c.teb + 0x20) as u64),
+                pid,
                 c.id,
                 last as u32,
                 c.stack_base,
@@ -818,7 +827,7 @@ fn native<A: crate::Core>(
             .into_iter()
             .enumerate()
             {
-                machine.write::<u32>((out as usize + i * 4) as u64, v);
+                ipc_write_u32(ipc, i * 4, v);
             }
         }
         _ => return 0xc00000bb,
