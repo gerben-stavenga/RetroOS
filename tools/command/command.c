@@ -508,6 +508,13 @@ static void synth_set_policy(unsigned int policy) {
     int86(0x31, &r, &r);
 }
 
+/* Arm/disarm process isolation (fork) for the next INT 21h AH=4Bh AL=00h. */
+static void synth_fork_next_exec(int enable) {
+    r.x.ax = 0x6F01;
+    r.h.bl = (unsigned char)(enable ? 1 : 0);
+    int86(0x21, &r, &r);
+}
+
 /* INT 31h AH=06h: inspect our current live VGA without changing it. A normal
  * child return handed us the adapter itself, so its text screen is already
  * the implicit return value; no zombie snapshot needs adopting. */
@@ -675,7 +682,9 @@ static int dispatch_external(char **argv, int prog_idx, int argc, int interactiv
         join_args(tail, sizeof(tail), argv, start + 1, argc);
         synth_set_policy(policy);
         if (scoped_ivt0) previous = install_ivt0();
+        if (!in_session) synth_fork_next_exec(1);
         rc = dos_exec_inplace(argv[start], tail);
+        synth_fork_next_exec(0);
         if (scoped_ivt0) restore_ivt0(previous);
         synth_set_policy(1);      /* back to the shell's own spec-strict mode */
         refresh_bda_clock();

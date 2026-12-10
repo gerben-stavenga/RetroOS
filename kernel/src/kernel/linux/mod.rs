@@ -1376,7 +1376,6 @@ pub(crate) fn handle_fork<A: crate::Core>(
         let child_dos = pd.fork_into(machine);
         child.kernel.vcpu.space = machine.activate(parent_space);
         child.personality = thread::Personality::Dos(child_dos);
-        crate::kernel::focus::adopt(child_tid);
     }
     if let (thread::Personality::Linux(pl), thread::Personality::Linux(cl)) =
         (&parent.personality, &mut child.personality)

@@ -2633,6 +2633,13 @@ fn handle_dos_int21(
             }
             true
         }
+        // AX=6F01h: Arm/disarm process fork for the next INT 21h AH=4Bh AL=00h
+        // (BL != 0 arms). Used by COMMAND.COM for isolated external launches.
+        0x6F if (*eax & 0xFF) == 0x01 => {
+            loader::set_fork_next_exec((*ebx & 0xFF) != 0);
+            *flags &= !EFLAGS_CF;
+            true
+        }
         0x71 => lfn::handle_int21_lfn(is_vm86, use32, eax, ebx, ecx, edx, esi, edi, ds, es, flags),
         _ => {
             let handled = dfs::handle_int21_dfs(is_vm86, use32, eax, ebx, ecx, edx, esi, edi, ds, es, flags);

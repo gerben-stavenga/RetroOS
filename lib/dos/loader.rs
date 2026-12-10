@@ -558,6 +558,19 @@ impl DpmiSnapshot {
 const TSR_CONTINUED_BIT: u32 = 0x10000;
 
 static mut TOOK_OVER_PARENT: bool = false;
+static mut FORK_NEXT_EXEC: bool = false;
+
+pub(crate) fn set_fork_next_exec(enable: bool) {
+    unsafe { FORK_NEXT_EXEC = enable; }
+}
+
+fn take_fork_next_exec() -> bool {
+    unsafe {
+        let v = FORK_NEXT_EXEC;
+        FORK_NEXT_EXEC = false;
+        v
+    }
+}
 
 #[derive(Clone, Copy)]
 struct DosExecParent {
@@ -949,12 +962,12 @@ pub(crate) fn exec_int21_4b(
     let parent_locked_stack = d.locked_stack;
     let parent_dpmi = DpmiSnapshot::capture();
 
-    // Fork-on-4Bh (AL=00h): isolate the child in its own OS process so a
-    // crashing or misbehaving DOS app cannot corrupt the parent shell. On a
-    // normal exit (`4Ch`/`00h`) the child exits and the parent resumes cleanly;
-    // on a TSR (`31h`/`27h`) the child continues running the parent shell.
+    // Fork-on-4Bh (AL=00h) when requested by COMMAND.COM: isolate the external
+    // app in its own OS process so a crashing or misbehaving DOS app cannot
+    // corrupt the parent shell. Plain DOS 4Bh (e.g. DN.COM -> DN.PRG, which
+    // communicates via INT 2Fh into DN.COM's low memory) runs in-process.
     let mut forked = false;
-    if al == 0x00 {
+    if al == 0x00 && take_fork_next_exec() {
         let pid = os_syscall3(SYS_FORK, 0, 0, 0);
         if pid > 0 {
             let _ = os_syscall3(SYS_MUNMAP, DOS_BOOT_IMAGE_BASE, map_len, 0);
