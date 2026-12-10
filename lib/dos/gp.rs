@@ -64,8 +64,6 @@ fn vcpu() -> *mut u32 {
 enum Declined {
     Fault = dos_abi::USER_TRAP_GP_FAULT,
     Hlt = dos_abi::USER_TRAP_GP_HLT,
-    Ins = dos_abi::USER_TRAP_GP_INS,
-    Outs = dos_abi::USER_TRAP_GP_OUTS,
     SoftInt = dos_abi::USER_TRAP_GP_SOFTINT,
 }
 
@@ -417,22 +415,11 @@ pub(crate) extern "C" fn dos_gp_run() -> ! {
             unsafe { core::ptr::write(&raw mut USER_PF_CTX_DATA, regs) };
             crate::burst::dos_user_pf_run();
         }
-        // INS / OUTS: the kernel reads DX, ES:EDI / DS:ESI from the registers.
+        // INS / OUTS: handled directly in Ring 3 against DOS.DLL's devices.
         0x6C..=0x6F => {
             let size = if opcode & 1 == 0 { 1 } else { wide };
-            let info = size | u64::from(rep) << 8 | u64::from(addr32) << 9;
-            // The kernel moves one element per event; a `rep` stays on the
-            // instruction until its count runs out.
-            let count = if addr32 { regs.rcx & 0xFFFF_FFFF } else { regs.rcx & 0xFFFF };
-            if rep && count == 0 {
-                advance(&mut regs, cs32, len);
-                crate::burst::resume_user_frame(&regs);
-            }
-            if !rep {
-                advance(&mut regs, cs32, len);
-            }
-            let event = if opcode <= 0x6D { Declined::Ins } else { Declined::Outs };
-            decline(regs, event, info);
+            let is_out = opcode >= 0x6E;
+            crate::burst::handle_string_io(regs, is_out, size as u32, rep, addr32, cs32, len);
         }
         0xF4 => {
             advance(&mut regs, cs32, len);

@@ -567,16 +567,6 @@ pub fn emulate_outb<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, _regs: 
 // Monitor event handlers — kernel-side completion of I/O bubbled from arch
 // ============================================================================
 
-/// Resolve the linear base of segment `sel`. VM86 uses `sel*16`; PM walks
-/// GDT/LDT via the arch descriptor helpers.
-fn seg_base_for<A: crate::Core>(regs: &Regs, sel: u16) -> u32 {
-    if regs.mode() == crate::UserMode::VM86 {
-        (sel as u32) << 4
-    } else {
-        A::seg_base(sel)
-    }
-}
-
 /// Complete an `IN AL/AX/EAX, port` the arch monitor bubbled up.
 pub fn handle_in_event<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, regs: &mut Regs, port: u16, size: u32) {
     let mut val: u64 = 0;
@@ -592,62 +582,6 @@ pub fn handle_out_event<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, reg
     let val = regs.rax;
     for i in 0..size {
         emulate_outb(machine, pc, regs, port + i as u16, (val >> (i * 8)) as u8);
-    }
-}
-
-/// Complete one `INSB/INSW/INSD` element (ES:DI ← port, advance DI). On `rep`
-/// the monitor re-faults per iteration (leaving IP on the instruction), so this
-/// does a single element and decrements the count — `dec_rep_count` — each time.
-pub fn handle_ins_event<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, regs: &mut Regs, size: u32, rep: bool, addr32: bool) {
-    let port = regs.rdx as u16;
-    let es_base = seg_base_for::<A>(regs, regs.es as u16);
-    let di = string_index(regs.rdi, addr32);
-    for i in 0..size {
-        let b = emulate_inb(machine, pc, port + i as u16);
-        machine.write::<u8>((es_base.wrapping_add(di.wrapping_add(i))) as u64, b);
-    }
-    let df = regs.flags32() & eflags::DF_FLAG != 0;
-    advance_string_index(&mut regs.rdi, size, addr32, df);
-    if rep { dec_rep_count(regs, addr32); }
-}
-
-/// Complete one `OUTSB/OUTSW/OUTSD` element (port ← DS:SI, advance SI). Same
-/// per-iteration `rep` contract as `handle_ins_event`.
-pub fn handle_outs_event<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, regs: &mut Regs, size: u32, rep: bool, addr32: bool) {
-    let port = regs.rdx as u16;
-    let ds_base = seg_base_for::<A>(regs, regs.ds as u16);
-    let si = string_index(regs.rsi, addr32);
-    for i in 0..size {
-        let b = machine.read::<u8>((ds_base.wrapping_add(si.wrapping_add(i))) as u64);
-        emulate_outb(machine, pc, regs, port + i as u16, b);
-    }
-    let df = regs.flags32() & eflags::DF_FLAG != 0;
-    advance_string_index(&mut regs.rsi, size, addr32, df);
-    if rep { dec_rep_count(regs, addr32); }
-}
-
-/// Select and advance an offset register at the instruction's effective
-/// address width. Shared by trapped INS/OUTS and fault-decoded MMIO strings:
-/// the host-side `Regs` width must not leak into 16/32-bit guest addressing.
-use planar::instruction::{string_index, set_string_index, step_string_index};
-
-#[inline]
-fn advance_string_index(index: &mut u64, size: u32, addr32: bool, decrement: bool) {
-    let value = step_string_index(string_index(*index, addr32), size, addr32, decrement);
-    set_string_index(index, value, addr32);
-}
-
-/// Decrement the `rep` counter after one string-I/O element. The monitor only
-/// emits an event when the count was non-zero, so this never underflows: it
-/// steps (E)CX toward the 0 that makes the monitor skip the instruction and
-/// resume. `addr32` picks ECX vs the 16-bit CX (upper bits preserved).
-fn dec_rep_count(regs: &mut Regs, addr32: bool) {
-    if addr32 {
-        let ecx = (regs.rcx as u32).wrapping_sub(1);
-        regs.rcx = (regs.rcx & !0xFFFF_FFFF) | ecx as u64;
-    } else {
-        let cx = (regs.rcx as u16).wrapping_sub(1);
-        regs.rcx = (regs.rcx & !0xFFFF) | cx as u64;
     }
 }
 

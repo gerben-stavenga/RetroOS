@@ -646,6 +646,100 @@ fn dos_chipset_now_ns() -> u64 {
     })
 }
 
+/// Emulate `INSB/INSW/INSD` and `OUTSB/OUTSW/OUTSD` (with optional `REP`)
+/// directly in Ring 3 against `DOS.DLL`'s emulated devices and flat guest memory.
+pub(crate) fn handle_string_io(
+    mut regs: Regs,
+    is_out: bool,
+    size: u32,
+    rep: bool,
+    addr32: bool,
+    cs32: bool,
+    inst_len: u32,
+) -> ! {
+    let port = regs.rdx as u16;
+    let segments = build_segments(&regs);
+    let (bases, _) = segments.raw_bases_and_def32();
+    let base = if is_out { bases[3] } else { bases[0] }; // DS vs ES
+    let df = regs.flags32() & arch_abi::eflags::DF_FLAG != 0;
+    let step = if df { size.wrapping_neg() } else { size };
+    let count = if rep {
+        if addr32 { regs.rcx as u32 } else { regs.rcx as u16 as u32 }
+    } else {
+        1
+    };
+
+    let vga_regs = unsafe { &*(VGA_USER_REGS_BASE as *const planar::Registers) };
+    let now_ns = dos_chipset_now_ns();
+    let chipset = crate::irq::chipset_mut(now_ns);
+
+    let mut idx = if is_out {
+        if addr32 { regs.rsi as u32 } else { regs.rsi as u16 as u32 }
+    } else if addr32 {
+        regs.rdi as u32
+    } else {
+        regs.rdi as u16 as u32
+    };
+
+    for _ in 0..count {
+        if is_out {
+            for i in 0..size {
+                let b = unsafe { core::ptr::read_volatile(base.wrapping_add(idx.wrapping_add(i)) as usize as *const u8) };
+                let p = port.wrapping_add(i as u16);
+                if (0x3F8..=0x3FF).contains(&p) {
+                    crate::uart::write(p - 0x3F8, b);
+                } else if crate::audio::port_out(p, b, now_ns, &mut chipset.vpic).is_some() {
+                } else if !vga_regs.vga_out(p, u16::from(b), false) {
+                    let _ = chipset.port_out_full(p, b, now_ns);
+                }
+            }
+        } else {
+            for i in 0..size {
+                let p = port.wrapping_add(i as u16);
+                let b = if (0x3F8..=0x3FF).contains(&p) {
+                    crate::uart::read(p - 0x3F8)
+                } else if let Some(v) = crate::audio::port_in(p, now_ns) {
+                    v
+                } else if let Some(v) = vga_regs.vga_in(p) {
+                    v
+                } else if let Some(v) = chipset.port_in(p, now_ns) {
+                    v
+                } else {
+                    0xFF
+                };
+                unsafe { core::ptr::write_volatile(base.wrapping_add(idx.wrapping_add(i)) as usize as *mut u8, b) };
+            }
+        }
+        idx = if addr32 {
+            idx.wrapping_add(step)
+        } else {
+            (idx.wrapping_add(step)) & 0xFFFF
+        };
+    }
+
+    if is_out {
+        if addr32 {
+            regs.rsi = (regs.rsi & !0xFFFF_FFFF) | u64::from(idx);
+        } else {
+            regs.rsi = (regs.rsi & !0xFFFF) | u64::from(idx & 0xFFFF);
+        }
+    } else if addr32 {
+        regs.rdi = (regs.rdi & !0xFFFF_FFFF) | u64::from(idx);
+    } else {
+        regs.rdi = (regs.rdi & !0xFFFF) | u64::from(idx & 0xFFFF);
+    }
+    if rep {
+        if addr32 {
+            regs.rcx &= !0xFFFF_FFFF;
+        } else {
+            regs.rcx &= !0xFFFF;
+        }
+    }
+    let ip = regs.ip32().wrapping_add(inst_len);
+    regs.set_ip32(if cs32 { ip } else { ip & 0xFFFF });
+    resume_user_frame(&regs);
+}
+
 /// Direct Ring-0 → Ring-3 `#PF` / `IN` / `OUT` handler for trapped planar VGA accesses
 /// (`0xA0000..0xB0000`) and VGA port I/O (`0x3C0..=0x3DF`).
 /// Runs `arch_abi::interpreter::run_bus` directly against `VGA_USER_VRAM_BASE`

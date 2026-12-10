@@ -1256,14 +1256,7 @@ fn handle_event_inner<A: crate::Core>(
             machine::handle_out_event(machine, &mut dos.pc, regs, port, size.bytes());
             thread::KernelAction::Done
         }
-        KE::Ins { size, rep, addr32 } => {
-            machine::handle_ins_event(machine, &mut dos.pc, regs, size.bytes(), rep, addr32);
-            thread::KernelAction::Done
-        }
-        KE::Outs { size, rep, addr32 } => {
-            machine::handle_outs_event(machine, &mut dos.pc, regs, size.bytes(), rep, addr32);
-            thread::KernelAction::Done
-        }
+        KE::Ins { .. } | KE::Outs { .. } => thread::KernelAction::Done,
         KE::Exception(n) => {
             // DPMI dispatch selects the PM exception handler or the RM
             // handler/IVT according to the mode where the fault occurred.
