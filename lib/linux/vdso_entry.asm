@@ -35,8 +35,8 @@ extern linux_dispatch64
 ; Standard Linux x86-64 vDSO clock_gettime (int clk_id, struct timespec *tp)
 ; ---------------------------------------------------------------------------
 align 16
-global __vdso_clock_gettime
-global clock_gettime:weak
+global __vdso_clock_gettime:function
+global clock_gettime:function weak
 __vdso_clock_gettime:
 clock_gettime:
     mov rax, [linux_clock_data + 8]
@@ -169,3 +169,73 @@ linux_syscall64_entry:
     popfq
     mov rsp, [rsp - 192 + 72]
     jmp rcx
+
+; ---------------------------------------------------------------------------
+; Fault-safe Ring-3 user-memory access helpers (Linux extable-style).
+; Any #PF with RIP in [linux_uaccess_start, linux_uaccess_end) redirects to
+; linux_uaccess_fault, which returns -1 without touching callee-saved regs.
+; ---------------------------------------------------------------------------
+align 16
+global linux_uaccess_start
+linux_uaccess_start:
+
+global linux_uaccess_copy:function hidden
+linux_uaccess_copy:
+    ; (rdi = dst, rsi = src, rdx = len) -> i32 (0 = ok, -1 = fault)
+    mov rcx, rdx
+    cld
+    rep movsb
+    xor eax, eax
+    ret
+
+global linux_uaccess_zero:function hidden
+linux_uaccess_zero:
+    ; (rdi = dst, rsi = len) -> i32 (0 = ok, -1 = fault)
+    mov rcx, rsi
+    xor eax, eax
+    cld
+    rep stosb
+    ret
+
+global linux_uaccess_cstr:function hidden
+linux_uaccess_cstr:
+    ; (rdi = dst, rsi = src, rdx = max_len) -> isize (len >= 0 = ok, -1 = fault)
+    xor eax, eax
+.cstr_loop:
+    cmp rax, rdx
+    je .cstr_done
+    mov cl, [rsi + rax]
+    mov [rdi + rax], cl
+    test cl, cl
+    jz .cstr_done
+    inc rax
+    jmp .cstr_loop
+.cstr_done:
+    ret
+
+global linux_uaccess_end
+linux_uaccess_end:
+
+global linux_uaccess_fault
+linux_uaccess_fault:
+    mov rax, -1
+    ret
+
+global memset:function hidden
+memset:
+    mov r8, rdi
+    mov eax, esi
+    mov rcx, rdx
+    cld
+    rep stosb
+    mov rax, r8
+    ret
+
+global memcpy:function hidden
+memcpy:
+    mov r8, rdi
+    mov rcx, rdx
+    cld
+    rep movsb
+    mov rax, r8
+    ret

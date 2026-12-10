@@ -2374,6 +2374,10 @@ fn dispatch<A: crate::Core>(
             && crate::kernel::linux::try_vsyscall(machine, regs, addr, thread.kernel.execution_cpu) {
             return thread::KernelAction::Done;
         }
+        if let thread::Personality::Linux(linux) = &thread.personality
+            && crate::kernel::linux::try_uaccess_fault(linux, regs) {
+            return thread::KernelAction::Done;
+        }
         if let thread::Personality::Linux(linux) = &mut thread.personality
             && crate::kernel::linux::try_signal_fault(machine, linux, thread.kernel.tid, regs, addr) {
             return thread::KernelAction::Done;

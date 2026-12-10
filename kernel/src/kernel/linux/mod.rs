@@ -24,7 +24,6 @@ pub(crate) mod process_group;
 pub(crate) use parent_death::{child_exited, parent_exited, notify_thread_exits};
 pub(crate) use parent_death::{kill, kill_thread};
 mod async_io;
-mod entropy;
 mod record_lock;
 pub(crate) mod environment;
 mod file_mapping;
@@ -156,7 +155,6 @@ pub struct LinuxState {
     pub pending_poll: Option<PendingPoll>,  // Blocked poll on a pollfd array
     pending_socket: Option<PendingSocket>,
     pending_select:Option<select::Request>,
-    pending_random: Option<entropy::Request>,
     pending_flock: Option<(i32, u32)>,
     pending_record_lock: Option<record_lock::Request>,
     pending_readv: Option<readv::Request>,
@@ -217,7 +215,6 @@ impl LinuxState {
             pending_poll: None,
             pending_socket: None,
             pending_select:None,
-            pending_random: None,
             pending_flock: None,
             pending_record_lock: None,
             pending_readv: None,
@@ -269,14 +266,14 @@ impl LinuxState {
     }
     pub(crate) fn needs_io_poll(&self) -> bool {
         self.pending_poll.is_some() || self.pending_socket.is_some() || self.pending_select.is_some()
-            || self.pending_random.is_some() || self.pending_flock.is_some()
+            || self.pending_flock.is_some()
             || self.pending_record_lock.is_some() || self.pending_readv.is_some()
             || async_io::needs_poll(&self.async_io)
     }
     pub(crate) fn has_blocked_work(&self) -> bool {
         self.pending_read.is_some() || self.pending_poll.is_some()
             || self.pending_socket.is_some() || self.pending_select.is_some()
-            || self.pending_random.is_some() || self.pending_flock.is_some()
+            || self.pending_flock.is_some()
             || self.pending_record_lock.is_some() || self.waiting_child.is_some()
             || self.pending_readv.is_some()
             || async_io::parked(&self.async_io)
@@ -502,6 +499,7 @@ pub fn handle_event<A: crate::Core>(
             handle_linux_rt_int3(machine, kt, linux, regs)
         }
         KE::Syscall if linux.vdso_base != 0 && vdso::handles_syscall64(regs.rax) => {
+            let _sample = super::event_profile::SyscallScope::start(regs.rax as u32, true);
             vdso::enter_syscall64(machine, linux.vdso_base, kt.tid, regs);
             thread::KernelAction::Done
         }
@@ -595,6 +593,29 @@ fn handle_linux_rt_int3<A: crate::Core>(
             }
         }
         3 => kt.tid,
+        4 => {
+            // SYS_LINUX_TIME: IPC[0..8] = monotonic ms, IPC[8..16] = realtime unix secs
+            let mono_ms = machine.now() / 1_000_000;
+            let realtime_sec = u64::from(crate::kernel::clock::rtc_unix_timestamp().unwrap_or(0));
+            let ipc = machine.ipc();
+            ipc[0..8].copy_from_slice(&mono_ms.to_le_bytes());
+            ipc[8..16].copy_from_slice(&realtime_sec.to_le_bytes());
+            0
+        }
+        5 => {
+            // SYS_LINUX_GETRANDOM: fill IPC[0..a1] with cryptographic entropy
+            let len = (a1 as usize).min(4096);
+            let ipc = machine.ipc();
+            match crate::kernel::random::fill(&mut ipc[..len]) {
+                Ok(()) => len as i32,
+                Err(_) => -11,
+            }
+        }
+        6 => {
+            // SYS_LINUX_YIELD
+            regs.rax = 0;
+            return thread::KernelAction::Yield;
+        }
         0x100 => {
             // SYS_LINUX32_LEGACY: 32-bit syscall forwarded from Ring-3 linux-vdso32.so.
             let ipc = machine.ipc();
@@ -637,6 +658,11 @@ pub fn refresh_system_tasks<A: crate::Core>(threads: &thread::ThreadTable<A>, cu
 /// Handle only recognized Linux legacy instruction-fetch entry points.
 pub fn try_vsyscall<A: crate::Core>(machine: &mut A, regs: &mut Regs, address: u64, cpu: usize) -> bool {
     vsyscall::emulate(machine, regs, address, cpu)
+}
+
+/// Recover from a Ring-3 `#PF` inside `linux-vdso.so` / `linux-vdso32.so` uaccess helpers.
+pub fn try_uaccess_fault(linux: &LinuxState, regs: &mut Regs) -> bool {
+    vdso::try_uaccess_fault(linux.vdso_base, regs.mode() == crate::UserMode::Mode64, regs)
 }
 
 /// Lock releases can wake another process without borrowing its guest memory.
@@ -694,14 +720,6 @@ pub fn complete_pending_io<A: crate::Core>(machine: &mut A,
         if result != -11 {
             regs.rax = result as i64 as u64;
             linux.pending_flock = None;
-            kt.state = thread::ThreadState::Ready;
-        }
-        return;
-    }
-    if let Some(request) = linux.pending_random {
-        if let Some(result) = request.step(machine) {
-            regs.rax = result as i64 as u64;
-            linux.pending_random = None;
             kt.state = thread::ThreadState::Ready;
         }
         return;
@@ -842,7 +860,7 @@ fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
         11  => sys_execve(machine, kt, linux, a, regs),
         12  => sys_chdir(machine, &kt.fds[..], &mut kt.vcpu, linux, a),
         133 => sys_fchdir(kt, linux, a),
-        13  => time::time(machine,a,false),
+        // time(13) handled in Ring-3 linux-vdso32.so
         19  => sys_lseek(kt, a, false),
         20  => SyscallResult::val(kt.tid),
         // Identity is derived from the configured session home.
@@ -925,11 +943,7 @@ fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
         243 => sys_set_thread_area(machine, kt, linux, a),
         252 => sys_exit(machine, tid, a),
         258 => SyscallResult::val(kt.tid),
-        265 => time::clock_gettime(machine,a,false),
-        266 => time::clock_getres(machine,a,false),
-        403 => time::clock_gettime(machine,a,true),
-        406 => time::clock_getres(machine,a,true),
-        78  => time::gettimeofday(machine,a,false),
+        // clock_gettime/clock_getres/gettimeofday handled in Ring-3 linux-vdso32.so
         270 => sys_thread_signal(a, true),
         295 => sys_openat(machine, kt, linux, a),
         300 => sys_fstatat64(machine, kt, linux, a, false),
@@ -942,8 +956,7 @@ fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
         413 => select::call(machine,kt,linux,a,regs,true),
         345 => message::sendmmsg(machine,kt,a,false),
         318 => vsyscall::getcpu(machine, a, kt.execution_cpu),
-        // sysinfo(116) handled in Ring-3 linux-vdso32.so
-        355 => sys_getrandom(machine, kt, linux, a),
+        // sysinfo(116) / getrandom(355) handled in Ring-3 linux-vdso32.so
         320 => sys_utimensat(machine, kt, linux, a, false),
         412 => sys_utimensat(machine, kt, linux, a, true),
         383 => sys_statx(machine, kt, linux, a),
@@ -1026,7 +1039,7 @@ fn dispatch_nr_64<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread
         265 => sys_link(machine, kt, linux, a, true),
         266 => sys_symlink(machine, kt, linux, a, true),
         89  => sys_readlink(machine, kt, linux, a),
-        96  => time::gettimeofday(machine,a,true),
+        // gettimeofday(96) handled in Ring-3 linux-vdso.so
         102 | 107 => SyscallResult::val(environment::identity().0 as i32),
         104 | 108 => SyscallResult::val(environment::identity().1 as i32),
         105 | 106 | 113 | 114 | 117 | 119 => fixed_identity_change(a, nr),
@@ -1040,12 +1053,11 @@ fn dispatch_nr_64<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread
         158 => sys_arch_prctl(machine, kt, linux, a, regs),
         200 => sys_thread_signal(a, false),
         188..=199 => sys_xattr(machine, kt, linux, a, nr - 188),
-        201 => time::time(machine,a,true),
+        // time(201) handled in Ring-3 linux-vdso.so
         202 => sys_futex(machine, kt, a),
         217 => sys_getdents64(machine, kt, linux, a),
         218 => SyscallResult::val(kt.tid),
-        228 => time::clock_gettime(machine,a,true),
-        229 => time::clock_getres(machine,a,true),
+        // clock_gettime(228) / clock_getres(229) handled in Ring-3 linux-vdso.so
         231 => sys_exit(machine, tid, a),
         234 => sys_thread_signal(a, true),
         257 => sys_openat(machine, kt, linux, a),
@@ -1061,8 +1073,7 @@ fn dispatch_nr_64<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread
         // getrlimit(97) / prlimit64(302) handled in Ring-3 linux-vdso.so
         436 => close_range::call(kt, linux, a),
         309 => vsyscall::getcpu(machine, a, kt.execution_cpu),
-        // sysinfo(99) handled in Ring-3 linux-vdso.so
-        318 => sys_getrandom(machine, kt, linux, a),
+        // sysinfo(99) / getrandom(318) handled in Ring-3 linux-vdso.so
         // Sockets (x86-64 direct numbering).
         41  => sys_socket(kt, a.a0, a.a1, a.a2),
         42  => sys_connect(machine, kt, linux, a.a0, a.a1, a.a2 as usize),
@@ -1350,7 +1361,9 @@ fn exec_elf_source_into<A: crate::Core>(machine: &mut A, threads: &mut thread::T
     let mut user_int_ldt = [0u64; arch_abi::USER_INT_LDT_IDX + 1];
     let (vdso_base, vdso_size) = if want_64 {
         if let Some(base) = vdso::install64(machine, loaded.max_vaddr, &mut occupied_ranges) {
-            extra_auxv.push((33, base)); // AT_SYSINFO_EHDR
+            if crate::kernel::platform::user_tsc_clock().is_some() {
+                extra_auxv.push((33, base)); // AT_SYSINFO_EHDR
+            }
             (base, vdso::IMAGE64_END)
         } else {
             (0, 0)
@@ -3969,21 +3982,6 @@ fn sys_openat<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>,
     let base = at_base(kt, linux, dirfd, &mut directory);
     let shifted = Args { a0: a.a1, a1: a.a2, a2: a.a3, a3: 0, a4: 0, a5: 0 };
     sys_open_from(machine, kt, linux, &shifted, base)
-}
-
-/// getrandom(355 i386 / 318 x86_64) — shared cryptographic entropy.
-fn sys_getrandom<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, linux: &mut LinuxState, a: &Args) -> SyscallResult {
-    match entropy::Request::read(a) {
-        Err(error) => SyscallResult::val(error),
-        Ok(request) => match request.step(machine) {
-            Some(result) => SyscallResult::val(result),
-            None => {
-                linux.pending_random = Some(request);
-                kt.state = thread::ThreadState::Blocked;
-                SyscallResult::val(0)
-            }
-        },
-    }
 }
 
 /// pipe(42) / pipe2(359)

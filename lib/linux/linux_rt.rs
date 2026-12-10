@@ -6,13 +6,19 @@
 #![no_std]
 
 const IPC_VA: usize = 0xBFFF_8000;
-const USER_LIMIT: u64 = 0xC000_0000;
+const USER_LIMIT: usize = 0xC000_0000;
+#[cfg(target_arch = "x86_64")]
+const HIGH_START: usize = 1 << 39;
+#[cfg(target_arch = "x86_64")]
+const HIGH_END: usize = 1 << 47;
 
 const ENOENT: i64 = 2;
 const ESRCH: i64 = 3;
+const EAGAIN: i64 = 11;
 const EFAULT: i64 = 14;
 const EINVAL: i64 = 22;
 const ENAMETOOLONG: i64 = 36;
+#[cfg(target_arch = "x86_64")]
 const ENOSYS: i64 = 38;
 const EOVERFLOW: i64 = 75;
 const EOPNOTSUPP: i64 = 95;
@@ -21,7 +27,12 @@ const MAX_FDS: u64 = 64;
 
 const SYS_LINUX_SYSINFO: u32 = 1;
 const SYS_LINUX_STATFS: u32 = 2;
+#[cfg(target_arch = "x86")]
 const SYS_LINUX_GETTID: u32 = 3;
+const SYS_LINUX_TIME: u32 = 4;
+const SYS_LINUX_GETRANDOM: u32 = 5;
+const SYS_LINUX_YIELD: u32 = 6;
+#[cfg(target_arch = "x86")]
 const SYS_LINUX32_LEGACY: u32 = 0x100;
 
 #[repr(C)]
@@ -87,51 +98,91 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 }
 
 #[inline]
-fn valid_range(ptr: u64, len: u64) -> bool {
-    ptr != 0 && ptr.checked_add(len).is_some_and(|end| end <= USER_LIMIT)
-}
-
-#[inline]
-unsafe fn write_bytes(dst: u64, val: u8, len: usize) {
-    let p = dst as *mut u8;
-    for i in 0..len {
-        unsafe { core::ptr::write_volatile(p.add(i), val); }
+fn valid_range(ptr: usize, len: usize) -> bool {
+    let Some(end) = ptr.checked_add(len) else {
+        return false;
+    };
+    if ptr == 0 && len != 0 {
+        return false;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        end <= USER_LIMIT || (ptr >= HIGH_START && end <= HIGH_END)
+    }
+    #[cfg(target_arch = "x86")]
+    {
+        end <= USER_LIMIT
     }
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn memset(dst: *mut u8, val: i32, len: usize) -> *mut u8 {
-    for i in 0..len {
-        unsafe { core::ptr::write_volatile(dst.add(i), val as u8); }
+unsafe extern "C" {
+    fn linux_uaccess_copy(dst: *mut u8, src: *const u8, len: usize) -> i32;
+    fn linux_uaccess_zero(dst: *mut u8, len: usize) -> i32;
+    fn linux_uaccess_cstr(dst: *mut u8, src: *const u8, max_len: usize) -> isize;
+}
+
+#[inline]
+fn copy_to_user(user_dst: usize, src: &[u8]) -> bool {
+    if src.is_empty() {
+        return true;
     }
-    dst
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn memcpy(dst: *mut u8, src: *const u8, len: usize) -> *mut u8 {
-    for i in 0..len {
-        unsafe { core::ptr::write_volatile(dst.add(i), *src.add(i)); }
+    if !valid_range(user_dst, src.len()) {
+        return false;
     }
-    dst
+    unsafe { linux_uaccess_copy(user_dst as *mut u8, src.as_ptr(), src.len()) == 0 }
 }
 
 #[inline]
-unsafe fn write_u64(dst: u64, val: u64) {
-    unsafe { core::ptr::write_unaligned(dst as *mut u64, val); }
+fn copy_from_user(dst: &mut [u8], user_src: usize) -> bool {
+    if dst.is_empty() {
+        return true;
+    }
+    if !valid_range(user_src, dst.len()) {
+        return false;
+    }
+    unsafe { linux_uaccess_copy(dst.as_mut_ptr(), user_src as *const u8, dst.len()) == 0 }
 }
 
 #[inline]
-unsafe fn write_u32(dst: u64, val: u32) {
-    unsafe { core::ptr::write_unaligned(dst as *mut u32, val); }
+fn zero_user(user_dst: usize, len: usize) -> bool {
+    if len == 0 {
+        return true;
+    }
+    if !valid_range(user_dst, len) {
+        return false;
+    }
+    unsafe { linux_uaccess_zero(user_dst as *mut u8, len) == 0 }
 }
 
 #[inline]
-unsafe fn write_u16(dst: u64, val: u16) {
-    unsafe { core::ptr::write_unaligned(dst as *mut u16, val); }
+fn cstr_from_user(dst: *mut u8, user_src: usize, max_len: usize) -> isize {
+    if !valid_range(user_src, 1) {
+        return -1;
+    }
+    unsafe { linux_uaccess_cstr(dst, user_src as *const u8, max_len) }
 }
 
 #[inline]
-unsafe fn read_u64(src: u64) -> u64 {
+fn write_user_u64(dst: usize, val: u64) -> bool {
+    copy_to_user(dst, &val.to_le_bytes())
+}
+
+#[inline]
+fn write_user_u32(dst: usize, val: u32) -> bool {
+    copy_to_user(dst, &val.to_le_bytes())
+}
+
+#[inline]
+fn read_user_u64(src: usize) -> Option<u64> {
+    let mut b = [0u8; 8];
+    if !copy_from_user(&mut b, src) {
+        return None;
+    }
+    Some(u64::from_le_bytes(b))
+}
+
+#[inline]
+unsafe fn read_u64(src: usize) -> u64 {
     unsafe { core::ptr::read_unaligned(src as *const u64) }
 }
 
@@ -145,21 +196,20 @@ fn ipc_read_u32(off: usize) -> u32 {
     unsafe { core::ptr::read_unaligned((IPC_VA + off) as *const u32) }
 }
 
-fn sys_uname(buf: u64, arch: &[u8]) -> i64 {
-    if !valid_range(buf, 390) {
+fn sys_uname(buf: usize, arch: &[u8]) -> i64 {
+    if !zero_user(buf, 390) {
         return -EFAULT;
     }
-    unsafe {
-        write_bytes(buf, 0, 390);
-        let fields: [(usize, &[u8]); 5] = [
-            (0, b"Linux"),
-            (65, b"retroos"),
-            (130, b"6.1.0-retroos"),
-            (195, b"#1 RetroOS"),
-            (260, arch),
-        ];
-        for (off, bytes) in fields {
-            core::ptr::copy_nonoverlapping(bytes.as_ptr(), (buf + off as u64) as *mut u8, bytes.len());
+    let fields: [(usize, &[u8]); 5] = [
+        (0, b"Linux"),
+        (65, b"retroos"),
+        (130, b"6.1.0-retroos"),
+        (195, b"#1 RetroOS"),
+        (260, arch),
+    ];
+    for (off, bytes) in fields {
+        if !copy_to_user(buf + off, bytes) {
+            return -EFAULT;
         }
     }
     0
@@ -175,41 +225,38 @@ fn rlimit_values(resource: u64) -> Option<(u64, u64)> {
     Some((limit, limit))
 }
 
-fn sys_getrlimit(resource: u64, rlim: u64, wide: bool) -> i64 {
+fn sys_getrlimit(resource: u64, rlim: usize, wide: bool) -> i64 {
     let Some((soft, hard)) = rlimit_values(resource) else {
         return -EINVAL;
     };
-    let size = if wide { 16 } else { 8 };
-    if !valid_range(rlim, size) {
-        return -EFAULT;
-    }
-    unsafe {
-        if wide {
-            write_u64(rlim, soft);
-            write_u64(rlim + 8, hard);
-        } else {
-            write_u32(rlim, soft.min(u32::MAX as u64) as u32);
-            write_u32(rlim + 4, hard.min(u32::MAX as u64) as u32);
-        }
-    }
-    0
+    let ok = if wide {
+        let mut b = [0u8; 16];
+        b[0..8].copy_from_slice(&soft.to_le_bytes());
+        b[8..16].copy_from_slice(&hard.to_le_bytes());
+        copy_to_user(rlim, &b)
+    } else {
+        let mut b = [0u8; 8];
+        b[0..4].copy_from_slice(&(soft.min(u32::MAX as u64) as u32).to_le_bytes());
+        b[4..8].copy_from_slice(&(hard.min(u32::MAX as u64) as u32).to_le_bytes());
+        copy_to_user(rlim, &b)
+    };
+    if ok { 0 } else { -EFAULT }
 }
 
-fn sys_prlimit64(tid: u64, pid: u64, resource: u64, new_rlim: u64, old_rlim: u64) -> i64 {
+fn sys_prlimit64(tid: u64, pid: u64, resource: u64, new_rlim: usize, old_rlim: usize) -> i64 {
     if pid != 0 && pid != tid {
         return -ESRCH;
     }
     let Some((soft, hard)) = rlimit_values(resource) else {
         return -EINVAL;
     };
-    if (new_rlim != 0 && !valid_range(new_rlim, 16))
-        || (old_rlim != 0 && !valid_range(old_rlim, 16))
-    {
-        return -EFAULT;
-    }
     if new_rlim != 0 {
-        let proposed_soft = unsafe { read_u64(new_rlim) };
-        let proposed_hard = unsafe { read_u64(new_rlim + 8) };
+        let Some(proposed_soft) = read_user_u64(new_rlim) else {
+            return -EFAULT;
+        };
+        let Some(proposed_hard) = read_user_u64(new_rlim + 8) else {
+            return -EFAULT;
+        };
         if proposed_soft > proposed_hard {
             return -EINVAL;
         }
@@ -218,15 +265,17 @@ fn sys_prlimit64(tid: u64, pid: u64, resource: u64, new_rlim: u64, old_rlim: u64
         }
     }
     if old_rlim != 0 {
-        unsafe {
-            write_u64(old_rlim, soft);
-            write_u64(old_rlim + 8, hard);
+        let mut b = [0u8; 16];
+        b[0..8].copy_from_slice(&soft.to_le_bytes());
+        b[8..16].copy_from_slice(&hard.to_le_bytes());
+        if !copy_to_user(old_rlim, &b) {
+            return -EFAULT;
         }
     }
     0
 }
 
-fn sys_sysinfo(ptr: u64, wide: bool) -> i64 {
+fn sys_sysinfo(ptr: usize, wide: bool) -> i64 {
     let size = if wide { 112 } else { 64 };
     if !valid_range(ptr, size) {
         return -EFAULT;
@@ -239,26 +288,24 @@ fn sys_sysinfo(ptr: u64, wide: bool) -> i64 {
     let total = ipc_read_u64(8);
     let free = ipc_read_u64(16);
     let tasks = ipc_read_u32(24) as u16;
-    unsafe {
-        write_bytes(ptr, 0, size as usize);
-        if wide {
-            write_u64(ptr, uptime);
-            write_u64(ptr + 32, total);
-            write_u64(ptr + 40, free);
-            write_u16(ptr + 80, tasks);
-            write_u32(ptr + 104, 4096);
-        } else {
-            write_u32(ptr, uptime as u32);
-            write_u32(ptr + 16, total as u32);
-            write_u32(ptr + 20, free as u32);
-            write_u16(ptr + 40, tasks);
-            write_u32(ptr + 52, 4096);
-        }
+    let mut out = [0u8; 112];
+    if wide {
+        out[0..8].copy_from_slice(&uptime.to_le_bytes());
+        out[32..40].copy_from_slice(&total.to_le_bytes());
+        out[40..48].copy_from_slice(&free.to_le_bytes());
+        out[80..82].copy_from_slice(&tasks.to_le_bytes());
+        out[104..108].copy_from_slice(&4096u32.to_le_bytes());
+    } else {
+        out[0..4].copy_from_slice(&(uptime as u32).to_le_bytes());
+        out[16..20].copy_from_slice(&(total as u32).to_le_bytes());
+        out[20..24].copy_from_slice(&(free as u32).to_le_bytes());
+        out[40..42].copy_from_slice(&tasks.to_le_bytes());
+        out[52..56].copy_from_slice(&4096u32.to_le_bytes());
     }
-    0
+    if copy_to_user(ptr, &out[..size]) { 0 } else { -EFAULT }
 }
 
-fn sys_statfs(path_or_fd: u64, arg1: u64, arg2: u64, wide: bool, is_fd: bool, large32: bool) -> i64 {
+fn sys_statfs(path_or_fd: usize, arg1: usize, arg2: usize, wide: bool, is_fd: bool, large32: bool) -> i64 {
     let size = if wide { 120 } else if large32 { 84 } else { 64 };
     if large32 && arg1 != size {
         return -EINVAL;
@@ -270,18 +317,11 @@ fn sys_statfs(path_or_fd: u64, arg1: u64, arg2: u64, wide: bool, is_fd: bool, la
     let rc = if is_fd {
         unsafe { linux_os_syscall(SYS_LINUX_STATFS, 1, path_or_fd as u32, 0, 0, 0) }
     } else {
-        if !valid_range(path_or_fd, 1) {
+        let len = cstr_from_user(IPC_VA as *mut u8, path_or_fd, 512);
+        if len < 0 {
             return -EFAULT;
         }
-        let mut len = 0usize;
-        while len < 512 {
-            let b = unsafe { *((path_or_fd + len as u64) as *const u8) };
-            if b == 0 {
-                break;
-            }
-            unsafe { *((IPC_VA + len) as *mut u8) = b; }
-            len += 1;
-        }
+        let len = len as usize;
         if len == 512 {
             return -ENAMETOOLONG;
         }
@@ -301,30 +341,250 @@ fn sys_statfs(path_or_fd: u64, arg1: u64, arg2: u64, wide: bool, is_fd: bool, la
     if !wide && !large32 && vals[2..7].iter().any(|&v| v > u32::MAX as u64) {
         return -EOVERFLOW;
     }
+    let mut out = [0u8; 120];
+    if wide {
+        for (i, v) in vals.into_iter().enumerate() {
+            out[i * 8..(i + 1) * 8].copy_from_slice(&v.to_le_bytes());
+        }
+    } else {
+        out[0..4].copy_from_slice(&(vals[0] as u32).to_le_bytes());
+        out[4..8].copy_from_slice(&(vals[1] as u32).to_le_bytes());
+        for (i, v) in vals[2..7].iter().copied().enumerate() {
+            if large32 {
+                out[8 + i * 8..16 + i * 8].copy_from_slice(&v.to_le_bytes());
+            } else {
+                out[8 + i * 4..12 + i * 4].copy_from_slice(&(v as u32).to_le_bytes());
+            }
+        }
+        let id_at = if large32 { 48 } else { 28 };
+        out[id_at..id_at + 8].copy_from_slice(&vals[7].to_le_bytes());
+        out[id_at + 8..id_at + 12].copy_from_slice(&(vals[8] as u32).to_le_bytes());
+        out[id_at + 12..id_at + 16].copy_from_slice(&(vals[9] as u32).to_le_bytes());
+        out[id_at + 16..id_at + 20].copy_from_slice(&(vals[10] as u32).to_le_bytes());
+    }
+    if copy_to_user(buf, &out[..size]) { 0 } else { -EFAULT }
+}
+
+// ---------------------------------------------------------------------------
+// Time syscalls (with Ring-3 RDTSC fast path on both 64-bit and 32-bit)
+// ---------------------------------------------------------------------------
+
+const TICK_NS: u64 = 1_000_000;
+
+#[inline]
+fn divmod_u64_u32(n: u64, d: u32) -> (u64, u32) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        (n / d as u64, (n % d as u64) as u32)
+    }
+    #[cfg(target_arch = "x86")]
+    {
+        let hi = (n >> 32) as u32;
+        let lo = n as u32;
+        let q_hi = hi / d;
+        let r_hi = hi % d;
+        let q_lo: u32;
+        let r_lo: u32;
+        unsafe {
+            core::arch::asm!(
+                "div {d}",
+                d = in(reg) d,
+                inout("eax") lo => q_lo,
+                inout("edx") r_hi => r_lo,
+                options(pure, nomem, nostack),
+            );
+        }
+        (((q_hi as u64) << 32) | (q_lo as u64), r_lo)
+    }
+}
+
+#[inline]
+fn read_clock_calibration() -> (u64, u64) {
+    let ptr: usize;
+    #[cfg(target_arch = "x86_64")]
     unsafe {
-        write_bytes(buf, 0, size as usize);
-        if wide {
-            for (i, v) in vals.into_iter().enumerate() {
-                write_u64(buf + (i * 8) as u64, v);
-            }
-        } else {
-            write_u32(buf, vals[0] as u32);
-            write_u32(buf + 4, vals[1] as u32);
-            for (i, v) in vals[2..7].iter().copied().enumerate() {
-                if large32 {
-                    write_u64(buf + 8 + (i * 8) as u64, v);
-                } else {
-                    write_u32(buf + 8 + (i * 4) as u64, v as u32);
-                }
-            }
-            let id_at = if large32 { 48 } else { 28 };
-            write_u64(buf + id_at, vals[7]);
-            write_u32(buf + id_at + 8, vals[8] as u32);
-            write_u32(buf + id_at + 12, vals[9] as u32);
-            write_u32(buf + id_at + 16, vals[10] as u32);
+        core::arch::asm!(
+            "lea {p}, [rip + linux_clock_data]",
+            p = out(reg) ptr,
+            options(pure, nomem, nostack),
+        );
+    }
+    #[cfg(target_arch = "x86")]
+    unsafe {
+        core::arch::asm!(
+            "call 2f",
+            "2: popl {p}",
+            "addl $(linux32_clock_data - 2b), {p}",
+            p = out(reg) ptr,
+            options(att_syntax, nostack),
+        );
+    }
+    unsafe { (read_u64(ptr), read_u64(ptr + 8)) }
+}
+
+/// Fast Ring-3 monotonic milliseconds via RDTSC when calibrated (zero Ring-0 traps).
+#[inline]
+fn read_tsc_monotonic_ms() -> Option<u64> {
+    let (epoch, mult) = read_clock_calibration();
+    if mult == 0 {
+        return None;
+    }
+    let lo: u32;
+    let hi: u32;
+    unsafe {
+        core::arch::asm!(
+            "lfence",
+            "rdtsc",
+            out("eax") lo,
+            out("edx") hi,
+            options(nostack),
+        );
+    }
+    let tsc = ((hi as u64) << 32) | (lo as u64);
+    let delta = tsc.wrapping_sub(epoch);
+    let a_lo = delta as u32 as u64;
+    let a_hi = (delta >> 32) as u64;
+    let b_lo = mult as u32 as u64;
+    let b_hi = (mult >> 32) as u64;
+    let mid = (a_lo * b_hi)
+        .wrapping_add(a_hi * b_lo)
+        .wrapping_add((a_lo * b_lo) >> 32);
+    let ns = mid.wrapping_add((a_hi * b_hi) << 32);
+    Some(divmod_u64_u32(ns, 1_000_000).0)
+}
+
+#[inline]
+fn kernel_time_pair() -> (u64, u64) {
+    unsafe { linux_os_syscall(SYS_LINUX_TIME, 0, 0, 0, 0, 0) };
+    (ipc_read_u64(0), ipc_read_u64(8))
+}
+
+#[inline]
+fn clock_supported(clock: u64) -> bool {
+    matches!(clock, 0 | 1 | 4 | 5 | 6 | 7)
+}
+
+#[inline]
+fn write_time_pair(ptr: usize, secs: u64, frac: u64, wide: bool) -> bool {
+    if wide {
+        let mut b = [0u8; 16];
+        b[0..8].copy_from_slice(&secs.to_le_bytes());
+        b[8..16].copy_from_slice(&frac.to_le_bytes());
+        copy_to_user(ptr, &b)
+    } else {
+        let mut b = [0u8; 8];
+        b[0..4].copy_from_slice(&(secs as u32).to_le_bytes());
+        b[4..8].copy_from_slice(&(frac as u32).to_le_bytes());
+        copy_to_user(ptr, &b)
+    }
+}
+
+fn sys_clock_gettime(clock: u64, tp: usize, wide: bool) -> i64 {
+    if !clock_supported(clock) {
+        return -EINVAL;
+    }
+    if tp == 0 {
+        return -EFAULT;
+    }
+    let (secs, nanos) = if matches!(clock, 0 | 5) {
+        (kernel_time_pair().1, 0)
+    } else {
+        let ms = read_tsc_monotonic_ms().unwrap_or_else(|| kernel_time_pair().0);
+        let (s, rem_ms) = divmod_u64_u32(ms, 1000);
+        (s, (rem_ms as u64) * TICK_NS)
+    };
+    if write_time_pair(tp, secs, nanos, wide) { 0 } else { -EFAULT }
+}
+
+fn sys_clock_getres(clock: u64, tp: usize, wide: bool) -> i64 {
+    if !clock_supported(clock) {
+        return -EINVAL;
+    }
+    if tp != 0 {
+        let realtime = matches!(clock, 0 | 5);
+        let secs = if realtime { 1 } else { 0 };
+        let nanos = if realtime { 0 } else { TICK_NS };
+        if !write_time_pair(tp, secs, nanos, wide) {
+            return -EFAULT;
         }
     }
     0
+}
+
+fn sys_gettimeofday(tv: usize, tz: usize, wide: bool) -> i64 {
+    if tv != 0 {
+        let realtime = kernel_time_pair().1;
+        if !write_time_pair(tv, realtime, 0, wide) {
+            return -EFAULT;
+        }
+    }
+    if tz != 0 && !zero_user(tz, 8) {
+        return -EFAULT;
+    }
+    0
+}
+
+fn sys_time(tloc: usize, wide: bool) -> i64 {
+    let secs = kernel_time_pair().1;
+    if tloc != 0 {
+        let ok = if wide {
+            write_user_u64(tloc, secs)
+        } else {
+            write_user_u32(tloc, secs as u32)
+        };
+        if !ok {
+            return -EFAULT;
+        }
+    }
+    secs as i64
+}
+
+// ---------------------------------------------------------------------------
+// getrandom(318 x86_64 / 355 i386)
+// ---------------------------------------------------------------------------
+
+const GRND_NONBLOCK: u64 = 1;
+const GRND_RANDOM: u64 = 2;
+const MAX_RANDOM_REQUEST: usize = 65536;
+const RANDOM_CHUNK: usize = 4096;
+
+fn sys_getrandom(buf: usize, len: usize, flags: u64) -> i64 {
+    if flags & !(GRND_NONBLOCK | GRND_RANDOM) != 0 {
+        return -EINVAL;
+    }
+    let total = len.min(MAX_RANDOM_REQUEST);
+    if total == 0 {
+        return 0;
+    }
+    if !valid_range(buf, total) {
+        return -EFAULT;
+    }
+    let nonblock = (flags & GRND_NONBLOCK) != 0;
+    let mut done = 0usize;
+    while done < total {
+        let chunk = (total - done).min(RANDOM_CHUNK);
+        let rc = unsafe { linux_os_syscall(SYS_LINUX_GETRANDOM, chunk as u32, 0, 0, 0, 0) };
+        if rc == -(EAGAIN as i32) {
+            if nonblock {
+                return if done > 0 { done as i64 } else { -EAGAIN };
+            }
+            unsafe { linux_os_syscall(SYS_LINUX_YIELD, 0, 0, 0, 0, 0) };
+            continue;
+        }
+        if rc < 0 {
+            return if done > 0 { done as i64 } else { rc as i64 };
+        }
+        let got = (rc as usize).min(chunk);
+        let src = unsafe { core::slice::from_raw_parts(IPC_VA as *const u8, got) };
+        if !copy_to_user(buf + done, src) {
+            return if done > 0 { done as i64 } else { -EFAULT };
+        }
+        done += got;
+        if got == 0 {
+            break;
+        }
+    }
+    done as i64
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -332,12 +592,17 @@ fn sys_statfs(path_or_fd: u64, arg1: u64, arg2: u64, wide: bool, is_fd: bool, la
 pub extern "C" fn linux_dispatch64(frame: *mut SyscallFrame) -> i64 {
     let f = unsafe { &*frame };
     match f.nr {
-        63 => sys_uname(f.a0, b"x86_64"),
-        97 => sys_getrlimit(f.a0, f.a1, true),
-        99 => sys_sysinfo(f.a0, true),
-        137 => sys_statfs(f.a0, f.a1, f.a2, true, false, false),
-        138 => sys_statfs(f.a0, f.a1, f.a2, true, true, false),
-        302 => sys_prlimit64(f.tid, f.a0, f.a1, f.a2, f.a3),
+        63 => sys_uname(f.a0 as usize, b"x86_64"),
+        96 => sys_gettimeofday(f.a0 as usize, f.a1 as usize, true),
+        97 => sys_getrlimit(f.a0, f.a1 as usize, true),
+        99 => sys_sysinfo(f.a0 as usize, true),
+        137 => sys_statfs(f.a0 as usize, f.a1 as usize, f.a2 as usize, true, false, false),
+        138 => sys_statfs(f.a0 as usize, f.a1 as usize, f.a2 as usize, true, true, false),
+        201 => sys_time(f.a0 as usize, true),
+        228 => sys_clock_gettime(f.a0, f.a1 as usize, true),
+        229 => sys_clock_getres(f.a0, f.a1 as usize, true),
+        302 => sys_prlimit64(f.tid, f.a0, f.a1, f.a2 as usize, f.a3 as usize),
+        318 => sys_getrandom(f.a0 as usize, f.a1 as usize, f.a2),
         _ => -ENOSYS,
     }
 }
@@ -359,17 +624,24 @@ pub struct SyscallFrame32 {
 pub extern "C" fn linux_dispatch32(frame: *mut SyscallFrame32) -> i32 {
     let f = unsafe { &*frame };
     let res: Option<i64> = match f.nr {
-        76 | 191 => Some(sys_getrlimit(f.a0 as u64, f.a1 as u64, false)),
-        99 => Some(sys_statfs(f.a0 as u64, f.a1 as u64, f.a2 as u64, false, false, false)),
-        100 => Some(sys_statfs(f.a0 as u64, f.a1 as u64, f.a2 as u64, false, true, false)),
-        116 => Some(sys_sysinfo(f.a0 as u64, false)),
-        122 => Some(sys_uname(f.a0 as u64, b"i686")),
-        268 => Some(sys_statfs(f.a0 as u64, f.a1 as u64, f.a2 as u64, false, false, true)),
-        269 => Some(sys_statfs(f.a0 as u64, f.a1 as u64, f.a2 as u64, false, true, true)),
+        13 => Some(sys_time(f.a0 as usize, false)),
+        76 | 191 => Some(sys_getrlimit(f.a0 as u64, f.a1 as usize, false)),
+        78 => Some(sys_gettimeofday(f.a0 as usize, f.a1 as usize, false)),
+        99 => Some(sys_statfs(f.a0 as usize, f.a1 as usize, f.a2 as usize, false, false, false)),
+        100 => Some(sys_statfs(f.a0 as usize, f.a1 as usize, f.a2 as usize, false, true, false)),
+        116 => Some(sys_sysinfo(f.a0 as usize, false)),
+        122 => Some(sys_uname(f.a0 as usize, b"i686")),
+        265 => Some(sys_clock_gettime(f.a0 as u64, f.a1 as usize, false)),
+        266 => Some(sys_clock_getres(f.a0 as u64, f.a1 as usize, false)),
+        268 => Some(sys_statfs(f.a0 as usize, f.a1 as usize, f.a2 as usize, false, false, true)),
+        269 => Some(sys_statfs(f.a0 as usize, f.a1 as usize, f.a2 as usize, false, true, true)),
         340 => {
             let tid = unsafe { linux_os_syscall(SYS_LINUX_GETTID, 0, 0, 0, 0, 0) } as u64;
-            Some(sys_prlimit64(tid, f.a0 as u64, f.a1 as u64, f.a2 as u64, f.a3 as u64))
+            Some(sys_prlimit64(tid, f.a0 as u64, f.a1 as u64, f.a2 as usize, f.a3 as usize))
         }
+        355 => Some(sys_getrandom(f.a0 as usize, f.a1 as usize, f.a2 as u64)),
+        403 => Some(sys_clock_gettime(f.a0 as u64, f.a1 as usize, true)),
+        406 => Some(sys_clock_getres(f.a0 as u64, f.a1 as usize, true)),
         _ => None,
     };
     if let Some(v) = res {

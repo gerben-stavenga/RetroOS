@@ -70,6 +70,10 @@ pub(super) fn install32<A: crate::Core>(
     let far_cs = arch_abi::USER_CS;
     machine.write::<u32>((base + LINUX32_ENTRY_FAR) as u64, far_off);
     machine.write::<u16>((base + LINUX32_ENTRY_FAR + 4) as u64, far_cs);
+    if let Some((epoch, multiplier)) = crate::kernel::platform::user_tsc_clock() {
+        machine.write::<u64>((base + LINUX32_CLOCK_DATA) as u64, epoch);
+        machine.write::<u64>((base + LINUX32_CLOCK_DATA + 8) as u64, multiplier);
+    }
     crate::kernel::memory::protect(machine, base / PAGE, total_pages, false, true);
     ldt[arch_abi::USER_INT_LDT_IDX] =
         crate::kernel::user_int::code32_desc((base + LINUX32_VEC_TABLE) as u32, 0x0FFF);
@@ -80,7 +84,7 @@ pub(super) fn install32<A: crate::Core>(
 /// Returns true if 64-bit Linux syscall `nr` is handled in Ring-3 `linux-vdso.so`.
 #[inline]
 pub(super) fn handles_syscall64(nr: u64) -> bool {
-    matches!(nr, 63 | 97 | 99 | 137 | 138 | 302)
+    matches!(nr, 63 | 96 | 97 | 99 | 137 | 138 | 201 | 228 | 229 | 302 | 318)
 }
 
 /// Redirect a 64-bit Linux `SYSCALL` into Ring-3 `linux_syscall64_entry`.
@@ -110,4 +114,26 @@ pub(super) fn enter_syscall64<A: crate::Core>(
     }
     regs.frame.rip = (vdso_base + LINUX_SYSCALL64_ENTRY) as u64;
     regs.frame.rsp = (vdso_base + LINUX_RT_STACK_TOP) as u64;
+}
+
+/// Recover from a Ring-3 `#PF` inside `linux-vdso.so` / `linux-vdso32.so`'s
+/// `uaccess` copy/zero/cstr helpers by redirecting RIP to the `-1` (`-EFAULT`)
+/// landing pad. Returns true if the fault was recovered.
+pub(super) fn try_uaccess_fault(vdso_base: usize, mode64: bool, regs: &mut crate::Regs) -> bool {
+    if vdso_base == 0 {
+        return false;
+    }
+    let (start, end, fault) = if mode64 {
+        (LINUX_UACCESS_START, LINUX_UACCESS_END, LINUX_UACCESS_FAULT)
+    } else {
+        (LINUX32_UACCESS_START, LINUX32_UACCESS_END, LINUX32_UACCESS_FAULT)
+    };
+    let rip = regs.frame.rip;
+    let lo = (vdso_base + start) as u64;
+    let hi = (vdso_base + end) as u64;
+    if rip >= lo && rip < hi {
+        regs.frame.rip = (vdso_base + fault) as u64;
+        return true;
+    }
+    false
 }

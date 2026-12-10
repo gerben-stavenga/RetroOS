@@ -39,7 +39,6 @@ enum Wait {
     Sleep(u64),
     Poll(u64, usize, u64),
     Select,
-    Random(super::entropy::Request),
     Flock(i32, u32),
     RecordLock(super::record_lock::Request),
     Read(u8, u64, usize),
@@ -114,7 +113,6 @@ pub(super) fn debug_waits<A: crate::Core>(kt: &thread::KernelThread<A>, state: &
             Wait::Sleep(deadline) => ("sleep", 0, deadline),
             Wait::Poll(_, _, deadline) => ("poll", 0, deadline),
             Wait::Select => ("select", 0, 0),
-            Wait::Random(_) => ("random", 0, 0),
             Wait::Flock(fd, _) => ("flock", fd as u64, 0),
             Wait::RecordLock(_) => ("record-lock", 0, 0),
             Wait::Read(fd, _, _) => ("read", fd as u64, 0),
@@ -519,17 +517,6 @@ pub(super) fn call<A: crate::Core>(
                 n
             }
         }
-        318 => match super::entropy::Request::read(a) {
-            Err(error) => error,
-            Ok(request) => match request.step(machine) {
-                Some(result) => result,
-                None => {
-                    ensure(machine, kt, s, regs);
-                    s.contexts[s.active].wait = Wait::Random(request);
-                    0
-                }
-            },
-        },
         270 => match super::select::Request::read(machine, a, true) {
             Err(e) => e,
             Ok(request) => {
@@ -1023,7 +1010,6 @@ pub(super) fn schedule<A: crate::Core>(
                 if n != 0 || now >= end { Some(n) } else { None }
             }
             Wait::Select => s.contexts[i].select.as_ref().unwrap().step(machine, kt),
-            Wait::Random(request) => request.step(machine),
             Wait::RecordLock(request) => request.step(machine),
             Wait::Flock(handle, operation) => {
                 let n = vfs::flock(handle, operation);
@@ -1204,7 +1190,7 @@ pub(super) fn next_deadline(state: &State, now: u64) -> Option<u64> {
 }
 pub(super) fn needs_poll(state: &State) -> bool {
     state.contexts.iter().any(|context| matches!(context.wait,
-        Wait::Epoll(..) | Wait::Poll(..) | Wait::Select | Wait::Random(..)
+        Wait::Epoll(..) | Wait::Poll(..) | Wait::Select
         | Wait::Flock(..) | Wait::RecordLock(..) | Wait::Read(..) | Wait::TimerRead(..) | Wait::ReadV | Wait::Socket(..)))
 }
 

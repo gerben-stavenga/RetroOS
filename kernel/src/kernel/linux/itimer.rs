@@ -121,7 +121,6 @@ pub(super) fn poll<A: crate::Core>(
         linux.pending_poll = None;
         linux.pending_socket = None;
         linux.pending_select = None;
-        linux.pending_random = None;
         linux.pending_flock = None;
         linux.pending_record_lock = None;
         linux.pending_readv = None;

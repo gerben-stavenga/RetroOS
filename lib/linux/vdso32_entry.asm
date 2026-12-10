@@ -31,7 +31,15 @@ global linux32_entry_far
 linux32_entry_far:
     dd 0
     dw 0
-    times (4096 - 0x806) db 0
+    times (0x810 - 0x806) db 0
+
+; Offset 0x810 inside .vec_table: 16-byte RDTSC clock calibration (epoch, multiplier)
+; patched by kernel at load time so 32-bit INT 0x80 clock_gettime stays 100% Ring-3.
+global linux32_clock_data
+linux32_clock_data:
+    dq 0        ; +0:  epoch (TSC ticks)
+    dq 0        ; +8:  multiplier (0 = RDTSC disabled, fall back to SYS_LINUX_TIME)
+    times (4096 - 0x820) db 0
 
 section .text
 extern linux_dispatch32
@@ -72,3 +80,101 @@ linux_int80_entry:
     pop edi
     pop ebp
     iretd
+
+; ---------------------------------------------------------------------------
+; Fault-safe 32-bit Ring-3 user-memory access helpers.
+; Every function between linux32_uaccess_start and linux32_uaccess_end has
+; pushed [edi, esi] on entry, so linux32_uaccess_fault restores them cleanly.
+; ---------------------------------------------------------------------------
+align 16
+global linux_uaccess_copy:function hidden
+linux_uaccess_copy:
+    ; cdecl: [esp+4]=dst, [esp+8]=src, [esp+12]=len -> i32 (0 = ok, -1 = fault)
+    push edi
+    push esi
+    mov edi, [esp + 12]
+    mov esi, [esp + 16]
+    mov ecx, [esp + 20]
+    cld
+global linux32_uaccess_start
+linux32_uaccess_start:
+    rep movsb
+    xor eax, eax
+    pop esi
+    pop edi
+    ret
+
+global linux_uaccess_zero:function hidden
+linux_uaccess_zero:
+    ; cdecl: [esp+4]=dst, [esp+8]=len -> i32 (0 = ok, -1 = fault)
+    push edi
+    push esi
+    mov edi, [esp + 12]
+    mov ecx, [esp + 16]
+    xor eax, eax
+    cld
+    rep stosb
+    pop esi
+    pop edi
+    ret
+
+global linux_uaccess_cstr:function hidden
+linux_uaccess_cstr:
+    ; cdecl: [esp+4]=dst, [esp+8]=src, [esp+12]=max_len -> isize (len >= 0, -1 = fault)
+    push edi
+    push esi
+    mov edi, [esp + 12]
+    mov esi, [esp + 16]
+    mov edx, [esp + 20]
+    xor eax, eax
+.cstr32_loop:
+    cmp eax, edx
+    je .cstr32_done
+    mov cl, [esi + eax]
+    mov [edi + eax], cl
+    test cl, cl
+    jz .cstr32_done
+    inc eax
+    jmp .cstr32_loop
+.cstr32_done:
+    pop esi
+    pop edi
+    ret
+
+global linux32_uaccess_end
+linux32_uaccess_end:
+
+global linux32_uaccess_fault
+linux32_uaccess_fault:
+    mov eax, -1
+    pop esi
+    pop edi
+    ret
+
+global memset:function hidden
+memset:
+    push edi
+    mov edi, [esp + 8]
+    mov al, [esp + 12]
+    mov ecx, [esp + 16]
+    mov edx, edi
+    cld
+    rep stosb
+    mov eax, edx
+    pop edi
+    ret
+
+global memcpy:function hidden
+memcpy:
+    push edi
+    push esi
+    mov edi, [esp + 12]
+    mov esi, [esp + 16]
+    mov ecx, [esp + 20]
+    mov edx, edi
+    cld
+    rep movsb
+    mov eax, edx
+    pop esi
+    pop edi
+    ret
