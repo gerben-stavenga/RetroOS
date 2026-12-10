@@ -3413,13 +3413,26 @@ extern "C" fn dpmi_dispatch(
         return dpmi_int31(frame, client_ss as u16, raw_esp);
     }
     let win16 = dos_data().win16_mode != 0;
+    if win16 {
+        dos_data().ldt_valid.fill(0);
+    }
     if vec == 0x21 {
         let sel = unsafe { flat_read_u16(crate::irq::pm_vectors_addr() + 0x21 * 8 + 4) };
         if win16 || sel == USER_INT_SEL {
             let use32 = !win16 && unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
             let ah = ((frame.eax >> 8) & 0xFF) as u8;
             let al = (frame.eax & 0xFF) as u8;
+            if win16 && matches!(ah, 0x31 | 0x4B) {
+                frame.eax = (frame.eax & !0xFFFF) | 1;
+                frame.eflags |= EFLAGS_CF;
+                return 0;
+            }
             if matches!(ah, 0x00 | 0x4C | 0x31) {
+                if win16 {
+                    let code = if ah == 0x00 { 0 } else { u32::from(al) };
+                    let _ = os_syscall3(SYS_EXIT, code, 0, 0);
+                    return 0;
+                }
                 let status = match ah {
                     0x00 => 0,
                     0x31 => 0x0300 | u16::from(al),
@@ -3453,6 +3466,11 @@ extern "C" fn dpmi_dispatch(
             ) {
                 frame.ds = ds;
                 frame.es = es;
+                return 0;
+            }
+            if win16 {
+                frame.eax = (frame.eax & !0xFFFF) | 1;
+                frame.eflags |= EFLAGS_CF;
                 return 0;
             }
             return 2;
@@ -3492,7 +3510,7 @@ extern "C" fn dpmi_dispatch(
             return 0;
         }
         if win16 {
-            return 2;
+            return 0;
         }
     }
     if handle_bios_vec(vec, &mut frame.eax, &mut frame.ecx, &mut frame.edx, &mut frame.eflags) {

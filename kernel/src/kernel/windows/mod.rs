@@ -1537,16 +1537,14 @@ pub fn handle_event<A: crate::Core>(
     event: crate::KernelEvent,
 ) -> thread::KernelAction {
     let state = &mut process.state;
+    if matches!(event, crate::KernelEvent::SoftInt(3))
+        && regs.code_seg() == dos_abi::USER_INT_SEL
+        && regs.ip32() == dos_abi::DLL_VEC_FALLBACK_OFF + 1
+    {
+        let vec = crate::kernel::user_int::pop_dpmi_vec_fallback(machine, state.ldt(), regs);
+        return handle_event(machine, bios, kt, process, regs, crate::KernelEvent::SoftInt(vec));
+    }
     if matches!(event, crate::KernelEvent::SoftInt(3)) && regs.code_seg() == arch_abi::USER_CS {
-        if regs.ip32() == dos_abi::DOS_DLL_BASE + dos_abi::DLL_VEC_FALLBACK_OFF + 1 {
-            let vec = crate::kernel::user_int::pop_dpmi_vec_fallback(machine, state.ldt(), regs);
-            if let Some(dos) = process.dos.as_mut() {
-                if vec == 0x21 {
-                    return win16::dos_call_fallback(machine, bios, kt, state, dos, regs);
-                }
-            }
-            return thread::KernelAction::Done;
-        }
         if regs.rax as u32 == crate::kernel::os_syscall::SYS_MODIFY_LDT
             && regs.rbx as u32 == 0
         {
@@ -1570,14 +1568,12 @@ pub fn handle_event<A: crate::Core>(
         );
     }
     if !A::seg_is_32(regs.code_seg()) && let Some(mut win16) = state.win16.take() {
-        let action = win16::handle_event(machine, bios, kt, state, &mut win16, process.dos.as_mut().expect("NE DOS services"), regs, event);
+        let action = win16::handle_event(machine, kt, state, &mut win16, process.dos.as_mut().expect("NE DOS services"), regs, event);
         state.win16 = Some(win16);
         if matches!(event, crate::KernelEvent::Irq) && !threads::schedule(machine,state,regs) {kt.state=thread::ThreadState::Blocked;}
         return action;
     }
     match event {
-        crate::KernelEvent::SoftInt(0x21) if process.dos.is_some() =>
-            win16::dos_call(machine, bios, kt, state, process.dos.as_mut().unwrap(), regs),
         crate::KernelEvent::Hlt if process.dos.is_some() => thread::KernelAction::Done,
         crate::KernelEvent::Irq => {
             if !threads::schedule(machine,state,regs) {kt.state=thread::ThreadState::Blocked;} thread::KernelAction::Done },

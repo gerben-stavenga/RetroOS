@@ -72,40 +72,6 @@ pub(super) fn enter_user_irq<A: crate::Core>(machine: &mut A, regs: &mut Regs, o
     regs.rdx = u64::from(arg);
 }
 
-/// Push a 16-bit or 32-bit PM IRET frame (`EIP, CS, EFLAGS`) onto `regs.SS:ESP`.
-pub(super) fn push_iret_frame<A: crate::Core>(
-    machine: &mut A,
-    ldt: &[u64],
-    regs: &mut Regs,
-    frame_use32: bool,
-    eip: u32,
-    cs: u16,
-    flags: u32,
-) {
-    let ss = regs.frame.ss as u16;
-    let base = dpmi::seg_base(ldt, ss);
-    let stack_is_32 = dpmi::seg_is_32(ldt, ss);
-    let frame_size: u32 = if frame_use32 { 12 } else { 6 };
-    let sp_in = regs.sp32();
-    let sp = if stack_is_32 {
-        sp_in.wrapping_sub(frame_size)
-    } else {
-        (sp_in & !0xFFFF) | ((sp_in as u16).wrapping_sub(frame_size as u16) as u32)
-    };
-    let eff_sp = if stack_is_32 { sp } else { sp & 0xFFFF };
-    let addr = base.wrapping_add(eff_sp);
-    if frame_use32 {
-        machine.write::<u32>(addr as u64, eip);
-        machine.write::<u32>(addr.wrapping_add(4) as u64, cs as u32);
-        machine.write::<u32>(addr.wrapping_add(8) as u64, flags);
-    } else {
-        machine.write::<u16>(addr as u64, eip as u16);
-        machine.write::<u16>(addr.wrapping_add(2) as u64, cs);
-        machine.write::<u16>(addr.wrapping_add(4) as u64, flags as u16);
-    }
-    regs.set_sp32(sp);
-}
-
 /// Pop a 16-bit or 32-bit PM IRET frame (`EIP, CS, EFLAGS`) from `regs.SS:ESP`.
 pub(super) fn pop_iret_frame<A: crate::Core>(
     machine: &mut A,
@@ -1801,59 +1767,7 @@ pub(crate) fn new_win16<A: crate::Core>(machine: &mut A, psp: u16) -> alloc::box
     dos_keep_resident_block(machine, &dos, psp, 0x200, psp);
     dos
 }
-pub(crate) fn enter_win16_dos_dll<A: crate::Core>(
-    machine: &mut A,
-    dos: &DosState<A>,
-    regs: &mut Regs,
-    vec: u8,
-) -> thread::KernelAction {
-    let ss = regs.frame.ss as u16;
-    let base = dpmi::seg_base(&dos.ldt[..], ss);
-    let stack_is_32 = dpmi::seg_is_32(&dos.ldt[..], ss);
-    let sp_in = regs.sp32();
-    let sp = if stack_is_32 {
-        sp_in.wrapping_sub(16)
-    } else {
-        (sp_in & !0xFFFF) | ((sp_in as u16).wrapping_sub(16) as u32)
-    };
-    let eff_sp = if stack_is_32 { sp } else { sp & 0xFFFF };
-    let addr = base.wrapping_add(eff_sp) as u64;
-    machine.write::<u32>(addr, vec as u32);
-    machine.write::<u32>(addr + 4, regs.ip32());
-    machine.write::<u32>(addr + 8, regs.code_seg() as u32);
-    machine.write::<u32>(addr + 12, machine::guest_flags(regs));
-    regs.set_sp32(sp);
-    regs.set_cs32(arch_abi::USER_CS as u32);
-    regs.set_ip32(dos_abi::DOS_DLL_BASE + dos_abi::DLL_WIN16_ENTRY_OFF);
-    thread::KernelAction::Done
-}
 
-pub(crate) fn win16_int21<A: crate::Core>(
-    machine: &mut A, _bios: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
-    kt: &mut thread::KernelThread<A>, dos: &mut DosState<A>, regs: &mut Regs,
-) -> thread::KernelAction {
-    let ah = (regs.rax >> 8) as u8;
-    if matches!(ah, 0x00 | 0x4c) {
-        return thread::KernelAction::Exit(if ah == 0 { 0 } else { regs.rax as u8 as i32 });
-    }
-    // DOS EXEC/TSR replace the real-mode process context. Windows process
-    // creation uses WinExec/CreateProcess instead; never corrupt the NE image.
-    if matches!(ah, 0x31 | 0x4b) {
-        regs.rax = (regs.rax & !0xffff) | 1;
-        regs.set_flag32(eflags::CF_FLAG);
-        return thread::KernelAction::Done;
-    }
-    dos::sync_win16_handles(machine, kt, dos);
-    dos::publish_dfs_to_dll(&dos.dll_rw, &dos.dfs);
-    enter_win16_dos_dll(machine, dos, regs, 0x21)
-}
-
-pub(crate) fn win16_int21_fallback<A: crate::Core>(
-    machine: &mut A, bios: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
-    kt: &mut thread::KernelThread<A>, dos: &mut DosState<A>, regs: &mut Regs,
-) -> thread::KernelAction {
-    // Direct NE calls and Wine's flat DLL adapter use their own return width.
-    push_iret_frame(machine, &dos.ldt[..], regs, A::seg_is_32(regs.code_seg()),
-        regs.ip32(), regs.code_seg(), machine::guest_flags(regs));
-    dos::pmdos_int21_handler(machine, bios, kt, dos, regs)
+pub(crate) fn publish_dfs_to_dll(dll_rw: &DosDllRw, dfs: &dfs::DfsState) {
+    dos::publish_dfs_to_dll(dll_rw, dfs);
 }

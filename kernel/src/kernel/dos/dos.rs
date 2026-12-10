@@ -376,19 +376,3 @@ pub(super) fn init_win16_psp<A: crate::Core>(machine: &mut A, psp: u16) {
         machine.write::<u8>(((usize::from(psp) << 4) + 0x100 + i) as u64, if i < 3 { i as u8 } else { 0xff });
     }
 }
-
-/// Windows file APIs and INT 21h share KernelThread::fds. Refresh DOS's
-/// guest-visible handle metadata before servicing a call, including handles
-/// opened or closed through KERNEL32 since the previous DOS entry.
-pub(super) fn sync_win16_handles<A: crate::Core>(
-    machine: &mut A, kt: &thread::KernelThread<A>, dos: &thread::DosState<A>,
-) {
-    let psp = dos.dll_rw.read_u16(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)) as u32);
-    let count = usize::from(lowmem::Psp::max_files(machine, psp)).min(thread::MAX_DOS_FDS);
-    let address = lowmem::Psp::jft_addr(machine, psp);
-    let mut entries = [0xff; thread::MAX_DOS_FDS];
-    for (i, fd) in kt.fds.iter().enumerate().take(count) {
-        if !fd.is_none() { entries[i] = i as u8; }
-    }
-    machine.copy_to(address as u64, &entries[..count]);
-}

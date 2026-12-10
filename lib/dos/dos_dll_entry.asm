@@ -131,10 +131,6 @@ times (0x0850 - ($ - _dpmi_vec_table)) db 0x90
     dd _dos_vm86_32
     dw USER_CS
 
-; 0x0858: flat USER_CS entry for Win16 INT 21h / INT 2Fh.
-times (0x0858 - ($ - _dpmi_vec_table)) db 0x90
-    jmp near _dpmi_rust_entry
-
 ; 0x0860: DPMI 0303h RM callback entry from rm_cb_to_dll_16.
 times (0x0860 - ($ - _dpmi_vec_table)) db 0x90
     db 0xEA
@@ -340,6 +336,20 @@ _dpmi_vec_common:
     mov ax, USER_DS
     mov gs, ax
     movzx eax, byte [ss:ebp + 20]
+    cmp byte [gs:_DOS_DATA + DOS_DATA_WIN16_OFF], 0
+    je .not_win16
+    cmp eax, 0x21
+    je .to_rust
+    cmp eax, 0x2F
+    je .to_rust
+    pop eax
+    mov gs, ax
+    pop ebp
+    pop edx
+    pop eax
+    popfd
+    jmp near L_dpmi_vec_fallback
+.not_win16:
     cmp eax, 0x31
     je .to_rust
     movzx edx, word [gs:_PM_VECTORS_DATA + eax * 8 + 4]

@@ -525,7 +525,7 @@ const LOW_EXPORTS: &[(u16,&[u8],u32)] = &[
     (190,b"__E000H",0xe0000),(194,b"__F000H",0xf0000),
 ];
 fn imported_target<A: crate::Core>(
-    machine: &A,
+    machine: &mut A,
     ldt: &[u64],
     modules: &[LoadedModule],
     gates: &mut Vec<Gate>,
@@ -582,6 +582,11 @@ fn imported_target<A: crate::Core>(
             // normally. Only actual INT exports belong in the native gate map.
             return Ok((offset, selector));
         }
+        if kind == Module::Kernel && ordinal == 102 {
+            // DOS3Call: patch the stub to `int 0x21` so it enters Ring-3 DOS.DLL directly.
+            machine.write::<u8>((base + u32::from(offset) + 1) as u64, 0x21);
+            return Ok((offset, selector));
+        }
         let gate = register_gate(gates, kind, ordinal, selector, offset)?;
         return Ok((gate.offset, gate.selector));
     }
@@ -636,7 +641,6 @@ pub(super) fn exec<A: crate::Core>(
     let header = image.header;
     let mut dos = crate::kernel::dos::new_win16(machine, (PSP_BASE >> 4) as u16);
     let mut ldt = dos.ldt[..32].to_vec();
-    crate::kernel::user_int::install(machine, &mut ldt);
     for &(_,_,base) in LOW_EXPORTS { selector(&mut ldt,base,65536,false)?; }
     let mut selectors = Vec::with_capacity(header.segment_count as usize);
 
@@ -874,6 +878,7 @@ pub(super) fn exec<A: crate::Core>(
     dos.ldt[..windows.ldt.len()].copy_from_slice(&windows.ldt);
     for i in 0..windows.ldt.len() { dos.ldt_alloc[i / 32] |= 1 << (i % 32); }
     dos.dfs.init_from_vfs(&super::guest_windows_path(windows.cwd_str()));
+    crate::kernel::dos::publish_dfs_to_dll(&dos.dll_rw, &dos.dfs);
     current.personality = thread::Personality::Windows(super::WindowsProcess { state: windows, dos: Some(dos) });
     Ok(())
 }
@@ -1705,7 +1710,6 @@ fn win16_int1a<A: crate::Core>(
 #[allow(clippy::too_many_arguments)] // Shared personality dispatch context.
 pub(super) fn handle_event<A: crate::Core>(
     machine: &mut A,
-    bios: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
     kt: &mut thread::KernelThread<A>,
     windows: &mut WindowsState,
     state: &mut State,
@@ -1720,15 +1724,6 @@ pub(super) fn handle_event<A: crate::Core>(
             win16_int1a(machine, dos, regs);
             thread::KernelAction::Done
         }
-        crate::KernelEvent::SoftInt(0x2f) => {
-            dos.ldt[..windows.ldt.len()].copy_from_slice(&windows.ldt);
-            machine.copy_to(
-                crate::kernel::dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, ldt_valid)),
-                &[0u8; 1024],
-            );
-            crate::kernel::dos::enter_win16_dos_dll(machine, dos, regs, 0x2f)
-        }
-        crate::KernelEvent::SoftInt(0x21) => dos_call(machine, bios, kt, windows, dos, regs),
         crate::KernelEvent::SoftInt(GATE_VECTOR) => {
             let ip = regs.ip32() as u16;
             let Some(gate) = state.gates.iter().copied()
@@ -1737,15 +1732,6 @@ pub(super) fn handle_event<A: crate::Core>(
                 crate::compact_dbg_println!("[win16] invalid DLL gate {:04x}:{:04x}", regs.code_seg(), ip);
                 return thread::KernelAction::Exit(-1);
             };
-            if gate.module == Module::Kernel && gate.ordinal == 102 {
-                // Complete the FAR CALL first. PMDOS can now return or suspend
-                // using the same continuation as a direct software interrupt.
-                let ax = regs.rax as u32;
-                if finish(machine, windows, regs, gate, ax).is_err() {
-                    return thread::KernelAction::Exit(-1);
-                }
-                return dos_call(machine, bios, kt, windows, dos, regs);
-            }
             if gate.module == Module::Kernel && gate.ordinal == 1 {
                 return thread::KernelAction::Exit(stack_u16(machine, windows, regs, 4).unwrap_or(1) as i32);
             }
@@ -1827,46 +1813,6 @@ fn sync_cwd_from_dos_dll<A: crate::Core>(
         windows.cwd_len = cwd.len().min(windows.cwd.len());
         windows.cwd[..windows.cwd_len].copy_from_slice(&cwd[..windows.cwd_len]);
     }
-}
-
-pub(super) fn dos_call<A: crate::Core>(
-    machine: &mut A, bios: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
-    kt: &mut thread::KernelThread<A>, windows: &mut WindowsState,
-    dos: &mut crate::kernel::dos::DosState<A>, regs: &mut Regs,
-) -> thread::KernelAction {
-    dos.ldt[..windows.ldt.len()].copy_from_slice(&windows.ldt);
-    machine.copy_to(
-                crate::kernel::dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, ldt_valid)),
-                &[0u8; 1024],
-            );
-    let previous_cwd = super::guest_windows_path(windows.cwd_str());
-    dos.dfs.init_from_vfs(&previous_cwd);
-    crate::kernel::dos::win16_int21(machine, bios, kt, dos, regs)
-}
-
-pub(super) fn dos_call_fallback<A: crate::Core>(
-    machine: &mut A, bios: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
-    kt: &mut thread::KernelThread<A>, windows: &mut WindowsState,
-    dos: &mut crate::kernel::dos::DosState<A>, regs: &mut Regs,
-) -> thread::KernelAction {
-    dos.ldt[..windows.ldt.len()].copy_from_slice(&windows.ldt);
-    machine.copy_to(
-                crate::kernel::dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, ldt_valid)),
-                &[0u8; 1024],
-            );
-    let previous_cwd = super::guest_windows_path(windows.cwd_str());
-    dos.dfs.init_from_vfs(&previous_cwd);
-    let action = crate::kernel::dos::win16_int21_fallback(machine, bios, kt, dos, regs);
-    machine.load_ldt(&windows.ldt);
-    let mut path = alloc::vec![b'A' + dos.dfs.current_drive_number(), b':', b'\\'];
-    path.extend_from_slice(dos.dfs.get_cwd());
-    if !path.eq_ignore_ascii_case(&previous_cwd)
-        && let Some(cwd) = crate::kernel::dos::windows_abs_to_vfs(&path, false)
-    {
-        windows.cwd_len = cwd.len().min(windows.cwd.len());
-        windows.cwd[..windows.cwd_len].copy_from_slice(&cwd[..windows.cwd_len]);
-    }
-    action
 }
 
 fn load_dynamic<A: crate::Core>(machine: &mut A, windows: &mut WindowsState, state: &mut State, name: &[u8]) -> Result<u16, i32> {

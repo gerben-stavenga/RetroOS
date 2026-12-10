@@ -51,18 +51,6 @@ impl Psp {
     pub(super) fn base(psp_seg: u16) -> usize { ((psp_seg as u32) << 4) as usize }
     /// Write the whole PSP at `psp_seg`.
     pub fn store<A: crate::Core>(machine: &mut A, psp_seg: u16, psp: Self) { machine.write::<Self>((Self::base(psp_seg)) as u64, psp); }
-    /// Linear address of the process's active Job File Table.
-    pub fn jft_addr<A: crate::Core>(machine: &mut A, psp_seg: u16) -> usize {
-        let base = Self::base(psp_seg);
-        let off = machine.read::<u16>((base + core::mem::offset_of!(Self, jft_far_off)) as u64) as usize;
-        let seg = machine.read::<u16>((base + core::mem::offset_of!(Self, jft_far_seg)) as u64) as usize;
-        (seg << 4) + off
-    }
-
-    /// Current capacity of the active JFT.
-    pub fn max_files<A: crate::Core>(machine: &mut A, psp_seg: u16) -> u16 {
-        machine.read::<u16>((Self::base(psp_seg) + core::mem::offset_of!(Self, max_files)) as u64)
-    }
 }
 impl Default for Psp {
     fn default() -> Self { bytemuck::Zeroable::zeroed() }

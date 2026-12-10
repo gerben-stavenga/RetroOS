@@ -635,7 +635,6 @@ pub const DLL_RETF32_OFF: u32 = 0x0838;
 pub const DLL_RAW_RM_TO_PM_OFF: u16 = 0x0840;
 pub const DLL_RM_CALL_DONE_OFF: u16 = 0x0848;
 pub const DLL_VM86_ENTRY_OFF: u16 = 0x0850;
-pub const DLL_WIN16_ENTRY_OFF: u32 = 0x0858;
 pub const DLL_CB_ENTRY_OFF: u16 = 0x0860;
 pub const DLL_CB_RET_OFF: u16 = 0x0868;
 pub const DLL_EXC_ENTRY_OFF: u16 = 0x0870;
