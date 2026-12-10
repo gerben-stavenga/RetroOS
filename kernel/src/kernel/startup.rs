@@ -1193,7 +1193,7 @@ fn prepare_program<A: crate::Core>(
     crate::kernel::klog::sync_live();
     let tid = match exec::detect_format(&buf, &launch_path) {
         exec::BinaryFormat::Elf => launch_elf(machine, threads, buf, &launch_path, args, &cwd),
-        exec::BinaryFormat::Lx => launch_os2(machine, threads, buf.into_bytes(), &launch_path, &cwd, &env, &cmdline_tail),
+        // exec::BinaryFormat::Lx => launch_os2(machine, threads, buf.into_bytes(), &launch_path, &cwd, &env, &cmdline_tail),
         exec::BinaryFormat::Ne => launch_win16(machine, threads, buf.into_bytes(), &launch_path, &cwd, &cmdline_tail),
         exec::BinaryFormat::Pe => launch_windows(machine, threads, buf.into_bytes(), &loaded_path, &env),
         _ => dos::run_init_program(
@@ -1266,6 +1266,7 @@ fn launch_elf<A: crate::Core>(
     tid
 }
 
+/* OS/2 temporarily commented out of kernel
 /// Launch a native 32-bit OS/2 LX image as a fresh process.
 fn launch_os2<A: crate::Core>(
     machine: &mut A,
@@ -1297,6 +1298,7 @@ fn launch_os2<A: crate::Core>(
     );
     tid
 }
+*/
 
 /// Launch a native 32-bit Windows PE image as a fresh process.
 fn launch_windows<A: crate::Core>(
@@ -1563,7 +1565,7 @@ fn event_loop<A: crate::Core>(
             let dos = match &thread.personality {
                 thread::Personality::Dos(dos) => Some(&**dos),
                 thread::Personality::Linux(_)
-                | thread::Personality::Os2(_)
+                /* | thread::Personality::Os2(_) */
                 | thread::Personality::Windows(_) => None,
             };
             dump_interrupted_thread(machine, &ctx.regs, dos);
@@ -2421,7 +2423,7 @@ fn dispatch<A: crate::Core>(
         let code = match thread.personality {
             thread::Personality::Dos(_) => 0x020E, // type 02h, vector 0Eh (#PF)
             thread::Personality::Linux(_)
-            | thread::Personality::Os2(_)
+            /* | thread::Personality::Os2(_) */
             | thread::Personality::Windows(_) => -11,
         };
         thread::signal_thread(thread, addr as usize);
@@ -2498,7 +2500,7 @@ fn switch_focus_and_run<A: crate::Core>(
             || matches!(
                 new.personality,
                 thread::Personality::Linux(_)
-                    | thread::Personality::Os2(_)
+                    /* | thread::Personality::Os2(_) */
                     | thread::Personality::Windows(_)
             )
         {
@@ -2543,7 +2545,7 @@ fn switch_focus_and_run<A: crate::Core>(
                     || matches!(
                         new.personality,
                         thread::Personality::Linux(_)
-                            | thread::Personality::Os2(_)
+                            /* | thread::Personality::Os2(_) */
                             | thread::Personality::Windows(_)
                     )
                 {
@@ -2599,7 +2601,7 @@ fn switch_focus_and_run<A: crate::Core>(
                 || matches!(
                     new.personality,
                     thread::Personality::Linux(_)
-                        | thread::Personality::Os2(_)
+                        /* | thread::Personality::Os2(_) */
                         | thread::Personality::Windows(_)
                 )
             {
@@ -2689,7 +2691,7 @@ pub(crate) fn handle_fork_exec<A: crate::Core>(
     // Synchronous and discard-result OS/2 children have already returned
     // their status. Recycle them with the parent's address space active.
     let completed = match &mut thread::get_thread(threads, parent_tid).unwrap().personality {
-        thread::Personality::Os2(os2) => os2.take_completed_children(),
+        // thread::Personality::Os2(os2) => os2.take_completed_children(),
         thread::Personality::Windows(windows) => windows.take_completed_children(),
         _ => alloc::vec::Vec::new(),
     };
@@ -2739,13 +2741,13 @@ pub(crate) fn handle_fork_exec<A: crate::Core>(
             parent_cwd_len = cwd.len();
             parent_env_snapshot = None;
         }
-        thread::Personality::Os2(os2) => {
-            parent_is_dos = false;
-            let cwd = os2.cwd_str();
-            parent_cwd_buf[..cwd.len()].copy_from_slice(cwd);
-            parent_cwd_len = cwd.len();
-            parent_env_snapshot = Some(os2.child_environment());
-        }
+        // thread::Personality::Os2(os2) => {
+        //     parent_is_dos = false;
+        //     let cwd = os2.cwd_str();
+        //     parent_cwd_buf[..cwd.len()].copy_from_slice(cwd);
+        //     parent_cwd_len = cwd.len();
+        //     parent_env_snapshot = Some(os2.child_environment());
+        // }
         thread::Personality::Windows(windows) => {
             parent_is_dos = false;
             let cwd = windows.cwd_str();
@@ -2860,7 +2862,7 @@ pub(crate) fn handle_fork_exec<A: crate::Core>(
                         || matches!(
                             parent.personality,
                             thread::Personality::Linux(_)
-                                | thread::Personality::Os2(_)
+                                /* | thread::Personality::Os2(_) */
                                 | thread::Personality::Windows(_)
                         )
                     {
@@ -2956,7 +2958,7 @@ pub(crate) fn handle_fork_exec<A: crate::Core>(
                 || matches!(
                     parent.personality,
                     thread::Personality::Linux(_)
-                        | thread::Personality::Os2(_)
+                        /* | thread::Personality::Os2(_) */
                         | thread::Personality::Windows(_)
                 )
             {
@@ -2982,7 +2984,7 @@ pub(crate) fn handle_fork_exec<A: crate::Core>(
             || matches!(
                 child.personality,
                 thread::Personality::Linux(_)
-                    | thread::Personality::Os2(_)
+                    /* | thread::Personality::Os2(_) */
                     | thread::Personality::Windows(_)
             )
         {
@@ -3012,32 +3014,7 @@ pub(crate) fn handle_fork_exec<A: crate::Core>(
             child.kernel.fds[2] = thread::FdKind::ConsoleOut;
             crate::kernel::kpipe::add_reader(cpipe);
         }
-        thread::Personality::Os2(os2) => {
-            // DOS keeps its cwd as "C:DIR"; OS/2 uses canonical VFS paths.
-            let inherited = if let Some(cwd) = cwd_override.as_ref() {
-                Some(cwd.clone())
-            } else if parent_is_dos && parent_cwd_len >= 2 {
-                let mut dos_path = alloc::vec![parent_cwd_buf[0], b':', b'\\'];
-                dos_path.extend(parent_cwd_buf[2..parent_cwd_len].iter().map(
-                    |&b| if b == b'/' { b'\\' } else { b },
-                ));
-                crate::kernel::dos::windows_abs_to_vfs(&dos_path, false)
-            } else if parent_is_dos {
-                None
-            } else {
-                Some(parent_cwd_buf[..parent_cwd_len].to_vec())
-            };
-            if let Some(cwd) = inherited {
-                let n = cwd.len().min(os2.cwd.len());
-                os2.cwd[..n].copy_from_slice(&cwd[..n]);
-                os2.cwd_len = n;
-            }
-            let cpipe = thread::console_pipe();
-            child.kernel.fds[0] = thread::FdKind::PipeRead(cpipe);
-            child.kernel.fds[1] = thread::FdKind::ConsoleOut;
-            child.kernel.fds[2] = thread::FdKind::ConsoleOut;
-            crate::kernel::kpipe::add_reader(cpipe);
-        }
+        /* thread::Personality::Os2(os2) => { ... } */
         thread::Personality::Windows(windows) => {
             // DOS stores its cwd as "C:DIR", while WindowsState stores a VFS
             // path. Translate the inherited directory before replacing the
@@ -3107,9 +3084,9 @@ pub(crate) fn handle_fork_exec<A: crate::Core>(
     on_success(vcpu, child_tid as i32);
     {
         let parent = thread::get_thread(threads, parent_tid).unwrap();
-        if let thread::Personality::Os2(os2) = &mut parent.personality && os2.child_started(child_tid as u32 + 1) {
-            parent.kernel.state = thread::ThreadState::Blocked;
-        }
+        // if let thread::Personality::Os2(os2) = &mut parent.personality && os2.child_started(child_tid as u32 + 1) {
+        //     parent.kernel.state = thread::ThreadState::Blocked;
+        // }
     }
     let suspended = {
         let parent=thread::get_thread(threads,parent_tid).unwrap();

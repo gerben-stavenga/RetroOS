@@ -75,7 +75,7 @@ pub(crate) mod fs;
 // ── Personalities ───────────────────────────────────────────────────────
 pub(crate) mod dos;
 pub(crate) mod linux;
-pub(crate) mod os2;
+// pub(crate) mod os2;
 pub(crate) mod os_syscall;
 pub(crate) mod windows;
 

@@ -11,7 +11,7 @@ use crate::Regs;
 // Re-export personality state types so `thread::DosState` / `thread::LinuxState` still works
 pub use crate::kernel::dos::DosState;
 pub use crate::kernel::linux::LinuxState;
-pub use crate::kernel::os2::Os2State;
+// pub use crate::kernel::os2::Os2State;
 
 /// Maximum number of threads
 pub const MAX_THREADS: usize = 1024;
@@ -304,8 +304,8 @@ pub enum Personality<A: crate::Core> {
     /// are already heap-allocated, so boxing would buy an indirection on every
     /// syscall to save a few hundred bytes once per thread.
     Linux(LinuxState),
-    /// Native 32-bit OS/2 LX userspace.
-    Os2(Os2State),
+    // /// Native 32-bit OS/2 LX userspace.
+    // Os2(Os2State),
     /// Native 32-bit Windows PE userspace.
     Windows(crate::kernel::windows::WindowsProcess<A>),
 }
@@ -317,9 +317,9 @@ impl<A: crate::Core> Personality<A> {
         format: vga::PixelFormat,
     ) -> Option<crate::kernel::gui::PixelBuffer<'a>> {
         match self {
-            Self::Os2(state) if key == crate::kernel::gui::SurfaceKey(1) => {
-                crate::kernel::os2::surface_buffer(state)
-            }
+            // Self::Os2(state) if key == crate::kernel::gui::SurfaceKey(1) => {
+            //     crate::kernel::os2::surface_buffer(state)
+            // }
             Self::Windows(state) => {
                 crate::kernel::windows::surface_buffer(state, key)
             }
@@ -346,7 +346,7 @@ impl<A: crate::Core> Personality<A> {
                     crate::kernel::display::DisplayHandoff::Surface(display));
                 None
             }
-            Self::Linux(_) | Self::Os2(_) | Self::Windows(_) => {
+            Self::Linux(_) | Self::Windows(_) => {
                 crate::kernel::linux::repaint_console();
                 Some(display)
             }
@@ -354,14 +354,14 @@ impl<A: crate::Core> Personality<A> {
     }
 
     pub fn uses_compositor(&self) -> bool {
-        matches!(self, Self::Linux(_) | Self::Os2(_) | Self::Windows(_))
+        matches!(self, Self::Linux(_) | Self::Windows(_))
             || matches!(self, Self::Dos(d) if !d.pc.vga.is_fullscreen())
     }
 
     pub fn set_physical_sb_master<A2: crate::Core>(&self, machine: &mut A2, raw: u8) -> bool {
         match self {
             Self::Dos(dos) => dos.pc.audio.lock().sb.set_physical_master(machine, raw),
-            Self::Linux(_) | Self::Os2(_) | Self::Windows(_) => false,
+            Self::Linux(_) | Self::Windows(_) => false,
         }
     }
 
@@ -369,7 +369,7 @@ impl<A: crate::Core> Personality<A> {
         source: crate::kernel::osd::SbSource, level: u8) -> bool {
         match self {
             Self::Dos(dos) => dos.pc.audio.lock().sb.set_physical_source(machine, source, level),
-            Self::Linux(_) | Self::Os2(_) | Self::Windows(_) => false,
+            Self::Linux(_) | Self::Windows(_) => false,
         }
     }
 
@@ -409,7 +409,7 @@ impl<A: crate::Core> Personality<A> {
                 d.runtime.set_native_sb(false);
                 card
             }
-            Self::Linux(_) | Self::Os2(_) | Self::Windows(_) => None,
+            Self::Linux(_) | Self::Windows(_) => None,
         }
     }
 
@@ -422,14 +422,14 @@ impl<A: crate::Core> Personality<A> {
     ) -> crate::kernel::display::DisplayHandoff {
         match self {
             Self::Dos(d) => d.release_display(machine, bios_workspace),
-            Self::Linux(_) | Self::Os2(_) | Self::Windows(_) => panic!("composited display is owned by the event loop"),
+            Self::Linux(_) | Self::Windows(_) => panic!("composited display is owned by the event loop"),
         }
     }
 
     pub fn repaint_osd(&mut self) {
         match self {
             Self::Linux(_) => crate::kernel::linux::repaint_console(),
-            Self::Os2(os2) => os2.repaint_osd(),
+            // Self::Os2(os2) => os2.repaint_osd(),
             Self::Windows(windows) => windows.repaint_osd(),
             Self::Dos(_) => {}
         }
@@ -447,7 +447,7 @@ impl<A: crate::Core> Personality<A> {
     ) {
         match self {
             Self::Dos(d) => d.acquire_display_restore(machine, bios_workspace, display),
-            Self::Linux(_) | Self::Os2(_) | Self::Windows(_) => panic!("composited personality cannot acquire a fullscreen display"),
+            Self::Linux(_) | Self::Windows(_) => panic!("composited personality cannot acquire a fullscreen display"),
         }
     }
 
@@ -462,7 +462,7 @@ impl<A: crate::Core> Personality<A> {
     ) {
         match self {
             Self::Dos(d) => d.acquire_display_replace(machine, bios_workspace, display),
-            Self::Linux(_) | Self::Os2(_) | Self::Windows(_) => panic!("composited personality cannot acquire a fullscreen display"),
+            Self::Linux(_) | Self::Windows(_) => panic!("composited personality cannot acquire a fullscreen display"),
         }
     }
 
@@ -482,7 +482,7 @@ impl<A: crate::Core> Personality<A> {
         match self {
             Personality::Dos(d) => &d.ldt[..],
             Personality::Linux(l) => l.ldt(),
-            Personality::Os2(o) => o.ldt(),
+            // Personality::Os2(o) => o.ldt(),
             Personality::Windows(w) => w.ldt(),
         }
     }
@@ -491,7 +491,7 @@ impl<A: crate::Core> Personality<A> {
         match self {
             Self::Dos(d) => d.on_resume(machine),
             Self::Linux(l) => l.on_resume(machine),
-            Self::Os2(o) => o.on_resume(machine),
+            // Self::Os2(o) => o.on_resume(machine),
             Self::Windows(w) => w.on_resume(machine),
         }
     }
@@ -512,7 +512,7 @@ impl<A: crate::Core> Personality<A> {
             Self::Dos(dos) => {
                 let _ = (machine, dos, dt_ns, audio_pushed);
             }
-            Self::Os2(os2) => os2.advance_timers(now_ns),
+            // Self::Os2(os2) => os2.advance_timers(now_ns),
             Self::Linux(_) | Self::Windows(_) => {}
         }
     }
@@ -533,7 +533,7 @@ impl<A: crate::Core> Personality<A> {
                 .min()
             }
             Self::Linux(linux) => linux.alarm_deadline(now).filter(|&end| end > now),
-            Self::Os2(os2) => os2.next_deadline(),
+            // Self::Os2(os2) => os2.next_deadline(),
             Self::Windows(windows) => windows.next_deadline(now),
         }
     }
@@ -552,14 +552,15 @@ impl<A: crate::Core> Personality<A> {
     pub(crate) fn advance_background_timers(&mut self, now: u64) {
         match self {
             Self::Dos(_) => {}
-            Self::Os2(os2) => os2.advance_timers(now),
+            // Self::Os2(os2) => os2.advance_timers(now),
             Self::Linux(linux) => linux.expire_alarm(now),
             Self::Windows(_) => {},
         }
     }
 
     pub fn has_pending_message(&self) -> bool {
-        matches!(self, Self::Os2(os2) if os2.has_pending_message())
+        // matches!(self, Self::Os2(os2) if os2.has_pending_message())
+        false
     }
 
     /// Render compositor-owned personality state into the event loop's output.
@@ -584,9 +585,9 @@ impl<A: crate::Core> Personality<A> {
             Self::Linux(_) => {
                 crate::kernel::linux::render(machine, bios, display, desktop, endpoint)
             }
-            Self::Os2(os2) => {
-                crate::kernel::os2::render(machine, bios, os2, display, desktop, endpoint)
-            }
+            // Self::Os2(os2) => {
+            //     crate::kernel::os2::render(machine, bios, os2, display, desktop, endpoint)
+            // }
             Self::Windows(windows) => {
                 crate::kernel::windows::render(machine, bios, windows, display, desktop, endpoint)
             }
@@ -605,7 +606,7 @@ impl<A: crate::Core> Personality<A> {
         match self {
             Self::Dos(dos) => crate::kernel::dos::handle_event(machine, bios_display, kt, dos, regs, kevent),
             Self::Linux(linux) => crate::kernel::linux::handle_event(machine, kt, linux, regs, kevent),
-            Self::Os2(os2) => crate::kernel::os2::handle_event(machine, kt, os2, regs, kevent),
+            // Self::Os2(os2) => crate::kernel::os2::handle_event(machine, kt, os2, regs, kevent),
             Self::Windows(windows) => crate::kernel::windows::handle_event(machine, bios_display, kt, windows, regs, kevent),
         }
     }
@@ -648,7 +649,7 @@ impl<A: crate::Core> Personality<A> {
                 }
             }
             Self::Windows(windows) => crate::kernel::windows::poll_threads(machine,kt,windows,regs),
-            Self::Os2(_) => {}
+            // Self::Os2(_) => {}
         }
     }
 }
@@ -1235,7 +1236,7 @@ pub fn exit_thread<A: crate::Core>(
                 linux.close_virtual_fds();
             }
             Personality::Windows(windows) => windows.on_exit(machine, &mut thread.kernel.vcpu),
-            Personality::Os2(_) => {}
+            // Personality::Os2(_) => {}
         }
         thread.kernel.close_all_fds();
         thread.kernel.exit_code = exit_code;
@@ -1253,7 +1254,7 @@ pub fn exit_thread<A: crate::Core>(
             && match &parent.personality {
                 Personality::Dos(dos) => dos.waiting_child.is_some_and(|p| p == -1 || p == thread.kernel.tid),
                 Personality::Linux(linux) => linux.waits_for_child(thread.kernel.tid),
-                Personality::Os2(os2) => !os2.waiting_for_child().is_some_and(|pid| pid != thread.kernel.tid as u32 + 1),
+                // Personality::Os2(os2) => !os2.waiting_for_child().is_some_and(|pid| pid != thread.kernel.tid as u32 + 1),
                 _ => true,
             };
         if was_waiting {
@@ -1272,9 +1273,9 @@ pub fn exit_thread<A: crate::Core>(
                     // during thread switch when parent's address space is loaded.
                     linux.child_wait_completed(tid, exit_code);
                 }
-                Personality::Os2(os2) => {
-                    parent.kernel.vcpu.regs.rax = if os2.waiting_for_child().is_some() { 0 } else { thread.kernel.tid as u64 };
-                }
+                // Personality::Os2(os2) => {
+                //     parent.kernel.vcpu.regs.rax = if os2.waiting_for_child().is_some() { 0 } else { thread.kernel.tid as u64 };
+                // }
                 Personality::Windows(_) => {}
             }
             refresh_cpu_hash(parent);
@@ -1288,9 +1289,9 @@ pub fn exit_thread<A: crate::Core>(
         if let Personality::Windows(windows) = &mut parent.personality {
             windows.child_exited(thread.kernel.tid as u32 + 1, exit_code);
         }
-        if let Personality::Os2(os2) = &mut parent.personality {
-            os2.child_exited(thread.kernel.tid as u32 + 1, exit_code);
-        }
+        // if let Personality::Os2(os2) = &mut parent.personality {
+        //     os2.child_exited(thread.kernel.tid as u32 + 1, exit_code);
+        // }
     }
 
     machine.free_user_pages();

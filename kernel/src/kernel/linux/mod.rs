@@ -2133,7 +2133,7 @@ pub(crate) fn handle_exec<A: crate::Core>(
         let new = thread::get_thread(threads, tid).unwrap();
         if crate::kernel::osd::is_open()
             || matches!(new.personality, thread::Personality::Linux(_)
-                | thread::Personality::Os2(_) | thread::Personality::Windows(_))
+                | thread::Personality::Windows(_))
         {
             *display = Some(handoff.into_surface(machine, bios_workspace));
         } else {
