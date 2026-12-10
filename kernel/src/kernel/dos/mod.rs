@@ -1197,61 +1197,19 @@ fn handle_event_inner<A: crate::Core>(
             // handler/IVT according to the mode where the fault occurred.
             if dos.dpmi_active {
                 // A #GP reflected to a PM client is almost always a segment
-                // limit the client thinks is wider than it is — the Glide
-                // tests fault on an aperture read whose linear address lies
-                // outside DS. The client's own handler prints registers but
-                // reads the descriptors AFTER it has restored them, so dump
-                // the live LDT view here, where it is still the fault's.
-                if n == 13 {
-                    log_pm_gp(machine, dos, regs);
-                } else if n == 6 {
-                    log_pm_ud(machine, dos, regs);
-                }
                 enter_user_irq(machine, regs, 10, u32::from(n));
                 thread::KernelAction::Done
             } else if is_vm86 && matches!(n, 0..=7 | 16 | 17 | 19)
                 && dos.low_mem.read_u16((n as usize) * 4 + 2) != dos::ROM_SEG
             {
-                // Bare VM86 (no DPMI): reflect the CPU exceptions that a
-                // real-mode program can handle through the same-numbered IVT
-                // vector. This includes #UD: DOS programs may deliberately
-                // execute invalid encodings during CPU detection and
-                // repair/advance the saved IP in their INT 6 handler. Only
-                // guest-hooked vectors are reflected: returning
-                // through the substitute BIOS's default IRET stub would retry
-                // same fault forever. #GP and #PF remain monitor/paging events,
-                // while protected-mode-only selector faults cannot originate
-                // from ordinary VM86 instructions.
                 machine.reflect_vm86_int(regs, n);
                 thread::KernelAction::Done
             } else {
-                let lin = if is_vm86 {
-                    ((regs.code_seg() as u32) << 4).wrapping_add(regs.ip32())
-                } else {
-                    A::seg_base(regs.code_seg()).wrapping_add(regs.ip32())
-                };
-                let mut bytes = [0u8; 8];
-                let _ = machine.high_copy(lin as u64, &mut bytes, false);
-                let ss_lin = if is_vm86 {
-                    ((regs.stack_seg() as u32) << 4).wrapping_add(regs.sp32() & 0xFFFF)
-                } else {
-                    A::seg_base(regs.stack_seg()).wrapping_add(regs.sp32())
-                };
-                let mut stk_bytes = [0u8; 12];
-                let _ = machine.high_copy(ss_lin as u64, &mut stk_bytes, false);
-                let s0 = u16::from_le_bytes([stk_bytes[0], stk_bytes[1]]);
-                let s1 = u16::from_le_bytes([stk_bytes[2], stk_bytes[3]]);
-                let s2 = u16::from_le_bytes([stk_bytes[4], stk_bytes[5]]);
-                let s3 = u16::from_le_bytes([stk_bytes[6], stk_bytes[7]]);
-                let s4 = u16::from_le_bytes([stk_bytes[8], stk_bytes[9]]);
-                let s5 = u16::from_le_bytes([stk_bytes[10], stk_bytes[11]]);
                 let psp = dos.dll_rw.read_u16(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)) as u32);
-                crate::compact_println!("DOS: CPU exception {} at CS:EIP={:04x}:{:#x} ss:sp={:04x}:{:08x} psp={:04x} (vm86={}) bytes={:02x?} stack={:04x} {:04x} {:04x} {:04x} {:04x} {:04x}",
-                    n, regs.code_seg(), regs.ip32(),
-                    regs.stack_seg(), regs.sp32(),
-                    psp,
-                    is_vm86, &bytes[..],
-                    s0, s1, s2, s3, s4, s5);
+                crate::compact_println!(
+                    "DOS: CPU exception {} at CS:EIP={:04x}:{:#x} ss:sp={:04x}:{:08x} psp={:04x} (vm86={})",
+                    n, regs.code_seg(), regs.ip32(), regs.stack_seg(), regs.sp32(), psp, is_vm86,
+                );
                 // DOS termination type 02h (critical error) | low byte = vector.
                 // exit_thread copies this verbatim into parent's
                 // last_child_exit_status, where AH=4Dh exposes it.
@@ -1260,22 +1218,12 @@ fn handle_event_inner<A: crate::Core>(
         }
         KE::Fault => {
             if is_vm86 {
-                let lin = (regs.code_seg() as u32) * 16 + regs.ip32() as u16 as u32;
-                let mut bytes = [0u8; 8];
-                let _ = machine.high_copy(lin as u64, &mut bytes, false);
-                // A plain `push ds` etc. cannot #GP in genuine VM86, so
-                // SS:SP/flags and the last reflected IRQ help explain the
-                // fault. Terminate this DOS process, not the whole kernel.
-                crate::compact_println!("VM86 #GP state: ss:sp={:04x}:{:08x} flags={:#x} vm={}",
-                    regs.stack_seg(), regs.sp32(), regs.flags32(),
-                    regs.mode() == crate::UserMode::VM86);
-                crate::compact_println!("VM86: unhandled opcode at {:04x}:{:04x} (lin={:#x}) bytes=[{:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x}]",
-                    regs.code_seg(), regs.ip32() as u16, lin,
-                    bytes[0], bytes[1], bytes[2], bytes[3],
-                    bytes[4], bytes[5], bytes[6], bytes[7]);
+                crate::compact_println!(
+                    "VM86: unhandled #GP at {:04x}:{:04x} ss:sp={:04x}:{:08x} flags={:#x}",
+                    regs.code_seg(), regs.ip32() as u16, regs.stack_seg(), regs.sp32(), regs.flags32(),
+                );
                 thread::KernelAction::Exit(0x0200 | 13) // #GP
             } else if dos.dpmi_active {
-                log_pm_gp(machine, dos, regs);
                 enter_user_irq(machine, regs, 10, 13);
                 thread::KernelAction::Done
             } else {
@@ -1882,119 +1830,6 @@ fn dos_reset_blocks<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, base
 
 fn dos_keep_resident_block<A: crate::Core>(machine: &mut A, dos: &DosState<A>, seg: u16, paras: u16, owner: u16) {
     dos_abi::mcb::keep_resident(&mut CoreMcbMem(machine), dos.heap_base_seg, seg, paras, owner);
-}
-
-/// Descriptor state at a client #GP: which selectors were loaded, what they
-/// actually covered, and where the Voodoo aperture sits — enough to say
-/// whether the faulting address was simply past a limit. First few only: a
-/// client that GPs repeatedly must not flood the log.
-fn log_pm_gp<A: crate::Core>(machine: &mut A, dos: &thread::DosState<A>, regs: &Regs) {
-    use core::sync::atomic::{AtomicU32, Ordering};
-    static SEEN: AtomicU32 = AtomicU32::new(0);
-    if SEEN.fetch_add(1, Ordering::Relaxed) >= 8 {
-        return;
-    }
-    let seg = |sel: u16| -> (u32, u32) {
-        match dpmi::valid_ldt_selector_idx(&dos.ldt_alloc, sel) {
-            Some(idx) => {
-                let d = dos.ldt[idx];
-                (dpmi::desc_base(d), dpmi::desc_limit(d))
-            }
-            None => (0, 0),
-        }
-    };
-    let (cs_b, cs_l) = seg(regs.code_seg());
-    let (ds_b, ds_l) = seg(regs.ds as u16);
-    let (es_b, es_l) = seg(regs.es as u16);
-    let (ss_b, ss_l) = seg(regs.stack_seg());
-    let ip = if dpmi::seg_is_32(&dos.ldt[..], regs.code_seg()) {
-        regs.ip32()
-    } else {
-        regs.ip32() & 0xffff
-    };
-    let mut bytes = [0u8; 12];
-    machine.copy_from(cs_b.wrapping_add(ip) as u64, &mut bytes);
-    let sp = if dpmi::seg_is_32(&dos.ldt[..], regs.stack_seg()) {
-        regs.sp32()
-    } else {
-        regs.sp32() & 0xffff
-    };
-    let mut stack = [0u8; 24];
-    machine.copy_from(ss_b.wrapping_add(sp) as u64, &mut stack);
-    crate::compact_println!(
-        "[#GP] cs={:04x}:{:#x} err={:#x} bytes={:02x?} eax={:#x} ebx={:#x} esi={:#x}",
-        regs.code_seg(), regs.ip32(), regs.err_code, &bytes[..], regs.rax as u32,
-        regs.rbx as u32, regs.rsi as u32,
-    );
-    crate::compact_println!(
-        "[#GP] cs={:04x} base={:#x} limit={:#x} | ds={:04x} base={:#x} limit={:#x}",
-        regs.code_seg(), cs_b, cs_l, regs.ds as u16, ds_b, ds_l
-    );
-    crate::compact_println!(
-        "[#GP] es={:04x} base={:#x} limit={:#x} | ss={:04x} base={:#x} limit={:#x} | voodoo aperture={:x?}",
-        regs.es as u16, es_b, es_l, regs.stack_seg(), ss_b, ss_l,
-        dos.pc.voodoo.as_ref().and_then(|voodoo| voodoo.linear_base)
-    );
-    crate::compact_println!("[#GP] stack={:02x?}", &stack[..]);
-    // FF /3 with a disp32 operand is an indirect far call. The instruction
-    // bytes alone do not reveal whether its memory operand names a null,
-    // missing, or otherwise invalid selector.
-    if bytes[0] == 0xFF && bytes[1] == 0x1D {
-        let disp = u32::from_le_bytes([bytes[2], bytes[3], bytes[4], bytes[5]]);
-        let addr = ds_b.wrapping_add(disp) as usize;
-        let target_off = machine.read::<u32>(addr as u64);
-        let target_sel = machine.read::<u16>((addr + 4) as u64);
-        let index = (target_sel >> 3) as usize;
-        let raw = if target_sel & 0x04 != 0 {
-            dos.ldt.get(index).copied()
-        } else {
-            None
-        };
-        if let Some(raw) = raw {
-            crate::compact_println!(
-                "[#GP] far-call [{:08X}] = {:04X}:{:08X} ldt[{}]={:016X}",
-                addr, target_sel, target_off, index, raw
-            );
-        } else {
-            crate::compact_println!(
-                "[#GP] far-call [{:08X}] = {:04X}:{:08X} ldt[{}]=unavailable",
-                addr, target_sel, target_off, index
-            );
-        }
-    }
-}
-
-/// Runtime bytes for a protected-mode #UD.  DOS extenders print the selector
-/// and offset, but that alone cannot distinguish an actually invalid encoding
-/// from damaged code or a bad resume point.
-fn log_pm_ud<A: crate::Core>(machine: &mut A, dos: &thread::DosState<A>, regs: &Regs) {
-    use core::sync::atomic::{AtomicU32, Ordering};
-    static SEEN: AtomicU32 = AtomicU32::new(0);
-    if SEEN.fetch_add(1, Ordering::Relaxed) >= 8 {
-        return;
-    }
-    let selector = regs.code_seg();
-    let (base, limit) = if regs.mode() == crate::UserMode::VM86 {
-        (u32::from(selector) << 4, 0xFFFF)
-    } else {
-        match dpmi::valid_ldt_selector_idx(&dos.ldt_alloc, selector) {
-            Some(idx) => {
-                let descriptor = dos.ldt[idx];
-                (dpmi::desc_base(descriptor), dpmi::desc_limit(descriptor))
-            }
-            None => (A::seg_base(selector), 0),
-        }
-    };
-    let ip = regs.ip32();
-    let linear = base.wrapping_add(ip);
-    let mut bytes = [0u8; 16];
-    machine.copy_from(linear as u64, &mut bytes);
-    let mut preceding = [0u8; 8];
-    machine.copy_from(linear.wrapping_sub(preceding.len() as u32) as u64, &mut preceding);
-    crate::compact_println!(
-        "[#UD] vm86={} cs={:04x}:{:#x} linear={:#x} limit={:#x} bytes={:02x?} before={:02x?}",
-        regs.mode() == crate::UserMode::VM86, selector, ip, linear, limit, &bytes[..], &preceding[..]
-    );
 }
 
 pub use dfs::{configure_drive, reset_configured_drives};

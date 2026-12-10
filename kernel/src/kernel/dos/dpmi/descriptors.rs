@@ -1,10 +1,5 @@
 use super::*;
 
-/// Convert selector to LDT index.
-pub(super) fn sel_to_idx(sel: u16) -> usize {
-    (sel >> 3) as usize
-}
-
 /// Build a data descriptor (present, DPL=3, writable).
 /// db = D/B bit: false = 16-bit, true = 32-bit.
 pub(super) fn make_data_desc_ex(base: u32, limit: u32, db: bool) -> u64 {
@@ -76,27 +71,6 @@ pub(in crate::kernel::dos) fn install_kernel_ldt_slots<A: crate::Core>(
     dos.ldt_alloc[PSP_LDT_IDX / 32] |= 1 << (PSP_LDT_IDX % 32);
 
     super::super::dosabi::reset_pm_vectors_mem(&dos.low_mem, &dos.dll_rw);
-}
-
-pub(super) fn ldt_is_allocated(ldt_alloc: &[u32], idx: usize) -> bool {
-    if idx >= LDT_ENTRIES {
-        return false;
-    }
-    let word = idx / 32;
-    let bit = idx % 32;
-    ldt_alloc[word] & (1 << bit) != 0
-}
-
-pub(in crate::kernel::dos) fn valid_ldt_selector_idx(ldt_alloc: &[u32], sel: u16) -> Option<usize> {
-    if sel & 0x0004 == 0 {
-        return None;
-    }
-    let idx = sel_to_idx(sel);
-    if ldt_is_allocated(ldt_alloc, idx) {
-        Some(idx)
-    } else {
-        None
-    }
 }
 
 /// Build an x86 segment descriptor from components.
