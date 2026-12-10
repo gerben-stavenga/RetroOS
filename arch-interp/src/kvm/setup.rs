@@ -99,7 +99,14 @@ fn init() -> KvmCpu {
     super::run::until_return(&mut cpu, false);
     let message = unsafe { &mut *cpu.message };
     message.operation = vm::op::CONFIGURE;
-    message.args = [ownership.regions_len as u64, ownership.active as u64, 0, 0, 0, 0];
+    message.args = [
+        ownership.regions_len as u64,
+        ownership.active as u64,
+        0,
+        USER_TSC_MULT.load(Ordering::Relaxed),
+        0,
+        0,
+    ];
     for (i, region) in unsafe { core::slice::from_raw_parts(ownership.regions, ownership.regions_len) }.iter().enumerate() {
         let bytes = &mut message.data[i * 24..i * 24 + 24];
         bytes[..8].copy_from_slice(&region.first.to_le_bytes());

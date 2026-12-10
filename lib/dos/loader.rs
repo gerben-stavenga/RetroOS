@@ -674,6 +674,87 @@ fn prevalidate_mz(image_base: u32, image_len: u32, first_mcb: u16) -> Result<(),
     Ok(())
 }
 
+/// Detect foreign (non-DOS) executables that the kernel's `SYS_EXECVE` runs:
+/// Linux ELF, OS/2 LX, Win16 NE (target OS 2/4), and Win32 PE (excluding
+/// genuine dual-mode DOS+PE binaries like COMANCHE.EXE whose MZ payload ends
+/// before the PE header).
+fn is_foreign_binary(fd: u32, image_len: u32) -> bool {
+    let mut hdr = [0u8; 0x40];
+    let n = os_syscall3(SYS_READ, fd, hdr.as_mut_ptr() as u32, image_len.min(0x40));
+    if n < 2 {
+        return false;
+    }
+    if n >= 4 && hdr[0..4] == [0x7F, b'E', b'L', b'F'] {
+        return true;
+    }
+    if &hdr[0..2] == b"LX" {
+        return true;
+    }
+    if &hdr[0..2] != b"MZ" || n < 0x40 {
+        return false;
+    }
+    let lfanew = u32::from_le_bytes([hdr[0x3C], hdr[0x3D], hdr[0x3E], hdr[0x3F]]);
+    if lfanew < 0x40 || lfanew.saturating_add(4) > image_len {
+        return false;
+    }
+    if os_syscall3(SYS_LSEEK, fd, lfanew, 0) < 0 {
+        return false;
+    }
+    let mut sig = [0u8; 4];
+    if os_syscall3(SYS_READ, fd, sig.as_mut_ptr() as u32, 4) < 4 {
+        return false;
+    }
+    if &sig[0..2] == b"LX" {
+        return true;
+    }
+    if &sig[0..2] == b"NE" {
+        let os_off = lfanew.saturating_add(0x36);
+        if os_off < image_len && os_syscall3(SYS_LSEEK, fd, os_off, 0) >= 0 {
+            let mut target_os = [0u8; 1];
+            if os_syscall3(SYS_READ, fd, target_os.as_mut_ptr() as u32, 1) == 1 {
+                return matches!(target_os[0], 2 | 4);
+            }
+        }
+        return false;
+    }
+    if &sig == b"PE\0\0" {
+        // Mirror kernel `exec::has_dos_payload`: dual-mode DOS+PE executables
+        // have a full MZ payload ending at or before `lfanew` (excluding Open
+        // Watcom's message-only stub).
+        let word = |at: usize| u16::from_le_bytes([hdr[at], hdr[at + 1]]) as u32;
+        let last_page = word(2);
+        let pages = word(4);
+        let header_bytes = word(8) * 16;
+        if let Some(image_bytes) = pages
+            .checked_sub(1)
+            .and_then(|w| w.checked_mul(512))
+            .and_then(|w| w.checked_add(if last_page == 0 { 512 } else { last_page }))
+            && header_bytes < image_bytes
+            && image_bytes <= lfanew
+            && image_bytes <= image_len
+        {
+            let entry = header_bytes
+                .saturating_add(word(22) * 16)
+                .saturating_add(word(20));
+            const WATCOM_STUB: &[u8; 14] =
+                b"\x0e\x1f\xba\x0e\x00\xb4\x09\xcd\x21\xb8\x01\x4c\xcd\x21";
+            if entry.saturating_add(14) <= image_len
+                && os_syscall3(SYS_LSEEK, fd, entry, 0) >= 0
+            {
+                let mut stub = [0u8; 14];
+                if os_syscall3(SYS_READ, fd, stub.as_mut_ptr() as u32, 14) == 14
+                    && &stub == WATCOM_STUB
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+        return true;
+    }
+    false
+}
+
 /// Ring-3 DOS `INT 21h AH=4Bh AL=00h` (load & execute) and `AL=01h` (load only).
 pub(crate) fn exec_int21_4b(
     al: u8,
@@ -725,23 +806,32 @@ pub(crate) fn exec_int21_4b(
     let image_len = size_i as u32;
     let _ = os_syscall3(SYS_LSEEK, fd as u32, 0, 0);
 
-    // Check for Linux ELF binary -> fork + SYS_EXECVE in Ring 3.
-    let mut magic = [0u8; 4];
-    let got_magic = os_syscall3(SYS_READ, fd as u32, magic.as_mut_ptr() as u32, image_len.min(4));
-    if got_magic >= 4 && magic == [0x7F, b'E', b'L', b'F'] {
+    // Check for foreign binary (Linux ELF, Win32 PE, Win16 NE, OS/2 LX) -> fork + SYS_EXECVE.
+    if is_foreign_binary(fd as u32, image_len) {
         let _ = os_syscall3(SYS_CLOSE, fd as u32, 0, 0);
+        let mut cwd_dos = [0u8; 128];
+        let mut cwd_vfs = [0u8; dos_abi::VFS_PATH_CAPACITY];
+        let cwd_len = crate::dfs::resolve_dos_path(b".", &mut cwd_dos)
+            .ok()
+            .and_then(|n| crate::dfs::to_vfs_path(&cwd_dos[..n], false, &mut cwd_vfs).ok())
+            .map_or(0, |(n, _)| n);
         let pid = os_syscall3(SYS_FORK, 0, 0, 0);
         if pid == 0 {
             let ipc = unsafe {
                 core::slice::from_raw_parts_mut(arch_abi::landing::IPC_VA as usize as *mut u8, 4096)
             };
             ipc[0..2].copy_from_slice(&(vfs_len as u16).to_le_bytes());
-            ipc[2..4].copy_from_slice(&0u16.to_le_bytes());
+            ipc[2..4].copy_from_slice(&(copy_len as u16).to_le_bytes());
             ipc[4..6].copy_from_slice(&0u16.to_le_bytes());
-            ipc[6..8].copy_from_slice(&0u16.to_le_bytes());
+            ipc[6..8].copy_from_slice(&(cwd_len as u16).to_le_bytes());
             ipc[8..10].copy_from_slice(&0u16.to_le_bytes());
             ipc[10..12].copy_from_slice(&0u16.to_le_bytes());
-            ipc[12..12 + vfs_len].copy_from_slice(&vfs_path[..vfs_len]);
+            let mut off = 12usize;
+            ipc[off..off + vfs_len].copy_from_slice(&vfs_path[..vfs_len]);
+            off += vfs_len;
+            ipc[off..off + copy_len].copy_from_slice(&tail[..copy_len]);
+            off += copy_len;
+            ipc[off..off + cwd_len].copy_from_slice(&cwd_vfs[..cwd_len]);
             let _ = os_syscall3(SYS_EXECVE, 0, 0, 0);
             let _ = os_syscall3(SYS_EXIT, 127, 0, 0);
             loop {}
