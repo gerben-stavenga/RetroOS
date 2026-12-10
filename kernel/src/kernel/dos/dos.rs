@@ -8,114 +8,30 @@ mod lowmem;
 use arch_abi::eflags;
 use crate::Regs;
 use crate::kernel::thread;
-use crate::kernel::dos::machine;
-use crate::kernel::dos::machine::{
-    read_u16, vm86_cs, vm86_ip, vm86_sp, vm86_ss, write_u16,
-};
+use crate::kernel::dos::machine::vm86_cs;
 pub(crate) use self::lowmem::{
     ControlSlot, ROM_BASE, ROM_CTRL_COUNT, ROM_CTRL_OFF,
     ROM_SEG, ROM_VEC_COUNT, ROM_VEC_OFF, dos_dll_data_addr, dos_dll_header,
-    publish_dfs_to_dll,
+    publish_dfs_to_dll, publish_locale_to_dll,
     reset_pm_vectors_mem, sync_dfs_from_dll,
     vector_slot_off,
 };
 pub(super) use self::lowmem::{
     font_8x14_addr, font_8x16_addr, font_8x8_addr,
-    heap_start, host_stack_base, host_stack_size, set_first_mcb_seg, setup_instance_mem, setup_ivt,
-    video_static_info_addr,
+    heap_start, host_stack_base, host_stack_size, set_first_mcb_seg,
+    setup_instance_mem, setup_ivt, video_static_info_addr,
 };
 pub(super) use self::console::dos_putchar;
 use self::console::log_dos_byte;
-use self::lowmem::publish_locale_to_dll;
 
-/// Minimal kernel fallback for the two INT 21h services that require kernel
-/// capabilities: cross-thread ELF `fork_exec` (`4Bh` when `DOS.DLL` sees
-/// `\x7fELF`) and VGA codepage font installation (`6602h`). Everything else
-/// runs in Ring 3 inside `DOS.DLL` + `BIOS.ROM`.
-fn int_21h<A: crate::Core>(
-    machine: &mut A,
-    bios_display: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
-    _kt: &mut thread::KernelThread<A>,
-    dos: &mut thread::DosState<A>,
-    regs: &mut Regs,
-) -> thread::KernelAction {
-    sync_dfs_from_dll(&dos.dll_rw, &mut dos.dfs);
-    let ah = (regs.rax >> 8) as u8;
-    let err: Option<u16> = match ah {
-        0x66 if regs.rax as u8 == 0x02 => {
-            let id = regs.rbx as u16;
-            match lib::codepage::codepage(id) {
-                Some(page) if page.id == lib::codepage::current_codepage().id => None,
-                Some(page) if super::bios::video::install_codepage_font(machine, bios_display, dos, page) => {
-                    lib::codepage::select_codepage(id);
-                    publish_locale_to_dll(&dos.dll_rw);
-                    None
-                }
-                _ => Some(0x26),
-            }
-        }
-        _ => Some(1),
-    };
-    if let Some(code) = err {
-        regs.rax = (regs.rax & !0xFFFF) | u64::from(code);
-        dos.dll_rw.write_u16(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, last_error)) as u32, code);
-        regs.set_flag32(eflags::CF_FLAG);
-    } else {
-        regs.clear_flag32(eflags::CF_FLAG);
-    }
-    thread::KernelAction::Done
-}
-
-// ============================================================================
-// RM INT 31h dispatch — routes from the unified CD 31 array by slot number
-// ============================================================================
-
-/// Dispatch a kernel-owned DOS/BIOS vector directly (no V86 detour).
-fn dispatch_kernel_syscall<A: crate::Core>(
-    machine: &mut A,
-    bios_display: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
-    kt: &mut thread::KernelThread<A>,
-    dos: &mut thread::DosState<A>,
-    regs: &mut Regs,
-    vector: u8,
-) -> thread::KernelAction {
-    match vector {
-        0x21 => int_21h(machine, bios_display, kt, dos, regs),
-        _ => thread::KernelAction::Done,
-    }
-}
-
-/// Dispatch INT 31h from the stub array's VECTOR view (CS == `ROM_SEG`):
-/// slot index == INT vector, for all 256. The caller's INT pushed a
-/// FLAGS/CS/IP frame. Kernel-DOS vectors route to `dispatch_kernel_syscall`
-/// (with the CF/ZF flag dance); every other vector is the personality BIOS —
-/// real services or the IRET/EOI defaults (`bios::dispatch`), which own
-/// their frame pop. Caller (`syscall`) has already checked CS.
+/// Dispatch a trapped ROM vector stub (CS == `ROM_SEG`): plain BIOS IRET.
 #[inline(never)]
-pub(super) fn rm_vector_dispatch<A: crate::Core>(machine: &mut A, bios_display: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>, kt: &mut thread::KernelThread<A>, dos: &mut thread::DosState<A>, regs: &mut Regs) -> thread::KernelAction {
-    let ip = vm86_ip(regs);
+pub(super) fn rm_vector_dispatch<A: crate::Core>(
+    machine: &mut A,
+    regs: &mut Regs,
+) -> thread::KernelAction {
     debug_assert_eq!(vm86_cs(regs), ROM_SEG, "rm_vector_dispatch: CS must be ROM_SEG");
-    let vector = ip.wrapping_sub(ROM_VEC_OFF + 1) as u8;
-
-    match vector {
-        0x13 | 0x21 | 0x2E => {
-            let caller_flags = read_u16(machine, vm86_ss(regs) as u32, (vm86_sp(regs) as u32).wrapping_add(4));
-            machine::set_vm86_flags(regs, caller_flags as u32);
-            let action = dispatch_kernel_syscall(machine, bios_display, kt, dos, regs, vector);
-            if matches!(action, thread::KernelAction::Exit(_)) {
-                return action;
-            }
-            if regs.mode() == crate::UserMode::VM86 {
-                let ss = vm86_ss(regs) as u32;
-                let off = (vm86_sp(regs) as u32).wrapping_add(4);
-                let flags = machine::vm86_flags(regs) as u16;
-                write_u16(machine, ss, off, flags);
-            }
-            finish_dos_call(machine, dos, regs);
-            action
-        }
-        _ => super::bios::dispatch(machine, regs),
-    }
+    super::bios::dispatch(machine, regs)
 }
 
 /// Dispatch INT 31h from the stub array's CONTROL view (CS ==
@@ -144,83 +60,9 @@ pub(super) fn rm_ctrl_dispatch<A: crate::Core>(
             super::enter_user_irq(machine, regs, 9, 0);
             thread::KernelAction::Done
         }
-        _ => {
-            lib::compact_panic!("VM86: unexpected PM-only ROM control slot {} CS:IP={:04x}:{:#06x}",
-                slot.id(), ROM_SEG, vm86_ip(regs));
-        }
     };
 
     action
-}
-
-/// PMDOS INT 21 short-circuit. PM client issued `int 21h`; the host's
-/// PM int dispatcher (`deliver_pm_int`) routed to this slot via
-/// `dos.pm_vectors[0x21] = (SPECIAL_STUB_SEL, STUB_BASE + SLOT_PMDOS_INT21*2)`,
-/// which `dpmi_enter` installs when `client_use32 == false`.
-///
-/// We service the call directly with PM regs — no `enter_rm`,
-/// no mode flip, no bounce buffer. `int_21h` reaches `seg_offset()` which
-/// sees `regs.mode() == PM` and resolves DS:DX through the LDT base.
-/// On exit `finish_dos_call` does the mode-aware iret-frame pop.
-pub(super) fn pmdos_int21_handler<A: crate::Core>(machine: &mut A, bios_display: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>, kt: &mut thread::KernelThread<A>, dos: &mut thread::DosState<A>, regs: &mut Regs) -> thread::KernelAction {
-    let action = int_21h(machine, bios_display, kt, dos, regs);
-
-    if !matches!(action, thread::KernelAction::Done) { return action; }
-    finish_dos_call(machine, dos, regs);
-    thread::KernelAction::Done
-}
-
-/// PM INT 10h direct-service path. Video BIOS calls commonly carry buffers in
-/// ES:DI or ES:DX; keeping the client in protected mode lets the BIOS handler
-/// resolve those selectors through the LDT instead of mistaking them for
-/// real-mode paragraphs during generic interrupt reflection.
-pub(super) fn pmdos_int10_handler<A: crate::Core>(
-    machine: &mut A,
-    _bios_display: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
-    dos: &mut thread::DosState<A>,
-    regs: &mut Regs,
-) -> thread::KernelAction {
-    finish_dos_call(machine, dos, regs);
-    thread::KernelAction::Done
-}
-
-/// Resume the user after a kernel-serviced DOS call. Mode-aware: the call
-/// might have flipped mode (AH=4B EXEC sets up a VM86 child, AH=4C/31
-/// restores parent which may be VM86 or PM), so check `regs.mode()`
-/// post-handler rather than assuming.
-///
-///   - VM86: `vm86_iret` restores IP/CS/FLAGS from regs.SS:SP
-///     (which is either the child's stack with the entry frame from
-///     `exec_program`, or a VM86 parent's stack with the original INT
-///     21 frame).
-///   - PM: pop the IRET frame `deliver_pm_int` planted on the PM
-///     stack and merge DOS status flags so CF/AX results survive.
-fn finish_dos_call<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs) {
-    if regs.mode() == crate::UserMode::VM86 {
-        machine::vm86_iret(machine, regs);
-    } else {
-        let post_handler_status = regs.flags32() & eflags::STATUS_MASK;
-        let client_use32 = if dos.dpmi_active {
-            dos.dll_rw.read_u8(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, dpmi_client_use32)) as u32) != 0
-        } else {
-            dos.pm_dos && A::seg_is_32(regs.code_seg())
-        };
-        let (ret_eip, ret_cs, ret_flags) =
-            super::pop_iret_frame(machine, &dos.ldt[..], regs, client_use32);
-        regs.set_ip32(ret_eip);
-        regs.set_cs32(ret_cs as u32);
-        // The planted image is guest-view (`machine::guest_flags`): the
-        // client's IF intent rides in the IF slot and the canonical VIF
-        // (bit 19) is stripped. Raw-restoring it would clear VIF on every PM
-        // DOS call — the caller's virtual IF then sticks at 0 until something
-        // else happens to set it (Duke3D's demo loop wedged exactly this way,
-        // its tick-wait starved right after an INT 21h). `apply_guest_flags`
-        // maps the image's IF slot back to VIF.
-        machine::apply_guest_flags(
-            regs,
-            (ret_flags & !eflags::STATUS_MASK) | post_handler_status,
-        );
-    }
 }
 
 /// INT 31h from real mode user code. AH selects subfunction.

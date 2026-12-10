@@ -49,28 +49,8 @@ pub fn vm86_ip(regs: &Regs) -> u16 {
 }
 
 #[inline]
-pub fn vm86_ss(regs: &Regs) -> u16 {
-    regs.stack_seg()
-}
-
-#[inline]
 pub fn vm86_sp(regs: &Regs) -> u16 {
     regs.sp32() as u16
-}
-
-/// The flags word the guest observes: its virtual-IF (VIF/bit 19) shows in the
-/// bit-9 (IF) slot, and the internal VIF bit is masked out. Bit 9 of the *live*
-/// frame is the real IF — never what the guest should see.
-#[inline]
-pub fn guest_flags(regs: &Regs) -> u32 {
-    let f = regs.flags32();
-    let vif = f & eflags::VIF_FLAG != 0;
-    (f & !(eflags::IF_FLAG | eflags::VIF_FLAG))
-        | if vif { eflags::IF_FLAG } else { 0 }
-}
-
-pub fn vm86_flags(regs: &Regs) -> u32 {
-    guest_flags(regs)
 }
 
 #[inline]
@@ -110,23 +90,6 @@ pub fn set_vm86_flags(regs: &mut Regs, flags: u32) {
         | viopl;
     if want_vif { regs.frame.rflags |= eflags::VIF_FLAG as u64; }
     else        { regs.frame.rflags &= !(eflags::VIF_FLAG as u64); }
-}
-
-/// Inverse of `guest_flags` for full-width (PM) images: apply a guest-view
-/// flags image — the guest's IF intent in the bit-9 slot — to the canonical
-/// state. VIF (bit 19) is set from the image's bit-9 slot; VM stays
-/// kernel-owned (never image-owned). Canonical bit 9 is PINNED TO 1 (see
-/// `set_vm86_flags`) — never read, never guest-controlled.
-#[inline]
-pub fn apply_guest_flags(regs: &mut Regs, image: u32) {
-    let want_vif = image & eflags::IF_FLAG != 0;
-    let vm = regs.flags32() & eflags::VM_FLAG;
-    // Preserve the kernel-owned virtual IOPL (see `set_vm86_flags`): the guest's
-    // IOPL bits are a VME artifact under KVM, never trusted — like IF.
-    let viopl = regs.flags32() & eflags::IOPL_MASK;
-    let mut nf = (image & !(eflags::IF_FLAG | eflags::VIF_FLAG | eflags::VM_FLAG | eflags::IOPL_MASK)) | vm | eflags::IF_FLAG | viopl;
-    if want_vif { nf |= eflags::VIF_FLAG; }
-    regs.set_flags32(nf);
 }
 
 /// Initial EFLAGS for a new VM86 process or isolated BIOS context:
@@ -642,11 +605,6 @@ pub fn queue_irq<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, _regs: &mu
 /// Read a u16 from a real-mode seg:off address.
 pub fn read_u16<A: crate::Core>(machine: &mut A, seg: u32, off: u32) -> u16 {
     machine.read::<u16>(((seg << 4) + off) as u64)
-}
-
-/// Write a u16 to a real-mode seg:off address.
-pub fn write_u16<A: crate::Core>(machine: &mut A, seg: u32, off: u32, val: u16) {
-    machine.write::<u16>(((seg << 4) + off) as u64, val);
 }
 
 /// Pop a u16 from the VM86 stack (SS:SP).

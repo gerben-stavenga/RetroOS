@@ -53,6 +53,8 @@ pub const DISPLAY_SURFACE_MAP: u32 = 6;
 /// Present the `UserToKernel` surface at `DOS_SURFACE_VA` (`arg1 = width`,
 /// `arg2 = height`; `0, 0` releases the surface back to VGA).
 pub const DISPLAY_SURFACE_PRESENT: u32 = 7;
+/// Select DOS codepage `id` (`arg1`) and install its VGA font into video RAM.
+pub const DISPLAY_SET_CODEPAGE: u32 = 8;
 
 /// Native paths include the DOS drive mount prefix as well as the guest path.
 /// A 260-byte LFN plus a 126-byte mount prefix must fit without truncation.

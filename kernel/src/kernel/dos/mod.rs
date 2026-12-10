@@ -72,42 +72,6 @@ pub(super) fn enter_user_irq<A: crate::Core>(machine: &mut A, regs: &mut Regs, o
     regs.rdx = u64::from(arg);
 }
 
-/// Pop a 16-bit or 32-bit PM IRET frame (`EIP, CS, EFLAGS`) from `regs.SS:ESP`.
-pub(super) fn pop_iret_frame<A: crate::Core>(
-    machine: &mut A,
-    ldt: &[u64],
-    regs: &mut Regs,
-    frame_use32: bool,
-) -> (u32, u16, u32) {
-    let ss = regs.frame.ss as u16;
-    let base = dpmi::seg_base(ldt, ss);
-    let stack_is_32 = dpmi::seg_is_32(ldt, ss);
-    let frame_size: u32 = if frame_use32 { 12 } else { 6 };
-    let sp_in = regs.sp32();
-    let eff_sp = if stack_is_32 { sp_in } else { sp_in & 0xFFFF };
-    let addr = base.wrapping_add(eff_sp);
-    let frame = if frame_use32 {
-        (
-            machine.read::<u32>(addr as u64),
-            machine.read::<u32>(addr.wrapping_add(4) as u64) as u16,
-            machine.read::<u32>(addr.wrapping_add(8) as u64),
-        )
-    } else {
-        (
-            machine.read::<u16>(addr as u64) as u32,
-            machine.read::<u16>(addr.wrapping_add(2) as u64),
-            machine.read::<u16>(addr.wrapping_add(4) as u64) as u32,
-        )
-    };
-    let new_sp = if stack_is_32 {
-        sp_in.wrapping_add(frame_size)
-    } else {
-        (sp_in & !0xFFFF) | ((sp_in as u16).wrapping_add(frame_size as u16) as u32)
-    };
-    regs.set_sp32(new_sp);
-    frame
-}
-
 pub use machine::vsb::SbDevice;
 pub use machine::vga::physical_vga_present;
 pub(crate) use machine::vga::release_fullscreen;
@@ -118,6 +82,7 @@ use crate::kernel::bios_display::{DosVideo, EmulatedVga};
 pub use dfs::{c_root, set_c_root};
 pub(crate) use dfs::{configure_c_root, DFS_PATH_MAX, vfs_to_dos, extra_drive_prefix, drive_available};
 pub(crate) use dos::sync_dfs_from_dll;
+pub(super) use dos::publish_locale_to_dll;
 
 /// Look up `KEY` in a DOS environment block (the RETROOS.INI master
 /// env). Startup reads boot policy out of it — `SB_AUDIO=` — before any
@@ -702,10 +667,7 @@ fn interrupt_vector(mode: crate::UserMode, cs: u16, regs: &Regs, trap_vector: u8
     }
     match rom_trap_kind(mode, cs, ip) {
         Some(RomTrap::Vec(v)) => Some(u32::from(v)),
-        Some(RomTrap::Ctrl(slot)) => match slot {
-            dos::ControlSlot::PmdosInt10 => Some(0x10),
-            _ => None, // internal control/return trampoline
-        },
+        Some(RomTrap::Ctrl(_)) => None, // internal control/return trampoline
         None => Some(u32::from(trap_vector)),
     }
 }
@@ -761,7 +723,7 @@ fn dispatch_rom_trap<A: crate::Core>(
     let cs = if mode == UserMode::VM86 { machine::vm86_cs(regs) } else { regs.code_seg() };
     trace_interrupt(mode, cs, regs, 3);
     match (mode, trap) {
-        (UserMode::VM86, RomTrap::Vec(_))     => dos::rm_vector_dispatch(machine, bios_display, kt, dos, regs),
+        (UserMode::VM86, RomTrap::Vec(_))     => dos::rm_vector_dispatch(machine, regs),
         (UserMode::VM86, RomTrap::Ctrl(slot)) => dos::rm_ctrl_dispatch(machine, kt, dos, regs, slot),
         (_, RomTrap::Vec(_))                  => { enter_user_irq(machine, regs, 5, 0); thread::KernelAction::Done }
         (_, RomTrap::Ctrl(slot))              => dpmi::pm_stub_dispatch(machine, bios_display, kt, dos, regs, slot),
@@ -1111,9 +1073,6 @@ fn handle_event_inner<A: crate::Core>(
                         // Non-0x31 vector fallback from `dpmi_vec_fallback` (`0x0800`):
                         // `[SS:SP]` holds 4-byte vector + caller's 12-byte 32-bit IRET frame.
                         let vec = crate::kernel::user_int::pop_dpmi_vec_fallback(machine, &dos.ldt[..], regs);
-                        if vec == 0x10 {
-                            return dos::pmdos_int10_handler(machine, bios_display, dos, regs);
-                        }
                         enter_user_irq(machine, regs, 4, u32::from(vec));
                         return thread::KernelAction::Done;
                     }
@@ -1121,12 +1080,6 @@ fn handle_event_inner<A: crate::Core>(
                         // Chainable default handler fallback from `dpmi_chain_fallback` (`0x0804`):
                         // `[SS:SP]` holds 4-byte vector on top of a `client_use32`-sized IRET frame.
                         let vec = crate::kernel::user_int::pop_dpmi_chain_fallback(machine, &dos.ldt[..], regs);
-                        if vec == 0x10 {
-                            return dos::pmdos_int10_handler(machine, bios_display, dos, regs);
-                        }
-                        if vec == 0x21 && dos.pm_dos {
-                            return dos::pmdos_int21_handler(machine, bios_display, kt, dos, regs);
-                        }
                         enter_user_irq(machine, regs, 2, u32::from(vec));
                         return thread::KernelAction::Done;
                     }

@@ -290,7 +290,6 @@ pub(crate) const fn vector_slot_off(vector: u8) -> u16 {
 pub(crate) enum ControlSlot {
     ResumeContinuation,
     MouseCbRet,
-    PmdosInt10,
 }
 
 impl ControlSlot {
@@ -298,7 +297,6 @@ impl ControlSlot {
         match self {
             Self::ResumeContinuation => 0x02,
             Self::MouseCbRet => 0x13,
-            Self::PmdosInt10 => 0x1A,
         }
     }
 
@@ -306,7 +304,6 @@ impl ControlSlot {
         match id {
             0x02 => Some(Self::ResumeContinuation),
             0x13 => Some(Self::MouseCbRet),
-            0x1A => Some(Self::PmdosInt10),
             _ => None,
         }
     }

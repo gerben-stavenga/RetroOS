@@ -29,7 +29,7 @@ pub(in crate::kernel::dos) use self::descriptors::{
 #[inline(never)]
 pub(in crate::kernel::dos) fn pm_stub_dispatch<A: crate::Core>(
     machine: &mut A,
-    bios_display: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
+    _bios_display: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
     _kt: &mut thread::KernelThread<A>,
     dos: &mut thread::DosState<A>,
     regs: &mut Regs,
@@ -37,9 +37,6 @@ pub(in crate::kernel::dos) fn pm_stub_dispatch<A: crate::Core>(
 ) -> thread::KernelAction {
     use dos::ControlSlot;
     match slot {
-        ControlSlot::PmdosInt10 => {
-            super::dosabi::pmdos_int10_handler(machine, bios_display, dos, regs)
-        }
         ControlSlot::ResumeContinuation => {
             super::enter_user_irq(machine, regs, 1, 0);
             thread::KernelAction::Done

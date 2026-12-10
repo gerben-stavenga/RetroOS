@@ -2460,16 +2460,31 @@ fn handle_dos_int21(
             *flags &= !EFLAGS_CF;
             true
         }
-        // AH=66h AL=01h: Get global code page (0 traps!). AL=02h falls back to kernel for font swap.
+        // AH=66h: Get (AL=01h) / Set (AL=02h) global code page.
         0x66 => {
-            if (*eax & 0xFF) == 0x01 {
-                *ebx = (*ebx & !0xFFFF) | dos_data().codepage as u32;
-                *edx = (*edx & !0xFFFF) | dos_data().oem_codepage as u32;
-                *flags &= !EFLAGS_CF;
-                true
-            } else {
-                false
+            match (*eax & 0xFF) as u8 {
+                0x01 => {
+                    *ebx = (*ebx & !0xFFFF) | dos_data().codepage as u32;
+                    *edx = (*edx & !0xFFFF) | dos_data().oem_codepage as u32;
+                    *flags &= !EFLAGS_CF;
+                }
+                0x02 => {
+                    let id = *ebx & 0xFFFF;
+                    if os_syscall3(dos_abi::SYS_DISPLAY, dos_abi::DISPLAY_SET_CODEPAGE, id, 0) == 0 {
+                        *flags &= !EFLAGS_CF;
+                    } else {
+                        *eax = (*eax & !0xFFFF) | 0x26;
+                        dos_data().last_error = 0x26;
+                        *flags |= EFLAGS_CF;
+                    }
+                }
+                _ => {
+                    *eax = (*eax & !0xFFFF) | 1;
+                    dos_data().last_error = 1;
+                    *flags |= EFLAGS_CF;
+                }
             }
+            true
         }
         // AH=55h: Create child PSP (DX=child seg, SI=top of mem) — pure MCB+PSP (0 traps!).
         0x55 => {
