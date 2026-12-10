@@ -907,6 +907,11 @@ fn handle_linux_rt_int3<A: crate::Core>(
                 }
             }
         }
+        16 => signals::sigaction_ipc(machine, linux, a1 as usize, a2 != 0),
+        17 => signals::sigprocmask_ipc(machine, kt, linux, a1, a2 != 0),
+        18 => signals::sigaltstack_ipc(machine, kt, linux, a1 != 0, a2),
+        19 => return signals::sigreturn_ipc(machine, kt, linux, regs, a1 != 0),
+        20 => return thread::KernelAction::Exit(-11),
         0x100 => {
             // SYS_LINUX32_LEGACY: 32-bit syscall forwarded from Ring-3 linux-vdso32.so.
             let ipc = machine.ipc();
@@ -1237,7 +1242,7 @@ fn dispatch_nr_64<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread
         10  => if a.a0 >= high_memory::START { high_memory::change(machine, a, 1) } else { sys_mprotect(machine, linux, a) },
         11  => sys_munmap(machine, linux, a),
         12  => sys_brk(machine, linux, a),
-        13 | 14 | 15 | 131 => signals::call(machine, kt, linux, regs, nr, a),
+        // rt_sigaction(13) / rt_sigprocmask(14) / rt_sigreturn(15) / sigaltstack(131) in Ring-3 linux-vdso.so
         16  => sys_ioctl(machine, kt, linux, a),
         // pread64(17) / pwrite64(18) / readv(19) / writev(20) handled in Ring-3 linux-vdso.so
         21  => sys_access(machine, &kt.fds[..], &mut kt.vcpu, linux, a),

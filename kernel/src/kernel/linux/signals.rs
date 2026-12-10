@@ -1,6 +1,6 @@
 //! Linux x86-64 signal frames, masks and rt_sigreturn ABI.
 use arch_abi::eflags;
-use super::{Args, LinuxState, SyscallResult, async_io, high_memory, thread};
+use super::{LinuxState, async_io, high_memory, thread, vdso};
 use crate::Regs;
 use alloc::{collections::BTreeMap, vec::Vec};
 
@@ -121,114 +121,182 @@ pub(super) fn exec(state: &State, parent: i32, process: i32) -> State {
         state.locals.get(&parent).map_or(0, |local| local.mask);
     copy
 }
-pub(super) fn call<A: crate::Core>(
+/// IPC primitive for Ring-3 `rt_sigaction` (zero `GuestBytes`).
+pub(super) fn sigaction_ipc<A: crate::Core>(
+    machine: &mut A,
+    linux: &mut LinuxState,
+    sig: usize,
+    has_new: bool,
+) -> i32 {
+    if sig == 0 || sig > 64 || (has_new && matches!(sig, 9 | 19)) {
+        return -22;
+    }
+    let state = &mut linux.signals;
+    let new = if has_new {
+        let ipc = machine.ipc();
+        Some(Action {
+            handler: word(ipc, 0),
+            flags: word(ipc, 8),
+            restorer: word(ipc, 16),
+            mask: word(ipc, 24) & !UNBLOCKABLE,
+        })
+    } else {
+        None
+    };
+    let old = state.actions[sig];
+    let ipc = machine.ipc();
+    for (i, value) in [old.handler, old.flags, old.restorer, old.mask].iter().enumerate() {
+        put(ipc, i * 8, &value.to_le_bytes());
+    }
+    if let Some(action) = new {
+        state.actions[sig] = action;
+    }
+    0
+}
+
+/// IPC primitive for Ring-3 `rt_sigprocmask` (zero `GuestBytes`).
+pub(super) fn sigprocmask_ipc<A: crate::Core>(
+    machine: &mut A,
+    kt: &thread::KernelThread<A>,
+    linux: &mut LinuxState,
+    how: u32,
+    has_new: bool,
+) -> i32 {
+    if has_new && how > 2 {
+        return -22;
+    }
+    let tid = async_io::current_id(&linux.async_io, kt.tid);
+    let new = if has_new { Some(word(machine.ipc(), 0)) } else { None };
+    let local = linux.signals.locals.entry(tid).or_default();
+    let old = local.mask;
+    machine.ipc()[0..8].copy_from_slice(&old.to_le_bytes());
+    if let Some(mask) = new {
+        local.mask = match how {
+            0 => local.mask | mask,
+            1 => local.mask & !mask,
+            _ => mask,
+        } & !UNBLOCKABLE;
+    }
+    0
+}
+
+/// IPC primitive for Ring-3 `sigaltstack` (zero `GuestBytes`).
+pub(super) fn sigaltstack_ipc<A: crate::Core>(
+    machine: &mut A,
+    kt: &thread::KernelThread<A>,
+    linux: &mut LinuxState,
+    has_new: bool,
+    new_flags: u32,
+) -> i32 {
+    let tid = async_io::current_id(&linux.async_io, kt.tid);
+    let ipc = machine.ipc();
+    let new_stack = word(ipc, 0);
+    let new_size = word(ipc, 8);
+    let user_rsp = word(ipc, 16);
+    let old = linux.signals.locals.get(&tid).copied().unwrap_or_default();
+    let active = on_stack(old, user_rsp);
+    let new = if has_new {
+        if active {
+            return -1;
+        }
+        if new_flags != 0 && new_flags != 2 {
+            return -22;
+        }
+        if new_flags == 0 && new_size < 2048 {
+            return -12;
+        }
+        if new_flags == 0 && !high_memory::range(new_stack, new_size) {
+            return -14;
+        }
+        Some(if new_flags == 2 {
+            Local {
+                mask: old.mask,
+                ..Local::default()
+            }
+        } else {
+            Local { stack: new_stack, size: new_size, ..old }
+        })
+    } else {
+        None
+    };
+    let old_flags = if old.size == 0 { 2u32 } else { u32::from(active) };
+    let ipc = machine.ipc();
+    put(ipc, 0, &old.stack.to_le_bytes());
+    put(ipc, 8, &old.size.to_le_bytes());
+    put(ipc, 16, &old_flags.to_le_bytes());
+    if let Some(local) = new {
+        linux.signals.locals.insert(tid, local);
+    }
+    0
+}
+
+/// IPC primitive for Ring-3 `rt_sigreturn` (zero `GuestBytes`).
+pub(super) fn sigreturn_ipc<A: crate::Core>(
     machine: &mut A,
     kt: &thread::KernelThread<A>,
     linux: &mut LinuxState,
     regs: &mut Regs,
-    nr: u32,
-    a: &Args,
-) -> SyscallResult {
+    has_fp: bool,
+) -> thread::KernelAction {
     let tid = async_io::current_id(&linux.async_io, kt.tid);
     let state = &mut linux.signals;
-    if nr == 15 {
-        return match restore(machine, state, tid, regs) {
-            Some(value) => SyscallResult::val64(value),
-            None => SyscallResult::act(0, thread::KernelAction::Exit(-11)),
-        };
-    }
-    let result = match nr {
-        13 => {
-            let sig = a.a0 as usize;
-            if a.a0 > 64 || sig == 0 || a.a3 != 8 || (a.a1 != 0 && matches!(sig, 9 | 19)) {
-                return SyscallResult::val(-22);
-            }
-            let new = if a.a1 != 0 {
-                let mut bytes = [0; 32];
-                if !high_memory::copy_from(machine, a.a1, &mut bytes) { return SyscallResult::val(-14); }
-                Some(Action { handler: word(&bytes, 0), flags: word(&bytes, 8), restorer: word(&bytes, 16), mask: word(&bytes, 24) })
-            } else { None };
-            let old = state.actions[sig];
-            if a.a2 != 0 {
-                let mut bytes = [0; 32];
-                for (i, value) in [old.handler, old.flags, old.restorer, old.mask].iter().enumerate() {
-                    put(&mut bytes, i * 8, &value.to_le_bytes());
-                }
-                if !high_memory::copy_to(machine, a.a2, &bytes) { return SyscallResult::val(-14); }
-            }
-            if let Some(mut action) = new {
-                action.mask &= !UNBLOCKABLE;
-                state.actions[sig] = action;
-            }
-            0
-        }
-        14 => {
-            if a.a3 != 8 || (a.a1 != 0 && a.a0 > 2) {
-                return SyscallResult::val(-22);
-            }
-            let new = if a.a1 != 0 {
-                let mut bytes = [0; 8];
-                if !super::high_memory::copy_from(machine, a.a1, &mut bytes) { return SyscallResult::val(-14); }
-                Some(u64::from_le_bytes(bytes))
-            } else { None };
-            let local = state.locals.entry(tid).or_default();
-            if a.a2 != 0 && !super::high_memory::copy_to(machine, a.a2, &local.mask.to_le_bytes()) { return SyscallResult::val(-14); }
-            if let Some(mask) = new {
-                local.mask = match a.a0 {
-                    0 => local.mask | mask,
-                    1 => local.mask & !mask,
-                    _ => mask,
-                } & !UNBLOCKABLE;
-            }
-            0
-        }
-        131 => {
-            let old = state.locals.get(&tid).copied().unwrap_or_default();
-            let active = on_stack(old, regs.frame.rsp);
-            let new = if a.a0 != 0 {
-                if active {
-                    return SyscallResult::val(-1);
-                }
-                let mut bytes = [0; 24];
-                if !high_memory::copy_from(machine, a.a0, &mut bytes) { return SyscallResult::val(-14); }
-                let flags = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
-                let stack = u64::from_le_bytes(bytes[..8].try_into().unwrap());
-                let size = u64::from_le_bytes(bytes[16..].try_into().unwrap());
-                if flags != 0 && flags != 2 {
-                    return SyscallResult::val(-22);
-                }
-                if flags == 0 && size < 2048 {
-                    return SyscallResult::val(-12);
-                }
-                if flags == 0 && !high_memory::range(stack, size) {
-                    return SyscallResult::val(-14);
-                }
-                Some(if flags == 2 {
-                    Local {
-                        mask: old.mask,
-                        ..Local::default()
-                    }
-                } else {
-                    Local { stack, size, ..old }
-                })
-            } else {
-                None
-            };
-            if a.a1 != 0 {
-                let mut bytes = [0; 24];
-                bytes[..8].copy_from_slice(&old.stack.to_le_bytes());
-                bytes[8..12].copy_from_slice(&(if old.size == 0 { 2 } else { u32::from(active) }).to_le_bytes());
-                bytes[16..].copy_from_slice(&old.size.to_le_bytes());
-                if !high_memory::copy_to(machine, a.a1, &bytes) { return SyscallResult::val(-14); }
-            }
-            if let Some(local) = new {
-                state.locals.insert(tid, local);
-            }
-            0
-        }
-        _ => -38,
+    let base = word(machine.ipc(), 960);
+    let Some(index) = state.frames.iter().rposition(|frame| frame.tid == tid) else {
+        return thread::KernelAction::Exit(-11);
     };
-    SyscallResult::val(result)
+    if state.frames[index].base != base {
+        return thread::KernelAction::Exit(-11);
+    }
+    let mut general = [0u64; 23];
+    let saved_mask;
+    {
+        let ipc = machine.ipc();
+        for (i, value) in general.iter_mut().enumerate() {
+            *value = word(ipc, MC + i * 8);
+        }
+        saved_mask = word(ipc, MASK);
+    }
+    if !valid(general[16], 1) || !valid(general[15], 1) {
+        return thread::KernelAction::Exit(-11);
+    }
+    let mut fx = machine.clean_fx_template();
+    if has_fp {
+        let Some(bytes) = A::fx_state_bytes_mut(&mut fx) else {
+            return thread::KernelAction::Exit(-11);
+        };
+        let allowed = u32::from_le_bytes(bytes[28..32].try_into().unwrap());
+        let allowed = if allowed == 0 { 0xffbf } else { allowed };
+        bytes.copy_from_slice(&machine.ipc()[1024..1024 + 512]);
+        let mxcsr = u32::from_le_bytes(bytes[24..28].try_into().unwrap());
+        if mxcsr & !allowed != 0 {
+            return thread::KernelAction::Exit(-11);
+        }
+    }
+    let original = state.frames.remove(index).regs;
+    *regs = original;
+    regs.r8 = general[0];
+    regs.r9 = general[1];
+    regs.r10 = general[2];
+    regs.r11 = general[3];
+    regs.r12 = general[4];
+    regs.r13 = general[5];
+    regs.r14 = general[6];
+    regs.r15 = general[7];
+    regs.rdi = general[8];
+    regs.rsi = general[9];
+    regs.rbp = general[10];
+    regs.rbx = general[11];
+    regs.rdx = general[12];
+    regs.rax = general[13];
+    regs.rcx = general[14];
+    regs.frame.rsp = general[15];
+    regs.frame.rip = general[16];
+    const USER_FLAGS: u64 = (eflags::STATUS_MASK | eflags::TF_FLAG | eflags::DF_FLAG
+        | eflags::NT_FLAG | eflags::RF_FLAG | eflags::AC_FLAG | eflags::ID_FLAG) as u64;
+    regs.frame.rflags = (original.frame.rflags & !USER_FLAGS) | (general[17] & USER_FLAGS);
+    state.locals.entry(tid).or_default().mask = saved_mask & !UNBLOCKABLE;
+    machine.switch_fx(&mut fx);
+    thread::KernelAction::Done
 }
 
 pub(super) fn deliver_fault<A: crate::Core>(
@@ -292,7 +360,7 @@ fn deliver_frame<A: crate::Core>(
     addr: u64,
     status: i32,
 ) -> bool {
-    if regs.mode() != crate::UserMode::Mode64 {
+    if regs.mode() != crate::UserMode::Mode64 || linux.vdso_base == 0 {
         return false;
     }
     let fault = signal == 11 && matches!(code, 1 | 2);
@@ -380,9 +448,13 @@ fn deliver_frame<A: crate::Core>(
     }
     put(&mut frame, INFO + 24, &status.to_le_bytes());
     put(&mut frame, FP, &image);
-    if !high_memory::copy_to(machine, base, &frame) {
-        return false;
-    }
+    let ipc = machine.ipc();
+    ipc[0..FRAME_SIZE].copy_from_slice(&frame);
+    put(ipc, 960, &base.to_le_bytes());
+    put(ipc, 968, &action.handler.to_le_bytes());
+    put(ipc, 976, &(signal as u64).to_le_bytes());
+    put(ipc, 984, &(base + INFO as u64).to_le_bytes());
+    put(ipc, 992, &(base + UC as u64).to_le_bytes());
     state.frames.push(Frame {
         tid,
         base,
@@ -400,13 +472,10 @@ fn deliver_frame<A: crate::Core>(
     if action.flags & SA_RESETHAND != 0 {
         state.actions[signal] = Action::default();
     }
-    regs.frame.rsp = base;
-    regs.frame.rip = action.handler;
+    let (entry_rip, entry_rsp) = vdso::sigdeliver_rip_rsp(linux.vdso_base);
+    regs.frame.rip = entry_rip;
+    regs.frame.rsp = entry_rsp;
     regs.frame.rflags &= !u64::from(eflags::TF_FLAG | eflags::DF_FLAG); // clear TF and DF on handler entry
-    regs.rdi = signal as u64;
-    regs.rsi = base + INFO as u64;
-    regs.rdx = base + UC as u64;
-    regs.rax = 0;
     true
 }
 
@@ -417,65 +486,4 @@ pub(super) fn deliver_child_exit<A: crate::Core>(
     let signaled = (-64..0).contains(&exit_code);
     let status = if signaled { -exit_code } else { exit_code & 0xff };
     deliver_frame(machine, linux, process, regs, 17, if signaled { 2 } else { 1 }, child as u64, status)
-}
-
-fn restore<A: crate::Core>(
-    machine: &mut A,
-    state: &mut State,
-    tid: i32,
-    regs: &mut Regs,
-) -> Option<i64> {
-    let base = regs.frame.rsp.checked_sub(8)?;
-    let index = state.frames.iter().rposition(|frame| frame.tid == tid)?;
-    let mut frame = [0u8; FRAME_SIZE];
-    if state.frames[index].base != base || !high_memory::copy_from(machine, base, &mut frame) {
-        return None;
-    }
-    let mut general = [0u64; 23];
-    for (i, value) in general.iter_mut().enumerate() {
-        *value = word(&frame, MC + i * 8);
-    }
-    if !valid(general[16], 1) || !valid(general[15], 1) {
-        return None;
-    }
-    let ptr = word(&frame, MC + 184);
-    let mut fx = machine.clean_fx_template();
-    if ptr != 0 {
-        let bytes = A::fx_state_bytes_mut(&mut fx)?;
-        let allowed = u32::from_le_bytes(bytes[28..32].try_into().unwrap());
-        let allowed = if allowed == 0 { 0xffbf } else { allowed };
-        if !valid(ptr, 512) || !high_memory::copy_from(machine, ptr, bytes) {
-            return None;
-        }
-        let mxcsr = u32::from_le_bytes(bytes[24..28].try_into().unwrap());
-        // Reserved MXCSR bits cause #GP in FXRSTOR; never pass them to arch.
-        if mxcsr & !allowed != 0 {
-            return None;
-        }
-    }
-    let original = state.frames.remove(index).regs;
-    *regs = original;
-    regs.r8 = general[0];
-    regs.r9 = general[1];
-    regs.r10 = general[2];
-    regs.r11 = general[3];
-    regs.r12 = general[4];
-    regs.r13 = general[5];
-    regs.r14 = general[6];
-    regs.r15 = general[7];
-    regs.rdi = general[8];
-    regs.rsi = general[9];
-    regs.rbp = general[10];
-    regs.rbx = general[11];
-    regs.rdx = general[12];
-    regs.rax = general[13];
-    regs.rcx = general[14];
-    regs.frame.rsp = general[15];
-    regs.frame.rip = general[16];
-    const USER_FLAGS: u64 = (eflags::STATUS_MASK | eflags::TF_FLAG | eflags::DF_FLAG
-        | eflags::NT_FLAG | eflags::RF_FLAG | eflags::AC_FLAG | eflags::ID_FLAG) as u64;
-    regs.frame.rflags = (original.frame.rflags & !USER_FLAGS) | (general[17] & USER_FLAGS);
-    state.locals.entry(tid).or_default().mask = word(&frame, MASK) & !UNBLOCKABLE;
-    machine.switch_fx(&mut fx);
-    Some(regs.rax as i64)
 }

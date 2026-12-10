@@ -41,6 +41,16 @@ const SYS_LINUX_READ_CHUNK: u32 = 12;
 const SYS_LINUX_ITIMER: u32 = 13;
 const SYS_LINUX_SENDMSG: u32 = 14;
 const SYS_LINUX_RECVMSG: u32 = 15;
+#[cfg(target_arch = "x86_64")]
+const SYS_LINUX_SIGACTION: u32 = 16;
+#[cfg(target_arch = "x86_64")]
+const SYS_LINUX_SIGPROCMASK: u32 = 17;
+#[cfg(target_arch = "x86_64")]
+const SYS_LINUX_SIGALTSTACK: u32 = 18;
+#[cfg(target_arch = "x86_64")]
+const SYS_LINUX_SIGRETURN: u32 = 19;
+#[cfg(target_arch = "x86_64")]
+const SYS_LINUX_SIGFAULT: u32 = 20;
 #[cfg(target_arch = "x86")]
 const SYS_LINUX32_LEGACY: u32 = 0x100;
 
@@ -1309,6 +1319,140 @@ fn sys_recvmsg(fd: u32, hdr_ptr: usize, flags: u32) -> i64 {
     orig_len
 }
 
+// ---------------------------------------------------------------------------
+// Signals: rt_sigaction(13), rt_sigprocmask(14), rt_sigreturn(15), sigaltstack(131)
+// ---------------------------------------------------------------------------
+
+#[cfg(target_arch = "x86_64")]
+fn sys_rt_sigaction(sig: u64, act: usize, oldact: usize, sigsetsize: u64) -> i64 {
+    if sig == 0 || sig > 64 || sigsetsize != 8 || (act != 0 && matches!(sig, 9 | 19)) {
+        return -EINVAL;
+    }
+    if act != 0 {
+        let mut raw = [0u8; 32];
+        if !copy_from_user(&mut raw, act) {
+            return -EFAULT;
+        }
+        for i in 0..4 {
+            let v = u64::from_le_bytes(raw[i * 8..(i + 1) * 8].try_into().unwrap());
+            ipc_write_u64(i * 8, v);
+        }
+    }
+    let rc = unsafe {
+        linux_os_syscall(SYS_LINUX_SIGACTION, sig as u32, u32::from(act != 0), 0, 0, 0)
+    };
+    if rc < 0 {
+        return rc as i64;
+    }
+    if oldact != 0 {
+        let mut out = [0u8; 32];
+        for i in 0..4 {
+            out[i * 8..(i + 1) * 8].copy_from_slice(&ipc_read_u64(i * 8).to_le_bytes());
+        }
+        if !copy_to_user(oldact, &out) {
+            return -EFAULT;
+        }
+    }
+    0
+}
+
+#[cfg(target_arch = "x86_64")]
+fn sys_rt_sigprocmask(how: u64, set: usize, oldset: usize, sigsetsize: u64) -> i64 {
+    if sigsetsize != 8 || (set != 0 && how > 2) {
+        return -EINVAL;
+    }
+    if set != 0 {
+        let Some(mask) = read_user_u64(set) else {
+            return -EFAULT;
+        };
+        ipc_write_u64(0, mask);
+    }
+    let rc = unsafe {
+        linux_os_syscall(SYS_LINUX_SIGPROCMASK, how as u32, u32::from(set != 0), 0, 0, 0)
+    };
+    if rc < 0 {
+        return rc as i64;
+    }
+    if oldset != 0 {
+        let old = ipc_read_u64(0);
+        if !write_user_u64(oldset, old) {
+            return -EFAULT;
+        }
+    }
+    0
+}
+
+#[cfg(target_arch = "x86_64")]
+fn sys_sigaltstack(ss: usize, old_ss: usize, user_rsp: u64) -> i64 {
+    let mut new_flags = 0u32;
+    let mut new_stack = 0u64;
+    let mut new_size = 0u64;
+    if ss != 0 {
+        let mut raw = [0u8; 24];
+        if !copy_from_user(&mut raw, ss) {
+            return -EFAULT;
+        }
+        new_stack = u64::from_le_bytes(raw[0..8].try_into().unwrap());
+        new_flags = u32::from_le_bytes(raw[8..12].try_into().unwrap());
+        new_size = u64::from_le_bytes(raw[16..24].try_into().unwrap());
+        if new_flags != 0 && new_flags != 2 {
+            return -EINVAL;
+        }
+        if new_flags == 0 && new_size < 2048 {
+            return -12; // ENOMEM
+        }
+        if new_flags == 0 && !valid_range(new_stack as usize, new_size as usize) {
+            return -EFAULT;
+        }
+    }
+    ipc_write_u64(0, new_stack);
+    ipc_write_u64(8, new_size);
+    ipc_write_u64(16, user_rsp);
+    let rc = unsafe {
+        linux_os_syscall(SYS_LINUX_SIGALTSTACK, u32::from(ss != 0), new_flags, 0, 0, 0)
+    };
+    if rc < 0 {
+        return rc as i64;
+    }
+    if old_ss != 0 {
+        let mut out = [0u8; 24];
+        out[0..8].copy_from_slice(&ipc_read_u64(0).to_le_bytes());
+        out[8..12].copy_from_slice(&ipc_read_u32(16).to_le_bytes());
+        out[16..24].copy_from_slice(&ipc_read_u64(8).to_le_bytes());
+        if !copy_to_user(old_ss, &out) {
+            return -EFAULT;
+        }
+    }
+    0
+}
+
+#[cfg(target_arch = "x86_64")]
+fn sys_rt_sigreturn(user_rsp: u64) -> i64 {
+    const FRAME_SIZE: usize = 952;
+    const MC_FPSTATE: usize = 8 + 40 + 184;
+    let Some(base) = user_rsp.checked_sub(8) else {
+        unsafe { linux_os_syscall(SYS_LINUX_SIGFAULT, 0, 0, 0, 0, 0) };
+        return -EFAULT;
+    };
+    let ipc = unsafe { core::slice::from_raw_parts_mut(IPC_VA as *mut u8, IPC_CHUNK) };
+    if !copy_from_user(&mut ipc[0..FRAME_SIZE], base as usize) {
+        unsafe { linux_os_syscall(SYS_LINUX_SIGFAULT, 0, 0, 0, 0, 0) };
+        return -EFAULT;
+    }
+    let fp_ptr = ipc_read_u64(MC_FPSTATE);
+    let mut has_fp = 0u32;
+    if fp_ptr != 0 {
+        if !copy_from_user(&mut ipc[1024..1024 + 512], fp_ptr as usize) {
+            unsafe { linux_os_syscall(SYS_LINUX_SIGFAULT, 0, 0, 0, 0, 0) };
+            return -EFAULT;
+        }
+        has_fp = 1;
+    }
+    ipc_write_u64(960, base);
+    // On success, kernel restores regs directly to interrupted RIP and never returns here.
+    (unsafe { linux_os_syscall(SYS_LINUX_SIGRETURN, has_fp, 0, 0, 0, 0) }) as i64
+}
+
 #[cfg(target_arch = "x86_64")]
 #[unsafe(no_mangle)]
 pub extern "C" fn linux_dispatch64(frame: *mut SyscallFrame) -> i64 {
@@ -1316,6 +1460,9 @@ pub extern "C" fn linux_dispatch64(frame: *mut SyscallFrame) -> i64 {
     match f.nr {
         0 => sys_read(f.a0 as u32, f.a1 as usize, f.a2 as usize),
         1 => sys_write(f.a0 as u32, f.a1 as usize, f.a2 as usize),
+        13 => sys_rt_sigaction(f.a0, f.a1 as usize, f.a2 as usize, f.a3),
+        14 => sys_rt_sigprocmask(f.a0, f.a1 as usize, f.a2 as usize, f.a3),
+        15 => sys_rt_sigreturn(f.user_rsp),
         17 => sys_pread64(f.a0 as u32, f.a1 as usize, f.a2 as usize, f.a3),
         18 => sys_pwrite64(f.a0 as u32, f.a1 as usize, f.a2 as usize, f.a3),
         19 => sys_readv(f.a0 as u32, f.a1 as usize, f.a2 as usize),
@@ -1329,6 +1476,7 @@ pub extern "C" fn linux_dispatch64(frame: *mut SyscallFrame) -> i64 {
         96 => sys_gettimeofday(f.a0 as usize, f.a1 as usize, true),
         97 => sys_getrlimit(f.a0, f.a1 as usize, true),
         99 => sys_sysinfo(f.a0 as usize, true),
+        131 => sys_sigaltstack(f.a0 as usize, f.a1 as usize, f.user_rsp),
         137 => sys_statfs(f.a0 as usize, f.a1 as usize, f.a2 as usize, true, false, false),
         138 => sys_statfs(f.a0 as usize, f.a1 as usize, f.a2 as usize, true, true, false),
         201 => sys_time(f.a0 as usize, true),

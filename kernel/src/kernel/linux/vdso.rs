@@ -86,8 +86,16 @@ pub(super) fn install32<A: crate::Core>(
 pub(super) fn handles_syscall64(nr: u64) -> bool {
     matches!(
         nr,
-        0 | 1 | 17 | 18 | 19 | 20 | 36 | 38 | 46 | 47 | 63 | 72 | 96 | 97 | 99
-            | 137 | 138 | 201 | 228 | 229 | 302 | 307 | 318
+        0 | 1 | 13 | 14 | 15 | 17 | 18 | 19 | 20 | 36 | 38 | 46 | 47 | 63 | 72 | 96 | 97 | 99
+            | 131 | 137 | 138 | 201 | 228 | 229 | 302 | 307 | 318
+    )
+}
+
+#[inline]
+pub(super) fn sigdeliver_rip_rsp(vdso_base: usize) -> (u64, u64) {
+    (
+        (vdso_base + LINUX_SIGDELIVER_ENTRY) as u64,
+        (vdso_base + LINUX_RT_STACK_TOP) as u64,
     )
 }
 

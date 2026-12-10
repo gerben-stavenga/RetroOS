@@ -63,6 +63,7 @@ genrule(
         set -euo pipefail
         nm -n $(location :linux_vdso) | awk '
             $$3 == "linux_syscall64_entry" { print "pub const LINUX_SYSCALL64_ENTRY: usize = 0x" $$1 ";" }
+            $$3 == "linux_sigdeliver_entry"{ print "pub const LINUX_SIGDELIVER_ENTRY: usize = 0x" $$1 ";" }
             $$3 == "linux_clock_data"      { print "pub const LINUX_CLOCK_DATA: usize = 0x" $$1 ";" }
             $$3 == "linux_rt_data"         { print "pub const LINUX_RT_DATA: usize = 0x" $$1 ";" }
             $$3 == "linux_uaccess_start"   { print "pub const LINUX_UACCESS_START: usize = 0x" $$1 ";" }

@@ -171,6 +171,42 @@ linux_syscall64_entry:
     jmp rcx
 
 ; ---------------------------------------------------------------------------
+; Ring-3 x86-64 signal delivery trampoline.
+;
+; Kernel placed the 952-byte Linux signal frame in IPC_VA[0..952] and metadata:
+;   IPC_VA[960..968] = base (target user RSP)
+;   IPC_VA[968..976] = handler RIP
+;   IPC_VA[976..984] = signal number (rdi)
+;   IPC_VA[984..992] = siginfo ptr (rsi)
+;   IPC_VA[992..1000] = ucontext ptr (rdx)
+; and entered here with RSP = __linux_rt_stack_top.
+; Copies the frame to `base` via fault-safe linux_uaccess_copy, then enters
+; the signal handler directly. On copy fault, traps via int3 (SYS_LINUX_SIGFAULT=20).
+; ---------------------------------------------------------------------------
+align 16
+global linux_sigdeliver_entry
+linux_sigdeliver_entry:
+    mov eax, IPC_VA
+    mov rdi, [rax + 960]        ; dst = base
+    mov rsi, rax                ; src = IPC_VA
+    mov edx, 952                ; len = FRAME_SIZE
+    call linux_uaccess_copy
+    test eax, eax
+    jnz .sigfault
+    mov eax, IPC_VA
+    mov rsp, [rax + 960]        ; user signal RSP = base
+    mov r8,  [rax + 968]        ; handler RIP
+    mov rdi, [rax + 976]        ; arg0 = signal
+    mov rsi, [rax + 984]        ; arg1 = siginfo
+    mov rdx, [rax + 992]        ; arg2 = ucontext
+    xor eax, eax
+    jmp r8
+.sigfault:
+    mov eax, 20                 ; SYS_LINUX_SIGFAULT
+    int3
+    ud2
+
+; ---------------------------------------------------------------------------
 ; Fault-safe Ring-3 user-memory access helpers (Linux extable-style).
 ; Any #PF with RIP in [linux_uaccess_start, linux_uaccess_end) redirects to
 ; linux_uaccess_fault, which returns -1 without touching callee-saved regs.
