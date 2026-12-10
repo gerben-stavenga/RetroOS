@@ -83,12 +83,12 @@ pub(super) fn install32<A: crate::Core>(
 
 /// Returns true if 64-bit Linux syscall `nr` is handled in Ring-3 `linux-vdso.so`.
 /// Returns true if 64-bit Linux syscall `nr` is handled in Ring-3 `linux-vdso.so`.
-/// Only process/fork/exec creation (`fork`, `vfork`, `execve`, and non-`CLONE_VM`
-/// `clone`) enters the kernel directly with the caller's untouched user stack.
+/// Only fork/vfork and non-`CLONE_VM` `clone` enter the kernel directly with
+/// the caller's untouched user stack.
 #[inline]
 pub(super) fn handles_syscall64(nr: u64, a0: u64) -> bool {
     match nr {
-        57 | 58 | 59 => false,
+        57 | 58 => false,
         56 => a0 & 0x100 != 0 && a0 != 0x4111,
         _ => true,
     }

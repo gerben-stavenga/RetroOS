@@ -49,33 +49,6 @@ pub fn range(address: u64, length: u64) -> bool {
     address.checked_add(length).is_some_and(|end|
         (address != 0 || length == 0) && (end <= 0xc0000000 || address >= START && end <= END))
 }
-pub fn copy_to<A: crate::Core>(machine: &mut A, address: u64, bytes: &[u8]) -> bool {
-    if !range(address, bytes.len() as u64) { return false; }
-    let mut buffer = [0; 4096];
-    for (index, part) in bytes.chunks(buffer.len()).enumerate() {
-        buffer[..part.len()].copy_from_slice(part);
-        if !machine.high_copy(address + (index * buffer.len()) as u64, &mut buffer[..part.len()], true) { return false; }
-    }
-    true
-}
-pub fn copy_from<A: crate::Core>(machine: &mut A, address: u64, bytes: &mut [u8]) -> bool {
-    if !range(address, bytes.len() as u64) { return false; }
-    machine.high_copy(address, bytes, false)
-}
-
-/// Read a guest string without truncating high thread-stack pointers. Stop at
-/// page boundaries so a terminating NUL never requires the following page.
-pub(super) fn copy_cstr<A: crate::Core>(machine: &mut A, address: u64, bytes: &mut [u8]) -> Result<usize, i32> {
-    let mut offset = 0;
-    while offset < bytes.len() {
-        let pointer = address.checked_add(offset as u64).ok_or(-EFAULT)?;
-        let count = (4096 - (pointer & 4095) as usize).min(bytes.len() - offset);
-        if !copy_from(machine, pointer, &mut bytes[offset..offset + count]) { return Err(-EFAULT); }
-        if let Some(end) = bytes[offset..offset + count].iter().position(|&byte| byte == 0) { return Ok(offset + end); }
-        offset += count;
-    }
-    Ok(offset)
-}
 
 pub fn mmap<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, linux: &mut LinuxState, a: &Args) -> SyscallResult {
     if a.a0 < START && a.a1 <= 0xc0000000 && a.a0 <= u32::MAX as u64 {

@@ -97,6 +97,8 @@ const SYS_LINUX_EXIT: u32 = 57;
 const SYS_LINUX_WAIT4_POLL: u32 = 58;
 #[cfg(target_arch = "x86_64")]
 const SYS_LINUX_CLONE_VM: u32 = 59;
+const SYS_LINUX_EXECVE_STAGE: u32 = 60;
+const SYS_LINUX_EXECVE_GO: u32 = 61;
 #[cfg(target_arch = "x86")]
 const SYS_LINUX32_LEGACY: u32 = 0x100;
 
@@ -2928,6 +2930,86 @@ fn sys_clone_vm(frame: *const SyscallFrame) -> i64 {
     id as i64
 }
 
+fn stage_c_argv(op: u32, mut ptr: usize, budget: &mut usize) -> Result<(), i64> {
+    const MAX_STRING: usize = 32 * 4096;
+    const E2BIG: i64 = 7;
+    if ptr == 0 {
+        return Ok(());
+    }
+    let word = core::mem::size_of::<usize>();
+    loop {
+        let mut raw_ptr = [0u8; core::mem::size_of::<usize>()];
+        if !copy_from_user(&mut raw_ptr, ptr) {
+            return Err(-EFAULT);
+        }
+        let mut arg_ptr = usize::from_ne_bytes(raw_ptr);
+        if arg_ptr == 0 {
+            break;
+        }
+        // Charge 8 bytes even on i386 (can exec an ELF64).
+        *budget = match budget.checked_sub(8) {
+            Some(b) => b,
+            None => return Err(-E2BIG),
+        };
+        let mut str_len = 0usize;
+        loop {
+            let max_step = IPC_CHUNK
+                .min(4096 - (arg_ptr & 4095))
+                .min(MAX_STRING - str_len)
+                .min(*budget);
+            if max_step == 0 {
+                return Err(-E2BIG);
+            }
+            let ipc = unsafe { core::slice::from_raw_parts_mut(IPC_VA as *mut u8, max_step) };
+            let n = cstr_from_user(ipc.as_mut_ptr(), arg_ptr, max_step);
+            if n < 0 {
+                return Err(-EFAULT);
+            }
+            let n = n as usize;
+            let found_nul = n < max_step;
+            *budget -= n + usize::from(found_nul);
+            str_len += n;
+            let rc = unsafe {
+                linux_os_syscall(SYS_LINUX_EXECVE_STAGE, op, n as u32, u32::from(found_nul), 0, 0)
+            };
+            if rc < 0 {
+                return Err(rc as i64);
+            }
+            if found_nul {
+                break;
+            }
+            arg_ptr = match arg_ptr.checked_add(max_step) {
+                Some(p) => p,
+                None => return Err(-EFAULT),
+            };
+        }
+        ptr = match ptr.checked_add(word) {
+            Some(p) => p,
+            None => return Err(-EFAULT),
+        };
+    }
+    Ok(())
+}
+
+fn sys_execve(path_ptr: usize, argv_ptr: usize, envp_ptr: usize) -> i64 {
+    let path_len = match copy_path_to_ipc(0, path_ptr) {
+        Ok(n) => n,
+        Err(e) => return e,
+    };
+    let rc = unsafe { linux_os_syscall(SYS_LINUX_EXECVE_STAGE, 0, path_len as u32, 0, 0, 0) };
+    if rc < 0 {
+        return rc as i64;
+    }
+    let mut budget = 2 * 1024 * 1024;
+    if let Err(e) = stage_c_argv(1, argv_ptr, &mut budget) {
+        return e;
+    }
+    if let Err(e) = stage_c_argv(2, envp_ptr, &mut budget) {
+        return e;
+    }
+    (unsafe { linux_os_syscall(SYS_LINUX_EXECVE_GO, 0, 0, 0, 0, 0) }) as i64
+}
+
 #[cfg(target_arch = "x86_64")]
 #[unsafe(no_mangle)]
 pub extern "C" fn linux_dispatch64(frame: *mut SyscallFrame) -> i64 {
@@ -2982,6 +3064,7 @@ pub extern "C" fn linux_dispatch64(frame: *mut SyscallFrame) -> i64 {
         54 => sys_setsockopt(f.a0 as u32, f.a1 as u32, f.a2 as u32, f.a3 as usize, f.a4 as usize),
         55 => sys_getsockopt(f.a0 as u32, f.a1 as u32, f.a2 as u32, f.a3 as usize, f.a4 as usize),
         56 => sys_clone_vm(frame),
+        59 => sys_execve(f.a0 as usize, f.a1 as usize, f.a2 as usize),
         60 => sys_exit(false, f.a0 as u32),
         61 => sys_wait4(f.a0 as u32, f.a1 as usize, f.a2 as u32),
         62 => sys_kill(0, f.a0 as u32, f.a1 as u32, 0),
@@ -3099,6 +3182,7 @@ pub extern "C" fn linux_dispatch32(frame: *mut SyscallFrame32) -> i32 {
         8 => Some(sys_openat(AT_FDCWD, f.a0 as usize, 0x241, f.a1)),
         9 => Some(sys_dual_path_op(1, AT_FDCWD, f.a0 as usize, AT_FDCWD, f.a1 as usize, 0)),
         10 => Some(sys_path_op(1, AT_FDCWD, f.a0 as usize, 0, 0)),
+        11 => Some(sys_execve(f.a0 as usize, f.a1 as usize, f.a2 as usize)),
         12 => Some(sys_chdir(f.a0 as usize)),
         13 => Some(sys_time(f.a0 as usize, false)),
         15 => Some(sys_path_op(2, AT_FDCWD, f.a0 as usize, f.a1, 0)),

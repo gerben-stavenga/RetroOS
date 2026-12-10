@@ -118,6 +118,14 @@ pub fn render<A: crate::Core>(
     crate::kernel::term::present_on(machine, bios, display, desktop, endpoint);
 }
 
+#[derive(Default)]
+struct ExecStage {
+    path: alloc::vec::Vec<u8>,
+    argv: alloc::vec::Vec<alloc::vec::Vec<u8>>,
+    envp: alloc::vec::Vec<alloc::vec::Vec<u8>>,
+    cur: alloc::vec::Vec<u8>,
+}
+
 /// Linux-specific thread state
 pub struct LinuxState {
     alarm: itimer::Timer,
@@ -156,6 +164,7 @@ pub struct LinuxState {
     /// shell) find themselves without a real /proc or any hardcoded path.
     pub exec_path: [u8; vfs::PATH_KEY_MAX],
     pub exec_path_len: usize,
+    exec_stage: ExecStage,
 }
 
 impl Default for LinuxState {
@@ -194,6 +203,7 @@ impl LinuxState {
             cwd_len: 0,
             exec_path: [0; vfs::PATH_KEY_MAX],
             exec_path_len: 0,
+            exec_stage: ExecStage::default(),
         }
     }
 
@@ -415,6 +425,15 @@ pub fn handle_event<A: crate::Core>(
             handle_linux_rt_int3(machine, kt, linux, regs)
         }
         KE::Syscall if linux.vdso_base != 0 && vdso::handles_syscall64(regs.rax, regs.rdi) => {
+            if linux.timer_due(machine.now()) {
+                regs.frame.rip = regs.frame.rip.wrapping_sub(2);
+                if let Some(action) = parent_death::poll(machine, kt, linux, regs)
+                    .or_else(|| itimer::poll(machine, kt, linux, regs))
+                {
+                    return action;
+                }
+                regs.frame.rip = regs.frame.rip.wrapping_add(2);
+            }
             let _sample = super::event_profile::SyscallScope::start(regs.rax as u32, true);
             vdso::enter_syscall64(machine, linux.vdso_base, kt.tid, regs);
             thread::KernelAction::Done
@@ -2097,6 +2116,50 @@ fn handle_linux_rt_int3<A: crate::Core>(
             // SYS_LINUX_CLONE_VM: create shared-address-space thread from Ring-3
             async_io::clone_vm_ipc(machine, kt, linux, regs)
         }
+        60 => {
+            // SYS_LINUX_EXECVE_STAGE: a1=op (0=reset+path, 1=argv chunk, 2=envp chunk),
+            // a2=len (<=4096), a3=end_of_string (0/1)
+            let len = (a2 as usize).min(4096);
+            let done = regs.rdx as u32 != 0;
+            let ipc = machine.ipc();
+            match a1 {
+                0 => {
+                    linux.exec_stage.path.clear();
+                    linux.exec_stage.argv.clear();
+                    linux.exec_stage.envp.clear();
+                    linux.exec_stage.cur.clear();
+                    linux.exec_stage.path.extend_from_slice(&ipc[..len]);
+                    0
+                }
+                1 => {
+                    linux.exec_stage.cur.extend_from_slice(&ipc[..len]);
+                    if done {
+                        let s = core::mem::take(&mut linux.exec_stage.cur);
+                        linux.exec_stage.argv.push(s);
+                    }
+                    0
+                }
+                2 => {
+                    linux.exec_stage.cur.extend_from_slice(&ipc[..len]);
+                    if done {
+                        let s = core::mem::take(&mut linux.exec_stage.cur);
+                        linux.exec_stage.envp.push(s);
+                    }
+                    0
+                }
+                _ => -EINVAL,
+            }
+        }
+        61 => {
+            // SYS_LINUX_EXECVE_GO: execute staged path/argv/envp
+            let stage = core::mem::take(&mut linux.exec_stage);
+            let r = execve_staged(machine, linux, &stage.path, stage.argv, stage.envp);
+            if let Some(action) = r.action {
+                regs.rax = r.retval as u64;
+                return action;
+            }
+            r.retval as i32
+        }
         0x100 => {
             // SYS_LINUX32_LEGACY: 32-bit syscall forwarded from Ring-3 linux-vdso32.so.
             let ipc = machine.ipc();
@@ -2230,7 +2293,6 @@ fn dispatch_action_with<A: crate::Core>(
 fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, linux: &mut LinuxState, nr: u32, a: &Args, regs: &mut Regs) -> SyscallResult {
     match nr {
         2   => sys_fork(machine, kt, linux, a, regs),
-        11  => sys_execve(machine, kt, linux, a, regs),
         120 => sys_clone(machine, kt, linux, a, regs),
         190 => sys_vfork(a),
         _ => {
@@ -2240,13 +2302,12 @@ fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
     }
 }
 
-/// x86_64 syscall number table (only clone/fork/vfork/execve enter kernel directly)
+/// x86_64 syscall number table (only fork/vfork/non-CLONE_VM clone enter kernel directly)
 fn dispatch_nr_64<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, linux: &mut LinuxState, nr: u32, a: &Args, regs: &mut Regs) -> SyscallResult {
     match nr {
         56  => sys_clone(machine, kt, linux, a, regs),
         57  => sys_fork(machine, kt, linux, a, regs),
         58  => sys_vfork(a),
-        59  => sys_execve(machine, kt, linux, a, regs),
         _ => {
             note_unimplemented(nr, true);
             SyscallResult::val(-ENOSYS)
@@ -2309,41 +2370,6 @@ pub fn do_chdir(fds: &[thread::FdKind], path: &[u8], cwd: &mut [u8; vfs::PATH_KE
     cwd[..canonical.len()].copy_from_slice(&canonical);
     *cwd_len = canonical.len();
     0
-}
-
-/// Read argv/envp before exec destroys the caller's address space. Bound both
-/// strings and pointer storage, and reject oversized input instead of silently
-/// truncating it (notably long shell commands passed as a single argument).
-fn read_c_argv<A: crate::Core>(machine: &mut A, mut ptr: u64, wide: bool, budget: &mut usize) -> Result<alloc::vec::Vec<alloc::vec::Vec<u8>>, i32> {
-    const MAX_STRING: usize = 32 * 4096; // Linux MAX_ARG_STRLEN, including NUL.
-    let mut args = alloc::vec::Vec::new();
-    if ptr == 0 { return Ok(args); }
-    let word = if wide { 8 } else { 4 };
-    loop {
-        let mut pointer = [0u8; 8];
-        if !high_memory::copy_from(machine, ptr, &mut pointer[..word]) { return Err(14); }
-        let mut arg_ptr = u64::from_le_bytes(pointer);
-        if arg_ptr == 0 { break; }
-        // Charge eight bytes even for an i386 caller: it can exec an ELF64.
-        *budget = budget.checked_sub(8).ok_or(7)?;
-        let mut arg = alloc::vec::Vec::new();
-        loop {
-            let mut chunk = [0u8; 256];
-            let count = chunk.len().min(4096 - (arg_ptr as usize & 4095))
-                .min(MAX_STRING - arg.len()).min(*budget);
-            if count == 0 { return Err(7); } // E2BIG, caller remains intact.
-            if !high_memory::copy_from(machine, arg_ptr, &mut chunk[..count]) { return Err(14); }
-            let length = chunk[..count].iter().position(|&byte| byte == 0);
-            let copied = length.unwrap_or(count);
-            arg.extend_from_slice(&chunk[..copied]);
-            *budget -= copied + usize::from(length.is_some());
-            if length.is_some() { break; }
-            arg_ptr = arg_ptr.checked_add(count as u64).ok_or(14)?;
-        }
-        args.push(arg);
-        ptr = ptr.checked_add(word as u64).ok_or(14)?;
-    }
-    Ok(args)
 }
 
 // =============================================================================
@@ -2884,22 +2910,17 @@ fn sock_handle<A: crate::Core>(kt: &thread::KernelThread<A>, fd: u64) -> Result<
     }
 }
 
-/// execve(11)
-fn sys_execve<A: crate::Core>(machine: &mut A, _kt: &mut thread::KernelThread<A>, linux: &mut LinuxState, a: &Args, regs: &mut Regs) -> SyscallResult {
+/// execve from Ring-3 staged path/argv/envp (zero `GuestBytes`).
+fn execve_staged<A: crate::Core>(
+    machine: &mut A,
+    linux: &mut LinuxState,
+    raw_path: &[u8],
+    mut args: alloc::vec::Vec<alloc::vec::Vec<u8>>,
+    entries: alloc::vec::Vec<alloc::vec::Vec<u8>>,
+) -> SyscallResult {
     use crate::kernel::exec;
 
-    let path_ptr = a.a0;
-
-    let mut raw_path_buf = [0u8; vfs::PATH_KEY_MAX];
-    let raw_path_len = match high_memory::copy_cstr(machine, path_ptr, &mut raw_path_buf) { Ok(n) => n, Err(error) => return SyscallResult::val(error) };
-    if raw_path_len == raw_path_buf.len() { return SyscallResult::val(-36); }
-    let raw_path = &raw_path_buf[..raw_path_len];
     linux_trace!("[LINUX] execve path={}", core::str::from_utf8(raw_path).unwrap_or("<non-UTF8>"));
-    // Resolve /proc/self/exe to this process's own load path (tracked in
-    // LinuxState.exec_path, set on every exec) — busybox's standalone-shell
-    // mode re-execs itself that way, and we have no real /proc. Copy to the
-    // kernel heap: `raw_path` borrows user memory that arch_user_clean() below
-    // unmaps, and we use `path` after that (format detection + init_thread).
     let mut path: alloc::vec::Vec<u8> = if raw_path == b"/proc/self/exe" {
         if linux.exec_path_str().is_empty() { return SyscallResult::val(-ENOENT); }
         [b"/".as_slice(), linux.exec_path_str()].concat()
@@ -2907,20 +2928,6 @@ fn sys_execve<A: crate::Core>(machine: &mut A, _kt: &mut thread::KernelThread<A>
         raw_path.to_vec()
     };
 
-    // Read argv from caller's address space before we free it. Preserve the
-    // caller's argv[0] — POSIX lets it differ from the load path, and busybox
-    // launches as /bin/busybox with argv[0] = the applet name (sh/ls/…) to
-    // select the applet. Format detection uses `path` (handed to init_thread)
-    // rather than argv[0]; only synthesize argv[0] from the path if the caller
-    // passed an empty argv.
-    let wide = regs.mode() == crate::UserMode::Mode64;
-    let mut budget = 2 * 1024 * 1024;
-    let mut args = match read_c_argv(machine, a.a1, wide, &mut budget) {
-        Ok(args) => args, Err(error) => return SyscallResult::val(-error),
-    };
-    let entries = match read_c_argv(machine, a.a2, wide, &mut budget) {
-        Ok(entries) => entries, Err(error) => return SyscallResult::val(-error),
-    };
     let mut environment = alloc::vec::Vec::new();
     for entry in entries { environment.extend_from_slice(&entry); environment.push(0); }
     if environment.is_empty() { environment.push(0); }
