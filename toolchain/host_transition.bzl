@@ -58,3 +58,11 @@ metal_artifact = rule(
         "_allowlist_function_transition": attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist"),
     },
 )
+
+host_artifact = rule(
+    implementation = _metal_artifact_impl,
+    attrs = {
+        "target": attr.label(cfg = _host_transition, mandatory = True),
+        "_allowlist_function_transition": attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist"),
+    },
+)

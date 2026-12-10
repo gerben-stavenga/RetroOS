@@ -4,6 +4,10 @@ use core::sync::atomic::{AtomicU16, Ordering};
 
 static TASKS: AtomicU16 = AtomicU16::new(1);
 
+pub(super) fn task_count() -> u16 {
+    TASKS.load(Ordering::Relaxed)
+}
+
 /// The event loop owns the task table; publish a count without retaining a
 /// pointer into it while a personality is handling a syscall.
 pub(super) fn refresh_tasks<A: crate::Core>(threads: &thread::ThreadTable<A>) {

@@ -143,6 +143,7 @@ pub struct LinuxState {
     pub heap_base: usize,
     pub heap_end: usize,
     pub mmap_cursor: usize,
+    pub vdso_base: usize,
     user_int_ldt: [u64; arch_abi::USER_INT_LDT_IDX + 1],
     high_mappings: high_memory::State,
     occupied_ranges: alloc::vec::Vec<(usize, usize)>,
@@ -202,6 +203,7 @@ impl LinuxState {
             heap_base: 0,
             heap_end: 0,
             mmap_cursor: crate::kernel::elf::USER_STACK_TOP - 0x0100_0000,
+            vdso_base: 0,
             user_int_ldt: [0; arch_abi::USER_INT_LDT_IDX + 1],
             high_mappings: high_memory::State::new(),
             occupied_ranges: alloc::vec::Vec::new(),
@@ -495,6 +497,17 @@ pub fn handle_event<A: crate::Core>(
     super::fs::processes::enter_process(kt.tid);
     match kevent {
         KE::Irq => { async_io::schedule(machine, kt, linux, regs, true); parent_death::poll(machine, kt, linux, regs).or_else(|| itimer::poll(machine, kt, linux, regs)).unwrap_or(thread::KernelAction::Done) },
+        KE::SoftInt(3)
+            if linux.vdso_base != 0
+                && regs.frame.rip >= linux.vdso_base as u64
+                && regs.frame.rip < (linux.vdso_base + vdso::IMAGE_END) as u64 =>
+        {
+            handle_linux_rt_int3(machine, kt, linux, regs)
+        }
+        KE::Syscall if linux.vdso_base != 0 && vdso::handles_syscall64(regs.rax) => {
+            vdso::enter_syscall64(machine, linux.vdso_base, kt.tid, regs);
+            thread::KernelAction::Done
+        }
         // 32-bit user uses INT 0x80 (lands as SoftInt); 64-bit user uses the
         // SYSCALL instruction (lands as Syscall). Both reach the same dispatch.
         KE::SoftInt(0x80) | KE::Syscall => dispatch_action(machine, kt, linux, regs),
@@ -521,6 +534,86 @@ pub fn handle_event<A: crate::Core>(
             thread::KernelAction::Exit(-signal)
         }
     }
+}
+
+fn handle_linux_rt_int3<A: crate::Core>(
+    machine: &mut A,
+    kt: &mut thread::KernelThread<A>,
+    linux: &mut LinuxState,
+    regs: &mut Regs,
+) -> thread::KernelAction {
+    let nr = regs.rax as u32;
+    let a1 = regs.rbx as u32;
+    let a2 = regs.rcx as u32;
+    let res: i32 = match nr {
+        1 => {
+            // SYS_LINUX_SYSINFO
+            let uptime = (machine.now() / 1_000_000) / 1000;
+            let total = crate::kernel::phys_mm::total_page_count() as u64;
+            let free = crate::kernel::phys_mm::free_page_count() as u64;
+            let tasks = system::task_count() as u32;
+            let ipc = machine.ipc();
+            ipc[0..8].copy_from_slice(&uptime.to_le_bytes());
+            ipc[8..16].copy_from_slice(&total.to_le_bytes());
+            ipc[16..24].copy_from_slice(&free.to_le_bytes());
+            ipc[24..28].copy_from_slice(&tasks.to_le_bytes());
+            0
+        }
+        2 => {
+            // SYS_LINUX_STATFS: a1=0 path in IPC[0..a2], a1=1 fd=a2
+            let stats = if a1 != 0 {
+                match kt.fds.get(a2 as usize) {
+                    Some(thread::FdKind::Vfs(handle)) => vfs::fstatfs(*handle),
+                    Some(thread::FdKind::Dir { handle, .. }) => {
+                        let mut path = [0; vfs::DIR_PATH_MAX];
+                        vfs::dir_handle_path(*handle, &mut path)
+                            .ok_or(-EBADF)
+                            .and_then(|n| vfs::statfs(&path[..n]))
+                    }
+                    _ => Err(-EBADF),
+                }
+            } else {
+                let len = (a2 as usize).min(vfs::PATH_KEY_MAX);
+                let mut raw = [0u8; vfs::PATH_KEY_MAX];
+                raw[..len].copy_from_slice(&machine.ipc()[..len]);
+                let mut path = [0u8; vfs::PATH_KEY_MAX];
+                vfs::statfs(resolve_path(&kt.fds[..], &raw[..len], linux.cwd_str(), &mut path))
+            };
+            match stats {
+                Ok(s) => {
+                    let ipc = machine.ipc();
+                    for (i, v) in [
+                        s.kind, s.block_size, s.blocks, s.free_blocks,
+                        s.available_blocks, s.files, s.free_files, s.id,
+                        s.name_max, s.block_size, s.flags,
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        ipc[i * 8..(i + 1) * 8].copy_from_slice(&v.to_le_bytes());
+                    }
+                    0
+                }
+                Err(e) => e,
+            }
+        }
+        _ => {
+            return crate::kernel::os_syscall::dispatch(
+                machine,
+                kt,
+                regs,
+                None,
+                |_, bytes| {
+                    for &b in bytes {
+                        lib::log::debug_byte(b);
+                    }
+                },
+                |_, _, _, _, _, _| false,
+            );
+        }
+    };
+    regs.rax = res as i64 as u64;
+    thread::KernelAction::Done
 }
 
 pub fn refresh_system_tasks<A: crate::Core>(threads: &thread::ThreadTable<A>, current: usize, ticks: u64) {
@@ -1234,9 +1327,16 @@ fn exec_elf_source_into<A: crate::Core>(machine: &mut A, threads: &mut thread::T
         ])
     };
 
-    if want_64 && let Some(base) = vdso::install(machine, loaded.max_vaddr, &mut occupied_ranges) {
-        extra_auxv.push((33, base)); // AT_SYSINFO_EHDR
-    }
+    let vdso_base = if want_64 {
+        if let Some(base) = vdso::install(machine, loaded.max_vaddr, &mut occupied_ranges) {
+            extra_auxv.push((33, base)); // AT_SYSINFO_EHDR
+            base
+        } else {
+            0
+        }
+    } else {
+        0
+    };
 
     process_group::exec(current.kernel.tid);
     let sp = setup_user_stack(machine, &mut current.kernel.vcpu, args, want_64, &extra_auxv, environment);
@@ -1251,6 +1351,7 @@ fn exec_elf_source_into<A: crate::Core>(machine: &mut A, threads: &mut thread::T
         l.heap_base = loaded.max_vaddr;
         l.heap_end = loaded.max_vaddr;
         l.mmap_cursor = elf::USER_STACK_TOP - 0x0100_0000;
+        l.vdso_base = vdso_base;
         l.high_mappings = high_memory::State::new();
         let canonical = vfs::canonical_path(path);
         l.set_exec_path(canonical.as_deref().unwrap_or(path));
@@ -1385,6 +1486,7 @@ pub(crate) fn handle_fork<A: crate::Core>(
         cl.heap_base = pl.heap_base;
         cl.heap_end = pl.heap_end;
         cl.mmap_cursor = pl.mmap_cursor;
+        cl.vdso_base = pl.vdso_base;
         cl.high_mappings = pl.high_mappings.clone();
         cl.occupied_ranges = pl.occupied_ranges.clone();
         cl.shared_mappings = pl.shared_mappings.fork();
@@ -1434,6 +1536,7 @@ pub(crate) fn release_vfork<A: crate::Core>(machine: &mut A, threads: &mut threa
         pl.heap_base = cl.heap_base;
         pl.heap_end = cl.heap_end;
         pl.mmap_cursor = cl.mmap_cursor;
+        pl.vdso_base = cl.vdso_base;
         pl.high_mappings = cl.high_mappings.clone();
         pl.occupied_ranges = cl.occupied_ranges.clone();
         let mappings = cl.shared_mappings.fork();
