@@ -413,6 +413,7 @@ impl<A: crate::Core> Personality<A> {
         match (self, card) {
             (Self::Dos(d), Some(card)) => {
                 d.pc.audio.lock().sb.adopt_card(machine, &mut d.pc.dma, &mut d.pc.irq_lines, card);
+                d.runtime.set_native_sb(true);
                 None
             }
             (_, card) => card,
@@ -425,7 +426,11 @@ impl<A: crate::Core> Personality<A> {
         machine: &mut A2,
     ) -> Option<crate::kernel::drivers::sb16::Sb16> {
         match self {
-            Self::Dos(d) => d.pc.audio.lock().sb.release_card(machine, &mut d.pc.irq_lines),
+            Self::Dos(d) => {
+                let card = d.pc.audio.lock().sb.release_card(machine, &mut d.pc.irq_lines);
+                d.runtime.set_native_sb(false);
+                card
+            }
             Self::Linux(_) | Self::Os2(_) | Self::Windows(_) => None,
         }
     }
@@ -1262,7 +1267,7 @@ pub fn exit_thread<A: crate::Core>(
         let child_was_focused = tid == crate::kernel::focus::focused();
         let child = &mut threads[tid];
         let Personality::Dos(child_dos) = &mut child.personality else { unreachable!() };
-        let bios_video = crate::kernel::dos::BdaVideo::capture(machine);
+        let bios_video = crate::kernel::dos::BdaVideo::capture(&child_dos.low_mem);
         let video = child_dos.pc.vga.release_for_parent_replace();
         assert!(exiting_display.is_none(), "unconsumed exiting display");
         *exiting_display = Some(crate::kernel::display::ExitDisplay::DosReplace { video, bios_video });

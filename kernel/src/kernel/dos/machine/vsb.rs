@@ -354,10 +354,6 @@ impl SoundBlaster {
         let dev = core::mem::replace(&mut self.device, SbDevice::Emulated(EmulatedSb::new()));
         self.device = dev.present(machine, card, vpic, self.blaster.irq);
         self.maybe_remap(machine, dma);
-        machine.write::<u8>(
-            crate::kernel::dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, native_sb)),
-            1,
-        );
     }
 
     /// Give the card up: snapshot it into the model and hand the silicon on.
@@ -368,10 +364,6 @@ impl SoundBlaster {
         let dev = core::mem::replace(device, SbDevice::Emulated(EmulatedSb::new()));
         let (dev, card) = dev.drop_to_facade(machine, blaster, vpic);
         *device = dev;
-        machine.write::<u8>(
-            crate::kernel::dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, native_sb)),
-            0,
-        );
         card
     }
 

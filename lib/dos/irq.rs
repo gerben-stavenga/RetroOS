@@ -611,15 +611,20 @@ fn is_ivt_default(vec: u8) -> bool {
 pub(crate) fn chipset_mut(now_ns: u64) -> &'static mut pc_chipset::PcChipset {
     let chip = unsafe { &mut *(&raw mut CHIPSET_DATA).cast::<pc_chipset::PcChipset>() };
     if chip.active == 0 {
-        let sb_hw = unsafe { core::ptr::read_volatile(&dos_data().sb_hw_present) != 0 };
+        let sb_hw = unsafe { core::ptr::read_volatile(&dos_runtime().sb_hw_present) != 0 };
         *chip = pc_chipset::PcChipset::new_at(now_ns, sb_hw);
     }
     chip
 }
 
+#[inline(always)]
+pub(crate) fn dos_runtime() -> &'static mut dos_abi::DosRuntimePage {
+    unsafe { &mut *(dos_abi::DOS_RUNTIME_VA as usize as *mut dos_abi::DosRuntimePage) }
+}
+
 #[inline]
 pub(crate) fn fallback_now_ns() -> u64 {
-    unsafe { core::ptr::read_volatile(&dos_data().fallback_now) }
+    unsafe { core::ptr::read_volatile(&dos_runtime().fallback_now) }
 }
 
 fn pick_pending_vec(chip: &mut pc_chipset::PcChipset, regs: &mut Regs) -> Option<u8> {
@@ -842,6 +847,10 @@ fn apply_mouse_packet(dx: i16, dy: i16, buttons: u8) {
             dos_abi::DLL_MOUSE_STATE_ADDR as usize as *mut u8,
             out.len(),
         );
+        core::ptr::write_volatile(
+            &mut dos_runtime().mouse_cb_ready,
+            u8::from(sm.initialized != 0 && (sm.cb_mask & sm.pending_cond) != 0),
+        );
     }
 }
 
@@ -851,7 +860,7 @@ fn poll_event_ring(
     chip: &mut pc_chipset::PcChipset,
     now_ns: u64,
 ) -> u32 {
-    let ring = &mut dos_data().event_ring;
+    let ring = &mut dos_runtime().event_ring;
     while let Some((kind, payload)) = ring.pop64() {
         match kind {
             USER_EV_KEY => chip.vkbd.push_key(payload as u8, (payload & 0x0100) == 0),
@@ -1014,6 +1023,7 @@ fn deliver_mouse_callback(ls: &mut SharedLockedStack, regs: &mut Regs) {
     sm.pending_cond = 0;
     sm.last_dx = 0;
     sm.last_dy = 0;
+    unsafe { core::ptr::write_volatile(&mut dos_runtime().mouse_cb_ready, 0); }
 
     if cb_is_pm {
         let (_, handler_use32) = seg_base_and_32(cb_seg);

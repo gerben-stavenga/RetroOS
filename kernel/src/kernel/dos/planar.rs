@@ -23,12 +23,12 @@ fn user_pf_cfg(range_start: u32, range_end: u32) -> (u32, u32, u32, u32, u32, u3
     )
 }
 
-pub fn install<A: crate::Core>(machine: &mut A, video: &crate::kernel::bios_display::DosVideo) {
-    let hdr = super::dosabi::dos_dll_header();
-    machine.write::<u8>(
-        hdr.data as u64 + core::mem::offset_of!(dos_abi::DosDllData, native_vga) as u64,
-        video.is_native() as u8,
-    );
+pub fn install<A: crate::Core>(
+    machine: &mut A,
+    video: &crate::kernel::bios_display::DosVideo,
+    runtime: &super::DosRuntime,
+) {
+    runtime.set_native_vga(video.is_native());
     // The physical display's owner keeps its registers on its own page,
     // where DOS.DLL emulates the VGA ports a native VBE mode traps.
     if let Some(page) = video.native_registers() {

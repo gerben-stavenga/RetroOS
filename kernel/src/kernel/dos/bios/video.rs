@@ -6,16 +6,16 @@
 
 use crate::Regs;
 use crate::kernel::dos::{dos, machine, DosState};
-use machine::write_u16;
+use crate::kernel::platform::SharedPages;
 use super::Bda;
 
 /// The BIOS default text cursor: a two-scanline underline (start 6, end 7),
 /// what a mode set installs in every text mode.
 pub(super) const TEXT_CURSOR_SHAPE: u16 = 0x0607;
 
-fn set_data_vector<A: crate::Core>(machine: &mut A, vector: u32, addr: u32) {
-    write_u16(machine, 0, vector * 4, (addr & 0xF) as u16);
-    write_u16(machine, 0, vector * 4 + 2, (addr >> 4) as u16);
+fn set_data_vector(low_mem: &SharedPages, vector: usize, addr: u32) {
+    low_mem.write_u16(vector * 4, (addr & 0xF) as u16);
+    low_mem.write_u16(vector * 4 + 2, (addr >> 4) as u16);
 }
 
 fn rom_font_addr(glyph_h: u8) -> u32 {
@@ -26,33 +26,44 @@ fn rom_font_addr(glyph_h: u8) -> u32 {
     }
 }
 
-fn publish_active_font<A: crate::Core>(machine: &mut A, glyph_h: u8) {
-    set_data_vector(machine, 0x43, rom_font_addr(glyph_h));
+fn publish_active_font(low_mem: &SharedPages, glyph_h: u8) {
+    set_data_vector(low_mem, 0x43, rom_font_addr(glyph_h));
 }
 
-pub(super) fn install_rom_font<A: crate::Core>(machine: &mut A) {
+fn map_custom_font_pages<A: crate::Core>(
+    machine: &mut A,
+    slot: &mut Option<SharedPages>,
+    cp: &lib::codepage::CodePage,
+) {
+    let font8 = dos::font_8x8_addr() as usize;
+    let font_page = font8 / 4096;
+    let fonts = cp.fonts();
+    let pages = SharedPages::allocate(3);
+    pages.copy_to(0, fonts.h8);
+    pages.copy_to(dos::font_8x14_addr() as usize - font8, fonts.h14);
+    pages.copy_to(dos::font_8x16_addr() as usize - font8, &fonts.h16);
+    pages.map_ro(machine, font_page, 3);
+    *slot = Some(pages);
+}
+
+pub(super) fn install_rom_font<A: crate::Core>(
+    machine: &mut A,
+    low_mem: &SharedPages,
+    custom_font: &mut Option<SharedPages>,
+) {
     let font8 = dos::font_8x8_addr();
-    // CP437 8x8/8x14/8x16 and the F000:FA6E low-128 8x8 mirror are already
-    // baked into the 64 KiB BIOS ROM image mapped at 0xF0000..0xFFFFF.
-    // Patch the 3 font ROM pages only if a non-default codepage is active.
     let cp = lib::codepage::current_codepage();
     if cp.id != 437 {
-        let font_page = (font8 as usize) / 4096;
-        let fonts = cp.fonts();
-        crate::kernel::memory::private_copy(machine, font_page, 3);
-        machine.copy_to(font8 as u64, fonts.h8);
-        machine.copy_to(dos::font_8x14_addr() as u64, fonts.h14);
-        machine.copy_to(dos::font_8x16_addr() as u64, &fonts.h16);
-        crate::kernel::memory::protect(machine, font_page, 3, false, true);
+        map_custom_font_pages(machine, custom_font, cp);
     }
-    set_data_vector(machine, 0x1F, font8 + 128 * 8);
-    publish_active_font(machine, 16); // POST starts in 80x25, 8x16 mode 3.
+    set_data_vector(low_mem, 0x1F, font8 + 128 * 8);
+    publish_active_font(low_mem, 16); // POST starts in 80x25, 8x16 mode 3.
 }
 
 /// Seed the video BIOS static functionality table AH=1Bh points at — the VGA
 /// capability set, matching what we actually emulate (all modes 0-13h, 200/350/
 /// 400-line, DAC palette + colour paging, DCC available).
-pub(super) fn seed_video_static_info<A: crate::Core>(machine: &mut A) {
+pub(super) fn seed_video_static_info(low_mem: &SharedPages) {
     let mut t = [0u8; 16];
     t[0] = 0xFF; // modes 00h-07h supported
     t[1] = 0xE0; // modes 0Dh-0Fh
@@ -62,7 +73,7 @@ pub(super) fn seed_video_static_info<A: crate::Core>(machine: &mut A) {
     t[9] = 2; // max active text character blocks
     t[10] = 0xFF;
     t[11] = 0x0E;
-    machine.copy_to((dos::video_static_info_addr() as usize) as u64, &t);
+    low_mem.copy_to(dos::video_static_info_addr() as usize, &t);
 }
 
 pub(in crate::kernel::dos) fn install_codepage_font<A: crate::Core>(
@@ -72,7 +83,7 @@ pub(in crate::kernel::dos) fn install_codepage_font<A: crate::Core>(
     page: &lib::codepage::CodePage,
 ) -> bool {
     let fonts = page.fonts();
-    let cell_height: u16 = bda_field!(machine, cell_height);
+    let cell_height = dos.low_mem.read_u16(Bda::BASE + core::mem::offset_of!(Bda, cell_height));
     let height = match cell_height as usize {
         8 => 8,
         14 => 14,
@@ -91,12 +102,7 @@ pub(in crate::kernel::dos) fn install_codepage_font<A: crate::Core>(
         true
     };
     if installed {
-        let font_page = (dos::font_8x8_addr() as usize) / 4096;
-        crate::kernel::memory::private_copy(machine, font_page, 3);
-        machine.copy_to(dos::font_8x8_addr() as u64, fonts.h8);
-        machine.copy_to(dos::font_8x14_addr() as u64, fonts.h14);
-        machine.copy_to(dos::font_8x16_addr() as u64, &fonts.h16);
-        crate::kernel::memory::protect(machine, font_page, 3, false, true);
+        map_custom_font_pages(machine, &mut dos.custom_font, page);
     }
     installed
 }

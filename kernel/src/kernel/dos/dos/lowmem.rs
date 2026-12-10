@@ -181,6 +181,11 @@ const _: () = assert!(core::mem::offset_of!(LowMem, mouse_state) == 0x830);
 const _: () = assert!(core::mem::offset_of!(LowMem, dos_data) == 0x880);
 const _: () = assert!(LOW_MEM_BASE as usize + core::mem::size_of::<LowMem>() <= 0x1_0000);
 
+/// Number of 4 KiB pages starting at linear `0x0000` covering the IVT, BDA,
+/// and all of `LowMem` (backed by `DosState::low_mem`).
+pub(crate) const LOW_MEM_PAGES: usize =
+    (LOW_MEM_BASE as usize + core::mem::size_of::<LowMem>()).div_ceil(4096);
+
 /// Offset in `DPMI_CODE_SEL` (`USER_INT_SEL`) for Ring-3 chainable default BIOS/DOS
 /// handlers (`dpmi_chain_table` at `0x0808..0x0837`).
 pub(crate) const fn dpmi_chain_off(vector: u8) -> Option<u32> {
@@ -206,25 +211,27 @@ pub(crate) const fn default_pm_vector(vector: u8) -> (u16, u32) {
 }
 
 /// Fill `DOS.DLL`'s `.bss` `PM_VECTORS` with default entries and clear `dpmi_client_use32`.
-pub(crate) fn reset_pm_vectors_mem<A: crate::Core>(machine: &mut A) {
+pub(crate) fn reset_pm_vectors_mem(
+    low_mem: &crate::kernel::platform::SharedPages,
+    dll_rw: &crate::kernel::dos::DosDllRw,
+) {
     let mut entries = [PmVectorEntry::default(); 256];
     for (i, entry) in entries.iter_mut().enumerate() {
         let (sel, off) = default_pm_vector(i as u8);
         *entry = PmVectorEntry { off, sel, _pad: 0 };
     }
-    machine.copy_to(dos_dll_header().pm_vectors as u64, bytemuck::bytes_of(&entries));
-    set_dpmi_client_use32(machine, false);
+    dll_rw.copy_to(dos_dll_header().pm_vectors, bytemuck::bytes_of(&entries));
+    set_dpmi_client_use32(low_mem, false);
     let rm_top = (LOW_MEM_BASE + core::mem::offset_of!(LowMem, dpmi_rm_stack) as u32 + RM_STACK_SIZE as u32) as u16;
-    machine.write::<u16>((LOW_MEM_BASE + core::mem::offset_of!(LowMem, dpmi_rm_sp) as u32) as u64, rm_top);
+    low_mem.write_u16(LOW_MEM_BASE as usize + core::mem::offset_of!(LowMem, dpmi_rm_sp), rm_top);
     let toggle_top = (LOW_MEM_BASE + core::mem::offset_of!(LowMem, dpmi_toggle_stack) as u32 + 32) as u16;
-    machine.write::<u16>((LOW_MEM_BASE + core::mem::offset_of!(LowMem, dpmi_toggle_sp) as u32) as u64, toggle_top);
-    machine.write::<u16>((LOW_MEM_BASE + core::mem::offset_of!(LowMem, dpmi_active_frame) as u32) as u64, 0);
+    low_mem.write_u16(LOW_MEM_BASE as usize + core::mem::offset_of!(LowMem, dpmi_toggle_sp), toggle_top);
+    low_mem.write_u16(LOW_MEM_BASE as usize + core::mem::offset_of!(LowMem, dpmi_active_frame), 0);
 }
 
 /// Publish the active DPMI client's bitness (`client_use32`) to `LowMem`.
-pub(crate) fn set_dpmi_client_use32<A: crate::Core>(machine: &mut A, use32: bool) {
-    let addr = LOW_MEM_BASE as u64 + core::mem::offset_of!(LowMem, dpmi_client_use32) as u64;
-    machine.write::<u8>(addr, u8::from(use32));
+pub(crate) fn set_dpmi_client_use32(low_mem: &crate::kernel::platform::SharedPages, use32: bool) {
+    low_mem.write_u8(LOW_MEM_BASE as usize + core::mem::offset_of!(LowMem, dpmi_client_use32), u8::from(use32));
 }
 
 /// Locked PM stack size (see `LowMem::host_stack`).
@@ -241,8 +248,8 @@ const RM_STACK_SIZE: usize = 0x1000;
 pub(in crate::kernel::dos) const VBE_MODE_LIST_CAPACITY: usize = 512;
 
 /// Update the chain-head pointer that lives at `[LOL - 2]`.
-pub(in crate::kernel::dos) fn set_first_mcb_seg<A: crate::Core>(machine: &mut A, seg: u16) {
-    machine.write::<u16>(dos_abi::LOWMEM_FIRST_MCB_ADDR as u64, seg);
+pub(in crate::kernel::dos) fn set_first_mcb_seg(low_mem: &crate::kernel::platform::SharedPages, seg: u16) {
+    low_mem.write_u16(dos_abi::LOWMEM_FIRST_MCB_ADDR as usize, seg);
 }
 
 /// Linear addresses of the VGA ROM fonts in the `0xF000` BIOS ROM
@@ -518,8 +525,10 @@ pub(crate) fn dos_dll_data_addr(offset: usize) -> u64 {
     dos_dll_header().data as u64 + offset as u64
 }
 
+/// Map the immutable shared RO segments (`BIOS.ROM` and `DOS.DLL` `.text`/`.rodata`).
+/// Per-instance RW state (`low_mem` and `dll_rw`) is allocated and seeded by
+/// [`setup_instance_mem`] inside `DosState::new_boxed`.
 pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: &mut Regs) {
-    // Load shared 64 KiB BIOS.ROM and 32-bit DOS.DLL ELF from RETROOS/ in VFS.
     let rom_ptr = shared_bios_rom_ptr();
     let dll = shared_dos_dll();
     for seg in &dll.ro {
@@ -527,96 +536,114 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: 
             crate::kernel::platform::map_shared_ro_pages(machine, seg.vpage, seg.ptr, seg.pages);
         }
     }
+    let rom_start_page = (ROM_BASE as usize) / 4096;
+    unsafe {
+        crate::kernel::platform::map_shared_ro_pages(machine, rom_start_page, rom_ptr, 16);
+    }
+}
+
+/// Allocate and seed per-instance `low_mem` (IVT + BDA + `LowMem`) and
+/// `DOS.DLL` RW segments via `SharedPages`, with zero `GuestBytes` calls.
+pub(in crate::kernel::dos) fn setup_instance_mem<A: crate::Core>(
+    machine: &mut A,
+) -> (
+    crate::kernel::platform::SharedPages,
+    crate::kernel::dos::DosDllRw,
+    Option<crate::kernel::platform::SharedPages>,
+) {
+    let dll = shared_dos_dll();
+    let mut segs = alloc::vec::Vec::with_capacity(dll.rw.len());
     for seg in &dll.rw {
         let start_page = seg.vaddr >> 12;
         let end_page = (seg.vaddr + seg.memsz).div_ceil(4096);
-        crate::kernel::memory::fresh(machine, start_page, end_page - start_page);
+        let page_count = end_page - start_page;
+        let base_va = start_page << 12;
+        let pages = crate::kernel::platform::SharedPages::allocate(page_count);
         if !seg.init.is_empty() {
-            machine.copy_to(seg.vaddr as u64, &seg.init);
+            pages.copy_to(seg.vaddr - base_va, &seg.init);
         }
+        pages.map(machine, start_page, page_count, true);
+        segs.push((base_va, pages));
     }
+    let dll_rw = crate::kernel::dos::DosDllRw::new(segs);
+    let low_mem = crate::kernel::platform::SharedPages::allocate(LOW_MEM_PAGES);
+    low_mem.map(machine, 0, LOW_MEM_PAGES, true);
+
     let hdr = &dll.header;
-    let d = |off: usize| hdr.data as u64 + off as u64;
-    machine.write::<u32>(d(core::mem::offset_of!(dos_abi::DosDllData, sp)), hdr.main_stack_top);
-    machine.write::<u64>(d(core::mem::offset_of!(dos_abi::DosDllData, fallback_now)), machine.now());
-    machine.write::<u8>(
-        d(core::mem::offset_of!(dos_abi::DosDllData, sb_hw_present)),
-        crate::kernel::platform::sound_blaster_present() as u8,
-    );
-    machine.write::<u32>(
+    let d = |off: usize| hdr.data + off as u32;
+    dll_rw.write_u32(d(core::mem::offset_of!(dos_abi::DosDllData, sp)), hdr.main_stack_top);
+    dll_rw.write_u32(
         d(core::mem::offset_of!(dos_abi::DosDllData, video_static_info)),
         video_static_info_addr(),
     );
-    machine.write::<u32>(
+    dll_rw.write_u32(
         d(core::mem::offset_of!(dos_abi::DosDllData, vbe_mode_list)),
         vbe_mode_list_addr(),
     );
-    machine.write::<u32>(
+    dll_rw.write_u32(
         d(core::mem::offset_of!(dos_abi::DosDllData, vbe_window_ptr)),
         vbe_window_ptr(),
     );
-    machine.write::<u32>(
+    dll_rw.write_u32(
         d(core::mem::offset_of!(dos_abi::DosDllData, vram_max_bytes)),
         dos_abi::SVGA_LFB_MAX_BYTES,
     );
     let (fb_w, fb_h) = crate::kernel::platform::get()
         .framebuffer_size
         .map_or((0u16, 0u16), |(w, h)| (w.min(u16::MAX as usize) as u16, h.min(u16::MAX as usize) as u16));
-    machine.write::<u16>(d(core::mem::offset_of!(dos_abi::DosDllData, fb_max_width)), fb_w);
-    machine.write::<u16>(d(core::mem::offset_of!(dos_abi::DosDllData, fb_max_height)), fb_h);
+    dll_rw.write_u16(d(core::mem::offset_of!(dos_abi::DosDllData, fb_max_width)), fb_w);
+    dll_rw.write_u16(d(core::mem::offset_of!(dos_abi::DosDllData, fb_max_height)), fb_h);
 
-    reset_pm_vectors_mem(machine);
-    crate::kernel::dos::write_locked_stack(
-        machine,
-        &dos_abi::SharedLockedStack::new_with_stacks(
-            host_stack_empty_sp(),
-            0,
-            (rm_stack_base() + rm_stack_size() - 2) as u16,
-        ),
+    reset_pm_vectors_mem(&low_mem, &dll_rw);
+    let ls = dos_abi::SharedLockedStack::new_with_stacks(
+        host_stack_empty_sp(),
+        0,
+        (rm_stack_base() + rm_stack_size() - 2) as u16,
     );
-    let rom_start_page = (ROM_BASE as usize) / 4096;
-    unsafe {
-        crate::kernel::platform::map_shared_ro_pages(machine, rom_start_page, rom_ptr, 16);
-    }
+    let ls_bytes = unsafe {
+        core::slice::from_raw_parts(
+            (&ls as *const dos_abi::SharedLockedStack).cast::<u8>(),
+            core::mem::size_of::<dos_abi::SharedLockedStack>(),
+        )
+    };
+    dll_rw.copy_to(d(core::mem::offset_of!(dos_abi::DosDllData, locked_stack)), ls_bytes);
 
-    // DOS always sees the Rust substitute BIOS. Native firmware is a private
-    // implementation detail of BiosDisplayWorkspace and is never entered in
-    // a personality's address space.
-    crate::kernel::dos::bios::install(machine);
+    let mut custom_font = None;
+    crate::kernel::dos::bios::install(machine, &low_mem, &mut custom_font);
+    (low_mem, dll_rw, custom_font)
 }
 
 /// Publish the active locale/codepage IDs and case-map far pointer into
 /// `DosDllData` so `DOS.DLL` serves `AH=38h` and `AX=6601h` in Ring 3.
-pub(crate) fn publish_locale_to_dll<A: crate::Core>(machine: &mut A) {
+pub(crate) fn publish_locale_to_dll(dll_rw: &crate::kernel::dos::DosDllRw) {
     let cp = lib::codepage::current_codepage();
-    machine.write::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, country_id)), lib::locale::current().country);
-    machine.write::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, codepage)), cp.id);
-    machine.write::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, oem_codepage)), lib::locale::system_oem());
+    let d = |off: usize| dos_dll_header().data + off as u32;
+    dll_rw.write_u16(d(core::mem::offset_of!(dos_abi::DosDllData, country_id)), lib::locale::current().country);
+    dll_rw.write_u16(d(core::mem::offset_of!(dos_abi::DosDllData, codepage)), cp.id);
+    dll_rw.write_u16(d(core::mem::offset_of!(dos_abi::DosDllData, oem_codepage)), lib::locale::system_oem());
     let mut hi = [0u8; 128];
     for (i, slot) in hi.iter_mut().enumerate() {
         *slot = cp.uppercase((0x80 + i) as u8);
     }
-    machine.copy_to(
-        dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, upcase_hi)),
-        &hi,
-    );
+    dll_rw.copy_to(d(core::mem::offset_of!(dos_abi::DosDllData, upcase_hi)), &hi);
 }
 
 /// Publish the DFS drive mount table, `current_drive`, and per-drive CWDs into
 /// `DosDllData` so `DOS.DLL` owns path resolution in Ring 3.
-pub(crate) fn publish_dfs_to_dll<A: crate::Core>(
-    machine: &mut A,
+pub(crate) fn publish_dfs_to_dll(
+    dll_rw: &crate::kernel::dos::DosDllRw,
     dfs_state: &dfs::DfsState,
 ) {
-    publish_locale_to_dll(machine);
-    machine.write::<u8>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_drive)), b'A' + dfs_state.current_drive_number());
-    machine.write::<u8>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, last_drive)), dfs::last_drive());
-    let prefixes_base = dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, drive_prefixes));
-    let cwds_base = dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, drive_cwds));
+    publish_locale_to_dll(dll_rw);
+    let d = |off: usize| dos_dll_header().data + off as u32;
+    dll_rw.write_u8(d(core::mem::offset_of!(dos_abi::DosDllData, current_drive)), b'A' + dfs_state.current_drive_number());
+    dll_rw.write_u8(d(core::mem::offset_of!(dos_abi::DosDllData, last_drive)), dfs::last_drive());
+    let prefixes_base = d(core::mem::offset_of!(dos_abi::DosDllData, drive_prefixes));
+    let cwds_base = d(core::mem::offset_of!(dos_abi::DosDllData, drive_cwds));
     let c_root = dfs::c_root();
     for i in 0..dos_abi::DLL_DRIVE_COUNT {
         let letter = b'A' + i as u8;
-        let slot_addr = prefixes_base + (i as u64) * (dos_abi::DLL_DRIVE_PREFIX_STRIDE as u64);
+        let slot_addr = prefixes_base + (i as u32) * dos_abi::DLL_DRIVE_PREFIX_STRIDE;
         let mut entry = [0u8; 128];
         let (valid, prefix, flags): (bool, &[u8], u8) = match letter {
             b'A' => (true, b"floppya", dos_abi::DLL_DRIVE_FLAG_VALID | dos_abi::DLL_DRIVE_FLAG_REMOVABLE),
@@ -649,34 +676,35 @@ pub(crate) fn publish_dfs_to_dll<A: crate::Core>(
             entry[1] = flags;
             entry[2..2 + n].copy_from_slice(&prefix[..n]);
         }
-        machine.copy_to(slot_addr, &entry);
+        dll_rw.copy_to(slot_addr, &entry);
 
-        let cwd_addr = cwds_base + (i as u64) * (dos_abi::DLL_DRIVE_CWD_STRIDE as u64);
+        let cwd_addr = cwds_base + (i as u32) * dos_abi::DLL_DRIVE_CWD_STRIDE;
         let mut cwd_buf = [0u8; 64];
         if let Some(cwd) = dfs_state.get_cwd_for(letter) {
             let n = cwd.len().min(63);
             cwd_buf[..n].copy_from_slice(&cwd[..n]);
         }
-        machine.copy_to(cwd_addr, &cwd_buf);
+        dll_rw.copy_to(cwd_addr, &cwd_buf);
     }
 }
 
 /// Sync `current_drive` and per-drive CWDs from `DosDllData` back into
 /// `dos.dfs` before kernel fallback handlers (e.g. `AH=4Bh` EXEC).
-pub(crate) fn sync_dfs_from_dll<A: crate::Core>(
-    machine: &A,
+pub(crate) fn sync_dfs_from_dll(
+    dll_rw: &crate::kernel::dos::DosDllRw,
     dfs_state: &mut dfs::DfsState,
 ) {
-    let drv = machine.read::<u8>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_drive)));
+    let d = |off: usize| dos_dll_header().data + off as u32;
+    let drv = dll_rw.read_u8(d(core::mem::offset_of!(dos_abi::DosDllData, current_drive)));
     if (b'A'..=b'L').contains(&drv) {
         let _ = dfs_state.select_drive(drv);
     }
-    let cwds_base = dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, drive_cwds));
+    let cwds_base = d(core::mem::offset_of!(dos_abi::DosDllData, drive_cwds));
     for i in 0..dos_abi::DLL_DRIVE_COUNT {
         let letter = b'A' + i as u8;
-        let cwd_addr = cwds_base + (i as u64) * (dos_abi::DLL_DRIVE_CWD_STRIDE as u64);
+        let cwd_addr = cwds_base + (i as u32) * dos_abi::DLL_DRIVE_CWD_STRIDE;
         let mut cwd_buf = [0u8; 64];
-        machine.copy_from(cwd_addr, &mut cwd_buf);
+        dll_rw.copy_from(cwd_addr, &mut cwd_buf);
         let len = cwd_buf.iter().position(|&b| b == 0).unwrap_or(63);
         dfs_state.set_cwd_for_drive(letter, &cwd_buf[..len]);
     }

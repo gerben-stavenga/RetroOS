@@ -3175,7 +3175,7 @@ pub(crate) fn dump_interrupted_thread<A: crate::Core>(
         // interpreter) — raw `lin as *const u8` would fault on the interp.
         let mut b = [0u8; 8];
         machine.copy_from(lin as u64, &mut b);
-        let ticks = crate::kernel::dos::Bda::tick_count(machine);
+        let ticks = dos.map_or(0, |d| crate::kernel::dos::Bda::tick_count(&d.low_mem));
         crate::compact_dbg_println!(
             "[DBG] VM86 {:04X}:{:04X} AX={:04X} BX={:04X} CX={:04X} DX={:04X} DS={:04X} SS:SP={:04X}:{:04X} flags={:04X} VIF={} ticks={} code={:02X}{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}",
             regs.code_seg(),

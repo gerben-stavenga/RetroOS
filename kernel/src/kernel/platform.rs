@@ -867,6 +867,44 @@ impl SharedPages {
         ::vga::memory::Memory::from_bytes(self.bytes())
     }
 
+    pub(crate) fn read_u8(&self, offset: usize) -> u8 {
+        let mut b = [0u8; 1];
+        self.memory().range(offset, 1).copy_to(&mut b);
+        b[0]
+    }
+
+    pub(crate) fn write_u8(&self, offset: usize, val: u8) {
+        self.memory().range(offset, 1).copy_from(&[val]);
+    }
+
+    pub(crate) fn read_u16(&self, offset: usize) -> u16 {
+        let mut b = [0u8; 2];
+        self.memory().range(offset, 2).copy_to(&mut b);
+        u16::from_le_bytes(b)
+    }
+
+    pub(crate) fn write_u16(&self, offset: usize, val: u16) {
+        self.memory().range(offset, 2).copy_from(&val.to_le_bytes());
+    }
+
+    pub(crate) fn read_u32(&self, offset: usize) -> u32 {
+        let mut b = [0u8; 4];
+        self.memory().range(offset, 4).copy_to(&mut b);
+        u32::from_le_bytes(b)
+    }
+
+    pub(crate) fn write_u32(&self, offset: usize, val: u32) {
+        self.memory().range(offset, 4).copy_from(&val.to_le_bytes());
+    }
+
+    pub(crate) fn copy_from(&self, offset: usize, dst: &mut [u8]) {
+        self.memory().range(offset, dst.len()).copy_to(dst);
+    }
+
+    pub(crate) fn copy_to(&self, offset: usize, src: &[u8]) {
+        self.memory().range(offset, src.len()).copy_from(src);
+    }
+
     pub(crate) fn shared_memory(&self) -> ::vga::memory::SharedMemory {
         ::vga::memory::SharedMemory::new(self.0.clone())
     }

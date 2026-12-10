@@ -47,7 +47,7 @@ pub(crate) fn install() {
     let top = (&raw const crate::irq::PF_STACK) as usize + crate::irq::PF_STACK_BYTES;
     unsafe {
         core::ptr::write_volatile(stack, top as u32);
-        core::ptr::write_volatile(gp_pass, u32::from(crate::dos_data().viopl >= 2));
+        core::ptr::write_volatile(gp_pass, u32::from(crate::irq::dos_runtime().viopl >= 2));
         core::ptr::write_volatile(entry, dos_gp_run as *const () as usize as u32);
     }
 }
@@ -316,7 +316,7 @@ pub(crate) extern "C" fn dos_gp_run() -> ! {
                 crate::burst::resume_user_frame(&regs);
             }
             advance(&mut regs, cs32, len);
-            let viopl = unsafe { core::ptr::read_volatile(&crate::dos_data().viopl) };
+            let viopl = unsafe { core::ptr::read_volatile(&crate::irq::dos_runtime().viopl) };
             if !on && was_on && viopl >= 2 && !unsafe { crate::irq::IN_HW_IRQ }
                 && crate::vif::on_cli(&mut regs, ip, viopl == 3)
             {

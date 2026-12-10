@@ -54,20 +54,6 @@ mod dosabi;
 use self::dosabi as dos;
 pub(crate) use self::dosabi::dos_dll_data_addr;
 
-/// Write `SharedLockedStack` to `DosDllData` in Ring-3 `.bss`.
-pub(super) fn write_locked_stack<A: crate::Core>(machine: &mut A, ls: &dos_abi::SharedLockedStack) {
-    let bytes = unsafe {
-        core::slice::from_raw_parts(
-            (ls as *const dos_abi::SharedLockedStack).cast::<u8>(),
-            core::mem::size_of::<dos_abi::SharedLockedStack>(),
-        )
-    };
-    machine.copy_to(
-        dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, locked_stack)),
-        bytes,
-    );
-}
-
 /// Enter Ring-3 `DOS.DLL` (`dos_user_irq_entry`) to run a mode-transition or IRQ op.
 pub(super) fn enter_user_irq<A: crate::Core>(machine: &mut A, regs: &mut Regs, op: u32, arg: u32) {
     let hdr = dos::dos_dll_header();
@@ -230,7 +216,154 @@ impl LaunchPolicy {
 ///   - DOS personality fields (flattened): PSP tracking, DTA, heap/free segment,
 ///     XMS/EMS state, FindFirst/FindNext state, exec-parent chain.
 ///   - `dpmi`: optional DPMI protected-mode state (LDT, memory blocks, callbacks).
+/// Safe Ring-1 handle to the 4 KiB Bidirectional `DosRuntimePage` channel
+/// mapped at `DOS_RUNTIME_VA`. Eliminates all Ring-1 `GuestBytes` accesses
+/// to live DOS runtime state.
+pub struct DosRuntime(crate::kernel::channel::SharedChannel);
+
+impl DosRuntime {
+    pub fn allocate<A: crate::Core>(machine: &mut A) -> Self {
+        Self(crate::kernel::channel::SharedChannel::allocate(
+            machine,
+            dos_abi::DOS_RUNTIME_VA,
+            1,
+            crate::kernel::channel::Direction::Bidirectional,
+        ).expect("dos runtime channel"))
+    }
+
+    fn write_u8(&self, offset: usize, val: u8) {
+        self.0.pages().memory().range(offset, 1).copy_from(&[val]);
+    }
+    fn read_u8(&self, offset: usize) -> u8 {
+        let mut b = [0u8; 1];
+        self.0.pages().memory().range(offset, 1).copy_to(&mut b);
+        b[0]
+    }
+    fn write_u16(&self, offset: usize, val: u16) {
+        self.0.pages().memory().range(offset, 2).copy_from(&val.to_le_bytes());
+    }
+    fn write_u64(&self, offset: usize, val: u64) {
+        self.0.pages().memory().range(offset, 8).copy_from(&val.to_le_bytes());
+    }
+
+    pub fn set_fallback_now(&self, now: u64) {
+        self.write_u64(core::mem::offset_of!(dos_abi::DosRuntimePage, fallback_now), now);
+    }
+    pub fn set_xms_report_limit(&self, v: u16) {
+        self.write_u16(core::mem::offset_of!(dos_abi::DosRuntimePage, xms_report_limit), v);
+    }
+    pub fn set_last_child_status(&self, v: u16) {
+        self.write_u16(core::mem::offset_of!(dos_abi::DosRuntimePage, last_child_status), v);
+    }
+    pub fn set_viopl(&self, v: u8) {
+        self.write_u8(core::mem::offset_of!(dos_abi::DosRuntimePage, viopl), v);
+    }
+    pub fn set_irq_deferred(&self, v: u8) {
+        self.write_u8(core::mem::offset_of!(dos_abi::DosRuntimePage, irq_deferred), v);
+    }
+    pub fn set_native_vga(&self, v: bool) {
+        self.write_u8(core::mem::offset_of!(dos_abi::DosRuntimePage, native_vga), u8::from(v));
+    }
+    pub fn set_native_sb(&self, v: bool) {
+        self.write_u8(core::mem::offset_of!(dos_abi::DosRuntimePage, native_sb), u8::from(v));
+    }
+    pub fn set_sb_hw_present(&self, v: bool) {
+        self.write_u8(core::mem::offset_of!(dos_abi::DosRuntimePage, sb_hw_present), u8::from(v));
+    }
+    pub fn mouse_cb_ready(&self) -> bool {
+        self.read_u8(core::mem::offset_of!(dos_abi::DosRuntimePage, mouse_cb_ready)) != 0
+    }
+    pub fn with_event_ring(&self, f: impl FnOnce(&mut dos_abi::UserEventRing)) {
+        let off = core::mem::offset_of!(dos_abi::DosRuntimePage, event_ring);
+        let size = core::mem::size_of::<dos_abi::UserEventRing>();
+        let mut ring = dos_abi::UserEventRing::new();
+        let mem = self.0.pages().memory();
+        {
+            let dst = unsafe {
+                core::slice::from_raw_parts_mut(
+                    (&mut ring as *mut dos_abi::UserEventRing).cast::<u8>(),
+                    size,
+                )
+            };
+            mem.range(off, size).copy_to(dst);
+        }
+        f(&mut ring);
+        {
+            let src = unsafe {
+                core::slice::from_raw_parts(
+                    (&ring as *const dos_abi::UserEventRing).cast::<u8>(),
+                    size,
+                )
+            };
+            mem.range(off, size).copy_from(src);
+        }
+    }
+}
+
+/// Safe Ring-1 handle to the per-instance RW `PT_LOAD` segments of `DOS.DLL`
+/// (`0xBF80_0000..`), backed by `SharedPages` so Ring 1 never uses `GuestBytes`
+/// to initialize or synchronize `DOS.DLL` data/BSS.
+pub struct DosDllRw(alloc::vec::Vec<(usize, crate::kernel::platform::SharedPages)>);
+
+impl DosDllRw {
+    pub(super) fn new(segs: alloc::vec::Vec<(usize, crate::kernel::platform::SharedPages)>) -> Self {
+        Self(segs)
+    }
+
+    fn locate(&self, va: u32) -> (&crate::kernel::platform::SharedPages, usize) {
+        let va = va as usize;
+        for (base, pages) in &self.0 {
+            let len = pages.bytes().len();
+            if va >= *base && va < *base + len {
+                return (pages, va - *base);
+            }
+        }
+        panic!("DosDllRw: address {va:#x} outside DOS.DLL RW segments");
+    }
+
+    pub fn read_u8(&self, va: u32) -> u8 {
+        let (p, off) = self.locate(va);
+        p.read_u8(off)
+    }
+    pub fn write_u8(&self, va: u32, val: u8) {
+        let (p, off) = self.locate(va);
+        p.write_u8(off, val);
+    }
+    pub fn read_u16(&self, va: u32) -> u16 {
+        let (p, off) = self.locate(va);
+        p.read_u16(off)
+    }
+    pub fn write_u16(&self, va: u32, val: u16) {
+        let (p, off) = self.locate(va);
+        p.write_u16(off, val);
+    }
+    pub fn write_u32(&self, va: u32, val: u32) {
+        let (p, off) = self.locate(va);
+        p.write_u32(off, val);
+    }
+    pub fn copy_to(&self, va: u32, src: &[u8]) {
+        let (p, off) = self.locate(va);
+        p.copy_to(off, src);
+    }
+    pub fn copy_from(&self, va: u32, dst: &mut [u8]) {
+        let (p, off) = self.locate(va);
+        p.copy_from(off, dst);
+    }
+}
+
 pub struct DosState<A: crate::Core> {
+    /// 4 KiB Bidirectional shared runtime channel mapped at `DOS_RUNTIME_VA`.
+    pub runtime: DosRuntime,
+    /// Per-instance low memory (`0x0000..LOW_MEM_PAGES*4096`: IVT, BDA, `LowMem`).
+    pub low_mem: crate::kernel::platform::SharedPages,
+    /// Per-instance RW segments of `DOS.DLL` (`0xBF80_0000..`).
+    pub dll_rw: DosDllRw,
+    /// Optional 3-page RO custom codepage font mapped at `0xFC000..0xFF000`.
+    pub custom_font: Option<crate::kernel::platform::SharedPages>,
+    /// Staged DOS boot image (`DOS_BOOT_IMAGE_BASE`) kept alive while mapped.
+    pub boot_image: Option<crate::kernel::platform::SharedPages>,
+    /// Staged DOS boot metadata (`DOS_BOOT_META_BASE`) kept alive while mapped.
+    pub boot_meta: Option<crate::kernel::platform::SharedPages>,
     /// Policy-free PC machine state: virtual 8259 PIC, 8253 PIT, PS/2 keyboard,
     /// VGA register set, A20 gate, HMA page tracking.
     ///
@@ -304,8 +437,18 @@ pub(crate) fn fresh_ldt() -> alloc::boxed::Box<[u64; dpmi::LDT_ENTRIES]> {
 
 impl<A: crate::Core> DosState<A> {
     pub fn new_boxed(machine: &mut A, vga: DosVideo) -> Box<Self> {
+        let runtime = DosRuntime::allocate(machine);
+        runtime.set_fallback_now(machine.now());
+        runtime.set_sb_hw_present(crate::kernel::platform::sound_blaster_present());
+        let (low_mem, dll_rw, custom_font) = dos::setup_instance_mem(machine);
         let ldt = fresh_ldt();
         Box::init(init!(Self {
+            runtime,
+            low_mem,
+            dll_rw,
+            custom_font,
+            boot_image: None,
+            boot_meta: None,
             pc: machine::PcMachine::new_boxed(machine, vga),
             heap_base_seg: 0xA000,
             last_child_exit_status: 0,
@@ -360,8 +503,8 @@ impl<A: crate::Core> DosState<A> {
         self.pc.audio.lock().sb.sb_resume(machine, &mut self.pc.dma);
         self.pc.vga.resume_vram(machine);
         machine.load_ldt(&self.ldt[..]);
-        planar::install(machine, &self.pc.vga);
-        machine.write::<u16>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, last_child_status)), self.last_child_exit_status);
+        planar::install(machine, &self.pc.vga, &self.runtime);
+        self.runtime.set_last_child_status(self.last_child_exit_status);
     }
 
     /// Called when the thread loses focus. Snapshots the VGA framebuffer +
@@ -375,7 +518,7 @@ impl<A: crate::Core> DosState<A> {
         let display = machine::vga::release_fullscreen(
             &mut self.pc.vga, machine, bios_workspace);
         dpmi::refresh_physical_mappings(machine, self);
-        planar::install(machine, &self.pc.vga);
+        planar::install(machine, &self.pc.vga, &self.runtime);
         display
     }
 
@@ -389,9 +532,9 @@ impl<A: crate::Core> DosState<A> {
         display: crate::kernel::display::DisplayHandoff,
     ) {
         machine::vga::acquire_fullscreen(
-            &mut self.pc.vga, machine, bios_workspace, display);
+            &mut self.pc.vga, machine, bios_workspace, display, &self.low_mem);
         dpmi::refresh_physical_mappings(machine, self);
-        planar::install(machine, &self.pc.vga);
+        planar::install(machine, &self.pc.vga, &self.runtime);
     }
 
     /// Acquire a handoff while preserving the adapter's current state. Unlike
@@ -405,7 +548,7 @@ impl<A: crate::Core> DosState<A> {
     ) {
         machine::vga::acquire_fullscreen_replace(&mut self.pc.vga, machine, bios_workspace, display);
         dpmi::refresh_physical_mappings(machine, self);
-        planar::install(machine, &self.pc.vga);
+        planar::install(machine, &self.pc.vga, &self.runtime);
     }
 
     pub(crate) fn adopt_child_video(
@@ -415,9 +558,9 @@ impl<A: crate::Core> DosState<A> {
         video: DosVideo,
         bios_video: BdaVideo,
     ) {
-        self.pc.vga.acquire_parent_replace(machine, bios_workspace, video, bios_video);
+        self.pc.vga.acquire_parent_replace(machine, bios_workspace, video, bios_video, &self.low_mem);
         dpmi::refresh_physical_mappings(machine, self);
-        planar::install(machine, &self.pc.vga);
+        planar::install(machine, &self.pc.vga, &self.runtime);
     }
 
 }
@@ -1020,7 +1163,7 @@ fn handle_event_inner<A: crate::Core>(
                 if is_vm86 {
                     debug_assert!(matches!(n, 3 | 4),
                         "VM86 SoftInt({:#x}) bubbled to dos — only INT 3/4 should trap from VM86", n);
-                    let ivt_seg = machine.read::<u16>(((n as usize) * 4 + 2) as u64);
+                    let ivt_seg = dos.low_mem.read_u16((n as usize) * 4 + 2);
                     if ivt_seg != dos::ROM_SEG {
                         machine.reflect_vm86_int(regs, n);
                     }
@@ -1067,7 +1210,7 @@ fn handle_event_inner<A: crate::Core>(
                 enter_user_irq(machine, regs, 10, u32::from(n));
                 thread::KernelAction::Done
             } else if is_vm86 && matches!(n, 0..=7 | 16 | 17 | 19)
-                && machine.read::<u16>(((n as usize) * 4 + 2) as u64) != dos::ROM_SEG
+                && dos.low_mem.read_u16((n as usize) * 4 + 2) != dos::ROM_SEG
             {
                 // Bare VM86 (no DPMI): reflect the CPU exceptions that a
                 // real-mode program can handle through the same-numbered IVT
@@ -1102,7 +1245,7 @@ fn handle_event_inner<A: crate::Core>(
                 let s3 = u16::from_le_bytes([stk_bytes[6], stk_bytes[7]]);
                 let s4 = u16::from_le_bytes([stk_bytes[8], stk_bytes[9]]);
                 let s5 = u16::from_le_bytes([stk_bytes[10], stk_bytes[11]]);
-                let psp = machine.read::<u16>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)));
+                let psp = dos.dll_rw.read_u16(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)) as u32);
                 crate::compact_println!("DOS: CPU exception {} at CS:EIP={:04x}:{:#x} ss:sp={:04x}:{:08x} psp={:04x} (vm86={}) bytes={:02x?} stack={:04x} {:04x} {:04x} {:04x} {:04x} {:04x}",
                     n, regs.code_seg(), regs.ip32(),
                     regs.stack_seg(), regs.sp32(),
@@ -1251,7 +1394,7 @@ pub fn exec_dos_into<A: crate::Core>(machine: &mut A, threads: &mut thread::Thre
         dos_state.pc.vga.initialize_active_address_space(machine);
         dpmi::install_kernel_ldt_slots(machine, dos_state);
         dos_state.dfs.init_from_vfs(&parent_cwd);
-        dos::publish_dfs_to_dll(machine, &dos_state.dfs);
+        dos::publish_dfs_to_dll(&dos_state.dll_rw, &dos_state.dfs);
     }
 
     let parent_env_data = crate::kernel::text::Encoding::oem().encode(
@@ -1320,14 +1463,8 @@ fn stage_dos_boot_handoff<A: crate::Core>(
 ) {
     let dos_state = thread.dos_mut();
     dos_state.heap_base_seg = dos::heap_start();
-    machine.write::<u16>(
-        dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, xms_report_limit)),
-        if xms32k { i16::MAX as u16 } else { u16::MAX },
-    );
-    machine.write::<u8>(
-        dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, viopl)),
-        viopl,
-    );
+    dos_state.runtime.set_xms_report_limit(if xms32k { i16::MAX as u16 } else { u16::MAX });
+    dos_state.runtime.set_viopl(viopl);
     let regs = &mut thread.kernel.vcpu;
     let dos_state = match &mut thread.personality {
         thread::Personality::Dos(d) => d,
@@ -1366,13 +1503,18 @@ pub(super) fn stage_dos_boot_handoff_raw<A: crate::Core>(
     dos_state.pc.audio.lock().sb.configure_from_env(parent_env);
     dos_state.pc.audio.lock().configure_mpu_from_env(parent_env);
 
-    // Stage image at DOS_BOOT_IMAGE_BASE and DosBootMeta at DOS_BOOT_META_BASE.
+    // Stage image at DOS_BOOT_IMAGE_BASE and DosBootMeta at DOS_BOOT_META_BASE
+    // via SharedPages (zero GuestBytes).
     let img_pages = data.len().div_ceil(4096);
     if img_pages > 0 {
-        crate::kernel::memory::fresh(machine, (dos_abi::DOS_BOOT_IMAGE_BASE as usize) / 4096, img_pages);
-        machine.copy_to(dos_abi::DOS_BOOT_IMAGE_BASE as u64, data);
+        let img = crate::kernel::platform::SharedPages::allocate(img_pages);
+        img.copy_to(0, data);
+        img.map(machine, (dos_abi::DOS_BOOT_IMAGE_BASE as usize) / 4096, img_pages, true);
+        dos_state.boot_image = Some(img);
+    } else {
+        dos_state.boot_image = None;
     }
-    crate::kernel::memory::fresh(machine, (dos_abi::DOS_BOOT_META_BASE as usize) / 4096, 1);
+    let meta_pages = crate::kernel::platform::SharedPages::allocate(1);
     let mut meta = [0u8; 0x310];
     let nlen = dos_name.len().min(128);
     let clen = cmdtail.len().min(128);
@@ -1389,7 +1531,9 @@ pub(super) fn stage_dos_boot_handoff_raw<A: crate::Core>(
     meta[0x10..0x10 + nlen].copy_from_slice(&dos_name[..nlen]);
     meta[0x90..0x90 + clen].copy_from_slice(&cmdtail[..clen]);
     meta[0x110..0x110 + elen].copy_from_slice(&parent_env[..elen]);
-    machine.copy_to(dos_abi::DOS_BOOT_META_BASE as u64, &meta);
+    meta_pages.copy_to(0, &meta);
+    meta_pages.map(machine, (dos_abi::DOS_BOOT_META_BASE as usize) / 4096, 1, true);
+    dos_state.boot_meta = Some(meta_pages);
 
     *regs = Regs::empty();
     regs.ds = arch_abi::USER_DS as u64;
@@ -1435,11 +1579,11 @@ pub fn run_init_program<A: crate::Core>(machine: &mut A, dos_template: &mut DosT
         dos_state.pc.vga.initialize_active_address_space(machine);
         dpmi::install_kernel_ldt_slots(machine, dos_state);
         dos_state.dfs.init_from_vfs(&cwd);
-        dos::publish_dfs_to_dll(machine, &dos_state.dfs);
+        dos::publish_dfs_to_dll(&dos_state.dll_rw, &dos_state.dfs);
     }
 
     let (col, row) = lib::term::term().cursor_pos();
-    Bda::set_page0_cursor(machine, col as u8, row as u8);
+    Bda::set_page0_cursor(&t.dos_mut().low_mem, col as u8, row as u8);
     // Direct launches (--cmd, boot init) bypass COMMAND.COM, so seed
     // `IfMode::Repair` (vIOPL=2) rather than the strict conforming default.
     stage_dos_boot_handoff(
@@ -1494,12 +1638,12 @@ fn snapshot_env<A: crate::Core>(machine: &mut A, env_seg: u16) -> alloc::vec::Ve
 /// converted to a selector at DPMI entry, so use `saved_rm_env` when the
 /// active PSP matches the one whose env we patched.
 pub fn snapshot_parent_env<A: crate::Core>(machine: &mut A, _regs: &mut Regs, dos: &thread::DosState<A>) -> alloc::vec::Vec<u8> {
-    let psp_seg = machine.read::<u16>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)));
+    let psp_seg = dos.dll_rw.read_u16(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)) as u32);
     let env_seg = if dos.dpmi_active {
-        let saved_psp = machine.read::<u16>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, dpmi_saved_rm_psp)));
-        let env_ldt = machine.read::<u16>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, dpmi_env_ldt_idx)));
+        let saved_psp = dos.dll_rw.read_u16(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, dpmi_saved_rm_psp)) as u32);
+        let env_ldt = dos.dll_rw.read_u16(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, dpmi_env_ldt_idx)) as u32);
         if env_ldt != 0 && saved_psp == psp_seg {
-            machine.read::<u16>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, dpmi_saved_rm_env)))
+            dos.dll_rw.read_u16(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, dpmi_saved_rm_env)) as u32)
         } else {
             dos::Psp::env_seg(machine, psp_seg)
         }
@@ -1618,7 +1762,7 @@ pub fn attach_retained_surface<A: crate::Core>(
 pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs) {
     let now = machine.now();
     if crate::kernel::platform::user_tsc_clock().is_none() {
-        machine.write::<u64>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, fallback_now)), now);
+        dos.runtime.set_fallback_now(now);
     }
     let resume_park_ip = ControlSlot::ResumeContinuation.offset() as u32;
     let vm86 = regs.mode() == crate::UserMode::VM86;
@@ -1647,21 +1791,15 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
         if dos.pc.has_pending_ring_work(now) {
             dos.pc.event_deferred = true;
             if in_dos_dll {
-                machine.write::<u8>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, irq_deferred)), 1);
+                dos.runtime.set_irq_deferred(1);
             }
         }
         return;
     }
 
-    let mut sm_buf = [0u8; dos_abi::SharedMouseState::SIZE];
-    machine.copy_from(dos_abi::DLL_MOUSE_STATE_ADDR as u64, &mut sm_buf);
-    let sm = dos_abi::SharedMouseState::from_bytes(sm_buf);
     let vif = regs.frame.rflags & (eflags::VIF_FLAG as u64) != 0;
     let vip = regs.frame.rflags & (eflags::VIP_FLAG as u64) != 0;
-    let mouse_ready = vif
-        && !dos.pc.mouse.cb_in_flight
-        && sm.initialized != 0
-        && sm.cb_mask & sm.pending_cond != 0;
+    let mouse_ready = vif && !dos.pc.mouse.cb_in_flight && dos.runtime.mouse_cb_ready();
     if mouse_ready {
         regs.clear_flag32(eflags::VIP_FLAG);
         dos.pc.mouse.cb_in_flight = true;
@@ -1681,49 +1819,36 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
         return;
     }
 
-    let mut ring = dos_abi::UserEventRing::new();
-    let ring_bytes = unsafe {
-        core::slice::from_raw_parts_mut(
-            (&mut ring as *mut dos_abi::UserEventRing).cast::<u8>(),
-            core::mem::size_of::<dos_abi::UserEventRing>(),
-        )
-    };
-    machine.copy_from(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, event_ring)), ring_bytes);
-    while let Some(key) = dos.pc.peek_key() {
-        if !ring.push(dos_abi::USER_EV_KEY, u32::from(key.to_u16())) {
-            break;
+    dos.runtime.with_event_ring(|ring| {
+        while let Some(key) = dos.pc.peek_key() {
+            if !ring.push(dos_abi::USER_EV_KEY, u32::from(key.to_u16())) {
+                break;
+            }
+            let _ = dos.pc.pop_key();
         }
-        let _ = dos.pc.pop_key();
-    }
-    while let Some((dx, dy, buttons)) = dos.pc.peek_mouse() {
-        let payload = u64::from(buttons)
-            | (u64::from(dx as u16) << 8)
-            | (u64::from(dy as u16) << 24);
-        if !ring.push64(dos_abi::USER_EV_MOUSE, payload) {
-            break;
+        while let Some((dx, dy, buttons)) = dos.pc.peek_mouse() {
+            let payload = u64::from(buttons)
+                | (u64::from(dx as u16) << 8)
+                | (u64::from(dy as u16) << 24);
+            if !ring.push64(dos_abi::USER_EV_MOUSE, payload) {
+                break;
+            }
+            let _ = dos.pc.pop_mouse();
         }
-        let _ = dos.pc.pop_mouse();
-    }
-    let (raised, cleared) = dos.pc.irq_lines.take_changes();
-    for irq in 0..16u32 {
-        if raised & (1 << irq) != 0 {
-            let _ = ring.push(dos_abi::USER_EV_HW_IRQ_RAISE, irq);
+        let (raised, cleared) = dos.pc.irq_lines.take_changes();
+        for irq in 0..16u32 {
+            if raised & (1 << irq) != 0 {
+                let _ = ring.push(dos_abi::USER_EV_HW_IRQ_RAISE, irq);
+            }
+            if cleared & (1 << irq) != 0 {
+                let _ = ring.push(dos_abi::USER_EV_HW_IRQ_CLEAR, irq);
+            }
         }
-        if cleared & (1 << irq) != 0 {
-            let _ = ring.push(dos_abi::USER_EV_HW_IRQ_CLEAR, irq);
+        if now >= dos.pc.next_timer_ns {
+            let _ = ring.push(dos_abi::USER_EV_TICK, 0);
         }
-    }
-    if now >= dos.pc.next_timer_ns {
-        let _ = ring.push(dos_abi::USER_EV_TICK, 0);
-    }
-    let ring_bytes_out = unsafe {
-        core::slice::from_raw_parts(
-            (&ring as *const dos_abi::UserEventRing).cast::<u8>(),
-            core::mem::size_of::<dos_abi::UserEventRing>(),
-        )
-    };
-    machine.copy_to(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, event_ring)), ring_bytes_out);
-    machine.write::<u64>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, fallback_now)), now);
+    });
+    dos.runtime.set_fallback_now(now);
     dos.pc.event_deferred = false;
     enter_user_irq(machine, regs, 3, 0);
 }
@@ -1751,7 +1876,7 @@ impl<A: crate::Core> dos_abi::mcb::McbMem for CoreMcbMem<'_, A> {
 
 fn dos_reset_blocks<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, base_seg: u16) {
     dos.heap_base_seg = base_seg;
-    dos::set_first_mcb_seg(machine, base_seg);
+    dos::set_first_mcb_seg(&dos.low_mem, base_seg);
     dos_abi::mcb::reset(&mut CoreMcbMem(machine), base_seg);
 }
 
@@ -1881,11 +2006,11 @@ pub(crate) fn new_win16<A: crate::Core>(machine: &mut A, psp: u16) -> alloc::box
     let mut dos = DosState::new_boxed(machine, DosVideo::Vga(EmulatedVga::initial_mode3()));
     dpmi::install_kernel_ldt_slots(machine, &mut dos);
     dos.pm_dos = true;
-    machine.write::<u16>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)), psp);
+    dos.dll_rw.write_u16(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)) as u32, psp);
     let dta = (u32::from(psp) << 4) + 0x80;
-    machine.write::<u32>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, dta)), dta);
-    machine.write::<u8>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, win16_mode)), 1);
-    dos::publish_dfs_to_dll(machine, &dos.dfs);
+    dos.dll_rw.write_u32(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, dta)) as u32, dta);
+    dos.dll_rw.write_u8(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, win16_mode)) as u32, 1);
+    dos::publish_dfs_to_dll(&dos.dll_rw, &dos.dfs);
     dos::init_win16_psp(machine, psp);
     dos_reset_blocks(machine, &mut dos, dos::heap_start());
     // The NE loader keeps its PSP and environment in these two adjacent pages.
@@ -1935,7 +2060,7 @@ pub(crate) fn win16_int21<A: crate::Core>(
         return thread::KernelAction::Done;
     }
     dos::sync_win16_handles(machine, kt, dos);
-    dos::publish_dfs_to_dll(machine, &dos.dfs);
+    dos::publish_dfs_to_dll(&dos.dll_rw, &dos.dfs);
     enter_win16_dos_dll(machine, dos, regs, 0x21)
 }
 
@@ -1961,8 +2086,8 @@ pub(crate) fn win16_memory<A: crate::Core>(machine: &mut A, dos: &DosState<A>,
         Some(n) => n, None => return if op == 3 { u32::MAX } else { 0 },
     };
     if op == 1 {
-        let strategy = machine.read::<u16>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, alloc_strategy)));
-        let owner = machine.read::<u16>(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)));
+        let strategy = dos.dll_rw.read_u16(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, alloc_strategy)) as u32);
+        let owner = dos.dll_rw.read_u16(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)) as u32);
         return dos_abi::mcb::alloc(&mut CoreMcbMem(machine), dos.heap_base_seg, owner, paras, strategy)
             .map_or(0, |seg| u32::from(seg) * 16);
     }

@@ -236,7 +236,7 @@ impl<A: crate::Core> WindowsProcess<A> {
                 if src != 0 { *dst = src; }
             }
             dos.pc.vga.resume_vram(machine);
-            crate::kernel::dos::planar::install(machine, &dos.pc.vga);
+            crate::kernel::dos::planar::install(machine, &dos.pc.vga, &dos.runtime);
         }
     }
     pub fn on_exit(&mut self, machine: &mut A, regs: &mut Regs) {

@@ -160,6 +160,7 @@ impl EmulatedVga {
         machine: &mut A,
         mut native: crate::kernel::platform::VgaCap,
         bios: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
+        low_mem: &SharedPages,
     ) -> FullscreenVga {
         // Native ownership means the complete VGA aperture is physical in the
         // incoming DOS address space, including B8000 text memory.
@@ -193,7 +194,7 @@ impl EmulatedVga {
                 // this establishes the adapter extensions and firmware BDA,
                 // while the exact saved register file and planes restored
                 // below retain any subsequent Mode X or other VGA tweaking.
-                let bios_mode = crate::kernel::dos::bios::Bda::video_mode(machine);
+                let bios_mode = crate::kernel::dos::bios::Bda::video_mode(low_mem);
                 native.bios_set_mode(machine, bios, u16::from(bios_mode));
                 crate::kernel::drivers::vga_hw::restore(&native, state);
             }
@@ -236,6 +237,7 @@ impl EmulatedVga {
         machine: &mut A,
         display: crate::kernel::display::Display,
         bios: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
+        low_mem: &SharedPages,
     ) -> FullscreenVga {
         match display.into_native_capability() {
             Ok(native) => {
@@ -250,7 +252,7 @@ impl EmulatedVga {
                         crate::kernel::display::Display::new_selected(machine, bios, native),
                     )
                 } else {
-                    self.attach_native(machine, native, bios)
+                    self.attach_native(machine, native, bios, low_mem)
                 }
             }
             Err(display) => {
@@ -328,12 +330,13 @@ impl DosVideo {
         bios: &crate::kernel::bios_display::BiosDisplayWorkspace<A>,
         returned: Self,
         bios_video: BdaVideo,
+        low_mem: &SharedPages,
     ) {
         self.map(|parent| {
             let Self::Vga(saved) = parent else {
                 return (parent, ());
             };
-            bios_video.restore(machine);
+            bios_video.restore(low_mem);
             let replacement = match returned {
                 Self::Fullscreen(FullscreenVga::Native(native, _)) =>
                     Self::Fullscreen(saved.attach_native_replace(machine, native, bios)),
@@ -376,13 +379,14 @@ pub fn acquire_fullscreen<A: crate::Core>(
     machine: &mut A,
     bios: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
     display: crate::kernel::display::DisplayHandoff,
+    low_mem: &SharedPages,
 ) {
     video.map(|video| {
         let DosVideo::Vga(vga) = video else {
             lib::compact_panic!("display acquire by already-fullscreen DOS VGA")
         };
         let mut fullscreen = FullscreenVga::Emulated(vga, crate::kernel::display::Display::headless());
-        acquire_display(&mut fullscreen, machine, bios, display);
+        acquire_display(&mut fullscreen, machine, bios, display, low_mem);
         (DosVideo::Fullscreen(fullscreen), ())
     });
 }
@@ -429,12 +433,13 @@ pub fn acquire_display<A: crate::Core>(
     machine: &mut A,
     bios: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
     display: crate::kernel::display::DisplayHandoff,
+    low_mem: &SharedPages,
 ) {
     vga.map(|vga| match (vga, display) {
         (FullscreenVga::Emulated(vga, _), crate::kernel::display::DisplayHandoff::Vga(native)) =>
-            (vga.attach_native(machine, native, bios), ()),
+            (vga.attach_native(machine, native, bios, low_mem), ()),
         (FullscreenVga::Emulated(vga, _), crate::kernel::display::DisplayHandoff::Surface(display)) =>
-            (vga.present(machine, display, bios), ()),
+            (vga.present(machine, display, bios, low_mem), ()),
         (native @ FullscreenVga::Native(..), _) => (native, ()),
     });
 }

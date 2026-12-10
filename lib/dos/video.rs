@@ -52,7 +52,7 @@ fn vga_planes() -> planar::Memory<'static> {
 
 #[inline]
 fn is_emulated_vga() -> bool {
-    unsafe { core::ptr::read_volatile(&dos_data().native_vga) == 0 }
+    unsafe { core::ptr::read_volatile(&crate::irq::dos_runtime().native_vga) == 0 }
 }
 
 #[inline]

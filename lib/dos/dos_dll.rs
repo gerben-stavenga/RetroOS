@@ -3130,7 +3130,7 @@ fn handle_dos_int21(
         }
         // AH=4Dh: Get return code of last child process (0 traps!).
         0x4D => {
-            let status = dos_data().last_child_status;
+            let status = crate::irq::dos_runtime().last_child_status;
             *eax = (*eax & !0xFFFF) | status as u32;
             *flags &= !EFLAGS_CF;
             true

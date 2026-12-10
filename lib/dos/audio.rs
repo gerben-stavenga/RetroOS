@@ -830,7 +830,7 @@ fn state_mut() -> &'static mut AudioState {
 
 #[inline]
 fn native_sb_active() -> bool {
-    unsafe { core::ptr::read_volatile(&crate::irq::dos_data().native_sb) != 0 }
+    unsafe { core::ptr::read_volatile(&crate::irq::dos_runtime().native_sb) != 0 }
 }
 
 impl AudioState {

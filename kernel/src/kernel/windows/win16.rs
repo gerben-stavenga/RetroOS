@@ -1813,11 +1813,11 @@ pub(super) fn handle_event<A: crate::Core>(
 }
 
 fn sync_cwd_from_dos_dll<A: crate::Core>(
-    machine: &A,
+    _machine: &A,
     windows: &mut WindowsState,
     dos: &mut crate::kernel::dos::DosState<A>,
 ) {
-    crate::kernel::dos::sync_dfs_from_dll(machine, &mut dos.dfs);
+    crate::kernel::dos::sync_dfs_from_dll(&dos.dll_rw, &mut dos.dfs);
     let mut path = alloc::vec![b'A' + dos.dfs.current_drive_number(), b':', b'\\'];
     path.extend_from_slice(dos.dfs.get_cwd());
     let previous_cwd = super::guest_windows_path(windows.cwd_str());

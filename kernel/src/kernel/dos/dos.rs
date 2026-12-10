@@ -27,7 +27,7 @@ pub(crate) use self::lowmem::{
 pub(super) use self::lowmem::{
     Psp,
     font_8x14_addr, font_8x16_addr, font_8x8_addr,
-    heap_start, host_stack_base, host_stack_size, set_first_mcb_seg, setup_ivt,
+    heap_start, host_stack_base, host_stack_size, set_first_mcb_seg, setup_instance_mem, setup_ivt,
     video_static_info_addr,
 };
 pub(super) use self::console::dos_putchar;
@@ -46,7 +46,7 @@ fn int_21h<A: crate::Core>(
     dos: &mut thread::DosState<A>,
     regs: &mut Regs,
 ) -> thread::KernelAction {
-    sync_dfs_from_dll(machine, &mut dos.dfs);
+    sync_dfs_from_dll(&dos.dll_rw, &mut dos.dfs);
     let ah = (regs.rax >> 8) as u8;
     let err: Option<u16> = match ah {
         0x4B => return exec_elf_fallback(machine, kt, dos, regs),
@@ -56,7 +56,7 @@ fn int_21h<A: crate::Core>(
                 Some(page) if page.id == lib::codepage::current_codepage().id => None,
                 Some(page) if super::bios::video::install_codepage_font(machine, bios_display, dos, page) => {
                     lib::codepage::select_codepage(id);
-                    publish_locale_to_dll(machine);
+                    publish_locale_to_dll(&dos.dll_rw);
                     None
                 }
                 _ => Some(0x26),
@@ -66,7 +66,7 @@ fn int_21h<A: crate::Core>(
     };
     if let Some(code) = err {
         regs.rax = (regs.rax & !0xFFFF) | u64::from(code);
-        machine.write::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, last_error)), code);
+        dos.dll_rw.write_u16(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, last_error)) as u32, code);
         regs.set_flag32(eflags::CF_FLAG);
     } else {
         regs.clear_flag32(eflags::CF_FLAG);
@@ -245,7 +245,7 @@ fn finish_dos_call<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A
     } else {
         let post_handler_status = regs.flags32() & eflags::STATUS_MASK;
         let client_use32 = if dos.dpmi_active {
-            machine.read::<u8>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, dpmi_client_use32))) != 0
+            dos.dll_rw.read_u8(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, dpmi_client_use32)) as u32) != 0
         } else {
             dos.pm_dos && A::seg_is_32(regs.code_seg())
         };
@@ -366,14 +366,8 @@ pub(super) fn rm_native_syscall<A: crate::Core>(machine: &mut A, kt: &mut thread
         // the child's return; COMMAND.COM restores its own afterwards.
         0x09 => {
             let policy = super::LaunchPolicy::from_synth(regs.rcx as u16);
-            machine.write::<u16>(
-                dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, xms_report_limit)),
-                if policy.xms32k { i16::MAX as u16 } else { u16::MAX },
-            );
-            machine.write::<u8>(
-                dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, viopl)),
-                policy.viopl,
-            );
+            dos.runtime.set_xms_report_limit(if policy.xms32k { i16::MAX as u16 } else { u16::MAX });
+            dos.runtime.set_viopl(policy.viopl);
             machine.write::<u32>(
                 arch_abi::landing::GP_PASSTHROUGH_VA,
                 u32::from(policy.viopl >= 2),
@@ -490,9 +484,9 @@ pub(super) fn init_win16_psp<A: crate::Core>(machine: &mut A, psp: u16) {
 /// guest-visible handle metadata before servicing a call, including handles
 /// opened or closed through KERNEL32 since the previous DOS entry.
 pub(super) fn sync_win16_handles<A: crate::Core>(
-    machine: &mut A, kt: &thread::KernelThread<A>, _dos: &thread::DosState<A>,
+    machine: &mut A, kt: &thread::KernelThread<A>, dos: &thread::DosState<A>,
 ) {
-    let psp = machine.read::<u16>(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)));
+    let psp = dos.dll_rw.read_u16(dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)) as u32);
     let count = usize::from(lowmem::Psp::max_files(machine, psp)).min(thread::MAX_DOS_FDS);
     let address = lowmem::Psp::jft_addr(machine, psp);
     let mut entries = [0xff; thread::MAX_DOS_FDS];

@@ -26,7 +26,7 @@
 use crate::Regs;
 use crate::kernel::thread;
 use super::machine::{
-    vm86_ip, vm86_iret, write_u16,
+    vm86_ip, vm86_iret,
 };
 use super::dosabi::ROM_SEG;
 
@@ -142,43 +142,34 @@ pub struct BdaVideo {
 }
 
 impl BdaVideo {
-    pub(crate) fn capture<A: crate::Core>(machine: &A) -> Self {
+    pub(crate) fn capture(low_mem: &crate::kernel::platform::SharedPages) -> Self {
         let mut state = Self { mode: [0; VIDEO_MODE_LEN], geometry: [0; VIDEO_GEOMETRY_LEN] };
-        machine.copy_from((Bda::BASE + VIDEO_MODE_FIELDS) as u64, &mut state.mode);
-        machine.copy_from((Bda::BASE + VIDEO_GEOMETRY_FIELDS) as u64, &mut state.geometry);
+        low_mem.copy_from(Bda::BASE + VIDEO_MODE_FIELDS, &mut state.mode);
+        low_mem.copy_from(Bda::BASE + VIDEO_GEOMETRY_FIELDS, &mut state.geometry);
         state
     }
 
-    pub(super) fn restore<A: crate::Core>(&self, machine: &mut A) {
-        machine.copy_to((Bda::BASE + VIDEO_MODE_FIELDS) as u64, &self.mode);
-        machine.copy_to((Bda::BASE + VIDEO_GEOMETRY_FIELDS) as u64, &self.geometry);
+    pub(super) fn restore(&self, low_mem: &crate::kernel::platform::SharedPages) {
+        low_mem.copy_to(Bda::BASE + VIDEO_MODE_FIELDS, &self.mode);
+        low_mem.copy_to(Bda::BASE + VIDEO_GEOMETRY_FIELDS, &self.geometry);
     }
 }
 
 impl Bda {
     pub(super) const BASE: usize = 0x400;
 
-    pub(crate) fn video_mode<A: crate::Core>(machine: &A) -> u8 {
-        machine.read((Self::BASE + core::mem::offset_of!(Self, video_mode)) as u64)
+    pub(crate) fn video_mode(low_mem: &crate::kernel::platform::SharedPages) -> u8 {
+        low_mem.read_u8(Self::BASE + core::mem::offset_of!(Self, video_mode))
     }
 
-    pub(crate) fn tick_count<A: crate::Core>(machine: &A) -> u32 {
-        machine.read((Self::BASE + core::mem::offset_of!(Self, tick_count)) as u64)
+    pub(crate) fn tick_count(low_mem: &crate::kernel::platform::SharedPages) -> u32 {
+        low_mem.read_u32(Self::BASE + core::mem::offset_of!(Self, tick_count))
     }
 
-    pub(crate) fn set_page0_cursor<A: crate::Core>(machine: &mut A, col: u8, row: u8) {
+    pub(crate) fn set_page0_cursor(low_mem: &crate::kernel::platform::SharedPages, col: u8, row: u8) {
         let addr = Self::BASE + core::mem::offset_of!(Self, cursor_pos);
-        machine.write::<u16>(addr as u64, u16::from_le_bytes([col, row]));
+        low_mem.write_u16(addr, u16::from_le_bytes([col, row]));
     }
-}
-
-macro_rules! bda_field {
-    ($machine:expr, $field:ident) => {
-        $machine.read((Bda::BASE + core::mem::offset_of!(Bda, $field)) as u64)
-    };
-    ($machine:expr, $field:ident = $val:expr) => {
-        $machine.write((Bda::BASE + core::mem::offset_of!(Bda, $field)) as u64, $val)
-    };
 }
 
 pub(super) mod video;
@@ -196,77 +187,54 @@ const KB3_ENHANCED: u8 = 0x10;
 /// kernel-DOS IVT redirects written after this overwrite their vectors with
 /// identical values — the layering matches a real machine (BIOS first, DOS
 /// on top). This is deliberately identical with or without a platform ROM.
-pub(super) fn install<A: crate::Core>(machine: &mut A) {
+pub(super) fn install<A: crate::Core>(
+    machine: &mut A,
+    low_mem: &crate::kernel::platform::SharedPages,
+    custom_font: &mut Option<crate::kernel::platform::SharedPages>,
+) {
     crate::compact_dbg_println!("DOS: installing substitute BIOS (vga_passthrough={})",
         crate::kernel::platform::get().vga_passthrough);
     // Serviced vectors use their own trap stub; unused vectors remain NULL.
-    for n in 0..256u32 {
-        // INT 4Bh (VDS) needs a callable default even though VDS is absent
-        // (40:7B bit 5 remains clear). Some DOS extenders unconditionally
-        // balance an earlier "disable DMA translation" with AX=810Ch during
-        // teardown. A real BIOS/DOS dummy handler simply IRETs; a NULL vector
-        // transfers control to 0000:0000 and turns that harmless cleanup call
-        // into execution of the IVT itself.
+    for n in 0..256usize {
         let serviced = matches!(n,
             0x00..=0x33 | 0x40..=0x46 | 0x4A..=0x4B | 0x67 | 0x70..=0x77);
         if !serviced {
-            // NULL, not a dummy stub — a real BIOS leaves the unused vectors
-            // (the 0x60-0x67 and 0x78-0x7F user ranges especially) at
-            // 0000:0000, and TSRs SCAN for that to find a free vector to
-            // publish their API on. Pointing all 256 at the shared dummy
-            // advertises zero free vectors: UltraMID's scan found none and
-            // installed itself on INT 00h instead of INT 79h, so the game's
-            // probe missed it ("UltraMID not found") and the unload left a
-            // divide-by-zero vector dangling into freed memory.
-            write_u16(machine, 0, n * 4, 0);
-            write_u16(machine, 0, n * 4 + 2, 0);
+            low_mem.write_u16(n * 4, 0);
+            low_mem.write_u16(n * 4 + 2, 0);
             continue;
         }
-        write_u16(machine, 0, n * 4, super::dosabi::vector_slot_off(n as u8));
-        write_u16(machine, 0, n * 4 + 2, ROM_SEG);
+        low_mem.write_u16(n * 4, super::dosabi::vector_slot_off(n as u8));
+        low_mem.write_u16(n * 4 + 2, ROM_SEG);
     }
-    // DOS/4GW (raptor's bound extender) finds the BIOS dummy handler by
-    // scanning for an address that appears in TWO entries; the NULLs above
-    // are that duplicate now, so the scan still terminates.
-    seed_bda(machine);
-    video::install_rom_font(machine);
+    seed_bda(low_mem);
+    video::install_rom_font(machine, low_mem, custom_font);
 }
 
 /// Seed the BDA fields a real POST would have set.
-fn seed_bda<A: crate::Core>(machine: &mut A) {
-    // Zero the whole BDA first: on a UEFI machine this low page holds
-    // whatever the firmware left behind (a real POST cleared it), and guests
-    // read unseeded fields directly — DOS/4GW #DE'd converting a leftover
-    // 0xFFF1xxxx at 40:6C to a time of day.
-    machine.copy_to((Bda::BASE) as u64, &[0u8; 0x100]);
-    // Tick-of-day counter: a real POST seeds 40:6C from the RTC.
+fn seed_bda(low_mem: &crate::kernel::platform::SharedPages) {
+    low_mem.copy_to(Bda::BASE, &[0u8; 0x100]);
     let cal = crate::kernel::clock::local_calendar();
     let secs = (cal[4] as u64) * 3600 + (cal[5] as u64) * 60 + cal[6] as u64;
     let ticks = (secs * 1_193_182 / 65_536) as u32;
-    bda_field!(machine, tick_count = ticks);
-    bda_field!(machine, mem_size_kb = 640u16);
-    bda_field!(machine, video_mode = 3u8); // 80x25 colour text
-    bda_field!(machine, columns = 80u16);
-    bda_field!(machine, video_page_size = 0x1000u16);
-    bda_field!(machine, crtc_base = 0x03D4u16);
-    bda_field!(machine, rows_minus1 = 24u8);
-    bda_field!(machine, cell_height = 16u16);
-    // Bit 0: diskette drives present; bits 7-6: drive count minus one.
-    // Two floppy units (the A:/B: image slots), matching the CDS.
-    bda_field!(machine, equipment = 0x0241u16);
-    machine.write::<u16>(0x400, 0x3f8);
-    // A real POST leaves the text cursor shape and the CGA compatibility
-    // register mirrors set for mode 3; AH=1Bh publishes all three, and a guest
-    // reading them back as zero sees a machine with no cursor.
-    bda_field!(machine, cursor_shape = video::TEXT_CURSOR_SHAPE);
-    bda_field!(machine, crt_mode_ctl = 0x29u8);
-    bda_field!(machine, crt_palette = 0x30u8);
-    bda_field!(machine, kb_head = KB_RING_FIRST);
-    bda_field!(machine, kb_tail = KB_RING_FIRST);
-    bda_field!(machine, kb_ring_start = KB_RING_FIRST);
-    bda_field!(machine, kb_ring_end = KB_RING_FIRST + 32);
-    bda_field!(machine, kb_flags3 = KB3_ENHANCED);
-    video::seed_video_static_info(machine);
+    low_mem.write_u32(Bda::BASE + core::mem::offset_of!(Bda, tick_count), ticks);
+    low_mem.write_u16(Bda::BASE + core::mem::offset_of!(Bda, mem_size_kb), 640);
+    low_mem.write_u8(Bda::BASE + core::mem::offset_of!(Bda, video_mode), 3);
+    low_mem.write_u16(Bda::BASE + core::mem::offset_of!(Bda, columns), 80);
+    low_mem.write_u16(Bda::BASE + core::mem::offset_of!(Bda, video_page_size), 0x1000);
+    low_mem.write_u16(Bda::BASE + core::mem::offset_of!(Bda, crtc_base), 0x03D4);
+    low_mem.write_u8(Bda::BASE + core::mem::offset_of!(Bda, rows_minus1), 24);
+    low_mem.write_u16(Bda::BASE + core::mem::offset_of!(Bda, cell_height), 16);
+    low_mem.write_u16(Bda::BASE + core::mem::offset_of!(Bda, equipment), 0x0241);
+    low_mem.write_u16(0x400, 0x3f8);
+    low_mem.write_u16(Bda::BASE + core::mem::offset_of!(Bda, cursor_shape), video::TEXT_CURSOR_SHAPE);
+    low_mem.write_u8(Bda::BASE + core::mem::offset_of!(Bda, crt_mode_ctl), 0x29);
+    low_mem.write_u8(Bda::BASE + core::mem::offset_of!(Bda, crt_palette), 0x30);
+    low_mem.write_u16(Bda::BASE + core::mem::offset_of!(Bda, kb_head), KB_RING_FIRST);
+    low_mem.write_u16(Bda::BASE + core::mem::offset_of!(Bda, kb_tail), KB_RING_FIRST);
+    low_mem.write_u16(Bda::BASE + core::mem::offset_of!(Bda, kb_ring_start), KB_RING_FIRST);
+    low_mem.write_u16(Bda::BASE + core::mem::offset_of!(Bda, kb_ring_end), KB_RING_FIRST + 32);
+    low_mem.write_u8(Bda::BASE + core::mem::offset_of!(Bda, kb_flags3), KB3_ENHANCED);
+    video::seed_video_static_info(low_mem);
 }
 
 // ============================================================================

@@ -80,6 +80,11 @@ impl SharedChannel {
     }
 
     #[inline]
+    pub fn pages(&self) -> &SharedPages {
+        &self.pages
+    }
+
+    #[inline]
     pub fn bytes(&self) -> &[AtomicU8] {
         self.pages.bytes()
     }

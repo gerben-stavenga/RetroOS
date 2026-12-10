@@ -95,7 +95,6 @@ pub struct DosDllHeader {
 pub struct DosDllData {
     pub sp: u32,
     pub cdrom_header: u32,
-    pub fallback_now: u64,
     pub indos_flag: u32,
     pub lol: u32,
     pub dta: u32,
@@ -112,20 +111,13 @@ pub struct DosDllData {
     pub country_id: u16,
     pub codepage: u16,
     pub oem_codepage: u16,
-    pub xms_report_limit: u16,
-    pub last_child_status: u16,
     pub exec_child_psp: u16,
     pub current_drive: u8,
     pub last_drive: u8,
     pub win16_mode: u8,
     pub has_exec_parent: u8,
     pub dpmi_active: u8,
-    pub native_sb: u8,
     pub dpmi_client_use32: u8,
-    pub sb_hw_present: u8,
-    pub irq_deferred: u8,
-    pub native_vga: u8,
-    pub viopl: u8,
     pub video_static_info: u32,
     pub vbe_mode_list: u32,
     pub vbe_window_ptr: u32,
@@ -147,7 +139,6 @@ pub struct DosDllData {
     pub extmem: [u8; 0x3C00],
     pub ldt_valid: [u32; 256],
     pub locked_stack: SharedLockedStack,
-    pub event_ring: UserEventRing,
     /// Native display mode catalogue, filled by `DISPLAY_QUERY_MODES`.
     pub native_vbe_count: u32,
     pub native_vbe_modes: [VbeModeDesc; VBE_MODE_LIST_CAPACITY - 1],
@@ -507,10 +498,32 @@ impl SharedLockedStack {
 }
 
 const _: () = assert!(core::mem::size_of::<SharedLockedStack>() <= 0x600);
-/// Userspace 256 KiB VGA planar VRAM (`0xBFF0_0000..0xBFF3_FFFF`) and
-/// `planar::Registers` page (`0xBFF4_0000..0xBFF4_0FFF`).
+/// Userspace 256 KiB VGA planar VRAM (`0xBFF0_0000..0xBFF3_FFFF`),
+/// `planar::Registers` page (`0xBFF4_0000..0xBFF4_0FFF`), and 4 KiB
+/// Bidirectional `DosRuntimePage` channel (`0xBFF4_1000..0xBFF4_1FFF`).
 pub const VGA_USER_VRAM_BASE: u32 = 0xBFF0_0000;
 pub const VGA_USER_REGS_BASE: u32 = 0xBFF4_0000;
+pub const DOS_RUNTIME_VA: u32 = 0xBFF4_1000;
+
+/// 4 KiB Bidirectional shared channel between Ring 1 and Ring 3 (`DOS.DLL`).
+/// Holds all live Ring-1 ↔ Ring-3 flags, fallback clock, and the hardware
+/// event ring so Ring 1 never uses `GuestBytes` during DOS execution.
+#[repr(C, align(8))]
+#[derive(Clone, Copy)]
+pub struct DosRuntimePage {
+    pub fallback_now: u64,
+    pub xms_report_limit: u16,
+    pub last_child_status: u16,
+    pub viopl: u8,
+    pub irq_deferred: u8,
+    pub native_vga: u8,
+    pub native_sb: u8,
+    pub sb_hw_present: u8,
+    pub mouse_cb_ready: u8,
+    pub _pad: [u8; 6],
+    pub event_ring: UserEventRing,
+}
+const _: () = assert!(core::mem::size_of::<DosRuntimePage>() <= 4096);
 pub const SVGA_LFB_BASE: u32 = 0x4000_0000;
 pub const SVGA_LFB_MAX_BYTES: u32 = 16 * 1024 * 1024;
 pub const VBE_MODE_LIST_CAPACITY: usize = 64;

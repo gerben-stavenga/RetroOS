@@ -11,7 +11,7 @@ use dos_abi::{
 };
 const _: () = assert!((VGA_USER_REGS_BASE as u64) + 4096 <= landing::RESERVED_BASE);
 
-use crate::irq::{USER_PF_CTX_DATA, dos_data, fallback_now_ns};
+use crate::irq::{USER_PF_CTX_DATA, dos_runtime, fallback_now_ns};
 
 use crate::{SYS_MPROTECT, SYS_MREMAP, SYS_MUNMAP, SYS_SIGRETURN, ldt_read_sel, os_syscall3, os_syscall5};
 
@@ -140,7 +140,7 @@ impl<'a> DosBus<'a> {
             )
         });
         let (vga_direct_start, vga_direct_end, vga_trapped_start, vga_trapped_end) =
-            if unsafe { core::ptr::read_volatile(&dos_data().native_vga) != 0 } {
+            if unsafe { core::ptr::read_volatile(&dos_runtime().native_vga) != 0 } {
                 // Native VGA passthrough: all of 0xA0000..0xC0000 is mapped to the card.
                 (0xA0000u64, 0xC0000u64, 0u64, 0u64)
             } else if vga_regs.display() != planar::Display::Vga {
@@ -175,7 +175,7 @@ impl<'a> DosBus<'a> {
 impl<'a> interpreter::CpuBus for DosBus<'a> {
     #[inline(always)]
     fn irq_pending(&self) -> bool {
-        unsafe { core::ptr::read_volatile(&dos_data().irq_deferred) != 0 }
+        unsafe { core::ptr::read_volatile(&dos_runtime().irq_deferred) != 0 }
     }
 
     #[inline(always)]
@@ -451,14 +451,14 @@ pub(crate) fn resume_user_frame(regs: &Regs) -> ! {
     if !vm86 && crate::vif::is_learning() && crate::vif::on_step(&mut regs) {
         step_user_frame(&regs);
     }
-    if unsafe { core::ptr::read_volatile(&dos_data().irq_deferred) } != 0
+    if unsafe { core::ptr::read_volatile(&dos_runtime().irq_deferred) } != 0
         || regs.flags32() & (VIF_FLAG | VIP_FLAG) == (VIF_FLAG | VIP_FLAG)
     {
         // The kernel delivers the interrupt; DOS.DLL's own stepping cannot
         // follow the client there, so the probe delay ends here.
         crate::exc::finish_probe_delay();
         unsafe {
-            core::ptr::write_volatile(&mut dos_data().irq_deferred, 0);
+            core::ptr::write_volatile(&mut dos_runtime().irq_deferred, 0);
             core::ptr::write(&raw mut USER_PF_CTX_DATA, regs);
         }
         let _ = os_syscall5(SYS_SIGRETURN, 5, 4 << 24, 0, 0, 0);

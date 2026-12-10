@@ -1042,7 +1042,7 @@ pub(crate) fn exec_terminate(status: u16, resident_paras: Option<u16>, caller: &
     if depth > 0 && d.exec_child_psp != 0 && d.exec_child_psp == d.current_psp {
         let child_psp = d.current_psp;
         let preserve_pm = resident_paras.is_some();
-        d.last_child_status = status;
+        crate::irq::dos_runtime().last_child_status = status;
 
         let parent = unsafe {
             EXEC_DEPTH = depth - 1;
@@ -1138,7 +1138,7 @@ pub(crate) fn exec_terminate(status: u16, resident_paras: Option<u16>, caller: &
                     flat_write_u32(0x24 * 4, crit_err);
                 }
                 d.current_psp = parent_psp;
-                d.last_child_status = status;
+                crate::irq::dos_runtime().last_child_status = status;
 
                 let first_mcb = unsafe { flat_read_u16(LOWMEM_FIRST_MCB_ADDR) };
                 if let Some(keep) = resident_paras {
