@@ -468,7 +468,8 @@ pub(super) fn timerfd_time_ipc<A: crate::Core>(
             let old = if is_set {
                 let interval = u64::from_le_bytes(ipc[0..8].try_into().unwrap());
                 let value = u64::from_le_bytes(ipc[8..16].try_into().unwrap());
-                let realtime_now = super::time::realtime_ns();
+                let realtime_now = u64::from(crate::kernel::clock::rtc_unix_timestamp().unwrap_or(0))
+                    .saturating_mul(1_000_000_000);
                 let old = timer.lock().set(now, realtime_now, flags, (interval, value));
                 reset_edge(s, fd);
                 old
@@ -595,11 +596,86 @@ pub(super) fn exit_thread_ipc<A: crate::Core>(
     Ok(None)
 }
 
-pub(super) fn call<A: crate::Core>(
+/// Create a `CLONE_VM` thread from Ring-3 IPC (zero `GuestBytes`).
+/// IPC[0..48]: flags, child_stack, ctid, tls, user_rip, user_rflags
+/// IPC[48..144]: saved user GPRs [r10, r9, r8, rdx, rsi, rdi, r15, r14, r13, r12, rbp, rbx]
+pub(super) fn clone_vm_ipc<A: crate::Core>(
     machine: &mut A,
-    kt: &mut thread::KernelThread<A>,
+    kt: &thread::KernelThread<A>,
     linux: &mut LinuxState,
-    regs: &mut Regs,
+    regs: &Regs,
+) -> i32 {
+    let ipc = machine.ipc();
+    let rd = |off: usize| u64::from_le_bytes(ipc[off..off + 8].try_into().unwrap());
+    let flags = rd(0);
+    let child_stack = rd(8);
+    let ctid = rd(16);
+    let tls = rd(24);
+    let user_rip = rd(32);
+    let user_rflags = rd(40);
+    let mut gprs = [0u64; 12];
+    for (i, g) in gprs.iter_mut().enumerate() {
+        *g = rd(48 + i * 8);
+    }
+    const SHARED: u64 = 0x100 | 0x200 | 0x400 | 0x800 | 0x10000;
+    const OPTIONAL: u64 = 0x40000 | 0x80000 | 0x100000 | 0x200000 | 0x400000 | 0x1000000;
+    if flags & SHARED != SHARED || flags & !(SHARED | OPTIONAL) != 0 || child_stack == 0 {
+        return -EINVAL;
+    }
+    let s = &mut linux.async_io;
+    ensure(machine, kt, s, regs);
+    let reuse = s.contexts.iter().position(|c| matches!(c.wait, Wait::Exited));
+    if (reuse.is_none() && s.contexts.len() >= 256) || s.next_thread >= 65536 {
+        return -11; // EAGAIN: thread limit.
+    }
+    let id = (((kt.tid as u32) << 16) | s.next_thread) as i32;
+    super::signals::inherit(&mut linux.signals, s.contexts[s.active].id, id);
+    s.next_thread += 1;
+    let mut child = *regs;
+    child.rax = 0;
+    child.frame.rip = user_rip;
+    child.frame.rflags = user_rflags;
+    child.frame.rsp = child_stack;
+    child.r10 = gprs[0];
+    child.r9 = gprs[1];
+    child.r8 = gprs[2];
+    child.rdx = gprs[3];
+    child.rsi = gprs[4];
+    child.rdi = gprs[5];
+    child.r15 = gprs[6];
+    child.r14 = gprs[7];
+    child.r13 = gprs[8];
+    child.r12 = gprs[9];
+    child.rbp = gprs[10];
+    child.rbx = gprs[11];
+    if flags & 0x80000 != 0 {
+        child.fs = tls;
+    }
+    let mut snapshot = machine.clean_fx_template();
+    machine.switch_fx(&mut snapshot);
+    let inherited_fx = snapshot;
+    machine.switch_fx(&mut snapshot);
+    let context = Context {
+        regs: child,
+        fx: Box::new(inherited_fx),
+        id,
+        comm: s.contexts[s.active].comm,
+        clear_tid: if flags & 0x200000 != 0 { ctid } else { 0 },
+        wait: Wait::Ready,
+    };
+    if let Some(index) = reuse {
+        s.contexts[index] = context;
+    } else {
+        s.contexts.push(context);
+    }
+    id
+}
+
+pub(super) fn call<A: crate::Core>(
+    _machine: &mut A,
+    _kt: &mut thread::KernelThread<A>,
+    linux: &mut LinuxState,
+    _regs: &mut Regs,
     nr: u32,
     a: &Args,
 ) -> Option<SyscallResult> {
@@ -640,56 +716,6 @@ pub(super) fn call<A: crate::Core>(
             3 => 0x802,
             _ => -EINVAL,
         },
-        56 if a.a0 & 0x100 != 0 && a.a0 != 0x4111 => {
-            // CLONE_VM threads require shared files, signal handlers and group.
-            const SHARED: u64 = 0x100 | 0x200 | 0x400 | 0x800 | 0x10000;
-            const OPTIONAL: u64 = 0x40000 | 0x80000 | 0x100000 | 0x200000 | 0x400000 | 0x1000000;
-            if a.a0 & SHARED != SHARED || a.a0 & !(SHARED | OPTIONAL) != 0 || a.a1 == 0 {
-                -EINVAL
-            } else {
-                ensure(machine, kt, s, regs);
-                let reuse = s
-                    .contexts
-                    .iter()
-                    .position(|c| matches!(c.wait, Wait::Exited));
-                if (reuse.is_none() && s.contexts.len() >= 256) || s.next_thread >= 65536 {
-                    return Some(SyscallResult::val(-11)); // EAGAIN: thread limit.
-                }
-                let id = (((kt.tid as u32) << 16) | s.next_thread) as i32;
-                super::signals::inherit(&mut linux.signals, s.contexts[s.active].id, id);
-                s.next_thread += 1;
-                let mut child = *regs;
-                child.rax = 0;
-                child.frame.rsp = a.a1;
-                if a.a0 & 0x80000 != 0 {
-                    child.fs = a.a4;
-                }
-                if a.a0 & 0x100000 != 0 && !high_memory::copy_to(machine, a.a2, &id.to_le_bytes()) { return Some(SyscallResult::val(-EFAULT)); }
-                if a.a0 & 0x1000000 != 0 && !high_memory::copy_to(machine, a.a3, &id.to_le_bytes()) { return Some(SyscallResult::val(-EFAULT)); }
-                let mut snapshot = machine.clean_fx_template();
-                machine.switch_fx(&mut snapshot);
-                let inherited_fx = snapshot;
-                machine.switch_fx(&mut snapshot);
-                let context = Context {
-                    regs: child,
-                    fx: Box::new(inherited_fx),
-                    id,
-                    comm: s.contexts[s.active].comm,
-                    clear_tid: if a.a0 & 0x200000 != 0 {
-                        a.a3
-                    } else {
-                        0
-                    },
-                    wait: Wait::Ready,
-                };
-                if let Some(index) = reuse {
-                    s.contexts[index] = context;
-                } else {
-                    s.contexts.push(context);
-                }
-                id
-            }
-        }
         _ => return None,
     };
     Some(SyscallResult::val(ret))

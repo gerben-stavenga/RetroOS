@@ -522,6 +522,9 @@ impl<A: crate::Core> Personality<A> {
         }
     }
 
+    pub(crate) fn in_vdso(&self, rip: u64) -> bool {
+        match self { Self::Linux(linux) => linux.in_vdso(rip), _ => false }
+    }
     pub(crate) fn timer_due(&self, now: u64) -> bool {
         matches!(self, Self::Linux(linux) if linux.timer_due(now))
     }

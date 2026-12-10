@@ -95,6 +95,8 @@ const SYS_LINUX_FUTEX: u32 = 55;
 const SYS_LINUX_SET_TID_ADDRESS: u32 = 56;
 const SYS_LINUX_EXIT: u32 = 57;
 const SYS_LINUX_WAIT4_POLL: u32 = 58;
+#[cfg(target_arch = "x86_64")]
+const SYS_LINUX_CLONE_VM: u32 = 59;
 #[cfg(target_arch = "x86")]
 const SYS_LINUX32_LEGACY: u32 = 0x100;
 
@@ -2826,6 +2828,13 @@ fn sys_exit(is_group: bool, code: u32) -> i64 {
         let ptr = ipc_read_u64(0) as usize;
         if ptr != 0 {
             let _ = copy_to_user(ptr, &0u32.to_le_bytes());
+            #[cfg(target_arch = "x86_64")]
+            {
+                ipc_write_u64(0, ptr as u64);
+                ipc_write_u64(8, 1);
+                ipc_write_u64(16, 0);
+                let _ = unsafe { linux_os_syscall(SYS_LINUX_FUTEX, 1, 0, 0, 0, 0) };
+            }
         }
         return (unsafe { linux_os_syscall(SYS_LINUX_EXIT, u32::from(is_group), code, 0, 0, 0) }) as i64;
     }
@@ -2860,6 +2869,66 @@ fn sys_wait4(pid: u32, status_ptr: usize, options: u32) -> i64 {
 }
 
 #[cfg(target_arch = "x86_64")]
+fn sys_mremap(old_addr: u64, old_len: u64, new_len: u64, flags: u64, new_addr: u64) -> i64 {
+    let base = sys_mem_op(4, old_addr, old_len, new_len, flags, new_addr, 0);
+    if base > 0 && base as u64 != old_addr && old_len > 0 {
+        let len = old_len as usize;
+        let src = old_addr as usize;
+        let dst = base as usize;
+        let mut off = 0usize;
+        let ipc = unsafe { core::slice::from_raw_parts_mut(IPC_VA as *mut u8, IPC_CHUNK) };
+        while off < len {
+            let chunk = (len - off).min(IPC_CHUNK);
+            if !copy_from_user(&mut ipc[..chunk], src + off) {
+                break;
+            }
+            if !copy_to_user(dst + off, &ipc[..chunk]) {
+                break;
+            }
+            off += chunk;
+        }
+    }
+    base
+}
+
+#[cfg(target_arch = "x86_64")]
+fn sys_clone_vm(frame: *const SyscallFrame) -> i64 {
+    let f = unsafe { &*frame };
+    let flags = f.a0;
+    if flags & 0x100000 != 0 && !valid_range(f.a2 as usize, 4) {
+        return -EFAULT;
+    }
+    if flags & 0x1000000 != 0 && !valid_range(f.a3 as usize, 4) {
+        return -EFAULT;
+    }
+    ipc_write_u64(0, flags);
+    ipc_write_u64(8, f.a1);
+    ipc_write_u64(16, f.a3);
+    ipc_write_u64(24, f.a4);
+    ipc_write_u64(32, f.user_rip);
+    ipc_write_u64(40, f.user_rflags);
+    // Saved GPRs pushed by linux_syscall64_entry sit at frame + 96 bytes (12 u64s).
+    let saved = unsafe { (frame as *const u8).add(96) as *const u64 };
+    let mut i = 0;
+    while i < 12 {
+        let v = unsafe { core::ptr::read_unaligned(saved.add(i)) };
+        ipc_write_u64(48 + i * 8, v);
+        i += 1;
+    }
+    let id = unsafe { linux_os_syscall(SYS_LINUX_CLONE_VM, 0, 0, 0, 0, 0) };
+    if id < 0 {
+        return id as i64;
+    }
+    if flags & 0x100000 != 0 && !copy_to_user(f.a2 as usize, &id.to_le_bytes()) {
+        return -EFAULT;
+    }
+    if flags & 0x1000000 != 0 && !copy_to_user(f.a3 as usize, &id.to_le_bytes()) {
+        return -EFAULT;
+    }
+    id as i64
+}
+
+#[cfg(target_arch = "x86_64")]
 #[unsafe(no_mangle)]
 pub extern "C" fn linux_dispatch64(frame: *mut SyscallFrame) -> i64 {
     let f = unsafe { &*frame };
@@ -2888,7 +2957,7 @@ pub extern "C" fn linux_dispatch64(frame: *mut SyscallFrame) -> i64 {
         21 => sys_faccessat(AT_FDCWD, f.a0 as usize, f.a1 as u32),
         22 => sys_pipe(f.a0 as usize, 0),
         24 => (unsafe { linux_os_syscall(SYS_LINUX_YIELD, 0, 0, 0, 0, 0) }) as i64,
-        25 => sys_mem_op(4, f.a0, f.a1, f.a2, f.a3, f.a4, 0),
+        25 => sys_mremap(f.a0, f.a1, f.a2, f.a3, f.a4),
         26 => sys_mem_op(5, f.a0, f.a1, f.a2, 0, 0, 0),
         28 => sys_madvise(f.a0, f.a1, f.a2 as u32),
         32 => sys_fd_simple(1, f.a0 as u32, 0, 0),
@@ -2912,6 +2981,7 @@ pub extern "C" fn linux_dispatch64(frame: *mut SyscallFrame) -> i64 {
         53 => sys_socketpair(f.a0 as u32, f.a1 as u32, f.a2 as u32, f.a3 as usize),
         54 => sys_setsockopt(f.a0 as u32, f.a1 as u32, f.a2 as u32, f.a3 as usize, f.a4 as usize),
         55 => sys_getsockopt(f.a0 as u32, f.a1 as u32, f.a2 as u32, f.a3 as usize, f.a4 as usize),
+        56 => sys_clone_vm(frame),
         60 => sys_exit(false, f.a0 as u32),
         61 => sys_wait4(f.a0 as u32, f.a1 as usize, f.a2 as u32),
         62 => sys_kill(0, f.a0 as u32, f.a1 as u32, 0),

@@ -1,7 +1,8 @@
-//! Linux x86-64 fixed-address calls, emulated at instruction-fetch faults.
+//! Linux x86-64 fixed-address calls, redirected on instruction-fetch faults
+//! into Ring-3 `linux-vdso.so` trampolines (zero `GuestBytes`).
 //! Keep these addresses unmapped: data accesses and non-entry instruction
-//! addresses must still fault. Services are shared with normal syscalls.
-use super::{Args, EFAULT, SyscallResult, time};
+//! addresses must still fault.
+use super::vdso;
 use crate::{Regs, UserMode};
 
 const USER_END: u64 = 0xc0000000;
@@ -11,21 +12,6 @@ fn output_ok(pointer: u64, bytes: u64) -> bool {
         || pointer
             .checked_add(bytes)
             .is_some_and(|end| end <= USER_END)
-}
-
-/// Return the guest process's execution CPU and the single NUMA node.
-/// Kernel services may be handled by the BSP on behalf of that CPU.
-pub(super) fn getcpu<A: crate::Core>(machine: &mut A, args: &Args, cpu: usize) -> SyscallResult {
-    if !output_ok(args.a0, 4) || !output_ok(args.a1, 4) {
-        return SyscallResult::val(-EFAULT);
-    }
-    if args.a0 != 0 {
-        machine.write::<u32>(args.a0, if cpu == usize::MAX { 0 } else { cpu as u32 });
-    }
-    if args.a1 != 0 {
-        machine.write::<u32>(args.a1, 0);
-    }
-    SyscallResult::val(0)
 }
 
 fn entry(regs: &Regs, address: u64) -> Option<u32> {
@@ -44,7 +30,10 @@ fn entry(regs: &Regs, address: u64) -> Option<u32> {
     }
 }
 
-pub(super) fn emulate<A: crate::Core>(machine: &mut A, regs: &mut Regs, address: u64, cpu: usize) -> bool {
+pub(super) fn emulate(vdso_base: usize, regs: &mut Regs, address: u64) -> bool {
+    if vdso_base == 0 {
+        return false;
+    }
     let Some(number) = entry(regs, address) else {
         return false;
     };
@@ -60,27 +49,7 @@ pub(super) fn emulate<A: crate::Core>(machine: &mut A, regs: &mut Regs, address:
     if !output_ok(regs.rdi, first_size) || (second_size != 0 && !output_ok(regs.rsi, second_size)) {
         return false;
     }
-    let caller = machine.read::<u64>(stack);
-    if caller >= USER_END {
-        return false;
-    }
-    let args = Args {
-        a0: regs.rdi,
-        a1: regs.rsi,
-        a2: 0,
-        a3: 0,
-        a4: 0,
-        a5: 0,
-    };
-    let result = match number {
-        0 => time::gettimeofday(machine, &args, true),
-        1 => time::time(machine, &args, true),
-        _ => getcpu(machine, &args, cpu),
-    };
-    regs.rax = result.retval as u64;
-    // The fault happened at the callee entry, after CALL pushed its return IP.
-    regs.frame.rip = caller;
-    regs.frame.rsp = stack + 8;
+    regs.frame.rip = vdso::vsyscall_rip(vdso_base, number);
     true
 }
 

@@ -79,6 +79,30 @@ clock_gettime:
     ret
 
 ; ---------------------------------------------------------------------------
+; Legacy x86-64 vsyscall Ring-3 trampolines (redirected from 0xffffffffff600000)
+; ---------------------------------------------------------------------------
+align 16
+global linux_vsyscall_gtod:function
+linux_vsyscall_gtod:
+    mov eax, 96
+    syscall
+    ret
+
+align 16
+global linux_vsyscall_time:function
+linux_vsyscall_time:
+    mov eax, 201
+    syscall
+    ret
+
+align 16
+global linux_vsyscall_getcpu:function
+linux_vsyscall_getcpu:
+    mov eax, 309
+    syscall
+    ret
+
+; ---------------------------------------------------------------------------
 ; Ring-3 x86-64 SYSCALL entry trampoline.
 ;
 ; Kernel wrote the 80-byte SyscallFrame into IPC_VA:

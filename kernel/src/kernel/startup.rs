@@ -1974,7 +1974,9 @@ fn event_loop<A: crate::Core>(
             }
             let kevent = if let Some(event) = threads[ctx.tid].kernel.pending_event.take() {
                 event
-            } else if threads[ctx.tid].personality.timer_due(machine.now()) {
+            } else if !threads[ctx.tid].personality.in_vdso(ctx.regs.frame.rip)
+                && threads[ctx.tid].personality.timer_due(machine.now())
+            {
                 crate::KernelEvent::Irq
             } else {
                 machine.execution_profile_begin();
@@ -2368,8 +2370,8 @@ fn dispatch<A: crate::Core>(
         // A VGA planar-trap access (A0000 unmapped while unchained graphics
         // needs the write/read planar logic) is emulated here on hosted
         // backends. Native VGA is handled in ring 0; Voodoo still comes here.
-        if matches!(thread.personality, thread::Personality::Linux(_))
-            && crate::kernel::linux::try_vsyscall(machine, regs, addr, thread.kernel.execution_cpu) {
+        if let thread::Personality::Linux(linux) = &thread.personality
+            && crate::kernel::linux::try_vsyscall(linux, regs, addr) {
             return thread::KernelAction::Done;
         }
         if let thread::Personality::Linux(linux) = &thread.personality

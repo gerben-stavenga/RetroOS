@@ -30,7 +30,6 @@ mod shared_mapping;
 mod madvise;
 mod splice;
 mod tty;
-mod time;
 mod itimer;
 mod vsyscall;
 mod vdso;
@@ -222,6 +221,11 @@ impl LinuxState {
         self.tty.lock().release_owner(tid);
     }
 
+    pub(crate) fn in_vdso(&self, rip: u64) -> bool {
+        self.vdso_base != 0
+            && rip >= self.vdso_base as u64
+            && rip < (self.vdso_base + self.vdso_size) as u64
+    }
     pub(crate) fn timer_due(&self, now: u64) -> bool { parent_death::due(self) || self.alarm_deadline(now).is_some_and(|end| end <= now) }
     pub(crate) fn expire_alarm(&mut self, now: u64) { self.alarm.expire(now); }
     pub(crate) fn alarm_deadline(&self, now: u64) -> Option<u64> {
@@ -390,7 +394,19 @@ pub fn handle_event<A: crate::Core>(
     use crate::KernelEvent as KE;
     super::fs::processes::enter_process(kt.tid);
     match kevent {
-        KE::Irq => { async_io::schedule(machine, kt, linux, regs, true); parent_death::poll(machine, kt, linux, regs).or_else(|| itimer::poll(machine, kt, linux, regs)).unwrap_or(thread::KernelAction::Done) },
+        KE::Irq => {
+            let in_vdso = linux.vdso_base != 0
+                && regs.frame.rip >= linux.vdso_base as u64
+                && regs.frame.rip < (linux.vdso_base + linux.vdso_size) as u64;
+            if in_vdso {
+                thread::KernelAction::Done
+            } else {
+                async_io::schedule(machine, kt, linux, regs, true);
+                parent_death::poll(machine, kt, linux, regs)
+                    .or_else(|| itimer::poll(machine, kt, linux, regs))
+                    .unwrap_or(thread::KernelAction::Done)
+            }
+        }
         KE::SoftInt(3)
             if linux.vdso_base != 0
                 && regs.frame.rip >= linux.vdso_base as u64
@@ -398,13 +414,13 @@ pub fn handle_event<A: crate::Core>(
         {
             handle_linux_rt_int3(machine, kt, linux, regs)
         }
-        KE::Syscall if linux.vdso_base != 0 && vdso::handles_syscall64(regs.rax) => {
+        KE::Syscall if linux.vdso_base != 0 && vdso::handles_syscall64(regs.rax, regs.rdi) => {
             let _sample = super::event_profile::SyscallScope::start(regs.rax as u32, true);
             vdso::enter_syscall64(machine, linux.vdso_base, kt.tid, regs);
             thread::KernelAction::Done
         }
         // 32-bit INT 0x80 enters linux-vdso32.so directly in Ring-3 via USER_INT_SEL;
-        // 64-bit SYSCALL lands here when not yet redirected to linux-vdso.so.
+        // 64-bit SYSCALL lands here only for fork/vfork/execve/non-CLONE_VM clone.
         KE::Syscall => dispatch_action(machine, kt, linux, regs),
         KE::PageFault { .. } => unreachable!("PageFault handled in event loop"),
         _ => {
@@ -418,14 +434,6 @@ pub fn handle_event<A: crate::Core>(
             crate::compact_dbg_println!("[LINUX] fatal {} at RIP={:#x} RSP={:#x} tid={} image={}",
                 crate::FmtEvent(kevent), regs.frame.rip, regs.frame.rsp, kt.tid,
                 core::str::from_utf8(linux.exec_path_str()).unwrap_or("?"));
-            let mut bytes = [0u8; 32];
-            if regs.frame.rsp >= high_memory::START
-                && high_memory::copy_from(machine, regs.frame.rsp, &mut bytes) {
-                for (index, word) in bytes.chunks_exact(8).enumerate() {
-                    crate::compact_dbg_println!("[LINUX] stack+{}={:#x}", index * 8,
-                        u64::from_le_bytes(word.try_into().unwrap()));
-                }
-            }
             thread::KernelAction::Exit(-signal)
         }
     }
@@ -2085,6 +2093,10 @@ fn handle_linux_rt_int3<A: crate::Core>(
                 options: (a2 as i32) | 1,
             };
         }
+        59 => {
+            // SYS_LINUX_CLONE_VM: create shared-address-space thread from Ring-3
+            async_io::clone_vm_ipc(machine, kt, linux, regs)
+        }
         0x100 => {
             // SYS_LINUX32_LEGACY: 32-bit syscall forwarded from Ring-3 linux-vdso32.so.
             let ipc = machine.ipc();
@@ -2125,8 +2137,8 @@ pub fn refresh_system_tasks<A: crate::Core>(threads: &thread::ThreadTable<A>, cu
 }
 
 /// Handle only recognized Linux legacy instruction-fetch entry points.
-pub fn try_vsyscall<A: crate::Core>(machine: &mut A, regs: &mut Regs, address: u64, cpu: usize) -> bool {
-    vsyscall::emulate(machine, regs, address, cpu)
+pub fn try_vsyscall(linux: &LinuxState, regs: &mut Regs, address: u64) -> bool {
+    vsyscall::emulate(linux.vdso_base, regs, address)
 }
 
 /// Recover from a Ring-3 `#PF` inside `linux-vdso.so` / `linux-vdso32.so` uaccess helpers.
@@ -3542,8 +3554,7 @@ fn sys_mremap<A: crate::Core>(machine: &mut A, linux: &mut LinuxState, a: &Args)
     let Some(base) = file_mapping::allocate_below(linux.mmap_cursor, linux.heap_end, alloc_size, &linux.occupied_ranges)
         else { return SyscallResult::val(-ENOMEM) };
     linux.mmap_cursor = base;
-    machine.zero(base as u64, alloc_size);
-    machine.copy_within(old_addr as u64,base as u64, old_len);
+    crate::kernel::memory::fresh(machine, base / 4096, alloc_size / 4096);
     if linux.anonymous_mappings.contains(old_addr, old_addr.saturating_add(old_len)) {
         linux.anonymous_mappings.add(base, base + alloc_size);
     }

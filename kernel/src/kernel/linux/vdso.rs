@@ -83,11 +83,25 @@ pub(super) fn install32<A: crate::Core>(
 
 /// Returns true if 64-bit Linux syscall `nr` is handled in Ring-3 `linux-vdso.so`.
 /// Returns true if 64-bit Linux syscall `nr` is handled in Ring-3 `linux-vdso.so`.
-/// Only the 4 process/stack-creation syscalls (`clone`, `fork`, `vfork`, `execve`)
-/// enter the kernel directly with the caller's untouched user stack.
+/// Only process/fork/exec creation (`fork`, `vfork`, `execve`, and non-`CLONE_VM`
+/// `clone`) enters the kernel directly with the caller's untouched user stack.
 #[inline]
-pub(super) fn handles_syscall64(nr: u64) -> bool {
-    !matches!(nr, 56 | 57 | 58 | 59)
+pub(super) fn handles_syscall64(nr: u64, a0: u64) -> bool {
+    match nr {
+        57 | 58 | 59 => false,
+        56 => a0 & 0x100 != 0 && a0 != 0x4111,
+        _ => true,
+    }
+}
+
+#[inline]
+pub(super) fn vsyscall_rip(vdso_base: usize, number: u32) -> u64 {
+    let off = match number {
+        0 => LINUX_VSYSCALL_GTOD,
+        1 => LINUX_VSYSCALL_TIME,
+        _ => LINUX_VSYSCALL_GETCPU,
+    };
+    (vdso_base + off) as u64
 }
 
 #[inline]
