@@ -173,7 +173,6 @@ pub(super) fn call<A: crate::Core>(
 ) -> thread::KernelAction {
     let op = arg(machine, regs, 0);
     let handle = arg(machine, regs, 1);
-    let out = arg(machine, regs, 3) as usize;
     if op == 3 {
         state.processes.pending = false;
         state.processes.environment = None;
@@ -192,6 +191,7 @@ pub(super) fn call<A: crate::Core>(
         return thread::KernelAction::Done;
     };
     let mut action = thread::KernelAction::Done;
+    let ipc = machine.ipc();
     let status = match op {
         0 => {
             let handles = [
@@ -199,13 +199,13 @@ pub(super) fn call<A: crate::Core>(
                 threads::create_event(state, true, false),
             ];
             state.processes.children[index].handles = handles;
-            machine.write::<u32>(out as u64, handles[0]);
-            machine.write::<u32>((out + 4) as u64, handles[1]);
+            ipc_write_u32(ipc, 0, handles[0]);
+            ipc_write_u32(ipc, 4, handles[1]);
             0
         }
         1 => {
             let c = &mut state.processes.children[index];
-            machine.write::<u32>(out as u64, u32::from(c.suspended));
+            ipc_write_u32(ipc, 0, u32::from(c.suspended));
             if c.suspended {
                 c.suspended = false;
                 action = thread::KernelAction::WakeChild(c.pid as usize - 1);
@@ -214,8 +214,8 @@ pub(super) fn call<A: crate::Core>(
         }
         2 => {
             let c = &state.processes.children[index];
-            machine.write::<u32>(out as u64, c.code.map_or(0x103, |v| v as u32));
-            machine.write::<u32>((out + 4) as u64, c.pid);
+            ipc_write_u32(ipc, 0, c.code.map_or(0x103, |v| v as u32));
+            ipc_write_u32(ipc, 4, c.pid);
             0
         }
         _ => 0xc000000d,

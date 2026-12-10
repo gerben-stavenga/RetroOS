@@ -169,7 +169,19 @@ NTSTATUS WINAPI RetroNtOpenDirectoryObject(HANDLE *out, ACCESS_MASK access, cons
                 if (attr->Attributes & OBJ_CASE_INSENSITIVE) { if(a>='A'&&a<='Z') a+=32; if(b>='A'&&b<='Z') b+=32; }
                 if(a!=b) break;
             }
-            if (i==lengths[j]/2) return RetroNamed(0,0,(ULONG)attr,0,0,(ULONG *)out);
+            if (i==lengths[j]/2) {
+                NTSTATUS st;
+                RetroIpcLock();
+                *(ULONG *)(RETRO_IPC_PTR + 8) = 1;
+                *(ULONG *)(RETRO_IPC_PTR + 12) = HandleToULong(attr->RootDirectory);
+                *(ULONG *)(RETRO_IPC_PTR + 16) = attr->Attributes;
+                *(ULONG *)(RETRO_IPC_PTR + 20) = attr->ObjectName->Length;
+                memcpy(RETRO_IPC_PTR + 24, attr->ObjectName->Buffer, attr->ObjectName->Length);
+                st = RetroNamed(0, 0, 0, 0, 0, (ULONG *)1);
+                if (!st) *out = ULongToHandle(*(ULONG *)RETRO_IPC_PTR);
+                RetroIpcUnlock();
+                return st;
+            }
         }
     }
 

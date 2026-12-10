@@ -1,6 +1,9 @@
 /* Process ABI translation; execution uses RetroOS's shared binary loader. */
 extern LONG WINAPI RetroSpawnProcess(const ULONG *);
 extern NTSTATUS WINAPI RetroChild(ULONG,ULONG,const ULONG *,ULONG *);
+extern void __cdecl RetroIpcLock(void);
+extern void __cdecl RetroIpcUnlock(void);
+#define RETRO_IPC_PTR ((unsigned char *)0xBFFF8000u)
 NTSTATUS WINAPI RetroNtCreateUserProcess(HANDLE *process,HANDLE *thread,ACCESS_MASK process_access,
     ACCESS_MASK thread_access,OBJECT_ATTRIBUTES *process_attr,OBJECT_ATTRIBUTES *thread_attr,
     ULONG process_flags,ULONG thread_flags,RTL_USER_PROCESS_PARAMETERS *params,
@@ -45,7 +48,11 @@ NTSTATUS WINAPI RetroNtCreateUserProcess(HANDLE *process,HANDLE *thread,ACCESS_M
         RetroChild(3,0,NULL,&ignored);
         return pid==-2?STATUS_OBJECT_NAME_NOT_FOUND:pid==-22?STATUS_INVALID_PARAMETER:STATUS_INVALID_IMAGE_FORMAT;
     }
-    status=RetroChild(0,pid,NULL,handles);if(status) return status;
+    RetroIpcLock();
+    status=RetroChild(0,pid,NULL,NULL);
+    if(!status) memcpy(handles, RETRO_IPC_PTR, 8);
+    RetroIpcUnlock();
+    if(status) return status;
     *process=ULongToHandle(handles[0]);*thread=ULongToHandle(handles[1]);
     memset(create,0,sizeof(*create));create->Size=sizeof(*create);create->State=PsCreateSuccess;
     for(i=0;i<count;i++) {

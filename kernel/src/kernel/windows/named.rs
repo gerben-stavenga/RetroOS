@@ -68,17 +68,17 @@ fn open(name: Vec<u16>, flags: u32, kind: u32, create: impl FnOnce() -> Result<V
 }
 fn fold(c: u16) -> u16 { if (65..=90).contains(&c) { c + 32 } else { c } }
 fn path(text: &str) -> Vec<u16> { text.encode_utf16().collect() }
-fn attributes<A: crate::Core>(machine: &A, state: &State, address: u32) -> Result<(Vec<u16>, u32), u32> {
-    if address == 0 { return Ok((Vec::new(), 0)); }
-    if machine.read::<u32>(address as u64) != 24 { return Err(INVALID); }
-    let root = machine.read::<u32>((address as usize + 4) as u64);
-    let name = machine.read::<u32>((address as usize + 8) as u64);
-    let flags = machine.read::<u32>((address as usize + 12) as u64);
-    if name == 0 { return if root == 0 { Ok((Vec::new(), flags)) } else { Err(INVALID) }; }
-    let length = machine.read::<u16>(name as u64) as usize;
-    let pointer = machine.read::<u32>((name as usize + 4) as u64);
-    if !length.is_multiple_of(2) || length > 65534 || pointer == 0 && length != 0 { return Err(INVALID); }
-    let mut name: Vec<_> = (0..length/2).map(|i| machine.read::<u16>((pointer as usize + 2*i) as u64)).collect();
+fn attributes(ipc: &[u8], state: &State) -> Result<(Vec<u16>, u32), u32> {
+    if ipc_read_u32(ipc, 8) == 0 { return Ok((Vec::new(), 0)); }
+    let root = ipc_read_u32(ipc, 12);
+    let flags = ipc_read_u32(ipc, 16);
+    let length = ipc_read_u32(ipc, 20);
+    if length == u32::MAX { return if root == 0 { Ok((Vec::new(), flags)) } else { Err(INVALID) }; }
+    let length = length as usize;
+    if !length.is_multiple_of(2) || length > 4072 { return Err(INVALID); }
+    let mut name: Vec<_> = (0..length / 2)
+        .map(|i| u16::from_le_bytes([ipc[24 + 2 * i], ipc[24 + 2 * i + 1]]))
+        .collect();
     if name.is_empty() { return Ok((name, flags)); }
     if root != 0 {
         let object = state.get(root).ok_or(0xc0000008u32)?;
@@ -117,19 +117,19 @@ pub(super) fn call<A: crate::Core>(machine: &mut A, state: &mut WindowsState, ar
 fn execute<A: crate::Core>(machine: &mut A, state: &mut WindowsState, args: [u32; 6]) -> Result<u32,u32> {
     let [op, handle, a, b, c, out] = args;
     let _serial = WAIT_LOCK.lock();
-    let id = machine.read::<u32>((state.teb_base + 0x24) as u64);
+    let id = state.tid;
     if op == 24 {
         if out == 0 { return Err(INVALID); }
-        let (name,flags)=attributes(machine,&state.threads.named,a)?;
+        let (name,flags)=attributes(machine.ipc(),&state.threads.named)?;
         if name.is_empty() {return Err(INVALID);}
         let (object,_) = open(name,flags | 0x80,20,||Err(0xc0000034))?;
         let handle=state.threads.named.insert(object);
-        machine.write::<u32>(out as u64,handle);
+        ipc_write_u32(machine.ipc(), 0, handle);
         return Ok(0);
     }
     if matches!(op, 0..=3 | 20) {
         if out == 0 { return Err(INVALID); }
-        let (name, mut flags) = attributes(machine, &state.threads.named, a)?;
+        let (name, mut flags) = attributes(machine.ipc(), &state.threads.named)?;
         if op == 0 {
             if name != path("\\Sessions\\0\\BaseNamedObjects") && name != path("\\BaseNamedObjects") { return Err(0xc0000034); }
             flags |= 0x80;
@@ -150,7 +150,7 @@ fn execute<A: crate::Core>(machine: &mut A, state: &mut WindowsState, args: [u32
             }, _ => unreachable!()
         }))?;
         let handle = state.threads.named.insert(object);
-        machine.write::<u32>(out as u64,handle); return Ok(if op == 0 {0}else{status});
+        ipc_write_u32(machine.ipc(), 0, handle); return Ok(if op == 0 {0}else{status});
     }
     if op == 22 {
         let i = state.threads.named.views.iter().position(|v|v.0 == handle).ok_or(0xc0000019u32)?;
@@ -165,7 +165,7 @@ fn execute<A: crate::Core>(machine: &mut A, state: &mut WindowsState, args: [u32
         if out == 0 || a & 65535 != 0 || c != 2 && c != 4 || c == 4 && !*writable {return Err(INVALID);}
         let available = (backing.pages as u32 * 4096).checked_sub(a).filter(|n|*n != 0).ok_or(INVALID)?;
         let length = if b == 0 {available}else{b.checked_add(4095).map(|n|n & !4095).filter(|n|*n <= available).ok_or(INVALID)?};
-        let requested = machine.read::<u32>(out as u64);
+        let requested = ipc_read_u32(machine.ipc(), 0);
         let base = memory::call(machine,state,Api::MemoryReserve,requested,length,0);
         if base == 0 {return Err(0xc0000018);}
         unsafe {crate::kernel::platform::map_shared_pages(machine, base as usize/4096,NonNull::new((backing.address+a as usize) as *mut u8).unwrap(),length as usize/4096);}
@@ -173,22 +173,24 @@ fn execute<A: crate::Core>(machine: &mut A, state: &mut WindowsState, args: [u32
         crate::kernel::memory::protect(machine, base as usize/4096,length as usize/4096,c == 4,false);
         memory::adopt_shared(state,base,permissions);
         state.threads.named.views.push((base,object.clone()));
-        machine.write::<u32>(out as u64,base);machine.write::<u32>((out as usize+4) as u64,length);return Ok(0);
+        let ipc = machine.ipc();
+        ipc_write_u32(ipc, 0, base); ipc_write_u32(ipc, 4, length); return Ok(0);
     }
+    let ipc = machine.ipc();
     match (&mut *value,op) {
         (Value::Semaphore {count,maximum},4) => {
             if a == 0 || a > *maximum-*count {return Err(0xc0000047);}
-            if out != 0 {machine.write::<u32>(out as u64,*count);} *count += a;
+            if out != 0 {ipc_write_u32(ipc, 0, *count);} *count += a;
         },
-        (Value::Semaphore {count,maximum},10) => {machine.write::<u32>(out as u64,*count);machine.write::<u32>((out as usize+4) as u64,*maximum);},
+        (Value::Semaphore {count,maximum},10) => {ipc_write_u32(ipc, 0, *count); ipc_write_u32(ipc, 4, *maximum);},
         (Value::Mutant {owner,recursion},5) => {
             if *owner != id || *recursion == 0 {return Err(0xc0000046);}
-            if out != 0 {machine.write::<u32>(out as u64,1u32.wrapping_sub(*recursion));}
+            if out != 0 {ipc_write_u32(ipc, 0, 1u32.wrapping_sub(*recursion));}
             *recursion -= 1;if *recursion == 0 {*owner = 0;}
         },
-        (Value::Mutant {owner,recursion},11) => {machine.write::<u32>(out as u64,1u32.wrapping_sub(*recursion));machine.write::<u32>((out as usize+4) as u64,(*owner == id) as u32);},
-        (Value::Event {signaled,..},6|7) => {if out != 0 {machine.write::<u32>(out as u64,*signaled as u32);}*signaled = op == 6;},
-        (Value::Event {signaled,manual},12) => {machine.write::<u32>(out as u64,(!*manual) as u32);machine.write::<u32>((out as usize+4) as u64,*signaled as u32);},
+        (Value::Mutant {owner,recursion},11) => {ipc_write_u32(ipc, 0, 1u32.wrapping_sub(*recursion)); ipc_write_u32(ipc, 4, (*owner == id) as u32);},
+        (Value::Event {signaled,..},6|7) => {if out != 0 {ipc_write_u32(ipc, 0, *signaled as u32);}*signaled = op == 6;},
+        (Value::Event {signaled,manual},12) => {ipc_write_u32(ipc, 0, (!*manual) as u32); ipc_write_u32(ipc, 4, *signaled as u32);},
         _ => return Err(TYPE)
     }
     Ok(0)

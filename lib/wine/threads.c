@@ -50,10 +50,18 @@ NTSTATUS WINAPI RetroNtCreateThreadEx(HANDLE *handle,ACCESS_MASK access,OBJECT_A
     }
     return STATUS_SUCCESS;
 }
+extern void __cdecl RetroIpcLock(void);
+extern void __cdecl RetroIpcUnlock(void);
+#define RETRO_IPC_PTR ((unsigned char *)0xBFFF8000u)
+
 NTSTATUS WINAPI RetroNtResumeThread(HANDLE handle,ULONG *previous)
 {
     ULONG child_previous=0;
-    NTSTATUS child_status=RetroChild(1,(ULONG)handle,NULL,&child_previous);
+    NTSTATUS child_status;
+    RetroIpcLock();
+    child_status=RetroChild(1,(ULONG)handle,NULL,NULL);
+    if(!child_status) memcpy(&child_previous, RETRO_IPC_PTR, 4);
+    RetroIpcUnlock();
     if(child_status!=STATUS_INVALID_HANDLE) {
         if(!child_status && previous) *previous=child_previous;
         return child_status;

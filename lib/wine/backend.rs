@@ -320,7 +320,15 @@ pub unsafe extern "system" fn RetroNtQueryInformationProcess(
         if output.is_null() { return 0xc0000005; }
         unsafe extern "system" { fn RetroChild(op:u32,handle:u32,params:*const u32,out:*mut u32)->u32; }
         let mut info=[0;2];
-        let status=unsafe {RetroChild(2,process,core::ptr::null(),info.as_mut_ptr())};
+        RetroIpcLock();
+        let status=unsafe {RetroChild(2,process,core::ptr::null(),core::ptr::null_mut())};
+        if status==0 {
+            unsafe {
+                info[0]=core::ptr::read_unaligned(IPC_VA as *const u32);
+                info[1]=core::ptr::read_unaligned((IPC_VA+4) as *const u32);
+            }
+        }
+        RetroIpcUnlock();
         if status!=0 {return status;}
         for (i,v) in [info[0],0,1,8,info[1],0].into_iter().enumerate() {unsafe{output.add(i).write_unaligned(v);}}
         return 0;
@@ -1133,7 +1141,7 @@ pub unsafe extern "system" fn RetroNtCreateEvent(
         return INVALID_PARAMETER;
     }
     if unsafe { has_object_name(attr) } {
-        return unsafe { RetroNamed(3, 0, attr as u32, kind, initial as u32, out) };
+        return unsafe { retro_named_attr(3, attr, kind, initial as u32, out) };
     }
     if !attr.is_null() {
         let a = unsafe { &*attr };
@@ -1155,13 +1163,13 @@ pub unsafe extern "system" fn RetroNtCreateEvent(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn RetroNtSetEvent(handle: u32, previous: *mut u32) -> u32 {
-    if named_handle(handle) {return unsafe {RetroNamed(6,handle,0,0,0,previous)};}
+    if named_handle(handle) {return unsafe {retro_named_out1(6,handle,0,previous)};}
 
     unsafe { RetroEvent(1, handle, 0, previous) }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn RetroNtResetEvent(handle: u32, previous: *mut u32) -> u32 {
-    if named_handle(handle) {return unsafe {RetroNamed(7,handle,0,0,0,previous)};}
+    if named_handle(handle) {return unsafe {retro_named_out1(7,handle,0,previous)};}
 
     unsafe { RetroEvent(2, handle, 0, previous) }
 }
@@ -1193,7 +1201,7 @@ pub unsafe extern "system" fn RetroNtQueryEvent(
     if out.is_null() {
         return INVALID_PARAMETER;
     }
-    if named_handle(handle) { return unsafe {RetroNamed(12,handle,0,0,0,out)}; }
+    if named_handle(handle) { return unsafe {retro_named_out2(12,handle,out)}; }
     let mut flags = 0;
     let status = unsafe { RetroEvent(4, handle, 0, &mut flags) };
     if status == 0 {
@@ -1468,19 +1476,19 @@ pub unsafe extern "system" fn RetroNtOpenSection(
         return INVALID_PARAMETER;
     }
     if attr.root != 0 {
-        return unsafe {RetroNamed(24,0,attributes as u32,access,0,out)};
+        return unsafe {retro_named_attr(24,attributes,access,0,out)};
     }
     let name = unsafe { &*attr.name };
     const SESSION: &[u8] = b"\\KernelObjects\\__wine_session";
     if name.length as usize != SESSION.len() * 2 || name.buffer.is_null() {
-        return unsafe {RetroNamed(24,0,attributes as u32,access,0,out)};
+        return unsafe {retro_named_attr(24,attributes,access,0,out)};
     }
     for (i, &c) in SESSION.iter().enumerate() {
         let unit = unsafe { *name.buffer.add(i) };
         if unit != c as u16
             && !(attr.attributes & 0x40 != 0 && unit < 128 && (unit as u8).eq_ignore_ascii_case(&c))
         {
-            return unsafe {RetroNamed(24,0,attributes as u32,access,0,out)};
+            return unsafe {retro_named_attr(24,attributes,access,0,out)};
         }
     }
     if access & !(4 | 1 | 0x20000) != 0 {
@@ -1527,7 +1535,15 @@ pub unsafe extern "system" fn RetroNtMapViewOfSection(
     let mut info = [unsafe { *base }, 0];
     let status = unsafe {
         if named_handle(handle) {
-            RetroNamed(21, handle, start as u32, *size, protection, info.as_mut_ptr())
+            RetroIpcLock();
+            core::ptr::write_unaligned(IPC_VA as *mut u32, info[0]);
+            let st = RetroNamed(21, handle, start as u32, *size, protection, 1 as *mut u32);
+            if (st as i32) >= 0 {
+                info[0] = core::ptr::read_unaligned(IPC_VA as *const u32);
+                info[1] = core::ptr::read_unaligned((IPC_VA + 4) as *const u32);
+            }
+            RetroIpcUnlock();
+            st
         } else if handle & 0xff000000 == 0x76000000 {
             RetroIpcLock();
             core::ptr::write_unaligned(IPC_VA as *mut u32, info[0]);
@@ -1840,7 +1856,7 @@ pub unsafe extern "system" fn RetroNtCreateSection(
         let size = unsafe { maximum.read_unaligned() };
         if !(1..=u32::MAX as i64).contains(&size) {return INVALID_PARAMETER;}
         if attributes & !0x08000000 != 0 {return NOT_SUPPORTED;}
-        return unsafe {RetroNamed(20,0,attr as u32,size as u32,protection,out)};
+        return unsafe {retro_named_attr(20,attr,size as u32,protection,out)};
     }
     if file & 0xffff0000 != 0x40000000 {
         return NOT_SUPPORTED;
@@ -2142,6 +2158,76 @@ unsafe extern "system" {
 unsafe extern "system" {
     fn RetroNamed(op: u32, handle: u32, a: u32, b: u32, c: u32, out: *mut u32) -> u32;
 }
+unsafe fn pack_object_attributes(attr: *const ObjectAttributes) -> u32 {
+    if attr.is_null() {
+        unsafe { core::ptr::write_unaligned((IPC_VA + 8) as *mut u32, 0); }
+        return 0;
+    }
+    let a = unsafe { &*attr };
+    if a.length != 24 {
+        return INVALID_PARAMETER;
+    }
+    unsafe {
+        core::ptr::write_unaligned((IPC_VA + 8) as *mut u32, 1);
+        core::ptr::write_unaligned((IPC_VA + 12) as *mut u32, a.root);
+        core::ptr::write_unaligned((IPC_VA + 16) as *mut u32, a.attributes);
+    }
+    if a.name.is_null() {
+        unsafe { core::ptr::write_unaligned((IPC_VA + 20) as *mut u32, u32::MAX); }
+        return 0;
+    }
+    let u = unsafe { &*a.name };
+    let len = u.length as usize;
+    if len % 2 != 0 || len > 4072 || (u.buffer.is_null() && len != 0) {
+        return INVALID_PARAMETER;
+    }
+    unsafe {
+        core::ptr::write_unaligned((IPC_VA + 20) as *mut u32, len as u32);
+        if len != 0 {
+            core::ptr::copy_nonoverlapping(u.buffer as *const u8, (IPC_VA + 24) as *mut u8, len);
+        }
+    }
+    0
+}
+unsafe fn retro_named_attr(op: u32, attr: *const ObjectAttributes, b: u32, c: u32, out: *mut u32) -> u32 {
+    if out.is_null() {
+        return INVALID_PARAMETER;
+    }
+    RetroIpcLock();
+    let pack = unsafe { pack_object_attributes(attr) };
+    if pack != 0 {
+        RetroIpcUnlock();
+        return pack;
+    }
+    let status = unsafe { RetroNamed(op, 0, 0, b, c, 1 as *mut u32) };
+    if (status as i32) >= 0 {
+        unsafe { *out = core::ptr::read_unaligned(IPC_VA as *const u32); }
+    }
+    RetroIpcUnlock();
+    status
+}
+unsafe fn retro_named_out1(op: u32, handle: u32, a: u32, out: *mut u32) -> u32 {
+    RetroIpcLock();
+    let out_flag = if out.is_null() { core::ptr::null_mut() } else { 1 as *mut u32 };
+    let status = unsafe { RetroNamed(op, handle, a, 0, 0, out_flag) };
+    if (status as i32) >= 0 && !out.is_null() {
+        unsafe { *out = core::ptr::read_unaligned(IPC_VA as *const u32); }
+    }
+    RetroIpcUnlock();
+    status
+}
+unsafe fn retro_named_out2(op: u32, handle: u32, out: *mut u32) -> u32 {
+    RetroIpcLock();
+    let status = unsafe { RetroNamed(op, handle, 0, 0, 0, 1 as *mut u32) };
+    if (status as i32) >= 0 {
+        unsafe {
+            *out = core::ptr::read_unaligned(IPC_VA as *const u32);
+            *out.add(1) = core::ptr::read_unaligned((IPC_VA + 4) as *const u32);
+        }
+    }
+    RetroIpcUnlock();
+    status
+}
 fn named_handle(handle: u32) -> bool { handle & 0xff000000 == 0x77000000 }
 unsafe fn has_object_name(attr: *const ObjectAttributes) -> bool {
     !attr.is_null() && unsafe { (*attr).root != 0 || !(*attr).name.is_null() && (*(*attr).name).length != 0 }
@@ -2170,7 +2256,7 @@ pub unsafe extern "system" fn RetroNtCreateSemaphore(
         return INVALID_PARAMETER;
     }
     if unsafe { has_object_name(attr) } {
-        return unsafe { RetroNamed(1, 0, attr as u32, initial as u32, maximum as u32, out) };
+        return unsafe { retro_named_attr(1, attr, initial as u32, maximum as u32, out) };
     }
     let status = unsafe { unnamed_attributes(attr) };
     if status != 0 {
@@ -2189,7 +2275,7 @@ pub unsafe extern "system" fn RetroNtCreateMutant(
         return INVALID_PARAMETER;
     }
     if unsafe { has_object_name(attr) } {
-        return unsafe { RetroNamed(2, 0, attr as u32, initial as u32, 0, out) };
+        return unsafe { retro_named_attr(2, attr, initial as u32, 0, out) };
     }
     let status = unsafe { unnamed_attributes(attr) };
     if status != 0 {
@@ -2206,12 +2292,12 @@ pub unsafe extern "system" fn RetroNtReleaseSemaphore(
     if count <= 0 {
         return INVALID_PARAMETER;
     }
-    if named_handle(handle) {return unsafe {RetroNamed(4,handle,count as u32,0,0,previous)};}
+    if named_handle(handle) {return unsafe {retro_named_out1(4,handle,count as u32,previous)};}
     unsafe { RetroSync(2, handle, count as u32, 0, previous, 0) }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn RetroNtReleaseMutant(handle: u32, previous: *mut u32) -> u32 {
-    if named_handle(handle) {return unsafe {RetroNamed(5,handle,0,0,0,previous)};}
+    if named_handle(handle) {return unsafe {retro_named_out1(5,handle,0,previous)};}
 
     unsafe { RetroSync(3, handle, 0, 0, previous, 0) }
 }
@@ -2237,7 +2323,7 @@ unsafe fn query_sync(
     if out.is_null() {
         return INVALID_PARAMETER;
     }
-    if named_handle(handle) {return unsafe {RetroNamed(if op == 4 {10}else{11},handle,0,0,0,out)};}
+    if named_handle(handle) {return unsafe {retro_named_out2(if op == 4 {10}else{11},handle,out)};}
     unsafe { RetroSync(op, handle, 0, 0, out, 0) }
 }
 #[unsafe(no_mangle)]
