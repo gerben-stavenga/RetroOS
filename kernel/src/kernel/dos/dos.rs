@@ -10,8 +10,7 @@ use crate::Regs;
 use crate::kernel::thread;
 use crate::kernel::dos::machine;
 use crate::kernel::dos::machine::{
-    read_u16, vm86_cs, vm86_ip, vm86_sp, vm86_ss,
-    write_u16,
+    read_u16, vm86_cs, vm86_ip, vm86_sp, vm86_ss, write_u16,
 };
 pub(crate) use self::lowmem::{
     ControlSlot, ROM_BASE, ROM_CTRL_COUNT, ROM_CTRL_OFF,
@@ -115,7 +114,7 @@ pub(super) fn rm_vector_dispatch<A: crate::Core>(machine: &mut A, bios_display: 
             finish_dos_call(machine, dos, regs);
             action
         }
-        _ => super::bios::dispatch(machine, bios_display, dos, regs),
+        _ => super::bios::dispatch(machine, regs),
     }
 }
 
@@ -171,20 +170,6 @@ pub(super) fn pmdos_int21_handler<A: crate::Core>(machine: &mut A, bios_display:
     thread::KernelAction::Done
 }
 
-#[cfg(test)]
-fn translate_rm_low_pointer(seg: u16, off: u16) -> (u16, u16) {
-    let linear = u32::from(seg) * 16 + u32::from(off);
-    if (ROM_BASE..ROM_BASE + 0x1_0000).contains(&linear) {
-        // VGA ROM fonts live in the shared 64 KiB BIOS ROM at 0xF0000..0xFFFFF,
-        // which is readable in 16-bit PM through `ROM_SEL` (base 0xF0000, limit 0xFFFF).
-        return (dos_abi::ROM_SEL, (linear - ROM_BASE) as u16);
-    }
-    // LowMem tables (e.g. VBE PM interface) live in the first 64 KiB, so 16-bit
-    // clients can address them through the base-zero low-memory descriptor.
-    assert!(linear <= u32::from(u16::MAX), "translated BIOS pointer exceeds 16-bit LOW_MEM_SEL reach");
-    (super::dpmi::LOW_MEM_SEL, linear as u16)
-}
-
 /// PM INT 10h direct-service path. Video BIOS calls commonly carry buffers in
 /// ES:DI or ES:DX; keeping the client in protected mode lets the BIOS handler
 /// resolve those selectors through the LDT instead of mistaking them for
@@ -197,27 +182,6 @@ pub(super) fn pmdos_int10_handler<A: crate::Core>(
 ) -> thread::KernelAction {
     finish_dos_call(machine, dos, regs);
     thread::KernelAction::Done
-}
-
-#[cfg(test)]
-mod pmdos_translation_tests {
-    use super::{ROM_SEG, translate_rm_low_pointer};
-
-    #[test]
-    fn font_pointer_becomes_a_protected_mode_low_memory_pointer() {
-        assert_eq!(
-            translate_rm_low_pointer(0x0339, 0),
-            (super::super::dpmi::LOW_MEM_SEL, 0x3390),
-        );
-        assert_eq!(
-            translate_rm_low_pointer(ROM_SEG, 0xC000),
-            (dos_abi::ROM_SEL, 0xC000),
-        );
-        assert_eq!(
-            translate_rm_low_pointer(0xFC00, 0),
-            (dos_abi::ROM_SEL, 0xC000),
-        );
-    }
 }
 
 /// Resume the user after a kernel-serviced DOS call. Mode-aware: the call

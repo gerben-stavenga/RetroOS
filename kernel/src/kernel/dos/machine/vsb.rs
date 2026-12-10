@@ -385,16 +385,6 @@ impl SoundBlaster {
         }
     }
 
-    /// Resident FM status reads need no architecture calls or allocation.
-    /// Hardware-backed cards retain their ordinary port path.
-    pub fn fm_status(&mut self, port: u16) -> Option<u8> {
-        if !(0x388..=0x38b).contains(&port) { return None; }
-        match &mut self.device {
-            SbDevice::Emulated(emu) => Some(emu.core.port_read(port)),
-            SbDevice::Native { .. } => None,
-        }
-    }
-
     /// Write an SB DSP/mixer/OPL port.
     pub fn sb_write<A: crate::Core>(&mut self, machine: &mut A, dma: &Dma8237, p: u16, val: u8) {
         let Self { blaster, device } = self;

@@ -639,18 +639,17 @@ pub fn queue_irq<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, _regs: &mu
     }
 }
 
-/// Read a u16 from a real-mode seg:off address, through the active address
-/// space's memory interface (`arch::mem()`) — works under any arch backend.
+/// Read a u16 from a real-mode seg:off address.
 pub fn read_u16<A: crate::Core>(machine: &mut A, seg: u32, off: u32) -> u16 {
     machine.read::<u16>(((seg << 4) + off) as u64)
 }
 
-/// Write a u16 to a real-mode seg:off address, through `arch::mem()`.
+/// Write a u16 to a real-mode seg:off address.
 pub fn write_u16<A: crate::Core>(machine: &mut A, seg: u32, off: u32, val: u16) {
     machine.write::<u16>(((seg << 4) + off) as u64, val);
 }
 
-/// Pop a u16 from the VM86 stack (SS:SP)
+/// Pop a u16 from the VM86 stack (SS:SP).
 pub fn vm86_pop<A: crate::Core>(machine: &mut A, regs: &mut Regs) -> u16 {
     let sp = vm86_sp(regs);
     let val = read_u16(machine, regs.ss32(), sp as u32);
