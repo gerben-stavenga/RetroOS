@@ -298,6 +298,8 @@ pub(super) fn rm_native_syscall<A: crate::Core>(_machine: &mut A, kt: &mut threa
             let policy = super::LaunchPolicy::from_synth(regs.rcx as u16);
             dos.runtime.set_xms_report_limit(if policy.xms32k { i16::MAX as u16 } else { u16::MAX });
             dos.runtime.set_viopl(policy.viopl);
+            regs.frame.rflags = (regs.frame.rflags & !u64::from(eflags::IOPL_MASK))
+                | ((u64::from(policy.viopl) << eflags::IOPL_SHIFT) & u64::from(eflags::IOPL_MASK));
             dos.cpu_limit_override = policy.cpu_percent;
             dos.cpu_pacer = super::cpu_pacing::CpuPacer::from_percent(policy.cpu_percent);
             regs.clear_flag32(eflags::CF_FLAG);

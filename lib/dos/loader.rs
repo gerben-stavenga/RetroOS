@@ -1094,6 +1094,8 @@ pub(crate) fn exec_int21_4b(
     }
 
     // Transfer directly into the child VM86 program via SYS_SIGRETURN(6).
+    crate::gp::sync_passthrough();
+    let viopl = u32::from(crate::irq::dos_runtime().viopl.clamp(1, 3));
     let ctx = user_pf_ctx_mut();
     *ctx = Regs::empty();
     ctx.ds = u64::from(child_psp);
@@ -1103,7 +1105,7 @@ pub(crate) fn exec_int21_4b(
     ctx.frame.ss = u64::from(child_ss);
     ctx.frame.rsp = u64::from(child_sp);
     ctx.frame.rflags = u64::from(
-        eflags::VM_FLAG | eflags::IF_FLAG | eflags::VIF_FLAG | 0x2 | (1 << eflags::IOPL_SHIFT),
+        eflags::VM_FLAG | eflags::IF_FLAG | eflags::VIF_FLAG | 0x2 | (viopl << eflags::IOPL_SHIFT),
     );
     let _ = os_syscall3(SYS_SIGRETURN, 6, 0, 0);
     ExecResult::Ok
@@ -1248,8 +1250,9 @@ pub(crate) fn exec_terminate(status: u16, resident_paras: Option<u16>, caller: &
                 ctx.frame.rip = u64::from(term_addr as u16);
                 ctx.frame.ss = u64::from(ss);
                 ctx.frame.rsp = u64::from(sp);
+                let viopl = u32::from(crate::irq::dos_runtime().viopl.clamp(1, 3));
                 ctx.frame.rflags = u64::from(
-                    eflags::VM_FLAG | eflags::IF_FLAG | 0x2 | (1 << eflags::IOPL_SHIFT),
+                    eflags::VM_FLAG | eflags::IF_FLAG | 0x2 | (viopl << eflags::IOPL_SHIFT),
                 );
                 let _ = os_syscall3(SYS_SIGRETURN, 6, 0, 0);
                 return;

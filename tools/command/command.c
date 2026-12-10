@@ -1377,22 +1377,13 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    in_session = 1;
-
-    /* One-shot launch helpers have no independent interactive console.
-     * /B owns a batch session and its output; keep that session visible.
-     * The kernel also keeps an outer DOS EXEC caller (e.g. DN) selectable. */
-    if (!is_flag(argv[1], 'B')) {
-        r.h.ah = 0x0C;
-        int86(0x31, &r, &r);
-    }
-
     /* /B batfile -- batch trampoline entry. */
     if (is_flag(argv[1], 'B')) {
         if (argc < 3) {
             printf("/B requires a batch file\r\n");
             return 1;
         }
+        in_session = 1;
         return run_bat_file(argv[2]);
     }
 

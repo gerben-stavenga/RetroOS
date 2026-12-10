@@ -2886,11 +2886,12 @@ fn vm86_exec_caller(frame: &TrapFrame16, rm_ss: u32, rm_sp: u32) -> loader::Exec
     regs.frame.rip = u64::from(frame.ip);
     regs.frame.ss = u64::from(rm_ss as u16);
     regs.frame.rsp = u64::from((rm_sp as u16).wrapping_add(6));
+    let viopl = u32::from(crate::irq::dos_runtime().viopl.clamp(1, 3));
     let fl = (u32::from(frame.flags) & !EFLAGS_CF & !arch_abi::eflags::TF_FLAG)
         | arch_abi::eflags::VM_FLAG
         | arch_abi::eflags::IF_FLAG
         | 0x2
-        | (1 << arch_abi::eflags::IOPL_SHIFT);
+        | (viopl << arch_abi::eflags::IOPL_SHIFT);
     regs.frame.rflags = u64::from(fl);
     loader::ExecCaller {
         is_vm86: true,

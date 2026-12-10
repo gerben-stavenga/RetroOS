@@ -75,7 +75,6 @@ const SYS_SIGRETURN: u32 = 119;
 const SLOT_RESUME_CONTINUATION_OFF: u16 = ROM_VEC_OFF + 256 + 0x02;
 const SLOT_MOUSE_CB_RET_OFF: u16 = ROM_VEC_OFF + 256 + 0x13;
 const SYNTHETIC_HOST_IRET_EIP: u32 = 0;
-const IOPL_DEFAULT: u32 = 1 << eflags::IOPL_SHIFT;
 
 #[repr(C)]
 struct MouseCbSaved {
@@ -687,8 +686,9 @@ fn deliver_pm_irq(
         return 1;
     }
 
+    let viopl = u32::from(dos_runtime().viopl.clamp(1, 3)) << eflags::IOPL_SHIFT;
     regs.frame.rflags &= !u64::from(eflags::VM_FLAG | eflags::VIF_FLAG | eflags::TF_FLAG);
-    regs.frame.rflags = (regs.frame.rflags & !u64::from(eflags::IOPL_MASK)) | u64::from(IOPL_DEFAULT);
+    regs.frame.rflags = (regs.frame.rflags & !u64::from(eflags::IOPL_MASK)) | u64::from(viopl);
     regs.frame.cs = u64::from(sel);
     regs.frame.rip = u64::from(off);
     1
