@@ -395,6 +395,142 @@ fn reset_edge(s: &mut State, fd: i32) {
         }
     }
 }
+pub(super) fn create_ctl_ipc<A: crate::Core>(
+    kt: &thread::KernelThread<A>,
+    s: &mut State,
+    op: u32,
+    a0: u32,
+    a1: u32,
+    ipc: &[u8],
+) -> i32 {
+    match op {
+        0 => {
+            // epoll_create1(flags=a0)
+            if a0 & !0x80000 != 0 {
+                -EINVAL
+            } else {
+                alloc_fd_cloexec(s, Descriptor::Epoll(Default::default()), a0 & 0x80000 != 0)
+            }
+        }
+        1 => {
+            // eventfd2(initval=a0, flags=a1)
+            if a1 & !(0x80000 | 0x800 | 1) != 0 {
+                -EINVAL
+            } else {
+                alloc_fd_cloexec(
+                    s,
+                    Descriptor::Event {
+                        count: Arc::new(Mutex::new(a0 as u64)),
+                        semaphore: a1 & 1 != 0,
+                    },
+                    a1 & 0x80000 != 0,
+                )
+            }
+        }
+        2 => {
+            // timerfd_create(clock=a0, flags=a1)
+            match super::timerfd::Timer::new(a0 as u64, a1 as u64) {
+                Ok(timer) => alloc_fd_cloexec(
+                    s,
+                    Descriptor::Timer(Arc::new(Mutex::new(timer))),
+                    super::timerfd::Timer::cloexec(a1 as u64),
+                ),
+                Err(error) => error,
+            }
+        }
+        3 => {
+            // epoll_ctl(epfd=a0, ctl_op=a1, IPC[0..4]=watched, IPC[4..8]=events, IPC[8..16]=data)
+            let fd = a0 as i32;
+            let ctl_op = a1 as u64;
+            let watched = i32::from_le_bytes(ipc[0..4].try_into().unwrap());
+            let ev_events = u32::from_le_bytes(ipc[4..8].try_into().unwrap());
+            let ev_data = u64::from_le_bytes(ipc[8..16].try_into().unwrap());
+            if descriptor(s, fd).is_none() {
+                -EBADF
+            } else if watched == fd {
+                -EINVAL
+            } else if descriptor(s, watched).is_none()
+                && (watched < 0
+                    || watched as usize >= thread::MAX_FDS
+                    || kt.fds[watched as usize].is_none())
+            {
+                -EBADF
+            } else {
+                let object_index = object(s, fd).unwrap();
+                match s.descriptors[object_index].as_mut().unwrap() {
+                    Descriptor::Epoll(ws) => {
+                        let mut ws = ws.lock();
+                        let i = ws.iter().position(|w| w.fd == watched);
+                        match (ctl_op, i) {
+                            (1, None) => {
+                                ws.push(Watch {
+                                    fd: watched,
+                                    events: ev_events,
+                                    data: ev_data,
+                                    last: 0,
+                                    read_sequence: 0,
+                                    enabled: true,
+                                });
+                                0
+                            }
+                            (1, Some(_)) => -17,
+                            (2, Some(i)) => {
+                                ws.remove(i);
+                                0
+                            }
+                            (3, Some(i)) => {
+                                ws[i].events = ev_events;
+                                ws[i].data = ev_data;
+                                ws[i].enabled = true;
+                                ws[i].last = 0;
+                                0
+                            }
+                            (2 | 3, None) => -ENOENT,
+                            _ => -EINVAL,
+                        }
+                    }
+                    _ => -EINVAL,
+                }
+            }
+        }
+        _ => -ENOSYS,
+    }
+}
+
+pub(super) fn timerfd_time_ipc<A: crate::Core>(
+    kt: &thread::KernelThread<A>,
+    s: &mut State,
+    now: u64,
+    is_set: bool,
+    fd: i32,
+    flags: u64,
+    ipc: &mut [u8],
+) -> i32 {
+    match timer(kt, s, fd) {
+        Err(error) => error,
+        Ok(timer) => {
+            let old = if is_set {
+                let interval = u64::from_le_bytes(ipc[0..8].try_into().unwrap());
+                let value = u64::from_le_bytes(ipc[8..16].try_into().unwrap());
+                let realtime_now = super::time::realtime_ns();
+                let old = timer.lock().set(now, realtime_now, flags, (interval, value));
+                reset_edge(s, fd);
+                old
+            } else {
+                Ok(timer.lock().current(now))
+            };
+            match old {
+                Err(error) => error,
+                Ok((interval, value)) => {
+                    ipc[0..8].copy_from_slice(&interval.to_le_bytes());
+                    ipc[8..16].copy_from_slice(&value.to_le_bytes());
+                    0
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn call<A: crate::Core>(
     machine: &mut A,
     kt: &mut thread::KernelThread<A>,
@@ -412,119 +548,6 @@ pub(super) fn call<A: crate::Core>(
         // wait handling. Return normally so the shared-context scheduler
         // chooses another runnable thread (or polls the idle context).
         24 if !s.contexts.is_empty() => 0,
-        291 => {
-            if a.a0 & !0x80000 != 0 {
-                -EINVAL
-            } else {
-                alloc_fd_cloexec(
-                    s,
-                    Descriptor::Epoll(Default::default()),
-                    a.a0 & 0x80000 != 0,
-                )
-            }
-        }
-        290 => {
-            if a.a1 & !(0x80000 | 0x800 | 1) != 0 {
-                -EINVAL
-            } else {
-                alloc_fd_cloexec(
-                    s,
-                    Descriptor::Event {
-                        count: Arc::new(Mutex::new(a.a0 as u32 as u64)),
-                        semaphore: a.a1 & 1 != 0,
-                    },
-                    a.a1 & 0x80000 != 0,
-                )
-            }
-        }
-        283 => match super::timerfd::Timer::new(a.a0, a.a1) {
-            Ok(timer) => alloc_fd_cloexec(s, Descriptor::Timer(Arc::new(Mutex::new(timer))),
-                super::timerfd::Timer::cloexec(a.a1)),
-            Err(error) => error,
-        },
-        286 | 287 => match timer(kt, s, fd) {
-            Err(error) => error,
-            Ok(timer) => {
-                let now = machine.now();
-                let old = if nr == 286 {
-                    let spec = match super::timerfd::read_spec(machine, a.a2) {
-                        Ok(spec) => spec,
-                        Err(error) => return Some(SyscallResult::val(error)),
-                    };
-                    let realtime_now = super::time::realtime_ns();
-                    let old = timer.lock().set(now, realtime_now, a.a1, spec);
-                    // Netty re-arms its edge-triggered timerfd without reading
-                    // it; the next expiry must be a fresh edge.
-                    reset_edge(s, fd);
-                    old
-                } else {
-                    Ok(timer.lock().current(now))
-                };
-                let out = if nr == 286 { a.a3 } else { a.a1 };
-                match old {
-                    Err(error) => error,
-                    Ok(old) if out != 0 && !super::timerfd::write_spec(machine, out, old) => -EFAULT,
-                    Ok(_) => 0,
-                }
-            }
-        },
-        233 => {
-            let watched = a.a2 as i32;
-            if descriptor(s, fd).is_none() {
-                -EBADF
-            } else if watched == fd {
-                -EINVAL
-            } else if descriptor(s, watched).is_none()
-                && (watched < 0
-                    || watched as usize >= thread::MAX_FDS
-                    || kt.fds[watched as usize].is_none())
-            {
-                -EBADF
-            } else {
-                let event = if a.a1 != 2 {
-                    let mut bytes = [0; 12];
-                    if !high_memory::copy_from(machine, a.a3, &mut bytes) { return Some(SyscallResult::val(-EFAULT)); }
-                    (u32::from_le_bytes(bytes[..4].try_into().unwrap()), u64::from_le_bytes(bytes[4..].try_into().unwrap()))
-                } else {
-                    (0, 0)
-                };
-                let object_index = object(s, fd).unwrap();
-                match s.descriptors[object_index].as_mut().unwrap() {
-                    Descriptor::Epoll(ws) => {
-                        let mut ws = ws.lock();
-                        let i = ws.iter().position(|w| w.fd == watched);
-                        match (a.a1, i) {
-                            (1, None) => {
-                                ws.push(Watch {
-                                    fd: watched,
-                                    events: event.0,
-                                    data: event.1,
-                                    last: 0,
-                                    read_sequence: 0,
-                                    enabled: true,
-                                });
-                                0
-                            }
-                            (1, Some(_)) => -17,
-                            (2, Some(i)) => {
-                                ws.remove(i);
-                                0
-                            }
-                            (3, Some(i)) => {
-                                ws[i].events = event.0;
-                                ws[i].data = event.1;
-                                ws[i].enabled = true;
-                                ws[i].last = 0;
-                                0
-                            }
-                            (2 | 3, None) => -ENOENT,
-                            _ => -EINVAL,
-                        }
-                    }
-                    _ => -EINVAL,
-                }
-            }
-        }
         73 => {
             let handle = match super::flock_handle(kt, a) { Ok(h) => h, Err(e) => return Some(SyscallResult::val(e)) };
             if a.a1 > u32::MAX as u64 { return Some(SyscallResult::val(-EINVAL)); }

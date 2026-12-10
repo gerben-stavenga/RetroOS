@@ -1,6 +1,6 @@
 //! timerfd: a deadline on the kernel clock. The expiry count is derived from
 //! the clock on demand, never ticked, so an idle timer costs nothing.
-use super::{EFAULT, EINVAL, high_memory};
+use super::EINVAL;
 
 const TFD_NONBLOCK: u64 = 0x800;
 const TFD_CLOEXEC: u64 = 0x80000;
@@ -79,27 +79,6 @@ impl Timer {
         // CANCEL_ON_SET never fires: RetroOS has no way to step CLOCK_REALTIME.
         Ok(old)
     }
-}
-
-/// Read a struct itimerspec { it_interval, it_value }.
-pub(super) fn read_spec<A: crate::Core>(machine: &mut A, address: u64) -> Result<Spec, i32> {
-    let mut bytes = [0; 32];
-    if !high_memory::copy_from(machine, address, &mut bytes) { return Err(-EFAULT); }
-    let half = |at: usize| {
-        let seconds = i64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
-        let nanos = i64::from_le_bytes(bytes[at + 8..at + 16].try_into().unwrap());
-        if seconds < 0 || !(0..SECOND as i64).contains(&nanos) { return Err(-EINVAL); }
-        Ok((seconds as u64).saturating_mul(SECOND).saturating_add(nanos as u64))
-    };
-    Ok((half(0)?, half(16)?))
-}
-pub(super) fn write_spec<A: crate::Core>(machine: &mut A, address: u64, (interval, value): Spec) -> bool {
-    let mut bytes = [0; 32];
-    for (at, ns) in [(0, interval), (16, value)] {
-        bytes[at..at + 8].copy_from_slice(&(ns / SECOND).to_le_bytes());
-        bytes[at + 8..at + 16].copy_from_slice(&(ns % SECOND).to_le_bytes());
-    }
-    high_memory::copy_to(machine, address, &bytes)
 }
 
 #[cfg(test)]

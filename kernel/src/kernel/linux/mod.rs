@@ -1487,6 +1487,127 @@ fn handle_linux_rt_int3<A: crate::Core>(
                 }
             }
         }
+        35 => {
+            // SYS_LINUX_IOCTL: a1=fd, a2=cmd, a3=has_arg
+            const TCGETS: u32 = 0x5401;
+            const TCSETS: u32 = 0x5402;
+            const TIOCGWINSZ: u32 = 0x5413;
+            const TIOCSWINSZ: u32 = 0x5414;
+            const TIOCGPGRP: u32 = 0x540F;
+            const TIOCSPGRP: u32 = 0x5410;
+            let fd = a1 as usize;
+            let cmd = a2;
+            let has_arg = regs.rdx as u32 != 0;
+            if fd >= thread::MAX_FDS {
+                -EBADF
+            } else {
+                let kind = kt.fds[fd];
+                if kind.is_none() {
+                    -EBADF
+                } else if cmd == 0x541b {
+                    match kind {
+                        FdKind::PipeRead(index) | FdKind::PipeWrite(index) => {
+                            let count = crate::kernel::kpipe::available_bytes(index) as i32;
+                            machine.ipc()[0..4].copy_from_slice(&count.to_le_bytes());
+                            0
+                        }
+                        FdKind::Socket(handle) => match crate::kernel::net::available_bytes(handle) {
+                            Ok(count) => {
+                                machine.ipc()[0..4].copy_from_slice(&count.to_le_bytes());
+                                0
+                            }
+                            Err(error) => -net::errno(error),
+                        },
+                        _ => -ENOTTY,
+                    }
+                } else if cmd == 0x5421 {
+                    let enabled = i32::from_le_bytes(machine.ipc()[0..4].try_into().unwrap()) != 0;
+                    match kind {
+                        FdKind::Socket(h) => { net::set_nonblocking(h, enabled); 0 }
+                        FdKind::PipeRead(index) => { crate::kernel::kpipe::set_nonblocking(index, false, enabled); 0 }
+                        FdKind::PipeWrite(index) => { crate::kernel::kpipe::set_nonblocking(index, true, enabled); 0 }
+                        _ => -ENOTTY,
+                    }
+                } else {
+                    let is_tty = match kind {
+                        thread::FdKind::ConsoleOut => true,
+                        thread::FdKind::PipeRead(pipe) | thread::FdKind::PipeWrite(pipe) => pipe == thread::console_pipe(),
+                        _ => false,
+                    };
+                    if !is_tty {
+                        -ENOTTY
+                    } else {
+                        match cmd {
+                            TCGETS => {
+                                if !has_arg {
+                                    -EFAULT
+                                } else {
+                                    let termios = linux.tty.lock().termios;
+                                    machine.ipc()[0..36].copy_from_slice(&termios);
+                                    0
+                                }
+                            }
+                            TCSETS | 0x5403 | 0x5404 => {
+                                if !has_arg {
+                                    -EFAULT
+                                } else {
+                                    let mut settings = [0u8; 36];
+                                    settings.copy_from_slice(&machine.ipc()[0..36]);
+                                    let pipe = match kt.fds[0] { FdKind::PipeRead(i) => Some(i), _ => None };
+                                    if cmd == 0x5404 && let Some(pipe) = pipe {
+                                        crate::kernel::kpipe::discard(pipe);
+                                    }
+                                    let mut tty = linux.tty.lock();
+                                    tty.configure(settings, cmd == 0x5404, |data| {
+                                        if let Some(pipe) = pipe { crate::kernel::kpipe::write(pipe, data); }
+                                    });
+                                    tty.record_mode_owner(kt.tid);
+                                    0
+                                }
+                            }
+                            TIOCSWINSZ | TIOCSPGRP => 0,
+                            TIOCGWINSZ => {
+                                let ipc = machine.ipc();
+                                ipc[0..2].copy_from_slice(&25u16.to_le_bytes());
+                                ipc[2..4].copy_from_slice(&80u16.to_le_bytes());
+                                ipc[4..6].copy_from_slice(&0u16.to_le_bytes());
+                                ipc[6..8].copy_from_slice(&0u16.to_le_bytes());
+                                0
+                            }
+                            TIOCGPGRP => {
+                                let pgrp = process_group::group(kt.tid);
+                                machine.ipc()[0..4].copy_from_slice(&pgrp.to_le_bytes());
+                                0
+                            }
+                            _ => -ENOTTY,
+                        }
+                    }
+                }
+            }
+        }
+        36 => {
+            // SYS_LINUX_MADVISE: a1=advice, IPC[0..8]=addr, IPC[8..16]=len
+            let ipc = machine.ipc();
+            let addr = u64::from_le_bytes(ipc[0..8].try_into().unwrap());
+            let len = u64::from_le_bytes(ipc[8..16].try_into().unwrap());
+            let args = Args { a0: addr, a1: len, a2: a1 as u64, a3: 0, a4: 0, a5: 0 };
+            madvise::call(machine, linux, &args).retval as i32
+        }
+        37 => {
+            // SYS_LINUX_GETCPU: returns execution CPU index
+            if kt.execution_cpu == usize::MAX { 0 } else { kt.execution_cpu as i32 }
+        }
+        38 => {
+            // SYS_LINUX_ASYNC_CREATE_CTL: a1=op (0=epoll_create1,1=eventfd2,2=timerfd_create,3=epoll_ctl), a2=arg0, a3=arg1
+            let mut buf = [0u8; 16];
+            buf.copy_from_slice(&machine.ipc()[0..16]);
+            async_io::create_ctl_ipc(kt, &mut linux.async_io, a1, a2, regs.rdx as u32, &buf)
+        }
+        39 => {
+            // SYS_LINUX_TIMERFD_TIME: a1=is_set, a2=fd, a3=flags; IPC[0..16]=(interval_ns, value_ns)
+            let now = machine.now();
+            async_io::timerfd_time_ipc(kt, &mut linux.async_io, now, a1 != 0, a2 as i32, regs.rdx as u32 as u64, machine.ipc())
+        }
         0x100 => {
             // SYS_LINUX32_LEGACY: 32-bit syscall forwarded from Ring-3 linux-vdso32.so.
             let ipc = machine.ipc();
@@ -1710,7 +1831,6 @@ fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
         132 => SyscallResult::val(process_group::group(if a.a0 == 0 { kt.tid } else { a.a0 as i32 })),
         147 => SyscallResult::val(process_group::session(if a.a0 == 0 { kt.tid } else { a.a0 as i32 })),
         45  => sys_brk(machine, linux, a),
-        54  => sys_ioctl(machine, kt, linux, a),
         143 => sys_flock(kt, linux, a),
         144 => shared_mapping::msync(linux, a),
         91  => sys_munmap(machine, linux, a),
@@ -1725,7 +1845,6 @@ fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
         175 => SyscallResult::val(0),
         186 => SyscallResult::val(0),
         192 => sys_mmap2(machine, kt, linux, a, (a.a5 as usize) << 12), // mmap2: offset in 4K pages
-        219 => madvise::call(machine, linux, a),
         238 => sys_thread_signal(a, false),
         240 => SyscallResult::val(0),
         243 => sys_set_thread_area(machine, kt, linux, a),
@@ -1735,7 +1854,6 @@ fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
         172 => parent_death::prctl(machine, kt, linux, a),
         308 => select::call(machine,kt,linux,a,regs,false),
         413 => select::call(machine,kt,linux,a,regs,true),
-        318 => vsyscall::getcpu(machine, a, kt.execution_cpu),
         360 => sys_socketpair(machine, kt, a.a0, a.a1, a.a2, a.a3),
         102 => sys_socketcall(machine, kt, linux, a),
         _ => {
@@ -1754,11 +1872,9 @@ fn dispatch_nr_64<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread
         10  => if a.a0 >= high_memory::START { high_memory::change(machine, a, 1) } else { sys_mprotect(machine, linux, a) },
         11  => sys_munmap(machine, linux, a),
         12  => sys_brk(machine, linux, a),
-        16  => sys_ioctl(machine, kt, linux, a),
         24  => sys_sched_yield(kt, regs),
         25  => sys_mremap(machine, linux, a),
         26  => shared_mapping::msync(linux, a),
-        28  => madvise::call(machine, linux, a),
         221 => SyscallResult::val(0),
         35  => sys_nanosleep(),
         39  => SyscallResult::val(kt.tid),
@@ -1788,7 +1904,6 @@ fn dispatch_nr_64<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread
         273 => SyscallResult::val(0),       // set_robust_list — no threads share
         294 => SyscallResult::val(-ENOSYS), // inotify_init1: no filesystem event queue yet
         334 => SyscallResult::val(-ENOSYS), // rseq — glibc falls back cleanly
-        309 => vsyscall::getcpu(machine, a, kt.execution_cpu),
         // Sockets (x86-64 direct numbering).
         41  => sys_socket(kt, a.a0, a.a1, a.a2),
         42  => sys_connect(machine, kt, linux, a.a0, a.a1, a.a2 as usize),
@@ -2924,98 +3039,6 @@ fn sys_ftruncate<A: crate::Core>(kt: &thread::KernelThread<A>, a: &Args) -> Sysc
     }
 }
 
-
-/// Console terminal settings use the same 36-byte Linux ABI for both client sizes.
-fn sys_ioctl<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, linux: &mut LinuxState, a: &Args) -> SyscallResult {
-    const TCGETS: u32 = 0x5401;
-    const TCSETS: u32 = 0x5402;
-    const TIOCGWINSZ: u32 = 0x5413;
-    const TIOCSWINSZ: u32 = 0x5414;
-    const TIOCGPGRP: u32 = 0x540F;
-    const TIOCSPGRP: u32 = 0x5410;
-
-    let fd = a.a0 as usize;
-    let cmd = a.a1 as u32;
-    let arg = a.a2;
-
-    if fd >= thread::MAX_FDS { return SyscallResult::val(-EBADF); }
-    let kind = kt.fds[fd];
-
-    if kind.is_none() { return SyscallResult::val(-EBADF); }
-    if cmd == 0x541b { // FIONREAD / TIOCINQ
-        if arg == 0 || arg.checked_add(4).is_none_or(|end| end > 0xc0000000) { return SyscallResult::val(-EFAULT); }
-        let count = match kind {
-            FdKind::PipeRead(index) | FdKind::PipeWrite(index) => crate::kernel::kpipe::available_bytes(index) as i32,
-            FdKind::Socket(handle) => match crate::kernel::net::available_bytes(handle) {
-                Ok(count) => count,
-                Err(error) => return SyscallResult::val(-net::errno(error)),
-            },
-            _ => return SyscallResult::val(-ENOTTY),
-        };
-        machine.write::<i32>(arg, count);
-        return SyscallResult::val(0);
-    }
-
-    if cmd == 0x5421 { // FIONBIO shares flags with fcntl(F_SETFL).
-        if arg == 0 || arg.checked_add(4).is_none_or(|end| end > 0xc0000000) { return SyscallResult::val(-EFAULT); }
-        let enabled = machine.read::<i32>(arg) != 0;
-        match kind {
-            FdKind::Socket(h) => net::set_nonblocking(h, enabled),
-            FdKind::PipeRead(index) => crate::kernel::kpipe::set_nonblocking(index, false, enabled),
-            FdKind::PipeWrite(index) => crate::kernel::kpipe::set_nonblocking(index, true, enabled),
-            _ => return SyscallResult::val(-ENOTTY),
-        }
-        return SyscallResult::val(0);
-    }
-
-    // Only console-attached fds are "ttys" for our purposes.
-    let is_tty = match kind {
-        thread::FdKind::ConsoleOut => true,
-        thread::FdKind::PipeRead(pipe) | thread::FdKind::PipeWrite(pipe) => pipe == thread::console_pipe(),
-        _ => false,
-    };
-    if !is_tty { return SyscallResult::val(-ENOTTY); }
-
-    match cmd {
-        TCGETS => {
-            // The Linux kernel termios ABI is 36 bytes for both client sizes.
-            if arg == 0 { return SyscallResult::val(-EFAULT); }
-            machine.copy_to(arg, &linux.tty.lock().termios);
-            SyscallResult::val(0)
-        }
-        TCSETS | 0x5403 | 0x5404 => {
-            if arg == 0 { return SyscallResult::val(-EFAULT); }
-            let mut settings = [0; 36];
-            machine.copy_from(arg, &mut settings);
-            let pipe = match kt.fds[0] { FdKind::PipeRead(i) => Some(i), _ => None };
-            if cmd == 0x5404 && let Some(pipe) = pipe { crate::kernel::kpipe::discard(pipe); }
-            let mut tty = linux.tty.lock();
-            tty.configure(settings, cmd == 0x5404, |data| {
-                if let Some(pipe) = pipe { crate::kernel::kpipe::write(pipe, data); }
-            });
-            tty.record_mode_owner(kt.tid);
-            SyscallResult::val(0)
-        },
-        TIOCSWINSZ | TIOCSPGRP => SyscallResult::val(0), // accept and discard
-        TIOCGWINSZ => {
-            // struct winsize: ws_row, ws_col, ws_xpixel, ws_ypixel — 4×u16.
-            if arg != 0 {
-                machine.write::<u16>(arg, 25);       // ws_row
-                machine.write::<u16>(arg + 2, 80);   // ws_col
-                machine.write::<u16>(arg + 4, 0);
-                machine.write::<u16>(arg + 6, 0);
-            }
-            SyscallResult::val(0)
-        }
-        TIOCGPGRP => {
-            if arg != 0 {
-                machine.write::<i32>(arg, process_group::group(kt.tid));
-            }
-            SyscallResult::val(0)
-        }
-        _ => SyscallResult::val(-ENOTTY),
-    }
-}
 
 /// brk(45)
 fn sys_brk<A: crate::Core>(machine: &mut A, linux: &mut LinuxState, a: &Args) -> SyscallResult {
