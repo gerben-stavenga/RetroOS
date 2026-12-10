@@ -177,7 +177,8 @@ pub(super) fn call<A: crate::Core>(
     gate: Gate,
 ) -> Option<thread::KernelAction> {
     if gate.api == Api::RestoreContext {
-        let result = exceptions::restore(machine, state, regs, arg(machine, regs, 0));
+        let ctx_addr = arg(machine, regs, 0);
+        let result = exceptions::restore(machine, state, regs, ctx_addr);
         if result != 0 {
             finish(machine, regs, gate, result);
         }

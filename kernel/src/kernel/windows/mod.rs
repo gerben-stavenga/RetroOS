@@ -258,6 +258,8 @@ type GdiClipRect = (i32, i32, i32, i32);
 pub struct WindowsState {
     pub(crate) environment: Vec<u8>,
     gates: Vec<Gate>,
+    gate_stub_lo: u32,
+    gate_stub_hi: u32,
     threads: threads::State,
     pcm: super::sound::pcm::Handles,
     exceptions: exceptions::State,
@@ -318,6 +320,8 @@ impl WindowsState {
         Self {
             environment: environment::windows_environment(&[]),
             gates: Vec::new(),
+            gate_stub_lo: 0,
+            gate_stub_hi: 0,
             threads: threads::State::default(),
             pcm: Default::default(),
             exceptions: exceptions::State::default(),
@@ -867,7 +871,7 @@ fn load_library<A: crate::Core>(machine: &mut A, state: &mut WindowsState, name:
         for index in start..state.modules.len() {apply_imports(machine,&state.modules,index).map_err(|_|127u32)?;}
         for module in &state.modules[start..] {
             protect_module(machine,module).map_err(|_|8u32)?;
-            register_module_gates(machine, module, &mut state.gates).map_err(|e| e as u32)?;
+            register_module_gates(module, &mut state.gates, &mut state.gate_stub_lo, &mut state.gate_stub_hi).map_err(|e| e as u32)?;
         }
         let dlls = dll_initializers(&state.modules, start).map_err(|e| e as u32)?;
         Ok((base,dlls))
@@ -965,20 +969,29 @@ const API_SPECS: &[(&[u8], &[u8], Api, u32)] = &[
 
 /// Real DLL functions execute as guest code. Only explicit INT 3 exports
 /// register kernel gates, identically for startup imports and LoadLibrary.
-fn register_module_gates<A: crate::Core>(machine: &A, module: &Module, gates: &mut Vec<Gate>) -> Result<(), i32> {
+fn register_module_gates(
+    module: &Module,
+    gates: &mut Vec<Gate>,
+    stub_lo: &mut u32,
+    stub_hi: &mut u32,
+) -> Result<(), i32> {
     // Only RETROOS.DLL defines kernel gates; other DLL exports are guest code.
     if !module.name.eq_ignore_ascii_case(b"RETROOS.DLL") { return Ok(()); }
     let image = pe::Image::parse(&module.data).map_err(|_| 8)?;
     let dll_name = module.name.strip_suffix(b".DLL").unwrap_or(&module.name);
     for export in image.exports().map_err(|_| 8)? {
-        let address = module.base + export.rva;
-        if machine.read::<u8>(address as u64) != 0xcc { continue; }
-        let core = API_SPECS.iter().find(|(dll, name, _, _)|
-            dll_name.eq_ignore_ascii_case(dll) && export.name == *name);
-        let spec = core.map(|(_, name, api, bytes)| (*name, *api, *bytes));
-        if let Some((name, api, arg_bytes)) = spec {
-            gates.push(Gate { return_ip: address + 1, api, arg_bytes, name });
-        }
+        let Some((_, spec_name, api, arg_bytes)) = API_SPECS.iter().find(|(dll, name, _, _)|
+            dll_name.eq_ignore_ascii_case(dll) && export.name == *name)
+        else { continue; };
+        let int3_off = (*arg_bytes as usize / 4) * 9;
+        let Ok(stub) = image.bytes_at_rva(export.rva, int3_off + 1) else { continue; };
+        if stub[int3_off] != 0xcc { continue; }
+        let start = module.base + export.rva;
+        let int3_addr = start + int3_off as u32;
+        if *stub_lo == 0 || start < *stub_lo { *stub_lo = start; }
+        let end = int3_addr + 4;
+        if end > *stub_hi { *stub_hi = end; }
+        gates.push(Gate { return_ip: int3_addr + 1, api: *api, arg_bytes: *arg_bytes, name: *spec_name });
     }
     Ok(())
 }
@@ -1230,7 +1243,7 @@ fn exec_pe_common<A: crate::Core>(
     state.cwd[..state.cwd_len].copy_from_slice(&cwd[..state.cwd_len]);
 
     for module in &modules {
-        register_module_gates(machine, module, &mut state.gates)?;
+        register_module_gates(module, &mut state.gates, &mut state.gate_stub_lo, &mut state.gate_stub_hi)?;
     }
     state.callback_return = export_address(&modules, b"USER32", b"RetroWndProcReturn").unwrap_or(0);
     if state.callback_return == 0 {
@@ -1257,8 +1270,8 @@ fn exec_pe_common<A: crate::Core>(
     Ok(())
 }
 
-pub(super) fn arg<A: crate::Core>(machine: &A, regs: &Regs, n: usize) -> u32 {
-    machine.read::<u32>((regs.sp() as usize + 4 + n * 4) as u64)
+pub(super) fn arg<A: crate::Core>(machine: &mut A, _regs: &Regs, n: usize) -> u32 {
+    ipc_read_u32(machine.ipc(), 4064 + n * 4)
 }
 
 #[inline]
@@ -1286,63 +1299,8 @@ pub(super) fn ipc_zero(ipc: &mut [u8], off: usize, len: usize) {
     ipc[off..off + len].fill(0);
 }
 
-pub(super) fn c_string<A: crate::Core>(machine: &A, address: u32) -> Result<Vec<u8>, u32> {
-    Ok(encoding::ansi().decode(&raw_string(machine, address)?, false).unwrap().into_bytes())
-}
-
-pub(super) fn raw_string<A: crate::Core>(machine: &A, address: u32) -> Result<Vec<u8>, u32> {
-    if address == 0 {
-        return Err(ERROR_INVALID_PARAMETER);
-    }
-    let mut out = Vec::new();
-    for i in 0..32768 {
-        let b = machine.read::<u8>((address as usize + i) as u64);
-        if b == 0 {
-            return Ok(out);
-        }
-        out.push(b);
-    }
-    Err(ERROR_INVALID_PARAMETER)
-}
-
-fn finish<A: crate::Core>(machine: &A, regs: &mut Regs, gate: Gate, result: u32) {
-    let sp = regs.sp() as usize;
-    let ret = machine.read::<u32>(sp as u64);
-    if ret < 0x1000 {
-        let mut below = [0u32; 4];
-        let mut top = [0u32; 8];
-        for (i, word) in below.iter_mut().enumerate() {
-            *word = machine.read::<u32>((sp.wrapping_sub(16) + i * 4) as u64);
-        }
-        for (i, word) in top.iter_mut().enumerate() {
-            *word = machine.read::<u32>((sp + i * 4) as u64);
-        }
-        crate::compact_println!(
-            "Windows: {} returns to {:#x} esp={:#x} eip={:#x} args={}",
-            core::str::from_utf8(gate.name).unwrap_or("?"),
-            ret,
-            sp,
-            regs.ip32(),
-            gate.arg_bytes
-        );
-        crate::compact_println!(
-            "  below {:08x} {:08x} {:08x} {:08x}",
-            below[0], below[1], below[2], below[3]
-        );
-        crate::compact_println!(
-            "  stack {:08x} {:08x} {:08x} {:08x} {:08x} {:08x} {:08x} {:08x}",
-            top[0], top[1], top[2], top[3], top[4], top[5], top[6], top[7]
-        );
-        crate::compact_println!(
-            "  iat peek={:#x} readin={:#x} readfile_slot={:#x}",
-            machine.read::<u32>(0x46d3b8),
-            machine.read::<u32>(0x46d3bc),
-            machine.read::<u32>(0x46d3c0)
-        );
-    }
+fn finish<A: crate::Core>(_machine: &A, regs: &mut Regs, _gate: Gate, result: u32) {
     regs.rax = result as u64;
-    regs.frame.rip = ret as u64;
-    regs.frame.rsp += 4 + gate.arg_bytes as u64;
 }
 
 fn fail(state: &mut WindowsState, error: u32, result: u32) -> u32 {
@@ -1496,45 +1454,49 @@ fn dispatch<A: crate::Core>(
     machine: &mut A,
     kt: &mut thread::KernelThread<A>,
     state: &mut WindowsState,
-    regs: &mut Regs,
+    _regs: &mut Regs,
     api: Api,
 ) -> u32 {
+    let a: [u32; 7] = {
+        let ipc = machine.ipc();
+        core::array::from_fn(|i| ipc_read_u32(ipc, 4064 + i * 4))
+    };
     match api {
         Api::Yield => 0,
-        Api::UserQueue => user_queue::call(machine,state,core::array::from_fn(|i|arg(machine,regs,i))),
-        Api::Sync => threads::sync(machine, state, core::array::from_fn(|i| arg(machine, regs, i))),
-        Api::Event => threads::event(machine, state, arg(machine, regs, 0), arg(machine, regs, 1), arg(machine, regs, 2), arg(machine, regs, 3)),
-        Api::Atom => atoms::call(machine,core::array::from_fn(|i| arg(machine,regs,i))),
-        Api::Class => classes::call(machine,state,core::array::from_fn(|i| arg(machine,regs,i))),
+        Api::UserQueue => user_queue::call(machine, state, [a[0], a[1], a[2]]),
+        Api::Sync => threads::sync(machine, state, [a[0], a[1], a[2], a[3], a[4], a[5]]),
+        Api::Event => threads::event(machine, state, a[0], a[1], a[2], a[3]),
+        Api::Atom => atoms::call(machine, [a[0], a[1], a[2], a[3], a[4]]),
+        Api::Class => classes::call(machine, state, [a[0], a[1], a[2], a[3], a[4]]),
         Api::UniqueId => {
             let id = user_objects::next_id();
             machine.ipc()[..8].copy_from_slice(&id.to_le_bytes());
             0
         },
-        Api::Graphics => graphics::call(machine,state,core::array::from_fn(|i|arg(machine,regs,i))),
-        Api::Cursor => user_objects::cursor_call(machine,state,core::array::from_fn(|i|arg(machine,regs,i))),
-        Api::WindowTree => user_objects::tree_call(machine,state,core::array::from_fn(|i|arg(machine,regs,i))),
-        Api::WindowObject => user_objects::window_call(machine, state, core::array::from_fn(|i| arg(machine, regs, i))),
-        Api::UserObject => user_objects::call(machine, state, core::array::from_fn(|i| arg(machine, regs, i))),
+        Api::Graphics => graphics::call(machine, state, [a[0], a[1], a[2]]),
+        Api::Cursor => user_objects::cursor_call(machine, state, [a[0], a[1]]),
+        Api::WindowTree => user_objects::tree_call(machine, state, [a[0], a[1], a[2]]),
+        Api::WindowObject => user_objects::window_call(machine, state, [a[0], a[1], a[2], a[3], a[4], a[5]]),
+        Api::UserObject => user_objects::call(machine, state, [a[0], a[1], a[2], a[3], a[4], a[5]]),
         Api::MemoryQuery => {
-            let Some(info)=memory::query(state,arg(machine,regs,0)) else {return 0xc000000d;};
+            let Some(info) = memory::query(state, a[0]) else { return 0xc000000d; };
             let ipc = machine.ipc();
-            for (i,value) in info.into_iter().enumerate() {ipc_write_u32(ipc, i*4, value);}
+            for (i, value) in info.into_iter().enumerate() { ipc_write_u32(ipc, i * 4, value); }
             0
         },
-        Api::Section => sections::call(machine, kt, state, core::array::from_fn(|i| arg(machine, regs, i))),
-        Api::Session => session::call(machine, state, core::array::from_fn(|i| arg(machine, regs, i))),
-        Api::NamedObject => named::call(machine, state, core::array::from_fn(|i| arg(machine, regs, i))),
-        Api::NativeFile => native_file::call(machine, kt, state, core::array::from_fn(|i| arg(machine, regs, i))),
-        Api::Pcm => super::sound::pcm::call(machine, &mut state.pcm, core::array::from_fn(|i| arg(machine, regs, i))),
-        Api::Console => console::call(machine, state, core::array::from_fn(|i| arg(machine,regs,i))),
-        Api::FileKind => match kt.fds.get(arg(machine, regs, 0) as usize) {
+        Api::Section => sections::call(machine, kt, state, [a[0], a[1], a[2], a[3], a[4], a[5]]),
+        Api::Session => session::call(machine, state, [a[0], a[1], a[2], a[3], a[4], a[5]]),
+        Api::NamedObject => named::call(machine, state, [a[0], a[1], a[2], a[3], a[4], a[5]]),
+        Api::NativeFile => native_file::call(machine, kt, state, a),
+        Api::Pcm => super::sound::pcm::call(machine, &mut state.pcm, [a[0], a[1], a[2], a[3], a[4], a[5]]),
+        Api::Console => console::call(machine, state, [a[0], a[1], a[2], a[3], a[4]]),
+        Api::FileKind => match kt.fds.get(a[0] as usize) {
             Some(thread::FdKind::Vfs(_) | thread::FdKind::Dir { .. }) => 1,
             Some(thread::FdKind::ConsoleOut) => 2,
             Some(thread::FdKind::PipeRead(_) | thread::FdKind::PipeWrite(_)) => 3,
             _ => 0,
         },
-        Api::ClearTls => threads::clear_tls(machine, &mut state.threads, arg(machine, regs, 0)),
+        Api::ClearTls => threads::clear_tls(machine, &mut state.threads, a[0]),
         Api::SystemInfo => {
             let [reserved, committed] = memory::statistics(state);
             let ipc = machine.ipc();
@@ -1544,12 +1506,10 @@ fn dispatch<A: crate::Core>(
             ipc_write_u32(ipc, 12, committed);
             0
         },
-        Api::MemoryProtect => change_protection(machine, state, arg(machine, regs, 0),
-            arg(machine, regs, 1), arg(machine, regs, 2)).unwrap_or(0),
+        Api::MemoryProtect => change_protection(machine, state, a[0], a[1], a[2]).unwrap_or(0),
         Api::SetSelectors => {
             let entries: [(u32, u64); 2] = core::array::from_fn(|i| (
-                arg(machine, regs, i * 3), u64::from(arg(machine, regs, i * 3 + 1))
-                    | (u64::from(arg(machine, regs, i * 3 + 2)) << 32)));
+                a[i * 3], u64::from(a[i * 3 + 1]) | (u64::from(a[i * 3 + 2]) << 32)));
             for &(selector, descriptor) in &entries {
                 if selector == 0 { continue; }
                 if selector > 65535 || selector & 7 != 7 || selector >> 3 < 32
@@ -1573,12 +1533,12 @@ fn dispatch<A: crate::Core>(
             ipc[16..20].copy_from_slice(&(-crate::kernel::clock::utc_offset_minutes()).to_le_bytes());
             0
         },
-        Api::Registry => registry::call(machine, &mut state.registry, core::array::from_fn(|i| arg(machine, regs, i))),
+        Api::Registry => registry::call(machine, &mut state.registry, a),
         Api::CodePage => u32::from(lib::codepage::current_codepage().id),
         Api::LocaleId => lib::locale::current().lcid,
         Api::MapFile => {
-            let len = arg(machine, regs, 0) as usize;
-            if len == 0 || len > 4096 { return 0xc000000d; }
+            let len = a[0] as usize;
+            if len == 0 || len > 4032 { return 0xc000000d; }
             let name = machine.ipc()[..len].to_vec();
             let Ok(path) = windows_path(state, &name, false) else { return 0xc0000034; };
             let Ok(data) = crate::kernel::exec::load_file_resolved(&path) else { return 0xc0000034; };
@@ -1598,15 +1558,13 @@ fn dispatch<A: crate::Core>(
             0
         },
         Api::MemoryReserve | Api::MemoryCommit | Api::MemoryDecommit | Api::MemoryRelease => {
-            let base = arg(machine, regs, 0);
-            let size = if api == Api::MemoryRelease { 0 } else { arg(machine, regs, 1) };
-            let flags = if api == Api::MemoryCommit { arg(machine, regs, 2) } else { 0 };
+            let base = a[0];
+            let size = if api == Api::MemoryRelease { 0 } else { a[1] };
+            let flags = if api == Api::MemoryCommit { a[2] } else { 0 };
             memory::call(machine, state, api, base, size, flags)
         },
         Api::WriteFile => io_write_ipc(
-            machine, kt, arg(machine, regs, 0) as usize,
-            arg(machine, regs, 2) as usize,
-            arg(machine, regs, 3) != 0, state.console.output_cp,
+            machine, kt, a[0] as usize, a[2] as usize, a[3] != 0, state.console.output_cp,
         ),
         Api::RetroWndProcReturn => 0,
         Api::ExitProcess | Api::Unsupported | Api::Spawn | Api::Child | Api::Wait | Api::NativeThread | Api::RestoreContext => unreachable!(),
@@ -1660,7 +1618,14 @@ pub fn handle_event<A: crate::Core>(
     match event {
         crate::KernelEvent::Hlt if process.dos.is_some() => thread::KernelAction::Done,
         crate::KernelEvent::Irq => {
-            if !threads::schedule(machine,state,regs) {kt.state=thread::ThreadState::Blocked;} thread::KernelAction::Done },
+            let ip = regs.ip32();
+            if !(state.gate_stub_lo..state.gate_stub_hi).contains(&ip)
+                && !threads::schedule(machine, state, regs)
+            {
+                kt.state = thread::ThreadState::Blocked;
+            }
+            thread::KernelAction::Done
+        }
         crate::KernelEvent::SoftInt(3) => {
             let Some(gate) = state
                 .gates
@@ -1673,35 +1638,7 @@ pub fn handle_event<A: crate::Core>(
             };
             if let Some(action) = threads::call(machine,state,kt,regs,gate) { return action; }
             if gate.api == Api::Unsupported {
-                let name = raw_string(machine, arg(machine, regs, 0)).unwrap_or_default();
-                crate::compact_println!("Wine backend not implemented: {}", core::str::from_utf8(&name).unwrap_or("?"));
-                let lock = machine.read::<u32>((PEB_BASE + 0x1c) as u64);
-                crate::compact_println!("Wine PEB lock={:#x} thread={} fs={:#x}", lock,
-                    machine.read::<u32>((state.teb_base + 0x24) as u64), regs.fs);
-                if memory_protection(state, lock).is_some() {
-                    crate::compact_println!("Wine PEB lock count={} recursion={} owner={:#x}",
-                        machine.read::<i32>((lock as usize + 4) as u64), machine.read::<u32>((lock as usize + 8) as u64),
-                        machine.read::<u32>((lock as usize + 12) as u64));
-                }
-                let caller = machine.read::<u32>((regs.sp32() as usize + 8) as u64);
-                for module in &state.modules {
-                    if module.contains(caller) {
-                        crate::compact_println!("Wine backend caller: {}+{:#x}", core::str::from_utf8(&module.name).unwrap_or("?"), caller - module.base);
-                    }
-                }
-                let mut frame = regs.rbp as u32;
-                for _ in 0..8 {
-                    if frame < state.stack_base || frame.checked_add(8).is_none_or(|end| end > state.stack_base + state.stack_size) { break; }
-                    let caller = machine.read::<u32>((frame as usize + 4) as u64);
-                    for module in &state.modules {
-                        if module.contains(caller) {
-                            crate::compact_println!("Wine backend frame: {}+{:#x}", core::str::from_utf8(&module.name).unwrap_or("?"), caller - module.base);
-                        }
-                    }
-                    let next = machine.read::<u32>(frame as u64);
-                    if next <= frame { break; }
-                    frame = next;
-                }
+                crate::compact_println!("Wine backend not implemented (arg={:#x})", arg(machine, regs, 0));
                 return thread::KernelAction::Exit(-38);
             }
             if gate.api == Api::ExitProcess {
@@ -1726,14 +1663,6 @@ pub fn handle_event<A: crate::Core>(
                 return thread::KernelAction::Done;
             }
             let result = dispatch(machine, kt, state, regs, gate.api);
-            if crate::kernel::startup::trace_enabled() && matches!(gate.name,
-                b"CreateFileA" | b"FindFirstFileA" | b"LoadStringA" | b"CreateThread" | b"GetLastError" | b"SetFilePointer") {
-                crate::compact_dbg_println!("[win32-result] {} arg0={:08x} arg1={:08x} result={:08x} error={}",
-                    core::str::from_utf8(gate.name).unwrap_or("?"), arg(machine,regs,0),arg(machine,regs,1),result,state.last_error);
-                if matches!(gate.name,b"CreateFileA" | b"FindFirstFileA") && let Ok(path)=c_string(machine,arg(machine,regs,0)) {
-                    crate::compact_dbg_println!("[win32-path] {}",core::str::from_utf8(&path).unwrap_or("?"));
-                }
-            }
             if gate.api == Api::SetSelectors && result == 0
                 && let Some(dos) = &mut process.dos {
                     for (dst, &src) in dos.ldt.iter_mut().zip(state.ldt.iter()) {

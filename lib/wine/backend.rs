@@ -176,7 +176,7 @@ pub unsafe extern "system" fn RetroWriteFile(
     let mut done = 0usize;
     let total = length as usize;
     while done < total {
-        let chunk = (total - done).min(4092);
+        let chunk = (total - done).min(4032);
         RetroIpcLock();
         unsafe {
             core::ptr::copy_nonoverlapping(bytes.add(done), IPC_VA as *mut u8, chunk);
@@ -571,7 +571,7 @@ unsafe fn call_retro_registry(
 ) -> u32 {
     const NAME_OFF: usize = 32;
     const DATA_OFF: usize = 544;
-    const DATA_CAP: u32 = 4096 - DATA_OFF as u32;
+    const DATA_CAP: u32 = 4032 - DATA_OFF as u32;
     if name_len > 512 || size > DATA_CAP {
         return INVALID_PARAMETER;
     }
@@ -1357,7 +1357,7 @@ unsafe fn open_native(
         return INVALID_PARAMETER;
     }
     let path_len = u32::from(name.length) - 8;
-    if path_len > 4096 {
+    if path_len > 4032 {
         return INVALID_PARAMETER;
     }
     let mut info = [0u32; 2];
@@ -1493,7 +1493,7 @@ unsafe fn native_file_io(
     }
     let mut count = 0u32;
     let mut status = 0u32;
-    let max_chunk = if write { 4092u32 } else { 4088u32 };
+    let max_chunk = if write { 4032u32 } else { 4028u32 };
     loop {
         let chunk = (length - count).min(max_chunk);
         let off = if count == 0 {
@@ -1940,7 +1940,7 @@ unsafe fn query_attributes(attr: *const ObjectAttributes, out: *mut u8, full: bo
         return 0xc0000033;
     }
     let path_len = u32::from(name.length) - 8;
-    if path_len > 4096 {
+    if path_len > 4032 {
         return INVALID_PARAMETER;
     }
     let mut info = [0u32; 3];
