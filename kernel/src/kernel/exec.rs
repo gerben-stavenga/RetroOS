@@ -20,13 +20,6 @@ use crate::kernel::vfs;
 
 // ── File loading ────────────────────────────────────────────────────────
 
-/// Load a file by path (resolved against cwd) into a heap buffer.
-pub fn load_file(path: &[u8], cwd: &[u8]) -> Result<Vec<u8>, i32> {
-    let mut path_buf = [0u8; 164];
-    let resolved = resolve_path(path, cwd, &mut path_buf);
-    load_file_resolved(resolved)
-}
-
 /// Load a file by already-resolved path into a heap buffer. Path is
 /// expected to be canonical-case (Linux's `resolve_path` or DFS's
 /// `to_vfs_open` produce one); the VFS itself is POSIX-strict.

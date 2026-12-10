@@ -640,24 +640,6 @@ pub fn enable_palette_output(
     unsafe { AC = ac_state; }
 }
 
-/// Restore only the DAC portion of a detached VBE display. Replaying the
-/// legacy sequencer/CRTC register file after a firmware VBE mode set would
-/// destroy that mode, but indexed VBE scanout still depends on this
-/// palette and PEL mask.
-pub fn restore_dac(_cap: &crate::kernel::platform::VgaCap, state: &VgaState) {
-    use crate::kernel::portio::outb;
-    outb(0x3C6, state.dac_mask.get());
-    outb(0x3C8, 0);
-    for &component in &state.dac.read() {
-        outb(0x3C9, component);
-    }
-    if state.dac_state.get() & 3 == 3 {
-        outb(0x3C7, state.dac_index.get());
-    } else {
-        outb(0x3C8, state.dac_index.get());
-    }
-}
-
 /// A bounded hardware aperture. The driver establishes its mapping before
 /// publication and retires its scanout workers before changing the mapping.
 #[derive(Clone, Debug)]

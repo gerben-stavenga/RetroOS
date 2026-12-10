@@ -304,8 +304,6 @@ pub const EXTRA_DRIVES: [(u8, &[u8]); 7] = [
 static CONFIGURED_LAYOUT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 static CONFIG_DRIVES: spin::Mutex<Vec<(u8, &'static [u8])>> = spin::Mutex::new(Vec::new());
 
-pub fn reset_configured_drives() { CONFIG_DRIVES.lock().clear(); CONFIGURED_LAYOUT.store(false, core::sync::atomic::Ordering::Relaxed); set_c_root(b""); }
-
 pub(crate) fn configure_c_root(prefix: &[u8]) {
     CONFIGURED_LAYOUT.store(true, core::sync::atomic::Ordering::Relaxed);
     set_c_root(prefix);

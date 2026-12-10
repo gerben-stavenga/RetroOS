@@ -73,7 +73,6 @@ pub(super) fn enter_user_irq<A: crate::Core>(machine: &mut A, regs: &mut Regs, o
 }
 
 pub use machine::vsb::SbDevice;
-pub use machine::vga::physical_vga_present;
 pub(crate) use machine::vga::release_fullscreen;
 pub(crate) use machine::vga::{scanout_epoch};
 use crate::kernel::bios_display::{DosVideo, EmulatedVga};
@@ -1700,7 +1699,7 @@ fn dos_keep_resident_block<A: crate::Core>(machine: &mut A, dos: &DosState<A>, s
     dos_abi::mcb::keep_resident(&mut CoreMcbMem(machine), dos.heap_base_seg, seg, paras, owner);
 }
 
-pub use dfs::{configure_drive, reset_configured_drives};
+pub use dfs::configure_drive;
 
 // Win16 shares the same PM DOS state, selector decoder, handle table, and
 // interrupt continuations as a 16-bit DOS extender.

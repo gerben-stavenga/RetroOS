@@ -10,83 +10,83 @@
 //!   * `drivers` / `fs` — the concrete hardware and on-disk formats
 
 // ── Execution: threads, scheduling, address spaces, loading ──────────────
-pub mod elf;
-pub mod exec;
-pub mod exec_ctx;
+pub(crate) mod elf;
+pub(crate) mod exec;
+pub(crate) mod exec_ctx;
 #[path = "core_bios.rs"]
-pub mod bios_display;
-pub mod sched;
+pub(crate) mod bios_display;
+pub(crate) mod sched;
 pub(crate) mod alarm;
-pub mod serial_control;
-pub mod serial_log;
+pub(crate) mod serial_control;
+pub(crate) mod serial_log;
 pub mod startup;
-pub mod thread;
+pub(crate) mod thread;
 pub(crate) mod user_int;
-pub mod text;
-pub mod locale;
+pub(crate) mod text;
+pub(crate) mod locale;
 
 // ── Machine policy: what this box is, who owns the console, what it may do ─
-pub mod focus;
-pub mod gp_monitor;
-pub mod gui;
+pub(crate) mod focus;
+pub(crate) mod gp_monitor;
+pub(crate) mod gui;
 pub(crate) mod osd_profile;
 mod event_profile;
-pub mod io_policy;
+pub(crate) mod io_policy;
 pub mod irq_dispatch;
 pub mod platform;
 
 // ── Diagnostics ─────────────────────────────────────────────────────────
 pub mod klog;
-pub mod clock;
-pub mod osd;
-pub mod stacktrace;
+pub(crate) mod clock;
+pub(crate) mod osd;
+pub(crate) mod stacktrace;
 
 // ── Kernel APIs the personalities call: one surface per resource class ───
-pub mod block;
+pub(crate) mod block;
 pub(crate) mod cache;
-pub mod channel;
-pub mod console;
+pub(crate) mod channel;
+pub(crate) mod console;
 pub mod display;
-pub mod keyboard;
-pub mod kpipe;
-pub mod net;
-pub mod random;
-pub mod firmware;
-pub mod wifi;
-pub mod qrtr;
-pub mod qmi;
-pub mod htc;
-pub mod htt;
-pub mod wmi;
-pub mod pci;
-pub mod portio;
-pub mod midi_bank;
-pub mod term;
+pub(crate) mod keyboard;
+pub(crate) mod kpipe;
+pub(crate) mod net;
+pub(crate) mod random;
+pub(crate) mod firmware;
+pub(crate) mod wifi;
+pub(crate) mod qrtr;
+pub(crate) mod qmi;
+pub(crate) mod htc;
+pub(crate) mod htt;
+pub(crate) mod wmi;
+pub(crate) mod pci;
+pub(crate) mod portio;
+pub(crate) mod midi_bank;
+pub(crate) mod term;
 pub mod sound;
 pub mod media;
 pub mod vfs;
-pub mod dos_drives;
+pub(crate) mod dos_drives;
 // pipe.rs moved to crate root (shared between arch and kernel)
 
 // ── Implementations below those APIs ────────────────────────────────────
-pub mod drivers;
-pub mod fs;
+pub(crate) mod drivers;
+pub(crate) mod fs;
 
 // ── Personalities ───────────────────────────────────────────────────────
-pub mod dos;
-pub mod linux;
-pub mod os2;
-pub mod os_syscall;
-pub mod windows;
+pub(crate) mod dos;
+pub(crate) mod linux;
+pub(crate) mod os2;
+pub(crate) mod os_syscall;
+pub(crate) mod windows;
 
 pub mod mount_config;
-pub mod user_config;
+pub(crate) mod user_config;
 
-pub mod mount_editor;
+pub(crate) mod mount_editor;
 
 // Physical allocation policy is a kernel library shared with boot consumers.
 pub use physical_memory as phys_mm;
 
-pub mod memory;
+pub(crate) mod memory;
 
-pub mod parallel;
+pub(crate) mod parallel;

@@ -17,7 +17,6 @@ pub const PAGE_COMPRESSED: u16 = 5;
 pub const OBJ_READABLE: u32 = 0x0001;
 pub const OBJ_WRITABLE: u32 = 0x0002;
 pub const OBJ_EXECUTABLE: u32 = 0x0004;
-pub const OBJ_ALIAS: u32 = 0x1000;
 pub const OBJ_BIG: u32 = 0x2000;
 pub const MOD_DLL: u32 = 0x8000;
 

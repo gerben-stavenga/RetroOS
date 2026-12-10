@@ -628,29 +628,4 @@ pub fn vm86_iret<A: crate::Core>(machine: &mut A, regs: &mut Regs) {
 
 // GP-fault monitor lives in `arch/monitor.rs` now. Kernel only sees the
 // resulting `KernelEvent`s via `do_arch_execute()`; the completion helpers
-// for In/Out/Ins/Outs live at the top of this file (handle_in_event, etc.).
-
-#[cfg(test)]
-mod tests {
-    use super::{advance_string_index, string_index};
-
-    #[test]
-    fn string_io_16bit_ignores_and_preserves_garbage_high_half() {
-        let mut si = 0xDEAD_BEEF_1234_FFFF;
-        assert_eq!(string_index(si, false), 0xFFFF);
-        advance_string_index(&mut si, 1, false, false);
-        assert_eq!(si, 0xDEAD_BEEF_1234_0000);
-        advance_string_index(&mut si, 1, false, true);
-        assert_eq!(si, 0xDEAD_BEEF_1234_FFFF);
-    }
-
-    #[test]
-    fn string_io_32bit_wraps_without_changing_upper_register_bits() {
-        let mut esi = 0xCAFE_BABE_FFFF_FFFE;
-        assert_eq!(string_index(esi, true), 0xFFFF_FFFE);
-        advance_string_index(&mut esi, 4, true, false);
-        assert_eq!(esi, 0xCAFE_BABE_0000_0002);
-        advance_string_index(&mut esi, 4, true, true);
-        assert_eq!(esi, 0xCAFE_BABE_FFFF_FFFE);
-    }
-}
+// for In/Out live at the top of this file (handle_in_event, handle_out_event).

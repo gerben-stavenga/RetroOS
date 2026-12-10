@@ -244,12 +244,6 @@ pub fn map_text_screen<A: Core>(machine: &mut A) {
     else { fresh(machine, 0xb8, 8); }
 }
 
-/// Replace image pages with explicit private RAM before a workspace patches them.
-pub fn private_copy<A: Core>(machine: &mut A, first: usize, count: usize) {
-    if count == 0 { return; }
-    edit(machine, page(first), count, Edit::MakePrivate).expect("make image private");
-}
-
 /// Kernel transfers supply explicit backing for page-bounded user accesses.
 /// They never use or replenish the execution fault reserve.
 pub trait GuestBytes {

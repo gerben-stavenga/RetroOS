@@ -12,7 +12,6 @@ use crate::Regs;
 pub use crate::kernel::dos::DosState;
 pub use crate::kernel::linux::LinuxState;
 pub use crate::kernel::os2::Os2State;
-pub use crate::kernel::windows::WindowsState;
 
 /// Maximum number of threads
 pub const MAX_THREADS: usize = 1024;
@@ -359,13 +358,6 @@ impl<A: crate::Core> Personality<A> {
             || matches!(self, Self::Dos(d) if !d.pc.vga.is_fullscreen())
     }
 
-    pub fn physical_sb(&self) -> Option<(u16, Option<u8>, bool)> {
-        match self {
-            Self::Dos(dos) => dos.pc.audio.lock().sb.physical().map(|sb| (sb.base, sb.dma16, sb.has_ct1745())),
-            Self::Linux(_) | Self::Os2(_) | Self::Windows(_) => None,
-        }
-    }
-
     pub fn set_physical_sb_master<A2: crate::Core>(&self, machine: &mut A2, raw: u8) -> bool {
         match self {
             Self::Dos(dos) => dos.pc.audio.lock().sb.set_physical_master(machine, raw),
@@ -661,9 +653,6 @@ impl<A: crate::Core> Personality<A> {
     }
 }
 
-/// Backward compat alias
-pub type ThreadMode<A> = Personality<A>;
-
 // `Regs::init_user_process[_64]` (canonical user-entry register state) moved
 // into the shared `arch-abi` crate alongside `Regs` — the kernel can no longer
 // add inherent impls to `Regs` (orphan rule), and that state is part of the
@@ -869,16 +858,6 @@ impl<A: crate::Core> Thread<A> {
         }
     }
 
-    /// Check if this thread is a DOS thread (VM86 or DPMI)
-    pub fn is_dos(&self) -> bool {
-        matches!(self.personality, Personality::Dos(_))
-    }
-
-    /// Check if this DOS thread has DPMI state active
-    pub fn has_dpmi(&self) -> bool {
-        matches!(&self.personality, Personality::Dos(dos) if dos.dpmi_active)
-    }
-
     /// Get mutable reference to DosState (panics if not a DOS thread)
     pub fn dos_mut(&mut self) -> &mut DosState<A> {
         match &mut self.personality {
@@ -955,11 +934,6 @@ static CONSOLE_PIPE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8
 
 pub fn set_console_pipe(idx: u8) { CONSOLE_PIPE.store(idx, core::sync::atomic::Ordering::Relaxed); }
 pub fn console_pipe() -> u8 { CONSOLE_PIPE.load(core::sync::atomic::Ordering::Relaxed) }
-
-/// Check if threading system is initialized
-pub fn is_initialized<A: crate::Core>(threads: &ThreadTable<A>) -> bool {
-    !threads.slots.is_empty()
-}
 
 pub fn prng() -> u64 {
     /// PRNG state for random scheduling
@@ -1104,20 +1078,9 @@ pub fn init_process_thread_64<A: crate::Core>(thread: &mut Thread<A>, entry: u64
     thread.kernel.vcpu.regs.init_user_process_64(entry, stack);
 }
 
-/// Save CPU state to thread.
-pub fn save_state<A: crate::Core>(thread: &mut Thread<A>, regs: &Regs) {
-    thread.kernel.vcpu.regs = *regs;
-}
-
 /// Block a thread (waiting for child exit).
 pub fn block_thread<A: crate::Core>(threads: &mut ThreadTable<A>, tid: usize) {
     threads[tid].kernel.state = ThreadState::Blocked;
-}
-
-pub fn unblock_thread<A: crate::Core>(threads: &mut ThreadTable<A>, tid: usize) {
-    if tid < MAX_THREADS && threads[tid].kernel.state == ThreadState::Blocked {
-        threads[tid].kernel.state = ThreadState::Ready;
-    }
 }
 
 /// Yield a thread: save regs, mark Ready, schedule next.
@@ -1134,11 +1097,6 @@ pub fn yield_thread<A: crate::Core>(threads: &mut ThreadTable<A>, tid: usize, re
     } else {
         schedule(threads, tid)
     }
-}
-
-/// Set return value in thread's saved state
-pub fn set_return<A: crate::Core>(thread: &mut Thread<A>, ret: i32) {
-    thread.kernel.vcpu.regs.rax = ret as i64 as u64;
 }
 
 /// Schedule next thread (randomly selected from ready threads).
@@ -1169,18 +1127,6 @@ pub fn schedule<A: crate::Core>(threads: &ThreadTable<A>, current_tid: usize) ->
             && !crate::kernel::sched::vfork_suspended(threads, tid))
     } else {
         Some(next_idx)
-    }
-}
-
-/// Borrow another thread's `DosState` for a swap-style operation.
-/// Returns the target's DosState if the target is a DOS thread, else an errno.
-pub fn with_target_dos<F: FnOnce(&mut DosState<A>) -> i32, A: crate::Core>(threads: &mut ThreadTable<A>, target_tid: i32, f: F) -> i32 {
-    if target_tid < 0 || (target_tid as usize) >= MAX_THREADS { return -22; } // EINVAL
-    let target = &mut threads[target_tid as usize];
-    if target.kernel.state == ThreadState::Unused { return -3; } // ESRCH
-    match &mut target.personality {
-        Personality::Dos(d) => f(d),
-        _ => -22, // target not DOS
     }
 }
 

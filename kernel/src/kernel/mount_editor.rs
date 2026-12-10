@@ -98,13 +98,6 @@ pub fn editor_count() -> usize {
     EDITOR.lock().volumes.len()
 }
 
-pub fn clear_active_mounts() {
-    for volume in &mut EDITOR.lock().volumes {
-        volume.mounted = None;
-        volume.volatile = false;
-    }
-}
-
 pub fn editor_line(item: usize) -> String {
     let editor = EDITOR.lock();
     if item == 0 {

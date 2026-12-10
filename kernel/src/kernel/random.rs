@@ -18,12 +18,6 @@ static SOURCE: Mutex<EntropySource> = Mutex::new(super::drivers::rdrand::fill);
 static POOL: Mutex<Pool> = Mutex::new(Pool::new());
 const RESEED_BYTES: usize = 1024 * 1024;
 
-/// Install a platform/device entropy source. The software generator is shared
-/// regardless of the source. Existing state is retained until reseeded.
-pub fn install_source(source: EntropySource) {
-    *SOURCE.lock() = source;
-}
-
 /// Seed/reseed from trusted entropy: at least 256 unpredictable bits plus
 /// 128 bits of nonce/entropy. Callers must not pass a timestamp or fixed seed.
 pub fn seed(entropy: &[u8; 48]) {

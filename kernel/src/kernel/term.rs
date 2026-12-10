@@ -12,7 +12,7 @@
 
 #![forbid(unsafe_code)]
 
-pub use lib::term::{Term, putchar, term};
+pub use lib::term::{putchar, term};
 
 use crate::kernel::display::Display;
 use core::sync::atomic::{AtomicBool, Ordering};

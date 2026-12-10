@@ -429,11 +429,6 @@ pub fn is_ext(volume: &Volume) -> bool {
     storage.read(1024 + 56, &mut magic).is_ok() && magic == [0x53, 0xef]
 }
 
-pub fn is_linux_root(volume: &Volume) -> bool {
-    PortableExt4Fs::new(*volume)
-        .is_ok_and(|filesystem| filesystem.dir_exists(b"etc") && filesystem.dir_exists(b"usr"))
-}
-
 impl Filesystem for PortableExt4Fs {
     fn file_identity(&self, handle: u64) -> Option<u64> {
         self.open.borrow().get(handle).map(Object::opaque)

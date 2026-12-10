@@ -43,14 +43,10 @@ pub mod kernel;
 
 mod multiboot;
 
-// Re-export kernel submodules so arch/ code can use crate::thread, crate::dos, etc.
-pub use kernel::dos;
-pub use kernel::thread;
-
 // The terminal's framebuffer scanout lives in the kernel tree; re-exported here
 // because `kernel/src/arch/` sits outside that tree and reaches it as
 // `crate::term` (fbcon.rs attaches the framebuffer).
-pub use kernel::term;
+pub(crate) use kernel::term;
 // The console macros live in `lib`; re-exporting them at the crate root makes
 // both bare `println!` (crate-wide, via this 2018 path import) and the explicit
 // `crate::compact_println!` / `crate::compact_dbg_println!` paths the kernel uses resolve.

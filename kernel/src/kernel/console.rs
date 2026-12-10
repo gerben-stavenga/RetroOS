@@ -230,10 +230,6 @@ impl Console {
         crate::kernel::term::present(machine, bios, &mut self.display);
     }
 
-    pub fn bios_display(&self) -> Option<&crate::kernel::platform::VgaCap> {
-        self.display.vga_capability()
-    }
-
     /// Give up the display. The console ceases to exist; whoever takes the
     /// token can now drive the screen, and nothing left in the kernel can
     /// print over them.

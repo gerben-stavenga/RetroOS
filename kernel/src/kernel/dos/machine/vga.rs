@@ -17,16 +17,6 @@ use crate::kernel::bios_display::{DosVideo, FullscreenVga, EmulatedVga};
 // Machine-wide VGA presence
 // ============================================================================
 
-/// Does guest VGA programming reach a real card (vs the emulated register
-/// file)? Answered by the eager boot-time probe (`kernel::platform`) —
-/// passthrough decides the whole 3Cx/3Dx window and whether context-switch
-/// save/restore touches hardware at all. Machine-wide today; per-thread
-/// display ownership (foreground DOS owns the card, background threads run
-/// emulated) hangs off the same Platform type later.
-pub fn physical_vga_present() -> bool {
-    crate::kernel::platform::get().vga_passthrough
-}
-
 fn default_vram_pages() -> usize {
     #[cfg(test)]
     {
