@@ -24,20 +24,26 @@ pub(super) fn encode_with(text: &[u8], wide: bool, page: Encoding) -> Vec<u16> {
     else { page.encode(&text, b'?').0.into_iter().map(u16::from).collect() }
 }
 
-pub(super) fn copy<A: crate::Core>(m: &mut A, out: usize, cap: usize, text: &[u8], wide: bool) -> u32 {
-    copy_with(m, out, cap, text, wide, ansi())
-}
-
-pub(super) fn copy_with<A: crate::Core>(m: &mut A, out: usize, cap: usize, text: &[u8], wide: bool, page: Encoding) -> u32 {
-    let value = encode_with(text, wide, page);
-    if cap <= value.len() || out == 0 { return (value.len() + 1) as u32; }
-    for (i, &unit) in value.iter().enumerate() {
-        if wide { m.write::<u16>((out + i * 2) as u64, unit); }
-        else { m.write::<u8>((out + i) as u64, unit as u8); }
+pub(super) fn write_slice(dst: &mut [u8], text: &[u8], wide: bool) -> usize {
+    let units = encode(text, wide);
+    if wide {
+        let max_units = dst.len() / 2;
+        if max_units == 0 { return 0; }
+        let n = units.len().min(max_units - 1);
+        for (i, &u) in units[..n].iter().enumerate() {
+            dst[i * 2..i * 2 + 2].copy_from_slice(&u.to_le_bytes());
+        }
+        dst[n * 2..n * 2 + 2].copy_from_slice(&0u16.to_le_bytes());
+        n
+    } else {
+        if dst.is_empty() { return 0; }
+        let n = units.len().min(dst.len() - 1);
+        for (i, &u) in units[..n].iter().enumerate() {
+            dst[i] = u as u8;
+        }
+        dst[n] = 0;
+        n
     }
-    if wide { m.write::<u16>((out + value.len() * 2) as u64, 0); }
-    else { m.write::<u8>((out + value.len()) as u64, 0); }
-    value.len() as u32
 }
 
 #[cfg(test)]

@@ -192,16 +192,23 @@ pub(super) fn call<A: crate::Core>(
             memory::call(machine, state, Api::MemoryRelease, base, 0, 0);
             return 0xc0000017;
         }
-        machine.copy_to(
-            base as u64,
-            &section.data[..image.header.size_headers as usize],
-        );
+        let mut img = alloc::vec![0u8; length as usize];
+        let hdr_len = image.header.size_headers as usize;
+        img[..hdr_len].copy_from_slice(&section.data[..hdr_len]);
         for part in image.sections().unwrap() {
-            machine.copy_to(
-                (base + part.rva) as u64,
-                &section.data[part.raw_offset as usize..(part.raw_offset + part.raw_size) as usize],
-            );
+            let dst = part.rva as usize;
+            let src = part.raw_offset as usize;
+            let len = part.raw_size as usize;
+            img[dst..dst + len].copy_from_slice(&section.data[src..src + len]);
         }
+        crate::kernel::memory::install_private_bytes(
+            machine,
+            base as usize / 4096,
+            length as usize / 4096,
+            &img,
+            false,
+            false,
+        );
         let _ = super::change_protection(machine, state, base, length, 2);
         for part in image.sections().unwrap() {
             let count = part.virtual_size.max(part.raw_size);
@@ -260,9 +267,13 @@ pub(super) fn call<A: crate::Core>(
         return 0xc0000017;
     }
     let count = (length as usize).min(data.len() - offset as usize);
-    machine.copy_to(
-        base as u64,
+    crate::kernel::memory::install_private_bytes(
+        machine,
+        base as usize / 4096,
+        length as usize / 4096,
         &data[offset as usize..offset as usize + count],
+        flags == 8,
+        false,
     );
     let _ = super::change_protection(machine, state, base, length, if flags == 8 { 4 } else { 2 });
     memory::mark_mapped(state, base);

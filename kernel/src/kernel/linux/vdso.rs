@@ -35,15 +35,36 @@ pub(super) fn install64<A: crate::Core>(
         LINUX_IMAGE_END,
         occupied,
     )?;
-    crate::kernel::memory::fresh(machine, base / PAGE, total_pages);
     let copy_len = IMAGE64.len().min(LINUX_IMAGE_END);
-    machine.copy_to(base as u64, &IMAGE64[..copy_len]);
-    if let Some((epoch, multiplier)) = crate::kernel::platform::user_tsc_clock() {
-        machine.write::<u64>((base + LINUX_CLOCK_DATA) as u64, epoch);
-        machine.write::<u64>((base + LINUX_CLOCK_DATA + 8) as u64, multiplier);
-    }
-    crate::kernel::memory::protect(machine, base / PAGE, rx_pages, false, true);
-    crate::kernel::memory::protect(machine, (base + LINUX_RW_START) / PAGE, rw_pages, true, false);
+    let tsc = crate::kernel::platform::user_tsc_clock();
+    crate::kernel::memory::install_private_pages(machine, base / PAGE, rx_pages, false, true, |i, page_buf| {
+        let off = i * PAGE;
+        if off < copy_len {
+            let n = (copy_len - off).min(PAGE);
+            page_buf[..n].copy_from_slice(&IMAGE64[off..off + n]);
+        }
+        if let Some((epoch, multiplier)) = tsc {
+            if LINUX_CLOCK_DATA >= off && LINUX_CLOCK_DATA + 16 <= off + PAGE {
+                let rel = LINUX_CLOCK_DATA - off;
+                page_buf[rel..rel + 8].copy_from_slice(&epoch.to_le_bytes());
+                page_buf[rel + 8..rel + 16].copy_from_slice(&multiplier.to_le_bytes());
+            }
+        }
+    });
+    crate::kernel::memory::install_private_pages(machine, (base + LINUX_RW_START) / PAGE, rw_pages, true, false, |i, page_buf| {
+        let off = LINUX_RW_START + i * PAGE;
+        if off < copy_len {
+            let n = (copy_len - off).min(PAGE);
+            page_buf[..n].copy_from_slice(&IMAGE64[off..off + n]);
+        }
+        if let Some((epoch, multiplier)) = tsc {
+            if LINUX_CLOCK_DATA >= off && LINUX_CLOCK_DATA + 16 <= off + PAGE {
+                let rel = LINUX_CLOCK_DATA - off;
+                page_buf[rel..rel + 8].copy_from_slice(&epoch.to_le_bytes());
+                page_buf[rel + 8..rel + 16].copy_from_slice(&multiplier.to_le_bytes());
+            }
+        }
+    });
     occupied.push((base, base + LINUX_IMAGE_END));
     Some(base)
 }
@@ -57,8 +78,24 @@ pub(super) fn write_exec_sig_carry<A: crate::Core>(
     exec_mask: u64,
 ) {
     if vdso_base != 0 {
-        machine.write::<u64>((vdso_base + LINUX_RT_DATA) as u64, exec_ign);
-        machine.write::<u64>((vdso_base + LINUX_RT_DATA + 8) as u64, exec_mask);
+        let page_off = LINUX_RT_DATA & !(PAGE - 1);
+        let rel = LINUX_RT_DATA - page_off;
+        let copy_len = IMAGE64.len().min(LINUX_IMAGE_END);
+        crate::kernel::memory::install_private_pages(
+            machine,
+            (vdso_base + page_off) / PAGE,
+            1,
+            true,
+            false,
+            |_, page_buf| {
+                if page_off < copy_len {
+                    let n = (copy_len - page_off).min(PAGE);
+                    page_buf[..n].copy_from_slice(&IMAGE64[page_off..page_off + n]);
+                }
+                page_buf[rel..rel + 8].copy_from_slice(&exec_ign.to_le_bytes());
+                page_buf[rel + 8..rel + 16].copy_from_slice(&exec_mask.to_le_bytes());
+            },
+        );
     }
 }
 
@@ -78,17 +115,28 @@ pub(super) fn install32<A: crate::Core>(
         IMAGE32_SIZE,
         occupied,
     )?;
-    crate::kernel::memory::fresh(machine, base / PAGE, total_pages);
-    machine.copy_to(base as u64, IMAGE32);
     let far_off = (base + LINUX32_INT80_ENTRY) as u32;
     let far_cs = arch_abi::USER_CS;
-    machine.write::<u32>((base + LINUX32_ENTRY_FAR) as u64, far_off);
-    machine.write::<u16>((base + LINUX32_ENTRY_FAR + 4) as u64, far_cs);
-    if let Some((epoch, multiplier)) = crate::kernel::platform::user_tsc_clock() {
-        machine.write::<u64>((base + LINUX32_CLOCK_DATA) as u64, epoch);
-        machine.write::<u64>((base + LINUX32_CLOCK_DATA + 8) as u64, multiplier);
-    }
-    crate::kernel::memory::protect(machine, base / PAGE, total_pages, false, true);
+    let tsc = crate::kernel::platform::user_tsc_clock();
+    crate::kernel::memory::install_private_pages(machine, base / PAGE, total_pages, false, true, |i, page_buf| {
+        let off = i * PAGE;
+        if off < IMAGE32.len() {
+            let n = (IMAGE32.len() - off).min(PAGE);
+            page_buf[..n].copy_from_slice(&IMAGE32[off..off + n]);
+        }
+        if LINUX32_ENTRY_FAR >= off && LINUX32_ENTRY_FAR + 6 <= off + PAGE {
+            let rel = LINUX32_ENTRY_FAR - off;
+            page_buf[rel..rel + 4].copy_from_slice(&far_off.to_le_bytes());
+            page_buf[rel + 4..rel + 6].copy_from_slice(&far_cs.to_le_bytes());
+        }
+        if let Some((epoch, multiplier)) = tsc {
+            if LINUX32_CLOCK_DATA >= off && LINUX32_CLOCK_DATA + 16 <= off + PAGE {
+                let rel = LINUX32_CLOCK_DATA - off;
+                page_buf[rel..rel + 8].copy_from_slice(&epoch.to_le_bytes());
+                page_buf[rel + 8..rel + 16].copy_from_slice(&multiplier.to_le_bytes());
+            }
+        }
+    });
     ldt[arch_abi::USER_INT_LDT_IDX] =
         crate::kernel::user_int::code32_desc((base + LINUX32_VEC_TABLE) as u32, 0x0FFF);
     occupied.push((base, base + IMAGE32_SIZE));

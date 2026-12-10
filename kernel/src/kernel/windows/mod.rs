@@ -41,11 +41,6 @@ const TEB_SIZE: usize = 8192;
 // TEB scratch string used by Wine's ANSI-to-Unicode filename conversion.
 const TEB_STATIC_STRING: u32 = 0xbf8;
 const TEB_STATIC_BUFFER: u32 = 0xc00;
-fn initialize_teb_string<A: crate::Core>(machine: &mut A) {
-    machine.write::<u16>(((TEB_BASE + TEB_STATIC_STRING) as usize) as u64, 0);
-    machine.write::<u16>(((TEB_BASE + TEB_STATIC_STRING + 2) as usize) as u64, 522);
-    machine.write::<u32>(((TEB_BASE + TEB_STATIC_STRING + 4) as usize) as u64, TEB_BASE + TEB_STATIC_BUFFER);
-}
 // Wine stores debug-channel options on the page following the PEB.
 const PEB_BASE: u32 = 0x7ffd_9000;
 const PEB_SIZE: usize = 8192;
@@ -618,22 +613,24 @@ fn load_dependency(name: &[u8], importer: &[u8]) -> Result<(Vec<u8>, Vec<u8>), i
     Err(2)
 }
 
-fn map_module<A: crate::Core>(machine: &mut A, module: &Module) -> Result<(), i32> {
+fn build_module_image(module: &Module) -> Result<Vec<u8>, i32> {
     let image = pe::Image::parse(&module.data).map_err(|_| 8)?;
     let end = module.base.checked_add(image.header.size_image).ok_or(8)?;
     if end >= USER_LIMIT {
         return Err(8);
     }
-    machine.zero(module.base as u64, image.header.size_image as usize);
+    let size = (image.header.size_image as usize).next_multiple_of(4096);
+    let mut buf = alloc::vec![0u8; size];
     let headers = (image.header.size_headers as usize).min(module.data.len());
-    machine.copy_to(module.base as u64, &module.data[..headers]);
+    buf[..headers].copy_from_slice(&module.data[..headers]);
     for section in image.sections().map_err(|_| 8)? {
-        let size =
+        let len =
             (section.raw_size as usize).min(section.virtual_size.max(section.raw_size) as usize);
-        if size != 0 {
+        if len != 0 {
             let raw = section.raw_offset as usize;
-            let bytes = module.data.get(raw..raw + size).ok_or(8)?;
-            machine.copy_to((module.base + section.rva) as u64, bytes);
+            let bytes = module.data.get(raw..raw + len).ok_or(8)?;
+            let dst = section.rva as usize;
+            buf.get_mut(dst..dst + len).ok_or(8)?.copy_from_slice(bytes);
         }
     }
     let delta = module.base.wrapping_sub(image.header.image_base);
@@ -643,19 +640,19 @@ fn map_module<A: crate::Core>(machine: &mut A, module: &Module) -> Result<(), i3
                 match entry >> 12 {
                     0 => {}
                     3 => {
-                        let at = module
-                            .base
-                            .checked_add(page)
-                            .and_then(|v| v.checked_add((entry & 0xfff) as u32))
+                        let off = page
+                            .checked_add((entry & 0xfff) as u32)
                             .ok_or(8)? as usize;
-                        machine.write::<u32>(at as u64, machine.read::<u32>(at as u64).wrapping_add(delta));
+                        let slot = buf.get_mut(off..off + 4).ok_or(8)?;
+                        let val = u32::from_le_bytes(slot.try_into().unwrap()).wrapping_add(delta);
+                        slot.copy_from_slice(&val.to_le_bytes());
                     }
                     _ => return Err(8),
                 }
             }
         }
     }
-    Ok(())
+    Ok(buf)
 }
 
 fn protect_module<A: crate::Core>(machine: &mut A, module: &Module) -> Result<(), i32> {
@@ -795,7 +792,7 @@ fn resolve_export(modules: &[Module], mut index: usize, symbol: &pe::ImportSymbo
     }
 }
 
-fn apply_imports<A: crate::Core>(machine: &mut A, modules: &[Module], index: usize) -> Result<(), i32> {
+fn apply_imports(modules: &[Module], index: usize, buf: &mut [u8]) -> Result<(), i32> {
     let image = pe::Image::parse(&modules[index].data).map_err(|_| 8)?;
     for import in image.imports().map_err(|_| 8)? {
         let target_index = find_module(modules, &import.module).ok_or(2)?;
@@ -808,7 +805,8 @@ fn apply_imports<A: crate::Core>(machine: &mut A, modules: &[Module], index: usi
                 core::str::from_utf8(&import.module).unwrap_or("dll"),
                 core::str::from_utf8(&name).unwrap_or("symbol"));
         })?;
-        machine.write::<u32>((modules[index].base + import.iat_rva) as u64, address);
+        let off = import.iat_rva as usize;
+        buf.get_mut(off..off + 4).ok_or(8)?.copy_from_slice(&address.to_le_bytes());
     }
     Ok(())
 }
@@ -871,10 +869,23 @@ fn load_library<A: crate::Core>(machine: &mut A, state: &mut WindowsState, name:
     state.modules.push(Module{name:module_name(file),path,data,base,size});
     let result=(|| {
         load_import_dependencies(&mut state.modules, start).map_err(|e| e as u32)?;
-        for module in &state.modules[start..] {map_module(machine,module).map_err(|_|8u32)?;}
-        for index in start..state.modules.len() {apply_imports(machine,&state.modules,index).map_err(|_|127u32)?;}
+        let mut images = Vec::with_capacity(state.modules.len() - start);
         for module in &state.modules[start..] {
-            protect_module(machine,module).map_err(|_|8u32)?;
+            images.push(build_module_image(module).map_err(|_| 8u32)?);
+        }
+        for (offset, index) in (start..state.modules.len()).enumerate() {
+            apply_imports(&state.modules, index, &mut images[offset]).map_err(|_| 127u32)?;
+        }
+        for (module, img) in state.modules[start..].iter().zip(images.iter()) {
+            crate::kernel::memory::install_private_bytes(
+                machine,
+                module.base as usize / 4096,
+                img.len() / 4096,
+                img,
+                true,
+                false,
+            );
+            protect_module(machine, module).map_err(|_| 8u32)?;
             register_module_gates(module, &mut state.gates, &mut state.gate_stub_lo, &mut state.gate_stub_hi).map_err(|e| e as u32)?;
         }
         let dlls = dll_initializers(&state.modules, start).map_err(|e| e as u32)?;
@@ -921,9 +932,7 @@ fn dll_startup_stub_at<A: crate::Core>(machine: &mut A, dlls: &[(u32,u32)], exe_
     if code.len() > 4096 {
         return Err(8);
     }
-    machine.zero(stub as u64, 4096);
-    machine.copy_to(stub as u64, &code);
-    crate::kernel::memory::protect(machine, stub as usize / 4096, 1, false, true);
+    crate::kernel::memory::install_private_bytes(machine, stub as usize / 4096, 1, &code, false, true);
     Ok(stub)
 }
 
@@ -1134,9 +1143,11 @@ fn exec_pe_common<A: crate::Core>(
         const PSP_BASE: u32 = 0x80000;
         let d = crate::kernel::dos::new_win16(machine, (PSP_BASE >> 4) as u16);
         let tail = &cmdtail[..cmdtail.len().min(126)];
-        machine.write::<u8>((PSP_BASE + 0x80) as u64, tail.len() as u8);
-        machine.copy_to((PSP_BASE + 0x81) as u64, tail);
-        machine.write::<u8>(((PSP_BASE + 0x81) as usize + tail.len()) as u64, 0);
+        let mut psp_tail = [0u8; 128];
+        psp_tail[0] = tail.len() as u8;
+        psp_tail[1..1 + tail.len()].copy_from_slice(tail);
+        psp_tail[1 + tail.len()] = 0;
+        d.low_mem.copy_to(PSP_BASE as usize + 0x80, &psp_tail[..2 + tail.len()]);
         Some(d)
     } else {
         None
@@ -1149,20 +1160,33 @@ fn exec_pe_common<A: crate::Core>(
         size: main_header.size_image,
     }];
     load_import_dependencies(&mut modules, 0)?;
+    let mut images: Vec<Vec<u8>> = Vec::with_capacity(modules.len());
     for module in &modules {
-        map_module(machine, module)?;
+        images.push(build_module_image(module)?);
     }
     for n in 0..modules.len() {
-        apply_imports(machine, &modules, n)?;
+        apply_imports(&modules, n, &mut images[n])?;
     }
+    for (module, img) in modules.iter().zip(images.iter()) {
+        crate::kernel::memory::install_private_bytes(
+            machine,
+            module.base as usize / 4096,
+            img.len() / 4096,
+            img,
+            true,
+            false,
+        );
+    }
+    drop(images);
 
     let stack_size = main_header
         .stack_reserve
         .max(if with_dos { 256 * 1024 } else { 64 * 1024 })
         .next_multiple_of(4096);
     let stack_base = STACK_TOP.checked_sub(stack_size).ok_or(8)?;
-    machine.zero(stack_base as u64, stack_size as usize);
-    crate::kernel::memory::protect(machine,
+    crate::kernel::memory::fresh(machine, stack_base as usize / 4096, stack_size as usize / 4096);
+    crate::kernel::memory::protect(
+        machine,
         stack_base as usize / 4096,
         stack_size as usize / 4096,
         true,
@@ -1177,41 +1201,62 @@ fn exec_pe_common<A: crate::Core>(
     } else {
         None
     };
-    machine.zero(TEB_BASE as u64, TEB_SIZE);
-    machine.zero(PEB_BASE as u64, PEB_SIZE);
-    crate::kernel::memory::protect(machine, TEB_BASE as usize / 4096, TEB_SIZE / 4096, true, false);
-    crate::kernel::memory::protect(machine, PEB_BASE as usize / 4096, PEB_SIZE / 4096, true, false);
 
-    machine.write::<u32>(TEB_BASE as u64, 0xffff_ffff); // SEH end marker
-    machine.write::<u32>((TEB_BASE + 4) as u64, STACK_TOP);
-    machine.write::<u32>((TEB_BASE + 8) as u64, stack_base);
-    machine.write::<u32>((TEB_BASE + 0x18) as u64, TEB_BASE);
-    machine.write::<u32>((TEB_BASE + 0x20) as u64, tid as u32 + 1);
-    machine.write::<u32>((TEB_BASE + 0x24) as u64, tid as u32 + 1);
-    machine.write::<u32>((TEB_BASE + 0x30) as u64, PEB_BASE);
+    let mut teb = [0u8; TEB_SIZE];
+    let put32 = |buf: &mut [u8], off: usize, v: u32| buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
+    let put16 = |buf: &mut [u8], off: usize, v: u16| buf[off..off + 2].copy_from_slice(&v.to_le_bytes());
+    put32(&mut teb, 0, 0xffff_ffff); // SEH end marker
+    put32(&mut teb, 4, STACK_TOP);
+    put32(&mut teb, 8, stack_base);
+    put32(&mut teb, 0x18, TEB_BASE);
+    put32(&mut teb, 0x20, tid as u32 + 1);
+    put32(&mut teb, 0x24, tid as u32 + 1);
+    put32(&mut teb, 0x30, PEB_BASE);
     if with_dos {
-        machine.write::<u32>((TEB_BASE + 0x10c) as u64, STACK_TOP - 128);
+        put32(&mut teb, 0x10c, STACK_TOP - 128);
     }
-    initialize_teb_string(machine);
-    machine.write::<u8>((PEB_BASE + 4096) as u64, 7);
-    machine.write::<u32>((PEB_BASE + 0x64) as u64, 1);
-    machine.write::<u32>((PEB_BASE + 8) as u64, modules[0].base);
-    machine.write::<u32>((PEB_BASE + 0x10) as u64, PROCESS_DATA);
+    put16(&mut teb, TEB_STATIC_STRING as usize, 0);
+    put16(&mut teb, TEB_STATIC_STRING as usize + 2, 522);
+    put32(&mut teb, TEB_STATIC_STRING as usize + 4, TEB_BASE + TEB_STATIC_BUFFER);
+    crate::kernel::memory::install_private_bytes(
+        machine,
+        TEB_BASE as usize / 4096,
+        TEB_SIZE / 4096,
+        &teb,
+        true,
+        false,
+    );
+
+    let mut peb = [0u8; PEB_SIZE];
+    peb[4096] = 7;
+    put32(&mut peb, 0x64, 1);
+    put32(&mut peb, 8, modules[0].base);
+    put32(&mut peb, 0x10, PROCESS_DATA);
     if ldt_copy_page.is_some() {
-        machine.write::<u32>((PEB_BASE + 0x220) as u64, 0x7ffc_0000);
+        put32(&mut peb, 0x220, 0x7ffc_0000);
     }
+    crate::kernel::memory::install_private_bytes(
+        machine,
+        PEB_BASE as usize / 4096,
+        PEB_SIZE / 4096,
+        &peb,
+        true,
+        false,
+    );
 
     let win_path = guest_windows_path(main_path);
     let cmd_a = PROCESS_DATA + 0x200;
-    encoding::copy(machine, cmd_a as usize, 512, &win_path, false);
     let cmd_w = PROCESS_DATA + 0x400;
-    encoding::copy(machine, cmd_w as usize, 512, &win_path, true);
+    let mut scratch = [0u8; 1024];
+    encoding::write_slice(&mut scratch[..512], &win_path, false);
+    process_data_page.copy_to(0x200, &scratch[..512]);
+    encoding::write_slice(&mut scratch[..1024], &win_path, true);
+    process_data_page.copy_to(0x400, &scratch[..1024]);
 
     for module in &modules {
         protect_module(machine, module)?;
     }
     let stack = STACK_TOP - 4;
-    machine.write::<u32>(stack as u64, 0);
     let entry = modules[0]
         .base
         .checked_add(main_header.entry_rva)
@@ -1264,10 +1309,15 @@ fn exec_pe_common<A: crate::Core>(
     }
     state.callback_return = export_address(&modules, b"USER32", b"RetroWndProcReturn").unwrap_or(0);
     if state.callback_return == 0 {
-        state.callback_return=0x7ff6_0000;
-        machine.zero(state.callback_return as u64,4096);
-        machine.copy_to(state.callback_return as u64,&[0xcc]);
-        crate::kernel::memory::protect(machine, state.callback_return as usize/4096,1,false,true);
+        state.callback_return = 0x7ff6_0000;
+        crate::kernel::memory::install_private_bytes(
+            machine,
+            state.callback_return as usize / 4096,
+            1,
+            &[0xcc],
+            false,
+            true,
+        );
         state.gates.push(Gate{return_ip:state.callback_return+1,api:Api::RetroWndProcReturn,arg_bytes:0,name:b"RetroWndProcReturn"});
     }
     if main_header.subsystem == 3 {
@@ -1567,8 +1617,14 @@ fn dispatch<A: crate::Core>(
                 memory::call(machine, state, Api::MemoryRelease, base, 0, 0);
                 return 0xc0000017;
             }
-            machine.copy_to(base as u64, &data);
-            crate::kernel::memory::protect(machine, base as usize / 4096, size as usize / 4096, false, false);
+            crate::kernel::memory::install_private_bytes(
+                machine,
+                base as usize / 4096,
+                size as usize / 4096,
+                &data,
+                false,
+                false,
+            );
             let ipc = machine.ipc();
             ipc_write_u32(ipc, 0, base);
             ipc_write_u32(ipc, 4, data.len() as u32);
@@ -1847,10 +1903,23 @@ fn initialize_environment<A: crate::Core>(machine:&mut A,state:&mut WindowsState
         memory::call(machine,state,Api::MemoryRelease,base,0,0);
         return Err(-12);
     }
-    for (i,unit) in units.iter().enumerate() {machine.write::<u16>((base as usize+i*2) as u64,*unit);}
-    machine.write::<u32>((PROCESS_DATA+0x48) as u64,base);
-    machine.write::<u32>((PROCESS_DATA+0x290) as u64,(units.len()*2) as u32);
-    machine.write::<u32>((PROCESS_DATA+0x294) as u64,1);
+    let mut env_bytes = Vec::with_capacity(units.len() * 2);
+    for unit in &units {
+        env_bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    crate::kernel::memory::install_private_bytes(
+        machine,
+        base as usize / 4096,
+        size as usize / 4096,
+        &env_bytes,
+        true,
+        false,
+    );
+    if let Some(ref page) = state.process_data_page {
+        page.copy_to(0x48, &base.to_le_bytes());
+        page.copy_to(0x290, &((units.len() * 2) as u32).to_le_bytes());
+        page.copy_to(0x294, &1u32.to_le_bytes());
+    }
     Ok(())
 }
 
@@ -1859,15 +1928,16 @@ fn process_cwd(path:&[u8])->Vec<u8> {
     if path.last()!=Some(&b'\\'){path.push(b'\\');}
     path
 }
-fn initialize_process_strings<A:crate::Core>(machine:&mut A,state:&mut WindowsState,cmdtail:&[u8])->Result<(),i32>{
-    machine.write::<u32>(PROCESS_DATA as u64,4096);
-    machine.write::<u32>((PROCESS_DATA+4) as u64,0x298);
-    machine.write::<u32>((PROCESS_DATA+8) as u64,1);
-    machine.write::<u32>((PROCESS_DATA + 0x10) as u64, 0x7c000001);
+fn initialize_process_strings<A:crate::Core>(_machine:&mut A,state:&mut WindowsState,cmdtail:&[u8])->Result<(),i32>{
+    let page = state.process_data_page.as_ref().ok_or(-8)?;
+    page.copy_to(0, &4096u32.to_le_bytes());
+    page.copy_to(4, &0x298u32.to_le_bytes());
+    page.copy_to(8, &1u32.to_le_bytes());
+    page.copy_to(0x10, &0x7c000001u32.to_le_bytes());
     // Wine's GetStdHandle reads the normalized process parameters. Native
     // file handles carry the same tag as handles returned by NtCreateFile.
-    for (field, fd) in [(0x18, 0), (0x1c, 1), (0x20, 2)] {
-        machine.write::<u32>((PROCESS_DATA + field) as u64, 0x40000000 | fd);
+    for (field, fd) in [(0x18usize, 0u32), (0x1c, 1), (0x20, 2)] {
+        page.copy_to(field, &(0x40000000 | fd).to_le_bytes());
     }
     let image=guest_windows_path(state.exec_path_str());
     let mut cmdline = image.clone();
@@ -1876,15 +1946,18 @@ fn initialize_process_strings<A:crate::Core>(machine:&mut A,state:&mut WindowsSt
         cmdline.extend_from_slice(cmdtail);
     }
     let cwd=process_cwd(state.cwd_str());
-    for (field,buffer,value) in [(0x24u32,0x400u32,cwd.as_slice()),
+    let mut buf = [0u8; 512];
+    for (field,buffer,value) in [(0x24usize,0x400usize,cwd.as_slice()),
         (0x30,0x600,b"C:\\RETROOS\\WINDOWS\\SYSTEM32;C:\\RETROOS\\WINDOWS\\SYSTEM".as_slice()),
         (0x38,0x800,image.as_slice()),(0x40,0xa00,cmdline.as_slice())] {
         let units=encoding::encode(value,true);
         if units.len()>=256{return Err(-8);}
-        encoding::copy(machine,(PROCESS_DATA+buffer) as usize,256,value,true);
-        machine.write::<u16>((PROCESS_DATA+field) as u64,(units.len()*2) as u16);
-        machine.write::<u16>((PROCESS_DATA+field+2) as u64,512);
-        machine.write::<u32>((PROCESS_DATA+field+4) as u64,PROCESS_DATA+buffer);
+        buf.fill(0);
+        encoding::write_slice(&mut buf, value, true);
+        page.copy_to(buffer, &buf);
+        page.copy_to(field, &((units.len() * 2) as u16).to_le_bytes());
+        page.copy_to(field + 2, &512u16.to_le_bytes());
+        page.copy_to(field + 4, &(PROCESS_DATA + buffer as u32).to_le_bytes());
     }
     state.command_line_w=PROCESS_DATA+0xa00;
     Ok(())

@@ -2414,18 +2414,11 @@ pub fn do_chdir(fds: &[thread::FdKind], path: &[u8], cwd: &mut [u8; vfs::PATH_KE
 ///
 /// For 64-bit: same layout with 8-byte slots.
 pub(crate) fn setup_user_stack<A: crate::Core>(machine: &mut A, _vcpu: &mut Regs, args: &[alloc::vec::Vec<u8>], want_64: bool, extra_auxv: &[(usize, usize)], environment: Option<&[u8]>) -> usize {
-    // Write one machine word (4 or 8 bytes, per client bitness) to the stack.
-    fn write_word<A: crate::Core>(machine: &mut A, addr: usize, val: usize, want_64: bool) {
-        if want_64 { machine.write::<u64>(addr as u64, val as u64); }
-        else { machine.write::<u32>(addr as u64, val as u32); }
-    }
-
     let stack_top = elf::USER_STACK_TOP;
     let word = if want_64 { 8usize } else { 4 };
     let mut sp = stack_top;
 
-    // 1. Write NUL-terminated string data at top of stack
-    // Environment strings first (they end up at higher addresses)
+    // 1. Compute addresses for NUL-terminated string data at top of stack
     let defaults = environment::initial(crate::kernel::dos::c_root().as_bytes(), lib::locale::current().posix);
     // execve supplies the caller's environment exactly, including an empty
     // one. Boot/cross-personality launches synthesize Linux conventions.
@@ -2436,35 +2429,23 @@ pub(crate) fn setup_user_stack<A: crate::Core>(machine: &mut A, _vcpu: &mut Regs
     let mut env_addrs: alloc::vec::Vec<usize> = alloc::vec::Vec::with_capacity(env_strings.len());
     for &env in env_strings.iter().rev() {
         sp -= env.len() + 1;
-        machine.copy_to(sp as u64, env);
-        machine.write::<u8>((sp + env.len()) as u64, 0);
         env_addrs.push(sp);
     }
     env_addrs.reverse();
 
-    // Argv strings
     let mut string_addrs: alloc::vec::Vec<usize> = alloc::vec::Vec::with_capacity(args.len());
     for arg in args.iter().rev() {
         sp -= arg.len() + 1; // +1 for NUL
-        machine.copy_to(sp as u64, arg);
-        machine.write::<u8>((sp + arg.len()) as u64, 0); // NUL terminator
         string_addrs.push(sp);
     }
     string_addrs.reverse();
 
-    // 2. Write 16 bytes of "random" data for AT_RANDOM
-    sp &= !(word - 1); // align
+    // 2. Reserve 16 bytes of "random" data for AT_RANDOM
+    sp &= !(word - 1);
     sp -= 16;
     let random_addr = sp;
-    for i in 0..4 {
-        machine.write::<u32>((sp + i * 4) as u64, thread::prng() as u32);
-    }
 
-    // 3. Build the auxiliary vector. The caller supplies the dynamic-linker
-    // entries (AT_PHDR/PHENT/PHNUM/BASE/ENTRY + the id/cap tags) in
-    // `extra_auxv`; we append the ones needing stack-internal addresses
-    // (AT_PAGESZ, AT_RANDOM, AT_EXECFN) and the AT_NULL terminator. A static
-    // exec also supplies its program headers so libc can discover PT_TLS.
+    // 3. Build the auxiliary vector.
     let mut auxv: alloc::vec::Vec<(usize, usize)> = alloc::vec::Vec::new();
     auxv.extend_from_slice(extra_auxv);
     let (uid, gid) = environment::identity();
@@ -2477,7 +2458,6 @@ pub(crate) fn setup_user_stack<A: crate::Core>(machine: &mut A, _vcpu: &mut Regs
     auxv.push((0, 0));            // AT_NULL terminator
 
     // 4. Compute total header size and align.
-    // Layout from sp downward: argc, argv[0..N], NULL, envp[0..M], NULL, auxv.
     let header_words = 1 /*argc*/ + args.len() + 1 /*NULL*/
         + env_addrs.len() + 1 /*envp NULL*/
         + auxv.len() * 2;
@@ -2485,32 +2465,53 @@ pub(crate) fn setup_user_stack<A: crate::Core>(machine: &mut A, _vcpu: &mut Regs
     sp &= !0xF; // 16-byte align
 
     let base = sp;
-    let mut pos = base;
+    let page_floor = base & !4095;
+    let mut buf = alloc::vec![0u8; stack_top - page_floor];
+    let write_word = |buf: &mut [u8], addr: usize, val: usize| {
+        let off = addr - page_floor;
+        if want_64 {
+            buf[off..off + 8].copy_from_slice(&(val as u64).to_le_bytes());
+        } else {
+            buf[off..off + 4].copy_from_slice(&(val as u32).to_le_bytes());
+        }
+    };
 
-    // argc
-    write_word(machine, pos, args.len(), want_64);
+    for (&env, &addr) in env_strings.iter().zip(env_addrs.iter()) {
+        let off = addr - page_floor;
+        buf[off..off + env.len()].copy_from_slice(env);
+    }
+    for (arg, &addr) in args.iter().zip(string_addrs.iter()) {
+        let off = addr - page_floor;
+        buf[off..off + arg.len()].copy_from_slice(arg);
+    }
+    for i in 0..4 {
+        let off = random_addr - page_floor + i * 4;
+        buf[off..off + 4].copy_from_slice(&(thread::prng() as u32).to_le_bytes());
+    }
+
+    let mut pos = base;
+    write_word(&mut buf, pos, args.len());
     pos += word;
-    // argv[0..N-1], NULL
     for &addr in &string_addrs {
-        write_word(machine, pos, addr, want_64);
+        write_word(&mut buf, pos, addr);
         pos += word;
     }
-    write_word(machine, pos, 0, want_64);
+    write_word(&mut buf, pos, 0);
     pos += word;
-    // envp[0..M-1], NULL
     for &addr in &env_addrs {
-        write_word(machine, pos, addr, want_64);
+        write_word(&mut buf, pos, addr);
         pos += word;
     }
-    write_word(machine, pos, 0, want_64);
+    write_word(&mut buf, pos, 0);
     pos += word;
-    // auxv (terminated by the AT_NULL already pushed)
     for (tag, val) in auxv {
-        write_word(machine, pos, tag, want_64);
-        write_word(machine, pos + word, val, want_64);
+        write_word(&mut buf, pos, tag);
+        write_word(&mut buf, pos + word, val);
         pos += word * 2;
     }
 
+    let pages = (stack_top - page_floor) / 4096;
+    crate::kernel::memory::install_private_bytes(machine, page_floor / 4096, pages, &buf, true, false);
     base // return sp
 }
 

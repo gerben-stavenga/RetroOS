@@ -55,11 +55,21 @@ pub(super) fn bootstrap<A: crate::Core>(
     if names.len() > 65536 || code.len() > 4096 {
         return Err(8);
     }
-    machine.zero(NAMES as u64, 65536);
-    machine.copy_to(NAMES as u64, &names);
-    crate::kernel::memory::protect(machine, NAMES as usize / 4096, 16, false, false);
-    machine.zero(BOOTSTRAP as u64, 4096);
-    machine.copy_to(BOOTSTRAP as u64, &code);
-    crate::kernel::memory::protect(machine, BOOTSTRAP as usize / 4096, 1, false, true);
+    crate::kernel::memory::install_private_bytes(
+        machine,
+        NAMES as usize / 4096,
+        16,
+        &names,
+        false,
+        false,
+    );
+    crate::kernel::memory::install_private_bytes(
+        machine,
+        BOOTSTRAP as usize / 4096,
+        1,
+        &code,
+        false,
+        true,
+    );
     Ok(BOOTSTRAP)
 }

@@ -84,12 +84,27 @@ pub(crate) fn load_elf_source<A: crate::Core>(machine: &mut A, elf_data: &[u8], 
 
     let mut max_vaddr = 0usize;
 
-    // First pass: copy data into the active address space through the vcpu
-    // (frames were installed above). Going through the vcpu's guest-memory
-    // API — rather than dereferencing `seg.vaddr` as a host pointer — is what
-    // keeps this loader backend-agnostic: on metal the guest VA is a valid
-    // kernel pointer, while on the interpreter it indexes the software MMU's
-    // address space.
+    // Populate segment payloads without touching guest virtual memory directly:
+    // full aligned file-backed pages alias the unified page cache via
+    // `source.map_private`, while partial boundary pages (which may be shared
+    // between adjacent PT_LOAD segments or carry a zeroed BSS tail) are
+    // assembled in `dirty_pages` and installed as fresh private frames.
+    let mut dirty_pages: alloc::collections::BTreeMap<usize, alloc::boxed::Box<[u8; PAGE_SIZE]>> =
+        alloc::collections::BTreeMap::new();
+    let mut write_dirty = |vaddr: usize, data: &[u8]| {
+        let mut off = 0;
+        while off < data.len() {
+            let cur = vaddr + off;
+            let pg = cur / PAGE_SIZE;
+            let pg_off = cur % PAGE_SIZE;
+            let n = (PAGE_SIZE - pg_off).min(data.len() - off);
+            let buf = dirty_pages
+                .entry(pg)
+                .or_insert_with(|| alloc::boxed::Box::new([0u8; PAGE_SIZE]));
+            buf[pg_off..pg_off + n].copy_from_slice(&data[off..off + n]);
+            off += n;
+        }
+    };
     let mut scratch = source.map(|_| alloc::vec![0u8; 64 * 1024]);
     for seg in elf.segments() {
         let vaddr = seg.vaddr.checked_add(load_bias).ok_or(ElfError::InvalidType)?;
@@ -107,7 +122,7 @@ pub(crate) fn load_elf_source<A: crate::Core>(machine: &mut A, elf_data: &[u8], 
                 let first = prefix.min(seg.filesz);
                 if first > 0 {
                     source.read_exact(seg.file_offset, &mut scratch[..first]).map_err(|_| ElfError::InvalidType)?;
-                    machine.copy_to(vaddr as u64, &scratch[..first]);
+                    write_dirty(vaddr, &scratch[..first]);
                 }
                 copied = first;
                 let full = (seg.filesz - copied) / PAGE_SIZE * PAGE_SIZE;
@@ -125,17 +140,17 @@ pub(crate) fn load_elf_source<A: crate::Core>(machine: &mut A, elf_data: &[u8], 
                 crate::kernel::event_profile::file_io_finish(7, count, sample);
                 result.map_err(|_| ElfError::InvalidType)?;
                 let sample = crate::kernel::event_profile::file_io_start();
-                machine.copy_to((vaddr + copied) as u64, &scratch[..count]);
+                write_dirty(vaddr + copied, &scratch[..count]);
                 crate::kernel::event_profile::file_io_finish(8, count, sample);
                 copied += count;
             }
         } else if seg.filesz > 0 {
             let data = seg.data.ok_or(ElfError::InvalidType)?;
-            machine.copy_to(vaddr as u64, data);
+            write_dirty(vaddr, data);
         }
-        if seg.memsz > seg.filesz {
-            machine.zero((vaddr + seg.filesz) as u64, seg.memsz - seg.filesz);
-        }
+    }
+    for (vpage, page_buf) in dirty_pages {
+        crate::kernel::memory::install_private_bytes(machine, vpage, 1, &page_buf[..], true, false);
     }
 
     // Second pass: set final permissions based on segment flags.

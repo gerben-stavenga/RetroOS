@@ -118,6 +118,51 @@ pub(crate) fn map_cached_private<A: Core>(machine: &mut A, vpage: usize, frame: 
         Attributes::default().with_executable(executable))])
 }
 
+/// Allocate fresh private physical frames, populate each 4 KiB page via `fill`,
+/// and install them into the user address space at `[vpage, vpage + count)`.
+pub(crate) fn install_private_pages<A: Core>(
+    machine: &mut A,
+    vpage: usize,
+    count: usize,
+    writable: bool,
+    executable: bool,
+    mut fill: impl FnMut(usize, &mut [u8; 4096]),
+) {
+    let access = if writable { Access::ReadWrite } else { Access::ReadOnly };
+    let attrs = Attributes::default().with_executable(executable);
+    let mut buf = [0u8; 4096];
+    for i in 0..count {
+        buf.fill(0);
+        fill(i, &mut buf);
+        let frame = phys_mm::alloc_phys_page().expect("out of physical memory installing private page");
+        super::platform::acquire_frame_reference(&frame);
+        super::platform::write_physical_frame(frame.number(), 0, &buf);
+        install(machine, page(vpage + i), &[Install::owned(&frame, access, attrs)])
+            .expect("cannot install private page");
+        if let Some(reclaimed) = super::platform::release_frame_reference(frame) {
+            phys_mm::free_phys_page(reclaimed);
+        }
+    }
+}
+
+/// Install `bytes` (zero-padded to `count` 4 KiB pages) as fresh private pages at `vpage`.
+pub(crate) fn install_private_bytes<A: Core>(
+    machine: &mut A,
+    vpage: usize,
+    count: usize,
+    bytes: &[u8],
+    writable: bool,
+    executable: bool,
+) {
+    install_private_pages(machine, vpage, count, writable, executable, |i, page_buf| {
+        let off = i * 4096;
+        if off < bytes.len() {
+            let n = (bytes.len() - off).min(4096);
+            page_buf[..n].copy_from_slice(&bytes[off..off + n]);
+        }
+    });
+}
+
 pub(crate) use super::platform::SharedPages;
 
 /// Map a platform-owned physical view or an intercepted guest aperture.
