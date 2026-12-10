@@ -143,7 +143,6 @@ pub struct LinuxState {
     pub tls_base: u32,
     pub tls_limit: u32,
     pub tls_limit_in_pages: bool,
-    pending_flock: Option<(i32, u32)>,
     pub wait_status_ptr: u64,            // Deferred wait4 status write
     pub wait_exit_code: i32,
     waiting_child: Option<i32>,
@@ -196,7 +195,6 @@ impl LinuxState {
             tls_base: 0,
             tls_limit: 0,
             tls_limit_in_pages: false,
-            pending_flock: None,
             wait_status_ptr: 0,
             wait_exit_code: 0,
             waiting_child: None,
@@ -239,12 +237,10 @@ impl LinuxState {
             .into_iter().flatten().min()
     }
     pub(crate) fn needs_io_poll(&self) -> bool {
-        self.pending_flock.is_some()
-            || async_io::needs_poll(&self.async_io)
+        async_io::needs_poll(&self.async_io)
     }
     pub(crate) fn has_blocked_work(&self) -> bool {
-        self.pending_flock.is_some()
-            || self.waiting_child.is_some()
+        self.waiting_child.is_some()
             || async_io::parked(&self.async_io)
     }
 
@@ -1944,6 +1940,108 @@ fn handle_linux_rt_int3<A: crate::Core>(
             }
             linux.signals.delivery_count as i32
         }
+        50 => {
+            // SYS_LINUX_MEM_OP: a1=op (0=mmap/mmap2, 1=mprotect, 2=munmap, 3=brk, 4=mremap, 5=msync)
+            // IPC[0..48] = [a0, a1, a2, a3, a4, a5] (u64 each); output IPC[0..8] = retval (i64)
+            let ipc = machine.ipc();
+            let args = Args {
+                a0: u64::from_le_bytes(ipc[0..8].try_into().unwrap()),
+                a1: u64::from_le_bytes(ipc[8..16].try_into().unwrap()),
+                a2: u64::from_le_bytes(ipc[16..24].try_into().unwrap()),
+                a3: u64::from_le_bytes(ipc[24..32].try_into().unwrap()),
+                a4: u64::from_le_bytes(ipc[32..40].try_into().unwrap()),
+                a5: u64::from_le_bytes(ipc[40..48].try_into().unwrap()),
+            };
+            let is64 = regs.mode() == crate::UserMode::Mode64;
+            let res = match a1 {
+                0 => {
+                    if is64 {
+                        high_memory::mmap(machine, kt, linux, &args)
+                    } else {
+                        sys_mmap2(machine, kt, linux, &args, (args.a5 as usize) << 12)
+                    }
+                }
+                1 => {
+                    if is64 && args.a0 >= high_memory::START {
+                        high_memory::change(machine, &args, 1)
+                    } else {
+                        sys_mprotect(machine, linux, &args)
+                    }
+                }
+                2 => sys_munmap(machine, linux, &args),
+                3 => sys_brk(machine, linux, &args),
+                4 => sys_mremap(machine, linux, &args),
+                5 => shared_mapping::msync(linux, &args),
+                _ => SyscallResult::val(-ENOSYS),
+            };
+            machine.ipc()[0..8].copy_from_slice(&res.retval.to_le_bytes());
+            0
+        }
+        51 => {
+            // SYS_LINUX_ID_OP:
+            // 0=getpid, 1=getppid, 2=gettid, 3=getuid(a2=clamp16), 4=getgid(a2=clamp16),
+            // 5=fixed_identity_change(a2=nr, IPC[0..24]=a0..a2), 6=setpgid(a2=pid, a3=pgid),
+            // 7=getpgrp, 8=setsid, 9=getpgid(a2=pid), 10=getsid(a2=pid)
+            match a1 {
+                0 => kt.tid,
+                1 => crate::kernel::fs::processes::parent_pid(kt.tid, kt.parent_tid),
+                2 => async_io::current_id(&linux.async_io, kt.tid),
+                3 => {
+                    let uid = environment::identity().0;
+                    (if a2 != 0 { uid.min(65534) } else { uid }) as i32
+                }
+                4 => {
+                    let gid = environment::identity().1;
+                    (if a2 != 0 { gid.min(65534) } else { gid }) as i32
+                }
+                5 => {
+                    let ipc = machine.ipc();
+                    let args = Args {
+                        a0: u64::from_le_bytes(ipc[0..8].try_into().unwrap()),
+                        a1: u64::from_le_bytes(ipc[8..16].try_into().unwrap()),
+                        a2: u64::from_le_bytes(ipc[16..24].try_into().unwrap()),
+                        a3: 0,
+                        a4: 0,
+                        a5: 0,
+                    };
+                    fixed_identity_change(&args, a2).retval as i32
+                }
+                6 => sys_setpgid(kt, &Args { a0: a2 as u64, a1: regs.rdx as u32 as u64, a2: 0, a3: 0, a4: 0, a5: 0 }).retval as i32,
+                7 => process_group::group(kt.tid),
+                8 => process_group::setsid(kt.tid),
+                9 => process_group::group(if a2 == 0 { kt.tid } else { a2 as i32 }),
+                10 => process_group::session(if a2 == 0 { kt.tid } else { a2 as i32 }),
+                _ => -ENOSYS,
+            }
+        }
+        52 => {
+            // SYS_LINUX_FLOCK: a1=fd, a2=operation; returns -512 if blocking would-block
+            let fd = a1 as usize;
+            let op = a2;
+            match kt.fds.get(fd) {
+                Some(thread::FdKind::Vfs(h)) => {
+                    let r = vfs::flock(*h, op);
+                    if r == -11 && op & 4 == 0 { -512 } else { r }
+                }
+                _ => -EBADF,
+            }
+        }
+        53 => {
+            // SYS_LINUX_KILL: a1=op (0=kill, 1=tkill, 2=tgkill), a2=arg0, a3=arg1, IPC[0..4]=arg2
+            let arg2 = u32::from_le_bytes(machine.ipc()[0..4].try_into().unwrap()) as u64;
+            let args = Args { a0: a2 as i32 as i64 as u64, a1: regs.rdx as u32 as u64, a2: arg2, a3: 0, a4: 0, a5: 0 };
+            let r = match a1 {
+                0 => sys_kill(&args),
+                1 => sys_thread_signal(&args, false),
+                2 => sys_thread_signal(&args, true),
+                _ => SyscallResult::val(-ENOSYS),
+            };
+            if let Some(action) = r.action {
+                regs.rax = r.retval as u64;
+                return action;
+            }
+            r.retval as i32
+        }
         0x100 => {
             // SYS_LINUX32_LEGACY: 32-bit syscall forwarded from Ring-3 linux-vdso32.so.
             let ipc = machine.ipc();
@@ -2008,15 +2106,6 @@ pub fn complete_pending_io<A: crate::Core>(machine: &mut A,
     if itimer::poll(machine, kt, linux, regs).is_some() { return; }
     if async_io::parked(&linux.async_io) {
         async_io::schedule(machine, kt, linux, regs, false);
-        return;
-    }
-    if let Some((handle, operation)) = linux.pending_flock {
-        let result = vfs::flock(handle, operation);
-        if result != -11 {
-            regs.rax = result as i64 as u64;
-            linux.pending_flock = None;
-            kt.state = thread::ThreadState::Ready;
-        }
         return;
     }
 }
@@ -2088,50 +2177,13 @@ fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
     match nr {
         1   => sys_exit(machine, tid, a),
         2   => sys_fork(machine, kt, linux, a, regs),
-        // read(3) / write(4) / open(5) / close(6) / creat(8) / link(9,303) / unlink(10) /
-        // chdir(12) / fchdir(133) / time(13) / chmod(15) / lseek(19) / access(33) /
-        // rename(38,302,354) / mkdir(39,296) / rmdir(40) / dup(41,63,330) / pipe(42,331) /
-        // fcntl(55,221) / umask(60) / symlink(83,304) / readlink(85,305) / ftruncate(93) /
-        // fchmod(94,306,452) / fsync(118,148) / llseek(140) / getcwd(183) / openat(295) /
-        // unlinkat(301) / close_range(436) handled in Ring-3 linux-vdso32.so
         7   => sys_wait4(machine, kt, a, regs),
-        37 => sys_kill(a),
         11  => sys_execve(machine, kt, linux, a, regs),
-        20  => SyscallResult::val(kt.tid),
-        // Identity is derived from the configured session home.
-        24 | 49 => SyscallResult::val(environment::identity().0.min(65534) as i32),
-        47 | 50 => SyscallResult::val(environment::identity().1.min(65534) as i32),
-        // Init has no parent; other orphans are adopted by init.
-        64  => SyscallResult::val(crate::kernel::fs::processes::parent_pid(kt.tid, kt.parent_tid)),
-        // i386 getuid32/getgid32/geteuid32/getegid32.
-        199 | 201 => SyscallResult::val(environment::identity().0 as i32),
-        200 | 202 => SyscallResult::val(environment::identity().1 as i32),
-        // setuid32/setgid32/setreuid32/setregid32/setresuid32/setresgid32 —
-        // Fixed session identity; reject attempts to impersonate another user.
-        203 | 204 | 208 | 210 | 213 | 214 => fixed_identity_change(a, nr),
-        57 => sys_setpgid(kt, a),
-        65 => SyscallResult::val(process_group::group(kt.tid)),
-        66 => SyscallResult::val(process_group::setsid(kt.tid)),
-        132 => SyscallResult::val(process_group::group(if a.a0 == 0 { kt.tid } else { a.a0 as i32 })),
-        147 => SyscallResult::val(process_group::session(if a.a0 == 0 { kt.tid } else { a.a0 as i32 })),
-        45  => sys_brk(machine, linux, a),
-        143 => sys_flock(kt, linux, a),
-        144 => shared_mapping::msync(linux, a),
-        91  => sys_munmap(machine, linux, a),
         114 => sys_wait4(machine, kt, a, regs),
         120 => sys_clone(machine, kt, linux, a, regs),
         190 => sys_vfork(a),
-        125 => sys_mprotect(machine, linux, a),
-        158 => sys_sched_yield(kt, regs),
-        174 => SyscallResult::val(0),
-        175 => SyscallResult::val(0),
-        186 => SyscallResult::val(0),
-        192 => sys_mmap2(machine, kt, linux, a, (a.a5 as usize) << 12), // mmap2: offset in 4K pages
-        238 => sys_thread_signal(a, false),
-        240 => SyscallResult::val(0),
         252 => sys_exit(machine, tid, a),
         258 => SyscallResult::val(kt.tid),
-        270 => sys_thread_signal(a, true),
         _ => {
             note_unimplemented(nr, false);
             SyscallResult::val(-ENOSYS)
@@ -2143,40 +2195,15 @@ fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
 fn dispatch_nr_64<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, linux: &mut LinuxState, nr: u32, a: &Args, regs: &mut Regs) -> SyscallResult {
     let tid = kt.tid as usize;
     match nr {
-        9   => high_memory::mmap(machine, kt, linux, a), // mmap: offset in bytes
-        10  => if a.a0 >= high_memory::START { high_memory::change(machine, a, 1) } else { sys_mprotect(machine, linux, a) },
-        11  => sys_munmap(machine, linux, a),
-        12  => sys_brk(machine, linux, a),
-        24  => sys_sched_yield(kt, regs),
-        25  => sys_mremap(machine, linux, a),
-        26  => shared_mapping::msync(linux, a),
-        221 => SyscallResult::val(0),
-        39  => SyscallResult::val(kt.tid),
         56  => sys_clone(machine, kt, linux, a, regs),
         57  => sys_fork(machine, kt, linux, a, regs),
         58  => sys_vfork(a),
         59  => sys_execve(machine, kt, linux, a, regs),
         60  => sys_exit(machine, tid, a),
         61  => sys_wait4(machine, kt, a, regs),
-        73 => sys_flock(kt, linux, a),
-        102 | 107 => SyscallResult::val(environment::identity().0 as i32),
-        104 | 108 => SyscallResult::val(environment::identity().1 as i32),
-        105 | 106 | 113 | 114 | 117 | 119 => fixed_identity_change(a, nr),
-        110 => SyscallResult::val(crate::kernel::fs::processes::parent_pid(kt.tid, kt.parent_tid)),
-        109 => sys_setpgid(kt, a),
-        111 => SyscallResult::val(process_group::group(kt.tid)),
-        112 => SyscallResult::val(process_group::setsid(kt.tid)),
-        121 => SyscallResult::val(process_group::group(if a.a0 == 0 { kt.tid } else { a.a0 as i32 })),
-        124 => SyscallResult::val(process_group::session(if a.a0 == 0 { kt.tid } else { a.a0 as i32 })),
-        62  => sys_kill(a),
-        200 => sys_thread_signal(a, false),
         202 => sys_futex(machine, kt, a),
         218 => SyscallResult::val(kt.tid),
         231 => sys_exit(machine, tid, a),
-        234 => sys_thread_signal(a, true),
-        273 => SyscallResult::val(0),       // set_robust_list — no threads share
-        294 => SyscallResult::val(-ENOSYS), // inotify_init1: no filesystem event queue yet
-        334 => SyscallResult::val(-ENOSYS), // rseq — glibc falls back cleanly
         _ => {
             note_unimplemented(nr, true);
             SyscallResult::val(-ENOSYS)
@@ -3146,23 +3173,6 @@ fn sys_brk<A: crate::Core>(machine: &mut A, linux: &mut LinuxState, a: &Args) ->
     SyscallResult::val64(linux.heap_end as i64)
 }
 
-fn flock_handle<A: crate::Core>(kt: &thread::KernelThread<A>, args: &Args) -> Result<i32, i32> {
-    match kt.fds.get(args.a0 as usize) {
-        Some(thread::FdKind::Vfs(h)) => Ok(*h),
-        _ => Err(-EBADF),
-    }
-}
-fn sys_flock<A: crate::Core>(kt: &mut thread::KernelThread<A>, linux: &mut LinuxState, args: &Args) -> SyscallResult {
-    let h = match flock_handle(kt, args) { Ok(h) => h, Err(e) => return SyscallResult::val(e) };
-    if args.a1 > u32::MAX as u64 { return SyscallResult::val(-EINVAL); }
-    let operation = args.a1 as u32;
-    let result = vfs::flock(h, operation);
-    if result == -11 && operation & 4 == 0 {
-        linux.pending_flock = Some((h, operation));
-        kt.state = thread::ThreadState::Blocked;
-        SyscallResult::val(0)
-    } else { SyscallResult::val(result) }
-}
 fn sys_fsync<A: crate::Core>(kt: &thread::KernelThread<A>, args: &Args) -> SyscallResult {
     SyscallResult::val(match kt.fds.get(args.a0 as usize) {
         Some(thread::FdKind::Vfs(h)) => vfs::sync_by_handle(*h),
@@ -3433,16 +3443,6 @@ pub(crate) fn debug_processes<A: crate::Core>(threads: &thread::ThreadTable<A>, 
             parent_death::debug_state(linux, task.kernel.tid);
         }
     }
-}
-
-/// sched_yield(158)
-fn sys_sched_yield<A: crate::Core>(_kt: &mut thread::KernelThread<A>, _regs: &mut Regs) -> SyscallResult {
-    // Pure: just ask the loop to reschedule. The executor's `Yield` arm marks
-    // this thread Ready, materializes the live frame, and picks the next thread
-    // (`thread::yield_thread`) — none of which can run under the `kt` borrow.
-    // The manual `kt.vcpu.regs = *regs` save the old body did was dead: the live
-    // `ctx.regs` is authoritative and `switch_to` materializes it on the way out.
-    SyscallResult::act(0, thread::KernelAction::Yield)
 }
 
 pub(super) fn fd_readiness<A:crate::Core>(kt:&thread::KernelThread<A>,fd:usize,events:i16)->i16 {

@@ -35,7 +35,6 @@ pub(super) fn proc_target(state: &State, fd: usize) -> Option<Vec<u8>> {
 enum Wait {
     Ready,
     Futex(u64, Option<u32>, u64),
-    Flock(i32, u32),
     Splice,
     Child(i32, u64),
     Exited,
@@ -97,7 +96,6 @@ pub(super) fn debug_waits<A: crate::Core>(kt: &thread::KernelThread<A>, state: &
         let (kind, value, deadline) = match context.wait {
             Wait::Ready => ("ready", 0, 0),
             Wait::Futex(address, _, deadline) => ("futex", address, deadline),
-            Wait::Flock(fd, _) => ("flock", fd as u64, 0),
             Wait::Splice => ("splice", 0, 0),
             Wait::Child(pid, _) => ("child", pid as u64, 0),
             Wait::Exited => continue,
@@ -553,22 +551,6 @@ pub(super) fn call<A: crate::Core>(
     let s = &mut linux.async_io;
     let fd = a.a0 as i32;
     let ret = match nr {
-        // These threads are scheduled inside one kernel process. A global
-        // Yield would resume its launcher instead, and bypass schedule()'s
-        // wait handling. Return normally so the shared-context scheduler
-        // chooses another runnable thread (or polls the idle context).
-        24 if !s.contexts.is_empty() => 0,
-        73 => {
-            let handle = match super::flock_handle(kt, a) { Ok(h) => h, Err(e) => return Some(SyscallResult::val(e)) };
-            if a.a1 > u32::MAX as u64 { return Some(SyscallResult::val(-EINVAL)); }
-            let operation = a.a1 as u32;
-            let n = vfs::flock(handle, operation);
-            if n == -11 && operation & 4 == 0 {
-                ensure(machine, kt, s, regs);
-                s.contexts[s.active].wait = Wait::Flock(handle, operation);
-                0
-            } else { n }
-        }
         3 if descriptor(s, fd).is_some() => {
             close_virtual(s, fd);
             0
@@ -851,10 +833,6 @@ pub(super) fn schedule<A: crate::Core>(
                     None => None,
                 }
             }
-            Wait::Flock(handle, operation) => {
-                let n = vfs::flock(handle, operation);
-                if n == -11 { None } else { Some(n) }
-            }
             Wait::Splice => s.contexts[i].splice.as_ref().unwrap().step(),
             _ => None,
         };
@@ -989,8 +967,8 @@ pub(super) fn next_deadline(state: &State, _now: u64) -> Option<u64> {
         _ => None,
     }).min()
 }
-pub(super) fn needs_poll(state: &State) -> bool {
-    state.contexts.iter().any(|context| matches!(context.wait, Wait::Flock(..)))
+pub(super) fn needs_poll(_state: &State) -> bool {
+    false
 }
 
 pub(super) fn has_exited(state: &State) -> bool { !state.exited_tasks.is_empty() }
