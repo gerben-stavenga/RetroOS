@@ -128,7 +128,6 @@ pub struct LinuxState {
     vfork_parent: Option<usize>,
     keyboard: alloc::sync::Arc<spin::Mutex<lib::keyboard::State>>,
     async_io: async_io::State,
-    read_buffer: alloc::vec::Vec<u8>,
     signals: signals::State,
     tty: alloc::sync::Arc<spin::Mutex<tty::Console>>,
     pub heap_base: usize,
@@ -186,7 +185,6 @@ impl LinuxState {
             vfork_parent: None,
             keyboard: alloc::sync::Arc::new(spin::Mutex::new(lib::keyboard::State::new())),
             async_io: async_io::State::default(),
-            read_buffer: alloc::vec::Vec::new(),
             signals: signals::State::default(),
             tty: alloc::sync::Arc::new(spin::Mutex::new(tty::Console::new())),
             heap_base: 0,
@@ -715,11 +713,13 @@ fn handle_linux_rt_int3<A: crate::Core>(
             }
         }
         11 => {
-            // SYS_LINUX_WRITE_CHUNK: a1=fd, a2=len (<=4096), IPC[0..len]=data
+            // SYS_LINUX_WRITE_CHUNK: a1=fd, a2=len (<=4096), a3=total_hint, IPC[0..len]=data
             let fd = a1 as usize;
             let len = (a2 as usize).min(4096);
+            let total_hint = regs.rdx as u32;
             let mut buf = [0u8; 4096];
             buf[..len].copy_from_slice(&machine.ipc()[..len]);
+            let mut reserved_start: Option<u32> = None;
             let n = if regs.mode() == crate::UserMode::Mode64
                 && async_io::is_descriptor(&linux.async_io, fd as i32)
             {
@@ -727,7 +727,17 @@ fn handle_linux_rt_int3<A: crate::Core>(
             } else {
                 match kt.fds.get(fd).copied() {
                     Some(thread::FdKind::Vfs(handle)) => {
-                        vfs::with_file_io(handle, len, |file| file.write(&buf[..len])).unwrap_or_else(|e| e)
+                        if total_hint > len as u32
+                            && let Some(start) = vfs::reserve_append_by_handle(handle, total_hint)
+                        {
+                            let w = vfs::write_at_by_handle(handle, start, &buf[..len]);
+                            if w >= 0 {
+                                reserved_start = Some(start);
+                            }
+                            w
+                        } else {
+                            vfs::with_file_io(handle, len, |file| file.write(&buf[..len])).unwrap_or_else(|e| e)
+                        }
                     }
                     Some(thread::FdKind::ConsoleOut) => {
                         for &b in &buf[..len] {
@@ -758,7 +768,12 @@ fn handle_linux_rt_int3<A: crate::Core>(
             if n >= 0 && regs.mode() == crate::UserMode::Mode64 {
                 async_io::after_io(kt, linux, 1, &Args { a0: fd as u64, a1: 0, a2: 0, a3: 0, a4: 0, a5: 0 }, n as i64);
             }
-            n
+            if let Some(start) = reserved_start {
+                machine.ipc()[0..4].copy_from_slice(&start.to_le_bytes());
+                n | (1 << 17)
+            } else {
+                n
+            }
         }
         12 => {
             // SYS_LINUX_READ_CHUNK: a1=fd, a2=len (<=4096), a3=is_readv
@@ -1246,6 +1261,232 @@ fn handle_linux_rt_int3<A: crate::Core>(
                 _ => -ENOSYS,
             }
         }
+        31 => {
+            // SYS_LINUX_STAT: a1=kind (0=path, 1=fd), a2=dirfd_or_fd, a3=path_len
+            // kind=0: IPC[0..4]=flags, IPC[4..4+len]=path
+            // output IPC[0..36]: mode(u32), size(u32), ino(u64), has_mtime(u32), mtime(u32), uid(u32), gid(u32), nlink(u32)
+            let result: Result<(u32, u32, u64, Option<u32>, (u32, u32), u32), i32> = if a1 == 1 {
+                let fd = a2 as i32;
+                if fd < 0 || (fd as usize) >= thread::MAX_FDS {
+                    Err(-EBADF)
+                } else {
+                    let fd = fd as usize;
+                    let nlink = fd_link_count(kt, fd);
+                    match kt.fds[fd] {
+                        thread::FdKind::ConsoleOut => {
+                            Ok((0o20666, 0, 0, None, fd_ownership(kt, fd), nlink))
+                        }
+                        thread::FdKind::PipeRead(index) if index == thread::console_pipe() => {
+                            Ok((0o20666, 0, 0, None, fd_ownership(kt, fd), nlink))
+                        }
+                        thread::FdKind::PipeRead(_) | thread::FdKind::PipeWrite(_) => {
+                            Ok((0o10600, 0, 0, None, fd_ownership(kt, fd), nlink))
+                        }
+                        thread::FdKind::Vfs(handle) => {
+                            if let Some((stat, owner)) = vfs::handle_stat(handle) {
+                                Ok((
+                                    mode_with_type(stat.mode, 0o100000),
+                                    stat.size,
+                                    stat.ino,
+                                    stat.mtime,
+                                    owner.unwrap_or_else(environment::identity),
+                                    nlink,
+                                ))
+                            } else {
+                                Err(-EBADF)
+                            }
+                        }
+                        thread::FdKind::Dir { handle, .. } => {
+                            let mut path = [0u8; vfs::DIR_PATH_MAX];
+                            if let Some(n) = vfs::dir_handle_path(handle, &mut path) {
+                                if let Some(((mode, size, ino, mtime), owner)) = vfs_stat_owned(&path[..n], true) {
+                                    Ok((mode, size, ino, mtime, owner, nlink))
+                                } else {
+                                    Err(-ENOENT)
+                                }
+                            } else {
+                                Err(-EBADF)
+                            }
+                        }
+                        thread::FdKind::Socket(_)
+                        | thread::FdKind::Lan(_)
+                        | thread::FdKind::Serial { .. }
+                        | thread::FdKind::Floppy { .. } => {
+                            Ok((0o140000 | 0o777, 0, 0, None, fd_ownership(kt, fd), nlink))
+                        }
+                        thread::FdKind::None => Err(-EBADF),
+                    }
+                }
+            } else {
+                let dirfd = a2 as i32;
+                let len = (regs.rdx as usize).min(vfs::PATH_KEY_MAX);
+                let ipc = machine.ipc();
+                let flags = u32::from_le_bytes(ipc[0..4].try_into().unwrap());
+                let mut raw = [0u8; vfs::PATH_KEY_MAX];
+                raw[..len].copy_from_slice(&ipc[4..4 + len]);
+                let mut dbuf = [0u8; vfs::DIR_PATH_MAX];
+                let base = at_base(kt, linux, dirfd, &mut dbuf);
+                let mut pbuf = [0u8; vfs::PATH_KEY_MAX];
+                let resolved = resolve_path(&kt.fds[..], &raw[..len], base, &mut pbuf);
+                let follow_final = flags & 0x100 == 0;
+                match lookup_stat_owned(kt, linux, resolved, follow_final) {
+                    Some(((mode, size, ino, mtime), owner)) => {
+                        Ok((mode, size, ino, mtime, owner, vfs::link_count(resolved, follow_final)))
+                    }
+                    None => Err(-ENOENT),
+                }
+            };
+            match result {
+                Ok((mode, size, ino, mtime, owner, nlink)) => {
+                    let ipc = machine.ipc();
+                    ipc[0..4].copy_from_slice(&mode.to_le_bytes());
+                    ipc[4..8].copy_from_slice(&size.to_le_bytes());
+                    ipc[8..16].copy_from_slice(&ino.to_le_bytes());
+                    ipc[16..20].copy_from_slice(&u32::from(mtime.is_some()).to_le_bytes());
+                    ipc[20..24].copy_from_slice(&mtime.unwrap_or(0).to_le_bytes());
+                    ipc[24..28].copy_from_slice(&owner.0.to_le_bytes());
+                    ipc[28..32].copy_from_slice(&owner.1.to_le_bytes());
+                    ipc[32..36].copy_from_slice(&nlink.to_le_bytes());
+                    0
+                }
+                Err(e) => e,
+            }
+        }
+        32 => {
+            // SYS_LINUX_GETDENTS64: a1=fd, a2=cap (<=4096); fills IPC[0..n], returns n or -errno
+            let fd = a1 as usize;
+            let cap = (a2 as usize).min(4096);
+            if fd >= thread::MAX_FDS {
+                -EBADF
+            } else {
+                match kt.fds[fd] {
+                    thread::FdKind::Dir { handle, next } => {
+                        let mut index = next as usize;
+                        let mut dir_buf = [0u8; vfs::DIR_PATH_MAX];
+                        let directory: &[u8] = match vfs::dir_handle_path(handle, &mut dir_buf) {
+                            Some(len) => &dir_buf[..len],
+                            None => {
+                                let cwd = linux.cwd_str();
+                                dir_buf[..cwd.len()].copy_from_slice(cwd);
+                                &dir_buf[..cwd.len()]
+                            }
+                        };
+                        if proc_fd::is_dir(directory) {
+                            let res = proc_fd::getdents(kt, linux, &mut index, &mut machine.ipc()[..cap]);
+                            kt.fds[fd] = thread::FdKind::Dir { handle, next: index as u32 };
+                            res
+                        } else if let Some(canonical) = vfs::canonical_path(directory) {
+                            let directory = canonical.as_slice();
+                            let output = &mut machine.ipc()[..cap];
+                            let mut offset = 0usize;
+                            index = vfs::visit_directory(directory, index, |current, entry| {
+                                let name = &entry.name[..entry.name_len];
+                                let reclen = (19 + name.len() + 1 + 7) & !7;
+                                if offset + reclen > output.len() { return false; }
+                                let record = &mut output[offset..offset + reclen];
+                                record.fill(0);
+                                record[..8].copy_from_slice(&vfs::directory_entry_ino(directory, entry).to_le_bytes());
+                                record[8..16].copy_from_slice(&((current + 1) as u64).to_le_bytes());
+                                record[16..18].copy_from_slice(&(reclen as u16).to_le_bytes());
+                                record[18] = if entry.is_dir {
+                                    4
+                                } else if entry.is_symlink {
+                                    10
+                                } else if entry.mode & 0o170000 != 0 {
+                                    ((entry.mode & 0o170000) >> 12) as u8
+                                } else {
+                                    8
+                                };
+                                record[19..19 + name.len()].copy_from_slice(name);
+                                offset += reclen;
+                                true
+                            });
+                            kt.fds[fd] = thread::FdKind::Dir { handle, next: index as u32 };
+                            offset as i32
+                        } else {
+                            -ENOENT
+                        }
+                    }
+                    thread::FdKind::None => -EBADF,
+                    _ => -20,
+                }
+            }
+        }
+        33 => {
+            // SYS_LINUX_UTIMENSAT: a1=dirfd, a2=path_len (u32::MAX if NULL), a3=flags
+            // IPC[0..16]: atime_kind(u32), atime_sec(u32), mtime_kind(u32), mtime_sec(u32), IPC[16..]=path
+            let dirfd = a1 as i32;
+            let raw_len = a2;
+            let flags = regs.rdx as u32;
+            let ipc = machine.ipc();
+            let now = crate::kernel::clock::rtc_unix_timestamp().unwrap_or(0);
+            let decode = |kind: u32, sec: u32| -> Option<u32> {
+                match kind {
+                    0 => None,
+                    1 => Some(now),
+                    _ => Some(sec),
+                }
+            };
+            let atime = decode(
+                u32::from_le_bytes(ipc[0..4].try_into().unwrap()),
+                u32::from_le_bytes(ipc[4..8].try_into().unwrap()),
+            );
+            let mtime = decode(
+                u32::from_le_bytes(ipc[8..12].try_into().unwrap()),
+                u32::from_le_bytes(ipc[12..16].try_into().unwrap()),
+            );
+            let is_null = raw_len == u32::MAX;
+            let length = if is_null { 0 } else { (raw_len as usize).min(vfs::PATH_KEY_MAX) };
+            let mut raw = [0u8; vfs::PATH_KEY_MAX];
+            if !is_null {
+                raw[..length].copy_from_slice(&ipc[16..16 + length]);
+            }
+            if is_null || (length == 0 && flags & 0x1000 != 0 && dirfd >= 0) {
+                let path = match kt.fds.get(dirfd as usize) {
+                    Some(thread::FdKind::Vfs(handle)) => vfs::file_path_by_handle(*handle),
+                    Some(thread::FdKind::Dir { handle, .. }) => {
+                        let mut directory = [0u8; vfs::DIR_PATH_MAX];
+                        vfs::dir_handle_path(*handle, &mut directory).map(|len| directory[..len].to_vec())
+                    }
+                    _ => None,
+                };
+                path.map_or(-EBADF, |path| vfs::set_times(&path, true, atime, mtime))
+            } else if length == 0 {
+                -ENOENT
+            } else if raw[0] != b'/' && dirfd != -100 && !matches!(kt.fds.get(dirfd as usize), Some(thread::FdKind::Dir { .. })) {
+                -EBADF
+            } else {
+                let mut directory = [0u8; vfs::DIR_PATH_MAX];
+                let base = at_base(kt, linux, dirfd, &mut directory);
+                if raw[0] != b'/' && base.len() + length + 1 >= vfs::PATH_KEY_MAX {
+                    -36
+                } else {
+                    let mut buffer = [0u8; vfs::PATH_KEY_MAX];
+                    let resolved = resolve_path(&kt.fds[..], &raw[..length], base, &mut buffer);
+                    vfs::set_times(resolved, flags & 0x100 == 0, atime, mtime)
+                }
+            }
+        }
+        34 => {
+            // SYS_LINUX_XATTR: a1=mode (0=follow, 1=nofollow, 2=fd), a2=fd_or_len, IPC[0..len]=path
+            if a1 == 2 {
+                match kt.fds.get(a2 as usize) {
+                    None | Some(thread::FdKind::None) => -EBADF,
+                    _ => -95,
+                }
+            } else {
+                let len = (a2 as usize).min(vfs::PATH_KEY_MAX);
+                if len == 0 {
+                    -ENOENT
+                } else {
+                    let mut raw = [0u8; vfs::PATH_KEY_MAX];
+                    raw[..len].copy_from_slice(&machine.ipc()[..len]);
+                    let mut buffer = [0u8; vfs::PATH_KEY_MAX];
+                    let resolved = resolve_path(&kt.fds[..], &raw[..len], linux.cwd_str(), &mut buffer);
+                    if lookup_stat_owned(kt, linux, resolved, a1 == 0).is_some() { -95 } else { -ENOENT }
+                }
+            }
+        }
         0x100 => {
             // SYS_LINUX32_LEGACY: 32-bit syscall forwarded from Ring-3 linux-vdso32.so.
             let ipc = machine.ipc();
@@ -1472,12 +1713,6 @@ fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
         54  => sys_ioctl(machine, kt, linux, a),
         143 => sys_flock(kt, linux, a),
         144 => shared_mapping::msync(linux, a),
-        // Old i386 struct stat — 64-byte layout. busybox/uclibc still uses
-        // these and falls back from stat64; without them mode comes back
-        // zero and access(X_OK) reports "Permission denied".
-        106 => sys_stat_old(machine, kt, linux, a, true),
-        107 => sys_stat_old(machine, kt, linux, a, false),
-        108 => sys_fstat_old(machine, kt, a),
         91  => sys_munmap(machine, linux, a),
         114 => sys_wait4(machine, kt, a, regs),
         120 => sys_clone(machine, kt, linux, a, regs),
@@ -1490,26 +1725,17 @@ fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
         175 => SyscallResult::val(0),
         186 => SyscallResult::val(0),
         192 => sys_mmap2(machine, kt, linux, a, (a.a5 as usize) << 12), // mmap2: offset in 4K pages
-        195 => sys_stat64(machine, kt, linux, a, false, true),
-        196 => sys_stat64(machine, kt, linux, a, false, false),
-        197 => sys_fstat64(machine, kt, a, false),
-        220 => sys_getdents64(machine, kt, linux, a),
         219 => madvise::call(machine, linux, a),
         238 => sys_thread_signal(a, false),
-        226..=237 => sys_xattr(machine, kt, linux, a, nr - 226),
         240 => SyscallResult::val(0),
         243 => sys_set_thread_area(machine, kt, linux, a),
         252 => sys_exit(machine, tid, a),
         258 => SyscallResult::val(kt.tid),
         270 => sys_thread_signal(a, true),
-        300 => sys_fstatat64(machine, kt, linux, a, false),
         172 => parent_death::prctl(machine, kt, linux, a),
         308 => select::call(machine,kt,linux,a,regs,false),
         413 => select::call(machine,kt,linux,a,regs,true),
         318 => vsyscall::getcpu(machine, a, kt.execution_cpu),
-        320 => sys_utimensat(machine, kt, linux, a, false),
-        412 => sys_utimensat(machine, kt, linux, a, true),
-        383 => sys_statx(machine, kt, linux, a),
         360 => sys_socketpair(machine, kt, a.a0, a.a1, a.a2, a.a3),
         102 => sys_socketcall(machine, kt, linux, a),
         _ => {
@@ -1523,9 +1749,6 @@ fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
 fn dispatch_nr_64<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, linux: &mut LinuxState, nr: u32, a: &Args, regs: &mut Regs) -> SyscallResult {
     let tid = kt.tid as usize;
     match nr {
-        4   => sys_stat64(machine, kt, linux, a, true, true),
-        5   => sys_fstat64(machine, kt, a, true),
-        6   => sys_stat64(machine, kt, linux, a, true, false),
         7   => sys_poll(machine, kt, linux, a, regs),
         9   => high_memory::mmap(machine, kt, linux, a), // mmap: offset in bytes
         10  => if a.a0 >= high_memory::START { high_memory::change(machine, a, 1) } else { sys_mprotect(machine, linux, a) },
@@ -1536,7 +1759,6 @@ fn dispatch_nr_64<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread
         25  => sys_mremap(machine, linux, a),
         26  => shared_mapping::msync(linux, a),
         28  => madvise::call(machine, linux, a),
-        332 => sys_statx(machine, kt, linux, a),
         221 => SyscallResult::val(0),
         35  => sys_nanosleep(),
         39  => SyscallResult::val(kt.tid),
@@ -1559,15 +1781,11 @@ fn dispatch_nr_64<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread
         62  => sys_kill(a),
         158 => sys_arch_prctl(machine, kt, linux, a, regs),
         200 => sys_thread_signal(a, false),
-        188..=199 => sys_xattr(machine, kt, linux, a, nr - 188),
         202 => sys_futex(machine, kt, a),
-        217 => sys_getdents64(machine, kt, linux, a),
         218 => SyscallResult::val(kt.tid),
         231 => sys_exit(machine, tid, a),
         234 => sys_thread_signal(a, true),
-        262 => sys_fstatat64(machine, kt, linux, a, true),
         273 => SyscallResult::val(0),       // set_robust_list — no threads share
-        280 => sys_utimensat(machine, kt, linux, a, true),
         294 => SyscallResult::val(-ENOSYS), // inotify_init1: no filesystem event queue yet
         334 => SyscallResult::val(-ENOSYS), // rseq — glibc falls back cleanly
         309 => vsyscall::getcpu(machine, a, kt.execution_cpu),
@@ -3348,60 +3566,6 @@ fn sys_mremap<A: crate::Core>(machine: &mut A, linux: &mut LinuxState, a: &Args)
     SyscallResult::val64(base as i64)
 }
 
-/// utimensat, including futimens' Linux null-path form. Persist changes in
-/// the shared filesystem backend rather than accepting a metadata-only fake.
-fn sys_utimensat<A: crate::Core>(machine: &mut A, kt: &thread::KernelThread<A>, linux: &LinuxState, a: &Args, wide: bool) -> SyscallResult {
-    if a.a3 & !(0x100 | 0x1000) != 0 { return SyscallResult::val(-EINVAL); }
-    let mut times = [Some(crate::kernel::clock::rtc_unix_timestamp().unwrap_or(0)); 2];
-    if a.a2 != 0 {
-        let stride = if wide { 16 } else { 8 };
-        if a.a2.checked_add(2 * stride).is_none_or(|end| end > 0xc0000000) { return SyscallResult::val(-EFAULT); }
-        for (index, value) in times.iter_mut().enumerate() {
-            let pointer = a.a2 + (index * stride as usize) as u64;
-            let (seconds, nanos) = if wide {
-                (machine.read::<i64>(pointer), machine.read::<i64>(pointer + 8))
-            } else {
-                (i64::from(machine.read::<i32>(pointer)), i64::from(machine.read::<i32>(pointer + 4)))
-            };
-            match nanos {
-                1_073_741_823 => {}, // UTIME_NOW
-                1_073_741_822 => *value = None, // UTIME_OMIT
-                0..=999_999_999 => match u32::try_from(seconds) {
-                    Ok(seconds) => *value = Some(seconds),
-                    Err(_) => return SyscallResult::val(-75),
-                },
-                _ => return SyscallResult::val(-EINVAL),
-            }
-        }
-    }
-    if times == [None, None] { return SyscallResult::val(0); }
-    let fd = a.a0 as i32;
-    let mut raw = [0; vfs::PATH_KEY_MAX];
-    let length = if a.a1 == 0 { 0 } else { match high_memory::copy_cstr(machine, a.a1, &mut raw) { Ok(n) => n, Err(error) => return SyscallResult::val(error) } };
-    if length == raw.len() { return SyscallResult::val(-36); }
-    if a.a1 == 0 || (length == 0 && a.a3 & 0x1000 != 0 && fd >= 0) {
-        let path = match kt.fds.get(fd as usize) {
-            Some(thread::FdKind::Vfs(handle)) => vfs::file_path_by_handle(*handle),
-            Some(thread::FdKind::Dir { handle, .. }) => {
-                let mut directory = [0; vfs::DIR_PATH_MAX];
-                vfs::dir_handle_path(*handle, &mut directory).map(|len| directory[..len].to_vec())
-            },
-            _ => None,
-        };
-        return SyscallResult::val(path.map_or(-EBADF, |path| vfs::set_times(&path, true, times[0], times[1])));
-    }
-    if length == 0 { return SyscallResult::val(-ENOENT); }
-    if raw[0] != b'/' && fd != -100 && !matches!(kt.fds.get(fd as usize), Some(thread::FdKind::Dir { .. })) {
-        return SyscallResult::val(-EBADF);
-    }
-    let mut directory = [0; vfs::DIR_PATH_MAX];
-    let base = at_base(kt, linux, fd, &mut directory);
-    if raw[0] != b'/' && base.len() + length + 1 >= vfs::PATH_KEY_MAX { return SyscallResult::val(-36); }
-    let mut buffer = [0; vfs::PATH_KEY_MAX];
-    let resolved = resolve_path(&kt.fds[..], &raw[..length], base, &mut buffer);
-    SyscallResult::val(vfs::set_times(resolved, a.a3 & 0x100 == 0, times[0], times[1]))
-}
-
 /// Storage backends normally supply permissions only; device files also
 /// supply their type so stat/fstat do not label them as regular files.
 fn mode_with_type(mode: u16, default: u32) -> u32 {
@@ -3419,27 +3583,6 @@ fn vfs_stat_owned(path: &[u8], follow_final: bool) -> Option<OwnedStat> {
     let kind = if stat.is_symlink { 0o120000 } else if stat.is_dir { 0o040000 } else { 0o100000 };
     Some(((mode_with_type(stat.mode, kind), stat.size, stat.ino, stat.mtime),
         owner.unwrap_or_else(environment::identity)))
-}
-
-/// No mounted backend currently exposes extended attributes. Report the
-/// filesystem capability error so tools can skip copying them, while still
-/// validating the target object instead of claiming a missing syscall.
-fn sys_xattr<A: crate::Core>(machine: &mut A, kt: &thread::KernelThread<A>, linux: &LinuxState, a: &Args, operation: u32) -> SyscallResult {
-    if operation % 3 == 2 {
-        return SyscallResult::val(match usize::try_from(a.a0).ok().and_then(|fd| kt.fds.get(fd)) {
-            None | Some(thread::FdKind::None) => -EBADF,
-            _ => -95,
-        });
-    }
-    let mut path = [0; vfs::PATH_KEY_MAX];
-    let length = match high_memory::copy_cstr(machine, a.a0, &mut path) {
-        Ok(n) => n, Err(error) => return SyscallResult::val(error),
-    };
-    if length == path.len() { return SyscallResult::val(-36); }
-    if length == 0 { return SyscallResult::val(-ENOENT); }
-    let mut buffer = [0; vfs::PATH_KEY_MAX];
-    let resolved = resolve_path(&kt.fds[..], &path[..length], linux.cwd_str(), &mut buffer);
-    SyscallResult::val(if lookup_stat_owned(kt, linux, resolved, operation.is_multiple_of(3)).is_some() { -95 } else { -ENOENT })
 }
 
 fn lookup_stat_owned<A: crate::Core>(kt: &thread::KernelThread<A>, linux: &LinuxState,
@@ -3469,77 +3612,6 @@ fn at_base<'a, A: crate::Core>(
     linux.cwd_str()
 }
 
-/// stat64(195) / lstat64(196)
-fn sys_stat64<A: crate::Core>(machine: &mut A, kt: &thread::KernelThread<A>, linux: &LinuxState, a: &Args, want_64: bool, follow_final: bool) -> SyscallResult {
-    let path_ptr = a.a0;
-    let stat_buf = a.a1;
-    let mut path_buf = [0u8; vfs::PATH_KEY_MAX];
-    let path_len = match high_memory::copy_cstr(machine, path_ptr, &mut path_buf) { Ok(n) => n, Err(error) => return SyscallResult::val(error) };
-    if path_len == path_buf.len() { return SyscallResult::val(-36); }
-    let path = &path_buf[..path_len];
-
-    let mut pbuf = [0u8; vfs::PATH_KEY_MAX];
-    let resolved = resolve_path(&kt.fds[..], path, linux.cwd_str(), &mut pbuf);
-
-    let stat = lookup_stat_owned(kt, linux, resolved, follow_final);
-    match stat {
-        Some(((mode, size, ino, mtime), owner)) => {
-            SyscallResult::val(write_stat64(machine, stat_buf, mode, size, ino, mtime, owner, vfs::link_count(resolved, follow_final), want_64))
-        }
-        None => SyscallResult::val(-ENOENT),
-    }
-}
-
-/// statx(x86-64 332 / i386 383) — the modern stat coreutils tries first.
-/// Fills the basic-stats set from the same lookup as stat64.
-fn sys_statx<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, linux: &LinuxState, a: &Args) -> SyscallResult {
-    let dirfd = a.a0 as i32;
-    let path_ptr = a.a1;
-    let statx_buf = a.a4;
-    let mut path_buf = [0u8; vfs::PATH_KEY_MAX];
-    let path_len = match high_memory::copy_cstr(machine, path_ptr, &mut path_buf) { Ok(n) => n, Err(error) => return SyscallResult::val(error) };
-    if path_len == path_buf.len() { return SyscallResult::val(-36); }
-    let path = &path_buf[..path_len];
-
-    // Empty path (AT_EMPTY_PATH): stat the fd itself.
-    if path.is_empty() {
-        let fd = dirfd as usize;
-        if dirfd < 0 || fd >= thread::MAX_FDS {
-            return SyscallResult::val(-EBADF);
-        }
-        let (mode, size, ino, mtime, owner) = match kt.fds[fd] {
-            thread::FdKind::Vfs(h) => {
-                let Some((stat, owner)) = vfs::handle_stat(h) else { return SyscallResult::val(-EBADF); };
-                (mode_with_type(stat.mode, 0o100000), stat.size, stat.ino, stat.mtime,
-                    owner.unwrap_or_else(environment::identity))
-            }
-            thread::FdKind::Dir { handle, .. } => {
-                let mut path = [0; vfs::DIR_PATH_MAX];
-                let Some(n) = vfs::dir_handle_path(handle, &mut path) else { return SyscallResult::val(-EBADF); };
-                let Some(((mode, size, ino, mtime), owner)) = vfs_stat_owned(&path[..n], true) else { return SyscallResult::val(-ENOENT); };
-                (mode, size, ino, mtime, owner)
-            },
-            thread::FdKind::None => return SyscallResult::val(-EBADF),
-            _ => (0o20666, 0, 0, fd_mtime(kt, fd), fd_ownership(kt, fd)),
-        };
-        return SyscallResult::val(write_statx(machine, statx_buf, mode, size, ino, mtime, owner, fd_link_count(kt, fd)));
-    }
-
-    let mut dbuf = [0u8; vfs::DIR_PATH_MAX];
-    let base = at_base(kt, linux, dirfd, &mut dbuf);
-    let mut pbuf = [0u8; vfs::PATH_KEY_MAX];
-    let resolved = resolve_path(&kt.fds[..], path, base, &mut pbuf);
-    const AT_SYMLINK_NOFOLLOW: u64 = 0x100;
-    let stat = lookup_stat_owned(kt, linux, resolved, a.a2 & AT_SYMLINK_NOFOLLOW == 0);
-    match stat {
-        Some(((mode, size, ino, mtime), owner)) => {
-            SyscallResult::val(write_statx(machine, statx_buf, mode, size, ino, mtime, owner, vfs::link_count(resolved, a.a2 & AT_SYMLINK_NOFOLLOW == 0)))
-        }
-        None => SyscallResult::val(-ENOENT),
-    }
-}
-
-/// Write a Linux `struct statx` (256 bytes) covering STATX_BASIC_STATS.
 fn path_ownership(path: &[u8], follow_final: bool) -> (u32, u32) {
     vfs::ownership(path, follow_final).unwrap_or_else(environment::identity)
 }
@@ -3554,34 +3626,6 @@ fn fd_ownership<A: crate::Core>(kt: &thread::KernelThread<A>, fd: usize) -> (u32
         },
         _ => environment::identity(),
     }
-}
-
-/// Device number every VFS object reports. `stat` encodes it as a whole
-/// `st_dev`; `statx` splits it into major/minor. Both must name the same
-/// device, or callers that compare the two decide a path was replaced.
-const VFS_DEV_MAJOR: u32 = 0;
-const VFS_DEV_MINOR: u32 = 1;
-/// Linux `new_encode_dev`: minor low byte, major, then the minor's high bits.
-const VFS_DEV: u64 = (VFS_DEV_MINOR as u64 & 0xff) | ((VFS_DEV_MAJOR as u64) << 8)
-    | ((VFS_DEV_MINOR as u64 & !0xff) << 12);
-
-#[allow(clippy::too_many_arguments)]
-fn write_statx<A: crate::Core>(machine: &mut A, buf: u64, mode: u32, size: u32, ino: u64, mtime: Option<u32>, owner: (u32, u32), nlink: u32) -> i32 {
-    let mut bytes = [0u8; 256];
-    let mut put = |offset: usize, value: u64, size: usize| bytes[offset..offset + size].copy_from_slice(&value.to_le_bytes()[..size]);
-    put(20, u64::from(owner.0), 4);
-    put(24, u64::from(owner.1), 4);
-    put(0, 0x71F | if mtime.is_some() { 0x40 } else { 0 }, 4);
-    put(4, 4096, 4);
-    put(16, u64::from(nlink), 4);
-    put(28, u64::from(mode), 2);
-    put(32, ino, 8);
-    put(40, u64::from(size), 8);
-    put(48, u64::from(size).div_ceil(512), 8);
-    put(112, u64::from(mtime.unwrap_or(0)), 8);
-    put(136, u64::from(VFS_DEV_MAJOR), 4);
-    put(140, u64::from(VFS_DEV_MINOR), 4);
-    if high_memory::copy_to(machine, buf, &bytes) { 0 } else { -EFAULT }
 }
 
 fn fd_link_count<A: crate::Core>(kt: &thread::KernelThread<A>, fd: usize) -> u32 {
@@ -3606,241 +3650,6 @@ fn fd_mtime<A: crate::Core>(kt: &thread::KernelThread<A>, fd: usize) -> Option<u
         thread::FdKind::Vfs(_) => vfs::handle_mtime(fd as i32, &kt.fds),
         _ => None,
     }
-}
-
-/// fstat64(197)
-fn sys_fstat64<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, a: &Args, want_64: bool) -> SyscallResult {
-    let fd = a.a0 as usize;
-    let stat_buf = a.a1;
-
-    if fd >= thread::MAX_FDS { return SyscallResult::val(-EBADF); }
-    let nlink = fd_link_count(kt, fd);
-    match kt.fds[fd] {
-        thread::FdKind::ConsoleOut => {
-            SyscallResult::val(write_stat64(machine, stat_buf, 0o20666, 0, 0, None, fd_ownership(kt, fd), nlink, want_64))
-        }
-        thread::FdKind::PipeRead(index) if index == thread::console_pipe() => {
-            SyscallResult::val(write_stat64(machine, stat_buf, 0o20666, 0, 0, None, fd_ownership(kt, fd), nlink, want_64))
-        }
-        thread::FdKind::PipeRead(_) | thread::FdKind::PipeWrite(_) => {
-            SyscallResult::val(write_stat64(machine, stat_buf, 0o10600, 0, 0, None, fd_ownership(kt, fd), nlink, want_64))
-        }
-        thread::FdKind::Vfs(handle) => {
-            let Some((stat, owner)) = vfs::handle_stat(handle) else { return SyscallResult::val(-EBADF); };
-            SyscallResult::val(write_stat64(machine, stat_buf, mode_with_type(stat.mode, 0o100000), stat.size,
-                stat.ino, stat.mtime, owner.unwrap_or_else(environment::identity), nlink, want_64))
-        }
-        thread::FdKind::Dir { handle, .. } => {
-            let mut path = [0; vfs::DIR_PATH_MAX];
-            let Some(n) = vfs::dir_handle_path(handle, &mut path) else { return SyscallResult::val(-EBADF); };
-            let Some(((mode, size, ino, mtime), owner)) = vfs_stat_owned(&path[..n], true) else { return SyscallResult::val(-ENOENT); };
-            SyscallResult::val(write_stat64(machine, stat_buf, mode, size, ino, mtime, owner, nlink, want_64))
-        }
-        thread::FdKind::Socket(_) | thread::FdKind::Lan(_) | thread::FdKind::Serial { .. } | thread::FdKind::Floppy { .. } => {
-            SyscallResult::val(write_stat64(machine, stat_buf, 0o140000 | 0o777, 0, 0, None, fd_ownership(kt, fd), nlink, want_64))
-        }
-        thread::FdKind::None => SyscallResult::val(-EBADF),
-    }
-}
-
-/// fstatat64(300 / x86-64 262)
-fn sys_fstatat64<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, linux: &LinuxState, a: &Args, want_64: bool) -> SyscallResult {
-    let dirfd = a.a0 as i32;
-    let path_ptr = a.a1;
-    let stat_buf = a.a2;
-    let mut path_buf = [0u8; vfs::PATH_KEY_MAX];
-    let path_len = match high_memory::copy_cstr(machine, path_ptr, &mut path_buf) { Ok(n) => n, Err(error) => return SyscallResult::val(error) };
-    if path_len == path_buf.len() { return SyscallResult::val(-36); }
-    let path = &path_buf[..path_len];
-
-    if path.is_empty() && a.a3 & 0x1000 != 0 && dirfd >= 0 {
-        let fd_args = Args { a0: dirfd as u64, a1: a.a2, ..*a };
-        return sys_fstat64(machine, kt, &fd_args, want_64);
-    }
-
-    // Resolve relative to the dirfd's directory (dir-handle table) — ls does
-    // fstatat(dirfd_of_dir, entry_name) for every listing entry.
-    let mut dbuf = [0u8; vfs::DIR_PATH_MAX];
-    let base = at_base(kt, linux, dirfd, &mut dbuf);
-    let mut pbuf = [0u8; vfs::PATH_KEY_MAX];
-    let resolved = resolve_path(&kt.fds[..], path, base, &mut pbuf);
-    const AT_SYMLINK_NOFOLLOW: u64 = 0x100;
-    let stat = lookup_stat_owned(kt, linux, resolved, a.a3 & AT_SYMLINK_NOFOLLOW == 0);
-    match stat {
-        Some(((mode, size, ino, mtime), owner)) => {
-            SyscallResult::val(write_stat64(machine, stat_buf, mode, size, ino, mtime, owner, vfs::link_count(resolved, a.a3 & AT_SYMLINK_NOFOLLOW == 0), want_64))
-        }
-        None => SyscallResult::val(-ENOENT),
-    }
-}
-
-/// Write a minimal Linux stat struct to user memory. The layout differs by
-/// client bitness: i386 `struct stat64` (96 bytes, st_mode@16, st_size@44) vs
-/// x86-64 `struct stat` (144 bytes, st_mode@24, st_size@48). Getting this wrong
-/// for a 64-bit client makes ld.so read st_mode/st_size from the wrong offsets
-/// and reject a shared library as non-regular — so libc never maps.
-#[allow(clippy::too_many_arguments)] // Explicit fields shared by two ABI layouts.
-fn write_stat64<A: crate::Core>(machine: &mut A, buf: u64, mode: u32, size: u32, ino: u64, mtime: Option<u32>, owner: (u32, u32), nlink: u32, want_64: bool) -> i32 {
-    let mut bytes = [0u8; 144];
-    let mut put = |offset: usize, value: u64, size: usize| bytes[offset..offset + size].copy_from_slice(&value.to_le_bytes()[..size]);
-    put(0, VFS_DEV, 8);
-    put(64, u64::from(size).div_ceil(512), 8);
-    if want_64 {
-        put(28, u64::from(owner.0), 4);
-        put(32, u64::from(owner.1), 4);
-        put(88, u64::from(mtime.unwrap_or(0)), 8);
-        put(8, ino, 8);
-        put(16, u64::from(nlink), 8);
-        put(24, u64::from(mode), 4);
-        put(48, u64::from(size), 8);
-        put(56, 4096, 8);
-    } else {
-        put(24, u64::from(owner.0), 4);
-        put(28, u64::from(owner.1), 4);
-        put(72, u64::from(mtime.unwrap_or(0)), 4);
-        put(12, ino, 4);
-        put(16, u64::from(mode), 4);
-        put(20, u64::from(nlink), 4);
-        put(44, u64::from(size), 8);
-        put(56, 4096, 4);
-        put(88, ino, 8);
-    }
-    let length = if want_64 { 144 } else { 96 };
-    if high_memory::copy_to(machine, buf, &bytes[..length]) { 0 } else { -EFAULT }
-}
-
-/// Write the old (pre-LFS) Linux i386 `struct stat` (newstat layout, 64 bytes).
-/// Used by syscalls 106/107/108. uclibc's busybox falls back to these for
-/// access/exec checks; without correct mode bits we get spurious EACCES.
-fn write_stat_old<A: crate::Core>(machine: &mut A, buf: u64, mode: u32, size: u32, mtime: Option<u32>, owner: (u32, u32), nlink: u32) {
-    machine.zero(buf, 64);
-    machine.write::<u16>(buf + 12, owner.0.min(65534) as u16);
-    machine.write::<u16>(buf + 14, owner.1.min(65534) as u16);
-    machine.write::<u32>(buf + 40, mtime.unwrap_or(0)); // st_mtime
-    machine.write::<u16>(buf + 0x08, mode as u16);          // st_mode
-    machine.write::<u16>(buf + 0x0a, nlink as u16);         // st_nlink
-    machine.write::<u32>(buf + 0x14, size);                 // st_size
-    machine.write::<u32>(buf + 0x18, 4096);                 // st_blksize
-    machine.write::<u32>(buf + 0x1c, size.div_ceil(512));   // st_blocks
-}
-
-/// stat(106) / lstat(107) — old struct stat layout.
-fn sys_stat_old<A: crate::Core>(machine: &mut A, kt: &thread::KernelThread<A>, linux: &LinuxState, a: &Args, follow_final: bool) -> SyscallResult {
-    let mut path_buf = [0u8; vfs::PATH_KEY_MAX];
-    let path_len = match high_memory::copy_cstr(machine, a.a0, &mut path_buf) { Ok(n) => n, Err(error) => return SyscallResult::val(error) };
-    if path_len == path_buf.len() { return SyscallResult::val(-36); }
-    let path = &path_buf[..path_len];
-    let stat_buf = a.a1;
-    let mut pbuf = [0u8; vfs::PATH_KEY_MAX];
-    let resolved = resolve_path(&kt.fds[..], path, linux.cwd_str(), &mut pbuf);
-    let stat = lookup_stat_owned(kt, linux, resolved, follow_final);
-    match stat {
-        Some(((mode, size, _, mtime), owner)) => {
-            write_stat_old(machine, stat_buf, mode, size, mtime, owner, vfs::link_count(resolved, follow_final));
-            SyscallResult::val(0)
-        }
-        None => SyscallResult::val(-ENOENT),
-    }
-}
-
-/// fstat(108) — old struct stat layout.
-fn sys_fstat_old<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, a: &Args) -> SyscallResult {
-    let fd = a.a0 as usize;
-    let stat_buf = a.a1;
-    if fd >= thread::MAX_FDS { return SyscallResult::val(-EBADF); }
-    match kt.fds[fd] {
-        thread::FdKind::ConsoleOut | thread::FdKind::PipeRead(_) | thread::FdKind::PipeWrite(_) => {
-            write_stat_old(machine, stat_buf, 0o20666, 0, None, fd_ownership(kt, fd), 1); // S_IFCHR
-            SyscallResult::val(0)
-        }
-        thread::FdKind::Vfs(handle) => {
-            let Some((stat, owner)) = vfs::handle_stat(handle) else { return SyscallResult::val(-EBADF); };
-            write_stat_old(machine, stat_buf, mode_with_type(stat.mode, 0o100000), stat.size,
-                stat.mtime, owner.unwrap_or_else(environment::identity), vfs::handle_link_count(handle));
-            SyscallResult::val(0)
-        }
-        thread::FdKind::Dir { handle, .. } => {
-            let mut path = [0; vfs::DIR_PATH_MAX];
-            let Some(n) = vfs::dir_handle_path(handle, &mut path) else { return SyscallResult::val(-EBADF); };
-            let Some(((mode, size, _, mtime), owner)) = vfs_stat_owned(&path[..n], true) else { return SyscallResult::val(-ENOENT); };
-            write_stat_old(machine, stat_buf, mode, size, mtime, owner, vfs::link_count(&path[..n], true));
-            SyscallResult::val(0)
-        }
-        _ => SyscallResult::val(-EBADF),
-    }
-}
-
-/// getdents64(220)
-fn sys_getdents64<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, linux: &mut LinuxState, a: &Args) -> SyscallResult {
-    let fd = a.a0 as usize;
-    let dirp = a.a1;
-    let count = a.a2 as usize;
-
-    // The fd carries the directory identity (dir-handle table) and a per-fd
-    // cursor. Without the cursor, every call would replay from index 0 and
-    // the caller would loop forever.
-    if fd >= thread::MAX_FDS { return SyscallResult::val(-EBADF); }
-    let (handle, mut index) = match kt.fds[fd] {
-        thread::FdKind::Dir { handle, next } => (handle, next as usize),
-        thread::FdKind::None => return SyscallResult::val(-EBADF),
-        _ => return SyscallResult::val(-20),
-    };
-
-    // The fd's recorded directory; a dead/unknown handle falls back to cwd
-    // (the pre-table behavior for opendir(".")).
-    let mut dir_buf = [0u8; vfs::DIR_PATH_MAX];
-    let directory: &[u8] = match vfs::dir_handle_path(handle, &mut dir_buf) {
-        Some(len) => &dir_buf[..len],
-        None => {
-            let cwd = linux.cwd_str();
-            dir_buf[..cwd.len()].copy_from_slice(cwd);
-            &dir_buf[..cwd.len()]
-        },
-    };
-    if proc_fd::is_dir(directory) {
-        let result = proc_fd::getdents(machine, kt, linux, &mut index, dirp, count);
-        kt.fds[fd] = thread::FdKind::Dir { handle, next: index as u32 };
-        return SyscallResult::val(result);
-    }
-
-    // Path-identified backends must hash the same resolved directory as
-    // stat/open, including a native symlink pointing into another mount.
-    let Some(canonical) = vfs::canonical_path(directory) else { return SyscallResult::val(-ENOENT); };
-    let directory = canonical.as_slice();
-
-    // Reuse the bounded read buffer. Faulting/copying user pages must happen
-    // after releasing VFS, so page reclamation can acquire its cache lock.
-    linux.read_buffer.resize(count.min(65536), 0);
-    let output = &mut linux.read_buffer;
-    let mut offset = 0usize;
-    index = vfs::visit_directory(directory, index, |current, entry| {
-        let name = &entry.name[..entry.name_len];
-        let reclen = (19 + name.len() + 1 + 7) & !7;
-        if offset + reclen > output.len() { return false; }
-        let record = &mut output[offset..offset + reclen];
-        record.fill(0);
-        record[..8].copy_from_slice(&vfs::directory_entry_ino(directory, entry).to_le_bytes());
-        record[8..16].copy_from_slice(&((current + 1) as u64).to_le_bytes());
-        record[16..18].copy_from_slice(&(reclen as u16).to_le_bytes());
-        record[18] = if entry.is_dir {
-            4 // DT_DIR
-        } else if entry.is_symlink {
-            10 // DT_LNK
-        } else if entry.mode & 0o170000 != 0 {
-            ((entry.mode & 0o170000) >> 12) as u8
-        } else {
-            8 // DT_REG
-        };
-        record[19..19 + name.len()].copy_from_slice(name);
-        offset += reclen;
-        true
-    });
-    if !high_memory::copy_to(machine, a.a1, &output[..offset]) { return SyscallResult::val(-EFAULT); }
-
-    if let thread::FdKind::Dir { handle, .. } = kt.fds[fd] {
-        kt.fds[fd] = thread::FdKind::Dir { handle, next: index as u32 };
-    }
-    SyscallResult::val(offset as i32)
 }
 
 /// set_thread_area(243) — parse user_desc struct, set GDT TLS entry, save to LinuxState

@@ -2154,6 +2154,22 @@ impl Vfs {
         n
     }
 
+    /// Atomically reserve `[eof, eof + total)` for a multi-chunk `O_APPEND`
+    /// write so concurrent appenders never interleave across 4 KiB IPC chunks.
+    fn reserve_append_by_handle(&mut self, handle: i32, total: u32) -> Option<u32> {
+        let e = self.file_table.get(handle as usize).filter(|e| e.refcount != 0)?;
+        if !e.writable || !e.append || e.vnode.mode & 0o170000 == 0o20000 {
+            return None;
+        }
+        let start = e.vnode.size;
+        let end = start.checked_add(total)?;
+        if self.resize_by_handle(handle, end) < 0 {
+            return None;
+        }
+        self.file_table[handle as usize].offset = end;
+        Some(start)
+    }
+
     fn resize_by_handle(&mut self, handle: i32, size: u32) -> i32 {
         let Some(entry) = self.file_table.get(handle as usize) else { return -9; };
         if entry.refcount == 0 { return -9; }
@@ -3028,6 +3044,12 @@ pub fn read_at_by_handle(handle: i32, offset: u32, buf: &mut [u8]) -> i32 {
 pub fn write_by_handle<A: crate::Core>(machine: &mut A, handle: i32, data: &[u8]) -> i32 {
     let _ = machine;
     with_file_io(handle, data.len(), |file| file.write(data)).unwrap_or_else(|error| error)
+}
+
+/// Atomically reserve an append range `[eof, eof + total)` for a multi-chunk
+/// `O_APPEND` write, returning the starting offset if `handle` is append-mode.
+pub fn reserve_append_by_handle(handle: i32, total: u32) -> Option<u32> {
+    VFS.lock().reserve_append_by_handle(handle, total)
 }
 
 /// A log callback may run while VFS already holds its lock. In that case,

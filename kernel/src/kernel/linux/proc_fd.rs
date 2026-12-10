@@ -177,14 +177,13 @@ pub(super) fn stat<A: crate::Core>(
 }
 
 pub(super) fn getdents<A: crate::Core>(
-    machine: &mut A,
     kt: &thread::KernelThread<A>,
     linux: &LinuxState,
     cursor: &mut usize,
-    out: u64,
-    count: usize,
+    out: &mut [u8],
 ) -> i32 {
     let limit = 2 + thread::MAX_FDS + async_io::proc_slots(&linux.async_io);
+    let count = out.len();
     let mut written = 0;
     while *cursor < limit {
         let slot = *cursor;
@@ -210,12 +209,13 @@ pub(super) fn getdents<A: crate::Core>(
         if size > count - written {
             return if written == 0 { -22 } else { written as i32 };
         }
-        machine.zero(out + written as u64, size);
-        machine.write::<u64>(out + written as u64, 0xf0000 + slot as u64);
-        machine.write::<u64>(out + written as u64 + 8, (slot + 1) as u64);
-        machine.write::<u16>(out + written as u64 + 16, size as u16);
-        machine.write::<u8>(out + written as u64 + 18, if slot < 2 { 4 } else { 10 });
-        machine.copy_to(out + written as u64 + 19, &name);
+        let rec = &mut out[written..written + size];
+        rec.fill(0);
+        rec[0..8].copy_from_slice(&(0xf0000 + slot as u64).to_le_bytes());
+        rec[8..16].copy_from_slice(&((slot + 1) as u64).to_le_bytes());
+        rec[16..18].copy_from_slice(&(size as u16).to_le_bytes());
+        rec[18] = if slot < 2 { 4 } else { 10 };
+        rec[19..19 + name.len()].copy_from_slice(&name);
         written += size;
         *cursor += 1;
     }
