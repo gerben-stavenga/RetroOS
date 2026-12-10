@@ -302,6 +302,9 @@ pub(super) fn rm_native_syscall<A: crate::Core>(_machine: &mut A, kt: &mut threa
                 | ((u64::from(policy.viopl) << eflags::IOPL_SHIFT) & u64::from(eflags::IOPL_MASK));
             dos.cpu_limit_override = policy.cpu_percent;
             dos.cpu_pacer = super::cpu_pacing::CpuPacer::from_percent(policy.cpu_percent);
+            if dos.cpu_pacer.limited() {
+                crate::compact_println!("DOS CPU limit: {}%", dos.cpu_pacer.percent());
+            }
             regs.clear_flag32(eflags::CF_FLAG);
             thread::KernelAction::Done
         }

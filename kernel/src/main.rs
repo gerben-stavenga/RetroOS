@@ -187,7 +187,10 @@ fn main() {
     let input_has_dos_dll = input
         .as_deref()
         .is_some_and(|dir| std::path::Path::new(dir).join("RETROOS/DOS.DLL").is_file());
-    if boot_runtime.is_none() && !input_has_dos_dll {
+    let host_c_has_boot_ini = host_c_root
+        .as_deref()
+        .is_some_and(|dir| std::path::Path::new(dir).join("RETROOS/BOOT.INI").is_file());
+    if boot_runtime.is_none() && !input_has_dos_dll && !host_c_has_boot_ini {
         let candidate = std::path::Path::new("bazel-bin/lib/dos/DOS.DLL")
             .is_file()
             .then(|| std::path::PathBuf::from("bazel-bin/lib/dos/DOS.DLL"))

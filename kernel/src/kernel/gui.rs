@@ -1066,6 +1066,12 @@ impl WindowManager {
         self.remember_mode(child, mode);
     }
 
+    pub fn inherit_mode_if_unset(&mut self, parent: WindowId, child: WindowId) {
+        if !self.modes.iter().any(|&(w, _)| w == child) {
+            self.inherit_mode(parent, child);
+        }
+    }
+
     /// Selecting a window restores the presentation mode it had when focus
     /// last left it. Selection does not itself change that retained policy.
     pub fn select_window(&mut self, window: WindowId) -> bool {

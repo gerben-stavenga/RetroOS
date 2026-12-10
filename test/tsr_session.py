@@ -32,7 +32,7 @@ def main():
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, timeout=30)
         output = result.stdout.decode(errors='replace')
-        if result.returncode or output.count('synth_fork_exec: filename=') != 1 \
+        if result.returncode or output.count('[mem] exit tid=') != 2 \
                 or 'code=0' not in output:
             raise AssertionError(output)
         print('PASS: outer /C forks once; nested /C uses DOS EXEC')

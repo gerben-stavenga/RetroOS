@@ -27,7 +27,7 @@ genrule(
         TMP=$$(mktemp -d)
         trap 'rm -rf "$$TMP"' EXIT
         "$$WCC" -q -ms -0 -os -s -bt=dos -fo="$$TMP/command.obj" $(location command.c)
-        "$$WLINK" option quiet format dos com \
+        "$$WLINK" option quiet option stack=4096 format dos com \
             libpath "$$WATCOM/lib286/dos" libpath "$$WATCOM/lib286" \
             file "$$WATCOM/lib286/dos/cstart_t.obj" \
             file "$$TMP/command.obj" \

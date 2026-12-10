@@ -559,6 +559,7 @@ const TSR_CONTINUED_BIT: u32 = 0x10000;
 
 static mut TOOK_OVER_PARENT: bool = false;
 static mut FORK_NEXT_EXEC: bool = false;
+static mut IN_FORKED_SESSION: bool = false;
 
 pub(crate) fn set_fork_next_exec(enable: bool) {
     unsafe { FORK_NEXT_EXEC = enable; }
@@ -967,7 +968,7 @@ pub(crate) fn exec_int21_4b(
     // corrupt the parent shell. Plain DOS 4Bh (e.g. DN.COM -> DN.PRG, which
     // communicates via INT 2Fh into DN.COM's low memory) runs in-process.
     let mut forked = false;
-    if al == 0x00 && take_fork_next_exec() {
+    if al == 0x00 && take_fork_next_exec() && !unsafe { IN_FORKED_SESSION } {
         let pid = os_syscall3(SYS_FORK, 0, 0, 0);
         if pid > 0 {
             let _ = os_syscall3(SYS_MUNMAP, DOS_BOOT_IMAGE_BASE, map_len, 0);
@@ -987,6 +988,7 @@ pub(crate) fn exec_int21_4b(
         }
         if pid == 0 {
             forked = true;
+            unsafe { IN_FORKED_SESSION = true; }
         }
     }
 

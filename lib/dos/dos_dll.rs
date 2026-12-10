@@ -938,11 +938,17 @@ pub(crate) fn psp_set_jft(idx: u32, val: u8) -> bool {
 }
 
 #[inline]
-fn sft_clear_entry(handle: u32) {
+pub(crate) fn sft_clear_entry(handle: u32) {
     let lol = dos_data().lol;
+    if lol == 0 {
+        return;
+    }
     let sft_off = unsafe { flat_read_u16(lol + 4) } as u32;
     let sft_seg = unsafe { flat_read_u16(lol + 6) } as u32;
     let sft_addr = (sft_seg << 4) + sft_off;
+    if sft_addr == 0 || sft_addr >= 0xA0000 {
+        return;
+    }
     let count = unsafe { flat_read_u16(sft_addr + 4) } as u32;
     if handle < count {
         // SFT header is 6 bytes; each SftEntry is 59 bytes, refcount at +0.

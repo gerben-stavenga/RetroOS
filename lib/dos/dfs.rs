@@ -548,9 +548,15 @@ pub(crate) fn to_vfs_path(
 #[inline]
 fn sft_set_file_entry(handle: u32, size: u32) {
     let lol = dos_data().lol;
+    if lol == 0 {
+        return;
+    }
     let sft_off = unsafe { flat_read_u16(lol + 4) } as u32;
     let sft_seg = unsafe { flat_read_u16(lol + 6) } as u32;
     let sft_addr = (sft_seg << 4) + sft_off;
+    if sft_addr == 0 || sft_addr >= 0xA0000 {
+        return;
+    }
     let count = unsafe { flat_read_u16(sft_addr + 4) } as u32;
     if handle < count {
         let e = sft_addr + 6 + handle * 59;

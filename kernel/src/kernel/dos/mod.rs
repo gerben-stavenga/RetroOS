@@ -1069,8 +1069,8 @@ fn handle_event_inner<A: crate::Core>(
                                 ),
                                 dpmi_active: core::mem::replace(&mut dos.dpmi_active, false),
                                 pm_dos: core::mem::replace(&mut dos.pm_dos, false),
-                                cpu_pacer: core::mem::take(&mut dos.cpu_pacer),
-                                cpu_limit_override: core::mem::replace(&mut dos.cpu_limit_override, 0),
+                                cpu_pacer: dos.cpu_pacer,
+                                cpu_limit_override: dos.cpu_limit_override,
                                 window_hidden: core::mem::replace(&mut kt.window_hidden, false),
                             };
                             dos.exec_scopes.push(scope);

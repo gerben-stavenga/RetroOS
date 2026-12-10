@@ -26,6 +26,7 @@ def main():
         release = home / 'RETROOS/releases/test'
         (release / 'DN').mkdir(parents=True)
         (release / 'RETROOS/DN').mkdir(parents=True)
+        shutil.copyfile(ROOT / 'bazel-bin/lib/dos/DOS.DLL', release / 'RETROOS/DOS.DLL')
         (release / 'RETROOS/DN/DN.COM').write_bytes(b'\xb8\x01\x4c\xcd\x21')
         (home / 'RETROOS/RETROOS.INI').write_text('[system]\nstart=C:\\DN\\DN.COM\n')
         (home / 'RETROOS/BOOT.INI').write_text(
@@ -60,6 +61,7 @@ def main():
         (paired_runtime / 'WINDOWS/SYSTEM32').mkdir(parents=True)
         (paired_runtime / 'WINDOWS/SYSTEM32/NTDLL.DLL').write_text('PAIRED_WINDOWS\n')
         shutil.copyfile(release / 'RETROOS/COMMAND.COM', paired_runtime / 'COMMAND.COM')
+        shutil.copyfile(ROOT / 'bazel-bin/lib/dos/DOS.DLL', paired_runtime / 'DOS.DLL')
         (home / 'PLAY.BAT').write_bytes(
             b'@ECHO OFF\r\nTYPE C:\\RETROOS\\RETROOS.INI\r\nTYPE C:\\RETROOS\\WINDOWS\\SYSTEM32\\NTDLL.DLL\r\n'
         )

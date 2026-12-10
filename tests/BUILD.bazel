@@ -181,7 +181,7 @@ integration_test(
     command = ["python3", "test/hosted_dos_clock.py"],
     sources = ["//:integration_sources"],
     host = ["//play:retroos-play"],
-    metal = ["//tools/command:command_com"],
+    metal = ["//tools/command:command_com", "//lib/dos:dos_dll"],
     tags = ["dos"],
 )
 
@@ -1089,7 +1089,7 @@ integration_test(
     name = "hosted_elf",
     command = ["python3", "test/hosted_elf_smoke.py"],
     sources = ["//:integration_sources"],
-    metal = [":hosted_hello", ":hosted_outlive_composite", "//tools/command:command_com"],
+    metal = [":hosted_hello", ":hosted_outlive_composite", "//tools/command:command_com", "//lib/dos:dos_dll"],
     host = ["//kernel:retroos-host"],
     tags = ["dos"],
 )
@@ -1098,7 +1098,7 @@ integration_test(
     name = "hosted_elf_kvm",
     command = ["python3", "test/hosted_elf_smoke.py"],
     sources = ["//:integration_sources"],
-    metal = [":hosted_hello", ":hosted_outlive_composite", "//tools/command:command_com"],
+    metal = [":hosted_hello", ":hosted_outlive_composite", "//tools/command:command_com", "//lib/dos:dos_dll"],
     host = ["//kernel:retroos-host-kvm"],
     env = {"ENGINE": "kvm"},
     tags = ["dos", "requires-kvm", "no-sandbox", "no-cache"],

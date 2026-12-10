@@ -1261,6 +1261,7 @@ fn launch_elf<A: crate::Core>(
         let cwd = if cwd.is_empty() { b"/".as_slice() } else { cwd };
         let status = crate::kernel::linux::do_chdir(&[], cwd, &mut linux.cwd, &mut linux.cwd_len);
         if status < 0 { lib::compact_panic!("ELF initial cwd failed: errno {}", status); }
+        linux.on_resume(machine);
     }
     tid
 }
@@ -2572,8 +2573,18 @@ fn switch_focus_and_run<A: crate::Core>(
     } else {
         exiting_display.take()
     };
+    let old_tid = ctx.tid;
+    let old_window = crate::kernel::gui::WindowManager::primary_window(
+        threads[old_tid].window_endpoint(),
+    );
     ctx.switch_to(threads, machine, new_tid);
     let new = thread::get_thread(threads, new_tid).expect("switch: invalid new thread");
+    if new.kernel.parent_tid == old_tid as i32
+        && matches!(new.personality, thread::Personality::Dos(_))
+    {
+        let new_window = crate::kernel::gui::WindowManager::primary_window(new.window_endpoint());
+        windows.inherit_mode_if_unset(old_window, new_window);
+    }
     select_window_for_thread(windows, new);
     match transfer {
         Some(crate::kernel::display::ExitDisplay::Restore(handoff)) => {

@@ -601,7 +601,23 @@ static int dispatch_external(char **argv, int prog_idx, int argc, int interactiv
          * with all of conventional memory, runs the lines in-process inside
          * it, and takes the TSR down with it when the batch ends. Already
          * inside a batch (nested .BAT) we are that child, so run it inline. */
-        return run_bat_file(resolved);
+        if (in_session) return run_bat_file(resolved);
+        {
+            char tail[128];
+            int rc;
+            prog_idx -= 2;   /* claim the two scratch slots for the trampoline */
+            argv[prog_idx] = command_com_path;
+            argv[prog_idx + 1] = "/B";
+            argv[prog_idx + 2] = resolved;
+            join_args(tail, sizeof(tail), argv, prog_idx + 1, argc);
+            synth_set_policy(1);
+            synth_fork_next_exec(1);
+            rc = dos_exec_inplace(argv[prog_idx], tail);
+            synth_fork_next_exec(0);
+            refresh_bda_clock();
+            ensure_standard_text_mode();
+            return rc;
+        }
     }
     argv[prog_idx] = resolved;
     flags = lookup_flags(resolved);

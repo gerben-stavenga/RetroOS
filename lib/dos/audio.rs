@@ -625,7 +625,18 @@ fn read_psp_env_var(psp: u16, prefix: &[u8], out: &mut [u8]) -> Option<usize> {
     if env_seg == 0 {
         return None;
     }
-    let mut cursor = (env_seg as u32) << 4;
+    // DPMI 4.1 converts PSP[0x2C] from a real-mode paragraph segment to an LDT
+    // selector (TI=1). Decode the descriptor base when DPMI is active.
+    let mut cursor = if crate::irq::dos_data().dpmi_active != 0 && (env_seg & 4) != 0 {
+        let desc = crate::ldt_read_sel(env_seg)?;
+        let base = (((desc >> 16) & 0xFF_FFFF) | (((desc >> 56) & 0xFF) << 24)) as u32;
+        if base == 0 {
+            return None;
+        }
+        base
+    } else {
+        (env_seg as u32) << 4
+    };
     let limit = cursor.saturating_add(32768);
     let mut line = [0u8; 160];
     while cursor < limit {

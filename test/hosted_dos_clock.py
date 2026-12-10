@@ -109,6 +109,7 @@ def main():
         root = Path(directory)
         (root / 'RETROOS').mkdir()
         shutil.copyfile(ROOT / 'bazel-bin/tools/command/COMMAND.COM', root / 'RETROOS/COMMAND.COM')
+        shutil.copyfile(ROOT / 'bazel-bin/lib/dos/DOS.DLL', root / 'RETROOS/DOS.DLL')
         for name, source in [('PARENT', PARENT), ('CHILD', CHILD)]:
             asm = root / (name + '.ASM')
             asm.write_text(source)
@@ -122,7 +123,7 @@ def main():
         end = datetime.now(timezone.utc).timestamp()
         clock = root / 'CLOCK.BIN'
         log = result.stderr.decode(errors='replace')
-        assert result.returncode == 0 and clock.is_file() and 'synth_fork_exec: filename=' in log, log
+        assert result.returncode == 0 and clock.is_file() and '[mem] exit tid=2' in log, log
         initial, resumed = struct.unpack('<II', clock.read_bytes())
         for label, ticks in [('startup', initial), ('after COMMAND.COM', resumed)]:
             # BIOS ticks are quantized and the RTC is sampled at one-second resolution.
