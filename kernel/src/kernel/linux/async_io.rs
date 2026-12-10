@@ -35,10 +35,6 @@ pub(super) fn proc_target(state: &State, fd: usize) -> Option<Vec<u8>> {
 enum Wait {
     Ready,
     Futex(u64, Option<u32>, u64),
-    Epoll(i32, u64, usize, u64),
-    Sleep(u64),
-    Poll(u64, usize, u64),
-    Select,
     Flock(i32, u32),
     Splice,
     Child(i32, u64),
@@ -52,7 +48,6 @@ struct Context {
     clear_tid: u64,
     wait: Wait,
     splice: Option<super::splice::Request>,
-    select: Option<Box<super::select::Request>>,
 }
 #[derive(Clone)]
 struct Watch {
@@ -102,10 +97,6 @@ pub(super) fn debug_waits<A: crate::Core>(kt: &thread::KernelThread<A>, state: &
         let (kind, value, deadline) = match context.wait {
             Wait::Ready => ("ready", 0, 0),
             Wait::Futex(address, _, deadline) => ("futex", address, deadline),
-            Wait::Epoll(fd, _, _, deadline) => ("epoll", fd as u64, deadline),
-            Wait::Sleep(deadline) => ("sleep", 0, deadline),
-            Wait::Poll(_, _, deadline) => ("poll", 0, deadline),
-            Wait::Select => ("select", 0, 0),
             Wait::Flock(fd, _) => ("flock", fd as u64, 0),
             Wait::Splice => ("splice", 0, 0),
             Wait::Child(pid, _) => ("child", pid as u64, 0),
@@ -143,7 +134,6 @@ fn ensure<A: crate::Core>(
         clear_tid: 0,
         wait: Wait::Ready,
         splice: None,
-        select: None,
     });
     s.next_thread = 1;
 
@@ -264,13 +254,6 @@ pub(super) fn write_descriptor_ipc(s: &mut State, fd: i32, len: usize, ipc: &[u8
     }
 }
 
-fn deadline<A: crate::Core>(machine: &A, ms: i32) -> u64 {
-    if ms < 0 {
-        u64::MAX
-    } else {
-        machine.now().saturating_add(ms as u64 * 1_000_000)
-    }
-}
 fn ready<A: crate::Core>(kt: &thread::KernelThread<A>, s: &State, fd: i32, now: u64) -> u32 {
     match descriptor(s, fd) {
         Some(Descriptor::Event { count, .. }) => {
@@ -299,18 +282,19 @@ fn ready<A: crate::Core>(kt: &thread::KernelThread<A>, s: &State, fd: i32, now: 
         _ => 0,
     }
 }
-fn poll<A: crate::Core>(
-    machine: &mut A,
+
+pub(super) fn poll_ipc<A: crate::Core>(
     kt: &thread::KernelThread<A>,
     s: &State,
-    ptr: u64,
+    now: u64,
+    ipc: &mut [u8],
     count: usize,
 ) -> i32 {
-    let now = machine.now();
     let mut n = 0;
     for i in 0..count {
-        let fd = machine.read::<i32>(ptr + (i * 8) as u64);
-        let requested = machine.read::<u16>(ptr + (i * 8) as u64 + 4) as u32;
+        let base = i * 8;
+        let fd = i32::from_le_bytes(ipc[base..base + 4].try_into().unwrap());
+        let requested = u16::from_le_bytes(ipc[base + 4..base + 6].try_into().unwrap()) as u32;
         let bits = if fd < 0 {
             0
         } else if descriptor(s, fd).is_none()
@@ -320,30 +304,26 @@ fn poll<A: crate::Core>(
         } else {
             ready(kt, s, fd, now) & (requested | 0x18)
         };
-        machine.write::<u16>(ptr + (i * 8) as u64 + 6, bits as u16);
+        ipc[base + 6..base + 8].copy_from_slice(&(bits as u16).to_le_bytes());
         n += i32::from(bits != 0);
     }
     n
 }
-fn epoll<A: crate::Core>(
-    machine: &mut A,
+
+pub(super) fn epoll_ipc<A: crate::Core>(
     kt: &thread::KernelThread<A>,
     s: &mut State,
+    now: u64,
     fd: i32,
-    out: u64,
     max: usize,
+    ipc: &mut [u8],
 ) -> i32 {
     let Some(Descriptor::Epoll(watches)) = descriptor(s, fd) else {
         return -EBADF;
     };
-    // Hold the watch-list lock through readiness sampling and delivery. A
-    // forked process may change this same epoll object on another CPU.
     let mut watches = watches.lock();
-    let now = machine.now();
     let mut n = 0;
     for w in watches.iter_mut() {
-        // A timerfd needs no sequence: as on Linux, an unread periodic timer
-        // raises one edge; read and settime start a new one via reset_edge.
         let sequence = match kt.fds.get(w.fd as usize) {
             Some(FdKind::Socket(handle)) => crate::kernel::net::read_sequence(*handle),
             _ => 0,
@@ -360,11 +340,9 @@ fn epoll<A: crate::Core>(
             w.read_sequence = sequence;
         }
         if w.enabled && deliver != 0 && n < max {
-            let mut event = [0; 12];
-            event[..4].copy_from_slice(&deliver.to_le_bytes());
-            event[4..].copy_from_slice(&w.data.to_le_bytes());
-            let Some(pointer) = out.checked_add(n as u64 * 12) else { return -EFAULT; };
-            if !high_memory::copy_to(machine, pointer, &event) { return -EFAULT; }
+            let off = n * 12;
+            ipc[off..off + 4].copy_from_slice(&deliver.to_le_bytes());
+            ipc[off + 4..off + 12].copy_from_slice(&w.data.to_le_bytes());
             n += 1;
             if w.events & (1 << 30) != 0 {
                 w.enabled = false;
@@ -591,52 +569,6 @@ pub(super) fn call<A: crate::Core>(
                 0
             } else { n }
         }
-        7 => {
-            if a.a1 > 4096 {
-                -EINVAL
-            } else {
-                let n = poll(machine, kt, s, a.a0, a.a1 as usize);
-                if n == 0 && a.a2 as i32 != 0 {
-                    ensure(machine, kt, s, regs);
-                    s.contexts[s.active].wait =
-                        Wait::Poll(a.a0, a.a1 as usize, deadline(machine, a.a2 as i32));
-                }
-                n
-            }
-        }
-        270 => match super::select::Request::read(machine, a, true) {
-            Err(e) => e,
-            Ok(request) => {
-                let tid = current_id(s, kt.tid);
-                super::signals::begin_wait(&mut linux.signals, tid, request.signal_mask);
-                match request.step(machine, kt) {
-                    Some(n) => { super::signals::finish_wait(&mut linux.signals, tid); n },
-                    None => {
-                        ensure(machine, kt, s, regs);
-                        s.contexts[s.active].select = Some(Box::new(request));
-                        s.contexts[s.active].wait = Wait::Select;
-                        0
-                    }
-                }
-            },
-        },
-        232 | 281 => {
-            if a.a2 == 0 || a.a2 > i32::MAX as u64 {
-                -EINVAL
-            } else {
-                let n = epoll(machine, kt, s, fd, a.a1, a.a2 as usize);
-                if n == 0 && a.a3 as i32 != 0 {
-                    ensure(machine, kt, s, regs);
-                    s.contexts[s.active].wait = Wait::Epoll(
-                        fd,
-                        a.a1,
-                        a.a2 as usize,
-                        deadline(machine, a.a3 as i32),
-                    );
-                }
-                n
-            }
-        }
         3 if descriptor(s, fd).is_some() => {
             close_virtual(s, fd);
             0
@@ -725,7 +657,6 @@ pub(super) fn call<A: crate::Core>(
                     },
                     wait: Wait::Ready,
                     splice: None,
-                    select: None,
                 };
                 if let Some(index) = reuse {
                     s.contexts[index] = context;
@@ -805,28 +736,6 @@ pub(super) fn call<A: crate::Core>(
                 _ => -ENOSYS,
             }
         }
-        35 | 230 => {
-            ensure(machine, kt, s, regs);
-            let ptr = if nr == 35 { a.a0 } else { a.a2 };
-            let ns = match timespec_ns(machine, ptr) {
-                Ok(ns) => ns,
-                Err(error) => return Some(SyscallResult::val(error)),
-            };
-            s.contexts[s.active].wait = Wait::Sleep(if nr == 230 && a.a1 & 1 != 0 {
-                ns
-            } else {
-                machine.now().saturating_add(ns)
-            });
-            0
-        }
-        204 => {
-            if a.a1 < 8 {
-                -EINVAL
-            } else {
-                let mask = crate::kernel::parallel::cpu_mask::<A>().to_le_bytes();
-                if super::high_memory::copy_to(machine, a.a2, &mask) { 8 } else { -14 }
-            }
-        }
         _ => return None,
     };
     Some(SyscallResult::val(ret))
@@ -892,7 +801,6 @@ pub(super) fn interrupt(kt: &mut thread::KernelThread<impl crate::Core>, s: &mut
         if s.parked { *regs = context.regs; }
         context.wait = Wait::Ready;
         context.splice = None;
-        context.select = None;
         regs.rax = (-4i64) as u64;
     }
     s.parked = false;
@@ -943,16 +851,6 @@ pub(super) fn schedule<A: crate::Core>(
                     None => None,
                 }
             }
-            Wait::Epoll(fd, out, max, end) => {
-                let n = epoll(machine, kt, s, fd, out, max);
-                if n != 0 || now >= end { Some(n) } else { None }
-            }
-            Wait::Sleep(end) if now >= end => Some(0),
-            Wait::Poll(ptr, count, end) => {
-                let n = poll(machine, kt, s, ptr, count);
-                if n != 0 || now >= end { Some(n) } else { None }
-            }
-            Wait::Select => s.contexts[i].select.as_ref().unwrap().step(machine, kt),
             Wait::Flock(handle, operation) => {
                 let n = vfs::flock(handle, operation);
                 if n == -11 { None } else { Some(n) }
@@ -961,11 +859,7 @@ pub(super) fn schedule<A: crate::Core>(
             _ => None,
         };
         if let Some(result) = result {
-            if matches!(s.contexts[i].wait, Wait::Select) {
-                super::signals::finish_wait(&mut linux.signals, s.contexts[i].id);
-            }
             s.contexts[i].splice = None;
-            s.contexts[i].select = None;
             s.contexts[i].regs.rax = result as i64 as u64;
             s.contexts[i].wait = Wait::Ready;
         }
@@ -1089,30 +983,14 @@ pub(super) fn exec_state(s: &State) -> State {
 
 /// Timed waits retain their absolute expiry while other contexts run. A
 /// timerfd a waiter depends on contributes its next future expiry.
-pub(super) fn next_deadline(state: &State, now: u64) -> Option<u64> {
-    let fire = |fd: i32| match descriptor(state, fd) {
-        Some(Descriptor::Timer(timer)) => timer.lock().next_fire(now),
-        _ => None,
-    };
+pub(super) fn next_deadline(state: &State, _now: u64) -> Option<u64> {
     state.contexts.iter().filter_map(|context| match context.wait {
-        Wait::Epoll(epfd, _, _, end) => {
-            let watched = match descriptor(state, epfd) {
-                Some(Descriptor::Epoll(watches)) => watches.lock().iter()
-                    .filter(|w| w.enabled).filter_map(|w| fire(w.fd)).min(),
-                _ => None,
-            };
-            [(end != u64::MAX).then_some(end), watched].into_iter().flatten().min()
-        }
-        Wait::Sleep(end) | Wait::Futex(_, _, end) | Wait::Poll(_, _, end) =>
-            (end != u64::MAX).then_some(end),
-        Wait::Select => context.select.as_ref().unwrap().deadline(),
+        Wait::Futex(_, _, end) => (end != u64::MAX).then_some(end),
         _ => None,
     }).min()
 }
 pub(super) fn needs_poll(state: &State) -> bool {
-    state.contexts.iter().any(|context| matches!(context.wait,
-        Wait::Epoll(..) | Wait::Poll(..) | Wait::Select
-        | Wait::Flock(..)))
+    state.contexts.iter().any(|context| matches!(context.wait, Wait::Flock(..)))
 }
 
 pub(super) fn has_exited(state: &State) -> bool { !state.exited_tasks.is_empty() }
@@ -1135,7 +1013,6 @@ pub(super) fn wake_signal<A: crate::Core>(kt: &mut thread::KernelThread<A>, stat
         && !matches!(context.wait, Wait::Ready | Wait::Exited) {
         context.wait = Wait::Ready;
         context.splice = None;
-        context.select = None;
         context.regs.rax = (-4i64) as u64;
         if index == state.active && !state.parked { kt.vcpu.regs.rax = (-4i64) as u64; }
     }

@@ -55,6 +55,7 @@ pub(super) struct State {
     actions: [Action; 65],
     locals: BTreeMap<i32, Local>,
     frames: Vec<Frame>,
+    pub(super) delivery_count: u32,
 }
 impl Default for State {
     fn default() -> Self {
@@ -62,6 +63,7 @@ impl Default for State {
             actions: [Action::default(); 65],
             locals: BTreeMap::new(),
             frames: Vec::new(),
+            delivery_count: 0,
         }
     }
 }
@@ -460,6 +462,7 @@ fn deliver_frame<A: crate::Core>(
         base,
         regs: *regs,
     });
+    state.delivery_count = state.delivery_count.wrapping_add(1);
     state.locals.entry(tid).or_default().saved_wait_mask = None;
     state.locals.entry(tid).or_default().mask = (local.mask
         | action.mask

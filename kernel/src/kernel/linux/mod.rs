@@ -39,12 +39,11 @@ mod signals;
 mod proc_fd;
 mod script;
 mod close_range;
-mod select;
 mod timerfd;
 
 use crate::kernel::elf;
 use crate::kernel::thread;
-use crate::kernel::thread::{FdKind, PendingRead, PendingPoll, MAX_FDS};
+use crate::kernel::thread::{FdKind, MAX_FDS};
 use crate::kernel::vfs;
 use crate::Regs;
 use crate::compact_println;
@@ -144,9 +143,6 @@ pub struct LinuxState {
     pub tls_base: u32,
     pub tls_limit: u32,
     pub tls_limit_in_pages: bool,
-    pub pending_read: Option<PendingRead>,  // Blocked read on any fd kind
-    pub pending_poll: Option<PendingPoll>,  // Blocked poll on a pollfd array
-    pending_select:Option<select::Request>,
     pending_flock: Option<(i32, u32)>,
     pub wait_status_ptr: u64,            // Deferred wait4 status write
     pub wait_exit_code: i32,
@@ -200,9 +196,6 @@ impl LinuxState {
             tls_base: 0,
             tls_limit: 0,
             tls_limit_in_pages: false,
-            pending_read: None,
-            pending_poll: None,
-            pending_select:None,
             pending_flock: None,
             wait_status_ptr: 0,
             wait_exit_code: 0,
@@ -242,20 +235,15 @@ impl LinuxState {
     pub(crate) fn timer_due(&self, now: u64) -> bool { parent_death::due(self) || self.alarm_deadline(now).is_some_and(|end| end <= now) }
     pub(crate) fn expire_alarm(&mut self, now: u64) { self.alarm.expire(now); }
     pub(crate) fn alarm_deadline(&self, now: u64) -> Option<u64> {
-        [self.alarm.deadline(), async_io::next_deadline(&self.async_io, now),
-            self.pending_poll.as_ref().and_then(|poll| poll.deadline_ns),
-            self.pending_select.as_ref().and_then(|request| request.deadline())]
+        [self.alarm.deadline(), async_io::next_deadline(&self.async_io, now)]
             .into_iter().flatten().min()
     }
     pub(crate) fn needs_io_poll(&self) -> bool {
-        self.pending_poll.is_some() || self.pending_select.is_some()
-            || self.pending_flock.is_some()
+        self.pending_flock.is_some()
             || async_io::needs_poll(&self.async_io)
     }
     pub(crate) fn has_blocked_work(&self) -> bool {
-        self.pending_read.is_some() || self.pending_poll.is_some()
-            || self.pending_select.is_some()
-            || self.pending_flock.is_some()
+        self.pending_flock.is_some()
             || self.waiting_child.is_some()
             || async_io::parked(&self.async_io)
     }
@@ -531,12 +519,14 @@ fn handle_linux_rt_int3<A: crate::Core>(
         }
         3 => kt.tid,
         4 => {
-            // SYS_LINUX_TIME: IPC[0..8] = monotonic ms, IPC[8..16] = realtime unix secs
-            let mono_ms = machine.now() / 1_000_000;
+            // SYS_LINUX_TIME: IPC[0..8] = mono_ms, IPC[8..16] = realtime_sec, IPC[16..24] = mono_ns
+            let mono_ns = machine.now();
+            let mono_ms = mono_ns / 1_000_000;
             let realtime_sec = u64::from(crate::kernel::clock::rtc_unix_timestamp().unwrap_or(0));
             let ipc = machine.ipc();
             ipc[0..8].copy_from_slice(&mono_ms.to_le_bytes());
             ipc[8..16].copy_from_slice(&realtime_sec.to_le_bytes());
+            ipc[16..24].copy_from_slice(&mono_ns.to_le_bytes());
             0
         }
         5 => {
@@ -549,15 +539,37 @@ fn handle_linux_rt_int3<A: crate::Core>(
             }
         }
         6 => {
-            // SYS_LINUX_YIELD
-            async_io::schedule(machine, kt, linux, regs, true);
-            if let Some(action) = parent_death::poll(machine, kt, linux, regs)
-                .or_else(|| itimer::poll(machine, kt, linux, regs))
-            {
-                return action;
+            // SYS_LINUX_YIELD: a1=0 normal yield, a1=1 interruptible wait (a2=start_gen), a1=2 query delivery_count
+            if a1 == 2 {
+                linux.signals.delivery_count as i32
+            } else if a1 == 1 {
+                if linux.signals.delivery_count != a2 {
+                    -4
+                } else {
+                    regs.rax = (-4i64) as u64;
+                    if let Some(action) = parent_death::poll(machine, kt, linux, regs)
+                        .or_else(|| itimer::poll(machine, kt, linux, regs))
+                    {
+                        return action;
+                    }
+                    if linux.signals.delivery_count != a2 {
+                        regs.rax = (-4i64) as u64;
+                        return thread::KernelAction::Done;
+                    }
+                    regs.rax = 0;
+                    async_io::schedule(machine, kt, linux, regs, true);
+                    return thread::KernelAction::Yield;
+                }
+            } else {
+                regs.rax = 0;
+                if let Some(action) = parent_death::poll(machine, kt, linux, regs)
+                    .or_else(|| itimer::poll(machine, kt, linux, regs))
+                {
+                    return action;
+                }
+                async_io::schedule(machine, kt, linux, regs, true);
+                return thread::KernelAction::Yield;
             }
-            regs.rax = 0;
-            return thread::KernelAction::Yield;
         }
         7 => {
             // SYS_LINUX_RECORD_LOCK
@@ -1841,6 +1853,97 @@ fn handle_linux_rt_int3<A: crate::Core>(
                 }
             }
         }
+        45 => {
+            // SYS_LINUX_SCHED_GETAFFINITY
+            let mask = crate::kernel::parallel::cpu_mask::<A>().to_le_bytes();
+            machine.ipc()[0..8].copy_from_slice(&mask);
+            8
+        }
+        46 => {
+            // SYS_LINUX_POLL_ONCE: a1=nfds (<=512), IPC[0..nfds*8]=pollfd[]
+            let count = (a1 as usize).min(512);
+            let now = machine.now();
+            if regs.mode() == crate::UserMode::Mode64 {
+                async_io::poll_ipc(kt, &linux.async_io, now, machine.ipc(), count)
+            } else {
+                let ipc = machine.ipc();
+                let mut ready = 0i32;
+                for i in 0..count {
+                    let base = i * 8;
+                    let fd = i32::from_le_bytes(ipc[base..base + 4].try_into().unwrap());
+                    if fd < 0 {
+                        ipc[base + 6..base + 8].copy_from_slice(&0i16.to_le_bytes());
+                        continue;
+                    }
+                    let events = i16::from_le_bytes(ipc[base + 4..base + 6].try_into().unwrap());
+                    let revents = fd_readiness(kt, fd as usize, events);
+                    ipc[base + 6..base + 8].copy_from_slice(&revents.to_le_bytes());
+                    if revents != 0 { ready += 1; }
+                }
+                ready
+            }
+        }
+        47 => {
+            // SYS_LINUX_EPOLL_ONCE: a1=epfd, a2=max_events (<=341)
+            let epfd = a1 as i32;
+            let max = (a2 as usize).min(4096 / 12);
+            let now = machine.now();
+            async_io::epoll_ipc(kt, &mut linux.async_io, now, epfd, max, machine.ipc())
+        }
+        48 => {
+            // SYS_LINUX_PSELECT_ONCE: a1=nfds (<=1024), a2=set_bytes (<=128), a3=present_mask
+            let nfds = (a1 as usize).min(thread::MAX_FDS);
+            let size = (a2 as usize).min(thread::FD_SET_BYTES);
+            let present = regs.rdx as u32;
+            let ipc = machine.ipc();
+            let mut sets = [thread::FdSet::empty(); 3];
+            for i in 0..3 {
+                if present & (1 << i) != 0 && size != 0 {
+                    sets[i] = thread::FdSet::from_le_bytes(&ipc[i * 128..i * 128 + size]);
+                }
+            }
+            let mut output = [thread::FdSet::empty(); 3];
+            let mut count = 0i32;
+            let mut err = 0i32;
+            for fd in 0..nfds {
+                if sets.iter().all(|set| !set.contains(fd)) {
+                    continue;
+                }
+                let events = fd_readiness(kt, fd, 1 | 4 | 2);
+                if events & 32 != 0 {
+                    err = -EBADF;
+                    break;
+                }
+                for (i, mask) in [1 | 8 | 16, 4 | 8 | 16, 2].into_iter().enumerate() {
+                    if sets[i].contains(fd) && events & mask != 0 {
+                        output[i].set(fd, true);
+                        count += 1;
+                    }
+                }
+            }
+            if err < 0 {
+                err
+            } else {
+                for i in 0..3 {
+                    if present & (1 << i) != 0 && size != 0 {
+                        let bytes = output[i].to_le_bytes();
+                        ipc[i * 128..i * 128 + size].copy_from_slice(&bytes[..size]);
+                    }
+                }
+                count
+            }
+        }
+        49 => {
+            // SYS_LINUX_WAIT_MASK: a1=1 begin (IPC[0..8]=mask), a1=0 finish; returns delivery_count
+            let tid = async_io::current_id(&linux.async_io, kt.tid);
+            if a1 != 0 {
+                let mask = u64::from_le_bytes(machine.ipc()[0..8].try_into().unwrap());
+                signals::begin_wait(&mut linux.signals, tid, Some(mask));
+            } else {
+                signals::finish_wait(&mut linux.signals, tid);
+            }
+            linux.signals.delivery_count as i32
+        }
         0x100 => {
             // SYS_LINUX32_LEGACY: 32-bit syscall forwarded from Ring-3 linux-vdso32.so.
             let ipc = machine.ipc();
@@ -1915,34 +2018,6 @@ pub fn complete_pending_io<A: crate::Core>(machine: &mut A,
             kt.state = thread::ThreadState::Ready;
         }
         return;
-    }
-    if let Some(request)=linux.pending_select {
-        if let Some(result)=request.step(machine,kt) {regs.rax=result as i64 as u64;linux.pending_select=None;kt.state=thread::ThreadState::Ready;}
-        return;
-    }
-    if let Some(ref pr) = linux.pending_read {
-        if let thread::FdKind::PipeRead(idx) = pr.fd_kind {
-            let (buf_ptr, buf_len) = (pr.buf_ptr, pr.buf_len);
-            // buf_ptr is a GUEST virtual address — write through the
-            // guest-memory API (the blocked thread stayed the running tid, so
-            // its space is the active one). Deref'ing it as a host pointer
-            // worked on metal (ring-1 shares the space) but scribbled the
-            // host heap on the hosted backends — dash, which blocks inside
-            // read() (busybox polls first), was the reproducer.
-            let mut tmp = alloc::vec![0u8; buf_len];
-            if let Some(n) = crate::kernel::kpipe::read_event(idx, &mut tmp) {
-                regs.rax = if high_memory::copy_to(machine, buf_ptr, &tmp[..n]) { n as u64 } else { (-14i64) as u64 };
-                linux.pending_read = None;
-                kt.state = thread::ThreadState::Ready;
-            }
-        }
-    } else if let Some(ref pp) = linux.pending_poll {
-        let ready = run_poll(machine, kt, pp.fds_ptr, pp.nfds);
-        if ready > 0 || pp.deadline_ns.is_some_and(|end| crate::kernel::portio::now_ns() >= end) {
-            regs.rax = ready as u64;
-            linux.pending_poll = None;
-            kt.state = thread::ThreadState::Ready;
-        }
     }
 }
 
@@ -2048,8 +2123,6 @@ fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
         190 => sys_vfork(a),
         125 => sys_mprotect(machine, linux, a),
         158 => sys_sched_yield(kt, regs),
-        162 => sys_nanosleep(),
-        168 => sys_poll(machine, kt, linux, a, regs),
         174 => SyscallResult::val(0),
         175 => SyscallResult::val(0),
         186 => SyscallResult::val(0),
@@ -2059,8 +2132,6 @@ fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
         252 => sys_exit(machine, tid, a),
         258 => SyscallResult::val(kt.tid),
         270 => sys_thread_signal(a, true),
-        308 => select::call(machine,kt,linux,a,regs,false),
-        413 => select::call(machine,kt,linux,a,regs,true),
         _ => {
             note_unimplemented(nr, false);
             SyscallResult::val(-ENOSYS)
@@ -2072,7 +2143,6 @@ fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
 fn dispatch_nr_64<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, linux: &mut LinuxState, nr: u32, a: &Args, regs: &mut Regs) -> SyscallResult {
     let tid = kt.tid as usize;
     match nr {
-        7   => sys_poll(machine, kt, linux, a, regs),
         9   => high_memory::mmap(machine, kt, linux, a), // mmap: offset in bytes
         10  => if a.a0 >= high_memory::START { high_memory::change(machine, a, 1) } else { sys_mprotect(machine, linux, a) },
         11  => sys_munmap(machine, linux, a),
@@ -2081,7 +2151,6 @@ fn dispatch_nr_64<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread
         25  => sys_mremap(machine, linux, a),
         26  => shared_mapping::msync(linux, a),
         221 => SyscallResult::val(0),
-        35  => sys_nanosleep(),
         39  => SyscallResult::val(kt.tid),
         56  => sys_clone(machine, kt, linux, a, regs),
         57  => sys_fork(machine, kt, linux, a, regs),
@@ -2105,7 +2174,6 @@ fn dispatch_nr_64<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread
         218 => SyscallResult::val(kt.tid),
         231 => sys_exit(machine, tid, a),
         234 => sys_thread_signal(a, true),
-        270 => select::call(machine,kt,linux,a,regs,true),
         273 => SyscallResult::val(0),       // set_robust_list — no threads share
         294 => SyscallResult::val(-ENOSYS), // inotify_init1: no filesystem event queue yet
         334 => SyscallResult::val(-ENOSYS), // rseq — glibc falls back cleanly
@@ -3354,10 +3422,10 @@ pub(crate) fn debug_processes<A: crate::Core>(threads: &thread::ThreadTable<A>, 
                 thread::ThreadState::Blocked => "blocked", thread::ThreadState::Zombie => "zombie",
                 thread::ThreadState::Unused => "unused",
             };
-            crate::compact_dbg_println!("[LINUX TASK] tid={} comm={} state={} parent={} terminal_shared={} io={} parked={} read={} wait={} vfork_parent={} reap={}",
+            crate::compact_dbg_println!("[LINUX TASK] tid={} comm={} state={} parent={} terminal_shared={} io={} parked={} wait={} vfork_parent={} reap={}",
                 tid, core::str::from_utf8(task.kernel.comm_str()).unwrap_or("?"), state, task.kernel.parent_tid,
                 owner.is_some_and(|owner| owner.shares_terminal(linux)), linux.has_blocked_work(),
-                async_io::parked(&linux.async_io), linux.pending_read.is_some(),
+                async_io::parked(&linux.async_io),
                 linux.waiting_child.unwrap_or(-1), linux.vfork_parent.map_or(-1, |parent| parent as i32),
                 linux.reap_child.map_or(-1, |child| child as i32));
             async_io::debug_waits(&task.kernel, &linux.async_io);
@@ -3375,11 +3443,6 @@ fn sys_sched_yield<A: crate::Core>(_kt: &mut thread::KernelThread<A>, _regs: &mu
     // The manual `kt.vcpu.regs = *regs` save the old body did was dead: the live
     // `ctx.regs` is authoritative and `switch_to` materializes it on the way out.
     SyscallResult::act(0, thread::KernelAction::Yield)
-}
-
-/// nanosleep(162) — stub: yield once
-fn sys_nanosleep() -> SyscallResult {
-    SyscallResult::val(0)
 }
 
 pub(super) fn fd_readiness<A:crate::Core>(kt:&thread::KernelThread<A>,fd:usize,events:i16)->i16 {
@@ -3413,47 +3476,6 @@ pub(super) fn fd_readiness<A:crate::Core>(kt:&thread::KernelThread<A>,fd:usize,e
         }
     else {revents|=32;}
     revents
-}
-
-/// Evaluate a pollfd[] array once, writing revents and returning the
-/// number of fds with non-zero revents. Used by both sys_poll's first try
-/// and the event-loop's pending-poll retry.
-pub(crate) fn run_poll<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, fds_ptr: u64, nfds: usize) -> i32 {
-    let mut ready = 0i32;
-    for i in 0..nfds {
-        let base = fds_ptr + (i * 8) as u64;
-        let fd = machine.read::<i32>(base) as usize;
-        if fd>i32::MAX as usize {machine.write::<i16>(base+6,0);continue;}
-        let events = machine.read::<i16>(base + 4);
-        let mut revents: i16 = 0;
-        revents |= fd_readiness(kt,fd,events);
-        machine.write::<i16>(base + 6, revents);
-        if revents != 0 { ready += 1; }
-    }
-    ready
-}
-
-/// poll(168) — block until at least one monitored fd is ready (or timeout).
-fn sys_poll<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, linux: &mut LinuxState, a: &Args, regs: &mut Regs) -> SyscallResult {
-    let fds_ptr = a.a0;
-    let nfds = a.a1 as usize;
-    let timeout = a.a2 as i32;
-
-    let ready = run_poll(machine, kt, fds_ptr, nfds);
-    if ready > 0 || timeout == 0 {
-        return SyscallResult::val(ready);
-    }
-
-    // Block in place. The event-loop blocked-drain re-runs run_poll once
-    // bytes show up on the watched pipe(s). Same focus rules as sys_read:
-    // don't yield, since console keystrokes only land in the focused
-    // thread's pipe.
-    kt.vcpu.regs = *regs;
-    kt.state = thread::ThreadState::Blocked;
-    linux.pending_poll = Some(thread::PendingPoll { fds_ptr, nfds, timeout_ms: timeout,
-        deadline_ns: (timeout >= 0).then(|| crate::kernel::portio::now_ns().saturating_add(timeout as u64 * 1_000_000)),
-    });
-    SyscallResult { retval: 0, switch_to: None, action: None }
 }
 
 /// futex(202) — minimal. Single-threaded clients only reach WAIT when a lock is

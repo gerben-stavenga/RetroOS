@@ -177,22 +177,6 @@ impl FdKind {
     pub fn is_none(&self) -> bool { matches!(self, FdKind::None) }
 }
 
-/// A pending blocked read — generalized from stdin-only to any fd
-pub struct PendingRead {
-    pub fd_kind: FdKind,   // what we're reading from (PipeRead or ConsoleOut won't happen)
-    pub buf_ptr: u64,
-    pub buf_len: usize,
-}
-
-/// A pending blocked poll — re-evaluated on each event-loop tick until any
-/// monitored fd becomes ready or the timeout expires.
-pub struct PendingPoll {
-    pub fds_ptr: u64,    // user-space pointer to pollfd[]
-    pub nfds: usize,
-    pub timeout_ms: i32,   // -1 = infinite
-    pub deadline_ns: Option<u64>,
-}
-
 /// Thread state
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
