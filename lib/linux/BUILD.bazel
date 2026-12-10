@@ -1,6 +1,6 @@
 load("@rules_nasm//nasm:defs.bzl", "nasm_library")
 load("@rules_rust//rust:defs.bzl", "rust_static_library")
-load("//toolchain:host_transition.bzl", "host_artifact")
+load("//toolchain:host_transition.bzl", "host_artifact", "metal_artifact")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -66,6 +66,55 @@ genrule(
             $$3 == "__linux_rw_start"      { print "pub const LINUX_RW_START: usize = 0x" $$1 ";" }
             $$3 == "__linux_rt_stack_top"  { print "pub const LINUX_RT_STACK_TOP: usize = 0x" $$1 ";" }
             $$3 == "__linux_image_end"     { print "pub const LINUX_IMAGE_END: usize = 0x" $$1 ";" }
+        ' > $@
+    """,
+)
+
+nasm_library(
+    name = "vdso32_entry_obj",
+    srcs = ["vdso32_entry.asm"],
+    copts = ["-felf32"],
+)
+
+metal_artifact(
+    name = "linux_rt_lib_x86",
+    target = ":linux_rt_lib",
+)
+
+genrule(
+    name = "linux_vdso32",
+    srcs = [":vdso32_entry_obj", ":linux_rt_lib_x86", "vdso32.ld"],
+    outs = ["linux-vdso32.so"],
+    tools = ["@rust_toolchain_x86_64_linux//:rustc_lib"],
+    cmd = """
+        set -euo pipefail
+        LLD=$$(for f in $(locations @rust_toolchain_x86_64_linux//:rustc_lib); do
+            case "$$f" in */rust-lld) echo "$$f"; break ;; esac
+        done)
+        "$$LLD" -flavor gnu -m elf_i386 -shared \
+            -Bsymbolic \
+            --no-undefined \
+            --build-id=none \
+            -z max-page-size=4096 \
+            -T $(location vdso32.ld) \
+            $(location :vdso32_entry_obj) \
+            $(location :linux_rt_lib_x86) \
+            -o $@
+    """,
+)
+
+genrule(
+    name = "linux_vdso32_syms",
+    srcs = [":linux_vdso32"],
+    outs = ["linux_vdso32_syms.rs"],
+    cmd = """
+        set -euo pipefail
+        nm -n $(location :linux_vdso32) | awk '
+            $$3 == "linux_int80_entry"     { print "pub const LINUX32_INT80_ENTRY: usize = 0x" $$1 ";" }
+            $$3 == "linux32_vec_table"     { print "pub const LINUX32_VEC_TABLE: usize = 0x" $$1 ";" }
+            $$3 == "linux32_entry_far"     { print "pub const LINUX32_ENTRY_FAR: usize = 0x" $$1 ";" }
+            $$3 == "__linux32_rw_start"    { print "pub const LINUX32_RW_START: usize = 0x" $$1 ";" }
+            $$3 == "__linux32_image_end"   { print "pub const LINUX32_IMAGE_END: usize = 0x" $$1 ";" }
         ' > $@
     """,
 )

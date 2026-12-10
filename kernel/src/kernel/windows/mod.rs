@@ -32,7 +32,6 @@ use crate::Regs;
 use crate::kernel::thread;
 use alloc::{vec, vec::Vec};
 
-const GATE_VECTOR: u8 = 0x83;
 const DLL_BASE_FIRST: u32 = 0x1000_0000;
 const STACK_TOP: u32 = 0xbff0_0000;
 pub(super) const USER_LIMIT: u32 = 0xc000_0000;
@@ -381,9 +380,6 @@ impl WindowsState {
     }
     pub fn ldt(&self) -> &[u64] { &self.ldt }
     pub fn on_resume<A: crate::Core>(&mut self, machine: &mut A) {
-        if self.ldt.get(arch_abi::USER_INT_LDT_IDX).copied().unwrap_or(0) == 0 {
-            crate::kernel::user_int::install(machine, &mut self.ldt);
-        }
         machine.load_ldt(&self.ldt);
     }
     pub fn repaint_osd(&mut self) {
@@ -967,7 +963,7 @@ const API_SPECS: &[(&[u8], &[u8], Api, u32)] = &[
     (b"RETROOS", b"RetroUnsupported", Api::Unsupported, 4),
 ];
 
-/// Real DLL functions execute as guest code. Only explicit INT 83h exports
+/// Real DLL functions execute as guest code. Only explicit INT 3 exports
 /// register kernel gates, identically for startup imports and LoadLibrary.
 fn register_module_gates<A: crate::Core>(machine: &A, module: &Module, gates: &mut Vec<Gate>) -> Result<(), i32> {
     // Only RETROOS.DLL defines kernel gates; other DLL exports are guest code.
@@ -976,12 +972,12 @@ fn register_module_gates<A: crate::Core>(machine: &A, module: &Module, gates: &m
     let dll_name = module.name.strip_suffix(b".DLL").unwrap_or(&module.name);
     for export in image.exports().map_err(|_| 8)? {
         let address = module.base + export.rva;
-        if machine.read::<u16>(address as u64) != 0x83cd { continue; }
+        if machine.read::<u8>(address as u64) != 0xcc { continue; }
         let core = API_SPECS.iter().find(|(dll, name, _, _)|
             dll_name.eq_ignore_ascii_case(dll) && export.name == *name);
         let spec = core.map(|(_, name, api, bytes)| (*name, *api, *bytes));
         if let Some((name, api, arg_bytes)) = spec {
-            gates.push(Gate { return_ip: address + 2, api, arg_bytes, name });
+            gates.push(Gate { return_ip: address + 1, api, arg_bytes, name });
         }
     }
     Ok(())
@@ -1240,9 +1236,9 @@ fn exec_pe_common<A: crate::Core>(
     if state.callback_return == 0 {
         state.callback_return=0x7ff6_0000;
         machine.zero(state.callback_return as u64,4096);
-        machine.copy_to(state.callback_return as u64,&[0xcd,0x83]);
+        machine.copy_to(state.callback_return as u64,&[0xcc]);
         crate::kernel::memory::protect(machine, state.callback_return as usize/4096,1,false,true);
-        state.gates.push(Gate{return_ip:state.callback_return+2,api:Api::RetroWndProcReturn,arg_bytes:0,name:b"RetroWndProcReturn"});
+        state.gates.push(Gate{return_ip:state.callback_return+1,api:Api::RetroWndProcReturn,arg_bytes:0,name:b"RetroWndProcReturn"});
     }
     if main_header.subsystem == 3 {
         console::open_console(&mut state);
@@ -1635,7 +1631,10 @@ pub fn handle_event<A: crate::Core>(
         let vec = crate::kernel::user_int::pop_dpmi_vec_fallback(machine, state.ldt(), regs);
         return handle_event(machine, bios, kt, process, regs, crate::KernelEvent::SoftInt(vec));
     }
-    if matches!(event, crate::KernelEvent::SoftInt(3)) && regs.code_seg() == arch_abi::USER_CS {
+    if matches!(event, crate::KernelEvent::SoftInt(3))
+        && regs.code_seg() == arch_abi::USER_CS
+        && !state.gates.iter().any(|g| g.return_ip == regs.ip32())
+    {
         if regs.rax as u32 == crate::kernel::os_syscall::SYS_MODIFY_LDT
             && regs.rbx as u32 == 0
         {
@@ -1662,7 +1661,7 @@ pub fn handle_event<A: crate::Core>(
         crate::KernelEvent::Hlt if process.dos.is_some() => thread::KernelAction::Done,
         crate::KernelEvent::Irq => {
             if !threads::schedule(machine,state,regs) {kt.state=thread::ThreadState::Blocked;} thread::KernelAction::Done },
-        crate::KernelEvent::SoftInt(GATE_VECTOR) => {
+        crate::KernelEvent::SoftInt(3) => {
             let Some(gate) = state
                 .gates
                 .iter()

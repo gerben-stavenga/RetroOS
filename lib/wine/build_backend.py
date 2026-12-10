@@ -31,7 +31,7 @@ def main():
     if args.asm:
         text = args.dos.read_text() + "\n"
         for name, size in PRIVATE.items():
-            text += f"global {name}, _{name}@{size}\n{name}:\n_{name}@{size}: int 0x83\n"
+            text += f"global {name}, _{name}@{size}\n{name}:\n_{name}@{size}: int3\n"
         text += """
 ; Save the userspace callback continuation, including its SEH chain.
 global _RetroCallbackSave, _RetroCallbackRestore

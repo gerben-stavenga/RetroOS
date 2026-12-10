@@ -19,7 +19,6 @@ macro_rules! linux_trace {
 }
 
 mod high_memory;
-mod statfs;
 mod parent_death;
 pub(crate) mod process_group;
 pub(crate) use parent_death::{child_exited, parent_exited, notify_thread_exits};
@@ -43,7 +42,6 @@ mod system;
 mod signals;
 mod proc_fd;
 mod script;
-mod limits;
 mod close_range;
 mod message;
 mod select;
@@ -144,6 +142,7 @@ pub struct LinuxState {
     pub heap_end: usize,
     pub mmap_cursor: usize,
     pub vdso_base: usize,
+    pub vdso_size: usize,
     user_int_ldt: [u64; arch_abi::USER_INT_LDT_IDX + 1],
     high_mappings: high_memory::State,
     occupied_ranges: alloc::vec::Vec<(usize, usize)>,
@@ -204,6 +203,7 @@ impl LinuxState {
             heap_end: 0,
             mmap_cursor: crate::kernel::elf::USER_STACK_TOP - 0x0100_0000,
             vdso_base: 0,
+            vdso_size: 0,
             user_int_ldt: [0; arch_abi::USER_INT_LDT_IDX + 1],
             high_mappings: high_memory::State::new(),
             occupied_ranges: alloc::vec::Vec::new(),
@@ -325,9 +325,6 @@ impl LinuxState {
     /// Called on every swap-in (whether or not we're refocusing): rebind
     /// per-thread CPU state and finalize a deferred wait4 status write.
     pub fn on_resume<A: crate::Core>(&mut self, machine: &mut A) {
-        if self.user_int_ldt[arch_abi::USER_INT_LDT_IDX] == 0 {
-            self.user_int_ldt = crate::kernel::user_int::install_minimal(machine);
-        }
         machine.load_ldt(&self.user_int_ldt);
         if self.tls_entry >= 0 {
             machine.set_tls_entry(
@@ -500,7 +497,7 @@ pub fn handle_event<A: crate::Core>(
         KE::SoftInt(3)
             if linux.vdso_base != 0
                 && regs.frame.rip >= linux.vdso_base as u64
-                && regs.frame.rip < (linux.vdso_base + vdso::IMAGE_END) as u64 =>
+                && regs.frame.rip < (linux.vdso_base + linux.vdso_size) as u64 =>
         {
             handle_linux_rt_int3(machine, kt, linux, regs)
         }
@@ -508,9 +505,9 @@ pub fn handle_event<A: crate::Core>(
             vdso::enter_syscall64(machine, linux.vdso_base, kt.tid, regs);
             thread::KernelAction::Done
         }
-        // 32-bit user uses INT 0x80 (lands as SoftInt); 64-bit user uses the
-        // SYSCALL instruction (lands as Syscall). Both reach the same dispatch.
-        KE::SoftInt(0x80) | KE::Syscall => dispatch_action(machine, kt, linux, regs),
+        // 32-bit INT 0x80 enters linux-vdso32.so directly in Ring-3 via USER_INT_SEL;
+        // 64-bit SYSCALL lands here when not yet redirected to linux-vdso.so.
+        KE::Syscall => dispatch_action(machine, kt, linux, regs),
         KE::PageFault { .. } => unreachable!("PageFault handled in event loop"),
         _ => {
             // #UD → SIGILL (ILL_ILLOPN), #DB → SIGTRAP (TRAP_TRACE): both
@@ -596,6 +593,21 @@ fn handle_linux_rt_int3<A: crate::Core>(
                 }
                 Err(e) => e,
             }
+        }
+        3 => kt.tid,
+        0x100 => {
+            // SYS_LINUX32_LEGACY: 32-bit syscall forwarded from Ring-3 linux-vdso32.so.
+            let ipc = machine.ipc();
+            let nr32 = u32::from_le_bytes(ipc[0..4].try_into().unwrap());
+            let args = Args {
+                a0: u32::from_le_bytes(ipc[4..8].try_into().unwrap()) as u64,
+                a1: u32::from_le_bytes(ipc[8..12].try_into().unwrap()) as u64,
+                a2: u32::from_le_bytes(ipc[12..16].try_into().unwrap()) as u64,
+                a3: u32::from_le_bytes(ipc[16..20].try_into().unwrap()) as u64,
+                a4: u32::from_le_bytes(ipc[20..24].try_into().unwrap()) as u64,
+                a5: u32::from_le_bytes(ipc[24..28].try_into().unwrap()) as u64,
+            };
+            return dispatch_action_with(machine, kt, linux, regs, nr32, args);
         }
         _ => {
             return crate::kernel::os_syscall::dispatch(
@@ -751,6 +763,17 @@ fn note_unimplemented(nr: u32, wide: bool) {
 pub fn dispatch_action<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, linux: &mut LinuxState, regs: &mut Regs) -> thread::KernelAction {
     let args = extract_args(regs);
     let nr = regs.rax as u32;
+    dispatch_action_with(machine, kt, linux, regs, nr, args)
+}
+
+fn dispatch_action_with<A: crate::Core>(
+    machine: &mut A,
+    kt: &mut thread::KernelThread<A>,
+    linux: &mut LinuxState,
+    regs: &mut Regs,
+    nr: u32,
+    args: Args,
+) -> thread::KernelAction {
     let _sample = super::event_profile::SyscallScope::start(nr, regs.mode() == crate::UserMode::Mode64);
 
     let trace_call = crate::kernel::startup::trace_linux_syscall(nr, regs.mode() == crate::UserMode::Mode64);
@@ -841,8 +864,7 @@ fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
         33  => sys_access(machine, &kt.fds[..], &mut kt.vcpu, linux, a),
         39 => sys_path_mutation(machine, &kt.fds[..], linux, a, 39),
         60 => sys_umask(linux, a),
-        99 | 100 => statfs::call(machine, kt, linux, a, false, nr == 100, false),
-        268 | 269 => statfs::call(machine, kt, linux, a, false, nr == 269, true),
+        // statfs/fstatfs/statfs64/fstatfs64 handled in Ring-3 linux-vdso32.so
         296 => sys_mkdirat(machine, kt, linux, a),
         42  => sys_pipe(machine, kt, a, false),
         45  => sys_brk(machine, linux, a),
@@ -878,7 +900,7 @@ fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
         114 => sys_wait4(machine, kt, a, regs),
         120 => sys_clone(machine, kt, linux, a, regs),
         190 => sys_vfork(a),
-        122 => sys_uname(machine, &mut kt.vcpu, a, false),
+        // uname(122) handled in Ring-3 linux-vdso32.so
         125 => sys_mprotect(machine, linux, a),
         140 => sys_llseek(machine, kt, a),
         146 => sys_writev(machine, kt, a, false),
@@ -914,14 +936,13 @@ fn dispatch_nr<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>
         305 => sys_readlinkat(machine, kt, linux, a),
         331 => sys_pipe(machine, kt, a, true),
         172 => parent_death::prctl(machine, kt, linux, a),
-        191 => limits::getrlimit(machine, a, false),
-        340 => limits::prlimit(machine, kt, a),
+        // ugetrlimit(191) / prlimit64(340) handled in Ring-3 linux-vdso32.so
         436 => close_range::call(kt, linux, a),
         308 => select::call(machine,kt,linux,a,regs,false),
         413 => select::call(machine,kt,linux,a,regs,true),
         345 => message::sendmmsg(machine,kt,a,false),
         318 => vsyscall::getcpu(machine, a, kt.execution_cpu),
-        116 => system::sysinfo(machine, a, false),
+        // sysinfo(116) handled in Ring-3 linux-vdso32.so
         355 => sys_getrandom(machine, kt, linux, a),
         320 => sys_utimensat(machine, kt, linux, a, false),
         412 => sys_utimensat(machine, kt, linux, a, true),
@@ -965,7 +986,7 @@ fn dispatch_nr_64<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread
         25  => sys_mremap(machine, linux, a),
         26  => shared_mapping::msync(linux, a),
         28  => madvise::call(machine, linux, a),
-        137 | 138 => statfs::call(machine, kt, linux, a, true, nr == 138, false),
+        // statfs/fstatfs handled in Ring-3 linux-vdso.so
         // fadvise64(221) is advisory.
         332 => sys_statx(machine, kt, linux, a),
         221 => SyscallResult::val(0),
@@ -981,7 +1002,7 @@ fn dispatch_nr_64<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread
         59  => sys_execve(machine, kt, linux, a, regs),
         60  => sys_exit(machine, tid, a),
         61  => sys_wait4(machine, kt, a, regs),
-        63  => sys_uname(machine, &mut kt.vcpu, a, true),
+        // uname(63) handled in Ring-3 linux-vdso.so
         72 if matches!(a.a1, 5..=7) => record_lock::call(machine, kt, linux, a, true),
         72  => sys_fcntl(kt, a),
         73 => sys_flock(kt, linux, a),
@@ -1037,11 +1058,10 @@ fn dispatch_nr_64<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread
         294 => SyscallResult::val(-ENOSYS), // inotify_init1: no filesystem event queue yet
         334 => SyscallResult::val(-ENOSYS), // rseq — glibc falls back cleanly
         439 => sys_faccessat(machine, &kt.fds[..], linux, a),
-        97 => limits::getrlimit(machine, a, true),
-        302 => limits::prlimit(machine, kt, a),
+        // getrlimit(97) / prlimit64(302) handled in Ring-3 linux-vdso.so
         436 => close_range::call(kt, linux, a),
         309 => vsyscall::getcpu(machine, a, kt.execution_cpu),
-        99 => system::sysinfo(machine, a, true),
+        // sysinfo(99) handled in Ring-3 linux-vdso.so
         318 => sys_getrandom(machine, kt, linux, a),
         // Sockets (x86-64 direct numbering).
         41  => sys_socket(kt, a.a0, a.a1, a.a2),
@@ -1327,15 +1347,18 @@ fn exec_elf_source_into<A: crate::Core>(machine: &mut A, threads: &mut thread::T
         ])
     };
 
-    let vdso_base = if want_64 {
-        if let Some(base) = vdso::install(machine, loaded.max_vaddr, &mut occupied_ranges) {
+    let mut user_int_ldt = [0u64; arch_abi::USER_INT_LDT_IDX + 1];
+    let (vdso_base, vdso_size) = if want_64 {
+        if let Some(base) = vdso::install64(machine, loaded.max_vaddr, &mut occupied_ranges) {
             extra_auxv.push((33, base)); // AT_SYSINFO_EHDR
-            base
+            (base, vdso::IMAGE64_END)
         } else {
-            0
+            (0, 0)
         }
+    } else if let Some(base) = vdso::install32(machine, loaded.max_vaddr, &mut occupied_ranges, &mut user_int_ldt) {
+        (base, vdso::IMAGE32_SIZE)
     } else {
-        0
+        (0, 0)
     };
 
     process_group::exec(current.kernel.tid);
@@ -1352,6 +1375,9 @@ fn exec_elf_source_into<A: crate::Core>(machine: &mut A, threads: &mut thread::T
         l.heap_end = loaded.max_vaddr;
         l.mmap_cursor = elf::USER_STACK_TOP - 0x0100_0000;
         l.vdso_base = vdso_base;
+        l.vdso_size = vdso_size;
+        l.user_int_ldt = user_int_ldt;
+        l.on_resume(machine);
         l.high_mappings = high_memory::State::new();
         let canonical = vfs::canonical_path(path);
         l.set_exec_path(canonical.as_deref().unwrap_or(path));
@@ -1487,6 +1513,8 @@ pub(crate) fn handle_fork<A: crate::Core>(
         cl.heap_end = pl.heap_end;
         cl.mmap_cursor = pl.mmap_cursor;
         cl.vdso_base = pl.vdso_base;
+        cl.vdso_size = pl.vdso_size;
+        cl.user_int_ldt = pl.user_int_ldt;
         cl.high_mappings = pl.high_mappings.clone();
         cl.occupied_ranges = pl.occupied_ranges.clone();
         cl.shared_mappings = pl.shared_mappings.fork();
@@ -1537,6 +1565,8 @@ pub(crate) fn release_vfork<A: crate::Core>(machine: &mut A, threads: &mut threa
         pl.heap_end = cl.heap_end;
         pl.mmap_cursor = cl.mmap_cursor;
         pl.vdso_base = cl.vdso_base;
+        pl.vdso_size = cl.vdso_size;
+        pl.user_int_ldt = cl.user_int_ldt;
         pl.high_mappings = cl.high_mappings.clone();
         pl.occupied_ranges = cl.occupied_ranges.clone();
         let mappings = cl.shared_mappings.fork();
@@ -3005,22 +3035,6 @@ pub(crate) fn debug_processes<A: crate::Core>(threads: &thread::ThreadTable<A>, 
             parent_death::debug_state(linux, task.kernel.tid);
         }
     }
-}
-
-/// uname(122 / x86-64 63)
-fn sys_uname<A: crate::Core>(machine: &mut A, _vcpu: &mut Regs, a: &Args, want_64: bool) -> SyscallResult {
-    let buf = a.a0;
-    if buf == 0 { return SyscallResult::val(-EFAULT); }
-
-    // Linux struct old_utsname: 6 fields, 65 bytes each
-    machine.zero(buf, 65 * 6);
-    let machine_name: &[u8] = if want_64 { b"x86_64" } else { b"i686" };
-    let fields: [&[u8]; 6] = [b"Linux", b"retroos", b"5.0.0", b"#1", machine_name, b"(none)"];
-    for (i, s) in fields.iter().enumerate() {
-        let n = s.len().min(64);
-        machine.copy_to(buf + (i * 65) as u64, &s[..n]);
-    }
-    SyscallResult::val(0)
 }
 
 /// _llseek(140) — 64-bit lseek

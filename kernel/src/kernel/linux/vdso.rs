@@ -1,18 +1,27 @@
-//! Combined Linux vDSO + Ring-3 Linux syscall runtime (`linux-vdso.so.1`).
+//! Combined Linux vDSO + Ring-3 Linux syscall runtime (`linux-vdso.so` / `linux-vdso32.so`).
 //!
-//! Mapped into every 64-bit Linux process (`AT_SYSINFO_EHDR`). Exports
-//! `__vdso_clock_gettime` (fast RDTSC when calibrated, syscall fallback
-//! otherwise) and `linux_syscall64_entry` for Ring-3 Linux syscall handling.
-const IMAGE: &[u8] = include_bytes!(env!("RETROOS_VDSO64"));
+//! - 64-bit Linux processes map `linux-vdso.so` (`AT_SYSINFO_EHDR`), exporting
+//!   `__vdso_clock_gettime` and `linux_syscall64_entry`.
+//! - 32-bit Linux processes map `linux-vdso32.so` and point `USER_INT_SEL`
+//!   directly at `LINUX32_VEC_TABLE`, so `INT 0x80` enters Ring-3 directly
+//!   with no kernel trampoline.
+const IMAGE64: &[u8] = include_bytes!(env!("RETROOS_VDSO64"));
+const IMAGE32: &[u8] = include_bytes!(env!("RETROOS_VDSO32"));
 const PAGE: usize = 4096;
 
 include!(env!("RETROOS_VDSO64_SYMS"));
+include!(env!("RETROOS_VDSO32_SYMS"));
 
-pub(super) const IMAGE_END: usize = LINUX_IMAGE_END;
+pub(super) const IMAGE64_END: usize = LINUX_IMAGE_END;
+pub(super) const IMAGE32_SIZE: usize = if IMAGE32.len() > LINUX32_IMAGE_END {
+    IMAGE32.len().next_multiple_of(PAGE)
+} else {
+    LINUX32_IMAGE_END
+};
 
-/// Install the combined `linux-vdso.so` image (RX text + RW data/stack) into
-/// the current 64-bit Linux address space and return its base address.
-pub(super) fn install<A: crate::Core>(
+/// Install the combined 64-bit `linux-vdso.so` image (RX text + RW data/stack)
+/// into the current 64-bit Linux address space and return its base address.
+pub(super) fn install64<A: crate::Core>(
     machine: &mut A,
     floor: usize,
     occupied: &mut alloc::vec::Vec<(usize, usize)>,
@@ -27,8 +36,8 @@ pub(super) fn install<A: crate::Core>(
         occupied,
     )?;
     crate::kernel::memory::fresh(machine, base / PAGE, total_pages);
-    let copy_len = IMAGE.len().min(LINUX_IMAGE_END);
-    machine.copy_to(base as u64, &IMAGE[..copy_len]);
+    let copy_len = IMAGE64.len().min(LINUX_IMAGE_END);
+    machine.copy_to(base as u64, &IMAGE64[..copy_len]);
     if let Some((epoch, multiplier)) = crate::kernel::platform::user_tsc_clock() {
         machine.write::<u64>((base + LINUX_CLOCK_DATA) as u64, epoch);
         machine.write::<u64>((base + LINUX_CLOCK_DATA + 8) as u64, multiplier);
@@ -36,6 +45,35 @@ pub(super) fn install<A: crate::Core>(
     crate::kernel::memory::protect(machine, base / PAGE, rx_pages, false, true);
     crate::kernel::memory::protect(machine, (base + LINUX_RW_START) / PAGE, rw_pages, true, false);
     occupied.push((base, base + LINUX_IMAGE_END));
+    Some(base)
+}
+
+/// Install the 32-bit `linux-vdso32.so` image into the current 32-bit Linux
+/// address space, patch its `INT 0x80` far-jump target, and install its
+/// `USER_INT_SEL` LDT descriptor pointing directly to `LINUX32_VEC_TABLE`.
+pub(super) fn install32<A: crate::Core>(
+    machine: &mut A,
+    floor: usize,
+    occupied: &mut alloc::vec::Vec<(usize, usize)>,
+    ldt: &mut [u64; arch_abi::USER_INT_LDT_IDX + 1],
+) -> Option<usize> {
+    let total_pages = IMAGE32_SIZE / PAGE;
+    let base = super::file_mapping::allocate_below(
+        super::elf::USER_STACK_TOP - 0x0100_0000,
+        floor,
+        IMAGE32_SIZE,
+        occupied,
+    )?;
+    crate::kernel::memory::fresh(machine, base / PAGE, total_pages);
+    machine.copy_to(base as u64, IMAGE32);
+    let far_off = (base + LINUX32_INT80_ENTRY) as u32;
+    let far_cs = arch_abi::USER_CS;
+    machine.write::<u32>((base + LINUX32_ENTRY_FAR) as u64, far_off);
+    machine.write::<u16>((base + LINUX32_ENTRY_FAR + 4) as u64, far_cs);
+    crate::kernel::memory::protect(machine, base / PAGE, total_pages, false, true);
+    ldt[arch_abi::USER_INT_LDT_IDX] =
+        crate::kernel::user_int::code32_desc((base + LINUX32_VEC_TABLE) as u32, 0x0FFF);
+    occupied.push((base, base + IMAGE32_SIZE));
     Some(base)
 }
 

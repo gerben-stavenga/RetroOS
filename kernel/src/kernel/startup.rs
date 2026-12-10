@@ -1974,7 +1974,7 @@ fn event_loop<A: crate::Core>(
                 super::memory::ensure_ipc(machine);
                 scheduled = true;
             }
-            let mut kevent = if let Some(event) = threads[ctx.tid].kernel.pending_event.take() {
+            let kevent = if let Some(event) = threads[ctx.tid].kernel.pending_event.take() {
                 event
             } else if threads[ctx.tid].personality.timer_due(machine.now()) {
                 crate::KernelEvent::Irq
@@ -1988,15 +1988,6 @@ fn event_loop<A: crate::Core>(
                 ctx.device_cycles = super::dos::planar::collect();
                 super::gp_monitor::resolve(machine, &mut ctx.regs, event)
             };
-            if matches!(kevent, crate::KernelEvent::SoftInt(3))
-                && let Some(vec) = super::user_int::translate_trampoline_int3(
-                    machine,
-                    threads[ctx.tid].personality.ldt(),
-                    &mut ctx.regs,
-                )
-            {
-                kevent = crate::KernelEvent::SoftInt(vec);
-            }
             let peers_pending = threads.active_ids().any(|tid| threads[tid].kernel.pending_event.is_some());
             let thread = ctx.thread(threads);
             let clock_read = matches!(&thread.personality, thread::Personality::Linux(_))
