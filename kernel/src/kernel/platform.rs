@@ -932,6 +932,14 @@ impl SharedPages {
             }
         }
     }
+
+    pub(crate) fn map_range(
+        &self, machine: &mut impl Core, page_offset: usize, count: usize,
+    ) {
+        assert!(page_offset + count <= self.0.pages);
+        let base = unsafe { core::ptr::NonNull::new_unchecked(self.0.base.as_ptr().add(page_offset * 4096)) };
+        unsafe { map_shared_pages(machine, page_offset, base, count); }
+    }
 }
 
 /// Borrow shared allocation pages into a user view. Ownership remains with the

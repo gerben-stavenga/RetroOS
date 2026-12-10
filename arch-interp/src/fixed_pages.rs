@@ -150,3 +150,8 @@ pub(crate) fn ipc_ptr() -> *mut [u8; 4096] {
         _ => panic!("Memory::ipc called before ensure_ipc on active space"),
     }
 }
+
+/// Host pointer to the active space's 4 KiB landing scratch page (`SCRATCH_VA`).
+pub(crate) fn scratch_ptr() -> *const [u8; 4096] {
+    crate::phys::frame_ptr(base_frame() + LANDING_PAGES as u64) as *const [u8; 4096]
+}

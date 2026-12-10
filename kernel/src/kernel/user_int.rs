@@ -33,23 +33,20 @@ pub fn pop_dpmi_vec_fallback<A: crate::Core>(
     regs: &mut Regs,
 ) -> u8 {
     let ss = regs.stack_seg();
-    let (ss_base, ss_big) = if ss & 4 != 0 {
+    let ss_big = if ss & 4 != 0 {
         let idx = (ss >> 3) as usize;
         let desc = ldt.get(idx).copied().unwrap_or(0);
-        let base = (((desc >> 16) & 0xFFFF)
-            | (((desc >> 32) & 0xFF) << 16)
-            | (((desc >> 56) & 0xFF) << 24)) as u32;
-        (base, (desc & (1u64 << 54)) != 0)
+        (desc & (1u64 << 54)) != 0
     } else {
-        (0, true)
+        true
     };
     let raw_esp = regs.sp32();
     let sp = if ss_big { raw_esp } else { raw_esp & 0xFFFF };
-    let frame_addr = ss_base.wrapping_add(sp) as u64;
-    let vec = (machine.read::<u32>(frame_addr) & 0xFF) as u8;
-    let caller_eip = machine.read::<u32>(frame_addr + 4);
-    let caller_cs = machine.read::<u32>(frame_addr + 8);
-    let caller_eflags = machine.read::<u32>(frame_addr + 12);
+    let ipc = machine.ipc();
+    let vec = (u32::from_le_bytes(ipc[4048..4052].try_into().unwrap()) & 0xFF) as u8;
+    let caller_eip = u32::from_le_bytes(ipc[4052..4056].try_into().unwrap());
+    let caller_cs = u32::from_le_bytes(ipc[4056..4060].try_into().unwrap());
+    let caller_eflags = u32::from_le_bytes(ipc[4060..4064].try_into().unwrap());
     regs.set_ip32(caller_eip);
     regs.set_cs32(caller_cs & 0xFFFF);
     let host_bits = eflags::VM_FLAG | eflags::VIF_FLAG | eflags::VIP_FLAG | eflags::IOPL_MASK | eflags::IF_FLAG;
@@ -72,20 +69,17 @@ pub fn pop_dpmi_chain_fallback<A: crate::Core>(
     regs: &mut Regs,
 ) -> u8 {
     let ss = regs.stack_seg();
-    let (ss_base, ss_big) = if ss & 4 != 0 {
+    let ss_big = if ss & 4 != 0 {
         let idx = (ss >> 3) as usize;
         let desc = ldt.get(idx).copied().unwrap_or(0);
-        let base = (((desc >> 16) & 0xFFFF)
-            | (((desc >> 32) & 0xFF) << 16)
-            | (((desc >> 56) & 0xFF) << 24)) as u32;
-        (base, (desc & (1u64 << 54)) != 0)
+        (desc & (1u64 << 54)) != 0
     } else {
-        (0, true)
+        true
     };
     let raw_esp = regs.sp32();
     let sp = if ss_big { raw_esp } else { raw_esp & 0xFFFF };
-    let frame_addr = ss_base.wrapping_add(sp) as u64;
-    let vec = (machine.read::<u32>(frame_addr) & 0xFF) as u8;
+    let ipc = machine.ipc();
+    let vec = (u32::from_le_bytes(ipc[4048..4052].try_into().unwrap()) & 0xFF) as u8;
     if ss_big {
         regs.set_sp32(sp.wrapping_add(4));
     } else {

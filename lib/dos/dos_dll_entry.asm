@@ -201,22 +201,12 @@ L_int31_fallback:
 ; 0x0900: Non-0x31 vector fallback pop stub in USER_INT_SEL.
 times (0x0900 - ($ - _dpmi_vec_table)) db 0x90
 L_dpmi_vec_fallback_pop:
-    o16 pop gs
-    o16 pop fs
-    o16 pop es
-    o16 pop ds
-    popad
-    jmp near L_dpmi_vec_fallback
+    jmp near L_dpmi_vec_fallback_pop_body
 
 ; 0x0920: Chainable default BIOS handler fallback pop stub in USER_INT_SEL.
 times (0x0920 - ($ - _dpmi_vec_table)) db 0x90
 L_dpmi_chain_fallback_pop:
-    o16 pop gs
-    o16 pop fs
-    o16 pop es
-    o16 pop ds
-    popad
-    jmp near L_dpmi_chain_fallback
+    jmp near L_dpmi_chain_fallback_pop_body
 
 ; 0x0940: Return trampoline for PM16 hooked interrupt handlers (IRETW / RETF 2).
 times (0x0940 - ($ - _dpmi_vec_table)) db 0x90
@@ -239,6 +229,52 @@ L_pm16_hook_return:
     pop eax
     add esp, 4
     iretd
+
+; 0x09A0: Copy fallback frame to IPC_VA[4048..4064] before popping & trapping.
+times (0x09A0 - ($ - _dpmi_vec_table)) db 0x90
+L_dpmi_vec_fallback_pop_body:
+    mov ax, USER_DS
+    mov gs, ax
+    mov ax, ss
+    lar eax, eax
+    test eax, 0x00400000
+    mov eax, esp
+    jnz .v32
+    movzx eax, sp
+.v32:
+    mov edx, dword [ss:eax + 40]
+    mov dword [gs:0xBFFF8FD0], edx
+    mov edx, dword [ss:eax + 44]
+    mov dword [gs:0xBFFF8FD4], edx
+    mov edx, dword [ss:eax + 48]
+    mov dword [gs:0xBFFF8FD8], edx
+    mov edx, dword [ss:eax + 52]
+    mov dword [gs:0xBFFF8FDC], edx
+    o16 pop gs
+    o16 pop fs
+    o16 pop es
+    o16 pop ds
+    popad
+    jmp near L_dpmi_vec_fallback
+
+L_dpmi_chain_fallback_pop_body:
+    mov ax, USER_DS
+    mov gs, ax
+    mov ax, ss
+    lar eax, eax
+    test eax, 0x00400000
+    mov eax, esp
+    jnz .c32
+    movzx eax, sp
+.c32:
+    mov edx, dword [ss:eax + 40]
+    mov dword [gs:0xBFFF8FD0], edx
+    o16 pop gs
+    o16 pop fs
+    o16 pop es
+    o16 pop ds
+    popad
+    jmp near L_dpmi_chain_fallback
 
 ; 0x0E00: Rust target for BIOS.ROM's pm_vbe_entry trampoline.
 times (0x0E00 - ($ - _dpmi_vec_table)) db 0x90
@@ -342,6 +378,14 @@ _dpmi_vec_common:
     je .to_rust
     cmp eax, 0x2F
     je .to_rust
+    mov edx, dword [ss:ebp + 20]
+    mov dword [gs:0xBFFF8FD0], edx
+    mov edx, dword [ss:ebp + 24]
+    mov dword [gs:0xBFFF8FD4], edx
+    mov edx, dword [ss:ebp + 28]
+    mov dword [gs:0xBFFF8FD8], edx
+    mov edx, dword [ss:ebp + 32]
+    mov dword [gs:0xBFFF8FDC], edx
     pop eax
     mov gs, ax
     pop ebp

@@ -186,7 +186,12 @@ impl SbDevice {
     /// begins the transfer. The caller then re-arms the real controller from
     /// the programming retained by the virtual 8237.
     fn present<A: crate::Core>(
-        self, machine: &mut A, card: Sb16, vpic: &mut IrqLines, irq: u8,
+        self,
+        machine: &mut A,
+        card: Sb16,
+        vpic: &mut IrqLines,
+        irq: u8,
+        low_mem: crate::kernel::memory::SharedPages,
     ) -> Self {
         let Self::Emulated(mut shadow) = self else {
             panic!("SB already owns the card");
@@ -200,7 +205,7 @@ impl SbDevice {
         // (a DSP is write-only), so hand that state to the driver and let it
         // put the silicon there.
         let st = shadow.core.dsp_state();
-        let mut pt = NativeSb::adopt(machine, card, st, shadow.core.mixer_index(), pending);
+        let mut pt = NativeSb::adopt(machine, card, st, shadow.core.mixer_index(), pending, low_mem);
         pt.restore_fm(machine, shadow.core.fm_registers());
         shadow.core.set_native_fm(true);
         Self::Native { pt, shadow }
@@ -349,10 +354,15 @@ impl SoundBlaster {
     /// The mirror of `VgaAdapter::present`, and for the same reason — the guest
     /// must not be able to tell that its card changed identity underneath it.
     pub fn adopt_card<A: crate::Core>(
-        &mut self, machine: &mut A, dma: &mut Dma8237, vpic: &mut IrqLines, card: Sb16,
+        &mut self,
+        machine: &mut A,
+        dma: &mut Dma8237,
+        vpic: &mut IrqLines,
+        card: Sb16,
+        low_mem: crate::kernel::memory::SharedPages,
     ) {
         let dev = core::mem::replace(&mut self.device, SbDevice::Emulated(EmulatedSb::new()));
-        self.device = dev.present(machine, card, vpic, self.blaster.irq);
+        self.device = dev.present(machine, card, vpic, self.blaster.irq, low_mem);
         self.maybe_remap(machine, dma);
     }
 

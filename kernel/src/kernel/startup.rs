@@ -1989,7 +1989,8 @@ fn event_loop<A: crate::Core>(
                     core::time::Duration::from_nanos(loan_deadline.unwrap().saturating_sub(machine.now())));
                 super::memory::replenish(machine, supply);
                 ctx.device_cycles = super::dos::planar::collect();
-                super::gp_monitor::resolve(machine, &mut ctx.regs, event)
+                let kevent = crate::KernelEvent::from_arch(event, &ctx.regs);
+                super::gp_monitor::restore_unhandled(machine, &mut ctx.regs, kevent)
             };
             let peers_pending = threads.active_ids().any(|tid| threads[tid].kernel.pending_event.is_some());
             let thread = ctx.thread(threads);

@@ -58,9 +58,9 @@ fn scratch_base() -> usize {
     native_memory().expect("native BIOS scratch layout").scratch_base
 }
 
-fn prepare_bios_int10<A: Core>(machine: &mut A, regs: &mut Regs) {
+fn prepare_bios_int10(scratch: &crate::kernel::memory::SharedPages, regs: &mut Regs) {
     let base = scratch_base();
-    machine.write::<[u8; 4]>(base as u64, [0xCD, 0x10, 0xCD, 0x31]);
+    scratch.copy_to(0, &[0xCD, 0x10, 0xCD, 0x31]);
     *regs = Regs::empty();
     regs.frame = crate::Frame64 {
         rip: 0,
@@ -461,6 +461,7 @@ enum PhysicalVideoState { Legacy, Vbe(PhysicalVbeState) }
 struct NativeBiosWorkspace<A: Core> {
     /// Persistent firmware view, used only for native video-ROM calls.
     bios_vcpu: Vcpu<A>,
+    scratch: crate::kernel::memory::SharedPages,
     fx: A::Fx,
     modes: Vec<crate::kernel::platform::VbeMode>,
     state_bytes: Option<usize>,
@@ -537,6 +538,8 @@ impl<A: Core> NativeBiosWorkspace<A> {
         // Firmware outside this address space sees the same IVT, BDA and EBDA.
         map_physical(machine, 0, 1, 0, 0);
         reset(machine, 1, memory.conventional_pages - 1);
+        let scratch = crate::kernel::memory::SharedPages::allocate(SCRATCH_BYTES / crate::PAGE_SIZE);
+        scratch.map(machine, memory.scratch_base / crate::PAGE_SIZE, SCRATCH_BYTES / crate::PAGE_SIZE, true);
 
         // Keep the EBDA and other firmware storage at the top of conventional RAM live.
         let first = memory.conventional_pages;
@@ -551,6 +554,7 @@ impl<A: Core> NativeBiosWorkspace<A> {
 
         Some(Self {
             bios_vcpu: Vcpu::new(Regs::empty(), bios_space),
+            scratch,
             fx: machine.clean_fx_template(),
             modes: Vec::new(),
             state_bytes: None,
@@ -685,17 +689,17 @@ impl<A: Core> NativeBiosWorkspace<A> {
 
     /// The private firmware BDA must describe EGAFIX's final mode too. The DOS
     /// personality maintains its own BDA separately, after this operation.
-    fn fix_legacy_bda(&mut self, machine: &mut A, mode: u8) {
-        machine.switch_fx(&mut self.fx);
-        let caller = machine.activate(core::mem::take(&mut self.bios_vcpu.space));
+    fn fix_legacy_bda(&mut self, _machine: &mut A, mode: u8) {
         let mode = match mode & 0x7F { 0 => 1, 2 => 3, 5 => 4, 0x0F => 0x10, m => m };
-        machine.write::<u8>(0x449, mode);
-        machine.write::<u16>(0x44A, if matches!(mode, 1 | 4 | 0x0D) { 40 } else { 80 });
-        machine.write::<u16>(0x44C, match mode { 1 => 0x800, 3 => 0x1000, 0x10 => 0x8000, _ => 0x4000 });
-        machine.write::<u8>(0x484, 24);
-        if mode == 0x10 { machine.write::<u16>(0x485, 14); }
-        machine.switch_fx(&mut self.fx);
-        self.bios_vcpu.space = machine.activate(caller);
+        let cols: u16 = if matches!(mode, 1 | 4 | 0x0D) { 40 } else { 80 };
+        let page_size: u16 = match mode { 1 => 0x800, 3 => 0x1000, 0x10 => 0x8000, _ => 0x4000 };
+        crate::kernel::platform::write_physical_frame(0, 0x449, &[mode]);
+        crate::kernel::platform::write_physical_frame(0, 0x44A, &cols.to_le_bytes());
+        crate::kernel::platform::write_physical_frame(0, 0x44C, &page_size.to_le_bytes());
+        crate::kernel::platform::write_physical_frame(0, 0x484, &[24]);
+        if mode == 0x10 {
+            crate::kernel::platform::write_physical_frame(0, 0x485, &14u16.to_le_bytes());
+        }
     }
 
     /// Set a legacy (00h..FFh) or VBE (100h and above) mode through the
@@ -874,7 +878,7 @@ impl<A: Core> NativeBiosWorkspace<A> {
         machine.switch_fx(&mut self.fx);
         let caller_space = machine.activate(core::mem::take(&mut self.bios_vcpu.space));
         let io = crate::kernel::io_policy::bios_display(display);
-        let completed = call_bank(machine, &mut regs, bank, &io);
+        let completed = call_bank(machine, &self.scratch, &mut regs, bank, &io);
         machine.switch_fx(&mut self.fx);
         self.bios_vcpu.space = machine.activate(caller_space);
         completed
@@ -1139,7 +1143,7 @@ impl<A: Core> NativeBiosWorkspace<A> {
                     if current_bank != Some(bank) {
                         let bank_sample = crate::kernel::osd_profile::Sample::start(machine);
                         let mut regs = self.bios_vcpu.regs;
-                        call_bank(machine, &mut regs, bank, &io)?;
+                        call_bank(machine, &self.scratch, &mut regs, bank, &io)?;
                         bank_sample.finish(machine, crate::kernel::osd_profile::Stage::Bank, 0);
                         *bank_state = bank;
                         current_bank = Some(bank);
@@ -1383,6 +1387,40 @@ impl<A: Core> NativeBiosWorkspace<A> {
         selected
     }
 
+    fn copy_to_workspace(&self, address: usize, buffer: &[u8]) {
+        let sb = scratch_base();
+        if address >= sb && address + buffer.len() <= sb + SCRATCH_BYTES {
+            self.scratch.copy_to(address - sb, buffer);
+        } else {
+            let mut off = 0;
+            while off < buffer.len() {
+                let a = address + off;
+                let pg = (a >> 12) as u64;
+                let pg_off = a & 0xFFF;
+                let n = (4096 - pg_off).min(buffer.len() - off);
+                crate::kernel::platform::write_physical_frame(pg, pg_off, &buffer[off..off + n]);
+                off += n;
+            }
+        }
+    }
+
+    fn copy_from_workspace(&self, address: usize, buffer: &mut [u8]) {
+        let sb = scratch_base();
+        if address >= sb && address + buffer.len() <= sb + SCRATCH_BYTES {
+            self.scratch.copy_from(address - sb, buffer);
+        } else {
+            let mut off = 0;
+            while off < buffer.len() {
+                let a = address + off;
+                let pg = (a >> 12) as u64;
+                let pg_off = a & 0xFFF;
+                let n = (4096 - pg_off).min(buffer.len() - off);
+                crate::kernel::platform::read_physical_frame(pg, pg_off, &mut buffer[off..off + n]);
+                off += n;
+            }
+        }
+    }
+
     fn call_buffer(
         &mut self,
         machine: &mut A,
@@ -1393,21 +1431,26 @@ impl<A: Core> NativeBiosWorkspace<A> {
         machine.switch_fx(&mut self.fx);
         let caller_space = machine.activate(core::mem::take(&mut self.bios_vcpu.space));
         let request = *regs;
-        prepare_bios_int10(machine, regs);
+        prepare_bios_int10(&self.scratch, regs);
         let frame = regs.frame;
         *regs = request;
         regs.frame = frame;
         match &transfer {
-            BiosTransfer::Input(address, buffer) => machine.copy_to((*address) as u64, buffer),
-            BiosTransfer::InOut(address, buffer) => machine.copy_to((*address) as u64, buffer),
+            BiosTransfer::Input(address, buffer) => self.copy_to_workspace(*address, buffer),
+            BiosTransfer::InOut(address, buffer) => self.copy_to_workspace(*address, buffer),
             BiosTransfer::None | BiosTransfer::Output(..) => {}
         }
         let io = crate::kernel::io_policy::bios_display(bios_display);
-        let completed = run_bios_int10(machine, regs, &io);
+        let mut mem = crate::kernel::gp_monitor::NativeBiosMem {
+            scratch_base: scratch_base(),
+            scratch_bytes: SCRATCH_BYTES,
+            scratch: &self.scratch,
+        };
+        let completed = run_bios_int10(machine, regs, &io, &mut mem);
         if completed.is_ok() {
             match &mut transfer {
                 BiosTransfer::Output(address, buffer) | BiosTransfer::InOut(address, buffer) => {
-                    machine.copy_from((*address) as u64, buffer);
+                    self.copy_from_workspace(*address, buffer);
                 }
                 BiosTransfer::None | BiosTransfer::Input(..) => {}
             }
@@ -1417,12 +1460,8 @@ impl<A: Core> NativeBiosWorkspace<A> {
         completed
     }
 
-    fn read_workspace(&mut self, machine: &mut A, address: usize, output: &mut [u8]) {
-        machine.switch_fx(&mut self.fx);
-        let caller_space = machine.activate(core::mem::take(&mut self.bios_vcpu.space));
-        machine.copy_from(address as u64, output);
-        machine.switch_fx(&mut self.fx);
-        self.bios_vcpu.space = machine.activate(caller_space);
+    fn read_workspace(&mut self, _machine: &mut A, address: usize, output: &mut [u8]) {
+        self.copy_from_workspace(address, output);
     }
 
 }
@@ -1660,29 +1699,31 @@ impl crate::kernel::platform::VgaCap {
     }
 }
 
-fn run_bios_int10<A: Core>(
+fn run_bios_int10<A: Core, M: crate::kernel::gp_monitor::BiosMem>(
     machine: &mut A,
     regs: &mut Regs,
     io: &arch_abi::IoPolicy,
+    mem: &mut M,
 ) -> Result<(), BiosError> {
-    run_bios(machine, regs, io, |regs, event| {
+    run_bios(machine, regs, io, mem, |regs, event| {
         matches!(event, crate::KernelEvent::SoftInt(0x31))
             && usize::from(regs.code_seg()) == scratch_base() >> 4
             && regs.ip32() == 4
     })
 }
 
-fn run_bios<A: Core>(
+fn run_bios<A: Core, M: crate::kernel::gp_monitor::BiosMem>(
     machine: &mut A,
     regs: &mut Regs,
     io: &arch_abi::IoPolicy,
+    mem: &mut M,
     returned: impl Fn(&Regs, &crate::KernelEvent) -> bool,
 ) -> Result<(), BiosError> {
     crate::kernel::memory::service(machine);
     loop {
         let (event, supply) = machine.execute(regs, io, core::time::Duration::from_millis(10));
         crate::kernel::memory::replenish(machine, supply);
-        let event = crate::kernel::gp_monitor::resolve(machine, regs, event);
+        let event = crate::kernel::gp_monitor::resolve_bios(machine, regs, event, mem);
         if returned(regs, &event) {
             return Ok(());
         }
@@ -1714,15 +1755,21 @@ fn run_bios<A: Core>(
 
 fn call_bank<A: Core>(
     machine: &mut A,
+    scratch: &crate::kernel::memory::SharedPages,
     regs: &mut Regs,
     bank: u16,
     io: &arch_abi::IoPolicy,
 ) -> Result<(), BiosError> {
-    prepare_bios_int10(machine, regs);
+    prepare_bios_int10(scratch, regs);
     regs.rax = 0x4F05;
     regs.rbx = 0;
     regs.rdx = u64::from(bank);
-    run_bios_int10(machine, regs, io)?;
+    let mut mem = crate::kernel::gp_monitor::NativeBiosMem {
+        scratch_base: scratch_base(),
+        scratch_bytes: SCRATCH_BYTES,
+        scratch,
+    };
+    run_bios_int10(machine, regs, io, &mut mem)?;
     let status = regs.rax as u16;
     if status == 0x004F { Ok(()) } else { Err(BiosError::Rejected(status)) }
 }

@@ -145,6 +145,10 @@ impl Memory for Interp {
     fn ipc(&mut self) -> &mut [u8; arch_abi::PAGE_SIZE] {
         unsafe { &mut *crate::fixed_pages::ipc_ptr() }
     }
+
+    fn landing_scratch(&self) -> &[u8; arch_abi::PAGE_SIZE] {
+        unsafe { &*crate::fixed_pages::scratch_ptr() }
+    }
 }
 
 #[cfg(all(feature = "tcg", test))]

@@ -114,35 +114,9 @@ impl compact_fmt::Format for FmtEvent {
     }
 }
 
-pub use kernel::memory::GuestBytes;
-/// Kernel operations include replenishing user backing between bounded arch calls.
-pub trait Core: arch_abi::Core + GuestBytes {
-    /// Real-mode `INT vector`: push FLAGS (virtual IF in the IF slot), CS, IP
-    /// on the VM86 stack and enter IVT[vector] with the virtual IF and TF
-    /// clear.
-    fn reflect_vm86_int(&mut self, regs: &mut Regs, vector: u8);
-}
-impl<A: arch_abi::Core + arch_abi::GuestBytes> Core for A {
-    fn reflect_vm86_int(&mut self, regs: &mut Regs, vector: u8) {
-        use arch_abi::eflags::{IF_FLAG, TF_FLAG, VIF_FLAG};
-        kernel::memory::service(self);
-        let ivt = u64::from(vector) * 4;
-        let new_ip = arch_abi::GuestBytes::read::<u16>(self, ivt);
-        let new_cs = arch_abi::GuestBytes::read::<u16>(self, ivt + 2);
-        let f = regs.flags32();
-        let flags = (f & !(IF_FLAG | VIF_FLAG)) | if f & VIF_FLAG != 0 { IF_FLAG } else { 0 };
-        let ss_base = u32::from(regs.stack_seg()) << 4;
-        let mut sp = regs.sp32() as u16;
-        for word in [flags as u16, regs.code_seg(), regs.ip32() as u16] {
-            sp = sp.wrapping_sub(2);
-            arch_abi::GuestBytes::write::<u16>(self, u64::from(ss_base.wrapping_add(u32::from(sp))), word);
-        }
-        regs.set_sp32((regs.sp32() & !0xFFFF) | u32::from(sp));
-        regs.clear_flag32(VIF_FLAG | TF_FLAG);
-        regs.set_cs32(u32::from(new_cs));
-        regs.set_ip32(u32::from(new_ip));
-    }
-}
+/// Kernel operations execute on an `arch_abi::Core` without `GuestBytes`.
+pub trait Core: arch_abi::Core {}
+impl<A: arch_abi::Core> Core for A {}
 
 pub use kernel::startup::startup;
 pub use kernel::platform::{set_host_env, DebugSink, HostEnv};

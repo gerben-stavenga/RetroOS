@@ -93,6 +93,12 @@ impl Memory for Interp {
             _ => panic!("Memory::ipc called before ensure_ipc on active space"),
         })
     }
+    fn landing_scratch(&self) -> &[u8; arch_abi::PAGE_SIZE] {
+        setup::with(|cpu| match fast_resolve(cpu, arch_abi::landing::SCRATCH_VA, false) {
+            FastPath::Ready(p) => unsafe { &*(p as *const [u8; arch_abi::PAGE_SIZE]) },
+            _ => panic!("Memory::landing_scratch called before landing page install"),
+        })
+    }
 }
 
 #[cfg(test)]

@@ -79,6 +79,8 @@ pub struct NativeSb {
     bound_len: u32,
     bound_vpage: usize,
     bound_pages: usize,
+    bound_phys_page: u64,
+    low_mem: crate::kernel::memory::SharedPages,
     /// Set while the binding is detached for a background task switch
     /// (`sb_suspend`); `sb_resume` re-materializes it.
     suspended: bool,
@@ -103,7 +105,7 @@ impl NativeSb {
         machine.outb(self.card.base + 0x04, self.mixer_idx);
     }
 
-    fn new(card: Sb16) -> Self {
+    fn new(card: Sb16, low_mem: crate::kernel::memory::SharedPages) -> Self {
         Self {
             card,
             // QEMU's YM3812 aliases its upper ports onto the lower bank.
@@ -113,6 +115,8 @@ impl NativeSb {
             notified_irq: 0,
             bound_chan: 0xFF, bound_host: 0xFF,
             bound_gpa: 0, bound_len: 0, bound_vpage: 0, bound_pages: 0,
+            bound_phys_page: 0,
+            low_mem,
             suspended: false, last_gen: [0; 8],
         }
     }
@@ -204,7 +208,12 @@ impl NativeSb {
     /// 8237 still holds the guest's programming, and the next `arm` re-arms
     /// the real controller from it.
     pub fn adopt<A: crate::Core>(
-        machine: &mut A, card: Sb16, st: sound::sb::DspState, mixer_idx: u8, pending: u8,
+        machine: &mut A,
+        card: Sb16,
+        st: sound::sb::DspState,
+        mixer_idx: u8,
+        pending: u8,
+        low_mem: crate::kernel::memory::SharedPages,
     ) -> Self {
         let base = card.base;
         let mixer = |machine: &mut A, index: u8| {
@@ -255,7 +264,7 @@ impl NativeSb {
             st.rate, st.bits, if st.stereo { "stereo" } else { "mono" },
             if st.single { "single" } else { "auto" }, st.block, st.speaker, st.playing
         );
-        let mut native = Self::new(card);
+        let mut native = Self::new(card, low_mem);
         native.mixer_idx = mixer_idx;
         machine.outb(base + 0x04, mixer_idx);
         native.carried_irq = pending;
@@ -552,23 +561,27 @@ impl NativeSb {
             let buf_pages = if is16 { 32usize } else { 16usize };
             if win_pgoff as usize + num_pages > buf_pages { return false; }
             let span = num_pages * 0x1000;
-            // Snapshot the guest's pre-filled content — whole pages, so the
-            // unrelated neighbour bytes on partial end pages survive.
-            let mut snap = alloc::vec![0u8; span];
-            machine.copy_from(vbase as u64, &mut snap);
+            if vbase + span > 0x110000 { return false; }
+            // Snapshot the guest's pre-filled content from low_mem into the
+            // physical ISA DMA channel buffer before aliasing the guest pages.
+            let mut page_buf = [0u8; 4096];
+            for i in 0..num_pages {
+                self.low_mem.copy_from(vbase + i * 4096, &mut page_buf);
+                crate::kernel::platform::write_physical_frame(bufpage + win_pgoff + i as u64, 0, &page_buf);
+            }
             // Free the guest's original frames, then alias the range onto
             // the channel buffer with CACHE_DISABLE — externally owned, so
             // COW-fork and address-space teardown both leave it intact.
             crate::kernel::memory::reset(machine, vbase >> 12, num_pages);
             crate::kernel::memory::map_physical(machine,
                 vbase >> 12, num_pages, bufpage + win_pgoff, PTE_CACHE_DISABLE);
-            machine.copy_to(vbase as u64, &snap);
             self.bound_chan  = chan as u8;
             self.bound_host  = host as u8;
             self.bound_gpa   = gpa;
             self.bound_len   = len;
             self.bound_vpage = vbase >> 12;
             self.bound_pages = num_pages;
+            self.bound_phys_page = bufpage + win_pgoff;
         }
 
         program_real_8237(machine, host as u8, phys, len, mode, is16);
@@ -585,18 +598,19 @@ impl NativeSb {
     pub fn unbind<A: crate::Core>(&mut self, machine: &mut A) {
         if self.bound_gpa == 0 { return; }
         let vbase = self.bound_vpage << 12;
-        let span  = self.bound_pages * 0x1000;
-        let mut snap = alloc::vec![0u8; span];
-        machine.copy_from(vbase as u64, &mut snap);
-        crate::kernel::memory::fresh(machine,
-            self.bound_vpage, self.bound_pages);
-        machine.copy_to(vbase as u64, &snap);
+        let mut page_buf = [0u8; 4096];
+        for i in 0..self.bound_pages {
+            crate::kernel::platform::read_physical_frame(self.bound_phys_page + i as u64, 0, &mut page_buf);
+            self.low_mem.copy_to(vbase + i * 4096, &page_buf);
+        }
+        self.low_mem.map_range(machine, self.bound_vpage, self.bound_pages);
         self.bound_chan  = 0xFF;
         self.bound_host  = 0xFF;
         self.bound_gpa   = 0;
         self.bound_len   = 0;
         self.bound_vpage = 0;
         self.bound_pages = 0;
+        self.bound_phys_page = 0;
     }
 
     /// Task switched to the background: detach the alias (the channel

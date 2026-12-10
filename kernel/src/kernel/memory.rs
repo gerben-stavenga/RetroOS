@@ -1,7 +1,6 @@
 //! Kernel-owned physical pages supplied to arch as owned batches.
 #![forbid(unsafe_code)]
 use crate::Core;
-use bytemuck::Pod;
 use super::phys_mm;
 use arch_abi::page_supply::{OwnedPage, PageInput, SupplyStatus, SUPPLY_CAPACITY, FAULT_PAGES};
 #[thread_local]
@@ -287,87 +286,4 @@ pub fn map_dos_memory<A: Core>(machine: &mut A) {
 pub fn map_text_screen<A: Core>(machine: &mut A) {
     if let Some(frame) = super::platform::text_frame() { map_physical(machine, 0xb8, 8, frame, 0); }
     else { fresh(machine, 0xb8, 8); }
-}
-
-/// Kernel transfers supply explicit backing for page-bounded user accesses.
-/// They never use or replenish the execution fault reserve.
-pub trait GuestBytes {
-    /// Copy a high user buffer without narrowing its address. False means EFAULT.
-    fn high_copy(&mut self, address: u64, bytes: &mut [u8], to_user: bool) -> bool;
-    fn copy_from(&self, address: u64, bytes: &mut [u8]);
-    fn copy_to(&mut self, address: u64, bytes: &[u8]);
-    fn read<T: Pod>(&self, address: u64) -> T {
-        let mut value = T::zeroed();
-        self.copy_from(address, bytemuck::bytes_of_mut(&mut value));
-        value
-    }
-    fn write<T: bytemuck::NoUninit>(&mut self, address: u64, value: T) {
-        self.copy_to(address, bytemuck::bytes_of(&value));
-    }
-    fn copy_cstr(&self, address: u64, bytes: &mut [u8]) -> usize {
-        for (i, byte) in bytes.iter_mut().enumerate() {
-            let value = self.read::<u8>(address + i as u64);
-            if value == 0 { return i; }
-            *byte = value;
-        }
-        bytes.len()
-    }
-    fn zero(&mut self, mut address: u64, mut length: usize) {
-        let zeros = [0; 4096];
-        while length != 0 {
-            let n = length.min(4096);
-            self.copy_to(address, &zeros[..n]);
-            address += n as u64;
-            length -= n;
-        }
-    }
-    fn copy_within(&mut self, src: u64, dst: u64, len: usize) {
-        let mut buffer = [0; 4096];
-        let mut remaining = len;
-        while remaining != 0 {
-            let n = remaining.min(buffer.len());
-            let offset = if dst > src { remaining - n } else { len - remaining };
-            self.copy_from(src + offset as u64, &mut buffer[..n]);
-            self.copy_to(dst + offset as u64, &buffer[..n]);
-            remaining -= n;
-        }
-    }
-}
-impl<A: arch_abi::Core + arch_abi::GuestBytes> GuestBytes for A {
-    fn high_copy(&mut self, mut address: u64, mut bytes: &mut [u8], to_user: bool) -> bool {
-        while !bytes.is_empty() {
-            let n = bytes.len().min(4096 - (address as usize & 4095));
-            let (part, rest) = bytes.split_at_mut(n);
-            let pages = input_pages(5);
-            let (result, unused) = if to_user {
-                arch_abi::GuestBytes::copy_to(self, address, part, pages)
-            } else { arch_abi::GuestBytes::copy_from(self, address, part, pages) };
-            keep_input(unused);
-            if result.is_none() { return false; }
-            address += n as u64;
-            bytes = rest;
-        }
-        true
-    }
-    fn copy_from(&self, mut address: u64, mut bytes: &mut [u8]) {
-        while !bytes.is_empty() {
-            let n = bytes.len().min(4096 - (address as usize & 4095));
-            let (part, rest) = bytes.split_at_mut(n);
-            let (result, unused) = arch_abi::GuestBytes::copy_from(self, address, part, input_pages(5));
-            keep_input(unused);
-            result.expect("inaccessible guest read");
-            address += n as u64;
-            bytes = rest;
-        }
-    }
-    fn copy_to(&mut self, mut address: u64, mut bytes: &[u8]) {
-        while !bytes.is_empty() {
-            let n = bytes.len().min(4096 - (address as usize & 4095));
-            let (result, unused) = arch_abi::GuestBytes::copy_to(self, address, &bytes[..n], input_pages(5));
-            keep_input(unused);
-            result.expect("inaccessible guest write");
-            address += n as u64;
-            bytes = &bytes[n..];
-        }
-    }
 }

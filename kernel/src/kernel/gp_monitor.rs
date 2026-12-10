@@ -20,17 +20,78 @@ use arch_abi::{Regs, UserMode, X86};
 use instruction::IoSize;
 use crate::KernelEvent;
 
-use super::memory::GuestBytes;
+use super::memory::SharedPages;
+
+/// Byte-level access to a real-mode BIOS workspace's low 1 MiB memory.
+pub(crate) trait BiosMem {
+    fn read_u8(&self, addr: u32) -> u8;
+    fn write_u8(&mut self, addr: u32, val: u8);
+    fn read_u16(&self, addr: u32) -> u16 {
+        u16::from_le_bytes([self.read_u8(addr), self.read_u8(addr.wrapping_add(1))])
+    }
+    fn read_u32(&self, addr: u32) -> u32 {
+        u32::from_le_bytes([
+            self.read_u8(addr),
+            self.read_u8(addr.wrapping_add(1)),
+            self.read_u8(addr.wrapping_add(2)),
+            self.read_u8(addr.wrapping_add(3)),
+        ])
+    }
+    fn write_u16(&mut self, addr: u32, val: u16) {
+        let b = val.to_le_bytes();
+        self.write_u8(addr, b[0]);
+        self.write_u8(addr.wrapping_add(1), b[1]);
+    }
+    fn write_u32(&mut self, addr: u32, val: u32) {
+        let b = val.to_le_bytes();
+        for (i, &byte) in b.iter().enumerate() {
+            self.write_u8(addr.wrapping_add(i as u32), byte);
+        }
+    }
+}
+
+/// Real-mode memory view over `NativeBiosWorkspace` (physical page 0 + scratch
+/// `SharedPages` + physical EBDA/ROM).
+pub(crate) struct NativeBiosMem<'a> {
+    pub scratch_base: usize,
+    pub scratch_bytes: usize,
+    pub scratch: &'a SharedPages,
+}
+
+impl BiosMem for NativeBiosMem<'_> {
+    fn read_u8(&self, addr: u32) -> u8 {
+        let a = addr as usize;
+        let mut b = [0u8; 1];
+        if a >= self.scratch_base && a < self.scratch_base + self.scratch_bytes {
+            self.scratch.copy_from(a - self.scratch_base, &mut b);
+        } else if a < 0x10_0000 {
+            super::platform::read_physical_frame((a >> 12) as u64, a & 0xFFF, &mut b);
+        }
+        b[0]
+    }
+    fn write_u8(&mut self, addr: u32, val: u8) {
+        let a = addr as usize;
+        let b = [val];
+        if a >= self.scratch_base && a < self.scratch_base + self.scratch_bytes {
+            self.scratch.copy_to(a - self.scratch_base, &b);
+        } else if a < 0x10_0000 {
+            super::platform::write_physical_frame((a >> 12) as u64, a & 0xFFF, &b);
+        }
+    }
+}
 
 /// What VM86 code reads from CR0 (`mov r32, cr0`): PE, ET, PG.
 const VM86_CR0: u32 = 0x8000_0011;
 
 /// Turn an unhandled reflected exception (`landing::UNHANDLED_VA`) back into
 /// the client's original registers and `KernelEvent`, and turn a handler-less
-/// `#GP` fault into the event its instruction stands for. Any other event
-/// passes through. `KernelEvent::Irq` asks the caller to resume the guest (the
-/// instruction completed, or a virtual interrupt became deliverable).
-pub fn resolve<A: crate::Core>(machine: &mut A, regs: &mut Regs, event: arch_abi::KernelEvent) -> KernelEvent {
+/// `#GP` fault into the event its instruction stands for (native BIOS only).
+pub(crate) fn resolve_bios<A: crate::Core, M: BiosMem>(
+    machine: &mut A,
+    regs: &mut Regs,
+    event: arch_abi::KernelEvent,
+    mem: &mut M,
+) -> KernelEvent {
     let event = KernelEvent::from_arch(event, regs);
     let event = restore_unhandled(machine, regs, event);
     if !matches!(event, KernelEvent::Fault) || regs.int_num != 13 || regs.err_code != 0
@@ -40,7 +101,7 @@ pub fn resolve<A: crate::Core>(machine: &mut A, regs: &mut Regs, event: arch_abi
     }
     super::memory::service(machine);
     let pending = regs.flags32() & (VIF_FLAG | VIP_FLAG) == VIF_FLAG | VIP_FLAG;
-    match decode(machine, regs) {
+    match decode::<A, M>(mem, regs) {
         Some(KernelEvent::Fault) | None if pending => KernelEvent::Irq,
         Some(event) => event,
         None => KernelEvent::Irq,
@@ -66,7 +127,8 @@ pub(crate) fn restore_unhandled<A: crate::Core>(machine: &mut A, regs: &mut Regs
                 core::mem::size_of::<Regs>(),
             )
         };
-        machine.copy_from(arch_abi::landing::FAULT64_RECORD_VA, bytes);
+        let off = (arch_abi::landing::FAULT64_RECORD_VA - arch_abi::landing::SCRATCH_VA) as usize;
+        bytes.copy_from_slice(&machine.landing_scratch()[off..off + bytes.len()]);
         *regs = saved;
         return if vector == 14 {
             KernelEvent::PageFault { addr: regs.cr2 }
@@ -77,8 +139,9 @@ pub(crate) fn restore_unhandled<A: crate::Core>(machine: &mut A, regs: &mut Regs
     if regs.mode() != UserMode::Mode32 || regs.code_seg() != arch_abi::USER_CS {
         return event;
     }
+    let off = (arch_abi::landing::GP_RECORD_VA - arch_abi::landing::SCRATCH_VA) as usize;
     let mut bytes = [0u8; arch_abi::landing::GP_RECORD_BYTES];
-    machine.copy_from(arch_abi::landing::GP_RECORD_VA, &mut bytes);
+    bytes.copy_from_slice(&machine.landing_scratch()[off..off + arch_abi::landing::GP_RECORD_BYTES]);
     let g = arch_abi::landing::GpRecord::from_bytes(&bytes);
     regs.frame.rip = u64::from(g.eip);
     regs.frame.cs = u64::from(g.cs);
@@ -155,31 +218,31 @@ impl Stack {
         }
     }
 
-    fn push<A: GuestBytes>(&self, machine: &mut A, regs: &mut Regs, wide: bool, val: u32) {
+    fn push<M: BiosMem>(&self, mem: &mut M, regs: &mut Regs, wide: bool, val: u32) {
         let sp = self.sp(regs).wrapping_sub(if wide { 4 } else { 2 });
         self.set_sp(regs, sp);
-        let at = u64::from(self.base.wrapping_add(self.sp(regs)));
-        if wide { machine.write::<u32>(at, val) } else { machine.write::<u16>(at, val as u16) }
+        let at = self.base.wrapping_add(self.sp(regs));
+        if wide { mem.write_u32(at, val) } else { mem.write_u16(at, val as u16) }
     }
 
-    fn pop<A: GuestBytes>(&self, machine: &mut A, regs: &mut Regs, wide: bool) -> u32 {
+    fn pop<M: BiosMem>(&self, mem: &M, regs: &mut Regs, wide: bool) -> u32 {
         let sp = self.sp(regs);
-        let at = u64::from(self.base.wrapping_add(sp));
-        let val = if wide { machine.read::<u32>(at) } else { u32::from(machine.read::<u16>(at)) };
+        let at = self.base.wrapping_add(sp);
+        let val = if wide { mem.read_u32(at) } else { u32::from(mem.read_u16(at)) };
         self.set_sp(regs, sp.wrapping_add(if wide { 4 } else { 2 }));
         val
     }
 }
 
 /// Real-mode `INT vector` through the IVT.
-fn vm86_int<A: GuestBytes>(machine: &mut A, regs: &mut Regs, stack: &Stack, vector: u8) {
-    let ivt = u64::from(vector) * 4;
-    let ip = machine.read::<u16>(ivt);
-    let cs = machine.read::<u16>(ivt + 2);
+fn vm86_int<M: BiosMem>(mem: &mut M, regs: &mut Regs, stack: &Stack, vector: u8) {
+    let ivt = u32::from(vector) * 4;
+    let ip = mem.read_u16(ivt);
+    let cs = mem.read_u16(ivt + 2);
     let flags = guest_flags(regs);
-    stack.push(machine, regs, false, flags);
-    stack.push(machine, regs, false, u32::from(regs.code_seg()));
-    stack.push(machine, regs, false, regs.ip32() & 0xFFFF);
+    stack.push(mem, regs, false, flags);
+    stack.push(mem, regs, false, u32::from(regs.code_seg()));
+    stack.push(mem, regs, false, regs.ip32() & 0xFFFF);
     regs.clear_flag32(VIF_FLAG | eflags::TF_FLAG);
     regs.set_cs32(u32::from(cs));
     regs.set_ip32(u32::from(ip));
@@ -208,16 +271,16 @@ fn vm86_cr0(regs: &mut Regs, opcode: u8, modrm: u8) -> bool {
 }
 
 /// Decode and complete the instruction. `None`: completed, resume.
-fn decode<A: X86 + GuestBytes>(machine: &mut A, regs: &mut Regs) -> Option<KernelEvent> {
+fn decode<A: X86, M: BiosMem>(mem: &mut M, regs: &mut Regs) -> Option<KernelEvent> {
     use KernelEvent as E;
     let vm86 = regs.mode() == UserMode::VM86;
     let (cs_base, cs32) = view::<A>(regs, regs.code_seg());
     let (ss_base, ss32) = view::<A>(regs, regs.stack_seg());
     let stack = Stack { base: ss_base, wide_sp: ss32 };
     let ip = regs.ip32();
-    let byte = |machine: &A, i: u32| -> u8 {
+    let byte = |mem: &M, i: u32| -> u8 {
         let off = ip.wrapping_add(i);
-        machine.read::<u8>(u64::from(cs_base.wrapping_add(if cs32 { off } else { off & 0xFFFF })))
+        mem.read_u8(cs_base.wrapping_add(if cs32 { off } else { off & 0xFFFF }))
     };
     let advance = |regs: &mut Regs, n: u32| {
         let next = ip.wrapping_add(n);
@@ -229,7 +292,7 @@ fn decode<A: X86 + GuestBytes>(machine: &mut A, regs: &mut Regs) -> Option<Kerne
     let mut addr_size = false;
     let mut rep = false;
     let opcode = loop {
-        let b = byte(machine, len);
+        let b = byte(mem, len);
         len += 1;
         match b {
             0x66 => op_size = true,
@@ -260,7 +323,7 @@ fn decode<A: X86 + GuestBytes>(machine: &mut A, regs: &mut Regs) -> Option<Kerne
 
     match opcode {
         0x0F => {
-            let (op, modrm) = (byte(machine, len), byte(machine, len + 1));
+            let (op, modrm) = (byte(mem, len), byte(mem, len + 1));
             if !vm86_cr0(regs, op, modrm) {
                 return Some(E::Fault);
             }
@@ -275,19 +338,19 @@ fn decode<A: X86 + GuestBytes>(machine: &mut A, regs: &mut Regs) -> Option<Kerne
         0x9C if vm86 => {
             advance(regs, len);
             let flags = guest_flags(regs);
-            stack.push(machine, regs, op32, flags);
+            stack.push(mem, regs, op32, flags);
             None
         }
         0x9D if vm86 => {
             advance(regs, len);
-            let flags = stack.pop(machine, regs, op32);
+            let flags = stack.pop(mem, regs, op32);
             apply_guest_flags(regs, flags, op32, false);
             None
         }
         0xCF if vm86 => {
-            let new_ip = stack.pop(machine, regs, op32);
-            let new_cs = stack.pop(machine, regs, op32) as u16;
-            let flags = stack.pop(machine, regs, op32);
+            let new_ip = stack.pop(mem, regs, op32);
+            let new_cs = stack.pop(mem, regs, op32) as u16;
+            let flags = stack.pop(mem, regs, op32);
             if op32 && new_cs == 0 {
                 return Some(E::Fault);
             }
@@ -297,12 +360,12 @@ fn decode<A: X86 + GuestBytes>(machine: &mut A, regs: &mut Regs) -> Option<Kerne
             None
         }
         0xCD if vm86 => {
-            let vector = byte(machine, len);
+            let vector = byte(mem, len);
             advance(regs, len + 1);
             if matches!(vector, 0x31 | arch_abi::TOGGLE_VM86_VECTOR) {
                 Some(E::SoftInt(vector))
             } else {
-                vm86_int(machine, regs, &stack, vector);
+                vm86_int(mem, regs, &stack, vector);
                 None
             }
         }
@@ -323,7 +386,7 @@ fn decode<A: X86 + GuestBytes>(machine: &mut A, regs: &mut Regs) -> Option<Kerne
             Some(E::Hlt)
         }
         0xE4..=0xE7 => {
-            let port = u16::from(byte(machine, len));
+            let port = u16::from(byte(mem, len));
             advance(regs, len + 1);
             let size = if opcode & 1 == 0 { IoSize::Byte } else { wide };
             Some(if opcode <= 0xE5 { E::In { port, size } } else { E::Out { port, size } })

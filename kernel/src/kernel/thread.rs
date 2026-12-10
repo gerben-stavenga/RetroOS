@@ -374,7 +374,7 @@ impl<A: crate::Core> Personality<A> {
     {
         match (self, card) {
             (Self::Dos(d), Some(card)) => {
-                d.pc.audio.lock().sb.adopt_card(machine, &mut d.pc.dma, &mut d.pc.irq_lines, card);
+                d.pc.audio.lock().sb.adopt_card(machine, &mut d.pc.dma, &mut d.pc.irq_lines, card, d.low_mem.clone());
                 d.runtime.set_native_sb(true);
                 None
             }

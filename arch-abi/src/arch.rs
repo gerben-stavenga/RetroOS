@@ -198,6 +198,11 @@ pub trait Memory {
     /// (`landing::IPC_VA`). Caller must have called `ensure_ipc` on this space.
     fn ipc(&mut self) -> &mut [u8; crate::PAGE_SIZE];
 
+    /// Direct read-only kernel-memory access to the active address space's
+    /// arch-owned landing scratch page (`landing::SCRATCH_VA`), which holds
+    /// `GP_RECORD_VA` and `FAULT64_RECORD_VA`.
+    fn landing_scratch(&self) -> &[u8; crate::PAGE_SIZE];
+
 }
 
 // =============================================================================

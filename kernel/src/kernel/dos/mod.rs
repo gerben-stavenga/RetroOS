@@ -1116,7 +1116,7 @@ fn handle_event_inner<A: crate::Core>(
                         "VM86 SoftInt({:#x}) bubbled to dos — only INT 3/4 should trap from VM86", n);
                     let ivt_seg = dos.low_mem.read_u16((n as usize) * 4 + 2);
                     if ivt_seg != dos::ROM_SEG {
-                        machine.reflect_vm86_int(regs, n);
+                        reflect_vm86_int_lowmem(&dos.low_mem, regs, n);
                     }
                     thread::KernelAction::Done
                 } else {
@@ -1146,7 +1146,7 @@ fn handle_event_inner<A: crate::Core>(
             } else if is_vm86 && matches!(n, 0..=7 | 16 | 17 | 19)
                 && dos.low_mem.read_u16((n as usize) * 4 + 2) != dos::ROM_SEG
             {
-                machine.reflect_vm86_int(regs, n);
+                reflect_vm86_int_lowmem(&dos.low_mem, regs, n);
                 thread::KernelAction::Done
             } else {
                 let psp = dos.dll_rw.read_u16(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)) as u32);
@@ -1676,27 +1676,27 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
 // truth, shared between Ring-3 `DOS.DLL` (`AH=48h/49h/4Ah/58h`) and the kernel
 // (`EXEC`/Win16) via `dos_abi::mcb`.
 
-struct CoreMcbMem<'a, A: crate::Core>(&'a mut A);
+struct LowMemMcb<'a>(&'a crate::kernel::memory::SharedPages);
 
-impl<A: crate::Core> dos_abi::mcb::McbMem for CoreMcbMem<'_, A> {
+impl dos_abi::mcb::McbMem for LowMemMcb<'_> {
     #[inline]
-    fn read_u8(&self, linear: u32) -> u8 { self.0.read::<u8>(linear as u64) }
+    fn read_u8(&self, linear: u32) -> u8 { self.0.read_u8(linear as usize) }
     #[inline]
-    fn read_u16(&self, linear: u32) -> u16 { self.0.read::<u16>(linear as u64) }
+    fn read_u16(&self, linear: u32) -> u16 { self.0.read_u16(linear as usize) }
     #[inline]
-    fn write_u8(&mut self, linear: u32, val: u8) { self.0.write::<u8>(linear as u64, val); }
+    fn write_u8(&mut self, linear: u32, val: u8) { self.0.write_u8(linear as usize, val); }
     #[inline]
-    fn write_u16(&mut self, linear: u32, val: u16) { self.0.write::<u16>(linear as u64, val); }
+    fn write_u16(&mut self, linear: u32, val: u16) { self.0.write_u16(linear as usize, val); }
 }
 
-fn dos_reset_blocks<A: crate::Core>(machine: &mut A, dos: &mut DosState<A>, base_seg: u16) {
+fn dos_reset_blocks<A: crate::Core>(_machine: &mut A, dos: &mut DosState<A>, base_seg: u16) {
     dos.heap_base_seg = base_seg;
     dos::set_first_mcb_seg(&dos.low_mem, base_seg);
-    dos_abi::mcb::reset(&mut CoreMcbMem(machine), base_seg);
+    dos_abi::mcb::reset(&mut LowMemMcb(&dos.low_mem), base_seg);
 }
 
-fn dos_keep_resident_block<A: crate::Core>(machine: &mut A, dos: &DosState<A>, seg: u16, paras: u16, owner: u16) {
-    dos_abi::mcb::keep_resident(&mut CoreMcbMem(machine), dos.heap_base_seg, seg, paras, owner);
+fn dos_keep_resident_block<A: crate::Core>(_machine: &mut A, dos: &DosState<A>, seg: u16, paras: u16, owner: u16) {
+    dos_abi::mcb::keep_resident(&mut LowMemMcb(&dos.low_mem), dos.heap_base_seg, seg, paras, owner);
 }
 
 pub use dfs::configure_drive;
@@ -1722,4 +1722,25 @@ pub(crate) fn new_win16<A: crate::Core>(machine: &mut A, psp: u16) -> alloc::box
 
 pub(crate) fn publish_dfs_to_dll(dll_rw: &DosDllRw, dfs: &dfs::DfsState) {
     dos::publish_dfs_to_dll(dll_rw, dfs);
+}
+
+fn reflect_vm86_int_lowmem(low_mem: &crate::kernel::memory::SharedPages, regs: &mut Regs, vector: u8) {
+    use arch_abi::eflags::{IF_FLAG, TF_FLAG, VIF_FLAG};
+    let ivt = usize::from(vector) * 4;
+    let mut entry = [0u8; 4];
+    low_mem.copy_from(ivt, &mut entry);
+    let new_ip = u16::from_le_bytes([entry[0], entry[1]]);
+    let new_cs = u16::from_le_bytes([entry[2], entry[3]]);
+    let f = regs.flags32();
+    let flags = (f & !(IF_FLAG | VIF_FLAG)) | if f & VIF_FLAG != 0 { IF_FLAG } else { 0 };
+    let ss_base = u32::from(regs.stack_seg()) << 4;
+    let mut sp = regs.sp32() as u16;
+    for word in [flags as u16, regs.code_seg(), regs.ip32() as u16] {
+        sp = sp.wrapping_sub(2);
+        low_mem.copy_to((ss_base.wrapping_add(u32::from(sp))) as usize, &word.to_le_bytes());
+    }
+    regs.set_sp32((regs.sp32() & !0xFFFF) | u32::from(sp));
+    regs.clear_flag32(VIF_FLAG | TF_FLAG);
+    regs.set_cs32(u32::from(new_cs));
+    regs.set_ip32(u32::from(new_ip));
 }

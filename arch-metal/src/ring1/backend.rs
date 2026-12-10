@@ -162,6 +162,10 @@ impl Memory for Metal {
     fn ipc(&mut self) -> &mut [u8; arch_abi::PAGE_SIZE] {
         unsafe { &mut *(arch_x86::fixed_pages::ipc_alias_va() as *mut [u8; arch_abi::PAGE_SIZE]) }
     }
+
+    fn landing_scratch(&self) -> &[u8; arch_abi::PAGE_SIZE] {
+        unsafe { &*(arch_x86::fixed_pages::scratch_alias_va() as *const [u8; arch_abi::PAGE_SIZE]) }
+    }
 }
 
 impl Core for Metal {

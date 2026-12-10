@@ -53,7 +53,7 @@ const _: () = assert!(
 );
 
 #[inline]
-fn scratch_alias_va() -> usize {
+pub fn scratch_alias_va() -> usize {
     arch_abi::PER_CORE_ALIAS_BASE
         + (crate::current_core_id() as usize) * arch_abi::PER_CORE_ALIAS_PAGES_PER_CORE * PAGE_SIZE
 }
