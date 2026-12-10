@@ -56,11 +56,11 @@ genrule(
 
 rust_binary(
     name = "dos_dll_elf",
-    srcs = ["dos_dll.rs", "dfs.rs", "disk.rs", "lfn.rs", "extmem.rs", "loader.rs", "ipx.rs", "uart.rs", "burst.rs", "irq.rs", "vif.rs", "video.rs", "gp.rs", "exc.rs", "heap.rs", "audio.rs"],
+    srcs = ["dos_dll.rs", "dfs.rs", "disk.rs", "lfn.rs", "extmem.rs", "loader.rs", "ipx.rs", "uart.rs", "burst.rs", "irq.rs", "vif.rs", "video.rs", "gp.rs", "exc.rs", "heap.rs", "audio.rs", "voodoo.rs"],
     crate_name = "dos_dll",
     crate_root = "dos_dll.rs",
     edition = "2024",
-    deps = [":dos_abi", ":x86_interp", "//arch-abi", "//lib:instruction", "//lib:planar", "//lib:pc_chipset", "//lib:sound"],
+    deps = [":dos_abi", ":x86_interp", "//arch-abi", "//lib:instruction", "//lib:planar", "//lib:pc_chipset", "//lib:sound", "//third_party/voodoo"],
     compile_data = [":dos_dll_ld"],
     rustc_flags = [
         "-Copt-level=2",

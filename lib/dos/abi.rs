@@ -46,6 +46,13 @@ pub const DISPLAY_SET_START: u32 = 3;
 pub const DISPLAY_LOAD_PALETTE: u32 = 4;
 /// Publish the native mode catalogue into `DosDllData::native_vbe_modes`.
 pub const DISPLAY_QUERY_MODES: u32 = 5;
+/// Map a 2 MiB `UserToKernel` RGB framebuffer surface at `DOS_SURFACE_VA` and
+/// write its `PixelFormat` (`[bpp, r_pos, r_sz, g_pos, g_sz, b_pos, b_sz]`)
+/// into `IPC_VA[0..7]`.
+pub const DISPLAY_SURFACE_MAP: u32 = 6;
+/// Present the `UserToKernel` surface at `DOS_SURFACE_VA` (`arg1 = width`,
+/// `arg2 = height`; `0, 0` releases the surface back to VGA).
+pub const DISPLAY_SURFACE_PRESENT: u32 = 7;
 
 /// Native paths include the DOS drive mount prefix as well as the guest path.
 /// A 260-byte LFN plus a 126-byte mount prefix must fit without truncation.
@@ -498,6 +505,11 @@ impl SharedLockedStack {
 }
 
 const _: () = assert!(core::mem::size_of::<SharedLockedStack>() <= 0x600);
+/// 2 MiB `UserToKernel` RGB framebuffer surface (`0xBD80_0000..0xBD9F_FFFF`).
+pub const DOS_SURFACE_VA: u32 = 0xBD80_0000;
+pub const DOS_SURFACE_PAGES: usize = 512;
+/// 4 MiB anonymous RW region for Ring-3 Voodoo FB (2 MiB) + TMU (2 MiB).
+pub const DOS_VOODOO_RAM_VA: u32 = 0xBE00_0000;
 /// Userspace 256 KiB VGA planar VRAM (`0xBFF0_0000..0xBFF3_FFFF`),
 /// `planar::Registers` page (`0xBFF4_0000..0xBFF4_0FFF`), and 4 KiB
 /// Bidirectional `DosRuntimePage` channel (`0xBFF4_1000..0xBFF4_1FFF`).
@@ -512,6 +524,7 @@ pub const DOS_RUNTIME_VA: u32 = 0xBFF4_1000;
 #[derive(Clone, Copy)]
 pub struct DosRuntimePage {
     pub fallback_now: u64,
+    pub voodoo_base: u32,
     pub xms_report_limit: u16,
     pub last_child_status: u16,
     pub viopl: u8,
@@ -520,7 +533,8 @@ pub struct DosRuntimePage {
     pub native_sb: u8,
     pub sb_hw_present: u8,
     pub mouse_cb_ready: u8,
-    pub _pad: [u8; 6],
+    pub voodoo_enabled: u8,
+    pub _pad: u8,
     pub event_ring: UserEventRing,
 }
 const _: () = assert!(core::mem::size_of::<DosRuntimePage>() <= 4096);

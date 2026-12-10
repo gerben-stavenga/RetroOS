@@ -106,77 +106,43 @@ fn frame_due(now_ns: u64, hz: u64) -> bool {
     LAST.swap(frame, Ordering::Relaxed) != frame
 }
 
-/// Drive the Voodoo's display: report the vertical retrace it paces swaps on,
-/// and present a frame once one is ready. Returns true when the card owns the
+/// Present an active `UserToKernel` RGB surface (e.g. Ring-3 Voodoo) on the
+/// synchronous display fallback path. Returns true when the surface owns the
 /// display, so the VGA path stands down.
-///
-/// The retrace is the host's clock, handed to the card — it has none of its
-/// own, which is why a deferred `swapbufferCMD` needs this call to complete.
-fn voodoo_display_tick<A: crate::Core>(
+fn user_surface_display_tick<A: crate::Core>(
     machine: &mut A,
     bios: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
     pc: &mut PcMachine,
     now_ns: u64,
     external: Option<&mut crate::kernel::display::Display>,
 ) -> bool {
-    let Some(voodoo) = pc.voodoo.as_mut() else {
+    let Some((_, surface)) = &pc.user_surface else {
         return false;
     };
-    if !voodoo.active() {
+    if !surface.active() {
         return false;
     }
-    // 60 Hz, the refresh Glide programs for every resolution we serve.
     let refresh_due = frame_due(now_ns, 60);
-    if refresh_due {
-        voodoo.vblank();
-    }
-    // A newly opened or edited OSD must repaint even when the guest is
-    // sitting on a completed front buffer and no longer swapping.
     let osd_open = crate::kernel::osd::is_open();
-    if !voodoo.frame_ready && !(osd_open && refresh_due) {
+    let (w, h) = surface.dimensions();
+    if w == 0 || h == 0 {
         return true;
     }
-    let (w, h) = voodoo.dimensions();
-    let (w, h) = (w as usize, h as usize);
-    // Where the frame goes is the display's business, not the card's. On a
-    // framebuffer the card clocks pixels straight out in the panel's own
-    // encoding and the panel takes a row copy; a window sink wants whole
-    // native-RGB frames. A real VGA card has neither entry point — the board's
-    // pass-through relay would drive the monitor directly there, and we have
-    // nothing to emulate that with, so the frame is dropped. No token at all
-    // means this thread does not own the console: a Glide program in the
-    // background still swaps, it just is not seen.
     let display = external.or(match &mut pc.vga {
         DosVideo::Fullscreen(FullscreenVga::Emulated(_, display)) => Some(display),
         DosVideo::Vga(_) | DosVideo::Fullscreen(FullscreenVga::Native(..)) => None,
     });
     if let Some(display) = display {
-        // Hosted windows track the card's native geometry. A framebuffer's
-        // shadow width was selected with its display mode and remains shared
-        // with VGA, so both sources receive the same physical fit.
         if display.is_host() {
             display.shadow_width = w;
         }
         let step = display.rgb.bytes_per_pixel as usize;
-        if w == 0 || h == 0 {
-            return true;
-        }
-
-        let dac = crate::kernel::display::dac_for(display.rgb);
-        let mut ramp = [0u8; 256 * 4];
-        let generation = voodoo.vbe_ramp(&mut ramp);
-        let hardware_gamma = display.program_voodoo_ramp(
-            machine, bios, generation, &mut ramp,
-        );
         let Some(shadow) = pc.scanout.packed_surface(w, h, display.rgb) else {
             return true;
         };
-        if hardware_gamma {
-            voodoo.scanout_raw(shadow, w * step, &dac);
-        } else {
-            voodoo.scanout(shadow, w * step, &dac);
+        if surface.copy_frame(shadow, step, osd_open && refresh_due) {
+            display.present_dos(machine, bios, w, h, shadow);
         }
-        display.present_dos(machine, bios, w, h, shadow);
     }
     true
 }
@@ -303,7 +269,7 @@ pub fn display_tick<A: crate::Core>(
     // Do this only on the Native -> Emulated edge.  Once detached, the Display
     // remains beside the emulated VGA and both VGA and Voodoo can select it
     // without further firmware mode changes or ownership transactions.
-    if pc.voodoo.as_ref().is_some_and(|voodoo| voodoo.active())
+    if pc.user_surface.as_ref().is_some_and(|(_, s)| s.active())
         && pc.vga.is_native()
     {
         let handoff = super::machine::vga::release_fullscreen(&mut pc.vga, machine, &mut *bios);
@@ -313,34 +279,28 @@ pub fn display_tick<A: crate::Core>(
                 DosVideo::Fullscreen(FullscreenVga::Emulated(vga, display)),
                 (),
             ),
-            DosVideo::Fullscreen(_) => unreachable!("Voodoo display detach left fullscreen VGA active"),
+            DosVideo::Fullscreen(_) => unreachable!("user surface display detach left fullscreen VGA active"),
         });
-        crate::compact_println!("Display: Voodoo acquired packed scanout from native VGA");
     }
 
-    if let Some(voodoo) = pc.voodoo.as_mut().filter(|voodoo| voodoo.active())
-    {
+    if let Some((_, surface)) = pc.user_surface.as_ref().filter(|(_, s)| s.active()) {
         let display = external.as_deref_mut().or(match &mut pc.vga {
             DosVideo::Fullscreen(FullscreenVga::Emulated(_, display)) => Some(display),
             _ => None,
         });
         if let Some(display) = display {
-            display.restore_voodoo_ramp(machine, bios);
             let owner = presentation.as_ref().map(|(_, endpoint)| *endpoint);
-            if display.publish_voodoo(&voodoo.output(), owner) {
-                let (w, h) = voodoo.dimensions();
+            if display.publish_user_surface(surface, owner) {
+                let (w, h) = surface.dimensions();
                 if let Some((desktop, endpoint)) = presentation.as_mut() {
-                    publish_vga_surface(w as usize, h as usize, desktop, *endpoint);
+                    publish_vga_surface(w, h, desktop, *endpoint);
                 }
                 return;
             }
         }
     }
 
-    // A Glide program that has mapped the Voodoo owns the display: the card
-    // scans out instead of the VGA, exactly as the real board's pass-through
-    // relay does when it switches out of VGA mode.
-    if voodoo_display_tick(machine, &mut *bios, pc, now_ns, external.as_deref_mut()) {
+    if user_surface_display_tick(machine, &mut *bios, pc, now_ns, external.as_deref_mut()) {
         return;
     }
     // Native VBE scans out the guest's directly mapped framebuffer. Its only
@@ -363,7 +323,6 @@ pub fn display_tick<A: crate::Core>(
         DosVideo::Fullscreen(FullscreenVga::Emulated(dev, display)) => (dev, display),
         DosVideo::Fullscreen(FullscreenVga::Native(..)) => return,
     };
-    display.restore_voodoo_ramp(machine, bios);
     let vga = &dev.state;
     if display.is_headless() { return; }
     if display.resident_video() {

@@ -861,6 +861,7 @@ fn poll_event_ring(
     now_ns: u64,
 ) -> u32 {
     let ring = &mut dos_runtime().event_ring;
+    crate::voodoo::tick_vblank(now_ns);
     while let Some((kind, payload)) = ring.pop64() {
         match kind {
             USER_EV_KEY => chip.vkbd.push_key(payload as u8, (payload & 0x0100) == 0),

@@ -663,6 +663,11 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     // Fast Ring-3 IN reflection (`regs.cr2 = 0xFFFE_0000 | port`, `regs.err_code = size`).
     if regs.cr2 >= 0xFFFE_0000 && regs.cr2 < 0xFFFF_0000 {
         let port = (regs.cr2 & 0xFFFF) as u16;
+        if let Some(val) = crate::voodoo::pci_in(port, regs.err_code as u32) {
+            let mask: u64 = if regs.err_code >= 4 { 0xFFFF_FFFF } else { (1u64 << (regs.err_code * 8)) - 1 };
+            regs.rax = (regs.rax & !mask) | (u64::from(val) & mask);
+            resume_user_frame(&regs);
+        }
         if (0x3F8..=0x3FF).contains(&port) {
             let val = match regs.err_code {
                 1 => u64::from(crate::uart::read(port - 0x3F8)),
@@ -796,6 +801,9 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     let mut handled_out = false;
     if regs.cr2 >= 0xFFFF_0000 {
         let port = (regs.cr2 & 0xFFFF) as u16;
+        if crate::voodoo::pci_out(port, regs.err_code as u32, regs.rax as u32) {
+            resume_user_frame(&regs);
+        }
         if (0x3F8..=0x3FF).contains(&port) {
             match regs.err_code {
                 1 => crate::uart::write(port - 0x3F8, regs.rax as u8),
@@ -938,6 +946,17 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
             resume_user_frame(&regs);
         }
         handled_out = true;
+    }
+
+    if !handled_out {
+        if let Some(off) = crate::voodoo::aperture_offset(regs.cr2 as u32) {
+            let segments = build_segments(&regs);
+            let (bases, def32) = segments.raw_bases_and_def32();
+            if crate::voodoo::handle_fault(&mut regs, &bases, def32, off) {
+                resume_user_frame(&regs);
+            }
+            decline_user_frame();
+        }
     }
 
     let orig_ip = regs.ip32();

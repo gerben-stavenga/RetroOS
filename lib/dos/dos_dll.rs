@@ -28,6 +28,7 @@ mod gp;
 mod heap;
 mod ipx;
 mod irq;
+mod voodoo;
 mod lfn;
 mod loader;
 mod uart;

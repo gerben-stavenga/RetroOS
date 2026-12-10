@@ -48,6 +48,60 @@ enum VideoSink {
     Host,
 }
 
+/// Generic `UserToKernel` RGB framebuffer surface shared between a Ring-3
+/// personality (e.g. Ring-3 3dfx Voodoo in `DOS.DLL`) and kernel scanout.
+pub struct UserSurface {
+    pages: crate::kernel::platform::SharedPages,
+    width: AtomicU32,
+    height: AtomicU32,
+    seq: AtomicU32,
+    presented_seq: AtomicU32,
+}
+
+impl UserSurface {
+    pub fn new(pages: crate::kernel::platform::SharedPages) -> alloc::sync::Arc<Self> {
+        alloc::sync::Arc::new(Self {
+            pages,
+            width: AtomicU32::new(0),
+            height: AtomicU32::new(0),
+            seq: AtomicU32::new(0),
+            presented_seq: AtomicU32::new(0),
+        })
+    }
+
+    pub fn set_frame(&self, width: u32, height: u32) {
+        self.width.store(width, Ordering::Relaxed);
+        self.height.store(height, Ordering::Relaxed);
+        self.seq.fetch_add(1, Ordering::Release);
+    }
+
+    pub fn active(&self) -> bool {
+        self.width.load(Ordering::Relaxed) != 0 && self.height.load(Ordering::Relaxed) != 0
+    }
+
+    pub fn dimensions(&self) -> (usize, usize) {
+        (
+            self.width.load(Ordering::Relaxed) as usize,
+            self.height.load(Ordering::Relaxed) as usize,
+        )
+    }
+
+    pub fn copy_frame(&self, dst: &mut [u8], bpp: usize, force: bool) -> bool {
+        let seq = self.seq.load(Ordering::Acquire);
+        if !force && seq == self.presented_seq.load(Ordering::Relaxed) {
+            return false;
+        }
+        let (w, h) = self.dimensions();
+        let bytes = w.saturating_mul(h).saturating_mul(bpp);
+        if bytes == 0 || bytes > self.pages.bytes().len() || bytes > dst.len() {
+            return false;
+        }
+        self.pages.copy_from(0, &mut dst[..bytes]);
+        self.presented_seq.store(seq, Ordering::Relaxed);
+        true
+    }
+}
+
 pub(super) struct Video {
     sink: VideoSink,
     format: PixelFormat,
@@ -56,7 +110,7 @@ pub(super) struct Video {
     device_ready: Option<(vga::VgaMode, u64)>,
     presented: Vec<u8>,
     owner: Option<gui::EndpointId>,
-    voodoo: Option<alloc::sync::Arc<crate::kernel::dos::VoodooOutput>>,
+    user_surface: Option<alloc::sync::Arc<UserSurface>>,
     scanout: Box<Scanout>,
     scene: Option<gui::ResidentScene>,
     composed: Vec<u8>,
@@ -75,7 +129,7 @@ impl Video {
             ),
             VideoSink::Host => ((0, 0), Vec::new()),
         };
-        Self { sink, format, device: None, device_epoch: 0, device_ready: None, presented: Vec::new(), owner: None, voodoo: None, scanout: Scanout::new_boxed(),
+        Self { sink, format, device: None, device_epoch: 0, device_ready: None, presented: Vec::new(), owner: None, user_surface: None, scanout: Scanout::new_boxed(),
             scene: None, composed: Vec::new(), row,
             canvas, last_output: None, announced: false, next_present_ns: 0 }
     }
@@ -84,7 +138,7 @@ impl Video {
     }
     fn retire_dos_scanout(&mut self) {
         self.device = None;
-        self.voodoo = None;
+        self.user_surface = None;
         self.owner = None;
         self.device_ready = None;
     }
@@ -123,11 +177,8 @@ impl Video {
         // slow. A completed copy must leave time before presenting again:
         // checkpoints can finish another VGA frame during that same copy.
         let _stall = crate::kernel::portio::StallWatch::new("video render/present");
-        if let Some(voodoo) = &self.voodoo {
-            let w = self.scanout.geo.0;
-            let h = self.scanout.geo.1;
-            if !voodoo.scanout(&mut self.scanout.surface, w, h,
-                w * usize::from(self.format.bytes_per_pixel), &dac_for(self.format)) {
+        if let Some(surface) = &self.user_surface {
+            if !surface.copy_frame(&mut self.scanout.surface, usize::from(self.format.bytes_per_pixel), false) {
                 return;
             }
         }
@@ -158,7 +209,7 @@ impl Video {
                 }
             }
         } else {
-            let image = self.voodoo.as_ref().and_then(|_| self.scanout.surface());
+            let image = self.user_surface.as_ref().and_then(|_| self.scanout.surface());
             match &self.sink {
                 VideoSink::Framebuffer(fb) => {
                     present_image(fb, self.format, self.canvas, &mut self.last_output,
@@ -276,7 +327,7 @@ impl Display {
                     video.format, crate::kernel::portio::now_ns()));
                 video.device_epoch = epoch;
                 video.device_ready = None;
-                video.voodoo = None;
+                video.user_surface = None;
                 video.owner = owner;
                 if owner.is_none() { video.scene = None; }
             }
@@ -299,16 +350,16 @@ impl Display {
         true
     }
 
-    pub(crate) fn publish_voodoo(&mut self,
-        output: &alloc::sync::Arc<crate::kernel::dos::VoodooOutput>, owner: Option<gui::EndpointId>,
+    pub(crate) fn publish_user_surface(&mut self,
+        surface: &alloc::sync::Arc<UserSurface>, owner: Option<gui::EndpointId>,
     ) -> bool {
         let Some(service) = self.video_service() else { return false };
         if let Some(mut video) = service.try_lock() {
-            let (w, h) = output.dimensions();
+            let (w, h) = surface.dimensions();
             if w != 0 && h != 0 && w <= 4096 && h <= 4096 {
                 video.device = None;
-                if video.voodoo.as_ref().is_none_or(|old| !alloc::sync::Arc::ptr_eq(old, output)) {
-                    video.voodoo = Some(output.clone());
+                if video.user_surface.as_ref().is_none_or(|old| !alloc::sync::Arc::ptr_eq(old, surface)) {
+                    video.user_surface = Some(surface.clone());
                 }
                 let format = video.format;
                 video.scanout.packed_surface(w, h, format);

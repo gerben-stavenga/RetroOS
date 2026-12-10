@@ -771,6 +771,52 @@ pub(crate) fn display_call<A: crate::Core>(
     let (op, a, b, c) = (regs.rbx as u32, regs.rcx as u32, regs.rdx as u32, regs.rsi as u32);
     let result = if op == dos_abi::DISPLAY_QUERY_MODES {
         Ok(publish_native_modes(machine, bios, a as usize))
+    } else if op == dos_abi::DISPLAY_SURFACE_MAP {
+        let fmt = match &dos.pc.vga {
+            DosVideo::Fullscreen(FullscreenVga::Emulated(_, display)) => display.rgb,
+            _ => crate::kernel::platform::get()
+                .voodoo_vbe_mode
+                .map(|m| m.rgb)
+                .unwrap_or(crate::kernel::display::PixelFormat {
+                    bytes_per_pixel: 4,
+                    red_pos: 16,
+                    red_size: 8,
+                    green_pos: 8,
+                    green_size: 8,
+                    blue_pos: 0,
+                    blue_size: 8,
+                }),
+        };
+        if dos.pc.user_surface.is_none() {
+            if let Some(ch) = crate::kernel::channel::SharedChannel::allocate(
+                machine,
+                dos_abi::DOS_SURFACE_VA,
+                dos_abi::DOS_SURFACE_PAGES,
+                crate::kernel::channel::Direction::UserToKernel,
+            ) {
+                let surface = crate::kernel::display::UserSurface::new(ch.pages().clone());
+                dos.pc.user_surface = Some((ch, surface));
+            } else {
+                regs.rax = u64::from(u32::MAX);
+                return;
+            }
+        }
+        let ipc = machine.ipc();
+        ipc[0] = fmt.bytes_per_pixel;
+        ipc[1] = fmt.red_pos;
+        ipc[2] = fmt.red_size;
+        ipc[3] = fmt.green_pos;
+        ipc[4] = fmt.green_size;
+        ipc[5] = fmt.blue_pos;
+        ipc[6] = fmt.blue_size;
+        Ok(0)
+    } else if op == dos_abi::DISPLAY_SURFACE_PRESENT {
+        if let Some((_, surface)) = &dos.pc.user_surface {
+            surface.set_frame(a, b);
+            Ok(0)
+        } else {
+            Err(crate::kernel::bios_display::BiosError::Rejected(0x014F))
+        }
     } else if let DosVideo::Fullscreen(FullscreenVga::Native(native, page)) = &mut dos.pc.vga {
         let display = native.cap_mut();
         match op {

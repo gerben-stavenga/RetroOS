@@ -554,10 +554,17 @@ pub(crate) fn handle_dpmi_mem(
             let svga_base = dos_abi::SVGA_LFB_BASE;
             let phys_aligned = physical & !0xFFF;
             let bytes = page_count.saturating_mul(0x1000);
+            let is_voodoo_bar = crate::voodoo::enabled()
+                && phys_aligned >= crate::voodoo::BAR_PHYS
+                && phys_aligned.saturating_add(bytes)
+                    <= crate::voodoo::BAR_PHYS.saturating_add(crate::voodoo::BAR_SIZE);
             let is_emulated_lfb = unsafe { core::ptr::read_volatile(&crate::irq::dos_runtime().native_vga) == 0 }
                 && phys_aligned >= svga_base
                 && phys_aligned.saturating_add(bytes) <= svga_base.saturating_add(vram_max);
-            let rc = if is_emulated_lfb {
+            let rc = if is_voodoo_bar {
+                crate::voodoo::set_linear_base(returned_linear & !0xFFF);
+                0
+            } else if is_emulated_lfb {
                 os_syscall5(crate::SYS_MREMAP, phys_aligned, bytes, virtual_base, 1, 0)
             } else {
                 os_syscall5(

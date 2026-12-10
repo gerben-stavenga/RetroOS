@@ -79,7 +79,7 @@ impl VbeMode {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct VbeDisplayMode {
     mode: VbeMode,
-    rgb: crate::kernel::display::PixelFormat,
+    pub(crate) rgb: crate::kernel::display::PixelFormat,
     scanout: VbeDisplayScanout,
 }
 

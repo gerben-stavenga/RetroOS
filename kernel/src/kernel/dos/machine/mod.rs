@@ -138,9 +138,7 @@ pub fn vm86_entry_flags(current: u32) -> u32 {
     eflags::VM_FLAG | eflags::VIF_FLAG | eflags::IF_FLAG | (current & eflags::IOPL_MASK)
 }
 
-pub(crate) mod mmio;
 pub(super) mod vga;
-pub(super) mod vvoodoo;
 // ============================================================================
 // PcMachine — per-thread machine state
 // ============================================================================
@@ -262,9 +260,12 @@ pub struct PcMachine {
     pub mouse_tail: u8,
     pub mouse: MouseState,
     pub vga: DosVideo,
-    /// The 3dfx Voodoo board. Native-BIOS machines expose it only when boot
-    /// discovery found a display mode capable of showing its output.
-    pub voodoo: Option<vvoodoo::VVoodoo>,
+    /// Optional `UserToKernel` RGB framebuffer surface owned by Ring-3 `DOS.DLL`
+    /// (e.g. Ring-3 3dfx Voodoo scanout).
+    pub user_surface: Option<(
+        crate::kernel::channel::SharedChannel,
+        alloc::sync::Arc<crate::kernel::display::UserSurface>,
+    )>,
     /// Common packed scanout surface for every emulated display producer,
     /// plus VGA palette and render/publish timing state.
     pub scanout: alloc::boxed::Box<crate::kernel::display::Scanout>,
@@ -417,24 +418,11 @@ impl PcMachine {
         size: u32,
         virtual_base: u32,
         page_count: u32,
-        returned_linear: u32,
+        _returned_linear: u32,
     ) -> bool {
         if page_count == 0 { return false; }
         let first = u64::from(physical & !0xFFF);
         let end = first + u64::from(page_count) * 4096;
-        let voodoo_bar = u64::from(vvoodoo::BAR_PHYS);
-        if let Some(voodoo) = self.voodoo.as_mut()
-            && first >= voodoo_bar && end <= voodoo_bar + u64::from(vvoodoo::BAR_SIZE)
-        {
-            crate::kernel::memory::map_physical(machine,
-                (virtual_base >> 12) as usize,
-                page_count as usize,
-                0,
-                arch_abi::MAP_MMIO,
-            );
-            voodoo.linear_base = Some(returned_linear & !0xFFF);
-            return true;
-        }
 
         if vga::svga_lfb_reserved_contains(physical, size) {
             // PhysBasePtr is RetroOS's stable guest aperture. Its PTEs name
@@ -498,7 +486,7 @@ impl PcMachine {
             mouse_tail: 0,
             mouse: MouseState::new(),
             vga,
-            voodoo: crate::kernel::platform::get().voodoo_emulation.then(vvoodoo::VVoodoo::new),
+            user_surface: None,
             scanout: crate::kernel::display::Scanout::new_boxed(),
             dma: Dma8237::new(),
             audio: alloc::sync::Arc::new(crate::kernel::media::Shared::new(AudioDevices::new())),
@@ -589,82 +577,8 @@ fn seg_base_for<A: crate::Core>(regs: &Regs, sel: u16) -> u32 {
     }
 }
 
-/// Bus/device/function the emulated Voodoo answers at. Nothing else responds,
-/// so a scan sees exactly one device and every other slot reads as absent.
-const VOODOO_BDF: u32 = 0x0000_0800; // bus 0, device 1, function 0
-
-/// The latched `CONFIG_ADDRESS` value (port 0xCF8).
-static PCI_CONFIG_ADDRESS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-
-fn pci_addressed_device() -> Option<u8> {
-    let addr = PCI_CONFIG_ADDRESS.load(core::sync::atomic::Ordering::Relaxed);
-    // Bit 31 enables the decode; bits 30:24 are reserved.
-    if addr & 0x8000_0000 == 0 {
-        return None;
-    }
-    ((addr & 0x00FF_FF00) == VOODOO_BDF).then_some((addr & 0xFC) as u8)
-}
-
-/// Serve an `IN` from 0xCF8/0xCFC. `None` means "not a config port".
-fn pci_config_in(pc: &mut PcMachine, port: u16, size: u32) -> Option<u32> {
-    match port {
-        0xCF8 if size == 4 => {
-            Some(PCI_CONFIG_ADDRESS.load(core::sync::atomic::Ordering::Relaxed))
-        }
-        // Reads narrower than a dword address within the data port.
-        0xCFC..=0xCFF => {
-            let shift = (port - 0xCFC) as u32 * 8;
-            let dword = match pci_addressed_device() {
-                Some(off) => pc.voodoo.as_ref()
-                    .map_or(0xFFFF_FFFF, |voodoo| voodoo.config_read(off)),
-                // No device: the bus floats high, which is how a scan knows.
-                None => 0xFFFF_FFFF,
-            };
-            Some(dword >> shift)
-        }
-        _ => None,
-    }
-}
-
-/// Serve an `OUT` to 0xCF8/0xCFC. `true` means the write was consumed.
-fn pci_config_out(pc: &mut PcMachine, port: u16, size: u32, val: u32) -> bool {
-    match port {
-        0xCF8 if size == 4 => {
-            PCI_CONFIG_ADDRESS.store(val, core::sync::atomic::Ordering::Relaxed);
-            true
-        }
-        0xCFC..=0xCFF => {
-            if let (Some(off), Some(voodoo)) = (pci_addressed_device(), pc.voodoo.as_mut()) {
-                let shift = (port - 0xCFC) as u32 * 8;
-                if size == 4 && shift == 0 {
-                    voodoo.config_write(off, val);
-                } else {
-                    // Sub-dword write: merge into the current value.
-                    let width = size * 8;
-                    let mask = if width >= 32 { !0 } else { ((1u32 << width) - 1) << shift };
-                    let cur = voodoo.config_read(off);
-                    voodoo.config_write(off, (cur & !mask) | ((val << shift) & mask));
-                }
-            }
-            true
-        }
-        _ => false,
-    }
-}
-
 /// Complete an `IN AL/AX/EAX, port` the arch monitor bubbled up.
 pub fn handle_in_event<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, regs: &mut Regs, port: u16, size: u32) {
-    // PCI configuration space (mechanism #1), served whole rather than through
-    // the per-byte path below: 0xCF8 is a latched dword and a config read must
-    // answer as a unit, where four ISA byte reads would each fall to the
-    // unpopulated-bus arm and report 0xFF — no card. Glide's DOS backend
-    // reaches the board with raw `inpd`/`outpd` here, not through the PCI BIOS.
-    if let Some(val) = pci_config_in(pc, port, size) {
-        let mask: u64 = if size >= 4 { 0xFFFF_FFFF } else { (1u64 << (size * 8)) - 1 };
-        regs.rax = (regs.rax & !mask) | (val as u64 & mask);
-        return;
-    }
-
     let mut val: u64 = 0;
     for i in 0..size {
         val |= (emulate_inb(machine, pc, port + i as u16) as u64) << (i * 8);
@@ -676,10 +590,6 @@ pub fn handle_in_event<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, regs
 /// Complete an `OUT port, AL/AX/EAX` the arch monitor bubbled up.
 pub fn handle_out_event<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, regs: &mut Regs, port: u16, size: u32) {
     let val = regs.rax;
-    if pci_config_out(pc, port, size, val as u32) {
-        return;
-    }
-
     for i in 0..size {
         emulate_outb(machine, pc, regs, port + i as u16, (val >> (i * 8)) as u8);
     }

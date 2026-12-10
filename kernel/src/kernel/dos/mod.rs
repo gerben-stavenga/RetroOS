@@ -43,7 +43,6 @@ pub(crate) use bios::{Bda, BdaVideo};
 mod dpmi;
 use crate::kernel::dos_drives as dfs;
 mod machine;
-pub(crate) use machine::vvoodoo::VoodooOutput;
 mod present;
 pub(crate) mod planar;
 // The DOS ABI core (INT 21h/33h services). Named `dosabi` rather than `dos` so
@@ -273,6 +272,12 @@ impl DosRuntime {
     pub fn mouse_cb_ready(&self) -> bool {
         self.read_u8(core::mem::offset_of!(dos_abi::DosRuntimePage, mouse_cb_ready)) != 0
     }
+    pub fn set_voodoo_enabled(&self, v: bool) {
+        self.write_u8(core::mem::offset_of!(dos_abi::DosRuntimePage, voodoo_enabled), u8::from(v));
+    }
+    pub fn voodoo_base(&self) -> u32 {
+        self.0.pages().read_u32(core::mem::offset_of!(dos_abi::DosRuntimePage, voodoo_base))
+    }
     pub fn with_event_ring(&self, f: impl FnOnce(&mut dos_abi::UserEventRing)) {
         let off = core::mem::offset_of!(dos_abi::DosRuntimePage, event_ring);
         let size = core::mem::size_of::<dos_abi::UserEventRing>();
@@ -440,6 +445,7 @@ impl<A: crate::Core> DosState<A> {
         let runtime = DosRuntime::allocate(machine);
         runtime.set_fallback_now(machine.now());
         runtime.set_sb_hw_present(crate::kernel::platform::sound_blaster_present());
+        runtime.set_voodoo_enabled(crate::kernel::platform::get().voodoo_emulation);
         let (low_mem, dll_rw, custom_font) = dos::setup_instance_mem(machine);
         let ldt = fresh_ldt();
         Box::init(init!(Self {
@@ -769,50 +775,34 @@ pub fn syscall<A: crate::Core>(
     }
 }
 
-/// Page-fault hook for the planar VGA trap: when a guest unchained-graphics
-/// access to the VGA window faults, finish operations declined by the resident
-/// handler (for example, a string destination requiring COW). TCG and Voodoo
-/// use the same decoder here for every intercepted memory access.
-/// Returns true if handled (resume), false → real SEGV.
-pub fn try_vga_fault<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs, addr: u32) -> bool {
-    // The Voodoo's aperture is trapped the same way, through the same decoder
-    // — a different window and a different device behind it, nothing else.
-    if let Some(off) = dos.pc.voodoo.as_ref()
-        .and_then(|voodoo| voodoo.aperture_offset(addr))
-    {
-        let _sample = super::voodoo_profile::Sample::start(super::voodoo_profile::Stage::Mmio);
-        let (segments, def32) = fault_segment_bases(dos, regs);
-        let voodoo = dos.pc.voodoo.as_mut().unwrap();
-        return machine::mmio::voodoo_fault(machine, regs, voodoo, &segments, def32, off);
+/// Reflect a DOS MMIO page fault (planar VGA `0xA0000..0xC0000` or Ring-3
+/// Voodoo BAR0 `[voodoo_base, voodoo_base + 16 MiB)`) directly into Ring-3
+/// `DOS.DLL` (`dos_user_pf_run`) via `dos.dll_rw` — zero `GuestBytes` calls.
+/// Returns true if reflected (resume), false → real SEGV.
+pub fn try_vga_fault<A: crate::Core>(_machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs, addr: u32) -> bool {
+    let voodoo_base = dos.runtime.voodoo_base();
+    let in_voodoo = voodoo_base != 0 && addr.wrapping_sub(voodoo_base) < (16 << 20);
+    let in_planar = (0xA0000..0xC0000).contains(&addr) && dos.pc.vga.emulated().is_some();
+    if !in_voodoo && !in_planar {
+        return false;
     }
-    let (segments, def32) = fault_segment_bases(dos, regs);
-    let cs = regs.code_seg();
-    let limit = if regs.mode() == crate::UserMode::VM86 { 65535 }
-        else if cs & 4 != 0 { dpmi::seg_limit(&dos.ldt[..], cs) }
-        else { u32::MAX };
-    let Some(dev) = dos.pc.vga.emulated() else { return false };
-    machine::mmio::planar_fault(machine, regs, dev, &segments, limit, def32, addr)
-}
-
-/// Resolve all instruction operands from DOS's descriptors. Only GDT
-/// selectors need arch's table; LDT descriptors are already owned by DOS.
-fn fault_segment_bases<A: crate::Core>(
-    dos: &thread::DosState<A>,
-    regs: &Regs,
-) -> ([u32; 6], bool) {
-    let vm86 = regs.mode() == crate::UserMode::VM86;
-    let cs = regs.code_seg();
-    let segments = [regs.es as u16, cs, regs.stack_seg(), regs.ds as u16,
-        regs.fs as u16, regs.gs as u16].map(|sel| {
-        if vm86 { u32::from(sel) << 4 }
-        else if sel == 0 { 0 }
-        else if sel & 4 != 0 { dpmi::seg_base(&dos.ldt[..], sel) }
-        else { A::seg_base(sel) }
-    });
-    let def32 = !vm86 && if cs & 4 != 0 {
-        dpmi::seg_is_32(&dos.ldt[..], cs)
-    } else { A::seg_is_32(cs) };
-    (segments, def32)
+    let mut ctx = *regs;
+    ctx.cr2 = u64::from(addr);
+    let bytes = unsafe {
+        core::slice::from_raw_parts((&ctx as *const Regs).cast::<u8>(), core::mem::size_of::<Regs>())
+    };
+    let hdr = dos::dos_dll_header();
+    dos.dll_rw.copy_to(hdr.user_pf_ctx, bytes);
+    regs.frame.rip = u64::from(dos_abi::DOS_DLL_BASE + dos_abi::DLL_USER_PF_ENTRY_OFF);
+    regs.frame.cs = u64::from(arch_abi::USER_CS);
+    regs.frame.rsp = u64::from(hdr.pf_stack_top);
+    regs.frame.ss = u64::from(arch_abi::USER_DS);
+    regs.ds = u64::from(arch_abi::USER_DS);
+    regs.es = u64::from(arch_abi::USER_DS);
+    regs.fs = u64::from(arch_abi::USER_DS);
+    regs.gs = u64::from(arch_abi::USER_DS);
+    regs.frame.rflags &= !u64::from(eflags::VM_FLAG | eflags::TF_FLAG | eflags::VIP_FLAG);
+    true
 }
 
 /// Single entry point the event loop calls for the DOS personality.

@@ -145,6 +145,17 @@ pub struct Segments {
 }
 
 impl Segments {
+    pub fn raw_bases_and_def32(&self) -> ([u32; 6], bool) {
+        let mut bases = [0u32; 6];
+        for (i, slot) in self.entries.iter().enumerate() {
+            if let Some(seg) = slot {
+                bases[i] = seg.base;
+            }
+        }
+        let def32 = self.entries[1].is_some_and(|cs| cs.default32);
+        (bases, def32)
+    }
+
     pub fn vm86(regs: &Regs) -> Self {
         Self::from_regs(regs, |selector| {
             Some(SegmentView {

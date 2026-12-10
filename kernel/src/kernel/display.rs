@@ -1645,15 +1645,7 @@ pub fn shadow_sample(s: &Scanout) -> (usize, u32) {
     (nonzero, hash)
 }
 
-/// The panel's channel layout, as a card's DAC wants it stated.
-pub fn dac_for(fmt: PixelFormat) -> voodoo::Dac {
-    voodoo::Dac {
-        r: (fmt.red_pos, fmt.red_size),
-        g: (fmt.green_pos, fmt.green_size),
-        b: (fmt.blue_pos, fmt.blue_size),
-        bytes: fmt.bytes_per_pixel,
-    }
-}
+pub use video::UserSurface;
 
 #[cfg(test)]
 mod tests {

@@ -82,7 +82,6 @@ rust_library(
         "//lib:vga", "//lib:planar",
         "//lib:sound",
         "//lib/dos:dos_abi",
-        "//third_party/voodoo",
         "//third_party/smb2-core",
         "@crates//:hadris-iso",
         "@crates//:spin",

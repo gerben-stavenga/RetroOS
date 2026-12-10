@@ -3376,7 +3376,7 @@ pub fn reset_profile() {
     PROFILE_GENERATION.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     crate::kernel::osd_profile::reset();
     super::event_profile::reset();
-    super::voodoo_profile::reset();
+    // voodoo_profile removed (Voodoo moved to Ring-3 DOS.DLL).
 }
 
 /// Set profiling explicitly; unlike the OSD toggle this is idempotent, which
@@ -3571,7 +3571,7 @@ pub fn print_profile() {
     if profile_enabled() {
         crate::kernel::osd_profile::print();
         super::event_profile::print();
-        super::voodoo_profile::print();
+        // voodoo_profile removed (Voodoo moved to Ring-3 DOS.DLL).
         PROFILE_REBASE.store(true, core::sync::atomic::Ordering::Relaxed);
     }
 }

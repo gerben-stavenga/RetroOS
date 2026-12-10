@@ -712,7 +712,7 @@ impl Engine {
         let elapsed = now.saturating_sub(self.last_ns);
         if elapsed == 0 { return; }
         let _stall = super::portio::StallWatch::new("audio service");
-        super::voodoo_profile::audio_gap(elapsed);
+        let _ = elapsed;
         self.last_ns = now;
         LAST_AUDIO_MS.store((now / 1_000_000) as u32, Ordering::Relaxed);
         advance_resident(&mut self.clock, self.sink.as_mut(), elapsed, stamp, |span| {
