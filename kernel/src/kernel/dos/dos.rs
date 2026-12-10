@@ -1,11 +1,7 @@
 //! DOS interrupt dispatch and suspended-call continuations.
 
-#[path = "dos/files.rs"]
-pub(super) mod files;
 #[path = "dos/console.rs"]
 mod console;
-#[path = "dos/exec.rs"]
-mod exec;
 #[path = "dos/lowmem.rs"]
 mod lowmem;
 
@@ -25,14 +21,12 @@ pub(crate) use self::lowmem::{
     vector_slot_off,
 };
 pub(super) use self::lowmem::{
-    Psp,
     font_8x14_addr, font_8x16_addr, font_8x8_addr,
     heap_start, host_stack_base, host_stack_size, set_first_mcb_seg, setup_instance_mem, setup_ivt,
     video_static_info_addr,
 };
 pub(super) use self::console::dos_putchar;
 use self::console::log_dos_byte;
-use self::exec::{exec_elf_fallback, exec_replace, fork_exec, int_2eh};
 use self::lowmem::publish_locale_to_dll;
 
 /// Minimal kernel fallback for the two INT 21h services that require kernel
@@ -42,14 +36,13 @@ use self::lowmem::publish_locale_to_dll;
 fn int_21h<A: crate::Core>(
     machine: &mut A,
     bios_display: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
-    kt: &mut thread::KernelThread<A>,
+    _kt: &mut thread::KernelThread<A>,
     dos: &mut thread::DosState<A>,
     regs: &mut Regs,
 ) -> thread::KernelAction {
     sync_dfs_from_dll(&dos.dll_rw, &mut dos.dfs);
     let ah = (regs.rax >> 8) as u8;
     let err: Option<u16> = match ah {
-        0x4B => return exec_elf_fallback(machine, kt, dos, regs),
         0x66 if regs.rax as u8 == 0x02 => {
             let id = regs.rbx as u16;
             match lib::codepage::codepage(id) {
@@ -89,7 +82,6 @@ fn dispatch_kernel_syscall<A: crate::Core>(
 ) -> thread::KernelAction {
     match vector {
         0x21 => int_21h(machine, bios_display, kt, dos, regs),
-        0x2E => int_2eh(machine, kt, dos, regs),
         _ => thread::KernelAction::Done,
     }
 }
@@ -282,61 +274,6 @@ pub(super) fn rm_native_syscall<A: crate::Core>(machine: &mut A, kt: &mut thread
             regs.clear_flag32(eflags::CF_FLAG);
             thread::KernelAction::Done
         }
-        // AH=01h — launch a program. Normally fork+exec, non-blocking;
-        // CH bit 1 replaces this process for a one-shot shell.
-        // Input:  DS:DX -> ASCIIZ program filename (no shell parsing here)
-        //         ES:BX -> ASCIIZ command tail (use "" for no args; kernel
-        //                  installs it at the child's PSP[0x80] in DOS form
-        //                  with length byte and trailing CR).
-        // Output on success (CF=0): AX=0, BX = child pid.
-        // Output on error   (CF=1): AX = errno.
-        // Forking caller polls AH=04 (SYNTH_WAITPID) for exit. Shell concerns
-        // (parsing, /C, .BAT, built-ins) live entirely in COMMAND.COM.
-        0x01 => {
-            let mut filename = [0u8; 128];
-            let flen = files::read_asciiz(machine, seg_offset(dos, regs, regs.ds as u16, regs.rdx as u32), &mut filename);
-            if flen == 0 {
-                regs.rax = (regs.rax & !0xFFFF) | 2; // ENOENT
-                regs.set_flag32(eflags::CF_FLAG);
-                return thread::KernelAction::Done;
-            }
-            let mut tail = [0u8; 128];
-            let tlen = files::read_asciiz(machine, seg_offset(dos, regs, regs.es as u16, regs.rbx as u32), &mut tail);
-            crate::compact_dbg_println!("synth_fork_exec: filename={:?} tail.len={} tail_first8={:02x?}",
-                core::str::from_utf8(&filename[..flen]).unwrap_or("<non-utf8>"),
-                tlen, &tail[..tlen.min(8)]);
-            // CH bit 0 enables the per-launch classic XMS reporting limit.
-            // CL carries the child's virtual IOPL — the `IfMode` COMMAND.COM
-            // looked up in RETROOS.INI [launch]. It must accept EVERY mode: this used to
-            // read `== 3 { 3 } else { 1 }`, from when there were only two, so a
-            // `repair` client (2) was silently demoted to spec-strict (1). That
-            // is not a slow path, it is a HANG — POPF/IRET stop being honored,
-            // virtual IF sticks at 0, and DOOM deadlocks at DMX_Init spinning on
-            // a tick that can never arrive. Anything unknown stays conforming.
-            let policy = super::LaunchPolicy::from_synth(regs.rcx as u16);
-            if regs.rcx & 0x0200 != 0 {
-                exec_replace(machine, dos, &filename[..flen], &tail[..tlen], policy, regs)
-            } else {
-                fork_exec(dos, &filename[..flen], &tail[..tlen], policy, regs, kt)
-            }
-        }
-        // AH=04h — SYNTH_WAITPID: non-blocking probe of child status.
-        // BX = child pid (from a prior AH=01).
-        // Output:
-        //   CF=0, AX=0, BX=child_pid: child has exited; status reaped into
-        //                             last_child_exit_status (read via 4Dh).
-        //   CF=0, AX=1: child still running, caller should retry / do work.
-        //   CF=1, AX=errno: bad pid (-ECHILD, EAGAIN-but-no-children, etc).
-        //
-        // The focused thread is always running (event loop), so polling here
-        // is just a status query — no kernel-side blocking or spurious-wake
-        // plumbing. If OSD returns focus to command.com while the child is
-        // still alive, AX=1 is itself the signal to release the DOS caller.
-        0x04 => {
-            // Scans the caller's children → executor (peek + AX/BX/CF writeback).
-            let pid = regs.rbx as i16 as i32;
-            thread::KernelAction::DosSynthChild { pid, op: thread::DosChildOp::Waitpid }
-        }
         // AH=02h — TRACE_ON: enable runtime DOS/DPMI trace gate.
         // AH=03h — TRACE_OFF: disable it.
         // No DPMI 0.9 collision (RM-only path; PM DPMI is dispatched separately).
@@ -345,13 +282,6 @@ pub(super) fn rm_native_syscall<A: crate::Core>(machine: &mut A, kt: &mut thread
             regs.rax &= !0xFFFF;
             regs.clear_flag32(eflags::CF_FLAG);
             thread::KernelAction::Done
-        }
-        // AH=05h — SYNTH_REAP: recycle a zombie child. Display disposition
-        // already happened at exit: live transfer on success, parent snapshot
-        // restoration on error. BX = child pid.
-        0x05 => {
-            let pid = (regs.rbx & 0xFFFF) as i16 as i32;
-            thread::KernelAction::DosSynthChild { pid, op: thread::DosChildOp::Reap }
         }
         // AH=09h — SYNTH_SET_VIOPL: set THIS thread's virtual IOPL (`IfMode`).
         // CL = 1 iopl1 (spec-strict) | 2 repair | 3 iopl3; CH bit 0 = xms32k.
@@ -385,15 +315,6 @@ pub(super) fn rm_native_syscall<A: crate::Core>(machine: &mut A, kt: &mut thread
         0x0A => {
             log_dos_byte(regs.rax as u8);
             regs.rax &= !0xFFFF;
-            regs.clear_flag32(eflags::CF_FLAG);
-            thread::KernelAction::Done
-        }
-        // AH=0Bh — SYNTH_TSR_SESSION. AL=0 queries, AL=1 sets.
-        // Forked DOS children start with this mark; /B also sets it when
-        // launched directly. A nested COMMAND.COM uses ordinary DOS EXEC.
-        0x0B => {
-            if regs.rax as u8 == 1 { dos.tsr_session = true; }
-            regs.rax = (regs.rax & !0xFFFF) | u64::from(dos.tsr_session);
             regs.clear_flag32(eflags::CF_FLAG);
             thread::KernelAction::Done
         }

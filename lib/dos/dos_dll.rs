@@ -4114,7 +4114,6 @@ extern "C" fn dos_vm86_dispatch(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32)
                     frame.flags |= 1;
                     0
                 }
-                loader::ExecResult::Elf => (ROM_VEC_OFF + 0x21) as u32,
             };
         }
         if matches!(ah, 0x01 | 0x07 | 0x08 | 0x0A) {
@@ -4250,7 +4249,6 @@ extern "C" fn dpmi_dispatch(
                         frame.eflags |= EFLAGS_CF;
                         0
                     }
-                    loader::ExecResult::Elf => 2,
                 };
             }
             let mut ds = frame.ds;
@@ -4351,7 +4349,6 @@ extern "C" fn dpmi_chain_dispatch(
                         frame.eflags |= EFLAGS_CF;
                         0
                     }
-                    loader::ExecResult::Elf => 2,
                 };
             }
             let mut ds = frame.ds;
@@ -4413,7 +4410,6 @@ extern "C" fn dpmi_chain_dispatch(
                         frame.flags |= 1;
                         1
                     }
-                    loader::ExecResult::Elf => 2,
                 };
             }
             if handle_dos_int21(

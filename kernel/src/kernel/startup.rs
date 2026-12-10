@@ -2713,9 +2713,7 @@ pub(crate) fn handle_fork_exec<A: crate::Core>(
                 };
             }
             parent_cwd_len = 2 + n;
-
-            let guest_env = crate::kernel::dos::snapshot_parent_env(machine, vcpu, dos);
-            parent_env_snapshot = Some(crate::kernel::text::Encoding::oem().decode(&guest_env, false).unwrap().into_bytes());
+            parent_env_snapshot = None;
         }
         thread::Personality::Linux(lin) => {
             parent_is_dos = false;

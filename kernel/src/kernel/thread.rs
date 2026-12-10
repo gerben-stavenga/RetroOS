@@ -280,20 +280,6 @@ pub enum KernelAction {
     /// Deliver a Linux process signal after releasing the caller's borrow.
     Signal { pid: i32, signal: u8 },
     ThreadSignal { group: Option<i32>, target: i32, signal: u8 },
-    /// DOS INT-31 synth op on a *child* thread (reap / waitpid probe). Run in
-    /// the executor so the cross-thread table
-    /// access happens off the caller's `dos`/`kt` borrow. The executor writes
-    /// the AX/BX/CF result into the live frame.
-    DosSynthChild { pid: i32, op: DosChildOp },
-}
-
-/// Which child-thread operation a `KernelAction::DosSynthChild` performs.
-#[derive(Clone, Copy)]
-pub enum DosChildOp {
-    /// AH=05 SYNTH_REAP: recycle the zombie slot.
-    Reap,
-    /// AH=04 SYNTH_WAITPID: non-blocking exit probe.
-    Waitpid,
 }
 
 /// OS personality — determines event loop dispatch and carries OS-specific state

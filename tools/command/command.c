@@ -401,29 +401,6 @@ static void join_args(char *dst, int max, char **argv, int start, int argc) {
 
 static unsigned int get_child_exit_status(void);
 
-static int synth_fork_exec(const char *name, const char *args, unsigned int policy) {
-    /* Take far pointers so the segments come from the pointers
-     * themselves rather than whatever ES happens to be at the
-     * call site (HW-IRQ delivery clears ES). The tiny-model
-     * `const char *` arguments auto-convert to `const char far *`
-     * with DS as the segment. */
-    const char far *fname = name;
-    const char far *fargs = args ? args : empty_str;
-    r.h.ah = 0x01;
-    r.x.dx = FP_OFF(fname);
-    r.x.bx = FP_OFF(fargs);
-    /* CL = virtual-IF mode: 1 = strict, 2 = repair, 3 = iopl3.
-     * CH bit 0 enables xms32k. The full CX is set because the global union
-     * is reused, so stale bits could otherwise leak policy into a plain
-     * launch. The kernel reads CL in INT 31h AH=01 (dos.rs SYNTH_FORK_EXEC). */
-    r.x.cx = policy;
-    s.ds   = FP_SEG(fname);
-    s.es   = FP_SEG(fargs);
-    int86x(0x31, &r, &r, &s);
-    if (r.x.cflag) return -1;
-    return (int)r.x.bx;
-}
-
 /* In-process EXEC via INT 21h AH=4Bh AL=00h. Child loads in our address
  * space at our heap_seg, runs, exits, control returns here. Used by the
  * LOADFIX trampoline path (see /L handling below): we alloc a dummy
@@ -531,23 +508,6 @@ static void synth_set_policy(unsigned int policy) {
     int86(0x31, &r, &r);
 }
 
-/* Session mark: 0=query, 1=set. A forked DOS child starts marked, so nested
- * COMMAND.COM instances use normal DOS EXEC in the child's address space. */
-static int synth_tsr_session(int enable) {
-    r.h.ah = 0x0B;
-    r.h.al = (unsigned char)(enable ? 1 : 0);
-    int86(0x31, &r, &r);
-    return (int)r.h.al;
-}
-
-static int synth_waitpid(int pid) {
-    r.h.ah = 0x04;
-    r.x.bx = (unsigned)pid;
-    int86(0x31, &r, &r);
-    if (r.x.cflag) return -1;
-    return (int)r.x.ax;   /* 0 = exited, 1 = still alive */
-}
-
 /* INT 31h AH=06h: inspect our current live VGA without changing it. A normal
  * child return handed us the adapter itself, so its text screen is already
  * the implicit return value; no zombie snapshot needs adopting. */
@@ -567,15 +527,6 @@ static void ensure_standard_text_mode(void) {
         r.x.ax = 0x0003;
         int86(0x10, &r, &r);
     }
-}
-
-/* INT 31h AH=05h: reap a zombie child without touching VGA. Use this
- * when the child terminated abnormally (high byte of AH=4Dh status =
- * 0x02) and its VGA state is suspect. */
-static void synth_reap(int pid) {
-    r.h.ah = 0x05;
-    r.x.bx = (unsigned)pid;
-    int86(0x31, &r, &r);
 }
 
 /* INT 21h AH=4Dh: full child exit status word. High byte = termination
@@ -604,56 +555,6 @@ static void refresh_bda_clock(void) {
     r.x.cx = (unsigned)(ticks >> 16);
     r.x.dx = (unsigned)(ticks & 0xFFFF);
     int86(0x1A, &r, &r);
-}
-
-/* Fork-exec a child and wait for it. argv[0] = program path,
- * argv[1..argc-1] = args. The args are joined into the cmdline tail
- * right here at the synth call boundary so callers stay tokenised.
- * `interactive` means that being scheduled again while the child is still
- * alive is an OSD task switch back to our caller, so release it immediately.
- * Batch lines pass 0 and continue waiting for their child. */
-static int run_external_raw(char **argv, int argc, int interactive, unsigned int policy) {
-    char tail[128];
-    int pid, rc;
-    join_args(tail, sizeof(tail), argv, 1, argc);
-    pid = synth_fork_exec(argv[0], tail, policy);
-    if (pid < 0) {
-        printf("Bad command or file name: '%s'\r\n", argv[0]);
-        return 255;
-    }
-    for (;;) {
-        rc = synth_waitpid(pid);
-        if (rc < 0) return 255;          /* no such child / EINVAL */
-        if (rc == 0) break;              /* exited */
-        if (interactive) {
-            /* OSD already restored the caller's VGA snapshot when it moved
-             * focus back here. This is a pure function return: touching the
-             * mode or framebuffer would destroy screens (DN in particular)
-             * whose contents are the caller's saved execution state. */
-            return 0;
-        }
-    }
-    refresh_bda_clock();
-    {
-        unsigned int status = get_child_exit_status();
-        unsigned char term_type = (unsigned char)(status >> 8);
-        unsigned char exit_al   = (unsigned char)(status & 0xFF);
-        if (term_type == 0x02) {
-            /* Critical error/fault restored our pre-child recovery screen. */
-            synth_reap(pid);
-            ensure_standard_text_mode();
-            printf("Aborted (critical error)\r\n");
-            printf("Reaped child %d with exit status %02Xh\r\n", pid, exit_al);
-            return 1;
-        }
-        /* Normal/TSR exit transferred the live VGA to us; Ctrl-Break already
-         * restored our recovery image. Reaping only frees bookkeeping; then
-         * preserve valid text output or normalize graphics once, immediately
-         * before returning to our in-process caller. */
-        synth_reap(pid);
-        ensure_standard_text_mode();
-        return (int)exit_al;
-    }
 }
 
 /* Dispatch an external program. argv[prog_idx] is the program to run;
@@ -693,12 +594,7 @@ static int dispatch_external(char **argv, int prog_idx, int argc, int interactiv
          * with all of conventional memory, runs the lines in-process inside
          * it, and takes the TSR down with it when the batch ends. Already
          * inside a batch (nested .BAT) we are that child, so run it inline. */
-        if (in_session) return run_bat_file(resolved);
-        prog_idx -= 2;   /* claim the two scratch slots for the trampoline */
-        argv[prog_idx] = command_com_path;
-        argv[prog_idx + 1] = "/B";
-        argv[prog_idx + 2] = resolved;
-        return run_external_raw(&argv[prog_idx], argc - prog_idx, interactive, 1);
+        return run_bat_file(resolved);
     }
     argv[prog_idx] = resolved;
     flags = lookup_flags(resolved);
@@ -767,23 +663,15 @@ static int dispatch_external(char **argv, int prog_idx, int argc, int interactiv
      * DOS/32A prefixing above still applies — that is just a different
      * program to exec, and it works in-process unchanged.
      */
-    if (replace_self && !in_session && !(flags & (LF_F_LOADFIX | LF_F_IVT0))) {
-        char tail[128];
-        join_args(tail, sizeof(tail), argv, prog_idx + 1, argc);
-        /* CH bit 1 selects the existing in-place Exec action. Success does
-         * not return; MC keeps this process ID while the game runs. */
-        if (synth_fork_exec(argv[prog_idx], tail, policy | 0x0200) < 0) {
-            printf("Bad command or file name: '%s'\r\n", argv[prog_idx]);
-            return 255;
-        }
-    }
-    if (in_session) {
+    {
         char tail[128];
         int rc;
         unsigned long previous = 0;
         int scoped_ivt0 = (flags & LF_F_IVT0) && !ivt0_active;
         int start = (flags & LF_F_LOADFIX) ? prog_idx + 2 : prog_idx;
         if (flags & LF_F_DOS32A) start = prog_idx;
+        (void)interactive;
+        (void)replace_self;
         join_args(tail, sizeof(tail), argv, start + 1, argc);
         synth_set_policy(policy);
         if (scoped_ivt0) previous = install_ivt0();
@@ -791,9 +679,22 @@ static int dispatch_external(char **argv, int prog_idx, int argc, int interactiv
         if (scoped_ivt0) restore_ivt0(previous);
         synth_set_policy(1);      /* back to the shell's own spec-strict mode */
         refresh_bda_clock();
-        return rc;
+        if (rc == 255) {
+            printf("Bad command or file name: '%s'\r\n", argv[start]);
+            return 255;
+        }
+        {
+            unsigned int status = get_child_exit_status();
+            unsigned char term_type = (unsigned char)(status >> 8);
+            unsigned char exit_al   = (unsigned char)(status & 0xFF);
+            ensure_standard_text_mode();
+            if (term_type == 0x02) {
+                printf("Aborted (critical error %02Xh)\r\n", exit_al);
+                return 1;
+            }
+            return (int)exit_al;
+        }
     }
-    return run_external_raw(&argv[prog_idx], argc - prog_idx, interactive, policy);
 }
 
 /* ----- built-ins -----
@@ -1467,7 +1368,7 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    in_session = synth_tsr_session(0);
+    in_session = 1;
 
     /* One-shot launch helpers have no independent interactive console.
      * /B owns a batch session and its output; keep that session visible.
@@ -1477,15 +1378,12 @@ int main(int argc, char *argv[]) {
         int86(0x31, &r, &r);
     }
 
-    /* /B batfile -- batch trampoline entry. We are a fresh fork with our own
-     * address space; interpret the file here so its lines (and any TSR they
-     * leave resident) are confined to it. */
+    /* /B batfile -- batch trampoline entry. */
     if (is_flag(argv[1], 'B')) {
         if (argc < 3) {
             printf("/B requires a batch file\r\n");
             return 1;
         }
-        synth_tsr_session(1);
         return run_bat_file(argv[2]);
     }
 

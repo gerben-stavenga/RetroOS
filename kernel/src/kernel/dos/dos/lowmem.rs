@@ -51,10 +51,6 @@ impl Psp {
     pub(super) fn base(psp_seg: u16) -> usize { ((psp_seg as u32) << 4) as usize }
     /// Write the whole PSP at `psp_seg`.
     pub fn store<A: crate::Core>(machine: &mut A, psp_seg: u16, psp: Self) { machine.write::<Self>((Self::base(psp_seg)) as u64, psp); }
-    /// Read PSP[0x2C] (environment segment or selector).
-    pub fn env_seg<A: crate::Core>(machine: &mut A, psp_seg: u16) -> u16 {
-        machine.read::<u16>((Self::base(psp_seg) + core::mem::offset_of!(Self, env_seg)) as u64)
-    }
     /// Linear address of the process's active Job File Table.
     pub fn jft_addr<A: crate::Core>(machine: &mut A, psp_seg: u16) -> usize {
         let base = Self::base(psp_seg);

@@ -494,7 +494,6 @@ pub(crate) struct ExecCaller {
 pub(crate) enum ExecResult {
     Ok,
     Err(u16),
-    Elf,
 }
 
 #[derive(Clone, Copy)]

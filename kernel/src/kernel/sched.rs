@@ -180,10 +180,6 @@ fn next_after<A: crate::Core>(
                 .and_then(|action| next_after(machine, bios_workspace, threads, regs, tid,
                     action, exiting_display, sb_handoff, display))
         }
-        thread::KernelAction::DosSynthChild { pid, op } => {
-            crate::kernel::dos::handle_synth_child(machine, threads, regs, tid, pid, op)
-                .map(Verdict::Switch)
-        }
     }
 }
 

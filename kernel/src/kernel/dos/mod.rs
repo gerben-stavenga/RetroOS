@@ -1427,44 +1427,6 @@ pub fn exec_dos_into<A: crate::Core>(machine: &mut A, threads: &mut thread::Thre
     );
 }
 
-/// Executor for `KernelAction::DosSynthChild`: the cross-thread half of the
-/// INT-31 synth ops (reap / waitpid probe), run after the
-/// caller's `dos`/`kt` borrow releases. Writes the AX/BX/CF result into the
-/// live frame and stays on the caller (`None`).
-#[inline(never)]
-pub(crate) fn handle_synth_child<A: crate::Core>(
-    machine: &mut A,
-    threads: &mut thread::ThreadTable<A>,
-    regs: &mut Regs,
-    tid: usize,
-    pid: i32,
-    op: thread::DosChildOp,
-) -> Option<usize> {
-    use thread::DosChildOp as Op;
-    match op {
-        Op::Reap => {
-            thread::reap(threads, machine, pid);
-            regs.rax &= !0xFFFF;
-            regs.clear_flag32(eflags::CF_FLAG);
-        }
-        Op::Waitpid => {
-            let (ctid, _code) = thread::peek_zombie_child(threads, tid, pid);
-            if ctid >= 0 {
-                regs.rax &= !0xFFFF;                                    // AX=0 exited
-                regs.rbx = (regs.rbx & !0xFFFF) | (ctid as u16) as u64; // BX=child_pid
-                regs.clear_flag32(eflags::CF_FLAG);
-            } else if ctid == -11 {
-                regs.rax = (regs.rax & !0xFFFF) | 1;                    // AX=1 still running
-                regs.clear_flag32(eflags::CF_FLAG);
-            } else {
-                regs.rax = (regs.rax & !0xFFFF) | (-ctid) as u64;
-                regs.set_flag32(eflags::CF_FLAG);
-            }
-        }
-    }
-    None
-}
-
 /// Stage a DOS binary + boot metadata and hand off thread startup to Ring-3
 /// `DOS.DLL` (`dos_boot_entry`), which initializes the MCB chain, loads the
 /// `.COM` or MZ `.EXE`, populates PSP/env/cmdline, unmaps the temporary boot
@@ -1632,45 +1594,6 @@ pub fn windows_abs_to_vfs(path: &[u8], create: bool) -> Option<alloc::vec::Vec<u
         dfs::DfsState::to_vfs_open_lfn(path, &mut out)
     };
     result.ok().map(|n| out[..n].to_vec())
-}
-
-/// Snapshot a DOS env block (variable strings up to and including the
-/// `00 00` terminator) into a heap Vec. Used so the parent's env survives
-/// the COW fork's address-space teardown that happens before `map_psp` runs
-/// in the child.
-fn snapshot_env<A: crate::Core>(machine: &mut A, env_seg: u16) -> alloc::vec::Vec<u8> {
-    let base = (env_seg as usize) << 4;
-    let mut out = alloc::vec::Vec::new();
-    let mut prev_was_nul = false;
-    let mut i = 0usize;
-    while i < 32768 {
-        let b = machine.read::<u8>((base + i) as u64);
-        out.push(b);
-        i += 1;
-        if b == 0 && prev_was_nul { break; }
-        prev_was_nul = b == 0;
-    }
-    out
-}
-
-/// Snapshot the parent's DOS environment block for fork+exec inheritance.
-/// `dos.current_psp` is always a segment; PSP[0x2C] may have been
-/// converted to a selector at DPMI entry, so use `saved_rm_env` when the
-/// active PSP matches the one whose env we patched.
-pub fn snapshot_parent_env<A: crate::Core>(machine: &mut A, _regs: &mut Regs, dos: &thread::DosState<A>) -> alloc::vec::Vec<u8> {
-    let psp_seg = dos.dll_rw.read_u16(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)) as u32);
-    let env_seg = if dos.dpmi_active {
-        let saved_psp = dos.dll_rw.read_u16(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, dpmi_saved_rm_psp)) as u32);
-        let env_ldt = dos.dll_rw.read_u16(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, dpmi_env_ldt_idx)) as u32);
-        if env_ldt != 0 && saved_psp == psp_seg {
-            dos.dll_rw.read_u16(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, dpmi_saved_rm_env)) as u32)
-        } else {
-            dos::Psp::env_seg(machine, psp_seg)
-        }
-    } else {
-        dos::Psp::env_seg(machine, psp_seg)
-    };
-    snapshot_env(machine, env_seg)
 }
 
 /// F12 / panic dump: print DPMI LDT entries and PM stack/code bytes.
