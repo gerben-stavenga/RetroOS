@@ -1216,8 +1216,10 @@ fn dpmi_exc_sigreturn(ls: &mut SharedLockedStack, regs: &mut Regs) {
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn user_irq_dispatch(op: u32, arg: u32) -> ! {
-    let now_ns = crate::burst::dos_chipset_now_ns();
-    let ls = &mut dos_data().locked_stack;
+    // Copy the saved Regs out of IPC_VA *before* any syscall (such as
+    // `dos_chipset_now_ns()` falling back to `SYS_CLOCK_GETTIME` when RDTSC
+    // calibration is unavailable), because syscalls reuse the IPC page and
+    // would overwrite `Regs.gs` at offset 0.
     let ctx = unsafe {
         let p = &raw mut IRQ_CTX_DATA;
         core::ptr::copy_nonoverlapping(
@@ -1227,6 +1229,8 @@ pub(crate) extern "C" fn user_irq_dispatch(op: u32, arg: u32) -> ! {
         );
         &mut *p
     };
+    let now_ns = crate::burst::dos_chipset_now_ns();
+    let ls = &mut dos_data().locked_stack;
     let chip = chipset_mut(now_ns);
     let hw_irq_mode = match op {
         0 => deliver_pm_irq(ls, ctx, chip, arg as u8),

@@ -355,7 +355,7 @@ fn build() -> Unicorn<'static, Ctx> {
 
     // Port OUT → PendingEvent::Out; the value is in EAX (synced back to REGS).
     uc.add_insn_out_hook(|uc, port, size, _val| {
-        let rip = uc.reg_read(RegisterX86::RIP).unwrap_or(0);
+        let rip = uc.reg_read(RegisterX86::EIP).unwrap_or(0);
         let d = uc.get_data_mut();
         d.pending = Some(PendingEvent::Out { port: port as u16, size: io_size(size), rip });
 
@@ -365,7 +365,7 @@ fn build() -> Unicorn<'static, Ctx> {
 
     // Port IN → PendingEvent::In. The dummy 0 is overwritten by the kernel's EAX.
     uc.add_insn_in_hook(|uc, port, size| {
-        let rip = uc.reg_read(RegisterX86::RIP).unwrap_or(0);
+        let rip = uc.reg_read(RegisterX86::EIP).unwrap_or(0);
         let d = uc.get_data_mut();
         d.pending = Some(PendingEvent::In { port: port as u16, size: io_size(size), rip });
 
@@ -455,13 +455,11 @@ pub fn fx_switch(fx: &mut crate::machine::FxState) {
             let bytes = uc.reg_read_long(RegisterX86::ST0 as i32 + n as i32).expect("read x87 register");
             outgoing.0[32+n*16..42+n*16].copy_from_slice(&bytes[..10]);
         }
-        for n in 0..16 {
+        // 32-bit Unicorn exposes XMM0..XMM7 only.
+        for n in 0..8 {
             let reg = RegisterX86::XMM0 as i32 + n as i32;
-            match uc.reg_read_long(reg) {
-                Ok(bytes) => outgoing.0[160+n*16..176+n*16].copy_from_slice(&bytes[..16]),
-                Err(_) if n >= 8 => {} // 32-bit Unicorn exposes XMM0..XMM7 only
-                Err(e) => panic!("read SSE register: {e:?}"),
-            }
+            let bytes = uc.reg_read_long(reg).expect("read SSE register");
+            outgoing.0[160+n*16..176+n*16].copy_from_slice(&bytes[..16]);
         }
         for &(reg,at,len) in &scalar {
             let mut value = [0;8]; value[..len].copy_from_slice(&fx.0[at..at+len]);
@@ -484,13 +482,9 @@ pub fn fx_switch(fx: &mut crate::machine::FxState) {
             full_tags |= tag << (physical*2);
         }
         uc.reg_write(RegisterX86::FPTAG,full_tags).expect("write x87 tags");
-        for n in 0..16 {
+        for n in 0..8 {
             let reg = RegisterX86::XMM0 as i32 + n as i32;
-            match uc.reg_write_long(reg, &fx.0[160+n*16..176+n*16]) {
-                Ok(()) => {}
-                Err(_) if n >= 8 => {} // 32-bit Unicorn exposes XMM0..XMM7 only
-                Err(e) => panic!("write SSE register: {e:?}"),
-            }
+            uc.reg_write_long(reg, &fx.0[160+n*16..176+n*16]).expect("write SSE register");
         }
         *fx = outgoing;
     });
@@ -701,14 +695,19 @@ pub fn execute(max_time: core::time::Duration) -> KernelEvent {
                 if n == arch_abi::TOGGLE_VM86_VECTOR && try_toggle_vm86(&mut vcpu.regs) {
                     continue;
                 }
-                if mode == UserMode::Mode32 && arch_abi::landing::user_gate(n)
-                    && deliver_user_gate(&mut vcpu.regs, n)
-                {
-                    continue;
-                }
                 if n == 3 {
                     vcpu.int_num = 3;
                     return KernelEvent::Syscall;
+                }
+                // Software `INT n` in 32-bit mode: vectors with DPL=3 gates go
+                // straight to `slot_va(n)`, and DPL=0 vectors (e.g. `INT 10h`,
+                // `INT 13h`) fault `#GP(ERR_IDT)` on metal/KVM and are
+                // reflected to the same `slot_va(n)` landing slot. Only `INT 3`
+                // (above) and `INT 4` (`INTO`) stay exceptions.
+                if mode == UserMode::Mode32 && n != 4
+                    && deliver_user_gate(&mut vcpu.regs, n)
+                {
+                    continue;
                 }
                 user_exception(&mut vcpu.regs, n, 0);
                 continue;
