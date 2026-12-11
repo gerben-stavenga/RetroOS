@@ -1595,12 +1595,14 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
         regs.code_seg() == dos_abi::ROM_SEL
     };
     let ip = regs.ip32();
-    let at_resume_park = in_rom && ip == resume_park_ip;
+    let at_resume_park = in_rom
+        && (ip == resume_park_ip || ip == ControlSlot::MouseCbRet.offset() as u32);
     let in_rm_bridge = (in_rom
         && ip >= dos_abi::ROM_RETF16_OFF
         && ip < u32::from(dos_abi::ROM_VM86_RESUME_END_OFF))
         || (vm86 && regs.code_seg() == 0 && ip == dos_abi::LOWMEM_VM86_RESUME_ADDR + 0x2A);
-    let in_dos_dll = !vm86 && regs.code_seg() == arch_abi::USER_CS;
+    let in_dos_dll = !vm86
+        && matches!(regs.code_seg(), arch_abi::USER_CS | arch_abi::USER_INT_SEL);
     if at_resume_park || in_dos_dll || in_rm_bridge {
         // Never inject a virtual IRQ or mouse callback while inside Ring-3
         // DOS.DLL / trap reflection or any `rm_bridge.asm` mode/stack-switch
