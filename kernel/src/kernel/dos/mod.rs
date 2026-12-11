@@ -1632,6 +1632,7 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
 
     let needs_poll = now >= dos.pc.next_timer_ns
         || dos.pc.has_keys()
+        || dos.pc.has_mouse()
         || dos.pc.irq_lines.has_changes()
         || (dos.pc.irq_pending && (vif || !vip))
         || (!dos.pc.irq_pending && vip);

@@ -3276,11 +3276,14 @@ pub(crate) fn dump_interrupted_thread<A: crate::Core>(
 /// requested-but-masked line.
 fn dump_virtual_hw<A: crate::Core>(_machine: &mut A, dos: &thread::DosState<A>) {
     crate::compact_dbg_println!(
-        "[DBG] irq_lines irr={:#06x} next_timer_ns={} irq_pending={} event_deferred={}",
+        "[DBG] irq_lines irr={:#06x} next_timer_ns={} irq_pending={} event_deferred={} mouse_ready={} mouse_inflight={} mouse_q={}",
         dos.pc.irq_lines.irr_mask(),
         dos.pc.next_timer_ns,
         dos.pc.irq_pending as u8,
         dos.pc.event_deferred as u8,
+        dos.runtime.mouse_cb_ready() as u8,
+        dos.pc.mouse.cb_in_flight as u8,
+        dos.pc.has_mouse() as u8,
     );
     {
         let f1 = dos.low_mem.read_u8(0x0417);
