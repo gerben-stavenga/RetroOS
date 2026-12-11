@@ -16,7 +16,7 @@ use dos_abi::{
     ROM_VM86_EOI_MASTER_OFF, ROM_VM86_EOI_SLAVE_OFF, ROM_VM86_INT08_OFF, ROM_VM86_INT10_OFF,
     ROM_VM86_INT13_OFF, ROM_VM86_INT14_OFF, ROM_VM86_INT15_OFF, ROM_VM86_INT20_OFF,
     ROM_VM86_INT21_OFF, ROM_VM86_INT25_26_OFF, ROM_VM86_INT27_OFF, ROM_VM86_INT29_OFF,
-    ROM_VM86_INT2F_OFF, ROM_VM86_INT67_OFF, ROM_VM86_INT7A_OFF, SharedLockedStack,
+    ROM_VM86_INT2F_OFF, ROM_VM86_INT7A_OFF, SharedLockedStack,
 };
 
 use crate::irq::{dos_data, main_stack_top, pm_vectors_addr, user_pf_ctx_mut};
@@ -128,7 +128,6 @@ fn init_dos_lowmem(heap_start: u16) {
             (0x2Fu8, ROM_VM86_INT2F_OFF),
             (0x33u8, ROM_BIOS_INT33_OFF),
             (0x4Bu8, ROM_IRET_OFF),
-            (0x67u8, ROM_VM86_INT67_OFF),
             (0x70u8, ROM_VM86_EOI_SLAVE_OFF),
             (0x71u8, ROM_VM86_EOI_SLAVE_OFF),
             (0x72u8, ROM_VM86_EOI_SLAVE_OFF),
@@ -142,6 +141,9 @@ fn init_dos_lowmem(heap_start: u16) {
             flat_write_u16(u32::from(int_num) * 4, off);
             flat_write_u16(u32::from(int_num) * 4 + 2, ROM_SEG);
         }
+        // INT 67h points into 0xFE60:0x0012 where 0xFE60:0x000A carries "EMMXXXX0".
+        flat_write_u16(0x67u32 * 4, 0x0012);
+        flat_write_u16(0x67u32 * 4 + 2, 0xFE60);
 
         flat_write_u16(0x2E * 4, ROM_IRET_OFF);
         flat_write_u16(0x2E * 4 + 2, ROM_SEG);
@@ -1155,21 +1157,21 @@ pub(crate) fn exec_int21_4b(
 
     if parent_pm_mode {
         for &int_num in EXEC_SAVED_IVT_VECTORS.iter() {
-            let off = match int_num {
-                0x13 => ROM_VM86_INT13_OFF,
-                0x20 => ROM_VM86_INT20_OFF,
-                0x21 => ROM_VM86_INT21_OFF,
-                0x25 | 0x26 => ROM_VM86_INT25_26_OFF,
-                0x28 => ROM_IRET_OFF,
-                0x29 => ROM_VM86_INT29_OFF,
-                0x2F => ROM_VM86_INT2F_OFF,
-                0x33 => ROM_BIOS_INT33_OFF,
-                0x67 => ROM_VM86_INT67_OFF,
-                _ => ROM_IRET_OFF,
+            let (seg, off) = match int_num {
+                0x13 => (ROM_SEG, ROM_VM86_INT13_OFF),
+                0x20 => (ROM_SEG, ROM_VM86_INT20_OFF),
+                0x21 => (ROM_SEG, ROM_VM86_INT21_OFF),
+                0x25 | 0x26 => (ROM_SEG, ROM_VM86_INT25_26_OFF),
+                0x28 => (ROM_SEG, ROM_IRET_OFF),
+                0x29 => (ROM_SEG, ROM_VM86_INT29_OFF),
+                0x2F => (ROM_SEG, ROM_VM86_INT2F_OFF),
+                0x33 => (ROM_SEG, ROM_BIOS_INT33_OFF),
+                0x67 => (0xFE60, 0x0012),
+                _ => (ROM_SEG, ROM_IRET_OFF),
             };
             unsafe {
                 flat_write_u16((int_num as u32) * 4, off);
-                flat_write_u16((int_num as u32) * 4 + 2, ROM_SEG);
+                flat_write_u16((int_num as u32) * 4 + 2, seg);
             }
         }
     }

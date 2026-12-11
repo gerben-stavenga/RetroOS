@@ -22,6 +22,7 @@ ROM_SIZE = 0x10000
 ROM_FONT_8X8_OFF = 0xC000
 ROM_FONT_8X14_OFF = 0xC800
 ROM_FONT_8X16_OFF = 0xD600
+ROM_EMS_HDR_OFF = 0xE600  # Segment 0xFE60:0000 — "EMMXXXX0" at +0x0A, jmp far at +0x12
 ROM_IBM_FONT_OFF = 0xFA6E
 ROM_VEC_OFF = 0xFE70
 ROM_TRAP_COUNT = 256 + 64
@@ -156,6 +157,17 @@ def main() -> None:
     rom[ROM_FONT_8X8_OFF : ROM_FONT_8X8_OFF + len(font8)] = font8
     rom[ROM_FONT_8X14_OFF : ROM_FONT_8X14_OFF + len(font14)] = font14
     rom[ROM_FONT_8X16_OFF : ROM_FONT_8X16_OFF + len(font16)] = font16
+    # LIM EMS 4.0 device header at 0xFE60:0x0000 (0xF000:0xE600) so apps that
+    # check [IVT[67h].seg : 0x000A] == "EMMXXXX0" (e.g. Impulse Tracker) detect
+    # EMS, followed by `jmp far F000:rm_vm86_int67` at 0xFE60:0x0012.
+    ems_hdr = bytearray(23)
+    ems_hdr[0:4] = b"\xFF\xFF\xFF\xFF"  # next device
+    ems_hdr[4:6] = (0x8000).to_bytes(2, "little")  # character device
+    ems_hdr[10:18] = b"EMMXXXX0"
+    ems_hdr[18] = 0xEA  # jmp far ptr16:16
+    ems_hdr[19:21] = syms["rm_vm86_int67"].to_bytes(2, "little")
+    ems_hdr[21:23] = (0xF000).to_bytes(2, "little")
+    rom[ROM_EMS_HDR_OFF : ROM_EMS_HDR_OFF + len(ems_hdr)] = ems_hdr
     rom[ROM_IBM_FONT_OFF : ROM_IBM_FONT_OFF + 1024] = font8[:1024]
     rom[ROM_VEC_OFF : ROM_VEC_OFF + ROM_TRAP_COUNT] = b"\xCC" * ROM_TRAP_COUNT
     rom[ROM_IRET_OFF] = 0xCF
