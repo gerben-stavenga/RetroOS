@@ -1,7 +1,7 @@
 //! Minimal `SYS_MMAP`-backed heap allocator for Ring-3 `DOS.DLL` (used by
 //! `sound::*` audio cards: GUS 1 MiB DRAM, OPL3, Sound Blaster, MIDI synth).
 //!
-//! Lazily maps 64 KiB chunks out of `0xBFC0_0000..0xBFE0_0000` (2 MiB) so DOS
+//! Lazily maps 64 KiB chunks out of `0xBDA0_0000..0xBE00_0000` (6 MiB) so DOS
 //! programs that never touch audio pay zero pages.
 
 use core::alloc::{GlobalAlloc, Layout};
@@ -10,8 +10,8 @@ use core::ptr::null_mut;
 
 use crate::{SYS_MMAP, os_syscall5};
 
-const HEAP_BASE: usize = 0xBFC0_0000;
-const HEAP_LIMIT: usize = 0xBFE0_0000;
+const HEAP_BASE: usize = 0xBDA0_0000;
+const HEAP_LIMIT: usize = 0xBE00_0000;
 const CHUNK_SIZE: usize = 64 * 1024;
 
 struct BumpHeap {
