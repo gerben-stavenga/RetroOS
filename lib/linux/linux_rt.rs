@@ -894,7 +894,8 @@ fn sys_writev(fd: u32, iov_ptr: usize, iovcnt: usize) -> i64 {
         while off < cap {
             let space = IPC_CHUNK - buffered;
             let take = (cap - off).min(space);
-            if !copy_from_user(&mut ipc[buffered..buffered + take], iov.base + off) {
+            let dst = unsafe { core::slice::from_raw_parts_mut(ipc.as_mut_ptr().add(buffered), take) };
+            if !copy_from_user(dst, iov.base + off) {
                 return if total > 0 { total as i64 } else { -EFAULT };
             }
             buffered += take;
@@ -983,7 +984,8 @@ fn sys_readv(fd: u32, iov_ptr: usize, iovcnt: usize) -> i64 {
             continue;
         }
         let take = iov.len.min(got - off);
-        if !copy_to_user(iov.base, &src[off..off + take]) {
+        let chunk = unsafe { core::slice::from_raw_parts(src.as_ptr().add(off), take) };
+        if !copy_to_user(iov.base, chunk) {
             return if off > 0 { off as i64 } else { -EFAULT };
         }
         off += take;
@@ -1134,8 +1136,10 @@ fn write_itimerval(ptr: usize, interval_ns: u64, remaining_ns: u64) -> bool {
         let (secs, rem_us) = divmod_u64_u32(micros, 1_000_000);
         let s_bytes = (secs as isize).to_ne_bytes();
         let u_bytes = (rem_us as isize).to_ne_bytes();
-        raw[pair_idx * word..(pair_idx + 1) * word].copy_from_slice(&s_bytes);
-        raw[(pair_idx + 1) * word..(pair_idx + 2) * word].copy_from_slice(&u_bytes);
+        unsafe {
+            core::ptr::copy_nonoverlapping(s_bytes.as_ptr(), raw.as_mut_ptr().add(pair_idx * word), word);
+            core::ptr::copy_nonoverlapping(u_bytes.as_ptr(), raw.as_mut_ptr().add((pair_idx + 1) * word), word);
+        }
     }
     copy_to_user(ptr, &raw)
 }
@@ -1232,8 +1236,8 @@ fn sendmsg_one(fd: u32, hdr_ptr: usize, flags: u32) -> i64 {
     let flush = |ipc: &mut [u8], addr: &[u8; 128], addr_len: usize, len: usize| -> i32 {
         loop {
             ipc[0..4].copy_from_slice(&(addr_len as u32).to_le_bytes());
-            for j in 0..addr_len {
-                unsafe { core::ptr::write_volatile(ipc.as_mut_ptr().add(4 + j), addr[j]); }
+            for j in 0..addr_len.min(128) {
+                unsafe { core::ptr::write_volatile(ipc.as_mut_ptr().add(4 + j), *addr.as_ptr().add(j)); }
             }
             let r = unsafe { linux_os_syscall(SYS_LINUX_SENDMSG, fd, len as u32, flags, 0, 0) };
             if r == ERESTARTSYS_INTERNAL {
@@ -1260,7 +1264,10 @@ fn sendmsg_one(fd: u32, hdr_ptr: usize, flags: u32) -> i64 {
         while off < iov.len {
             let space = SENDMSG_CHUNK - buffered;
             let take = (iov.len - off).min(space);
-            if !copy_from_user(&mut ipc[SENDMSG_HDR + buffered..SENDMSG_HDR + buffered + take], iov.base + off) {
+            let dst = unsafe {
+                core::slice::from_raw_parts_mut(ipc.as_mut_ptr().add(SENDMSG_HDR + buffered), take)
+            };
+            if !copy_from_user(dst, iov.base + off) {
                 return if total > 0 { total as i64 } else { -EFAULT };
             }
             buffered += take;
@@ -1362,7 +1369,8 @@ fn sys_recvmsg(fd: u32, hdr_ptr: usize, flags: u32) -> i64 {
             return -EFAULT;
         };
         let take = iov.len.min(copied - off);
-        if take > 0 && !copy_to_user(iov.base, &payload[off..off + take]) {
+        let chunk = unsafe { core::slice::from_raw_parts(payload.as_ptr().add(off), take) };
+        if take > 0 && !copy_to_user(iov.base, chunk) {
             return -EFAULT;
         }
         off += take;
@@ -2408,7 +2416,7 @@ fn sys_pselect6(
         return -EINVAL;
     }
     let unit = if wide { 8 } else { 4 };
-    let size = nfds.div_ceil(unit * 8) * unit;
+    let size = (nfds.div_ceil(unit * 8) * unit).min(128);
     let ptrs = [r_ptr, w_ptr, e_ptr];
     let mut in_r = [0u8; 128];
     let mut in_w = [0u8; 128];

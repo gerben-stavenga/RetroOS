@@ -21,6 +21,7 @@ rust_static_library(
         "-Cpanic=abort",
         "-Crelocation-model=pie",
         "-Zplt=yes",
+        "-Ccodegen-units=1",
     ],
 )
 
@@ -40,6 +41,8 @@ genrule(
             case "$$f" in */rust-lld) echo "$$f"; break ;; esac
         done)
         "$$LLD" -flavor gnu -shared \
+            --gc-sections \
+            --exclude-libs=ALL \
             -Bsymbolic \
             --no-undefined \
             --soname=linux-vdso.so.1 \
@@ -101,6 +104,8 @@ genrule(
             case "$$f" in */rust-lld) echo "$$f"; break ;; esac
         done)
         "$$LLD" -flavor gnu -m elf_i386 -shared \
+            --gc-sections \
+            --exclude-libs=ALL \
             -Bsymbolic \
             --no-undefined \
             --build-id=none \

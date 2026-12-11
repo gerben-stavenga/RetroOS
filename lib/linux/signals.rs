@@ -428,10 +428,10 @@ pub fn sys_rt_sigaction(
         #[cfg(target_arch = "x86_64")]
         {
             let mut out = [0u8; 32];
-            out[0..8].copy_from_slice(&old.handler.to_le_bytes());
-            out[8..16].copy_from_slice(&old.flags.to_le_bytes());
-            out[16..24].copy_from_slice(&old.restorer.to_le_bytes());
-            out[24..32].copy_from_slice(&old.mask.to_le_bytes());
+            put(&mut out, 0, &old.handler.to_le_bytes());
+            put(&mut out, 8, &old.flags.to_le_bytes());
+            put(&mut out, 16, &old.restorer.to_le_bytes());
+            put(&mut out, 24, &old.mask.to_le_bytes());
             if !copy_to_user(oldact_ptr, &out) {
                 return -EFAULT;
             }
@@ -439,10 +439,10 @@ pub fn sys_rt_sigaction(
         #[cfg(target_arch = "x86")]
         {
             let mut out = [0u8; 20];
-            out[0..4].copy_from_slice(&(old.handler as u32).to_le_bytes());
-            out[4..8].copy_from_slice(&(old.flags as u32).to_le_bytes());
-            out[8..12].copy_from_slice(&(old.restorer as u32).to_le_bytes());
-            out[12..20].copy_from_slice(&old.mask.to_le_bytes());
+            put(&mut out, 0, &(old.handler as u32).to_le_bytes());
+            put(&mut out, 4, &(old.flags as u32).to_le_bytes());
+            put(&mut out, 8, &(old.restorer as u32).to_le_bytes());
+            put(&mut out, 12, &old.mask.to_le_bytes());
             if !copy_to_user(oldact_ptr, &out) {
                 return -EFAULT;
             }
@@ -571,9 +571,9 @@ pub fn sys_sigaltstack(
         #[cfg(target_arch = "x86_64")]
         {
             let mut out = [0u8; 24];
-            out[0..8].copy_from_slice(&l.stack.to_le_bytes());
-            out[8..12].copy_from_slice(&old_flags.to_le_bytes());
-            out[16..24].copy_from_slice(&l.size.to_le_bytes());
+            put(&mut out, 0, &l.stack.to_le_bytes());
+            put(&mut out, 8, &old_flags.to_le_bytes());
+            put(&mut out, 16, &l.size.to_le_bytes());
             if !copy_to_user(old_ss_ptr, &out) {
                 return -EFAULT;
             }
@@ -581,9 +581,9 @@ pub fn sys_sigaltstack(
         #[cfg(target_arch = "x86")]
         {
             let mut out = [0u8; 12];
-            out[0..4].copy_from_slice(&(l.stack as u32).to_le_bytes());
-            out[4..8].copy_from_slice(&old_flags.to_le_bytes());
-            out[8..12].copy_from_slice(&(l.size as u32).to_le_bytes());
+            put(&mut out, 0, &(l.stack as u32).to_le_bytes());
+            put(&mut out, 4, &old_flags.to_le_bytes());
+            put(&mut out, 8, &(l.size as u32).to_le_bytes());
             if !copy_to_user(old_ss_ptr, &out) {
                 return -EFAULT;
             }
@@ -614,13 +614,14 @@ fn zero_bytes(dst: &mut [u8]) {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
 #[inline]
 fn put(bytes: &mut [u8], at: usize, value: &[u8]) {
-    let mut i = 0;
-    while i < value.len() {
-        bytes[at + i] = value[i];
-        i += 1;
+    if at + value.len() <= bytes.len() {
+        let mut i = 0;
+        while i < value.len() {
+            unsafe { *bytes.as_mut_ptr().add(at + i) = *value.as_ptr().add(i); }
+            i += 1;
+        }
     }
 }
 
@@ -674,6 +675,9 @@ fn deliver_frame(
     si_uid: u32,
     si_status: i32,
 ) -> bool {
+    if sig == 0 || sig > 64 {
+        return false;
+    }
     let fault = sig == 11 && matches!(si_code, 1 | 2);
     ensure_init(ctx.pid, ctx.tid);
     let action = unsafe { (*core::ptr::addr_of!(STATE)).actions[sig] };
@@ -835,6 +839,9 @@ pub extern "C" fn linux_deliver_events(ctx_ptr: *mut TrapContext) -> i32 {
         let status = ipc_read_u32(8) as i32;
         let uid = ipc_read_u32(12);
 
+        if sig == 0 || sig > 64 {
+            continue;
+        }
         if sig == 9 {
             exit_with_signal(9);
         }
