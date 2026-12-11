@@ -175,7 +175,7 @@ impl Dma8237 {
     fn chan_gpa_len(&self, ch: usize) -> (u32, u32) {
         let p = &self.ch[ch].prog;
         if ch >= 4 {
-            ((u32::from(p.page) << 16) | (u32::from(p.addr) << 1), (u32::from(p.count) + 1) * 2)
+            ((u32::from(p.page & 0xFE) << 16) | (u32::from(p.addr) << 1), (u32::from(p.count) + 1) * 2)
         } else {
             ((u32::from(p.page) << 16) | u32::from(p.addr), u32::from(p.count) + 1)
         }
@@ -549,7 +549,7 @@ impl GusState {
 
     fn ensure_configured(&mut self) {
         let psp = crate::irq::dos_data().current_psp;
-        if psp == 0 || self.configured_psp != 0 {
+        if psp == 0 || self.present || self.configured_psp == psp {
             return;
         }
         self.configured_psp = psp;

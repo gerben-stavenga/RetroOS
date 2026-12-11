@@ -576,11 +576,13 @@ impl Sb {
                 // up to 1 MHz that no SB16 can play.
                 self.rate = (1_000_000 / (256 - tc)).min(MAX_OUTPUT_RATE);
             }
-            0x41 => {
+            0x41 | 0x42 => {
+                // On real SB16 hardware (CT1741 DSP 4.xx), 0x41 (output rate)
+                // and 0x42 (input rate) share a single rate register; apps
+                // like FastTracker II write 0x42 to set the playback rate.
                 let programmed = ((p[0] as u32) << 8) | p[1] as u32;
                 self.rate = programmed.min(MAX_OUTPUT_RATE);
             }
-            0x42 => {}                                              // input rate: ignore
             0x48 => self.block_param = (p[0] as u16) | ((p[1] as u16) << 8),
             0x80 => {
                 // The count is samples minus one, in the DSP's current output
