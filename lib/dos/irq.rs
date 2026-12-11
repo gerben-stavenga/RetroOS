@@ -242,7 +242,7 @@ fn enter_rm(ls: &mut SharedLockedStack, regs: &mut Regs) {
     let rm_dest = cursor_select(&ls.stacks, Side::Rm, current_side(regs), (regs.stack_seg(), regs.sp32()), fresh);
     let save = capture_continuation(regs, ls.stacks);
     ls.push(save);
-    if current_side(regs) == Side::Pm {
+    if current_side(regs) == Side::Pm && client_use32() {
         ls.stacks.set_pm(Some((regs.stack_seg(), regs.sp32())));
     } else {
         cursor_suspend(&mut ls.stacks, current_side(regs), (regs.stack_seg(), regs.sp32()));
@@ -648,15 +648,19 @@ fn deliver_pm_irq(
         regs.set_ip32(u32::from(ivt_off));
         return 2;
     }
+    let use32 = client_use32();
+    let nested_on_pm = in_pm && (use32 || ls.stacks.pm_active != 0);
     let interrupted_segs = (regs.ds, regs.es, regs.fs, regs.gs);
 
-    if in_pm {
+    if nested_on_pm {
         let save = capture_continuation(regs, ls.stacks);
         ls.push(save);
-        ls.stacks.set_pm(Some((regs.stack_seg(), regs.sp32())));
+        if use32 {
+            ls.stacks.set_pm(Some((regs.stack_seg(), regs.sp32())));
+        }
         regs.clear_flag32(eflags::TF_FLAG);
     } else {
-        let cursor = {
+        let cursor = if !in_pm && (use32 || ls.stacks.pm_active != 0) {
             let fp = unsafe { flat_read_u16(DPMI_ACTIVE_FRAME) };
             let active = if fp != 0 {
                 let saved_ss = unsafe { flat_read_u16(u32::from(fp) + 0x40) };
@@ -666,10 +670,15 @@ fn deliver_pm_irq(
                 None
             };
             active.or_else(|| {
+                if !use32 {
+                    return None;
+                }
                 let raw_ss = unsafe { flat_read_u16(DPMI_RAW_PM_SS) };
                 let raw_esp = unsafe { flat_read_u32(DPMI_RAW_PM_ESP) };
                 (raw_ss != 0 && raw_esp >= 0x200).then_some((raw_ss, raw_esp))
             })
+        } else {
+            None
         };
         enter_pm_at(ls, regs, cursor);
         regs.ds = 0;

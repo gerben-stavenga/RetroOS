@@ -592,20 +592,24 @@ extern "C" fn dos_cb_prepare(rm_ss: u32, rm_sp: u32, out: &mut CbLaunch) {
     out.pm_eip = pm_eip;
     out.pm_cs = pm_cs as u32;
     let fp = unsafe { flat_read_u16(DPMI_ACTIVE_FRAME) };
-    let saved_pm = if fp != 0 {
-        let saved_ss = unsafe { flat_read_u16(u32::from(fp) + 0x40) };
-        let saved_esp = unsafe { flat_read_u32(u32::from(fp) + 0x44) };
-        (saved_ss != 0 && saved_esp >= 0x200).then_some((saved_ss, saved_esp))
+    let saved_pm = if use32 {
+        let active = if fp != 0 {
+            let saved_ss = unsafe { flat_read_u16(u32::from(fp) + 0x40) };
+            let saved_esp = unsafe { flat_read_u32(u32::from(fp) + 0x44) };
+            (saved_ss != 0 && saved_esp >= 0x200).then_some((saved_ss, saved_esp))
+        } else {
+            None
+        };
+        active.or_else(|| {
+            crate::irq::dos_data()
+                .locked_stack
+                .stacks
+                .pm()
+                .filter(|&(ss, esp)| ss != 0 && esp >= 0x200)
+        })
     } else {
         None
-    }
-    .or_else(|| {
-        crate::irq::dos_data()
-            .locked_stack
-            .stacks
-            .pm()
-            .filter(|&(ss, esp)| ss != 0 && esp >= 0x200)
-    });
+    };
     let (cb_ss, cb_esp) = if let Some((saved_ss, saved_esp)) = saved_pm {
         (saved_ss as u32, saved_esp.saturating_sub(depth * 512))
     } else {
