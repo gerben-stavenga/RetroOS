@@ -236,7 +236,7 @@ impl SbState {
 
     fn ensure_configured(&mut self) {
         let psp = crate::irq::dos_data().current_psp;
-        if psp == 0 || psp == self.configured_psp {
+        if psp == 0 || self.configured_psp != 0 {
             return;
         }
         self.configured_psp = psp;
@@ -549,7 +549,7 @@ impl GusState {
 
     fn ensure_configured(&mut self) {
         let psp = crate::irq::dos_data().current_psp;
-        if psp == 0 || psp == self.configured_psp {
+        if psp == 0 || self.configured_psp != 0 {
             return;
         }
         self.configured_psp = psp;
@@ -728,7 +728,7 @@ impl MpuState {
 
     fn ensure_configured(&mut self) {
         let psp = crate::irq::dos_data().current_psp;
-        if psp == 0 || psp == self.configured_psp {
+        if psp == 0 || self.configured_psp != 0 {
             return;
         }
         self.configured_psp = psp;
