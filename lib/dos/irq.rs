@@ -649,7 +649,10 @@ fn deliver_pm_irq(
         return 2;
     }
     let use32 = client_use32();
-    let nested_on_pm = in_pm && (use32 || ls.stacks.pm_active != 0);
+    let on_client_pm_stack = in_pm
+        && regs.stack_seg() != dos_abi::LOW_MEM_SEL
+        && regs.code_seg() != ROM_SEL;
+    let nested_on_pm = on_client_pm_stack && (use32 || ls.stacks.pm_active != 0);
     let interrupted_segs = (regs.ds, regs.es, regs.fs, regs.gs);
 
     if nested_on_pm {
@@ -660,12 +663,12 @@ fn deliver_pm_irq(
         }
         regs.clear_flag32(eflags::TF_FLAG);
     } else {
-        let cursor = if !in_pm && (use32 || ls.stacks.pm_active != 0) {
+        let cursor = if use32 || ls.stacks.pm_active != 0 {
             let fp = unsafe { flat_read_u16(DPMI_ACTIVE_FRAME) };
             let active = if fp != 0 {
                 let saved_ss = unsafe { flat_read_u16(u32::from(fp) + 0x40) };
                 let saved_esp = unsafe { flat_read_u32(u32::from(fp) + 0x44) };
-                (saved_ss != 0).then_some((saved_ss, saved_esp))
+                (saved_ss != 0 && saved_ss != dos_abi::LOW_MEM_SEL).then_some((saved_ss, saved_esp))
             } else {
                 None
             };
@@ -675,7 +678,8 @@ fn deliver_pm_irq(
                 }
                 let raw_ss = unsafe { flat_read_u16(DPMI_RAW_PM_SS) };
                 let raw_esp = unsafe { flat_read_u32(DPMI_RAW_PM_ESP) };
-                (raw_ss != 0 && raw_esp >= 0x200).then_some((raw_ss, raw_esp))
+                (raw_ss != 0 && raw_ss != dos_abi::LOW_MEM_SEL && raw_esp >= 0x200)
+                    .then_some((raw_ss, raw_esp))
             })
         } else {
             None
