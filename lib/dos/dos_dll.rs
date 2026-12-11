@@ -189,7 +189,28 @@ pub(crate) struct TrapFrame16 {
 }
 
 #[panic_handler]
-fn panic(_: &core::panic::PanicInfo) -> ! {
+fn panic(info: &core::panic::PanicInfo) -> ! {
+    use core::fmt::Write;
+    struct LogBuf {
+        buf: [u8; 256],
+        len: usize,
+    }
+    impl Write for LogBuf {
+        fn write_str(&mut self, s: &str) -> core::fmt::Result {
+            let avail = self.buf.len().saturating_sub(self.len);
+            let n = s.len().min(avail);
+            self.buf[self.len..self.len + n].copy_from_slice(&s.as_bytes()[..n]);
+            self.len += n;
+            Ok(())
+        }
+    }
+    let mut out = LogBuf { buf: [0; 256], len: 0 };
+    let _ = write!(out, "DOS.DLL panic: ");
+    if let Some(loc) = info.location() {
+        let _ = write!(out, "{}:{}: ", loc.file(), loc.line());
+    }
+    let _ = writeln!(out, "{}", info.message());
+    let _ = os_syscall3(SYS_WRITE, 2, out.buf.as_ptr() as u32, out.len as u32);
     loop {
         unsafe { asm!("ud2", options(noreturn)) };
     }
