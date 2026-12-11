@@ -1059,6 +1059,41 @@ fn mouse_callback_return(ls: &mut SharedLockedStack, regs: &mut Regs) -> u32 {
 const EXC_STACK_TOP: u32 = 2048;
 const EXC_STACK_SLOT: u32 = 1024;
 
+fn log_dpmi_abort(exc_num: u32, regs: &Regs, depth: u32) {
+    use core::fmt::Write;
+    let mut buf = [0u8; 160];
+    struct W<'a> {
+        b: &'a mut [u8],
+        n: usize,
+    }
+    impl<'a> Write for W<'a> {
+        fn write_str(&mut self, s: &str) -> core::fmt::Result {
+            let bytes = s.as_bytes();
+            let k = bytes.len().min(self.b.len() - self.n);
+            self.b[self.n..self.n + k].copy_from_slice(&bytes[..k]);
+            self.n += k;
+            Ok(())
+        }
+    }
+    let mut w = W { b: &mut buf, n: 0 };
+    let _ = writeln!(
+        w,
+        "DPMI: unhandled exception {} at CS:EIP={:04x}:{:#x} err={:#x} ss:esp={:04x}:{:#x} ds={:04x} es={:04x} fs={:04x} gs={:04x} (depth={})",
+        exc_num,
+        regs.code_seg(),
+        regs.ip32(),
+        regs.err_code,
+        regs.stack_seg(),
+        regs.sp32(),
+        regs.ds as u16,
+        regs.es as u16,
+        regs.fs as u16,
+        regs.gs as u16,
+        depth,
+    );
+    let _ = crate::os_syscall3(crate::SYS_WRITE, 2, w.b.as_ptr() as u32, w.n as u32);
+}
+
 fn dpmi_exc_enter(ls: &mut SharedLockedStack, regs: &mut Regs, exc_num: u32) {
     let data = dos_data();
     let from_vm86 = regs.flags32() & eflags::VM_FLAG != 0;
@@ -1106,6 +1141,7 @@ fn dpmi_exc_enter(ls: &mut SharedLockedStack, regs: &mut Regs, exc_num: u32) {
             reflect_exc_to_real_mode(ls, regs, exc_num as u8);
             return;
         }
+        log_dpmi_abort(exc_num, regs, data.dpmi_exc_depth);
         let _ = os_syscall5(crate::SYS_EXIT, 0x0200 | (exc_num & 0xFF), 0, 0, 0, 0);
         loop {
             unsafe { core::arch::asm!("ud2", options(noreturn)) };
@@ -1114,6 +1150,7 @@ fn dpmi_exc_enter(ls: &mut SharedLockedStack, regs: &mut Regs, exc_num: u32) {
 
     let depth = data.dpmi_exc_depth;
     if depth >= EXC_STACK_TOP / EXC_STACK_SLOT {
+        log_dpmi_abort(exc_num, regs, depth);
         let _ = os_syscall5(crate::SYS_EXIT, 0x0200 | (exc_num & 0xFF), 0, 0, 0, 0);
         loop {
             unsafe { core::arch::asm!("ud2", options(noreturn)) };
