@@ -432,6 +432,9 @@ pub(crate) extern "C" fn dos_gp_run() -> ! {
             advance(&mut regs, cs32, len);
             decline(regs, Declined::Hlt, 0);
         }
-        _ => decline(regs, Declined::Fault, 0),
+        _ => {
+            let err = regs.err_code;
+            decline(regs, Declined::Fault, err);
+        }
     }
 }

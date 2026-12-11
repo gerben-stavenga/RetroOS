@@ -224,7 +224,12 @@ fn host_stack_pm_seg() -> u16 {
 fn enter_pm_at(ls: &mut SharedLockedStack, regs: &mut Regs, cursor: Option<(u16, u32)>) -> (u16, u32) {
     let fresh = (host_stack_pm_seg(), ls.pm_fresh_sp);
     let pm_cursor = cursor.unwrap_or_else(|| {
-        cursor_select(&ls.stacks, Side::Pm, current_side(regs), (regs.stack_seg(), regs.sp32()), fresh)
+        let cur_ss = regs.stack_seg();
+        if current_side(regs) == Side::Pm && (cur_ss == dos_abi::LOW_MEM_SEL || cur_ss == ROM_SEL) {
+            fresh
+        } else {
+            cursor_select(&ls.stacks, Side::Pm, current_side(regs), (cur_ss, regs.sp32()), fresh)
+        }
     });
     let save = capture_continuation(regs, ls.stacks);
     ls.push(save);
@@ -975,6 +980,10 @@ fn deliver_mouse_callback(ls: &mut SharedLockedStack, regs: &mut Regs) {
     } else {
         enter_rm(ls, regs);
     }
+    // DOS INT 33h mouse callbacks are invoked from the mouse IRQ handler with
+    // IF=0; leaving VIF=1 allows PIT/SB IRQs to preempt the callback prologue
+    // while segment registers are zeroed or on the extender's callback stack.
+    regs.clear_flag32(eflags::VIF_FLAG);
     unsafe {
         let saved = &mut *(&raw mut MOUSE_CB_SAVED);
         saved.cb_is_pm = u8::from(cb_is_pm);
