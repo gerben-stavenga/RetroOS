@@ -47,6 +47,7 @@ pub fn new() -> Box<dyn Filesystem> {
 
 /// Copy boot defaults into writable session memory. Never mutate the boot source.
 /// Boot trees contain ordinary files/directories; symlinks are not followed.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn copy_defaults(source: &dyn Filesystem, from: &[u8], target: &dyn Filesystem, to: &[u8]) -> bool {
     fn copy(source: &dyn Filesystem, from: &[u8], target: &dyn Filesystem, to: &[u8], depth: u8) -> bool {
         if !source.dir_exists(from) { return true; }

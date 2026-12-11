@@ -12,6 +12,7 @@ use alloc::vec::Vec;
 static MSI_TARGETS: spin::Once<Vec<Option<(u64, u32)>>> = spin::Once::new();
 
 /// Install the platform's MSI routes before PCI drivers initialize.
+#[cfg_attr(not(target_arch = "x86"), allow(dead_code))]
 pub fn init_msi_targets(targets: impl IntoIterator<Item = Option<(u64, u32)>>) {
     MSI_TARGETS.call_once(|| targets.into_iter().collect());
 }

@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Read-only ISO 9660 filesystem and CD image normalization.
 //!
 //! The UI/device layer is intentionally absent here.  A future media slot owns

@@ -6,6 +6,8 @@
 //! and forwards hardware exceptions (`#PF`, `#UD`, `#DB`) into
 //! `linux_sigtrap_entry`.
 
+#![cfg_attr(target_arch = "x86", allow(dead_code))]
+
 use crate::{
     copy_from_user, copy_to_user, ipc_read_u32, ipc_write_u64, linux_os_syscall, valid_range,
     EFAULT, EINVAL, ENOMEM, EPERM, IPC_STATUS_OFF, SYS_LINUX_EVENT_SYNC,

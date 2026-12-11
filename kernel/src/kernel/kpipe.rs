@@ -75,6 +75,7 @@ pub fn set_nonblocking(idx: u8, writer: bool, enabled: bool) {
 
 /// Read up to `buf.len()` bytes from pipe. Returns bytes read.
 /// Returns 0 if empty and no writers (EOF).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn read(idx: u8, buf: &mut [u8]) -> usize {
     read_event(idx, buf).unwrap_or(0)
 }

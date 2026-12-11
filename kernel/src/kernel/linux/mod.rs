@@ -297,8 +297,6 @@ impl LinuxState {
         self.exec_path_len = n;
     }
 
-    pub fn ldt(&self) -> &[u64] { &self.user_int_ldt }
-
     /// Called on every swap-in (whether or not we're refocusing): rebind
     /// per-thread CPU state and finalize a deferred wait4 status write.
     pub fn on_resume<A: crate::Core>(&mut self, machine: &mut A) {

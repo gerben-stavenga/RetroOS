@@ -41,6 +41,7 @@ pub mod fbcon;
 pub mod build_info;
 pub mod kernel;
 
+#[cfg_attr(not(target_arch = "x86"), allow(dead_code))]
 mod multiboot;
 
 // The terminal's framebuffer scanout lives in the kernel tree; re-exported here

@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), allow(dead_code))]
 //! Personality-neutral windowing mechanisms.
 //!
 //! This is deliberately not a widget toolkit or a desktop policy.  A Windows

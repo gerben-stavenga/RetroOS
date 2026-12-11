@@ -167,6 +167,7 @@ impl Region {
     /// # Safety
     /// This span must have a single owner and be disjoint from the controller's
     /// queues/descriptors. It must not yet be accessed by hardware.
+    #[cfg_attr(not(target_arch = "x86"), allow(dead_code))]
     pub unsafe fn buffer(&self, offset: usize, bytes: usize) -> Buffer {
         assert!(
             offset

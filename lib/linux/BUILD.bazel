@@ -132,7 +132,6 @@ genrule(
             $$3 == "linux32_uaccess_start" { print "pub const LINUX32_UACCESS_START: usize = 0x" $$1 ";" }
             $$3 == "linux32_uaccess_end"   { print "pub const LINUX32_UACCESS_END: usize = 0x" $$1 ";" }
             $$3 == "linux32_uaccess_fault" { print "pub const LINUX32_UACCESS_FAULT: usize = 0x" $$1 ";" }
-            $$3 == "__linux32_rw_start"    { print "pub const LINUX32_RW_START: usize = 0x" $$1 ";" }
             $$3 == "__linux32_image_end"   { print "pub const LINUX32_IMAGE_END: usize = 0x" $$1 ";" }
         ' > $@
     """,

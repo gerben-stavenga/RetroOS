@@ -270,6 +270,7 @@ pub enum KernelAction {
 /// needs to name "DOS" or "Linux" generically (e.g. which namespace a path is
 /// in) without carrying a whole `DosState`/`LinuxState`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(dead_code)]
 pub enum PersonalityName {
     Dos,
     Linux,
@@ -459,18 +460,6 @@ impl<A: crate::Core> Personality<A> {
         }
     }
 
-    /// Swap-in hook: rebind per-thread CPU state. Called every time a thread
-    /// becomes the running thread, regardless of whether it's also taking
-    /// focus visually.
-    pub fn ldt(&self) -> &[u64] {
-        match self {
-            Personality::Dos(d) => &d.ldt[..],
-            Personality::Linux(l) => l.ldt(),
-            // Personality::Os2(o) => o.ldt(),
-            Personality::Windows(w) => w.ldt(),
-        }
-    }
-
     pub fn on_resume(&mut self, machine: &mut A) {
         match self {
             Self::Dos(d) => d.on_resume(machine),
@@ -488,7 +477,7 @@ impl<A: crate::Core> Personality<A> {
     pub fn advance_world(
         &mut self,
         machine: &mut A,
-        now_ns: u64,
+        _now_ns: u64,
         dt_ns: u64,
         audio_pushed: u64,
     ) {

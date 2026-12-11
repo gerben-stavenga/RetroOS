@@ -7,7 +7,6 @@ const TFD_CLOEXEC: u64 = 0x80000;
 const TFD_TIMER_ABSTIME: u64 = 1;
 const TFD_TIMER_CANCEL_ON_SET: u64 = 2;
 const EPERM: i32 = 1;
-const SECOND: u64 = 1_000_000_000;
 
 pub(super) struct Timer {
     realtime: bool,
@@ -84,6 +83,7 @@ impl Timer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    const SECOND: u64 = 1_000_000_000;
     fn armed(interval: u64, value: u64) -> Timer {
         let mut t = Timer::new(1, 0).unwrap();
         t.set(1000, 0, 0, (interval, value)).unwrap();

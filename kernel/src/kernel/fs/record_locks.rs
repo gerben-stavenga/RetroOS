@@ -5,9 +5,6 @@ static CHANGED: AtomicBool = AtomicBool::new(false);
 pub fn notify_changed() {
     CHANGED.store(true, Ordering::Release);
 }
-pub fn take_changed() -> bool {
-    CHANGED.swap(false, Ordering::AcqRel)
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileKey(pub u8, pub u64);

@@ -4,6 +4,7 @@
 //! to be preserved (-Cforce-frame-pointers=yes).
 
 #![forbid(unsafe_code)]
+#![allow(dead_code)]
 
 extern crate alloc;
 

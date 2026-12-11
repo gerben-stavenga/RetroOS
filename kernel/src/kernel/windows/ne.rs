@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), allow(dead_code))]
 //! Parser for 16-bit Windows New Executable images.
 //!
 //! NE is intentionally kept at the personality boundary.  The generic exec

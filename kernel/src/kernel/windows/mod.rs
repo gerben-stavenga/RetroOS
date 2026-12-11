@@ -142,6 +142,7 @@ enum Api {
 }
 
 #[derive(Clone, Copy)]
+#[allow(dead_code)]
 struct Gate {
     return_ip: u32,
     api: Api,
@@ -185,6 +186,7 @@ pub(super) struct Window {
     pixels: Vec<u8>,
 }
 
+#[allow(dead_code)]
 enum GdiObject {
     Bitmap {
         width: u32,
@@ -194,6 +196,7 @@ enum GdiObject {
     Font,
 }
 
+#[allow(dead_code)]
 struct DeviceContext {
     viewport: Option<(i32, i32, u32, u32)>,
     handle: u32,
@@ -250,6 +253,7 @@ impl<A: crate::Core> core::ops::DerefMut for WindowsProcess<A> {
 
 type GdiClipRect = (i32, i32, i32, i32);
 
+#[allow(dead_code)]
 pub struct WindowsState {
     pub(crate) environment: Vec<u8>,
     gates: Vec<Gate>,
@@ -840,6 +844,7 @@ fn dll_initializers(modules: &[Module], start: usize) -> Result<Vec<(u32, u32)>,
     Ok(output)
 }
 
+#[allow(dead_code)]
 fn rollback_modules<A: crate::Core>(machine: &mut A, state: &mut WindowsState, start: usize) {
     for module in &state.modules[start..] {
         if let Ok(image) = pe::Image::parse(&module.data) {
@@ -852,6 +857,7 @@ fn rollback_modules<A: crate::Core>(machine: &mut A, state: &mut WindowsState, s
 }
 
 /// Map a DLL requested after startup, retaining the process's import gates.
+#[allow(dead_code)]
 fn load_library<A: crate::Core>(machine: &mut A, state: &mut WindowsState, name: &[u8]) -> Result<(u32,Vec<(u32,u32)>),u32> {
     let file=name.rsplit(|&b|b==b'/' || b==b'\\').next().unwrap_or(name);
     if let Some(index)=find_module(&state.modules,file) {return Ok((state.modules[index].base,Vec::new()));}
@@ -1413,6 +1419,7 @@ fn io_write_ipc<A: crate::Core>(
     1
 }
 
+#[allow(dead_code)]
 fn dc_bitmap(state: &WindowsState, dc: u32) -> Option<u32> {
     state
         .dcs
@@ -1421,6 +1428,7 @@ fn dc_bitmap(state: &WindowsState, dc: u32) -> Option<u32> {
         .and_then(|item| item.bitmap)
 }
 
+#[allow(dead_code)]
 struct RenderTarget<'a> {
     dirty: Option<&'a mut bool>,
     width: u32,
@@ -1432,6 +1440,7 @@ struct RenderTarget<'a> {
     pixels: &'a mut Vec<u8>,
 }
 
+#[allow(dead_code)]
 fn target_mut(
     state: &mut WindowsState,
     dc: u32,
@@ -1496,6 +1505,7 @@ fn target_mut(
     })
 }
 
+#[allow(dead_code)]
 fn put_pixel(state: &mut WindowsState, dc: u32, x: i32, y: i32, color: u32) {
     let rop = state.gdi_rops.iter().find(|(h,_)|*h==dc).map_or(13,|(_,r)|*r) - 1;
     if state.gdi_clips.iter().find(|(h,_)| *h==dc).is_some_and(|(_,r)| !r.iter().any(|&(l,t,r,b)| l<=x && x<r && t<=y && y<b)) { return; }

@@ -3046,12 +3046,6 @@ pub(crate) fn handle_fork_exec<A: crate::Core>(
     }
 
     on_success(vcpu, child_tid as i32);
-    {
-        let parent = thread::get_thread(threads, parent_tid).unwrap();
-        // if let thread::Personality::Os2(os2) = &mut parent.personality && os2.child_started(child_tid as u32 + 1) {
-        //     parent.kernel.state = thread::ThreadState::Blocked;
-        // }
-    }
     let suspended = {
         let parent=thread::get_thread(threads,parent_tid).unwrap();
         match &mut parent.personality {
@@ -3280,7 +3274,7 @@ pub(crate) fn dump_interrupted_thread<A: crate::Core>(
 /// so hangs that look like "timer stopped" usually show up as a stuck in-
 /// service bit (a higher-priority pending line is blocked by it) or a
 /// requested-but-masked line.
-fn dump_virtual_hw<A: crate::Core>(machine: &mut A, dos: &thread::DosState<A>) {
+fn dump_virtual_hw<A: crate::Core>(_machine: &mut A, dos: &thread::DosState<A>) {
     crate::compact_dbg_println!(
         "[DBG] irq_lines irr={:#06x} next_timer_ns={} irq_pending={} event_deferred={}",
         dos.pc.irq_lines.irr_mask(),

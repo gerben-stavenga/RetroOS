@@ -2,6 +2,7 @@
 use crate::kernel::text::Encoding;
 use lib::locale::Locale;
 
+#[allow(dead_code)]
 fn currency(profile: &Locale, page: u16) -> &str {
     // Older OEM pages lack Euro and other modern symbols: use the ISO code,
     // preserving useful country metadata rather than returning a question mark.
@@ -10,12 +11,14 @@ fn currency(profile: &Locale, page: u16) -> &str {
     } else { profile.currency }
 }
 
+#[allow(dead_code)]
 fn field(output: &mut [u8], text: &str, page: u16) {
     let bytes = Encoding::for_codepage(u32::from(page)).unwrap().encode(text, b'?').0;
     let length = bytes.len().min(output.len().saturating_sub(1));
     output[..length].copy_from_slice(&bytes[..length]);
 }
 
+#[allow(dead_code)]
 pub fn os2_country(profile: &Locale, page: u16) -> [u8; 44] {
     let mut data = [0; 44];
     data[..4].copy_from_slice(&u32::from(profile.country).to_le_bytes());

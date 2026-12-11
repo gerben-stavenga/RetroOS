@@ -747,19 +747,6 @@ pub(super) fn current_id(state: &State, process: i32) -> i32 {
     state.contexts.get(state.active).map_or(process, |context| context.id)
 }
 
-/// Interrupt the active wait before entering a signal handler. The register
-/// frame kept by a parked context is restored before changing its return value.
-pub(super) fn interrupt(kt: &mut thread::KernelThread<impl crate::Core>, s: &mut State, regs: &mut Regs) {
-    if let Some(context) = s.contexts.get_mut(s.active)
-        && !matches!(context.wait, Wait::Ready | Wait::Exited) {
-        if s.parked { *regs = context.regs; }
-        context.wait = Wait::Ready;
-        regs.rax = (-4i64) as u64;
-    }
-    s.parked = false;
-    kt.state = thread::ThreadState::Ready;
-}
-
 pub(super) fn schedule<A: crate::Core>(
     machine: &mut A,
     kt: &mut thread::KernelThread<A>,

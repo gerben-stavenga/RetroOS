@@ -150,6 +150,7 @@ pub struct Header {
     pub stack_reserve: u32,
     pub export: Directory,
     pub import: Directory,
+    #[allow(dead_code)]
     pub resource: Directory,
     pub reloc: Directory,
     section_table: usize,
@@ -171,6 +172,7 @@ pub enum ImportSymbol { Name(Vec<u8>), Ordinal(u16) }
 pub struct Import { pub module: Vec<u8>, pub symbol: ImportSymbol, pub iat_rva: u32 }
 
 #[derive(Clone, Debug)]
+#[allow(dead_code)]
 pub struct Export { pub name: Vec<u8>, pub ordinal: u16, pub rva: u32 }
 
 pub struct Image<'a> { data: &'a [u8], pub header: Header }
@@ -258,6 +260,7 @@ impl<'a> Image<'a> {
 
     /// Wine stores an NE image behind this data export, not in the outer DOS stub.
     /// The descriptor's e_res2[0..2] holds its byte length before Wine initializes it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn embedded_ne(&self) -> Result<Option<(u32, &'a [u8])>, Error> {
         let symbol = ImportSymbol::Name(b"__wine_spec_dos_header".to_vec());
         let Some(rva) = self.export_rva(&symbol)? else { return Ok(None); };
@@ -295,6 +298,7 @@ impl<'a> Image<'a> {
     }
 
     /// Read an RT_STRING entry from its length-prefixed UTF-16 bundle.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn string_resource(&self, id: u32) -> Result<Vec<u16>, Error> {
         let directory = self.header.resource;
         if directory.rva == 0 { return Err(Error::BadTable); }

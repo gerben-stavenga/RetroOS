@@ -45,6 +45,7 @@ impl Encoding {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn from_utf16(units: &[u16], strict: bool) -> Result<String, InvalidText> {
     if strict { String::from_utf16(units).map_err(|_| InvalidText) }
     else { Ok(String::from_utf16_lossy(units)) }
@@ -58,6 +59,7 @@ pub fn equal_folded(left: &[u8], right: &[u8]) -> bool {
 }
 
 /// A wildcard consumes Unicode characters rather than UTF-8 bytes.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn wildcard(pattern: &[u8], name: &[u8]) -> bool {
     fn matches(pattern: &[char], name: &[char]) -> bool {
         let (mut p, mut n, mut star, mut retry) = (0, 0, None, 0);

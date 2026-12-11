@@ -39,6 +39,7 @@ pub fn control_state() -> u32 {
         | (u32::from(state.scroll) << 6) | (u32::from(state.caps) << 7)
 }
 
+#[allow(dead_code)]
 pub fn oem_character(character: char) -> u8 {
     lib::codepage::current_codepage().encode_exact(character).unwrap_or(b'?')
 }

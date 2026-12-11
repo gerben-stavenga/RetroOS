@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 const REGULATORY_RULE: u16 = 608;
 const REGULATORY_RULE_EXT: u16 = 937;
 
+#[allow(dead_code)]
 pub struct Report {
     pub phy: u32,
     pub country: [u8; 2],

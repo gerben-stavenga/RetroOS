@@ -69,6 +69,7 @@ pub fn inw(port: u16) -> u16 {
 pub fn inl(port: u16) -> u32 {
     (hooks().inl)(port)
 }
+#[cfg_attr(not(target_arch = "x86"), allow(dead_code))]
 #[inline]
 pub fn insw(port: u16, buf: &mut [u16]) {
     (hooks().insw)(port, buf)
@@ -85,6 +86,7 @@ pub fn outw(port: u16, val: u16) {
 pub fn outl(port: u16, val: u32) {
     (hooks().outl)(port, val)
 }
+#[cfg_attr(not(target_arch = "x86"), allow(dead_code))]
 #[inline]
 pub fn outsw(port: u16, buf: &[u16]) {
     (hooks().outsw)(port, buf)

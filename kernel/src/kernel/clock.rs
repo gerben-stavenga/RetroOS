@@ -167,16 +167,19 @@ fn parse_offset(value: &[u8]) -> Option<i32> {
     Some((hours * 60 + minutes) * if value[0] == b'-' { -1 } else { 1 })
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn rtc_to_local(date: (u16, u8, u8), time: (u8, u8, u8)) -> ((u16, u8, u8), (u8, u8, u8)) {
     let offset = if RTC_UTC.load(Ordering::Relaxed) { OFFSET_MINUTES.load(Ordering::Relaxed) } else { 0 };
     shift_date_time(date, time, offset)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn month_days(year: u16, month: u8) -> u8 {
     let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
     [31, 28 + u8::from(leap), 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][usize::from(month - 1)]
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn shift_date_time(mut date: (u16, u8, u8), time: (u8, u8, u8), offset: i32)
     -> ((u16, u8, u8), (u8, u8, u8))
 {

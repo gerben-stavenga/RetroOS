@@ -37,6 +37,7 @@ fn speed_index() -> usize {
 
 /// Time a successful transfer should occupy. `None` means an unthrottled
 /// virtual drive, so callers complete the read immediately.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn transfer_ns(bytes: usize) -> Option<u64> {
     let bytes_per_second = SPEED_BYTES_PER_SECOND[speed_index()];
     if bytes_per_second == 0 {

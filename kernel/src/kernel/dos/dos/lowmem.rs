@@ -700,25 +700,3 @@ pub(crate) fn publish_dfs_to_dll(
         dll_rw.copy_to(cwd_addr, &cwd_buf);
     }
 }
-
-/// Sync `current_drive` and per-drive CWDs from `DosDllData` back into
-/// `dos.dfs` before kernel fallback handlers (e.g. `AH=4Bh` EXEC).
-pub(crate) fn sync_dfs_from_dll(
-    dll_rw: &crate::kernel::dos::DosDllRw,
-    dfs_state: &mut dfs::DfsState,
-) {
-    let d = |off: usize| dos_dll_header().data + off as u32;
-    let drv = dll_rw.read_u8(d(core::mem::offset_of!(dos_abi::DosDllData, current_drive)));
-    if (b'A'..=b'L').contains(&drv) {
-        let _ = dfs_state.select_drive(drv);
-    }
-    let cwds_base = d(core::mem::offset_of!(dos_abi::DosDllData, drive_cwds));
-    for i in 0..dos_abi::DLL_DRIVE_COUNT {
-        let letter = b'A' + i as u8;
-        let cwd_addr = cwds_base + (i as u32) * dos_abi::DLL_DRIVE_CWD_STRIDE;
-        let mut cwd_buf = [0u8; 64];
-        dll_rw.copy_from(cwd_addr, &mut cwd_buf);
-        let len = cwd_buf.iter().position(|&b| b == 0).unwrap_or(63);
-        dfs_state.set_cwd_for_drive(letter, &cwd_buf[..len]);
-    }
-}

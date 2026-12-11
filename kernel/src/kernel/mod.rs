@@ -18,6 +18,7 @@ pub(crate) mod bios_display;
 pub(crate) mod sched;
 pub(crate) mod alarm;
 pub(crate) mod serial_control;
+#[cfg_attr(not(target_arch = "x86"), allow(dead_code))]
 pub(crate) mod serial_log;
 pub mod startup;
 pub(crate) mod thread;
@@ -39,6 +40,7 @@ pub mod platform;
 pub mod klog;
 pub(crate) mod clock;
 pub(crate) mod osd;
+#[cfg_attr(not(target_arch = "x86"), allow(dead_code))]
 pub(crate) mod stacktrace;
 
 // ── Kernel APIs the personalities call: one surface per resource class ───
@@ -89,4 +91,5 @@ pub use physical_memory as phys_mm;
 
 pub(crate) mod memory;
 
+#[cfg_attr(not(target_arch = "x86"), allow(dead_code))]
 pub(crate) mod parallel;

@@ -46,6 +46,7 @@ struct Page {
 
 /// Kernel-owned policy, independent of filesystem implementations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub enum CachePolicy {
     /// Read-through caching for standalone block consumers without VFS.
     All,
