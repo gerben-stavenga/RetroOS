@@ -668,9 +668,10 @@ unsafe fn call_retro_registry(
     const NAME_OFF: usize = 32;
     const DATA_OFF: usize = 544;
     const DATA_CAP: u32 = 3648 - DATA_OFF as u32;
-    if name_len > 512 || size > DATA_CAP {
+    if name_len > 512 || (copy_data_in && size > DATA_CAP) {
         return INVALID_PARAMETER;
     }
+    let eff_size = if copy_data_out { size.min(DATA_CAP) } else { size };
     RetroIpcLock();
     unsafe {
         if !info.is_empty() {
@@ -680,20 +681,20 @@ unsafe fn call_retro_registry(
         if name_len != 0 && name_or_idx != 0 {
             core::ptr::copy_nonoverlapping(name_or_idx as *const u8, (IPC_VA + NAME_OFF) as *mut u8, name_len as usize);
         }
-        if copy_data_in && size != 0 && data_or_flags != 0 {
-            core::ptr::copy_nonoverlapping(data_or_flags as *const u8, (IPC_VA + DATA_OFF) as *mut u8, size as usize);
+        if copy_data_in && eff_size != 0 && data_or_flags != 0 {
+            core::ptr::copy_nonoverlapping(data_or_flags as *const u8, (IPC_VA + DATA_OFF) as *mut u8, eff_size as usize);
         }
     }
     let arg2 = if name_len == 0 { name_or_idx } else { 0 };
     let arg4 = if copy_data_in || copy_data_out { 0 } else { data_or_flags };
-    let status = unsafe { RetroRegistry(op, handle, arg2, name_len, arg4, size, core::ptr::null_mut()) };
+    let status = unsafe { RetroRegistry(op, handle, arg2, name_len, arg4, eff_size, core::ptr::null_mut()) };
     unsafe {
         if !info.is_empty() {
             let n = info.len().min(8);
             core::ptr::copy_nonoverlapping(IPC_VA as *const u8, info.as_mut_ptr() as *mut u8, n * 4);
         }
-        if copy_data_out && (status == 0 || status == 0x80000005) && size != 0 && data_or_flags != 0 {
-            core::ptr::copy_nonoverlapping((IPC_VA + DATA_OFF) as *const u8, data_or_flags as *mut u8, size as usize);
+        if copy_data_out && (status == 0 || status == 0x80000005) && eff_size != 0 && data_or_flags != 0 {
+            core::ptr::copy_nonoverlapping((IPC_VA + DATA_OFF) as *const u8, data_or_flags as *mut u8, eff_size as usize);
         }
     }
     RetroIpcUnlock();
