@@ -456,8 +456,12 @@ pub fn fx_switch(fx: &mut crate::machine::FxState) {
             outgoing.0[32+n*16..42+n*16].copy_from_slice(&bytes[..10]);
         }
         for n in 0..16 {
-            let bytes = uc.reg_read_long(RegisterX86::XMM0 as i32 + n as i32).expect("read SSE register");
-            outgoing.0[160+n*16..176+n*16].copy_from_slice(&bytes[..16]);
+            let reg = RegisterX86::XMM0 as i32 + n as i32;
+            match uc.reg_read_long(reg) {
+                Ok(bytes) => outgoing.0[160+n*16..176+n*16].copy_from_slice(&bytes[..16]),
+                Err(_) if n >= 8 => {} // 32-bit Unicorn exposes XMM0..XMM7 only
+                Err(e) => panic!("read SSE register: {e:?}"),
+            }
         }
         for &(reg,at,len) in &scalar {
             let mut value = [0;8]; value[..len].copy_from_slice(&fx.0[at..at+len]);
@@ -481,7 +485,12 @@ pub fn fx_switch(fx: &mut crate::machine::FxState) {
         }
         uc.reg_write(RegisterX86::FPTAG,full_tags).expect("write x87 tags");
         for n in 0..16 {
-            uc.reg_write_long(RegisterX86::XMM0 as i32 + n as i32,&fx.0[160+n*16..176+n*16]).expect("write SSE register");
+            let reg = RegisterX86::XMM0 as i32 + n as i32;
+            match uc.reg_write_long(reg, &fx.0[160+n*16..176+n*16]) {
+                Ok(()) => {}
+                Err(_) if n >= 8 => {} // 32-bit Unicorn exposes XMM0..XMM7 only
+                Err(e) => panic!("write SSE register: {e:?}"),
+            }
         }
         *fx = outgoing;
     });
