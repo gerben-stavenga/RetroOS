@@ -1028,6 +1028,122 @@ pub(crate) fn handle_int10(
             let _ = regs.port_write_full(0x3D9, u16::from(new), false);
             set_cga_compat_palette(regs, bh, bl);
         }
+        0x0C => {
+            // Write graphics pixel: AL = color (bit 7 = XOR in CGA/EGA/VGA planar),
+            // CX = x, DX = y.
+            let x = *ecx & 0xFFFF;
+            let y = *edx & 0xFFFF;
+            let al = (ax & 0xFF) as u8;
+            let xor = (al & 0x80) != 0;
+            let mode = bda_video_mode();
+            match mode {
+                0x04 | 0x05 if x < 320 && y < 200 => {
+                    let color = al & 0x03;
+                    let off = 0xB8000 + (y & 1) * 0x2000 + (y >> 1) * 80 + (x >> 2);
+                    let shift = 6 - (x & 3) * 2;
+                    let old = video_read_u8(regs, planes, off);
+                    let next = if xor {
+                        old ^ (color << shift)
+                    } else {
+                        (old & !(0x03 << shift)) | (color << shift)
+                    };
+                    video_write_u8(regs, planes, off, next);
+                }
+                0x06 if x < 640 && y < 200 => {
+                    let off = 0xB8000 + (y & 1) * 0x2000 + (y >> 1) * 80 + (x >> 3);
+                    let bit = 0x80u8 >> (x & 7);
+                    let old = video_read_u8(regs, planes, off);
+                    let next = if xor {
+                        if al & 1 != 0 { old ^ bit } else { old }
+                    } else if al & 1 != 0 {
+                        old | bit
+                    } else {
+                        old & !bit
+                    };
+                    video_write_u8(regs, planes, off, next);
+                }
+                0x13 if x < 320 && y < 200 => {
+                    let off = 0xA0000 + y * 320 + x;
+                    let next = if xor { video_read_u8(regs, planes, off) ^ (al & 0x7F) } else { al };
+                    video_write_u8(regs, planes, off, next);
+                }
+                0x0D | 0x0E | 0x10 | 0x12 => {
+                    let (w, h) = match mode {
+                        0x0D => (320u32, 200u32),
+                        0x0E => (640, 200),
+                        0x10 => (640, 350),
+                        _ => (640, 480),
+                    };
+                    if x < w && y < h {
+                        let page = ((*ebx >> 8) & 0xFF) as u32;
+                        let page_size = u32::from(unsafe { flat_read_u16(0x044C) });
+                        let stride = w >> 3;
+                        let off = page * page_size + y * stride + (x >> 3);
+                        let bit = 0x80u8 >> (x & 7);
+                        let color = al & 0x0F;
+                        for plane in 0..4usize {
+                            let idx = ((off as usize) & 0xFFFF) * 4 + plane;
+                            let old = planes.get(idx).unwrap_or(0);
+                            let set = (color & (1 << plane)) != 0;
+                            let next = if xor {
+                                if set { old ^ bit } else { old }
+                            } else if set {
+                                old | bit
+                            } else {
+                                old & !bit
+                            };
+                            planes.put(idx, next);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        0x0D => {
+            // Read graphics pixel: CX = x, DX = y -> AL = color.
+            let x = *ecx & 0xFFFF;
+            let y = *edx & 0xFFFF;
+            let mode = bda_video_mode();
+            let color = match mode {
+                0x04 | 0x05 if x < 320 && y < 200 => {
+                    let off = 0xB8000 + (y & 1) * 0x2000 + (y >> 1) * 80 + (x >> 2);
+                    let shift = 6 - (x & 3) * 2;
+                    (video_read_u8(regs, planes, off) >> shift) & 0x03
+                }
+                0x06 if x < 640 && y < 200 => {
+                    let off = 0xB8000 + (y & 1) * 0x2000 + (y >> 1) * 80 + (x >> 3);
+                    let bit = 0x80u8 >> (x & 7);
+                    u8::from((video_read_u8(regs, planes, off) & bit) != 0)
+                }
+                0x13 if x < 320 && y < 200 => video_read_u8(regs, planes, 0xA0000 + y * 320 + x),
+                0x0D | 0x0E | 0x10 | 0x12 => {
+                    let (w, h) = match mode {
+                        0x0D => (320u32, 200u32),
+                        0x0E => (640, 200),
+                        0x10 => (640, 350),
+                        _ => (640, 480),
+                    };
+                    if x < w && y < h {
+                        let page = ((*ebx >> 8) & 0xFF) as u32;
+                        let page_size = u32::from(unsafe { flat_read_u16(0x044C) });
+                        let stride = w >> 3;
+                        let off = page * page_size + y * stride + (x >> 3);
+                        let bit = 0x80u8 >> (x & 7);
+                        let mut c = 0u8;
+                        for plane in 0..4usize {
+                            if (planes.get(((off as usize) & 0xFFFF) * 4 + plane).unwrap_or(0) & bit) != 0 {
+                                c |= 1 << plane;
+                            }
+                        }
+                        c
+                    } else {
+                        0
+                    }
+                }
+                _ => 0,
+            };
+            *eax = (*eax & !0xFF) | u32::from(color);
+        }
         0x0E => {
             let _ = teletype_emulated((ax & 0xFF) as u8, (*ebx & 0xFF) as u8);
         }

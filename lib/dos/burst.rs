@@ -128,6 +128,7 @@ pub(crate) struct DosBus<'a> {
     vga_direct_end: u64,
     vga_trapped_start: u64,
     vga_trapped_end: u64,
+    mpu_base: u16,
 }
 
 impl<'a> DosBus<'a> {
@@ -168,7 +169,13 @@ impl<'a> DosBus<'a> {
             vga_direct_end,
             vga_trapped_start,
             vga_trapped_end,
+            mpu_base: 0,
         }
+    }
+
+    pub(crate) fn with_mpu(mut self, mpu_base: u16) -> Self {
+        self.mpu_base = mpu_base;
+        self
     }
 }
 
@@ -354,6 +361,10 @@ impl<'a> interpreter::CpuBus for DosBus<'a> {
 
     #[inline(always)]
     fn port_out(&mut self, port: u16, size: IoSize, value: u32) -> Result<bool, Stop> {
+        if self.mpu_base != 0 && port == self.mpu_base && size == IoSize::Byte {
+            crate::audio::mpu_uart_write(value as u8);
+            return Ok(true);
+        }
         let word = match size {
             IoSize::Byte => false,
             IoSize::Word => true,
@@ -369,7 +380,10 @@ impl<'a> interpreter::CpuBus for DosBus<'a> {
     }
 
     #[inline(always)]
-    fn port_in(&mut self, _port: u16, _size: IoSize) -> Result<(u32, bool), Stop> {
+    fn port_in(&mut self, port: u16, size: IoSize) -> Result<(u32, bool), Stop> {
+        if self.mpu_base != 0 && port == self.mpu_base.wrapping_add(1) && size == IoSize::Byte {
+            return Ok((0x80, true));
+        }
         Err(Stop::Unsupported)
     }
 }
@@ -819,6 +833,13 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
                 1 => {
                     if let Some(val) = crate::audio::port_in(port, now_ns) {
                         regs.rax = (regs.rax & !0xFF) | u64::from(val);
+                        if let Some(mpu_base) = crate::audio::mpu_uart_base()
+                            && port == mpu_base.wrapping_add(1)
+                        {
+                            let segments = build_segments(&regs);
+                            let mut bus = DosBus::new().with_mpu(mpu_base);
+                            let _ = run_dos_interp(&mut regs, &segments, LOOKAHEAD, PF_MAX_WORK, &mut bus);
+                        }
                         resume_user_frame(&regs);
                     }
                 }
@@ -984,6 +1005,14 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
                     loop {
                         unsafe { core::arch::asm!("ud2", options(noreturn)) };
                     }
+                }
+                if regs.err_code == 1
+                    && let Some(mpu_base) = crate::audio::mpu_uart_base()
+                    && port == mpu_base
+                {
+                    let segments = build_segments(&regs);
+                    let mut bus = DosBus::new().with_mpu(mpu_base);
+                    let _ = run_dos_interp(&mut regs, &segments, LOOKAHEAD, PF_MAX_WORK, &mut bus);
                 }
                 resume_user_frame(&regs);
             }

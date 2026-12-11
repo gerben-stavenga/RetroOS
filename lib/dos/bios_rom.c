@@ -111,6 +111,10 @@ void __interrupt __far bios_int12(union INTPACK r) {
 void __interrupt __far bios_int16(union INTPACK r) {
     unsigned char ah = r.h.ah;
     unsigned short head, tail, key, next;
+    /* IBM BIOS INT 16h runs with interrupts enabled and returns with IF=1;
+     * hooks that chain via `pushf; call far` + `retf 2` (e.g. Atarisoft Pac-Man)
+     * rely on IF=1 surviving across the chained call. */
+    r.w.flags |= 0x0200u;
 
     if (ah == 0x01u || ah == 0x11u) {
         head = bda_read_u16(BDA_KB_HEAD_OFF);

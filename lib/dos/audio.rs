@@ -1003,6 +1003,28 @@ pub(crate) fn clear_probe_delay() -> bool {
     sb.deliver_irqs(now_ns, &mut chipset.vpic)
 }
 
+/// If the emulated MPU-401 is active, in UART mode, and has no command ACK
+/// pending, return its base port (`0x330` etc.) so Ring-3 burst execution can
+/// batch status polls (`base+1` → `0x80`) and data writes (`base`).
+pub(crate) fn mpu_uart_base() -> Option<u16> {
+    if native_sb_active() {
+        return None;
+    }
+    let st = state_mut();
+    let mpu = st.mpu.as_ref()?;
+    (mpu.present && mpu.card.in_uart() && !mpu.card.ack_pending()).then_some(mpu.base)
+}
+
+/// Push a single UART data byte into the emulated MPU-401 during a Ring-3 burst.
+#[inline(always)]
+pub(crate) fn mpu_uart_write(val: u8) {
+    let st = state_mut();
+    if let Some(mpu) = st.mpu.as_mut() {
+        let base = mpu.base;
+        mpu.card.port_out(base, val);
+    }
+}
+
 pub(crate) fn port_in(port: u16, now_ns: u64) -> Option<u8> {
     let st = state_mut();
     let gus = st.gus_mut();

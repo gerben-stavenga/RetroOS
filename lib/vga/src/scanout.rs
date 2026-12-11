@@ -114,13 +114,15 @@ impl Scanout {
                     let repeat = (usize::from(timing.vertical_display) / h).max(1);
                     let v = &self.device;
                     let split = if v.vbe_mode().is_some() {
-                        v.line_compare(h)
+                        v.line_compare(h).saturating_mul(repeat)
                     } else {
                         (usize::from(v.crtc.get(0x18))
                             | (usize::from(v.crtc.get(7) & 0x10) << 4)
                             | (usize::from(v.crtc.get(9) & 0x40) << 3)) + 1
                     };
-                    if line == split { self.split = line.div_ceil(repeat); }
+                    if self.split == usize::MAX && line >= split {
+                        self.split = split.div_ceil(repeat);
+                    }
                     if line >= usize::from(timing.vertical_display) || !line.is_multiple_of(repeat) { continue; }
                     let row = line / repeat;
                     if row >= h || row != self.rows { continue; }
