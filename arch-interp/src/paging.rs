@@ -644,18 +644,20 @@ pub fn space_clean() {
 
 // Long-mode hardware tables are a bounded mirror of the legacy source tree.
 // A generation change rebuilds the one caller-supplied workspace for this CPU.
+#[cfg(test)]
 const ENTRY_FLAGS64: u64 = ENTRY_FLAGS as u64;
 
 thread_local! {
     static LONG_GEN: Cell<u64> = const { Cell::new(1) };
+    #[cfg(test)]
     static LONG_BUILT: Cell<u64> = const { Cell::new(0) };
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 fn read_entry64(ppage: u64, i: usize) -> u64 {
     unsafe { (phys::frame_ptr(ppage).add(i * 8) as *const u64).read_unaligned() }
 }
-#[allow(dead_code)]
+#[cfg(test)]
 fn write_entry64(ppage: u64, i: usize, v: u64) {
     unsafe { (phys::frame_ptr(ppage).add(i * 8) as *mut u64).write_unaligned(v) }
 }
@@ -663,7 +665,7 @@ fn write_entry64(ppage: u64, i: usize, v: u64) {
 /// Build a fresh 4-level tree mirroring the 2-level tree at `pd`. User VAs are
 /// all below 4 GiB, so the shape is PML4[0] → one PDPT → up to 4 PDs → PTs;
 /// each 32-bit page table (4 MiB reach) feeds two 64-bit ones (2 MiB reach).
-#[allow(dead_code)]
+#[cfg(test)]
 fn build_long_twin(pd: u64) -> u64 {
     let mut frames = 0usize;
     let fresh = |used: &mut usize| {
@@ -715,7 +717,7 @@ fn build_long_twin(pd: u64) -> u64 {
 
 /// PML4 root (ppage — `frame_phys` of it is the CR3 value) for a long-mode
 /// slice of the ACTIVE space: the lazily (re)built 4-level twin.
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn active_pml4() -> u64 {
     let _paging = PagingGuard::lock();
     let generation = LONG_GEN.with(Cell::get);

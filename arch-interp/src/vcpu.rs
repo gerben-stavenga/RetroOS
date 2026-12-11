@@ -79,32 +79,6 @@ impl crate::backend::Interp {
         if addr < 0xc0000000 { crate::engine::invalidate_code_range(addr as u32, src.len() as u32); }
         result
     }
-    pub(crate) fn zero(&mut self, addr: u64, len: usize) {
-        let addr = low_address(addr, len);
-        for_chunks(addr, len, true, |host, _off, n| unsafe {
-            core::ptr::write_bytes(host, 0, n);
-        });
-        crate::engine::invalidate_code_range(addr as u32, len as u32);
-    }
-    pub(crate) fn copy_within(&mut self, src: u64, dst: u64, len: usize) {
-        let src = low_address(src, len);
-        let dst = low_address(dst, len);
-        // Frames are scattered under real paging, so there is no single aliased
-        // region: resolve each byte through the page tables in the overlap-safe
-        // direction. Not on the guest hot path (DOS loaders, relocation).
-        if dst > src {
-            for i in (0..len).rev() {
-                let b = unsafe { (paging::space_resolve((src + i) as u32) as *const u8).read_volatile() };
-                unsafe { paging::space_resolve_write((dst + i) as u32).write_volatile(b); }
-            }
-        } else {
-            for i in 0..len {
-                let b = unsafe { (paging::space_resolve((src + i) as u32) as *const u8).read_volatile() };
-                unsafe { paging::space_resolve_write((dst + i) as u32).write_volatile(b); }
-            }
-        }
-        crate::engine::invalidate_code_range(dst as u32, len as u32);
-    }
 }
 
 /// The live execution context while the kernel runs (the interpreter's analogue
@@ -146,26 +120,18 @@ pub(crate) unsafe fn boot_cpu(storage: u64, ownership: arch_abi::page_supply::Fr
 
 /// Local access to the current guest mappings for hosted diagnostics and tests.
 #[derive(Clone, Copy)]
-pub struct GuestMem(core::marker::PhantomData<*mut ()>);
+pub(crate) struct GuestMem(core::marker::PhantomData<*mut ()>);
 
 #[inline]
-pub fn mem() -> GuestMem { GuestMem(core::marker::PhantomData) }
+pub(crate) fn mem() -> GuestMem { GuestMem(core::marker::PhantomData) }
 
 impl GuestMem {
-    pub fn read<T: Copy>(self, addr: usize) -> T {
+    pub(crate) fn read<T: Copy>(self, addr: usize) -> T {
         crate::backend::Interp::local().read::<T>(addr as u64)
     }
-    pub fn write<T: Copy>(self, addr: usize, val: T) {
+    #[cfg(any(feature = "tcg", test))]
+    pub(crate) fn write<T: Copy>(self, addr: usize, val: T) {
         crate::backend::Interp::local().write::<T>(addr as u64, val);
-    }
-    pub fn zero(self, addr: usize, len: usize) {
-        crate::backend::Interp::local().zero(addr as u64, len);
-    }
-    pub fn write_bytes(self, addr: usize, src: &[u8]) {
-        for (index, byte) in src.iter().enumerate() { crate::backend::Interp::local().write(addr as u64 + index as u64, *byte); }
-    }
-    pub fn copy_within(self, src: usize, dst: usize, len: usize) {
-        crate::backend::Interp::local().copy_within(src as u64, dst as u64, len);
     }
 }
 

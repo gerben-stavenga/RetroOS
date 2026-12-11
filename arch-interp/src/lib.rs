@@ -70,7 +70,9 @@ pub fn cycles() -> u64 {
 // events are delivered by `post_irq` to the entry-installed device sink.
 pub use tty::enter_raw_mode;
 pub use space::AddressSpace;
-pub use vcpu::{mem, GuestMem, Vcpu, REGS};
+pub use vcpu::{Vcpu, REGS};
+#[cfg(test)]
+pub(crate) use vcpu::mem;
 
 // One-time host setup; runtime memory operations use arch-abi.
 pub use vcpu::boot;

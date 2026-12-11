@@ -1,22 +1,6 @@
 //! Direct hosted implementations of the shared architecture operations.
-#![allow(unused_variables)]
 
 use crate::space::AddressSpace;
-
-/// Core call numbers — kept identical to the metal backend (`traps::arch_call`)
-/// for surface parity. The interpreter dispatches by calling the functions
-/// below directly, so these are not used as a wire protocol here.
-pub mod arch_call {
-    pub const EXECUTE: u64 = 0x100;
-    pub const ACTIVATE: u64 = 0x101;
-    pub const FORK: u64 = 0x105;
-    pub const CLEAN: u64 = 0x106;
-    pub const LOAD_LDT: u64 = 0x115;
-    pub const SET_TLS_ENTRY: u64 = 0x117;
-    #[allow(dead_code)]
-    pub const HASH_PHYS_PAGE: u64 = 0x118;
-    pub const ISA_UNMASK_IRQ: u64 = 0x11C;
-}
 
 /// Share the current user page tables into the caller-owned child root.
 pub(crate) fn arch_user_fork(child_root: &mut AddressSpace) {
@@ -48,6 +32,6 @@ pub fn arch_set_tls_entry(index: i32, base: u32, limit: u32, _limit_in_pages: bo
 }
 
 /// Re-arm a deferred-ack IRQ line. (M2 virtual device layer)
-pub fn arch_isa_unmask_irq(line: u8) {
+pub fn arch_isa_unmask_irq(_line: u8) {
     unimplemented!("M2: virtual IRQ rearm")
 }
