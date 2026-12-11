@@ -237,18 +237,7 @@ impl PcChipset {
                 return PortOutResult::SpkDivisor(self.vpit.ch2_reload());
             }
             0x43 => {
-                // Reprogramming channel 0 cancels its in-flight countdown;
-                // sync the clock without retroactively raising a stale IRQ 0
-                // for the countdown being replaced (which under virtualization
-                // jitter can fire right as a handler's `cli; out 43h, 30h; ...;
-                // popf` finishes, nesting IRQ 0 on a newly armed one-shot).
-                let ch0_reprogram = (val >> 6) == 0 && ((val >> 4) & 0x03) != 0;
-                if ch0_reprogram {
-                    self.vpit.sync_at(now_ns);
-                    self.vpit.write_command(val);
-                } else {
-                    self.pit_io(now_ns, |pit| pit.write_command(val));
-                }
+                self.pit_io(now_ns, |pit| pit.write_command(val));
                 let next_dl = self.next_deadline_ns();
                 if next_dl < self.armed_deadline_ns() || self.vpic.peek().is_some() {
                     self.set_armed_deadline_ns(next_dl);
