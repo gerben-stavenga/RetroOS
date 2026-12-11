@@ -23,8 +23,8 @@ const RING_MASK: usize = RING_FRAMES - 1;
 const RING_WORDS: usize = PCM_RING_PAGES * (arch_abi::PAGE_SIZE / 4);
 /// Stack scratch buffer for mixing (~5.8 ms per chunk; matches SB `DSP_SCRATCH_BYTES`).
 const MIX_CHUNK_FRAMES: usize = 256;
-/// Cap how much audio we render in a single tick (~50 ms).
-const MAX_TICK_FRAMES: usize = 2048;
+/// Cap how much audio we render in a single tick (~93 ms).
+const MAX_TICK_FRAMES: usize = 4096;
 
 const SPEAKER_SCALE_Q16: i32 = 1_454;
 const GUS_SCALE_Q16: i32 = 65_536;
@@ -890,7 +890,10 @@ impl AudioState {
             self.last_ns = now_ns;
             return;
         }
-        let elapsed = now_ns.saturating_sub(self.last_ns);
+        if now_ns <= self.last_ns {
+            return;
+        }
+        let elapsed = now_ns - self.last_ns;
         self.last_ns = now_ns;
 
         if let Some(gus) = self.gus.as_mut() {

@@ -1200,7 +1200,7 @@ fn dpmi_exc_sigreturn(ls: &mut SharedLockedStack, regs: &mut Regs) {
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn user_irq_dispatch(op: u32, arg: u32) -> ! {
-    let now_ns = fallback_now_ns();
+    let now_ns = crate::burst::dos_chipset_now_ns();
     let ls = &mut dos_data().locked_stack;
     let ctx = unsafe {
         let p = &raw mut IRQ_CTX_DATA;
