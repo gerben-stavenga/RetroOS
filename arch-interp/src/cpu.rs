@@ -1209,7 +1209,6 @@ fn store_regs(uc: &mut Unicorn<'static, Ctx>, r: &mut Regs, mode: UserMode) {
 mod execution_tests {
     use arch_abi::eflags;
     use arch_abi::{Core as _, KernelEvent, Regs};
-    use crate::vcpu::GuestBytes;
     use lib::Irq;
 
     #[test]

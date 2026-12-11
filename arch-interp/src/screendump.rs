@@ -145,8 +145,7 @@ pub fn maybe_dump() {
         return;
     }
     let mut cells = [0u8; ROWS * COLS * 2];
-    if crate::vcpu::GuestBytes::copy_from(
-        &crate::backend::Interp::local(),
+    if crate::backend::Interp::local().copy_from(
         TEXT_BASE as u64,
         &mut cells,
         Default::default(),

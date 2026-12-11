@@ -7,18 +7,6 @@ use crate::paging;
 use crate::space::AddressSpace;
 use arch_abi::Regs;
 
-/// Interpreter-internal guest memory helper used only by `screendump` and
-/// `arch-interp` unit tests (never exposed through `arch_abi`).
-pub(crate) trait GuestBytes {
-    fn read<T: Copy>(&self, addr: u64) -> T;
-    fn write<T: Copy>(&mut self, addr: u64, val: T);
-    fn copy_from(&self, addr: u64, dst: &mut [u8], pages: arch_abi::page_supply::PageInput) -> (Option<()>, arch_abi::page_supply::PageInput);
-    fn copy_to(&mut self, addr: u64, src: &[u8], pages: arch_abi::page_supply::PageInput) -> (Option<()>, arch_abi::page_supply::PageInput);
-    fn copy_cstr(&self, addr: u64, dst: &mut [u8]) -> usize;
-    fn zero(&mut self, addr: u64, len: usize);
-    fn copy_within(&mut self, src: u64, dst: u64, len: usize);
-}
-
 /// Walk `[addr, addr+len)` one page-bounded chunk at a time, resolving each page
 /// to a host pointer through the active page tables (demand-committing absent
 /// pages). `on_chunk(host_ptr, offset_into_request, chunk_len)`. Replaces the
@@ -56,10 +44,10 @@ fn copy_chunks(address: u64, len: usize, write: bool,
 /// Saved CPU state and its parked address space.
 pub type Vcpu = arch_abi::Vcpu<crate::backend::Interp>;
 
-/// Copy bytes through the currently active guest mappings.
+/// Copy bytes through the currently active guest mappings (interpreter-internal).
 #[cfg(feature = "tcg")]
-impl GuestBytes for crate::backend::Interp {
-    fn read<T: Copy>(&self, addr: u64) -> T {
+impl crate::backend::Interp {
+    pub(crate) fn read<T: Copy>(&self, addr: u64) -> T {
         let addr = low_address(addr, core::mem::size_of::<T>());
         let size = core::mem::size_of::<T>();
         let mut v = core::mem::MaybeUninit::<T>::uninit();
@@ -69,7 +57,7 @@ impl GuestBytes for crate::backend::Interp {
         });
         unsafe { v.assume_init() }
     }
-    fn write<T: Copy>(&mut self, addr: u64, val: T) {
+    pub(crate) fn write<T: Copy>(&mut self, addr: u64, val: T) {
         let addr = low_address(addr, core::mem::size_of::<T>());
         let size = core::mem::size_of::<T>();
         let src = &val as *const T as *const u8;
@@ -78,37 +66,27 @@ impl GuestBytes for crate::backend::Interp {
         });
         crate::engine::invalidate_code_range(addr as u32, size as u32);
     }
-    fn copy_from(&self, addr: u64, dst: &mut [u8], pages: arch_abi::page_supply::PageInput) -> (Option<()>, arch_abi::page_supply::PageInput) {
+    pub(crate) fn copy_from(&self, addr: u64, dst: &mut [u8], pages: arch_abi::page_supply::PageInput) -> (Option<()>, arch_abi::page_supply::PageInput) {
         crate::phys::with_input(pages, || copy_chunks(addr, dst.len(), false, |host, offset, n| unsafe {
             for i in 0..n { dst[offset + i] = host.add(i).read_volatile(); }
         }))
     }
-    fn copy_to(&mut self, addr: u64, src: &[u8], pages: arch_abi::page_supply::PageInput) -> (Option<()>, arch_abi::page_supply::PageInput) {
+    #[cfg(test)]
+    pub(crate) fn copy_to(&mut self, addr: u64, src: &[u8], pages: arch_abi::page_supply::PageInput) -> (Option<()>, arch_abi::page_supply::PageInput) {
         let result = crate::phys::with_input(pages, || copy_chunks(addr, src.len(), true, |host, offset, n| unsafe {
             for i in 0..n { host.add(i).write_volatile(src[offset + i]); }
         }));
         if addr < 0xc0000000 { crate::engine::invalidate_code_range(addr as u32, src.len() as u32); }
         result
     }
-    fn copy_cstr(&self, addr: u64, dst: &mut [u8]) -> usize {
-        let addr = low_address(addr, dst.len());
-        let mut n = 0;
-        while n < dst.len() {
-            let b = unsafe { (paging::space_resolve((addr + n) as u32) as *const u8).read_volatile() };
-            if b == 0 { break; }
-            dst[n] = b;
-            n += 1;
-        }
-        n
-    }
-    fn zero(&mut self, addr: u64, len: usize) {
+    pub(crate) fn zero(&mut self, addr: u64, len: usize) {
         let addr = low_address(addr, len);
         for_chunks(addr, len, true, |host, _off, n| unsafe {
             core::ptr::write_bytes(host, 0, n);
         });
         crate::engine::invalidate_code_range(addr as u32, len as u32);
     }
-    fn copy_within(&mut self, src: u64, dst: u64, len: usize) {
+    pub(crate) fn copy_within(&mut self, src: u64, dst: u64, len: usize) {
         let src = low_address(src, len);
         let dst = low_address(dst, len);
         // Frames are scattered under real paging, so there is no single aliased

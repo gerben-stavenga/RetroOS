@@ -90,11 +90,6 @@ pub(crate) fn ensure() -> bool {
     true
 }
 
-/// Write the head of the scratch page directly through its static frame.
-pub(crate) fn write_scratch(bytes: &[u8]) {
-    write_scratch_at(0, bytes);
-}
-
 pub(crate) fn write_scratch_at(offset: usize, bytes: &[u8]) {
     assert!(offset + bytes.len() <= 4096);
     let frame = base_frame() + LANDING_PAGES as u64;

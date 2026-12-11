@@ -15,7 +15,6 @@ const HI: usize = 0x4000_0000; // sparse high VA (a flat reservation would never
 #[test]
 fn execute_reports_supply_without_running_and_after_retiring_pages() {
     use arch_abi::{Core as _, KernelEvent, Regs};
-    use crate::vcpu::GuestBytes as _;
     use arch_abi::page_supply::{PageInput, SUPPLY_CAPACITY};
     init();
     let mut machine = current_core();
@@ -48,7 +47,6 @@ fn execute_reports_supply_without_running_and_after_retiring_pages() {
 
 #[test]
 fn copies_use_explicit_backing_and_reject_inaccessible_memory() {
-    use crate::vcpu::GuestBytes;
     init();
     let mut machine = current_core();
     let address = 0x2200ffe;

@@ -6,7 +6,6 @@ pub(crate) mod setup;
 pub use run::execute;
 pub(crate) use setup::kick;
 use arch_abi::{Memory, X86, UserPage, MappingError, MappingFailure, page_supply::PageInput};
-use crate::vcpu::GuestBytes;
 use vm_abi::{self as vm, Exchange, op};
 use crate::{backend::Interp, space::AddressSpace};
 
@@ -245,16 +244,17 @@ fn transfer(address: u64, buffer: *mut u8, length: usize, mut supplied: Option<P
         (Some(()), supplied.unwrap_or_default())
     })
 }
-impl GuestBytes for Interp {
-    fn read<T: Copy>(&self, address: u64) -> T {
+impl Interp {
+    pub(crate) fn read<T: Copy>(&self, address: u64) -> T {
         let mut value = core::mem::MaybeUninit::<T>::uninit();
         transfer(address, value.as_mut_ptr().cast(), core::mem::size_of::<T>(), None, false).0.expect("inaccessible guest read");
         unsafe { value.assume_init() }
     }
-    fn write<T: Copy>(&mut self, address: u64, value: T) { transfer(address, (&value as *const T).cast_mut().cast(), core::mem::size_of::<T>(), None, true).0.unwrap_or_else(|| panic!("inaccessible guest write at {address:#x}")); }
-    fn copy_from(&self, address: u64, bytes: &mut [u8], pages: PageInput) -> (Option<()>, PageInput) { transfer(address, bytes.as_mut_ptr(), bytes.len(), Some(pages), false) }
-    fn copy_to(&mut self, address: u64, bytes: &[u8], pages: PageInput) -> (Option<()>, PageInput) { transfer(address, bytes.as_ptr().cast_mut(), bytes.len(), Some(pages), true) }
-    fn zero(&mut self, address: u64, length: usize) {
+    pub(crate) fn write<T: Copy>(&mut self, address: u64, value: T) { transfer(address, (&value as *const T).cast_mut().cast(), core::mem::size_of::<T>(), None, true).0.unwrap_or_else(|| panic!("inaccessible guest write at {address:#x}")); }
+    pub(crate) fn copy_from(&self, address: u64, bytes: &mut [u8], pages: PageInput) -> (Option<()>, PageInput) { transfer(address, bytes.as_mut_ptr(), bytes.len(), Some(pages), false) }
+    #[cfg(test)]
+    pub(crate) fn copy_to(&mut self, address: u64, bytes: &[u8], pages: PageInput) -> (Option<()>, PageInput) { transfer(address, bytes.as_ptr().cast_mut(), bytes.len(), Some(pages), true) }
+    pub(crate) fn zero(&mut self, address: u64, length: usize) {
         assert!(valid_range(address, length), "invalid guest zero range");
         setup::with(|cpu| {
             let mut offset = 0;
@@ -271,7 +271,7 @@ impl GuestBytes for Interp {
             }
         });
     }
-    fn copy_within(&mut self, src: u64, dst: u64, length: usize) {
+    pub(crate) fn copy_within(&mut self, src: u64, dst: u64, length: usize) {
         assert!(valid_range(src, length) && valid_range(dst, length), "invalid guest copy range");
         setup::with(|cpu| {
             let mut remaining = length;
@@ -308,24 +308,6 @@ impl GuestBytes for Interp {
             }
         });
     }
-    fn copy_cstr(&self, address: u64, bytes: &mut [u8]) -> usize {
-        setup::with(|cpu| {
-            let mut copied = 0;
-            while copied < bytes.len() {
-                let at = address.checked_add(copied as u64).expect("guest string address overflow");
-                let FastPath::Ready(p) = fast_resolve(cpu, at, false) else { panic!("inaccessible guest string"); };
-                let n = (bytes.len() - copied).min(4096 - (at as usize & 4095));
-                for i in 0..n {
-                    let b = unsafe { p.add(i).read_volatile() };
-                    if b == 0 { return copied + i; }
-                    bytes[copied + i] = b;
-                }
-                copied += n;
-            }
-            copied
-        })
-    }
-
 }
 thread_local! {
     static LDT: std::cell::Cell<(*const u64, usize, bool)> = const { std::cell::Cell::new((core::ptr::null(), 0, false)) };

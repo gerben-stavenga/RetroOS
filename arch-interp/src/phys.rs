@@ -172,8 +172,6 @@ use arch_abi::page_supply::PageInput;
 #[cfg(feature = "tcg")]
 use arch_abi::backend::PageSupply;
 #[cfg(feature = "tcg")]
-use arch_abi::page_supply::FAULT_PAGES;
-#[cfg(feature = "tcg")]
 thread_local! {
     static SUPPLY: core::cell::UnsafeCell<PageSupply> = const { core::cell::UnsafeCell::new(PageSupply::new()) };
     static INPUT: core::cell::RefCell<PageInput> = const { core::cell::RefCell::new(PageInput::new()) };

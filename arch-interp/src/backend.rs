@@ -199,7 +199,6 @@ impl Diagnostics for Interp {}
 #[cfg(test)]
 pub(crate) fn check_virtual_irq_frame(machine: &mut Interp) {
     use arch_abi::{eflags, landing};
-    use crate::vcpu::GuestBytes;
     const CODE: usize = 0x7f00;
     let io = arch_abi::IoPolicy::deny_all();
     let limit = core::time::Duration::from_millis(100);

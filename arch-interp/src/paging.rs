@@ -67,7 +67,7 @@ fn read_entry(ppage: u64, i: usize) -> u32 {
 fn write_entry(ppage: u64, i: usize, v: u32) {
     LONG_GEN.with(|g| g.set(g.get() + 1));
     // Includes demand paging and host-side COW resolution, which can happen
-    // through GuestBytes without passing through an arch mapping call.
+    // directly without passing through an arch mapping call.
     #[cfg(feature = "kvm")]
     crate::kvm::mark_tlb_dirty();
     unsafe {
@@ -762,7 +762,6 @@ mod space_ops {
     #[test]
     fn exhausted_fault_reservoir_returns_before_the_store_and_resumes() {
         use arch_abi::{Core as _, KernelEvent, Regs};
-        use crate::vcpu::GuestBytes as _;
         crate::phys::init_test_ram();
         let mut machine = crate::backend::Interp::local();
         let code = 0x10000;

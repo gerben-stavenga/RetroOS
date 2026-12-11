@@ -15,7 +15,6 @@ use arch_abi::{Memory as _, Core as _};
 use super::*;
 use crate::space::AddressSpace;
 use arch_abi::{KernelEvent, Regs, USER_CS, USER_DS};
-use crate::vcpu::GuestBytes;
 
 static INPUT: std::sync::Mutex<std::vec::Vec<(lib::Irq, u64)>> = std::sync::Mutex::new(std::vec::Vec::new());
 fn receive_input(event: lib::Irq, timestamp: u64) { INPUT.lock().unwrap().push((event, timestamp)); }
