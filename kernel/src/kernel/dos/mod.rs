@@ -1162,9 +1162,17 @@ fn handle_event_inner<A: crate::Core>(
         }
         KE::Fault => {
             if is_vm86 {
+                let lin = ((regs.code_seg() as usize) << 4) + (regs.ip32() as u16 as usize);
+                let mut code = [0u8; 8];
+                if lin + 8 <= 0x10_0000 {
+                    for (i, b) in code.iter_mut().enumerate() {
+                        *b = dos.low_mem.read_u8(lin + i);
+                    }
+                }
                 crate::compact_println!(
-                    "VM86: unhandled #GP at {:04x}:{:04x} ss:sp={:04x}:{:08x} flags={:#x}",
+                    "VM86: unhandled #GP at {:04x}:{:04x} ss:sp={:04x}:{:08x} flags={:#x} bytes={:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x}",
                     regs.code_seg(), regs.ip32() as u16, regs.stack_seg(), regs.sp32(), regs.flags32(),
+                    code[0], code[1], code[2], code[3], code[4], code[5], code[6], code[7],
                 );
                 thread::KernelAction::Exit(0x0200 | 13) // #GP
             } else if dos.dpmi_active {

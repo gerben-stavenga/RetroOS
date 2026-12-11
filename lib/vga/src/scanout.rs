@@ -126,18 +126,30 @@ impl Scanout {
                     if line >= usize::from(timing.vertical_display) || !line.is_multiple_of(repeat) { continue; }
                     let row = line / repeat;
                     if row >= h || row != self.rows { continue; }
-                    let mem = self.memory.as_memory();
-                    let mut frame = legacy_frame(&self.device, mem, mode, (now / 250_000_000).is_multiple_of(2));
-                    frame.line_compare = self.split;
-                    if matches!(frame.mode, VgaMode::LinearSvga { .. }) {
-                        self.pal.sync_vbe(&frame.palette, frame.dac_mask, self.format, &mut self.palette);
-                    } else {
-                        self.pal.sync(&frame.palette, frame.dac_mask, self.format, &mut self.palette);
-                    }
-                    self.pal.sync_planar(&frame.ac);
                     let stride = w * usize::from(self.format.bytes_per_pixel);
-                    render_row_packed(&frame, row, &self.pal,
-                        &mut self.back[row * stride..(row + 1) * stride + PACKED_ROW_PADDING]);
+                    let row_start = row * stride;
+                    let row_end = (row + 1) * stride;
+                    let seq0 = self.device.vram_seq.get();
+                    core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
+                    let mut clean = (seq0 & 1) == 0;
+                    if clean {
+                        let mem = self.memory.as_memory();
+                        let mut frame = legacy_frame(&self.device, mem, mode, (now / 250_000_000).is_multiple_of(2));
+                        frame.line_compare = self.split;
+                        if matches!(frame.mode, VgaMode::LinearSvga { .. }) {
+                            self.pal.sync_vbe(&frame.palette, frame.dac_mask, self.format, &mut self.palette);
+                        } else {
+                            self.pal.sync(&frame.palette, frame.dac_mask, self.format, &mut self.palette);
+                        }
+                        self.pal.sync_planar(&frame.ac);
+                        render_row_packed(&frame, row, &self.pal,
+                            &mut self.back[row_start..row_end + PACKED_ROW_PADDING]);
+                        core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
+                        clean = self.device.vram_seq.get() == seq0;
+                    }
+                    if !clean && front.len() >= row_end {
+                        self.back[row_start..row_end].copy_from_slice(&front[row_start..row_end]);
+                    }
                     self.rows += 1;
                     if self.rows == h {
                         core::mem::swap(front, &mut self.back);

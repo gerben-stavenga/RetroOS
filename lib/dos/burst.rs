@@ -1071,16 +1071,33 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
         };
         let vga_regs = unsafe { &*(VGA_USER_REGS_BASE as *const planar::Registers) };
         if !vga_regs.vga_out(port, regs.rax as u16, word) {
+            let may_transition = matches!(port, 0x3C4 | 0x3C5);
+            let seq = if may_transition {
+                let s = vga_regs.vram_seq.get().wrapping_add(1);
+                vga_regs.vram_seq.set(s);
+                core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
+                s
+            } else {
+                0
+            };
             let Some((old_ap, new_ap, trans)) =
                 vga_regs.port_write_full(port, regs.rax as u16, word)
             else {
+                if may_transition {
+                    core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
+                    vga_regs.vram_seq.set(seq.wrapping_add(1));
+                }
                 decline_user_frame();
             };
             if let Some((from, to)) = trans {
                 let planes = unsafe {
                     planar::Memory::mapped(VGA_USER_VRAM_BASE as *mut u8, 4 * 65536)
                 };
-                planar::VramLayout::transition_memory(planes, from, to);
+                transition_vram_fast(planes, from, to);
+            }
+            if may_transition {
+                core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
+                vga_regs.vram_seq.set(seq.wrapping_add(1));
             }
             if old_ap != new_ap {
                 apply_vga_aperture(old_ap, new_ap);
@@ -1138,4 +1155,15 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     } else {
         resume_user_frame(&regs);
     }
+}
+
+static mut VRAM_TRANSITION_SCRATCH: [u8; 4 * 65536] = [0u8; 4 * 65536];
+
+pub(crate) fn transition_vram_fast(
+    planes: planar::Memory<'_>,
+    from: planar::VramLayout,
+    to: planar::VramLayout,
+) {
+    let scratch = unsafe { &mut *core::ptr::addr_of_mut!(VRAM_TRANSITION_SCRATCH) };
+    planar::VramLayout::transition_memory_with_scratch(planes, scratch, from, to);
 }

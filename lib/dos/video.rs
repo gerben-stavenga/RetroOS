@@ -550,6 +550,9 @@ fn set_emulated_mode(regs: &planar::Registers, planes: planar::Memory<'_>, mode:
         regs.cpu_aperture()
     };
     let old_layout = regs.layout();
+    let seq = regs.vram_seq.get().wrapping_add(1);
+    regs.vram_seq.set(seq);
+    core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
     if let Some(r) = planar::bios_mode_regs(mode) {
         regs.misc_output.set(r.misc);
         regs.seq.write(r.seq);
@@ -561,8 +564,10 @@ fn set_emulated_mode(regs: &planar::Registers, planes: planar::Memory<'_>, mode:
     }
     let new_layout = regs.layout();
     if old_layout != new_layout {
-        planar::VramLayout::transition_memory(planes, old_layout, new_layout);
+        crate::burst::transition_vram_fast(planes, old_layout, new_layout);
     }
+    core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
+    regs.vram_seq.set(seq.wrapping_add(1));
     let load_default_pal = (unsafe { flat_read_u8(BDA_VGA_FLAGS) } & 0x08) == 0;
     if load_default_pal {
         if matches!(mode, 0x0D..=0x12) {

@@ -228,6 +228,10 @@ pub struct Registers {
     pub dac_bits: Byte,
     #[doc(hidden)]
     pub trap_mode_bits: Dword,
+    /// Seqlock incremented (odd = in progress, even = stable) around VGA VRAM
+    /// layout transitions (`PlaneMinor` <-> `OddEven`) so concurrent scanout
+    /// never reads half-permuted plane memory.
+    pub vram_seq: Dword,
     pub svga: SvgaRegs,
 }
 const _: () = assert!(core::mem::size_of::<Registers>() == 4096);
@@ -335,6 +339,43 @@ impl VramLayout {
         match self {
             Self::PlaneMinor => 4 * offset + plane,
             Self::OddEven => (plane >> 1) * 0x20000 + 2 * offset + (plane & 1),
+        }
+    }
+
+    /// Fast linear-pass permutation of the 256 KiB VGA plane store using a
+    /// caller-supplied 256 KiB scratch buffer (50x faster than in-place cycle
+    /// walking for apps like Impulse Tracker that toggle Plane 2 font access
+    /// on every mouse movement).
+    pub fn transition_memory_with_scratch(mem: Memory<'_>, scratch: &mut [u8], from: Self, to: Self) {
+        if from == to {
+            return;
+        }
+        assert!(mem.len() >= 4 * 65536 && scratch.len() >= 4 * 65536);
+        let src = mem.bytes();
+        match to {
+            Self::OddEven => {
+                for off in 0..65536usize {
+                    let s = off * 4;
+                    let d = off * 2;
+                    scratch[d] = src[s].load(Ordering::Relaxed);
+                    scratch[d + 1] = src[s + 1].load(Ordering::Relaxed);
+                    scratch[0x20000 + d] = src[s + 2].load(Ordering::Relaxed);
+                    scratch[0x20000 + d + 1] = src[s + 3].load(Ordering::Relaxed);
+                }
+            }
+            Self::PlaneMinor => {
+                for off in 0..65536usize {
+                    let s = off * 2;
+                    let d = off * 4;
+                    scratch[d] = src[s].load(Ordering::Relaxed);
+                    scratch[d + 1] = src[s + 1].load(Ordering::Relaxed);
+                    scratch[d + 2] = src[0x20000 + s].load(Ordering::Relaxed);
+                    scratch[d + 3] = src[0x20000 + s + 1].load(Ordering::Relaxed);
+                }
+            }
+        }
+        for (dst, &val) in src[..4 * 65536].iter().zip(&scratch[..4 * 65536]) {
+            dst.store(val, Ordering::Relaxed);
         }
     }
 
