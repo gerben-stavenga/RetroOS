@@ -10,7 +10,8 @@ use arch_abi::eflags;
 use arch_abi::Regs;
 use dos_abi::{
     DLL_EXC_ENTRY_OFF, DLL_MOUSE_STATE_ADDR, DOS_DLL_BASE, DPMI_ACTIVE_FRAME,
-    DPMI_CLIENT_USE32, DosDllData, HOST_STACK_PM16_SEL, HOST_STACK_PM32_SEL,
+    DPMI_CLIENT_USE32, DPMI_RAW_PM_ESP, DPMI_RAW_PM_SS, DosDllData, HOST_STACK_PM16_SEL,
+    HOST_STACK_PM32_SEL,
     HostContinuation, ROM_SEG, ROM_SEL, ROM_VEC_OFF, SharedLockedStack, SharedMouseState,
     StackCursors, USER_CS, USER_DS, USER_EV_HW_IRQ_CLEAR, USER_EV_HW_IRQ_RAISE, USER_EV_KEY,
     USER_EV_MOUSE, USER_EV_PIC_SYNC, USER_EV_TICK, USER_EV_VIP, USER_INT_SEL,
@@ -241,7 +242,11 @@ fn enter_rm(ls: &mut SharedLockedStack, regs: &mut Regs) {
     let rm_dest = cursor_select(&ls.stacks, Side::Rm, current_side(regs), (regs.stack_seg(), regs.sp32()), fresh);
     let save = capture_continuation(regs, ls.stacks);
     ls.push(save);
-    cursor_suspend(&mut ls.stacks, current_side(regs), (regs.stack_seg(), regs.sp32()));
+    if current_side(regs) == Side::Pm {
+        ls.stacks.set_pm(Some((regs.stack_seg(), regs.sp32())));
+    } else {
+        cursor_suspend(&mut ls.stacks, current_side(regs), (regs.stack_seg(), regs.sp32()));
+    }
     ls.stacks.set_rm(Some(rm_dest));
     regs.clear_flag32(eflags::TF_FLAG);
     regs.frame.ss = u64::from(rm_dest.0);
@@ -643,25 +648,28 @@ fn deliver_pm_irq(
         regs.set_ip32(u32::from(ivt_off));
         return 2;
     }
-    let nested_on_pm = in_pm && ls.stacks.pm_active != 0;
     let interrupted_segs = (regs.ds, regs.es, regs.fs, regs.gs);
 
-    if nested_on_pm {
+    if in_pm {
         let save = capture_continuation(regs, ls.stacks);
         ls.push(save);
+        ls.stacks.set_pm(Some((regs.stack_seg(), regs.sp32())));
         regs.clear_flag32(eflags::TF_FLAG);
     } else {
-        let cursor = if !in_pm && ls.stacks.pm_active != 0 {
+        let cursor = {
             let fp = unsafe { flat_read_u16(DPMI_ACTIVE_FRAME) };
-            if fp != 0 {
+            let active = if fp != 0 {
                 let saved_ss = unsafe { flat_read_u16(u32::from(fp) + 0x40) };
                 let saved_esp = unsafe { flat_read_u32(u32::from(fp) + 0x44) };
                 (saved_ss != 0).then_some((saved_ss, saved_esp))
             } else {
                 None
-            }
-        } else {
-            None
+            };
+            active.or_else(|| {
+                let raw_ss = unsafe { flat_read_u16(DPMI_RAW_PM_SS) };
+                let raw_esp = unsafe { flat_read_u32(DPMI_RAW_PM_ESP) };
+                (raw_ss != 0 && raw_esp >= 0x200).then_some((raw_ss, raw_esp))
+            })
         };
         enter_pm_at(ls, regs, cursor);
         regs.ds = 0;
@@ -1088,7 +1096,7 @@ fn dpmi_exc_enter(ls: &mut SharedLockedStack, regs: &mut Regs, exc_num: u32) {
     }
     let mut f_eflags = guest_flags(regs);
     const STEP_MARK: u32 = eflags::TF_FLAG | eflags::ID_FLAG;
-    if f_eflags & STEP_MARK == STEP_MARK {
+    if crate::exc::step_armed() && f_eflags & STEP_MARK == STEP_MARK {
         f_eflags &= !STEP_MARK;
     }
     let exc_cursor_sp = EXC_STACK_TOP - depth * EXC_STACK_SLOT;
@@ -1233,7 +1241,7 @@ pub(crate) extern "C" fn user_irq_dispatch(op: u32, arg: u32) -> ! {
         _ => {}
     }
     crate::audio::tick(now_ns, &mut chip.vpic);
-    let dl = chip.next_deadline_ns();
+    let dl = chip.next_deadline_ns().min(crate::audio::next_deadline_ns(now_ns));
     chip.set_armed_deadline_ns(dl);
     let status = (u32::from(chip.vpic.peek().is_some()) << 16) | u32::from(chip.vpic.irr_mask());
     let _ = os_syscall5(

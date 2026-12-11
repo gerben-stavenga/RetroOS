@@ -14,6 +14,8 @@ DLL_VM86_ENTRY_OFF    EQU 0850h
 DLL_CB_ENTRY_OFF      EQU 0860h
 DPMI_JMP_OFF          EQU 0D06h
 DPMI_ACTIVE_FRAME     EQU 0D0Ch
+DPMI_RAW_PM_SS        EQU 0D0Eh
+DPMI_RAW_PM_ESP       EQU 0D10h
 DPMI_TOGGLE_STACK_TOP EQU 0D30h
 
 _TEXT SEGMENT BYTE PUBLIC USE16 'CODE'
@@ -38,6 +40,14 @@ rm_toggle_vm86:
     ret
 
 rm_raw_pm_to_rm:
+    push ds
+    push eax
+    mov ax, LOW_MEM_SEL
+    mov ds, ax
+    mov word ptr ds:[DPMI_RAW_PM_SS], ss
+    mov dword ptr ds:[DPMI_RAW_PM_ESP], esp
+    pop eax
+    pop ds
     ror eax, 16
     mov ax, LOW_MEM_SEL
     mov ss, ax
@@ -58,6 +68,7 @@ rm_raw_rm_to_pm:
     xor ax, ax
     mov ss, ax
     mov sp, DPMI_TOGGLE_STACK_TOP
+    mov word ptr ss:[DPMI_RAW_PM_SS], ax
     ror eax, 16
     call rm_toggle_vm86
     db  0EAh               ; jmp far USER_INT_SEL:DLL_RAW_RM_TO_PM_OFF

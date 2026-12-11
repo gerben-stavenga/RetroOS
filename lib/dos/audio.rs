@@ -1101,3 +1101,28 @@ pub(crate) fn port_out(
 pub(crate) fn tick(now_ns: u64, vpic: &mut pc_chipset::vpic::VirtualPic) {
     state_mut().pump(now_ns, Some(vpic));
 }
+
+/// Earliest timer deadline (ns) needed by Sound Blaster DMA IRQs, GUS timers,
+/// or smooth PCM ring pumping while any Ring-3 audio device is active.
+pub(crate) fn next_deadline_ns(now_ns: u64) -> u64 {
+    let st = state_mut();
+    if !st.is_active(now_ns) {
+        return u64::MAX;
+    }
+    let mut dl = now_ns.saturating_add(5_000_000);
+    if !native_sb_active()
+        && let Some(sb) = st.sb.as_ref()
+        && sb.core.playing()
+    {
+        let rem = sb.core.next_irq_frames().saturating_sub(sb.core.cursor_frames());
+        let rate = sb.core.rate().max(1) as u64;
+        let dt_ns = ((u128::from(rem) * 1_000_000_000) / u128::from(rate)) as u64;
+        dl = dl.min(now_ns.saturating_add(dt_ns.max(250_000)));
+    }
+    if let Some(gus) = st.gus.as_ref()
+        && gus.present
+    {
+        dl = dl.min(now_ns.saturating_add(2_000_000));
+    }
+    dl
+}

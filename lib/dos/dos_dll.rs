@@ -591,8 +591,31 @@ extern "C" fn dos_cb_prepare(rm_ss: u32, rm_sp: u32, out: &mut CbLaunch) {
     let use32 = unsafe { flat_read_u8(DPMI_CLIENT_USE32) } != 0;
     out.pm_eip = pm_eip;
     out.pm_cs = pm_cs as u32;
-    out.host_ss = if use32 { HOST_STACK_PM32_SEL } else { HOST_STACK_PM16_SEL } as u32;
-    out.host_esp = 0x1000u32.saturating_sub(depth * 512);
+    let fp = unsafe { flat_read_u16(DPMI_ACTIVE_FRAME) };
+    let saved_pm = if fp != 0 {
+        let saved_ss = unsafe { flat_read_u16(u32::from(fp) + 0x40) };
+        let saved_esp = unsafe { flat_read_u32(u32::from(fp) + 0x44) };
+        (saved_ss != 0 && saved_esp >= 0x200).then_some((saved_ss, saved_esp))
+    } else {
+        None
+    }
+    .or_else(|| {
+        crate::irq::dos_data()
+            .locked_stack
+            .stacks
+            .pm()
+            .filter(|&(ss, esp)| ss != 0 && esp >= 0x200)
+    });
+    let (cb_ss, cb_esp) = if let Some((saved_ss, saved_esp)) = saved_pm {
+        (saved_ss as u32, saved_esp.saturating_sub(depth * 512))
+    } else {
+        (
+            if use32 { HOST_STACK_PM32_SEL } else { HOST_STACK_PM16_SEL } as u32,
+            0x1000u32.saturating_sub(depth * 512),
+        )
+    };
+    out.host_ss = cb_ss;
+    out.host_esp = cb_esp;
     out.rm_ss_sp_lin = ((rm_ss & 0xFFFF) << 4).wrapping_add(orig_sp as u32);
     out.rm_struct_off = rm_struct_off;
     out.rm_struct_sel = rm_struct_sel as u32;
@@ -3430,6 +3453,18 @@ extern "C" fn dpmi_dispatch(
     let win16 = dos_data().win16_mode != 0;
     if win16 {
         dos_data().ldt_valid.fill(0);
+        if vec == 0x1A {
+            if !handle_bios_vec(
+                0x1A,
+                &mut frame.eax,
+                &mut frame.ecx,
+                &mut frame.edx,
+                &mut frame.eflags,
+            ) {
+                frame.eflags |= EFLAGS_CF;
+            }
+            return 0;
+        }
     }
     if vec == 0x21 {
         let sel = unsafe { flat_read_u16(crate::irq::pm_vectors_addr() + 0x21 * 8 + 4) };

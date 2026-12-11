@@ -43,8 +43,8 @@ use crate::{SYS_SIGRETURN, os_syscall3};
 /// TF|ID: DOS.DLL's own step. ID is free at CPL 3 and has no effect.
 pub(crate) const STEP_MARK: u32 = TF_FLAG | ID_FLAG;
 
-/// `Some(client_tf)` while a step DOS.DLL started is in flight.
-static mut ARMED: Option<bool> = None;
+/// `Some((client_tf, client_id))` while a step DOS.DLL started is in flight.
+static mut ARMED: Option<(bool, bool)> = None;
 /// SB probe delay: instructions still to retire.
 static mut PROBE_STEPS: u32 = 0;
 
@@ -94,9 +94,14 @@ pub(crate) fn record(vector: u8) -> Regs {
 pub(crate) fn arm_step(regs: &Regs) {
     unsafe {
         if core::ptr::read(&raw const ARMED).is_none() {
-            ARMED = Some(regs.flags32() & TF_FLAG != 0);
+            let f = regs.flags32();
+            ARMED = Some((f & TF_FLAG != 0, f & ID_FLAG != 0));
         }
     }
+}
+
+pub(crate) fn step_armed() -> bool {
+    unsafe { core::ptr::read(&raw const ARMED).is_some() }
 }
 
 /// A VIF carrier in flight (`TF|NT`, which no DOS client sets itself): its
@@ -116,8 +121,8 @@ pub(crate) fn finish_carrier(regs: &mut Regs) -> bool {
 /// The client's own TF: under a step DOS.DLL started (marked), the one
 /// recorded when it was armed; otherwise the TF in `regs`.
 pub(crate) fn client_tf(regs: &Regs) -> bool {
-    if regs.flags32() & STEP_MARK == STEP_MARK {
-        unsafe { core::ptr::read(&raw const ARMED) }.unwrap_or(false)
+    if let Some((client_tf, _)) = unsafe { core::ptr::read(&raw const ARMED) } {
+        client_tf
     } else {
         regs.flags32() & TF_FLAG != 0
     }
@@ -127,8 +132,8 @@ pub(crate) fn client_tf(regs: &Regs) -> bool {
 /// to `tf`. Under a step DOS.DLL started, that step keeps TF and the client's
 /// TF comes back when it is taken.
 pub(crate) fn set_client_tf(regs: &mut Regs, tf: bool) {
-    if regs.flags32() & STEP_MARK == STEP_MARK {
-        unsafe { ARMED = Some(tf) };
+    if let Some((_, client_id)) = unsafe { core::ptr::read(&raw const ARMED) } {
+        unsafe { ARMED = Some((tf, client_id)) };
     } else if tf {
         regs.set_flag32(TF_FLAG);
     } else {
@@ -136,14 +141,17 @@ pub(crate) fn set_client_tf(regs: &mut Regs, tf: bool) {
     }
 }
 
-/// Take the in-flight step, putting the client's own TF back into `regs`.
+/// Take the in-flight step, putting the client's own TF/ID back into `regs`.
 /// `true`: the trap ended a step DOS.DLL started.
 pub(crate) fn take_step(regs: &mut Regs) -> bool {
     match unsafe { core::ptr::replace(&raw mut ARMED, None) } {
-        Some(client_tf) => {
-            regs.clear_flag32(TF_FLAG);
+        Some((client_tf, client_id)) => {
+            regs.clear_flag32(STEP_MARK);
             if client_tf {
                 regs.set_flag32(TF_FLAG);
+            }
+            if client_id {
+                regs.set_flag32(ID_FLAG);
             }
             true
         }
@@ -202,11 +210,7 @@ extern "C" fn dos_db_run() -> ! {
     // A learned POPF/IRET loaded the tagged image: the window it closes
     // reopens the virtual IF. Its TF was the carrier's, never the client's.
     let carrier = finish_carrier(&mut regs);
-    let marked = regs.flags32() & STEP_MARK == STEP_MARK;
-    if marked {
-        regs.clear_flag32(STEP_MARK);
-    }
-    let own = take_step(&mut regs) || marked;
+    let own = take_step(&mut regs);
     if !carrier && !own {
         client_step(regs);
     }

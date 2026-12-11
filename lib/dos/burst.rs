@@ -457,7 +457,7 @@ struct Vm86ResumeBlock {
 pub(crate) fn sync_vpic_irq(regs: &Regs) -> ! {
     let now_ns = dos_chipset_now_ns();
     let chipset = crate::irq::chipset_mut(now_ns);
-    let dl = chipset.next_deadline_ns();
+    let dl = chipset.next_deadline_ns().min(crate::audio::next_deadline_ns(now_ns));
     chipset.set_armed_deadline_ns(dl);
     let status = (u32::from(chipset.vpic.peek().is_some()) << 16)
         | u32::from(chipset.vpic.irr_mask());
@@ -496,8 +496,15 @@ pub(crate) fn resume_user_frame(regs: &Regs) -> ! {
             unsafe { core::arch::asm!("ud2", options(noreturn)) };
         }
     }
-    if regs.flags32() & TF_FLAG != 0 || crate::exc::probe_delay_active() {
+    if crate::exc::probe_delay_active() {
         step_user_frame(&regs);
+    }
+    if regs.flags32() & TF_FLAG != 0 {
+        unsafe { core::ptr::write(&raw mut USER_PF_CTX_DATA, regs) };
+        let _ = os_syscall3(SYS_SIGRETURN, 6, 0, 0);
+        loop {
+            unsafe { core::arch::asm!("ud2", options(noreturn)) };
+        }
     }
     if vm86 {
         sync_vcpu(&regs);
@@ -988,8 +995,8 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
                 _ => None,
             };
             if let Some(raised) = audio_res {
-                if raised {
-                    let dl = chipset.next_deadline_ns();
+                let dl = chipset.next_deadline_ns().min(crate::audio::next_deadline_ns(now_ns));
+                if raised || dl < chipset.armed_deadline_ns() {
                     chipset.set_armed_deadline_ns(dl);
                     let status = (u32::from(chipset.vpic.peek().is_some()) << 16)
                         | u32::from(chipset.vpic.irr_mask());

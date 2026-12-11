@@ -627,6 +627,8 @@ pub const DPMI_TOGGLE_SP: u32 = 0x0D04;
 pub const DPMI_JMP_OFF: u32 = 0x0D06;
 pub const DPMI_JMP_SEL: u32 = 0x0D0A;
 pub const DPMI_ACTIVE_FRAME: u32 = 0x0D0C;
+pub const DPMI_RAW_PM_SS: u32 = 0x0D0E;
+pub const DPMI_RAW_PM_ESP: u32 = 0x0D10;
 pub const DPMI_TOGGLE_STACK_TOP: u32 = 0x0D30;
 
 /// Fixed offsets inside `USER_INT_SEL` (`DOS_DLL_BASE`, page 0 `< 0x1000`).

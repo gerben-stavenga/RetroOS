@@ -167,7 +167,7 @@ impl Stack {
 /// TF, never DOS.DLL's step mark.
 fn guest_flags(regs: &Regs) -> u32 {
     let mut f = regs.flags32() & !(IF_FLAG | VIF_FLAG | VIP_FLAG | TF_FLAG);
-    if regs.flags32() & crate::exc::STEP_MARK == crate::exc::STEP_MARK {
+    if crate::exc::step_armed() {
         f &= !ID_FLAG;
     }
     if regs.flags32() & VIF_FLAG != 0 {
@@ -190,7 +190,7 @@ fn apply_guest_flags(regs: &mut Regs, popped: u32, op32: bool, iret: bool) {
         nf &= !RF_FLAG;
     }
     if popped & IF_FLAG != 0 { nf |= VIF_FLAG } else { nf &= !VIF_FLAG }
-    if old & crate::exc::STEP_MARK != crate::exc::STEP_MARK {
+    if !crate::exc::step_armed() {
         // The client's own ID (DOS.DLL's mark is not in the image).
         nf = (nf & !ID_FLAG) | (popped & ID_FLAG);
     }

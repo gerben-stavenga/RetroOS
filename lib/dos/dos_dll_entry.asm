@@ -378,6 +378,8 @@ _dpmi_vec_common:
     je .to_rust
     cmp eax, 0x2F
     je .to_rust
+    cmp eax, 0x1A
+    je .to_rust
     mov edx, dword [ss:ebp + 20]
     mov dword [gs:0xBFFF8FD0], edx
     mov edx, dword [ss:ebp + 24]

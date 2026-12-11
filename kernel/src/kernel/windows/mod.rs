@@ -453,7 +453,11 @@ pub fn exec_ne_into<A: crate::Core>(
     } else {
         parent_cwd.to_vec()
     };
-    let vdm = crate::kernel::exec::load_file_resolved(b"/RETROOS/WINDOWS/SYSTEM32/WINEVDM.EXE")
+    let system = join(crate::kernel::dos::c_root().as_bytes(), b"RETROOS/WINDOWS/SYSTEM32");
+    let vdm_path = join(&system, b"WINEVDM.EXE");
+    let vdm = load_windows_file(&vdm_path)
+        .map(|(_, data)| data)
+        .or_else(|_| crate::kernel::exec::load_file_resolved(b"/RETROOS/WINDOWS/SYSTEM32/WINEVDM.EXE"))
         .map_err(|_| -2)?;
     exec_pe_common(machine, threads, tid, vdm, &main_path, &cwd, cmdtail, parent_env, true)
 }
@@ -1165,7 +1169,14 @@ fn exec_pe_common<A: crate::Core>(
     };
     let mut modules = vec![Module {
         name: b"MAIN.EXE".to_vec(),
-        path: if with_dos { b"/RETROOS/WINDOWS/SYSTEM32/WINEVDM.EXE".to_vec() } else { main_path.to_vec() },
+        path: if with_dos {
+            join(
+                &join(crate::kernel::dos::c_root().as_bytes(), b"RETROOS/WINDOWS/SYSTEM32"),
+                b"WINEVDM.EXE",
+            )
+        } else {
+            main_path.to_vec()
+        },
         data,
         base: main_header.image_base,
         size: main_header.size_image,

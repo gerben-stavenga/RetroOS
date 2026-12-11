@@ -1672,6 +1672,67 @@ fn execute(
             let value = store_value(regs, source, size);
             write(bus, refresh, address, size, value)?;
         }
+        Operation::Exchange { register: gpr, size } => {
+            let address = memory_address(regs, segments, decoded, operand, size, true)?;
+            let mem = read(bus, refresh, Access::Read { destination: None }, address, size)?;
+            let reg = register(regs, gpr, size);
+            write(bus, refresh, address, size, reg)?;
+            set_register(regs, gpr, size, mem);
+        }
+        Operation::ScanString(size) | Operation::CompareString(size) => {
+            let index_size = if decoded.address32 {
+                IoSize::Dword
+            } else {
+                IoSize::Word
+            };
+            let count = register(regs, 1, index_size);
+            if decoded.repeat.is_some() && count == 0 {
+                return Ok(true);
+            }
+            let is_cmp = matches!(decoded.operation, Operation::CompareString(_));
+            let si = register(regs, 6, index_size);
+            let di = register(regs, 7, index_size);
+            let left = if is_cmp {
+                let segment = decoded.segment.unwrap_or(Segment::Ds);
+                read(
+                    bus,
+                    refresh,
+                    Access::Read { destination: None },
+                    segments.linear(segment, si, size, false)?,
+                    size,
+                )?
+            } else {
+                register(regs, 0, size)
+            };
+            let right = read(
+                bus,
+                refresh,
+                Access::Read { destination: None },
+                segments.linear(Segment::Es, di, size, false)?,
+                size,
+            )?;
+            let (_, flags) = alu_result(regs.flags32(), Alu::Cmp, left, right, size);
+            regs.set_flags32(flags);
+            let delta = if flags & DF_FLAG != 0 {
+                size.bytes().wrapping_neg()
+            } else {
+                size.bytes()
+            };
+            if is_cmp {
+                set_register(regs, 6, index_size, si.wrapping_add(delta));
+            }
+            set_register(regs, 7, index_size, di.wrapping_add(delta));
+            if let Some(rep) = decoded.repeat {
+                set_register(regs, 1, index_size, count - 1);
+                let zf = flags & ZF_FLAG != 0;
+                let stop = count == 1
+                    || match rep {
+                        instruction::Repeat::Equal => !zf,
+                        instruction::Repeat::NotEqual => zf,
+                    };
+                return Ok(stop);
+            }
+        }
         Operation::MoveString(size)
         | Operation::StoreString(size)
         | Operation::LoadString(size) => {
