@@ -3080,9 +3080,15 @@ fn vm86_exec_caller(frame: &TrapFrame16, rm_ss: u32, rm_sp: u32) -> loader::Exec
     regs.frame.ss = u64::from(rm_ss as u16);
     regs.frame.rsp = u64::from((rm_sp as u16).wrapping_add(6));
     let viopl = u32::from(crate::irq::dos_runtime().viopl.clamp(1, 3));
+    let vif = if u32::from(frame.flags) & arch_abi::eflags::IF_FLAG != 0 {
+        arch_abi::eflags::VIF_FLAG
+    } else {
+        0
+    };
     let fl = (u32::from(frame.flags) & !EFLAGS_CF & !arch_abi::eflags::TF_FLAG)
         | arch_abi::eflags::VM_FLAG
         | arch_abi::eflags::IF_FLAG
+        | vif
         | 0x2
         | (viopl << arch_abi::eflags::IOPL_SHIFT);
     regs.frame.rflags = u64::from(fl);

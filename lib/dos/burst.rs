@@ -899,6 +899,11 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
                     }
                 }
             }
+            if now_ns >= chipset.armed_deadline_ns() {
+                unsafe {
+                    core::ptr::write_volatile(&mut crate::irq::dos_runtime().irq_deferred, 1);
+                }
+            }
             resume_user_frame(&regs);
         }
         let vga_regs = unsafe { &*(VGA_USER_REGS_BASE as *const planar::Registers) };
@@ -908,6 +913,11 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
                 decline_user_frame();
             };
             regs.rax = (regs.rax & !0xFF) | u64::from(status);
+            if now_ns >= crate::irq::chipset_mut(now_ns).armed_deadline_ns() {
+                unsafe {
+                    core::ptr::write_volatile(&mut crate::irq::dos_runtime().irq_deferred, 1);
+                }
+            }
             resume_user_frame(&regs);
         }
         match regs.err_code {

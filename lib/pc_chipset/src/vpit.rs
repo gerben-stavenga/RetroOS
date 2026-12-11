@@ -216,7 +216,7 @@ impl VirtualPit {
         }
     }
 
-    fn sync_at(&mut self, now: u64) {
+    pub fn sync_at(&mut self, now: u64) {
         let delta_ns = now.saturating_sub(self.last_host_ns);
         if delta_ns == 0 {
             return;
