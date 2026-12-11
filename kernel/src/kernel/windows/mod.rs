@@ -624,13 +624,18 @@ fn build_module_image(module: &Module) -> Result<Vec<u8>, i32> {
     let headers = (image.header.size_headers as usize).min(module.data.len());
     buf[..headers].copy_from_slice(&module.data[..headers]);
     for section in image.sections().map_err(|_| 8)? {
-        let len =
-            (section.raw_size as usize).min(section.virtual_size.max(section.raw_size) as usize);
+        let len = if section.virtual_size != 0 {
+            (section.raw_size as usize).min(section.virtual_size as usize)
+        } else {
+            section.raw_size as usize
+        };
         if len != 0 {
             let raw = section.raw_offset as usize;
-            let bytes = module.data.get(raw..raw + len).ok_or(8)?;
+            let avail = module.data.len().saturating_sub(raw);
+            let copy_len = len.min(avail);
+            let bytes = module.data.get(raw..raw + copy_len).ok_or(8)?;
             let dst = section.rva as usize;
-            buf.get_mut(dst..dst + len).ok_or(8)?.copy_from_slice(bytes);
+            buf.get_mut(dst..dst + copy_len).ok_or(8)?.copy_from_slice(bytes);
         }
     }
     let delta = module.base.wrapping_sub(image.header.image_base);

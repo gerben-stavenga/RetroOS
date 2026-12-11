@@ -3166,8 +3166,13 @@ pub(crate) fn handle_exec<A: crate::Core>(
         _ => exec::ExecVga::Dos(crate::kernel::bios_display::DosVideo::Vga(
             crate::kernel::bios_display::EmulatedVga::initial_mode3())),
     };
-    if exec::init_thread(machine, threads, tid, buffer, &path, args, cmdtail, env, cwd,
-        personality_name, policy, exec_vga).is_err() {
+    if let Err(err) = exec::init_thread(machine, threads, tid, buffer, &path, args, cmdtail, env, cwd,
+        personality_name, policy, exec_vga) {
+        crate::compact_println!(
+            "exec: failed to load {} (err={})",
+            core::str::from_utf8(&path).unwrap_or("?"),
+            err,
+        );
         if let Some(handoff) = exec_display {
             *display = Some(handoff.into_surface(machine, bios_workspace));
         }
