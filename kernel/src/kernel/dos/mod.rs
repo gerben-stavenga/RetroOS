@@ -1624,6 +1624,12 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
 
     let vif = regs.frame.rflags & (eflags::VIF_FLAG as u64) != 0;
     let vip = regs.frame.rflags & (eflags::VIP_FLAG as u64) != 0;
+    // When IF=0 (VIF=0) and VIP=1 is already latched for a pending IRQ, no
+    // maskable hardware IRQ can be delivered until STI/POPF/IRET traps under
+    // VME. Suppressing redundant PIT/RTC preemption wakeups avoids starving
+    // high-rate CLI polling loops (e.g. Battle Chess's 27 kHz PC speaker PWM).
+    let masked_and_latched = !vif && vip && dos.pc.irq_pending;
+    dos.pc.irq_masked_latched = masked_and_latched;
     let mouse_ready = vif && !dos.pc.mouse.cb_in_flight && dos.runtime.mouse_cb_ready();
     if mouse_ready {
         regs.clear_flag32(eflags::VIP_FLAG);
@@ -1632,7 +1638,7 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
         return;
     }
 
-    let needs_poll = now >= dos.pc.next_timer_ns
+    let needs_poll = (!masked_and_latched && now >= dos.pc.next_timer_ns)
         || dos.pc.has_keys()
         || dos.pc.has_mouse()
         || dos.pc.irq_lines.has_changes()

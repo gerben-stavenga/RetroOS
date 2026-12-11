@@ -497,7 +497,7 @@ impl<A: crate::Core> Personality<A> {
         match self {
             Self::Dos(dos) => {
                 [
-                    Some(dos.pc.next_timer_ns).filter(|&end| end > now && end != u64::MAX),
+                    Some(dos.pc.next_timer_ns).filter(|&end| !dos.pc.irq_masked_latched && end > now && end != u64::MAX),
                     dos.pc.event_deferred.then(|| now.saturating_add(200_000)),
                     dos.cpu_pacer.deadline(now).filter(|_| active),
                 ]

@@ -481,7 +481,9 @@ pub(crate) fn resume_user_frame(regs: &Regs) -> ! {
     if !vm86 && crate::vif::is_learning() && crate::vif::on_step(&mut regs) {
         step_user_frame(&regs);
     }
-    let timer_due = dos_now_ns().is_some_and(|now| now >= crate::irq::chipset_mut(now).armed_deadline_ns());
+    let can_deliver = (regs.flags32() & VIF_FLAG) != 0 || (regs.flags32() & VIP_FLAG) == 0;
+    let timer_due = can_deliver
+        && dos_now_ns().is_some_and(|now| now >= crate::irq::chipset_mut(now).armed_deadline_ns());
     if unsafe { core::ptr::read_volatile(&dos_runtime().irq_deferred) } != 0
         || timer_due
         || regs.flags32() & (VIF_FLAG | VIP_FLAG) == (VIF_FLAG | VIP_FLAG)
@@ -1028,6 +1030,7 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
             if regs.err_code != 1 {
                 decline_user_frame();
             }
+            let prev_armed = chipset.armed_deadline_ns();
             let res = chipset.port_out_full(port, regs.rax as u8, now_ns);
             match res {
                 pc_chipset::PortOutResult::Handled => resume_user_frame(&regs),
@@ -1042,12 +1045,20 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
                 }
                 pc_chipset::PortOutResult::SyncIrq
                 | pc_chipset::PortOutResult::SbEoi(_) => {
+                    let dl = chipset.next_deadline_ns();
+                    let masked_and_latched = (regs.flags32() & VIF_FLAG) == 0
+                        && (regs.flags32() & VIP_FLAG) != 0;
+                    if matches!(res, pc_chipset::PortOutResult::SyncIrq)
+                        && masked_and_latched
+                        && dl >= prev_armed
+                    {
+                        resume_user_frame(&regs);
+                    }
                     let (kind, arg) = match res {
                         pc_chipset::PortOutResult::SyncIrq => (0u32, 0u32),
                         pc_chipset::PortOutResult::SbEoi(irq) => (3u32, u32::from(irq)),
                         _ => unreachable!(),
                     };
-                    let dl = chipset.next_deadline_ns();
                     chipset.set_armed_deadline_ns(dl);
                     let status = (u32::from(chipset.vpic.peek().is_some()) << 16)
                         | u32::from(chipset.vpic.irr_mask());
