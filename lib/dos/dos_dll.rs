@@ -3454,7 +3454,18 @@ extern "C" fn dpmi_dispatch(
     if win16 {
         dos_data().ldt_valid.fill(0);
         if vec == 0x1A {
-            if !handle_bios_vec(
+            let ah = ((frame.eax >> 8) & 0xFF) as u8;
+            if ah == 0x00 {
+                // Win16 has no DOS PIT IRQ incrementing BDA 0x046C; derive
+                // 18.2065 Hz BIOS ticks directly from the monotonic clock.
+                let now_ns = crate::burst::dos_chipset_now_ns();
+                let ticks = (now_ns / 54_925_400) as u32;
+                unsafe { flat_write_u32(BDA_TICK_COUNT, ticks) };
+                frame.ecx = (frame.ecx & !0xFFFF) | ((ticks >> 16) & 0xFFFF);
+                frame.edx = (frame.edx & !0xFFFF) | (ticks & 0xFFFF);
+                frame.eax &= !0xFF;
+                frame.eflags &= !EFLAGS_CF;
+            } else if !handle_bios_vec(
                 0x1A,
                 &mut frame.eax,
                 &mut frame.ecx,
