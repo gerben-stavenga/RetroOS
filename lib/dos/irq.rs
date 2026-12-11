@@ -638,27 +638,32 @@ fn deliver_pm_irq(
 
     let handler_use32 = client_use32();
     let in_pm = current_side(regs) == Side::Pm;
-    if !in_pm && default_vector {
-        // Already in VM86 with no PM handler hooked for this IRQ: deliver
-        // directly on the guest's real-mode stack via IVT[vector], matching
-        // real hardware without touching the DPMI locked-stack continuations.
-        let flags = guest_flags(regs) as u16;
-        vm86_push(regs, flags);
-        vm86_push(regs, regs.code_seg());
-        vm86_push(regs, regs.ip32() as u16);
-        regs.frame.rflags &= !u64::from(eflags::VIF_FLAG | eflags::TF_FLAG);
-        let ivt_off = unsafe { flat_read_u16(u32::from(vector) * 4) };
-        let ivt_seg = unsafe { flat_read_u16(u32::from(vector) * 4 + 2) };
-        regs.set_cs32(u32::from(ivt_seg));
-        regs.set_ip32(u32::from(ivt_off));
-        return 2;
+    if default_vector {
+        if !in_pm {
+            // Already in VM86 with no PM handler hooked for this IRQ: deliver
+            // directly on the guest's real-mode stack via IVT[vector], matching
+            // real hardware without touching the DPMI locked-stack continuations.
+            let flags = guest_flags(regs) as u16;
+            vm86_push(regs, flags);
+            vm86_push(regs, regs.code_seg());
+            vm86_push(regs, regs.ip32() as u16);
+            regs.frame.rflags &= !u64::from(eflags::VIF_FLAG | eflags::TF_FLAG);
+            let ivt_off = unsafe { flat_read_u16(u32::from(vector) * 4) };
+            let ivt_seg = unsafe { flat_read_u16(u32::from(vector) * 4 + 2) };
+            regs.set_cs32(u32::from(ivt_seg));
+            regs.set_ip32(u32::from(ivt_off));
+            return 2;
+        }
+        // In PM with no PM handler hooked: reflect directly to VM86 via one
+        // locked-stack continuation without mutating the client's PM stack.
+        reflect_int_to_real_mode(ls, regs, vector);
+        return 1;
     }
     let use32 = client_use32();
     let on_client_pm_stack = in_pm
         && regs.stack_seg() != dos_abi::LOW_MEM_SEL
         && regs.code_seg() != ROM_SEL;
     let nested_on_pm = on_client_pm_stack && (use32 || ls.stacks.pm_active != 0);
-    let interrupted_segs = (regs.ds, regs.es, regs.fs, regs.gs);
 
     if nested_on_pm {
         let save = capture_continuation(regs, ls.stacks);
@@ -703,14 +708,6 @@ fn deliver_pm_irq(
         ROM_SEL,
         guest_flags(regs),
     );
-
-    if default_vector {
-        regs.frame.cs = u64::from(ROM_SEL);
-        regs.frame.rip = u64::from(SYNTHETIC_HOST_IRET_EIP);
-        reflect_int_to_real_mode(ls, regs, vector);
-        (regs.ds, regs.es, regs.fs, regs.gs) = interrupted_segs;
-        return 1;
-    }
 
     let viopl = u32::from(dos_runtime().viopl.clamp(1, 3)) << eflags::IOPL_SHIFT;
     regs.frame.rflags &= !u64::from(eflags::VM_FLAG | eflags::VIF_FLAG | eflags::TF_FLAG);
@@ -870,6 +867,12 @@ fn poll_event_ring(
     }
 
     loop {
+        if (ls.depth as usize) + 2 >= dos_abi::MAX_CONTINUATIONS {
+            if chip.vpic.peek().is_some() {
+                regs.frame.rflags |= u64::from(eflags::VIP_FLAG);
+            }
+            return 2;
+        }
         let Some(vec) = pick_pending_vec(chip, regs) else {
             return 2;
         };

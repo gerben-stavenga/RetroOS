@@ -752,11 +752,18 @@ pub fn syscall<A: crate::Core>(
 /// Voodoo BAR0 `[voodoo_base, voodoo_base + 16 MiB)`) directly into Ring-3
 /// `DOS.DLL` (`dos_user_pf_run`) via `dos.dll_rw` — zero `GuestBytes` calls.
 /// Returns true if reflected (resume), false → real SEGV.
-pub fn try_vga_fault<A: crate::Core>(_machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs, addr: u32) -> bool {
+pub fn try_vga_fault<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs, addr: u32) -> bool {
     let voodoo_base = dos.runtime.voodoo_base();
     let in_voodoo = voodoo_base != 0 && addr.wrapping_sub(voodoo_base) < (16 << 20);
     let in_planar = (0xA0000..0xC0000).contains(&addr) && dos.pc.vga.emulated().is_some();
     if !in_voodoo && !in_planar {
+        if dos.dpmi_active
+            && (regs.mode() == crate::UserMode::VM86 || regs.code_seg() != arch_abi::USER_CS)
+        {
+            regs.cr2 = u64::from(addr);
+            enter_user_irq(machine, regs, 10, 14);
+            return true;
+        }
         return false;
     }
     let mut ctx = *regs;
