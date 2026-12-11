@@ -1505,6 +1505,13 @@ fn execute(
             regs.set_flags32(flags);
             set_register(regs, destination, size, value);
         }
+        Operation::IncDecByte { decrement } => {
+            let address = memory_address(regs, segments, decoded, operand, IoSize::Byte, true)?;
+            let old = read(bus, refresh, Access::Read { destination: None }, address, IoSize::Byte)?;
+            let (value, flags) = inc_dec(regs.flags32(), old, IoSize::Byte, decrement);
+            write(bus, refresh, address, IoSize::Byte, value)?;
+            regs.set_flags32(flags);
+        }
         Operation::IncDecMemory { size, decrement } => {
             let address = memory_address(regs, segments, decoded, operand, size, true)?;
             let old = read(bus, refresh, Access::Read { destination: None }, address, size)?;

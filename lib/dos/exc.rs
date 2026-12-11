@@ -154,7 +154,7 @@ pub(crate) fn take_step(regs: &mut Regs) -> bool {
 pub(crate) fn start_probe_delay(steps: u32) {
     unsafe { PROBE_STEPS = steps };
     if steps == 0 {
-        report_probe_delay();
+        let _ = report_probe_delay();
     }
 }
 
@@ -166,13 +166,14 @@ pub(crate) fn probe_delay_active() -> bool {
 pub(crate) fn finish_probe_delay() {
     if probe_delay_active() {
         unsafe { PROBE_STEPS = 0 };
-        report_probe_delay();
+        let _ = report_probe_delay();
     }
 }
 
-/// Ring-3 sound: the probe delay's instructions retired.
-fn report_probe_delay() {
-    crate::audio::clear_probe_delay();
+/// Ring-3 sound: the probe delay's instructions retired. Returns `true` if
+/// the Sound Blaster raised an IRQ on the virtual PIC.
+fn report_probe_delay() -> bool {
+    crate::audio::clear_probe_delay()
 }
 
 /// Ask the kernel's DPMI host to deliver exception `vector` to the client.
@@ -209,15 +210,19 @@ extern "C" fn dos_db_run() -> ! {
     if !carrier && !own {
         client_step(regs);
     }
+    let mut probe_irq = false;
     if own && probe_delay_active() {
         unsafe { PROBE_STEPS -= 1 };
         if !probe_delay_active() {
-            report_probe_delay();
+            probe_irq = report_probe_delay();
         }
     }
     if regs.flags32() & TF_FLAG != 0 {
         // The client stepped itself through DOS.DLL's own step.
         client_step(regs);
+    }
+    if probe_irq {
+        crate::burst::sync_vpic_irq(&regs);
     }
     crate::burst::resume_user_frame(&regs);
 }

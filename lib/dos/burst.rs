@@ -440,6 +440,27 @@ struct Vm86ResumeBlock {
 /// - VM86: jumps to `BIOS.ROM` `rm_resume_vm86` which toggles via `INT 0xDF` (`TOGGLE_VM86_VECTOR`)
 ///   and restores `FLAGS`, `SS:SP`, and `CS:IP` without touching guest stack memory.
 /// - Stepped: [`step_user_frame`] via `SYS_SIGRETURN(6)`.
+pub(crate) fn sync_vpic_irq(regs: &Regs) -> ! {
+    let now_ns = dos_chipset_now_ns();
+    let chipset = crate::irq::chipset_mut(now_ns);
+    let dl = chipset.next_deadline_ns();
+    chipset.set_armed_deadline_ns(dl);
+    let status = (u32::from(chipset.vpic.peek().is_some()) << 16)
+        | u32::from(chipset.vpic.irr_mask());
+    unsafe { core::ptr::write(&raw mut USER_PF_CTX_DATA, *regs) };
+    let _ = os_syscall5(
+        SYS_SIGRETURN,
+        5,
+        0, // SyncIrq
+        dl as u32,
+        (dl >> 32) as u32,
+        status,
+    );
+    loop {
+        unsafe { core::arch::asm!("ud2", options(noreturn)) };
+    }
+}
+
 pub(crate) fn resume_user_frame(regs: &Regs) -> ! {
     let mut regs = *regs;
     let vm86 = regs.flags32() & VM_FLAG != 0;
@@ -630,7 +651,7 @@ fn dos_now_ns() -> Option<u64> {
 }
 
 #[inline(always)]
-fn dos_chipset_now_ns() -> u64 {
+pub(crate) fn dos_chipset_now_ns() -> u64 {
     dos_now_ns().unwrap_or_else(|| {
         let mut now = 0u64;
         if crate::os_syscall3(crate::SYS_CLOCK_GETTIME, 1, &mut now as *mut u64 as u32, 0) == 0 {

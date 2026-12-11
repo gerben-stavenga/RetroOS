@@ -167,10 +167,10 @@ const _: () = assert!(core::mem::offset_of!(LowMem, mouse_state) == 0x830);
 const _: () = assert!(core::mem::offset_of!(LowMem, dos_data) == 0x880);
 const _: () = assert!(LOW_MEM_BASE as usize + core::mem::size_of::<LowMem>() <= 0x1_0000);
 
-/// Number of 4 KiB pages starting at linear `0x0000` covering the IVT, BDA,
-/// and all of `LowMem` (backed by `DosState::low_mem`).
-pub(crate) const LOW_MEM_PAGES: usize =
-    (LOW_MEM_BASE as usize + core::mem::size_of::<LowMem>()).div_ceil(4096);
+/// Number of 4 KiB pages starting at linear `0x0000` covering all 640 KiB of
+/// DOS conventional RAM (`0x00000..0xA0000`: IVT, BDA, `LowMem`, MCBs, PSPs,
+/// real-mode stacks, and ISA DMA buffers), backed by `DosState::low_mem`.
+pub(crate) const LOW_MEM_PAGES: usize = 0xA0;
 
 /// Offset in `DPMI_CODE_SEL` (`USER_INT_SEL`) for Ring-3 chainable default BIOS/DOS
 /// handlers (`dpmi_chain_table` at `0x0808..0x0837`).

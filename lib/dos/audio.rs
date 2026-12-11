@@ -994,11 +994,13 @@ pub(crate) fn set_speaker_port61(val: u8, now_ns: u64) {
     st.spk.set_port61(val);
 }
 
-pub(crate) fn clear_probe_delay() {
+pub(crate) fn clear_probe_delay() -> bool {
     let st = state_mut();
-    if let Some(sb) = st.sb.as_mut() {
-        sb.probe_steps = 0;
-    }
+    let Some(sb) = st.sb.as_mut() else { return false };
+    sb.probe_steps = 0;
+    let now_ns = crate::burst::dos_chipset_now_ns();
+    let chipset = crate::irq::chipset_mut(now_ns);
+    sb.deliver_irqs(now_ns, &mut chipset.vpic)
 }
 
 pub(crate) fn port_in(port: u16, now_ns: u64) -> Option<u8> {

@@ -571,7 +571,7 @@ fn set_emulated_mode(regs: &planar::Registers, planes: planar::Memory<'_>, mode:
             } else {
                 planar::ega_dac()
             });
-        } else if clear {
+        } else {
             regs.dac.write(if matches!(mode, 0..=3 | 7) {
                 planar::ega_dac()
             } else {
