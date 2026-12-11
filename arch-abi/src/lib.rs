@@ -7,7 +7,7 @@
 #![no_std]
 
 mod arch;
-pub use arch::{Core, X86, Memory, GuestBytes, Vcpu};
+pub use arch::{Core, X86, Memory, Vcpu};
 pub mod page_entry;
 pub mod mapping;
 pub mod landing;

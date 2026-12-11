@@ -761,7 +761,8 @@ mod space_ops {
 
     #[test]
     fn exhausted_fault_reservoir_returns_before_the_store_and_resumes() {
-        use arch_abi::{Core as _, GuestBytes as _, KernelEvent, Regs};
+        use arch_abi::{Core as _, KernelEvent, Regs};
+        use crate::vcpu::GuestBytes as _;
         crate::phys::init_test_ram();
         let mut machine = crate::backend::Interp::local();
         let code = 0x10000;

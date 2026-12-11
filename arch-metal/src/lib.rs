@@ -14,7 +14,6 @@ mod boot_irq;
 pub mod irq;
 mod acpi;
 pub mod smp;
-mod vcpu;
 
 pub use ring1::alloc;
 use ring1::clock;
@@ -46,7 +45,7 @@ static BOOT_GDT: [arch_x86::glue::descriptors::GdtEntry; arch_x86::glue::descrip
 pub use arch_x86::{boot_mem, frames, memory, x86};
 pub use arch_x86::glue::paging;
 pub use arch_x86::{ZERO_PAGE, halt_forever};
-use arch_x86::{calls, exec_profile, high_paging, mapping, traps};
+use arch_x86::{calls, exec_profile, mapping, traps};
 use arch_x86::glue::descriptors;
 pub(crate) use arch_x86::arch_call;
 

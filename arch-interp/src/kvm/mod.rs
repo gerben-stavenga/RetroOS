@@ -5,7 +5,8 @@ pub(crate) mod setup;
 #[cfg(test)] mod tests;
 pub use run::execute;
 pub(crate) use setup::kick;
-use arch_abi::{Memory, X86, GuestBytes, UserPage, MappingError, MappingFailure, page_supply::PageInput};
+use arch_abi::{Memory, X86, UserPage, MappingError, MappingFailure, page_supply::PageInput};
+use crate::vcpu::GuestBytes;
 use vm_abi::{self as vm, Exchange, op};
 use crate::{backend::Interp, space::AddressSpace};
 

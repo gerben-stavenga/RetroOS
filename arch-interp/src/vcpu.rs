@@ -5,7 +5,19 @@
 
 use crate::paging;
 use crate::space::AddressSpace;
-use arch_abi::{GuestBytes, Regs};
+use arch_abi::Regs;
+
+/// Interpreter-internal guest memory helper used only by `screendump` and
+/// `arch-interp` unit tests (never exposed through `arch_abi`).
+pub(crate) trait GuestBytes {
+    fn read<T: Copy>(&self, addr: u64) -> T;
+    fn write<T: Copy>(&mut self, addr: u64, val: T);
+    fn copy_from(&self, addr: u64, dst: &mut [u8], pages: arch_abi::page_supply::PageInput) -> (Option<()>, arch_abi::page_supply::PageInput);
+    fn copy_to(&mut self, addr: u64, src: &[u8], pages: arch_abi::page_supply::PageInput) -> (Option<()>, arch_abi::page_supply::PageInput);
+    fn copy_cstr(&self, addr: u64, dst: &mut [u8]) -> usize;
+    fn zero(&mut self, addr: u64, len: usize);
+    fn copy_within(&mut self, src: u64, dst: u64, len: usize);
+}
 
 /// Walk `[addr, addr+len)` one page-bounded chunk at a time, resolving each page
 /// to a host pointer through the active page tables (demand-committing absent

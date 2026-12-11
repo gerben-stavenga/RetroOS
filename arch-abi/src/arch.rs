@@ -206,58 +206,6 @@ pub trait Memory {
 }
 
 // =============================================================================
-// GuestBytes — access to guest memory
-// =============================================================================
-
-/// Byte access to the active address space, implemented by the backend.
-/// Parked page-table handles and Vcpu values do not expose memory access.
-///
-/// **No method returns a reference into guest memory.** Guest RAM is external,
-/// volatile memory: a DOS guest places live structures at address 0 (the IVT)
-/// and at arbitrary, unaligned paragraph addresses, and the guest/BIOS/devices
-/// may mutate them under us. A Rust `&T`/`&[u8]` would assert non-null,
-/// alignment, and "no mutation for the borrow's lifetime" against memory that
-/// promises none of those — instant UB the moment the reference is *formed*,
-/// before any read. So every accessor copies bytes between guest memory and a
-/// caller-owned buffer; the only references that ever exist point at locals.
-///
-/// All accesses are **volatile** (never elided, reordered, or coalesced — the
-/// guest/devices can observe and change the bytes) and **unaligned-safe** (done
-/// byte-at-a-time, so any `addr`/alignment is fine).
-///
-/// Guest-linear addresses are always `u64`, independently of the kernel target.
-/// Backends must translate or reject addresses without truncating them.
-///
-/// Soundness note: `read::<T>` reconstructs a `T` from copied bytes, so `T` must
-/// be valid for *all* bit patterns (an integer or a `#[repr(C, packed)]` POD
-/// struct of integers). Reading a `bool`/`char`/fieldless-enum out of guest
-/// memory would be UB; the kernel never does.
-///
-/// Transfers walk user mappings explicitly; they never rely on supervisor
-/// page faults. Bulk copies receive owned backing for demand/COW resolution
-/// and return unused pages. Inaccessible memory returns None; a successful
-/// prefix may already have been copied. Callers supply enough backing for the
-/// whole transfer (at most five frames per touched page).
-pub trait GuestBytes {
-    /// Read a `T` at `addr` (volatile, unaligned, bytewise into a local).
-    fn read<T: Copy>(&self, addr: u64) -> T;
-    /// Write a `T` at `addr` (volatile, unaligned, bytewise from a local).
-    fn write<T: Copy>(&mut self, addr: u64, val: T);
-    /// Copy `dst.len()` bytes from guest memory at `addr` into `dst`.
-    fn copy_from(&self, addr: u64, dst: &mut [u8], pages: PageInput) -> (Option<()>, PageInput);
-    /// Copy `src` into guest memory at `addr`.
-    fn copy_to(&mut self, addr: u64, src: &[u8], pages: PageInput) -> (Option<()>, PageInput);
-    /// Copy bytes from guest memory at `addr` into `dst`, stopping before the
-    /// first NUL or at `dst.len()`. Returns the number of bytes copied (the
-    /// C-string length, capped at `dst.len()`); the NUL is not copied.
-    fn copy_cstr(&self, addr: u64, dst: &mut [u8]) -> usize;
-    /// Zero `len` bytes at `addr`.
-    fn zero(&mut self, addr: u64, len: usize);
-    /// Copy `len` bytes within guest memory (`src` → `dst`), overlap-safe.
-    fn copy_within(&mut self, src: u64, dst: u64, len: usize);
-}
-
-// =============================================================================
 // Vcpu — a thread's PARKED context (registers + its owned, inactive space)
 // =============================================================================
 
@@ -267,13 +215,7 @@ pub trait GuestBytes {
 /// registers live in the event loop (a plain `&mut Regs`) and its address space
 /// is moved *into* the backend as the single active space ([`crate::Memory::activate`]).
 ///
-/// `space` is `A::AddressSpace` — an OWNED, move-only address-space handle. It is
-/// **not** the guest-memory accessor: guest memory is reached only through the
-/// *active* space, which the backend owns, so [`GuestBytes`] is implemented on
-/// `Core` (the active-space accessor), never on a parked `Vcpu`. That is the
-/// principle — you can only touch memory that is active, which on metal is a
-/// hardware fact (a `deref` needs the live page tables), so the type system
-/// must not offer a way to read an inactive space.
+/// `space` is `A::AddressSpace` — an OWNED, move-only address-space handle.
 pub struct Vcpu<A: Core> {
     /// Architectural register state (program counter, mode, GPRs).
     pub regs: Regs,
