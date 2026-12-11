@@ -579,9 +579,12 @@ fn set_emulated_mode(regs: &planar::Registers, planes: planar::Memory<'_>, mode:
             });
         }
     }
+    regs.dac_mask.set(0xFF);
+    regs.set_dac_width(6);
+    regs.ac_pending_data.set(0);
     if matches!(mode, 0..=3 | 7) {
         regs.ac.write_range(0, &planar::VGA_TEXT_AC_PALETTE);
-        regs.ac.set(0x10, regs.ac.get(0x10) & !0x80);
+        regs.ac.set(0x10, 0x0C);
         regs.ac.set(0x12, 0x0F);
         regs.ac.set(0x14, 0);
     }
