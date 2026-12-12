@@ -125,6 +125,10 @@ pub(crate) fn prepare_tables<E: Entry>(entries: &mut [E], index: usize) -> Resul
     prepare_tables_core(entries, &mut LiveHw, index)
 }
 
+pub(crate) fn replace_mapping_in<E: Entry>(entries: &mut [E], index: usize, raw: u64) {
+    crate::mapping_core::replace_mapping_core(entries, &mut LiveHw, index, raw);
+}
+
 fn batch(
     page: UserPage,
     count: usize,
@@ -237,7 +241,7 @@ pub(crate) fn resolve(address: u64, write: bool) -> Option<u64> {
             .expect("guest copy has insufficient supplied table pages");
         if entries[index].raw() == 0 {
             let incoming = encode::<E>(page, PageEntry::CopyOnWrite(mapping)).unwrap();
-            paging::replace_mapping(&mut entries[index], incoming);
+            replace_mapping_in(entries, index, incoming.raw());
         }
         if !entries[index].hw_writable() { paging::cow_entry(entries, index); }
         Some(entries[index].page())

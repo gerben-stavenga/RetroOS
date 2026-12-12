@@ -109,7 +109,6 @@ structure TotalLow32Ops {H : Type} (ops : pf_core.LowPfOps32 H) : Prop where
   supply : TotalSupplyOps ops.page_supply_coreSupplyMemOpsInst
   read_entry_ok : ∀ hw i, ops.read_entry hw i ⦃ _ => True ⦄
   write_entry_ok : ∀ hw i e, ops.write_entry hw i e ⦃ _ => True ⦄
-  replace_mapping_ok : ∀ hw i e, ops.replace_mapping hw i e ⦃ _ => True ⦄
   get_ref_count_ok : ∀ hw p, ops.get_ref_count hw p ⦃ _ => True ⦄
   copy_phys_page_ok : ∀ hw s d, ops.copy_phys_page hw s d ⦃ _ => True ⦄
   share_and_copy_ok : ∀ hw p b, ops.share_and_copy_from_phys hw p b ⦃ _ => True ⦄
@@ -121,7 +120,6 @@ structure TotalLow64Ops {H : Type} (ops : pf_core.LowPfOps64 H) : Prop where
   supply : TotalSupplyOps ops.page_supply_coreSupplyMemOpsInst
   read_entry_ok : ∀ hw i, ops.read_entry hw i ⦃ _ => True ⦄
   write_entry_ok : ∀ hw i e, ops.write_entry hw i e ⦃ _ => True ⦄
-  replace_mapping_ok : ∀ hw i e, ops.replace_mapping hw i e ⦃ _ => True ⦄
   get_ref_count_ok : ∀ hw p, ops.get_ref_count hw p ⦃ _ => True ⦄
   copy_phys_page_ok : ∀ hw s d, ops.copy_phys_page hw s d ⦃ _ => True ⦄
   share_and_copy_ok : ∀ hw p b, ops.share_and_copy_from_phys hw p b ⦃ _ => True ⦄
@@ -379,7 +377,7 @@ local macro_rules
       s'.fault_pages_used.val ≤ supply.fault_pages_used.val + 1 ∧
       s'.returned_count.val ≤ supply.returned_count.val + 1 ⦄ := by
   have h1 := htot.read_entry_ok
-  have h2 := htot.replace_mapping_ok
+  have h2 := htot.write_entry_ok
   have h3 := htot.flush_tlb_ok
   unfold pf_core.prep_table_e64_pf
   pf_walk
@@ -498,7 +496,7 @@ theorem handle_low_pf_e32_guarded_never_ooms {H : Type}
       supply'.returned_count.val ≤ supply.returned_count.val + 2 ⦄ := by
   have hmax := usize_max_ge_c0603
   have h1 := htot.read_entry_ok
-  have h2 := htot.replace_mapping_ok
+  have h2 := htot.write_entry_ok
   have h3 := htot.invlpg_ok
   have h4 := htot.flush_tlb_ok
   unfold pf_core.handle_low_pf_e32_guarded pf_core.resolve_low_pf_e32_core pf_core.PAGE_TABLE_BASE_IDX
@@ -528,7 +526,7 @@ theorem handle_low_pf_e64_guarded_never_ooms {H : Type}
       supply'.returned_count.val ≤ supply.returned_count.val + 3 ⦄ := by
   have hmax := usize_max_ge_c0603
   have h1 := htot.read_entry_ok
-  have h2 := htot.replace_mapping_ok
+  have h2 := htot.write_entry_ok
   have h3 := htot.invlpg_ok
   have h4 := htot.flush_tlb_ok
   unfold pf_core.handle_low_pf_e64_guarded pf_core.resolve_low_pf_e64_core pf_core.PAGE_TABLE_BASE_IDX

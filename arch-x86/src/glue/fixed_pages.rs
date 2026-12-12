@@ -275,7 +275,7 @@ fn entries_hw_writable<E: Entry>(entries: &[E], index: usize) -> bool {
 fn install<E: Entry>(entries: &mut [E], va: u64, entry: E) {
     let i = index(va);
     crate::mapping::prepare_tables(entries, i).expect("fault reserve covers the fixed pages");
-    paging::replace_mapping(&mut entries[i], entry);
+    crate::mapping::replace_mapping_in(entries, i, entry.raw());
 }
 
 /// A reserve page holding `contents`, written through the temporary window.

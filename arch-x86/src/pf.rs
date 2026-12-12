@@ -36,8 +36,7 @@ pub const HIGH_END: u64 = 1 << 47;
 /// and `release_page_core` directly.
 pub trait LowPfOps32: SupplyMemOps {
     fn read_entry(&self, idx: usize) -> u32;
-    fn write_entry(&mut self, idx: usize, raw: u32);
-    fn replace_mapping(&mut self, idx: usize, raw: u32);
+    fn write_entry(&mut self, idx: usize, raw: u32) -> u32;
     fn get_ref_count(&self, page: u64) -> RefCount;
     fn copy_phys_page(&mut self, src_page: u64, dst_page: u64);
     fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize);
@@ -49,8 +48,7 @@ pub trait LowPfOps32: SupplyMemOps {
 /// Hardware I/O callbacks for PAE/Compat 64-bit recursive `#PF` resolution.
 pub trait LowPfOps64: SupplyMemOps {
     fn read_entry(&self, idx: usize) -> u64;
-    fn write_entry(&mut self, idx: usize, raw: u64);
-    fn replace_mapping(&mut self, idx: usize, raw: u64);
+    fn write_entry(&mut self, idx: usize, raw: u64) -> u64;
     fn get_ref_count(&self, page: u64) -> RefCount;
     fn copy_phys_page(&mut self, src_page: u64, dst_page: u64);
     fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize);
@@ -156,7 +154,7 @@ pub fn resolve_low_pf_e32_core<H: LowPfOps32>(
     let parent = PAGE_TABLE_BASE_IDX + index / 1024;
     let p_cur = hw.read_entry(parent);
     if (p_cur & (PRESENT as u32)) == 0 {
-        hw.replace_mapping(parent, new_entry32(zero_page, false, true));
+        let _ = hw.write_entry(parent, new_entry32(zero_page, false, true));
         hw.flush_tlb();
     }
     if (hw.read_entry(parent) & (READ_WRITE as u32)) == 0 {
@@ -169,7 +167,7 @@ pub fn resolve_low_pf_e32_core<H: LowPfOps32>(
             return false;
         }
         entry = new_entry32(zero_page, false, true);
-        hw.replace_mapping(index, entry);
+        let _ = hw.write_entry(index, entry);
     }
     if (entry & (USER as u32)) == 0 {
         return false;
@@ -256,7 +254,7 @@ fn prep_table_e64_pf<H: LowPfOps64>(
     hw: &mut H,
 ) {
     if (hw.read_entry(slot) & PRESENT) == 0 {
-        hw.replace_mapping(slot, new_entry64(zero_page, false, user, false));
+        let _ = hw.write_entry(slot, new_entry64(zero_page, false, user, false));
         hw.flush_tlb();
     }
     if (hw.read_entry(slot) & READ_WRITE) == 0 {
@@ -291,7 +289,7 @@ pub fn resolve_low_pf_e64_core<H: LowPfOps64>(
             return false;
         }
         entry = new_entry64(zero_page, false, true, nx_enabled && !legacy);
-        hw.replace_mapping(index, entry);
+        let _ = hw.write_entry(index, entry);
     }
     if (entry & USER) == 0 || ((error & 16) != 0 && (entry & NO_EXECUTE) != 0) {
         return false;

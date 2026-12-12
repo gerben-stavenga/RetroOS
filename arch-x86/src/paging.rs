@@ -750,8 +750,7 @@ pub(crate) fn sync_pae_hw_pdpt_core(
 /// Generic hardware/memory callbacks for recursive page-table operations.
 pub(crate) trait LowOps<E: Entry>: CowLeafOps {
     fn read_entry(&self, idx: usize) -> E;
-    fn write_entry(&mut self, idx: usize, entry: E);
-    fn replace_mapping(&mut self, idx: usize, entry: E);
+    fn write_entry(&mut self, idx: usize, entry: E) -> E;
     fn inc_shared_count(&mut self, page: u64);
     fn alloc_page(&mut self) -> u64;
     fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize);
@@ -820,20 +819,27 @@ pub(crate) fn fork_core<E: Entry, H: LowOps<E>>(is_pae_mode: bool, dst: &mut [E]
     hw.flush_tlb();
 }
 
+fn replace_mapping_low<E: Entry, H: LowOps<E>>(hw: &mut H, idx: usize, incoming: E) {
+    let outgoing = hw.write_entry(idx, incoming);
+    if outgoing.owns_frame_entry() {
+        hw.release_page(outgoing.page());
+    }
+}
+
 fn free_pt_core<E: Entry, H: LowOps<E>>(pt_idx: usize, hw: &mut H) {
     let cur = hw.read_entry(pt_idx);
     if !cur.present() { return; }
     let phys = cur.page();
     if hw.get_ref_count(phys) == 1 {
         if !cur.hw_writable() {
-            hw.write_entry(pt_idx, cur.with_hw_writable_entry());
+            let _ = hw.write_entry(pt_idx, cur.with_hw_writable_entry());
             hw.invalidate_tlb();
         }
         let epp = E::epp();
         let child_base = (pt_idx - PAGE_TABLE_BASE_IDX) * epp;
         hw.free_leaf_slice(child_base, epp);
     }
-    hw.replace_mapping(pt_idx, E::default());
+    replace_mapping_low(hw, pt_idx, E::default());
 }
 
 fn free_pd_core<E: Entry, H: LowOps<E>>(pd_idx: usize, hw: &mut H) {
@@ -842,7 +848,7 @@ fn free_pd_core<E: Entry, H: LowOps<E>>(pd_idx: usize, hw: &mut H) {
     let phys = cur.page();
     if hw.get_ref_count(phys) == 1 {
         if !cur.hw_writable() {
-            hw.write_entry(pd_idx, cur.with_hw_writable_entry());
+            let _ = hw.write_entry(pd_idx, cur.with_hw_writable_entry());
             hw.invalidate_tlb();
         }
         let epp = E::epp();
@@ -853,7 +859,7 @@ fn free_pd_core<E: Entry, H: LowOps<E>>(pd_idx: usize, hw: &mut H) {
             j += 1;
         }
     }
-    hw.replace_mapping(pd_idx, E::default());
+    replace_mapping_low(hw, pd_idx, E::default());
 }
 
 /// Generic teardown of all low 3 GiB user mappings.

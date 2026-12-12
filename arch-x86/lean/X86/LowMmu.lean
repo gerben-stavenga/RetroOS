@@ -585,13 +585,9 @@ def lowMmuOps32 : LowOps LowMmu32 Entry32 where
   EntryInst := Entry32.Insts.Paging_coreEntry
   read_entry := fun hw idx => ok (hw.entries idx.val)
   write_entry := fun hw idx e =>
-    ok { hw with
+    ok (hw.entries idx.val, { hw with
       entries := fun k => if k = idx.val then e else hw.entries k
-      tlbCoherent := false }
-  replace_mapping := fun hw idx e =>
-    ok { hw with
-      entries := fun k => if k = idx.val then e else hw.entries k
-      tlbCoherent := false }
+      tlbCoherent := false })
   inc_shared_count := fun hw page =>
     ok { hw with refCount := fun p => if p = page.bv then hw.refCount p + 1 else hw.refCount p }
   alloc_page := fun hw =>
@@ -609,13 +605,21 @@ def lowMmuOps32 : LowOps LowMmu32 Entry32 where
     lowMmuOps32.read_entry hw idx ⦃ e => e = hw.entries idx.val ⦄ := by
   simp [lowMmuOps32]
 @[local step] private theorem low32_write (hw : LowMmu32) (idx : Std.Usize) (e : Entry32) :
-    lowMmuOps32.write_entry hw idx e ⦃ hw' =>
+    lowMmuOps32.write_entry hw idx e ⦃ (old, hw') =>
+      old = hw.entries idx.val ∧
       hw' = { hw with entries := fun k => if k = idx.val then e else hw.entries k, tlbCoherent := false } ⦄ := by
   simp [lowMmuOps32]
-@[local step] private theorem low32_replace (hw : LowMmu32) (idx : Std.Usize) (e : Entry32) :
-    lowMmuOps32.replace_mapping hw idx e ⦃ hw' =>
-      hw' = { hw with entries := fun k => if k = idx.val then e else hw.entries k, tlbCoherent := false } ⦄ := by
+@[local step] private theorem low32_release (hw : LowMmu32) (p : Std.U64) :
+    lowMmuOps32.CowLeafOpsInst.release_page hw p ⦃ hw' =>
+      hw' = { hw with refCount := fun q => if q = p.bv then hw.refCount q - 1 else hw.refCount q } ⦄ := by
   simp [lowMmuOps32]
+@[local step] private theorem low32_replace_mapping (hw : LowMmu32) (idx : Std.Usize) (e : Entry32) :
+    replace_mapping_low Entry32.Insts.Paging_coreEntry lowMmuOps32 hw idx e ⦃ hw' =>
+      hw'.entries = (fun k => if k = idx.val then e else hw.entries k) ∧
+      hw'.tlbCoherent = false ⦄ := by
+  unfold replace_mapping_low
+  step*
+  all_goals simp [*]
 @[local step] private theorem low32_rc (hw : LowMmu32) (p : Std.U64) :
     lowMmuOps32.CowLeafOpsInst.get_ref_count hw p ⦃ r => r = mkRefU32 (hw.refCount p.bv) ⦄ := by
   simp [lowMmuOps32]
@@ -647,13 +651,9 @@ def lowMmuOps64 : LowOps LowMmu64 Entry64 where
   EntryInst := Entry64.Insts.Paging_coreEntry
   read_entry := fun hw idx => ok (hw.entries idx.val)
   write_entry := fun hw idx e =>
-    ok { hw with
+    ok (hw.entries idx.val, { hw with
       entries := fun k => if k = idx.val then e else hw.entries k
-      tlbCoherent := false }
-  replace_mapping := fun hw idx e =>
-    ok { hw with
-      entries := fun k => if k = idx.val then e else hw.entries k
-      tlbCoherent := false }
+      tlbCoherent := false })
   inc_shared_count := fun hw page =>
     ok { hw with refCount := fun p => if p = page.bv then hw.refCount p + 1 else hw.refCount p }
   alloc_page := fun hw =>
@@ -671,13 +671,21 @@ def lowMmuOps64 : LowOps LowMmu64 Entry64 where
     lowMmuOps64.read_entry hw idx ⦃ e => e = hw.entries idx.val ⦄ := by
   simp [lowMmuOps64]
 @[local step] private theorem low64_write (hw : LowMmu64) (idx : Std.Usize) (e : Entry64) :
-    lowMmuOps64.write_entry hw idx e ⦃ hw' =>
+    lowMmuOps64.write_entry hw idx e ⦃ (old, hw') =>
+      old = hw.entries idx.val ∧
       hw' = { hw with entries := fun k => if k = idx.val then e else hw.entries k, tlbCoherent := false } ⦄ := by
   simp [lowMmuOps64]
-@[local step] private theorem low64_replace (hw : LowMmu64) (idx : Std.Usize) (e : Entry64) :
-    lowMmuOps64.replace_mapping hw idx e ⦃ hw' =>
-      hw' = { hw with entries := fun k => if k = idx.val then e else hw.entries k, tlbCoherent := false } ⦄ := by
+@[local step] private theorem low64_release (hw : LowMmu64) (p : Std.U64) :
+    lowMmuOps64.CowLeafOpsInst.release_page hw p ⦃ hw' =>
+      hw' = { hw with refCount := fun q => if q = p.bv then hw.refCount q - 1 else hw.refCount q } ⦄ := by
   simp [lowMmuOps64]
+@[local step] private theorem low64_replace_mapping (hw : LowMmu64) (idx : Std.Usize) (e : Entry64) :
+    replace_mapping_low Entry64.Insts.Paging_coreEntry lowMmuOps64 hw idx e ⦃ hw' =>
+      hw'.entries = (fun k => if k = idx.val then e else hw.entries k) ∧
+      hw'.tlbCoherent = false ⦄ := by
+  unfold replace_mapping_low
+  step*
+  all_goals simp [*]
 @[local step] private theorem low64_rc (hw : LowMmu64) (p : Std.U64) :
     lowMmuOps64.CowLeafOpsInst.get_ref_count hw p ⦃ r => r = mkRefU32 (hw.refCount p.bv) ⦄ := by
   simp [lowMmuOps64]
@@ -1163,7 +1171,7 @@ private theorem free_pt_e32_spec (pt_idx : Std.Usize) (hw : LowMmu32)
       | false =>
         simp only [Bool.false_eq_true, ↓reduceIte]
         step with entry32_with_hw_writable_bit (hw.entries pt_idx.val) as ⟨e, _⟩
-        step as ⟨hw1a, hhw1a⟩; subst hhw1a
+        step as ⟨hw1a, _, hhw1a⟩; rcases hw1a with ⟨_, hw1a⟩; dsimp only at hhw1a; subst hhw1a
         step as ⟨hw1b, hhw1b⟩; subst hhw1b
         step as ⟨epp, hepp⟩; subst hepp
         step as ⟨i4, hi4⟩
@@ -1171,7 +1179,7 @@ private theorem free_pt_e32_spec (pt_idx : Std.Usize) (hw : LowMmu32)
         have hcb_val : cb.val = (pt_idx.val - 0xC0000) * 1024 := by scalar_tac
         step as ⟨hw2, hhw2⟩; subst hhw2
         step as ⟨z0, hz0⟩; subst hz0
-        step as ⟨hw3, hhw3⟩; subst hhw3
+        step as ⟨hw3, hhw3, _⟩; simp only [hhw3]
         refine ⟨by simp, fun k hk hne => ?_⟩
         simp only [hne, ↓reduceIte]
         have hnot : ¬ (cb.val ≤ k ∧ k < cb.val + 1024) := by omega
@@ -1184,14 +1192,14 @@ private theorem free_pt_e32_spec (pt_idx : Std.Usize) (hw : LowMmu32)
         have hcb_val : cb.val = (pt_idx.val - 0xC0000) * 1024 := by scalar_tac
         step as ⟨hw2, hhw2⟩; subst hhw2
         step as ⟨z0, hz0⟩; subst hz0
-        step as ⟨hw3, hhw3⟩; subst hhw3
+        step as ⟨hw3, hhw3, _⟩; simp only [hhw3]
         refine ⟨by simp, fun k hk hne => ?_⟩
         simp only [hne, ↓reduceIte]
         have hnot : ¬ (cb.val ≤ k ∧ k < cb.val + 1024) := by omega
         simp [hnot]
     · simp only [hrc, ↓reduceIte]
       step as ⟨z0, hz0⟩; subst hz0
-      step as ⟨hw1, hhw1⟩; subst hhw1
+      step as ⟨hw1, hhw1, _⟩; simp only [hhw1]
       exact ⟨by simp, fun k _ hne => by simp [hne]⟩
   | false =>
     simp only [Bool.false_eq_true, ↓reduceIte, WP.spec_ok]
@@ -1284,7 +1292,7 @@ private theorem free_pt_e64_spec (pt_idx : Std.Usize) (hw : LowMmu64)
       | false =>
         simp only [Bool.false_eq_true, ↓reduceIte]
         step with entry64_with_hw_writable_bit (hw.entries pt_idx.val) as ⟨e, _⟩
-        step as ⟨hw1a, hhw1a⟩; subst hhw1a
+        step as ⟨hw1a, _, hhw1a⟩; rcases hw1a with ⟨_, hw1a⟩; dsimp only at hhw1a; subst hhw1a
         step as ⟨hw1b, hhw1b⟩; subst hhw1b
         step as ⟨epp, hepp⟩; subst hepp
         step as ⟨i3, hi3⟩
@@ -1292,7 +1300,7 @@ private theorem free_pt_e64_spec (pt_idx : Std.Usize) (hw : LowMmu64)
         have hcb_val : cb.val = (pt_idx.val - 0xC0000) * 512 := by scalar_tac
         step as ⟨hw2, hhw2⟩; subst hhw2
         step as ⟨z0, hz0⟩; subst hz0
-        step as ⟨hw3, hhw3⟩; subst hhw3
+        step as ⟨hw3, hhw3, _⟩; simp only [hhw3]
         rename_i k hk
         have hne : k ≠ pt_idx.val := by omega
         have hnot : ¬ (cb.val ≤ k ∧ k < cb.val + 512) := by omega
@@ -1305,14 +1313,14 @@ private theorem free_pt_e64_spec (pt_idx : Std.Usize) (hw : LowMmu64)
         have hcb_val : cb.val = (pt_idx.val - 0xC0000) * 512 := by scalar_tac
         step as ⟨hw2, hhw2⟩; subst hhw2
         step as ⟨z0, hz0⟩; subst hz0
-        step as ⟨hw3, hhw3⟩; subst hhw3
+        step as ⟨hw3, hhw3, _⟩; simp only [hhw3]
         rename_i k hk
         have hne : k ≠ pt_idx.val := by omega
         have hnot : ¬ (cb.val ≤ k ∧ k < cb.val + 512) := by omega
         simp [hne, hnot]
     · simp only [hrc, ↓reduceIte]
       step as ⟨z0, hz0⟩; subst hz0
-      step as ⟨hw1, hhw1⟩; subst hhw1
+      step as ⟨hw1, hhw1, _⟩; simp only [hhw1]
       rename_i k hk
       have hne : k ≠ pt_idx.val := by omega
       simp [hne]
@@ -1367,7 +1375,7 @@ private theorem free_pd_e64_spec (pd_idx : Std.Usize) (hw : LowMmu64)
       | false =>
         simp only [Bool.false_eq_true, ↓reduceIte]
         step with entry64_with_hw_writable_bit (hw.entries pd_idx.val) as ⟨e, _⟩
-        step as ⟨hw1a, hhw1a⟩; subst hhw1a
+        step as ⟨hw1a, _, hhw1a⟩; rcases hw1a with ⟨_, hw1a⟩; dsimp only at hhw1a; subst hhw1a
         step as ⟨hw1b, hhw1b⟩; subst hhw1b
         step as ⟨epp, hepp⟩; subst hepp
         step as ⟨i3, hi3⟩
@@ -1378,7 +1386,7 @@ private theorem free_pd_e64_spec (pd_idx : Std.Usize) (hw : LowMmu64)
             entries := fun k => if k = pd_idx.val then e else hw.entries k
             tlbCoherent := true } (by omega) (by omega) as ⟨hw2, h2_pres⟩
         step as ⟨z0, hz0⟩; subst hz0
-        step as ⟨hw3, hhw3⟩; subst hhw3
+        step as ⟨hw3, hhw3, _⟩; simp only [hhw3]
         refine ⟨by simp, fun k hk hne => ?_⟩
         simp only [hne, ↓reduceIte]
         rw [h2_pres k hk]
@@ -1391,13 +1399,13 @@ private theorem free_pd_e64_spec (pd_idx : Std.Usize) (hw : LowMmu64)
         have hcb_val : cb.val = (pd_idx.val - 0xC0000) * 512 := by scalar_tac
         step with free_pd_e64_loop_spec cb hw (by omega) (by omega) as ⟨hw2, h2_pres⟩
         step as ⟨z0, hz0⟩; subst hz0
-        step as ⟨hw3, hhw3⟩; subst hhw3
+        step as ⟨hw3, hhw3, _⟩; simp only [hhw3]
         refine ⟨by simp, fun k hk hne => ?_⟩
         simp only [hne, ↓reduceIte]
         exact h2_pres k hk
     · simp only [hrc, ↓reduceIte]
       step as ⟨z0, hz0⟩; subst hz0
-      step as ⟨hw1, hhw1⟩; subst hhw1
+      step as ⟨hw1, hhw1, _⟩; simp only [hhw1]
       exact ⟨by simp, fun k _ hne => by simp [hne]⟩
   | false =>
     simp only [Bool.false_eq_true, ↓reduceIte, WP.spec_ok]

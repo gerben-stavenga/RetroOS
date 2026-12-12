@@ -114,14 +114,6 @@ pub(crate) fn replace_entry<E: Entry>(slot: &mut E, incoming: E) -> E {
     outgoing
 }
 
-#[inline]
-pub(crate) fn replace_mapping<E: Entry>(slot: &mut E, incoming: E) {
-    let outgoing = replace_entry(slot, incoming);
-    if crate::mapping_core::owns_frame_raw(outgoing.raw()) {
-        crate::memory::release_page(outgoing.page());
-    }
-}
-
 pub(crate) fn kernel_leaf<E: Entry>(vpage: usize, raw: u64) -> crate::paging::KernelWrite<E> {
     crate::paging::kernel_leaf::<E>(vpage, raw).expect("kernel_leaf outside kernel half")
 }
@@ -486,8 +478,7 @@ impl<E: Entry> crate::paging::CowLeafOps for KernelHw<'_, E> {
 }
 impl<E: Entry> crate::paging::LowOps<E> for KernelHw<'_, E> {
     #[inline] fn read_entry(&self, idx: usize) -> E { self.0[idx] }
-    #[inline] fn write_entry(&mut self, idx: usize, entry: E) { let _ = replace_entry(&mut self.0[idx], entry); }
-    #[inline] fn replace_mapping(&mut self, idx: usize, entry: E) { replace_mapping(&mut self.0[idx], entry); }
+    #[inline] fn write_entry(&mut self, idx: usize, entry: E) -> E { replace_entry(&mut self.0[idx], entry) }
     #[inline] fn inc_shared_count(&mut self, page: u64) { crate::memory::inc_shared_count(page); }
     #[inline] fn alloc_page(&mut self) -> u64 { crate::memory::take_page().expect("COW has no supplied backing page") }
     #[inline] fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize) {
@@ -514,8 +505,7 @@ macro_rules! impl_low_pf_hw {
         }
         impl $trait for $name<'_> {
             fn read_entry(&self, idx: usize) -> $raw { self.entries[idx].0 }
-            fn write_entry(&mut self, idx: usize, raw: $raw) { self.entries[idx] = $entry(raw); }
-            fn replace_mapping(&mut self, idx: usize, raw: $raw) { replace_mapping(&mut self.entries[idx], $entry(raw)); }
+            fn write_entry(&mut self, idx: usize, raw: $raw) -> $raw { replace_entry(&mut self.entries[idx], $entry(raw)).0 }
             fn get_ref_count(&self, page: u64) -> crate::memory::RefCount { unsafe { self.supply_ops.0.references(page) } }
             fn copy_phys_page(&mut self, src_page: u64, dst_page: u64) { copy_phys_page(src_page, dst_page); }
             fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize) {
