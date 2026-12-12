@@ -567,7 +567,7 @@ unsafe extern "Rust" {
 /// `retroos_ring1_ap_entry`). The kernel never executes in Ring 0.
 #[unsafe(no_mangle)]
 #[linkage = "weak"]
-pub unsafe extern "C" fn boot_kernel(core_id: u32, magic: u32, info: *const u8) -> ! {
+unsafe extern "C" fn boot_kernel(core_id: u32, magic: u32, info: *const u8) -> ! {
     fn bsp(handoff: &'static BootHandoff) -> ! {
         unsafe { retroos_ring1_main(handoff) }
     }
