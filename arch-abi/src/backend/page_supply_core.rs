@@ -244,7 +244,6 @@ impl SupplyCore {
 pub trait SupplyMemOps {
     fn read_link(&self, page: u64) -> u64;
     fn write_link(&mut self, page: u64, next: u64);
-    fn acquire(&mut self, page: u64);
     fn release_shared(&mut self, page: u64) -> bool;
 }
 
@@ -273,12 +272,13 @@ pub fn supply_pages_core<O: SupplyMemOps>(
     SUPPLY_CAPACITY - state.reserve.len()
 }
 
-/// Consume one unowned page (from `reserve` during a fault, or from `input`
-/// otherwise) and claim exclusive ownership (`0 -> 1`).
+/// Consume one already-owned page (`refcount == 1`) from `reserve` during a
+/// fault, or from `input` otherwise. Ownership transfers directly without
+/// re-acquiring a refcount.
 pub fn take_page_core<O: SupplyMemOps>(
     state: &mut SupplyCore,
     input: &mut BatchCore,
-    ops: &mut O,
+    _ops: &mut O,
 ) -> Option<u64> {
     let num = if state.fault_depth != 0 {
         let page = match state.reserve.pop() {
@@ -294,7 +294,6 @@ pub fn take_page_core<O: SupplyMemOps>(
             None => return None,
         }
     };
-    ops.acquire(num);
     Some(num)
 }
 

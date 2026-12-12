@@ -2,10 +2,11 @@
 //! indexes occupy permanent kernel address space. Core supplies mechanisms.
 use alloc::boxed::Box;
 use arch_abi::page_supply::OwnedPage;
+use super::phys_mm::Page;
 use spin::Once;
 
 static INSTALLED: Once<()> = Once::new();
-pub(crate) fn install(reclaim: fn() -> Option<OwnedPage>) {
+pub(crate) fn install(reclaim: fn() -> Option<Page>) {
     INSTALLED.call_once(|| ());
     super::phys_mm::set_reclaim(reclaim);
 }
@@ -16,7 +17,7 @@ pub(crate) fn reserve() -> usize {
 }
 
 pub(crate) struct Frame {
-    physical: Option<OwnedPage>,
+    physical: Option<Page>,
     // Pure kernel tests without a machine use the same storage API.
     bytes: Option<Box<[u8]>>,
 }
@@ -25,15 +26,14 @@ impl Frame {
         assert_eq!(bytes.len(), 4096);
         if installed() {
             let physical = super::phys_mm::alloc_phys_page().ok_or(-12)?;
-            super::platform::acquire_frame_reference(&physical);
             super::platform::write_physical_frame(physical.number(), 0, bytes);
             Ok(Self { physical: Some(physical), bytes: None })
         } else {
             Ok(Self { physical: None, bytes: Some(bytes.into()) })
         }
     }
-    pub fn owned_page(&self) -> Option<&OwnedPage> { self.physical.as_ref() }
-    pub fn physical(&self) -> Option<u64> { self.physical.as_ref().map(OwnedPage::number) }
+    pub fn owned_page(&self) -> Option<&OwnedPage> { self.physical.as_ref().map(Page::as_owned) }
+    pub fn physical(&self) -> Option<u64> { self.physical.as_ref().map(Page::number) }
     pub fn read(&self, offset: usize, bytes: &mut [u8]) {
         assert!(offset <= 4096 && bytes.len() <= 4096 - offset);
         if let Some(page) = self.physical() { super::platform::read_physical_frame(page, offset, bytes); }
@@ -44,16 +44,9 @@ impl Frame {
         if let Some(page) = self.physical() { super::platform::write_physical_frame(page, offset, bytes); }
         else { self.bytes.as_mut().unwrap()[offset..offset + bytes.len()].copy_from_slice(bytes); }
     }
-    pub fn into_reclaimed(mut self) -> Option<OwnedPage> {
+    pub fn into_reclaimed(mut self) -> Option<Page> {
         let page = self.physical.take()?;
-        super::platform::release_frame_reference(page)
-    }
-}
-impl Drop for Frame {
-    fn drop(&mut self) {
-        if let Some(page) = self.physical.take().and_then(super::platform::release_frame_reference) {
-            super::phys_mm::free_phys_page(page);
-        }
+        page.is_unique().then_some(page)
     }
 }
 

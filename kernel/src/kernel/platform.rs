@@ -1077,38 +1077,21 @@ pub fn init_memory(
     occupied: &[core::ops::Range<u64>],
     zero_page: u64,
 ) -> FrameOwnership {
-    init_phys(layout, occupied);
     let storage = FrameOwnership::storage_layout(layout.frame_count());
     let counts = unsafe { alloc::alloc::alloc_zeroed(storage) };
     assert!(!counts.is_null(), "cannot allocate resident frame references");
     let ownership = unsafe { FrameOwnership::from_layout(layout, counts, zero_page) };
-    install_frame_ownership(ownership);
+    init_phys(layout, ownership, occupied);
     ownership
 }
 
-/// Initialize only the physical frame allocator (no heap allocation).
-pub fn init_phys(layout: &'static FrameLayout, occupied: &[core::ops::Range<u64>]) {
+/// Initialize the physical frame allocator and `FrameOwnership` refcount table.
+pub fn init_phys(
+    layout: &'static FrameLayout,
+    ownership: FrameOwnership,
+    occupied: &[core::ops::Range<u64>],
+) {
     FRAME_LAYOUT.call_once(|| layout);
-    super::phys_mm::bootstrap(layout, occupied).finish();
-}
-
-/// Install `FrameOwnership` constructed by Ring-0 `arch::boot`.
-pub fn install_frame_ownership(ownership: FrameOwnership) {
     let _ = FRAME_OWNERSHIP.call_once(|| ownership);
-}
-
-/// Claim exclusive ownership (`0 -> 1`) for a kernel-held frame (e.g. page cache)
-/// that may later be shared into user address spaces or released via `release_frame_reference`.
-pub(crate) fn acquire_frame_reference(page: &arch_abi::page_supply::OwnedPage) {
-    let ownership = FRAME_OWNERSHIP.get().expect("frame ownership not initialized");
-    unsafe { ownership.acquire(page.number()); }
-}
-
-/// Drop one reference through arch. True transfers the exclusive frame back
-/// to the caller, which may immediately recycle it or return it to the pool.
-pub(crate) fn release_frame_reference(
-    page: arch_abi::page_supply::OwnedPage,
-) -> Option<arch_abi::page_supply::OwnedPage> {
-    let ownership = FRAME_OWNERSHIP.get().expect("frame ownership not initialized");
-    unsafe { ownership.release_shared(page.number()) }.then_some(page)
+    super::phys_mm::bootstrap(layout, ownership, occupied);
 }

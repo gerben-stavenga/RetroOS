@@ -111,8 +111,7 @@ fn prepare_ring1(handoff: &'static BootHandoff) -> &'static crate::BootConfig {
     lib::compact_screenln!(screen, "\x1b[96mRetroOS Rust Kernel\x1b[0m");
 
     crate::kernel::bios_display::set_native_memory(handoff.conventional_pages);
-    crate::kernel::platform::init_phys(handoff.layout, handoff.occupied_ranges());
-    crate::kernel::platform::install_frame_ownership(handoff.ownership);
+    crate::kernel::platform::init_phys(handoff.layout, handoff.ownership, handoff.occupied_ranges());
     install_isa_dma_memory();
     crate::kernel::platform::allocate_text_frame();
     crate::kernel::klog::init();

@@ -217,11 +217,8 @@ impl arch_abi::backend::SupplyMemOps for TcgSupplyOps {
     fn write_link(&mut self, page: u64, next: u64) {
         unsafe { frame_ptr(page).cast::<u64>().write(next); }
     }
-    fn acquire(&mut self, page: u64) {
-        unsafe { self.0.acquire(page); }
-    }
     fn release_shared(&mut self, page: u64) -> bool {
-        unsafe { self.0.release_shared(page) }
+        unsafe { self.0.release_unless_unique(page) }
     }
 }
 
@@ -236,9 +233,7 @@ pub(crate) fn supply_pages(mut pages: PageInput) -> (usize, PageInput) {
 pub(crate) fn can_fault() -> bool { unsafe { (*supply()).core.can_fault() } }
 #[cfg(feature = "tcg")]
 pub(crate) fn take_input() -> Option<u64> {
-    let num = INPUT.with(|p| p.borrow_mut().take()).map(|page| zero(page.into_number()))?;
-    unsafe { (*supply()).ownership.acquire(num); }
-    Some(num)
+    INPUT.with(|p| p.borrow_mut().take()).map(|page| zero(page.into_number()))
 }
 #[cfg(feature = "tcg")]
 pub(crate) fn take_fault() -> Option<u64> {
@@ -246,9 +241,7 @@ pub(crate) fn take_fault() -> Option<u64> {
         let state = &mut *supply();
         let page = state.take()?;
         state.core.fault_pages_used += 1;
-        let num = zero(page.into_number());
-        state.ownership.acquire(num);
-        Some(num)
+        Some(zero(page.into_number()))
     }
 }
 #[cfg(feature = "tcg")]

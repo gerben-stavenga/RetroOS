@@ -20,7 +20,7 @@ pub fn user_pages(vpage: usize, count: usize) -> bool {
 }
 
 fn release(mut pages: PageInput) {
-    while let Some(page) = pages.take() { phys_mm::free_phys_page(page); }
+    while let Some(page) = pages.take() { drop(phys_mm::Page::from_owned(page)); }
 }
 
 /// Drain retired frames before asking the allocator for more backing.
@@ -71,8 +71,11 @@ fn input_pages(count: usize) -> PageInput {
     let mut input = PageInput::new();
     for _ in 0..count {
         let spare = SPARES.borrow_mut().take();
-        input.push(spare.or_else(phys_mm::alloc_phys_page)
-            .expect("out of physical memory preparing arch input"));
+        input.push(spare.unwrap_or_else(|| {
+            phys_mm::alloc_phys_page()
+                .expect("out of physical memory preparing arch input")
+                .into_owned()
+        }));
     }
     input
 }
@@ -134,13 +137,10 @@ pub(crate) fn install_private_pages<A: Core>(
         buf.fill(0);
         fill(i, &mut buf);
         let frame = phys_mm::alloc_phys_page().expect("out of physical memory installing private page");
-        super::platform::acquire_frame_reference(&frame);
         super::platform::write_physical_frame(frame.number(), 0, &buf);
-        install(machine, page(vpage + i), &[Install::owned(&frame, access, attrs)])
+        install(machine, page(vpage + i), &[Install::owned(frame.as_owned(), access, attrs)])
             .expect("cannot install private page");
-        if let Some(reclaimed) = super::platform::release_frame_reference(frame) {
-            phys_mm::free_phys_page(reclaimed);
-        }
+        // `frame` drops here (2 -> 1), leaving the PTE as the sole owner.
     }
 }
 

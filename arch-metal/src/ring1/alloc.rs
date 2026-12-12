@@ -69,13 +69,11 @@ unsafe impl GlobalAlloc for KernelHeap {
                 let Some(spare) = table.as_ref() else { break; };
                 let Some(frame) = super::phys_mm::alloc_resident_page() else { break; };
                 if crate::map_heap_page(end, frame.into_number(), spare.number()) {
-                    table = None;
+                    let _ = table.take().unwrap().into_number();
                 }
                 end += 4096;
             }
-            if let Some(table) = table {
-                super::phys_mm::free_phys_page(table);
-            }
+            // Any unused `table` page drops here and returns to `phys_mm` automatically.
             if end != start {
                 unsafe { self.heap.add_region(start, end); }
                 self.end.store(end, Relaxed);

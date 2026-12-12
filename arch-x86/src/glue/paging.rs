@@ -1254,7 +1254,6 @@ struct LowPfHw32<'a> {
 impl arch_abi::backend::SupplyMemOps for LowPfHw32<'_> {
     fn read_link(&self, page: u64) -> u64 { self.supply_ops.read_link(page) }
     fn write_link(&mut self, page: u64, next: u64) { self.supply_ops.write_link(page, next); }
-    fn acquire(&mut self, page: u64) { self.supply_ops.acquire(page); }
     fn release_shared(&mut self, page: u64) -> bool { self.supply_ops.release_shared(page) }
 }
 
@@ -1289,7 +1288,6 @@ struct LowPfHw64<'a> {
 impl arch_abi::backend::SupplyMemOps for LowPfHw64<'_> {
     fn read_link(&self, page: u64) -> u64 { self.supply_ops.read_link(page) }
     fn write_link(&mut self, page: u64, next: u64) { self.supply_ops.write_link(page, next); }
-    fn acquire(&mut self, page: u64) { self.supply_ops.acquire(page); }
     fn release_shared(&mut self, page: u64) -> bool { self.supply_ops.release_shared(page) }
 }
 

@@ -17,7 +17,9 @@ fn back_heap(start: usize, end: usize) {
     for address in (start..end).step_by(4096) {
         let table = phys_mm::alloc_resident_page().unwrap();
         let frame = phys_mm::alloc_resident_page().unwrap();
-        if !arch::map_heap_page(address, frame.into_number(), table.number()) { phys_mm::free_phys_page(table); }
+        if arch::map_heap_page(address, frame.into_number(), table.number()) {
+            let _ = table.into_number();
+        }
     }
     unsafe { arch::alloc::add_region(start, end); }
 }
@@ -184,7 +186,7 @@ fn allocate_core(
         argument: 0xabcdef,
         memory: PageBootstrap::new(
             ownership,
-            core::array::from_fn(|_| phys_mm::alloc_phys_page().expect("out of AP fault reserve pages")),
+            core::array::from_fn(|_| phys_mm::alloc_phys_page().expect("out of AP fault reserve pages").into_owned()),
         ),
         ready,
     }
@@ -277,19 +279,18 @@ pub unsafe extern "C" fn boot_kernel(core_id: u32, _magic: u32, _info: *const u8
         arch::memory::physical_page_limit(),
         arch::boot_mem::legacy_low_reservations(conventional_pages).into_iter(),
     ).expect("cannot reserve boot RAM layout");
+    let counts = memory.allocate(FrameOwnership::storage_layout(layout.frame_count()))
+        .expect("cannot reserve frame ownership table");
     memory.finish();
     let physical_end = arch_metal::boot_mem::end() - arch_metal::paging::KERNEL_BASE
         + arch_metal::KERNEL_PHYS;
     let image_frames = 0x100..physical_end.div_ceil(4096) as u64;
     let occupied = [image_frames.clone(), 8..9];
-    let bootstrap = phys_mm::bootstrap(layout, &occupied);
-    install_physical_memory();
-    back_heap(arch::heap_base(), arch::heap_base() + 2 * 1024 * 1024);
-    bootstrap.finish();
-    let counts = unsafe { alloc::alloc::alloc_zeroed(FrameOwnership::storage_layout(layout.frame_count())) };
-    assert!(!counts.is_null());
     let zero_page = paging::physical_page(&arch::ZERO_PAGE as *const _ as usize);
     let ownership = unsafe { FrameOwnership::from_layout(layout, counts, zero_page) };
+    phys_mm::bootstrap(layout, ownership, &occupied);
+    install_physical_memory();
+    back_heap(arch::heap_base(), arch::heap_base() + 2 * 1024 * 1024);
     arch::memory::configure(ownership);
     let missing = if missing_test {
         Some(allocate_core(4, &MISSING_READY, ownership))

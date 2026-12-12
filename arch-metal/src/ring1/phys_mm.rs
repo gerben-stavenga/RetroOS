@@ -1,9 +1,16 @@
-//! Physical RAM allocator for exclusively owned frames.
+//! Physical RAM allocator backed directly by `FrameOwnership` refcounts.
+//!
+//! There is no separate bitmap: a frame is free iff its `FrameOwnership`
+//! refcount is `0`. Every live `Page` holds a refcount (`>= 1`), and dropping
+//! it decrements the refcount back toward `0` (automatically freeing the frame
+//! when the last owner drops it).
 extern crate alloc;
+use alloc::alloc::{alloc_zeroed, dealloc};
 use arch_abi::PAGE_SIZE;
+use arch_abi::page_supply::{FrameLayout, FrameOwnership, OwnedPage, PageInput, SUPPLY_CAPACITY};
+use core::alloc::Layout;
+use core::num::NonZeroU64;
 use core::sync::atomic::{AtomicUsize, Ordering};
-
-use arch_abi::page_supply::{FrameLayout, OwnedPage, PageInput, SUPPLY_CAPACITY};
 
 #[path = "phys_mm/isa_dma.rs"]
 mod isa_dma;
@@ -11,72 +18,211 @@ pub use isa_dma::{LowDmaMemory, install_low_dma_memory, dma_channel_buf};
 pub fn contains_dma_channel_pages(first: u64, end: u64) -> bool {
     isa_dma::contains_channel_pages(first, end)
 }
-use alloc::alloc::{alloc_zeroed, dealloc};
-use core::alloc::Layout;
-#[path = "phys_mm/pool.rs"]
-mod pool;
-use pool::Pool;
 
-// One bootstrap page covers 128 MiB of usable RAM; address holes and boot
-// modules are excluded before allocation. Full metadata is sized to real RAM.
-const BOOTSTRAP_BYTES: usize = PAGE_SIZE;
-static POOL: spin::Mutex<Option<Pool<'static>>> = spin::Mutex::new(None);
+/// Move-only handle to one physical frame (`refcount >= 1` in `FrameOwnership`).
+/// Dropping a `Page` decrements its refcount and frees the frame when it hits `0`.
+#[must_use = "transfer or drop the owned page"]
+#[repr(transparent)]
+#[derive(Debug)]
+pub struct Page(NonZeroU64);
 
-fn with_pool<R>(operation: impl FnOnce(&mut Pool<'static>) -> R) -> R {
-    // The critical section touches only resident metadata.
+impl Page {
+    pub const fn number(&self) -> u64 { self.0.get() }
+
+    /// Returns `true` if this `Page` is the sole remaining reference (`refcount == 1`).
+    pub fn is_unique(&self) -> bool {
+        with_pool(|pool| unsafe { pool.ownership.references(self.0.get()) == 1 })
+    }
+
+    /// Borrow as an `OwnedPage` for `Install::owned` (which retains its own refcount).
+    pub fn as_owned(&self) -> &OwnedPage {
+        // Safety: both `Page` and `OwnedPage` are `#[repr(transparent)]` over `NonZeroU64`.
+        unsafe { &*(self as *const Page as *const OwnedPage) }
+    }
+
+    /// Transfer this live reference (`refcount == 1`) into a raw `OwnedPage`
+    /// for `PageInput` / Ring-0 handoff without decrementing the refcount.
+    pub fn into_owned(self) -> OwnedPage {
+        let num = self.0.get();
+        core::mem::forget(self);
+        unsafe { OwnedPage::from_number(num) }
+    }
+
+    /// Reconstruct a `Page` from an `OwnedPage` returned by Ring 0 (`PageInput::take`),
+    /// which still carries `refcount == 1`.
+    pub fn from_owned(page: OwnedPage) -> Self {
+        Self(NonZeroU64::new(page.into_number()).expect("owned page zero"))
+    }
+
+    /// Transfer the reference through a frame-number interface without dropping.
+    pub fn into_number(self) -> u64 {
+        let num = self.0.get();
+        core::mem::forget(self);
+        num
+    }
+}
+
+impl Drop for Page {
+    fn drop(&mut self) {
+        release_page_number(self.0.get());
+    }
+}
+
+struct FramePool {
+    layout: &'static FrameLayout,
+    ownership: FrameOwnership,
+    cursor: usize,
+    total_pages: usize,
+    free_pages: usize,
+}
+
+impl FramePool {
+    fn new(
+        layout: &'static FrameLayout,
+        ownership: FrameOwnership,
+        occupied: &[core::ops::Range<u64>],
+    ) -> Self {
+        let total = layout.frame_count();
+        assert!(total != 0, "firmware supplied no usable RAM");
+        for range in occupied {
+            for frame in range.start..range.end {
+                unsafe { ownership.pin_occupied(frame); }
+            }
+        }
+        let free = unsafe { ownership.count_free() };
+        Self {
+            layout,
+            ownership,
+            cursor: 0,
+            total_pages: total,
+            free_pages: free,
+        }
+    }
+
+    fn allocate(&mut self) -> Option<u64> {
+        if self.free_pages == 0 || self.total_pages == 0 {
+            return None;
+        }
+        let total = self.total_pages;
+        let start = self.cursor % total;
+        for step in 0..total {
+            let idx = (start + step) % total;
+            if unsafe { self.ownership.try_claim(idx) } {
+                self.free_pages -= 1;
+                self.cursor = (idx + 1) % total;
+                return Some(self.layout.frame(idx));
+            }
+        }
+        None
+    }
+
+    fn release(&mut self, page: u64) {
+        if unsafe { self.ownership.release_shared(page) } {
+            self.free_pages += 1;
+            if let Some(idx) = self.layout.index(page) {
+                self.cursor = idx;
+            }
+        }
+    }
+
+    fn allocate_contiguous(&mut self, count: usize, max_end_frame: u64) -> Option<u64> {
+        if count == 0 || count > self.free_pages || count > self.total_pages {
+            return None;
+        }
+        let mut run_start_idx = 0usize;
+        let mut run_start_frame = 0u64;
+        let mut run_len = 0usize;
+        for idx in 0..self.total_pages {
+            let frame = self.layout.frame(idx);
+            if frame >= max_end_frame {
+                break;
+            }
+            let is_free = unsafe { self.ownership.references(frame) == 0 };
+            if !is_free {
+                run_len = 0;
+                continue;
+            }
+            if run_len == 0 || frame != run_start_frame + run_len as u64 {
+                run_start_idx = idx;
+                run_start_frame = frame;
+                run_len = 1;
+            } else {
+                run_len += 1;
+            }
+            if run_len == count {
+                // Claim all `count` frames atomically (`0 -> 1`).
+                let mut claimed = 0usize;
+                while claimed < count {
+                    if !unsafe { self.ownership.try_claim(run_start_idx + claimed) } {
+                        for i in 0..claimed {
+                            let f = self.layout.frame(run_start_idx + i);
+                            let _ = unsafe { self.ownership.release_shared(f) };
+                        }
+                        run_len = 0;
+                        break;
+                    }
+                    claimed += 1;
+                }
+                if claimed == count {
+                    self.free_pages -= count;
+                    return Some(run_start_frame);
+                }
+            }
+        }
+        None
+    }
+
+    fn free_contiguous(&mut self, start_page: u64, count: usize) {
+        for i in 0..count {
+            self.release(start_page + i as u64);
+        }
+    }
+}
+
+static POOL: spin::Mutex<Option<FramePool>> = spin::Mutex::new(None);
+
+fn with_pool<R>(operation: impl FnOnce(&mut FramePool) -> R) -> R {
     let mut pool = POOL.lock();
     operation(pool.as_mut().expect("physical allocator not initialized"))
 }
 
-/// Install the finalized RAM layout and mark the occupied boot frames.
-pub fn bootstrap<'a>(layout: &'static FrameLayout, occupied: &'a [core::ops::Range<u64>]) -> Bootstrap<'a> {
-    let mut pool = Pool::new(layout, BOOTSTRAP_BYTES);
-    for range in occupied { pool.mark(range.start, range.end); }
+fn release_page_number(page: u64) {
+    with_pool(|pool| pool.release(page));
+}
+
+/// Install the finalized RAM layout and `FrameOwnership` refcount table,
+/// permanently pinning any boot-occupied frames.
+pub fn bootstrap(
+    layout: &'static FrameLayout,
+    ownership: FrameOwnership,
+    occupied: &[core::ops::Range<u64>],
+) {
+    let pool = FramePool::new(layout, ownership, occupied);
     let mut slot = POOL.lock();
     assert!(slot.is_none(), "physical allocator already initialized");
     *slot = Some(pool);
-    Bootstrap { occupied }
-}
-
-#[must_use]
-pub struct Bootstrap<'a> {
-    occupied: &'a [core::ops::Range<u64>],
-}
-
-impl Bootstrap<'_> {
-    /// Back the full bitmap through the kernel heap, which can draw frames from
-    /// the bootstrap bitmap while this allocation is in progress.
-    pub fn finish(self) {
-        let pages = with_pool(|pool| pool.frame_count());
-        assert!(pages != 0, "firmware supplied no usable RAM");
-        let states = alloc::vec![0; pages.div_ceil(8)];
-        with_pool(|pool| {
-            pool.expand(states);
-            // Some boot reservations may lie beyond the bootstrap bitmap.
-            for range in self.occupied { pool.mark(range.start, range.end); }
-        });
-    }
 }
 
 // The kernel may donate an exclusively owned cached frame on exhaustion.
 // No pool borrow survives the callback; it may release cache metadata.
-static RECLAIM: spin::Mutex<Option<fn() -> Option<OwnedPage>>> = spin::Mutex::new(None);
-pub fn set_reclaim(callback: fn() -> Option<OwnedPage>) { *RECLAIM.lock() = Some(callback); }
+static RECLAIM: spin::Mutex<Option<fn() -> Option<Page>>> = spin::Mutex::new(None);
+pub fn set_reclaim(callback: fn() -> Option<Page>) { *RECLAIM.lock() = Some(callback); }
+
 /// Heap growth cannot reclaim objects through the heap it is extending.
-pub fn alloc_resident_page() -> Option<OwnedPage> {
-    // The allocator just removed the frame from the free pool.
-    with_pool(|pool| pool.allocate()).map(|page| unsafe { OwnedPage::from_number(page) })
+pub fn alloc_resident_page() -> Option<Page> {
+    with_pool(|pool| pool.allocate())
+        .map(|num| Page(NonZeroU64::new(num).expect("owned page zero")))
 }
 
-pub fn alloc_phys_page() -> Option<OwnedPage> {
+pub fn alloc_phys_page() -> Option<Page> {
     if let Some(page) = alloc_resident_page() { return Some(page); }
     let reclaim = (*RECLAIM.lock())?;
     reclaim()
 }
 
-/// Return an exclusively owned frame to the allocator.
-pub fn free_phys_page(page: OwnedPage) {
-    with_pool(|pool| pool.release(page.into_number()));
+/// Explicitly drop a `Page` (equivalent to `drop(page)`).
+pub fn free_phys_page(page: Page) {
+    drop(page);
 }
 
 /// Allocate physically contiguous DMA memory from the general pool.
@@ -99,8 +245,9 @@ pub unsafe fn free_phys_contig(start_page: u64, num_pages: usize) {
 pub fn alloc_contig(num_pages: usize) -> Option<u64> {
     with_pool(|pool| pool.allocate_contiguous(num_pages, (1u64 << 32) / PAGE_SIZE as u64))
 }
-pub fn free_page_count() -> usize { with_pool(|pool| pool.free_pages()) }
-pub fn total_page_count() -> usize { with_pool(|pool| pool.managed_pages()) }
+
+pub fn free_page_count() -> usize { with_pool(|pool| pool.free_pages) }
+pub fn total_page_count() -> usize { with_pool(|pool| pool.total_pages) }
 
 #[cfg(test)]
 #[path = "phys_mm/tests.rs"]
@@ -112,10 +259,11 @@ pub fn page_batch(count: usize) -> PageInput {
     let mut pages = PageInput::new();
     for _ in 0..count {
         let Some(page) = alloc_phys_page() else { break; };
-        pages.push(page);
+        pages.push(page.into_owned());
     }
     pages
 }
+
 /// Permanent host mapping of the RAM supplied at platform setup. Zero means
 /// physical RAM has no direct view and shared buffers use the kernel heap.
 static DIRECT_BASE: AtomicUsize = AtomicUsize::new(0);
@@ -134,7 +282,7 @@ pub unsafe fn install_direct_ram(base: *mut u8, bytes: usize) {
 /// Allocate and zero frames from directly mapped RAM.
 fn alloc_direct_pages(count: usize) -> u64 {
     assert!(DIRECT_BASE.load(Ordering::Acquire) != 0 && count != 0, "direct RAM not initialized");
-    let page = if count == 1 { alloc_phys_page().map(OwnedPage::into_number) } else { alloc_contig(count) }
+    let page = if count == 1 { alloc_phys_page().map(Page::into_number) } else { alloc_contig(count) }
         .expect("physical RAM exhausted");
     unsafe { core::ptr::write_bytes(direct_pointer(page), 0, count.checked_mul(PAGE_SIZE).unwrap()); }
     page

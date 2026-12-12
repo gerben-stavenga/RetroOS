@@ -253,6 +253,69 @@ impl FrameOwnership {
         freed
     }
 
+    /// Permanently mark a frame as occupied (e.g. boot/kernel image) so it is
+    /// never allocated, decremented, or freed.
+    /// # Safety
+    /// Metadata is resident; called during bootstrap before concurrent allocation.
+    pub unsafe fn pin_occupied(&self, page: u64) {
+        if page == self.zero_page { return; }
+        let Some(index) = (unsafe { self.index(page) }) else { return; };
+        let Some(count) = (unsafe { self.count(index) }) else { return; };
+        count.store(crate::backend::PERMANENT_SHARED, Ordering::Release);
+    }
+
+    /// Try to claim a free frame slot by packed index (`0 -> 1`).
+    /// # Safety
+    /// Metadata is resident and `index < self.active`.
+    pub unsafe fn try_claim(&self, index: usize) -> bool {
+        if index >= self.active { return false; }
+        let Some(count) = (unsafe { self.count(index) }) else { return false; };
+        count.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
+
+    /// Count how many tracked frames are currently free (`refcount == 0`).
+    /// # Safety
+    /// Metadata is resident.
+    pub unsafe fn count_free(&self) -> usize {
+        if self.counts.is_null() { return 0; }
+        let mut free = 0usize;
+        for index in 0..self.active {
+            if let Some(count) = unsafe { self.count(index) }
+                && count.load(Ordering::Acquire) == 0
+            {
+                free += 1;
+            }
+        }
+        free
+    }
+
+    /// Release one shared reference, or keep `1` when this was the last owner.
+    /// Returns `true` iff the frame was uniquely owned (`1`) and remains at `1`
+    /// for recycling into a per-CPU reserve or return batch without becoming
+    /// allocatable in `FrameOwnership`.
+    /// # Safety
+    /// Metadata is resident; the caller owns the reference being released.
+    pub unsafe fn release_unless_unique(&self, page: u64) -> bool {
+        if page == self.zero_page { return false; }
+        let Some(index) = (unsafe { self.index(page) }) else { return false; };
+        let Some(count) = (unsafe { self.count(index) }) else { return true; };
+        let mut unique = false;
+        let _ = count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+            debug_assert!(old != 0, "double-free of physical page");
+            if old == crate::backend::PERMANENT_SHARED || old == 0 {
+                unique = false;
+                None
+            } else if old == 1 {
+                unique = true;
+                None
+            } else {
+                unique = false;
+                Some(old - 1)
+            }
+        });
+        unique
+    }
+
 }
 
 /// One transferable reference to a physical page. The frame number is

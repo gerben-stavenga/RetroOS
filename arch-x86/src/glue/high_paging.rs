@@ -118,7 +118,6 @@ struct HighPfHw(crate::memory::MetalSupplyOps);
 impl arch_abi::backend::SupplyMemOps for HighPfHw {
     fn read_link(&self, page: u64) -> u64 { self.0.read_link(page) }
     fn write_link(&mut self, page: u64, next: u64) { self.0.write_link(page, next); }
-    fn acquire(&mut self, page: u64) { self.0.acquire(page); }
     fn release_shared(&mut self, page: u64) -> bool { self.0.release_shared(page) }
 }
 

@@ -461,7 +461,7 @@ pub fn map_private<A: crate::Core>(machine: &mut A, handle: i32, offset: usize,
 
 /// Called by the physical allocator on exhaustion, including ring 0. Never
 /// reenter VFS or privileged frame operations: only transfer exclusive frames.
-pub(crate) fn reclaim_frame() -> Option<arch_abi::page_supply::OwnedPage> {
+pub(crate) fn reclaim_frame() -> Option<crate::kernel::phys_mm::Page> {
     let mut vfs = VFS.try_lock()?;
     while let Some(frame) = vfs.evict_clean_page() {
         if let Some(frame) = frame.into_reclaimed() { return Some(frame); }

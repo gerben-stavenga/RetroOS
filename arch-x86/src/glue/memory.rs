@@ -33,12 +33,8 @@ impl SupplyMemOps for MetalSupplyOps {
         let _ = paging::temp_swap(saved);
     }
 
-    fn acquire(&mut self, page: u64) {
-        unsafe { self.0.acquire(page); }
-    }
-
     fn release_shared(&mut self, page: u64) -> bool {
-        unsafe { self.0.release_shared(page) }
+        unsafe { self.0.release_unless_unique(page) }
     }
 }
 
