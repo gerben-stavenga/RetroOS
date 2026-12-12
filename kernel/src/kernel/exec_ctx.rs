@@ -6,10 +6,6 @@
 
 use crate::kernel::thread;
 
-/// Compile-time toggle: verify the address-space hash across switches
-/// (expensive; bring-up diagnostics).
-const ASSERT_ADDR_HASH: bool = false;
-
 pub struct ExecutionContext<A: crate::Core> {
     pub tid: usize,
     /// The running thread's REGISTERS (loop-owned, disjoint from the threads
@@ -75,10 +71,8 @@ impl<A: crate::Core> ExecutionContext<A> {
         }
         crate::kernel::parallel::take_process(machine, threads, new_tid);
         let (old, new) = thread::get_two_threads(threads, self.tid, new_tid);
-        if ASSERT_ADDR_HASH { old.kernel.addr_hash = machine.check_address_space(0); }
         old.materialize(machine, self.regs);
         self.regs = new.resume(machine);
-        if ASSERT_ADDR_HASH { machine.check_address_space(new.kernel.addr_hash); }
         self.tid = new_tid;
     }
 

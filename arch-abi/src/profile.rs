@@ -61,12 +61,8 @@ pub enum ExecutionProfileStage {
     Decode,
 }
 
-/// Optional address-space diagnostics and deterministic execution profiling.
+/// Optional deterministic execution profiling.
 pub trait Diagnostics {
-    /// Diagnostic snapshot of the active page tables. A nonzero expected hash
-    /// requests a comparison and mismatch report. Returns zero if unsupported.
-    fn check_address_space(&mut self, _expected: u64) -> u64 { 0 }
-
     /// Deterministic profiling for the kernel/arch/guest execution boundary.
     fn execution_profile_set(&mut self, _enabled: bool) {}
 

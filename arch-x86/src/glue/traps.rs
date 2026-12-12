@@ -160,7 +160,6 @@ pub mod arch_call {
     pub const TRANSFER_MEM: u64 = 0x128; // EDX=request pointer
     pub const EXECUTE: u64 = 0x100;      // Swap kernel↔user regs
     pub const ACTIVATE: u64 = 0x101;     // EDX=in/out page-table root
-    pub const CHECK_ADDRESS_SPACE: u64 = 0x132; // EDX=in/out diagnostic hash
     pub const SWITCH_FX: u64 = 0x102;    // Swap live FPU/SSE with EDX save area
     pub const FORK: u64 = 0x105;         // COW fork. EDX=out AddressSpace. Returns new root phys in EAX.
     pub const CLEAN: u64 = 0x106;        // Free all user pages + flush TLB
@@ -214,14 +213,6 @@ pub(crate) fn arch_dispatch(regs: &mut KernelCall) -> CallOutcome {
         },
         arch_call::ACTIVATE => unsafe {
             (&mut *(regs.rdx as *mut paging::AddressSpace)).swap_and_activate();
-        },
-        arch_call::CHECK_ADDRESS_SPACE => {
-            let hash = unsafe { &mut *(regs.rdx as *mut u64) };
-            let actual = paging::hash_address_space();
-            if *hash != 0 && *hash != actual {
-                lib::compact_println!("HASH MISMATCH expected {:#018x} got {:#018x}", *hash, actual);
-            }
-            *hash = actual;
         },
         arch_call::SWITCH_FX => {
             let fx = regs.rdx as u32 as *mut crate::x86::FxState;

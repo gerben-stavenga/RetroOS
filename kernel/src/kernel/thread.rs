@@ -656,7 +656,6 @@ pub struct KernelThread<A: crate::Core> {
     pub vcpu: crate::Vcpu<A>,
     pub fx_state: A::Fx,
     pub exit_code: i32,
-    pub addr_hash: u64,
     pub cpu_hash: u64,
     pub fds: alloc::boxed::Box<[FdKind; MAX_FDS]>,
     pub(crate) pcm: crate::kernel::sound::pcm::Handles,
@@ -754,7 +753,6 @@ impl<A: crate::Core> KernelThread<A> {
             vcpu: crate::Vcpu::empty(),
             fx_state: Default::default(),
             exit_code: 0,
-            addr_hash: 0,
             cpu_hash: 0,
             fds: empty_fds(),
             pcm: crate::kernel::sound::pcm::Handles::default(),
@@ -997,7 +995,6 @@ pub fn create_thread<'a, A: crate::Core>(threads: &'a mut ThreadTable<A>, machin
             k.vcpu = crate::Vcpu::new(Regs::empty(), root);
             k.fx_state = machine.clean_fx_template();
             k.exit_code = 0;
-            k.addr_hash = 0;
             k.cpu_hash = 0;
             let mut linux = LinuxState::new();
             linux.parent_creator = (parent_tidv >= 0).then_some(parent_tidv);
@@ -1036,7 +1033,6 @@ pub fn reserve_live_child<'a, A: crate::Core>(
             k.vcpu.regs = Regs::empty();
             k.fx_state = machine.clean_fx_template();
             k.exit_code = 0;
-            k.addr_hash = 0;
             k.cpu_hash = 0;
             let mut linux = LinuxState::new();
             linux.parent_creator = (parent_tidv >= 0).then_some(parent_tidv);

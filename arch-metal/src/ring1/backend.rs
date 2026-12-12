@@ -204,10 +204,6 @@ impl Core for Metal {
 }
 
 impl Diagnostics for Metal {
-    fn check_address_space(&mut self, expected: u64) -> u64 {
-        calls::arch_check_address_space(expected)
-    }
-
     fn execution_profile_set(&mut self, enabled: bool) { crate::exec_profile::set(enabled) }
 
     fn execution_profile_reset(&mut self) { crate::exec_profile::reset() }

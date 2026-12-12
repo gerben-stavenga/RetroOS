@@ -314,8 +314,6 @@ and measure performance. They are not the mechanisms that define the
 normal execution or memory-management semantics. Backends may use the
 default no-op implementations and return a zero or empty result.
 
-- `check_address_space(&mut self, expected: u64) -> u64` — Obtain a diagnostic
-  summary of the active mappings; a nonzero expected value requests a comparison.
 - `execution_profile_set(&mut self, enabled: bool)` — Enable or disable profiling.
 - `execution_profile_reset(&mut self)` — Clear the accumulated profiling counters.
 - `execution_profile_begin(&mut self)` — Begin measuring an execution cycle.

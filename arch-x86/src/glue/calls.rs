@@ -78,20 +78,6 @@ pub fn arch_activate(space: &mut crate::glue::paging::AddressSpace) {
     }
 }
 
-/// Record the current page-table hash and optionally compare it to a snapshot.
-pub fn arch_check_address_space(mut expected: u64) -> u64 {
-    unsafe {
-        trap(
-            crate::arch_call::CHECK_ADDRESS_SPACE as u32,
-            &mut expected as *mut u64 as u32,
-            0,
-            0,
-            0,
-        );
-    }
-    expected
-}
-
 pub fn arch_switch_fx(fx: &mut crate::x86::FxState) {
     unsafe {
         trap(
