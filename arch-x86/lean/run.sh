@@ -21,7 +21,7 @@ echo "=== 1. Charon: arch-x86/src/paging.rs -> LLBC ==="
 charon rustc --preset=aeneas \
     --include 'arch_abi::_' \
     --dest-file "$LEAN_DIR/paging_core.llbc" \
-    -- --crate-type=lib --crate-name=paging_core --edition=2024 \
+    -- --crate-type=lib --crate-name=paging_core --cfg charon_extract --edition=2024 \
     --extern arch_abi="$ARCH_ABI_TMP/libarch_abi.rlib" \
     "$ROOT/arch-x86/src/paging.rs"
 

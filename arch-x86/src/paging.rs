@@ -6,7 +6,7 @@
 //! Compiled directly by Bazel into `arch-metal` & `arch-vm`, and translated
 //! into Lean 4 by Charon + Aeneas for formal verification in `arch-metal/lean/`.
 
-#![forbid(unsafe_code)]
+#![cfg_attr(charon_extract, forbid(unsafe_code))]
 
 pub mod flags {
     pub const PRESENT: u64 = 1 << 0;
@@ -50,8 +50,63 @@ pub const PAGE_TABLE_BASE_IDX: usize = 0xC0000;
 pub struct Entry32(pub u32);
 
 #[derive(Copy, Clone, Default)]
-#[repr(transparent)]
+#[repr(C, align(8))]
 pub struct Entry64(pub u64);
+
+/// Generic page-table entry (`Entry32` or `Entry64`) so paging and mapping
+/// cores operate directly over `&mut [E]` with zero 32/64 duplication.
+pub trait Entry: Copy + Default {
+    fn is_pae() -> bool;
+    fn load(&self) -> u64;
+    fn swap(&mut self, incoming: u64) -> u64;
+}
+
+impl Entry for Entry32 {
+    #[inline]
+    fn is_pae() -> bool { false }
+    #[inline]
+    fn load(&self) -> u64 { self.0 as u64 }
+    #[inline]
+    fn swap(&mut self, incoming: u64) -> u64 {
+        let old = self.0;
+        self.0 = incoming as u32;
+        old as u64
+    }
+}
+
+#[cfg(not(charon_extract))]
+impl Entry for Entry64 {
+    #[inline]
+    fn is_pae() -> bool { true }
+    #[inline]
+    fn load(&self) -> u64 {
+        unsafe {
+            core::sync::atomic::AtomicU64::from_ptr(&self.0 as *const u64 as *mut u64)
+                .load(core::sync::atomic::Ordering::Relaxed)
+        }
+    }
+    #[inline]
+    fn swap(&mut self, incoming: u64) -> u64 {
+        unsafe {
+            core::sync::atomic::AtomicU64::from_ptr(&mut self.0)
+                .swap(incoming, core::sync::atomic::Ordering::AcqRel)
+        }
+    }
+}
+
+#[cfg(charon_extract)]
+impl Entry for Entry64 {
+    #[inline]
+    fn is_pae() -> bool { true }
+    #[inline]
+    fn load(&self) -> u64 { self.0 }
+    #[inline]
+    fn swap(&mut self, incoming: u64) -> u64 {
+        let old = self.0;
+        self.0 = incoming;
+        old
+    }
+}
 
 impl Entry32 {
     #[inline]

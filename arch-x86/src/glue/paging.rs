@@ -270,7 +270,7 @@ pub use crate::paging::{flags, Entry32, Entry64};
 
 /// Page table entry trait — defines entry format only.
 /// Mode-specific constants (ROOT_IDX, USER_ENTRY_LIMIT) are runtime values.
-pub trait Entry: Copy + Sized + Default + 'static {
+pub trait Entry: crate::paging::Entry + Sized + 'static {
     const ADDR_MASK: u64;
 
     fn raw(&self) -> u64;
@@ -337,12 +337,8 @@ pub(crate) fn replace_entry<E: Entry>(slot: &mut E, incoming: E) -> E {
     // bit paired with half of the old physical address. Saved tables and
     // stack snapshots have no concurrent hardware reader.
     let outgoing = if core::mem::size_of::<E>() == 8 && (PAGE_TABLE_BASE..KERNEL_BASE).contains(&address) {
-        let old = unsafe {
-            core::sync::atomic::AtomicU64::from_ptr((slot as *mut E).cast::<u64>())
-                .swap(incoming.raw(), core::sync::atomic::Ordering::AcqRel)
-        };
         let mut outgoing = E::default();
-        outgoing.set_raw(old);
+        outgoing.set_raw(slot.swap(incoming.raw()));
         outgoing
     } else { core::mem::replace(slot, incoming) };
     // The kernel portion of each private root is universal. Lower tables are

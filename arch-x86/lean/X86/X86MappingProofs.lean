@@ -113,12 +113,12 @@ theorem owned_backing_spec (entry : arch_abi.page_entry.X86PageEntry) :
   | CopyOnWrite m => rcases m with ⟨b, a⟩; cases b <;> simp [owned_backing, WP.spec_ok]
 
 /-- Exact specification of the extracted Rust `replace_mapping_core` over a live
-    `Slice E` (`E : PteSlot`, e.g., `LiveEntry32` or `LiveEntry64`):
+    `Slice E` (`E : Entry`, e.g., `LiveEntry32` or `LiveEntry64`):
     for any `idx.val < entries.length`, `replace_mapping_core` updates slot
     `idx` to `t1` (leaving every other slot unchanged) and calls `release_page`
     on the displaced frame **iff** `ownsFrameBv outgoing.bv = true`. -/
 theorem replace_mapping_core_spec
-    {E H : Type _} (pteInst : PteSlot E) (hwInst : LowMappingOps H E)
+    {E H : Type _} (pteInst : Entry E) (hwInst : LowMappingOps H E)
     (entries : Slice E) (hw : H) (idx : Std.Usize) (incoming : Std.U64)
     (hidx : idx.val < entries.length)
     (isPae : Bool) (outgoing : Std.U64) (t1 : E) (hw1 : H)
