@@ -1,6 +1,6 @@
-name = "RetroosPaging"
+name = "Metal"
 version = "0.1.0"
-defaultTargets = ["RetroosPaging"]
+defaultTargets = ["Metal"]
 
 [[require]]
 name = "aeneas"
@@ -10,6 +10,14 @@ path = "/home/priv-gerben/.aeneas/backends/lean"
 name = "ArchAbi"
 path = "../../arch-abi/lean"
 
+[[require]]
+name = "X86"
+path = "../../arch-x86/lean"
+
+[[require]]
+name = "Kvm"
+path = "../../arch-interp/lean"
+
 [[lean_lib]]
-name = "RetroosPaging"
-globs = ["RetroosPaging", "RetroosPaging.+", "ArchitectureOverview"]
+name = "Metal"
+globs = ["Metal", "Metal.+", "ArchitectureOverview"]

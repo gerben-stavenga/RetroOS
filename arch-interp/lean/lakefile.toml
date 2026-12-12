@@ -1,0 +1,19 @@
+name = "Kvm"
+version = "0.1.0"
+defaultTargets = ["Kvm"]
+
+[[require]]
+name = "aeneas"
+path = "/home/priv-gerben/.aeneas/backends/lean"
+
+[[require]]
+name = "ArchAbi"
+path = "../../arch-abi/lean"
+
+[[require]]
+name = "X86"
+path = "../../arch-x86/lean"
+
+[[lean_lib]]
+name = "Kvm"
+globs = ["Kvm", "Kvm.+"]

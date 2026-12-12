@@ -21,7 +21,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 REV="$(tr -d '[:space:]' < "$ROOT/arch-abi/lean/aeneas-rev")"
 AENEAS_DIR="${AENEAS_DIR:-$HOME/.aeneas}"
 BACKEND="$AENEAS_DIR/backends/lean"
-LEAN_PROJECTS=(arch-abi/lean arch-metal/lean)
+LEAN_PROJECTS=(arch-abi/lean arch-x86/lean arch-interp/lean arch-metal/lean)
 
 die() { echo "lean_ci: $*" >&2; exit 1; }
 
@@ -68,10 +68,14 @@ proofs() {
     local log
     log="$(mktemp)"
     (cd "$ROOT/arch-abi/lean" && lake build && lake build ArchAbi.Audit) 2>&1 | tee -a "$log"
-    (cd "$ROOT/arch-metal/lean" && lake build && lake build RetroosPaging.Audit) 2>&1 | tee -a "$log"
+    (cd "$ROOT/arch-x86/lean" && lake build && lake build X86.Audit) 2>&1 | tee -a "$log"
+    (cd "$ROOT/arch-interp/lean" && lake build && lake build Kvm.Audit) 2>&1 | tee -a "$log"
+    (cd "$ROOT/arch-metal/lean" && lake build && lake build Metal.Audit) 2>&1 | tee -a "$log"
     # Guard against an audit silently dropping out of the build graph.
     grep -q 'ArchAbi/Audit.lean.*audit passed' "$log" || die "arch-abi audit did not run"
-    grep -q 'RetroosPaging/Audit.lean.*audit passed' "$log" || die "arch-metal audit did not run"
+    grep -q 'X86/Audit.lean.*audit passed' "$log" || die "arch-x86 audit did not run"
+    grep -q 'Kvm/Audit.lean.*audit passed' "$log" || die "arch-interp (Kvm) audit did not run"
+    grep -q 'Metal/Audit.lean.*audit passed' "$log" || die "arch-metal audit did not run"
 }
 
 docs() {
@@ -89,19 +93,19 @@ drift() {
     # Checksum every source file before and after extraction, so the check
     # reports exactly what extraction changed (also in a dirty working tree).
     snapshot() {
-        (cd "$ROOT" && find arch-abi/lean arch-metal/lean -path '*/.lake' -prune -o \
+        (cd "$ROOT" && find arch-abi/lean arch-x86/lean arch-interp/lean arch-metal/lean -path '*/.lake' -prune -o \
             -type f ! -name '*.llbc' -print0 | sort -z | xargs -0 sha256sum)
     }
     local before after
     before="$(snapshot)"
-    # arch-metal's run.sh regenerates arch-abi's extraction first.
-    LEAN_EXTRACT_ONLY=1 "$ROOT/arch-metal/lean/run.sh"
+    # arch-x86's run.sh regenerates arch-abi's extraction first.
+    LEAN_EXTRACT_ONLY=1 "$ROOT/arch-x86/lean/run.sh"
     after="$(snapshot)"
     if [ "$before" != "$after" ]; then
         diff <(echo "$before") <(echo "$after") || true
-        git -C "$ROOT" --no-pager diff --stat -- arch-abi/lean arch-metal/lean
+        git -C "$ROOT" --no-pager diff --stat -- arch-abi/lean arch-x86/lean arch-interp/lean arch-metal/lean
         die "extraction changed the Lean files above: the proofs no longer match the Rust. \
-Re-run arch-metal/lean/run.sh, fix any broken proofs, and commit the result."
+Re-run arch-x86/lean/run.sh, fix any broken proofs, and commit the result."
     fi
     echo "lean_ci: extraction reproduces the Lean files exactly"
 }

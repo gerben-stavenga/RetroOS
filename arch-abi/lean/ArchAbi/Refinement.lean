@@ -35,7 +35,7 @@ A real OS backend has a **finite** frame pool and can run out of memory (`StepEr
 >
 > `BridgeRefinement` and `backend_equivalence` prove that any two backends satisfying
 > `MachineRefinement` (in particular, bare-metal `arch-metal` and hosted `arch-interp (KVM)`,
-> linked in `RetroosPaging.KvmRefinement.metal_kvm_equivalence`) produce **identical observable
+> linked in `Kvm.KvmRefinement.metal_kvm_equivalence`) produce **identical observable
 > outcomes and identical abstract states** on every enabled trace. Kernel code verified against
 > `ArchAbi.Spec` behaves identically on both backends.
 -/

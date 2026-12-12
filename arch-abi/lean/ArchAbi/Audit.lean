@@ -9,7 +9,7 @@ import ArchAbi.Invariant
   Runs `ArchAbi.AuditLib.runAudit` at `lake build` time. `arch-abi` is
   backend-agnostic and declares **zero** custom axioms: backend conformance
   assumptions belong in each backend's own `TrustBase` (e.g.
-  `arch-metal/lean/RetroosPaging/TrustBase.lean`).
+  `arch-metal/lean/Metal/TrustBase.lean`).
 -/
 
 open Lean ArchAbi.AuditLib

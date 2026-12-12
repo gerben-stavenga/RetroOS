@@ -1,6 +1,6 @@
 import ArchAbi.ProofOverview
-import RetroosPaging.ProofOverview
-import RetroosPaging.KvmRefinement
+import Metal.ProofOverview
+import Kvm.KvmRefinement
 
 /-!
 # What is RetroOS arch?
@@ -97,16 +97,16 @@ implementation or all hosted backends.
 - [Abstract machine specification](ArchAbi/Spec/) — the formal meaning of
   the library operations.
 - [ABI guarantees](ArchAbi/Theorems/) — properties of the abstract machine.
-- [Metal — Rust memory guarantees](RetroosPaging/RustGuarantees/) — the
+- [Metal — Rust memory guarantees](Metal/RustGuarantees/) — the
   mandatory concrete memory obligations of the backend.
-- [Bare-metal refinement](RetroosPaging/MetalMachine/) — how the underlying
-  machine model implements the shared contract.
-- [KVM backend refinement](RetroosPaging/KvmRefinement/) — how the hosted
-  backend model relates to the metal backend and the ABI.
-- [Ring-1 boundary and devices](RetroosPaging/Ring1Boundary/) — what the
+- [x86 refinement](X86/MetalMachine/) — how the shared x86 machine
+  model implements the ABI contract.
+- [KVM backend refinement](Kvm/KvmRefinement/) — how the hosted
+  backend model relates to the x86 machine and the ABI.
+- [Ring-1 boundary and devices](Metal/Ring1Boundary/) — what the
   ring-1 axiom really covers, how it is to shrink, and the planned
   architecture-owned DMA (not yet implemented).
-- [ABI trusted assumptions](ArchAbi/ProofOverview/) and
-  [metal trusted assumptions](RetroosPaging/ProofOverview/) — what is
+- [ABI verification overview](ArchAbi/ProofOverview/) and
+  [metal trusted assumptions](Metal/ProofOverview/) — what is
   independently proved and what still needs verification.
 -/

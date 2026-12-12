@@ -15,10 +15,12 @@ import tomllib
 ROOT = Path(__file__).resolve().parent.parent
 PACKAGES = {
     "ArchAbi": ROOT / "arch-abi/lean",
-    "RetroosPaging": ROOT / "arch-metal/lean",
+    "X86": ROOT / "arch-x86/lean",
+    "Kvm": ROOT / "arch-interp/lean",
+    "Metal": ROOT / "arch-metal/lean",
     "ArchitectureOverview": ROOT / "arch-metal/lean",
 }
-METAL = PACKAGES["RetroosPaging"]
+METAL = PACKAGES["Metal"]
 CONFIG = METAL / "architecture.toml"
 BUILD = METAL / ".lake/build"
 OUTPUT = BUILD / "architecture-html"

@@ -1,0 +1,15 @@
+name = "X86"
+version = "0.1.0"
+defaultTargets = ["X86"]
+
+[[require]]
+name = "aeneas"
+path = "/home/priv-gerben/.aeneas/backends/lean"
+
+[[require]]
+name = "ArchAbi"
+path = "../../arch-abi/lean"
+
+[[lean_lib]]
+name = "X86"
+globs = ["X86", "X86.+"]

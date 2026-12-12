@@ -12,26 +12,26 @@ order = [
   "ArchAbi.Audit",
   "ArchAbi.AuditLib",
   "ArchAbi.ProofOverview",
-  "RetroosPaging.RustGuarantees",
-  "RetroosPaging.ProofOverview",
-  "RetroosPaging.Proofs",
-  "RetroosPaging.PageWalk",
-  "RetroosPaging.Refinement",
-  "RetroosPaging.TreeRefinement",
-  "RetroosPaging.HighTreeRefinement",
-  "RetroosPaging.IntelMmu",
-  "RetroosPaging.LowMmu",
-  "RetroosPaging.PageFaultBound",
-  "RetroosPaging.IntelCpu",
-  "RetroosPaging.Ring3Isolation",
-  "RetroosPaging.UnifiedCpuIsolation",
-  "RetroosPaging.AbiInstance",
-  "RetroosPaging.MetalMachine",
-  "RetroosPaging.HardwareBridge",
-  "RetroosPaging.SupplyRefinement",
-  "RetroosPaging.TrustBase",
-  "RetroosPaging.Audit",
-  "RetroosPaging.KvmRefinement",
+  "Metal.RustGuarantees",
+  "Metal.ProofOverview",
+  "X86.Proofs",
+  "X86.PageWalk",
+  "X86.Refinement",
+  "X86.TreeRefinement",
+  "X86.HighTreeRefinement",
+  "X86.IntelMmu",
+  "X86.LowMmu",
+  "X86.PageFaultBound",
+  "X86.IntelCpu",
+  "X86.Ring3Isolation",
+  "X86.UnifiedCpuIsolation",
+  "X86.AbiInstance",
+  "X86.MetalMachine",
+  "X86.HardwareBridge",
+  "X86.SupplyRefinement",
+  "Metal.TrustBase",
+  "Metal.Audit",
+  "Kvm.KvmRefinement",
 ]
 landing_page = "ArchitectureOverview"
 docstrings_as_text = true
@@ -73,64 +73,64 @@ module = "ArchAbi.Audit"
 module = "ArchAbi.AuditLib"
 
 [[targets]]
-module = "RetroosPaging.RustGuarantees"
+module = "Metal.RustGuarantees"
 
 [[targets]]
-module = "RetroosPaging.ProofOverview"
+module = "Metal.ProofOverview"
 
 [[targets]]
-module = "RetroosPaging.Proofs"
+module = "X86.Proofs"
 
 [[targets]]
-module = "RetroosPaging.PageWalk"
+module = "X86.PageWalk"
 
 [[targets]]
-module = "RetroosPaging.Refinement"
+module = "X86.Refinement"
 
 [[targets]]
-module = "RetroosPaging.TreeRefinement"
+module = "X86.TreeRefinement"
 
 [[targets]]
-module = "RetroosPaging.HighTreeRefinement"
+module = "X86.HighTreeRefinement"
 
 [[targets]]
-module = "RetroosPaging.IntelMmu"
+module = "X86.IntelMmu"
 
 [[targets]]
-module = "RetroosPaging.LowMmu"
+module = "X86.LowMmu"
 
 [[targets]]
-module = "RetroosPaging.PageFaultBound"
+module = "X86.PageFaultBound"
 
 [[targets]]
-module = "RetroosPaging.IntelCpu"
+module = "X86.IntelCpu"
 
 [[targets]]
-module = "RetroosPaging.Ring3Isolation"
+module = "X86.Ring3Isolation"
 
 [[targets]]
-module = "RetroosPaging.UnifiedCpuIsolation"
+module = "X86.UnifiedCpuIsolation"
 
 [[targets]]
-module = "RetroosPaging.AbiInstance"
+module = "X86.AbiInstance"
 
 [[targets]]
-module = "RetroosPaging.MetalMachine"
+module = "X86.MetalMachine"
 
 [[targets]]
-module = "RetroosPaging.HardwareBridge"
+module = "X86.HardwareBridge"
 
 [[targets]]
-module = "RetroosPaging.SupplyRefinement"
+module = "X86.SupplyRefinement"
 
 [[targets]]
-module = "RetroosPaging.TrustBase"
+module = "Metal.TrustBase"
 
 [[targets]]
-module = "RetroosPaging.Audit"
+module = "Metal.Audit"
 
 [[targets]]
-module = "RetroosPaging.KvmRefinement"
+module = "Kvm.KvmRefinement"
 
 [metadata]
 title = "RetroOS Architecture Verification"
@@ -174,63 +174,63 @@ title = "ABI · Axiom audit"
 [modules."ArchAbi.AuditLib"]
 title = "ABI · Shared audit implementation"
 
-[modules."RetroosPaging.RustGuarantees"]
+[modules."Metal.RustGuarantees"]
 title = "Metal · Rust memory guarantees"
 show_imports = false
 
-[modules."RetroosPaging.ProofOverview"]
+[modules."Metal.ProofOverview"]
 title = "Metal · Verification overview and axiom dependencies"
 
-[modules."RetroosPaging.Proofs"]
+[modules."X86.Proofs"]
 title = "Metal · Paging core proofs"
 
-[modules."RetroosPaging.PageWalk"]
+[modules."X86.PageWalk"]
 title = "Metal · Hardware page walks"
 
-[modules."RetroosPaging.Refinement"]
+[modules."X86.Refinement"]
 title = "Metal · Paging refinement"
 
-[modules."RetroosPaging.TreeRefinement"]
+[modules."X86.TreeRefinement"]
 title = "Metal · Low paging trees"
 
-[modules."RetroosPaging.HighTreeRefinement"]
+[modules."X86.HighTreeRefinement"]
 title = "Metal · High paging trees"
 
-[modules."RetroosPaging.IntelMmu"]
+[modules."X86.IntelMmu"]
 title = "Metal · Intel MMU"
 
-[modules."RetroosPaging.LowMmu"]
+[modules."X86.LowMmu"]
 title = "Metal · Low MMU"
 
-[modules."RetroosPaging.PageFaultBound"]
+[modules."X86.PageFaultBound"]
 title = "Metal · Page-fault bounds"
 
-[modules."RetroosPaging.IntelCpu"]
+[modules."X86.IntelCpu"]
 title = "Metal · CPU model"
 
-[modules."RetroosPaging.Ring3Isolation"]
+[modules."X86.Ring3Isolation"]
 title = "Metal · Ring-3 isolation"
 
-[modules."RetroosPaging.UnifiedCpuIsolation"]
+[modules."X86.UnifiedCpuIsolation"]
 title = "Metal · Unified physical memory isolation"
 
-[modules."RetroosPaging.AbiInstance"]
+[modules."X86.AbiInstance"]
 title = "Metal · ABI contracts"
 
-[modules."RetroosPaging.MetalMachine"]
+[modules."X86.MetalMachine"]
 title = "Metal · Concrete machine refinement"
 
-[modules."RetroosPaging.HardwareBridge"]
+[modules."X86.HardwareBridge"]
 title = "Metal · Hardware refinement bridge"
 
-[modules."RetroosPaging.SupplyRefinement"]
+[modules."X86.SupplyRefinement"]
 title = "Metal · Frame supply refinement"
 
-[modules."RetroosPaging.TrustBase"]
+[modules."Metal.TrustBase"]
 title = "Metal · Trusted computing base and headline theorems"
 
-[modules."RetroosPaging.Audit"]
+[modules."Metal.Audit"]
 title = "Metal · Axiom audit"
 
-[modules."RetroosPaging.KvmRefinement"]
+[modules."Kvm.KvmRefinement"]
 title = "KVM · Hosted backend refinement and equivalence"
