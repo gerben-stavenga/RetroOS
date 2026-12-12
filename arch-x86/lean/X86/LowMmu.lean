@@ -619,7 +619,6 @@ def lowMmuOps32 : LowOps LowMmu32 Entry32 where
       hw'.tlbCoherent = false ⦄ := by
   unfold replace_mapping_low
   step*
-  all_goals simp [*]
 @[local step] private theorem low32_rc (hw : LowMmu32) (p : Std.U64) :
     lowMmuOps32.CowLeafOpsInst.get_ref_count hw p ⦃ r => r = mkRefU32 (hw.refCount p.bv) ⦄ := by
   simp [lowMmuOps32]
@@ -685,7 +684,6 @@ def lowMmuOps64 : LowOps LowMmu64 Entry64 where
       hw'.tlbCoherent = false ⦄ := by
   unfold replace_mapping_low
   step*
-  all_goals simp [*]
 @[local step] private theorem low64_rc (hw : LowMmu64) (p : Std.U64) :
     lowMmuOps64.CowLeafOpsInst.get_ref_count hw p ⦃ r => r = mkRefU32 (hw.refCount p.bv) ⦄ := by
   simp [lowMmuOps64]

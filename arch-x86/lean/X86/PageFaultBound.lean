@@ -87,13 +87,9 @@ private theorem uscalar_eq_of_val {ty : UScalarTy} {a b : UScalar ty} (h : a.val
   unfold pf_core.HIGH_START; step*
 @[local step] private theorem HIGH_END_spec : pf_core.HIGH_END ⦃ _ => True ⦄ := by
   unfold pf_core.HIGH_END; step*
-@[local step] private theorem new_entry32_ok (ppage : Std.U64) (rw user : Bool) :
-    pf_core.new_entry32 ppage rw user ⦃ _ => True ⦄ := by
-  unfold pf_core.new_entry32
-  cases rw <;> cases user <;> (simp only [lift, Std.bind_ok, ↓reduceIte, Bool.false_eq_true]; step*)
-@[local step] private theorem new_entry64_ok (ppage : Std.U64) (rw user nx : Bool) :
-    pf_core.new_entry64 ppage rw user nx ⦃ _ => True ⦄ := by
-  unfold pf_core.new_entry64
+@[local step] private theorem new_entry_ok (ppage : Std.U64) (rw user nx : Bool) :
+    pf_core.new_entry ppage rw user nx ⦃ _ => True ⦄ := by
+  unfold pf_core.new_entry
   cases rw <;> cases user <;> cases nx <;> (simp only [lift, Std.bind_ok, ↓reduceIte, Bool.false_eq_true]; step*)
 
 -- ============================================================================
@@ -105,18 +101,7 @@ structure TotalSupplyOps {H : Type} (ops : page_supply_core.SupplyMemOps H) : Pr
   write_link_ok : ∀ hw p n, ops.write_link hw p n ⦃ _ => True ⦄
   release_shared_ok : ∀ hw p, ops.release_shared hw p ⦃ _ => True ⦄
 
-structure TotalLow32Ops {H : Type} (ops : pf_core.LowPfOps32 H) : Prop where
-  supply : TotalSupplyOps ops.page_supply_coreSupplyMemOpsInst
-  read_entry_ok : ∀ hw i, ops.read_entry hw i ⦃ _ => True ⦄
-  write_entry_ok : ∀ hw i e, ops.write_entry hw i e ⦃ _ => True ⦄
-  get_ref_count_ok : ∀ hw p, ops.get_ref_count hw p ⦃ _ => True ⦄
-  copy_phys_page_ok : ∀ hw s d, ops.copy_phys_page hw s d ⦃ _ => True ⦄
-  share_and_copy_ok : ∀ hw p b, ops.share_and_copy_from_phys hw p b ⦃ _ => True ⦄
-  invlpg_ok : ∀ hw i, ops.invlpg hw i ⦃ _ => True ⦄
-  invalidate_tlb_ok : ∀ hw, ops.invalidate_tlb hw ⦃ _ => True ⦄
-  flush_tlb_ok : ∀ hw, ops.flush_tlb hw ⦃ _ => True ⦄
-
-structure TotalLow64Ops {H : Type} (ops : pf_core.LowPfOps64 H) : Prop where
+structure TotalLowOps {H : Type} (ops : pf_core.LowPfOps H) : Prop where
   supply : TotalSupplyOps ops.page_supply_coreSupplyMemOpsInst
   read_entry_ok : ∀ hw i, ops.read_entry hw i ⦃ _ => True ⦄
   write_entry_ok : ∀ hw i e, ops.write_entry hw i e ⦃ _ => True ⦄
@@ -296,40 +281,10 @@ local macro_rules
         | (split <;> pf_walk)
         | (repeat constructor; all_goals (try simp_all; try omega; try trivial)))
 
-@[local step] private theorem cow_low_e32_pf_bound {H : Type}
-    (ops : pf_core.LowPfOps32 H) (htot : TotalLow32Ops ops)
-    (idx : Std.Usize) (supply : page_supply_core.SupplyCore)
-    (input : page_supply_core.BatchCore) (hw : H)
-    (hidx_bound : idx.val < 0xC0300)
-    (hdepth : supply.fault_depth.val ≠ 0)
-    (hres_pos : 1 ≤ supply.reserve.count.val)
-    (hres_le : supply.reserve.count.val ≤ 64)
-    (hcur : supply.fault_pages_current.val < UScalar.max .Usize)
-    (hused : supply.fault_pages_used.val < UScalar.max .Usize)
-    (hret : supply.returned_count.val < UScalar.max .Usize) :
-    pf_core.cow_low_e32_pf ops idx supply input hw ⦃ (s', _, _) =>
-      s'.fault_depth = supply.fault_depth ∧
-      supply.reserve.count.val - 1 ≤ s'.reserve.count.val ∧
-      s'.reserve.count.val ≤ 64 ∧
-      s'.fault_pages_current.val ≤ supply.fault_pages_current.val + 1 ∧
-      s'.fault_pages_used.val ≤ supply.fault_pages_used.val + 1 ∧
-      s'.returned_count.val ≤ supply.returned_count.val + 1 ⦄ := by
-  have hmax := usize_max_ge_c0603
-  have hsup := htot.supply
-  have h1 := htot.read_entry_ok
-  have h2 := htot.write_entry_ok
-  have h3 := htot.get_ref_count_ok
-  have h4 := htot.copy_phys_page_ok
-  have h5 := htot.share_and_copy_ok
-  have h6 := htot.invlpg_ok
-  have h7 := htot.invalidate_tlb_ok
-  have h8 := htot.flush_tlb_ok
-  unfold pf_core.cow_low_e32_pf pf_core.PAGE_TABLE_BASE_IDX
-  pf_walk
-
-@[local step] private theorem cow_low_e64_pf_bound {H : Type}
-    (ops : pf_core.LowPfOps64 H) (htot : TotalLow64Ops ops)
-    (idx : Std.Usize) (supply : page_supply_core.SupplyCore)
+set_option maxHeartbeats 1600000 in
+@[local step] private theorem cow_low_pf_bound {H : Type}
+    (ops : pf_core.LowPfOps H) (htot : TotalLowOps ops)
+    (idx : Std.Usize) (is_pae : Bool) (supply : page_supply_core.SupplyCore)
     (input : page_supply_core.BatchCore) (hw : H)
     (hidx_bound : idx.val < 0xC0603)
     (hdepth : supply.fault_depth.val ≠ 0)
@@ -338,7 +293,7 @@ local macro_rules
     (hcur : supply.fault_pages_current.val < UScalar.max .Usize)
     (hused : supply.fault_pages_used.val < UScalar.max .Usize)
     (hret : supply.returned_count.val < UScalar.max .Usize) :
-    pf_core.cow_low_e64_pf ops idx supply input hw ⦃ (s', _, _) =>
+    pf_core.cow_low_pf ops idx is_pae supply input hw ⦃ (s', _, _) =>
       s'.fault_depth = supply.fault_depth ∧
       supply.reserve.count.val - 1 ≤ s'.reserve.count.val ∧
       s'.reserve.count.val ≤ 64 ∧
@@ -355,11 +310,11 @@ local macro_rules
   have h6 := htot.invlpg_ok
   have h7 := htot.invalidate_tlb_ok
   have h8 := htot.flush_tlb_ok
-  unfold pf_core.cow_low_e64_pf pf_core.PAGE_TABLE_BASE_IDX
-  pf_walk
+  unfold pf_core.cow_low_pf pf_core.PAGE_TABLE_BASE_IDX
+  cases is_pae <;> (simp only [↓reduceIte, Bool.false_eq_true]; pf_walk)
 
 @[local step] private theorem prep_table_e64_pf_bound {H : Type}
-    (ops : pf_core.LowPfOps64 H) (htot : TotalLow64Ops ops)
+    (ops : pf_core.LowPfOps H) (htot : TotalLowOps ops)
     (slot : Std.Usize) (user : Bool) (zero_page : Std.U64)
     (supply : page_supply_core.SupplyCore) (input : page_supply_core.BatchCore) (hw : H)
     (hslot : slot.val < 0xC0603)
@@ -477,7 +432,7 @@ local macro_rules
     `handle_low_pf_e32_guarded` succeeds (`ok`), consumes ≤ 2 reserve pages, restores
     `fault_depth = 0`, and never triggers any `expect` or `FAULT_PAGES` assertion. -/
 theorem handle_low_pf_e32_guarded_never_ooms {H : Type}
-    (ops : pf_core.LowPfOps32 H) (htot : TotalLow32Ops ops)
+    (ops : pf_core.LowPfOps H) (htot : TotalLowOps ops)
     (index : Std.Usize) (error zero_page : Std.U64)
     (supply : page_supply_core.SupplyCore) (input : page_supply_core.BatchCore) (hw : H)
     (hidx : index.val < 0xC0000)
@@ -507,7 +462,7 @@ theorem handle_low_pf_e32_guarded_never_ooms {H : Type}
     `handle_low_pf_e64_guarded` succeeds (`ok`), consumes ≤ 3 reserve pages, restores
     `fault_depth = 0`, and never triggers any `expect` or `FAULT_PAGES` assertion. -/
 theorem handle_low_pf_e64_guarded_never_ooms {H : Type}
-    (ops : pf_core.LowPfOps64 H) (htot : TotalLow64Ops ops)
+    (ops : pf_core.LowPfOps H) (htot : TotalLowOps ops)
     (index : Std.Usize) (error : Std.U64) (legacy nx_enabled is_pae : Bool) (zero_page : Std.U64)
     (supply : page_supply_core.SupplyCore) (input : page_supply_core.BatchCore) (hw : H)
     (hidx : index.val < 0xC0000)
@@ -570,7 +525,7 @@ theorem handle_high_pf_guarded_never_ooms {H : Type}
     stack write in Ring-0 `monitor()`) never OOM or panic** when starting from
     `reserve.count ≥ FAULT_PAGES` (6): `3 + 3 = 6 ≤ 6`. -/
 theorem monitor_two_page_pae_never_ooms {H : Type}
-    (ops : pf_core.LowPfOps64 H) (htot : TotalLow64Ops ops)
+    (ops : pf_core.LowPfOps H) (htot : TotalLowOps ops)
     (idx1 idx2 : Std.Usize) (err1 err2 : Std.U64) (legacy nx_enabled is_pae : Bool) (zero_page : Std.U64)
     (supply : page_supply_core.SupplyCore) (input : page_supply_core.BatchCore) (hw : H)
     (hidx1 : idx1.val < 0xC0000) (hidx2 : idx2.val < 0xC0000)

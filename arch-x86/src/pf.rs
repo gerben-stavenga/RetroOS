@@ -24,29 +24,17 @@ pub const RESERVED: u64 = 1 << 10;
 pub const FOREIGN: u64 = 1 << 11;
 pub const NO_EXECUTE: u64 = 1 << 63;
 
-pub const ADDR_MASK_32: u32 = 0xFFFF_F000;
+pub const ADDR_MASK_32: u64 = 0xFFFF_F000;
 pub const ADDR_MASK_64: u64 = 0x000F_FFFF_FFFF_F000;
 
 pub const PAGE_TABLE_BASE_IDX: usize = 0xC0000;
 pub const HIGH_START: u64 = 1 << 39;
 pub const HIGH_END: u64 = 1 << 47;
 
-/// Hardware I/O callbacks for Legacy 32-bit recursive `#PF` resolution.
+/// Hardware I/O callbacks for Legacy 32-bit and PAE/Compat 64-bit recursive `#PF` resolution.
 /// Allocation and release are NOT trait methods — they call `take_page_core`
 /// and `release_page_core` directly.
-pub trait LowPfOps32: SupplyMemOps {
-    fn read_entry(&self, idx: usize) -> u32;
-    fn write_entry(&mut self, idx: usize, raw: u32) -> u32;
-    fn get_ref_count(&self, page: u64) -> RefCount;
-    fn copy_phys_page(&mut self, src_page: u64, dst_page: u64);
-    fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize);
-    fn invlpg(&mut self, page_idx: usize);
-    fn invalidate_tlb(&mut self);
-    fn flush_tlb(&mut self);
-}
-
-/// Hardware I/O callbacks for PAE/Compat 64-bit recursive `#PF` resolution.
-pub trait LowPfOps64: SupplyMemOps {
+pub trait LowPfOps: SupplyMemOps {
     fn read_entry(&self, idx: usize) -> u64;
     fn write_entry(&mut self, idx: usize, raw: u64) -> u64;
     fn get_ref_count(&self, page: u64) -> RefCount;
@@ -70,18 +58,7 @@ pub trait HighPfOps: SupplyMemOps {
     fn flush_tlb(&mut self);
 }
 
-fn new_entry32(ppage: u64, rw: bool, user: bool) -> u32 {
-    let mut raw = ((ppage as u32) << 12) | (PRESENT as u32);
-    if rw {
-        raw |= READ_WRITE as u32;
-    }
-    if user {
-        raw |= USER as u32;
-    }
-    raw
-}
-
-fn new_entry64(ppage: u64, rw: bool, user: bool, nx: bool) -> u64 {
+fn new_entry(ppage: u64, rw: bool, user: bool, nx: bool) -> u64 {
     let mut raw = (ppage << 12) | PRESENT;
     if rw {
         raw |= READ_WRITE;
@@ -95,25 +72,28 @@ fn new_entry64(ppage: u64, rw: bool, user: bool, nx: bool) -> u64 {
     raw
 }
 
-fn cow_low_e32_pf<H: LowPfOps32>(
+fn cow_low_pf<H: LowPfOps>(
     idx: usize,
+    is_pae: bool,
     supply: &mut SupplyCore,
     input: &mut BatchCore,
     hw: &mut H,
 ) {
+    let addr_mask = if is_pae { ADDR_MASK_64 } else { ADDR_MASK_32 };
+    let epp = if is_pae { 512 } else { 1024 };
     let cur = hw.read_entry(idx);
-    let old_phys = ((cur & ADDR_MASK_32) >> 12) as u64;
-    let is_foreign = (cur & (FOREIGN as u32)) != 0;
-    let owns = ((cur & (PRESENT as u32)) != 0 || (cur & (BLOCKED as u32)) != 0) && !is_foreign;
+    let old_phys = (cur & addr_mask) >> 12;
+    let is_foreign = (cur & FOREIGN) != 0;
+    let owns = ((cur & PRESENT) != 0 || (cur & BLOCKED) != 0) && !is_foreign;
     if idx < PAGE_TABLE_BASE_IDX {
         if hw.get_ref_count(old_phys) == 1 && !is_foreign {
-            hw.write_entry(idx, cur | (READ_WRITE as u32));
+            let _ = hw.write_entry(idx, cur | READ_WRITE);
         } else {
             let new_phys = take_page_core(supply, input, hw)
                 .expect("COW has no supplied backing page");
             hw.copy_phys_page(old_phys, new_phys);
-            let kept = cur & !ADDR_MASK_32 & !(FOREIGN as u32);
-            hw.write_entry(idx, kept | ((new_phys as u32) << 12) | (READ_WRITE as u32));
+            let kept = cur & !addr_mask & !FOREIGN;
+            let _ = hw.write_entry(idx, kept | (new_phys << 12) | READ_WRITE);
             if owns {
                 release_page_core(supply, old_phys, hw);
             }
@@ -123,17 +103,17 @@ fn cow_low_e32_pf<H: LowPfOps32>(
     }
 
     if hw.get_ref_count(old_phys) == 1 && !is_foreign {
-        hw.write_entry(idx, cur | (READ_WRITE as u32));
+        let _ = hw.write_entry(idx, cur | READ_WRITE);
         hw.invalidate_tlb();
         return;
     }
 
     let new_phys = take_page_core(supply, input, hw)
         .expect("COW has no supplied backing page");
-    let kept = cur & !ADDR_MASK_32 & !(FOREIGN as u32);
-    hw.write_entry(idx, kept | ((new_phys as u32) << 12) | (READ_WRITE as u32));
+    let kept = cur & !addr_mask & !FOREIGN;
+    let _ = hw.write_entry(idx, kept | (new_phys << 12) | READ_WRITE);
     hw.invalidate_tlb();
-    let child_base = (idx - PAGE_TABLE_BASE_IDX) * 1024;
+    let child_base = (idx - PAGE_TABLE_BASE_IDX) * epp;
     hw.share_and_copy_from_phys(old_phys, child_base);
     if owns {
         release_page_core(supply, old_phys, hw);
@@ -143,7 +123,7 @@ fn cow_low_e32_pf<H: LowPfOps32>(
 
 /// Legacy 32-bit low-4GiB page-fault resolution (`index < 0xC0000`).
 /// Consumes at most 2 pages from `supply` (1 PD + 1 leaf).
-pub fn resolve_low_pf_e32_core<H: LowPfOps32>(
+pub fn resolve_low_pf_e32_core<H: LowPfOps>(
     index: usize,
     error: u64,
     zero_page: u64,
@@ -153,31 +133,31 @@ pub fn resolve_low_pf_e32_core<H: LowPfOps32>(
 ) -> bool {
     let parent = PAGE_TABLE_BASE_IDX + index / 1024;
     let p_cur = hw.read_entry(parent);
-    if (p_cur & (PRESENT as u32)) == 0 {
-        let _ = hw.write_entry(parent, new_entry32(zero_page, false, true));
+    if (p_cur & PRESENT) == 0 {
+        let _ = hw.write_entry(parent, new_entry(zero_page, false, true, false));
         hw.flush_tlb();
     }
-    if (hw.read_entry(parent) & (READ_WRITE as u32)) == 0 {
-        cow_low_e32_pf(parent, supply, input, hw);
+    if (hw.read_entry(parent) & READ_WRITE) == 0 {
+        cow_low_pf(parent, false, supply, input, hw);
     }
 
     let mut entry = hw.read_entry(index);
-    if (entry & (PRESENT as u32)) == 0 {
+    if (entry & PRESENT) == 0 {
         if entry != 0 {
             return false;
         }
-        entry = new_entry32(zero_page, false, true);
+        entry = new_entry(zero_page, false, true, false);
         let _ = hw.write_entry(index, entry);
     }
-    if (entry & (USER as u32)) == 0 {
+    if (entry & USER) == 0 {
         return false;
     }
     if (error & 2) != 0 {
-        if (entry & (SOFT_RO as u32)) != 0 {
+        if (entry & SOFT_RO) != 0 {
             return false;
         }
-        if (entry & (READ_WRITE as u32)) == 0 {
-            cow_low_e32_pf(index, supply, input, hw);
+        if (entry & READ_WRITE) == 0 {
+            cow_low_pf(index, false, supply, input, hw);
         }
     }
     hw.invlpg(index);
@@ -185,7 +165,7 @@ pub fn resolve_low_pf_e32_core<H: LowPfOps32>(
 }
 
 /// Guarded Legacy 32-bit `#PF`: enters fault mode, resolves fault, exits fault mode.
-pub fn handle_low_pf_e32_guarded<H: LowPfOps32>(
+pub fn handle_low_pf_e32_guarded<H: LowPfOps>(
     index: usize,
     error: u64,
     zero_page: u64,
@@ -199,53 +179,7 @@ pub fn handle_low_pf_e32_guarded<H: LowPfOps32>(
     ok
 }
 
-fn cow_low_e64_pf<H: LowPfOps64>(
-    idx: usize,
-    supply: &mut SupplyCore,
-    input: &mut BatchCore,
-    hw: &mut H,
-) {
-    let cur = hw.read_entry(idx);
-    let old_phys = (cur & ADDR_MASK_64) >> 12;
-    let is_foreign = (cur & FOREIGN) != 0;
-    let owns = ((cur & PRESENT) != 0 || (cur & BLOCKED) != 0) && !is_foreign;
-    if idx < PAGE_TABLE_BASE_IDX {
-        if hw.get_ref_count(old_phys) == 1 && !is_foreign {
-            hw.write_entry(idx, cur | READ_WRITE);
-        } else {
-            let new_phys = take_page_core(supply, input, hw)
-                .expect("COW has no supplied backing page");
-            hw.copy_phys_page(old_phys, new_phys);
-            let kept = cur & !ADDR_MASK_64 & !FOREIGN;
-            hw.write_entry(idx, kept | (new_phys << 12) | READ_WRITE);
-            if owns {
-                release_page_core(supply, old_phys, hw);
-            }
-        }
-        hw.invlpg(idx);
-        return;
-    }
-
-    if hw.get_ref_count(old_phys) == 1 && !is_foreign {
-        hw.write_entry(idx, cur | READ_WRITE);
-        hw.invalidate_tlb();
-        return;
-    }
-
-    let new_phys = take_page_core(supply, input, hw)
-        .expect("COW has no supplied backing page");
-    let kept = cur & !ADDR_MASK_64 & !FOREIGN;
-    hw.write_entry(idx, kept | (new_phys << 12) | READ_WRITE);
-    hw.invalidate_tlb();
-    let child_base = (idx - PAGE_TABLE_BASE_IDX) * 512;
-    hw.share_and_copy_from_phys(old_phys, child_base);
-    if owns {
-        release_page_core(supply, old_phys, hw);
-    }
-    hw.flush_tlb();
-}
-
-fn prep_table_e64_pf<H: LowPfOps64>(
+fn prep_table_e64_pf<H: LowPfOps>(
     slot: usize,
     user: bool,
     zero_page: u64,
@@ -254,17 +188,17 @@ fn prep_table_e64_pf<H: LowPfOps64>(
     hw: &mut H,
 ) {
     if (hw.read_entry(slot) & PRESENT) == 0 {
-        let _ = hw.write_entry(slot, new_entry64(zero_page, false, user, false));
+        let _ = hw.write_entry(slot, new_entry(zero_page, false, user, false));
         hw.flush_tlb();
     }
     if (hw.read_entry(slot) & READ_WRITE) == 0 {
-        cow_low_e64_pf(slot, supply, input, hw);
+        cow_low_pf(slot, true, supply, input, hw);
     }
 }
 
 /// PAE/Compat 64-bit low-4GiB page-fault resolution (`index < 0xC0000`).
 /// Consumes at most 3 pages from `supply` (1 PDPT + 1 PD + 1 leaf).
-pub fn resolve_low_pf_e64_core<H: LowPfOps64>(
+pub fn resolve_low_pf_e64_core<H: LowPfOps>(
     index: usize,
     error: u64,
     legacy: bool,
@@ -288,7 +222,7 @@ pub fn resolve_low_pf_e64_core<H: LowPfOps64>(
         if entry != 0 {
             return false;
         }
-        entry = new_entry64(zero_page, false, true, nx_enabled && !legacy);
+        entry = new_entry(zero_page, false, true, nx_enabled && !legacy);
         let _ = hw.write_entry(index, entry);
     }
     if (entry & USER) == 0 || ((error & 16) != 0 && (entry & NO_EXECUTE) != 0) {
@@ -299,7 +233,7 @@ pub fn resolve_low_pf_e64_core<H: LowPfOps64>(
             return false;
         }
         if (entry & READ_WRITE) == 0 {
-            cow_low_e64_pf(index, supply, input, hw);
+            cow_low_pf(index, true, supply, input, hw);
         }
     }
     hw.invlpg(index);
@@ -307,7 +241,7 @@ pub fn resolve_low_pf_e64_core<H: LowPfOps64>(
 }
 
 /// Guarded PAE/Compat 64-bit `#PF`: enters fault mode, resolves fault, exits fault mode.
-pub fn handle_low_pf_e64_guarded<H: LowPfOps64>(
+pub fn handle_low_pf_e64_guarded<H: LowPfOps>(
     index: usize,
     error: u64,
     legacy: bool,

@@ -492,33 +492,27 @@ impl<E: Entry> crate::paging::LowOps<E> for KernelHw<'_, E> {
     #[inline] fn flush_tlb(&mut self) { flush_tlb(); }
 }
 
-macro_rules! impl_low_pf_hw {
-    ($name:ident, $entry:ident, $raw:ty, $trait:path) => {
-        struct $name<'a> {
-            entries: &'a mut [$entry],
-            supply_ops: crate::memory::MetalSupplyOps,
-        }
-        impl arch_abi::backend::SupplyMemOps for $name<'_> {
-            fn read_link(&self, page: u64) -> u64 { self.supply_ops.read_link(page) }
-            fn write_link(&mut self, page: u64, next: u64) { self.supply_ops.write_link(page, next); }
-            fn release_shared(&mut self, page: u64) -> bool { self.supply_ops.release_shared(page) }
-        }
-        impl $trait for $name<'_> {
-            fn read_entry(&self, idx: usize) -> $raw { self.entries[idx].0 }
-            fn write_entry(&mut self, idx: usize, raw: $raw) -> $raw { replace_entry(&mut self.entries[idx], $entry(raw)).0 }
-            fn get_ref_count(&self, page: u64) -> crate::memory::RefCount { unsafe { self.supply_ops.0.references(page) } }
-            fn copy_phys_page(&mut self, src_page: u64, dst_page: u64) { copy_phys_page(src_page, dst_page); }
-            fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize) {
-                share_and_copy_from_phys(self.entries, old_phys, child_base);
-            }
-            fn invlpg(&mut self, page_idx: usize) { crate::x86::invlpg(page_idx * PAGE_SIZE); }
-            fn invalidate_tlb(&mut self) { invalidate_tlb(); }
-            fn flush_tlb(&mut self) { flush_tlb(); }
-        }
-    };
+struct LowPfHw<'a, E: Entry> {
+    entries: &'a mut [E],
+    supply_ops: crate::memory::MetalSupplyOps,
 }
-impl_low_pf_hw!(LowPfHw32, Entry32, u32, crate::pf::LowPfOps32);
-impl_low_pf_hw!(LowPfHw64, Entry64, u64, crate::pf::LowPfOps64);
+impl<E: Entry> arch_abi::backend::SupplyMemOps for LowPfHw<'_, E> {
+    fn read_link(&self, page: u64) -> u64 { self.supply_ops.read_link(page) }
+    fn write_link(&mut self, page: u64, next: u64) { self.supply_ops.write_link(page, next); }
+    fn release_shared(&mut self, page: u64) -> bool { self.supply_ops.release_shared(page) }
+}
+impl<E: Entry> crate::pf::LowPfOps for LowPfHw<'_, E> {
+    fn read_entry(&self, idx: usize) -> u64 { self.entries[idx].raw() }
+    fn write_entry(&mut self, idx: usize, raw: u64) -> u64 { replace_entry(&mut self.entries[idx], E::from_raw(raw)).raw() }
+    fn get_ref_count(&self, page: u64) -> crate::memory::RefCount { unsafe { self.supply_ops.0.references(page) } }
+    fn copy_phys_page(&mut self, src_page: u64, dst_page: u64) { copy_phys_page(src_page, dst_page); }
+    fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize) {
+        share_and_copy_from_phys(self.entries, old_phys, child_base);
+    }
+    fn invlpg(&mut self, page_idx: usize) { crate::x86::invlpg(page_idx * PAGE_SIZE); }
+    fn invalidate_tlb(&mut self) { invalidate_tlb(); }
+    fn flush_tlb(&mut self) { flush_tlb(); }
+}
 
 pub fn unmap_kernel_image_pages(vaddr: usize, count: usize) {
     assert!(vaddr.is_multiple_of(PAGE_SIZE) && vaddr >= KERNEL_BASE);
@@ -632,11 +626,11 @@ pub(crate) fn handle_low_pf(address: usize, error: u64, legacy: bool) -> bool {
     let pae = cpu_mode() == CpuMode::Pae;
     crate::memory::with_supply_mut(|supply, input, ownership| match entries() {
         Entries::E32(e) => {
-            let mut hw = LowPfHw32 { entries: e, supply_ops: crate::memory::MetalSupplyOps(ownership) };
+            let mut hw = LowPfHw { entries: e, supply_ops: crate::memory::MetalSupplyOps(ownership) };
             crate::pf::handle_low_pf_e32_guarded(index, error, zero_page, supply, input, &mut hw)
         }
         Entries::E64(e) => {
-            let mut hw = LowPfHw64 { entries: e, supply_ops: crate::memory::MetalSupplyOps(ownership) };
+            let mut hw = LowPfHw { entries: e, supply_ops: crate::memory::MetalSupplyOps(ownership) };
             crate::pf::handle_low_pf_e64_guarded(index, error, legacy, nx, pae, zero_page, supply, input, &mut hw)
         }
     })
