@@ -1,23 +1,50 @@
 import ArchAbi.AuditLib
 import ArchAbi.Invariant
 import Kvm.KvmRefinement
+import Kvm.TrustBase
 
 /-!
   RetroOS `arch-interp` (KVM) Compile-Time Axiom Audit (`Audit.lean`)
   ===================================================================
 
-  Audits the hosted KVM refinement proofs against `ArchAbi` and `X86`.
+  Audits both the KVM mailbox refinement and the KVM Ring-3 isolation headlines
+  (which inherit Axiom 3a from `X86` without depending on `Metal`).
 -/
 
 open Lean ArchAbi.AuditLib
 
 namespace Kvm.Audit
 
+private def kvmBootRing3 : List Name :=
+  [``Kvm.TrustBase.kvmBootedCpu,
+   ``Kvm.TrustBase.kvmKernelFrames,
+   ``Kvm.TrustBase.kvmVectorBase,
+   ``Kvm.TrustBase.kvmKernelCs,
+   ``Kvm.TrustBase.kvmUserIntSel,
+   ``Kvm.TrustBase.kvm_boot_establishes_unified_ring3_inv,
+   ``Kvm.TrustBase.kvm_boot_idt_gp_pf_safe]
+
+private def kvmRing0Handler : List Name :=
+  [``X86.TrustBase.x86Ring0Dispatch,
+   ``X86.TrustBase.x86_ring0_resume_conforms,
+   ``Kvm.TrustBase.kvm_proxy_preserves_ring3_inv]
+
 def config : Config where
-  scanModules := [`Kvm.KvmRefinement]
-  headlines := []
-  witnesses := []
-  deniedInHypotheses := [``ArchAbi.Invariant.ValidState]
+  scanModules := [`Kvm.TrustBase, `Kvm.KvmRefinement]
+  headlines :=
+    [{ decl := ``Kvm.TrustBase.kvm_ring3_isolation_full_run,
+       axioms := kvmBootRing3 ++ kvmRing0Handler },
+     { decl := ``Kvm.TrustBase.kvm_ring3_isolation_until_first_trap,
+       axioms := kvmBootRing3 }]
+  witnesses := [``Kvm.TrustBase.kvm_axioms_satisfiable]
+  deniedInHypotheses :=
+    [``X86.UnifiedCpuIsolation.UnifiedRing3Inv,
+     ``ArchAbi.Invariant.ValidState,
+     ``X86.SystemIsolation.Ax1Body,
+     ``X86.SystemIsolation.Ax2Body,
+     ``X86.SystemIsolation.Ax3aBody,
+     ``X86.SystemIsolation.Ax3bBody,
+     ``X86.SystemIsolation.ResumeSafe]
 
 run_meta runAudit config
 
