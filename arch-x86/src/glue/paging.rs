@@ -357,18 +357,9 @@ pub(crate) fn replace_entry<E: Entry>(slot: &mut E, incoming: E) -> E {
 }
 
 #[inline]
-fn owns_frame<E: Entry>(entry: E) -> bool {
-    (entry.present() || entry.raw() & flags::NO_ACCESS != 0)
-        && entry.raw() & flags::FOREIGN == 0
-}
-
-/// Install an already-owned mapping, then release the mapping displaced from
-/// the slot.  Fresh frames arrive with one allocator reference; callers which
-/// install an alias must retain the incoming mapping first.
-#[inline]
 pub(crate) fn replace_mapping<E: Entry>(slot: &mut E, incoming: E) {
     let outgoing = replace_entry(slot, incoming);
-    if owns_frame(outgoing) {
+    if crate::mapping_core::owns_frame_raw(outgoing.raw()) {
         crate::memory::release_page(outgoing.page());
     }
 }

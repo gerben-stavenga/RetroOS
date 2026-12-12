@@ -26,5 +26,7 @@ import X86.TrapClassify
 import X86.TrapGlue
 import X86.SystemIsolation
 import X86.BootProofs
+import X86.X86MappingCore
+import X86.X86MappingProofs
 import X86.TrustBase
 import X86.Audit

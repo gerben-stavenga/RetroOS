@@ -10,6 +10,7 @@ import X86.TrapGlue
 import X86.AbiInstance
 import X86.SupplyRefinement
 import X86.BootProofs
+import X86.X86MappingProofs
 import X86.TrustBase
 
 /-!
@@ -102,7 +103,12 @@ run_meta do
     ``X86.PagingIsolation.ring0_paging_preserves_inv,
     ``X86.BootProofs.functionalBoot_establishes_resumeSafe,
     ``X86.BootProofs.functionalBootFrom_implies_resumeSafe,
-    ``X86.BootProofs.functionalBootFrom_inhabited]
+    ``X86.BootProofs.functionalBootFrom_inhabited,
+    ``X86.X86MappingProofs.owns_frame_raw_spec,
+    ``X86.X86MappingProofs.owns_frame_raw_sentinels,
+    ``X86.X86MappingProofs.pte_page_num_spec,
+    ``X86.X86MappingProofs.owned_backing_spec,
+    ``X86.X86MappingProofs.replace_mapping_core_spec]
   for decl in checks do
     checkAxioms { decl := decl, axioms := [] }
   logInfo m!"X86 model audit passed: {checks.length} model-level conformance checks"
