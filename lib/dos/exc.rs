@@ -211,7 +211,13 @@ extern "C" fn dos_db_run() -> ! {
     // reopens the virtual IF. Its TF was the carrier's, never the client's.
     let carrier = finish_carrier(&mut regs);
     let own = take_step(&mut regs);
-    if !carrier && !own {
+    // A client PUSHFD or INT/IRET saved our STEP_MARK (TF|ID) while DOS.DLL
+    // was stepping, and popped it back after ARMED was already taken.
+    let stale_mark = !own && regs.flags32() & STEP_MARK == STEP_MARK;
+    if stale_mark {
+        regs.clear_flag32(STEP_MARK);
+    }
+    if !carrier && !own && !stale_mark {
         client_step(regs);
     }
     let mut probe_irq = false;
