@@ -30,7 +30,7 @@ proofs and the unified `MetalMachineState → ArchAbi.Machine` refinement:
      - `rust_tree_cow_split_stutters_archAbi`: real Rust `share_and_copy` splitting
        a shared PDPT/PD/PT stutters with `metalAlpha` unchanged.
      - `rust_high_fork_refines_archAbi` & `rust_high_expand_reserved_stutters_archAbi`:
-       real Rust `share_and_copy_e64` and sparse `RESERVED` subtree expansion over
+       real Rust `share_and_copy Entry64.Insts.Paging_coreEntry` and sparse `RESERVED` subtree expansion over
        the 64-bit 256 TiB high space (`HighTreeRefinement`) refine `ArchAbi.Machine`.
 
   3. **Unified End-to-End Package (`hardware_end_to_end_summary`)**:
@@ -815,8 +815,8 @@ def HighTreeCoupling {Regs Fx Data : Type}
     interpHigh st sid va =
       ArchAbi.Machine.readPage (metalAlpha m) sid (BitVec.zeroExtend 64 va)
 
-/-- **Real Rust `share_and_copy_e64` 64-Bit Fork Refines `ArchAbi.Machine.step (.userFork)`**:
-    Sharing `PML4[1..255]` via real Aeneas-extracted Rust `share_and_copy_e64`
+/-- **Real Rust `share_and_copy Entry64.Insts.Paging_coreEntry` 64-Bit Fork Refines `ArchAbi.Machine.step (.userFork)`**:
+    Sharing `PML4[1..255]` via real Aeneas-extracted Rust `share_and_copy Entry64.Insts.Paging_coreEntry`
     preserves `HighTreeCoupling` with `metalUserFork` → `ArchAbi.Machine.step (.userFork)`! -/
 theorem rust_high_fork_refines_archAbi {Regs Fx Data : Type}
     (st : HighState Data)
@@ -825,7 +825,7 @@ theorem rust_high_fork_refines_archAbi {Regs Fx Data : Type}
     (hWf : HighWF st) (hNe : m.active ≠ child)
     (hparked : m.lifecycle child = .parked)
     (hcoup : HighTreeCoupling st m) :
-    paging_core.share_and_copy_e64 refShareOps (st.roots m.active) (st.roots child) st.refCount
+    paging_core.share_and_copy paging_core.Entry64.Insts.Paging_coreEntry refShareOps (st.roots m.active) (st.roots child) st.refCount
       ⦃ (parentRoot', childRoot', rc') =>
         let st' : HighState Data := {
           st with

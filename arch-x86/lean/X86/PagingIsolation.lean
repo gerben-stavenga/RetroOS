@@ -389,14 +389,14 @@ theorem leaf_pte_write_preserves_inv
 -- 3. Bridge from Extracted Rust `paging_core` to `LeafWordSafe`
 -- ============================================================================
 
-/-- Any 64-bit kernel-half leaf write from `paging_core.kernel_leaf_e64` has
+/-- Any 64-bit kernel-half leaf write from `paging_core.kernel_leaf` has
     `USER = 0`, so `checkPerm64 ... (userWrite cpu) = false` and it is ALWAYS
     `LeafWordSafe` (in `.pae32` or `.long64` mode). -/
 theorem kernel_leaf_e64_is_leaf_word_safe
     (cpu : UnifiedCpuState) (kernelFrames : BitVec 64 → Prop)
-    (vpage : Std.Usize) (raw : Std.U64) (w : paging_core.KernelWrite64)
+    (vpage : Std.Usize) (raw : Std.U64) (w : paging_core.KernelWrite paging_core.Entry64)
     (hmode : cpu.pagingMode = .pae32 ∨ cpu.pagingMode = .long64)
-    (hw : paging_core.kernel_leaf_e64 vpage raw = ok (some w)) :
+    (hw : paging_core.kernel_leaf paging_core.Entry64.Insts.Paging_coreEntry vpage raw = ok (some w)) :
     LeafWordSafe cpu kernelFrames w.entry.bv := by
   have hspec := kernel_leaf_e64_spec vpage raw
   rw [hw, WP.spec_ok] at hspec
@@ -445,28 +445,29 @@ theorem clear_hw_writable_e64_leaf_word_safe
     simp only [LeafWordSafe, hm, checkPerm64, userWrite, hrw0] <;>
     intro h <;> simp at h
 
-/-- Any `paging_core.build_kernel_entry_e64` (used by `map_kernel_physical_e64`)
+/-- Any `paging_core.build_kernel_entry` (used by `map_kernel_physical`)
     has `USER = 0`, so it is ALWAYS `LeafWordSafe`. -/
 theorem build_kernel_entry_e64_leaf_word_safe
     (cpu : UnifiedCpuState) (kernelFrames : BitVec 64 → Prop)
     (ppage extra_flags : Std.U64) (is_mmio : Bool)
     (hmode : cpu.pagingMode = .pae32 ∨ cpu.pagingMode = .long64) :
-    paging_core.build_kernel_entry_e64 ppage extra_flags is_mmio ⦃ e =>
+    paging_core.build_kernel_entry paging_core.Entry64.Insts.Paging_coreEntry ppage extra_flags is_mmio ⦃ e =>
       LeafWordSafe cpu kernelFrames e.bv ⦄ := by
-  unfold paging_core.build_kernel_entry_e64
+  unfold paging_core.build_kernel_entry
+  dsimp only [paging_core.Entry64.Insts.Paging_coreEntry]
   cases is_mmio
   · simp only [Bool.false_eq_true, ↓reduceIte]
     step*
-    have huser0 : (i9.bv &&& 0x4#64) = 0#64 := by
-      simp only [UScalar.bv_not, *]
+    have huser0 : (e.bv &&& 0x4#64) = 0#64 := by
+      subst_vars; simp only [UScalar.bv_not, *]
       bv_decide
     rcases hmode with hm | hm <;>
       simp only [LeafWordSafe, hm, checkPerm64, userWrite, huser0] <;>
       intro h <;> simp at h
   · simp only [↓reduceIte]
     step*
-    have huser0 : (i.bv &&& 0x4#64) = 0#64 := by
-      simp only [*]
+    have huser0 : (e.bv &&& 0x4#64) = 0#64 := by
+      subst_vars; simp only [*]
       bv_decide
     rcases hmode with hm | hm <;>
       simp only [LeafWordSafe, hm, checkPerm64, userWrite, huser0] <;>

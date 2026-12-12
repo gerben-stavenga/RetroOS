@@ -245,6 +245,176 @@ def ownedCountPrefix (xs : List Entry64) (n : Nat) (f : BitVec 64) : Nat :=
         if entry64Owns xs[k]! && ((xs[k]!.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) == f then 1 else 0
       else 0
 
+-- `@[step]` specs for `Entry64.Insts.Paging_coreEntry` methods,
+-- connecting the generic `<E: Entry>` functions directly to the `Entry64` bit contracts.
+set_option allowUnsafeReducibility true in
+attribute [local semireducible] Entry64.Insts.Paging_coreEntry
+
+@[step] theorem entry64_inst_is_pae_spec :
+    Entry64.Insts.Paging_coreEntry.is_pae ⦃ b => b = true ⦄ := by
+  simp [Entry64.Insts.Paging_coreEntry.is_pae, WP.spec_ok]
+
+@[step] theorem entry64_inst_raw_spec (e : Entry64) :
+    Entry64.Insts.Paging_coreEntry.raw e ⦃ r => r = e ⦄ := by
+  simp [Entry64.Insts.Paging_coreEntry.raw, WP.spec_ok]
+
+@[step] theorem entry64_inst_from_raw_spec (v : Std.U64) :
+    Entry64.Insts.Paging_coreEntry.from_raw v ⦃ e => e = v ⦄ := by
+  simp [Entry64.Insts.Paging_coreEntry.from_raw, WP.spec_ok]
+
+@[step] theorem entry64_inst_addr_mask_spec :
+    Entry64.Insts.Paging_coreEntry.addr_mask ⦃ m => m.bv = 0x000F_FFFF_FFFF_F000#64 ⦄ := by
+  dsimp only [Entry64.Insts.Paging_coreEntry]
+  step*
+  simp_all [ADDR_MASK_64]
+
+@[step] theorem entry64_inst_addr_spec (e : Entry64) :
+    Entry64.Insts.Paging_coreEntry.addr e ⦃ a =>
+      a.bv = e.bv &&& 0x000F_FFFF_FFFF_F000#64 ⦄ := by
+  dsimp only [Entry64.Insts.Paging_coreEntry]
+  step*
+  simp_all [ADDR_MASK_64]
+
+private theorem u64_decide_not_bne_zero (x : Std.U64) :
+    decide (¬(x != 0#u64) = true) = (x.bv == 0#64) := by
+  by_cases h : x = 0#u64
+  · simp [h]
+  · have hbv : x.bv ≠ 0#64 := fun hc => h ((u64_eq_zero_iff_bv x).mpr hc)
+    simp [h, hbv]
+
+@[step] theorem entry64_inst_page_spec (e : Entry64) :
+    Entry64.Insts.Paging_coreEntry.page e ⦃ p =>
+      p.bv = (e.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12 ⦄ := by
+  dsimp only [Entry64.Insts.Paging_coreEntry]
+  unfold Entry64.Insts.Paging_coreEntry.raw Entry64.Insts.Paging_coreEntry.is_pae ADDR_MASK_64
+  simp only [↓reduceIte, Std.bind_ok]
+  step
+  simp [UScalar.bv_and, *]
+
+@[step] theorem entry64_inst_present_spec (e : Entry64) :
+    Entry64.Insts.Paging_coreEntry.present e ⦃ b =>
+      b = ((e.bv &&& 0x1#64) != 0#64) ⦄ := by
+  dsimp only [Entry64.Insts.Paging_coreEntry]
+  step*
+  by_cases heq : i2 = 0#u64
+  · have hbv : e.bv &&& 1#64 = 0#64 := by
+      simpa [i2_post1, i_post, i1_post] using (u64_eq_zero_iff_bv i2).mp heq
+    simp [heq, hbv]
+  · have hbv : e.bv &&& 1#64 ≠ 0#64 := by
+      intro hc; apply heq; rw [u64_eq_zero_iff_bv]; simpa [i2_post1, i_post, i1_post] using hc
+    rw [bne_iff_ne.mpr heq, bne_iff_ne.mpr hbv]
+
+@[step] theorem entry64_inst_is_no_access_spec (e : Entry64) :
+    Entry64.Insts.Paging_coreEntry.is_no_access_entry e ⦃ b =>
+      b = ((e.bv &&& 0x400#64) != 0#64) ⦄ := by
+  dsimp only [Entry64.Insts.Paging_coreEntry]
+  step*
+  by_cases heq : i2 = 0#u64
+  · have hbv : e.bv &&& 0x400#64 = 0#64 := by
+      simpa [i2_post1, i_post, i1_post] using (u64_eq_zero_iff_bv i2).mp heq
+    simp [heq, hbv]
+  · have hbv : e.bv &&& 0x400#64 ≠ 0#64 := by
+      intro hc; apply heq; rw [u64_eq_zero_iff_bv]; simpa [i2_post1, i_post, i1_post] using hc
+    rw [bne_iff_ne.mpr heq, bne_iff_ne.mpr hbv]
+
+@[step] theorem entry64_inst_is_foreign_spec (e : Entry64) :
+    Entry64.Insts.Paging_coreEntry.is_foreign_entry e ⦃ b =>
+      b = ((e.bv &&& 0x800#64) != 0#64) ⦄ := by
+  dsimp only [Entry64.Insts.Paging_coreEntry]
+  step*
+  by_cases heq : i2 = 0#u64
+  · have hbv : e.bv &&& 0x800#64 = 0#64 := by
+      simpa [i2_post1, i_post, i1_post] using (u64_eq_zero_iff_bv i2).mp heq
+    simp [heq, hbv]
+  · have hbv : e.bv &&& 0x800#64 ≠ 0#64 := by
+      intro hc; apply heq; rw [u64_eq_zero_iff_bv]; simpa [i2_post1, i_post, i1_post] using hc
+    rw [bne_iff_ne.mpr heq, bne_iff_ne.mpr hbv]
+
+@[step] theorem entry64_inst_owns_frame_spec (e : Entry64) :
+    Entry64.Insts.Paging_coreEntry.owns_frame_entry e ⦃ b =>
+      b = entry64Owns e ⦄ := by
+  unfold entry64Owns
+  dsimp only [Entry64.Insts.Paging_coreEntry]
+  unfold Entry64.Insts.Paging_coreEntry.raw
+  simp only [Std.bind_ok]
+  step as ⟨f1, hf1⟩
+  step as ⟨a1, _, ha1⟩
+  by_cases h1 : (a1 != 0#u64) = true
+  · rw [ite_eq_left_iff.mpr (fun h => absurd h1 h)]
+    have h1bv : e.bv &&& 1#64 ≠ 0#64 := by
+      have hne : a1 ≠ 0#u64 := by simpa [bne_iff_ne] using h1
+      intro hc; apply hne; rw [u64_eq_zero_iff_bv]; simpa [ha1, hf1] using hc
+    step as ⟨f2, hf2⟩
+    step as ⟨a2, _, ha2⟩
+    simp only [u64_decide_not_bne_zero, ha2, hf2]
+    clear * - h1bv; bv_decide
+  · rw [ite_eq_right_iff.mpr (fun h => absurd h h1)]
+    have h1bv : e.bv &&& 1#64 = 0#64 := by
+      have heq : a1 = 0#u64 := by scalar_tac
+      simpa [ha1, hf1] using (u64_eq_zero_iff_bv a1).mp heq
+    step as ⟨f2, hf2⟩
+    step as ⟨a2, _, ha2⟩
+    by_cases h2 : (a2 != 0#u64) = true
+    · rw [ite_eq_left_iff.mpr (fun h => absurd h2 h)]
+      have h2bv : e.bv &&& 1024#64 ≠ 0#64 := by
+        have hne : a2 ≠ 0#u64 := by simpa [bne_iff_ne] using h2
+        intro hc; apply hne; rw [u64_eq_zero_iff_bv]; simpa [ha2, hf2] using hc
+      step as ⟨f3, hf3⟩
+      step as ⟨a3, _, ha3⟩
+      simp only [u64_decide_not_bne_zero, ha3, hf3]
+      clear * - h1bv h2bv; bv_decide
+    · rw [ite_eq_right_iff.mpr (fun h => absurd h h2)]
+      simp only [WP.spec_ok]
+      have h2bv : e.bv &&& 1024#64 = 0#64 := by
+        have heq : a2 = 0#u64 := by scalar_tac
+        simpa [ha2, hf2] using (u64_eq_zero_iff_bv a2).mp heq
+      clear * - h1bv h2bv; bv_decide
+
+@[step] theorem entry64_inst_clear_hw_writable_spec (e : Entry64) :
+    Entry64.Insts.Paging_coreEntry.clear_hw_writable_entry e ⦃ e' =>
+      (e'.bv &&& 0x2#64) = 0#64 ∧
+      ((e'.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) = ((e.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) ∧
+      (e'.bv &&& 0x8000_0000_0000_0E05#64) = (e.bv &&& 0x8000_0000_0000_0E05#64) ⦄ := by
+  dsimp only [Entry64.Insts.Paging_coreEntry]
+  step*
+  have hbv : e'.bv = e.bv &&& ~~~0x2#64 := by
+    subst_vars; simp [UScalar.bv_not, *]
+  rw [hbv]; generalize e.bv = x; clear * -; bv_decide
+
+@[step] theorem entry64_inst_with_hw_writable_spec (e : Entry64) :
+    Entry64.Insts.Paging_coreEntry.with_hw_writable_entry e ⦃ e' =>
+      (e'.bv &&& 0x2#64) = 0x2#64 ∧
+      ((e'.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) = ((e.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) ∧
+      (e'.bv &&& 0x8000_0000_0000_0E05#64) = (e.bv &&& 0x8000_0000_0000_0E05#64) ⦄ := by
+  dsimp only [Entry64.Insts.Paging_coreEntry]
+  step*
+  have hbv : e'.bv = e.bv ||| 0x2#64 := by
+    subst_vars; simp [*]
+  rw [hbv]; generalize e.bv = x; clear * -; bv_decide
+
+@[step] theorem entry64_inst_remap_writable_spec (e : Entry64) (new_phys : Std.U64)
+    (hphys : new_phys.bv < 0x100_0000_0000#64) :
+    Entry64.Insts.Paging_coreEntry.remap_writable_entry e new_phys ⦃ e' =>
+      ((e'.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) = new_phys.bv ∧
+      (e'.bv &&& 0x2#64) = 0x2#64 ∧
+      (e'.bv &&& 0x800#64) = 0#64 ∧
+      (e'.bv &&& 0x8000_0000_0000_0605#64) = (e.bv &&& 0x8000_0000_0000_0605#64) ⦄ := by
+  dsimp only [Entry64.Insts.Paging_coreEntry]
+  unfold Entry64.Insts.Paging_coreEntry.raw Entry64.Insts.Paging_coreEntry.is_pae
+    Entry64.Insts.Paging_coreEntry.from_raw ADDR_MASK_64
+  simp only [↓reduceIte, Std.bind_ok]
+  step*
+  have hmask : (UScalar.ofNatCore (ty := .U64) 4503599627366400 (by decide)).bv = 0x000F_FFFF_FFFF_F000#64 := rfl
+  simp only [UScalar.bv_not, *]
+  clear * - hphys
+  bv_decide
+
+@[step] theorem entry64_inst_default_spec :
+    Entry64.Insts.Paging_coreEntry.coredefaultDefaultInst.default ⦃ e => e = 0#u64 ⦄ := by
+  dsimp only [Entry64.Insts.Paging_coreEntry, Entry64.Insts.CoreDefaultDefault,
+    Entry64.Insts.CoreDefaultDefault.default]
+  simp only [WP.spec_ok]; rfl
+
 theorem share_and_copy_e64_spec
     {H : Type _} (ops : ShareOps H)
     (refcount : H → BitVec 64 → Nat)
@@ -253,7 +423,7 @@ theorem share_and_copy_e64_spec
         ∀ f, refcount hw' f = refcount hw f + (if f = p.bv then 1 else 0) ⦄)
     (src dst : Slice Entry64) (hw : H)
     (hlen : src.length = dst.length) :
-    share_and_copy_e64 ops src dst hw ⦃ (src', dst', hw') =>
+    share_and_copy Entry64.Insts.Paging_coreEntry ops src dst hw ⦃ (src', dst', hw') =>
       src'.length = src.length ∧
       dst'.length = dst.length ∧
       -- Every slot is identical in parent and child, preserves ownership, and every owned slot is hardware R/O:
@@ -266,7 +436,7 @@ theorem share_and_copy_e64_spec
             ((src.val[k]!.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12))) ∧
       -- Exact refcount conservation across the entire table:
       (∀ f, refcount hw' f = refcount hw f + ownedCountPrefix src.val src.length f) ⦄ := by
-  unfold share_and_copy_e64 share_and_copy_e64_loop
+  unfold share_and_copy share_and_copy_loop
   have hnotlt : ¬(src.len < dst.len) := by scalar_tac
   simp only [hnotlt, ↓reduceIte, Std.bind_ok]
   have hlenEq : dst.len.val = src.length := by scalar_tac
@@ -289,7 +459,7 @@ theorem share_and_copy_e64_spec
       -- Exact refcount conservation for prefix `[0..i)`:
       (∀ f, refcount h f = refcount hw f + ownedCountPrefix src.val i.val f))
   · intro ⟨src_cur, dst_cur, hw_cur, i⟩ ⟨hile, hslen, hdlen, hrem, hdone, href⟩
-    unfold share_and_copy_e64_loop.body
+    unfold share_and_copy_loop.body
     step*
     · -- Owned slot (`entry64Owns e = true`)
       have hilt_len : i.val < dst.len.val := ‹i < dst.len›
@@ -489,7 +659,7 @@ theorem cow_leaf_e64_spec
         allocsOf hw' = allocsOf hw ∧
         (∀ f, releasesOf hw' f = releasesOf hw f + (if f = p.bv then 1 else 0)) ⦄)
     (slot : Entry64) (hw : H) :
-    cow_leaf_e64 ops slot hw ⦃ (slot', hw') =>
+    cow_leaf Entry64.Insts.Paging_coreEntry ops slot hw ⦃ (slot', hw') =>
       let old_phys := (slot.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12
       -- Result is always hardware-writable, preserving PRESENT, USER, SOFT_RO, NO_ACCESS, NX:
       (slot'.bv &&& 0x2#64) = 0x2#64 ∧
@@ -505,7 +675,7 @@ theorem cow_leaf_e64_spec
         allocsOf hw' = allocsOf hw + 1 ∧
         (∀ f, releasesOf hw' f = releasesOf hw f +
           (if entry64Owns slot && (f == old_phys) then 1 else 0))) ⦄ := by
-  unfold cow_leaf_e64
+  unfold cow_leaf
   step as ⟨old_phys, hold_phys⟩
   step as ⟨r, hr⟩
   by_cases hr1 : r = 1#u32
@@ -591,7 +761,7 @@ theorem free_leaf_table_e64_spec
       ops.release_page hw p ⦃ hw' =>
         ∀ f, releasesOf hw' f = releasesOf hw f + (if f = p.bv then 1 else 0) ⦄)
     (table : Slice Entry64) (hw : H) :
-    free_leaf_table_e64 ops table hw ⦃ (table', hw') =>
+    free_leaf_table Entry64.Insts.Paging_coreEntry ops table hw ⦃ (table', hw') =>
       table'.length = table.length ∧
       -- Every present or NO_ACCESS slot is now cleared to 0, and no slot owns any frame:
       (∀ k, k < table.length →
@@ -601,7 +771,7 @@ theorem free_leaf_table_e64_spec
           table'.val[k]! = 0#u64)) ∧
       -- Exact release conservation across the entire table (FOREIGN frames never released):
       (∀ f, releasesOf hw' f = releasesOf hw f + ownedCountPrefix table.val table.length f) ⦄ := by
-  unfold free_leaf_table_e64 free_leaf_table_e64_loop
+  unfold free_leaf_table free_leaf_table_loop
   apply loop.spec_decr_nat
     (measure := fun ((_, _, j) : Slice Entry64 × H × Std.Usize) => table.length - j.val)
     (inv := fun ((t, h, j) : Slice Entry64 × H × Std.Usize) =>
@@ -615,7 +785,7 @@ theorem free_leaf_table_e64_spec
           t.val[k]! = 0#u64)) ∧
       (∀ f, releasesOf h f = releasesOf hw f + ownedCountPrefix table.val j.val f))
   · intro ⟨t_cur, hw_cur, j⟩ ⟨hjle, htlen, hrem, hdone, hrel⟩
-    unfold free_leaf_table_e64_loop.body
+    unfold free_leaf_table_loop.body
     dsimp only
     by_cases hjlt : j < t_cur.len
     · simp only [hjlt, ↓reduceIte]
@@ -632,9 +802,10 @@ theorem free_leaf_table_e64_spec
       step as ⟨b, hb⟩
       by_cases hbt : b = true
       · simp only [hbt, ↓reduceIte]
+        step as ⟨z0, hz0⟩
         step as ⟨s, hs⟩
         have hset : s.val = t_cur.val.set j.val 0#u64 := by
-          generalize (0#u64 : Entry64) = z at hs ⊢; simp [hs, Slice.set, Slice.setAtNat]
+          rw [hz0] at hs; simp [hs, Slice.set, Slice.setAtNat]
         step as ⟨b1, hb1⟩
         by_cases hb1t : b1 = true
         · rw [ite_eq_left_iff.mpr (fun h => absurd hb1t h)]
@@ -688,9 +859,10 @@ theorem free_leaf_table_e64_spec
         step as ⟨b1, hb1⟩
         by_cases hb1t : b1 = true
         · rw [ite_eq_left_iff.mpr (fun h => absurd hb1t h)]
+          step as ⟨z0, hz0⟩
           step as ⟨s, hs⟩
           have hset : s.val = t_cur.val.set j.val 0#u64 := by
-            generalize (0#u64 : Entry64) = z at hs ⊢; simp [hs, Slice.set, Slice.setAtNat]
+            rw [hz0] at hs; simp [hs, Slice.set, Slice.setAtNat]
           step as ⟨b2, hb2⟩
           by_cases hb2t : b2 = true
           · rw [ite_eq_left_iff.mpr (fun h => absurd hb2t h)]
@@ -933,6 +1105,205 @@ theorem entry32_owns_frame_spec (e : Entry32) :
 -- 9. 32-bit Legacy `share_and_copy_e32`, `cow_leaf_e32`, `free_leaf_table_e32`
 -- ============================================================================
 
+-- `@[step]` specs for `Entry32.Insts.Paging_coreEntry` default trait methods.
+-- `@[step]` specs for `Entry32.Insts.Paging_coreEntry` methods
+set_option allowUnsafeReducibility true in
+attribute [local semireducible] Entry32.Insts.Paging_coreEntry
+
+@[step] theorem entry32_inst_is_pae_spec :
+    Entry32.Insts.Paging_coreEntry.is_pae ⦃ b => b = false ⦄ := by
+  simp [Entry32.Insts.Paging_coreEntry.is_pae, WP.spec_ok]
+
+@[step] theorem entry32_inst_raw_spec (e : Entry32) :
+    Entry32.Insts.Paging_coreEntry.raw e ⦃ r => r.bv = BitVec.setWidth 64 e.bv ⦄ := by
+  unfold Entry32.Insts.Paging_coreEntry.raw
+  step*
+
+@[step] theorem entry32_inst_from_raw_spec (v : Std.U64) :
+    Entry32.Insts.Paging_coreEntry.from_raw v ⦃ e => e.bv = BitVec.setWidth 32 v.bv ⦄ := by
+  unfold Entry32.Insts.Paging_coreEntry.from_raw
+  step*
+
+@[step] theorem entry32_inst_addr_mask_spec :
+    Entry32.Insts.Paging_coreEntry.addr_mask ⦃ m => m.bv = 0xFFFF_F000#64 ⦄ := by
+  dsimp only [Entry32.Insts.Paging_coreEntry]
+  unfold Entry32.Insts.Paging_coreEntry.is_pae ADDR_MASK_32
+  simp [Std.bind_ok, WP.spec_ok]
+
+@[step] theorem entry32_inst_addr_spec (e : Entry32) :
+    Entry32.Insts.Paging_coreEntry.addr e ⦃ a =>
+      a.bv = BitVec.setWidth 64 e.bv &&& 0xFFFF_F000#64 ⦄ := by
+  dsimp only [Entry32.Insts.Paging_coreEntry]
+  unfold Entry32.Insts.Paging_coreEntry.is_pae ADDR_MASK_32
+  simp only [Bool.false_eq_true, ↓reduceIte, Std.bind_ok]
+  step*
+  simp_all [UScalar.bv_and]
+
+@[step] theorem entry32_inst_page_spec (e : Entry32) :
+    Entry32.Insts.Paging_coreEntry.page e ⦃ p =>
+      p.bv = entry32PageNum e ⦄ := by
+  unfold entry32PageNum
+  dsimp only [Entry32.Insts.Paging_coreEntry]
+  unfold Entry32.Insts.Paging_coreEntry.is_pae ADDR_MASK_32
+  simp only [Bool.false_eq_true, ↓reduceIte, Std.bind_ok]
+  step as ⟨r, hr⟩
+  step as ⟨p, _, hp⟩
+  simp [hp, UScalar.bv_and, hr]
+
+@[step] theorem entry32_inst_present_spec (e : Entry32) :
+    Entry32.Insts.Paging_coreEntry.present e ⦃ b =>
+      b = ((e.bv &&& 0x1#32) != 0#32) ⦄ := by
+  dsimp only [Entry32.Insts.Paging_coreEntry]
+  step*
+  by_cases heq : i2 = 0#u64
+  · have hbv : U32.bv e &&& 0x1#32 = 0#32 := by
+      have h64 : BitVec.setWidth 64 (U32.bv e) &&& 1#64 = 0#64 := by
+        simpa [i2_post1, i_post, i1_post] using (u64_eq_zero_iff_bv i2).mp heq
+      generalize U32.bv e = x at h64 ⊢; clear * - h64; bv_decide
+    simp [heq, hbv]
+  · have hbv : U32.bv e &&& 0x1#32 ≠ 0#32 := by
+      intro hc; apply heq
+      have h64 : i2.bv = 0#64 := by
+        simp only [i2_post1, i_post, i1_post]
+        generalize U32.bv e = x at hc ⊢; clear * - hc; bv_decide
+      exact (u64_eq_zero_iff_bv i2).mpr h64
+    rw [bne_iff_ne.mpr heq, bne_iff_ne.mpr hbv]
+
+@[step] theorem entry32_inst_is_no_access_spec (e : Entry32) :
+    Entry32.Insts.Paging_coreEntry.is_no_access_entry e ⦃ b =>
+      b = ((e.bv &&& 0x400#32) != 0#32) ⦄ := by
+  dsimp only [Entry32.Insts.Paging_coreEntry]
+  step*
+  by_cases heq : i2 = 0#u64
+  · have hbv : U32.bv e &&& 0x400#32 = 0#32 := by
+      have h64 : BitVec.setWidth 64 (U32.bv e) &&& 0x400#64 = 0#64 := by
+        simpa [i2_post1, i_post, i1_post] using (u64_eq_zero_iff_bv i2).mp heq
+      generalize U32.bv e = x at h64 ⊢; clear * - h64; bv_decide
+    simp [heq, hbv]
+  · have hbv : U32.bv e &&& 0x400#32 ≠ 0#32 := by
+      intro hc; apply heq
+      have h64 : i2.bv = 0#64 := by
+        simp only [i2_post1, i_post, i1_post]
+        generalize U32.bv e = x at hc ⊢; clear * - hc; bv_decide
+      exact (u64_eq_zero_iff_bv i2).mpr h64
+    rw [bne_iff_ne.mpr heq, bne_iff_ne.mpr hbv]
+
+@[step] theorem entry32_inst_is_foreign_spec (e : Entry32) :
+    Entry32.Insts.Paging_coreEntry.is_foreign_entry e ⦃ b =>
+      b = ((e.bv &&& 0x800#32) != 0#32) ⦄ := by
+  dsimp only [Entry32.Insts.Paging_coreEntry]
+  step*
+  by_cases heq : i2 = 0#u64
+  · have hbv : U32.bv e &&& 0x800#32 = 0#32 := by
+      have h64 : BitVec.setWidth 64 (U32.bv e) &&& 0x800#64 = 0#64 := by
+        simpa [i2_post1, i_post, i1_post] using (u64_eq_zero_iff_bv i2).mp heq
+      generalize U32.bv e = x at h64 ⊢; clear * - h64; bv_decide
+    simp [heq, hbv]
+  · have hbv : U32.bv e &&& 0x800#32 ≠ 0#32 := by
+      intro hc; apply heq
+      have h64 : i2.bv = 0#64 := by
+        simp only [i2_post1, i_post, i1_post]
+        generalize U32.bv e = x at hc ⊢; clear * - hc; bv_decide
+      exact (u64_eq_zero_iff_bv i2).mpr h64
+    rw [bne_iff_ne.mpr heq, bne_iff_ne.mpr hbv]
+
+@[step] theorem entry32_inst_owns_frame_spec (e : Entry32) :
+    Entry32.Insts.Paging_coreEntry.owns_frame_entry e ⦃ b =>
+      b = entry32Owns e ⦄ := by
+  unfold entry32Owns
+  dsimp only [Entry32.Insts.Paging_coreEntry]
+  step as ⟨r1, hr1⟩
+  step as ⟨f1, hf1⟩
+  step as ⟨a1, _, ha1⟩
+  by_cases h1 : (a1 != 0#u64) = true
+  · rw [ite_eq_left_iff.mpr (fun h => absurd h1 h)]
+    have h1bv : e.bv &&& 1#32 ≠ 0#32 := by
+      have hne : a1 ≠ 0#u64 := by simpa [bne_iff_ne] using h1
+      intro hc; apply hne
+      have h64 : a1.bv = 0#64 := by
+        simp only [ha1, hr1, hf1]; clear * - hc; bv_decide
+      exact (u64_eq_zero_iff_bv a1).mpr h64
+    step as ⟨r2, hr2⟩
+    step as ⟨f2, hf2⟩
+    step as ⟨a2, _, ha2⟩
+    simp only [u64_decide_not_bne_zero, ha2, hr2, hf2]
+    clear * - h1bv; bv_decide
+  · rw [ite_eq_right_iff.mpr (fun h => absurd h h1)]
+    have h1bv : e.bv &&& 1#32 = 0#32 := by
+      have heq : a1 = 0#u64 := by scalar_tac
+      have h64 : BitVec.setWidth 64 e.bv &&& 1#64 = 0#64 := by
+        simpa [ha1, hr1, hf1] using (u64_eq_zero_iff_bv a1).mp heq
+      clear * - h64; bv_decide
+    step as ⟨r2, hr2⟩
+    step as ⟨f2, hf2⟩
+    step as ⟨a2, _, ha2⟩
+    by_cases h2 : (a2 != 0#u64) = true
+    · rw [ite_eq_left_iff.mpr (fun h => absurd h2 h)]
+      have h2bv : e.bv &&& 1024#32 ≠ 0#32 := by
+        have hne : a2 ≠ 0#u64 := by simpa [bne_iff_ne] using h2
+        intro hc; apply hne
+        have h64 : a2.bv = 0#64 := by
+          simp only [ha2, hr2, hf2]; clear * - hc; bv_decide
+        exact (u64_eq_zero_iff_bv a2).mpr h64
+      step as ⟨r3, hr3⟩
+      step as ⟨f3, hf3⟩
+      step as ⟨a3, _, ha3⟩
+      simp only [u64_decide_not_bne_zero, ha3, hr3, hf3]
+      clear * - h1bv h2bv; bv_decide
+    · rw [ite_eq_right_iff.mpr (fun h => absurd h h2)]
+      simp only [WP.spec_ok]
+      have h2bv : e.bv &&& 1024#32 = 0#32 := by
+        have heq : a2 = 0#u64 := by scalar_tac
+        have h64 : BitVec.setWidth 64 e.bv &&& 1024#64 = 0#64 := by
+          simpa [ha2, hr2, hf2] using (u64_eq_zero_iff_bv a2).mp heq
+        clear * - h64; bv_decide
+      clear * - h1bv h2bv; bv_decide
+
+@[step] theorem entry32_inst_clear_hw_writable_spec (e : Entry32) :
+    Entry32.Insts.Paging_coreEntry.clear_hw_writable_entry e ⦃ e' =>
+      (e'.bv &&& 0x2#32) = 0#32 ∧
+      ((e'.bv &&& 0xFFFF_F000#32) >>> 12) = ((e.bv &&& 0xFFFF_F000#32) >>> 12) ∧
+      (e'.bv &&& 0x0E05#32) = (e.bv &&& 0x0E05#32) ⦄ := by
+  dsimp only [Entry32.Insts.Paging_coreEntry]
+  step*
+  have hbv : e'.bv = BitVec.setWidth 32 (BitVec.setWidth 64 e.bv &&& ~~~0x2#64) := by
+    simp [UScalar.bv_not, *]
+  rw [hbv]; generalize e.bv = x; clear * -; bv_decide
+
+@[step] theorem entry32_inst_with_hw_writable_spec (e : Entry32) :
+    Entry32.Insts.Paging_coreEntry.with_hw_writable_entry e ⦃ e' =>
+      (e'.bv &&& 0x2#32) = 0x2#32 ∧
+      ((e'.bv &&& 0xFFFF_F000#32) >>> 12) = ((e.bv &&& 0xFFFF_F000#32) >>> 12) ∧
+      (e'.bv &&& 0x0E05#32) = (e.bv &&& 0x0E05#32) ⦄ := by
+  dsimp only [Entry32.Insts.Paging_coreEntry]
+  step*
+  have hbv : e'.bv = BitVec.setWidth 32 (BitVec.setWidth 64 e.bv ||| 0x2#64) := by
+    simp [*]
+  rw [hbv]; generalize e.bv = x; clear * -; bv_decide
+
+@[step] theorem entry32_inst_remap_writable_spec (e : Entry32) (new_phys : Std.U64)
+    (hphys : new_phys.bv < 0x10_0000#64) :
+    Entry32.Insts.Paging_coreEntry.remap_writable_entry e new_phys ⦃ e' =>
+      entry32PageNum e' = new_phys.bv ∧
+      (e'.bv &&& 0x2#32) = 0x2#32 ∧
+      (e'.bv &&& 0x800#32) = 0#32 ∧
+      (e'.bv &&& 0x0605#32) = (e.bv &&& 0x0605#32) ⦄ := by
+  unfold entry32PageNum
+  dsimp only [Entry32.Insts.Paging_coreEntry]
+  unfold Entry32.Insts.Paging_coreEntry.is_pae ADDR_MASK_32
+  simp only [Bool.false_eq_true, ↓reduceIte, Std.bind_ok]
+  step*
+  have hmask : (UScalar.ofNatCore (ty := .U64) 4294963200 (by decide)).bv = 0xFFFF_F000#64 := rfl
+  simp only [UScalar.bv_not, *]
+  clear * - hphys
+  bv_decide
+
+@[step] theorem entry32_inst_default_spec :
+    Entry32.Insts.Paging_coreEntry.coredefaultDefaultInst.default ⦃ e => e = 0#u32 ⦄ := by
+  dsimp only [Entry32.Insts.Paging_coreEntry, Entry32.Insts.CoreDefaultDefault,
+    Entry32.Insts.CoreDefaultDefault.default]
+  simp only [WP.spec_ok]; rfl
+
 theorem share_and_copy_e32_spec
     {H : Type _} (ops : ShareOps H)
     (refcount : H → BitVec 64 → Nat)
@@ -941,7 +1312,7 @@ theorem share_and_copy_e32_spec
         ∀ f, refcount hw' f = refcount hw f + (if f = p.bv then 1 else 0) ⦄)
     (src dst : Slice Entry32) (hw : H)
     (hlen : src.length = dst.length) :
-    share_and_copy_e32 ops src dst hw ⦃ (src', dst', hw') =>
+    share_and_copy Entry32.Insts.Paging_coreEntry ops src dst hw ⦃ (src', dst', hw') =>
       src'.length = src.length ∧
       dst'.length = dst.length ∧
       (∀ k, k < src.length →
@@ -953,7 +1324,7 @@ theorem share_and_copy_e32_spec
             ((src.val[k]!.bv &&& 0xFFFF_F000#32) >>> 12) ∧
           (src'.val[k]!.bv &&& 0x0E05#32) = (src.val[k]!.bv &&& 0x0E05#32))) ∧
       (∀ f, refcount hw' f = refcount hw f + ownedCountPrefix32 src.val src.length f) ⦄ := by
-  unfold share_and_copy_e32 share_and_copy_e32_loop
+  unfold share_and_copy share_and_copy_loop
   have hnotlt : ¬(src.len < dst.len) := by scalar_tac
   simp only [hnotlt, ↓reduceIte, Std.bind_ok]
   have hlenEq : dst.len.val = src.length := by scalar_tac
@@ -975,7 +1346,7 @@ theorem share_and_copy_e32_spec
           (s.val[k]!.bv &&& 0x0E05#32) = (src.val[k]!.bv &&& 0x0E05#32))) ∧
       (∀ f, refcount h f = refcount hw f + ownedCountPrefix32 src.val i.val f))
   · intro ⟨src_cur, dst_cur, hw_cur, i⟩ ⟨hile, hslen, hdlen, hrem, hdone, href⟩
-    unfold share_and_copy_e32_loop.body
+    unfold share_and_copy_loop.body
     step*
     · have hi_lt : i.val < src.length := by have : i.val < dst.len.val := ‹i < dst.len›; omega
       have hs_lt : i.val < src_cur.val.length := by change i.val < src_cur.length; omega
@@ -1084,7 +1455,7 @@ theorem cow_leaf_e32_spec
         allocsOf hw' = allocsOf hw ∧
         (∀ f, releasesOf hw' f = releasesOf hw f + (if f = p.bv then 1 else 0)) ⦄)
     (slot : Entry32) (hw : H) :
-    cow_leaf_e32 ops slot hw ⦃ (slot', hw') =>
+    cow_leaf Entry32.Insts.Paging_coreEntry ops slot hw ⦃ (slot', hw') =>
       let old_phys := entry32PageNum slot
       (slot'.bv &&& 0x2#32) = 0x2#32 ∧
       (slot'.bv &&& 0x0605#32) = (slot.bv &&& 0x0605#32) ∧
@@ -1097,7 +1468,7 @@ theorem cow_leaf_e32_spec
         allocsOf hw' = allocsOf hw + 1 ∧
         (∀ f, releasesOf hw' f = releasesOf hw f +
           (if entry32Owns slot && (f == old_phys) then 1 else 0))) ⦄ := by
-  unfold cow_leaf_e32
+  unfold cow_leaf
   step as ⟨old_phys, hold_phys⟩
   step as ⟨r, hr⟩
   by_cases hr1 : r = 1#u32
@@ -1180,14 +1551,14 @@ theorem free_leaf_table_e32_spec
       ops.release_page hw p ⦃ hw' =>
         ∀ f, releasesOf hw' f = releasesOf hw f + (if f = p.bv then 1 else 0) ⦄)
     (table : Slice Entry32) (hw : H) :
-    free_leaf_table_e32 ops table hw ⦃ (table', hw') =>
+    free_leaf_table Entry32.Insts.Paging_coreEntry ops table hw ⦃ (table', hw') =>
       table'.length = table.length ∧
       (∀ k, k < table.length →
         entry32Owns table'.val[k]! = false ∧
         (((table.val[k]!.bv &&& 0x1#32) ≠ 0#32 ∨ (table.val[k]!.bv &&& 0x400#32) ≠ 0#32) →
           table'.val[k]! = 0#u32)) ∧
       (∀ f, releasesOf hw' f = releasesOf hw f + ownedCountPrefix32 table.val table.length f) ⦄ := by
-  unfold free_leaf_table_e32 free_leaf_table_e32_loop
+  unfold free_leaf_table free_leaf_table_loop
   apply loop.spec_decr_nat
     (measure := fun ((_, _, j) : Slice Entry32 × H × Std.Usize) => table.length - j.val)
     (inv := fun ((t, h, j) : Slice Entry32 × H × Std.Usize) =>
@@ -1200,7 +1571,7 @@ theorem free_leaf_table_e32_spec
           t.val[k]! = 0#u32)) ∧
       (∀ f, releasesOf h f = releasesOf hw f + ownedCountPrefix32 table.val j.val f))
   · intro ⟨t_cur, hw_cur, j⟩ ⟨hjle, htlen, hrem, hdone, hrel⟩
-    unfold free_leaf_table_e32_loop.body
+    unfold free_leaf_table_loop.body
     dsimp only
     by_cases hjlt : j < t_cur.len
     · simp only [hjlt, ↓reduceIte]
@@ -1217,9 +1588,10 @@ theorem free_leaf_table_e32_spec
       step as ⟨b, hb⟩
       by_cases hbt : b = true
       · simp only [hbt, ↓reduceIte]
+        step as ⟨z0, hz0⟩
         step as ⟨s, hs⟩
         have hset : s.val = t_cur.val.set j.val 0#u32 := by
-          generalize (0#u32 : Entry32) = z at hs ⊢; simp [hs, Slice.set, Slice.setAtNat]
+          rw [hz0] at hs; simp [hs, Slice.set, Slice.setAtNat]
         step as ⟨b1, hb1⟩
         by_cases hb1t : b1 = true
         · rw [ite_eq_left_iff.mpr (fun h => absurd hb1t h)]
@@ -1272,9 +1644,10 @@ theorem free_leaf_table_e32_spec
         step as ⟨b1, hb1⟩
         by_cases hb1t : b1 = true
         · rw [ite_eq_left_iff.mpr (fun h => absurd hb1t h)]
+          step as ⟨z0, hz0⟩
           step as ⟨s, hs⟩
           have hset : s.val = t_cur.val.set j.val 0#u32 := by
-            generalize (0#u32 : Entry32) = z at hs ⊢; simp [hs, Slice.set, Slice.setAtNat]
+            rw [hz0] at hs; simp [hs, Slice.set, Slice.setAtNat]
           step as ⟨b2, hb2⟩
           by_cases hb2t : b2 = true
           · rw [ite_eq_left_iff.mpr (fun h => absurd hb2t h)]

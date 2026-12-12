@@ -48,6 +48,70 @@ private def mkPhysU64 (b : BitVec 64) : Std.U64 :=
 @[local step] private theorem flags_NO_EXECUTE_spec : flags.NO_EXECUTE ⦃ v => v.bv = (1#64 <<< 63) ⦄ := by
   unfold flags.NO_EXECUTE; step*
 
+set_option allowUnsafeReducibility true in
+attribute [local semireducible] Entry64.Insts.Paging_coreEntry Entry32.Insts.Paging_coreEntry
+
+@[local step] private theorem entry32_proj_is_pae :
+    (Entry32.Insts.Paging_coreEntry).is_pae ⦃ b => b = false ⦄ := entry32_inst_is_pae_spec
+@[local step] private theorem entry32_proj_raw (e : Entry32) :
+    (Entry32.Insts.Paging_coreEntry).raw e ⦃ r => r.bv = BitVec.setWidth 64 e.bv ⦄ := entry32_inst_raw_spec e
+@[local step] private theorem entry32_proj_from_raw (v : Std.U64) :
+    (Entry32.Insts.Paging_coreEntry).from_raw v ⦃ e => e.bv = BitVec.setWidth 32 v.bv ⦄ := entry32_inst_from_raw_spec v
+@[local step] private theorem entry64_proj_is_pae :
+    (Entry64.Insts.Paging_coreEntry).is_pae ⦃ b => b = true ⦄ := entry64_inst_is_pae_spec
+@[local step] private theorem entry64_proj_raw (e : Entry64) :
+    (Entry64.Insts.Paging_coreEntry).raw e ⦃ r => r = e ⦄ := entry64_inst_raw_spec e
+@[local step] private theorem entry64_proj_from_raw (v : Std.U64) :
+    (Entry64.Insts.Paging_coreEntry).from_raw v ⦃ e => e = v ⦄ := entry64_inst_from_raw_spec v
+
+@[local step] private theorem entry32_inst_epp_spec :
+    Entry32.Insts.Paging_coreEntry.epp ⦃ n => n = 1024#usize ⦄ := by
+  dsimp only [Entry32.Insts.Paging_coreEntry]
+  unfold Entry32.Insts.Paging_coreEntry.is_pae
+  simp [Std.bind_ok, WP.spec_ok]
+
+@[local step] private theorem entry64_inst_epp_spec :
+    Entry64.Insts.Paging_coreEntry.epp ⦃ n => n = 512#usize ⦄ := by
+  dsimp only [Entry64.Insts.Paging_coreEntry]
+  unfold Entry64.Insts.Paging_coreEntry.is_pae
+  simp [Std.bind_ok, WP.spec_ok]
+
+@[local step] private theorem entry32_inst_hw_writable_spec (e : Entry32) :
+    Entry32.Insts.Paging_coreEntry.hw_writable e ⦃ b =>
+      b = ((e.bv &&& 0x2#32) != 0#32) ⦄ := by
+  dsimp only [Entry32.Insts.Paging_coreEntry]
+  step*
+  by_cases heq : i2 = 0#u64
+  · have hbv : U32.bv e &&& 0x2#32 = 0#32 := by
+      have h64 : BitVec.setWidth 64 (U32.bv e) &&& 2#64 = 0#64 := by
+        have hz : i2.bv = 0#64 := by subst heq; rfl
+        simpa [i2_post1, i_post, i1_post] using hz
+      generalize U32.bv e = x at h64 ⊢; clear * - h64; bv_decide
+    simp [heq, hbv]
+  · have hbv : U32.bv e &&& 0x2#32 ≠ 0#32 := by
+      intro hc; apply heq
+      have h64 : i2.bv = 0#64 := by
+        simp only [i2_post1, i_post, i1_post]
+        generalize U32.bv e = x at hc ⊢; clear * - hc; bv_decide
+      cases i2; simp_all [UScalar.ofNatCore]
+    rw [bne_iff_ne.mpr heq, bne_iff_ne.mpr hbv]
+
+@[local step] private theorem entry64_inst_hw_writable_spec (e : Entry64) :
+    Entry64.Insts.Paging_coreEntry.hw_writable e ⦃ b =>
+      b = ((e.bv &&& 0x2#64) != 0#64) ⦄ := by
+  dsimp only [Entry64.Insts.Paging_coreEntry]
+  step*
+  by_cases heq : i2 = 0#u64
+  · have hbv : U64.bv e &&& 0x2#64 = 0#64 := by
+      have hz : i2.bv = 0#64 := by subst heq; rfl
+      simpa [i2_post1, i_post, i1_post] using hz
+    simp [heq, hbv]
+  · have hbv : U64.bv e &&& 0x2#64 ≠ 0#64 := by
+      intro hc; apply heq
+      have h64 : i2.bv = 0#64 := by simpa [i2_post1, i_post, i1_post] using hc
+      cases i2; simp_all [UScalar.ofNatCore]
+    rw [bne_iff_ne.mpr heq, bne_iff_ne.mpr hbv]
+
 private theorem rec_idx_legacy :
     recursive_idx_for_mode 2#usize 1024#usize ⦃ r => r = 0xC0300#usize ⦄ := by
   have h := recursive_idx_for_mode_spec 2#usize 1024#usize (Or.inl ⟨rfl, rfl⟩)
@@ -87,13 +151,13 @@ private theorem root_base_pae :
 -- ============================================================================
 
 theorem build_kernel_entry_e32_spec (ppage extra_flags : Std.U64) (is_mmio : Bool) :
-    build_kernel_entry_e32 ppage extra_flags is_mmio ⦃ e =>
+    build_kernel_entry Entry32.Insts.Paging_coreEntry ppage extra_flags is_mmio ⦃ e =>
       (e.bv &&& 0x4#32) = 0#32 ∧
       (is_mmio = false →
         (e.bv &&& 0x1#32) = 0x1#32 ∧
         (e.bv &&& 0x2#32) = 0x2#32 ∧
         (e.bv &&& 0x800#32) = 0x800#32) ⦄ := by
-  unfold build_kernel_entry_e32
+  unfold build_kernel_entry
   cases is_mmio with
   | true =>
     simp only [↓reduceIte]
@@ -102,19 +166,19 @@ theorem build_kernel_entry_e32_spec (ppage extra_flags : Std.U64) (is_mmio : Boo
     simp only [Bool.false_eq_true, ↓reduceIte]
     step*
     refine ⟨?_, ?_, ?_, ?_⟩
-    · simp only [UScalar.bv_not, UScalar.cast, UScalarTy.numBits, *]; bv_decide
-    · simp only [UScalar.bv_not, UScalar.cast, UScalarTy.numBits, *]; bv_decide
-    · simp only [UScalar.bv_not, UScalar.cast, UScalarTy.numBits, *]; bv_decide
-    · simp only [UScalar.bv_not, UScalar.cast, UScalarTy.numBits, *]; bv_decide
+    · simp only [UScalar.bv_not, *]; bv_decide
+    · simp only [UScalar.bv_not, *]; bv_decide
+    · simp only [UScalar.bv_not, *]; bv_decide
+    · simp only [UScalar.bv_not, *]; bv_decide
 
 theorem build_kernel_entry_e64_spec (ppage extra_flags : Std.U64) (is_mmio : Bool) :
-    build_kernel_entry_e64 ppage extra_flags is_mmio ⦃ e =>
+    build_kernel_entry Entry64.Insts.Paging_coreEntry ppage extra_flags is_mmio ⦃ e =>
       (e.bv &&& 0x4#64) = 0#64 ∧
       (is_mmio = false →
         (e.bv &&& 0x1#64) = 0x1#64 ∧
         (e.bv &&& 0x2#64) = 0x2#64 ∧
         (e.bv &&& 0x800#64) = 0x800#64) ⦄ := by
-  unfold build_kernel_entry_e64
+  unfold build_kernel_entry
   cases is_mmio with
   | true =>
     simp only [↓reduceIte]
@@ -123,10 +187,10 @@ theorem build_kernel_entry_e64_spec (ppage extra_flags : Std.U64) (is_mmio : Boo
     simp only [Bool.false_eq_true, ↓reduceIte]
     step*
     refine ⟨?_, ?_, ?_, ?_⟩
-    · simp only [UScalar.bv_not, *]; bv_decide
-    · simp only [UScalar.bv_not, *]; bv_decide
-    · simp only [UScalar.bv_not, *]; bv_decide
-    · simp only [UScalar.bv_not, *]; bv_decide
+    · subst_vars; simp only [UScalar.bv_not, *]; bv_decide
+    · subst_vars; simp only [UScalar.bv_not, *]; bv_decide
+    · subst_vars; simp only [UScalar.bv_not, *]; bv_decide
+    · subst_vars; simp only [UScalar.bv_not, *]; bv_decide
 
 -- ============================================================================
 -- 2. Kernel W^X Hardening (`harden_kernel_e32` / `harden_kernel_e64`)
@@ -140,15 +204,13 @@ def tlbMmuOps : TlbOps TlbMmuState where
 
 private theorem harden_e32_loop0_spec
     (entries : Slice Entry32) (text_start text_end : Std.Usize)
-    (rw_mask soft_ro : Std.U32)
-    (hrw : rw_mask.bv = ~~~0x2#32) (hsr : soft_ro.bv = 0x200#32)
     (hle : text_start.val ≤ text_end.val) (hlen : text_end.val ≤ entries.length) :
-    harden_kernel_e32_loop0 entries text_end rw_mask soft_ro text_start ⦃ e' =>
+    harden_kernel_loop0 Entry32.Insts.Paging_coreEntry entries text_end text_start ⦃ e' =>
       e'.length = entries.length ∧
       (∀ k, text_start.val ≤ k → k < text_end.val →
         (e'.val[k]!.bv &&& 0x2#32) = 0#32 ∧ (e'.val[k]!.bv &&& 0x200#32) = 0x200#32) ∧
       (∀ k, k < text_start.val ∨ text_end.val ≤ k → k < entries.length → e'.val[k]! = entries.val[k]!) ⦄ := by
-  unfold harden_kernel_e32_loop0
+  unfold harden_kernel_loop0
   apply loop.spec_decr_nat
     (measure := fun ((_, i) : Slice Entry32 × Std.Usize) => text_end.val - i.val)
     (inv := fun ((e, i) : Slice Entry32 × Std.Usize) =>
@@ -158,7 +220,7 @@ private theorem harden_e32_loop0_spec
         (e.val[k]!.bv &&& 0x2#32) = 0#32 ∧ (e.val[k]!.bv &&& 0x200#32) = 0x200#32) ∧
       (∀ k, k < text_start.val ∨ i.val ≤ k → k < entries.length → e.val[k]! = entries.val[k]!))
   · intro ⟨e, i⟩ ⟨hge, hile, helen, hdone, hrest⟩
-    unfold harden_kernel_e32_loop0.body
+    unfold harden_kernel_loop0.body
     dsimp only
     by_cases hlt : i < text_end
     · simp only [hlt, ↓reduceIte]
@@ -166,20 +228,16 @@ private theorem harden_e32_loop0_spec
       have hi_e : i < e.len := by scalar_tac
       have hi_len : i.val < e.val.length := by change i.val < e.length; omega
       simp only [hi_e, ↓reduceIte]
-      step as ⟨cur, _⟩
-      step as ⟨i2, _, hi2_bv⟩
-      step as ⟨i3, _, hi3_bv⟩
-      step as ⟨s, s_post⟩
-      step as ⟨i4, hi4_post⟩
-      have hset : s.val = e.val.set i.val i3 := by simp [s_post, Slice.set, Slice.setAtNat]
-      have h3bv : i3.bv = (cur.bv &&& ~~~0x2#32) ||| 0x200#32 :=
-        hi3_bv.trans (by rw [hi2_bv]; exact congrArg₂ (· ||| ·) (congrArg (cur.bv &&& ·) hrw) hsr)
+      step*
+      have hset : s.val = e.val.set i.val t1 := by simp [s_post, Slice.set, Slice.setAtNat]
+      have hbv : t1.bv = BitVec.setWidth 32 ((BitVec.setWidth 64 t.bv &&& ~~~0x2#64) ||| 0x200#64) := by
+        simp only [UScalar.bv_not, *]
       refine ⟨by omega, by omega, by simpa [s_post], ?_, ?_, by omega⟩
       · intro k hk1 hk2
         by_cases hki : k = i.val
         · subst hki
           rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_self hi_len, Option.getD_some]
-          refine ⟨by rw [h3bv]; bv_decide, by rw [h3bv]; bv_decide⟩
+          refine ⟨by rw [hbv]; bv_decide, by rw [hbv]; bv_decide⟩
         · rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hki),
               ← List.getElem!_eq_getElem?_getD]
           exact hdone k hk1 (by omega)
@@ -195,15 +253,13 @@ private theorem harden_e32_loop0_spec
 
 private theorem harden_e32_loop1_spec
     (entries : Slice Entry32) (text_end rodata_end : Std.Usize)
-    (rw_mask soft_ro : Std.U32)
-    (hrw : rw_mask.bv = ~~~0x2#32) (hsr : soft_ro.bv = 0x200#32)
     (hle : text_end.val ≤ rodata_end.val) (hlen : rodata_end.val ≤ entries.length) :
-    harden_kernel_e32_loop1 entries rodata_end rw_mask soft_ro text_end ⦃ e' =>
+    harden_kernel_loop1 Entry32.Insts.Paging_coreEntry entries rodata_end false text_end ⦃ e' =>
       e'.length = entries.length ∧
       (∀ k, text_end.val ≤ k → k < rodata_end.val →
         (e'.val[k]!.bv &&& 0x2#32) = 0#32 ∧ (e'.val[k]!.bv &&& 0x200#32) = 0x200#32) ∧
       (∀ k, k < text_end.val ∨ rodata_end.val ≤ k → k < entries.length → e'.val[k]! = entries.val[k]!) ⦄ := by
-  unfold harden_kernel_e32_loop1
+  unfold harden_kernel_loop1
   apply loop.spec_decr_nat
     (measure := fun ((_, j) : Slice Entry32 × Std.Usize) => rodata_end.val - j.val)
     (inv := fun ((e, j) : Slice Entry32 × Std.Usize) =>
@@ -213,28 +269,24 @@ private theorem harden_e32_loop1_spec
         (e.val[k]!.bv &&& 0x2#32) = 0#32 ∧ (e.val[k]!.bv &&& 0x200#32) = 0x200#32) ∧
       (∀ k, k < text_end.val ∨ j.val ≤ k → k < entries.length → e.val[k]! = entries.val[k]!))
   · intro ⟨e, j⟩ ⟨hge, hjle, helen, hdone, hrest⟩
-    unfold harden_kernel_e32_loop1.body
+    unfold harden_kernel_loop1.body
     dsimp only
     by_cases hlt : j < rodata_end
     · simp only [hlt, ↓reduceIte]
       have hjlt : j.val < rodata_end.val := by scalar_tac
       have hj_e : j < e.len := by scalar_tac
       have hj_len : j.val < e.val.length := by change j.val < e.length; omega
-      simp only [hj_e, ↓reduceIte]
-      step as ⟨cur, _⟩
-      step as ⟨i1, _, hi1_bv⟩
-      step as ⟨i2, _, hi2_bv⟩
-      step as ⟨s, s_post⟩
-      step as ⟨j1, hj1_post⟩
-      have hset : s.val = e.val.set j.val i2 := by simp [s_post, Slice.set, Slice.setAtNat]
-      have h2bv : i2.bv = (cur.bv &&& ~~~0x2#32) ||| 0x200#32 :=
-        hi2_bv.trans (by rw [hi1_bv]; exact congrArg₂ (· ||| ·) (congrArg (cur.bv &&& ·) hrw) hsr)
+      simp only [hj_e, ↓reduceIte, Bool.false_eq_true, Std.bind_ok]
+      step*
+      have hset : s.val = e.val.set j.val t1 := by simp [s_post, Slice.set, Slice.setAtNat]
+      have hbv : t1.bv = BitVec.setWidth 32 ((BitVec.setWidth 64 t.bv &&& ~~~0x2#64) ||| 0x200#64) := by
+        simp only [UScalar.bv_not, *]
       refine ⟨by omega, by omega, by simpa [s_post], ?_, ?_, by omega⟩
       · intro k hk1 hk2
         by_cases hkj : k = j.val
         · subst hkj
           rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_self hj_len, Option.getD_some]
-          refine ⟨by rw [h2bv]; bv_decide, by rw [h2bv]; bv_decide⟩
+          refine ⟨by rw [hbv]; bv_decide, by rw [hbv]; bv_decide⟩
         · rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hkj),
               ← List.getElem!_eq_getElem?_getD]
           exact hdone k hk1 (by omega)
@@ -249,26 +301,21 @@ private theorem harden_e32_loop1_spec
   · exact ⟨Nat.le_refl _, hle, rfl, fun _ h1 h2 => by omega, fun _ _ _ => rfl⟩
 
 theorem harden_kernel_e32_spec
-    (entries : Slice Entry32) (text_start text_end rodata_end : Std.Usize) (hw : TlbMmuState)
+    (entries : Slice Entry32) (text_start text_end rodata_end data_start data_end : Std.Usize)
+    (nx : Bool) (hw : TlbMmuState)
     (h1 : text_start.val ≤ text_end.val) (h2 : text_end.val ≤ rodata_end.val)
     (hlen : rodata_end.val ≤ entries.length) :
-    harden_kernel_e32 tlbMmuOps entries text_start text_end rodata_end hw ⦃ (e', hw') =>
+    harden_kernel Entry32.Insts.Paging_coreEntry tlbMmuOps entries text_start text_end rodata_end data_start data_end nx hw ⦃ (e', hw') =>
       (∀ k, text_start.val ≤ k → k < rodata_end.val →
         (e'.val[k]!.bv &&& 0x2#32) = 0#32 ∧ (e'.val[k]!.bv &&& 0x200#32) = 0x200#32) ∧
       hw'.tlbCoherent = true ⦄ := by
-  unfold harden_kernel_e32 flags.READ_WRITE flags.SOFT_RO
-  step as ⟨i, hi_val, hi_bv⟩
-  step as ⟨i1, hi1⟩
-  step as ⟨rw_mask, hrw_mask⟩
-  step as ⟨i2, hi2_val, hi2_bv⟩
-  step as ⟨soft_ro, hsoft_ro⟩
-  have hrw : rw_mask.bv = ~~~0x2#32 := by
-    simp only [hrw_mask, hi1, UScalar.bv_not, UScalar.cast, UScalarTy.numBits, hi_bv]; rfl
-  have hsr : soft_ro.bv = 0x200#32 := by
-    simp only [hsoft_ro, UScalar.cast, UScalarTy.numBits, hi2_bv]; rfl
-  have hL0 := harden_e32_loop0_spec entries text_start text_end rw_mask soft_ro hrw hsr h1 (by omega)
+  unfold harden_kernel
+  have hL0 := harden_e32_loop0_spec entries text_start text_end h1 (by omega)
   step as ⟨e1, he1_len, he1_txt, _⟩
-  have hL1 := harden_e32_loop1_spec e1 text_end rodata_end rw_mask soft_ro hrw hsr h2 (by omega)
+  step as ⟨bpae, hbpae⟩
+  subst hbpae
+  simp only [Bool.false_eq_true, ↓reduceIte, Std.bind_ok]
+  have hL1 := harden_e32_loop1_spec e1 text_end rodata_end h2 (by omega)
   step as ⟨e2, _, he2_ro, he2_rest⟩
   simp only [tlbMmuOps, WP.spec_ok, Std.bind_ok]
   refine ⟨fun k hk1 hk2 => ?_, rfl⟩
@@ -280,12 +327,12 @@ theorem harden_kernel_e32_spec
 private theorem harden_e64_loop0_spec
     (entries : Slice Entry64) (text_start text_end : Std.Usize)
     (hle : text_start.val ≤ text_end.val) (hlen : text_end.val ≤ entries.length) :
-    harden_kernel_e64_loop0 entries text_end text_start ⦃ e' =>
+    harden_kernel_loop0 Entry64.Insts.Paging_coreEntry entries text_end text_start ⦃ e' =>
       e'.length = entries.length ∧
       (∀ k, text_start.val ≤ k → k < text_end.val →
         (e'.val[k]!.bv &&& 0x2#64) = 0#64 ∧ (e'.val[k]!.bv &&& 0x200#64) = 0x200#64) ∧
       (∀ k, k < text_start.val ∨ text_end.val ≤ k → k < entries.length → e'.val[k]! = entries.val[k]!) ⦄ := by
-  unfold harden_kernel_e64_loop0
+  unfold harden_kernel_loop0
   apply loop.spec_decr_nat
     (measure := fun ((_, i) : Slice Entry64 × Std.Usize) => text_end.val - i.val)
     (inv := fun ((e, i) : Slice Entry64 × Std.Usize) =>
@@ -295,7 +342,7 @@ private theorem harden_e64_loop0_spec
         (e.val[k]!.bv &&& 0x2#64) = 0#64 ∧ (e.val[k]!.bv &&& 0x200#64) = 0x200#64) ∧
       (∀ k, k < text_start.val ∨ i.val ≤ k → k < entries.length → e.val[k]! = entries.val[k]!))
   · intro ⟨e, i⟩ ⟨hge, hile, helen, hdone, hrest⟩
-    unfold harden_kernel_e64_loop0.body
+    unfold harden_kernel_loop0.body
     dsimp only
     by_cases hlt : i < text_end
     · simp only [hlt, ↓reduceIte]
@@ -303,24 +350,16 @@ private theorem harden_e64_loop0_spec
       have hi_e : i < e.len := by scalar_tac
       have hi_len : i.val < e.val.length := by change i.val < e.length; omega
       simp only [hi_e, ↓reduceIte]
-      unfold flags.READ_WRITE flags.SOFT_RO
-      step as ⟨cur, _⟩
-      step as ⟨i2, _, hi2_bv⟩
-      step as ⟨i3, hi3_post⟩
-      step as ⟨i4, _, hi4_bv⟩
-      step as ⟨i5, _, hi5_bv⟩
-      step as ⟨i6, _, hi6_bv⟩
-      step as ⟨s, s_post⟩
-      step as ⟨i7, hi7_post⟩
-      have hset : s.val = e.val.set i.val i6 := by simp [s_post, Slice.set, Slice.setAtNat]
-      have h6bv : i6.bv = (cur.bv &&& ~~~0x2#64) ||| 0x200#64 :=
-        hi6_bv.trans (by rw [hi4_bv, hi3_post, UScalar.bv_not, hi2_bv, hi5_bv]; rfl)
+      step*
+      have hset : s.val = e.val.set i.val t1 := by simp [s_post, Slice.set, Slice.setAtNat]
+      have hbv : t1.bv = (t.bv &&& ~~~0x2#64) ||| 0x200#64 := by
+        subst_vars; simp only [UScalar.bv_not, *]
       refine ⟨by omega, by omega, by simpa [s_post], ?_, ?_, by omega⟩
       · intro k hk1 hk2
         by_cases hki : k = i.val
         · subst hki
           rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_self hi_len, Option.getD_some]
-          refine ⟨by rw [h6bv]; bv_decide, by rw [h6bv]; bv_decide⟩
+          refine ⟨by rw [hbv]; bv_decide, by rw [hbv]; bv_decide⟩
         · rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hki),
               ← List.getElem!_eq_getElem?_getD]
           exact hdone k hk1 (by omega)
@@ -337,14 +376,14 @@ private theorem harden_e64_loop0_spec
 private theorem harden_e64_loop1_spec
     (entries : Slice Entry64) (text_end rodata_end : Std.Usize) (nx : Bool)
     (hle : text_end.val ≤ rodata_end.val) (hlen : rodata_end.val ≤ entries.length) :
-    harden_kernel_e64_loop1 entries rodata_end nx text_end ⦃ e' =>
+    harden_kernel_loop1 Entry64.Insts.Paging_coreEntry entries rodata_end nx text_end ⦃ e' =>
       e'.length = entries.length ∧
       (∀ k, text_end.val ≤ k → k < rodata_end.val →
         (e'.val[k]!.bv &&& 0x2#64) = 0#64 ∧
         (e'.val[k]!.bv &&& 0x200#64) = 0x200#64 ∧
         (nx = true → (e'.val[k]!.bv &&& (1#64 <<< 63)) = (1#64 <<< 63))) ∧
       (∀ k, k < text_end.val ∨ rodata_end.val ≤ k → k < entries.length → e'.val[k]! = entries.val[k]!) ⦄ := by
-  unfold harden_kernel_e64_loop1
+  unfold harden_kernel_loop1
   apply loop.spec_decr_nat
     (measure := fun ((_, j) : Slice Entry64 × Std.Usize) => rodata_end.val - j.val)
     (inv := fun ((e, j) : Slice Entry64 × Std.Usize) =>
@@ -356,7 +395,7 @@ private theorem harden_e64_loop1_spec
         (nx = true → (e.val[k]!.bv &&& (1#64 <<< 63)) = (1#64 <<< 63))) ∧
       (∀ k, k < text_end.val ∨ j.val ≤ k → k < entries.length → e.val[k]! = entries.val[k]!))
   · intro ⟨e, j⟩ ⟨hge, hjle, helen, hdone, hrest⟩
-    unfold harden_kernel_e64_loop1.body
+    unfold harden_kernel_loop1.body
     dsimp only
     by_cases hlt : j < rodata_end
     · simp only [hlt, ↓reduceIte]
@@ -364,30 +403,19 @@ private theorem harden_e64_loop1_spec
       have hj_e : j < e.len := by scalar_tac
       have hj_len : j.val < e.val.length := by change j.val < e.length; omega
       simp only [hj_e, ↓reduceIte]
-      unfold flags.READ_WRITE flags.SOFT_RO flags.NO_EXECUTE
-      step as ⟨cur, _⟩
-      step as ⟨i1, _, hi1_bv⟩
-      step as ⟨i2, hi2_post⟩
-      step as ⟨i3, _, hi3_bv⟩
-      step as ⟨i4, _, hi4_bv⟩
-      step as ⟨raw, _, hraw_bv⟩
       cases nx with
       | true =>
         simp only [↓reduceIte]
-        step as ⟨i5, _, hi5_bv⟩
-        step as ⟨s, s_post⟩
-        step as ⟨j1, hj1_post⟩
-        have hset : s.val = e.val.set j.val (raw ||| i5) := by
-          simp [s_post, Slice.set, Slice.setAtNat]
-        have hbv : (raw ||| i5).bv = ((cur.bv &&& ~~~0x2#64) ||| 0x200#64) ||| (1#64 <<< 63) := by
-          rw [UScalar.bv_or, hraw_bv, hi3_bv, hi2_post, UScalar.bv_not, hi1_bv, hi4_bv, hi5_bv]; rfl
+        step*
+        have hset : s.val = e.val.set j.val t1 := by simp [s_post, Slice.set, Slice.setAtNat]
+        have hbv : t1.bv = ((t.bv &&& ~~~0x2#64) ||| 0x200#64) ||| (1#64 <<< 63) := by
+          simp only [UScalar.bv_not, UScalar.bv_or, *]
         refine ⟨by omega, by omega, by simpa [s_post], ?_, ?_, by omega⟩
         · intro k hk1 hk2
           by_cases hkj : k = j.val
           · subst hkj
             rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_self hj_len, Option.getD_some]
-            have hbv' : U64.bv (raw ||| i5) = ((cur.bv &&& ~~~0x2#64) ||| 0x200#64) ||| (1#64 <<< 63) := hbv
-            refine ⟨by rw [hbv']; bv_decide, by rw [hbv']; bv_decide, by rw [hbv']; bv_decide⟩
+            refine ⟨by rw [hbv]; bv_decide, by rw [hbv]; bv_decide, by rw [hbv]; bv_decide⟩
           · rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hkj),
                 ← List.getElem!_eq_getElem?_getD]
             exact ⟨(hdone k hk1 (by omega)).1, (hdone k hk1 (by omega)).2.1, (hdone k hk1 (by omega)).2.2 rfl⟩
@@ -397,11 +425,10 @@ private theorem harden_e64_loop1_spec
           exact hrest k (by omega) hkl
       | false =>
         simp only [Bool.false_eq_true, ↓reduceIte, Std.bind_ok]
-        step as ⟨s, s_post⟩
-        step as ⟨j1, hj1_post⟩
-        have hset : s.val = e.val.set j.val raw := by simp [s_post, Slice.set, Slice.setAtNat]
-        have hbv : raw.bv = (cur.bv &&& ~~~0x2#64) ||| 0x200#64 :=
-          hraw_bv.trans (by rw [hi3_bv, hi2_post, UScalar.bv_not, hi1_bv, hi4_bv]; rfl)
+        step*
+        have hset : s.val = e.val.set j.val t1 := by simp [s_post, Slice.set, Slice.setAtNat]
+        have hbv : t1.bv = (t.bv &&& ~~~0x2#64) ||| 0x200#64 := by
+          subst_vars; simp only [UScalar.bv_not, *]
         refine ⟨by omega, by omega, by simpa [s_post], ?_, ?_, by omega⟩
         · intro k hk1 hk2
           by_cases hkj : k = j.val
@@ -424,12 +451,12 @@ private theorem harden_e64_loop1_spec
 private theorem harden_e64_loop2_spec
     (entries : Slice Entry64) (data_start data_end : Std.Usize)
     (hle : data_start.val ≤ data_end.val) (hlen : data_end.val ≤ entries.length) :
-    harden_kernel_e64_loop2 entries data_end data_start ⦃ e' =>
+    harden_kernel_loop2 Entry64.Insts.Paging_coreEntry entries data_end data_start ⦃ e' =>
       e'.length = entries.length ∧
       (∀ k, data_start.val ≤ k → k < data_end.val →
         (e'.val[k]!.bv &&& (1#64 <<< 63)) = (1#64 <<< 63)) ∧
       (∀ k, k < data_start.val ∨ data_end.val ≤ k → k < entries.length → e'.val[k]! = entries.val[k]!) ⦄ := by
-  unfold harden_kernel_e64_loop2
+  unfold harden_kernel_loop2
   apply loop.spec_decr_nat
     (measure := fun ((_, k) : Slice Entry64 × Std.Usize) => data_end.val - k.val)
     (inv := fun ((e, k) : Slice Entry64 × Std.Usize) =>
@@ -439,7 +466,7 @@ private theorem harden_e64_loop2_spec
         (e.val[m]!.bv &&& (1#64 <<< 63)) = (1#64 <<< 63)) ∧
       (∀ m, m < data_start.val ∨ k.val ≤ m → m < entries.length → e.val[m]! = entries.val[m]!))
   · intro ⟨e, k⟩ ⟨hge, hkle, helen, hdone, hrest⟩
-    unfold harden_kernel_e64_loop2.body
+    unfold harden_kernel_loop2.body
     dsimp only
     by_cases hlt : k < data_end
     · simp only [hlt, ↓reduceIte]
@@ -447,15 +474,10 @@ private theorem harden_e64_loop2_spec
       have hk_e : k < e.len := by scalar_tac
       have hk_len : k.val < e.val.length := by change k.val < e.length; omega
       simp only [hk_e, ↓reduceIte]
-      unfold flags.NO_EXECUTE
-      step as ⟨cur, _⟩
-      step as ⟨i1, _, hi1_bv⟩
-      step as ⟨i2, _, hi2_bv⟩
-      step as ⟨s, s_post⟩
-      step as ⟨k1, hk1_post⟩
-      have hset : s.val = e.val.set k.val i2 := by simp [s_post, Slice.set, Slice.setAtNat]
-      have hbv : i2.bv = cur.bv ||| (1#64 <<< 63) :=
-        hi2_bv.trans (by rw [hi1_bv]; rfl)
+      step*
+      have hset : s.val = e.val.set k.val t1 := by simp [s_post, Slice.set, Slice.setAtNat]
+      have hbv : t1.bv = t.bv ||| (1#64 <<< 63) := by
+        subst_vars; simp only [*]
       refine ⟨by omega, by omega, by simpa [s_post], ?_, ?_, by omega⟩
       · intro m hm1 hm2
         by_cases hmk : m = k.val
@@ -484,7 +506,7 @@ theorem harden_kernel_e64_spec
     (h3 : rodata_end.val ≤ data_start.val)
     (h4 : data_start.val ≤ data_end.val)
     (hlen : data_end.val ≤ entries.length) :
-    harden_kernel_e64 tlbMmuOps entries text_start text_end rodata_end data_start data_end nx hw ⦃ (e', hw') =>
+    harden_kernel Entry64.Insts.Paging_coreEntry tlbMmuOps entries text_start text_end rodata_end data_start data_end nx hw ⦃ (e', hw') =>
       (∀ k, text_start.val ≤ k → k < text_end.val →
         (e'.val[k]!.bv &&& 0x2#64) = 0#64 ∧ (e'.val[k]!.bv &&& 0x200#64) = 0x200#64) ∧
       (∀ k, text_end.val ≤ k → k < rodata_end.val →
@@ -494,9 +516,12 @@ theorem harden_kernel_e64_spec
       (nx = true → ∀ k, data_start.val ≤ k → k < data_end.val →
         (e'.val[k]!.bv &&& (1#64 <<< 63)) = (1#64 <<< 63)) ∧
       hw'.tlbCoherent = true ⦄ := by
-  unfold harden_kernel_e64
+  unfold harden_kernel
   have hL0 := harden_e64_loop0_spec entries text_start text_end h1 (by omega)
   step as ⟨e1, he1_len, he1_txt, _⟩
+  step as ⟨bpae, hbpae⟩
+  subst hbpae
+  simp only [↓reduceIte, Std.bind_ok]
   have hL1 := harden_e64_loop1_spec e1 text_end rodata_end nx h2 (by omega)
   step as ⟨e2, he2_len, he2_ro, he2_rest⟩
   cases nx with
@@ -529,7 +554,8 @@ structure LowMmu32 where
   nextFree    : BitVec 64
   tlbCoherent : Bool
 
-def lowMmuOps32 : LowOps32 LowMmu32 where
+def lowMmuOps32 : LowOps LowMmu32 Entry32 where
+  EntryInst := Entry32.Insts.Paging_coreEntry
   read_entry := fun hw idx => ok (hw.entries idx.val)
   write_entry := fun hw idx e =>
     ok { hw with
@@ -581,7 +607,8 @@ structure LowMmu64 where
   nextFree    : BitVec 64
   tlbCoherent : Bool
 
-def lowMmuOps64 : LowOps64 LowMmu64 where
+def lowMmuOps64 : LowOps LowMmu64 Entry64 where
+  EntryInst := Entry64.Insts.Paging_coreEntry
   read_entry := fun hw idx => ok (hw.entries idx.val)
   write_entry := fun hw idx e =>
     ok { hw with
@@ -632,38 +659,41 @@ def lowMmuOps64 : LowOps64 LowMmu64 where
 -- ============================================================================
 
 private theorem entry32_with_hw_writable_bit (e : Entry32) :
-    Entry32.with_hw_writable e ⦃ e' => (e'.bv &&& 0x2#32) = 0x2#32 ⦄ := by
-  unfold Entry32.with_hw_writable
-  step*
-  simp only [UScalar.cast, UScalarTy.numBits, *]; bv_decide
+    Entry32.Insts.Paging_coreEntry.with_hw_writable_entry e ⦃ e' => (e'.bv &&& 0x2#32) = 0x2#32 ⦄ := by
+  have h := entry32_inst_with_hw_writable_spec e
+  exact WP.spec_mono h (fun _ h' => h'.1)
 
 private theorem entry32_remap_writable_bit (e : Entry32) (p : Std.U64) :
-    Entry32.remap_writable e p ⦃ e' => (e'.bv &&& 0x2#32) = 0x2#32 ⦄ := by
-  unfold Entry32.remap_writable ADDR_MASK_32
-  step*
-  simp only [UScalar.bv_not, UScalar.cast, UScalarTy.numBits, *]; bv_decide
-
-private theorem entry64_with_hw_writable_bit (e : Entry64) :
-    Entry64.with_hw_writable e ⦃ e' => (e'.bv &&& 0x2#64) = 0x2#64 ⦄ := by
-  unfold Entry64.with_hw_writable
-  step*
-  simp only [*]; bv_decide
-
-private theorem entry64_remap_writable_bit (e : Entry64) (p : Std.U64) :
-    Entry64.remap_writable e p ⦃ e' => (e'.bv &&& 0x2#64) = 0x2#64 ⦄ := by
-  unfold Entry64.remap_writable ADDR_MASK_64
+    Entry32.Insts.Paging_coreEntry.remap_writable_entry e p ⦃ e' => (e'.bv &&& 0x2#32) = 0x2#32 ⦄ := by
+  dsimp only [Entry32.Insts.Paging_coreEntry]
+  unfold Entry32.Insts.Paging_coreEntry.is_pae ADDR_MASK_32
+  simp only [Bool.false_eq_true, ↓reduceIte, Std.bind_ok]
   step*
   simp only [UScalar.bv_not, *]; bv_decide
 
-/-- `cow_entry_e32_core` makes `entries[idx]` hardware writable, preserves every
+private theorem entry64_with_hw_writable_bit (e : Entry64) :
+    Entry64.Insts.Paging_coreEntry.with_hw_writable_entry e ⦃ e' => (e'.bv &&& 0x2#64) = 0x2#64 ⦄ := by
+  have h := entry64_inst_with_hw_writable_spec e
+  exact WP.spec_mono h (fun _ h' => h'.1)
+
+private theorem entry64_remap_writable_bit (e : Entry64) (p : Std.U64) :
+    Entry64.Insts.Paging_coreEntry.remap_writable_entry e p ⦃ e' => (e'.bv &&& 0x2#64) = 0x2#64 ⦄ := by
+  dsimp only [Entry64.Insts.Paging_coreEntry]
+  unfold Entry64.Insts.Paging_coreEntry.raw Entry64.Insts.Paging_coreEntry.is_pae
+    Entry64.Insts.Paging_coreEntry.from_raw ADDR_MASK_64
+  simp only [↓reduceIte, Std.bind_ok]
+  step*
+  simp only [UScalar.bv_not, *]; bv_decide
+
+/-- `cow_entry_core` (32-bit) makes `entries[idx]` hardware writable, preserves every
     other slot (`k ≠ idx`), and leaves the TLB coherent (`tlbCoherent = true`). -/
 theorem cow_entry_e32_core_spec (idx : Std.Usize) (hw : LowMmu32)
     (hidx : idx.val < 0xC0300) :
-    cow_entry_e32_core lowMmuOps32 idx hw ⦃ hw' =>
+    cow_entry_core Entry32.Insts.Paging_coreEntry lowMmuOps32 idx hw ⦃ hw' =>
       ((hw'.entries idx.val).bv &&& 0x2#32) = 0x2#32 ∧
       (∀ k, k ≠ idx.val → hw'.entries k = hw.entries k) ∧
       hw'.tlbCoherent = true ⦄ := by
-  unfold cow_entry_e32_core
+  unfold cow_entry_core
   simp only [lowMmuOps32, Std.bind_ok]
   step as ⟨old_phys, _⟩
   by_cases hleaf : idx < PAGE_TABLE_BASE_IDX
@@ -706,7 +736,7 @@ theorem cow_entry_e32_core_spec (idx : Std.Usize) (hw : LowMmu32)
         unfold PAGE_TABLE_BASE_IDX
         step*
         refine ⟨?_, fun k hk => by simp [hk]⟩
-        simp only [↓reduceIte, UScalar.cast, UScalarTy.numBits, *]; bv_decide
+        simp only [↓reduceIte, *]; bv_decide
       | false =>
         simp only [Bool.false_eq_true, ↓reduceIte]
         have hw1 := entry32_with_hw_writable_bit (hw.entries idx.val)
@@ -716,17 +746,17 @@ theorem cow_entry_e32_core_spec (idx : Std.Usize) (hw : LowMmu32)
       unfold PAGE_TABLE_BASE_IDX
       step*
       refine ⟨?_, fun k hk => by simp [hk]⟩
-      simp only [↓reduceIte, UScalar.cast, UScalarTy.numBits, *]; bv_decide
+      simp only [↓reduceIte, *]; bv_decide
 
-/-- `cow_entry_e64_core` makes `entries[idx]` hardware writable, preserves every
+/-- `cow_entry_core` (64-bit) makes `entries[idx]` hardware writable, preserves every
     other slot (`k ≠ idx`), and leaves the TLB coherent (`tlbCoherent = true`). -/
 theorem cow_entry_e64_core_spec (idx : Std.Usize) (hw : LowMmu64)
     (hidx : idx.val < 0xC0603) :
-    cow_entry_e64_core lowMmuOps64 idx hw ⦃ hw' =>
+    cow_entry_core Entry64.Insts.Paging_coreEntry lowMmuOps64 idx hw ⦃ hw' =>
       ((hw'.entries idx.val).bv &&& 0x2#64) = 0x2#64 ∧
       (∀ k, k ≠ idx.val → hw'.entries k = hw.entries k) ∧
       hw'.tlbCoherent = true ⦄ := by
-  unfold cow_entry_e64_core
+  unfold cow_entry_core
   simp only [lowMmuOps64, Std.bind_ok]
   step as ⟨old_phys, _⟩
   by_cases hleaf : idx < PAGE_TABLE_BASE_IDX
@@ -787,11 +817,11 @@ theorem cow_entry_e64_core_spec (idx : Std.Usize) (hw : LowMmu64)
 
 private theorem fork_e32_loop_spec (dst : Slice Entry32) (hw : LowMmu32)
     (hlen : 768 ≤ dst.length) :
-    fork_e32_core_loop lowMmuOps32 dst hw 0xC0000#usize 768#usize 0#usize ⦃ (dst', hw') =>
+    fork_core_loop0 Entry32.Insts.Paging_coreEntry lowMmuOps32 dst hw 0xC0000#usize 768#usize 0#usize ⦃ (dst', hw') =>
       dst'.length = dst.length ∧
       (∀ k, k < 768 → dst'.val[k]! = hw'.entries (0xC0000 + k)) ∧
       (∀ k, 0xC0300 ≤ k → hw'.entries k = hw.entries k) ⦄ := by
-  unfold fork_e32_core_loop
+  unfold fork_core_loop0
   apply loop.spec_decr_nat
     (measure := fun ((_, _, i) : Slice Entry32 × LowMmu32 × Std.Usize) => 768 - i.val)
     (inv := fun ((d, h, i) : Slice Entry32 × LowMmu32 × Std.Usize) =>
@@ -799,7 +829,7 @@ private theorem fork_e32_loop_spec (dst : Slice Entry32) (hw : LowMmu32)
       (∀ k, k < i.val → d.val[k]! = h.entries (0xC0000 + k)) ∧
       (∀ k, 0xC0300 ≤ k → h.entries k = hw.entries k))
   · intro ⟨d, h, i⟩ ⟨hile, hdlen, hdone, hkern⟩
-    unfold fork_e32_core_loop.body
+    unfold fork_core_loop0.body
     dsimp only
     by_cases hlt : i < 768#usize
     · simp only [hlt, ↓reduceIte]
@@ -853,16 +883,21 @@ private theorem fork_e32_loop_spec (dst : Slice Entry32) (hw : LowMmu32)
       exact ⟨hdlen, fun k hk => hdone k (by omega), hkern⟩
   · exact ⟨by scalar_tac, rfl, fun _ h => by scalar_tac, fun _ _ => rfl⟩
 
-/-- Legacy 32-bit `fork_e32_core`:
+/-- Legacy 32-bit `fork_core`:
     - Copies every user root slot `PD[0..768]` into `dst[0..768]`.
     - Leaves every kernel entry (`k ≥ 0xC0300`, i.e., `recursive_idx`) completely untouched.
     - Leaves `tlbCoherent = true`. -/
-theorem fork_e32_core_spec (dst : Slice Entry32) (hw : LowMmu32) (hlen : 768 ≤ dst.length) :
-    fork_e32_core lowMmuOps32 dst hw ⦃ (dst', hw') =>
+theorem fork_e32_core_spec (is_pae_mode : Bool) (dst : Slice Entry32) (hw : LowMmu32) (hlen : 768 ≤ dst.length) :
+    fork_core Entry32.Insts.Paging_coreEntry lowMmuOps32 is_pae_mode dst hw ⦃ (dst', hw') =>
       (∀ k, k < 768 → dst'.val[k]! = hw'.entries (0xC0000 + k)) ∧
       (∀ k, 0xC0300 ≤ k → hw'.entries k = hw.entries k) ∧
       hw'.tlbCoherent = true ⦄ := by
-  unfold fork_e32_core
+  unfold fork_core
+  step as ⟨bpae, hbpae⟩
+  subst hbpae
+  simp only [Bool.false_eq_true, ↓reduceIte, Std.bind_ok]
+  step as ⟨epp, hepp⟩
+  subst hepp
   have hroot := root_base_legacy
   step as ⟨root, hroot_eq⟩
   subst hroot_eq
@@ -880,11 +915,11 @@ theorem fork_e32_core_spec (dst : Slice Entry32) (hw : LowMmu32) (hlen : 768 ≤
 
 private theorem fork_e64_loop0_spec (dst : Slice Entry64) (hw : LowMmu64)
     (hlen : 3 ≤ dst.length) :
-    fork_e64_core_loop0 lowMmuOps64 dst hw 0xC0600#usize 3#usize 0#usize ⦃ (dst', hw') =>
+    fork_core_loop0 Entry64.Insts.Paging_coreEntry lowMmuOps64 dst hw 0xC0600#usize 3#usize 0#usize ⦃ (dst', hw') =>
       dst'.length = dst.length ∧
       (∀ k, k < 3 → dst'.val[k]! = hw'.entries (0xC0600 + k)) ∧
       (∀ k, 0xC0603 ≤ k → hw'.entries k = hw.entries k) ⦄ := by
-  unfold fork_e64_core_loop0
+  unfold fork_core_loop0
   apply loop.spec_decr_nat
     (measure := fun ((_, _, i) : Slice Entry64 × LowMmu64 × Std.Usize) => 3 - i.val)
     (inv := fun ((d, h, i) : Slice Entry64 × LowMmu64 × Std.Usize) =>
@@ -892,7 +927,7 @@ private theorem fork_e64_loop0_spec (dst : Slice Entry64) (hw : LowMmu64)
       (∀ k, k < i.val → d.val[k]! = h.entries (0xC0600 + k)) ∧
       (∀ k, 0xC0603 ≤ k → h.entries k = hw.entries k))
   · intro ⟨d, h, i⟩ ⟨hile, hdlen, hdone, hkern⟩
-    unfold fork_e64_core_loop0.body
+    unfold fork_core_loop0.body
     dsimp only
     by_cases hlt : i < 3#usize
     · simp only [hlt, ↓reduceIte]
@@ -947,11 +982,11 @@ private theorem fork_e64_loop0_spec (dst : Slice Entry64) (hw : LowMmu64)
   · exact ⟨by scalar_tac, rfl, fun _ h => by scalar_tac, fun _ _ => rfl⟩
 
 private theorem fork_e64_loop1_spec (hw : LowMmu64) :
-    fork_e64_core_loop1 lowMmuOps64 hw 0xC0600#usize 3#usize 0#usize ⦃ hw' =>
+    fork_core_loop1 Entry64.Insts.Paging_coreEntry lowMmuOps64 hw 0xC0600#usize 3#usize 0#usize ⦃ hw' =>
       (∀ k, k < 3 → ((hw'.entries (0xC0600 + k)).bv &&& 0x1#64) ≠ 0#64 →
         ((hw'.entries (0xC0600 + k)).bv &&& 0x2#64) = 0x2#64) ∧
       (∀ k, 0xC0603 ≤ k → hw'.entries k = hw.entries k) ⦄ := by
-  unfold fork_e64_core_loop1
+  unfold fork_core_loop1
   apply loop.spec_decr_nat
     (measure := fun ((_, j) : LowMmu64 × Std.Usize) => 3 - j.val)
     (inv := fun ((h, j) : LowMmu64 × Std.Usize) =>
@@ -960,7 +995,7 @@ private theorem fork_e64_loop1_spec (hw : LowMmu64) :
         ((h.entries (0xC0600 + k)).bv &&& 0x2#64) = 0x2#64) ∧
       (∀ k, 0xC0603 ≤ k → h.entries k = hw.entries k))
   · intro ⟨h, j⟩ ⟨hjle, hdone, hkern⟩
-    unfold fork_e64_core_loop1.body
+    unfold fork_core_loop1.body
     dsimp only
     by_cases hlt : j < 3#usize
     · simp only [hlt, ↓reduceIte]
@@ -973,10 +1008,10 @@ private theorem fork_e64_loop1_spec (hw : LowMmu64) :
       cases b with
       | true =>
         simp only [↓reduceIte]
-        step as ⟨i1, hi1_bv⟩
-        step as ⟨i2, _, hi2_bv⟩
-        by_cases hrw0 : i2 = 0#u64
-        · simp only [hrw0, ↓reduceIte]
+        step as ⟨brw, hbrw⟩
+        cases brw with
+        | false =>
+          simp only [Bool.false_eq_true, ↓reduceIte]
           step with cow_entry_e64_core_spec i h (by omega) as ⟨h1, h1_rw, h1_other, _⟩
           step as ⟨j1, hj1⟩
           refine ⟨by omega, ?_, ?_, by omega⟩
@@ -988,7 +1023,8 @@ private theorem fork_e64_loop1_spec (hw : LowMmu64) :
           · intro k hk
             rw [h1_other k (by omega)]
             exact hkern k hk
-        · simp only [hrw0, ↓reduceIte]
+        | true =>
+          simp only [↓reduceIte]
           step as ⟨j1, hj1⟩
           refine ⟨by omega, ?_, hkern, by omega⟩
           intro k hk hp
@@ -996,10 +1032,8 @@ private theorem fork_e64_loop1_spec (hw : LowMmu64) :
           · subst hkj
             rw [← hival]
             have hne : (h.entries i.val).bv &&& 0x2#64 ≠ 0#64 := by
-              intro heq; apply hrw0
-              have hbv0 : i2.bv = 0#64 :=
-                hi2_bv.trans ((congrArg ((h.entries i.val).bv &&& ·) hi1_bv).trans heq)
-              cases i2; simp_all [UScalar.ofNatCore]
+              have : ((h.entries i.val).bv &&& 0x2#64 != 0#64) = true := by simpa using hbrw.symm
+              simpa [bne_iff_ne] using this
             bv_decide
           · exact hdone k (by omega) hp
       | false =>
@@ -1021,20 +1055,25 @@ private theorem fork_e64_loop1_spec (hw : LowMmu64) :
       exact ⟨fun k hk => hdone k (by omega), hkern⟩
   · exact ⟨by scalar_tac, fun _ h => by scalar_tac, fun _ _ => rfl⟩
 
-/-- PAE/Compat 64-bit `fork_e64_core`:
+/-- PAE/Compat 64-bit `fork_core`:
     - In PAE mode (`is_pae_mode = true`), eagerly deshares every present parent `PDPT[0..3]`
       entry so `READ_WRITE = 1`.
     - Leaves every kernel entry (`k ≥ 0xC0603`, i.e., `recursive_idx`) completely untouched.
     - Leaves `tlbCoherent = true`. -/
 theorem fork_e64_core_spec (is_pae_mode : Bool) (dst : Slice Entry64) (hw : LowMmu64)
     (hlen : 3 ≤ dst.length) :
-    fork_e64_core lowMmuOps64 is_pae_mode dst hw ⦃ (_, hw') =>
+    fork_core Entry64.Insts.Paging_coreEntry lowMmuOps64 is_pae_mode dst hw ⦃ (_, hw') =>
       (is_pae_mode = true →
         ∀ k, k < 3 → ((hw'.entries (0xC0600 + k)).bv &&& 0x1#64) ≠ 0#64 →
           ((hw'.entries (0xC0600 + k)).bv &&& 0x2#64) = 0x2#64) ∧
       (∀ k, 0xC0603 ≤ k → hw'.entries k = hw.entries k) ∧
       hw'.tlbCoherent = true ⦄ := by
-  unfold fork_e64_core
+  unfold fork_core
+  step as ⟨bpae, hbpae⟩
+  subst hbpae
+  simp only [↓reduceIte, Std.bind_ok]
+  step as ⟨epp, hepp⟩
+  subst hepp
   have hroot := root_base_pae
   step as ⟨root, hroot_eq⟩
   subst hroot_eq
@@ -1067,15 +1106,15 @@ theorem fork_e64_core_spec (is_pae_mode : Bool) (dst : Slice Entry64) (hw : LowM
 
 private theorem free_pt_e32_loop_spec (child_base : Std.Usize) (hw : LowMmu32)
     (hcb : child_base.val + 1024 ≤ 0xC0000) :
-    free_pt_e32_core_loop lowMmuOps32 hw child_base 0#usize ⦃ hw' =>
+    free_pt_core_loop Entry32.Insts.Paging_coreEntry lowMmuOps32 hw 1024#usize child_base 0#usize ⦃ hw' =>
       ∀ k, 0xC0000 ≤ k → hw'.entries k = hw.entries k ⦄ := by
-  unfold free_pt_e32_core_loop
+  unfold free_pt_core_loop
   apply loop.spec_decr_nat
     (measure := fun ((_, j) : LowMmu32 × Std.Usize) => 1024 - j.val)
     (inv := fun ((h, j) : LowMmu32 × Std.Usize) =>
       j.val ≤ 1024 ∧ (∀ k, 0xC0000 ≤ k → h.entries k = hw.entries k))
   · intro ⟨h, j⟩ ⟨hjle, hpres⟩
-    unfold free_pt_e32_core_loop.body
+    unfold free_pt_core_loop.body
     dsimp only
     by_cases hlt : j < 1024#usize
     · simp only [hlt, ↓reduceIte, lowMmuOps32, Std.bind_ok]
@@ -1087,6 +1126,7 @@ private theorem free_pt_e32_loop_spec (child_base : Std.Usize) (hw : LowMmu32)
       | true =>
         simp only [↓reduceIte]
         step as ⟨p, _⟩
+        step as ⟨z0, hz0⟩
         step as ⟨j1, hj1⟩
         refine ⟨by omega, fun k hk => ?_, by omega⟩
         have hne : k ≠ i.val := by omega
@@ -1094,6 +1134,7 @@ private theorem free_pt_e32_loop_spec (child_base : Std.Usize) (hw : LowMmu32)
         exact hpres k hk
       | false =>
         simp only [Bool.false_eq_true, ↓reduceIte]
+        step as ⟨z0, hz0⟩
         step as ⟨j1, hj1⟩
         refine ⟨by omega, fun k hk => ?_, by omega⟩
         have hne : k ≠ i.val := by omega
@@ -1106,10 +1147,10 @@ private theorem free_pt_e32_loop_spec (child_base : Std.Usize) (hw : LowMmu32)
 
 private theorem free_pt_e32_spec (pt_idx : Std.Usize) (hw : LowMmu32)
     (hlo : 0xC0000 ≤ pt_idx.val) (hhi : pt_idx.val < 0xC0300) :
-    free_pt_e32_core lowMmuOps32 pt_idx hw ⦃ hw' =>
+    free_pt_core Entry32.Insts.Paging_coreEntry lowMmuOps32 pt_idx hw ⦃ hw' =>
       ((hw'.entries pt_idx.val).bv &&& 0x1#32) = 0#32 ∧
       (∀ k, 0xC0000 ≤ k → k ≠ pt_idx.val → hw'.entries k = hw.entries k) ⦄ := by
-  unfold free_pt_e32_core
+  unfold free_pt_core
   step as ⟨cur, hcur⟩
   subst hcur
   step as ⟨b, hb_post⟩
@@ -1122,14 +1163,14 @@ private theorem free_pt_e32_spec (pt_idx : Std.Usize) (hw : LowMmu32)
     by_cases hrc : mkRefU32 (hw.refCount phys.bv) = 1#u32
     · simp only [hrc, ↓reduceIte]
       unfold PAGE_TABLE_BASE_IDX
-      step as ⟨i1, hi1⟩
-      step as ⟨i2, hi2_bv⟩
-      step as ⟨i3, _, hi3_bv⟩
-      by_cases hrw0 : i3 = 0#u64
-      · simp only [hrw0, ↓reduceIte]
+      step as ⟨brw, _⟩
+      cases brw with
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte]
         step with entry32_with_hw_writable_bit (hw.entries pt_idx.val) as ⟨e, _⟩
         step as ⟨hw1a, hhw1a⟩; subst hhw1a
         step as ⟨hw1b, hhw1b⟩; subst hhw1b
+        step as ⟨epp, hepp⟩; subst hepp
         step as ⟨i4, hi4⟩
         step as ⟨cb, hcb⟩
         have hcb_val : cb.val = (pt_idx.val - 0xC0000) * 1024 := by scalar_tac
@@ -1137,38 +1178,50 @@ private theorem free_pt_e32_spec (pt_idx : Std.Usize) (hw : LowMmu32)
           { hw with
             entries := fun k => if k = pt_idx.val then e else hw.entries k
             tlbCoherent := true } (by omega) as ⟨hw2, h2_pres⟩
+        step as ⟨z0, hz0⟩; subst hz0
         step as ⟨hw3, hhw3⟩; subst hhw3
         refine ⟨by simp, fun k hk hne => ?_⟩
         simp only [hne, ↓reduceIte]
         rw [h2_pres k hk]
         simp [hne]
-      · simp only [hrw0, ↓reduceIte]
+      | true =>
+        simp only [↓reduceIte]
+        step as ⟨epp, hepp⟩; subst hepp
         step as ⟨i4, hi4⟩
         step as ⟨cb, hcb⟩
         have hcb_val : cb.val = (pt_idx.val - 0xC0000) * 1024 := by scalar_tac
         step with free_pt_e32_loop_spec cb hw (by omega) as ⟨hw2, h2_pres⟩
+        step as ⟨z0, hz0⟩; subst hz0
         step as ⟨hw3, hhw3⟩; subst hhw3
         refine ⟨by simp, fun k hk hne => ?_⟩
         simp only [hne, ↓reduceIte]
         exact h2_pres k hk
     · simp only [hrc, ↓reduceIte]
+      step as ⟨z0, hz0⟩; subst hz0
       step as ⟨hw1, hhw1⟩; subst hhw1
       exact ⟨by simp, fun k _ hne => by simp [hne]⟩
   | false =>
     simp only [Bool.false_eq_true, ↓reduceIte, WP.spec_ok]
     refine ⟨?_, fun _ _ _ => trivial⟩
-    simpa [bne_iff_ne] using hb_post.symm
+    have : ((hw.entries pt_idx.val).bv &&& 0x1#32 != 0#32) = false := by
+      simpa using hb_post.symm
+    simpa [bne_iff_ne] using this
 
-/-- Legacy 32-bit `free_user_e32_core`:
+/-- Legacy 32-bit `free_user_core`:
     - Clears every user root slot `PD[0..768]` to non-present.
     - Leaves every kernel entry (`k ≥ 0xC0300`) completely untouched.
     - Leaves `tlbCoherent = true`. -/
 theorem free_user_e32_core_spec (hw : LowMmu32) :
-    free_user_e32_core lowMmuOps32 hw ⦃ hw' =>
+    free_user_core Entry32.Insts.Paging_coreEntry lowMmuOps32 hw ⦃ hw' =>
       (∀ k, k < 768 → ((hw'.entries (0xC0000 + k)).bv &&& 0x1#32) = 0#32) ∧
       (∀ k, 0xC0300 ≤ k → hw'.entries k = hw.entries k) ∧
       hw'.tlbCoherent = true ⦄ := by
-  unfold free_user_e32_core
+  unfold free_user_core
+  step as ⟨bpae, hbpae⟩
+  subst hbpae
+  simp only [Bool.false_eq_true, ↓reduceIte, Std.bind_ok]
+  step as ⟨epp, hepp⟩
+  subst hepp
   have hroot := root_base_legacy
   step as ⟨root, hroot_eq⟩
   subst hroot_eq
@@ -1179,10 +1232,10 @@ theorem free_user_e32_core_spec (hw : LowMmu32) :
   have huc_eq : uc = 768#usize := by scalar_tac
   subst huc_eq
   have hL :
-      free_user_e32_core_loop lowMmuOps32 hw 0xC0000#usize 768#usize 0#usize ⦃ hw1 =>
+      free_user_core_loop Entry32.Insts.Paging_coreEntry lowMmuOps32 false hw 0xC0000#usize 768#usize 0#usize ⦃ hw1 =>
         (∀ k, k < 768 → ((hw1.entries (0xC0000 + k)).bv &&& 0x1#32) = 0#32) ∧
         (∀ k, 0xC0300 ≤ k → hw1.entries k = hw.entries k) ⦄ := by
-    unfold free_user_e32_core_loop
+    unfold free_user_core_loop
     apply loop.spec_decr_nat
       (measure := fun ((_, i) : LowMmu32 × Std.Usize) => 768 - i.val)
       (inv := fun ((h, i) : LowMmu32 × Std.Usize) =>
@@ -1190,10 +1243,10 @@ theorem free_user_e32_core_spec (hw : LowMmu32) :
         (∀ k, k < i.val → ((h.entries (0xC0000 + k)).bv &&& 0x1#32) = 0#32) ∧
         (∀ k, 0xC0300 ≤ k → h.entries k = hw.entries k))
     · intro ⟨h, i⟩ ⟨hile, hdone, hkern⟩
-      unfold free_user_e32_core_loop.body
+      unfold free_user_core_loop.body
       dsimp only
       by_cases hlt : i < 768#usize
-      · simp only [hlt, ↓reduceIte]
+      · simp only [hlt, Bool.false_eq_true, ↓reduceIte]
         have hilt : i.val < 768 := by scalar_tac
         step as ⟨i1, hi1⟩
         have hi1_val : i1.val = 0xC0000 + i.val := by scalar_tac
@@ -1220,15 +1273,15 @@ theorem free_user_e32_core_spec (hw : LowMmu32) :
 
 private theorem free_pt_e64_loop_spec (child_base : Std.Usize) (hw : LowMmu64)
     (hcb : child_base.val + 512 ≤ 0xC0000) :
-    free_pt_e64_core_loop lowMmuOps64 hw child_base 0#usize ⦃ hw' =>
+    free_pt_core_loop Entry64.Insts.Paging_coreEntry lowMmuOps64 hw 512#usize child_base 0#usize ⦃ hw' =>
       ∀ k, 0xC0000 ≤ k → hw'.entries k = hw.entries k ⦄ := by
-  unfold free_pt_e64_core_loop
+  unfold free_pt_core_loop
   apply loop.spec_decr_nat
     (measure := fun ((_, j) : LowMmu64 × Std.Usize) => 512 - j.val)
     (inv := fun ((h, j) : LowMmu64 × Std.Usize) =>
       j.val ≤ 512 ∧ (∀ k, 0xC0000 ≤ k → h.entries k = hw.entries k))
   · intro ⟨h, j⟩ ⟨hjle, hpres⟩
-    unfold free_pt_e64_core_loop.body
+    unfold free_pt_core_loop.body
     dsimp only
     by_cases hlt : j < 512#usize
     · simp only [hlt, ↓reduceIte, lowMmuOps64, Std.bind_ok]
@@ -1240,6 +1293,7 @@ private theorem free_pt_e64_loop_spec (child_base : Std.Usize) (hw : LowMmu64)
       | true =>
         simp only [↓reduceIte]
         step as ⟨p, _⟩
+        step as ⟨z0, hz0⟩
         step as ⟨j1, hj1⟩
         refine ⟨by omega, fun k hk => ?_, by omega⟩
         have hne : k ≠ i.val := by omega
@@ -1247,6 +1301,7 @@ private theorem free_pt_e64_loop_spec (child_base : Std.Usize) (hw : LowMmu64)
         exact hpres k hk
       | false =>
         simp only [Bool.false_eq_true, ↓reduceIte]
+        step as ⟨z0, hz0⟩
         step as ⟨j1, hj1⟩
         refine ⟨by omega, fun k hk => ?_, by omega⟩
         have hne : k ≠ i.val := by omega
@@ -1259,9 +1314,9 @@ private theorem free_pt_e64_loop_spec (child_base : Std.Usize) (hw : LowMmu64)
 
 private theorem free_pt_e64_spec (pt_idx : Std.Usize) (hw : LowMmu64)
     (hlo : 0xC0000 ≤ pt_idx.val) (hhi : pt_idx.val < 0xC0600) :
-    free_pt_e64_core lowMmuOps64 pt_idx hw ⦃ hw' =>
+    free_pt_core Entry64.Insts.Paging_coreEntry lowMmuOps64 pt_idx hw ⦃ hw' =>
       ∀ k, 0xC0600 ≤ k → hw'.entries k = hw.entries k ⦄ := by
-  unfold free_pt_e64_core
+  unfold free_pt_core
   step as ⟨cur, hcur⟩; subst hcur
   step as ⟨b, _⟩
   cases b with
@@ -1272,13 +1327,14 @@ private theorem free_pt_e64_spec (pt_idx : Std.Usize) (hw : LowMmu64)
     by_cases hrc : mkRefU32 (hw.refCount phys.bv) = 1#u32
     · simp only [hrc, ↓reduceIte]
       unfold PAGE_TABLE_BASE_IDX
-      step as ⟨i1, _⟩
-      step as ⟨i2, _, _⟩
-      by_cases hrw0 : i2 = 0#u64
-      · simp only [hrw0, ↓reduceIte]
+      step as ⟨brw, _⟩
+      cases brw with
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte]
         step with entry64_with_hw_writable_bit (hw.entries pt_idx.val) as ⟨e, _⟩
         step as ⟨hw1a, hhw1a⟩; subst hhw1a
         step as ⟨hw1b, hhw1b⟩; subst hhw1b
+        step as ⟨epp, hepp⟩; subst hepp
         step as ⟨i3, hi3⟩
         step as ⟨cb, hcb⟩
         have hcb_val : cb.val = (pt_idx.val - 0xC0000) * 512 := by scalar_tac
@@ -1286,23 +1342,28 @@ private theorem free_pt_e64_spec (pt_idx : Std.Usize) (hw : LowMmu64)
           { hw with
             entries := fun k => if k = pt_idx.val then e else hw.entries k
             tlbCoherent := true } (by omega) as ⟨hw2, h2_pres⟩
+        step as ⟨z0, hz0⟩; subst hz0
         step as ⟨hw3, hhw3⟩; subst hhw3
         rename_i k hk
         have hne : k ≠ pt_idx.val := by omega
         simp only [hne, ↓reduceIte]
         rw [h2_pres k (by omega)]
         simp [hne]
-      · simp only [hrw0, ↓reduceIte]
+      | true =>
+        simp only [↓reduceIte]
+        step as ⟨epp, hepp⟩; subst hepp
         step as ⟨i3, hi3⟩
         step as ⟨cb, hcb⟩
         have hcb_val : cb.val = (pt_idx.val - 0xC0000) * 512 := by scalar_tac
         step with free_pt_e64_loop_spec cb hw (by omega) as ⟨hw2, h2_pres⟩
+        step as ⟨z0, hz0⟩; subst hz0
         step as ⟨hw3, hhw3⟩; subst hhw3
         rename_i k hk
         have hne : k ≠ pt_idx.val := by omega
         simp only [hne, ↓reduceIte]
         exact h2_pres k (by omega)
     · simp only [hrc, ↓reduceIte]
+      step as ⟨z0, hz0⟩; subst hz0
       step as ⟨hw1, hhw1⟩; subst hhw1
       rename_i k hk
       have hne : k ≠ pt_idx.val := by omega
@@ -1313,15 +1374,15 @@ private theorem free_pt_e64_spec (pt_idx : Std.Usize) (hw : LowMmu64)
 
 private theorem free_pd_e64_loop_spec (child_base : Std.Usize) (hw : LowMmu64)
     (hlo : 0xC0000 ≤ child_base.val) (hhi : child_base.val + 512 ≤ 0xC0600) :
-    free_pd_e64_core_loop lowMmuOps64 hw child_base 0#usize ⦃ hw' =>
+    free_pd_core_loop Entry64.Insts.Paging_coreEntry lowMmuOps64 hw 512#usize child_base 0#usize ⦃ hw' =>
       ∀ k, 0xC0600 ≤ k → hw'.entries k = hw.entries k ⦄ := by
-  unfold free_pd_e64_core_loop
+  unfold free_pd_core_loop
   apply loop.spec_decr_nat
     (measure := fun ((_, j) : LowMmu64 × Std.Usize) => 512 - j.val)
     (inv := fun ((h, j) : LowMmu64 × Std.Usize) =>
       j.val ≤ 512 ∧ (∀ k, 0xC0600 ≤ k → h.entries k = hw.entries k))
   · intro ⟨h, j⟩ ⟨hjle, hpres⟩
-    unfold free_pd_e64_core_loop.body
+    unfold free_pd_core_loop.body
     dsimp only
     by_cases hlt : j < 512#usize
     · simp only [hlt, ↓reduceIte]
@@ -1339,10 +1400,10 @@ private theorem free_pd_e64_loop_spec (child_base : Std.Usize) (hw : LowMmu64)
 
 private theorem free_pd_e64_spec (pd_idx : Std.Usize) (hw : LowMmu64)
     (hlo : 0xC0600 ≤ pd_idx.val) (hhi : pd_idx.val < 0xC0603) :
-    free_pd_e64_core lowMmuOps64 pd_idx hw ⦃ hw' =>
+    free_pd_core Entry64.Insts.Paging_coreEntry lowMmuOps64 pd_idx hw ⦃ hw' =>
       ((hw'.entries pd_idx.val).bv &&& 0x1#64) = 0#64 ∧
       (∀ k, 0xC0600 ≤ k → k ≠ pd_idx.val → hw'.entries k = hw.entries k) ⦄ := by
-  unfold free_pd_e64_core
+  unfold free_pd_core
   step as ⟨cur, hcur⟩; subst hcur
   step as ⟨b, hb_post⟩
   cases b with
@@ -1353,13 +1414,14 @@ private theorem free_pd_e64_spec (pd_idx : Std.Usize) (hw : LowMmu64)
     by_cases hrc : mkRefU32 (hw.refCount phys.bv) = 1#u32
     · simp only [hrc, ↓reduceIte]
       unfold PAGE_TABLE_BASE_IDX
-      step as ⟨i1, _⟩
-      step as ⟨i2, _, _⟩
-      by_cases hrw0 : i2 = 0#u64
-      · simp only [hrw0, ↓reduceIte]
+      step as ⟨brw, _⟩
+      cases brw with
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte]
         step with entry64_with_hw_writable_bit (hw.entries pd_idx.val) as ⟨e, _⟩
         step as ⟨hw1a, hhw1a⟩; subst hhw1a
         step as ⟨hw1b, hhw1b⟩; subst hhw1b
+        step as ⟨epp, hepp⟩; subst hepp
         step as ⟨i3, hi3⟩
         step as ⟨cb, hcb⟩
         have hcb_val : cb.val = (pd_idx.val - 0xC0000) * 512 := by scalar_tac
@@ -1367,21 +1429,26 @@ private theorem free_pd_e64_spec (pd_idx : Std.Usize) (hw : LowMmu64)
           { hw with
             entries := fun k => if k = pd_idx.val then e else hw.entries k
             tlbCoherent := true } (by omega) (by omega) as ⟨hw2, h2_pres⟩
+        step as ⟨z0, hz0⟩; subst hz0
         step as ⟨hw3, hhw3⟩; subst hhw3
         refine ⟨by simp, fun k hk hne => ?_⟩
         simp only [hne, ↓reduceIte]
         rw [h2_pres k hk]
         simp [hne]
-      · simp only [hrw0, ↓reduceIte]
+      | true =>
+        simp only [↓reduceIte]
+        step as ⟨epp, hepp⟩; subst hepp
         step as ⟨i3, hi3⟩
         step as ⟨cb, hcb⟩
         have hcb_val : cb.val = (pd_idx.val - 0xC0000) * 512 := by scalar_tac
         step with free_pd_e64_loop_spec cb hw (by omega) (by omega) as ⟨hw2, h2_pres⟩
+        step as ⟨z0, hz0⟩; subst hz0
         step as ⟨hw3, hhw3⟩; subst hhw3
         refine ⟨by simp, fun k hk hne => ?_⟩
         simp only [hne, ↓reduceIte]
         exact h2_pres k hk
     · simp only [hrc, ↓reduceIte]
+      step as ⟨z0, hz0⟩; subst hz0
       step as ⟨hw1, hhw1⟩; subst hhw1
       exact ⟨by simp, fun k _ hne => by simp [hne]⟩
   | false =>
@@ -1391,16 +1458,21 @@ private theorem free_pd_e64_spec (pd_idx : Std.Usize) (hw : LowMmu64)
       simpa using hb_post.symm
     simpa [bne_iff_ne] using this
 
-/-- PAE/Compat 64-bit `free_user_e64_core`:
+/-- PAE/Compat 64-bit `free_user_core`:
     - Clears every low user root slot `PDPT[0..3]` to non-present.
     - Leaves every kernel entry (`k ≥ 0xC0603`) completely untouched.
     - Leaves `tlbCoherent = true`. -/
 theorem free_user_e64_core_spec (hw : LowMmu64) :
-    free_user_e64_core lowMmuOps64 hw ⦃ hw' =>
+    free_user_core Entry64.Insts.Paging_coreEntry lowMmuOps64 hw ⦃ hw' =>
       (∀ k, k < 3 → ((hw'.entries (0xC0600 + k)).bv &&& 0x1#64) = 0#64) ∧
       (∀ k, 0xC0603 ≤ k → hw'.entries k = hw.entries k) ∧
       hw'.tlbCoherent = true ⦄ := by
-  unfold free_user_e64_core
+  unfold free_user_core
+  step as ⟨bpae, hbpae⟩
+  subst hbpae
+  simp only [↓reduceIte, Std.bind_ok]
+  step as ⟨epp, hepp⟩
+  subst hepp
   have hroot := root_base_pae
   step as ⟨root, hroot_eq⟩
   subst hroot_eq
@@ -1411,10 +1483,10 @@ theorem free_user_e64_core_spec (hw : LowMmu64) :
   have huc_eq : uc = 3#usize := by scalar_tac
   subst huc_eq
   have hL :
-      free_user_e64_core_loop lowMmuOps64 hw 0xC0600#usize 3#usize 0#usize ⦃ hw1 =>
+      free_user_core_loop Entry64.Insts.Paging_coreEntry lowMmuOps64 true hw 0xC0600#usize 3#usize 0#usize ⦃ hw1 =>
         (∀ k, k < 3 → ((hw1.entries (0xC0600 + k)).bv &&& 0x1#64) = 0#64) ∧
         (∀ k, 0xC0603 ≤ k → hw1.entries k = hw.entries k) ⦄ := by
-    unfold free_user_e64_core_loop
+    unfold free_user_core_loop
     apply loop.spec_decr_nat
       (measure := fun ((_, i) : LowMmu64 × Std.Usize) => 3 - i.val)
       (inv := fun ((h, i) : LowMmu64 × Std.Usize) =>
@@ -1422,7 +1494,7 @@ theorem free_user_e64_core_spec (hw : LowMmu64) :
         (∀ k, k < i.val → ((h.entries (0xC0600 + k)).bv &&& 0x1#64) = 0#64) ∧
         (∀ k, 0xC0603 ≤ k → h.entries k = hw.entries k))
     · intro ⟨h, i⟩ ⟨hile, hdone, hkern⟩
-      unfold free_user_e64_core_loop.body
+      unfold free_user_core_loop.body
       dsimp only
       by_cases hlt : i < 3#usize
       · simp only [hlt, ↓reduceIte]

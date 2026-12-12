@@ -361,102 +361,34 @@ pub fn share_and_copy<E: Entry, H: ShareOps>(src: &mut [E], dst: &mut [E], hw: &
     }
 }
 
-/// COW-share a 32-bit page table slice: mark each owned entry hardware R/O
-/// in `src`, increment its refcount, and write the R/O copy to `dst`.
-pub fn share_and_copy_e32<H: ShareOps>(src: &mut [Entry32], dst: &mut [Entry32], hw: &mut H) {
-    let len = if src.len() < dst.len() { src.len() } else { dst.len() };
-    let mut i = 0;
-    while i < len {
-        let mut e = src[i];
-        if e.owns_frame() {
-            e = e.clear_hw_writable();
-            src[i] = e;
-            hw.inc_shared_count(e.page_num());
-        }
-        dst[i] = e;
-        i += 1;
-    }
-}
-
-/// COW-share a 64-bit page table slice: mark each owned entry hardware R/O
-/// in `src`, increment its refcount, and write the R/O copy to `dst`.
-pub fn share_and_copy_e64<H: ShareOps>(src: &mut [Entry64], dst: &mut [Entry64], hw: &mut H) {
-    let len = if src.len() < dst.len() { src.len() } else { dst.len() };
-    let mut i = 0;
-    while i < len {
-        let mut e = src[i];
-        if e.owns_frame() {
-            e = e.clear_hw_writable();
-            src[i] = e;
-            hw.inc_shared_count(e.page_num());
-        }
-        dst[i] = e;
-        i += 1;
-    }
-}
-
-/// COW a single leaf 32-bit PTE:
+/// Generic COW for a single leaf PTE (`Entry32` or `Entry64`):
 /// - Sole owner (`ref_count == 1` and not `FOREIGN`): promote in place.
 /// - Shared or `FOREIGN`: copy contents to a fresh frame, remap writable,
 ///   and release the displaced frame if it was owned.
-pub fn cow_leaf_e32<H: CowLeafOps>(slot: &mut Entry32, hw: &mut H) {
+pub fn cow_leaf<E: Entry, H: CowLeafOps>(slot: &mut E, hw: &mut H) {
     let old = *slot;
-    let old_phys = old.page_num();
-    if hw.get_ref_count(old_phys) == 1 && !old.is_foreign() {
-        *slot = old.with_hw_writable();
+    let old_phys = old.page();
+    if hw.get_ref_count(old_phys) == 1 && !old.is_foreign_entry() {
+        *slot = old.with_hw_writable_entry();
         return;
     }
     let new_phys = hw.copy_to_fresh_page(old_phys);
-    *slot = old.remap_writable(new_phys);
-    if old.owns_frame() {
+    *slot = old.remap_writable_entry(new_phys);
+    if old.owns_frame_entry() {
         hw.release_page(old_phys);
     }
 }
 
-/// COW a single leaf 64-bit PTE:
-/// - Sole owner (`ref_count == 1` and not `FOREIGN`): promote in place.
-/// - Shared or `FOREIGN`: copy contents to a fresh frame, remap writable,
-///   and release the displaced frame if it was owned.
-pub fn cow_leaf_e64<H: CowLeafOps>(slot: &mut Entry64, hw: &mut H) {
-    let old = *slot;
-    let old_phys = old.page_num();
-    if hw.get_ref_count(old_phys) == 1 && !old.is_foreign() {
-        *slot = old.with_hw_writable();
-        return;
-    }
-    let new_phys = hw.copy_to_fresh_page(old_phys);
-    *slot = old.remap_writable(new_phys);
-    if old.owns_frame() {
-        hw.release_page(old_phys);
-    }
-}
-
-/// Drain every present or `NO_ACCESS` entry in a sole-owned leaf 32-bit PT,
+/// Drain every present or `NO_ACCESS` entry in a sole-owned leaf PT (`Entry32` or `Entry64`),
 /// clearing each slot and releasing owned frames (never releasing `FOREIGN`).
-pub fn free_leaf_table_e32<H: ReleaseOps>(table: &mut [Entry32], hw: &mut H) {
+pub fn free_leaf_table<E: Entry, H: ReleaseOps>(table: &mut [E], hw: &mut H) {
     let mut j = 0;
     while j < table.len() {
         let e = table[j];
-        if e.is_present() || e.is_no_access() {
-            table[j] = Entry32(0);
-            if e.owns_frame() {
-                hw.release_page(e.page_num());
-            }
-        }
-        j += 1;
-    }
-}
-
-/// Drain every present or `NO_ACCESS` entry in a sole-owned leaf 64-bit PT,
-/// clearing each slot and releasing owned frames (never releasing `FOREIGN`).
-pub fn free_leaf_table_e64<H: ReleaseOps>(table: &mut [Entry64], hw: &mut H) {
-    let mut j = 0;
-    while j < table.len() {
-        let e = table[j];
-        if e.is_present() || e.is_no_access() {
-            table[j] = Entry64(0);
-            if e.owns_frame() {
-                hw.release_page(e.page_num());
+        if e.present() || e.is_no_access_entry() {
+            table[j] = E::default();
+            if e.owns_frame_entry() {
+                hw.release_page(e.page());
             }
         }
         j += 1;
@@ -983,261 +915,6 @@ pub fn free_user_core<E: Entry, H: LowOps<E>>(hw: &mut H) {
     hw.invalidate_tlb();
 }
 
-/// Hardware/memory callbacks for Legacy 32-bit recursive page-table operations.
-pub trait LowOps32 {
-    fn read_entry(&self, idx: usize) -> Entry32;
-    fn write_entry(&mut self, idx: usize, entry: Entry32);
-    fn replace_mapping(&mut self, idx: usize, entry: Entry32);
-    fn get_ref_count(&self, page: u64) -> RefCount;
-    fn inc_shared_count(&mut self, page: u64);
-    fn alloc_page(&mut self) -> u64;
-    fn copy_to_fresh_page(&mut self, old_phys: u64) -> u64;
-    fn release_page(&mut self, page: u64);
-    fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize);
-    fn invlpg(&mut self, page_idx: usize);
-    fn invalidate_tlb(&mut self);
-    fn flush_tlb(&mut self);
-}
-
-/// Hardware/memory callbacks for PAE/Compat 64-bit recursive page-table operations.
-pub trait LowOps64 {
-    fn read_entry(&self, idx: usize) -> Entry64;
-    fn write_entry(&mut self, idx: usize, entry: Entry64);
-    fn replace_mapping(&mut self, idx: usize, entry: Entry64);
-    fn get_ref_count(&self, page: u64) -> RefCount;
-    fn inc_shared_count(&mut self, page: u64);
-    fn alloc_page(&mut self) -> u64;
-    fn copy_to_fresh_page(&mut self, old_phys: u64) -> u64;
-    fn release_page(&mut self, page: u64);
-    fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize);
-    fn invlpg(&mut self, page_idx: usize);
-    fn invalidate_tlb(&mut self);
-    fn flush_tlb(&mut self);
-}
-
-/// COW a single 32-bit entry (leaf data page or page-table entry) and flush TLB.
-pub fn cow_entry_e32_core<H: LowOps32>(idx: usize, hw: &mut H) {
-    let cur = hw.read_entry(idx);
-    let old_phys = cur.page_num();
-    if idx < PAGE_TABLE_BASE_IDX {
-        if hw.get_ref_count(old_phys) == 1 && !cur.is_foreign() {
-            hw.write_entry(idx, cur.with_hw_writable());
-        } else {
-            let new_phys = hw.copy_to_fresh_page(old_phys);
-            hw.write_entry(idx, cur.remap_writable(new_phys));
-            if cur.owns_frame() {
-                hw.release_page(old_phys);
-            }
-        }
-        hw.invlpg(idx);
-        return;
-    }
-
-    if hw.get_ref_count(old_phys) == 1 && !cur.is_foreign() {
-        hw.write_entry(idx, cur.with_hw_writable());
-        hw.invalidate_tlb();
-        return;
-    }
-
-    let child_base = (idx - PAGE_TABLE_BASE_IDX) * 1024;
-    let user_bit = cur.0 & (flags::USER as u32);
-    let new_p = hw.alloc_page();
-    let new_entry = Entry32(
-        ((new_p as u32) << 12)
-            | (flags::PRESENT as u32)
-            | (flags::READ_WRITE as u32)
-            | user_bit,
-    );
-    hw.write_entry(idx, new_entry);
-    hw.invalidate_tlb();
-    hw.share_and_copy_from_phys(old_phys, child_base);
-    hw.invalidate_tlb();
-    hw.release_page(old_phys);
-}
-
-/// COW a single 64-bit entry (leaf data page or page-table entry) and flush TLB.
-pub fn cow_entry_e64_core<H: LowOps64>(idx: usize, hw: &mut H) {
-    let cur = hw.read_entry(idx);
-    let old_phys = cur.page_num();
-    if idx < PAGE_TABLE_BASE_IDX {
-        if hw.get_ref_count(old_phys) == 1 && !cur.is_foreign() {
-            hw.write_entry(idx, cur.with_hw_writable());
-        } else {
-            let new_phys = hw.copy_to_fresh_page(old_phys);
-            hw.write_entry(idx, cur.remap_writable(new_phys));
-            if cur.owns_frame() {
-                hw.release_page(old_phys);
-            }
-        }
-        hw.invlpg(idx);
-        return;
-    }
-
-    if hw.get_ref_count(old_phys) == 1 && !cur.is_foreign() {
-        hw.write_entry(idx, cur.with_hw_writable());
-        hw.invalidate_tlb();
-        return;
-    }
-
-    let child_base = (idx - PAGE_TABLE_BASE_IDX) * 512;
-    let user_bit = cur.0 & flags::USER;
-    let new_p = hw.alloc_page();
-    let new_entry = Entry64((new_p << 12) | flags::PRESENT | flags::READ_WRITE | user_bit);
-    hw.write_entry(idx, new_entry);
-    hw.invalidate_tlb();
-    hw.share_and_copy_from_phys(old_phys, child_base);
-    hw.invalidate_tlb();
-    hw.release_page(old_phys);
-}
-
-/// Fork the 32-bit Legacy user root (`PD[0..768]`): share-and-copy into `dst`, then flush TLB.
-pub fn fork_e32_core<H: LowOps32>(dst: &mut [Entry32], hw: &mut H) {
-    let root = root_base_for_mode(2, 1024);
-    let user_count = recursive_idx_for_mode(2, 1024) - root;
-    let mut i: usize = 0;
-    while i < user_count && i < dst.len() {
-        let mut e = hw.read_entry(root + i);
-        if e.owns_frame() {
-            e = e.clear_hw_writable();
-            hw.write_entry(root + i, e);
-            hw.inc_shared_count(e.page_num());
-        }
-        dst[i] = e;
-        i += 1;
-    }
-    hw.flush_tlb();
-}
-
-/// Fork the 64-bit PAE/Compat low user root (`PDPT[0..3]`): share-and-copy into `dst`,
-/// eagerly deshare in PAE mode (hardware ignores R/W on PAE PDPTEs), then flush TLB.
-pub fn fork_e64_core<H: LowOps64>(is_pae_mode: bool, dst: &mut [Entry64], hw: &mut H) {
-    let root = root_base_for_mode(3, 512);
-    let user_count = recursive_idx_for_mode(3, 512) - root;
-    let mut i: usize = 0;
-    while i < user_count && i < dst.len() {
-        let mut e = hw.read_entry(root + i);
-        if e.owns_frame() {
-            e = e.clear_hw_writable();
-            hw.write_entry(root + i, e);
-            hw.inc_shared_count(e.page_num());
-        }
-        dst[i] = e;
-        i += 1;
-    }
-    hw.invalidate_tlb();
-
-    if is_pae_mode {
-        let mut j: usize = 0;
-        while j < user_count {
-            let e = hw.read_entry(root + j);
-            if e.is_present() && ((e.0 & flags::READ_WRITE) == 0) {
-                cow_entry_e64_core(root + j, hw);
-            }
-            j += 1;
-        }
-    }
-
-    hw.flush_tlb();
-}
-
-/// Free one Legacy 32-bit page table (level 1 → 1024 leaf PTEs).
-pub fn free_pt_e32_core<H: LowOps32>(pt_idx: usize, hw: &mut H) {
-    let cur = hw.read_entry(pt_idx);
-    if !cur.is_present() {
-        return;
-    }
-    let phys = cur.page_num();
-    if hw.get_ref_count(phys) == 1 {
-        if ((cur.0 as u64) & flags::READ_WRITE) == 0 {
-            hw.write_entry(pt_idx, cur.with_hw_writable());
-            hw.invalidate_tlb();
-        }
-        let child_base = (pt_idx - PAGE_TABLE_BASE_IDX) * 1024;
-        let mut j: usize = 0;
-        while j < 1024 {
-            let leaf = hw.read_entry(child_base + j);
-            if leaf.owns_frame() {
-                hw.release_page(leaf.page_num());
-            }
-            hw.write_entry(child_base + j, Entry32(0));
-            j += 1;
-        }
-    }
-    hw.replace_mapping(pt_idx, Entry32(0));
-}
-
-/// Free all Legacy 32-bit user mappings (`PD[0..768]`) and flush TLB.
-pub fn free_user_e32_core<H: LowOps32>(hw: &mut H) {
-    let root = root_base_for_mode(2, 1024);
-    let user_count = recursive_idx_for_mode(2, 1024) - root;
-    let mut i: usize = 0;
-    while i < user_count {
-        free_pt_e32_core(root + i, hw);
-        i += 1;
-    }
-    hw.invalidate_tlb();
-}
-
-/// Free one PAE/Compat 64-bit page table (level 1 → 512 leaf PTEs).
-pub fn free_pt_e64_core<H: LowOps64>(pt_idx: usize, hw: &mut H) {
-    let cur = hw.read_entry(pt_idx);
-    if !cur.is_present() {
-        return;
-    }
-    let phys = cur.page_num();
-    if hw.get_ref_count(phys) == 1 {
-        if (cur.0 & flags::READ_WRITE) == 0 {
-            hw.write_entry(pt_idx, cur.with_hw_writable());
-            hw.invalidate_tlb();
-        }
-        let child_base = (pt_idx - PAGE_TABLE_BASE_IDX) * 512;
-        let mut j: usize = 0;
-        while j < 512 {
-            let leaf = hw.read_entry(child_base + j);
-            if leaf.owns_frame() {
-                hw.release_page(leaf.page_num());
-            }
-            hw.write_entry(child_base + j, Entry64(0));
-            j += 1;
-        }
-    }
-    hw.replace_mapping(pt_idx, Entry64(0));
-}
-
-/// Free one PAE/Compat 64-bit page directory (level 2 → 512 PTs).
-pub fn free_pd_e64_core<H: LowOps64>(pd_idx: usize, hw: &mut H) {
-    let cur = hw.read_entry(pd_idx);
-    if !cur.is_present() {
-        return;
-    }
-    let phys = cur.page_num();
-    if hw.get_ref_count(phys) == 1 {
-        if (cur.0 & flags::READ_WRITE) == 0 {
-            hw.write_entry(pd_idx, cur.with_hw_writable());
-            hw.invalidate_tlb();
-        }
-        let child_base = (pd_idx - PAGE_TABLE_BASE_IDX) * 512;
-        let mut j: usize = 0;
-        while j < 512 {
-            free_pt_e64_core(child_base + j, hw);
-            j += 1;
-        }
-    }
-    hw.replace_mapping(pd_idx, Entry64(0));
-}
-
-/// Free all PAE/Compat low 3 GiB user mappings (`PDPT[0..3]`) and flush TLB.
-pub fn free_user_e64_core<H: LowOps64>(hw: &mut H) {
-    let root = root_base_for_mode(3, 512);
-    let user_count = recursive_idx_for_mode(3, 512) - root;
-    let mut i: usize = 0;
-    while i < user_count {
-        free_pd_e64_core(root + i, hw);
-        i += 1;
-    }
-    hw.invalidate_tlb();
-}
-
 // ============================================================================
 // Kernel W^X Hardening & Privileged Entry Construction
 // ============================================================================
@@ -1291,89 +968,6 @@ pub fn build_kernel_entry<E: Entry>(ppage: u64, extra_flags: u64, is_mmio: bool)
     }
 }
 
-/// Harden Legacy 32-bit kernel sections: `.text` and `.rodata` read-only (`READ_WRITE=0, SOFT_RO=1`),
-/// then invalidate TLB.
-pub fn harden_kernel_e32<H: TlbOps>(
-    entries: &mut [Entry32],
-    text_start_page: usize,
-    text_end_page: usize,
-    rodata_end_page: usize,
-    hw: &mut H,
-) {
-    let rw_mask = !(flags::READ_WRITE as u32);
-    let soft_ro = flags::SOFT_RO as u32;
-    let mut i = text_start_page;
-    while i < text_end_page && i < entries.len() {
-        entries[i] = Entry32((entries[i].0 & rw_mask) | soft_ro);
-        i += 1;
-    }
-    let mut j = text_end_page;
-    while j < rodata_end_page && j < entries.len() {
-        entries[j] = Entry32((entries[j].0 & rw_mask) | soft_ro);
-        j += 1;
-    }
-    hw.invalidate_tlb();
-}
-
-/// Harden PAE/Compat 64-bit kernel sections (W^X):
-/// - `.text`: `READ_WRITE=0, SOFT_RO=1` (executable)
-/// - `.rodata`: `READ_WRITE=0, SOFT_RO=1`, and `NO_EXECUTE=1` when `nx_enabled`
-/// - `.data`/`.bss`: `NO_EXECUTE=1` when `nx_enabled`
-/// Then invalidate TLB.
-pub fn harden_kernel_e64<H: TlbOps>(
-    entries: &mut [Entry64],
-    text_start_page: usize,
-    text_end_page: usize,
-    rodata_end_page: usize,
-    data_start_page: usize,
-    data_end_page: usize,
-    nx_enabled: bool,
-    hw: &mut H,
-) {
-    let mut i = text_start_page;
-    while i < text_end_page && i < entries.len() {
-        entries[i] = Entry64((entries[i].0 & !flags::READ_WRITE) | flags::SOFT_RO);
-        i += 1;
-    }
-    let mut j = text_end_page;
-    while j < rodata_end_page && j < entries.len() {
-        let mut raw = (entries[j].0 & !flags::READ_WRITE) | flags::SOFT_RO;
-        if nx_enabled {
-            raw |= flags::NO_EXECUTE;
-        }
-        entries[j] = Entry64(raw);
-        j += 1;
-    }
-    if nx_enabled {
-        let mut k = data_start_page;
-        while k < data_end_page && k < entries.len() {
-            entries[k] = Entry64(entries[k].0 | flags::NO_EXECUTE);
-            k += 1;
-        }
-    }
-    hw.invalidate_tlb();
-}
-
-/// Build a privileged kernel physical mapping entry (`USER = 0`, `FOREIGN = 1`).
-pub fn build_kernel_entry_e32(ppage: u64, extra_flags: u64, is_mmio: bool) -> Entry32 {
-    if is_mmio {
-        Entry32(flags::CACHE_DISABLE as u32)
-    } else {
-        let safe_flags = (extra_flags | flags::FOREIGN) & !flags::USER;
-        Entry32((((ppage << 12) | flags::PRESENT | flags::READ_WRITE) | safe_flags) as u32)
-    }
-}
-
-/// Build a privileged 64-bit kernel physical mapping entry (`USER = 0`, `FOREIGN = 1`).
-pub fn build_kernel_entry_e64(ppage: u64, extra_flags: u64, is_mmio: bool) -> Entry64 {
-    if is_mmio {
-        Entry64(flags::CACHE_DISABLE)
-    } else {
-        let safe_flags = (extra_flags | flags::FOREIGN) & !flags::USER;
-        Entry64(((ppage << 12) | flags::PRESENT | flags::READ_WRITE) | safe_flags)
-    }
-}
-
 // ============================================================================
 // Kernel-half page-table writes
 // ============================================================================
@@ -1412,79 +1006,11 @@ const FRAME_LIMIT_32: u64 = 0x10_0000;
 /// Largest frame number a 64-bit entry can address (52-bit physical).
 const FRAME_LIMIT_64: u64 = 0x100_0000_0000;
 
-/// A legacy-mode write to one kernel slot of `entries[]`.
-#[derive(Copy, Clone)]
-pub struct KernelWrite32 {
-    index: usize,
-    entry: Entry32,
-}
-
-/// A PAE/compat-mode write to one kernel slot of `entries[]`.
-#[derive(Copy, Clone)]
-pub struct KernelWrite64 {
-    index: usize,
-    entry: Entry64,
-}
-
-impl KernelWrite32 {
-    #[inline]
-    pub fn index(self) -> usize { self.index }
-    #[inline]
-    pub fn entry(self) -> Entry32 { self.entry }
-}
-
-impl KernelWrite64 {
-    #[inline]
-    pub fn index(self) -> usize { self.index }
-    #[inline]
-    pub fn entry(self) -> Entry64 { self.entry }
-}
-
 // Explicit comparisons: Aeneas does not model `Range::contains`.
 #[allow(clippy::manual_range_contains)]
 #[inline]
 fn is_kernel_leaf(vpage: usize) -> bool {
     vpage >= KERNEL_LEAF_FIRST && vpage < NUM_ENTRIES
-}
-
-/// Store `raw` (with `USER` cleared) in the leaf for kernel page `vpage`.
-pub fn kernel_leaf_e32(vpage: usize, raw: u32) -> Option<KernelWrite32> {
-    if !is_kernel_leaf(vpage) {
-        return None;
-    }
-    let entry = Entry32(raw & !(flags::USER as u32));
-    Some(KernelWrite32 { index: vpage, entry })
-}
-
-/// Store `raw` (with `USER` cleared) in the leaf for kernel page `vpage`.
-pub fn kernel_leaf_e64(vpage: usize, raw: u64) -> Option<KernelWrite64> {
-    if !is_kernel_leaf(vpage) {
-        return None;
-    }
-    let entry = Entry64(raw & !flags::USER);
-    Some(KernelWrite64 { index: vpage, entry })
-}
-
-/// Install `table` as the supervisor page table covering kernel page `vpage`.
-/// The table is never owned by an address space (`FOREIGN`).
-pub fn kernel_table_e32(vpage: usize, table: u64) -> Option<KernelWrite32> {
-    if !is_kernel_leaf(vpage) || table >= FRAME_LIMIT_32 {
-        return None;
-    }
-    let raw = (table << 12) | flags::PRESENT | flags::READ_WRITE | flags::FOREIGN;
-    let index = parent_index_for_epp(vpage, 1024);
-    Some(KernelWrite32 { index, entry: Entry32(raw as u32) })
-}
-
-/// Install `table` as the supervisor page table covering kernel page `vpage`.
-/// The table is never owned by an address space (`FOREIGN`).
-pub fn kernel_table_e64(vpage: usize, table: u64) -> Option<KernelWrite64> {
-    if !is_kernel_leaf(vpage) || table >= FRAME_LIMIT_64 {
-        return None;
-    }
-    let raw = (table << 12) | flags::PRESENT | flags::READ_WRITE | flags::FOREIGN;
-    let index = parent_index_for_epp(vpage, 512);
-    Some(KernelWrite64 { index, entry: Entry64(raw) })
 }
 
 /// Whether pages `[vpage, vpage + count)` lie inside one ring-1 physical

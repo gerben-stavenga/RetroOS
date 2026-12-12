@@ -4,8 +4,8 @@ import X86.Proofs
 # Abstract Virtual-Memory Refinement & Process Orthogonality
 
 Proves that despite physical frame sharing, copy-on-write, and teardown underneath,
-the real Aeneas-translated Rust paging functions (`share_and_copy_e64`, `cow_leaf_e64`,
-`free_leaf_table_e64`) **exactly refine** a naive, completely orthogonal abstract model
+the real Aeneas-translated Rust paging functions (`share_and_copy Entry64.Insts.Paging_coreEntry`, `cow_leaf Entry64.Insts.Paging_coreEntry`,
+`free_leaf_table Entry64.Insts.Paging_coreEntry`) **exactly refine** a naive, completely orthogonal abstract model
 of per-process virtual memory:
 
 ```
@@ -24,6 +24,9 @@ specification or in the top-level orthogonality theorems:
 namespace X86.Refinement
 
 open Aeneas Aeneas.Std Aeneas.Std.Result paging_core X86.Proofs
+
+set_option allowUnsafeReducibility true in
+attribute [local semireducible] Entry64.Insts.Paging_coreEntry Entry32.Insts.Paging_coreEntry
 
 -- ============================================================================
 -- 1. Pure Abstract Specification (ZERO pages, ZERO refcounts, ZERO COW!)
@@ -131,17 +134,17 @@ def physCowOps (V : Type _) : CowLeafOps (PhysState V) where
     ok { hw with refCount := fun f => hw.refCount f - (if f = p.bv then 1 else 0) }
 
 -- ============================================================================
--- 4. Theorem 1: `share_and_copy_e64` Refines `absFork`
+-- 4. Theorem 1: `share_and_copy Entry64.Insts.Paging_coreEntry` Refines `absFork`
 -- ============================================================================
 
 /-- **Fork Refinement**:
-    Running the real Rust `share_and_copy_e64` on `parent`'s and `child`'s tables
+    Running the real Rust `share_and_copy Entry64.Insts.Paging_coreEntry` on `parent`'s and `child`'s tables
     **exactly refines `absFork`**:
       `interp st' = absFork (interp st) parent child`. -/
 theorem fork_refines_absFork {V : Type _} {N : Nat}
     (st : ConcreteState V N) (parent child : Nat)
     (hWf : WellFormed st) (hne : parent ≠ child) :
-    share_and_copy_e64 refShareOps (st.tables parent) (st.tables child) st.phys.refCount
+    share_and_copy Entry64.Insts.Paging_coreEntry refShareOps (st.tables parent) (st.tables child) st.phys.refCount
       ⦃ (parent', child', rc') =>
         let st' : ConcreteState V N := {
           tables := fun q => if q = parent then parent' else if q = child then child' else st.tables q
@@ -188,7 +191,7 @@ theorem fork_refines_absFork {V : Type _} {N : Nat}
     · simp [hqp, hqc]
 
 -- ============================================================================
--- 5. Theorem 2: `cow_leaf_e64` + Hardware Store Refines `absWrite`
+-- 5. Theorem 2: `cow_leaf Entry64.Insts.Paging_coreEntry` + Hardware Store Refines `absWrite`
 -- ============================================================================
 
 private theorem entry64Owns_after_cow (e e' : Entry64)
@@ -209,7 +212,7 @@ private theorem not_foreign_of_owns (e : Entry64) (howns : entry64Owns e = true)
 
 /-- **Write (COW + Store) Refinement**:
     When process `p` writes `val` to an owned slot `idx < N`:
-      1. First run the real Rust `cow_leaf_e64` on `p`'s slot `idx` (which promotes
+      1. First run the real Rust `cow_leaf Entry64.Insts.Paging_coreEntry` on `p`'s slot `idx` (which promotes
          in place iff sole owner, or copies to a fresh frame `nextFree` if shared).
       2. Update `p`'s table at `idx` with the resulting `slot'` and store `val`
          into `ram[pteFrame slot']`.
@@ -220,7 +223,7 @@ theorem write_refines_absWrite {V : Type _} {N : Nat}
     (hWf : WellFormed st)
     (hIdx : idx < N)
     (hOwned : entry64Owns (st.tables p).val[idx]! = true) :
-    cow_leaf_e64 (physCowOps V) (st.tables p).val[idx]! st.phys
+    cow_leaf Entry64.Insts.Paging_coreEntry (physCowOps V) (st.tables p).val[idx]! st.phys
       ⦃ (slot', phys1) =>
         let tbl' := (st.tables p).setAtNat idx slot'
         let phys' : PhysState V := {
@@ -231,10 +234,10 @@ theorem write_refines_absWrite {V : Type _} {N : Nat}
           phys := phys'
         }
         interp st' = absWrite (interp st) p idx val ⦄ := by
-  -- Track both `ram` and `nextFree` directly through `cow_leaf_e64`:
+  -- Track both `ram` and `nextFree` directly through `cow_leaf Entry64.Insts.Paging_coreEntry`:
   have hNotFor : ((st.tables p).val[idx]!.bv &&& 0x800#64) = 0#64 :=
     not_foreign_of_owns _ hOwned
-  unfold cow_leaf_e64
+  unfold cow_leaf
   step as ⟨old_phys, hold_phys⟩
   have hGetRef : (physCowOps V).get_ref_count st.phys old_phys ⦃ r =>
       r.val = min (st.phys.refCount old_phys.bv) 4294967295 ⦄ := by
@@ -364,16 +367,16 @@ theorem write_refines_absWrite {V : Type _} {N : Nat}
       · simp [hk]
 
 -- ============================================================================
--- 6. Theorem 3: `free_leaf_table_e64` Refines `absExit`
+-- 6. Theorem 3: `free_leaf_table Entry64.Insts.Paging_coreEntry` Refines `absExit`
 -- ============================================================================
 
 /-- **Exit / Teardown Refinement**:
-    Running the real Rust `free_leaf_table_e64` on process `p`'s table
+    Running the real Rust `free_leaf_table Entry64.Insts.Paging_coreEntry` on process `p`'s table
     **exactly refines `absExit`**:
       `interp st' = absExit (interp st) p`. -/
 theorem exit_refines_absExit {V : Type _} {N : Nat}
     (st : ConcreteState V N) (p : Nat) :
-    free_leaf_table_e64 refReleaseOps (st.tables p) (fun _ => 0)
+    free_leaf_table Entry64.Insts.Paging_coreEntry refReleaseOps (st.tables p) (fun _ => 0)
       ⦃ (tbl', rels') =>
         let st' : ConcreteState V N := {
           tables := fun q => if q = p then tbl' else st.tables q
@@ -707,14 +710,14 @@ theorem InductiveWF.toWellFormed {V : Type _} {N P : Nat} {st : ConcreteState V 
   nextFreeBound := h.nextFreeBound
 
 /-- **Inductive Preservation 1 — Fork**:
-    Running Rust `share_and_copy_e64` on `parent` and an empty `child`
+    Running Rust `share_and_copy Entry64.Insts.Paging_coreEntry` on `parent` and an empty `child`
     BOTH refines `absFork` AND preserves `InductiveWF P`! -/
 theorem fork_step_refines {V : Type _} {N P : Nat}
     (st : ConcreteState V N) (parent child : Nat)
     (hWf : InductiveWF P st)
     (hp : parent < P) (hc : child < P) (hne : parent ≠ child)
     (hChildEmpty : ∀ k, k < N → entry64Owns (st.tables child).val[k]! = false) :
-    share_and_copy_e64 refShareOps (st.tables parent) (st.tables child) st.phys.refCount
+    share_and_copy Entry64.Insts.Paging_coreEntry refShareOps (st.tables parent) (st.tables child) st.phys.refCount
       ⦃ (parent', child', rc') =>
         let st' : ConcreteState V N := {
           tables := fun q => if q = parent then parent' else if q = child then child' else st.tables q
@@ -830,7 +833,7 @@ theorem fork_step_refines {V : Type _} {N P : Nat}
       · simp [hqp, hqc]
 
 /-- **Inductive Preservation 2 — Write (COW + Store)**:
-    Running Rust `cow_leaf_e64` + storing `val` into `p`'s slot `idx`
+    Running Rust `cow_leaf Entry64.Insts.Paging_coreEntry` + storing `val` into `p`'s slot `idx`
     BOTH refines `absWrite` AND preserves `InductiveWF P`! -/
 theorem write_step_refines {V : Type _} {N P : Nat}
     (st : ConcreteState V N) (p idx : Nat) (val : V)
@@ -838,7 +841,7 @@ theorem write_step_refines {V : Type _} {N P : Nat}
     (hp : p < P) (hIdx : idx < N)
     (hOwned : entry64Owns (st.tables p).val[idx]! = true)
     (hNextBound : st.phys.nextFree + 1#64 < 0x100_0000_0000#64) :
-    cow_leaf_e64 (physCowOps V) (st.tables p).val[idx]! st.phys
+    cow_leaf Entry64.Insts.Paging_coreEntry (physCowOps V) (st.tables p).val[idx]! st.phys
       ⦃ (slot', phys1) =>
         let tbl' := (st.tables p).setAtNat idx slot'
         let phys' : PhysState V := {
@@ -854,7 +857,7 @@ theorem write_step_refines {V : Type _} {N P : Nat}
     not_foreign_of_owns _ hOwned
   have hplen : (st.tables p).length = N := hWf.lenEq p
   have hidx_len : idx < (st.tables p).val.length := by change idx < (st.tables p).length; omega
-  unfold cow_leaf_e64
+  unfold cow_leaf
   step as ⟨old_phys, hold_phys⟩
   have hGetRef : (physCowOps V).get_ref_count st.phys old_phys ⦃ r =>
       r.val = min (st.phys.refCount old_phys.bv) 4294967295 ⦄ := by
@@ -1074,12 +1077,12 @@ theorem write_step_refines {V : Type _} {N P : Nat}
         · simp [hk]
 
 /-- **Inductive Preservation 3 — Exit / Teardown**:
-    Running Rust `free_leaf_table_e64` on process `p`
+    Running Rust `free_leaf_table Entry64.Insts.Paging_coreEntry` on process `p`
     BOTH refines `absExit` AND preserves `InductiveWF P`! -/
 theorem exit_step_refines {V : Type _} {N P : Nat}
     (st : ConcreteState V N) (p : Nat)
     (hWf : InductiveWF P st) (hp : p < P) :
-    free_leaf_table_e64 refReleaseOps (st.tables p) (fun _ => 0)
+    free_leaf_table Entry64.Insts.Paging_coreEntry refReleaseOps (st.tables p) (fun _ => 0)
       ⦃ (tbl', rels') =>
         let st' : ConcreteState V N := {
           tables := fun q => if q = p then tbl' else st.tables q
@@ -1155,7 +1158,7 @@ inductive ConcreteStep {V : Type _} {N P : Nat} :
       (hp : parent < P) (hc : child < P) (hne : parent ≠ child)
       (hEmpty : ∀ k, k < N → entry64Owns (st.tables child).val[k]! = false)
       (parent' child' : Slice Entry64) (rc' : BitVec 64 → Nat)
-      (hRun : share_and_copy_e64 refShareOps (st.tables parent) (st.tables child) st.phys.refCount =
+      (hRun : share_and_copy Entry64.Insts.Paging_coreEntry refShareOps (st.tables parent) (st.tables child) st.phys.refCount =
         ok (parent', child', rc')) :
       ConcreteStep (Op.fork parent child) st
         { tables := fun q => if q = parent then parent' else if q = child then child' else st.tables q
@@ -1165,13 +1168,13 @@ inductive ConcreteStep {V : Type _} {N P : Nat} :
       (hOwned : entry64Owns (st.tables p).val[idx]! = true)
       (hBound : st.phys.nextFree + 1#64 < 0x100_0000_0000#64)
       (slot' : Entry64) (phys1 : PhysState V)
-      (hRun : cow_leaf_e64 (physCowOps V) (st.tables p).val[idx]! st.phys = ok (slot', phys1)) :
+      (hRun : cow_leaf Entry64.Insts.Paging_coreEntry (physCowOps V) (st.tables p).val[idx]! st.phys = ok (slot', phys1)) :
       ConcreteStep (Op.write p idx val) st
         { tables := fun q => if q = p then (st.tables p).setAtNat idx slot' else st.tables q
           phys := { phys1 with ram := fun f => if f = pteFrame slot' then val else phys1.ram f } }
   | exit (st : ConcreteState V N) (p : Nat) (hp : p < P)
       (tbl' : Slice Entry64) (rels' : BitVec 64 → Nat)
-      (hRun : free_leaf_table_e64 refReleaseOps (st.tables p) (fun _ => 0) =
+      (hRun : free_leaf_table Entry64.Insts.Paging_coreEntry refReleaseOps (st.tables p) (fun _ => 0) =
         ok (tbl', rels')) :
       ConcreteStep (Op.exit p) st
         { tables := fun q => if q = p then tbl' else st.tables q
@@ -1245,14 +1248,14 @@ theorem no_use_after_free {V : Type _} {N P : Nat}
   omega
 
 /-- **No Double-Free on Teardown (`no_double_free_on_exit`)**:
-    On ANY reachable state `stN`, running Rust `free_leaf_table_e64` on process `p`
+    On ANY reachable state `stN`, running Rust `free_leaf_table Entry64.Insts.Paging_coreEntry` on process `p`
     NEVER releases any frame more times than its live `refCount` (`rels' f ≤ refCount f`). -/
 theorem no_double_free_on_exit {V : Type _} {N P : Nat}
     {ops : List (Op V)} {st0 stN : ConcreteState V N}
     (hWf0 : InductiveWF P st0)
     (hTrace : ConcreteTrace (P := P) ops st0 stN)
     (p : Nat) (hp : p < P) :
-    free_leaf_table_e64 refReleaseOps (stN.tables p) (fun _ => 0)
+    free_leaf_table Entry64.Insts.Paging_coreEntry refReleaseOps (stN.tables p) (fun _ => 0)
       ⦃ (_, rels') => ∀ f, rels' f ≤ stN.phys.refCount f ⦄ := by
   have hWfN := (trace_refines_abstract hWf0 hTrace).1
   have hSpec := free_leaf_table_e64_spec refReleaseOps
@@ -1277,9 +1280,9 @@ theorem no_double_free_on_exit {V : Type _} {N P : Nat}
   omega
 
 /-- **No Double-Free on COW (`no_double_free_on_cow`)**:
-    On ANY reachable state `stN`, whenever `cow_leaf_e64` runs on an owned slot
+    On ANY reachable state `stN`, whenever `cow_leaf Entry64.Insts.Paging_coreEntry` runs on an owned slot
     `(p, idx)` and releases `old_phys` (the shared branch), `old_phys` had
-    `refCount ≥ 1` before the release — so `cow_leaf_e64` can NEVER double-free! -/
+    `refCount ≥ 1` before the release — so `cow_leaf Entry64.Insts.Paging_coreEntry` can NEVER double-free! -/
 theorem no_double_free_on_cow {V : Type _} {N P : Nat}
     {ops : List (Op V)} {st0 stN : ConcreteState V N}
     (hWf0 : InductiveWF P st0)
