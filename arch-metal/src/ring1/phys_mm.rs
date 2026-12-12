@@ -1,5 +1,4 @@
 //! Physical RAM allocator for exclusively owned frames.
-#![no_std]
 extern crate alloc;
 use arch_abi::PAGE_SIZE;
 use core::sync::atomic::{AtomicUsize, Ordering};

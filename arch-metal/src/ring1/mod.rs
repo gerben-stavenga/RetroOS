@@ -6,3 +6,4 @@
 pub mod alloc;
 pub mod backend;
 pub(crate) mod clock;
+pub mod phys_mm;

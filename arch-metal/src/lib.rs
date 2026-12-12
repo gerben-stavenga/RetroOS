@@ -16,6 +16,7 @@ mod acpi;
 pub mod smp;
 
 pub use ring1::alloc;
+pub use ring1::phys_mm;
 use ring1::clock;
 
 /// Bare-metal kernel physical load address (must match `KERNEL_PHYS` in `kernel.ld`).

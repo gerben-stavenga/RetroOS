@@ -9,7 +9,7 @@ use arch_metal::{smp, x86};
 use arch_metal as arch;
 use arch_metal::paging;
 use arch_metal::PAGE_SIZE;
-use physical_memory as phys_mm;
+use arch_metal::phys_mm;
 use core::alloc::Layout;
 use core::sync::atomic::{AtomicU32, Ordering};
 

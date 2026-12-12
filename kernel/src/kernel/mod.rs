@@ -86,7 +86,11 @@ pub(crate) mod user_config;
 
 pub(crate) mod mount_editor;
 
-// Physical allocation policy is a kernel library shared with boot consumers.
+// Physical allocation policy lives in `arch-metal`'s Ring-1 runtime on metal,
+// and via its standalone `physical_memory` crate on hosted builds.
+#[cfg(target_arch = "x86")]
+pub use arch_metal::phys_mm;
+#[cfg(not(target_arch = "x86"))]
 pub use physical_memory as phys_mm;
 
 pub(crate) mod memory;

@@ -68,12 +68,7 @@ fn kernel_main(handoff: &'static BootHandoff) -> ! {
 #[inline(never)]
 fn prepare_ring1(handoff: &'static BootHandoff) -> &'static crate::BootConfig {
     // Heap bounds come directly from the frozen Ring-0 BootHandoff.
-    arch::alloc::init(
-        handoff.heap_base,
-        handoff.heap_end,
-        phys_mm::alloc_resident_page,
-        phys_mm::free_phys_page,
-    );
+    arch::alloc::init(handoff.heap_base, handoff.heap_end);
 
     init_log_context();
     crate::kernel::klog::init_early();

@@ -18,7 +18,7 @@ rust_library(
         "-Cforce-frame-pointers=yes",
         "-Ztls-model=local-exec",
     ],
-    deps = ["//arch-x86", "//arch-abi", "//lib", "//lib:compact_fmt"],
+    deps = ["//arch-x86", "//arch-abi", "//lib", "//lib:compact_fmt", "@crates//:spin"],
 )
 
 # Small allocation-owning consumer of the same BSP/AP entry ABI as the kernel.
@@ -33,7 +33,7 @@ rust_binary(
         "-Clink-arg=-T$(location //kernel:kernel_ld)",
         "-Clink-arg=$(location :entry)", "-Clink-arg=-nostdlib", "-Clink-arg=-no-pie",
     ],
-    deps = [":arch-metal", "//arch-abi", "//lib", "//kernel:physical_memory"],
+    deps = [":arch-metal", "//arch-abi", "//lib"],
 )
 
 rust_test(
@@ -47,4 +47,27 @@ rust_test(
 host_platform_test(
     name = "acpi_test",
     test = ":acpi_test_host",
+)
+
+# Standalone crate wrapper over `src/ring1/phys_mm.rs` for hosted builds and host tests.
+rust_library(
+    name = "physical_memory",
+    srcs = ["physical_memory.rs", "src/ring1/phys_mm.rs"] + glob(["src/ring1/phys_mm/*.rs"]),
+    crate_root = "physical_memory.rs",
+    crate_name = "physical_memory",
+    edition = "2024",
+    rustc_flags = ["-Cpanic=abort"],
+    deps = ["//arch-abi", "@crates//:spin"],
+)
+
+rust_test(
+    name = "phys_mm_test_host",
+    tags = ["manual"],
+    crate = ":physical_memory",
+    rustc_flags = ["-Cpanic=abort", "-Zpanic_abort_tests"],
+)
+
+host_platform_test(
+    name = "phys_mm_test",
+    test = ":phys_mm_test_host",
 )

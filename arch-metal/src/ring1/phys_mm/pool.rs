@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 use arch_abi::page_supply::FrameLayout;
+extern crate alloc;
 use alloc::vec::Vec;
 
 const BOOTSTRAP_BYTES: usize = arch_abi::PAGE_SIZE;
