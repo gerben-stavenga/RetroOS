@@ -1,0 +1,63 @@
+# Local Bazel genrules for extracting arch-abi Rust cores to Lean 4 via Charon + Aeneas.
+package(default_visibility = ["//visibility:public"])
+
+genrule(
+    name = "arch_abi_charon_rlib",
+    srcs = [
+        "//arch-abi:rust_srcs",
+        "//arch-abi:src/lib.rs",
+        "//tools:aeneas_extract.sh",
+    ],
+    outs = ["libarch_abi.rlib"],
+    cmd = "bash $(location //tools:aeneas_extract.sh) rlib $(location //arch-abi:src/lib.rs) $@",
+    tags = ["local"],
+)
+
+genrule(
+    name = "page_supply_core_lean",
+    srcs = [
+        "//arch-abi:src/backend/page_supply_core.rs",
+        "//tools:aeneas_extract.sh",
+    ],
+    outs = ["PageSupplyCore.lean"],
+    cmd = "bash $(location //tools:aeneas_extract.sh) extract page_supply_core $(location //arch-abi:src/backend/page_supply_core.rs) $@",
+    tags = ["local"],
+)
+
+genrule(
+    name = "mapping_core_lean",
+    srcs = [
+        "mapping_extract.rs",
+        "//arch-abi:src/mapping.rs",
+        "//arch-abi:src/page_entry.rs",
+        "//tools:aeneas_extract.sh",
+    ],
+    outs = ["MappingCore.lean"],
+    cmd = "bash $(location //tools:aeneas_extract.sh) extract mapping_core $(location mapping_extract.rs) $@ -- --edition=2021 --cfg mapping_extract",
+    tags = ["local"],
+)
+
+filegroup(
+    name = "extracted_lean",
+    srcs = [
+        ":mapping_core_lean",
+        ":page_supply_core_lean",
+    ],
+)
+
+filegroup(
+    name = "proof_srcs",
+    srcs = glob(
+        [
+            "*.lean",
+            "ArchAbi/**/*.lean",
+            "lakefile.toml",
+            "lean-toolchain",
+            "aeneas-rev",
+        ],
+        exclude = [
+            "ArchAbi/PageSupplyCore.lean",
+            "ArchAbi/MappingCore.lean",
+        ],
+    ),
+)

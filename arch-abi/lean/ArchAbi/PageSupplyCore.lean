@@ -453,16 +453,15 @@ def SupplyCore.fault_exit (self : SupplyCore) : Result SupplyCore := do
   else ok { self with fault_depth := i }
 
 /-- Trait declaration: [page_supply_core::SupplyMemOps]
-    Source: 'arch-abi/src/backend/page_supply_core.rs', lines 244:0-249:1
+    Source: 'arch-abi/src/backend/page_supply_core.rs', lines 244:0-248:1
     Visibility: public -/
 structure SupplyMemOps (Self : Type _) where
   read_link : Self → Std.U64 → Result Std.U64
   write_link : Self → Std.U64 → Std.U64 → Result Self
-  acquire : Self → Std.U64 → Result Self
   release_shared : Self → Std.U64 → Result (Bool × Self)
 
 /-- [page_supply_core::supply_pages_core]: loop body 0:
-    Source: 'arch-abi/src/backend/page_supply_core.rs', lines 1:0-265:5
+    Source: 'arch-abi/src/backend/page_supply_core.rs', lines 1:0-264:5
     Visibility: public -/
 @[rust_loop_body]
 def supply_pages_core_loop0.body
@@ -480,7 +479,7 @@ def supply_pages_core_loop0.body
   else ok (done (rc, batch))
 
 /-- [page_supply_core::supply_pages_core]: loop 0:
-    Source: 'arch-abi/src/backend/page_supply_core.rs', lines 1:0-265:5
+    Source: 'arch-abi/src/backend/page_supply_core.rs', lines 1:0-264:5
     Visibility: public -/
 @[rust_loop]
 def supply_pages_core_loop0
@@ -492,7 +491,7 @@ def supply_pages_core_loop0
     (rc, batch)
 
 /-- [page_supply_core::supply_pages_core]: loop body 1:
-    Source: 'arch-abi/src/backend/page_supply_core.rs', lines 1:0-272:5
+    Source: 'arch-abi/src/backend/page_supply_core.rs', lines 1:0-271:5
     Visibility: public -/
 @[rust_loop_body]
 def supply_pages_core_loop1.body
@@ -514,7 +513,7 @@ def supply_pages_core_loop1.body
   else ok (done (page, i, batch))
 
 /-- [page_supply_core::supply_pages_core]: loop 1:
-    Source: 'arch-abi/src/backend/page_supply_core.rs', lines 1:0-272:5
+    Source: 'arch-abi/src/backend/page_supply_core.rs', lines 1:0-271:5
     Visibility: public -/
 @[rust_loop]
 def supply_pages_core_loop1
@@ -528,7 +527,7 @@ def supply_pages_core_loop1
     (page, i, batch)
 
 /-- [page_supply_core::supply_pages_core]:
-    Source: 'arch-abi/src/backend/page_supply_core.rs', lines 254:0-274:1
+    Source: 'arch-abi/src/backend/page_supply_core.rs', lines 253:0-273:1
     Visibility: public -/
 def supply_pages_core
   {O : Type _} (SupplyMemOpsInst : SupplyMemOps O) (state : SupplyCore)
@@ -547,38 +546,35 @@ def supply_pages_core
     batch2)
 
 /-- [page_supply_core::take_page_core]:
-    Source: 'arch-abi/src/backend/page_supply_core.rs', lines 278:0-299:1
+    Source: 'arch-abi/src/backend/page_supply_core.rs', lines 278:0-298:1
     Visibility: public -/
 def take_page_core
   {O : Type _} (SupplyMemOpsInst : SupplyMemOps O) (state : SupplyCore)
-  (input : BatchCore) (ops : O) :
+  (input : BatchCore) (_ops : O) :
   Result ((Option Std.U64) × SupplyCore × BatchCore × O)
   := do
   if state.fault_depth != 0#usize
   then
     let (o, rc) ← ReserveCore.pop state.reserve
     match o with
-    | none => ok (none, { state with reserve := rc }, input, ops)
-    | some p =>
+    | none => ok (none, { state with reserve := rc }, input, _ops)
+    | some _ =>
       let i ← state.fault_pages_current + 1#usize
       let i1 ← state.fault_pages_used + 1#usize
-      let ops1 ← SupplyMemOpsInst.acquire ops p
       ok (o,
         {
           state
             with
             reserve := rc, fault_pages_used := i1, fault_pages_current := i
-        }, input, ops1)
+        }, input, _ops)
   else
     let (o, input1) ← BatchCore.pop input
     match o with
-    | none => ok (none, state, input1, ops)
-    | some p =>
-      let ops1 ← SupplyMemOpsInst.acquire ops p
-      ok (o, state, input1, ops1)
+    | none => ok (none, state, input1, _ops)
+    | some _ => ok (o, state, input1, _ops)
 
 /-- [page_supply_core::release_page_core]:
-    Source: 'arch-abi/src/backend/page_supply_core.rs', lines 303:0-318:1
+    Source: 'arch-abi/src/backend/page_supply_core.rs', lines 302:0-317:1
     Visibility: public -/
 def release_page_core
   {O : Type _} (SupplyMemOpsInst : SupplyMemOps O) (state : SupplyCore)

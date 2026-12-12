@@ -838,14 +838,6 @@ def SupplyHwModel.ops : SupplyMemOps SupplyHwModel := {
   read_link := fun hw page => ok (hw.links page.val)
   write_link := fun hw page next =>
     ok { hw with links := fun p => if p = page.val then next else hw.links p }
-  acquire := fun hw page => do
-    if page = hw.zero_page || !hw.managed page.val then
-      ok hw
-    else
-      let opt ← refcount_acquire (hw.refcounts page.val)
-      match opt with
-      | some c' => ok { hw with refcounts := fun p => if p = page.val then c' else hw.refcounts p }
-      | none => fail Error.panic
   release_shared := fun hw page => do
     if page = hw.zero_page || !hw.managed page.val then
       ok (false, hw)
@@ -1034,44 +1026,35 @@ theorem supply_pages_core_spec
   have hcap := supply_capacity_val
   refine ⟨hrc1, hb2, by omega, by omega, hfl2, hdone2⟩
 
-/-- `take_page_core` pops from `reserve` when `fault_depth ≠ 0` (and from `input`
-    when `fault_depth = 0`), never cross-contaminates the other pool, and
-    transitions the popped managed non-zero frame's refcount `0 → 1`. -/
+/-- `take_page_core` pops an already-owned page from `reserve` when `fault_depth ≠ 0`
+    (and from `input` when `fault_depth = 0`), never cross-contaminates the other pool,
+    and leaves `hw` untouched. -/
 theorem take_page_core_spec
     (state : SupplyCore) (input : BatchCore) (hw : SupplyHwModel)
     (hrc : state.reserve.count.val ≤ 64)
     (hin : input.count.val ≤ 64)
     (hcur : state.fault_pages_current.val < UScalar.max .Usize)
-    (hused : state.fault_pages_used.val < UScalar.max .Usize)
-    (hunowned_res : ∀ k, k < state.reserve.count.val →
-      let p := state.reserve.pages.val[k]!
-      p ≠ hw.zero_page → hw.managed p.val = true → (hw.refcounts p.val).val = 0)
-    (hunowned_in : ∀ k, k < input.count.val →
-      let p := input.pages.val[k]!
-      p ≠ hw.zero_page → hw.managed p.val = true → (hw.refcounts p.val).val = 0) :
+    (hused : state.fault_pages_used.val < UScalar.max .Usize) :
     take_page_core SupplyHwModel.ops state input hw ⦃ res =>
       let opt := res.1
       let state' := res.2.1
       let input' := res.2.2.1
       let hw' := res.2.2.2
+      hw' = hw ∧
       (state.fault_depth.val ≠ 0 →
         input' = input ∧
-        (state.reserve.count.val = 0 → opt = none ∧ state' = state ∧ hw' = hw) ∧
+        (state.reserve.count.val = 0 → opt = none ∧ state' = state) ∧
         (state.reserve.count.val > 0 →
           ∃ p, opt = some p ∧
             state'.reserve.count.val = state.reserve.count.val - 1 ∧
             state'.fault_pages_current.val = state.fault_pages_current.val + 1 ∧
-            state'.fault_pages_used.val = state.fault_pages_used.val + 1 ∧
-            (p ≠ hw.zero_page → hw.managed p.val = true → (hw'.refcounts p.val).val = 1) ∧
-            (∀ q, q ≠ p.val → hw'.refcounts q = hw.refcounts q))) ∧
+            state'.fault_pages_used.val = state.fault_pages_used.val + 1)) ∧
       (state.fault_depth.val = 0 →
         state' = state ∧
-        (input.count.val = 0 → opt = none ∧ input' = input ∧ hw' = hw) ∧
+        (input.count.val = 0 → opt = none ∧ input' = input) ∧
         (input.count.val > 0 →
           ∃ p, opt = some p ∧
-            input'.count.val = input.count.val - 1 ∧
-            (p ≠ hw.zero_page → hw.managed p.val = true → (hw'.refcounts p.val).val = 1) ∧
-            (∀ q, q ≠ p.val → hw'.refcounts q = hw.refcounts q))) ⦄ := by
+            input'.count.val = input.count.val - 1)) ⦄ := by
   unfold take_page_core
   split
   · rename_i hne
@@ -1087,42 +1070,19 @@ theorem take_page_core_spec
       have ⟨_, hrc_eq⟩ := hnone h0
       subst hrc_eq
       simp only [WP.spec_ok]
-      exact ⟨fun _ => ⟨trivial, fun _ => ⟨trivial, trivial, trivial⟩, fun h => by omega⟩, fun h => absurd h hdepth_ne⟩
+      exact ⟨trivial, fun _ => ⟨trivial, fun _ => ⟨trivial, trivial⟩, fun h => by omega⟩, fun h => absurd h hdepth_ne⟩
     | some p =>
       have hpos : state.reserve.count.val > 0 := by
         by_contra h0
         have ⟨hc, _⟩ := hnone (by omega)
         cases hc
-      obtain ⟨p', rc1', hp_eq, rfl, hrc1, hp_val, _⟩ := hsome hpos
+      obtain ⟨p', rc1', hp_eq, rfl, hrc1, _, _⟩ := hsome hpos
       injection hp_eq with hp_eq'
       subst hp_eq'
       step as ⟨cur', hcur'⟩
       step as ⟨used', hused'⟩
-      simp only [SupplyHwModel.ops]
-      split
-      · rename_i hskip
-        simp only [Std.bind_ok, WP.spec_ok]
-        refine ⟨fun _ => ⟨trivial, fun h => by omega, fun _ => ⟨p, rfl, hrc1, hcur', hused', ?_, fun _ _ => trivial⟩⟩,
-                fun h => absurd h hdepth_ne⟩
-        intro hnz hman
-        simp [hnz, hman] at hskip
-      · rename_i hman_nz
-        have hnz : p ≠ hw.zero_page := by intro h; simp [h] at hman_nz
-        have hman : hw.managed p.val = true := by
-          cases hm : hw.managed p.val
-          · simp [hm] at hman_nz
-          · rfl
-        have hzero_rc : (hw.refcounts p.val).val = 0 := by
-          rw [hp_val]
-          exact hunowned_res (state.reserve.count.val - 1) (by omega) (by rw [← hp_val]; exact hnz) (by rw [← hp_val]; exact hman)
-        have hacq := refcount_acquire_spec (hw.refcounts p.val)
-        step as ⟨opt_c, hc_some, _⟩
-        rw [hc_some hzero_rc]
-        simp only [Std.bind_ok, WP.spec_ok]
-        refine ⟨fun _ => ⟨trivial, fun h => by omega, fun _ => ⟨p, rfl, hrc1, hcur', hused', ?_, ?_⟩⟩,
-                fun h => absurd h hdepth_ne⟩
-        · intro _ _; simp
-        · intro q hq; simp [hq]
+      exact ⟨fun _ => ⟨fun h => by omega, fun _ => ⟨p, rfl, hrc1, hcur', hused'⟩⟩,
+        fun h => absurd h hdepth_ne⟩
   · rename_i h0
     have hdepth_0 : state.fault_depth.val = 0 := by scalar_tac
     have hpop := batch_pop_spec input hin
@@ -1136,40 +1096,19 @@ theorem take_page_core_spec
       have ⟨_, hin_eq⟩ := hnone h0'
       subst hin_eq
       simp only [WP.spec_ok]
-      exact ⟨fun h => absurd hdepth_0 h, fun _ => ⟨trivial, fun _ => ⟨trivial, trivial, trivial⟩, fun h => by omega⟩⟩
+      exact ⟨trivial, fun h => absurd hdepth_0 h, fun _ => ⟨trivial, fun _ => ⟨trivial, trivial⟩, fun h => by omega⟩⟩
     | some p =>
       have hpos : input.count.val > 0 := by
         by_contra h0'
         have ⟨hc, _⟩ := hnone (by omega)
         cases hc
-      obtain ⟨p', in1', hp_eq, rfl, hin1, hp_val, _⟩ := hsome hpos
+      obtain ⟨p', in1', hp_eq, rfl, hin1, _, _⟩ := hsome hpos
       injection hp_eq with hp_eq'
       subst hp_eq'
-      simp only [SupplyHwModel.ops]
-      split
-      · rename_i hskip
-        simp only [Std.bind_ok, WP.spec_ok]
-        refine ⟨fun h => absurd hdepth_0 h,
-                fun _ => ⟨trivial, fun h => by omega, fun _ => ⟨p, rfl, hin1, ?_, fun _ _ => trivial⟩⟩⟩
-        intro hnz hman
-        simp [hnz, hman] at hskip
-      · rename_i hman_nz
-        have hnz : p ≠ hw.zero_page := by intro h; simp [h] at hman_nz
-        have hman : hw.managed p.val = true := by
-          cases hm : hw.managed p.val
-          · simp [hm] at hman_nz
-          · rfl
-        have hzero_rc : (hw.refcounts p.val).val = 0 := by
-          rw [hp_val]
-          exact hunowned_in (input.count.val - 1) (by omega) (by rw [← hp_val]; exact hnz) (by rw [← hp_val]; exact hman)
-        have hacq := refcount_acquire_spec (hw.refcounts p.val)
-        step as ⟨opt_c, hc_some, _⟩
-        rw [hc_some hzero_rc]
-        simp only [Std.bind_ok, WP.spec_ok]
-        refine ⟨fun h => absurd hdepth_0 h,
-                fun _ => ⟨trivial, fun h => by omega, fun _ => ⟨p, rfl, hin1, ?_, ?_⟩⟩⟩
-        · intro _ _; simp
-        · intro q hq; simp [hq]
+      simp only [WP.spec_ok]
+      exact ⟨trivial,
+        fun h => absurd hdepth_0 h,
+        fun _ => ⟨trivial, fun h => by omega, fun _ => ⟨p, rfl, hin1⟩⟩⟩
 
 private theorem hw_release_shared_spec (hw : SupplyHwModel) (page : Std.U64) :
     SupplyHwModel.ops.release_shared hw page ⦃ res =>

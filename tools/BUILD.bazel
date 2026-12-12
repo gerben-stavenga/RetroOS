@@ -1,0 +1,24 @@
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "aeneas_extract.sh",
+    "lean_ci.sh",
+])
+
+sh_test(
+    name = "lean_proofs",
+    size = "large",
+    srcs = ["lean_proofs_test.sh"],
+    data = [
+        "lean_ci.sh",
+        "//arch-abi/lean:proof_srcs",
+        "//arch-interp/lean:proof_srcs",
+        "//arch-metal/lean:proof_srcs",
+        "//arch-x86/lean:extracted_lean",
+        "//arch-x86/lean:proof_srcs",
+    ],
+    tags = [
+        "local",
+        "manual",
+    ],
+)

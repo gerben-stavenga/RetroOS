@@ -7,6 +7,14 @@ load("//toolchain:host_transition.bzl", "host_platform_test")
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files([
+    "src/paging.rs",
+    "src/pf.rs",
+    "src/descriptors.rs",
+    "src/trap.rs",
+    "src/mapping_core.rs",
+])
+
 # Bare-metal crt0 startup object (KERNEL_PHYS = 0x00100000).
 nasm_library(
     name = "entry",

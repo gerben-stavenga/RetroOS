@@ -526,10 +526,10 @@ theorem rust_take_pt_frame_preserves_coupling {SpaceId Regs Fx Data : Type} [Dec
     (hin : input.count.val ≤ 64)
     (hcur : supply.fault_pages_current.val < UScalar.max .Usize)
     (hused : supply.fault_pages_used.val < UScalar.max .Usize)
-    (hunowned_res : ∀ k, k < supply.reserve.count.val →
+    (_hunowned_res : ∀ k, k < supply.reserve.count.val →
       let p := supply.reserve.pages.val[k]!
       p ≠ hw.zero_page → hw.managed p.val = true → (hw.refcounts p.val).val = 0)
-    (hunowned_in : ∀ k, k < input.count.val →
+    (_hunowned_in : ∀ k, k < input.count.val →
       let p := input.pages.val[k]!
       p ≠ hw.zero_page → hw.managed p.val = true → (hw.refcounts p.val).val = 0) :
     take_page_core SupplyHwModel.ops supply input hw ⦃ res =>
@@ -541,12 +541,12 @@ theorem rust_take_pt_frame_preserves_coupling {SpaceId Regs Fx Data : Type} [Dec
       supply'.returned_count = supply.returned_count ∧
       hw'.links = hw.links →
       SupplyMetalCoupling m supply' hw' managed (ptFrames + 1) entrusted ⦄ := by
-  have hspec := take_page_core_spec supply input hw hc.supply_cap hin hcur hused hunowned_res hunowned_in
+  have hspec := take_page_core_spec supply input hw hc.supply_cap hin hcur hused
   refine WP.spec_mono hspec ?_
-  rintro res ⟨hnz, _⟩
+  rintro res ⟨_, hnz, _⟩
   dsimp only
   rintro ⟨_, hhead, hret, hlinks⟩
-  rcases (hnz hdepth).2.2 hpos with ⟨p, _, hrc', _, _, _, _⟩
+  rcases (hnz hdepth).2.2 hpos with ⟨p, _, hrc', _, _⟩
   exact {
     metal_inv       := hc.metal_inv
     managed_nodup   := hc.managed_nodup

@@ -1,0 +1,11 @@
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "proof_srcs",
+    srcs = glob([
+        "*.lean",
+        "Kvm/**/*.lean",
+        "lakefile.toml",
+        "lean-toolchain",
+    ]),
+)

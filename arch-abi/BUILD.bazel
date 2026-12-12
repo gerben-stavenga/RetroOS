@@ -6,6 +6,18 @@ load("@rules_nasm//nasm:defs.bzl", "nasm_library")
 
 package(default_visibility = ["//visibility:public"])
 
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["src/**/*.rs"]),
+)
+
+exports_files([
+    "src/lib.rs",
+    "src/mapping.rs",
+    "src/page_entry.rs",
+    "src/backend/page_supply_core.rs",
+])
+
 # The arch ring-3 trap code, embedded in the landing image (landing.rs).
 nasm_library(
     name = "user_traps",

@@ -103,7 +103,6 @@ private theorem uscalar_eq_of_val {ty : UScalarTy} {a b : UScalar ty} (h : a.val
 structure TotalSupplyOps {H : Type} (ops : page_supply_core.SupplyMemOps H) : Prop where
   read_link_ok : ∀ hw p, ops.read_link hw p ⦃ _ => True ⦄
   write_link_ok : ∀ hw p n, ops.write_link hw p n ⦃ _ => True ⦄
-  acquire_ok : ∀ hw p, ops.acquire hw p ⦃ _ => True ⦄
   release_shared_ok : ∀ hw p, ops.release_shared hw p ⦃ _ => True ⦄
 
 structure TotalLow32Ops {H : Type} (ops : pf_core.LowPfOps32 H) : Prop where
@@ -147,7 +146,7 @@ structure TotalHighOps {H : Type} (ops : pf_core.HighPfOps H) : Prop where
 -- ============================================================================
 
 @[local step] private theorem take_page_fault_ok {H : Type}
-    (ops : page_supply_core.SupplyMemOps H) (htot : TotalSupplyOps ops)
+    (ops : page_supply_core.SupplyMemOps H) (_htot : TotalSupplyOps ops)
     (supply : page_supply_core.SupplyCore) (input : page_supply_core.BatchCore) (hw : H)
     (hdepth : supply.fault_depth.val ≠ 0)
     (hres_pos : 1 ≤ supply.reserve.count.val)
@@ -173,8 +172,6 @@ structure TotalHighOps {H : Type} (ops : pf_core.HighPfOps H) : Prop where
   step as ⟨p, _⟩
   step as ⟨cur', hcur'⟩
   step as ⟨used', hused'⟩
-  have ha := htot.acquire_ok hw p
-  step as ⟨hw1⟩
   exact ⟨⟨p, rfl⟩, by omega, by omega, by omega⟩
 
 @[local step] private theorem release_page_fault_ok {H : Type}
