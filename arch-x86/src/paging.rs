@@ -4,7 +4,41 @@
 //!
 //! Zero `unsafe`, zero raw pointers, zero proof annotations.
 //! Compiled directly by Bazel into `arch-metal` & `arch-vm`, and translated
-//! into Lean 4 by Charon + Aeneas for formal verification in `arch-metal/lean/`.
+//! into Lean 4 by Charon + Aeneas for formal verification in `arch-x86/lean/`.
+//!
+//! ## Address space layout
+//!
+//! ```text
+//! 0x00000000 - 0xBFFFFFFF  User space (3 GB, 3 root entries)
+//! 0xC0000000 - 0xC07FFFFF  Recursive page tables (8 MB)
+//! 0xC0800000 - 0xC09FFFFF  PML4 region (2 MB, compat mode only)
+//! 0xC0A00000 - 0xC0AFFFFF  Low memory (1 MB, VGA/BIOS identity map)
+//! 0xC0B00000 - ...         Kernel code/data
+//! 512 GiB - 128 TiB        Sparse 64-bit user mappings (PML4[1..256])
+//! ```
+//!
+//! ## Recursive mapping
+//!
+//! One entry in the root page table points back to itself, exposing the entire
+//! hierarchy as a flat array at `0xC0000000`:
+//! - `entries[i]` = page table entry for virtual page `i`
+//! - `parent_index(i) = PAGE_TABLE_BASE_IDX + i / epp`
+//!
+//! The recursive entry is the fixed point of `parent_index` and divides
+//! `entries[]` into user (below) and kernel (at/above). All operations — fork,
+//! COW, free, fault handling — are generic over `<E: Entry>` (`epp = 1024` for
+//! 32-bit legacy, `512` for 64-bit PAE/compat).
+//!
+//! ## Constant root & modes
+//!
+//! - **Legacy (i386, 2-level)**: `PD[0..767]` user PTs, `PD[768]` recursive,
+//!   `PD[770]` kernel PT. `CR3 = PD phys`.
+//! - **Compat (x86-64, 4-level)**: `PML4[0] -> PDPT`, `PML4[1..256]` sparse
+//!   64-bit user trees (COW-shared on fork). `PDPT[0..2]` user PDs, `PDPT[3]`
+//!   recursive, `PDPT[4]` PML4 back-pointer, `PDPT[5]` kernel PT. `CR3 = PML4`.
+//! - **PAE (3-level)**: same virtual `PDPT` as compat, plus a separate 32-byte
+//!   hardware PDPT in `CR3` (synced on context switch / TLB flush, with
+//!   `PDPT[0..2]` deshared on fork because PAE hardware ignores R/W on PDPTEs).
 
 #![cfg_attr(charon_extract, forbid(unsafe_code))]
 

@@ -16,7 +16,8 @@ ROOT="$(cd "$(dirname "$LEAN_CI")/.." && pwd)"
 sync_file() {
   local src="$1" dst="$2"
   if [ ! -f "$dst" ] || ! cmp -s "$src" "$dst"; then
-    cp "$src" "$dst"
+    rm -f "$dst"
+    install -m 644 "$src" "$dst"
   fi
 }
 
