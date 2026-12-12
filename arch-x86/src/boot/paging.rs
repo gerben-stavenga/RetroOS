@@ -286,7 +286,7 @@ pub fn read_boot_physical(mut physical: u64, mut out: &mut [u8]) -> bool {
     assert!(!crate::x86::interrupts_enabled());
     fn copy<E: Entry>(entries: &mut [E], physical: u64, out: &mut [u8]) -> bool {
         let base = physical & !4095;
-        if base & !E::ADDR_MASK != 0 { return false; }
+        if base & !E::addr_mask() != 0 { return false; }
         let window = LOW_MEM_BASE + 0xff000;
         let slot = &raw mut entries[window / PAGE_SIZE];
         let old = unsafe { slot.read_volatile() };

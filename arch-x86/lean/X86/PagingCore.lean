@@ -284,17 +284,328 @@ def Entry64.Insts.CoreDefaultDefault : core.default.Default Entry64 := {
 }
 
 /-- Trait declaration: [paging_core::Entry]
-    Source: 'arch-x86/src/paging.rs', lines 58:0-62:1
+    Source: 'arch-x86/src/paging.rs', lines 58:0-133:1
     Visibility: public -/
 structure Entry (Self : Type _) where
   coremarkerCopyInst : core.marker.Copy Self
   coredefaultDefaultInst : core.default.Default Self
   is_pae : Result Bool
+  raw : Self → Result Std.U64
+  from_raw : Std.U64 → Result Self
   load : Self → Result Std.U64
   swap : Self → Std.U64 → Result (Std.U64 × Self)
+  addr_mask : Result Std.U64
+  frame_limit : Result Std.U64
+  epp : Result Std.Usize
+  set_raw : Self → Std.U64 → Result Self
+  addr : Self → Result Std.U64
+  page : Self → Result Std.U64
+  present : Self → Result Bool
+  hw_writable : Self → Result Bool
+  user : Self → Result Bool
+  writable : Self → Result Bool
+  is_no_access_entry : Self → Result Bool
+  is_foreign_entry : Self → Result Bool
+  owns_frame_entry : Self → Result Bool
+  clear_hw_writable_entry : Self → Result Self
+  with_hw_writable_entry : Self → Result Self
+  remap_writable_entry : Self → Std.U64 → Result Self
+  set_flag : Self → Std.U64 → Bool → Result Self
+  set_present : Self → Bool → Result Self
+  set_hw_writable : Self → Bool → Result Self
+  set_user : Self → Bool → Result Self
+  set_writable : Self → Bool → Result Self
+  new : Std.U64 → Bool → Bool → Result Self
+
+/-- [paging_core::Entry::addr_mask]:
+    Source: 'arch-x86/src/paging.rs', lines 66:4-68:5
+    Visibility: public -/
+@[trait_default]
+def Entry.addr_mask.default
+  {Self : Type _} (EntryInst : Entry Self) : Result Std.U64 := do
+  let b ← EntryInst.is_pae
+  if b
+  then ok ADDR_MASK_64
+  else ok ADDR_MASK_32
+
+/-- [paging_core::FRAME_LIMIT_64]
+    Source: 'arch-x86/src/paging.rs', lines 1413:0-1413:44 -/
+@[global_simps, irreducible] def FRAME_LIMIT_64 : Std.U64 := 1099511627776#u64
+
+/-- [paging_core::FRAME_LIMIT_32]
+    Source: 'arch-x86/src/paging.rs', lines 1411:0-1411:38 -/
+@[global_simps, irreducible] def FRAME_LIMIT_32 : Std.U64 := 1048576#u64
+
+/-- [paging_core::Entry::frame_limit]:
+    Source: 'arch-x86/src/paging.rs', lines 70:4-72:5
+    Visibility: public -/
+@[trait_default]
+def Entry.frame_limit.default
+  {Self : Type _} (EntryInst : Entry Self) : Result Std.U64 := do
+  let b ← EntryInst.is_pae
+  if b
+  then ok FRAME_LIMIT_64
+  else ok FRAME_LIMIT_32
+
+/-- [paging_core::Entry::epp]:
+    Source: 'arch-x86/src/paging.rs', lines 74:4-76:5
+    Visibility: public -/
+@[trait_default]
+def Entry.epp.default
+  {Self : Type _} (EntryInst : Entry Self) : Result Std.Usize := do
+  let b ← EntryInst.is_pae
+  if b
+  then ok 512#usize
+  else ok 1024#usize
+
+/-- [paging_core::Entry::set_raw]:
+    Source: 'arch-x86/src/paging.rs', lines 78:4-78:68
+    Visibility: public -/
+@[trait_default]
+def Entry.set_raw.default
+  {Self : Type _} (EntryInst : Entry Self) (self : Self) (val : Std.U64) :
+  Result Self
+  := do
+  EntryInst.from_raw val
+
+/-- [paging_core::Entry::addr]:
+    Source: 'arch-x86/src/paging.rs', lines 80:4-80:60
+    Visibility: public -/
+@[trait_default]
+def Entry.addr.default
+  {Self : Type _} (EntryInst : Entry Self) (self : Self) : Result Std.U64 := do
+  let i ← EntryInst.raw self
+  let i1 ← EntryInst.addr_mask
+  ok (i &&& i1)
+
+/-- [paging_core::Entry::page]:
+    Source: 'arch-x86/src/paging.rs', lines 82:4-82:47
+    Visibility: public -/
+@[trait_default]
+def Entry.page.default
+  {Self : Type _} (EntryInst : Entry Self) (self : Self) : Result Std.U64 := do
+  let i ← EntryInst.addr self
+  i >>> 12#i32
+
+/-- [paging_core::Entry::present]:
+    Source: 'arch-x86/src/paging.rs', lines 84:4-84:68
+    Visibility: public -/
+@[trait_default]
+def Entry.present.default
+  {Self : Type _} (EntryInst : Entry Self) (self : Self) : Result Bool := do
+  let i ← EntryInst.raw self
+  let i1 ← flags.PRESENT
+  let i2 ← lift (i &&& i1)
+  ok (i2 != 0#u64)
+
+/-- [paging_core::Entry::hw_writable]:
+    Source: 'arch-x86/src/paging.rs', lines 86:4-86:75
+    Visibility: public -/
+@[trait_default]
+def Entry.hw_writable.default
+  {Self : Type _} (EntryInst : Entry Self) (self : Self) : Result Bool := do
+  let i ← EntryInst.raw self
+  let i1 ← flags.READ_WRITE
+  let i2 ← lift (i &&& i1)
+  ok (i2 != 0#u64)
+
+/-- [paging_core::Entry::user]:
+    Source: 'arch-x86/src/paging.rs', lines 88:4-88:62
+    Visibility: public -/
+@[trait_default]
+def Entry.user.default
+  {Self : Type _} (EntryInst : Entry Self) (self : Self) : Result Bool := do
+  let i ← EntryInst.raw self
+  let i1 ← flags.USER
+  let i2 ← lift (i &&& i1)
+  ok (i2 != 0#u64)
+
+/-- [paging_core::Entry::writable]:
+    Source: 'arch-x86/src/paging.rs', lines 90:4-90:69
+    Visibility: public -/
+@[trait_default]
+def Entry.writable.default
+  {Self : Type _} (EntryInst : Entry Self) (self : Self) : Result Bool := do
+  let i ← EntryInst.raw self
+  let i1 ← flags.SOFT_RO
+  let i2 ← lift (i &&& i1)
+  ok (i2 = 0#u64)
+
+/-- [paging_core::Entry::is_no_access_entry]:
+    Source: 'arch-x86/src/paging.rs', lines 92:4-92:81
+    Visibility: public -/
+@[trait_default]
+def Entry.is_no_access_entry.default
+  {Self : Type _} (EntryInst : Entry Self) (self : Self) : Result Bool := do
+  let i ← EntryInst.raw self
+  let i1 ← flags.NO_ACCESS
+  let i2 ← lift (i &&& i1)
+  ok (i2 != 0#u64)
+
+/-- [paging_core::Entry::is_foreign_entry]:
+    Source: 'arch-x86/src/paging.rs', lines 94:4-94:77
+    Visibility: public -/
+@[trait_default]
+def Entry.is_foreign_entry.default
+  {Self : Type _} (EntryInst : Entry Self) (self : Self) : Result Bool := do
+  let i ← EntryInst.raw self
+  let i1 ← flags.FOREIGN
+  let i2 ← lift (i &&& i1)
+  ok (i2 != 0#u64)
+
+/-- [paging_core::Entry::owns_frame_entry]:
+    Source: 'arch-x86/src/paging.rs', lines 96:4-98:5
+    Visibility: public -/
+@[trait_default]
+def Entry.owns_frame_entry.default
+  {Self : Type _} (EntryInst : Entry Self) (self : Self) : Result Bool := do
+  let b ← EntryInst.present self
+  if b
+  then let b1 ← EntryInst.is_foreign_entry self
+       ok (¬ b1)
+  else
+    let b1 ← EntryInst.is_no_access_entry self
+    if b1
+    then let b2 ← EntryInst.is_foreign_entry self
+         ok (¬ b2)
+    else ok false
+
+/-- [paging_core::Entry::clear_hw_writable_entry]:
+    Source: 'arch-x86/src/paging.rs', lines 100:4-102:5
+    Visibility: public -/
+@[trait_default]
+def Entry.clear_hw_writable_entry.default
+  {Self : Type _} (EntryInst : Entry Self) (self : Self) : Result Self := do
+  let i ← EntryInst.raw self
+  let i1 ← flags.READ_WRITE
+  let i2 ← lift (~~~ i1)
+  let i3 ← lift (i &&& i2)
+  EntryInst.from_raw i3
+
+/-- [paging_core::Entry::with_hw_writable_entry]:
+    Source: 'arch-x86/src/paging.rs', lines 104:4-106:5
+    Visibility: public -/
+@[trait_default]
+def Entry.with_hw_writable_entry.default
+  {Self : Type _} (EntryInst : Entry Self) (self : Self) : Result Self := do
+  let i ← EntryInst.raw self
+  let i1 ← flags.READ_WRITE
+  let i2 ← lift (i ||| i1)
+  EntryInst.from_raw i2
+
+/-- [paging_core::Entry::remap_writable_entry]:
+    Source: 'arch-x86/src/paging.rs', lines 108:4-111:5
+    Visibility: public -/
+@[trait_default]
+def Entry.remap_writable_entry.default
+  {Self : Type _} (EntryInst : Entry Self) (self : Self) (new_phys : Std.U64) :
+  Result Self
+  := do
+  let i ← EntryInst.raw self
+  let i1 ← EntryInst.addr_mask
+  let i2 ← lift (~~~ i1)
+  let i3 ← lift (i &&& i2)
+  let i4 ← flags.FOREIGN
+  let i5 ← lift (~~~ i4)
+  let kept ← lift (i3 &&& i5)
+  let i6 ← new_phys <<< 12#i32
+  let i7 ← lift (kept ||| i6)
+  let i8 ← flags.READ_WRITE
+  let i9 ← lift (i7 ||| i8)
+  EntryInst.from_raw i9
+
+/-- [paging_core::Entry::set_flag]:
+    Source: 'arch-x86/src/paging.rs', lines 113:4-116:5
+    Visibility: public -/
+@[trait_default]
+def Entry.set_flag.default
+  {Self : Type _} (EntryInst : Entry Self) (self : Self) (flag : Std.U64)
+  (v : Bool) :
+  Result Self
+  := do
+  if v
+  then
+    let i ← EntryInst.raw self
+    let i1 ← lift (i ||| flag)
+    EntryInst.set_raw self i1
+  else
+    let i ← EntryInst.raw self
+    let i1 ← lift (~~~ flag)
+    let i2 ← lift (i &&& i1)
+    EntryInst.set_raw self i2
+
+/-- [paging_core::Entry::set_present]:
+    Source: 'arch-x86/src/paging.rs', lines 119:4-119:76
+    Visibility: public -/
+@[trait_default]
+def Entry.set_present.default
+  {Self : Type _} (EntryInst : Entry Self) (self : Self) (v : Bool) :
+  Result Self
+  := do
+  let i ← flags.PRESENT
+  EntryInst.set_flag self i v
+
+/-- [paging_core::Entry::set_hw_writable]:
+    Source: 'arch-x86/src/paging.rs', lines 121:4-121:83
+    Visibility: public -/
+@[trait_default]
+def Entry.set_hw_writable.default
+  {Self : Type _} (EntryInst : Entry Self) (self : Self) (v : Bool) :
+  Result Self
+  := do
+  let i ← flags.READ_WRITE
+  EntryInst.set_flag self i v
+
+/-- [paging_core::Entry::set_user]:
+    Source: 'arch-x86/src/paging.rs', lines 123:4-123:70
+    Visibility: public -/
+@[trait_default]
+def Entry.set_user.default
+  {Self : Type _} (EntryInst : Entry Self) (self : Self) (v : Bool) :
+  Result Self
+  := do
+  let i ← flags.USER
+  EntryInst.set_flag self i v
+
+/-- [paging_core::Entry::set_writable]:
+    Source: 'arch-x86/src/paging.rs', lines 125:4-125:78
+    Visibility: public -/
+@[trait_default]
+def Entry.set_writable.default
+  {Self : Type _} (EntryInst : Entry Self) (self : Self) (v : Bool) :
+  Result Self
+  := do
+  let i ← flags.SOFT_RO
+  EntryInst.set_flag self i (¬ v)
+
+/-- [paging_core::Entry::new]:
+    Source: 'arch-x86/src/paging.rs', lines 127:4-132:5
+    Visibility: public -/
+@[trait_default]
+def Entry.new.default
+  {Self : Type _} (EntryInst : Entry Self) (page : Std.U64)
+  (hw_writable : Bool) (user : Bool) :
+  Result Self
+  := do
+  let i ← page <<< 12#i32
+  let i1 ← flags.PRESENT
+  let raw ← lift (i ||| i1)
+  let raw1 ←
+    if hw_writable
+    then do
+         let i2 ← flags.READ_WRITE
+         ok (raw ||| i2)
+    else ok raw
+  let raw2 ←
+    if user
+    then do
+         let i2 ← flags.USER
+         ok (raw1 ||| i2)
+    else ok raw1
+  EntryInst.from_raw raw2
 
 /-- [paging_core::{impl paging_core::Entry for paging_core::Entry32}::swap]:
-    Source: 'arch-x86/src/paging.rs', lines 70:4-74:5
+    Source: 'arch-x86/src/paging.rs', lines 145:4-149:5
     Visibility: public -/
 def Entry32.Insts.Paging_coreEntry.swap
   (self : Entry32) (incoming : Std.U64) : Result (Std.U64 × Entry32) := do
@@ -303,60 +614,149 @@ def Entry32.Insts.Paging_coreEntry.swap
   ok (i1, i)
 
 /-- [paging_core::{impl paging_core::Entry for paging_core::Entry32}::load]:
-    Source: 'arch-x86/src/paging.rs', lines 68:4-68:43
+    Source: 'arch-x86/src/paging.rs', lines 143:4-143:43
     Visibility: public -/
 def Entry32.Insts.Paging_coreEntry.load (self : Entry32) : Result Std.U64 := do
   ok (UScalar.cast .U64 self)
 
+/-- [paging_core::{impl paging_core::Entry for paging_core::Entry32}::from_raw]:
+    Source: 'arch-x86/src/paging.rs', lines 141:4-141:57
+    Visibility: public -/
+def Entry32.Insts.Paging_coreEntry.from_raw
+  (val : Std.U64) : Result Entry32 := do
+  let i ← lift (UScalar.cast .U32 val)
+  ok i
+
+/-- [paging_core::{impl paging_core::Entry for paging_core::Entry32}::raw]:
+    Source: 'arch-x86/src/paging.rs', lines 139:4-139:42
+    Visibility: public -/
+def Entry32.Insts.Paging_coreEntry.raw (self : Entry32) : Result Std.U64 := do
+  ok (UScalar.cast .U64 self)
+
 /-- [paging_core::{impl paging_core::Entry for paging_core::Entry32}::is_pae]:
-    Source: 'arch-x86/src/paging.rs', lines 66:4-66:33
+    Source: 'arch-x86/src/paging.rs', lines 137:4-137:33
     Visibility: public -/
 def Entry32.Insts.Paging_coreEntry.is_pae : Result Bool := do
   ok false
 
 /-- Trait implementation: [paging_core::{impl paging_core::Entry for paging_core::Entry32}]
-    Source: 'arch-x86/src/paging.rs', lines 64:0-75:1 -/
+    Source: 'arch-x86/src/paging.rs', lines 135:0-150:1 -/
 @[reducible]
-def Entry32.Insts.Paging_coreEntry : Entry Entry32 := {
+impl_def Entry32.Insts.Paging_coreEntry : Entry Entry32 := {
   coremarkerCopyInst := Entry32.Insts.CoreMarkerCopy
   coredefaultDefaultInst := Entry32.Insts.CoreDefaultDefault
   is_pae := Entry32.Insts.Paging_coreEntry.is_pae
+  raw := Entry32.Insts.Paging_coreEntry.raw
+  from_raw := Entry32.Insts.Paging_coreEntry.from_raw
   load := Entry32.Insts.Paging_coreEntry.load
   swap := Entry32.Insts.Paging_coreEntry.swap
+  addr_mask := Entry.addr_mask.default Entry32.Insts.Paging_coreEntry
+  frame_limit := Entry.frame_limit.default Entry32.Insts.Paging_coreEntry
+  epp := Entry.epp.default Entry32.Insts.Paging_coreEntry
+  set_raw := Entry.set_raw.default Entry32.Insts.Paging_coreEntry
+  addr := Entry.addr.default Entry32.Insts.Paging_coreEntry
+  page := Entry.page.default Entry32.Insts.Paging_coreEntry
+  present := Entry.present.default Entry32.Insts.Paging_coreEntry
+  hw_writable := Entry.hw_writable.default Entry32.Insts.Paging_coreEntry
+  user := Entry.user.default Entry32.Insts.Paging_coreEntry
+  writable := Entry.writable.default Entry32.Insts.Paging_coreEntry
+  is_no_access_entry := Entry.is_no_access_entry.default
+    Entry32.Insts.Paging_coreEntry
+  is_foreign_entry := Entry.is_foreign_entry.default
+    Entry32.Insts.Paging_coreEntry
+  owns_frame_entry := Entry.owns_frame_entry.default
+    Entry32.Insts.Paging_coreEntry
+  clear_hw_writable_entry := Entry.clear_hw_writable_entry.default
+    Entry32.Insts.Paging_coreEntry
+  with_hw_writable_entry := Entry.with_hw_writable_entry.default
+    Entry32.Insts.Paging_coreEntry
+  remap_writable_entry := Entry.remap_writable_entry.default
+    Entry32.Insts.Paging_coreEntry
+  set_flag := Entry.set_flag.default Entry32.Insts.Paging_coreEntry
+  set_present := Entry.set_present.default Entry32.Insts.Paging_coreEntry
+  set_hw_writable := Entry.set_hw_writable.default
+    Entry32.Insts.Paging_coreEntry
+  set_user := Entry.set_user.default Entry32.Insts.Paging_coreEntry
+  set_writable := Entry.set_writable.default Entry32.Insts.Paging_coreEntry
+  new := Entry.new.default Entry32.Insts.Paging_coreEntry
 }
 
 /-- [paging_core::{impl paging_core::Entry for paging_core::Entry64}::swap]:
-    Source: 'arch-x86/src/paging.rs', lines 104:4-108:5
+    Source: 'arch-x86/src/paging.rs', lines 187:4-191:5
     Visibility: public -/
 def Entry64.Insts.Paging_coreEntry.swap
   (self : Entry64) (incoming : Std.U64) : Result (Std.U64 × Entry64) := do
   ok (self, incoming)
 
 /-- [paging_core::{impl paging_core::Entry for paging_core::Entry64}::load]:
-    Source: 'arch-x86/src/paging.rs', lines 102:4-102:36
+    Source: 'arch-x86/src/paging.rs', lines 185:4-185:36
     Visibility: public -/
 def Entry64.Insts.Paging_coreEntry.load (self : Entry64) : Result Std.U64 := do
   ok self
 
+/-- [paging_core::{impl paging_core::Entry for paging_core::Entry64}::from_raw]:
+    Source: 'arch-x86/src/paging.rs', lines 183:4-183:50
+    Visibility: public -/
+def Entry64.Insts.Paging_coreEntry.from_raw
+  (val : Std.U64) : Result Entry64 := do
+  ok val
+
+/-- [paging_core::{impl paging_core::Entry for paging_core::Entry64}::raw]:
+    Source: 'arch-x86/src/paging.rs', lines 181:4-181:35
+    Visibility: public -/
+def Entry64.Insts.Paging_coreEntry.raw (self : Entry64) : Result Std.U64 := do
+  ok self
+
 /-- [paging_core::{impl paging_core::Entry for paging_core::Entry64}::is_pae]:
-    Source: 'arch-x86/src/paging.rs', lines 100:4-100:32
+    Source: 'arch-x86/src/paging.rs', lines 179:4-179:32
     Visibility: public -/
 def Entry64.Insts.Paging_coreEntry.is_pae : Result Bool := do
   ok true
 
 /-- Trait implementation: [paging_core::{impl paging_core::Entry for paging_core::Entry64}]
-    Source: 'arch-x86/src/paging.rs', lines 98:0-109:1 -/
+    Source: 'arch-x86/src/paging.rs', lines 177:0-192:1 -/
 @[reducible]
-def Entry64.Insts.Paging_coreEntry : Entry Entry64 := {
+impl_def Entry64.Insts.Paging_coreEntry : Entry Entry64 := {
   coremarkerCopyInst := Entry64.Insts.CoreMarkerCopy
   coredefaultDefaultInst := Entry64.Insts.CoreDefaultDefault
   is_pae := Entry64.Insts.Paging_coreEntry.is_pae
+  raw := Entry64.Insts.Paging_coreEntry.raw
+  from_raw := Entry64.Insts.Paging_coreEntry.from_raw
   load := Entry64.Insts.Paging_coreEntry.load
   swap := Entry64.Insts.Paging_coreEntry.swap
+  addr_mask := Entry.addr_mask.default Entry64.Insts.Paging_coreEntry
+  frame_limit := Entry.frame_limit.default Entry64.Insts.Paging_coreEntry
+  epp := Entry.epp.default Entry64.Insts.Paging_coreEntry
+  set_raw := Entry.set_raw.default Entry64.Insts.Paging_coreEntry
+  addr := Entry.addr.default Entry64.Insts.Paging_coreEntry
+  page := Entry.page.default Entry64.Insts.Paging_coreEntry
+  present := Entry.present.default Entry64.Insts.Paging_coreEntry
+  hw_writable := Entry.hw_writable.default Entry64.Insts.Paging_coreEntry
+  user := Entry.user.default Entry64.Insts.Paging_coreEntry
+  writable := Entry.writable.default Entry64.Insts.Paging_coreEntry
+  is_no_access_entry := Entry.is_no_access_entry.default
+    Entry64.Insts.Paging_coreEntry
+  is_foreign_entry := Entry.is_foreign_entry.default
+    Entry64.Insts.Paging_coreEntry
+  owns_frame_entry := Entry.owns_frame_entry.default
+    Entry64.Insts.Paging_coreEntry
+  clear_hw_writable_entry := Entry.clear_hw_writable_entry.default
+    Entry64.Insts.Paging_coreEntry
+  with_hw_writable_entry := Entry.with_hw_writable_entry.default
+    Entry64.Insts.Paging_coreEntry
+  remap_writable_entry := Entry.remap_writable_entry.default
+    Entry64.Insts.Paging_coreEntry
+  set_flag := Entry.set_flag.default Entry64.Insts.Paging_coreEntry
+  set_present := Entry.set_present.default Entry64.Insts.Paging_coreEntry
+  set_hw_writable := Entry.set_hw_writable.default
+    Entry64.Insts.Paging_coreEntry
+  set_user := Entry.set_user.default Entry64.Insts.Paging_coreEntry
+  set_writable := Entry.set_writable.default Entry64.Insts.Paging_coreEntry
+  new := Entry.new.default Entry64.Insts.Paging_coreEntry
 }
 
 /-- [paging_core::{paging_core::Entry32}::page_num]:
-    Source: 'arch-x86/src/paging.rs', lines 113:4-115:5
+    Source: 'arch-x86/src/paging.rs', lines 196:4-198:5
     Visibility: public -/
 def Entry32.page_num (self : Entry32) : Result Std.U64 := do
   let i ← lift (UScalar.cast .U64 self)
@@ -364,7 +764,7 @@ def Entry32.page_num (self : Entry32) : Result Std.U64 := do
   i1 >>> 12#i32
 
 /-- [paging_core::{paging_core::Entry32}::is_present]:
-    Source: 'arch-x86/src/paging.rs', lines 118:4-120:5
+    Source: 'arch-x86/src/paging.rs', lines 201:4-203:5
     Visibility: public -/
 def Entry32.is_present (self : Entry32) : Result Bool := do
   let i ← lift (UScalar.cast .U64 self)
@@ -373,7 +773,7 @@ def Entry32.is_present (self : Entry32) : Result Bool := do
   ok (i2 != 0#u64)
 
 /-- [paging_core::{paging_core::Entry32}::is_no_access]:
-    Source: 'arch-x86/src/paging.rs', lines 123:4-125:5
+    Source: 'arch-x86/src/paging.rs', lines 206:4-208:5
     Visibility: public -/
 def Entry32.is_no_access (self : Entry32) : Result Bool := do
   let i ← lift (UScalar.cast .U64 self)
@@ -382,7 +782,7 @@ def Entry32.is_no_access (self : Entry32) : Result Bool := do
   ok (i2 != 0#u64)
 
 /-- [paging_core::{paging_core::Entry32}::is_foreign]:
-    Source: 'arch-x86/src/paging.rs', lines 128:4-130:5
+    Source: 'arch-x86/src/paging.rs', lines 211:4-213:5
     Visibility: public -/
 def Entry32.is_foreign (self : Entry32) : Result Bool := do
   let i ← lift (UScalar.cast .U64 self)
@@ -391,7 +791,7 @@ def Entry32.is_foreign (self : Entry32) : Result Bool := do
   ok (i2 != 0#u64)
 
 /-- [paging_core::{paging_core::Entry32}::clear_hw_writable]:
-    Source: 'arch-x86/src/paging.rs', lines 133:4-135:5
+    Source: 'arch-x86/src/paging.rs', lines 216:4-218:5
     Visibility: public -/
 def Entry32.clear_hw_writable (self : Entry32) : Result Entry32 := do
   let i ← flags.READ_WRITE
@@ -401,7 +801,7 @@ def Entry32.clear_hw_writable (self : Entry32) : Result Entry32 := do
   ok i3
 
 /-- [paging_core::{paging_core::Entry32}::with_hw_writable]:
-    Source: 'arch-x86/src/paging.rs', lines 138:4-140:5
+    Source: 'arch-x86/src/paging.rs', lines 221:4-223:5
     Visibility: public -/
 def Entry32.with_hw_writable (self : Entry32) : Result Entry32 := do
   let i ← flags.READ_WRITE
@@ -410,7 +810,7 @@ def Entry32.with_hw_writable (self : Entry32) : Result Entry32 := do
   ok i2
 
 /-- [paging_core::{paging_core::Entry32}::remap_writable]:
-    Source: 'arch-x86/src/paging.rs', lines 143:4-146:5
+    Source: 'arch-x86/src/paging.rs', lines 226:4-229:5
     Visibility: public -/
 def Entry32.remap_writable
   (self : Entry32) (new_phys : Std.U64) : Result Entry32 := do
@@ -428,7 +828,7 @@ def Entry32.remap_writable
   ok i9
 
 /-- [paging_core::{paging_core::Entry32}::owns_frame]:
-    Source: 'arch-x86/src/paging.rs', lines 149:4-153:5
+    Source: 'arch-x86/src/paging.rs', lines 232:4-236:5
     Visibility: public -/
 def Entry32.owns_frame (self : Entry32) : Result Bool := do
   let raw ← lift (UScalar.cast .U64 self)
@@ -448,14 +848,14 @@ def Entry32.owns_frame (self : Entry32) : Result Bool := do
     else ok false
 
 /-- [paging_core::{paging_core::Entry64}::page_num]:
-    Source: 'arch-x86/src/paging.rs', lines 158:4-160:5
+    Source: 'arch-x86/src/paging.rs', lines 241:4-243:5
     Visibility: public -/
 def Entry64.page_num (self : Entry64) : Result Std.U64 := do
   let i ← lift (self &&& ADDR_MASK_64)
   i >>> 12#i32
 
 /-- [paging_core::{paging_core::Entry64}::is_present]:
-    Source: 'arch-x86/src/paging.rs', lines 163:4-165:5
+    Source: 'arch-x86/src/paging.rs', lines 246:4-248:5
     Visibility: public -/
 def Entry64.is_present (self : Entry64) : Result Bool := do
   let i ← flags.PRESENT
@@ -463,7 +863,7 @@ def Entry64.is_present (self : Entry64) : Result Bool := do
   ok (i1 != 0#u64)
 
 /-- [paging_core::{paging_core::Entry64}::is_no_access]:
-    Source: 'arch-x86/src/paging.rs', lines 168:4-170:5
+    Source: 'arch-x86/src/paging.rs', lines 251:4-253:5
     Visibility: public -/
 def Entry64.is_no_access (self : Entry64) : Result Bool := do
   let i ← flags.NO_ACCESS
@@ -471,7 +871,7 @@ def Entry64.is_no_access (self : Entry64) : Result Bool := do
   ok (i1 != 0#u64)
 
 /-- [paging_core::{paging_core::Entry64}::is_foreign]:
-    Source: 'arch-x86/src/paging.rs', lines 173:4-175:5
+    Source: 'arch-x86/src/paging.rs', lines 256:4-258:5
     Visibility: public -/
 def Entry64.is_foreign (self : Entry64) : Result Bool := do
   let i ← flags.FOREIGN
@@ -479,7 +879,7 @@ def Entry64.is_foreign (self : Entry64) : Result Bool := do
   ok (i1 != 0#u64)
 
 /-- [paging_core::{paging_core::Entry64}::clear_hw_writable]:
-    Source: 'arch-x86/src/paging.rs', lines 178:4-180:5
+    Source: 'arch-x86/src/paging.rs', lines 261:4-263:5
     Visibility: public -/
 def Entry64.clear_hw_writable (self : Entry64) : Result Entry64 := do
   let i ← flags.READ_WRITE
@@ -488,7 +888,7 @@ def Entry64.clear_hw_writable (self : Entry64) : Result Entry64 := do
   ok i2
 
 /-- [paging_core::{paging_core::Entry64}::with_hw_writable]:
-    Source: 'arch-x86/src/paging.rs', lines 183:4-185:5
+    Source: 'arch-x86/src/paging.rs', lines 266:4-268:5
     Visibility: public -/
 def Entry64.with_hw_writable (self : Entry64) : Result Entry64 := do
   let i ← flags.READ_WRITE
@@ -496,7 +896,7 @@ def Entry64.with_hw_writable (self : Entry64) : Result Entry64 := do
   ok i1
 
 /-- [paging_core::{paging_core::Entry64}::remap_writable]:
-    Source: 'arch-x86/src/paging.rs', lines 188:4-191:5
+    Source: 'arch-x86/src/paging.rs', lines 271:4-274:5
     Visibility: public -/
 def Entry64.remap_writable
   (self : Entry64) (new_phys : Std.U64) : Result Entry64 := do
@@ -512,7 +912,7 @@ def Entry64.remap_writable
   ok i7
 
 /-- [paging_core::{paging_core::Entry64}::owns_frame]:
-    Source: 'arch-x86/src/paging.rs', lines 194:4-198:5
+    Source: 'arch-x86/src/paging.rs', lines 277:4-281:5
     Visibility: public -/
 def Entry64.owns_frame (self : Entry64) : Result Bool := do
   let i ← flags.PRESENT
@@ -531,7 +931,7 @@ def Entry64.owns_frame (self : Entry64) : Result Bool := do
     else ok false
 
 /-- [paging_core::encode_pae_pdpte]:
-    Source: 'arch-x86/src/paging.rs', lines 204:0-217:1
+    Source: 'arch-x86/src/paging.rs', lines 287:0-300:1
     Visibility: public -/
 def encode_pae_pdpte
   (raw : Std.U64) (physical_bits : Std.U32) : Result (Option Std.U64) := do
@@ -560,7 +960,7 @@ def encode_pae_pdpte
           ok (some i7)
 
 /-- [paging_core::parent_index_for_epp]:
-    Source: 'arch-x86/src/paging.rs', lines 222:0-224:1
+    Source: 'arch-x86/src/paging.rs', lines 305:0-307:1
     Visibility: public -/
 def parent_index_for_epp
   (idx : Std.Usize) (epp : Std.Usize) : Result Std.Usize := do
@@ -568,7 +968,7 @@ def parent_index_for_epp
   PAGE_TABLE_BASE_IDX + i
 
 /-- [paging_core::recursive_idx_for_mode]: loop body 0:
-    Source: 'arch-x86/src/paging.rs', lines 232:4-235:5
+    Source: 'arch-x86/src/paging.rs', lines 315:4-318:5
     Visibility: public -/
 @[rust_loop_body]
 def recursive_idx_for_mode_loop.body
@@ -584,7 +984,7 @@ def recursive_idx_for_mode_loop.body
   else ok (done idx)
 
 /-- [paging_core::recursive_idx_for_mode]: loop 0:
-    Source: 'arch-x86/src/paging.rs', lines 232:4-235:5
+    Source: 'arch-x86/src/paging.rs', lines 315:4-318:5
     Visibility: public -/
 @[rust_loop]
 def recursive_idx_for_mode_loop
@@ -596,7 +996,7 @@ def recursive_idx_for_mode_loop
     (idx, i)
 
 /-- [paging_core::recursive_idx_for_mode]:
-    Source: 'arch-x86/src/paging.rs', lines 229:0-237:1
+    Source: 'arch-x86/src/paging.rs', lines 312:0-320:1
     Visibility: public -/
 @[reducible]
 def recursive_idx_for_mode
@@ -604,7 +1004,7 @@ def recursive_idx_for_mode
   recursive_idx_for_mode_loop levels epp PAGE_TABLE_BASE_IDX 1#usize
 
 /-- [paging_core::root_base_for_mode]:
-    Source: 'arch-x86/src/paging.rs', lines 241:0-243:1
+    Source: 'arch-x86/src/paging.rs', lines 324:0-326:1
     Visibility: public -/
 def root_base_for_mode
   (levels : Std.Usize) (epp : Std.Usize) : Result Std.Usize := do
@@ -613,27 +1013,85 @@ def root_base_for_mode
   i1 * epp
 
 /-- Trait declaration: [paging_core::ShareOps]
-    Source: 'arch-x86/src/paging.rs', lines 246:0-248:1
+    Source: 'arch-x86/src/paging.rs', lines 329:0-331:1
     Visibility: public -/
 structure ShareOps (Self : Type _) where
   inc_shared_count : Self → Std.U64 → Result Self
 
 /-- Trait declaration: [paging_core::ReleaseOps]
-    Source: 'arch-x86/src/paging.rs', lines 251:0-253:1
+    Source: 'arch-x86/src/paging.rs', lines 334:0-336:1
     Visibility: public -/
 structure ReleaseOps (Self : Type _) where
   release_page : Self → Std.U64 → Result Self
 
 /-- Trait declaration: [paging_core::CowLeafOps]
-    Source: 'arch-x86/src/paging.rs', lines 259:0-263:1
+    Source: 'arch-x86/src/paging.rs', lines 342:0-346:1
     Visibility: public -/
 structure CowLeafOps (Self : Type _) where
   get_ref_count : Self → Std.U64 → Result Std.U32
   copy_to_fresh_page : Self → Std.U64 → Result (Std.U64 × Self)
   release_page : Self → Std.U64 → Result Self
 
+/-- [paging_core::share_and_copy]: loop body 0:
+    Source: 'arch-x86/src/paging.rs', lines 352:4-361:5
+    Visibility: public -/
+@[rust_loop_body]
+def share_and_copy_loop.body
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (ShareOpsInst : ShareOps H)
+  (len : Std.Usize) (src : Slice E) (dst : Slice E) (hw : H) (i : Std.Usize) :
+  Result (ControlFlow ((Slice E) × (Slice E) × H × Std.Usize) ((Slice E) ×
+    (Slice E) × H))
+  := do
+  if i < len
+  then
+    let e ← Slice.index_usize src i
+    let b ← EntryInst.owns_frame_entry e
+    if b
+    then
+      let e1 ← EntryInst.clear_hw_writable_entry e
+      let s ← Slice.update src i e1
+      let i1 ← EntryInst.page e1
+      let hw1 ← ShareOpsInst.inc_shared_count hw i1
+      let s1 ← Slice.update dst i e1
+      let i2 ← i + 1#usize
+      ok (cont (s, s1, hw1, i2))
+    else
+      let s ← Slice.update dst i e
+      let i1 ← i + 1#usize
+      ok (cont (src, s, hw, i1))
+  else ok (done (src, dst, hw))
+
+/-- [paging_core::share_and_copy]: loop 0:
+    Source: 'arch-x86/src/paging.rs', lines 352:4-361:5
+    Visibility: public -/
+@[rust_loop]
+def share_and_copy_loop
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (ShareOpsInst : ShareOps H)
+  (src : Slice E) (dst : Slice E) (hw : H) (len : Std.Usize) (i : Std.Usize) :
+  Result ((Slice E) × (Slice E) × H)
+  := do
+  loop
+    (fun (src1, dst1, hw1, i1) => share_and_copy_loop.body EntryInst
+      ShareOpsInst len src1 dst1 hw1 i1)
+    (src, dst, hw, i)
+
+/-- [paging_core::share_and_copy]:
+    Source: 'arch-x86/src/paging.rs', lines 349:0-362:1
+    Visibility: public -/
+def share_and_copy
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (ShareOpsInst : ShareOps H)
+  (src : Slice E) (dst : Slice E) (hw : H) :
+  Result ((Slice E) × (Slice E) × H)
+  := do
+  let i := Slice.len src
+  let i1 := Slice.len dst
+  let len ← if i < i1
+              then ok (Slice.len src)
+              else ok (Slice.len dst)
+  share_and_copy_loop EntryInst ShareOpsInst src dst hw len 0#usize
+
 /-- [paging_core::share_and_copy_e32]: loop body 0:
-    Source: 'arch-x86/src/paging.rs', lines 270:4-279:5
+    Source: 'arch-x86/src/paging.rs', lines 369:4-378:5
     Visibility: public -/
 @[rust_loop_body]
 def share_and_copy_e32_loop.body
@@ -662,7 +1120,7 @@ def share_and_copy_e32_loop.body
   else ok (done (src, dst, hw))
 
 /-- [paging_core::share_and_copy_e32]: loop 0:
-    Source: 'arch-x86/src/paging.rs', lines 270:4-279:5
+    Source: 'arch-x86/src/paging.rs', lines 369:4-378:5
     Visibility: public -/
 @[rust_loop]
 def share_and_copy_e32_loop
@@ -676,7 +1134,7 @@ def share_and_copy_e32_loop
     (src, dst, hw, i)
 
 /-- [paging_core::share_and_copy_e32]:
-    Source: 'arch-x86/src/paging.rs', lines 267:0-280:1
+    Source: 'arch-x86/src/paging.rs', lines 366:0-379:1
     Visibility: public -/
 def share_and_copy_e32
   {H : Type _} (ShareOpsInst : ShareOps H) (src : Slice Entry32)
@@ -691,7 +1149,7 @@ def share_and_copy_e32
   share_and_copy_e32_loop ShareOpsInst src dst hw len 0#usize
 
 /-- [paging_core::share_and_copy_e64]: loop body 0:
-    Source: 'arch-x86/src/paging.rs', lines 287:4-296:5
+    Source: 'arch-x86/src/paging.rs', lines 386:4-395:5
     Visibility: public -/
 @[rust_loop_body]
 def share_and_copy_e64_loop.body
@@ -720,7 +1178,7 @@ def share_and_copy_e64_loop.body
   else ok (done (src, dst, hw))
 
 /-- [paging_core::share_and_copy_e64]: loop 0:
-    Source: 'arch-x86/src/paging.rs', lines 287:4-296:5
+    Source: 'arch-x86/src/paging.rs', lines 386:4-395:5
     Visibility: public -/
 @[rust_loop]
 def share_and_copy_e64_loop
@@ -734,7 +1192,7 @@ def share_and_copy_e64_loop
     (src, dst, hw, i)
 
 /-- [paging_core::share_and_copy_e64]:
-    Source: 'arch-x86/src/paging.rs', lines 284:0-297:1
+    Source: 'arch-x86/src/paging.rs', lines 383:0-396:1
     Visibility: public -/
 def share_and_copy_e64
   {H : Type _} (ShareOpsInst : ShareOps H) (src : Slice Entry64)
@@ -749,7 +1207,7 @@ def share_and_copy_e64
   share_and_copy_e64_loop ShareOpsInst src dst hw len 0#usize
 
 /-- [paging_core::cow_leaf_e32]:
-    Source: 'arch-x86/src/paging.rs', lines 303:0-315:1
+    Source: 'arch-x86/src/paging.rs', lines 402:0-414:1
     Visibility: public -/
 def cow_leaf_e32
   {H : Type _} (CowLeafOpsInst : CowLeafOps H) (slot : Entry32) (hw : H) :
@@ -781,7 +1239,7 @@ def cow_leaf_e32
     else ok (slot1, hw1)
 
 /-- [paging_core::cow_leaf_e64]:
-    Source: 'arch-x86/src/paging.rs', lines 321:0-333:1
+    Source: 'arch-x86/src/paging.rs', lines 420:0-432:1
     Visibility: public -/
 def cow_leaf_e64
   {H : Type _} (CowLeafOpsInst : CowLeafOps H) (slot : Entry64) (hw : H) :
@@ -813,7 +1271,7 @@ def cow_leaf_e64
     else ok (slot1, hw1)
 
 /-- [paging_core::free_leaf_table_e32]: loop body 0:
-    Source: 'arch-x86/src/paging.rs', lines 339:4-348:5
+    Source: 'arch-x86/src/paging.rs', lines 438:4-447:5
     Visibility: public -/
 @[rust_loop_body]
 def free_leaf_table_e32_loop.body
@@ -862,7 +1320,7 @@ def free_leaf_table_e32_loop.body
   else ok (done (table, hw))
 
 /-- [paging_core::free_leaf_table_e32]: loop 0:
-    Source: 'arch-x86/src/paging.rs', lines 339:4-348:5
+    Source: 'arch-x86/src/paging.rs', lines 438:4-447:5
     Visibility: public -/
 @[rust_loop]
 def free_leaf_table_e32_loop
@@ -876,7 +1334,7 @@ def free_leaf_table_e32_loop
     (table, hw, j)
 
 /-- [paging_core::free_leaf_table_e32]:
-    Source: 'arch-x86/src/paging.rs', lines 337:0-349:1
+    Source: 'arch-x86/src/paging.rs', lines 436:0-448:1
     Visibility: public -/
 @[reducible]
 def free_leaf_table_e32
@@ -887,7 +1345,7 @@ def free_leaf_table_e32
   free_leaf_table_e32_loop ReleaseOpsInst table hw 0#usize
 
 /-- [paging_core::free_leaf_table_e64]: loop body 0:
-    Source: 'arch-x86/src/paging.rs', lines 355:4-364:5
+    Source: 'arch-x86/src/paging.rs', lines 454:4-463:5
     Visibility: public -/
 @[rust_loop_body]
 def free_leaf_table_e64_loop.body
@@ -936,7 +1394,7 @@ def free_leaf_table_e64_loop.body
   else ok (done (table, hw))
 
 /-- [paging_core::free_leaf_table_e64]: loop 0:
-    Source: 'arch-x86/src/paging.rs', lines 355:4-364:5
+    Source: 'arch-x86/src/paging.rs', lines 454:4-463:5
     Visibility: public -/
 @[rust_loop]
 def free_leaf_table_e64_loop
@@ -950,7 +1408,7 @@ def free_leaf_table_e64_loop
     (table, hw, j)
 
 /-- [paging_core::free_leaf_table_e64]:
-    Source: 'arch-x86/src/paging.rs', lines 353:0-365:1
+    Source: 'arch-x86/src/paging.rs', lines 452:0-464:1
     Visibility: public -/
 @[reducible]
 def free_leaf_table_e64
@@ -961,7 +1419,7 @@ def free_leaf_table_e64
   free_leaf_table_e64_loop ReleaseOpsInst table hw 0#usize
 
 /-- Trait declaration: [paging_core::HighTableOps]
-    Source: 'arch-x86/src/paging.rs', lines 375:0-385:1
+    Source: 'arch-x86/src/paging.rs', lines 474:0-484:1
     Visibility: public -/
 structure HighTableOps (Self : Type _) where
   read_root : Self → Std.Usize → Result Entry64
@@ -975,7 +1433,7 @@ structure HighTableOps (Self : Type _) where
   invalidate_tlb : Self → Result Self
 
 /-- [paging_core::high_fork_core]: loop body 0:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-400:5
+    Source: 'arch-x86/src/paging.rs', lines 1:0-499:5
     Visibility: public -/
 @[rust_loop_body]
 def high_fork_core_loop.body
@@ -1009,7 +1467,7 @@ def high_fork_core_loop.body
   else ok (done (child_slots, hw))
 
 /-- [paging_core::high_fork_core]: loop 0:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-400:5
+    Source: 'arch-x86/src/paging.rs', lines 1:0-499:5
     Visibility: public -/
 @[rust_loop]
 def high_fork_core_loop
@@ -1023,7 +1481,7 @@ def high_fork_core_loop
     (child_slots, hw, index)
 
 /-- [paging_core::high_fork_core]:
-    Source: 'arch-x86/src/paging.rs', lines 389:0-402:1
+    Source: 'arch-x86/src/paging.rs', lines 488:0-501:1
     Visibility: public -/
 def high_fork_core
   {H : Type _} (HighTableOpsInst : HighTableOps H)
@@ -1036,7 +1494,7 @@ def high_fork_core
   ok (child_slots1, hw2)
 
 /-- [paging_core::high_release_l0]:
-    Source: 'arch-x86/src/paging.rs', lines 405:0-413:1
+    Source: 'arch-x86/src/paging.rs', lines 504:0-512:1
     Visibility: public -/
 def high_release_l0
   {H : Type _} (HighTableOpsInst : HighTableOps H) (entry : Entry64) (hw : H) :
@@ -1062,7 +1520,7 @@ def high_release_l0
     else ok hw
 
 /-- [paging_core::high_release_l1]: loop body 0:
-    Source: 'arch-x86/src/paging.rs', lines 423:8-427:9
+    Source: 'arch-x86/src/paging.rs', lines 522:8-526:9
     Visibility: public -/
 @[rust_loop_body]
 def high_release_l1_loop.body
@@ -1079,7 +1537,7 @@ def high_release_l1_loop.body
   else ok (done hw)
 
 /-- [paging_core::high_release_l1]: loop 0:
-    Source: 'arch-x86/src/paging.rs', lines 423:8-427:9
+    Source: 'arch-x86/src/paging.rs', lines 522:8-526:9
     Visibility: public -/
 @[rust_loop]
 def high_release_l1_loop
@@ -1093,7 +1551,7 @@ def high_release_l1_loop
     (hw, index)
 
 /-- [paging_core::high_release_l1]:
-    Source: 'arch-x86/src/paging.rs', lines 416:0-430:1
+    Source: 'arch-x86/src/paging.rs', lines 515:0-529:1
     Visibility: public -/
 def high_release_l1
   {H : Type _} (HighTableOpsInst : HighTableOps H) (entry : Entry64) (hw : H) :
@@ -1112,7 +1570,7 @@ def high_release_l1
   else ok hw
 
 /-- [paging_core::high_release_l2]: loop body 0:
-    Source: 'arch-x86/src/paging.rs', lines 440:8-444:9
+    Source: 'arch-x86/src/paging.rs', lines 539:8-543:9
     Visibility: public -/
 @[rust_loop_body]
 def high_release_l2_loop.body
@@ -1129,7 +1587,7 @@ def high_release_l2_loop.body
   else ok (done hw)
 
 /-- [paging_core::high_release_l2]: loop 0:
-    Source: 'arch-x86/src/paging.rs', lines 440:8-444:9
+    Source: 'arch-x86/src/paging.rs', lines 539:8-543:9
     Visibility: public -/
 @[rust_loop]
 def high_release_l2_loop
@@ -1143,7 +1601,7 @@ def high_release_l2_loop
     (hw, index)
 
 /-- [paging_core::high_release_l2]:
-    Source: 'arch-x86/src/paging.rs', lines 433:0-447:1
+    Source: 'arch-x86/src/paging.rs', lines 532:0-546:1
     Visibility: public -/
 def high_release_l2
   {H : Type _} (HighTableOpsInst : HighTableOps H) (entry : Entry64) (hw : H) :
@@ -1162,7 +1620,7 @@ def high_release_l2
   else ok hw
 
 /-- [paging_core::high_release_l3]: loop body 0:
-    Source: 'arch-x86/src/paging.rs', lines 457:8-461:9
+    Source: 'arch-x86/src/paging.rs', lines 556:8-560:9
     Visibility: public -/
 @[rust_loop_body]
 def high_release_l3_loop.body
@@ -1179,7 +1637,7 @@ def high_release_l3_loop.body
   else ok (done hw)
 
 /-- [paging_core::high_release_l3]: loop 0:
-    Source: 'arch-x86/src/paging.rs', lines 457:8-461:9
+    Source: 'arch-x86/src/paging.rs', lines 556:8-560:9
     Visibility: public -/
 @[rust_loop]
 def high_release_l3_loop
@@ -1193,7 +1651,7 @@ def high_release_l3_loop
     (hw, index)
 
 /-- [paging_core::high_release_l3]:
-    Source: 'arch-x86/src/paging.rs', lines 450:0-464:1
+    Source: 'arch-x86/src/paging.rs', lines 549:0-563:1
     Visibility: public -/
 def high_release_l3
   {H : Type _} (HighTableOpsInst : HighTableOps H) (entry : Entry64) (hw : H) :
@@ -1212,7 +1670,7 @@ def high_release_l3
   else ok hw
 
 /-- [paging_core::high_release_core]:
-    Source: 'arch-x86/src/paging.rs', lines 467:0-474:1
+    Source: 'arch-x86/src/paging.rs', lines 566:0-573:1
     Visibility: public -/
 def high_release_core
   {H : Type _} (HighTableOpsInst : HighTableOps H) (entry : Entry64)
@@ -1226,7 +1684,7 @@ def high_release_core
   | _ => high_release_l3 HighTableOpsInst entry hw
 
 /-- [paging_core::high_clean_core]: loop body 0:
-    Source: 'arch-x86/src/paging.rs', lines 480:4-485:5
+    Source: 'arch-x86/src/paging.rs', lines 579:4-584:5
     Visibility: public -/
 @[rust_loop_body]
 def high_clean_core_loop.body
@@ -1244,7 +1702,7 @@ def high_clean_core_loop.body
   else ok (done hw)
 
 /-- [paging_core::high_clean_core]: loop 0:
-    Source: 'arch-x86/src/paging.rs', lines 480:4-485:5
+    Source: 'arch-x86/src/paging.rs', lines 579:4-584:5
     Visibility: public -/
 @[rust_loop]
 def high_clean_core_loop
@@ -1258,7 +1716,7 @@ def high_clean_core_loop
     (hw, index)
 
 /-- [paging_core::high_clean_core]:
-    Source: 'arch-x86/src/paging.rs', lines 478:0-487:1
+    Source: 'arch-x86/src/paging.rs', lines 577:0-586:1
     Visibility: public -/
 def high_clean_core
   {H : Type _} (HighTableOpsInst : HighTableOps H) (hw : H) : Result H := do
@@ -1266,7 +1724,7 @@ def high_clean_core
   HighTableOpsInst.invalidate_tlb hw1
 
 /-- [paging_core::high_table_core]: loop body 0:
-    Source: 'arch-x86/src/paging.rs', lines 505:8-514:9
+    Source: 'arch-x86/src/paging.rs', lines 604:8-613:9
     Visibility: public -/
 @[rust_loop_body]
 def high_table_core_loop.body
@@ -1294,7 +1752,7 @@ def high_table_core_loop.body
   else ok (done hw)
 
 /-- [paging_core::high_table_core]: loop 0:
-    Source: 'arch-x86/src/paging.rs', lines 505:8-514:9
+    Source: 'arch-x86/src/paging.rs', lines 604:8-613:9
     Visibility: public -/
 @[rust_loop]
 def high_table_core_loop
@@ -1308,7 +1766,7 @@ def high_table_core_loop
     (hw, index)
 
 /-- [paging_core::high_table_core]:
-    Source: 'arch-x86/src/paging.rs', lines 494:0-521:1
+    Source: 'arch-x86/src/paging.rs', lines 593:0-620:1
     Visibility: public -/
 def high_table_core
   {H : Type _} (HighTableOpsInst : HighTableOps H) (entry : Entry64) (hw : H) :
@@ -1364,7 +1822,7 @@ def high_table_core
       ok (o1, entry, hw1)
 
 /-- [paging_core::CoreCpuMode]
-    Source: 'arch-x86/src/paging.rs', lines 529:0-533:1
+    Source: 'arch-x86/src/paging.rs', lines 628:0-632:1
     Visibility: public -/
 @[discriminant isize]
 inductive CoreCpuMode where
@@ -1373,28 +1831,28 @@ inductive CoreCpuMode where
 | Compat : CoreCpuMode
 
 /-- [paging_core::{impl core::clone::Clone for paging_core::CoreCpuMode}::clone]:
-    Source: 'arch-x86/src/paging.rs', lines 528:15-528:20
+    Source: 'arch-x86/src/paging.rs', lines 627:15-627:20
     Visibility: public -/
 def CoreCpuMode.Insts.CoreCloneClone.clone
   (self : CoreCpuMode) : Result CoreCpuMode := do
   ok self
 
 /-- Trait implementation: [paging_core::{impl core::clone::Clone for paging_core::CoreCpuMode}]
-    Source: 'arch-x86/src/paging.rs', lines 528:15-528:20 -/
+    Source: 'arch-x86/src/paging.rs', lines 627:15-627:20 -/
 @[reducible]
 def CoreCpuMode.Insts.CoreCloneClone : core.clone.Clone CoreCpuMode := {
   clone := CoreCpuMode.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [paging_core::{impl core::marker::Copy for paging_core::CoreCpuMode}]
-    Source: 'arch-x86/src/paging.rs', lines 528:9-528:13 -/
+    Source: 'arch-x86/src/paging.rs', lines 627:9-627:13 -/
 @[reducible]
 def CoreCpuMode.Insts.CoreMarkerCopy : core.marker.Copy CoreCpuMode := {
   cloneInst := CoreCpuMode.Insts.CoreCloneClone
 }
 
 /-- [paging_core::{impl core::cmp::PartialEq<paging_core::CoreCpuMode> for paging_core::CoreCpuMode}::eq]:
-    Source: 'arch-x86/src/paging.rs', lines 528:22-528:31
+    Source: 'arch-x86/src/paging.rs', lines 627:22-627:31
     Visibility: public -/
 def CoreCpuMode.Insts.CoreCmpPartialEqCoreCpuMode.eq
   (self : CoreCpuMode) (other : CoreCpuMode) : Result Bool := do
@@ -1403,7 +1861,7 @@ def CoreCpuMode.Insts.CoreCmpPartialEqCoreCpuMode.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [paging_core::{impl core::cmp::PartialEq<paging_core::CoreCpuMode> for paging_core::CoreCpuMode}]
-    Source: 'arch-x86/src/paging.rs', lines 528:22-528:31 -/
+    Source: 'arch-x86/src/paging.rs', lines 627:22-627:31 -/
 @[reducible]
 def CoreCpuMode.Insts.CoreCmpPartialEqCoreCpuMode : core.cmp.PartialEq
   CoreCpuMode CoreCpuMode := {
@@ -1411,14 +1869,14 @@ def CoreCpuMode.Insts.CoreCmpPartialEqCoreCpuMode : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [paging_core::{impl core::marker::StructuralPartialEq for paging_core::CoreCpuMode}]
-    Source: 'arch-x86/src/paging.rs', lines 528:22-528:31 -/
+    Source: 'arch-x86/src/paging.rs', lines 627:22-627:31 -/
 @[reducible]
 def CoreCpuMode.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq CoreCpuMode := {
 }
 
 /-- Trait implementation: [paging_core::{impl core::cmp::Eq for paging_core::CoreCpuMode}]
-    Source: 'arch-x86/src/paging.rs', lines 528:33-528:35 -/
+    Source: 'arch-x86/src/paging.rs', lines 627:33-627:35 -/
 @[reducible]
 impl_def CoreCpuMode.Insts.CoreCmpEq : core.cmp.Eq CoreCpuMode := {
   partialEqInst := CoreCpuMode.Insts.CoreCmpPartialEqCoreCpuMode
@@ -1427,7 +1885,7 @@ impl_def CoreCpuMode.Insts.CoreCmpEq : core.cmp.Eq CoreCpuMode := {
 }
 
 /-- [paging_core::ModeGeometry]
-    Source: 'arch-x86/src/paging.rs', lines 539:0-544:1
+    Source: 'arch-x86/src/paging.rs', lines 638:0-643:1
     Visibility: public -/
 structure ModeGeometry where
   levels : Std.Usize
@@ -1436,28 +1894,28 @@ structure ModeGeometry where
   is_long : Bool
 
 /-- [paging_core::{impl core::clone::Clone for paging_core::ModeGeometry}::clone]:
-    Source: 'arch-x86/src/paging.rs', lines 538:15-538:20
+    Source: 'arch-x86/src/paging.rs', lines 637:15-637:20
     Visibility: public -/
 def ModeGeometry.Insts.CoreCloneClone.clone
   (self : ModeGeometry) : Result ModeGeometry := do
   ok self
 
 /-- Trait implementation: [paging_core::{impl core::clone::Clone for paging_core::ModeGeometry}]
-    Source: 'arch-x86/src/paging.rs', lines 538:15-538:20 -/
+    Source: 'arch-x86/src/paging.rs', lines 637:15-637:20 -/
 @[reducible]
 def ModeGeometry.Insts.CoreCloneClone : core.clone.Clone ModeGeometry := {
   clone := ModeGeometry.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [paging_core::{impl core::marker::Copy for paging_core::ModeGeometry}]
-    Source: 'arch-x86/src/paging.rs', lines 538:9-538:13 -/
+    Source: 'arch-x86/src/paging.rs', lines 637:9-637:13 -/
 @[reducible]
 def ModeGeometry.Insts.CoreMarkerCopy : core.marker.Copy ModeGeometry := {
   cloneInst := ModeGeometry.Insts.CoreCloneClone
 }
 
 /-- [paging_core::{impl core::cmp::PartialEq<paging_core::ModeGeometry> for paging_core::ModeGeometry}::eq]:
-    Source: 'arch-x86/src/paging.rs', lines 538:22-538:31
+    Source: 'arch-x86/src/paging.rs', lines 637:22-637:31
     Visibility: public -/
 def ModeGeometry.Insts.CoreCmpPartialEqModeGeometry.eq
   (self : ModeGeometry) (other : ModeGeometry) : Result Bool := do
@@ -1472,7 +1930,7 @@ def ModeGeometry.Insts.CoreCmpPartialEqModeGeometry.eq
   else ok false
 
 /-- Trait implementation: [paging_core::{impl core::cmp::PartialEq<paging_core::ModeGeometry> for paging_core::ModeGeometry}]
-    Source: 'arch-x86/src/paging.rs', lines 538:22-538:31 -/
+    Source: 'arch-x86/src/paging.rs', lines 637:22-637:31 -/
 @[reducible]
 def ModeGeometry.Insts.CoreCmpPartialEqModeGeometry : core.cmp.PartialEq
   ModeGeometry ModeGeometry := {
@@ -1480,21 +1938,21 @@ def ModeGeometry.Insts.CoreCmpPartialEqModeGeometry : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [paging_core::{impl core::marker::StructuralPartialEq for paging_core::ModeGeometry}]
-    Source: 'arch-x86/src/paging.rs', lines 538:22-538:31 -/
+    Source: 'arch-x86/src/paging.rs', lines 637:22-637:31 -/
 @[reducible]
 def ModeGeometry.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq ModeGeometry := {
 }
 
 /-- [paging_core::{impl core::cmp::Eq for paging_core::ModeGeometry}::assert_fields_are_eq]:
-    Source: 'arch-x86/src/paging.rs', lines 538:33-538:35
+    Source: 'arch-x86/src/paging.rs', lines 637:33-637:35
     Visibility: public -/
 def ModeGeometry.Insts.CoreCmpEq.assert_fields_are_eq
   (self : ModeGeometry) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [paging_core::{impl core::cmp::Eq for paging_core::ModeGeometry}]
-    Source: 'arch-x86/src/paging.rs', lines 538:33-538:35 -/
+    Source: 'arch-x86/src/paging.rs', lines 637:33-637:35 -/
 @[reducible]
 def ModeGeometry.Insts.CoreCmpEq : core.cmp.Eq ModeGeometry := {
   partialEqInst := ModeGeometry.Insts.CoreCmpPartialEqModeGeometry
@@ -1502,7 +1960,7 @@ def ModeGeometry.Insts.CoreCmpEq : core.cmp.Eq ModeGeometry := {
 }
 
 /-- [paging_core::mode_geometry_core]:
-    Source: 'arch-x86/src/paging.rs', lines 547:0-553:1
+    Source: 'arch-x86/src/paging.rs', lines 646:0-652:1
     Visibility: public -/
 def mode_geometry_core (mode : CoreCpuMode) : Result ModeGeometry := do
   match mode with
@@ -1517,7 +1975,7 @@ def mode_geometry_core (mode : CoreCpuMode) : Result ModeGeometry := do
     ok { levels := 4#usize, epp := 512#usize, is_pae := true, is_long := true }
 
 /-- [paging_core::ModeToggleDecision]
-    Source: 'arch-x86/src/paging.rs', lines 557:0-561:1
+    Source: 'arch-x86/src/paging.rs', lines 656:0-660:1
     Visibility: public -/
 structure ModeToggleDecision where
   need_toggle : Bool
@@ -1525,14 +1983,14 @@ structure ModeToggleDecision where
   to_64 : Bool
 
 /-- [paging_core::{impl core::clone::Clone for paging_core::ModeToggleDecision}::clone]:
-    Source: 'arch-x86/src/paging.rs', lines 556:15-556:20
+    Source: 'arch-x86/src/paging.rs', lines 655:15-655:20
     Visibility: public -/
 def ModeToggleDecision.Insts.CoreCloneClone.clone
   (self : ModeToggleDecision) : Result ModeToggleDecision := do
   ok self
 
 /-- Trait implementation: [paging_core::{impl core::clone::Clone for paging_core::ModeToggleDecision}]
-    Source: 'arch-x86/src/paging.rs', lines 556:15-556:20 -/
+    Source: 'arch-x86/src/paging.rs', lines 655:15-655:20 -/
 @[reducible]
 def ModeToggleDecision.Insts.CoreCloneClone : core.clone.Clone
   ModeToggleDecision := {
@@ -1540,7 +1998,7 @@ def ModeToggleDecision.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [paging_core::{impl core::marker::Copy for paging_core::ModeToggleDecision}]
-    Source: 'arch-x86/src/paging.rs', lines 556:9-556:13 -/
+    Source: 'arch-x86/src/paging.rs', lines 655:9-655:13 -/
 @[reducible]
 def ModeToggleDecision.Insts.CoreMarkerCopy : core.marker.Copy
   ModeToggleDecision := {
@@ -1548,7 +2006,7 @@ def ModeToggleDecision.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [paging_core::{impl core::cmp::PartialEq<paging_core::ModeToggleDecision> for paging_core::ModeToggleDecision}::eq]:
-    Source: 'arch-x86/src/paging.rs', lines 556:22-556:31
+    Source: 'arch-x86/src/paging.rs', lines 655:22-655:31
     Visibility: public -/
 def ModeToggleDecision.Insts.CoreCmpPartialEqModeToggleDecision.eq
   (self : ModeToggleDecision) (other : ModeToggleDecision) : Result Bool := do
@@ -1562,7 +2020,7 @@ def ModeToggleDecision.Insts.CoreCmpPartialEqModeToggleDecision.eq
   else ok false
 
 /-- Trait implementation: [paging_core::{impl core::cmp::PartialEq<paging_core::ModeToggleDecision> for paging_core::ModeToggleDecision}]
-    Source: 'arch-x86/src/paging.rs', lines 556:22-556:31 -/
+    Source: 'arch-x86/src/paging.rs', lines 655:22-655:31 -/
 @[reducible]
 def ModeToggleDecision.Insts.CoreCmpPartialEqModeToggleDecision :
   core.cmp.PartialEq ModeToggleDecision ModeToggleDecision := {
@@ -1570,21 +2028,21 @@ def ModeToggleDecision.Insts.CoreCmpPartialEqModeToggleDecision :
 }
 
 /-- Trait implementation: [paging_core::{impl core::marker::StructuralPartialEq for paging_core::ModeToggleDecision}]
-    Source: 'arch-x86/src/paging.rs', lines 556:22-556:31 -/
+    Source: 'arch-x86/src/paging.rs', lines 655:22-655:31 -/
 @[reducible]
 def ModeToggleDecision.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq ModeToggleDecision := {
 }
 
 /-- [paging_core::{impl core::cmp::Eq for paging_core::ModeToggleDecision}::assert_fields_are_eq]:
-    Source: 'arch-x86/src/paging.rs', lines 556:33-556:35
+    Source: 'arch-x86/src/paging.rs', lines 655:33-655:35
     Visibility: public -/
 def ModeToggleDecision.Insts.CoreCmpEq.assert_fields_are_eq
   (self : ModeToggleDecision) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [paging_core::{impl core::cmp::Eq for paging_core::ModeToggleDecision}]
-    Source: 'arch-x86/src/paging.rs', lines 556:33-556:35 -/
+    Source: 'arch-x86/src/paging.rs', lines 655:33-655:35 -/
 @[reducible]
 def ModeToggleDecision.Insts.CoreCmpEq : core.cmp.Eq ModeToggleDecision := {
   partialEqInst := ModeToggleDecision.Insts.CoreCmpPartialEqModeToggleDecision
@@ -1593,7 +2051,7 @@ def ModeToggleDecision.Insts.CoreCmpEq : core.cmp.Eq ModeToggleDecision := {
 }
 
 /-- [paging_core::decide_mode_toggle_core]:
-    Source: 'arch-x86/src/paging.rs', lines 571:0-622:1
+    Source: 'arch-x86/src/paging.rs', lines 670:0-721:1
     Visibility: public -/
 def decide_mode_toggle_core
   (current : CoreCpuMode) (want_64 : Bool) (is_vm86 : Bool) :
@@ -1690,13 +2148,13 @@ def decide_mode_toggle_core
           })
 
 /-- Trait declaration: [paging_core::ActivateOps]
-    Source: 'arch-x86/src/paging.rs', lines 625:0-627:1
+    Source: 'arch-x86/src/paging.rs', lines 724:0-726:1
     Visibility: public -/
 structure ActivateOps (Self : Type _) where
   write_cr3 : Self → Std.U64 → Result Self
 
 /-- [paging_core::target_cr3_for_mode]:
-    Source: 'arch-x86/src/paging.rs', lines 630:0-641:1
+    Source: 'arch-x86/src/paging.rs', lines 729:0-740:1
     Visibility: public -/
 def target_cr3_for_mode
   (mode : CoreCpuMode) (root_pd_phys : Std.U64) (hw_pdpt_phys : Std.U64)
@@ -1709,7 +2167,7 @@ def target_cr3_for_mode
   | CoreCpuMode.Compat => ok pml4_phys
 
 /-- [paging_core::sync_and_load_cr3]: loop body 0:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-665:13
+    Source: 'arch-x86/src/paging.rs', lines 1:0-764:13
     Visibility: public -/
 @[rust_loop_body]
 def sync_and_load_cr3_loop0.body
@@ -1737,7 +2195,7 @@ def sync_and_load_cr3_loop0.body
   else ok (done root_entries)
 
 /-- [paging_core::sync_and_load_cr3]: loop 0:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-665:13
+    Source: 'arch-x86/src/paging.rs', lines 1:0-764:13
     Visibility: public -/
 @[rust_loop]
 def sync_and_load_cr3_loop0
@@ -1747,7 +2205,7 @@ def sync_and_load_cr3_loop0
     (root_entries, i)
 
 /-- [paging_core::sync_and_load_cr3]: loop body 1:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-673:13
+    Source: 'arch-x86/src/paging.rs', lines 1:0-772:13
     Visibility: public -/
 @[rust_loop_body]
 def sync_and_load_cr3_loop1.body
@@ -1782,7 +2240,7 @@ def sync_and_load_cr3_loop1.body
   else ok (done (hw_pdpt, ok1))
 
 /-- [paging_core::sync_and_load_cr3]: loop 1:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-673:13
+    Source: 'arch-x86/src/paging.rs', lines 1:0-772:13
     Visibility: public -/
 @[rust_loop]
 def sync_and_load_cr3_loop1
@@ -1796,7 +2254,7 @@ def sync_and_load_cr3_loop1
     (hw_pdpt, ok1, j)
 
 /-- [paging_core::sync_and_load_cr3]: loop body 2:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-682:13
+    Source: 'arch-x86/src/paging.rs', lines 1:0-781:13
     Visibility: public -/
 @[rust_loop_body]
 def sync_and_load_cr3_loop2.body
@@ -1823,7 +2281,7 @@ def sync_and_load_cr3_loop2.body
   else ok (done root_entries)
 
 /-- [paging_core::sync_and_load_cr3]: loop 2:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-682:13
+    Source: 'arch-x86/src/paging.rs', lines 1:0-781:13
     Visibility: public -/
 @[rust_loop]
 def sync_and_load_cr3_loop2
@@ -1833,7 +2291,7 @@ def sync_and_load_cr3_loop2
     (root_entries, i)
 
 /-- [paging_core::sync_and_load_cr3]:
-    Source: 'arch-x86/src/paging.rs', lines 645:0-690:1
+    Source: 'arch-x86/src/paging.rs', lines 744:0-789:1
     Visibility: public -/
 def sync_and_load_cr3
   {H : Type _} (ActivateOpsInst : ActivateOps H) (mode : CoreCpuMode)
@@ -1869,7 +2327,7 @@ def sync_and_load_cr3
     ok (true, root_entries1, hw_pdpt, hw1)
 
 /-- [paging_core::sync_pae_hw_pdpt_core]: loop body 0:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-710:13
+    Source: 'arch-x86/src/paging.rs', lines 1:0-809:13
     Visibility: public -/
 @[rust_loop_body]
 def sync_pae_hw_pdpt_core_loop0.body
@@ -1897,7 +2355,7 @@ def sync_pae_hw_pdpt_core_loop0.body
   else ok (done root_entries)
 
 /-- [paging_core::sync_pae_hw_pdpt_core]: loop 0:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-710:13
+    Source: 'arch-x86/src/paging.rs', lines 1:0-809:13
     Visibility: public -/
 @[rust_loop]
 def sync_pae_hw_pdpt_core_loop0
@@ -1908,7 +2366,7 @@ def sync_pae_hw_pdpt_core_loop0
     (root_entries, i)
 
 /-- [paging_core::sync_pae_hw_pdpt_core]: loop body 1:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-718:13
+    Source: 'arch-x86/src/paging.rs', lines 1:0-817:13
     Visibility: public -/
 @[rust_loop_body]
 def sync_pae_hw_pdpt_core_loop1.body
@@ -1943,7 +2401,7 @@ def sync_pae_hw_pdpt_core_loop1.body
   else ok (done (hw_pdpt, ok1))
 
 /-- [paging_core::sync_pae_hw_pdpt_core]: loop 1:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-718:13
+    Source: 'arch-x86/src/paging.rs', lines 1:0-817:13
     Visibility: public -/
 @[rust_loop]
 def sync_pae_hw_pdpt_core_loop1
@@ -1957,7 +2415,7 @@ def sync_pae_hw_pdpt_core_loop1
     (hw_pdpt, ok1, j)
 
 /-- [paging_core::sync_pae_hw_pdpt_core]: loop body 2:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-727:13
+    Source: 'arch-x86/src/paging.rs', lines 1:0-826:13
     Visibility: public -/
 @[rust_loop_body]
 def sync_pae_hw_pdpt_core_loop2.body
@@ -1984,7 +2442,7 @@ def sync_pae_hw_pdpt_core_loop2.body
   else ok (done root_entries)
 
 /-- [paging_core::sync_pae_hw_pdpt_core]: loop 2:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-727:13
+    Source: 'arch-x86/src/paging.rs', lines 1:0-826:13
     Visibility: public -/
 @[rust_loop]
 def sync_pae_hw_pdpt_core_loop2
@@ -1995,7 +2453,7 @@ def sync_pae_hw_pdpt_core_loop2
     (root_entries, i)
 
 /-- [paging_core::sync_pae_hw_pdpt_core]: loop body 3:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-735:13
+    Source: 'arch-x86/src/paging.rs', lines 1:0-834:13
     Visibility: public -/
 @[rust_loop_body]
 def sync_pae_hw_pdpt_core_loop3.body
@@ -2030,7 +2488,7 @@ def sync_pae_hw_pdpt_core_loop3.body
   else ok (done (hw_pdpt, ok1))
 
 /-- [paging_core::sync_pae_hw_pdpt_core]: loop 3:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-735:13
+    Source: 'arch-x86/src/paging.rs', lines 1:0-834:13
     Visibility: public -/
 @[rust_loop]
 def sync_pae_hw_pdpt_core_loop3
@@ -2044,7 +2502,7 @@ def sync_pae_hw_pdpt_core_loop3
     (hw_pdpt, ok1, j)
 
 /-- [paging_core::sync_pae_hw_pdpt_core]:
-    Source: 'arch-x86/src/paging.rs', lines 694:0-739:1
+    Source: 'arch-x86/src/paging.rs', lines 793:0-838:1
     Visibility: public -/
 def sync_pae_hw_pdpt_core
   (mode : CoreCpuMode) (root_entries : Slice Entry64) (hw_pdpt : Slice Std.U64)
@@ -2064,8 +2522,437 @@ def sync_pae_hw_pdpt_core
       sync_pae_hw_pdpt_core_loop3 root_entries1 hw_pdpt phys_bits true 0#usize
     ok (ok1, root_entries1, hw_pdpt1)
 
+/-- Trait declaration: [paging_core::LowOps]
+    Source: 'arch-x86/src/paging.rs', lines 845:0-858:1
+    Visibility: public -/
+structure LowOps (Self : Type _) (E : Type _) where
+  EntryInst : Entry E
+  read_entry : Self → Std.Usize → Result E
+  write_entry : Self → Std.Usize → E → Result Self
+  replace_mapping : Self → Std.Usize → E → Result Self
+  get_ref_count : Self → Std.U64 → Result Std.U32
+  inc_shared_count : Self → Std.U64 → Result Self
+  alloc_page : Self → Result (Std.U64 × Self)
+  copy_to_fresh_page : Self → Std.U64 → Result (Std.U64 × Self)
+  release_page : Self → Std.U64 → Result Self
+  share_and_copy_from_phys : Self → Std.U64 → Std.Usize → Result Self
+  invlpg : Self → Std.Usize → Result Self
+  invalidate_tlb : Self → Result Self
+  flush_tlb : Self → Result Self
+
+/-- [paging_core::cow_entry_core]:
+    Source: 'arch-x86/src/paging.rs', lines 861:0-891:1
+    Visibility: public -/
+def cow_entry_core
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (LowOpsInst : LowOps H E)
+  (idx : Std.Usize) (hw : H) :
+  Result H
+  := do
+  let cur ← LowOpsInst.read_entry hw idx
+  let old_phys ← EntryInst.page cur
+  if idx < PAGE_TABLE_BASE_IDX
+  then
+    let i ← LowOpsInst.get_ref_count hw old_phys
+    let hw1 ←
+      if i = 1#u32
+      then
+        do
+        let b ← EntryInst.is_foreign_entry cur
+        if b
+        then
+          let (new_phys, hw2) ← LowOpsInst.copy_to_fresh_page hw old_phys
+          let t ← EntryInst.remap_writable_entry cur new_phys
+          let hw3 ← LowOpsInst.write_entry hw2 idx t
+          let b1 ← EntryInst.owns_frame_entry cur
+          if b1
+          then LowOpsInst.release_page hw3 old_phys
+          else ok hw3
+        else
+          let t ← EntryInst.with_hw_writable_entry cur
+          LowOpsInst.write_entry hw idx t
+      else
+        do
+        let (new_phys, hw2) ← LowOpsInst.copy_to_fresh_page hw old_phys
+        let t ← EntryInst.remap_writable_entry cur new_phys
+        let hw3 ← LowOpsInst.write_entry hw2 idx t
+        let b ← EntryInst.owns_frame_entry cur
+        if b
+        then LowOpsInst.release_page hw3 old_phys
+        else ok hw3
+    LowOpsInst.invlpg hw1 idx
+  else
+    let i ← LowOpsInst.get_ref_count hw old_phys
+    if i = 1#u32
+    then
+      let b ← EntryInst.is_foreign_entry cur
+      if b
+      then
+        let i1 ← idx - PAGE_TABLE_BASE_IDX
+        let i2 ← EntryInst.epp
+        let child_base ← i1 * i2
+        let i3 ← EntryInst.raw cur
+        let i4 ← flags.USER
+        let user_bit ← lift (i3 &&& i4)
+        let (new_p, hw1) ← LowOpsInst.alloc_page hw
+        let i5 ← new_p <<< 12#i32
+        let i6 ← flags.PRESENT
+        let i7 ← lift (i5 ||| i6)
+        let i8 ← flags.READ_WRITE
+        let i9 ← lift (i7 ||| i8)
+        let i10 ← lift (i9 ||| user_bit)
+        let new_entry ← EntryInst.from_raw i10
+        let hw2 ← LowOpsInst.write_entry hw1 idx new_entry
+        let hw3 ← LowOpsInst.invalidate_tlb hw2
+        let hw4 ← LowOpsInst.share_and_copy_from_phys hw3 old_phys child_base
+        let hw5 ← LowOpsInst.invalidate_tlb hw4
+        LowOpsInst.release_page hw5 old_phys
+      else
+        let t ← EntryInst.with_hw_writable_entry cur
+        let hw1 ← LowOpsInst.write_entry hw idx t
+        LowOpsInst.invalidate_tlb hw1
+    else
+      let i1 ← idx - PAGE_TABLE_BASE_IDX
+      let i2 ← EntryInst.epp
+      let child_base ← i1 * i2
+      let i3 ← EntryInst.raw cur
+      let i4 ← flags.USER
+      let user_bit ← lift (i3 &&& i4)
+      let (new_p, hw1) ← LowOpsInst.alloc_page hw
+      let i5 ← new_p <<< 12#i32
+      let i6 ← flags.PRESENT
+      let i7 ← lift (i5 ||| i6)
+      let i8 ← flags.READ_WRITE
+      let i9 ← lift (i7 ||| i8)
+      let i10 ← lift (i9 ||| user_bit)
+      let new_entry ← EntryInst.from_raw i10
+      let hw2 ← LowOpsInst.write_entry hw1 idx new_entry
+      let hw3 ← LowOpsInst.invalidate_tlb hw2
+      let hw4 ← LowOpsInst.share_and_copy_from_phys hw3 old_phys child_base
+      let hw5 ← LowOpsInst.invalidate_tlb hw4
+      LowOpsInst.release_page hw5 old_phys
+
+/-- [paging_core::fork_core]: loop body 0:
+    Source: 'arch-x86/src/paging.rs', lines 1:0-908:5
+    Visibility: public -/
+@[rust_loop_body]
+def fork_core_loop0.body
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (LowOpsInst : LowOps H E)
+  (root : Std.Usize) (user_count : Std.Usize) (dst : Slice E) (hw : H)
+  (i : Std.Usize) :
+  Result (ControlFlow ((Slice E) × H × Std.Usize) ((Slice E) × H))
+  := do
+  if i < user_count
+  then
+    let i1 := Slice.len dst
+    if i < i1
+    then
+      let i2 ← root + i
+      let e ← LowOpsInst.read_entry hw i2
+      let b ← EntryInst.owns_frame_entry e
+      let (hw1, e1) ←
+        if b
+        then
+          do
+          let e2 ← EntryInst.clear_hw_writable_entry e
+          let hw2 ← LowOpsInst.write_entry hw i2 e2
+          let i3 ← EntryInst.page e2
+          let hw3 ← LowOpsInst.inc_shared_count hw2 i3
+          ok (hw3, e2)
+        else ok (hw, e)
+      let s ← Slice.update dst i e1
+      let i3 ← i + 1#usize
+      ok (cont (s, hw1, i3))
+    else ok (done (dst, hw))
+  else ok (done (dst, hw))
+
+/-- [paging_core::fork_core]: loop 0:
+    Source: 'arch-x86/src/paging.rs', lines 1:0-908:5
+    Visibility: public -/
+@[rust_loop]
+def fork_core_loop0
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (LowOpsInst : LowOps H E)
+  (dst : Slice E) (hw : H) (root : Std.Usize) (user_count : Std.Usize)
+  (i : Std.Usize) :
+  Result ((Slice E) × H)
+  := do
+  loop
+    (fun (dst1, hw1, i1) => fork_core_loop0.body EntryInst LowOpsInst root
+      user_count dst1 hw1 i1)
+    (dst, hw, i)
+
+/-- [paging_core::fork_core]: loop body 1:
+    Source: 'arch-x86/src/paging.rs', lines 1:0-919:13
+    Visibility: public -/
+@[rust_loop_body]
+def fork_core_loop1.body
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (LowOpsInst : LowOps H E)
+  (root : Std.Usize) (user_count : Std.Usize) (hw : H) (j : Std.Usize) :
+  Result (ControlFlow (H × Std.Usize) H)
+  := do
+  if j < user_count
+  then
+    let i ← root + j
+    let e ← LowOpsInst.read_entry hw i
+    let b ← EntryInst.present e
+    let hw1 ←
+      if b
+      then
+        do
+        let b1 ← EntryInst.hw_writable e
+        if b1
+        then ok hw
+        else cow_entry_core EntryInst LowOpsInst i hw
+      else ok hw
+    let j1 ← j + 1#usize
+    ok (cont (hw1, j1))
+  else ok (done hw)
+
+/-- [paging_core::fork_core]: loop 1:
+    Source: 'arch-x86/src/paging.rs', lines 1:0-919:13
+    Visibility: public -/
+@[rust_loop]
+def fork_core_loop1
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (LowOpsInst : LowOps H E)
+  (hw : H) (root : Std.Usize) (user_count : Std.Usize) (j : Std.Usize) :
+  Result H
+  := do
+  loop
+    (fun (hw1, j1) => fork_core_loop1.body EntryInst LowOpsInst root user_count
+      hw1 j1)
+    (hw, j)
+
+/-- [paging_core::fork_core]:
+    Source: 'arch-x86/src/paging.rs', lines 894:0-923:1
+    Visibility: public -/
+def fork_core
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (LowOpsInst : LowOps H E)
+  (is_pae_mode : Bool) (dst : Slice E) (hw : H) :
+  Result ((Slice E) × H)
+  := do
+  let b ← EntryInst.is_pae
+  let levels ← if b
+                 then ok 3#usize
+                 else ok 2#usize
+  let i ← EntryInst.epp
+  let root ← root_base_for_mode levels i
+  let i1 ← recursive_idx_for_mode levels i
+  let user_count ← i1 - root
+  let (dst1, hw1) ←
+    fork_core_loop0 EntryInst LowOpsInst dst hw root user_count 0#usize
+  if b
+  then
+    let hw2 ← LowOpsInst.invalidate_tlb hw1
+    if is_pae_mode
+    then
+      let hw3 ←
+        fork_core_loop1 EntryInst LowOpsInst hw2 root user_count 0#usize
+      let hw4 ← LowOpsInst.flush_tlb hw3
+      ok (dst1, hw4)
+    else let hw3 ← LowOpsInst.flush_tlb hw2
+         ok (dst1, hw3)
+  else let hw2 ← LowOpsInst.flush_tlb hw1
+       ok (dst1, hw2)
+
+/-- [paging_core::free_pt_core]: loop body 0:
+    Source: 'arch-x86/src/paging.rs', lines 937:8-944:9 -/
+@[rust_loop_body]
+def free_pt_core_loop.body
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (LowOpsInst : LowOps H E)
+  (epp : Std.Usize) (child_base : Std.Usize) (hw : H) (j : Std.Usize) :
+  Result (ControlFlow (H × Std.Usize) H)
+  := do
+  if j < epp
+  then
+    let i ← child_base + j
+    let leaf ← LowOpsInst.read_entry hw i
+    let b ← EntryInst.owns_frame_entry leaf
+    let hw1 ←
+      if b
+      then do
+           let i1 ← EntryInst.page leaf
+           LowOpsInst.release_page hw i1
+      else ok hw
+    let t ← EntryInst.coredefaultDefaultInst.default
+    let hw2 ← LowOpsInst.write_entry hw1 i t
+    let j1 ← j + 1#usize
+    ok (cont (hw2, j1))
+  else ok (done hw)
+
+/-- [paging_core::free_pt_core]: loop 0:
+    Source: 'arch-x86/src/paging.rs', lines 937:8-944:9 -/
+@[rust_loop]
+def free_pt_core_loop
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (LowOpsInst : LowOps H E)
+  (hw : H) (epp : Std.Usize) (child_base : Std.Usize) (j : Std.Usize) :
+  Result H
+  := do
+  loop
+    (fun (hw1, j1) => free_pt_core_loop.body EntryInst LowOpsInst epp
+      child_base hw1 j1)
+    (hw, j)
+
+/-- [paging_core::free_pt_core]:
+    Source: 'arch-x86/src/paging.rs', lines 925:0-947:1 -/
+def free_pt_core
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (LowOpsInst : LowOps H E)
+  (pt_idx : Std.Usize) (hw : H) :
+  Result H
+  := do
+  let cur ← LowOpsInst.read_entry hw pt_idx
+  let b ← EntryInst.present cur
+  if b
+  then
+    let phys ← EntryInst.page cur
+    let i ← LowOpsInst.get_ref_count hw phys
+    if i = 1#u32
+    then
+      let b1 ← EntryInst.hw_writable cur
+      let hw1 ←
+        if b1
+        then ok hw
+        else
+          do
+          let t ← EntryInst.with_hw_writable_entry cur
+          let hw2 ← LowOpsInst.write_entry hw pt_idx t
+          LowOpsInst.invalidate_tlb hw2
+      let epp ← EntryInst.epp
+      let i1 ← pt_idx - PAGE_TABLE_BASE_IDX
+      let child_base ← i1 * epp
+      let hw2 ←
+        free_pt_core_loop EntryInst LowOpsInst hw1 epp child_base 0#usize
+      let t ← EntryInst.coredefaultDefaultInst.default
+      LowOpsInst.replace_mapping hw2 pt_idx t
+    else
+      let t ← EntryInst.coredefaultDefaultInst.default
+      LowOpsInst.replace_mapping hw pt_idx t
+  else ok hw
+
+/-- [paging_core::free_pd_core]: loop body 0:
+    Source: 'arch-x86/src/paging.rs', lines 961:8-964:9 -/
+@[rust_loop_body]
+def free_pd_core_loop.body
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (LowOpsInst : LowOps H E)
+  (epp : Std.Usize) (child_base : Std.Usize) (hw : H) (j : Std.Usize) :
+  Result (ControlFlow (H × Std.Usize) H)
+  := do
+  if j < epp
+  then
+    let i ← child_base + j
+    let hw1 ← free_pt_core EntryInst LowOpsInst i hw
+    let j1 ← j + 1#usize
+    ok (cont (hw1, j1))
+  else ok (done hw)
+
+/-- [paging_core::free_pd_core]: loop 0:
+    Source: 'arch-x86/src/paging.rs', lines 961:8-964:9 -/
+@[rust_loop]
+def free_pd_core_loop
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (LowOpsInst : LowOps H E)
+  (hw : H) (epp : Std.Usize) (child_base : Std.Usize) (j : Std.Usize) :
+  Result H
+  := do
+  loop
+    (fun (hw1, j1) => free_pd_core_loop.body EntryInst LowOpsInst epp
+      child_base hw1 j1)
+    (hw, j)
+
+/-- [paging_core::free_pd_core]:
+    Source: 'arch-x86/src/paging.rs', lines 949:0-967:1 -/
+def free_pd_core
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (LowOpsInst : LowOps H E)
+  (pd_idx : Std.Usize) (hw : H) :
+  Result H
+  := do
+  let cur ← LowOpsInst.read_entry hw pd_idx
+  let b ← EntryInst.present cur
+  if b
+  then
+    let phys ← EntryInst.page cur
+    let i ← LowOpsInst.get_ref_count hw phys
+    if i = 1#u32
+    then
+      let b1 ← EntryInst.hw_writable cur
+      let hw1 ←
+        if b1
+        then ok hw
+        else
+          do
+          let t ← EntryInst.with_hw_writable_entry cur
+          let hw2 ← LowOpsInst.write_entry hw pd_idx t
+          LowOpsInst.invalidate_tlb hw2
+      let epp ← EntryInst.epp
+      let i1 ← pd_idx - PAGE_TABLE_BASE_IDX
+      let child_base ← i1 * epp
+      let hw2 ←
+        free_pd_core_loop EntryInst LowOpsInst hw1 epp child_base 0#usize
+      let t ← EntryInst.coredefaultDefaultInst.default
+      LowOpsInst.replace_mapping hw2 pd_idx t
+    else
+      let t ← EntryInst.coredefaultDefaultInst.default
+      LowOpsInst.replace_mapping hw pd_idx t
+  else ok hw
+
+/-- [paging_core::free_user_core]: loop body 0:
+    Source: 'arch-x86/src/paging.rs', lines 975:4-982:5
+    Visibility: public -/
+@[rust_loop_body]
+def free_user_core_loop.body
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (LowOpsInst : LowOps H E)
+  (b : Bool) (root : Std.Usize) (user_count : Std.Usize) (hw : H)
+  (i : Std.Usize) :
+  Result (ControlFlow (H × Std.Usize) H)
+  := do
+  if i < user_count
+  then
+    let hw1 ←
+      if b
+      then do
+           let i1 ← root + i
+           free_pd_core EntryInst LowOpsInst i1 hw
+      else do
+           let i1 ← root + i
+           free_pt_core EntryInst LowOpsInst i1 hw
+    let i1 ← i + 1#usize
+    ok (cont (hw1, i1))
+  else ok (done hw)
+
+/-- [paging_core::free_user_core]: loop 0:
+    Source: 'arch-x86/src/paging.rs', lines 975:4-982:5
+    Visibility: public -/
+@[rust_loop]
+def free_user_core_loop
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (LowOpsInst : LowOps H E)
+  (b : Bool) (hw : H) (root : Std.Usize) (user_count : Std.Usize)
+  (i : Std.Usize) :
+  Result H
+  := do
+  loop
+    (fun (hw1, i1) => free_user_core_loop.body EntryInst LowOpsInst b root
+      user_count hw1 i1)
+    (hw, i)
+
+/-- [paging_core::free_user_core]:
+    Source: 'arch-x86/src/paging.rs', lines 970:0-984:1
+    Visibility: public -/
+def free_user_core
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (LowOpsInst : LowOps H E)
+  (hw : H) :
+  Result H
+  := do
+  let b ← EntryInst.is_pae
+  let levels ← if b
+                 then ok 3#usize
+                 else ok 2#usize
+  let i ← EntryInst.epp
+  let root ← root_base_for_mode levels i
+  let i1 ← recursive_idx_for_mode levels i
+  let user_count ← i1 - root
+  let hw1 ←
+    free_user_core_loop EntryInst LowOpsInst b hw root user_count 0#usize
+  LowOpsInst.invalidate_tlb hw1
+
 /-- Trait declaration: [paging_core::LowOps32]
-    Source: 'arch-x86/src/paging.rs', lines 746:0-759:1
+    Source: 'arch-x86/src/paging.rs', lines 987:0-1000:1
     Visibility: public -/
 structure LowOps32 (Self : Type _) where
   read_entry : Self → Std.Usize → Result Entry32
@@ -2082,7 +2969,7 @@ structure LowOps32 (Self : Type _) where
   flush_tlb : Self → Result Self
 
 /-- Trait declaration: [paging_core::LowOps64]
-    Source: 'arch-x86/src/paging.rs', lines 762:0-775:1
+    Source: 'arch-x86/src/paging.rs', lines 1003:0-1016:1
     Visibility: public -/
 structure LowOps64 (Self : Type _) where
   read_entry : Self → Std.Usize → Result Entry64
@@ -2099,7 +2986,7 @@ structure LowOps64 (Self : Type _) where
   flush_tlb : Self → Result Self
 
 /-- [paging_core::cow_entry_e32_core]:
-    Source: 'arch-x86/src/paging.rs', lines 778:0-815:1
+    Source: 'arch-x86/src/paging.rs', lines 1019:0-1056:1
     Visibility: public -/
 def cow_entry_e32_core
   {H : Type _} (LowOps32Inst : LowOps32 H) (idx : Std.Usize) (hw : H) :
@@ -2192,7 +3079,7 @@ def cow_entry_e32_core
       LowOps32Inst.release_page hw5 old_phys
 
 /-- [paging_core::cow_entry_e64_core]:
-    Source: 'arch-x86/src/paging.rs', lines 818:0-850:1
+    Source: 'arch-x86/src/paging.rs', lines 1059:0-1091:1
     Visibility: public -/
 def cow_entry_e64_core
   {H : Type _} (LowOps64Inst : LowOps64 H) (idx : Std.Usize) (hw : H) :
@@ -2277,7 +3164,7 @@ def cow_entry_e64_core
       LowOps64Inst.release_page hw5 old_phys
 
 /-- [paging_core::fork_e32_core]: loop body 0:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-866:5
+    Source: 'arch-x86/src/paging.rs', lines 1:0-1107:5
     Visibility: public -/
 @[rust_loop_body]
 def fork_e32_core_loop.body
@@ -2311,7 +3198,7 @@ def fork_e32_core_loop.body
   else ok (done (dst, hw))
 
 /-- [paging_core::fork_e32_core]: loop 0:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-866:5
+    Source: 'arch-x86/src/paging.rs', lines 1:0-1107:5
     Visibility: public -/
 @[rust_loop]
 def fork_e32_core_loop
@@ -2325,7 +3212,7 @@ def fork_e32_core_loop
     (dst, hw, i)
 
 /-- [paging_core::fork_e32_core]:
-    Source: 'arch-x86/src/paging.rs', lines 853:0-868:1
+    Source: 'arch-x86/src/paging.rs', lines 1094:0-1109:1
     Visibility: public -/
 def fork_e32_core
   {H : Type _} (LowOps32Inst : LowOps32 H) (dst : Slice Entry32) (hw : H) :
@@ -2340,7 +3227,7 @@ def fork_e32_core
   ok (dst1, hw2)
 
 /-- [paging_core::fork_e64_core]: loop body 0:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-885:5
+    Source: 'arch-x86/src/paging.rs', lines 1:0-1126:5
     Visibility: public -/
 @[rust_loop_body]
 def fork_e64_core_loop0.body
@@ -2374,7 +3261,7 @@ def fork_e64_core_loop0.body
   else ok (done (dst, hw))
 
 /-- [paging_core::fork_e64_core]: loop 0:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-885:5
+    Source: 'arch-x86/src/paging.rs', lines 1:0-1126:5
     Visibility: public -/
 @[rust_loop]
 def fork_e64_core_loop0
@@ -2388,7 +3275,7 @@ def fork_e64_core_loop0
     (dst, hw, i)
 
 /-- [paging_core::fork_e64_core]: loop body 1:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-896:9
+    Source: 'arch-x86/src/paging.rs', lines 1:0-1137:9
     Visibility: public -/
 @[rust_loop_body]
 def fork_e64_core_loop1.body
@@ -2416,7 +3303,7 @@ def fork_e64_core_loop1.body
   else ok (done hw)
 
 /-- [paging_core::fork_e64_core]: loop 1:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-896:9
+    Source: 'arch-x86/src/paging.rs', lines 1:0-1137:9
     Visibility: public -/
 @[rust_loop]
 def fork_e64_core_loop1
@@ -2430,7 +3317,7 @@ def fork_e64_core_loop1
     (hw, j)
 
 /-- [paging_core::fork_e64_core]:
-    Source: 'arch-x86/src/paging.rs', lines 872:0-900:1
+    Source: 'arch-x86/src/paging.rs', lines 1113:0-1141:1
     Visibility: public -/
 def fork_e64_core
   {H : Type _} (LowOps64Inst : LowOps64 H) (is_pae_mode : Bool)
@@ -2452,7 +3339,7 @@ def fork_e64_core
        ok (dst1, hw3)
 
 /-- [paging_core::free_pt_e32_core]: loop body 0:
-    Source: 'arch-x86/src/paging.rs', lines 916:8-923:9
+    Source: 'arch-x86/src/paging.rs', lines 1157:8-1164:9
     Visibility: public -/
 @[rust_loop_body]
 def free_pt_e32_core_loop.body
@@ -2477,7 +3364,7 @@ def free_pt_e32_core_loop.body
   else ok (done hw)
 
 /-- [paging_core::free_pt_e32_core]: loop 0:
-    Source: 'arch-x86/src/paging.rs', lines 916:8-923:9
+    Source: 'arch-x86/src/paging.rs', lines 1157:8-1164:9
     Visibility: public -/
 @[rust_loop]
 def free_pt_e32_core_loop
@@ -2491,7 +3378,7 @@ def free_pt_e32_core_loop
     (hw, j)
 
 /-- [paging_core::free_pt_e32_core]:
-    Source: 'arch-x86/src/paging.rs', lines 903:0-926:1
+    Source: 'arch-x86/src/paging.rs', lines 1144:0-1167:1
     Visibility: public -/
 def free_pt_e32_core
   {H : Type _} (LowOps32Inst : LowOps32 H) (pt_idx : Std.Usize) (hw : H) :
@@ -2524,7 +3411,7 @@ def free_pt_e32_core
   else ok hw
 
 /-- [paging_core::free_user_e32_core]: loop body 0:
-    Source: 'arch-x86/src/paging.rs', lines 933:4-936:5
+    Source: 'arch-x86/src/paging.rs', lines 1174:4-1177:5
     Visibility: public -/
 @[rust_loop_body]
 def free_user_e32_core_loop.body
@@ -2541,7 +3428,7 @@ def free_user_e32_core_loop.body
   else ok (done hw)
 
 /-- [paging_core::free_user_e32_core]: loop 0:
-    Source: 'arch-x86/src/paging.rs', lines 933:4-936:5
+    Source: 'arch-x86/src/paging.rs', lines 1174:4-1177:5
     Visibility: public -/
 @[rust_loop]
 def free_user_e32_core_loop
@@ -2555,7 +3442,7 @@ def free_user_e32_core_loop
     (hw, i)
 
 /-- [paging_core::free_user_e32_core]:
-    Source: 'arch-x86/src/paging.rs', lines 929:0-938:1
+    Source: 'arch-x86/src/paging.rs', lines 1170:0-1179:1
     Visibility: public -/
 def free_user_e32_core
   {H : Type _} (LowOps32Inst : LowOps32 H) (hw : H) : Result H := do
@@ -2566,7 +3453,7 @@ def free_user_e32_core
   LowOps32Inst.invalidate_tlb hw1
 
 /-- [paging_core::free_pt_e64_core]: loop body 0:
-    Source: 'arch-x86/src/paging.rs', lines 954:8-961:9
+    Source: 'arch-x86/src/paging.rs', lines 1195:8-1202:9
     Visibility: public -/
 @[rust_loop_body]
 def free_pt_e64_core_loop.body
@@ -2591,7 +3478,7 @@ def free_pt_e64_core_loop.body
   else ok (done hw)
 
 /-- [paging_core::free_pt_e64_core]: loop 0:
-    Source: 'arch-x86/src/paging.rs', lines 954:8-961:9
+    Source: 'arch-x86/src/paging.rs', lines 1195:8-1202:9
     Visibility: public -/
 @[rust_loop]
 def free_pt_e64_core_loop
@@ -2605,7 +3492,7 @@ def free_pt_e64_core_loop
     (hw, j)
 
 /-- [paging_core::free_pt_e64_core]:
-    Source: 'arch-x86/src/paging.rs', lines 941:0-964:1
+    Source: 'arch-x86/src/paging.rs', lines 1182:0-1205:1
     Visibility: public -/
 def free_pt_e64_core
   {H : Type _} (LowOps64Inst : LowOps64 H) (pt_idx : Std.Usize) (hw : H) :
@@ -2637,7 +3524,7 @@ def free_pt_e64_core
   else ok hw
 
 /-- [paging_core::free_pd_e64_core]: loop body 0:
-    Source: 'arch-x86/src/paging.rs', lines 980:8-983:9
+    Source: 'arch-x86/src/paging.rs', lines 1221:8-1224:9
     Visibility: public -/
 @[rust_loop_body]
 def free_pd_e64_core_loop.body
@@ -2654,7 +3541,7 @@ def free_pd_e64_core_loop.body
   else ok (done hw)
 
 /-- [paging_core::free_pd_e64_core]: loop 0:
-    Source: 'arch-x86/src/paging.rs', lines 980:8-983:9
+    Source: 'arch-x86/src/paging.rs', lines 1221:8-1224:9
     Visibility: public -/
 @[rust_loop]
 def free_pd_e64_core_loop
@@ -2668,7 +3555,7 @@ def free_pd_e64_core_loop
     (hw, j)
 
 /-- [paging_core::free_pd_e64_core]:
-    Source: 'arch-x86/src/paging.rs', lines 967:0-986:1
+    Source: 'arch-x86/src/paging.rs', lines 1208:0-1227:1
     Visibility: public -/
 def free_pd_e64_core
   {H : Type _} (LowOps64Inst : LowOps64 H) (pd_idx : Std.Usize) (hw : H) :
@@ -2700,7 +3587,7 @@ def free_pd_e64_core
   else ok hw
 
 /-- [paging_core::free_user_e64_core]: loop body 0:
-    Source: 'arch-x86/src/paging.rs', lines 993:4-996:5
+    Source: 'arch-x86/src/paging.rs', lines 1234:4-1237:5
     Visibility: public -/
 @[rust_loop_body]
 def free_user_e64_core_loop.body
@@ -2717,7 +3604,7 @@ def free_user_e64_core_loop.body
   else ok (done hw)
 
 /-- [paging_core::free_user_e64_core]: loop 0:
-    Source: 'arch-x86/src/paging.rs', lines 993:4-996:5
+    Source: 'arch-x86/src/paging.rs', lines 1234:4-1237:5
     Visibility: public -/
 @[rust_loop]
 def free_user_e64_core_loop
@@ -2731,7 +3618,7 @@ def free_user_e64_core_loop
     (hw, i)
 
 /-- [paging_core::free_user_e64_core]:
-    Source: 'arch-x86/src/paging.rs', lines 989:0-998:1
+    Source: 'arch-x86/src/paging.rs', lines 1230:0-1239:1
     Visibility: public -/
 def free_user_e64_core
   {H : Type _} (LowOps64Inst : LowOps64 H) (hw : H) : Result H := do
@@ -2742,13 +3629,194 @@ def free_user_e64_core
   LowOps64Inst.invalidate_tlb hw1
 
 /-- Trait declaration: [paging_core::TlbOps]
-    Source: 'arch-x86/src/paging.rs', lines 1005:0-1007:1
+    Source: 'arch-x86/src/paging.rs', lines 1246:0-1248:1
     Visibility: public -/
 structure TlbOps (Self : Type _) where
   invalidate_tlb : Self → Result Self
 
+/-- [paging_core::harden_kernel]: loop body 0:
+    Source: 'arch-x86/src/paging.rs', lines 1:0-1265:5
+    Visibility: public -/
+@[rust_loop_body]
+def harden_kernel_loop0.body
+  {E : Type _} (EntryInst : Entry E) (text_end_page : Std.Usize)
+  (entries : Slice E) (i : Std.Usize) :
+  Result (ControlFlow ((Slice E) × Std.Usize) (Slice E))
+  := do
+  if i < text_end_page
+  then
+    let i1 := Slice.len entries
+    if i < i1
+    then
+      let t ← Slice.index_usize entries i
+      let i2 ← EntryInst.raw t
+      let i3 ← flags.READ_WRITE
+      let i4 ← lift (~~~ i3)
+      let i5 ← lift (i2 &&& i4)
+      let i6 ← flags.SOFT_RO
+      let i7 ← lift (i5 ||| i6)
+      let t1 ← EntryInst.from_raw i7
+      let s ← Slice.update entries i t1
+      let i8 ← i + 1#usize
+      ok (cont (s, i8))
+    else ok (done entries)
+  else ok (done entries)
+
+/-- [paging_core::harden_kernel]: loop 0:
+    Source: 'arch-x86/src/paging.rs', lines 1:0-1265:5
+    Visibility: public -/
+@[rust_loop]
+def harden_kernel_loop0
+  {E : Type _} (EntryInst : Entry E) (entries : Slice E)
+  (text_end_page : Std.Usize) (i : Std.Usize) :
+  Result (Slice E)
+  := do
+  loop
+    (fun (entries1, i1) => harden_kernel_loop0.body EntryInst text_end_page
+      entries1 i1)
+    (entries, i)
+
+/-- [paging_core::harden_kernel]: loop body 1:
+    Source: 'arch-x86/src/paging.rs', lines 1:0-1273:5
+    Visibility: public -/
+@[rust_loop_body]
+def harden_kernel_loop1.body
+  {E : Type _} (EntryInst : Entry E) (rodata_end_page : Std.Usize) (nx : Bool)
+  (entries : Slice E) (j : Std.Usize) :
+  Result (ControlFlow ((Slice E) × Std.Usize) (Slice E))
+  := do
+  if j < rodata_end_page
+  then
+    let i := Slice.len entries
+    if j < i
+    then
+      let t ← Slice.index_usize entries j
+      let i1 ← EntryInst.raw t
+      let i2 ← flags.READ_WRITE
+      let i3 ← lift (~~~ i2)
+      let i4 ← lift (i1 &&& i3)
+      let i5 ← flags.SOFT_RO
+      let raw ← lift (i4 ||| i5)
+      let raw1 ←
+        if nx
+        then do
+             let i6 ← flags.NO_EXECUTE
+             ok (raw ||| i6)
+        else ok raw
+      let t1 ← EntryInst.from_raw raw1
+      let s ← Slice.update entries j t1
+      let j1 ← j + 1#usize
+      ok (cont (s, j1))
+    else ok (done entries)
+  else ok (done entries)
+
+/-- [paging_core::harden_kernel]: loop 1:
+    Source: 'arch-x86/src/paging.rs', lines 1:0-1273:5
+    Visibility: public -/
+@[rust_loop]
+def harden_kernel_loop1
+  {E : Type _} (EntryInst : Entry E) (entries : Slice E)
+  (rodata_end_page : Std.Usize) (nx : Bool) (j : Std.Usize) :
+  Result (Slice E)
+  := do
+  loop
+    (fun (entries1, j1) => harden_kernel_loop1.body EntryInst rodata_end_page
+      nx entries1 j1)
+    (entries, j)
+
+/-- [paging_core::harden_kernel]: loop body 2:
+    Source: 'arch-x86/src/paging.rs', lines 1:0-1279:9
+    Visibility: public -/
+@[rust_loop_body]
+def harden_kernel_loop2.body
+  {E : Type _} (EntryInst : Entry E) (data_end_page : Std.Usize)
+  (entries : Slice E) (k : Std.Usize) :
+  Result (ControlFlow ((Slice E) × Std.Usize) (Slice E))
+  := do
+  if k < data_end_page
+  then
+    let i := Slice.len entries
+    if k < i
+    then
+      let t ← Slice.index_usize entries k
+      let i1 ← EntryInst.raw t
+      let i2 ← flags.NO_EXECUTE
+      let i3 ← lift (i1 ||| i2)
+      let t1 ← EntryInst.from_raw i3
+      let s ← Slice.update entries k t1
+      let k1 ← k + 1#usize
+      ok (cont (s, k1))
+    else ok (done entries)
+  else ok (done entries)
+
+/-- [paging_core::harden_kernel]: loop 2:
+    Source: 'arch-x86/src/paging.rs', lines 1:0-1279:9
+    Visibility: public -/
+@[rust_loop]
+def harden_kernel_loop2
+  {E : Type _} (EntryInst : Entry E) (entries : Slice E)
+  (data_end_page : Std.Usize) (k : Std.Usize) :
+  Result (Slice E)
+  := do
+  loop
+    (fun (entries1, k1) => harden_kernel_loop2.body EntryInst data_end_page
+      entries1 k1)
+    (entries, k)
+
+/-- [paging_core::harden_kernel]:
+    Source: 'arch-x86/src/paging.rs', lines 1251:0-1282:1
+    Visibility: public -/
+def harden_kernel
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (TlbOpsInst : TlbOps H)
+  (entries : Slice E) (text_start_page : Std.Usize) (text_end_page : Std.Usize)
+  (rodata_end_page : Std.Usize) (data_start_page : Std.Usize)
+  (data_end_page : Std.Usize) (nx_enabled : Bool) (hw : H) :
+  Result ((Slice E) × H)
+  := do
+  let entries1 ←
+    harden_kernel_loop0 EntryInst entries text_end_page text_start_page
+  let b ← EntryInst.is_pae
+  let nx ← if b
+             then ok nx_enabled
+             else ok false
+  let entries2 ←
+    harden_kernel_loop1 EntryInst entries1 rodata_end_page nx text_end_page
+  if nx
+  then
+    let entries3 ←
+      harden_kernel_loop2 EntryInst entries2 data_end_page data_start_page
+    let hw1 ← TlbOpsInst.invalidate_tlb hw
+    ok (entries3, hw1)
+  else let hw1 ← TlbOpsInst.invalidate_tlb hw
+       ok (entries2, hw1)
+
+/-- [paging_core::build_kernel_entry]:
+    Source: 'arch-x86/src/paging.rs', lines 1285:0-1292:1
+    Visibility: public -/
+def build_kernel_entry
+  {E : Type _} (EntryInst : Entry E) (ppage : Std.U64) (extra_flags : Std.U64)
+  (is_mmio : Bool) :
+  Result E
+  := do
+  if is_mmio
+  then let i ← flags.CACHE_DISABLE
+       EntryInst.from_raw i
+  else
+    let i ← flags.FOREIGN
+    let i1 ← lift (extra_flags ||| i)
+    let i2 ← flags.USER
+    let i3 ← lift (~~~ i2)
+    let safe_flags ← lift (i1 &&& i3)
+    let i4 ← ppage <<< 12#i32
+    let i5 ← flags.PRESENT
+    let i6 ← lift (i4 ||| i5)
+    let i7 ← flags.READ_WRITE
+    let i8 ← lift (i6 ||| i7)
+    let i9 ← lift (i8 ||| safe_flags)
+    EntryInst.from_raw i9
+
 /-- [paging_core::harden_kernel_e32]: loop body 0:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-1024:5
+    Source: 'arch-x86/src/paging.rs', lines 1:0-1309:5
     Visibility: public -/
 @[rust_loop_body]
 def harden_kernel_e32_loop0.body
@@ -2771,7 +3839,7 @@ def harden_kernel_e32_loop0.body
   else ok (done entries)
 
 /-- [paging_core::harden_kernel_e32]: loop 0:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-1024:5
+    Source: 'arch-x86/src/paging.rs', lines 1:0-1309:5
     Visibility: public -/
 @[rust_loop]
 def harden_kernel_e32_loop0
@@ -2785,7 +3853,7 @@ def harden_kernel_e32_loop0
     (entries, i)
 
 /-- [paging_core::harden_kernel_e32]: loop body 1:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-1029:5
+    Source: 'arch-x86/src/paging.rs', lines 1:0-1314:5
     Visibility: public -/
 @[rust_loop_body]
 def harden_kernel_e32_loop1.body
@@ -2808,7 +3876,7 @@ def harden_kernel_e32_loop1.body
   else ok (done entries)
 
 /-- [paging_core::harden_kernel_e32]: loop 1:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-1029:5
+    Source: 'arch-x86/src/paging.rs', lines 1:0-1314:5
     Visibility: public -/
 @[rust_loop]
 def harden_kernel_e32_loop1
@@ -2822,7 +3890,7 @@ def harden_kernel_e32_loop1
     (entries, j)
 
 /-- [paging_core::harden_kernel_e32]:
-    Source: 'arch-x86/src/paging.rs', lines 1011:0-1031:1
+    Source: 'arch-x86/src/paging.rs', lines 1296:0-1316:1
     Visibility: public -/
 def harden_kernel_e32
   {H : Type _} (TlbOpsInst : TlbOps H) (entries : Slice Entry32)
@@ -2845,7 +3913,7 @@ def harden_kernel_e32
   ok (entries2, hw1)
 
 /-- [paging_core::harden_kernel_e64]: loop body 0:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-1052:5
+    Source: 'arch-x86/src/paging.rs', lines 1:0-1337:5
     Visibility: public -/
 @[rust_loop_body]
 def harden_kernel_e64_loop0.body
@@ -2870,7 +3938,7 @@ def harden_kernel_e64_loop0.body
   else ok (done entries)
 
 /-- [paging_core::harden_kernel_e64]: loop 0:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-1052:5
+    Source: 'arch-x86/src/paging.rs', lines 1:0-1337:5
     Visibility: public -/
 @[rust_loop]
 def harden_kernel_e64_loop0
@@ -2883,7 +3951,7 @@ def harden_kernel_e64_loop0
     (entries, i)
 
 /-- [paging_core::harden_kernel_e64]: loop body 1:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-1061:5
+    Source: 'arch-x86/src/paging.rs', lines 1:0-1346:5
     Visibility: public -/
 @[rust_loop_body]
 def harden_kernel_e64_loop1.body
@@ -2915,7 +3983,7 @@ def harden_kernel_e64_loop1.body
   else ok (done entries)
 
 /-- [paging_core::harden_kernel_e64]: loop 1:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-1061:5
+    Source: 'arch-x86/src/paging.rs', lines 1:0-1346:5
     Visibility: public -/
 @[rust_loop]
 def harden_kernel_e64_loop1
@@ -2929,7 +3997,7 @@ def harden_kernel_e64_loop1
     (entries, j)
 
 /-- [paging_core::harden_kernel_e64]: loop body 2:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-1067:9
+    Source: 'arch-x86/src/paging.rs', lines 1:0-1352:9
     Visibility: public -/
 @[rust_loop_body]
 def harden_kernel_e64_loop2.body
@@ -2951,7 +4019,7 @@ def harden_kernel_e64_loop2.body
   else ok (done entries)
 
 /-- [paging_core::harden_kernel_e64]: loop 2:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-1067:9
+    Source: 'arch-x86/src/paging.rs', lines 1:0-1352:9
     Visibility: public -/
 @[rust_loop]
 def harden_kernel_e64_loop2
@@ -2964,7 +4032,7 @@ def harden_kernel_e64_loop2
     (entries, k)
 
 /-- [paging_core::harden_kernel_e64]:
-    Source: 'arch-x86/src/paging.rs', lines 1038:0-1070:1
+    Source: 'arch-x86/src/paging.rs', lines 1323:0-1355:1
     Visibility: public -/
 def harden_kernel_e64
   {H : Type _} (TlbOpsInst : TlbOps H) (entries : Slice Entry64)
@@ -2987,7 +4055,7 @@ def harden_kernel_e64
        ok (entries2, hw1)
 
 /-- [paging_core::build_kernel_entry_e32]:
-    Source: 'arch-x86/src/paging.rs', lines 1073:0-1080:1
+    Source: 'arch-x86/src/paging.rs', lines 1358:0-1365:1
     Visibility: public -/
 def build_kernel_entry_e32
   (ppage : Std.U64) (extra_flags : Std.U64) (is_mmio : Bool) :
@@ -3014,7 +4082,7 @@ def build_kernel_entry_e32
     ok i10
 
 /-- [paging_core::build_kernel_entry_e64]:
-    Source: 'arch-x86/src/paging.rs', lines 1083:0-1090:1
+    Source: 'arch-x86/src/paging.rs', lines 1368:0-1375:1
     Visibility: public -/
 def build_kernel_entry_e64
   (ppage : Std.U64) (extra_flags : Std.U64) (is_mmio : Bool) :
@@ -3038,26 +4106,26 @@ def build_kernel_entry_e64
     ok i9
 
 /-- [paging_core::NUM_ENTRIES]
-    Source: 'arch-x86/src/paging.rs', lines 1107:0-1107:41
+    Source: 'arch-x86/src/paging.rs', lines 1392:0-1392:41
     Visibility: public -/
 @[global_simps, irreducible] def NUM_ENTRIES : Std.Usize := 1048576#usize
 
 /-- [paging_core::KERNEL_LEAF_FIRST]
-    Source: 'arch-x86/src/paging.rs', lines 1112:0-1112:82
+    Source: 'arch-x86/src/paging.rs', lines 1397:0-1397:82
     Visibility: public -/
 @[global_simps, irreducible]
 def KERNEL_LEAF_FIRST : Result Std.Usize :=
   arch_abi.LOW_MEM_BASE / arch_abi.PAGE_SIZE
 
 /-- [paging_core::LOW_WINDOW_FIRST]
-    Source: 'arch-x86/src/paging.rs', lines 1116:0-1116:81
+    Source: 'arch-x86/src/paging.rs', lines 1401:0-1401:81
     Visibility: public -/
 @[global_simps, irreducible]
 def LOW_WINDOW_FIRST : Result Std.Usize :=
   arch_abi.LOW_MEM_BASE / arch_abi.PAGE_SIZE
 
 /-- [paging_core::LOW_WINDOW_END]
-    Source: 'arch-x86/src/paging.rs', lines 1117:0-1117:59
+    Source: 'arch-x86/src/paging.rs', lines 1402:0-1402:59
     Visibility: public -/
 @[global_simps, irreducible]
 def LOW_WINDOW_END : Result Std.Usize := do
@@ -3065,7 +4133,7 @@ def LOW_WINDOW_END : Result Std.Usize := do
   i + 256#usize
 
 /-- [paging_core::DEVICE_WINDOW_FIRST]
-    Source: 'arch-x86/src/paging.rs', lines 1118:0-1118:90
+    Source: 'arch-x86/src/paging.rs', lines 1403:0-1403:90
     Visibility: public -/
 @[global_simps, irreducible]
 def DEVICE_WINDOW_FIRST : Result Std.Usize := do
@@ -3073,7 +4141,7 @@ def DEVICE_WINDOW_FIRST : Result Std.Usize := do
   i / arch_abi.PAGE_SIZE
 
 /-- [paging_core::DEVICE_WINDOW_END]
-    Source: 'arch-x86/src/paging.rs', lines 1119:0-1119:87
+    Source: 'arch-x86/src/paging.rs', lines 1404:0-1404:87
     Visibility: public -/
 @[global_simps, irreducible]
 def DEVICE_WINDOW_END : Result Std.Usize := do
@@ -3081,123 +4149,115 @@ def DEVICE_WINDOW_END : Result Std.Usize := do
   i / arch_abi.PAGE_SIZE
 
 /-- [paging_core::FB_WINDOW_FIRST]
-    Source: 'arch-x86/src/paging.rs', lines 1120:0-1120:82
+    Source: 'arch-x86/src/paging.rs', lines 1405:0-1405:82
     Visibility: public -/
 @[global_simps, irreducible]
 def FB_WINDOW_FIRST : Result Std.Usize :=
   arch_abi.FB_WINDOW_BASE / arch_abi.PAGE_SIZE
 
 /-- [paging_core::FB_WINDOW_END]
-    Source: 'arch-x86/src/paging.rs', lines 1121:0-1121:79
+    Source: 'arch-x86/src/paging.rs', lines 1406:0-1406:79
     Visibility: public -/
 @[global_simps, irreducible]
 def FB_WINDOW_END : Result Std.Usize :=
   arch_abi.FB_WINDOW_END / arch_abi.PAGE_SIZE
 
 /-- [paging_core::USB_WINDOW_FIRST]
-    Source: 'arch-x86/src/paging.rs', lines 1122:0-1122:84
+    Source: 'arch-x86/src/paging.rs', lines 1407:0-1407:84
     Visibility: public -/
 @[global_simps, irreducible]
 def USB_WINDOW_FIRST : Result Std.Usize :=
   arch_abi.USB_WINDOW_BASE / arch_abi.PAGE_SIZE
 
 /-- [paging_core::USB_WINDOW_END]
-    Source: 'arch-x86/src/paging.rs', lines 1123:0-1123:81
+    Source: 'arch-x86/src/paging.rs', lines 1408:0-1408:81
     Visibility: public -/
 @[global_simps, irreducible]
 def USB_WINDOW_END : Result Std.Usize :=
   arch_abi.USB_WINDOW_END / arch_abi.PAGE_SIZE
 
-/-- [paging_core::FRAME_LIMIT_32]
-    Source: 'arch-x86/src/paging.rs', lines 1126:0-1126:38 -/
-@[global_simps, irreducible] def FRAME_LIMIT_32 : Std.U64 := 1048576#u64
-
-/-- [paging_core::FRAME_LIMIT_64]
-    Source: 'arch-x86/src/paging.rs', lines 1128:0-1128:44 -/
-@[global_simps, irreducible] def FRAME_LIMIT_64 : Std.U64 := 1099511627776#u64
-
 /-- [paging_core::KernelWrite32]
-    Source: 'arch-x86/src/paging.rs', lines 1132:0-1135:1
+    Source: 'arch-x86/src/paging.rs', lines 1417:0-1420:1
     Visibility: public -/
 structure KernelWrite32 where
   index : Std.Usize
   entry : Entry32
 
 /-- [paging_core::{impl core::clone::Clone for paging_core::KernelWrite32}::clone]:
-    Source: 'arch-x86/src/paging.rs', lines 1131:15-1131:20
+    Source: 'arch-x86/src/paging.rs', lines 1416:15-1416:20
     Visibility: public -/
 def KernelWrite32.Insts.CoreCloneClone.clone
   (self : KernelWrite32) : Result KernelWrite32 := do
   ok self
 
 /-- Trait implementation: [paging_core::{impl core::clone::Clone for paging_core::KernelWrite32}]
-    Source: 'arch-x86/src/paging.rs', lines 1131:15-1131:20 -/
+    Source: 'arch-x86/src/paging.rs', lines 1416:15-1416:20 -/
 @[reducible]
 def KernelWrite32.Insts.CoreCloneClone : core.clone.Clone KernelWrite32 := {
   clone := KernelWrite32.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [paging_core::{impl core::marker::Copy for paging_core::KernelWrite32}]
-    Source: 'arch-x86/src/paging.rs', lines 1131:9-1131:13 -/
+    Source: 'arch-x86/src/paging.rs', lines 1416:9-1416:13 -/
 @[reducible]
 def KernelWrite32.Insts.CoreMarkerCopy : core.marker.Copy KernelWrite32 := {
   cloneInst := KernelWrite32.Insts.CoreCloneClone
 }
 
 /-- [paging_core::KernelWrite64]
-    Source: 'arch-x86/src/paging.rs', lines 1139:0-1142:1
+    Source: 'arch-x86/src/paging.rs', lines 1424:0-1427:1
     Visibility: public -/
 structure KernelWrite64 where
   index : Std.Usize
   entry : Entry64
 
 /-- [paging_core::{impl core::clone::Clone for paging_core::KernelWrite64}::clone]:
-    Source: 'arch-x86/src/paging.rs', lines 1138:15-1138:20
+    Source: 'arch-x86/src/paging.rs', lines 1423:15-1423:20
     Visibility: public -/
 def KernelWrite64.Insts.CoreCloneClone.clone
   (self : KernelWrite64) : Result KernelWrite64 := do
   ok self
 
 /-- Trait implementation: [paging_core::{impl core::clone::Clone for paging_core::KernelWrite64}]
-    Source: 'arch-x86/src/paging.rs', lines 1138:15-1138:20 -/
+    Source: 'arch-x86/src/paging.rs', lines 1423:15-1423:20 -/
 @[reducible]
 def KernelWrite64.Insts.CoreCloneClone : core.clone.Clone KernelWrite64 := {
   clone := KernelWrite64.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [paging_core::{impl core::marker::Copy for paging_core::KernelWrite64}]
-    Source: 'arch-x86/src/paging.rs', lines 1138:9-1138:13 -/
+    Source: 'arch-x86/src/paging.rs', lines 1423:9-1423:13 -/
 @[reducible]
 def KernelWrite64.Insts.CoreMarkerCopy : core.marker.Copy KernelWrite64 := {
   cloneInst := KernelWrite64.Insts.CoreCloneClone
 }
 
 /-- [paging_core::{paging_core::KernelWrite32}::index]:
-    Source: 'arch-x86/src/paging.rs', lines 1146:4-1146:46
+    Source: 'arch-x86/src/paging.rs', lines 1431:4-1431:46
     Visibility: public -/
 def KernelWrite32.impl.index (self : KernelWrite32) : Result Std.Usize := do
   ok self.index
 
 /-- [paging_core::{paging_core::KernelWrite32}::entry]:
-    Source: 'arch-x86/src/paging.rs', lines 1148:4-1148:48
+    Source: 'arch-x86/src/paging.rs', lines 1433:4-1433:48
     Visibility: public -/
 def KernelWrite32.impl.entry (self : KernelWrite32) : Result Entry32 := do
   ok self.entry
 
 /-- [paging_core::{paging_core::KernelWrite64}::index]:
-    Source: 'arch-x86/src/paging.rs', lines 1153:4-1153:46
+    Source: 'arch-x86/src/paging.rs', lines 1438:4-1438:46
     Visibility: public -/
 def KernelWrite64.impl.index (self : KernelWrite64) : Result Std.Usize := do
   ok self.index
 
 /-- [paging_core::{paging_core::KernelWrite64}::entry]:
-    Source: 'arch-x86/src/paging.rs', lines 1155:4-1155:48
+    Source: 'arch-x86/src/paging.rs', lines 1440:4-1440:48
     Visibility: public -/
 def KernelWrite64.impl.entry (self : KernelWrite64) : Result Entry64 := do
   ok self.entry
 
 /-- [paging_core::is_kernel_leaf]:
-    Source: 'arch-x86/src/paging.rs', lines 1161:0-1163:1 -/
+    Source: 'arch-x86/src/paging.rs', lines 1446:0-1448:1 -/
 def is_kernel_leaf (vpage : Std.Usize) : Result Bool := do
   let i ← KERNEL_LEAF_FIRST
   if vpage >= i
@@ -3205,7 +4265,7 @@ def is_kernel_leaf (vpage : Std.Usize) : Result Bool := do
   else ok false
 
 /-- [paging_core::kernel_leaf_e32]:
-    Source: 'arch-x86/src/paging.rs', lines 1166:0-1172:1
+    Source: 'arch-x86/src/paging.rs', lines 1451:0-1457:1
     Visibility: public -/
 def kernel_leaf_e32
   (vpage : Std.Usize) (raw : Std.U32) : Result (Option KernelWrite32) := do
@@ -3220,7 +4280,7 @@ def kernel_leaf_e32
   else ok none
 
 /-- [paging_core::kernel_leaf_e64]:
-    Source: 'arch-x86/src/paging.rs', lines 1175:0-1181:1
+    Source: 'arch-x86/src/paging.rs', lines 1460:0-1466:1
     Visibility: public -/
 def kernel_leaf_e64
   (vpage : Std.Usize) (raw : Std.U64) : Result (Option KernelWrite64) := do
@@ -3234,7 +4294,7 @@ def kernel_leaf_e64
   else ok none
 
 /-- [paging_core::kernel_table_e32]:
-    Source: 'arch-x86/src/paging.rs', lines 1185:0-1192:1
+    Source: 'arch-x86/src/paging.rs', lines 1470:0-1477:1
     Visibility: public -/
 def kernel_table_e32
   (vpage : Std.Usize) (table : Std.U64) : Result (Option KernelWrite32) := do
@@ -3257,7 +4317,7 @@ def kernel_table_e32
   else ok none
 
 /-- [paging_core::kernel_table_e64]:
-    Source: 'arch-x86/src/paging.rs', lines 1196:0-1203:1
+    Source: 'arch-x86/src/paging.rs', lines 1481:0-1488:1
     Visibility: public -/
 def kernel_table_e64
   (vpage : Std.Usize) (table : Std.U64) : Result (Option KernelWrite64) := do
@@ -3279,7 +4339,7 @@ def kernel_table_e64
   else ok none
 
 /-- [paging_core::ring1_window]:
-    Source: 'arch-x86/src/paging.rs', lines 1208:0-1217:1
+    Source: 'arch-x86/src/paging.rs', lines 1493:0-1502:1
     Visibility: public -/
 def ring1_window (vpage : Std.Usize) (count : Std.Usize) : Result Bool := do
   if vpage > NUM_ENTRIES
@@ -3386,623 +4446,391 @@ def ring1_window (vpage : Std.Usize) (count : Std.Usize) : Result Bool := do
                  ok («end» <= i4)
             else ok false
 
-/-- Trait declaration: [paging_core::KernelMapOps32]
-    Source: 'arch-x86/src/paging.rs', lines 1224:0-1231:1
+/-- [paging_core::KernelWrite]
+    Source: 'arch-x86/src/paging.rs', lines 1506:0-1509:1
     Visibility: public -/
-structure KernelMapOps32 (Self : Type _) where
-  read_entry : Self → Std.Usize → Result Entry32
-  write_entry : Self → Std.Usize → Entry32 → Result (Entry32 × Self)
-  release_frame : Self → Std.U64 → Result Self
-  zero_phys_page : Self → Std.U64 → Result Self
-  invlpg : Self → Std.Usize → Result Self
-  flush_tlb : Self → Result Self
+structure KernelWrite (E : Type _) where
+  index : Std.Usize
+  entry : E
 
-/-- Trait declaration: [paging_core::KernelMapOps64]
-    Source: 'arch-x86/src/paging.rs', lines 1234:0-1241:1
+/-- [paging_core::{impl core::clone::Clone for paging_core::KernelWrite<E>}::clone]:
+    Source: 'arch-x86/src/paging.rs', lines 1505:15-1505:20
     Visibility: public -/
-structure KernelMapOps64 (Self : Type _) where
-  read_entry : Self → Std.Usize → Result Entry64
-  write_entry : Self → Std.Usize → Entry64 → Result (Entry64 × Self)
-  release_frame : Self → Std.U64 → Result Self
-  zero_phys_page : Self → Std.U64 → Result Self
-  invlpg : Self → Std.Usize → Result Self
-  flush_tlb : Self → Result Self
-
-/-- [paging_core::replace_kernel_e32]:
-    Source: 'arch-x86/src/paging.rs', lines 1243:0-1248:1 -/
-def replace_kernel_e32
-  {H : Type _} (KernelMapOps32Inst : KernelMapOps32 H) (hw : H)
-  (write : KernelWrite32) :
-  Result H
+def KernelWrite.Insts.CoreCloneClone.clone
+  {E : Type _} (corecloneCloneInst : core.clone.Clone E) (EntryInst : Entry E)
+  (self : KernelWrite E) :
+  Result (KernelWrite E)
   := do
-  let i ← KernelWrite32.impl.index write
-  let e ← KernelWrite32.impl.entry write
-  let (old, hw1) ← KernelMapOps32Inst.write_entry hw i e
-  let b ← Entry32.owns_frame old
-  if b
-  then let i1 ← Entry32.page_num old
-       KernelMapOps32Inst.release_frame hw1 i1
-  else ok hw1
+  let i ← lift (core.clone.impls.CloneUsize.clone self.index)
+  let t ← corecloneCloneInst.clone self.entry
+  ok { index := i, entry := t }
 
-/-- [paging_core::replace_kernel_e64]:
-    Source: 'arch-x86/src/paging.rs', lines 1250:0-1255:1 -/
-def replace_kernel_e64
-  {H : Type _} (KernelMapOps64Inst : KernelMapOps64 H) (hw : H)
-  (write : KernelWrite64) :
-  Result H
-  := do
-  let i ← KernelWrite64.impl.index write
-  let e ← KernelWrite64.impl.entry write
-  let (old, hw1) ← KernelMapOps64Inst.write_entry hw i e
-  let b ← Entry64.owns_frame old
-  if b
-  then let i1 ← Entry64.page_num old
-       KernelMapOps64Inst.release_frame hw1 i1
-  else ok hw1
+/-- Trait implementation: [paging_core::{impl core::clone::Clone for paging_core::KernelWrite<E>}]
+    Source: 'arch-x86/src/paging.rs', lines 1505:15-1505:20 -/
+@[reducible]
+def KernelWrite.Insts.CoreCloneClone {E : Type _} (corecloneCloneInst :
+  core.clone.Clone E) (EntryInst : Entry E) : core.clone.Clone (KernelWrite E)
+  := {
+  clone := KernelWrite.Insts.CoreCloneClone.clone corecloneCloneInst EntryInst
+}
 
-/-- [paging_core::is_present_e32]:
-    Source: 'arch-x86/src/paging.rs', lines 1258:0-1261:1
+/-- Trait implementation: [paging_core::{impl core::marker::Copy for paging_core::KernelWrite<E>}]
+    Source: 'arch-x86/src/paging.rs', lines 1505:9-1505:13 -/
+@[reducible]
+def KernelWrite.Insts.CoreMarkerCopy {E : Type _} (coremarkerCopyInst :
+  core.marker.Copy E) (EntryInst : Entry E) : core.marker.Copy (KernelWrite E)
+  := {
+  cloneInst := KernelWrite.Insts.CoreCloneClone coremarkerCopyInst.cloneInst
+    EntryInst
+}
+
+/-- [paging_core::{paging_core::KernelWrite<E>}::index]:
+    Source: 'arch-x86/src/paging.rs', lines 1513:4-1513:46
     Visibility: public -/
-def is_present_e32
-  {H : Type _} (KernelMapOps32Inst : KernelMapOps32 H) (hw : H)
-  (idx : Std.Usize) :
-  Result Bool
+def KernelWrite.impl.index
+  {E : Type _} (EntryInst : Entry E) (self : KernelWrite E) :
+  Result Std.Usize
   := do
-  let parent ← parent_index_for_epp idx 1024#usize
-  let e ← KernelMapOps32Inst.read_entry hw parent
-  let b ← Entry32.is_present e
-  if b
-  then let e1 ← KernelMapOps32Inst.read_entry hw idx
-       Entry32.is_present e1
-  else ok false
+  ok self.index
 
-/-- [paging_core::is_present_e64]:
-    Source: 'arch-x86/src/paging.rs', lines 1264:0-1270:1
+/-- [paging_core::{paging_core::KernelWrite<E>}::entry]:
+    Source: 'arch-x86/src/paging.rs', lines 1515:4-1515:42
     Visibility: public -/
-def is_present_e64
-  {H : Type _} (KernelMapOps64Inst : KernelMapOps64 H) (hw : H)
-  (idx : Std.Usize) :
-  Result Bool
+def KernelWrite.impl.entry
+  {E : Type _} (EntryInst : Entry E) (self : KernelWrite E) : Result E := do
+  ok self.entry
+
+/-- [paging_core::kernel_leaf]:
+    Source: 'arch-x86/src/paging.rs', lines 1519:0-1522:1
+    Visibility: public -/
+def kernel_leaf
+  {E : Type _} (EntryInst : Entry E) (vpage : Std.Usize) (raw : Std.U64) :
+  Result (Option (KernelWrite E))
   := do
-  let pd ← parent_index_for_epp idx 512#usize
-  let pdpt ← parent_index_for_epp pd 512#usize
-  let e ← KernelMapOps64Inst.read_entry hw pdpt
-  let b ← Entry64.is_present e
+  let b ← is_kernel_leaf vpage
   if b
   then
-    let e1 ← KernelMapOps64Inst.read_entry hw pd
-    let b1 ← Entry64.is_present e1
+    let i ← flags.USER
+    let i1 ← lift (~~~ i)
+    let i2 ← lift (raw &&& i1)
+    let t ← EntryInst.from_raw i2
+    ok (some { index := vpage, entry := t })
+  else ok none
+
+/-- [paging_core::kernel_table]:
+    Source: 'arch-x86/src/paging.rs', lines 1525:0-1530:1
+    Visibility: public -/
+def kernel_table
+  {E : Type _} (EntryInst : Entry E) (vpage : Std.Usize) (table : Std.U64) :
+  Result (Option (KernelWrite E))
+  := do
+  let b ← is_kernel_leaf vpage
+  if b
+  then
+    let i ← EntryInst.frame_limit
+    if table >= i
+    then ok none
+    else
+      let i1 ← table <<< 12#i32
+      let i2 ← flags.PRESENT
+      let i3 ← lift (i1 ||| i2)
+      let i4 ← flags.READ_WRITE
+      let i5 ← lift (i3 ||| i4)
+      let i6 ← flags.FOREIGN
+      let raw ← lift (i5 ||| i6)
+      let i7 ← EntryInst.epp
+      let index ← parent_index_for_epp vpage i7
+      let t ← EntryInst.from_raw raw
+      ok (some { index, entry := t })
+  else ok none
+
+/-- Trait declaration: [paging_core::KernelMapOps]
+    Source: 'arch-x86/src/paging.rs', lines 1537:0-1544:1
+    Visibility: public -/
+structure KernelMapOps (Self : Type _) (E : Type _) where
+  EntryInst : Entry E
+  read_entry : Self → Std.Usize → Result E
+  write_entry : Self → Std.Usize → E → Result (E × Self)
+  release_frame : Self → Std.U64 → Result Self
+  zero_phys_page : Self → Std.U64 → Result Self
+  invlpg : Self → Std.Usize → Result Self
+  flush_tlb : Self → Result Self
+
+/-- [paging_core::replace_kernel]:
+    Source: 'arch-x86/src/paging.rs', lines 1546:0-1551:1 -/
+def replace_kernel
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (KernelMapOpsInst :
+  KernelMapOps H E) (hw : H) (write : KernelWrite E) :
+  Result H
+  := do
+  let i ← KernelWrite.impl.index EntryInst write
+  let t ← KernelWrite.impl.entry EntryInst write
+  let (old, hw1) ← KernelMapOpsInst.write_entry hw i t
+  let b ← EntryInst.owns_frame_entry old
+  if b
+  then let i1 ← EntryInst.page old
+       KernelMapOpsInst.release_frame hw1 i1
+  else ok hw1
+
+/-- [paging_core::is_present]:
+    Source: 'arch-x86/src/paging.rs', lines 1554:0-1562:1
+    Visibility: public -/
+def is_present
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (KernelMapOpsInst :
+  KernelMapOps H E) (hw : H) (idx : Std.Usize) :
+  Result Bool
+  := do
+  let i ← EntryInst.epp
+  let pd ← parent_index_for_epp idx i
+  let b ← EntryInst.is_pae
+  if b
+  then
+    let pdpt ← parent_index_for_epp pd i
+    let t ← KernelMapOpsInst.read_entry hw pdpt
+    let b1 ← EntryInst.present t
     if b1
-    then let e2 ← KernelMapOps64Inst.read_entry hw idx
-         Entry64.is_present e2
+    then
+      let t1 ← KernelMapOpsInst.read_entry hw pd
+      let b2 ← EntryInst.present t1
+      if b2
+      then let t2 ← KernelMapOpsInst.read_entry hw idx
+           EntryInst.present t2
+      else ok false
     else ok false
-  else ok false
+  else
+    let t ← KernelMapOpsInst.read_entry hw pd
+    let b1 ← EntryInst.present t
+    if b1
+    then let t1 ← KernelMapOpsInst.read_entry hw idx
+         EntryInst.present t1
+    else ok false
 
-/-- [paging_core::kernel_page_resident_e32]:
-    Source: 'arch-x86/src/paging.rs', lines 1273:0-1275:1
+/-- [paging_core::kernel_page_resident]:
+    Source: 'arch-x86/src/paging.rs', lines 1565:0-1567:1
     Visibility: public -/
-def kernel_page_resident_e32
-  {H : Type _} (KernelMapOps32Inst : KernelMapOps32 H) (hw : H)
-  (page : Std.Usize) :
+def kernel_page_resident
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (KernelMapOpsInst :
+  KernelMapOps H E) (hw : H) (page : Std.Usize) :
   Result Bool
   := do
-  let b ← is_present_e32 KernelMapOps32Inst hw page
+  let b ← is_present EntryInst KernelMapOpsInst hw page
   if b
-  then
-    let e ← KernelMapOps32Inst.read_entry hw page
-    let i ← lift (UScalar.cast .U64 e)
-    let i1 ← flags.READ_WRITE
-    let i2 ← lift (i &&& i1)
-    ok (i2 != 0#u64)
+  then let t ← KernelMapOpsInst.read_entry hw page
+       EntryInst.hw_writable t
   else ok false
 
-/-- [paging_core::kernel_page_resident_e64]:
-    Source: 'arch-x86/src/paging.rs', lines 1278:0-1280:1
-    Visibility: public -/
-def kernel_page_resident_e64
-  {H : Type _} (KernelMapOps64Inst : KernelMapOps64 H) (hw : H)
-  (page : Std.Usize) :
-  Result Bool
-  := do
-  let b ← is_present_e64 KernelMapOps64Inst hw page
-  if b
-  then
-    let e ← KernelMapOps64Inst.read_entry hw page
-    let i ← flags.READ_WRITE
-    let i1 ← lift (e &&& i)
-    ok (i1 != 0#u64)
-  else ok false
-
-/-- [paging_core::unmap_kernel_image_e32]: loop body 0:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-1295:5
+/-- [paging_core::unmap_kernel_image]: loop body 0:
+    Source: 'arch-x86/src/paging.rs', lines 1:0-1582:5
     Visibility: public -/
 @[rust_loop_body]
-def unmap_kernel_image_e32_loop.body
-  {H : Type _} (KernelMapOps32Inst : KernelMapOps32 H) (start : Std.Usize)
-  (count : Std.Usize) (hw : H) (ok1 : Bool) (i : Std.Usize) :
-  Result (ControlFlow (H × Bool × Std.Usize) (Bool × H))
-  := do
-  if i < count
-  then
-    if ok1
-    then
-      let vpage ← start + i
-      let o ← kernel_leaf_e32 vpage 0#u32
-      let (hw1, ok2) ←
-        match o with
-        | none => ok (hw, false)
-        | some w =>
-          do
-          let i1 ← KernelWrite32.impl.index w
-          let e ← KernelWrite32.impl.entry w
-          let (_, hw2) ← KernelMapOps32Inst.write_entry hw i1 e
-          let i2 ← vpage * arch_abi.PAGE_SIZE
-          let hw3 ← KernelMapOps32Inst.invlpg hw2 i2
-          ok (hw3, ok1)
-      let i1 ← i + 1#usize
-      ok (cont (hw1, ok2, i1))
-    else ok (done (ok1, hw))
-  else ok (done (ok1, hw))
-
-/-- [paging_core::unmap_kernel_image_e32]: loop 0:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-1295:5
-    Visibility: public -/
-@[rust_loop]
-def unmap_kernel_image_e32_loop
-  {H : Type _} (KernelMapOps32Inst : KernelMapOps32 H) (hw : H)
-  (start : Std.Usize) (count : Std.Usize) (ok1 : Bool) (i : Std.Usize) :
-  Result (Bool × H)
-  := do
-  loop
-    (fun (hw1, ok2, i1) => unmap_kernel_image_e32_loop.body KernelMapOps32Inst
-      start count hw1 ok2 i1)
-    (hw, ok1, i)
-
-/-- [paging_core::unmap_kernel_image_e32]:
-    Source: 'arch-x86/src/paging.rs', lines 1283:0-1297:1
-    Visibility: public -/
-@[reducible]
-def unmap_kernel_image_e32
-  {H : Type _} (KernelMapOps32Inst : KernelMapOps32 H) (hw : H)
-  (start : Std.Usize) (count : Std.Usize) :
-  Result (Bool × H)
-  := do
-  unmap_kernel_image_e32_loop KernelMapOps32Inst hw start count true 0#usize
-
-/-- [paging_core::unmap_kernel_image_e64]: loop body 0:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-1312:5
-    Visibility: public -/
-@[rust_loop_body]
-def unmap_kernel_image_e64_loop.body
-  {H : Type _} (KernelMapOps64Inst : KernelMapOps64 H) (start : Std.Usize)
-  (count : Std.Usize) (hw : H) (ok1 : Bool) (i : Std.Usize) :
-  Result (ControlFlow (H × Bool × Std.Usize) (Bool × H))
-  := do
-  if i < count
-  then
-    if ok1
-    then
-      let vpage ← start + i
-      let o ← kernel_leaf_e64 vpage 0#u64
-      let (hw1, ok2) ←
-        match o with
-        | none => ok (hw, false)
-        | some w =>
-          do
-          let i1 ← KernelWrite64.impl.index w
-          let e ← KernelWrite64.impl.entry w
-          let (_, hw2) ← KernelMapOps64Inst.write_entry hw i1 e
-          let i2 ← vpage * arch_abi.PAGE_SIZE
-          let hw3 ← KernelMapOps64Inst.invlpg hw2 i2
-          ok (hw3, ok1)
-      let i1 ← i + 1#usize
-      ok (cont (hw1, ok2, i1))
-    else ok (done (ok1, hw))
-  else ok (done (ok1, hw))
-
-/-- [paging_core::unmap_kernel_image_e64]: loop 0:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-1312:5
-    Visibility: public -/
-@[rust_loop]
-def unmap_kernel_image_e64_loop
-  {H : Type _} (KernelMapOps64Inst : KernelMapOps64 H) (hw : H)
-  (start : Std.Usize) (count : Std.Usize) (ok1 : Bool) (i : Std.Usize) :
-  Result (Bool × H)
-  := do
-  loop
-    (fun (hw1, ok2, i1) => unmap_kernel_image_e64_loop.body KernelMapOps64Inst
-      start count hw1 ok2 i1)
-    (hw, ok1, i)
-
-/-- [paging_core::unmap_kernel_image_e64]:
-    Source: 'arch-x86/src/paging.rs', lines 1300:0-1314:1
-    Visibility: public -/
-@[reducible]
-def unmap_kernel_image_e64
-  {H : Type _} (KernelMapOps64Inst : KernelMapOps64 H) (hw : H)
-  (start : Std.Usize) (count : Std.Usize) :
-  Result (Bool × H)
-  := do
-  unmap_kernel_image_e64_loop KernelMapOps64Inst hw start count true 0#usize
-
-/-- [paging_core::release_heap_pages_e32]: loop body 0:
-    Source: 'arch-x86/src/paging.rs', lines 1321:4-1331:5
-    Visibility: public -/
-@[rust_loop_body]
-def release_heap_pages_e32_loop.body
-  {H : Type _} (KernelMapOps32Inst : KernelMapOps32 H) (start : Std.Usize)
-  (count : Std.Usize) (hw : H) (changed : Bool) (i : Std.Usize) :
-  Result (ControlFlow (H × Bool × Std.Usize) (Bool × H))
-  := do
-  if i < count
-  then
-    let idx ← start + i
-    let b ← is_present_e32 KernelMapOps32Inst hw idx
-    let (hw1, changed1) ←
-      if b
-      then
-        do
-        let o ← kernel_leaf_e32 idx 0#u32
-        match o with
-        | none => ok (hw, changed)
-        | some w =>
-          let hw2 ← replace_kernel_e32 KernelMapOps32Inst hw w
-          let i1 ← idx * arch_abi.PAGE_SIZE
-          let hw3 ← KernelMapOps32Inst.invlpg hw2 i1
-          ok (hw3, true)
-      else ok (hw, changed)
-    let i1 ← i + 1#usize
-    ok (cont (hw1, changed1, i1))
-  else ok (done (changed, hw))
-
-/-- [paging_core::release_heap_pages_e32]: loop 0:
-    Source: 'arch-x86/src/paging.rs', lines 1321:4-1331:5
-    Visibility: public -/
-@[rust_loop]
-def release_heap_pages_e32_loop
-  {H : Type _} (KernelMapOps32Inst : KernelMapOps32 H) (hw : H)
-  (start : Std.Usize) (count : Std.Usize) (changed : Bool) (i : Std.Usize) :
-  Result (Bool × H)
-  := do
-  loop
-    (fun (hw1, changed1, i1) => release_heap_pages_e32_loop.body
-      KernelMapOps32Inst start count hw1 changed1 i1)
-    (hw, changed, i)
-
-/-- [paging_core::release_heap_pages_e32]:
-    Source: 'arch-x86/src/paging.rs', lines 1318:0-1333:1
-    Visibility: public -/
-@[reducible]
-def release_heap_pages_e32
-  {H : Type _} (KernelMapOps32Inst : KernelMapOps32 H) (hw : H)
-  (start : Std.Usize) (count : Std.Usize) :
-  Result (Bool × H)
-  := do
-  release_heap_pages_e32_loop KernelMapOps32Inst hw start count false 0#usize
-
-/-- [paging_core::release_heap_pages_e64]: loop body 0:
-    Source: 'arch-x86/src/paging.rs', lines 1340:4-1350:5
-    Visibility: public -/
-@[rust_loop_body]
-def release_heap_pages_e64_loop.body
-  {H : Type _} (KernelMapOps64Inst : KernelMapOps64 H) (start : Std.Usize)
-  (count : Std.Usize) (hw : H) (changed : Bool) (i : Std.Usize) :
-  Result (ControlFlow (H × Bool × Std.Usize) (Bool × H))
-  := do
-  if i < count
-  then
-    let idx ← start + i
-    let b ← is_present_e64 KernelMapOps64Inst hw idx
-    let (hw1, changed1) ←
-      if b
-      then
-        do
-        let o ← kernel_leaf_e64 idx 0#u64
-        match o with
-        | none => ok (hw, changed)
-        | some w =>
-          let hw2 ← replace_kernel_e64 KernelMapOps64Inst hw w
-          let i1 ← idx * arch_abi.PAGE_SIZE
-          let hw3 ← KernelMapOps64Inst.invlpg hw2 i1
-          ok (hw3, true)
-      else ok (hw, changed)
-    let i1 ← i + 1#usize
-    ok (cont (hw1, changed1, i1))
-  else ok (done (changed, hw))
-
-/-- [paging_core::release_heap_pages_e64]: loop 0:
-    Source: 'arch-x86/src/paging.rs', lines 1340:4-1350:5
-    Visibility: public -/
-@[rust_loop]
-def release_heap_pages_e64_loop
-  {H : Type _} (KernelMapOps64Inst : KernelMapOps64 H) (hw : H)
-  (start : Std.Usize) (count : Std.Usize) (changed : Bool) (i : Std.Usize) :
-  Result (Bool × H)
-  := do
-  loop
-    (fun (hw1, changed1, i1) => release_heap_pages_e64_loop.body
-      KernelMapOps64Inst start count hw1 changed1 i1)
-    (hw, changed, i)
-
-/-- [paging_core::release_heap_pages_e64]:
-    Source: 'arch-x86/src/paging.rs', lines 1337:0-1352:1
-    Visibility: public -/
-@[reducible]
-def release_heap_pages_e64
-  {H : Type _} (KernelMapOps64Inst : KernelMapOps64 H) (hw : H)
-  (start : Std.Usize) (count : Std.Usize) :
-  Result (Bool × H)
-  := do
-  release_heap_pages_e64_loop KernelMapOps64Inst hw start count false 0#usize
-
-/-- [paging_core::prepare_kernel_mapping_e32]: loop body 0:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-1385:5
-    Visibility: public -/
-@[rust_loop_body]
-def prepare_kernel_mapping_e32_loop.body
-  {H : Type _} (KernelMapOps32Inst : KernelMapOps32 H)
-  (vpage_start : Std.Usize) (count : Std.Usize) (table : Std.U64) (hw : H)
-  (ok1 : Bool) (changed : Bool) (i : Std.Usize) :
-  Result (ControlFlow (H × Bool × Bool × Std.Usize) (H × Bool × Bool))
-  := do
-  if i < count
-  then
-    if ok1
-    then
-      let vpage ← vpage_start + i
-      let parent ← parent_index_for_epp vpage 1024#usize
-      let (hw1, ok2, changed1) ←
-        if parent >= NUM_ENTRIES
-        then ok (hw, false, changed)
-        else
-          do
-          let e ← KernelMapOps32Inst.read_entry hw parent
-          let b ← Entry32.is_present e
-          if b
-          then ok (hw, ok1, changed)
-          else
-            if changed
-            then ok (hw, false, changed)
-            else
-              let o ← kernel_table_e32 vpage table
-              match o with
-              | none => ok (hw, false, changed)
-              | some w =>
-                let hw2 ← KernelMapOps32Inst.zero_phys_page hw table
-                let i1 ← KernelWrite32.impl.index w
-                let e1 ← KernelWrite32.impl.entry w
-                let (_, hw3) ← KernelMapOps32Inst.write_entry hw2 i1 e1
-                ok (hw3, ok1, true)
-      let i1 ← i + 1#usize
-      ok (cont (hw1, ok2, changed1, i1))
-    else ok (done (hw, ok1, changed))
-  else ok (done (hw, ok1, changed))
-
-/-- [paging_core::prepare_kernel_mapping_e32]: loop 0:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-1385:5
-    Visibility: public -/
-@[rust_loop]
-def prepare_kernel_mapping_e32_loop
-  {H : Type _} (KernelMapOps32Inst : KernelMapOps32 H) (hw : H)
-  (vpage_start : Std.Usize) (count : Std.Usize) (table : Std.U64) (ok1 : Bool)
-  (changed : Bool) (i : Std.Usize) :
-  Result (H × Bool × Bool)
-  := do
-  loop
-    (fun (hw1, ok2, changed1, i1) => prepare_kernel_mapping_e32_loop.body
-      KernelMapOps32Inst vpage_start count table hw1 ok2 changed1 i1)
-    (hw, ok1, changed, i)
-
-/-- [paging_core::prepare_kernel_mapping_e32]:
-    Source: 'arch-x86/src/paging.rs', lines 1356:0-1393:1
-    Visibility: public -/
-def prepare_kernel_mapping_e32
-  {H : Type _} (KernelMapOps32Inst : KernelMapOps32 H) (hw : H)
-  (vpage_start : Std.Usize) (count : Std.Usize) (table : Std.U64) :
-  Result ((Option Bool) × H)
-  := do
-  if vpage_start > NUM_ENTRIES
-  then ok (none, hw)
-  else
-    let i ← NUM_ENTRIES - vpage_start
-    if count > i
-    then ok (none, hw)
-    else
-      let (hw1, ok1, changed) ←
-        prepare_kernel_mapping_e32_loop KernelMapOps32Inst hw vpage_start count
-          table true false 0#usize
-      if ok1
-      then
-        if changed
-        then
-          let hw2 ← KernelMapOps32Inst.flush_tlb hw1
-          ok (some changed, hw2)
-        else ok (some changed, hw1)
-      else ok (none, hw1)
-
-/-- [paging_core::prepare_kernel_mapping_e64]: loop body 0:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-1426:5
-    Visibility: public -/
-@[rust_loop_body]
-def prepare_kernel_mapping_e64_loop.body
-  {H : Type _} (KernelMapOps64Inst : KernelMapOps64 H)
-  (vpage_start : Std.Usize) (count : Std.Usize) (table : Std.U64) (hw : H)
-  (ok1 : Bool) (changed : Bool) (i : Std.Usize) :
-  Result (ControlFlow (H × Bool × Bool × Std.Usize) (H × Bool × Bool))
-  := do
-  if i < count
-  then
-    if ok1
-    then
-      let vpage ← vpage_start + i
-      let parent ← parent_index_for_epp vpage 512#usize
-      let (hw1, ok2, changed1) ←
-        if parent >= NUM_ENTRIES
-        then ok (hw, false, changed)
-        else
-          do
-          let e ← KernelMapOps64Inst.read_entry hw parent
-          let b ← Entry64.is_present e
-          if b
-          then ok (hw, ok1, changed)
-          else
-            if changed
-            then ok (hw, false, changed)
-            else
-              let o ← kernel_table_e64 vpage table
-              match o with
-              | none => ok (hw, false, changed)
-              | some w =>
-                let hw2 ← KernelMapOps64Inst.zero_phys_page hw table
-                let i1 ← KernelWrite64.impl.index w
-                let e1 ← KernelWrite64.impl.entry w
-                let (_, hw3) ← KernelMapOps64Inst.write_entry hw2 i1 e1
-                ok (hw3, ok1, true)
-      let i1 ← i + 1#usize
-      ok (cont (hw1, ok2, changed1, i1))
-    else ok (done (hw, ok1, changed))
-  else ok (done (hw, ok1, changed))
-
-/-- [paging_core::prepare_kernel_mapping_e64]: loop 0:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-1426:5
-    Visibility: public -/
-@[rust_loop]
-def prepare_kernel_mapping_e64_loop
-  {H : Type _} (KernelMapOps64Inst : KernelMapOps64 H) (hw : H)
-  (vpage_start : Std.Usize) (count : Std.Usize) (table : Std.U64) (ok1 : Bool)
-  (changed : Bool) (i : Std.Usize) :
-  Result (H × Bool × Bool)
-  := do
-  loop
-    (fun (hw1, ok2, changed1, i1) => prepare_kernel_mapping_e64_loop.body
-      KernelMapOps64Inst vpage_start count table hw1 ok2 changed1 i1)
-    (hw, ok1, changed, i)
-
-/-- [paging_core::prepare_kernel_mapping_e64]:
-    Source: 'arch-x86/src/paging.rs', lines 1397:0-1434:1
-    Visibility: public -/
-def prepare_kernel_mapping_e64
-  {H : Type _} (KernelMapOps64Inst : KernelMapOps64 H) (hw : H)
-  (vpage_start : Std.Usize) (count : Std.Usize) (table : Std.U64) :
-  Result ((Option Bool) × H)
-  := do
-  if vpage_start > NUM_ENTRIES
-  then ok (none, hw)
-  else
-    let i ← NUM_ENTRIES - vpage_start
-    if count > i
-    then ok (none, hw)
-    else
-      let (hw1, ok1, changed) ←
-        prepare_kernel_mapping_e64_loop KernelMapOps64Inst hw vpage_start count
-          table true false 0#usize
-      if ok1
-      then
-        if changed
-        then
-          let hw2 ← KernelMapOps64Inst.flush_tlb hw1
-          ok (some changed, hw2)
-        else ok (some changed, hw1)
-      else ok (none, hw1)
-
-/-- [paging_core::map_kernel_foreign_range_e32]: loop body 0:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-1470:5
-    Visibility: public -/
-@[rust_loop_body]
-def map_kernel_foreign_range_e32_loop.body
-  {H : Type _} (KernelMapOps32Inst : KernelMapOps32 H)
-  (vpage_start : Std.Usize) (ppage_start : Std.U64) (count : Std.Usize)
-  (hw : H) (ok1 : Bool) (i : Std.Usize) :
-  Result (ControlFlow (H × Bool × Std.Usize) (H × Bool))
-  := do
-  if i < count
-  then
-    if ok1
-    then
-      let vpage ← vpage_start + i
-      let parent ← parent_index_for_epp vpage 1024#usize
-      let e ← KernelMapOps32Inst.read_entry hw parent
-      let b ← Entry32.is_present e
-      let (hw1, ok2) ←
-        if b
-        then
-          do
-          let i1 ← lift (UScalar.cast .U64 i)
-          let i2 ← ppage_start + i1
-          let i3 ← i2 <<< 12#i32
-          let i4 ← flags.PRESENT
-          let i5 ← lift (i3 ||| i4)
-          let i6 ← flags.READ_WRITE
-          let i7 ← lift (i5 ||| i6)
-          let i8 ← flags.FOREIGN
-          let i9 ← lift (i7 ||| i8)
-          let raw ← lift (UScalar.cast .U32 i9)
-          let o ← kernel_leaf_e32 vpage raw
-          match o with
-          | none => ok (hw, false)
-          | some w =>
-            let hw2 ← replace_kernel_e32 KernelMapOps32Inst hw w
-            ok (hw2, ok1)
-        else ok (hw, false)
-      let i1 ← i + 1#usize
-      ok (cont (hw1, ok2, i1))
-    else ok (done (hw, ok1))
-  else ok (done (hw, ok1))
-
-/-- [paging_core::map_kernel_foreign_range_e32]: loop 0:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-1470:5
-    Visibility: public -/
-@[rust_loop]
-def map_kernel_foreign_range_e32_loop
-  {H : Type _} (KernelMapOps32Inst : KernelMapOps32 H) (hw : H)
-  (vpage_start : Std.Usize) (ppage_start : Std.U64) (count : Std.Usize)
+def unmap_kernel_image_loop.body
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (KernelMapOpsInst :
+  KernelMapOps H E) (start : Std.Usize) (count : Std.Usize) (hw : H)
   (ok1 : Bool) (i : Std.Usize) :
-  Result (H × Bool)
+  Result (ControlFlow (H × Bool × Std.Usize) (Bool × H))
   := do
-  loop
-    (fun (hw1, ok2, i1) => map_kernel_foreign_range_e32_loop.body
-      KernelMapOps32Inst vpage_start ppage_start count hw1 ok2 i1)
-    (hw, ok1, i)
+  if i < count
+  then
+    if ok1
+    then
+      let vpage ← start + i
+      let o ← kernel_leaf EntryInst vpage 0#u64
+      let (hw1, ok2) ←
+        match o with
+        | none => ok (hw, false)
+        | some w =>
+          do
+          let i1 ← KernelWrite.impl.index EntryInst w
+          let t ← KernelWrite.impl.entry EntryInst w
+          let (_, hw2) ← KernelMapOpsInst.write_entry hw i1 t
+          let i2 ← vpage * arch_abi.PAGE_SIZE
+          let hw3 ← KernelMapOpsInst.invlpg hw2 i2
+          ok (hw3, ok1)
+      let i1 ← i + 1#usize
+      ok (cont (hw1, ok2, i1))
+    else ok (done (ok1, hw))
+  else ok (done (ok1, hw))
 
-/-- [paging_core::map_kernel_foreign_range_e32]:
-    Source: 'arch-x86/src/paging.rs', lines 1438:0-1475:1
+/-- [paging_core::unmap_kernel_image]: loop 0:
+    Source: 'arch-x86/src/paging.rs', lines 1:0-1582:5
     Visibility: public -/
-def map_kernel_foreign_range_e32
-  {H : Type _} (KernelMapOps32Inst : KernelMapOps32 H) (hw : H)
-  (vpage_start : Std.Usize) (ppage_start : Std.U64) (count : Std.Usize) :
+@[rust_loop]
+def unmap_kernel_image_loop
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (KernelMapOpsInst :
+  KernelMapOps H E) (hw : H) (start : Std.Usize) (count : Std.Usize)
+  (ok1 : Bool) (i : Std.Usize) :
   Result (Bool × H)
   := do
+  loop
+    (fun (hw1, ok2, i1) => unmap_kernel_image_loop.body EntryInst
+      KernelMapOpsInst start count hw1 ok2 i1)
+    (hw, ok1, i)
+
+/-- [paging_core::unmap_kernel_image]:
+    Source: 'arch-x86/src/paging.rs', lines 1570:0-1584:1
+    Visibility: public -/
+@[reducible]
+def unmap_kernel_image
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (KernelMapOpsInst :
+  KernelMapOps H E) (hw : H) (start : Std.Usize) (count : Std.Usize) :
+  Result (Bool × H)
+  := do
+  unmap_kernel_image_loop EntryInst KernelMapOpsInst hw start count true
+    0#usize
+
+/-- [paging_core::release_heap_pages]: loop body 0:
+    Source: 'arch-x86/src/paging.rs', lines 1590:4-1600:5
+    Visibility: public -/
+@[rust_loop_body]
+def release_heap_pages_loop.body
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (KernelMapOpsInst :
+  KernelMapOps H E) (start : Std.Usize) (count : Std.Usize) (hw : H)
+  (changed : Bool) (i : Std.Usize) :
+  Result (ControlFlow (H × Bool × Std.Usize) (Bool × H))
+  := do
+  if i < count
+  then
+    let idx ← start + i
+    let b ← is_present EntryInst KernelMapOpsInst hw idx
+    let (hw1, changed1) ←
+      if b
+      then
+        do
+        let o ← kernel_leaf EntryInst idx 0#u64
+        match o with
+        | none => ok (hw, changed)
+        | some w =>
+          let hw2 ← replace_kernel EntryInst KernelMapOpsInst hw w
+          let i1 ← idx * arch_abi.PAGE_SIZE
+          let hw3 ← KernelMapOpsInst.invlpg hw2 i1
+          ok (hw3, true)
+      else ok (hw, changed)
+    let i1 ← i + 1#usize
+    ok (cont (hw1, changed1, i1))
+  else ok (done (changed, hw))
+
+/-- [paging_core::release_heap_pages]: loop 0:
+    Source: 'arch-x86/src/paging.rs', lines 1590:4-1600:5
+    Visibility: public -/
+@[rust_loop]
+def release_heap_pages_loop
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (KernelMapOpsInst :
+  KernelMapOps H E) (hw : H) (start : Std.Usize) (count : Std.Usize)
+  (changed : Bool) (i : Std.Usize) :
+  Result (Bool × H)
+  := do
+  loop
+    (fun (hw1, changed1, i1) => release_heap_pages_loop.body EntryInst
+      KernelMapOpsInst start count hw1 changed1 i1)
+    (hw, changed, i)
+
+/-- [paging_core::release_heap_pages]:
+    Source: 'arch-x86/src/paging.rs', lines 1587:0-1602:1
+    Visibility: public -/
+@[reducible]
+def release_heap_pages
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (KernelMapOpsInst :
+  KernelMapOps H E) (hw : H) (start : Std.Usize) (count : Std.Usize) :
+  Result (Bool × H)
+  := do
+  release_heap_pages_loop EntryInst KernelMapOpsInst hw start count false
+    0#usize
+
+/-- [paging_core::prepare_kernel_mapping]: loop body 0:
+    Source: 'arch-x86/src/paging.rs', lines 1:0-1634:5
+    Visibility: public -/
+@[rust_loop_body]
+def prepare_kernel_mapping_loop.body
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (KernelMapOpsInst :
+  KernelMapOps H E) (vpage_start : Std.Usize) (count : Std.Usize)
+  (table : Std.U64) (hw : H) (ok1 : Bool) (changed : Bool) (i : Std.Usize) :
+  Result (ControlFlow (H × Bool × Bool × Std.Usize) (H × Bool × Bool))
+  := do
+  if i < count
+  then
+    if ok1
+    then
+      let vpage ← vpage_start + i
+      let i1 ← EntryInst.epp
+      let parent ← parent_index_for_epp vpage i1
+      let (hw1, ok2, changed1) ←
+        if parent >= NUM_ENTRIES
+        then ok (hw, false, changed)
+        else
+          do
+          let t ← KernelMapOpsInst.read_entry hw parent
+          let b ← EntryInst.present t
+          if b
+          then ok (hw, ok1, changed)
+          else
+            if changed
+            then ok (hw, false, changed)
+            else
+              let o ← kernel_table EntryInst vpage table
+              match o with
+              | none => ok (hw, false, changed)
+              | some w =>
+                let hw2 ← KernelMapOpsInst.zero_phys_page hw table
+                let i2 ← KernelWrite.impl.index EntryInst w
+                let t1 ← KernelWrite.impl.entry EntryInst w
+                let (_, hw3) ← KernelMapOpsInst.write_entry hw2 i2 t1
+                ok (hw3, ok1, true)
+      let i2 ← i + 1#usize
+      ok (cont (hw1, ok2, changed1, i2))
+    else ok (done (hw, ok1, changed))
+  else ok (done (hw, ok1, changed))
+
+/-- [paging_core::prepare_kernel_mapping]: loop 0:
+    Source: 'arch-x86/src/paging.rs', lines 1:0-1634:5
+    Visibility: public -/
+@[rust_loop]
+def prepare_kernel_mapping_loop
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (KernelMapOpsInst :
+  KernelMapOps H E) (hw : H) (vpage_start : Std.Usize) (count : Std.Usize)
+  (table : Std.U64) (ok1 : Bool) (changed : Bool) (i : Std.Usize) :
+  Result (H × Bool × Bool)
+  := do
+  loop
+    (fun (hw1, ok2, changed1, i1) => prepare_kernel_mapping_loop.body EntryInst
+      KernelMapOpsInst vpage_start count table hw1 ok2 changed1 i1)
+    (hw, ok1, changed, i)
+
+/-- [paging_core::prepare_kernel_mapping]:
+    Source: 'arch-x86/src/paging.rs', lines 1605:0-1638:1
+    Visibility: public -/
+def prepare_kernel_mapping
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (KernelMapOpsInst :
+  KernelMapOps H E) (hw : H) (vpage_start : Std.Usize) (count : Std.Usize)
+  (table : Std.U64) :
+  Result ((Option Bool) × H)
+  := do
   if vpage_start > NUM_ENTRIES
-  then ok (false, hw)
+  then ok (none, hw)
   else
     let i ← NUM_ENTRIES - vpage_start
     if count > i
-    then ok (false, hw)
+    then ok (none, hw)
     else
-      let count64 ← lift (UScalar.cast .U64 count)
-      if ppage_start > FRAME_LIMIT_32
-      then ok (false, hw)
-      else
-        let i1 ← FRAME_LIMIT_32 - ppage_start
-        if count64 > i1
-        then ok (false, hw)
-        else
-          let (hw1, ok1) ←
-            map_kernel_foreign_range_e32_loop KernelMapOps32Inst hw vpage_start
-              ppage_start count true 0#usize
-          if ok1
-          then let hw2 ← KernelMapOps32Inst.flush_tlb hw1
-               ok (ok1, hw2)
-          else ok (ok1, hw1)
+      let (hw1, ok1, changed) ←
+        prepare_kernel_mapping_loop EntryInst KernelMapOpsInst hw vpage_start
+          count table true false 0#usize
+      if ok1
+      then
+        if changed
+        then let hw2 ← KernelMapOpsInst.flush_tlb hw1
+             ok (some changed, hw2)
+        else ok (some changed, hw1)
+      else ok (none, hw1)
 
-/-- [paging_core::map_kernel_foreign_range_e64]: loop body 0:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-1514:5
+/-- [paging_core::map_kernel_foreign_range]: loop body 0:
+    Source: 'arch-x86/src/paging.rs', lines 1:0-1678:5
     Visibility: public -/
 @[rust_loop_body]
-def map_kernel_foreign_range_e64_loop.body
-  {H : Type _} (KernelMapOps64Inst : KernelMapOps64 H)
-  (vpage_start : Std.Usize) (ppage_start : Std.U64) (count : Std.Usize)
-  (nx_bit : Std.U64) (hw : H) (ok1 : Bool) (i : Std.Usize) :
+def map_kernel_foreign_range_loop.body
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (KernelMapOpsInst :
+  KernelMapOps H E) (vpage_start : Std.Usize) (ppage_start : Std.U64)
+  (count : Std.Usize) (nx_bit : Std.U64) (hw : H) (ok1 : Bool) (i : Std.Usize)
+  :
   Result (ControlFlow (H × Bool × Std.Usize) (H × Bool))
   := do
   if i < count
@@ -4010,57 +4838,58 @@ def map_kernel_foreign_range_e64_loop.body
     if ok1
     then
       let vpage ← vpage_start + i
-      let parent ← parent_index_for_epp vpage 512#usize
-      let e ← KernelMapOps64Inst.read_entry hw parent
-      let b ← Entry64.is_present e
+      let i1 ← EntryInst.epp
+      let parent ← parent_index_for_epp vpage i1
+      let t ← KernelMapOpsInst.read_entry hw parent
+      let b ← EntryInst.present t
       let (hw1, ok2) ←
         if b
         then
           do
-          let i1 ← lift (UScalar.cast .U64 i)
-          let i2 ← ppage_start + i1
-          let i3 ← i2 <<< 12#i32
-          let i4 ← flags.PRESENT
-          let i5 ← lift (i3 ||| i4)
-          let i6 ← flags.READ_WRITE
-          let i7 ← lift (i5 ||| i6)
-          let i8 ← flags.FOREIGN
-          let i9 ← lift (i7 ||| i8)
-          let raw ← lift (i9 ||| nx_bit)
-          let o ← kernel_leaf_e64 vpage raw
+          let i2 ← lift (UScalar.cast .U64 i)
+          let i3 ← ppage_start + i2
+          let i4 ← i3 <<< 12#i32
+          let i5 ← flags.PRESENT
+          let i6 ← lift (i4 ||| i5)
+          let i7 ← flags.READ_WRITE
+          let i8 ← lift (i6 ||| i7)
+          let i9 ← flags.FOREIGN
+          let i10 ← lift (i8 ||| i9)
+          let raw ← lift (i10 ||| nx_bit)
+          let o ← kernel_leaf EntryInst vpage raw
           match o with
           | none => ok (hw, false)
           | some w =>
-            let hw2 ← replace_kernel_e64 KernelMapOps64Inst hw w
+            let hw2 ← replace_kernel EntryInst KernelMapOpsInst hw w
             ok (hw2, ok1)
         else ok (hw, false)
-      let i1 ← i + 1#usize
-      ok (cont (hw1, ok2, i1))
+      let i2 ← i + 1#usize
+      ok (cont (hw1, ok2, i2))
     else ok (done (hw, ok1))
   else ok (done (hw, ok1))
 
-/-- [paging_core::map_kernel_foreign_range_e64]: loop 0:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-1514:5
+/-- [paging_core::map_kernel_foreign_range]: loop 0:
+    Source: 'arch-x86/src/paging.rs', lines 1:0-1678:5
     Visibility: public -/
 @[rust_loop]
-def map_kernel_foreign_range_e64_loop
-  {H : Type _} (KernelMapOps64Inst : KernelMapOps64 H) (hw : H)
-  (vpage_start : Std.Usize) (ppage_start : Std.U64) (count : Std.Usize)
-  (nx_bit : Std.U64) (ok1 : Bool) (i : Std.Usize) :
+def map_kernel_foreign_range_loop
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (KernelMapOpsInst :
+  KernelMapOps H E) (hw : H) (vpage_start : Std.Usize) (ppage_start : Std.U64)
+  (count : Std.Usize) (nx_bit : Std.U64) (ok1 : Bool) (i : Std.Usize) :
   Result (H × Bool)
   := do
   loop
-    (fun (hw1, ok2, i1) => map_kernel_foreign_range_e64_loop.body
-      KernelMapOps64Inst vpage_start ppage_start count nx_bit hw1 ok2 i1)
+    (fun (hw1, ok2, i1) => map_kernel_foreign_range_loop.body EntryInst
+      KernelMapOpsInst vpage_start ppage_start count nx_bit hw1 ok2 i1)
     (hw, ok1, i)
 
-/-- [paging_core::map_kernel_foreign_range_e64]:
-    Source: 'arch-x86/src/paging.rs', lines 1479:0-1519:1
+/-- [paging_core::map_kernel_foreign_range]:
+    Source: 'arch-x86/src/paging.rs', lines 1642:0-1681:1
     Visibility: public -/
-def map_kernel_foreign_range_e64
-  {H : Type _} (KernelMapOps64Inst : KernelMapOps64 H) (hw : H)
-  (vpage_start : Std.Usize) (ppage_start : Std.U64) (count : Std.Usize)
-  (nx : Bool) :
+def map_kernel_foreign_range
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (KernelMapOpsInst :
+  KernelMapOps H E) (hw : H) (vpage_start : Std.Usize) (ppage_start : Std.U64)
+  (count : Std.Usize) (nx : Bool) :
   Result (Bool × H)
   := do
   if vpage_start > NUM_ENTRIES
@@ -4071,182 +4900,125 @@ def map_kernel_foreign_range_e64
     then ok (false, hw)
     else
       let count64 ← lift (UScalar.cast .U64 count)
-      if ppage_start > FRAME_LIMIT_64
+      let limit ← EntryInst.frame_limit
+      if ppage_start > limit
       then ok (false, hw)
       else
-        let i1 ← FRAME_LIMIT_64 - ppage_start
+        let i1 ← limit - ppage_start
         if count64 > i1
         then ok (false, hw)
         else
-          let nx_bit ← if nx
-                         then flags.NO_EXECUTE
-                         else ok 0#u64
+          let b ← EntryInst.is_pae
+          let nx_bit ←
+            if b
+            then if nx
+                 then flags.NO_EXECUTE
+                 else ok 0#u64
+            else ok 0#u64
           let (hw1, ok1) ←
-            map_kernel_foreign_range_e64_loop KernelMapOps64Inst hw vpage_start
-              ppage_start count nx_bit true 0#usize
+            map_kernel_foreign_range_loop EntryInst KernelMapOpsInst hw
+              vpage_start ppage_start count nx_bit true 0#usize
           if ok1
-          then let hw2 ← KernelMapOps64Inst.flush_tlb hw1
+          then let hw2 ← KernelMapOpsInst.flush_tlb hw1
                ok (ok1, hw2)
           else ok (ok1, hw1)
 
-/-- [paging_core::map_heap_page_e32]:
-    Source: 'arch-x86/src/paging.rs', lines 1523:0-1550:1
+/-- [paging_core::map_heap_page]:
+    Source: 'arch-x86/src/paging.rs', lines 1684:0-1707:1
     Visibility: public -/
-def map_heap_page_e32
-  {H : Type _} (KernelMapOps32Inst : KernelMapOps32 H) (hw : H)
-  (vpage : Std.Usize) (frame : Std.U64) (table : Std.U64) :
+def map_heap_page
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (KernelMapOpsInst :
+  KernelMapOps H E) (hw : H) (vpage : Std.Usize) (frame : Std.U64)
+  (table : Std.U64) (nx : Bool) :
   Result ((Option Bool) × H)
   := do
-  let parent ← parent_index_for_epp vpage 1024#usize
-  let e ← KernelMapOps32Inst.read_entry hw parent
-  let b ← Entry32.is_present e
+  let i ← EntryInst.epp
+  let parent ← parent_index_for_epp vpage i
+  let t ← KernelMapOpsInst.read_entry hw parent
+  let b ← EntryInst.present t
   if ¬ b
   then
-    let o ← kernel_table_e32 vpage table
+    let o ← kernel_table EntryInst vpage table
     match o with
     | none => ok (none, hw)
     | some tw =>
-      let hw1 ← KernelMapOps32Inst.zero_phys_page hw table
-      let i ← KernelWrite32.impl.index tw
-      let e1 ← KernelWrite32.impl.entry tw
-      let (_, hw2) ← KernelMapOps32Inst.write_entry hw1 i e1
-      let hw3 ← KernelMapOps32Inst.flush_tlb hw2
-      let e2 ← KernelMapOps32Inst.read_entry hw3 vpage
-      let b1 ← Entry32.is_present e2
+      let hw1 ← KernelMapOpsInst.zero_phys_page hw table
+      let i1 ← KernelWrite.impl.index EntryInst tw
+      let t1 ← KernelWrite.impl.entry EntryInst tw
+      let (_, hw2) ← KernelMapOpsInst.write_entry hw1 i1 t1
+      let hw3 ← KernelMapOpsInst.flush_tlb hw2
+      let t2 ← KernelMapOpsInst.read_entry hw3 vpage
+      let b1 ← EntryInst.present t2
       if b1
       then ok (none, hw3)
       else
-        let i1 ← frame <<< 12#i32
-        let i2 ← flags.PRESENT
-        let i3 ← lift (i1 ||| i2)
-        let i4 ← flags.READ_WRITE
-        let i5 ← lift (i3 ||| i4)
-        let i6 ← flags.FOREIGN
-        let i7 ← lift (i5 ||| i6)
-        let raw ← lift (UScalar.cast .U32 i7)
-        let o1 ← kernel_leaf_e32 vpage raw
+        let b2 ← EntryInst.is_pae
+        let nx_bit ←
+          if b2
+          then if nx
+               then flags.NO_EXECUTE
+               else ok 0#u64
+          else ok 0#u64
+        let i2 ← frame <<< 12#i32
+        let i3 ← flags.PRESENT
+        let i4 ← lift (i2 ||| i3)
+        let i5 ← flags.READ_WRITE
+        let i6 ← lift (i4 ||| i5)
+        let i7 ← flags.FOREIGN
+        let i8 ← lift (i6 ||| i7)
+        let raw ← lift (i8 ||| nx_bit)
+        let o1 ← kernel_leaf EntryInst vpage raw
         match o1 with
         | none => ok (none, hw3)
         | some lw =>
-          let hw4 ← KernelMapOps32Inst.zero_phys_page hw3 frame
-          let i8 ← KernelWrite32.impl.index lw
-          let e3 ← KernelWrite32.impl.entry lw
-          let (_, hw5) ← KernelMapOps32Inst.write_entry hw4 i8 e3
-          let i9 ← vpage * arch_abi.PAGE_SIZE
-          let hw6 ← KernelMapOps32Inst.invlpg hw5 i9
+          let hw4 ← KernelMapOpsInst.zero_phys_page hw3 frame
+          let i9 ← KernelWrite.impl.index EntryInst lw
+          let t3 ← KernelWrite.impl.entry EntryInst lw
+          let (_, hw5) ← KernelMapOpsInst.write_entry hw4 i9 t3
+          let i10 ← vpage * arch_abi.PAGE_SIZE
+          let hw6 ← KernelMapOpsInst.invlpg hw5 i10
           ok (some (¬ b), hw6)
   else
-    let e1 ← KernelMapOps32Inst.read_entry hw vpage
-    let b1 ← Entry32.is_present e1
+    let t1 ← KernelMapOpsInst.read_entry hw vpage
+    let b1 ← EntryInst.present t1
     if b1
     then ok (none, hw)
     else
-      let i ← frame <<< 12#i32
-      let i1 ← flags.PRESENT
-      let i2 ← lift (i ||| i1)
-      let i3 ← flags.READ_WRITE
-      let i4 ← lift (i2 ||| i3)
-      let i5 ← flags.FOREIGN
-      let i6 ← lift (i4 ||| i5)
-      let raw ← lift (UScalar.cast .U32 i6)
-      let o ← kernel_leaf_e32 vpage raw
+      let b2 ← EntryInst.is_pae
+      let nx_bit ←
+        if b2
+        then if nx
+             then flags.NO_EXECUTE
+             else ok 0#u64
+        else ok 0#u64
+      let i1 ← frame <<< 12#i32
+      let i2 ← flags.PRESENT
+      let i3 ← lift (i1 ||| i2)
+      let i4 ← flags.READ_WRITE
+      let i5 ← lift (i3 ||| i4)
+      let i6 ← flags.FOREIGN
+      let i7 ← lift (i5 ||| i6)
+      let raw ← lift (i7 ||| nx_bit)
+      let o ← kernel_leaf EntryInst vpage raw
       match o with
       | none => ok (none, hw)
       | some lw =>
-        let hw1 ← KernelMapOps32Inst.zero_phys_page hw frame
-        let i7 ← KernelWrite32.impl.index lw
-        let e2 ← KernelWrite32.impl.entry lw
-        let (_, hw2) ← KernelMapOps32Inst.write_entry hw1 i7 e2
-        let i8 ← vpage * arch_abi.PAGE_SIZE
-        let hw3 ← KernelMapOps32Inst.invlpg hw2 i8
+        let hw1 ← KernelMapOpsInst.zero_phys_page hw frame
+        let i8 ← KernelWrite.impl.index EntryInst lw
+        let t2 ← KernelWrite.impl.entry EntryInst lw
+        let (_, hw2) ← KernelMapOpsInst.write_entry hw1 i8 t2
+        let i9 ← vpage * arch_abi.PAGE_SIZE
+        let hw3 ← KernelMapOpsInst.invlpg hw2 i9
         ok (some (¬ b), hw3)
 
-/-- [paging_core::map_heap_page_e64]:
-    Source: 'arch-x86/src/paging.rs', lines 1554:0-1583:1
-    Visibility: public -/
-def map_heap_page_e64
-  {H : Type _} (KernelMapOps64Inst : KernelMapOps64 H) (hw : H)
-  (vpage : Std.Usize) (frame : Std.U64) (table : Std.U64) (nx : Bool) :
-  Result ((Option Bool) × H)
-  := do
-  let parent ← parent_index_for_epp vpage 512#usize
-  let e ← KernelMapOps64Inst.read_entry hw parent
-  let b ← Entry64.is_present e
-  if ¬ b
-  then
-    let o ← kernel_table_e64 vpage table
-    match o with
-    | none => ok (none, hw)
-    | some tw =>
-      let hw1 ← KernelMapOps64Inst.zero_phys_page hw table
-      let i ← KernelWrite64.impl.index tw
-      let e1 ← KernelWrite64.impl.entry tw
-      let (_, hw2) ← KernelMapOps64Inst.write_entry hw1 i e1
-      let hw3 ← KernelMapOps64Inst.flush_tlb hw2
-      let e2 ← KernelMapOps64Inst.read_entry hw3 vpage
-      let b1 ← Entry64.is_present e2
-      if b1
-      then ok (none, hw3)
-      else
-        let nx_bit ← if nx
-                       then flags.NO_EXECUTE
-                       else ok 0#u64
-        let i1 ← frame <<< 12#i32
-        let i2 ← flags.PRESENT
-        let i3 ← lift (i1 ||| i2)
-        let i4 ← flags.READ_WRITE
-        let i5 ← lift (i3 ||| i4)
-        let i6 ← flags.FOREIGN
-        let i7 ← lift (i5 ||| i6)
-        let raw ← lift (i7 ||| nx_bit)
-        let o1 ← kernel_leaf_e64 vpage raw
-        match o1 with
-        | none => ok (none, hw3)
-        | some lw =>
-          let hw4 ← KernelMapOps64Inst.zero_phys_page hw3 frame
-          let i8 ← KernelWrite64.impl.index lw
-          let e3 ← KernelWrite64.impl.entry lw
-          let (_, hw5) ← KernelMapOps64Inst.write_entry hw4 i8 e3
-          let i9 ← vpage * arch_abi.PAGE_SIZE
-          let hw6 ← KernelMapOps64Inst.invlpg hw5 i9
-          ok (some (¬ b), hw6)
-  else
-    let e1 ← KernelMapOps64Inst.read_entry hw vpage
-    let b1 ← Entry64.is_present e1
-    if b1
-    then ok (none, hw)
-    else
-      let nx_bit ← if nx
-                     then flags.NO_EXECUTE
-                     else ok 0#u64
-      let i ← frame <<< 12#i32
-      let i1 ← flags.PRESENT
-      let i2 ← lift (i ||| i1)
-      let i3 ← flags.READ_WRITE
-      let i4 ← lift (i2 ||| i3)
-      let i5 ← flags.FOREIGN
-      let i6 ← lift (i4 ||| i5)
-      let raw ← lift (i6 ||| nx_bit)
-      let o ← kernel_leaf_e64 vpage raw
-      match o with
-      | none => ok (none, hw)
-      | some lw =>
-        let hw1 ← KernelMapOps64Inst.zero_phys_page hw frame
-        let i7 ← KernelWrite64.impl.index lw
-        let e2 ← KernelWrite64.impl.entry lw
-        let (_, hw2) ← KernelMapOps64Inst.write_entry hw1 i7 e2
-        let i8 ← vpage * arch_abi.PAGE_SIZE
-        let hw3 ← KernelMapOps64Inst.invlpg hw2 i8
-        ok (some (¬ b), hw3)
-
-/-- [paging_core::map_kernel_physical_e32]: loop body 0:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-1605:5
+/-- [paging_core::map_kernel_physical]: loop body 0:
+    Source: 'arch-x86/src/paging.rs', lines 1:0-1729:5
     Visibility: public -/
 @[rust_loop_body]
-def map_kernel_physical_e32_loop.body
-  {H : Type _} (KernelMapOps32Inst : KernelMapOps32 H) (vpage : Std.Usize)
-  (count : Std.Usize) (ppage : Std.U64) (extra : Std.U64) (mmio : Bool)
-  (hw : H) (ok1 : Bool) (i : Std.Usize) :
+def map_kernel_physical_loop.body
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (KernelMapOpsInst :
+  KernelMapOps H E) (vpage : Std.Usize) (count : Std.Usize) (ppage : Std.U64)
+  (extra : Std.U64) (mmio : Bool) (hw : H) (ok1 : Bool) (i : Std.Usize) :
   Result (ControlFlow (H × Bool × Std.Usize) (H × Bool))
   := do
   if i < count
@@ -4255,43 +5027,45 @@ def map_kernel_physical_e32_loop.body
     then
       let i1 ← lift (UScalar.cast .U64 i)
       let i2 ← ppage + i1
-      let incoming ← build_kernel_entry_e32 i2 extra mmio
+      let incoming ← build_kernel_entry EntryInst i2 extra mmio
       let i3 ← vpage + i
-      let o ← kernel_leaf_e32 i3 incoming
+      let i4 ← EntryInst.raw incoming
+      let o ← kernel_leaf EntryInst i3 i4
       let (hw1, ok2) ←
         match o with
         | none => ok (hw, false)
         | some w =>
           do
-          let hw2 ← replace_kernel_e32 KernelMapOps32Inst hw w
+          let hw2 ← replace_kernel EntryInst KernelMapOpsInst hw w
           ok (hw2, ok1)
-      let i4 ← i + 1#usize
-      ok (cont (hw1, ok2, i4))
+      let i5 ← i + 1#usize
+      ok (cont (hw1, ok2, i5))
     else ok (done (hw, ok1))
   else ok (done (hw, ok1))
 
-/-- [paging_core::map_kernel_physical_e32]: loop 0:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-1605:5
+/-- [paging_core::map_kernel_physical]: loop 0:
+    Source: 'arch-x86/src/paging.rs', lines 1:0-1729:5
     Visibility: public -/
 @[rust_loop]
-def map_kernel_physical_e32_loop
-  {H : Type _} (KernelMapOps32Inst : KernelMapOps32 H) (hw : H)
-  (vpage : Std.Usize) (count : Std.Usize) (ppage : Std.U64) (extra : Std.U64)
-  (mmio : Bool) (ok1 : Bool) (i : Std.Usize) :
+def map_kernel_physical_loop
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (KernelMapOpsInst :
+  KernelMapOps H E) (hw : H) (vpage : Std.Usize) (count : Std.Usize)
+  (ppage : Std.U64) (extra : Std.U64) (mmio : Bool) (ok1 : Bool)
+  (i : Std.Usize) :
   Result (H × Bool)
   := do
   loop
-    (fun (hw1, ok2, i1) => map_kernel_physical_e32_loop.body KernelMapOps32Inst
-      vpage count ppage extra mmio hw1 ok2 i1)
+    (fun (hw1, ok2, i1) => map_kernel_physical_loop.body EntryInst
+      KernelMapOpsInst vpage count ppage extra mmio hw1 ok2 i1)
     (hw, ok1, i)
 
-/-- [paging_core::map_kernel_physical_e32]:
-    Source: 'arch-x86/src/paging.rs', lines 1586:0-1610:1
+/-- [paging_core::map_kernel_physical]:
+    Source: 'arch-x86/src/paging.rs', lines 1710:0-1732:1
     Visibility: public -/
-def map_kernel_physical_e32
-  {H : Type _} (KernelMapOps32Inst : KernelMapOps32 H) (hw : H)
-  (vpage : Std.Usize) (count : Std.Usize) (ppage : Std.U64)
-  (extra_flags : Std.U64) :
+def map_kernel_physical
+  {E : Type _} {H : Type _} (EntryInst : Entry E) (KernelMapOpsInst :
+  KernelMapOps H E) (hw : H) (vpage : Std.Usize) (count : Std.Usize)
+  (ppage : Std.U64) (extra_flags : Std.U64) :
   Result (Bool × H)
   := do
   let i ← flags.FOREIGN
@@ -4302,85 +5076,12 @@ def map_kernel_physical_e32
   let i4 ← arch_abi.MAP_MMIO
   let i5 ← lift (extra &&& i4)
   let (hw1, ok1) ←
-    map_kernel_physical_e32_loop KernelMapOps32Inst hw vpage count ppage extra
-      (i5 != 0#u64) true 0#usize
+    map_kernel_physical_loop EntryInst KernelMapOpsInst hw vpage count ppage
+      extra (i5 != 0#u64) true 0#usize
   if ok1
   then
     if count != 0#usize
-    then let hw2 ← KernelMapOps32Inst.flush_tlb hw1
-         ok (ok1, hw2)
-    else ok (ok1, hw1)
-  else ok (ok1, hw1)
-
-/-- [paging_core::map_kernel_physical_e64]: loop body 0:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-1632:5
-    Visibility: public -/
-@[rust_loop_body]
-def map_kernel_physical_e64_loop.body
-  {H : Type _} (KernelMapOps64Inst : KernelMapOps64 H) (vpage : Std.Usize)
-  (count : Std.Usize) (ppage : Std.U64) (extra : Std.U64) (mmio : Bool)
-  (hw : H) (ok1 : Bool) (i : Std.Usize) :
-  Result (ControlFlow (H × Bool × Std.Usize) (H × Bool))
-  := do
-  if i < count
-  then
-    if ok1
-    then
-      let i1 ← lift (UScalar.cast .U64 i)
-      let i2 ← ppage + i1
-      let incoming ← build_kernel_entry_e64 i2 extra mmio
-      let i3 ← vpage + i
-      let o ← kernel_leaf_e64 i3 incoming
-      let (hw1, ok2) ←
-        match o with
-        | none => ok (hw, false)
-        | some w =>
-          do
-          let hw2 ← replace_kernel_e64 KernelMapOps64Inst hw w
-          ok (hw2, ok1)
-      let i4 ← i + 1#usize
-      ok (cont (hw1, ok2, i4))
-    else ok (done (hw, ok1))
-  else ok (done (hw, ok1))
-
-/-- [paging_core::map_kernel_physical_e64]: loop 0:
-    Source: 'arch-x86/src/paging.rs', lines 1:0-1632:5
-    Visibility: public -/
-@[rust_loop]
-def map_kernel_physical_e64_loop
-  {H : Type _} (KernelMapOps64Inst : KernelMapOps64 H) (hw : H)
-  (vpage : Std.Usize) (count : Std.Usize) (ppage : Std.U64) (extra : Std.U64)
-  (mmio : Bool) (ok1 : Bool) (i : Std.Usize) :
-  Result (H × Bool)
-  := do
-  loop
-    (fun (hw1, ok2, i1) => map_kernel_physical_e64_loop.body KernelMapOps64Inst
-      vpage count ppage extra mmio hw1 ok2 i1)
-    (hw, ok1, i)
-
-/-- [paging_core::map_kernel_physical_e64]:
-    Source: 'arch-x86/src/paging.rs', lines 1613:0-1637:1
-    Visibility: public -/
-def map_kernel_physical_e64
-  {H : Type _} (KernelMapOps64Inst : KernelMapOps64 H) (hw : H)
-  (vpage : Std.Usize) (count : Std.Usize) (ppage : Std.U64)
-  (extra_flags : Std.U64) :
-  Result (Bool × H)
-  := do
-  let i ← flags.FOREIGN
-  let i1 ← lift (extra_flags ||| i)
-  let i2 ← flags.USER
-  let i3 ← lift (~~~ i2)
-  let extra ← lift (i1 &&& i3)
-  let i4 ← arch_abi.MAP_MMIO
-  let i5 ← lift (extra &&& i4)
-  let (hw1, ok1) ←
-    map_kernel_physical_e64_loop KernelMapOps64Inst hw vpage count ppage extra
-      (i5 != 0#u64) true 0#usize
-  if ok1
-  then
-    if count != 0#usize
-    then let hw2 ← KernelMapOps64Inst.flush_tlb hw1
+    then let hw2 ← KernelMapOpsInst.flush_tlb hw1
          ok (ok1, hw2)
     else ok (ok1, hw1)
   else ok (ok1, hw1)
