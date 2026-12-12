@@ -62,6 +62,19 @@ private def bootCow : List Name :=
    ``RetroosPaging.TrustBase.bootedCowMetal,
    ``RetroosPaging.TrustBase.boot_establishes_cow_coupling]
 
+private def editBackend : List Name :=
+  [``RetroosPaging.TrustBase.MetalEditBackend,
+   ``RetroosPaging.TrustBase.MetalEditBackend.inst,
+   ``RetroosPaging.TrustBase.MetalEditBackend.toModel,
+   ``RetroosPaging.TrustBase.MetalEditBackend.freshFrame,
+   ``RetroosPaging.TrustBase.metal_edit_range_conforms]
+
+private def rearrangeBackend : List Name :=
+  [``RetroosPaging.TrustBase.MetalRearrangeBackend,
+   ``RetroosPaging.TrustBase.MetalRearrangeBackend.inst,
+   ``RetroosPaging.TrustBase.MetalRearrangeBackend.toModel,
+   ``RetroosPaging.TrustBase.metal_rearrange_conforms]
+
 def config : Config where
   scanModules := [`RetroosPaging.TrustBase, `RetroosPaging.KernelHalf,
                   `RetroosPaging.TrapClassify, `RetroosPaging.Ring0Trap]
@@ -76,6 +89,10 @@ def config : Config where
        axioms := bootSupply },
      { decl := ``RetroosPaging.TrustBase.retroos_cow_pf_resume_long64_from_boot,
        axioms := bootCow },
+     { decl := ``RetroosPaging.TrustBase.metal_edit_range_reserve_zero,
+       axioms := editBackend },
+     { decl := ``RetroosPaging.TrustBase.metal_rearrange_alias_memmove_safe,
+       axioms := rearrangeBackend },
      -- Metal's kernel-half page-table writes: proved outright, no axioms.
      { decl := ``RetroosPaging.KernelHalf.kernel_half_isolated_e32 },
      { decl := ``RetroosPaging.KernelHalf.kernel_half_isolated_e64 },
@@ -103,7 +120,9 @@ def config : Config where
      ``RetroosPaging.TrustBase.Ax3bBody,
      ``RetroosPaging.TrustBase.ResumeSafe,
      ``RetroosPaging.TrustBase.Ax4Body,
-     ``RetroosPaging.TrustBase.Ax5Body]
+     ``RetroosPaging.TrustBase.Ax5Body,
+     ``ArchAbi.TrustBase.EditConformsBody,
+     ``ArchAbi.TrustBase.RearrangeConformsBody]
 
 run_meta runAudit config
 

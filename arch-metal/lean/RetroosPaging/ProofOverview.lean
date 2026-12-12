@@ -24,6 +24,8 @@ does not discharge the remaining implementation assumptions.
 #print axioms RetroosPaging.TrustBase.retroos_frame_conservation_unconditional
 #print axioms RetroosPaging.TrustBase.retroos_teardown_zero_leak_unconditional
 #print axioms RetroosPaging.TrustBase.retroos_cow_pf_resume_long64_from_boot
+#print axioms RetroosPaging.TrustBase.metal_edit_range_reserve_zero
+#print axioms RetroosPaging.TrustBase.metal_rearrange_alias_memmove_safe
 
 /-!
 ## Consistency witness

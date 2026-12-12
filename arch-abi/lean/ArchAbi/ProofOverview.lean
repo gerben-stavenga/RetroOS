@@ -6,24 +6,27 @@ import ArchAbi.Audit
 The abstract specification defines the contract exposed to the kernel.
 The invariants and refinement modules prove properties of that contract,
 while the mapping and page-supply modules reason about Rust translated by
-Charon and Aeneas. The trusted computing base identifies the unproved
-backend conformance assumptions.
+Charon and Aeneas.
 
-## Headline dependencies
+`arch-abi` is backend-agnostic and introduces **zero** custom axioms: it states
+the backend conformance contracts (`EditConformsBody`, `RearrangeConformsBody`),
+while each backend (`arch-metal`, `arch-interp`) proves or records its own
+conformance in its own `TrustBase`.
+
+## Model-level theorems (zero custom axioms)
 
 The following output comes directly from Lean's axiom collector, not from
-a manually maintained list. Standard Lean and native evaluation axioms
-are distinguished from architecture assumptions by the audit.
+a manually maintained list.
 -/
 
-#print axioms ArchAbi.TrustBase.real_edit_range_reserve_zero
-#print axioms ArchAbi.TrustBase.real_rearrange_alias_memmove_safe
+#print axioms ArchAbi.MappingProofs.edit_range_reserve_zero_spec
+#print axioms ArchAbi.MappingProofs.rearrange_alias_total_spec
 
 /-!
-## Consistency witness
+## Contract satisfiability witness
 
-The witness shows that the stated assumptions can be satisfied
-simultaneously; it does not establish conformance of the actual Rust backend.
+The witness shows that the backend conformance contracts can be satisfied
+simultaneously using only standard Lean axioms.
 -/
 
-#print axioms ArchAbi.TrustBase.archAbi_trustbase_axioms_satisfiable
+#print axioms ArchAbi.TrustBase.mapping_contracts_satisfiable

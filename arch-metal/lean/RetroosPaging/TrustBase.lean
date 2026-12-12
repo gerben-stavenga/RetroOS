@@ -4,6 +4,7 @@ import RetroosPaging.PagingIsolation
 import RetroosPaging.SupplyRefinement
 import RetroosPaging.HardwareBridge
 import ArchAbi.Headline
+import ArchAbi.TrustBase
 
 /-!
   RetroOS `arch-metal` Explicit Trusted Computing Base (Axioms)
@@ -60,6 +61,7 @@ open SupplyRefinement
 open ArchAbi.Machine
 open Ring0Trap
 open PagingIsolation
+open Aeneas
 
 -- ============================================================================
 -- 0. Axiom Bodies (shared by the axioms and the joint satisfiability witness)
@@ -262,6 +264,47 @@ axiom bootedCowMetal : MetalMachineState Bool Unit Unit Nat
 axiom boot_establishes_cow_coupling :
   Ax5Body bootedVectorBase bootedKernelCs bootedUserIntSel bootedCowCpu bootedCowMetal
 
+/-- Opaque type representing `arch-metal`'s real Rust `EditMappings` backend
+    (`LowMmu` / `IntelMmu`), not yet extracted via Aeneas. -/
+axiom MetalEditBackend : Type
+
+/-- `arch-metal`'s real Rust `EditMappings` implementation. -/
+axiom MetalEditBackend.inst : mapping_core.mapping.EditMappings MetalEditBackend
+
+/-- Abstraction map from `arch-metal`'s edit backend state to `EditModel`. -/
+axiom MetalEditBackend.toModel : MetalEditBackend → ArchAbi.MappingProofs.EditModel
+
+/-- Fresh-frame generator of `arch-metal`'s `copy` method. -/
+axiom MetalEditBackend.freshFrame : Nat → mapping_core.page_entry.PhysicalFrame
+
+/-- **AXIOM 6 (Unproved Backend Conformance — `EditMappings`)**:
+    Running the Aeneas-extracted `mapping.edit_range` on `MetalEditBackend.inst`
+    refines running it on `EditModel.ops MetalEditBackend.freshFrame`.
+    *To eliminate*: extract `arch-metal`'s `impl EditMappings` via Charon + Aeneas
+    and prove it refines `EditModel.ops`. -/
+axiom metal_edit_range_conforms :
+  ArchAbi.TrustBase.EditConformsBody MetalEditBackend MetalEditBackend.inst
+    MetalEditBackend.toModel MetalEditBackend.freshFrame
+
+/-- Opaque type representing `arch-metal`'s real Rust `Rearrange` backend,
+    not yet extracted via Aeneas. -/
+axiom MetalRearrangeBackend : Type
+
+/-- `arch-metal`'s real Rust `Rearrange` implementation. -/
+axiom MetalRearrangeBackend.inst : mapping_core.mapping.Rearrange MetalRearrangeBackend
+
+/-- Abstraction map from `arch-metal`'s rearrange backend state to `RearrangeModel`. -/
+axiom MetalRearrangeBackend.toModel : MetalRearrangeBackend → ArchAbi.MappingProofs.RearrangeModel
+
+/-- **AXIOM 7 (Unproved Backend Conformance — `Rearrange`)**:
+    Running the Aeneas-extracted `mapping.rearrange` on `MetalRearrangeBackend.inst`
+    refines running it on `RearrangeModel.ops`.
+    *To eliminate*: extract `arch-metal`'s `impl Rearrange` via Charon + Aeneas
+    and prove it refines `RearrangeModel.ops`. -/
+axiom metal_rearrange_conforms :
+  ArchAbi.TrustBase.RearrangeConformsBody MetalRearrangeBackend MetalRearrangeBackend.inst
+    MetalRearrangeBackend.toModel
+
 -- ============================================================================
 -- 2. Full-Run Ring-3 → Trap → Ring-0 → Resume Execution Model
 -- ============================================================================
@@ -418,6 +461,79 @@ theorem retroos_cow_pf_resume_long64_from_boot
   exact intelCpu_cow_pf_resume_refines hc val hmode (hpath va nx oldFrame hcow) hcow havail hpool
     (hcow_pfn bootedCowMetal.active (pageBase va) .writable nx oldFrame hcow)
 
+/-- **Unconditional** `ReserveZero` correctness on `MetalEditBackend`.
+    `#print axioms` on this theorem explicitly reports `metal_edit_range_conforms`. -/
+@[retroos_headline]
+theorem metal_edit_range_reserve_zero
+    (b : MetalEditBackend) (start : mapping_core.mapping.UserPage) (count : Aeneas.Std.Usize)
+    (access : mapping_core.mapping.Protection) (executable : Bool) (only_if_vacant : Bool)
+    (zero : mapping_core.page_entry.PhysicalFrame)
+    (hstart : ArchAbi.Spec.validUserPage start.bv)
+    (hcount : count.val > 0 → ArchAbi.MappingProofs.validUserOffset start (count.val - 1))
+    (hvac : only_if_vacant = true →
+      ∀ k, k < count.val →
+        (MetalEditBackend.toModel b).entries (start.val + k * 4096) =
+          mapping_core.page_entry.PageEntry.Absent) :
+    mapping_core.mapping.edit_range MetalEditBackend.inst b start count
+      (mapping_core.mapping.Edit.ReserveZero access executable only_if_vacant) zero ⦃ res =>
+      res.1 = Aeneas.Std.core.result.Result.Ok () ∧
+      (MetalEditBackend.toModel res.2).nextFrame = (MetalEditBackend.toModel b).nextFrame ∧
+      (MetalEditBackend.toModel res.2).refBalance = (MetalEditBackend.toModel b).refBalance ∧
+      (∀ va, ArchAbi.MappingProofs.inPageRange start.val count.val va →
+        (MetalEditBackend.toModel res.2).entries va =
+          ArchAbi.MappingProofs.reserveZeroEntry access executable zero) ∧
+      (∀ va, ¬ ArchAbi.MappingProofs.inPageRange start.val count.val va →
+        (MetalEditBackend.toModel res.2).entries va = (MetalEditBackend.toModel b).entries va) ⦄ :=
+  metal_edit_range_conforms b start count
+    (mapping_core.mapping.Edit.ReserveZero access executable only_if_vacant) zero
+    (fun r m =>
+      r = Aeneas.Std.core.result.Result.Ok () ∧
+      m.nextFrame = (MetalEditBackend.toModel b).nextFrame ∧
+      m.refBalance = (MetalEditBackend.toModel b).refBalance ∧
+      (∀ va, ArchAbi.MappingProofs.inPageRange start.val count.val va →
+        m.entries va = ArchAbi.MappingProofs.reserveZeroEntry access executable zero) ∧
+      (∀ va, ¬ ArchAbi.MappingProofs.inPageRange start.val count.val va →
+        m.entries va = (MetalEditBackend.toModel b).entries va))
+    (ArchAbi.MappingProofs.edit_range_reserve_zero_spec MetalEditBackend.freshFrame
+      (MetalEditBackend.toModel b) start count access executable only_if_vacant zero
+      hstart hcount hvac)
+
+/-- **Unconditional** `memmove`-safe aliasing on `MetalRearrangeBackend`
+    (either `NeedPages` with zero mutations, or `Ok ()` with the exact
+    overlapping-safe alias result).
+    `#print axioms` on this theorem explicitly reports `metal_rearrange_conforms`. -/
+@[retroos_headline]
+theorem metal_rearrange_alias_memmove_safe
+    (b : MetalRearrangeBackend) (src dst : mapping_core.mapping.UserPage) (count : Aeneas.Std.Usize)
+    (hsrc : ArchAbi.Spec.validUserPage src.bv)
+    (hdst : ArchAbi.Spec.validUserPage dst.bv)
+    (hcsrc : count.val > 0 → ArchAbi.MappingProofs.validUserOffset src (count.val - 1))
+    (hcdst : count.val > 0 → ArchAbi.MappingProofs.validUserOffset dst (count.val - 1)) :
+    mapping_core.mapping.rearrange MetalRearrangeBackend.inst b src dst count false ⦃ res =>
+      (res.1 = Aeneas.Std.core.result.Result.Err mapping_core.mapping.MappingError.NeedPages ∧
+       MetalRearrangeBackend.toModel res.2 = MetalRearrangeBackend.toModel b) ∨
+      (res.1 = Aeneas.Std.core.result.Result.Ok () ∧
+       (MetalRearrangeBackend.toModel res.2).netRetain = (MetalRearrangeBackend.toModel b).netRetain ∧
+       (∀ k, k < count.val →
+         (MetalRearrangeBackend.toModel res.2).entries (dst.val + k * 4096) =
+           (MetalRearrangeBackend.toModel b).entries (src.val + k * 4096)) ∧
+       (∀ va, ¬ ArchAbi.MappingProofs.inPageRange dst.val count.val va →
+         (MetalRearrangeBackend.toModel res.2).entries va =
+           (MetalRearrangeBackend.toModel b).entries va)) ⦄ :=
+  metal_rearrange_conforms b src dst count false
+    (fun r m =>
+      (r = Aeneas.Std.core.result.Result.Err mapping_core.mapping.MappingError.NeedPages ∧
+       m = MetalRearrangeBackend.toModel b) ∨
+      (r = Aeneas.Std.core.result.Result.Ok () ∧
+       m.netRetain = (MetalRearrangeBackend.toModel b).netRetain ∧
+       (∀ k, k < count.val →
+         m.entries (dst.val + k * 4096) =
+           (MetalRearrangeBackend.toModel b).entries (src.val + k * 4096)) ∧
+       (∀ va, ¬ ArchAbi.MappingProofs.inPageRange dst.val count.val va →
+         m.entries va = (MetalRearrangeBackend.toModel b).entries va)))
+    (ArchAbi.MappingProofs.rearrange_alias_total_spec
+      (MetalRearrangeBackend.toModel b) src dst count hsrc hdst hcsrc hcdst)
+
 -- ============================================================================
 -- 4. Axiom Satisfiability Proofs (Consistency Witnesses — Zero Custom Axioms)
 -- ============================================================================
@@ -436,15 +552,23 @@ theorem all_axioms_satisfiable :
       (cowCpu : IntelCpu.CpuState) (cowM : MetalMachineState Bool Unit Unit Nat),
       Ax1Body cpu kf vb kcs uis ∧ Ax2Body cpu uis ∧ Ax3aBody kf vb kcs uis dispatch ∧
       Ax3bBody kf vb kcs uis dispatch ∧
-      Ax4Body st ∧ Ax5Body vb kcs uis cowCpu cowM := by
+      Ax4Body st ∧ Ax5Body vb kcs uis cowCpu cowM ∧
+      (∃ (B : Type) (inst : mapping_core.mapping.EditMappings B)
+         (toModel : B → ArchAbi.MappingProofs.EditModel)
+         (freshFrame : Nat → mapping_core.page_entry.PhysicalFrame),
+        ArchAbi.TrustBase.EditConformsBody B inst toModel freshFrame) ∧
+      (∃ (B : Type) (inst : mapping_core.mapping.Rearrange B)
+         (toModel : B → ArchAbi.MappingProofs.RearrangeModel),
+        ArchAbi.TrustBase.RearrangeConformsBody B inst toModel) := by
   rcases unifiedRing3Inv_inhabited with ⟨cpu, _, hinv, hgp, hpf, _⟩
   rcases supplyMetalCoupling_inhabited with ⟨m, s, hw, managed, pt, ent, hsupply, _⟩
   rcases cpuMetalCowCoupling_cow_inhabited with
     ⟨cowCpu, cowM, hc, hmode, havail, hpool, hcow_pfn, hpath, _⟩
+  have ⟨hedit, hrearrange⟩ := ArchAbi.TrustBase.mapping_contracts_satisfiable
   exact ⟨cpu, (fun f => f = 0x3#64), 0x100000#32, 0x08#16, 0x1B#16, (fun c _ => .viaKernel c),
     ⟨m, s, hw, managed, pt, ent⟩, cowCpu, cowM,
     hinv, ⟨hgp, hpf⟩, ⟨(fun _ _ _ _ _ _ _ _ hd => nomatch hd), (fun _ _ _ _ _ _ _ _ hd => nomatch hd)⟩,
     (fun _ _ _ hs hd => by cases hd; exact hs), hsupply,
-    ⟨hc, hmode, havail, hpool, hcow_pfn, hpath⟩⟩
+    ⟨hc, hmode, havail, hpool, hcow_pfn, hpath⟩, hedit, hrearrange⟩
 
 end RetroosPaging.TrustBase
