@@ -153,8 +153,19 @@ private theorem root_base_pae :
 @[step] private theorem flags_WRITE_COMBINE_spec : flags.WRITE_COMBINE ⦃ v => v.bv = 0x80#64 ⦄ := by
   unfold flags.WRITE_COMBINE; step*
 
+/-- Exact bit-for-bit specification of a privileged kernel PTE for each `KernelMapMode`.
+    Guarantees `USER = 0`, `FOREIGN = 1`, exact cacheability bits, zero stray/reserved bits,
+    and exact physical frame `ppage` (never clobbered by caller flags). -/
+def expectedKernelPte64 (ppage : BitVec 64) (mode : arch_abi.KernelMapMode) : BitVec 64 :=
+  match mode with
+  | .Unmap        => 0x10#64
+  | .Cacheable    => (ppage <<< 12) ||| 0x803#64
+  | .Uncached     => (ppage <<< 12) ||| 0x813#64
+  | .WriteCombine => (ppage <<< 12) ||| 0x883#64
+
 theorem build_kernel_entry_e32_spec (ppage : Std.U64) (mode : arch_abi.KernelMapMode) :
     build_kernel_entry Entry32.Insts.Paging_coreEntry ppage mode ⦃ e =>
+      e.bv = BitVec.setWidth 32 (expectedKernelPte64 ppage.bv mode) ∧
       (e.bv &&& 0x4#32) = 0#32 ∧
       (mode ≠ .Unmap →
         (e.bv &&& 0x1#32) = 0x1#32 ∧
@@ -162,13 +173,14 @@ theorem build_kernel_entry_e32_spec (ppage : Std.U64) (mode : arch_abi.KernelMap
         (e.bv &&& 0x800#32) = 0x800#32 ∧
         (ppage.bv < 0x10_0000#64 →
           ((e.bv &&& 0xFFFF_F000#32) >>> 12) = BitVec.setWidth 32 ppage.bv)) ⦄ := by
-  unfold build_kernel_entry
+  unfold build_kernel_entry expectedKernelPte64
   cases mode
   case Unmap =>
     step*
   all_goals
     step*
-    refine ⟨?_, fun _ => ⟨?_, ?_, ?_, ?_⟩⟩
+    refine ⟨?_, ?_, fun _ => ⟨?_, ?_, ?_, ?_⟩⟩
+    · simp only [*]; bv_decide
     · simp only [*]; bv_decide
     · simp only [*]; bv_decide
     · simp only [*]; bv_decide
@@ -177,6 +189,7 @@ theorem build_kernel_entry_e32_spec (ppage : Std.U64) (mode : arch_abi.KernelMap
 
 theorem build_kernel_entry_e64_spec (ppage : Std.U64) (mode : arch_abi.KernelMapMode) :
     build_kernel_entry Entry64.Insts.Paging_coreEntry ppage mode ⦃ e =>
+      e.bv = expectedKernelPte64 ppage.bv mode ∧
       (e.bv &&& 0x4#64) = 0#64 ∧
       (mode ≠ .Unmap →
         (e.bv &&& 0x1#64) = 0x1#64 ∧
@@ -184,13 +197,15 @@ theorem build_kernel_entry_e64_spec (ppage : Std.U64) (mode : arch_abi.KernelMap
         (e.bv &&& 0x800#64) = 0x800#64 ∧
         (ppage.bv < 0x100_0000_0000#64 →
           ((e.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) = ppage.bv)) ⦄ := by
-  unfold build_kernel_entry
+  unfold build_kernel_entry expectedKernelPte64
   cases mode
   case Unmap =>
     step*
+    subst_vars; simp [*]
   all_goals
     step*
-    refine ⟨?_, fun _ => ⟨?_, ?_, ?_, ?_⟩⟩
+    refine ⟨?_, ?_, fun _ => ⟨?_, ?_, ?_, ?_⟩⟩
+    · subst_vars; simp only [*]; bv_decide
     · subst_vars; simp only [*]; bv_decide
     · subst_vars; simp only [*]; bv_decide
     · subst_vars; simp only [*]; bv_decide

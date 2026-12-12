@@ -4,6 +4,7 @@ import X86.KernelHalf
 import X86.TrapClassify
 import X86.Ring0Trap
 import X86.PagingIsolation
+import X86.LowMmu
 import X86.LowCowResume
 import X86.ModeAlignment
 import X86.TrapGlue
@@ -101,6 +102,16 @@ run_meta do
     ``X86.PagingIsolation.clear_hw_writable_e64_leaf_word_safe,
     ``X86.PagingIsolation.build_kernel_entry_e64_leaf_word_safe,
     ``X86.PagingIsolation.ring0_paging_preserves_inv,
+    ``X86.LowMmu.build_kernel_entry_e32_spec,
+    ``X86.LowMmu.build_kernel_entry_e64_spec,
+    ``X86.LowMmu.harden_kernel_e32_spec,
+    ``X86.LowMmu.harden_kernel_e64_spec,
+    ``X86.LowMmu.cow_entry_e32_core_spec,
+    ``X86.LowMmu.cow_entry_e64_core_spec,
+    ``X86.LowMmu.fork_e32_core_spec,
+    ``X86.LowMmu.fork_e64_core_spec,
+    ``X86.LowMmu.free_user_e32_core_spec,
+    ``X86.LowMmu.free_user_e64_core_spec,
     ``X86.BootProofs.functionalBoot_establishes_resumeSafe,
     ``X86.BootProofs.functionalBootFrom_implies_resumeSafe,
     ``X86.BootProofs.functionalBootFrom_inhabited,
