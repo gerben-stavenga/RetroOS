@@ -1,5 +1,6 @@
 import ArchAbi.MappingProofs
 import ArchAbi.Headline
+import X86.SystemIsolation
 
 /-!
   RetroOS `arch-x86` Explicit Trusted Computing Base (Axioms)
@@ -57,6 +58,21 @@ axiom X86RearrangeBackend.toModel : X86RearrangeBackend → ArchAbi.MappingProof
 axiom x86_rearrange_conforms :
   ArchAbi.MappingProofs.RearrangeConformsBody X86RearrangeBackend X86RearrangeBackend.inst
     X86RearrangeBackend.toModel
+
+/-- Shared `arch-x86` Ring-0 trap dispatcher (`arch-x86/src/glue/`), used by
+    both bare metal (`arch-metal`) and hosted KVM (`arch-interp`). -/
+axiom x86Ring0Dispatch : X86.UnifiedCpuIsolation.UnifiedCpuState → Nat → X86.SystemIsolation.Ring0Outcome
+
+/-- **AXIOM 3a (Shared `arch-x86` Ring-0 Resume & Paging Glue Conformance)**:
+    For any valid boot configuration `(kf, vb, kcs, uis)`, when `arch-x86`'s
+    ring-0 dispatcher resumes ring 3 itself (`.resume`) or executes a paging
+    transition (`.viaPaging`), its unproved glue obeys the effect side
+    conditions (`EffectsAllowed` / `PagingEffectsAllowed`) and leaves through
+    the extracted `guest_exit_core`, which admits the frame.
+    Both `Metal` and `Kvm` inherit this directly from `X86`. -/
+axiom x86_ring0_resume_conforms :
+  ∀ (kf : BitVec 64 → Prop) (vb : BitVec 32) (kcs uis : BitVec 16),
+    X86.SystemIsolation.Ax3aBody kf vb kcs uis x86Ring0Dispatch
 
 /-- **Unconditional** `ReserveZero` correctness on `X86EditBackend`.
     `#print axioms` on this theorem explicitly reports `x86_edit_range_conforms`. -/
@@ -137,7 +153,11 @@ theorem x86_trustbase_axioms_satisfiable :
        (freshFrame : Nat → page_entry.PhysicalFrame),
       ArchAbi.MappingProofs.EditConformsBody B inst toModel freshFrame) ∧
     (∃ (B : Type) (inst : mapping.Rearrange B) (toModel : B → ArchAbi.MappingProofs.RearrangeModel),
-      ArchAbi.MappingProofs.RearrangeConformsBody B inst toModel) :=
-  ArchAbi.MappingProofs.mapping_contracts_satisfiable
+      ArchAbi.MappingProofs.RearrangeConformsBody B inst toModel) ∧
+    (∃ (dispatch : X86.UnifiedCpuIsolation.UnifiedCpuState → Nat → X86.SystemIsolation.Ring0Outcome),
+      ∀ kf vb kcs uis, X86.SystemIsolation.Ax3aBody kf vb kcs uis dispatch) := by
+  have ⟨h1, h2⟩ := ArchAbi.MappingProofs.mapping_contracts_satisfiable
+  exact ⟨h1, h2, ⟨fun c _ => .viaKernel c, fun _ _ _ _ =>
+    ⟨(fun _ _ _ _ _ _ _ _ hd => nomatch hd), (fun _ _ _ _ _ _ _ _ hd => nomatch hd)⟩⟩⟩
 
 end X86.TrustBase

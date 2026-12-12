@@ -32,8 +32,8 @@ private def bootRing3 : List Name :=
    ``Metal.TrustBase.boot_idt_gp_pf_safe]
 
 private def ring0Handler : List Name :=
-  [``Metal.TrustBase.ring0Dispatch,
-   ``Metal.TrustBase.ring0_resume_conforms,
+  [``X86.TrustBase.x86Ring0Dispatch,
+   ``X86.TrustBase.x86_ring0_resume_conforms,
    ``Metal.TrustBase.ring0_kernel_path_preserves_ring3_inv]
 
 private def bootSupply : List Name :=
@@ -73,13 +73,13 @@ def config : Config where
      ``X86.SupplyRefinement.SupplyMetalCoupling,
      ``X86.MetalMachine.MetalInv,
      ``ArchAbi.Invariant.ValidState,
-     ``Metal.TrustBase.Ax1Body,
-     ``Metal.TrustBase.Ax2Body,
-     ``Metal.TrustBase.Ax3aBody,
-     ``Metal.TrustBase.Ax3bBody,
-     ``Metal.TrustBase.ResumeSafe,
-     ``Metal.TrustBase.Ax4Body,
-     ``Metal.TrustBase.Ax5Body]
+     ``X86.SystemIsolation.Ax1Body,
+     ``X86.SystemIsolation.Ax2Body,
+     ``X86.SystemIsolation.Ax3aBody,
+     ``X86.SystemIsolation.Ax3bBody,
+     ``X86.SystemIsolation.ResumeSafe,
+     ``X86.SystemIsolation.Ax4Body,
+     ``X86.SystemIsolation.Ax5Body]
 
 run_meta runAudit config
 
