@@ -9,6 +9,7 @@ import X86.ModeAlignment
 import X86.TrapGlue
 import X86.AbiInstance
 import X86.SupplyRefinement
+import X86.TrustBase
 
 /-!
   RetroOS `arch-x86` Compile-Time Axiom Audit (`Audit.lean`)
@@ -24,15 +25,32 @@ open Lean ArchAbi.AuditLib
 
 namespace X86.Audit
 
+private def editBackend : List Name :=
+  [``X86.TrustBase.X86EditBackend,
+   ``X86.TrustBase.X86EditBackend.inst,
+   ``X86.TrustBase.X86EditBackend.toModel,
+   ``X86.TrustBase.X86EditBackend.freshFrame,
+   ``X86.TrustBase.x86_edit_range_conforms]
+
+private def rearrangeBackend : List Name :=
+  [``X86.TrustBase.X86RearrangeBackend,
+   ``X86.TrustBase.X86RearrangeBackend.inst,
+   ``X86.TrustBase.X86RearrangeBackend.toModel,
+   ``X86.TrustBase.x86_rearrange_conforms]
+
 def config : Config where
-  scanModules := [`X86.KernelHalf, `X86.TrapClassify, `X86.Ring0Trap]
+  scanModules := [`X86.TrustBase, `X86.KernelHalf, `X86.TrapClassify, `X86.Ring0Trap]
   headlines :=
-    [{ decl := ``X86.KernelHalf.kernel_half_isolated_e32 },
+    [{ decl := ``X86.TrustBase.x86_edit_range_reserve_zero,
+       axioms := editBackend },
+     { decl := ``X86.TrustBase.x86_rearrange_alias_memmove_safe,
+       axioms := rearrangeBackend },
+     { decl := ``X86.KernelHalf.kernel_half_isolated_e32 },
      { decl := ``X86.KernelHalf.kernel_half_isolated_e64 },
      { decl := ``X86.KernelHalf.ring1_window_spec },
      { decl := ``X86.TrapClassify.route_guest_trap_spec },
      { decl := ``X86.Ring0Trap.guest_exit_core_spec }]
-  witnesses := []
+  witnesses := [``X86.TrustBase.x86_trustbase_axioms_satisfiable]
   deniedInHypotheses :=
     [``X86.UnifiedCpuIsolation.UnifiedRing3Inv,
      ``X86.Ring3Isolation.RetroosRing3Inv,
@@ -43,7 +61,9 @@ def config : Config where
      ``X86.HardwareBridge.Long4LeafPathWF,
      ``X86.SupplyRefinement.SupplyMetalCoupling,
      ``X86.MetalMachine.MetalInv,
-     ``ArchAbi.Invariant.ValidState]
+     ``ArchAbi.Invariant.ValidState,
+     ``ArchAbi.MappingProofs.EditConformsBody,
+     ``ArchAbi.MappingProofs.RearrangeConformsBody]
 
 run_meta runAudit config
 

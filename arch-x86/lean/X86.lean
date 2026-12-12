@@ -24,4 +24,5 @@ import X86.PagingIsolation
 import X86.KernelHalf
 import X86.TrapClassify
 import X86.TrapGlue
+import X86.TrustBase
 import X86.Audit

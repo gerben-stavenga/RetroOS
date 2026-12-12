@@ -48,19 +48,6 @@ private def bootCow : List Name :=
    ``Metal.TrustBase.bootedCowMetal,
    ``Metal.TrustBase.boot_establishes_cow_coupling]
 
-private def editBackend : List Name :=
-  [``Metal.TrustBase.MetalEditBackend,
-   ``Metal.TrustBase.MetalEditBackend.inst,
-   ``Metal.TrustBase.MetalEditBackend.toModel,
-   ``Metal.TrustBase.MetalEditBackend.freshFrame,
-   ``Metal.TrustBase.metal_edit_range_conforms]
-
-private def rearrangeBackend : List Name :=
-  [``Metal.TrustBase.MetalRearrangeBackend,
-   ``Metal.TrustBase.MetalRearrangeBackend.inst,
-   ``Metal.TrustBase.MetalRearrangeBackend.toModel,
-   ``Metal.TrustBase.metal_rearrange_conforms]
-
 def config : Config where
   scanModules := [`Metal.TrustBase]
   headlines :=
@@ -73,11 +60,7 @@ def config : Config where
      { decl := ``Metal.TrustBase.retroos_teardown_zero_leak_unconditional,
        axioms := bootSupply },
      { decl := ``Metal.TrustBase.retroos_cow_pf_resume_long64_from_boot,
-       axioms := bootCow },
-     { decl := ``Metal.TrustBase.metal_edit_range_reserve_zero,
-       axioms := editBackend },
-     { decl := ``Metal.TrustBase.metal_rearrange_alias_memmove_safe,
-       axioms := rearrangeBackend }]
+       axioms := bootCow }]
   witnesses := [``Metal.TrustBase.all_axioms_satisfiable]
   deniedInHypotheses :=
     [``X86.UnifiedCpuIsolation.UnifiedRing3Inv,
@@ -96,9 +79,7 @@ def config : Config where
      ``Metal.TrustBase.Ax3bBody,
      ``Metal.TrustBase.ResumeSafe,
      ``Metal.TrustBase.Ax4Body,
-     ``Metal.TrustBase.Ax5Body,
-     ``ArchAbi.MappingProofs.EditConformsBody,
-     ``ArchAbi.MappingProofs.RearrangeConformsBody]
+     ``Metal.TrustBase.Ax5Body]
 
 run_meta runAudit config
 
