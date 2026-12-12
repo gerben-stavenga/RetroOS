@@ -113,13 +113,35 @@ pub mod eflags {
 /// meaning.
 pub const MAP_MMIO: u64 = 1 << 10;
 
+/// Cacheability / presence mode for privileged kernel-window physical mappings.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum KernelMapMode {
+    /// Normal cacheable borrowed RAM.
+    Cacheable = 0,
+    /// Uncached MMIO / DMA (hardware PCD).
+    Uncached = 1,
+    /// Write-combining linear framebuffer (hardware PAT leaf bit).
+    WriteCombine = 2,
+    /// Non-present slot (tears down a kernel-window mapping).
+    Unmap = 3,
+}
+
+impl KernelMapMode {
+    pub const fn from_u32(v: u32) -> Option<Self> {
+        match v {
+            0 => Some(Self::Cacheable),
+            1 => Some(Self::Uncached),
+            2 => Some(Self::WriteCombine),
+            3 => Some(Self::Unmap),
+            _ => None,
+        }
+    }
+}
+
 /// Legacy physical-window flag: disable caching for a present physical-device
 /// mapping. This is the safe baseline for BARs and linear framebuffers.
 pub const MAP_PHYS_CACHE_DISABLE: u64 = 1 << 4;
-
-/// Legacy physical-window flag: request write-combining (PAT leaf bit 7) for a
-/// present linear framebuffer mapping.
-pub const MAP_PHYS_WRITE_COMBINE: u64 = 1 << 7;
 
 /// Legacy physical-window flag: the mapped physical frames are externally
 /// owned and must not be returned to RetroOS's page allocator on unmap,

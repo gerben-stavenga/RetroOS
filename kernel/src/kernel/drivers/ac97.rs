@@ -50,7 +50,6 @@ const PO_CR_RESET: u8 = 0x02;
 /// Kernel VA we steal from the low-mem identity window (over phys
 /// `0xC0000`, the dead upper-memory area) to map the channel buffer.
 const DMA_WIN_VA: usize = crate::LOW_MEM_BASE + 0xC_0000;
-const PTE_CACHE_DISABLE: u64 = 1 << 4;
 
 const BDL_BYTES: usize = 0x1000; // first page of the buffer holds the BDL
 const NUM_BUF: usize = 32;
@@ -157,7 +156,7 @@ fn bring_up<A: crate::Core>(machine: &mut A, bus: u8, dev: u8, func: u8) -> Opti
     if phys_page == 0 {
         return None;
     }
-    crate::kernel::platform::map_kernel_physical(DMA_WIN_VA >> 12, pages, phys_page, PTE_CACHE_DISABLE);
+    crate::kernel::platform::map_kernel_physical(DMA_WIN_VA >> 12, pages, phys_page, arch_abi::KernelMapMode::Uncached);
     let dma_phys = (phys_page * 0x1000) as u32;
 
     let mut d = Ac97 {

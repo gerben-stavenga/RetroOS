@@ -44,7 +44,6 @@ const DMA5_MODE_AUTO_READ: u8 = 0x59;
 // Keep the entire 128 KiB ISA channel alias clear of HDA's BAR at C0000 and
 // its DMA ring at C8000..D1FFF. Both may be live on an SB + HDA machine.
 const DMA_WIN_VA: usize = crate::LOW_MEM_BASE + 0xD_8000;
-const PTE_CACHE_DISABLE: u64 = 1 << 4;
 // ── ring geometry ───────────────────────────────────────────────────────────
 const BUF_BYTES: usize = 0x800;
 const BUF_FRAMES: usize = BUF_BYTES / core::mem::size_of::<crate::kernel::sound::Frame>();
@@ -378,7 +377,7 @@ pub fn zero_channel_buf(card: &Sb16, chan: u8) {
     }
     // 64 KB window on an 8-bit channel, 128 KB on a 16-bit one.
     let (pages, fill) = if chan >= 4 { (32usize, 0x00u8) } else { (16usize, 0x80u8) };
-    crate::kernel::platform::map_kernel_physical(DMA_WIN_VA >> 12, pages, page, PTE_CACHE_DISABLE);
+    crate::kernel::platform::map_kernel_physical(DMA_WIN_VA >> 12, pages, page, arch_abi::KernelMapMode::Uncached);
     unsafe { core::ptr::write_bytes(DMA_WIN_VA as *mut u8, fill, pages * 0x1000) };
 }
 
@@ -418,7 +417,7 @@ fn open_ring<A: crate::Core>(machine: &mut A, card: &Sb16) -> Option<u32> {
         return None;
     }
     let pages = RING_BYTES.div_ceil(0x1000);
-    crate::kernel::platform::map_kernel_physical(DMA_WIN_VA >> 12, pages, phys_page, PTE_CACHE_DISABLE);
+    crate::kernel::platform::map_kernel_physical(DMA_WIN_VA >> 12, pages, phys_page, arch_abi::KernelMapMode::Uncached);
     let dma_phys = (phys_page * 0x1000) as u32;
 
     // Start from silence so the first auto-init lap before prime isn't garbage.

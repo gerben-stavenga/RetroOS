@@ -150,47 +150,52 @@ private theorem root_base_pae :
 -- 1. Privileged Kernel Entry Construction (`USER = 0`, `FOREIGN = 1`)
 -- ============================================================================
 
-theorem build_kernel_entry_e32_spec (ppage extra_flags : Std.U64) (is_mmio : Bool) :
-    build_kernel_entry Entry32.Insts.Paging_coreEntry ppage extra_flags is_mmio ⦃ e =>
+@[step] private theorem flags_WRITE_COMBINE_spec : flags.WRITE_COMBINE ⦃ v => v.bv = 0x80#64 ⦄ := by
+  unfold flags.WRITE_COMBINE; step*
+
+theorem build_kernel_entry_e32_spec (ppage : Std.U64) (mode : arch_abi.KernelMapMode) :
+    build_kernel_entry Entry32.Insts.Paging_coreEntry ppage mode ⦃ e =>
       (e.bv &&& 0x4#32) = 0#32 ∧
-      (is_mmio = false →
+      (mode ≠ .Unmap →
         (e.bv &&& 0x1#32) = 0x1#32 ∧
         (e.bv &&& 0x2#32) = 0x2#32 ∧
-        (e.bv &&& 0x800#32) = 0x800#32) ⦄ := by
+        (e.bv &&& 0x800#32) = 0x800#32 ∧
+        (ppage.bv < 0x10_0000#64 →
+          ((e.bv &&& 0xFFFF_F000#32) >>> 12) = BitVec.setWidth 32 ppage.bv)) ⦄ := by
   unfold build_kernel_entry
-  cases is_mmio with
-  | true =>
-    simp only [↓reduceIte]
+  cases mode
+  case Unmap =>
     step*
-  | false =>
-    simp only [Bool.false_eq_true, ↓reduceIte]
+  all_goals
     step*
-    refine ⟨?_, ?_, ?_, ?_⟩
-    · simp only [UScalar.bv_not, *]; bv_decide
-    · simp only [UScalar.bv_not, *]; bv_decide
-    · simp only [UScalar.bv_not, *]; bv_decide
-    · simp only [UScalar.bv_not, *]; bv_decide
+    refine ⟨?_, fun _ => ⟨?_, ?_, ?_, ?_⟩⟩
+    · simp only [*]; bv_decide
+    · simp only [*]; bv_decide
+    · simp only [*]; bv_decide
+    · simp only [*]; bv_decide
+    · intro hphys; simp only [*]; clear * - hphys; bv_decide
 
-theorem build_kernel_entry_e64_spec (ppage extra_flags : Std.U64) (is_mmio : Bool) :
-    build_kernel_entry Entry64.Insts.Paging_coreEntry ppage extra_flags is_mmio ⦃ e =>
+theorem build_kernel_entry_e64_spec (ppage : Std.U64) (mode : arch_abi.KernelMapMode) :
+    build_kernel_entry Entry64.Insts.Paging_coreEntry ppage mode ⦃ e =>
       (e.bv &&& 0x4#64) = 0#64 ∧
-      (is_mmio = false →
+      (mode ≠ .Unmap →
         (e.bv &&& 0x1#64) = 0x1#64 ∧
         (e.bv &&& 0x2#64) = 0x2#64 ∧
-        (e.bv &&& 0x800#64) = 0x800#64) ⦄ := by
+        (e.bv &&& 0x800#64) = 0x800#64 ∧
+        (ppage.bv < 0x100_0000_0000#64 →
+          ((e.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) = ppage.bv)) ⦄ := by
   unfold build_kernel_entry
-  cases is_mmio with
-  | true =>
-    simp only [↓reduceIte]
+  cases mode
+  case Unmap =>
     step*
-  | false =>
-    simp only [Bool.false_eq_true, ↓reduceIte]
+  all_goals
     step*
-    refine ⟨?_, ?_, ?_, ?_⟩
-    · subst_vars; simp only [UScalar.bv_not, *]; bv_decide
-    · subst_vars; simp only [UScalar.bv_not, *]; bv_decide
-    · subst_vars; simp only [UScalar.bv_not, *]; bv_decide
-    · subst_vars; simp only [UScalar.bv_not, *]; bv_decide
+    refine ⟨?_, fun _ => ⟨?_, ?_, ?_, ?_⟩⟩
+    · subst_vars; simp only [*]; bv_decide
+    · subst_vars; simp only [*]; bv_decide
+    · subst_vars; simp only [*]; bv_decide
+    · subst_vars; simp only [*]; bv_decide
+    · intro hphys; subst_vars; simp only [*]; clear * - hphys; bv_decide
 
 -- ============================================================================
 -- 2. Kernel W^X Hardening (`harden_kernel_e32` / `harden_kernel_e64`)

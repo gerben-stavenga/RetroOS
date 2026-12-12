@@ -132,7 +132,12 @@ pub fn arch_load_ldt(ldt: &[u64]) {
 }
 
 /// Map a range of physical pages into kernel virtual space.
-pub fn arch_map_kernel_physical(vpage_start: usize, num_pages: usize, ppage_start: u64, flags: u64) {
+pub fn arch_map_kernel_physical(
+    vpage_start: usize,
+    num_pages: usize,
+    ppage_start: u64,
+    mode: arch_abi::KernelMapMode,
+) {
     unsafe {
         trap5(
             crate::arch_call::MAP_KERNEL_PHYSICAL as u32,
@@ -140,7 +145,7 @@ pub fn arch_map_kernel_physical(vpage_start: usize, num_pages: usize, ppage_star
             num_pages as u32,
             ppage_start as u32,
             (ppage_start >> 32) as u32,
-            flags as u32,
+            mode as u32,
         );
     }
 }

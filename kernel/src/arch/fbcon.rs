@@ -160,7 +160,7 @@ pub fn init(info: &arch::MultibootInfo, screen: &mut lib::term::Term) {
             arch::FB_WINDOW_BASE / PAGE_SIZE,
             pages,
             addr / PAGE_SIZE as u64,
-            arch_abi::MAP_PHYS_CACHE_DISABLE,
+            arch_abi::KernelMapMode::Uncached,
         );
         let base = arch::FB_WINDOW_BASE + (addr & (PAGE_SIZE as u64 - 1)) as usize;
         unsafe {
@@ -225,7 +225,7 @@ pub fn init(info: &arch::MultibootInfo, screen: &mut lib::term::Term) {
         arch::FB_WINDOW_BASE / PAGE_SIZE,
         pages,
         ppage,
-        policy.flags,
+        policy.mode,
     );
 
     lib::compact_screenln!(screen, "fbcon: format accepted, native_blit={}", format.is_native());
@@ -263,7 +263,7 @@ pub fn init(info: &arch::MultibootInfo, screen: &mut lib::term::Term) {
         (arch::LOW_MEM_BASE + 0xB8000) / PAGE_SIZE,
         8,
         aperture,
-        arch_abi::MAP_PHYS_FOREIGN,
+        arch_abi::KernelMapMode::Cacheable,
     );
     // alloc_contig doesn't zero — blank the text aperture (space, light-gray on
     // black) so the first flush renders a clean screen, not leftover RAM.

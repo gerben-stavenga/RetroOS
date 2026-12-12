@@ -144,7 +144,7 @@ pub(crate) fn map_mmio_page(va: usize, phys: u64) {
     crate::paging::map_kernel_page(
         va / crate::paging::PAGE_SIZE,
         phys / crate::paging::PAGE_SIZE as u64,
-        arch_abi::MAP_PHYS_CACHE_DISABLE,
+        arch_abi::KernelMapMode::Uncached,
     );
 }
 

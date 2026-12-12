@@ -16,6 +16,9 @@ pub(crate) mod flags {
     pub const CACHE_DISABLE: u64 = 1 << 4;
     pub const ACCESSED: u64 = 1 << 5;
     pub const DIRTY: u64 = 1 << 6;
+    /// Leaf-PTE PAT bit (bit 7 in a 4 KB PTE). With PWT/PCD clear it selects
+    /// PAT entry 4, which `enable_wc_pat` programs to Write-Combining.
+    pub const WRITE_COMBINE: u64 = 1 << 7;
     /// Software read-only flag - page is semantically read-only.
     /// When set, page can never become writable (e.g., .text, .rodata).
     /// When clear (default), page is semantically writable.
@@ -880,12 +883,13 @@ pub(crate) fn harden_kernel<E: Entry, H: TlbOps>(
 }
 
 /// Generic privileged kernel physical mapping entry (`USER = 0`, `FOREIGN = 1`).
-fn build_kernel_entry<E: Entry>(ppage: u64, extra_flags: u64, is_mmio: bool) -> E {
-    if is_mmio {
-        E::from_raw(flags::CACHE_DISABLE)
-    } else {
-        let safe_flags = (extra_flags | flags::FOREIGN) & !flags::USER;
-        E::from_raw(((ppage << 12) | flags::PRESENT | flags::READ_WRITE) | safe_flags)
+fn build_kernel_entry<E: Entry>(ppage: u64, mode: arch_abi::KernelMapMode) -> E {
+    let base = (ppage << 12) | flags::PRESENT | flags::READ_WRITE | flags::FOREIGN;
+    match mode {
+        arch_abi::KernelMapMode::Unmap => E::from_raw(flags::CACHE_DISABLE),
+        arch_abi::KernelMapMode::Cacheable => E::from_raw(base),
+        arch_abi::KernelMapMode::Uncached => E::from_raw(base | flags::CACHE_DISABLE),
+        arch_abi::KernelMapMode::WriteCombine => E::from_raw(base | flags::WRITE_COMBINE),
     }
 }
 
@@ -1159,14 +1163,12 @@ pub(crate) fn map_kernel_physical<E: Entry, H: KernelMapOps<E>>(
     vpage: usize,
     count: usize,
     ppage: u64,
-    extra_flags: u64,
+    mode: arch_abi::KernelMapMode,
 ) -> bool {
-    let extra = (extra_flags | flags::FOREIGN) & !flags::USER;
-    let mmio = (extra & arch_abi::MAP_MMIO) != 0;
     let mut ok = true;
     let mut i: usize = 0;
     while i < count && ok {
-        let incoming = build_kernel_entry::<E>(ppage + i as u64, extra, mmio);
+        let incoming = build_kernel_entry::<E>(ppage + i as u64, mode);
         if let Some(w) = kernel_leaf::<E>(vpage + i, incoming.raw()) {
             replace_kernel(hw, w);
         } else {

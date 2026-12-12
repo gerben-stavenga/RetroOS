@@ -40,7 +40,6 @@
 
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-const PTE_CACHE_DISABLE: u64 = 1 << 4;
 
 // ── Stolen kernel VAs (dead UMA slice of the low-mem identity window) ─────────
 /// HDA register BAR window (controller regs + stream descriptors, ≤ 16 KB).
@@ -616,7 +615,7 @@ fn bring_up<A: crate::Core>(machine: &mut A, bus: u8, dev: u8, func: u8) -> Opti
         BAR_WIN_VA >> 12,
         BAR_PAGES,
         bar_phys >> 12,
-        PTE_CACHE_DISABLE,
+        arch_abi::KernelMapMode::Uncached,
     );
     BAR_MAPPED.store(true, core::sync::atomic::Ordering::Relaxed);
     stop_controller_dma();
@@ -633,7 +632,7 @@ fn bring_up<A: crate::Core>(machine: &mut A, bus: u8, dev: u8, func: u8) -> Opti
         crate::compact_println!("hda: {:02x}:{:02x}.{} failed: no DMA buffer", bus, dev, func);
         return None;
     }
-    crate::kernel::platform::map_kernel_physical(DMA_WIN_VA >> 12, DMA_PAGES, phys_page, PTE_CACHE_DISABLE);
+    crate::kernel::platform::map_kernel_physical(DMA_WIN_VA >> 12, DMA_PAGES, phys_page, arch_abi::KernelMapMode::Uncached);
     let dma_phys = (phys_page * 0x1000) as u32;
 
     let mut d = Hda {

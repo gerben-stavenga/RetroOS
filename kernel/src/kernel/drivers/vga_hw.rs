@@ -725,7 +725,7 @@ pub(crate) fn map_linear_framebuffer(
     assert!(offset.checked_add(len).is_some_and(|end| end <= pages * crate::PAGE_SIZE));
     crate::kernel::platform::map_kernel_physical(
         arch_abi::FB_WINDOW_BASE / crate::PAGE_SIZE, pages,
-        u64::from(physical) / crate::PAGE_SIZE as u64, policy.flags,
+        u64::from(physical) / crate::PAGE_SIZE as u64, policy.mode,
     );
     unsafe { FramebufferMemory::mapped(arch_abi::FB_WINDOW_BASE + offset, len, policy.wide) }
 }
@@ -741,7 +741,7 @@ pub(crate) fn transfer_linear_vbe(
     let pages = (offset + bytes).div_ceil(crate::PAGE_SIZE);
     let storage = map_linear_framebuffer(cap, mode.physical_base, offset, pages, bytes,
         crate::kernel::platform::FramebufferMapPolicy {
-            flags: arch_abi::MAP_PHYS_CACHE_DISABLE | arch_abi::MAP_PHYS_FOREIGN,
+            mode: arch_abi::KernelMapMode::Uncached,
             wide: false,
             slow: false,
         });

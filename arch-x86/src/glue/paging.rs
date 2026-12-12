@@ -1222,15 +1222,15 @@ pub(crate) fn map_heap_page(address: usize, frame: u64, table: u64) -> bool {
 }
 
 /// Install one page of a privileged physical window.
-pub fn map_kernel_page(vpage: usize, ppage: u64, flags: u64) { map_kernel_physical(vpage, 1, ppage, flags); }
+pub fn map_kernel_page(vpage: usize, ppage: u64, mode: arch_abi::KernelMapMode) { map_kernel_physical(vpage, 1, ppage, mode); }
 
 /// Install borrowed physical storage in a privileged window.
-pub fn map_kernel_physical(vpage: usize, count: usize, ppage: u64, extra_flags: u64) {
+pub fn map_kernel_physical(vpage: usize, count: usize, ppage: u64, mode: arch_abi::KernelMapMode) {
     let _paging = PagingGuard::lock();
     assert!(vpage >= 0xc0000000 / PAGE_SIZE);
     let ok = match entries() {
-        Entries::E32(e) => crate::paging::map_kernel_physical(&mut KernelMapHw { entries: e }, vpage, count, ppage, extra_flags),
-        Entries::E64(e) => crate::paging::map_kernel_physical(&mut KernelMapHw { entries: e }, vpage, count, ppage, extra_flags),
+        Entries::E32(e) => crate::paging::map_kernel_physical(&mut KernelMapHw { entries: e }, vpage, count, ppage, mode),
+        Entries::E64(e) => crate::paging::map_kernel_physical(&mut KernelMapHw { entries: e }, vpage, count, ppage, mode),
     };
     assert!(ok, "map_kernel_physical outside kernel half");
 }

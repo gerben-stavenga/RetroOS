@@ -117,7 +117,7 @@ impl Mmio {
             base >> 12,
             pages,
             phys >> 12,
-            arch_abi::MAP_PHYS_CACHE_DISABLE,
+            arch_abi::KernelMapMode::Uncached,
         );
         Some(Self {
             base: base + offset,

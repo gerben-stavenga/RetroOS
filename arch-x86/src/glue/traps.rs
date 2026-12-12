@@ -249,13 +249,14 @@ pub(crate) fn arch_dispatch(regs: &mut KernelCall) -> CallOutcome {
             // 64-bit physical page: low 32 in EBX, high 32 in ESI (firmware can
             // place an NVMe BAR above 4 GB on a wide-MAXPHYADDR CPU).
             let ppage_start = (regs.rbx as u32 as u64) | ((regs.rsi as u32 as u64) << 32);
-            let flags = regs.rdi;
+            let mode = arch_abi::KernelMapMode::from_u32(regs.rdi as u32)
+                .expect("MAP_KERNEL_PHYSICAL invalid KernelMapMode");
             // Ring 1 may only remap its physical windows, never the image,
             // heap, APIC pages or page tables (proved disjoint in
             // RetroosPaging/KernelHalf.lean).
             assert!(crate::paging::ring1_window(vpage_start, num_pages),
                 "MAP_KERNEL_PHYSICAL outside the ring-1 physical windows");
-            paging::map_kernel_physical(vpage_start, num_pages, ppage_start, flags);
+            paging::map_kernel_physical(vpage_start, num_pages, ppage_start, mode);
         }
         // HALT: the ring-1 kernel cannot `hlt` (CPL-0-only, #GPs); panic and
         // shutdown funnel here to die quietly at ring 0.

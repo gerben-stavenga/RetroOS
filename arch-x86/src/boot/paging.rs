@@ -25,7 +25,7 @@ pub fn reserve_boot_pages(
     }
     for i in 0..pages {
         let frame = alloc_frame()?;
-        map_kernel_page(va / PAGE_SIZE + i, frame, 0);
+        map_kernel_page(va / PAGE_SIZE + i, frame, arch_abi::KernelMapMode::Cacheable);
     }
     unsafe { core::ptr::write_bytes(va as *mut u8, 0, bytes); }
     HEAP_LIMIT.store(new_limit, core::sync::atomic::Ordering::Release);

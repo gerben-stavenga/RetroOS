@@ -417,6 +417,9 @@ theorem kernel_leaf_e64_is_leaf_word_safe
 @[step] private theorem flags_CACHE_DISABLE_spec : paging_core.flags.CACHE_DISABLE ⦃ v => v.bv = 0x10#64 ⦄ := by
   unfold paging_core.flags.CACHE_DISABLE; step*
 
+@[step] private theorem flags_WRITE_COMBINE_spec : paging_core.flags.WRITE_COMBINE ⦃ v => v.bv = 0x80#64 ⦄ := by
+  unfold paging_core.flags.WRITE_COMBINE; step*
+
 set_option allowUnsafeReducibility true in
 attribute [local semireducible]
   paging_core.Entry64.Insts.Paging_coreEntry paging_core.Entry32.Insts.Paging_coreEntry
@@ -447,29 +450,20 @@ theorem clear_hw_writable_e64_leaf_word_safe
     has `USER = 0`, so it is ALWAYS `LeafWordSafe`. -/
 theorem build_kernel_entry_e64_leaf_word_safe
     (cpu : UnifiedCpuState) (kernelFrames : BitVec 64 → Prop)
-    (ppage extra_flags : Std.U64) (is_mmio : Bool)
+    (ppage : Std.U64) (mode : paging_core.arch_abi.KernelMapMode)
     (hmode : cpu.pagingMode = .pae32 ∨ cpu.pagingMode = .long64) :
-    paging_core.build_kernel_entry paging_core.Entry64.Insts.Paging_coreEntry ppage extra_flags is_mmio ⦃ e =>
+    paging_core.build_kernel_entry paging_core.Entry64.Insts.Paging_coreEntry ppage mode ⦃ e =>
       LeafWordSafe cpu kernelFrames e.bv ⦄ := by
   unfold paging_core.build_kernel_entry
   dsimp only [paging_core.Entry64.Insts.Paging_coreEntry]
-  cases is_mmio
-  · simp only [Bool.false_eq_true, ↓reduceIte]
-    step*
-    have huser0 : (e.bv &&& 0x4#64) = 0#64 := by
-      subst_vars; simp only [UScalar.bv_not, *]
-      bv_decide
-    rcases hmode with hm | hm <;>
-      simp only [LeafWordSafe, hm, checkPerm64, userWrite, huser0] <;>
-      intro h <;> simp at h
-  · simp only [↓reduceIte]
+  cases mode <;> (
     step*
     have huser0 : (e.bv &&& 0x4#64) = 0#64 := by
       subst_vars; simp only [*]
       bv_decide
     rcases hmode with hm | hm <;>
       simp only [LeafWordSafe, hm, checkPerm64, userWrite, huser0] <;>
-      intro h <;> simp at h
+      intro h <;> simp at h)
 
 -- ============================================================================
 -- 3b. Non-Leaf Zeroed-Table Install & Clear (`zeroed_table_write_preserves_inv`)

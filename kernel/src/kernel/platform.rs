@@ -742,7 +742,7 @@ pub(crate) fn dma_buffer(
     };
     if prefix != 0 { unsafe { phys_mm::free_phys_contig(raw, prefix); } }
     if suffix != 0 { unsafe { phys_mm::free_phys_contig(page + pages as u64, suffix); } }
-    map_kernel_physical(va >> 12, pages, page, 0);
+    map_kernel_physical(va >> 12, pages, page, arch_abi::KernelMapMode::Cacheable);
     unsafe { core::ptr::write_bytes(va as *mut u8, 0, bytes) };
     Some(Region { va, phys, bytes })
 }
@@ -758,20 +758,20 @@ pub(crate) fn prepare_sb_dma(card: &mut super::drivers::sb16::Sb16) {
 
 /// Privileged device windows belong to platform code, never a user address space.
 /// Hosted platforms have no physical device windows.
-pub(crate) fn map_kernel_physical(vpage: usize, pages: usize, physical: u64, flags: u64) {
+pub(crate) fn map_kernel_physical(vpage: usize, pages: usize, physical: u64, mode: arch_abi::KernelMapMode) {
     assert!(vpage >= 0xc000_0000 / crate::PAGE_SIZE);
     assert!(vpage.checked_add(pages).is_some_and(|end| end <= 1 << 20));
     #[cfg(target_arch = "x86")]
-    crate::arch::map_kernel_physical(vpage, pages, physical, flags);
+    crate::arch::map_kernel_physical(vpage, pages, physical, mode);
     #[cfg(not(target_arch = "x86"))]
     {
-        let _ = (physical, flags);
+        let _ = (physical, mode);
         panic!("physical device windows are unavailable on this platform");
     }
 }
 
 pub(crate) fn unmap_kernel_pages(vpage: usize, pages: usize) {
-    map_kernel_physical(vpage, pages, 0, arch_abi::MAP_MMIO);
+    map_kernel_physical(vpage, pages, 0, arch_abi::KernelMapMode::Unmap);
 }
 
 const TEXT_PAGES: usize = 8;
@@ -1013,7 +1013,7 @@ pub(crate) fn refresh_kernel_mappings() {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FramebufferMapPolicy {
-    pub flags: u64,
+    pub mode: arch_abi::KernelMapMode,
     pub slow: bool,
     pub wide: bool,
 }
@@ -1026,10 +1026,10 @@ pub(crate) fn framebuffer_map_policy() -> FramebufferMapPolicy {
         let hypervisor = cpu.hypervisor();
         let qemu_tcg = cpu.qemu_tcg();
         let wc = crate::arch::wc_pat_enabled();
-        let cache = if wc && !qemu_tcg { arch_abi::MAP_PHYS_WRITE_COMBINE }
-            else { arch_abi::MAP_PHYS_CACHE_DISABLE };
+        let mode = if wc && !qemu_tcg { arch_abi::KernelMapMode::WriteCombine }
+            else { arch_abi::KernelMapMode::Uncached };
         FramebufferMapPolicy {
-            flags: cache | arch_abi::MAP_PHYS_FOREIGN,
+            mode,
             slow: qemu_tcg,
             // The wide blitter needs SSE2, not merely PAT support.
             wide: wc && cpu.sse2() && !hypervisor,
