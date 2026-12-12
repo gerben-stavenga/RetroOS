@@ -11,7 +11,8 @@ const MAX_CPUS: usize = arch::smp::MAX_CORES;
 static MEDIA_START: AtomicBool = AtomicBool::new(false);
 static HAS_WORKER_TIMER: AtomicBool = AtomicBool::new(false);
 
-/// Ring-1 entry point for every AP (called by `arch::boot` after `enter_ring1()`).
+/// Ring-1 entry point for every AP (called by `arch_metal::boot` after `enter_ring1()`).
+#[unsafe(export_name = "retroos_ring1_ap_entry")]
 pub(super) fn ap_entry(id: u32) -> ! {
     if id != 1 {
         while !crate::kernel::parallel::started() {

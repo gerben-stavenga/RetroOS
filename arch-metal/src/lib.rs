@@ -7,6 +7,7 @@
 #![no_std]
 #![feature(sync_unsafe_cell)]
 #![feature(thread_local)]
+#![feature(linkage)]
 
 mod ring1;
 pub mod boot;

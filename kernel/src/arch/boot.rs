@@ -34,24 +34,9 @@ fn log_byte(b: u8) {
     crate::kernel::serial_log::write_byte(b);
 }
 
-/// Assembly entry point called by `arch-metal/src/entry.asm`.
-/// Immediately hands off to `arch::boot::run` (Ring 0), which initializes all
-/// privileged hardware and drops BSP + APs to Ring 1 before entering `kernel_main`
-/// or `smp::ap_entry`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn boot_kernel(core_id: u32, magic: u32, info: *const u8) -> ! {
-    unsafe {
-        arch::boot::run(
-            core_id,
-            magic,
-            info,
-            kernel_main,
-            smp::ap_entry,
-        )
-    }
-}
-
-/// Ring-1 BSP entry point (called by `arch::boot::run` after `enter_ring1()`).
+/// Ring-1 BSP entry point (called by `arch_metal::boot` after `enter_ring1()`).
+/// The kernel never executes in Ring 0.
+#[unsafe(export_name = "retroos_ring1_main")]
 fn kernel_main(handoff: &'static BootHandoff) -> ! {
     let config = prepare_ring1(handoff);
     let mut machine = unsafe { arch::Metal::bind_current() };

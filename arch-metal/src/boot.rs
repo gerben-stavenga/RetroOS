@@ -556,12 +556,33 @@ unsafe fn start_aps(
     (online, apic_ids, has_media)
 }
 
+unsafe extern "Rust" {
+    fn retroos_ring1_main(handoff: &'static BootHandoff) -> !;
+    fn retroos_ring1_ap_entry(core_id: u32) -> !;
+}
+
+/// Assembly entry point called directly by `arch-x86/src/glue/entry.asm`.
+/// Performs all Ring-0 hardware bring-up and drops BSP + APs to Ring 1
+/// before entering the kernel's Ring-1 entry points (`retroos_ring1_main` /
+/// `retroos_ring1_ap_entry`). The kernel never executes in Ring 0.
+#[unsafe(no_mangle)]
+#[linkage = "weak"]
+pub unsafe extern "C" fn boot_kernel(core_id: u32, magic: u32, info: *const u8) -> ! {
+    fn bsp(handoff: &'static BootHandoff) -> ! {
+        unsafe { retroos_ring1_main(handoff) }
+    }
+    fn ap(core_id: u32) -> ! {
+        unsafe { retroos_ring1_ap_entry(core_id) }
+    }
+    unsafe { run(core_id, magic, info, bsp, ap) }
+}
+
 /// Complete Ring-0 bare-metal boot sequence, then drop to Ring 1 on BSP and all
 /// APs before invoking `bsp_entry(&BootHandoff)` or `ap_entry(core_id)`.
 ///
 /// # Safety
 /// Called directly from `entry.asm`'s `boot_kernel(core_id, magic, info)`.
-pub unsafe fn run(
+unsafe fn run(
     core_id: u32,
     magic: u32,
     info: *const u8,
