@@ -1,5 +1,5 @@
 import ArchAbi.AuditLib
-import ArchAbi.TrustBase
+import ArchAbi.MappingProofs
 import ArchAbi.Invariant
 
 /-!
@@ -17,13 +17,13 @@ open Lean ArchAbi.AuditLib
 namespace ArchAbi.Audit
 
 def config : Config where
-  scanModules := [`ArchAbi.TrustBase]
+  scanModules := [`ArchAbi.MappingProofs]
   headlines := []
-  witnesses := [``ArchAbi.TrustBase.mapping_contracts_satisfiable]
+  witnesses := [``ArchAbi.MappingProofs.mapping_contracts_satisfiable]
   deniedInHypotheses :=
     [``ArchAbi.Invariant.ValidState,
-     ``ArchAbi.TrustBase.EditConformsBody,
-     ``ArchAbi.TrustBase.RearrangeConformsBody]
+     ``ArchAbi.MappingProofs.EditConformsBody,
+     ``ArchAbi.MappingProofs.RearrangeConformsBody]
 
 run_meta runAudit config
 

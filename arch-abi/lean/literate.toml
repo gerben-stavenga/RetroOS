@@ -1,5 +1,5 @@
 # Verso literate HTML: render the original checked Lean modules.
-order = ["ArchAbi.Interface", "ArchAbi.TrustModel", "ArchAbi.Spec", "ArchAbi.Invariant", "ArchAbi.Theorems", "ArchAbi.Refinement", "ArchAbi.Contract", "ArchAbi.PageSupply", "ArchAbi.MappingProofs", "ArchAbi.TrustBase", "ArchAbi.Audit", "ArchAbi.AuditLib", "ArchAbi.ProofOverview"]
+order = ["ArchAbi.Interface", "ArchAbi.TrustModel", "ArchAbi.Spec", "ArchAbi.Invariant", "ArchAbi.Theorems", "ArchAbi.Refinement", "ArchAbi.Contract", "ArchAbi.PageSupply", "ArchAbi.MappingProofs", "ArchAbi.Audit", "ArchAbi.AuditLib", "ArchAbi.ProofOverview"]
 docstrings_as_text = true
 landing_page = "ArchAbi.Interface"
 
@@ -32,9 +32,6 @@ module = "ArchAbi.PageSupply"
 
 [[targets]]
 module = "ArchAbi.MappingProofs"
-
-[[targets]]
-module = "ArchAbi.TrustBase"
 
 [[targets]]
 module = "ArchAbi.Audit"
@@ -73,9 +70,6 @@ title = "Page supply and reference counts"
 
 [modules."ArchAbi.MappingProofs"]
 title = "Mapping algorithms"
-
-[modules."ArchAbi.TrustBase"]
-title = "Trusted computing base and headline theorems"
 
 [modules."ArchAbi.Audit"]
 title = "Axiom audit"

@@ -9,7 +9,6 @@ order = [
   "ArchAbi.Contract",
   "ArchAbi.PageSupply",
   "ArchAbi.MappingProofs",
-  "ArchAbi.TrustBase",
   "ArchAbi.Audit",
   "ArchAbi.AuditLib",
   "ArchAbi.ProofOverview",
@@ -66,9 +65,6 @@ module = "ArchAbi.PageSupply"
 
 [[targets]]
 module = "ArchAbi.MappingProofs"
-
-[[targets]]
-module = "ArchAbi.TrustBase"
 
 [[targets]]
 module = "ArchAbi.Audit"
@@ -171,9 +167,6 @@ title = "ABI · Page supply and reference counts"
 
 [modules."ArchAbi.MappingProofs"]
 title = "ABI · Mapping algorithms"
-
-[modules."ArchAbi.TrustBase"]
-title = "ABI · Trusted computing base and headline theorems"
 
 [modules."ArchAbi.Audit"]
 title = "ABI · Axiom audit"

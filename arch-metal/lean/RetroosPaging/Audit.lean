@@ -121,8 +121,8 @@ def config : Config where
      ``RetroosPaging.TrustBase.ResumeSafe,
      ``RetroosPaging.TrustBase.Ax4Body,
      ``RetroosPaging.TrustBase.Ax5Body,
-     ``ArchAbi.TrustBase.EditConformsBody,
-     ``ArchAbi.TrustBase.RearrangeConformsBody]
+     ``ArchAbi.MappingProofs.EditConformsBody,
+     ``ArchAbi.MappingProofs.RearrangeConformsBody]
 
 run_meta runAudit config
 

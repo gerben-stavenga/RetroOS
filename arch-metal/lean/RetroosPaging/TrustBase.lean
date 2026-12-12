@@ -4,7 +4,7 @@ import RetroosPaging.PagingIsolation
 import RetroosPaging.SupplyRefinement
 import RetroosPaging.HardwareBridge
 import ArchAbi.Headline
-import ArchAbi.TrustBase
+import ArchAbi.MappingProofs
 
 /-!
   RetroOS `arch-metal` Explicit Trusted Computing Base (Axioms)
@@ -283,7 +283,7 @@ axiom MetalEditBackend.freshFrame : Nat → mapping_core.page_entry.PhysicalFram
     *To eliminate*: extract `arch-metal`'s `impl EditMappings` via Charon + Aeneas
     and prove it refines `EditModel.ops`. -/
 axiom metal_edit_range_conforms :
-  ArchAbi.TrustBase.EditConformsBody MetalEditBackend MetalEditBackend.inst
+  ArchAbi.MappingProofs.EditConformsBody MetalEditBackend MetalEditBackend.inst
     MetalEditBackend.toModel MetalEditBackend.freshFrame
 
 /-- Opaque type representing `arch-metal`'s real Rust `Rearrange` backend,
@@ -302,7 +302,7 @@ axiom MetalRearrangeBackend.toModel : MetalRearrangeBackend → ArchAbi.MappingP
     *To eliminate*: extract `arch-metal`'s `impl Rearrange` via Charon + Aeneas
     and prove it refines `RearrangeModel.ops`. -/
 axiom metal_rearrange_conforms :
-  ArchAbi.TrustBase.RearrangeConformsBody MetalRearrangeBackend MetalRearrangeBackend.inst
+  ArchAbi.MappingProofs.RearrangeConformsBody MetalRearrangeBackend MetalRearrangeBackend.inst
     MetalRearrangeBackend.toModel
 
 -- ============================================================================
@@ -556,15 +556,15 @@ theorem all_axioms_satisfiable :
       (∃ (B : Type) (inst : mapping_core.mapping.EditMappings B)
          (toModel : B → ArchAbi.MappingProofs.EditModel)
          (freshFrame : Nat → mapping_core.page_entry.PhysicalFrame),
-        ArchAbi.TrustBase.EditConformsBody B inst toModel freshFrame) ∧
+        ArchAbi.MappingProofs.EditConformsBody B inst toModel freshFrame) ∧
       (∃ (B : Type) (inst : mapping_core.mapping.Rearrange B)
          (toModel : B → ArchAbi.MappingProofs.RearrangeModel),
-        ArchAbi.TrustBase.RearrangeConformsBody B inst toModel) := by
+        ArchAbi.MappingProofs.RearrangeConformsBody B inst toModel) := by
   rcases unifiedRing3Inv_inhabited with ⟨cpu, _, hinv, hgp, hpf, _⟩
   rcases supplyMetalCoupling_inhabited with ⟨m, s, hw, managed, pt, ent, hsupply, _⟩
   rcases cpuMetalCowCoupling_cow_inhabited with
     ⟨cowCpu, cowM, hc, hmode, havail, hpool, hcow_pfn, hpath, _⟩
-  have ⟨hedit, hrearrange⟩ := ArchAbi.TrustBase.mapping_contracts_satisfiable
+  have ⟨hedit, hrearrange⟩ := ArchAbi.MappingProofs.mapping_contracts_satisfiable
   exact ⟨cpu, (fun f => f = 0x3#64), 0x100000#32, 0x08#16, 0x1B#16, (fun c _ => .viaKernel c),
     ⟨m, s, hw, managed, pt, ent⟩, cowCpu, cowM,
     hinv, ⟨hgp, hpf⟩, ⟨(fun _ _ _ _ _ _ _ _ hd => nomatch hd), (fun _ _ _ _ _ _ _ _ hd => nomatch hd)⟩,

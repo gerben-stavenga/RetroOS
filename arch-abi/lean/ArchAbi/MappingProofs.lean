@@ -1936,4 +1936,49 @@ theorem rearrange_swap_spec
     simp only [Std.bind_ok]
     exact rearrange_apply_swap_spec m a b count ha hb hca hcb hdisj
 
+-- ============================================================================
+-- Backend Conformance Contracts (Zero Custom Axioms)
+-- ============================================================================
+
+/-- Conformance obligation for `EditMappings`: running the extracted
+    `mapping.edit_range` on backend `inst` refines running it on
+    `EditModel.ops freshFrame`. -/
+abbrev EditConformsBody (B : Type) (inst : mapping.EditMappings B)
+    (toModel : B → EditModel)
+    (freshFrame : Nat → page_entry.PhysicalFrame) : Prop :=
+  ∀ (b : B) (start : mapping.UserPage) (count : Std.Usize)
+    (op : mapping.Edit) (zero : page_entry.PhysicalFrame)
+    (P : core.result.Result Unit mapping.MappingFailure → EditModel → Prop),
+    mapping.edit_range (EditModel.ops freshFrame)
+      (toModel b) start count op zero ⦃ mres => P mres.1 mres.2 ⦄ →
+    mapping.edit_range inst b start count op zero ⦃ res => P res.1 (toModel res.2) ⦄
+
+/-- Conformance obligation for `Rearrange`: running the extracted
+    `mapping.rearrange` on backend `inst` refines running it on
+    `RearrangeModel.ops`. -/
+abbrev RearrangeConformsBody (B : Type) (inst : mapping.Rearrange B)
+    (toModel : B → RearrangeModel) : Prop :=
+  ∀ (b : B) (a dst : mapping.UserPage) (count : Std.Usize) (swap : Bool)
+    (P : core.result.Result Unit mapping.MappingError → RearrangeModel → Prop),
+    mapping.rearrange RearrangeModel.ops
+      (toModel b) a dst count swap ⦃ mres => P mres.1 mres.2 ⦄ →
+    mapping.rearrange inst b a dst count swap ⦃ res => P res.1 (toModel res.2) ⦄
+
+/-- Proves that both backend conformance contracts are satisfiable (consistent):
+    `EditModel` and `RearrangeModel` satisfy them identically using ZERO custom
+    axioms. -/
+theorem mapping_contracts_satisfiable :
+    (∃ (B : Type) (inst : mapping.EditMappings B) (toModel : B → EditModel)
+       (freshFrame : Nat → page_entry.PhysicalFrame),
+      EditConformsBody B inst toModel freshFrame) ∧
+    (∃ (B : Type) (inst : mapping.Rearrange B) (toModel : B → RearrangeModel),
+      RearrangeConformsBody B inst toModel) := by
+  let zeroFrame : page_entry.PhysicalFrame := Array.repeat 5#usize 0#u8
+  refine ⟨⟨EditModel,
+      EditModel.ops (fun _ => zeroFrame),
+      id, fun _ => zeroFrame, fun _ _ _ _ _ _ h => h⟩,
+    ⟨RearrangeModel,
+      RearrangeModel.ops,
+      id, fun _ _ _ _ _ _ h => h⟩⟩
+
 end ArchAbi.MappingProofs

@@ -29,4 +29,4 @@ The witness shows that the backend conformance contracts can be satisfied
 simultaneously using only standard Lean axioms.
 -/
 
-#print axioms ArchAbi.TrustBase.mapping_contracts_satisfiable
+#print axioms ArchAbi.MappingProofs.mapping_contracts_satisfiable
