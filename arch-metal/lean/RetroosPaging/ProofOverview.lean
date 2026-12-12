@@ -7,9 +7,11 @@ This suite relates extracted paging and page-fault algorithms to
 abstract machine, physical memory, CPU and frame-accounting models.
 
 The headline statements in the trusted computing base specify the scope of
-each result. In particular, the full-run isolation theorem assumes Ring-0
-invariant preservation, the COW theorem covers long mode from its modeled
-boot state, and the separate boot models are not yet unified.
+each result. In particular, the full-run isolation theorem assumes that
+everything the ring-1 kernel does preserves the ring-3 invariant (Axiom 3b;
+see [the ring-1 boundary](RetroosPaging/Ring1Boundary/)), the COW theorem
+covers long mode from its modeled boot state, and the separate boot models
+are not yet unified. Device DMA is not modeled at all.
 
 ## Headline dependencies
 

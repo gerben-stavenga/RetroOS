@@ -200,7 +200,26 @@ to silently obtain memory from the kernel. `MappingFailure { completed,
 error }` describes the successful prefix of a partially completed
 range operation; the kernel resumes at that prefix instead of repeating it.
 
-## 3. Accessing a program's memory: `GuestBytes`
+## 3. Accessing a program's memory
+
+The kernel exchanges data with a program only through pages the
+architecture aliases into the kernel window (see
+[the trust model](ArchAbi/TrustModel/)):
+
+- `ensure_ipc(&mut self, pages: PageInput) -> ((), PageInput)` — Give the
+  active space a private IPC page at `landing::IPC_VA` and alias it into
+  this core's kernel window. Uses at most three supplied frames.
+- `ipc(&mut self) -> &mut [u8; PAGE_SIZE]` — The active space's IPC page,
+  as ordinary kernel memory. Requires a prior `ensure_ipc` on this space;
+  its contents are untrusted program data.
+- `landing_scratch(&self) -> &[u8; PAGE_SIZE]` — The active space's
+  landing scratch page, which holds the architecture's trap records and
+  is read-only to the program.
+
+### `GuestBytes` (deprecated)
+
+The kernel no longer uses this trait; it remains in the interface only
+until it is deleted from the backends.
 
 A program's memory is not ordinary borrowed Rust memory: the program or
 devices may change it, and guest addresses may be unaligned or zero.

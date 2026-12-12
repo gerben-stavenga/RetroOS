@@ -1,10 +1,13 @@
 # Verso literate HTML: render the original checked Lean modules.
-order = ["ArchAbi.Interface", "ArchAbi.Spec", "ArchAbi.Invariant", "ArchAbi.Theorems", "ArchAbi.Refinement", "ArchAbi.Contract", "ArchAbi.PageSupply", "ArchAbi.MappingProofs", "ArchAbi.TrustBase", "ArchAbi.Audit", "ArchAbi.AuditLib", "ArchAbi.ProofOverview"]
+order = ["ArchAbi.Interface", "ArchAbi.TrustModel", "ArchAbi.Spec", "ArchAbi.Invariant", "ArchAbi.Theorems", "ArchAbi.Refinement", "ArchAbi.Contract", "ArchAbi.PageSupply", "ArchAbi.MappingProofs", "ArchAbi.TrustBase", "ArchAbi.Audit", "ArchAbi.AuditLib", "ArchAbi.ProofOverview"]
 docstrings_as_text = true
 landing_page = "ArchAbi.Interface"
 
 [[targets]]
 module = "ArchAbi.Interface"
+
+[[targets]]
+module = "ArchAbi.TrustModel"
 
 [[targets]]
 module = "ArchAbi.ProofOverview"
@@ -46,6 +49,9 @@ description = "Literate Lean specification, proofs, refinement and explicit trus
 [modules."ArchAbi.Interface"]
 title = "Rust interface and functions"
 show_imports = false
+
+[modules."ArchAbi.TrustModel"]
+title = "Trust model and kernel-facing invariants"
 
 [modules."ArchAbi.Spec"]
 title = "Abstract machine specification"

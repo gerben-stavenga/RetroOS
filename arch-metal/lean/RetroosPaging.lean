@@ -24,4 +24,5 @@ import RetroosPaging.Ring0Trap
 import RetroosPaging.PagingIsolation
 import RetroosPaging.TrapGlue
 import RetroosPaging.TrustBase
+import RetroosPaging.Ring1Boundary
 import RetroosPaging.Audit

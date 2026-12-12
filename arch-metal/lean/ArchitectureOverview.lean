@@ -90,6 +90,10 @@ implementation or all hosted backends.
 
 - [Architecture ABI — Rust interface and functions](ArchAbi/Interface/) —
   the library the operating system uses, explained method by method.
+- [Trust model and kernel-facing invariants](ArchAbi/TrustModel/) — who
+  is trusted for what: proved arch, a kernel trusted for its Rust memory
+  safety, adversarial user code; the alias and "kernel without secrets"
+  rules.
 - [Abstract machine specification](ArchAbi/Spec/) — the formal meaning of
   the library operations.
 - [ABI guarantees](ArchAbi/Theorems/) — properties of the abstract machine.
@@ -99,6 +103,9 @@ implementation or all hosted backends.
   machine model implements the shared contract.
 - [KVM backend refinement](RetroosPaging/KvmRefinement/) — how the hosted
   backend model relates to the metal backend and the ABI.
+- [Ring-1 boundary and devices](RetroosPaging/Ring1Boundary/) — what the
+  ring-1 axiom really covers, how it is to shrink, and the planned
+  architecture-owned DMA (not yet implemented).
 - [ABI trusted assumptions](ArchAbi/ProofOverview/) and
   [metal trusted assumptions](RetroosPaging/ProofOverview/) — what is
   independently proved and what still needs verification.

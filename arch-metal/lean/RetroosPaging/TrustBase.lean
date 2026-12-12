@@ -22,8 +22,8 @@ import ArchAbi.Headline
          Ring 0's paging paths (leaf PTE writes, COW downgrades, kernel-half
          mappings, and non-leaf zeroed-table installs/clears: `PagingIsolation`)
          are PROVED in every paging mode; what stays axiomatic is the glue's
-         conformance to those shapes (Axiom 3a) and non-paging ring-1 kernel
-         calls (Axiom 3b).
+         conformance to those shapes (Axiom 3a) and everything the ring-1
+         kernel does (Axiom 3b; see `Ring1Boundary`).
        - `retroos_ring3_isolation_until_first_trap` is explicitly named for
          single-burst execution until the first trap.
        - `retroos_cow_pf_resume_long64_from_boot` is explicitly named for
@@ -89,8 +89,8 @@ inductive Ring0Outcome where
       non-leaf table clears / zeroed-table installs, then `guest_exit_core`. -/
   | viaPaging (effs : List PagingEffect) (cs rflags : Aeneas.Std.U64) (hardwareVif : Bool)
       (exitFlags : Aeneas.Std.U64)
-  /-- Non-paging ring-1 kernel event handling and arch calls (e.g. descriptor /
-      context switches), ending in the state it resumes. -/
+  /-- Hand-off to the ring-1 kernel: all of its (unmodeled) execution and the
+      kernel calls it makes, ending in the state ring 3 resumes in. -/
   | viaKernel (cpu' : UnifiedCpuState)
 
 /-- The safety the full run needs at every resume: the invariant and the
@@ -117,8 +117,8 @@ abbrev Ax3aBody (kf : BitVec 64 → Prop) (vb : BitVec 32) (kcs uis : BitVec 16)
     PagingEffectsAllowed kf cpu effs ∧
     descriptors_core.guest_exit_core cs rflags hv = Aeneas.Std.Result.ok (some rf'))
 
-/-- Body of Axiom 3b: non-paging ring-1 kernel paths preserve the invariant
-    and the `#GP`/`#PF` gates. -/
+/-- Body of Axiom 3b: ring-1 kernel paths (all ring-1 execution and its
+    kernel calls) preserve the invariant and the `#GP`/`#PF` gates. -/
 abbrev Ax3bBody (kf : BitVec 64 → Prop) (vb : BitVec 32) (kcs uis : BitVec 16)
     (dispatch : UnifiedCpuState → Nat → Ring0Outcome) : Prop :=
   ∀ (cpu : UnifiedCpuState) (vec : Nat) cpu',
@@ -186,12 +186,16 @@ axiom ring0Dispatch : UnifiedCpuState → Nat → Ring0Outcome
 axiom ring0_resume_conforms :
   Ax3aBody bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel ring0Dispatch
 
-/-- **AXIOM 3b (Non-Paging Ring-1 Kernel Path)**:
-    A trap ring 0 hands to the ring-1 kernel for non-paging arch calls (e.g.
-    descriptor or context switches) comes back in a state that preserves
-    `UnifiedRing3Inv` and safe `#GP`/`#PF` gates.
-    (Paging modifications themselves are now discharged by `PagingIsolation`
-    via `.viaPaging`.) -/
+/-- **AXIOM 3b (Ring-1 Kernel Path)**:
+    A trap ring 0 hands to the ring-1 kernel comes back in a state that
+    preserves `UnifiedRing3Inv` and safe `#GP`/`#PF` gates.
+    Ring-1 execution is not modeled, so this assumes ALL ring-1 code and every
+    kernel call it makes behave: ring 1 is a supervisor level whose flat data
+    segments can reach the page-table window and descriptor tables.
+    (Ring 0's own paging modifications are discharged by `PagingIsolation`
+    via `.viaPaging`.) `Ring1Boundary` records how this axiom is to shrink:
+    the Rust memory-safety axiom plus per-call checks, optionally reinforced
+    by an expand-down segment fence. -/
 axiom ring0_kernel_path_preserves_ring3_inv :
   Ax3bBody bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel ring0Dispatch
 
