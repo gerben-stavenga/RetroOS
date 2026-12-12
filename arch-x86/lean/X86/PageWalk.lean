@@ -326,57 +326,60 @@ theorem compat_guest_cannot_access_high_kernel
 --    Proves that NO verified Rust paging operation can ever flip `USER` from 0 to 1!
 -- ============================================================================
 
-/-- `Entry64.clear_hw_writable` preserves supervisor-only (`USER = 0`). -/
+set_option allowUnsafeReducibility true in
+attribute [local semireducible] Entry64.Insts.Paging_coreEntry Entry32.Insts.Paging_coreEntry
+
+/-- `Entry64.Insts.Paging_coreEntry.clear_hw_writable_entry` preserves supervisor-only (`USER = 0`). -/
 theorem clear_hw_writable_e64_preserves_supervisor (e : Entry64)
     (hSup : (e.bv &&& 0x4#64) = 0#64) :
-    Entry64.clear_hw_writable e ⦃ e' => (e'.bv &&& 0x4#64) = 0#64 ⦄ := by
+    Entry64.Insts.Paging_coreEntry.clear_hw_writable_entry e ⦃ e' => (e'.bv &&& 0x4#64) = 0#64 ⦄ := by
   step as ⟨e', _, _, hflags⟩
   generalize U64.bv e' = a at hflags ⊢
   generalize U64.bv e = c at hflags hSup ⊢
   clear * - hflags hSup; bv_decide
 
-/-- `Entry64.with_hw_writable` preserves supervisor-only (`USER = 0`). -/
+/-- `Entry64.Insts.Paging_coreEntry.with_hw_writable_entry` preserves supervisor-only (`USER = 0`). -/
 theorem with_hw_writable_e64_preserves_supervisor (e : Entry64)
     (hSup : (e.bv &&& 0x4#64) = 0#64) :
-    Entry64.with_hw_writable e ⦃ e' => (e'.bv &&& 0x4#64) = 0#64 ⦄ := by
+    Entry64.Insts.Paging_coreEntry.with_hw_writable_entry e ⦃ e' => (e'.bv &&& 0x4#64) = 0#64 ⦄ := by
   step as ⟨e', _, _, hflags⟩
   generalize U64.bv e' = a at hflags ⊢
   generalize U64.bv e = c at hflags hSup ⊢
   clear * - hflags hSup; bv_decide
 
-/-- `Entry64.remap_writable` preserves supervisor-only (`USER = 0`). -/
+/-- `Entry64.Insts.Paging_coreEntry.remap_writable_entry` preserves supervisor-only (`USER = 0`). -/
 theorem remap_writable_e64_preserves_supervisor (e : Entry64) (new_phys : Std.U64)
     (hphys : new_phys.bv < 0x100_0000_0000#64)
     (hSup : (e.bv &&& 0x4#64) = 0#64) :
-    Entry64.remap_writable e new_phys ⦃ e' => (e'.bv &&& 0x4#64) = 0#64 ⦄ := by
+    Entry64.Insts.Paging_coreEntry.remap_writable_entry e new_phys ⦃ e' => (e'.bv &&& 0x4#64) = 0#64 ⦄ := by
   step as ⟨e', _, _, _, hflags⟩
   generalize U64.bv e' = a at hflags ⊢
   generalize U64.bv e = c at hflags hSup ⊢
   clear * - hflags hSup; bv_decide
 
-/-- `Entry32.clear_hw_writable` preserves supervisor-only (`USER = 0`). -/
+/-- `Entry32.Insts.Paging_coreEntry.clear_hw_writable_entry` preserves supervisor-only (`USER = 0`). -/
 theorem clear_hw_writable_e32_preserves_supervisor (e : Entry32)
     (hSup : (e.bv &&& 0x4#32) = 0#32) :
-    Entry32.clear_hw_writable e ⦃ e' => (e'.bv &&& 0x4#32) = 0#32 ⦄ := by
+    Entry32.Insts.Paging_coreEntry.clear_hw_writable_entry e ⦃ e' => (e'.bv &&& 0x4#32) = 0#32 ⦄ := by
   step as ⟨e', _, _, hflags⟩
   generalize U32.bv e' = a at hflags ⊢
   generalize U32.bv e = c at hflags hSup ⊢
   clear * - hflags hSup; bv_decide
 
-/-- `Entry32.with_hw_writable` preserves supervisor-only (`USER = 0`). -/
+/-- `Entry32.Insts.Paging_coreEntry.with_hw_writable_entry` preserves supervisor-only (`USER = 0`). -/
 theorem with_hw_writable_e32_preserves_supervisor (e : Entry32)
     (hSup : (e.bv &&& 0x4#32) = 0#32) :
-    Entry32.with_hw_writable e ⦃ e' => (e'.bv &&& 0x4#32) = 0#32 ⦄ := by
+    Entry32.Insts.Paging_coreEntry.with_hw_writable_entry e ⦃ e' => (e'.bv &&& 0x4#32) = 0#32 ⦄ := by
   step as ⟨e', _, _, hflags⟩
   generalize U32.bv e' = a at hflags ⊢
   generalize U32.bv e = c at hflags hSup ⊢
   clear * - hflags hSup; bv_decide
 
-/-- `Entry32.remap_writable` preserves supervisor-only (`USER = 0`). -/
+/-- `Entry32.Insts.Paging_coreEntry.remap_writable_entry` preserves supervisor-only (`USER = 0`). -/
 theorem remap_writable_e32_preserves_supervisor (e : Entry32) (new_phys : Std.U64)
     (hphys : new_phys.bv < 0x10_0000#64)
     (hSup : (e.bv &&& 0x4#32) = 0#32) :
-    Entry32.remap_writable e new_phys ⦃ e' => (e'.bv &&& 0x4#32) = 0#32 ⦄ := by
+    Entry32.Insts.Paging_coreEntry.remap_writable_entry e new_phys ⦃ e' => (e'.bv &&& 0x4#32) = 0#32 ⦄ := by
   step as ⟨e', _, _, _, hflags⟩
   generalize U32.bv e' = a at hflags ⊢
   generalize U32.bv e = c at hflags hSup ⊢

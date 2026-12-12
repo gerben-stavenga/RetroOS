@@ -10,7 +10,7 @@ pub(crate) mod entry;
 pub mod exec_profile;
 pub mod fixed_pages;
 pub mod frames;
-pub mod high_paging;
+pub(crate) mod high_paging;
 pub mod mapping;
 pub(crate) mod mem;
 pub mod memory;

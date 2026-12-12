@@ -196,7 +196,7 @@ static CLEAN_FX: core::cell::UnsafeCell<FxState> = core::cell::UnsafeCell::new(F
 
 /// Capture the current (just-initialized) FPU state as the template for new
 /// threads. Call once, immediately after `fninit`, during host bring-up.
-pub fn capture_clean_fx_template() {
+pub(crate) fn capture_clean_fx_template() {
     unsafe { (*CLEAN_FX.get()).save(); }
 }
 
@@ -223,13 +223,13 @@ pub fn read_cr0() -> u32 {
 /// The caller must ensure `value` is a valid CR0 configuration for the current
 /// CPU mode; an invalid control-register write can fault or corrupt execution.
 #[inline]
-pub unsafe fn write_cr0(value: u32) {
+pub(crate) unsafe fn write_cr0(value: u32) {
     unsafe { asm!("mov cr0, {}", in(reg) value, options(nostack)); }
 }
 
 /// Read CR2 register (page fault linear address)
 #[inline]
-pub fn read_cr2() -> u32 {
+pub(crate) fn read_cr2() -> u32 {
     let value: u32;
     unsafe {
         asm!("mov {}, cr2", out(reg) value, options(nomem, nostack));
@@ -238,7 +238,7 @@ pub fn read_cr2() -> u32 {
 }
 
 /// Full fault address, including while Rust runs in compatibility mode.
-pub fn read_cr2_full() -> u64 {
+pub(crate) fn read_cr2_full() -> u64 {
     unsafe extern "C" { fn read_cr2_long_mode() -> u64; }
     if crate::glue::paging::cpu_mode() == crate::glue::paging::CpuMode::Compat {
         unsafe { read_cr2_long_mode() }
@@ -262,7 +262,7 @@ pub fn read_cr3() -> u32 {
 /// The caller must ensure `value` points at a valid, properly built page
 /// directory; loading a bad CR3 makes all subsequent memory accesses fault.
 #[inline]
-pub unsafe fn write_cr3(value: u32) {
+pub(crate) unsafe fn write_cr3(value: u32) {
     unsafe { asm!("mov cr3, {}", in(reg) value, options(nostack)); }
 }
 
@@ -278,18 +278,18 @@ pub fn flush_tlb() {
 /// memory-type setting (e.g. reprogramming the PAT) so no stale cached line
 /// survives the type change.
 #[inline]
-pub fn wbinvd() {
+pub(crate) fn wbinvd() {
     unsafe {
         asm!("wbinvd", options(nostack));
     }
 }
 
 /// IA32_PAT MSR (Page Attribute Table).
-pub const IA32_PAT_MSR: u32 = 0x277;
+pub(crate) const IA32_PAT_MSR: u32 = 0x277;
 
 /// Invalidate TLB entry for specific address
 #[inline]
-pub fn invlpg(addr: usize) {
+pub(crate) fn invlpg(addr: usize) {
     unsafe {
         asm!("invlpg [{}]", in(reg) addr, options(nostack));
     }
@@ -316,7 +316,7 @@ pub fn read_cr4() -> u32 {
 /// feature bits the rest of the kernel does not expect can fault or corrupt
 /// execution.
 #[inline]
-pub unsafe fn write_cr4(value: u32) {
+pub(crate) unsafe fn write_cr4(value: u32) {
     unsafe { asm!("mov cr4, {}", in(reg) value, options(nostack)); }
 }
 
@@ -408,16 +408,9 @@ fn probe_apic_id(max: u32, basic: (u32, u32, u32, u32)) -> Option<u32> {
 }
 
 /// CR4 flags
-pub mod cr4 {
+pub(crate) mod cr4 {
     pub const VME: u32 = 1 << 0;   // Virtual 8086 Mode Extensions
-    pub const PVI: u32 = 1 << 1;   // Protected-mode Virtual Interrupts
-    pub const TSD: u32 = 1 << 2;   // Time Stamp Disable
-    pub const DE: u32 = 1 << 3;    // Debugging Extensions
-    pub const PSE: u32 = 1 << 4;   // Page Size Extension
     pub const PAE: u32 = 1 << 5;   // Physical Address Extension
-    pub const MCE: u32 = 1 << 6;   // Machine Check Exception
-    pub const PGE: u32 = 1 << 7;   // Page Global Enabled
-    pub const PCE: u32 = 1 << 8;   // Performance-Monitoring Counter Enable
     pub const OSFXSR: u32 = 1 << 9;  // OS support for FXSAVE/FXRSTOR
     pub const OSXMMEXCPT: u32 = 1 << 10; // OS support for unmasked SIMD exceptions
 }
@@ -548,7 +541,7 @@ pub fn cpl() -> u16 {
 /// The caller must ensure `gdt_ptr` describes a valid GDT that stays alive and
 /// is consistent with the segment selectors currently in use.
 #[inline]
-pub unsafe fn lgdt(gdt_ptr: &GdtPtr) {
+pub(crate) unsafe fn lgdt(gdt_ptr: &GdtPtr) {
     unsafe { asm!("lgdt [{}]", in(reg) gdt_ptr, options(nostack)); }
 }
 
@@ -559,7 +552,7 @@ pub unsafe fn lgdt(gdt_ptr: &GdtPtr) {
 /// The caller must ensure `idt_ptr` describes a valid IDT that stays alive;
 /// loading a malformed IDT makes the next interrupt fault.
 #[inline]
-pub unsafe fn lidt(idt_ptr: &IdtPtr) {
+pub(crate) unsafe fn lidt(idt_ptr: &IdtPtr) {
     unsafe { asm!("lidt [{}]", in(reg) idt_ptr, options(nostack)); }
 }
 
@@ -570,7 +563,7 @@ pub unsafe fn lidt(idt_ptr: &IdtPtr) {
 /// The caller must ensure `selector` references a valid TSS descriptor in the
 /// current GDT.
 #[inline]
-pub unsafe fn ltr(selector: u16) {
+pub(crate) unsafe fn ltr(selector: u16) {
     unsafe { asm!("ltr {:x}", in(reg) selector, options(nostack)); }
 }
 
@@ -581,7 +574,7 @@ pub unsafe fn ltr(selector: u16) {
 /// The caller must ensure `selector` references a valid LDT descriptor in the
 /// current GDT.
 #[inline]
-pub unsafe fn lldt(selector: u16) {
+pub(crate) unsafe fn lldt(selector: u16) {
     unsafe { asm!("lldt {:x}", in(reg) selector, options(nostack)); }
 }
 
@@ -677,14 +670,14 @@ pub fn shutdown() -> ! {
 
 /// GDT pointer structure
 #[repr(C, packed)]
-pub struct GdtPtr {
+pub(crate) struct GdtPtr {
     pub limit: u16,
     pub base: u32,
 }
 
 /// IDT pointer structure
 #[repr(C, packed)]
-pub struct IdtPtr {
+pub(crate) struct IdtPtr {
     pub limit: u16,
     pub base: u32,
 }
@@ -705,7 +698,7 @@ pub mod cr0 {
 }
 
 /// EFER MSR (Extended Feature Enable Register)
-pub const EFER_MSR: u32 = 0xC0000080;
+pub(crate) const EFER_MSR: u32 = 0xC0000080;
 
 /// EFER flags
 pub mod efer {
@@ -761,7 +754,7 @@ pub unsafe fn wrmsr(msr: u32, value: u64) {
 /// descriptors in the active GDT. All bases must describe the same linked
 /// address space before returning to Rust. The far return reloads CS.
 #[inline]
-pub unsafe fn reload_segments(data_selector: u16, code_selector: u16) {
+pub(crate) unsafe fn reload_segments(data_selector: u16, code_selector: u16) {
     unsafe {
         asm!(
             "mov ds, {0:x}",
@@ -806,7 +799,7 @@ pub unsafe fn mfence() {
 
 /// Atomically enable interrupts, halt until the next IRQ, then disable interrupts.
 #[inline]
-pub unsafe fn sti_hlt_cli() {
+pub(crate) unsafe fn sti_hlt_cli() {
     unsafe { asm!("sti", "hlt", "cli", options(nomem, nostack)); }
 }
 

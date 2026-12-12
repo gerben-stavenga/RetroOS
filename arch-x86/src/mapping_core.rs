@@ -12,7 +12,7 @@ use arch_abi::{MappingError, MappingFailure, UserPage};
 use arch_abi::backend::{EditMappings, Rearrange};
 use arch_abi::page_entry::{Attributes, Backing, Mapping, PageEntry, PhysicalFrame};
 #[cfg(not(charon_extract))]
-pub use crate::paging::Entry;
+use crate::paging::Entry;
 
 /// Under standalone Charon extraction (`--cfg charon_extract`), `Entry` is the
 /// identical 3-method trait implemented by `Entry32` and `Entry64` in `paging.rs`.

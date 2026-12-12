@@ -9,8 +9,8 @@ use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
 // Reservation capacity is independent of the pre-paging allocation ceiling.
 // The tail can serve ISA DMA after flat segments/paging are established.
-pub const BOOT_MARGIN: usize = 128 * 1024;
-pub fn boot_limit() -> usize {
+pub(crate) const BOOT_MARGIN: usize = 128 * 1024;
+pub(crate) fn boot_limit() -> usize {
     (crate::glue::paging::KERNEL_BASE + crate::glue::paging::BOOT_IDENTITY_END
         - crate::glue::paging::kernel_phys()
         - BOOT_MARGIN)
@@ -23,12 +23,12 @@ static POOL_START: AtomicUsize = AtomicUsize::new(0);
 static POOL_END: AtomicUsize = AtomicUsize::new(0);
 
 /// Configure the `[start, end)` virtual bounds of `.boot_pool` before boot allocations.
-pub fn set_pool(start: usize, end: usize) {
+pub(crate) fn set_pool(start: usize, end: usize) {
     POOL_START.store(start, Ordering::Release);
     POOL_END.store(end, Ordering::Release);
 }
 
-pub fn pool_start() -> usize {
+pub(crate) fn pool_start() -> usize {
     POOL_START.load(Ordering::Acquire)
 }
 pub fn pool_end() -> usize {

@@ -80,7 +80,7 @@ pub fn supply_pages(mut pages: PageInput) -> (usize, PageInput) {
     (needed, pages)
 }
 pub fn fault_pages_used() -> usize { unsafe { (*supply()).core.fault_pages_used } }
-pub fn can_fault() -> bool {
+pub(crate) fn can_fault() -> bool {
     unsafe { (*supply()).core.can_fault() }
 }
 pub struct FaultGuard;
@@ -105,7 +105,7 @@ pub(crate) fn page_available() -> bool {
 /// Consume a donated page and claim exclusive ownership (`0 -> 1`).
 /// Faults use their guaranteed per-core reserve; ordinary operations must
 /// receive a PageInput from their kernel caller.
-pub fn take_page() -> Option<u64> {
+pub(crate) fn take_page() -> Option<u64> {
     unsafe {
         let state = &mut *supply();
         let input = &mut *INPUT.get();
@@ -115,13 +115,13 @@ pub fn take_page() -> Option<u64> {
 }
 pub use arch_abi::backend::{PERMANENT_SHARED, RefCount};
 
-pub fn get_ref_count(page: u64) -> RefCount {
+pub(crate) fn get_ref_count(page: u64) -> RefCount {
     unsafe { (*supply()).ownership.references(page) }
 }
-pub fn inc_shared_count(page: u64) -> bool {
+pub(crate) fn inc_shared_count(page: u64) -> bool {
     unsafe { (*supply()).ownership.retain(page) }
 }
-pub fn release_page(page: u64) {
+pub(crate) fn release_page(page: u64) {
     unsafe {
         let state = &mut *supply();
         let mut ops = MetalSupplyOps(state.ownership);

@@ -101,10 +101,9 @@ use core::ops::{Index, IndexMut};
 pub use arch_abi::{PAGE_SIZE, RawPage};
 
 /// Recursive mapping base - page tables accessible here (PDPT[0-3], 8MB)
-pub const PAGE_TABLE_BASE: usize = 0xC000_0000;
+pub(crate) const PAGE_TABLE_BASE: usize = 0xC000_0000;
 
 /// Page index where page tables start (PAGE_TABLE_BASE / PAGE_SIZE)
-pub use crate::paging::PAGE_TABLE_BASE_IDX;
 
 /// Low memory (first 1MB) mapped here for VGA, BIOS, etc. (PDPT[5] first half)
 pub use arch_abi::LOW_MEM_BASE;
@@ -148,10 +147,10 @@ pub fn heap_end() -> usize {
 }
 
 /// Capacity of the existing initial kernel mapping (image including boot pool).
-pub const BOOT_KERNEL_BYTES: usize = 5 * 1024 * 1024;
+pub(crate) const BOOT_KERNEL_BYTES: usize = 5 * 1024 * 1024;
 
 /// Temporary physical identity window while boot offset segments remain active.
-pub const BOOT_IDENTITY_END: usize = 4 * 1024 * 1024;
+pub(crate) const BOOT_IDENTITY_END: usize = 4 * 1024 * 1024;
 
 /// Per-thread saved root page table entries.
 ///
@@ -266,8 +265,8 @@ impl AddressSpace {
 // Entry types - 32-bit and 64-bit page table entries
 // =============================================================================
 
-pub(crate) use crate::paging::Entry;
-pub use crate::paging::{flags, Entry32, Entry64};
+pub(crate) use crate::paging::{Entry, Entry32, Entry64};
+pub use crate::paging::flags;
 
 /// Replace one hardware entry and return the displaced bits.  The store is
 /// deliberately the first ownership-visible operation: writing a recursively
@@ -337,7 +336,7 @@ const _: () = {
 /// Legacy mode page table: 1024 x 32-bit entries = 4KB
 #[derive(Clone)]
 #[repr(transparent)]
-pub struct PageTable32(pub RawPage);
+pub(crate) struct PageTable32(pub RawPage);
 
 impl Index<usize> for PageTable32 {
     type Output = Entry32;
@@ -355,7 +354,7 @@ impl IndexMut<usize> for PageTable32 {
 /// PAE mode page table: 512 x 64-bit entries = 4KB
 #[derive(Clone)]
 #[repr(transparent)]
-pub struct PageTable64(pub RawPage);
+pub(crate) struct PageTable64(pub RawPage);
 
 impl Index<usize> for PageTable64 {
     type Output = Entry64;
@@ -616,10 +615,10 @@ pub(crate) fn sync_hw_pdpt() {
 // =============================================================================
 
 /// Total number of pages in address space
-pub const NUM_PAGES: usize = 1 << 20;  // 1M pages = 4GB
+pub(crate) const NUM_PAGES: usize = 1 << 20;  // 1M pages = 4GB
 
 /// CPU paging mode (shared with pure `crate::paging`).
-pub use crate::paging::CoreCpuMode as CpuMode;
+pub(crate) use crate::paging::CoreCpuMode as CpuMode;
 
 /// Current mode, published by paging setup and the protected/compat toggle.
 /// Hardware feature probes and privileged register reads do not belong in
@@ -662,19 +661,19 @@ pub(crate) fn recursive_idx() -> usize {
 
 /// First child of the recursive entry — start of the root page table entries.
 #[inline]
-pub fn root_base() -> usize {
+pub(crate) fn root_base() -> usize {
     crate::paging::root_base_for_mode(levels(), epp())
 }
 
 /// Page table entries — either 32-bit or 64-bit
-pub enum Entries {
+pub(crate) enum Entries {
     E32(&'static mut [Entry32; NUM_PAGES]),
     E64(&'static mut [Entry64; NUM_PAGES]),
 }
 
 /// Get page table entries for current paging mode
 #[inline]
-pub fn entries() -> Entries {
+pub(crate) fn entries() -> Entries {
     unsafe {
         if is_pae() {
             Entries::E64(&mut *(PAGE_TABLE_BASE as *mut [Entry64; NUM_PAGES]))
@@ -778,7 +777,7 @@ pub fn physical_page(vaddr: usize) -> u64 {
 /// Get current process's virtual root physical address.
 /// For legacy/compat: same as CR3.
 /// For PAE: read from recursive entry (CR3 points to thread's pdpt, not virtual root).
-pub fn current_root_phys() -> u64 {
+pub(crate) fn current_root_phys() -> u64 {
     if cpu_mode() != CpuMode::Pae {
         return crate::x86::read_cr3() as u64;
     }
@@ -787,6 +786,35 @@ pub fn current_root_phys() -> u64 {
     match entries() {
         Entries::E64(e) => e[root_base() + recursive_slot].page() * PAGE_SIZE as u64,
         Entries::E32(_) => unreachable!(),
+    }
+}
+
+/// Verify the current CPU's recursive root self-link (and compat PML4
+/// back-edge) and return `(kernel_table_page, pml4_phys)`.
+pub fn verify_local_root() -> (u64, Option<u64>) {
+    let root = root_base();
+    match entries() {
+        Entries::E32(e) => {
+            assert_eq!(e[root + 768].page_num() << 12, current_root_phys());
+            (e[root + 770].page_num(), None)
+        }
+        Entries::E64(e) => {
+            let own = current_root_phys();
+            assert_eq!(e[root + 3].page_num() << 12, own);
+            let pml4 = if cpu_supports_long_mode() {
+                let pml4 = e[root + 4].page_num() << 12;
+                // Inspect the back edge through the recursive mapping. With
+                // ROOT[3] pointing to ROOT, its leaf slot 4 maps this PML4.
+                // Heap TLS has no kernel-image affine physical alias.
+                let linked = PAGE_TABLE_BASE + 3 * (512 * PAGE_SIZE) + 4 * PAGE_SIZE;
+                let back = unsafe { (linked as *const u64).read_volatile() };
+                assert_eq!(back & 0x000f_ffff_ffff_f000, own);
+                Some(pml4)
+            } else {
+                None
+            };
+            (e[root + 5].page_num(), pml4)
+        }
     }
 }
 

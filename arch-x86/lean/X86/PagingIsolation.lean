@@ -417,30 +417,28 @@ theorem kernel_leaf_e64_is_leaf_word_safe
 @[step] private theorem flags_CACHE_DISABLE_spec : paging_core.flags.CACHE_DISABLE ⦃ v => v.bv = 0x10#64 ⦄ := by
   unfold paging_core.flags.CACHE_DISABLE; step*
 
-/-- Any 32-bit COW read-only downgrade (`Entry32.clear_hw_writable`) clears `R/W`,
-    so `checkPerm32 ... (userWrite cpu) = false`. -/
+set_option allowUnsafeReducibility true in
+attribute [local semireducible]
+  paging_core.Entry64.Insts.Paging_coreEntry paging_core.Entry32.Insts.Paging_coreEntry
+
+/-- Any 32-bit COW read-only downgrade (`Entry32.Insts.Paging_coreEntry.clear_hw_writable_entry`)
+    clears `R/W`, so `checkPerm32 ... (userWrite cpu) = false`. -/
 theorem clear_hw_writable_e32_not_user_writable
     (cpu : UnifiedCpuState) (e : paging_core.Entry32) :
-    e.clear_hw_writable ⦃ e' => checkPerm32 e'.bv (userWrite cpu) = false ⦄ := by
-  unfold paging_core.Entry32.clear_hw_writable
-  step*
-  have hrw0 : (i3.bv &&& 0x2#32) = 0#32 := by
-    simp only [UScalar.bv_not, UScalar.cast, UScalarTy.numBits, *]
-    bv_decide
+    paging_core.Entry32.Insts.Paging_coreEntry.clear_hw_writable_entry e
+      ⦃ e' => checkPerm32 e'.bv (userWrite cpu) = false ⦄ := by
+  step with X86.Proofs.entry32_inst_clear_hw_writable_spec as ⟨e', hrw0, _, _⟩
   simp [checkPerm32, userWrite, hrw0]
 
-/-- Any 64-bit COW read-only downgrade (`Entry64.clear_hw_writable`) clears `R/W`,
-    so `checkPerm64 ... (userWrite cpu) = false` (always `LeafWordSafe`). -/
+/-- Any 64-bit COW read-only downgrade (`Entry64.Insts.Paging_coreEntry.clear_hw_writable_entry`)
+    clears `R/W`, so `checkPerm64 ... (userWrite cpu) = false` (always `LeafWordSafe`). -/
 theorem clear_hw_writable_e64_leaf_word_safe
     (cpu : UnifiedCpuState) (kernelFrames : BitVec 64 → Prop)
     (e : paging_core.Entry64)
     (hmode : cpu.pagingMode = .pae32 ∨ cpu.pagingMode = .long64) :
-    e.clear_hw_writable ⦃ e' => LeafWordSafe cpu kernelFrames e'.bv ⦄ := by
-  unfold paging_core.Entry64.clear_hw_writable
-  step*
-  have hrw0 : (i2.bv &&& 0x2#64) = 0#64 := by
-    simp only [UScalar.bv_not, *]
-    bv_decide
+    paging_core.Entry64.Insts.Paging_coreEntry.clear_hw_writable_entry e
+      ⦃ e' => LeafWordSafe cpu kernelFrames e'.bv ⦄ := by
+  step with X86.Proofs.entry64_inst_clear_hw_writable_spec as ⟨e', hrw0, _, _⟩
   rcases hmode with hm | hm <;>
     simp only [LeafWordSafe, hm, checkPerm64, userWrite, hrw0] <;>
     intro h <;> simp at h

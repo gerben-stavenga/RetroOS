@@ -7,7 +7,7 @@ use core::arch::asm;
 
 /// Ring-1 → ring-0 `int3` trap that never returns (e.g. `HALT`).
 #[inline(always)]
-pub unsafe fn trap_noreturn(call: u32) -> ! {
+pub(crate) unsafe fn trap_noreturn(call: u32) -> ! {
     unsafe { asm!("int3", in("eax") call, options(noreturn)); }
 }
 
@@ -33,7 +33,7 @@ pub unsafe fn trap(call: u32, edx: u32, ecx: u32, ebx: u32, edi: u32) -> (u32, u
 
 /// Ring-1 → ring-0 `int3` trap with 5 arguments (`edx`, `ecx`, `ebx`, `esi`, `edi`).
 #[inline(always)]
-pub unsafe fn trap5(call: u32, edx: u32, ecx: u32, ebx: u32, esi: u32, edi: u32) {
+pub(crate) unsafe fn trap5(call: u32, edx: u32, ecx: u32, ebx: u32, esi: u32, edi: u32) {
     unsafe {
         asm!(
             "push esi",

@@ -180,7 +180,7 @@ const IOPB_SIZE: usize = 125;
 /// before iopb_offset) for INT n in VM86 mode: bit SET = #GP to monitor,
 /// bit CLEAR = through IVT directly. CLI/STI/PUSHF/POPF/IRET use hardware VIF.
 #[repr(C, packed)]
-pub struct Tss {
+pub(crate) struct Tss {
     _reserved0: u32,         // offset 0: link (32-bit) / reserved (64-bit)
     pub sp0: u64,            // offset 4: ESP0+SS0 (32-bit) / RSP0 (64-bit)
     pub sp1: u64,            // offset 12: ESP1+SS1 (32-bit) / RSP1 (64-bit)
@@ -277,10 +277,10 @@ pub use crate::descriptors::GDT_ENTRIES;
 pub(crate) const ESPFIX_SS: u16 = (GDT_ESPFIX_SS as u16 * 8) | 1;
 /// CPU-local arch TLS, accessible to ring 0 and ring 1, never ring 3.
 /// Must match KERNEL_TLS_SEL in entry.asm.
-pub const KERNEL_TLS_SEL: u16 = (GDT_KERNEL_TLS as u16 * 8) | 1;
+pub(crate) const KERNEL_TLS_SEL: u16 = (GDT_KERNEL_TLS as u16 * 8) | 1;
 
 /// LDT selector (GDT index 12 * 8 = 0x60)
-pub const LDT_SEL: u16 = 0x60;
+pub(crate) const LDT_SEL: u16 = 0x60;
 
 /// 32-bit Interrupt Descriptor Table
 #[repr(C, align(8))]
@@ -342,9 +342,9 @@ static IDT64: SyncUnsafeCell<Idt64> = SyncUnsafeCell::new(Idt64 {
 });
 
 #[thread_local]
-pub static TSS32: UnsafeCell<Tss> = UnsafeCell::new(Tss::new());
+pub(crate) static TSS32: UnsafeCell<Tss> = UnsafeCell::new(Tss::new());
 #[thread_local]
-pub static TSS64: UnsafeCell<Tss> = UnsafeCell::new(Tss::new());
+pub(crate) static TSS64: UnsafeCell<Tss> = UnsafeCell::new(Tss::new());
 
 // External: unified interrupt vector table from entry.asm.
 // Mode-agnostic encoding: the same table serves both IDT32 and IDT64.
@@ -463,7 +463,7 @@ unsafe fn clear_tss_busy(gdt_index: usize) {
 }
 
 /// Load 32-bit IDT, TSS, and reload segments (call when switching to protected mode)
-pub fn load_prot_mode_descriptors() {
+pub(crate) fn load_prot_mode_descriptors() {
     unsafe {
         let idt_ptr = IdtPtr {
             limit: (core::mem::size_of::<Idt32>() - 1) as u16,
@@ -477,7 +477,7 @@ pub fn load_prot_mode_descriptors() {
 
 /// Load 64-bit IDT and TSS (call when switching to long mode compatibility)
 /// Note: We stay on 32-bit CS (0x08) for compatibility mode - don't reload to 64-bit CS
-pub fn load_long_mode_descriptors() {
+pub(crate) fn load_long_mode_descriptors() {
     unsafe {
         let idt_ptr = IdtPtr {
             limit: (core::mem::size_of::<Idt64>() - 1) as u16,
@@ -578,7 +578,7 @@ unsafe extern "fastcall" {
 /// Preserve the caller's interrupt state across the entire transition.
 ///
 /// Safety: Requires trampoline copied to 0xF000 and identity-mapped.
-pub fn toggle_mode(new_cr3: u32) {
+pub(crate) fn toggle_mode(new_cr3: u32) {
     let restore_if = x86::interrupts_enabled();
     x86::cli();
     unsafe { toggle_prot_compat(new_cr3); }

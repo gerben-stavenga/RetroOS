@@ -129,7 +129,7 @@ pub fn finish_setup_paging() {
 
 /// Reprogram PAT entry 4 (PAT=1, PCD=0, PWT=0) from its default WB to
 /// Write-Combining, so a 4 KB leaf PTE carrying `flags::WRITE_COMBINE` maps WC.
-pub fn enable_wc_pat() {
+pub(crate) fn enable_wc_pat() {
     if !cpu_supports_pat() {
         return;
     }
@@ -145,7 +145,7 @@ pub fn enable_wc_pat() {
 }
 
 /// Enable NX bit support (sets EFER.NXE).
-pub fn enable_nx() {
+pub(crate) fn enable_nx() {
     if !cpu_supports_nx() || !is_pae() {
         return;
     }
@@ -166,7 +166,7 @@ fn boot_phys_addr(page: &RawPage) -> u64 {
 }
 
 /// Enable legacy paging (32-bit, 2-level).
-pub fn enable_legacy(scratch: &mut PageTable32, kernel_phys: usize, kernel_pages: usize) {
+pub(crate) fn enable_legacy(scratch: &mut PageTable32, kernel_phys: usize, kernel_pages: usize) {
     let root = unsafe { &mut *ROOT.get().cast::<PageTable32>() };
     let bsp = crate::current_core_id() == 0;
     if bsp { unsafe { allocate_kernel_pages(core::alloc::Layout::new::<LegacyPages>()); } }
@@ -211,7 +211,7 @@ pub fn enable_legacy(scratch: &mut PageTable32, kernel_phys: usize, kernel_pages
 }
 
 /// Enable PAE paging (3-level with 64-bit entries).
-pub fn enable_pae(scratch: &mut PageTable64, kernel_phys: usize, kernel_pages: usize) {
+pub(crate) fn enable_pae(scratch: &mut PageTable64, kernel_phys: usize, kernel_pages: usize) {
     let root = unsafe { &mut *ROOT.get().cast::<PageTable64>() };
     let bsp = crate::current_core_id() == 0;
     if bsp { unsafe { allocate_kernel_pages(core::alloc::Layout::new::<PaePages>()); } }
@@ -339,7 +339,7 @@ pub fn map_boot_mmio(va: usize, phys: u64) -> bool {
 
 /// Enable paging with auto-detected mode.
 /// `scratch` is used for identity mapping (reusable after `finish_setup_paging`).
-pub fn enable_paging(scratch: *mut RawPage, kernel_phys: usize, kernel_pages: usize) {
+pub(crate) fn enable_paging(scratch: *mut RawPage, kernel_phys: usize, kernel_pages: usize) {
     assert!(kernel_pages <= BOOT_KERNEL_BYTES / PAGE_SIZE,
         "kernel too large: {} pages (>{} pages = 5 MB). Either shrink the \
          kernel or extend the mapping in enable_legacy/enable_pae with more \
