@@ -118,6 +118,19 @@ impl PcChipset {
         f(&mut self.vpit)
     }
 
+    #[inline]
+    fn sync_irq_sources(&mut self, now_ns: u64) {
+        if self.vpit.take_pending_irqs(now_ns) > 0 {
+            self.vpic.raise(0);
+        }
+        if self.vrtc.take_pending_irqs(now_ns) > 0 {
+            self.vpic.raise(8);
+        }
+        if !self.kbd_irq_busy() && self.vkbd.try_surface(now_ns) {
+            self.vpic.raise(1);
+        }
+    }
+
     /// Handle a byte `IN` on a PC chipset port (`0x20`/`0x21`/`0xA0`/`0xA1`,
     /// `0x40..=0x43`, `0x60`/`0x61`/`0x64`, `0x70`/`0x71`, `0x200..=0x20F`).
     /// Returns `None` if Ring 0 must handle it (e.g. non-A/B/C host CMOS or
@@ -127,9 +140,15 @@ impl PcChipset {
             return None;
         }
         Some(match port {
-            0x20 => self.vpic.master_isr(),
+            0x20 => {
+                self.sync_irq_sources(now_ns);
+                self.vpic.master_read_cmd()
+            }
             0x21 => self.vpic.master_imr(),
-            0xA0 => self.vpic.slave_isr(),
+            0xA0 => {
+                self.sync_irq_sources(now_ns);
+                self.vpic.slave_read_cmd()
+            }
             0xA1 => self.vpic.slave_imr(),
             0x40 => self.pit_io(now_ns, |pit| pit.read_counter(0)),
             0x41 => 0,
@@ -147,7 +166,12 @@ impl PcChipset {
                 if self.vkbd.has_data() { 1 } else { 0 }
             }
             0x70 => self.cmos_index,
-            0x71 if VirtualRtc::owns(self.cmos_index) => self.vrtc.read(self.cmos_index),
+            0x71 if VirtualRtc::owns(self.cmos_index) => {
+                if self.vrtc.take_pending_irqs(now_ns) > 0 {
+                    self.vpic.raise(8);
+                }
+                self.vrtc.read(self.cmos_index)
+            }
             0x71 => match self.cmos_index {
                 0x0E => 0x00,        // Diagnostic status: OK
                 0x0F => 0x00,        // Shutdown status: normal
@@ -262,6 +286,9 @@ impl PcChipset {
             0x64 => {}
             0x70 => self.cmos_index = val & 0x7F,
             0x71 if VirtualRtc::owns(self.cmos_index) => {
+                if self.vrtc.take_pending_irqs(now_ns) > 0 {
+                    self.vpic.raise(8);
+                }
                 self.vrtc.write(now_ns, self.cmos_index, val);
                 let next_dl = self.next_deadline_ns();
                 if next_dl < self.armed_deadline_ns() || self.vpic.peek().is_some() {

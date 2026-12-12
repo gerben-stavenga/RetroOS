@@ -12,11 +12,12 @@ struct Pic8259 {
     isr: u8,
     imr: u8,
     vector_base: u8,
+    read_isr: u8,
 }
 
 impl Pic8259 {
     const fn new(vector_base: u8) -> Self {
-        Self { irr: 0, isr: 0, imr: 0, vector_base }
+        Self { irr: 0, isr: 0, imr: 0, vector_base, read_isr: 0 }
     }
 
     fn peek(&self) -> Option<u8> {
@@ -27,7 +28,20 @@ impl Pic8259 {
         }
     }
 
-    fn write_ocw2(&mut self, val: u8) -> Option<u8> {
+    fn write_cmd(&mut self, val: u8) -> Option<u8> {
+        if val & 0x18 == 0x08 {
+            // OCW3: bits 1:0 = 10b reads IRR, 11b reads ISR.
+            match val & 0x03 {
+                0x02 => self.read_isr = 0,
+                0x03 => self.read_isr = 1,
+                _ => {}
+            }
+            return None;
+        }
+        if val & 0x18 != 0 {
+            return None;
+        }
+        // OCW2: EOI commands.
         match val & 0xE0 {
             0x20 | 0xA0 => {
                 let line = lowest_set(self.isr)?;
@@ -42,6 +56,10 @@ impl Pic8259 {
             }
             _ => None,
         }
+    }
+
+    fn read_cmd(&self) -> u8 {
+        if self.read_isr != 0 { self.isr } else { self.irr }
     }
 }
 
@@ -130,11 +148,19 @@ impl VirtualPic {
     }
 
     pub fn master_ocw2(&mut self, val: u8) -> Option<u8> {
-        self.master.write_ocw2(val)
+        self.master.write_cmd(val)
     }
 
     pub fn slave_ocw2(&mut self, val: u8) -> Option<u8> {
-        self.slave.write_ocw2(val).map(|line| 8 + line)
+        self.slave.write_cmd(val).map(|line| 8 + line)
+    }
+
+    pub fn master_read_cmd(&self) -> u8 {
+        self.master.read_cmd()
+    }
+
+    pub fn slave_read_cmd(&self) -> u8 {
+        self.slave.read_cmd()
     }
 
     pub fn set_master_imr(&mut self, v: u8) {
@@ -145,14 +171,8 @@ impl VirtualPic {
         self.slave.imr = v;
     }
 
-    pub fn master_isr(&self) -> u8 {
-        self.master.isr
-    }
     pub fn master_imr(&self) -> u8 {
         self.master.imr
-    }
-    pub fn slave_isr(&self) -> u8 {
-        self.slave.isr
     }
     pub fn slave_imr(&self) -> u8 {
         self.slave.imr
