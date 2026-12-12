@@ -5,9 +5,10 @@
 extern crate alloc;
 use arch_abi::backend::PageBootstrap;
 use arch_abi::page_supply::{FrameOwnership, MemoryRegion};
-use arch_metal::{smp, x86};
+use arch_metal::smp;
 use arch_metal as arch;
-use arch_metal::paging;
+use arch_x86::{boot_mem, frames, memory, x86};
+use arch_x86::glue::paging;
 use arch_metal::PAGE_SIZE;
 use arch_metal::phys_mm;
 use core::alloc::Layout;
@@ -17,7 +18,7 @@ fn back_heap(start: usize, end: usize) {
     for address in (start..end).step_by(4096) {
         let table = phys_mm::alloc_resident_page().unwrap();
         let frame = phys_mm::alloc_resident_page().unwrap();
-        if arch::map_heap_page(address, frame.into_number(), table.number()) {
+        if frames::map_heap_page(address, frame.into_number(), table.number()) {
             let _ = table.into_number();
         }
     }
@@ -104,7 +105,7 @@ fn check_local(id: u32) {
         let top = STACKS[id as usize].load(Ordering::Acquire);
         assert!(here < top && here >= top - 65536);
     }
-    use arch_metal::paging::{self, Entries, Entry};
+    use arch_x86::glue::paging::{self, Entries, Entry};
     if paging::is_pae() && paging::cpu_supports_long_mode() {
         paging::setup_long_mode_tables();
         paging::flush_tlb();
@@ -150,7 +151,7 @@ extern "C" fn secondary(id: u32, argument: usize) -> ! {
     while GO.load(Ordering::Acquire) == 0 {
         core::hint::spin_loop();
     }
-    arch_metal::paging::refresh_kernel_mappings();
+    paging::refresh_kernel_mappings();
     let shared = SHARED_ADDRESS.load(Ordering::Acquire) as *const u8;
     unsafe {
         assert_eq!(shared.read_volatile(), 0x5a);
@@ -170,7 +171,7 @@ fn allocate_core(
     let allocate = |layout| {
         let storage = unsafe { alloc::alloc::alloc_zeroed(layout) };
         assert!(!storage.is_null());
-        assert!(storage as usize >= arch_metal::heap_base());
+        assert!(storage as usize >= paging::heap_base());
         storage
     };
     // Separate resident stack for ring-0 trap entry.
@@ -203,11 +204,11 @@ pub unsafe extern "C" fn boot_kernel(core_id: u32, _magic: u32, _info: *const u8
     let (use_x2, missing_test) = if core_id == 0 && _magic == 0x2badb002 {
         unsafe {
             let info = (_info as usize)
-                .wrapping_add(arch_metal::paging::KERNEL_BASE - arch_metal::KERNEL_PHYS)
+                .wrapping_add(paging::KERNEL_BASE - arch_metal::KERNEL_PHYS)
                 as *const u32;
             if info.read() & 4 != 0 {
                 let cmd = (info.add(4).read() as usize).wrapping_add(
-                    arch_metal::paging::KERNEL_BASE - arch_metal::KERNEL_PHYS,
+                    paging::KERNEL_BASE - arch_metal::KERNEL_PHYS,
                 ) as *const u8;
                 let mut len = 0;
                 while len < 256 && cmd.add(len).read() != 0 {
@@ -235,7 +236,7 @@ pub unsafe extern "C" fn boot_kernel(core_id: u32, _magic: u32, _info: *const u8
     let mut starts = [const { None }; 3];
     if core_id == 0 {
         assert_eq!(_magic, 0x2badb002);
-        let delta = arch_metal::paging::KERNEL_BASE - arch_metal::KERNEL_PHYS;
+        let delta = paging::KERNEL_BASE - arch_metal::KERNEL_PHYS;
         let info = unsafe {
             ((_info as usize).wrapping_add(delta) as *const arch_metal::MultibootInfo)
                 .read_unaligned()
@@ -263,35 +264,35 @@ pub unsafe extern "C" fn boot_kernel(core_id: u32, _magic: u32, _info: *const u8
             smp::run_secondary();
         }
     }
-    let mut memory = unsafe { arch_metal::boot_mem::BootMemory::new() };
-    assert!(arch_metal::boot_mem::allocate_permanent(Layout::new::<u8>()).is_err());
+    let mut memory = unsafe { boot_mem::BootMemory::new() };
+    assert!(boot_mem::allocate_permanent(Layout::new::<u8>()).is_err());
     let conventional_end = unsafe {
         ((arch::LOW_MEM_BASE + 0x413) as *const u16).read_unaligned()
     } as usize * 1024;
     let ebda = unsafe {
         ((arch::LOW_MEM_BASE + 0x40e) as *const u16).read_unaligned()
     } as usize * 16;
-    let conventional_pages = arch::boot_mem::conventional_pages(conventional_end, ebda);
+    let conventional_pages = boot_mem::conventional_pages(conventional_end, ebda);
     let layout = memory.frame_layout(
         map[..count].iter().map(|entry| MemoryRegion {
             base: entry.base, length: entry.length, usable: entry.typ == 1,
         }),
-        arch::memory::physical_page_limit(),
-        arch::boot_mem::legacy_low_reservations(conventional_pages).into_iter(),
+        memory::physical_page_limit(),
+        boot_mem::legacy_low_reservations(conventional_pages).into_iter(),
     ).expect("cannot reserve boot RAM layout");
     let counts = memory.allocate(FrameOwnership::storage_layout(layout.frame_count()))
         .expect("cannot reserve frame ownership table");
     memory.finish();
-    let physical_end = arch_metal::boot_mem::end() - arch_metal::paging::KERNEL_BASE
+    let physical_end = boot_mem::end() - paging::KERNEL_BASE
         + arch_metal::KERNEL_PHYS;
     let image_frames = 0x100..physical_end.div_ceil(4096) as u64;
     let occupied = [image_frames.clone(), 8..9];
-    let zero_page = paging::physical_page(&arch::ZERO_PAGE as *const _ as usize);
+    let zero_page = paging::physical_page(&arch_x86::ZERO_PAGE as *const _ as usize);
     let ownership = unsafe { FrameOwnership::from_layout(layout, counts, zero_page) };
     phys_mm::bootstrap(layout, ownership, &occupied);
     install_physical_memory();
-    back_heap(arch::heap_base(), arch::heap_base() + 2 * 1024 * 1024);
-    arch::memory::configure(ownership);
+    back_heap(paging::heap_base(), paging::heap_base() + 2 * 1024 * 1024);
+    memory::configure(ownership);
     let missing = if missing_test {
         Some(allocate_core(4, &MISSING_READY, ownership))
     } else {
@@ -300,7 +301,7 @@ pub unsafe extern "C" fn boot_kernel(core_id: u32, _magic: u32, _info: *const u8
         }
         None
     };
-    assert_eq!(arch_metal::boot_mem::pool_end(), arch_metal::heap_base());
+    assert_eq!(boot_mem::pool_end(), paging::heap_base());
     if use_x2 {
         assert!(x86::cpu_capabilities().x2apic());
         unsafe {
@@ -340,9 +341,9 @@ pub unsafe extern "C" fn boot_kernel(core_id: u32, _magic: u32, _info: *const u8
     }
     // Normal heap allocations must follow the entire early extension.
     let ordinary = alloc::boxed::Box::new(0xfeed1234u32);
-    assert!((&*ordinary as *const u32 as usize) >= arch_metal::boot_mem::end());
+    assert!((&*ordinary as *const u32 as usize) >= boot_mem::end());
     assert_eq!(*ordinary, 0xfeed1234);
-    let frame = arch_metal::paging::physical_page((&*ordinary as *const u32) as usize);
+    let frame = paging::physical_page((&*ordinary as *const u32) as usize);
     assert!(layout.index(frame).is_some() && !image_frames.contains(&frame));
     assert_ne!(frame, 8); // AP trampoline remains reserved by the example.
     for channel in [1, 5] {
@@ -353,18 +354,18 @@ pub unsafe extern "C" fn boot_kernel(core_id: u32, _magic: u32, _info: *const u8
         assert!(dma * 4096 < 0x1000000);
         assert_eq!(phys_mm::dma_channel_buf(channel), dma);
         let dma_va = dma as usize * 4096 - arch_metal::KERNEL_PHYS
-            + arch_metal::paging::KERNEL_BASE;
+            + paging::KERNEL_BASE;
         for start in starts.iter().flatten() {
-            assert!(dma_va + alignment as usize <= arch_metal::heap_base());
-            assert!(start.stack_top as usize >= arch_metal::heap_base());
+            assert!(dma_va + alignment as usize <= paging::heap_base());
+            assert!(start.stack_top as usize >= paging::heap_base());
         }
     }
     print("SMP DMA separate from heap AP resources\n");
     // Publish new kernel tables after AP startup, with no heap page faults.
-    let faults = arch::memory::fault_pages_used();
-    back_heap(arch::heap_base() + 2 * 1024 * 1024, arch::heap_base() + 8 * 1024 * 1024);
+    let faults = memory::fault_pages_used();
+    back_heap(paging::heap_base() + 2 * 1024 * 1024, paging::heap_base() + 8 * 1024 * 1024);
     let shared = alloc::vec![0x5au8; 3 * 1024 * 1024];
-    assert_eq!(arch::memory::fault_pages_used(), faults);
+    assert_eq!(memory::fault_pages_used(), faults);
     print("SMP RESIDENT HEAP PASS\n");
     SHARED_ADDRESS.store(shared.as_ptr() as u32, Ordering::Release);
     GO.store(1, Ordering::Release);
@@ -381,7 +382,7 @@ pub unsafe extern "C" fn boot_kernel(core_id: u32, _magic: u32, _info: *const u8
             KERNEL_TABLE[0].load(Ordering::Acquire)
         );
         for other in 0..id {
-            if arch_metal::paging::is_pae() && arch_metal::paging::cpu_supports_long_mode() {
+            if paging::is_pae() && paging::cpu_supports_long_mode() {
                 assert_ne!(
                     PML4_ROOT[id].load(Ordering::Acquire),
                     PML4_ROOT[other].load(Ordering::Acquire)
@@ -414,7 +415,7 @@ pub unsafe extern "C" fn boot_kernel(core_id: u32, _magic: u32, _info: *const u8
 fn install_physical_memory() {
     static DMA: phys_mm::LowDmaMemory = phys_mm::LowDmaMemory {
         reserve: |layout| {
-            let storage = arch::boot_mem::allocate_permanent(layout).ok()? as usize;
+            let storage = boot_mem::allocate_permanent(layout).ok()? as usize;
             let physical = storage.checked_sub(paging::KERNEL_BASE)?
                 .checked_add(arch_metal::KERNEL_PHYS)?;
             Some((storage, (physical / PAGE_SIZE) as u64))
@@ -422,8 +423,8 @@ fn install_physical_memory() {
         unmap: paging::unmap_kernel_image_pages,
     };
     phys_mm::install_low_dma_memory(&DMA);
-    let (needed, returned) = arch::memory::supply_pages(Default::default());
+    let (needed, returned) = memory::supply_pages(Default::default());
     assert_eq!(returned.len(), 0);
-    let (_, unused) = arch::memory::supply_pages(phys_mm::page_batch(needed));
+    let (_, unused) = memory::supply_pages(phys_mm::page_batch(needed));
     assert_eq!(unused.len(), 0);
 }

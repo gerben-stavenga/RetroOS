@@ -7,7 +7,7 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-const MAX_CPUS: usize = arch::smp::MAX_CORES;
+const MAX_CPUS: usize = arch::MAX_CORES;
 static MEDIA_START: AtomicBool = AtomicBool::new(false);
 static HAS_WORKER_TIMER: AtomicBool = AtomicBool::new(false);
 
@@ -28,9 +28,9 @@ pub(super) fn ap_entry(id: u32) -> ! {
     while !MEDIA_START.load(Ordering::Acquire) {
         core::hint::spin_loop();
     }
-    arch::arch_refresh_kernel_mappings();
+    arch::refresh_kernel_mappings();
     lib::compact_println!("Media worker: audio and graphics ready");
-    crate::kernel::media::worker(arch::arch_refresh_kernel_mappings)
+    crate::kernel::media::worker(arch::refresh_kernel_mappings)
 }
 
 pub(super) fn enable_media(has_media_core: bool) {

@@ -12,7 +12,7 @@
 //! `init` and keep writing real B8000 text cells the hardware scans; the kernel
 //! above notices nothing either way.
 
-use arch::paging::{self, PAGE_SIZE};
+use arch::PAGE_SIZE;
 use vga::PixelFormat;
 
 /// Framebuffer geometry, set once by `init` (None until then / on legacy VGA).
@@ -72,7 +72,7 @@ pub fn present() {
     // A BIOS-created VBE sink also needs a drain even when no boot GOP
     // geometry exists. Use a full fence supported by the compilation target;
     // this also works on older CPUs without the SFENCE instruction.
-    if !paging::wc_pat_enabled() {
+    if !arch::wc_pat_enabled() {
         return;
     }
     core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
@@ -156,13 +156,13 @@ pub fn init(info: &arch::MultibootInfo, screen: &mut lib::term::Term) {
     let blind_signal = |bars: usize| {
         let stripe_bytes = pitch.saturating_mul(32).min(1 << 20);
         let pages = ((addr & (PAGE_SIZE as u64 - 1)) as usize + stripe_bytes).div_ceil(PAGE_SIZE);
-        arch::arch_map_kernel_physical(
-            paging::FB_WINDOW_BASE / PAGE_SIZE,
+        arch::map_kernel_physical(
+            arch::FB_WINDOW_BASE / PAGE_SIZE,
             pages,
             addr / PAGE_SIZE as u64,
-            paging::flags::CACHE_DISABLE,
+            arch::pte_flags::CACHE_DISABLE,
         );
-        let base = paging::FB_WINDOW_BASE + (addr & (PAGE_SIZE as u64 - 1)) as usize;
+        let base = arch::FB_WINDOW_BASE + (addr & (PAGE_SIZE as u64 - 1)) as usize;
         unsafe {
             for (row, scanline) in core::slice::from_raw_parts_mut(base as *mut u8, stripe_bytes)
                 .chunks_mut(pitch.max(1))
@@ -217,12 +217,12 @@ pub fn init(info: &arch::MultibootInfo, screen: &mut lib::term::Term) {
     let page_off = (addr & (PAGE_SIZE as u64 - 1)) as usize;
     let pages = (page_off + fb_bytes).div_ceil(PAGE_SIZE);
     assert!(
-        paging::FB_WINDOW_BASE + pages * PAGE_SIZE <= paging::FB_WINDOW_END,
+        arch::FB_WINDOW_BASE + pages * PAGE_SIZE <= arch::FB_WINDOW_END,
         "fbcon: framebuffer larger than the FB window"
     );
     let ppage = addr / PAGE_SIZE as u64;
-    arch::arch_map_kernel_physical(
-        paging::FB_WINDOW_BASE / PAGE_SIZE,
+    arch::map_kernel_physical(
+        arch::FB_WINDOW_BASE / PAGE_SIZE,
         pages,
         ppage,
         policy.flags,
@@ -230,7 +230,7 @@ pub fn init(info: &arch::MultibootInfo, screen: &mut lib::term::Term) {
 
     lib::compact_screenln!(screen, "fbcon: format accepted, native_blit={}", format.is_native());
     GEOM.call_once(|| Geom {
-        va: paging::FB_WINDOW_BASE + page_off,
+        va: arch::FB_WINDOW_BASE + page_off,
         pitch,
         width,
         height,
@@ -243,7 +243,7 @@ pub fn init(info: &arch::MultibootInfo, screen: &mut lib::term::Term) {
     // paints) now that the console owns the pixels.
     unsafe {
         core::slice::from_raw_parts_mut(
-            (paging::FB_WINDOW_BASE + page_off) as *mut u8,
+            (arch::FB_WINDOW_BASE + page_off) as *mut u8,
             pitch * height,
         )
         .fill(0)
@@ -259,16 +259,16 @@ pub fn init(info: &arch::MultibootInfo, screen: &mut lib::term::Term) {
     let aperture = crate::kernel::platform::text_frame().expect("text screen backing");
     // Cacheable, FOREIGN: RAM we allocated (not a card's MMIO), shared with
     // every DOS process, so no address space may free or COW it.
-    arch::arch_map_kernel_physical(
-        (paging::LOW_MEM_BASE + 0xB8000) / PAGE_SIZE,
+    arch::map_kernel_physical(
+        (arch::LOW_MEM_BASE + 0xB8000) / PAGE_SIZE,
         8,
         aperture,
-        paging::flags::FOREIGN,
+        arch::pte_flags::FOREIGN,
     );
     // alloc_contig doesn't zero — blank the text aperture (space, light-gray on
     // black) so the first flush renders a clean screen, not leftover RAM.
     unsafe {
-        core::slice::from_raw_parts_mut((paging::LOW_MEM_BASE + 0xB8000) as *mut u16, 80 * 25)
+        core::slice::from_raw_parts_mut((arch::LOW_MEM_BASE + 0xB8000) as *mut u16, 80 * 25)
             .fill(0x0720);
     }
 

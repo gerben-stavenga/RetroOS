@@ -1,9 +1,10 @@
-//! Standalone Ring-1 client boundary (`arch_abi::Core` impl).
-//!
-//! Everything in this module runs in **Ring 1** (the untrusted kernel side) and
-//! traps into the Ring-0 supervisor (`arch_x86::traps`) via `int3`.
+//! Ring-1 runtime inside `arch-metal`: the bare-metal `Core` backend (`Metal`),
+//! kernel heap allocator, physical page allocator, clock, and Ring-1 platform
+//! facade. All Ring-0 bring-up (`boot`, `boot_irq`, `irq`, `acpi`, `smp`) stays
+//! private to `arch-metal`.
 
 pub mod alloc;
 pub mod backend;
 pub(crate) mod clock;
 pub mod phys_mm;
+pub mod platform;

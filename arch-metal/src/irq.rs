@@ -7,10 +7,6 @@
 use crate::x86::{inb, outb};
 use core::sync::atomic::{AtomicU32, Ordering};
 
-pub use crate::boot_irq::{
-    WorkerTimer, init_interrupts, init_worker_timer, remap_pic, timer_delivery_selftest,
-    timer_selftest, worker_timer,
-};
 pub use crate::clock::{idle, now, user_tsc_clock};
 pub(crate) use crate::clock::{
     Clock, ClockSource, HPET_MMIO_VA, IA32_TSC_DEADLINE, NS_SHIFT, PIT_CHANNEL2, PIT_COMMAND,
@@ -31,7 +27,7 @@ pub(crate) const SLAVE_DATA: u16 = 0xA1;
 pub const IRQ_OFFSET: u8 = 0xE0;
 
 /// Typed IRQ event — defined in `lib` and re-exported so `crate::Irq` keeps resolving.
-pub use lib::{Irq, KeyEvent, Ps2Decoder};
+pub(crate) use lib::Irq;
 
 /// Kernel MSI sources immediately follow the 16 ISA/IOAPIC IRQs inside the
 /// unified `0xE0..=0xFF` hardware-interrupt range.

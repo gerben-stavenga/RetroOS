@@ -8,10 +8,8 @@
 #[path = "smp.rs"]
 mod smp;
 
-use arch::boot::BootHandoff;
-use arch::{irq, paging, x86};
+use arch::{BootHandoff, PAGE_SIZE};
 use crate::kernel::phys_mm;
-use paging::PAGE_SIZE;
 
 // Boot configuration is immutable after the one-shot handoff and needed for
 // the kernel's lifetime.
@@ -25,12 +23,12 @@ static mut LOG_LINE: lib::log::LineBuffer = lib::log::LineBuffer::new();
 fn init_log_context() {
     fn line() -> *mut lib::log::LineBuffer { &raw mut LOG_LINE }
     unsafe { lib::log::set_line_context(line); }
-    lib::log::set_core_id_source(arch::smp::current_core_id);
+    lib::log::set_core_id_source(arch::current_core_id);
 }
 
 /// Mirror a serialized log line to the emulator debug port and optional UART.
 fn log_byte(b: u8) {
-    x86::outb(0xE9, b);
+    arch::outb(0xE9, b);
     crate::kernel::serial_log::write_byte(b);
 }
 
@@ -60,7 +58,7 @@ fn prepare_ring1(handoff: &'static BootHandoff) -> &'static crate::BootConfig {
     lib::log::set_debug_sink(log_byte);
     lib::log::set_fatal_handler(fatal_finish);
 
-    if x86::cpu_capabilities().vme() {
+    if arch::cpu_capabilities().vme() {
         lib::compact_println!("VME enabled");
     } else {
         lib::compact_println!("VME not supported, using software VM86 monitor");
@@ -68,7 +66,7 @@ fn prepare_ring1(handoff: &'static BootHandoff) -> &'static crate::BootConfig {
 
     crate::install_portio(crate::PortIo {
         now_ns: || arch::now(false),
-        cycles: || if x86::cpu_capabilities().tsc() { x86::rdtsc() } else { 0 },
+        cycles: || if arch::cpu_capabilities().tsc() { arch::rdtsc() } else { 0 },
         inb: arch::inb, inw: arch::inw, inl: arch::inl, insw: arch::insw,
         outb: arch::outb, outw: arch::outw, outl: arch::outl, outsw: arch::outsw,
     });
@@ -135,21 +133,21 @@ fn prepare_ring1(handoff: &'static BootHandoff) -> &'static crate::BootConfig {
     xhci::init(xhci::Platform {
         inl: crate::kernel::portio::inl,
         outl: crate::kernel::portio::outl,
-        map_uncached: |vpage, page| arch::arch_map_kernel_physical(
+        map_uncached: |vpage, page| arch::map_kernel_physical(
             vpage,
             1,
             page,
-            paging::flags::CACHE_DISABLE,
+            arch::pte_flags::CACHE_DISABLE,
         ),
         allocate_dma: phys_mm::alloc_contig,
-        allocate_permanent: |layout| arch::boot_mem::allocate_permanent(layout).map_err(|_| ()),
-        now: || irq::now(false),
-        push_key: |key| crate::kernel::irq_dispatch::post(crate::Irq::Key(key), irq::now(false)),
+        allocate_permanent: |layout| arch::allocate_permanent(layout).map_err(|_| ()),
+        now: || arch::now(false),
+        push_key: |key| crate::kernel::irq_dispatch::post(crate::Irq::Key(key), arch::now(false)),
         push_mouse: |dx, dy, buttons| {
-            crate::kernel::irq_dispatch::post(crate::Irq::Mouse { dx, dy, buttons }, irq::now(false))
+            crate::kernel::irq_dispatch::post(crate::Irq::Mouse { dx, dy, buttons }, arch::now(false))
         },
     });
-    crate::kernel::pci::init_msi_targets((0..irq::MSI_SOURCE_COUNT).map(irq::msi_target));
+    crate::kernel::pci::init_msi_targets((0..arch::MSI_SOURCE_COUNT).map(arch::msi_target));
 
     lib::screenln!(screen);
     lib::compact_screenln!(screen, "\x1b[92mHello from Rust kernel!\x1b[0m");
@@ -158,12 +156,12 @@ fn prepare_ring1(handoff: &'static BootHandoff) -> &'static crate::BootConfig {
     config.user_tsc_clock = handoff.user_tsc_clock;
     if config.boot_modules.iter().any(Option::is_some) {
         config.boot_physical_io = Some(lib::BootPhysicalIo {
-            read: arch::frames::copy_from_physical,
-            write: arch::frames::copy_to_physical,
+            read: arch::copy_from_physical,
+            write: arch::copy_to_physical,
         });
     }
 
-    irq::timer_delivery_selftest(screen);
+    arch::timer_delivery_selftest(screen);
     smp::enable_media(handoff.has_media_core);
     smp::enable_parallel(&handoff.apic_ids, handoff.has_worker_timer);
 
@@ -184,8 +182,8 @@ fn prepare_ring1(handoff: &'static BootHandoff) -> &'static crate::BootConfig {
 fn read_boot_config(multiboot_cmdline: &[u8]) -> crate::BootConfig {
     const SEL: u16 = 0x510;
     const DATA: u16 = 0x511;
-    fn select(sel: u16) { x86::outw(SEL, sel); }
-    fn read_bytes(buf: &mut [u8]) { for b in buf.iter_mut() { *b = x86::inb(DATA); } }
+    fn select(sel: u16) { arch::outw(SEL, sel); }
+    fn read_bytes(buf: &mut [u8]) { for b in buf.iter_mut() { *b = arch::inb(DATA); } }
     fn read_named(name: &[u8], buf: &mut [u8]) -> Option<usize> {
         select(0x0019);
         let mut count_be = [0u8; 4];
@@ -279,7 +277,7 @@ fn fatal_finish() -> ! {
     crate::kernel::stacktrace::stack_trace(screen);
     drop(screen_guard);
 
-    if x86::interrupts_enabled() {
+    if arch::interrupts_enabled() {
         crate::kernel::klog::sync_live();
     }
 
@@ -291,12 +289,12 @@ fn fatal_finish() -> ! {
 fn install_isa_dma_memory() {
     static DMA: phys_mm::LowDmaMemory = phys_mm::LowDmaMemory {
         reserve: |layout| {
-            let storage = arch::boot_mem::allocate_permanent(layout).ok()? as usize;
-            let physical = storage.checked_sub(paging::KERNEL_BASE)?
+            let storage = arch::allocate_permanent(layout).ok()? as usize;
+            let physical = storage.checked_sub(arch::KERNEL_BASE)?
                 .checked_add(arch::KERNEL_PHYS)?;
             Some((storage, (physical / PAGE_SIZE) as u64))
         },
-        unmap: arch::arch_unmap_kernel_image_pages,
+        unmap: arch::unmap_kernel_image_pages,
     };
     phys_mm::install_low_dma_memory(&DMA);
 }

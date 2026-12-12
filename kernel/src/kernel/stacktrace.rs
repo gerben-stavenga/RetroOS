@@ -137,9 +137,9 @@ pub fn init_from_vfs() {
 #[cfg(target_arch = "x86")]
 #[inline(never)]
 pub fn stack_trace(out: &mut dyn Write) {
-    let bp = crate::arch::x86::frame_pointer();
+    let bp = crate::arch::frame_pointer();
     let _ = compact_fmt::writeln!(out, "Stack trace:");
-    let frames = crate::arch::smp::stack_return_addresses(bp).skip(1);
+    let frames = crate::arch::stack_return_addresses(bp).skip(1);
     print_chain(out, 0, frames);
 }
 
@@ -156,7 +156,7 @@ pub fn stack_trace_regs(regs: &crate::Regs) {
     print_frame(&mut out, 0, regs.ip());
     #[cfg(target_arch = "x86")]
     if regs.frame.cs & 3 == 1 {
-        print_chain(&mut out, 1, crate::arch::smp::stack_return_addresses(regs.rbp as u32));
+        print_chain(&mut out, 1, crate::arch::stack_return_addresses(regs.rbp as u32));
     }
 }
 

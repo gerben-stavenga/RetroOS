@@ -107,10 +107,10 @@ pub struct PendingEvents {
 /// Drain hardware IRQs queued by Ring 0 directly in the Ring-1 kernel loop.
 pub fn drain_hardware_irqs() {
     #[cfg(target_arch = "x86")]
-    crate::arch::irq::drain_pending_irqs(|event, timestamp_ns| match event {
+    crate::arch::drain_pending_irqs(|event, timestamp_ns| match event {
         crate::Irq::Hw(line @ (1 | 12)) => {
             crate::kernel::drivers::ps2::drain_i8042(|ev| post(ev, timestamp_ns));
-            crate::arch::irq::isa_unmask_irq(line);
+            crate::arch::isa_unmask_irq(line);
             crate::kernel::drivers::ps2::drain_i8042(|ev| post(ev, timestamp_ns));
         }
         other => post(other, timestamp_ns),

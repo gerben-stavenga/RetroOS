@@ -762,7 +762,7 @@ pub(crate) fn map_kernel_physical(vpage: usize, pages: usize, physical: u64, fla
     assert!(vpage >= 0xc000_0000 / crate::PAGE_SIZE);
     assert!(vpage.checked_add(pages).is_some_and(|end| end <= 1 << 20));
     #[cfg(target_arch = "x86")]
-    crate::arch::arch_map_kernel_physical(vpage, pages, physical, flags);
+    crate::arch::map_kernel_physical(vpage, pages, physical, flags);
     #[cfg(not(target_arch = "x86"))]
     {
         let _ = (physical, flags);
@@ -1006,7 +1006,7 @@ pub(crate) unsafe fn physical_frame(base: core::ptr::NonNull<u8>) -> arch_abi::p
 /// Used by the native multicore scheduler after ownership handoffs.
 pub(crate) fn refresh_kernel_mappings() {
     #[cfg(target_arch = "x86")]
-    crate::arch::arch_refresh_kernel_mappings();
+    crate::arch::refresh_kernel_mappings();
     #[cfg(not(target_arch = "x86"))]
     panic!("native kernel mapping synchronization is unavailable on this platform");
 }
@@ -1022,15 +1022,14 @@ pub(crate) struct FramebufferMapPolicy {
 pub(crate) fn framebuffer_map_policy() -> FramebufferMapPolicy {
     #[cfg(target_arch = "x86")]
     {
-        use crate::arch::{paging, x86};
-        let cpu = x86::cpu_capabilities();
+        let cpu = crate::arch::cpu_capabilities();
         let hypervisor = cpu.hypervisor();
         let qemu_tcg = cpu.qemu_tcg();
-        let wc = paging::wc_pat_enabled();
-        let cache = if wc && !qemu_tcg { paging::flags::WRITE_COMBINE }
-            else { paging::flags::CACHE_DISABLE };
+        let wc = crate::arch::wc_pat_enabled();
+        let cache = if wc && !qemu_tcg { crate::arch::pte_flags::WRITE_COMBINE }
+            else { crate::arch::pte_flags::CACHE_DISABLE };
         FramebufferMapPolicy {
-            flags: cache | paging::flags::FOREIGN,
+            flags: cache | crate::arch::pte_flags::FOREIGN,
             slow: qemu_tcg,
             // The wide blitter needs SSE2, not merely PAT support.
             wide: wc && cpu.sse2() && !hypervisor,
