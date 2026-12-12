@@ -90,12 +90,6 @@ impl GdtEntry {
             base_high: (raw >> 56) as u8,
         }
     }
-
-    /// Create a TSS descriptor (low 8 bytes)
-    /// For 64-bit mode, this is followed by TssHigh for the upper 8 bytes
-    fn tss_low(base: u64, limit: u32) -> Self {
-        Self::from_raw(crate::descriptors::gdt_tss_low(base, limit))
-    }
 }
 
 
@@ -403,58 +397,30 @@ pub fn setup_descriptor_tables(arch_stack_top: u32) {
         (*TSS32.get()).sp0 = ((KERNEL_DS as u64) << 32) | (arch_stack_top as u64);
         setup_vm86_bitmaps(TSS32.get());
         (*TSS64.get()).sp0 = arch_stack_top as u64;
-        let tss32_addr = TSS32.get() as u64;
-        let tss64_addr = TSS64.get() as u64;
-        gdt[GDT_TSS32] = GdtEntry::tss_low(tss32_addr, tss_limit);
-        gdt[GDT_ESPFIX_SS] = GdtEntry::from_raw(crate::descriptors::gdt_espfix_ss(
+        let raw_gdt = crate::descriptors::build_runtime_gdt_core(
+            TSS32.get() as u64,
+            tss_limit,
             crate::entry::ESPFIX.get() as u32,
             (crate::entry::ESPFIX_BYTES - 1) as u16,
-        ));
-        gdt[GDT_TSS64_LO] = GdtEntry::tss_low(tss64_addr, tss_limit);
-        gdt[GDT_KERNEL_TLS] = GdtEntry::from_raw(crate::descriptors::gdt_segment32(
-            false,
-            1,
+            TSS64.get() as u64,
+            tss_limit,
             x86::thread_pointer(),
-        ));
+        );
+        for i in 0..GDT_ENTRIES {
+            gdt[i] = GdtEntry::from_raw(raw_gdt[i]);
+        }
 
         // Setup 32-bit and 64-bit IDT entries (256 vectors).
         if crate::current_core_id() == 0 {
             let idt32 = &mut *IDT32.get();
             let idt64 = &mut *IDT64.get();
-            let user_start = arch_abi::USER_INT_VEC_START as usize;
-            let user_end = arch_abi::USER_INT_VEC_END as usize;
-            let toggle_vec = arch_abi::TOGGLE_VM86_VECTOR as usize;
             let vector_base_32 = int_vector.as_ptr() as u32;
             for i in 0..256 {
-                if arch_abi::landing::user_gate(i as u8) {
-                    // Ring-3 trap gate into the universal landing page: the
-                    // slot jumps through this process's handler table.
-                    idt32.entries[i] = IdtEntry32::from_raw(
-                        crate::descriptors::pack_idt32_gate(
-                            arch_abi::landing::slot_va(i as u8) as u32,
-                            arch_abi::USER_CS,
-                            0xEF,
-                        ),
-                    );
-                } else {
-                    let dpl = if i == 3 || i == 4 || i == toggle_vec { 3 } else { 0 };
-                    let handler = vector_base_32 + (i as u32) * 8;
-                    idt32.entries[i] = IdtEntry32::from_raw(
-                        crate::descriptors::pack_idt32_gate(
-                            handler,
-                            KERNEL_CS,
-                            0x80 | ((dpl & 3) << 5) | 0x0E,
-                        ),
-                    );
-                }
-                let dpl64 = if i == 3 || i == 4 || i == toggle_vec || (user_start..user_end).contains(&i) { 3 } else { 0 };
-                let handler64 = vector_base_32 + (i as u32) * 8;
+                idt32.entries[i] = IdtEntry32::from_raw(
+                    crate::descriptors::build_idt32_entry_core(i, vector_base_32),
+                );
                 idt64.entries[i] = IdtEntry64::from_raw_lo(
-                    crate::descriptors::pack_idt32_gate(
-                        handler64,
-                        KERNEL_CS64,
-                        0x80 | ((dpl64 & 3) << 5) | 0x0E,
-                    ),
+                    crate::descriptors::build_idt64_entry_lo_core(i, vector_base_32),
                 );
             }
         }

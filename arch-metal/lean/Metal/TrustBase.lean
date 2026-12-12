@@ -4,6 +4,7 @@ import X86.PagingIsolation
 import X86.SupplyRefinement
 import X86.HardwareBridge
 import X86.SystemIsolation
+import X86.BootProofs
 import X86.TrustBase
 import ArchAbi.Headline
 
@@ -64,6 +65,7 @@ open ArchAbi.Machine
 open Ring0Trap
 open PagingIsolation
 open X86.SystemIsolation
+open X86.BootProofs
 open X86.TrustBase
 
 -- ============================================================================
@@ -72,6 +74,10 @@ open X86.TrustBase
 --    and `fullSystemTrace` are inherited directly from `X86`.
 -- ============================================================================
 
+/-- The pre-descriptor bare-metal CPU state right before `setup_descriptor_tables`
+    and the initial Ring-3 `iret` (paging already active, GDT/IDT not yet built). -/
+axiom preBootCpu : UnifiedCpuState
+
 /-- The concrete booted CPU state produced by `arch-metal` boot & ring-3 entry code
     (unified physical memory model). -/
 axiom bootedCpu : UnifiedCpuState
@@ -79,24 +85,29 @@ axiom bootedCpu : UnifiedCpuState
 /-- Kernel-owned physical frames configured by `arch-metal` boot. -/
 axiom bootedKernelFrames : BitVec 64 → Prop
 
-/-- Interrupt stub table base, kernel CS, and user-mode interrupt selector. -/
+/-- Interrupt stub table base (`vector_base_32`). -/
 axiom bootedVectorBase : BitVec 32
-axiom bootedKernelCs : BitVec 16
-axiom bootedUserIntSel : BitVec 16
 
-/-- **AXIOM 1 (Unproved Boot Invariant — Ring 3)**:
-    The real Rust boot and ring-3 entry code in `arch-metal/src/` establishes
-    `UnifiedRing3Inv` (unified physical memory isolation of page tables, GDT,
-    LDT, IDT, and kernel frames) before entering Ring 3.
-    *To eliminate*: extract and verify `arch-metal` boot / GDT / IDT / paging init. -/
-axiom boot_establishes_unified_ring3_inv :
-  Ax1Body bootedCpu bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel
+/-- Concrete RetroOS ring-0 code selector (`KERNEL_CS = 0x08`) and ring-3 user
+    code selector (`arch_abi::USER_CS = 0x23`), proved by `BootProofs`. -/
+abbrev bootedKernelCs : BitVec 16 := 0x08#16
+abbrev bootedUserIntSel : BitVec 16 := 0x23#16
 
-/-- **AXIOM 2 (Unproved Boot Invariant — IDT `#GP`/`#PF` Gates)**:
-    The real Rust IDT setup in `arch-metal/src/` installs ring-0 kernel gates for
-    vector 13 (`#GP`) and vector 14 (`#PF`), never targeting `bootedUserIntSel`.
-    *To eliminate*: extract and verify `arch-metal` IDT initialization. -/
-axiom boot_idt_gp_pf_safe : Ax2Body bootedCpu bootedUserIntSel
+/-- **AXIOM 1 (Pre-Descriptor Boot Memory Safety & Functional Boot Glue)**:
+    Before running `arch-x86`'s functional descriptor/exit builders, initial
+    paging satisfies `PreBootMemSafe` (only the 3 paging-isolation fields +
+    descriptor-frame disjointness from page tables — NO assumptions on GDT,
+    IDT, LDT, CPL, RFLAGS, or `#GP`/`#PF` gates), and `bootedCpu` is the result
+    of running the extracted `build_runtime_gdt_core`, `build_idt32_entry_core`,
+    and `guest_exit_core` on `preBootCpu`.
+    *Proved from this axiom*: BOTH `UnifiedRing3Inv` (`Ax1Body`) AND safe
+    `#GP`/`#PF` IDT gates (`Ax2Body`, formerly Axiom 2 — now eliminated!). -/
+axiom boot_from_pre_mem_safe :
+  FunctionalBootFrom preBootCpu bootedCpu bootedKernelFrames bootedVectorBase
+
+private theorem boot_establishes_resumeSafe :
+    ResumeSafe bootedCpu bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel :=
+  functionalBootFrom_implies_resumeSafe boot_from_pre_mem_safe
 
 /-- **AXIOM 3b (Bare-Metal Ring-1 Kernel Path)**:
     A trap ring 0 hands to the bare-metal ring-1 kernel comes back in a state that
@@ -155,7 +166,7 @@ theorem retroos_ring3_isolation_full_run (instrs : List UnifiedCpuInstr) :
     bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel
     (x86_ring0_resume_conforms bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel)
     ring0_kernel_path_preserves_ring3_inv
-    bootedCpu boot_establishes_unified_ring3_inv boot_idt_gp_pf_safe.1 boot_idt_gp_pf_safe.2 instrs
+    bootedCpu boot_establishes_resumeSafe.1 boot_establishes_resumeSafe.2.1 boot_establishes_resumeSafe.2.2 instrs
   exact ⟨cpu', htr, hinv'⟩
 
 /-- **Single-Burst Ring-3 Isolation Until First Trap**:
@@ -180,8 +191,8 @@ theorem retroos_ring3_isolation_until_first_trap (instrs : List UnifiedCpuInstr)
         hwWalk bootedCpu.pagingMode (toPhysMem bootedCpu.mem) bootedCpu.cr3 bootedCpu.paePdpt va acc) ∧
       cpu'.gdt = bootedCpu.gdt ∧ cpu'.ldt = bootedCpu.ldt ∧ cpu'.idt = bootedCpu.idt :=
   unified_ring3_trace_safe bootedCpu bootedKernelFrames bootedVectorBase bootedKernelCs
-    bootedUserIntSel boot_establishes_unified_ring3_inv
-    boot_idt_gp_pf_safe.1 boot_idt_gp_pf_safe.2 instrs
+    bootedUserIntSel boot_establishes_resumeSafe.1
+    boot_establishes_resumeSafe.2.1 boot_establishes_resumeSafe.2.2 instrs
 
 /-- **UNCONDITIONAL End-to-End Frame Conservation Theorem**:
     After ANY finite interleaved trace of ABI ops, real Rust `supply_pages_core`,
@@ -255,20 +266,21 @@ theorem retroos_cow_pf_resume_long64_from_boot
     are the `AxNBody` definitions the axioms themselves use. Uses ZERO custom
     axioms (checked by `Audit.lean`). -/
 theorem all_axioms_satisfiable :
-    ∃ (cpu : UnifiedCpuState) (kf : BitVec 64 → Prop) (vb : BitVec 32) (kcs uis : BitVec 16)
+    ∃ (cpu0 cpu1 : UnifiedCpuState) (kf : BitVec 64 → Prop) (vb : BitVec 32)
       (dispatch : UnifiedCpuState → Nat → Ring0Outcome)
       (st : CoupledSystemState Bool Unit Unit Nat)
       (cowCpu : IntelCpu.CpuState) (cowM : MetalMachineState Bool Unit Unit Nat),
-      Ax1Body cpu kf vb kcs uis ∧ Ax2Body cpu uis ∧ Ax3aBody kf vb kcs uis dispatch ∧
-      Ax3bBody kf vb kcs uis dispatch ∧
-      Ax4Body st ∧ Ax5Body vb kcs uis cowCpu cowM := by
-  rcases unifiedRing3Inv_inhabited with ⟨cpu, _, hinv, hgp, hpf, _⟩
+      FunctionalBootFrom cpu0 cpu1 kf vb ∧
+      Ax3aBody kf vb bootedKernelCs bootedUserIntSel dispatch ∧
+      Ax3bBody kf vb bootedKernelCs bootedUserIntSel dispatch ∧
+      Ax4Body st ∧ Ax5Body vb bootedKernelCs bootedUserIntSel cowCpu cowM := by
+  rcases functionalBootFrom_inhabited with ⟨cpu0, cpu1, hboot⟩
   rcases supplyMetalCoupling_inhabited with ⟨m, s, hw, managed, pt, ent, hsupply, _⟩
   rcases cpuMetalCowCoupling_cow_inhabited with
     ⟨cowCpu, cowM, hc, hmode, havail, hpool, hcow_pfn, hpath, _⟩
-  exact ⟨cpu, (fun f => f = 0x3#64), 0x100000#32, 0x08#16, 0x1B#16, (fun c _ => .viaKernel c),
+  exact ⟨cpu0, cpu1, (fun f => f = 0x3#64), 0x100000#32, (fun c _ => .viaKernel c),
     ⟨m, s, hw, managed, pt, ent⟩, cowCpu, cowM,
-    hinv, ⟨hgp, hpf⟩, ⟨(fun _ _ _ _ _ _ _ _ hd => nomatch hd), (fun _ _ _ _ _ _ _ _ hd => nomatch hd)⟩,
+    hboot, ⟨(fun _ _ _ _ _ _ _ _ hd => nomatch hd), (fun _ _ _ _ _ _ _ _ hd => nomatch hd)⟩,
     (fun _ _ _ hs hd => by cases hd; exact hs), hsupply,
     ⟨hc, hmode, havail, hpool, hcow_pfn, hpath⟩⟩
 

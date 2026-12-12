@@ -23,13 +23,11 @@ open Lean ArchAbi.AuditLib
 namespace Metal.Audit
 
 private def bootRing3 : List Name :=
-  [``Metal.TrustBase.bootedCpu,
+  [``Metal.TrustBase.preBootCpu,
+   ``Metal.TrustBase.bootedCpu,
    ``Metal.TrustBase.bootedKernelFrames,
    ``Metal.TrustBase.bootedVectorBase,
-   ``Metal.TrustBase.bootedKernelCs,
-   ``Metal.TrustBase.bootedUserIntSel,
-   ``Metal.TrustBase.boot_establishes_unified_ring3_inv,
-   ``Metal.TrustBase.boot_idt_gp_pf_safe]
+   ``Metal.TrustBase.boot_from_pre_mem_safe]
 
 private def ring0Handler : List Name :=
   [``X86.TrustBase.x86Ring0Dispatch,
@@ -42,8 +40,6 @@ private def bootSupply : List Name :=
 
 private def bootCow : List Name :=
   [``Metal.TrustBase.bootedVectorBase,
-   ``Metal.TrustBase.bootedKernelCs,
-   ``Metal.TrustBase.bootedUserIntSel,
    ``Metal.TrustBase.bootedCowCpu,
    ``Metal.TrustBase.bootedCowMetal,
    ``Metal.TrustBase.boot_establishes_cow_coupling]
@@ -78,6 +74,8 @@ def config : Config where
      ``X86.SystemIsolation.Ax3aBody,
      ``X86.SystemIsolation.Ax3bBody,
      ``X86.SystemIsolation.ResumeSafe,
+     ``X86.BootProofs.PreBootMemSafe,
+     ``X86.BootProofs.FunctionalBootFrom,
      ``X86.SystemIsolation.Ax4Body,
      ``X86.SystemIsolation.Ax5Body]
 

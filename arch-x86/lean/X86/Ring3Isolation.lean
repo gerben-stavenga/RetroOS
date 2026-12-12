@@ -270,6 +270,25 @@ theorem build_runtime_gdt_core_safe
     rw [← hd]
     refine ⟨by assumption, by assumption, by simp_all, by assumption, by assumption⟩
 
+/-- **Real Rust `build_runtime_gdt_core` places a Ring-3 code segment (`descDpl = 3`)
+    at slot 4 (`USER_CS = 0x23`).** -/
+theorem build_runtime_gdt_core_user_cs_dpl3
+    (tss32_addr : Std.U64) (tss32_limit : Std.U32)
+    (espfix_base : Std.U32) (espfix_limit_low : Std.U16)
+    (tss64_addr : Std.U64) (tss64_limit : Std.U32)
+    (kernel_tls_base : Std.U32) :
+    descriptors_core.build_runtime_gdt_core
+      tss32_addr tss32_limit espfix_base espfix_limit_low
+      tss64_addr tss64_limit kernel_tls_base ⦃ gdt =>
+      ∀ d, lookupDesc (gdt.val.map (·.bv)) [] 0x23#16 = some d →
+        descPresent d = true → descIsCode d = true → descDpl d = 3 ⦄ := by
+  unfold descriptors_core.build_runtime_gdt_core
+  step*
+  intro d hd _ _
+  simp [lookupDesc, selTi, selIdx] at hd
+  rw [← hd]
+  simp_all
+
 /-- **Real Rust `set_tls_entry_core` preserves `GdtSafe` for ANY input `index`/`base`/`limit`.** -/
 theorem set_tls_entry_core_preserves_gdt_safe
     (gdt : Array Std.U64 19#usize) (index : Std.I32) (base limit : Std.U32) (limit_in_pages : Bool)
@@ -423,26 +442,39 @@ private theorem vec_shl3_eq (vec : Std.Usize) (i1 : Std.U32) (hvec : vec.val < 2
   change i1.val = _
   rw [hval, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega : (vec.val % 256) * 8 < 2^32)]
 
-/-- **Real Rust `build_idt32_entry_core` always produces a safe IDT gate.** -/
+/-- Helper: `arch_abi.landing.user_gate` always terminates without error. -/
+private theorem user_gate_ok (v : Std.U8) :
+    descriptors_core.arch_abi.landing.user_gate v ⦃ _ => True ⦄ := by
+  unfold descriptors_core.arch_abi.landing.user_gate
+  split_ifs <;> (try split) <;> simp [WP.spec_ok]
+
+/-- Helper: `arch_abi.landing.slot_va` always terminates without error for any `u8`. -/
+private theorem slot_va_ok (v : Std.U8) :
+    descriptors_core.arch_abi.landing.slot_va v ⦃ _ => True ⦄ := by
+  unfold descriptors_core.arch_abi.landing.slot_va
+    descriptors_core.arch_abi.landing.SLOT_BYTES
+    descriptors_core.arch_abi.landing.LANDING_VA
+  simp only [lift, Std.bind_ok]
+  have hv : v.val < 256 := v.hBounds
+  step as ⟨i1, hi1⟩
+  step as ⟨i2, hi2⟩
+
+/-- **Real Rust `build_idt32_entry_core` always produces a safe IDT gate
+    (with `userIntSel = arch_abi.USER_CS = 0x23`).** -/
 theorem build_idt32_entry_core_safe
     (vec : Std.Usize) (vector_base_32 : Std.U32)
-    (user_start user_end toggle_vec : Std.Usize) (user_int_sel : Std.U16)
     (hvec : vec.val < 256) :
-    descriptors_core.build_idt32_entry_core vec vector_base_32 user_start user_end toggle_vec user_int_sel ⦃ g =>
-      IdtGateSafe g.bv vec.val vector_base_32.bv 0x08#16 user_int_sel.bv ⦄ := by
+    descriptors_core.build_idt32_entry_core vec vector_base_32 ⦃ g =>
+      IdtGateSafe g.bv vec.val vector_base_32.bv 0x08#16 0x23#16 ⦄ := by
   unfold descriptors_core.build_idt32_entry_core descriptors_core.KERNEL_CS
   simp only [lift, Std.bind_ok]
-  have hb_ok : descriptors_core.is_user_trap_vec vec user_start user_end ⦃ _ => True ⦄ := by
-    unfold descriptors_core.is_user_trap_vec
-    ok_true
-  step with hb_ok as ⟨b⟩
+  step with user_gate_ok as ⟨b⟩
   cases b
   · simp only [Bool.false_eq_true, ↓reduceIte]
     have hdpl_ok :
         (if vec = 3#usize then ok 3#u8
          else if vec = 4#usize then ok 3#u8
-         else if vec = 128#usize then ok 3#u8
-         else if vec = toggle_vec then ok 3#u8
+         else if vec = UScalar.cast .Usize descriptors_core.arch_abi.TOGGLE_VM86_VECTOR then ok 3#u8
          else ok 0#u8) ⦃ _ => True ⦄ := by ok_true
     step with hdpl_ok as ⟨dpl⟩
     step as ⟨i, _, hi_bv⟩
@@ -457,22 +489,63 @@ theorem build_idt32_entry_core_safe
       change vector_base_32.bv + i1.bv = vector_base_32.bv + BitVec.ofNat 32 ((vec.val % 256) * 8)
       rw [hi1_eq]
   · simp only [↓reduceIte]
-    step*
-    exact ⟨by simp_all, Or.inl (by assumption)⟩
+    step with slot_va_ok as ⟨slot⟩
+    step as ⟨g, hgp, hgs, _⟩
+    have hucs : descriptors_core.arch_abi.USER_CS.bv = 0x23#16 := by
+      unfold descriptors_core.arch_abi.USER_CS; decide
+    refine ⟨by simpa using hgp, Or.inl (by rw [hgs, hucs])⟩
+
+/-- **Real Rust `build_idt32_entry_core` for vector 13 (`#GP`) or vector 14 (`#PF`)
+    ALWAYS installs a Ring-0 `KERNEL_CS` (`0x08`) gate, NEVER `USER_CS` (`0x23`).** -/
+theorem build_idt32_entry_core_gp_pf_not_user
+    (vec : Std.Usize) (vector_base_32 : Std.U32)
+    (hvec : vec = 13#usize ∨ vec = 14#usize) :
+    descriptors_core.build_idt32_entry_core vec vector_base_32 ⦃ g =>
+      gateSelector g.bv ≠ 0x23#16 ⦄ := by
+  have hnotuser : descriptors_core.arch_abi.landing.user_gate (UScalar.cast .U8 vec) = ok false := by
+    rcases hvec with rfl | rfl
+    · have hc : UScalar.cast .U8 13#usize = 13#u8 := by
+        apply UScalar.eq_of_val_eq; scalar_tac
+      rw [hc]
+      unfold descriptors_core.arch_abi.landing.user_gate
+        descriptors_core.arch_abi.USER_INT_VEC_START
+        descriptors_core.arch_abi.USER_INT_VEC_END
+      rfl
+    · have hc : UScalar.cast .U8 14#usize = 14#u8 := by
+        apply UScalar.eq_of_val_eq; scalar_tac
+      rw [hc]
+      unfold descriptors_core.arch_abi.landing.user_gate
+        descriptors_core.arch_abi.USER_INT_VEC_START
+        descriptors_core.arch_abi.USER_INT_VEC_END
+      rfl
+  unfold descriptors_core.build_idt32_entry_core descriptors_core.KERNEL_CS
+  simp only [lift, Std.bind_ok, hnotuser, Bool.false_eq_true, ↓reduceIte]
+  have hdpl_ok :
+      (if vec = 3#usize then ok 3#u8
+       else if vec = 4#usize then ok 3#u8
+       else if vec = UScalar.cast .Usize descriptors_core.arch_abi.TOGGLE_VM86_VECTOR then ok 3#u8
+       else ok 0#u8) ⦃ _ => True ⦄ := by ok_true
+  step with hdpl_ok as ⟨dpl⟩
+  step as ⟨_, _, _⟩
+  step as ⟨_, _, _⟩
+  step as ⟨g, _, hgs, _⟩
+  rw [hgs]
+  decide
 
 /-- **Real Rust `build_idt64_entry_lo_core` always produces a safe IDT64 gate.** -/
 theorem build_idt64_entry_lo_core_safe
-    (vec : Std.Usize) (vector_base_32 : Std.U32)
-    (user_start user_end : Std.Usize) (user_int_sel : BitVec 16)
+    (vec : Std.Usize) (vector_base_32 : Std.U32) (user_int_sel : BitVec 16)
     (hvec : vec.val < 256) :
-    descriptors_core.build_idt64_entry_lo_core vec vector_base_32 user_start user_end ⦃ g =>
+    descriptors_core.build_idt64_entry_lo_core vec vector_base_32 ⦃ g =>
       IdtGateSafe g.bv vec.val vector_base_32.bv 0x10#16 user_int_sel ⦄ := by
   unfold descriptors_core.build_idt64_entry_lo_core descriptors_core.KERNEL_CS64
   simp only [lift, Std.bind_ok]
   have hdpl_ok :
       (if vec = 3#usize then ok 3#u8
        else if vec = 4#usize then ok 3#u8
-       else if vec ≥ user_start then if vec < user_end then ok 3#u8 else ok 0#u8
+       else if vec = UScalar.cast .Usize descriptors_core.arch_abi.TOGGLE_VM86_VECTOR then ok 3#u8
+       else if vec ≥ UScalar.cast .Usize descriptors_core.arch_abi.USER_INT_VEC_START then
+         if vec < UScalar.cast .Usize descriptors_core.arch_abi.USER_INT_VEC_END then ok 3#u8 else ok 0#u8
        else ok 0#u8) ⦃ _ => True ⦄ := by ok_true
   step with hdpl_ok as ⟨dpl⟩
   step as ⟨i, _, hi_bv⟩

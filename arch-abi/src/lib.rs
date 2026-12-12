@@ -171,7 +171,8 @@ pub struct RawPage(pub [u8; PAGE_SIZE]);
 
 /// CPU-pushed interrupt frame for 64-bit mode.
 #[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy)]
+#[cfg_attr(not(charon_extract), derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct Frame64 {
     pub rip: u64,
     pub cs: u64,
@@ -199,7 +200,8 @@ pub enum UserMode { VM86, Mode32, Mode64 }
 /// CPU register state saved by the interrupt handler.
 /// Also used as the saved CPU state in Thread (identical layout).
 #[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy)]
+#[cfg_attr(not(charon_extract), derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct Regs {
     // Segment registers (zero-extended)
     pub gs: u64,

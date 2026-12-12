@@ -14,7 +14,7 @@ CHARON_MIRI_DIR="$(ls -d "$HOME/.cache/charon/miri-sysroot/"* | tail -n 1)"
 CHARON_TOOLCHAIN="$(basename "$CHARON_MIRI_DIR")"
 ARCH_USER_TRAPS=/dev/null rustup run "$CHARON_TOOLCHAIN" rustc \
     --sysroot "$CHARON_MIRI_DIR" --crate-type=rlib --crate-name=arch_abi \
-    --edition=2024 "$ROOT/arch-abi/src/lib.rs" -o "$ARCH_ABI_TMP/libarch_abi.rlib"
+    --cfg charon_extract --edition=2024 "$ROOT/arch-abi/src/lib.rs" -o "$ARCH_ABI_TMP/libarch_abi.rlib"
 
 echo "=== 1. Charon: arch-x86/src/paging.rs -> LLBC ==="
 charon rustc --preset=aeneas \
@@ -31,7 +31,7 @@ charon rustc --preset=aeneas \
 
 echo "=== 1c. Charon: arch-x86/src/descriptors.rs -> LLBC ==="
 charon rustc --preset=aeneas \
-    --include 'arch_abi::_' --include 'arch_abi::eflags::_' \
+    --include 'arch_abi::_' --include 'arch_abi::eflags::_' --include 'arch_abi::landing::_' \
     --dest-file "$LEAN_DIR/descriptors_core.llbc" \
     -- --crate-type=lib --crate-name=descriptors_core --edition=2024 \
     --extern arch_abi="$ARCH_ABI_TMP/libarch_abi.rlib" \

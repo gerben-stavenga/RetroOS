@@ -16,13 +16,11 @@ open Lean ArchAbi.AuditLib
 namespace Kvm.Audit
 
 private def kvmBootRing3 : List Name :=
-  [``Kvm.TrustBase.kvmBootedCpu,
+  [``Kvm.TrustBase.kvmPreBootCpu,
+   ``Kvm.TrustBase.kvmBootedCpu,
    ``Kvm.TrustBase.kvmKernelFrames,
    ``Kvm.TrustBase.kvmVectorBase,
-   ``Kvm.TrustBase.kvmKernelCs,
-   ``Kvm.TrustBase.kvmUserIntSel,
-   ``Kvm.TrustBase.kvm_boot_establishes_unified_ring3_inv,
-   ``Kvm.TrustBase.kvm_boot_idt_gp_pf_safe]
+   ``Kvm.TrustBase.kvm_boot_from_pre_mem_safe]
 
 private def kvmRing0Handler : List Name :=
   [``X86.TrustBase.x86Ring0Dispatch,
@@ -44,7 +42,9 @@ def config : Config where
      ``X86.SystemIsolation.Ax2Body,
      ``X86.SystemIsolation.Ax3aBody,
      ``X86.SystemIsolation.Ax3bBody,
-     ``X86.SystemIsolation.ResumeSafe]
+     ``X86.SystemIsolation.ResumeSafe,
+     ``X86.BootProofs.PreBootMemSafe,
+     ``X86.BootProofs.FunctionalBootFrom]
 
 run_meta runAudit config
 

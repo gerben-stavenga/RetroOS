@@ -1,4 +1,5 @@
 import X86.SystemIsolation
+import X86.BootProofs
 import X86.TrustBase
 import ArchAbi.Headline
 
@@ -21,11 +22,16 @@ open X86
 open IntelCpu
 open UnifiedCpuIsolation
 open X86.SystemIsolation
+open X86.BootProofs
 open X86.TrustBase
 
 -- ============================================================================
 -- 1. KVM Booted VM Constants & Explicit TCB Axioms (KVM-Specific)
 -- ============================================================================
+
+/-- The pre-descriptor KVM guest CPU state right before `setup_descriptor_tables`
+    and the initial Ring-3 `iret` (paging already active, GDT/IDT not yet built). -/
+axiom kvmPreBootCpu : UnifiedCpuState
 
 /-- The concrete booted KVM guest CPU state produced by `arch-interp/supervisor`
     boot & ring-3 entry code (unified physical memory model). -/
@@ -34,21 +40,29 @@ axiom kvmBootedCpu : UnifiedCpuState
 /-- Supervisor-owned physical frames configured by KVM VM boot. -/
 axiom kvmKernelFrames : BitVec 64 → Prop
 
-/-- Interrupt stub table base, kernel CS, and user-mode interrupt selector in KVM. -/
+/-- Interrupt stub table base (`vector_base_32`) in KVM. -/
 axiom kvmVectorBase : BitVec 32
-axiom kvmKernelCs : BitVec 16
-axiom kvmUserIntSel : BitVec 16
 
-/-- **KVM AXIOM 1 (Unproved VM Boot Invariant — Ring 3)**:
-    The KVM guest boot code (`arch-interp/supervisor`) establishes
-    `UnifiedRing3Inv` before entering Ring 3. -/
-axiom kvm_boot_establishes_unified_ring3_inv :
-  Ax1Body kvmBootedCpu kvmKernelFrames kvmVectorBase kvmKernelCs kvmUserIntSel
+/-- Concrete RetroOS ring-0 code selector (`KERNEL_CS = 0x08`) and ring-3 user
+    code selector (`arch_abi::USER_CS = 0x23`), proved by `BootProofs`. -/
+abbrev kvmKernelCs : BitVec 16 := 0x08#16
+abbrev kvmUserIntSel : BitVec 16 := 0x23#16
 
-/-- **KVM AXIOM 2 (Unproved VM Boot Invariant — IDT `#GP`/`#PF` Gates)**:
-    The KVM guest IDT setup installs ring-0 gates for vectors 13 (`#GP`) and
-    14 (`#PF`), never targeting `kvmUserIntSel`. -/
-axiom kvm_boot_idt_gp_pf_safe : Ax2Body kvmBootedCpu kvmUserIntSel
+/-- **KVM AXIOM 1 (Pre-Descriptor VM Boot Memory Safety & Functional Boot Glue)**:
+    Before running `arch-x86`'s functional descriptor/exit builders in the KVM
+    guest, initial paging satisfies `PreBootMemSafe` (only the 3 paging-isolation
+    fields + descriptor-frame disjointness from page tables — NO assumptions on
+    GDT, IDT, LDT, CPL, RFLAGS, or `#GP`/`#PF` gates), and `kvmBootedCpu` is the
+    result of running `build_runtime_gdt_core`, `build_idt32_entry_core`, and
+    `guest_exit_core` on `kvmPreBootCpu`.
+    *Proved from this axiom*: BOTH `UnifiedRing3Inv` (`Ax1Body`) AND safe
+    `#GP`/`#PF` IDT gates (`Ax2Body`, formerly KVM Axiom 2 — now eliminated!). -/
+axiom kvm_boot_from_pre_mem_safe :
+  FunctionalBootFrom kvmPreBootCpu kvmBootedCpu kvmKernelFrames kvmVectorBase
+
+private theorem kvm_boot_establishes_resumeSafe :
+    ResumeSafe kvmBootedCpu kvmKernelFrames kvmVectorBase kvmKernelCs kvmUserIntSel :=
+  functionalBootFrom_implies_resumeSafe kvm_boot_from_pre_mem_safe
 
 /-- **KVM AXIOM 3b (KVM Ring-1 Mailbox Proxy Path)**:
     When Ring 0 hands a trap to Ring 1 inside KVM, only the 279-line mailbox
@@ -76,8 +90,8 @@ theorem kvm_ring3_isolation_full_run (instrs : List UnifiedCpuInstr) :
     kvmKernelFrames kvmVectorBase kvmKernelCs kvmUserIntSel
     (x86_ring0_resume_conforms kvmKernelFrames kvmVectorBase kvmKernelCs kvmUserIntSel)
     kvm_proxy_preserves_ring3_inv
-    kvmBootedCpu kvm_boot_establishes_unified_ring3_inv
-    kvm_boot_idt_gp_pf_safe.1 kvm_boot_idt_gp_pf_safe.2 instrs
+    kvmBootedCpu kvm_boot_establishes_resumeSafe.1
+    kvm_boot_establishes_resumeSafe.2.1 kvm_boot_establishes_resumeSafe.2.2 instrs
   exact ⟨cpu', htr, hinv'⟩
 
 /-- **KVM Single-Burst Ring-3 Isolation Until First Trap**:
@@ -101,21 +115,22 @@ theorem kvm_ring3_isolation_until_first_trap (instrs : List UnifiedCpuInstr) :
         hwWalk kvmBootedCpu.pagingMode (toPhysMem kvmBootedCpu.mem) kvmBootedCpu.cr3 kvmBootedCpu.paePdpt va acc) ∧
       cpu'.gdt = kvmBootedCpu.gdt ∧ cpu'.ldt = kvmBootedCpu.ldt ∧ cpu'.idt = kvmBootedCpu.idt :=
   unified_ring3_trace_safe kvmBootedCpu kvmKernelFrames kvmVectorBase kvmKernelCs
-    kvmUserIntSel kvm_boot_establishes_unified_ring3_inv
-    kvm_boot_idt_gp_pf_safe.1 kvm_boot_idt_gp_pf_safe.2 instrs
+    kvmUserIntSel kvm_boot_establishes_resumeSafe.1
+    kvm_boot_establishes_resumeSafe.2.1 kvm_boot_establishes_resumeSafe.2.2 instrs
 
 -- ============================================================================
 -- 3. Joint Consistency Witness (Zero Custom Axioms)
 -- ============================================================================
 
 theorem kvm_axioms_satisfiable :
-    ∃ (cpu : UnifiedCpuState) (kf : BitVec 64 → Prop) (vb : BitVec 32) (kcs uis : BitVec 16)
+    ∃ (cpu0 cpu1 : UnifiedCpuState) (kf : BitVec 64 → Prop) (vb : BitVec 32)
       (dispatch : UnifiedCpuState → Nat → Ring0Outcome),
-      Ax1Body cpu kf vb kcs uis ∧ Ax2Body cpu uis ∧
-      Ax3aBody kf vb kcs uis dispatch ∧ Ax3bBody kf vb kcs uis dispatch := by
-  rcases unifiedRing3Inv_inhabited with ⟨cpu, _, hinv, hgp, hpf, _⟩
-  exact ⟨cpu, (fun f => f = 0x3#64), 0x100000#32, 0x08#16, 0x1B#16, (fun c _ => .viaKernel c),
-    hinv, ⟨hgp, hpf⟩,
+      FunctionalBootFrom cpu0 cpu1 kf vb ∧
+      Ax3aBody kf vb kvmKernelCs kvmUserIntSel dispatch ∧
+      Ax3bBody kf vb kvmKernelCs kvmUserIntSel dispatch := by
+  rcases functionalBootFrom_inhabited with ⟨cpu0, cpu1, hboot⟩
+  exact ⟨cpu0, cpu1, (fun f => f = 0x3#64), 0x100000#32, (fun c _ => .viaKernel c),
+    hboot,
     ⟨(fun _ _ _ _ _ _ _ _ hd => nomatch hd), (fun _ _ _ _ _ _ _ _ hd => nomatch hd)⟩,
     (fun _ _ _ hs hd => by cases hd; exact hs)⟩
 

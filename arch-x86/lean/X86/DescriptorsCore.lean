@@ -20,6 +20,70 @@ set_option maxRecDepth 2048
 
 namespace descriptors_core
 
+/-- [arch_abi::landing::LANDING_VA]
+    Source: 'arch-abi/src/landing.rs', lines 44:0-44:25
+    Name pattern: [arch_abi::landing::LANDING_VA]
+    Visibility: public -/
+@[global_simps, irreducible, rust_const "arch_abi::landing::LANDING_VA"]
+def arch_abi.landing.LANDING_VA : Std.U64 := 3221209088#u64
+
+/-- [arch_abi::USER_INT_VEC_END]
+    Source: 'arch-abi/src/lib.rs', lines 73:0-73:30
+    Name pattern: [arch_abi::USER_INT_VEC_END]
+    Visibility: public -/
+@[global_simps, irreducible, rust_const "arch_abi::USER_INT_VEC_END"]
+def arch_abi.USER_INT_VEC_END : Std.U8 := 223#u8
+
+/-- [arch_abi::USER_INT_VEC_START]
+    Source: 'arch-abi/src/lib.rs', lines 72:0-72:32
+    Name pattern: [arch_abi::USER_INT_VEC_START]
+    Visibility: public -/
+@[global_simps, irreducible, rust_const "arch_abi::USER_INT_VEC_START"]
+def arch_abi.USER_INT_VEC_START : Std.U8 := 20#u8
+
+/-- [arch_abi::landing::user_gate]:
+    Source: 'arch-abi/src/landing.rs', lines 127:0-127:37
+    Name pattern: [arch_abi::landing::user_gate]
+    Visibility: public -/
+@[rust_fun "arch_abi::landing::user_gate"]
+def arch_abi.landing.user_gate (v : Std.U8) : Result Bool := do
+  if v >= arch_abi.USER_INT_VEC_START
+  then
+    if v < arch_abi.USER_INT_VEC_END
+    then ok true
+    else
+      match v with
+      | 9#uscalar => ok true
+      | 15#uscalar => ok true
+      | 17#uscalar => ok true
+      | 18#uscalar => ok true
+      | _ => ok false
+  else
+    match v with
+    | 9#uscalar => ok true
+    | 15#uscalar => ok true
+    | 17#uscalar => ok true
+    | 18#uscalar => ok true
+    | _ => ok false
+
+/-- [arch_abi::landing::SLOT_BYTES]
+    Source: 'arch-abi/src/landing.rs', lines 137:0-137:27
+    Name pattern: [arch_abi::landing::SLOT_BYTES]
+    Visibility: public -/
+@[global_simps, irreducible, rust_const "arch_abi::landing::SLOT_BYTES"]
+def arch_abi.landing.SLOT_BYTES : Std.Usize := 7#usize
+
+/-- [arch_abi::landing::slot_va]:
+    Source: 'arch-abi/src/landing.rs', lines 141:0-141:34
+    Name pattern: [arch_abi::landing::slot_va]
+    Visibility: public -/
+@[rust_fun "arch_abi::landing::slot_va"]
+def arch_abi.landing.slot_va (v : Std.U8) : Result Std.U64 := do
+  let i ← lift (UScalar.cast .Usize v)
+  let i1 ← i * arch_abi.landing.SLOT_BYTES
+  let i2 ← lift (UScalar.cast .U64 i1)
+  arch_abi.landing.LANDING_VA + i2
+
 /-- [arch_abi::IO_POLICY_PORTS]
     Source: 'arch-abi/src/lib.rs', lines 23:0-23:32
     Name pattern: [arch_abi::IO_POLICY_PORTS]
@@ -34,6 +98,20 @@ def arch_abi.IO_POLICY_PORTS : Std.Usize := 992#usize
 @[global_simps, irreducible, rust_const "arch_abi::IO_POLICY_BYTES"]
 def arch_abi.IO_POLICY_BYTES : Result Std.Usize :=
   arch_abi.IO_POLICY_PORTS / 8#usize
+
+/-- [arch_abi::USER_CS]
+    Source: 'arch-abi/src/lib.rs', lines 64:0-64:22
+    Name pattern: [arch_abi::USER_CS]
+    Visibility: public -/
+@[global_simps, irreducible, rust_const "arch_abi::USER_CS"]
+def arch_abi.USER_CS : Std.U16 := 32#u16 ||| 3#u16
+
+/-- [arch_abi::TOGGLE_VM86_VECTOR]
+    Source: 'arch-abi/src/lib.rs', lines 75:0-75:32
+    Name pattern: [arch_abi::TOGGLE_VM86_VECTOR]
+    Visibility: public -/
+@[global_simps, irreducible, rust_const "arch_abi::TOGGLE_VM86_VECTOR"]
+def arch_abi.TOGGLE_VM86_VECTOR : Std.U8 := 223#u8
 
 /-- [arch_abi::eflags::IF_FLAG]
     Source: 'arch-abi/src/lib.rs', lines 87:4-87:26
@@ -457,102 +535,48 @@ def pack_idt32_gate
   let i11 ← i10 <<< 48#i32
   ok (i7 ||| i11)
 
-/-- [descriptors_core::is_user_trap_vec]:
-    Source: 'arch-x86/src/descriptors.rs', lines 212:0-220:1
-    Visibility: public -/
-def is_user_trap_vec
-  (vec : Std.Usize) (user_start : Std.Usize) (user_end : Std.Usize) :
-  Result Bool
-  := do
-  if vec >= user_start
-  then
-    if vec < user_end
-    then
-      if vec != 128#usize
-      then ok true
-      else
-        if vec = 9#usize
-        then ok true
-        else
-          if vec = 15#usize
-          then ok true
-          else
-            if vec = 17#usize
-            then ok true
-            else if vec = 18#usize
-                 then ok true
-                 else ok false
-    else
-      if vec = 9#usize
-      then ok true
-      else
-        if vec = 15#usize
-        then ok true
-        else
-          if vec = 17#usize
-          then ok true
-          else if vec = 18#usize
-               then ok true
-               else ok false
-  else
-    if vec = 9#usize
-    then ok true
-    else
-      if vec = 15#usize
-      then ok true
-      else
-        if vec = 17#usize
-        then ok true
-        else if vec = 18#usize
-             then ok true
-             else ok false
-
 /-- [descriptors_core::build_idt32_entry_core]:
-    Source: 'arch-x86/src/descriptors.rs', lines 223:0-244:1
+    Source: 'arch-x86/src/descriptors.rs', lines 212:0-223:1
     Visibility: public -/
 def build_idt32_entry_core
-  (vec : Std.Usize) (vector_base_32 : Std.U32) (user_start : Std.Usize)
-  (user_end : Std.Usize) (toggle_vec : Std.Usize) (user_int_sel : Std.U16) :
-  Result Std.U64
-  := do
-  let b ← is_user_trap_vec vec user_start user_end
+  (vec : Std.Usize) (vector_base_32 : Std.U32) : Result Std.U64 := do
+  let i ← lift (UScalar.cast .U8 vec)
+  let b ← arch_abi.landing.user_gate i
   if b
   then
-    let i ← lift (UScalar.cast .U32 vec)
-    let i1 ← lift (i &&& 255#u32)
-    let off ← i1 <<< 3#i32
-    pack_idt32_gate off user_int_sel 239#u8
+    let i1 ← lift (UScalar.cast .U8 vec)
+    let i2 ← arch_abi.landing.slot_va i1
+    let off ← lift (UScalar.cast .U32 i2)
+    pack_idt32_gate off arch_abi.USER_CS 239#u8
   else
+    let toggle_vec ← lift (UScalar.cast .Usize arch_abi.TOGGLE_VM86_VECTOR)
     let dpl ←
       if vec = 3#usize
       then ok 3#u8
       else
         if vec = 4#usize
         then ok 3#u8
-        else
-          if vec = 128#usize
-          then ok 3#u8
-          else if vec = toggle_vec
-               then ok 3#u8
-               else ok 0#u8
-    let i ← lift (dpl &&& 3#u8)
-    let i1 ← i <<< 5#i32
-    let i2 ← lift (128#u8 ||| i1)
-    let type_attr ← lift (i2 ||| 14#u8)
-    let i3 ← lift (UScalar.cast .U32 vec)
-    let i4 ← lift (i3 &&& 255#u32)
-    let i5 ← i4 <<< 3#i32
-    let handler ← lift (core.num.U32.wrapping_add vector_base_32 i5)
+        else if vec = toggle_vec
+             then ok 3#u8
+             else ok 0#u8
+    let i1 ← lift (dpl &&& 3#u8)
+    let i2 ← i1 <<< 5#i32
+    let i3 ← lift (128#u8 ||| i2)
+    let type_attr ← lift (i3 ||| 14#u8)
+    let i4 ← lift (UScalar.cast .U32 vec)
+    let i5 ← lift (i4 &&& 255#u32)
+    let i6 ← i5 <<< 3#i32
+    let handler ← lift (core.num.U32.wrapping_add vector_base_32 i6)
     pack_idt32_gate handler KERNEL_CS type_attr
 
 /-- [descriptors_core::build_idt64_entry_lo_core]:
-    Source: 'arch-x86/src/descriptors.rs', lines 247:0-261:1
+    Source: 'arch-x86/src/descriptors.rs', lines 226:0-238:1
     Visibility: public -/
 def build_idt64_entry_lo_core
-  (vec : Std.Usize) (vector_base_32 : Std.U32) (user_start : Std.Usize)
-  (user_end : Std.Usize) :
-  Result Std.U64
-  := do
+  (vec : Std.Usize) (vector_base_32 : Std.U32) : Result Std.U64 := do
+  let user_start ← lift (UScalar.cast .Usize arch_abi.USER_INT_VEC_START)
+  let user_end ← lift (UScalar.cast .Usize arch_abi.USER_INT_VEC_END)
+  let toggle_vec ← lift (UScalar.cast .Usize arch_abi.TOGGLE_VM86_VECTOR)
   let dpl ←
     if vec = 3#usize
     then ok 3#u8
@@ -560,11 +584,14 @@ def build_idt64_entry_lo_core
       if vec = 4#usize
       then ok 3#u8
       else
-        if vec >= user_start
-        then if vec < user_end
-             then ok 3#u8
-             else ok 0#u8
-        else ok 0#u8
+        if vec = toggle_vec
+        then ok 3#u8
+        else
+          if vec >= user_start
+          then if vec < user_end
+               then ok 3#u8
+               else ok 0#u8
+          else ok 0#u8
   let i ← lift (dpl &&& 3#u8)
   let i1 ← i <<< 5#i32
   let i2 ← lift (128#u8 ||| i1)
@@ -576,7 +603,7 @@ def build_idt64_entry_lo_core
   pack_idt32_gate handler KERNEL_CS64 type_attr
 
 /-- [descriptors_core::build_syscall_star_core]:
-    Source: 'arch-x86/src/descriptors.rs', lines 264:0-266:1
+    Source: 'arch-x86/src/descriptors.rs', lines 241:0-243:1
     Visibility: public -/
 def build_syscall_star_core (user_cs : Std.U16) : Result Std.U64 := do
   let i ← lift (~~~ 3#u16)
@@ -588,7 +615,7 @@ def build_syscall_star_core (user_cs : Std.U16) : Result Std.U64 := do
   ok (i3 ||| i5)
 
 /-- [descriptors_core::sanitize_ring3_rflags_core]:
-    Source: 'arch-x86/src/descriptors.rs', lines 275:0-282:1
+    Source: 'arch-x86/src/descriptors.rs', lines 252:0-259:1
     Visibility: public -/
 def sanitize_ring3_rflags_core
   (rflags : Std.U64) (hardware_vif : Bool) : Result Std.U64 := do
@@ -617,7 +644,7 @@ def sanitize_ring3_rflags_core
   ok (i7 ||| i8)
 
 /-- [descriptors_core::guest_exit_core]:
-    Source: 'arch-x86/src/descriptors.rs', lines 288:0-294:1
+    Source: 'arch-x86/src/descriptors.rs', lines 265:0-271:1
     Visibility: public -/
 def guest_exit_core
   (cs : Std.U64) (rflags : Std.U64) (hardware_vif : Bool) :
@@ -637,7 +664,7 @@ def guest_exit_core
     else ok none
 
 /-- [descriptors_core::install_io_policy_core]: loop body 0:
-    Source: 'arch-x86/src/descriptors.rs', lines 300:4-303:5
+    Source: 'arch-x86/src/descriptors.rs', lines 277:4-280:5
     Visibility: public -/
 @[rust_loop_body]
 def install_io_policy_core_loop.body
@@ -656,7 +683,7 @@ def install_io_policy_core_loop.body
   else ok (done bitmap)
 
 /-- [descriptors_core::install_io_policy_core]: loop 0:
-    Source: 'arch-x86/src/descriptors.rs', lines 300:4-303:5
+    Source: 'arch-x86/src/descriptors.rs', lines 277:4-280:5
     Visibility: public -/
 @[rust_loop]
 def install_io_policy_core_loop
@@ -669,7 +696,7 @@ def install_io_policy_core_loop
     (bitmap, i)
 
 /-- [descriptors_core::install_io_policy_core]:
-    Source: 'arch-x86/src/descriptors.rs', lines 297:0-305:1
+    Source: 'arch-x86/src/descriptors.rs', lines 274:0-282:1
     Visibility: public -/
 def install_io_policy_core
   (denied : Array Std.U8 124#usize) : Result (Array Std.U8 125#usize) := do

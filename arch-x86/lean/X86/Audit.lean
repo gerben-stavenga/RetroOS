@@ -9,6 +9,7 @@ import X86.ModeAlignment
 import X86.TrapGlue
 import X86.AbiInstance
 import X86.SupplyRefinement
+import X86.BootProofs
 import X86.TrustBase
 
 /-!
@@ -98,7 +99,10 @@ run_meta do
     ``X86.PagingIsolation.clear_hw_writable_e32_not_user_writable,
     ``X86.PagingIsolation.clear_hw_writable_e64_leaf_word_safe,
     ``X86.PagingIsolation.build_kernel_entry_e64_leaf_word_safe,
-    ``X86.PagingIsolation.ring0_paging_preserves_inv]
+    ``X86.PagingIsolation.ring0_paging_preserves_inv,
+    ``X86.BootProofs.functionalBoot_establishes_resumeSafe,
+    ``X86.BootProofs.functionalBootFrom_implies_resumeSafe,
+    ``X86.BootProofs.functionalBootFrom_inhabited]
   for decl in checks do
     checkAxioms { decl := decl, axioms := [] }
   logInfo m!"X86 model audit passed: {checks.length} model-level conformance checks"

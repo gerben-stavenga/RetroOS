@@ -208,35 +208,14 @@ pub const fn pack_idt32_gate(offset: u32, selector: u16, type_attr: u8) -> u64 {
         | ((((offset >> 16) & 0xFFFF) as u64) << 48)
 }
 
-/// Return whether vector `vec` is a Ring-3 direct trap gate in 32-bit IDT.
-pub const fn is_user_trap_vec(vec: usize, user_start: usize, user_end: usize) -> bool {
-    if vec >= user_start && vec < user_end && vec != 0x80 {
-        true
-    } else if vec == 0x09 || vec == 0x0F || vec == 0x11 || vec == 0x12 {
-        true
-    } else {
-        false
-    }
-}
-
 /// Build one 32-bit IDT entry (`0..256`).
-pub fn build_idt32_entry_core(
-    vec: usize,
-    vector_base_32: u32,
-    user_start: usize,
-    user_end: usize,
-    toggle_vec: usize,
-    user_int_sel: u16,
-) -> u64 {
-    if is_user_trap_vec(vec, user_start, user_end) {
-        let off = ((vec as u32) & 0xFF) << 3;
-        pack_idt32_gate(off, user_int_sel, 0xEF)
+pub fn build_idt32_entry_core(vec: usize, vector_base_32: u32) -> u64 {
+    if arch_abi::landing::user_gate(vec as u8) {
+        let off = arch_abi::landing::slot_va(vec as u8) as u32;
+        pack_idt32_gate(off, arch_abi::USER_CS, 0xEF)
     } else {
-        let dpl: u8 = if vec == 3 || vec == 4 || vec == 0x80 || vec == toggle_vec {
-            3
-        } else {
-            0
-        };
+        let toggle_vec = arch_abi::TOGGLE_VM86_VECTOR as usize;
+        let dpl: u8 = if vec == 3 || vec == 4 || vec == toggle_vec { 3 } else { 0 };
         let type_attr: u8 = 0x80 | ((dpl & 3) << 5) | 0x0E;
         let handler = vector_base_32.wrapping_add(((vec as u32) & 0xFF) << 3);
         pack_idt32_gate(handler, KERNEL_CS, type_attr)
@@ -244,13 +223,11 @@ pub fn build_idt32_entry_core(
 }
 
 /// Build the low 64 bits of a 64-bit IDT entry (`0..256`; high 64 bits are 0).
-pub fn build_idt64_entry_lo_core(
-    vec: usize,
-    vector_base_32: u32,
-    user_start: usize,
-    user_end: usize,
-) -> u64 {
-    let dpl: u8 = if vec == 3 || vec == 4 || (vec >= user_start && vec < user_end) {
+pub fn build_idt64_entry_lo_core(vec: usize, vector_base_32: u32) -> u64 {
+    let user_start = arch_abi::USER_INT_VEC_START as usize;
+    let user_end = arch_abi::USER_INT_VEC_END as usize;
+    let toggle_vec = arch_abi::TOGGLE_VM86_VECTOR as usize;
+    let dpl: u8 = if vec == 3 || vec == 4 || vec == toggle_vec || (vec >= user_start && vec < user_end) {
         3
     } else {
         0
