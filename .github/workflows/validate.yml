@@ -118,31 +118,10 @@ jobs:
     - name: Trim build cache
       if: always()
       uses: ./.github/actions/trim-cache
-  lean-proofs:
-    name: Lean proofs and axiom audit
-    # Builds arch-abi/lean and arch-metal/lean. Each build runs its Audit.lean,
-    # which fails on sorryAx, unreviewed axioms, unregistered headline theorems,
-    # and headlines that assume internal invariants.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    steps:
-    - uses: actions/checkout@v4
-      with:
-        ref: ${{ inputs.commit }}
-        persist-credentials: false
-    - name: Install elan
-      run: |
-        curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
-          | sh -s -- -y --default-toolchain none
-        echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-    - name: Build proofs and run audits
-      run: tools/lean_ci.sh proofs
-    - name: Build unified Verso architecture documentation
-      run: tools/lean_ci.sh docs
   lean-extraction:
-    name: Lean extraction matches Rust
-    # Re-extracts the verified Rust with the pinned Charon + Aeneas and fails if
-    # the committed *Core.lean files change, i.e. the proofs went stale.
+    name: Extract Rust cores to Lean
+    # Extracts the verified Rust with the pinned Charon + Aeneas and uploads
+    # the generated *Core.lean files for lean-proofs to typecheck.
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -161,8 +140,48 @@ jobs:
         rev="$(tr -d '[:space:]' < arch-abi/lean/aeneas-rev)"
         nix build -L "github:AeneasVerif/aeneas/$rev#aeneas" -o "$RUNNER_TEMP/aeneas"
         echo "$RUNNER_TEMP/aeneas/bin" >> "$GITHUB_PATH"
-    - name: Re-extract and compare
-      run: tools/lean_ci.sh drift
+    - name: Extract *Core.lean from Rust
+      run: LEAN_EXTRACT_ONLY=1 arch-x86/lean/run.sh
+    - name: Upload extracted *Core.lean
+      uses: actions/upload-artifact@v4
+      with:
+        name: lean-extracted
+        path: |
+          arch-abi/lean/ArchAbi/MappingCore.lean
+          arch-abi/lean/ArchAbi/PageSupplyCore.lean
+          arch-x86/lean/X86/DescriptorsCore.lean
+          arch-x86/lean/X86/PagingCore.lean
+          arch-x86/lean/X86/PfCore.lean
+          arch-x86/lean/X86/TrapCore.lean
+          arch-x86/lean/X86/X86MappingCore.lean
+        if-no-files-found: error
+        retention-days: 1
+  lean-proofs:
+    name: Lean proofs and axiom audit
+    needs: [lean-extraction]
+    # Builds all four Lean packages against the freshly extracted *Core.lean
+    # files. Each build runs its Audit.lean, which fails on sorryAx, unreviewed
+    # axioms, unregistered headline theorems, or headlines assuming invariants.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ inputs.commit }}
+        persist-credentials: false
+    - name: Download extracted *Core.lean
+      uses: actions/download-artifact@v4
+      with:
+        name: lean-extracted
+    - name: Install elan
+      run: |
+        curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+          | sh -s -- -y --default-toolchain none
+        echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+    - name: Build proofs and run audits
+      run: tools/lean_ci.sh proofs
+    - name: Build unified Verso architecture documentation
+      run: tools/lean_ci.sh docs
   required:
     name: Required checks
     if: always()

@@ -55,6 +55,17 @@ point_lakefiles_at_backend() {
 }
 
 proofs() {
+    local f
+    for f in \
+        arch-abi/lean/ArchAbi/MappingCore.lean \
+        arch-abi/lean/ArchAbi/PageSupplyCore.lean \
+        arch-x86/lean/X86/DescriptorsCore.lean \
+        arch-x86/lean/X86/PagingCore.lean \
+        arch-x86/lean/X86/PfCore.lean \
+        arch-x86/lean/X86/TrapCore.lean \
+        arch-x86/lean/X86/X86MappingCore.lean; do
+        [ -f "$ROOT/$f" ] || die "missing generated $f — run 'bazelisk test //tools:lean_proofs' (or 'LEAN_EXTRACT_ONLY=1 arch-x86/lean/run.sh')"
+    done
     fetch_aeneas
     point_lakefiles_at_backend
     (cd "$BACKEND" && lake exe cache get && lake build)
