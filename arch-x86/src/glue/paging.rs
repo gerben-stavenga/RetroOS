@@ -931,39 +931,28 @@ pub const fn page_idx(vaddr: usize) -> usize {
     vaddr / PAGE_SIZE
 }
 
-struct KernelMapHw32<'a> {
-    entries: &'a mut [Entry32; NUM_PAGES],
+macro_rules! impl_kernel_map_hw {
+    ($name:ident, $entry:ty, $trait:path) => {
+        struct $name<'a> {
+            entries: &'a mut [$entry; NUM_PAGES],
+        }
+        impl $trait for $name<'_> {
+            fn read_entry(&self, idx: usize) -> $entry { self.entries[idx] }
+            fn write_entry(&mut self, idx: usize, entry: $entry) -> $entry { replace_entry(&mut self.entries[idx], entry) }
+            fn release_frame(&mut self, frame: u64) { crate::memory::release_page(frame); }
+            fn zero_phys_page(&mut self, frame: u64) {
+                let saved = temp_swap(frame);
+                unsafe { core::ptr::write_bytes(TEMP_PAGE.get().cast::<u8>(), 0, PAGE_SIZE); }
+                let _ = temp_swap(saved);
+            }
+            fn invlpg(&mut self, va: usize) { crate::x86::invlpg(va); }
+            fn flush_tlb(&mut self) { flush_tlb(); }
+        }
+    };
 }
 
-impl crate::paging::KernelMapOps32 for KernelMapHw32<'_> {
-    fn read_entry(&self, idx: usize) -> Entry32 { self.entries[idx] }
-    fn write_entry(&mut self, idx: usize, entry: Entry32) -> Entry32 { replace_entry(&mut self.entries[idx], entry) }
-    fn release_frame(&mut self, frame: u64) { crate::memory::release_page(frame); }
-    fn zero_phys_page(&mut self, frame: u64) {
-        let saved = temp_swap(frame);
-        unsafe { core::ptr::write_bytes(TEMP_PAGE.get().cast::<u8>(), 0, PAGE_SIZE); }
-        let _ = temp_swap(saved);
-    }
-    fn invlpg(&mut self, va: usize) { crate::x86::invlpg(va); }
-    fn flush_tlb(&mut self) { flush_tlb(); }
-}
-
-struct KernelMapHw64<'a> {
-    entries: &'a mut [Entry64; NUM_PAGES],
-}
-
-impl crate::paging::KernelMapOps64 for KernelMapHw64<'_> {
-    fn read_entry(&self, idx: usize) -> Entry64 { self.entries[idx] }
-    fn write_entry(&mut self, idx: usize, entry: Entry64) -> Entry64 { replace_entry(&mut self.entries[idx], entry) }
-    fn release_frame(&mut self, frame: u64) { crate::memory::release_page(frame); }
-    fn zero_phys_page(&mut self, frame: u64) {
-        let saved = temp_swap(frame);
-        unsafe { core::ptr::write_bytes(TEMP_PAGE.get().cast::<u8>(), 0, PAGE_SIZE); }
-        let _ = temp_swap(saved);
-    }
-    fn invlpg(&mut self, va: usize) { crate::x86::invlpg(va); }
-    fn flush_tlb(&mut self) { flush_tlb(); }
-}
+impl_kernel_map_hw!(KernelMapHw32, Entry32, crate::paging::KernelMapOps32);
+impl_kernel_map_hw!(KernelMapHw64, Entry64, crate::paging::KernelMapOps64);
 
 /// Remove cached aliases from the permanently owned kernel image at ring 0.
 pub fn unmap_kernel_image_pages(vaddr: usize, count: usize) {
@@ -1240,73 +1229,47 @@ pub(crate) fn copy_phys_page(src: u64, dst: u64) {
     let _ = temp_swap(saved);
 }
 
-struct LowPfHw32<'a> {
-    entries: &'a mut [Entry32],
-    supply_ops: crate::memory::MetalSupplyOps,
+#[inline]
+fn share_and_copy_from_phys<E: Entry>(dst: &mut [E], old_phys: u64, child_base: usize) {
+    let n = entries_per_page::<E>();
+    let saved = temp_swap(old_phys);
+    let src = unsafe { core::slice::from_raw_parts_mut((*TEMP_PAGE.get()).0.as_mut_ptr().cast::<E>(), n) };
+    let mut hw = KernelPagingHw;
+    E::share_and_copy_slice(src, &mut dst[child_base..child_base + n], &mut hw);
+    let _ = temp_swap(saved);
 }
 
-impl arch_abi::backend::SupplyMemOps for LowPfHw32<'_> {
-    fn read_link(&self, page: u64) -> u64 { self.supply_ops.read_link(page) }
-    fn write_link(&mut self, page: u64, next: u64) { self.supply_ops.write_link(page, next); }
-    fn release_shared(&mut self, page: u64) -> bool { self.supply_ops.release_shared(page) }
+macro_rules! impl_low_pf_hw {
+    ($name:ident, $entry:ident, $raw:ty, $trait:path) => {
+        struct $name<'a> {
+            entries: &'a mut [$entry],
+            supply_ops: crate::memory::MetalSupplyOps,
+        }
+        impl arch_abi::backend::SupplyMemOps for $name<'_> {
+            fn read_link(&self, page: u64) -> u64 { self.supply_ops.read_link(page) }
+            fn write_link(&mut self, page: u64, next: u64) { self.supply_ops.write_link(page, next); }
+            fn release_shared(&mut self, page: u64) -> bool { self.supply_ops.release_shared(page) }
+        }
+        impl $trait for $name<'_> {
+            fn read_entry(&self, idx: usize) -> $raw { self.entries[idx].0 }
+            fn write_entry(&mut self, idx: usize, raw: $raw) { self.entries[idx] = $entry(raw); }
+            fn replace_mapping(&mut self, idx: usize, raw: $raw) { replace_mapping(&mut self.entries[idx], $entry(raw)); }
+            fn get_ref_count(&self, page: u64) -> crate::memory::RefCount {
+                unsafe { self.supply_ops.0.references(page) }
+            }
+            fn copy_phys_page(&mut self, src_page: u64, dst_page: u64) { copy_phys_page(src_page, dst_page); }
+            fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize) {
+                share_and_copy_from_phys(self.entries, old_phys, child_base);
+            }
+            fn invlpg(&mut self, page_idx: usize) { crate::x86::invlpg(page_idx * PAGE_SIZE); }
+            fn invalidate_tlb(&mut self) { invalidate_tlb(); }
+            fn flush_tlb(&mut self) { flush_tlb(); }
+        }
+    };
 }
 
-impl crate::pf::LowPfOps32 for LowPfHw32<'_> {
-    fn read_entry(&self, idx: usize) -> u32 { self.entries[idx].0 }
-    fn write_entry(&mut self, idx: usize, raw: u32) { self.entries[idx] = Entry32(raw); }
-    fn replace_mapping(&mut self, idx: usize, raw: u32) { replace_mapping(&mut self.entries[idx], Entry32(raw)); }
-    fn get_ref_count(&self, page: u64) -> crate::memory::RefCount {
-        unsafe { self.supply_ops.0.references(page) }
-    }
-    fn copy_phys_page(&mut self, src_page: u64, dst_page: u64) { copy_phys_page(src_page, dst_page); }
-    fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize) {
-        let saved = temp_swap(old_phys);
-        let src = unsafe {
-            let tp = TEMP_PAGE.get();
-            core::slice::from_raw_parts_mut((*tp).0.as_mut_ptr() as *mut Entry32, 1024)
-        };
-        let mut hw = KernelPagingHw;
-        crate::paging::share_and_copy_e32(src, &mut self.entries[child_base..child_base + 1024], &mut hw);
-        let _ = temp_swap(saved);
-    }
-    fn invlpg(&mut self, page_idx: usize) { crate::x86::invlpg(page_idx * PAGE_SIZE); }
-    fn invalidate_tlb(&mut self) { invalidate_tlb(); }
-    fn flush_tlb(&mut self) { flush_tlb(); }
-}
-
-struct LowPfHw64<'a> {
-    entries: &'a mut [Entry64],
-    supply_ops: crate::memory::MetalSupplyOps,
-}
-
-impl arch_abi::backend::SupplyMemOps for LowPfHw64<'_> {
-    fn read_link(&self, page: u64) -> u64 { self.supply_ops.read_link(page) }
-    fn write_link(&mut self, page: u64, next: u64) { self.supply_ops.write_link(page, next); }
-    fn release_shared(&mut self, page: u64) -> bool { self.supply_ops.release_shared(page) }
-}
-
-impl crate::pf::LowPfOps64 for LowPfHw64<'_> {
-    fn read_entry(&self, idx: usize) -> u64 { self.entries[idx].0 }
-    fn write_entry(&mut self, idx: usize, raw: u64) { self.entries[idx] = Entry64(raw); }
-    fn replace_mapping(&mut self, idx: usize, raw: u64) { replace_mapping(&mut self.entries[idx], Entry64(raw)); }
-    fn get_ref_count(&self, page: u64) -> crate::memory::RefCount {
-        unsafe { self.supply_ops.0.references(page) }
-    }
-    fn copy_phys_page(&mut self, src_page: u64, dst_page: u64) { copy_phys_page(src_page, dst_page); }
-    fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize) {
-        let saved = temp_swap(old_phys);
-        let src = unsafe {
-            let tp = TEMP_PAGE.get();
-            core::slice::from_raw_parts_mut((*tp).0.as_mut_ptr() as *mut Entry64, 512)
-        };
-        let mut hw = KernelPagingHw;
-        crate::paging::share_and_copy_e64(src, &mut self.entries[child_base..child_base + 512], &mut hw);
-        let _ = temp_swap(saved);
-    }
-    fn invlpg(&mut self, page_idx: usize) { crate::x86::invlpg(page_idx * PAGE_SIZE); }
-    fn invalidate_tlb(&mut self) { invalidate_tlb(); }
-    fn flush_tlb(&mut self) { flush_tlb(); }
-}
+impl_low_pf_hw!(LowPfHw32, Entry32, u32, crate::pf::LowPfOps32);
+impl_low_pf_hw!(LowPfHw64, Entry64, u64, crate::pf::LowPfOps64);
 
 /// Handle a low (< 3 GiB) user page fault via the verified `arch_abi::pf`
 /// guarded fault path (calling `take_page_core`/`release_page_core` directly).
@@ -1343,119 +1306,58 @@ fn copy_phys_to_fresh_page(old_phys: u64) -> u64 {
     temp_swap(saved)
 }
 
-/// Hardware/memory adapter for Legacy 32-bit `paging` operations.
-struct KernelLowHw32<'a> {
-    entries: &'a mut [Entry32],
+macro_rules! impl_kernel_low_hw {
+    ($name:ident, $entry:ty, $trait:path) => {
+        struct $name<'a> {
+            entries: &'a mut [$entry],
+        }
+        impl $trait for $name<'_> {
+            #[inline]
+            fn read_entry(&self, idx: usize) -> $entry { self.entries[idx] }
+            #[inline]
+            fn write_entry(&mut self, idx: usize, entry: $entry) {
+                let _ = replace_entry(&mut self.entries[idx], entry);
+            }
+            #[inline]
+            fn replace_mapping(&mut self, idx: usize, entry: $entry) {
+                replace_mapping(&mut self.entries[idx], entry);
+            }
+            #[inline]
+            fn get_ref_count(&self, page: u64) -> crate::paging::RefCount {
+                crate::memory::get_ref_count(page)
+            }
+            #[inline]
+            fn inc_shared_count(&mut self, page: u64) {
+                crate::memory::inc_shared_count(page);
+            }
+            #[inline]
+            fn alloc_page(&mut self) -> u64 {
+                crate::memory::take_page().expect("COW has no supplied backing page")
+            }
+            #[inline]
+            fn copy_to_fresh_page(&mut self, old_phys: u64) -> u64 {
+                copy_phys_to_fresh_page(old_phys)
+            }
+            #[inline]
+            fn release_page(&mut self, page: u64) {
+                crate::memory::release_page(page);
+            }
+            #[inline]
+            fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize) {
+                share_and_copy_from_phys(self.entries, old_phys, child_base);
+            }
+            #[inline]
+            fn invlpg(&mut self, page_idx: usize) { crate::x86::invlpg(page_idx * PAGE_SIZE); }
+            #[inline]
+            fn invalidate_tlb(&mut self) { invalidate_tlb(); }
+            #[inline]
+            fn flush_tlb(&mut self) { flush_tlb(); }
+        }
+    };
 }
 
-impl crate::paging::LowOps32 for KernelLowHw32<'_> {
-    #[inline]
-    fn read_entry(&self, idx: usize) -> Entry32 { self.entries[idx] }
-    #[inline]
-    fn write_entry(&mut self, idx: usize, entry: Entry32) {
-        let _ = replace_entry(&mut self.entries[idx], entry);
-    }
-    #[inline]
-    fn replace_mapping(&mut self, idx: usize, entry: Entry32) {
-        replace_mapping(&mut self.entries[idx], entry);
-    }
-    #[inline]
-    fn get_ref_count(&self, page: u64) -> crate::paging::RefCount {
-        crate::memory::get_ref_count(page)
-    }
-    #[inline]
-    fn inc_shared_count(&mut self, page: u64) {
-        crate::memory::inc_shared_count(page);
-    }
-    #[inline]
-    fn alloc_page(&mut self) -> u64 {
-        crate::memory::take_page().expect("COW has no supplied backing page")
-    }
-    #[inline]
-    fn copy_to_fresh_page(&mut self, old_phys: u64) -> u64 {
-        copy_phys_to_fresh_page(old_phys)
-    }
-    #[inline]
-    fn release_page(&mut self, page: u64) {
-        crate::memory::release_page(page);
-    }
-    #[inline]
-    fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize) {
-        let saved = temp_swap(old_phys);
-        let src = unsafe {
-            let tp = TEMP_PAGE.get();
-            core::slice::from_raw_parts_mut((*tp).0.as_mut_ptr() as *mut Entry32, 1024)
-        };
-        let mut hw = KernelPagingHw;
-        crate::paging::share_and_copy_e32(src, &mut self.entries[child_base..child_base + 1024], &mut hw);
-        let _ = temp_swap(saved);
-    }
-    #[inline]
-    fn invlpg(&mut self, page_idx: usize) {
-        crate::x86::invlpg(page_idx * PAGE_SIZE);
-    }
-    #[inline]
-    fn invalidate_tlb(&mut self) { invalidate_tlb(); }
-    #[inline]
-    fn flush_tlb(&mut self) { flush_tlb(); }
-}
-
-/// Hardware/memory adapter for PAE/Compat 64-bit `paging` operations.
-struct KernelLowHw64<'a> {
-    entries: &'a mut [Entry64],
-}
-
-impl crate::paging::LowOps64 for KernelLowHw64<'_> {
-    #[inline]
-    fn read_entry(&self, idx: usize) -> Entry64 { self.entries[idx] }
-    #[inline]
-    fn write_entry(&mut self, idx: usize, entry: Entry64) {
-        let _ = replace_entry(&mut self.entries[idx], entry);
-    }
-    #[inline]
-    fn replace_mapping(&mut self, idx: usize, entry: Entry64) {
-        replace_mapping(&mut self.entries[idx], entry);
-    }
-    #[inline]
-    fn get_ref_count(&self, page: u64) -> crate::paging::RefCount {
-        crate::memory::get_ref_count(page)
-    }
-    #[inline]
-    fn inc_shared_count(&mut self, page: u64) {
-        crate::memory::inc_shared_count(page);
-    }
-    #[inline]
-    fn alloc_page(&mut self) -> u64 {
-        crate::memory::take_page().expect("COW has no supplied backing page")
-    }
-    #[inline]
-    fn copy_to_fresh_page(&mut self, old_phys: u64) -> u64 {
-        copy_phys_to_fresh_page(old_phys)
-    }
-    #[inline]
-    fn release_page(&mut self, page: u64) {
-        crate::memory::release_page(page);
-    }
-    #[inline]
-    fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize) {
-        let saved = temp_swap(old_phys);
-        let src = unsafe {
-            let tp = TEMP_PAGE.get();
-            core::slice::from_raw_parts_mut((*tp).0.as_mut_ptr() as *mut Entry64, 512)
-        };
-        let mut hw = KernelPagingHw;
-        crate::paging::share_and_copy_e64(src, &mut self.entries[child_base..child_base + 512], &mut hw);
-        let _ = temp_swap(saved);
-    }
-    #[inline]
-    fn invlpg(&mut self, page_idx: usize) {
-        crate::x86::invlpg(page_idx * PAGE_SIZE);
-    }
-    #[inline]
-    fn invalidate_tlb(&mut self) { invalidate_tlb(); }
-    #[inline]
-    fn flush_tlb(&mut self) { flush_tlb(); }
-}
+impl_kernel_low_hw!(KernelLowHw32, Entry32, crate::paging::LowOps32);
+impl_kernel_low_hw!(KernelLowHw64, Entry64, crate::paging::LowOps64);
 
 /// COW a single entry (leaf data page or page table).
 pub fn cow_entry<E: Entry>(entries: &mut [E], idx: usize) {
