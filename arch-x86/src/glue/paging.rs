@@ -121,7 +121,7 @@ pub(crate) fn set_kernel_phys(phys: usize) {
 
 /// Kernel physical load address (initialized by `arch_x86::init_bsp`).
 #[inline]
-pub fn kernel_phys() -> usize {
+pub(crate) fn kernel_phys() -> usize {
     KERNEL_PHYS_VALUE.load(core::sync::atomic::Ordering::Acquire)
 }
 
@@ -266,7 +266,8 @@ impl AddressSpace {
 // Entry types - 32-bit and 64-bit page table entries
 // =============================================================================
 
-pub use crate::paging::{flags, Entry, Entry32, Entry64};
+pub(crate) use crate::paging::Entry;
+pub use crate::paging::{flags, Entry32, Entry64};
 
 /// Replace one hardware entry and return the displaced bits.  The store is
 /// deliberately the first ownership-visible operation: writing a recursively
@@ -540,7 +541,6 @@ pub fn user_memory_roots() -> (u64, u64, u64) {
 
 /// Get the root CR3 value (constant PD/PML4 phys).
 /// For legacy: PD phys. For PAE: HW_PDPT phys. For compat: PML4 phys.
-#[allow(dead_code)]
 pub fn root_cr3() -> u64 {
     match cpu_mode() {
         CpuMode::Legacy => current_root_phys(),
@@ -559,7 +559,7 @@ pub fn root_cr3() -> u64 {
 /// CR3 for the TARGET mode after a toggle.
 /// PAE→compat (want_64=true): PML4 phys
 /// compat→PAE (want_64=false): HW_PDPT phys
-pub fn toggle_cr3(want_64: bool) -> u32 {
+pub(crate) fn toggle_cr3(want_64: bool) -> u32 {
     if want_64 {
         // Target is long/compat mode → CR3 = PML4 phys
         let pml4_phys = physical_page(PML4.get() as usize);
@@ -591,7 +591,7 @@ fn hardware_pdpte(entry: Entry64) -> u64 {
 /// - In 4-level Compat/Long (`CpuMode::Compat`), `ROOT[0..3]` are walked as
 ///   level-3 PDPTEs for userspace and MUST have `USER = 1` (while `ROOT[3]`
 ///   has `USER = 0`, blocking the recursive window at level 3).
-pub fn sync_hw_pdpt() {
+pub(crate) fn sync_hw_pdpt() {
     let core_mode = match cpu_mode() {
         CpuMode::Legacy => return,
         CpuMode::Pae => crate::paging::CoreCpuMode::Pae,
@@ -625,7 +625,7 @@ pub use crate::paging::CoreCpuMode as CpuMode;
 /// Hardware feature probes and privileged register reads do not belong in
 /// recursive page-table walks: the mode only changes at those boundaries.
 #[inline]
-pub fn cpu_mode() -> CpuMode {
+pub(crate) fn cpu_mode() -> CpuMode {
     match CPU_MODE.load(core::sync::atomic::Ordering::Relaxed) {
         0 => CpuMode::Legacy,
         1 => CpuMode::Pae,
@@ -656,7 +656,7 @@ fn epp() -> usize {
 /// Index of the recursive entry — the fixed point of parent_index.
 /// Divides entries[] into user (below) and kernel (at/above).
 #[inline]
-pub fn recursive_idx() -> usize {
+pub(crate) fn recursive_idx() -> usize {
     crate::paging::recursive_idx_for_mode(levels(), epp())
 }
 
@@ -703,7 +703,7 @@ pub fn is_pae() -> bool {
 
 /// Get page index from virtual address
 #[inline]
-pub const fn page_idx(vaddr: usize) -> usize {
+pub(crate) const fn page_idx(vaddr: usize) -> usize {
     vaddr / PAGE_SIZE
 }
 
@@ -740,7 +740,7 @@ pub fn unmap_kernel_image_pages(vaddr: usize, count: usize) {
 
 /// Return unused heap backing without faulting in absent page tables. The
 /// heap retains its virtual range and faults these pages back in on reuse.
-pub fn release_heap_pages(addr: usize, bytes: usize) {
+pub(crate) fn release_heap_pages(addr: usize, bytes: usize) {
     let _mapping = PagingGuard::lock();
     assert!(addr >= heap_base() && addr.checked_add(bytes).is_some_and(|end| end <= heap_end()));
     assert!(addr.is_multiple_of(PAGE_SIZE) && bytes.is_multiple_of(PAGE_SIZE));
@@ -775,12 +775,6 @@ pub fn physical_page(vaddr: usize) -> u64 {
     }
 }
 
-/// Get current CR3 value (page directory physical address)
-#[allow(dead_code)]
-pub fn current_cr3() -> u64 {
-    (crate::x86::read_cr3() & !(PAGE_SIZE as u32 - 1)) as u64
-}
-
 /// Get current process's virtual root physical address.
 /// For legacy/compat: same as CR3.
 /// For PAE: read from recursive entry (CR3 points to thread's pdpt, not virtual root).
@@ -810,7 +804,7 @@ pub fn flush_tlb() {
 }
 
 /// Check if CPU supports PAE (CPUID.1:EDX bit 6)
-pub fn cpu_supports_pae() -> bool {
+pub(crate) fn cpu_supports_pae() -> bool {
     crate::x86::cpu_capabilities().pae()
 }
 
@@ -820,12 +814,12 @@ pub fn cpu_supports_long_mode() -> bool {
 }
 
 /// Check if CPU supports NX/XD bit (CPUID.80000001:EDX bit 20)
-pub fn cpu_supports_nx() -> bool {
+pub(crate) fn cpu_supports_nx() -> bool {
     crate::x86::cpu_capabilities().nx()
 }
 
 /// Check if CPU supports the Page Attribute Table (CPUID.1:EDX bit 16).
-pub fn cpu_supports_pat() -> bool {
+pub(crate) fn cpu_supports_pat() -> bool {
     crate::x86::cpu_capabilities().pat()
 }
 
@@ -886,7 +880,7 @@ pub(crate) static TEMP_PAGE: core::cell::UnsafeCell<RawPage> =
 /// Map a physical page at the temp mapping address. Returns the page
 /// that was previously mapped (pass back to restore).
 #[must_use]
-pub fn temp_swap(page: u64) -> u64 {
+pub(crate) fn temp_swap(page: u64) -> u64 {
     let vpage = (TEMP_PAGE.get() as usize) / PAGE_SIZE;
     let old_page = unsafe {
         if is_pae() {
@@ -914,7 +908,7 @@ fn fresh_temp_page() -> u64 {
 }
 
 /// Get entries per page for an Entry type
-pub const fn entries_per_page<E: Entry>() -> usize {
+const fn entries_per_page<E: Entry>() -> usize {
     PAGE_SIZE / core::mem::size_of::<E>()
 }
 
@@ -923,15 +917,8 @@ pub const fn entries_per_page<E: Entry>() -> usize {
 /// This is the fundamental recursive mapping navigation:
 ///   parent(idx) = PAGE_TABLE_BASE_IDX + idx / entries_per_page
 #[inline]
-pub fn parent_index<E: Entry>(idx: usize) -> usize {
+pub(crate) fn parent_index<E: Entry>(idx: usize) -> usize {
     crate::paging::parent_index_for_epp(idx, entries_per_page::<E>())
-}
-
-/// Alias: PDE index for a leaf page
-#[inline]
-#[allow(dead_code)]
-pub fn pde_index<E: Entry>(page: usize) -> usize {
-    parent_index::<E>(page)
 }
 
 // =============================================================================
@@ -1076,8 +1063,24 @@ fn copy_phys_to_fresh_page(old_phys: u64) -> u64 {
     temp_swap(saved)
 }
 
+struct KernelReleaseOps;
+
+impl crate::paging::ReleaseOps for KernelReleaseOps {
+    #[inline]
+    fn release_page(&mut self, page: u64) { crate::memory::release_page(page); }
+}
+
 struct KernelLowHw<'a, E: Entry> {
     entries: &'a mut [E],
+}
+
+impl<E: Entry> crate::paging::CowLeafOps for KernelLowHw<'_, E> {
+    #[inline]
+    fn get_ref_count(&self, page: u64) -> crate::paging::RefCount { crate::memory::get_ref_count(page) }
+    #[inline]
+    fn copy_to_fresh_page(&mut self, old_phys: u64) -> u64 { copy_phys_to_fresh_page(old_phys) }
+    #[inline]
+    fn release_page(&mut self, page: u64) { crate::memory::release_page(page); }
 }
 
 impl<E: Entry> crate::paging::LowOps<E> for KernelLowHw<'_, E> {
@@ -1088,18 +1091,16 @@ impl<E: Entry> crate::paging::LowOps<E> for KernelLowHw<'_, E> {
     #[inline]
     fn replace_mapping(&mut self, idx: usize, entry: E) { replace_mapping(&mut self.entries[idx], entry); }
     #[inline]
-    fn get_ref_count(&self, page: u64) -> crate::paging::RefCount { crate::memory::get_ref_count(page) }
-    #[inline]
     fn inc_shared_count(&mut self, page: u64) { crate::memory::inc_shared_count(page); }
     #[inline]
     fn alloc_page(&mut self) -> u64 { crate::memory::take_page().expect("COW has no supplied backing page") }
     #[inline]
-    fn copy_to_fresh_page(&mut self, old_phys: u64) -> u64 { copy_phys_to_fresh_page(old_phys) }
-    #[inline]
-    fn release_page(&mut self, page: u64) { crate::memory::release_page(page); }
-    #[inline]
     fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize) {
         share_and_copy_from_phys(self.entries, old_phys, child_base);
+    }
+    #[inline]
+    fn free_leaf_slice(&mut self, child_base: usize, epp: usize) {
+        crate::paging::free_leaf_table(&mut self.entries[child_base..child_base + epp], &mut KernelReleaseOps);
     }
     #[inline]
     fn invlpg(&mut self, page_idx: usize) { crate::x86::invlpg(page_idx * PAGE_SIZE); }
@@ -1110,7 +1111,7 @@ impl<E: Entry> crate::paging::LowOps<E> for KernelLowHw<'_, E> {
 }
 
 /// COW a single entry (leaf data page or page table).
-pub fn cow_entry<E: Entry>(entries: &mut [E], idx: usize) {
+pub(crate) fn cow_entry<E: Entry>(entries: &mut [E], idx: usize) {
     let _paging = PagingGuard::lock();
     debug_assert!(idx < recursive_idx(),
         "cow_entry: idx {} is at or above recursive entry, must be a user entry", idx);
@@ -1153,7 +1154,7 @@ pub fn free_user_pages() {
 /// toggle. The linker places the boot section in the first physical page and
 /// asserts the toggle fits there. Compute its page from the symbol as well.
 /// Returns the previous PDPT[0] value to pass back to `clear_trampoline()`.
-pub fn ensure_trampoline_mapped() -> u64 {
+pub(crate) fn ensure_trampoline_mapped() -> u64 {
     if let Entries::E64(e) = entries() {
         let root = root_base();
         let saved = e[root].0;
@@ -1171,7 +1172,7 @@ pub fn ensure_trampoline_mapped() -> u64 {
 }
 
 /// Restore PDPT[0] after a mode toggle.
-pub fn clear_trampoline(saved: u64) {
+pub(crate) fn clear_trampoline(saved: u64) {
     if let Entries::E64(e) = entries() {
         let _ = replace_entry(&mut e[root_base()], Entry64(saved));
     }

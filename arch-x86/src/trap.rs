@@ -8,15 +8,13 @@
 //! Aeneas into Lean (`RetroosPaging/TrapCore.lean`).
 
 #![forbid(unsafe_code)]
-#![allow(dead_code)]
 
 use arch_abi::{Regs, UserMode, eflags, landing};
 
 /// `#DB`.
 pub const VEC_DEBUG: u64 = 1;
-/// `#BP` (INT3) and `#OF` (INTO): only reachable from user instructions.
+/// `#BP` (INT3): only reachable from user instructions.
 pub const VEC_BREAKPOINT: u64 = 3;
-pub const VEC_OVERFLOW: u64 = 4;
 /// `#GP`.
 pub const VEC_GP: u64 = 13;
 /// `#PF`.

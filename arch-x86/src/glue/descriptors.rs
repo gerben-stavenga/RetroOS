@@ -254,47 +254,30 @@ pub fn install_io_policy(policy: &arch_abi::IoPolicy) {
     }
 }
 
-/// GDT entry indices
-#[allow(dead_code)] const GDT_NULL: usize = 0;        // 0x00
-#[allow(dead_code)] const GDT_KERNEL_CS: usize = 1;   // 0x08
-#[allow(dead_code)] const GDT_KERNEL_CS64: usize = 2; // 0x10 — STAR[47:32], SYSCALL CS
-#[allow(dead_code)] const GDT_KERNEL_DS: usize = 3;   // 0x18 — STAR[47:32]+8, SYSCALL SS
-#[allow(dead_code)] const GDT_USER_CS: usize = 4;     // 0x20 — STAR[63:48], SYSRET base
-#[allow(dead_code)] const GDT_USER_DS: usize = 5;     // 0x28 — SYSRET SS
-#[allow(dead_code)] const GDT_USER_CS64: usize = 6;   // 0x30 — SYSRET CS (64-bit)
-const GDT_TSS32: usize = 7;       // 0x38
-// HACK: GDT[8] (= selector 0x40) is a ring-3 data alias for the BIOS Data
-// Area (base = 0x400). This matches a de-facto convention established by
-// CWSDPMI (gdt.h: g_BIOSdata=8, control.c: fill_desc(...,0x400,...)) and
-// followed by DOS/32A (kernel.asm: SELBIOSDATA=40h) and presumably HDPMI16.
-// 16-bit DPMI clients like Borland's DPMI16BI runtime and 32-bit extenders
-// like DOS/4GW emit hardcoded `mov ax, 0x40; mov ds, ax` to access BDA in
-// both real- and protected-mode-compatible code paths; the value `0x40`
-// works as a real-mode paragraph (linear 0x400) AND as a PM selector when
-// the host has populated GDT[8] with base 0x400. Without this entry, BC
-// IDE's INT 21 hook, DOS/4GW's PM dispatcher, and many other 16-bit DOS
-// extenders #GP on the seg-load. The DPMI spec allows hosts to either
-// pre-define selector 40h *or* handle the GP — pre-defining is simpler.
-#[allow(dead_code)] const GDT_BIOS_DATA: usize = 8;   // 0x40 — BIOS Data Area alias
-/// One ring-1, 16-bit stack segment covers every core's espfix return slot.
-const GDT_ESPFIX_SS: usize = 9;
-pub(crate) const ESPFIX_SS: u16 = (GDT_ESPFIX_SS as u16 * 8) | 1;
-#[allow(dead_code)] const GDT_RING1_CS: usize = 10;   // 0x50
-#[allow(dead_code)] const GDT_RING1_DS: usize = 11;   // 0x58
-const GDT_LDT: usize = 12;        // 0x60
-#[allow(dead_code)] const GDT_TLS_START: usize = 13;  // 0x68 — first of 3 per-thread TLS slots
-// 14 = 0x70, 15 = 0x78
-// TSS64 was at slots 8/9 (sel 0x40/0x48) — moved past TLS so 0x40 can
-// serve as the BDA alias above. SYSCALL/SYSRET don't care; LTR uses the
-// selector value (0x80) which we set in TSS64_SEL below.
-const GDT_TSS64_LO: usize = 16;   // 0x80 — TSS64 low (16-byte descriptor)
-#[allow(dead_code)] const GDT_TSS64_HI: usize = 17;   // 0x88 (always null — base[63:32] = 0 for <4GB)
+// GDT slot layout (see `crate::descriptors::build_runtime_gdt_core`):
+//  0 = 0x00 null
+//  1 = 0x08 KERNEL_CS
+//  2 = 0x10 KERNEL_CS64 (STAR[47:32], SYSCALL CS)
+//  3 = 0x18 KERNEL_DS   (STAR[47:32]+8, SYSCALL SS)
+//  4 = 0x20 USER_CS     (STAR[63:48], SYSRET base)
+//  5 = 0x28 USER_DS     (SYSRET SS)
+//  6 = 0x30 USER_CS64   (SYSRET CS, 64-bit)
+//  7 = 0x38 TSS32
+//  8 = 0x40 BIOS Data Area alias (ring-3 data, base 0x400 — CWSDPMI / DOS/4GW)
+//  9 = 0x48 ESPFIX_SS (ring-1, 16-bit stack segment for espfix return slot)
+// 10 = 0x50 RING1_CS
+// 11 = 0x58 RING1_DS
+// 12 = 0x60 LDT
+// 13..15 = 0x68..0x78 per-thread TLS slots
+// 16..17 = 0x80..0x88 TSS64 (16-byte descriptor; high half always null)
+// 18 = 0x90 KERNEL_TLS
+use crate::descriptors::{GDT_ESPFIX_SS, GDT_KERNEL_TLS, GDT_LDT, GDT_TSS32, GDT_TSS64_LO};
+pub use crate::descriptors::GDT_ENTRIES;
 
-const GDT_KERNEL_TLS: usize = 18;
+pub(crate) const ESPFIX_SS: u16 = (GDT_ESPFIX_SS as u16 * 8) | 1;
 /// CPU-local arch TLS, accessible to ring 0 and ring 1, never ring 3.
 /// Must match KERNEL_TLS_SEL in entry.asm.
 pub const KERNEL_TLS_SEL: u16 = (GDT_KERNEL_TLS as u16 * 8) | 1;
-pub const GDT_ENTRIES: usize = 19;
 
 /// LDT selector (GDT index 12 * 8 = 0x60)
 pub const LDT_SEL: u16 = 0x60;

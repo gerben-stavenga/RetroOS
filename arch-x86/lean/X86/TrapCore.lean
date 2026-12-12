@@ -222,7 +222,7 @@ def arch_abi.eflags.VIF_FLAG : Result Std.U32 := 1#u32 <<< 19#i32
 def arch_abi.eflags.VIP_FLAG : Result Std.U32 := 1#u32 <<< 20#i32
 
 /-- [arch_abi::Frame64]
-    Source: 'arch-abi/src/lib.rs', lines 175:0-175:18
+    Source: 'arch-abi/src/lib.rs', lines 176:0-176:18
     Name pattern: [arch_abi::Frame64]
     Visibility: public -/
 @[rust_type "arch_abi::Frame64"]
@@ -234,7 +234,7 @@ structure arch_abi.Frame64 where
   ss : Std.U64
 
 /-- [arch_abi::UserMode]
-    Source: 'arch-abi/src/lib.rs', lines 197:0-197:17
+    Source: 'arch-abi/src/lib.rs', lines 198:0-198:17
     Name pattern: [arch_abi::UserMode]
     Visibility: public -/
 @[discriminant isize, rust_type "arch_abi::UserMode"]
@@ -244,7 +244,7 @@ inductive arch_abi.UserMode where
 | Mode64 : arch_abi.UserMode
 
 /-- [arch_abi::Regs]
-    Source: 'arch-abi/src/lib.rs', lines 203:0-203:15
+    Source: 'arch-abi/src/lib.rs', lines 205:0-205:15
     Name pattern: [arch_abi::Regs]
     Visibility: public -/
 @[rust_type "arch_abi::Regs"]
@@ -274,47 +274,42 @@ structure arch_abi.Regs where
   frame : arch_abi.Frame64
 
 /-- [trap_core::VEC_DEBUG]
-    Source: 'arch-x86/src/trap.rs', lines 16:0-16:29
+    Source: 'arch-x86/src/trap.rs', lines 15:0-15:29
     Visibility: public -/
 @[global_simps, irreducible] def VEC_DEBUG : Std.U64 := 1#u64
 
 /-- [trap_core::VEC_BREAKPOINT]
-    Source: 'arch-x86/src/trap.rs', lines 18:0-18:34
+    Source: 'arch-x86/src/trap.rs', lines 17:0-17:34
     Visibility: public -/
 @[global_simps, irreducible] def VEC_BREAKPOINT : Std.U64 := 3#u64
 
-/-- [trap_core::VEC_OVERFLOW]
-    Source: 'arch-x86/src/trap.rs', lines 19:0-19:32
-    Visibility: public -/
-@[global_simps, irreducible] def VEC_OVERFLOW : Std.U64 := 4#u64
-
 /-- [trap_core::VEC_GP]
-    Source: 'arch-x86/src/trap.rs', lines 21:0-21:27
+    Source: 'arch-x86/src/trap.rs', lines 19:0-19:27
     Visibility: public -/
 @[global_simps, irreducible] def VEC_GP : Std.U64 := 13#u64
 
 /-- [trap_core::VEC_PF]
-    Source: 'arch-x86/src/trap.rs', lines 23:0-23:27
+    Source: 'arch-x86/src/trap.rs', lines 21:0-21:27
     Visibility: public -/
 @[global_simps, irreducible] def VEC_PF : Std.U64 := 14#u64
 
 /-- [trap_core::LAST_EXCEPTION]
-    Source: 'arch-x86/src/trap.rs', lines 26:0-26:37
+    Source: 'arch-x86/src/trap.rs', lines 24:0-24:37
     Visibility: public -/
 @[global_simps, irreducible] def LAST_EXCEPTION : Std.U64 := 19#u64
 
 /-- [trap_core::SYSCALL]
-    Source: 'arch-x86/src/trap.rs', lines 29:0-29:29
+    Source: 'arch-x86/src/trap.rs', lines 27:0-27:29
     Visibility: public -/
 @[global_simps, irreducible] def SYSCALL : Std.U64 := 256#u64
 
 /-- [trap_core::LAST_IDT_VECTOR]
-    Source: 'arch-x86/src/trap.rs', lines 31:0-31:37
+    Source: 'arch-x86/src/trap.rs', lines 29:0-29:37
     Visibility: public -/
 @[global_simps, irreducible] def LAST_IDT_VECTOR : Std.U64 := 255#u64
 
 /-- [trap_core::is_mode32]:
-    Source: 'arch-x86/src/trap.rs', lines 33:0-38:1 -/
+    Source: 'arch-x86/src/trap.rs', lines 31:0-36:1 -/
 def is_mode32 (mode : arch_abi.UserMode) : Result Bool := do
   match mode with
   | arch_abi.UserMode.VM86 => ok false
@@ -322,7 +317,7 @@ def is_mode32 (mode : arch_abi.UserMode) : Result Bool := do
   | arch_abi.UserMode.Mode64 => ok false
 
 /-- [trap_core::is_mode64]:
-    Source: 'arch-x86/src/trap.rs', lines 40:0-45:1 -/
+    Source: 'arch-x86/src/trap.rs', lines 38:0-43:1 -/
 def is_mode64 (mode : arch_abi.UserMode) : Result Bool := do
   match mode with
   | arch_abi.UserMode.VM86 => ok false
@@ -330,32 +325,32 @@ def is_mode64 (mode : arch_abi.UserMode) : Result Bool := do
   | arch_abi.UserMode.Mode64 => ok true
 
 /-- [trap_core::ERR_IDT]
-    Source: 'arch-x86/src/trap.rs', lines 48:0-48:27
+    Source: 'arch-x86/src/trap.rs', lines 46:0-46:27
     Visibility: public -/
 @[global_simps, irreducible] def ERR_IDT : Std.U64 := 2#u64
 
 /-- [trap_core::ERR_EXT]
-    Source: 'arch-x86/src/trap.rs', lines 50:0-50:27
+    Source: 'arch-x86/src/trap.rs', lines 48:0-48:27
     Visibility: public -/
 @[global_simps, irreducible] def ERR_EXT : Std.U64 := 1#u64
 
 /-- [trap_core::HW_IRQ_FIRST]
-    Source: 'arch-x86/src/trap.rs', lines 57:0-57:35
+    Source: 'arch-x86/src/trap.rs', lines 55:0-55:35
     Visibility: public -/
 @[global_simps, irreducible] def HW_IRQ_FIRST : Std.U64 := 224#u64
 
 /-- [trap_core::HW_IRQ_LAST]
-    Source: 'arch-x86/src/trap.rs', lines 58:0-58:34
+    Source: 'arch-x86/src/trap.rs', lines 56:0-56:34
     Visibility: public -/
 @[global_simps, irreducible] def HW_IRQ_LAST : Std.U64 := 254#u64
 
 /-- [trap_core::SPURIOUS_IRQ]
-    Source: 'arch-x86/src/trap.rs', lines 60:0-60:35
+    Source: 'arch-x86/src/trap.rs', lines 58:0-58:35
     Visibility: public -/
 @[global_simps, irreducible] def SPURIOUS_IRQ : Std.U64 := 255#u64
 
 /-- [trap_core::is_hw_irq]:
-    Source: 'arch-x86/src/trap.rs', lines 63:0-65:1
+    Source: 'arch-x86/src/trap.rs', lines 61:0-63:1
     Visibility: public -/
 def is_hw_irq (vector : Std.U64) : Result Bool := do
   if vector >= HW_IRQ_FIRST
@@ -363,7 +358,7 @@ def is_hw_irq (vector : Std.U64) : Result Bool := do
   else ok false
 
 /-- [trap_core::normalize_vector_core]:
-    Source: 'arch-x86/src/trap.rs', lines 70:0-76:1
+    Source: 'arch-x86/src/trap.rs', lines 68:0-74:1
     Visibility: public -/
 def normalize_vector_core (raw : Std.U64) : Result Std.U64 := do
   if raw = SYSCALL
@@ -371,7 +366,7 @@ def normalize_vector_core (raw : Std.U64) : Result Std.U64 := do
   else ok (raw &&& LAST_IDT_VECTOR)
 
 /-- [trap_core::is_allowed_ring1_msr]:
-    Source: 'arch-x86/src/trap.rs', lines 81:0-83:1
+    Source: 'arch-x86/src/trap.rs', lines 79:0-81:1
     Visibility: public -/
 def is_allowed_ring1_msr (msr : Std.U32) : Result Bool := do
   if msr >= 2048#u32
@@ -381,7 +376,7 @@ def is_allowed_ring1_msr (msr : Std.U32) : Result Bool := do
   else ok (msr = 1760#u32)
 
 /-- [trap_core::ExceptionTarget]
-    Source: 'arch-x86/src/trap.rs', lines 87:0-94:1
+    Source: 'arch-x86/src/trap.rs', lines 85:0-92:1
     Visibility: public -/
 @[discriminant isize]
 inductive ExceptionTarget where
@@ -390,14 +385,14 @@ inductive ExceptionTarget where
 | Unhandled32 : ExceptionTarget
 
 /-- [trap_core::{impl core::clone::Clone for trap_core::ExceptionTarget}::clone]:
-    Source: 'arch-x86/src/trap.rs', lines 86:15-86:20
+    Source: 'arch-x86/src/trap.rs', lines 84:15-84:20
     Visibility: public -/
 def ExceptionTarget.Insts.CoreCloneClone.clone
   (self : ExceptionTarget) : Result ExceptionTarget := do
   ok self
 
 /-- Trait implementation: [trap_core::{impl core::clone::Clone for trap_core::ExceptionTarget}]
-    Source: 'arch-x86/src/trap.rs', lines 86:15-86:20 -/
+    Source: 'arch-x86/src/trap.rs', lines 84:15-84:20 -/
 @[reducible]
 def ExceptionTarget.Insts.CoreCloneClone : core.clone.Clone ExceptionTarget
   := {
@@ -405,7 +400,7 @@ def ExceptionTarget.Insts.CoreCloneClone : core.clone.Clone ExceptionTarget
 }
 
 /-- Trait implementation: [trap_core::{impl core::marker::Copy for trap_core::ExceptionTarget}]
-    Source: 'arch-x86/src/trap.rs', lines 86:9-86:13 -/
+    Source: 'arch-x86/src/trap.rs', lines 84:9-84:13 -/
 @[reducible]
 def ExceptionTarget.Insts.CoreMarkerCopy : core.marker.Copy ExceptionTarget
   := {
@@ -413,7 +408,7 @@ def ExceptionTarget.Insts.CoreMarkerCopy : core.marker.Copy ExceptionTarget
 }
 
 /-- [trap_core::{impl core::cmp::PartialEq<trap_core::ExceptionTarget> for trap_core::ExceptionTarget}::eq]:
-    Source: 'arch-x86/src/trap.rs', lines 86:22-86:31
+    Source: 'arch-x86/src/trap.rs', lines 84:22-84:31
     Visibility: public -/
 def ExceptionTarget.Insts.CoreCmpPartialEqExceptionTarget.eq
   (self : ExceptionTarget) (other : ExceptionTarget) : Result Bool := do
@@ -422,7 +417,7 @@ def ExceptionTarget.Insts.CoreCmpPartialEqExceptionTarget.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [trap_core::{impl core::cmp::PartialEq<trap_core::ExceptionTarget> for trap_core::ExceptionTarget}]
-    Source: 'arch-x86/src/trap.rs', lines 86:22-86:31 -/
+    Source: 'arch-x86/src/trap.rs', lines 84:22-84:31 -/
 @[reducible]
 def ExceptionTarget.Insts.CoreCmpPartialEqExceptionTarget : core.cmp.PartialEq
   ExceptionTarget ExceptionTarget := {
@@ -430,14 +425,14 @@ def ExceptionTarget.Insts.CoreCmpPartialEqExceptionTarget : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [trap_core::{impl core::marker::StructuralPartialEq for trap_core::ExceptionTarget}]
-    Source: 'arch-x86/src/trap.rs', lines 86:22-86:31 -/
+    Source: 'arch-x86/src/trap.rs', lines 84:22-84:31 -/
 @[reducible]
 def ExceptionTarget.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq ExceptionTarget := {
 }
 
 /-- Trait implementation: [trap_core::{impl core::cmp::Eq for trap_core::ExceptionTarget}]
-    Source: 'arch-x86/src/trap.rs', lines 86:33-86:35 -/
+    Source: 'arch-x86/src/trap.rs', lines 84:33-84:35 -/
 @[reducible]
 impl_def ExceptionTarget.Insts.CoreCmpEq : core.cmp.Eq ExceptionTarget := {
   partialEqInst := ExceptionTarget.Insts.CoreCmpPartialEqExceptionTarget
@@ -446,7 +441,7 @@ impl_def ExceptionTarget.Insts.CoreCmpEq : core.cmp.Eq ExceptionTarget := {
 }
 
 /-- [trap_core::classify_user_exception_target]:
-    Source: 'arch-x86/src/trap.rs', lines 97:0-113:1
+    Source: 'arch-x86/src/trap.rs', lines 95:0-111:1
     Visibility: public -/
 def classify_user_exception_target
   (mode : arch_abi.UserMode) (vector : Std.U8) (is_flat_code : Bool) :
@@ -464,7 +459,7 @@ def classify_user_exception_target
   | arch_abi.UserMode.Mode64 => ok ExceptionTarget.Unhandled64
 
 /-- [trap_core::CLEAR_TRAP32_RFLAGS]
-    Source: 'arch-x86/src/trap.rs', lines 116:0-121:30
+    Source: 'arch-x86/src/trap.rs', lines 114:0-119:30
     Visibility: public -/
 @[global_simps, irreducible]
 def CLEAR_TRAP32_RFLAGS : Result Std.U64 := do
@@ -482,7 +477,7 @@ def CLEAR_TRAP32_RFLAGS : Result Std.U64 := do
   ok (UScalar.cast .U64 i10)
 
 /-- [trap_core::CLEAR_EXC64_RFLAGS]
-    Source: 'arch-x86/src/trap.rs', lines 123:0-127:30
+    Source: 'arch-x86/src/trap.rs', lines 121:0-125:30
     Visibility: public -/
 @[global_simps, irreducible]
 def CLEAR_EXC64_RFLAGS : Result Std.U64 := do
@@ -498,7 +493,7 @@ def CLEAR_EXC64_RFLAGS : Result Std.U64 := do
   ok (UScalar.cast .U64 i8)
 
 /-- [trap_core::CLEAR_SOFTINT_RFLAGS]
-    Source: 'arch-x86/src/trap.rs', lines 129:0-130:65
+    Source: 'arch-x86/src/trap.rs', lines 127:0-128:65
     Visibility: public -/
 @[global_simps, irreducible]
 def CLEAR_SOFTINT_RFLAGS : Result Std.U64 := do
@@ -510,7 +505,7 @@ def CLEAR_SOFTINT_RFLAGS : Result Std.U64 := do
   ok (UScalar.cast .U64 i4)
 
 /-- [trap_core::CLEAR_USER_PF_RFLAGS]
-    Source: 'arch-x86/src/trap.rs', lines 132:0-136:30
+    Source: 'arch-x86/src/trap.rs', lines 130:0-134:30
     Visibility: public -/
 @[global_simps, irreducible]
 def CLEAR_USER_PF_RFLAGS : Result Std.U64 := do
@@ -526,7 +521,7 @@ def CLEAR_USER_PF_RFLAGS : Result Std.U64 := do
   ok (UScalar.cast .U64 i8)
 
 /-- [trap_core::flat_code]:
-    Source: 'arch-x86/src/trap.rs', lines 140:0-149:1
+    Source: 'arch-x86/src/trap.rs', lines 138:0-147:1
     Visibility: public -/
 def flat_code (regs : arch_abi.Regs) : Result Bool := do
   let i ← arch_abi.eflags.VM_FLAG
@@ -545,14 +540,14 @@ def flat_code (regs : arch_abi.Regs) : Result Bool := do
            ok (cs = i3)
 
 /-- Trait declaration: [trap_core::TrapScratch]
-    Source: 'arch-x86/src/trap.rs', lines 152:0-155:1
+    Source: 'arch-x86/src/trap.rs', lines 150:0-153:1
     Visibility: public -/
 structure TrapScratch (Self : Type _) where
   write_fault64_record : Self → arch_abi.Regs → Result Self
   write_gp_record : Self → arch_abi.Regs → Result Self
 
 /-- [trap_core::reflect_to_user_trap]:
-    Source: 'arch-x86/src/trap.rs', lines 159:0-170:1
+    Source: 'arch-x86/src/trap.rs', lines 157:0-168:1
     Visibility: public -/
 def reflect_to_user_trap
   (regs : arch_abi.Regs) (entry : Std.U64) : Result arch_abi.Regs := do
@@ -575,7 +570,7 @@ def reflect_to_user_trap
     }
 
 /-- [trap_core::apply_user_exception]:
-    Source: 'arch-x86/src/trap.rs', lines 174:0-204:1
+    Source: 'arch-x86/src/trap.rs', lines 172:0-202:1
     Visibility: public -/
 def apply_user_exception
   {H : Type _} (TrapScratchInst : TrapScratch H) (hw : H)
@@ -621,7 +616,7 @@ def apply_user_exception
     ok (hw1, { regs1 with rax := i2 })
 
 /-- [trap_core::reflect_softint_frame]:
-    Source: 'arch-x86/src/trap.rs', lines 207:0-211:1
+    Source: 'arch-x86/src/trap.rs', lines 205:0-209:1
     Visibility: public -/
 def reflect_softint_frame (regs : arch_abi.Regs) : Result arch_abi.Regs := do
   let i ← CLEAR_SOFTINT_RFLAGS
@@ -634,7 +629,7 @@ def reflect_softint_frame (regs : arch_abi.Regs) : Result arch_abi.Regs := do
     }
 
 /-- [trap_core::reflect_user_pf_frame]:
-    Source: 'arch-x86/src/trap.rs', lines 214:0-226:1
+    Source: 'arch-x86/src/trap.rs', lines 212:0-224:1
     Visibility: public -/
 def reflect_user_pf_frame
   (regs : arch_abi.Regs) (entry_eip : Std.U32) (stack_top : Std.U32) :
@@ -665,7 +660,7 @@ def reflect_user_pf_frame
     }
 
 /-- [trap_core::try_toggle_vm86]:
-    Source: 'arch-x86/src/trap.rs', lines 230:0-245:1
+    Source: 'arch-x86/src/trap.rs', lines 228:0-243:1
     Visibility: public -/
 def try_toggle_vm86
   (regs : arch_abi.Regs) (seg_base : Std.U32) :
@@ -702,32 +697,32 @@ def try_toggle_vm86
           })
 
 /-- [trap_core::KERNEL_HALF_BASE]
-    Source: 'arch-x86/src/trap.rs', lines 248:0-248:46
+    Source: 'arch-x86/src/trap.rs', lines 246:0-246:46
     Visibility: public -/
 @[global_simps, irreducible] def KERNEL_HALF_BASE : Std.U64 := 3221225472#u64
 
 /-- [trap_core::LOW_NULL_GUARD_END]
-    Source: 'arch-x86/src/trap.rs', lines 250:0-250:48
+    Source: 'arch-x86/src/trap.rs', lines 248:0-248:48
     Visibility: public -/
 @[global_simps, irreducible] def LOW_NULL_GUARD_END : Std.U64 := 65536#u64
 
 /-- [trap_core::MSI_VECTOR_BASE]
-    Source: 'arch-x86/src/trap.rs', lines 252:0-252:37
+    Source: 'arch-x86/src/trap.rs', lines 250:0-250:37
     Visibility: public -/
 @[global_simps, irreducible] def MSI_VECTOR_BASE : Std.U8 := 240#u8
 
 /-- [trap_core::PIC_MASTER_CMD]
-    Source: 'arch-x86/src/trap.rs', lines 254:0-254:37
+    Source: 'arch-x86/src/trap.rs', lines 252:0-252:37
     Visibility: public -/
 @[global_simps, irreducible] def PIC_MASTER_CMD : Std.U16 := 32#u16
 
 /-- [trap_core::PIC_SLAVE_CMD]
-    Source: 'arch-x86/src/trap.rs', lines 255:0-255:36
+    Source: 'arch-x86/src/trap.rs', lines 253:0-253:36
     Visibility: public -/
 @[global_simps, irreducible] def PIC_SLAVE_CMD : Std.U16 := 160#u16
 
 /-- [trap_core::GuestTrapAction]
-    Source: 'arch-x86/src/trap.rs', lines 260:0-279:1
+    Source: 'arch-x86/src/trap.rs', lines 258:0-277:1
     Visibility: public -/
 @[discriminant isize]
 inductive GuestTrapAction where
@@ -742,14 +737,14 @@ inductive GuestTrapAction where
 | Impossible : GuestTrapAction
 
 /-- [trap_core::{impl core::clone::Clone for trap_core::GuestTrapAction}::clone]:
-    Source: 'arch-x86/src/trap.rs', lines 259:15-259:20
+    Source: 'arch-x86/src/trap.rs', lines 257:15-257:20
     Visibility: public -/
 def GuestTrapAction.Insts.CoreCloneClone.clone
   (self : GuestTrapAction) : Result GuestTrapAction := do
   ok self
 
 /-- Trait implementation: [trap_core::{impl core::clone::Clone for trap_core::GuestTrapAction}]
-    Source: 'arch-x86/src/trap.rs', lines 259:15-259:20 -/
+    Source: 'arch-x86/src/trap.rs', lines 257:15-257:20 -/
 @[reducible]
 def GuestTrapAction.Insts.CoreCloneClone : core.clone.Clone GuestTrapAction
   := {
@@ -757,7 +752,7 @@ def GuestTrapAction.Insts.CoreCloneClone : core.clone.Clone GuestTrapAction
 }
 
 /-- Trait implementation: [trap_core::{impl core::marker::Copy for trap_core::GuestTrapAction}]
-    Source: 'arch-x86/src/trap.rs', lines 259:9-259:13 -/
+    Source: 'arch-x86/src/trap.rs', lines 257:9-257:13 -/
 @[reducible]
 def GuestTrapAction.Insts.CoreMarkerCopy : core.marker.Copy GuestTrapAction
   := {
@@ -765,7 +760,7 @@ def GuestTrapAction.Insts.CoreMarkerCopy : core.marker.Copy GuestTrapAction
 }
 
 /-- [trap_core::{impl core::cmp::PartialEq<trap_core::GuestTrapAction> for trap_core::GuestTrapAction}::eq]:
-    Source: 'arch-x86/src/trap.rs', lines 259:22-259:31
+    Source: 'arch-x86/src/trap.rs', lines 257:22-257:31
     Visibility: public -/
 def GuestTrapAction.Insts.CoreCmpPartialEqGuestTrapAction.eq
   (self : GuestTrapAction) (other : GuestTrapAction) : Result Bool := do
@@ -827,7 +822,7 @@ def GuestTrapAction.Insts.CoreCmpPartialEqGuestTrapAction.eq
   else ok false
 
 /-- Trait implementation: [trap_core::{impl core::cmp::PartialEq<trap_core::GuestTrapAction> for trap_core::GuestTrapAction}]
-    Source: 'arch-x86/src/trap.rs', lines 259:22-259:31 -/
+    Source: 'arch-x86/src/trap.rs', lines 257:22-257:31 -/
 @[reducible]
 def GuestTrapAction.Insts.CoreCmpPartialEqGuestTrapAction : core.cmp.PartialEq
   GuestTrapAction GuestTrapAction := {
@@ -835,21 +830,21 @@ def GuestTrapAction.Insts.CoreCmpPartialEqGuestTrapAction : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [trap_core::{impl core::marker::StructuralPartialEq for trap_core::GuestTrapAction}]
-    Source: 'arch-x86/src/trap.rs', lines 259:22-259:31 -/
+    Source: 'arch-x86/src/trap.rs', lines 257:22-257:31 -/
 @[reducible]
 def GuestTrapAction.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq GuestTrapAction := {
 }
 
 /-- [trap_core::{impl core::cmp::Eq for trap_core::GuestTrapAction}::assert_fields_are_eq]:
-    Source: 'arch-x86/src/trap.rs', lines 259:33-259:35
+    Source: 'arch-x86/src/trap.rs', lines 257:33-257:35
     Visibility: public -/
 def GuestTrapAction.Insts.CoreCmpEq.assert_fields_are_eq
   (self : GuestTrapAction) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [trap_core::{impl core::cmp::Eq for trap_core::GuestTrapAction}]
-    Source: 'arch-x86/src/trap.rs', lines 259:33-259:35 -/
+    Source: 'arch-x86/src/trap.rs', lines 257:33-257:35 -/
 @[reducible]
 def GuestTrapAction.Insts.CoreCmpEq : core.cmp.Eq GuestTrapAction := {
   partialEqInst := GuestTrapAction.Insts.CoreCmpPartialEqGuestTrapAction
@@ -857,7 +852,7 @@ def GuestTrapAction.Insts.CoreCmpEq : core.cmp.Eq GuestTrapAction := {
 }
 
 /-- [trap_core::route_guest_trap]:
-    Source: 'arch-x86/src/trap.rs', lines 282:0-335:1
+    Source: 'arch-x86/src/trap.rs', lines 280:0-333:1
     Visibility: public -/
 def route_guest_trap
   (vector : Std.U64) (mode : arch_abi.UserMode) (err_code : Std.U64)
@@ -963,7 +958,7 @@ def route_guest_trap
                   else ok GuestTrapAction.Impossible
 
 /-- [trap_core::IrqController]
-    Source: 'arch-x86/src/trap.rs', lines 340:0-349:1
+    Source: 'arch-x86/src/trap.rs', lines 338:0-347:1
     Visibility: public -/
 @[discriminant u8]
 inductive IrqController where
@@ -973,28 +968,28 @@ inductive IrqController where
 | ApicX2 : IrqController
 
 /-- [trap_core::{impl core::clone::Clone for trap_core::IrqController}::clone]:
-    Source: 'arch-x86/src/trap.rs', lines 338:15-338:20
+    Source: 'arch-x86/src/trap.rs', lines 336:15-336:20
     Visibility: public -/
 def IrqController.Insts.CoreCloneClone.clone
   (self : IrqController) : Result IrqController := do
   ok self
 
 /-- Trait implementation: [trap_core::{impl core::clone::Clone for trap_core::IrqController}]
-    Source: 'arch-x86/src/trap.rs', lines 338:15-338:20 -/
+    Source: 'arch-x86/src/trap.rs', lines 336:15-336:20 -/
 @[reducible]
 def IrqController.Insts.CoreCloneClone : core.clone.Clone IrqController := {
   clone := IrqController.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [trap_core::{impl core::marker::Copy for trap_core::IrqController}]
-    Source: 'arch-x86/src/trap.rs', lines 338:9-338:13 -/
+    Source: 'arch-x86/src/trap.rs', lines 336:9-336:13 -/
 @[reducible]
 def IrqController.Insts.CoreMarkerCopy : core.marker.Copy IrqController := {
   cloneInst := IrqController.Insts.CoreCloneClone
 }
 
 /-- [trap_core::{impl core::cmp::PartialEq<trap_core::IrqController> for trap_core::IrqController}::eq]:
-    Source: 'arch-x86/src/trap.rs', lines 338:22-338:31
+    Source: 'arch-x86/src/trap.rs', lines 336:22-336:31
     Visibility: public -/
 def IrqController.Insts.CoreCmpPartialEqIrqController.eq
   (self : IrqController) (other : IrqController) : Result Bool := do
@@ -1003,7 +998,7 @@ def IrqController.Insts.CoreCmpPartialEqIrqController.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [trap_core::{impl core::cmp::PartialEq<trap_core::IrqController> for trap_core::IrqController}]
-    Source: 'arch-x86/src/trap.rs', lines 338:22-338:31 -/
+    Source: 'arch-x86/src/trap.rs', lines 336:22-336:31 -/
 @[reducible]
 def IrqController.Insts.CoreCmpPartialEqIrqController : core.cmp.PartialEq
   IrqController IrqController := {
@@ -1011,14 +1006,14 @@ def IrqController.Insts.CoreCmpPartialEqIrqController : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [trap_core::{impl core::marker::StructuralPartialEq for trap_core::IrqController}]
-    Source: 'arch-x86/src/trap.rs', lines 338:22-338:31 -/
+    Source: 'arch-x86/src/trap.rs', lines 336:22-336:31 -/
 @[reducible]
 def IrqController.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq IrqController := {
 }
 
 /-- Trait implementation: [trap_core::{impl core::cmp::Eq for trap_core::IrqController}]
-    Source: 'arch-x86/src/trap.rs', lines 338:33-338:35 -/
+    Source: 'arch-x86/src/trap.rs', lines 336:33-336:35 -/
 @[reducible]
 impl_def IrqController.Insts.CoreCmpEq : core.cmp.Eq IrqController := {
   partialEqInst := IrqController.Insts.CoreCmpPartialEqIrqController
@@ -1027,7 +1022,7 @@ impl_def IrqController.Insts.CoreCmpEq : core.cmp.Eq IrqController := {
 }
 
 /-- [trap_core::IrqAckAction]
-    Source: 'arch-x86/src/trap.rs', lines 353:0-363:1
+    Source: 'arch-x86/src/trap.rs', lines 351:0-361:1
     Visibility: public -/
 @[discriminant isize]
 inductive IrqAckAction where
@@ -1043,28 +1038,28 @@ inductive IrqAckAction where
   IrqAckAction
 
 /-- [trap_core::{impl core::clone::Clone for trap_core::IrqAckAction}::clone]:
-    Source: 'arch-x86/src/trap.rs', lines 352:15-352:20
+    Source: 'arch-x86/src/trap.rs', lines 350:15-350:20
     Visibility: public -/
 def IrqAckAction.Insts.CoreCloneClone.clone
   (self : IrqAckAction) : Result IrqAckAction := do
   ok self
 
 /-- Trait implementation: [trap_core::{impl core::clone::Clone for trap_core::IrqAckAction}]
-    Source: 'arch-x86/src/trap.rs', lines 352:15-352:20 -/
+    Source: 'arch-x86/src/trap.rs', lines 350:15-350:20 -/
 @[reducible]
 def IrqAckAction.Insts.CoreCloneClone : core.clone.Clone IrqAckAction := {
   clone := IrqAckAction.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [trap_core::{impl core::marker::Copy for trap_core::IrqAckAction}]
-    Source: 'arch-x86/src/trap.rs', lines 352:9-352:13 -/
+    Source: 'arch-x86/src/trap.rs', lines 350:9-350:13 -/
 @[reducible]
 def IrqAckAction.Insts.CoreMarkerCopy : core.marker.Copy IrqAckAction := {
   cloneInst := IrqAckAction.Insts.CoreCloneClone
 }
 
 /-- [trap_core::{impl core::cmp::PartialEq<trap_core::IrqAckAction> for trap_core::IrqAckAction}::eq]:
-    Source: 'arch-x86/src/trap.rs', lines 352:22-352:31
+    Source: 'arch-x86/src/trap.rs', lines 350:22-350:31
     Visibility: public -/
 def IrqAckAction.Insts.CoreCmpPartialEqIrqAckAction.eq
   (self : IrqAckAction) (other : IrqAckAction) : Result Bool := do
@@ -1125,7 +1120,7 @@ def IrqAckAction.Insts.CoreCmpPartialEqIrqAckAction.eq
   else ok false
 
 /-- Trait implementation: [trap_core::{impl core::cmp::PartialEq<trap_core::IrqAckAction> for trap_core::IrqAckAction}]
-    Source: 'arch-x86/src/trap.rs', lines 352:22-352:31 -/
+    Source: 'arch-x86/src/trap.rs', lines 350:22-350:31 -/
 @[reducible]
 def IrqAckAction.Insts.CoreCmpPartialEqIrqAckAction : core.cmp.PartialEq
   IrqAckAction IrqAckAction := {
@@ -1133,21 +1128,21 @@ def IrqAckAction.Insts.CoreCmpPartialEqIrqAckAction : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [trap_core::{impl core::marker::StructuralPartialEq for trap_core::IrqAckAction}]
-    Source: 'arch-x86/src/trap.rs', lines 352:22-352:31 -/
+    Source: 'arch-x86/src/trap.rs', lines 350:22-350:31 -/
 @[reducible]
 def IrqAckAction.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq IrqAckAction := {
 }
 
 /-- [trap_core::{impl core::cmp::Eq for trap_core::IrqAckAction}::assert_fields_are_eq]:
-    Source: 'arch-x86/src/trap.rs', lines 352:33-352:35
+    Source: 'arch-x86/src/trap.rs', lines 350:33-350:35
     Visibility: public -/
 def IrqAckAction.Insts.CoreCmpEq.assert_fields_are_eq
   (self : IrqAckAction) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [trap_core::{impl core::cmp::Eq for trap_core::IrqAckAction}]
-    Source: 'arch-x86/src/trap.rs', lines 352:33-352:35 -/
+    Source: 'arch-x86/src/trap.rs', lines 350:33-350:35 -/
 @[reducible]
 def IrqAckAction.Insts.CoreCmpEq : core.cmp.Eq IrqAckAction := {
   partialEqInst := IrqAckAction.Insts.CoreCmpPartialEqIrqAckAction
@@ -1155,7 +1150,7 @@ def IrqAckAction.Insts.CoreCmpEq : core.cmp.Eq IrqAckAction := {
 }
 
 /-- [trap_core::plan_irq_ack]:
-    Source: 'arch-x86/src/trap.rs', lines 367:0-417:1
+    Source: 'arch-x86/src/trap.rs', lines 365:0-415:1
     Visibility: public -/
 def plan_irq_ack
   (ctrl : IrqController) (vector : Std.U8) : Result IrqAckAction := do
@@ -1206,7 +1201,7 @@ def plan_irq_ack
   else ok IrqAckAction.Noop
 
 /-- [trap_core::PfRoute]
-    Source: 'arch-x86/src/trap.rs', lines 421:0-428:1
+    Source: 'arch-x86/src/trap.rs', lines 419:0-426:1
     Visibility: public -/
 @[discriminant isize]
 inductive PfRoute where
@@ -1215,27 +1210,27 @@ inductive PfRoute where
 | Low : PfRoute
 
 /-- [trap_core::{impl core::clone::Clone for trap_core::PfRoute}::clone]:
-    Source: 'arch-x86/src/trap.rs', lines 420:15-420:20
+    Source: 'arch-x86/src/trap.rs', lines 418:15-418:20
     Visibility: public -/
 def PfRoute.Insts.CoreCloneClone.clone (self : PfRoute) : Result PfRoute := do
   ok self
 
 /-- Trait implementation: [trap_core::{impl core::clone::Clone for trap_core::PfRoute}]
-    Source: 'arch-x86/src/trap.rs', lines 420:15-420:20 -/
+    Source: 'arch-x86/src/trap.rs', lines 418:15-418:20 -/
 @[reducible]
 def PfRoute.Insts.CoreCloneClone : core.clone.Clone PfRoute := {
   clone := PfRoute.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [trap_core::{impl core::marker::Copy for trap_core::PfRoute}]
-    Source: 'arch-x86/src/trap.rs', lines 420:9-420:13 -/
+    Source: 'arch-x86/src/trap.rs', lines 418:9-418:13 -/
 @[reducible]
 def PfRoute.Insts.CoreMarkerCopy : core.marker.Copy PfRoute := {
   cloneInst := PfRoute.Insts.CoreCloneClone
 }
 
 /-- [trap_core::{impl core::cmp::PartialEq<trap_core::PfRoute> for trap_core::PfRoute}::eq]:
-    Source: 'arch-x86/src/trap.rs', lines 420:22-420:31
+    Source: 'arch-x86/src/trap.rs', lines 418:22-418:31
     Visibility: public -/
 def PfRoute.Insts.CoreCmpPartialEqPfRoute.eq
   (self : PfRoute) (other : PfRoute) : Result Bool := do
@@ -1244,7 +1239,7 @@ def PfRoute.Insts.CoreCmpPartialEqPfRoute.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [trap_core::{impl core::cmp::PartialEq<trap_core::PfRoute> for trap_core::PfRoute}]
-    Source: 'arch-x86/src/trap.rs', lines 420:22-420:31 -/
+    Source: 'arch-x86/src/trap.rs', lines 418:22-418:31 -/
 @[reducible]
 def PfRoute.Insts.CoreCmpPartialEqPfRoute : core.cmp.PartialEq PfRoute PfRoute
   := {
@@ -1252,14 +1247,14 @@ def PfRoute.Insts.CoreCmpPartialEqPfRoute : core.cmp.PartialEq PfRoute PfRoute
 }
 
 /-- Trait implementation: [trap_core::{impl core::marker::StructuralPartialEq for trap_core::PfRoute}]
-    Source: 'arch-x86/src/trap.rs', lines 420:22-420:31 -/
+    Source: 'arch-x86/src/trap.rs', lines 418:22-418:31 -/
 @[reducible]
 def PfRoute.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq PfRoute := {
 }
 
 /-- Trait implementation: [trap_core::{impl core::cmp::Eq for trap_core::PfRoute}]
-    Source: 'arch-x86/src/trap.rs', lines 420:33-420:35 -/
+    Source: 'arch-x86/src/trap.rs', lines 418:33-418:35 -/
 @[reducible]
 impl_def PfRoute.Insts.CoreCmpEq : core.cmp.Eq PfRoute := {
   partialEqInst := PfRoute.Insts.CoreCmpPartialEqPfRoute
@@ -1268,7 +1263,7 @@ impl_def PfRoute.Insts.CoreCmpEq : core.cmp.Eq PfRoute := {
 }
 
 /-- [trap_core::route_page_fault]:
-    Source: 'arch-x86/src/trap.rs', lines 431:0-450:1
+    Source: 'arch-x86/src/trap.rs', lines 429:0-448:1
     Visibility: public -/
 def route_page_fault
   (address : Std.U64) (error : Std.U64) (legacy_mode : Bool)
@@ -1297,7 +1292,7 @@ def route_page_fault
           else ok PfRoute.Low
 
 /-- [trap_core::should_reflect_user_pf]:
-    Source: 'arch-x86/src/trap.rs', lines 454:0-475:1
+    Source: 'arch-x86/src/trap.rs', lines 452:0-473:1
     Visibility: public -/
 def should_reflect_user_pf
   (mode : arch_abi.UserMode) (flat_code1 : Bool) (rflags : Std.U64)
@@ -1335,7 +1330,7 @@ def should_reflect_user_pf
   | arch_abi.UserMode.Mode64 => ok false
 
 /-- [trap_core::Ring1TrapAction]
-    Source: 'arch-x86/src/trap.rs', lines 479:0-490:1
+    Source: 'arch-x86/src/trap.rs', lines 477:0-488:1
     Visibility: public -/
 @[discriminant isize]
 inductive Ring1TrapAction where
@@ -1346,14 +1341,14 @@ inductive Ring1TrapAction where
 | UnexpectedPanic : Ring1TrapAction
 
 /-- [trap_core::{impl core::clone::Clone for trap_core::Ring1TrapAction}::clone]:
-    Source: 'arch-x86/src/trap.rs', lines 478:15-478:20
+    Source: 'arch-x86/src/trap.rs', lines 476:15-476:20
     Visibility: public -/
 def Ring1TrapAction.Insts.CoreCloneClone.clone
   (self : Ring1TrapAction) : Result Ring1TrapAction := do
   ok self
 
 /-- Trait implementation: [trap_core::{impl core::clone::Clone for trap_core::Ring1TrapAction}]
-    Source: 'arch-x86/src/trap.rs', lines 478:15-478:20 -/
+    Source: 'arch-x86/src/trap.rs', lines 476:15-476:20 -/
 @[reducible]
 def Ring1TrapAction.Insts.CoreCloneClone : core.clone.Clone Ring1TrapAction
   := {
@@ -1361,7 +1356,7 @@ def Ring1TrapAction.Insts.CoreCloneClone : core.clone.Clone Ring1TrapAction
 }
 
 /-- Trait implementation: [trap_core::{impl core::marker::Copy for trap_core::Ring1TrapAction}]
-    Source: 'arch-x86/src/trap.rs', lines 478:9-478:13 -/
+    Source: 'arch-x86/src/trap.rs', lines 476:9-476:13 -/
 @[reducible]
 def Ring1TrapAction.Insts.CoreMarkerCopy : core.marker.Copy Ring1TrapAction
   := {
@@ -1369,7 +1364,7 @@ def Ring1TrapAction.Insts.CoreMarkerCopy : core.marker.Copy Ring1TrapAction
 }
 
 /-- [trap_core::{impl core::cmp::PartialEq<trap_core::Ring1TrapAction> for trap_core::Ring1TrapAction}::eq]:
-    Source: 'arch-x86/src/trap.rs', lines 478:22-478:31
+    Source: 'arch-x86/src/trap.rs', lines 476:22-476:31
     Visibility: public -/
 def Ring1TrapAction.Insts.CoreCmpPartialEqRing1TrapAction.eq
   (self : Ring1TrapAction) (other : Ring1TrapAction) : Result Bool := do
@@ -1400,7 +1395,7 @@ def Ring1TrapAction.Insts.CoreCmpPartialEqRing1TrapAction.eq
   else ok false
 
 /-- Trait implementation: [trap_core::{impl core::cmp::PartialEq<trap_core::Ring1TrapAction> for trap_core::Ring1TrapAction}]
-    Source: 'arch-x86/src/trap.rs', lines 478:22-478:31 -/
+    Source: 'arch-x86/src/trap.rs', lines 476:22-476:31 -/
 @[reducible]
 def Ring1TrapAction.Insts.CoreCmpPartialEqRing1TrapAction : core.cmp.PartialEq
   Ring1TrapAction Ring1TrapAction := {
@@ -1408,21 +1403,21 @@ def Ring1TrapAction.Insts.CoreCmpPartialEqRing1TrapAction : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [trap_core::{impl core::marker::StructuralPartialEq for trap_core::Ring1TrapAction}]
-    Source: 'arch-x86/src/trap.rs', lines 478:22-478:31 -/
+    Source: 'arch-x86/src/trap.rs', lines 476:22-476:31 -/
 @[reducible]
 def Ring1TrapAction.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq Ring1TrapAction := {
 }
 
 /-- [trap_core::{impl core::cmp::Eq for trap_core::Ring1TrapAction}::assert_fields_are_eq]:
-    Source: 'arch-x86/src/trap.rs', lines 478:33-478:35
+    Source: 'arch-x86/src/trap.rs', lines 476:33-476:35
     Visibility: public -/
 def Ring1TrapAction.Insts.CoreCmpEq.assert_fields_are_eq
   (self : Ring1TrapAction) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [trap_core::{impl core::cmp::Eq for trap_core::Ring1TrapAction}]
-    Source: 'arch-x86/src/trap.rs', lines 478:33-478:35 -/
+    Source: 'arch-x86/src/trap.rs', lines 476:33-476:35 -/
 @[reducible]
 def Ring1TrapAction.Insts.CoreCmpEq : core.cmp.Eq Ring1TrapAction := {
   partialEqInst := Ring1TrapAction.Insts.CoreCmpPartialEqRing1TrapAction
@@ -1430,7 +1425,7 @@ def Ring1TrapAction.Insts.CoreCmpEq : core.cmp.Eq Ring1TrapAction := {
 }
 
 /-- [trap_core::route_ring1_trap]:
-    Source: 'arch-x86/src/trap.rs', lines 493:0-507:1
+    Source: 'arch-x86/src/trap.rs', lines 491:0-505:1
     Visibility: public -/
 def route_ring1_trap
   (vector : Std.U64) (ss : Std.U16) (espfix_ss : Std.U16) :
@@ -1485,7 +1480,7 @@ def route_ring1_trap
         else ok Ring1TrapAction.UnexpectedPanic
 
 /-- [trap_core::Privilege]
-    Source: 'arch-x86/src/trap.rs', lines 516:0-523:1
+    Source: 'arch-x86/src/trap.rs', lines 514:0-521:1
     Visibility: public -/
 @[discriminant isize]
 inductive Privilege where
@@ -1494,28 +1489,28 @@ inductive Privilege where
 | Guest : Privilege
 
 /-- [trap_core::{impl core::clone::Clone for trap_core::Privilege}::clone]:
-    Source: 'arch-x86/src/trap.rs', lines 515:15-515:20
+    Source: 'arch-x86/src/trap.rs', lines 513:15-513:20
     Visibility: public -/
 def Privilege.Insts.CoreCloneClone.clone
   (self : Privilege) : Result Privilege := do
   ok self
 
 /-- Trait implementation: [trap_core::{impl core::clone::Clone for trap_core::Privilege}]
-    Source: 'arch-x86/src/trap.rs', lines 515:15-515:20 -/
+    Source: 'arch-x86/src/trap.rs', lines 513:15-513:20 -/
 @[reducible]
 def Privilege.Insts.CoreCloneClone : core.clone.Clone Privilege := {
   clone := Privilege.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [trap_core::{impl core::marker::Copy for trap_core::Privilege}]
-    Source: 'arch-x86/src/trap.rs', lines 515:9-515:13 -/
+    Source: 'arch-x86/src/trap.rs', lines 513:9-513:13 -/
 @[reducible]
 def Privilege.Insts.CoreMarkerCopy : core.marker.Copy Privilege := {
   cloneInst := Privilege.Insts.CoreCloneClone
 }
 
 /-- [trap_core::{impl core::cmp::PartialEq<trap_core::Privilege> for trap_core::Privilege}::eq]:
-    Source: 'arch-x86/src/trap.rs', lines 515:22-515:31
+    Source: 'arch-x86/src/trap.rs', lines 513:22-513:31
     Visibility: public -/
 def Privilege.Insts.CoreCmpPartialEqPrivilege.eq
   (self : Privilege) (other : Privilege) : Result Bool := do
@@ -1524,7 +1519,7 @@ def Privilege.Insts.CoreCmpPartialEqPrivilege.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [trap_core::{impl core::cmp::PartialEq<trap_core::Privilege> for trap_core::Privilege}]
-    Source: 'arch-x86/src/trap.rs', lines 515:22-515:31 -/
+    Source: 'arch-x86/src/trap.rs', lines 513:22-513:31 -/
 @[reducible]
 def Privilege.Insts.CoreCmpPartialEqPrivilege : core.cmp.PartialEq Privilege
   Privilege := {
@@ -1532,14 +1527,14 @@ def Privilege.Insts.CoreCmpPartialEqPrivilege : core.cmp.PartialEq Privilege
 }
 
 /-- Trait implementation: [trap_core::{impl core::marker::StructuralPartialEq for trap_core::Privilege}]
-    Source: 'arch-x86/src/trap.rs', lines 515:22-515:31 -/
+    Source: 'arch-x86/src/trap.rs', lines 513:22-513:31 -/
 @[reducible]
 def Privilege.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq Privilege := {
 }
 
 /-- Trait implementation: [trap_core::{impl core::cmp::Eq for trap_core::Privilege}]
-    Source: 'arch-x86/src/trap.rs', lines 515:33-515:35 -/
+    Source: 'arch-x86/src/trap.rs', lines 513:33-513:35 -/
 @[reducible]
 impl_def Privilege.Insts.CoreCmpEq : core.cmp.Eq Privilege := {
   partialEqInst := Privilege.Insts.CoreCmpPartialEqPrivilege
@@ -1548,7 +1543,7 @@ impl_def Privilege.Insts.CoreCmpEq : core.cmp.Eq Privilege := {
 }
 
 /-- [trap_core::privilege_from_raw]:
-    Source: 'arch-x86/src/trap.rs', lines 526:0-534:1
+    Source: 'arch-x86/src/trap.rs', lines 524:0-532:1
     Visibility: public -/
 def privilege_from_raw (vm86 : Bool) (cs : Std.U64) : Result Privilege := do
   if vm86
@@ -1564,7 +1559,7 @@ def privilege_from_raw (vm86 : Bool) (cs : Std.U64) : Result Privilege := do
       else ok Privilege.Kernel
 
 /-- Trait declaration: [trap_core::EntryHw]
-    Source: 'arch-x86/src/trap.rs', lines 539:0-551:1
+    Source: 'arch-x86/src/trap.rs', lines 537:0-549:1
     Visibility: public -/
 structure EntryHw (Self : Type _) where
   vme_enabled : Self → Result Bool
@@ -1584,7 +1579,7 @@ structure EntryHw (Self : Type _) where
   is_espfix_resume : Self → Std.U64 → Std.U64 → Result Bool
 
 /-- [trap_core::finish_entry]:
-    Source: 'arch-x86/src/trap.rs', lines 557:0-577:1
+    Source: 'arch-x86/src/trap.rs', lines 555:0-575:1
     Visibility: public -/
 def finish_entry
   {H : Type _} (EntryHwInst : EntryHw H) (hw : H) (regs : arch_abi.Regs)
@@ -1632,7 +1627,7 @@ def finish_entry
         { regs1 with frame := { regs1.frame with rflags := sanitized } })
 
 /-- [trap_core::dispatch_entry]:
-    Source: 'arch-x86/src/trap.rs', lines 585:0-622:1
+    Source: 'arch-x86/src/trap.rs', lines 583:0-620:1
     Visibility: public -/
 def dispatch_entry
   {H : Type _} (EntryHwInst : EntryHw H) (hw : H) (regs : arch_abi.Regs)

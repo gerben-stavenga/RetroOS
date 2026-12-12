@@ -105,7 +105,7 @@ fn check_local(id: u32) {
         let top = STACKS[id as usize].load(Ordering::Acquire);
         assert!(here < top && here >= top - 65536);
     }
-    use arch_x86::glue_paging::{Entries, Entry};
+    use arch_x86::glue_paging::Entries;
     if paging::is_pae() && paging::cpu_supports_long_mode() {
         paging::setup_long_mode_tables();
         paging::flush_tlb();
@@ -113,14 +113,14 @@ fn check_local(id: u32) {
     let root = paging::root_base();
     let kernel_table = match paging::entries() {
         Entries::E32(e) => {
-            assert_eq!(e[root + 768].addr(), paging::current_root_phys());
-            e[root + 770].page()
+            assert_eq!(e[root + 768].page_num() << 12, paging::current_root_phys());
+            e[root + 770].page_num()
         }
         Entries::E64(e) => {
             let own = paging::current_root_phys();
-            assert_eq!(e[root + 3].addr(), own);
+            assert_eq!(e[root + 3].page_num() << 12, own);
             if paging::cpu_supports_long_mode() {
-                let pml4 = e[root + 4].addr();
+                let pml4 = e[root + 4].page_num() << 12;
                 // Inspect the back edge through the recursive mapping. With
                 // ROOT[3] pointing to ROOT, its leaf slot 4 maps this PML4.
                 // Heap TLS has no kernel-image affine physical alias.
@@ -129,7 +129,7 @@ fn check_local(id: u32) {
                 assert_eq!(back & 0x000f_ffff_ffff_f000, own);
                 PML4_ROOT[id as usize].store(pml4 as u32, Ordering::Release);
             }
-            e[root + 5].page()
+            e[root + 5].page_num()
         }
     };
     KERNEL_TABLE[id as usize].store(kernel_table as u32, Ordering::Release);

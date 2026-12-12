@@ -10,9 +10,7 @@
 
 // --- Pure, Lean-verified modules (internal) ---
 mod descriptors;
-#[allow(dead_code)]
 mod mapping_core;
-#[allow(dead_code)]
 mod paging;
 mod pf;
 mod trap;

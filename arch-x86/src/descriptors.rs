@@ -4,8 +4,6 @@
 //! and extracted via Charon + Aeneas into Lean 4 (`DescriptorsCore.lean`) to prove
 //! end-to-end Ring-3 non-escalation against the Intel SDM CPU model.
 
-#![allow(dead_code)]
-
 use arch_abi::eflags;
 
 pub const KERNEL_CS: u16 = 0x08;
@@ -14,25 +12,13 @@ pub const KERNEL_DS: u16 = 0x18;
 pub const TSS32_SEL: u16 = 0x38;
 pub const RING1_CS: u16 = 0x51;
 pub const RING1_DS: u16 = 0x59;
-pub const LDT_SEL: u16 = 0x60;
 pub const TSS64_SEL: u16 = 0x80;
 
-pub const GDT_NULL: usize = 0;
-pub const GDT_KERNEL_CS: usize = 1;
-pub const GDT_KERNEL_CS64: usize = 2;
-pub const GDT_KERNEL_DS: usize = 3;
-pub const GDT_USER_CS: usize = 4;
-pub const GDT_USER_DS: usize = 5;
-pub const GDT_USER_CS64: usize = 6;
 pub const GDT_TSS32: usize = 7;
-pub const GDT_BIOS_DATA: usize = 8;
 pub const GDT_ESPFIX_SS: usize = 9;
-pub const GDT_RING1_CS: usize = 10;
-pub const GDT_RING1_DS: usize = 11;
 pub const GDT_LDT: usize = 12;
 pub const GDT_TLS_START: usize = 13;
 pub const GDT_TSS64_LO: usize = 16;
-pub const GDT_TSS64_HI: usize = 17;
 pub const GDT_KERNEL_TLS: usize = 18;
 pub const GDT_ENTRIES: usize = 19;
 

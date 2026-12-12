@@ -14,11 +14,8 @@ pub mod flags {
     pub const USER: u64 = 1 << 2;
     pub const WRITE_THROUGH: u64 = 1 << 3;
     pub const CACHE_DISABLE: u64 = 1 << 4;
-    #[allow(dead_code)]
     pub const ACCESSED: u64 = 1 << 5;
-    #[allow(dead_code)]
     pub const DIRTY: u64 = 1 << 6;
-    #[allow(dead_code)]
     pub const PAGE_SIZE_BIT: u64 = 1 << 7;
     /// Leaf-PTE PAT bit (bit 7 in a 4 KB PTE — same bit as PAGE_SIZE_BIT, which
     /// only means "large page" in a PDE/PDPTE). With PWT/PCD clear it selects
@@ -85,10 +82,6 @@ pub trait Entry: Copy + Default {
     #[inline]
     fn hw_writable(&self) -> bool { (self.raw() & flags::READ_WRITE) != 0 }
     #[inline]
-    fn user(&self) -> bool { (self.raw() & flags::USER) != 0 }
-    #[inline]
-    fn writable(&self) -> bool { (self.raw() & flags::SOFT_RO) == 0 }
-    #[inline]
     fn is_no_access_entry(&self) -> bool { (self.raw() & flags::NO_ACCESS) != 0 }
     #[inline]
     fn is_foreign_entry(&self) -> bool { (self.raw() & flags::FOREIGN) != 0 }
@@ -115,14 +108,9 @@ pub trait Entry: Copy + Default {
         else { self.set_raw(self.raw() & !flag); }
     }
     #[inline]
-    #[allow(dead_code)]
     fn set_present(&mut self, v: bool) { self.set_flag(flags::PRESENT, v); }
     #[inline]
     fn set_hw_writable(&mut self, v: bool) { self.set_flag(flags::READ_WRITE, v); }
-    #[inline]
-    fn set_user(&mut self, v: bool) { self.set_flag(flags::USER, v); }
-    #[inline]
-    fn set_writable(&mut self, v: bool) { self.set_flag(flags::SOFT_RO, !v); }
     #[inline]
     fn new(page: u64, hw_writable: bool, user: bool) -> Self {
         let mut raw = (page << 12) | flags::PRESENT;
@@ -774,16 +762,14 @@ pub fn sync_pae_hw_pdpt_core(
 // ============================================================================
 
 /// Generic hardware/memory callbacks for recursive page-table operations.
-pub trait LowOps<E: Entry> {
+pub trait LowOps<E: Entry>: CowLeafOps {
     fn read_entry(&self, idx: usize) -> E;
     fn write_entry(&mut self, idx: usize, entry: E);
     fn replace_mapping(&mut self, idx: usize, entry: E);
-    fn get_ref_count(&self, page: u64) -> RefCount;
     fn inc_shared_count(&mut self, page: u64);
     fn alloc_page(&mut self) -> u64;
-    fn copy_to_fresh_page(&mut self, old_phys: u64) -> u64;
-    fn release_page(&mut self, page: u64);
     fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize);
+    fn free_leaf_slice(&mut self, child_base: usize, epp: usize);
     fn invlpg(&mut self, page_idx: usize);
     fn invalidate_tlb(&mut self);
     fn flush_tlb(&mut self);
@@ -792,20 +778,14 @@ pub trait LowOps<E: Entry> {
 /// Generic COW for a single entry (leaf data page or page-table entry).
 pub fn cow_entry_core<E: Entry, H: LowOps<E>>(idx: usize, hw: &mut H) {
     let cur = hw.read_entry(idx);
-    let old_phys = cur.page();
     if idx < PAGE_TABLE_BASE_IDX {
-        if hw.get_ref_count(old_phys) == 1 && !cur.is_foreign_entry() {
-            hw.write_entry(idx, cur.with_hw_writable_entry());
-        } else {
-            let new_phys = hw.copy_to_fresh_page(old_phys);
-            hw.write_entry(idx, cur.remap_writable_entry(new_phys));
-            if cur.owns_frame_entry() {
-                hw.release_page(old_phys);
-            }
-        }
+        let mut slot = cur;
+        cow_leaf(&mut slot, hw);
+        hw.write_entry(idx, slot);
         hw.invlpg(idx);
         return;
     }
+    let old_phys = cur.page();
     if hw.get_ref_count(old_phys) == 1 && !cur.is_foreign_entry() {
         hw.write_entry(idx, cur.with_hw_writable_entry());
         hw.invalidate_tlb();
@@ -865,15 +845,7 @@ fn free_pt_core<E: Entry, H: LowOps<E>>(pt_idx: usize, hw: &mut H) {
         }
         let epp = E::epp();
         let child_base = (pt_idx - PAGE_TABLE_BASE_IDX) * epp;
-        let mut j: usize = 0;
-        while j < epp {
-            let leaf = hw.read_entry(child_base + j);
-            if leaf.owns_frame_entry() {
-                hw.release_page(leaf.page());
-            }
-            hw.write_entry(child_base + j, E::default());
-            j += 1;
-        }
+        hw.free_leaf_slice(child_base, epp);
     }
     hw.replace_mapping(pt_idx, E::default());
 }
