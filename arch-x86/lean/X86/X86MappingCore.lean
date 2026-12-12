@@ -20,50 +20,12 @@ set_option maxRecDepth 2048
 
 namespace x86_mapping_core
 
-/-- [arch_abi::page_entry::PhysicalFrame]
-    Source: 'arch-abi/src/page_entry.rs', lines 55:0-55:24
-    Name pattern: [arch_abi::page_entry::PhysicalFrame]
+/-- [arch_abi::mapping::UserPage]
+    Source: 'arch-abi/src/mapping.rs', lines 8:0-8:19
+    Name pattern: [arch_abi::mapping::UserPage]
     Visibility: public -/
-@[reducible, rust_type "arch_abi::page_entry::PhysicalFrame"]
-def arch_abi.page_entry.PhysicalFrame := Array Std.U8 5#usize
-
-/-- [arch_abi::page_entry::Attributes]
-    Source: 'arch-abi/src/page_entry.rs', lines 73:0-73:21
-    Name pattern: [arch_abi::page_entry::Attributes]
-    Visibility: public -/
-@[reducible, rust_type "arch_abi::page_entry::Attributes"]
-def arch_abi.page_entry.Attributes := Std.U8
-
-/-- [arch_abi::page_entry::Backing]
-    Source: 'arch-abi/src/page_entry.rs', lines 31:0-31:16
-    Name pattern: [arch_abi::page_entry::Backing]
-    Visibility: public -/
-@[discriminant u8, rust_type "arch_abi::page_entry::Backing"]
-inductive arch_abi.page_entry.X86Backing where
-| Owned : arch_abi.page_entry.PhysicalFrame → arch_abi.page_entry.X86Backing
-| Borrowed : arch_abi.page_entry.PhysicalFrame → arch_abi.page_entry.X86Backing
-
-/-- [arch_abi::page_entry::Mapping]
-    Source: 'arch-abi/src/page_entry.rs', lines 24:0-24:18
-    Name pattern: [arch_abi::page_entry::Mapping]
-    Visibility: public -/
-@[rust_type "arch_abi::page_entry::Mapping"]
-structure arch_abi.page_entry.Mapping where
-  backing : arch_abi.page_entry.X86Backing
-  attributes : arch_abi.page_entry.Attributes
-
-/-- [arch_abi::page_entry::PageEntry]
-    Source: 'arch-abi/src/page_entry.rs', lines 11:0-11:18
-    Name pattern: [arch_abi::page_entry::PageEntry]
-    Visibility: public -/
-@[discriminant u8, rust_type "arch_abi::page_entry::PageEntry"]
-inductive arch_abi.page_entry.X86PageEntry where
-| Absent : arch_abi.page_entry.X86PageEntry
-| Intercepted : arch_abi.page_entry.X86PageEntry
-| NoAccess : arch_abi.page_entry.Mapping → arch_abi.page_entry.X86PageEntry
-| ReadOnly : arch_abi.page_entry.Mapping → arch_abi.page_entry.X86PageEntry
-| Writable : arch_abi.page_entry.Mapping → arch_abi.page_entry.X86PageEntry
-| CopyOnWrite : arch_abi.page_entry.Mapping → arch_abi.page_entry.X86PageEntry
+@[reducible, rust_type "arch_abi::mapping::UserPage"]
+def arch_abi.mapping.UserPage := Std.U64
 
 /-- [arch_abi::page_entry::EncodingError]
     Source: 'arch-abi/src/page_entry.rs', lines 94:0-94:22
@@ -90,57 +52,6 @@ inductive arch_abi.mapping.X86MappingError where
 | Encoding :
   arch_abi.page_entry.X86EncodingError →
   arch_abi.mapping.X86MappingError
-
-/-- [arch_abi::mapping::MappingFailure]
-    Source: 'arch-abi/src/mapping.rs', lines 43:0-43:25
-    Name pattern: [arch_abi::mapping::MappingFailure]
-    Visibility: public -/
-@[rust_type "arch_abi::mapping::MappingFailure"]
-structure arch_abi.mapping.MappingFailure where
-  completed : Std.Usize
-  error : arch_abi.mapping.X86MappingError
-
-/-- [arch_abi::mapping::UserPage]
-    Source: 'arch-abi/src/mapping.rs', lines 8:0-8:19
-    Name pattern: [arch_abi::mapping::UserPage]
-    Visibility: public -/
-@[reducible, rust_type "arch_abi::mapping::UserPage"]
-def arch_abi.mapping.UserPage := Std.U64
-
-/-- Trait declaration: [arch_abi::backend::mapping::EditMappings]
-    Source: 'arch-abi/src/backend/mapping.rs', lines 8:0-8:22
-    Name pattern: [arch_abi::backend::mapping::EditMappings]
-    Visibility: public -/
-@[rust_trait "arch_abi::backend::mapping::EditMappings"]
-structure arch_abi.backend.mapping.EditMappings (Self : Type _) where
-  read_run : Self → arch_abi.mapping.UserPage → Std.Usize → Result
-    ((core.result.Result (arch_abi.page_entry.X86PageEntry × Std.Usize)
-    arch_abi.mapping.X86MappingError) × Self)
-  fill : Self → arch_abi.mapping.UserPage → Std.Usize →
-    arch_abi.page_entry.X86PageEntry → Result ((core.result.Result Unit
-    arch_abi.mapping.MappingFailure) × Self)
-  copy : Self → arch_abi.page_entry.PhysicalFrame → Result
-    ((core.result.Result arch_abi.page_entry.PhysicalFrame
-    arch_abi.mapping.X86MappingError) × Self)
-  release : Self → arch_abi.page_entry.PhysicalFrame → Result Self
-
-/-- Trait declaration: [arch_abi::backend::mapping::Rearrange]
-    Source: 'arch-abi/src/backend/mapping.rs', lines 178:0-178:19
-    Name pattern: [arch_abi::backend::mapping::Rearrange]
-    Visibility: public -/
-@[rust_trait "arch_abi::backend::mapping::Rearrange"]
-structure arch_abi.backend.mapping.Rearrange (Self : Type _) where
-  read : Self → arch_abi.mapping.UserPage → Result ((core.result.Result
-    arch_abi.page_entry.X86PageEntry arch_abi.mapping.X86MappingError) × Self)
-  prepare : Self → arch_abi.mapping.UserPage → Result ((core.result.Result
-    Unit arch_abi.mapping.X86MappingError) × Self)
-  private_alias : Self → arch_abi.mapping.UserPage → Result
-    ((core.result.Result Unit arch_abi.mapping.X86MappingError) × Self)
-  replace : Self → arch_abi.mapping.UserPage →
-    arch_abi.page_entry.X86PageEntry → Result ((core.result.Result Unit
-    arch_abi.mapping.X86MappingError) × Self)
-  retain : Self → arch_abi.page_entry.X86PageEntry → Result Self
-  release : Self → arch_abi.page_entry.X86PageEntry → Result Self
 
 /-- [arch_abi::mapping::{arch_abi::mapping::UserPage}::new]:
     Source: 'arch-abi/src/mapping.rs', lines 10:4-10:64
@@ -242,6 +153,60 @@ def arch_abi.mapping.X86MappingError.Insts.CoreConvertFromEncodingError :
   «from» :=
     arch_abi.mapping.X86MappingError.Insts.CoreConvertFromEncodingError.from
 }
+
+/-- [arch_abi::mapping::MappingFailure]
+    Source: 'arch-abi/src/mapping.rs', lines 43:0-43:25
+    Name pattern: [arch_abi::mapping::MappingFailure]
+    Visibility: public -/
+@[rust_type "arch_abi::mapping::MappingFailure"]
+structure arch_abi.mapping.MappingFailure where
+  completed : Std.Usize
+  error : arch_abi.mapping.X86MappingError
+
+/-- [arch_abi::page_entry::Attributes]
+    Source: 'arch-abi/src/page_entry.rs', lines 73:0-73:21
+    Name pattern: [arch_abi::page_entry::Attributes]
+    Visibility: public -/
+@[reducible, rust_type "arch_abi::page_entry::Attributes"]
+def arch_abi.page_entry.Attributes := Std.U8
+
+/-- [arch_abi::page_entry::PhysicalFrame]
+    Source: 'arch-abi/src/page_entry.rs', lines 55:0-55:24
+    Name pattern: [arch_abi::page_entry::PhysicalFrame]
+    Visibility: public -/
+@[reducible, rust_type "arch_abi::page_entry::PhysicalFrame"]
+def arch_abi.page_entry.PhysicalFrame := Array Std.U8 5#usize
+
+/-- [arch_abi::page_entry::Backing]
+    Source: 'arch-abi/src/page_entry.rs', lines 31:0-31:16
+    Name pattern: [arch_abi::page_entry::Backing]
+    Visibility: public -/
+@[discriminant u8, rust_type "arch_abi::page_entry::Backing"]
+inductive arch_abi.page_entry.X86Backing where
+| Owned : arch_abi.page_entry.PhysicalFrame → arch_abi.page_entry.X86Backing
+| Borrowed : arch_abi.page_entry.PhysicalFrame → arch_abi.page_entry.X86Backing
+
+/-- [arch_abi::page_entry::Mapping]
+    Source: 'arch-abi/src/page_entry.rs', lines 24:0-24:18
+    Name pattern: [arch_abi::page_entry::Mapping]
+    Visibility: public -/
+@[rust_type "arch_abi::page_entry::Mapping"]
+structure arch_abi.page_entry.Mapping where
+  backing : arch_abi.page_entry.X86Backing
+  attributes : arch_abi.page_entry.Attributes
+
+/-- [arch_abi::page_entry::PageEntry]
+    Source: 'arch-abi/src/page_entry.rs', lines 11:0-11:18
+    Name pattern: [arch_abi::page_entry::PageEntry]
+    Visibility: public -/
+@[discriminant u8, rust_type "arch_abi::page_entry::PageEntry"]
+inductive arch_abi.page_entry.X86PageEntry where
+| Absent : arch_abi.page_entry.X86PageEntry
+| Intercepted : arch_abi.page_entry.X86PageEntry
+| NoAccess : arch_abi.page_entry.Mapping → arch_abi.page_entry.X86PageEntry
+| ReadOnly : arch_abi.page_entry.Mapping → arch_abi.page_entry.X86PageEntry
+| Writable : arch_abi.page_entry.Mapping → arch_abi.page_entry.X86PageEntry
+| CopyOnWrite : arch_abi.page_entry.Mapping → arch_abi.page_entry.X86PageEntry
 
 /-- [arch_abi::page_entry::{impl core::cmp::PartialEq<arch_abi::page_entry::Attributes> for arch_abi::page_entry::Attributes}::eq]:
     Source: 'arch-abi/src/page_entry.rs', lines 72:38-72:47
@@ -622,8 +587,92 @@ def PAGE_TABLE_BASE_IDX : Std.Usize := 786432#usize
 @[global_simps, irreducible]
 def HIGH_START : Result Std.U64 := 1#u64 <<< 39#i32
 
+/-- [x86_mapping_core::LiveEntry32]
+    Source: 'arch-x86/src/mapping_core.rs', lines 36:0-36:32
+    Visibility: public -/
+@[reducible]
+def LiveEntry32 := Std.U32
+
+/-- [x86_mapping_core::LiveEntry64]
+    Source: 'arch-x86/src/mapping_core.rs', lines 50:0-50:32
+    Visibility: public -/
+@[reducible]
+def LiveEntry64 := Std.U64
+
+/-- Trait declaration: [x86_mapping_core::PteSlot]
+    Source: 'arch-x86/src/mapping_core.rs', lines 55:0-59:1
+    Visibility: public -/
+structure PteSlot (Self : Type _) where
+  is_pae : Result Bool
+  load : Self → Result Std.U64
+  swap : Self → Std.U64 → Result (Std.U64 × Self)
+
+/-- [x86_mapping_core::{impl x86_mapping_core::PteSlot for x86_mapping_core::LiveEntry32}::swap]:
+    Source: 'arch-x86/src/mapping_core.rs', lines 64:4-68:5
+    Visibility: public -/
+def LiveEntry32.Insts.X86_mapping_corePteSlot.swap
+  (self : LiveEntry32) (incoming : Std.U64) :
+  Result (Std.U64 × LiveEntry32)
+  := do
+  let i ← lift (UScalar.cast .U32 incoming)
+  let i1 ← lift (UScalar.cast .U64 self)
+  ok (i1, i)
+
+/-- [x86_mapping_core::{impl x86_mapping_core::PteSlot for x86_mapping_core::LiveEntry32}::load]:
+    Source: 'arch-x86/src/mapping_core.rs', lines 63:4-63:43
+    Visibility: public -/
+def LiveEntry32.Insts.X86_mapping_corePteSlot.load
+  (self : LiveEntry32) : Result Std.U64 := do
+  ok (UScalar.cast .U64 self)
+
+/-- [x86_mapping_core::{impl x86_mapping_core::PteSlot for x86_mapping_core::LiveEntry32}::is_pae]:
+    Source: 'arch-x86/src/mapping_core.rs', lines 62:4-62:33
+    Visibility: public -/
+def LiveEntry32.Insts.X86_mapping_corePteSlot.is_pae : Result Bool := do
+  ok false
+
+/-- Trait implementation: [x86_mapping_core::{impl x86_mapping_core::PteSlot for x86_mapping_core::LiveEntry32}]
+    Source: 'arch-x86/src/mapping_core.rs', lines 61:0-69:1 -/
+@[reducible]
+def LiveEntry32.Insts.X86_mapping_corePteSlot : PteSlot LiveEntry32 := {
+  is_pae := LiveEntry32.Insts.X86_mapping_corePteSlot.is_pae
+  load := LiveEntry32.Insts.X86_mapping_corePteSlot.load
+  swap := LiveEntry32.Insts.X86_mapping_corePteSlot.swap
+}
+
+/-- [x86_mapping_core::{impl x86_mapping_core::PteSlot for x86_mapping_core::LiveEntry64}::swap]:
+    Source: 'arch-x86/src/mapping_core.rs', lines 86:4-90:5
+    Visibility: public -/
+def LiveEntry64.Insts.X86_mapping_corePteSlot.swap
+  (self : LiveEntry64) (incoming : Std.U64) :
+  Result (Std.U64 × LiveEntry64)
+  := do
+  ok (self, incoming)
+
+/-- [x86_mapping_core::{impl x86_mapping_core::PteSlot for x86_mapping_core::LiveEntry64}::load]:
+    Source: 'arch-x86/src/mapping_core.rs', lines 85:4-85:36
+    Visibility: public -/
+def LiveEntry64.Insts.X86_mapping_corePteSlot.load
+  (self : LiveEntry64) : Result Std.U64 := do
+  ok self
+
+/-- [x86_mapping_core::{impl x86_mapping_core::PteSlot for x86_mapping_core::LiveEntry64}::is_pae]:
+    Source: 'arch-x86/src/mapping_core.rs', lines 84:4-84:32
+    Visibility: public -/
+def LiveEntry64.Insts.X86_mapping_corePteSlot.is_pae : Result Bool := do
+  ok true
+
+/-- Trait implementation: [x86_mapping_core::{impl x86_mapping_core::PteSlot for x86_mapping_core::LiveEntry64}]
+    Source: 'arch-x86/src/mapping_core.rs', lines 83:0-91:1 -/
+@[reducible]
+def LiveEntry64.Insts.X86_mapping_corePteSlot : PteSlot LiveEntry64 := {
+  is_pae := LiveEntry64.Insts.X86_mapping_corePteSlot.is_pae
+  load := LiveEntry64.Insts.X86_mapping_corePteSlot.load
+  swap := LiveEntry64.Insts.X86_mapping_corePteSlot.swap
+}
+
 /-- [x86_mapping_core::owns_frame_raw]:
-    Source: 'arch-x86/src/mapping_core.rs', lines 35:0-37:1
+    Source: 'arch-x86/src/mapping_core.rs', lines 94:0-96:1
     Visibility: public -/
 def owns_frame_raw (raw : Std.U64) : Result Bool := do
   let i ← PRESENT
@@ -642,7 +691,7 @@ def owns_frame_raw (raw : Std.U64) : Result Bool := do
     else ok false
 
 /-- [x86_mapping_core::pte_page_num]:
-    Source: 'arch-x86/src/mapping_core.rs', lines 40:0-43:1
+    Source: 'arch-x86/src/mapping_core.rs', lines 99:0-102:1
     Visibility: public -/
 def pte_page_num (raw : Std.U64) (is_pae : Bool) : Result Std.U64 := do
   let mask ← if is_pae
@@ -652,7 +701,7 @@ def pte_page_num (raw : Std.U64) (is_pae : Bool) : Result Std.U64 := do
   i >>> 12#i32
 
 /-- [x86_mapping_core::owned_backing]:
-    Source: 'arch-x86/src/mapping_core.rs', lines 46:0-58:1
+    Source: 'arch-x86/src/mapping_core.rs', lines 105:0-117:1
     Visibility: public -/
 def owned_backing
   (entry : arch_abi.page_entry.X86PageEntry) :
@@ -679,7 +728,7 @@ def owned_backing
     | arch_abi.page_entry.X86Backing.Borrowed _ => ok none
 
 /-- [x86_mapping_core::zero_mapping_with]:
-    Source: 'arch-x86/src/mapping_core.rs', lines 61:0-66:1
+    Source: 'arch-x86/src/mapping_core.rs', lines 120:0-125:1
     Visibility: public -/
 def zero_mapping_with
   (zero_frame : arch_abi.page_entry.PhysicalFrame) :
@@ -692,7 +741,7 @@ def zero_mapping_with
     }
 
 /-- [x86_mapping_core::decode_pte_raw]:
-    Source: 'arch-x86/src/mapping_core.rs', lines 69:0-118:1
+    Source: 'arch-x86/src/mapping_core.rs', lines 128:0-177:1
     Visibility: public -/
 def decode_pte_raw
   (raw : Std.U64) (is_pae : Bool) (inherited_cow : Bool)
@@ -893,7 +942,7 @@ def decode_pte_raw
             residual
 
 /-- [x86_mapping_core::encode_pte_raw]:
-    Source: 'arch-x86/src/mapping_core.rs', lines 122:0-179:1
+    Source: 'arch-x86/src/mapping_core.rs', lines 181:0-238:1
     Visibility: public -/
 def encode_pte_raw
   (page : arch_abi.mapping.UserPage) (entry : arch_abi.page_entry.X86PageEntry)
@@ -1493,22 +1542,19 @@ def encode_pte_raw
             ok (core.result.Result.Ok raw5)
 
 /-- Trait declaration: [x86_mapping_core::LowMappingOps]
-    Source: 'arch-x86/src/mapping_core.rs', lines 182:0-211:1
+    Source: 'arch-x86/src/mapping_core.rs', lines 242:0-266:1
     Visibility: public -/
-structure LowMappingOps (Self : Type _) where
-  is_pae : Self → Result Bool
+structure LowMappingOps (Self : Type _) (E : Type _) where
+  PteSlotInst : PteSlot E
   is_pae_mode : Self → Result Bool
   nx_enabled : Self → Result Bool
   phys_limit : Self → Result Std.U64
   zero_frame : Self → Result arch_abi.page_entry.PhysicalFrame
   recursive_idx : Self → Result Std.Usize
   root_base : Self → Result Std.Usize
-  read_slot : Self → Std.Usize → Result Std.U64
-  replace_raw_slot : Self → Std.Usize → Std.U64 → Result (Std.U64 ×
-    Self)
   flush_tlb : Self → Result Self
   page_available : Self → Result Bool
-  cow_slot : Self → Std.Usize → Result Self
+  cow_slot : Self → Slice E → Std.Usize → Result (Self × (Slice E))
   inc_shared_count : Self → Std.U64 → Result (Bool × Self)
   release_page : Self → Std.U64 → Result Self
   copy_frame : Self → arch_abi.page_entry.PhysicalFrame → Result
@@ -1522,24 +1568,29 @@ structure LowMappingOps (Self : Type _) where
     arch_abi.mapping.MappingFailure) × Self)
 
 /-- [x86_mapping_core::replace_mapping_core]:
-    Source: 'arch-x86/src/mapping_core.rs', lines 215:0-221:1
+    Source: 'arch-x86/src/mapping_core.rs', lines 270:0-280:1
     Visibility: public -/
 def replace_mapping_core
-  {H : Type _} (LowMappingOpsInst : LowMappingOps H) (hw : H) (idx : Std.Usize)
+  {E : Type _} {H : Type _} (PteSlotInst : PteSlot E) (LowMappingOpsInst :
+  LowMappingOps H E) (entries : Slice E) (hw : H) (idx : Std.Usize)
   (incoming : Std.U64) :
-  Result H
+  Result ((Slice E) × H)
   := do
-  let is_pae ← LowMappingOpsInst.is_pae hw
-  let (outgoing, hw1) ← LowMappingOpsInst.replace_raw_slot hw idx incoming
+  let (t, index_mut_back) ← Slice.index_mut_usize entries idx
+  let (outgoing, t1) ← PteSlotInst.swap t incoming
   let b ← owns_frame_raw outgoing
   if b
   then
-    let i ← pte_page_num outgoing is_pae
-    LowMappingOpsInst.release_page hw1 i
-  else ok hw1
+    let b1 ← PteSlotInst.is_pae
+    let i ← pte_page_num outgoing b1
+    let hw1 ← LowMappingOpsInst.release_page hw i
+    let entries1 := index_mut_back t1
+    ok (entries1, hw1)
+  else let entries1 := index_mut_back t1
+       ok (entries1, hw)
 
 /-- [x86_mapping_core::parent_idx]:
-    Source: 'arch-x86/src/mapping_core.rs', lines 223:0-226:1 -/
+    Source: 'arch-x86/src/mapping_core.rs', lines 282:0-285:1 -/
 def parent_idx (idx : Std.Usize) (is_pae : Bool) : Result Std.Usize := do
   let epp ← if is_pae
               then ok 512#usize
@@ -1548,7 +1599,7 @@ def parent_idx (idx : Std.Usize) (is_pae : Bool) : Result Std.Usize := do
   PAGE_TABLE_BASE_IDX + i
 
 /-- [x86_mapping_core::collect_parents]: loop body 0:
-    Source: 'arch-x86/src/mapping_core.rs', lines 1:0-242:5 -/
+    Source: 'arch-x86/src/mapping_core.rs', lines 1:0-301:5 -/
 @[rust_loop_body]
 def collect_parents_loop.body
   (is_pae : Bool) (chain : Array Std.Usize 4#usize) (count : Std.Usize)
@@ -1569,7 +1620,7 @@ def collect_parents_loop.body
   else ok (done (chain, count))
 
 /-- [x86_mapping_core::collect_parents]: loop 0:
-    Source: 'arch-x86/src/mapping_core.rs', lines 1:0-242:5 -/
+    Source: 'arch-x86/src/mapping_core.rs', lines 1:0-301:5 -/
 @[rust_loop]
 def collect_parents_loop
   (is_pae : Bool) (chain : Array Std.Usize 4#usize) (count : Std.Usize)
@@ -1582,7 +1633,7 @@ def collect_parents_loop
     (chain, count, parent)
 
 /-- [x86_mapping_core::collect_parents]:
-    Source: 'arch-x86/src/mapping_core.rs', lines 230:0-244:1 -/
+    Source: 'arch-x86/src/mapping_core.rs', lines 289:0-303:1 -/
 def collect_parents
   (idx : Std.Usize) (is_pae : Bool) :
   Result ((Array Std.Usize 4#usize) × Std.Usize)
@@ -1592,11 +1643,11 @@ def collect_parents
   collect_parents_loop is_pae chain 0#usize parent
 
 /-- [x86_mapping_core::read_low_page_core]: loop body 0:
-    Source: 'arch-x86/src/mapping_core.rs', lines 257:4-269:1
+    Source: 'arch-x86/src/mapping_core.rs', lines 317:4-329:1
     Visibility: public -/
 @[rust_loop_body]
 def read_low_page_core_loop.body
-  {H : Type _} (LowMappingOpsInst : LowMappingOps H) (hw : H) (is_pae : Bool)
+  {E : Type _} (PteSlotInst : PteSlot E) (entries : Slice E) (is_pae : Bool)
   (zero_frame : arch_abi.page_entry.PhysicalFrame) (idx : Std.Usize)
   (chain : Array Std.Usize 4#usize) (cow : Bool) (i : Std.Usize) :
   Result (ControlFlow (Bool × Std.Usize) (core.result.Result
@@ -1606,7 +1657,8 @@ def read_low_page_core_loop.body
   then
     let i1 ← i - 1#usize
     let i2 ← Array.index_usize chain i1
-    let p ← LowMappingOpsInst.read_slot hw i2
+    let t ← Slice.index_usize entries i2
+    let p ← PteSlotInst.load t
     let i3 ← PRESENT
     let i4 ← lift (p &&& i3)
     if i4 = 0#u64
@@ -1621,66 +1673,70 @@ def read_low_page_core_loop.body
       then ok (cont (true, i1))
       else ok (cont (cow, i1))
   else
-    let leaf ← LowMappingOpsInst.read_slot hw idx
+    let t ← Slice.index_usize entries idx
+    let leaf ← PteSlotInst.load t
     let r ← decode_pte_raw leaf is_pae cow zero_frame
     ok (done r)
 
 /-- [x86_mapping_core::read_low_page_core]: loop 0:
-    Source: 'arch-x86/src/mapping_core.rs', lines 257:4-269:1
+    Source: 'arch-x86/src/mapping_core.rs', lines 317:4-329:1
     Visibility: public -/
 @[rust_loop]
 def read_low_page_core_loop
-  {H : Type _} (LowMappingOpsInst : LowMappingOps H) (hw : H) (is_pae : Bool)
+  {E : Type _} (PteSlotInst : PteSlot E) (entries : Slice E) (is_pae : Bool)
   (zero_frame : arch_abi.page_entry.PhysicalFrame) (idx : Std.Usize)
   (chain : Array Std.Usize 4#usize) (cow : Bool) (i : Std.Usize) :
   Result (core.result.Result arch_abi.page_entry.X86PageEntry
     arch_abi.mapping.X86MappingError)
   := do
   loop
-    (fun (cow1, i1) => read_low_page_core_loop.body LowMappingOpsInst hw is_pae
+    (fun (cow1, i1) => read_low_page_core_loop.body PteSlotInst entries is_pae
       zero_frame idx chain cow1 i1)
     (cow, i)
 
 /-- [x86_mapping_core::read_low_page_core]:
-    Source: 'arch-x86/src/mapping_core.rs', lines 247:0-269:1
+    Source: 'arch-x86/src/mapping_core.rs', lines 306:0-329:1
     Visibility: public -/
 def read_low_page_core
-  {H : Type _} (LowMappingOpsInst : LowMappingOps H) (hw : H)
+  {E : Type _} {H : Type _} (PteSlotInst : PteSlot E) (LowMappingOpsInst :
+  LowMappingOps H E) (entries : Slice E) (hw : H)
   (page : arch_abi.mapping.UserPage) :
   Result (core.result.Result arch_abi.page_entry.X86PageEntry
     arch_abi.mapping.X86MappingError)
   := do
-  let is_pae ← LowMappingOpsInst.is_pae hw
+  let is_pae ← PteSlotInst.is_pae
   let zero_frame ← LowMappingOpsInst.zero_frame hw
   let i ← arch_abi.mapping.UserPage.address page
   let i1 ← i / 4096#u64
   let idx ← lift (UScalar.cast .Usize i1)
   let (chain, count) ← collect_parents idx is_pae
-  read_low_page_core_loop LowMappingOpsInst hw is_pae zero_frame idx chain
-    false count
+  read_low_page_core_loop PteSlotInst entries is_pae zero_frame idx chain false
+    count
 
 /-- [x86_mapping_core::prepare_tables_core]: loop body 0:
-    Source: 'arch-x86/src/mapping_core.rs', lines 1:0-308:1
+    Source: 'arch-x86/src/mapping_core.rs', lines 1:0-369:1
     Visibility: public -/
 @[rust_loop_body]
 def prepare_tables_core_loop.body
-  {H : Type _} (LowMappingOpsInst : LowMappingOps H) (is_pae_mode : Bool)
-  (rec_idx : Std.Usize) (rbase : Std.Usize) (zero_num : Std.U64)
-  (chain : Array Std.Usize 4#usize) (hw : H) (i : Std.Usize) :
-  Result (ControlFlow (H × Std.Usize) ((core.result.Result Unit
-    arch_abi.mapping.X86MappingError) × H))
+  {E : Type _} {H : Type _} (PteSlotInst : PteSlot E) (LowMappingOpsInst :
+  LowMappingOps H E) (is_pae_mode : Bool) (rec_idx : Std.Usize)
+  (rbase : Std.Usize) (zero_num : Std.U64) (chain : Array Std.Usize 4#usize)
+  (entries : Slice E) (hw : H) (i : Std.Usize) :
+  Result (ControlFlow ((Slice E) × H × Std.Usize) ((core.result.Result Unit
+    arch_abi.mapping.X86MappingError) × (Slice E) × H))
   := do
   if i > 0#usize
   then
     let i1 ← i - 1#usize
     let parent ← Array.index_usize chain i1
     if parent >= rec_idx
-    then ok (cont (hw, i1))
+    then ok (cont (entries, hw, i1))
     else
-      let cur ← LowMappingOpsInst.read_slot hw parent
+      let t ← Slice.index_usize entries parent
+      let cur ← PteSlotInst.load t
       let i2 ← PRESENT
       let i3 ← lift (cur &&& i2)
-      let hw1 ←
+      let (entries1, hw1) ←
         if i3 = 0#u64
         then
           do
@@ -1695,10 +1751,14 @@ def prepare_tables_core_loop.body
                  let i5 ← USER
                  ok (raw ||| i5)
             else ok raw
-          let hw2 ← replace_mapping_core LowMappingOpsInst hw parent raw1
-          LowMappingOpsInst.flush_tlb hw2
-        else ok hw
-      let after ← LowMappingOpsInst.read_slot hw1 parent
+          let (entries2, hw2) ←
+            replace_mapping_core PteSlotInst LowMappingOpsInst entries hw
+              parent raw1
+          let hw3 ← LowMappingOpsInst.flush_tlb hw2
+          ok (entries2, hw3)
+        else ok (entries, hw)
+      let t1 ← Slice.index_usize entries1 parent
+      let after ← PteSlotInst.load t1
       let i4 ← READ_WRITE
       let i5 ← lift (after &&& i4)
       if i5 = 0#u64
@@ -1706,56 +1766,63 @@ def prepare_tables_core_loop.body
         let b ← LowMappingOpsInst.page_available hw1
         if b
         then
-          let hw2 ← LowMappingOpsInst.cow_slot hw1 parent
-          ok (cont (hw2, i1))
+          let (hw2, entries2) ←
+            LowMappingOpsInst.cow_slot hw1 entries1 parent
+          ok (cont (entries2, hw2, i1))
         else
           ok (done (core.result.Result.Err
-            arch_abi.mapping.X86MappingError.NeedPages, hw1))
-      else ok (cont (hw1, i1))
-  else ok (done (core.result.Result.Ok (), hw))
+            arch_abi.mapping.X86MappingError.NeedPages, entries1, hw1))
+      else ok (cont (entries1, hw1, i1))
+  else ok (done (core.result.Result.Ok (), entries, hw))
 
 /-- [x86_mapping_core::prepare_tables_core]: loop 0:
-    Source: 'arch-x86/src/mapping_core.rs', lines 1:0-308:1
+    Source: 'arch-x86/src/mapping_core.rs', lines 1:0-369:1
     Visibility: public -/
 @[rust_loop]
 def prepare_tables_core_loop
-  {H : Type _} (LowMappingOpsInst : LowMappingOps H) (hw : H)
-  (is_pae_mode : Bool) (rec_idx : Std.Usize) (rbase : Std.Usize)
-  (zero_num : Std.U64) (chain : Array Std.Usize 4#usize) (i : Std.Usize) :
-  Result ((core.result.Result Unit arch_abi.mapping.X86MappingError) × H)
+  {E : Type _} {H : Type _} (PteSlotInst : PteSlot E) (LowMappingOpsInst :
+  LowMappingOps H E) (entries : Slice E) (hw : H) (is_pae_mode : Bool)
+  (rec_idx : Std.Usize) (rbase : Std.Usize) (zero_num : Std.U64)
+  (chain : Array Std.Usize 4#usize) (i : Std.Usize) :
+  Result ((core.result.Result Unit arch_abi.mapping.X86MappingError) × (Slice E)
+    × H)
   := do
   loop
-    (fun (hw1, i1) => prepare_tables_core_loop.body LowMappingOpsInst
-      is_pae_mode rec_idx rbase zero_num chain hw1 i1)
-    (hw, i)
+    (fun (entries1, hw1, i1) => prepare_tables_core_loop.body PteSlotInst
+      LowMappingOpsInst is_pae_mode rec_idx rbase zero_num chain entries1 hw1
+      i1)
+    (entries, hw, i)
 
 /-- [x86_mapping_core::prepare_tables_core]:
-    Source: 'arch-x86/src/mapping_core.rs', lines 272:0-308:1
+    Source: 'arch-x86/src/mapping_core.rs', lines 332:0-369:1
     Visibility: public -/
 def prepare_tables_core
-  {H : Type _} (LowMappingOpsInst : LowMappingOps H) (hw : H) (idx : Std.Usize)
-  :
-  Result ((core.result.Result Unit arch_abi.mapping.X86MappingError) × H)
+  {E : Type _} {H : Type _} (PteSlotInst : PteSlot E) (LowMappingOpsInst :
+  LowMappingOps H E) (entries : Slice E) (hw : H) (idx : Std.Usize) :
+  Result ((core.result.Result Unit arch_abi.mapping.X86MappingError) × (Slice E)
+    × H)
   := do
-  let is_pae ← LowMappingOpsInst.is_pae hw
+  let is_pae ← PteSlotInst.is_pae
   let is_pae_mode ← LowMappingOpsInst.is_pae_mode hw
   let rec_idx ← LowMappingOpsInst.recursive_idx hw
   let rbase ← LowMappingOpsInst.root_base hw
   let pf ← LowMappingOpsInst.zero_frame hw
   let zero_num ← arch_abi.page_entry.PhysicalFrame.number pf
   let (chain, count) ← collect_parents idx is_pae
-  prepare_tables_core_loop LowMappingOpsInst hw is_pae_mode rec_idx rbase
-    zero_num chain count
+  prepare_tables_core_loop PteSlotInst LowMappingOpsInst entries hw is_pae_mode
+    rec_idx rbase zero_num chain count
 
 /-- [x86_mapping_core::replace_low_page_core]:
-    Source: 'arch-x86/src/mapping_core.rs', lines 311:0-326:1
+    Source: 'arch-x86/src/mapping_core.rs', lines 372:0-388:1
     Visibility: public -/
 def replace_low_page_core
-  {H : Type _} (LowMappingOpsInst : LowMappingOps H) (hw : H)
+  {E : Type _} {H : Type _} (PteSlotInst : PteSlot E) (LowMappingOpsInst :
+  LowMappingOps H E) (entries : Slice E) (hw : H)
   (page : arch_abi.mapping.UserPage) (entry : arch_abi.page_entry.X86PageEntry) :
-  Result ((core.result.Result Unit arch_abi.mapping.X86MappingError) × H)
+  Result ((core.result.Result Unit arch_abi.mapping.X86MappingError) × (Slice E)
+    × H)
   := do
-  let b ← LowMappingOpsInst.is_pae hw
+  let b ← PteSlotInst.is_pae
   let b1 ← LowMappingOpsInst.nx_enabled hw
   let i ← LowMappingOpsInst.phys_limit hw
   let r ← encode_pte_raw page entry b b1 i
@@ -1765,42 +1832,48 @@ def replace_low_page_core
     let i1 ← arch_abi.mapping.UserPage.address page
     let i2 ← i1 / 4096#u64
     let idx ← lift (UScalar.cast .Usize i2)
-    let (r1, hw1) ← prepare_tables_core LowMappingOpsInst hw idx
+    let (r1, entries1, hw1) ←
+      prepare_tables_core PteSlotInst LowMappingOpsInst entries hw idx
     let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
     match cf1 with
     | core.ops.control_flow.ControlFlow.Continue _ =>
       let o ← owned_backing entry
       match o with
       | none =>
-        let hw2 ← replace_mapping_core LowMappingOpsInst hw1 idx val
-        ok (core.result.Result.Ok (), hw2)
+        let (entries2, hw2) ←
+          replace_mapping_core PteSlotInst LowMappingOpsInst entries1 hw1 idx
+            val
+        ok (core.result.Result.Ok (), entries2, hw2)
       | some frame =>
         let i3 ← arch_abi.page_entry.PhysicalFrame.number frame
         let (b2, hw2) ← LowMappingOpsInst.inc_shared_count hw1 i3
         if b2
         then
-          let hw3 ← replace_mapping_core LowMappingOpsInst hw2 idx val
-          ok (core.result.Result.Ok (), hw3)
+          let (entries2, hw3) ←
+            replace_mapping_core PteSlotInst LowMappingOpsInst entries1 hw2 idx
+              val
+          ok (core.result.Result.Ok (), entries2, hw3)
         else
           ok (core.result.Result.Err
-            arch_abi.mapping.X86MappingError.InvalidFrame, hw2)
+            arch_abi.mapping.X86MappingError.InvalidFrame, entries1, hw2)
     | core.ops.control_flow.ControlFlow.Break residual =>
       let r2 ←
         core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
           Unit (core.convert.FromSame arch_abi.mapping.X86MappingError) residual
-      ok (r2, hw1)
+      ok (r2, entries1, hw1)
   | core.ops.control_flow.ControlFlow.Break residual =>
     let r1 ←
       core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
         Unit (core.convert.FromSame arch_abi.mapping.X86MappingError) residual
-    ok (r1, hw)
+    ok (r1, entries, hw)
 
 /-- [x86_mapping_core::read_run_core]: loop body 0:
-    Source: 'arch-x86/src/mapping_core.rs', lines 1:0-356:1
+    Source: 'arch-x86/src/mapping_core.rs', lines 1:0-419:1
     Visibility: public -/
 @[rust_loop_body]
 def read_run_core_loop.body
-  {H : Type _} (LowMappingOpsInst : LowMappingOps H) (hw : H)
+  {E : Type _} {H : Type _} (PteSlotInst : PteSlot E) (LowMappingOpsInst :
+  LowMappingOps H E) (entries : Slice E) (hw : H)
   (page : arch_abi.mapping.UserPage) (entry : arch_abi.page_entry.X86PageEntry)
   (limit : Std.Usize) (count : Std.Usize) :
   Result (ControlFlow Std.Usize (core.result.Result
@@ -1813,7 +1886,8 @@ def read_run_core_loop.body
     let cf ← core.result.Result.Insts.CoreOpsTry.branch r
     match cf with
     | core.ops.control_flow.ControlFlow.Continue val =>
-      let r1 ← read_low_page_core LowMappingOpsInst hw val
+      let r1 ←
+        read_low_page_core PteSlotInst LowMappingOpsInst entries hw val
       let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
       match cf1 with
       | core.ops.control_flow.ControlFlow.Continue val1 =>
@@ -1840,26 +1914,28 @@ def read_run_core_loop.body
   else ok (done (core.result.Result.Ok (entry, count)))
 
 /-- [x86_mapping_core::read_run_core]: loop 0:
-    Source: 'arch-x86/src/mapping_core.rs', lines 1:0-356:1
+    Source: 'arch-x86/src/mapping_core.rs', lines 1:0-419:1
     Visibility: public -/
 @[rust_loop]
 def read_run_core_loop
-  {H : Type _} (LowMappingOpsInst : LowMappingOps H) (hw : H)
+  {E : Type _} {H : Type _} (PteSlotInst : PteSlot E) (LowMappingOpsInst :
+  LowMappingOps H E) (entries : Slice E) (hw : H)
   (page : arch_abi.mapping.UserPage) (entry : arch_abi.page_entry.X86PageEntry)
   (limit : Std.Usize) (count : Std.Usize) :
   Result (core.result.Result (arch_abi.page_entry.X86PageEntry × Std.Usize)
     arch_abi.mapping.X86MappingError)
   := do
   loop
-    (fun count1 => read_run_core_loop.body LowMappingOpsInst hw page entry
-      limit count1)
+    (fun count1 => read_run_core_loop.body PteSlotInst LowMappingOpsInst
+      entries hw page entry limit count1)
     count
 
 /-- [x86_mapping_core::read_run_core]:
-    Source: 'arch-x86/src/mapping_core.rs', lines 329:0-356:1
+    Source: 'arch-x86/src/mapping_core.rs', lines 391:0-419:1
     Visibility: public -/
 def read_run_core
-  {H : Type _} (LowMappingOpsInst : LowMappingOps H) (hw : H)
+  {E : Type _} {H : Type _} (PteSlotInst : PteSlot E) (LowMappingOpsInst :
+  LowMappingOps H E) (entries : Slice E) (hw : H)
   (page : arch_abi.mapping.UserPage) (maximum : Std.Usize) :
   Result ((core.result.Result (arch_abi.page_entry.X86PageEntry × Std.Usize)
     arch_abi.mapping.X86MappingError) × H)
@@ -1869,11 +1945,11 @@ def read_run_core
   if i >= i1
   then LowMappingOpsInst.high_read_run hw page maximum
   else
-    let r ← read_low_page_core LowMappingOpsInst hw page
+    let r ← read_low_page_core PteSlotInst LowMappingOpsInst entries hw page
     let cf ← core.result.Result.Insts.CoreOpsTry.branch r
     match cf with
     | core.ops.control_flow.ControlFlow.Continue val =>
-      let b ← LowMappingOpsInst.is_pae hw
+      let b ← PteSlotInst.is_pae
       let per_table ← if b
                         then ok 512#usize
                         else ok 1024#usize
@@ -1885,7 +1961,9 @@ def read_run_core
         if maximum < rem_in_table
         then ok maximum
         else ok rem_in_table
-      let r1 ← read_run_core_loop LowMappingOpsInst hw page val limit 1#usize
+      let r1 ←
+        read_run_core_loop PteSlotInst LowMappingOpsInst entries hw page val
+          limit 1#usize
       ok (r1, hw)
     | core.ops.control_flow.ControlFlow.Break residual =>
       let r1 ←
@@ -1895,12 +1973,14 @@ def read_run_core
       ok (r1, hw)
 
 /-- [x86_mapping_core::replace_page_core]:
-    Source: 'arch-x86/src/mapping_core.rs', lines 359:0-372:1
+    Source: 'arch-x86/src/mapping_core.rs', lines 422:0-436:1
     Visibility: public -/
 def replace_page_core
-  {H : Type _} (LowMappingOpsInst : LowMappingOps H) (hw : H)
+  {E : Type _} {H : Type _} (PteSlotInst : PteSlot E) (LowMappingOpsInst :
+  LowMappingOps H E) (entries : Slice E) (hw : H)
   (page : arch_abi.mapping.UserPage) (entry : arch_abi.page_entry.X86PageEntry) :
-  Result ((core.result.Result Unit arch_abi.mapping.X86MappingError) × H)
+  Result ((core.result.Result Unit arch_abi.mapping.X86MappingError) × (Slice E)
+    × H)
   := do
   let i ← arch_abi.mapping.UserPage.address page
   let i1 ← HIGH_START
@@ -1908,13 +1988,14 @@ def replace_page_core
   then
     let (r, hw1) ← LowMappingOpsInst.high_fill hw page 1#usize entry
     match r with
-    | core.result.Result.Ok _ => ok (core.result.Result.Ok (), hw1)
+    | core.result.Result.Ok _ => ok (core.result.Result.Ok (), entries, hw1)
     | core.result.Result.Err failure =>
-      ok (core.result.Result.Err failure.error, hw1)
-  else replace_low_page_core LowMappingOpsInst hw page entry
+      ok (core.result.Result.Err failure.error, entries, hw1)
+  else
+    replace_low_page_core PteSlotInst LowMappingOpsInst entries hw page entry
 
 /-- [x86_mapping_core::validate_range_core]:
-    Source: 'arch-x86/src/mapping_core.rs', lines 375:0-382:1
+    Source: 'arch-x86/src/mapping_core.rs', lines 439:0-446:1
     Visibility: public -/
 def validate_range_core
   (page : arch_abi.mapping.UserPage) (count : Std.Usize) :
@@ -1931,302 +2012,156 @@ def validate_range_core
   else ok (core.result.Result.Ok ())
 
 /-- [x86_mapping_core::fill_core]: loop body 0:
-    Source: 'arch-x86/src/mapping_core.rs', lines 1:0-410:1
+    Source: 'arch-x86/src/mapping_core.rs', lines 1:0-475:1
     Visibility: public -/
 @[rust_loop_body]
 def fill_core_loop.body
-  {H : Type _} (LowMappingOpsInst : LowMappingOps H)
-  (page : arch_abi.mapping.UserPage) (count : Std.Usize)
-  (entry : arch_abi.page_entry.X86PageEntry) (hw : H) (completed : Std.Usize) :
-  Result (ControlFlow (H × Std.Usize) ((core.result.Result Unit
-    arch_abi.mapping.MappingFailure) × H))
+  {E : Type _} {H : Type _} (PteSlotInst : PteSlot E) (LowMappingOpsInst :
+  LowMappingOps H E) (page : arch_abi.mapping.UserPage) (count : Std.Usize)
+  (entry : arch_abi.page_entry.X86PageEntry) (entries : Slice E) (hw : H)
+  (completed : Std.Usize) :
+  Result (ControlFlow ((Slice E) × H × Std.Usize) ((core.result.Result Unit
+    arch_abi.mapping.MappingFailure) × (Slice E) × H))
   := do
   if completed < count
   then
     let r ← arch_abi.mapping.UserPage.offset page completed
     match r with
     | core.result.Result.Ok p =>
-      let (r1, hw1) ← replace_low_page_core LowMappingOpsInst hw p entry
+      let (r1, entries1, hw1) ←
+        replace_low_page_core PteSlotInst LowMappingOpsInst entries hw p entry
       match r1 with
       | core.result.Result.Ok _ =>
         let completed1 ← completed + 1#usize
-        ok (cont (hw1, completed1))
+        ok (cont (entries1, hw1, completed1))
       | core.result.Result.Err error =>
-        ok (done (core.result.Result.Err { completed, error }, hw1))
+        ok (done (core.result.Result.Err { completed, error }, entries1, hw1))
     | core.result.Result.Err error =>
-      ok (done (core.result.Result.Err { completed, error }, hw))
-  else ok (done (core.result.Result.Ok (), hw))
+      ok (done (core.result.Result.Err { completed, error }, entries, hw))
+  else ok (done (core.result.Result.Ok (), entries, hw))
 
 /-- [x86_mapping_core::fill_core]: loop 0:
-    Source: 'arch-x86/src/mapping_core.rs', lines 1:0-410:1
+    Source: 'arch-x86/src/mapping_core.rs', lines 1:0-475:1
     Visibility: public -/
 @[rust_loop]
 def fill_core_loop
-  {H : Type _} (LowMappingOpsInst : LowMappingOps H) (hw : H)
+  {E : Type _} {H : Type _} (PteSlotInst : PteSlot E) (LowMappingOpsInst :
+  LowMappingOps H E) (entries : Slice E) (hw : H)
   (page : arch_abi.mapping.UserPage) (count : Std.Usize)
   (entry : arch_abi.page_entry.X86PageEntry) (completed : Std.Usize) :
-  Result ((core.result.Result Unit arch_abi.mapping.MappingFailure) × H)
+  Result ((core.result.Result Unit arch_abi.mapping.MappingFailure) × (Slice
+    E) × H)
   := do
   loop
-    (fun (hw1, completed1) => fill_core_loop.body LowMappingOpsInst page count
-      entry hw1 completed1)
-    (hw, completed)
+    (fun (entries1, hw1, completed1) => fill_core_loop.body PteSlotInst
+      LowMappingOpsInst page count entry entries1 hw1 completed1)
+    (entries, hw, completed)
 
 /-- [x86_mapping_core::fill_core]:
-    Source: 'arch-x86/src/mapping_core.rs', lines 385:0-410:1
+    Source: 'arch-x86/src/mapping_core.rs', lines 449:0-475:1
     Visibility: public -/
 def fill_core
-  {H : Type _} (LowMappingOpsInst : LowMappingOps H) (hw : H)
+  {E : Type _} {H : Type _} (PteSlotInst : PteSlot E) (LowMappingOpsInst :
+  LowMappingOps H E) (entries : Slice E) (hw : H)
   (page : arch_abi.mapping.UserPage) (count : Std.Usize)
   (entry : arch_abi.page_entry.X86PageEntry) :
-  Result ((core.result.Result Unit arch_abi.mapping.MappingFailure) × H)
+  Result ((core.result.Result Unit arch_abi.mapping.MappingFailure) × (Slice
+    E) × H)
   := do
   let r ← validate_range_core page count
   let cf ← core.result.Result.Insts.CoreOpsTry.branch r
   match cf with
   | core.ops.control_flow.ControlFlow.Continue _ =>
     if count = 0#usize
-    then ok (core.result.Result.Ok (), hw)
+    then ok (core.result.Result.Ok (), entries, hw)
     else
       let i ← arch_abi.mapping.UserPage.address page
       let i1 ← HIGH_START
       if i >= i1
-      then LowMappingOpsInst.high_fill hw page count entry
-      else fill_core_loop LowMappingOpsInst hw page count entry 0#usize
+      then
+        let (r1, hw1) ← LowMappingOpsInst.high_fill hw page count entry
+        ok (r1, entries, hw1)
+      else
+        fill_core_loop PteSlotInst LowMappingOpsInst entries hw page count
+          entry 0#usize
   | core.ops.control_flow.ControlFlow.Break residual =>
     let r1 ←
       core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
         Unit (core.convert.FromSame arch_abi.mapping.MappingFailure) residual
-    ok (r1, hw)
+    ok (r1, entries, hw)
 
-/-- [x86_mapping_core::X86Mappings]
-    Source: 'arch-x86/src/mapping_core.rs', lines 413:0-415:1
+/-- [x86_mapping_core::prepare_slot_core]:
+    Source: 'arch-x86/src/mapping_core.rs', lines 478:0-485:1
     Visibility: public -/
-structure X86Mappings (H : Type _) where
-  hw : H
-
-/-- [x86_mapping_core::{impl arch_abi::backend::mapping::EditMappings for x86_mapping_core::X86Mappings<H>}::release]:
-    Source: 'arch-x86/src/mapping_core.rs', lines 439:4-441:5
-    Visibility: public -/
-def X86Mappings.Insts.Arch_abiBackendMappingEditMappings.release
-  {H : Type _} (LowMappingOpsInst : LowMappingOps H) (self : X86Mappings H)
-  (frame : arch_abi.page_entry.PhysicalFrame) :
-  Result (X86Mappings H)
-  := do
-  let i ← arch_abi.page_entry.PhysicalFrame.number frame
-  let t ← LowMappingOpsInst.release_page self.hw i
-  ok { hw := t }
-
-/-- [x86_mapping_core::{impl arch_abi::backend::mapping::EditMappings for x86_mapping_core::X86Mappings<H>}::copy]:
-    Source: 'arch-x86/src/mapping_core.rs', lines 435:4-437:5
-    Visibility: public -/
-def X86Mappings.Insts.Arch_abiBackendMappingEditMappings.copy
-  {H : Type _} (LowMappingOpsInst : LowMappingOps H) (self : X86Mappings H)
-  (source : arch_abi.page_entry.PhysicalFrame) :
-  Result ((core.result.Result arch_abi.page_entry.PhysicalFrame
-    arch_abi.mapping.X86MappingError) × (X86Mappings H))
-  := do
-  let (r, t) ← LowMappingOpsInst.copy_frame self.hw source
-  ok (r, { hw := t })
-
-/-- [x86_mapping_core::{impl arch_abi::backend::mapping::EditMappings for x86_mapping_core::X86Mappings<H>}::fill]:
-    Source: 'arch-x86/src/mapping_core.rs', lines 426:4-433:5
-    Visibility: public -/
-def X86Mappings.Insts.Arch_abiBackendMappingEditMappings.fill
-  {H : Type _} (LowMappingOpsInst : LowMappingOps H) (self : X86Mappings H)
-  (start : arch_abi.mapping.UserPage) (count : Std.Usize)
-  (entry : arch_abi.page_entry.X86PageEntry) :
-  Result ((core.result.Result Unit arch_abi.mapping.MappingFailure) ×
-    (X86Mappings H))
-  := do
-  let (r, t) ← fill_core LowMappingOpsInst self.hw start count entry
-  ok (r, { hw := t })
-
-/-- [x86_mapping_core::{impl arch_abi::backend::mapping::EditMappings for x86_mapping_core::X86Mappings<H>}::read_run]:
-    Source: 'arch-x86/src/mapping_core.rs', lines 418:4-424:5
-    Visibility: public -/
-def X86Mappings.Insts.Arch_abiBackendMappingEditMappings.read_run
-  {H : Type _} (LowMappingOpsInst : LowMappingOps H) (self : X86Mappings H)
-  (start : arch_abi.mapping.UserPage) (maximum : Std.Usize) :
-  Result ((core.result.Result (arch_abi.page_entry.X86PageEntry × Std.Usize)
-    arch_abi.mapping.X86MappingError) × (X86Mappings H))
-  := do
-  let (r, t) ← read_run_core LowMappingOpsInst self.hw start maximum
-  ok (r, { hw := t })
-
-/-- Trait implementation: [x86_mapping_core::{impl arch_abi::backend::mapping::EditMappings for x86_mapping_core::X86Mappings<H>}]
-    Source: 'arch-x86/src/mapping_core.rs', lines 417:0-442:1 -/
-@[reducible]
-def X86Mappings.Insts.Arch_abiBackendMappingEditMappings {H : Type _}
-  (LowMappingOpsInst : LowMappingOps H) : arch_abi.backend.mapping.EditMappings
-  (X86Mappings H) := {
-  read_run := X86Mappings.Insts.Arch_abiBackendMappingEditMappings.read_run
-    LowMappingOpsInst
-  fill := X86Mappings.Insts.Arch_abiBackendMappingEditMappings.fill
-    LowMappingOpsInst
-  copy := X86Mappings.Insts.Arch_abiBackendMappingEditMappings.copy
-    LowMappingOpsInst
-  release := X86Mappings.Insts.Arch_abiBackendMappingEditMappings.release
-    LowMappingOpsInst
-}
-
-/-- [x86_mapping_core::{impl arch_abi::backend::mapping::Rearrange for x86_mapping_core::X86Mappings<H>}::release]:
-    Source: 'arch-x86/src/mapping_core.rs', lines 480:4-484:5
-    Visibility: public -/
-def X86Mappings.Insts.Arch_abiBackendMappingRearrange.release
-  {H : Type _} (LowMappingOpsInst : LowMappingOps H) (self : X86Mappings H)
-  (entry : arch_abi.page_entry.X86PageEntry) :
-  Result (X86Mappings H)
-  := do
-  let o ← owned_backing entry
-  match o with
-  | none => ok self
-  | some frame =>
-    let i ← arch_abi.page_entry.PhysicalFrame.number frame
-    let t ← LowMappingOpsInst.release_page self.hw i
-    ok { hw := t }
-
-/-- [x86_mapping_core::{impl arch_abi::backend::mapping::Rearrange for x86_mapping_core::X86Mappings<H>}::retain]:
-    Source: 'arch-x86/src/mapping_core.rs', lines 474:4-478:5
-    Visibility: public -/
-def X86Mappings.Insts.Arch_abiBackendMappingRearrange.retain
-  {H : Type _} (LowMappingOpsInst : LowMappingOps H) (self : X86Mappings H)
-  (entry : arch_abi.page_entry.X86PageEntry) :
-  Result (X86Mappings H)
-  := do
-  let o ← owned_backing entry
-  match o with
-  | none => ok self
-  | some frame =>
-    let i ← arch_abi.page_entry.PhysicalFrame.number frame
-    let (b, t) ← LowMappingOpsInst.inc_shared_count self.hw i
-    massert b
-    ok { hw := t }
-
-/-- [x86_mapping_core::{impl arch_abi::backend::mapping::Rearrange for x86_mapping_core::X86Mappings<H>}::replace]:
-    Source: 'arch-x86/src/mapping_core.rs', lines 470:4-472:5
-    Visibility: public -/
-def X86Mappings.Insts.Arch_abiBackendMappingRearrange.replace
-  {H : Type _} (LowMappingOpsInst : LowMappingOps H) (self : X86Mappings H)
-  (page : arch_abi.mapping.UserPage) (entry : arch_abi.page_entry.X86PageEntry) :
-  Result ((core.result.Result Unit arch_abi.mapping.X86MappingError) ×
-    (X86Mappings H))
-  := do
-  let (r, t) ← replace_page_core LowMappingOpsInst self.hw page entry
-  ok (r, { hw := t })
-
-/-- [x86_mapping_core::{impl arch_abi::backend::mapping::Rearrange for x86_mapping_core::X86Mappings<H>}::private_alias]:
-    Source: 'arch-x86/src/mapping_core.rs', lines 455:4-468:5
-    Visibility: public -/
-def X86Mappings.Insts.Arch_abiBackendMappingRearrange.private_alias
-  {H : Type _} (LowMappingOpsInst : LowMappingOps H) (self : X86Mappings H)
+def prepare_slot_core
+  {E : Type _} {H : Type _} (PteSlotInst : PteSlot E) (LowMappingOpsInst :
+  LowMappingOps H E) (entries : Slice E) (hw : H)
   (page : arch_abi.mapping.UserPage) :
-  Result ((core.result.Result Unit arch_abi.mapping.X86MappingError) ×
-    (X86Mappings H))
+  Result ((core.result.Result Unit arch_abi.mapping.X86MappingError) × (Slice E)
+    × H)
   := do
-  let (r, t) ← read_run_core LowMappingOpsInst self.hw page 1#usize
+  let (r, hw1) ←
+    read_run_core PteSlotInst LowMappingOpsInst entries hw page 1#usize
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let (entry, _) := val
+    replace_page_core PteSlotInst LowMappingOpsInst entries hw1 page entry
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    let r1 ←
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        Unit (core.convert.FromSame arch_abi.mapping.X86MappingError) residual
+    ok (r1, entries, hw1)
+
+/-- [x86_mapping_core::private_alias_core]:
+    Source: 'arch-x86/src/mapping_core.rs', lines 489:0-506:1
+    Visibility: public -/
+def private_alias_core
+  {E : Type _} {H : Type _} (PteSlotInst : PteSlot E) (LowMappingOpsInst :
+  LowMappingOps H E) (entries : Slice E) (hw : H)
+  (page : arch_abi.mapping.UserPage) :
+  Result ((core.result.Result Unit arch_abi.mapping.X86MappingError) × (Slice E)
+    × H)
+  := do
+  let (r, hw1) ←
+    read_run_core PteSlotInst LowMappingOpsInst entries hw page 1#usize
   let cf ← core.result.Result.Insts.CoreOpsTry.branch r
   match cf with
   | core.ops.control_flow.ControlFlow.Continue val =>
     let (cur, _) := val
     match cur with
     | arch_abi.page_entry.X86PageEntry.Absent =>
-      ok (core.result.Result.Ok (), { hw := t })
+      ok (core.result.Result.Ok (), entries, hw1)
     | arch_abi.page_entry.X86PageEntry.Intercepted =>
-      ok (core.result.Result.Ok (), { hw := t })
+      ok (core.result.Result.Ok (), entries, hw1)
     | arch_abi.page_entry.X86PageEntry.NoAccess _ =>
-      ok (core.result.Result.Ok (), { hw := t })
+      ok (core.result.Result.Ok (), entries, hw1)
     | arch_abi.page_entry.X86PageEntry.ReadOnly _ =>
-      ok (core.result.Result.Ok (), { hw := t })
+      ok (core.result.Result.Ok (), entries, hw1)
     | arch_abi.page_entry.X86PageEntry.Writable _ =>
-      ok (core.result.Result.Ok (), { hw := t })
+      ok (core.result.Result.Ok (), entries, hw1)
     | arch_abi.page_entry.X86PageEntry.CopyOnWrite m =>
       let pf ← arch_abi.page_entry.X86Backing.frame m.backing
-      let (r1, t1) ← LowMappingOpsInst.copy_frame t pf
+      let (r1, hw2) ← LowMappingOpsInst.copy_frame hw1 pf
       let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
       match cf1 with
       | core.ops.control_flow.ControlFlow.Continue val1 =>
-        let (result, t2) ←
-          replace_page_core LowMappingOpsInst t1 page
+        let (result, entries1, hw3) ←
+          replace_page_core PteSlotInst LowMappingOpsInst entries hw2 page
             (arch_abi.page_entry.X86PageEntry.Writable
             { m with backing := (arch_abi.page_entry.X86Backing.Owned val1) })
         let i ← arch_abi.page_entry.PhysicalFrame.number val1
-        let t3 ← LowMappingOpsInst.release_page t2 i
-        ok (result, { hw := t3 })
+        let hw4 ← LowMappingOpsInst.release_page hw3 i
+        ok (result, entries1, hw4)
       | core.ops.control_flow.ControlFlow.Break residual =>
         let result ←
           core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
             Unit (core.convert.FromSame arch_abi.mapping.X86MappingError) residual
-        ok (result, { hw := t1 })
+        ok (result, entries, hw2)
   | core.ops.control_flow.ControlFlow.Break residual =>
     let result ←
       core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
         Unit (core.convert.FromSame arch_abi.mapping.X86MappingError) residual
-    ok (result, { hw := t })
-
-/-- [x86_mapping_core::{impl arch_abi::backend::mapping::Rearrange for x86_mapping_core::X86Mappings<H>}::prepare]:
-    Source: 'arch-x86/src/mapping_core.rs', lines 450:4-453:5
-    Visibility: public -/
-def X86Mappings.Insts.Arch_abiBackendMappingRearrange.prepare
-  {H : Type _} (LowMappingOpsInst : LowMappingOps H) (self : X86Mappings H)
-  (page : arch_abi.mapping.UserPage) :
-  Result ((core.result.Result Unit arch_abi.mapping.X86MappingError) ×
-    (X86Mappings H))
-  := do
-  let (r, t) ← read_run_core LowMappingOpsInst self.hw page 1#usize
-  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-  match cf with
-  | core.ops.control_flow.ControlFlow.Continue val =>
-    let (entry, _) := val
-    let (r1, t1) ← replace_page_core LowMappingOpsInst t page entry
-    ok (r1, { hw := t1 })
-  | core.ops.control_flow.ControlFlow.Break residual =>
-    let r1 ←
-      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-        Unit (core.convert.FromSame arch_abi.mapping.X86MappingError) residual
-    ok (r1, { hw := t })
-
-/-- [x86_mapping_core::{impl arch_abi::backend::mapping::Rearrange for x86_mapping_core::X86Mappings<H>}::read]:
-    Source: 'arch-x86/src/mapping_core.rs', lines 445:4-448:5
-    Visibility: public -/
-def X86Mappings.Insts.Arch_abiBackendMappingRearrange.read
-  {H : Type _} (LowMappingOpsInst : LowMappingOps H) (self : X86Mappings H)
-  (page : arch_abi.mapping.UserPage) :
-  Result ((core.result.Result arch_abi.page_entry.X86PageEntry
-    arch_abi.mapping.X86MappingError) × (X86Mappings H))
-  := do
-  let (r, t) ← read_run_core LowMappingOpsInst self.hw page 1#usize
-  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-  match cf with
-  | core.ops.control_flow.ControlFlow.Continue val =>
-    let (entry, _) := val
-    ok (core.result.Result.Ok entry, { hw := t })
-  | core.ops.control_flow.ControlFlow.Break residual =>
-    let r1 ←
-      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-        arch_abi.page_entry.X86PageEntry (core.convert.FromSame
-        arch_abi.mapping.X86MappingError) residual
-    ok (r1, { hw := t })
-
-/-- Trait implementation: [x86_mapping_core::{impl arch_abi::backend::mapping::Rearrange for x86_mapping_core::X86Mappings<H>}]
-    Source: 'arch-x86/src/mapping_core.rs', lines 444:0-485:1 -/
-@[reducible]
-def X86Mappings.Insts.Arch_abiBackendMappingRearrange {H : Type _}
-  (LowMappingOpsInst : LowMappingOps H) : arch_abi.backend.mapping.Rearrange
-  (X86Mappings H) := {
-  read := X86Mappings.Insts.Arch_abiBackendMappingRearrange.read
-    LowMappingOpsInst
-  prepare := X86Mappings.Insts.Arch_abiBackendMappingRearrange.prepare
-    LowMappingOpsInst
-  private_alias :=
-    X86Mappings.Insts.Arch_abiBackendMappingRearrange.private_alias
-    LowMappingOpsInst
-  replace := X86Mappings.Insts.Arch_abiBackendMappingRearrange.replace
-    LowMappingOpsInst
-  retain := X86Mappings.Insts.Arch_abiBackendMappingRearrange.retain
-    LowMappingOpsInst
-  release := X86Mappings.Insts.Arch_abiBackendMappingRearrange.release
-    LowMappingOpsInst
-}
+    ok (result, entries, hw1)
 
 end x86_mapping_core

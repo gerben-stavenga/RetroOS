@@ -337,7 +337,10 @@ pub(crate) fn replace_entry<E: Entry>(slot: &mut E, incoming: E) -> E {
     // bit paired with half of the old physical address. Saved tables and
     // stack snapshots have no concurrent hardware reader.
     let outgoing = if core::mem::size_of::<E>() == 8 && (PAGE_TABLE_BASE..KERNEL_BASE).contains(&address) {
-        let old = unsafe { crate::x86::atomic_swap_u64((slot as *mut E).cast::<u64>(), incoming.raw()) };
+        let old = unsafe {
+            core::sync::atomic::AtomicU64::from_ptr((slot as *mut E).cast::<u64>())
+                .swap(incoming.raw(), core::sync::atomic::Ordering::AcqRel)
+        };
         let mut outgoing = E::default();
         outgoing.set_raw(old);
         outgoing

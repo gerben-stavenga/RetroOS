@@ -833,26 +833,6 @@ pub unsafe fn read_stack_frame(frame: u32) -> (u32, u32) {
     unsafe { (ptr.read_volatile(), ptr.add(1).read_volatile()) }
 }
 
-/// Atomically swap a 64-bit word using `lock cmpxchg8b` (e.g. live PAE PTE).
-#[inline]
-pub(crate) unsafe fn atomic_swap_u64(slot: *mut u64, value: u64) -> u64 {
-    let old_low: u32;
-    let old_high: u32;
-    unsafe {
-        asm!(
-            "mov eax, [edi]", "mov edx, [edi + 4]",
-            "2:", "lock cmpxchg8b [edi]", "jnz 2b",
-            in("edi") slot,
-            in("ebx") value as u32,
-            in("ecx") (value >> 32) as u32,
-            lateout("eax") old_low,
-            lateout("edx") old_high,
-            options(nostack),
-        );
-    }
-    u64::from(old_low) | (u64::from(old_high) << 32)
-}
-
 /// Fill `n` bytes at `dest` with `val` using `cld; rep stosb`.
 #[inline(always)]
 pub(crate) unsafe fn rep_stosb(dest: *mut u8, val: u8, n: usize) {
