@@ -19,12 +19,6 @@ pub struct Request {
     pub result: i32,
 }
 
-pub fn invoke(mut request: Request) -> i32 {
-    if crate::x86::cpl() == 0 { return self::request(&request); }
-    unsafe { crate::calls::trap(crate::arch_call::TRANSFER_MEM as u32, &mut request as *mut Request as u32, 0, 0, 0); }
-    request.result
-}
-
 fn supported() -> bool { paging::cpu_mode() == paging::CpuMode::Compat }
 fn root(index: usize) -> Entry64 {
     unsafe { paging::PML4.get().cast::<Entry64>().add(index).read_volatile() }

@@ -1,31 +1,33 @@
 //! Shared Ring-0 x86 supervisor core (paging, traps, descriptors, CPU primitives).
 //!
-//! Top-level `*_core` modules are pure, `unsafe`-free logic extracted to Lean.
-//! All `unsafe` hardware/assembly/MMIO wrapper shells live in [`glue`].
+//! Top-level pure modules (`descriptors`, `paging`, `pf`, `trap`) are `unsafe`-free
+//! logic extracted to Lean. All `unsafe` hardware/assembly/MMIO wrapper shells
+//! live in [`glue`].
 
 #![no_std]
 #![feature(sync_unsafe_cell)]
 #![feature(thread_local)]
 
-// --- Pure, Lean-verified modules ---
-pub mod descriptors;
+// --- Pure, Lean-verified modules (internal) ---
+mod descriptors;
 #[allow(dead_code)]
-pub mod paging;
-pub mod pf;
-pub mod trap;
+mod paging;
+mod pf;
+mod trap;
 
 // --- One-time boot bring-up (Ax1/Ax2) ---
-pub mod boot;
+mod boot;
 
 // --- Runtime Ring-0 hardware / assembly / MMIO glue (Ax3a/Ax3b) ---
-pub mod glue;
+mod glue;
 
 pub use boot::{boot_mem, init_bsp};
 pub use glue::{
-    calls, exec_profile, fixed_pages, frames,
-    high_paging, mapping, memory, traps, x86,
+    calls, descriptors as glue_descriptors, exec_profile, fixed_pages, frames,
+    mapping, memory, paging as glue_paging, traps, x86,
 };
-pub(crate) use glue::entry;
+pub(crate) use glue::{entry, high_paging};
+pub use glue::high_paging::Request as HighPagingRequest;
 pub use traps::arch_call;
 
 /// Capacity of the fixed per-core arch storage.
@@ -50,10 +52,10 @@ pub unsafe fn set_core_id(core_id: u32) {
     unsafe { *CORE_ID.get() = core_id; }
 }
 
-/// Scratch / zero page frames the paging bring-up uses.
+/// Zero page frame the paging bring-up uses.
 pub static ZERO_PAGE: glue::paging::RawPage = glue::paging::RawPage([0; glue::paging::PAGE_SIZE]);
 #[thread_local]
-pub static SCRATCH: core::cell::UnsafeCell<glue::paging::RawPage> =
+pub(crate) static SCRATCH: core::cell::UnsafeCell<glue::paging::RawPage> =
     core::cell::UnsafeCell::new(glue::paging::RawPage([0; glue::paging::PAGE_SIZE]));
 
 /// Disable interrupts and halt forever. Callable from Ring 0 or Ring 1.

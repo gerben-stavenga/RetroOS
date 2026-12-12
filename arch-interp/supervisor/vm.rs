@@ -5,7 +5,7 @@
 //! `out 0xf4` (VM exit to host) → real Ring-1 → Ring-0 `int 0x80` (`arch_call::*`).
 use arch_abi::{UserPage, MappingError, MappingFailure};
 use vm_abi::{self as vm, Exchange, op};
-use arch_x86::{mapping, glue::{descriptors, paging}, calls::trap, traps::arch_call};
+use arch_x86::{mapping, glue_descriptors as descriptors, glue_paging as paging, calls::trap, traps::arch_call};
 
 #[unsafe(no_mangle)]
 static mut VM_EXCHANGE: Exchange = Exchange::new();
@@ -156,7 +156,7 @@ fn operation(message: &mut Exchange) {
             let to_user = a[2] != 0;
             let use_reserve = a[3] != 0;
             assert!(length as usize <= vm::DATA_SIZE);
-            let mut req = arch_x86::high_paging::Request {
+            let mut req = arch_x86::HighPagingRequest {
                 address,
                 length,
                 to_user,

@@ -27,8 +27,8 @@ pub(crate) fn boot_pool() -> (usize, usize) {
 
 /// Boot GDT referenced by `arch-x86/src/entry.asm` (`extern BOOT_GDT`).
 #[unsafe(no_mangle)]
-static mut BOOT_GDT: [arch_x86::glue::descriptors::GdtEntry; arch_x86::glue::descriptors::GDT_ENTRIES] =
-    arch_x86::glue::descriptors::boot_gdt(vm_abi::IMAGE_PHYSICAL);
+static mut BOOT_GDT: [arch_x86::glue_descriptors::GdtEntry; arch_x86::glue_descriptors::GDT_ENTRIES] =
+    arch_x86::glue_descriptors::boot_gdt(vm_abi::IMAGE_PHYSICAL);
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn boot_kernel(_: u32, _: u32, _: u32) -> ! {

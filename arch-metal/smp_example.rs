@@ -8,7 +8,7 @@ use arch_abi::page_supply::{FrameOwnership, MemoryRegion};
 use arch_metal::smp;
 use arch_metal as arch;
 use arch_x86::{boot_mem, frames, memory, x86};
-use arch_x86::glue::paging;
+use arch_x86::glue_paging as paging;
 use arch_metal::PAGE_SIZE;
 use arch_metal::phys_mm;
 use core::alloc::Layout;
@@ -105,7 +105,7 @@ fn check_local(id: u32) {
         let top = STACKS[id as usize].load(Ordering::Acquire);
         assert!(here < top && here >= top - 65536);
     }
-    use arch_x86::glue::paging::{self, Entries, Entry};
+    use arch_x86::glue_paging::{Entries, Entry};
     if paging::is_pae() && paging::cpu_supports_long_mode() {
         paging::setup_long_mode_tables();
         paging::flush_tlb();

@@ -21,7 +21,7 @@ pub use arch_x86::frames::{
     copy_from_physical, copy_to_physical, physical as kernel_frame,
     read as read_physical_frame, write as write_physical_frame,
 };
-pub use arch_x86::glue::paging::{
+pub use arch_x86::glue_paging::{
     FB_WINDOW_BASE, FB_WINDOW_END, KERNEL_BASE, LOW_MEM_BASE, PAGE_SIZE, flags as pte_flags,
     wc_pat_enabled,
 };
