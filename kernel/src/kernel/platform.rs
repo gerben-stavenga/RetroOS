@@ -1026,10 +1026,10 @@ pub(crate) fn framebuffer_map_policy() -> FramebufferMapPolicy {
         let hypervisor = cpu.hypervisor();
         let qemu_tcg = cpu.qemu_tcg();
         let wc = crate::arch::wc_pat_enabled();
-        let cache = if wc && !qemu_tcg { crate::arch::pte_flags::WRITE_COMBINE }
-            else { crate::arch::pte_flags::CACHE_DISABLE };
+        let cache = if wc && !qemu_tcg { arch_abi::MAP_PHYS_WRITE_COMBINE }
+            else { arch_abi::MAP_PHYS_CACHE_DISABLE };
         FramebufferMapPolicy {
-            flags: cache | crate::arch::pte_flags::FOREIGN,
+            flags: cache | arch_abi::MAP_PHYS_FOREIGN,
             slow: qemu_tcg,
             // The wide blitter needs SSE2, not merely PAT support.
             wide: wc && cpu.sse2() && !hypervisor,

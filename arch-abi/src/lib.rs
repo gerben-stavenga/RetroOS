@@ -117,6 +117,10 @@ pub const MAP_MMIO: u64 = 1 << 10;
 /// mapping. This is the safe baseline for BARs and linear framebuffers.
 pub const MAP_PHYS_CACHE_DISABLE: u64 = 1 << 4;
 
+/// Legacy physical-window flag: request write-combining (PAT leaf bit 7) for a
+/// present linear framebuffer mapping.
+pub const MAP_PHYS_WRITE_COMBINE: u64 = 1 << 7;
+
 /// Legacy physical-window flag: the mapped physical frames are externally
 /// owned and must not be returned to RetroOS's page allocator on unmap,
 /// address-space teardown, or replacement.

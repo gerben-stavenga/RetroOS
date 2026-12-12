@@ -8,7 +8,7 @@
 
 #![cfg_attr(charon_extract, forbid(unsafe_code))]
 
-pub mod flags {
+pub(crate) mod flags {
     pub const PRESENT: u64 = 1 << 0;
     pub const READ_WRITE: u64 = 1 << 1;
     pub const USER: u64 = 1 << 2;
@@ -16,13 +16,6 @@ pub mod flags {
     pub const CACHE_DISABLE: u64 = 1 << 4;
     pub const ACCESSED: u64 = 1 << 5;
     pub const DIRTY: u64 = 1 << 6;
-    pub const PAGE_SIZE_BIT: u64 = 1 << 7;
-    /// Leaf-PTE PAT bit (bit 7 in a 4 KB PTE — same bit as PAGE_SIZE_BIT, which
-    /// only means "large page" in a PDE/PDPTE). With PWT/PCD clear it selects
-    /// PAT entry 4, which `enable_wc_pat` programs to Write-Combining. Set on the
-    /// framebuffer so linear blits burst instead of going out as per-pixel UC
-    /// transactions. Only valid on a 4 KB leaf entry.
-    pub const WRITE_COMBINE: u64 = 1 << 7;
     /// Software read-only flag - page is semantically read-only.
     /// When set, page can never become writable (e.g., .text, .rodata).
     /// When clear (default), page is semantically writable.

@@ -160,7 +160,7 @@ pub fn init(info: &arch::MultibootInfo, screen: &mut lib::term::Term) {
             arch::FB_WINDOW_BASE / PAGE_SIZE,
             pages,
             addr / PAGE_SIZE as u64,
-            arch::pte_flags::CACHE_DISABLE,
+            arch_abi::MAP_PHYS_CACHE_DISABLE,
         );
         let base = arch::FB_WINDOW_BASE + (addr & (PAGE_SIZE as u64 - 1)) as usize;
         unsafe {
@@ -263,7 +263,7 @@ pub fn init(info: &arch::MultibootInfo, screen: &mut lib::term::Term) {
         (arch::LOW_MEM_BASE + 0xB8000) / PAGE_SIZE,
         8,
         aperture,
-        arch::pte_flags::FOREIGN,
+        arch_abi::MAP_PHYS_FOREIGN,
     );
     // alloc_contig doesn't zero — blank the text aperture (space, light-gray on
     // black) so the first flush renders a clean screen, not leftover RAM.

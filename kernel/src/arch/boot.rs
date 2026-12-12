@@ -137,7 +137,7 @@ fn prepare_ring1(handoff: &'static BootHandoff) -> &'static crate::BootConfig {
             vpage,
             1,
             page,
-            arch::pte_flags::CACHE_DISABLE,
+            arch_abi::MAP_PHYS_CACHE_DISABLE,
         ),
         allocate_dma: phys_mm::alloc_contig,
         allocate_permanent: |layout| arch::allocate_permanent(layout).map_err(|_| ()),

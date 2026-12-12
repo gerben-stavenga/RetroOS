@@ -22,8 +22,7 @@ pub use arch_x86::frames::{
     read as read_physical_frame, write as write_physical_frame,
 };
 pub use arch_x86::glue_paging::{
-    FB_WINDOW_BASE, FB_WINDOW_END, KERNEL_BASE, LOW_MEM_BASE, PAGE_SIZE, flags as pte_flags,
-    wc_pat_enabled,
+    FB_WINDOW_BASE, FB_WINDOW_END, KERNEL_BASE, LOW_MEM_BASE, PAGE_SIZE, wc_pat_enabled,
 };
 pub use arch_x86::halt_forever;
 pub use arch_x86::x86::{

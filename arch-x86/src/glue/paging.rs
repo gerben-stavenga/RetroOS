@@ -265,8 +265,7 @@ impl AddressSpace {
 // Entry types - 32-bit and 64-bit page table entries
 // =============================================================================
 
-pub(crate) use crate::paging::{Entry, Entry32, Entry64};
-pub use crate::paging::flags;
+pub(crate) use crate::paging::{Entry, Entry32, Entry64, flags};
 
 /// Replace one hardware entry and return the displaced bits.  The store is
 /// deliberately the first ownership-visible operation: writing a recursively
