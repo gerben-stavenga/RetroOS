@@ -42,6 +42,9 @@ rust_library(
     crate_name = "dos_abi",
     crate_root = "abi.rs",
     edition = "2024",
+    deps = [
+        "@crates__bytemuck-1.25.2//:bytemuck",
+    ],
     rustc_flags = [
         "-Crelocation-model=static",
     ] + panic_strategy(),

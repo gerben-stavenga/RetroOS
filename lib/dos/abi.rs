@@ -336,7 +336,7 @@ pub const USER_EV_PIC_SYNC: u8 = 6;
 pub const USER_EV_MOUSE: u8 = 7;
 
 #[repr(C, align(8))]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct UserEventRing {
     pub head: u32,
     pub tail: u32,

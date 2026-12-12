@@ -47,15 +47,18 @@ pub(crate) mod planar;
 mod dosabi;
 use self::dosabi as dos;
 
+/// Read a `Regs` snapshot out of the thread's IPC page.
+fn read_ipc_regs<A: crate::Core>(machine: &mut A) -> Regs {
+    let mut saved = Regs::empty();
+    let bytes = bytemuck::bytes_of_mut(&mut saved);
+    bytes.copy_from_slice(&machine.ipc()[..bytes.len()]);
+    saved
+}
+
 /// Enter Ring-3 `DOS.DLL` (`dos_user_irq_entry`) to run a mode-transition or IRQ op.
 pub(super) fn enter_user_irq<A: crate::Core>(machine: &mut A, regs: &mut Regs, op: u32, arg: u32) {
     let hdr = dos::dos_dll_header();
-    let bytes = unsafe {
-        core::slice::from_raw_parts(
-            (regs as *const Regs).cast::<u8>(),
-            core::mem::size_of::<Regs>(),
-        )
-    };
+    let bytes = bytemuck::bytes_of(regs);
     machine.ipc()[..bytes.len()].copy_from_slice(bytes);
     *regs = Regs::empty();
     regs.frame.rip = u64::from(dos_abi::DOS_DLL_BASE + dos_abi::DLL_IRQ_ENTRY_OFF);
@@ -210,25 +213,9 @@ impl DosRuntime {
         let size = core::mem::size_of::<dos_abi::UserEventRing>();
         let mut ring = dos_abi::UserEventRing::new();
         let mem = self.0.pages().memory();
-        {
-            let dst = unsafe {
-                core::slice::from_raw_parts_mut(
-                    (&mut ring as *mut dos_abi::UserEventRing).cast::<u8>(),
-                    size,
-                )
-            };
-            mem.range(off, size).copy_to(dst);
-        }
+        mem.range(off, size).copy_to(bytemuck::bytes_of_mut(&mut ring));
         f(&mut ring);
-        {
-            let src = unsafe {
-                core::slice::from_raw_parts(
-                    (&ring as *const dos_abi::UserEventRing).cast::<u8>(),
-                    size,
-                )
-            };
-            mem.range(off, size).copy_from(src);
-        }
+        mem.range(off, size).copy_from(bytemuck::bytes_of(&ring));
     }
 }
 
@@ -761,11 +748,8 @@ pub fn try_vga_fault<A: crate::Core>(_machine: &mut A, dos: &mut thread::DosStat
     }
     let mut ctx = *regs;
     ctx.cr2 = u64::from(addr);
-    let bytes = unsafe {
-        core::slice::from_raw_parts((&ctx as *const Regs).cast::<u8>(), core::mem::size_of::<Regs>())
-    };
     let hdr = dos::dos_dll_header();
-    dos.dll_rw.copy_to(hdr.user_pf_ctx, bytes);
+    dos.dll_rw.copy_to(hdr.user_pf_ctx, bytemuck::bytes_of(&ctx));
     regs.frame.rip = u64::from(dos_abi::DOS_DLL_BASE + dos_abi::DLL_USER_PF_ENTRY_OFF);
     regs.frame.cs = u64::from(arch_abi::USER_CS);
     regs.frame.rsp = u64::from(hdr.pf_stack_top);
@@ -835,15 +819,7 @@ fn handle_event_inner<A: crate::Core>(
                             } else if hw_irq_mode == 1 {
                                 IN_HW_IRQ_CONTEXT.store(true, core::sync::atomic::Ordering::Relaxed);
                             }
-                            let mut saved = Regs::empty();
-                            let bytes = unsafe {
-                                core::slice::from_raw_parts_mut(
-                                    (&mut saved as *mut Regs).cast::<u8>(),
-                                    core::mem::size_of::<Regs>(),
-                                )
-                            };
-                            bytes.copy_from_slice(&machine.ipc()[..bytes.len()]);
-                            *regs = saved;
+                            *regs = read_ipc_regs(machine);
                             return thread::KernelAction::Done;
                         }
                         if regs.rbx as u32 == 5 {
@@ -867,15 +843,7 @@ fn handle_event_inner<A: crate::Core>(
                             } else {
                                 dos.pc.event_deferred = false;
                             }
-                            let mut saved = Regs::empty();
-                            let bytes = unsafe {
-                                core::slice::from_raw_parts_mut(
-                                    (&mut saved as *mut Regs).cast::<u8>(),
-                                    core::mem::size_of::<Regs>(),
-                                )
-                            };
-                            bytes.copy_from_slice(&machine.ipc()[..bytes.len()]);
-                            *regs = saved;
+                            *regs = read_ipc_regs(machine);
                             return thread::KernelAction::Done;
                         }
                         if regs.rbx as u32 == 8 {
@@ -883,27 +851,12 @@ fn handle_event_inner<A: crate::Core>(
                             // `rcx` (the client's own #DB, a real #TS) for the
                             // client frame it stored.
                             let vector = regs.rcx as u8;
-                            let mut saved = Regs::empty();
-                            let bytes = unsafe {
-                                core::slice::from_raw_parts_mut(
-                                    (&mut saved as *mut Regs).cast::<u8>(),
-                                    core::mem::size_of::<Regs>(),
-                                )
-                            };
-                            bytes.copy_from_slice(&machine.ipc()[..bytes.len()]);
-                            *regs = saved;
+                            *regs = read_ipc_regs(machine);
                             regs.int_num = u64::from(vector);
                             return handle_event_inner(machine, bios_display, kt, dos, regs, KE::Exception(vector));
                         }
                         if regs.rbx as u32 == 6 {
-                            let mut saved = Regs::empty();
-                            let bytes = unsafe {
-                                core::slice::from_raw_parts_mut(
-                                    (&mut saved as *mut Regs).cast::<u8>(),
-                                    core::mem::size_of::<Regs>(),
-                                )
-                            };
-                            bytes.copy_from_slice(&machine.ipc()[..bytes.len()]);
+                            let mut saved = read_ipc_regs(machine);
                             let iopl = regs.frame.rflags & u64::from(eflags::IOPL_MASK);
                             let vm = saved.frame.rflags & u64::from(eflags::VM_FLAG) != 0;
                             if !vm {
@@ -917,14 +870,7 @@ fn handle_event_inner<A: crate::Core>(
                             return thread::KernelAction::Done;
                         }
                         if regs.rbx as u32 == 2 {
-                            let mut saved = Regs::empty();
-                            let bytes = unsafe {
-                                core::slice::from_raw_parts_mut(
-                                    (&mut saved as *mut Regs).cast::<u8>(),
-                                    core::mem::size_of::<Regs>(),
-                                )
-                            };
-                            bytes.copy_from_slice(&machine.ipc()[..bytes.len()]);
+                            let saved = read_ipc_regs(machine);
                             *regs = saved;
                             // A #GP the ring-3 handler (DOS.DLL gp.rs) decoded
                             // and left to the kernel.

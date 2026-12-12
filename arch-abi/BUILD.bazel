@@ -20,6 +20,9 @@ rust_library(
     edition = "2024",
     compile_data = [":user_traps"],
     rustc_env = {"ARCH_USER_TRAPS": "$(location :user_traps)"},
+    deps = [
+        "@crates__bytemuck-1.25.2//:bytemuck",
+    ],
     rustc_flags = [
         "-Crelocation-model=static",
     ] + panic_strategy(),
