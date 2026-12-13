@@ -263,19 +263,11 @@ pub fn user_memory_roots() -> (u64, u64, u64) {
     )
 }
 
-pub(crate) fn sync_hw_pdpt<E: Entry>(cpu: &mut CpuPaging, entries: &mut [E]) {
-    if !E::is_pae() { return; }
-    let phys_bits = crate::x86::cpu_capabilities().physical_address_bits();
-    let root = cpu.root_base();
-    let mut slots = core::array::from_fn::<Entry64, 4, _>(|i| Entry64(entries[root + i].raw()));
-    let ok = crate::paging::sync_pae_hw_pdpt_core(cpu, &mut slots, phys_bits);
-    assert!(ok, "virtual root has a directory outside the CPU's physical address width");
-    for (i, s) in slots.into_iter().enumerate() { entries[root + i] = E::from_raw(s.0); }
-}
-
 #[inline]
 pub(crate) fn flush_tlb_for<E: Entry>(cpu: &mut CpuPaging, entries: &mut [E]) {
-    sync_hw_pdpt(cpu, entries);
+    let phys_bits = crate::x86::cpu_capabilities().physical_address_bits();
+    assert!(crate::paging::sync_pae_hw_pdpt_core(cpu, entries, phys_bits),
+        "virtual root has a directory outside the CPU's physical address width");
     crate::x86::flush_tlb();
 }
 
@@ -302,9 +294,8 @@ pub(crate) fn clear_trampoline<E: Entry>(cpu: &mut CpuPaging, entries: &mut [E; 
     if E::is_pae() {
         let root = cpu.root_base();
         let _ = write_entry(entries, root, E::from_raw(saved));
-        sync_hw_pdpt(cpu, entries);
     }
-    crate::x86::flush_tlb();
+    flush_tlb_for(cpu, entries);
 }
 
 #[must_use]
@@ -428,16 +419,8 @@ impl AddressSpace {
         }
         let (root_pd_phys, hw_pdpt, pml4) = (current_root_phys(cpu, entries), hw_pdpt_phys(cpu, entries), unsafe { self.e64[3].0 & !(PAGE_SIZE as u64 - 1) });
         let phys_bits = crate::x86::cpu_capabilities().physical_address_bits();
-        let mut empty: &mut [Entry64] = &mut [];
-        let ok = if E::is_pae() {
-            let root = cpu.root_base();
-            let mut slots = core::array::from_fn::<Entry64, 4, _>(|i| Entry64(entries[root + i].raw()));
-            let ok = crate::paging::sync_and_load_cr3(cpu, &mut slots, phys_bits, root_pd_phys, hw_pdpt, pml4, &mut empty);
-            for (i, s) in slots.into_iter().enumerate() { entries[root + i] = E::from_raw(s.0); }
-            ok
-        } else {
-            crate::paging::sync_and_load_cr3(cpu, &mut [], phys_bits, root_pd_phys, hw_pdpt, pml4, &mut empty)
-        };
+        let mut empty: &mut [E] = &mut [];
+        let ok = crate::paging::sync_and_load_cr3(cpu, entries, phys_bits, root_pd_phys, hw_pdpt, pml4, &mut empty);
         assert!(ok, "virtual root has a directory outside the CPU's physical address width");
     }
 }

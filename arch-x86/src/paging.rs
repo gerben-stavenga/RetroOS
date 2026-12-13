@@ -707,46 +707,17 @@ fn target_cr3_for_mode(
 }
 
 /// Enforce mode-appropriate `USER` bits on virtual `ROOT[0..3]`, sanitize `cpu.hw_pdpt`
-/// in PAE mode via `encode_pae_pdpte`, and load the exact target `CR3` (flushing the TLB).
-pub(crate) fn sync_and_load_cr3<H: PagingOps<Entry64>>(
+/// in PAE/Compat mode via `encode_pae_pdpte`, and load the exact target `CR3` (flushing the TLB).
+pub(crate) fn sync_and_load_cr3<E: Entry, H: PagingOps<E>>(
     cpu: &mut CpuPaging,
-    root_entries: &mut [Entry64],
+    entries: &mut [E],
     phys_bits: u32,
     root_pd_phys: u64,
     hw_pdpt_phys: u64,
     pml4_phys: u64,
     hw: &mut H,
 ) -> bool {
-    let mut ok = true;
-    match cpu.mode {
-        CoreCpuMode::Legacy => {}
-        CoreCpuMode::Pae => {
-            let mut i: usize = 0;
-            while i < 3 && i < root_entries.len() {
-                if root_entries[i].is_present() {
-                    root_entries[i] = Entry64(root_entries[i].0 & !flags::USER);
-                }
-                i += 1;
-            }
-            let mut j: usize = 0;
-            while ok && j < 4 && j < root_entries.len() {
-                match encode_pae_pdpte(root_entries[j].0, phys_bits) {
-                    Some(v) => cpu.hw_pdpt.0[j] = v,
-                    None => ok = false,
-                }
-                j += 1;
-            }
-        }
-        CoreCpuMode::Compat => {
-            let mut i: usize = 0;
-            while i < 3 && i < root_entries.len() {
-                if root_entries[i].is_present() {
-                    root_entries[i] = Entry64(root_entries[i].0 | flags::USER);
-                }
-                i += 1;
-            }
-        }
-    }
+    let ok = sync_pae_hw_pdpt_core(cpu, entries, phys_bits);
     if ok {
         let cr3 = target_cr3_for_mode(cpu.mode, root_pd_phys, hw_pdpt_phys, pml4_phys);
         hw.write_cr3(cr3);
@@ -755,26 +726,28 @@ pub(crate) fn sync_and_load_cr3<H: PagingOps<Entry64>>(
 }
 
 /// Sync PAE/Compat `USER` bits on virtual `ROOT[0..3]` and sanitize `cpu.hw_pdpt`
-/// without writing `CR3` (used by `sync_hw_pdpt` / `flush_tlb`).
-pub(crate) fn sync_pae_hw_pdpt_core(
+/// directly on `entries` (no-op in Legacy mode).
+pub(crate) fn sync_pae_hw_pdpt_core<E: Entry>(
     cpu: &mut CpuPaging,
-    root_entries: &mut [Entry64],
+    entries: &mut [E],
     phys_bits: u32,
 ) -> bool {
+    if !E::is_pae() { return true; }
+    let root = cpu.root_base();
     let mut ok = true;
     match cpu.mode {
         CoreCpuMode::Legacy => {}
         CoreCpuMode::Pae => {
             let mut i: usize = 0;
-            while i < 3 && i < root_entries.len() {
-                if root_entries[i].is_present() {
-                    root_entries[i] = Entry64(root_entries[i].0 & !flags::USER);
+            while i < 3 && root + i < entries.len() {
+                if entries[root + i].present() {
+                    entries[root + i] = E::from_raw(entries[root + i].raw() & !flags::USER);
                 }
                 i += 1;
             }
             let mut j: usize = 0;
-            while ok && j < 4 && j < root_entries.len() {
-                match encode_pae_pdpte(root_entries[j].0, phys_bits) {
+            while ok && j < 4 && root + j < entries.len() {
+                match encode_pae_pdpte(entries[root + j].raw(), phys_bits) {
                     Some(v) => cpu.hw_pdpt.0[j] = v,
                     None => ok = false,
                 }
@@ -783,15 +756,15 @@ pub(crate) fn sync_pae_hw_pdpt_core(
         }
         CoreCpuMode::Compat => {
             let mut i: usize = 0;
-            while i < 3 && i < root_entries.len() {
-                if root_entries[i].is_present() {
-                    root_entries[i] = Entry64(root_entries[i].0 | flags::USER);
+            while i < 3 && root + i < entries.len() {
+                if entries[root + i].present() {
+                    entries[root + i] = E::from_raw(entries[root + i].raw() | flags::USER);
                 }
                 i += 1;
             }
             let mut j: usize = 0;
-            while ok && j < 4 && j < root_entries.len() {
-                match encode_pae_pdpte(root_entries[j].0, phys_bits) {
+            while ok && j < 4 && root + j < entries.len() {
+                match encode_pae_pdpte(entries[root + j].raw(), phys_bits) {
                     Some(v) => cpu.hw_pdpt.0[j] = v,
                     None => ok = false,
                 }
