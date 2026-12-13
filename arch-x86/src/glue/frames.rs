@@ -63,7 +63,7 @@ fn copy_physical(physical: u64, buffer: *mut u8, len: usize, write: bool) -> boo
     let Some(buffer_end) = buffer_start.checked_add(len) else {
         return false;
     };
-    let temp_start = paging::TEMP_PAGE.get() as usize;
+    let temp_start = paging::temp_page_ptr() as usize;
     let temp_end = temp_start + paging::PAGE_SIZE;
     if buffer_start < 0xC000_0000 || (buffer_start < temp_end && buffer_end > temp_start) {
         return false;
@@ -83,7 +83,7 @@ fn copy_physical(physical: u64, buffer: *mut u8, len: usize, write: bool) -> boo
         let amount = (len - copied).min(paging::PAGE_SIZE - offset);
         let saved = paging::temp_swap(page);
         unsafe {
-            let temp = paging::TEMP_PAGE.get().cast::<u8>().add(offset);
+            let temp = paging::temp_page_ptr().cast::<u8>().add(offset);
             if write {
                 core::ptr::copy_nonoverlapping(buffer.add(copied), temp, amount);
             } else {
