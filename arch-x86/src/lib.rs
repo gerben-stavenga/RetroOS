@@ -19,8 +19,8 @@ mod trap;
 // --- One-time boot bring-up (Ax1/Ax2) ---
 mod boot;
 
-// --- Ring-1 client `int3` stubs ---
-mod ring1;
+// --- Ring-1 client side (`int3` stubs + direct Ring-1 helpers) ---
+pub mod ring1;
 
 // --- Runtime Ring-0 hardware / assembly / MMIO glue (Ax3a/Ax3b) ---
 mod glue;
@@ -62,12 +62,3 @@ pub static ZERO_PAGE: glue::paging::RawPage = glue::paging::RawPage([0; glue::pa
 #[thread_local]
 pub(crate) static SCRATCH: core::cell::UnsafeCell<glue::paging::RawPage> =
     core::cell::UnsafeCell::new(glue::paging::RawPage([0; glue::paging::PAGE_SIZE]));
-
-/// Disable interrupts and halt forever. Callable from Ring 0 or Ring 1.
-pub fn halt_forever() -> ! {
-    if x86::cpl() == 0 {
-        x86::cli();
-        loop { x86::hlt(); }
-    }
-    unsafe { calls::trap_noreturn(traps::arch_call::HALT as u32) }
-}

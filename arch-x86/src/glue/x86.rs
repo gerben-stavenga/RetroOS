@@ -660,15 +660,21 @@ fn piix4_soft_off() {
     }
 }
 
+/// Disable interrupts and halt forever at Ring 0.
+pub fn halt_forever() -> ! {
+    cli();
+    loop { hlt(); }
+}
+
 pub fn shutdown() -> ! {
     cli();
     piix4_soft_off();      // 86Box (i430TX/PIIX4) and any real PIIX4 board
     outw(0x604, 0x2000);   // QEMU PIIX (i440FX) ACPI shutdown
     outw(0xB004, 0x2000);  // QEMU pre-1.7 / Bochs
     outw(0x4004, 0x3400);  // VirtualBox
-    // Fallback halt via halt_forever: shutdown() is called from the ring-1
+    // Fallback halt via Ring-1 arch call: shutdown() is called from the ring-1
     // kernel, where a direct `hlt` would #GP (CPL-0-only instruction).
-    crate::halt_forever()
+    crate::calls::halt_forever()
 }
 
 /// GDT pointer structure

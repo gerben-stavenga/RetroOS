@@ -11,9 +11,11 @@ static SUPPLY: UnsafeCell<PageSupply> = UnsafeCell::new(PageSupply::new());
 static INPUT: UnsafeCell<PageInput> = UnsafeCell::new(PageInput::new());
 
 #[inline]
-fn supply() -> *mut PageSupply { SUPPLY.get() }
+pub(crate) fn supply() -> *mut PageSupply { SUPPLY.get() }
 #[inline]
-fn input_ptr() -> *mut PageInput { INPUT.get() }
+pub(crate) fn input_ptr() -> *mut PageInput { INPUT.get() }
+
+pub use crate::ring1::memory::{FaultGuard, fault_pages_used, supply_pages, supply_status, with_input};
 
 pub(crate) struct EntrySupplyOps<'a, E: paging::Entry>(pub FrameOwnership, pub &'a mut [E]);
 
@@ -36,24 +38,6 @@ impl<E: paging::Entry> SupplyMemOps for EntrySupplyOps<'_, E> {
     }
 }
 
-struct Ring1SupplyOps(FrameOwnership);
-
-impl SupplyMemOps for Ring1SupplyOps {
-    fn read_link(&mut self, page: u64) -> u64 {
-        let mut bytes = [0; 8];
-        assert!(crate::calls::copy_from_physical(page * 4096, &mut bytes));
-        u64::from_ne_bytes(bytes)
-    }
-
-    fn write_link(&mut self, _page: u64, _next: u64) {
-        unreachable!("Ring 1 never runs write_link")
-    }
-
-    fn release_shared(&mut self, page: u64) -> bool {
-        unsafe { self.0.release_unless_unique(page) }
-    }
-}
-
 pub(crate) fn with_supply_mut<R>(
     f: impl FnOnce(&mut arch_abi::backend::SupplyCore, &mut arch_abi::backend::BatchCore, FrameOwnership) -> R,
 ) -> R {
@@ -64,9 +48,6 @@ pub(crate) fn with_supply_mut<R>(
     }
 }
 
-pub fn supply_status() -> arch_abi::page_supply::SupplyStatus {
-    unsafe { (*supply()).status() }
-}
 pub fn reserve_address() -> usize { unsafe { &raw mut (*supply()).core.reserve as usize } }
 /// Kernel supplies resident ownership metadata, never executable callbacks.
 pub fn configure(ownership: FrameOwnership) {
@@ -76,18 +57,6 @@ pub fn bootstrap(boot: &mut PageBootstrap) {
     configure(boot.ownership);
     for page in boot.take_pages() { unsafe { (*supply()).donate(page); } }
 }
-/// Only owned page numbers enter the operation; no caller storage is retained.
-pub fn with_input<R>(pages: PageInput, operation: impl FnOnce() -> R) -> (R, PageInput) {
-    struct Restore(PageInput);
-    impl Drop for Restore {
-        fn drop(&mut self) { unsafe { *input_ptr() = core::mem::take(&mut self.0); } }
-    }
-    let input = input_ptr();
-    let _restore = Restore(unsafe { core::mem::replace(&mut *input, pages) });
-    let result = operation();
-    let unused = unsafe { core::mem::take(&mut *input) };
-    (result, unused)
-}
 pub(crate) fn supply_pages_in<E: paging::Entry>(entries: &mut [E], mut pages: PageInput) -> (usize, PageInput) {
     let state = unsafe { &mut *supply() };
     let mut ops = EntrySupplyOps(state.ownership, entries);
@@ -95,34 +64,8 @@ pub(crate) fn supply_pages_in<E: paging::Entry>(entries: &mut [E], mut pages: Pa
     (needed, pages)
 }
 
-pub fn supply_pages(mut pages: PageInput) -> (usize, PageInput) {
-    if crate::x86::cpl() == 0 {
-        let cpu = unsafe { &(*core_ptr()).paging };
-        return match unsafe { paging::entries_mut(cpu.is_pae()) } {
-            paging::EntriesMut::E32(e) => supply_pages_in(e, pages),
-            paging::EntriesMut::E64(e) => supply_pages_in(e, pages),
-        };
-    }
-    let state = unsafe { &mut *supply() };
-    let mut ops = Ring1SupplyOps(state.ownership);
-    let needed = supply_pages_core(&mut state.core, &mut pages.0, &mut ops);
-    (needed, pages)
-}
-pub fn fault_pages_used() -> usize { unsafe { (*supply()).core.fault_pages_used } }
 pub(crate) fn can_fault() -> bool {
     unsafe { (*supply()).core.can_fault() }
-}
-pub struct FaultGuard;
-impl FaultGuard {
-    pub fn enter() -> Self {
-        unsafe { (*supply()).core.fault_enter(); }
-        Self
-    }
-}
-impl Drop for FaultGuard {
-    fn drop(&mut self) {
-        unsafe { (*supply()).core.fault_exit(); }
-    }
 }
 /// Whether this operation's explicit input or guest fault reserve has backing.
 pub(crate) fn page_available() -> bool {

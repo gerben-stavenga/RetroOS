@@ -29,41 +29,16 @@ pub use trap::{HW_IRQ_FIRST, HW_IRQ_LAST, SPURIOUS_IRQ, is_hw_irq};
 /// Ring 0 ACKs/masks the interrupt controller and sets the bit here; Ring 1
 /// drains and services devices synchronously (never via async stack signaling).
 #[thread_local]
-static PENDING_IRQS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+pub(crate) static PENDING_IRQS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 #[thread_local]
-static IRQ_CONTROLLER: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+pub(crate) static IRQ_CONTROLLER: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 
 pub fn set_irq_controller(ctrl: IrqController) {
     IRQ_CONTROLLER.store(ctrl as u8, core::sync::atomic::Ordering::Relaxed);
 }
 
-pub fn irq_controller() -> IrqController {
-    match IRQ_CONTROLLER.load(core::sync::atomic::Ordering::Relaxed) {
-        1 => IrqController::Pic,
-        2 => IrqController::Apic,
-        3 => IrqController::ApicX2,
-        _ => IrqController::None,
-    }
-}
-
-#[inline]
-pub fn has_pending_irqs() -> bool {
-    PENDING_IRQS.load(core::sync::atomic::Ordering::Acquire) != 0
-}
-
-/// Atomically take and clear all pending hardware IRQ bits for this core.
-#[inline]
-pub fn take_pending_irqs() -> u32 {
-    PENDING_IRQS.swap(0, core::sync::atomic::Ordering::AcqRel)
-}
-
-/// Atomically take and clear only bit 0 (timer IRQ 0) without disturbing
-/// pending device IRQs.
-#[inline]
-pub fn take_pending_timer_irq() -> bool {
-    PENDING_IRQS.fetch_and(!1u32, core::sync::atomic::Ordering::AcqRel) & 1 != 0
-}
+pub use crate::ring1::{has_pending_irqs, irq_controller, take_pending_irqs, take_pending_timer_irq};
 
 #[inline]
 fn send_lapic_eoi(x2: bool) {
@@ -242,10 +217,7 @@ pub(crate) fn arch_dispatch<E: paging::Entry>(core: &mut crate::core_state::Core
             }
             regs.rax = 0;
         }
-        arch_call::HALT => {
-            x86::cli();
-            loop { x86::hlt(); }
-        }
+        arch_call::HALT => x86::halt_forever(),
         arch_call::RDMSR => {
             let msr = regs.rdx as u32;
             assert!(is_allowed_ring1_msr(msr), "RDMSR outside x2APIC/TSC-deadline: {msr:#x}");

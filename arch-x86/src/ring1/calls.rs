@@ -248,3 +248,8 @@ pub fn copy_to_physical(physical: u64, source: &[u8]) -> bool {
         result: 0,
     }) != 0
 }
+
+/// Halt forever from Ring 1 via `arch_call::HALT`.
+pub fn halt_forever() -> ! {
+    unsafe { trap_noreturn(crate::arch_call::HALT as u32) }
+}

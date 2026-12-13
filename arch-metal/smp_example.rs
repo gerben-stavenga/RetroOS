@@ -47,7 +47,7 @@ fn print(s: &str) {
 }
 fn stop(code: u32) -> ! {
     x86::outl(0xf4, code);
-    arch_metal::halt_forever()
+    x86::halt_forever()
 }
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
@@ -141,7 +141,7 @@ extern "C" fn secondary(id: u32, argument: usize) -> ! {
         assert_eq!({ ZERO }, id + 200);
     }
     DONE[id as usize].store(1, Ordering::Release);
-    arch_metal::halt_forever()
+    x86::halt_forever()
 }
 
 fn allocate_core(

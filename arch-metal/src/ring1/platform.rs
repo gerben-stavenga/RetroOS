@@ -25,7 +25,14 @@ pub use arch_x86::glue_paging::{
 pub fn wc_pat_enabled() -> bool {
     arch_x86::glue_paging::cpu().wc_pat_enabled()
 }
-pub use arch_x86::halt_forever;
+/// Halt forever from either Ring-0 boot or Ring-1 runtime (used by `#[panic_handler]`).
+pub fn halt_forever() -> ! {
+    if arch_x86::x86::cpl() == 0 {
+        arch_x86::x86::halt_forever()
+    } else {
+        arch_x86::calls::halt_forever()
+    }
+}
 pub use arch_x86::x86::{
     cpu_capabilities, frame_pointer, inb, inl, insw, interrupts_enabled, inw, outb, outl, outsw,
     outw, rdtsc,

@@ -52,23 +52,11 @@ const _: () = assert!(
         <= arch_abi::PER_CORE_ALIAS_END
 );
 
-#[inline]
-pub fn scratch_alias_va() -> usize {
-    arch_abi::PER_CORE_ALIAS_BASE
-        + (crate::current_core_id() as usize) * arch_abi::PER_CORE_ALIAS_PAGES_PER_CORE * PAGE_SIZE
-}
+pub use crate::ring1::{ipc_alias_va, scratch_alias_va};
 
 #[inline]
 fn vcpu_alias_va() -> usize {
     scratch_alias_va() + PAGE_SIZE
-}
-
-/// Kernel virtual address of the current core's 4 KiB IPC page alias (slot 2 of
-/// `PER_CORE_ALIAS_BASE`). Readable and writable by Ring 1 as ordinary kernel
-/// memory; Ring 0 maintains its PTE via `ensure_ipc` / `ensure`.
-#[inline]
-pub fn ipc_alias_va() -> usize {
-    scratch_alias_va() + 2 * PAGE_SIZE
 }
 
 fn static_frame<E: Entry>(entries: &[E; paging::NUM_PAGES], va: usize) -> PhysicalFrame {
