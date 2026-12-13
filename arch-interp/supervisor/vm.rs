@@ -27,7 +27,9 @@ pub unsafe fn boot() -> ! {
         loop { arch_x86::x86::hlt(); }
     });
     unsafe { arch_x86::boot_mem::BootMemory::new().finish(); }
-    let (low_root, high_root, zero_page) = paging::user_memory_roots();
+    let zero_page = paging::physical_page((&raw const arch_x86::ZERO_PAGE) as usize);
+    let low_root = paging::root_page();
+    let high_root = paging::pml4_page();
     unsafe {
         (*exchange()).memory = vm::UserMemory { low_root, high_root, zero_page };
         (*exchange()).reserve_address =

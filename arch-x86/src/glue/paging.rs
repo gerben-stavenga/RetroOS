@@ -237,30 +237,11 @@ fn current_root_phys<E: Entry>(cpu: &CpuPaging, entries: &[E; NUM_PAGES]) -> u64
     entries[cpu.recursive_idx()].page() * PAGE_SIZE as u64
 }
 
-pub fn root_cr3() -> u64 {
-    let cpu = unsafe { &(*crate::glue::core_ptr()).paging };
-    match unsafe { entries(cpu.is_pae()) } {
-        Entries::E32(e) => current_root_phys(cpu, e),
-        Entries::E64(e) => match cpu.mode {
-            CpuMode::Legacy => current_root_phys(cpu, e),
-            CpuMode::Pae => hw_pdpt_phys(cpu, e),
-            CpuMode::Compat => pml4_phys(e),
-        },
-    }
-}
+pub fn root_page() -> u64 { physical_page(ROOT.get() as usize) }
+pub fn pml4_page() -> u64 { physical_page(PML4.get() as usize) }
 
 pub(crate) fn toggle_cr3<E: Entry>(cpu: &CpuPaging, entries: &[E; NUM_PAGES], want_64: bool) -> u32 {
     if want_64 { pml4_phys(entries) as u32 } else { hw_pdpt_phys(cpu, entries) as u32 }
-}
-
-pub fn user_memory_roots() -> (u64, u64, u64) {
-    let cpu = unsafe { &(*crate::glue::core_ptr()).paging };
-    let Entries::E64(e) = (unsafe { entries(cpu.is_pae()) }) else { panic!("KVM supervisor requires PAE"); };
-    (
-        physical_page_in(e, ROOT.get() as usize),
-        physical_page_in(e, PML4.get() as usize),
-        physical_page_in(e, (&raw const crate::ZERO_PAGE) as usize),
-    )
 }
 
 #[inline]

@@ -233,7 +233,7 @@ pub unsafe fn start_core(
             .write_unaligned(page_phys + 0x820);
         page.add(0x808).cast::<u32>().write(start.stack_top);
         page.add(0x80c).cast::<u32>().write(start.core_id);
-        page.add(0x810).cast::<u32>().write(paging::root_cr3() as u32);
+        page.add(0x810).cast::<u32>().write(x86::read_cr3());
         page.add(0x814).cast::<u32>().write(x86::read_cr4());
         page.add(0x818).cast::<u32>().write(if paging::cpu().nx_enabled() { x86::efer::NXE as u32 } else { 0 });
         let segment = |base: u32, code: bool, ring: u64| -> u64 {
