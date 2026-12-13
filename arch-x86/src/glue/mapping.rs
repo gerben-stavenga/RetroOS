@@ -70,8 +70,9 @@ impl<E: Entry> LowMappingOps<E> for LiveHw<'_> {
     fn cow_slot(&mut self, entries: &mut [E], supply: &mut arch_abi::backend::PageSupply, input: &mut arch_abi::page_supply::PageInput, idx: usize) {
         paging::cow_entry(self.cpu, supply, input, entries, idx);
     }
-    fn write_link(&mut self, entries: &mut [E], page: u64, next: u64) { crate::memory::write_link_in(entries, page, next); }
-    fn copy_phys_page(&mut self, entries: &mut [E], src: u64, dst: u64) { paging::copy_phys_page_in(entries, src, dst); }
+    fn temp_swap_in<'a>(&'a mut self, entries: &mut [E], page: u64) -> (u64, &'a mut [u8; 4096]) {
+        paging::temp_swap_in_buf(entries, page)
+    }
     fn high_read_run(&mut self, entries: &mut [E], page: UserPage, maximum: usize) -> Result<(PageEntry, usize), MappingError> {
         crate::high_paging::read_run(self.cpu, entries, self.zero, page, maximum)
     }

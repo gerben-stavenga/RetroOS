@@ -36,25 +36,139 @@ pub const HIGH_END: u64 = 1 << 47;
 /// Hardware I/O callbacks for Legacy 32-bit and PAE/Compat 64-bit recursive `#PF` resolution.
 /// Allocation and release are NOT trait methods — they call `take_page_core`
 /// and `release_page_core` directly.
-pub trait LowPfOps: SupplyMemOps {
+pub trait LowPfOps {
     fn read_entry(&self, idx: usize) -> u64;
     fn write_entry(&mut self, idx: usize, raw: u64) -> u64;
-    fn copy_phys_page(&mut self, src_page: u64, dst_page: u64);
-    fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize);
+    fn temp_swap_in<'a>(&'a mut self, page: u64) -> (u64, &'a mut [u8; 4096]);
     fn invlpg(&mut self, page_idx: usize);
     fn invalidate_tlb(&mut self);
     fn flush_tlb(&mut self);
 }
 
 /// Hardware I/O callbacks for 64-bit high (`[1<<39, 1<<47)`) `#PF` resolution.
-pub trait HighPfOps: SupplyMemOps {
+pub trait HighPfOps {
     fn read_root(&self, index: usize) -> u64;
     fn write_root(&mut self, index: usize, raw: u64);
-    fn read_table(&mut self, frame: u64, index: usize) -> u64;
-    fn write_table(&mut self, frame: u64, index: usize, raw: u64);
-    fn fill_table(&mut self, frame: u64, fill: u64);
-    fn copy_phys_page(&mut self, src_page: u64, dst_page: u64);
+    fn temp_swap_in<'a>(&'a mut self, page: u64) -> (u64, &'a mut [u8; 4096]);
     fn flush_tlb(&mut self);
+}
+
+#[inline]
+fn low_release_page<H: LowPfOps>(supply: &mut SupplyCore, ownership: FrameOwnership, hw: &mut H, page: u64) {
+    struct LinkWriter<'a, H: LowPfOps>(&'a mut H);
+    impl<H: LowPfOps> SupplyMemOps for LinkWriter<'_, H> {
+        fn read_link(&mut self, _page: u64) -> u64 { unreachable!() }
+        fn write_link(&mut self, page: u64, next: u64) {
+            let (saved, buf) = self.0.temp_swap_in(page);
+            buf[..8].copy_from_slice(&next.to_ne_bytes());
+            let _ = self.0.temp_swap_in(saved);
+        }
+    }
+    release_page_core(supply, page, ownership.release_unless_unique(page), &mut LinkWriter(hw));
+}
+
+#[inline(never)]
+fn low_copy_phys_page<H: LowPfOps>(hw: &mut H, src: u64, dst: u64) {
+    let mut tmp = [0u8; 4096];
+    let (saved, buf) = hw.temp_swap_in(src);
+    tmp.copy_from_slice(buf);
+    let (_, buf) = hw.temp_swap_in(dst);
+    buf.copy_from_slice(&tmp);
+    let _ = hw.temp_swap_in(saved);
+}
+
+#[inline]
+fn low_share_and_copy_from_phys<H: LowPfOps>(
+    hw: &mut H,
+    ownership: FrameOwnership,
+    is_pae: bool,
+    old_phys: u64,
+    child_base: usize,
+) {
+    let addr_mask = if is_pae { ADDR_MASK_64 } else { ADDR_MASK_32 };
+    let n = if is_pae { 512 } else { 1024 };
+    let sz = 4096 / n;
+    let mut dst_buf = [0u64; 1024];
+    let (saved, buf) = hw.temp_swap_in(old_phys);
+    let mut i = 0;
+    while i < n {
+        let off = i * sz;
+        let mut raw = if is_pae {
+            u64::from_ne_bytes(buf[off..off + 8].try_into().unwrap())
+        } else {
+            u32::from_ne_bytes(buf[off..off + 4].try_into().unwrap()) as u64
+        };
+        if ((raw & PRESENT) != 0 || (raw & RESERVED) != 0) && (raw & FOREIGN) == 0 {
+            raw &= !READ_WRITE;
+            if is_pae {
+                buf[off..off + 8].copy_from_slice(&raw.to_ne_bytes());
+            } else {
+                buf[off..off + 4].copy_from_slice(&(raw as u32).to_ne_bytes());
+            }
+            ownership.retain((raw & addr_mask) >> 12);
+        }
+        dst_buf[i] = raw;
+        i += 1;
+    }
+    let _ = hw.temp_swap_in(saved);
+    let mut j = 0;
+    while j < n {
+        let _ = hw.write_entry(child_base + j, dst_buf[j]);
+        j += 1;
+    }
+}
+
+#[inline]
+fn high_release_page<H: HighPfOps>(supply: &mut SupplyCore, ownership: FrameOwnership, hw: &mut H, page: u64) {
+    struct LinkWriter<'a, H: HighPfOps>(&'a mut H);
+    impl<H: HighPfOps> SupplyMemOps for LinkWriter<'_, H> {
+        fn read_link(&mut self, _page: u64) -> u64 { unreachable!() }
+        fn write_link(&mut self, page: u64, next: u64) {
+            let (saved, buf) = self.0.temp_swap_in(page);
+            buf[..8].copy_from_slice(&next.to_ne_bytes());
+            let _ = self.0.temp_swap_in(saved);
+        }
+    }
+    release_page_core(supply, page, ownership.release_unless_unique(page), &mut LinkWriter(hw));
+}
+
+#[inline]
+fn high_read_table<H: HighPfOps>(hw: &mut H, frame: u64, index: usize) -> u64 {
+    let (saved, buf) = hw.temp_swap_in(frame);
+    let off = index * 8;
+    let raw = u64::from_ne_bytes(buf[off..off + 8].try_into().unwrap());
+    let _ = hw.temp_swap_in(saved);
+    raw
+}
+
+#[inline]
+fn high_write_table<H: HighPfOps>(hw: &mut H, frame: u64, index: usize, raw: u64) {
+    let (saved, buf) = hw.temp_swap_in(frame);
+    let off = index * 8;
+    buf[off..off + 8].copy_from_slice(&raw.to_ne_bytes());
+    let _ = hw.temp_swap_in(saved);
+}
+
+#[inline]
+fn high_fill_table<H: HighPfOps>(hw: &mut H, frame: u64, fill: u64) {
+    let (saved, buf) = hw.temp_swap_in(frame);
+    let bytes = fill.to_ne_bytes();
+    let mut i = 0;
+    while i < 512 {
+        buf[i * 8..i * 8 + 8].copy_from_slice(&bytes);
+        i += 1;
+    }
+    let _ = hw.temp_swap_in(saved);
+}
+
+#[inline(never)]
+fn high_copy_phys_page<H: HighPfOps>(hw: &mut H, src: u64, dst: u64) {
+    let mut tmp = [0u8; 4096];
+    let (saved, buf) = hw.temp_swap_in(src);
+    tmp.copy_from_slice(buf);
+    let (_, buf) = hw.temp_swap_in(dst);
+    buf.copy_from_slice(&tmp);
+    let _ = hw.temp_swap_in(saved);
 }
 
 fn new_entry(ppage: u64, rw: bool, user: bool, nx: bool) -> u64 {
@@ -91,11 +205,11 @@ fn cow_low_pf<H: LowPfOps>(
         } else {
             let new_phys = take_page_core(supply, input)
                 .expect("COW has no supplied backing page");
-            hw.copy_phys_page(old_phys, new_phys);
+            low_copy_phys_page(hw, old_phys, new_phys);
             let kept = cur & !addr_mask & !FOREIGN;
             let _ = hw.write_entry(idx, kept | (new_phys << 12) | READ_WRITE);
             if owns {
-                release_page_core(supply, old_phys, ownership.release_unless_unique(old_phys), hw);
+                low_release_page(supply, ownership, hw, old_phys);
             }
         }
         hw.invlpg(idx);
@@ -114,9 +228,9 @@ fn cow_low_pf<H: LowPfOps>(
     let _ = hw.write_entry(idx, kept | (new_phys << 12) | READ_WRITE);
     hw.invalidate_tlb();
     let child_base = (idx - PAGE_TABLE_BASE_IDX) * epp;
-    hw.share_and_copy_from_phys(old_phys, child_base);
+    low_share_and_copy_from_phys(hw, ownership, is_pae, old_phys, child_base);
     if owns {
-        release_page_core(supply, old_phys, ownership.release_unless_unique(old_phys), hw);
+        low_release_page(supply, ownership, hw, old_phys);
     }
     hw.flush_tlb();
 }
@@ -276,7 +390,7 @@ fn high_privatize_table_pf<H: HighPfOps>(
     if (cur & PRESENT) == 0 {
         let page = take_page_core(supply, input)
             .expect("user access has no supplied table page");
-        hw.fill_table(page, cur);
+        high_fill_table(hw, page, cur);
         *entry = (page << 12) | PRESENT | READ_WRITE | USER;
         return page;
     }
@@ -284,20 +398,20 @@ fn high_privatize_table_pf<H: HighPfOps>(
     if ownership.references(old_page) > 1 {
         let page = take_page_core(supply, input)
             .expect("user access has no supplied table page");
-        hw.fill_table(page, 0);
+        high_fill_table(hw, page, 0);
         let mut index: usize = 0;
         while index < 512 {
-            let mut child = hw.read_table(old_page, index);
+            let mut child = high_read_table(hw, old_page, index);
             if ((child & PRESENT) != 0 || (child & RESERVED) != 0) && (child & FOREIGN) == 0 {
                 child &= !READ_WRITE;
                 let child_page = (child & ADDR_MASK_64) >> 12;
                 ownership.retain(child_page);
-                hw.write_table(old_page, index, child);
+                high_write_table(hw, old_page, index, child);
             }
-            hw.write_table(page, index, child);
+            high_write_table(hw, page, index, child);
             index += 1;
         }
-        release_page_core(supply, old_page, ownership.release_unless_unique(old_page), hw);
+        high_release_page(supply, ownership, hw, old_page);
         *entry = (page << 12) | PRESENT | READ_WRITE | USER;
         return page;
     }
@@ -316,9 +430,9 @@ fn cow_high_leaf_pf<H: HighPfOps>(
     if (e0 & FOREIGN) != 0 || ownership.references(old_page) > 1 {
         let page = take_page_core(supply, input)
             .expect("user access has no supplied data page");
-        hw.copy_phys_page(old_page, page);
+        high_copy_phys_page(hw, old_page, page);
         if (e0 & FOREIGN) == 0 {
-            release_page_core(supply, old_page, ownership.release_unless_unique(old_page), hw);
+            high_release_page(supply, ownership, hw, old_page);
         }
         e0 = (e0 & !ADDR_MASK_64 & !FOREIGN) | (page << 12);
     }
@@ -335,7 +449,7 @@ fn resolve_high_leaf_pf<H: HighPfOps>(
     input: &mut BatchCore,
     hw: &mut H,
 ) -> Option<u64> {
-    let mut e0 = hw.read_table(pt_frame, i0);
+    let mut e0 = high_read_table(hw, pt_frame, i0);
     if e0 == 0 {
         return None;
     }
@@ -349,13 +463,13 @@ fn resolve_high_leaf_pf<H: HighPfOps>(
         || (write_access && (e0 & SOFT_RO) != 0)
         || (execute && (e0 & NO_EXECUTE) != 0)
     {
-        hw.write_table(pt_frame, i0, e0);
+        high_write_table(hw, pt_frame, i0, e0);
         return None;
     }
     if write_access && (e0 & READ_WRITE) == 0 {
         e0 = cow_high_leaf_pf(e0, ownership, supply, input, hw);
     }
-    hw.write_table(pt_frame, i0, e0);
+    high_write_table(hw, pt_frame, i0, e0);
     Some((e0 & ADDR_MASK_64) >> 12)
 }
 
@@ -386,21 +500,21 @@ pub fn resolve_high_pf_core<H: HighPfOps>(
 
     // Level 2: PDPT entry -> PD frame.
     let i2 = ((address >> 30) & 511) as usize;
-    let mut e2 = hw.read_table(p3, i2);
+    let mut e2 = high_read_table(hw, p3, i2);
     if e2 == 0 {
         return None;
     }
     let p2 = high_privatize_table_pf(&mut e2, ownership, supply, input, hw);
-    hw.write_table(p3, i2, e2);
+    high_write_table(hw, p3, i2, e2);
 
     // Level 1: PD entry -> PT frame.
     let i1 = ((address >> 21) & 511) as usize;
-    let mut e1 = hw.read_table(p2, i1);
+    let mut e1 = high_read_table(hw, p2, i1);
     if e1 == 0 {
         return None;
     }
     let p1 = high_privatize_table_pf(&mut e1, ownership, supply, input, hw);
-    hw.write_table(p2, i1, e1);
+    high_write_table(hw, p2, i1, e1);
 
     // Level 0: PT leaf entry.
     let i0 = ((address >> 12) & 511) as usize;

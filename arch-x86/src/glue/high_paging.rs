@@ -49,17 +49,9 @@ impl<E: Entry> crate::paging::HighTableOps for HighPagingHw<'_, E> {
     #[inline]
     fn write_root(&mut self, index: usize, entry: Entry64) { set_root(index, entry); }
     #[inline]
-    fn read_table(&mut self, frame: u64, index: usize) -> Entry64 { read(self.entries, frame, index) }
-    #[inline]
-    fn write_table(&mut self, frame: u64, index: usize, entry: Entry64) { write(self.entries, frame, index, entry); }
-    #[inline]
-    fn fill_table(&mut self, frame: u64, fill: Entry64) {
-        with_frame(self.entries, frame, |p| {
-            for index in 0..512 { unsafe { p.cast::<Entry64>().add(index).write(fill); } }
-        });
+    fn temp_swap_in<'a>(&'a mut self, page: u64) -> (u64, &'a mut [u8; paging::PAGE_SIZE]) {
+        paging::temp_swap_in_buf(self.entries, page)
     }
-    #[inline]
-    fn write_link(&mut self, page: u64, next: u64) { crate::memory::write_link_in(self.entries, page, next); }
     #[inline]
     fn invalidate_tlb(&mut self) { paging::flush_tlb_for(self.cpu, self.entries); }
 }
@@ -109,30 +101,11 @@ struct HighPfHw<'a, E: Entry> {
     entries: &'a mut [E; paging::NUM_PAGES],
 }
 
-impl<E: Entry> arch_abi::backend::SupplyMemOps for HighPfHw<'_, E> {
-    fn read_link(&mut self, page: u64) -> u64 {
-        let saved = paging::temp_swap_in(self.entries, page);
-        let next = unsafe { paging::TEMP_PAGE.get().cast::<u64>().read() };
-        let _ = paging::temp_swap_in(self.entries, saved);
-        next
-    }
-    fn write_link(&mut self, page: u64, next: u64) {
-        crate::memory::write_link_in(self.entries, page, next);
-    }
-}
-
 impl<E: Entry> crate::pf::HighPfOps for HighPfHw<'_, E> {
     fn read_root(&self, index: usize) -> u64 { root(index).0 }
     fn write_root(&mut self, index: usize, raw: u64) { set_root(index, Entry64(raw)); }
-    fn read_table(&mut self, frame: u64, index: usize) -> u64 { read(self.entries, frame, index).0 }
-    fn write_table(&mut self, frame: u64, index: usize, raw: u64) { write(self.entries, frame, index, Entry64(raw)); }
-    fn fill_table(&mut self, frame: u64, fill: u64) {
-        with_frame(self.entries, frame, |p| {
-            for index in 0..512 { unsafe { p.cast::<Entry64>().add(index).write(Entry64(fill)); } }
-        });
-    }
-    fn copy_phys_page(&mut self, src_page: u64, dst_page: u64) {
-        paging::copy_phys_page_in(self.entries, src_page, dst_page);
+    fn temp_swap_in<'a>(&'a mut self, page: u64) -> (u64, &'a mut [u8; paging::PAGE_SIZE]) {
+        paging::temp_swap_in_buf(self.entries, page)
     }
     fn flush_tlb(&mut self) { paging::flush_tlb_for(self.cpu, self.entries); }
 }

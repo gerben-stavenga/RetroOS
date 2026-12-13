@@ -52,12 +52,6 @@ pub(crate) fn supply_pages_in<E: paging::Entry>(
 
 pub use arch_abi::backend::{PERMANENT_SHARED, RefCount};
 
-pub(crate) fn write_link_in<E: paging::Entry>(entries: &mut [E], page: u64, next: u64) {
-    let saved = paging::temp_swap_in(entries, page);
-    unsafe { paging::TEMP_PAGE.get().cast::<u64>().write(next); }
-    let _ = paging::temp_swap_in(entries, saved);
-}
-
 /// Physical page-number ceiling imposed by the active x86 paging mode/CPU.
 pub(crate) fn physical_page_limit_for(cpu: &paging::CpuPaging) -> u64 {
     if cpu.mode == paging::CpuMode::Legacy { return (1u64 << 32) / paging::PAGE_SIZE as u64; }

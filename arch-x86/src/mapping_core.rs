@@ -202,8 +202,7 @@ pub trait LowMappingOps<E: Entry> {
     fn root_base(&self) -> usize;
     fn flush_tlb(&mut self, entries: &mut [E]);
     fn cow_slot(&mut self, entries: &mut [E], supply: &mut PageSupply, input: &mut PageInput, idx: usize);
-    fn write_link(&mut self, entries: &mut [E], page: u64, next: u64);
-    fn copy_phys_page(&mut self, entries: &mut [E], src: u64, dst: u64);
+    fn temp_swap_in<'a>(&'a mut self, entries: &mut [E], page: u64) -> (u64, &'a mut [u8; 4096]);
     fn high_read_run(
         &mut self,
         entries: &mut [E],
@@ -226,12 +225,16 @@ fn release_page_map<E: Entry, H: LowMappingOps<E>>(entries: &mut [E], supply: &m
     struct LinkWriter<'a, E: Entry, H: LowMappingOps<E>>(&'a mut [E], &'a mut H);
     impl<E: Entry, H: LowMappingOps<E>> SupplyMemOps for LinkWriter<'_, E, H> {
         fn read_link(&mut self, _page: u64) -> u64 { unreachable!() }
-        fn write_link(&mut self, page: u64, next: u64) { self.1.write_link(self.0, page, next); }
+        fn write_link(&mut self, page: u64, next: u64) {
+            let (saved, buf) = self.1.temp_swap_in(self.0, page);
+            buf[..8].copy_from_slice(&next.to_ne_bytes());
+            let _ = self.1.temp_swap_in(self.0, saved);
+        }
     }
     supply.release_page(page, &mut LinkWriter(entries, hw));
 }
 
-#[inline]
+#[inline(never)]
 fn copy_frame_core<E: Entry, H: LowMappingOps<E>>(
     entries: &mut [E],
     supply: &mut PageSupply,
@@ -240,7 +243,12 @@ fn copy_frame_core<E: Entry, H: LowMappingOps<E>>(
     source: PhysicalFrame,
 ) -> Result<PhysicalFrame, MappingError> {
     let dst = supply.take_page(input).ok_or(MappingError::NeedPages)?;
-    hw.copy_phys_page(entries, source.number(), dst);
+    let mut tmp = [0u8; 4096];
+    let (saved, buf) = hw.temp_swap_in(entries, source.number());
+    tmp.copy_from_slice(buf);
+    let (_, buf) = hw.temp_swap_in(entries, dst);
+    buf.copy_from_slice(&tmp);
+    let _ = hw.temp_swap_in(entries, saved);
     Ok(PhysicalFrame::new(dst).unwrap())
 }
 

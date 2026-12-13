@@ -290,23 +290,10 @@ pub(crate) fn temp_swap_in<E: Entry>(entries: &mut [E], page: u64) -> u64 {
 }
 
 #[inline]
-pub(crate) fn copy_phys_page_in<E: Entry>(entries: &mut [E], src: u64, dst: u64) {
-    // Reach both frames through TEMP_PAGE; COW must never dereference a guest VA.
-    let scratch = crate::SCRATCH.get();
-    let saved = temp_swap_in(entries, src);
-    unsafe { core::ptr::copy_nonoverlapping(TEMP_PAGE.get().cast::<u8>(), scratch.cast::<u8>(), PAGE_SIZE); }
-    let _ = temp_swap_in(entries, dst);
-    unsafe { core::ptr::copy_nonoverlapping(scratch.cast::<u8>(), TEMP_PAGE.get().cast::<u8>(), PAGE_SIZE); }
-    let _ = temp_swap_in(entries, saved);
-}
-
-#[inline]
-fn share_and_copy_from_phys<E: Entry>(ownership: arch_abi::page_supply::FrameOwnership, dst: &mut [E], old_phys: u64, child_base: usize) {
-    let n = E::epp();
-    let saved = temp_swap_in(dst, old_phys);
-    let src = unsafe { core::slice::from_raw_parts_mut(TEMP_PAGE.get().cast::<E>(), n) };
-    crate::paging::share_and_copy(src, &mut dst[child_base..child_base + n], ownership);
-    let _ = temp_swap_in(dst, saved);
+pub(crate) fn temp_swap_in_buf<'a, E: Entry>(entries: &mut [E], page: u64) -> (u64, &'a mut [u8; PAGE_SIZE]) {
+    let old = temp_swap_in(entries, page);
+    let buf = unsafe { &mut *TEMP_PAGE.get().cast::<[u8; PAGE_SIZE]>() };
+    (old, buf)
 }
 
 // =============================================================================
@@ -317,15 +304,8 @@ pub(crate) struct X86Hw;
 
 impl<E: Entry> crate::paging::PagingOps<E> for X86Hw {
     #[inline] fn publish_kernel_root(&mut self, slot: usize, entry: E) { unsafe { publish_kernel_root(slot, entry); } }
-    #[inline] fn write_link(&mut self, entries: &mut [E], page: u64, next: u64) { crate::memory::write_link_in(entries, page, next); }
-    #[inline] fn copy_phys_page(&mut self, entries: &mut [E], src: u64, dst: u64) { copy_phys_page_in(entries, src, dst); }
-    #[inline] fn zero_phys_page(&mut self, entries: &mut [E], frame: u64) {
-        let saved = temp_swap_in(entries, frame);
-        unsafe { core::ptr::write_bytes(TEMP_PAGE.get().cast::<u8>(), 0, PAGE_SIZE); }
-        let _ = temp_swap_in(entries, saved);
-    }
-    #[inline] fn share_and_copy_from_phys(&mut self, entries: &mut [E], ownership: arch_abi::page_supply::FrameOwnership, old_phys: u64, child_base: usize) {
-        share_and_copy_from_phys(ownership, entries, old_phys, child_base);
+    #[inline] fn temp_swap_in<'a>(&'a mut self, entries: &mut [E], page: u64) -> (u64, &'a mut [u8; PAGE_SIZE]) {
+        temp_swap_in_buf(entries, page)
     }
     #[inline] fn invlpg(&mut self, page_idx: usize) { crate::x86::invlpg(page_idx * PAGE_SIZE); }
     #[inline] fn invalidate_tlb(&mut self) { crate::x86::flush_tlb(); }
@@ -336,25 +316,12 @@ impl<E: Entry> crate::paging::PagingOps<E> for X86Hw {
 struct LowPfHw<'a, E: Entry> {
     cpu: &'a mut CpuPaging,
     entries: &'a mut [E; NUM_PAGES],
-    ownership: arch_abi::page_supply::FrameOwnership,
-}
-impl<E: Entry> arch_abi::backend::SupplyMemOps for LowPfHw<'_, E> {
-    fn read_link(&mut self, page: u64) -> u64 {
-        let saved = temp_swap_in(self.entries, page);
-        let next = unsafe { TEMP_PAGE.get().cast::<u64>().read() };
-        let _ = temp_swap_in(self.entries, saved);
-        next
-    }
-    fn write_link(&mut self, page: u64, next: u64) {
-        crate::memory::write_link_in(self.entries, page, next);
-    }
 }
 impl<E: Entry> crate::pf::LowPfOps for LowPfHw<'_, E> {
     fn read_entry(&self, idx: usize) -> u64 { self.entries[idx].raw() }
     fn write_entry(&mut self, idx: usize, raw: u64) -> u64 { write_entry(self.entries, idx, E::from_raw(raw)).raw() }
-    fn copy_phys_page(&mut self, src_page: u64, dst_page: u64) { copy_phys_page_in(self.entries, src_page, dst_page); }
-    fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize) {
-        share_and_copy_from_phys(self.ownership, self.entries, old_phys, child_base);
+    fn temp_swap_in<'a>(&'a mut self, page: u64) -> (u64, &'a mut [u8; PAGE_SIZE]) {
+        temp_swap_in_buf(self.entries, page)
     }
     fn invlpg(&mut self, page_idx: usize) { crate::x86::invlpg(page_idx * PAGE_SIZE); }
     fn invalidate_tlb(&mut self) { crate::x86::flush_tlb(); }
@@ -404,7 +371,7 @@ pub(crate) fn handle_low_pf<E: Entry>(core: &mut crate::core_state::CoreState, e
     let zero_page = physical_page_in(entries, (&raw const crate::ZERO_PAGE) as usize);
     let (nx, pae) = (core.paging.nx_enabled, core.paging.mode == CpuMode::Pae);
     let ownership = core.supply.ownership;
-    let mut hw = LowPfHw { cpu: &mut core.paging, entries, ownership };
+    let mut hw = LowPfHw { cpu: &mut core.paging, entries };
     if E::is_pae() {
         crate::pf::handle_low_pf_e64_guarded(index, error, legacy, nx, pae, zero_page, ownership, &mut core.supply.core, &mut core.input.0, &mut hw)
     } else {

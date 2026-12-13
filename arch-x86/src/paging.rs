@@ -148,6 +148,22 @@ pub trait Entry: Copy + Default {
         if user { raw |= flags::USER; }
         Self::from_raw(raw)
     }
+    #[inline]
+    fn from_ne_bytes(bytes: &[u8]) -> Self {
+        if Self::is_pae() {
+            Self::from_raw(u64::from_ne_bytes(bytes[..8].try_into().unwrap()))
+        } else {
+            Self::from_raw(u32::from_ne_bytes(bytes[..4].try_into().unwrap()) as u64)
+        }
+    }
+    #[inline]
+    fn write_ne_bytes(self, bytes: &mut [u8]) {
+        if Self::is_pae() {
+            bytes[..8].copy_from_slice(&self.raw().to_ne_bytes());
+        } else {
+            bytes[..4].copy_from_slice(&(self.raw() as u32).to_ne_bytes());
+        }
+    }
 }
 
 impl Entry for Entry32 {
@@ -299,6 +315,7 @@ pub(crate) fn root_base_for_mode(levels: usize, epp: usize) -> usize {
     (recursive_idx_for_mode(levels, epp) - PAGE_TABLE_BASE_IDX) * epp
 }
 
+use arch_abi::PAGE_SIZE;
 use arch_abi::backend::{PageSupply, SupplyMemOps};
 use arch_abi::page_supply::{FrameOwnership, PageInput};
 
@@ -307,10 +324,7 @@ use arch_abi::page_supply::{FrameOwnership, PageInput};
 /// The active recursive page-table slice `&mut [E]` is passed directly.
 pub(crate) trait PagingOps<E: Entry> {
     fn publish_kernel_root(&mut self, slot: usize, entry: E);
-    fn write_link(&mut self, entries: &mut [E], page: u64, next: u64);
-    fn copy_phys_page(&mut self, entries: &mut [E], src: u64, dst: u64);
-    fn zero_phys_page(&mut self, entries: &mut [E], frame: u64);
-    fn share_and_copy_from_phys(&mut self, entries: &mut [E], ownership: FrameOwnership, old_phys: u64, child_base: usize);
+    fn temp_swap_in<'a>(&'a mut self, entries: &mut [E], page: u64) -> (u64, &'a mut [u8; PAGE_SIZE]);
     fn invlpg(&mut self, page_idx: usize);
     fn invalidate_tlb(&mut self);
     fn flush_tlb(&mut self, cpu: &mut CpuPaging, entries: &mut [E]);
@@ -322,9 +336,56 @@ fn release_page_low<E: Entry, H: PagingOps<E>>(entries: &mut [E], supply: &mut P
     struct LinkWriter<'a, E: Entry, H: PagingOps<E>>(&'a mut [E], &'a mut H);
     impl<E: Entry, H: PagingOps<E>> SupplyMemOps for LinkWriter<'_, E, H> {
         fn read_link(&mut self, _page: u64) -> u64 { unreachable!() }
-        fn write_link(&mut self, page: u64, next: u64) { self.1.write_link(self.0, page, next); }
+        fn write_link(&mut self, page: u64, next: u64) {
+            let (saved, buf) = self.1.temp_swap_in(self.0, page);
+            buf[..8].copy_from_slice(&next.to_ne_bytes());
+            let _ = self.1.temp_swap_in(self.0, saved);
+        }
     }
     supply.release_page(page, &mut LinkWriter(entries, hw));
+}
+
+#[inline]
+fn zero_phys_page_low<E: Entry, H: PagingOps<E>>(entries: &mut [E], hw: &mut H, frame: u64) {
+    let (saved, buf) = hw.temp_swap_in(entries, frame);
+    buf.fill(0);
+    let _ = hw.temp_swap_in(entries, saved);
+}
+
+#[inline(never)]
+fn copy_phys_page_low<E: Entry, H: PagingOps<E>>(entries: &mut [E], hw: &mut H, src: u64, dst: u64) {
+    let mut tmp = [0u8; PAGE_SIZE];
+    let (saved, buf) = hw.temp_swap_in(entries, src);
+    tmp.copy_from_slice(buf);
+    let (_, buf) = hw.temp_swap_in(entries, dst);
+    buf.copy_from_slice(&tmp);
+    let _ = hw.temp_swap_in(entries, saved);
+}
+
+#[inline]
+fn share_and_copy_from_phys_low<E: Entry, H: PagingOps<E>>(
+    entries: &mut [E],
+    ownership: FrameOwnership,
+    hw: &mut H,
+    old_phys: u64,
+    child_base: usize,
+) {
+    let n = E::epp();
+    let sz = PAGE_SIZE / n;
+    let (saved, buf) = hw.temp_swap_in(entries, old_phys);
+    let mut i = 0;
+    while i < n {
+        let off = i * sz;
+        let mut e = E::from_ne_bytes(&buf[off..off + sz]);
+        if e.owns_frame_entry() {
+            e = e.clear_hw_writable_entry();
+            e.write_ne_bytes(&mut buf[off..off + sz]);
+            ownership.retain(e.page());
+        }
+        entries[child_base + i] = e;
+        i += 1;
+    }
+    let _ = hw.temp_swap_in(entries, saved);
 }
 
 #[inline]
@@ -335,22 +396,6 @@ fn write_entry<E: Entry, H: PagingOps<E>>(entries: &mut [E], hw: &mut H, idx: us
         hw.publish_kernel_root(slot, incoming);
     }
     outgoing
-}
-
-/// Generic COW-share over any page-table slice `&mut [E]` (`Entry32` or `Entry64`).
-pub(crate) fn share_and_copy<E: Entry>(src: &mut [E], dst: &mut [E], ownership: FrameOwnership) {
-    let len = if src.len() < dst.len() { src.len() } else { dst.len() };
-    let mut i = 0;
-    while i < len {
-        let mut e = src[i];
-        if e.owns_frame_entry() {
-            e = e.clear_hw_writable_entry();
-            src[i] = e;
-            ownership.retain(e.page());
-        }
-        dst[i] = e;
-        i += 1;
-    }
 }
 
 /// Generic COW for a single leaf PTE (`Entry32` or `Entry64`):
@@ -371,7 +416,7 @@ fn cow_leaf<E: Entry, H: PagingOps<E>>(
         return;
     }
     let new_phys = supply.take_page(input).expect("mapping has no supplied backing page");
-    hw.copy_phys_page(entries, old_phys, new_phys);
+    copy_phys_page_low(entries, hw, old_phys, new_phys);
     let _ = write_entry(entries, hw, idx, old.remap_writable_entry(new_phys));
     if old.owns_frame_entry() {
         release_page_low(entries, supply, hw, old_phys);
@@ -411,11 +456,37 @@ pub(crate) fn free_leaf_table<E: Entry, H: PagingOps<E>>(
 pub(crate) trait HighTableOps {
     fn read_root(&self, index: usize) -> Entry64;
     fn write_root(&mut self, index: usize, entry: Entry64);
-    fn read_table(&mut self, frame: u64, index: usize) -> Entry64;
-    fn write_table(&mut self, frame: u64, index: usize, entry: Entry64);
-    fn fill_table(&mut self, frame: u64, fill: Entry64);
-    fn write_link(&mut self, page: u64, next: u64);
+    fn temp_swap_in<'a>(&'a mut self, page: u64) -> (u64, &'a mut [u8; PAGE_SIZE]);
     fn invalidate_tlb(&mut self);
+}
+
+#[inline]
+fn high_read_table<H: HighTableOps>(hw: &mut H, frame: u64, index: usize) -> Entry64 {
+    let (saved, buf) = hw.temp_swap_in(frame);
+    let off = index * 8;
+    let entry = Entry64(u64::from_ne_bytes(buf[off..off + 8].try_into().unwrap()));
+    let _ = hw.temp_swap_in(saved);
+    entry
+}
+
+#[inline]
+fn high_write_table<H: HighTableOps>(hw: &mut H, frame: u64, index: usize, entry: Entry64) {
+    let (saved, buf) = hw.temp_swap_in(frame);
+    let off = index * 8;
+    buf[off..off + 8].copy_from_slice(&entry.0.to_ne_bytes());
+    let _ = hw.temp_swap_in(saved);
+}
+
+#[inline]
+fn high_fill_table<H: HighTableOps>(hw: &mut H, frame: u64, fill: Entry64) {
+    let (saved, buf) = hw.temp_swap_in(frame);
+    let bytes = fill.0.to_ne_bytes();
+    let mut index = 0;
+    while index < 512 {
+        buf[index * 8..index * 8 + 8].copy_from_slice(&bytes);
+        index += 1;
+    }
+    let _ = hw.temp_swap_in(saved);
 }
 
 #[inline]
@@ -423,7 +494,11 @@ fn release_page_high<H: HighTableOps>(supply: &mut PageSupply, hw: &mut H, page:
     struct LinkWriter<'a, H: HighTableOps>(&'a mut H);
     impl<H: HighTableOps> SupplyMemOps for LinkWriter<'_, H> {
         fn read_link(&mut self, _page: u64) -> u64 { unreachable!() }
-        fn write_link(&mut self, page: u64, next: u64) { self.0.write_link(page, next); }
+        fn write_link(&mut self, page: u64, next: u64) {
+            let (saved, buf) = self.0.temp_swap_in(page);
+            buf[..8].copy_from_slice(&next.to_ne_bytes());
+            let _ = self.0.temp_swap_in(saved);
+        }
     }
     supply.release_page(page, &mut LinkWriter(hw));
 }
@@ -465,7 +540,7 @@ fn high_release_l1<H: HighTableOps>(supply: &mut PageSupply, entry: Entry64, hw:
     if supply.ownership.references(page) == 1 {
         let mut index: usize = 0;
         while index < 512 {
-            let child = hw.read_table(page, index);
+            let child = high_read_table(hw, page, index);
             high_release_l0(supply, child, hw);
             index += 1;
         }
@@ -482,7 +557,7 @@ fn high_release_l2<H: HighTableOps>(supply: &mut PageSupply, entry: Entry64, hw:
     if supply.ownership.references(page) == 1 {
         let mut index: usize = 0;
         while index < 512 {
-            let child = hw.read_table(page, index);
+            let child = high_read_table(hw, page, index);
             high_release_l1(supply, child, hw);
             index += 1;
         }
@@ -499,7 +574,7 @@ fn high_release_l3<H: HighTableOps>(supply: &mut PageSupply, entry: Entry64, hw:
     if supply.ownership.references(page) == 1 {
         let mut index: usize = 0;
         while index < 512 {
-            let child = hw.read_table(page, index);
+            let child = high_read_table(hw, page, index);
             high_release_l2(supply, child, hw);
             index += 1;
         }
@@ -544,23 +619,23 @@ pub(crate) fn high_table_core<H: HighTableOps>(
     let cur = *entry;
     if !cur.is_present() {
         let page = supply.take_page(input)?;
-        hw.fill_table(page, cur);
+        high_fill_table(hw, page, cur);
         *entry = Entry64((page << 12) | flags::PRESENT | flags::READ_WRITE | flags::USER);
         return Some(page);
     }
     let old_page = cur.page_num();
     if supply.ownership.references(old_page) > 1 {
         let page = supply.take_page(input)?;
-        hw.fill_table(page, Entry64(0));
+        high_fill_table(hw, page, Entry64(0));
         let mut index: usize = 0;
         while index < 512 {
-            let mut child = hw.read_table(old_page, index);
+            let mut child = high_read_table(hw, old_page, index);
             if child.owns_frame() {
                 child = child.clear_hw_writable();
                 supply.ownership.retain(child.page_num());
-                hw.write_table(old_page, index, child);
+                high_write_table(hw, old_page, index, child);
             }
-            hw.write_table(page, index, child);
+            high_write_table(hw, page, index, child);
             index += 1;
         }
         release_page_high(supply, hw, old_page);
@@ -850,7 +925,7 @@ pub(crate) fn cow_entry_core<E: Entry, H: PagingOps<E>>(
     let new_entry = E::from_raw((new_p << 12) | flags::PRESENT | flags::READ_WRITE | user_bit);
     let _ = write_entry(entries, hw, idx, new_entry);
     hw.invalidate_tlb();
-    hw.share_and_copy_from_phys(entries, supply.ownership, old_phys, child_base);
+    share_and_copy_from_phys_low(entries, supply.ownership, hw, old_phys, child_base);
     hw.invalidate_tlb();
     release_page_low(entries, supply, hw, old_phys);
 }
@@ -1214,7 +1289,7 @@ pub(crate) fn prepare_kernel_mapping<E: Entry, H: PagingOps<E>>(
             if changed {
                 ok = false;
             } else if let Some(w) = kernel_table::<E>(vpage, table) {
-                hw.zero_phys_page(entries, table);
+                zero_phys_page_low(entries, hw, table);
                 let _ = write_entry(entries, hw, w.index(), w.entry());
                 changed = true;
             } else {
@@ -1286,7 +1361,7 @@ pub(crate) fn map_heap_page<E: Entry, H: PagingOps<E>>(
     let consumed = !entries[parent].present();
     if consumed {
         let Some(tw) = kernel_table::<E>(vpage, table) else { return None; };
-        hw.zero_phys_page(entries, table);
+        zero_phys_page_low(entries, hw, table);
         let _ = write_entry(entries, hw, tw.index(), tw.entry());
         hw.flush_tlb(cpu, entries);
     }
@@ -1294,7 +1369,7 @@ pub(crate) fn map_heap_page<E: Entry, H: PagingOps<E>>(
     let nx_bit = if E::is_pae() && cpu.nx_enabled { flags::NO_EXECUTE } else { 0 };
     let raw = (frame << 12) | flags::PRESENT | flags::READ_WRITE | flags::FOREIGN | nx_bit;
     let Some(lw) = kernel_leaf::<E>(vpage, raw) else { return None; };
-    hw.zero_phys_page(entries, frame);
+    zero_phys_page_low(entries, hw, frame);
     let _ = write_entry(entries, hw, lw.index(), lw.entry());
     hw.invlpg(vpage);
     Some(consumed)
