@@ -54,7 +54,13 @@ config["sysroot"] = str(matches[0][0])
 # rules_rust sets `source.include_dirs` to only the generated bazel-out dir when
 # a crate has generated sources (e.g. arch-abi, kernel), hiding hand-written
 # sibling modules from rust-analyzer unless the root_module's dir is included.
-for crate in config.get("crates", []):
+crates = config.get("crates", [])
+arch_metal_idx = next(
+    (i for i, c in enumerate(crates) if c.get("display_name") == "arch_metal"),
+    None,
+)
+metal_crates = {"arch_x86", "arch_metal", "smp_example", "vm_supervisor", "kernel"}
+for crate in crates:
     src = crate.get("source")
     if isinstance(src, dict) and "include_dirs" in src:
         root_dir = str(Path(crate["root_module"]).parent)
@@ -65,6 +71,15 @@ for crate in config.get("crates", []):
     kind = crate.get("build", {}).get("target_kind")
     if kind != "test" and "cfg" in crate:
         crate["cfg"] = [c for c in crate["cfg"] if c != "test"]
+    # Point bare-metal crates at a 32-bit x86 target so #[cfg(target_arch = "x86")]
+    # is active and `kernel` resolves `extern crate arch_metal as arch`.
+    name = crate.get("display_name")
+    if name in metal_crates:
+        crate["target"] = "i686-unknown-linux-musl"
+    if name == "kernel" and arch_metal_idx is not None:
+        deps = crate.setdefault("deps", [])
+        if not any(d.get("name") == "arch_metal" for d in deps):
+            deps.append({"crate": arch_metal_idx, "name": "arch_metal"})
 
 print(f"Using Bazel host sysroot: {matches[0][0]} ({matches[0][1]})")
 project.write_text(json.dumps(config, indent=2) + "\n")
