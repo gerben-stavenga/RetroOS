@@ -9,9 +9,9 @@ static SUPPLY: UnsafeCell<PageSupply> = UnsafeCell::new(PageSupply::new());
 #[thread_local]
 static INPUT: UnsafeCell<PageInput> = UnsafeCell::new(PageInput::new());
 
-pub(crate) struct MetalSupplyOps(pub FrameOwnership);
+pub(crate) struct SupplyOps(pub FrameOwnership);
 
-impl SupplyMemOps for MetalSupplyOps {
+impl SupplyMemOps for SupplyOps {
     fn read_link(&self, page: u64) -> u64 {
         if crate::x86::cpl() == 0 {
             let saved = paging::temp_swap(page);
@@ -75,7 +75,7 @@ pub fn with_input<R>(pages: PageInput, operation: impl FnOnce() -> R) -> (R, Pag
 }
 pub fn supply_pages(mut pages: PageInput) -> (usize, PageInput) {
     let state = unsafe { &mut *supply() };
-    let ops = MetalSupplyOps(state.ownership);
+    let ops = SupplyOps(state.ownership);
     let needed = supply_pages_core(&mut state.core, &mut pages.0, &ops);
     (needed, pages)
 }
@@ -109,7 +109,7 @@ pub(crate) fn take_page() -> Option<u64> {
     unsafe {
         let state = &mut *supply();
         let input = &mut *INPUT.get();
-        let mut ops = MetalSupplyOps(state.ownership);
+        let mut ops = SupplyOps(state.ownership);
         take_page_core(&mut state.core, &mut input.0, &mut ops)
     }
 }
@@ -124,7 +124,7 @@ pub(crate) fn inc_shared_count(page: u64) -> bool {
 pub(crate) fn release_page(page: u64) {
     unsafe {
         let state = &mut *supply();
-        let mut ops = MetalSupplyOps(state.ownership);
+        let mut ops = SupplyOps(state.ownership);
         release_page_core(&mut state.core, page, &mut ops);
     }
 }

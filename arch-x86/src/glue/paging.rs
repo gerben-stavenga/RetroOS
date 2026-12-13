@@ -482,7 +482,7 @@ impl<E: Entry> crate::paging::LowOps<E> for KernelHw<'_, E> {
 
 struct LowPfHw<'a, E: Entry> {
     entries: &'a mut [E],
-    supply_ops: crate::memory::MetalSupplyOps,
+    supply_ops: crate::memory::SupplyOps,
 }
 impl<E: Entry> arch_abi::backend::SupplyMemOps for LowPfHw<'_, E> {
     fn read_link(&self, page: u64) -> u64 { self.supply_ops.read_link(page) }
@@ -607,11 +607,11 @@ pub(crate) fn handle_low_pf(address: usize, error: u64, legacy: bool) -> bool {
     crate::memory::with_supply_mut(|supply, input, ownership| match entries() {
         Entries::E32(e) => crate::pf::handle_low_pf_e32_guarded(
             index, error, zero_page, supply, input,
-            &mut LowPfHw { entries: e, supply_ops: crate::memory::MetalSupplyOps(ownership) },
+            &mut LowPfHw { entries: e, supply_ops: crate::memory::SupplyOps(ownership) },
         ),
         Entries::E64(e) => crate::pf::handle_low_pf_e64_guarded(
             index, error, legacy, nx, pae, zero_page, supply, input,
-            &mut LowPfHw { entries: e, supply_ops: crate::memory::MetalSupplyOps(ownership) },
+            &mut LowPfHw { entries: e, supply_ops: crate::memory::SupplyOps(ownership) },
         ),
     })
 }

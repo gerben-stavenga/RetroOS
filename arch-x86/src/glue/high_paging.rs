@@ -107,7 +107,7 @@ fn table(entry: &mut Entry64) -> Result<u64, i32> {
 
 
 
-struct HighPfHw(crate::memory::MetalSupplyOps);
+struct HighPfHw(crate::memory::SupplyOps);
 
 impl arch_abi::backend::SupplyMemOps for HighPfHw {
     fn read_link(&self, page: u64) -> u64 { self.0.read_link(page) }
@@ -139,7 +139,7 @@ impl crate::pf::HighPfOps for HighPfHw {
 
 fn resolve(address: u64, write_access: bool, execute: bool) -> Option<u64> {
     crate::memory::with_supply_mut(|supply, input, ownership| {
-        let mut hw = HighPfHw(crate::memory::MetalSupplyOps(ownership));
+        let mut hw = HighPfHw(crate::memory::SupplyOps(ownership));
         crate::pf::resolve_high_pf_core(address, write_access, execute, supply, input, &mut hw)
     })
 }
@@ -147,7 +147,7 @@ pub fn fault(address: u64, error: u64) -> bool {
     let _paging = paging::PagingGuard::lock();
     if !supported() || error & 8 != 0 { return false; }
     crate::memory::with_supply_mut(|supply, input, ownership| {
-        let mut hw = HighPfHw(crate::memory::MetalSupplyOps(ownership));
+        let mut hw = HighPfHw(crate::memory::SupplyOps(ownership));
         crate::pf::handle_high_pf_guarded(
             address, error & 2 != 0, error & 16 != 0, supply, input, &mut hw,
         )
