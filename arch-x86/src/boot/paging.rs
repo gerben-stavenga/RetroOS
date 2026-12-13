@@ -43,7 +43,7 @@ pub fn setup_long_mode_tables() {
     unsafe { let _ = replace_entry(&mut (&mut *pml4_ptr())[0], Entry64::new(pdpt_phys >> 12, true, true)); }
 
     if let Entries::E64(e) = entries() {
-        let _ = replace_entry(&mut e[root_base() + 4], Entry64::new(pml4_phys, true, false));
+        let _ = replace_entry(&mut e[cpu().root_base() + 4], Entry64::new(pml4_phys, true, false));
     }
 }
 
@@ -52,7 +52,7 @@ pub fn setup_long_mode_tables() {
 /// Runs with flat segments, initialized GS, and interrupts masked.
 pub fn init_secondary() {
     let pae = crate::x86::read_cr4() & crate::x86::cr4::PAE != 0;
-    unsafe { (*cpu()).mode = if pae { CpuMode::Pae } else { CpuMode::Legacy }; }
+    unsafe { (*cpu_ptr()).mode = if pae { CpuMode::Pae } else { CpuMode::Legacy }; }
     let root_page = physical_page(root_ptr() as usize);
     if pae {
         enable_nx();
@@ -80,7 +80,7 @@ pub fn init_secondary() {
 /// Remove identity mapping (call after switching to virtual addresses).
 /// Clears the first root entry (PD[0] for legacy, PDPT[0] for PAE).
 fn remove_identity_mapping<E: Entry>(entries: &mut [E]) {
-    let _ = replace_entry(&mut entries[root_base()], E::default());
+    let _ = replace_entry(&mut entries[cpu().root_base()], E::default());
     flush_tlb();
 }
 
@@ -128,7 +128,7 @@ pub fn finish_setup_paging() {
 /// Reprogram PAT entry 4 (PAT=1, PCD=0, PWT=0) from its default WB to
 /// Write-Combining, so a 4 KB leaf PTE carrying `flags::WRITE_COMBINE` maps WC.
 pub(crate) fn enable_wc_pat() {
-    if !cpu_supports_pat() {
+    if !crate::x86::cpu_capabilities().pat() {
         return;
     }
     const PAT_RESET: u64 = 0x0007_0406_0007_0406;
@@ -138,19 +138,19 @@ pub(crate) fn enable_wc_pat() {
         crate::x86::wrmsr(crate::x86::IA32_PAT_MSR, PAT_WC);
         crate::x86::wbinvd();
         crate::x86::flush_tlb();
-        (*cpu()).wc_pat_enabled = true;
+        (*cpu_ptr()).wc_pat_enabled = true;
     }
 }
 
 /// Enable NX bit support (sets EFER.NXE).
 pub(crate) fn enable_nx() {
-    if !cpu_supports_nx() || !is_pae() {
+    if !crate::x86::cpu_capabilities().nx() || !is_pae() {
         return;
     }
     unsafe {
         let efer = crate::x86::rdmsr(crate::x86::EFER_MSR);
         crate::x86::wrmsr(crate::x86::EFER_MSR, efer | crate::x86::efer::NXE);
-        (*cpu()).nx_enabled = true;
+        (*cpu_ptr()).nx_enabled = true;
     }
 }
 
@@ -272,7 +272,7 @@ pub(crate) fn enable_pae(scratch: &mut PageTable64, kernel_phys: usize, kernel_p
         crate::x86::write_cr3(hw_pdpt_phys as u32);
         let cr0 = crate::x86::read_cr0();
         crate::x86::write_cr0(cr0 | crate::x86::cr0::PG | crate::x86::cr0::WP);
-        (*cpu()).mode = CpuMode::Pae;
+        (*cpu_ptr()).mode = CpuMode::Pae;
     }
 }
 
@@ -313,7 +313,7 @@ pub fn read_boot_physical(mut physical: u64, mut out: &mut [u8]) -> bool {
 pub fn map_boot_mmio(va: usize, phys: u64) -> bool {
     fn map<E: Entry>(entries: &mut [E], va: usize, phys: u64) -> bool {
         let page = va / PAGE_SIZE;
-        let parent = parent_index::<E>(page);
+        let parent = crate::paging::parent_index_for_epp(page, E::epp());
         if !entries[parent].present() {
             let Ok(table) = crate::boot_mem::allocate_permanent(core::alloc::Layout::new::<RawPage>()) else { return false; };
             unsafe { core::ptr::write_bytes(table, 0, PAGE_SIZE); }
@@ -342,7 +342,7 @@ pub(crate) fn enable_paging(scratch: *mut RawPage, kernel_phys: usize, kernel_pa
          kernel or extend the mapping in enable_legacy/enable_pae with more \
          overflow page tables (PDE[772]+).",
         kernel_pages, 256 + 1024);
-    if !cpu_supports_pae() {
+    if !crate::x86::cpu_capabilities().pae() {
         let scratch32 = unsafe { &mut *(scratch as *mut PageTable32) };
         enable_legacy(scratch32, kernel_phys, kernel_pages);
     } else {

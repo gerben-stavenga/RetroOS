@@ -75,12 +75,12 @@ fn copy_frame(source: PhysicalFrame) -> Result<PhysicalFrame, MappingError> {
 struct LiveHw;
 
 impl<E: Entry> LowMappingOps<E> for LiveHw {
-    fn is_pae_mode(&self) -> bool { paging::cpu_mode() == paging::CpuMode::Pae }
-    fn nx_enabled(&self) -> bool { paging::nx_enabled() }
+    fn is_pae_mode(&self) -> bool { paging::cpu().mode == paging::CpuMode::Pae }
+    fn nx_enabled(&self) -> bool { paging::cpu().nx_enabled }
     fn phys_limit(&self) -> u64 { crate::memory::physical_page_limit() }
     fn zero_frame(&self) -> PhysicalFrame { zero_frame() }
-    fn recursive_idx(&self) -> usize { paging::recursive_idx() }
-    fn root_base(&self) -> usize { paging::root_base() }
+    fn recursive_idx(&self) -> usize { paging::cpu().recursive_idx() }
+    fn root_base(&self) -> usize { paging::cpu().root_base() }
     fn flush_tlb(&mut self) { paging::flush_tlb(); }
     fn page_available(&self) -> bool { crate::memory::page_available() }
     fn cow_slot(&mut self, entries: &mut [E], idx: usize) { paging::cow_entry(entries, idx); }

@@ -19,7 +19,7 @@ pub struct Request {
     pub result: i32,
 }
 
-fn supported() -> bool { paging::cpu_mode() == paging::CpuMode::Compat }
+fn supported() -> bool { paging::cpu().mode == paging::CpuMode::Compat }
 fn root(index: usize) -> Entry64 {
     unsafe { paging::pml4_ptr().cast::<Entry64>().add(index).read_volatile() }
 }

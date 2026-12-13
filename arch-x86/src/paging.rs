@@ -541,10 +541,12 @@ pub(crate) enum CoreCpuMode {
 }
 
 /// 32-byte aligned hardware PAE PDPT shadow table loaded into CR3 in PAE mode.
+#[derive(Copy, Clone)]
 #[repr(C, align(32))]
 pub(crate) struct HwPdpt(pub(crate) [u64; 4]);
 
 /// Per-CPU paging state (mode, hardware features, PAE PDPT shadow, kernel-root generation).
+#[derive(Copy, Clone)]
 #[repr(C)]
 pub(crate) struct CpuPaging {
     pub(crate) hw_pdpt: HwPdpt,

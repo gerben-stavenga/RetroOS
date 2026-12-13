@@ -139,7 +139,7 @@ impl FxState {
     #[inline]
     pub fn save(&mut self) {
         unsafe {
-            if crate::glue::paging::cpu_mode() == crate::glue::paging::CpuMode::Compat {
+            if crate::glue::paging::cpu().mode == crate::glue::paging::CpuMode::Compat {
                 // Compatibility-mode FXSAVE omits XMM8..15 even when the
                 // outgoing application ran in 64-bit mode.
                 save_fx_long_mode(self);
@@ -155,7 +155,7 @@ impl FxState {
     #[inline]
     pub fn restore(&self) {
         unsafe {
-            if crate::glue::paging::cpu_mode() == crate::glue::paging::CpuMode::Compat {
+            if crate::glue::paging::cpu().mode == crate::glue::paging::CpuMode::Compat {
                 restore_fx_long_mode(self);
             } else if has_fxsr() {
                 asm!("fxrstor [{}]", in(reg) self as *const _ as *const u8, options(nostack));
@@ -240,7 +240,7 @@ pub(crate) fn read_cr2() -> u32 {
 /// Full fault address, including while Rust runs in compatibility mode.
 pub(crate) fn read_cr2_full() -> u64 {
     unsafe extern "C" { fn read_cr2_long_mode() -> u64; }
-    if crate::glue::paging::cpu_mode() == crate::glue::paging::CpuMode::Compat {
+    if crate::glue::paging::cpu().mode == crate::glue::paging::CpuMode::Compat {
         unsafe { read_cr2_long_mode() }
     } else { read_cr2() as u64 }
 }

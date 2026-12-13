@@ -256,15 +256,15 @@ pub(crate) fn ensure_in<E: Entry>(entries: &mut [E]) -> bool {
 /// Whether `entries[index]` and every table above it is present, checked from
 /// the root down so no absent table is ever read through the recursive view.
 fn entries_present<E: Entry>(entries: &[E], index: usize) -> bool {
-    let parent = paging::parent_index::<E>(index);
+    let parent = crate::paging::parent_index_for_epp(index, E::epp());
     (parent == index || entries_present(entries, parent)) && entries[index].present()
 }
 
 /// Whether `entries[index]` and every user table above it is present and
 /// hardware-writable (`READ_WRITE = 1`), checked from the root down.
 fn entries_hw_writable<E: Entry>(entries: &[E], index: usize) -> bool {
-    let parent = paging::parent_index::<E>(index);
-    let parent_ok = if parent == index || parent >= paging::recursive_idx() {
+    let parent = crate::paging::parent_index_for_epp(index, E::epp());
+    let parent_ok = if parent == index || parent >= paging::cpu().recursive_idx() {
         true
     } else {
         entries_hw_writable(entries, parent)

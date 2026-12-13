@@ -190,7 +190,7 @@ use crate::trap::{self, EntryHw, Privilege};
 use crate::traps::return_to_kernel;
 use crate::traps::{arch_call, handle_ring0, isr_handler_ring1, guest_trap, Outcome};
 fn toggle_mode_if_needed(regs: &Regs, is_long: bool) -> bool {
-    let current = paging::cpu_mode();
+    let current = paging::cpu().mode;
     debug_assert_eq!(
         is_long,
         crate::paging::mode_geometry_core(current).is_long,

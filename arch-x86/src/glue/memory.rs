@@ -132,6 +132,6 @@ pub(crate) fn release_page(page: u64) {
 /// Physical page-number ceiling imposed by the active x86 paging mode/CPU.
 pub fn physical_page_limit() -> u64 {
     use crate::glue::paging::{self, CpuMode, PAGE_SIZE};
-    if paging::cpu_mode() == CpuMode::Legacy { return (1u64 << 32) / PAGE_SIZE as u64; }
+    if paging::cpu().mode == CpuMode::Legacy { return (1u64 << 32) / PAGE_SIZE as u64; }
     (1u64 << crate::x86::cpu_capabilities().physical_address_bits()) / PAGE_SIZE as u64
 }
