@@ -153,17 +153,16 @@ pub mod arch_call {
 // They are a distinct phase of trap handling: do not let fat LTO reserve that
 // scratch in the common ISR frame used by every hardware interrupt.
 #[inline(never)]
-pub(crate) fn arch_dispatch<E: paging::Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E], regs: &mut KernelCall) -> CallOutcome {
-    let cpu = &mut core.paging;
+pub(crate) fn arch_dispatch<E: paging::Entry>(core: &mut crate::core_state::Core<E>, regs: &mut KernelCall) -> CallOutcome {
     match regs.rax {
-        arch_call::REARRANGE_MAPPINGS => crate::mapping::rearrange_mappings(cpu, entries, unsafe { &mut *(regs.rdx as *mut crate::mapping::Rearrange) }),
-        arch_call::EDIT_MAPPINGS => crate::mapping::edit_mappings(cpu, entries, unsafe { &mut *(regs.rdx as *mut crate::mapping::Edit) }),
-        arch_call::READ_MAPPINGS => crate::mapping::read_mappings(cpu, entries, unsafe { &mut *(regs.rdx as *mut crate::mapping::Read) }),
-        arch_call::REPLACE_MAPPINGS => crate::mapping::replace_mappings(cpu, entries, unsafe { &mut *(regs.rdx as *mut crate::mapping::Replace) }),
-        arch_call::FILL_MAPPINGS => crate::mapping::fill_mappings(cpu, entries, unsafe { &mut *(regs.rdx as *mut crate::mapping::Fill) }),
-        arch_call::READ_MAPPING_RUN => crate::mapping::read_mapping_run(cpu, entries, unsafe { &mut *(regs.rdx as *mut crate::mapping::ReadRun) }),
-        arch_call::REFRESH_KERNEL => { paging::refresh_kernel_mappings_for(cpu, entries); x86::flush_tlb(); }
-        arch_call::ENSURE_IPC => crate::fixed_pages::ensure_ipc(cpu, entries),
+        arch_call::REARRANGE_MAPPINGS => crate::mapping::rearrange_mappings(core.paging_mut(), unsafe { &mut *(regs.rdx as *mut crate::mapping::Rearrange) }),
+        arch_call::EDIT_MAPPINGS => crate::mapping::edit_mappings(core.paging_mut(), unsafe { &mut *(regs.rdx as *mut crate::mapping::Edit) }),
+        arch_call::READ_MAPPINGS => crate::mapping::read_mappings(core.paging_mut(), unsafe { &mut *(regs.rdx as *mut crate::mapping::Read) }),
+        arch_call::REPLACE_MAPPINGS => crate::mapping::replace_mappings(core.paging_mut(), unsafe { &mut *(regs.rdx as *mut crate::mapping::Replace) }),
+        arch_call::FILL_MAPPINGS => crate::mapping::fill_mappings(core.paging_mut(), unsafe { &mut *(regs.rdx as *mut crate::mapping::Fill) }),
+        arch_call::READ_MAPPING_RUN => crate::mapping::read_mapping_run(core.paging_mut(), unsafe { &mut *(regs.rdx as *mut crate::mapping::ReadRun) }),
+        arch_call::REFRESH_KERNEL => { paging::refresh_kernel_mappings_for(core.paging_mut()); x86::flush_tlb(); }
+        arch_call::ENSURE_IPC => crate::fixed_pages::ensure_ipc(core.paging_mut()),
         arch_call::SUPPLY_PAGES => {
             let req = unsafe { &mut *(regs.rdx as u32 as *mut (arch_abi::page_supply::PageInput, usize)) };
             let (needed, unused) = crate::memory::supply_pages_e::<E>(core::mem::take(&mut req.0));
@@ -172,7 +171,7 @@ pub(crate) fn arch_dispatch<E: paging::Entry>(core: &mut crate::core_state::Core
         }
         arch_call::TRANSFER_MEM => {
             let request = unsafe { &mut *(regs.rdx as u32 as *mut crate::high_paging::Request) };
-            request.result = crate::high_paging::request(cpu, entries, request);
+            request.result = crate::high_paging::request(core.paging_mut(), request);
         }
         arch_call::EXECUTE => {
             if has_pending_irqs() {
@@ -182,17 +181,17 @@ pub(crate) fn arch_dispatch<E: paging::Entry>(core: &mut crate::core_state::Core
                 regs.rcx = (extra >> 32) as u32 as u64;
                 return CallOutcome::Complete;
             }
-            crate::fixed_pages::ensure(cpu, entries);
+            crate::fixed_pages::ensure(core.paging_mut());
             return CallOutcome::Execute;
         },
         arch_call::ACTIVATE => unsafe {
-            (&mut *(regs.rdx as *mut paging::AddressSpace)).swap_and_activate(cpu, entries);
+            (&mut *(regs.rdx as *mut paging::AddressSpace)).swap_and_activate(core.paging_mut());
         },
         arch_call::SWITCH_FX => {
             let fx = regs.rdx as u32 as *mut crate::x86::FxState;
             let mut tmp = crate::x86::FxState::zeroed();
-            tmp.save_for(cpu);
-            unsafe { (*fx).restore_for(cpu); }
+            tmp.save_for(&core.paging);
+            unsafe { (*fx).restore_for(&core.paging); }
             unsafe { *fx = tmp; }
         }
         // FORK: EDX=child_root out. COW fork and fill the caller's root.
@@ -205,19 +204,19 @@ pub(crate) fn arch_dispatch<E: paging::Entry>(core: &mut crate::core_state::Core
             // 3 KiB interrupt-stack temporary after fat LTO.
             unsafe {
                 child_root.write_bytes(0, 1);
-                paging::fork_current(cpu, entries, &mut *child_root);
+                paging::fork_current(core.paging_mut(), &mut *child_root);
             }
         }
-        arch_call::CLEAN => paging::free_user_pages(cpu, entries),
-        arch_call::RELEASE_HEAP => paging::release_heap_pages(entries, regs.rdx as usize, regs.rcx as usize),
+        arch_call::CLEAN => paging::free_user_pages(core.paging_mut()),
+        arch_call::RELEASE_HEAP => paging::release_heap_pages(core.paging_mut(), regs.rdx as usize, regs.rcx as usize),
         arch_call::UNMAP_KERNEL_IMAGE => {
-            paging::unmap_kernel_image_pages_for(entries, regs.rdx as usize, regs.rcx as usize);
+            paging::unmap_kernel_image_pages_for(core.paging_mut(), regs.rdx as usize, regs.rcx as usize);
         }
         arch_call::LOAD_LDT => {
             crate::glue::descriptors::load_ldt(regs.rdx as u32, regs.rcx as u32);
         }
         arch_call::FRAME_OPERATION => {
-            crate::frames::handle(cpu, entries, unsafe { &mut *(regs.rdx as *mut crate::frames::Request) });
+            crate::frames::handle(core.paging_mut(), unsafe { &mut *(regs.rdx as *mut crate::frames::Request) });
         }
         arch_call::MAP_KERNEL_PHYSICAL => {
             let vpage_start = regs.rdx as usize;
@@ -232,7 +231,7 @@ pub(crate) fn arch_dispatch<E: paging::Entry>(core: &mut crate::core_state::Core
             // RetroosPaging/KernelHalf.lean).
             assert!(crate::paging::ring1_window(vpage_start, num_pages),
                 "MAP_KERNEL_PHYSICAL outside the ring-1 physical windows");
-            paging::map_kernel_physical(cpu, entries, vpage_start, num_pages, ppage_start, mode);
+            paging::map_kernel_physical(core.paging_mut(), vpage_start, num_pages, ppage_start, mode);
         }
         // HALT: the ring-1 kernel cannot `hlt` (CPL-0-only, #GPs); panic and
         // shutdown funnel here to die quietly at ring 0.
@@ -323,7 +322,7 @@ fn reflect_softint(regs: &mut Regs, vector: u8, advance_ip: bool) {
 
 /// Dispatch a guest trap over canonical registers via the single-step pure
 /// router [`trap::route_guest_trap`].
-pub(crate) fn guest_trap<E: paging::Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E], regs: &mut Regs) -> Outcome {
+pub(crate) fn guest_trap<E: paging::Entry>(core: &mut crate::core_state::Core<E>, regs: &mut Regs) -> Outcome {
     match trap::route_guest_trap(regs.int_num, regs.mode(), regs.err_code, regs.frame.rflags, trap::flat_code(regs)) {
         GuestTrapAction::HardwareIrq(v) => {
             ack_and_queue_irq(v);
@@ -333,11 +332,11 @@ pub(crate) fn guest_trap<E: paging::Entry>(core: &mut crate::core_state::CoreSta
         GuestTrapAction::Syscall => Outcome::ReturnToKernel(KE::Syscall, 0),
         GuestTrapAction::PageFault => {
             assert!(crate::memory::can_fault(), "guest page fault without reserved backing");
-            if try_handle_page_fault(core, entries, regs.err_code, regs.is_vm86() || regs.frame.cs & 4 != 0).is_some() {
+            if try_handle_page_fault(core, regs.err_code, regs.is_vm86() || regs.frame.cs & 4 != 0).is_some() {
                 return Outcome::Resume;
             }
             let addr = x86::read_cr2_full_for(&core.paging);
-            if try_reflect_user_pf(core, entries, regs, addr) {
+            if try_reflect_user_pf(core, regs, addr) {
                 return Outcome::Resume;
             }
             regs.cr2 = addr;
@@ -406,15 +405,15 @@ pub(crate) fn isr_handler_ring1(regs: &mut Regs) {
 // =============================================================================
 
 /// Try to handle a page fault via [`trap::route_page_fault`].
-fn try_handle_page_fault<E: paging::Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E], error: u64, legacy_mode: bool) -> Option<()> {
+fn try_handle_page_fault<E: paging::Entry>(core: &mut crate::core_state::Core<E>, error: u64, legacy_mode: bool) -> Option<()> {
     let _paging = paging::PagingGuard::lock();
     let _sample = crate::exec_profile::FaultSample::start(true);
-    let cpu = &mut core.paging;
+    let cpu = core.paging_mut();
     let address = x86::read_cr2_full_for(cpu);
     match trap::route_page_fault(address, error, legacy_mode, crate::high_paging::START) {
         PfRoute::Unhandled => None,
-        PfRoute::High => crate::high_paging::fault(cpu, entries, address, error).then_some(()),
-        PfRoute::Low => paging::handle_low_pf(cpu, entries, address as usize, error, legacy_mode).then_some(()),
+        PfRoute::High => crate::high_paging::fault(cpu, address, error).then_some(()),
+        PfRoute::Low => paging::handle_low_pf(cpu, address as usize, error, legacy_mode).then_some(()),
     }
 }
 
@@ -433,7 +432,7 @@ pub(crate) fn handle_ring0(int_num: u64, error: u64, cs: u64, eip: u64) {
     }
 }
 
-fn try_reflect_user_pf<E: paging::Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E], regs: &mut Regs, addr: u64) -> bool {
+fn try_reflect_user_pf<E: paging::Entry>(core: &mut crate::core_state::Core<E>, regs: &mut Regs, addr: u64) -> bool {
     let Some((entry_eip, ctx_va, stack_top, range_start, range_end, _)) = core.user_pf_handler else {
         return false;
     };
@@ -451,8 +450,7 @@ fn try_reflect_user_pf<E: paging::Entry>(core: &mut crate::core_state::CoreState
     user_regs.cr2 = addr;
     user_regs.err_code = regs.err_code;
     if !crate::high_paging::copy_user_bytes(
-        &mut core.paging,
-        entries,
+        core.paging_mut(),
         u64::from(ctx_va),
         (&user_regs as *const Regs).cast_mut().cast(),
         core::mem::size_of::<Regs>(),
