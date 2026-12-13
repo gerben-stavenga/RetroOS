@@ -3,9 +3,18 @@
 # Run this after adding/removing crates or changing dependencies
 
 set -e
-bazelisk run @rules_rust//tools/rust_analyzer:gen_rust_project \
-    --platforms=@platforms//host \
-    -- //kernel:kernel //lib:lib //boot:boot
+BAZEL="${BAZEL:-$(command -v bazelisk || command -v bazel)}"
+"$BAZEL" run @rules_rust//tools/rust_analyzer:gen_rust_project \
+    --config=host -- \
+    --bazel "$BAZEL" --config=host \
+    //arch-abi:arch-abi //arch-abi:arch_abi_test_host \
+    //arch-x86:arch-x86 //arch-x86:boot_mem_test_host //arch-x86:entry_frame_test_host \
+    //arch-metal:arch-metal //arch-metal:smp_example //arch-metal:physical_memory \
+    //arch-interp:vm_abi //arch-interp:arch-interp //arch-interp:arch-interp-kvm \
+    //arch-interp/supervisor:vm_supervisor \
+    //kernel:kernel //kernel:retroos-host-kvm \
+    //lib:lib //lib/dos:all //lib/linux:all //lib/wine:all \
+    //boot:boot //ext4:all //klog:all //play:all
 
 # Workaround for the ongoing rules_rust rust-analyzer sysroot issue:
 # https://github.com/bazelbuild/rules_rust/issues/3985
