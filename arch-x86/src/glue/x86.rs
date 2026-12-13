@@ -95,7 +95,7 @@ pub unsafe fn init_cpu_capabilities(bsp: bool) {
         CpuFrequency { base_mhz: base & 0xffff, max_mhz: max & 0xffff, bus_mhz: bus & 0xffff }
     });
     let detected = CpuCapabilities { features, physical_bits: physical_bits.clamp(32, 52), family, vendor, tsc_ratio, frequency };
-    unsafe { (*crate::glue::core_state::ptr()).apic_id = probe_apic_id(max, basic); }
+    unsafe { (*crate::glue::core_ptr()).apic_id = probe_apic_id(max, basic); }
     if bsp {
         assert!(!CAPABILITIES_READY.load(Ordering::Relaxed), "CPU capabilities already initialized");
         unsafe { *CPU_CAPABILITIES.get() = Some(detected); }
@@ -196,13 +196,13 @@ pub fn fpu_pop() {
 /// Capture the current (just-initialized) FPU state as the template for new
 /// threads. Call once, immediately after `fninit`, during host bring-up.
 pub(crate) fn capture_clean_fx_template() {
-    unsafe { (*crate::glue::core_state::ptr()).clean_fx.save(); }
+    unsafe { (*crate::glue::core_ptr()).clean_fx.save(); }
 }
 
 /// Return a copy of the clean FPU template for initializing a new thread's
 /// save area.
 pub fn clean_fx_template() -> FxState {
-    unsafe { (*crate::glue::core_state::ptr()).clean_fx }
+    unsafe { (*crate::glue::core_ptr()).clean_fx }
 }
 
 /// Read CR0 register
@@ -390,7 +390,7 @@ fn raw_cpuid(leaf: u32, subleaf: u32) -> (u32, u32, u32, u32) {
 /// Hardware APIC ID captured during this core's initialization.
 /// IDs may be sparse; this is neither a dense core index nor a BSP indicator.
 pub fn current_apic_id() -> Option<u32> {
-    unsafe { (*crate::glue::core_state::ptr()).apic_id }
+    unsafe { (*crate::glue::core_ptr()).apic_id }
 }
 
 fn probe_apic_id(max: u32, basic: (u32, u32, u32, u32)) -> Option<u32> {

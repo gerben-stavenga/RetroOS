@@ -5,7 +5,6 @@
 //! `paging`, `pf`, `trap`).
 
 pub mod calls;
-pub(crate) mod core_state;
 pub mod descriptors;
 pub(crate) mod entry;
 pub mod exec_profile;
@@ -18,3 +17,14 @@ pub mod memory;
 pub mod paging;
 pub mod traps;
 pub mod x86;
+
+#[thread_local]
+static CORE: core::cell::UnsafeCell<crate::core_state::CoreState> =
+    core::cell::UnsafeCell::new(crate::core_state::CoreState::new());
+
+/// Raw pointer to the current core's `CoreState`. Callers must project to
+/// disjoint fields (`&raw mut (*core_ptr()).field`) and never create overlapping `&mut`.
+#[inline]
+pub(crate) fn core_ptr() -> *mut crate::core_state::CoreState {
+    CORE.get()
+}

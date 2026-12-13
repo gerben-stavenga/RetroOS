@@ -91,7 +91,7 @@ pub(crate) static TEMP_PAGE: UnsafeCell<RawPage> = UnsafeCell::new(RawPage([0; P
 
 #[inline] pub fn cpu() -> CpuPaging {
     unsafe {
-        let core = crate::glue::core_state::ptr();
+        let core = crate::glue::core_ptr();
         debug_assert!(!(*core).paging_borrowed, "paging::cpu() called while with_cpu holds &mut CpuPaging");
         (*core).paging
     }
@@ -99,9 +99,9 @@ pub(crate) static TEMP_PAGE: UnsafeCell<RawPage> = UnsafeCell::new(RawPage([0; P
 #[inline] pub(crate) fn with_cpu<R>(f: impl FnOnce(&mut CpuPaging) -> R) -> R {
     struct BorrowGuard;
     impl Drop for BorrowGuard {
-        fn drop(&mut self) { unsafe { (*crate::glue::core_state::ptr()).paging_borrowed = false; } }
+        fn drop(&mut self) { unsafe { (*crate::glue::core_ptr()).paging_borrowed = false; } }
     }
-    let core = crate::glue::core_state::ptr();
+    let core = crate::glue::core_ptr();
     unsafe {
         debug_assert!(!core::mem::replace(&mut (*core).paging_borrowed, true), "nested paging::with_cpu borrow");
         let _guard = BorrowGuard;
@@ -119,7 +119,7 @@ pub(crate) struct PagingGuard;
 impl PagingGuard {
     pub(crate) fn lock() -> Self {
         let owner = crate::current_core_id() + 1;
-        let depth = unsafe { &raw mut (*crate::glue::core_state::ptr()).paging_depth };
+        let depth = unsafe { &raw mut (*crate::glue::core_ptr()).paging_depth };
         if unsafe { *depth } == 0 {
             while PAGING_OWNER.compare_exchange(0, owner, Ordering::Acquire, Ordering::Relaxed).is_err() {
                 core::hint::spin_loop();
@@ -131,7 +131,7 @@ impl PagingGuard {
 }
 impl Drop for PagingGuard {
     fn drop(&mut self) {
-        let depth = unsafe { &raw mut (*crate::glue::core_state::ptr()).paging_depth };
+        let depth = unsafe { &raw mut (*crate::glue::core_ptr()).paging_depth };
         let next = unsafe { *depth } - 1;
         unsafe { *depth = next; }
         if next == 0 { PAGING_OWNER.store(0, Ordering::Release); }

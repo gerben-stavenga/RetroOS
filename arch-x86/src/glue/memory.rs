@@ -2,15 +2,15 @@
 use arch_abi::backend::{PageBootstrap, PageSupply, SupplyMemOps};
 use arch_abi::page_supply::{FrameOwnership, PageInput};
 use arch_abi::backend::page_supply_core::{release_page_core, supply_pages_core, take_page_core};
-use crate::glue::{core_state, paging};
+use crate::glue::{core_ptr, paging};
 
 #[inline]
 fn supply() -> *mut PageSupply {
-    unsafe { &raw mut (*core_state::ptr()).supply }
+    unsafe { &raw mut (*core_ptr()).supply }
 }
 #[inline]
 fn input_ptr() -> *mut PageInput {
-    unsafe { &raw mut (*core_state::ptr()).input }
+    unsafe { &raw mut (*core_ptr()).input }
 }
 
 pub(crate) struct SupplyOps<'a>(pub FrameOwnership, pub Option<&'a paging::CpuPaging>);

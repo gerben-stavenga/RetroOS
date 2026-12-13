@@ -22,12 +22,12 @@ pub use crate::trap::IrqController;
 
 #[inline]
 fn regs_ptr() -> *mut Regs {
-    unsafe { &raw mut (*crate::glue::core_state::ptr()).regs }
+    unsafe { &raw mut (*crate::glue::core_ptr()).regs }
 }
 
 #[inline]
 fn execute_regs_ptr() -> *mut *mut Regs {
-    unsafe { &raw mut (*crate::glue::core_state::ptr()).execute_regs }
+    unsafe { &raw mut (*crate::glue::core_ptr()).execute_regs }
 }
 
 pub fn set_execute_regs(regs: *mut Regs) {
@@ -464,7 +464,7 @@ pub(crate) fn handle_ring0(int_num: u64, error: u64, cs: u64, eip: u64) {
 
 #[inline]
 fn user_pf_handler_ptr() -> *mut Option<(u32, u32, u32, u32, u32, u32)> {
-    unsafe { &raw mut (*crate::glue::core_state::ptr()).user_pf_handler }
+    unsafe { &raw mut (*crate::glue::core_ptr()).user_pf_handler }
 }
 
 pub(crate) fn set_user_pf_handler(cfg: Option<(u32, u32, u32, u32, u32, u32)>) {

@@ -2,19 +2,19 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use arch_abi::{ExecutionProfile, ExecutionProfileStage};
-use crate::glue::core_state;
+use crate::glue::core_ptr;
 
 #[inline]
 fn enabled_flag() -> &'static AtomicBool {
-    unsafe { &(*core_state::ptr()).profile_enabled }
+    unsafe { &(*core_ptr()).profile_enabled }
 }
 #[inline]
 fn profile_ptr() -> *mut ExecutionProfile {
-    unsafe { &raw mut (*core_state::ptr()).profile }
+    unsafe { &raw mut (*core_ptr()).profile }
 }
 #[inline]
 fn last_ptr() -> *mut u64 {
-    unsafe { &raw mut (*core_state::ptr()).profile_last }
+    unsafe { &raw mut (*core_ptr()).profile_last }
 }
 
 #[inline]

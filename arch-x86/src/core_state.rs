@@ -1,11 +1,8 @@
-//! Single per-CPU logical state block (`CoreState`).
+//! Pure per-CPU logical state (`CoreState`).
 //!
-//! All logical per-core state lives in one `#[thread_local] static CORE`.
-//! Only hardware-register-addressed pages (`ROOT`, `PML4`, `TEMP_PAGE`,
-//! `SCRATCH`, `GDT`, `TSS32`, `TSS64`, `SYSCALL_STACK`) and IRQ atomics
-//! (`PENDING_IRQS`, `IRQ_CONTROLLER`) remain separate statics.
+//! Zero `unsafe`, zero TLS statics: the `#[thread_local]` cell that stores one
+//! `CoreState` per CPU lives in `glue`.
 
-use core::cell::UnsafeCell;
 use core::sync::atomic::AtomicBool;
 
 use arch_abi::{ExecutionProfile, Regs};
@@ -33,7 +30,7 @@ pub(crate) struct CoreState {
 }
 
 impl CoreState {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             core_id: 0,
             paging: CpuPaging::new(),
@@ -70,14 +67,4 @@ impl CoreState {
             profile_last: 0,
         }
     }
-}
-
-#[thread_local]
-static CORE: UnsafeCell<CoreState> = UnsafeCell::new(CoreState::new());
-
-/// Raw pointer to the current core's `CoreState`. Callers must project to
-/// disjoint fields (`&raw mut (*ptr()).field`) and never create overlapping `&mut`.
-#[inline]
-pub(crate) fn ptr() -> *mut CoreState {
-    CORE.get()
 }

@@ -9,6 +9,7 @@
 #![feature(thread_local)]
 
 // --- Pure, Lean-verified modules (internal) ---
+mod core_state;
 mod descriptors;
 mod mapping_core;
 mod paging;
@@ -36,7 +37,7 @@ pub const MAX_CORES: usize = 64;
 /// Dense, caller-assigned identity. The ELF boot CPU is always zero.
 #[inline]
 pub fn current_core_id() -> u32 {
-    unsafe { (*glue::core_state::ptr()).core_id }
+    unsafe { (*glue::core_ptr()).core_id }
 }
 
 /// Set the current CPU's dense core id during early bring-up.
@@ -46,7 +47,7 @@ pub fn current_core_id() -> u32 {
 #[inline]
 pub unsafe fn set_core_id(core_id: u32) {
     assert!((core_id as usize) < MAX_CORES);
-    unsafe { (*glue::core_state::ptr()).core_id = core_id; }
+    unsafe { (*glue::core_ptr()).core_id = core_id; }
 }
 
 /// Zero page frame the paging bring-up uses.
