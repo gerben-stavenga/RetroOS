@@ -216,7 +216,6 @@ pub(crate) fn write_kernel<E: Entry>(entries: &mut [E], write: crate::paging::Ke
 }
 
 fn physical_page_for(cpu: &CpuPaging, vaddr: usize) -> u64 {
-    let _paging = PagingGuard::lock();
     let idx = vaddr / PAGE_SIZE;
     match entries(cpu) {
         Entries::E32(e) => e[idx].page(),
