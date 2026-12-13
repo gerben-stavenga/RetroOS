@@ -1,7 +1,7 @@
 //! Thin Ring-0 paging hardware shell around `crate::paging`, `crate::pf`, and `boot/paging.rs`.
 
 #[path = "../boot/paging.rs"]
-pub mod boot;
+mod boot;
 pub use boot::*;
 
 use core::cell::{Cell, UnsafeCell};
@@ -548,7 +548,7 @@ pub(crate) fn cow_entry<E: Entry>(cpu: &CpuPaging, mut entries: &mut [E], idx: u
     crate::paging::cow_entry_core(idx, &mut entries);
 }
 
-pub fn free_user_pages() {
+pub(crate) fn free_user_pages() {
     let _paging = PagingGuard::lock();
     crate::high_paging::clean();
     with_entries!(|mut e| {
@@ -578,7 +578,7 @@ pub fn map_kernel_page(vpage: usize, ppage: u64, mode: arch_abi::KernelMapMode) 
     map_kernel_physical(vpage, 1, ppage, mode);
 }
 
-pub fn map_kernel_physical(vpage: usize, count: usize, ppage: u64, mode: arch_abi::KernelMapMode) {
+pub(crate) fn map_kernel_physical(vpage: usize, count: usize, ppage: u64, mode: arch_abi::KernelMapMode) {
     let _paging = PagingGuard::lock();
     assert!(vpage >= 0xc000_0000 / PAGE_SIZE);
     assert!(with_entries!(|cpu, mut e| crate::paging::map_kernel_physical(cpu, &mut e, vpage, count, ppage, mode)),
