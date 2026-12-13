@@ -186,7 +186,7 @@ use super::{CallOutcome, StackFrame};
 use arch_abi::Regs;
 use arch_abi::eflags::{IF_FLAG, TF_FLAG, NT_FLAG, VM_FLAG};
 use crate::core_state::CoreState;
-use crate::glue::{descriptors, paging::{self, Entry32, Entry64, NUM_PAGES, PAGE_TABLE_BASE}, x86};
+use crate::glue::{descriptors, paging::{self, EntriesMut, NUM_PAGES}, x86};
 use crate::trap::{self, EntryHw, Privilege};
 use crate::traps::return_to_kernel;
 use crate::traps::{arch_call, handle_ring0, isr_handler_ring1, guest_trap, Outcome};
@@ -269,10 +269,9 @@ pub unsafe extern "C" fn isr_handler(stack: &mut StackFrame, from_64: bool) -> b
 
     // Single exclusive borrow of `CoreState` + active fixed-length page-table array for the entire Ring-0 transition.
     let core = unsafe { &mut *crate::glue::core_ptr() };
-    let to_64 = if core.paging.is_pae() {
-        run_isr(core, unsafe { &mut *(PAGE_TABLE_BASE as *mut [Entry64; NUM_PAGES]) }, stack, from, raw_int_num, vm86, from_64)
-    } else {
-        run_isr(core, unsafe { &mut *(PAGE_TABLE_BASE as *mut [Entry32; NUM_PAGES]) }, stack, from, raw_int_num, vm86, from_64)
+    let to_64 = match unsafe { paging::entries_mut(core.paging.is_pae()) } {
+        EntriesMut::E32(e) => run_isr(core, e, stack, from, raw_int_num, vm86, from_64),
+        EntriesMut::E64(e) => run_isr(core, e, stack, from, raw_int_num, vm86, from_64),
     };
     unsafe { prepare_espfix(stack, to_64); }
     to_64

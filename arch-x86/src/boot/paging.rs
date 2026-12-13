@@ -115,8 +115,8 @@ fn setup_long_mode_tables_for(cpu: &mut CpuPaging, e: &mut [Entry64; NUM_PAGES])
 
 pub fn setup_long_mode_tables() {
     let cpu = unsafe { &mut (*crate::glue::core_ptr()).paging };
-    if cpu.is_pae() {
-        setup_long_mode_tables_for(cpu, unsafe { &mut *(PAGE_TABLE_BASE as *mut [Entry64; NUM_PAGES]) });
+    if let EntriesMut::E64(e) = unsafe { entries_mut(cpu.is_pae()) } {
+        setup_long_mode_tables_for(cpu, e);
     }
 }
 
@@ -127,29 +127,30 @@ pub fn init_secondary() {
     let pae = crate::x86::read_cr4() & crate::x86::cr4::PAE != 0;
     let cpu = unsafe { &mut (*crate::glue::core_ptr()).paging };
     cpu.mode = if pae { CpuMode::Pae } else { CpuMode::Legacy };
-    if pae {
-        let e = unsafe { &*(PAGE_TABLE_BASE as *const [Entry64; NUM_PAGES]) };
-        let root_page = physical_page_in(e, ROOT.get() as usize);
-        enable_nx(cpu);
-        enable_wc_pat(cpu);
-        let hw_va = (&raw const cpu.hw_pdpt) as usize;
-        let hw_phys = physical_page_in(e, hw_va) * PAGE_SIZE as u64 + (hw_va % PAGE_SIZE) as u64;
-        let pml4_page = physical_page_in(e, PML4.get() as usize);
-        unsafe {
-            register_root::<Entry64>(cpu);
-            let root = ROOT.get().cast::<Entry64>();
-            root.add(3).write(Entry64::new(root_page, true, false));
-            root.add(4).write(Entry64::new(pml4_page, true, false));
-            for i in 0..4 { cpu.hw_pdpt.0[i] = hardware_pdpte(root.add(i).read()); }
-            crate::x86::write_cr3(hw_phys as u32);
+    match unsafe { entries(pae) } {
+        Entries::E64(e) => {
+            let root_page = physical_page_in(e, ROOT.get() as usize);
+            enable_nx(cpu);
+            enable_wc_pat(cpu);
+            let hw_va = (&raw const cpu.hw_pdpt) as usize;
+            let hw_phys = physical_page_in(e, hw_va) * PAGE_SIZE as u64 + (hw_va % PAGE_SIZE) as u64;
+            let pml4_page = physical_page_in(e, PML4.get() as usize);
+            unsafe {
+                register_root::<Entry64>(cpu);
+                let root = ROOT.get().cast::<Entry64>();
+                root.add(3).write(Entry64::new(root_page, true, false));
+                root.add(4).write(Entry64::new(pml4_page, true, false));
+                for i in 0..4 { cpu.hw_pdpt.0[i] = hardware_pdpte(root.add(i).read()); }
+                crate::x86::write_cr3(hw_phys as u32);
+            }
         }
-    } else {
-        let e = unsafe { &*(PAGE_TABLE_BASE as *const [Entry32; NUM_PAGES]) };
-        let root_page = physical_page_in(e, ROOT.get() as usize);
-        unsafe {
-            register_root::<Entry32>(cpu);
-            ROOT.get().cast::<Entry32>().add(768).write(Entry32::new(root_page, true, false));
-            crate::x86::write_cr3((root_page * PAGE_SIZE as u64) as u32);
+        Entries::E32(e) => {
+            let root_page = physical_page_in(e, ROOT.get() as usize);
+            unsafe {
+                register_root::<Entry32>(cpu);
+                ROOT.get().cast::<Entry32>().add(768).write(Entry32::new(root_page, true, false));
+                crate::x86::write_cr3((root_page * PAGE_SIZE as u64) as u32);
+            }
         }
     }
 }
@@ -169,36 +170,37 @@ fn remove_identity_mapping<E: Entry>(cpu: &mut CpuPaging, entries: &mut [E; NUM_
 /// - Hardens kernel memory and freezes `heap_end()`
 pub fn finish_setup_paging() {
     let cpu = unsafe { &mut (*crate::glue::core_ptr()).paging };
-    if cpu.is_pae() {
-        let e = unsafe { &mut *(PAGE_TABLE_BASE as *mut [Entry64; NUM_PAGES]) };
-        lib::compact_println!("Paging: PAE (64-bit entries)");
-        let lm = crate::x86::cpu_capabilities().long_mode();
-        if lm {
-            lib::compact_println!("CPU supports Long Mode (64-bit)");
-            setup_long_mode_tables_for(cpu, e);
-            lib::compact_println!("Long mode tables set up");
+    match unsafe { entries_mut(cpu.is_pae()) } {
+        EntriesMut::E64(e) => {
+            lib::compact_println!("Paging: PAE (64-bit entries)");
+            let lm = crate::x86::cpu_capabilities().long_mode();
+            if lm {
+                lib::compact_println!("CPU supports Long Mode (64-bit)");
+                setup_long_mode_tables_for(cpu, e);
+                lib::compact_println!("Long mode tables set up");
+            }
+
+            remove_identity_mapping(cpu, e);
+            lib::compact_println!("Identity mapping removed");
+
+            enable_nx(cpu);
+            if cpu.nx_enabled() {
+                lib::compact_println!("NX (No-Execute) protection enabled");
+            }
+
+            enable_wc_pat(cpu);
+            if cpu.wc_pat_enabled() {
+                lib::compact_println!("PAT: Write-Combining slot enabled (framebuffer)");
+            }
+
+            harden_kernel(cpu, e);
+            crate::x86::flush_tlb();
         }
-
-        remove_identity_mapping(cpu, e);
-        lib::compact_println!("Identity mapping removed");
-
-        enable_nx(cpu);
-        if cpu.nx_enabled() {
-            lib::compact_println!("NX (No-Execute) protection enabled");
+        EntriesMut::E32(e) => {
+            lib::compact_println!("Paging: Legacy (32-bit)");
+            remove_identity_mapping(cpu, e);
+            harden_kernel(cpu, e);
         }
-
-        enable_wc_pat(cpu);
-        if cpu.wc_pat_enabled() {
-            lib::compact_println!("PAT: Write-Combining slot enabled (framebuffer)");
-        }
-
-        harden_kernel(cpu, e);
-        crate::x86::flush_tlb();
-    } else {
-        let e = unsafe { &mut *(PAGE_TABLE_BASE as *mut [Entry32; NUM_PAGES]) };
-        lib::compact_println!("Paging: Legacy (32-bit)");
-        remove_identity_mapping(cpu, e);
-        harden_kernel(cpu, e);
     }
     HEAP_LIMIT_FROZEN.store(true, core::sync::atomic::Ordering::Release);
 }
@@ -378,10 +380,9 @@ pub fn read_boot_physical(mut physical: u64, mut out: &mut [u8]) -> bool {
     while !out.is_empty() {
         let count = out.len().min(PAGE_SIZE - (physical as usize & 4095));
         let cpu = unsafe { &(*crate::glue::core_ptr()).paging };
-        let ok = if cpu.is_pae() {
-            copy(unsafe { &mut *(PAGE_TABLE_BASE as *mut [Entry64; NUM_PAGES]) }, physical, &mut out[..count])
-        } else {
-            copy(unsafe { &mut *(PAGE_TABLE_BASE as *mut [Entry32; NUM_PAGES]) }, physical, &mut out[..count])
+        let ok = match unsafe { entries_mut(cpu.is_pae()) } {
+            EntriesMut::E32(e) => copy(e, physical, &mut out[..count]),
+            EntriesMut::E64(e) => copy(e, physical, &mut out[..count]),
         };
         if !ok { return false; }
         physical += count as u64;
@@ -410,10 +411,9 @@ pub fn map_boot_mmio(va: usize, phys: u64) -> bool {
         true
     }
     let cpu = unsafe { &mut (*crate::glue::core_ptr()).paging };
-    let mapped = if cpu.is_pae() {
-        map(cpu, unsafe { &mut *(PAGE_TABLE_BASE as *mut [Entry64; NUM_PAGES]) }, va, phys)
-    } else {
-        map(cpu, unsafe { &mut *(PAGE_TABLE_BASE as *mut [Entry32; NUM_PAGES]) }, va, phys)
+    let mapped = match unsafe { entries_mut(cpu.is_pae()) } {
+        EntriesMut::E32(e) => map(cpu, e, va, phys),
+        EntriesMut::E64(e) => map(cpu, e, va, phys),
     };
     if mapped { flush_tlb(); }
     mapped

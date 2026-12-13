@@ -11,10 +11,9 @@ fn invoke(operation: u32, frame: u64, address: usize, flags: u32) -> u64 {
 fn dispatch(request: &mut Request) {
     if crate::x86::cpl() == 0 {
         let cpu = unsafe { &mut (*crate::glue::core_ptr()).paging };
-        if cpu.is_pae() {
-            handle(cpu, unsafe { &mut *(paging::PAGE_TABLE_BASE as *mut [paging::Entry64; paging::NUM_PAGES]) }, request);
-        } else {
-            handle(cpu, unsafe { &mut *(paging::PAGE_TABLE_BASE as *mut [paging::Entry32; paging::NUM_PAGES]) }, request);
+        match unsafe { paging::entries_mut(cpu.is_pae()) } {
+            paging::EntriesMut::E32(e) => handle(cpu, e, request),
+            paging::EntriesMut::E64(e) => handle(cpu, e, request),
         }
     }
     else { unsafe { crate::calls::trap(crate::arch_call::FRAME_OPERATION as u32, request as *mut Request as u32, 0, 0, 0); } }

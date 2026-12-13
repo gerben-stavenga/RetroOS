@@ -98,10 +98,9 @@ pub(crate) fn supply_pages_in<E: paging::Entry>(entries: &mut [E], mut pages: Pa
 pub fn supply_pages(mut pages: PageInput) -> (usize, PageInput) {
     if crate::x86::cpl() == 0 {
         let cpu = unsafe { &(*core_ptr()).paging };
-        return if cpu.is_pae() {
-            supply_pages_in(unsafe { &mut *(paging::PAGE_TABLE_BASE as *mut [paging::Entry64; paging::NUM_PAGES]) }, pages)
-        } else {
-            supply_pages_in(unsafe { &mut *(paging::PAGE_TABLE_BASE as *mut [paging::Entry32; paging::NUM_PAGES]) }, pages)
+        return match unsafe { paging::entries_mut(cpu.is_pae()) } {
+            paging::EntriesMut::E32(e) => supply_pages_in(e, pages),
+            paging::EntriesMut::E64(e) => supply_pages_in(e, pages),
         };
     }
     let state = unsafe { &mut *supply() };
