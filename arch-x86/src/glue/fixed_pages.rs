@@ -71,25 +71,25 @@ pub fn ipc_alias_va() -> usize {
     scratch_alias_va() + 2 * PAGE_SIZE
 }
 
-fn static_frame(va: usize) -> PhysicalFrame {
-    PhysicalFrame::new(paging::physical_page(va)).expect("arch static frame")
+fn static_frame(cpu: &paging::CpuPaging, va: usize) -> PhysicalFrame {
+    PhysicalFrame::new(paging::physical_page_for(cpu, va)).expect("arch static frame")
 }
 
-fn landing_entry(page: usize) -> PageEntry {
-    let frame = static_frame((&raw const LANDING) as usize + page * PAGE_SIZE);
+fn landing_entry(cpu: &paging::CpuPaging, page: usize) -> PageEntry {
+    let frame = static_frame(cpu, (&raw const LANDING) as usize + page * PAGE_SIZE);
     PageEntry::ReadOnly(Mapping { backing: Backing::Borrowed(frame), attributes: Attributes::EXECUTABLE })
 }
 
 /// Ensure the active address space has a private owned 4 KiB IPC page at
 /// `IPC_VA` (funded from the caller's supplied `PageInput`, never `FaultGuard`)
 /// and alias it into the current core's `ipc_alias_va()` slot.
-pub(crate) fn ensure_ipc() {
+pub(crate) fn ensure_ipc(cpu: &mut paging::CpuPaging) {
     let _paging = paging::PagingGuard::lock();
-    let changed = paging::with_cpu(|cpu| match paging::entries(cpu) {
+    let changed = match paging::entries(cpu) {
         Entries::E32(e) => ensure_ipc_in(cpu, e),
         Entries::E64(e) => ensure_ipc_in(cpu, e),
-    });
-    if changed { paging::flush_tlb(); }
+    };
+    if changed { paging::flush_tlb_for(cpu); }
 }
 
 fn ensure_ipc_in<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E]) -> bool {
@@ -134,13 +134,13 @@ fn ensure_ipc_in<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E]) -> bo
 /// Make sure the active address space has the fixed pages (with private owned
 /// `SCRATCH_VA` and `VCPU_VA` frames) and sync the current core's kernel alias
 /// slots to them.
-pub(crate) fn ensure() {
+pub(crate) fn ensure(cpu: &mut paging::CpuPaging) {
     let _paging = paging::PagingGuard::lock();
-    let installed = paging::with_cpu(|cpu| match paging::entries(cpu) {
+    let installed = match paging::entries(cpu) {
         Entries::E32(e) => ensure_in(cpu, e),
         Entries::E64(e) => ensure_in(cpu, e),
-    });
-    if installed { paging::flush_tlb(); }
+    };
+    if installed { paging::flush_tlb_for(cpu); }
 }
 
 fn index(va: u64) -> usize { va as usize / PAGE_SIZE }
@@ -188,7 +188,7 @@ fn sync_kernel_alias<E: Entry>(entries: &mut [E], alias_va: usize, phys_frame: u
 }
 
 pub(crate) fn ensure_in<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E]) -> bool {
-    let first = crate::mapping::encode::<E>(cpu, page(LANDING_VA), landing_entry(0)).expect("landing entry");
+    let first = crate::mapping::encode::<E>(cpu, page(LANDING_VA), landing_entry(cpu, 0)).expect("landing entry");
     // The CPU sets Accessed (and could set Dirty) in the entry once ring 3
     // runs the landing code, so compare everything else.
     const CPU_SET: u64 = crate::paging::flags::ACCESSED | crate::paging::flags::DIRTY;
@@ -202,7 +202,7 @@ pub(crate) fn ensure_in<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E]
         let _reserve = crate::memory::FaultGuard::enter();
         for p in 0..LANDING_PAGES {
             let va = LANDING_VA + (p * PAGE_SIZE) as u64;
-            let entry = crate::mapping::encode::<E>(cpu, page(va), landing_entry(p)).expect("landing entry");
+            let entry = crate::mapping::encode::<E>(cpu, page(va), landing_entry(cpu, p)).expect("landing entry");
             install(cpu, entries, va, entry);
         }
         let table = fresh_frame(entries, &landing::DEFAULT_TABLE);
@@ -280,7 +280,7 @@ fn install<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E], va: u64, en
 
 /// A reserve page holding `contents`, written through the temporary window.
 fn fresh_frame<E: Entry>(entries: &mut [E], contents: &[u8; PAGE_SIZE]) -> PhysicalFrame {
-    let frame = crate::memory::take_page().expect("fault reserve covers the fixed pages");
+    let frame = crate::memory::take_page_e::<E>().expect("fault reserve covers the fixed pages");
     let saved = paging::temp_swap_in(entries, frame);
     unsafe { core::ptr::copy_nonoverlapping(contents.as_ptr(), paging::TEMP_PAGE.get().cast::<u8>(), PAGE_SIZE); }
     let _ = paging::temp_swap_in(entries, saved);

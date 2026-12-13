@@ -137,9 +137,9 @@ impl FxState {
 
     /// Save the live FPU/SSE state into this area.
     #[inline]
-    pub fn save(&mut self) {
+    pub(crate) fn save_for(&mut self, cpu: &crate::glue::paging::CpuPaging) {
         unsafe {
-            if crate::glue::paging::cpu().mode == crate::glue::paging::CpuMode::Compat {
+            if cpu.mode == crate::glue::paging::CpuMode::Compat {
                 // Compatibility-mode FXSAVE omits XMM8..15 even when the
                 // outgoing application ran in 64-bit mode.
                 save_fx_long_mode(self);
@@ -151,11 +151,15 @@ impl FxState {
         }
     }
 
+    pub fn save(&mut self) {
+        self.save_for(&crate::glue::paging::cpu());
+    }
+
     /// Restore the FPU/SSE state from this area.
     #[inline]
-    pub fn restore(&self) {
+    pub(crate) fn restore_for(&self, cpu: &crate::glue::paging::CpuPaging) {
         unsafe {
-            if crate::glue::paging::cpu().mode == crate::glue::paging::CpuMode::Compat {
+            if cpu.mode == crate::glue::paging::CpuMode::Compat {
                 restore_fx_long_mode(self);
             } else if has_fxsr() {
                 asm!("fxrstor [{}]", in(reg) self as *const _ as *const u8, options(nostack));
@@ -163,6 +167,10 @@ impl FxState {
                 asm!("frstor [{}]", in(reg) self as *const _ as *const u8, options(nostack));
             }
         }
+    }
+
+    pub fn restore(&self) {
+        self.restore_for(&crate::glue::paging::cpu());
     }
 }
 
@@ -238,11 +246,15 @@ pub(crate) fn read_cr2() -> u32 {
 }
 
 /// Full fault address, including while Rust runs in compatibility mode.
-pub(crate) fn read_cr2_full() -> u64 {
+pub(crate) fn read_cr2_full_for(cpu: &crate::glue::paging::CpuPaging) -> u64 {
     unsafe extern "C" { fn read_cr2_long_mode() -> u64; }
-    if crate::glue::paging::cpu().mode == crate::glue::paging::CpuMode::Compat {
+    if cpu.mode == crate::glue::paging::CpuMode::Compat {
         unsafe { read_cr2_long_mode() }
     } else { read_cr2() as u64 }
+}
+
+pub(crate) fn read_cr2_full() -> u64 {
+    read_cr2_full_for(&crate::glue::paging::cpu())
 }
 
 /// Read CR3 register (page directory base)

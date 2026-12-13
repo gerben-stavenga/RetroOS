@@ -190,25 +190,27 @@ use crate::trap::{self, EntryHw, Privilege};
 use crate::traps::return_to_kernel;
 use crate::traps::{arch_call, handle_ring0, isr_handler_ring1, guest_trap, Outcome};
 fn toggle_mode_if_needed(regs: &Regs, is_long: bool) -> bool {
-    let current = paging::cpu().mode;
-    debug_assert_eq!(
-        is_long,
-        crate::paging::mode_geometry_core(current).is_long,
-        "entry wrapper mode desynced from CPU_MODE"
-    );
-    let want_64 = regs.mode() == arch_abi::UserMode::Mode64;
-    let is_vm86 = regs.is_vm86();
-    let decision = crate::paging::decide_mode_toggle_core(current, want_64, is_vm86)
-        .expect("impossible mode transition for active CPU paging mode");
-    if !decision.need_toggle {
-        return decision.to_64;
-    }
-    paging::with_cpu(paging::sync_hw_pdpt);
-    x86::flush_tlb();
-    let saved = paging::ensure_trampoline_mapped();
-    crate::glue::descriptors::toggle_mode(paging::toggle_cr3(decision.to_64));
-    paging::clear_trampoline(saved);
-    decision.to_64
+    paging::with_cpu(|cpu| {
+        let current = cpu.mode;
+        debug_assert_eq!(
+            is_long,
+            crate::paging::mode_geometry_core(current).is_long,
+            "entry wrapper mode desynced from CPU_MODE"
+        );
+        let want_64 = regs.mode() == arch_abi::UserMode::Mode64;
+        let is_vm86 = regs.is_vm86();
+        let decision = crate::paging::decide_mode_toggle_core(current, want_64, is_vm86)
+            .expect("impossible mode transition for active CPU paging mode");
+        if !decision.need_toggle {
+            return decision.to_64;
+        }
+        paging::flush_tlb_for(cpu);
+        let saved = paging::ensure_trampoline_mapped(cpu);
+        let new_cr3 = paging::toggle_cr3(cpu, decision.to_64);
+        crate::glue::descriptors::toggle_mode(cpu, new_cr3);
+        paging::clear_trampoline(cpu, saved);
+        decision.to_64
+    })
 }
 
 /// Main interrupt service routine.
