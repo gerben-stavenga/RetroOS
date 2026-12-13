@@ -143,33 +143,52 @@ impl FrameLayout {
 /// - `PERMANENT_SHARED` (`RefCount::MAX`): saturated/pinned (like `zero_page`)
 #[derive(Clone, Copy)]
 pub struct FrameOwnership {
-    pub regions: *const FrameRegion,
-    pub regions_len: usize,
-    pub counts: *mut u8,
-    pub active: usize,
+    regions: &'static [FrameRegion],
+    counts: &'static [AtomicRefCount],
     pub zero_page: u64,
 }
-// Copies only carry addresses. Access requires the caller to uphold the
-// resident-storage contract, and shared counters are accessed atomically.
-unsafe impl Send for FrameOwnership {}
-unsafe impl Sync for FrameOwnership {}
 
 impl FrameOwnership {
+    /// Construct from static region and counter slices.
+    pub const fn from_slices(
+        regions: &'static [FrameRegion],
+        counts: &'static [AtomicRefCount],
+        zero_page: u64,
+    ) -> Self {
+        Self { regions, counts, zero_page }
+    }
+
+    /// Construct from a static region slice and a raw resident counter array.
+    ///
+    /// # Safety
+    /// If `active > 0`, `counts` must be non-null, aligned to `AtomicRefCount`,
+    /// point to `active` zero-initialized `AtomicRefCount` slots, and remain
+    /// resident for `'static`.
+    pub unsafe fn from_raw(
+        regions: &'static [FrameRegion],
+        counts: *mut u8,
+        active: usize,
+        zero_page: u64,
+    ) -> Self {
+        let counts = if active == 0 || counts.is_null() {
+            &[]
+        } else {
+            unsafe { core::slice::from_raw_parts(counts.cast::<AtomicRefCount>(), active) }
+        };
+        Self { regions, counts, zero_page }
+    }
+
     /// Pair the frozen RAM layout with the caller's resident counters.
     ///
     /// # Safety
     /// Counters must be zero-initialized storage of `storage_layout` size and
-    /// alignment and remain resident while copies of this descriptor are in use.
+    /// alignment and remain resident for `'static`.
     pub unsafe fn from_layout(layout: &'static FrameLayout, counts: *mut u8, zero_page: u64) -> Self {
-        let regions = layout.regions();
-        Self {
-            regions: regions.as_ptr(),
-            regions_len: regions.len(),
-            counts,
-            active: layout.frame_count(),
-            zero_page,
-        }
+        unsafe { Self::from_raw(layout.regions(), counts, layout.frame_count(), zero_page) }
     }
+
+    pub const fn regions(&self) -> &'static [FrameRegion] { self.regions }
+    pub const fn counts(&self) -> &'static [AtomicRefCount] { self.counts }
 
     /// Layout of the zero-initialized counter storage supplied at setup.
     pub fn storage_layout(frames: usize) -> core::alloc::Layout {
@@ -182,37 +201,33 @@ impl FrameOwnership {
         core::alloc::Layout::from_size_align(bytes, crate::PAGE_SIZE).unwrap()
     }
 
-    pub const EMPTY: Self = Self { regions: core::ptr::null(), regions_len: 0,
-        counts: core::ptr::null_mut(), active: 0,
-        zero_page: u64::MAX };
-    unsafe fn index(&self, page: u64) -> Option<usize> {
-        if self.regions_len == 0 { return None; }
-        let regions = unsafe { core::slice::from_raw_parts(self.regions, self.regions_len) };
-        let index = region_index(regions, page)?;
-        (index < self.active).then_some(index)
+    pub const EMPTY: Self = Self { regions: &[], counts: &[], zero_page: u64::MAX };
+
+    fn index(&self, page: u64) -> Option<usize> {
+        if self.regions.is_empty() { return None; }
+        let index = region_index(self.regions, page)?;
+        (index < self.counts.len()).then_some(index)
     }
-    unsafe fn count(&self, index: usize) -> Option<&AtomicRefCount> {
-        if self.counts.is_null() { return None; }
-        Some(unsafe { &*self.counts.cast::<AtomicRefCount>().add(index) })
+
+    fn count(&self, index: usize) -> Option<&AtomicRefCount> {
+        self.counts.get(index)
     }
-    /// # Safety
-    /// This descriptor and all referenced storage must be resident and valid.
-    pub unsafe fn references(&self, page: u64) -> RefCount {
+
+    pub fn references(&self, page: u64) -> RefCount {
         let is_zero = page == self.zero_page;
-        let idx = if is_zero { None } else { unsafe { self.index(page) } };
+        let idx = if is_zero { None } else { self.index(page) };
         let stored = match idx {
-            Some(index) => unsafe { self.count(index) }.map_or(0, |c| c.load(Ordering::Acquire)),
+            Some(index) => self.count(index).map_or(0, |c| c.load(Ordering::Acquire)),
             None => 0,
         };
         crate::page_supply_core::refcount_read(idx.is_some(), is_zero, stored)
     }
+
     /// Claim an unowned frame (`0 -> 1`) as exclusively owned.
-    /// # Safety
-    /// Metadata is resident; the caller holds exclusive transfer of an unowned frame.
-    pub unsafe fn acquire(&self, page: u64) {
+    pub fn acquire(&self, page: u64) {
         if page == self.zero_page { return; }
-        let Some(index) = (unsafe { self.index(page) }) else { return; };
-        let Some(count) = (unsafe { self.count(index) }) else { return; };
+        let Some(index) = self.index(page) else { return; };
+        let Some(count) = self.count(index) else { return; };
         let prev = count.swap(1, Ordering::AcqRel);
         assert!(
             crate::page_supply_core::refcount_acquire(prev).is_some(),
@@ -220,29 +235,27 @@ impl FrameOwnership {
             prev,
         );
     }
+
     /// Add one shared reference (`n -> n + 1`, saturating at `PERMANENT_SHARED`).
-    /// # Safety
-    /// Metadata is resident; the caller owns a live reference (`>= 1`) to this page.
-    pub unsafe fn retain(&self, page: u64) -> bool {
+    pub fn retain(&self, page: u64) -> bool {
         if page == self.zero_page { return true; }
-        let Some(index) = (unsafe { self.index(page) }) else { return false; };
-        let Some(count) = (unsafe { self.count(index) }) else { return false; };
+        let Some(index) = self.index(page) else { return false; };
+        let Some(count) = self.count(index) else { return false; };
         let _ = count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
             debug_assert!(old != 0, "retained unowned physical page");
             crate::page_supply_core::refcount_retain(old)
         });
         true
     }
+
     /// Drop one reference (`n -> n - 1`). Returns `true` iff the count reached `0`
     /// and the caller now holds the unowned frame to recycle or return to the pool.
     /// Permanently shared frames (`PERMANENT_SHARED`) behave like `zero_page`
     /// and are never decremented or freed.
-    /// # Safety
-    /// Metadata is resident; the caller owns the reference being released.
-    pub unsafe fn release_shared(&self, page: u64) -> bool {
+    pub fn release_shared(&self, page: u64) -> bool {
         if page == self.zero_page { return false; }
-        let Some(index) = (unsafe { self.index(page) }) else { return false; };
-        let Some(count) = (unsafe { self.count(index) }) else { return true; };
+        let Some(index) = self.index(page) else { return false; };
+        let Some(count) = self.count(index) else { return true; };
         let mut freed = false;
         let _ = count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
             debug_assert!(old != 0, "double-free of physical page");
@@ -255,50 +268,32 @@ impl FrameOwnership {
 
     /// Permanently mark a frame as occupied (e.g. boot/kernel image) so it is
     /// never allocated, decremented, or freed.
-    /// # Safety
-    /// Metadata is resident; called during bootstrap before concurrent allocation.
-    pub unsafe fn pin_occupied(&self, page: u64) {
+    pub fn pin_occupied(&self, page: u64) {
         if page == self.zero_page { return; }
-        let Some(index) = (unsafe { self.index(page) }) else { return; };
-        let Some(count) = (unsafe { self.count(index) }) else { return; };
+        let Some(index) = self.index(page) else { return; };
+        let Some(count) = self.count(index) else { return; };
         count.store(crate::backend::PERMANENT_SHARED, Ordering::Release);
     }
 
     /// Try to claim a free frame slot by packed index (`0 -> 1`).
-    /// # Safety
-    /// Metadata is resident and `index < self.active`.
-    pub unsafe fn try_claim(&self, index: usize) -> bool {
-        if index >= self.active { return false; }
-        let Some(count) = (unsafe { self.count(index) }) else { return false; };
+    pub fn try_claim(&self, index: usize) -> bool {
+        let Some(count) = self.count(index) else { return false; };
         count.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok()
     }
 
     /// Count how many tracked frames are currently free (`refcount == 0`).
-    /// # Safety
-    /// Metadata is resident.
-    pub unsafe fn count_free(&self) -> usize {
-        if self.counts.is_null() { return 0; }
-        let mut free = 0usize;
-        for index in 0..self.active {
-            if let Some(count) = unsafe { self.count(index) }
-                && count.load(Ordering::Acquire) == 0
-            {
-                free += 1;
-            }
-        }
-        free
+    pub fn count_free(&self) -> usize {
+        self.counts.iter().filter(|c| c.load(Ordering::Acquire) == 0).count()
     }
 
     /// Release one shared reference, or keep `1` when this was the last owner.
     /// Returns `true` iff the frame was uniquely owned (`1`) and remains at `1`
     /// for recycling into a per-CPU reserve or return batch without becoming
     /// allocatable in `FrameOwnership`.
-    /// # Safety
-    /// Metadata is resident; the caller owns the reference being released.
-    pub unsafe fn release_unless_unique(&self, page: u64) -> bool {
+    pub fn release_unless_unique(&self, page: u64) -> bool {
         if page == self.zero_page { return false; }
-        let Some(index) = (unsafe { self.index(page) }) else { return false; };
-        let Some(count) = (unsafe { self.count(index) }) else { return true; };
+        let Some(index) = self.index(page) else { return false; };
+        let Some(count) = self.count(index) else { return true; };
         let mut unique = false;
         let _ = count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
             debug_assert!(old != 0, "double-free of physical page");
@@ -315,7 +310,6 @@ impl FrameOwnership {
         });
         unique
     }
-
 }
 
 /// One transferable reference to a physical page. The frame number is
@@ -393,90 +387,85 @@ mod tests {
         assert_eq!(layout.index(258), None);
         assert_eq!(layout.index(260), None);
 
-        #[repr(align(4096))]
-        struct Counters([RefCount; crate::PAGE_SIZE]);
-        let mut counters = Counters([0; crate::PAGE_SIZE]);
-        let ownership = unsafe { FrameOwnership::from_layout(layout, counters.0.as_mut_ptr().cast::<u8>(), 0) };
-        assert_eq!(ownership.regions, layout.regions().as_ptr());
-        assert!(!unsafe { ownership.retain(260) });
-        unsafe { ownership.acquire(high + 1) };
-        assert_eq!(unsafe { ownership.references(high + 1) }, 1);
-        assert!(unsafe { ownership.retain(high + 1) });
-        assert_eq!(&counters.0[..expected.len()], &[0, 0, 0, 0, 0, 2]);
+        let counters = std::boxed::Box::leak(
+            std::vec::from_elem(0u32, crate::PAGE_SIZE).into_boxed_slice(),
+        );
+        let ownership = unsafe { FrameOwnership::from_layout(layout, counters.as_mut_ptr().cast::<u8>(), 0) };
+        assert_eq!(ownership.regions().as_ptr(), layout.regions().as_ptr());
+        assert!(!ownership.retain(260));
+        ownership.acquire(high + 1);
+        assert_eq!(ownership.references(high + 1), 1);
+        assert!(ownership.retain(high + 1));
+        let values: std::vec::Vec<RefCount> = ownership.counts()[..expected.len()]
+            .iter()
+            .map(|c| c.load(Ordering::Acquire))
+            .collect();
+        assert_eq!(values, &[0, 0, 0, 0, 0, 2]);
     }
 
     #[test]
     fn concurrent_sharing_preserves_the_exclusive_owner() {
-        let counts: [AtomicRefCount; 64] = core::array::from_fn(|_| AtomicRefCount::new(0));
-        let region = [FrameRegion { first: 256, end: 320, offset: 0 }];
-        let init = FrameOwnership { regions: region.as_ptr(), regions_len: 1,
-            counts: counts.as_ptr().cast_mut().cast::<u8>(), active: 64,
-            zero_page: 0 };
-        unsafe { init.acquire(256) };
+        let counts: &'static [AtomicRefCount] = std::boxed::Box::leak(
+            std::boxed::Box::new(core::array::from_fn::<_, 64, _>(|_| AtomicRefCount::new(0))),
+        );
+        static REGION: [FrameRegion; 1] = [FrameRegion { first: 256, end: 320, offset: 0 }];
+        let init = FrameOwnership::from_slices(&REGION, counts, 0);
+        init.acquire(256);
         std::thread::scope(|scope| {
             for _ in 0..8 {
                 scope.spawn(|| {
-                    let refs = FrameOwnership { regions: region.as_ptr(), regions_len: 1,
-                        counts: counts.as_ptr().cast_mut().cast::<u8>(), active: 64,
-                        zero_page: 0 };
+                    let refs = FrameOwnership::from_slices(&REGION, counts, 0);
                     for _ in 0..1000 {
-                        assert!(unsafe { refs.retain(256) });
-                        assert!(!unsafe { refs.release_shared(256) });
+                        assert!(refs.retain(256));
+                        assert!(!refs.release_shared(256));
                     }
-                    assert_eq!(unsafe { refs.references(0) }, PERMANENT_SHARED);
-                    assert_eq!(unsafe { refs.references(255) }, PERMANENT_SHARED);
+                    assert_eq!(refs.references(0), PERMANENT_SHARED);
+                    assert_eq!(refs.references(255), PERMANENT_SHARED);
                 });
             }
         });
         assert_eq!(counts[0].load(Ordering::Acquire), 1, "one exclusive owner remains");
-        assert!(unsafe { init.release_shared(256) }, "final release frees the frame");
+        assert!(init.release_shared(256), "final release frees the frame");
         assert_eq!(counts[0].load(Ordering::Acquire), 0, "frame is now unowned");
     }
 
     #[test]
     fn refcount_reclaims_after_more_than_255_references() {
-        let counts = [AtomicRefCount::new(0)];
-        let region = [FrameRegion { first: 100, end: 101, offset: 0 }];
-        let refs = FrameOwnership {
-            regions: region.as_ptr(), regions_len: 1,
-            counts: counts.as_ptr().cast_mut().cast::<u8>(),
-            active: 1, zero_page: 0,
-        };
-        unsafe { refs.acquire(100) };
+        let counts: &'static [AtomicRefCount] =
+            std::boxed::Box::leak(std::boxed::Box::new([AtomicRefCount::new(0)]));
+        static REGION: [FrameRegion; 1] = [FrameRegion { first: 100, end: 101, offset: 0 }];
+        let refs = FrameOwnership::from_slices(&REGION, counts, 0);
+        refs.acquire(100);
         for _ in 0..1024 {
-            assert!(unsafe { refs.retain(100) });
+            assert!(refs.retain(100));
         }
-        assert_eq!(unsafe { refs.references(100) }, 1025);
+        assert_eq!(refs.references(100), 1025);
         for _ in 0..1024 {
-            assert!(!unsafe { refs.release_shared(100) });
+            assert!(!refs.release_shared(100));
         }
-        assert!(unsafe { refs.release_shared(100) });
-        assert_eq!(unsafe { refs.references(100) }, 0);
+        assert!(refs.release_shared(100));
+        assert_eq!(refs.references(100), 0);
         assert_eq!(FrameOwnership::storage_layout(1024).size(), crate::PAGE_SIZE);
         assert_eq!(FrameOwnership::storage_layout(1025).size(), 2 * crate::PAGE_SIZE);
     }
 
     #[test]
     fn refcount_saturates_to_permanent_shared() {
-        let counts: [AtomicRefCount; 4] = core::array::from_fn(|_| AtomicRefCount::new(0));
-        let region = [FrameRegion { first: 100, end: 104, offset: 0 }];
-        let refs = FrameOwnership {
-            regions: region.as_ptr(),
-            regions_len: 1,
-            counts: counts.as_ptr().cast_mut().cast::<u8>(),
-            active: 4,
-            zero_page: 0,
-        };
+        let counts: &'static [AtomicRefCount] = std::boxed::Box::leak(
+            std::boxed::Box::new(core::array::from_fn::<_, 4, _>(|_| AtomicRefCount::new(0))),
+        );
+        static REGION: [FrameRegion; 1] = [FrameRegion { first: 100, end: 104, offset: 0 }];
+        let refs = FrameOwnership::from_slices(&REGION, counts, 0);
         // Start just below the permanent-shared sentinel (`MAX - 1`).
         counts[0].store(PERMANENT_SHARED - 1, Ordering::Release);
-        assert_eq!(unsafe { refs.references(100) }, PERMANENT_SHARED - 1);
+        assert_eq!(refs.references(100), PERMANENT_SHARED - 1);
         // One more retain transitions to `PERMANENT_SHARED` (`RefCount::MAX`).
-        assert!(unsafe { refs.retain(100) });
-        assert_eq!(unsafe { refs.references(100) }, PERMANENT_SHARED);
+        assert!(refs.retain(100));
+        assert_eq!(refs.references(100), PERMANENT_SHARED);
         // Further retains and releases are no-ops and never free the frame.
-        assert!(unsafe { refs.retain(100) });
-        assert_eq!(unsafe { refs.references(100) }, PERMANENT_SHARED);
-        assert!(!unsafe { refs.release_shared(100) });
-        assert_eq!(unsafe { refs.references(100) }, PERMANENT_SHARED);
+        assert!(refs.retain(100));
+        assert_eq!(refs.references(100), PERMANENT_SHARED);
+        assert!(!refs.release_shared(100));
+        assert_eq!(refs.references(100), PERMANENT_SHARED);
     }
 }

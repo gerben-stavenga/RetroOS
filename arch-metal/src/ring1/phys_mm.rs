@@ -31,7 +31,7 @@ impl Page {
 
     /// Returns `true` if this `Page` is the sole remaining reference (`refcount == 1`).
     pub fn is_unique(&self) -> bool {
-        with_pool(|pool| unsafe { pool.ownership.references(self.0.get()) == 1 })
+        with_pool(|pool| pool.ownership.references(self.0.get()) == 1)
     }
 
     /// Borrow as an `OwnedPage` for `Install::owned` (which retains its own refcount).
@@ -86,10 +86,10 @@ impl FramePool {
         assert!(total != 0, "firmware supplied no usable RAM");
         for range in occupied {
             for frame in range.start..range.end {
-                unsafe { ownership.pin_occupied(frame); }
+                ownership.pin_occupied(frame);
             }
         }
-        let free = unsafe { ownership.count_free() };
+        let free = ownership.count_free();
         Self {
             layout,
             ownership,
@@ -107,7 +107,7 @@ impl FramePool {
         let start = self.cursor % total;
         for step in 0..total {
             let idx = (start + step) % total;
-            if unsafe { self.ownership.try_claim(idx) } {
+            if self.ownership.try_claim(idx) {
                 self.free_pages -= 1;
                 self.cursor = (idx + 1) % total;
                 return Some(self.layout.frame(idx));
@@ -117,7 +117,7 @@ impl FramePool {
     }
 
     fn release(&mut self, page: u64) {
-        if unsafe { self.ownership.release_shared(page) } {
+        if self.ownership.release_shared(page) {
             self.free_pages += 1;
             if let Some(idx) = self.layout.index(page) {
                 self.cursor = idx;
@@ -137,7 +137,7 @@ impl FramePool {
             if frame >= max_end_frame {
                 break;
             }
-            let is_free = unsafe { self.ownership.references(frame) == 0 };
+            let is_free = self.ownership.references(frame) == 0;
             if !is_free {
                 run_len = 0;
                 continue;
@@ -153,10 +153,10 @@ impl FramePool {
                 // Claim all `count` frames atomically (`0 -> 1`).
                 let mut claimed = 0usize;
                 while claimed < count {
-                    if !unsafe { self.ownership.try_claim(run_start_idx + claimed) } {
+                    if !self.ownership.try_claim(run_start_idx + claimed) {
                         for i in 0..claimed {
                             let f = self.layout.frame(run_start_idx + i);
-                            let _ = unsafe { self.ownership.release_shared(f) };
+                            let _ = self.ownership.release_shared(f);
                         }
                         run_len = 0;
                         break;

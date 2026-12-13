@@ -39,7 +39,7 @@ pub(crate) fn swap(cpu: &paging::CpuPaging, space: &mut AddressSpace) {
     }
 }
 struct HighPagingHw<'a, E: Entry> {
-    cpu: &'a mut paging::CpuPaging,
+    core: &'a mut crate::core_state::CoreState,
     entries: &'a mut [E],
 }
 
@@ -53,21 +53,21 @@ impl<E: Entry> crate::paging::HighTableOps for HighPagingHw<'_, E> {
     #[inline]
     fn write_table(&mut self, frame: u64, index: usize, entry: Entry64) { write(self.entries, frame, index, entry); }
     #[inline]
-    fn alloc_filled_table(&mut self, fill: Entry64) -> Option<u64> { allocate(self.entries, fill).ok() }
+    fn alloc_filled_table(&mut self, fill: Entry64) -> Option<u64> { allocate(self.core, self.entries, fill).ok() }
     #[inline]
-    fn get_ref_count(&self, frame: u64) -> crate::paging::RefCount { crate::memory::get_ref_count(frame) }
+    fn get_ref_count(&self, frame: u64) -> crate::paging::RefCount { crate::memory::get_ref_count(&self.core.supply, frame) }
     #[inline]
-    fn inc_shared_count(&mut self, frame: u64) { crate::memory::inc_shared_count(frame); }
+    fn inc_shared_count(&mut self, frame: u64) { crate::memory::inc_shared_count(&self.core.supply, frame); }
     #[inline]
-    fn release_page(&mut self, frame: u64) { crate::memory::release_page_in(self.entries, frame); }
+    fn release_page(&mut self, frame: u64) { crate::memory::release_page_in(&mut self.core.supply, self.entries, frame); }
     #[inline]
-    fn invalidate_tlb(&mut self) { paging::flush_tlb_for(self.cpu, self.entries); }
+    fn invalidate_tlb(&mut self) { paging::flush_tlb_for(&mut self.core.paging, self.entries); }
 }
 
-pub(crate) fn fork<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E], space: &mut AddressSpace) {
+pub(crate) fn fork<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E], space: &mut AddressSpace) {
     let _paging = paging::PagingGuard::lock();
-    if !cpu.is_pae() { return; }
-    let mut hw = HighPagingHw { cpu, entries };
+    if !core.paging.is_pae() { return; }
+    let mut hw = HighPagingHw { core, entries };
     unsafe { crate::paging::high_fork_core(&mut space.e64[4..259], &mut hw); }
 }
 
@@ -83,28 +83,28 @@ fn read<E: Entry>(entries: &mut [E], page: u64, index: usize) -> Entry64 {
 fn write<E: Entry>(entries: &mut [E], page: u64, index: usize, entry: Entry64) {
     with_frame(entries, page, |p| unsafe { p.cast::<Entry64>().add(index).write_volatile(entry); });
 }
-fn allocate<E: Entry>(entries: &mut [E], fill: Entry64) -> Result<u64, i32> {
-    let page = crate::memory::take_page_in(entries).ok_or(-11)?;
+fn allocate<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E], fill: Entry64) -> Result<u64, i32> {
+    let page = crate::memory::take_page_in(&mut core.supply, &mut core.input, entries).ok_or(-11)?;
     with_frame(entries, page, |p| {
         for index in 0..512 { unsafe { p.cast::<Entry64>().add(index).write(fill); } }
     });
     Ok(page)
 }
-fn release<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E], entry: Entry64, level: u32) {
-    let mut hw = HighPagingHw { cpu, entries };
+fn release<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E], entry: Entry64, level: u32) {
+    let mut hw = HighPagingHw { core, entries };
     crate::paging::high_release_core(entry, level, &mut hw);
 }
-pub(crate) fn clean<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E]) {
+pub(crate) fn clean<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E]) {
     let _paging = paging::PagingGuard::lock();
-    if !cpu.is_pae() { return; }
-    let mut hw = HighPagingHw { cpu, entries };
+    if !core.paging.is_pae() { return; }
+    let mut hw = HighPagingHw { core, entries };
     crate::paging::high_clean_core(&mut hw);
 }
 
 // Return a private child table. A reserved parent expands into 512 identical
 // reservation markers. A shared table retains its children before being copied.
-fn table<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E], entry: &mut Entry64) -> Result<u64, i32> {
-    let mut hw = HighPagingHw { cpu, entries };
+fn table<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E], entry: &mut Entry64) -> Result<u64, i32> {
+    let mut hw = HighPagingHw { core, entries };
     crate::paging::high_table_core(entry, &mut hw).ok_or(-11)
 }
 
@@ -128,7 +128,7 @@ impl<E: Entry> arch_abi::backend::SupplyMemOps for HighPfHw<'_, E> {
         unsafe { paging::TEMP_PAGE.get().cast::<u64>().write(next); }
         let _ = paging::temp_swap_in(self.entries, saved);
     }
-    fn release_shared(&mut self, page: u64) -> bool { unsafe { self.ownership.release_unless_unique(page) } }
+    fn release_shared(&mut self, page: u64) -> bool { self.ownership.release_unless_unique(page) }
 }
 
 impl<E: Entry> crate::pf::HighPfOps for HighPfHw<'_, E> {
@@ -145,52 +145,50 @@ impl<E: Entry> crate::pf::HighPfOps for HighPfHw<'_, E> {
         paging::copy_phys_page_in(self.entries, src_page, dst_page);
     }
     fn get_ref_count(&self, page: u64) -> crate::memory::RefCount {
-        unsafe { self.ownership.references(page) }
+        self.ownership.references(page)
     }
     fn inc_shared_count(&mut self, page: u64) {
-        unsafe { self.ownership.retain(page); }
+        self.ownership.retain(page);
     }
     fn flush_tlb(&mut self) { paging::flush_tlb_for(self.cpu, self.entries); }
 }
 
-fn resolve<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E; paging::NUM_PAGES], address: u64, write_access: bool, execute: bool) -> Option<u64> {
-    crate::memory::with_supply_mut(|supply, input, ownership| {
-        let mut hw = HighPfHw { cpu, entries, ownership };
-        crate::pf::resolve_high_pf_core(address, write_access, execute, supply, input, &mut hw)
-    })
+fn resolve<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES], address: u64, write_access: bool, execute: bool) -> Option<u64> {
+    let mut hw = HighPfHw { cpu: &mut core.paging, entries, ownership: core.supply.ownership };
+    crate::pf::resolve_high_pf_core(address, write_access, execute, &mut core.supply.core, &mut core.input.0, &mut hw)
 }
-pub(crate) fn fault<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E; paging::NUM_PAGES], address: u64, error: u64) -> bool {
+pub(crate) fn fault<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES], address: u64, error: u64) -> bool {
     let _paging = paging::PagingGuard::lock();
-    if !supported(cpu) || error & 8 != 0 { return false; }
-    crate::memory::with_supply_mut(|supply, input, ownership| {
-        let mut hw = HighPfHw { cpu, entries, ownership };
-        crate::pf::handle_high_pf_guarded(
-            address, error & 2 != 0, error & 16 != 0, supply, input, &mut hw,
-        )
-    })
+    if !supported(&core.paging) || error & 8 != 0 { return false; }
+    let mut hw = HighPfHw { cpu: &mut core.paging, entries, ownership: core.supply.ownership };
+    crate::pf::handle_high_pf_guarded(
+        address, error & 2 != 0, error & 16 != 0, &mut core.supply.core, &mut core.input.0, &mut hw,
+    )
 }
 /// Fast single-page copy for an already-writable low (< 3 GiB) user page.
 /// Avoids `flush_tlb()` (and the expensive KVM `MOV CR3` exit) when no PTE
 /// changes are needed. Falls back to `invoke` if the page needs COW/faulting.
 /// Safe single-page Ring-0 ↔ Ring-3 copy using the donated execution reserve.
-pub(crate) fn copy_user_bytes<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E; paging::NUM_PAGES], address: u64, buffer: *mut u8, len: usize, to_user: bool) -> bool {
-    let _reserve = crate::memory::FaultGuard::enter();
-    copy_writable_low(cpu, entries, address, buffer, len, to_user)
+pub(crate) fn copy_user_bytes<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES], address: u64, buffer: *mut u8, len: usize, to_user: bool) -> bool {
+    core.supply.core.fault_enter();
+    let ok = copy_writable_low(core, entries, address, buffer, len, to_user);
+    core.supply.core.fault_exit();
+    ok
 }
 
-pub(crate) fn copy_writable_low<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E; paging::NUM_PAGES], address: u64, buffer: *mut u8, len: usize, to_user: bool) -> bool {
+pub(crate) fn copy_writable_low<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES], address: u64, buffer: *mut u8, len: usize, to_user: bool) -> bool {
     if len == 0 {
         return true;
     }
     let at = (address & 4095) as usize;
     if address >= 0xc000_0000 || at + len > 4096 {
-        return request(cpu, entries, &Request { address, length: len as u64, to_user, buffer: buffer as usize, result: 0 }) == 0;
+        return request(core, entries, &Request { address, length: len as u64, to_user, buffer: buffer as usize, result: 0 }) == 0;
     }
     let Ok(page) = UserPage::new(address & !4095) else {
         return false;
     };
     let _paging = paging::PagingGuard::lock();
-    if let Ok((PageEntry::Writable(_), _)) = crate::mapping::read_run(cpu, entries, page, 1) {
+    if let Ok((PageEntry::Writable(_), _)) = crate::mapping::read_run(core, entries, page, 1) {
         let user_ptr = address as usize as *mut u8;
         unsafe {
             if to_user {
@@ -202,30 +200,30 @@ pub(crate) fn copy_writable_low<E: Entry>(cpu: &mut paging::CpuPaging, entries: 
         return true;
     }
     drop(_paging);
-    request(cpu, entries, &Request { address, length: len as u64, to_user, buffer: buffer as usize, result: 0 }) == 0
+    request(core, entries, &Request { address, length: len as u64, to_user, buffer: buffer as usize, result: 0 }) == 0
 }
 
 /// Byte access is independent of mapping policy.
-pub(crate) fn request<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E; paging::NUM_PAGES], request: &Request) -> i32 {
+pub(crate) fn request<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES], request: &Request) -> i32 {
     let _paging = paging::PagingGuard::lock();
-    let result = copy_request(cpu, entries, request);
+    let result = copy_request(core, entries, request);
     // A failed copy can still have privatized and written its initial pages.
-    if request.to_user { paging::flush_tlb_for(cpu, entries); }
+    if request.to_user { paging::flush_tlb_for(&mut core.paging, entries); }
     result
 }
-fn copy_request<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E; paging::NUM_PAGES], request: &Request) -> i32 {
+fn copy_request<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES], request: &Request) -> i32 {
     let Some(end) = request.address.checked_add(request.length) else { return -22; };
     let low = end <= 0xc0000000;
-    if !low && (request.address < START || end > END || !supported(cpu)) { return -22; }
+    if !low && (request.address < START || end > END || !supported(&core.paging)) { return -22; }
     let zero = PhysicalFrame::new(paging::physical_page_in(entries, (&raw const crate::ZERO_PAGE) as usize)).unwrap();
     let mut offset = 0;
     while offset < request.length {
         let address = request.address + offset;
-        let page = if low { crate::mapping::resolve(cpu, entries, address, request.to_user) }
-        else if request.to_user { resolve(cpu, entries, address, true, false) }
+        let page = if low { crate::mapping::resolve(core, entries, address, request.to_user) }
+        else if request.to_user { resolve(core, entries, address, true, false) }
         else {
             let page = UserPage::new(address & !4095).unwrap();
-            match read_run(cpu, entries, zero, page, 1).ok().map(|(entry, _)| entry) {
+            match read_run(&core.paging, entries, zero, page, 1).ok().map(|(entry, _)| entry) {
                 Some(PageEntry::ReadOnly(m) | PageEntry::Writable(m) | PageEntry::CopyOnWrite(m)) => Some(m.backing.frame().number()),
                 _ => None,
             }
@@ -301,36 +299,36 @@ pub(crate) fn read_run<E: Entry>(cpu: &paging::CpuPaging, entries: &mut [E], zer
 /// Owned leaves retain one reference per occurrence, so they expand to leaves.
 /// The mapping trap invalidates translations after the entire operation,
 /// including any committed prefix on failure.
-pub(crate) fn fill<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E], page: UserPage, count: usize, incoming: PageEntry) -> Result<(), MappingFailure> {
+pub(crate) fn fill<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E], page: UserPage, count: usize, incoming: PageEntry) -> Result<(), MappingFailure> {
     let _paging = paging::PagingGuard::lock();
     let fail = |error| MappingFailure { completed: 0, error };
-    if !supported(cpu) { return Err(fail(MappingError::Unsupported)); }
-    let encoded = encode_uniform(cpu, page, incoming).map_err(fail)?;
+    if !supported(&core.paging) { return Err(fail(MappingError::Unsupported)); }
+    let encoded = encode_uniform(&core.paging, page, incoming).map_err(fail)?;
     let owned = match incoming {
         PageEntry::NoAccess(m) | PageEntry::ReadOnly(m) | PageEntry::Writable(m) | PageEntry::CopyOnWrite(m) =>
             if let Backing::Owned(frame) = m.backing { Some(frame.number()) } else { None },
         _ => None,
     };
     #[allow(clippy::too_many_arguments)]
-    fn update<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E], entry: &mut Entry64, level: u32, base: u64, start: u64, end: u64,
+    fn update<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E], entry: &mut Entry64, level: u32, base: u64, start: u64, end: u64,
         encoded: Entry64, owned: Option<u64>, completed: &mut usize) -> Result<(), MappingError>
     {
         let span = 1u64 << (12 + 9 * level);
         if level == 0 || owned.is_none() && start <= base && end >= base + span {
-            if let Some(frame) = owned && !crate::memory::inc_shared_count(frame) {
+            if let Some(frame) = owned && !crate::memory::inc_shared_count(&core.supply, frame) {
                 return Err(MappingError::InvalidFrame);
             }
-            let old = *entry; *entry = encoded; release(cpu, entries, old, level);
+            let old = *entry; *entry = encoded; release(core, entries, old, level);
             *completed = ((end.min(base + span) - start) / 4096) as usize;
             return Ok(());
         }
-        let table_page = table(cpu, entries, entry).map_err(|_| MappingError::NeedPages)?;
+        let table_page = table(core, entries, entry).map_err(|_| MappingError::NeedPages)?;
         let child_span = span / 512;
         let first = ((start.max(base) - base) / child_span) as usize;
         let last = ((end.min(base + span) - base).div_ceil(child_span)) as usize;
         for index in first..last {
             let mut child = read(entries, table_page, index);
-            let result = update(cpu, entries, &mut child, level - 1, base + index as u64 * child_span,
+            let result = update(core, entries, &mut child, level - 1, base + index as u64 * child_span,
                 start, end, encoded, owned, completed);
             write(entries, table_page, index, child); result?;
         }
@@ -340,7 +338,7 @@ pub(crate) fn fill<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E], pag
     let mut completed = 0;
     for index in (start >> 39) as usize..end.div_ceil(1 << 39) as usize {
         let mut entry = root(index);
-        let result = update(cpu, entries, &mut entry, 3, (index as u64) << 39, start, end, encoded, owned, &mut completed);
+        let result = update(core, entries, &mut entry, 3, (index as u64) << 39, start, end, encoded, owned, &mut completed);
         set_root(index, entry);
         result.map_err(|error| MappingFailure { completed, error })?;
     }

@@ -218,7 +218,7 @@ impl arch_abi::backend::SupplyMemOps for TcgSupplyOps {
         unsafe { frame_ptr(page).cast::<u64>().write(next); }
     }
     fn release_shared(&mut self, page: u64) -> bool {
-        unsafe { self.0.release_unless_unique(page) }
+        self.0.release_unless_unique(page)
     }
 }
 

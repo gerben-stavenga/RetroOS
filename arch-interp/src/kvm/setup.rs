@@ -44,13 +44,14 @@ fn init() -> KvmCpu {
     assert_ne!(image, libc::MAP_FAILED);
     let entry = super::entry::load(image.cast());
     let ownership = crate::phys::ownership();
-    let counter_layout = arch_abi::page_supply::FrameOwnership::storage_layout(ownership.active);
-    assert!(!ownership.counts.is_null() && (ownership.counts as usize).is_multiple_of(counter_layout.align()));
+    let counter_layout = arch_abi::page_supply::FrameOwnership::storage_layout(ownership.counts().len());
+    let counts_ptr = ownership.counts().as_ptr();
+    assert!(!counts_ptr.is_null() && (counts_ptr as usize).is_multiple_of(counter_layout.align()));
     for (slot, physical, bytes, host) in [
         (0, 0, vm::IMAGE_LIMIT, image as u64),
         (1, vm::IMAGE_LIMIT as u64, crate::phys::PHYS_SIZE - vm::IMAGE_LIMIT,
             unsafe { crate::phys::region_base().add(vm::IMAGE_LIMIT) } as u64),
-        (2, vm::COUNTS_PHYSICAL, counter_layout.size(), ownership.counts as u64),
+        (2, vm::COUNTS_PHYSICAL, counter_layout.size(), counts_ptr as u64),
     ] {
         unsafe { vmfd.set_user_memory_region(kvm_userspace_memory_region {
             slot, flags: 0, guest_phys_addr: physical, memory_size: bytes as u64, userspace_addr: host,
@@ -100,14 +101,14 @@ fn init() -> KvmCpu {
     let message = unsafe { &mut *cpu.message };
     message.operation = vm::op::CONFIGURE;
     message.args = [
-        ownership.regions_len as u64,
-        ownership.active as u64,
+        ownership.regions().len() as u64,
+        ownership.counts().len() as u64,
         0,
         USER_TSC_MULT.load(Ordering::Relaxed),
         0,
         0,
     ];
-    for (i, region) in unsafe { core::slice::from_raw_parts(ownership.regions, ownership.regions_len) }.iter().enumerate() {
+    for (i, region) in ownership.regions().iter().enumerate() {
         let bytes = &mut message.data[i * 24..i * 24 + 24];
         bytes[..8].copy_from_slice(&region.first.to_le_bytes());
         bytes[8..16].copy_from_slice(&region.end.to_le_bytes());

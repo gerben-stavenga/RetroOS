@@ -463,7 +463,7 @@ fn concurrent_forks_detach_replace_and_destroy_shared_tables() {
             PageEntry::Writable(m) | PageEntry::CopyOnWrite(m) => m,
             _ => panic!("expected RAM"),
         };
-        assert_eq!(unsafe { test_memory::ownership().references(mapping.backing.frame().number()) }, 1);
+        assert_eq!(test_memory::ownership().references(mapping.backing.frame().number()), 1);
     }
     machine.free_user_pages();
 }
@@ -494,8 +494,7 @@ pub mod test_memory {
             let refs = unsafe { std::alloc::alloc_zeroed(FrameOwnership::storage_layout(pages)) };
             assert!(!refs.is_null());
             Pool { base: base as usize, bytes, next: AtomicU64::new(256),
-                view: FrameOwnership { regions: regions.as_ptr(), regions_len: 1,
-                    counts: refs, active: pages, zero_page: u64::MAX } }
+                view: unsafe { FrameOwnership::from_raw(regions, refs, pages, u64::MAX) } }
         });
     }
     fn pool() -> &'static Pool { POOL.get().unwrap() }
@@ -510,7 +509,7 @@ pub mod test_memory {
     pub fn alloc_backed_pages(count: usize) -> u64 {
         let frame = alloc_raw_pages(count);
         for i in 0..count as u64 {
-            unsafe { ownership().acquire(frame + i); }
+            ownership().acquire(frame + i);
         }
         frame
     }
@@ -518,8 +517,8 @@ pub mod test_memory {
         unsafe { arch_abi::page_supply::OwnedPage::from_number(alloc_backed_pages(1)) }
     }
     #[cfg(feature = "tcg")]
-    pub fn is_shared(frame: u64) -> bool { unsafe { ownership().references(frame) > 1 } }
-    pub fn free_phys_page(frame: u64) { unsafe { ownership().release_shared(frame); } }
+    pub fn is_shared(frame: u64) -> bool { ownership().references(frame) > 1 }
+    pub fn free_phys_page(frame: u64) { ownership().release_shared(frame); }
     pub fn free_phys_contig(frame: u64, count: usize) {
         for page in frame..frame + count as u64 { free_phys_page(page); }
     }

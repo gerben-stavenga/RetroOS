@@ -81,12 +81,13 @@ fn configure_ring0(message: &mut Exchange) {
         vm::COUNTS_PHYSICAL / 4096,
         counter_pages,
     ));
-    arch_x86::memory::configure(arch_abi::page_supply::FrameOwnership {
-        regions: (&raw const REGIONS).cast(),
-        regions_len: region_count,
-        counts: vm::COUNTS_VIRTUAL as *mut u8,
-        active: count,
-        zero_page: paging::physical_page((&raw const arch_x86::ZERO_PAGE) as usize),
+    arch_x86::memory::configure(unsafe {
+        arch_abi::page_supply::FrameOwnership::from_raw(
+            &(&*(&raw const REGIONS))[..region_count],
+            vm::COUNTS_VIRTUAL as *mut u8,
+            count,
+            paging::physical_page((&raw const arch_x86::ZERO_PAGE) as usize),
+        )
     });
     message.result = [0; 3];
 }

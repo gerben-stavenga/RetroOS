@@ -45,7 +45,7 @@ fn hardware_pdpte(entry: Entry64) -> u64 {
         .expect("virtual root has a directory outside the CPU's physical address width")
 }
 
-fn harden_kernel<E: Entry>(cpu: &CpuPaging, entries: &mut [E; NUM_PAGES]) {
+fn harden_kernel<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; NUM_PAGES]) {
     unsafe extern "C" {
         static _kernel_start: u8;
         static _etext: u8;
@@ -58,14 +58,14 @@ fn harden_kernel<E: Entry>(cpu: &CpuPaging, entries: &mut [E; NUM_PAGES]) {
     let data_start = (&raw const _data) as usize;
     let data_end = crate::boot_mem::end();
     crate::paging::harden_kernel(
-        cpu,
+        &core.paging,
         entries,
         text_start / PAGE_SIZE,
         (text_end + PAGE_SIZE - 1) / PAGE_SIZE,
         (rodata_end + PAGE_SIZE - 1) / PAGE_SIZE,
         data_start / PAGE_SIZE,
         (data_end + PAGE_SIZE - 1) / PAGE_SIZE,
-        &mut X86Hw,
+        &mut X86Hw(&mut core.supply, &mut core.input),
     );
 }
 
@@ -168,37 +168,37 @@ fn remove_identity_mapping<E: Entry>(cpu: &mut CpuPaging, entries: &mut [E; NUM_
 /// - Sets up long mode tables if supported
 /// - Hardens kernel memory and freezes `heap_end()`
 pub fn finish_setup_paging() {
-    let cpu = unsafe { &mut (*crate::glue::core_ptr()).paging };
-    match unsafe { entries_mut(cpu.is_pae()) } {
+    let core = unsafe { &mut *crate::glue::core_ptr() };
+    match unsafe { entries_mut(core.paging.is_pae()) } {
         EntriesMut::E64(e) => {
             lib::compact_println!("Paging: PAE (64-bit entries)");
             let lm = crate::x86::cpu_capabilities().long_mode();
             if lm {
                 lib::compact_println!("CPU supports Long Mode (64-bit)");
-                setup_long_mode_tables_for(cpu, e);
+                setup_long_mode_tables_for(&mut core.paging, e);
                 lib::compact_println!("Long mode tables set up");
             }
 
-            remove_identity_mapping(cpu, e);
+            remove_identity_mapping(&mut core.paging, e);
             lib::compact_println!("Identity mapping removed");
 
-            enable_nx(cpu);
-            if cpu.nx_enabled() {
+            enable_nx(&mut core.paging);
+            if core.paging.nx_enabled() {
                 lib::compact_println!("NX (No-Execute) protection enabled");
             }
 
-            enable_wc_pat(cpu);
-            if cpu.wc_pat_enabled() {
+            enable_wc_pat(&mut core.paging);
+            if core.paging.wc_pat_enabled() {
                 lib::compact_println!("PAT: Write-Combining slot enabled (framebuffer)");
             }
 
-            harden_kernel(cpu, e);
+            harden_kernel(core, e);
             crate::x86::flush_tlb();
         }
         EntriesMut::E32(e) => {
             lib::compact_println!("Paging: Legacy (32-bit)");
-            remove_identity_mapping(cpu, e);
-            harden_kernel(cpu, e);
+            remove_identity_mapping(&mut core.paging, e);
+            harden_kernel(core, e);
         }
     }
     HEAP_LIMIT_FROZEN.store(true, core::sync::atomic::Ordering::Release);

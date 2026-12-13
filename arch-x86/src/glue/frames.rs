@@ -54,7 +54,7 @@ fn copy_physical<E: paging::Entry>(cpu: &paging::CpuPaging, entries: &mut [E; pa
     true
 }
 
-pub(crate) fn handle<E: paging::Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E; paging::NUM_PAGES], request: &mut Request) {
+pub(crate) fn handle<E: paging::Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES], request: &mut Request) {
     request.result = match request.operation {
         4 => {
             unsafe extern "C" {
@@ -67,9 +67,9 @@ pub(crate) fn handle<E: paging::Entry>(cpu: &mut paging::CpuPaging, entries: &mu
                 && (heap.contains(&request.address) || rodata.contains(&request.address)));
             paging::physical_page_in(entries, request.address)
         }
-        5 => paging::map_heap_page(cpu, entries, request.address, request.frame, request.table) as u64,
+        5 => paging::map_heap_page(core, entries, request.address, request.frame, request.table) as u64,
         6 | 7 => copy_physical(
-            cpu,
+            &core.paging,
             entries,
             request.frame,
             request.address as *mut u8,

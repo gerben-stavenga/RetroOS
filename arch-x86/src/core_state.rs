@@ -4,6 +4,8 @@
 //! (`isr_handler`) and passed down explicitly. Zero `unsafe`, zero raw pointers,
 //! zero TLS statics (the `#[thread_local]` cell lives in `glue`).
 
+use arch_abi::backend::PageSupply;
+use arch_abi::page_supply::PageInput;
 use arch_abi::Regs;
 
 use crate::glue::x86::FxState;
@@ -11,6 +13,8 @@ use crate::paging::CpuPaging;
 
 pub(crate) struct CoreState {
     pub(crate) paging: CpuPaging,
+    pub(crate) supply: PageSupply,
+    pub(crate) input: PageInput,
     pub(crate) ring1_regs: Regs,
     pub(crate) user_pf_handler: Option<(u32, u32, u32, u32, u32, u32)>,
     pub(crate) apic_id: Option<u32>,
@@ -21,6 +25,8 @@ impl CoreState {
     pub(crate) const fn new() -> Self {
         Self {
             paging: CpuPaging::new(),
+            supply: PageSupply::new(),
+            input: PageInput::new(),
             ring1_regs: Regs::empty(),
             user_pf_handler: None,
             apic_id: None,

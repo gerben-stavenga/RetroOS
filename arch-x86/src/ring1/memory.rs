@@ -19,7 +19,7 @@ impl SupplyMemOps for Ring1SupplyOps {
     }
 
     fn release_shared(&mut self, page: u64) -> bool {
-        unsafe { self.0.release_unless_unique(page) }
+        self.0.release_unless_unique(page)
     }
 }
 
@@ -42,10 +42,10 @@ pub fn with_input<R>(pages: PageInput, operation: impl FnOnce() -> R) -> (R, Pag
 
 pub fn supply_pages(mut pages: PageInput) -> (usize, PageInput) {
     if crate::x86::cpl() == 0 {
-        let cpu = unsafe { &(*core_ptr()).paging };
-        return match unsafe { paging::entries_mut(cpu.is_pae()) } {
-            paging::EntriesMut::E32(e) => supply_pages_in(e, pages),
-            paging::EntriesMut::E64(e) => supply_pages_in(e, pages),
+        let core = unsafe { &mut *core_ptr() };
+        return match unsafe { paging::entries_mut(core.paging.is_pae()) } {
+            paging::EntriesMut::E32(e) => supply_pages_in(&mut core.supply, e, pages),
+            paging::EntriesMut::E64(e) => supply_pages_in(&mut core.supply, e, pages),
         };
     }
     let state = unsafe { &mut *supply() };

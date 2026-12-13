@@ -71,15 +71,15 @@ fn landing_entry<E: Entry>(entries: &[E; paging::NUM_PAGES], page: usize) -> Pag
 /// Ensure the active address space has a private owned 4 KiB IPC page at
 /// `IPC_VA` (funded from the caller's supplied `PageInput`, never `FaultGuard`)
 /// and alias it into the current core's `ipc_alias_va()` slot.
-pub(crate) fn ensure_ipc<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E; paging::NUM_PAGES]) {
+pub(crate) fn ensure_ipc<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES]) {
     let _paging = paging::PagingGuard::lock();
-    if ensure_ipc_in(cpu, entries) { paging::flush_tlb_for(cpu, entries); }
+    if ensure_ipc_in(core, entries) { paging::flush_tlb_for(&mut core.paging, entries); }
 }
 
-fn ensure_ipc_in<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E; paging::NUM_PAGES]) -> bool {
+fn ensure_ipc_in<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES]) -> bool {
     let mut user_changed = false;
     let i = index(IPC_VA);
-    if !is_private_owned(entries, IPC_VA) {
+    if !is_private_owned(&core.supply, entries, IPC_VA) {
         let mut contents = [0u8; PAGE_SIZE];
         if entries_present(entries, i) {
             let old_frame = entries[i].page();
@@ -93,20 +93,20 @@ fn ensure_ipc_in<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E; paging
             }
             let _ = paging::temp_swap_in(entries, saved);
         }
-        let ipc = fresh_frame(entries, &contents);
+        let ipc = fresh_frame(core, entries, &contents);
         let ipc_entry = PageEntry::Writable(Mapping {
             backing: Backing::Owned(ipc),
             attributes: Attributes::default(),
         });
-        let encoded = crate::mapping::encode::<E>(cpu, page(IPC_VA), ipc_entry).expect("ipc entry");
-        install(cpu, entries, IPC_VA, encoded);
+        let encoded = crate::mapping::encode::<E>(&core.paging, page(IPC_VA), ipc_entry).expect("ipc entry");
+        install(core, entries, IPC_VA, encoded);
         user_changed = true;
-    } else if !entries_hw_writable(cpu, entries, i) {
+    } else if !entries_hw_writable(&core.paging, entries, i) {
         // After a fork whose child has already exited, the frame's refcount is
         // back to 1, but the leaf PTE and/or ancestor user tables may still be
         // marked read-only (COW). Privatize the tables and restore R/W so both
         // ring-3 writes and KVM's fast_resolve see a writable mapping.
-        crate::mapping::prepare_tables(cpu, entries, i).expect("ensure_ipc table allocation");
+        crate::mapping::prepare_tables(core, entries, i).expect("ensure_ipc table allocation");
         if !entries[i].hw_writable() {
             entries[i].set_hw_writable(true);
         }
@@ -119,20 +119,20 @@ fn ensure_ipc_in<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E; paging
 /// Make sure the active address space has the fixed pages (with private owned
 /// `SCRATCH_VA` and `VCPU_VA` frames) and sync the current core's kernel alias
 /// slots to them.
-pub(crate) fn ensure<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E; paging::NUM_PAGES]) {
+pub(crate) fn ensure<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES]) {
     let _paging = paging::PagingGuard::lock();
-    if ensure_in(cpu, entries) { paging::flush_tlb_for(cpu, entries); }
+    if ensure_in(core, entries) { paging::flush_tlb_for(&mut core.paging, entries); }
 }
 
 fn index(va: u64) -> usize { va as usize / PAGE_SIZE }
 
 fn page(va: u64) -> UserPage { UserPage::new(va).expect("fixed page is a user page") }
 
-fn is_private_owned<E: Entry>(entries: &[E], va: u64) -> bool {
+fn is_private_owned<E: Entry>(supply: &arch_abi::backend::PageSupply, entries: &[E], va: u64) -> bool {
     let i = index(va);
     entries_present(entries, i)
         && entries[i].raw() as u64 & paging::flags::FOREIGN == 0
-        && crate::memory::get_ref_count(entries[i].page()) == 1
+        && crate::memory::get_ref_count(supply, entries[i].page()) == 1
 }
 
 fn clear_kernel_alias<E: Entry>(entries: &mut [E], alias_va: usize) {
@@ -168,8 +168,8 @@ fn sync_kernel_alias<E: Entry>(entries: &mut [E], alias_va: usize, phys_frame: u
     crate::x86::invlpg(alias_va);
 }
 
-pub(crate) fn ensure_in<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E; paging::NUM_PAGES]) -> bool {
-    let first = crate::mapping::encode::<E>(cpu, page(LANDING_VA), landing_entry(entries, 0)).expect("landing entry");
+pub(crate) fn ensure_in<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES]) -> bool {
+    let first = crate::mapping::encode::<E>(&core.paging, page(LANDING_VA), landing_entry(entries, 0)).expect("landing entry");
     // The CPU sets Accessed (and could set Dirty) in the entry once ring 3
     // runs the landing code, so compare everything else.
     const CPU_SET: u64 = crate::paging::flags::ACCESSED | crate::paging::flags::DIRTY;
@@ -180,49 +180,52 @@ pub(crate) fn ensure_in<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E;
     if !has_landing {
         // Pages come from the per-core fault reserve (worst-case 2 user tables
         // + TABLE + ARCH_STACK + SCRATCH + VCPU = 6 = FAULT_PAGES).
-        let _reserve = crate::memory::FaultGuard::enter();
+        core.supply.core.fault_enter();
         for p in 0..LANDING_PAGES {
             let va = LANDING_VA + (p * PAGE_SIZE) as u64;
-            let entry = crate::mapping::encode::<E>(cpu, page(va), landing_entry(entries, p)).expect("landing entry");
-            install(cpu, entries, va, entry);
+            let entry = crate::mapping::encode::<E>(&core.paging, page(va), landing_entry(entries, p)).expect("landing entry");
+            install(core, entries, va, entry);
         }
-        let table = fresh_frame(entries, &landing::DEFAULT_TABLE);
+        let table = fresh_frame(core, entries, &landing::DEFAULT_TABLE);
         let table_entry = PageEntry::Writable(Mapping { backing: Backing::Owned(table), attributes: Attributes::default() });
-        let encoded = crate::mapping::encode::<E>(cpu, page(TABLE_VA), table_entry).expect("table entry");
-        install(cpu, entries, TABLE_VA, encoded);
+        let encoded = crate::mapping::encode::<E>(&core.paging, page(TABLE_VA), table_entry).expect("table entry");
+        install(core, entries, TABLE_VA, encoded);
 
-        let scratch = fresh_frame(entries, &[0; PAGE_SIZE]);
+        let scratch = fresh_frame(core, entries, &[0; PAGE_SIZE]);
         let scratch_entry = PageEntry::ReadOnly(Mapping { backing: Backing::Owned(scratch), attributes: Attributes::default() });
-        let encoded = crate::mapping::encode::<E>(cpu, page(SCRATCH_VA), scratch_entry).expect("scratch entry");
-        install(cpu, entries, SCRATCH_VA, encoded);
+        let encoded = crate::mapping::encode::<E>(&core.paging, page(SCRATCH_VA), scratch_entry).expect("scratch entry");
+        install(core, entries, SCRATCH_VA, encoded);
 
-        let vcpu = fresh_frame(entries, &[0; PAGE_SIZE]);
+        let vcpu = fresh_frame(core, entries, &[0; PAGE_SIZE]);
         let vcpu_entry = PageEntry::Writable(Mapping { backing: Backing::Owned(vcpu), attributes: Attributes::default() });
-        let encoded = crate::mapping::encode::<E>(cpu, page(VCPU_VA), vcpu_entry).expect("vcpu entry");
-        install(cpu, entries, VCPU_VA, encoded);
+        let encoded = crate::mapping::encode::<E>(&core.paging, page(VCPU_VA), vcpu_entry).expect("vcpu entry");
+        install(core, entries, VCPU_VA, encoded);
 
-        let stack = fresh_frame(entries, &[0; PAGE_SIZE]);
+        let stack = fresh_frame(core, entries, &[0; PAGE_SIZE]);
         let stack_entry = PageEntry::Writable(Mapping { backing: Backing::Owned(stack), attributes: Attributes::default() });
-        let encoded = crate::mapping::encode::<E>(cpu, page(ARCH_STACK_VA), stack_entry).expect("arch stack entry");
-        install(cpu, entries, ARCH_STACK_VA, encoded);
+        let encoded = crate::mapping::encode::<E>(&core.paging, page(ARCH_STACK_VA), stack_entry).expect("arch stack entry");
+        install(core, entries, ARCH_STACK_VA, encoded);
+        core.supply.core.fault_exit();
         user_changed = true;
     } else {
         // After `fork`, `SCRATCH_VA` and `VCPU_VA` are shared (refcount > 1).
         // Privatize them before Ring 0 writes through the per-core kernel alias.
-        if !is_private_owned(entries, SCRATCH_VA) {
-            let _reserve = crate::memory::FaultGuard::enter();
-            let scratch = fresh_frame(entries, &[0; PAGE_SIZE]);
+        if !is_private_owned(&core.supply, entries, SCRATCH_VA) {
+            core.supply.core.fault_enter();
+            let scratch = fresh_frame(core, entries, &[0; PAGE_SIZE]);
             let scratch_entry = PageEntry::ReadOnly(Mapping { backing: Backing::Owned(scratch), attributes: Attributes::default() });
-            let encoded = crate::mapping::encode::<E>(cpu, page(SCRATCH_VA), scratch_entry).expect("scratch entry");
-            install(cpu, entries, SCRATCH_VA, encoded);
+            let encoded = crate::mapping::encode::<E>(&core.paging, page(SCRATCH_VA), scratch_entry).expect("scratch entry");
+            install(core, entries, SCRATCH_VA, encoded);
+            core.supply.core.fault_exit();
             user_changed = true;
         }
-        if !is_private_owned(entries, VCPU_VA) {
-            let _reserve = crate::memory::FaultGuard::enter();
-            let vcpu = fresh_frame(entries, &[0; PAGE_SIZE]);
+        if !is_private_owned(&core.supply, entries, VCPU_VA) {
+            core.supply.core.fault_enter();
+            let vcpu = fresh_frame(core, entries, &[0; PAGE_SIZE]);
             let vcpu_entry = PageEntry::Writable(Mapping { backing: Backing::Owned(vcpu), attributes: Attributes::default() });
-            let encoded = crate::mapping::encode::<E>(cpu, page(VCPU_VA), vcpu_entry).expect("vcpu entry");
-            install(cpu, entries, VCPU_VA, encoded);
+            let encoded = crate::mapping::encode::<E>(&core.paging, page(VCPU_VA), vcpu_entry).expect("vcpu entry");
+            install(core, entries, VCPU_VA, encoded);
+            core.supply.core.fault_exit();
             user_changed = true;
         }
     }
@@ -231,7 +234,7 @@ pub(crate) fn ensure_in<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E;
     let vcpu_frame = entries[index(VCPU_VA)].page();
     sync_kernel_alias(entries, scratch_alias_va(), scratch_frame);
     sync_kernel_alias(entries, vcpu_alias_va(), vcpu_frame);
-    if is_private_owned(entries, IPC_VA) {
+    if is_private_owned(&core.supply, entries, IPC_VA) {
         let ipc_frame = entries[index(IPC_VA)].page();
         sync_kernel_alias(entries, ipc_alias_va(), ipc_frame);
     } else {
@@ -259,15 +262,15 @@ fn entries_hw_writable<E: Entry>(cpu: &paging::CpuPaging, entries: &[E], index: 
     parent_ok && entries[index].present() && entries[index].hw_writable()
 }
 
-fn install<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E; paging::NUM_PAGES], va: u64, entry: E) {
+fn install<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES], va: u64, entry: E) {
     let i = index(va);
-    crate::mapping::prepare_tables(cpu, entries, i).expect("fault reserve covers the fixed pages");
-    crate::mapping::replace_mapping_in(cpu, entries, i, entry.raw());
+    crate::mapping::prepare_tables(core, entries, i).expect("fault reserve covers the fixed pages");
+    crate::mapping::replace_mapping_in(core, entries, i, entry.raw());
 }
 
 /// A reserve page holding `contents`, written through the temporary window.
-fn fresh_frame<E: Entry>(entries: &mut [E], contents: &[u8; PAGE_SIZE]) -> PhysicalFrame {
-    let frame = crate::memory::take_page_in(entries).expect("fault reserve covers the fixed pages");
+fn fresh_frame<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E], contents: &[u8; PAGE_SIZE]) -> PhysicalFrame {
+    let frame = crate::memory::take_page_in(&mut core.supply, &mut core.input, entries).expect("fault reserve covers the fixed pages");
     let saved = paging::temp_swap_in(entries, frame);
     unsafe { core::ptr::copy_nonoverlapping(contents.as_ptr(), paging::TEMP_PAGE.get().cast::<u8>(), PAGE_SIZE); }
     let _ = paging::temp_swap_in(entries, saved);
