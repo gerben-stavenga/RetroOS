@@ -313,21 +313,6 @@ impl<E: Entry> crate::paging::PagingOps<E> for X86Hw {
     #[inline] fn write_cr3(&mut self, cr3: u64) { unsafe { crate::x86::write_cr3(cr3 as u32); } }
 }
 
-struct LowPfHw<'a, E: Entry> {
-    cpu: &'a mut CpuPaging,
-    entries: &'a mut [E; NUM_PAGES],
-}
-impl<E: Entry> crate::pf::LowPfOps for LowPfHw<'_, E> {
-    fn read_entry(&self, idx: usize) -> u64 { self.entries[idx].raw() }
-    fn write_entry(&mut self, idx: usize, raw: u64) -> u64 { write_entry(self.entries, idx, E::from_raw(raw)).raw() }
-    fn temp_swap_in<'a>(&'a mut self, page: u64) -> (u64, &'a mut [u8; PAGE_SIZE]) {
-        temp_swap_in_buf(self.entries, page)
-    }
-    fn invlpg(&mut self, page_idx: usize) { crate::x86::invlpg(page_idx * PAGE_SIZE); }
-    fn invalidate_tlb(&mut self) { crate::x86::flush_tlb(); }
-    fn flush_tlb(&mut self) { flush_tlb_for(self.cpu, self.entries); }
-}
-
 // =============================================================================
 // 5. Thin entry points (`lock + inject -> call core`)
 // =============================================================================
@@ -369,20 +354,13 @@ pub(crate) fn fork_current<E: Entry>(core: &mut crate::core_state::CoreState, en
 pub(crate) fn handle_low_pf<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; NUM_PAGES], address: usize, error: u64, legacy: bool) -> bool {
     let index = address / PAGE_SIZE;
     let zero_page = physical_page_in(entries, (&raw const crate::ZERO_PAGE) as usize);
-    let (nx, pae) = (core.paging.nx_enabled, core.paging.mode == CpuMode::Pae);
-    let ownership = core.supply.ownership;
-    let mut hw = LowPfHw { cpu: &mut core.paging, entries };
-    if E::is_pae() {
-        crate::pf::handle_low_pf_e64_guarded(index, error, legacy, nx, pae, zero_page, ownership, &mut core.supply.core, &mut core.input.0, &mut hw)
-    } else {
-        crate::pf::handle_low_pf_e32_guarded(index, error, zero_page, ownership, &mut core.supply.core, &mut core.input.0, &mut hw)
-    }
+    crate::pf::handle_low_pf_guarded(&mut core.paging, entries, &mut core.supply, &mut core.input, &mut X86Hw, index, error, legacy, zero_page)
 }
 
-pub(crate) fn cow_entry<E: Entry>(cpu: &CpuPaging, supply: &mut arch_abi::backend::PageSupply, input: &mut arch_abi::page_supply::PageInput, entries: &mut [E], idx: usize) {
+pub(crate) fn cow_entry<E: Entry>(cpu: &mut CpuPaging, supply: &mut arch_abi::backend::PageSupply, input: &mut arch_abi::page_supply::PageInput, entries: &mut [E], idx: usize) {
     let _paging = PagingGuard::lock();
     debug_assert!(idx < cpu.recursive_idx());
-    crate::paging::cow_entry_core(entries, supply, input, &mut X86Hw, idx);
+    crate::paging::cow_entry_core(cpu, entries, supply, input, &mut X86Hw, idx);
 }
 
 pub(crate) fn free_user_pages<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; NUM_PAGES]) {

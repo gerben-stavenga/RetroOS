@@ -96,32 +96,16 @@ fn table<E: Entry>(cpu: &mut paging::CpuPaging, supply: &mut arch_abi::backend::
 
 
 
-struct HighPfHw<'a, E: Entry> {
-    cpu: &'a mut paging::CpuPaging,
-    entries: &'a mut [E; paging::NUM_PAGES],
-}
-
-impl<E: Entry> crate::pf::HighPfOps for HighPfHw<'_, E> {
-    fn read_root(&self, index: usize) -> u64 { root(index).0 }
-    fn write_root(&mut self, index: usize, raw: u64) { set_root(index, Entry64(raw)); }
-    fn temp_swap_in<'a>(&'a mut self, page: u64) -> (u64, &'a mut [u8; paging::PAGE_SIZE]) {
-        paging::temp_swap_in_buf(self.entries, page)
-    }
-    fn flush_tlb(&mut self) { paging::flush_tlb_for(self.cpu, self.entries); }
-}
-
 fn resolve<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES], address: u64, write_access: bool, execute: bool) -> Option<u64> {
-    let ownership = core.supply.ownership;
-    let mut hw = HighPfHw { cpu: &mut core.paging, entries };
-    crate::pf::resolve_high_pf_core(address, write_access, execute, ownership, &mut core.supply.core, &mut core.input.0, &mut hw)
+    let mut hw = HighPagingHw { cpu: &mut core.paging, entries };
+    crate::pf::resolve_high_pf_core(address, write_access, execute, &mut core.supply, &mut core.input, &mut hw)
 }
 pub(crate) fn fault<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES], address: u64, error: u64) -> bool {
     let _paging = paging::PagingGuard::lock();
     if !supported(&core.paging) || error & 8 != 0 { return false; }
-    let ownership = core.supply.ownership;
-    let mut hw = HighPfHw { cpu: &mut core.paging, entries };
+    let mut hw = HighPagingHw { cpu: &mut core.paging, entries };
     crate::pf::handle_high_pf_guarded(
-        address, error & 2 != 0, error & 16 != 0, ownership, &mut core.supply.core, &mut core.input.0, &mut hw,
+        address, error & 2 != 0, error & 16 != 0, &mut core.supply, &mut core.input, &mut hw,
     )
 }
 /// Fast single-page copy for an already-writable low (< 3 GiB) user page.

@@ -390,7 +390,7 @@ fn share_and_copy_from_phys_low<E: Entry, H: PagingOps<E>>(
 
 #[inline]
 #[must_use]
-fn write_entry<E: Entry, H: PagingOps<E>>(entries: &mut [E], hw: &mut H, idx: usize, incoming: E) -> E {
+pub(crate) fn write_entry<E: Entry, H: PagingOps<E>>(entries: &mut [E], hw: &mut H, idx: usize, incoming: E) -> E {
     let (outgoing, root_slot) = write_live_entry(entries, idx, incoming);
     if let Some(slot) = root_slot {
         hw.publish_kernel_root(slot, incoming);
@@ -461,7 +461,7 @@ pub(crate) trait HighTableOps {
 }
 
 #[inline]
-fn high_read_table<H: HighTableOps>(hw: &mut H, frame: u64, index: usize) -> Entry64 {
+pub(crate) fn high_read_table<H: HighTableOps>(hw: &mut H, frame: u64, index: usize) -> Entry64 {
     let (saved, buf) = hw.temp_swap_in(frame);
     let off = index * 8;
     let entry = Entry64(u64::from_ne_bytes(buf[off..off + 8].try_into().unwrap()));
@@ -470,7 +470,7 @@ fn high_read_table<H: HighTableOps>(hw: &mut H, frame: u64, index: usize) -> Ent
 }
 
 #[inline]
-fn high_write_table<H: HighTableOps>(hw: &mut H, frame: u64, index: usize, entry: Entry64) {
+pub(crate) fn high_write_table<H: HighTableOps>(hw: &mut H, frame: u64, index: usize, entry: Entry64) {
     let (saved, buf) = hw.temp_swap_in(frame);
     let off = index * 8;
     buf[off..off + 8].copy_from_slice(&entry.0.to_ne_bytes());
@@ -478,7 +478,7 @@ fn high_write_table<H: HighTableOps>(hw: &mut H, frame: u64, index: usize, entry
 }
 
 #[inline]
-fn high_fill_table<H: HighTableOps>(hw: &mut H, frame: u64, fill: Entry64) {
+pub(crate) fn high_fill_table<H: HighTableOps>(hw: &mut H, frame: u64, fill: Entry64) {
     let (saved, buf) = hw.temp_swap_in(frame);
     let bytes = fill.0.to_ne_bytes();
     let mut index = 0;
@@ -489,8 +489,18 @@ fn high_fill_table<H: HighTableOps>(hw: &mut H, frame: u64, fill: Entry64) {
     let _ = hw.temp_swap_in(saved);
 }
 
+#[inline(never)]
+pub(crate) fn high_copy_phys_page<H: HighTableOps>(hw: &mut H, src: u64, dst: u64) {
+    let mut tmp = [0u8; PAGE_SIZE];
+    let (saved, buf) = hw.temp_swap_in(src);
+    tmp.copy_from_slice(buf);
+    let (_, buf) = hw.temp_swap_in(dst);
+    buf.copy_from_slice(&tmp);
+    let _ = hw.temp_swap_in(saved);
+}
+
 #[inline]
-fn release_page_high<H: HighTableOps>(supply: &mut PageSupply, hw: &mut H, page: u64) {
+pub(crate) fn release_page_high<H: HighTableOps>(supply: &mut PageSupply, hw: &mut H, page: u64) {
     struct LinkWriter<'a, H: HighTableOps>(&'a mut H);
     impl<H: HighTableOps> SupplyMemOps for LinkWriter<'_, H> {
         fn read_link(&mut self, _page: u64) -> u64 { unreachable!() }
@@ -901,6 +911,7 @@ pub(crate) fn sync_pae_hw_pdpt_core<E: Entry>(
 
 /// Generic COW for a single entry (leaf data page or page-table entry).
 pub(crate) fn cow_entry_core<E: Entry, H: PagingOps<E>>(
+    cpu: &mut CpuPaging,
     entries: &mut [E],
     supply: &mut PageSupply,
     input: &mut PageInput,
@@ -926,8 +937,10 @@ pub(crate) fn cow_entry_core<E: Entry, H: PagingOps<E>>(
     let _ = write_entry(entries, hw, idx, new_entry);
     hw.invalidate_tlb();
     share_and_copy_from_phys_low(entries, supply.ownership, hw, old_phys, child_base);
-    hw.invalidate_tlb();
-    release_page_low(entries, supply, hw, old_phys);
+    if cur.owns_frame_entry() {
+        release_page_low(entries, supply, hw, old_phys);
+    }
+    hw.flush_tlb(cpu, entries);
 }
 
 /// Generic fork of the low user root (`PD[0..768]` in legacy, `PDPT[0..3]` in PAE/compat).
@@ -960,7 +973,7 @@ pub(crate) fn fork_core<E: Entry, H: PagingOps<E>>(
             while j < user_count {
                 let e = entries[root + j];
                 if e.present() && !e.hw_writable() {
-                    cow_entry_core(entries, supply, input, hw, root + j);
+                    cow_entry_core(cpu, entries, supply, input, hw, root + j);
                 }
                 j += 1;
             }
