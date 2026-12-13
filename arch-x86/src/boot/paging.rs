@@ -109,12 +109,12 @@ pub fn finish_setup_paging() {
             lib::compact_println!("Identity mapping removed");
 
             enable_nx();
-            if nx_enabled() {
+            if cpu().nx_enabled() {
                 lib::compact_println!("NX (No-Execute) protection enabled");
             }
 
             enable_wc_pat();
-            if wc_pat_enabled() {
+            if cpu().wc_pat_enabled() {
                 lib::compact_println!("PAT: Write-Combining slot enabled (framebuffer)");
             }
 
@@ -144,7 +144,7 @@ pub(crate) fn enable_wc_pat() {
 
 /// Enable NX bit support (sets EFER.NXE).
 pub(crate) fn enable_nx() {
-    if !crate::x86::cpu_capabilities().nx() || !is_pae() {
+    if !crate::x86::cpu_capabilities().nx() || !cpu().is_pae() {
         return;
     }
     unsafe {

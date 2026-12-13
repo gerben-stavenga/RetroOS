@@ -548,7 +548,7 @@ pub(crate) struct HwPdpt(pub(crate) [u64; 4]);
 /// Per-CPU paging state (mode, hardware features, PAE PDPT shadow, kernel-root generation).
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub(crate) struct CpuPaging {
+pub struct CpuPaging {
     pub(crate) hw_pdpt: HwPdpt,
     pub(crate) mode: CoreCpuMode,
     pub(crate) wc_pat_enabled: bool,
@@ -568,8 +568,18 @@ impl CpuPaging {
     }
 
     #[inline]
-    pub(crate) fn is_pae(&self) -> bool {
+    pub fn is_pae(&self) -> bool {
         self.mode != CoreCpuMode::Legacy
+    }
+
+    #[inline]
+    pub fn wc_pat_enabled(&self) -> bool {
+        self.wc_pat_enabled
+    }
+
+    #[inline]
+    pub fn nx_enabled(&self) -> bool {
+        self.nx_enabled
     }
 
     #[inline]

@@ -105,7 +105,7 @@ fn check_local(id: u32) {
         let top = STACKS[id as usize].load(Ordering::Acquire);
         assert!(here < top && here >= top - 65536);
     }
-    if paging::is_pae() && paging::cpu_supports_long_mode() {
+    if paging::cpu().is_pae() && paging::cpu_supports_long_mode() {
         paging::setup_long_mode_tables();
         paging::flush_tlb();
     }
@@ -363,7 +363,7 @@ pub unsafe extern "C" fn boot_kernel(core_id: u32, _magic: u32, _info: *const u8
             KERNEL_TABLE[0].load(Ordering::Acquire)
         );
         for other in 0..id {
-            if paging::is_pae() && paging::cpu_supports_long_mode() {
+            if paging::cpu().is_pae() && paging::cpu_supports_long_mode() {
                 assert_ne!(
                     PML4_ROOT[id].load(Ordering::Acquire),
                     PML4_ROOT[other].load(Ordering::Acquire)

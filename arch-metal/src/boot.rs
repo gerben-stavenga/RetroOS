@@ -464,7 +464,7 @@ extern "C" fn ap_ring0_park(id: u32, _argument: usize) -> ! {
         if let Some(timer) = unsafe { *WORKER_TIMER.get() } {
             boot_irq::init_worker_timer(timer);
         }
-        if paging::is_pae() {
+        if paging::cpu().is_pae() {
             paging::setup_long_mode_tables();
             paging::flush_tlb();
         }

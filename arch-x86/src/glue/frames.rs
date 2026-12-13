@@ -72,7 +72,7 @@ fn copy_physical(physical: u64, buffer: *mut u8, len: usize, write: bool) -> boo
         return false;
     };
     let end_page = phys_end.div_ceil(paging::PAGE_SIZE as u64);
-    if (!paging::is_pae() && end_page > (1 << 20)) || end_page > (1 << 40) {
+    if (!paging::cpu().is_pae() && end_page > (1 << 20)) || end_page > (1 << 40) {
         return false;
     }
     let mut physical = physical;

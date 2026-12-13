@@ -10,7 +10,8 @@ use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicUsize, Ordering
 
 pub use arch_abi::{FB_WINDOW_BASE, FB_WINDOW_END, LOW_MEM_BASE, PAGE_SIZE, RawPage};
 
-pub(crate) use crate::paging::{CoreCpuMode as CpuMode, CpuPaging, Entry, Entry32, Entry64, flags};
+pub use crate::paging::CpuPaging;
+pub(crate) use crate::paging::{CoreCpuMode as CpuMode, Entry, Entry32, Entry64, flags};
 
 // =============================================================================
 // 1. Constants, types & global / per-CPU state
@@ -101,7 +102,7 @@ static TEMP_PAGE: UnsafeCell<RawPage> = UnsafeCell::new(RawPage([0; PAGE_SIZE]))
 #[thread_local]
 static PAGING_DEPTH: Cell<u32> = const { Cell::new(0) };
 
-#[inline] pub(crate) fn cpu() -> CpuPaging { unsafe { *CPU.get() } }
+#[inline] pub fn cpu() -> CpuPaging { unsafe { *CPU.get() } }
 #[inline] pub(crate) fn cpu_ptr() -> *mut CpuPaging { CPU.get() }
 #[inline] fn root_ptr() -> *mut RawPage { ROOT.get() }
 #[inline] pub(crate) fn pml4_ptr() -> *mut PageTable64 { PML4.get() }
@@ -212,9 +213,6 @@ pub(crate) fn set_kernel_phys(phys: usize) { KERNEL_PHYS_VALUE.store(phys, Order
 pub fn heap_base() -> usize { crate::boot_mem::end() }
 pub fn heap_end() -> usize { HEAP_LIMIT.load(Ordering::Acquire) }
 
-#[inline] pub fn is_pae() -> bool { cpu().is_pae() }
-#[inline] pub fn wc_pat_enabled() -> bool { cpu().wc_pat_enabled }
-#[inline] pub fn nx_enabled() -> bool { cpu().nx_enabled }
 pub fn cpu_supports_long_mode() -> bool { crate::x86::cpu_capabilities().long_mode() }
 #[inline] pub(crate) const fn page_idx(vaddr: usize) -> usize { vaddr / PAGE_SIZE }
 
@@ -226,7 +224,7 @@ pub(crate) enum Entries {
 #[inline]
 pub(crate) fn entries() -> Entries {
     unsafe {
-        if is_pae() { Entries::E64(&mut *(PAGE_TABLE_BASE as *mut [Entry64; NUM_PAGES])) }
+        if cpu().is_pae() { Entries::E64(&mut *(PAGE_TABLE_BASE as *mut [Entry64; NUM_PAGES])) }
         else { Entries::E32(&mut *(PAGE_TABLE_BASE as *mut [Entry32; NUM_PAGES])) }
     }
 }
@@ -328,7 +326,7 @@ pub(crate) fn toggle_cr3(want_64: bool) -> u32 {
 }
 
 pub fn user_memory_roots() -> (u64, u64, u64) {
-    assert!(is_pae(), "KVM supervisor requires PAE");
+    assert!(cpu().is_pae(), "KVM supervisor requires PAE");
     (
         physical_page(root_ptr() as usize),
         physical_page(pml4_ptr() as usize),
@@ -392,7 +390,7 @@ fn temp_swap_typed<E: Entry>(page: u64) -> u64 {
 
 #[must_use]
 pub(crate) fn temp_swap(page: u64) -> u64 {
-    if is_pae() { temp_swap_typed::<Entry64>(page) } else { temp_swap_typed::<Entry32>(page) }
+    if cpu().is_pae() { temp_swap_typed::<Entry64>(page) } else { temp_swap_typed::<Entry32>(page) }
 }
 
 #[inline]
@@ -408,7 +406,7 @@ fn copy_phys_page_typed<E: Entry>(src: u64, dst: u64) {
 
 #[inline]
 pub(crate) fn copy_phys_page(src: u64, dst: u64) {
-    if is_pae() { copy_phys_page_typed::<Entry64>(src, dst) } else { copy_phys_page_typed::<Entry32>(src, dst) }
+    if cpu().is_pae() { copy_phys_page_typed::<Entry64>(src, dst) } else { copy_phys_page_typed::<Entry32>(src, dst) }
 }
 
 #[inline]

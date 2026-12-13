@@ -112,8 +112,8 @@ pub(crate) fn encode<E: Entry>(page: UserPage, entry: PageEntry) -> Result<E, Ma
     let raw = encode_pte_raw(
         page,
         entry,
-        paging::is_pae(),
-        paging::nx_enabled(),
+        paging::cpu().is_pae(),
+        paging::cpu().nx_enabled(),
         crate::memory::physical_page_limit(),
     )?;
     let mut e = E::default();

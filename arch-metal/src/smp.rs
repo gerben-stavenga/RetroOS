@@ -180,7 +180,7 @@ pub unsafe fn start_core(
         })
     };
     if !(0x1000..0xa0000).contains(&page_phys)
-        || (paging::is_pae() && page_phys < 0x2000)
+        || (paging::cpu().is_pae() && page_phys < 0x2000)
         || page_phys & 4095 != 0
         || start.tls as usize & (layout.align() - 1) != 0
         || !valid(start.tls as usize, layout.size())
@@ -235,7 +235,7 @@ pub unsafe fn start_core(
         page.add(0x80c).cast::<u32>().write(start.core_id);
         page.add(0x810).cast::<u32>().write(paging::root_cr3() as u32);
         page.add(0x814).cast::<u32>().write(x86::read_cr4());
-        page.add(0x818).cast::<u32>().write(if paging::nx_enabled() { x86::efer::NXE as u32 } else { 0 });
+        page.add(0x818).cast::<u32>().write(if paging::cpu().nx_enabled() { x86::efer::NXE as u32 } else { 0 });
         let segment = |base: u32, code: bool, ring: u64| -> u64 {
             0x00cf_0000_0000_ffff
                 | ((if code { 0x9a } else { 0x92 }) | (ring << 5)) << 40

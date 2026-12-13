@@ -31,7 +31,7 @@ fn set_root(index: usize, entry: Entry64) {
 const _: () = assert!(core::mem::size_of::<AddressSpace>() == 768 * 4);
 pub fn swap(space: &mut AddressSpace) {
     let _paging = paging::PagingGuard::lock();
-    if !paging::is_pae() { return; }
+    if !paging::cpu().is_pae() { return; }
     for index in 1..256 {
         let old = root(index);
         set_root(index, unsafe { space.e64[index + 3] });
@@ -63,7 +63,7 @@ impl crate::paging::HighTableOps for HighPagingHw {
 
 pub fn fork(space: &mut AddressSpace) {
     let _paging = paging::PagingGuard::lock();
-    if !paging::is_pae() { return; }
+    if !paging::cpu().is_pae() { return; }
     let mut hw = HighPagingHw;
     unsafe { crate::paging::high_fork_core(&mut space.e64[4..259], &mut hw); }
 }
@@ -93,7 +93,7 @@ fn release(entry: Entry64, level: u32) {
 }
 pub fn clean() {
     let _paging = paging::PagingGuard::lock();
-    if !paging::is_pae() { return; }
+    if !paging::cpu().is_pae() { return; }
     let mut hw = HighPagingHw;
     crate::paging::high_clean_core(&mut hw);
 }
