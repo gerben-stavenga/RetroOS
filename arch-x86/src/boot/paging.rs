@@ -57,7 +57,6 @@ fn harden_kernel<E: Entry>(cpu: &CpuPaging, entries: &mut [E; NUM_PAGES]) {
     let rodata_end = (&raw const _erodata) as usize;
     let data_start = (&raw const _data) as usize;
     let data_end = crate::boot_mem::end();
-    let mut empty: &mut [E] = &mut [];
     crate::paging::harden_kernel(
         cpu,
         entries,
@@ -66,7 +65,7 @@ fn harden_kernel<E: Entry>(cpu: &CpuPaging, entries: &mut [E; NUM_PAGES]) {
         (rodata_end + PAGE_SIZE - 1) / PAGE_SIZE,
         data_start / PAGE_SIZE,
         (data_end + PAGE_SIZE - 1) / PAGE_SIZE,
-        &mut empty,
+        &mut X86Hw,
     );
 }
 
