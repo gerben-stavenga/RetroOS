@@ -240,11 +240,10 @@ impl SupplyCore {
     }
 }
 
-/// Platform callbacks for freelist link access and atomic frame refcounts.
+/// Platform callbacks for intrusive freelist link access in physical frames.
 pub trait SupplyMemOps {
     fn read_link(&mut self, page: u64) -> u64;
     fn write_link(&mut self, page: u64, next: u64);
-    fn release_shared(&mut self, page: u64) -> bool;
 }
 
 /// Refill the per-CPU fault reserve from `batch`, then drain retired pages from
@@ -275,10 +274,9 @@ pub fn supply_pages_core<O: SupplyMemOps>(
 /// Consume one already-owned page (`refcount == 1`) from `reserve` during a
 /// fault, or from `input` otherwise. Ownership transfers directly without
 /// re-acquiring a refcount.
-pub fn take_page_core<O: SupplyMemOps>(
+pub fn take_page_core(
     state: &mut SupplyCore,
     input: &mut BatchCore,
-    _ops: &mut O,
 ) -> Option<u64> {
     let num = if state.fault_depth != 0 {
         let page = match state.reserve.pop() {
@@ -297,14 +295,15 @@ pub fn take_page_core<O: SupplyMemOps>(
     Some(num)
 }
 
-/// Release one reference to `page`. If its refcount reaches `0`, recycle it
-/// into `reserve` (when below capacity) or push it onto `returned_head`.
+/// Recycle a released page when `is_unique` (`refcount` stayed at `1` for
+/// exclusive reuse) into `reserve` (when below capacity) or onto `returned_head`.
 pub fn release_page_core<O: SupplyMemOps>(
     state: &mut SupplyCore,
     page: u64,
+    is_unique: bool,
     ops: &mut O,
 ) {
-    if !ops.release_shared(page) {
+    if !is_unique {
         return;
     }
     if state.reserve.len() < SUPPLY_CAPACITY {

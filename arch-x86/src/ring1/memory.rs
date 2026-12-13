@@ -2,10 +2,10 @@
 
 use arch_abi::backend::SupplyMemOps;
 use arch_abi::backend::page_supply_core::supply_pages_core;
-use arch_abi::page_supply::{FrameOwnership, PageInput, SupplyStatus};
+use arch_abi::page_supply::{PageInput, SupplyStatus};
 use crate::glue::{core_ptr, memory::{input_ptr, supply, supply_pages_in}, paging};
 
-struct Ring1SupplyOps(FrameOwnership);
+struct Ring1SupplyOps;
 
 impl SupplyMemOps for Ring1SupplyOps {
     fn read_link(&mut self, page: u64) -> u64 {
@@ -16,10 +16,6 @@ impl SupplyMemOps for Ring1SupplyOps {
 
     fn write_link(&mut self, _page: u64, _next: u64) {
         unreachable!("Ring 1 never runs write_link")
-    }
-
-    fn release_shared(&mut self, page: u64) -> bool {
-        self.0.release_unless_unique(page)
     }
 }
 
@@ -49,8 +45,7 @@ pub fn supply_pages(mut pages: PageInput) -> (usize, PageInput) {
         };
     }
     let state = unsafe { &mut *supply() };
-    let mut ops = Ring1SupplyOps(state.ownership);
-    let needed = supply_pages_core(&mut state.core, &mut pages.0, &mut ops);
+    let needed = supply_pages_core(&mut state.core, &mut pages.0, &mut Ring1SupplyOps);
     (needed, pages)
 }
 

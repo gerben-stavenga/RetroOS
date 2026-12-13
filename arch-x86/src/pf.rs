@@ -89,13 +89,13 @@ fn cow_low_pf<H: LowPfOps>(
         if ownership.references(old_phys) == 1 && !is_foreign {
             let _ = hw.write_entry(idx, cur | READ_WRITE);
         } else {
-            let new_phys = take_page_core(supply, input, hw)
+            let new_phys = take_page_core(supply, input)
                 .expect("COW has no supplied backing page");
             hw.copy_phys_page(old_phys, new_phys);
             let kept = cur & !addr_mask & !FOREIGN;
             let _ = hw.write_entry(idx, kept | (new_phys << 12) | READ_WRITE);
             if owns {
-                release_page_core(supply, old_phys, hw);
+                release_page_core(supply, old_phys, ownership.release_unless_unique(old_phys), hw);
             }
         }
         hw.invlpg(idx);
@@ -108,7 +108,7 @@ fn cow_low_pf<H: LowPfOps>(
         return;
     }
 
-    let new_phys = take_page_core(supply, input, hw)
+    let new_phys = take_page_core(supply, input)
         .expect("COW has no supplied backing page");
     let kept = cur & !addr_mask & !FOREIGN;
     let _ = hw.write_entry(idx, kept | (new_phys << 12) | READ_WRITE);
@@ -116,7 +116,7 @@ fn cow_low_pf<H: LowPfOps>(
     let child_base = (idx - PAGE_TABLE_BASE_IDX) * epp;
     hw.share_and_copy_from_phys(old_phys, child_base);
     if owns {
-        release_page_core(supply, old_phys, hw);
+        release_page_core(supply, old_phys, ownership.release_unless_unique(old_phys), hw);
     }
     hw.flush_tlb();
 }
@@ -274,7 +274,7 @@ fn high_privatize_table_pf<H: HighPfOps>(
 ) -> u64 {
     let cur = *entry;
     if (cur & PRESENT) == 0 {
-        let page = take_page_core(supply, input, hw)
+        let page = take_page_core(supply, input)
             .expect("user access has no supplied table page");
         hw.fill_table(page, cur);
         *entry = (page << 12) | PRESENT | READ_WRITE | USER;
@@ -282,7 +282,7 @@ fn high_privatize_table_pf<H: HighPfOps>(
     }
     let old_page = (cur & ADDR_MASK_64) >> 12;
     if ownership.references(old_page) > 1 {
-        let page = take_page_core(supply, input, hw)
+        let page = take_page_core(supply, input)
             .expect("user access has no supplied table page");
         hw.fill_table(page, 0);
         let mut index: usize = 0;
@@ -297,7 +297,7 @@ fn high_privatize_table_pf<H: HighPfOps>(
             hw.write_table(page, index, child);
             index += 1;
         }
-        release_page_core(supply, old_page, hw);
+        release_page_core(supply, old_page, ownership.release_unless_unique(old_page), hw);
         *entry = (page << 12) | PRESENT | READ_WRITE | USER;
         return page;
     }
@@ -314,11 +314,11 @@ fn cow_high_leaf_pf<H: HighPfOps>(
 ) -> u64 {
     let old_page = (e0 & ADDR_MASK_64) >> 12;
     if (e0 & FOREIGN) != 0 || ownership.references(old_page) > 1 {
-        let page = take_page_core(supply, input, hw)
+        let page = take_page_core(supply, input)
             .expect("user access has no supplied data page");
         hw.copy_phys_page(old_page, page);
         if (e0 & FOREIGN) == 0 {
-            release_page_core(supply, old_page, hw);
+            release_page_core(supply, old_page, ownership.release_unless_unique(old_page), hw);
         }
         e0 = (e0 & !ADDR_MASK_64 & !FOREIGN) | (page << 12);
     }

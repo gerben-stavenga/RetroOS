@@ -207,7 +207,7 @@ thread_local! {
 #[cfg(feature = "kvm")]
 pub(crate) fn configure(ownership: arch_abi::page_supply::FrameOwnership) { OWNERSHIP.with(|slot| slot.set(ownership)); }
 #[cfg(feature = "tcg")]
-struct TcgSupplyOps(arch_abi::page_supply::FrameOwnership);
+struct TcgSupplyOps;
 
 #[cfg(feature = "tcg")]
 impl arch_abi::backend::SupplyMemOps for TcgSupplyOps {
@@ -217,16 +217,12 @@ impl arch_abi::backend::SupplyMemOps for TcgSupplyOps {
     fn write_link(&mut self, page: u64, next: u64) {
         unsafe { frame_ptr(page).cast::<u64>().write(next); }
     }
-    fn release_shared(&mut self, page: u64) -> bool {
-        self.0.release_unless_unique(page)
-    }
 }
 
 #[cfg(feature = "tcg")]
 pub(crate) fn supply_pages(mut pages: PageInput) -> (usize, PageInput) {
     let state = unsafe { &mut *supply() };
-    let mut ops = TcgSupplyOps(state.ownership);
-    let needed = arch_abi::backend::page_supply_core::supply_pages_core(&mut state.core, &mut pages.0, &mut ops);
+    let needed = arch_abi::backend::page_supply_core::supply_pages_core(&mut state.core, &mut pages.0, &mut TcgSupplyOps);
     (needed, pages)
 }
 #[cfg(feature = "tcg")]
@@ -260,9 +256,7 @@ pub(crate) fn shared(page: u64) -> bool {
 #[cfg(feature = "tcg")]
 pub(crate) fn release(page: u64) {
     unsafe {
-        let state = &mut *supply();
-        let mut ops = TcgSupplyOps(state.ownership);
-        arch_abi::backend::page_supply_core::release_page_core(&mut state.core, page, &mut ops);
+        (*supply()).release_page(page, &mut TcgSupplyOps);
     }
 }
 

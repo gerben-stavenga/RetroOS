@@ -313,24 +313,19 @@ fn share_and_copy_from_phys<E: Entry>(ownership: arch_abi::page_supply::FrameOwn
 // 4. Core trait adapters (`crate::paging`, `crate::pf`)
 // =============================================================================
 
-struct X86Hw<'a>(&'a mut arch_abi::backend::PageSupply, &'a mut arch_abi::page_supply::PageInput);
+pub(crate) struct X86Hw;
 
-impl<E: Entry> crate::paging::PagingOps<E> for X86Hw<'_> {
+impl<E: Entry> crate::paging::PagingOps<E> for X86Hw {
     #[inline] fn publish_kernel_root(&mut self, slot: usize, entry: E) { unsafe { publish_kernel_root(slot, entry); } }
-    #[inline] fn release_page(&mut self, entries: &mut [E], page: u64) { crate::memory::release_page_in(self.0, entries, page); }
-    #[inline] fn alloc_page(&mut self, entries: &mut [E]) -> u64 { crate::memory::take_page_in(self.0, self.1, entries).expect("COW has no supplied backing page") }
-    #[inline] fn copy_to_fresh_page(&mut self, entries: &mut [E], old_phys: u64) -> u64 {
-        let dst = crate::memory::take_page_in(self.0, self.1, entries).expect("mapping has no supplied backing page");
-        copy_phys_page_in(entries, old_phys, dst);
-        dst
-    }
+    #[inline] fn write_link(&mut self, entries: &mut [E], page: u64, next: u64) { crate::memory::write_link_in(entries, page, next); }
+    #[inline] fn copy_phys_page(&mut self, entries: &mut [E], src: u64, dst: u64) { copy_phys_page_in(entries, src, dst); }
     #[inline] fn zero_phys_page(&mut self, entries: &mut [E], frame: u64) {
         let saved = temp_swap_in(entries, frame);
         unsafe { core::ptr::write_bytes(TEMP_PAGE.get().cast::<u8>(), 0, PAGE_SIZE); }
         let _ = temp_swap_in(entries, saved);
     }
-    #[inline] fn share_and_copy_from_phys(&mut self, entries: &mut [E], old_phys: u64, child_base: usize) {
-        share_and_copy_from_phys(self.0.ownership, entries, old_phys, child_base);
+    #[inline] fn share_and_copy_from_phys(&mut self, entries: &mut [E], ownership: arch_abi::page_supply::FrameOwnership, old_phys: u64, child_base: usize) {
+        share_and_copy_from_phys(ownership, entries, old_phys, child_base);
     }
     #[inline] fn invlpg(&mut self, page_idx: usize) { crate::x86::invlpg(page_idx * PAGE_SIZE); }
     #[inline] fn invalidate_tlb(&mut self) { crate::x86::flush_tlb(); }
@@ -351,11 +346,8 @@ impl<E: Entry> arch_abi::backend::SupplyMemOps for LowPfHw<'_, E> {
         next
     }
     fn write_link(&mut self, page: u64, next: u64) {
-        let saved = temp_swap_in(self.entries, page);
-        unsafe { TEMP_PAGE.get().cast::<u64>().write(next); }
-        let _ = temp_swap_in(self.entries, saved);
+        crate::memory::write_link_in(self.entries, page, next);
     }
-    fn release_shared(&mut self, page: u64) -> bool { self.ownership.release_unless_unique(page) }
 }
 impl<E: Entry> crate::pf::LowPfOps for LowPfHw<'_, E> {
     fn read_entry(&self, idx: usize) -> u64 { self.entries[idx].raw() }
@@ -395,7 +387,7 @@ impl AddressSpace {
         }
         let (root_pd_phys, hw_pdpt, pml4) = (current_root_phys(cpu, entries), hw_pdpt_phys(cpu, entries), unsafe { self.e64[3].0 & !(PAGE_SIZE as u64 - 1) });
         let phys_bits = crate::x86::cpu_capabilities().physical_address_bits();
-        let ok = crate::paging::sync_and_load_cr3(cpu, entries, phys_bits, root_pd_phys, hw_pdpt, pml4, &mut X86Hw(&mut core.supply, &mut core.input));
+        let ok = crate::paging::sync_and_load_cr3(cpu, entries, phys_bits, root_pd_phys, hw_pdpt, pml4, &mut X86Hw);
         assert!(ok, "virtual root has a directory outside the CPU's physical address width");
     }
 }
@@ -403,8 +395,7 @@ impl AddressSpace {
 pub(crate) fn fork_current<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; NUM_PAGES], child_root: &mut AddressSpace) {
     let _paging = PagingGuard::lock();
     crate::high_paging::fork(core, entries, child_root);
-    let ownership = core.supply.ownership;
-    crate::paging::fork_core(&mut core.paging, entries, ownership, child_root.user_slots_mut::<E>(), &mut X86Hw(&mut core.supply, &mut core.input));
+    crate::paging::fork_core(&mut core.paging, entries, &mut core.supply, &mut core.input, child_root.user_slots_mut::<E>(), &mut X86Hw);
     crate::fixed_pages::clear_ipc_alias_in(entries);
 }
 
@@ -424,16 +415,14 @@ pub(crate) fn handle_low_pf<E: Entry>(core: &mut crate::core_state::CoreState, e
 pub(crate) fn cow_entry<E: Entry>(cpu: &CpuPaging, supply: &mut arch_abi::backend::PageSupply, input: &mut arch_abi::page_supply::PageInput, entries: &mut [E], idx: usize) {
     let _paging = PagingGuard::lock();
     debug_assert!(idx < cpu.recursive_idx());
-    let ownership = supply.ownership;
-    crate::paging::cow_entry_core(entries, ownership, &mut X86Hw(supply, input), idx);
+    crate::paging::cow_entry_core(entries, supply, input, &mut X86Hw, idx);
 }
 
 pub(crate) fn free_user_pages<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; NUM_PAGES]) {
     let _paging = PagingGuard::lock();
     crate::high_paging::clean(core, entries);
     crate::fixed_pages::clear_all_aliases_in(entries);
-    let ownership = core.supply.ownership;
-    crate::paging::free_user_core(entries, ownership, &mut X86Hw(&mut core.supply, &mut core.input));
+    crate::paging::free_user_core(entries, &mut core.supply, &mut X86Hw);
 }
 
 pub fn map_heap_page_boot(address: usize, frame: u64, table: u64) -> bool {
@@ -448,7 +437,7 @@ pub(crate) fn map_heap_page<E: Entry>(core: &mut crate::core_state::CoreState, e
     assert!(address.is_multiple_of(PAGE_SIZE) && (heap_base()..heap_end()).contains(&address));
     let _guard = PagingGuard::lock();
     refresh_kernel_mappings_for(&mut core.paging, entries);
-    crate::paging::map_heap_page(&mut core.paging, entries, &mut X86Hw(&mut core.supply, &mut core.input), address / PAGE_SIZE, frame, table)
+    crate::paging::map_heap_page(&mut core.paging, entries, &mut X86Hw, address / PAGE_SIZE, frame, table)
         .expect("heap page already mapped or outside kernel half")
 }
 
@@ -456,7 +445,7 @@ pub(crate) fn release_heap_pages<E: Entry>(core: &mut crate::core_state::CoreSta
     let _mapping = PagingGuard::lock();
     assert!(addr >= heap_base() && addr.checked_add(bytes).is_some_and(|end| end <= heap_end()));
     assert!(addr.is_multiple_of(PAGE_SIZE) && bytes.is_multiple_of(PAGE_SIZE));
-    if crate::paging::release_heap_pages(entries, &mut X86Hw(&mut core.supply, &mut core.input), addr / PAGE_SIZE, bytes / PAGE_SIZE) {
+    if crate::paging::release_heap_pages(entries, &mut core.supply, &mut X86Hw, addr / PAGE_SIZE, bytes / PAGE_SIZE) {
         KERNEL_GENERATION.fetch_add(1, Ordering::Release);
     }
 }
@@ -472,7 +461,7 @@ pub fn map_kernel_page(vpage: usize, ppage: u64, mode: arch_abi::KernelMapMode) 
 pub(crate) fn map_kernel_physical<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; NUM_PAGES], vpage: usize, count: usize, ppage: u64, mode: arch_abi::KernelMapMode) {
     let _paging = PagingGuard::lock();
     assert!(vpage >= 0xc000_0000 / PAGE_SIZE);
-    assert!(crate::paging::map_kernel_physical(&mut core.paging, entries, &mut X86Hw(&mut core.supply, &mut core.input), vpage, count, ppage, mode),
+    assert!(crate::paging::map_kernel_physical(&mut core.paging, entries, &mut core.supply, &mut X86Hw, vpage, count, ppage, mode),
         "map_kernel_physical outside kernel half");
 }
 
@@ -482,11 +471,11 @@ pub fn prepare_kernel_mapping(vpage_start: usize, count: usize, table: u64) -> b
     match unsafe { entries_mut(core.paging.is_pae()) } {
         EntriesMut::E32(e) => {
             refresh_kernel_mappings_for(&mut core.paging, e);
-            crate::paging::prepare_kernel_mapping(&mut core.paging, e, &mut X86Hw(&mut core.supply, &mut core.input), vpage_start, count, table)
+            crate::paging::prepare_kernel_mapping(&mut core.paging, e, &mut X86Hw, vpage_start, count, table)
         }
         EntriesMut::E64(e) => {
             refresh_kernel_mappings_for(&mut core.paging, e);
-            crate::paging::prepare_kernel_mapping(&mut core.paging, e, &mut X86Hw(&mut core.supply, &mut core.input), vpage_start, count, table)
+            crate::paging::prepare_kernel_mapping(&mut core.paging, e, &mut X86Hw, vpage_start, count, table)
         }
     }.expect("prepare_kernel_mapping out of range or needs >1 table")
 }
@@ -495,18 +484,18 @@ pub fn map_kernel_foreign_range(vpage_start: usize, ppage_start: u64, count: usi
     let _paging = PagingGuard::lock();
     let core = unsafe { &mut *crate::glue::core_ptr() };
     match unsafe { entries_mut(core.paging.is_pae()) } {
-        EntriesMut::E32(e) => crate::paging::map_kernel_foreign_range(&mut core.paging, e, &mut X86Hw(&mut core.supply, &mut core.input), vpage_start, ppage_start, count),
-        EntriesMut::E64(e) => crate::paging::map_kernel_foreign_range(&mut core.paging, e, &mut X86Hw(&mut core.supply, &mut core.input), vpage_start, ppage_start, count),
+        EntriesMut::E32(e) => crate::paging::map_kernel_foreign_range(&mut core.paging, e, &mut core.supply, &mut X86Hw, vpage_start, ppage_start, count),
+        EntriesMut::E64(e) => crate::paging::map_kernel_foreign_range(&mut core.paging, e, &mut core.supply, &mut X86Hw, vpage_start, ppage_start, count),
     }
 }
 
-pub(crate) fn unmap_kernel_image_pages_for<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; NUM_PAGES], vaddr: usize, count: usize) {
+pub(crate) fn unmap_kernel_image_pages_for<E: Entry>(_core: &mut crate::core_state::CoreState, entries: &mut [E; NUM_PAGES], vaddr: usize, count: usize) {
     assert!(vaddr.is_multiple_of(PAGE_SIZE) && vaddr >= KERNEL_BASE);
     let start = vaddr / PAGE_SIZE;
     let end = start.checked_add(count).expect("kernel image page range overflow");
     assert!(end <= heap_base() / PAGE_SIZE);
     let _paging = PagingGuard::lock();
-    assert!(crate::paging::unmap_kernel_image(entries, &mut X86Hw(&mut core.supply, &mut core.input), start, count),
+    assert!(crate::paging::unmap_kernel_image(entries, &mut X86Hw, start, count),
         "kernel image unmap outside kernel half");
 }
 

@@ -3,8 +3,9 @@
 pub use crate::backend::page_supply_core::{
     BatchCore, FrameRegion, PERMANENT_SHARED, RefCount, ReserveCore, SupplyCore, SupplyMemOps,
 };
+use crate::backend::page_supply_core::{release_page_core, take_page_core};
 use crate::page_supply::{
-    FAULT_PAGES, FrameOwnership, OwnedPage, SUPPLY_CAPACITY, SupplyStatus,
+    FAULT_PAGES, FrameOwnership, OwnedPage, PageInput, SUPPLY_CAPACITY, SupplyStatus,
 };
 
 /// Reference count width for physical frames.
@@ -49,6 +50,16 @@ impl PageSupply {
         self.core.reserve.pop().map(|num| unsafe { OwnedPage::from_number(num) })
     }
     pub fn donate(&mut self, page: OwnedPage) { self.core.reserve.push(page.into_number()); }
+    pub fn page_available(&self, input: &PageInput) -> bool {
+        if self.core.fault_depth != 0 { !self.core.reserve.is_empty() } else { !input.is_empty() }
+    }
+    pub fn take_page(&mut self, input: &mut PageInput) -> Option<u64> {
+        take_page_core(&mut self.core, &mut input.0)
+    }
+    pub fn release_page<O: SupplyMemOps>(&mut self, page: u64, ops: &mut O) {
+        let unique = self.ownership.release_unless_unique(page);
+        release_page_core(&mut self.core, page, unique, ops);
+    }
 }
 impl Default for PageSupply { fn default() -> Self { Self::new() } }
 

@@ -9,9 +9,9 @@
 
 use arch_abi::{MappingError, MappingFailure, UserPage};
 #[cfg(not(charon_extract))]
-use arch_abi::backend::{EditMappings, Rearrange};
+use arch_abi::backend::{EditMappings, PageSupply, Rearrange, SupplyMemOps};
 use arch_abi::page_entry::{Attributes, Backing, Mapping, PageEntry, PhysicalFrame};
-use arch_abi::page_supply::FrameOwnership;
+use arch_abi::page_supply::PageInput;
 #[cfg(not(charon_extract))]
 use crate::paging::Entry;
 
@@ -201,10 +201,9 @@ pub trait LowMappingOps<E: Entry> {
     fn recursive_idx(&self) -> usize;
     fn root_base(&self) -> usize;
     fn flush_tlb(&mut self, entries: &mut [E]);
-    fn page_available(&self) -> bool;
-    fn cow_slot(&mut self, entries: &mut [E], idx: usize);
-    fn release_page(&mut self, entries: &mut [E], page: u64);
-    fn copy_frame(&mut self, entries: &mut [E], source: PhysicalFrame) -> Result<PhysicalFrame, MappingError>;
+    fn cow_slot(&mut self, entries: &mut [E], supply: &mut PageSupply, input: &mut PageInput, idx: usize);
+    fn write_link(&mut self, entries: &mut [E], page: u64, next: u64);
+    fn copy_phys_page(&mut self, entries: &mut [E], src: u64, dst: u64);
     fn high_read_run(
         &mut self,
         entries: &mut [E],
@@ -214,23 +213,49 @@ pub trait LowMappingOps<E: Entry> {
     fn high_fill(
         &mut self,
         entries: &mut [E],
+        supply: &mut PageSupply,
+        input: &mut PageInput,
         page: UserPage,
         count: usize,
         entry: PageEntry,
     ) -> Result<(), MappingFailure>;
 }
 
+#[inline]
+fn release_page_map<E: Entry, H: LowMappingOps<E>>(entries: &mut [E], supply: &mut PageSupply, hw: &mut H, page: u64) {
+    struct LinkWriter<'a, E: Entry, H: LowMappingOps<E>>(&'a mut [E], &'a mut H);
+    impl<E: Entry, H: LowMappingOps<E>> SupplyMemOps for LinkWriter<'_, E, H> {
+        fn read_link(&mut self, _page: u64) -> u64 { unreachable!() }
+        fn write_link(&mut self, page: u64, next: u64) { self.1.write_link(self.0, page, next); }
+    }
+    supply.release_page(page, &mut LinkWriter(entries, hw));
+}
+
+#[inline]
+fn copy_frame_core<E: Entry, H: LowMappingOps<E>>(
+    entries: &mut [E],
+    supply: &mut PageSupply,
+    input: &mut PageInput,
+    hw: &mut H,
+    source: PhysicalFrame,
+) -> Result<PhysicalFrame, MappingError> {
+    let dst = supply.take_page(input).ok_or(MappingError::NeedPages)?;
+    hw.copy_phys_page(entries, source.number(), dst);
+    Ok(PhysicalFrame::new(dst).unwrap())
+}
+
 /// Install an already-owned raw PTE into `entries[idx]` and release the
 /// displaced frame if it was owned.
 pub fn replace_mapping_core<E: Entry, H: LowMappingOps<E>>(
     entries: &mut [E],
+    supply: &mut PageSupply,
     hw: &mut H,
     idx: usize,
     incoming: u64,
 ) {
     let outgoing = entries[idx].swap(incoming);
     if owns_frame_raw(outgoing) {
-        hw.release_page(entries, pte_page_num(outgoing, E::is_pae()));
+        release_page_map(entries, supply, hw, pte_page_num(outgoing, E::is_pae()));
     }
 }
 
@@ -286,6 +311,8 @@ pub fn read_low_page_core<E: Entry, H: LowMappingOps<E>>(
 /// Make every ancestor table above `idx` present and privately writable, top-down.
 pub fn prepare_tables_core<E: Entry, H: LowMappingOps<E>>(
     entries: &mut [E],
+    supply: &mut PageSupply,
+    input: &mut PageInput,
     hw: &mut H,
     idx: usize,
 ) -> Result<(), MappingError> {
@@ -309,15 +336,15 @@ pub fn prepare_tables_core<E: Entry, H: LowMappingOps<E>>(
             if user {
                 raw |= USER;
             }
-            replace_mapping_core(entries, hw, parent, raw);
+            replace_mapping_core(entries, supply, hw, parent, raw);
             hw.flush_tlb(entries);
         }
         let after = entries[parent].load();
         if (after & READ_WRITE) == 0 {
-            if !hw.page_available() {
+            if !supply.page_available(input) {
                 return Err(MappingError::NeedPages);
             }
-            hw.cow_slot(entries, parent);
+            hw.cow_slot(entries, supply, input, parent);
         }
     }
     Ok(())
@@ -326,20 +353,21 @@ pub fn prepare_tables_core<E: Entry, H: LowMappingOps<E>>(
 /// Replace a single low (<512 GiB) user page in `entries` with `entry`.
 pub fn replace_low_page_core<E: Entry, H: LowMappingOps<E>>(
     entries: &mut [E],
-    ownership: FrameOwnership,
+    supply: &mut PageSupply,
+    input: &mut PageInput,
     hw: &mut H,
     page: UserPage,
     entry: PageEntry,
 ) -> Result<(), MappingError> {
     let incoming = encode_pte_raw(page, entry, E::is_pae(), hw.nx_enabled(), hw.phys_limit())?;
     let idx = (page.address() / 4096) as usize;
-    prepare_tables_core(entries, hw, idx)?;
+    prepare_tables_core(entries, supply, input, hw, idx)?;
     if let Some(frame) = owned_backing(entry) {
-        if !ownership.retain(frame.number()) {
+        if !supply.ownership.retain(frame.number()) {
             return Err(MappingError::InvalidFrame);
         }
     }
-    replace_mapping_core(entries, hw, idx, incoming);
+    replace_mapping_core(entries, supply, hw, idx, incoming);
     Ok(())
 }
 
@@ -377,18 +405,19 @@ pub fn read_run_core<E: Entry, H: LowMappingOps<E>>(
 /// Replace a single user page (low or high).
 pub fn replace_page_core<E: Entry, H: LowMappingOps<E>>(
     entries: &mut [E],
-    ownership: FrameOwnership,
+    supply: &mut PageSupply,
+    input: &mut PageInput,
     hw: &mut H,
     page: UserPage,
     entry: PageEntry,
 ) -> Result<(), MappingError> {
     if page.address() >= HIGH_START {
-        match hw.high_fill(entries, page, 1, entry) {
+        match hw.high_fill(entries, supply, input, page, 1, entry) {
             Ok(()) => Ok(()),
             Err(failure) => Err(failure.error),
         }
     } else {
-        replace_low_page_core(entries, ownership, hw, page, entry)
+        replace_low_page_core(entries, supply, input, hw, page, entry)
     }
 }
 
@@ -405,7 +434,8 @@ pub fn validate_range_core(page: UserPage, count: usize) -> Result<(), MappingFa
 /// Fill `[page, page + count)` with `entry` (low or high).
 pub fn fill_core<E: Entry, H: LowMappingOps<E>>(
     entries: &mut [E],
-    ownership: FrameOwnership,
+    supply: &mut PageSupply,
+    input: &mut PageInput,
     hw: &mut H,
     page: UserPage,
     count: usize,
@@ -416,7 +446,7 @@ pub fn fill_core<E: Entry, H: LowMappingOps<E>>(
         return Ok(());
     }
     if page.address() >= HIGH_START {
-        return hw.high_fill(entries, page, count, entry);
+        return hw.high_fill(entries, supply, input, page, count, entry);
     }
     let mut completed = 0usize;
     while completed < count {
@@ -424,7 +454,7 @@ pub fn fill_core<E: Entry, H: LowMappingOps<E>>(
             Ok(p) => p,
             Err(error) => return Err(MappingFailure { completed, error }),
         };
-        if let Err(error) = replace_low_page_core(entries, ownership, hw, cur, entry) {
+        if let Err(error) = replace_low_page_core(entries, supply, input, hw, cur, entry) {
             return Err(MappingFailure { completed, error });
         }
         completed += 1;
@@ -435,19 +465,21 @@ pub fn fill_core<E: Entry, H: LowMappingOps<E>>(
 /// Prepare a single user page slot for rearrangement (`read` + `replace`).
 pub fn prepare_slot_core<E: Entry, H: LowMappingOps<E>>(
     entries: &mut [E],
-    ownership: FrameOwnership,
+    supply: &mut PageSupply,
+    input: &mut PageInput,
     hw: &mut H,
     page: UserPage,
 ) -> Result<(), MappingError> {
     let (entry, _) = read_run_core(entries, hw, page, 1)?;
-    replace_page_core(entries, ownership, hw, page, entry)
+    replace_page_core(entries, supply, input, hw, page, entry)
 }
 
 /// Privatize a COW page before aliasing (`copy_frame` + `replace_page_core` +
 /// release temporary owned reference).
 pub fn private_alias_core<E: Entry, H: LowMappingOps<E>>(
     entries: &mut [E],
-    ownership: FrameOwnership,
+    supply: &mut PageSupply,
+    input: &mut PageInput,
     hw: &mut H,
     page: UserPage,
 ) -> Result<(), MappingError> {
@@ -456,12 +488,12 @@ pub fn private_alias_core<E: Entry, H: LowMappingOps<E>>(
         PageEntry::CopyOnWrite(m) => m,
         _ => return Ok(()),
     };
-    let frame = hw.copy_frame(entries, mapping.backing.frame())?;
+    let frame = copy_frame_core(entries, supply, input, hw, mapping.backing.frame())?;
     mapping.backing = Backing::Owned(frame);
     let entry = PageEntry::Writable(mapping);
-    let result = replace_page_core(entries, ownership, hw, page, entry);
+    let result = replace_page_core(entries, supply, input, hw, page, entry);
     // replace_page_core retained the mapping; release our temporary owned ref.
-    hw.release_page(entries, frame.number());
+    release_page_map(entries, supply, hw, frame.number());
     result
 }
 
@@ -469,7 +501,8 @@ pub fn private_alias_core<E: Entry, H: LowMappingOps<E>>(
 #[cfg(not(charon_extract))]
 pub struct X86Mappings<'a, E: Entry, H: LowMappingOps<E>> {
     pub entries: &'a mut [E],
-    pub ownership: FrameOwnership,
+    pub supply: &'a mut PageSupply,
+    pub input: &'a mut PageInput,
     pub hw: H,
 }
 
@@ -489,15 +522,15 @@ impl<E: Entry, H: LowMappingOps<E>> EditMappings for X86Mappings<'_, E, H> {
         count: usize,
         entry: PageEntry,
     ) -> Result<(), MappingFailure> {
-        fill_core(self.entries, self.ownership, &mut self.hw, start, count, entry)
+        fill_core(self.entries, self.supply, self.input, &mut self.hw, start, count, entry)
     }
 
     fn copy(&mut self, source: PhysicalFrame) -> Result<PhysicalFrame, MappingError> {
-        self.hw.copy_frame(self.entries, source)
+        copy_frame_core(self.entries, self.supply, self.input, &mut self.hw, source)
     }
 
     fn release(&mut self, frame: PhysicalFrame) {
-        self.hw.release_page(self.entries, frame.number());
+        release_page_map(self.entries, self.supply, &mut self.hw, frame.number());
     }
 }
 
@@ -509,26 +542,26 @@ impl<E: Entry, H: LowMappingOps<E>> Rearrange for X86Mappings<'_, E, H> {
     }
 
     fn prepare(&mut self, page: UserPage) -> Result<(), MappingError> {
-        prepare_slot_core(self.entries, self.ownership, &mut self.hw, page)
+        prepare_slot_core(self.entries, self.supply, self.input, &mut self.hw, page)
     }
 
     fn private_alias(&mut self, page: UserPage) -> Result<(), MappingError> {
-        private_alias_core(self.entries, self.ownership, &mut self.hw, page)
+        private_alias_core(self.entries, self.supply, self.input, &mut self.hw, page)
     }
 
     fn replace(&mut self, page: UserPage, entry: PageEntry) -> Result<(), MappingError> {
-        replace_page_core(self.entries, self.ownership, &mut self.hw, page, entry)
+        replace_page_core(self.entries, self.supply, self.input, &mut self.hw, page, entry)
     }
 
     fn retain(&mut self, entry: PageEntry) {
         if let Some(frame) = owned_backing(entry) {
-            assert!(self.ownership.retain(frame.number()));
+            assert!(self.supply.ownership.retain(frame.number()));
         }
     }
 
     fn release(&mut self, entry: PageEntry) {
         if let Some(frame) = owned_backing(entry) {
-            self.hw.release_page(self.entries, frame.number());
+            release_page_map(self.entries, self.supply, &mut self.hw, frame.number());
         }
     }
 }

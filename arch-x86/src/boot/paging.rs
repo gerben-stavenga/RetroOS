@@ -65,7 +65,7 @@ fn harden_kernel<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mu
         (rodata_end + PAGE_SIZE - 1) / PAGE_SIZE,
         data_start / PAGE_SIZE,
         (data_end + PAGE_SIZE - 1) / PAGE_SIZE,
-        &mut X86Hw(&mut core.supply, &mut core.input),
+        &mut X86Hw,
     );
 }
 
