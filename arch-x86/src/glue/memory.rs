@@ -1,13 +1,17 @@
 //! CPU-local donated pages, with no allocator dependency or allocation callbacks.
-use core::cell::UnsafeCell;
 use arch_abi::backend::{PageBootstrap, PageSupply, SupplyMemOps};
 use arch_abi::page_supply::{FrameOwnership, PageInput};
 use arch_abi::backend::page_supply_core::{release_page_core, supply_pages_core, take_page_core};
-use crate::glue::paging;
-#[thread_local]
-static SUPPLY: UnsafeCell<PageSupply> = UnsafeCell::new(PageSupply::new());
-#[thread_local]
-static INPUT: UnsafeCell<PageInput> = UnsafeCell::new(PageInput::new());
+use crate::glue::{core_state, paging};
+
+#[inline]
+fn supply() -> *mut PageSupply {
+    unsafe { &raw mut (*core_state::ptr()).supply }
+}
+#[inline]
+fn input_ptr() -> *mut PageInput {
+    unsafe { &raw mut (*core_state::ptr()).input }
+}
 
 pub(crate) struct SupplyOps<'a>(pub FrameOwnership, pub Option<&'a paging::CpuPaging>);
 
@@ -64,13 +68,12 @@ pub(crate) fn with_supply_mut<R>(
     f: impl FnOnce(&mut arch_abi::backend::SupplyCore, &mut arch_abi::backend::BatchCore, FrameOwnership) -> R,
 ) -> R {
     unsafe {
-        let state = &mut *SUPPLY.get();
-        let input = &mut *INPUT.get();
+        let state = &mut *supply();
+        let input = &mut *input_ptr();
         f(&mut state.core, &mut input.0, state.ownership)
     }
 }
 
-fn supply() -> *mut PageSupply { SUPPLY.get() }
 pub fn supply_status() -> arch_abi::page_supply::SupplyStatus {
     unsafe { (*supply()).status() }
 }
@@ -87,9 +90,9 @@ pub fn bootstrap(boot: &mut PageBootstrap) {
 pub fn with_input<R>(pages: PageInput, operation: impl FnOnce() -> R) -> (R, PageInput) {
     struct Restore(PageInput);
     impl Drop for Restore {
-        fn drop(&mut self) { unsafe { *INPUT.get() = core::mem::take(&mut self.0); } }
+        fn drop(&mut self) { unsafe { *input_ptr() = core::mem::take(&mut self.0); } }
     }
-    let input = INPUT.get();
+    let input = input_ptr();
     let _restore = Restore(unsafe { core::mem::replace(&mut *input, pages) });
     let result = operation();
     let unused = unsafe { core::mem::take(&mut *input) };
@@ -131,7 +134,7 @@ impl Drop for FaultGuard {
 pub(crate) fn page_available() -> bool {
     unsafe {
         if (*supply()).core.fault_depth != 0 { !(*supply()).core.reserve.is_empty() }
-        else { !(*INPUT.get()).is_empty() }
+        else { !(*input_ptr()).is_empty() }
     }
 }
 /// Consume a donated page and claim exclusive ownership (`0 -> 1`).
@@ -140,7 +143,7 @@ pub(crate) fn page_available() -> bool {
 pub(crate) fn take_page_e<E: paging::Entry>() -> Option<u64> {
     unsafe {
         let state = &mut *supply();
-        let input = &mut *INPUT.get();
+        let input = &mut *input_ptr();
         let mut ops = EntrySupplyOps::<E>(state.ownership, core::marker::PhantomData);
         take_page_core(&mut state.core, &mut input.0, &mut ops)
     }

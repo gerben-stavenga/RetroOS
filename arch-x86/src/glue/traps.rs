@@ -3,7 +3,6 @@
 //! Ring-0 interrupt handler. Zero imports from kernel/ — all policy decisions
 //! are returned to the ring-1 kernel as events via the execute() interface.
 
-use core::cell::UnsafeCell;
 use crate::glue::paging;
 use crate::x86;
 use arch_abi::{Regs, KernelEvent as KE};
@@ -18,30 +17,28 @@ pub use crate::trap::IrqController;
 // =============================================================================
 
 // =============================================================================
-// Core state (Ring 0 maintains state for Ring 1 and Ring 3)
+// Core state (Ring 0 maintains state for Ring 1 and Ring 3; stored in `core_state::CORE`)
 // =============================================================================
 
-/// Parked app frame between kernel calls. During a syscall it holds the
-/// kernel continuation while the app frame is on the physical trap stack.
-#[thread_local]
-static REGS: UnsafeCell<Regs> = UnsafeCell::new(Regs::empty());
+#[inline]
+fn regs_ptr() -> *mut Regs {
+    unsafe { &raw mut (*crate::glue::core_state::ptr()).regs }
+}
 
-// While Core::execute is in flight, point directly at the event loop's
-// register object.  The ring-1 entry and ring-3 exit can then exchange their
-// physical trap frames with that object instead of bouncing the same 216-byte
-// register file through REGS before and after every run.
-#[thread_local]
-static EXECUTE_REGS: UnsafeCell<*mut Regs> = UnsafeCell::new(core::ptr::null_mut());
+#[inline]
+fn execute_regs_ptr() -> *mut *mut Regs {
+    unsafe { &raw mut (*crate::glue::core_state::ptr()).execute_regs }
+}
 
 pub fn set_execute_regs(regs: *mut Regs) {
     unsafe {
         // Once execute returns, retain the current app frame for ordinary
         // kernel calls too. The caller-owned register borrow ends here.
-        let cur = *EXECUTE_REGS.get();
+        let cur = *execute_regs_ptr();
         if regs.is_null() && !cur.is_null() {
-            *REGS.get() = *cur;
+            *regs_ptr() = *cur;
         }
-        *EXECUTE_REGS.get() = regs;
+        *execute_regs_ptr() = regs;
     }
 }
 
@@ -307,8 +304,8 @@ pub(crate) fn arch_dispatch(regs: &mut KernelCall) -> CallOutcome {
 }
 
 pub(crate) fn dispatch_parked_call() -> CallOutcome {
-    let execute = unsafe { *EXECUTE_REGS.get() };
-    let parked = if execute.is_null() { REGS.get() } else { execute };
+    let execute = unsafe { *execute_regs_ptr() };
+    let parked = if execute.is_null() { regs_ptr() } else { execute };
     let mut call = KernelCall::from_regs(unsafe { &*parked });
     let outcome = arch_dispatch(&mut call);
     call.write_result(unsafe { &mut *parked });
@@ -316,9 +313,9 @@ pub(crate) fn dispatch_parked_call() -> CallOutcome {
 }
 
 pub(crate) fn swap_regs(regs: &mut Regs) {
-    let execute = unsafe { *EXECUTE_REGS.get() };
+    let execute = unsafe { *execute_regs_ptr() };
     if execute.is_null() {
-        unsafe { core::ptr::swap(regs, REGS.get()); }
+        unsafe { core::ptr::swap(regs, regs_ptr()); }
     } else {
         unsafe { core::ptr::swap(regs, execute); }
     }
@@ -465,17 +462,19 @@ pub(crate) fn handle_ring0(int_num: u64, error: u64, cs: u64, eip: u64) {
     }
 }
 
-#[thread_local]
-static USER_PF_HANDLER: UnsafeCell<Option<(u32, u32, u32, u32, u32, u32)>> = UnsafeCell::new(None);
+#[inline]
+fn user_pf_handler_ptr() -> *mut Option<(u32, u32, u32, u32, u32, u32)> {
+    unsafe { &raw mut (*crate::glue::core_state::ptr()).user_pf_handler }
+}
 
 pub(crate) fn set_user_pf_handler(cfg: Option<(u32, u32, u32, u32, u32, u32)>) {
     unsafe {
-        *USER_PF_HANDLER.get() = cfg;
+        *user_pf_handler_ptr() = cfg;
     }
 }
 
 fn try_reflect_user_pf(regs: &mut Regs, addr: u64) -> bool {
-    let Some((entry_eip, ctx_va, stack_top, range_start, range_end, _)) = (unsafe { *USER_PF_HANDLER.get() }) else {
+    let Some((entry_eip, ctx_va, stack_top, range_start, range_end, _)) = (unsafe { *user_pf_handler_ptr() }) else {
         return false;
     };
     if !trap::should_reflect_user_pf(

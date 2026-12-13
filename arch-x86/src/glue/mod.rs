@@ -5,6 +5,7 @@
 //! `paging`, `pf`, `trap`).
 
 pub mod calls;
+pub(crate) mod core_state;
 pub mod descriptors;
 pub(crate) mod entry;
 pub mod exec_profile;

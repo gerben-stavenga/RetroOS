@@ -52,10 +52,6 @@ static CAPABILITIES_READY: AtomicBool = AtomicBool::new(false);
 static CPU_CAPABILITIES: core::cell::SyncUnsafeCell<Option<CpuCapabilities>> =
     core::cell::SyncUnsafeCell::new(None);
 
-// Processor identity is inherently local, unlike architectural capabilities.
-#[thread_local]
-static APIC_ID: core::cell::UnsafeCell<Option<u32>> = core::cell::UnsafeCell::new(None);
-
 pub fn cpu_capabilities() -> &'static CpuCapabilities {
     assert!(CAPABILITIES_READY.load(Ordering::Acquire), "CPU capabilities not initialized");
     // The BSP publishes once, before AP startup; no writes follow publication.
@@ -99,7 +95,7 @@ pub unsafe fn init_cpu_capabilities(bsp: bool) {
         CpuFrequency { base_mhz: base & 0xffff, max_mhz: max & 0xffff, bus_mhz: bus & 0xffff }
     });
     let detected = CpuCapabilities { features, physical_bits: physical_bits.clamp(32, 52), family, vendor, tsc_ratio, frequency };
-    unsafe { *APIC_ID.get() = probe_apic_id(max, basic); }
+    unsafe { (*crate::glue::core_state::ptr()).apic_id = probe_apic_id(max, basic); }
     if bsp {
         assert!(!CAPABILITIES_READY.load(Ordering::Relaxed), "CPU capabilities already initialized");
         unsafe { *CPU_CAPABILITIES.get() = Some(detected); }
@@ -197,21 +193,16 @@ pub fn fpu_pop() {
     unsafe { asm!("fstp st(0)", options(nostack)) };
 }
 
-/// Clean FPU template captured at boot after `fninit` — used to seed new
-/// threads so they don't inherit stale FPU state from whoever ran before.
-#[thread_local]
-static CLEAN_FX: core::cell::UnsafeCell<FxState> = core::cell::UnsafeCell::new(FxState::zeroed());
-
 /// Capture the current (just-initialized) FPU state as the template for new
 /// threads. Call once, immediately after `fninit`, during host bring-up.
 pub(crate) fn capture_clean_fx_template() {
-    unsafe { (*CLEAN_FX.get()).save(); }
+    unsafe { (*crate::glue::core_state::ptr()).clean_fx.save(); }
 }
 
 /// Return a copy of the clean FPU template for initializing a new thread's
 /// save area.
 pub fn clean_fx_template() -> FxState {
-    unsafe { *CLEAN_FX.get() }
+    unsafe { (*crate::glue::core_state::ptr()).clean_fx }
 }
 
 /// Read CR0 register
@@ -399,7 +390,7 @@ fn raw_cpuid(leaf: u32, subleaf: u32) -> (u32, u32, u32, u32) {
 /// Hardware APIC ID captured during this core's initialization.
 /// IDs may be sparse; this is neither a dense core index nor a BSP indicator.
 pub fn current_apic_id() -> Option<u32> {
-    unsafe { *APIC_ID.get() }
+    unsafe { (*crate::glue::core_state::ptr()).apic_id }
 }
 
 fn probe_apic_id(max: u32, basic: (u32, u32, u32, u32)) -> Option<u32> {

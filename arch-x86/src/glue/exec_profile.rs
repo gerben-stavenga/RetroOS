@@ -1,56 +1,43 @@
 //! Deterministic cycle accounting for the ring-1 ↔ ring-0 ↔ guest path.
 
-use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 use arch_abi::{ExecutionProfile, ExecutionProfileStage};
-
-#[thread_local]
-static ENABLED: AtomicBool = AtomicBool::new(false);
-#[thread_local]
-static PROFILE: UnsafeCell<ExecutionProfile> = UnsafeCell::new(ExecutionProfile {
-    calls: 0,
-    ring1: 0,
-    policy_lookup: 0,
-    policy_install: 0,
-    bridge_in: 0,
-    ring0_enter_frame_in: 0,
-    ring0_enter_dispatch: 0,
-    ring0_enter_frame_out: 0,
-    guest: 0,
-    ring0_exit_frame_in: 0,
-    ring0_exit_dispatch: 0,
-    ring0_exit_frame_out: 0,
-    bridge_out: 0,
-    decode: 0,
-    user_fault_calls: 0,
-    user_fault_cycles: 0,
-    kernel_fault_calls: 0,
-    kernel_fault_cycles: 0,
-});
-#[thread_local]
-static LAST: UnsafeCell<u64> = UnsafeCell::new(0);
+use crate::glue::core_state;
 
 #[inline]
-pub(super) fn enabled() -> bool { ENABLED.load(Ordering::Relaxed) }
+fn enabled_flag() -> &'static AtomicBool {
+    unsafe { &(*core_state::ptr()).profile_enabled }
+}
+#[inline]
+fn profile_ptr() -> *mut ExecutionProfile {
+    unsafe { &raw mut (*core_state::ptr()).profile }
+}
+#[inline]
+fn last_ptr() -> *mut u64 {
+    unsafe { &raw mut (*core_state::ptr()).profile_last }
+}
+
+#[inline]
+pub(super) fn enabled() -> bool { enabled_flag().load(Ordering::Relaxed) }
 
 pub fn set(enabled: bool) {
-    let was_enabled = ENABLED.load(Ordering::Relaxed);
+    let was_enabled = enabled_flag().load(Ordering::Relaxed);
     if enabled && !was_enabled {
-        ENABLED.store(true, Ordering::Relaxed);
+        enabled_flag().store(true, Ordering::Relaxed);
         unsafe {
-            core::ptr::write_volatile(PROFILE.get(), ExecutionProfile::default());
-            core::ptr::write_volatile(LAST.get(), crate::x86::rdtsc());
+            core::ptr::write_volatile(profile_ptr(), ExecutionProfile::default());
+            core::ptr::write_volatile(last_ptr(), crate::x86::rdtsc());
         }
     } else if !enabled && was_enabled {
         time(ExecutionProfileStage::Ring1);
-        ENABLED.store(false, Ordering::Relaxed);
+        enabled_flag().store(false, Ordering::Relaxed);
     }
 }
 
 pub fn reset() {
     unsafe {
-        core::ptr::write_volatile(PROFILE.get(), ExecutionProfile::default());
-        if enabled() { core::ptr::write_volatile(LAST.get(), crate::x86::rdtsc()); }
+        core::ptr::write_volatile(profile_ptr(), ExecutionProfile::default());
+        if enabled() { core::ptr::write_volatile(last_ptr(), crate::x86::rdtsc()); }
     }
 }
 
@@ -58,7 +45,7 @@ pub fn reset() {
 pub fn begin() {
     if !enabled() { return; }
     unsafe {
-        let calls = &raw mut (*PROFILE.get()).calls;
+        let calls = &raw mut (*profile_ptr()).calls;
         calls.write_volatile(calls.read_volatile().wrapping_add(1));
     }
     time(ExecutionProfileStage::Ring1);
@@ -71,9 +58,9 @@ pub fn time(stage: ExecutionProfileStage) {
     if !enabled() { return; }
     let now = crate::x86::rdtsc();
     unsafe {
-        let old = core::ptr::read_volatile(LAST.get());
-        core::ptr::write_volatile(LAST.get(), now);
-        let p = PROFILE.get();
+        let old = core::ptr::read_volatile(last_ptr());
+        core::ptr::write_volatile(last_ptr(), now);
+        let p = profile_ptr();
         let target = match stage {
             ExecutionProfileStage::Ring1 => &raw mut (*p).ring1,
             ExecutionProfileStage::PolicyLookup => &raw mut (*p).policy_lookup,
@@ -94,7 +81,7 @@ pub fn time(stage: ExecutionProfileStage) {
 }
 
 pub fn snapshot() -> ExecutionProfile {
-    unsafe { core::ptr::read_volatile(PROFILE.get()) }
+    unsafe { core::ptr::read_volatile(profile_ptr()) }
 }
 
 /// Nested fault-handler cost, without changing the exclusive phase ledger.
@@ -109,7 +96,7 @@ impl Drop for FaultSample {
         let Some((user, start)) = self.0 else { return; };
         let elapsed = crate::x86::rdtsc().wrapping_sub(start);
         unsafe {
-            let p = PROFILE.get();
+            let p = profile_ptr();
             let (calls, cycles) = if user {
                 (&raw mut (*p).user_fault_calls, &raw mut (*p).user_fault_cycles)
             } else {
