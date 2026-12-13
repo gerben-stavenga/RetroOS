@@ -37,13 +37,14 @@ pub fn reserve_boot_pages(
 /// Replace this CPU's bootstrap PDPT[4] entry with its private PML4
 /// back-pointer. The shared bootstrap identity table itself remains unchanged.
 pub fn setup_long_mode_tables() {
-    let pdpt_phys = current_root_phys();
-    let pml4_phys = physical_page(pml4_ptr() as usize);
+    let cpu = unsafe { &*CPU.get() };
+    let pdpt_phys = current_root_phys(cpu);
+    let pml4_phys = physical_page_for(cpu, PML4.get() as usize);
 
-    unsafe { let _ = replace_entry(&mut (&mut *pml4_ptr())[0], Entry64::new(pdpt_phys >> 12, true, true)); }
+    unsafe { let _ = replace_entry(&mut (&mut *PML4.get())[0], Entry64::new(pdpt_phys >> 12, true, true)); }
 
-    if let Entries::E64(e) = entries() {
-        let _ = replace_entry(&mut e[cpu().root_base() + 4], Entry64::new(pml4_phys, true, false));
+    if let Entries::E64(e) = entries_for(cpu) {
+        let _ = replace_entry(&mut e[cpu.root_base() + 4], Entry64::new(pml4_phys, true, false));
     }
 }
 
@@ -52,26 +53,27 @@ pub fn setup_long_mode_tables() {
 /// Runs with flat segments, initialized GS, and interrupts masked.
 pub fn init_secondary() {
     let pae = crate::x86::read_cr4() & crate::x86::cr4::PAE != 0;
-    unsafe { (*cpu_ptr()).mode = if pae { CpuMode::Pae } else { CpuMode::Legacy }; }
-    let root_page = physical_page(root_ptr() as usize);
+    let cpu = unsafe { &mut *CPU.get() };
+    cpu.mode = if pae { CpuMode::Pae } else { CpuMode::Legacy };
+    let root_page = physical_page_for(cpu, ROOT.get() as usize);
     if pae {
-        enable_nx();
-        enable_wc_pat();
-        let hw_va = hw_pdpt_ptr() as usize;
-        let hw_phys = physical_page(hw_va) * PAGE_SIZE as u64 + (hw_va % PAGE_SIZE) as u64;
-        let pml4_page = physical_page(pml4_ptr() as usize);
+        enable_nx_for(cpu);
+        enable_wc_pat_for(cpu);
+        let hw_va = (&raw const cpu.hw_pdpt) as usize;
+        let hw_phys = physical_page_for(cpu, hw_va) * PAGE_SIZE as u64 + (hw_va % PAGE_SIZE) as u64;
+        let pml4_page = physical_page_for(cpu, PML4.get() as usize);
         unsafe {
-            register_root::<Entry64>();
-            let root = root_ptr().cast::<Entry64>();
+            register_root::<Entry64>(cpu);
+            let root = ROOT.get().cast::<Entry64>();
             root.add(3).write(Entry64::new(root_page, true, false));
             root.add(4).write(Entry64::new(pml4_page, true, false));
-            for i in 0..4 { (*hw_pdpt_ptr()).0[i] = hardware_pdpte(root.add(i).read()); }
+            for i in 0..4 { cpu.hw_pdpt.0[i] = hardware_pdpte(root.add(i).read()); }
             crate::x86::write_cr3(hw_phys as u32);
         }
     } else {
         unsafe {
-            register_root::<Entry32>();
-            root_ptr().cast::<Entry32>().add(768).write(Entry32::new(root_page, true, false));
+            register_root::<Entry32>(cpu);
+            ROOT.get().cast::<Entry32>().add(768).write(Entry32::new(root_page, true, false));
             crate::x86::write_cr3((root_page * PAGE_SIZE as u64) as u32);
         }
     }
@@ -127,7 +129,7 @@ pub fn finish_setup_paging() {
 
 /// Reprogram PAT entry 4 (PAT=1, PCD=0, PWT=0) from its default WB to
 /// Write-Combining, so a 4 KB leaf PTE carrying `flags::WRITE_COMBINE` maps WC.
-pub(crate) fn enable_wc_pat() {
+fn enable_wc_pat_for(cpu: &mut CpuPaging) {
     if !crate::x86::cpu_capabilities().pat() {
         return;
     }
@@ -138,21 +140,25 @@ pub(crate) fn enable_wc_pat() {
         crate::x86::wrmsr(crate::x86::IA32_PAT_MSR, PAT_WC);
         crate::x86::wbinvd();
         crate::x86::flush_tlb();
-        (*cpu_ptr()).wc_pat_enabled = true;
     }
+    cpu.wc_pat_enabled = true;
 }
 
+pub(crate) fn enable_wc_pat() { enable_wc_pat_for(unsafe { &mut *CPU.get() }); }
+
 /// Enable NX bit support (sets EFER.NXE).
-pub(crate) fn enable_nx() {
-    if !crate::x86::cpu_capabilities().nx() || !cpu().is_pae() {
+fn enable_nx_for(cpu: &mut CpuPaging) {
+    if !crate::x86::cpu_capabilities().nx() || !cpu.is_pae() {
         return;
     }
     unsafe {
         let efer = crate::x86::rdmsr(crate::x86::EFER_MSR);
         crate::x86::wrmsr(crate::x86::EFER_MSR, efer | crate::x86::efer::NXE);
-        (*cpu_ptr()).nx_enabled = true;
     }
+    cpu.nx_enabled = true;
 }
+
+pub(crate) fn enable_nx() { enable_nx_for(unsafe { &mut *CPU.get() }); }
 
 pub(super) fn boot_phys_page(page: &RawPage) -> u64 {
     let va = page as *const _ as usize;
@@ -165,7 +171,7 @@ fn boot_phys_addr(page: &RawPage) -> u64 {
 
 /// Enable legacy paging (32-bit, 2-level).
 pub(crate) fn enable_legacy(scratch: &mut PageTable32, kernel_phys: usize, kernel_pages: usize) {
-    let root = unsafe { &mut *root_ptr().cast::<PageTable32>() };
+    let root = unsafe { &mut *ROOT.get().cast::<PageTable32>() };
     let bsp = crate::current_core_id() == 0;
     if bsp { unsafe { allocate_kernel_pages(core::alloc::Layout::new::<LegacyPages>()); } }
     for i in 0..1024 {
@@ -201,7 +207,7 @@ pub(crate) fn enable_legacy(scratch: &mut PageTable32, kernel_phys: usize, kerne
     let _ = replace_entry(&mut root[1023], Entry32::new(boot_phys_page(&kpages.pt_top.0), true, false));
 
     unsafe {
-        register_root::<Entry32>();
+        register_root::<Entry32>(&mut *CPU.get());
         crate::x86::write_cr3(boot_phys_addr(&root.0) as u32);
         let cr0 = crate::x86::read_cr0();
         crate::x86::write_cr0(cr0 | crate::x86::cr0::PG | crate::x86::cr0::WP);
@@ -210,7 +216,7 @@ pub(crate) fn enable_legacy(scratch: &mut PageTable32, kernel_phys: usize, kerne
 
 /// Enable PAE paging (3-level with 64-bit entries).
 pub(crate) fn enable_pae(scratch: &mut PageTable64, kernel_phys: usize, kernel_pages: usize) {
-    let root = unsafe { &mut *root_ptr().cast::<PageTable64>() };
+    let root = unsafe { &mut *ROOT.get().cast::<PageTable64>() };
     let bsp = crate::current_core_id() == 0;
     if bsp { unsafe { allocate_kernel_pages(core::alloc::Layout::new::<PaePages>()); } }
     if bsp {
@@ -260,11 +266,12 @@ pub(crate) fn enable_pae(scratch: &mut PageTable64, kernel_phys: usize, kernel_p
     let _ = replace_entry(&mut root[7], Entry64::new(boot_phys_page(&kpages.pt_kernel3.0), true, false));
     let _ = replace_entry(&mut root[511], Entry64::new(boot_phys_page(&kpages.pt_top.0), true, false));
 
-    unsafe { register_root::<Entry64>(); }
+    let cpu = unsafe { &mut *CPU.get() };
+    unsafe { register_root::<Entry64>(cpu); }
     for i in 0..4 {
-        unsafe { (*hw_pdpt_ptr()).0[i] = hardware_pdpte(root[i]); }
+        cpu.hw_pdpt.0[i] = hardware_pdpte(root[i]);
     }
-    let hw_pdpt_va = hw_pdpt_ptr() as usize;
+    let hw_pdpt_va = (&raw const cpu.hw_pdpt) as usize;
     let hw_pdpt_phys = hw_pdpt_va - KERNEL_BASE + kernel_phys;
     let cr4 = crate::x86::read_cr4();
     unsafe {
@@ -272,8 +279,8 @@ pub(crate) fn enable_pae(scratch: &mut PageTable64, kernel_phys: usize, kernel_p
         crate::x86::write_cr3(hw_pdpt_phys as u32);
         let cr0 = crate::x86::read_cr0();
         crate::x86::write_cr0(cr0 | crate::x86::cr0::PG | crate::x86::cr0::WP);
-        (*cpu_ptr()).mode = CpuMode::Pae;
     }
+    cpu.mode = CpuMode::Pae;
 }
 
 /// Read firmware before the heap exists. Borrow one ROM alias PTE, restoring it

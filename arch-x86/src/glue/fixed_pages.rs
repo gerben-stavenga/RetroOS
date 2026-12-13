@@ -102,7 +102,7 @@ fn ensure_ipc_in<E: Entry>(entries: &mut [E]) -> bool {
             let saved = paging::temp_swap(old_frame);
             unsafe {
                 core::ptr::copy_nonoverlapping(
-                    paging::temp_page_ptr().cast::<u8>(),
+                    paging::TEMP_PAGE.get().cast::<u8>(),
                     contents.as_mut_ptr(),
                     PAGE_SIZE,
                 );
@@ -282,7 +282,7 @@ fn install<E: Entry>(entries: &mut [E], va: u64, entry: E) {
 fn fresh_frame(contents: &[u8; PAGE_SIZE]) -> PhysicalFrame {
     let frame = crate::memory::take_page().expect("fault reserve covers the fixed pages");
     let saved = paging::temp_swap(frame);
-    unsafe { core::ptr::copy_nonoverlapping(contents.as_ptr(), paging::temp_page_ptr().cast::<u8>(), PAGE_SIZE); }
+    unsafe { core::ptr::copy_nonoverlapping(contents.as_ptr(), paging::TEMP_PAGE.get().cast::<u8>(), PAGE_SIZE); }
     let _ = paging::temp_swap(saved);
     PhysicalFrame::new(frame).expect("reserve frame")
 }

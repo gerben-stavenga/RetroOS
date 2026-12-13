@@ -15,7 +15,7 @@ impl SupplyMemOps for SupplyOps {
     fn read_link(&self, page: u64) -> u64 {
         if crate::x86::cpl() == 0 {
             let saved = paging::temp_swap(page);
-            let next = unsafe { paging::temp_page_ptr().cast::<u64>().read() };
+            let next = unsafe { paging::TEMP_PAGE.get().cast::<u64>().read() };
             let _ = paging::temp_swap(saved);
             next
         } else {
@@ -29,7 +29,7 @@ impl SupplyMemOps for SupplyOps {
         // The last reference becomes a returned-page list link. Preserve the
         // temporary window even when a COW operation already owns its mapping.
         let saved = paging::temp_swap(page);
-        unsafe { paging::temp_page_ptr().cast::<u64>().write(next); }
+        unsafe { paging::TEMP_PAGE.get().cast::<u64>().write(next); }
         let _ = paging::temp_swap(saved);
     }
 
