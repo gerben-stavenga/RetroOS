@@ -28,10 +28,11 @@ The library's public interface is called the architecture ABI
 1. **Manage user address spaces.** Create, activate, fork, map, edit,
    rearrange, and tear down isolated user address spaces, backed by
    frames donated through the page supply.
-2. **Execute user code and reflect events.** Run user-space code via
-   `execute` until a user system call, unhandled fault, or hardware
-   interrupt occurs, and **reflect** that event and the saved user
-   register state back as the return value of `execute`.
+2. **Execute user code and return events.** Run user-space code via
+   `execute`. CPU exceptions reflect back to user space so the user-space
+   libOS handles them; `execute` returns to the kernel only on a user arch
+   system call (`KernelEvent::Syscall`) or a hardware interrupt
+   (`KernelEvent::Irq`), together with the saved user register state.
 
 ![RetroOS arch-abi overview: execution engine over user-space code and its interchangeable backends](diagrams/retroos-arch-overview.svg)
 
@@ -55,9 +56,10 @@ but the behavior promised to the operating system is shared.
 
 The kernel chooses a program to run, asks the architecture library to
 activate its address space, and calls `execute`. The engine runs the
-user-space program until a system call, interrupt, exception or other
-execution event occurs, then reflects that event and the saved register
-state back to the kernel as the return value of `execute`.
+user-space program — reflecting any CPU exceptions back to the user-space
+libOS — until the program invokes a kernel system call (`Syscall`) or a
+hardware interrupt arrives (`Irq`), then returns that `KernelEvent` and the
+saved register state to the kernel.
 
 The kernel handles the reflected event in safe Rust and decides what
 should run next. On bare metal, this involves x86 privilege transitions;

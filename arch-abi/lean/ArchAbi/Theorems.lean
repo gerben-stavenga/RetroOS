@@ -17,7 +17,7 @@ Every theorem in this module is proved **once** on the abstract machine (`ArchAb
 | `execute_preserves_other_space` | Guest execution never changes mappings or private data of parked spaces | No need to tear down or lock parked spaces during `execute` |
 | `userFork_then_execute_isolates_parent` | Running guest code in a forked child never alters parent's private pages or mappings | Kernel can treat `user_fork` as an immediate deep copy; COW is invisible |
 | `activate_preserves_all_data_and_regs` | `activate` leaves all page data, regs, and FPU untouched | Scheduler can switch address spaces and FPU/regs in any order |
-| `execute_zero_time_nop` | `execute 0` returns `.irq` with zero state mutation | Safe zero-budget preemption check |
+| `execute_zero_time_nop` | `execute 0` returns `.Irq` with zero state mutation | Safe zero-budget preemption check |
 | `supplyPages_conserves_ownership` | Frames leave `.callerOwned` only via explicit `supplyPages` donation | Kernel frame allocator can track entrusted frames exactly |
 | `aliasMappings_needPages_unchanged` / `swapMappings_needPages_unchanged` | `NeedPages` leaves state unchanged | Safe to supply pages and retry from the beginning |
 | `editMappings_strict_reject_unchanged` | Strict pre-check failure mutates 0 pages (`completed = 0`) | No rollback logic needed on validation errors |
@@ -341,12 +341,12 @@ theorem activate_preserves_all_data_and_regs {SpaceId Regs Fx Data : Type} [Deci
   simp only [step]
   cases s.lifecycle incoming <;> exact ⟨rfl, rfl, rfl, rfl⟩
 
-/-- **Theorem 4 (Zero-Time `execute` Is a Pure No-Op Returning `.irq`)**:
+/-- **Theorem 4 (Zero-Time `execute` Is a Pure No-Op Returning `.Irq`)**:
     Matches `Core::execute`'s documented contract: zero `max_time` returns `Irq`
     without executing instructions or mutating state. -/
 theorem execute_zero_time_nop {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
     (s : MachineState SpaceId Regs Fx Data) (eff : ExecuteEffect Regs Fx Data) :
-    step s (.execute 0 eff) = (s, .executed .irq) := by
+    step s (.execute 0 eff) = (s, .executed .Irq) := by
   simp [step]
 
 -- ============================================================================

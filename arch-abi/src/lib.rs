@@ -429,40 +429,8 @@ impl core::fmt::Debug for Regs {
 // Canonical kernel-visible event
 // =============================================================================
 
-/// Canonical arch-to-kernel exit event returned by `Core::execute`.
-///
-/// All CPU exceptions reflect to Ring 3; only hardware interrupts (`Irq`) and
-/// arch syscalls (`int3` / `SYSCALL`) ever return from Ring 0 to Ring 1.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum KernelEvent {
-    /// Hardware IRQ was ACK'd + queued inline by arch; scheduling point.
-    Irq,
-    /// User-executed arch syscall (`int3` in 32-bit/VM86/64-bit, or `SYSCALL` in 64-bit).
-    Syscall,
-}
-
-impl KernelEvent {
-    const IRQ:     u32 = 1;
-    const SYSCALL: u32 = 2;
-
-    /// Encode an event tag across the Ring-0/Ring-1 or VM boundary.
-    #[inline]
-    pub fn encode(self) -> (u32, u64) {
-        match self {
-            KernelEvent::Irq     => (Self::IRQ, 0),
-            KernelEvent::Syscall => (Self::SYSCALL, 0),
-        }
-    }
-
-    /// Decode the `(event, extra)` pair produced by `encode`.
-    pub fn decode(event: u32, _extra: u64) -> Self {
-        match event & 0xFF {
-            Self::IRQ     => KernelEvent::Irq,
-            Self::SYSCALL => KernelEvent::Syscall,
-            _ => panic!("KernelEvent::decode: unknown tag {:#x}", event),
-        }
-    }
-}
+pub mod event;
+pub use event::KernelEvent;
 
 pub mod page_supply;
 

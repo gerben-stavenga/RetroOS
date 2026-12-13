@@ -3093,7 +3093,7 @@ def metalStep {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
 
   | .execute maxTime eff =>
     if maxTime == 0 then
-      some (c, .executed .irq)
+      some (c, .executed .Irq)
     else
       let c1 := metalApplyGuestOps c eff.writes
       some ({ c1 with regs := eff.postRegs, fx := eff.postFx }, .executed eff.event)
@@ -3501,7 +3501,7 @@ theorem metalStep_refines {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
       simp only [metalStep, ArchAbi.Machine.step]
       by_cases h0 : maxTime == 0
       · simp only [h0, ↓reduceIte]
-        exact ⟨c, .executed .irq, rfl, hinv, rfl, rfl⟩
+        exact ⟨c, .executed .Irq, rfl, hinv, rfl, rfl⟩
       · simp only [h0, Bool.false_eq_true, ↓reduceIte]
         have hcan' : guestOpsAllocNeeded c eff.writes ≤ c.privPool.length := by
           simpa [allocUpperBound, h0] using hcan
@@ -3676,7 +3676,7 @@ theorem metalStep_safe_unconditional {SpaceId Regs Fx Data : Type} [DecidableEq 
     simp only [metalStep]
     by_cases h0 : maxTime == 0
     · simp only [h0, ↓reduceIte]
-      exact ⟨c, .executed .irq, rfl, hinv, fun _ _ => rfl⟩
+      exact ⟨c, .executed .Irq, rfl, hinv, fun _ _ => rfl⟩
     · simp only [h0, Bool.false_eq_true, ↓reduceIte]
       have hs := metalApplyGuestOps_safe_unconditional c eff.writes hinv
       refine ⟨_, .executed eff.event, rfl, {

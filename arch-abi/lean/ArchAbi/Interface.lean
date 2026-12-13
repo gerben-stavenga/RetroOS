@@ -56,23 +56,15 @@ pub trait Core: Sized + X86 + Memory + Diagnostics + 'static
 
 ### What comes back from execution?
 
-`Regs` holds the program's x86 register state. The architecture returns a
-`KernelEvent` rather than asking the kernel to decode hardware traps.
+`Regs` holds the program's x86 register state. All CPU exceptions (`#PF`, `#GP`,
+`#UD`, software interrupts, trapped I/O, etc.) reflect back to user space via
+the landing page (`landing_scratch`) so the user-space libOS handles them.
+`execute` returns only a two-variant `KernelEvent` to the kernel:
 
 | Event | Meaning to the operating system |
 |---|---|
-| `Irq` | An interruption or scheduling point occurred. |
-| `PageFault { addr }` | A memory access needs the kernel's attention. |
-| `Exception(vector)` | The CPU raised an application exception. |
-| `SoftInt(vector)` | The program issued a software interrupt, including `INT 0x80`. |
-| `Syscall` | The program used the 64-bit system-call instruction. |
-| `Hlt` | The program requested a halt; the scheduler may yield. |
-| `In`, `Out` | Trapped scalar port input or output. |
-| `Ins`, `Outs` | Trapped string port input or output. |
-| `Fault` | An instruction or protection fault that could not be handled internally. |
-| `VifWindow` | The virtual interrupt-enable state changed; the DOS personality handles policy. |
-| `DebugTrap` | A guest debug exception occurred. |
-| `EmulatedStep` | A monitored instruction completed while single-stepping. |
+| `Irq` | A hardware interrupt was acknowledged and queued; scheduling point. |
+| `Syscall` | User space executed an arch system call (`int3` or 64-bit `SYSCALL`). |
 
 `IoPolicy` describes which scalar x86 I/O ports a program may access
 directly. `deny_all()` creates a policy denying all ports; `allow(port, count)`

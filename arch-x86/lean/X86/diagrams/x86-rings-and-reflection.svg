@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 285" width="100%" role="img" aria-label="x86 privilege rings and Ring 3 to Ring 1 reflection">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 335" width="100%" role="img" aria-label="x86 privilege rings: Ring 3 exception reflection and KernelEvent return to Ring 1">
   <defs>
     <style>
       .h1 { font: 700 13.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #0f172a; }
@@ -20,78 +20,86 @@
     </marker>
   </defs>
 
-  <rect x="0" y="0" width="860" height="285" rx="10" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
-  <text x="24" y="28" class="h1">arch-x86: Ring 3 Execution, Fast-Path COW, and Reflection to Ring 1</text>
+  <rect x="0" y="0" width="860" height="335" rx="10" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="24" y="28" class="h1">arch-x86: Ring 3 Execution, Exception Reflection to Ring 3, and KernelEvent to Ring 1</text>
 
   <!-- Ring 1 lane -->
-  <rect x="24" y="42" width="236" height="226" rx="8" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.4"/>
+  <rect x="24" y="42" width="232" height="276" rx="8" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.4"/>
   <rect x="36" y="52" width="60" height="19" rx="4" fill="#2563eb"/>
   <text x="66" y="65" text-anchor="middle" class="pill">RING 1</text>
   <text x="104" y="65" class="h2">Caller (Kernel)</text>
 
   <!-- Ring 0 lane -->
-  <rect x="312" y="42" width="248" height="226" rx="8" fill="#f0fdfa" stroke="#5eead4" stroke-width="1.5"/>
-  <rect x="324" y="52" width="60" height="19" rx="4" fill="#0f766e"/>
-  <text x="354" y="65" text-anchor="middle" class="pill">RING 0</text>
-  <text x="392" y="65" class="h2">arch-x86 Supervisor</text>
+  <rect x="308" y="42" width="252" height="276" rx="8" fill="#f0fdfa" stroke="#5eead4" stroke-width="1.5"/>
+  <rect x="320" y="52" width="60" height="19" rx="4" fill="#0f766e"/>
+  <text x="350" y="65" text-anchor="middle" class="pill">RING 0</text>
+  <text x="388" y="65" class="h2">arch-x86 Supervisor</text>
 
   <!-- Ring 3 lane -->
-  <rect x="612" y="42" width="224" height="226" rx="8" fill="#fffbeb" stroke="#fcd34d" stroke-width="1.4"/>
+  <rect x="612" y="42" width="224" height="276" rx="8" fill="#fffbeb" stroke="#fcd34d" stroke-width="1.4"/>
   <rect x="624" y="52" width="60" height="19" rx="4" fill="#b45309"/>
   <text x="654" y="65" text-anchor="middle" class="pill">RING 3</text>
-  <text x="692" y="65" class="h2">User Code</text>
+  <text x="692" y="65" class="h2">User Code + libOS</text>
 
   <!-- Step A: Ring 1 calls int3 EXECUTE -->
-  <rect x="36" y="82" width="212" height="44" rx="5" fill="#ffffff" stroke="#bfdbfe" stroke-width="1"/>
+  <rect x="36" y="82" width="208" height="44" rx="5" fill="#ffffff" stroke="#bfdbfe" stroke-width="1"/>
   <text x="46" y="98" class="mono">arch::execute(&amp;mut regs)</text>
   <text x="46" y="115" class="sub">Issues int3 (EAX = EXECUTE)</text>
 
-  <line x1="248" y1="104" x2="320" y2="104" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arr-blue)"/>
-  <text x="284" y="97" text-anchor="middle" class="lbl" fill="#2563eb">int3</text>
+  <line x1="244" y1="104" x2="316" y2="104" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arr-blue)"/>
+  <text x="280" y="97" text-anchor="middle" class="lbl" fill="#2563eb">int3</text>
 
   <!-- Step B: Ring 0 parks Ring 1 & irets to Ring 3 -->
-  <rect x="324" y="82" width="224" height="44" rx="5" fill="#ffffff" stroke="#99f6e4" stroke-width="1"/>
-  <text x="334" y="98" class="txt">Park Ring-1 state in CoreState</text>
-  <text x="334" y="115" class="sub">Load user Regs → iret to Ring 3</text>
+  <rect x="320" y="82" width="228" height="44" rx="5" fill="#ffffff" stroke="#99f6e4" stroke-width="1"/>
+  <text x="330" y="98" class="txt">Park Ring-1 state in CoreState</text>
+  <text x="330" y="115" class="sub">Load user Regs → iret to Ring 3</text>
 
   <line x1="548" y1="104" x2="620" y2="104" stroke="#0f766e" stroke-width="1.8" marker-end="url(#arr-teal)"/>
   <text x="584" y="97" text-anchor="middle" class="lbl" fill="#0f766e">iret</text>
 
   <!-- Step C: Ring 3 runs -->
-  <rect x="624" y="82" width="200" height="58" rx="5" fill="#ffffff" stroke="#fde68a" stroke-width="1"/>
-  <text x="634" y="99" class="txt">Runs natively on x86 until:</text>
-  <text x="634" y="114" class="sub">· syscall / int 0x80 / int 0x21</text>
-  <text x="634" y="128" class="sub">· #PF, #GP, #UD, or hardware IRQ</text>
+  <rect x="624" y="82" width="200" height="44" rx="5" fill="#ffffff" stroke="#fde68a" stroke-width="1"/>
+  <text x="634" y="98" class="txt">Runs natively on x86</text>
+  <text x="634" y="115" class="sub">App + user-space libOS</text>
 
-  <!-- Fast-path COW #PF loop inside Ring 0 -->
-  <line x1="624" y1="162" x2="552" y2="162" stroke="#b45309" stroke-width="1.8" marker-end="url(#arr-amber)"/>
-  <text x="588" y="155" text-anchor="middle" class="lbl" fill="#b45309">trap</text>
+  <!-- Path 1: COW / zero-page #PF fast path -->
+  <line x1="624" y1="149" x2="552" y2="149" stroke="#b45309" stroke-width="1.5" marker-end="url(#arr-amber)"/>
+  <rect x="320" y="136" width="228" height="44" rx="5" fill="#ccfbf1" stroke="#14b8a6" stroke-width="1"/>
+  <text x="330" y="152" class="h2" fill="#0f766e">1. COW / zero-page #PF</text>
+  <text x="330" y="168" class="sub">Resolved in Ring 0 → iret to Ring 3</text>
+  <line x1="548" y1="168" x2="620" y2="168" stroke="#0f766e" stroke-width="1.4" stroke-dasharray="4,2" marker-end="url(#arr-teal)"/>
 
-  <rect x="324" y="142" width="224" height="46" rx="5" fill="#ccfbf1" stroke="#14b8a6" stroke-width="1"/>
-  <text x="334" y="158" class="h2" fill="#0f766e">Fast path (stays in Ring 0)</text>
-  <text x="334" y="173" class="sub">COW / zero-page #PF resolved from</text>
-  <text x="334" y="184" class="sub">reserve → iret straight back to Ring 3</text>
+  <!-- Path 2: CPU exceptions reflect back to Ring 3 -->
+  <line x1="624" y1="205" x2="552" y2="205" stroke="#b45309" stroke-width="1.5" marker-end="url(#arr-amber)"/>
+  <rect x="320" y="190" width="228" height="48" rx="5" fill="#ffffff" stroke="#14b8a6" stroke-width="1.2"/>
+  <text x="330" y="206" class="h2">2. CPU exceptions reflect → R3</text>
+  <text x="330" y="220" class="sub">#PF, #GP, #UD, int 0x80, I/O …</text>
+  <text x="330" y="232" class="sub">Write SCRATCH_VA → iret to landing</text>
+  <line x1="548" y1="226" x2="620" y2="226" stroke="#0f766e" stroke-width="1.6" marker-end="url(#arr-teal)"/>
 
-  <path d="M 548 177 L 620 177" stroke="#0f766e" stroke-width="1.4" stroke-dasharray="4,2" marker-end="url(#arr-teal)"/>
+  <rect x="624" y="190" width="200" height="48" rx="5" fill="#fef3c7" stroke="#f59e0b" stroke-width="1"/>
+  <text x="634" y="206" class="h2" fill="#92400e">Ring-3 Landing / libOS</text>
+  <text x="634" y="220" class="sub">Handles DOS / Win / Linux ABI,</text>
+  <text x="634" y="232" class="sub">then calls arch syscall if needed</text>
 
-  <!-- Reflection path: Ring 0 -> Ring 1 -->
-  <rect x="324" y="200" width="224" height="56" rx="5" fill="#ffffff" stroke="#14b8a6" stroke-width="1.2"/>
-  <text x="334" y="216" class="h2">Reflect event to Ring 1</text>
-  <text x="334" y="231" class="sub">Save user Regs · swap to ring1_regs</text>
-  <text x="334" y="245" class="sub">Return (Event, extra) via iret</text>
+  <!-- Path 3: Only Syscall or Irq returns to Ring 1 -->
+  <rect x="320" y="250" width="228" height="56" rx="5" fill="#ffffff" stroke="#0f766e" stroke-width="1.4"/>
+  <text x="330" y="266" class="h2" fill="#0f766e">3. Return KernelEvent → R1</text>
+  <text x="330" y="281" class="sub">Only int3/SYSCALL or hardware IRQ</text>
+  <text x="330" y="295" class="sub">Swap to ring1_regs → iret to R1</text>
 
-  <path d="M 724 140 L 724 228 L 552 228" fill="none" stroke="#b45309" stroke-width="1.8" marker-end="url(#arr-amber)"/>
-  <text x="646" y="221" text-anchor="middle" class="lbl" fill="#b45309">syscall / fault / IRQ</text>
+  <path d="M 724 238 L 724 278 L 552 278" fill="none" stroke="#b45309" stroke-width="1.8" marker-end="url(#arr-amber)"/>
+  <text x="646" y="271" text-anchor="middle" class="lbl" fill="#b45309">Syscall / IRQ</text>
 
-  <line x1="324" y1="228" x2="252" y2="228" stroke="#0f766e" stroke-width="1.8" marker-end="url(#arr-teal)"/>
-  <text x="288" y="221" text-anchor="middle" class="lbl" fill="#0f766e">iret</text>
+  <line x1="320" y1="278" x2="248" y2="278" stroke="#0f766e" stroke-width="1.8" marker-end="url(#arr-teal)"/>
+  <text x="284" y="271" text-anchor="middle" class="lbl" fill="#0f766e">iret</text>
 
-  <!-- Ring 1 handles event -->
-  <rect x="36" y="200" width="212" height="56" rx="5" fill="#ffffff" stroke="#2563eb" stroke-width="1.2"/>
-  <text x="46" y="216" class="h2">Handle Event in Safe Rust</text>
-  <text x="46" y="231" class="sub">Dispatch user syscall, map memory,</text>
-  <text x="46" y="245" class="sub">or schedule next thread</text>
+  <!-- Ring 1 handles KernelEvent -->
+  <rect x="36" y="250" width="208" height="56" rx="5" fill="#ffffff" stroke="#2563eb" stroke-width="1.2"/>
+  <text x="46" y="266" class="h2">Handle KernelEvent</text>
+  <text x="46" y="281" class="mono">Syscall | Irq</text>
+  <text x="46" y="296" class="sub">Service IPC / schedule next thread</text>
 
-  <path d="M 142 200 L 142 130" fill="none" stroke="#2563eb" stroke-width="1.5" stroke-dasharray="4,2" marker-end="url(#arr-blue)"/>
-  <text x="150" y="168" class="sub" fill="#2563eb">next execute</text>
+  <path d="M 140 250 L 140 130" fill="none" stroke="#2563eb" stroke-width="1.5" stroke-dasharray="4,2" marker-end="url(#arr-blue)"/>
+  <text x="148" y="194" class="sub" fill="#2563eb">next execute</text>
 </svg>

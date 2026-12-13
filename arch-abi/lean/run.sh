@@ -5,6 +5,12 @@ export PATH="$HOME/bin:$HOME/.elan/bin:$HOME/.cargo/bin:$PATH"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 LEAN_DIR="$ROOT/arch-abi/lean"
 
+echo "=== 0. Charon + Aeneas: arch-abi/src/event.rs -> ArchAbi/EventCore.lean ==="
+charon rustc --preset=aeneas \
+    --dest-file "$LEAN_DIR/event_core.llbc" \
+    -- --crate-type=lib --crate-name=event_core "$ROOT/arch-abi/src/event.rs"
+aeneas -backend lean -dest "$LEAN_DIR/ArchAbi" "$LEAN_DIR/event_core.llbc"
+
 echo "=== 1. Charon: arch-abi/src/page_supply_core.rs -> LLBC ==="
 charon rustc --preset=aeneas \
     --dest-file "$LEAN_DIR/page_supply_core.llbc" \

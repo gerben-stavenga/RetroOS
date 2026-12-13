@@ -40,7 +40,7 @@
   <text x="452" y="104" class="lbl" fill="#2563eb">execute(&amp;mut regs)</text>
 
   <line x1="650" y1="116" x2="650" y2="84" stroke="#b45309" stroke-width="1.8" marker-end="url(#arr-amber)"/>
-  <text x="660" y="104" class="lbl" fill="#b45309">reflected event</text>
+  <text x="660" y="104" class="lbl" fill="#b45309">KernelEvent (Syscall | Irq)</text>
 
   <!-- MIDDLE: arch-abi (execution engine over user-space code) -->
   <rect x="24" y="118" width="792" height="142" rx="8" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
@@ -55,12 +55,12 @@
   <text x="50" y="214" class="mono">read · replace · fill · edit · rearrange</text>
   <text x="50" y="232" class="sub">Isolates each process; borrows donated frames via page supply</text>
 
-  <!-- Right sub-card: execute + reflected syscalls -->
+  <!-- Right sub-card: execute + KernelEvent -->
   <rect x="424" y="162" width="378" height="84" rx="6" fill="#ffffff" stroke="#93c5fd" stroke-width="1.2"/>
-  <text x="436" y="180" class="h2">2. Execute User Code &amp; Reflect Events</text>
-  <text x="436" y="198" class="txt">Runs user-space code (apps + libOS) until it stops on:</text>
-  <text x="436" y="214" class="mono">user syscall · unhandled fault · hardware IRQ</text>
-  <text x="436" y="232" class="sub">Reflects the event and saved user registers as the return from execute</text>
+  <text x="436" y="180" class="h2">2. Execute User Code &amp; Return KernelEvent</text>
+  <text x="436" y="198" class="txt">CPU exceptions reflect back to user space (libOS landing)</text>
+  <text x="436" y="214" class="mono">KernelEvent::Syscall · KernelEvent::Irq</text>
+  <text x="436" y="232" class="sub">Only arch syscalls and hardware IRQs return from execute to kernel</text>
 
   <!-- Branching arrows to interchangeable backends -->
   <line x1="154" y1="260" x2="154" y2="288" stroke="#64748b" stroke-width="1.6" marker-end="url(#arr-slate)"/>

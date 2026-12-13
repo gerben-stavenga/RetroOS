@@ -13,6 +13,7 @@ filegroup(
 
 exports_files([
     "src/lib.rs",
+    "src/event.rs",
     "src/mapping.rs",
     "src/page_entry.rs",
     "src/backend/page_supply_core.rs",

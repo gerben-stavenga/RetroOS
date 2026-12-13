@@ -1,3 +1,4 @@
+import ArchAbi.EventCore
 import ArchAbi.PageSupply
 
 /-!
@@ -566,27 +567,12 @@ inductive SpaceLifecycle where
   | destroyed
   deriving DecidableEq, Repr
 
-/-- I/O operand width, matching `arch_abi::IoSize`. -/
-inductive IoSize where
-  | byte | word | dword
-  deriving DecidableEq, Repr
+/-- Observable architectural outcome of `Core::execute`, extracted directly from
+    `arch_abi::KernelEvent` (`arch-abi/src/event.rs`) via Charon + Aeneas so the
+    specification cannot diverge from Rust. -/
+abbrev KernelEvent := event_core.KernelEvent
 
-/-- Observable architectural outcome of `Core::execute`, matching `arch_abi::KernelEvent`. -/
-inductive KernelEvent where
-  | irq
-  | pageFault (addr : BitVec 64)
-  | exception (vector : UInt8)
-  | softInt (vector : UInt8)
-  | syscall
-  | hlt
-  | ioIn (port : UInt16) (size : IoSize)
-  | ioOut (port : UInt16) (size : IoSize)
-  | ins (size : IoSize) (rep : Bool) (addr32 : Bool)
-  | outs (size : IoSize) (rep : Bool) (addr32 : Bool)
-  | fault
-  | vifWindow (entryIp : UInt32) (vifWasOn : Bool)
-  | debugTrap
-  deriving DecidableEq, Repr
+deriving instance DecidableEq, Repr for event_core.KernelEvent
 
 /-- Mapping failure reasons, matching `arch_abi::mapping::MappingError`. -/
 inductive MappingError where
@@ -935,7 +921,7 @@ Notable contracts for kernel authors:
   Registers and FPU/SSE state are untouched (the kernel switches them independently).
 - **`switchFx newFx`**: swaps the live FPU/SSE image and returns `.swappedFx oldFx`
   (matching `fn switch_fx(&mut self, fx: &mut Self::Fx)`).
-- **`execute 0 eff`**: immediately returns `.executed .irq` without mutating memory, registers,
+- **`execute 0 eff`**: immediately returns `.executed .Irq` without mutating memory, registers,
   or FPU state — safe to use as a timer-preemption check.
 - **`supplyPages donated reclaimed`**: transfers `callerOwned` frames in `donated` to `.donated`
   and `returned` frames in `reclaimed` back to `.callerOwned`, reporting `.supplied acc recl`.
@@ -1032,7 +1018,7 @@ def step {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId]
 
   | .execute maxTime eff =>
     if maxTime == 0 then
-      (s, .executed .irq)
+      (s, .executed .Irq)
     else
       let s1 := applyGuestOps s eff.writes
       ({ s1 with regs := eff.postRegs, fx := eff.postFx },

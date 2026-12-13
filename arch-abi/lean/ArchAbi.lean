@@ -1,3 +1,4 @@
+import ArchAbi.EventCore
 import ArchAbi.PageSupplyCore
 import ArchAbi.PageSupply
 import ArchAbi.Spec
