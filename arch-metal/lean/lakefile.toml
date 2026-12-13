@@ -20,4 +20,4 @@ path = "../../arch-interp/lean"
 
 [[lean_lib]]
 name = "Metal"
-globs = ["Metal", "Metal.+", "ArchitectureOverview"]
+globs = ["Metal", "Metal.+"]

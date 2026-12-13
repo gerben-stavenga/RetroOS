@@ -11,14 +11,14 @@ rule, marked as such.
 
 ## Three tiers
 
-| Tier | Runs in | Status | On violation |
-|---|---|---|---|
-| Architecture (`arch`) | ring 0 | **proved** against extracted Rust; every gap is a named axiom | must never fail |
-| Kernel | ring 1 | **trusted** because it is memory-safe Rust (see below) | panics; no recovery paths |
-| User code, including the libOS personalities (DOS.DLL, `lib/linux`, Wine DLLs) | ring 3 | **adversarial** | the process gets an error or a reflected fault, or is killed |
+| Tier | Status | On violation |
+|---|---|---|
+| Architecture (`arch`) | **proved** against extracted Rust; every gap is a named axiom | must never fail |
+| Kernel | **trusted** because it is memory-safe Rust (see below) | panics; no recovery paths |
+| User code, including the libOS personalities (DOS.DLL, `lib/linux`, Wine DLLs) | **adversarial** | the process gets an error or a reflected fault, or is killed |
 
 The personalities do their decoding, marshalling and frame building in
-ring 3, inside the process they serve. A bug there harms only that
+user space, inside the process they serve. A bug there harms only that
 process, so they are not part of any trusted base.
 
 ## Why the kernel can be trusted: Rust memory safety
@@ -54,9 +54,9 @@ four statements:
    is an acceptable named assumption, but it is an assumption, not a
    theorem.
 
-Under these statements the metal backend's axiom about ring-1 execution
+Under these statements the backend's axiom about kernel execution
 shrinks from "the entire kernel behaves" to "safe Rust plus the trusted
-crates stay within their memory, plus each kernel call's checks". The
+crates stay within their memory, plus each architecture call's checks". The
 latter checks are ordinary proof obligations for the architecture.
 
 **Status.** Statement 1 is not yet enforced: the kernel still contains
@@ -71,11 +71,11 @@ architecture has explicitly aliased into the kernel window. It never
 translates or dereferences a user virtual address, and nothing reachable
 from user input can make the kernel panic on an inaccessible address.
 
-- System-call arguments are marshalled by the ring-3 libOS into the
+- System-call arguments are marshalled by the user-space libOS into the
   per-space IPC page (`ensure_ipc` / `ipc`) or into negotiated shared-page
   rings; the kernel treats their contents as untrusted values.
 - Trap records are read from the architecture's landing scratch page
-  (`landing_scratch`), which is read-only to ring 3.
+  (`landing_scratch`), which is read-only to user code.
 - Program images, stacks and the vDSO are installed as private mappings
   built from owned pages, not by copying into user memory.
 
@@ -122,8 +122,8 @@ belongs in frames that are mapped only into processes entitled to them:
 
 - file contents live in cache frames, reached only through transient
   mappings, and are copied frame to frame;
-- transient mappings and aliases are torn down before ring 3 resumes, so
-  at every ring-3 entry the kernel half maps only metadata and frames
+- transient mappings and aliases are torn down before user execution resumes, so
+  at every user entry the kernel half maps only metadata and frames
   of the current address space.
 
 Speculative reads of kernel memory (Meltdown, Spectre against the

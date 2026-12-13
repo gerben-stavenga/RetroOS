@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 430" width="100%" role="img" aria-label="RetroOS arch-abi overview: execution engine over user-space code">
+  <defs>
+    <style>
+      .h1 { font: 700 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #0f172a; }
+      .h2 { font: 700 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #1e293b; }
+      .txt { font: 400 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #334155; }
+      .sub { font: 400 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #475569; }
+      .mono { font: 600 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #0f172a; }
+      .pill { font: 700 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #ffffff; }
+      .lbl { font: 600 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    </style>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#2563eb"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#b45309"/>
+    </marker>
+    <marker id="arr-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#64748b"/>
+    </marker>
+  </defs>
+
+  <!-- Outer frame -->
+  <rect x="0" y="0" width="840" height="430" rx="10" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+
+  <!-- TOP: Kernel -->
+  <rect x="24" y="18" width="792" height="66" rx="8" fill="#ffffff" stroke="#334155" stroke-width="1.5"/>
+  <rect x="38" y="30" width="72" height="20" rx="4" fill="#334155"/>
+  <text x="74" y="44" text-anchor="middle" class="pill">kernel</text>
+  <text x="122" y="45" class="h1">RetroOS Kernel (safe Rust)</text>
+  <text x="38" y="69" class="sub">Scheduler · Syscall handlers · VFS &amp; Page Cache · GUI — chooses what runs and what memory it has</text>
+
+  <!-- Arrows between Kernel and arch-abi -->
+  <!-- Left arrow: manage user address spaces -->
+  <line x1="210" y1="84" x2="210" y2="116" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arr-blue)"/>
+  <text x="220" y="104" class="lbl" fill="#2563eb">manage address spaces</text>
+
+  <!-- Right arrows: execute() down, reflected events up -->
+  <line x1="530" y1="84" x2="530" y2="116" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arr-blue)"/>
+  <text x="452" y="104" class="lbl" fill="#2563eb">execute(&amp;mut regs)</text>
+
+  <line x1="650" y1="116" x2="650" y2="84" stroke="#b45309" stroke-width="1.8" marker-end="url(#arr-amber)"/>
+  <text x="660" y="104" class="lbl" fill="#b45309">reflected event</text>
+
+  <!-- MIDDLE: arch-abi (execution engine over user-space code) -->
+  <rect x="24" y="118" width="792" height="142" rx="8" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
+  <rect x="38" y="130" width="84" height="20" rx="4" fill="#2563eb"/>
+  <text x="80" y="144" text-anchor="middle" class="pill">arch-abi</text>
+  <text x="134" y="145" class="h1" fill="#1d4ed8">Execution Engine Over User-Space Code</text>
+
+  <!-- Left sub-card: Manage user address spaces -->
+  <rect x="38" y="162" width="370" height="84" rx="6" fill="#ffffff" stroke="#93c5fd" stroke-width="1.2"/>
+  <text x="50" y="180" class="h2">1. Manage User Address Spaces</text>
+  <text x="50" y="198" class="mono">create · activate · fork · clean</text>
+  <text x="50" y="214" class="mono">read · replace · fill · edit · rearrange</text>
+  <text x="50" y="232" class="sub">Isolates each process; borrows donated frames via page supply</text>
+
+  <!-- Right sub-card: execute + reflected syscalls -->
+  <rect x="424" y="162" width="378" height="84" rx="6" fill="#ffffff" stroke="#93c5fd" stroke-width="1.2"/>
+  <text x="436" y="180" class="h2">2. Execute User Code &amp; Reflect Events</text>
+  <text x="436" y="198" class="txt">Runs user-space code (apps + libOS) until it stops on:</text>
+  <text x="436" y="214" class="mono">user syscall · unhandled fault · hardware IRQ</text>
+  <text x="436" y="232" class="sub">Reflects the event and saved user registers as the return from execute</text>
+
+  <!-- Branching arrows to interchangeable backends -->
+  <line x1="154" y1="260" x2="154" y2="288" stroke="#64748b" stroke-width="1.6" marker-end="url(#arr-slate)"/>
+  <line x1="420" y1="260" x2="420" y2="288" stroke="#64748b" stroke-width="1.6" marker-end="url(#arr-slate)"/>
+  <line x1="686" y1="260" x2="686" y2="288" stroke="#64748b" stroke-width="1.6" marker-end="url(#arr-slate)"/>
+
+  <!-- BACKEND 1: Bare Metal -->
+  <rect x="24" y="290" width="256" height="72" rx="8" fill="#ffffff" stroke="#0f766e" stroke-width="1.5"/>
+  <text x="38" y="311" class="h2" fill="#0f766e">Bare Metal</text>
+  <text x="266" y="311" text-anchor="end" class="mono">arch-metal + arch-x86</text>
+  <text x="38" y="330" class="sub">Runs directly on x86 hardware via</text>
+  <text x="38" y="346" class="sub">hardware paging &amp; privilege levels</text>
+
+  <!-- BACKEND 2: Hosted KVM -->
+  <rect x="292" y="290" width="256" height="72" rx="8" fill="#ffffff" stroke="#7c3aed" stroke-width="1.5"/>
+  <text x="306" y="311" class="h2" fill="#7c3aed">Hosted KVM</text>
+  <text x="534" y="311" text-anchor="end" class="mono">arch-interp + arch-x86</text>
+  <text x="306" y="330" class="sub">Runs kernel on Linux; delegates</text>
+  <text x="306" y="346" class="sub">execution to a KVM guest supervisor</text>
+
+  <!-- BACKEND 3: Hosted Interpreter -->
+  <rect x="560" y="290" width="256" height="72" rx="8" fill="#ffffff" stroke="#b45309" stroke-width="1.5"/>
+  <text x="574" y="311" class="h2" fill="#b45309">Hosted Interpreter</text>
+  <text x="802" y="311" text-anchor="end" class="mono">arch-interp</text>
+  <text x="574" y="330" class="sub">Software x86 CPU &amp; MMU engine</text>
+  <text x="574" y="346" class="sub">for portable runs and testing</text>
+
+  <!-- BOTTOM: Formal Verification Strip -->
+  <rect x="24" y="376" width="792" height="40" rx="8" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1.2" stroke-dasharray="5,3"/>
+  <rect x="38" y="386" width="116" height="20" rx="4" fill="#475569"/>
+  <text x="96" y="400" text-anchor="middle" class="pill">Lean 4 + Aeneas</text>
+  <text x="168" y="400" class="sub">Pure Rust core extracted to Lean · backends proved to refine ArchAbi (user isolation, frame conservation, KVM equivalence)</text>
+</svg>

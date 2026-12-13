@@ -12,6 +12,8 @@ closure `ring3_cannot_escalate_steps`) against the independent Intel SDM Vol. 3A
 production Rust code in `arch-abi/src/descriptors_core.rs` (`DescriptorsCore.lean`)
 and connecting to the hardware page-walk isolation proofs (`PageWalk.lean`).
 
+![arch-x86 privilege rings: Ring 3 execution, fast-path COW, and reflection to Ring 1](diagrams/x86-rings-and-reflection.svg)
+
 Every sub-lemma is forced by `IntelCpu.step`:
   1. `build_runtime_gdt_core_safe`, `set_tls_entry_core_preserves_gdt_safe`,
      `load_ldt_core_preserves_gdt_safe` — forced by `farTransfer` / `loadDataSeg`.

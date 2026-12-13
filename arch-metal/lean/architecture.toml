@@ -2,6 +2,7 @@
 order = [
   "ArchitectureOverview",
   "ArchAbi.Interface",
+  "ArchAbi.TrustModel",
   "ArchAbi.Spec",
   "ArchAbi.Invariant",
   "ArchAbi.Theorems",
@@ -30,6 +31,7 @@ order = [
   "X86.HardwareBridge",
   "X86.SupplyRefinement",
   "Metal.TrustBase",
+  "Metal.Ring1Boundary",
   "Metal.Audit",
   "Kvm.KvmRefinement",
 ]
@@ -41,6 +43,9 @@ module = "ArchitectureOverview"
 
 [[targets]]
 module = "ArchAbi.Interface"
+
+[[targets]]
+module = "ArchAbi.TrustModel"
 
 [[targets]]
 module = "ArchAbi.ProofOverview"
@@ -127,6 +132,9 @@ module = "X86.SupplyRefinement"
 module = "Metal.TrustBase"
 
 [[targets]]
+module = "Metal.Ring1Boundary"
+
+[[targets]]
 module = "Metal.Audit"
 
 [[targets]]
@@ -142,6 +150,10 @@ show_imports = false
 
 [modules."ArchAbi.Interface"]
 title = "ABI · Rust interface and functions"
+show_imports = false
+
+[modules."ArchAbi.TrustModel"]
+title = "ABI · Trust model and kernel-facing invariants"
 show_imports = false
 
 [modules."ArchAbi.ProofOverview"]
@@ -228,6 +240,9 @@ title = "Metal · Frame supply refinement"
 
 [modules."Metal.TrustBase"]
 title = "Metal · Trusted computing base and headline theorems"
+
+[modules."Metal.Ring1Boundary"]
+title = "Metal · Ring-1 boundary, int3 syscalls, and devices"
 
 [modules."Metal.Audit"]
 title = "Metal · Axiom audit"

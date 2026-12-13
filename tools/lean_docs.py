@@ -18,7 +18,7 @@ PACKAGES = {
     "X86": ROOT / "arch-x86/lean",
     "Kvm": ROOT / "arch-interp/lean",
     "Metal": ROOT / "arch-metal/lean",
-    "ArchitectureOverview": ROOT / "arch-metal/lean",
+    "ArchitectureOverview": ROOT / "arch-abi/lean",
 }
 METAL = PACKAGES["Metal"]
 CONFIG = METAL / "architecture.toml"

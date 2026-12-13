@@ -26,6 +26,16 @@ A single stray store from ring 1 can therefore break ring-3 isolation
 without involving ring 0 at all. Shrinking Axiom 3b means confining
 ring 1, and the next sections record the agreed ways to do it.
 
+## Ring 1 → Ring 0 `int3` syscalls
+
+On bare metal, ring 1 invokes ring 0 via `int3` traps (`arch_dispatch`).
+In addition to the `arch-abi` operations (execution and user address-space
+management), `arch-metal` exposes a small set of **non-ABI calls** for
+managing the kernel's own address space (mostly the kernel heap allocator),
+physical device windows, allowlisted MSRs, and core idle/halt:
+
+![Bare-metal Ring 1 to Ring 0 int3 syscalls: arch-abi calls vs non-ABI metal kernel calls](diagrams/metal-ring1-syscalls.svg)
+
 ## Confining ring 1
 
 ### By language: safe Rust (the agreed primary route)

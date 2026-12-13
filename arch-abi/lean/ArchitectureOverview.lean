@@ -1,18 +1,16 @@
 import ArchAbi.ProofOverview
-import Metal.ProofOverview
-import Kvm.KvmRefinement
 
 /-!
 # What is RetroOS arch?
 
 The purpose of RetroOS arch is to separate the operating system from the
 mechanics of the x86 processor. We want to write the actual operating system
-in ordinary Rust, using a library that takes care of the low-level work
-needed to run it on x86.
+in ordinary Rust, using a library that acts as an **execution engine over
+user-space code**.
 
-The operating system should decide what to do: which program should run,
+The operating system decides *what* to do: which program should run,
 what memory it should have, how to handle a system call, and what to do
-when an application exits. It should not need to know how to switch
+when an application exits. It does not need to know how to switch
 hardware page tables, enter or leave a processor privilege level, or
 save and restore the processor's internal state. Those are responsibilities
 of the architecture library.
@@ -22,48 +20,53 @@ Where the operating system needs x86 registers, segments or port I/O for
 compatibility, the library exposes those concepts through ordinary Rust
 types and methods. It hides the hardware-specific means of implementing them.
 
-## A library with interchangeable backends
+## An execution engine with interchangeable backends
 
 The library's public interface is called the architecture ABI
-(`arch-abi`). It is a Rust interface that describes how the kernel runs
-programs, manages address spaces, accesses their memory, and receives
-execution events. The kernel depends on this interface rather than any one
-implementation.
+(`arch-abi`). It provides two core capabilities to the kernel:
 
-![RetroOS overall architecture: Kernel over arch-abi and its Bare Metal, Hosted KVM, and Hosted Interpreter backends](diagrams/retroos-arch-overview.svg)
+1. **Manage user address spaces.** Create, activate, fork, map, edit,
+   rearrange, and tear down isolated user address spaces, backed by
+   frames donated through the page supply.
+2. **Execute user code and reflect events.** Run user-space code via
+   `execute` until a user system call, unhandled fault, or hardware
+   interrupt occurs, and **reflect** that event and the saved user
+   register state back as the return value of `execute`.
 
-Different backends can implement the same interface:
+![RetroOS arch-abi overview: execution engine over user-space code and its interchangeable backends](diagrams/retroos-arch-overview.svg)
 
-- **Bare metal (`arch-metal`).** Runs applications directly on the x86
-  processor and performs the privileged hardware operations needed to
-  manage memory and execute them.
-- **Hosted KVM (`arch-interp`).** Runs the kernel as an ordinary Linux
-  host program, using a virtual machine containing the metal supervisor
-  to carry out architecture operations and execute applications.
+Different backends implement the same `arch-abi` interface:
+
+- **Bare metal (`arch-metal` + `arch-x86`).** Runs applications directly
+  on the x86 processor and performs the privileged hardware operations
+  needed to manage memory and execute them.
+- **Hosted KVM (`arch-interp` + `arch-x86`).** Runs the kernel as an
+  ordinary Linux host program, using a virtual machine containing the
+  shared `arch-x86` supervisor to carry out architecture operations and
+  execute applications.
 - **Hosted interpreter (`arch-interp`).** Uses a software x86 engine to
   execute applications instead of relying on hardware virtualization.
 
 The kernel can therefore use the same architecture interface on a physical
-machine or in a hosted environment. The implementations may differ
-internally, but the behavior promised to the operating system is shared.
+machine or in a hosted environment. The implementations differ internally,
+but the behavior promised to the operating system is shared.
 
 ## An example: running a program
 
 The kernel chooses a program to run, asks the architecture library to
-activate its address space, and calls `execute`. The library runs the program
-until a system call, interrupt, exception or other execution event occurs,
-then returns that event and the saved register state to the kernel.
+activate its address space, and calls `execute`. The engine runs the
+user-space program until a system call, interrupt, exception or other
+execution event occurs, then reflects that event and the saved register
+state back to the kernel as the return value of `execute`.
 
-The kernel handles the event in Rust and decides what should run next.
-On bare metal, this involves hardware privilege transitions. With KVM,
-it involves virtual machine execution. The kernel does not need separate
-scheduling or system-call logic for either backend.
+The kernel handles the reflected event in safe Rust and decides what
+should run next. On bare metal, this involves x86 privilege transitions;
+with KVM, it involves virtual machine execution. The kernel does not need
+separate scheduling or system-call logic for either backend.
 
 The same separation applies to memory: the kernel asks for a new address
 space or a copy of an existing one, while the architecture library manages
 page tables and the internal bookkeeping needed to implement that request.
-
-![Ring 3 to Ring 1 reflection and Ring 1 to Ring 0 int3 syscalls](diagrams/ring-syscalls-and-reflection.svg)
 
 ## Why formally verify this boundary?
 
@@ -108,8 +111,8 @@ implementation or all hosted backends.
 - [KVM backend refinement](Kvm/KvmRefinement/) — how the hosted
   backend model relates to the x86 machine and the ABI.
 - [Ring-1 boundary and devices](Metal/Ring1Boundary/) — what the
-  ring-1 axiom really covers, how it is to shrink, and the planned
-  architecture-owned DMA (not yet implemented).
+  ring-1 axiom really covers, metal's non-ABI kernel-memory calls, and
+  planned architecture-owned DMA.
 - [ABI verification overview](ArchAbi/ProofOverview/) and
   [metal trusted assumptions](Metal/ProofOverview/) — what is
   independently proved and what still needs verification.
