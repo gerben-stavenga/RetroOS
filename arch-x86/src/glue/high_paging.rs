@@ -239,7 +239,7 @@ fn decode_uniform(entry: Entry64) -> Result<PageEntry, MappingError> {
     } else { Ok(decoded) }
 }
 fn encode_uniform(page: UserPage, entry: PageEntry) -> Result<Entry64, MappingError> {
-    let mut encoded = crate::mapping::encode::<Entry64>(page, entry)?;
+    let mut encoded = crate::mapping::encode::<Entry64>(&paging::cpu(), page, entry)?;
     match entry {
         PageEntry::Absent => encoded.0 = 0,
         PageEntry::Intercepted => (),

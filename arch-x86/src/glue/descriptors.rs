@@ -586,9 +586,10 @@ pub(crate) fn toggle_mode(new_cr3: u32) {
     // mode (LMA=1), so a 32-bit lidt zero-extends the base into the now-64-bit
     // IDTR.
     let efer = x86::rdmsr(x86::EFER_MSR);
-    let cpu = unsafe { &mut *crate::glue::paging::CPU.get() };
-    debug_assert!(cpu.is_pae());
-    cpu.set_long_mode_active(efer & x86::efer::LMA != 0);
+    crate::glue::paging::with_cpu(|cpu| {
+        debug_assert!(cpu.is_pae());
+        cpu.set_long_mode_active(efer & x86::efer::LMA != 0);
+    });
     if efer & x86::efer::LMA != 0 {
         load_long_mode_descriptors();
         // Clear RSP[63:32] before enabling interrupts. UEFI/OVMF runs in 64-bit

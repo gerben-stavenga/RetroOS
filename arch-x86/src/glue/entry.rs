@@ -203,7 +203,7 @@ fn toggle_mode_if_needed(regs: &Regs, is_long: bool) -> bool {
     if !decision.need_toggle {
         return decision.to_64;
     }
-    paging::sync_hw_pdpt(unsafe { &mut *paging::CPU.get() });
+    paging::with_cpu(paging::sync_hw_pdpt);
     x86::flush_tlb();
     let saved = paging::ensure_trampoline_mapped();
     crate::glue::descriptors::toggle_mode(paging::toggle_cr3(decision.to_64));
