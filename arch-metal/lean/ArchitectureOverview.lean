@@ -30,6 +30,8 @@ programs, manages address spaces, accesses their memory, and receives
 execution events. The kernel depends on this interface rather than any one
 implementation.
 
+![RetroOS overall architecture: Kernel over arch-abi and its Bare Metal, Hosted KVM, and Hosted Interpreter backends](diagrams/retroos-arch-overview.svg)
+
 Different backends can implement the same interface:
 
 - **Bare metal (`arch-metal`).** Runs applications directly on the x86
