@@ -21,8 +21,8 @@ pub use crate::trap::IrqController;
 // =============================================================================
 
 #[inline]
-fn regs_ptr() -> *mut Regs {
-    unsafe { &raw mut (*crate::glue::core_ptr()).regs }
+fn ring1_regs_ptr() -> *mut Regs {
+    unsafe { &raw mut (*crate::glue::core_ptr()).ring1_regs }
 }
 
 
@@ -286,22 +286,22 @@ pub(crate) fn arch_dispatch(regs: &mut KernelCall) -> CallOutcome {
     })
 }
 
-/// Park the Ring-1 continuation in Ring-0 `CoreState.regs` and load the
+/// Park the Ring-1 continuation in Ring-0 `CoreState.ring1_regs` and load the
 /// caller-supplied guest `Regs` (pointed to by `frame.rdx`) onto the trap stack.
 pub(crate) fn enter_guest(frame: &mut Regs) {
     let guest = frame.rdx as u32 as *const Regs;
     assert!(!guest.is_null() && (guest as usize) >= paging::KERNEL_BASE, "EXECUTE regs outside kernel half");
     unsafe {
-        *regs_ptr() = *frame;
+        *ring1_regs_ptr() = *frame;
         *frame = *guest;
     }
 }
 
 /// Native kernel handoff: write the updated guest `Regs` back to the caller's
-/// buffer (`CoreState.regs.rdx`) and restore the parked Ring-1 continuation.
+/// buffer (`CoreState.ring1_regs.rdx`) and restore the parked Ring-1 continuation.
 pub(crate) fn return_to_kernel(regs: &mut Regs, event: arch_abi::KernelEvent, irq_vec: u64) {
     unsafe {
-        let parked = *regs_ptr();
+        let parked = *ring1_regs_ptr();
         let guest = parked.rdx as u32 as *mut Regs;
         *guest = *regs;
         *regs = parked;
