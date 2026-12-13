@@ -8,7 +8,7 @@ BAZEL="${BAZEL:-$(command -v bazelisk || command -v bazel)}"
     --config=host -- \
     --bazel "$BAZEL" --config=host \
     //arch-abi:arch-abi //arch-abi:arch_abi_test_host \
-    //arch-x86:arch-x86 //arch-x86:boot_mem_test_host //arch-x86:entry_frame_test_host \
+    //arch-x86:arch-x86 //arch-x86:boot_mem_test_host \
     //arch-metal:arch-metal //arch-metal:smp_example //arch-metal:physical_memory \
     //arch-interp:vm_abi //arch-interp:arch-interp //arch-interp:arch-interp-kvm \
     //arch-interp/supervisor:vm_supervisor \
@@ -50,6 +50,17 @@ if len(matches) != 1:
     raise SystemExit(f"expected one matching Bazel host sysroot, found {matches}")
 
 config["sysroot"] = str(matches[0][0])
+
+# rules_rust sets `source.include_dirs` to only the generated bazel-out dir when
+# a crate has generated sources (e.g. arch-abi, kernel), hiding hand-written
+# sibling modules from rust-analyzer unless the root_module's dir is included.
+for crate in config.get("crates", []):
+    src = crate.get("source")
+    if isinstance(src, dict) and "include_dirs" in src:
+        root_dir = str(Path(crate["root_module"]).parent)
+        if root_dir not in src["include_dirs"]:
+            src["include_dirs"].insert(0, root_dir)
+
 print(f"Using Bazel host sysroot: {matches[0][0]} ({matches[0][1]})")
 project.write_text(json.dumps(config, indent=2) + "\n")
 PY
