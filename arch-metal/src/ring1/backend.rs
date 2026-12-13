@@ -64,7 +64,7 @@ impl X86 for Metal {
     fn user_64_supported(&self) -> bool {
         // Long mode is toggled per-thread on demand (traps::toggle_mode_if_needed),
         // so CPU support is the whole capability.
-        crate::paging::cpu_supports_long_mode()
+        arch_x86::x86::cpu_capabilities().long_mode()
     }
 
     fn switch_fx(&mut self, fx: &mut Self::Fx) {

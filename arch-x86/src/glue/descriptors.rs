@@ -617,7 +617,7 @@ const FMASK_MSR: u32 = 0xC0000084;
 /// Set up SYSCALL MSRs for 64-bit user processes.
 /// Call once during init, after GDT/TSS are configured.
 pub fn setup_syscall() {
-    if !crate::glue::paging::cpu_supports_long_mode() {
+    if !x86::cpu_capabilities().long_mode() {
         return;
     }
     unsafe {

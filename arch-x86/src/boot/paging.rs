@@ -57,8 +57,8 @@ pub fn init_secondary() {
     cpu.mode = if pae { CpuMode::Pae } else { CpuMode::Legacy };
     let root_page = physical_page_for(cpu, ROOT.get() as usize);
     if pae {
-        enable_nx_for(cpu);
-        enable_wc_pat_for(cpu);
+        enable_nx(cpu);
+        enable_wc_pat(cpu);
         let hw_va = (&raw const cpu.hw_pdpt) as usize;
         let hw_phys = physical_page_for(cpu, hw_va) * PAGE_SIZE as u64 + (hw_va % PAGE_SIZE) as u64;
         let pml4_page = physical_page_for(cpu, PML4.get() as usize);
@@ -100,7 +100,7 @@ pub fn finish_setup_paging() {
         }
         Entries::E64(e) => {
             lib::compact_println!("Paging: PAE (64-bit entries)");
-            let lm = cpu_supports_long_mode();
+            let lm = crate::x86::cpu_capabilities().long_mode();
             if lm {
                 lib::compact_println!("CPU supports Long Mode (64-bit)");
                 setup_long_mode_tables();
@@ -110,18 +110,19 @@ pub fn finish_setup_paging() {
             remove_identity_mapping(e);
             lib::compact_println!("Identity mapping removed");
 
-            enable_nx();
-            if cpu().nx_enabled() {
+            let cpu = unsafe { &mut *CPU.get() };
+            enable_nx(cpu);
+            if cpu.nx_enabled() {
                 lib::compact_println!("NX (No-Execute) protection enabled");
             }
 
-            enable_wc_pat();
-            if cpu().wc_pat_enabled() {
+            enable_wc_pat(cpu);
+            if cpu.wc_pat_enabled() {
                 lib::compact_println!("PAT: Write-Combining slot enabled (framebuffer)");
             }
 
             harden_kernel(e);
-            invalidate_tlb();
+            crate::x86::flush_tlb();
         }
     }
     HEAP_LIMIT_FROZEN.store(true, core::sync::atomic::Ordering::Release);
@@ -129,7 +130,7 @@ pub fn finish_setup_paging() {
 
 /// Reprogram PAT entry 4 (PAT=1, PCD=0, PWT=0) from its default WB to
 /// Write-Combining, so a 4 KB leaf PTE carrying `flags::WRITE_COMBINE` maps WC.
-fn enable_wc_pat_for(cpu: &mut CpuPaging) {
+fn enable_wc_pat(cpu: &mut CpuPaging) {
     if !crate::x86::cpu_capabilities().pat() {
         return;
     }
@@ -144,10 +145,8 @@ fn enable_wc_pat_for(cpu: &mut CpuPaging) {
     cpu.wc_pat_enabled = true;
 }
 
-pub(crate) fn enable_wc_pat() { enable_wc_pat_for(unsafe { &mut *CPU.get() }); }
-
 /// Enable NX bit support (sets EFER.NXE).
-fn enable_nx_for(cpu: &mut CpuPaging) {
+fn enable_nx(cpu: &mut CpuPaging) {
     if !crate::x86::cpu_capabilities().nx() || !cpu.is_pae() {
         return;
     }
@@ -157,8 +156,6 @@ fn enable_nx_for(cpu: &mut CpuPaging) {
     }
     cpu.nx_enabled = true;
 }
-
-pub(crate) fn enable_nx() { enable_nx_for(unsafe { &mut *CPU.get() }); }
 
 pub(super) fn boot_phys_page(page: &RawPage) -> u64 {
     let va = page as *const _ as usize;
@@ -325,7 +322,8 @@ pub fn map_boot_mmio(va: usize, phys: u64) -> bool {
             let Ok(table) = crate::boot_mem::allocate_permanent(core::alloc::Layout::new::<RawPage>()) else { return false; };
             unsafe { core::ptr::write_bytes(table, 0, PAGE_SIZE); }
             let physical = (table as usize - KERNEL_BASE + kernel_phys()) / PAGE_SIZE;
-            let _ = write_kernel(entries, kernel_table::<E>(page, physical as u64));
+            let w = crate::paging::kernel_table::<E>(page, physical as u64).expect("kernel_table outside kernel half");
+            let _ = write_kernel(entries, w);
             flush_tlb();
         }
         let mut entry = E::new(phys / PAGE_SIZE as u64, true, false);
