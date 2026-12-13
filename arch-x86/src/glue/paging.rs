@@ -315,8 +315,6 @@ pub(crate) fn sync_hw_pdpt() {
 #[thread_local]
 static CPU_MODE: AtomicU8 = AtomicU8::new(0);
 #[thread_local]
-static IS_PAE: AtomicBool = AtomicBool::new(false);
-#[thread_local]
 static WC_PAT_ENABLED: core::cell::UnsafeCell<bool> = core::cell::UnsafeCell::new(false);
 #[thread_local]
 static NX_ENABLED: core::cell::UnsafeCell<bool> = core::cell::UnsafeCell::new(false);
@@ -342,7 +340,7 @@ pub(crate) fn recursive_idx() -> usize { crate::paging::recursive_idx_for_mode(l
 #[inline]
 pub(crate) fn root_base() -> usize { crate::paging::root_base_for_mode(levels(), epp()) }
 #[inline]
-pub fn is_pae() -> bool { IS_PAE.load(Ordering::Relaxed) }
+pub fn is_pae() -> bool { cpu_mode() != CpuMode::Legacy }
 #[inline]
 pub(crate) const fn page_idx(vaddr: usize) -> usize { vaddr / PAGE_SIZE }
 

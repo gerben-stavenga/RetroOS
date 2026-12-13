@@ -53,7 +53,6 @@ pub fn setup_long_mode_tables() {
 pub fn init_secondary() {
     use core::sync::atomic::Ordering;
     let pae = crate::x86::read_cr4() & crate::x86::cr4::PAE != 0;
-    IS_PAE.store(pae, Ordering::Relaxed);
     CPU_MODE.store(u8::from(pae), Ordering::Relaxed);
     let root_page = physical_page(ROOT.get() as usize);
     if pae {
@@ -275,7 +274,6 @@ pub(crate) fn enable_pae(scratch: &mut PageTable64, kernel_phys: usize, kernel_p
         let cr0 = crate::x86::read_cr0();
         crate::x86::write_cr0(cr0 | crate::x86::cr0::PG | crate::x86::cr0::WP);
     }
-    IS_PAE.store(true, core::sync::atomic::Ordering::Relaxed);
     CPU_MODE.store(1, core::sync::atomic::Ordering::Relaxed);
 }
 
