@@ -20,11 +20,6 @@ pub use crate::trap::IrqController;
 // Core state (Ring 0 maintains state for Ring 1 and Ring 3; stored in `core_state::CORE`)
 // =============================================================================
 
-#[inline]
-fn ring1_regs_ptr() -> *mut Regs {
-    unsafe { &raw mut (*crate::glue::core_ptr()).ring1_regs }
-}
-
 
 /// Hardware IRQ vector range (`0xE0..=0xFE`), plus LAPIC spurious vector `0xFF`.
 /// Both bare metal and KVM use `0xE0` as the base hardware/preemption vector.
@@ -292,7 +287,7 @@ pub(crate) fn enter_guest(frame: &mut Regs) {
     let guest = frame.rdx as u32 as *const Regs;
     assert!(!guest.is_null() && (guest as usize) >= paging::KERNEL_BASE, "EXECUTE regs outside kernel half");
     unsafe {
-        *ring1_regs_ptr() = *frame;
+        (*crate::glue::core_ptr()).ring1_regs = *frame;
         *frame = *guest;
     }
 }
@@ -301,7 +296,7 @@ pub(crate) fn enter_guest(frame: &mut Regs) {
 /// buffer (`CoreState.ring1_regs.rdx`) and restore the parked Ring-1 continuation.
 pub(crate) fn return_to_kernel(regs: &mut Regs, event: arch_abi::KernelEvent, irq_vec: u64) {
     unsafe {
-        let parked = *ring1_regs_ptr();
+        let parked = (*crate::glue::core_ptr()).ring1_regs;
         let guest = parked.rdx as u32 as *mut Regs;
         *guest = *regs;
         *regs = parked;
@@ -444,19 +439,12 @@ pub(crate) fn handle_ring0(int_num: u64, error: u64, cs: u64, eip: u64) {
     }
 }
 
-#[inline]
-fn user_pf_handler_ptr() -> *mut Option<(u32, u32, u32, u32, u32, u32)> {
-    unsafe { &raw mut (*crate::glue::core_ptr()).user_pf_handler }
-}
-
 pub(crate) fn set_user_pf_handler(cfg: Option<(u32, u32, u32, u32, u32, u32)>) {
-    unsafe {
-        *user_pf_handler_ptr() = cfg;
-    }
+    unsafe { (*crate::glue::core_ptr()).user_pf_handler = cfg; }
 }
 
 fn try_reflect_user_pf(regs: &mut Regs, addr: u64) -> bool {
-    let Some((entry_eip, ctx_va, stack_top, range_start, range_end, _)) = (unsafe { *user_pf_handler_ptr() }) else {
+    let Some((entry_eip, ctx_va, stack_top, range_start, range_end, _)) = (unsafe { (*crate::glue::core_ptr()).user_pf_handler }) else {
         return false;
     };
     if !trap::should_reflect_user_pf(
