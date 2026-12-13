@@ -862,6 +862,21 @@ fn free_pd_core<E: Entry, H: LowOps<E>>(pd_idx: usize, hw: &mut H) {
     replace_mapping_low(hw, pd_idx, E::default());
 }
 
+/// Swap saved user root entries (`PD[0..768]` or `PDPT[0..3]`) with the live
+/// constant root page at `live[root..root + user_count]`.
+pub(crate) fn swap_user_root_core<E: Entry>(saved: &mut [E], live: &mut [E]) {
+    let levels = if E::is_pae() { 3 } else { 2 };
+    let root = root_base_for_mode(levels, E::epp());
+    let user_count = recursive_idx_for_mode(levels, E::epp()) - root;
+    let mut i: usize = 0;
+    while i < user_count && i < saved.len() && root + i < live.len() {
+        let tmp = saved[i];
+        saved[i] = live[root + i];
+        live[root + i] = tmp;
+        i += 1;
+    }
+}
+
 /// Generic teardown of all low 3 GiB user mappings.
 pub(crate) fn free_user_core<E: Entry, H: LowOps<E>>(hw: &mut H) {
     let levels = if E::is_pae() { 3 } else { 2 };
