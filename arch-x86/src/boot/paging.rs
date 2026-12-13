@@ -3,6 +3,73 @@
 
 use super::*;
 
+const BOOT_KERNEL_BYTES: usize = 5 * 1024 * 1024;
+
+#[repr(C)]
+struct LegacyPages {
+    pt_kernel: PageTable32,
+    pt_kernel2: PageTable32,
+    pt_top: PageTable32,
+}
+
+unsafe fn register_root<E: Entry>(cpu: &mut CpuPaging) {
+    let _guard = KernelRootGuard::lock();
+    let mut generation = KERNEL_GENERATION.load(Ordering::Relaxed);
+    let kroot = KERNEL_ROOT.load(Ordering::Relaxed);
+    if generation == 0 {
+        unsafe { copy_kernel_root::<E>(kroot, ROOT.get()); }
+        generation = 1;
+        KERNEL_GENERATION.store(generation, Ordering::Release);
+    } else {
+        unsafe { copy_kernel_root::<E>(ROOT.get(), kroot); }
+    }
+    cpu.kernel_generation = generation;
+}
+
+unsafe fn allocate_kernel_pages(layout: core::alloc::Layout) {
+    assert!(KERNEL_PAGES.load(Ordering::Relaxed).is_null());
+    unsafe {
+        let kroot: *mut RawPage = crate::boot_mem::allocate_bootstrap(core::alloc::Layout::new::<RawPage>())
+            .expect("boot pool cannot hold canonical kernel root").cast();
+        core::ptr::write_bytes(kroot, 0, 1);
+        KERNEL_ROOT.store(kroot, Ordering::Release);
+    }
+    let memory = unsafe { crate::boot_mem::allocate_bootstrap(layout) }
+        .expect("boot pool cannot hold shared kernel tables");
+    unsafe { core::ptr::write_bytes(memory, 0, layout.size()); }
+    KERNEL_PAGES.store(memory.cast(), Ordering::Release);
+}
+
+fn hardware_pdpte(entry: Entry64) -> u64 {
+    crate::paging::encode_pae_pdpte(entry.0, crate::x86::cpu_capabilities().physical_address_bits())
+        .expect("virtual root has a directory outside the CPU's physical address width")
+}
+
+fn harden_kernel<E: Entry>(cpu: &CpuPaging, entries: &mut [E]) {
+    unsafe extern "C" {
+        static _kernel_start: u8;
+        static _etext: u8;
+        static _erodata: u8;
+        static _data: u8;
+    }
+    let text_start = (&raw const _kernel_start) as usize;
+    let text_end = (&raw const _etext) as usize;
+    let rodata_end = (&raw const _erodata) as usize;
+    let data_start = (&raw const _data) as usize;
+    let data_end = crate::boot_mem::end();
+    let mut empty: &mut [E] = &mut [];
+    crate::paging::harden_kernel(
+        cpu,
+        entries,
+        text_start / PAGE_SIZE,
+        (text_end + PAGE_SIZE - 1) / PAGE_SIZE,
+        (rodata_end + PAGE_SIZE - 1) / PAGE_SIZE,
+        data_start / PAGE_SIZE,
+        (data_end + PAGE_SIZE - 1) / PAGE_SIZE,
+        &mut empty,
+    );
+}
+
 /// Carve `pages` resident, zeroed, writeable kernel pages off the top of
 /// `heap_end()`, optionally placing one unmapped guard page immediately below
 /// the mapping.

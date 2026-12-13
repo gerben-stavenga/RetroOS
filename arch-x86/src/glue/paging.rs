@@ -20,7 +20,6 @@ pub(crate) use crate::paging::{CoreCpuMode as CpuMode, Entry, Entry32, Entry64, 
 pub(crate) const PAGE_TABLE_BASE: usize = 0xC000_0000;
 pub const KERNEL_BASE: usize = 0xC0B0_0000;
 pub const HEAP_END: usize = arch_abi::DEVICE_WINDOW_BASE;
-pub(crate) const BOOT_KERNEL_BYTES: usize = 5 * 1024 * 1024;
 pub(crate) const BOOT_IDENTITY_END: usize = 4 * 1024 * 1024;
 pub(crate) const NUM_PAGES: usize = 1 << 20;
 
@@ -47,13 +46,6 @@ impl<E, const N: usize> IndexMut<usize> for PageTable<E, N> {
 
 pub(crate) type PageTable32 = PageTable<Entry32, 1024>;
 pub(crate) type PageTable64 = PageTable<Entry64, 512>;
-
-#[repr(C)]
-struct LegacyPages {
-    pt_kernel: PageTable32,
-    pt_kernel2: PageTable32,
-    pt_top: PageTable32,
-}
 
 #[repr(C)]
 struct PaePages {
@@ -152,20 +144,6 @@ unsafe fn copy_kernel_root<E: Entry>(destination: *mut RawPage, source: *mut Raw
     }
 }
 
-unsafe fn register_root<E: Entry>(cpu: &mut CpuPaging) {
-    let _guard = KernelRootGuard::lock();
-    let mut generation = KERNEL_GENERATION.load(Ordering::Relaxed);
-    let kroot = KERNEL_ROOT.load(Ordering::Relaxed);
-    if generation == 0 {
-        unsafe { copy_kernel_root::<E>(kroot, ROOT.get()); }
-        generation = 1;
-        KERNEL_GENERATION.store(generation, Ordering::Release);
-    } else {
-        unsafe { copy_kernel_root::<E>(ROOT.get(), kroot); }
-    }
-    cpu.kernel_generation = generation;
-}
-
 unsafe fn publish_kernel_root<E: Entry>(index: usize, entry: E) {
     let _guard = KernelRootGuard::lock();
     unsafe { KERNEL_ROOT.load(Ordering::Relaxed).cast::<E>().add(index).write_volatile(entry); }
@@ -187,20 +165,6 @@ pub fn refresh_kernel_mappings() {
         sync_hw_pdpt(cpu);
         crate::x86::flush_tlb();
     });
-}
-
-unsafe fn allocate_kernel_pages(layout: core::alloc::Layout) {
-    assert!(KERNEL_PAGES.load(Ordering::Relaxed).is_null());
-    unsafe {
-        let kroot: *mut RawPage = crate::boot_mem::allocate_bootstrap(core::alloc::Layout::new::<RawPage>())
-            .expect("boot pool cannot hold canonical kernel root").cast();
-        core::ptr::write_bytes(kroot, 0, 1);
-        KERNEL_ROOT.store(kroot, Ordering::Release);
-    }
-    let memory = unsafe { crate::boot_mem::allocate_bootstrap(layout) }
-        .expect("boot pool cannot hold shared kernel tables");
-    unsafe { core::ptr::write_bytes(memory, 0, layout.size()); }
-    KERNEL_PAGES.store(memory.cast(), Ordering::Release);
 }
 
 // =============================================================================
@@ -326,11 +290,6 @@ pub fn user_memory_roots() -> (u64, u64, u64) {
             physical_page_for(cpu, (&raw const crate::ZERO_PAGE) as usize),
         )
     })
-}
-
-fn hardware_pdpte(entry: Entry64) -> u64 {
-    crate::paging::encode_pae_pdpte(entry.0, crate::x86::cpu_capabilities().physical_address_bits())
-        .expect("virtual root has a directory outside the CPU's physical address width")
 }
 
 pub(crate) fn sync_hw_pdpt(cpu: &mut CpuPaging) {
@@ -609,31 +568,6 @@ pub fn unmap_kernel_image_pages(vaddr: usize, count: usize) {
 pub fn kernel_page_resident(address: usize) -> bool {
     if !(KERNEL_BASE..HEAP_END).contains(&address) { return false; }
     with_entries!(|e| crate::paging::kernel_page_resident(&e, address / PAGE_SIZE))
-}
-
-fn harden_kernel<E: Entry>(cpu: &CpuPaging, entries: &mut [E]) {
-    unsafe extern "C" {
-        static _kernel_start: u8;
-        static _etext: u8;
-        static _erodata: u8;
-        static _data: u8;
-    }
-    let text_start = (&raw const _kernel_start) as usize;
-    let text_end = (&raw const _etext) as usize;
-    let rodata_end = (&raw const _erodata) as usize;
-    let data_start = (&raw const _data) as usize;
-    let data_end = crate::boot_mem::end();
-    let mut empty: &mut [E] = &mut [];
-    crate::paging::harden_kernel(
-        cpu,
-        entries,
-        text_start / PAGE_SIZE,
-        (text_end + PAGE_SIZE - 1) / PAGE_SIZE,
-        (rodata_end + PAGE_SIZE - 1) / PAGE_SIZE,
-        data_start / PAGE_SIZE,
-        (data_end + PAGE_SIZE - 1) / PAGE_SIZE,
-        &mut empty,
-    );
 }
 
 pub fn verify_local_root() -> (u64, Option<u64>) {
