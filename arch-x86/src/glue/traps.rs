@@ -25,23 +25,6 @@ fn regs_ptr() -> *mut Regs {
     unsafe { &raw mut (*crate::glue::core_ptr()).regs }
 }
 
-#[inline]
-fn execute_regs_ptr() -> *mut *mut Regs {
-    unsafe { &raw mut (*crate::glue::core_ptr()).execute_regs }
-}
-
-pub fn set_execute_regs(regs: *mut Regs) {
-    unsafe {
-        // Once execute returns, retain the current app frame for ordinary
-        // kernel calls too. The caller-owned register borrow ends here.
-        let cur = *execute_regs_ptr();
-        if regs.is_null() && !cur.is_null() {
-            *regs_ptr() = *cur;
-        }
-        *execute_regs_ptr() = regs;
-    }
-}
-
 
 /// Hardware IRQ vector range (`0xE0..=0xFE`), plus LAPIC spurious vector `0xFF`.
 /// Both bare metal and KVM use `0xE0` as the base hardware/preemption vector.
@@ -303,27 +286,26 @@ pub(crate) fn arch_dispatch(regs: &mut KernelCall) -> CallOutcome {
     })
 }
 
-pub(crate) fn dispatch_parked_call() -> CallOutcome {
-    let execute = unsafe { *execute_regs_ptr() };
-    let parked = if execute.is_null() { regs_ptr() } else { execute };
-    let mut call = KernelCall::from_regs(unsafe { &*parked });
-    let outcome = arch_dispatch(&mut call);
-    call.write_result(unsafe { &mut *parked });
-    outcome
-}
-
-pub(crate) fn swap_regs(regs: &mut Regs) {
-    let execute = unsafe { *execute_regs_ptr() };
-    if execute.is_null() {
-        unsafe { core::ptr::swap(regs, regs_ptr()); }
-    } else {
-        unsafe { core::ptr::swap(regs, execute); }
+/// Park the Ring-1 continuation in Ring-0 `CoreState.regs` and load the
+/// caller-supplied guest `Regs` (pointed to by `frame.rdx`) onto the trap stack.
+pub(crate) fn enter_guest(frame: &mut Regs) {
+    let guest = frame.rdx as u32 as *const Regs;
+    assert!(!guest.is_null() && (guest as usize) >= paging::KERNEL_BASE, "EXECUTE regs outside kernel half");
+    unsafe {
+        *regs_ptr() = *frame;
+        *frame = *guest;
     }
 }
 
-/// Native kernel handoff: save the user frame and restore the suspended caller.
+/// Native kernel handoff: write the updated guest `Regs` back to the caller's
+/// buffer (`CoreState.regs.rdx`) and restore the parked Ring-1 continuation.
 pub(crate) fn return_to_kernel(regs: &mut Regs, event: arch_abi::KernelEvent, irq_vec: u64) {
-    crate::traps::swap_regs(regs);
+    unsafe {
+        let parked = *regs_ptr();
+        let guest = parked.rdx as u32 as *mut Regs;
+        *guest = *regs;
+        *regs = parked;
+    }
     let (event_tag, _) = event.encode();
     regs.rax = event_tag as u64;
     regs.rdx = irq_vec as u32 as u64;

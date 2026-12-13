@@ -52,9 +52,9 @@ pub(crate) unsafe fn trap5(call: u32, edx: u32, ecx: u32, ebx: u32, esi: u32, ed
 
 /// Resume user code via arch `EXECUTE` and return `(event_tag, irq_vector)`.
 #[inline(never)]
-pub fn do_arch_execute_raw() -> (u32, u64) {
+pub fn do_arch_execute_raw(regs: &mut arch_abi::Regs) -> (u32, u64) {
     let (event, extra, extra_high) = unsafe {
-        trap(crate::arch_call::EXECUTE as u32, 0, 0, 0, 0)
+        trap(crate::arch_call::EXECUTE as u32, regs as *mut arch_abi::Regs as u32, 0, 0, 0)
     };
     (event, u64::from(extra) | (u64::from(extra_high) << 32))
 }

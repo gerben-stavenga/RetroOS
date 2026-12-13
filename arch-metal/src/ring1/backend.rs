@@ -181,10 +181,8 @@ impl Core for Metal {
         }
         crate::descriptors::install_io_policy(io);
         crate::exec_profile::time(ExecutionProfileStage::PolicyInstall);
-        crate::traps::set_execute_regs(regs);
         crate::exec_profile::time(ExecutionProfileStage::BridgeIn);
-        let (event, irq_vec) = calls::do_arch_execute_raw();
-        crate::traps::set_execute_regs(core::ptr::null_mut());
+        let (event, irq_vec) = calls::do_arch_execute_raw(regs);
         crate::exec_profile::time(ExecutionProfileStage::BridgeOut);
         let ev = KernelEvent::decode(event, irq_vec);
         crate::exec_profile::time(ExecutionProfileStage::Decode);

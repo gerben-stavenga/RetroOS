@@ -422,21 +422,20 @@ fn dispatch(
 }
 
 
-/// Normalize a kernel syscall before dispatch: the physical entry frame is
-/// always the app frame while an operation runs. The syscall frame, including
-/// its kernel continuation and result registers, stays in separate storage.
-/// Returns whether the call was an `EXECUTE` that now IRETs into the app frame.
+/// Dispatch a Ring-1 `int3` arch call directly on `frame`.
+/// Returns whether the call was an `EXECUTE` that parked Ring 1 in `CoreState.regs`
+/// and loaded the guest `Regs` onto `frame` for the assembly IRET epilogue.
 fn kernel_call(frame: &mut Regs) -> bool {
-    // swap_regs parks the kernel continuation and installs the app frame.
-    // The operation reads/writes the parked call, never the app's registers.
-    crate::traps::swap_regs(frame);
-    match crate::traps::dispatch_parked_call() {
+    let mut call = super::KernelCall::from_regs(frame);
+    match crate::traps::arch_dispatch(&mut call) {
         CallOutcome::Complete => {
-            crate::traps::swap_regs(frame);
+            call.write_result(frame);
             false
         }
-        // execute leaves the app frame in place for the assembly IRET epilogue.
-        CallOutcome::Execute => true,
+        CallOutcome::Execute => {
+            crate::traps::enter_guest(frame);
+            true
+        }
     }
 }
 } // mod runtime

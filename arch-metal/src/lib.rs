@@ -44,7 +44,7 @@ static BOOT_GDT: [arch_x86::glue_descriptors::GdtEntry; arch_x86::glue_descripto
     arch_x86::glue_descriptors::boot_gdt(KERNEL_PHYS);
 
 // Internal Ring-0 aliases used by arch-metal's private modules.
-use arch_x86::{boot_mem, calls, exec_profile, mapping, memory, traps, x86};
+use arch_x86::{boot_mem, calls, exec_profile, mapping, memory, x86};
 use arch_x86::{glue_descriptors as descriptors, glue_paging as paging};
 use arch_x86::ZERO_PAGE;
 use ring1::clock;

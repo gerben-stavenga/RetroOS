@@ -110,9 +110,7 @@ fn ring1_loop() -> ! {
         if message.operation == op::EXECUTE {
             // No physical device passthrough in this VM; all guest ports trap.
             descriptors::install_io_policy(&arch_abi::IoPolicy::deny_all());
-            arch_x86::traps::set_execute_regs(&mut message.regs);
-            let (event, extra) = arch_x86::calls::do_arch_execute_raw();
-            arch_x86::traps::set_execute_regs(core::ptr::null_mut());
+            let (event, extra) = arch_x86::calls::do_arch_execute_raw(&mut message.regs);
             message.result = [event as u64, extra, 0];
             continue;
         }
