@@ -7,7 +7,7 @@ use arch_abi::backend::PageBootstrap;
 use arch_abi::page_supply::{FrameOwnership, MemoryRegion};
 use arch_metal::smp;
 use arch_metal as arch;
-use arch_x86::{boot_mem, frames, memory, x86};
+use arch_x86::{boot_mem, memory, x86};
 use arch_x86::glue_paging as paging;
 use arch_metal::PAGE_SIZE;
 use arch_metal::phys_mm;
@@ -18,7 +18,7 @@ fn back_heap(start: usize, end: usize) {
     for address in (start..end).step_by(4096) {
         let table = phys_mm::alloc_resident_page().unwrap();
         let frame = phys_mm::alloc_resident_page().unwrap();
-        if frames::map_heap_page(address, frame.into_number(), table.number()) {
+        if paging::map_heap_page_boot(address, frame.into_number(), table.number()) {
             let _ = table.into_number();
         }
     }

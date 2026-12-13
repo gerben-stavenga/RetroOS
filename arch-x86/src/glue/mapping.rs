@@ -49,11 +49,6 @@ pub struct Rearrange {
     pub result: Result<(), MappingError>,
 }
 
-// Safety: the call number must name the handler for T.
-pub unsafe fn invoke<T>(call: u64, arguments: &mut T) {
-    unsafe { crate::calls::trap(call as u32, arguments as *mut T as u32, 0, 0, 0); }
-}
-
 fn zero_frame<E: Entry>(entries: &[E; paging::NUM_PAGES]) -> PhysicalFrame {
     PhysicalFrame::new(paging::physical_page_in(entries, &crate::ZERO_PAGE as *const _ as usize)).unwrap()
 }

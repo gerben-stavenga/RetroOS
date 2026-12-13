@@ -4,7 +4,6 @@
 //! Lean-verified `*_core` modules at the crate root (`descriptors`,
 //! `paging`, `pf`, `trap`).
 
-pub mod calls;
 pub mod descriptors;
 pub(crate) mod entry;
 pub mod exec_profile;

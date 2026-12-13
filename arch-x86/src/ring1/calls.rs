@@ -202,3 +202,57 @@ pub fn arch_refresh_kernel_mappings() {
         trap(crate::arch_call::REFRESH_KERNEL as u32, 0, 0, 0, 0);
     }
 }
+
+/// Typed Ring-1 → Ring-0 `int3` call passing `&mut T` in `edx`.
+///
+/// # Safety
+/// `call` must name the arch-call handler expecting `T`.
+pub unsafe fn invoke<T>(call: u64, arguments: &mut T) {
+    unsafe { trap(call as u32, arguments as *mut T as u32, 0, 0, 0); }
+}
+
+fn frame_op(mut req: crate::frames::Request) -> u64 {
+    unsafe { invoke(crate::arch_call::FRAME_OPERATION, &mut req); }
+    req.result
+}
+
+/// Translate a Ring-1 kernel heap or rodata page virtual address to its physical frame number.
+pub fn physical(address: usize) -> u64 {
+    frame_op(crate::frames::Request { operation: 4, frame: 0, address, flags: 0, table: 0, result: 0 })
+}
+
+/// Install caller-owned resident heap storage from Ring 1.
+/// Returns whether the supplied table frame was consumed.
+pub fn map_heap_page(address: usize, frame: u64, table: u64) -> bool {
+    frame_op(crate::frames::Request { operation: 5, frame, address, flags: 0, table, result: 0 }) != 0
+}
+
+pub fn copy_from_physical(physical: u64, destination: &mut [u8]) -> bool {
+    frame_op(crate::frames::Request {
+        operation: 6,
+        frame: physical,
+        address: destination.as_mut_ptr() as usize,
+        flags: destination.len() as u32,
+        table: 0,
+        result: 0,
+    }) != 0
+}
+
+pub fn copy_to_physical(physical: u64, source: &[u8]) -> bool {
+    frame_op(crate::frames::Request {
+        operation: 7,
+        frame: physical,
+        address: source.as_ptr() as usize,
+        flags: source.len() as u32,
+        table: 0,
+        result: 0,
+    }) != 0
+}
+
+pub fn read_physical_frame(page: u64, offset: usize, bytes: &mut [u8]) {
+    assert!(copy_from_physical(page * 4096 + offset as u64, bytes));
+}
+
+pub fn write_physical_frame(page: u64, offset: usize, bytes: &[u8]) {
+    assert!(copy_to_physical(page * 4096 + offset as u64, bytes));
+}

@@ -1,64 +1,15 @@
-//! Physical-frame operations only; file identities and reclamation policy
-//! belong to the kernel. Requests cross ring 1/0 with an explicit record.
+//! Ring-0 physical-frame operation handler (`arch_call::FRAME_OPERATION`).
+//! Client stubs live in [`crate::calls`].
 use crate::glue::paging;
+
 #[repr(C)]
-pub(crate) struct Request { operation: u32, frame: u64, address: usize, flags: u32, table: u64, result: u64 }
-fn invoke(operation: u32, frame: u64, address: usize, flags: u32) -> u64 {
-    let mut request = Request { operation, frame, address, flags, table: 0, result: 0 };
-    dispatch(&mut request);
-    request.result
-}
-fn dispatch(request: &mut Request) {
-    if crate::x86::cpl() == 0 {
-        let cpu = unsafe { &mut (*crate::glue::core_ptr()).paging };
-        match unsafe { paging::entries_mut(cpu.is_pae()) } {
-            paging::EntriesMut::E32(e) => handle(cpu, e, request),
-            paging::EntriesMut::E64(e) => handle(cpu, e, request),
-        }
-    }
-    else { unsafe { crate::calls::trap(crate::arch_call::FRAME_OPERATION as u32, request as *mut Request as u32, 0, 0, 0); } }
-}
-
-/// Install caller-owned resident heap storage. Returns whether the supplied
-/// table frame was consumed. The data frame always remains kernel-owned.
-pub fn map_heap_page(address: usize, frame: u64, table: u64) -> bool {
-    let mut request = Request { operation: 5, frame, address, flags: 0, table, result: 0 };
-    dispatch(&mut request);
-    request.result != 0
-}
-
-pub fn copy_from_physical(physical: u64, destination: &mut [u8]) -> bool {
-    let mut request = Request {
-        operation: 6,
-        frame: physical,
-        address: destination.as_mut_ptr() as usize,
-        flags: destination.len() as u32,
-        table: 0,
-        result: 0,
-    };
-    dispatch(&mut request);
-    request.result != 0
-}
-
-pub fn copy_to_physical(physical: u64, source: &[u8]) -> bool {
-    let mut request = Request {
-        operation: 7,
-        frame: physical,
-        address: source.as_ptr() as usize,
-        flags: source.len() as u32,
-        table: 0,
-        result: 0,
-    };
-    dispatch(&mut request);
-    request.result != 0
-}
-
-pub fn read(page: u64, offset: usize, bytes: &mut [u8]) {
-    assert!(copy_from_physical(page * 4096 + offset as u64, bytes));
-}
-
-pub fn write(page: u64, offset: usize, bytes: &[u8]) {
-    assert!(copy_to_physical(page * 4096 + offset as u64, bytes));
+pub(crate) struct Request {
+    pub(crate) operation: u32,
+    pub(crate) frame: u64,
+    pub(crate) address: usize,
+    pub(crate) flags: u32,
+    pub(crate) table: u64,
+    pub(crate) result: u64,
 }
 
 fn copy_physical<E: paging::Entry>(cpu: &paging::CpuPaging, entries: &mut [E; paging::NUM_PAGES], physical: u64, buffer: *mut u8, len: usize, write: bool) -> bool {
@@ -103,7 +54,6 @@ fn copy_physical<E: paging::Entry>(cpu: &paging::CpuPaging, entries: &mut [E; pa
     true
 }
 
-pub fn physical(address: usize) -> u64 { invoke(4, 0, address, 0) }
 pub(crate) fn handle<E: paging::Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E; paging::NUM_PAGES], request: &mut Request) {
     request.result = match request.operation {
         4 => {

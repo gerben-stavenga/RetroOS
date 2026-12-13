@@ -19,15 +19,19 @@ mod trap;
 // --- One-time boot bring-up (Ax1/Ax2) ---
 mod boot;
 
+// --- Ring-1 client `int3` stubs ---
+mod ring1;
+
 // --- Runtime Ring-0 hardware / assembly / MMIO glue (Ax3a/Ax3b) ---
 mod glue;
 
 pub use boot::{boot_mem, init_bsp};
+pub use ring1::calls;
 pub use glue::{
-    calls, descriptors as glue_descriptors, exec_profile, fixed_pages, frames,
+    descriptors as glue_descriptors, exec_profile, fixed_pages,
     mapping, memory, paging as glue_paging, traps, x86,
 };
-pub(crate) use glue::{entry, high_paging};
+pub(crate) use glue::{entry, frames, high_paging};
 pub use glue::high_paging::Request as HighPagingRequest;
 pub use traps::arch_call;
 

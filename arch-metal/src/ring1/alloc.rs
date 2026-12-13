@@ -68,7 +68,7 @@ unsafe impl GlobalAlloc for KernelHeap {
                 }
                 let Some(spare) = table.as_ref() else { break; };
                 let Some(frame) = super::phys_mm::alloc_resident_page() else { break; };
-                if arch_x86::frames::map_heap_page(end, frame.into_number(), spare.number()) {
+                if arch_x86::calls::map_heap_page(end, frame.into_number(), spare.number()) {
                     let _ = table.take().unwrap().into_number();
                 }
                 end += 4096;

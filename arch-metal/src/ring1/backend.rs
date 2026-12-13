@@ -6,8 +6,8 @@
 //! CPU execution state lives in arch-owned Rust TLS. The handle addresses the
 //! current CPU; it does not own or synchronize the remaining shared devices.
 
-use crate::calls;
-use crate::mapping::{Edit, Replace, Fill, invoke};
+use crate::calls::{self, invoke};
+use crate::mapping::{Edit, Replace, Fill};
 use arch_abi::{MappingFailure, UserPage};
 use crate::paging::AddressSpace;
 use crate::x86::FxState;

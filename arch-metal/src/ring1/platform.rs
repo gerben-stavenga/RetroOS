@@ -16,10 +16,8 @@ pub use arch_x86::calls::{
     arch_map_kernel_physical as map_kernel_physical,
     arch_refresh_kernel_mappings as refresh_kernel_mappings,
     arch_unmap_kernel_image_pages as unmap_kernel_image_pages,
-};
-pub use arch_x86::frames::{
     copy_from_physical, copy_to_physical, physical as kernel_frame,
-    read as read_physical_frame, write as write_physical_frame,
+    read_physical_frame, write_physical_frame,
 };
 pub use arch_x86::glue_paging::{
     FB_WINDOW_BASE, FB_WINDOW_END, KERNEL_BASE, LOW_MEM_BASE, PAGE_SIZE,

@@ -440,6 +440,14 @@ pub(crate) fn free_user_pages<E: Entry>(cpu: &mut CpuPaging, entries: &mut [E; N
     crate::paging::free_user_core(&mut entries.as_mut_slice());
 }
 
+pub fn map_heap_page_boot(address: usize, frame: u64, table: u64) -> bool {
+    let cpu = unsafe { &mut (*crate::glue::core_ptr()).paging };
+    match unsafe { entries_mut(cpu.is_pae()) } {
+        EntriesMut::E32(e) => map_heap_page(cpu, e, address, frame, table),
+        EntriesMut::E64(e) => map_heap_page(cpu, e, address, frame, table),
+    }
+}
+
 pub(crate) fn map_heap_page<E: Entry>(cpu: &mut CpuPaging, entries: &mut [E; NUM_PAGES], address: usize, frame: u64, table: u64) -> bool {
     assert!(address.is_multiple_of(PAGE_SIZE) && (heap_base()..heap_end()).contains(&address));
     let _guard = PagingGuard::lock();
