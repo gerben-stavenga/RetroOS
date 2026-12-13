@@ -78,7 +78,6 @@ static HEAP_LIMIT: AtomicUsize = AtomicUsize::new(HEAP_END);
 static HEAP_LIMIT_FROZEN: AtomicBool = AtomicBool::new(false);
 static KERNEL_PAGES: AtomicPtr<RawPage> = AtomicPtr::new(core::ptr::null_mut());
 static KERNEL_ROOT: AtomicPtr<RawPage> = AtomicPtr::new(core::ptr::null_mut());
-static KERNEL_ROOT_LOCK: AtomicBool = AtomicBool::new(false);
 static KERNEL_GENERATION: AtomicU32 = AtomicU32::new(0);
 static PAGING_OWNER: AtomicU32 = AtomicU32::new(0);
 
@@ -124,19 +123,6 @@ impl Drop for PagingGuard {
     }
 }
 
-struct KernelRootGuard;
-impl KernelRootGuard {
-    fn lock() -> Self {
-        while KERNEL_ROOT_LOCK.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
-            core::hint::spin_loop();
-        }
-        Self
-    }
-}
-impl Drop for KernelRootGuard {
-    fn drop(&mut self) { KERNEL_ROOT_LOCK.store(false, Ordering::Release); }
-}
-
 unsafe fn copy_kernel_root<E: Entry>(destination: *mut RawPage, source: *mut RawPage) {
     let first = if E::is_pae() { 5 } else { 769 };
     for i in first..E::epp() {
@@ -145,7 +131,7 @@ unsafe fn copy_kernel_root<E: Entry>(destination: *mut RawPage, source: *mut Raw
 }
 
 unsafe fn publish_kernel_root<E: Entry>(index: usize, entry: E) {
-    let _guard = KernelRootGuard::lock();
+    let _guard = PagingGuard::lock();
     unsafe { KERNEL_ROOT.load(Ordering::Relaxed).cast::<E>().add(index).write_volatile(entry); }
     KERNEL_GENERATION.fetch_add(1, Ordering::Release);
 }
@@ -154,7 +140,7 @@ pub fn refresh_kernel_mappings() {
     with_cpu(|cpu| {
         if cpu.kernel_generation == KERNEL_GENERATION.load(Ordering::Acquire) { return; }
         {
-            let _guard = KernelRootGuard::lock();
+            let _guard = PagingGuard::lock();
             unsafe {
                 let kroot = KERNEL_ROOT.load(Ordering::Relaxed);
                 if cpu.is_pae() { copy_kernel_root::<Entry64>(ROOT.get(), kroot); }
@@ -537,6 +523,7 @@ pub(crate) fn map_kernel_physical(vpage: usize, count: usize, ppage: u64, mode: 
 
 pub fn prepare_kernel_mapping(vpage_start: usize, count: usize, table: u64) -> bool {
     let _paging = PagingGuard::lock();
+    refresh_kernel_mappings();
     with_entries!(|cpu, mut e| crate::paging::prepare_kernel_mapping(cpu, &mut e, vpage_start, count, table))
         .expect("prepare_kernel_mapping out of range or needs >1 table")
 }

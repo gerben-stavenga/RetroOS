@@ -13,7 +13,7 @@ struct LegacyPages {
 }
 
 unsafe fn register_root<E: Entry>(cpu: &mut CpuPaging) {
-    let _guard = KernelRootGuard::lock();
+    let _guard = PagingGuard::lock();
     let mut generation = KERNEL_GENERATION.load(Ordering::Relaxed);
     let kroot = KERNEL_ROOT.load(Ordering::Relaxed);
     if generation == 0 {
