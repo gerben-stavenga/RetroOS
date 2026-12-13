@@ -61,7 +61,7 @@ pub fn write(page: u64, offset: usize, bytes: &[u8]) {
     assert!(copy_to_physical(page * 4096 + offset as u64, bytes));
 }
 
-fn copy_physical<E: paging::Entry>(cpu: &mut paging::TypedPaging<E>, physical: u64, buffer: *mut u8, len: usize, write: bool) -> bool {
+fn copy_physical<E: paging::Entry>(cpu: &mut paging::CpuPaging<E>, physical: u64, buffer: *mut u8, len: usize, write: bool) -> bool {
     if len == 0 {
         return true;
     }
@@ -104,7 +104,7 @@ fn copy_physical<E: paging::Entry>(cpu: &mut paging::TypedPaging<E>, physical: u
 }
 
 pub fn physical(address: usize) -> u64 { invoke(4, 0, address, 0) }
-pub(crate) fn handle<E: paging::Entry>(cpu: &mut paging::TypedPaging<E>, request: &mut Request) {
+pub(crate) fn handle<E: paging::Entry>(cpu: &mut paging::CpuPaging<E>, request: &mut Request) {
     request.result = match request.operation {
         4 => {
             unsafe extern "C" {

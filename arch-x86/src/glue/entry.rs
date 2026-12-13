@@ -185,12 +185,12 @@ mod runtime {
 use super::{CallOutcome, StackFrame};
 use arch_abi::Regs;
 use arch_abi::eflags::{IF_FLAG, TF_FLAG, NT_FLAG, VM_FLAG};
-use crate::core_state::{Core, CoreMut};
-use crate::glue::{descriptors, paging, x86};
+use crate::core_state::CoreState;
+use crate::glue::{self, CoreMut, descriptors, paging, x86};
 use crate::trap::{self, EntryHw, Privilege};
 use crate::traps::return_to_kernel;
 use crate::traps::{arch_call, handle_ring0, isr_handler_ring1, guest_trap, Outcome};
-fn toggle_mode_if_needed<E: paging::Entry>(cpu: &mut paging::TypedPaging<E>, regs: &Regs, is_long: bool) -> bool {
+fn toggle_mode_if_needed<E: paging::Entry>(cpu: &mut paging::CpuPaging<E>, regs: &Regs, is_long: bool) -> bool {
     let current = cpu.mode;
     debug_assert_eq!(
         is_long,
@@ -268,8 +268,7 @@ pub unsafe extern "C" fn isr_handler(stack: &mut StackFrame, from_64: bool) -> b
     }
 
     // Single exclusive borrow of `CoreState` cast to mode-typed `Core<E>` for the entire Ring-0 transition.
-    let core = unsafe { &mut *crate::glue::core_ptr() };
-    let to_64 = match core.as_typed_mut() {
+    let to_64 = match unsafe { glue::core_mut() } {
         CoreMut::E32(core) => run_isr(core, stack, from, raw_int_num, vm86, from_64),
         CoreMut::E64(core) => run_isr(core, stack, from, raw_int_num, vm86, from_64),
     };
@@ -278,14 +277,14 @@ pub unsafe extern "C" fn isr_handler(stack: &mut StackFrame, from_64: bool) -> b
 }
 
 fn run_isr<E: paging::Entry>(
-    core: &mut Core<E>,
+    core: &mut CoreState<E>,
     stack: &mut StackFrame,
     from: Privilege,
     raw_int_num: u64,
     vm86: bool,
     from_64: bool,
 ) -> bool {
-    paging::refresh_kernel_mappings_for(core.paging_mut());
+    paging::refresh_kernel_mappings_for(&mut core.paging);
 
     let regs = unsafe { stack.canonicalize(from_64) };
     let execute_entry = from == Privilege::Kernel
@@ -367,7 +366,7 @@ unsafe fn prepare_espfix(stack: &mut StackFrame, long_mode: bool) {
     }
 }
 
-struct X86Entry<'a, E: paging::Entry>(&'a mut Core<E>);
+struct X86Entry<'a, E: paging::Entry>(&'a mut CoreState<E>);
 
 impl<E: paging::Entry> EntryHw for X86Entry<'_, E> {
     fn vme_enabled(&self) -> bool { x86::read_cr4() & x86::cr4::VME != 0 }
@@ -405,7 +404,7 @@ impl<E: paging::Entry> EntryHw for X86Entry<'_, E> {
     }
 
     fn toggle_mode_if_needed(&mut self, regs: &Regs, from_64: bool) -> bool {
-        toggle_mode_if_needed(self.0.paging_mut(), regs, from_64)
+        toggle_mode_if_needed(&mut self.0.paging, regs, from_64)
     }
 
     fn sanitize_guest_exit(&self, cs: u64, rflags: u64, hardware_vif: bool) -> Option<u64> {
@@ -420,7 +419,7 @@ impl<E: paging::Entry> EntryHw for X86Entry<'_, E> {
 // Keep the full dispatch's stack frame off the direct-to-IRET path.
 #[inline(never)]
 fn dispatch<E: paging::Entry>(
-    core: &mut Core<E>,
+    core: &mut CoreState<E>,
     regs: &mut Regs,
     from: Privilege,
     int_num: u64,
@@ -442,7 +441,7 @@ fn dispatch<E: paging::Entry>(
 /// Dispatch a Ring-1 `int3` arch call directly on `frame`.
 /// Returns whether the call was an `EXECUTE` that parked Ring 1 in `CoreState.ring1_regs`
 /// and loaded the guest `Regs` onto `frame` for the assembly IRET epilogue.
-fn kernel_call<E: paging::Entry>(core: &mut Core<E>, frame: &mut Regs) -> bool {
+fn kernel_call<E: paging::Entry>(core: &mut CoreState<E>, frame: &mut Regs) -> bool {
     let mut call = super::KernelCall::from_regs(frame);
     match crate::traps::arch_dispatch(core, &mut call) {
         CallOutcome::Complete => {

@@ -135,7 +135,7 @@ unsafe fn publish_kernel_root<E: Entry>(index: usize, entry: E) {
     KERNEL_GENERATION.fetch_add(1, Ordering::Release);
 }
 
-pub(crate) fn refresh_kernel_mappings_for<E: Entry>(cpu: &mut TypedPaging<E>) {
+pub(crate) fn refresh_kernel_mappings_for<E: Entry>(cpu: &mut CpuPaging<E>) {
     if cpu.kernel_generation == KERNEL_GENERATION.load(Ordering::Acquire) { return; }
     {
         let _guard = PagingGuard::lock();
@@ -166,26 +166,7 @@ pub(crate) fn set_kernel_phys(phys: usize) { KERNEL_PHYS_VALUE.store(phys, Order
 pub fn heap_base() -> usize { crate::boot_mem::end() }
 pub fn heap_end() -> usize { HEAP_LIMIT.load(Ordering::Acquire) }
 
-/// Mode-typed view of [`CpuPaging`] whose lifetime and `&`/`&mut` govern
-/// access to the active recursive page-table slice (`entries` / `entries_mut`).
-#[repr(transparent)]
-pub(crate) struct TypedPaging<E>(pub(crate) CpuPaging, core::marker::PhantomData<E>);
-
-impl<E> core::ops::Deref for TypedPaging<E> {
-    type Target = CpuPaging;
-    #[inline] fn deref(&self) -> &CpuPaging { &self.0 }
-}
-impl<E> core::ops::DerefMut for TypedPaging<E> {
-    #[inline] fn deref_mut(&mut self) -> &mut CpuPaging { &mut self.0 }
-}
-
-impl<E: Entry> TypedPaging<E> {
-    #[inline]
-    pub(crate) unsafe fn from_mut(cpu: &mut CpuPaging) -> &mut Self {
-        debug_assert_eq!(E::is_pae(), cpu.is_pae());
-        unsafe { &mut *(cpu as *mut CpuPaging as *mut Self) }
-    }
-
+impl<E: Entry> CpuPaging<E> {
     #[inline]
     pub(crate) fn entries(&self) -> &[E] {
         unsafe { core::slice::from_raw_parts(PAGE_TABLE_BASE as *const E, NUM_PAGES) }
@@ -193,43 +174,35 @@ impl<E: Entry> TypedPaging<E> {
 
     #[inline]
     pub(crate) fn entries_mut(&mut self) -> &mut [E] {
-        unsafe { core::slice::from_raw_parts_mut(PAGE_TABLE_BASE as *mut E, NUM_PAGES) }
+        self.split_mut().1
     }
 
-    /// Split into disjoint `(&mut CpuPaging, &mut [E])` both tied to `&mut self`.
     #[inline]
-    pub(crate) fn split_mut(&mut self) -> (&mut CpuPaging, &mut [E]) {
-        let entries = unsafe { core::slice::from_raw_parts_mut(PAGE_TABLE_BASE as *mut E, NUM_PAGES) };
-        (&mut self.0, entries)
+    pub(crate) fn split_mut(&mut self) -> (&mut Self, &mut [E]) {
+        (self, unsafe { core::slice::from_raw_parts_mut(PAGE_TABLE_BASE as *mut E, NUM_PAGES) })
     }
 }
 
 pub(crate) enum PagingRef<'a> {
-    E32(&'a TypedPaging<Entry32>),
-    E64(&'a TypedPaging<Entry64>),
+    E32(&'a CpuPaging<Entry32>),
+    E64(&'a CpuPaging<Entry64>),
 }
 
 pub(crate) enum PagingMut<'a> {
-    E32(&'a mut TypedPaging<Entry32>),
-    E64(&'a mut TypedPaging<Entry64>),
+    E32(&'a mut CpuPaging<Entry32>),
+    E64(&'a mut CpuPaging<Entry64>),
 }
 
 #[inline]
 pub(crate) fn typed(cpu: &CpuPaging) -> PagingRef<'_> {
-    if cpu.is_pae() {
-        PagingRef::E64(unsafe { &*(cpu as *const CpuPaging as *const TypedPaging<Entry64>) })
-    } else {
-        PagingRef::E32(unsafe { &*(cpu as *const CpuPaging as *const TypedPaging<Entry32>) })
-    }
+    let p = cpu as *const CpuPaging;
+    unsafe { if cpu.is_pae() { PagingRef::E64(&*p.cast()) } else { PagingRef::E32(&*p.cast()) } }
 }
 
 #[inline]
 pub(crate) fn typed_mut(cpu: &mut CpuPaging) -> PagingMut<'_> {
-    if cpu.is_pae() {
-        PagingMut::E64(unsafe { &mut *(cpu as *mut CpuPaging as *mut TypedPaging<Entry64>) })
-    } else {
-        PagingMut::E32(unsafe { &mut *(cpu as *mut CpuPaging as *mut TypedPaging<Entry32>) })
-    }
+    let p = cpu as *mut CpuPaging;
+    unsafe { if (*p).is_pae() { PagingMut::E64(&mut *p.cast()) } else { PagingMut::E32(&mut *p.cast()) } }
 }
 
 #[inline]
@@ -258,7 +231,7 @@ pub(crate) fn write_kernel<E: Entry>(entries: &mut [E], write: crate::paging::Ke
 }
 
 #[inline]
-pub(crate) fn physical_page_in<E: Entry>(cpu: &TypedPaging<E>, vaddr: usize) -> u64 {
+pub(crate) fn physical_page_in<E: Entry>(cpu: &CpuPaging<E>, vaddr: usize) -> u64 {
     cpu.entries()[vaddr / PAGE_SIZE].page()
 }
 
@@ -270,16 +243,16 @@ pub fn physical_page(vaddr: usize) -> u64 {
     }
 }
 
-fn hw_pdpt_phys<E: Entry>(cpu: &TypedPaging<E>) -> u64 {
+fn hw_pdpt_phys<E: Entry>(cpu: &CpuPaging<E>) -> u64 {
     let vaddr = (&raw const cpu.hw_pdpt) as usize;
     physical_page_in(cpu, vaddr) * PAGE_SIZE as u64 + (vaddr % PAGE_SIZE) as u64
 }
 
-fn pml4_phys<E: Entry>(cpu: &TypedPaging<E>) -> u64 {
+fn pml4_phys<E: Entry>(cpu: &CpuPaging<E>) -> u64 {
     physical_page_in(cpu, PML4.get() as usize) * PAGE_SIZE as u64
 }
 
-fn current_root_phys<E: Entry>(cpu: &TypedPaging<E>) -> u64 {
+fn current_root_phys<E: Entry>(cpu: &CpuPaging<E>) -> u64 {
     if cpu.mode != CpuMode::Pae { return crate::x86::read_cr3() as u64; }
     cpu.entries()[cpu.recursive_idx()].page() * PAGE_SIZE as u64
 }
@@ -296,7 +269,7 @@ pub fn root_cr3() -> u64 {
     }
 }
 
-pub(crate) fn toggle_cr3<E: Entry>(cpu: &TypedPaging<E>, want_64: bool) -> u32 {
+pub(crate) fn toggle_cr3<E: Entry>(cpu: &CpuPaging<E>, want_64: bool) -> u32 {
     if want_64 { pml4_phys(cpu) as u32 } else { hw_pdpt_phys(cpu) as u32 }
 }
 
@@ -310,7 +283,7 @@ pub fn user_memory_roots() -> (u64, u64, u64) {
     )
 }
 
-pub(crate) fn sync_hw_pdpt<E: Entry>(cpu: &mut TypedPaging<E>) {
+pub(crate) fn sync_hw_pdpt<E: Entry>(cpu: &mut CpuPaging<E>) {
     let (raw_cpu, entries) = cpu.split_mut();
     if let Some(e) = as_e64_mut(entries) {
         let phys_bits = crate::x86::cpu_capabilities().physical_address_bits();
@@ -321,13 +294,13 @@ pub(crate) fn sync_hw_pdpt<E: Entry>(cpu: &mut TypedPaging<E>) {
 }
 
 #[inline]
-pub(crate) fn flush_tlb_for<E: Entry>(cpu: &mut TypedPaging<E>) {
+pub(crate) fn flush_tlb_for<E: Entry>(cpu: &mut CpuPaging<E>) {
     sync_hw_pdpt(cpu);
     crate::x86::flush_tlb();
 }
 
-/// Sync the 4 PAE root slots directly (for trait hooks that don't receive `TypedPaging`) and flush TLB.
-pub(crate) fn flush_tlb_pae_root(cpu: &mut CpuPaging) {
+/// Sync the 4 PAE root slots directly (for trait hooks that don't receive `entries`) and flush TLB.
+pub(crate) fn flush_tlb_pae_root<E: Entry>(cpu: &mut CpuPaging<E>) {
     if cpu.is_pae() {
         let root = cpu.root_base();
         let slots = unsafe { core::slice::from_raw_parts_mut((PAGE_TABLE_BASE as *mut Entry64).add(root), 4) };
@@ -347,7 +320,7 @@ pub fn flush_tlb() {
 }
 
 // Identity-map the low trampoline PD in PDPT[0] while toggling PAE/compat mode.
-pub(crate) fn ensure_trampoline_mapped<E: Entry>(cpu: &mut TypedPaging<E>) -> u64 {
+pub(crate) fn ensure_trampoline_mapped<E: Entry>(cpu: &mut CpuPaging<E>) -> u64 {
     let root = cpu.root_base();
     if let Some(e) = as_e64_mut(cpu.entries_mut()) {
         let saved = e[root].0;
@@ -358,7 +331,7 @@ pub(crate) fn ensure_trampoline_mapped<E: Entry>(cpu: &mut TypedPaging<E>) -> u6
     } else { 0 }
 }
 
-pub(crate) fn clear_trampoline<E: Entry>(cpu: &mut TypedPaging<E>, saved: u64) {
+pub(crate) fn clear_trampoline<E: Entry>(cpu: &mut CpuPaging<E>, saved: u64) {
     let root = cpu.root_base();
     if let Some(e) = as_e64_mut(cpu.entries_mut()) {
         let _ = write_entry(e, root, Entry64(saved));
@@ -439,12 +412,12 @@ impl<E: Entry> crate::paging::PagingOps<E> for &mut [E] {
     }
     #[inline] fn invlpg(&mut self, page_idx: usize) { crate::x86::invlpg(page_idx * PAGE_SIZE); }
     #[inline] fn invalidate_tlb(&mut self) { crate::x86::flush_tlb(); }
-    #[inline] fn flush_tlb(&mut self, cpu: &mut CpuPaging) { flush_tlb_pae_root(cpu); }
+    #[inline] fn flush_tlb(&mut self, cpu: &mut CpuPaging<E>) { flush_tlb_pae_root(cpu); }
     #[inline] fn write_cr3(&mut self, cr3: u64) { unsafe { crate::x86::write_cr3(cr3 as u32); } }
 }
 
 struct LowPfHw<'a, E: Entry> {
-    cpu: &'a mut TypedPaging<E>,
+    cpu: &'a mut CpuPaging<E>,
     ownership: arch_abi::page_supply::FrameOwnership,
 }
 impl<E: Entry> arch_abi::backend::SupplyMemOps for LowPfHw<'_, E> {
@@ -488,7 +461,7 @@ impl AddressSpace {
         }
     }
 
-    pub(crate) fn swap_and_activate<E: Entry>(&mut self, cpu: &mut TypedPaging<E>) {
+    pub(crate) fn swap_and_activate<E: Entry>(&mut self, cpu: &mut CpuPaging<E>) {
         let _paging = PagingGuard::lock();
         crate::high_paging::swap(cpu, self);
         crate::fixed_pages::clear_all_aliases_in(cpu.entries_mut());
@@ -511,7 +484,7 @@ impl AddressSpace {
     }
 }
 
-pub(crate) fn fork_current<E: Entry>(cpu: &mut TypedPaging<E>, child_root: &mut AddressSpace) {
+pub(crate) fn fork_current<E: Entry>(cpu: &mut CpuPaging<E>, child_root: &mut AddressSpace) {
     let _paging = PagingGuard::lock();
     crate::high_paging::fork(cpu, child_root);
     let (raw_cpu, mut entries) = cpu.split_mut();
@@ -519,7 +492,7 @@ pub(crate) fn fork_current<E: Entry>(cpu: &mut TypedPaging<E>, child_root: &mut 
     crate::fixed_pages::clear_ipc_alias_in(entries);
 }
 
-pub(crate) fn handle_low_pf<E: Entry>(cpu: &mut TypedPaging<E>, address: usize, error: u64, legacy: bool) -> bool {
+pub(crate) fn handle_low_pf<E: Entry>(cpu: &mut CpuPaging<E>, address: usize, error: u64, legacy: bool) -> bool {
     let index = address / PAGE_SIZE;
     let zero_page = physical_page_in(cpu, (&raw const crate::ZERO_PAGE) as usize);
     let (nx, pae) = (cpu.nx_enabled, cpu.mode == CpuMode::Pae);
@@ -533,13 +506,13 @@ pub(crate) fn handle_low_pf<E: Entry>(cpu: &mut TypedPaging<E>, address: usize, 
     })
 }
 
-pub(crate) fn cow_entry<E: Entry>(cpu: &CpuPaging, mut entries: &mut [E], idx: usize) {
+pub(crate) fn cow_entry<E: Entry>(cpu: &CpuPaging<E>, mut entries: &mut [E], idx: usize) {
     let _paging = PagingGuard::lock();
     debug_assert!(idx < cpu.recursive_idx());
     crate::paging::cow_entry_core(idx, &mut entries);
 }
 
-pub(crate) fn free_user_pages<E: Entry>(cpu: &mut TypedPaging<E>) {
+pub(crate) fn free_user_pages<E: Entry>(cpu: &mut CpuPaging<E>) {
     let _paging = PagingGuard::lock();
     crate::high_paging::clean(cpu);
     let mut entries = cpu.entries_mut();
@@ -547,7 +520,7 @@ pub(crate) fn free_user_pages<E: Entry>(cpu: &mut TypedPaging<E>) {
     crate::paging::free_user_core(&mut entries);
 }
 
-pub(crate) fn map_heap_page<E: Entry>(cpu: &mut TypedPaging<E>, address: usize, frame: u64, table: u64) -> bool {
+pub(crate) fn map_heap_page<E: Entry>(cpu: &mut CpuPaging<E>, address: usize, frame: u64, table: u64) -> bool {
     assert!(address.is_multiple_of(PAGE_SIZE) && (heap_base()..heap_end()).contains(&address));
     let _guard = PagingGuard::lock();
     refresh_kernel_mappings_for(cpu);
@@ -556,7 +529,7 @@ pub(crate) fn map_heap_page<E: Entry>(cpu: &mut TypedPaging<E>, address: usize, 
         .expect("heap page already mapped or outside kernel half")
 }
 
-pub(crate) fn release_heap_pages<E: Entry>(cpu: &mut TypedPaging<E>, addr: usize, bytes: usize) {
+pub(crate) fn release_heap_pages<E: Entry>(cpu: &mut CpuPaging<E>, addr: usize, bytes: usize) {
     let _mapping = PagingGuard::lock();
     assert!(addr >= heap_base() && addr.checked_add(bytes).is_some_and(|end| end <= heap_end()));
     assert!(addr.is_multiple_of(PAGE_SIZE) && bytes.is_multiple_of(PAGE_SIZE));
@@ -573,7 +546,7 @@ pub fn map_kernel_page(vpage: usize, ppage: u64, mode: arch_abi::KernelMapMode) 
     }
 }
 
-pub(crate) fn map_kernel_physical<E: Entry>(cpu: &mut TypedPaging<E>, vpage: usize, count: usize, ppage: u64, mode: arch_abi::KernelMapMode) {
+pub(crate) fn map_kernel_physical<E: Entry>(cpu: &mut CpuPaging<E>, vpage: usize, count: usize, ppage: u64, mode: arch_abi::KernelMapMode) {
     let _paging = PagingGuard::lock();
     assert!(vpage >= 0xc000_0000 / PAGE_SIZE);
     let (raw_cpu, mut entries) = cpu.split_mut();
@@ -613,7 +586,7 @@ pub fn map_kernel_foreign_range(vpage_start: usize, ppage_start: u64, count: usi
     }
 }
 
-pub(crate) fn unmap_kernel_image_pages_for<E: Entry>(cpu: &mut TypedPaging<E>, vaddr: usize, count: usize) {
+pub(crate) fn unmap_kernel_image_pages_for<E: Entry>(cpu: &mut CpuPaging<E>, vaddr: usize, count: usize) {
     assert!(vaddr.is_multiple_of(PAGE_SIZE) && vaddr >= KERNEL_BASE);
     let start = vaddr / PAGE_SIZE;
     let end = start.checked_add(count).expect("kernel image page range overflow");

@@ -156,7 +156,7 @@ pub(crate) fn release_page_e<E: paging::Entry>(page: u64) {
 }
 
 /// Physical page-number ceiling imposed by the active x86 paging mode/CPU.
-pub(crate) fn physical_page_limit_for(cpu: &paging::CpuPaging) -> u64 {
+pub(crate) fn physical_page_limit_for<E>(cpu: &paging::CpuPaging<E>) -> u64 {
     if cpu.mode == paging::CpuMode::Legacy { return (1u64 << 32) / paging::PAGE_SIZE as u64; }
     (1u64 << crate::x86::cpu_capabilities().physical_address_bits()) / paging::PAGE_SIZE as u64
 }

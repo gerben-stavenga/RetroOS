@@ -71,11 +71,11 @@ pub fn ipc_alias_va() -> usize {
     scratch_alias_va() + 2 * PAGE_SIZE
 }
 
-fn static_frame<E: Entry>(cpu: &paging::TypedPaging<E>, va: usize) -> PhysicalFrame {
+fn static_frame<E: Entry>(cpu: &paging::CpuPaging<E>, va: usize) -> PhysicalFrame {
     PhysicalFrame::new(paging::physical_page_in(cpu, va)).expect("arch static frame")
 }
 
-fn landing_entry<E: Entry>(cpu: &paging::TypedPaging<E>, page: usize) -> PageEntry {
+fn landing_entry<E: Entry>(cpu: &paging::CpuPaging<E>, page: usize) -> PageEntry {
     let frame = static_frame(cpu, (&raw const LANDING) as usize + page * PAGE_SIZE);
     PageEntry::ReadOnly(Mapping { backing: Backing::Borrowed(frame), attributes: Attributes::EXECUTABLE })
 }
@@ -83,12 +83,12 @@ fn landing_entry<E: Entry>(cpu: &paging::TypedPaging<E>, page: usize) -> PageEnt
 /// Ensure the active address space has a private owned 4 KiB IPC page at
 /// `IPC_VA` (funded from the caller's supplied `PageInput`, never `FaultGuard`)
 /// and alias it into the current core's `ipc_alias_va()` slot.
-pub(crate) fn ensure_ipc<E: Entry>(cpu: &mut paging::TypedPaging<E>) {
+pub(crate) fn ensure_ipc<E: Entry>(cpu: &mut paging::CpuPaging<E>) {
     let _paging = paging::PagingGuard::lock();
     if ensure_ipc_in(cpu) { paging::flush_tlb_for(cpu); }
 }
 
-fn ensure_ipc_in<E: Entry>(cpu: &mut paging::TypedPaging<E>) -> bool {
+fn ensure_ipc_in<E: Entry>(cpu: &mut paging::CpuPaging<E>) -> bool {
     let mut user_changed = false;
     let i = index(IPC_VA);
     if !is_private_owned(cpu.entries(), IPC_VA) {
@@ -131,7 +131,7 @@ fn ensure_ipc_in<E: Entry>(cpu: &mut paging::TypedPaging<E>) -> bool {
 /// Make sure the active address space has the fixed pages (with private owned
 /// `SCRATCH_VA` and `VCPU_VA` frames) and sync the current core's kernel alias
 /// slots to them.
-pub(crate) fn ensure<E: Entry>(cpu: &mut paging::TypedPaging<E>) {
+pub(crate) fn ensure<E: Entry>(cpu: &mut paging::CpuPaging<E>) {
     let _paging = paging::PagingGuard::lock();
     if ensure_in(cpu) { paging::flush_tlb_for(cpu); }
 }
@@ -180,7 +180,7 @@ fn sync_kernel_alias<E: Entry>(entries: &mut [E], alias_va: usize, phys_frame: u
     crate::x86::invlpg(alias_va);
 }
 
-pub(crate) fn ensure_in<E: Entry>(cpu: &mut paging::TypedPaging<E>) -> bool {
+pub(crate) fn ensure_in<E: Entry>(cpu: &mut paging::CpuPaging<E>) -> bool {
     let first = crate::mapping::encode::<E>(cpu, page(LANDING_VA), landing_entry(cpu, 0)).expect("landing entry");
     // The CPU sets Accessed (and could set Dirty) in the entry once ring 3
     // runs the landing code, so compare everything else.
@@ -261,7 +261,7 @@ fn entries_present<E: Entry>(entries: &[E], index: usize) -> bool {
 
 /// Whether `entries[index]` and every user table above it is present and
 /// hardware-writable (`READ_WRITE = 1`), checked from the root down.
-fn entries_hw_writable<E: Entry>(cpu: &paging::CpuPaging, entries: &[E], index: usize) -> bool {
+fn entries_hw_writable<E: Entry>(cpu: &paging::CpuPaging<E>, entries: &[E], index: usize) -> bool {
     let parent = crate::paging::parent_index_for_epp(index, E::epp());
     let parent_ok = if parent == index || parent >= cpu.recursive_idx() {
         true
@@ -271,7 +271,7 @@ fn entries_hw_writable<E: Entry>(cpu: &paging::CpuPaging, entries: &[E], index: 
     parent_ok && entries[index].present() && entries[index].hw_writable()
 }
 
-fn install<E: Entry>(cpu: &mut paging::TypedPaging<E>, va: u64, entry: E) {
+fn install<E: Entry>(cpu: &mut paging::CpuPaging<E>, va: u64, entry: E) {
     let i = index(va);
     crate::mapping::prepare_tables(cpu, i).expect("fault reserve covers the fixed pages");
     crate::mapping::replace_mapping_in(cpu, i, entry.raw());

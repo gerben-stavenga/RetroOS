@@ -12,7 +12,7 @@ struct LegacyPages {
     pt_top: PageTable32,
 }
 
-unsafe fn register_root<E: Entry>(cpu: &mut CpuPaging) {
+unsafe fn register_root<E: Entry>(cpu: &mut CpuPaging<E>) {
     let _guard = PagingGuard::lock();
     let mut generation = KERNEL_GENERATION.load(Ordering::Relaxed);
     let kroot = KERNEL_ROOT.load(Ordering::Relaxed);
@@ -45,7 +45,7 @@ fn hardware_pdpte(entry: Entry64) -> u64 {
         .expect("virtual root has a directory outside the CPU's physical address width")
 }
 
-fn harden_kernel<E: Entry>(cpu: &CpuPaging, entries: &mut [E]) {
+fn harden_kernel<E: Entry>(cpu: &CpuPaging<E>, entries: &mut [E]) {
     unsafe extern "C" {
         static _kernel_start: u8;
         static _etext: u8;
@@ -103,7 +103,7 @@ pub fn reserve_boot_pages(
 /// Sets PML4[0] = PDPT so long mode uses same address space.
 /// Replace this CPU's bootstrap PDPT[4] entry with its private PML4
 /// back-pointer. The shared bootstrap identity table itself remains unchanged.
-fn setup_long_mode_tables_for(cpu: &mut TypedPaging<Entry64>) {
+fn setup_long_mode_tables_for(cpu: &mut CpuPaging<Entry64>) {
     let pdpt_phys = current_root_phys(cpu);
     let pml4_phys = physical_page_in(cpu, PML4.get() as usize);
 
@@ -157,7 +157,7 @@ pub fn init_secondary() {
 
 /// Remove identity mapping (call after switching to virtual addresses).
 /// Clears the first root entry (PD[0] for legacy, PDPT[0] for PAE).
-fn remove_identity_mapping<E: Entry>(cpu: &mut TypedPaging<E>) {
+fn remove_identity_mapping<E: Entry>(cpu: &mut CpuPaging<E>) {
     let root = cpu.root_base();
     let _ = write_entry(cpu.entries_mut(), root, E::default());
     flush_tlb_for(cpu);
@@ -209,7 +209,7 @@ pub fn finish_setup_paging() {
 
 /// Reprogram PAT entry 4 (PAT=1, PCD=0, PWT=0) from its default WB to
 /// Write-Combining, so a 4 KB leaf PTE carrying `flags::WRITE_COMBINE` maps WC.
-fn enable_wc_pat(cpu: &mut CpuPaging) {
+fn enable_wc_pat<E>(cpu: &mut CpuPaging<E>) {
     if !crate::x86::cpu_capabilities().pat() {
         return;
     }
@@ -225,7 +225,7 @@ fn enable_wc_pat(cpu: &mut CpuPaging) {
 }
 
 /// Enable NX bit support (sets EFER.NXE).
-fn enable_nx(cpu: &mut CpuPaging) {
+fn enable_nx<E>(cpu: &mut CpuPaging<E>) {
     if !crate::x86::cpu_capabilities().nx() || !cpu.is_pae() {
         return;
     }
@@ -283,8 +283,9 @@ pub(crate) fn enable_legacy(scratch: &mut PageTable32, kernel_phys: usize, kerne
     root[1023] = Entry32::new(boot_phys_page(&kpages.pt_top.0), true, false);
 
     let cpu = unsafe { &mut (*crate::glue::core_ptr()).paging };
+    let PagingMut::E32(cpu) = typed_mut(cpu) else { unreachable!() };
     unsafe {
-        register_root::<Entry32>(cpu);
+        register_root(cpu);
         crate::x86::write_cr3(boot_phys_addr(&root.0) as u32);
         let cr0 = crate::x86::read_cr0();
         crate::x86::write_cr0(cr0 | crate::x86::cr0::PG | crate::x86::cr0::WP);
@@ -344,7 +345,9 @@ pub(crate) fn enable_pae(scratch: &mut PageTable64, kernel_phys: usize, kernel_p
     root[511] = Entry64::new(boot_phys_page(&kpages.pt_top.0), true, false);
 
     let cpu = unsafe { &mut (*crate::glue::core_ptr()).paging };
-    unsafe { register_root::<Entry64>(cpu); }
+    cpu.mode = CpuMode::Pae;
+    let PagingMut::E64(cpu) = typed_mut(cpu) else { unreachable!() };
+    unsafe { register_root(cpu); }
     for i in 0..4 {
         cpu.hw_pdpt.0[i] = hardware_pdpte(root[i]);
     }
@@ -357,7 +360,6 @@ pub(crate) fn enable_pae(scratch: &mut PageTable64, kernel_phys: usize, kernel_p
         let cr0 = crate::x86::read_cr0();
         crate::x86::write_cr0(cr0 | crate::x86::cr0::PG | crate::x86::cr0::WP);
     }
-    cpu.mode = CpuMode::Pae;
 }
 
 /// Read firmware before the heap exists. Borrow one ROM alias PTE, restoring it
@@ -396,7 +398,7 @@ pub fn read_boot_physical(mut physical: u64, mut out: &mut [u8]) -> bool {
 /// Map the startup sender's APIC without using the heap or frame allocator.
 /// AP stacks/TLS have priority: this consumes only the finished pool's tail.
 pub fn map_boot_mmio(va: usize, phys: u64) -> bool {
-    fn map<E: Entry>(cpu: &mut TypedPaging<E>, va: usize, phys: u64) -> bool {
+    fn map<E: Entry>(cpu: &mut CpuPaging<E>, va: usize, phys: u64) -> bool {
         let page = va / PAGE_SIZE;
         let parent = crate::paging::parent_index_for_epp(page, E::epp());
         if !cpu.entries()[parent].present() {
