@@ -153,8 +153,8 @@ pub mod arch_call {
 // They are a distinct phase of trap handling: do not let fat LTO reserve that
 // scratch in the common ISR frame used by every hardware interrupt.
 #[inline(never)]
-pub(crate) fn arch_dispatch(regs: &mut KernelCall) -> CallOutcome {
-    paging::with_cpu(|cpu| {
+pub(crate) fn arch_dispatch(core: &mut crate::core_state::CoreState, regs: &mut KernelCall) -> CallOutcome {
+    let cpu = &mut core.paging;
     match regs.rax {
         arch_call::REARRANGE_MAPPINGS => crate::mapping::rearrange_mappings(cpu, unsafe { &mut *(regs.rdx as *mut crate::mapping::Rearrange) }),
         arch_call::EDIT_MAPPINGS => crate::mapping::edit_mappings(cpu, unsafe { &mut *(regs.rdx as *mut crate::mapping::Edit) }),
@@ -273,34 +273,29 @@ pub(crate) fn arch_dispatch(regs: &mut KernelCall) -> CallOutcome {
             }
         }
         arch_call::SET_USER_PF_HANDLER => unsafe {
-            set_user_pf_handler(*(regs.rdx as *const Option<(u32, u32, u32, u32, u32, u32)>));
+            core.user_pf_handler = *(regs.rdx as *const Option<(u32, u32, u32, u32, u32, u32)>);
         },
         _ => lib::compact_panic!("Unknown arch call: {:#x}", regs.rax),
     }
     CallOutcome::Complete
-    })
 }
 
 /// Park the Ring-1 continuation in Ring-0 `CoreState.ring1_regs` and load the
 /// caller-supplied guest `Regs` (pointed to by `frame.rdx`) onto the trap stack.
-pub(crate) fn enter_guest(frame: &mut Regs) {
+pub(crate) fn enter_guest(core: &mut crate::core_state::CoreState, frame: &mut Regs) {
     let guest = frame.rdx as u32 as *const Regs;
     assert!(!guest.is_null() && (guest as usize) >= paging::KERNEL_BASE, "EXECUTE regs outside kernel half");
-    unsafe {
-        (*crate::glue::core_ptr()).ring1_regs = *frame;
-        *frame = *guest;
-    }
+    core.ring1_regs = *frame;
+    unsafe { *frame = *guest; }
 }
 
 /// Native kernel handoff: write the updated guest `Regs` back to the caller's
 /// buffer (`CoreState.ring1_regs.rdx`) and restore the parked Ring-1 continuation.
-pub(crate) fn return_to_kernel(regs: &mut Regs, event: arch_abi::KernelEvent, irq_vec: u64) {
-    unsafe {
-        let parked = (*crate::glue::core_ptr()).ring1_regs;
-        let guest = parked.rdx as u32 as *mut Regs;
-        *guest = *regs;
-        *regs = parked;
-    }
+pub(crate) fn return_to_kernel(core: &mut crate::core_state::CoreState, regs: &mut Regs, event: arch_abi::KernelEvent, irq_vec: u64) {
+    let parked = core.ring1_regs;
+    let guest = parked.rdx as u32 as *mut Regs;
+    unsafe { *guest = *regs; }
+    *regs = parked;
     let (event_tag, _) = event.encode();
     regs.rax = event_tag as u64;
     regs.rdx = irq_vec as u32 as u64;
@@ -328,7 +323,7 @@ fn reflect_softint(regs: &mut Regs, vector: u8, advance_ip: bool) {
 
 /// Dispatch a guest trap over canonical registers via the single-step pure
 /// router [`trap::route_guest_trap`].
-pub(crate) fn guest_trap(regs: &mut Regs) -> Outcome {
+pub(crate) fn guest_trap(core: &mut crate::core_state::CoreState, regs: &mut Regs) -> Outcome {
     match trap::route_guest_trap(regs.int_num, regs.mode(), regs.err_code, regs.frame.rflags, trap::flat_code(regs)) {
         GuestTrapAction::HardwareIrq(v) => {
             ack_and_queue_irq(v);
@@ -338,11 +333,11 @@ pub(crate) fn guest_trap(regs: &mut Regs) -> Outcome {
         GuestTrapAction::Syscall => Outcome::ReturnToKernel(KE::Syscall, 0),
         GuestTrapAction::PageFault => {
             assert!(crate::memory::can_fault(), "guest page fault without reserved backing");
-            if try_handle_page_fault(regs.err_code, regs.is_vm86() || regs.frame.cs & 4 != 0).is_some() {
+            if try_handle_page_fault(core, regs.err_code, regs.is_vm86() || regs.frame.cs & 4 != 0).is_some() {
                 return Outcome::Resume;
             }
-            let addr = x86::read_cr2_full();
-            if try_reflect_user_pf(regs, addr) {
+            let addr = x86::read_cr2_full_for(&core.paging);
+            if try_reflect_user_pf(core, regs, addr) {
                 return Outcome::Resume;
             }
             regs.cr2 = addr;
@@ -411,17 +406,16 @@ pub(crate) fn isr_handler_ring1(regs: &mut Regs) {
 // =============================================================================
 
 /// Try to handle a page fault via [`trap::route_page_fault`].
-fn try_handle_page_fault(error: u64, legacy_mode: bool) -> Option<()> {
+fn try_handle_page_fault(core: &mut crate::core_state::CoreState, error: u64, legacy_mode: bool) -> Option<()> {
     let _paging = paging::PagingGuard::lock();
     let _sample = crate::exec_profile::FaultSample::start(true);
-    paging::with_cpu(|cpu| {
-        let address = x86::read_cr2_full_for(cpu);
-        match trap::route_page_fault(address, error, legacy_mode, crate::high_paging::START) {
-            PfRoute::Unhandled => None,
-            PfRoute::High => crate::high_paging::fault(cpu, address, error).then_some(()),
-            PfRoute::Low => paging::handle_low_pf(cpu, address as usize, error, legacy_mode).then_some(()),
-        }
-    })
+    let cpu = &mut core.paging;
+    let address = x86::read_cr2_full_for(cpu);
+    match trap::route_page_fault(address, error, legacy_mode, crate::high_paging::START) {
+        PfRoute::Unhandled => None,
+        PfRoute::High => crate::high_paging::fault(cpu, address, error).then_some(()),
+        PfRoute::Low => paging::handle_low_pf(cpu, address as usize, error, legacy_mode).then_some(()),
+    }
 }
 
 // =============================================================================
@@ -439,12 +433,8 @@ pub(crate) fn handle_ring0(int_num: u64, error: u64, cs: u64, eip: u64) {
     }
 }
 
-pub(crate) fn set_user_pf_handler(cfg: Option<(u32, u32, u32, u32, u32, u32)>) {
-    unsafe { (*crate::glue::core_ptr()).user_pf_handler = cfg; }
-}
-
-fn try_reflect_user_pf(regs: &mut Regs, addr: u64) -> bool {
-    let Some((entry_eip, ctx_va, stack_top, range_start, range_end, _)) = (unsafe { (*crate::glue::core_ptr()).user_pf_handler }) else {
+fn try_reflect_user_pf(core: &mut crate::core_state::CoreState, regs: &mut Regs, addr: u64) -> bool {
+    let Some((entry_eip, ctx_va, stack_top, range_start, range_end, _)) = core.user_pf_handler else {
         return false;
     };
     if !trap::should_reflect_user_pf(
@@ -460,15 +450,13 @@ fn try_reflect_user_pf(regs: &mut Regs, addr: u64) -> bool {
     let mut user_regs = *regs;
     user_regs.cr2 = addr;
     user_regs.err_code = regs.err_code;
-    if !paging::with_cpu(|cpu| {
-        crate::high_paging::copy_user_bytes(
-            cpu,
-            u64::from(ctx_va),
-            (&user_regs as *const Regs).cast_mut().cast(),
-            core::mem::size_of::<Regs>(),
-            true,
-        )
-    }) {
+    if !crate::high_paging::copy_user_bytes(
+        &mut core.paging,
+        u64::from(ctx_va),
+        (&user_regs as *const Regs).cast_mut().cast(),
+        core::mem::size_of::<Regs>(),
+        true,
+    ) {
         return false;
     }
     trap::reflect_user_pf_frame(regs, entry_eip, stack_top);

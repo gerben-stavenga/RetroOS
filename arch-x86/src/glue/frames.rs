@@ -9,7 +9,7 @@ fn invoke(operation: u32, frame: u64, address: usize, flags: u32) -> u64 {
     request.result
 }
 fn dispatch(request: &mut Request) {
-    if crate::x86::cpl() == 0 { paging::with_cpu(|cpu| handle(cpu, request)); }
+    if crate::x86::cpl() == 0 { handle(unsafe { &mut (*crate::glue::core_ptr()).paging }, request); }
     else { unsafe { crate::calls::trap(crate::arch_call::FRAME_OPERATION as u32, request as *mut Request as u32, 0, 0, 0); } }
 }
 

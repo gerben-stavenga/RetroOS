@@ -34,10 +34,13 @@ pub use traps::arch_call;
 /// Capacity of the fixed per-core arch storage.
 pub const MAX_CORES: usize = 64;
 
+#[thread_local]
+static CORE_ID: core::cell::UnsafeCell<u32> = core::cell::UnsafeCell::new(0);
+
 /// Dense, caller-assigned identity. The ELF boot CPU is always zero.
 #[inline]
 pub fn current_core_id() -> u32 {
-    unsafe { (*glue::core_ptr()).core_id }
+    unsafe { *CORE_ID.get() }
 }
 
 /// Set the current CPU's dense core id during early bring-up.
@@ -47,7 +50,7 @@ pub fn current_core_id() -> u32 {
 #[inline]
 pub unsafe fn set_core_id(core_id: u32) {
     assert!((core_id as usize) < MAX_CORES);
-    unsafe { (*glue::core_ptr()).core_id = core_id; }
+    unsafe { *CORE_ID.get() = core_id; }
 }
 
 /// Zero page frame the paging bring-up uses.

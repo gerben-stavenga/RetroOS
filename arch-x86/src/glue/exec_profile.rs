@@ -1,36 +1,54 @@
 //! Deterministic cycle accounting for the ring-1 ↔ ring-0 ↔ guest path.
 
+use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 use arch_abi::{ExecutionProfile, ExecutionProfileStage};
-use crate::glue::core_ptr;
+
+#[thread_local]
+static ENABLED: AtomicBool = AtomicBool::new(false);
+#[thread_local]
+static PROFILE: UnsafeCell<ExecutionProfile> = UnsafeCell::new(ExecutionProfile {
+    calls: 0,
+    ring1: 0,
+    policy_lookup: 0,
+    policy_install: 0,
+    bridge_in: 0,
+    ring0_enter_frame_in: 0,
+    ring0_enter_dispatch: 0,
+    ring0_enter_frame_out: 0,
+    guest: 0,
+    ring0_exit_frame_in: 0,
+    ring0_exit_dispatch: 0,
+    ring0_exit_frame_out: 0,
+    bridge_out: 0,
+    decode: 0,
+    user_fault_calls: 0,
+    user_fault_cycles: 0,
+    kernel_fault_calls: 0,
+    kernel_fault_cycles: 0,
+});
+#[thread_local]
+static LAST: UnsafeCell<u64> = UnsafeCell::new(0);
 
 #[inline]
-fn enabled_flag() -> &'static AtomicBool {
-    unsafe { &(*core_ptr()).profile_enabled }
-}
+fn profile_ptr() -> *mut ExecutionProfile { PROFILE.get() }
 #[inline]
-fn profile_ptr() -> *mut ExecutionProfile {
-    unsafe { &raw mut (*core_ptr()).profile }
-}
-#[inline]
-fn last_ptr() -> *mut u64 {
-    unsafe { &raw mut (*core_ptr()).profile_last }
-}
+fn last_ptr() -> *mut u64 { LAST.get() }
 
 #[inline]
-pub(super) fn enabled() -> bool { enabled_flag().load(Ordering::Relaxed) }
+pub(super) fn enabled() -> bool { ENABLED.load(Ordering::Relaxed) }
 
 pub fn set(enabled: bool) {
-    let was_enabled = enabled_flag().load(Ordering::Relaxed);
+    let was_enabled = ENABLED.load(Ordering::Relaxed);
     if enabled && !was_enabled {
-        enabled_flag().store(true, Ordering::Relaxed);
+        ENABLED.store(true, Ordering::Relaxed);
         unsafe {
             core::ptr::write_volatile(profile_ptr(), ExecutionProfile::default());
             core::ptr::write_volatile(last_ptr(), crate::x86::rdtsc());
         }
     } else if !enabled && was_enabled {
         time(ExecutionProfileStage::Ring1);
-        enabled_flag().store(false, Ordering::Relaxed);
+        ENABLED.store(false, Ordering::Relaxed);
     }
 }
 

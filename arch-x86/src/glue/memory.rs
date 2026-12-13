@@ -1,17 +1,19 @@
 //! CPU-local donated pages, with no allocator dependency or allocation callbacks.
+use core::cell::UnsafeCell;
 use arch_abi::backend::{PageBootstrap, PageSupply, SupplyMemOps};
 use arch_abi::page_supply::{FrameOwnership, PageInput};
 use arch_abi::backend::page_supply_core::{release_page_core, supply_pages_core, take_page_core};
 use crate::glue::{core_ptr, paging};
 
+#[thread_local]
+static SUPPLY: UnsafeCell<PageSupply> = UnsafeCell::new(PageSupply::new());
+#[thread_local]
+static INPUT: UnsafeCell<PageInput> = UnsafeCell::new(PageInput::new());
+
 #[inline]
-fn supply() -> *mut PageSupply {
-    unsafe { &raw mut (*core_ptr()).supply }
-}
+fn supply() -> *mut PageSupply { SUPPLY.get() }
 #[inline]
-fn input_ptr() -> *mut PageInput {
-    unsafe { &raw mut (*core_ptr()).input }
-}
+fn input_ptr() -> *mut PageInput { INPUT.get() }
 
 pub(crate) struct SupplyOps<'a>(pub FrameOwnership, pub Option<&'a paging::CpuPaging>);
 
@@ -107,7 +109,8 @@ pub(crate) fn supply_pages_for(cpu: &paging::CpuPaging, mut pages: PageInput) ->
 
 pub fn supply_pages(mut pages: PageInput) -> (usize, PageInput) {
     if crate::x86::cpl() == 0 {
-        return paging::with_cpu(|cpu| supply_pages_for(cpu, pages));
+        let cpu = unsafe { &(*core_ptr()).paging };
+        return supply_pages_for(cpu, pages);
     }
     let state = unsafe { &mut *supply() };
     let ops = SupplyOps(state.ownership, None);
@@ -171,5 +174,6 @@ pub(crate) fn physical_page_limit_for(cpu: &paging::CpuPaging) -> u64 {
 }
 
 pub fn physical_page_limit() -> u64 {
-    paging::with_cpu(|cpu| physical_page_limit_for(cpu))
+    let cpu = unsafe { &(*core_ptr()).paging };
+    physical_page_limit_for(cpu)
 }
