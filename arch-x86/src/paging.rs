@@ -304,6 +304,8 @@ pub(crate) type RefCount = u32;
 
 /// Unified hardware/memory callbacks for low-4 GiB and kernel page-table operations.
 pub(crate) trait PagingOps<E: Entry> {
+    fn cpu(&self) -> &CpuPaging;
+    fn cpu_mut(&mut self) -> &mut CpuPaging;
     fn read_entry(&self, idx: usize) -> E;
     fn write_entry(&mut self, idx: usize, entry: E) -> E;
     fn get_ref_count(&self, page: u64) -> RefCount;
@@ -538,6 +540,59 @@ pub(crate) enum CoreCpuMode {
     Compat,
 }
 
+/// 32-byte aligned hardware PAE PDPT shadow table loaded into CR3 in PAE mode.
+#[repr(C, align(32))]
+pub(crate) struct HwPdpt(pub(crate) [u64; 4]);
+
+/// Per-CPU paging state (mode, hardware features, PAE PDPT shadow, kernel-root generation).
+#[repr(C)]
+pub(crate) struct CpuPaging {
+    pub(crate) hw_pdpt: HwPdpt,
+    pub(crate) mode: CoreCpuMode,
+    pub(crate) wc_pat_enabled: bool,
+    pub(crate) nx_enabled: bool,
+    pub(crate) kernel_generation: u32,
+}
+
+impl CpuPaging {
+    pub(crate) const fn new() -> Self {
+        Self {
+            hw_pdpt: HwPdpt([0; 4]),
+            mode: CoreCpuMode::Legacy,
+            wc_pat_enabled: false,
+            nx_enabled: false,
+            kernel_generation: 0,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn is_pae(&self) -> bool {
+        self.mode != CoreCpuMode::Legacy
+    }
+
+    #[inline]
+    pub(crate) fn set_long_mode_active(&mut self, active: bool) {
+        self.mode = if active { CoreCpuMode::Compat } else { CoreCpuMode::Pae };
+    }
+
+    #[inline]
+    pub(crate) fn geometry(&self) -> ModeGeometry {
+        mode_geometry_core(self.mode)
+    }
+
+    #[inline]
+    pub(crate) fn recursive_idx(&self) -> usize {
+        let g = self.geometry();
+        recursive_idx_for_mode(g.levels, g.epp)
+    }
+
+    #[inline]
+    pub(crate) fn root_base(&self) -> usize {
+        let g = self.geometry();
+        root_base_for_mode(g.levels, g.epp)
+    }
+}
+
 /// Geometry derived from `CoreCpuMode`: recursive levels, entries per page,
 /// whether PAE 64-bit entries are active, and whether Long Mode (`EFER.LMA`)
 /// is active.
@@ -641,18 +696,17 @@ fn target_cr3_for_mode(
     }
 }
 
-/// Enforce mode-appropriate `USER` bits on virtual `ROOT[0..3]`, sanitize `HW_PDPT[0..4]`
+/// Enforce mode-appropriate `USER` bits on virtual `ROOT[0..3]`, sanitize `cpu.hw_pdpt`
 /// in PAE mode via `encode_pae_pdpte`, and load the exact target `CR3` (flushing the TLB).
 pub(crate) fn sync_and_load_cr3<H: PagingOps<Entry64>>(
-    mode: CoreCpuMode,
     root_entries: &mut [Entry64],
-    hw_pdpt: &mut [u64],
     phys_bits: u32,
     root_pd_phys: u64,
     hw_pdpt_phys: u64,
     pml4_phys: u64,
     hw: &mut H,
 ) -> bool {
+    let mode = hw.cpu().mode;
     let mut ok = true;
     match mode {
         CoreCpuMode::Legacy => {}
@@ -665,9 +719,9 @@ pub(crate) fn sync_and_load_cr3<H: PagingOps<Entry64>>(
                 i += 1;
             }
             let mut j: usize = 0;
-            while ok && j < 4 && j < root_entries.len() && j < hw_pdpt.len() {
+            while ok && j < 4 && j < root_entries.len() {
                 match encode_pae_pdpte(root_entries[j].0, phys_bits) {
-                    Some(v) => hw_pdpt[j] = v,
+                    Some(v) => hw.cpu_mut().hw_pdpt.0[j] = v,
                     None => ok = false,
                 }
                 j += 1;
@@ -690,16 +744,15 @@ pub(crate) fn sync_and_load_cr3<H: PagingOps<Entry64>>(
     ok
 }
 
-/// Sync PAE/Compat `USER` bits on virtual `ROOT[0..3]` and sanitize `HW_PDPT[0..4]`
+/// Sync PAE/Compat `USER` bits on virtual `ROOT[0..3]` and sanitize `cpu.hw_pdpt`
 /// without writing `CR3` (used by `sync_hw_pdpt` / `flush_tlb`).
 pub(crate) fn sync_pae_hw_pdpt_core(
-    mode: CoreCpuMode,
+    cpu: &mut CpuPaging,
     root_entries: &mut [Entry64],
-    hw_pdpt: &mut [u64],
     phys_bits: u32,
 ) -> bool {
     let mut ok = true;
-    match mode {
+    match cpu.mode {
         CoreCpuMode::Legacy => {}
         CoreCpuMode::Pae => {
             let mut i: usize = 0;
@@ -710,9 +763,9 @@ pub(crate) fn sync_pae_hw_pdpt_core(
                 i += 1;
             }
             let mut j: usize = 0;
-            while ok && j < 4 && j < root_entries.len() && j < hw_pdpt.len() {
+            while ok && j < 4 && j < root_entries.len() {
                 match encode_pae_pdpte(root_entries[j].0, phys_bits) {
-                    Some(v) => hw_pdpt[j] = v,
+                    Some(v) => cpu.hw_pdpt.0[j] = v,
                     None => ok = false,
                 }
                 j += 1;
@@ -727,9 +780,9 @@ pub(crate) fn sync_pae_hw_pdpt_core(
                 i += 1;
             }
             let mut j: usize = 0;
-            while ok && j < 4 && j < root_entries.len() && j < hw_pdpt.len() {
+            while ok && j < 4 && j < root_entries.len() {
                 match encode_pae_pdpte(root_entries[j].0, phys_bits) {
-                    Some(v) => hw_pdpt[j] = v,
+                    Some(v) => cpu.hw_pdpt.0[j] = v,
                     None => ok = false,
                 }
                 j += 1;
@@ -771,7 +824,7 @@ pub(crate) fn cow_entry_core<E: Entry, H: PagingOps<E>>(idx: usize, hw: &mut H) 
 }
 
 /// Generic fork of the low user root (`PD[0..768]` in legacy, `PDPT[0..3]` in PAE/compat).
-pub(crate) fn fork_core<E: Entry, H: PagingOps<E>>(is_pae_mode: bool, dst: &mut [E], hw: &mut H) {
+pub(crate) fn fork_core<E: Entry, H: PagingOps<E>>(dst: &mut [E], hw: &mut H) {
     let levels = if E::is_pae() { 3 } else { 2 };
     let root = root_base_for_mode(levels, E::epp());
     let user_count = recursive_idx_for_mode(levels, E::epp()) - root;
@@ -788,7 +841,7 @@ pub(crate) fn fork_core<E: Entry, H: PagingOps<E>>(is_pae_mode: bool, dst: &mut 
     }
     if E::is_pae() {
         hw.invalidate_tlb();
-        if is_pae_mode {
+        if hw.cpu().mode == CoreCpuMode::Pae {
             let mut j: usize = 0;
             while j < user_count {
                 let e = hw.read_entry(root + j);
@@ -889,7 +942,6 @@ pub(crate) fn harden_kernel<E: Entry, H: PagingOps<E>>(
     rodata_end_page: usize,
     data_start_page: usize,
     data_end_page: usize,
-    nx_enabled: bool,
     hw: &mut H,
 ) {
     let mut i = text_start_page;
@@ -897,7 +949,7 @@ pub(crate) fn harden_kernel<E: Entry, H: PagingOps<E>>(
         entries[i] = E::from_raw((entries[i].raw() & !flags::READ_WRITE) | flags::SOFT_RO);
         i += 1;
     }
-    let nx = E::is_pae() && nx_enabled;
+    let nx = E::is_pae() && hw.cpu().nx_enabled;
     let mut j = text_end_page;
     while j < rodata_end_page && j < entries.len() {
         let mut raw = (entries[j].raw() & !flags::READ_WRITE) | flags::SOFT_RO;
@@ -1118,7 +1170,6 @@ pub(crate) fn map_kernel_foreign_range<E: Entry, H: PagingOps<E>>(
     vpage_start: usize,
     ppage_start: u64,
     count: usize,
-    nx: bool,
 ) -> bool {
     if vpage_start > NUM_ENTRIES || count > NUM_ENTRIES - vpage_start {
         return false;
@@ -1128,7 +1179,7 @@ pub(crate) fn map_kernel_foreign_range<E: Entry, H: PagingOps<E>>(
     if ppage_start > limit || count64 > limit - ppage_start {
         return false;
     }
-    let nx_bit = if E::is_pae() && nx { flags::NO_EXECUTE } else { 0 };
+    let nx_bit = if E::is_pae() && hw.cpu().nx_enabled { flags::NO_EXECUTE } else { 0 };
     let mut ok = true;
     let mut i: usize = 0;
     while i < count && ok {
@@ -1160,7 +1211,6 @@ pub(crate) fn map_heap_page<E: Entry, H: PagingOps<E>>(
     vpage: usize,
     frame: u64,
     table: u64,
-    nx: bool,
 ) -> Option<bool> {
     let parent = parent_index_for_epp(vpage, E::epp());
     let consumed = !hw.read_entry(parent).present();
@@ -1171,7 +1221,7 @@ pub(crate) fn map_heap_page<E: Entry, H: PagingOps<E>>(
         hw.flush_tlb();
     }
     if hw.read_entry(vpage).present() { return None; }
-    let nx_bit = if E::is_pae() && nx { flags::NO_EXECUTE } else { 0 };
+    let nx_bit = if E::is_pae() && hw.cpu().nx_enabled { flags::NO_EXECUTE } else { 0 };
     let raw = (frame << 12) | flags::PRESENT | flags::READ_WRITE | flags::FOREIGN | nx_bit;
     let Some(lw) = kernel_leaf::<E>(vpage, raw) else { return None; };
     hw.zero_phys_page(frame);

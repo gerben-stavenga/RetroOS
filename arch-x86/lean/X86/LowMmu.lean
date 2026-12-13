@@ -217,11 +217,13 @@ theorem build_kernel_entry_e64_spec (ppage : Std.U64) (mode : arch_abi.KernelMap
 -- ============================================================================
 
 structure TlbMmuState where
+  cpu         : CpuPaging
   tlbCoherent : Bool
 
 def tlbMmuOps {E : Type _} (eInst : Entry E) : PagingOps TlbMmuState E :=
   { stubPagingOps eInst with
-    invalidate_tlb := fun _ => ok { tlbCoherent := true } }
+    cpu := fun hw => ok hw.cpu
+    invalidate_tlb := fun hw => ok { hw with tlbCoherent := true } }
 
 private theorem harden_e32_loop0_spec
     (entries : Slice Entry32) (text_start text_end : Std.Usize)
@@ -322,11 +324,12 @@ private theorem harden_e32_loop1_spec
   · exact ⟨Nat.le_refl _, hle, rfl, fun _ h1 h2 => by omega, fun _ _ _ => rfl⟩
 
 theorem harden_kernel_e32_spec
-    (entries : Slice Entry32) (text_start text_end rodata_end data_start data_end : Std.Usize)
-    (nx : Bool) (hw : TlbMmuState)
+    (entries : Slice Entry32)
+    (text_start text_end rodata_end data_start data_end : Std.Usize)
+    (hw : TlbMmuState)
     (h1 : text_start.val ≤ text_end.val) (h2 : text_end.val ≤ rodata_end.val)
     (hlen : rodata_end.val ≤ entries.length) :
-    harden_kernel Entry32.Insts.Paging_coreEntry (tlbMmuOps Entry32.Insts.Paging_coreEntry) entries text_start text_end rodata_end data_start data_end nx hw ⦃ (e', hw') =>
+    harden_kernel Entry32.Insts.Paging_coreEntry (tlbMmuOps Entry32.Insts.Paging_coreEntry) entries text_start text_end rodata_end data_start data_end hw ⦃ (e', hw') =>
       (∀ k, text_start.val ≤ k → k < rodata_end.val →
         (e'.val[k]!.bv &&& 0x2#32) = 0#32 ∧ (e'.val[k]!.bv &&& 0x200#32) = 0x200#32) ∧
       hw'.tlbCoherent = true ⦄ := by
@@ -521,20 +524,20 @@ private theorem harden_e64_loop2_spec
 theorem harden_kernel_e64_spec
     (entries : Slice Entry64)
     (text_start text_end rodata_end data_start data_end : Std.Usize)
-    (nx : Bool) (hw : TlbMmuState)
+    (hw : TlbMmuState)
     (h1 : text_start.val ≤ text_end.val)
     (h2 : text_end.val ≤ rodata_end.val)
     (h3 : rodata_end.val ≤ data_start.val)
     (h4 : data_start.val ≤ data_end.val)
     (hlen : data_end.val ≤ entries.length) :
-    harden_kernel Entry64.Insts.Paging_coreEntry (tlbMmuOps Entry64.Insts.Paging_coreEntry) entries text_start text_end rodata_end data_start data_end nx hw ⦃ (e', hw') =>
+    harden_kernel Entry64.Insts.Paging_coreEntry (tlbMmuOps Entry64.Insts.Paging_coreEntry) entries text_start text_end rodata_end data_start data_end hw ⦃ (e', hw') =>
       (∀ k, text_start.val ≤ k → k < text_end.val →
         (e'.val[k]!.bv &&& 0x2#64) = 0#64 ∧ (e'.val[k]!.bv &&& 0x200#64) = 0x200#64) ∧
       (∀ k, text_end.val ≤ k → k < rodata_end.val →
         (e'.val[k]!.bv &&& 0x2#64) = 0#64 ∧
         (e'.val[k]!.bv &&& 0x200#64) = 0x200#64 ∧
-        (nx = true → (e'.val[k]!.bv &&& (1#64 <<< 63)) = (1#64 <<< 63))) ∧
-      (nx = true → ∀ k, data_start.val ≤ k → k < data_end.val →
+        (hw.cpu.nx_enabled = true → (e'.val[k]!.bv &&& (1#64 <<< 63)) = (1#64 <<< 63))) ∧
+      (hw.cpu.nx_enabled = true → ∀ k, data_start.val ≤ k → k < data_end.val →
         (e'.val[k]!.bv &&& (1#64 <<< 63)) = (1#64 <<< 63)) ∧
       hw'.tlbCoherent = true ⦄ := by
   unfold harden_kernel
@@ -542,25 +545,24 @@ theorem harden_kernel_e64_spec
   step as ⟨e1, he1_len, he1_txt, _⟩
   step as ⟨bpae, hbpae⟩
   subst hbpae
-  simp only [↓reduceIte, Std.bind_ok]
-  have hL1 := harden_e64_loop1_spec e1 text_end rodata_end nx h2 (by omega)
+  simp only [↓reduceIte, tlbMmuOps, Std.bind_ok]
+  have hL1 := harden_e64_loop1_spec e1 text_end rodata_end hw.cpu.nx_enabled h2 (by omega)
   step as ⟨e2, he2_len, he2_ro, he2_rest⟩
-  cases nx with
+  cases hnx : hw.cpu.nx_enabled with
   | true =>
     simp only [↓reduceIte]
     have hL2 := harden_e64_loop2_spec e2 data_start data_end h4 (by omega)
     step as ⟨e3, _, he3_data, he3_rest⟩
-    simp only [tlbMmuOps, WP.spec_ok, Std.bind_ok]
-    refine ⟨?_, ?_, he3_data, rfl⟩
+    refine ⟨?_, ?_, he3_data⟩
     · intro k hk1 hk2
       rw [he3_rest k (Or.inl (by omega)) (by omega), he2_rest k (Or.inl hk2) (by omega)]
       exact he1_txt k hk1 hk2
     · intro k hk1 hk2
       rw [he3_rest k (Or.inl (by omega)) (by omega)]
-      exact ⟨(he2_ro k hk1 hk2).1, (he2_ro k hk1 hk2).2.1, (he2_ro k hk1 hk2).2.2 rfl⟩
+      exact ⟨(he2_ro k hk1 hk2).1, (he2_ro k hk1 hk2).2.1, (he2_ro k hk1 hk2).2.2 hnx⟩
   | false =>
-    simp only [Bool.false_eq_true, ↓reduceIte, tlbMmuOps, WP.spec_ok, Std.bind_ok]
-    refine ⟨?_, fun k hk1 hk2 => ⟨(he2_ro k hk1 hk2).1, (he2_ro k hk1 hk2).2.1, False.elim⟩, False.elim, rfl⟩
+    simp only [Bool.false_eq_true, ↓reduceIte, WP.spec_ok]
+    refine ⟨?_, fun k hk1 hk2 => ⟨(he2_ro k hk1 hk2).1, (he2_ro k hk1 hk2).2.1, by simp⟩, by simp, rfl⟩
     intro k hk1 hk2
     rw [he2_rest k (Or.inl hk2) (by omega)]
     exact he1_txt k hk1 hk2
@@ -570,6 +572,7 @@ theorem harden_kernel_e64_spec
 -- ============================================================================
 
 structure LowMmu32 where
+  cpu         : CpuPaging
   entries     : Nat → Entry32
   refCount    : BitVec 64 → Nat
   nextFree    : BitVec 64
@@ -577,6 +580,8 @@ structure LowMmu32 where
 
 def lowMmuOps32 : PagingOps LowMmu32 Entry32 where
   EntryInst := Entry32.Insts.Paging_coreEntry
+  cpu := fun hw => ok hw.cpu
+  cpu_mut := fun hw => ok (hw.cpu, fun c => { hw with cpu := c })
   read_entry := fun hw idx => ok (hw.entries idx.val)
   write_entry := fun hw idx e =>
     ok (hw.entries idx.val, { hw with
@@ -635,6 +640,7 @@ def lowMmuOps32 : PagingOps LowMmu32 Entry32 where
   simp [lowMmuOps32]
 
 structure LowMmu64 where
+  cpu         : CpuPaging
   entries     : Nat → Entry64
   refCount    : BitVec 64 → Nat
   nextFree    : BitVec 64
@@ -642,6 +648,8 @@ structure LowMmu64 where
 
 def lowMmuOps64 : PagingOps LowMmu64 Entry64 where
   EntryInst := Entry64.Insts.Paging_coreEntry
+  cpu := fun hw => ok hw.cpu
+  cpu_mut := fun hw => ok (hw.cpu, fun c => { hw with cpu := c })
   read_entry := fun hw idx => ok (hw.entries idx.val)
   write_entry := fun hw idx e =>
     ok (hw.entries idx.val, { hw with
@@ -930,8 +938,8 @@ private theorem fork_e32_loop_spec (dst : Slice Entry32) (hw : LowMmu32)
     - Copies every user root slot `PD[0..768]` into `dst[0..768]`.
     - Leaves every kernel entry (`k ≥ 0xC0300`, i.e., `recursive_idx`) completely untouched.
     - Leaves `tlbCoherent = true`. -/
-theorem fork_e32_core_spec (is_pae_mode : Bool) (dst : Slice Entry32) (hw : LowMmu32) (hlen : 768 ≤ dst.length) :
-    fork_core Entry32.Insts.Paging_coreEntry lowMmuOps32 is_pae_mode dst hw ⦃ (dst', hw') =>
+theorem fork_e32_core_spec (dst : Slice Entry32) (hw : LowMmu32) (hlen : 768 ≤ dst.length) :
+    fork_core Entry32.Insts.Paging_coreEntry lowMmuOps32 dst hw ⦃ (dst', hw') =>
       (∀ k, k < 768 → dst'.val[k]! = hw'.entries (0xC0000 + k)) ∧
       (∀ k, 0xC0300 ≤ k → hw'.entries k = hw.entries k) ∧
       hw'.tlbCoherent = true ⦄ := by
@@ -960,16 +968,17 @@ private theorem fork_e64_loop0_spec (dst : Slice Entry64) (hw : LowMmu64)
     (hlen : 3 ≤ dst.length) :
     fork_core_loop0 Entry64.Insts.Paging_coreEntry lowMmuOps64 dst hw 0xC0600#usize 3#usize 0#usize ⦃ (dst', hw') =>
       dst'.length = dst.length ∧
+      hw'.cpu = hw.cpu ∧
       (∀ k, k < 3 → dst'.val[k]! = hw'.entries (0xC0600 + k)) ∧
       (∀ k, 0xC0603 ≤ k → hw'.entries k = hw.entries k) ⦄ := by
   unfold fork_core_loop0
   apply loop.spec_decr_nat
     (measure := fun ((_, _, i) : Slice Entry64 × LowMmu64 × Std.Usize) => 3 - i.val)
     (inv := fun ((d, h, i) : Slice Entry64 × LowMmu64 × Std.Usize) =>
-      i.val ≤ 3 ∧ d.length = dst.length ∧
+      i.val ≤ 3 ∧ d.length = dst.length ∧ h.cpu = hw.cpu ∧
       (∀ k, k < i.val → d.val[k]! = h.entries (0xC0600 + k)) ∧
       (∀ k, 0xC0603 ≤ k → h.entries k = hw.entries k))
-  · intro ⟨d, h, i⟩ ⟨hile, hdlen, hdone, hkern⟩
+  · intro ⟨d, h, i⟩ ⟨hile, hdlen, hcpu, hdone, hkern⟩
     unfold fork_core_loop0.body
     dsimp only
     by_cases hlt : i < 3#usize
@@ -989,7 +998,7 @@ private theorem fork_e64_loop0_spec (dst : Slice Entry64) (hw : LowMmu64)
         step as ⟨s, s_post⟩
         step as ⟨i3, hi3⟩
         have hset : s.val = d.val.set i.val e2 := by simp [s_post, Slice.set, Slice.setAtNat]
-        refine ⟨by omega, by simpa [s_post], ?_, ?_, by omega⟩
+        refine ⟨by omega, by simpa [s_post], hcpu, ?_, ?_, by omega⟩
         · intro k hk
           by_cases hki : k = i.val
           · subst hki
@@ -1010,7 +1019,7 @@ private theorem fork_e64_loop0_spec (dst : Slice Entry64) (hw : LowMmu64)
         step as ⟨i3, hi3⟩
         have hset : s.val = d.val.set i.val (h.entries i2.val) := by
           simp [s_post, Slice.set, Slice.setAtNat]
-        refine ⟨by omega, by simpa [s_post], ?_, hkern, by omega⟩
+        refine ⟨by omega, by simpa [s_post], hcpu, ?_, hkern, by omega⟩
         · intro k hk
           by_cases hki : k = i.val
           · subst hki
@@ -1021,8 +1030,8 @@ private theorem fork_e64_loop0_spec (dst : Slice Entry64) (hw : LowMmu64)
     · rw [ite_eq_right_iff.mpr (fun h => absurd h hlt)]
       simp only [WP.spec_ok]
       have hieq : i.val = 3 := by scalar_tac
-      exact ⟨hdlen, fun k hk => hdone k (by omega), hkern⟩
-  · exact ⟨by scalar_tac, rfl, fun _ h => by scalar_tac, fun _ _ => rfl⟩
+      exact ⟨hdlen, hcpu, fun k hk => hdone k (by omega), hkern⟩
+  · exact ⟨by scalar_tac, rfl, rfl, fun _ h => by scalar_tac, fun _ _ => rfl⟩
 
 private theorem fork_e64_loop1_spec (hw : LowMmu64) :
     fork_core_loop1 Entry64.Insts.Paging_coreEntry lowMmuOps64 hw 0xC0600#usize 3#usize 0#usize ⦃ hw' =>
@@ -1103,10 +1112,10 @@ private theorem fork_e64_loop1_spec (hw : LowMmu64) :
       entry so `READ_WRITE = 1`.
     - Leaves every kernel entry (`k ≥ 0xC0603`, i.e., `recursive_idx`) completely untouched.
     - Leaves `tlbCoherent = true`. -/
-theorem fork_e64_core_spec (is_pae_mode : Bool) (dst : Slice Entry64) (hw : LowMmu64)
+theorem fork_e64_core_spec (dst : Slice Entry64) (hw : LowMmu64)
     (hlen : 3 ≤ dst.length) :
-    fork_core Entry64.Insts.Paging_coreEntry lowMmuOps64 is_pae_mode dst hw ⦃ (_, hw') =>
-      (is_pae_mode = true →
+    fork_core Entry64.Insts.Paging_coreEntry lowMmuOps64 dst hw ⦃ (_, hw') =>
+      (hw.cpu.mode = CoreCpuMode.Pae →
         ∀ k, k < 3 → ((hw'.entries (0xC0600 + k)).bv &&& 0x1#64) ≠ 0#64 →
           ((hw'.entries (0xC0600 + k)).bv &&& 0x2#64) = 0x2#64) ∧
       (∀ k, 0xC0603 ≤ k → hw'.entries k = hw.entries k) ∧
@@ -1127,21 +1136,36 @@ theorem fork_e64_core_spec (is_pae_mode : Bool) (dst : Slice Entry64) (hw : LowM
   have huc_eq : uc = 3#usize := by scalar_tac
   subst huc_eq
   have hL0 := fork_e64_loop0_spec dst hw hlen
-  step as ⟨dst1, hw1, _, _, hkern1⟩
+  step as ⟨dst1, hw1, _, hcpu1, _, hkern1⟩
   step as ⟨hw2, hhw2⟩
   subst hhw2
-  cases is_pae_mode with
-  | true =>
-    simp only [↓reduceIte]
+  have hcpu_step : lowMmuOps64.cpu { hw1 with tlbCoherent := true } ⦃ c => c = hw1.cpu ⦄ := by
+    simp [lowMmuOps64]
+  step as ⟨cp, hcp⟩
+  subst hcp
+  cases hmode : hw1.cpu.mode with
+  | Pae =>
+    have hpeq : CoreCpuMode.Insts.CoreCmpPartialEqCoreCpuMode.eq CoreCpuMode.Pae CoreCpuMode.Pae = ok true := by
+      simp [CoreCpuMode.Insts.CoreCmpPartialEqCoreCpuMode.eq]
+    simp only [hpeq, ↓reduceIte, Std.bind_ok]
     step with fork_e64_loop1_spec { hw1 with tlbCoherent := true } as ⟨hw3, hpae, hkern3⟩
     step as ⟨hw4, hhw4⟩
     subst hhw4
-    exact ⟨hpae, fun k hk => (hkern3 k hk).trans (hkern1 k hk), rfl⟩
-  | false =>
-    simp only [Bool.false_eq_true, ↓reduceIte]
+    exact ⟨fun _ => hpae, fun k hk => (hkern3 k hk).trans (hkern1 k hk), rfl⟩
+  | Legacy =>
+    have hpeq : CoreCpuMode.Insts.CoreCmpPartialEqCoreCpuMode.eq CoreCpuMode.Legacy CoreCpuMode.Pae = ok false := by
+      simp [CoreCpuMode.Insts.CoreCmpPartialEqCoreCpuMode.eq, CoreCpuMode.read_discriminant]
+    simp only [hpeq, Bool.false_eq_true, ↓reduceIte, Std.bind_ok]
     step as ⟨hw3, hhw3⟩
     subst hhw3
-    exact ⟨False.elim, hkern1, rfl⟩
+    exact ⟨(fun h => by rw [← hcpu1, hmode] at h; cases h), hkern1, rfl⟩
+  | Compat =>
+    have hpeq : CoreCpuMode.Insts.CoreCmpPartialEqCoreCpuMode.eq CoreCpuMode.Compat CoreCpuMode.Pae = ok false := by
+      simp [CoreCpuMode.Insts.CoreCmpPartialEqCoreCpuMode.eq, CoreCpuMode.read_discriminant]
+    simp only [hpeq, Bool.false_eq_true, ↓reduceIte, Std.bind_ok]
+    step as ⟨hw3, hhw3⟩
+    subst hhw3
+    exact ⟨(fun h => by rw [← hcpu1, hmode] at h; cases h), hkern1, rfl⟩
 
 -- ============================================================================
 -- 6. Recursive Teardown Proofs (`free_user_e32_core` / `free_user_e64_core`)

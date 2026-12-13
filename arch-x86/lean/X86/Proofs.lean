@@ -408,6 +408,8 @@ private theorem u64_decide_not_bne_zero (x : Std.U64) :
     only the callbacks exercised by the function under verification. -/
 def stubPagingOps {H E : Type _} (eInst : Entry E) : PagingOps H E where
   EntryInst := eInst
+  cpu := fun _ => fail .panic
+  cpu_mut := fun _ => fail .panic
   read_entry := fun _ _ => fail .panic
   write_entry := fun _ _ _ => fail .panic
   get_ref_count := fun _ _ => fail .panic
