@@ -8,11 +8,13 @@
 
 #[cfg(not(pf_extract))]
 use arch_abi::backend::page_supply_core::{
-    BatchCore, RefCount, SupplyCore, SupplyMemOps, release_page_core, take_page_core,
+    BatchCore, SupplyCore, SupplyMemOps, release_page_core, take_page_core,
 };
+#[cfg(not(pf_extract))]
+use arch_abi::page_supply::FrameOwnership;
 #[cfg(pf_extract)]
 use crate::page_supply_core::{
-    BatchCore, RefCount, SupplyCore, SupplyMemOps, release_page_core, take_page_core,
+    BatchCore, SupplyCore, SupplyMemOps, release_page_core, take_page_core,
 };
 
 pub const PRESENT: u64 = 1 << 0;
@@ -37,7 +39,6 @@ pub const HIGH_END: u64 = 1 << 47;
 pub trait LowPfOps: SupplyMemOps {
     fn read_entry(&self, idx: usize) -> u64;
     fn write_entry(&mut self, idx: usize, raw: u64) -> u64;
-    fn get_ref_count(&self, page: u64) -> RefCount;
     fn copy_phys_page(&mut self, src_page: u64, dst_page: u64);
     fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize);
     fn invlpg(&mut self, page_idx: usize);
@@ -53,8 +54,6 @@ pub trait HighPfOps: SupplyMemOps {
     fn write_table(&mut self, frame: u64, index: usize, raw: u64);
     fn fill_table(&mut self, frame: u64, fill: u64);
     fn copy_phys_page(&mut self, src_page: u64, dst_page: u64);
-    fn get_ref_count(&self, page: u64) -> RefCount;
-    fn inc_shared_count(&mut self, page: u64);
     fn flush_tlb(&mut self);
 }
 
@@ -75,6 +74,7 @@ fn new_entry(ppage: u64, rw: bool, user: bool, nx: bool) -> u64 {
 fn cow_low_pf<H: LowPfOps>(
     idx: usize,
     is_pae: bool,
+    ownership: FrameOwnership,
     supply: &mut SupplyCore,
     input: &mut BatchCore,
     hw: &mut H,
@@ -86,7 +86,7 @@ fn cow_low_pf<H: LowPfOps>(
     let is_foreign = (cur & FOREIGN) != 0;
     let owns = ((cur & PRESENT) != 0 || (cur & BLOCKED) != 0) && !is_foreign;
     if idx < PAGE_TABLE_BASE_IDX {
-        if hw.get_ref_count(old_phys) == 1 && !is_foreign {
+        if ownership.references(old_phys) == 1 && !is_foreign {
             let _ = hw.write_entry(idx, cur | READ_WRITE);
         } else {
             let new_phys = take_page_core(supply, input, hw)
@@ -102,7 +102,7 @@ fn cow_low_pf<H: LowPfOps>(
         return;
     }
 
-    if hw.get_ref_count(old_phys) == 1 && !is_foreign {
+    if ownership.references(old_phys) == 1 && !is_foreign {
         let _ = hw.write_entry(idx, cur | READ_WRITE);
         hw.invalidate_tlb();
         return;
@@ -127,6 +127,7 @@ pub fn resolve_low_pf_e32_core<H: LowPfOps>(
     index: usize,
     error: u64,
     zero_page: u64,
+    ownership: FrameOwnership,
     supply: &mut SupplyCore,
     input: &mut BatchCore,
     hw: &mut H,
@@ -138,7 +139,7 @@ pub fn resolve_low_pf_e32_core<H: LowPfOps>(
         hw.flush_tlb();
     }
     if (hw.read_entry(parent) & READ_WRITE) == 0 {
-        cow_low_pf(parent, false, supply, input, hw);
+        cow_low_pf(parent, false, ownership, supply, input, hw);
     }
 
     let mut entry = hw.read_entry(index);
@@ -157,7 +158,7 @@ pub fn resolve_low_pf_e32_core<H: LowPfOps>(
             return false;
         }
         if (entry & READ_WRITE) == 0 {
-            cow_low_pf(index, false, supply, input, hw);
+            cow_low_pf(index, false, ownership, supply, input, hw);
         }
     }
     hw.invlpg(index);
@@ -169,12 +170,13 @@ pub fn handle_low_pf_e32_guarded<H: LowPfOps>(
     index: usize,
     error: u64,
     zero_page: u64,
+    ownership: FrameOwnership,
     supply: &mut SupplyCore,
     input: &mut BatchCore,
     hw: &mut H,
 ) -> bool {
     supply.fault_enter();
-    let ok = resolve_low_pf_e32_core(index, error, zero_page, supply, input, hw);
+    let ok = resolve_low_pf_e32_core(index, error, zero_page, ownership, supply, input, hw);
     supply.fault_exit();
     ok
 }
@@ -183,6 +185,7 @@ fn prep_table_e64_pf<H: LowPfOps>(
     slot: usize,
     user: bool,
     zero_page: u64,
+    ownership: FrameOwnership,
     supply: &mut SupplyCore,
     input: &mut BatchCore,
     hw: &mut H,
@@ -192,7 +195,7 @@ fn prep_table_e64_pf<H: LowPfOps>(
         hw.flush_tlb();
     }
     if (hw.read_entry(slot) & READ_WRITE) == 0 {
-        cow_low_pf(slot, true, supply, input, hw);
+        cow_low_pf(slot, true, ownership, supply, input, hw);
     }
 }
 
@@ -205,6 +208,7 @@ pub fn resolve_low_pf_e64_core<H: LowPfOps>(
     nx_enabled: bool,
     is_pae: bool,
     zero_page: u64,
+    ownership: FrameOwnership,
     supply: &mut SupplyCore,
     input: &mut BatchCore,
     hw: &mut H,
@@ -213,8 +217,8 @@ pub fn resolve_low_pf_e64_core<H: LowPfOps>(
     let pdpt = PAGE_TABLE_BASE_IDX + pd / 512;
 
     // Level 2 (PDPT user slot: 0xC0600..0xC0603) and Level 1 (PD user slot).
-    prep_table_e64_pf(pdpt, !is_pae, zero_page, supply, input, hw);
-    prep_table_e64_pf(pd, true, zero_page, supply, input, hw);
+    prep_table_e64_pf(pdpt, !is_pae, zero_page, ownership, supply, input, hw);
+    prep_table_e64_pf(pd, true, zero_page, ownership, supply, input, hw);
 
     // Leaf PTE.
     let mut entry = hw.read_entry(index);
@@ -233,7 +237,7 @@ pub fn resolve_low_pf_e64_core<H: LowPfOps>(
             return false;
         }
         if (entry & READ_WRITE) == 0 {
-            cow_low_pf(index, true, supply, input, hw);
+            cow_low_pf(index, true, ownership, supply, input, hw);
         }
     }
     hw.invlpg(index);
@@ -248,13 +252,14 @@ pub fn handle_low_pf_e64_guarded<H: LowPfOps>(
     nx_enabled: bool,
     is_pae: bool,
     zero_page: u64,
+    ownership: FrameOwnership,
     supply: &mut SupplyCore,
     input: &mut BatchCore,
     hw: &mut H,
 ) -> bool {
     supply.fault_enter();
     let ok = resolve_low_pf_e64_core(
-        index, error, legacy, nx_enabled, is_pae, zero_page, supply, input, hw,
+        index, error, legacy, nx_enabled, is_pae, zero_page, ownership, supply, input, hw,
     );
     supply.fault_exit();
     ok
@@ -262,6 +267,7 @@ pub fn handle_low_pf_e64_guarded<H: LowPfOps>(
 
 fn high_privatize_table_pf<H: HighPfOps>(
     entry: &mut u64,
+    ownership: FrameOwnership,
     supply: &mut SupplyCore,
     input: &mut BatchCore,
     hw: &mut H,
@@ -275,7 +281,7 @@ fn high_privatize_table_pf<H: HighPfOps>(
         return page;
     }
     let old_page = (cur & ADDR_MASK_64) >> 12;
-    if hw.get_ref_count(old_page) > 1 {
+    if ownership.references(old_page) > 1 {
         let page = take_page_core(supply, input, hw)
             .expect("user access has no supplied table page");
         hw.fill_table(page, 0);
@@ -285,7 +291,7 @@ fn high_privatize_table_pf<H: HighPfOps>(
             if ((child & PRESENT) != 0 || (child & RESERVED) != 0) && (child & FOREIGN) == 0 {
                 child &= !READ_WRITE;
                 let child_page = (child & ADDR_MASK_64) >> 12;
-                hw.inc_shared_count(child_page);
+                ownership.retain(child_page);
                 hw.write_table(old_page, index, child);
             }
             hw.write_table(page, index, child);
@@ -301,12 +307,13 @@ fn high_privatize_table_pf<H: HighPfOps>(
 
 fn cow_high_leaf_pf<H: HighPfOps>(
     mut e0: u64,
+    ownership: FrameOwnership,
     supply: &mut SupplyCore,
     input: &mut BatchCore,
     hw: &mut H,
 ) -> u64 {
     let old_page = (e0 & ADDR_MASK_64) >> 12;
-    if (e0 & FOREIGN) != 0 || hw.get_ref_count(old_page) > 1 {
+    if (e0 & FOREIGN) != 0 || ownership.references(old_page) > 1 {
         let page = take_page_core(supply, input, hw)
             .expect("user access has no supplied data page");
         hw.copy_phys_page(old_page, page);
@@ -323,6 +330,7 @@ fn resolve_high_leaf_pf<H: HighPfOps>(
     i0: usize,
     write_access: bool,
     execute: bool,
+    ownership: FrameOwnership,
     supply: &mut SupplyCore,
     input: &mut BatchCore,
     hw: &mut H,
@@ -345,7 +353,7 @@ fn resolve_high_leaf_pf<H: HighPfOps>(
         return None;
     }
     if write_access && (e0 & READ_WRITE) == 0 {
-        e0 = cow_high_leaf_pf(e0, supply, input, hw);
+        e0 = cow_high_leaf_pf(e0, ownership, supply, input, hw);
     }
     hw.write_table(pt_frame, i0, e0);
     Some((e0 & ADDR_MASK_64) >> 12)
@@ -358,6 +366,7 @@ pub fn resolve_high_pf_core<H: HighPfOps>(
     address: u64,
     write_access: bool,
     execute: bool,
+    ownership: FrameOwnership,
     supply: &mut SupplyCore,
     input: &mut BatchCore,
     hw: &mut H,
@@ -372,7 +381,7 @@ pub fn resolve_high_pf_core<H: HighPfOps>(
     if e3 == 0 {
         return None;
     }
-    let p3 = high_privatize_table_pf(&mut e3, supply, input, hw);
+    let p3 = high_privatize_table_pf(&mut e3, ownership, supply, input, hw);
     hw.write_root(i3, e3);
 
     // Level 2: PDPT entry -> PD frame.
@@ -381,7 +390,7 @@ pub fn resolve_high_pf_core<H: HighPfOps>(
     if e2 == 0 {
         return None;
     }
-    let p2 = high_privatize_table_pf(&mut e2, supply, input, hw);
+    let p2 = high_privatize_table_pf(&mut e2, ownership, supply, input, hw);
     hw.write_table(p3, i2, e2);
 
     // Level 1: PD entry -> PT frame.
@@ -390,12 +399,12 @@ pub fn resolve_high_pf_core<H: HighPfOps>(
     if e1 == 0 {
         return None;
     }
-    let p1 = high_privatize_table_pf(&mut e1, supply, input, hw);
+    let p1 = high_privatize_table_pf(&mut e1, ownership, supply, input, hw);
     hw.write_table(p2, i1, e1);
 
     // Level 0: PT leaf entry.
     let i0 = ((address >> 12) & 511) as usize;
-    resolve_high_leaf_pf(p1, i0, write_access, execute, supply, input, hw)
+    resolve_high_leaf_pf(p1, i0, write_access, execute, ownership, supply, input, hw)
 }
 
 /// Guarded long-mode high `#PF`: enters fault mode, resolves fault, flushes TLB, exits fault mode.
@@ -403,12 +412,13 @@ pub fn handle_high_pf_guarded<H: HighPfOps>(
     address: u64,
     write_access: bool,
     execute: bool,
+    ownership: FrameOwnership,
     supply: &mut SupplyCore,
     input: &mut BatchCore,
     hw: &mut H,
 ) -> bool {
     supply.fault_enter();
-    let res = resolve_high_pf_core(address, write_access, execute, supply, input, hw).is_some();
+    let res = resolve_high_pf_core(address, write_access, execute, ownership, supply, input, hw).is_some();
     hw.flush_tlb();
     supply.fault_exit();
     res

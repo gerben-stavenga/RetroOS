@@ -82,7 +82,6 @@ impl<E: Entry> LowMappingOps<E> for LiveHw<'_> {
     fn flush_tlb(&mut self, entries: &mut [E]) { paging::flush_tlb_for(&mut self.core.paging, entries); }
     fn page_available(&self) -> bool { crate::memory::page_available(&self.core.supply, &self.core.input) }
     fn cow_slot(&mut self, entries: &mut [E], idx: usize) { paging::cow_entry(&self.core.paging, &mut self.core.supply, &mut self.core.input, entries, idx); }
-    fn inc_shared_count(&mut self, page: u64) -> bool { crate::memory::inc_shared_count(&self.core.supply, page) }
     fn release_page(&mut self, entries: &mut [E], page: u64) { crate::memory::release_page_in(&mut self.core.supply, entries, page); }
     fn copy_frame(&mut self, entries: &mut [E], source: PhysicalFrame) -> Result<PhysicalFrame, MappingError> {
         copy_frame(self.core, entries, source)
@@ -152,9 +151,10 @@ pub(crate) fn replace_mappings<E: Entry>(core: &mut crate::core_state::CoreState
     arch_abi::landing::assert_not_fixed(arguments.page, arguments.entries.len());
     let _paging = paging::PagingGuard::lock();
     let zero = zero_frame(entries);
+    let ownership = core.supply.ownership;
     let mut hw = LiveHw { core, zero };
     arguments.result = batch(arguments.page, arguments.entries.len(), |page, index| {
-        replace_page_core(entries, &mut hw, page, arguments.entries[index])
+        replace_page_core(entries, ownership, &mut hw, page, arguments.entries[index])
     });
     // Invalidate successful prefixes even when a later replacement failed.
     paging::flush_tlb_for(&mut hw.core.paging, entries);
@@ -164,7 +164,8 @@ pub(crate) fn fill_mappings<E: Entry>(core: &mut crate::core_state::CoreState, e
     arch_abi::landing::assert_not_fixed(arguments.page, arguments.count);
     let _paging = paging::PagingGuard::lock();
     let zero = zero_frame(entries);
-    arguments.result = fill_core(entries, &mut LiveHw { core, zero }, arguments.page, arguments.count, arguments.entry);
+    let ownership = core.supply.ownership;
+    arguments.result = fill_core(entries, ownership, &mut LiveHw { core, zero }, arguments.page, arguments.count, arguments.entry);
     paging::flush_tlb_for(&mut core.paging, entries);
 }
 
@@ -173,7 +174,8 @@ pub(crate) fn edit_mappings<E: Entry>(core: &mut crate::core_state::CoreState, e
     let _paging = paging::PagingGuard::lock();
     let zero = zero_frame(entries);
     let zero_frame_num = mapping_core::zero_mapping_with(zero).backing.frame();
-    let mut m = X86Mappings { entries: entries.as_mut_slice(), hw: LiveHw { core, zero } };
+    let ownership = core.supply.ownership;
+    let mut m = X86Mappings { entries: entries.as_mut_slice(), ownership, hw: LiveHw { core, zero } };
     arguments.result = arch_abi::backend::edit_range(&mut m, arguments.page, arguments.count, arguments.operation, zero_frame_num);
     paging::flush_tlb_for(&mut m.hw.core.paging, entries);
 }
@@ -193,7 +195,8 @@ pub(crate) fn rearrange_mappings<E: Entry>(core: &mut crate::core_state::CoreSta
     arch_abi::landing::assert_not_fixed(args.b, args.count);
     let _paging = paging::PagingGuard::lock();
     let zero = zero_frame(entries);
-    let mut m = X86Mappings { entries: entries.as_mut_slice(), hw: LiveHw { core, zero } };
+    let ownership = core.supply.ownership;
+    let mut m = X86Mappings { entries: entries.as_mut_slice(), ownership, hw: LiveHw { core, zero } };
     args.result = arch_abi::backend::rearrange(&mut m, args.a, args.b, args.count, args.swap);
     paging::flush_tlb_for(&mut m.hw.core.paging, entries);
 }

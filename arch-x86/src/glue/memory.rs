@@ -73,12 +73,6 @@ pub(crate) fn take_page_in<E: paging::Entry>(
 }
 pub use arch_abi::backend::{PERMANENT_SHARED, RefCount};
 
-pub(crate) fn get_ref_count(supply: &PageSupply, page: u64) -> RefCount {
-    supply.ownership.references(page)
-}
-pub(crate) fn inc_shared_count(supply: &PageSupply, page: u64) -> bool {
-    supply.ownership.retain(page)
-}
 pub(crate) fn release_page_in<E: paging::Entry>(
     supply: &mut PageSupply,
     entries: &mut [E],

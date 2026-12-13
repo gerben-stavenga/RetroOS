@@ -132,7 +132,7 @@ fn is_private_owned<E: Entry>(supply: &arch_abi::backend::PageSupply, entries: &
     let i = index(va);
     entries_present(entries, i)
         && entries[i].raw() as u64 & paging::flags::FOREIGN == 0
-        && crate::memory::get_ref_count(supply, entries[i].page()) == 1
+        && supply.ownership.references(entries[i].page()) == 1
 }
 
 fn clear_kernel_alias<E: Entry>(entries: &mut [E], alias_va: usize) {
