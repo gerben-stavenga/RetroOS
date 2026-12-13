@@ -10,7 +10,6 @@
 //! | [`TABLE_VA`]   | per address space  | read/write  | handler table, exception stack pointer |
 //! | [`SCRATCH_VA`] | kernel static      | read only   | reflected trap state, written by arch  |
 //! | [`ARCH_STACK_VA`] | per address space | read/write | arch `#GP` handler stack + far pointer |
-//! | [`IPC_VA`]        | per address space | read/write | 4 KiB kernel↔user IPC page (aliased)   |
 //!
 //! Soft interrupts are a 32-bit (and 16-bit) protected-mode feature. 64-bit
 //! application code does not get them: there `INT n` stays a kernel matter.
@@ -63,13 +62,8 @@ pub const ARCH_STACK_TOP: u64 = ARCH_STACK_VA + PAGE as u64;
 /// through (pure ring 3; ring 0 never reads it).
 pub const RESUME_VA: u64 = ARCH_STACK_VA;
 
-/// Per-address-space 4 KiB IPC page (user read/write), aliased into the
-/// active core's kernel window so Ring 1 reads/writes it as ordinary kernel
-/// memory without touching user addresses.
-pub const IPC_VA: u64 = 0xBFFF_8000;
-
-/// The fixed pages, lowest first: `[IPC_VA, VCPU_VA + PAGE)`.
-pub const FIXED_FIRST: u64 = IPC_VA;
+/// The fixed pages, lowest first: `[ARCH_STACK_VA, VCPU_VA + PAGE)`.
+pub const FIXED_FIRST: u64 = ARCH_STACK_VA;
 pub const FIXED_END: u64 = VCPU_VA + PAGE as u64;
 
 const PAGE: usize = 4096;

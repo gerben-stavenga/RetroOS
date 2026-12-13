@@ -90,8 +90,11 @@ pub fn fork<A: Core>(machine: &mut A, child: &mut A::AddressSpace) {
     ensure_ipc(machine);
 }
 
+/// Kernel ↔ libOS 4 KiB syscall payload page (outside `arch-abi`'s fixed range).
+pub const IPC_VA: u64 = 0xBFFF_8000;
+
 pub fn ensure_ipc<A: Core>(machine: &mut A) {
-    let page = UserPage::new(arch_abi::landing::IPC_VA).expect("IPC_VA is a user page");
+    let page = UserPage::new(IPC_VA).expect("IPC_VA is a user page");
     with_pages(machine, 3, |machine, pages| {
         let (res, unused) = machine.user_page_mut(page, pages);
         res.expect("ensure_ipc");
@@ -102,7 +105,7 @@ pub fn ensure_ipc<A: Core>(machine: &mut A) {
 /// Direct kernel access to the active address space's 4 KiB IPC page (`IPC_VA`),
 /// which must already be privatized via `ensure_ipc`.
 pub fn ipc<A: Core>(machine: &mut A) -> &mut [u8; arch_abi::PAGE_SIZE] {
-    let page = UserPage::new(arch_abi::landing::IPC_VA).expect("IPC_VA is a user page");
+    let page = UserPage::new(IPC_VA).expect("IPC_VA is a user page");
     let (res, _) = machine.user_page_mut(page, PageInput::new());
     res.expect("memory::ipc called before ensure_ipc")
 }

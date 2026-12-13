@@ -194,48 +194,22 @@ range operation; the kernel resumes at that prefix instead of repeating it.
 
 ## 3. Accessing a program's memory
 
-The kernel exchanges data with a program only through pages the
-architecture aliases into the kernel window (see
-[the trust model](ArchAbi/TrustModel/)):
+The kernel accesses the active address space's memory one `UserPage` at a
+time through plain slices that borrow `&mut self` (so the borrow checker
+prevents calling `execute`, `activate`, `user_fork`, or `free_user_pages`
+while a user-page slice is live):
 
-- `ensure_ipc(&mut self, pages: PageInput) -> ((), PageInput)` — Give the
-  active space a private IPC page at `landing::IPC_VA` and alias it into
-  this core's kernel window. Uses at most three supplied frames.
-- `ipc(&mut self) -> &mut [u8; PAGE_SIZE]` — The active space's IPC page,
-  as ordinary kernel memory. Requires a prior `ensure_ipc` on this space;
-  its contents are untrusted program data.
-- `landing_scratch(&self) -> &[u8; PAGE_SIZE]` — The active space's
-  landing scratch page, which holds the architecture's trap records and
-  is read-only to the program.
+- `user_page(&mut self, page: UserPage) -> Result<&[u8; PAGE_SIZE], MappingError>` —
+  Check that `page` is readable (`ReadOnly`, `Writable`, or `CopyOnWrite`)
+  and return a direct read-only slice to its 4 KiB contents.
+- `user_page_mut(&mut self, page: UserPage, pages: PageInput) -> (Result<&mut [u8; PAGE_SIZE], MappingError>, PageInput)` —
+  Check that `page` is writable (`Writable` or `CopyOnWrite`), privatize
+  any copy-on-write tables or backing frames using only `pages`, and return
+  a direct mutable slice to its 4 KiB contents.
 
-### `GuestBytes` (deprecated)
-
-The kernel no longer uses this trait; it remains in the interface only
-until it is deleted from the backends.
-
-A program's memory is not ordinary borrowed Rust memory: the program or
-devices may change it, and guest addresses may be unaligned or zero.
-These operations copy values or bytes to and from the active space
-instead of returning Rust references into guest RAM.
-
-- `read<T: Copy>(&self, addr: u64) -> T` — Copy a value from guest memory.
-  The chosen type must permit the bit pattern read from the guest.
-- `write<T: Copy>(&mut self, addr: u64, val: T)` — Copy a value into guest memory.
-- `copy_from(&self, addr: u64, dst: &mut [u8], pages: PageInput) -> (Option<()>, PageInput)` —
-  Copy guest bytes into a kernel-owned buffer.
-- `copy_to(&mut self, addr: u64, src: &[u8], pages: PageInput) -> (Option<()>, PageInput)` —
-  Copy a kernel-owned buffer into guest memory.
-- `copy_cstr(&self, addr: u64, dst: &mut [u8]) -> usize` —
-  Copy a bounded NUL-terminated string without copying the terminating NUL.
-  Return the number of bytes copied.
-- `zero(&mut self, addr: u64, len: usize)` — Set a guest byte range to zero.
-- `copy_within(&mut self, src: u64, dst: u64, len: usize)` —
-  Copy bytes within guest memory, including overlapping ranges.
-
-The two bulk transfers use supplied backing for demand or copy-on-write
-resolution. They return `None` on inaccessible memory; a successful
-prefix may already have been copied. Access is to the active space, not
-to an arbitrary parked address-space handle.
+The architecture imposes no kernel↔user syscall marshalling buffer; any
+user-space IPC page convention lives strictly between the kernel and the
+user-space personalities.
 
 ## 4. Providing x86 services: `X86`
 

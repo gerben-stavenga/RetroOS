@@ -235,7 +235,6 @@ pub(crate) fn resolve_user_page<E: Entry>(
     }
 
     if (arch_abi::landing::FIXED_FIRST..arch_abi::landing::FIXED_END).contains(&page.address())
-        && page.address() != arch_abi::landing::IPC_VA
         && crate::fixed_pages::ensure_in(core, entries)
     {
         paging::flush_tlb_for(&mut core.paging, entries);
