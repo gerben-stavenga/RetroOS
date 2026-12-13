@@ -242,7 +242,7 @@ impl SupplyCore {
 
 /// Platform callbacks for freelist link access and atomic frame refcounts.
 pub trait SupplyMemOps {
-    fn read_link(&self, page: u64) -> u64;
+    fn read_link(&mut self, page: u64) -> u64;
     fn write_link(&mut self, page: u64, next: u64);
     fn release_shared(&mut self, page: u64) -> bool;
 }
@@ -253,7 +253,7 @@ pub trait SupplyMemOps {
 pub fn supply_pages_core<O: SupplyMemOps>(
     state: &mut SupplyCore,
     batch: &mut BatchCore,
-    ops: &O,
+    ops: &mut O,
 ) -> usize {
     assert!(state.fault_depth == 0);
     while state.reserve.len() < SUPPLY_CAPACITY {

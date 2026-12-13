@@ -15,20 +15,20 @@ fn supply() -> *mut PageSupply { SUPPLY.get() }
 #[inline]
 fn input_ptr() -> *mut PageInput { INPUT.get() }
 
-pub(crate) struct EntrySupplyOps<E: paging::Entry>(pub FrameOwnership, pub core::marker::PhantomData<E>);
+pub(crate) struct EntrySupplyOps<'a, E: paging::Entry>(pub FrameOwnership, pub &'a mut [E]);
 
-impl<E: paging::Entry> SupplyMemOps for EntrySupplyOps<E> {
-    fn read_link(&self, page: u64) -> u64 {
-        let saved = paging::temp_swap_slot::<E>(page);
+impl<E: paging::Entry> SupplyMemOps for EntrySupplyOps<'_, E> {
+    fn read_link(&mut self, page: u64) -> u64 {
+        let saved = paging::temp_swap_in(self.1, page);
         let next = unsafe { paging::TEMP_PAGE.get().cast::<u64>().read() };
-        let _ = paging::temp_swap_slot::<E>(saved);
+        let _ = paging::temp_swap_in(self.1, saved);
         next
     }
 
     fn write_link(&mut self, page: u64, next: u64) {
-        let saved = paging::temp_swap_slot::<E>(page);
+        let saved = paging::temp_swap_in(self.1, page);
         unsafe { paging::TEMP_PAGE.get().cast::<u64>().write(next); }
-        let _ = paging::temp_swap_slot::<E>(saved);
+        let _ = paging::temp_swap_in(self.1, saved);
     }
 
     fn release_shared(&mut self, page: u64) -> bool {
@@ -39,7 +39,7 @@ impl<E: paging::Entry> SupplyMemOps for EntrySupplyOps<E> {
 struct Ring1SupplyOps(FrameOwnership);
 
 impl SupplyMemOps for Ring1SupplyOps {
-    fn read_link(&self, page: u64) -> u64 {
+    fn read_link(&mut self, page: u64) -> u64 {
         let mut bytes = [0; 8];
         crate::frames::read(page, 0, &mut bytes);
         u64::from_ne_bytes(bytes)
@@ -88,21 +88,25 @@ pub fn with_input<R>(pages: PageInput, operation: impl FnOnce() -> R) -> (R, Pag
     let unused = unsafe { core::mem::take(&mut *input) };
     (result, unused)
 }
-pub(crate) fn supply_pages_e<E: paging::Entry>(mut pages: PageInput) -> (usize, PageInput) {
+pub(crate) fn supply_pages_in<E: paging::Entry>(entries: &mut [E], mut pages: PageInput) -> (usize, PageInput) {
     let state = unsafe { &mut *supply() };
-    let ops = EntrySupplyOps::<E>(state.ownership, core::marker::PhantomData);
-    let needed = supply_pages_core(&mut state.core, &mut pages.0, &ops);
+    let mut ops = EntrySupplyOps(state.ownership, entries);
+    let needed = supply_pages_core(&mut state.core, &mut pages.0, &mut ops);
     (needed, pages)
 }
 
 pub fn supply_pages(mut pages: PageInput) -> (usize, PageInput) {
     if crate::x86::cpl() == 0 {
         let cpu = unsafe { &(*core_ptr()).paging };
-        return if cpu.is_pae() { supply_pages_e::<paging::Entry64>(pages) } else { supply_pages_e::<paging::Entry32>(pages) };
+        return if cpu.is_pae() {
+            supply_pages_in(unsafe { &mut *(paging::PAGE_TABLE_BASE as *mut [paging::Entry64; paging::NUM_PAGES]) }, pages)
+        } else {
+            supply_pages_in(unsafe { &mut *(paging::PAGE_TABLE_BASE as *mut [paging::Entry32; paging::NUM_PAGES]) }, pages)
+        };
     }
     let state = unsafe { &mut *supply() };
-    let ops = Ring1SupplyOps(state.ownership);
-    let needed = supply_pages_core(&mut state.core, &mut pages.0, &ops);
+    let mut ops = Ring1SupplyOps(state.ownership);
+    let needed = supply_pages_core(&mut state.core, &mut pages.0, &mut ops);
     (needed, pages)
 }
 pub fn fault_pages_used() -> usize { unsafe { (*supply()).core.fault_pages_used } }
@@ -131,11 +135,11 @@ pub(crate) fn page_available() -> bool {
 /// Consume a donated page and claim exclusive ownership (`0 -> 1`).
 /// Faults use their guaranteed per-core reserve; ordinary operations must
 /// receive a PageInput from their kernel caller.
-pub(crate) fn take_page_e<E: paging::Entry>() -> Option<u64> {
+pub(crate) fn take_page_in<E: paging::Entry>(entries: &mut [E]) -> Option<u64> {
     unsafe {
         let state = &mut *supply();
         let input = &mut *input_ptr();
-        let mut ops = EntrySupplyOps::<E>(state.ownership, core::marker::PhantomData);
+        let mut ops = EntrySupplyOps(state.ownership, entries);
         take_page_core(&mut state.core, &mut input.0, &mut ops)
     }
 }
@@ -147,10 +151,10 @@ pub(crate) fn get_ref_count(page: u64) -> RefCount {
 pub(crate) fn inc_shared_count(page: u64) -> bool {
     unsafe { (*supply()).ownership.retain(page) }
 }
-pub(crate) fn release_page_e<E: paging::Entry>(page: u64) {
+pub(crate) fn release_page_in<E: paging::Entry>(entries: &mut [E], page: u64) {
     unsafe {
         let state = &mut *supply();
-        let mut ops = EntrySupplyOps::<E>(state.ownership, core::marker::PhantomData);
+        let mut ops = EntrySupplyOps(state.ownership, entries);
         release_page_core(&mut state.core, page, &mut ops);
     }
 }

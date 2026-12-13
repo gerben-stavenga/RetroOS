@@ -211,7 +211,7 @@ struct TcgSupplyOps(arch_abi::page_supply::FrameOwnership);
 
 #[cfg(feature = "tcg")]
 impl arch_abi::backend::SupplyMemOps for TcgSupplyOps {
-    fn read_link(&self, page: u64) -> u64 {
+    fn read_link(&mut self, page: u64) -> u64 {
         unsafe { frame_ptr(page).cast::<u64>().read() }
     }
     fn write_link(&mut self, page: u64, next: u64) {
@@ -225,8 +225,8 @@ impl arch_abi::backend::SupplyMemOps for TcgSupplyOps {
 #[cfg(feature = "tcg")]
 pub(crate) fn supply_pages(mut pages: PageInput) -> (usize, PageInput) {
     let state = unsafe { &mut *supply() };
-    let ops = TcgSupplyOps(state.ownership);
-    let needed = arch_abi::backend::page_supply_core::supply_pages_core(&mut state.core, &mut pages.0, &ops);
+    let mut ops = TcgSupplyOps(state.ownership);
+    let needed = arch_abi::backend::page_supply_core::supply_pages_core(&mut state.core, &mut pages.0, &mut ops);
     (needed, pages)
 }
 #[cfg(feature = "tcg")]

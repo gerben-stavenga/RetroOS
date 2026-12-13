@@ -59,15 +59,15 @@ fn zero_frame<E: Entry>(entries: &[E; paging::NUM_PAGES]) -> PhysicalFrame {
 }
 
 #[inline(never)]
-fn copy_frame<E: Entry>(source: PhysicalFrame) -> Result<PhysicalFrame, MappingError> {
-    let frame = PhysicalFrame::new(crate::memory::take_page_e::<E>().ok_or(MappingError::NeedPages)?).unwrap();
+fn copy_frame<E: Entry>(entries: &mut [E], source: PhysicalFrame) -> Result<PhysicalFrame, MappingError> {
+    let frame = PhysicalFrame::new(crate::memory::take_page_in(entries).ok_or(MappingError::NeedPages)?).unwrap();
     let mut bytes = [0; 4096];
     // The paging lock protects the temporary window; this runs at ring 0.
-    let saved = paging::temp_swap_slot::<E>(source.number());
+    let saved = paging::temp_swap_in(entries, source.number());
     unsafe { core::ptr::copy_nonoverlapping(paging::TEMP_PAGE.get().cast::<u8>(), bytes.as_mut_ptr(), 4096); }
-    let _ = paging::temp_swap_slot::<E>(frame.number());
+    let _ = paging::temp_swap_in(entries, frame.number());
     unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), paging::TEMP_PAGE.get().cast::<u8>(), 4096); }
-    let _ = paging::temp_swap_slot::<E>(saved);
+    let _ = paging::temp_swap_in(entries, saved);
     Ok(frame)
 }
 
@@ -84,19 +84,19 @@ impl<E: Entry> LowMappingOps<E> for LiveHw<'_> {
     fn zero_frame(&self) -> PhysicalFrame { self.zero }
     fn recursive_idx(&self) -> usize { self.cpu.recursive_idx() }
     fn root_base(&self) -> usize { self.cpu.root_base() }
-    fn flush_tlb(&mut self) { paging::flush_tlb_pae_root(self.cpu); }
+    fn flush_tlb(&mut self, entries: &mut [E]) { paging::flush_tlb_for(self.cpu, entries); }
     fn page_available(&self) -> bool { crate::memory::page_available() }
     fn cow_slot(&mut self, entries: &mut [E], idx: usize) { paging::cow_entry(self.cpu, entries, idx); }
     fn inc_shared_count(&mut self, page: u64) -> bool { crate::memory::inc_shared_count(page) }
-    fn release_page(&mut self, page: u64) { crate::memory::release_page_e::<E>(page); }
-    fn copy_frame(&mut self, source: PhysicalFrame) -> Result<PhysicalFrame, MappingError> {
-        copy_frame::<E>(source)
+    fn release_page(&mut self, entries: &mut [E], page: u64) { crate::memory::release_page_in(entries, page); }
+    fn copy_frame(&mut self, entries: &mut [E], source: PhysicalFrame) -> Result<PhysicalFrame, MappingError> {
+        copy_frame(entries, source)
     }
-    fn high_read_run(&mut self, page: UserPage, maximum: usize) -> Result<(PageEntry, usize), MappingError> {
-        crate::high_paging::read_run(self.cpu, self.zero, page, maximum)
+    fn high_read_run(&mut self, entries: &mut [E], page: UserPage, maximum: usize) -> Result<(PageEntry, usize), MappingError> {
+        crate::high_paging::read_run(self.cpu, entries, self.zero, page, maximum)
     }
-    fn high_fill(&mut self, page: UserPage, count: usize, entry: PageEntry) -> Result<(), MappingFailure> {
-        crate::high_paging::fill(self.cpu, page, count, entry)
+    fn high_fill(&mut self, entries: &mut [E], page: UserPage, count: usize, entry: PageEntry) -> Result<(), MappingFailure> {
+        crate::high_paging::fill(self.cpu, entries, page, count, entry)
     }
 }
 

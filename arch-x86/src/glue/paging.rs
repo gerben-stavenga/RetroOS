@@ -242,7 +242,7 @@ pub fn user_memory_roots() -> (u64, u64, u64) {
     )
 }
 
-pub(crate) fn sync_hw_pdpt<E: Entry>(cpu: &mut CpuPaging, entries: &mut [E; NUM_PAGES]) {
+pub(crate) fn sync_hw_pdpt<E: Entry>(cpu: &mut CpuPaging, entries: &mut [E]) {
     if !E::is_pae() { return; }
     let phys_bits = crate::x86::cpu_capabilities().physical_address_bits();
     let root = cpu.root_base();
@@ -253,20 +253,8 @@ pub(crate) fn sync_hw_pdpt<E: Entry>(cpu: &mut CpuPaging, entries: &mut [E; NUM_
 }
 
 #[inline]
-pub(crate) fn flush_tlb_for<E: Entry>(cpu: &mut CpuPaging, entries: &mut [E; NUM_PAGES]) {
+pub(crate) fn flush_tlb_for<E: Entry>(cpu: &mut CpuPaging, entries: &mut [E]) {
     sync_hw_pdpt(cpu, entries);
-    crate::x86::flush_tlb();
-}
-
-/// Sync the 4 PAE root slots directly (for trait hooks that don't receive `entries`) and flush TLB.
-pub(crate) fn flush_tlb_pae_root(cpu: &mut CpuPaging) {
-    if cpu.is_pae() {
-        let root = cpu.root_base();
-        let slots = unsafe { core::slice::from_raw_parts_mut((PAGE_TABLE_BASE as *mut Entry64).add(root), 4) };
-        let phys_bits = crate::x86::cpu_capabilities().physical_address_bits();
-        let ok = crate::paging::sync_pae_hw_pdpt_core(cpu, slots, phys_bits);
-        assert!(ok, "virtual root has a directory outside the CPU's physical address width");
-    }
     crate::x86::flush_tlb();
 }
 
@@ -309,17 +297,6 @@ pub(crate) fn temp_swap_in<E: Entry>(entries: &mut [E], page: u64) -> u64 {
     old_page
 }
 
-/// Swap the single `TEMP_PAGE` PTE slot directly (for `&self` freelist reads / `free_leaf_table`).
-#[must_use]
-pub(crate) fn temp_swap_slot<E: Entry>(page: u64) -> u64 {
-    let vpage = (TEMP_PAGE.get() as usize) / PAGE_SIZE;
-    let raw = if E::is_pae() { Entry64::new(page, true, false).raw() } else { Entry32::new(page, true, false).raw() };
-    let slot = unsafe { &mut *(PAGE_TABLE_BASE as *mut E).add(vpage) };
-    let old_page = E::from_raw(slot.swap(raw)).page();
-    crate::x86::invlpg(vpage * PAGE_SIZE);
-    old_page
-}
-
 #[inline]
 pub(crate) fn copy_phys_page_in<E: Entry>(entries: &mut [E], src: u64, dst: u64) {
     // Reach both frames through TEMP_PAGE; COW must never dereference a guest VA.
@@ -350,10 +327,10 @@ impl<E: Entry> crate::paging::PagingOps<E> for &mut [E] {
     #[inline] fn write_entry(&mut self, idx: usize, entry: E) -> E { write_entry(self, idx, entry) }
     #[inline] fn get_ref_count(&self, page: u64) -> crate::paging::RefCount { crate::memory::get_ref_count(page) }
     #[inline] fn inc_shared_count(&mut self, page: u64) { crate::memory::inc_shared_count(page); }
-    #[inline] fn release_page(&mut self, page: u64) { crate::memory::release_page_e::<E>(page); }
-    #[inline] fn alloc_page(&mut self) -> u64 { crate::memory::take_page_e::<E>().expect("COW has no supplied backing page") }
+    #[inline] fn release_page(&mut self, page: u64) { crate::memory::release_page_in(*self, page); }
+    #[inline] fn alloc_page(&mut self) -> u64 { crate::memory::take_page_in(*self).expect("COW has no supplied backing page") }
     #[inline] fn copy_to_fresh_page(&mut self, old_phys: u64) -> u64 {
-        let dst = crate::memory::take_page_e::<E>().expect("mapping has no supplied backing page");
+        let dst = crate::memory::take_page_in(*self).expect("mapping has no supplied backing page");
         copy_phys_page_in(self, old_phys, dst);
         dst
     }
@@ -366,12 +343,11 @@ impl<E: Entry> crate::paging::PagingOps<E> for &mut [E] {
         share_and_copy_from_phys(self, old_phys, child_base);
     }
     #[inline] fn free_leaf_slice(&mut self, child_base: usize, epp: usize) {
-        let mut empty: &mut [E] = &mut [];
-        crate::paging::free_leaf_table(&mut self[child_base..child_base + epp], &mut empty);
+        crate::paging::free_leaf_table(child_base, epp, self);
     }
     #[inline] fn invlpg(&mut self, page_idx: usize) { crate::x86::invlpg(page_idx * PAGE_SIZE); }
     #[inline] fn invalidate_tlb(&mut self) { crate::x86::flush_tlb(); }
-    #[inline] fn flush_tlb(&mut self, cpu: &mut CpuPaging) { flush_tlb_pae_root(cpu); }
+    #[inline] fn flush_tlb(&mut self, cpu: &mut CpuPaging) { flush_tlb_for(cpu, self); }
     #[inline] fn write_cr3(&mut self, cr3: u64) { unsafe { crate::x86::write_cr3(cr3 as u32); } }
 }
 
@@ -381,10 +357,10 @@ struct LowPfHw<'a, E: Entry> {
     ownership: arch_abi::page_supply::FrameOwnership,
 }
 impl<E: Entry> arch_abi::backend::SupplyMemOps for LowPfHw<'_, E> {
-    fn read_link(&self, page: u64) -> u64 {
-        let saved = temp_swap_slot::<E>(page);
+    fn read_link(&mut self, page: u64) -> u64 {
+        let saved = temp_swap_in(self.entries, page);
         let next = unsafe { TEMP_PAGE.get().cast::<u64>().read() };
-        let _ = temp_swap_slot::<E>(saved);
+        let _ = temp_swap_in(self.entries, saved);
         next
     }
     fn write_link(&mut self, page: u64, next: u64) {
@@ -448,7 +424,7 @@ impl AddressSpace {
 
 pub(crate) fn fork_current<E: Entry>(cpu: &mut CpuPaging, entries: &mut [E; NUM_PAGES], child_root: &mut AddressSpace) {
     let _paging = PagingGuard::lock();
-    crate::high_paging::fork(cpu, child_root);
+    crate::high_paging::fork(cpu, entries, child_root);
     crate::paging::fork_core(cpu, child_root.user_slots_mut::<E>(), &mut entries.as_mut_slice());
     crate::fixed_pages::clear_ipc_alias_in(entries);
 }
@@ -475,7 +451,7 @@ pub(crate) fn cow_entry<E: Entry>(cpu: &CpuPaging, mut entries: &mut [E], idx: u
 
 pub(crate) fn free_user_pages<E: Entry>(cpu: &mut CpuPaging, entries: &mut [E; NUM_PAGES]) {
     let _paging = PagingGuard::lock();
-    crate::high_paging::clean(cpu);
+    crate::high_paging::clean(cpu, entries);
     crate::fixed_pages::clear_all_aliases_in(entries);
     crate::paging::free_user_core(&mut entries.as_mut_slice());
 }

@@ -356,12 +356,12 @@ fn cow_leaf<E: Entry, H: PagingOps<E>>(slot: &mut E, hw: &mut H) {
 
 /// Drain every present or `NO_ACCESS` entry in a sole-owned leaf PT (`Entry32` or `Entry64`),
 /// clearing each slot and releasing owned frames (never releasing `FOREIGN`).
-pub(crate) fn free_leaf_table<E: Entry, H: PagingOps<E>>(table: &mut [E], hw: &mut H) {
+pub(crate) fn free_leaf_table<E: Entry, H: PagingOps<E>>(child_base: usize, epp: usize, hw: &mut H) {
     let mut j = 0;
-    while j < table.len() {
-        let e = table[j];
+    while j < epp {
+        let e = hw.read_entry(child_base + j);
         if e.present() || e.is_no_access_entry() {
-            table[j] = E::default();
+            let _ = hw.write_entry(child_base + j, E::default());
             if e.owns_frame_entry() {
                 hw.release_page(e.page());
             }
@@ -381,7 +381,7 @@ pub(crate) fn free_leaf_table<E: Entry, H: PagingOps<E>>(table: &mut [E], hw: &m
 pub(crate) trait HighTableOps {
     fn read_root(&self, index: usize) -> Entry64;
     fn write_root(&mut self, index: usize, entry: Entry64);
-    fn read_table(&self, frame: u64, index: usize) -> Entry64;
+    fn read_table(&mut self, frame: u64, index: usize) -> Entry64;
     fn write_table(&mut self, frame: u64, index: usize, entry: Entry64);
     fn alloc_filled_table(&mut self, fill: Entry64) -> Option<u64>;
     fn get_ref_count(&self, frame: u64) -> RefCount;

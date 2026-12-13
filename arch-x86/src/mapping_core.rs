@@ -199,19 +199,21 @@ pub trait LowMappingOps<E: Entry> {
     fn zero_frame(&self) -> PhysicalFrame;
     fn recursive_idx(&self) -> usize;
     fn root_base(&self) -> usize;
-    fn flush_tlb(&mut self);
+    fn flush_tlb(&mut self, entries: &mut [E]);
     fn page_available(&self) -> bool;
     fn cow_slot(&mut self, entries: &mut [E], idx: usize);
     fn inc_shared_count(&mut self, page: u64) -> bool;
-    fn release_page(&mut self, page: u64);
-    fn copy_frame(&mut self, source: PhysicalFrame) -> Result<PhysicalFrame, MappingError>;
+    fn release_page(&mut self, entries: &mut [E], page: u64);
+    fn copy_frame(&mut self, entries: &mut [E], source: PhysicalFrame) -> Result<PhysicalFrame, MappingError>;
     fn high_read_run(
         &mut self,
+        entries: &mut [E],
         page: UserPage,
         maximum: usize,
     ) -> Result<(PageEntry, usize), MappingError>;
     fn high_fill(
         &mut self,
+        entries: &mut [E],
         page: UserPage,
         count: usize,
         entry: PageEntry,
@@ -228,7 +230,7 @@ pub fn replace_mapping_core<E: Entry, H: LowMappingOps<E>>(
 ) {
     let outgoing = entries[idx].swap(incoming);
     if owns_frame_raw(outgoing) {
-        hw.release_page(pte_page_num(outgoing, E::is_pae()));
+        hw.release_page(entries, pte_page_num(outgoing, E::is_pae()));
     }
 }
 
@@ -308,7 +310,7 @@ pub fn prepare_tables_core<E: Entry, H: LowMappingOps<E>>(
                 raw |= USER;
             }
             replace_mapping_core(entries, hw, parent, raw);
-            hw.flush_tlb();
+            hw.flush_tlb(entries);
         }
         let after = entries[parent].load();
         if (after & READ_WRITE) == 0 {
@@ -342,13 +344,13 @@ pub fn replace_low_page_core<E: Entry, H: LowMappingOps<E>>(
 
 /// Read a homogeneous run of at most `maximum` pages starting at `page`.
 pub fn read_run_core<E: Entry, H: LowMappingOps<E>>(
-    entries: &[E],
+    entries: &mut [E],
     hw: &mut H,
     page: UserPage,
     maximum: usize,
 ) -> Result<(PageEntry, usize), MappingError> {
     if page.address() >= HIGH_START {
-        return hw.high_read_run(page, maximum);
+        return hw.high_read_run(entries, page, maximum);
     }
     let entry = read_low_page_core(entries, hw, page)?;
     let per_table: usize = if E::is_pae() { 512 } else { 1024 };
@@ -379,7 +381,7 @@ pub fn replace_page_core<E: Entry, H: LowMappingOps<E>>(
     entry: PageEntry,
 ) -> Result<(), MappingError> {
     if page.address() >= HIGH_START {
-        match hw.high_fill(page, 1, entry) {
+        match hw.high_fill(entries, page, 1, entry) {
             Ok(()) => Ok(()),
             Err(failure) => Err(failure.error),
         }
@@ -411,7 +413,7 @@ pub fn fill_core<E: Entry, H: LowMappingOps<E>>(
         return Ok(());
     }
     if page.address() >= HIGH_START {
-        return hw.high_fill(page, count, entry);
+        return hw.high_fill(entries, page, count, entry);
     }
     let mut completed = 0usize;
     while completed < count {
@@ -449,12 +451,12 @@ pub fn private_alias_core<E: Entry, H: LowMappingOps<E>>(
         PageEntry::CopyOnWrite(m) => m,
         _ => return Ok(()),
     };
-    let frame = hw.copy_frame(mapping.backing.frame())?;
+    let frame = hw.copy_frame(entries, mapping.backing.frame())?;
     mapping.backing = Backing::Owned(frame);
     let entry = PageEntry::Writable(mapping);
     let result = replace_page_core(entries, hw, page, entry);
     // replace_page_core retained the mapping; release our temporary owned ref.
-    hw.release_page(frame.number());
+    hw.release_page(entries, frame.number());
     result
 }
 
@@ -485,11 +487,11 @@ impl<E: Entry, H: LowMappingOps<E>> EditMappings for X86Mappings<'_, E, H> {
     }
 
     fn copy(&mut self, source: PhysicalFrame) -> Result<PhysicalFrame, MappingError> {
-        self.hw.copy_frame(source)
+        self.hw.copy_frame(self.entries, source)
     }
 
     fn release(&mut self, frame: PhysicalFrame) {
-        self.hw.release_page(frame.number());
+        self.hw.release_page(self.entries, frame.number());
     }
 }
 
@@ -520,7 +522,7 @@ impl<E: Entry, H: LowMappingOps<E>> Rearrange for X86Mappings<'_, E, H> {
 
     fn release(&mut self, entry: PageEntry) {
         if let Some(frame) = owned_backing(entry) {
-            self.hw.release_page(frame.number());
+            self.hw.release_page(self.entries, frame.number());
         }
     }
 }

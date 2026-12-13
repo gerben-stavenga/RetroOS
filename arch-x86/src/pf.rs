@@ -49,7 +49,7 @@ pub trait LowPfOps: SupplyMemOps {
 pub trait HighPfOps: SupplyMemOps {
     fn read_root(&self, index: usize) -> u64;
     fn write_root(&mut self, index: usize, raw: u64);
-    fn read_table(&self, frame: u64, index: usize) -> u64;
+    fn read_table(&mut self, frame: u64, index: usize) -> u64;
     fn write_table(&mut self, frame: u64, index: usize, raw: u64);
     fn fill_table(&mut self, frame: u64, fill: u64);
     fn copy_phys_page(&mut self, src_page: u64, dst_page: u64);

@@ -279,7 +279,7 @@ fn install<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E; paging::NUM_
 
 /// A reserve page holding `contents`, written through the temporary window.
 fn fresh_frame<E: Entry>(entries: &mut [E], contents: &[u8; PAGE_SIZE]) -> PhysicalFrame {
-    let frame = crate::memory::take_page_e::<E>().expect("fault reserve covers the fixed pages");
+    let frame = crate::memory::take_page_in(entries).expect("fault reserve covers the fixed pages");
     let saved = paging::temp_swap_in(entries, frame);
     unsafe { core::ptr::copy_nonoverlapping(contents.as_ptr(), paging::TEMP_PAGE.get().cast::<u8>(), PAGE_SIZE); }
     let _ = paging::temp_swap_in(entries, saved);

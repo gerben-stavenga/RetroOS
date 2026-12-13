@@ -166,7 +166,7 @@ pub(crate) fn arch_dispatch<E: paging::Entry>(core: &mut crate::core_state::Core
         arch_call::ENSURE_IPC => crate::fixed_pages::ensure_ipc(cpu, entries),
         arch_call::SUPPLY_PAGES => {
             let req = unsafe { &mut *(regs.rdx as u32 as *mut (arch_abi::page_supply::PageInput, usize)) };
-            let (needed, unused) = crate::memory::supply_pages_e::<E>(core::mem::take(&mut req.0));
+            let (needed, unused) = crate::memory::supply_pages_in(entries, core::mem::take(&mut req.0));
             req.0 = unused;
             req.1 = needed;
         }
