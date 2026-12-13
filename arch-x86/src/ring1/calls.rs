@@ -248,11 +248,3 @@ pub fn copy_to_physical(physical: u64, source: &[u8]) -> bool {
         result: 0,
     }) != 0
 }
-
-pub fn read_physical_frame(page: u64, offset: usize, bytes: &mut [u8]) {
-    assert!(copy_from_physical(page * 4096 + offset as u64, bytes));
-}
-
-pub fn write_physical_frame(page: u64, offset: usize, bytes: &[u8]) {
-    assert!(copy_to_physical(page * 4096 + offset as u64, bytes));
-}

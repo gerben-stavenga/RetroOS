@@ -41,7 +41,7 @@ struct Ring1SupplyOps(FrameOwnership);
 impl SupplyMemOps for Ring1SupplyOps {
     fn read_link(&mut self, page: u64) -> u64 {
         let mut bytes = [0; 8];
-        crate::calls::read_physical_frame(page, 0, &mut bytes);
+        assert!(crate::calls::copy_from_physical(page * 4096, &mut bytes));
         u64::from_ne_bytes(bytes)
     }
 

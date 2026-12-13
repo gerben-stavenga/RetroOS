@@ -1045,7 +1045,7 @@ pub(crate) fn framebuffer_map_policy() -> FramebufferMapPolicy {
 pub(crate) fn read_physical_frame(page: u64, offset: usize, bytes: &mut [u8]) {
     assert!(offset <= crate::PAGE_SIZE && bytes.len() <= crate::PAGE_SIZE - offset);
     #[cfg(target_arch = "x86")]
-    crate::arch::read_physical_frame(page, offset, bytes);
+    assert!(crate::arch::copy_from_physical(page * crate::PAGE_SIZE as u64 + offset as u64, bytes));
     #[cfg(not(target_arch = "x86"))]
     unsafe {
         core::ptr::copy_nonoverlapping(
@@ -1058,7 +1058,7 @@ pub(crate) fn read_physical_frame(page: u64, offset: usize, bytes: &mut [u8]) {
 pub(crate) fn write_physical_frame(page: u64, offset: usize, bytes: &[u8]) {
     assert!(offset <= crate::PAGE_SIZE && bytes.len() <= crate::PAGE_SIZE - offset);
     #[cfg(target_arch = "x86")]
-    crate::arch::write_physical_frame(page, offset, bytes);
+    assert!(crate::arch::copy_to_physical(page * crate::PAGE_SIZE as u64 + offset as u64, bytes));
     #[cfg(not(target_arch = "x86"))]
     unsafe {
         core::ptr::copy_nonoverlapping(
