@@ -211,21 +211,12 @@ macro_rules! with_entries {
     };
 }
 
-/// Store first so a COW fault on a recursively mapped table keeps the outgoing frame alive.
 #[inline]
 #[must_use]
-pub(crate) fn replace_entry<E: Entry>(slot: &mut E, incoming: E) -> E {
-    let address = slot as *mut E as usize;
-    // Live 64-bit PAE PTEs must publish atomically so another core's walker never sees a torn half.
-    let outgoing = if E::is_pae() && (PAGE_TABLE_BASE..KERNEL_BASE).contains(&address) {
-        E::from_raw(slot.swap(incoming.raw()))
-    } else {
-        core::mem::replace(slot, incoming)
-    };
-    let (root_va, first) = if E::is_pae() { (0xc060_3000usize, 5) } else { (0xc030_0000usize, 769) };
-    if (root_va + first * core::mem::size_of::<E>()..root_va + PAGE_SIZE).contains(&address) {
-        let index = (address - root_va) / core::mem::size_of::<E>();
-        unsafe { publish_kernel_root(index, incoming); }
+pub(crate) fn write_entry<E: Entry>(entries: &mut [E], idx: usize, incoming: E) -> E {
+    let (outgoing, root_slot) = crate::paging::write_live_entry(entries, idx, incoming);
+    if let Some(slot) = root_slot {
+        unsafe { publish_kernel_root(slot, incoming); }
     }
     outgoing
 }
@@ -235,7 +226,7 @@ pub(crate) fn kernel_leaf<E: Entry>(vpage: usize, raw: u64) -> crate::paging::Ke
 }
 #[inline]
 pub(crate) fn write_kernel<E: Entry>(entries: &mut [E], write: crate::paging::KernelWrite<E>) -> E {
-    replace_entry(&mut entries[write.index()], write.entry())
+    write_entry(entries, write.index(), write.entry())
 }
 
 fn physical_page_for(cpu: &CpuPaging, vaddr: usize) -> u64 {
@@ -310,7 +301,7 @@ pub(crate) fn ensure_trampoline_mapped() -> u64 {
             let root = cpu.root_base();
             let saved = e[root].0;
             let table = unsafe { &*KERNEL_PAGES.load(Ordering::Acquire).cast::<PaePages>() };
-            let _ = replace_entry(&mut e[root], Entry64::new(boot_phys_page(&table.trampoline_pd.0), true, false));
+            let _ = write_entry(e, root, Entry64::new(boot_phys_page(&table.trampoline_pd.0), true, false));
             sync_hw_pdpt(cpu);
             // PAE caches all 4 PDPTEs on MOV CR3; invlpg cannot publish a new PDPT[0].
             crate::x86::flush_tlb();
@@ -323,7 +314,7 @@ pub(crate) fn clear_trampoline(saved: u64) {
     with_cpu(|cpu| {
         if let Entries::E64(e) = entries(cpu) {
             let root = cpu.root_base();
-            let _ = replace_entry(&mut e[root], Entry64(saved));
+            let _ = write_entry(e, root, Entry64(saved));
             sync_hw_pdpt(cpu);
         }
         crate::x86::flush_tlb();
@@ -377,7 +368,7 @@ fn share_and_copy_from_phys<E: Entry>(dst: &mut [E], old_phys: u64, child_base: 
 
 impl<E: Entry> crate::paging::PagingOps<E> for &mut [E] {
     #[inline] fn read_entry(&self, idx: usize) -> E { self[idx] }
-    #[inline] fn write_entry(&mut self, idx: usize, entry: E) -> E { replace_entry(&mut self[idx], entry) }
+    #[inline] fn write_entry(&mut self, idx: usize, entry: E) -> E { write_entry(self, idx, entry) }
     #[inline] fn get_ref_count(&self, page: u64) -> crate::paging::RefCount { crate::memory::get_ref_count(page) }
     #[inline] fn inc_shared_count(&mut self, page: u64) { crate::memory::inc_shared_count(page); }
     #[inline] fn release_page(&mut self, page: u64) { crate::memory::release_page(page); }
@@ -417,7 +408,7 @@ impl<E: Entry> arch_abi::backend::SupplyMemOps for LowPfHw<'_, E> {
 }
 impl<E: Entry> crate::pf::LowPfOps for LowPfHw<'_, E> {
     fn read_entry(&self, idx: usize) -> u64 { self.entries[idx].raw() }
-    fn write_entry(&mut self, idx: usize, raw: u64) -> u64 { replace_entry(&mut self.entries[idx], E::from_raw(raw)).raw() }
+    fn write_entry(&mut self, idx: usize, raw: u64) -> u64 { write_entry(self.entries, idx, E::from_raw(raw)).raw() }
     fn get_ref_count(&self, page: u64) -> crate::memory::RefCount { unsafe { self.supply_ops.0.references(page) } }
     fn copy_phys_page(&mut self, src_page: u64, dst_page: u64) { copy_phys_page_in(self.entries, src_page, dst_page); }
     fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize) {
@@ -447,7 +438,7 @@ impl AddressSpace {
                     let pml4_page = e[cpu.root_base() + 4].page();
                     unsafe {
                         crate::paging::swap_user_root_core(&mut self.e64[..3], e);
-                        let _ = replace_entry(&mut self.e64[3], Entry64(pml4_page * PAGE_SIZE as u64));
+                        self.e64[3] = Entry64(pml4_page * PAGE_SIZE as u64);
                     }
                 }
             }

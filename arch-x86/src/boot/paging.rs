@@ -107,11 +107,11 @@ fn setup_long_mode_tables_for(cpu: &mut CpuPaging) {
     let pdpt_phys = current_root_phys(cpu);
     let pml4_phys = physical_page_for(cpu, PML4.get() as usize);
 
-    unsafe { let _ = replace_entry(&mut (&mut *PML4.get())[0], Entry64::new(pdpt_phys >> 12, true, true)); }
+    unsafe { (&mut *PML4.get())[0] = Entry64::new(pdpt_phys >> 12, true, true); }
 
     if let Entries::E64(e) = entries(cpu) {
         let root = cpu.root_base();
-        let _ = replace_entry(&mut e[root + 4], Entry64::new(pml4_phys, true, false));
+        let _ = write_entry(e, root + 4, Entry64::new(pml4_phys, true, false));
     }
 }
 
@@ -154,7 +154,7 @@ pub fn init_secondary() {
 /// Remove identity mapping (call after switching to virtual addresses).
 /// Clears the first root entry (PD[0] for legacy, PDPT[0] for PAE).
 fn remove_identity_mapping<E: Entry>(cpu: &mut CpuPaging, entries: &mut [E]) {
-    let _ = replace_entry(&mut entries[cpu.root_base()], E::default());
+    let _ = write_entry(entries, cpu.root_base(), E::default());
     sync_hw_pdpt(cpu);
     crate::x86::flush_tlb();
 }
@@ -244,7 +244,7 @@ pub(crate) fn enable_legacy(scratch: &mut PageTable32, kernel_phys: usize, kerne
     let bsp = crate::current_core_id() == 0;
     if bsp { unsafe { allocate_kernel_pages(core::alloc::Layout::new::<LegacyPages>()); } }
     for i in 0..1024 {
-        let _ = replace_entry(&mut scratch[i], Entry32::new(i as u64, true, false));
+        scratch[i] = Entry32::new(i as u64, true, false);
     }
 
     if bsp {
@@ -254,26 +254,26 @@ pub(crate) fn enable_legacy(scratch: &mut PageTable32, kernel_phys: usize, kerne
             if (0xA0..0xC0).contains(&i) {
                 e.set_raw(e.raw() | flags::CACHE_DISABLE);
             }
-            let _ = replace_entry(&mut kpages.pt_kernel[512 + i], e);
+            kpages.pt_kernel[512 + i] = e;
         }
 
         for i in 0..kernel_pages.min(256 + 1024) {
             let e = Entry32::new((kernel_phys / PAGE_SIZE + i) as u64, true, false);
             if i < 256 {
-                let _ = replace_entry(&mut kpages.pt_kernel[768 + i], e);
+                kpages.pt_kernel[768 + i] = e;
             } else {
-                let _ = replace_entry(&mut kpages.pt_kernel2[i - 256], e);
+                kpages.pt_kernel2[i - 256] = e;
             }
         }
     }
     let kpages = unsafe { &*KERNEL_PAGES.load(core::sync::atomic::Ordering::Acquire).cast::<LegacyPages>() };
 
-    let _ = replace_entry(&mut root[0], Entry32::new(boot_phys_page(&scratch.0), true, false));
+    root[0] = Entry32::new(boot_phys_page(&scratch.0), true, false);
     let pd_page = boot_phys_page(&root.0);
-    let _ = replace_entry(&mut root[768], Entry32::new(pd_page, true, false));
-    let _ = replace_entry(&mut root[770], Entry32::new(boot_phys_page(&kpages.pt_kernel.0), true, false));
-    let _ = replace_entry(&mut root[771], Entry32::new(boot_phys_page(&kpages.pt_kernel2.0), true, false));
-    let _ = replace_entry(&mut root[1023], Entry32::new(boot_phys_page(&kpages.pt_top.0), true, false));
+    root[768] = Entry32::new(pd_page, true, false);
+    root[770] = Entry32::new(boot_phys_page(&kpages.pt_kernel.0), true, false);
+    root[771] = Entry32::new(boot_phys_page(&kpages.pt_kernel2.0), true, false);
+    root[1023] = Entry32::new(boot_phys_page(&kpages.pt_top.0), true, false);
 
     with_cpu(|cpu| unsafe {
         register_root::<Entry32>(cpu);
@@ -293,11 +293,11 @@ pub(crate) fn enable_pae(scratch: &mut PageTable64, kernel_phys: usize, kernel_p
         unsafe extern "fastcall" { fn toggle_prot_compat(new_cr3: u32); }
         let page = (toggle_prot_compat as *const () as usize - KERNEL_BASE + kernel_phys) / PAGE_SIZE;
         assert!(page + 1 < 512);
-        let _ = replace_entry(&mut kpages.trampoline_pt[page], Entry64::new(page as u64, true, false));
-        let _ = replace_entry(&mut kpages.trampoline_pt[page + 1], Entry64::new(page as u64 + 1, true, false));
-        let _ = replace_entry(&mut kpages.trampoline_pd[0], Entry64::new(boot_phys_page(&kpages.trampoline_pt.0), true, false));
+        kpages.trampoline_pt[page] = Entry64::new(page as u64, true, false);
+        kpages.trampoline_pt[page + 1] = Entry64::new(page as u64 + 1, true, false);
+        kpages.trampoline_pd[0] = Entry64::new(boot_phys_page(&kpages.trampoline_pt.0), true, false);
         for i in 0..512 {
-            let _ = replace_entry(&mut kpages.pt_pml4[i], Entry64::new((512 + i) as u64, true, false));
+            kpages.pt_pml4[i] = Entry64::new((512 + i) as u64, true, false);
         }
 
         for i in 0..256 {
@@ -305,35 +305,35 @@ pub(crate) fn enable_pae(scratch: &mut PageTable64, kernel_phys: usize, kernel_p
             if (0xA0..0xC0).contains(&i) {
                 e.set_raw(e.raw() | flags::CACHE_DISABLE);
             }
-            let _ = replace_entry(&mut kpages.pt_kernel[i], e);
+            kpages.pt_kernel[i] = e;
         }
 
         for i in 0..kernel_pages.min(256 + 1024) {
             let e = Entry64::new((kernel_phys / PAGE_SIZE + i) as u64, true, false);
             if i < 256 {
-                let _ = replace_entry(&mut kpages.pt_kernel[256 + i], e);
+                kpages.pt_kernel[256 + i] = e;
             } else if i < 256 + 512 {
-                let _ = replace_entry(&mut kpages.pt_kernel2[i - 256], e);
+                kpages.pt_kernel2[i - 256] = e;
             } else {
-                let _ = replace_entry(&mut kpages.pt_kernel3[i - 256 - 512], e);
+                kpages.pt_kernel3[i - 256 - 512] = e;
             }
         }
     }
     let kpages = unsafe { &*KERNEL_PAGES.load(core::sync::atomic::Ordering::Acquire).cast::<PaePages>() };
     let scratch_page = boot_phys_page(&scratch.0);
-    let _ = replace_entry(&mut scratch[0], Entry64::new(scratch_page, true, false));
-    let _ = replace_entry(&mut scratch[1], Entry64::new(boot_phys_page(&kpages.pt_pml4.0), true, false));
+    scratch[0] = Entry64::new(scratch_page, true, false);
+    scratch[1] = Entry64::new(boot_phys_page(&kpages.pt_pml4.0), true, false);
     for i in 2..512 {
-        let _ = replace_entry(&mut scratch[i], Entry64::new(i as u64, true, false));
+        scratch[i] = Entry64::new(i as u64, true, false);
     }
-    let _ = replace_entry(&mut root[0], Entry64::new(boot_phys_page(&scratch.0), true, false));
+    root[0] = Entry64::new(boot_phys_page(&scratch.0), true, false);
     let pdpt_page = boot_phys_page(&root.0);
-    let _ = replace_entry(&mut root[3], Entry64::new(pdpt_page, true, false));
-    let _ = replace_entry(&mut root[4], Entry64::new(boot_phys_page(&kpages.pt_pml4.0), true, false));
-    let _ = replace_entry(&mut root[5], Entry64::new(boot_phys_page(&kpages.pt_kernel.0), true, false));
-    let _ = replace_entry(&mut root[6], Entry64::new(boot_phys_page(&kpages.pt_kernel2.0), true, false));
-    let _ = replace_entry(&mut root[7], Entry64::new(boot_phys_page(&kpages.pt_kernel3.0), true, false));
-    let _ = replace_entry(&mut root[511], Entry64::new(boot_phys_page(&kpages.pt_top.0), true, false));
+    root[3] = Entry64::new(pdpt_page, true, false);
+    root[4] = Entry64::new(boot_phys_page(&kpages.pt_pml4.0), true, false);
+    root[5] = Entry64::new(boot_phys_page(&kpages.pt_kernel.0), true, false);
+    root[6] = Entry64::new(boot_phys_page(&kpages.pt_kernel2.0), true, false);
+    root[7] = Entry64::new(boot_phys_page(&kpages.pt_kernel3.0), true, false);
+    root[511] = Entry64::new(boot_phys_page(&kpages.pt_top.0), true, false);
 
     with_cpu(|cpu| {
         unsafe { register_root::<Entry64>(cpu); }

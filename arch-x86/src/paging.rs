@@ -865,6 +865,29 @@ pub(crate) fn fork_core<E: Entry, H: PagingOps<E>>(cpu: &mut CpuPaging, dst: &mu
     hw.flush_tlb(cpu);
 }
 
+/// If `idx` addresses a kernel-half root slot (`PD[769..1024]` or `PDPT[5..512]`),
+/// returns its root-table slot index for cross-core `KERNEL_ROOT` publication.
+#[inline]
+pub(crate) fn kernel_root_slot<E: Entry>(idx: usize) -> Option<usize> {
+    let (levels, first) = if E::is_pae() { (3, 5) } else { (2, 769) };
+    let epp = E::epp();
+    let root_base = root_base_for_mode(levels, epp);
+    if idx >= root_base + first && idx < root_base + epp {
+        Some(idx - root_base)
+    } else {
+        None
+    }
+}
+
+/// Atomically replace `entries[idx]` with `incoming`, returning `(outgoing, kernel_root_slot)`.
+/// Store first so a COW fault on a recursively mapped table keeps the outgoing frame alive.
+#[inline]
+#[must_use]
+pub(crate) fn write_live_entry<E: Entry>(entries: &mut [E], idx: usize, incoming: E) -> (E, Option<usize>) {
+    let outgoing = E::from_raw(entries[idx].swap(incoming.raw()));
+    (outgoing, kernel_root_slot::<E>(idx))
+}
+
 fn replace_mapping_low<E: Entry, H: PagingOps<E>>(hw: &mut H, idx: usize, incoming: E) {
     let outgoing = hw.write_entry(idx, incoming);
     if outgoing.owns_frame_entry() {
