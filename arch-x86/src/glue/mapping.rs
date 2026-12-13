@@ -54,8 +54,8 @@ pub unsafe fn invoke<T>(call: u64, arguments: &mut T) {
     unsafe { crate::calls::trap(call as u32, arguments as *mut T as u32, 0, 0, 0); }
 }
 
-fn zero_frame<E: Entry>(cpu: &paging::CpuPaging<E>) -> PhysicalFrame {
-    PhysicalFrame::new(paging::physical_page_in(cpu, &crate::ZERO_PAGE as *const _ as usize)).unwrap()
+fn zero_frame<E: Entry>(entries: &[E; paging::NUM_PAGES]) -> PhysicalFrame {
+    PhysicalFrame::new(paging::physical_page_in(entries, &crate::ZERO_PAGE as *const _ as usize)).unwrap()
 }
 
 #[inline(never)]
@@ -72,12 +72,12 @@ fn copy_frame<E: Entry>(source: PhysicalFrame) -> Result<PhysicalFrame, MappingE
 }
 
 /// Zero-sized live hardware hooks (non-table operations only), generic over `E: Entry`.
-struct LiveHw<'a, E> {
-    cpu: &'a mut paging::CpuPaging<E>,
+struct LiveHw<'a> {
+    cpu: &'a mut paging::CpuPaging,
     zero: PhysicalFrame,
 }
 
-impl<E: Entry> LowMappingOps<E> for LiveHw<'_, E> {
+impl<E: Entry> LowMappingOps<E> for LiveHw<'_> {
     fn is_pae_mode(&self) -> bool { self.cpu.mode == paging::CpuMode::Pae }
     fn nx_enabled(&self) -> bool { self.cpu.nx_enabled }
     fn phys_limit(&self) -> u64 { crate::memory::physical_page_limit_for(self.cpu) }
@@ -100,17 +100,16 @@ impl<E: Entry> LowMappingOps<E> for LiveHw<'_, E> {
     }
 }
 
-pub(crate) fn read_run<E: Entry>(cpu: &mut paging::CpuPaging<E>, page: UserPage, maximum: usize) -> Result<(PageEntry, usize), MappingError> {
-    let zero = zero_frame(cpu);
-    let (raw_cpu, entries) = cpu.split_mut();
-    read_run_core(entries, &mut LiveHw { cpu: raw_cpu, zero }, page, maximum)
+pub(crate) fn read_run<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E; paging::NUM_PAGES], page: UserPage, maximum: usize) -> Result<(PageEntry, usize), MappingError> {
+    let zero = zero_frame(entries);
+    read_run_core(entries, &mut LiveHw { cpu, zero }, page, maximum)
 }
 
 pub(crate) fn decode<E: Entry>(zero: PhysicalFrame, entry: E, inherited_cow: bool) -> Result<PageEntry, MappingError> {
     decode_pte_raw(entry.raw(), E::is_pae(), inherited_cow, zero)
 }
 
-pub(crate) fn encode<E: Entry>(cpu: &paging::CpuPaging<E>, page: UserPage, entry: PageEntry) -> Result<E, MappingError> {
+pub(crate) fn encode<E: Entry>(cpu: &paging::CpuPaging, page: UserPage, entry: PageEntry) -> Result<E, MappingError> {
     let raw = encode_pte_raw(
         page,
         entry,
@@ -123,16 +122,14 @@ pub(crate) fn encode<E: Entry>(cpu: &paging::CpuPaging<E>, page: UserPage, entry
     Ok(e)
 }
 
-pub(crate) fn prepare_tables<E: Entry>(cpu: &mut paging::CpuPaging<E>, index: usize) -> Result<(), MappingError> {
-    let zero = zero_frame(cpu);
-    let (raw_cpu, entries) = cpu.split_mut();
-    prepare_tables_core(entries, &mut LiveHw { cpu: raw_cpu, zero }, index)
+pub(crate) fn prepare_tables<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E; paging::NUM_PAGES], index: usize) -> Result<(), MappingError> {
+    let zero = zero_frame(entries);
+    prepare_tables_core(entries, &mut LiveHw { cpu, zero }, index)
 }
 
-pub(crate) fn replace_mapping_in<E: Entry>(cpu: &mut paging::CpuPaging<E>, index: usize, raw: u64) {
-    let zero = zero_frame(cpu);
-    let (raw_cpu, entries) = cpu.split_mut();
-    crate::mapping_core::replace_mapping_core(entries, &mut LiveHw { cpu: raw_cpu, zero }, index, raw);
+pub(crate) fn replace_mapping_in<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E; paging::NUM_PAGES], index: usize, raw: u64) {
+    let zero = zero_frame(entries);
+    crate::mapping_core::replace_mapping_core(entries, &mut LiveHw { cpu, zero }, index, raw);
 }
 
 fn batch(
@@ -148,91 +145,76 @@ fn batch(
     Ok(())
 }
 
-pub(crate) fn read_mappings<E: Entry>(cpu: &mut paging::CpuPaging<E>, arguments: &mut Read<'_>) {
+pub(crate) fn read_mappings<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E; paging::NUM_PAGES], arguments: &mut Read<'_>) {
     let _paging = paging::PagingGuard::lock();
     arguments.result = batch(arguments.page, arguments.entries.len(), |page, index| {
-        arguments.entries[index] = read_run(cpu, page, 1)?.0;
+        arguments.entries[index] = read_run(cpu, entries, page, 1)?.0;
         Ok(())
     });
 }
 
-pub(crate) fn replace_mappings<E: Entry>(cpu: &mut paging::CpuPaging<E>, arguments: &mut Replace<'_>) {
+pub(crate) fn replace_mappings<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E; paging::NUM_PAGES], arguments: &mut Replace<'_>) {
     arch_abi::landing::assert_not_fixed(arguments.page, arguments.entries.len());
     let _paging = paging::PagingGuard::lock();
-    let zero = zero_frame(cpu);
-    {
-        let (raw_cpu, entries) = cpu.split_mut();
-        let mut hw = LiveHw { cpu: raw_cpu, zero };
-        arguments.result = batch(arguments.page, arguments.entries.len(), |page, index| {
-            replace_page_core(entries, &mut hw, page, arguments.entries[index])
-        });
-    }
+    let zero = zero_frame(entries);
+    let mut hw = LiveHw { cpu, zero };
+    arguments.result = batch(arguments.page, arguments.entries.len(), |page, index| {
+        replace_page_core(entries, &mut hw, page, arguments.entries[index])
+    });
     // Invalidate successful prefixes even when a later replacement failed.
-    paging::flush_tlb_for(cpu);
+    paging::flush_tlb_for(hw.cpu, entries);
 }
 
-pub(crate) fn fill_mappings<E: Entry>(cpu: &mut paging::CpuPaging<E>, arguments: &mut Fill) {
+pub(crate) fn fill_mappings<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E; paging::NUM_PAGES], arguments: &mut Fill) {
     arch_abi::landing::assert_not_fixed(arguments.page, arguments.count);
     let _paging = paging::PagingGuard::lock();
-    let zero = zero_frame(cpu);
-    {
-        let (raw_cpu, entries) = cpu.split_mut();
-        arguments.result = fill_core(entries, &mut LiveHw { cpu: raw_cpu, zero }, arguments.page, arguments.count, arguments.entry);
-    }
-    paging::flush_tlb_for(cpu);
+    let zero = zero_frame(entries);
+    arguments.result = fill_core(entries, &mut LiveHw { cpu, zero }, arguments.page, arguments.count, arguments.entry);
+    paging::flush_tlb_for(cpu, entries);
 }
 
-pub(crate) fn edit_mappings<E: Entry>(cpu: &mut paging::CpuPaging<E>, arguments: &mut Edit) {
+pub(crate) fn edit_mappings<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E; paging::NUM_PAGES], arguments: &mut Edit) {
     arch_abi::landing::assert_not_fixed(arguments.page, arguments.count);
     let _paging = paging::PagingGuard::lock();
-    let zero = zero_frame(cpu);
+    let zero = zero_frame(entries);
     let zero_frame_num = mapping_core::zero_mapping_with(zero).backing.frame();
-    {
-        let (raw_cpu, entries) = cpu.split_mut();
-        let mut m = X86Mappings { entries, hw: LiveHw { cpu: raw_cpu, zero } };
-        arguments.result = arch_abi::backend::edit_range(&mut m, arguments.page, arguments.count, arguments.operation, zero_frame_num);
-    }
-    paging::flush_tlb_for(cpu);
+    let mut m = X86Mappings { entries: entries.as_mut_slice(), hw: LiveHw { cpu, zero } };
+    arguments.result = arch_abi::backend::edit_range(&mut m, arguments.page, arguments.count, arguments.operation, zero_frame_num);
+    paging::flush_tlb_for(m.hw.cpu, entries);
 }
 
-pub(crate) fn read_mapping_run<E: Entry>(cpu: &mut paging::CpuPaging<E>, arguments: &mut ReadRun) {
+pub(crate) fn read_mapping_run<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E; paging::NUM_PAGES], arguments: &mut ReadRun) {
     let _paging = paging::PagingGuard::lock();
     arguments.result = if arguments.maximum == 0 {
         Err(MappingError::InvalidAddress)
     } else {
         arguments.page.offset(arguments.maximum - 1)
-            .and_then(|_| read_run(cpu, arguments.page, arguments.maximum))
+            .and_then(|_| read_run(cpu, entries, arguments.page, arguments.maximum))
     };
 }
 
-pub(crate) fn rearrange_mappings<E: Entry>(cpu: &mut paging::CpuPaging<E>, args: &mut Rearrange) {
+pub(crate) fn rearrange_mappings<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E; paging::NUM_PAGES], args: &mut Rearrange) {
     arch_abi::landing::assert_not_fixed(args.a, args.count);
     arch_abi::landing::assert_not_fixed(args.b, args.count);
     let _paging = paging::PagingGuard::lock();
-    let zero = zero_frame(cpu);
-    {
-        let (raw_cpu, entries) = cpu.split_mut();
-        let mut m = X86Mappings { entries, hw: LiveHw { cpu: raw_cpu, zero } };
-        args.result = arch_abi::backend::rearrange(&mut m, args.a, args.b, args.count, args.swap);
-    }
-    paging::flush_tlb_for(cpu);
+    let zero = zero_frame(entries);
+    let mut m = X86Mappings { entries: entries.as_mut_slice(), hw: LiveHw { cpu, zero } };
+    args.result = arch_abi::backend::rearrange(&mut m, args.a, args.b, args.count, args.swap);
+    paging::flush_tlb_for(m.hw.cpu, entries);
 }
 
 /// Resolve a user buffer without touching its virtual address. Reads need no
 /// materialized tables; writes explicitly privatize tables and COW backing.
-pub(crate) fn resolve<E: Entry>(cpu: &mut paging::CpuPaging<E>, address: u64, write: bool) -> Option<u64> {
+pub(crate) fn resolve<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E; paging::NUM_PAGES], address: u64, write: bool) -> Option<u64> {
     let page = UserPage::new(address & !4095).ok()?;
     if (arch_abi::landing::FIXED_FIRST..arch_abi::landing::FIXED_END).contains(&page.address())
-        && crate::fixed_pages::ensure_in(cpu)
+        && crate::fixed_pages::ensure_in(cpu, entries)
     {
-        paging::flush_tlb_for(cpu);
+        paging::flush_tlb_for(cpu, entries);
     }
-    let zero = zero_frame(cpu);
-    let entry = {
-        let (raw_cpu, entries) = cpu.split_mut();
-        let hw = LiveHw { cpu: raw_cpu, zero };
-        read_low_page_core(entries, &hw, page).ok()?
-    };
+    let zero = zero_frame(entries);
+    let mut hw = LiveHw { cpu, zero };
+    let entry = read_low_page_core(entries, &hw, page).ok()?;
     let mapping = match entry {
         PageEntry::ReadOnly(m) if !write => m,
         PageEntry::Writable(m) | PageEntry::CopyOnWrite(m) => m,
@@ -240,15 +222,12 @@ pub(crate) fn resolve<E: Entry>(cpu: &mut paging::CpuPaging<E>, address: u64, wr
     };
     if !write { return Some(mapping.backing.frame().number()); }
     let index = page.address() as usize / 4096;
-    prepare_tables(cpu, index)
+    prepare_tables_core(entries, &mut hw, index)
         .expect("guest copy has insufficient supplied table pages");
-    if cpu.entries()[index].raw() == 0 {
-        let incoming = encode::<E>(cpu, page, PageEntry::CopyOnWrite(mapping)).unwrap();
-        replace_mapping_in(cpu, index, incoming.raw());
+    if entries[index].raw() == 0 {
+        let incoming = encode::<E>(hw.cpu, page, PageEntry::CopyOnWrite(mapping)).unwrap();
+        replace_mapping_in(hw.cpu, entries, index, incoming.raw());
     }
-    if !cpu.entries()[index].hw_writable() {
-        let (raw_cpu, entries) = cpu.split_mut();
-        paging::cow_entry(raw_cpu, entries, index);
-    }
-    Some(cpu.entries()[index].page())
+    if !entries[index].hw_writable() { paging::cow_entry(hw.cpu, entries, index); }
+    Some(entries[index].page())
 }

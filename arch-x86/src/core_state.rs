@@ -9,16 +9,15 @@ use arch_abi::Regs;
 use crate::glue::x86::FxState;
 use crate::paging::CpuPaging;
 
-#[repr(C)]
-pub(crate) struct CoreState<E = ()> {
-    pub(crate) paging: CpuPaging<E>,
+pub(crate) struct CoreState {
+    pub(crate) paging: CpuPaging,
     pub(crate) ring1_regs: Regs,
     pub(crate) user_pf_handler: Option<(u32, u32, u32, u32, u32, u32)>,
     pub(crate) apic_id: Option<u32>,
     pub(crate) clean_fx: FxState,
 }
 
-impl<E> CoreState<E> {
+impl CoreState {
     pub(crate) const fn new() -> Self {
         Self {
             paging: CpuPaging::new(),

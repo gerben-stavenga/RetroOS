@@ -578,7 +578,7 @@ unsafe extern "fastcall" {
 /// Preserve the caller's interrupt state across the entire transition.
 ///
 /// Safety: Requires trampoline copied to 0xF000 and identity-mapped.
-pub(crate) fn toggle_mode<E>(cpu: &mut crate::glue::paging::CpuPaging<E>, new_cr3: u32) {
+pub(crate) fn toggle_mode(cpu: &mut crate::glue::paging::CpuPaging, new_cr3: u32) {
     let restore_if = x86::interrupts_enabled();
     x86::cli();
     unsafe { toggle_prot_compat(new_cr3); }

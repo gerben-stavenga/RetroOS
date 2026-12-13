@@ -133,7 +133,7 @@ impl FxState {
 
     /// Save the live FPU/SSE state into this area.
     #[inline]
-    pub(crate) fn save_for<E>(&mut self, cpu: &crate::glue::paging::CpuPaging<E>) {
+    pub(crate) fn save_for(&mut self, cpu: &crate::glue::paging::CpuPaging) {
         unsafe {
             if cpu.mode == crate::glue::paging::CpuMode::Compat {
                 // Compatibility-mode FXSAVE omits XMM8..15 even when the
@@ -153,7 +153,7 @@ impl FxState {
 
     /// Restore the FPU/SSE state from this area.
     #[inline]
-    pub(crate) fn restore_for<E>(&self, cpu: &crate::glue::paging::CpuPaging<E>) {
+    pub(crate) fn restore_for(&self, cpu: &crate::glue::paging::CpuPaging) {
         unsafe {
             if cpu.mode == crate::glue::paging::CpuMode::Compat {
                 restore_fx_long_mode(self);
@@ -237,7 +237,7 @@ pub(crate) fn read_cr2() -> u32 {
 }
 
 /// Full fault address, including while Rust runs in compatibility mode.
-pub(crate) fn read_cr2_full_for<E>(cpu: &crate::glue::paging::CpuPaging<E>) -> u64 {
+pub(crate) fn read_cr2_full_for(cpu: &crate::glue::paging::CpuPaging) -> u64 {
     unsafe extern "C" { fn read_cr2_long_mode() -> u64; }
     if cpu.mode == crate::glue::paging::CpuMode::Compat {
         unsafe { read_cr2_long_mode() }

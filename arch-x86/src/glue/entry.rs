@@ -186,11 +186,11 @@ use super::{CallOutcome, StackFrame};
 use arch_abi::Regs;
 use arch_abi::eflags::{IF_FLAG, TF_FLAG, NT_FLAG, VM_FLAG};
 use crate::core_state::CoreState;
-use crate::glue::{self, CoreMut, descriptors, paging, x86};
+use crate::glue::{descriptors, paging::{self, Entry32, Entry64, NUM_PAGES, PAGE_TABLE_BASE}, x86};
 use crate::trap::{self, EntryHw, Privilege};
 use crate::traps::return_to_kernel;
 use crate::traps::{arch_call, handle_ring0, isr_handler_ring1, guest_trap, Outcome};
-fn toggle_mode_if_needed<E: paging::Entry>(cpu: &mut paging::CpuPaging<E>, regs: &Regs, is_long: bool) -> bool {
+fn toggle_mode_if_needed<E: paging::Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E; NUM_PAGES], regs: &Regs, is_long: bool) -> bool {
     let current = cpu.mode;
     debug_assert_eq!(
         is_long,
@@ -204,11 +204,11 @@ fn toggle_mode_if_needed<E: paging::Entry>(cpu: &mut paging::CpuPaging<E>, regs:
     if !decision.need_toggle {
         return decision.to_64;
     }
-    paging::flush_tlb_for(cpu);
-    let saved = paging::ensure_trampoline_mapped(cpu);
-    let new_cr3 = paging::toggle_cr3(cpu, decision.to_64);
+    paging::flush_tlb_for(cpu, entries);
+    let saved = paging::ensure_trampoline_mapped(cpu, entries);
+    let new_cr3 = paging::toggle_cr3(cpu, entries, decision.to_64);
     crate::glue::descriptors::toggle_mode(cpu, new_cr3);
-    paging::clear_trampoline(cpu, saved);
+    paging::clear_trampoline(cpu, entries, saved);
     decision.to_64
 }
 
@@ -267,30 +267,33 @@ pub unsafe extern "C" fn isr_handler(stack: &mut StackFrame, from_64: bool) -> b
         return from_64;
     }
 
-    // Single exclusive borrow of `CoreState` cast to mode-typed `Core<E>` for the entire Ring-0 transition.
-    let to_64 = match unsafe { glue::core_mut() } {
-        CoreMut::E32(core) => run_isr(core, stack, from, raw_int_num, vm86, from_64),
-        CoreMut::E64(core) => run_isr(core, stack, from, raw_int_num, vm86, from_64),
+    // Single exclusive borrow of `CoreState` + active fixed-length page-table array for the entire Ring-0 transition.
+    let core = unsafe { &mut *crate::glue::core_ptr() };
+    let to_64 = if core.paging.is_pae() {
+        run_isr(core, unsafe { &mut *(PAGE_TABLE_BASE as *mut [Entry64; NUM_PAGES]) }, stack, from, raw_int_num, vm86, from_64)
+    } else {
+        run_isr(core, unsafe { &mut *(PAGE_TABLE_BASE as *mut [Entry32; NUM_PAGES]) }, stack, from, raw_int_num, vm86, from_64)
     };
     unsafe { prepare_espfix(stack, to_64); }
     to_64
 }
 
 fn run_isr<E: paging::Entry>(
-    core: &mut CoreState<E>,
+    core: &mut CoreState,
+    entries: &mut [E; NUM_PAGES],
     stack: &mut StackFrame,
     from: Privilege,
     raw_int_num: u64,
     vm86: bool,
     from_64: bool,
 ) -> bool {
-    paging::refresh_kernel_mappings_for(&mut core.paging);
+    paging::refresh_kernel_mappings_for(&mut core.paging, entries);
 
     let regs = unsafe { stack.canonicalize(from_64) };
     let execute_entry = from == Privilege::Kernel
         && raw_int_num == 3
         && regs.rax == arch_call::EXECUTE;
-    let to_64 = dispatch(core, regs, from, raw_int_num, vm86, from_64);
+    let to_64 = dispatch(core, entries, regs, from, raw_int_num, vm86, from_64);
     unsafe { stack.decanonicalize(to_64); }
     if from == Privilege::Guest {
         crate::exec_profile::time(arch_abi::ExecutionProfileStage::Ring0ExitFrameOut);
@@ -366,7 +369,7 @@ unsafe fn prepare_espfix(stack: &mut StackFrame, long_mode: bool) {
     }
 }
 
-struct X86Entry<'a, E: paging::Entry>(&'a mut CoreState<E>);
+struct X86Entry<'a, E: paging::Entry>(&'a mut CoreState, &'a mut [E; NUM_PAGES]);
 
 impl<E: paging::Entry> EntryHw for X86Entry<'_, E> {
     fn vme_enabled(&self) -> bool { x86::read_cr4() & x86::cr4::VME != 0 }
@@ -376,7 +379,7 @@ impl<E: paging::Entry> EntryHw for X86Entry<'_, E> {
 
     fn handle_guest_trap(&mut self, regs: &mut Regs) {
         crate::exec_profile::time(arch_abi::ExecutionProfileStage::Ring0ExitFrameIn);
-        match guest_trap(self.0, regs) {
+        match guest_trap(self.0, self.1, regs) {
             Outcome::ReturnToKernel(event, irq_vec) => return_to_kernel(self.0, regs, event, irq_vec),
             Outcome::Resume => {}
         }
@@ -388,7 +391,7 @@ impl<E: paging::Entry> EntryHw for X86Entry<'_, E> {
         if is_execute {
             crate::exec_profile::time(arch_abi::ExecutionProfileStage::Ring0EnterFrameIn);
         }
-        let executes = kernel_call(self.0, regs);
+        let executes = kernel_call(self.0, self.1, regs);
         if is_execute {
             crate::exec_profile::time(arch_abi::ExecutionProfileStage::Ring0EnterDispatch);
         }
@@ -404,7 +407,7 @@ impl<E: paging::Entry> EntryHw for X86Entry<'_, E> {
     }
 
     fn toggle_mode_if_needed(&mut self, regs: &Regs, from_64: bool) -> bool {
-        toggle_mode_if_needed(&mut self.0.paging, regs, from_64)
+        toggle_mode_if_needed(&mut self.0.paging, self.1, regs, from_64)
     }
 
     fn sanitize_guest_exit(&self, cs: u64, rflags: u64, hardware_vif: bool) -> Option<u64> {
@@ -419,14 +422,15 @@ impl<E: paging::Entry> EntryHw for X86Entry<'_, E> {
 // Keep the full dispatch's stack frame off the direct-to-IRET path.
 #[inline(never)]
 fn dispatch<E: paging::Entry>(
-    core: &mut CoreState<E>,
+    core: &mut CoreState,
+    entries: &mut [E; NUM_PAGES],
     regs: &mut Regs,
     from: Privilege,
     int_num: u64,
     vm86: bool,
     from_64: bool,
 ) -> bool {
-    let mut hw = X86Entry(core);
+    let mut hw = X86Entry(core, entries);
     match trap::dispatch_entry(&mut hw, regs, from, int_num, vm86, from_64) {
         Some(to_64) => to_64,
         None => lib::compact_panic!(
@@ -441,9 +445,9 @@ fn dispatch<E: paging::Entry>(
 /// Dispatch a Ring-1 `int3` arch call directly on `frame`.
 /// Returns whether the call was an `EXECUTE` that parked Ring 1 in `CoreState.ring1_regs`
 /// and loaded the guest `Regs` onto `frame` for the assembly IRET epilogue.
-fn kernel_call<E: paging::Entry>(core: &mut CoreState<E>, frame: &mut Regs) -> bool {
+fn kernel_call<E: paging::Entry>(core: &mut CoreState, entries: &mut [E; NUM_PAGES], frame: &mut Regs) -> bool {
     let mut call = super::KernelCall::from_regs(frame);
-    match crate::traps::arch_dispatch(core, &mut call) {
+    match crate::traps::arch_dispatch(core, entries, &mut call) {
         CallOutcome::Complete => {
             call.write_result(frame);
             false
