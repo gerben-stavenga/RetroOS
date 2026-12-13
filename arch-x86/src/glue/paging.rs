@@ -410,7 +410,7 @@ fn share_and_copy_from_phys<E: Entry>(dst: &mut [E], old_phys: u64, child_base: 
     let n = E::epp();
     let saved = temp_swap(old_phys);
     let src = unsafe { core::slice::from_raw_parts_mut((*TEMP_PAGE.get()).0.as_mut_ptr().cast::<E>(), n) };
-    crate::paging::share_and_copy(src, &mut dst[child_base..child_base + n], &mut KernelOps);
+    crate::paging::share_and_copy(src, &mut dst[child_base..child_base + n], &mut KernelHw(&mut []));
     let _ = temp_swap(saved);
 }
 
@@ -418,56 +418,34 @@ fn share_and_copy_from_phys<E: Entry>(dst: &mut [E], old_phys: u64, child_base: 
 // 4. Core trait adapters (`crate::paging`, `crate::pf`)
 // =============================================================================
 
-struct KernelOps;
-impl crate::paging::ActivateOps for KernelOps {
-    #[inline] fn write_cr3(&mut self, cr3: u64) { unsafe { crate::x86::write_cr3(cr3 as u32); } }
-}
-impl crate::paging::ShareOps for KernelOps {
-    #[inline] fn inc_shared_count(&mut self, page: u64) { crate::memory::inc_shared_count(page); }
-}
-impl crate::paging::TlbOps for KernelOps {
-    #[inline] fn invalidate_tlb(&mut self) { invalidate_tlb(); }
-}
-impl crate::paging::ReleaseOps for KernelOps {
-    #[inline] fn release_page(&mut self, page: u64) { crate::memory::release_page(page); }
-}
-
 struct KernelHw<'a, E: Entry>(&'a mut [E]);
-impl<E: Entry> crate::paging::KernelMapOps<E> for KernelHw<'_, E> {
-    fn read_entry(&self, idx: usize) -> E { self.0[idx] }
-    fn write_entry(&mut self, idx: usize, entry: E) -> E { replace_entry(&mut self.0[idx], entry) }
-    fn release_frame(&mut self, frame: u64) { crate::memory::release_page(frame); }
-    fn zero_phys_page(&mut self, frame: u64) {
-        let saved = temp_swap(frame);
-        unsafe { core::ptr::write_bytes(TEMP_PAGE.get().cast::<u8>(), 0, PAGE_SIZE); }
-        let _ = temp_swap(saved);
-    }
-    fn invlpg(&mut self, va: usize) { crate::x86::invlpg(va); }
-    fn flush_tlb(&mut self) { flush_tlb(); }
-}
-impl<E: Entry> crate::paging::CowLeafOps for KernelHw<'_, E> {
+impl<E: Entry> crate::paging::PagingOps<E> for KernelHw<'_, E> {
+    #[inline] fn read_entry(&self, idx: usize) -> E { self.0[idx] }
+    #[inline] fn write_entry(&mut self, idx: usize, entry: E) -> E { replace_entry(&mut self.0[idx], entry) }
     #[inline] fn get_ref_count(&self, page: u64) -> crate::paging::RefCount { crate::memory::get_ref_count(page) }
+    #[inline] fn inc_shared_count(&mut self, page: u64) { crate::memory::inc_shared_count(page); }
+    #[inline] fn release_page(&mut self, page: u64) { crate::memory::release_page(page); }
+    #[inline] fn alloc_page(&mut self) -> u64 { crate::memory::take_page().expect("COW has no supplied backing page") }
     #[inline] fn copy_to_fresh_page(&mut self, old_phys: u64) -> u64 {
         let dst = crate::memory::take_page().expect("mapping has no supplied backing page");
         copy_phys_page(old_phys, dst);
         dst
     }
-    #[inline] fn release_page(&mut self, page: u64) { crate::memory::release_page(page); }
-}
-impl<E: Entry> crate::paging::LowOps<E> for KernelHw<'_, E> {
-    #[inline] fn read_entry(&self, idx: usize) -> E { self.0[idx] }
-    #[inline] fn write_entry(&mut self, idx: usize, entry: E) -> E { replace_entry(&mut self.0[idx], entry) }
-    #[inline] fn inc_shared_count(&mut self, page: u64) { crate::memory::inc_shared_count(page); }
-    #[inline] fn alloc_page(&mut self) -> u64 { crate::memory::take_page().expect("COW has no supplied backing page") }
+    #[inline] fn zero_phys_page(&mut self, frame: u64) {
+        let saved = temp_swap(frame);
+        unsafe { core::ptr::write_bytes(TEMP_PAGE.get().cast::<u8>(), 0, PAGE_SIZE); }
+        let _ = temp_swap(saved);
+    }
     #[inline] fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize) {
         share_and_copy_from_phys(self.0, old_phys, child_base);
     }
     #[inline] fn free_leaf_slice(&mut self, child_base: usize, epp: usize) {
-        crate::paging::free_leaf_table(&mut self.0[child_base..child_base + epp], &mut KernelOps);
+        crate::paging::free_leaf_table(&mut self.0[child_base..child_base + epp], &mut KernelHw(&mut []));
     }
     #[inline] fn invlpg(&mut self, page_idx: usize) { crate::x86::invlpg(page_idx * PAGE_SIZE); }
     #[inline] fn invalidate_tlb(&mut self) { invalidate_tlb(); }
     #[inline] fn flush_tlb(&mut self) { flush_tlb(); }
+    #[inline] fn write_cr3(&mut self, cr3: u64) { unsafe { crate::x86::write_cr3(cr3 as u32); } }
 }
 
 struct LowPfHw<'a, E: Entry> {
@@ -519,9 +497,9 @@ impl AddressSpace {
         let ok = if let Entries::E64(e) = entries() {
             let root = root_base();
             let hw_pdpt_slice = unsafe { core::slice::from_raw_parts_mut(HW_PDPT.get().cast::<u64>(), 4) };
-            crate::paging::sync_and_load_cr3(cpu_mode(), &mut e[root..root + 4], hw_pdpt_slice, phys_bits, root_pd_phys, hw_pdpt, pml4, &mut KernelOps)
+            crate::paging::sync_and_load_cr3(cpu_mode(), &mut e[root..root + 4], hw_pdpt_slice, phys_bits, root_pd_phys, hw_pdpt, pml4, &mut KernelHw(&mut []))
         } else {
-            crate::paging::sync_and_load_cr3(cpu_mode(), &mut [], &mut [], phys_bits, root_pd_phys, hw_pdpt, pml4, &mut KernelOps)
+            crate::paging::sync_and_load_cr3(cpu_mode(), &mut [], &mut [], phys_bits, root_pd_phys, hw_pdpt, pml4, &mut KernelHw(&mut []))
         };
         assert!(ok, "virtual root has a directory outside the CPU's physical address width");
     }
@@ -650,7 +628,7 @@ fn harden_kernel<E: Entry>(entries: &mut [E]) {
         page_idx(data_start),
         page_idx(data_end + PAGE_SIZE - 1),
         nx_enabled(),
-        &mut KernelOps,
+        &mut KernelHw(&mut []),
     );
 }
 

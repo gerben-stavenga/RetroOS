@@ -331,7 +331,7 @@ private theorem share_and_copy_e64_preserves_entryWalkEq
         step as ⟨e1, he1_bv⟩
         step as ⟨s, s_post⟩
         step as ⟨p, p_post⟩
-        have hInc : refShareOps.inc_shared_count hw_cur p ⦃ _ => True ⦄ := by simp [refShareOps]
+        have hInc : (refShareOps (E := Entry64)).inc_shared_count hw_cur p ⦃ _ => True ⦄ := by simp [refShareOps]
         step as ⟨hw1⟩
         step as ⟨s1, s1_post⟩
         step as ⟨i2, i2_post⟩
@@ -762,7 +762,7 @@ private theorem cow_leaf_e64_high_spec {V : Type} (slot : Entry64) (phys0 : Phys
   unfold cow_leaf
   step as ⟨old_phys, hold_phys⟩
   have hold_eq : old_phys.bv = pteFrame64 slot := hold_phys
-  have hGetRef : (physCowOps V).get_ref_count phys0 old_phys ⦃ r =>
+  have hGetRef : (physCowOps (E := Entry64) V).get_ref_count phys0 old_phys ⦃ r =>
       r.val = min (phys0.refCount old_phys.bv) 4294967295 ⦄ := by
     simp only [physCowOps, WP.spec_ok]
     change (BitVec.ofNat 32 (min (phys0.refCount old_phys.bv) 4294967295)).toNat = _
@@ -792,7 +792,7 @@ private theorem cow_leaf_e64_high_spec {V : Type} (slot : Entry64) (phys0 : Phys
       have hrv : r.val = 1 := by rw [hr_val, hold_eq, h1]; decide
       apply hr1; scalar_tac
     rw [ite_eq_right_iff.mpr (fun h => absurd h hr1)]
-    have hCopy : (physCowOps V).copy_to_fresh_page phys0 old_phys ⦃ (new_phys, hw1) =>
+    have hCopy : (physCowOps (E := Entry64) V).copy_to_fresh_page phys0 old_phys ⦃ (new_phys, hw1) =>
         new_phys.bv = phys0.nextFree ∧
         hw1.ram = (fun f => if f = phys0.nextFree then phys0.ram old_phys.bv else phys0.ram f) ⦄ := by
       simp [physCowOps]
@@ -802,7 +802,7 @@ private theorem cow_leaf_e64_high_spec {V : Type} (slot : Entry64) (phys0 : Phys
     step as ⟨bowns, hbowns⟩
     have hbowns_t : bowns = true := by rw [hbowns]; exact hOwns
     rw [ite_eq_left_iff.mpr (fun h => absurd hbowns_t h)]
-    have hRel : (physCowOps V).release_page hw1 old_phys ⦃ hw2 => hw2.ram = hw1.ram ⦄ := by
+    have hRel : (physCowOps (E := Entry64) V).release_page hw1 old_phys ⦃ hw2 => hw2.ram = hw1.ram ⦄ := by
       simp [physCowOps]
     step as ⟨hw2, hram2⟩
     have hpres1 : isPresent slot1 = true := by

@@ -75,36 +75,46 @@ def absExit32 {V : Type} (abs : AbstractSpace32 V) (p : Nat) : AbstractSpace32 V
 -- 2. Concrete Physical Memory & RefCount Callbacks (Shared by ALL Formats)
 -- ============================================================================
 
-/-- Physical state passed through Aeneas `CowLeafOps`. -/
+/-- Typeclass linking `Entry32`/`Entry64` to their Aeneas `paging_core.Entry` instance. -/
+class HasEntry (E : Type _) where
+  entryInst : paging_core.Entry E
+
+instance : HasEntry Entry32 := ⟨Entry32.Insts.Paging_coreEntry⟩
+instance : HasEntry Entry64 := ⟨Entry64.Insts.Paging_coreEntry⟩
+
+/-- Physical state passed through Aeneas `PagingOps`. -/
 structure PhysState (V : Type) where
   ram      : BitVec 64 → V
   refCount : BitVec 64 → Nat
   nextFree : BitVec 64
 
-/-- Concrete `ShareOps` incrementing `refCount` on each shared frame. -/
-def refShareOps : ShareOps (BitVec 64 → Nat) where
-  inc_shared_count := fun rc phys =>
-    ok (fun f => rc f + (if f = phys.bv then 1 else 0))
+/-- Concrete `PagingOps` incrementing `refCount` on each shared frame. -/
+def refShareOps {E : Type _} [HasEntry E] : PagingOps (BitVec 64 → Nat) E :=
+  { stubPagingOps HasEntry.entryInst with
+    inc_shared_count := fun rc phys =>
+      ok (fun f => rc f + (if f = phys.bv then 1 else 0)) }
 
-/-- Concrete `CowLeafOps` backed by `PhysState V`. -/
-def physCowOps (V : Type) : CowLeafOps (PhysState V) where
-  get_ref_count := fun s phys =>
-    ok ⟨BitVec.ofNat 32 (min (s.refCount phys.bv) 4294967295)⟩
-  copy_to_fresh_page := fun s old_phys =>
-    let nf := s.nextFree
-    let s' : PhysState V := {
-      ram      := fun f => if f = nf then s.ram old_phys.bv else s.ram f
-      refCount := fun f => if f = nf then 1 else s.refCount f
-      nextFree := nf + 1#64
-    }
-    ok (⟨nf⟩, s')
-  release_page := fun s phys =>
-    ok { s with refCount := fun f => if f = phys.bv then s.refCount f - 1 else s.refCount f }
+/-- Concrete `PagingOps` backed by `PhysState V`. -/
+def physCowOps {E : Type _} [HasEntry E] (V : Type) : PagingOps (PhysState V) E :=
+  { stubPagingOps HasEntry.entryInst with
+    get_ref_count := fun s phys =>
+      ok ⟨BitVec.ofNat 32 (min (s.refCount phys.bv) 4294967295)⟩
+    copy_to_fresh_page := fun s old_phys =>
+      let nf := s.nextFree
+      let s' : PhysState V := {
+        ram      := fun f => if f = nf then s.ram old_phys.bv else s.ram f
+        refCount := fun f => if f = nf then 1 else s.refCount f
+        nextFree := nf + 1#64
+      }
+      ok (⟨nf⟩, s')
+    release_page := fun s phys =>
+      ok { s with refCount := fun f => if f = phys.bv then s.refCount f - 1 else s.refCount f } }
 
-/-- Concrete `ReleaseOps` counting cumulative releases per physical frame. -/
-def relCountOps : ReleaseOps (BitVec 64 → Nat) where
-  release_page := fun rel phys =>
-    ok (fun f => rel f + (if f = phys.bv then 1 else 0))
+/-- Concrete `PagingOps` counting cumulative releases per physical frame. -/
+def relCountOps {E : Type _} [HasEntry E] : PagingOps (BitVec 64 → Nat) E :=
+  { stubPagingOps HasEntry.entryInst with
+    release_page := fun rel phys =>
+      ok (fun f => rel f + (if f = phys.bv then 1 else 0)) }
 
 /-- Generic owned-frame count over the first `n` entries of a slice. -/
 def ownedCountSlice {Entry : Type} [Inhabited Entry]
@@ -127,6 +137,7 @@ def ownedCountSlice {Entry : Type} [Inhabited Entry]
 structure PagingFormat where
   Entry : Type
   instInhab : Inhabited Entry
+  instEntry : HasEntry Entry
   owns : Entry → Bool
   owns_default : owns instInhab.default = false
   frame : Entry → BitVec 64
@@ -153,11 +164,11 @@ structure PagingFormat where
   vpage_iff : ∀ va va' : BitVec 32,
     vpageOf va' = vpageOf va ↔ ∀ l, levelIdx l va' = levelIdx l va
   /-- Real Aeneas-translated Rust `share_and_copy`. -/
-  shareAndCopy : {H : Type} → ShareOps H → Slice Entry → Slice Entry → H →
+  shareAndCopy : {H : Type} → PagingOps H Entry → Slice Entry → Slice Entry → H →
     Result (Slice Entry × Slice Entry × H)
   shareAndCopy_spec : ∀ (src dst : Slice Entry) (rc : BitVec 64 → Nat),
     src.length = dst.length →
-    shareAndCopy refShareOps src dst rc ⦃ (src', dst', _rc') =>
+    shareAndCopy (@refShareOps Entry instEntry) src dst rc ⦃ (src', dst', _rc') =>
       src'.length = src.length ∧
       dst'.length = dst.length ∧
       (∀ k, k < src.length →
@@ -165,11 +176,11 @@ structure PagingFormat where
         owns src'.val[k]! = owns src.val[k]! ∧
         (owns src.val[k]! = true → frame src'.val[k]! = frame src.val[k]!)) ⦄
   /-- Real Aeneas-translated Rust `cow_leaf`. -/
-  cowLeaf : {H : Type} → CowLeafOps H → Entry → H → Result (Entry × H)
+  cowLeaf : {H : Type} → PagingOps H Entry → Entry → H → Result (Entry × H)
   cowLeaf_spec : ∀ {V : Type} (slot : Entry) (phys0 : PhysState V),
     owns slot = true →
     phys0.nextFree < frameBound →
-    cowLeaf (physCowOps V) slot phys0 ⦃ (slot', phys1) =>
+    cowLeaf (@physCowOps Entry instEntry V) slot phys0 ⦃ (slot', phys1) =>
       owns slot' = true ∧
       (phys0.refCount (frame slot) = 1 →
         frame slot' = frame slot ∧ phys1.ram = phys0.ram) ∧
@@ -177,14 +188,15 @@ structure PagingFormat where
         frame slot' = phys0.nextFree ∧
         phys1.ram = (fun f => if f = phys0.nextFree then phys0.ram (frame slot) else phys0.ram f)) ⦄
   /-- Real Aeneas-translated Rust `free_leaf_table`. -/
-  freeLeafTable : {H : Type} → ReleaseOps H → Slice Entry → H → Result (Slice Entry × H)
+  freeLeafTable : {H : Type} → PagingOps H Entry → Slice Entry → H → Result (Slice Entry × H)
   freeLeafTable_spec : ∀ (tbl : Slice Entry) (rel : BitVec 64 → Nat),
-    freeLeafTable relCountOps tbl rel ⦃ (tbl', rel') =>
+    freeLeafTable (@relCountOps Entry instEntry) tbl rel ⦃ (tbl', rel') =>
       tbl'.length = tbl.length ∧
       (∀ k, k < tbl.length → owns tbl'.val[k]! = false) ∧
       (∀ f, rel' f = rel f + @ownedCountSlice Entry instInhab owns frame tbl.val tbl.length f) ⦄
 
 instance (fmt : PagingFormat) : Inhabited fmt.Entry := fmt.instInhab
+instance (fmt : PagingFormat) : HasEntry fmt.Entry := fmt.instEntry
 
 -- ============================================================================
 -- 4. Generic Multi-Level Machine State & Recursive Hardware Page Walk
@@ -1416,7 +1428,7 @@ private theorem cow_leaf_e64_phys_spec {V : Type} (slot : Entry64) (phys0 : Phys
   unfold cow_leaf
   step as ⟨old_phys, hold_phys⟩
   have hold_eq : old_phys.bv = pteFrame64 slot := hold_phys
-  have hGetRef : (physCowOps V).get_ref_count phys0 old_phys ⦃ r =>
+  have hGetRef : (physCowOps (E := Entry64) V).get_ref_count phys0 old_phys ⦃ r =>
       r.val = min (phys0.refCount old_phys.bv) 4294967295 ⦄ := by
     simp only [physCowOps, WP.spec_ok]
     change (BitVec.ofNat 32 (min (phys0.refCount old_phys.bv) 4294967295)).toNat = _
@@ -1447,7 +1459,7 @@ private theorem cow_leaf_e64_phys_spec {V : Type} (slot : Entry64) (phys0 : Phys
       apply hr1
       scalar_tac
     rw [ite_eq_right_iff.mpr (fun h => absurd h hr1)]
-    have hCopy : (physCowOps V).copy_to_fresh_page phys0 old_phys ⦃ (new_phys, hw1) =>
+    have hCopy : (physCowOps (E := Entry64) V).copy_to_fresh_page phys0 old_phys ⦃ (new_phys, hw1) =>
         new_phys.bv = phys0.nextFree ∧
         hw1.ram = (fun f => if f = phys0.nextFree then phys0.ram old_phys.bv else phys0.ram f) ⦄ := by
       simp [physCowOps]
@@ -1457,7 +1469,7 @@ private theorem cow_leaf_e64_phys_spec {V : Type} (slot : Entry64) (phys0 : Phys
     step as ⟨bowns, hbowns⟩
     have hbowns_t : bowns = true := by rw [hbowns]; exact hOwns
     rw [ite_eq_left_iff.mpr (fun h => absurd hbowns_t h)]
-    have hRel : (physCowOps V).release_page hw1 old_phys ⦃ hw2 => hw2.ram = hw1.ram ⦄ := by
+    have hRel : (physCowOps (E := Entry64) V).release_page hw1 old_phys ⦃ hw2 => hw2.ram = hw1.ram ⦄ := by
       simp [physCowOps]
     step as ⟨hw2, hram2⟩
     have howns1 : entry64Owns slot1 = true := by
@@ -1486,7 +1498,7 @@ private theorem cow_leaf_e32_phys_spec {V : Type} (slot : Entry32) (phys0 : Phys
   unfold cow_leaf
   step as ⟨old_phys, hold_phys⟩
   have hold_eq : old_phys.bv = pteFrame32 slot := hold_phys
-  have hGetRef : (physCowOps V).get_ref_count phys0 old_phys ⦃ r =>
+  have hGetRef : (physCowOps (E := Entry32) V).get_ref_count phys0 old_phys ⦃ r =>
       r.val = min (phys0.refCount old_phys.bv) 4294967295 ⦄ := by
     simp only [physCowOps, WP.spec_ok]
     change (BitVec.ofNat 32 (min (phys0.refCount old_phys.bv) 4294967295)).toNat = _
@@ -1522,7 +1534,7 @@ private theorem cow_leaf_e32_phys_spec {V : Type} (slot : Entry32) (phys0 : Phys
       apply hr1
       scalar_tac
     rw [ite_eq_right_iff.mpr (fun h => absurd h hr1)]
-    have hCopy : (physCowOps V).copy_to_fresh_page phys0 old_phys ⦃ (new_phys, hw1) =>
+    have hCopy : (physCowOps (E := Entry32) V).copy_to_fresh_page phys0 old_phys ⦃ (new_phys, hw1) =>
         new_phys.bv = phys0.nextFree ∧
         hw1.ram = (fun f => if f = phys0.nextFree then phys0.ram old_phys.bv else phys0.ram f) ⦄ := by
       simp [physCowOps]
@@ -1532,7 +1544,7 @@ private theorem cow_leaf_e32_phys_spec {V : Type} (slot : Entry32) (phys0 : Phys
     step as ⟨bowns, hbowns⟩
     have hbowns_t : bowns = true := by rw [hbowns]; exact hOwns
     rw [ite_eq_left_iff.mpr (fun h => absurd hbowns_t h)]
-    have hRel : (physCowOps V).release_page hw1 old_phys ⦃ hw2 => hw2.ram = hw1.ram ⦄ := by
+    have hRel : (physCowOps (E := Entry32) V).release_page hw1 old_phys ⦃ hw2 => hw2.ram = hw1.ram ⦄ := by
       simp [physCowOps]
     step as ⟨hw2, hram2⟩
     have howns1 : entry32Owns slot1 = true := by
@@ -1569,6 +1581,7 @@ private theorem share_and_copy_e64_format_spec
 def legacyFormat : PagingFormat where
   Entry := Entry32
   instInhab := inferInstance
+  instEntry := inferInstance
   owns := entry32Owns
   frame := pteFrame32
   frameBound := 0x10_0000#64
@@ -1664,6 +1677,7 @@ def legacyFormat : PagingFormat where
 def paeFormat : PagingFormat where
   Entry := Entry64
   instInhab := inferInstance
+  instEntry := inferInstance
   owns := entry64Owns
   frame := pteFrame64
   frameBound := 0x100_0000_0000#64
@@ -1761,6 +1775,7 @@ def paeFormat : PagingFormat where
 def compatFormat : PagingFormat where
   Entry := Entry64
   instInhab := inferInstance
+  instEntry := inferInstance
   owns := entry64Owns
   frame := pteFrame64
   frameBound := 0x100_0000_0000#64

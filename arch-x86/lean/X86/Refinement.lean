@@ -103,35 +103,38 @@ structure WellFormed {V : Type _} {N : Nat} (st : ConcreteState V N) : Prop wher
   nextFreeBound : st.phys.nextFree < 0x100_0000_0000#64
 
 -- ============================================================================
--- 3. Concrete Trait Instances for `paging_core` (`ShareOps`, `ReleaseOps`, `CowLeafOps`)
+-- 3. Concrete `PagingOps` Instances for `paging_core`
 -- ============================================================================
 
-/-- Pure refcount-table `ShareOps` (structurally cannot touch `ram`). -/
-def refShareOps : ShareOps (BitVec 64 → Nat) where
-  inc_shared_count rc p :=
-    ok (fun f => rc f + (if f = p.bv then 1 else 0))
+/-- Pure refcount-table `PagingOps` (structurally cannot touch `ram`). -/
+def refShareOps : PagingOps (BitVec 64 → Nat) Entry64 :=
+  { stubPagingOps Entry64.Insts.Paging_coreEntry with
+    inc_shared_count := fun rc p =>
+      ok (fun f => rc f + (if f = p.bv then 1 else 0)) }
 
-/-- Pure release-counter `ReleaseOps` (structurally cannot touch `ram`). -/
-def refReleaseOps : ReleaseOps (BitVec 64 → Nat) where
-  release_page rels p :=
-    ok (fun f => rels f + (if f = p.bv then 1 else 0))
+/-- Pure release-counter `PagingOps` (structurally cannot touch `ram`). -/
+def refReleaseOps : PagingOps (BitVec 64 → Nat) Entry64 :=
+  { stubPagingOps Entry64.Insts.Paging_coreEntry with
+    release_page := fun rels p =>
+      ok (fun f => rels f + (if f = p.bv then 1 else 0)) }
 
-/-- Concrete `CowLeafOps` on `PhysState V` matching RetroOS's saturating `RefCount`
+/-- Concrete `PagingOps` on `PhysState V` matching RetroOS's saturating `RefCount`
     and fresh-frame copy allocator. -/
-def physCowOps (V : Type _) : CowLeafOps (PhysState V) where
-  get_ref_count hw p :=
-    let r := hw.refCount p.bv
-    ok (UScalar.ofNatCore (min r 4294967295) (by scalar_tac))
-  copy_to_fresh_page hw old_phys :=
-    let nf := hw.nextFree
-    let hw' : PhysState V := {
-      ram := fun f => if f = nf then hw.ram old_phys.bv else hw.ram f
-      refCount := fun f => if f = nf then 1 else hw.refCount f
-      nextFree := nf + 1#64
-    }
-    ok (⟨nf⟩, hw')
-  release_page hw p :=
-    ok { hw with refCount := fun f => hw.refCount f - (if f = p.bv then 1 else 0) }
+def physCowOps (V : Type _) : PagingOps (PhysState V) Entry64 :=
+  { stubPagingOps Entry64.Insts.Paging_coreEntry with
+    get_ref_count := fun hw p =>
+      let r := hw.refCount p.bv
+      ok (UScalar.ofNatCore (min r 4294967295) (by scalar_tac))
+    copy_to_fresh_page := fun hw old_phys =>
+      let nf := hw.nextFree
+      let hw' : PhysState V := {
+        ram := fun f => if f = nf then hw.ram old_phys.bv else hw.ram f
+        refCount := fun f => if f = nf then 1 else hw.refCount f
+        nextFree := nf + 1#64
+      }
+      ok (⟨nf⟩, hw')
+    release_page := fun hw p =>
+      ok { hw with refCount := fun f => hw.refCount f - (if f = p.bv then 1 else 0) } }
 
 -- ============================================================================
 -- 4. Theorem 1: `share_and_copy Entry64.Insts.Paging_coreEntry` Refines `absFork`

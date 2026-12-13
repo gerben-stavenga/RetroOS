@@ -404,8 +404,27 @@ private theorem u64_decide_not_bne_zero (x : Std.U64) :
     Entry64.Insts.CoreDefaultDefault.default]
   simp only [WP.spec_ok]; rfl
 
+/-- Stub `PagingOps` whose methods panic by default; lightweight models override
+    only the callbacks exercised by the function under verification. -/
+def stubPagingOps {H E : Type _} (eInst : Entry E) : PagingOps H E where
+  EntryInst := eInst
+  read_entry := fun _ _ => fail .panic
+  write_entry := fun _ _ _ => fail .panic
+  get_ref_count := fun _ _ => fail .panic
+  inc_shared_count := fun _ _ => fail .panic
+  release_page := fun _ _ => fail .panic
+  alloc_page := fun _ => fail .panic
+  copy_to_fresh_page := fun _ _ => fail .panic
+  zero_phys_page := fun _ _ => fail .panic
+  share_and_copy_from_phys := fun _ _ _ => fail .panic
+  free_leaf_slice := fun _ _ _ => fail .panic
+  invlpg := fun _ _ => fail .panic
+  invalidate_tlb := fun _ => fail .panic
+  flush_tlb := fun _ => fail .panic
+  write_cr3 := fun _ _ => fail .panic
+
 theorem share_and_copy_e64_spec
-    {H : Type _} (ops : ShareOps H)
+    {H : Type _} (ops : PagingOps H Entry64)
     (refcount : H → BitVec 64 → Nat)
     (hInc : ∀ (hw : H) (p : Std.U64),
       ops.inc_shared_count hw p ⦃ hw' =>
@@ -612,7 +631,7 @@ theorem entry64_with_hw_writable_spec (e : Entry64) :
 -- ============================================================================
 
 theorem cow_leaf_e64_spec
-    {H : Type _} (ops : CowLeafOps H)
+    {H : Type _} (ops : PagingOps H Entry64)
     (refOf : H → BitVec 64 → Nat)
     (allocsOf : H → Nat)
     (releasesOf : H → BitVec 64 → Nat)
@@ -724,7 +743,7 @@ theorem cow_leaf_e64_spec
 -- ============================================================================
 
 theorem free_leaf_table_e64_spec
-    {H : Type _} (ops : ReleaseOps H)
+    {H : Type _} (ops : PagingOps H Entry64)
     (releasesOf : H → BitVec 64 → Nat)
     (hRel : ∀ (hw : H) (p : Std.U64),
       ops.release_page hw p ⦃ hw' =>
@@ -1157,7 +1176,7 @@ attribute [local semireducible] Entry32.Insts.Paging_coreEntry
   simp only [WP.spec_ok]; rfl
 
 theorem share_and_copy_e32_spec
-    {H : Type _} (ops : ShareOps H)
+    {H : Type _} (ops : PagingOps H Entry32)
     (refcount : H → BitVec 64 → Nat)
     (hInc : ∀ (hw : H) (p : Std.U64),
       ops.inc_shared_count hw p ⦃ hw' =>
@@ -1291,7 +1310,7 @@ theorem share_and_copy_e32_spec
             fun f => by simp [ownedCountPrefix32]⟩
 
 theorem cow_leaf_e32_spec
-    {H : Type _} (ops : CowLeafOps H)
+    {H : Type _} (ops : PagingOps H Entry32)
     (refOf : H → BitVec 64 → Nat)
     (allocsOf : H → Nat)
     (releasesOf : H → BitVec 64 → Nat)
@@ -1397,7 +1416,7 @@ theorem cow_leaf_e32_spec
       rw [hrel1, hb]; simp
 
 theorem free_leaf_table_e32_spec
-    {H : Type _} (ops : ReleaseOps H)
+    {H : Type _} (ops : PagingOps H Entry32)
     (releasesOf : H → BitVec 64 → Nat)
     (hRel : ∀ (hw : H) (p : Std.U64),
       ops.release_page hw p ⦃ hw' =>

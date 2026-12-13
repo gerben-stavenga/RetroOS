@@ -299,28 +299,29 @@ pub(crate) fn root_base_for_mode(levels: usize, epp: usize) -> usize {
     (recursive_idx_for_mode(levels, epp) - PAGE_TABLE_BASE_IDX) * epp
 }
 
-/// Hardware/memory callbacks for COW page-table sharing.
-pub(crate) trait ShareOps {
-    fn inc_shared_count(&mut self, page: u64);
-}
-
-/// Hardware/memory callbacks for releasing displaced physical frames.
-pub(crate) trait ReleaseOps {
-    fn release_page(&mut self, page: u64);
-}
-
 /// Reference count width (keep in sync with `arch_abi::page_supply::RefCount`).
 pub(crate) type RefCount = u32;
 
-/// Hardware/memory callbacks for leaf copy-on-write fault resolution.
-pub(crate) trait CowLeafOps {
+/// Unified hardware/memory callbacks for low-4 GiB and kernel page-table operations.
+pub(crate) trait PagingOps<E: Entry> {
+    fn read_entry(&self, idx: usize) -> E;
+    fn write_entry(&mut self, idx: usize, entry: E) -> E;
     fn get_ref_count(&self, page: u64) -> RefCount;
-    fn copy_to_fresh_page(&mut self, old_phys: u64) -> u64;
+    fn inc_shared_count(&mut self, page: u64);
     fn release_page(&mut self, page: u64);
+    fn alloc_page(&mut self) -> u64;
+    fn copy_to_fresh_page(&mut self, old_phys: u64) -> u64;
+    fn zero_phys_page(&mut self, frame: u64);
+    fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize);
+    fn free_leaf_slice(&mut self, child_base: usize, epp: usize);
+    fn invlpg(&mut self, page_idx: usize);
+    fn invalidate_tlb(&mut self);
+    fn flush_tlb(&mut self);
+    fn write_cr3(&mut self, cr3: u64);
 }
 
 /// Generic COW-share over any page-table slice `&mut [E]` (`Entry32` or `Entry64`).
-pub(crate) fn share_and_copy<E: Entry, H: ShareOps>(src: &mut [E], dst: &mut [E], hw: &mut H) {
+pub(crate) fn share_and_copy<E: Entry, H: PagingOps<E>>(src: &mut [E], dst: &mut [E], hw: &mut H) {
     let len = if src.len() < dst.len() { src.len() } else { dst.len() };
     let mut i = 0;
     while i < len {
@@ -339,7 +340,7 @@ pub(crate) fn share_and_copy<E: Entry, H: ShareOps>(src: &mut [E], dst: &mut [E]
 /// - Sole owner (`ref_count == 1` and not `FOREIGN`): promote in place.
 /// - Shared or `FOREIGN`: copy contents to a fresh frame, remap writable,
 ///   and release the displaced frame if it was owned.
-fn cow_leaf<E: Entry, H: CowLeafOps>(slot: &mut E, hw: &mut H) {
+fn cow_leaf<E: Entry, H: PagingOps<E>>(slot: &mut E, hw: &mut H) {
     let old = *slot;
     let old_phys = old.page();
     if hw.get_ref_count(old_phys) == 1 && !old.is_foreign_entry() {
@@ -355,7 +356,7 @@ fn cow_leaf<E: Entry, H: CowLeafOps>(slot: &mut E, hw: &mut H) {
 
 /// Drain every present or `NO_ACCESS` entry in a sole-owned leaf PT (`Entry32` or `Entry64`),
 /// clearing each slot and releasing owned frames (never releasing `FOREIGN`).
-pub(crate) fn free_leaf_table<E: Entry, H: ReleaseOps>(table: &mut [E], hw: &mut H) {
+pub(crate) fn free_leaf_table<E: Entry, H: PagingOps<E>>(table: &mut [E], hw: &mut H) {
     let mut j = 0;
     while j < table.len() {
         let e = table[j];
@@ -626,11 +627,6 @@ pub(crate) fn decide_mode_toggle_core(
     }
 }
 
-/// Hardware CR3 write callback (loading CR3 also flushes the non-global TLB).
-pub(crate) trait ActivateOps {
-    fn write_cr3(&mut self, cr3: u64);
-}
-
 /// Compute the exact hardware CR3 root physical address for `mode`.
 fn target_cr3_for_mode(
     mode: CoreCpuMode,
@@ -647,7 +643,7 @@ fn target_cr3_for_mode(
 
 /// Enforce mode-appropriate `USER` bits on virtual `ROOT[0..3]`, sanitize `HW_PDPT[0..4]`
 /// in PAE mode via `encode_pae_pdpte`, and load the exact target `CR3` (flushing the TLB).
-pub(crate) fn sync_and_load_cr3<H: ActivateOps>(
+pub(crate) fn sync_and_load_cr3<H: PagingOps<Entry64>>(
     mode: CoreCpuMode,
     root_entries: &mut [Entry64],
     hw_pdpt: &mut [u64],
@@ -747,21 +743,8 @@ pub(crate) fn sync_pae_hw_pdpt_core(
 // Low 4 GiB Recursive Page-Table Operations (Legacy 32-bit + PAE/Compat 64-bit)
 // ============================================================================
 
-/// Generic hardware/memory callbacks for recursive page-table operations.
-pub(crate) trait LowOps<E: Entry>: CowLeafOps {
-    fn read_entry(&self, idx: usize) -> E;
-    fn write_entry(&mut self, idx: usize, entry: E) -> E;
-    fn inc_shared_count(&mut self, page: u64);
-    fn alloc_page(&mut self) -> u64;
-    fn share_and_copy_from_phys(&mut self, old_phys: u64, child_base: usize);
-    fn free_leaf_slice(&mut self, child_base: usize, epp: usize);
-    fn invlpg(&mut self, page_idx: usize);
-    fn invalidate_tlb(&mut self);
-    fn flush_tlb(&mut self);
-}
-
 /// Generic COW for a single entry (leaf data page or page-table entry).
-pub(crate) fn cow_entry_core<E: Entry, H: LowOps<E>>(idx: usize, hw: &mut H) {
+pub(crate) fn cow_entry_core<E: Entry, H: PagingOps<E>>(idx: usize, hw: &mut H) {
     let cur = hw.read_entry(idx);
     if idx < PAGE_TABLE_BASE_IDX {
         let mut slot = cur;
@@ -788,7 +771,7 @@ pub(crate) fn cow_entry_core<E: Entry, H: LowOps<E>>(idx: usize, hw: &mut H) {
 }
 
 /// Generic fork of the low user root (`PD[0..768]` in legacy, `PDPT[0..3]` in PAE/compat).
-pub(crate) fn fork_core<E: Entry, H: LowOps<E>>(is_pae_mode: bool, dst: &mut [E], hw: &mut H) {
+pub(crate) fn fork_core<E: Entry, H: PagingOps<E>>(is_pae_mode: bool, dst: &mut [E], hw: &mut H) {
     let levels = if E::is_pae() { 3 } else { 2 };
     let root = root_base_for_mode(levels, E::epp());
     let user_count = recursive_idx_for_mode(levels, E::epp()) - root;
@@ -819,14 +802,14 @@ pub(crate) fn fork_core<E: Entry, H: LowOps<E>>(is_pae_mode: bool, dst: &mut [E]
     hw.flush_tlb();
 }
 
-fn replace_mapping_low<E: Entry, H: LowOps<E>>(hw: &mut H, idx: usize, incoming: E) {
+fn replace_mapping_low<E: Entry, H: PagingOps<E>>(hw: &mut H, idx: usize, incoming: E) {
     let outgoing = hw.write_entry(idx, incoming);
     if outgoing.owns_frame_entry() {
         hw.release_page(outgoing.page());
     }
 }
 
-fn free_pt_core<E: Entry, H: LowOps<E>>(pt_idx: usize, hw: &mut H) {
+fn free_pt_core<E: Entry, H: PagingOps<E>>(pt_idx: usize, hw: &mut H) {
     let cur = hw.read_entry(pt_idx);
     if !cur.present() { return; }
     let phys = cur.page();
@@ -842,7 +825,7 @@ fn free_pt_core<E: Entry, H: LowOps<E>>(pt_idx: usize, hw: &mut H) {
     replace_mapping_low(hw, pt_idx, E::default());
 }
 
-fn free_pd_core<E: Entry, H: LowOps<E>>(pd_idx: usize, hw: &mut H) {
+fn free_pd_core<E: Entry, H: PagingOps<E>>(pd_idx: usize, hw: &mut H) {
     let cur = hw.read_entry(pd_idx);
     if !cur.present() { return; }
     let phys = cur.page();
@@ -878,7 +861,7 @@ pub(crate) fn swap_user_root_core<E: Entry>(saved: &mut [E], live: &mut [E]) {
 }
 
 /// Generic teardown of all low 3 GiB user mappings.
-pub(crate) fn free_user_core<E: Entry, H: LowOps<E>>(hw: &mut H) {
+pub(crate) fn free_user_core<E: Entry, H: PagingOps<E>>(hw: &mut H) {
     let levels = if E::is_pae() { 3 } else { 2 };
     let root = root_base_for_mode(levels, E::epp());
     let user_count = recursive_idx_for_mode(levels, E::epp()) - root;
@@ -898,13 +881,8 @@ pub(crate) fn free_user_core<E: Entry, H: LowOps<E>>(hw: &mut H) {
 // Kernel W^X Hardening & Privileged Entry Construction
 // ============================================================================
 
-/// Hardware TLB invalidation callback.
-pub(crate) trait TlbOps {
-    fn invalidate_tlb(&mut self);
-}
-
 /// Generic W^X kernel section hardening over `&mut [E]`.
-pub(crate) fn harden_kernel<E: Entry, H: TlbOps>(
+pub(crate) fn harden_kernel<E: Entry, H: PagingOps<E>>(
     entries: &mut [E],
     text_start_page: usize,
     text_end_page: usize,
@@ -1039,25 +1017,15 @@ pub(crate) fn kernel_table<E: Entry>(vpage: usize, table: u64) -> Option<KernelW
 // Pure generic kernel/heap mapping operations over the recursive page-table view
 // ============================================================================
 
-/// Generic hardware callbacks for kernel/heap page-table operations.
-pub(crate) trait KernelMapOps<E: Entry> {
-    fn read_entry(&self, idx: usize) -> E;
-    fn write_entry(&mut self, idx: usize, entry: E) -> E;
-    fn release_frame(&mut self, frame: u64);
-    fn zero_phys_page(&mut self, frame: u64);
-    fn invlpg(&mut self, va: usize);
-    fn flush_tlb(&mut self);
-}
-
-fn replace_kernel<E: Entry, H: KernelMapOps<E>>(hw: &mut H, write: KernelWrite<E>) {
+fn replace_kernel<E: Entry, H: PagingOps<E>>(hw: &mut H, write: KernelWrite<E>) {
     let old = hw.write_entry(write.index(), write.entry());
     if old.owns_frame_entry() {
-        hw.release_frame(old.page());
+        hw.release_page(old.page());
     }
 }
 
 /// True iff `idx` and all its ancestor page-table entries are present.
-fn is_present<E: Entry, H: KernelMapOps<E>>(hw: &H, idx: usize) -> bool {
+fn is_present<E: Entry, H: PagingOps<E>>(hw: &H, idx: usize) -> bool {
     let pd = parent_index_for_epp(idx, E::epp());
     if E::is_pae() {
         let pdpt = parent_index_for_epp(pd, E::epp());
@@ -1068,19 +1036,19 @@ fn is_present<E: Entry, H: KernelMapOps<E>>(hw: &H, idx: usize) -> bool {
 }
 
 /// Check whether a kernel leaf page is resident and hardware-writable.
-pub(crate) fn kernel_page_resident<E: Entry, H: KernelMapOps<E>>(hw: &H, page: usize) -> bool {
+pub(crate) fn kernel_page_resident<E: Entry, H: PagingOps<E>>(hw: &H, page: usize) -> bool {
     is_present(hw, page) && hw.read_entry(page).hw_writable()
 }
 
 /// Unmap `[start, start + count)` from the kernel image.
-pub(crate) fn unmap_kernel_image<E: Entry, H: KernelMapOps<E>>(hw: &mut H, start: usize, count: usize) -> bool {
+pub(crate) fn unmap_kernel_image<E: Entry, H: PagingOps<E>>(hw: &mut H, start: usize, count: usize) -> bool {
     let mut ok = true;
     let mut i: usize = 0;
     while i < count && ok {
         let vpage = start + i;
         if let Some(w) = kernel_leaf::<E>(vpage, 0) {
             let _ = hw.write_entry(w.index(), w.entry());
-            hw.invlpg(vpage * arch_abi::PAGE_SIZE);
+            hw.invlpg(vpage);
         } else {
             ok = false;
         }
@@ -1090,7 +1058,7 @@ pub(crate) fn unmap_kernel_image<E: Entry, H: KernelMapOps<E>>(hw: &mut H, start
 }
 
 /// Release present heap pages in `[start, start + count)`.
-pub(crate) fn release_heap_pages<E: Entry, H: KernelMapOps<E>>(hw: &mut H, start: usize, count: usize) -> bool {
+pub(crate) fn release_heap_pages<E: Entry, H: PagingOps<E>>(hw: &mut H, start: usize, count: usize) -> bool {
     let mut changed = false;
     let mut i: usize = 0;
     while i < count {
@@ -1098,7 +1066,7 @@ pub(crate) fn release_heap_pages<E: Entry, H: KernelMapOps<E>>(hw: &mut H, start
         if is_present(hw, idx) {
             if let Some(w) = kernel_leaf::<E>(idx, 0) {
                 replace_kernel(hw, w);
-                hw.invlpg(idx * arch_abi::PAGE_SIZE);
+                hw.invlpg(idx);
                 changed = true;
             }
         }
@@ -1108,7 +1076,7 @@ pub(crate) fn release_heap_pages<E: Entry, H: KernelMapOps<E>>(hw: &mut H, start
 }
 
 /// Ensure the parent page table for `[vpage_start, vpage_start + count)` is present.
-pub(crate) fn prepare_kernel_mapping<E: Entry, H: KernelMapOps<E>>(
+pub(crate) fn prepare_kernel_mapping<E: Entry, H: PagingOps<E>>(
     hw: &mut H,
     vpage_start: usize,
     count: usize,
@@ -1145,7 +1113,7 @@ pub(crate) fn prepare_kernel_mapping<E: Entry, H: KernelMapOps<E>>(
 
 /// Map externally owned physical pages `[ppage_start, ppage_start + count)` writable
 /// and non-executable into a prepared kernel range.
-pub(crate) fn map_kernel_foreign_range<E: Entry, H: KernelMapOps<E>>(
+pub(crate) fn map_kernel_foreign_range<E: Entry, H: PagingOps<E>>(
     hw: &mut H,
     vpage_start: usize,
     ppage_start: u64,
@@ -1187,7 +1155,7 @@ pub(crate) fn map_kernel_foreign_range<E: Entry, H: KernelMapOps<E>>(
 }
 
 /// Map one zeroed heap page at `vpage` using caller-supplied `frame` and optional `table`.
-pub(crate) fn map_heap_page<E: Entry, H: KernelMapOps<E>>(
+pub(crate) fn map_heap_page<E: Entry, H: PagingOps<E>>(
     hw: &mut H,
     vpage: usize,
     frame: u64,
@@ -1208,12 +1176,12 @@ pub(crate) fn map_heap_page<E: Entry, H: KernelMapOps<E>>(
     let Some(lw) = kernel_leaf::<E>(vpage, raw) else { return None; };
     hw.zero_phys_page(frame);
     let _ = hw.write_entry(lw.index(), lw.entry());
-    hw.invlpg(vpage * arch_abi::PAGE_SIZE);
+    hw.invlpg(vpage);
     Some(consumed)
 }
 
 /// Install borrowed physical storage `[ppage, ppage + count)` in a privileged kernel window.
-pub(crate) fn map_kernel_physical<E: Entry, H: KernelMapOps<E>>(
+pub(crate) fn map_kernel_physical<E: Entry, H: PagingOps<E>>(
     hw: &mut H,
     vpage: usize,
     count: usize,

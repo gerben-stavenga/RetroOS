@@ -46,10 +46,11 @@ structure IntelMmuState where
   cr3         : BitVec 64
   tlbCoherent : Bool
 
-/-- Concrete `ActivateOps`: writing `CR3` updates `cr3` and flushes the TLB. -/
-def intelActivateOps : ActivateOps IntelMmuState where
-  write_cr3 := fun _mmu cr3 =>
-    ok { cr3 := cr3.bv, tlbCoherent := true }
+/-- Concrete `PagingOps`: writing `CR3` updates `cr3` and flushes the TLB. -/
+def intelActivateOps : PagingOps IntelMmuState Entry64 :=
+  { stubPagingOps Entry64.Insts.Paging_coreEntry with
+    write_cr3 := fun _mmu cr3 =>
+      ok { cr3 := cr3.bv, tlbCoherent := true } }
 
 /-- Expected `CR3` value for each paging mode. -/
 def expectedCr3 (mode : CoreCpuMode) (root_pd_phys hw_pdpt_phys pml4_phys : BitVec 64) : BitVec 64 :=

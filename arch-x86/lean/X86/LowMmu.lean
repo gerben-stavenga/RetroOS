@@ -219,8 +219,9 @@ theorem build_kernel_entry_e64_spec (ppage : Std.U64) (mode : arch_abi.KernelMap
 structure TlbMmuState where
   tlbCoherent : Bool
 
-def tlbMmuOps : TlbOps TlbMmuState where
-  invalidate_tlb := fun _ => ok { tlbCoherent := true }
+def tlbMmuOps {E : Type _} (eInst : Entry E) : PagingOps TlbMmuState E :=
+  { stubPagingOps eInst with
+    invalidate_tlb := fun _ => ok { tlbCoherent := true } }
 
 private theorem harden_e32_loop0_spec
     (entries : Slice Entry32) (text_start text_end : Std.Usize)
@@ -325,7 +326,7 @@ theorem harden_kernel_e32_spec
     (nx : Bool) (hw : TlbMmuState)
     (h1 : text_start.val ≤ text_end.val) (h2 : text_end.val ≤ rodata_end.val)
     (hlen : rodata_end.val ≤ entries.length) :
-    harden_kernel Entry32.Insts.Paging_coreEntry tlbMmuOps entries text_start text_end rodata_end data_start data_end nx hw ⦃ (e', hw') =>
+    harden_kernel Entry32.Insts.Paging_coreEntry (tlbMmuOps Entry32.Insts.Paging_coreEntry) entries text_start text_end rodata_end data_start data_end nx hw ⦃ (e', hw') =>
       (∀ k, text_start.val ≤ k → k < rodata_end.val →
         (e'.val[k]!.bv &&& 0x2#32) = 0#32 ∧ (e'.val[k]!.bv &&& 0x200#32) = 0x200#32) ∧
       hw'.tlbCoherent = true ⦄ := by
@@ -526,7 +527,7 @@ theorem harden_kernel_e64_spec
     (h3 : rodata_end.val ≤ data_start.val)
     (h4 : data_start.val ≤ data_end.val)
     (hlen : data_end.val ≤ entries.length) :
-    harden_kernel Entry64.Insts.Paging_coreEntry tlbMmuOps entries text_start text_end rodata_end data_start data_end nx hw ⦃ (e', hw') =>
+    harden_kernel Entry64.Insts.Paging_coreEntry (tlbMmuOps Entry64.Insts.Paging_coreEntry) entries text_start text_end rodata_end data_start data_end nx hw ⦃ (e', hw') =>
       (∀ k, text_start.val ≤ k → k < text_end.val →
         (e'.val[k]!.bv &&& 0x2#64) = 0#64 ∧ (e'.val[k]!.bv &&& 0x200#64) = 0x200#64) ∧
       (∀ k, text_end.val ≤ k → k < rodata_end.val →
@@ -574,24 +575,23 @@ structure LowMmu32 where
   nextFree    : BitVec 64
   tlbCoherent : Bool
 
-def lowMmuOps32 : LowOps LowMmu32 Entry32 where
-  CowLeafOpsInst := {
-    get_ref_count := fun hw page => ok (mkRefU32 (hw.refCount page.bv))
-    copy_to_fresh_page := fun hw _ =>
-      ok (mkPhysU64 hw.nextFree, { hw with nextFree := hw.nextFree + 1#64 })
-    release_page := fun hw page =>
-      ok { hw with refCount := fun p => if p = page.bv then hw.refCount p - 1 else hw.refCount p }
-  }
+def lowMmuOps32 : PagingOps LowMmu32 Entry32 where
   EntryInst := Entry32.Insts.Paging_coreEntry
   read_entry := fun hw idx => ok (hw.entries idx.val)
   write_entry := fun hw idx e =>
     ok (hw.entries idx.val, { hw with
       entries := fun k => if k = idx.val then e else hw.entries k
       tlbCoherent := false })
+  get_ref_count := fun hw page => ok (mkRefU32 (hw.refCount page.bv))
   inc_shared_count := fun hw page =>
     ok { hw with refCount := fun p => if p = page.bv then hw.refCount p + 1 else hw.refCount p }
+  release_page := fun hw page =>
+    ok { hw with refCount := fun p => if p = page.bv then hw.refCount p - 1 else hw.refCount p }
   alloc_page := fun hw =>
     ok (mkPhysU64 hw.nextFree, { hw with nextFree := hw.nextFree + 1#64 })
+  copy_to_fresh_page := fun hw _ =>
+    ok (mkPhysU64 hw.nextFree, { hw with nextFree := hw.nextFree + 1#64 })
+  zero_phys_page := fun hw _ => ok hw
   share_and_copy_from_phys := fun hw _ _ =>
     ok { hw with tlbCoherent := false }
   free_leaf_slice := fun hw child_base epp =>
@@ -600,6 +600,7 @@ def lowMmuOps32 : LowOps LowMmu32 Entry32 where
   invlpg := fun hw _ => ok { hw with tlbCoherent := true }
   invalidate_tlb := fun hw => ok { hw with tlbCoherent := true }
   flush_tlb := fun hw => ok { hw with tlbCoherent := true }
+  write_cr3 := fun hw _ => ok { hw with tlbCoherent := true }
 
 @[local step] private theorem low32_read (hw : LowMmu32) (idx : Std.Usize) :
     lowMmuOps32.read_entry hw idx ⦃ e => e = hw.entries idx.val ⦄ := by
@@ -610,7 +611,7 @@ def lowMmuOps32 : LowOps LowMmu32 Entry32 where
       hw' = { hw with entries := fun k => if k = idx.val then e else hw.entries k, tlbCoherent := false } ⦄ := by
   simp [lowMmuOps32]
 @[local step] private theorem low32_release (hw : LowMmu32) (p : Std.U64) :
-    lowMmuOps32.CowLeafOpsInst.release_page hw p ⦃ hw' =>
+    lowMmuOps32.release_page hw p ⦃ hw' =>
       hw' = { hw with refCount := fun q => if q = p.bv then hw.refCount q - 1 else hw.refCount q } ⦄ := by
   simp [lowMmuOps32]
 @[local step] private theorem low32_replace_mapping (hw : LowMmu32) (idx : Std.Usize) (e : Entry32) :
@@ -620,7 +621,7 @@ def lowMmuOps32 : LowOps LowMmu32 Entry32 where
   unfold replace_mapping_low
   step*
 @[local step] private theorem low32_rc (hw : LowMmu32) (p : Std.U64) :
-    lowMmuOps32.CowLeafOpsInst.get_ref_count hw p ⦃ r => r = mkRefU32 (hw.refCount p.bv) ⦄ := by
+    lowMmuOps32.get_ref_count hw p ⦃ r => r = mkRefU32 (hw.refCount p.bv) ⦄ := by
   simp [lowMmuOps32]
 @[local step] private theorem low32_free_leaf (hw : LowMmu32) (cb epp : Std.Usize) :
     lowMmuOps32.free_leaf_slice hw cb epp ⦃ hw' =>
@@ -639,24 +640,23 @@ structure LowMmu64 where
   nextFree    : BitVec 64
   tlbCoherent : Bool
 
-def lowMmuOps64 : LowOps LowMmu64 Entry64 where
-  CowLeafOpsInst := {
-    get_ref_count := fun hw page => ok (mkRefU32 (hw.refCount page.bv))
-    copy_to_fresh_page := fun hw _ =>
-      ok (mkPhysU64 hw.nextFree, { hw with nextFree := hw.nextFree + 1#64 })
-    release_page := fun hw page =>
-      ok { hw with refCount := fun p => if p = page.bv then hw.refCount p - 1 else hw.refCount p }
-  }
+def lowMmuOps64 : PagingOps LowMmu64 Entry64 where
   EntryInst := Entry64.Insts.Paging_coreEntry
   read_entry := fun hw idx => ok (hw.entries idx.val)
   write_entry := fun hw idx e =>
     ok (hw.entries idx.val, { hw with
       entries := fun k => if k = idx.val then e else hw.entries k
       tlbCoherent := false })
+  get_ref_count := fun hw page => ok (mkRefU32 (hw.refCount page.bv))
   inc_shared_count := fun hw page =>
     ok { hw with refCount := fun p => if p = page.bv then hw.refCount p + 1 else hw.refCount p }
+  release_page := fun hw page =>
+    ok { hw with refCount := fun p => if p = page.bv then hw.refCount p - 1 else hw.refCount p }
   alloc_page := fun hw =>
     ok (mkPhysU64 hw.nextFree, { hw with nextFree := hw.nextFree + 1#64 })
+  copy_to_fresh_page := fun hw _ =>
+    ok (mkPhysU64 hw.nextFree, { hw with nextFree := hw.nextFree + 1#64 })
+  zero_phys_page := fun hw _ => ok hw
   share_and_copy_from_phys := fun hw _ _ =>
     ok { hw with tlbCoherent := false }
   free_leaf_slice := fun hw child_base epp =>
@@ -665,6 +665,7 @@ def lowMmuOps64 : LowOps LowMmu64 Entry64 where
   invlpg := fun hw _ => ok { hw with tlbCoherent := true }
   invalidate_tlb := fun hw => ok { hw with tlbCoherent := true }
   flush_tlb := fun hw => ok { hw with tlbCoherent := true }
+  write_cr3 := fun hw _ => ok { hw with tlbCoherent := true }
 
 @[local step] private theorem low64_read (hw : LowMmu64) (idx : Std.Usize) :
     lowMmuOps64.read_entry hw idx ⦃ e => e = hw.entries idx.val ⦄ := by
@@ -675,7 +676,7 @@ def lowMmuOps64 : LowOps LowMmu64 Entry64 where
       hw' = { hw with entries := fun k => if k = idx.val then e else hw.entries k, tlbCoherent := false } ⦄ := by
   simp [lowMmuOps64]
 @[local step] private theorem low64_release (hw : LowMmu64) (p : Std.U64) :
-    lowMmuOps64.CowLeafOpsInst.release_page hw p ⦃ hw' =>
+    lowMmuOps64.release_page hw p ⦃ hw' =>
       hw' = { hw with refCount := fun q => if q = p.bv then hw.refCount q - 1 else hw.refCount q } ⦄ := by
   simp [lowMmuOps64]
 @[local step] private theorem low64_replace_mapping (hw : LowMmu64) (idx : Std.Usize) (e : Entry64) :
@@ -685,7 +686,7 @@ def lowMmuOps64 : LowOps LowMmu64 Entry64 where
   unfold replace_mapping_low
   step*
 @[local step] private theorem low64_rc (hw : LowMmu64) (p : Std.U64) :
-    lowMmuOps64.CowLeafOpsInst.get_ref_count hw p ⦃ r => r = mkRefU32 (hw.refCount p.bv) ⦄ := by
+    lowMmuOps64.get_ref_count hw p ⦃ r => r = mkRefU32 (hw.refCount p.bv) ⦄ := by
   simp [lowMmuOps64]
 @[local step] private theorem low64_free_leaf (hw : LowMmu64) (cb epp : Std.Usize) :
     lowMmuOps64.free_leaf_slice hw cb epp ⦃ hw' =>
