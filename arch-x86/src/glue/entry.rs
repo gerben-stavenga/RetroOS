@@ -190,7 +190,7 @@ use crate::glue::{descriptors, paging, x86};
 use crate::trap::{self, EntryHw, Privilege};
 use crate::traps::return_to_kernel;
 use crate::traps::{arch_call, handle_ring0, isr_handler_ring1, guest_trap, Outcome};
-fn toggle_mode_if_needed(cpu: &mut paging::CpuPaging, regs: &Regs, is_long: bool) -> bool {
+fn toggle_mode_if_needed<E: paging::Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E], regs: &Regs, is_long: bool) -> bool {
     let current = cpu.mode;
     debug_assert_eq!(
         is_long,
@@ -204,11 +204,11 @@ fn toggle_mode_if_needed(cpu: &mut paging::CpuPaging, regs: &Regs, is_long: bool
     if !decision.need_toggle {
         return decision.to_64;
     }
-    paging::flush_tlb_for(cpu);
-    let saved = paging::ensure_trampoline_mapped(cpu);
-    let new_cr3 = paging::toggle_cr3(cpu, decision.to_64);
+    paging::flush_tlb_for(cpu, entries);
+    let saved = paging::ensure_trampoline_mapped(cpu, entries);
+    let new_cr3 = paging::toggle_cr3(cpu, entries, decision.to_64);
     crate::glue::descriptors::toggle_mode(cpu, new_cr3);
-    paging::clear_trampoline(cpu, saved);
+    paging::clear_trampoline(cpu, entries, saved);
     decision.to_64
 }
 
@@ -267,22 +267,38 @@ pub unsafe extern "C" fn isr_handler(stack: &mut StackFrame, from_64: bool) -> b
         return from_64;
     }
 
-    // Single exclusive borrow of this CPU's `CoreState` for the entire Ring-0 transition.
+    // Single exclusive borrow of `CoreState` + active page-table slice for the entire Ring-0 transition.
     let core = unsafe { &mut *crate::glue::core_ptr() };
-    paging::refresh_kernel_mappings_for(&mut core.paging);
+    let to_64 = match paging::entries(&core.paging) {
+        paging::Entries::E32(e) => run_isr(core, e, stack, from, raw_int_num, vm86, from_64),
+        paging::Entries::E64(e) => run_isr(core, e, stack, from, raw_int_num, vm86, from_64),
+    };
+    unsafe { prepare_espfix(stack, to_64); }
+    to_64
+}
+
+fn run_isr<E: paging::Entry>(
+    core: &mut CoreState,
+    entries: &mut [E],
+    stack: &mut StackFrame,
+    from: Privilege,
+    raw_int_num: u64,
+    vm86: bool,
+    from_64: bool,
+) -> bool {
+    paging::refresh_kernel_mappings_for(&mut core.paging, entries);
 
     let regs = unsafe { stack.canonicalize(from_64) };
     let execute_entry = from == Privilege::Kernel
         && raw_int_num == 3
         && regs.rax == arch_call::EXECUTE;
-    let to_64 = dispatch(core, regs, from, raw_int_num, vm86, from_64);
+    let to_64 = dispatch(core, entries, regs, from, raw_int_num, vm86, from_64);
     unsafe { stack.decanonicalize(to_64); }
     if from == Privilege::Guest {
         crate::exec_profile::time(arch_abi::ExecutionProfileStage::Ring0ExitFrameOut);
     } else if execute_entry {
         crate::exec_profile::time(arch_abi::ExecutionProfileStage::Ring0EnterFrameOut);
     }
-    unsafe { prepare_espfix(stack, to_64); }
     to_64
 }
 
@@ -352,9 +368,9 @@ unsafe fn prepare_espfix(stack: &mut StackFrame, long_mode: bool) {
     }
 }
 
-struct X86Entry<'a>(&'a mut CoreState);
+struct X86Entry<'a, E: paging::Entry>(&'a mut CoreState, &'a mut [E]);
 
-impl EntryHw for X86Entry<'_> {
+impl<E: paging::Entry> EntryHw for X86Entry<'_, E> {
     fn vme_enabled(&self) -> bool { x86::read_cr4() & x86::cr4::VME != 0 }
     fn load_vcpu(&self) -> u32 { crate::fixed_pages::load_vcpu() }
     fn store_vcpu(&mut self, bits: u32) { crate::fixed_pages::store_vcpu(bits); }
@@ -362,7 +378,7 @@ impl EntryHw for X86Entry<'_> {
 
     fn handle_guest_trap(&mut self, regs: &mut Regs) {
         crate::exec_profile::time(arch_abi::ExecutionProfileStage::Ring0ExitFrameIn);
-        match guest_trap(self.0, regs) {
+        match guest_trap(self.0, self.1, regs) {
             Outcome::ReturnToKernel(event, irq_vec) => return_to_kernel(self.0, regs, event, irq_vec),
             Outcome::Resume => {}
         }
@@ -374,7 +390,7 @@ impl EntryHw for X86Entry<'_> {
         if is_execute {
             crate::exec_profile::time(arch_abi::ExecutionProfileStage::Ring0EnterFrameIn);
         }
-        let executes = kernel_call(self.0, regs);
+        let executes = kernel_call(self.0, self.1, regs);
         if is_execute {
             crate::exec_profile::time(arch_abi::ExecutionProfileStage::Ring0EnterDispatch);
         }
@@ -390,7 +406,7 @@ impl EntryHw for X86Entry<'_> {
     }
 
     fn toggle_mode_if_needed(&mut self, regs: &Regs, from_64: bool) -> bool {
-        toggle_mode_if_needed(&mut self.0.paging, regs, from_64)
+        toggle_mode_if_needed(&mut self.0.paging, self.1, regs, from_64)
     }
 
     fn sanitize_guest_exit(&self, cs: u64, rflags: u64, hardware_vif: bool) -> Option<u64> {
@@ -404,15 +420,16 @@ impl EntryHw for X86Entry<'_> {
 
 // Keep the full dispatch's stack frame off the direct-to-IRET path.
 #[inline(never)]
-fn dispatch(
+fn dispatch<E: paging::Entry>(
     core: &mut CoreState,
+    entries: &mut [E],
     regs: &mut Regs,
     from: Privilege,
     int_num: u64,
     vm86: bool,
     from_64: bool,
 ) -> bool {
-    let mut hw = X86Entry(core);
+    let mut hw = X86Entry(core, entries);
     match trap::dispatch_entry(&mut hw, regs, from, int_num, vm86, from_64) {
         Some(to_64) => to_64,
         None => lib::compact_panic!(
@@ -427,9 +444,9 @@ fn dispatch(
 /// Dispatch a Ring-1 `int3` arch call directly on `frame`.
 /// Returns whether the call was an `EXECUTE` that parked Ring 1 in `CoreState.ring1_regs`
 /// and loaded the guest `Regs` onto `frame` for the assembly IRET epilogue.
-fn kernel_call(core: &mut CoreState, frame: &mut Regs) -> bool {
+fn kernel_call<E: paging::Entry>(core: &mut CoreState, entries: &mut [E], frame: &mut Regs) -> bool {
     let mut call = super::KernelCall::from_regs(frame);
-    match crate::traps::arch_dispatch(core, &mut call) {
+    match crate::traps::arch_dispatch(core, entries, &mut call) {
         CallOutcome::Complete => {
             call.write_result(frame);
             false

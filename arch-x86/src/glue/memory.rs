@@ -15,29 +15,20 @@ fn supply() -> *mut PageSupply { SUPPLY.get() }
 #[inline]
 fn input_ptr() -> *mut PageInput { INPUT.get() }
 
-pub(crate) struct SupplyOps<'a>(pub FrameOwnership, pub Option<&'a paging::CpuPaging>);
+pub(crate) struct EntrySupplyOps<E: paging::Entry>(pub FrameOwnership, pub core::marker::PhantomData<E>);
 
-impl SupplyMemOps for SupplyOps<'_> {
+impl<E: paging::Entry> SupplyMemOps for EntrySupplyOps<E> {
     fn read_link(&self, page: u64) -> u64 {
-        if let Some(cpu) = self.1 {
-            let saved = paging::temp_swap_for(cpu, page);
-            let next = unsafe { paging::TEMP_PAGE.get().cast::<u64>().read() };
-            let _ = paging::temp_swap_for(cpu, saved);
-            next
-        } else {
-            let mut bytes = [0; 8];
-            crate::frames::read(page, 0, &mut bytes);
-            u64::from_ne_bytes(bytes)
-        }
+        let saved = paging::temp_swap_slot::<E>(page);
+        let next = unsafe { paging::TEMP_PAGE.get().cast::<u64>().read() };
+        let _ = paging::temp_swap_slot::<E>(saved);
+        next
     }
 
     fn write_link(&mut self, page: u64, next: u64) {
-        // The last reference becomes a returned-page list link. Preserve the
-        // temporary window even when a COW operation already owns its mapping.
-        let cpu = self.1.expect("write_link requires Ring-0 CpuPaging");
-        let saved = paging::temp_swap_for(cpu, page);
+        let saved = paging::temp_swap_slot::<E>(page);
         unsafe { paging::TEMP_PAGE.get().cast::<u64>().write(next); }
-        let _ = paging::temp_swap_for(cpu, saved);
+        let _ = paging::temp_swap_slot::<E>(saved);
     }
 
     fn release_shared(&mut self, page: u64) -> bool {
@@ -45,20 +36,17 @@ impl SupplyMemOps for SupplyOps<'_> {
     }
 }
 
-struct EntrySupplyOps<E: paging::Entry>(FrameOwnership, core::marker::PhantomData<E>);
+struct Ring1SupplyOps(FrameOwnership);
 
-impl<E: paging::Entry> SupplyMemOps for EntrySupplyOps<E> {
+impl SupplyMemOps for Ring1SupplyOps {
     fn read_link(&self, page: u64) -> u64 {
-        let saved = paging::temp_swap_e::<E>(page);
-        let next = unsafe { paging::TEMP_PAGE.get().cast::<u64>().read() };
-        let _ = paging::temp_swap_e::<E>(saved);
-        next
+        let mut bytes = [0; 8];
+        crate::frames::read(page, 0, &mut bytes);
+        u64::from_ne_bytes(bytes)
     }
 
-    fn write_link(&mut self, page: u64, next: u64) {
-        let saved = paging::temp_swap_e::<E>(page);
-        unsafe { paging::TEMP_PAGE.get().cast::<u64>().write(next); }
-        let _ = paging::temp_swap_e::<E>(saved);
+    fn write_link(&mut self, _page: u64, _next: u64) {
+        unreachable!("Ring 1 never runs write_link")
     }
 
     fn release_shared(&mut self, page: u64) -> bool {
@@ -100,9 +88,9 @@ pub fn with_input<R>(pages: PageInput, operation: impl FnOnce() -> R) -> (R, Pag
     let unused = unsafe { core::mem::take(&mut *input) };
     (result, unused)
 }
-pub(crate) fn supply_pages_for(cpu: &paging::CpuPaging, mut pages: PageInput) -> (usize, PageInput) {
+pub(crate) fn supply_pages_e<E: paging::Entry>(mut pages: PageInput) -> (usize, PageInput) {
     let state = unsafe { &mut *supply() };
-    let ops = SupplyOps(state.ownership, Some(cpu));
+    let ops = EntrySupplyOps::<E>(state.ownership, core::marker::PhantomData);
     let needed = supply_pages_core(&mut state.core, &mut pages.0, &ops);
     (needed, pages)
 }
@@ -110,10 +98,10 @@ pub(crate) fn supply_pages_for(cpu: &paging::CpuPaging, mut pages: PageInput) ->
 pub fn supply_pages(mut pages: PageInput) -> (usize, PageInput) {
     if crate::x86::cpl() == 0 {
         let cpu = unsafe { &(*core_ptr()).paging };
-        return supply_pages_for(cpu, pages);
+        return if cpu.is_pae() { supply_pages_e::<paging::Entry64>(pages) } else { supply_pages_e::<paging::Entry32>(pages) };
     }
     let state = unsafe { &mut *supply() };
-    let ops = SupplyOps(state.ownership, None);
+    let ops = Ring1SupplyOps(state.ownership);
     let needed = supply_pages_core(&mut state.core, &mut pages.0, &ops);
     (needed, pages)
 }

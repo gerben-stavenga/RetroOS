@@ -9,7 +9,13 @@ fn invoke(operation: u32, frame: u64, address: usize, flags: u32) -> u64 {
     request.result
 }
 fn dispatch(request: &mut Request) {
-    if crate::x86::cpl() == 0 { handle(unsafe { &mut (*crate::glue::core_ptr()).paging }, request); }
+    if crate::x86::cpl() == 0 {
+        let cpu = unsafe { &mut (*crate::glue::core_ptr()).paging };
+        match paging::entries(cpu) {
+            paging::Entries::E32(e) => handle(cpu, e, request),
+            paging::Entries::E64(e) => handle(cpu, e, request),
+        }
+    }
     else { unsafe { crate::calls::trap(crate::arch_call::FRAME_OPERATION as u32, request as *mut Request as u32, 0, 0, 0); } }
 }
 
@@ -55,7 +61,7 @@ pub fn write(page: u64, offset: usize, bytes: &[u8]) {
     assert!(copy_to_physical(page * 4096 + offset as u64, bytes));
 }
 
-fn copy_physical(cpu: &paging::CpuPaging, physical: u64, buffer: *mut u8, len: usize, write: bool) -> bool {
+fn copy_physical<E: paging::Entry>(cpu: &paging::CpuPaging, entries: &mut [E], physical: u64, buffer: *mut u8, len: usize, write: bool) -> bool {
     if len == 0 {
         return true;
     }
@@ -81,7 +87,7 @@ fn copy_physical(cpu: &paging::CpuPaging, physical: u64, buffer: *mut u8, len: u
         let page = physical / paging::PAGE_SIZE as u64;
         let offset = (physical % paging::PAGE_SIZE as u64) as usize;
         let amount = (len - copied).min(paging::PAGE_SIZE - offset);
-        let saved = paging::temp_swap_for(cpu, page);
+        let saved = paging::temp_swap_in(entries, page);
         unsafe {
             let temp = paging::TEMP_PAGE.get().cast::<u8>().add(offset);
             if write {
@@ -90,7 +96,7 @@ fn copy_physical(cpu: &paging::CpuPaging, physical: u64, buffer: *mut u8, len: u
                 core::ptr::copy_nonoverlapping(temp, buffer.add(copied), amount);
             }
         }
-        let _ = paging::temp_swap_for(cpu, saved);
+        let _ = paging::temp_swap_in(entries, saved);
         copied += amount;
         physical += amount as u64;
     }
@@ -98,7 +104,7 @@ fn copy_physical(cpu: &paging::CpuPaging, physical: u64, buffer: *mut u8, len: u
 }
 
 pub fn physical(address: usize) -> u64 { invoke(4, 0, address, 0) }
-pub(crate) fn handle(cpu: &mut paging::CpuPaging, request: &mut Request) {
+pub(crate) fn handle<E: paging::Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E], request: &mut Request) {
     request.result = match request.operation {
         4 => {
             unsafe extern "C" {
@@ -109,11 +115,12 @@ pub(crate) fn handle(cpu: &mut paging::CpuPaging, request: &mut Request) {
             let heap = paging::heap_base()..paging::heap_end();
             assert!(request.address & 4095 == 0
                 && (heap.contains(&request.address) || rodata.contains(&request.address)));
-            paging::physical_page_for(cpu, request.address)
+            paging::physical_page_in(entries, request.address)
         }
-        5 => paging::map_heap_page(cpu, request.address, request.frame, request.table) as u64,
+        5 => paging::map_heap_page(cpu, entries, request.address, request.frame, request.table) as u64,
         6 | 7 => copy_physical(
             cpu,
+            entries,
             request.frame,
             request.address as *mut u8,
             request.flags as usize,
