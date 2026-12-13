@@ -121,7 +121,7 @@ pub mod arch_call {
     pub const HALT_UNTIL_IRQ: u64 = 0x126; // sti; hlt; cli → returns wake IRQ vector in EAX
     pub const RDMSR: u64 = 0x139; // EDX=msr → returns low in EAX, high in EDX (x2APIC / TSC-deadline only)
     pub const WRMSR: u64 = 0x13A; // EDX=msr, ECX=lo, EBX=hi (x2APIC / TSC-deadline only)
-    pub const ENSURE_IPC: u64 = 0x13B; // Ensure active space's IPC_VA page + sync per-core alias
+    pub const RESOLVE_USER_PAGE: u64 = 0x13B; // EDX=&mut ResolveUserPage → check perms, privatize if write, return ptr
 }
 
 // Architecture calls include operations with page-sized scratch storage.
@@ -137,7 +137,7 @@ pub(crate) fn arch_dispatch<E: paging::Entry>(core: &mut crate::core_state::Core
         arch_call::FILL_MAPPINGS => crate::mapping::fill_mappings(core, entries, unsafe { &mut *(regs.rdx as *mut crate::mapping::Fill) }),
         arch_call::READ_MAPPING_RUN => crate::mapping::read_mapping_run(core, entries, unsafe { &mut *(regs.rdx as *mut crate::mapping::ReadRun) }),
         arch_call::REFRESH_KERNEL => { paging::refresh_kernel_mappings_for(&mut core.paging, entries); x86::flush_tlb(); }
-        arch_call::ENSURE_IPC => crate::fixed_pages::ensure_ipc(core, entries),
+        arch_call::RESOLVE_USER_PAGE => crate::mapping::resolve_user_page(core, entries, unsafe { &mut *(regs.rdx as *mut crate::mapping::ResolveUserPage) }),
         arch_call::SUPPLY_PAGES => {
             let req = unsafe { &mut *(regs.rdx as u32 as *mut (arch_abi::page_supply::PageInput, usize)) };
             let (needed, unused) = crate::memory::supply_pages_in(&mut core.supply, entries, core::mem::take(&mut req.0));

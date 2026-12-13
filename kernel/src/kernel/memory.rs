@@ -91,7 +91,12 @@ pub fn fork<A: Core>(machine: &mut A, child: &mut A::AddressSpace) {
 }
 
 pub fn ensure_ipc<A: Core>(machine: &mut A) {
-    with_pages(machine, 3, |machine, pages| machine.ensure_ipc(pages));
+    let page = UserPage::new(arch_abi::landing::IPC_VA).expect("IPC_VA is a user page");
+    with_pages(machine, 3, |machine, pages| {
+        let (res, unused) = machine.user_page_mut(page, pages);
+        res.expect("ensure_ipc");
+        ((), unused)
+    });
 }
 
 /// Install a batch, resuming after the committed prefix if table backing runs out.

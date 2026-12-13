@@ -9,7 +9,7 @@
 //! * the scratch page: a private zeroed frame, user read/write;
 //! * the arch stack: a private zeroed frame, user read/write.
 
-use arch_abi::landing::{self, ARCH_STACK_VA, IPC_VA, LANDING_PAGES, LANDING_VA, SCRATCH_VA, TABLE_VA, VCPU_VA};
+use arch_abi::landing::{self, ARCH_STACK_VA, LANDING_PAGES, LANDING_VA, SCRATCH_VA, TABLE_VA, VCPU_VA};
 use arch_abi::page_entry::{Attributes, Backing, Mapping, PageEntry, PhysicalFrame};
 use arch_abi::UserPage;
 
@@ -107,43 +107,6 @@ pub(crate) fn store_vcpu(bits: u32) {
     let bits = bits & landing::VCPU_BITS;
     let frame = base_frame() + LANDING_PAGES as u64 + 1;
     unsafe { core::ptr::write_volatile(crate::phys::frame_ptr(frame).cast::<u32>(), bits) };
-}
-
-/// Ensure the active space has a private owned 4 KiB IPC page at `IPC_VA`
-/// (funded from supplied `PageInput`).
-pub(crate) fn ensure_ipc() {
-    let existing = crate::paging::read_mapping(page(IPC_VA)).ok();
-    if let Some(PageEntry::Writable(m)) = existing {
-        if let Backing::Owned(f) = m.backing {
-            if !crate::phys::shared(f.number()) {
-                return;
-            }
-        }
-    }
-    let frame = crate::phys::take_input().expect("ensure_ipc requires supplied backing pages");
-    let dst = crate::phys::frame_ptr(frame);
-    if let Some(PageEntry::Writable(m) | PageEntry::CopyOnWrite(m) | PageEntry::ReadOnly(m)) = existing {
-        unsafe {
-            core::ptr::copy_nonoverlapping(crate::phys::frame_ptr(m.backing.frame().number()), dst, 4096);
-        }
-    } else {
-        unsafe { core::ptr::write_bytes(dst, 0, 4096); }
-    }
-    let mapping = Mapping {
-        backing: Backing::Owned(PhysicalFrame::new(frame).expect("ipc frame")),
-        attributes: Attributes::default(),
-    };
-    crate::paging::replace_mapping_from(page(IPC_VA), PageEntry::Writable(mapping), false)
-        .expect("ensure_ipc table allocation");
-    crate::phys::release(frame);
-}
-
-/// Host pointer to the active space's 4 KiB IPC page (`IPC_VA`).
-pub(crate) fn ipc_ptr() -> *mut [u8; 4096] {
-    match crate::paging::read_mapping(page(IPC_VA)) {
-        Ok(PageEntry::Writable(m)) => crate::phys::frame_ptr(m.backing.frame().number()) as *mut [u8; 4096],
-        _ => panic!("Memory::ipc called before ensure_ipc on active space"),
-    }
 }
 
 /// Host pointer to the active space's 4 KiB landing scratch page (`SCRATCH_VA`).

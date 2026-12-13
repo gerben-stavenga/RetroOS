@@ -96,7 +96,7 @@ fn table<E: Entry>(cpu: &mut paging::CpuPaging, supply: &mut arch_abi::backend::
 
 
 
-fn resolve<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES], address: u64, write_access: bool, execute: bool) -> Option<u64> {
+pub(crate) fn resolve<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES], address: u64, write_access: bool, execute: bool) -> Option<u64> {
     let mut hw = HighPagingHw { cpu: &mut core.paging, entries };
     crate::pf::resolve_high_pf_core(address, write_access, execute, &mut core.supply, &mut core.input, &mut hw)
 }

@@ -140,8 +140,6 @@ pub trait Entry: Copy + Default {
     #[inline]
     fn set_present(&mut self, v: bool) { self.set_flag(flags::PRESENT, v); }
     #[inline]
-    fn set_hw_writable(&mut self, v: bool) { self.set_flag(flags::READ_WRITE, v); }
-    #[inline]
     fn new(page: u64, hw_writable: bool, user: bool) -> Self {
         let mut raw = (page << 12) | flags::PRESENT;
         if hw_writable { raw |= flags::READ_WRITE; }

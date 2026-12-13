@@ -59,10 +59,25 @@ pub fn do_arch_execute_raw(regs: &mut arch_abi::Regs) -> (u32, u64) {
     (event, u64::from(extra) | (u64::from(extra_high) << 32))
 }
 
-/// Ensure the active address space has a private owned `IPC_VA` page and
-/// alias it into this core's `ipc_alias_va()` slot.
-pub fn arch_ensure_ipc() {
-    unsafe { trap(crate::arch_call::ENSURE_IPC as u32, 0, 0, 0, 0); }
+/// Resolve `page` for direct read or write access (`user_page` / `user_page_mut`).
+/// Checks permissions, privatizes COW tables/frames if `write`, and returns the
+/// accessible 32-bit virtual address.
+pub fn arch_resolve_user_page(page: arch_abi::UserPage, write: bool) -> Result<usize, arch_abi::MappingError> {
+    let mut req = crate::glue::mapping::ResolveUserPage {
+        page,
+        write,
+        result: Err(arch_abi::MappingError::InvalidAddress),
+    };
+    unsafe {
+        trap(
+            crate::arch_call::RESOLVE_USER_PAGE as u32,
+            &raw mut req as u32,
+            0,
+            0,
+            0,
+        );
+    }
+    req.result
 }
 
 /// Exchange the active address space with `space`.

@@ -21,7 +21,7 @@
 //! and `store_vcpu` access the current core's Ring-0-only alias pages inside
 //! `arch_abi::PER_CORE_ALIAS_BASE..PER_CORE_ALIAS_END` directly.
 
-use arch_abi::landing::{self, ARCH_STACK_VA, IPC_VA, LANDING_PAGES, LANDING_VA, SCRATCH_VA, TABLE_VA, VCPU_VA};
+use arch_abi::landing::{self, ARCH_STACK_VA, LANDING_PAGES, LANDING_VA, SCRATCH_VA, TABLE_VA, VCPU_VA};
 use arch_abi::page_entry::{Attributes, Backing, Mapping, PageEntry, PhysicalFrame};
 use arch_abi::UserPage;
 use crate::glue::paging::{self, Entry, PAGE_SIZE};
@@ -68,53 +68,12 @@ fn landing_entry<E: Entry>(entries: &[E; paging::NUM_PAGES], page: usize) -> Pag
     PageEntry::ReadOnly(Mapping { backing: Backing::Borrowed(frame), attributes: Attributes::EXECUTABLE })
 }
 
-/// Ensure the active address space has a private owned 4 KiB IPC page at
-/// `IPC_VA` (funded from the caller's supplied `PageInput`, never `FaultGuard`)
-/// and alias it into the current core's `ipc_alias_va()` slot.
-pub(crate) fn ensure_ipc<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES]) {
-    let _paging = paging::PagingGuard::lock();
-    if ensure_ipc_in(core, entries) { paging::flush_tlb_for(&mut core.paging, entries); }
-}
-
-fn ensure_ipc_in<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES]) -> bool {
-    let mut user_changed = false;
-    let i = index(IPC_VA);
-    if !is_private_owned(&core.supply, entries, IPC_VA) {
-        let mut contents = [0u8; PAGE_SIZE];
-        if entries_present(entries, i) {
-            let old_frame = entries[i].page();
-            let saved = paging::temp_swap_in(entries, old_frame);
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    paging::TEMP_PAGE.get().cast::<u8>(),
-                    contents.as_mut_ptr(),
-                    PAGE_SIZE,
-                );
-            }
-            let _ = paging::temp_swap_in(entries, saved);
-        }
-        let ipc = fresh_frame(core, entries, &contents);
-        let ipc_entry = PageEntry::Writable(Mapping {
-            backing: Backing::Owned(ipc),
-            attributes: Attributes::default(),
-        });
-        let encoded = crate::mapping::encode::<E>(&core.paging, page(IPC_VA), ipc_entry).expect("ipc entry");
-        install(core, entries, IPC_VA, encoded);
-        user_changed = true;
-    } else if !entries_hw_writable(&core.paging, entries, i) {
-        // After a fork whose child has already exited, the frame's refcount is
-        // back to 1, but the leaf PTE and/or ancestor user tables may still be
-        // marked read-only (COW). Privatize the tables and restore R/W so both
-        // ring-3 writes and KVM's fast_resolve see a writable mapping.
-        crate::mapping::prepare_tables(core, entries, i).expect("ensure_ipc table allocation");
-        if !entries[i].hw_writable() {
-            entries[i].set_hw_writable(true);
-        }
-        user_changed = true;
-    }
-    let ipc_frame = entries[index(IPC_VA)].page();
-    sync_kernel_alias(entries, ipc_alias_va(), ipc_frame);
-    user_changed
+/// Alias a high-64-bit user frame into this core's transient alias slot and
+/// return its 32-bit kernel virtual address.
+pub(crate) fn sync_high_user_alias_in<E: Entry>(entries: &mut [E], phys_frame: u64) -> usize {
+    let va = ipc_alias_va();
+    sync_kernel_alias(entries, va, phys_frame);
+    va
 }
 /// Make sure the active address space has the fixed pages (with private owned
 /// `SCRATCH_VA` and `VCPU_VA` frames) and sync the current core's kernel alias
@@ -234,12 +193,7 @@ pub(crate) fn ensure_in<E: Entry>(core: &mut crate::core_state::CoreState, entri
     let vcpu_frame = entries[index(VCPU_VA)].page();
     sync_kernel_alias(entries, scratch_alias_va(), scratch_frame);
     sync_kernel_alias(entries, vcpu_alias_va(), vcpu_frame);
-    if is_private_owned(&core.supply, entries, IPC_VA) {
-        let ipc_frame = entries[index(IPC_VA)].page();
-        sync_kernel_alias(entries, ipc_alias_va(), ipc_frame);
-    } else {
-        clear_kernel_alias(entries, ipc_alias_va());
-    }
+    clear_kernel_alias(entries, ipc_alias_va());
     user_changed
 }
 
@@ -248,18 +202,6 @@ pub(crate) fn ensure_in<E: Entry>(core: &mut crate::core_state::CoreState, entri
 fn entries_present<E: Entry>(entries: &[E], index: usize) -> bool {
     let parent = crate::paging::parent_index_for_epp(index, E::epp());
     (parent == index || entries_present(entries, parent)) && entries[index].present()
-}
-
-/// Whether `entries[index]` and every user table above it is present and
-/// hardware-writable (`READ_WRITE = 1`), checked from the root down.
-fn entries_hw_writable<E: Entry>(cpu: &paging::CpuPaging, entries: &[E], index: usize) -> bool {
-    let parent = crate::paging::parent_index_for_epp(index, E::epp());
-    let parent_ok = if parent == index || parent >= cpu.recursive_idx() {
-        true
-    } else {
-        entries_hw_writable(cpu, entries, parent)
-    };
-    parent_ok && entries[index].present() && entries[index].hw_writable()
 }
 
 fn install<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES], va: u64, entry: E) {

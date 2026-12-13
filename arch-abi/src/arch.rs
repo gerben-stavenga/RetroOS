@@ -189,19 +189,34 @@ pub trait Memory {
     /// Call again with an empty batch to drain further retired pages.
     fn supply_pages(&mut self, pages: PageInput) -> (usize, PageInput);
 
-    /// Ensure the active address space has a private owned IPC page at
-    /// `landing::IPC_VA` and alias it into this core's kernel window.
-    /// Uses only supplied `pages` (at most 3 frames: 2 user tables + 1 page).
-    fn ensure_ipc(&mut self, pages: PageInput) -> ((), PageInput);
+    /// Direct read-only slice into a readable user page of the active address
+    /// space (`ReadOnly`, `Writable`, or `CopyOnWrite`).
+    fn user_page(&mut self, page: UserPage) -> Result<&[u8; crate::PAGE_SIZE], MappingError>;
+
+    /// Direct writable slice into a writable user page of the active address
+    /// space (`Writable` or `CopyOnWrite`), privatizing COW tables/frames using
+    /// only `pages`.
+    fn user_page_mut(
+        &mut self,
+        page: UserPage,
+        pages: PageInput,
+    ) -> (Result<&mut [u8; crate::PAGE_SIZE], MappingError>, PageInput);
 
     /// Direct kernel-memory access to the active address space's 4 KiB IPC page
-    /// (`landing::IPC_VA`). Caller must have called `ensure_ipc` on this space.
-    fn ipc(&mut self) -> &mut [u8; crate::PAGE_SIZE];
+    /// (`landing::IPC_VA`), which must already be privatized and writable.
+    fn ipc(&mut self) -> &mut [u8; crate::PAGE_SIZE] {
+        let page = UserPage::new(crate::landing::IPC_VA).expect("IPC_VA is a user page");
+        let (res, _) = self.user_page_mut(page, PageInput::new());
+        res.expect("Memory::ipc called before IPC page was privatized")
+    }
 
     /// Direct read-only kernel-memory access to the active address space's
     /// arch-owned landing scratch page (`landing::SCRATCH_VA`), which holds
     /// `GP_RECORD_VA` and `FAULT64_RECORD_VA`.
-    fn landing_scratch(&self) -> &[u8; crate::PAGE_SIZE];
+    fn landing_scratch(&mut self) -> &[u8; crate::PAGE_SIZE] {
+        let page = UserPage::new(crate::landing::SCRATCH_VA).expect("SCRATCH_VA is a user page");
+        self.user_page(page).expect("Memory::landing_scratch called before landing page install")
+    }
 
 }
 

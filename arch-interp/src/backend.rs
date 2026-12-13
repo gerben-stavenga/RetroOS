@@ -138,16 +138,54 @@ impl Memory for Interp {
         crate::engine::flush();
     }
 
-    fn ensure_ipc(&mut self, pages: arch_abi::page_supply::PageInput) -> ((), arch_abi::page_supply::PageInput) {
-        crate::phys::with_input(pages, || crate::fixed_pages::ensure_ipc())
+    fn user_page(&mut self, page: arch_abi::UserPage) -> Result<&[u8; arch_abi::PAGE_SIZE], arch_abi::MappingError> {
+        use arch_abi::page_entry::PageEntry;
+        if page.address() == arch_abi::landing::SCRATCH_VA {
+            return Ok(unsafe { &*crate::fixed_pages::scratch_ptr() });
+        }
+        match crate::paging::read_mapping(page)? {
+            PageEntry::ReadOnly(m) | PageEntry::Writable(m) | PageEntry::CopyOnWrite(m) => {
+                Ok(unsafe { &*(crate::phys::frame_ptr(m.backing.frame().number()) as *const [u8; arch_abi::PAGE_SIZE]) })
+            }
+            _ => Err(arch_abi::MappingError::InvalidAddress),
+        }
     }
 
-    fn ipc(&mut self) -> &mut [u8; arch_abi::PAGE_SIZE] {
-        unsafe { &mut *crate::fixed_pages::ipc_ptr() }
-    }
-
-    fn landing_scratch(&self) -> &[u8; arch_abi::PAGE_SIZE] {
-        unsafe { &*crate::fixed_pages::scratch_ptr() }
+    fn user_page_mut(
+        &mut self,
+        page: arch_abi::UserPage,
+        pages: arch_abi::page_supply::PageInput,
+    ) -> (Result<&mut [u8; arch_abi::PAGE_SIZE], arch_abi::MappingError>, arch_abi::page_supply::PageInput) {
+        use arch_abi::page_entry::{Backing, Mapping, PageEntry, PhysicalFrame};
+        let (res, unused) = crate::phys::with_input(pages, || {
+            let existing = crate::paging::read_mapping(page)?;
+            let mapping = match existing {
+                PageEntry::Writable(m) => {
+                    if let Backing::Owned(f) = m.backing {
+                        if !crate::phys::shared(f.number()) {
+                            return Ok(crate::phys::frame_ptr(f.number()) as *mut [u8; arch_abi::PAGE_SIZE]);
+                        }
+                    }
+                    m
+                }
+                PageEntry::CopyOnWrite(m) => m,
+                _ => return Err(arch_abi::MappingError::InvalidAddress),
+            };
+            let frame = crate::phys::take_input().ok_or(arch_abi::MappingError::NeedPages)?;
+            let dst = crate::phys::frame_ptr(frame);
+            unsafe {
+                core::ptr::copy_nonoverlapping(crate::phys::frame_ptr(mapping.backing.frame().number()), dst, arch_abi::PAGE_SIZE);
+            }
+            let updated = Mapping {
+                backing: Backing::Owned(PhysicalFrame::new(frame).expect("user_page_mut frame")),
+                attributes: mapping.attributes,
+            };
+            let install = crate::paging::replace_mapping_from(page, PageEntry::Writable(updated), false);
+            crate::phys::release(frame);
+            install?;
+            Ok(dst as *mut [u8; arch_abi::PAGE_SIZE])
+        });
+        (res.map(|ptr| unsafe { &mut *ptr }), unused)
     }
 }
 

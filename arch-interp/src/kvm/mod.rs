@@ -84,20 +84,39 @@ impl Memory for Interp {
     fn fill_mappings(&mut self, start: UserPage, count: usize, entry: arch_abi::mapping::Install<'_>, pages: PageInput) -> (Result<(), MappingFailure>, PageInput) {
         request(op::FILL_MAPPINGS, [start.address(), count as u64, 0, 0, 0, 0], |m| { m.entries[0] = entry.entry(); m.put_pages(pages); }, |m| (batch_result(m), unsafe { m.take_pages() }))
     }
-    fn ensure_ipc(&mut self, pages: PageInput) -> ((), PageInput) {
-        request(op::ENSURE_IPC, [0; 6], |m| m.put_pages(pages), |m| ((), unsafe { m.take_pages() }))
+    fn user_page(&mut self, page: UserPage) -> Result<&[u8; arch_abi::PAGE_SIZE], MappingError> {
+        let fast = setup::with(|cpu| fast_resolve(cpu, page.address(), false));
+        match fast {
+            FastPath::Ready(p) => Ok(unsafe { &*(p as *const [u8; arch_abi::PAGE_SIZE]) }),
+            FastPath::NeedsVm => {
+                request(op::RESOLVE_USER_PAGE, [page.address(), 0, 0, 0, 0, 0], |_| {}, |m| m.mapping_status())?;
+                setup::with(|cpu| match fast_resolve(cpu, page.address(), false) {
+                    FastPath::Ready(p) => Ok(unsafe { &*(p as *const [u8; arch_abi::PAGE_SIZE]) }),
+                    _ => Err(MappingError::InvalidAddress),
+                })
+            }
+            FastPath::Denied => Err(MappingError::InvalidAddress),
+        }
     }
-    fn ipc(&mut self) -> &mut [u8; arch_abi::PAGE_SIZE] {
-        setup::with(|cpu| match fast_resolve(cpu, arch_abi::landing::IPC_VA, true) {
-            FastPath::Ready(p) => unsafe { &mut *(p as *mut [u8; arch_abi::PAGE_SIZE]) },
-            _ => panic!("Memory::ipc called before ensure_ipc on active space"),
-        })
-    }
-    fn landing_scratch(&self) -> &[u8; arch_abi::PAGE_SIZE] {
-        setup::with(|cpu| match fast_resolve(cpu, arch_abi::landing::SCRATCH_VA, false) {
-            FastPath::Ready(p) => unsafe { &*(p as *const [u8; arch_abi::PAGE_SIZE]) },
-            _ => panic!("Memory::landing_scratch called before landing page install"),
-        })
+    fn user_page_mut(&mut self, page: UserPage, pages: PageInput) -> (Result<&mut [u8; arch_abi::PAGE_SIZE], MappingError>, PageInput) {
+        let fast = setup::with(|cpu| fast_resolve(cpu, page.address(), true));
+        match fast {
+            FastPath::Ready(p) => (Ok(unsafe { &mut *(p as *mut [u8; arch_abi::PAGE_SIZE]) }), pages),
+            FastPath::NeedsVm => {
+                let (res, unused) = request(
+                    op::RESOLVE_USER_PAGE,
+                    [page.address(), 1, 0, 0, 0, 0],
+                    |m| m.put_pages(pages),
+                    |m| (m.mapping_status(), unsafe { m.take_pages() }),
+                );
+                let out = res.and_then(|()| setup::with(|cpu| match fast_resolve(cpu, page.address(), true) {
+                    FastPath::Ready(p) => Ok(unsafe { &mut *(p as *mut [u8; arch_abi::PAGE_SIZE]) }),
+                    _ => Err(MappingError::InvalidAddress),
+                }));
+                (out, unused)
+            }
+            FastPath::Denied => (Err(MappingError::InvalidAddress), pages),
+        }
     }
 }
 

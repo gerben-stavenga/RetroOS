@@ -155,16 +155,18 @@ impl Memory for Metal {
         crate::memory::supply_pages(pages)
     }
 
-    fn ensure_ipc(&mut self, pages: arch_abi::page_supply::PageInput) -> ((), arch_abi::page_supply::PageInput) {
-        crate::memory::with_input(pages, || calls::arch_ensure_ipc())
+    fn user_page(&mut self, page: arch_abi::UserPage) -> Result<&[u8; arch_abi::PAGE_SIZE], arch_abi::MappingError> {
+        let ptr = calls::arch_resolve_user_page(page, false)?;
+        Ok(unsafe { &*(ptr as *const [u8; arch_abi::PAGE_SIZE]) })
     }
 
-    fn ipc(&mut self) -> &mut [u8; arch_abi::PAGE_SIZE] {
-        unsafe { &mut *(arch_x86::fixed_pages::ipc_alias_va() as *mut [u8; arch_abi::PAGE_SIZE]) }
-    }
-
-    fn landing_scratch(&self) -> &[u8; arch_abi::PAGE_SIZE] {
-        unsafe { &*(arch_x86::fixed_pages::scratch_alias_va() as *const [u8; arch_abi::PAGE_SIZE]) }
+    fn user_page_mut(
+        &mut self,
+        page: arch_abi::UserPage,
+        pages: arch_abi::page_supply::PageInput,
+    ) -> (Result<&mut [u8; arch_abi::PAGE_SIZE], arch_abi::MappingError>, arch_abi::page_supply::PageInput) {
+        let (res, unused) = crate::memory::with_input(pages, || calls::arch_resolve_user_page(page, true));
+        (res.map(|ptr| unsafe { &mut *(ptr as *mut [u8; arch_abi::PAGE_SIZE]) }), unused)
     }
 }
 

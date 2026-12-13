@@ -49,6 +49,12 @@ pub struct Rearrange {
     pub result: Result<(), MappingError>,
 }
 
+pub struct ResolveUserPage {
+    pub page: UserPage,
+    pub write: bool,
+    pub result: Result<usize, MappingError>,
+}
+
 fn zero_frame<E: Entry>(entries: &[E; paging::NUM_PAGES]) -> PhysicalFrame {
     PhysicalFrame::new(paging::physical_page_in(entries, &crate::ZERO_PAGE as *const _ as usize)).unwrap()
 }
@@ -182,6 +188,102 @@ pub(crate) fn rearrange_mappings<E: Entry>(core: &mut crate::core_state::CoreSta
     let mut m = X86Mappings { entries: entries.as_mut_slice(), supply: &mut core.supply, input: &mut core.input, hw: LiveHw { cpu: &mut core.paging, zero } };
     args.result = arch_abi::backend::rearrange(&mut m, args.a, args.b, args.count, args.swap);
     paging::flush_tlb_for(m.hw.cpu, entries);
+}
+
+/// Resolve `req.page` for direct kernel slice access (`user_page` / `user_page_mut`):
+/// - Checks permissions (`ReadOnly`/`Writable`/`CopyOnWrite` for read; `Writable`/`CopyOnWrite` for write).
+/// - For writes, privatizes ancestor tables and COW leaf using only `core.input` (or `FaultGuard` reserve),
+///   returning `Err(MappingError::NeedPages)` if insufficient pages were supplied.
+/// - For low `< 3 GiB` pages, returns the direct user VA (or `&ZERO_PAGE` on unmapped read) with no alias.
+/// - For high `>= 512 GiB` pages (unreachable by 32-bit pointers), aliases the resolved frame into the
+///   per-core high-page alias slot.
+pub(crate) fn resolve_user_page<E: Entry>(
+    core: &mut crate::core_state::CoreState,
+    entries: &mut [E; paging::NUM_PAGES],
+    req: &mut ResolveUserPage,
+) {
+    let _paging = paging::PagingGuard::lock();
+    let page = req.page;
+    let write = req.write;
+    let zero = zero_frame(entries);
+
+    if page.address() >= crate::high_paging::START {
+        let entry = match crate::high_paging::read_run(&core.paging, entries, zero, page, 1) {
+            Ok((entry, _)) => entry,
+            Err(err) => { req.result = Err(err); return; }
+        };
+        let frame = match entry {
+            PageEntry::ReadOnly(m) if !write => m.backing.frame().number(),
+            PageEntry::Writable(m) | PageEntry::CopyOnWrite(m) => {
+                if !write {
+                    m.backing.frame().number()
+                } else {
+                    match crate::high_paging::resolve(core, entries, page.address(), true, false) {
+                        Some(f) => {
+                            paging::flush_tlb_for(&mut core.paging, entries);
+                            f
+                        }
+                        None => { req.result = Err(MappingError::InvalidAddress); return; }
+                    }
+                }
+            }
+            _ => { req.result = Err(MappingError::InvalidAddress); return; }
+        };
+        let alias = crate::fixed_pages::sync_high_user_alias_in(entries, frame);
+        req.result = Ok(alias);
+        return;
+    }
+
+    if (arch_abi::landing::FIXED_FIRST..arch_abi::landing::FIXED_END).contains(&page.address())
+        && page.address() != arch_abi::landing::IPC_VA
+        && crate::fixed_pages::ensure_in(core, entries)
+    {
+        paging::flush_tlb_for(&mut core.paging, entries);
+    }
+
+    let mut hw = LiveHw { cpu: &mut core.paging, zero };
+    let entry = match read_low_page_core(entries, &hw, page) {
+        Ok(e) => e,
+        Err(err) => { req.result = Err(err); return; }
+    };
+    let mapping = match entry {
+        PageEntry::ReadOnly(m) if !write => m,
+        PageEntry::Writable(m) | PageEntry::CopyOnWrite(m) => m,
+        _ => { req.result = Err(MappingError::InvalidAddress); return; }
+    };
+    if !write {
+        if mapping.backing.frame() == zero {
+            req.result = Ok((&raw const crate::ZERO_PAGE) as usize);
+        } else {
+            req.result = Ok(page.address() as usize);
+        }
+        return;
+    }
+
+    let index = page.address() as usize / 4096;
+    if let Err(err) = prepare_tables_core(entries, &mut core.supply, &mut core.input, &mut hw, index) {
+        req.result = Err(err);
+        return;
+    }
+    if entries[index].raw() == 0 {
+        let incoming = match encode::<E>(hw.cpu, page, PageEntry::CopyOnWrite(mapping)) {
+            Ok(e) => e,
+            Err(err) => { req.result = Err(err); return; }
+        };
+        crate::mapping_core::replace_mapping_core(entries, &mut core.supply, &mut hw, index, incoming.raw());
+    }
+    if !entries[index].hw_writable() {
+        let cur = entries[index];
+        let needs_copy = cur.is_foreign_entry() || core.supply.ownership.references(cur.page()) != 1;
+        if needs_copy && !core.supply.page_available(&core.input) {
+            paging::flush_tlb_for(hw.cpu, entries);
+            req.result = Err(MappingError::NeedPages);
+            return;
+        }
+        paging::cow_entry(hw.cpu, &mut core.supply, &mut core.input, entries, index);
+    }
+    paging::flush_tlb_for(hw.cpu, entries);
+    req.result = Ok(page.address() as usize);
 }
 
 /// Resolve a user buffer without touching its virtual address. Reads need no

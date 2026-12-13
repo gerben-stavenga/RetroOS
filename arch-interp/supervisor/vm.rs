@@ -172,8 +172,13 @@ fn operation(message: &mut Exchange) {
             }
             message.result[0] = (req.result == 0) as u64;
         }
-        op::ENSURE_IPC => {
-            arch_x86::calls::arch_ensure_ipc();
+        op::RESOLVE_USER_PAGE => {
+            let page = match UserPage::new(a[0]) {
+                Ok(page) => page,
+                Err(error) => { message.mapping_result(Err(error)); return; }
+            };
+            let write = a[1] != 0;
+            message.mapping_result(arch_x86::calls::arch_resolve_user_page(page, write).map(|_| ()));
         }
         op::READ_MAPPINGS | op::REPLACE_MAPPINGS | op::FILL_MAPPINGS | op::READ_RUN
         | op::ALIAS | op::SWAP | op::EDIT_MAPPINGS => {
