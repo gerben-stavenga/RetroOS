@@ -60,6 +60,11 @@ for crate in config.get("crates", []):
         root_dir = str(Path(crate["root_module"]).parent)
         if root_dir not in src["include_dirs"]:
             src["include_dirs"].insert(0, root_dir)
+    # rules_rust injects cfg(test) into non-test libraries, which greys out
+    # #[cfg(not(test))] runtime modules (like entry.rs::runtime).
+    kind = crate.get("build", {}).get("target_kind")
+    if kind != "test" and "cfg" in crate:
+        crate["cfg"] = [c for c in crate["cfg"] if c != "test"]
 
 print(f"Using Bazel host sysroot: {matches[0][0]} ({matches[0][1]})")
 project.write_text(json.dumps(config, indent=2) + "\n")
