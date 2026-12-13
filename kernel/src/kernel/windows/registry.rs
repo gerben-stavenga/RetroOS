@@ -64,7 +64,7 @@ pub(super) fn call<A: crate::Core>(machine: &mut A, handles: &mut Handles, args:
         return 0xc000000d;
     }
     let name: Vec<u16> = {
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         (0..(length as usize) / 2)
             .map(|i| u16::from_le_bytes([ipc[NAME_OFF + i * 2], ipc[NAME_OFF + i * 2 + 1]]))
             .collect()
@@ -165,7 +165,7 @@ pub(super) fn call<A: crate::Core>(machine: &mut A, handles: &mut Handles, args:
         } else {
             handles.keys[slot] = Some(index);
         }
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         ipc_write_u32(ipc, 0, BASE + slot as u32 * 4);
         ipc_write_u32(ipc, 4, disposition);
         return 0;
@@ -257,7 +257,7 @@ pub(super) fn call<A: crate::Core>(machine: &mut A, handles: &mut Handles, args:
             key.values.iter().map(|v| v.3.len() * 2).max().unwrap_or(0),
             key.values.iter().map(|v| v.2.len()).max().unwrap_or(0),
         ];
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         for (i, n) in metadata.into_iter().enumerate() {
             ipc_write_u32(ipc, i * 4, n as u32);
         }
@@ -275,7 +275,7 @@ pub(super) fn call<A: crate::Core>(machine: &mut A, handles: &mut Handles, args:
         let Some(value) = keys[index].values.get(args[2] as usize) else {
             return 0x8000001a;
         };
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         for (i, n) in [value.1, value.3.len() as u32 * 2, value.2.len() as u32]
             .into_iter()
             .enumerate()
@@ -306,7 +306,7 @@ pub(super) fn call<A: crate::Core>(machine: &mut A, handles: &mut Handles, args:
         return 0;
     }
     if op == 3 {
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         let bytes = ipc[DATA_OFF..DATA_OFF + size as usize].to_vec();
         let kind = ipc_read_u32(ipc, 0);
         if key.link && (name != canonical(&"SymbolicLinkValue".encode_utf16().collect::<Vec<_>>()) || kind != 6 || size & 1 != 0) {
@@ -325,7 +325,7 @@ pub(super) fn call<A: crate::Core>(machine: &mut A, handles: &mut Handles, args:
         let Some(value) = key.values.iter().find(|v| v.0 == name) else {
             return 0xc0000034;
         };
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         ipc_write_u32(ipc, 0, value.1);
         ipc_write_u32(ipc, 4, value.2.len() as u32);
         let count = (size as usize).min(value.2.len()).min(DATA_CAP);

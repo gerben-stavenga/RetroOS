@@ -1360,7 +1360,7 @@ fn exec_pe_common<A: crate::Core>(
 }
 
 pub(super) fn arg<A: crate::Core>(machine: &mut A, _regs: &Regs, n: usize) -> u32 {
-    ipc_read_u32(machine.ipc(), 4064 + n * 4)
+    ipc_read_u32(crate::kernel::memory::ipc(machine), 4064 + n * 4)
 }
 
 #[inline]
@@ -1409,7 +1409,7 @@ fn io_write_ipc<A: crate::Core>(
         return 0;
     }
     let mut data = [0u8; 4092];
-    data[..len].copy_from_slice(&machine.ipc()[..len]);
+    data[..len].copy_from_slice(&crate::kernel::memory::ipc(machine)[..len]);
     let n = match kt.fds[handle] {
         thread::FdKind::ConsoleOut => {
             let text = encoding::page(output_cp).unwrap().decode(&data[..len], false).unwrap();
@@ -1425,7 +1425,7 @@ fn io_write_ipc<A: crate::Core>(
         return 0;
     }
     if write_actual {
-        ipc_write_u32(machine.ipc(), 0, n as u32);
+        ipc_write_u32(crate::kernel::memory::ipc(machine), 0, n as u32);
     }
     1
 }
@@ -1551,7 +1551,7 @@ fn dispatch<A: crate::Core>(
     api: Api,
 ) -> u32 {
     let a: [u32; 7] = {
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         core::array::from_fn(|i| ipc_read_u32(ipc, 4064 + i * 4))
     };
     match api {
@@ -1563,7 +1563,7 @@ fn dispatch<A: crate::Core>(
         Api::Class => classes::call(machine, state, [a[0], a[1], a[2], a[3], a[4]]),
         Api::UniqueId => {
             let id = user_objects::next_id();
-            machine.ipc()[..8].copy_from_slice(&id.to_le_bytes());
+            crate::kernel::memory::ipc(machine)[..8].copy_from_slice(&id.to_le_bytes());
             0
         },
         Api::Graphics => graphics::call(machine, state, [a[0], a[1], a[2]]),
@@ -1573,7 +1573,7 @@ fn dispatch<A: crate::Core>(
         Api::UserObject => user_objects::call(machine, state, [a[0], a[1], a[2], a[3], a[4], a[5]]),
         Api::MemoryQuery => {
             let Some(info) = memory::query(state, a[0]) else { return 0xc000000d; };
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             for (i, value) in info.into_iter().enumerate() { ipc_write_u32(ipc, i * 4, value); }
             0
         },
@@ -1592,7 +1592,7 @@ fn dispatch<A: crate::Core>(
         Api::ClearTls => threads::clear_tls(machine, &mut state.threads, a[0]),
         Api::SystemInfo => {
             let [reserved, committed] = memory::statistics(state);
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             ipc_write_u32(ipc, 0, crate::kernel::phys_mm::total_page_count() as u32);
             ipc_write_u32(ipc, 4, crate::kernel::phys_mm::free_page_count() as u32);
             ipc_write_u32(ipc, 8, reserved);
@@ -1620,7 +1620,7 @@ fn dispatch<A: crate::Core>(
         Api::Clock => {
             let Some(unix) = crate::kernel::clock::rtc_unix_timestamp() else { return 0xc0000001; };
             let now = machine.now() / 100;
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             ipc[0..8].copy_from_slice(&((u64::from(unix) + 11_644_473_600) * 10_000_000).to_le_bytes());
             ipc[8..16].copy_from_slice(&now.to_le_bytes());
             ipc[16..20].copy_from_slice(&(-crate::kernel::clock::utc_offset_minutes()).to_le_bytes());
@@ -1632,7 +1632,7 @@ fn dispatch<A: crate::Core>(
         Api::MapFile => {
             let len = a[0] as usize;
             if len == 0 || len > 4032 { return 0xc000000d; }
-            let name = machine.ipc()[..len].to_vec();
+            let name = crate::kernel::memory::ipc(machine)[..len].to_vec();
             let Ok(path) = windows_path(state, &name, false) else { return 0xc0000034; };
             let Ok(data) = crate::kernel::exec::load_file_resolved(&path) else { return 0xc0000034; };
             let Some(size) = u32::try_from(data.len()).ok().and_then(|n| n.checked_add(4095)).map(|n| n & !4095) else { return 0xc0000017; };
@@ -1651,7 +1651,7 @@ fn dispatch<A: crate::Core>(
                 false,
                 false,
             );
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             ipc_write_u32(ipc, 0, base);
             ipc_write_u32(ipc, 4, data.len() as u32);
             0
@@ -1697,7 +1697,7 @@ pub fn handle_event<A: crate::Core>(
         {
             let idx = regs.rcx as usize;
             let desc = state.ldt.get(idx).copied().unwrap_or(0);
-            machine.ipc()[..8].copy_from_slice(&desc.to_le_bytes());
+            crate::kernel::memory::ipc(machine)[..8].copy_from_slice(&desc.to_le_bytes());
             regs.rax = if desc != 0 { 0 } else { (-22i32) as u32 as u64 };
             return thread::KernelAction::Done;
         }

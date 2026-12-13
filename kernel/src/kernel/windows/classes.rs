@@ -47,7 +47,7 @@ pub(super) fn call<A: crate::Core>(
         return 0xc000000d;
     }
     let (p, mut name): ([u32; 10], Vec<u16>) = {
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         let p = core::array::from_fn(|i| ipc_read_u32(ipc, i * 4));
         let name = (0..(length as usize) / 2)
             .map(|i| u16::from_le_bytes([ipc[NAME_OFF + i * 2], ipc[NAME_OFF + i * 2 + 1]]))
@@ -75,7 +75,7 @@ pub(super) fn call<A: crate::Core>(
         if Arc::strong_count(&state.classes.entries[i]) != 1 {
             return 0xc0010584; // STATUS_CLASS_HAS_WINDOWS
         }
-        ipc_write_u64(machine.ipc(), OUT_OFF + 24, state.classes.entries[i].client);
+        ipc_write_u64(crate::kernel::memory::ipc(machine), OUT_OFF + 24, state.classes.entries[i].client);
         state.classes.entries.remove(i);
         return 0;
     }
@@ -144,7 +144,7 @@ pub(super) fn call<A: crate::Core>(
         offset,
         _atoms: atoms,
     }));
-    let ipc = machine.ipc();
+    let ipc = crate::kernel::memory::ipc(machine);
     ipc_write_u64(ipc, OUT_OFF, id);
     ipc_write_u64(ipc, OUT_OFF + 8, offset);
     ipc_write_u32(ipc, OUT_OFF + 16, base_atom);

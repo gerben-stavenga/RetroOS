@@ -5,14 +5,14 @@ use super::*;
 pub(super) fn call<A: crate::Core>(machine: &mut A, state: &mut WindowsState, args: [u32; 3]) -> u32 {
     let [op, _, _] = args;
     if op == 0 {
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         for (i, n) in [screen_size().0 as u32, screen_size().1 as u32, 32].into_iter().enumerate() {
             ipc_write_u32(ipc, i * 4, n);
         }
         return 0;
     }
     if op == 4 {
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         let hwnd = ipc_read_u32(ipc, 0);
         let y_start = ipc_read_u32(ipc, 4) as usize;
         let x_start = ipc_read_u32(ipc, 8) as usize;
@@ -50,7 +50,7 @@ pub(super) fn call<A: crate::Core>(machine: &mut A, state: &mut WindowsState, ar
     }
     if !(1..=3).contains(&op) { return 0xc000000d; }
     let p: [u32; 13] = {
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         core::array::from_fn(|i| ipc_read_u32(ipc, i * 4))
     };
     let tid = state.tid;
@@ -77,7 +77,7 @@ pub(super) fn call<A: crate::Core>(machine: &mut A, state: &mut WindowsState, ar
         w.width = p[3]; w.height = p[4]; w.x = p[1] as i32; w.y = p[2] as i32; w.visible = p[10] != 0;
         w.pixels.resize(width * height * 4, 0);
         let [left, top, right, bottom] = if resized { [0, 0, p[3], p[4]] } else { [p[6], p[7], p[8], p[9]] };
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         for (idx, val) in [hwnd, left, top, right, bottom].into_iter().enumerate() {
             ipc_write_u32(ipc, idx * 4, val);
         }

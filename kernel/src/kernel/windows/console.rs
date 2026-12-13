@@ -165,14 +165,14 @@ pub(super) fn call<A: crate::Core>(
     const BUF_CAP: usize = 4096 - BUF;
     let [op, _, _, count, _] = args;
     let p: [u32; 8] = {
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         super::ipc_write_u32(ipc, OUT, 0);
         core::array::from_fn(|i| super::ipc_read_u32(ipc, i * 4))
     };
     let c = &mut state.console;
     match op {
         0 => {
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             super::ipc_write_u32(ipc, BUF, c.input_cp);
             super::ipc_write_u32(ipc, BUF + 4, c.output_cp);
         }
@@ -191,7 +191,7 @@ pub(super) fn call<A: crate::Core>(
             }
         }
         2 => {
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             for (i, v) in [
                 u32::from(c.cursor_x),
                 u32::from(c.cursor_y),
@@ -227,7 +227,7 @@ pub(super) fn call<A: crate::Core>(
                 return 0xc000000d;
             }
             let text = {
-                let ipc = machine.ipc();
+                let ipc = crate::kernel::memory::ipc(machine);
                 if p[0] == 0 {
                     let units: Vec<u16> = (0..count as usize)
                         .map(|i| u16::from_le_bytes([ipc[BUF + i * 2], ipc[BUF + i * 2 + 1]]))
@@ -272,7 +272,7 @@ pub(super) fn call<A: crate::Core>(
                     c.cursor_y -= 1;
                 }
             }
-            super::ipc_write_u32(machine.ipc(), OUT, count);
+            super::ipc_write_u32(crate::kernel::memory::ipc(machine), OUT, count);
             paint(state);
         }
         6 => {
@@ -283,7 +283,7 @@ pub(super) fn call<A: crate::Core>(
             {
                 return 0xc000000d;
             }
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             for i in 0..count {
                 let at = (((p[1] + i / p[2]) * u32::from(c.cols) + p[0] + i % p[2]) * 2) as usize;
                 super::ipc_write_u32(
@@ -301,7 +301,7 @@ pub(super) fn call<A: crate::Core>(
                 c.keys.front().copied()
             };
             if let Some(item) = item {
-                let ipc = machine.ipc();
+                let ipc = crate::kernel::memory::ipc(machine);
                 for (i, v) in item.into_iter().enumerate() {
                     super::ipc_write_u32(ipc, BUF + i * 4, v);
                 }
@@ -311,7 +311,7 @@ pub(super) fn call<A: crate::Core>(
         8 => {
             c.keys.clear();
         }
-        9 => super::ipc_write_u32(machine.ipc(), OUT, c.keys.len() as u32),
+        9 => super::ipc_write_u32(crate::kernel::memory::ipc(machine), OUT, c.keys.len() as u32),
         _ => return 0xc00000bb,
     }
     0

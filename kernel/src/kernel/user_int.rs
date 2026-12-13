@@ -42,7 +42,7 @@ pub fn pop_dpmi_vec_fallback<A: crate::Core>(
     };
     let raw_esp = regs.sp32();
     let sp = if ss_big { raw_esp } else { raw_esp & 0xFFFF };
-    let ipc = machine.ipc();
+    let ipc = crate::kernel::memory::ipc(machine);
     let vec = (u32::from_le_bytes(ipc[4048..4052].try_into().unwrap()) & 0xFF) as u8;
     let caller_eip = u32::from_le_bytes(ipc[4052..4056].try_into().unwrap());
     let caller_cs = u32::from_le_bytes(ipc[4056..4060].try_into().unwrap());
@@ -78,7 +78,7 @@ pub fn pop_dpmi_chain_fallback<A: crate::Core>(
     };
     let raw_esp = regs.sp32();
     let sp = if ss_big { raw_esp } else { raw_esp & 0xFFFF };
-    let ipc = machine.ipc();
+    let ipc = crate::kernel::memory::ipc(machine);
     let vec = (u32::from_le_bytes(ipc[4048..4052].try_into().unwrap()) & 0xFF) as u8;
     if ss_big {
         regs.set_sp32(sp.wrapping_add(4));

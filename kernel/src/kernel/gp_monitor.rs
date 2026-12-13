@@ -128,7 +128,8 @@ pub(crate) fn restore_unhandled<A: crate::Core>(machine: &mut A, regs: &mut Regs
             )
         };
         let off = (arch_abi::landing::FAULT64_RECORD_VA - arch_abi::landing::SCRATCH_VA) as usize;
-        bytes.copy_from_slice(&machine.landing_scratch()[off..off + bytes.len()]);
+        let scratch = machine.user_page(arch_abi::UserPage::new(arch_abi::landing::SCRATCH_VA).unwrap()).unwrap();
+        bytes.copy_from_slice(&scratch[off..off + bytes.len()]);
         *regs = saved;
         return if vector == 14 {
             KernelEvent::PageFault { addr: regs.cr2 }
@@ -141,7 +142,8 @@ pub(crate) fn restore_unhandled<A: crate::Core>(machine: &mut A, regs: &mut Regs
     }
     let off = (arch_abi::landing::GP_RECORD_VA - arch_abi::landing::SCRATCH_VA) as usize;
     let mut bytes = [0u8; arch_abi::landing::GP_RECORD_BYTES];
-    bytes.copy_from_slice(&machine.landing_scratch()[off..off + arch_abi::landing::GP_RECORD_BYTES]);
+    let scratch = machine.user_page(arch_abi::UserPage::new(arch_abi::landing::SCRATCH_VA).unwrap()).unwrap();
+    bytes.copy_from_slice(&scratch[off..off + arch_abi::landing::GP_RECORD_BYTES]);
     let g = arch_abi::landing::GpRecord::from_bytes(&bytes);
     regs.frame.rip = u64::from(g.eip);
     regs.frame.cs = u64::from(g.cs);

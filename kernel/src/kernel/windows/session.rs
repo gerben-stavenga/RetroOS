@@ -84,7 +84,7 @@ pub(super) fn call<A: crate::Core>(
         } else {
             state.session.handles[slot] = true;
         }
-        ipc_write_u32(machine.ipc(), 0, 0x73000000 | (slot as u32 * 4));
+        ipc_write_u32(crate::kernel::memory::ipc(machine), 0, 0x73000000 | (slot as u32 * 4));
         return 0;
     }
     if op == 3 {
@@ -134,7 +134,7 @@ pub(super) fn call<A: crate::Core>(
         };
         n
     };
-    let requested = ipc_read_u32(machine.ipc(), 0);
+    let requested = ipc_read_u32(crate::kernel::memory::ipc(machine), 0);
     let base = memory::call(machine, state, Api::MemoryReserve, requested, length, 0);
     if base == 0 {
         return 0xc0000018;
@@ -148,7 +148,7 @@ pub(super) fn call<A: crate::Core>(
     crate::kernel::memory::protect(machine, base as usize / 4096, length as usize / 4096, false, false);
     memory::adopt_shared(state, base, 0);
     state.session.views.push(base);
-    let ipc = machine.ipc();
+    let ipc = crate::kernel::memory::ipc(machine);
     ipc_write_u32(ipc, 0, base);
     ipc_write_u32(ipc, 4, length);
     0

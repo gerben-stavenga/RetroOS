@@ -376,14 +376,14 @@ pub(super) fn poll_event_ipc<A: crate::Core>(
     linux: &mut LinuxState,
     tid: i32,
 ) -> i32 {
-    let mask = u64::from_le_bytes(machine.ipc()[0..8].try_into().unwrap());
+    let mask = u64::from_le_bytes(crate::kernel::memory::ipc(machine)[0..8].try_into().unwrap());
     linux.parent_death.set_blocked(tid, mask);
 
     // Check expired itimer (SIGALRM = 14) first.
     linux.alarm.expire(machine.now());
     if linux.alarm.pending() && (mask & (1u64 << 13) == 0) {
         linux.alarm.clear_pending();
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         ipc[0..4].copy_from_slice(&128i32.to_le_bytes()); // SI_KERNEL
         ipc[4..8].copy_from_slice(&0i32.to_le_bytes());
         ipc[8..12].copy_from_slice(&0i32.to_le_bytes());
@@ -427,7 +427,7 @@ pub(super) fn poll_event_ipc<A: crate::Core>(
     };
 
     let uid = super::environment::identity().0;
-    let ipc = machine.ipc();
+    let ipc = crate::kernel::memory::ipc(machine);
     ipc[0..4].copy_from_slice(&si_code.to_le_bytes());
     ipc[4..8].copy_from_slice(&sender.to_le_bytes());
     ipc[8..12].copy_from_slice(&status.to_le_bytes());

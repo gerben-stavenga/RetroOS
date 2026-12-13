@@ -791,7 +791,7 @@ pub(crate) fn display_call<A: crate::Core>(
                 return;
             }
         }
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         ipc[0] = fmt.bytes_per_pixel;
         ipc[1] = fmt.red_pos;
         ipc[2] = fmt.red_size;
@@ -867,7 +867,7 @@ fn publish_native_modes<A: crate::Core>(
     }
     let desc_size = core::mem::size_of::<dos_abi::VbeModeDesc>();
     let max_in_page = arch_abi::PAGE_SIZE / desc_size;
-    let ipc = machine.ipc();
+    let ipc = crate::kernel::memory::ipc(machine);
     let mut count = 0u32;
     for (i, mode) in modes[start_idx..].iter().take(max_in_page).enumerate() {
         let bytes = vbe_mode_desc(mode).to_bytes();

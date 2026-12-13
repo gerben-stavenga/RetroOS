@@ -67,7 +67,7 @@ fn read_ipc_path<A: crate::Core>(
 ) -> Result<usize, i32> {
     let o = off as usize;
     let n = len as usize;
-    let ipc = machine.ipc();
+    let ipc = crate::kernel::memory::ipc(machine);
     if n > buf.len() || o.saturating_add(n) > ipc.len() {
         return Err(ENAMETOOLONG);
     }
@@ -206,7 +206,7 @@ pub fn dispatch<A: crate::Core>(
             //   [0..2] path_len, [2..4] cmdtail_len, [4..6] env_len, [6..8] cwd_len,
             //   [8..10] flags (bit 0 = path is DOS name), [10..12] policy_raw,
             //   followed by path, cmdtail, env, cwd bytes.
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             let path_len = ipc_read_u16(ipc, 0) as usize;
             let cmdtail_len = ipc_read_u16(ipc, 2) as usize;
             let env_len = ipc_read_u16(ipc, 4) as usize;
@@ -272,11 +272,11 @@ pub fn dispatch<A: crate::Core>(
                 if !crate::kernel::net::lan::valid(session) {
                     ENODEV
                 } else if count == 10 {
-                    machine.ipc()[..10].copy_from_slice(&session.address);
+                    crate::kernel::memory::ipc(machine)[..10].copy_from_slice(&session.address);
                     10
                 } else if let Some(pkt) = crate::kernel::net::lan::receive(session) {
                     let n = pkt.len().min(count);
-                    machine.ipc()[..n].copy_from_slice(&pkt[..n]);
+                    crate::kernel::memory::ipc(machine)[..n].copy_from_slice(&pkt[..n]);
                     n as i32
                 } else {
                     0
@@ -288,7 +288,7 @@ pub fn dispatch<A: crate::Core>(
                     ENODEV
                 } else {
                     let want = count.min(64);
-                    let ipc = machine.ipc();
+                    let ipc = crate::kernel::memory::ipc(machine);
                     let mut got = 0usize;
                     while got < want {
                         let Some(b) = crate::kernel::net::lan::serial_receive(owner) else {
@@ -303,10 +303,10 @@ pub fn dispatch<A: crate::Core>(
                 use crate::kernel::fs::floppy;
                 let d = drive as usize;
                 if count == 1 {
-                    machine.ipc()[0] = u8::from(floppy::take_change_line(d));
+                    crate::kernel::memory::ipc(machine)[0] = u8::from(floppy::take_change_line(d));
                     1
                 } else if count == 16 {
-                    let out = &mut machine.ipc()[..16];
+                    let out = &mut crate::kernel::memory::ipc(machine)[..16];
                     out.fill(0);
                     if let Some(g) = floppy::chs_geometry(d) {
                         out[0..2].copy_from_slice(&g.cylinders.to_le_bytes());
@@ -325,7 +325,7 @@ pub fn dispatch<A: crate::Core>(
                     16
                 } else if count >= 512 && count.is_multiple_of(512) {
                     let sectors = count / 512;
-                    let ipc = machine.ipc();
+                    let ipc = crate::kernel::memory::ipc(machine);
                     let mut done = 0usize;
                     while done < sectors {
                         let off = done * 512;
@@ -346,7 +346,7 @@ pub fn dispatch<A: crate::Core>(
             } else if count == 0 {
                 0
             } else {
-                crate::kernel::vfs::read(fd, &mut machine.ipc()[..count], &kt.fds)
+                crate::kernel::vfs::read(fd, &mut crate::kernel::memory::ipc(machine)[..count], &kt.fds)
             }
         }
         SYS_WRITE => {
@@ -364,7 +364,7 @@ pub fn dispatch<A: crate::Core>(
                 } else if count < 6 || count > 6 + 1424 {
                     EINVAL
                 } else {
-                    let ipc = machine.ipc();
+                    let ipc = crate::kernel::memory::ipc(machine);
                     let mut dest = [0u8; 6];
                     dest.copy_from_slice(&ipc[..6]);
                     if crate::kernel::net::lan::send(session, dest, &ipc[6..count]) {
@@ -380,7 +380,7 @@ pub fn dispatch<A: crate::Core>(
                     ENODEV
                 } else {
                     let want = count.min(64);
-                    let ipc = machine.ipc();
+                    let ipc = crate::kernel::memory::ipc(machine);
                     let mut sent = 0usize;
                     while sent < want {
                         if !crate::kernel::net::lan::serial_send(owner, ipc[sent]) {
@@ -395,7 +395,7 @@ pub fn dispatch<A: crate::Core>(
                 if count >= 512 && count.is_multiple_of(512) {
                     let d = drive as usize;
                     let sectors = count / 512;
-                    let ipc = machine.ipc();
+                    let ipc = crate::kernel::memory::ipc(machine);
                     let mut done = 0usize;
                     while done < sectors {
                         let off = done * 512;
@@ -416,23 +416,23 @@ pub fn dispatch<A: crate::Core>(
                 let mut chunk_buf = [0u8; 256];
                 while offset < count {
                     let n = (count - offset).min(chunk_buf.len());
-                    chunk_buf[..n].copy_from_slice(&machine.ipc()[offset..offset + n]);
+                    chunk_buf[..n].copy_from_slice(&crate::kernel::memory::ipc(machine)[offset..offset + n]);
                     console_write(machine, &chunk_buf[..n]);
                     offset += n;
                 }
-                machine.ipc()[0] = 1;
+                crate::kernel::memory::ipc(machine)[0] = 1;
                 count as i32
             } else if !is_vfs_fd(kt, fd) {
-                machine.ipc()[0] = 0;
+                crate::kernel::memory::ipc(machine)[0] = 0;
                 ENODEV
             } else if count == 0 {
-                machine.ipc()[0] = 0;
+                crate::kernel::memory::ipc(machine)[0] = 0;
                 crate::kernel::vfs::write(machine, fd, &[], &kt.fds)
             } else {
                 let mut local = [0u8; arch_abi::PAGE_SIZE];
-                local[..count].copy_from_slice(&machine.ipc()[..count]);
+                local[..count].copy_from_slice(&crate::kernel::memory::ipc(machine)[..count]);
                 let written = crate::kernel::vfs::write(machine, fd, &local[..count], &kt.fds);
-                machine.ipc()[0] = 0;
+                crate::kernel::memory::ipc(machine)[0] = 0;
                 written
             }
         }
@@ -645,7 +645,7 @@ pub fn dispatch<A: crate::Core>(
                         let unit = usize::from(path[6] == b'b');
                         match crate::kernel::fs::floppy::geometry(unit) {
                             Some((spc, bps, total, free)) => {
-                                let ipc = machine.ipc();
+                                let ipc = crate::kernel::memory::ipc(machine);
                                 ipc_write_u32(ipc, 0, (spc as u32) * (bps as u32));
                                 ipc_write_u32(ipc, 4, total as u32);
                                 ipc_write_u32(ipc, 8, free as u32);
@@ -656,7 +656,7 @@ pub fn dispatch<A: crate::Core>(
                         }
                     } else if path == b"cdrom" {
                         if crate::kernel::fs::cdrom::is_inserted() {
-                            let ipc = machine.ipc();
+                            let ipc = crate::kernel::memory::ipc(machine);
                             ipc_write_u32(ipc, 0, 2048);
                             ipc_write_u32(ipc, 4, 0xFFFF);
                             ipc_write_u32(ipc, 8, 0);
@@ -668,7 +668,7 @@ pub fn dispatch<A: crate::Core>(
                     } else {
                         match crate::kernel::vfs::statfs(path) {
                             Ok(st) => {
-                                let ipc = machine.ipc();
+                                let ipc = crate::kernel::memory::ipc(machine);
                                 ipc_write_u32(ipc, 0, st.block_size as u32);
                                 ipc_write_u32(ipc, 4, st.blocks.min(u32::MAX as u64) as u32);
                                 ipc_write_u32(ipc, 8, st.free_blocks.min(u32::MAX as u64) as u32);
@@ -695,7 +695,7 @@ pub fn dispatch<A: crate::Core>(
                             };
                             let dos_attr = crate::kernel::vfs::dos_attributes(path)
                                 .unwrap_or(if st.is_dir { 0x10 } else { 0x20 }) as u32;
-                            let ipc = machine.ipc();
+                            let ipc = crate::kernel::memory::ipc(machine);
                             ipc_write_u32(ipc, 0, st.size);
                             ipc_write_u32(ipc, 4, mtime_local);
                             ipc_write_u32(ipc, 8, u32::from(st.is_dir));
@@ -713,7 +713,7 @@ pub fn dispatch<A: crate::Core>(
                 Err(e) => e,
                 Ok(n) => match crate::kernel::vfs::resolve_case_path(&buf[..n]) {
                     Some(path) if path.len() <= (a4 as usize).min(arch_abi::PAGE_SIZE) => {
-                        machine.ipc()[..path.len()].copy_from_slice(&path);
+                        crate::kernel::memory::ipc(machine)[..path.len()].copy_from_slice(&path);
                         path.len() as i32
                     }
                     Some(_) => ENAMETOOLONG,
@@ -779,7 +779,7 @@ pub fn dispatch<A: crate::Core>(
                         // Dangling symlinks are omitted, as before.
                         idx += 1;
                     }
-                    if pos > 0 { machine.ipc()[..pos].copy_from_slice(&out[..pos]); }
+                    if pos > 0 { crate::kernel::memory::ipc(machine)[..pos].copy_from_slice(&out[..pos]); }
                     pos as i32
                 }
             }
@@ -960,14 +960,14 @@ pub fn dispatch<A: crate::Core>(
                             .find(|&letter| crate::kernel::dos::extra_drive_prefix(letter) == Some(prefix))
                             .map_or(2, |letter| u32::from(letter - b'A')),
                     });
-                let ipc = machine.ipc();
+                let ipc = crate::kernel::memory::ipc(machine);
                 ipc_write_u32(ipc, 0, size);
                 ipc_write_u32(ipc, 4, mtime_local);
                 ipc_write_u32(ipc, 8, 1 | (dev_info << 8)); // bit 0 = vfs
                 if a3 == 1 {
                     let dos_attr = crate::kernel::vfs::fd_dos_attributes(fd, &kt.fds).unwrap_or(0x20) as u32;
                     let ino = crate::kernel::vfs::fd_info(fd, &kt.fds).map_or(0u64, |(st, _)| st.ino);
-                    let ipc = machine.ipc();
+                    let ipc = crate::kernel::memory::ipc(machine);
                     ipc_write_u32(ipc, 12, dos_attr);
                     ipc_write_u32(ipc, 16, ino as u32);
                     ipc_write_u32(ipc, 20, (ino >> 32) as u32);
@@ -977,7 +977,7 @@ pub fn dispatch<A: crate::Core>(
                 && (hidx <= 2
                     || (hidx < thread::MAX_DOS_FDS && kt.fds[hidx] == thread::FdKind::ConsoleOut))
             {
-                let ipc = machine.ipc();
+                let ipc = crate::kernel::memory::ipc(machine);
                 ipc_write_u32(ipc, 0, 0);
                 ipc_write_u32(ipc, 4, 0);
                 ipc_write_u32(ipc, 8, 2); // bit 1 = console tty
@@ -1008,7 +1008,7 @@ pub fn dispatch<A: crate::Core>(
                     if idx >= n_entries {
                         EINVAL
                     } else {
-                        ipc_write_u64(machine.ipc(), 0, view.ldt[idx]);
+                        ipc_write_u64(crate::kernel::memory::ipc(machine), 0, view.ldt[idx]);
                         i32::from(is_alloc(view.alloc, idx))
                     }
                 }
@@ -1018,7 +1018,7 @@ pub fn dispatch<A: crate::Core>(
                     if idx < 16 || idx >= n_entries {
                         EINVAL
                     } else {
-                        let raw = ipc_read_u64(machine.ipc(), 0);
+                        let raw = ipc_read_u64(crate::kernel::memory::ipc(machine), 0);
                         if raw == 0 {
                             view.ldt[idx] = 0;
                             view.alloc[idx / 32] &= !(1 << (idx % 32));
@@ -1046,7 +1046,7 @@ pub fn dispatch<A: crate::Core>(
                     if count == 0 || count > n_entries.saturating_sub(16) {
                         EINVAL
                     } else {
-                        let init = sanitize_desc(ipc_read_u64(machine.ipc(), 0));
+                        let init = sanitize_desc(ipc_read_u64(crate::kernel::memory::ipc(machine), 0));
                         let mut found = None;
                         'outer: for first in 16..=(n_entries - count) {
                             for idx in first..(first + count) {
@@ -1128,7 +1128,7 @@ pub fn dispatch<A: crate::Core>(
             let fd = a1 as i32;
             if a2 == F_SETLK && is_vfs_fd(kt, fd) {
                 // Linux i386 `struct flock`: type(u16), whence(u16), start(i32), len(i32), pid(i32).
-                let ipc = machine.ipc();
+                let ipc = crate::kernel::memory::ipc(machine);
                 let l_type = ipc_read_u16(ipc, 0);
                 let start = ipc_read_u32(ipc, 4);
                 let len = ipc_read_u32(ipc, 8);
@@ -1144,7 +1144,7 @@ pub fn dispatch<A: crate::Core>(
                 Some(n) => {
                     let mut display = [0u8; 512];
                     let len = lib::codepage::current_codepage().display_line(&buf[..n], &mut display);
-                    machine.ipc()[..len].copy_from_slice(&display[..len]);
+                    crate::kernel::memory::ipc(machine)[..len].copy_from_slice(&display[..len]);
                     len as i32
                 }
                 None => -ENOENT,
@@ -1155,13 +1155,13 @@ pub fn dispatch<A: crate::Core>(
                 let unix = crate::kernel::clock::rtc_unix_timestamp().unwrap_or(1774137600);
                 let local = crate::kernel::clock::unix_to_local(unix);
                 let nsec = (machine.now() % 1_000_000_000) as u32;
-                let ipc = machine.ipc();
+                let ipc = crate::kernel::memory::ipc(machine);
                 ipc_write_u32(ipc, 0, local);
                 ipc_write_u32(ipc, 4, nsec);
                 0
             } else if a1 == 1 {
                 let now = machine.now();
-                ipc_write_u64(machine.ipc(), 0, now);
+                ipc_write_u64(crate::kernel::memory::ipc(machine), 0, now);
                 0
             } else {
                 EINVAL

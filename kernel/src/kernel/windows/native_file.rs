@@ -19,7 +19,7 @@ pub(super) fn call<A: crate::Core>(
             return 0xc000000d;
         }
         let units: Vec<u16> = {
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             (0..length as usize / 2)
                 .map(|i| u16::from_le_bytes([ipc[i * 2], ipc[i * 2 + 1]]))
                 .collect()
@@ -38,7 +38,7 @@ pub(super) fn call<A: crate::Core>(
             let Some(stat) = stat else {
                 return 0xc0000034;
             };
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             for (i, value) in [
                 stat.size,
                 if stat.is_dir { 0x10 } else { 0x20 },
@@ -123,7 +123,7 @@ pub(super) fn call<A: crate::Core>(
                 kt.close_fd(slot);
                 return 0xc0000022;
             }
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         ipc_write_u32(ipc, 0, slot as u32);
         ipc_write_u32(
             ipc,
@@ -173,7 +173,7 @@ pub(super) fn call<A: crate::Core>(
         if name.len() > 255 || short.len() > 12 {
             return 0xc0000106;
         }
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         ipc[..556].fill(0);
         let attributes =
             u32::from(
@@ -240,10 +240,10 @@ pub(super) fn call<A: crate::Core>(
                 }
                 let mut buffer = [0u8; 4092];
                 let len = length as usize;
-                buffer[..len].copy_from_slice(&machine.ipc()[..len]);
+                buffer[..len].copy_from_slice(&crate::kernel::memory::ipc(machine)[..len]);
                 let n = vfs::write_by_handle(machine, handle, &buffer[..len]);
                 if n >= 0 {
-                    ipc_write_u32(machine.ipc(), 0, n as u32);
+                    ipc_write_u32(crate::kernel::memory::ipc(machine), 0, n as u32);
                 }
                 n
             }
@@ -280,7 +280,7 @@ pub(super) fn call<A: crate::Core>(
         if offset != u32::MAX && vfs::seek_by_handle(handle, offset as i32, 0) < 0 {
             return 0xc000000d;
         }
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         let n = vfs::read_by_handle(handle, &mut ipc[4..4 + length as usize]);
         if n < 0 {
             return 0xc0000001;
@@ -298,7 +298,7 @@ pub(super) fn call<A: crate::Core>(
             thread::FdKind::Dir { .. } => (0, 0, 1),
             _ => return 0xc0000008,
         };
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         for (i, word) in [size, position, directory].into_iter().enumerate() {
             ipc_write_u32(ipc, i * 4, word);
         }

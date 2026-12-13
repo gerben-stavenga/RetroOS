@@ -168,7 +168,7 @@ pub(super) fn call<A: crate::Core>(
         let Some(station) = state.user_objects.get(state.user_objects.station) else {
             return 0xc0000022;
         };
-        let data = machine.ipc()[IN_DATA..IN_DATA + length as usize].to_vec();
+        let data = crate::kernel::memory::ipc(machine)[IN_DATA..IN_DATA + length as usize].to_vec();
         let names = NAMES.lock();
         let mut monitors = station.monitors.lock();
         if flags != 0 || monitors.1 != data {
@@ -182,7 +182,7 @@ pub(super) fn call<A: crate::Core>(
         {
             session::write_object_part(desktop.offset, 288, &monitors.0.to_le_bytes());
         }
-        ipc_write_u64(machine.ipc(), OUT, monitors.0);
+        ipc_write_u64(crate::kernel::memory::ipc(machine), OUT, monitors.0);
         return 0;
     }
     if length > 510 || length & 1 != 0 {
@@ -215,7 +215,7 @@ pub(super) fn call<A: crate::Core>(
             };
             roots.extend([top, message]);
         }
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         ipc_zero(ipc, OUT, 544);
         ipc_write_u32(ipc, OUT, roots[0].handle);
         ipc_write_u32(ipc, OUT + 4, roots[1].handle);
@@ -259,7 +259,7 @@ pub(super) fn call<A: crate::Core>(
             return 0xc0000008;
         }
         let name: Vec<u16> = {
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             (0..(length as usize) / 2)
                 .map(|i| u16::from_le_bytes([ipc[IN_DATA + i * 2], ipc[IN_DATA + i * 2 + 1]]))
                 .collect()
@@ -357,7 +357,7 @@ pub(super) fn call<A: crate::Core>(
         object = Some(o);
     }
     if out != 0 {
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         ipc_zero(ipc, OUT, 32 + 512);
         ipc_write_u32(ipc, OUT, result);
         if let Some(o) = object {
@@ -407,7 +407,7 @@ pub(super) fn window_call<A: crate::Core>(
                 .user_objects
                 .client_handles
                 .push((handle, atom as u16));
-            ipc_write_u32(machine.ipc(), WIN_DATA, handle);
+            ipc_write_u32(crate::kernel::memory::ipc(machine), WIN_DATA, handle);
         } else {
             let Some(i) = state
                 .user_objects
@@ -480,7 +480,7 @@ pub(super) fn window_call<A: crate::Core>(
             (w.rect[3] - w.rect[1]) as u32,
             w.unicode,
         ];
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         for (i, n) in header
             .into_iter()
             .chain(w.rect.map(|n| n as u32))
@@ -506,7 +506,7 @@ pub(super) fn window_call<A: crate::Core>(
     let mut table = atoms::GLOBAL.lock();
     let key = if length != 0 {
         let units: Vec<u16> = {
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             (0..(length as usize) / 2)
                 .map(|i| u16::from_le_bytes([ipc[WIN_NAME + i * 2], ipc[WIN_NAME + i * 2 + 1]]))
                 .collect()
@@ -525,14 +525,14 @@ pub(super) fn window_call<A: crate::Core>(
     let key = match key {
         Ok(key) => key,
         Err(_) if op != 1 => {
-            ipc_write_u64(machine.ipc(), WIN_DATA, 0);
+            ipc_write_u64(crate::kernel::memory::ipc(machine), WIN_DATA, 0);
             return 0;
         }
         Err(_) => return 0xc000000d,
     };
     let index = window.properties.iter().position(|p| p.atom == key);
     if op == 1 {
-        let value = u64::from_le_bytes(machine.ipc()[WIN_DATA..WIN_DATA + 8].try_into().unwrap());
+        let value = u64::from_le_bytes(crate::kernel::memory::ipc(machine)[WIN_DATA..WIN_DATA + 8].try_into().unwrap());
         if let Some(i) = index {
             window.properties[i].data = value;
             let _ = table.delete(key); // release temporary lookup reference
@@ -549,7 +549,7 @@ pub(super) fn window_call<A: crate::Core>(
             && let Some(i) = index {
                 window.properties.swap_remove(i);
             }
-        ipc_write_u64(machine.ipc(), WIN_DATA, value);
+        ipc_write_u64(crate::kernel::memory::ipc(machine), WIN_DATA, value);
     }
     0
 }
@@ -568,7 +568,7 @@ pub(super) fn tree_call<A: crate::Core>(
     const DATA_CAP: usize = 4096 - DATA;
     let [op, _, _] = args;
     let p: [u32; 16] = {
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         core::array::from_fn(|i| ipc_read_u32(ipc, i * 4))
     };
     let tid = state.tid;
@@ -587,7 +587,7 @@ pub(super) fn tree_call<A: crate::Core>(
         return 0xc0000008;
     };
     let mut windows = desktop.windows.lock();
-    ipc_zero(machine.ipc(), OUT, 48);
+    ipc_zero(crate::kernel::memory::ipc(machine), OUT, 48);
     match op {
         // FindWindowEx enumerates siblings by class; the portable Wine code
         // applies its title filter to this ordered candidate list.
@@ -596,7 +596,7 @@ pub(super) fn tree_call<A: crate::Core>(
             if atom == 0 && p[4] != 0 {
                 if p[4] > 510 || p[4] & 1 != 0 { return 0xc000000d; }
                 let name: Vec<u16> = {
-                    let ipc = machine.ipc();
+                    let ipc = crate::kernel::memory::ipc(machine);
                     (0..(p[4] as usize) / 2)
                         .map(|i| u16::from_le_bytes([ipc[DATA + i * 2], ipc[DATA + i * 2 + 1]]))
                         .collect()
@@ -620,15 +620,15 @@ pub(super) fn tree_call<A: crate::Core>(
                 && parent.map_or(w.parent == root || w.parent == message, |p| w.parent == p)
                 && (atom == 0 || w._class.matches_atom(atom)))
                 .map(|w| w.handle).collect();
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             ipc_write_u32(ipc, OUT, list.len() as u32);
             if list.len() > (p[5] as usize).min(DATA_CAP / 4) { return 0xc0000023; }
             for (i, h) in list.into_iter().enumerate() {
                 ipc_write_u32(ipc, DATA + i * 4, h);
             }
         }
-        16 => return paint::visible_region(machine.ipc(), &windows, p, OUT, DATA),
-        13 | 14 => return paint::call(machine.ipc(), &mut windows, op, p, OUT, DATA),
+        16 => return paint::visible_region(crate::kernel::memory::ipc(machine), &windows, p, OUT, DATA),
+        13 | 14 => return paint::call(crate::kernel::memory::ipc(machine), &mut windows, op, p, OUT, DATA),
         // No layered attributes have been set: Wine expects this error for
         // ordinary windows (and falls back to their normal opaque surface).
         15 => return 0xc0010578,
@@ -641,7 +641,7 @@ pub(super) fn tree_call<A: crate::Core>(
                 return 0xc000000d;
             }
             let name: Vec<u16> = {
-                let ipc = machine.ipc();
+                let ipc = crate::kernel::memory::ipc(machine);
                 (0..(p[12] as usize) / 2)
                     .map(|i| u16::from_le_bytes([ipc[DATA + i * 2], ipc[DATA + i * 2 + 1]]))
                     .collect()
@@ -700,7 +700,7 @@ pub(super) fn tree_call<A: crate::Core>(
             shared[8..16].copy_from_slice(&class.offset.to_le_bytes());
             shared[16..20].copy_from_slice(&p[7].to_le_bytes());
             session::write_object(window.offset, &shared);
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             for (i, n) in [window.handle, parent, owner, class.win_extra]
                 .into_iter()
                 .enumerate()
@@ -792,7 +792,7 @@ pub(super) fn tree_call<A: crate::Core>(
                     list.retain(|h| windows.iter().any(|w| w.handle == *h && w.tid == p[2]));
                 }
             }
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             ipc_write_u32(ipc, OUT, list.len() as u32);
             if list.len() > (p[4] as usize).min(DATA_CAP / 4) {
                 return 0xc0000023;
@@ -828,7 +828,7 @@ pub(super) fn tree_call<A: crate::Core>(
             w.rect = core::array::from_fn(|i| p[4 + i] as i32);
             w.client_rect = core::array::from_fn(|i| p[8 + i] as i32);
             w.paint_flags = p[3] & 7;
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             w.visible_rect = if p[13] >= 16 { core::array::from_fn(|i| ipc_read_u32(ipc, DATA + i * 4) as i32) } else { w.rect };
             w.surface_rect = if p[13] >= 32 { core::array::from_fn(|i| ipc_read_u32(ipc, DATA + 16 + i * 4) as i32) } else { w.visible_rect };
             if p[2] & 0x40 != 0 {
@@ -909,7 +909,7 @@ pub(super) fn tree_call<A: crate::Core>(
                 }
                 _ => return 0xc0010585,
             };
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             ipc_write_u64(ipc, OUT, old);
             ipc_write_u32(ipc, OUT + 8, w.unicode);
             ipc_write_u32(ipc, OUT + 12, w.last_active);
@@ -945,7 +945,7 @@ pub(super) fn tree_call<A: crate::Core>(
                     w.shape = None;
                     return 0;
                 }
-                let ipc = machine.ipc();
+                let ipc = crate::kernel::memory::ipc(machine);
                 let mut region = Vec::new();
                 for i in 0..p[3] / 16 {
                     let r: [i32; 4] = core::array::from_fn(|j| {
@@ -961,7 +961,7 @@ pub(super) fn tree_call<A: crate::Core>(
                 w.shape = Some(region);
                 return 0;
             }
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             for (i, n) in w.rect.into_iter().enumerate() {
                 ipc_write_i32(ipc, OUT + i * 4, n);
             }
@@ -1028,7 +1028,7 @@ pub(super) fn tree_call<A: crate::Core>(
                 }
                 Some(windows[j].handle)
             };
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             ipc_write_u32(ipc, OUT, windows[i].parent);
             ipc_write_u32(ipc, OUT + 4, parent.unwrap_or(0));
             if let Some(parent) = parent {
@@ -1045,7 +1045,7 @@ pub(super) fn tree_call<A: crate::Core>(
             let Some(w) = windows.iter_mut().find(|w| matches_handle(w.handle, p[0])) else {
                 return 0xc0010578;
             };
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             if op == 11 {
                 if p[2] as usize > DATA_CAP {
                     return 0xc000000d;
@@ -1120,7 +1120,7 @@ pub(super) fn tree_call<A: crate::Core>(
                     }
                 }
             }
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             ipc_write_u32(ipc, OUT, hits.len() as u32);
             for (i, h) in hits.iter().take((p[5] as usize).min(DATA_CAP / 4)).enumerate() {
                 ipc_write_u32(ipc, DATA + i * 4, *h);
@@ -1200,7 +1200,7 @@ pub(super) fn cursor_call<A: crate::Core>(
     let [_, _] = args;
     const OUT: usize = 36;
     let p: [u32; 9] = {
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         core::array::from_fn(|i| ipc_read_u32(ipc, i * 4))
     };
     if p[0] & !0x3f != 0 {
@@ -1269,7 +1269,7 @@ pub(super) fn cursor_call<A: crate::Core>(
         cursor.changed = (machine.now() / 1_000_000) as u32;
     }
     publish_cursor(&desktop,&cursor);
-    let ipc = machine.ipc();
+    let ipc = crate::kernel::memory::ipc(machine);
     for (i, n) in old
         .into_iter()
         .chain([cursor.x as u32, cursor.y as u32])

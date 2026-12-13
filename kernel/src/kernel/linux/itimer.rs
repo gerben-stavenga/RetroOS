@@ -38,7 +38,7 @@ pub(super) fn call_ipc<A: crate::Core>(
     let now = machine.now();
     let new = if set {
         let (interval, value) = if has_new {
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             (
                 u64::from_le_bytes(ipc[0..8].try_into().unwrap()),
                 u64::from_le_bytes(ipc[8..16].try_into().unwrap()),
@@ -61,7 +61,7 @@ pub(super) fn call_ipc<A: crate::Core>(
     linux.alarm.expire(now);
     let old_interval = linux.alarm.interval;
     let old_remaining = linux.alarm.deadline.map_or(0, |end| end.saturating_sub(now));
-    let ipc = machine.ipc();
+    let ipc = crate::kernel::memory::ipc(machine);
     ipc[0..8].copy_from_slice(&old_interval.to_le_bytes());
     ipc[8..16].copy_from_slice(&old_remaining.to_le_bytes());
     if let Some((interval, deadline)) = new {

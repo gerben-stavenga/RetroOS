@@ -95,7 +95,7 @@ pub(super) fn spawn<A: crate::Core>(
     gate: Gate,
 ) -> thread::KernelAction {
     let result = (|| {
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         let path_len = ipc_read_u32(ipc, 0) as usize;
         let cmd_len = ipc_read_u32(ipc, 4) as usize;
         let cwd_len = ipc_read_u32(ipc, 8) as usize;
@@ -203,7 +203,7 @@ pub(super) fn call<A: crate::Core>(
         return thread::KernelAction::Done;
     };
     let mut action = thread::KernelAction::Done;
-    let ipc = machine.ipc();
+    let ipc = crate::kernel::memory::ipc(machine);
     let status = match op {
         0 => {
             let handles = [

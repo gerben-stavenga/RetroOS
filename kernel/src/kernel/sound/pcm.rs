@@ -224,7 +224,7 @@ pub(super) fn mix(frames: &mut [(i32,i32)], rate: u32, base: u64) {
 pub(crate) fn call<A: crate::Core>(machine: &mut A, handles: &mut Handles, args: [u32;6]) -> u32 {
     let [op,handle,data,size,_,_] = args;
     if op == 0 {
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         let rate = u32::from_le_bytes([ipc[0], ipc[1], ipc[2], ipc[3]]);
         let channels = u32::from_le_bytes([ipc[4], ipc[5], ipc[6], ipc[7]]);
         let bits = u32::from_le_bytes([ipc[8], ipc[9], ipc[10], ipc[11]]);
@@ -259,7 +259,7 @@ pub(crate) fn call<A: crate::Core>(machine: &mut A, handles: &mut Handles, args:
             let channels = stream.channels;
             let Backing::Queue(ref mut q) = stream.backing else { return INVALID; };
             let count = (size/stride).min((CAPACITY-q.len()) as u32);
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             for n in 0..count {
                 let off = (n * stride) as usize;
                 let sample = |at: usize| if bits == 8 {
@@ -275,7 +275,7 @@ pub(crate) fn call<A: crate::Core>(machine: &mut A, handles: &mut Handles, args:
         },
         2 => {
             let bytes = stream.played(super::played_frames()) * u64::from(stream.channels*stream.bits/8);
-            machine.ipc()[0..8].copy_from_slice(&bytes.to_le_bytes());
+            crate::kernel::memory::ipc(machine)[0..8].copy_from_slice(&bytes.to_le_bytes());
         },
         3 => {
             if let Backing::Queue(ref mut q) = stream.backing { q.clear(); }

@@ -106,7 +106,7 @@ pub(super) fn call<A: crate::Core>(
             }
         }
         state.sections.handles[slot] = Some(Arc::new(Section { data, image, identity:vfs::file_ino_by_handle(file) }));
-        ipc_write_u32(machine.ipc(), 0, 0x76000000 | (slot as u32 * 4));
+        ipc_write_u32(crate::kernel::memory::ipc(machine), 0, 0x76000000 | (slot as u32 * 4));
         return 0;
     }
     if op == 3 {
@@ -152,7 +152,7 @@ pub(super) fn call<A: crate::Core>(
             section.data.len() as u32,
             long(opt + 64),
         ];
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         for (i, value) in info.into_iter().enumerate() {
             ipc_write_u32(ipc, i * 4, value);
         }
@@ -169,7 +169,7 @@ pub(super) fn call<A: crate::Core>(
         if size != 0 && size < length {
             return 0xc000001f;
         }
-        let requested = ipc_read_u32(machine.ipc(), 0);
+        let requested = ipc_read_u32(crate::kernel::memory::ipc(machine), 0);
         let mut base = memory::call(
             machine,
             state,
@@ -228,7 +228,7 @@ pub(super) fn call<A: crate::Core>(
         }
         memory::mark_image(state, base);
         state.sections.views.push((base,length,section.clone()));
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         ipc_write_u32(ipc, 0, base);
         ipc_write_u32(ipc, 4, length);
         return if base == image.header.image_base {
@@ -257,7 +257,7 @@ pub(super) fn call<A: crate::Core>(
         };
         n
     };
-    let requested = ipc_read_u32(machine.ipc(), 0);
+    let requested = ipc_read_u32(crate::kernel::memory::ipc(machine), 0);
     let base = memory::call(machine, state, Api::MemoryReserve, requested, length, 0);
     if base == 0 {
         return 0xc0000018;
@@ -278,7 +278,7 @@ pub(super) fn call<A: crate::Core>(
     let _ = super::change_protection(machine, state, base, length, if flags == 8 { 4 } else { 2 });
     memory::mark_mapped(state, base);
     state.sections.views.push((base,length,section.clone()));
-    let ipc = machine.ipc();
+    let ipc = crate::kernel::memory::ipc(machine);
     ipc_write_u32(ipc, 0, base);
     ipc_write_u32(ipc, 4, length);
     0

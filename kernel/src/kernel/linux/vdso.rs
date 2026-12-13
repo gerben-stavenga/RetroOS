@@ -180,7 +180,7 @@ pub(super) fn enter_sigtrap<A: crate::Core>(
     trapno: u64,
     addr: u64,
 ) {
-    let ipc = machine.ipc();
+    let ipc = crate::kernel::memory::ipc(machine);
     let cs_ss = regs.frame.cs | (regs.frame.ss << 48);
     let words: [u64; 22] = [
         regs.r8,
@@ -226,7 +226,7 @@ pub(super) fn enter_syscall64<A: crate::Core>(
     tid: i32,
     regs: &mut crate::Regs,
 ) {
-    let ipc = machine.ipc();
+    let ipc = crate::kernel::memory::ipc(machine);
     let tid_pid = ((pid as u32 as u64) << 32) | (tid as u32 as u64);
     let words: [u64; 11] = [
         regs.rax,

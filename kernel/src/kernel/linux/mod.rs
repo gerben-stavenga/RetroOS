@@ -88,7 +88,7 @@ pub fn try_signal_fault<A: crate::Core>(
 pub fn sync_ipc_status<A: crate::Core>(machine: &mut A, linux: &LinuxState, process: i32) {
     let tid = async_io::current_id(&linux.async_io, process);
     let pending = u32::from(parent_death::has_deliverable_for(linux, machine.now(), tid));
-    machine.ipc()[4032..4036].copy_from_slice(&pending.to_le_bytes());
+    crate::kernel::memory::ipc(machine)[4032..4036].copy_from_slice(&pending.to_le_bytes());
 }
 
 /// One terminal presentation, independent of which Linux process runs in it.
@@ -505,7 +505,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
             let total = crate::kernel::phys_mm::total_page_count() as u64;
             let free = crate::kernel::phys_mm::free_page_count() as u64;
             let tasks = system::task_count() as u32;
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             ipc[0..8].copy_from_slice(&uptime.to_le_bytes());
             ipc[8..16].copy_from_slice(&total.to_le_bytes());
             ipc[16..24].copy_from_slice(&free.to_le_bytes());
@@ -528,13 +528,13 @@ fn handle_linux_rt_int3<A: crate::Core>(
             } else {
                 let len = (a2 as usize).min(vfs::PATH_KEY_MAX);
                 let mut raw = [0u8; vfs::PATH_KEY_MAX];
-                raw[..len].copy_from_slice(&machine.ipc()[..len]);
+                raw[..len].copy_from_slice(&crate::kernel::memory::ipc(machine)[..len]);
                 let mut path = [0u8; vfs::PATH_KEY_MAX];
                 vfs::statfs(resolve_path(&kt.fds[..], &raw[..len], linux.cwd_str(), &mut path))
             };
             match stats {
                 Ok(s) => {
-                    let ipc = machine.ipc();
+                    let ipc = crate::kernel::memory::ipc(machine);
                     for (i, v) in [
                         s.kind, s.block_size, s.blocks, s.free_blocks,
                         s.available_blocks, s.files, s.free_files, s.id,
@@ -556,7 +556,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
             let mono_ns = machine.now();
             let mono_ms = mono_ns / 1_000_000;
             let realtime_sec = u64::from(crate::kernel::clock::rtc_unix_timestamp().unwrap_or(0));
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             ipc[0..8].copy_from_slice(&mono_ms.to_le_bytes());
             ipc[8..16].copy_from_slice(&realtime_sec.to_le_bytes());
             ipc[16..24].copy_from_slice(&mono_ns.to_le_bytes());
@@ -565,7 +565,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
         5 => {
             // SYS_LINUX_GETRANDOM: fill IPC[0..a1] with cryptographic entropy
             let len = (a1 as usize).min(4096);
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             match crate::kernel::random::fill(&mut ipc[..len]) {
                 Ok(()) => len as i32,
                 Err(_) => -11,
@@ -593,7 +593,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
         7 => {
             // SYS_LINUX_RECORD_LOCK
             use crate::kernel::fs::record_locks::Kind;
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             let fd = u32::from_le_bytes(ipc[0..4].try_into().unwrap()) as usize;
             let cmd = u32::from_le_bytes(ipc[4..8].try_into().unwrap());
             let tw = u32::from_le_bytes(ipc[8..12].try_into().unwrap());
@@ -637,7 +637,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                     }
                     let conflict = vfs::record_lock(handle, kt.tid, kind, start as u64, end, query)?;
                     if query {
-                        let ipc = machine.ipc();
+                        let ipc = crate::kernel::memory::ipc(machine);
                         if let Some(lock) = conflict {
                             ipc[0..4].copy_from_slice(&1u32.to_le_bytes());
                             ipc[4..8].copy_from_slice(&(if lock.kind == Kind::Read { 0u32 } else { 1u32 }).to_le_bytes());
@@ -671,7 +671,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
             let offset = regs.rdx as u32;
             match kt.fds.get(fd) {
                 Some(thread::FdKind::Vfs(handle)) => {
-                    let ipc = machine.ipc();
+                    let ipc = crate::kernel::memory::ipc(machine);
                     vfs::read_at_by_handle(*handle, offset, &mut ipc[..len])
                 }
                 _ => -EBADF,
@@ -688,7 +688,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                         -EBADF
                     } else {
                         let mut buf = [0u8; 4096];
-                        buf[..len].copy_from_slice(&machine.ipc()[..len]);
+                        buf[..len].copy_from_slice(&crate::kernel::memory::ipc(machine)[..len]);
                         vfs::write_at_by_handle(*handle, offset, &buf[..len])
                     }
                 }
@@ -702,7 +702,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
             let len = (a2 as usize).min(4096);
             let total_hint = regs.rdx as u32;
             let mut buf = [0u8; 4096];
-            buf[..len].copy_from_slice(&machine.ipc()[..len]);
+            buf[..len].copy_from_slice(&crate::kernel::memory::ipc(machine)[..len]);
             let mut reserved_start: Option<u32> = None;
             let n = if regs.mode() == crate::UserMode::Mode64
                 && async_io::is_descriptor(&linux.async_io, fd as i32)
@@ -753,7 +753,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                 async_io::after_io(kt, linux, 1, &Args { a0: fd as u64, a1: 0, a2: 0, a3: 0, a4: 0, a5: 0 }, n as i64);
             }
             if let Some(start) = reserved_start {
-                machine.ipc()[0..4].copy_from_slice(&start.to_le_bytes());
+                crate::kernel::memory::ipc(machine)[0..4].copy_from_slice(&start.to_le_bytes());
                 n | (1 << 17)
             } else {
                 n
@@ -769,7 +769,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                     -95
                 } else {
                     let now = machine.now();
-                    let ipc = machine.ipc();
+                    let ipc = crate::kernel::memory::ipc(machine);
                     async_io::read_descriptor_ipc(&mut linux.async_io, fd as i32, len, now, ipc)
                 }
             } else {
@@ -779,7 +779,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                         if len == 0 {
                             0
                         } else {
-                            let ipc = machine.ipc();
+                            let ipc = crate::kernel::memory::ipc(machine);
                             let r = vfs::read_by_handle(handle, &mut ipc[..len]);
                             if r == len as i32 && !is_readv {
                                 more = true;
@@ -799,7 +799,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                                 -512 // ERESTARTSYS_INTERNAL -> yield & retry in Ring-3
                             }
                         } else {
-                            let ipc = machine.ipc();
+                            let ipc = crate::kernel::memory::ipc(machine);
                             match crate::kernel::kpipe::read_event(pipe, &mut ipc[..len]) {
                                 Some(got) => got as i32,
                                 None => -512,
@@ -811,7 +811,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                         if len == 0 {
                             0
                         } else {
-                            let ipc = machine.ipc();
+                            let ipc = crate::kernel::memory::ipc(machine);
                             let r = net::recvfrom(h, &mut ipc[..len], 0, &mut []);
                             if r == -11 && !net::nonblocking(h) { -512 } else { r }
                         }
@@ -848,7 +848,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                                 || crate::kernel::net::local::socket_type(h) == Ok(1)),
                         Err(err) => return { regs.rax = (-net::errno(err)) as i64 as u64; thread::KernelAction::Done },
                     };
-                    let ipc = machine.ipc();
+                    let ipc = crate::kernel::memory::ipc(machine);
                     let addr_len = (u32::from_le_bytes(ipc[0..4].try_into().unwrap()) as usize).min(128);
                     let mut addr = [0u8; 128];
                     addr[..addr_len].copy_from_slice(&ipc[4..4 + addr_len]);
@@ -894,7 +894,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                             let addr_len = net::address_length(h, true) as u32;
                             let out_flags: u32 = if (n as usize) > copied { 0x20 } else { 0 };
                             let orig_len: u32 = if datagram && (flags & 0x20) != 0 { n as u32 } else { copied as u32 };
-                            let ipc = machine.ipc();
+                            let ipc = crate::kernel::memory::ipc(machine);
                             ipc[0..128].copy_from_slice(&address);
                             ipc[128..132].copy_from_slice(&addr_len.to_le_bytes());
                             ipc[132..136].copy_from_slice(&orig_len.to_le_bytes());
@@ -913,7 +913,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
         }
         17 => {
             // SYS_LINUX_EVENT_SYNC: a1=0 set blocked mask for tid=a2, a1=1 set ignored mask
-            let val = u64::from_le_bytes(machine.ipc()[0..8].try_into().unwrap());
+            let val = u64::from_le_bytes(crate::kernel::memory::ipc(machine)[0..8].try_into().unwrap());
             if a1 == 0 {
                 let tid = if a2 != 0 { a2 as i32 } else { async_io::current_id(&linux.async_io, kt.tid) };
                 linux.parent_death.set_blocked(tid, val);
@@ -957,7 +957,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                 kt.cloexec.set(read_fd, true);
                 kt.cloexec.set(write_fd, true);
             }
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             ipc[0..4].copy_from_slice(&(read_fd as i32).to_le_bytes());
             ipc[4..8].copy_from_slice(&(write_fd as i32).to_le_bytes());
             0
@@ -969,14 +969,14 @@ fn handle_linux_rt_int3<A: crate::Core>(
             let mut path = [0u8; vfs::PATH_KEY_MAX + 2];
             path[0] = b'/';
             path[1..len - 1].copy_from_slice(cwd);
-            machine.ipc()[..len].copy_from_slice(&path[..len]);
+            crate::kernel::memory::ipc(machine)[..len].copy_from_slice(&path[..len]);
             len as i32
         }
         23 => {
             // SYS_LINUX_LSEEK: a1=fd, a2=whence, IPC[0..8]=offset; output IPC[0..8]=new_pos
             let fd = a1 as usize;
             let whence = a2 as i32;
-            let offset = i64::from_le_bytes(machine.ipc()[0..8].try_into().unwrap());
+            let offset = i64::from_le_bytes(crate::kernel::memory::ipc(machine)[0..8].try_into().unwrap());
             if fd >= thread::MAX_FDS {
                 -EBADF
             } else {
@@ -986,7 +986,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                         if r < 0 {
                             r as i32
                         } else {
-                            machine.ipc()[0..8].copy_from_slice(&r.to_le_bytes());
+                            crate::kernel::memory::ipc(machine)[0..8].copy_from_slice(&r.to_le_bytes());
                             0
                         }
                     }
@@ -999,7 +999,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                         match pos {
                             Ok(p) => {
                                 kt.fds[fd] = thread::FdKind::Dir { handle, next: p };
-                                machine.ipc()[0..8].copy_from_slice(&(p as i64).to_le_bytes());
+                                crate::kernel::memory::ipc(machine)[0..8].copy_from_slice(&(p as i64).to_le_bytes());
                                 0
                             }
                             Err(e) => e,
@@ -1015,7 +1015,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
             let dirfd = a1 as i32;
             let len = (a2 as usize).min(vfs::PATH_KEY_MAX);
             let flags = regs.rdx as u32;
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             let mode = u32::from_le_bytes(ipc[0..4].try_into().unwrap());
             let mut raw = [0u8; vfs::PATH_KEY_MAX];
             raw[..len].copy_from_slice(&ipc[4..4 + len]);
@@ -1057,7 +1057,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
             } else {
                 let len = (a2 as usize).min(vfs::PATH_KEY_MAX);
                 let mut raw = [0u8; vfs::PATH_KEY_MAX];
-                raw[..len].copy_from_slice(&machine.ipc()[..len]);
+                raw[..len].copy_from_slice(&crate::kernel::memory::ipc(machine)[..len]);
                 do_chdir(&kt.fds[..], &raw[..len], &mut linux.cwd, &mut linux.cwd_len)
             }
         }
@@ -1069,7 +1069,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                 -EBADF
             } else {
                 let mut raw = [0u8; vfs::PATH_KEY_MAX];
-                raw[..len].copy_from_slice(&machine.ipc()[..len]);
+                raw[..len].copy_from_slice(&crate::kernel::memory::ipc(machine)[..len]);
                 let mut buf = [0u8; vfs::PATH_KEY_MAX];
                 let resolved = resolve_path(&kt.fds[..], &raw[..len], linux.cwd_str(), &mut buf);
                 if proc_fd::is_dir(resolved) || vfs::stat(resolved, true).is_some() { 0 } else { -ENOENT }
@@ -1081,7 +1081,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
             let op = a1;
             let dirfd = a2 as i32;
             let arg = regs.rdx as u32;
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             let len = (u32::from_le_bytes(ipc[0..4].try_into().unwrap()) as usize).min(vfs::PATH_KEY_MAX);
             let extra_flags = u32::from_le_bytes(ipc[4..8].try_into().unwrap());
             let mut raw = [0u8; vfs::PATH_KEY_MAX];
@@ -1140,7 +1140,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
             let op = a1;
             let dirfd1 = a2 as i32;
             let dirfd2 = regs.rdx as i32;
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             let len1 = (u32::from_le_bytes(ipc[0..4].try_into().unwrap()) as usize).min(vfs::PATH_KEY_MAX);
             let len2 = (u32::from_le_bytes(ipc[4..8].try_into().unwrap()) as usize).min(vfs::PATH_KEY_MAX);
             let flags = u32::from_le_bytes(ipc[8..12].try_into().unwrap());
@@ -1184,7 +1184,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
             let len = (a2 as usize).min(vfs::PATH_KEY_MAX);
             let cap = (regs.rdx as usize).min(4096);
             let mut raw = [0u8; vfs::PATH_KEY_MAX];
-            raw[..len].copy_from_slice(&machine.ipc()[..len]);
+            raw[..len].copy_from_slice(&crate::kernel::memory::ipc(machine)[..len]);
             let mut dir_buf = [0u8; vfs::DIR_PATH_MAX];
             let base = at_base(kt, linux, dirfd, &mut dir_buf);
             if &raw[..len] == b"/proc/self/exe" {
@@ -1198,7 +1198,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                         [b"/".as_slice(), executable].concat()
                     };
                     let n = target.len().min(cap);
-                    machine.ipc()[..n].copy_from_slice(&target[..n]);
+                    crate::kernel::memory::ipc(machine)[..n].copy_from_slice(&target[..n]);
                     n as i32
                 }
             } else {
@@ -1208,7 +1208,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                     match target {
                         Some(target) => {
                             let n = target.len().min(cap);
-                            machine.ipc()[..n].copy_from_slice(&target[..n]);
+                            crate::kernel::memory::ipc(machine)[..n].copy_from_slice(&target[..n]);
                             n as i32
                         }
                         None => -ENOENT,
@@ -1219,7 +1219,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                     let mut target = [0u8; vfs::DIR_PATH_MAX];
                     match vfs::readlink(resolved, &mut target[..cap.min(vfs::DIR_PATH_MAX)]) {
                         Some(n) => {
-                            machine.ipc()[..n].copy_from_slice(&target[..n]);
+                            crate::kernel::memory::ipc(machine)[..n].copy_from_slice(&target[..n]);
                             n as i32
                         }
                         None => if vfs::stat(resolved, false).is_some() { -EINVAL } else { -ENOENT },
@@ -1232,7 +1232,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
             let op = a1;
             let arg0 = a2 as u64;
             let arg1 = regs.rdx as u32 as u64;
-            let arg2 = u32::from_le_bytes(machine.ipc()[0..4].try_into().unwrap()) as u64;
+            let arg2 = u32::from_le_bytes(crate::kernel::memory::ipc(machine)[0..4].try_into().unwrap()) as u64;
             let args = Args { a0: arg0, a1: arg1, a2: arg2, a3: 0, a4: 0, a5: 0 };
             match op {
                 0 => {
@@ -1322,7 +1322,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
             } else {
                 let dirfd = a2 as i32;
                 let len = (regs.rdx as usize).min(vfs::PATH_KEY_MAX);
-                let ipc = machine.ipc();
+                let ipc = crate::kernel::memory::ipc(machine);
                 let flags = u32::from_le_bytes(ipc[0..4].try_into().unwrap());
                 let mut raw = [0u8; vfs::PATH_KEY_MAX];
                 raw[..len].copy_from_slice(&ipc[4..4 + len]);
@@ -1340,7 +1340,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
             };
             match result {
                 Ok((mode, size, ino, mtime, owner, nlink)) => {
-                    let ipc = machine.ipc();
+                    let ipc = crate::kernel::memory::ipc(machine);
                     ipc[0..4].copy_from_slice(&mode.to_le_bytes());
                     ipc[4..8].copy_from_slice(&size.to_le_bytes());
                     ipc[8..16].copy_from_slice(&ino.to_le_bytes());
@@ -1374,12 +1374,12 @@ fn handle_linux_rt_int3<A: crate::Core>(
                             }
                         };
                         if proc_fd::is_dir(directory) {
-                            let res = proc_fd::getdents(kt, linux, &mut index, &mut machine.ipc()[..cap]);
+                            let res = proc_fd::getdents(kt, linux, &mut index, &mut crate::kernel::memory::ipc(machine)[..cap]);
                             kt.fds[fd] = thread::FdKind::Dir { handle, next: index as u32 };
                             res
                         } else if let Some(canonical) = vfs::canonical_path(directory) {
                             let directory = canonical.as_slice();
-                            let output = &mut machine.ipc()[..cap];
+                            let output = &mut crate::kernel::memory::ipc(machine)[..cap];
                             let mut offset = 0usize;
                             index = vfs::visit_directory(directory, index, |current, entry| {
                                 let name = &entry.name[..entry.name_len];
@@ -1420,7 +1420,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
             let dirfd = a1 as i32;
             let raw_len = a2;
             let flags = regs.rdx as u32;
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             let now = crate::kernel::clock::rtc_unix_timestamp().unwrap_or(0);
             let decode = |kind: u32, sec: u32| -> Option<u32> {
                 match kind {
@@ -1482,7 +1482,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                     -ENOENT
                 } else {
                     let mut raw = [0u8; vfs::PATH_KEY_MAX];
-                    raw[..len].copy_from_slice(&machine.ipc()[..len]);
+                    raw[..len].copy_from_slice(&crate::kernel::memory::ipc(machine)[..len]);
                     let mut buffer = [0u8; vfs::PATH_KEY_MAX];
                     let resolved = resolve_path(&kt.fds[..], &raw[..len], linux.cwd_str(), &mut buffer);
                     if lookup_stat_owned(kt, linux, resolved, a1 == 0).is_some() { -95 } else { -ENOENT }
@@ -1510,12 +1510,12 @@ fn handle_linux_rt_int3<A: crate::Core>(
                     match kind {
                         FdKind::PipeRead(index) | FdKind::PipeWrite(index) => {
                             let count = crate::kernel::kpipe::available_bytes(index) as i32;
-                            machine.ipc()[0..4].copy_from_slice(&count.to_le_bytes());
+                            crate::kernel::memory::ipc(machine)[0..4].copy_from_slice(&count.to_le_bytes());
                             0
                         }
                         FdKind::Socket(handle) => match crate::kernel::net::available_bytes(handle) {
                             Ok(count) => {
-                                machine.ipc()[0..4].copy_from_slice(&count.to_le_bytes());
+                                crate::kernel::memory::ipc(machine)[0..4].copy_from_slice(&count.to_le_bytes());
                                 0
                             }
                             Err(error) => -net::errno(error),
@@ -1523,7 +1523,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                         _ => -ENOTTY,
                     }
                 } else if cmd == 0x5421 {
-                    let enabled = i32::from_le_bytes(machine.ipc()[0..4].try_into().unwrap()) != 0;
+                    let enabled = i32::from_le_bytes(crate::kernel::memory::ipc(machine)[0..4].try_into().unwrap()) != 0;
                     match kind {
                         FdKind::Socket(h) => { net::set_nonblocking(h, enabled); 0 }
                         FdKind::PipeRead(index) => { crate::kernel::kpipe::set_nonblocking(index, false, enabled); 0 }
@@ -1545,7 +1545,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                                     -EFAULT
                                 } else {
                                     let termios = linux.tty.lock().termios;
-                                    machine.ipc()[0..36].copy_from_slice(&termios);
+                                    crate::kernel::memory::ipc(machine)[0..36].copy_from_slice(&termios);
                                     0
                                 }
                             }
@@ -1554,7 +1554,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                                     -EFAULT
                                 } else {
                                     let mut settings = [0u8; 36];
-                                    settings.copy_from_slice(&machine.ipc()[0..36]);
+                                    settings.copy_from_slice(&crate::kernel::memory::ipc(machine)[0..36]);
                                     let pipe = match kt.fds[0] { FdKind::PipeRead(i) => Some(i), _ => None };
                                     if cmd == 0x5404 && let Some(pipe) = pipe {
                                         crate::kernel::kpipe::discard(pipe);
@@ -1569,7 +1569,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                             }
                             TIOCSWINSZ | TIOCSPGRP => 0,
                             TIOCGWINSZ => {
-                                let ipc = machine.ipc();
+                                let ipc = crate::kernel::memory::ipc(machine);
                                 ipc[0..2].copy_from_slice(&25u16.to_le_bytes());
                                 ipc[2..4].copy_from_slice(&80u16.to_le_bytes());
                                 ipc[4..6].copy_from_slice(&0u16.to_le_bytes());
@@ -1578,7 +1578,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                             }
                             TIOCGPGRP => {
                                 let pgrp = process_group::group(kt.tid);
-                                machine.ipc()[0..4].copy_from_slice(&pgrp.to_le_bytes());
+                                crate::kernel::memory::ipc(machine)[0..4].copy_from_slice(&pgrp.to_le_bytes());
                                 0
                             }
                             _ => -ENOTTY,
@@ -1589,7 +1589,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
         }
         36 => {
             // SYS_LINUX_MADVISE: a1=advice, IPC[0..8]=addr, IPC[8..16]=len
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             let addr = u64::from_le_bytes(ipc[0..8].try_into().unwrap());
             let len = u64::from_le_bytes(ipc[8..16].try_into().unwrap());
             let args = Args { a0: addr, a1: len, a2: a1 as u64, a3: 0, a4: 0, a5: 0 };
@@ -1602,13 +1602,13 @@ fn handle_linux_rt_int3<A: crate::Core>(
         38 => {
             // SYS_LINUX_ASYNC_CREATE_CTL: a1=op (0=epoll_create1,1=eventfd2,2=timerfd_create,3=epoll_ctl), a2=arg0, a3=arg1
             let mut buf = [0u8; 16];
-            buf.copy_from_slice(&machine.ipc()[0..16]);
+            buf.copy_from_slice(&crate::kernel::memory::ipc(machine)[0..16]);
             async_io::create_ctl_ipc(kt, &mut linux.async_io, a1, a2, regs.rdx as u32, &buf)
         }
         39 => {
             // SYS_LINUX_TIMERFD_TIME: a1=is_set, a2=fd, a3=flags; IPC[0..16]=(interval_ns, value_ns)
             let now = machine.now();
-            async_io::timerfd_time_ipc(kt, &mut linux.async_io, now, a1 != 0, a2 as i32, regs.rdx as u32 as u64, machine.ipc())
+            async_io::timerfd_time_ipc(kt, &mut linux.async_io, now, a1 != 0, a2 as i32, regs.rdx as u32 as u64, crate::kernel::memory::ipc(machine))
         }
         40 => {
             // SYS_LINUX_SOCKET_OP:
@@ -1619,7 +1619,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
             let arg1 = regs.rdx as u32;
             match op {
                 0 => {
-                    let proto = i32::from_le_bytes(machine.ipc()[0..4].try_into().unwrap());
+                    let proto = i32::from_le_bytes(crate::kernel::memory::ipc(machine)[0..4].try_into().unwrap());
                     let h = net::socket(arg0 as i32, arg1 as i32, proto, kt.tid);
                     if h < 0 {
                         h
@@ -1633,7 +1633,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                     }
                 }
                 1 => {
-                    let proto = i32::from_le_bytes(machine.ipc()[0..4].try_into().unwrap());
+                    let proto = i32::from_le_bytes(crate::kernel::memory::ipc(machine)[0..4].try_into().unwrap());
                     match net::socketpair(arg0 as i32, arg1 as i32, proto, kt.tid) {
                         Err(e) => e,
                         Ok((one, two)) => {
@@ -1643,7 +1643,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                                     kt.fds[second] = FdKind::Socket(two);
                                     kt.cloexec.set(first, arg1 & 0x80000 != 0);
                                     kt.cloexec.set(second, arg1 & 0x80000 != 0);
-                                    let ipc = machine.ipc();
+                                    let ipc = crate::kernel::memory::ipc(machine);
                                     ipc[0..4].copy_from_slice(&(first as i32).to_le_bytes());
                                     ipc[4..8].copy_from_slice(&(second as i32).to_le_bytes());
                                     0
@@ -1666,7 +1666,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                     Ok(h) => {
                         let n = (arg1 as usize).min(128);
                         let mut addr = [0u8; 128];
-                        addr[..n].copy_from_slice(&machine.ipc()[..n]);
+                        addr[..n].copy_from_slice(&crate::kernel::memory::ipc(machine)[..n]);
                         net::bind(&kt.fds[..], h, &addr[..n], linux)
                     }
                 },
@@ -1675,7 +1675,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                     Ok(h) => {
                         let n = (arg1 as usize).min(128);
                         let mut addr = [0u8; 128];
-                        addr[..n].copy_from_slice(&machine.ipc()[..n]);
+                        addr[..n].copy_from_slice(&crate::kernel::memory::ipc(machine)[..n]);
                         let r = net::connect(&kt.fds[..], h, &addr[..n], kt.tid, linux);
                         if r == -11 && socket_should_block(h, 0) { -512 } else { r }
                     }
@@ -1703,7 +1703,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                                             kt.fds[newfd] = thread::FdKind::Socket(nh);
                                             net::set_nonblocking(nh, flags & 0x800 != 0);
                                             kt.cloexec.set(newfd, flags & 0x80000 != 0);
-                                            let ipc = machine.ipc();
+                                            let ipc = crate::kernel::memory::ipc(machine);
                                             ipc[0..4].copy_from_slice(&(actual as u32).to_le_bytes());
                                             ipc[4..132].copy_from_slice(&addr);
                                             newfd as i32
@@ -1728,7 +1728,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                             r
                         } else {
                             let actual = net::address_length(h, peer);
-                            let ipc = machine.ipc();
+                            let ipc = crate::kernel::memory::ipc(machine);
                             ipc[0..4].copy_from_slice(&(actual as u32).to_le_bytes());
                             ipc[4..132].copy_from_slice(&addr);
                             0
@@ -1742,7 +1742,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                 8 => match sock_handle(kt, arg0 as u64) {
                     Err(e) => e,
                     Ok(h) => {
-                        let ipc = machine.ipc();
+                        let ipc = crate::kernel::memory::ipc(machine);
                         let optname = i32::from_le_bytes(ipc[0..4].try_into().unwrap());
                         let opt_len = (u32::from_le_bytes(ipc[4..8].try_into().unwrap()) as usize).min(128);
                         let mut opt = [0u8; 128];
@@ -1753,7 +1753,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                 9 => match sock_handle(kt, arg0 as u64) {
                     Err(e) => e,
                     Ok(h) => {
-                        let ipc = machine.ipc();
+                        let ipc = crate::kernel::memory::ipc(machine);
                         let level = arg1 as i32;
                         let name = i32::from_le_bytes(ipc[0..4].try_into().unwrap());
                         let cap = (u32::from_le_bytes(ipc[4..8].try_into().unwrap()) as usize).min(128);
@@ -1792,7 +1792,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
             match sock_handle(kt, fd) {
                 Err(e) => e,
                 Ok(h) => {
-                    let ipc = machine.ipc();
+                    let ipc = crate::kernel::memory::ipc(machine);
                     let addr_len = (u32::from_le_bytes(ipc[0..4].try_into().unwrap()) as usize).min(128);
                     let mut addr = [0u8; 128];
                     addr[..addr_len].copy_from_slice(&ipc[4..4 + addr_len]);
@@ -1825,7 +1825,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                         if n == -11 && socket_should_block(h, flags) { -512 } else { n }
                     } else {
                         let actual = net::address_length(h, true);
-                        let ipc = machine.ipc();
+                        let ipc = crate::kernel::memory::ipc(machine);
                         ipc[0..4].copy_from_slice(&(actual as u32).to_le_bytes());
                         ipc[4..132].copy_from_slice(&addr);
                         ipc[132..132 + n as usize].copy_from_slice(&data[..n as usize]);
@@ -1838,17 +1838,17 @@ fn handle_linux_rt_int3<A: crate::Core>(
             // SYS_LINUX_PRCTL: a1=option (1=SET_PDEATHSIG, 2=GET_PDEATHSIG, 15=SET_NAME, 16=GET_NAME), a2=arg1_lo
             match a1 {
                 1 | 2 => {
-                    let arg1 = u64::from_le_bytes(machine.ipc()[0..8].try_into().unwrap());
-                    parent_death::prctl_ipc(kt, linux, a1, arg1, machine.ipc())
+                    let arg1 = u64::from_le_bytes(crate::kernel::memory::ipc(machine)[0..8].try_into().unwrap());
+                    parent_death::prctl_ipc(kt, linux, a1, arg1, crate::kernel::memory::ipc(machine))
                 }
                 15 | 16 => {
                     let mut buf = [0u8; 16];
                     if a1 == 15 {
-                        buf.copy_from_slice(&machine.ipc()[0..16]);
+                        buf.copy_from_slice(&crate::kernel::memory::ipc(machine)[0..16]);
                     }
                     let rc = async_io::prctl_name_ipc(machine, kt, &mut linux.async_io, regs, a1, &mut buf);
                     if rc == 0 && a1 == 16 {
-                        machine.ipc()[0..16].copy_from_slice(&buf);
+                        crate::kernel::memory::ipc(machine)[0..16].copy_from_slice(&buf);
                     }
                     rc
                 }
@@ -1858,7 +1858,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
         44 => {
             // SYS_LINUX_TLS: a1=0 (set_thread_area), a1=1 (arch_prctl, a2=code)
             if a1 == 0 {
-                let ipc = machine.ipc();
+                let ipc = crate::kernel::memory::ipc(machine);
                 let entry_number = i32::from_le_bytes(ipc[0..4].try_into().unwrap());
                 let base_addr = u32::from_le_bytes(ipc[4..8].try_into().unwrap());
                 let limit = u32::from_le_bytes(ipc[8..12].try_into().unwrap());
@@ -1879,7 +1879,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                 const ARCH_SET_FS: u32 = 0x1002;
                 const ARCH_GET_FS: u32 = 0x1003;
                 const ARCH_GET_GS: u32 = 0x1004;
-                let ipc = machine.ipc();
+                let ipc = crate::kernel::memory::ipc(machine);
                 let val = u64::from_le_bytes(ipc[0..8].try_into().unwrap());
                 match a2 {
                     ARCH_SET_FS => { regs.fs = val; 0 }
@@ -1893,7 +1893,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
         45 => {
             // SYS_LINUX_SCHED_GETAFFINITY
             let mask = crate::kernel::parallel::cpu_mask::<A>().to_le_bytes();
-            machine.ipc()[0..8].copy_from_slice(&mask);
+            crate::kernel::memory::ipc(machine)[0..8].copy_from_slice(&mask);
             8
         }
         46 => {
@@ -1901,9 +1901,9 @@ fn handle_linux_rt_int3<A: crate::Core>(
             let count = (a1 as usize).min(512);
             let now = machine.now();
             if regs.mode() == crate::UserMode::Mode64 {
-                async_io::poll_ipc(kt, &linux.async_io, now, machine.ipc(), count)
+                async_io::poll_ipc(kt, &linux.async_io, now, crate::kernel::memory::ipc(machine), count)
             } else {
-                let ipc = machine.ipc();
+                let ipc = crate::kernel::memory::ipc(machine);
                 let mut ready = 0i32;
                 for i in 0..count {
                     let base = i * 8;
@@ -1925,14 +1925,14 @@ fn handle_linux_rt_int3<A: crate::Core>(
             let epfd = a1 as i32;
             let max = (a2 as usize).min(4096 / 12);
             let now = machine.now();
-            async_io::epoll_ipc(kt, &mut linux.async_io, now, epfd, max, machine.ipc())
+            async_io::epoll_ipc(kt, &mut linux.async_io, now, epfd, max, crate::kernel::memory::ipc(machine))
         }
         48 => {
             // SYS_LINUX_PSELECT_ONCE: a1=nfds (<=1024), a2=set_bytes (<=128), a3=present_mask
             let nfds = (a1 as usize).min(thread::MAX_FDS);
             let size = (a2 as usize).min(thread::FD_SET_BYTES);
             let present = regs.rdx as u32;
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             let mut sets = [thread::FdSet::empty(); 3];
             for i in 0..3 {
                 if present & (1 << i) != 0 && size != 0 {
@@ -1973,7 +1973,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
         50 => {
             // SYS_LINUX_MEM_OP: a1=op (0=mmap/mmap2, 1=mprotect, 2=munmap, 3=brk, 4=mremap, 5=msync)
             // IPC[0..48] = [a0, a1, a2, a3, a4, a5] (u64 each); output IPC[0..8] = retval (i64)
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             let args = Args {
                 a0: u64::from_le_bytes(ipc[0..8].try_into().unwrap()),
                 a1: u64::from_le_bytes(ipc[8..16].try_into().unwrap()),
@@ -2004,7 +2004,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                 5 => shared_mapping::msync(linux, &args),
                 _ => SyscallResult::val(-ENOSYS),
             };
-            machine.ipc()[0..8].copy_from_slice(&res.retval.to_le_bytes());
+            crate::kernel::memory::ipc(machine)[0..8].copy_from_slice(&res.retval.to_le_bytes());
             0
         }
         51 => {
@@ -2025,7 +2025,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                     (if a2 != 0 { gid.min(65534) } else { gid }) as i32
                 }
                 5 => {
-                    let ipc = machine.ipc();
+                    let ipc = crate::kernel::memory::ipc(machine);
                     let args = Args {
                         a0: u64::from_le_bytes(ipc[0..8].try_into().unwrap()),
                         a1: u64::from_le_bytes(ipc[8..16].try_into().unwrap()),
@@ -2058,7 +2058,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
         }
         53 => {
             // SYS_LINUX_KILL: a1=op (0=kill, 1=tkill, 2=tgkill), a2=arg0, a3=arg1, IPC[0..4]=arg2
-            let arg2 = u32::from_le_bytes(machine.ipc()[0..4].try_into().unwrap()) as u64;
+            let arg2 = u32::from_le_bytes(crate::kernel::memory::ipc(machine)[0..4].try_into().unwrap()) as u64;
             let args = Args { a0: a2 as i32 as i64 as u64, a1: regs.rdx as u32 as u64, a2: arg2, a3: 0, a4: 0, a5: 0 };
             let r = match a1 {
                 0 => sys_kill(&args),
@@ -2074,7 +2074,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
         }
         54 => {
             // SYS_LINUX_SPLICE: IPC[0..48] = [a0..a5]; returns -512 if blocking
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             let args = Args {
                 a0: u64::from_le_bytes(ipc[0..8].try_into().unwrap()),
                 a1: u64::from_le_bytes(ipc[8..16].try_into().unwrap()),
@@ -2094,7 +2094,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
         55 => {
             // SYS_LINUX_FUTEX: a1=op (0=park private wait, 1=wake)
             // IPC[0..8]=uaddr, IPC[8..16]=val_or_count, IPC[16..24]=until_ns
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             let uaddr = u64::from_le_bytes(ipc[0..8].try_into().unwrap());
             let val_or_count = u64::from_le_bytes(ipc[8..16].try_into().unwrap());
             let until = u64::from_le_bytes(ipc[16..24].try_into().unwrap());
@@ -2106,7 +2106,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
         56 => {
             // SYS_LINUX_SET_TID_ADDRESS: IPC[0..8]=tidptr
             if regs.mode() == crate::UserMode::Mode64 {
-                let tidptr = u64::from_le_bytes(machine.ipc()[0..8].try_into().unwrap());
+                let tidptr = u64::from_le_bytes(crate::kernel::memory::ipc(machine)[0..8].try_into().unwrap());
                 async_io::set_tid_address_ipc(machine, kt, &mut linux.async_io, regs, tidptr)
             } else {
                 kt.tid
@@ -2118,7 +2118,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
             if a1 == 0 && regs.mode() == crate::UserMode::Mode64 {
                 match async_io::exit_thread_ipc(machine, kt, linux, regs, code) {
                     Ok(Some(ptr)) => {
-                        machine.ipc()[0..8].copy_from_slice(&ptr.to_le_bytes());
+                        crate::kernel::memory::ipc(machine)[0..8].copy_from_slice(&ptr.to_le_bytes());
                         1
                     }
                     Ok(None) => return thread::KernelAction::Done,
@@ -2145,7 +2145,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
             // a2=len (<=4096), a3=end_of_string (0/1)
             let len = (a2 as usize).min(4096);
             let done = regs.rdx as u32 != 0;
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             match a1 {
                 0 => {
                     linux.exec_stage.path.clear();
@@ -2176,7 +2176,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
         }
         61 => {
             // SYS_LINUX_EXECVE_GO: execute staged path/argv/envp; IPC[0..16] = (exec_ign, exec_mask)
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             linux.exec_sig_carry = (
                 u64::from_le_bytes(ipc[0..8].try_into().unwrap()),
                 u64::from_le_bytes(ipc[8..16].try_into().unwrap()),
@@ -2191,7 +2191,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
         }
         0x100 => {
             // SYS_LINUX32_LEGACY: 32-bit syscall forwarded from Ring-3 linux-vdso32.so.
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             let nr32 = u32::from_le_bytes(ipc[0..4].try_into().unwrap());
             let args = Args {
                 a0: u32::from_le_bytes(ipc[4..8].try_into().unwrap()) as u64,
@@ -3410,7 +3410,7 @@ pub(crate) fn handle_wait<A: crate::Core>(
 
     if child_tid >= 0 {
         crate::kernel::memory::ensure_ipc(machine);
-        machine.ipc()[0..4].copy_from_slice(&exit_code.to_le_bytes());
+        crate::kernel::memory::ipc(machine)[0..4].copy_from_slice(&exit_code.to_le_bytes());
         vcpu.rax = child_tid as i64 as u64;
         return None;
     }

@@ -605,7 +605,7 @@ pub(super) fn clone_vm_ipc<A: crate::Core>(
     linux: &mut LinuxState,
     regs: &Regs,
 ) -> i32 {
-    let ipc = machine.ipc();
+    let ipc = crate::kernel::memory::ipc(machine);
     let rd = |off: usize| u64::from_le_bytes(ipc[off..off + 8].try_into().unwrap());
     let flags = rd(0);
     let child_stack = rd(8);

@@ -132,12 +132,12 @@ pub(super) fn call<A: crate::Core>(
     const KEYS_IN: usize = 88;
     let [op, _, _] = args;
     let p: [u32; 10] = {
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         core::array::from_fn(|i| ipc_read_u32(ipc, i * 4))
     };
     let current_tid = state.tid;
     if op == 7 {
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         ipc_zero(ipc, OUT, 48);
         if p[0] == 0 {
             if let Some(foreground) = user_objects::foreground(state, current_tid) {
@@ -243,7 +243,7 @@ pub(super) fn call<A: crate::Core>(
         state.user_queues.queues.len() - 1
     };
     if op == 10 {
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         ipc_zero(ipc, OUT, 48);
         let Some((_, owner, pid, is_desktop)) =
             user_objects::foreground_window(state, current_tid, p[0])
@@ -281,7 +281,7 @@ pub(super) fn call<A: crate::Core>(
     }
     if op == 6
         && keyboard::read(
-            machine.ipc(),
+            crate::kernel::memory::ipc(machine),
             &mut state.user_queues.queues[index],
             &p,
             &window_filter,
@@ -300,7 +300,7 @@ pub(super) fn call<A: crate::Core>(
             .iter()
             .find(|&&(t, h)| t == tid && (p[1] == 0 || window_filter.contains(&h)))
         {
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             ipc_zero(ipc, OUT, 48);
             ipc_write_u32(ipc, OUT, hwnd);
             ipc_write_u32(ipc, OUT + 4, 0xf);
@@ -318,7 +318,7 @@ pub(super) fn call<A: crate::Core>(
     queue.paint = paints.iter().any(|p| p.0 == tid);
     let now = machine.now();
     refresh(queue, &mut state.threads, now);
-    let ipc = machine.ipc();
+    let ipc = crate::kernel::memory::ipc(machine);
     ipc_zero(ipc, OUT, 48);
     let mut status = 0;
     match op {

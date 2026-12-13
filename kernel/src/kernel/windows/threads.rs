@@ -217,7 +217,7 @@ pub(super) fn call<A: crate::Core>(
             0xc000000d
         } else {
             let handles: Vec<u32> = {
-                let ipc = machine.ipc();
+                let ipc = crate::kernel::memory::ipc(machine);
                 (0..count)
                     .map(|i| ipc_read_u32(ipc, 3648 + i * 4))
                     .collect()
@@ -385,7 +385,7 @@ pub(super) fn clear_tls<A: crate::Core>(machine: &mut A, threads: &mut State, in
         bases.push(TEB_BASE);
     }
     let count = bases.len().min(900);
-    let ipc = machine.ipc();
+    let ipc = crate::kernel::memory::ipc(machine);
     ipc_write_u32(ipc, 0, count as u32);
     for (i, &base) in bases[..count].iter().enumerate() {
         ipc_write_u32(ipc, 4 + i * 4, base);
@@ -403,7 +403,7 @@ pub(super) fn event<A: crate::Core>(
 ) -> u32 {
     if op == 0 {
         let handle = create_event(state, flags & 1 != 0, flags & 2 != 0);
-        ipc_write_u32(machine.ipc(), 0, handle);
+        ipc_write_u32(crate::kernel::memory::ipc(machine), 0, handle);
         return 0;
     }
     if op == 3 { processes::close(state,handle); }
@@ -431,7 +431,7 @@ pub(super) fn event<A: crate::Core>(
     let event = &mut state.threads.events[index];
     if out != 0 {
         ipc_write_u32(
-            machine.ipc(),
+            crate::kernel::memory::ipc(machine),
             0,
             if op == 4 {
                 (event.manual as u32) | ((event.signaled as u32) << 1)
@@ -548,7 +548,7 @@ pub(super) fn sync<A: crate::Core>(
                 recursion: if value != 0 { 1 } else { 0 },
             });
         }
-        ipc_write_u32(machine.ipc(), 0, handle);
+        ipc_write_u32(crate::kernel::memory::ipc(machine), 0, handle);
         return 0;
     }
     if let Some(i) = state
@@ -571,12 +571,12 @@ pub(super) fn sync<A: crate::Core>(
                     return 0xc0000047;
                 }
                 if out != 0 {
-                    ipc_write_u32(machine.ipc(), 0, s.count);
+                    ipc_write_u32(crate::kernel::memory::ipc(machine), 0, s.count);
                 }
                 s.count += value;
             }
             4 => {
-                let ipc = machine.ipc();
+                let ipc = crate::kernel::memory::ipc(machine);
                 ipc_write_u32(ipc, 0, s.count);
                 ipc_write_u32(ipc, 4, s.maximum);
             }
@@ -601,7 +601,7 @@ pub(super) fn sync<A: crate::Core>(
                     return 0xc0000046;
                 }
                 if out != 0 {
-                    ipc_write_u32(machine.ipc(), 0, 1u32.wrapping_sub(m.recursion));
+                    ipc_write_u32(crate::kernel::memory::ipc(machine), 0, 1u32.wrapping_sub(m.recursion));
                 }
                 m.recursion -= 1;
                 if m.recursion == 0 {
@@ -609,7 +609,7 @@ pub(super) fn sync<A: crate::Core>(
                 }
             }
             5 => {
-                let ipc = machine.ipc();
+                let ipc = crate::kernel::memory::ipc(machine);
                 ipc_write_u32(ipc, 0, 1u32.wrapping_sub(m.recursion));
                 ipc_write_u32(ipc, 4, (m.owner == id) as u32);
             }
@@ -651,7 +651,7 @@ fn native<A: crate::Core>(
     state.threads = t;
     if op == 0 {
         let p: [u32; 6] = {
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             core::array::from_fn(|i| ipc_read_u32(ipc, i * 4))
         };
         if p[0] == 0 || p[1] == 0 || p[4] & !1 != 0 {
@@ -709,7 +709,7 @@ fn native<A: crate::Core>(
             stack_base: stack + 4096,
             stack_size: size,
         });
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         for (i, v) in [handle, id, teb, pid, stack, size].into_iter().enumerate() {
             ipc_write_u32(ipc, i * 4, v);
         }
@@ -777,7 +777,7 @@ fn native<A: crate::Core>(
                     Status::Suspended(previous - 1)
                 };
             }
-            ipc_write_u32(machine.ipc(), 0, previous);
+            ipc_write_u32(crate::kernel::memory::ipc(machine), 0, previous);
         }
         2 => {
             c.status = Status::Exited(out);
@@ -795,7 +795,7 @@ fn native<A: crate::Core>(
             } else {
                 0x103
             };
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             for (i, v) in [
                 code,
                 c.teb,

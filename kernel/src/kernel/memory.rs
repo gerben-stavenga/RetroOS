@@ -99,6 +99,14 @@ pub fn ensure_ipc<A: Core>(machine: &mut A) {
     });
 }
 
+/// Direct kernel access to the active address space's 4 KiB IPC page (`IPC_VA`),
+/// which must already be privatized via `ensure_ipc`.
+pub fn ipc<A: Core>(machine: &mut A) -> &mut [u8; arch_abi::PAGE_SIZE] {
+    let page = UserPage::new(arch_abi::landing::IPC_VA).expect("IPC_VA is a user page");
+    let (res, _) = machine.user_page_mut(page, PageInput::new());
+    res.expect("memory::ipc called before ensure_ipc")
+}
+
 /// Install a batch, resuming after the committed prefix if table backing runs out.
 pub(crate) fn install<A: Core>(machine: &mut A, mut page: UserPage,
     mut entries: &[Install<'_>],

@@ -120,16 +120,16 @@ fn execute<A: crate::Core>(machine: &mut A, state: &mut WindowsState, args: [u32
     let id = state.tid;
     if op == 24 {
         if out == 0 { return Err(INVALID); }
-        let (name,flags)=attributes(machine.ipc(),&state.threads.named)?;
+        let (name,flags)=attributes(crate::kernel::memory::ipc(machine),&state.threads.named)?;
         if name.is_empty() {return Err(INVALID);}
         let (object,_) = open(name,flags | 0x80,20,||Err(0xc0000034))?;
         let handle=state.threads.named.insert(object);
-        ipc_write_u32(machine.ipc(), 0, handle);
+        ipc_write_u32(crate::kernel::memory::ipc(machine), 0, handle);
         return Ok(0);
     }
     if matches!(op, 0..=3 | 20) {
         if out == 0 { return Err(INVALID); }
-        let (name, mut flags) = attributes(machine.ipc(), &state.threads.named)?;
+        let (name, mut flags) = attributes(crate::kernel::memory::ipc(machine), &state.threads.named)?;
         if op == 0 {
             if name != path("\\Sessions\\0\\BaseNamedObjects") && name != path("\\BaseNamedObjects") { return Err(0xc0000034); }
             flags |= 0x80;
@@ -150,7 +150,7 @@ fn execute<A: crate::Core>(machine: &mut A, state: &mut WindowsState, args: [u32
             }, _ => unreachable!()
         }))?;
         let handle = state.threads.named.insert(object);
-        ipc_write_u32(machine.ipc(), 0, handle); return Ok(if op == 0 {0}else{status});
+        ipc_write_u32(crate::kernel::memory::ipc(machine), 0, handle); return Ok(if op == 0 {0}else{status});
     }
     if op == 22 {
         let i = state.threads.named.views.iter().position(|v|v.0 == handle).ok_or(0xc0000019u32)?;
@@ -165,7 +165,7 @@ fn execute<A: crate::Core>(machine: &mut A, state: &mut WindowsState, args: [u32
         if out == 0 || a & 65535 != 0 || c != 2 && c != 4 || c == 4 && !*writable {return Err(INVALID);}
         let available = (backing.pages as u32 * 4096).checked_sub(a).filter(|n|*n != 0).ok_or(INVALID)?;
         let length = if b == 0 {available}else{b.checked_add(4095).map(|n|n & !4095).filter(|n|*n <= available).ok_or(INVALID)?};
-        let requested = ipc_read_u32(machine.ipc(), 0);
+        let requested = ipc_read_u32(crate::kernel::memory::ipc(machine), 0);
         let base = memory::call(machine,state,Api::MemoryReserve,requested,length,0);
         if base == 0 {return Err(0xc0000018);}
         unsafe {crate::kernel::platform::map_shared_pages(machine, base as usize/4096,NonNull::new((backing.address+a as usize) as *mut u8).unwrap(),length as usize/4096);}
@@ -173,10 +173,10 @@ fn execute<A: crate::Core>(machine: &mut A, state: &mut WindowsState, args: [u32
         crate::kernel::memory::protect(machine, base as usize/4096,length as usize/4096,c == 4,false);
         memory::adopt_shared(state,base,permissions);
         state.threads.named.views.push((base,object.clone()));
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         ipc_write_u32(ipc, 0, base); ipc_write_u32(ipc, 4, length); return Ok(0);
     }
-    let ipc = machine.ipc();
+    let ipc = crate::kernel::memory::ipc(machine);
     match (&mut *value,op) {
         (Value::Semaphore {count,maximum},4) => {
             if a == 0 || a > *maximum-*count {return Err(0xc0000047);}

@@ -51,7 +51,7 @@ use self::dosabi as dos;
 fn read_ipc_regs<A: crate::Core>(machine: &mut A) -> Regs {
     let mut saved = Regs::empty();
     let bytes = bytemuck::bytes_of_mut(&mut saved);
-    bytes.copy_from_slice(&machine.ipc()[..bytes.len()]);
+    bytes.copy_from_slice(&crate::kernel::memory::ipc(machine)[..bytes.len()]);
     saved
 }
 
@@ -59,7 +59,7 @@ fn read_ipc_regs<A: crate::Core>(machine: &mut A) -> Regs {
 pub(super) fn enter_user_irq<A: crate::Core>(machine: &mut A, regs: &mut Regs, op: u32, arg: u32) {
     let hdr = dos::dos_dll_header();
     let bytes = bytemuck::bytes_of(regs);
-    machine.ipc()[..bytes.len()].copy_from_slice(bytes);
+    crate::kernel::memory::ipc(machine)[..bytes.len()].copy_from_slice(bytes);
     *regs = Regs::empty();
     regs.frame.rip = u64::from(dos_abi::DOS_DLL_BASE + dos_abi::DLL_IRQ_ENTRY_OFF);
     regs.frame.cs = u64::from(arch_abi::USER_CS);
@@ -502,7 +502,7 @@ impl<A: crate::Core> DosState<A> {
         self.runtime.set_last_child_status(self.last_child_exit_status);
         if self.reap_child.is_some() {
             crate::kernel::memory::ensure_ipc(machine);
-            machine.ipc()[0..4].copy_from_slice(&self.wait_exit_code.to_le_bytes());
+            crate::kernel::memory::ipc(machine)[0..4].copy_from_slice(&self.wait_exit_code.to_le_bytes());
         }
     }
 

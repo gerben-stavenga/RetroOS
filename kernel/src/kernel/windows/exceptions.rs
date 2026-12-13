@@ -51,7 +51,7 @@ pub(super) fn deliver<A: crate::Core>(
     };
     let w = words(regs);
     {
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         for (i, &v) in w.iter().enumerate() {
             ipc_write_u32(ipc, 3968 + i * 4, v);
         }
@@ -101,7 +101,7 @@ pub(super) fn restore<A: crate::Core>(
     regs: &mut Regs,
 ) -> u32 {
     let w: [u32; WORDS] = {
-        let ipc = machine.ipc();
+        let ipc = crate::kernel::memory::ipc(machine);
         core::array::from_fn(|i| ipc_read_u32(ipc, 3904 + i * 4))
     };
     if !selector(state, w[10], 0)

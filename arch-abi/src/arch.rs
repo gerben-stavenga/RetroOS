@@ -201,23 +201,6 @@ pub trait Memory {
         page: UserPage,
         pages: PageInput,
     ) -> (Result<&mut [u8; crate::PAGE_SIZE], MappingError>, PageInput);
-
-    /// Direct kernel-memory access to the active address space's 4 KiB IPC page
-    /// (`landing::IPC_VA`), which must already be privatized and writable.
-    fn ipc(&mut self) -> &mut [u8; crate::PAGE_SIZE] {
-        let page = UserPage::new(crate::landing::IPC_VA).expect("IPC_VA is a user page");
-        let (res, _) = self.user_page_mut(page, PageInput::new());
-        res.expect("Memory::ipc called before IPC page was privatized")
-    }
-
-    /// Direct read-only kernel-memory access to the active address space's
-    /// arch-owned landing scratch page (`landing::SCRATCH_VA`), which holds
-    /// `GP_RECORD_VA` and `FAULT64_RECORD_VA`.
-    fn landing_scratch(&mut self) -> &[u8; crate::PAGE_SIZE] {
-        let page = UserPage::new(crate::landing::SCRATCH_VA).expect("SCRATCH_VA is a user page");
-        self.user_page(page).expect("Memory::landing_scratch called before landing page install")
-    }
-
 }
 
 // =============================================================================

@@ -148,7 +148,7 @@ pub(super) fn call<A: crate::Core>(machine: &mut A, args: [u32; 5]) -> u32 {
     };
     let atom = if op <= 1 {
         let units: Vec<u16> = {
-            let ipc = machine.ipc();
+            let ipc = crate::kernel::memory::ipc(machine);
             (0..(length as usize) / 2)
                 .map(|i| u16::from_le_bytes([ipc[i * 2], ipc[i * 2 + 1]]))
                 .collect()
@@ -186,7 +186,7 @@ pub(super) fn call<A: crate::Core>(machine: &mut A, args: [u32; 5]) -> u32 {
     };
     let units: Vec<u16> = name.encode_utf16().collect();
     const OUT: usize = 512;
-    let ipc = machine.ipc();
+    let ipc = crate::kernel::memory::ipc(machine);
     super::ipc_write_u32(ipc, OUT, u32::from(atom));
     super::ipc_write_u32(ipc, OUT + 4, refs);
     super::ipc_write_u32(ipc, OUT + 8, units.len() as u32 * 2);
