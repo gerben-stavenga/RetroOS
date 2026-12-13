@@ -663,9 +663,9 @@ theorem exit_mode_toggle_preserves_alignment
     Aeneas-extracted `paging_core::sync_and_load_cr3`. -/
 def runRootSwitch (st : CoreModeState) (newRootPdU64 hwPdptU64 pml4U64 : Std.U64)
     (physBits : Std.U32) : Result (Option CoreModeState) := do
-  let mmu0 : IntelMmuState := { cpu := st.toCpuPaging, cr3 := st.cr3, tlbCoherent := false }
-  let (ok', root', mmu') ←
-    sync_and_load_cr3 intelActivateOps st.rootEntries
+  let mmu0 : IntelMmuState := { cr3 := st.cr3, tlbCoherent := false }
+  let (ok', cpu', root', mmu') ←
+    sync_and_load_cr3 intelActivateOps st.toCpuPaging st.rootEntries
       physBits newRootPdU64 hwPdptU64 pml4U64 mmu0
   if !ok' then
     ok none
@@ -674,7 +674,7 @@ def runRootSwitch (st : CoreModeState) (newRootPdU64 hwPdptU64 pml4U64 : Std.U64
       cr3         := mmu'.cr3
       tlbCoherent := mmu'.tlbCoherent
       rootEntries := root'
-      hwPdpt      := mmu'.cpu.hw_pdpt
+      hwPdpt      := cpu'.hw_pdpt
       rootPdPhys  := newRootPdU64.bv })
 
 /-- **Headline Theorem 2 (`root_switch_preserves_alignment`)**:
@@ -698,15 +698,15 @@ theorem root_switch_preserves_alignment
   rcases hroots with ⟨hhw, hpml4⟩
   unfold runRootSwitch
   have hlen_and_pres :
-      sync_and_load_cr3 intelActivateOps st.rootEntries physBits
-        newRootPdU64 hwPdptU64 pml4U64 { cpu := st.toCpuPaging, cr3 := st.cr3, tlbCoherent := false } ⦃ (ok', root', mmu') =>
+      sync_and_load_cr3 intelActivateOps st.toCpuPaging st.rootEntries physBits
+        newRootPdU64 hwPdptU64 pml4U64 { cr3 := st.cr3, tlbCoherent := false } ⦃ (ok', cpu', root', mmu') =>
           ok' = true →
             root'.length = st.rootEntries.length ∧
             mmu'.cr3 = expectedCr3 st.swMode newRootPdU64.bv st.hwPdptPhys st.pml4Phys ∧
             mmu'.tlbCoherent = true ∧
             (st.swMode = CoreCpuMode.Pae →
               (∀ k, k < 3 → (root'.val[k]!.bv &&& 0x1#64) ≠ 0#64 → (root'.val[k]!.bv &&& 0x4#64) = 0#64) ∧
-              (∀ j, j < 4 → (mmu'.cpu.hw_pdpt.val[j]!.bv &&& paePdpteReservedMask) = 0#64)) ∧
+              (∀ j, j < 4 → (cpu'.hw_pdpt.val[j]!.bv &&& paePdpteReservedMask) = 0#64)) ∧
             (st.swMode = CoreCpuMode.Compat →
               ∀ k, k < 3 → (root'.val[k]!.bv &&& 0x1#64) ≠ 0#64 → (root'.val[k]!.bv &&& 0x4#64) = 0x4#64) ⦄ := by
     cases hsm : st.swMode with
@@ -719,10 +719,6 @@ theorem root_switch_preserves_alignment
       rw [hsm] at hlen
       have hrl := hlen (fun h => by cases h)
       unfold sync_and_load_cr3
-      have hcpu_step : intelActivateOps.cpu { cpu := st.toCpuPaging, cr3 := st.cr3, tlbCoherent := false }
-          ⦃ c => c = st.toCpuPaging ⦄ := by simp [intelActivateOps]
-      step as ⟨cp, hcp⟩
-      subst hcp
       simp only [CoreModeState.toCpuPaging, hsm]
       -- Reuse `sync_pae_hw_pdpt_core_loop0` equivalence? Let's just step through the two loops directly via `sync_and_load_cr3_spec`?
       -- Even cleaner: prove loop0 / loop1 / loop2 length+present directly!
@@ -797,18 +793,16 @@ theorem root_switch_preserves_alignment
             exact ⟨hrlen, fun k hk => hdone k (by omega)⟩
         · exact ⟨by scalar_tac, rfl, fun _ _ _ => rfl, fun _ h => by scalar_tac⟩
       step as ⟨root1, hr1_len, hr1_u⟩
-      have hL1 : sync_and_load_cr3_loop1 intelActivateOps root1 physBits
-          { cpu := { hw_pdpt := st.hwPdpt, mode := CoreCpuMode.Pae, wc_pat_enabled := false, nx_enabled := false, kernel_generation := 0#u32 },
-            cr3 := st.cr3, tlbCoherent := false } true 0#usize ⦃ (mmu1, ok1) =>
-          ok1 = true → ∀ j, j < 4 → (mmu1.cpu.hw_pdpt.val[j]!.bv &&& paePdpteReservedMask) = 0#64 ⦄ := by
+      have hL1 : sync_and_load_cr3_loop1 st.hwPdpt root1 physBits true 0#usize ⦃ (hp1, ok1) =>
+          ok1 = true → ∀ j, j < 4 → (hp1.val[j]!.bv &&& paePdpteReservedMask) = 0#64 ⦄ := by
         unfold sync_and_load_cr3_loop1
         apply loop.spec_decr_nat
-          (measure := fun ((_, ok', j) : IntelMmuState × Bool × Std.Usize) =>
+          (measure := fun ((_, ok', j) : HwPdpt × Bool × Std.Usize) =>
             if ok' then 4 - j.val else 0)
-          (inv := fun ((m, ok', j) : IntelMmuState × Bool × Std.Usize) =>
+          (inv := fun ((hp, ok', j) : HwPdpt × Bool × Std.Usize) =>
             j.val ≤ 4 ∧
-            (ok' = true → ∀ k, k < j.val → (m.cpu.hw_pdpt.val[k]!.bv &&& paePdpteReservedMask) = 0#64))
-        · intro ⟨m, ok', j⟩ ⟨hjle, hdone⟩
+            (ok' = true → ∀ k, k < j.val → (hp.val[k]!.bv &&& paePdpteReservedMask) = 0#64))
+        · intro ⟨hp, ok', j⟩ ⟨hjle, hdone⟩
           unfold sync_and_load_cr3_loop1.body; dsimp only
           by_cases hok : ok' = true
           · subst hok; simp only [↓reduceIte]
@@ -816,7 +810,7 @@ theorem root_switch_preserves_alignment
             · simp only [hj4, ↓reduceIte]
               have hj_lt4 : j.val < 4 := by scalar_tac
               have hj_r : j < root1.len := by scalar_tac
-              have hj_plen : j.val < m.cpu.hw_pdpt.val.length := by have := m.cpu.hw_pdpt.property; scalar_tac
+              have hj_plen : j.val < hp.val.length := by have := hp.property; scalar_tac
               simp only [hj_r, ↓reduceIte]
               step as ⟨e, _⟩
               have henc := encode_pae_pdpte_spec e physBits
@@ -826,10 +820,9 @@ theorem root_switch_preserves_alignment
                 step as ⟨j1, hj1⟩
                 refine ⟨by omega, fun h => absurd h (by decide), by simp; omega⟩
               | some v =>
-                simp only [intelActivateOps, Std.bind_ok]
                 step as ⟨s, s_post⟩
                 step as ⟨j1, hj1⟩
-                have hset : s.val = m.cpu.hw_pdpt.val.set j.val v := by simp [s_post]
+                have hset : s.val = hp.val.set j.val v := by simp [s_post]
                 have hv_clean : (v.bv &&& paePdpteReservedMask) = 0#64 := (ho_some v rfl).1
                 refine ⟨by omega, fun _ k hk => ?_, by simp; omega⟩
                 by_cases hkj : k = j.val
@@ -847,7 +840,7 @@ theorem root_switch_preserves_alignment
             simp only [WP.spec_ok]
             exact fun h => absurd h hok
         · exact ⟨by scalar_tac, fun _ _ h => by scalar_tac⟩
-      step as ⟨mmu1, ok1, hpdpt1⟩
+      step as ⟨hp1, ok1, hpdpt1⟩
       by_cases hok : ok1 = true
       · subst hok
         simp only [↓reduceIte]
@@ -866,10 +859,6 @@ theorem root_switch_preserves_alignment
       rw [hsm] at hlen
       have hrl := hlen (fun h => by cases h)
       unfold sync_and_load_cr3
-      have hcpu_step : intelActivateOps.cpu { cpu := st.toCpuPaging, cr3 := st.cr3, tlbCoherent := false }
-          ⦃ c => c = st.toCpuPaging ⦄ := by simp [intelActivateOps]
-      step as ⟨cp, hcp⟩
-      subst hcp
       simp only [CoreModeState.toCpuPaging, hsm]
       have hL2 : sync_and_load_cr3_loop2 st.rootEntries 0#usize ⦃ root1 =>
           root1.length = st.rootEntries.length ∧
@@ -947,7 +936,7 @@ theorem root_switch_preserves_alignment
       have hp_orig : (st.rootEntries.val[k]!.bv &&& 0x1#64) ≠ 0#64 := by
         rw [← (hr1_u k hk).1]; exact hp
       exact (hr1_u k hk).2 hp_orig
-  step as ⟨ok', root', mmu', hpost⟩
+  step as ⟨ok', cpu', root', mmu', hpost⟩
   by_cases hok : ok' = true
   · simp only [hok, Bool.not_true, Bool.false_eq_true, ↓reduceIte, WP.spec_ok]
     rcases hpost hok with ⟨hrl', hcr3', htlb', hpae', hcompat'⟩

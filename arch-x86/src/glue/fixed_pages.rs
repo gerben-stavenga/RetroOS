@@ -86,8 +86,8 @@ fn landing_entry(page: usize) -> PageEntry {
 pub(crate) fn ensure_ipc() {
     let _paging = paging::PagingGuard::lock();
     let changed = paging::with_cpu(|cpu| match paging::entries(cpu) {
-        Entries::E32(ops) => ensure_ipc_in(ops.cpu, ops.entries),
-        Entries::E64(ops) => ensure_ipc_in(ops.cpu, ops.entries),
+        Entries::E32(e) => ensure_ipc_in(cpu, e),
+        Entries::E64(e) => ensure_ipc_in(cpu, e),
     });
     if changed { paging::flush_tlb(); }
 }
@@ -137,8 +137,8 @@ fn ensure_ipc_in<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E]) -> bo
 pub(crate) fn ensure() {
     let _paging = paging::PagingGuard::lock();
     let installed = paging::with_cpu(|cpu| match paging::entries(cpu) {
-        Entries::E32(ops) => ensure_in(ops.cpu, ops.entries),
-        Entries::E64(ops) => ensure_in(ops.cpu, ops.entries),
+        Entries::E32(e) => ensure_in(cpu, e),
+        Entries::E64(e) => ensure_in(cpu, e),
     });
     if installed { paging::flush_tlb(); }
 }

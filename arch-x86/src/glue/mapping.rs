@@ -99,8 +99,8 @@ impl<E: Entry> LowMappingOps<E> for LiveHw<'_> {
 
 pub(crate) fn read_run(page: UserPage, maximum: usize) -> Result<(PageEntry, usize), MappingError> {
     paging::with_cpu(|cpu| match paging::entries(cpu) {
-        Entries::E32(ops) => read_run_core(ops.entries, &mut LiveHw(ops.cpu), page, maximum),
-        Entries::E64(ops) => read_run_core(ops.entries, &mut LiveHw(ops.cpu), page, maximum),
+        Entries::E32(e) => read_run_core(e, &mut LiveHw(cpu), page, maximum),
+        Entries::E64(e) => read_run_core(e, &mut LiveHw(cpu), page, maximum),
     })
 }
 
@@ -154,16 +154,16 @@ pub(crate) fn replace_mappings(arguments: &mut Replace<'_>) {
     arch_abi::landing::assert_not_fixed(arguments.page, arguments.entries.len());
     let _paging = paging::PagingGuard::lock();
     arguments.result = paging::with_cpu(|cpu| match paging::entries(cpu) {
-        Entries::E32(ops) => {
-            let mut hw = LiveHw(ops.cpu);
+        Entries::E32(e) => {
+            let mut hw = LiveHw(cpu);
             batch(arguments.page, arguments.entries.len(), |page, index| {
-                replace_page_core(ops.entries, &mut hw, page, arguments.entries[index])
+                replace_page_core(e, &mut hw, page, arguments.entries[index])
             })
         }
-        Entries::E64(ops) => {
-            let mut hw = LiveHw(ops.cpu);
+        Entries::E64(e) => {
+            let mut hw = LiveHw(cpu);
             batch(arguments.page, arguments.entries.len(), |page, index| {
-                replace_page_core(ops.entries, &mut hw, page, arguments.entries[index])
+                replace_page_core(e, &mut hw, page, arguments.entries[index])
             })
         }
     });
@@ -175,8 +175,8 @@ pub(crate) fn fill_mappings(arguments: &mut Fill) {
     arch_abi::landing::assert_not_fixed(arguments.page, arguments.count);
     let _paging = paging::PagingGuard::lock();
     arguments.result = paging::with_cpu(|cpu| match paging::entries(cpu) {
-        Entries::E32(ops) => fill_core(ops.entries, &mut LiveHw(ops.cpu), arguments.page, arguments.count, arguments.entry),
-        Entries::E64(ops) => fill_core(ops.entries, &mut LiveHw(ops.cpu), arguments.page, arguments.count, arguments.entry),
+        Entries::E32(e) => fill_core(e, &mut LiveHw(cpu), arguments.page, arguments.count, arguments.entry),
+        Entries::E64(e) => fill_core(e, &mut LiveHw(cpu), arguments.page, arguments.count, arguments.entry),
     });
     paging::flush_tlb();
 }
@@ -186,12 +186,12 @@ pub(crate) fn edit_mappings(arguments: &mut Edit) {
     let _paging = paging::PagingGuard::lock();
     let zero = mapping_core::zero_mapping_with(zero_frame()).backing.frame();
     arguments.result = paging::with_cpu(|cpu| match paging::entries(cpu) {
-        Entries::E32(ops) => {
-            let mut m = X86Mappings { entries: ops.entries, hw: LiveHw(ops.cpu) };
+        Entries::E32(e) => {
+            let mut m = X86Mappings { entries: e, hw: LiveHw(cpu) };
             arch_abi::backend::edit_range(&mut m, arguments.page, arguments.count, arguments.operation, zero)
         }
-        Entries::E64(ops) => {
-            let mut m = X86Mappings { entries: ops.entries, hw: LiveHw(ops.cpu) };
+        Entries::E64(e) => {
+            let mut m = X86Mappings { entries: e, hw: LiveHw(cpu) };
             arch_abi::backend::edit_range(&mut m, arguments.page, arguments.count, arguments.operation, zero)
         }
     });
@@ -213,12 +213,12 @@ pub(crate) fn rearrange_mappings(args: &mut Rearrange) {
     arch_abi::landing::assert_not_fixed(args.b, args.count);
     let _paging = paging::PagingGuard::lock();
     args.result = paging::with_cpu(|cpu| match paging::entries(cpu) {
-        Entries::E32(ops) => {
-            let mut m = X86Mappings { entries: ops.entries, hw: LiveHw(ops.cpu) };
+        Entries::E32(e) => {
+            let mut m = X86Mappings { entries: e, hw: LiveHw(cpu) };
             arch_abi::backend::rearrange(&mut m, args.a, args.b, args.count, args.swap)
         }
-        Entries::E64(ops) => {
-            let mut m = X86Mappings { entries: ops.entries, hw: LiveHw(ops.cpu) };
+        Entries::E64(e) => {
+            let mut m = X86Mappings { entries: e, hw: LiveHw(cpu) };
             arch_abi::backend::rearrange(&mut m, args.a, args.b, args.count, args.swap)
         }
     });
@@ -229,8 +229,7 @@ pub(crate) fn rearrange_mappings(args: &mut Rearrange) {
 /// materialized tables; writes explicitly privatize tables and COW backing.
 pub(crate) fn resolve(address: u64, write: bool) -> Option<u64> {
     let page = UserPage::new(address & !4095).ok()?;
-    fn access<E: Entry>(ops: paging::EntriesOps<'_, E>, page: UserPage, write: bool) -> Option<u64> {
-        let (entries, cpu) = (ops.entries, ops.cpu);
+    fn access<E: Entry>(cpu: &mut paging::CpuPaging, entries: &mut [E], page: UserPage, write: bool) -> Option<u64> {
         if (arch_abi::landing::FIXED_FIRST..arch_abi::landing::FIXED_END).contains(&page.address())
             && crate::fixed_pages::ensure_in(cpu, entries)
         {
@@ -256,7 +255,7 @@ pub(crate) fn resolve(address: u64, write: bool) -> Option<u64> {
         Some(entries[index].page())
     }
     paging::with_cpu(|cpu| match paging::entries(cpu) {
-        Entries::E32(ops) => access(ops, page, write),
-        Entries::E64(ops) => access(ops, page, write),
+        Entries::E32(e) => access(cpu, e, page, write),
+        Entries::E64(e) => access(cpu, e, page, write),
     })
 }

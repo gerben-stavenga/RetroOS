@@ -42,9 +42,9 @@ fn setup_long_mode_tables_for(cpu: &mut CpuPaging) {
 
     unsafe { let _ = replace_entry(&mut (&mut *PML4.get())[0], Entry64::new(pdpt_phys >> 12, true, true)); }
 
-    if let Entries::E64(ops) = entries(cpu) {
-        let root = ops.cpu.root_base();
-        let _ = replace_entry(&mut ops.entries[root + 4], Entry64::new(pml4_phys, true, false));
+    if let Entries::E64(e) = entries(cpu) {
+        let root = cpu.root_base();
+        let _ = replace_entry(&mut e[root + 4], Entry64::new(pml4_phys, true, false));
     }
 }
 
@@ -99,34 +99,34 @@ fn remove_identity_mapping<E: Entry>(cpu: &mut CpuPaging, entries: &mut [E]) {
 /// - Hardens kernel memory and freezes `heap_end()`
 pub fn finish_setup_paging() {
     with_cpu(|cpu| match entries(cpu) {
-        Entries::E32(ops) => {
+        Entries::E32(e) => {
             lib::compact_println!("Paging: Legacy (32-bit)");
-            remove_identity_mapping(ops.cpu, ops.entries);
-            harden_kernel(ops.cpu, ops.entries);
+            remove_identity_mapping(cpu, e);
+            harden_kernel(cpu, e);
         }
-        Entries::E64(ops) => {
+        Entries::E64(e) => {
             lib::compact_println!("Paging: PAE (64-bit entries)");
             let lm = crate::x86::cpu_capabilities().long_mode();
             if lm {
                 lib::compact_println!("CPU supports Long Mode (64-bit)");
-                setup_long_mode_tables_for(ops.cpu);
+                setup_long_mode_tables_for(cpu);
                 lib::compact_println!("Long mode tables set up");
             }
 
-            remove_identity_mapping(ops.cpu, ops.entries);
+            remove_identity_mapping(cpu, e);
             lib::compact_println!("Identity mapping removed");
 
-            enable_nx(ops.cpu);
-            if ops.cpu.nx_enabled() {
+            enable_nx(cpu);
+            if cpu.nx_enabled() {
                 lib::compact_println!("NX (No-Execute) protection enabled");
             }
 
-            enable_wc_pat(ops.cpu);
-            if ops.cpu.wc_pat_enabled() {
+            enable_wc_pat(cpu);
+            if cpu.wc_pat_enabled() {
                 lib::compact_println!("PAT: Write-Combining slot enabled (framebuffer)");
             }
 
-            harden_kernel(ops.cpu, ops.entries);
+            harden_kernel(cpu, e);
             crate::x86::flush_tlb();
         }
     });
@@ -308,8 +308,8 @@ pub fn read_boot_physical(mut physical: u64, mut out: &mut [u8]) -> bool {
     while !out.is_empty() {
         let count = out.len().min(PAGE_SIZE - (physical as usize & 4095));
         let ok = with_cpu(|cpu| match entries(cpu) {
-            Entries::E32(ops) => copy(ops.entries, physical, &mut out[..count]),
-            Entries::E64(ops) => copy(ops.entries, physical, &mut out[..count]),
+            Entries::E32(e) => copy(e, physical, &mut out[..count]),
+            Entries::E64(e) => copy(e, physical, &mut out[..count]),
         });
         if !ok { return false; }
         physical += count as u64;
@@ -339,8 +339,8 @@ pub fn map_boot_mmio(va: usize, phys: u64) -> bool {
         true
     }
     let mapped = with_cpu(|cpu| match entries(cpu) {
-        Entries::E32(ops) => map(ops.cpu, ops.entries, va, phys),
-        Entries::E64(ops) => map(ops.cpu, ops.entries, va, phys),
+        Entries::E32(e) => map(cpu, e, va, phys),
+        Entries::E64(e) => map(cpu, e, va, phys),
     });
     if mapped { flush_tlb(); }
     mapped

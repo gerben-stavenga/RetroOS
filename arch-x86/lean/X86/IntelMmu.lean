@@ -43,15 +43,12 @@ open X86.HighTreeRefinement
 /-- Hardware MMU state: live `CR3` register + whether the CPU's internal TLB
     matches the in-memory page tables. -/
 structure IntelMmuState where
-  cpu         : CpuPaging
   cr3         : BitVec 64
   tlbCoherent : Bool
 
 /-- Concrete `PagingOps`: writing `CR3` updates `cr3` and flushes the TLB. -/
 def intelActivateOps : PagingOps IntelMmuState Entry64 :=
   { stubPagingOps Entry64.Insts.Paging_coreEntry with
-    cpu := fun mmu => ok mmu.cpu
-    cpu_mut := fun mmu => ok (mmu.cpu, fun c => { mmu with cpu := c })
     write_cr3 := fun mmu cr3 =>
       ok { mmu with cr3 := cr3.bv, tlbCoherent := true } }
 
@@ -215,24 +212,22 @@ private theorem sync_loop2_spec (root : Slice Entry64) (hlen : 4 ≤ root.length
       exact ⟨hrlen, fun k hk => hdone k (by omega), hrem 3 (by omega) (by omega)⟩
   · exact ⟨by scalar_tac, rfl, fun _ _ _ => rfl, fun _ hlt => by scalar_tac⟩
 
-private theorem sync_loop1_spec (root : Slice Entry64) (phys_bits : Std.U32)
-    (mmu : IntelMmuState) (hrlen : 4 ≤ root.length) :
-    sync_and_load_cr3_loop1 intelActivateOps root phys_bits mmu true 0#usize ⦃ (mmu', ok') =>
-      mmu'.cpu.mode = mmu.cpu.mode ∧
-      (ok' = true →
+private theorem sync_loop1_spec (hw_pdpt : HwPdpt) (root : Slice Entry64) (phys_bits : Std.U32)
+    (hrlen : 4 ≤ root.length) :
+    sync_and_load_cr3_loop1 hw_pdpt root phys_bits true 0#usize ⦃ (hp', ok') =>
+      ok' = true →
         ∀ j, j < 4 →
           -- Every PAE hardware PDPTE has zero Intel SDM Vol. 3A Table 4-8 reserved bits:
-          (mmu'.cpu.hw_pdpt.val[j]!.bv &&& paePdpteReservedMask) = 0#64) ⦄ := by
+          (hp'.val[j]!.bv &&& paePdpteReservedMask) = 0#64 ⦄ := by
   unfold sync_and_load_cr3_loop1
   apply loop.spec_decr_nat
-    (measure := fun ((_, ok1, j) : IntelMmuState × Bool × Std.Usize) =>
+    (measure := fun ((_, ok1, j) : HwPdpt × Bool × Std.Usize) =>
       if ok1 then 4 - j.val + 1 else 0)
-    (inv := fun ((m, ok1, j) : IntelMmuState × Bool × Std.Usize) =>
+    (inv := fun ((hp, ok1, j) : HwPdpt × Bool × Std.Usize) =>
       j.val ≤ 4 ∧
-      m.cpu.mode = mmu.cpu.mode ∧
       (ok1 = true →
-        ∀ k, k < j.val → (m.cpu.hw_pdpt.val[k]!.bv &&& paePdpteReservedMask) = 0#64))
-  · intro ⟨m, ok1, j⟩ ⟨hjle, hmode, hdone⟩
+        ∀ k, k < j.val → (hp.val[k]!.bv &&& paePdpteReservedMask) = 0#64))
+  · intro ⟨hp, ok1, j⟩ ⟨hjle, hdone⟩
     unfold sync_and_load_cr3_loop1.body
     dsimp only
     by_cases hok : ok1 = true
@@ -242,7 +237,7 @@ private theorem sync_loop1_spec (root : Slice Entry64) (phys_bits : Std.U32)
       · simp only [hj4, ↓reduceIte]
         have hj_lt4 : j.val < 4 := by scalar_tac
         have hj_root : j < root.len := by scalar_tac
-        have hj_plen : j.val < m.cpu.hw_pdpt.val.length := by have := m.cpu.hw_pdpt.property; scalar_tac
+        have hj_plen : j.val < hp.val.length := by have := hp.property; scalar_tac
         simp only [hj_root, ↓reduceIte]
         step as ⟨e, e_post⟩
         have hEnc := encode_pae_pdpte_spec e phys_bits
@@ -250,14 +245,13 @@ private theorem sync_loop1_spec (root : Slice Entry64) (phys_bits : Std.U32)
         cases o with
         | none =>
           step as ⟨j1, hj1⟩
-          refine ⟨by omega, hmode, fun h => absurd h (by decide), by simp⟩
+          refine ⟨by omega, fun h => absurd h (by decide), by simp⟩
         | some v =>
-          simp only [intelActivateOps, Std.bind_ok]
           step as ⟨s, s_post⟩
           step as ⟨j1, hj1⟩
-          have hset : s.val = m.cpu.hw_pdpt.val.set j.val v := by simp [s_post]
+          have hset : s.val = hp.val.set j.val v := by simp [s_post]
           have hv_clean : (v.bv &&& paePdpteReservedMask) = 0#64 := (ho_some v rfl).1
-          refine ⟨by omega, hmode, fun _ k hk => ?_, by simp; omega⟩
+          refine ⟨by omega, fun _ k hk => ?_, by simp; omega⟩
           by_cases hkj : k = j.val
           · subst hkj
             rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_self hj_plen, Option.getD_some]
@@ -268,35 +262,33 @@ private theorem sync_loop1_spec (root : Slice Entry64) (phys_bits : Std.U32)
       · rw [ite_eq_right_iff.mpr (fun h => absurd h hj4)]
         simp only [WP.spec_ok]
         have hj_eq4 : j.val = 4 := by scalar_tac
-        exact ⟨hmode, fun _ k hk => hdone rfl k (by omega)⟩
+        exact fun _ k hk => hdone rfl k (by omega)
     · rw [ite_eq_right_iff.mpr (fun h => absurd h hok)]
       simp only [WP.spec_ok]
-      exact ⟨hmode, fun h => absurd h hok⟩
-  · exact ⟨by scalar_tac, rfl, fun _ _ h => by scalar_tac⟩
+      exact fun h => absurd h hok
+  · exact ⟨by scalar_tac, fun _ _ h => by scalar_tac⟩
 
 theorem sync_and_load_cr3_spec
+    (cpu : CpuPaging)
     (root_entries : Slice Entry64)
     (phys_bits : Std.U32) (root_pd_phys hw_pdpt_phys pml4_phys : Std.U64)
     (mmu : IntelMmuState)
-    (hNonLegacyLen : mmu.cpu.mode ≠ CoreCpuMode.Legacy → 4 ≤ root_entries.length) :
-    sync_and_load_cr3 intelActivateOps root_entries phys_bits
-      root_pd_phys hw_pdpt_phys pml4_phys mmu ⦃ (ok', root', mmu') =>
+    (hNonLegacyLen : cpu.mode ≠ CoreCpuMode.Legacy → 4 ≤ root_entries.length) :
+    sync_and_load_cr3 intelActivateOps cpu root_entries phys_bits
+      root_pd_phys hw_pdpt_phys pml4_phys mmu ⦃ (ok', cpu', root', mmu') =>
         ok' = true →
-          mmu'.cpu.mode = mmu.cpu.mode ∧
-          mmu'.cr3 = expectedCr3 mmu.cpu.mode root_pd_phys.bv hw_pdpt_phys.bv pml4_phys.bv ∧
+          cpu'.mode = cpu.mode ∧
+          mmu'.cr3 = expectedCr3 cpu.mode root_pd_phys.bv hw_pdpt_phys.bv pml4_phys.bv ∧
           mmu'.tlbCoherent = true ∧
-          (mmu.cpu.mode = CoreCpuMode.Pae →
+          (cpu.mode = CoreCpuMode.Pae →
             (∀ k, k < 3 → (root_entries.val[k]!.bv &&& 0x1#64) ≠ 0#64 → (root'.val[k]!.bv &&& 0x4#64) = 0#64) ∧
             root'.val[3]! = root_entries.val[3]! ∧
-            (∀ j, j < 4 → (mmu'.cpu.hw_pdpt.val[j]!.bv &&& paePdpteReservedMask) = 0#64)) ∧
-          (mmu.cpu.mode = CoreCpuMode.Compat →
+            (∀ j, j < 4 → (cpu'.hw_pdpt.val[j]!.bv &&& paePdpteReservedMask) = 0#64)) ∧
+          (cpu.mode = CoreCpuMode.Compat →
             (∀ k, k < 3 → (root_entries.val[k]!.bv &&& 0x1#64) ≠ 0#64 → (root'.val[k]!.bv &&& 0x4#64) = 0x4#64) ∧
             root'.val[3]! = root_entries.val[3]!) ⦄ := by
   unfold sync_and_load_cr3
-  have hcpu_step : intelActivateOps.cpu mmu ⦃ c => c = mmu.cpu ⦄ := by simp [intelActivateOps]
-  step as ⟨cp, hcp⟩
-  subst hcp
-  cases hmode : mmu.cpu.mode with
+  cases hmode : cpu.mode with
   | Legacy =>
     unfold target_cr3_for_mode
     dsimp only [intelActivateOps, expectedCr3]
@@ -308,8 +300,8 @@ theorem sync_and_load_cr3_spec
     have hrlen := hNonLegacyLen (by rw [hmode]; intro h; cases h)
     have hL0 := sync_loop0_spec root_entries hrlen
     step as ⟨root1, hr1_len, hr1_u, hr1_3⟩
-    have hL1 := sync_loop1_spec root1 phys_bits mmu (by omega)
-    step as ⟨mmu1, ok1, hmmu1_mode, hpdpt1⟩
+    have hL1 := sync_loop1_spec cpu.hw_pdpt root1 phys_bits (by omega)
+    step as ⟨hp1, ok1, hpdpt1⟩
     by_cases hok : ok1 = true
     · subst hok
       simp only [↓reduceIte]
@@ -318,7 +310,7 @@ theorem sync_and_load_cr3_spec
       simp only [Std.bind_ok]
       rw [WP.spec_ok]
       intro _
-      exact ⟨hmmu1_mode.trans hmode, rfl, rfl,
+      exact ⟨rfl, rfl, rfl,
         fun k hk hp => (hr1_u k hk).2 hp, hr1_3, hpdpt1 rfl,
         fun h => by cases h⟩
     · rw [ite_eq_right_iff.mpr (fun h => absurd h hok)]

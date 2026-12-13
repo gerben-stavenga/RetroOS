@@ -304,8 +304,6 @@ pub(crate) type RefCount = u32;
 
 /// Unified hardware/memory callbacks for low-4 GiB and kernel page-table operations.
 pub(crate) trait PagingOps<E: Entry> {
-    fn cpu(&self) -> &CpuPaging;
-    fn cpu_mut(&mut self) -> &mut CpuPaging;
     fn read_entry(&self, idx: usize) -> E;
     fn write_entry(&mut self, idx: usize, entry: E) -> E;
     fn get_ref_count(&self, page: u64) -> RefCount;
@@ -318,7 +316,7 @@ pub(crate) trait PagingOps<E: Entry> {
     fn free_leaf_slice(&mut self, child_base: usize, epp: usize);
     fn invlpg(&mut self, page_idx: usize);
     fn invalidate_tlb(&mut self);
-    fn flush_tlb(&mut self);
+    fn flush_tlb(&mut self, cpu: &mut CpuPaging);
     fn write_cr3(&mut self, cr3: u64);
 }
 
@@ -711,6 +709,7 @@ fn target_cr3_for_mode(
 /// Enforce mode-appropriate `USER` bits on virtual `ROOT[0..3]`, sanitize `cpu.hw_pdpt`
 /// in PAE mode via `encode_pae_pdpte`, and load the exact target `CR3` (flushing the TLB).
 pub(crate) fn sync_and_load_cr3<H: PagingOps<Entry64>>(
+    cpu: &mut CpuPaging,
     root_entries: &mut [Entry64],
     phys_bits: u32,
     root_pd_phys: u64,
@@ -718,9 +717,8 @@ pub(crate) fn sync_and_load_cr3<H: PagingOps<Entry64>>(
     pml4_phys: u64,
     hw: &mut H,
 ) -> bool {
-    let mode = hw.cpu().mode;
     let mut ok = true;
-    match mode {
+    match cpu.mode {
         CoreCpuMode::Legacy => {}
         CoreCpuMode::Pae => {
             let mut i: usize = 0;
@@ -733,7 +731,7 @@ pub(crate) fn sync_and_load_cr3<H: PagingOps<Entry64>>(
             let mut j: usize = 0;
             while ok && j < 4 && j < root_entries.len() {
                 match encode_pae_pdpte(root_entries[j].0, phys_bits) {
-                    Some(v) => hw.cpu_mut().hw_pdpt.0[j] = v,
+                    Some(v) => cpu.hw_pdpt.0[j] = v,
                     None => ok = false,
                 }
                 j += 1;
@@ -750,7 +748,7 @@ pub(crate) fn sync_and_load_cr3<H: PagingOps<Entry64>>(
         }
     }
     if ok {
-        let cr3 = target_cr3_for_mode(mode, root_pd_phys, hw_pdpt_phys, pml4_phys);
+        let cr3 = target_cr3_for_mode(cpu.mode, root_pd_phys, hw_pdpt_phys, pml4_phys);
         hw.write_cr3(cr3);
     }
     ok
@@ -836,7 +834,7 @@ pub(crate) fn cow_entry_core<E: Entry, H: PagingOps<E>>(idx: usize, hw: &mut H) 
 }
 
 /// Generic fork of the low user root (`PD[0..768]` in legacy, `PDPT[0..3]` in PAE/compat).
-pub(crate) fn fork_core<E: Entry, H: PagingOps<E>>(dst: &mut [E], hw: &mut H) {
+pub(crate) fn fork_core<E: Entry, H: PagingOps<E>>(cpu: &mut CpuPaging, dst: &mut [E], hw: &mut H) {
     let levels = if E::is_pae() { 3 } else { 2 };
     let root = root_base_for_mode(levels, E::epp());
     let user_count = recursive_idx_for_mode(levels, E::epp()) - root;
@@ -853,7 +851,7 @@ pub(crate) fn fork_core<E: Entry, H: PagingOps<E>>(dst: &mut [E], hw: &mut H) {
     }
     if E::is_pae() {
         hw.invalidate_tlb();
-        if hw.cpu().mode == CoreCpuMode::Pae {
+        if cpu.mode == CoreCpuMode::Pae {
             let mut j: usize = 0;
             while j < user_count {
                 let e = hw.read_entry(root + j);
@@ -864,7 +862,7 @@ pub(crate) fn fork_core<E: Entry, H: PagingOps<E>>(dst: &mut [E], hw: &mut H) {
             }
         }
     }
-    hw.flush_tlb();
+    hw.flush_tlb(cpu);
 }
 
 fn replace_mapping_low<E: Entry, H: PagingOps<E>>(hw: &mut H, idx: usize, incoming: E) {
@@ -948,6 +946,7 @@ pub(crate) fn free_user_core<E: Entry, H: PagingOps<E>>(hw: &mut H) {
 
 /// Generic W^X kernel section hardening over `&mut [E]`.
 pub(crate) fn harden_kernel<E: Entry, H: PagingOps<E>>(
+    cpu: &CpuPaging,
     entries: &mut [E],
     text_start_page: usize,
     text_end_page: usize,
@@ -961,7 +960,7 @@ pub(crate) fn harden_kernel<E: Entry, H: PagingOps<E>>(
         entries[i] = E::from_raw((entries[i].raw() & !flags::READ_WRITE) | flags::SOFT_RO);
         i += 1;
     }
-    let nx = E::is_pae() && hw.cpu().nx_enabled;
+    let nx = E::is_pae() && cpu.nx_enabled;
     let mut j = text_end_page;
     while j < rodata_end_page && j < entries.len() {
         let mut raw = (entries[j].raw() & !flags::READ_WRITE) | flags::SOFT_RO;
@@ -1141,6 +1140,7 @@ pub(crate) fn release_heap_pages<E: Entry, H: PagingOps<E>>(hw: &mut H, start: u
 
 /// Ensure the parent page table for `[vpage_start, vpage_start + count)` is present.
 pub(crate) fn prepare_kernel_mapping<E: Entry, H: PagingOps<E>>(
+    cpu: &mut CpuPaging,
     hw: &mut H,
     vpage_start: usize,
     count: usize,
@@ -1171,13 +1171,14 @@ pub(crate) fn prepare_kernel_mapping<E: Entry, H: PagingOps<E>>(
         i += 1;
     }
     if !ok { return None; }
-    if changed { hw.flush_tlb(); }
+    if changed { hw.flush_tlb(cpu); }
     Some(changed)
 }
 
 /// Map externally owned physical pages `[ppage_start, ppage_start + count)` writable
 /// and non-executable into a prepared kernel range.
 pub(crate) fn map_kernel_foreign_range<E: Entry, H: PagingOps<E>>(
+    cpu: &mut CpuPaging,
     hw: &mut H,
     vpage_start: usize,
     ppage_start: u64,
@@ -1191,7 +1192,7 @@ pub(crate) fn map_kernel_foreign_range<E: Entry, H: PagingOps<E>>(
     if ppage_start > limit || count64 > limit - ppage_start {
         return false;
     }
-    let nx_bit = if E::is_pae() && hw.cpu().nx_enabled { flags::NO_EXECUTE } else { 0 };
+    let nx_bit = if E::is_pae() && cpu.nx_enabled { flags::NO_EXECUTE } else { 0 };
     let mut ok = true;
     let mut i: usize = 0;
     while i < count && ok {
@@ -1213,12 +1214,13 @@ pub(crate) fn map_kernel_foreign_range<E: Entry, H: PagingOps<E>>(
         }
         i += 1;
     }
-    if ok { hw.flush_tlb(); }
+    if ok { hw.flush_tlb(cpu); }
     ok
 }
 
 /// Map one zeroed heap page at `vpage` using caller-supplied `frame` and optional `table`.
 pub(crate) fn map_heap_page<E: Entry, H: PagingOps<E>>(
+    cpu: &mut CpuPaging,
     hw: &mut H,
     vpage: usize,
     frame: u64,
@@ -1230,10 +1232,10 @@ pub(crate) fn map_heap_page<E: Entry, H: PagingOps<E>>(
         let Some(tw) = kernel_table::<E>(vpage, table) else { return None; };
         hw.zero_phys_page(table);
         let _ = hw.write_entry(tw.index(), tw.entry());
-        hw.flush_tlb();
+        hw.flush_tlb(cpu);
     }
     if hw.read_entry(vpage).present() { return None; }
-    let nx_bit = if E::is_pae() && hw.cpu().nx_enabled { flags::NO_EXECUTE } else { 0 };
+    let nx_bit = if E::is_pae() && cpu.nx_enabled { flags::NO_EXECUTE } else { 0 };
     let raw = (frame << 12) | flags::PRESENT | flags::READ_WRITE | flags::FOREIGN | nx_bit;
     let Some(lw) = kernel_leaf::<E>(vpage, raw) else { return None; };
     hw.zero_phys_page(frame);
@@ -1244,6 +1246,7 @@ pub(crate) fn map_heap_page<E: Entry, H: PagingOps<E>>(
 
 /// Install borrowed physical storage `[ppage, ppage + count)` in a privileged kernel window.
 pub(crate) fn map_kernel_physical<E: Entry, H: PagingOps<E>>(
+    cpu: &mut CpuPaging,
     hw: &mut H,
     vpage: usize,
     count: usize,
@@ -1261,6 +1264,6 @@ pub(crate) fn map_kernel_physical<E: Entry, H: PagingOps<E>>(
         }
         i += 1;
     }
-    if ok && count != 0 { hw.flush_tlb(); }
+    if ok && count != 0 { hw.flush_tlb(cpu); }
     ok
 }
