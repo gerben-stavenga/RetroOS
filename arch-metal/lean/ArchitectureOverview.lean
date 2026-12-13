@@ -63,6 +63,8 @@ The same separation applies to memory: the kernel asks for a new address
 space or a copy of an existing one, while the architecture library manages
 page tables and the internal bookkeeping needed to implement that request.
 
+![Ring 3 to Ring 1 reflection and Ring 1 to Ring 0 int3 syscalls](diagrams/ring-syscalls-and-reflection.svg)
+
 ## Why formally verify this boundary?
 
 The architecture library is the foundation on which the operating system
