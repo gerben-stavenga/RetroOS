@@ -10,6 +10,7 @@ bits 32
 
 %define USER_CS                 0x23
 %define USER_DS                 0x2B
+%define LANDING_CS              0x9B
 %define ROM_SEL                 0x27
 %define LOW_MEM_SEL             0x2F
 %define USER_INT_SEL            0x3F
@@ -39,6 +40,11 @@ extern _USER_PF_CTX_DATA
 extern _PF_STACK
 extern _IRQ_STACK
 extern _MAIN_STACK
+extern _DOS_TRAP_STACK
+extern _DOS_VCPU
+extern _DOS_GP_PASSTHROUGH
+extern _DOS_EXC_TABLE
+extern _dos_unhandled_trap
 
 extern _boot_load
 extern _dpmi_dispatch
@@ -292,6 +298,9 @@ times (0x0F00 - ($ - _dpmi_vec_table)) db 0x00
     dd _USER_PF_CTX_DATA
     dd _EXC_CTX_DATA
     dd _PM_VECTORS_DATA
+    dd _dos_trap_entry
+    dd _DOS_TRAP_STACK
+    dd _DOS_VCPU
 
 ; 0x0FD0: Ring-0 -> Ring-3 IRQ delivery / continuation entry (CS = USER_CS).
 times (0x0FD0 - ($ - _dpmi_vec_table)) db 0x90
@@ -888,3 +897,127 @@ _dos_exc_ret_common:
     xor ebx, ebx
     mov eax, SYS_SIGRETURN
     int3
+
+; ============================================================================
+; Ring-3 direct exception entry (`UserTrapConfig::handler32`)
+;
+; Ring 0 pushes `TrapFrame32` at `_DOS_TRAP_STACK + 4096 - 80`, sets
+; `ESP = _DOS_TRAP_STACK + 4096 - 80`, `EAX = vector`, flat `USER_CS`/`USER_DS`.
+; ============================================================================
+%define TF_BASE     (_DOS_TRAP_STACK + 4096 - 80)
+%define TF_EIP      0
+%define TF_CS       4
+%define TF_FL       8
+%define TF_ESP      12
+%define TF_DS       20
+%define TF_ES       24
+%define TF_FS       28
+%define TF_GS       32
+%define TF_EAX      36
+%define TF_EBX      40
+%define TF_ECX      44
+%define TF_EDX      48
+%define TF_ESI      52
+%define TF_EDI      56
+%define TF_EBP      60
+%define TF_VEC      64
+%define TF_ERR      68
+%define TF_VIF      (1 << 19)
+%define TF_VIP      (1 << 20)
+%define TF_TF       (1 << 8)
+%define TF_VM       (1 << 17)
+
+_dos_trap_entry:
+    ; Strict-mode protected-mode CLI/STI fast path (stays on _DOS_TRAP_STACK).
+    cmp eax, 13
+    jne .dispatch
+    cmp dword [TF_BASE + TF_ERR], 0
+    jne .dispatch
+    cmp dword [_DOS_GP_PASSTHROUGH], 0
+    jne .dispatch
+    mov edx, dword [TF_BASE + TF_FL]
+    test edx, TF_TF | TF_VM
+    jnz .dispatch
+    mov edx, dword [TF_BASE + TF_CS]
+    cmp edx, USER_CS
+    je .dispatch
+    cmp edx, USER_INT_SEL
+    je .dispatch
+    cmp edx, LANDING_CS
+    je .dispatch
+    mov esi, dword [TF_BASE + TF_EIP]
+    mov es, dx
+    mov al, byte [es:esi]
+    push ds
+    pop es
+    xor ecx, ecx
+    cmp al, 0xFA
+    je .fast_cli
+    cmp al, 0xFB
+    je .fast_sti
+    mov eax, 13
+    jmp .dispatch
+
+.fast_sti:
+    mov eax, dword [_DOS_VCPU]
+    or dword [_DOS_VCPU], TF_VIF
+    test eax, TF_VIP
+    jnz .fast_resume
+    inc ecx
+    jmp .fast_resume
+
+.fast_cli:
+    and dword [_DOS_VCPU], ~TF_VIF
+    inc ecx
+
+.fast_resume:
+    mov eax, dword [TF_BASE + TF_EIP]
+    add eax, ecx
+    mov dword [_DOS_TRAP_STACK], eax
+    mov eax, dword [TF_BASE + TF_CS]
+    mov word [_DOS_TRAP_STACK + 4], ax
+    push dword [TF_BASE + TF_FL]
+    mov eax, dword [TF_BASE + TF_EAX]
+    mov ebx, dword [TF_BASE + TF_EBX]
+    mov ecx, dword [TF_BASE + TF_ECX]
+    mov edx, dword [TF_BASE + TF_EDX]
+    mov esi, dword [TF_BASE + TF_ESI]
+    mov edi, dword [TF_BASE + TF_EDI]
+    mov ebp, dword [TF_BASE + TF_EBP]
+    mov es, word [TF_BASE + TF_ES]
+    mov fs, word [TF_BASE + TF_FS]
+    mov gs, word [TF_BASE + TF_GS]
+    popfd
+    lss esp, [TF_BASE + TF_ESP]
+    mov ds, word [cs:TF_BASE + TF_DS]
+    jmp far [cs:_DOS_TRAP_STACK]
+
+.dispatch:
+    ; Flat DOS.DLL runtime faults (non-#DB) decline to kernel instead of running
+    ; DOS client exception handlers.
+    cmp eax, 1
+    je .client_exc
+    test dword [TF_BASE + TF_FL], TF_VM
+    jnz .client_exc
+    mov edx, dword [TF_BASE + TF_CS]
+    cmp edx, USER_CS
+    je .unhandled
+    cmp edx, USER_INT_SEL
+    je .unhandled
+    cmp edx, LANDING_CS
+    je .unhandled
+
+.client_exc:
+    cmp eax, 32
+    jae .unhandled
+    mov edx, dword [_DOS_EXC_TABLE + eax * 4]
+    test edx, edx
+    jz .unhandled
+    mov esp, _PF_STACK + 16384
+    cld
+    jmp edx
+
+.unhandled:
+    mov esp, _PF_STACK + 16384
+    cld
+    jmp _dos_unhandled_trap

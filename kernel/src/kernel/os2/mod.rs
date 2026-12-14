@@ -209,6 +209,7 @@ impl Os2State {
 
     pub fn on_resume<A: crate::Core>(&mut self, machine: &mut A) {
         machine.load_ldt(&self.ldt);
+        machine.set_user_trap_config(arch_abi::UserTrapConfig::default());
         if self.exec_process.as_ref().is_some_and(|process|
             process.pid == 0 || !process.synchronous || process.exit_code.is_some()) {
             let process = self.exec_process.take().unwrap();

@@ -197,6 +197,8 @@ impl Core for Metal {
 
     fn now(&self) -> u64 { crate::irq::now(false) }
 
+    fn tsc_clock(&self) -> Option<(u64, u64)> { crate::irq::user_tsc_clock() }
+
     fn idle(&mut self, max_time: core::time::Duration) -> KernelEvent {
         crate::irq::idle(max_time.as_nanos().min(u64::MAX as u128) as u64);
         KernelEvent::Irq

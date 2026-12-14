@@ -4496,7 +4496,7 @@ fn dpmi_int31(frame: &mut TrapFrame, client_ss: u16, raw_esp: u32) -> u32 {
             0
         }
         0x0900 => {
-            let vcpu = arch_abi::landing::VCPU_VA as usize as *mut u32;
+            let vcpu = crate::gp::vcpu();
             let old = unsafe { core::ptr::read_volatile(vcpu) };
             let prev = u32::from(old & arch_abi::eflags::VIF_FLAG != 0);
             unsafe { core::ptr::write_volatile(vcpu, old & !arch_abi::eflags::VIF_FLAG) };
@@ -4505,7 +4505,7 @@ fn dpmi_int31(frame: &mut TrapFrame, client_ss: u16, raw_esp: u32) -> u32 {
             0
         }
         0x0901 => {
-            let vcpu = arch_abi::landing::VCPU_VA as usize as *mut u32;
+            let vcpu = crate::gp::vcpu();
             let old = unsafe { core::ptr::read_volatile(vcpu) };
             let prev = u32::from(old & arch_abi::eflags::VIF_FLAG != 0);
             unsafe { core::ptr::write_volatile(vcpu, old | arch_abi::eflags::VIF_FLAG) };
@@ -4514,7 +4514,7 @@ fn dpmi_int31(frame: &mut TrapFrame, client_ss: u16, raw_esp: u32) -> u32 {
             0
         }
         0x0902 => {
-            let vcpu = arch_abi::landing::VCPU_VA as usize as *const u32;
+            let vcpu = crate::gp::vcpu();
             let old = unsafe { core::ptr::read_volatile(vcpu) };
             let cur = u32::from(old & arch_abi::eflags::VIF_FLAG != 0);
             frame.eax = (frame.eax & !0xFF) | cur;

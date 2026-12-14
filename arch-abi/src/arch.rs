@@ -28,6 +28,10 @@ pub trait Core: Sized + X86 + Memory + Diagnostics + 'static {
     /// Monotonic time in nanoseconds.
     fn now(&self) -> u64;
 
+    /// Calibrated monotonic TSC clock parameters `(tsc_epoch, tsc_ns_mult)` for
+    /// user-space `rdtsc` fast-clock calculation, when available.
+    fn tsc_clock(&self) -> Option<(u64, u64)> { None }
+
     /// Power off / leave the host.
     fn shutdown(&mut self) -> !;
 

@@ -1,7 +1,7 @@
 //! Ring-3 planar VGA `#PF`, port I/O, and VIF-learning x86 interpreter for `DOS.DLL`.
 
 use arch_abi::eflags::{ID_FLAG, IF_FLAG, TF_FLAG, VIF_FLAG, VIP_FLAG, VM_FLAG};
-use arch_abi::{Regs, landing};
+use arch_abi::Regs;
 use instruction::IoSize;
 use x86_interp::{self as interpreter, Access, SegmentView, Segments, Stop};
 use dos_abi::{
@@ -9,7 +9,7 @@ use dos_abi::{
     LOWMEM_VM86_RESUME_ADDR, ROM_SEL, ROM_VM86_RESUME_OFF, USER_CS, USER_DS,
     VGA_USER_REGS_BASE, VGA_USER_VRAM_BASE,
 };
-const _: () = assert!((VGA_USER_REGS_BASE as u64) + 4096 <= landing::RESERVED_BASE);
+const _: () = assert!((VGA_USER_REGS_BASE as u64) + 4096 <= dos_abi::IPC_VA as u64);
 
 use crate::irq::{USER_PF_CTX_DATA, dos_runtime, fallback_now_ns};
 
@@ -557,7 +557,7 @@ pub(crate) fn resume_user_frame(regs: &Regs) -> ! {
 /// Publish the client's virtual IF to the VCPU word ring 0 and the arch
 /// `#GP` handler read (VIP stays theirs).
 fn sync_vcpu(regs: &Regs) {
-    let vcpu = landing::VCPU_VA as usize as *mut u32;
+    let vcpu = crate::gp::vcpu();
     let old = unsafe { core::ptr::read_volatile(vcpu) };
     let new = (old & !VIF_FLAG) | (regs.flags32() & VIF_FLAG);
     if new != old {
@@ -664,15 +664,17 @@ fn mul_u64_u64_shr32(a: u64, b: u64) -> u64 {
 
 #[inline(always)]
 fn dos_now_ns() -> Option<u64> {
-    let clk = unsafe { core::ptr::read_volatile(landing::TIME_VA as usize as *const landing::TimeData) };
-    if clk.tsc_ns_mult == 0 {
+    let rt = crate::irq::dos_runtime();
+    let mult = rt.tsc_ns_mult;
+    if mult == 0 {
         return None;
     }
     let tsc = rdtsc_u64();
-    if tsc < clk.tsc_epoch {
+    let epoch = rt.tsc_epoch;
+    if tsc < epoch {
         return None;
     }
-    Some(mul_u64_u64_shr32(tsc - clk.tsc_epoch, clk.tsc_ns_mult))
+    Some(mul_u64_u64_shr32(tsc - epoch, mult))
 }
 
 #[inline(always)]

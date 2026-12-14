@@ -143,7 +143,7 @@ fn batch(message: &mut Exchange, result: Result<(), MappingFailure>) {
 
 fn operation(message: &mut Exchange) {
     let a = message.args;
-    let count = usize::try_from(a[1]).unwrap();
+    let count = a[1] as usize;
     match message.operation {
         op::SET_USER_PF_HANDLER => {
             let mut cfg = (a[0] != 0).then_some((

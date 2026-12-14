@@ -99,6 +99,9 @@ pub struct DosDllHeader {
     pub user_pf_ctx: u32,
     pub exc_ctx: u32,
     pub pm_vectors: u32,
+    pub trap_entry: u32,
+    pub trap_stack_page: u32,
+    pub vcpu_word: u32,
 }
 
 /// All per-process kernel↔`DOS.DLL` shared state, laid out by Rust/lld in `.bss`.
@@ -325,6 +328,9 @@ pub const USER_TRAP_GP_OUTS: u32 = 3;
 /// VM86 `INT n` the kernel serves (`INT 31h`), EIP advanced; `Regs::err_code`
 /// = n.
 pub const USER_TRAP_GP_SOFTINT: u32 = 4;
+/// Unhandled exception (vector in `Regs::int_num`, error code in `Regs::err_code`,
+/// faulting address in syscall arg2 `rcx` for `#PF`).
+pub const USER_TRAP_GP_EXCEPTION: u32 = 5;
 
 pub const USER_EVENT_RING_CAP: usize = 32;
 pub const USER_EV_KEY: u8 = 1;
@@ -531,6 +537,8 @@ pub const IPC_VA: u32 = 0xBFFF_8000;
 #[derive(Clone, Copy)]
 pub struct DosRuntimePage {
     pub fallback_now: u64,
+    pub tsc_epoch: u64,
+    pub tsc_ns_mult: u64,
     pub voodoo_base: u32,
     pub xms_report_limit: u16,
     pub last_child_status: u16,

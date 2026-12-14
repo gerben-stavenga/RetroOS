@@ -25,43 +25,75 @@ use arch_abi::eflags::{
     self, ID_FLAG, IF_FLAG, IOPL_MASK, OF_FLAG, RF_FLAG, TF_FLAG, VIF_FLAG, VIP_FLAG,
     VM_FLAG,
 };
-use arch_abi::landing;
-use arch_abi::Regs;
+use arch_abi::{Regs, TrapFrame32};
 
 use crate::irq::USER_PF_CTX_DATA;
 use crate::vif::{read_u16_checked, read_u32_checked, read_u8_checked, write_u16_checked, write_u32_checked};
 use x86_interp::SegmentView;
 use crate::{SYS_SIGRETURN, os_syscall3};
 
+/// 4 KiB page-aligned handler stack registered in `UserTrapConfig::handler32`.
+/// Ring 0 writes `TrapFrame32` at the top (`+4096 - TRAP_FRAME32_STACK_SIZE`);
+/// bytes `0..6` hold the `far jmp` resume pointer for the `CLI`/`STI` fast path.
+#[repr(C, align(4096))]
+pub struct TrapStack(pub [u8; 4096]);
+
+#[unsafe(no_mangle)]
+pub static mut DOS_TRAP_STACK: TrapStack = TrapStack([0u8; 4096]);
+
+/// Virtual interrupt word (`VIF`/`VIP`) synced with Ring 0 via `UserTrapConfig::vcpu_va`.
+#[unsafe(no_mangle)]
+pub static mut DOS_VCPU: u32 = 0;
+
+/// Nonzero forwards protected-mode `CLI`/`STI` to `dos_gp_run` (learning/step mode).
+#[unsafe(no_mangle)]
+pub static mut DOS_GP_PASSTHROUGH: u32 = 0;
+
+/// Ring-3 exception handler table (32 vectors), dispatched by `_dos_trap_entry`.
+#[unsafe(no_mangle)]
+pub static mut DOS_EXC_TABLE: [u32; 32] = [0u32; 32];
+
 /// `Regs::cr2` of a declined event: `GP_EVENT | kind`. Ports keep their own
 /// `0xFFFE_0000` (IN) / `0xFFFF_0000` (OUT) encodings.
 pub(crate) const GP_EVENT: u64 = dos_abi::USER_TRAP_GP_EVENT as u64;
 
-/// Point the process's exception-13 entry at [`dos_gp_run`], on the trap
-/// stack.
+/// Point the process's exception-13 entry at [`dos_gp_run`].
 pub(crate) fn install() {
     crate::exc::install();
-    let entry = landing::entry_va(landing::exception_entry(13)) as usize as *mut u32;
-    let stack = landing::EXC_STACK_VA as usize as *mut u32;
-    let gp_pass = landing::GP_PASSTHROUGH_VA as usize as *mut u32;
-    let top = (&raw const crate::irq::PF_STACK) as usize + crate::irq::PF_STACK_BYTES;
     unsafe {
-        core::ptr::write_volatile(stack, top as u32);
-        core::ptr::write_volatile(gp_pass, u32::from(crate::irq::dos_runtime().viopl >= 2));
-        core::ptr::write_volatile(entry, dos_gp_run as *const () as usize as u32);
+        core::ptr::write_volatile(&raw mut DOS_GP_PASSTHROUGH, u32::from(crate::irq::dos_runtime().viopl >= 2));
+        core::ptr::write_volatile((&raw mut DOS_EXC_TABLE).cast::<u32>().add(13), dos_gp_run as *const () as usize as u32);
     }
 }
 
 pub(crate) fn sync_passthrough() {
-    let gp_pass = landing::GP_PASSTHROUGH_VA as usize as *mut u32;
     unsafe {
-        core::ptr::write_volatile(gp_pass, u32::from(crate::irq::dos_runtime().viopl >= 2));
+        core::ptr::write_volatile(&raw mut DOS_GP_PASSTHROUGH, u32::from(crate::irq::dos_runtime().viopl >= 2));
     }
 }
 
-/// The client's virtual interrupt word ([`landing::VCPU_VA`]).
-fn vcpu() -> *mut u32 {
-    landing::VCPU_VA as usize as *mut u32
+/// The client's virtual interrupt word ([`DOS_VCPU`]).
+pub(crate) fn vcpu() -> *mut u32 {
+    &raw mut DOS_VCPU
+}
+
+/// Pointer to the latest `TrapFrame32` written by Ring 0 at the top of [`DOS_TRAP_STACK`].
+pub(crate) fn trap_frame() -> TrapFrame32 {
+    let base = (&raw const DOS_TRAP_STACK) as usize;
+    let at = base + 4096 - arch_abi::trap_config::TRAP_FRAME32_STACK_SIZE as usize;
+    unsafe { core::ptr::read_volatile(at as *const TrapFrame32) }
+}
+
+/// Default handler for any exception not handled in Ring 3 (or flat runtime fault):
+/// declines to the kernel with full client registers.
+#[unsafe(no_mangle)]
+pub extern "C" fn dos_unhandled_trap() -> ! {
+    let tf = trap_frame();
+    let mut regs = crate::exc::record(tf.vector as u8);
+    regs.cr2 = GP_EVENT | u64::from(dos_abi::USER_TRAP_GP_EXCEPTION);
+    unsafe { core::ptr::write(&raw mut USER_PF_CTX_DATA, regs) };
+    os_syscall3(SYS_SIGRETURN, 2, tf.cr2, 0);
+    unreachable!()
 }
 
 /// What the kernel finishes for a declined `#GP` (`Regs::err_code` carries

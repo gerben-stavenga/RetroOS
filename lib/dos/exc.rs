@@ -34,7 +34,6 @@
 //! it, as the `POPF` it stands for would have.
 
 use arch_abi::eflags::{ID_FLAG, NT_FLAG, TF_FLAG, VIF_FLAG, VIP_FLAG, VM_FLAG};
-use arch_abi::landing;
 use arch_abi::Regs;
 
 use crate::irq::USER_PF_CTX_DATA;
@@ -50,16 +49,17 @@ static mut PROBE_STEPS: u32 = 0;
 
 /// Point the exception-1 and exception-10 entries here.
 pub(crate) fn install() {
-    for (vector, entry) in [(1u8, dos_db_run as *const () as usize), (10, dos_ts_run as *const () as usize)] {
-        let at = landing::entry_va(landing::exception_entry(vector)) as usize as *mut u32;
-        unsafe { core::ptr::write_volatile(at, entry as u32) };
+    for (vector, entry) in [(1usize, dos_db_run as *const () as usize), (10, dos_ts_run as *const () as usize)] {
+        unsafe {
+            core::ptr::write_volatile((&raw mut crate::gp::DOS_EXC_TABLE).cast::<u32>().add(vector), entry as u32);
+        }
     }
 }
 
 /// The client exception ring 0 recorded, as registers. A protected-mode
 /// client's virtual IF lives in the VCPU word, not in its EFLAGS.
 pub(crate) fn record(vector: u8) -> Regs {
-    let g = unsafe { core::ptr::read_volatile(landing::GP_RECORD_VA as usize as *const landing::GpRecord) };
+    let g = crate::gp::trap_frame();
     let mut regs = Regs::empty();
     regs.frame.rip = u64::from(g.eip);
     regs.frame.cs = u64::from(g.cs);
@@ -78,9 +78,10 @@ pub(crate) fn record(vector: u8) -> Regs {
     regs.rdi = u64::from(g.edi);
     regs.rbp = u64::from(g.ebp);
     regs.int_num = u64::from(vector);
-    regs.err_code = u64::from(g.err);
+    regs.err_code = u64::from(g.error_code);
+    regs.cr2 = u64::from(g.cr2);
     if g.eflags & VM_FLAG == 0 {
-        let bits = unsafe { core::ptr::read_volatile(landing::VCPU_VA as usize as *const u32) }
+        let bits = unsafe { core::ptr::read_volatile(crate::gp::vcpu()) }
             & (VIF_FLAG | VIP_FLAG);
         regs.frame.rflags = (regs.frame.rflags & !u64::from(VIF_FLAG | VIP_FLAG)) | u64::from(bits);
     }
@@ -112,7 +113,7 @@ pub(crate) fn finish_carrier(regs: &mut Regs) -> bool {
     }
     regs.clear_flag32(NT_FLAG | TF_FLAG);
     regs.set_flag32(VIF_FLAG);
-    let vcpu = landing::VCPU_VA as usize as *mut u32;
+    let vcpu = crate::gp::vcpu();
     let old = unsafe { core::ptr::read_volatile(vcpu) };
     unsafe { core::ptr::write_volatile(vcpu, old | VIF_FLAG) };
     true

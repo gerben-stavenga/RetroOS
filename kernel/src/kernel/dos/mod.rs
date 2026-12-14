@@ -144,16 +144,32 @@ impl LaunchPolicy {
 /// Safe Ring-1 handle to the 4 KiB Bidirectional `DosRuntimePage` channel
 /// mapped at `DOS_RUNTIME_VA`. Eliminates all Ring-1 `GuestBytes` accesses
 /// to live DOS runtime state.
+/// Build the DOS/Win16 Ring-3 `UserTrapConfig` pointing at `DOS.DLL`'s
+/// linker-exported `_dos_trap_entry`, `DOS_TRAP_STACK`, `_dpmi_vec_table`, and `DOS_VCPU`.
+pub(crate) fn dos_trap_config() -> arch_abi::UserTrapConfig {
+    let hdr = dosabi::dos_dll_header();
+    arch_abi::UserTrapConfig {
+        handler32: Some((hdr.trap_entry, hdr.trap_stack_page)),
+        handler64: None,
+        softint_base: Some(dos_abi::DOS_DLL_BASE),
+        vcpu_va: Some(hdr.vcpu_word),
+    }
+}
+
 pub struct DosRuntime(crate::kernel::channel::SharedChannel);
 
 impl DosRuntime {
     pub fn allocate<A: crate::Core>(machine: &mut A) -> Self {
-        Self(crate::kernel::channel::SharedChannel::allocate(
+        let rt = Self(crate::kernel::channel::SharedChannel::allocate(
             machine,
             dos_abi::DOS_RUNTIME_VA,
             1,
             crate::kernel::channel::Direction::Bidirectional,
-        ).expect("dos runtime channel"))
+        ).expect("dos runtime channel"));
+        if let Some((epoch, mult)) = machine.tsc_clock() {
+            rt.set_tsc_clock(epoch, mult);
+        }
+        rt
     }
 
     pub fn fork<A: crate::Core>(&self, machine: &mut A) -> Self {
@@ -177,6 +193,10 @@ impl DosRuntime {
 
     pub fn set_fallback_now(&self, now: u64) {
         self.write_u64(core::mem::offset_of!(dos_abi::DosRuntimePage, fallback_now), now);
+    }
+    pub fn set_tsc_clock(&self, epoch: u64, mult: u64) {
+        self.write_u64(core::mem::offset_of!(dos_abi::DosRuntimePage, tsc_epoch), epoch);
+        self.write_u64(core::mem::offset_of!(dos_abi::DosRuntimePage, tsc_ns_mult), mult);
     }
     pub fn set_xms_report_limit(&self, v: u16) {
         self.write_u16(core::mem::offset_of!(dos_abi::DosRuntimePage, xms_report_limit), v);
@@ -498,6 +518,7 @@ impl<A: crate::Core> DosState<A> {
         self.pc.audio.lock().sb.sb_resume(machine, &mut self.pc.dma);
         self.pc.vga.resume_vram(machine);
         machine.load_ldt(&self.ldt[..]);
+        machine.set_user_trap_config(dos_trap_config());
         planar::install(machine, &self.pc.vga, &self.runtime);
         self.runtime.set_last_child_status(self.last_child_exit_status);
         if self.reap_child.is_some() {
@@ -644,7 +665,7 @@ fn interrupt_vector(mode: crate::UserMode, cs: u16, regs: &Regs, trap_vector: u8
     } else {
         regs.ip32()
     };
-    if mode != crate::UserMode::VM86 && cs == dos_abi::USER_INT_SEL {
+    if mode != crate::UserMode::VM86 && matches!(cs, dos_abi::USER_INT_SEL | arch_abi::LANDING_CS) {
         if ip != 0x0801 && ip != 0x0805 {
             return Some(0x31);
         }
@@ -870,6 +891,7 @@ fn handle_event_inner<A: crate::Core>(
                             return thread::KernelAction::Done;
                         }
                         if regs.rbx as u32 == 2 {
+                            let fault_cr2 = u64::from(regs.rcx as u32);
                             let saved = read_ipc_regs(machine);
                             *regs = saved;
                             // A #GP the ring-3 handler (DOS.DLL gp.rs) decoded
@@ -892,6 +914,17 @@ fn handle_event_inner<A: crate::Core>(
                                     dos_abi::USER_TRAP_GP_INS => KE::Ins { size, rep, addr32 },
                                     dos_abi::USER_TRAP_GP_OUTS => KE::Outs { size, rep, addr32 },
                                     dos_abi::USER_TRAP_GP_SOFTINT => KE::SoftInt(info as u8),
+                                    dos_abi::USER_TRAP_GP_EXCEPTION => {
+                                        let vec = saved.int_num as u8;
+                                        regs.int_num = saved.int_num;
+                                        regs.err_code = info;
+                                        regs.cr2 = fault_cr2;
+                                        if vec == 14 {
+                                            KE::PageFault { addr: fault_cr2 }
+                                        } else {
+                                            KE::Exception(vec)
+                                        }
+                                    }
                                     _ => KE::Fault,
                                 };
                                 return handle_event_inner(machine, bios_display, kt, dos, regs, event);
@@ -1013,7 +1046,7 @@ fn handle_event_inner<A: crate::Core>(
                         |_, _, _, _, _, _| false,
                     );
                 }
-                if !is_vm86 && cs == dos_abi::USER_INT_SEL {
+                if !is_vm86 && matches!(cs, dos_abi::USER_INT_SEL | arch_abi::LANDING_CS) {
                     if ip == 0x0801 {
                         // Non-0x31 vector fallback from `dpmi_vec_fallback` (`0x0800`):
                         // `[SS:SP]` holds 4-byte vector + caller's 12-byte 32-bit IRET frame.
@@ -1548,7 +1581,7 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
         && ip < u32::from(dos_abi::ROM_VM86_RESUME_END_OFF))
         || (vm86 && regs.code_seg() == 0 && ip == dos_abi::LOWMEM_VM86_RESUME_ADDR + 0x2A);
     let in_dos_dll = !vm86
-        && matches!(regs.code_seg(), arch_abi::USER_CS | arch_abi::USER_INT_SEL);
+        && matches!(regs.code_seg(), arch_abi::USER_CS | arch_abi::USER_INT_SEL | arch_abi::LANDING_CS);
     if at_resume_park || in_dos_dll || in_rm_bridge {
         // Never inject a virtual IRQ or mouse callback while inside Ring-3
         // DOS.DLL / trap reflection or any `rm_bridge.asm` mode/stack-switch

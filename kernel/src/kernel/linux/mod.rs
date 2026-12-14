@@ -301,6 +301,14 @@ impl LinuxState {
     /// per-thread CPU state and finalize a deferred wait4 status write.
     pub fn on_resume<A: crate::Core>(&mut self, machine: &mut A) {
         machine.load_ldt(&self.user_int_ldt);
+        let desc = self.user_int_ldt[arch_abi::USER_INT_LDT_IDX];
+        let softint_base = (desc & (1 << 47) != 0).then(|| {
+            (((desc >> 16) & 0xFFFF) | (((desc >> 32) & 0xFF) << 16) | (((desc >> 56) & 0xFF) << 24)) as u32
+        });
+        machine.set_user_trap_config(arch_abi::UserTrapConfig {
+            softint_base,
+            ..Default::default()
+        });
         if self.tls_entry >= 0 {
             machine.set_tls_entry(
                 self.tls_entry, self.tls_base,

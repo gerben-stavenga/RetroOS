@@ -231,7 +231,10 @@ impl<A: crate::Core> WindowsProcess<A> {
                 if src != 0 { *dst = src; }
             }
             dos.pc.vga.resume_vram(machine);
+            machine.set_user_trap_config(crate::kernel::dos::dos_trap_config());
             crate::kernel::dos::planar::install(machine, &dos.pc.vga, &dos.runtime);
+        } else {
+            machine.set_user_trap_config(arch_abi::UserTrapConfig::default());
         }
     }
     pub fn on_exit(&mut self, machine: &mut A, regs: &mut Regs) {
@@ -1682,7 +1685,7 @@ pub fn handle_event<A: crate::Core>(
 ) -> thread::KernelAction {
     let state = &mut process.state;
     if matches!(event, crate::KernelEvent::SoftInt(3))
-        && regs.code_seg() == dos_abi::USER_INT_SEL
+        && matches!(regs.code_seg(), dos_abi::USER_INT_SEL | arch_abi::LANDING_CS)
         && regs.ip32() == dos_abi::DLL_VEC_FALLBACK_OFF + 1
     {
         let vec = crate::kernel::user_int::pop_dpmi_vec_fallback(machine, state.ldt(), regs);

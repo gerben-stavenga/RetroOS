@@ -192,17 +192,7 @@ pub fn load_ldt_core(gdt: &mut [u64; GDT_ENTRIES], base: u32, limit: u32) {
 /// for direct IDT32 `INT v` delivery. Returns 0 (Not Present) when `base` is `None`.
 pub const fn gdt_landing_cs(base: Option<u32>) -> u64 {
     match base {
-        Some(b) => {
-            // Present | DPL=3 | Code/Data | Execute/Read (0xFA), 32-bit (D=1, G=0), limit 64 KiB.
-            pack_gdt_entry(
-                0xFFFF,
-                b as u16,
-                (b >> 16) as u8,
-                0xFA,
-                0x40,
-                (b >> 24) as u8,
-            )
-        }
+        Some(b) => gdt_segment32(true, 3, b),
         None => 0,
     }
 }
