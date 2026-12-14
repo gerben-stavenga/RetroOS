@@ -4,7 +4,7 @@ import pathlib
 import subprocess
 import tempfile
 from unittest.mock import patch
-from boot_composition import run, file, image, boot
+from boot_composition import ROOT, run, file, image, boot
 
 PROBE = r'''
 bits 16
@@ -27,6 +27,7 @@ def main():
         run('nasm', '-f', 'bin', '-o', probe, asm)
         tree = work / 'root'
         file(tree, 'home/retroos/RETROOS/PROBE.COM', probe.read_bytes())
+        file(tree, 'home/retroos/RETROOS/DOS.DLL', (ROOT / 'bazel-bin/lib/dos/DOS.DLL').read_bytes())
         file(tree, 'home/retroos/RETROOS/RETROOS.INI',
              b'[environment]\nSB_AUDIO=native\nBLASTER=A220 I7 D1 H5 P330 T6\n')
         (tree / 'bin').mkdir()

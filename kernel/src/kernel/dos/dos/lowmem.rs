@@ -634,6 +634,7 @@ pub(crate) fn publish_locale_to_dll(dll_rw: &crate::kernel::dos::DosDllRw) {
     dll_rw.write_u16(d(core::mem::offset_of!(dos_abi::DosDllData, country_id)), lib::locale::current().country);
     dll_rw.write_u16(d(core::mem::offset_of!(dos_abi::DosDllData, codepage)), cp.id);
     dll_rw.write_u16(d(core::mem::offset_of!(dos_abi::DosDllData, oem_codepage)), lib::locale::system_oem());
+    dll_rw.write_u8(d(core::mem::offset_of!(dos_abi::DosDllData, keyboard_layout)), lib::keyboard::current() as u8);
     let mut hi = [0u8; 128];
     for (i, slot) in hi.iter_mut().enumerate() {
         *slot = cp.uppercase((0x80 + i) as u8);

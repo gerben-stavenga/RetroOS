@@ -196,7 +196,7 @@ fn raise(regs: Regs, vector: u8) -> ! {
 
 fn flat_code(regs: &Regs) -> bool {
     regs.flags32() & VM_FLAG == 0
-        && matches!(regs.code_seg(), dos_abi::USER_CS | dos_abi::USER_INT_SEL)
+        && matches!(regs.code_seg(), dos_abi::USER_CS | dos_abi::USER_INT_SEL | arch_abi::LANDING_CS)
 }
 
 /// Exception 1 (`#DB`, `err` = DR6).

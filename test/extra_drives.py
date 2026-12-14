@@ -4,7 +4,7 @@ import hashlib
 import pathlib
 import subprocess
 import tempfile
-from boot_composition import run, file, image, boot
+from boot_composition import ROOT, run, file, image, boot
 
 PROBE = r'''
 bits 16
@@ -142,6 +142,7 @@ def main():
         run('nasm', '-f', 'bin', '-o', probe, source)
         tree = work / 'module-tree'
         file(tree, 'home/retroos/RETROOS/PROBE.COM', probe.read_bytes())
+        file(tree, 'home/retroos/RETROOS/DOS.DLL', (ROOT / 'bazel-bin/lib/dos/DOS.DLL').read_bytes())
         (tree / 'bin').mkdir()
         module = image(work, 'module', tree, 'ext4')
         volumes = []

@@ -47,7 +47,7 @@ def main():
             encoded = text.encode(f"cp{cp}", errors="replace") + b"\r"
             markers = {
                 "/DOS.COM": "KEYBOARD DOS " + " ".join(f"{b:02X}" for b in encoded),
-                "/OS2.EXE": "KEYBOARD OS2 " + " ".join(f"{b:02X}" for b in encoded),
+                # OS/2 is currently disabled: "/OS2.EXE": "KEYBOARD OS2 " + " ".join(f"{b:02X}" for b in encoded),
                 "/LINUX.ELF": "KEYBOARD LINUX " + " ".join(f"{b:02X}" for b in text.encode() + b"\n"),
                 "/WIN.EXE": "KEYBOARD W " + " ".join(f"{ord(c):04X}" for c in text + "\r"),
             }

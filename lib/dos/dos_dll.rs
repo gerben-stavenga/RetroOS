@@ -3812,7 +3812,7 @@ fn prepare_rm_reflect(
         flat_write_u32(fp + 0x14, edx);
         flat_write_u32(fp + 0x18, ecx);
         flat_write_u32(fp + 0x1C, eax);
-        flat_write_u16(fp + 0x20, caller_flags);
+        flat_write_u16(fp + 0x20, caller_flags & !0x0300);
         flat_write_u16(fp + 0x22, 0); // es
         flat_write_u16(fp + 0x24, 0); // ds
         flat_write_u16(fp + 0x26, 0); // fs

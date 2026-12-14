@@ -48,7 +48,8 @@ def main():
                    f"date={order:04X} decimal={decimal:04X} currency={currency:04X}")
             for command, marker in [
                 ("/DOS.COM", dos), ("/WIN.EXE", "LOCALE WINDOWS PASS"),
-                ("/OS2.EXE", "LOCALE OS2 PASS"), (f"/probe.elf {lang}", "LINUX RUNTIME PASS"),
+                # OS/2 is currently disabled: ("/OS2.EXE", "LOCALE OS2 PASS"),
+                (f"/probe.elf {lang}", "LINUX RUNTIME PASS"),
             ]:
                 try:
                     result = subprocess.run([str(ROOT / "bazel-bin/kernel/retroos-host-kvm"), "--c-root", "/", "--cwd", "/", "--cmd", command, directory], cwd=ROOT, capture_output=True, text=True, timeout=30)

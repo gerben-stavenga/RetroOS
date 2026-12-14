@@ -74,6 +74,9 @@ fn prepare_ring1(handoff: &'static BootHandoff) -> &'static crate::BootConfig {
     let mut config = read_boot_config(handoff.cmdline_bytes());
     if let Some(port) = config.serial_console_port {
         if crate::kernel::serial_log::init(port) {
+            for &b in handoff.early_log_bytes() {
+                crate::kernel::serial_log::write_byte(b);
+            }
             crate::compact_println!("serial: {:?} logging enabled at 115200 8N1", port);
         } else {
             crate::compact_println!("serial: {:?} unavailable", port);

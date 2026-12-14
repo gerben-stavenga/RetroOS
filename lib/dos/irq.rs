@@ -410,23 +410,35 @@ fn reflect_int_to_real_mode(ls: &mut SharedLockedStack, regs: &mut Regs, vector:
     regs.set_flags32(new_flags);
 }
 
-const SC_NORMAL: [u8; 0x3A] = [
-    0, 27, b'1', b'2', b'3', b'4', b'5', b'6', b'7', b'8', b'9', b'0', b'-', b'=', 8, 9,
-    b'q', b'w', b'e', b'r', b't', b'y', b'u', b'i', b'o', b'p', b'[', b']', 13, 0,
-    b'a', b's', b'd', b'f', b'g', b'h', b'j', b'k', b'l', b';', b'\'', b'`', 0, b'\\',
-    b'z', b'x', b'c', b'v', b'b', b'n', b'm', b',', b'.', b'/', 0, b'*', 0, b' ',
-];
+static mut BIOS_KEYBOARD: lib::keyboard::State = lib::keyboard::State::new();
 
-const SC_SHIFT: [u8; 0x3A] = [
-    0, 27, b'!', b'@', b'#', b'$', b'%', b'^', b'&', b'*', b'(', b')', b'_', b'+', 8, 0,
-    b'Q', b'W', b'E', b'R', b'T', b'Y', b'U', b'I', b'O', b'P', b'{', b'}', 13, 0,
-    b'A', b'S', b'D', b'F', b'G', b'H', b'J', b'K', b'L', b':', b'"', b'~', 0, b'|',
-    b'Z', b'X', b'C', b'V', b'B', b'N', b'M', b'<', b'>', b'?', 0, b'*', 0, b' ',
-];
+fn layout_from_u8(id: u8) -> lib::keyboard::Layout {
+    match id {
+        1 => lib::keyboard::Layout::De,
+        2 => lib::keyboard::Layout::It,
+        3 => lib::keyboard::Layout::Ru,
+        4 => lib::keyboard::Layout::Pl,
+        _ => lib::keyboard::Layout::Us,
+    }
+}
 
-const SC_NUMPAD: [u8; 13] = [
-    b'7', b'8', b'9', b'-', b'4', b'5', b'6', b'+', b'1', b'2', b'3', b'0', b'.',
-];
+fn enhanced_key_word(key: u8) -> u16 {
+    match key {
+        0x1C => 0xE00D,
+        0x35 => 0xE02F,
+        _ => (u16::from(key) << 8) | 0x00E0,
+    }
+}
+
+fn alt_key_word(key: u8, e0: bool) -> u16 {
+    match key {
+        0x3B..=0x44 => u16::from(0x68 + (key - 0x3B)) << 8,
+        0x57 => 0x8B00,
+        0x58 => 0x8C00,
+        _ if e0 => enhanced_key_word(key),
+        _ => u16::from(key) << 8,
+    }
+}
 
 fn handle_default_int08_32(chip: &mut pc_chipset::PcChipset) {
     unsafe {
@@ -445,14 +457,12 @@ fn handle_default_int08_32(chip: &mut pc_chipset::PcChipset) {
     chip.vpic.master_ocw2(0x60);
 }
 
-fn handle_default_int09_32(chip: &mut pc_chipset::PcChipset) {
-    let sc = chip.vkbd.read_port60();
-    let mut f1 = unsafe { flat_read_u8(BDA_KB_FLAGS) };
-    let mut f2 = unsafe { flat_read_u8(BDA_KB_FLAGS2) };
-    let mut f3 = unsafe { flat_read_u8(BDA_KB_FLAGS3) };
-
+pub(crate) fn finish_int09_scancode(sc: u8, chip: &mut pc_chipset::PcChipset) {
     if sc == 0xE0 {
-        unsafe { flat_write_u8(BDA_KB_FLAGS3, f3 | 0x02) };
+        unsafe {
+            let f3 = flat_read_u8(BDA_KB_FLAGS3);
+            flat_write_u8(BDA_KB_FLAGS3, f3 | 0x02);
+        }
         chip.vpic.master_ocw2(0x61);
         return;
     }
@@ -461,95 +471,63 @@ fn handle_default_int09_32(chip: &mut pc_chipset::PcChipset) {
         return;
     }
 
-    let e0 = (f3 & 0x02) != 0;
-    f3 &= !0x02;
+    let e0 = unsafe {
+        let f3 = flat_read_u8(BDA_KB_FLAGS3);
+        flat_write_u8(BDA_KB_FLAGS3, f3 & !0x02);
+        (f3 & 0x02) != 0
+    };
     let pressed = (sc & 0x80) == 0;
-    let base = sc & 0x7F;
+    let code = (sc & 0x7F) | if e0 { 0x80 } else { 0 };
+    let layout = layout_from_u8(crate::dos_data().keyboard_layout);
+    let cp = lib::codepage::codepage(crate::dos_data().codepage)
+        .unwrap_or_else(|| lib::codepage::codepage(437).unwrap());
+    let keyboard = unsafe { &mut *(&raw mut BIOS_KEYBOARD) };
+    let event = keyboard.feed(layout, code, pressed);
 
-    match base {
-        0x36 if !e0 => { if pressed { f1 |= 0x01; } else { f1 &= !0x01; } }
-        0x2A if !e0 => { if pressed { f1 |= 0x02; } else { f1 &= !0x02; } }
-        0x1D => {
-            if e0 { if pressed { f3 |= 0x04; } else { f3 &= !0x04; } }
-            else if pressed { f2 |= 0x01; } else { f2 &= !0x01; }
-            if (f2 & 0x01) != 0 || (f3 & 0x04) != 0 { f1 |= 0x04; } else { f1 &= !0x04; }
-        }
-        0x38 => {
-            if e0 { if pressed { f3 |= 0x08; } else { f3 &= !0x08; } }
-            else if pressed { f2 |= 0x02; } else { f2 &= !0x02; }
-            if (f2 & 0x02) != 0 || (f3 & 0x08) != 0 { f1 |= 0x08; } else { f1 &= !0x08; }
-        }
-        0x46 if pressed && !e0 => f1 ^= 0x10,
-        0x45 if pressed && !e0 => f1 ^= 0x20,
-        0x3A if pressed && !e0 => f1 ^= 0x40,
-        0x52 if pressed => f1 ^= 0x80,
-        _ => {}
-    }
-
+    let f1 = u8::from(keyboard.down(0x36, false))
+        | (u8::from(keyboard.down(0x2A, false)) << 1)
+        | (u8::from(keyboard.ctrl()) << 2)
+        | (u8::from(keyboard.alt()) << 3)
+        | (u8::from(keyboard.scroll) << 4)
+        | (u8::from(keyboard.num) << 5)
+        | (u8::from(keyboard.caps) << 6);
+    let f2 = u8::from(keyboard.down(0x1D, false))
+        | (u8::from(keyboard.down(0x38, false)) << 1);
     unsafe {
         flat_write_u8(BDA_KB_FLAGS, f1);
         flat_write_u8(BDA_KB_FLAGS2, f2);
-        flat_write_u8(BDA_KB_FLAGS3, f3);
+        let f3 = flat_read_u8(BDA_KB_FLAGS3);
+        flat_write_u8(
+            BDA_KB_FLAGS3,
+            (f3 & !0x0C)
+                | (u8::from(keyboard.down(0x1D, true)) << 2)
+                | (u8::from(keyboard.down(0x38, true)) << 3),
+        );
     }
 
-    if !pressed || matches!(base, 0x1D | 0x2A | 0x36 | 0x38 | 0x3A | 0x45 | 0x46) {
+    if !event.pressed
+        || matches!(event.scan, 0x1D | 0x2A | 0x36 | 0x38 | 0x3A | 0x45 | 0x46)
+        || (event.dead && event.length == 0)
+    {
         chip.vpic.master_ocw2(0x61);
         return;
     }
 
-    let shift = (f1 & 0x03) != 0;
-    let ctrl = (f1 & 0x04) != 0;
-    let alt = (f1 & 0x08) != 0;
-    let num = (f1 & 0x20) != 0;
-    let caps = (f1 & 0x40) != 0;
-
-    let word: u16 = if alt {
-        if (0x3B..=0x44).contains(&base) { u16::from(0x68 + (base - 0x3B)) << 8 }
-        else if base == 0x57 { 0x8B00 }
-        else if base == 0x58 { 0x8C00 }
-        else if e0 {
-            if base == 0x1C { 0xE00D }
-            else if base == 0x35 { 0xE02F }
-            else { (u16::from(base) << 8) | 0xE0 }
-        } else { u16::from(base) << 8 }
-    } else if e0 {
-        if base == 0x1C { if ctrl { 0xE00A } else { 0xE00D } }
-        else if base == 0x35 { 0xE02F }
-        else { (u16::from(base) << 8) | 0xE0 }
-    } else if (base as usize) < SC_NORMAL.len() {
-        let mut ascii = if shift { SC_SHIFT[base as usize] } else { SC_NORMAL[base as usize] };
-        if caps && ascii.is_ascii_lowercase() { ascii -= 32; }
-        else if caps && ascii.is_ascii_uppercase() { ascii += 32; }
-        if ctrl {
-            ascii = if ascii.is_ascii_lowercase() { ascii - b'a' + 1 }
-            else if ascii.is_ascii_uppercase() { ascii - b'A' + 1 }
-            else if base == 0x01 { 27 }
-            else if base == 0x1C { 10 }
-            else if base == 0x0E { 127 }
-            else if base == 0x1A { 27 }
-            else if base == 0x2B { 28 }
-            else if base == 0x1B { 29 }
-            else if base == 0x07 { 30 }
-            else if base == 0x0C { 31 }
-            else { 0 };
-        }
-        (u16::from(base) << 8) | u16::from(ascii)
-    } else if (0x47..=0x53).contains(&base) {
-        let ascii = if base == 0x4A || base == 0x4E || (num && !shift) {
-            SC_NUMPAD[(base - 0x47) as usize]
-        } else { 0 };
-        (u16::from(base) << 8) | u16::from(ascii)
-    } else if (0x3B..=0x44).contains(&base) {
-        if ctrl { u16::from(0x5E + (base - 0x3B)) << 8 }
-        else if shift { u16::from(0x54 + (base - 0x3B)) << 8 }
-        else { u16::from(base) << 8 }
-    } else if base == 0x57 || base == 0x58 {
-        u16::from(if base == 0x57 { 0x85u8 } else { 0x86u8 }) << 8
-    } else {
-        u16::from(base) << 8
-    };
-
-    if word != 0 {
+    let alt_shortcut = keyboard.alt() && !keyboard.altgr();
+    for index in 0..event.length.max(1) {
+        let asc = if event.length == 0 {
+            0
+        } else {
+            let ch = if event.text[index] == '\n' { '\r' } else { event.text[index] };
+            cp.encode_exact(ch).unwrap_or(b'?')
+        };
+        let word = if alt_shortcut {
+            alt_key_word(event.scan, event.extended)
+        } else if event.extended {
+            enhanced_key_word(event.scan)
+        } else {
+            (u16::from(event.scan) << 8) | u16::from(asc)
+        };
         unsafe {
             let tail = flat_read_u16(BDA_KB_TAIL);
             let next = if tail + 2 >= BDA_KB_RING_END { BDA_KB_RING_FIRST } else { tail + 2 };
@@ -561,6 +539,11 @@ fn handle_default_int09_32(chip: &mut pc_chipset::PcChipset) {
         }
     }
     chip.vpic.master_ocw2(0x61);
+}
+
+fn handle_default_int09_32(chip: &mut pc_chipset::PcChipset) {
+    let sc = chip.vkbd.read_port60();
+    finish_int09_scancode(sc, chip);
 }
 
 #[inline]
@@ -897,7 +880,7 @@ fn enter_dpmi_host_int(regs: &mut Regs, vector: u8) {
 /// address context. Reflecting through the real-mode IVT would interpret the
 /// client's ES selector as a paragraph address for pointer-bearing services.
 fn handle_pm_palette(regs: &mut Regs) -> bool {
-    if (regs.rax as u16 >> 8) != 0x10 || !is_ivt_default(0x10) {
+    if !matches!(regs.rax as u16 >> 8, 0x10 | 0x4F) || !is_ivt_default(0x10) {
         return false;
     }
     let mut eax = regs.rax as u32;

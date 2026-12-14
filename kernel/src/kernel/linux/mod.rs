@@ -827,7 +827,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                     Some(thread::FdKind::Dir { .. }) => -21,
                     _ => -EBADF,
                 };
-                if n >= 0 && regs.mode() == crate::UserMode::Mode64 {
+                if (n >= 0 || n == -11) && regs.mode() == crate::UserMode::Mode64 {
                     async_io::after_io(
                         kt,
                         linux,

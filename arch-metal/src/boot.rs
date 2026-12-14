@@ -129,6 +129,10 @@ impl BootHandoff {
     pub fn occupied_ranges(&self) -> &[Range<u64>] {
         &self.occupied[..self.occupied_len]
     }
+    pub fn early_log_bytes(&self) -> &[u8] {
+        let len = EARLY_LOG_LEN.load(core::sync::atomic::Ordering::Acquire).min(EARLY_LOG_CAP);
+        unsafe { core::slice::from_raw_parts((&raw const EARLY_LOG_BUF).cast::<u8>(), len) }
+    }
 }
 
 static HANDOFF: core::cell::SyncUnsafeCell<MaybeUninit<BootHandoff>> =
@@ -226,7 +230,15 @@ impl BootFrameCarver {
     }
 }
 
+const EARLY_LOG_CAP: usize = 8192;
+static EARLY_LOG_LEN: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static mut EARLY_LOG_BUF: [u8; EARLY_LOG_CAP] = [0; EARLY_LOG_CAP];
+
 fn early_debug_byte(b: u8) {
+    let idx = EARLY_LOG_LEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    if idx < EARLY_LOG_CAP {
+        unsafe { (&raw mut EARLY_LOG_BUF).cast::<u8>().add(idx).write(b); }
+    }
     x86::outb(0xE9, b);
 }
 

@@ -29,6 +29,7 @@ def main():
         (root / "home/retroos/RC/Belmont").symlink_to("../GAMES/ALLEY")
         (root / "dev").mkdir()
         shutil.copyfile(ROOT / "showcase-bundle/COMMANDER/RC/RC.EXE", root / "home/retroos/RC/RC.EXE")
+        shutil.copyfile(ROOT / "bazel-bin/lib/dos/DOS.DLL", runtime / "RETROOS/DOS.DLL")
         (runtime / "RETROOS/BOOT.INI").write_text(
             f'[bundle]\nsource=UUID={UUID}\nsubdir=/boot/retroos\n[mount "linux"]\nsource=UUID={UUID}\npath=/\naccess=rw\ngrant=/home/retroos\n'
             f'[mount "dos"]\nsource=UUID={UUID}\nsubdir=/home/retroos\n'
@@ -110,7 +111,7 @@ def main():
                             if predicate(lines):
                                 return
                             time.sleep(.1)
-                        raise AssertionError(f"Timed out waiting for {description}:\n" + "\n".join(lines))
+                        raise AssertionError(f"Timed out waiting for {description}:\n" + "\n".join(lines) + "\n--- guest.log ---\n" + text()[-3000:])
 
                     def selected(name):
                         wait_screen("selection " + name, lambda lines: name in lines[21][:40])
@@ -134,6 +135,7 @@ def main():
 
                     def mkdir(name):
                         key("f7")
+                        wait_screen("Create directory dialog", lambda lines: any("Create directory" in l for l in lines))
                         for letter in name:
                             key(letter)
                         key("ret")

@@ -269,7 +269,6 @@ impl FrameOwnership {
     /// Permanently mark a frame as occupied (e.g. boot/kernel image) so it is
     /// never allocated, decremented, or freed.
     pub fn pin_occupied(&self, page: u64) {
-        if page == self.zero_page { return; }
         let Some(index) = self.index(page) else { return; };
         let Some(count) = self.count(index) else { return; };
         count.store(crate::backend::PERMANENT_SHARED, Ordering::Release);

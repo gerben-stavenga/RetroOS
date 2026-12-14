@@ -1045,7 +1045,21 @@ pub(crate) fn framebuffer_map_policy() -> FramebufferMapPolicy {
 pub(crate) fn read_physical_frame(page: u64, offset: usize, bytes: &mut [u8]) {
     assert!(offset <= crate::PAGE_SIZE && bytes.len() <= crate::PAGE_SIZE - offset);
     #[cfg(target_arch = "x86")]
-    assert!(crate::arch::copy_from_physical(page * crate::PAGE_SIZE as u64 + offset as u64, bytes));
+    {
+        let base = page * crate::PAGE_SIZE as u64 + offset as u64;
+        if (bytes.as_ptr() as usize) >= crate::arch::KERNEL_BASE {
+            assert!(crate::arch::copy_from_physical(base, bytes));
+        } else {
+            let mut tmp = [0u8; 1024];
+            let mut done = 0;
+            while done < bytes.len() {
+                let n = (bytes.len() - done).min(tmp.len());
+                assert!(crate::arch::copy_from_physical(base + done as u64, &mut tmp[..n]));
+                bytes[done..done + n].copy_from_slice(&tmp[..n]);
+                done += n;
+            }
+        }
+    }
     #[cfg(not(target_arch = "x86"))]
     unsafe {
         core::ptr::copy_nonoverlapping(
@@ -1058,7 +1072,21 @@ pub(crate) fn read_physical_frame(page: u64, offset: usize, bytes: &mut [u8]) {
 pub(crate) fn write_physical_frame(page: u64, offset: usize, bytes: &[u8]) {
     assert!(offset <= crate::PAGE_SIZE && bytes.len() <= crate::PAGE_SIZE - offset);
     #[cfg(target_arch = "x86")]
-    assert!(crate::arch::copy_to_physical(page * crate::PAGE_SIZE as u64 + offset as u64, bytes));
+    {
+        let base = page * crate::PAGE_SIZE as u64 + offset as u64;
+        if (bytes.as_ptr() as usize) >= crate::arch::KERNEL_BASE {
+            assert!(crate::arch::copy_to_physical(base, bytes));
+        } else {
+            let mut tmp = [0u8; 1024];
+            let mut done = 0;
+            while done < bytes.len() {
+                let n = (bytes.len() - done).min(tmp.len());
+                tmp[..n].copy_from_slice(&bytes[done..done + n]);
+                assert!(crate::arch::copy_to_physical(base + done as u64, &tmp[..n]));
+                done += n;
+            }
+        }
+    }
     #[cfg(not(target_arch = "x86"))]
     unsafe {
         core::ptr::copy_nonoverlapping(

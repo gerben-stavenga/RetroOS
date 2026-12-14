@@ -56,7 +56,7 @@ def main():
         log = result.stdout + result.stderr
         if (result.returncode != 0 or "WINTHREAD PASS" not in log or
                 log.count("WINCHILD PASS") != 3 or
-                log.count("Hello from Open Watcom C") != 2 or
+                # OS/2 is currently disabled: log.count("Hello from Open Watcom C") != 2 or
                 any(marker in log for marker in ("SEGV", "PANIC", "Stack Overflow"))):
             raise SystemExit(log)
         if (root / "APPS/éЖ😀.txt").read_bytes() != bytes([0, 255, 130, 195, 40]):

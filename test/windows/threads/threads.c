@@ -194,13 +194,13 @@ int main(void)
         STARTUPINFOA startup;
         PROCESS_INFORMATION child;
         char command[128];
-        const char *programs[] = {"WINCHILD.EXE", "OS2CHILD.EXE"};
+        // OS/2 is currently disabled; exercise both CreateProcessA forms with WINCHILD.EXE.
         if (!SetCurrentDirectoryA("C:\\WORK")) FAIL(83);
         memset(&startup, 0, sizeof(startup));
         startup.cb = sizeof(startup);
-        for (i = 0; i < 4; ++i) {
-            sprintf(command, "C:\\RETROOS\\COMMAND.COM /c C:\\APPS\\%s", programs[i % 2]);
-            if (!CreateProcessA(i < 2 ? "C:\\RETROOS\\COMMAND.COM" : NULL,
+        for (i = 0; i < 2; ++i) {
+            sprintf(command, "C:\\RETROOS\\COMMAND.COM /c C:\\APPS\\WINCHILD.EXE");
+            if (!CreateProcessA(i == 0 ? "C:\\RETROOS\\COMMAND.COM" : NULL,
                     command, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &child)) FAIL(81);
             code=WaitForSingleObject(child.hProcess,5000);
             if(code!=WAIT_OBJECT_0) {printf("CHILD WAIT %lu pid %lu\n",code,child.dwProcessId);FAIL(82);}

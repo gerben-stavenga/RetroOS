@@ -306,6 +306,7 @@ pub(super) fn epoll_ipc<A: crate::Core>(
     for w in watches.iter_mut() {
         let sequence = match kt.fds.get(w.fd as usize) {
             Some(FdKind::Socket(handle)) => crate::kernel::net::read_sequence(*handle),
+            Some(FdKind::PipeRead(pipe)) => crate::kernel::kpipe::read_sequence(*pipe),
             _ => 0,
         };
         let bits = ready(kt, s, w.fd, now);
@@ -726,8 +727,8 @@ pub(super) fn call<A: crate::Core>(
 pub(super) fn after_io<A: crate::Core>(kt: &thread::KernelThread<A>, linux: &mut LinuxState,
     nr: u32, args: &Args, result: i64) {
     let fd = args.a0 as i32;
-    if !matches!(kt.fds.get(fd as usize), Some(FdKind::Socket(_))) { return; }
-    let direction = match nr { 0 | 45 | 47 => 1, 1 | 20 | 44 | 46 => 4, _ => return };
+    if !matches!(kt.fds.get(fd as usize), Some(FdKind::Socket(_) | FdKind::PipeRead(_) | FdKind::PipeWrite(_))) { return; }
+    let direction = match nr { 0 | 19 | 45 | 47 => 1, 1 | 20 | 44 | 46 => 4, _ => return };
     let s = &mut linux.async_io;
     // Sockets only: no timerfd here, so the clock value never matters.
     let lost = if result == -11 { direction } else { direction & !ready(kt, s, fd, 0) };

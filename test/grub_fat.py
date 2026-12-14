@@ -26,6 +26,7 @@ def make_fat(work, name, bits, size, root):
         run("mcopy", "-i", image, work / "empty", "::WRITE.TXT")
         run("mcopy", "-i", image, ROOT / "bazel-bin/test/dos/lfnprobe/LFNPROBE.COM", "::RETROOS/LFNPROBE.COM")
         run("mcopy", "-i", image, ROOT / "bazel-bin/tools/command/COMMAND.COM", "::RETROOS/COMMAND.COM")
+        run("mcopy", "-i", image, ROOT / "bazel-bin/lib/dos/DOS.DLL", "::RETROOS/DOS.DLL")
         run("mcopy", "-i", image, work / "ROOTTEST.BAT", "::ROOTTEST.BAT")
         run("mcopy", "-i", image, work / "RETROOS.INI", "::RETROOS/RETROOS.INI")
     else:
@@ -134,7 +135,7 @@ def main():
         # framebuffer, DOS video backing, and the current kernel together.
         for label, image in [("fat12", fat12), ("fat16", fat16), ("fat32", fat32)]:
             boot(work, label + "-lfn", image, True, "Multiboot FAT", "ROOTTEST.BAT", "LFN-ALL-OK",
-                 memory=48 if label == "fat12" else 256)
+                 memory=64 if label == "fat12" else 256)
 
 
 if __name__ == "__main__":

@@ -109,6 +109,8 @@ pub(super) fn install32<A: crate::Core>(
     ldt: &mut [u64; arch_abi::USER_INT_LDT_IDX + 1],
 ) -> Option<usize> {
     let total_pages = IMAGE32_SIZE / PAGE;
+    let rx_pages = LINUX32_RW_START / PAGE;
+    let rw_pages = total_pages - rx_pages;
     let base = super::file_mapping::allocate_below(
         super::elf::USER_STACK_TOP - 0x0100_0000,
         floor,
@@ -118,7 +120,7 @@ pub(super) fn install32<A: crate::Core>(
     let far_off = (base + LINUX32_INT80_ENTRY) as u32;
     let far_cs = arch_abi::USER_CS;
     let tsc = crate::kernel::platform::user_tsc_clock();
-    crate::kernel::memory::install_private_pages(machine, base / PAGE, total_pages, false, true, |i, page_buf| {
+    crate::kernel::memory::install_private_pages(machine, base / PAGE, rx_pages, false, true, |i, page_buf| {
         let off = i * PAGE;
         if off < IMAGE32.len() {
             let n = (IMAGE32.len() - off).min(PAGE);
@@ -137,6 +139,20 @@ pub(super) fn install32<A: crate::Core>(
             }
         }
     });
+    crate::kernel::memory::install_private_pages(
+        machine,
+        (base + LINUX32_RW_START) / PAGE,
+        rw_pages,
+        true,
+        false,
+        |i, page_buf| {
+            let off = LINUX32_RW_START + i * PAGE;
+            if off < IMAGE32.len() {
+                let n = (IMAGE32.len() - off).min(PAGE);
+                page_buf[..n].copy_from_slice(&IMAGE32[off..off + n]);
+            }
+        },
+    );
     ldt[arch_abi::USER_INT_LDT_IDX] =
         crate::kernel::user_int::code32_desc((base + LINUX32_VEC_TABLE) as u32, 0x0FFF);
     occupied.push((base, base + IMAGE32_SIZE));
@@ -245,9 +261,16 @@ pub(super) fn enter_syscall64<A: crate::Core>(
         ipc[i * 8..(i + 1) * 8].copy_from_slice(&w.to_le_bytes());
     }
     regs.frame.rip = (vdso_base + LINUX_SYSCALL64_ENTRY) as u64;
-    // Run on the calling thread's own user stack below the 128-byte SysV red zone,
-    // so 64-bit Ring-3 syscalls are re-entrant across async_io threads, signals, and fork.
-    regs.frame.rsp = regs.frame.rsp.wrapping_sub(128) & !15;
+    // Use the private vDSO runtime stack for non-blocking memory-mapping and exit
+    // syscalls (e.g. musl's `__unmapself` calls `munmap` on its own thread stack
+    // followed by `exit(0)` with an unmapped `user_rsp`). All other 64-bit syscalls
+    // run on the calling thread's own user stack below the 128-byte SysV red zone
+    // so they are re-entrant across async_io threads, signals, and fork.
+    regs.frame.rsp = if matches!(regs.rax, 9 | 10 | 11 | 25 | 28 | 60 | 231) {
+        (vdso_base + LINUX_RT_STACK_TOP) as u64
+    } else {
+        regs.frame.rsp.wrapping_sub(128) & !15
+    };
 }
 
 /// Recover from a Ring-3 `#PF` inside `linux-vdso.so` / `linux-vdso32.so`'s

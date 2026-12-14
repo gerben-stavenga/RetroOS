@@ -2506,8 +2506,7 @@ fn sys_pselect6(
             finish(has_mask);
             return rc as i64;
         }
-        let expired = deadline.is_some_and(|end| kernel_now_ns() >= end);
-        if rc > 0 || expired {
+        if rc > 0 {
             if size != 0 {
                 let ipc = unsafe { core::slice::from_raw_parts(IPC_VA as *const u8, 384) };
                 for idx in 0..3 {
@@ -2519,6 +2518,19 @@ fn sys_pselect6(
             }
             finish(has_mask);
             return rc as i64;
+        }
+        if deadline.is_some_and(|end| kernel_now_ns() >= end) {
+            if size != 0 {
+                let zeros = [0u8; 128];
+                for idx in 0..3 {
+                    if ptrs[idx] != 0 && !copy_to_user(ptrs[idx], &zeros[..size]) {
+                        finish(has_mask);
+                        return -EFAULT;
+                    }
+                }
+            }
+            finish(has_mask);
+            return 0;
         }
         let y = unsafe { linux_os_syscall(SYS_LINUX_YIELD, 1, 0, 0, 0, 0) };
         if y < 0 {

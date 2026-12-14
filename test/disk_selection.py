@@ -54,6 +54,7 @@ def main():
         run('nasm', '-f', 'bin', '-o', probe, source)
         module_tree = work / 'module-tree'
         file(module_tree, 'home/retroos/RETROOS/PROBE.COM', probe.read_bytes())
+        file(module_tree, 'home/retroos/RETROOS/DOS.DLL', (ROOT / 'bazel-bin/lib/dos/DOS.DLL').read_bytes())
         (module_tree / 'bin').mkdir()
         module = image(work, 'module', module_tree, 'ext4')
         # (label, [(format, directories)], selected volume, selected home)

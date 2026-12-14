@@ -1124,7 +1124,7 @@ pub fn exec_pe_into<A: crate::Core>(
     tid: usize,
     data: Vec<u8>,
     path: &[u8],
-    _parent_cwd: &[u8],
+    parent_cwd: &[u8],
     launcher: Option<thread::PersonalityName>,
     parent_env: &[u8],
 ) -> Result<(), i32> {
@@ -1136,7 +1136,14 @@ pub fn exec_pe_into<A: crate::Core>(
         // belongs to the child process, not to DLL/image path resolution.
         crate::kernel::exec::resolve_path(path, b"", &mut b).to_vec()
     };
-    let cwd = dirname(&main_path).to_vec();
+    let cwd = if parent_cwd.is_empty() {
+        dirname(&main_path).to_vec()
+    } else if parent_cwd.get(1) == Some(&b':') {
+        crate::kernel::dos::dos_abs_to_vfs(&crate::kernel::exec::absolute_dos_cwd(parent_cwd))
+            .ok_or(-2)?
+    } else {
+        parent_cwd.to_vec()
+    };
     exec_pe_common(machine, threads, tid, data, &main_path, &cwd, b"", parent_env, false)
 }
 
@@ -1301,6 +1308,17 @@ fn exec_pe_common<A: crate::Core>(
     };
     let current = thread::get_thread(threads, tid).ok_or(8)?;
     thread::init_process_thread(current, entry, stack);
+    if current.kernel.fds[0].is_none() {
+        let cpipe = thread::console_pipe();
+        current.kernel.fds[0] = thread::FdKind::PipeRead(cpipe);
+        crate::kernel::kpipe::add_reader(cpipe);
+    }
+    if current.kernel.fds[1].is_none() {
+        current.kernel.fds[1] = thread::FdKind::ConsoleOut;
+    }
+    if current.kernel.fds[2].is_none() {
+        current.kernel.fds[2] = thread::FdKind::ConsoleOut;
+    }
 
     let mut state = WindowsState::new();
     state.win16_mode = with_dos;
@@ -1351,14 +1369,15 @@ fn exec_pe_common<A: crate::Core>(
     state.modules = modules;
     initialize_process_strings(machine, &mut state, cmdtail)?;
     initialize_environment(machine,&mut state)?;
-    state.on_resume(machine);
     if let Some(ref mut d) = dos {
         d.ldt[..state.ldt.len()].copy_from_slice(&state.ldt);
         for i in 0..state.ldt.len() { d.ldt_alloc[i / 32] |= 1 << (i % 32); }
         d.dfs.init_from_vfs(&guest_windows_path(state.cwd_str()));
         crate::kernel::dos::publish_dfs_to_dll(&d.dll_rw, &d.dfs);
     }
-    current.personality = thread::Personality::Windows(WindowsProcess { state, dos });
+    let mut process = WindowsProcess { state, dos };
+    process.on_resume(machine);
+    current.personality = thread::Personality::Windows(process);
     Ok(())
 }
 

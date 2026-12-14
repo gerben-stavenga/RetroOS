@@ -48,7 +48,11 @@ def main():
                 artifacts.mkdir(parents=True, exist_ok=True)
                 (artifacts / "rat-commander.log").write_text(output)
                 shutil.copyfile(root / "terminal.log", artifacts / "rat-commander-terminal.log")
-                raise AssertionError(f"Timed out waiting for {description}:\n{terminal_text()[-6000:]}")
+                raise AssertionError(
+                    f"Timed out waiting for {description} (rc={process.poll()}):\n"
+                    f"--- terminal ---\n{terminal_text()[-4000:]}\n"
+                    f"--- guest.log ---\n{output[-4000:]}"
+                )
 
             def terminal_text():
                 # The hosted runner sends the terminal to stdout and KLOG to

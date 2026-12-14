@@ -920,7 +920,12 @@ fn handle_event_inner<A: crate::Core>(
                                         regs.err_code = info;
                                         regs.cr2 = fault_cr2;
                                         if vec == 14 {
-                                            KE::PageFault { addr: fault_cr2 }
+                                            if fault_cr2 <= u32::MAX as u64
+                                                && try_vga_fault(machine, dos, regs, fault_cr2 as u32)
+                                            {
+                                                return thread::KernelAction::Done;
+                                            }
+                                            KE::Exception(14)
                                         } else {
                                             KE::Exception(vec)
                                         }

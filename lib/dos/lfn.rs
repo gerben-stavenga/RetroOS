@@ -59,6 +59,87 @@ fn oem_upper(b: u8) -> u8 {
     }
 }
 
+const CP437_HIGH: [u16; 128] = [
+    0x00C7, 0x00FC, 0x00E9, 0x00E2, 0x00E4, 0x00E0, 0x00E5, 0x00E7,
+    0x00EA, 0x00EB, 0x00E8, 0x00EF, 0x00EE, 0x00EC, 0x00C4, 0x00C5,
+    0x00C9, 0x00E6, 0x00C6, 0x00F4, 0x00F6, 0x00F2, 0x00FB, 0x00F9,
+    0x00FF, 0x00D6, 0x00DC, 0x00A2, 0x00A3, 0x00A5, 0x20A7, 0x0192,
+    0x00E1, 0x00ED, 0x00F3, 0x00FA, 0x00F1, 0x00D1, 0x00AA, 0x00BA,
+    0x00BF, 0x2310, 0x00AC, 0x00BD, 0x00BC, 0x00A1, 0x00AB, 0x00BB,
+    0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x2561, 0x2562, 0x2556,
+    0x2555, 0x2563, 0x2551, 0x2557, 0x255D, 0x255C, 0x255B, 0x2510,
+    0x2514, 0x2534, 0x252C, 0x251C, 0x2500, 0x253C, 0x255E, 0x255F,
+    0x255A, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256C, 0x2567,
+    0x2568, 0x2564, 0x2565, 0x2559, 0x2558, 0x2552, 0x2553, 0x256B,
+    0x256A, 0x2518, 0x250C, 0x2588, 0x2584, 0x258C, 0x2590, 0x2580,
+    0x03B1, 0x00DF, 0x0393, 0x03C0, 0x03A3, 0x03C3, 0x00B5, 0x03C4,
+    0x03A6, 0x0398, 0x03A9, 0x03B4, 0x221E, 0x03C6, 0x03B5, 0x2229,
+    0x2261, 0x00B1, 0x2265, 0x2264, 0x2320, 0x2321, 0x00F7, 0x2248,
+    0x00B0, 0x2219, 0x00B7, 0x221A, 0x207F, 0x00B2, 0x25A0, 0x00A0,
+];
+
+/// Convert a CP437 OEM filename component into valid UTF-8 for VFS syscalls.
+fn oem_to_utf8(src: &[u8], out: &mut [u8]) -> Option<usize> {
+    let mut pos = 0usize;
+    for &b in src {
+        if b < 0x80 {
+            if pos >= out.len() {
+                return None;
+            }
+            out[pos] = b;
+            pos += 1;
+        } else {
+            let cp = CP437_HIGH[(b - 0x80) as usize] as u32;
+            let mut tmp = [0u8; 4];
+            let s = char::from_u32(cp)?.encode_utf8(&mut tmp);
+            let sb = s.as_bytes();
+            if pos + sb.len() > out.len() {
+                return None;
+            }
+            out[pos..pos + sb.len()].copy_from_slice(sb);
+            pos += sb.len();
+        }
+    }
+    Some(pos)
+}
+
+/// Convert a UTF-8 VFS filename component into CP437 OEM bytes for DOS matching/output.
+fn utf8_to_oem(src: &[u8], out: &mut [u8]) -> usize {
+    if src.iter().all(|&b| b < 0x80) {
+        let n = src.len().min(out.len());
+        out[..n].copy_from_slice(&src[..n]);
+        return n;
+    }
+    let mut pos = 0usize;
+    let Ok(s) = core::str::from_utf8(src) else {
+        let n = src.len().min(out.len());
+        out[..n].copy_from_slice(&src[..n]);
+        return n;
+    };
+    for ch in s.chars() {
+        if pos >= out.len() {
+            break;
+        }
+        let cp = ch as u32;
+        if cp < 0x80 {
+            out[pos] = cp as u8;
+        } else if cp <= 0xFFFF {
+            let mut mapped = b'_';
+            for (idx, &entry) in CP437_HIGH.iter().enumerate() {
+                if entry == cp as u16 {
+                    mapped = (0x80 + idx) as u8;
+                    break;
+                }
+            }
+            out[pos] = mapped;
+        } else {
+            out[pos] = b'_';
+        }
+        pos += 1;
+    }
+    pos
+}
+
 fn eq_oem_ci(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -312,10 +393,14 @@ fn resolve_lfn_full(input: &[u8], allow_missing_last: bool) -> Result<ResolvedLf
             dir_key_len += 1;
         }
 
+        let mut matched_vfs = [0u8; 256];
+        let mut matched_vfs_len = 0usize;
         let mut matched_name = [0u8; 256];
         let mut matched_len = 0usize;
         let mut matched_alias = [0u8; 12];
         let mut matched_alen = 0usize;
+        let mut name_oem = [0u8; 256];
+        let mut comp_utf8 = [0u8; 512];
         let mut found = false;
         let mut idx = 0u32;
         loop {
@@ -340,10 +425,13 @@ fn resolve_lfn_full(input: &[u8], allow_missing_last: bool) -> Result<ResolvedLf
                 }
                 let name_len = dent_buf[off + 12] as usize;
                 let name = &dent_buf[off + 13..off + 13 + name_len];
-                let alen_cur = format_dos_8_3(name, &mut alias);
-                if eq_oem_ci(name, comp) || eq_oem_ci(&alias[..alen_cur], comp) {
-                    matched_name[..name_len].copy_from_slice(name);
-                    matched_len = name_len;
+                let oem_len = utf8_to_oem(name, &mut name_oem);
+                let alen_cur = format_dos_8_3(&name_oem[..oem_len], &mut alias);
+                if eq_oem_ci(&name_oem[..oem_len], comp) || eq_oem_ci(&alias[..alen_cur], comp) {
+                    matched_vfs[..name_len].copy_from_slice(name);
+                    matched_vfs_len = name_len;
+                    matched_name[..oem_len].copy_from_slice(&name_oem[..oem_len]);
+                    matched_len = oem_len;
                     matched_alias[..alen_cur].copy_from_slice(&alias[..alen_cur]);
                     matched_alen = alen_cur;
                     found = true;
@@ -358,26 +446,39 @@ fn resolve_lfn_full(input: &[u8], allow_missing_last: bool) -> Result<ResolvedLf
             idx += count;
         }
 
-        let (actual_name, actual_len, short_name, short_len) = if found {
-            (&matched_name[..matched_len], matched_len, &matched_alias[..matched_alen], matched_alen)
+        let (vfs_name, actual_name, actual_len, short_name, short_len) = if found {
+            (
+                &matched_vfs[..matched_vfs_len],
+                &matched_name[..matched_len],
+                matched_len,
+                &matched_alias[..matched_alen],
+                matched_alen,
+            )
         } else if is_last && allow_missing_last {
+            let ulen = oem_to_utf8(comp, &mut comp_utf8).ok_or(206u16)?;
             let alen_cur = format_dos_8_3(comp, &mut alias);
             matched_alias[..alen_cur].copy_from_slice(&alias[..alen_cur]);
-            (comp, comp.len(), &matched_alias[..alen_cur], alen_cur)
+            (
+                &comp_utf8[..ulen],
+                comp,
+                comp.len(),
+                &matched_alias[..alen_cur],
+                alen_cur,
+            )
         } else if is_last {
             return Err(2);
         } else {
             return Err(3);
         };
 
-        if parent_len + sep + actual_len >= res.vfs.len() {
+        if parent_len + sep + vfs_name.len() >= res.vfs.len() {
             return Err(206);
         }
         if sep != 0 {
             res.vfs[parent_len] = b'/';
         }
-        res.vfs[parent_len + sep..parent_len + sep + actual_len].copy_from_slice(actual_name);
-        res.vfs_len = parent_len + sep + actual_len;
+        res.vfs[parent_len + sep..parent_len + sep + vfs_name.len()].copy_from_slice(vfs_name);
+        res.vfs_len = parent_len + sep + vfs_name.len();
 
         let lsep = if res.long_len > 3 { 1 } else { 0 };
         if res.long_len + lsep + actual_len >= PATH_MAX {

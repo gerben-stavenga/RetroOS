@@ -33,7 +33,7 @@ pub const PCM_RING_DATA_OFF: usize = 4096;
 /// Ring-3 virtual address where `DOS.DLL` maps its negotiated shared PCM ring.
 pub const DOS_PCM_RING_VA: u32 = 0xBFE0_0000;
 /// Ring-3 virtual address where `DOS.DLL` maps the read-only boot GM MIDI ROM.
-pub const DOS_MIDI_ROM_VA: u32 = 0xBF10_0000;
+pub const DOS_MIDI_ROM_VA: u32 = 0xBF40_0000;
 /// Set VBE mode request (or legacy mode number) `a2`.
 pub const DISPLAY_SET_MODE: u32 = 0;
 /// Map 64 KiB bank `a2` at the A000h window.
@@ -133,6 +133,7 @@ pub struct DosDllData {
     pub has_exec_parent: u8,
     pub dpmi_active: u8,
     pub dpmi_client_use32: u8,
+    pub keyboard_layout: u8,
     pub video_static_info: u32,
     pub vbe_mode_list: u32,
     pub vbe_window_ptr: u32,

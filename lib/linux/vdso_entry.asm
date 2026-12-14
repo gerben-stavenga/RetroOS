@@ -32,6 +32,7 @@ linux_trap_ctx:
     resb 192
 
 section .text
+extern __linux_rt_stack_bottom
 extern __linux_rt_stack_top
 extern linux_dispatch64
 extern linux_deliver_events
@@ -256,9 +257,18 @@ linux_syscall64_entry:
     mov rcx, [rsp + 80]         ; low 32 = tid, high 32 = pid
     mov [rdi + 184], rcx
     ; Switch to __linux_rt_stack_top so deliver_frame writing rt_sigframe below
-    ; user_rsp - 128 never overlaps our own Ring-3 call stack.
+    ; user_rsp - 128 never overlaps our own Ring-3 call stack, unless we are
+    ; already executing on the private vDSO runtime stack.
     mov rbx, rsp
+    lea rax, [__linux_rt_stack_bottom]
+    cmp rsp, rax
+    jb .switch_rt_stack
+    lea rax, [__linux_rt_stack_top]
+    cmp rsp, rax
+    jbe .on_rt_stack
+.switch_rt_stack:
     lea rsp, [__linux_rt_stack_top]
+.on_rt_stack:
     call linux_deliver_events
     mov rsp, rbx
     lea rdi, [linux_trap_ctx]

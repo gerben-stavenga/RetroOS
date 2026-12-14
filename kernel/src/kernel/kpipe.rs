@@ -23,6 +23,7 @@ struct KernelPipe {
     nonblocking: [bool; 2],
     readers: u16,
     writers: u16,
+    read_sequence: u64,
 }
 
 impl KernelPipe {
@@ -33,6 +34,7 @@ impl KernelPipe {
             nonblocking: [false; 2],
             readers: 0,
             writers: 0,
+            read_sequence: 0,
         }
     }
 
@@ -58,6 +60,7 @@ pub fn alloc() -> Option<u8> {
                 nonblocking: [false; 2],
                 readers: 1,
                 writers: 1,
+                read_sequence: 0,
             };
             return Some(i as u8);
         }
@@ -93,6 +96,7 @@ pub fn write(idx: u8, data: &[u8]) -> i32 {
     }
     if p.buffer.try_reserve(data.len()).is_err() { return -12; }
     p.buffer.extend(data.iter().copied().map(u16::from));
+    p.read_sequence = p.read_sequence.wrapping_add(1);
     count
 }
 
@@ -157,7 +161,15 @@ pub fn close_writer(idx: u8) {
 pub fn write_eof(idx: u8) {
     let mut pipes = PIPES.lock();
     let pipe = &mut pipes[idx as usize];
-    if pipe.buffer.try_reserve(1).is_ok() { pipe.buffer.push_back(256); }
+    if pipe.buffer.try_reserve(1).is_ok() {
+        pipe.buffer.push_back(256);
+        pipe.read_sequence = pipe.read_sequence.wrapping_add(1);
+    }
+}
+
+/// Monotonic write/EOF counter for edge-triggered epoll (`EPOLLET`) on pipes.
+pub fn read_sequence(idx: u8) -> u64 {
+    PIPES.lock()[idx as usize].read_sequence
 }
 
 /// None means blocked; Some(0) means EOF (or a zero-length read).

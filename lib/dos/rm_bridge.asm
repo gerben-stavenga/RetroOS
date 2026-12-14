@@ -40,16 +40,11 @@ rm_toggle_vm86:
     ret
 
 rm_raw_pm_to_rm:
-    push ds
-    push eax
+    ror eax, 16
     mov ax, LOW_MEM_SEL
     mov ds, ax
     mov word ptr ds:[DPMI_RAW_PM_SS], ss
     mov dword ptr ds:[DPMI_RAW_PM_ESP], esp
-    pop eax
-    pop ds
-    ror eax, 16
-    mov ax, LOW_MEM_SEL
     mov ss, ax
     mov esp, DPMI_TOGGLE_STACK_TOP
     ror eax, 16
