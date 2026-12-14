@@ -1192,7 +1192,7 @@ fn raw_os_syscall5(nr: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32) -> i32 
 #[inline(never)]
 fn ipc_os_syscall(nr: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32) -> i32 {
     const IPC_CAP: usize = arch_abi::PAGE_SIZE;
-    let ipc = arch_abi::landing::IPC_VA as usize as *mut u8;
+    let ipc = dos_abi::IPC_VA as usize as *mut u8;
     match nr {
         SYS_READ => {
             if a3 == 0 {
@@ -2818,7 +2818,7 @@ fn handle_dos_int21(
                 *flags |= EFLAGS_CF;
             } else {
                 let len = (n as usize).min(512);
-                let ipc = arch_abi::landing::IPC_VA as usize as *const u8;
+                let ipc = dos_abi::IPC_VA as usize as *const u8;
                 let slice = unsafe { core::slice::from_raw_parts(ipc, len) };
                 dfs::write_guest_bytes(is_vm86, use32, *es, *edi, slice);
                 *ecx = (*ecx & !0xFFFF) | (len as u32);

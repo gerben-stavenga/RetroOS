@@ -521,6 +521,8 @@ pub const DOS_VOODOO_RAM_VA: u32 = 0xBE00_0000;
 pub const VGA_USER_VRAM_BASE: u32 = 0xBFF0_0000;
 pub const VGA_USER_REGS_BASE: u32 = 0xBFF4_0000;
 pub const DOS_RUNTIME_VA: u32 = 0xBFF4_1000;
+/// 4 KiB kernel↔user syscall IPC scratch page (owned by kernel, not arch).
+pub const IPC_VA: u32 = 0xBFFF_8000;
 
 /// 4 KiB Bidirectional shared channel between Ring 1 and Ring 3 (`DOS.DLL`).
 /// Holds all live Ring-1 ↔ Ring-3 flags, fallback clock, and the hardware

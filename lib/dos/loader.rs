@@ -819,7 +819,7 @@ pub(crate) fn exec_int21_4b(
         let pid = os_syscall3(SYS_FORK, 0, 0, 0);
         if pid == 0 {
             let ipc = unsafe {
-                core::slice::from_raw_parts_mut(arch_abi::landing::IPC_VA as usize as *mut u8, 4096)
+                core::slice::from_raw_parts_mut(dos_abi::IPC_VA as usize as *mut u8, 4096)
             };
             ipc[0..2].copy_from_slice(&(vfs_len as u16).to_le_bytes());
             ipc[2..4].copy_from_slice(&(copy_len as u16).to_le_bytes());
@@ -840,7 +840,7 @@ pub(crate) fn exec_int21_4b(
         if pid > 0 {
             let _ = os_syscall3(SYS_WAITPID, pid as u32, 0, 0);
             let ipc = unsafe {
-                core::slice::from_raw_parts(arch_abi::landing::IPC_VA as usize as *const u8, 4)
+                core::slice::from_raw_parts(dos_abi::IPC_VA as usize as *const u8, 4)
             };
             let status = u32::from_le_bytes([ipc[0], ipc[1], ipc[2], ipc[3]]);
             crate::irq::dos_runtime().last_child_status = status as u16;
@@ -1065,7 +1065,7 @@ pub(crate) fn exec_int21_4b(
             let _ = os_syscall3(SYS_MUNMAP, DOS_BOOT_IMAGE_BASE, map_len, 0);
             let _ = os_syscall3(SYS_WAITPID, pid as u32, 0, 0);
             let ipc = unsafe {
-                core::slice::from_raw_parts(arch_abi::landing::IPC_VA as usize as *const u8, 4)
+                core::slice::from_raw_parts(dos_abi::IPC_VA as usize as *const u8, 4)
             };
             let status = u32::from_le_bytes([ipc[0], ipc[1], ipc[2], ipc[3]]);
             if status & TSR_CONTINUED_BIT != 0 {

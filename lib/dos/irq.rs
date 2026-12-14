@@ -1260,7 +1260,7 @@ pub(crate) extern "C" fn user_irq_dispatch(op: u32, arg: u32) -> ! {
     let ctx = unsafe {
         let p = &raw mut IRQ_CTX_DATA;
         core::ptr::copy_nonoverlapping(
-            arch_abi::landing::IPC_VA as usize as *const u8,
+            dos_abi::IPC_VA as usize as *const u8,
             p.cast::<u8>(),
             core::mem::size_of::<Regs>(),
         );

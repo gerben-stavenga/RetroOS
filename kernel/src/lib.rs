@@ -86,6 +86,9 @@ impl KernelEvent {
             arch_abi::KernelEvent::Irq => Self::Irq,
             arch_abi::KernelEvent::Syscall if regs.int_num == 3 => Self::SoftInt(3),
             arch_abi::KernelEvent::Syscall => Self::Syscall,
+            arch_abi::KernelEvent::Exception(14) => Self::PageFault { addr: regs.cr2 },
+            arch_abi::KernelEvent::Exception(13) if regs.mode() != arch_abi::UserMode::Mode64 => Self::Fault,
+            arch_abi::KernelEvent::Exception(v) => Self::Exception(v),
         }
     }
 }

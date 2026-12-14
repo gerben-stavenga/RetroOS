@@ -153,7 +153,7 @@ impl VoodooState {
         if rc != 0 {
             return false;
         }
-        let ipc = unsafe { core::slice::from_raw_parts(arch_abi::landing::IPC_VA as usize as *const u8, 8) };
+        let ipc = unsafe { core::slice::from_raw_parts(dos_abi::IPC_VA as usize as *const u8, 8) };
         let bpp = ipc[0];
         if bpp == 2 || bpp == 3 || bpp == 4 {
             self.dac = Dac {

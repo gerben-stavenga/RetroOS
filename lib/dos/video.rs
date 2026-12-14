@@ -1403,7 +1403,7 @@ fn native_vbe_modes() -> &'static [dos_abi::VbeModeDesc] {
     let data = dos_data();
     let cap = data.native_vbe_modes.len();
     let desc_size = core::mem::size_of::<dos_abi::VbeModeDesc>();
-    let ipc = arch_abi::landing::IPC_VA as usize as *const u8;
+    let ipc = dos_abi::IPC_VA as usize as *const u8;
     let mut total = 0usize;
     while total < cap {
         let rc = display_call(dos_abi::DISPLAY_QUERY_MODES, total as u32, 0, 0);

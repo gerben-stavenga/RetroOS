@@ -11,9 +11,11 @@ pub use arch::{Core, X86, Memory, Vcpu};
 pub mod page_entry;
 pub mod mapping;
 pub mod landing;
+pub mod trap_config;
 pub mod profile;
 pub mod backend;
 pub use mapping::{MappingError, MappingFailure, UserPage};
+pub use trap_config::{TrapFrame32, UserTrapConfig};
 pub use profile::{Diagnostics, ExecutionProfile, ExecutionProfileStage};
 use backend::page_supply_core;
 
@@ -64,6 +66,10 @@ pub const MAX_BOOT_MODULES: usize = 4;
 pub const USER_CS: u16 = 0x20 | 3; // Ring 3
 pub const USER_DS: u16 = 0x28 | 3; // Ring 3
 pub const USER_CS64: u16 = 0x30 | 3; // Ring 3
+/// Ring-3 GDT code selector (`GDT[19]`, `DPL=3`, 32-bit Execute/Read) whose
+/// base is `UserTrapConfig::softint_base` for direct `INT v` delivery
+/// (`LANDING_CS : (v * 8)`). Not-present (`P = 0`) when unset.
+pub const LANDING_CS: u16 = 0x98 | 3; // Ring 3
 
 /// LDT slot and Ring-3 selector (`TI=1, RPL=3`) targeted by the global 32-bit
 /// IDT's Ring-3 trap gates for software interrupts `0x14..0xDF` (`v * 8`).
