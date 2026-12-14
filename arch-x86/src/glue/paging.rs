@@ -3,29 +3,23 @@
 #[path = "bootstrap.rs"]
 mod bootstrap;
 use bootstrap::*;
+pub use bootstrap::{finish_setup_paging, init_secondary, map_boot_mmio, read_boot_physical, setup_long_mode_tables};
+pub(crate) use bootstrap::enable_paging;
 
 #[path = "../boot/paging.rs"]
 mod boot;
 pub use boot::*;
 
-use core::cell::{Cell, UnsafeCell};
+use core::cell::UnsafeCell;
 use core::ops::{Index, IndexMut};
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicUsize, Ordering};
 
-pub use arch_abi::{FB_WINDOW_BASE, FB_WINDOW_END, LOW_MEM_BASE, PAGE_SIZE, RawPage};
-
-pub use crate::paging::CpuPaging;
-pub(crate) use crate::paging::{CoreCpuMode as CpuMode, Entry, Entry32, Entry64, flags};
-
-// =============================================================================
-// 1. Constants, types & global / per-CPU state
-// =============================================================================
-
-pub(crate) const PAGE_TABLE_BASE: usize = 0xC000_0000;
-pub const KERNEL_BASE: usize = 0xC0B0_0000;
-pub const HEAP_END: usize = arch_abi::DEVICE_WINDOW_BASE;
-pub(crate) const BOOT_IDENTITY_END: usize = 4 * 1024 * 1024;
-pub(crate) const NUM_PAGES: usize = 1 << 20;
+pub use crate::x86_defs::{
+    CpuPaging, FB_WINDOW_BASE, FB_WINDOW_END, HEAP_END, KERNEL_BASE, LOW_MEM_BASE, PAGE_SIZE, RawPage,
+};
+pub(crate) use crate::x86_defs::{
+    BOOT_IDENTITY_END, CpuMode, Entries, EntriesMut, Entry, Entry32, Entry64, NUM_PAGES, PAGE_TABLE_BASE, flags,
+};
 
 #[derive(Clone)]
 #[repr(transparent)]
@@ -92,19 +86,11 @@ static ROOT: UnsafeCell<RawPage> = UnsafeCell::new(RawPage([0; PAGE_SIZE]));
 pub(crate) static PML4: UnsafeCell<PageTable64> = UnsafeCell::new(PageTable64::new(RawPage([0; PAGE_SIZE])));
 #[thread_local]
 pub(crate) static TEMP_PAGE: UnsafeCell<RawPage> = UnsafeCell::new(RawPage([0; PAGE_SIZE]));
-#[thread_local]
-static PAGING_DEPTH: Cell<u32> = const { Cell::new(0) };
 
 #[inline] pub fn cpu() -> CpuPaging {
     unsafe { (*crate::glue::core_ptr()).paging }
 }
 
-// Preserve the public paging surface for the metal kernel and KVM proxy.
-pub use crate::live_paging::{
-    flush_tlb, kernel_page_resident, map_heap_page_boot, map_kernel_foreign_range,
-    map_kernel_page, physical_page, prepare_kernel_mapping, refresh_kernel_mappings,
-    unmap_kernel_image_pages, verify_local_root,
-};
 use crate::live_paging::{
     PagingGuard, current_root_phys, flush_tlb_for, kernel_leaf, physical_page_in,
     publish_kernel_root, write_entry, write_kernel,
@@ -137,35 +123,81 @@ pub(crate) fn linked_root() -> u64 {
     unsafe { (linked as *const u64).read_volatile() }
 }
 
-// Boot and standalone callers. During trap dispatch the caller already
-// owns these borrows and must use the explicit-state functions instead.
-pub(crate) fn with_current<R>(f: impl FnOnce(&CpuPaging, Entries<'_>) -> R) -> R {
-    let cpu = unsafe { &(*crate::glue::core_ptr()).paging };
-    f(cpu, unsafe { entries(cpu.is_pae()) })
+// Boot and standalone entrypoints: borrow CPU-local state once in glue and
+// dispatch into explicit-state safe functions in `crate::live_paging`.
+fn with_current<R>(f: impl FnOnce(&crate::core_state::CoreState, Entries<'_>) -> R) -> R {
+    let core = unsafe { &*crate::glue::core_ptr() };
+    f(core, unsafe { entries(core.paging.is_pae()) })
 }
 
-pub(crate) fn with_current_mut<R>(
-    f: impl FnOnce(&mut crate::core_state::CoreState, EntriesMut<'_>) -> R,
-) -> R {
+pub(crate) fn with_current_mut<R>(f: impl FnOnce(&mut crate::core_state::CoreState, EntriesMut<'_>) -> R) -> R {
     let core = unsafe { &mut *crate::glue::core_ptr() };
     let entries = unsafe { entries_mut(core.paging.is_pae()) };
     f(core, entries)
+}
+
+pub fn refresh_kernel_mappings() {
+    with_current_mut(|c, t| match t {
+        EntriesMut::E32(e) => crate::live_paging::refresh_kernel_mappings_for(&mut c.paging, e),
+        EntriesMut::E64(e) => crate::live_paging::refresh_kernel_mappings_for(&mut c.paging, e),
+    })
+}
+pub fn physical_page(vaddr: usize) -> u64 {
+    with_current(|_, t| match t {
+        Entries::E32(e) => physical_page_in(e, vaddr),
+        Entries::E64(e) => physical_page_in(e, vaddr),
+    })
+}
+pub fn flush_tlb() {
+    with_current_mut(|c, t| match t {
+        EntriesMut::E32(e) => flush_tlb_for(&mut c.paging, e),
+        EntriesMut::E64(e) => flush_tlb_for(&mut c.paging, e),
+    })
+}
+pub fn map_heap_page_boot(address: usize, frame: u64, table: u64) -> bool {
+    with_current_mut(|c, t| match t {
+        EntriesMut::E32(e) => crate::live_paging::map_heap_page(c, e, address, frame, table),
+        EntriesMut::E64(e) => crate::live_paging::map_heap_page(c, e, address, frame, table),
+    })
+}
+pub fn map_kernel_page(vpage: usize, ppage: u64, mode: arch_abi::KernelMapMode) {
+    with_current_mut(|c, t| match t {
+        EntriesMut::E32(e) => crate::live_paging::map_kernel_physical(c, e, vpage, 1, ppage, mode),
+        EntriesMut::E64(e) => crate::live_paging::map_kernel_physical(c, e, vpage, 1, ppage, mode),
+    })
+}
+pub fn prepare_kernel_mapping(vpage_start: usize, count: usize, table: u64) -> bool {
+    with_current_mut(|c, t| match t {
+        EntriesMut::E32(e) => crate::live_paging::prepare_kernel_mapping_in(c, e, vpage_start, count, table),
+        EntriesMut::E64(e) => crate::live_paging::prepare_kernel_mapping_in(c, e, vpage_start, count, table),
+    })
+}
+pub fn map_kernel_foreign_range(vpage_start: usize, ppage_start: u64, count: usize) -> bool {
+    with_current_mut(|c, t| match t {
+        EntriesMut::E32(e) => crate::live_paging::map_kernel_foreign_range_in(c, e, vpage_start, ppage_start, count),
+        EntriesMut::E64(e) => crate::live_paging::map_kernel_foreign_range_in(c, e, vpage_start, ppage_start, count),
+    })
+}
+pub fn unmap_kernel_image_pages(vaddr: usize, count: usize) {
+    with_current_mut(|c, t| match t {
+        EntriesMut::E32(e) => crate::live_paging::unmap_kernel_image_pages_for(c, e, vaddr, count),
+        EntriesMut::E64(e) => crate::live_paging::unmap_kernel_image_pages_for(c, e, vaddr, count),
+    })
+}
+pub fn kernel_page_resident(address: usize) -> bool {
+    with_current(|_, t| match t {
+        Entries::E32(e) => crate::live_paging::kernel_page_resident_in(e, address),
+        Entries::E64(e) => crate::live_paging::kernel_page_resident_in(e, address),
+    })
+}
+pub fn verify_local_root() -> (u64, Option<u64>) {
+    with_current(crate::live_paging::verify_local_root_in)
 }
 
 pub(crate) fn set_kernel_phys(phys: usize) { KERNEL_PHYS_VALUE.store(phys, Ordering::Release); }
 #[inline] pub(crate) fn kernel_phys() -> usize { KERNEL_PHYS_VALUE.load(Ordering::Acquire) }
 pub fn heap_base() -> usize { crate::boot_mem::end() }
 pub fn heap_end() -> usize { HEAP_LIMIT.load(Ordering::Acquire) }
-
-pub(crate) enum Entries<'a> {
-    E32(&'a [Entry32; NUM_PAGES]),
-    E64(&'a [Entry64; NUM_PAGES]),
-}
-
-pub(crate) enum EntriesMut<'a> {
-    E32(&'a mut [Entry32; NUM_PAGES]),
-    E64(&'a mut [Entry64; NUM_PAGES]),
-}
 
 #[inline]
 pub(crate) unsafe fn entries<'a>(pae: bool) -> Entries<'a> {
@@ -245,5 +277,3 @@ pub(crate) fn swap_live(slot: &mut Entry64, value: u64) -> u64 {
 
 pub(crate) fn pml4_address() -> usize { PML4.get() as usize }
 pub(crate) fn temp_address() -> usize { TEMP_PAGE.get() as usize }
-pub(crate) fn lock_depth() -> u32 { PAGING_DEPTH.get() }
-pub(crate) fn set_lock_depth(depth: u32) { PAGING_DEPTH.set(depth); }

@@ -32,6 +32,7 @@ mod pf;
 pub mod ring1;
 mod segments;
 mod trap;
+mod x86_defs;
 
 pub use boot::{boot_mem, init_bsp};
 pub(crate) use glue::entry;

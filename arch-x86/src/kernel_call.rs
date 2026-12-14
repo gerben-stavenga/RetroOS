@@ -124,7 +124,7 @@ pub(crate) fn arch_dispatch<E: paging::Entry>(
                 // Also write FS_BASE MSR so 32-bit compat mode picks up the
                 // correct hidden base (the 32-bit iret path doesn't touch the MSR).
                 // CPUs without long mode have no FS_BASE MSR; the GDT suffices.
-                if crate::x86::cpu_capabilities().long_mode() {
+                if core.caps().long_mode() {
                     hw.write_msr(0xC000_0100, base as u64);
                 }
             }

@@ -2,7 +2,8 @@
 #![forbid(unsafe_code)]
 
 use crate::call::{CallOutcome, KernelCall};
-use crate::glue::descriptors;
+use crate::descriptors::RING1_CS;
+use crate::x86_defs::ESPFIX_SS;
 use crate::kernel_call::arch_dispatch;
 use crate::live_paging::{self as paging, NUM_PAGES};
 use crate::mapping::{load_user_vcpu_in, store_user_vcpu_in, write_fault_context, write_user_bytes};
@@ -56,7 +57,7 @@ pub(crate) fn dispatch<E: paging::Entry>(
                     load_guest(core.ring1_regs.rdx, regs);
                     let f = &regs.frame;
                     let espfix =
-                        f.cs == u64::from(descriptors::RING1_CS) && f.ss == u64::from(descriptors::ESPFIX_SS);
+                        f.cs == u64::from(RING1_CS) && f.ss == u64::from(ESPFIX_SS);
                     if !espfix && crate::descriptors::guest_exit_core(f.cs, f.rflags, false).is_none() {
                         lib::compact_panic!("EXECUTE of a non-guest frame: cs {:#x} rflags {:#x}", f.cs, f.rflags);
                     }
@@ -305,7 +306,7 @@ fn isr_handler_ring1<E: paging::Entry>(
     entries: &mut [E; paging::NUM_PAGES],
     regs: &mut Regs,
 ) {
-    match trap::route_ring1_trap(regs.int_num, regs.frame.ss as u16, descriptors::ESPFIX_SS) {
+    match trap::route_ring1_trap(regs.int_num, regs.frame.ss as u16, ESPFIX_SS) {
         Ring1TrapAction::EspfixGuestFault(v) => {
             let slot = crate::entry::espfix_slot();
             lib::compact_println!(

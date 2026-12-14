@@ -5,6 +5,8 @@ use core::arch::asm;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 pub use crate::cpu::*;
+pub use crate::x86_defs::{FxState, cr0, efer};
+pub(crate) use crate::x86_defs::{EFER_MSR, IA32_PAT_MSR, cr4};
 
 static CAPABILITIES_READY: AtomicBool = AtomicBool::new(false);
 static CPU_CAPABILITIES: core::cell::SyncUnsafeCell<Option<CpuCapabilities>> =
@@ -21,23 +23,16 @@ pub fn cpu_capabilities() -> &'static CpuCapabilities {
 /// The BSP must call once, before starting APs. Each AP calls during its startup.
 pub unsafe fn init_cpu_capabilities(bsp: bool) {
     let (detected, apic_id) = crate::cpu::detect(bsp);
-    unsafe { (*crate::glue::core_ptr()).apic_id = apic_id; }
+    unsafe {
+        let core = &mut *crate::glue::core_ptr();
+        core.caps = Some(detected);
+        core.apic_id = apic_id;
+    }
     if bsp {
         assert!(!CAPABILITIES_READY.load(Ordering::Relaxed), "CPU capabilities already initialized");
         unsafe { *CPU_CAPABILITIES.get() = Some(detected); }
         CAPABILITIES_READY.store(true, Ordering::Release);
     }
-}
-
-/// FPU/SSE state save area.
-/// 512 bytes, 16-byte aligned (required by FXSAVE; FSAVE only uses 108
-/// bytes but fits fine).
-#[repr(C, align(16))]
-#[derive(Clone, Copy)]
-pub struct FxState(pub [u8; 512]);
-
-impl Default for FxState {
-    fn default() -> Self { Self::zeroed() }
 }
 
 unsafe extern "C" {
@@ -46,8 +41,6 @@ unsafe extern "C" {
 }
 
 impl FxState {
-    pub const fn zeroed() -> Self { Self([0; 512]) }
-
     pub(crate) fn save_wide(&mut self) { unsafe { save_fx_long_mode(self); } }
     pub(crate) fn restore_wide(&self) { unsafe { restore_fx_long_mode(self); } }
     pub(crate) fn fxsave(&mut self) { unsafe { asm!("fxsave [{}]", in(reg) self as *mut _ as *mut u8, options(nostack)); } }
@@ -175,7 +168,6 @@ pub(crate) fn wbinvd() {
 }
 
 /// IA32_PAT MSR (Page Attribute Table).
-pub(crate) const IA32_PAT_MSR: u32 = 0x277;
 
 /// Invalidate TLB entry for specific address
 #[inline]
@@ -275,14 +267,6 @@ pub(crate) fn raw_cpuid(leaf: u32, subleaf: u32) -> (u32, u32, u32, u32) {
 /// IDs may be sparse; this is neither a dense core index nor a BSP indicator.
 pub fn current_apic_id() -> Option<u32> {
     unsafe { (*crate::glue::core_ptr()).apic_id }
-}
-
-/// CR4 flags
-pub(crate) mod cr4 {
-    pub const VME: u32 = 1 << 0;   // Virtual 8086 Mode Extensions
-    pub const PAE: u32 = 1 << 5;   // Physical Address Extension
-    pub const OSFXSR: u32 = 1 << 9;  // OS support for FXSAVE/FXRSTOR
-    pub const OSXMMEXCPT: u32 = 1 << 10; // OS support for unmasked SIMD exceptions
 }
 
 /// Read byte from I/O port
@@ -493,32 +477,6 @@ pub(crate) struct GdtPtr {
 pub(crate) struct IdtPtr {
     pub limit: u16,
     pub base: u32,
-}
-
-/// CR0 flags
-pub mod cr0 {
-    pub const PE: u32 = 1 << 0;  // Protected Mode Enable
-    pub const MP: u32 = 1 << 1;  // Monitor Co-Processor
-    pub const EM: u32 = 1 << 2;  // Emulation
-    pub const TS: u32 = 1 << 3;  // Task Switched
-    pub const ET: u32 = 1 << 4;  // Extension Type
-    pub const NE: u32 = 1 << 5;  // Numeric Error
-    pub const WP: u32 = 1 << 16; // Write Protect
-    pub const AM: u32 = 1 << 18; // Alignment Mask
-    pub const NW: u32 = 1 << 29; // Not Write-through
-    pub const CD: u32 = 1 << 30; // Cache Disable
-    pub const PG: u32 = 1 << 31; // Paging
-}
-
-/// EFER MSR (Extended Feature Enable Register)
-pub(crate) const EFER_MSR: u32 = 0xC0000080;
-
-/// EFER flags
-pub mod efer {
-    pub const SCE: u64 = 1 << 0;   // System Call Extensions
-    pub const LME: u64 = 1 << 8;   // Long Mode Enable
-    pub const LMA: u64 = 1 << 10;  // Long Mode Active (read-only)
-    pub const NXE: u64 = 1 << 11;  // No-Execute Enable
 }
 
 /// Read Model Specific Register

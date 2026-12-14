@@ -8,7 +8,7 @@ use arch_abi::USER_CS;
 
 /// Boot assembly patches the TLS base before enabling paging.
 pub const fn boot_gdt(kernel_phys: usize) -> [hw::GdtEntry; GDT_ENTRIES] {
-    let base = (kernel_phys as u32).wrapping_sub(crate::glue::paging::KERNEL_BASE as u32);
+    let base = (kernel_phys as u32).wrapping_sub(crate::x86_defs::KERNEL_BASE as u32);
     let mut gdt = [hw::GdtEntry(0); GDT_ENTRIES];
     gdt[1] = hw::GdtEntry(gdt_segment32(true, 0, base));
     gdt[2] = hw::GdtEntry(gdt_segment32(false, 0, base));
@@ -135,7 +135,7 @@ pub fn seg_is_32(sel: u16) -> bool {
 /// Preserve the caller's interrupt state across the entire transition.
 ///
 /// Safety: Requires trampoline copied to 0xF000 and identity-mapped.
-pub(crate) fn toggle_mode(cpu: &mut crate::glue::paging::CpuPaging, new_cr3: u32) {
+pub(crate) fn toggle_mode(cpu: &mut crate::x86_defs::CpuPaging, new_cr3: u32) {
     let restore_if = x86::interrupts_enabled();
     x86::cli();
     hw::switch_mode(new_cr3);

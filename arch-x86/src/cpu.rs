@@ -1,7 +1,7 @@
 //! CPU discovery, mode-dependent register access and power management.
 #![forbid(unsafe_code)]
-use crate::glue::paging::{CpuMode, CpuPaging};
-use crate::x86::{self, FxState, cli, hlt, inl, outl, outw, raw_cpuid};
+use crate::x86::{self, cli, hlt, inl, outl, outw, raw_cpuid};
+use crate::x86_defs::{CpuMode, CpuPaging, FxState};
 
 /// Architectural capabilities shared by all cores. Published once by the BSP.
 #[derive(Clone, Copy)]

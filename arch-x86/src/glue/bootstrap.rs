@@ -26,42 +26,79 @@ unsafe fn allocate_kernel_pages(layout: core::alloc::Layout) {
     KERNEL_PAGES.store(memory.cast(), Ordering::Release);
 }
 
-// Only the BSP allocates these pages. The root, scratch and zeroed
-// shared tables are distinct, and no references escape the callback.
-macro_rules! bootstrap {
-    ($name:ident, $table:ty, $pages:ty) => {
-        pub(super) fn $name(f: impl FnOnce(&mut CpuPaging, &mut $table, &mut $table, &mut $pages)) {
-            unsafe {
-                allocate_kernel_pages(core::alloc::Layout::new::<$pages>());
-                f(
-                    &mut (*crate::glue::core_ptr()).paging,
-                    &mut *ROOT.get().cast(),
-                    &mut *crate::SCRATCH.get().cast(),
-                    &mut *KERNEL_PAGES.load(Ordering::Acquire).cast(),
-                );
-            }
+// Only the BSP allocates these pages. The root, scratch and zeroed shared tables
+// are distinct, and no references escape `enable_legacy` / `enable_pae`.
+pub(crate) fn enable_paging(kernel_phys: usize, kernel_pages: usize) {
+    assert_eq!(crate::current_core_id(), 0);
+    boot::check_boot_kernel_pages(kernel_pages);
+    unsafe {
+        let cpu = &mut (*crate::glue::core_ptr()).paging;
+        if !crate::x86::cpu_capabilities().pae() {
+            allocate_kernel_pages(core::alloc::Layout::new::<LegacyPages>());
+            boot::enable_legacy(
+                cpu,
+                &mut *ROOT.get().cast(),
+                &mut *crate::SCRATCH.get().cast(),
+                &mut *KERNEL_PAGES.load(Ordering::Acquire).cast(),
+                kernel_phys,
+                kernel_pages,
+            );
+        } else {
+            allocate_kernel_pages(core::alloc::Layout::new::<PaePages>());
+            boot::enable_pae(
+                cpu,
+                &mut *ROOT.get().cast(),
+                &mut *crate::SCRATCH.get().cast(),
+                &mut *KERNEL_PAGES.load(Ordering::Acquire).cast(),
+                kernel_phys,
+                kernel_pages,
+            );
         }
-    };
+    }
 }
 
-bootstrap!(bootstrap_legacy, PageTable32, LegacyPages);
-bootstrap!(bootstrap_pae, PageTable64, PaePages);
-
-pub(super) enum Secondary<'a> {
-    Legacy(&'a [Entry32; NUM_PAGES], &'a mut PageTable32),
-    Pae(&'a [Entry64; NUM_PAGES], &'a mut PageTable64),
-}
-
-pub(super) fn with_secondary(pae: bool, f: impl FnOnce(&mut CpuPaging, Secondary<'_>)) {
-    // At AP entry the recursive map still names the BSP root. ROOT is the
-    // private AP destination and becomes active only at the final CR3 load.
+/// Adopt private paging state after the AP trampoline enabled the BSP's root.
+/// At AP entry the recursive map still names the BSP root; ROOT becomes active at CR3 load.
+pub fn init_secondary() {
+    let pae = crate::x86::read_cr4() & crate::x86_defs::cr4::PAE != 0;
     unsafe {
         let cpu = &mut (*crate::glue::core_ptr()).paging;
         match entries(pae) {
-            Entries::E32(e) => f(cpu, Secondary::Legacy(e, &mut *ROOT.get().cast())),
-            Entries::E64(e) => f(cpu, Secondary::Pae(e, &mut *ROOT.get().cast())),
+            Entries::E32(e) => boot::init_secondary_legacy(cpu, e, &mut *ROOT.get().cast()),
+            Entries::E64(e) => boot::init_secondary_pae(cpu, e, &mut *ROOT.get().cast()),
         }
     }
+}
+
+pub fn setup_long_mode_tables() {
+    with_current_mut(|core, tables| {
+        if let EntriesMut::E64(e) = tables {
+            boot::setup_long_mode_tables_for(&mut core.paging, e);
+        }
+    });
+}
+
+pub fn finish_setup_paging() {
+    with_current_mut(boot::finish_setup_paging_for);
+    HEAP_LIMIT_FROZEN.store(true, Ordering::Release);
+}
+
+pub fn read_boot_physical(physical: u64, out: &mut [u8]) -> bool {
+    with_current_mut(|_, tables| match tables {
+        EntriesMut::E32(e) => boot::read_boot_physical_in(e, physical, out),
+        EntriesMut::E64(e) => boot::read_boot_physical_in(e, physical, out),
+    })
+}
+
+pub fn map_boot_mmio(va: usize, phys: u64) -> bool {
+    let mapped = with_current_mut(|core, tables| match tables {
+        EntriesMut::E32(e) => boot::map_boot_mmio_in(&mut core.paging, e, va, phys),
+        EntriesMut::E64(e) => boot::map_boot_mmio_in(&mut core.paging, e, va, phys),
+    });
+    if mapped {
+        flush_tlb();
+    }
+    mapped
 }
 
 pub(super) fn publish_initial_root<E: Entry>(local: &mut RawPage) {
