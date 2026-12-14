@@ -32,11 +32,11 @@
 -/
 
 import Aeneas
-import X86.PagingCore
+import X86.ArchX86Core
 import X86.Proofs
 import ArchAbi.Headline
 
-open Aeneas Aeneas.Std Result paging_core
+open Aeneas Aeneas.Std Result arch_x86_core arch_x86_core.paging
 
 namespace X86.KernelHalf
 
@@ -89,14 +89,14 @@ theorem recursive_slot_e64 (levels : Std.Usize) (h : levels.val = 3 ∨ levels.v
 /-- A leaf write is the requested kernel page, and the entry is `raw` with
     `USER` cleared. It exists exactly for kernel leaves `[0xC0A00, 2^20)`. -/
 theorem kernel_leaf_e32_spec (vpage : Std.Usize) (raw : Std.U64) :
-    kernel_leaf Entry32.Insts.Paging_coreEntry vpage raw ⦃ r =>
+    kernel_leaf Entry32.Insts.Arch_x86_corePagingEntry vpage raw ⦃ r =>
       (r.isSome ↔ (0xC0A00 ≤ vpage.val ∧ vpage.val < 0x100000)) ∧
       ∀ w, r = some w →
         w.index = vpage ∧ 0xC0300 < w.index.val ∧
         (w.entry.bv &&& 0x4#32) = 0#32 ∧
         (w.entry.bv ||| 0x4#32) = (raw.bv.setWidth 32 ||| 0x4#32) ⦄ := by
   unfold kernel_leaf
-  dsimp only [Entry32.Insts.Paging_coreEntry]
+  dsimp only [Entry32.Insts.Arch_x86_corePagingEntry]
   step*
   have hv : 788992 ≤ vpage.val ∧ vpage.val < 1048576 := by simp_all
   refine ⟨by simp [hv], ?_⟩
@@ -105,14 +105,14 @@ theorem kernel_leaf_e32_spec (vpage : Std.Usize) (raw : Std.U64) :
   all_goals simp only [UScalar.bv_not, *]; bv_decide
 
 theorem kernel_leaf_e64_spec (vpage : Std.Usize) (raw : Std.U64) :
-    kernel_leaf Entry64.Insts.Paging_coreEntry vpage raw ⦃ r =>
+    kernel_leaf Entry64.Insts.Arch_x86_corePagingEntry vpage raw ⦃ r =>
       (r.isSome ↔ (0xC0A00 ≤ vpage.val ∧ vpage.val < 0x100000)) ∧
       ∀ w, r = some w →
         w.index = vpage ∧ 0xC0604 < w.index.val ∧
         (w.entry.bv &&& 0x4#64) = 0#64 ∧
         (w.entry.bv ||| 0x4#64) = (raw.bv ||| 0x4#64) ⦄ := by
   unfold kernel_leaf
-  dsimp only [Entry64.Insts.Paging_coreEntry]
+  dsimp only [Entry64.Insts.Arch_x86_corePagingEntry]
   step*
   have hv : 788992 ≤ vpage.val ∧ vpage.val < 1048576 := by simp_all
   refine ⟨by simp [hv], ?_⟩
@@ -123,7 +123,7 @@ theorem kernel_leaf_e64_spec (vpage : Std.Usize) (raw : Std.U64) :
 /-- A table write installs `table` as a present, writable, supervisor,
     `FOREIGN` entry in the parent slot of kernel page `vpage`. -/
 theorem kernel_table_e32_spec (vpage : Std.Usize) (table : Std.U64) :
-    kernel_table Entry32.Insts.Paging_coreEntry vpage table ⦃ r =>
+    kernel_table Entry32.Insts.Arch_x86_corePagingEntry vpage table ⦃ r =>
       (r.isSome ↔ (0xC0A00 ≤ vpage.val ∧ vpage.val < 0x100000 ∧ table.val < 2 ^ 20)) ∧
       ∀ w, r = some w →
         w.index.val = 0xC0000 + vpage.val / 1024 ∧ 0xC0300 < w.index.val ∧
@@ -131,8 +131,8 @@ theorem kernel_table_e32_spec (vpage : Std.Usize) (table : Std.U64) :
         (w.entry.bv &&& 0xFFF#32) = 0x803#32 ∧
         (w.entry.bv >>> 12) = table.bv.setWidth 32 ⦄ := by
   unfold kernel_table
-  dsimp only [Entry32.Insts.Paging_coreEntry]
-  unfold Entry32.Insts.Paging_coreEntry.is_pae FRAME_LIMIT_32 parent_index_for_epp PAGE_TABLE_BASE_IDX
+  dsimp only [Entry32.Insts.Arch_x86_corePagingEntry]
+  unfold Entry32.Insts.Arch_x86_corePagingEntry.is_pae FRAME_LIMIT_32 parent_index_for_epp PAGE_TABLE_BASE_IDX
   simp only [Bool.false_eq_true, ↓reduceIte, Std.bind_ok]
   step*
   have hv : 788992 ≤ vpage.val ∧ vpage.val < 1048576 := by simp_all
@@ -145,7 +145,7 @@ theorem kernel_table_e32_spec (vpage : Std.Usize) (table : Std.U64) :
   all_goals simp only [*]; bv_decide
 
 theorem kernel_table_e64_spec (vpage : Std.Usize) (table : Std.U64) :
-    kernel_table Entry64.Insts.Paging_coreEntry vpage table ⦃ r =>
+    kernel_table Entry64.Insts.Arch_x86_corePagingEntry vpage table ⦃ r =>
       (r.isSome ↔ (0xC0A00 ≤ vpage.val ∧ vpage.val < 0x100000 ∧ table.val < 2 ^ 40)) ∧
       ∀ w, r = some w →
         w.index.val = 0xC0000 + vpage.val / 512 ∧ 0xC0604 < w.index.val ∧
@@ -154,8 +154,8 @@ theorem kernel_table_e64_spec (vpage : Std.Usize) (table : Std.U64) :
         (w.entry.bv >>> 12) = table.bv ∧
         (w.entry.bv >>> 52) = 0#64 ⦄ := by
   unfold kernel_table
-  dsimp only [Entry64.Insts.Paging_coreEntry]
-  unfold Entry64.Insts.Paging_coreEntry.is_pae FRAME_LIMIT_64 parent_index_for_epp PAGE_TABLE_BASE_IDX
+  dsimp only [Entry64.Insts.Arch_x86_corePagingEntry]
+  unfold Entry64.Insts.Arch_x86_corePagingEntry.is_pae FRAME_LIMIT_64 parent_index_for_epp PAGE_TABLE_BASE_IDX
   simp only [↓reduceIte, Std.bind_ok]
   step*
   have hv : 788992 ≤ vpage.val ∧ vpage.val < 1048576 := by simp_all
@@ -213,9 +213,9 @@ theorem ring1_window_disjoint (p : Nat) (h : InRing1Window p) :
 @[retroos_headline] theorem kernel_half_isolated_e32 :
     (∀ i : Std.Usize, i.val ≤ 0xC0300 →
         parent_index_for_epp i 1024#usize ⦃ p => p.val ≤ 0xC0300 ⦄) ∧
-    (∀ vpage raw, kernel_leaf Entry32.Insts.Paging_coreEntry vpage raw ⦃ r => ∀ w, r = some w →
+    (∀ vpage raw, kernel_leaf Entry32.Insts.Arch_x86_corePagingEntry vpage raw ⦃ r => ∀ w, r = some w →
         0xC0300 < w.index.val ∧ (w.entry.bv &&& 0x4#32) = 0#32 ⦄) ∧
-    (∀ vpage table, kernel_table Entry32.Insts.Paging_coreEntry vpage table ⦃ r => ∀ w, r = some w →
+    (∀ vpage table, kernel_table Entry32.Insts.Arch_x86_corePagingEntry vpage table ⦃ r => ∀ w, r = some w →
         0xC0300 < w.index.val ∧ (w.entry.bv &&& 0x4#32) = 0#32 ⦄) := by
   refine ⟨user_tree_closed_e32, fun vpage raw => ?_, fun vpage table => ?_⟩
   · apply WP.spec_mono (kernel_leaf_e32_spec vpage raw)
@@ -233,9 +233,9 @@ theorem ring1_window_disjoint (p : Nat) (h : InRing1Window p) :
 @[retroos_headline] theorem kernel_half_isolated_e64 :
     (∀ i : Std.Usize, i.val ≤ 0xC0603 →
         parent_index_for_epp i 512#usize ⦃ p => p.val ≤ 0xC0603 ⦄) ∧
-    (∀ vpage raw, kernel_leaf Entry64.Insts.Paging_coreEntry vpage raw ⦃ r => ∀ w, r = some w →
+    (∀ vpage raw, kernel_leaf Entry64.Insts.Arch_x86_corePagingEntry vpage raw ⦃ r => ∀ w, r = some w →
         0xC0604 < w.index.val ∧ (w.entry.bv &&& 0x4#64) = 0#64 ⦄) ∧
-    (∀ vpage table, kernel_table Entry64.Insts.Paging_coreEntry vpage table ⦃ r => ∀ w, r = some w →
+    (∀ vpage table, kernel_table Entry64.Insts.Arch_x86_corePagingEntry vpage table ⦃ r => ∀ w, r = some w →
         0xC0604 < w.index.val ∧ (w.entry.bv &&& 0x4#64) = 0#64 ⦄) := by
   refine ⟨user_tree_closed_e64, fun vpage raw => ?_, fun vpage table => ?_⟩
   · apply WP.spec_mono (kernel_leaf_e64_spec vpage raw)

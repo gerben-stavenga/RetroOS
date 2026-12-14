@@ -51,29 +51,22 @@ case "$mode" in
     aeneas -backend lean -dest "$tmp/out" "$llbc"
     # Aeneas writes <PascalCaseCrateName>.lean inside $tmp/out.
     gen="$(ls "$tmp/out"/*.lean)"
-    if [ "$crate_name" = "pf_core" ]; then
+    if [ "$crate_name" = "arch_x86_core" ]; then
       python3 - "$gen" <<'PY'
 import sys
 p = sys.argv[1]
 s = open(p).read()
 for old, new in [
-    ("arch_abi.KernelMapMode", "arch_abi.PfKernelMapMode"),
-    ("paging.CoreCpuMode", "paging.PfCoreCpuMode"),
-]:
-    s = s.replace(old, new)
-open(p, "w").write(s)
-PY
-    fi
-    if [ "$crate_name" = "x86_mapping_core" ]; then
-      python3 - "$gen" <<'PY'
-import sys
-p = sys.argv[1]
-s = open(p).read()
-for old, new in [
+    ("arch_abi.event.KernelEvent", "arch_abi.event.X86KernelEvent"),
     ("arch_abi.page_entry.Backing", "arch_abi.page_entry.X86Backing"),
     ("arch_abi.page_entry.PageEntry", "arch_abi.page_entry.X86PageEntry"),
     ("arch_abi.page_entry.EncodingError", "arch_abi.page_entry.X86EncodingError"),
+    ("arch_abi.page_entry.X86PteFormat", "arch_abi.page_entry.X86CorePteFormat"),
     ("arch_abi.mapping.MappingError", "arch_abi.mapping.X86MappingError"),
+    ("arch_abi.mapping.Protection", "arch_abi.mapping.X86Protection"),
+    ("arch_abi.mapping.Missing", "arch_abi.mapping.X86Missing"),
+    ("arch_abi.mapping.Edit", "arch_abi.mapping.X86Edit"),
+    ("arch_abi.mapping.Access", "arch_abi.mapping.X86Access"),
 ]:
     s = s.replace(old, new)
 open(p, "w").write(s)

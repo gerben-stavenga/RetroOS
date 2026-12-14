@@ -129,6 +129,15 @@ impl crate::hardware::PageHardware for X86<'_> {
             paging::TEMP_PAGE.get().cast::<Entry64>().add(index).write_volatile(entry);
         }
     }
+    fn swap_temp_entry<E: Entry>(entry: E) -> E {
+        let vpage = paging::temp_address() / paging::PAGE_SIZE;
+        unsafe {
+            let slot = (paging::PAGE_TABLE_BASE as *mut E).add(vpage);
+            let old = slot.read_volatile();
+            slot.write_volatile(entry);
+            old
+        }
+    }
     fn copy_window(offset: usize, buffer: usize, len: usize, write: bool) {
         unsafe {
             let temp = paging::TEMP_PAGE.get().cast::<u8>().add(offset);

@@ -1,4 +1,4 @@
-import X86.PagingCore
+import X86.ArchX86Core
 import X86.Proofs
 import X86.TreeRefinement
 
@@ -27,18 +27,18 @@ space** (`va : BitVec 48`):
    inside any inner table) into a fresh 512-entry table filled with 512 copies of that
    marker (`high_paging.rs::table()`, lines 106–107) is a **silent refinement step**
    (`interpHigh st' = interpHigh st`) across all 256 TiB.
-3. **`high_fork_refines`**: Sharing `PML4[1..255]` via Rust `share_and_copy Entry64.Insts.Paging_coreEntry`
+3. **`high_fork_refines`**: Sharing `PML4[1..255]` via Rust `share_and_copy Entry64.Insts.Arch_x86_corePagingEntry`
    refines `absFork48` across all 256 TiB while leaving `PML4[0]` and `PML4[256..511]`
    untouched.
 4. **`high_split_root_child_preserves_interp`**: Splitting a shared `PML4[i]` child
-   table (`1 ≤ i < 256`) via Rust `share_and_copy Entry64.Insts.Paging_coreEntry` into a fresh frame is a
+   table (`1 ≤ i < 256`) via Rust `share_and_copy Entry64.Insts.Arch_x86_corePagingEntry` into a fresh frame is a
    **silent refinement step** (`interpHigh st' = interpHigh st`) across all 256 TiB.
 5. **`high_write_refines`**: Materializing a lazy `RESERVED` leaf if needed, running
-   Rust `cow_leaf Entry64.Insts.Paging_coreEntry` on an exclusive leaf PT slot, and storing `val` into `ram`
+   Rust `cow_leaf Entry64.Insts.Arch_x86_corePagingEntry` on an exclusive leaf PT slot, and storing `val` into `ram`
    refines `absWrite48` across all 256 TiB (both sole-owner promotion and shared COW).
 6. **`high_clean_refines`**: Full recursive teardown `highClean` (`high_paging.rs::clean`
    + `release`, skipping non-leaf `RESERVED` markers, stopping at shared tables, and
-   calling real Rust `free_leaf_table Entry64.Insts.Paging_coreEntry` on sole-owned leaf PTs) refines `absExit48`
+   calling real Rust `free_leaf_table Entry64.Insts.Arch_x86_corePagingEntry` on sole-owned leaf PTs) refines `absExit48`
    across all 256 TiB, preserves `refCount ≥ 1` on every table and data frame of every
    surviving process `q ≠ p`, and leaves `PML4[0]` and `PML4[256..511]` untouched.
 -/
@@ -46,12 +46,12 @@ space** (`va : BitVec 48`):
 namespace X86.HighTreeRefinement
 
 open Aeneas Aeneas.Std Aeneas.Std.Result
-open paging_core
+open arch_x86_core arch_x86_core.paging
 open X86.Proofs
 open X86.TreeRefinement
 
 set_option allowUnsafeReducibility true in
-attribute [local semireducible] Entry64.Insts.Paging_coreEntry Entry32.Insts.Paging_coreEntry
+attribute [local semireducible] Entry64.Insts.Arch_x86_corePagingEntry Entry32.Insts.Arch_x86_corePagingEntry
 
 -- ============================================================================
 -- 1. Pure 48-Bit Abstract Address-Space Specification (`va : BitVec 48`)
@@ -184,8 +184,8 @@ private theorem isMappedLeaf_zero : isMappedLeaf 0#u64 = false := by decide
 
 /-- Exact bit-level spec of Rust `Entry64` `clear_hw_writable_entry` (clears ONLY bit 1, preserves all 63 other bits!). -/
 private theorem entry64_clear_hw_writable_exact (e : Entry64) :
-    Entry64.Insts.Paging_coreEntry.clear_hw_writable_entry e ⦃ e' => e'.bv = e.bv &&& (~~~0x2#64) ⦄ := by
-  dsimp only [Entry64.Insts.Paging_coreEntry]
+    Entry64.Insts.Arch_x86_corePagingEntry.clear_hw_writable_entry e ⦃ e' => e'.bv = e.bv &&& (~~~0x2#64) ⦄ := by
+  dsimp only [Entry64.Insts.Arch_x86_corePagingEntry]
   step*
   subst_vars; simp only [UScalar.bv_not, *]
 
@@ -294,13 +294,13 @@ private theorem entryWalkEq_refl (e : Entry64) : entryWalkEq e e :=
   ⟨rfl, rfl, rfl, fun _ => rfl⟩
 
 /-- `highShareAndCopy64`: runs real Aeneas-extracted Rust
-    `share_and_copy_from_phys_low_loop Entry64.Insts.Paging_coreEntry` on a 512-entry `Entry64`
+    `share_and_copy_from_phys_low_loop Entry64.Insts.Arch_x86_corePagingEntry` on a 512-entry `Entry64`
     table encoded into a 4096-byte page buffer. -/
 def highShareAndCopy64 {S : Type}
     (sOps : arch_abi.backend.page_supply.PageSupplyOps S)
     (src dst : Slice Entry64) (supply : S) : Result (Slice Entry64 × Slice Entry64 × S) := do
   let (dst', supply', buf') ←
-    share_and_copy_from_phys_low_loop Entry64.Insts.Paging_coreEntry sOps
+    share_and_copy_from_phys_low_loop Entry64.Insts.Arch_x86_corePagingEntry sOps
       dst supply 0#usize src.len 8#usize (encodePage64 src) 0#usize
   let l := List.ofFn (fun i : Fin src.length => decodeEntry64 buf' i.val)
   let src' : Slice Entry64 := ⟨l.length, Aeneas.Data.ListN.ListN.fromList l, by
@@ -393,12 +393,12 @@ private theorem write_le_u64_spec (s : Slice Std.U8) (v : Std.U64) (hs : s.lengt
     rcases this with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
       simp [Slice.set, Slice.setAtNat, *]
 
-/-- `share_and_copy_from_phys_low_loop Entry64.Insts.Paging_coreEntry` preserves `entryWalkEq`
+/-- `share_and_copy_from_phys_low_loop Entry64.Insts.Arch_x86_corePagingEntry` preserves `entryWalkEq`
     on EVERY slot (present, reserved, blocked, or empty)! -/
 private theorem share_and_copy_loop_e64_preserves_entryWalkEq
     (dst : Slice Entry64) (rc : BitVec 64 → Nat) (buf : Array Std.U8 4096#usize)
     (n : Std.Usize) (hn512 : n.val ≤ 512) (hlen : dst.length = n.val) :
-    share_and_copy_from_phys_low_loop Entry64.Insts.Paging_coreEntry refShareOps
+    share_and_copy_from_phys_low_loop Entry64.Insts.Arch_x86_corePagingEntry refShareOps
       dst rc 0#usize n 8#usize buf 0#usize ⦃ (dst', _rc', buf') =>
       dst'.length = dst.length ∧
       (∀ k, k < n.val →
@@ -430,10 +430,10 @@ private theorem share_and_copy_loop_e64_preserves_entryWalkEq
       have hsl_elem : ∀ j, j < 8 → sl.val[j]! = buf_cur.val[i.val * 8 + j]! := fun j hj => by
         rw [hsl, List.getElem!_eq_getElem?_getD, List.getElem!_eq_getElem?_getD]
         simp [List.slice, Array.to_slice, List.getElem?_drop, hoff, hoff_end, hj]
-      have hfrom_ne_spec : Entry64.Insts.Paging_coreEntry.from_ne_bytes sl ⦃ e =>
+      have hfrom_ne_spec : Entry64.Insts.Arch_x86_corePagingEntry.from_ne_bytes sl ⦃ e =>
           e = decodeEntry64 buf_cur i.val ⦄ := by
-        dsimp only [Entry64.Insts.Paging_coreEntry]
-        unfold Entry64.Insts.Paging_coreEntry.is_pae Entry64.Insts.Paging_coreEntry.from_raw
+        dsimp only [Entry64.Insts.Arch_x86_corePagingEntry]
+        unfold Entry64.Insts.Arch_x86_corePagingEntry.is_pae Entry64.Insts.Arch_x86_corePagingEntry.from_raw
         simp only [↓reduceIte, Std.bind_ok]
         step with read_le_u64_spec sl hsl_len as ⟨e, he_bv⟩
         apply uscalar_eq_of_bv
@@ -454,11 +454,11 @@ private theorem share_and_copy_loop_e64_preserves_entryWalkEq
         rcases sb1 with ⟨sl1, back1⟩
         dsimp only at hsl1 hsl1_len' hback1
         have hsl1_len : sl1.length = 8 := by omega
-        have hwrite_ne_spec : Entry64.Insts.Paging_coreEntry.write_ne_bytes e2 sl1 ⦃ s' =>
+        have hwrite_ne_spec : Entry64.Insts.Arch_x86_corePagingEntry.write_ne_bytes e2 sl1 ⦃ s' =>
             s'.length = 8 ∧
             (∀ j, j < 8 → (s'.val[j]!).bv = BitVec.setWidth 8 (e2.bv >>> (j * 8))) ⦄ := by
-          dsimp only [Entry64.Insts.Paging_coreEntry]
-          unfold Entry64.Insts.Paging_coreEntry.is_pae Entry64.Insts.Paging_coreEntry.raw
+          dsimp only [Entry64.Insts.Arch_x86_corePagingEntry]
+          unfold Entry64.Insts.Arch_x86_corePagingEntry.is_pae Entry64.Insts.Arch_x86_corePagingEntry.raw
           simp only [↓reduceIte, Std.bind_ok]
           exact write_le_u64_spec sl1 e2 hsl1_len
         step with hwrite_ne_spec as ⟨sl2, hsl2_len, hsl2_elem⟩
@@ -751,7 +751,7 @@ theorem high_expand_reserved_root_preserves_interp {V : Type}
 -- ============================================================================
 
 /-- **Theorem 3 (64-Bit `fork` over `PML4[1..255]`)**:
-    Running Rust `share_and_copy Entry64.Insts.Paging_coreEntry` on `parent`'s PML4 and copying ONLY slots `1..255`
+    Running Rust `share_and_copy Entry64.Insts.Arch_x86_corePagingEntry` on `parent`'s PML4 and copying ONLY slots `1..255`
     to `child` (leaving `PML4[0]` and `PML4[256..511]` untouched) **exactly refines
     `absFork48`** across ALL 256 TiB (`va : BitVec 48`)! -/
 theorem high_fork_refines {V : Type}
@@ -820,7 +820,7 @@ theorem high_fork_refines {V : Type}
 
 /-- **Theorem 4 (Shared `PML4[i]` Child-Table COW Split)**:
     Splitting a shared present `PML4[i]` child table (`1 ≤ i < 256`) into fresh
-    `newTbl = st.nextFree` via Rust `share_and_copy Entry64.Insts.Paging_coreEntry` leaves `interpHigh st' = interpHigh st`
+    `newTbl = st.nextFree` via Rust `share_and_copy Entry64.Insts.Arch_x86_corePagingEntry` leaves `interpHigh st' = interpHigh st`
     across ALL 256 TiB (preserving both present subtrees AND sparse `RESERVED` markers)! -/
 theorem high_split_root_child_preserves_interp {V : Type}
     (st : HighState V) (p i : Nat)
@@ -912,7 +912,7 @@ theorem high_split_root_child_preserves_interp {V : Type}
   · simp only [hrange, ↓reduceIte]
 
 -- ============================================================================
--- 9. Theorem 5: 64-Bit Write (`materializeLeaf` + `cow_leaf Entry64.Insts.Paging_coreEntry` + Store) Refines `absWrite48`
+-- 9. Theorem 5: 64-Bit Write (`materializeLeaf` + `cow_leaf Entry64.Insts.Arch_x86_corePagingEntry` + Store) Refines `absWrite48`
 -- ============================================================================
 
 private theorem highWalkEntry_eq_reachLeaf
@@ -955,7 +955,7 @@ private theorem copy_phys_page_low_ram_spec {E V : Type} [HasEntry E]
   step as ⟨s2, _⟩
   step as ⟨s5, _⟩
 
-/-- Wrapper running real Aeneas-extracted Rust `cow_leaf Entry64.Insts.Paging_coreEntry`
+/-- Wrapper running real Aeneas-extracted Rust `cow_leaf Entry64.Insts.Arch_x86_corePagingEntry`
     on a single 64-bit leaf PTE slot. -/
 def highCowLeaf64 {V : Type}
     (sOps : arch_abi.backend.page_supply.PageSupplyOps (PhysState V))
@@ -963,11 +963,11 @@ def highCowLeaf64 {V : Type}
   let entries : Slice Entry64 := ⟨1, .cons slot .nil, by have := usize_max_ge_4096; omega⟩
   let hw0 : CowRamHw V := { ram := phys0.ram, pendingSrc := none }
   let (entries', phys1, _, hw1) ←
-    cow_leaf Entry64.Insts.Paging_coreEntry sOps (cowRamPagingOps V)
+    cow_leaf Entry64.Insts.Arch_x86_corePagingEntry sOps (cowRamPagingOps V)
       entries phys0 emptyPageInput hw0 0#usize
   ok (entries'.val[0]!, { phys1 with ram := hw1.ram })
 
-/-- Spec of Rust `cow_leaf Entry64.Insts.Paging_coreEntry` on `PhysState V` when `matSlot` is both present and owned. -/
+/-- Spec of Rust `cow_leaf Entry64.Insts.Arch_x86_corePagingEntry` on `PhysState V` when `matSlot` is both present and owned. -/
 private theorem cow_leaf_e64_high_spec {V : Type} (slot : Entry64) (phys0 : PhysState V)
     (hPres : isPresent slot = true)
     (hOwns : entry64Owns slot = true)
@@ -1060,7 +1060,7 @@ private theorem cow_leaf_e64_high_spec {V : Type} (slot : Entry64) (phys0 : Phys
     rw [ite_eq_left_iff.mpr (fun h => absurd hbowns_t h)]
     have hRelNone : (physCowOps V).release_page_link physMid old_phys =
         ok (none, { physMid with refCount := fun f => if f = old_phys.bv then physMid.refCount f - 1 else physMid.refCount f }) := rfl
-    step with release_page_low_none_spec Entry64.Insts.Paging_coreEntry (physCowOps V)
+    step with release_page_low_none_spec Entry64.Insts.Arch_x86_corePagingEntry (physCowOps V)
         (cowRamPagingOps V) entries2 physMid _ hw2 old_phys hRelNone as ⟨rres, he3, _, hhw3⟩
     rcases rres with ⟨entries3, s3, hw3⟩
     dsimp only at he3 hhw3 ⊢
@@ -1082,10 +1082,10 @@ private theorem cow_leaf_e64_high_spec {V : Type} (slot : Entry64) (phys0 : Phys
     · unfold pteFrame64; exact hs1_phys
     · rw [hram1, hold_eq]
 
-/-- **Theorem 5 (64-Bit Write — Materialize + `cow_leaf Entry64.Insts.Paging_coreEntry` + Store)**:
+/-- **Theorem 5 (64-Bit Write — Materialize + `cow_leaf Entry64.Insts.Arch_x86_corePagingEntry` + Store)**:
     Once `p`'s leaf PT frame `leafPt` along `va ∈ [512 GiB, 128 TiB)` is exclusive
     and distinct from non-leaf tables, materializing a lazy `RESERVED` leaf if needed,
-    running Rust `cow_leaf Entry64.Insts.Paging_coreEntry`, and storing `val` into `ram` **exactly refines
+    running Rust `cow_leaf Entry64.Insts.Arch_x86_corePagingEntry`, and storing `val` into `ram` **exactly refines
     `absWrite48`** across ALL 256 TiB (`va' : BitVec 48`)! -/
 theorem high_write_refines {V : Type}
     (st : HighState V) (p : Nat) (va : BitVec 48) (val : V) (leafPt : BitVec 64)
@@ -1290,7 +1290,7 @@ def highFreeSlots
     - Non-present entry (including non-leaf `RESERVED` markers!): returns immediately without
       touching `tables` or `rc`!
     - Present entry with `rc f == 1` and `level == 1` (sole-owned leaf PT): calls real Rust
-      `free_leaf_table Entry64.Insts.Paging_coreEntry` to release all owned data frames and zero the PT, then decrements `rc f`.
+      `free_leaf_table Entry64.Insts.Arch_x86_corePagingEntry` to release all owned data frames and zero the PT, then decrements `rc f`.
     - Present entry with `rc f == 1` and `level > 1` (sole-owned PDPT/PD): recursively frees
       all 512 child slots, writes back cleared table, and decrements `rc f`.
     - Present entry with `rc f ≠ 1` (shared table): stops immediately and only decrements `rc f`. -/
@@ -1303,7 +1303,7 @@ def highRelease :
       let f := pteFrame64 e
       if rc f = 1 then
         let (tbl', rel, _) ←
-          free_leaf_table Entry64.Insts.Paging_coreEntry relCountOps noopPagingOps
+          free_leaf_table Entry64.Insts.Arch_x86_corePagingEntry relCountOps noopPagingOps
             (tables f) (fun _ => 0) () 0#usize (tables f).len
         ok (fun g => if g = f then tbl' else tables g,
             fun g => (rc g - rel g) - (if g = f then 1 else 0))

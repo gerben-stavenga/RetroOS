@@ -1,76 +1,24 @@
-# Local Bazel genrules for extracting arch-x86 Rust cores to Lean 4 via Charon + Aeneas.
+# Local Bazel genrule for extracting the full safe arch-x86/core crate to Lean 4
+# via Charon + Aeneas.
 package(default_visibility = ["//visibility:public"])
 
 genrule(
-    name = "paging_core_lean",
+    name = "arch_x86_core_lean",
     srcs = [
-        "//arch-x86:src/paging.rs",
+        "//arch-x86/core:src/lib.rs",
+        "//arch-x86/core:srcs",
         "//arch-abi/lean:arch_abi_charon_rlib",
         "//tools:aeneas_extract.sh",
     ],
-    outs = ["PagingCore.lean"],
-    cmd = "bash $(location //tools:aeneas_extract.sh) extract paging_core $(location //arch-x86:src/paging.rs) $@ --include arch_abi::_ -- --cfg charon_extract --edition=2024 --extern arch_abi=$(location //arch-abi/lean:arch_abi_charon_rlib)",
-    tags = ["local"],
-)
-
-genrule(
-    name = "pf_core_lean",
-    srcs = [
-        "pf_extract.rs",
-        "//arch-x86:src/paging.rs",
-        "//arch-x86:src/pf.rs",
-        "//arch-abi/lean:arch_abi_charon_rlib",
-        "//tools:aeneas_extract.sh",
-    ],
-    outs = ["PfCore.lean"],
-    cmd = "bash $(location //tools:aeneas_extract.sh) extract pf_core $(location pf_extract.rs) $@ --include arch_abi::_ -- --cfg pf_extract --cfg charon_extract --edition=2024 --extern arch_abi=$(location //arch-abi/lean:arch_abi_charon_rlib)",
-    tags = ["local"],
-)
-
-genrule(
-    name = "descriptors_core_lean",
-    srcs = [
-        "//arch-x86:src/descriptors.rs",
-        "//arch-abi/lean:arch_abi_charon_rlib",
-        "//tools:aeneas_extract.sh",
-    ],
-    outs = ["DescriptorsCore.lean"],
-    cmd = "bash $(location //tools:aeneas_extract.sh) extract descriptors_core $(location //arch-x86:src/descriptors.rs) $@ --include arch_abi::_ --include arch_abi::eflags::_ --include arch_abi::trap_config::_ -- --edition=2024 --extern arch_abi=$(location //arch-abi/lean:arch_abi_charon_rlib)",
-    tags = ["local"],
-)
-
-genrule(
-    name = "trap_core_lean",
-    srcs = [
-        "//arch-x86:src/trap.rs",
-        "//arch-abi/lean:arch_abi_charon_rlib",
-        "//tools:aeneas_extract.sh",
-    ],
-    outs = ["TrapCore.lean"],
-    cmd = "bash $(location //tools:aeneas_extract.sh) extract trap_core $(location //arch-x86:src/trap.rs) $@ --include arch_abi::_ --include arch_abi::eflags::_ --include arch_abi::trap_config::_ -- --edition=2024 --extern arch_abi=$(location //arch-abi/lean:arch_abi_charon_rlib)",
-    tags = ["local"],
-)
-
-genrule(
-    name = "x86_mapping_core_lean",
-    srcs = [
-        "//arch-x86:src/mapping_core.rs",
-        "//arch-abi/lean:arch_abi_charon_rlib",
-        "//tools:aeneas_extract.sh",
-    ],
-    outs = ["X86MappingCore.lean"],
-    cmd = "bash $(location //tools:aeneas_extract.sh) extract x86_mapping_core $(location //arch-x86:src/mapping_core.rs) $@ --include arch_abi -- --cfg charon_extract --edition=2024 --extern arch_abi=$(location //arch-abi/lean:arch_abi_charon_rlib)",
+    outs = ["ArchX86Core.lean"],
+    cmd = "bash $(location //tools:aeneas_extract.sh) extract arch_x86_core $(location //arch-x86/core:src/lib.rs) $@ --include arch_abi::FB_WINDOW_BASE --include arch_abi::FB_WINDOW_END --include arch_abi::DEVICE_WINDOW_BASE --include arch_abi::DEVICE_WINDOW_END --include arch_abi::USB_WINDOW_BASE --include arch_abi::USB_WINDOW_END --include arch_abi::LOW_MEM_BASE --include arch_abi::PAGE_SIZE --include arch_abi::USER_INT_VEC_START --include arch_abi::USER_INT_VEC_END --include arch_abi::TOGGLE_VM86_VECTOR --include arch_abi::LANDING_CS --include arch_abi::USER_CS --include arch_abi::USER_CS64 --include arch_abi::USER_DS --include arch_abi::KernelMapMode --include arch_abi::UserMode --include arch_abi::Regs --include arch_abi::eflags::_ --include arch_abi::trap_config::_ --include arch_abi::mapping::_ --include arch_abi::page_entry::_ --include arch_abi::page_supply::PageInput --include arch_abi::event::_ --include arch_abi::regs::_ --opaque arch_abi::backend::mapping::_ --opaque arch_abi::page_supply::FrameOwnership --opaque arch_x86_core::mapping::edit_mappings --opaque arch_x86_core::mapping::rearrange_mappings --opaque core::fmt::_ --exclude arch_x86_core::mapping::X86Mappings --exclude 'arch_x86_core::mapping::{arch_abi::backend::mapping::EditMappings<_>}' --exclude 'arch_x86_core::mapping::{arch_abi::backend::mapping::Rearrange<_>}' -- --cfg charon_extract --edition=2024 --extern arch_abi=$(location //arch-abi/lean:arch_abi_charon_rlib)",
     tags = ["local"],
 )
 
 filegroup(
     name = "extracted_lean",
     srcs = [
-        ":descriptors_core_lean",
-        ":paging_core_lean",
-        ":pf_core_lean",
-        ":trap_core_lean",
-        ":x86_mapping_core_lean",
+        ":arch_x86_core_lean",
         "//arch-abi/lean:extracted_lean",
     ],
 )
@@ -85,11 +33,7 @@ filegroup(
             "lean-toolchain",
         ],
         exclude = [
-            "X86/PagingCore.lean",
-            "X86/PfCore.lean",
-            "X86/DescriptorsCore.lean",
-            "X86/TrapCore.lean",
-            "X86/X86MappingCore.lean",
+            "X86/ArchX86Core.lean",
         ],
     ),
 )

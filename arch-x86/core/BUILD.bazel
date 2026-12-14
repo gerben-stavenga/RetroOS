@@ -1,6 +1,19 @@
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 load("//toolchain:host_transition.bzl", "host_platform_test")
 
+exports_files(
+    [
+        "src/lib.rs",
+    ],
+    visibility = ["//arch-x86/lean:__pkg__"],
+)
+
+filegroup(
+    name = "srcs",
+    srcs = glob(["src/**/*.rs"]),
+    visibility = ["//arch-x86/lean:__pkg__"],
+)
+
 rust_library(
     name = "core",
     crate_name = "arch_x86_core",

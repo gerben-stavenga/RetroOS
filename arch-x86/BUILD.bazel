@@ -7,18 +7,6 @@ load("//toolchain:host_transition.bzl", "host_platform_test")
 
 package(default_visibility = ["//visibility:public"])
 
-# Existing standalone consumers use these source links. Compile the Rust
-# modules only through the core crate.
-_CORE_SOURCES = [
-    "src/paging.rs",
-    "src/pf.rs",
-    "src/descriptors.rs",
-    "src/trap.rs",
-    "src/mapping_core.rs",
-]
-
-exports_files(_CORE_SOURCES)
-
 # Bare-metal crt0 startup object (KERNEL_PHYS = 0x00100000).
 nasm_library(
     name = "entry",
@@ -35,7 +23,7 @@ nasm_library(
 
 rust_library(
     name = "arch-x86",
-    srcs = glob(["src/**/*.rs"], exclude = _CORE_SOURCES),
+    srcs = glob(["src/**/*.rs"]),
     crate_name = "arch_x86",
     edition = "2024",
     rustc_flags = [

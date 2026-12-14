@@ -34,8 +34,11 @@ namespace ArchAbi.AuditLib
 /-- Lean's own axioms. -/
 def stdAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 
-/-- Axioms introduced by `bv_decide`'s native SAT-certificate checking. They trust
-    the compiled Lean runtime, not any RetroOS behaviour. -/
+/-- Axioms introduced by `bv_decide`'s native SAT-certificate checking.
+    **Known trust extension**: these axioms depend on `Lean.ofReduceBool`, so
+    proofs using `bv_decide` trust the Lean compiler and native evaluation in
+    addition to the Lean kernel checker (not only `propext`, `Classical.choice`,
+    and `Quot.sound`). They do not encode any RetroOS behavioral assumption. -/
 def isBvDecideAxiom (ax : Name) : Bool :=
   ((toString ax).splitOn "._native.bv_decide.").length > 1
 

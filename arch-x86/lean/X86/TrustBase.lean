@@ -1,6 +1,7 @@
 import ArchAbi.MappingProofs
 import ArchAbi.Headline
 import X86.SystemIsolation
+import X86.RealDispatch
 
 /-!
   RetroOS `arch-x86` Explicit Trusted Computing Base (Axioms)
@@ -59,20 +60,35 @@ axiom x86_rearrange_conforms :
   ArchAbi.MappingProofs.RearrangeConformsBody X86RearrangeBackend X86RearrangeBackend.inst
     X86RearrangeBackend.toModel
 
-/-- Shared `arch-x86` Ring-0 trap dispatcher (`arch-x86/src/glue/`), used by
-    both bare metal (`arch-metal`) and hosted KVM (`arch-interp`). -/
-axiom x86Ring0Dispatch : X86.UnifiedCpuIsolation.UnifiedCpuState → Nat → X86.SystemIsolation.Ring0Outcome
+/-- Concrete `arch-x86` hardware backend (`arch-x86/src/glue/platform.rs`)
+    implementing `arch_x86_core::hardware::Hardware` and lifting Ring-3 traps
+    into the Aeneas-extracted `arch_x86_core.dispatch.dispatch`. -/
+axiom x86HwModel : X86.RealDispatch.X86HwModel
 
-/-- **AXIOM 3a (Shared `arch-x86` Ring-0 Resume & Paging Glue Conformance)**:
-    For any valid boot configuration `(kf, vb, kcs, uis)`, when `arch-x86`'s
-    ring-0 dispatcher resumes ring 3 itself (`.resume`) or executes a paging
-    transition (`.viaPaging`), its unproved glue obeys the effect side
-    conditions (`EffectsAllowed` / `PagingEffectsAllowed`) and leaves through
-    the extracted `guest_exit_core`, which admits the frame.
-    Both `Metal` and `Kvm` inherit this directly from `X86`. -/
-axiom x86_ring0_resume_conforms :
-  ∀ (kf : BitVec 64 → Prop) (vb : BitVec 32) (kcs uis : BitVec 16),
-    X86.SystemIsolation.Ax3aBody kf vb kcs uis x86Ring0Dispatch
+/-- **Explicit `Hardware` / `PageHardware` Trait Specification (`HwSpec`)**:
+    Captures the concrete glue-boundary obligations for `x86HwModel`
+    (`copy_from`, `store`, `copy_window(buffer: usize)`, `swap_temp_entry`,
+    `write_slot`, `set_root`, `store_kernel_root`, `temp_buffer`, and
+    bookkeeping hooks). Replaces the former `x86_ring0_effects_conforms` axiom. -/
+axiom x86_hw_spec : X86.RealDispatch.HwSpec x86HwModel
+
+/-- **Real `arch-x86` Ring-0 Dispatcher** (definition, not an axiom):
+    runs the Aeneas-extracted `arch_x86_core.dispatch.dispatch` on `x86HwModel`
+    and lifts its return frame and hardware effect trace to `Ring0Outcome`. -/
+noncomputable def x86Ring0Dispatch :
+    X86.UnifiedCpuIsolation.UnifiedCpuState → Nat → X86.SystemIsolation.Ring0Outcome :=
+  X86.RealDispatch.realX86Ring0Dispatch x86HwModel
+
+/-- **PROVED (`Ax3aBody` for the real extracted `dispatch.dispatch`)**:
+    Composes `X86.RealDispatch.realX86Ring0Dispatch_satisfies_ax3a`
+    (`dispatch_guest_exit_safe` + `userWrites_bookkeeping_effectsAllowed` +
+    `x86_hw_spec`) to prove both memory-effect safety and `guest_exit_core`
+    admission for `x86Ring0Dispatch`. -/
+@[retroos_headline]
+theorem x86_ring0_resume_conforms :
+    ∀ (kf : BitVec 64 → Prop) (vb : BitVec 32) (kcs uis : BitVec 16),
+      X86.SystemIsolation.Ax3aBody kf vb kcs uis x86Ring0Dispatch :=
+  X86.RealDispatch.realX86Ring0Dispatch_satisfies_ax3a x86HwModel x86_hw_spec
 
 /-- **Unconditional** `ReserveZero` correctness on `X86EditBackend`.
     `#print axioms` on this theorem explicitly reports `x86_edit_range_conforms`. -/
@@ -154,10 +170,9 @@ theorem x86_trustbase_axioms_satisfiable :
       ArchAbi.MappingProofs.EditConformsBody B inst toModel freshFrame) ∧
     (∃ (B : Type) (inst : mapping.Rearrange B) (toModel : B → ArchAbi.MappingProofs.RearrangeModel),
       ArchAbi.MappingProofs.RearrangeConformsBody B inst toModel) ∧
-    (∃ (dispatch : X86.UnifiedCpuIsolation.UnifiedCpuState → Nat → X86.SystemIsolation.Ring0Outcome),
-      ∀ kf vb kcs uis, X86.SystemIsolation.Ax3aBody kf vb kcs uis dispatch) := by
+    (∃ (traceEffects : X86.UnifiedCpuIsolation.UnifiedCpuState → Nat → X86.RealDispatch.DispatchEffects),
+      X86.RealDispatch.HwSpecFor traceEffects) := by
   have ⟨h1, h2⟩ := ArchAbi.MappingProofs.mapping_contracts_satisfiable
-  exact ⟨h1, h2, ⟨fun c _ => .viaKernel c, fun _ _ _ _ =>
-    ⟨(fun _ _ _ _ _ _ _ _ hd => nomatch hd), (fun _ _ _ _ _ _ _ _ hd => nomatch hd)⟩⟩⟩
+  exact ⟨h1, h2, X86.RealDispatch.hwSpecFor_satisfiable⟩
 
 end X86.TrustBase

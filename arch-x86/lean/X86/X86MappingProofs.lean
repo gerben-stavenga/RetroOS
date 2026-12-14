@@ -1,4 +1,4 @@
-import X86.X86MappingCore
+import X86.ArchX86Core
 
 /-!
   RetroOS `arch-x86` Pure Mapping Core Proofs (`X86MappingProofs.lean`)
@@ -25,7 +25,7 @@ import X86.X86MappingCore
 namespace X86.X86MappingProofs
 
 open Aeneas Aeneas.Std Result
-open x86_mapping_core
+open arch_x86_core arch_x86_core.mapping_core
 
 /-- Bit-level predicate for whether raw PTE bits `raw` own a refcounted frame:
     `(PRESENT ∨ NO_ACCESS) ∧ ¬FOREIGN`. -/

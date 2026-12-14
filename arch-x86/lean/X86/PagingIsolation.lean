@@ -14,7 +14,7 @@ all three x86 paging modes (`legacy32`, `pae32`, `long64`):
      page-table frame preserves `isPtFrame` identically and preserves
      `UnifiedRing3Inv` + IDT whenever any newly user-writable target frame is
      outside `kernelFrames`, `isPtFrame`, and `isDescFrame`.
-   - In particular, **every** kernel-half leaf write (`paging_core.kernel_leaf_e32/64`),
+   - In particular, **every** kernel-half leaf write (`arch_x86_core.paging.kernel_leaf_e32/64`),
      **every** COW read-only downgrade (`Entry32/64.clear_hw_writable`), and
      **every** leaf unmap (`0`) has `checkPerm ... (userWrite cpu) = false` and
      preserves `UnifiedRing3Inv` unconditionally.
@@ -25,13 +25,13 @@ all three x86 paging modes (`legacy32`, `pae32`, `long64`):
      `childFrame` (not currently user-writable and distinct from descriptor frames)
      in a non-descriptor frame can never grant any new Ring-3 writable mapping,
      adds at most `childFrame` to `isPtFrame`, and preserves `UnifiedRing3Inv` + IDT.
-   - Covers `paging_core.kernel_table_e32/64`, `prepare_kernel_mapping`,
+   - Covers `arch_x86_core.paging.kernel_table_e32/64`, `prepare_kernel_mapping`,
      `map_heap_page`, `pf_core` intermediate table allocation, `high_table_core`,
      and `free_user_pages` / `high_clean_core`.
 
 3. **Composed `PagingEffect` sequences + `guest_exit_core`** (`ring0_paging_preserves_inv`):
    - Any sequence of allowed data stores, user stores, leaf PTE writes, and
-     zeroed-table installs / clears, followed by `descriptors_core.guest_exit_core`,
+     zeroed-table installs / clears, followed by `arch_x86_core.descriptors.guest_exit_core`,
      preserves `UnifiedRing3Inv` and the IDT — discharging the paging half of
      `TrustBase` Axiom 3b.
 -/
@@ -389,14 +389,14 @@ theorem leaf_pte_write_preserves_inv
 -- 3. Bridge from Extracted Rust `paging_core` to `LeafWordSafe`
 -- ============================================================================
 
-/-- Any 64-bit kernel-half leaf write from `paging_core.kernel_leaf` has
+/-- Any 64-bit kernel-half leaf write from `arch_x86_core.paging.kernel_leaf` has
     `USER = 0`, so `checkPerm64 ... (userWrite cpu) = false` and it is ALWAYS
     `LeafWordSafe` (in `.pae32` or `.long64` mode). -/
 theorem kernel_leaf_e64_is_leaf_word_safe
     (cpu : UnifiedCpuState) (kernelFrames : BitVec 64 → Prop)
-    (vpage : Std.Usize) (raw : Std.U64) (w : paging_core.KernelWrite paging_core.Entry64)
+    (vpage : Std.Usize) (raw : Std.U64) (w : arch_x86_core.paging.KernelWrite arch_x86_core.paging.Entry64)
     (hmode : cpu.pagingMode = .pae32 ∨ cpu.pagingMode = .long64)
-    (hw : paging_core.kernel_leaf paging_core.Entry64.Insts.Paging_coreEntry vpage raw = ok (some w)) :
+    (hw : arch_x86_core.paging.kernel_leaf arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry vpage raw = ok (some w)) :
     LeafWordSafe cpu kernelFrames w.entry.bv := by
   have hspec := kernel_leaf_e64_spec vpage raw
   rw [hw, WP.spec_ok] at hspec
@@ -405,57 +405,57 @@ theorem kernel_leaf_e64_is_leaf_word_safe
     simp only [LeafWordSafe, hm, checkPerm64, userWrite, huser0] <;>
     intro h <;> simp at h
 
-@[step] private theorem flags_PRESENT_spec : paging_core.flags.PRESENT ⦃ v => v.bv = 0x1#64 ⦄ := by
-  unfold paging_core.flags.PRESENT; step*
+@[step] private theorem flags_PRESENT_spec : arch_x86_core.paging.flags.PRESENT ⦃ v => v.bv = 0x1#64 ⦄ := by
+  unfold arch_x86_core.paging.flags.PRESENT; step*
 
-@[step] private theorem flags_READ_WRITE_spec : paging_core.flags.READ_WRITE ⦃ v => v.bv = 0x2#64 ⦄ := by
-  unfold paging_core.flags.READ_WRITE; step*
+@[step] private theorem flags_READ_WRITE_spec : arch_x86_core.paging.flags.READ_WRITE ⦃ v => v.bv = 0x2#64 ⦄ := by
+  unfold arch_x86_core.paging.flags.READ_WRITE; step*
 
-@[step] private theorem flags_FOREIGN_spec : paging_core.flags.FOREIGN ⦃ v => v.bv = 0x800#64 ⦄ := by
-  unfold paging_core.flags.FOREIGN; step*
+@[step] private theorem flags_FOREIGN_spec : arch_x86_core.paging.flags.FOREIGN ⦃ v => v.bv = 0x800#64 ⦄ := by
+  unfold arch_x86_core.paging.flags.FOREIGN; step*
 
-@[step] private theorem flags_CACHE_DISABLE_spec : paging_core.flags.CACHE_DISABLE ⦃ v => v.bv = 0x10#64 ⦄ := by
-  unfold paging_core.flags.CACHE_DISABLE; step*
+@[step] private theorem flags_CACHE_DISABLE_spec : arch_x86_core.paging.flags.CACHE_DISABLE ⦃ v => v.bv = 0x10#64 ⦄ := by
+  unfold arch_x86_core.paging.flags.CACHE_DISABLE; step*
 
-@[step] private theorem flags_WRITE_COMBINE_spec : paging_core.flags.WRITE_COMBINE ⦃ v => v.bv = 0x80#64 ⦄ := by
-  unfold paging_core.flags.WRITE_COMBINE; step*
+@[step] private theorem flags_WRITE_COMBINE_spec : arch_x86_core.paging.flags.WRITE_COMBINE ⦃ v => v.bv = 0x80#64 ⦄ := by
+  unfold arch_x86_core.paging.flags.WRITE_COMBINE; step*
 
 set_option allowUnsafeReducibility true in
 attribute [local semireducible]
-  paging_core.Entry64.Insts.Paging_coreEntry paging_core.Entry32.Insts.Paging_coreEntry
+  arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry arch_x86_core.paging.Entry32.Insts.Arch_x86_corePagingEntry
 
-/-- Any 32-bit COW read-only downgrade (`Entry32.Insts.Paging_coreEntry.clear_hw_writable_entry`)
+/-- Any 32-bit COW read-only downgrade (`Entry32.Insts.Arch_x86_corePagingEntry.clear_hw_writable_entry`)
     clears `R/W`, so `checkPerm32 ... (userWrite cpu) = false`. -/
 theorem clear_hw_writable_e32_not_user_writable
-    (cpu : UnifiedCpuState) (e : paging_core.Entry32) :
-    paging_core.Entry32.Insts.Paging_coreEntry.clear_hw_writable_entry e
+    (cpu : UnifiedCpuState) (e : arch_x86_core.paging.Entry32) :
+    arch_x86_core.paging.Entry32.Insts.Arch_x86_corePagingEntry.clear_hw_writable_entry e
       ⦃ e' => checkPerm32 e'.bv (userWrite cpu) = false ⦄ := by
   step with X86.Proofs.entry32_inst_clear_hw_writable_spec as ⟨e', hrw0, _, _⟩
   simp [checkPerm32, userWrite, hrw0]
 
-/-- Any 64-bit COW read-only downgrade (`Entry64.Insts.Paging_coreEntry.clear_hw_writable_entry`)
+/-- Any 64-bit COW read-only downgrade (`Entry64.Insts.Arch_x86_corePagingEntry.clear_hw_writable_entry`)
     clears `R/W`, so `checkPerm64 ... (userWrite cpu) = false` (always `LeafWordSafe`). -/
 theorem clear_hw_writable_e64_leaf_word_safe
     (cpu : UnifiedCpuState) (kernelFrames : BitVec 64 → Prop)
-    (e : paging_core.Entry64)
+    (e : arch_x86_core.paging.Entry64)
     (hmode : cpu.pagingMode = .pae32 ∨ cpu.pagingMode = .long64) :
-    paging_core.Entry64.Insts.Paging_coreEntry.clear_hw_writable_entry e
+    arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry.clear_hw_writable_entry e
       ⦃ e' => LeafWordSafe cpu kernelFrames e'.bv ⦄ := by
   step with X86.Proofs.entry64_inst_clear_hw_writable_spec as ⟨e', hrw0, _, _⟩
   rcases hmode with hm | hm <;>
     simp only [LeafWordSafe, hm, checkPerm64, userWrite, hrw0] <;>
     intro h <;> simp at h
 
-/-- Any `paging_core.build_kernel_entry` (used by `map_kernel_physical`)
+/-- Any `arch_x86_core.paging.build_kernel_entry` (used by `map_kernel_physical`)
     has `USER = 0`, so it is ALWAYS `LeafWordSafe`. -/
 theorem build_kernel_entry_e64_leaf_word_safe
     (cpu : UnifiedCpuState) (kernelFrames : BitVec 64 → Prop)
-    (ppage : Std.U64) (mode : paging_core.arch_abi.KernelMapMode)
+    (ppage : Std.U64) (mode : arch_x86_core.arch_abi.KernelMapMode)
     (hmode : cpu.pagingMode = .pae32 ∨ cpu.pagingMode = .long64) :
-    paging_core.build_kernel_entry paging_core.Entry64.Insts.Paging_coreEntry ppage mode ⦃ e =>
+    arch_x86_core.paging.build_kernel_entry arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry ppage mode ⦃ e =>
       LeafWordSafe cpu kernelFrames e.bv ⦄ := by
-  unfold paging_core.build_kernel_entry
-  dsimp only [paging_core.Entry64.Insts.Paging_coreEntry]
+  unfold arch_x86_core.paging.build_kernel_entry
+  dsimp only [arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry]
   cases mode <;> (
     step*
     have huser0 : (e.bv &&& 0x4#64) = 0#64 := by
@@ -937,7 +937,7 @@ theorem paging_effects_preserve
 
 /-- **Ring-0 paging isolation (all 3 paging modes)**:
     Any sequence of allowed data stores, user stores, and leaf PTE writes
-    followed by `descriptors_core.guest_exit_core` preserves `UnifiedRing3Inv`
+    followed by `arch_x86_core.descriptors.guest_exit_core` preserves `UnifiedRing3Inv`
     and the IDT. -/
 theorem ring0_paging_preserves_inv
     (cpu : UnifiedCpuState) (kernelFrames : BitVec 64 → Prop)
@@ -945,7 +945,7 @@ theorem ring0_paging_preserves_inv
     (hinv : UnifiedRing3Inv cpu kernelFrames vectorBase kernelCs userIntSel)
     (effs : List PagingEffect) (hallowed : PagingEffectsAllowed kernelFrames cpu effs)
     (cs rflags : Std.U64) (hardware_vif : Bool) (rf' : Std.U64)
-    (hexit : descriptors_core.guest_exit_core cs rflags hardware_vif = ok (some rf')) :
+    (hexit : arch_x86_core.descriptors.guest_exit_core cs rflags hardware_vif = ok (some rf')) :
     let cpu' := guestExit (applyPagingEffects cpu effs) (cs.bv.setWidth 16) rf'.bv
     UnifiedRing3Inv cpu' kernelFrames vectorBase kernelCs userIntSel ∧ cpu'.idt = cpu.idt := by
   intro cpu'

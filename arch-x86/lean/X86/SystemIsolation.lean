@@ -43,10 +43,8 @@ abbrev Ax2Body (cpu : UnifiedCpuState) (uis : BitVec 16) : Prop :=
     paging path (leaf PTE writes + non-leaf zeroed-table installs/clears), or
     hand off to the backend's ring-1 handler (bare-metal kernel or KVM proxy). -/
 inductive Ring0Outcome where
-  | resume (effs : List Ring0Effect) (cs rflags : Aeneas.Std.U64) (hardwareVif : Bool)
-      (exitFlags : Aeneas.Std.U64)
-  | viaPaging (effs : List PagingEffect) (cs rflags : Aeneas.Std.U64) (hardwareVif : Bool)
-      (exitFlags : Aeneas.Std.U64)
+  | resume (effs : List Ring0Effect) (cs exitFlags : Aeneas.Std.U64)
+  | viaPaging (effs : List PagingEffect) (cs exitFlags : Aeneas.Std.U64)
   | viaKernel (cpu' : UnifiedCpuState)
 
 /-- The safety the full run needs at every resume: the invariant and the
@@ -62,16 +60,16 @@ abbrev ResumeSafe (cpu : UnifiedCpuState) (kf : BitVec 64 → Prop) (vb : BitVec
     install obeys its side condition, and `guest_exit_core` admits the frame. -/
 abbrev Ax3aBody (kf : BitVec 64 → Prop) (vb : BitVec 32) (kcs uis : BitVec 16)
     (dispatch : UnifiedCpuState → Nat → Ring0Outcome) : Prop :=
-  (∀ (cpu : UnifiedCpuState) (vec : Nat) effs cs rflags hv rf',
+  (∀ (cpu : UnifiedCpuState) (vec : Nat) effs cs rf',
     ResumeSafe cpu kf vb kcs uis →
-    dispatch cpu vec = .resume effs cs rflags hv rf' →
+    dispatch cpu vec = .resume effs cs rf' →
     EffectsAllowed cpu effs ∧
-    descriptors_core.guest_exit_core cs rflags hv = Aeneas.Std.Result.ok (some rf')) ∧
-  (∀ (cpu : UnifiedCpuState) (vec : Nat) effs cs rflags hv rf',
+    ∃ rflags hv, arch_x86_core.descriptors.guest_exit_core cs rflags hv = Aeneas.Std.Result.ok (some rf')) ∧
+  (∀ (cpu : UnifiedCpuState) (vec : Nat) effs cs rf',
     ResumeSafe cpu kf vb kcs uis →
-    dispatch cpu vec = .viaPaging effs cs rflags hv rf' →
+    dispatch cpu vec = .viaPaging effs cs rf' →
     PagingEffectsAllowed kf cpu effs ∧
-    descriptors_core.guest_exit_core cs rflags hv = Aeneas.Std.Result.ok (some rf'))
+    ∃ rflags hv, arch_x86_core.descriptors.guest_exit_core cs rflags hv = Aeneas.Std.Result.ok (some rf'))
 
 /-- Body of Axiom 3b: backend ring-1 handler paths preserve the invariant and
     the `#GP`/`#PF` gates. -/
@@ -102,8 +100,8 @@ noncomputable def ring0HandleAndResume
     (dispatch : UnifiedCpuState → Nat → Ring0Outcome)
     (cpu : UnifiedCpuState) (vec : Nat) : UnifiedCpuState :=
   match dispatch cpu vec with
-  | .resume effs cs _ _ rf' => guestExit (applyEffects cpu effs) (cs.bv.setWidth 16) rf'.bv
-  | .viaPaging effs cs _ _ rf' => guestExit (applyPagingEffects cpu effs) (cs.bv.setWidth 16) rf'.bv
+  | .resume effs cs rf' => guestExit (applyEffects cpu effs) (cs.bv.setWidth 16) rf'.bv
+  | .viaPaging effs cs rf' => guestExit (applyPagingEffects cpu effs) (cs.bv.setWidth 16) rf'.bv
   | .viaKernel cpu' => cpu'
 
 /-- The ring-0 handler keeps the run safe: `.resume` by `Ring0Trap`,
@@ -118,14 +116,14 @@ theorem ring0_handler_preserves_ring3_inv
     ResumeSafe (ring0HandleAndResume dispatch cpu vec) kf vb kcs uis := by
   unfold ring0HandleAndResume
   cases hd : dispatch cpu vec with
-  | resume effs cs rflags hv rf' =>
-    obtain ⟨hallowed, hexit⟩ := h3a.1 cpu vec effs cs rflags hv rf' hsafe hd
+  | resume effs cs rf' =>
+    obtain ⟨hallowed, rflags, hv, hexit⟩ := h3a.1 cpu vec effs cs rf' hsafe hd
     have h := ring0_resume_preserves_inv cpu kf vb kcs uis hsafe.1 effs hallowed cs rflags hv rf' hexit
     refine ⟨h.1, ?_, ?_⟩
     · rw [h.2]; exact hsafe.2.1
     · rw [h.2]; exact hsafe.2.2
-  | viaPaging effs cs rflags hv rf' =>
-    obtain ⟨hallowed, hexit⟩ := h3a.2 cpu vec effs cs rflags hv rf' hsafe hd
+  | viaPaging effs cs rf' =>
+    obtain ⟨hallowed, rflags, hv, hexit⟩ := h3a.2 cpu vec effs cs rf' hsafe hd
     have h := ring0_paging_preserves_inv cpu kf vb kcs uis hsafe.1 effs hallowed cs rflags hv rf' hexit
     refine ⟨h.1, ?_, ?_⟩
     · rw [h.2]; exact hsafe.2.1

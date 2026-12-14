@@ -2,6 +2,7 @@
 
 use crate::glue::{X86, paging};
 use crate::hardware::Hardware;
+use crate::mapping;
 use crate::trap;
 pub use crate::trap::IrqController;
 use crate::x86;
@@ -43,8 +44,14 @@ pub(crate) unsafe fn decode<'a, E: paging::NativeEntry>(
         match call.rax {
             REARRANGE_MAPPINGS => Request::Rearrange(&mut *ptr.cast()),
             EDIT_MAPPINGS => Request::Edit(&mut *ptr.cast()),
-            READ_MAPPINGS => Request::Read(&mut *ptr.cast()),
-            REPLACE_MAPPINGS => Request::Replace(&mut *ptr.cast()),
+            READ_MAPPINGS => {
+                let req: &mut mapping::Read<'_> = &mut *ptr.cast();
+                Request::Read { page: req.page, entries: req.entries, result: &mut req.result }
+            }
+            REPLACE_MAPPINGS => {
+                let req: &mut mapping::Replace<'_> = &mut *ptr.cast();
+                Request::Replace { page: req.page, entries: req.entries, result: &mut req.result }
+            }
             FILL_MAPPINGS => Request::Fill(&mut *ptr.cast()),
             READ_MAPPING_RUN => Request::ReadRun(&mut *ptr.cast()),
             RESOLVE_USER_PAGE => Request::Resolve(&mut *ptr.cast()),
@@ -103,7 +110,7 @@ impl Hardware for X86<'_> {
     fn sample_fault() -> Self::FaultSample {
         crate::exec_profile::FaultSample::start(true)
     }
-    fn halt_forever() -> ! {
+    fn halt_forever() {
         x86::halt_forever()
     }
     fn switch_fx(fx: &mut x86::FxState, cpu: &crate::paging::CpuPaging) {
@@ -124,7 +131,7 @@ impl Hardware for X86<'_> {
             slot[3],
         );
     }
-    fn panic_with_regs(cpu: &paging::CpuPaging, msg: &str, regs: &Regs) -> ! {
+    fn panic_with_regs(cpu: &paging::CpuPaging, msg: &str, regs: &Regs) {
         x86::cli();
         let cr2 = x86::read_cr2_full_for(cpu);
         lib::compact_println!(

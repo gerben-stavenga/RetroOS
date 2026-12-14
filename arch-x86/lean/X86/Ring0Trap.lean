@@ -1,5 +1,5 @@
 import Aeneas
-import X86.DescriptorsCore
+import X86.ArchX86Core
 import X86.Ring3Isolation
 import X86.UnifiedCpuIsolation
 import ArchAbi.Headline
@@ -48,11 +48,11 @@ attribute [local step] sanitize_ring3_rflags_core_spec
     VM86 or has CS RPL 3, and runs with `IOPL = 1` and `IF = 1`. -/
 @[retroos_headline]
 theorem guest_exit_core_spec (cs rflags : Std.U64) (hardware_vif : Bool) :
-    descriptors_core.guest_exit_core cs rflags hardware_vif ⦃ r =>
+    arch_x86_core.descriptors.guest_exit_core cs rflags hardware_vif ⦃ r =>
       ∀ rf', r = some rf' →
         ((rflags.bv &&& 0x20000#64) ≠ 0#64 ∨ (cs.bv &&& 3#64) = 3#64) ∧
         rflagsIopl rf'.bv = 1 ∧ rflagsIf rf'.bv = true ⦄ := by
-  unfold descriptors_core.guest_exit_core descriptors_core.arch_abi.eflags.VM_FLAG
+  unfold arch_x86_core.descriptors.guest_exit_core arch_x86_core.arch_abi.eflags.VM_FLAG
   simp only [lift]
   step*
   intro rf' h
@@ -238,7 +238,7 @@ theorem ring0_resume_preserves_inv
     (hinv : UnifiedRing3Inv cpu kernelFrames vectorBase kernelCs userIntSel)
     (effs : List Ring0Effect) (hallowed : EffectsAllowed cpu effs)
     (cs rflags : Std.U64) (hardware_vif : Bool) (rf' : Std.U64)
-    (hexit : descriptors_core.guest_exit_core cs rflags hardware_vif = ok (some rf')) :
+    (hexit : arch_x86_core.descriptors.guest_exit_core cs rflags hardware_vif = ok (some rf')) :
     let cpu' := guestExit (applyEffects cpu effs) (cs.bv.setWidth 16) rf'.bv
     UnifiedRing3Inv cpu' kernelFrames vectorBase kernelCs userIntSel ∧ cpu'.idt = cpu.idt := by
   intro cpu'

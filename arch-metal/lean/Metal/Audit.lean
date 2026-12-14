@@ -1,5 +1,6 @@
 import ArchAbi.AuditLib
 import ArchAbi.Invariant
+import X86.Audit
 import Metal.TrustBase
 import Metal.RustGuarantees
 
@@ -30,9 +31,10 @@ private def bootRing3 : List Name :=
    ``Metal.TrustBase.boot_from_pre_mem_safe]
 
 private def ring0Handler : List Name :=
-  [``X86.TrustBase.x86Ring0Dispatch,
-   ``X86.TrustBase.x86_ring0_resume_conforms,
-   ``Metal.TrustBase.ring0_kernel_path_preserves_ring3_inv]
+  [``X86.TrustBase.x86HwModel,
+   ``X86.TrustBase.x86_hw_spec,
+   ``Metal.TrustBase.ring0_kernel_path_preserves_ring3_inv] ++
+  X86.Audit.dispatchOpaqueDecls
 
 private def bootSupply : List Name :=
   [``Metal.TrustBase.bootedSupplyState,

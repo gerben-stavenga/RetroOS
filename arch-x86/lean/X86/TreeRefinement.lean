@@ -1,4 +1,4 @@
-import X86.PagingCore
+import X86.ArchX86Core
 import X86.Proofs
 import X86.PageWalk
 
@@ -11,12 +11,12 @@ multi-level page-table hierarchy**, parameterized by a single `PagingFormat`
 that unifies **all three x86 paging modes** supported by RetroOS:
 
 * **`legacyFormat`** — 32-bit Legacy 2-level paging (`Entry32`, `PD[0..767] → PT[0..1023]`),
-  wired to Rust `share_and_copy Entry32.Insts.Paging_coreEntry` and `cow_leaf Entry32.Insts.Paging_coreEntry`.
+  wired to Rust `share_and_copy Entry32.Insts.Arch_x86_corePagingEntry` and `cow_leaf Entry32.Insts.Arch_x86_corePagingEntry`.
 * **`paeFormat`** — 32-bit PAE 3-level paging (`Entry64`, `PDPT[0..2] → PD[0..511] → PT[0..511]`),
-  wired to Rust `share_and_copy Entry64.Insts.Paging_coreEntry` and `cow_leaf Entry64.Insts.Paging_coreEntry`.
+  wired to Rust `share_and_copy Entry64.Insts.Arch_x86_corePagingEntry` and `cow_leaf Entry64.Insts.Arch_x86_corePagingEntry`.
 * **`compatFormat`** — 64-bit Compat/Long 4-level paging (`Entry64`,
   `PML4[0] → PDPT[0..2] → PD[0..511] → PT[0..511]`),
-  wired to Rust `share_and_copy Entry64.Insts.Paging_coreEntry` and `cow_leaf Entry64.Insts.Paging_coreEntry`.
+  wired to Rust `share_and_copy Entry64.Insts.Arch_x86_corePagingEntry` and `cow_leaf Entry64.Insts.Arch_x86_corePagingEntry`.
 
 ## Generic Theorems (proved ONCE for ALL three paging modes)
 
@@ -36,11 +36,11 @@ that unifies **all three x86 paging modes** supported by RetroOS:
 namespace X86.TreeRefinement
 
 open Aeneas Aeneas.Std Aeneas.Std.Result
-open paging_core
+open arch_x86_core arch_x86_core.paging
 open X86.Proofs
 
 set_option allowUnsafeReducibility true in
-attribute [local semireducible] Entry64.Insts.Paging_coreEntry Entry32.Insts.Paging_coreEntry
+attribute [local semireducible] Entry64.Insts.Arch_x86_corePagingEntry Entry32.Insts.Arch_x86_corePagingEntry
 
 -- ============================================================================
 -- 1. Pure Hardware-Free Abstract 4 GiB Specification (All `va : BitVec 32`)
@@ -75,12 +75,12 @@ def absExit32 {V : Type} (abs : AbstractSpace32 V) (p : Nat) : AbstractSpace32 V
 -- 2. Concrete Physical Memory & RefCount Callbacks (Shared by ALL Formats)
 -- ============================================================================
 
-/-- Typeclass linking `Entry32`/`Entry64` to their Aeneas `paging_core.Entry` instance. -/
+/-- Typeclass linking `Entry32`/`Entry64` to their Aeneas `arch_x86_core.paging.Entry` instance. -/
 class HasEntry (E : Type _) where
-  entryInst : paging_core.Entry E
+  entryInst : arch_x86_core.paging.Entry E
 
-instance : HasEntry Entry32 := ⟨Entry32.Insts.Paging_coreEntry⟩
-instance : HasEntry Entry64 := ⟨Entry64.Insts.Paging_coreEntry⟩
+instance : HasEntry Entry32 := ⟨Entry32.Insts.Arch_x86_corePagingEntry⟩
+instance : HasEntry Entry64 := ⟨Entry64.Insts.Arch_x86_corePagingEntry⟩
 
 /-- Physical state passed through Aeneas `PageSupplyOps` and `PagingOps`. -/
 structure PhysState (V : Type) where
@@ -1064,7 +1064,7 @@ theorem tree_write_refines {fmt : PagingFormat} {V : Type}
 -- 9b. Theorem 5: Full Recursive Multi-Level `exit` (`free_subtree`) Refines `absExit32`
 --     Matches `paging2.rs::free_generic` + `free_subtree` line-for-line across
 --     ALL levels (2-level Legacy, 3-level PAE, 4-level Compat/Long), calling
---     real Rust `free_leaf_table Entry32.Insts.Paging_coreEntry`/`e64` at every sole-owned leaf PT!
+--     real Rust `free_leaf_table Entry32.Insts.Arch_x86_corePagingEntry`/`e64` at every sole-owned leaf PT!
 -- ============================================================================
 
 /-- Clear and recursively free the first `n` slots of `tbl`. -/
@@ -1088,7 +1088,7 @@ def freeSlots {fmt : PagingFormat}
     - If `rc f == 1` and `k < fmt.depth` (sole-owned inner table): recursively free all
       `innerSize` child slots and update `tables f`.
     - If `rc f == 1` and `k == fmt.depth` (sole-owned leaf PT): call real Aeneas-translated
-      Rust `fmt.freeLeafTable` (`free_leaf_table Entry32.Insts.Paging_coreEntry` / `free_leaf_table Entry64.Insts.Paging_coreEntry`), release all
+      Rust `fmt.freeLeafTable` (`free_leaf_table Entry32.Insts.Arch_x86_corePagingEntry` / `free_leaf_table Entry64.Insts.Arch_x86_corePagingEntry`), release all
       owned data frames, and clear every slot.
     - If `rc f ≠ 1` (shared table): do NOT descend or modify `tables f` at all.
     - In all cases, decrement `rc f` by 1. -/
@@ -1397,7 +1397,7 @@ termination_by fmt.depth - k
 
 /-- **Theorem 5 (Full Recursive Multi-Level `exit` — ALL Paging Modes)**:
     Running full recursive `treeExit st p` across ALL levels (calling real Rust
-    `free_leaf_table Entry32.Insts.Paging_coreEntry`/`e64` at every sole-owned leaf PT and stopping at every
+    `free_leaf_table Entry32.Insts.Arch_x86_corePagingEntry`/`e64` at every sole-owned leaf PT and stopping at every
     shared table):
     1. **Exactly refines `absExit32`** across ALL 4 GiB (`interp st' = absExit32 (interp st) p`),
     2. **Preserves all surviving processes' refcounts ≥ 1** (zero use-after-free on any
@@ -1561,29 +1561,29 @@ private theorem copy_phys_page_low_ram_spec {E V : Type} [HasEntry E]
   step as ⟨s2, _⟩
   step as ⟨s5, _⟩
 
-/-- Wrapper running real Rust `cow_leaf Entry64.Insts.Paging_coreEntry` on a single slot. -/
+/-- Wrapper running real Rust `cow_leaf Entry64.Insts.Arch_x86_corePagingEntry` on a single slot. -/
 private def cowLeaf64 {V : Type}
     (sOps : arch_abi.backend.page_supply.PageSupplyOps (PhysState V))
     (slot : Entry64) (phys0 : PhysState V) : Result (Entry64 × PhysState V) := do
   let entries : Slice Entry64 := ⟨1, .cons slot .nil, by have := usize_max_ge_4096; omega⟩
   let hw0 : CowRamHw V := { ram := phys0.ram, pendingSrc := none }
   let (entries', phys1, _, hw1) ←
-    cow_leaf Entry64.Insts.Paging_coreEntry sOps (cowRamPagingOps V)
+    cow_leaf Entry64.Insts.Arch_x86_corePagingEntry sOps (cowRamPagingOps V)
       entries phys0 emptyPageInput hw0 0#usize
   ok (entries'.val[0]!, { phys1 with ram := hw1.ram })
 
-/-- Wrapper running real Rust `cow_leaf Entry32.Insts.Paging_coreEntry` on a single slot. -/
+/-- Wrapper running real Rust `cow_leaf Entry32.Insts.Arch_x86_corePagingEntry` on a single slot. -/
 private def cowLeaf32 {V : Type}
     (sOps : arch_abi.backend.page_supply.PageSupplyOps (PhysState V))
     (slot : Entry32) (phys0 : PhysState V) : Result (Entry32 × PhysState V) := do
   let entries : Slice Entry32 := ⟨1, .cons slot .nil, by have := usize_max_ge_4096; omega⟩
   let hw0 : CowRamHw V := { ram := phys0.ram, pendingSrc := none }
   let (entries', phys1, _, hw1) ←
-    cow_leaf Entry32.Insts.Paging_coreEntry sOps (cowRamPagingOps V)
+    cow_leaf Entry32.Insts.Arch_x86_corePagingEntry sOps (cowRamPagingOps V)
       entries phys0 emptyPageInput hw0 0#usize
   ok (entries'.val[0]!, { phys1 with ram := hw1.ram })
 
-/-- Proof that Rust `cow_leaf Entry64.Insts.Paging_coreEntry` satisfies the generic `PagingFormat.cowLeaf_spec`. -/
+/-- Proof that Rust `cow_leaf Entry64.Insts.Arch_x86_corePagingEntry` satisfies the generic `PagingFormat.cowLeaf_spec`. -/
 private theorem cow_leaf_e64_phys_spec {V : Type} (slot : Entry64) (phys0 : PhysState V)
     (hOwns : entry64Owns slot = true) (hBound : phys0.nextFree < 0x100_0000_0000#64) :
     cowLeaf64 (physCowOps V) slot phys0 ⦃ (slot', phys1) =>
@@ -1675,7 +1675,7 @@ private theorem cow_leaf_e64_phys_spec {V : Type} (slot : Entry64) (phys0 : Phys
     rw [ite_eq_left_iff.mpr (fun h => absurd hbowns_t h)]
     have hRelNone : (physCowOps V).release_page_link physMid old_phys =
         ok (none, { physMid with refCount := fun f => if f = old_phys.bv then physMid.refCount f - 1 else physMid.refCount f }) := rfl
-    step with release_page_low_none_spec Entry64.Insts.Paging_coreEntry (physCowOps V)
+    step with release_page_low_none_spec Entry64.Insts.Arch_x86_corePagingEntry (physCowOps V)
         (cowRamPagingOps V) entries2 physMid _ hw2 old_phys hRelNone as ⟨rres, he3, _, hhw3⟩
     rcases rres with ⟨entries3, s3, hw3⟩
     dsimp only at he3 hhw3 ⊢
@@ -1697,7 +1697,7 @@ private theorem cow_leaf_e64_phys_spec {V : Type} (slot : Entry64) (phys0 : Phys
     · unfold pteFrame64; exact hs1_phys
     · rw [hram1, hold_eq]
 
-/-- Proof that Rust `cow_leaf Entry32.Insts.Paging_coreEntry` satisfies the generic `PagingFormat.cowLeaf_spec`. -/
+/-- Proof that Rust `cow_leaf Entry32.Insts.Arch_x86_corePagingEntry` satisfies the generic `PagingFormat.cowLeaf_spec`. -/
 private theorem cow_leaf_e32_phys_spec {V : Type} (slot : Entry32) (phys0 : PhysState V)
     (hOwns : entry32Owns slot = true) (hBound : phys0.nextFree < 0x10_0000#64) :
     cowLeaf32 (physCowOps V) slot phys0 ⦃ (slot', phys1) =>
@@ -1794,7 +1794,7 @@ private theorem cow_leaf_e32_phys_spec {V : Type} (slot : Entry32) (phys0 : Phys
     rw [ite_eq_left_iff.mpr (fun h => absurd hbowns_t h)]
     have hRelNone : (physCowOps V).release_page_link physMid old_phys =
         ok (none, { physMid with refCount := fun f => if f = old_phys.bv then physMid.refCount f - 1 else physMid.refCount f }) := rfl
-    step with release_page_low_none_spec Entry32.Insts.Paging_coreEntry (physCowOps V)
+    step with release_page_low_none_spec Entry32.Insts.Arch_x86_corePagingEntry (physCowOps V)
         (cowRamPagingOps V) entries2 physMid _ hw2 old_phys hRelNone as ⟨rres, he3, _, hhw3⟩
     rcases rres with ⟨entries3, s3, hw3⟩
     dsimp only at he3 hhw3 ⊢
@@ -1820,12 +1820,12 @@ private theorem cow_leaf_e32_phys_spec {V : Type} (slot : Entry32) (phys0 : Phys
       clear * - hs1_phys hBound; bv_decide
     · rw [hram1, hold_eq]
 
-/-- Wrapper running real Rust `share_and_copy_from_phys_low_loop Entry64.Insts.Paging_coreEntry`. -/
+/-- Wrapper running real Rust `share_and_copy_from_phys_low_loop Entry64.Insts.Arch_x86_corePagingEntry`. -/
 private def shareAndCopy64 {S : Type}
     (sOps : arch_abi.backend.page_supply.PageSupplyOps S)
     (src dst : Slice Entry64) (supply : S) : Result (Slice Entry64 × Slice Entry64 × S) := do
   let (dst', supply', buf') ←
-    share_and_copy_from_phys_low_loop Entry64.Insts.Paging_coreEntry sOps
+    share_and_copy_from_phys_low_loop Entry64.Insts.Arch_x86_corePagingEntry sOps
       dst supply 0#usize src.len 8#usize (encodePage64 src) 0#usize
   let l := List.ofFn (fun i : Fin src.length => decodeEntry64 buf' i.val)
   let src' : Slice Entry64 := ⟨l.length, Aeneas.Data.ListN.ListN.fromList l, by
@@ -1834,12 +1834,12 @@ private def shareAndCopy64 {S : Type}
     scalar_tac⟩
   ok (src', dst', supply')
 
-/-- Wrapper running real Rust `share_and_copy_from_phys_low_loop Entry32.Insts.Paging_coreEntry`. -/
+/-- Wrapper running real Rust `share_and_copy_from_phys_low_loop Entry32.Insts.Arch_x86_corePagingEntry`. -/
 private def shareAndCopy32 {S : Type}
     (sOps : arch_abi.backend.page_supply.PageSupplyOps S)
     (src dst : Slice Entry32) (supply : S) : Result (Slice Entry32 × Slice Entry32 × S) := do
   let (dst', supply', buf') ←
-    share_and_copy_from_phys_low_loop Entry32.Insts.Paging_coreEntry sOps
+    share_and_copy_from_phys_low_loop Entry32.Insts.Arch_x86_corePagingEntry sOps
       dst supply 0#usize src.len 4#usize (encodePage32 src) 0#usize
   let l := List.ofFn (fun i : Fin src.length => decodeEntry32 buf' i.val)
   let src' : Slice Entry32 := ⟨l.length, Aeneas.Data.ListN.ListN.fromList l, by
@@ -1993,7 +1993,7 @@ def legacyFormat : PagingFormat where
   owns_default := by decide
   freeLeafTable := fun sOps tbl supply => do
     let (tbl', supply', _) ←
-      free_leaf_table Entry32.Insts.Paging_coreEntry sOps noopPagingOps tbl supply () 0#usize tbl.len
+      free_leaf_table Entry32.Insts.Arch_x86_corePagingEntry sOps noopPagingOps tbl supply () 0#usize tbl.len
     ok (tbl', supply')
   freeLeafTable_spec := fun tbl rel => by
     have h := free_leaf_table_e32_spec relCountOps noopPagingOps (fun r f => r f)
@@ -2096,7 +2096,7 @@ def paeFormat : PagingFormat where
   owns_default := by decide
   freeLeafTable := fun sOps tbl supply => do
     let (tbl', supply', _) ←
-      free_leaf_table Entry64.Insts.Paging_coreEntry sOps noopPagingOps tbl supply () 0#usize tbl.len
+      free_leaf_table Entry64.Insts.Arch_x86_corePagingEntry sOps noopPagingOps tbl supply () 0#usize tbl.len
     ok (tbl', supply')
   freeLeafTable_spec := fun tbl rel => by
     have h := free_leaf_table_e64_spec relCountOps noopPagingOps (fun r f => r f)
@@ -2207,7 +2207,7 @@ def compatFormat : PagingFormat where
   owns_default := by decide
   freeLeafTable := fun sOps tbl supply => do
     let (tbl', supply', _) ←
-      free_leaf_table Entry64.Insts.Paging_coreEntry sOps noopPagingOps tbl supply () 0#usize tbl.len
+      free_leaf_table Entry64.Insts.Arch_x86_corePagingEntry sOps noopPagingOps tbl supply () 0#usize tbl.len
     ok (tbl', supply')
   freeLeafTable_spec := fun tbl rel => by
     have h := free_leaf_table_e64_spec relCountOps noopPagingOps (fun r f => r f)

@@ -136,8 +136,15 @@ impl TrapFrame32 {
             self.vector, self.error_code, self.cr2,
         ];
         let mut out = [0u8; TRAP_FRAME32_BYTES];
-        for (i, w) in words.iter().enumerate() {
-            out[i * 4..(i + 1) * 4].copy_from_slice(&w.to_le_bytes());
+        let mut i = 0usize;
+        while i < 19 {
+            let b = words[i].to_le_bytes();
+            let base = i * 4;
+            out[base] = b[0];
+            out[base + 1] = b[1];
+            out[base + 2] = b[2];
+            out[base + 3] = b[3];
+            i += 1;
         }
         out
     }

@@ -27,7 +27,11 @@ pub fn refresh_kernel_mappings_for<H: PageHardware, E: Entry>(cpu: &mut CpuPagin
 #[inline]
 #[must_use]
 pub fn write_entry<H: PageHardware, E: Entry>(entries: &mut [E], idx: usize, incoming: E) -> E {
-    crate::paging::write_entry(entries, &mut PageIo::<H>::new(), idx, incoming)
+    let (outgoing, root_slot) = crate::paging::write_live_entry(entries, idx, incoming);
+    if let Some(slot) = root_slot {
+        publish_kernel_root::<H, _>(slot, incoming);
+    }
+    outgoing
 }
 
 pub fn kernel_leaf<E: Entry>(vpage: usize, raw: u64) -> crate::paging::KernelWrite<E> {
@@ -109,11 +113,11 @@ pub fn temp_swap_in<H: PageHardware, E: Entry>(entries: &mut [E], page: u64) -> 
 
 pub fn swap_and_activate<H: PageHardware, E: Entry>(
     space: SavedRoot<'_, E>,
-    core: &mut crate::core_state::CoreState,
+    state: &mut crate::core_state::CoreState,
     entries: &mut [E; NUM_PAGES],
 ) {
     let _paging = H::lock();
-    let cpu = &mut core.paging;
+    let cpu = &mut state.paging;
     crate::high_paging::swap::<H>(cpu, space.high);
     clear_high_user_alias_in::<H, _>(entries);
     let pml4_page = if E::is_pae() { entries[cpu.root_base() + 4].page() } else { 0 };
@@ -124,9 +128,9 @@ pub fn swap_and_activate<H: PageHardware, E: Entry>(
     }
     let root_pd_phys = current_root_phys::<H, _>(cpu, entries);
     let hw_pdpt = hw_pdpt_phys::<H, _>(cpu, entries);
-    let phys_bits = core.caps().physical_address_bits();
+    let phys_bits = state.caps().physical_address_bits();
     let ok = crate::paging::sync_and_load_cr3(
-        &mut core.paging,
+        &mut state.paging,
         entries,
         phys_bits,
         root_pd_phys,
@@ -138,17 +142,17 @@ pub fn swap_and_activate<H: PageHardware, E: Entry>(
 }
 
 pub fn fork_current<H: PageHardware, E: Entry>(
-    core: &mut crate::core_state::CoreState,
+    state: &mut crate::core_state::CoreState,
     entries: &mut [E; NUM_PAGES],
     child_root: SavedRoot<'_, E>,
 ) {
     let _paging = H::lock();
-    crate::high_paging::fork::<H, _>(core, entries, child_root.high);
+    crate::high_paging::fork::<H, _>(state, entries, child_root.high);
     crate::paging::fork_core(
-        &mut core.paging,
+        &mut state.paging,
         entries,
-        &mut core.supply,
-        &mut core.input,
+        &mut state.supply,
+        &mut state.input,
         child_root.low,
         &mut PageIo::<H>::new(),
     );
@@ -156,7 +160,7 @@ pub fn fork_current<H: PageHardware, E: Entry>(
 }
 
 pub fn handle_low_pf<H: PageHardware, E: Entry>(
-    core: &mut crate::core_state::CoreState,
+    state: &mut crate::core_state::CoreState,
     entries: &mut [E; NUM_PAGES],
     address: usize,
     error: u64,
@@ -165,10 +169,10 @@ pub fn handle_low_pf<H: PageHardware, E: Entry>(
     let index = address / PAGE_SIZE;
     let zero_page = physical_page_in(entries, H::zero_address());
     crate::pf::handle_low_pf_guarded(
-        &mut core.paging,
+        &mut state.paging,
         entries,
-        &mut core.supply,
-        &mut core.input,
+        &mut state.supply,
+        &mut state.input,
         &mut PageIo::<H>::new(),
         index,
         error,
@@ -190,13 +194,13 @@ pub fn cow_entry<H: PageHardware, E: Entry>(
 }
 
 pub fn free_user_pages<H: PageHardware, E: Entry>(
-    core: &mut crate::core_state::CoreState,
+    state: &mut crate::core_state::CoreState,
     entries: &mut [E; NUM_PAGES],
 ) {
     let _paging = H::lock();
-    crate::high_paging::clean::<H, _>(core, entries);
+    crate::high_paging::clean::<H, _>(state, entries);
     clear_high_user_alias_in::<H, _>(entries);
-    crate::paging::free_user_core(entries, &mut core.supply, &mut PageIo::<H>::new());
+    crate::paging::free_user_core(entries, &mut state.supply, &mut PageIo::<H>::new());
 }
 
 /// Fast read of a low `< 3 GiB` leaf PTE without touching unmapped parent
@@ -243,7 +247,7 @@ pub fn clear_high_user_alias_in<H: PageHardware, E: Entry>(entries: &mut [E]) {
 }
 
 pub fn map_heap_page<H: PageHardware, E: Entry>(
-    core: &mut crate::core_state::CoreState,
+    state: &mut crate::core_state::CoreState,
     entries: &mut [E; NUM_PAGES],
     address: usize,
     frame: u64,
@@ -251,9 +255,9 @@ pub fn map_heap_page<H: PageHardware, E: Entry>(
 ) -> bool {
     assert!(address.is_multiple_of(PAGE_SIZE) && (H::heap_base()..H::heap_end()).contains(&address));
     let _guard = H::lock();
-    refresh_kernel_mappings_for::<H, _>(&mut core.paging, entries);
+    refresh_kernel_mappings_for::<H, _>(&mut state.paging, entries);
     crate::paging::map_heap_page(
-        &mut core.paging,
+        &mut state.paging,
         entries,
         &mut PageIo::<H>::new(),
         address / PAGE_SIZE,
@@ -264,7 +268,7 @@ pub fn map_heap_page<H: PageHardware, E: Entry>(
 }
 
 pub fn release_heap_pages<H: PageHardware, E: Entry>(
-    core: &mut crate::core_state::CoreState,
+    state: &mut crate::core_state::CoreState,
     entries: &mut [E; NUM_PAGES],
     addr: usize,
     bytes: usize,
@@ -274,7 +278,7 @@ pub fn release_heap_pages<H: PageHardware, E: Entry>(
     assert!(addr.is_multiple_of(PAGE_SIZE) && bytes.is_multiple_of(PAGE_SIZE));
     if crate::paging::release_heap_pages(
         entries,
-        &mut core.supply,
+        &mut state.supply,
         &mut PageIo::<H>::new(),
         addr / PAGE_SIZE,
         bytes / PAGE_SIZE,
@@ -284,7 +288,7 @@ pub fn release_heap_pages<H: PageHardware, E: Entry>(
 }
 
 pub fn map_kernel_physical<H: PageHardware, E: Entry>(
-    core: &mut crate::core_state::CoreState,
+    state: &mut crate::core_state::CoreState,
     entries: &mut [E; NUM_PAGES],
     vpage: usize,
     count: usize,
@@ -295,9 +299,9 @@ pub fn map_kernel_physical<H: PageHardware, E: Entry>(
     assert!(vpage >= 0xc000_0000 / PAGE_SIZE);
     assert!(
         crate::paging::map_kernel_physical(
-            &mut core.paging,
+            &mut state.paging,
             entries,
-            &mut core.supply,
+            &mut state.supply,
             &mut PageIo::<H>::new(),
             vpage,
             count,
@@ -309,16 +313,16 @@ pub fn map_kernel_physical<H: PageHardware, E: Entry>(
 }
 
 pub fn prepare_kernel_mapping_in<H: PageHardware, E: Entry>(
-    core: &mut crate::core_state::CoreState,
+    state: &mut crate::core_state::CoreState,
     entries: &mut [E; NUM_PAGES],
     vpage_start: usize,
     count: usize,
     table: u64,
 ) -> bool {
     let _paging = H::lock();
-    refresh_kernel_mappings_for::<H, _>(&mut core.paging, entries);
+    refresh_kernel_mappings_for::<H, _>(&mut state.paging, entries);
     crate::paging::prepare_kernel_mapping(
-        &mut core.paging,
+        &mut state.paging,
         entries,
         &mut PageIo::<H>::new(),
         vpage_start,
@@ -329,7 +333,7 @@ pub fn prepare_kernel_mapping_in<H: PageHardware, E: Entry>(
 }
 
 pub fn map_kernel_foreign_range_in<H: PageHardware, E: Entry>(
-    core: &mut crate::core_state::CoreState,
+    state: &mut crate::core_state::CoreState,
     entries: &mut [E; NUM_PAGES],
     vpage_start: usize,
     ppage_start: u64,
@@ -337,9 +341,9 @@ pub fn map_kernel_foreign_range_in<H: PageHardware, E: Entry>(
 ) -> bool {
     let _paging = H::lock();
     crate::paging::map_kernel_foreign_range(
-        &mut core.paging,
+        &mut state.paging,
         entries,
-        &mut core.supply,
+        &mut state.supply,
         &mut PageIo::<H>::new(),
         vpage_start,
         ppage_start,
@@ -374,6 +378,9 @@ pub struct PageIo<H: PageHardware>(H::Window);
 impl<H: PageHardware> PageIo<H> {
     pub fn new() -> Self {
         Self(Default::default())
+    }
+    pub(crate) fn buffer(&mut self) -> &mut [u8; PAGE_SIZE] {
+        H::temp_buffer(&mut self.0)
     }
     pub(crate) fn map<E: Entry>(&mut self, entries: &mut [E], page: u64) -> (u64, &mut [u8; PAGE_SIZE]) {
         let saved = temp_swap_in::<H, _>(entries, page);

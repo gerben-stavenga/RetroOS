@@ -1,5 +1,6 @@
 import ArchAbi.AuditLib
 import ArchAbi.Invariant
+import X86.Audit
 import Kvm.KvmRefinement
 import Kvm.TrustBase
 
@@ -23,9 +24,10 @@ private def kvmBootRing3 : List Name :=
    ``Kvm.TrustBase.kvm_boot_from_pre_mem_safe]
 
 private def kvmRing0Handler : List Name :=
-  [``X86.TrustBase.x86Ring0Dispatch,
-   ``X86.TrustBase.x86_ring0_resume_conforms,
-   ``Kvm.TrustBase.kvm_proxy_preserves_ring3_inv]
+  [``X86.TrustBase.x86HwModel,
+   ``X86.TrustBase.x86_hw_spec,
+   ``Kvm.TrustBase.kvm_proxy_preserves_ring3_inv] ++
+  X86.Audit.dispatchOpaqueDecls
 
 def config : Config where
   scanModules := [`Kvm.TrustBase, `Kvm.KvmRefinement]

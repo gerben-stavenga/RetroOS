@@ -107,26 +107,26 @@ def archMetalRustGuestFrame
 
 /-- Valid input bundle for a high-47-bit `#PF` in `arch-metal`. -/
 structure HighPfInput (S H : Type)
-    (sOps : pf_core.arch_abi.backend.page_supply.PageSupplyOps S) (hsup : SupplySpec sOps)
-    (ops : pf_core.paging.HighTableOps H) where
+    (sOps : arch_x86_core.arch_abi.backend.page_supply.PageSupplyOps S) (hsup : SupplySpec sOps)
+    (ops : arch_x86_core.paging.HighTableOps H) where
   address      : Std.U64
   write_access : Bool
   execute      : Bool
   supply       : S
-  input        : pf_core.arch_abi.page_supply.PageInput
+  input        : arch_x86_core.arch_abi.page_supply.PageInput
   hw           : H
   hdepth       : hsup.depth supply = 0
   hres_ge      : 4 ≤ hsup.reserve supply
 
 /-- `arch-metal` satisfies `ArchAbi.PageFaultBoundContract` for long-mode high `#PF` (`≤ 4 ≤ 6`). -/
 def archMetalPfHighContract {S H : Type}
-    (sOps : pf_core.arch_abi.backend.page_supply.PageSupplyOps S) (hsup : SupplySpec sOps)
-    (ops : pf_core.paging.HighTableOps H) (htot : TotalHighOps ops) :
+    (sOps : arch_x86_core.arch_abi.backend.page_supply.PageSupplyOps S) (hsup : SupplySpec sOps)
+    (ops : arch_x86_core.paging.HighTableOps H) (htot : TotalHighOps ops) :
     PageFaultBoundContract (HighPfInput S H sOps hsup ops) where
   maxPages := 4
   within_budget := by unfold _root_.page_supply_core.FAULT_PAGES; decide
   handleOk inp :=
-    pf_core.pf_core.handle_high_pf_guarded sOps ops inp.address inp.write_access inp.execute
+    arch_x86_core.pf.handle_high_pf_guarded sOps ops inp.address inp.write_access inp.execute
       inp.supply inp.input inp.hw ⦃ res =>
         let supply' := res.2.1
         hsup.depth supply' = 0 ∧
@@ -138,8 +138,8 @@ def archMetalPfHighContract {S H : Type}
 
 /-- **Unified `arch-metal` witness for `ArchAbi.BackendContract`**. -/
 def archMetalBackendContract {S H : Type}
-    (sOps : pf_core.arch_abi.backend.page_supply.PageSupplyOps S) (hsup : SupplySpec sOps)
-    (ops : pf_core.paging.HighTableOps H) (htot : TotalHighOps ops)
+    (sOps : arch_x86_core.arch_abi.backend.page_supply.PageSupplyOps S) (hsup : SupplySpec sOps)
+    (ops : arch_x86_core.paging.HighTableOps H) (htot : TotalHighOps ops)
     (kernelFrames otherSpaceFrames : BitVec 64 → Prop) (vectorBase : BitVec 32)
     (kernelCs userIntSel : BitVec 16) :
     BackendContract CpuState CpuInstr (BitVec 64) Nat (HighPfInput S H sOps hsup ops) where

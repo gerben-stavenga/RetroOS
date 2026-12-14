@@ -1,4 +1,4 @@
-import X86.PagingCore
+import X86.ArchX86Core
 import X86.Proofs
 import X86.PageWalk
 import X86.HighTreeRefinement
@@ -7,7 +7,7 @@ import X86.HighTreeRefinement
 # Intel MMU Hardware Model: `CR3` Correctness, PAE/Compat `USER` Bits, and TLB Coherence
 
 This file proves hardware-level MMU invariants **directly on the Aeneas-translated
-Rust functions** in `arch-metal/src/paging_core.rs` (wired into `paging2.rs` and
+Rust functions** in `arch-metal/src/arch_x86_core.paging.rs` (wired into `paging2.rs` and
 `high_paging.rs`):
 
 1. **`sync_and_load_cr3_spec`** (on Rust `paging_core::sync_and_load_cr3`):
@@ -31,7 +31,7 @@ Rust functions** in `arch-metal/src/paging_core.rs` (wired into `paging2.rs` and
 namespace X86.IntelMmu
 
 open Aeneas Aeneas.Std Aeneas.Std.Result
-open paging_core
+open arch_x86_core arch_x86_core.paging
 open X86.Proofs
 open X86.TreeRefinement
 open X86.HighTreeRefinement
@@ -48,7 +48,7 @@ structure IntelMmuState where
 
 /-- Concrete `PagingOps`: writing `CR3` updates `cr3` and flushes the TLB. -/
 def intelActivateOps : PagingOps IntelMmuState Entry64 :=
-  { stubPagingOps Entry64.Insts.Paging_coreEntry with
+  { stubPagingOps Entry64.Insts.Arch_x86_corePagingEntry with
     write_cr3 := fun mmu cr3 =>
       ok { mmu with cr3 := cr3.bv, tlbCoherent := true } }
 
@@ -181,7 +181,7 @@ private theorem cpu_root_base_spec (cpu : CpuPaging) :
 
 private theorem sync_loop0_spec (entries : Slice Entry64) (root : Std.Usize)
     (hlen : root.val + 4 ≤ entries.length) :
-    sync_pae_hw_pdpt_core_loop0 Entry64.Insts.Paging_coreEntry entries root 0#usize ⦃ entries' =>
+    sync_pae_hw_pdpt_core_loop0 Entry64.Insts.Arch_x86_corePagingEntry entries root 0#usize ⦃ entries' =>
       entries'.length = entries.length ∧
       (∀ k, k < 3 →
         (entries'.val[root.val + k]!.bv &&& 0x1#64) = (entries.val[root.val + k]!.bv &&& 0x1#64) ∧
@@ -211,7 +211,7 @@ private theorem sync_loop0_spec (entries : Slice Entry64) (root : Std.Usize)
       have hi1_len : i1.val < r.val.length := by change i1.val < r.length; omega
       simp only [hi1_r, ↓reduceIte]
       step as ⟨e, e_post⟩
-      unfold Entry64.Insts.Paging_coreEntry.raw flags.PRESENT
+      unfold Entry64.Insts.Arch_x86_corePagingEntry.raw flags.PRESENT
       simp only [Std.bind_ok]
       step as ⟨xp, _, hxp_bv⟩
       step as ⟨xand, _, hxand_bv⟩
@@ -224,7 +224,7 @@ private theorem sync_loop0_spec (entries : Slice Entry64) (root : Std.Usize)
       · simp only [hbt, ↓reduceIte]
         step as ⟨e', e'_post⟩
         have he'_eq : e' = e := by rw [e'_post, e_post]
-        unfold Entry64.Insts.Paging_coreEntry.from_raw flags.USER
+        unfold Entry64.Insts.Arch_x86_corePagingEntry.from_raw flags.USER
         simp only [Std.bind_ok]
         step as ⟨i4, _, hi4_bv⟩
         step as ⟨i5, hi5_post⟩
@@ -272,7 +272,7 @@ private theorem sync_loop0_spec (entries : Slice Entry64) (root : Std.Usize)
 
 private theorem sync_loop2_spec (entries : Slice Entry64) (root : Std.Usize)
     (hlen : root.val + 4 ≤ entries.length) :
-    sync_pae_hw_pdpt_core_loop2 Entry64.Insts.Paging_coreEntry entries root 0#usize ⦃ entries' =>
+    sync_pae_hw_pdpt_core_loop2 Entry64.Insts.Arch_x86_corePagingEntry entries root 0#usize ⦃ entries' =>
       entries'.length = entries.length ∧
       (∀ k, k < 3 →
         (entries'.val[root.val + k]!.bv &&& 0x1#64) = (entries.val[root.val + k]!.bv &&& 0x1#64) ∧
@@ -302,7 +302,7 @@ private theorem sync_loop2_spec (entries : Slice Entry64) (root : Std.Usize)
       have hi1_len : i1.val < r.val.length := by change i1.val < r.length; omega
       simp only [hi1_r, ↓reduceIte]
       step as ⟨e, e_post⟩
-      unfold Entry64.Insts.Paging_coreEntry.raw flags.PRESENT
+      unfold Entry64.Insts.Arch_x86_corePagingEntry.raw flags.PRESENT
       simp only [Std.bind_ok]
       step as ⟨xp, _, hxp_bv⟩
       step as ⟨xand, _, hxand_bv⟩
@@ -315,7 +315,7 @@ private theorem sync_loop2_spec (entries : Slice Entry64) (root : Std.Usize)
       · simp only [hbt, ↓reduceIte]
         step as ⟨e', e'_post⟩
         have he'_eq : e' = e := by rw [e'_post, e_post]
-        unfold Entry64.Insts.Paging_coreEntry.from_raw flags.USER
+        unfold Entry64.Insts.Arch_x86_corePagingEntry.from_raw flags.USER
         simp only [Std.bind_ok]
         step as ⟨i4, _, hi4_bv⟩
         step as ⟨i5, _, hi5_bv_eq⟩
@@ -362,7 +362,7 @@ private theorem sync_loop2_spec (entries : Slice Entry64) (root : Std.Usize)
 
 private theorem sync_loop1_spec (hw_pdpt : HwPdpt) (entries : Slice Entry64) (phys_bits : Std.U32)
     (root : Std.Usize) (hrlen : root.val + 4 ≤ entries.length) :
-    sync_pae_hw_pdpt_core_loop1 Entry64.Insts.Paging_coreEntry hw_pdpt entries phys_bits root true 0#usize ⦃ (hp', ok') =>
+    sync_pae_hw_pdpt_core_loop1 Entry64.Insts.Arch_x86_corePagingEntry hw_pdpt entries phys_bits root true 0#usize ⦃ (hp', ok') =>
       ok' = true →
         ∀ j, j < 4 →
           -- Every PAE hardware PDPTE has zero Intel SDM Vol. 3A Table 4-8 reserved bits:
@@ -390,7 +390,7 @@ private theorem sync_loop1_spec (hw_pdpt : HwPdpt) (entries : Slice Entry64) (ph
         have hj_plen : j.val < hp.val.length := by have := hp.property; scalar_tac
         simp only [hi_root, ↓reduceIte]
         step as ⟨e, e_post⟩
-        unfold Entry64.Insts.Paging_coreEntry.raw
+        unfold Entry64.Insts.Arch_x86_corePagingEntry.raw
         simp only [Std.bind_ok]
         have hEnc := encode_pae_pdpte_spec e phys_bits
         step as ⟨o, _, ho_some⟩
@@ -422,7 +422,7 @@ private theorem sync_loop1_spec (hw_pdpt : HwPdpt) (entries : Slice Entry64) (ph
 
 private theorem sync_loop3_spec (hw_pdpt : HwPdpt) (entries : Slice Entry64) (phys_bits : Std.U32)
     (root : Std.Usize) (hrlen : root.val + 4 ≤ entries.length) :
-    sync_pae_hw_pdpt_core_loop3 Entry64.Insts.Paging_coreEntry hw_pdpt entries phys_bits root true 0#usize ⦃ (hp', ok') =>
+    sync_pae_hw_pdpt_core_loop3 Entry64.Insts.Arch_x86_corePagingEntry hw_pdpt entries phys_bits root true 0#usize ⦃ (hp', ok') =>
       ok' = true →
         ∀ j, j < 4 →
           (hp'.val[j]!.bv &&& paePdpteReservedMask) = 0#64 ⦄ := by
@@ -449,7 +449,7 @@ private theorem sync_loop3_spec (hw_pdpt : HwPdpt) (entries : Slice Entry64) (ph
         have hj_plen : j.val < hp.val.length := by have := hp.property; scalar_tac
         simp only [hi_root, ↓reduceIte]
         step as ⟨e, e_post⟩
-        unfold Entry64.Insts.Paging_coreEntry.raw
+        unfold Entry64.Insts.Arch_x86_corePagingEntry.raw
         simp only [Std.bind_ok]
         have hEnc := encode_pae_pdpte_spec e phys_bits
         step as ⟨o, _, ho_some⟩
@@ -482,7 +482,7 @@ private theorem sync_loop3_spec (hw_pdpt : HwPdpt) (entries : Slice Entry64) (ph
 private theorem sync_pae_hw_pdpt_core_spec
     (cpu : CpuPaging) (entries : Slice Entry64) (phys_bits : Std.U32)
     (hNonLegacyLen : cpu.mode ≠ CoreCpuMode.Legacy → paeRootBase + 4 ≤ entries.length) :
-    sync_pae_hw_pdpt_core Entry64.Insts.Paging_coreEntry cpu entries phys_bits ⦃ (ok', cpu', entries') =>
+    sync_pae_hw_pdpt_core Entry64.Insts.Arch_x86_corePagingEntry cpu entries phys_bits ⦃ (ok', cpu', entries') =>
       ok' = true →
         cpu'.mode = cpu.mode ∧
         (cpu.mode = CoreCpuMode.Pae →
@@ -496,7 +496,7 @@ private theorem sync_pae_hw_pdpt_core_spec
           entries'.val[paeRootBase + 3]! = entries.val[paeRootBase + 3]! ∧
           (∀ j, j < 4 → (cpu'.hw_pdpt.val[j]!.bv &&& paePdpteReservedMask) = 0#64)) ⦄ := by
   unfold sync_pae_hw_pdpt_core
-  have hisPae : Entry.is_pae Entry64.Insts.Paging_coreEntry = ok true := rfl
+  have hisPae : Entry.is_pae Entry64.Insts.Arch_x86_corePagingEntry = ok true := rfl
   rw [hisPae]
   simp only [Std.bind_ok, ↓reduceIte]
   step with cpu_root_base_spec cpu as ⟨root, _, hroot_pae, hroot_com⟩
@@ -534,7 +534,7 @@ theorem sync_and_load_cr3_spec
     (phys_bits : Std.U32) (root_pd_phys hw_pdpt_phys pml4_phys : Std.U64)
     (mmu : IntelMmuState)
     (hNonLegacyLen : cpu.mode ≠ CoreCpuMode.Legacy → paeRootBase + 4 ≤ entries.length) :
-    sync_and_load_cr3 Entry64.Insts.Paging_coreEntry intelActivateOps cpu entries phys_bits
+    sync_and_load_cr3 Entry64.Insts.Arch_x86_corePagingEntry intelActivateOps cpu entries phys_bits
       root_pd_phys hw_pdpt_phys pml4_phys mmu ⦃ (ok', cpu', entries', mmu') =>
         ok' = true →
           cpu'.mode = cpu.mode ∧

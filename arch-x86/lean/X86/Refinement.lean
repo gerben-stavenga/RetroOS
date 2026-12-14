@@ -23,10 +23,10 @@ specification or in the top-level orthogonality theorems:
 
 namespace X86.Refinement
 
-open Aeneas Aeneas.Std Aeneas.Std.Result paging_core X86.Proofs
+open Aeneas Aeneas.Std Aeneas.Std.Result arch_x86_core arch_x86_core.paging X86.Proofs
 
 set_option allowUnsafeReducibility true in
-attribute [local semireducible] Entry64.Insts.Paging_coreEntry Entry32.Insts.Paging_coreEntry
+attribute [local semireducible] Entry64.Insts.Arch_x86_corePagingEntry Entry32.Insts.Arch_x86_corePagingEntry
 
 -- ============================================================================
 -- 1. Pure Abstract Specification (ZERO pages, ZERO refcounts, ZERO COW!)
@@ -149,12 +149,12 @@ def refReleaseOps : arch_abi.backend.page_supply.PageSupplyOps (BitVec 64 → Na
 
 /-- Minimal `PagingOps` for leaf-table teardown (only `publish_kernel_root` is called). -/
 def noopPagingOps : PagingOps Unit Entry64 :=
-  { stubPagingOps Entry64.Insts.Paging_coreEntry with
+  { stubPagingOps Entry64.Insts.Arch_x86_corePagingEntry with
     publish_kernel_root := fun hw _ _ => ok hw }
 
 /-- Concrete RAM `PagingOps` backed by 4096-byte physical pages. -/
 def ramPagingOps : PagingOps (BitVec 64 → PageBytes) Entry64 :=
-  { stubPagingOps Entry64.Insts.Paging_coreEntry with
+  { stubPagingOps Entry64.Insts.Arch_x86_corePagingEntry with
     publish_kernel_root := fun ram _ _ => ok ram
     temp_swap_in := fun ram entries p =>
       ok ((0#u64, ram p.bv), fun buf' => fun f => if f = p.bv then buf' else ram f, entries) }
@@ -178,10 +178,10 @@ def supplyCowOps : arch_abi.backend.page_supply.PageSupplyOps SupplyState :=
 
 private theorem ram_copy_phys_page_spec
     (entries : Slice Entry64) (ram : BitVec 64 → PageBytes) (src dst : Std.U64) :
-    copy_phys_page_low Entry64.Insts.Paging_coreEntry ramPagingOps entries ram src dst ⦃ (entries', ram') =>
+    copy_phys_page_low Entry64.Insts.Arch_x86_corePagingEntry ramPagingOps entries ram src dst ⦃ (entries', ram') =>
       entries' = entries ∧
       ram' = (fun f => if f = dst.bv then ram src.bv else ram f) ⦄ :=
-  copy_phys_page_low_spec Entry64.Insts.Paging_coreEntry ramPagingOps
+  copy_phys_page_low_spec Entry64.Insts.Arch_x86_corePagingEntry ramPagingOps
     (fun r f => r f)
     (fun r p buf' => fun f => if f = p then buf' else r f)
     (fun _ _ _ => rfl)
@@ -202,7 +202,7 @@ theorem fork_refines_absFork {N : Nat}
     (hWf : WellFormed st) (hne : parent ≠ child)
     (buf : PageBytes)
     (hBuf : ∀ k, k < n.val → decodeEntry64 buf k = (st.tables parent).val[k]!) :
-    share_and_copy_from_phys_low_loop Entry64.Insts.Paging_coreEntry refShareOps
+    share_and_copy_from_phys_low_loop Entry64.Insts.Arch_x86_corePagingEntry refShareOps
       (st.tables child) st.phys.refCount 0#usize n 8#usize buf 0#usize
       ⦃ (child', rc', buf') =>
         let parent' := sliceOfBuf buf' n
@@ -285,7 +285,7 @@ theorem write_refines_absWrite {N : Nat}
     (hWf : WellFormed st)
     (hIdx : idx.val < N)
     (hOwned : entry64Owns (st.tables p).val[idx.val]! = true) :
-    cow_leaf Entry64.Insts.Paging_coreEntry supplyCowOps ramPagingOps
+    cow_leaf Entry64.Insts.Arch_x86_corePagingEntry supplyCowOps ramPagingOps
       (st.tables p) ⟨st.phys.refCount, st.phys.nextFree⟩ input st.phys.ram idx
       ⦃ (tbl', sup1, _, ram1) =>
         let slot' := tbl'.val[idx.val]!
@@ -397,7 +397,7 @@ theorem write_refines_absWrite {N : Nat}
     step as ⟨bowns, hbowns⟩
     have hbowns_t : bowns = true := by rw [hbowns, hold_eq]; exact hOwned
     rw [ite_eq_left_iff.mpr (fun h => absurd hbowns_t h)]
-    have hRel : release_page_low Entry64.Insts.Paging_coreEntry supplyCowOps ramPagingOps tbl2 sup1 ram2 old_phys
+    have hRel : release_page_low Entry64.Insts.Arch_x86_corePagingEntry supplyCowOps ramPagingOps tbl2 sup1 ram2 old_phys
         ⦃ (e3, _, ram3) => e3 = tbl2 ∧ ram3 = ram2 ⦄ := by
       simp [release_page_low, supplyCowOps]
     step with hRel as ⟨e3, sup2, ram3, he3, hram3⟩
@@ -455,7 +455,7 @@ theorem write_refines_absWrite {N : Nat}
       `interp st' = absExit (interp st) p`. -/
 theorem exit_refines_absExit {N : Nat}
     (st : ConcreteState N) (p : Nat) :
-    free_leaf_table Entry64.Insts.Paging_coreEntry refReleaseOps noopPagingOps
+    free_leaf_table Entry64.Insts.Arch_x86_corePagingEntry refReleaseOps noopPagingOps
       (st.tables p) (fun _ => 0) () 0#usize (st.tables p).len
       ⦃ (tbl', rels', _) =>
         let st' : ConcreteState N := {
@@ -825,7 +825,7 @@ theorem fork_step_refines {N P : Nat}
     (hChildEmpty : ∀ k, k < N → entry64Owns (st.tables child).val[k]! = false)
     (buf : PageBytes)
     (hBuf : ∀ k, k < n.val → decodeEntry64 buf k = (st.tables parent).val[k]!) :
-    share_and_copy_from_phys_low_loop Entry64.Insts.Paging_coreEntry refShareOps
+    share_and_copy_from_phys_low_loop Entry64.Insts.Arch_x86_corePagingEntry refShareOps
       (st.tables child) st.phys.refCount 0#usize n 8#usize buf 0#usize
       ⦃ (child', rc', buf') =>
         let parent' := sliceOfBuf buf' n
@@ -960,7 +960,7 @@ theorem write_step_refines {N P : Nat}
     (hp : p < P) (hIdx : idx.val < N)
     (hOwned : entry64Owns (st.tables p).val[idx.val]! = true)
     (hNextBound : st.phys.nextFree + 1#64 < 0x100_0000_0000#64) :
-    cow_leaf Entry64.Insts.Paging_coreEntry supplyCowOps ramPagingOps
+    cow_leaf Entry64.Insts.Arch_x86_corePagingEntry supplyCowOps ramPagingOps
       (st.tables p) ⟨st.phys.refCount, st.phys.nextFree⟩ input st.phys.ram idx
       ⦃ (tbl', sup1, _, ram1) =>
         let slot' := tbl'.val[idx.val]!
@@ -1105,7 +1105,7 @@ theorem write_step_refines {N P : Nat}
     step as ⟨bowns, hbowns⟩
     have hbowns_t : bowns = true := by rw [hbowns, hold_eq]; exact hOwned
     rw [ite_eq_left_iff.mpr (fun h => absurd hbowns_t h)]
-    have hRel : release_page_low Entry64.Insts.Paging_coreEntry supplyCowOps ramPagingOps tbl2 sup1 ram2 old_phys
+    have hRel : release_page_low Entry64.Insts.Arch_x86_corePagingEntry supplyCowOps ramPagingOps tbl2 sup1 ram2 old_phys
         ⦃ (e3, sup2, ram3) =>
           e3 = tbl2 ∧
           sup2.refCount = (fun f => sup1.refCount f - (if f = old_phys.bv then 1 else 0)) ∧
@@ -1228,7 +1228,7 @@ theorem write_step_refines {N P : Nat}
 theorem exit_step_refines {N P : Nat}
     (st : ConcreteState N) (p : Nat)
     (hWf : InductiveWF P st) (hp : p < P) :
-    free_leaf_table Entry64.Insts.Paging_coreEntry refReleaseOps noopPagingOps
+    free_leaf_table Entry64.Insts.Arch_x86_corePagingEntry refReleaseOps noopPagingOps
       (st.tables p) (fun _ => 0) () 0#usize (st.tables p).len
       ⦃ (tbl', rels', _) =>
         let st' : ConcreteState N := {
@@ -1309,7 +1309,7 @@ inductive ConcreteStep {N P : Nat} :
       (buf : PageBytes)
       (hBuf : ∀ k, k < n.val → decodeEntry64 buf k = (st.tables parent).val[k]!)
       (child' : Slice Entry64) (rc' : BitVec 64 → Nat) (buf' : PageBytes)
-      (hRun : share_and_copy_from_phys_low_loop Entry64.Insts.Paging_coreEntry refShareOps
+      (hRun : share_and_copy_from_phys_low_loop Entry64.Insts.Arch_x86_corePagingEntry refShareOps
         (st.tables child) st.phys.refCount 0#usize n 8#usize buf 0#usize =
         ok (child', rc', buf')) :
       ConcreteStep (Op.fork parent child) st
@@ -1322,7 +1322,7 @@ inductive ConcreteStep {N P : Nat} :
       (hBound : st.phys.nextFree + 1#64 < 0x100_0000_0000#64)
       (tbl' : Slice Entry64) (sup1 : SupplyState) (input' : arch_abi.page_supply.PageInput)
       (ram1 : BitVec 64 → PageBytes)
-      (hRun : cow_leaf Entry64.Insts.Paging_coreEntry supplyCowOps ramPagingOps
+      (hRun : cow_leaf Entry64.Insts.Arch_x86_corePagingEntry supplyCowOps ramPagingOps
         (st.tables p) ⟨st.phys.refCount, st.phys.nextFree⟩ input st.phys.ram idx =
         ok (tbl', sup1, input', ram1)) :
       ConcreteStep (Op.write p idx.val val) st
@@ -1334,7 +1334,7 @@ inductive ConcreteStep {N P : Nat} :
           } }
   | exit (st : ConcreteState N) (p : Nat) (hp : p < P)
       (tbl' : Slice Entry64) (rels' : BitVec 64 → Nat) (u : Unit)
-      (hRun : free_leaf_table Entry64.Insts.Paging_coreEntry refReleaseOps noopPagingOps
+      (hRun : free_leaf_table Entry64.Insts.Arch_x86_corePagingEntry refReleaseOps noopPagingOps
         (st.tables p) (fun _ => 0) () 0#usize (st.tables p).len =
         ok (tbl', rels', u)) :
       ConcreteStep (Op.exit p) st
@@ -1416,7 +1416,7 @@ theorem no_double_free_on_exit {N P : Nat}
     (hWf0 : InductiveWF P st0)
     (hTrace : ConcreteTrace (P := P) ops st0 stN)
     (p : Nat) (hp : p < P) :
-    free_leaf_table Entry64.Insts.Paging_coreEntry refReleaseOps noopPagingOps
+    free_leaf_table Entry64.Insts.Arch_x86_corePagingEntry refReleaseOps noopPagingOps
       (stN.tables p) (fun _ => 0) () 0#usize (stN.tables p).len
       ⦃ (_, rels', _) => ∀ f, rels' f ≤ stN.phys.refCount f ⦄ := by
   have hWfN := (trace_refines_abstract hWf0 hTrace).1

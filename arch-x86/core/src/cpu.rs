@@ -74,49 +74,76 @@ impl CpuCapabilities {
     }
 }
 
+#[inline]
+fn feature_bit(cond: bool, shift: u32) -> u32 {
+    if cond { 1u32 << shift } else { 0 }
+}
+
+fn cpuid_if(
+    cond: bool,
+    leaf: u32,
+    raw_cpuid: &impl Fn(u32, u32) -> (u32, u32, u32, u32),
+) -> (u32, u32, u32, u32) {
+    if cond { raw_cpuid(leaf, 0) } else { (0, 0, 0, 0) }
+}
+
+fn probe_tsc_ratio(
+    max: u32,
+    raw_cpuid: &impl Fn(u32, u32) -> (u32, u32, u32, u32),
+) -> Option<TscRatio> {
+    if max >= 0x15 {
+        let (denominator, numerator, crystal_hz, _) = raw_cpuid(0x15, 0);
+        Some(TscRatio { denominator, numerator, crystal_hz })
+    } else {
+        None
+    }
+}
+
+fn probe_frequency(
+    max: u32,
+    raw_cpuid: &impl Fn(u32, u32) -> (u32, u32, u32, u32),
+) -> Option<CpuFrequency> {
+    if max >= 0x16 {
+        let (base, max, bus, _) = raw_cpuid(0x16, 0);
+        Some(CpuFrequency { base_mhz: base & 0xffff, max_mhz: max & 0xffff, bus_mhz: bus & 0xffff })
+    } else {
+        None
+    }
+}
+
 pub fn detect(raw_cpuid: impl Fn(u32, u32) -> (u32, u32, u32, u32)) -> (CpuCapabilities, Option<u32>) {
     let (max, vb, vc, vd) = raw_cpuid(0, 0);
-    let basic = if max >= 1 { raw_cpuid(1, 0) } else { (0, 0, 0, 0) };
+    let basic = cpuid_if(max >= 1, 1, &raw_cpuid);
     let (signature, _, ecx, edx) = basic;
     let max_ext = raw_cpuid(0x8000_0000, 0).0;
-    let extended = if max_ext >= 0x8000_0001 { raw_cpuid(0x8000_0001, 0).3 } else { 0 };
+    let extended = cpuid_if(max_ext >= 0x8000_0001, 0x8000_0001, &raw_cpuid).3;
     let physical_bits = if max_ext >= 0x8000_0008 { raw_cpuid(0x8000_0008, 0).0 & 255 } else { 36 };
-    let invariant_tsc = max_ext >= 0x8000_0007 && raw_cpuid(0x8000_0007, 0).3 & (1 << 8) != 0;
+    let invariant_tsc = cpuid_if(max_ext >= 0x8000_0007, 0x8000_0007, &raw_cpuid).3 & (1 << 8) != 0;
     let hypervisor = ecx & (1 << 31) != 0;
-    let qemu_tcg = hypervisor && raw_cpuid(0x4000_0000, 0).1 == 0x5447_4354;
-    let family = (signature >> 8) & 15;
-    let family = if family == 15 { family + ((signature >> 20) & 255) } else { family };
-    let supported = [
-        family >= 5,
-        edx & (1 << 6) != 0,
-        extended & (1 << 29) != 0,
-        extended & (1 << 20) != 0,
-        edx & (1 << 16) != 0,
-        edx & (1 << 1) != 0,
-        edx & (1 << 25) != 0,
-        edx & (1 << 26) != 0,
-        edx & (1 << 4) != 0,
-        edx & (1 << 9) != 0,
-        ecx & (1 << 21) != 0,
-        ecx & (1 << 24) != 0,
-        invariant_tsc,
-        hypervisor,
-        qemu_tcg,
-    ];
-    let features =
-        supported.into_iter().enumerate().fold(0, |bits, (index, present)| bits | (u32::from(present) << index));
-    let mut vendor = [0; 12];
-    vendor[..4].copy_from_slice(&vb.to_le_bytes());
-    vendor[4..8].copy_from_slice(&vd.to_le_bytes());
-    vendor[8..].copy_from_slice(&vc.to_le_bytes());
-    let tsc_ratio = (max >= 0x15).then(|| {
-        let (denominator, numerator, crystal_hz, _) = raw_cpuid(0x15, 0);
-        TscRatio { denominator, numerator, crystal_hz }
-    });
-    let frequency = (max >= 0x16).then(|| {
-        let (base, max, bus, _) = raw_cpuid(0x16, 0);
-        CpuFrequency { base_mhz: base & 0xffff, max_mhz: max & 0xffff, bus_mhz: bus & 0xffff }
-    });
+    let qemu_tcg = cpuid_if(hypervisor, 0x4000_0000, &raw_cpuid).1 == 0x5447_4354;
+    let base_family = (signature >> 8) & 15;
+    let family = if base_family == 15 { base_family + ((signature >> 20) & 255) } else { base_family };
+    let features = feature_bit(family >= 5, 0)
+        | feature_bit(edx & (1 << 6) != 0, 1)
+        | feature_bit(extended & (1 << 29) != 0, 2)
+        | feature_bit(extended & (1 << 20) != 0, 3)
+        | feature_bit(edx & (1 << 16) != 0, 4)
+        | feature_bit(edx & (1 << 1) != 0, 5)
+        | feature_bit(edx & (1 << 25) != 0, 6)
+        | feature_bit(edx & (1 << 26) != 0, 7)
+        | feature_bit(edx & (1 << 4) != 0, 8)
+        | feature_bit(edx & (1 << 9) != 0, 9)
+        | feature_bit(ecx & (1 << 21) != 0, 10)
+        | feature_bit(ecx & (1 << 24) != 0, 11)
+        | feature_bit(invariant_tsc, 12)
+        | feature_bit(hypervisor, 13)
+        | feature_bit(qemu_tcg, 14);
+    let b = vb.to_le_bytes();
+    let d = vd.to_le_bytes();
+    let c = vc.to_le_bytes();
+    let vendor = [b[0], b[1], b[2], b[3], d[0], d[1], d[2], d[3], c[0], c[1], c[2], c[3]];
+    let tsc_ratio = probe_tsc_ratio(max, &raw_cpuid);
+    let frequency = probe_frequency(max, &raw_cpuid);
     let detected = CpuCapabilities {
         features,
         physical_bits: physical_bits.clamp(32, 52),
@@ -143,13 +170,17 @@ fn probe_apic_id(
     if features & (1 << 9) == 0 {
         return None;
     }
-    for leaf in [0x1f, 0x0b] {
-        if max >= leaf {
-            let (_, count, _, id) = raw_cpuid(leaf, 0);
-            // A maximum leaf alone does not establish topology-leaf support.
-            if count & 0xffff != 0 {
-                return Some(id);
-            }
+    if max >= 0x1f {
+        let (_, count, _, id) = raw_cpuid(0x1f, 0);
+        // A maximum leaf alone does not establish topology-leaf support.
+        if count & 0xffff != 0 {
+            return Some(id);
+        }
+    }
+    if max >= 0x0b {
+        let (_, count, _, id) = raw_cpuid(0x0b, 0);
+        if count & 0xffff != 0 {
+            return Some(id);
         }
     }
     Some(legacy_id >> 24)
@@ -161,8 +192,8 @@ pub enum FxFormat {
     Sse,
     X87,
 }
-pub fn fx_format(cpu: &crate::paging::CpuPaging, cr4: u32) -> FxFormat {
-    if cpu.mode == crate::x86_defs::CpuMode::Compat {
+pub fn fx_format(cpu_paging: &crate::paging::CpuPaging, cr4: u32) -> FxFormat {
+    if cpu_paging.mode == crate::x86_defs::CpuMode::Compat {
         FxFormat::Wide
     } else if cr4 & crate::x86_defs::cr4::OSFXSR != 0 {
         FxFormat::Sse

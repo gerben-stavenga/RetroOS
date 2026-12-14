@@ -1,5 +1,5 @@
 import Aeneas
-import X86.TrapCore
+import X86.ArchX86Core
 import ArchAbi.Headline
 
 /-!
@@ -20,7 +20,7 @@ import ArchAbi.Headline
   * reaches `Impossible` iff `vector > 256` (which `entry.asm` never produces).
 -/
 
-open Aeneas Aeneas.Std Result trap_core
+open Aeneas Aeneas.Std Result arch_x86_core arch_x86_core.trap
 
 namespace X86.TrapClassify
 

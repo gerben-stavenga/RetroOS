@@ -88,8 +88,16 @@ pub struct SavedRoot<'a, E> {
 pub enum Request<'a, E, Fx> {
     Rearrange(&'a mut mapping::Rearrange),
     Edit(&'a mut mapping::Edit),
-    Read(&'a mut mapping::Read<'a>),
-    Replace(&'a mut mapping::Replace<'a>),
+    Read {
+        page: arch_abi::UserPage,
+        entries: &'a mut [arch_abi::page_entry::PageEntry],
+        result: &'a mut Result<(), arch_abi::MappingFailure>,
+    },
+    Replace {
+        page: arch_abi::UserPage,
+        entries: &'a [arch_abi::page_entry::PageEntry],
+        result: &'a mut Result<(), arch_abi::MappingFailure>,
+    },
     Fill(&'a mut mapping::Fill),
     ReadRun(&'a mut mapping::ReadRun),
     Resolve(&'a mut mapping::ResolveUserPage),

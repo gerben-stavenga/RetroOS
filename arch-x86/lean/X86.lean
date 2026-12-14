@@ -1,5 +1,5 @@
 import ArchAbi
-import X86.PagingCore
+import X86.ArchX86Core
 import X86.Proofs
 import X86.PageWalk
 import X86.Refinement
@@ -7,9 +7,7 @@ import X86.TreeRefinement
 import X86.HighTreeRefinement
 import X86.IntelMmu
 import X86.LowMmu
-import X86.PfCore
 import X86.PageFaultBound
-import X86.DescriptorsCore
 import X86.IntelCpu
 import X86.Ring3Isolation
 import X86.AbiInstance
@@ -26,7 +24,7 @@ import X86.TrapClassify
 import X86.TrapGlue
 import X86.SystemIsolation
 import X86.BootProofs
-import X86.X86MappingCore
 import X86.X86MappingProofs
+import X86.CoreProofs
 import X86.TrustBase
 import X86.Audit

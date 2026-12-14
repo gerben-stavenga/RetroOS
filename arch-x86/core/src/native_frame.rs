@@ -86,27 +86,26 @@ pub struct Tail {
 impl Frame32 {
     pub fn expand(&mut self) -> Tail {
         let raw = &mut self.raw;
-        for selector in [&mut raw.gs, &mut raw.fs, &mut raw.es, &mut raw.ds] {
-            *selector &= 0xffff;
-        }
-        for reg in [
-            &mut raw.r15,
-            &mut raw.r14,
-            &mut raw.r13,
-            &mut raw.r12,
-            &mut raw.r11,
-            &mut raw.r10,
-            &mut raw.r9,
-            &mut raw.r8,
-            &mut raw.esp_dummy,
-        ] {
-            *reg = 0;
-        }
-        for reg in
-            [&mut raw.edi, &mut raw.esi, &mut raw.ebp, &mut raw.ebx, &mut raw.edx, &mut raw.ecx, &mut raw.eax]
-        {
-            *reg &= 0xffff_ffff;
-        }
+        raw.gs &= 0xffff;
+        raw.fs &= 0xffff;
+        raw.es &= 0xffff;
+        raw.ds &= 0xffff;
+        raw.r15 = 0;
+        raw.r14 = 0;
+        raw.r13 = 0;
+        raw.r12 = 0;
+        raw.r11 = 0;
+        raw.r10 = 0;
+        raw.r9 = 0;
+        raw.r8 = 0;
+        raw.esp_dummy = 0;
+        raw.edi &= 0xffff_ffff;
+        raw.esi &= 0xffff_ffff;
+        raw.ebp &= 0xffff_ffff;
+        raw.ebx &= 0xffff_ffff;
+        raw.edx &= 0xffff_ffff;
+        raw.ecx &= 0xffff_ffff;
+        raw.eax &= 0xffff_ffff;
         let (vector, error, ip, cs, flags, sp, ss) =
             (raw.int_num, raw.err_code, raw.eip, raw.cs, raw.eflags, raw.esp, raw.ss);
         Tail {

@@ -1,7 +1,6 @@
 import Aeneas
-import X86.TrapCore
+import X86.ArchX86Core
 import X86.TrapClassify
-import X86.DescriptorsCore
 import X86.Ring3Isolation
 import X86.Ring0Trap
 
@@ -9,7 +8,7 @@ import X86.Ring0Trap
 # Ring-0 Trap, Reflection, MSR Whitelist & Vector Normalization (`TrapGlue.lean`)
 
 Proves properties directly on the Aeneas-extracted Rust functions in
-`arch-x86/src/trap_core.rs` (called by `traps.rs` and `entry_frame.rs`):
+`arch-x86/src/arch_x86_core.trap.rs` (called by `traps.rs` and `entry_frame.rs`):
 
 1. **`is_hw_irq_spec`**: `0xE0..=0xFE` is strictly disjoint from exceptions,
    user soft-ints, `TOGGLE_VM86`, `SPURIOUS_IRQ`, and `SYSCALL`.
@@ -33,7 +32,7 @@ Proves properties directly on the Aeneas-extracted Rust functions in
 Zero `sorry`s, zero RetroOS axioms.
 -/
 
-open Aeneas Aeneas.Std Result trap_core
+open Aeneas Aeneas.Std Result arch_x86_core arch_x86_core.trap
 open X86.TrapClassify
 open X86.IntelCpu
 open X86.Ring3Isolation
@@ -113,12 +112,12 @@ theorem is_allowed_ring1_msr_spec (msr : Std.U32) :
 
 /-- Helper: any `(cs, rflags)` with `(cs &&& 3) = 3` or `(rflags &&& VM) ≠ 0`
     is accepted by `descriptors_core::guest_exit_core` with `IOPL = 1, IF = 1`. -/
-private theorem guest_exit_core_some_of_ring3_or_vm86
+theorem guest_exit_core_some_of_ring3_or_vm86
     (cs rflags : Std.U64) (hardware_vif : Bool)
     (h : (rflags.bv &&& 0x20000#64) ≠ 0#64 ∨ (cs.bv &&& 3#64) = 3#64) :
-    descriptors_core.guest_exit_core cs rflags hardware_vif ⦃ r =>
+    arch_x86_core.descriptors.guest_exit_core cs rflags hardware_vif ⦃ r =>
       ∃ rf', r = some rf' ∧ rflagsIopl rf'.bv = 1 ∧ rflagsIf rf'.bv = true ⦄ := by
-  unfold descriptors_core.guest_exit_core descriptors_core.arch_abi.eflags.VM_FLAG
+  unfold arch_x86_core.descriptors.guest_exit_core arch_x86_core.arch_abi.eflags.VM_FLAG
   simp only [lift, Std.bind_ok]
   step as ⟨i, hi_eq, hi_bv⟩
   have hi_u64 : UScalar.cast UScalarTy.U64 i = 0x20000#u64 := by scalar_tac
@@ -182,7 +181,7 @@ theorem apply_reflect_exception64_guest_exit_safe
       out.rdi = frame_va ∧
       out.rsi.val = vector.val ∧
       (out.frame.rflags.bv &&& 0x0005_4500#64) = 0#64 ∧
-      descriptors_core.guest_exit_core out.frame.cs out.frame.rflags hardware_vif ⦃ r =>
+      arch_x86_core.descriptors.guest_exit_core out.frame.cs out.frame.rflags hardware_vif ⦃ r =>
         ∃ rf', r = some rf' ∧ rflagsIopl rf'.bv = 1 ∧ rflagsIf rf'.bv = true ⦄ ⦄ := by
   have hcs64 : UScalar.cast UScalarTy.U64 arch_abi.USER_CS64 = 0x33#u64 := by
     unfold arch_abi.USER_CS64; decide
@@ -213,7 +212,7 @@ theorem apply_reflect_exception32_guest_exit_safe
       out.gs = 0x2B#u64 ∧
       out.rax.val = vector.val ∧
       (out.frame.rflags.bv &&& 0x0007_4500#64) = 0#64 ∧
-      descriptors_core.guest_exit_core out.frame.cs out.frame.rflags hardware_vif ⦃ r =>
+      arch_x86_core.descriptors.guest_exit_core out.frame.cs out.frame.rflags hardware_vif ⦃ r =>
         ∃ rf', r = some rf' ∧ rflagsIopl rf'.bv = 1 ∧ rflagsIf rf'.bv = true ⦄ ⦄ := by
   have hcs : UScalar.cast UScalarTy.U64 arch_abi.USER_CS = 0x23#u64 := by
     unfold arch_abi.USER_CS; decide
@@ -240,7 +239,7 @@ theorem apply_reflect_softint_guest_exit_safe
     apply_reflect_softint regs vector new_sp is_32 ⦃ out =>
       out.frame.cs = 0x9B#u64 ∧
       (out.frame.rflags.bv &&& 0x0001_4100#64) = 0#64 ∧
-      descriptors_core.guest_exit_core out.frame.cs out.frame.rflags hardware_vif ⦃ r =>
+      arch_x86_core.descriptors.guest_exit_core out.frame.cs out.frame.rflags hardware_vif ⦃ r =>
         ∃ rf', r = some rf' ∧ rflagsIopl rf'.bv = 1 ∧ rflagsIf rf'.bv = true ⦄ ⦄ := by
   have hlcs : UScalar.cast UScalarTy.U64 arch_abi.LANDING_CS = 0x9B#u64 := by
     unfold arch_abi.LANDING_CS; decide
@@ -272,7 +271,7 @@ theorem reflect_user_pf_frame_guest_exit_safe
       out.frame.ss = 0x2B#u64 ∧
       out.frame.rip.val = entry_eip.val ∧
       out.frame.rsp.val = stack_top.val ∧
-      descriptors_core.guest_exit_core out.frame.cs out.frame.rflags hardware_vif ⦃ r =>
+      arch_x86_core.descriptors.guest_exit_core out.frame.cs out.frame.rflags hardware_vif ⦃ r =>
         ∃ rf', r = some rf' ∧ rflagsIopl rf'.bv = 1 ∧ rflagsIf rf'.bv = true ⦄ ⦄ := by
   have hcs : UScalar.cast UScalarTy.U64 arch_abi.USER_CS = 0x23#u64 := by
     unfold arch_abi.USER_CS; decide
@@ -304,7 +303,7 @@ theorem try_toggle_vm86_guest_exit_safe
         res.2.fs = 0#u64 ∧
         res.2.gs = 0#u64 ∧
         (res.2.frame.rflags.bv &&& 0x20000#64) = 0x20000#64 ∧
-        descriptors_core.guest_exit_core res.2.frame.cs res.2.frame.rflags hardware_vif ⦃ r =>
+        arch_x86_core.descriptors.guest_exit_core res.2.frame.cs res.2.frame.rflags hardware_vif ⦃ r =>
           ∃ rf', r = some rf' ∧ rflagsIopl rf'.bv = 1 ∧ rflagsIf rf'.bv = true ⦄) ⦄ := by
   unfold try_toggle_vm86 arch_abi.eflags.VM_FLAG
   simp only [lift, Std.bind_ok]
@@ -361,7 +360,7 @@ theorem try_toggle_vm86_guest_exit_safe
           (Or.inl (by rw [hvm1]; decide))
 
 -- ============================================================================
--- 8. Hardware IRQ ACK/mask planning (`trap_core.plan_irq_ack`)
+-- 8. Hardware IRQ ACK/mask planning (`arch_x86_core.trap.plan_irq_ack`)
 -- ============================================================================
 
 /-- Under `IrqController.None` (hosted KVM), `plan_irq_ack` always returns `Noop`
@@ -501,7 +500,7 @@ theorem route_guest_trap_total (vector : Std.U64) (mode : arch_abi.UserMode)
   omega
 
 -- ============================================================================
--- 11. Pure Ring-0 entry classification (`trap_core.privilege_from_raw`, `entry_path`)
+-- 11. Pure Ring-0 entry classification (`arch_x86_core.trap.privilege_from_raw`, `entry_path`)
 -- ============================================================================
 
 /-- Exact privilege-domain classification from `(vm86, cs)`. -/

@@ -26,10 +26,6 @@ GEN_ROOT="$RUNFILES/_main"
 
 sync_file "$GEN_ROOT/arch-abi/lean/PageSupplyCore.lean"  "$ROOT/arch-abi/lean/ArchAbi/PageSupplyCore.lean"
 sync_file "$GEN_ROOT/arch-abi/lean/MappingCore.lean"     "$ROOT/arch-abi/lean/ArchAbi/MappingCore.lean"
-sync_file "$GEN_ROOT/arch-x86/lean/PagingCore.lean"      "$ROOT/arch-x86/lean/X86/PagingCore.lean"
-sync_file "$GEN_ROOT/arch-x86/lean/PfCore.lean"          "$ROOT/arch-x86/lean/X86/PfCore.lean"
-sync_file "$GEN_ROOT/arch-x86/lean/DescriptorsCore.lean" "$ROOT/arch-x86/lean/X86/DescriptorsCore.lean"
-sync_file "$GEN_ROOT/arch-x86/lean/TrapCore.lean"        "$ROOT/arch-x86/lean/X86/TrapCore.lean"
-sync_file "$GEN_ROOT/arch-x86/lean/X86MappingCore.lean"  "$ROOT/arch-x86/lean/X86/X86MappingCore.lean"
+sync_file "$GEN_ROOT/arch-x86/lean/ArchX86Core.lean"     "$ROOT/arch-x86/lean/X86/ArchX86Core.lean"
 
 exec "$LEAN_CI" proofs

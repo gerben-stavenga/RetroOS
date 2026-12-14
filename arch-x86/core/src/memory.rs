@@ -3,24 +3,37 @@ use crate::live_paging as paging;
 use arch_abi::backend::page_supply_core::supply_pages_core;
 use arch_abi::backend::{PageSupply, SupplyMemOps};
 use arch_abi::page_supply::PageInput;
-pub(crate) struct EntrySupplyOps<'a, E: paging::Entry, H>(pub &'a mut [E], core::marker::PhantomData<H>);
+pub(crate) struct EntrySupplyOps<E: paging::Entry, H>(core::marker::PhantomData<(E, H)>);
 
-impl<E: paging::Entry, H: PageHardware> SupplyMemOps for EntrySupplyOps<'_, E, H> {
+impl<E: paging::Entry, H: PageHardware> EntrySupplyOps<E, H> {
+    fn swap_temp(page: u64) -> u64 {
+        let old = H::swap_temp_entry(E::new(page, true, false)).page();
+        H::invlpg(H::temp_address());
+        old
+    }
+}
+
+impl<E: paging::Entry, H: PageHardware> SupplyMemOps for EntrySupplyOps<E, H> {
     fn read_link(&mut self, page: u64) -> u64 {
-        paging::with_frame::<H, _, _>(self.0, page, H::read_link)
+        let saved = Self::swap_temp(page);
+        let next = H::read_link();
+        let _ = Self::swap_temp(saved);
+        next
     }
 
     fn write_link(&mut self, page: u64, next: u64) {
-        paging::with_frame::<H, _, _>(self.0, page, || H::write_link(next));
+        let saved = Self::swap_temp(page);
+        H::write_link(next);
+        let _ = Self::swap_temp(saved);
     }
 }
 
 pub fn supply_pages_in<H: PageHardware, E: paging::Entry>(
     supply: &mut PageSupply,
-    entries: &mut [E],
+    _entries: &mut [E],
     mut pages: PageInput,
 ) -> (usize, PageInput) {
-    let mut ops = EntrySupplyOps(entries, core::marker::PhantomData::<H>);
+    let mut ops = EntrySupplyOps::<E, H>(core::marker::PhantomData);
     let needed = supply_pages_core(&mut supply.core, &mut pages.0, &mut ops);
     (needed, pages)
 }

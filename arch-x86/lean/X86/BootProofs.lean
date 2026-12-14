@@ -14,9 +14,9 @@ import ArchAbi.Headline
   GDT/IDT frames are distinct from page-table frames), running the real
   Aeneas-extracted Rust boot descriptor builders:
 
-  1. `descriptors_core.build_runtime_gdt_core` (19-entry GDT),
-  2. `descriptors_core.build_idt32_entry_core` (all 256 IDT vectors), and
-  3. `descriptors_core.guest_exit_core` (initial Ring-3 `iret` frame)
+  1. `arch_x86_core.descriptors.build_runtime_gdt_core` (19-entry GDT),
+  2. `arch_x86_core.descriptors.build_idt32_entry_core` (all 256 IDT vectors), and
+  3. `arch_x86_core.descriptors.guest_exit_core` (initial Ring-3 `iret` frame)
 
   establishes **BOTH**:
   - `UnifiedRing3Inv` (all 12 fields of `Ax1Body`), AND
@@ -202,16 +202,16 @@ theorem functionalBoot_establishes_resumeSafe
     (kernel_tls_base : Std.U32)
     (vector_base_32 : Std.U32)
     (cs rflags : Std.U64) (hardwareVif : Bool) (rf' : Std.U64)
-    (hexit : descriptors_core.guest_exit_core cs rflags hardwareVif = ok (some rf'))
+    (hexit : arch_x86_core.descriptors.guest_exit_core cs rflags hardwareVif = ok (some rf'))
     (gdtArr : Array Std.U64 20#usize)
-    (hgdt : descriptors_core.build_runtime_gdt_core
+    (hgdt : arch_x86_core.descriptors.build_runtime_gdt_core
       tss32_addr tss32_limit espfix_base espfix_limit_low
       tss64_addr tss64_limit kernel_tls_base = ok gdtArr)
     (idtEntries : List (BitVec 64))
     (hidt_len : idtEntries.length = 256)
     (hidt_entries : ∀ (v : Nat) (hv : v < 256),
       ∃ g : Std.U64,
-        descriptors_core.build_idt32_entry_core (UScalar.ofNat v (by scalar_tac)) vector_base_32 = ok g ∧
+        arch_x86_core.descriptors.build_idt32_entry_core (UScalar.ofNat v (by scalar_tac)) vector_base_32 = ok g ∧
         idtEntries[v]? = some g.bv) :
     let cpu1 := applyFunctionalBoot cpu0 (gdtArr.val.map UScalar.bv) idtEntries
       (cs.bv.setWidth 16) rf'.bv
@@ -314,14 +314,14 @@ def FunctionalBootFrom (cpu0 cpu1 : UnifiedCpuState) (kf : BitVec 64 → Prop)
     (cs rflags : Std.U64) (hardwareVif : Bool) (rf' : Std.U64)
     (gdtArr : Array Std.U64 20#usize) (idtEntries : List (BitVec 64)),
     vector_base_32.bv = vb ∧
-    descriptors_core.guest_exit_core cs rflags hardwareVif = ok (some rf') ∧
-    descriptors_core.build_runtime_gdt_core
+    arch_x86_core.descriptors.guest_exit_core cs rflags hardwareVif = ok (some rf') ∧
+    arch_x86_core.descriptors.build_runtime_gdt_core
       tss32_addr tss32_limit espfix_base espfix_limit_low
       tss64_addr tss64_limit kernel_tls_base = ok gdtArr ∧
     idtEntries.length = 256 ∧
     (∀ (v : Nat) (hv : v < 256),
       ∃ g : Std.U64,
-        descriptors_core.build_idt32_entry_core (UScalar.ofNat v (by scalar_tac)) vector_base_32 = ok g ∧
+        arch_x86_core.descriptors.build_idt32_entry_core (UScalar.ofNat v (by scalar_tac)) vector_base_32 = ok g ∧
         idtEntries[v]? = some g.bv) ∧
     cpu1 = applyFunctionalBoot cpu0 (gdtArr.val.map UScalar.bv) idtEntries
       (cs.bv.setWidth 16) rf'.bv
@@ -350,12 +350,12 @@ private theorem spec_implies_ok {α : Type} {m : Result α} {p : α → Prop}
   | div => rw [hm] at h; exact False.elim (WP.spec_div.mp h)
 
 private theorem guest_exit_core_user_cs_some :
-    descriptors_core.guest_exit_core 0x23#u64 0x202#u64 false ⦃ fun r => ∃ rf', r = some rf' ⦄ := by
-  unfold descriptors_core.guest_exit_core descriptors_core.sanitize_ring3_rflags_core
-    descriptors_core.arch_abi.eflags.VM_FLAG descriptors_core.arch_abi.eflags.IF_FLAG
-    descriptors_core.arch_abi.eflags.IOPL_MASK descriptors_core.arch_abi.eflags.IOPL_SHIFT
-    descriptors_core.arch_abi.eflags.VIF_FLAG descriptors_core.arch_abi.eflags.VIP_FLAG
-    descriptors_core.SHADOW_FLAGS_U64
+    arch_x86_core.descriptors.guest_exit_core 0x23#u64 0x202#u64 false ⦃ fun r => ∃ rf', r = some rf' ⦄ := by
+  unfold arch_x86_core.descriptors.guest_exit_core arch_x86_core.descriptors.sanitize_ring3_rflags_core
+    arch_x86_core.arch_abi.eflags.VM_FLAG arch_x86_core.arch_abi.eflags.IF_FLAG
+    arch_x86_core.arch_abi.eflags.IOPL_MASK arch_x86_core.arch_abi.eflags.IOPL_SHIFT
+    arch_x86_core.arch_abi.eflags.VIF_FLAG arch_x86_core.arch_abi.eflags.VIP_FLAG
+    arch_x86_core.descriptors.SHADOW_FLAGS_U64
   step*
 
 /-- Existence witness: `FunctionalBootFrom` is inhabited for `vb = 0x100000#32`
@@ -401,7 +401,7 @@ theorem functionalBootFrom_inhabited :
   subst hopt
   have hidt_ex : ∀ (i : Fin 256),
       ∃ g : Std.U64,
-        descriptors_core.build_idt32_entry_core (UScalar.ofNat i.val (by scalar_tac)) 0x100000#u32 = ok g := by
+        arch_x86_core.descriptors.build_idt32_entry_core (UScalar.ofNat i.val (by scalar_tac)) 0x100000#u32 = ok g := by
     intro i
     obtain ⟨g, hg, _⟩ := spec_implies_ok
       (build_idt32_entry_core_safe (UScalar.ofNat i.val (by scalar_tac)) 0x100000#u32 (by scalar_tac))

@@ -10,10 +10,10 @@ pub trait Hardware: InterruptHardware + PageHardware + crate::segments::SegmentH
     fn espfix_slot() -> [u32; 6];
     fn time(stage: arch_abi::ExecutionProfileStage);
     fn sample_fault() -> Self::FaultSample;
-    fn halt_forever() -> !;
+    fn halt_forever();
     fn switch_fx(fx: &mut Self::Fx, cpu: &crate::paging::CpuPaging);
     fn espfix_fault(v: u8, regs: &Regs, slot: [u32; 6]);
-    fn panic_with_regs(cpu: &CpuPaging, msg: &str, regs: &Regs) -> !;
+    fn panic_with_regs(cpu: &CpuPaging, msg: &str, regs: &Regs);
     fn has_pending_irqs(&self) -> bool;
     fn wait_for_irq(&mut self);
     fn read_msr(&self, msr: u32) -> u64;
@@ -75,6 +75,7 @@ pub trait PageHardware {
     fn set_root(index: usize, entry: Entry64);
     fn read_slot(index: usize) -> Entry64;
     fn write_slot(index: usize, entry: Entry64);
+    fn swap_temp_entry<E: Entry>(entry: E) -> E;
     fn rodata() -> core::ops::Range<usize>;
     fn copy_window(offset: usize, buffer: usize, len: usize, write: bool);
 }

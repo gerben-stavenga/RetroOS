@@ -39,7 +39,7 @@ impl ProfileCounters {
         self.profile
     }
 
-    pub fn set(&mut self, clock: fn() -> u64, active: bool) {
+    pub fn set(&mut self, clock: impl FnMut() -> u64, active: bool) {
         match (self.enabled, active) {
             (false, true) => {
                 self.enabled = true;
@@ -53,7 +53,7 @@ impl ProfileCounters {
         }
     }
 
-    pub fn reset(&mut self, clock: fn() -> u64) {
+    pub fn reset(&mut self, mut clock: impl FnMut() -> u64) {
         self.profile = ExecutionProfile::default();
         if self.enabled {
             self.last = clock();
@@ -61,7 +61,7 @@ impl ProfileCounters {
     }
 
     #[inline]
-    pub fn begin(&mut self, clock: fn() -> u64) {
+    pub fn begin(&mut self, clock: impl FnMut() -> u64) {
         if !self.enabled {
             return;
         }
@@ -72,7 +72,7 @@ impl ProfileCounters {
     /// Charge the interval since the preceding boundary to `stage` and make this
     /// one timestamp the next boundary. Every interval therefore has one owner.
     #[inline]
-    pub fn time(&mut self, clock: fn() -> u64, stage: ExecutionProfileStage) {
+    pub fn time(&mut self, mut clock: impl FnMut() -> u64, stage: ExecutionProfileStage) {
         if !self.enabled {
             return;
         }

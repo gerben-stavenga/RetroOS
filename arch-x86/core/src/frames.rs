@@ -55,7 +55,7 @@ fn copy_physical<H: PageHardware, E: paging::Entry>(
 }
 
 pub fn handle<H: PageHardware, E: paging::Entry>(
-    core: &mut crate::core_state::CoreState,
+    state: &mut crate::core_state::CoreState,
     entries: &mut [E; paging::NUM_PAGES],
     request: &mut Request,
 ) {
@@ -68,9 +68,9 @@ pub fn handle<H: PageHardware, E: paging::Entry>(
             );
             paging::physical_page_in(entries, request.address)
         }
-        5 => paging::map_heap_page::<H, _>(core, entries, request.address, request.frame, request.table) as u64,
+        5 => paging::map_heap_page::<H, _>(state, entries, request.address, request.frame, request.table) as u64,
         6 | 7 => copy_physical::<H, _>(
-            &core.paging,
+            &state.paging,
             entries,
             request.frame,
             request.address,

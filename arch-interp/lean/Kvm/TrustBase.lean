@@ -131,7 +131,7 @@ theorem kvm_axioms_satisfiable :
   rcases functionalBootFrom_inhabited with ⟨cpu0, cpu1, hboot⟩
   exact ⟨cpu0, cpu1, (fun f => f = 0x3#64), 0x100000#32, (fun c _ => .viaKernel c),
     hboot,
-    ⟨(fun _ _ _ _ _ _ _ _ hd => nomatch hd), (fun _ _ _ _ _ _ _ _ hd => nomatch hd)⟩,
+    ⟨(fun _ _ _ _ _ _ hd => nomatch hd), (fun _ _ _ _ _ _ hd => nomatch hd)⟩,
     (fun _ _ _ hs hd => by cases hd; exact hs)⟩
 
 end Kvm.TrustBase

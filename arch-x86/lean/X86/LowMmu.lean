@@ -3,7 +3,7 @@
   ===================================================================================
 
   Directly verifies the Aeneas-translated Rust outer loops moved from `paging2.rs`
-  into `arch-metal/src/paging_core.rs`:
+  into `arch-metal/src/arch_x86_core.paging.rs`:
     1. `build_kernel_entry_e32` / `build_kernel_entry_e64` — privileged kernel entries
        always have `USER = 0` and (non-MMIO) `PRESENT = 1`, `READ_WRITE = 1`, `FOREIGN = 1`.
     2. `harden_kernel_e32` / `harden_kernel_e64` — W^X kernel hardening (`.text` R-X,
@@ -20,11 +20,11 @@
 -/
 
 import Aeneas
-import X86.PagingCore
+import X86.ArchX86Core
 import X86.Proofs
 
 open Aeneas Aeneas.Std Result ControlFlow
-open paging_core
+open arch_x86_core arch_x86_core.paging
 open X86.Proofs
 
 namespace X86.LowMmu
@@ -49,37 +49,37 @@ private def mkPhysU64 (b : BitVec 64) : Std.U64 :=
   unfold flags.NO_EXECUTE; step*
 
 set_option allowUnsafeReducibility true in
-attribute [local semireducible] Entry64.Insts.Paging_coreEntry Entry32.Insts.Paging_coreEntry
+attribute [local semireducible] Entry64.Insts.Arch_x86_corePagingEntry Entry32.Insts.Arch_x86_corePagingEntry
 
 @[local step] private theorem entry32_proj_is_pae :
-    (Entry32.Insts.Paging_coreEntry).is_pae ⦃ b => b = false ⦄ := entry32_inst_is_pae_spec
+    (Entry32.Insts.Arch_x86_corePagingEntry).is_pae ⦃ b => b = false ⦄ := entry32_inst_is_pae_spec
 @[local step] private theorem entry32_proj_raw (e : Entry32) :
-    (Entry32.Insts.Paging_coreEntry).raw e ⦃ r => r.bv = BitVec.setWidth 64 e.bv ⦄ := entry32_inst_raw_spec e
+    (Entry32.Insts.Arch_x86_corePagingEntry).raw e ⦃ r => r.bv = BitVec.setWidth 64 e.bv ⦄ := entry32_inst_raw_spec e
 @[local step] private theorem entry32_proj_from_raw (v : Std.U64) :
-    (Entry32.Insts.Paging_coreEntry).from_raw v ⦃ e => e.bv = BitVec.setWidth 32 v.bv ⦄ := entry32_inst_from_raw_spec v
+    (Entry32.Insts.Arch_x86_corePagingEntry).from_raw v ⦃ e => e.bv = BitVec.setWidth 32 v.bv ⦄ := entry32_inst_from_raw_spec v
 @[local step] private theorem entry64_proj_is_pae :
-    (Entry64.Insts.Paging_coreEntry).is_pae ⦃ b => b = true ⦄ := entry64_inst_is_pae_spec
+    (Entry64.Insts.Arch_x86_corePagingEntry).is_pae ⦃ b => b = true ⦄ := entry64_inst_is_pae_spec
 @[local step] private theorem entry64_proj_raw (e : Entry64) :
-    (Entry64.Insts.Paging_coreEntry).raw e ⦃ r => r = e ⦄ := entry64_inst_raw_spec e
+    (Entry64.Insts.Arch_x86_corePagingEntry).raw e ⦃ r => r = e ⦄ := entry64_inst_raw_spec e
 @[local step] private theorem entry64_proj_from_raw (v : Std.U64) :
-    (Entry64.Insts.Paging_coreEntry).from_raw v ⦃ e => e = v ⦄ := entry64_inst_from_raw_spec v
+    (Entry64.Insts.Arch_x86_corePagingEntry).from_raw v ⦃ e => e = v ⦄ := entry64_inst_from_raw_spec v
 
 @[local step] private theorem entry32_inst_epp_spec :
-    Entry32.Insts.Paging_coreEntry.epp ⦃ n => n = 1024#usize ⦄ := by
-  dsimp only [Entry32.Insts.Paging_coreEntry]
-  unfold Entry32.Insts.Paging_coreEntry.is_pae
+    Entry32.Insts.Arch_x86_corePagingEntry.epp ⦃ n => n = 1024#usize ⦄ := by
+  dsimp only [Entry32.Insts.Arch_x86_corePagingEntry]
+  unfold Entry32.Insts.Arch_x86_corePagingEntry.is_pae
   simp [Std.bind_ok, WP.spec_ok]
 
 @[local step] private theorem entry64_inst_epp_spec :
-    Entry64.Insts.Paging_coreEntry.epp ⦃ n => n = 512#usize ⦄ := by
-  dsimp only [Entry64.Insts.Paging_coreEntry]
-  unfold Entry64.Insts.Paging_coreEntry.is_pae
+    Entry64.Insts.Arch_x86_corePagingEntry.epp ⦃ n => n = 512#usize ⦄ := by
+  dsimp only [Entry64.Insts.Arch_x86_corePagingEntry]
+  unfold Entry64.Insts.Arch_x86_corePagingEntry.is_pae
   simp [Std.bind_ok, WP.spec_ok]
 
 @[local step] private theorem entry32_inst_hw_writable_spec (e : Entry32) :
-    Entry32.Insts.Paging_coreEntry.hw_writable e ⦃ b =>
+    Entry32.Insts.Arch_x86_corePagingEntry.hw_writable e ⦃ b =>
       b = ((e.bv &&& 0x2#32) != 0#32) ⦄ := by
-  dsimp only [Entry32.Insts.Paging_coreEntry]
+  dsimp only [Entry32.Insts.Arch_x86_corePagingEntry]
   step*
   by_cases heq : i2 = 0#u64
   · have hbv : U32.bv e &&& 0x2#32 = 0#32 := by
@@ -97,9 +97,9 @@ attribute [local semireducible] Entry64.Insts.Paging_coreEntry Entry32.Insts.Pag
     rw [bne_iff_ne.mpr heq, bne_iff_ne.mpr hbv]
 
 @[local step] private theorem entry64_inst_hw_writable_spec (e : Entry64) :
-    Entry64.Insts.Paging_coreEntry.hw_writable e ⦃ b =>
+    Entry64.Insts.Arch_x86_corePagingEntry.hw_writable e ⦃ b =>
       b = ((e.bv &&& 0x2#64) != 0#64) ⦄ := by
-  dsimp only [Entry64.Insts.Paging_coreEntry]
+  dsimp only [Entry64.Insts.Arch_x86_corePagingEntry]
   step*
   by_cases heq : i2 = 0#u64
   · have hbv : U64.bv e &&& 0x2#64 = 0#64 := by
@@ -164,7 +164,7 @@ def expectedKernelPte64 (ppage : BitVec 64) (mode : arch_abi.KernelMapMode) : Bi
   | .WriteCombine => (ppage <<< 12) ||| 0x883#64
 
 theorem build_kernel_entry_e32_spec (ppage : Std.U64) (mode : arch_abi.KernelMapMode) :
-    build_kernel_entry Entry32.Insts.Paging_coreEntry ppage mode ⦃ e =>
+    build_kernel_entry Entry32.Insts.Arch_x86_corePagingEntry ppage mode ⦃ e =>
       e.bv = BitVec.setWidth 32 (expectedKernelPte64 ppage.bv mode) ∧
       (e.bv &&& 0x4#32) = 0#32 ∧
       (mode ≠ .Unmap →
@@ -188,7 +188,7 @@ theorem build_kernel_entry_e32_spec (ppage : Std.U64) (mode : arch_abi.KernelMap
     · intro hphys; simp only [*]; clear * - hphys; bv_decide
 
 theorem build_kernel_entry_e64_spec (ppage : Std.U64) (mode : arch_abi.KernelMapMode) :
-    build_kernel_entry Entry64.Insts.Paging_coreEntry ppage mode ⦃ e =>
+    build_kernel_entry Entry64.Insts.Arch_x86_corePagingEntry ppage mode ⦃ e =>
       e.bv = expectedKernelPte64 ppage.bv mode ∧
       (e.bv &&& 0x4#64) = 0#64 ∧
       (mode ≠ .Unmap →
@@ -226,7 +226,7 @@ def tlbMmuOps {E : Type _} (eInst : Entry E) : PagingOps TlbMmuState E :=
 private theorem harden_e32_loop0_spec
     (entries : Slice Entry32) (text_start text_end : Std.Usize)
     (hle : text_start.val ≤ text_end.val) (hlen : text_end.val ≤ entries.length) :
-    harden_kernel_loop0 Entry32.Insts.Paging_coreEntry entries text_end text_start ⦃ e' =>
+    harden_kernel_loop0 Entry32.Insts.Arch_x86_corePagingEntry entries text_end text_start ⦃ e' =>
       e'.length = entries.length ∧
       (∀ k, text_start.val ≤ k → k < text_end.val →
         (e'.val[k]!.bv &&& 0x2#32) = 0#32 ∧ (e'.val[k]!.bv &&& 0x200#32) = 0x200#32) ∧
@@ -275,7 +275,7 @@ private theorem harden_e32_loop0_spec
 private theorem harden_e32_loop1_spec
     (entries : Slice Entry32) (text_end rodata_end : Std.Usize)
     (hle : text_end.val ≤ rodata_end.val) (hlen : rodata_end.val ≤ entries.length) :
-    harden_kernel_loop1 Entry32.Insts.Paging_coreEntry entries rodata_end false text_end ⦃ e' =>
+    harden_kernel_loop1 Entry32.Insts.Arch_x86_corePagingEntry entries rodata_end false text_end ⦃ e' =>
       e'.length = entries.length ∧
       (∀ k, text_end.val ≤ k → k < rodata_end.val →
         (e'.val[k]!.bv &&& 0x2#32) = 0#32 ∧ (e'.val[k]!.bv &&& 0x200#32) = 0x200#32) ∧
@@ -328,7 +328,7 @@ theorem harden_kernel_e32_spec
     (hw : TlbMmuState)
     (h1 : text_start.val ≤ text_end.val) (h2 : text_end.val ≤ rodata_end.val)
     (hlen : rodata_end.val ≤ entries.length) :
-    harden_kernel Entry32.Insts.Paging_coreEntry (tlbMmuOps Entry32.Insts.Paging_coreEntry) cpu entries text_start text_end rodata_end data_start data_end hw ⦃ (e', hw') =>
+    harden_kernel Entry32.Insts.Arch_x86_corePagingEntry (tlbMmuOps Entry32.Insts.Arch_x86_corePagingEntry) cpu entries text_start text_end rodata_end data_start data_end hw ⦃ (e', hw') =>
       (∀ k, text_start.val ≤ k → k < rodata_end.val →
         (e'.val[k]!.bv &&& 0x2#32) = 0#32 ∧ (e'.val[k]!.bv &&& 0x200#32) = 0x200#32) ∧
       hw'.tlbCoherent = true ⦄ := by
@@ -350,7 +350,7 @@ theorem harden_kernel_e32_spec
 private theorem harden_e64_loop0_spec
     (entries : Slice Entry64) (text_start text_end : Std.Usize)
     (hle : text_start.val ≤ text_end.val) (hlen : text_end.val ≤ entries.length) :
-    harden_kernel_loop0 Entry64.Insts.Paging_coreEntry entries text_end text_start ⦃ e' =>
+    harden_kernel_loop0 Entry64.Insts.Arch_x86_corePagingEntry entries text_end text_start ⦃ e' =>
       e'.length = entries.length ∧
       (∀ k, text_start.val ≤ k → k < text_end.val →
         (e'.val[k]!.bv &&& 0x2#64) = 0#64 ∧ (e'.val[k]!.bv &&& 0x200#64) = 0x200#64) ∧
@@ -399,7 +399,7 @@ private theorem harden_e64_loop0_spec
 private theorem harden_e64_loop1_spec
     (entries : Slice Entry64) (text_end rodata_end : Std.Usize) (nx : Bool)
     (hle : text_end.val ≤ rodata_end.val) (hlen : rodata_end.val ≤ entries.length) :
-    harden_kernel_loop1 Entry64.Insts.Paging_coreEntry entries rodata_end nx text_end ⦃ e' =>
+    harden_kernel_loop1 Entry64.Insts.Arch_x86_corePagingEntry entries rodata_end nx text_end ⦃ e' =>
       e'.length = entries.length ∧
       (∀ k, text_end.val ≤ k → k < rodata_end.val →
         (e'.val[k]!.bv &&& 0x2#64) = 0#64 ∧
@@ -474,7 +474,7 @@ private theorem harden_e64_loop1_spec
 private theorem harden_e64_loop2_spec
     (entries : Slice Entry64) (data_start data_end : Std.Usize)
     (hle : data_start.val ≤ data_end.val) (hlen : data_end.val ≤ entries.length) :
-    harden_kernel_loop2 Entry64.Insts.Paging_coreEntry entries data_end data_start ⦃ e' =>
+    harden_kernel_loop2 Entry64.Insts.Arch_x86_corePagingEntry entries data_end data_start ⦃ e' =>
       e'.length = entries.length ∧
       (∀ k, data_start.val ≤ k → k < data_end.val →
         (e'.val[k]!.bv &&& (1#64 <<< 63)) = (1#64 <<< 63)) ∧
@@ -530,7 +530,7 @@ theorem harden_kernel_e64_spec
     (h3 : rodata_end.val ≤ data_start.val)
     (h4 : data_start.val ≤ data_end.val)
     (hlen : data_end.val ≤ entries.length) :
-    harden_kernel Entry64.Insts.Paging_coreEntry (tlbMmuOps Entry64.Insts.Paging_coreEntry) cpu entries text_start text_end rodata_end data_start data_end hw ⦃ (e', hw') =>
+    harden_kernel Entry64.Insts.Arch_x86_corePagingEntry (tlbMmuOps Entry64.Insts.Arch_x86_corePagingEntry) cpu entries text_start text_end rodata_end data_start data_end hw ⦃ (e', hw') =>
       (∀ k, text_start.val ≤ k → k < text_end.val →
         (e'.val[k]!.bv &&& 0x2#64) = 0#64 ∧ (e'.val[k]!.bv &&& 0x200#64) = 0x200#64) ∧
       (∀ k, text_end.val ≤ k → k < rodata_end.val →
@@ -656,22 +656,22 @@ def lowSupplyOps : arch_abi.backend.page_supply.PageSupplyOps LowSupply where
 
 private theorem low_write_entry_e32 (entries : Slice Entry32) (hw : LowHw)
     (idx : Std.Usize) (incoming : Entry32) (hidx : idx.val < entries.length) :
-    write_entry Entry32.Insts.Paging_coreEntry (lowHwOps Entry32.Insts.Paging_coreEntry)
+    write_entry Entry32.Insts.Arch_x86_corePagingEntry (lowHwOps Entry32.Insts.Arch_x86_corePagingEntry)
       entries hw idx incoming ⦃ (out, entries', hw') =>
       out = entries.val[idx.val]! ∧
       entries' = entries.set idx incoming ∧
       hw' = hw ⦄ :=
-  write_entry_e32_spec (lowHwOps Entry32.Insts.Paging_coreEntry) (fun _ _ _ => rfl)
+  write_entry_e32_spec (lowHwOps Entry32.Insts.Arch_x86_corePagingEntry) (fun _ _ _ => rfl)
     entries hw idx incoming hidx
 
 private theorem low_write_entry_e64 (entries : Slice Entry64) (hw : LowHw)
     (idx : Std.Usize) (incoming : Entry64) (hidx : idx.val < entries.length) :
-    write_entry Entry64.Insts.Paging_coreEntry (lowHwOps Entry64.Insts.Paging_coreEntry)
+    write_entry Entry64.Insts.Arch_x86_corePagingEntry (lowHwOps Entry64.Insts.Arch_x86_corePagingEntry)
       entries hw idx incoming ⦃ (out, entries', hw') =>
       out = entries.val[idx.val]! ∧
       entries' = entries.set idx incoming ∧
       hw' = hw ⦄ :=
-  write_entry_e64_spec (lowHwOps Entry64.Insts.Paging_coreEntry) (fun _ _ _ => rfl)
+  write_entry_e64_spec (lowHwOps Entry64.Insts.Arch_x86_corePagingEntry) (fun _ _ _ => rfl)
     entries hw idx incoming hidx
 
 private theorem low_release_page {E : Type _} (eInst : Entry E)
@@ -687,7 +687,7 @@ private theorem low_release_page {E : Type _} (eInst : Entry E)
 
 private theorem low_replace_mapping_e32 (entries : Slice Entry32) (s : LowSupply) (hw : LowHw)
     (idx : Std.Usize) (incoming : Entry32) (hidx : idx.val < entries.length) :
-    replace_mapping_low Entry32.Insts.Paging_coreEntry lowSupplyOps (lowHwOps Entry32.Insts.Paging_coreEntry)
+    replace_mapping_low Entry32.Insts.Arch_x86_corePagingEntry lowSupplyOps (lowHwOps Entry32.Insts.Arch_x86_corePagingEntry)
       entries s hw idx incoming ⦃ (entries', _, hw') =>
       entries' = entries.set idx incoming ∧ hw' = hw ⦄ := by
   unfold replace_mapping_low
@@ -698,7 +698,7 @@ private theorem low_replace_mapping_e32 (entries : Slice Entry32) (s : LowSupply
   | true =>
     simp only [↓reduceIte]
     step as ⟨p, _⟩
-    step with low_release_page Entry32.Insts.Paging_coreEntry (entries.set idx incoming) s hw1 p as ⟨e2, s2, hw2, hr1, hr2⟩
+    step with low_release_page Entry32.Insts.Arch_x86_corePagingEntry (entries.set idx incoming) s hw1 p as ⟨e2, s2, hw2, hr1, hr2⟩
     exact ⟨hr1, hr2⟩
   | false =>
     simp only [Bool.false_eq_true, ↓reduceIte, WP.spec_ok]
@@ -706,7 +706,7 @@ private theorem low_replace_mapping_e32 (entries : Slice Entry32) (s : LowSupply
 
 private theorem low_replace_mapping_e64 (entries : Slice Entry64) (s : LowSupply) (hw : LowHw)
     (idx : Std.Usize) (incoming : Entry64) (hidx : idx.val < entries.length) :
-    replace_mapping_low Entry64.Insts.Paging_coreEntry lowSupplyOps (lowHwOps Entry64.Insts.Paging_coreEntry)
+    replace_mapping_low Entry64.Insts.Arch_x86_corePagingEntry lowSupplyOps (lowHwOps Entry64.Insts.Arch_x86_corePagingEntry)
       entries s hw idx incoming ⦃ (entries', _, hw') =>
       entries' = entries.set idx incoming ∧ hw' = hw ⦄ := by
   unfold replace_mapping_low
@@ -717,7 +717,7 @@ private theorem low_replace_mapping_e64 (entries : Slice Entry64) (s : LowSupply
   | true =>
     simp only [↓reduceIte]
     step as ⟨p, _⟩
-    step with low_release_page Entry64.Insts.Paging_coreEntry (entries.set idx incoming) s hw1 p as ⟨e2, s2, hw2, hr1, hr2⟩
+    step with low_release_page Entry64.Insts.Arch_x86_corePagingEntry (entries.set idx incoming) s hw1 p as ⟨e2, s2, hw2, hr1, hr2⟩
     exact ⟨hr1, hr2⟩
   | false =>
     simp only [Bool.false_eq_true, ↓reduceIte, WP.spec_ok]
@@ -758,8 +758,8 @@ private theorem low_share_and_copy_e32
     (entries : Slice Entry32) (s : LowSupply) (hw : LowHw)
     (old_phys : Std.U64) (child_base : Std.Usize)
     (hbound : child_base.val + 1024 ≤ entries.length) :
-    share_and_copy_from_phys_low Entry32.Insts.Paging_coreEntry lowSupplyOps
-      (lowHwOps Entry32.Insts.Paging_coreEntry) entries s hw old_phys child_base ⦃ (entries', _, _) =>
+    share_and_copy_from_phys_low Entry32.Insts.Arch_x86_corePagingEntry lowSupplyOps
+      (lowHwOps Entry32.Insts.Arch_x86_corePagingEntry) entries s hw old_phys child_base ⦃ (entries', _, _) =>
       entries'.length = entries.length ∧
       (∀ k, k < entries.length → ¬(child_base.val ≤ k ∧ k < child_base.val + 1024) →
         entries'.val[k]! = entries.val[k]!) ⦄ := by
@@ -772,7 +772,7 @@ private theorem low_share_and_copy_e32
   subst hsz_eq
   simp only [lowHwOps, Std.bind_ok]
   have hloop :
-      share_and_copy_from_phys_low_loop Entry32.Insts.Paging_coreEntry lowSupplyOps
+      share_and_copy_from_phys_low_loop Entry32.Insts.Arch_x86_corePagingEntry lowSupplyOps
         entries s child_base 1024#usize 4#usize (hw.ram old_phys.bv) 0#usize ⦃ (entries', _, _) =>
         entries'.length = entries.length ∧
         (∀ k, k < entries.length → ¬(child_base.val ≤ k ∧ k < child_base.val + 1024) →
@@ -794,9 +794,9 @@ private theorem low_share_and_copy_e32
         step as ⟨off_end, hoff_end⟩
         step as ⟨sl, _, hsl_len'⟩
         have hsl_len : sl.length = 4 := by omega
-        have hfrom : Entry32.Insts.Paging_coreEntry.from_ne_bytes sl ⦃ _ => True ⦄ := by
-          dsimp only [Entry32.Insts.Paging_coreEntry]
-          unfold Entry32.Insts.Paging_coreEntry.is_pae Entry32.Insts.Paging_coreEntry.from_raw
+        have hfrom : Entry32.Insts.Arch_x86_corePagingEntry.from_ne_bytes sl ⦃ _ => True ⦄ := by
+          dsimp only [Entry32.Insts.Arch_x86_corePagingEntry]
+          unfold Entry32.Insts.Arch_x86_corePagingEntry.is_pae Entry32.Insts.Arch_x86_corePagingEntry.from_raw
           simp only [Bool.false_eq_true, ↓reduceIte, Std.bind_ok, lift]
           step with read_le_u32_total sl hsl_len as ⟨_⟩
         step with hfrom as ⟨e_raw⟩
@@ -809,9 +809,9 @@ private theorem low_share_and_copy_e32
           rcases sb1 with ⟨sl1, back1⟩
           dsimp only at hsl1_len'
           have hsl1_len : sl1.length = 4 := by omega
-          have hwrite : Entry32.Insts.Paging_coreEntry.write_ne_bytes e2 sl1 ⦃ s' => s'.length = 4 ⦄ := by
-            dsimp only [Entry32.Insts.Paging_coreEntry]
-            unfold Entry32.Insts.Paging_coreEntry.is_pae Entry32.Insts.Paging_coreEntry.raw
+          have hwrite : Entry32.Insts.Arch_x86_corePagingEntry.write_ne_bytes e2 sl1 ⦃ s' => s'.length = 4 ⦄ := by
+            dsimp only [Entry32.Insts.Arch_x86_corePagingEntry]
+            unfold Entry32.Insts.Arch_x86_corePagingEntry.is_pae Entry32.Insts.Arch_x86_corePagingEntry.raw
             simp only [Bool.false_eq_true, ↓reduceIte, Std.bind_ok, lift]
             exact write_le_u32_total sl1 _ hsl1_len
           step with hwrite as ⟨sl2, _⟩
@@ -855,8 +855,8 @@ private theorem low_share_and_copy_e64
     (entries : Slice Entry64) (s : LowSupply) (hw : LowHw)
     (old_phys : Std.U64) (child_base : Std.Usize)
     (hbound : child_base.val + 512 ≤ entries.length) :
-    share_and_copy_from_phys_low Entry64.Insts.Paging_coreEntry lowSupplyOps
-      (lowHwOps Entry64.Insts.Paging_coreEntry) entries s hw old_phys child_base ⦃ (entries', _, _) =>
+    share_and_copy_from_phys_low Entry64.Insts.Arch_x86_corePagingEntry lowSupplyOps
+      (lowHwOps Entry64.Insts.Arch_x86_corePagingEntry) entries s hw old_phys child_base ⦃ (entries', _, _) =>
       entries'.length = entries.length ∧
       (∀ k, k < entries.length → ¬(child_base.val ≤ k ∧ k < child_base.val + 512) →
         entries'.val[k]! = entries.val[k]!) ⦄ := by
@@ -869,7 +869,7 @@ private theorem low_share_and_copy_e64
   subst hsz_eq
   simp only [lowHwOps, Std.bind_ok]
   have hloop :
-      share_and_copy_from_phys_low_loop Entry64.Insts.Paging_coreEntry lowSupplyOps
+      share_and_copy_from_phys_low_loop Entry64.Insts.Arch_x86_corePagingEntry lowSupplyOps
         entries s child_base 512#usize 8#usize (hw.ram old_phys.bv) 0#usize ⦃ (entries', _, _) =>
         entries'.length = entries.length ∧
         (∀ k, k < entries.length → ¬(child_base.val ≤ k ∧ k < child_base.val + 512) →
@@ -891,9 +891,9 @@ private theorem low_share_and_copy_e64
         step as ⟨off_end, hoff_end⟩
         step as ⟨sl, _, hsl_len'⟩
         have hsl_len : sl.length = 8 := by omega
-        have hfrom : Entry64.Insts.Paging_coreEntry.from_ne_bytes sl ⦃ _ => True ⦄ := by
-          dsimp only [Entry64.Insts.Paging_coreEntry]
-          unfold Entry64.Insts.Paging_coreEntry.is_pae Entry64.Insts.Paging_coreEntry.from_raw
+        have hfrom : Entry64.Insts.Arch_x86_corePagingEntry.from_ne_bytes sl ⦃ _ => True ⦄ := by
+          dsimp only [Entry64.Insts.Arch_x86_corePagingEntry]
+          unfold Entry64.Insts.Arch_x86_corePagingEntry.is_pae Entry64.Insts.Arch_x86_corePagingEntry.from_raw
           simp only [↓reduceIte, Std.bind_ok]
           step with read_le_u64_total sl hsl_len as ⟨_⟩
         step with hfrom as ⟨e_raw⟩
@@ -906,9 +906,9 @@ private theorem low_share_and_copy_e64
           rcases sb1 with ⟨sl1, back1⟩
           dsimp only at hsl1_len'
           have hsl1_len : sl1.length = 8 := by omega
-          have hwrite : Entry64.Insts.Paging_coreEntry.write_ne_bytes e2 sl1 ⦃ s' => s'.length = 8 ⦄ := by
-            dsimp only [Entry64.Insts.Paging_coreEntry]
-            unfold Entry64.Insts.Paging_coreEntry.is_pae Entry64.Insts.Paging_coreEntry.raw
+          have hwrite : Entry64.Insts.Arch_x86_corePagingEntry.write_ne_bytes e2 sl1 ⦃ s' => s'.length = 8 ⦄ := by
+            dsimp only [Entry64.Insts.Arch_x86_corePagingEntry]
+            unfold Entry64.Insts.Arch_x86_corePagingEntry.is_pae Entry64.Insts.Arch_x86_corePagingEntry.raw
             simp only [↓reduceIte, Std.bind_ok]
             exact write_le_u64_total sl1 e2 hsl1_len
           step with hwrite as ⟨sl2, _⟩
@@ -951,8 +951,8 @@ private theorem low_share_and_copy_e64
 private theorem low_free_leaf_table_e32
     (entries : Slice Entry32) (s : LowSupply) (hw : LowHw)
     (child_base epp : Std.Usize) (hbound : child_base.val + epp.val ≤ entries.length) :
-    free_leaf_table Entry32.Insts.Paging_coreEntry lowSupplyOps
-      (lowHwOps Entry32.Insts.Paging_coreEntry) entries s hw child_base epp ⦃ (entries', _, _) =>
+    free_leaf_table Entry32.Insts.Arch_x86_corePagingEntry lowSupplyOps
+      (lowHwOps Entry32.Insts.Arch_x86_corePagingEntry) entries s hw child_base epp ⦃ (entries', _, _) =>
       entries'.length = entries.length ∧
       (∀ k, k < entries.length → ¬(child_base.val ≤ k ∧ k < child_base.val + epp.val) →
         entries'.val[k]! = entries.val[k]!) ⦄ := by
@@ -988,7 +988,7 @@ private theorem low_free_leaf_table_e32
         | true =>
           simp only [↓reduceIte]
           step as ⟨p, _⟩
-          step with low_release_page Entry32.Insts.Paging_coreEntry (e_cur.set idx z0) s_cur hw1 p as ⟨e2, s2, hw2, hr1, hr2⟩
+          step with low_release_page Entry32.Insts.Arch_x86_corePagingEntry (e_cur.set idx z0) s_cur hw1 p as ⟨e2, s2, hw2, hr1, hr2⟩
           subst hr1; subst hr2
           step as ⟨j1, hj1⟩
           refine ⟨by omega, by simpa [Slice.set, Slice.setAtNat], ?_, by omega⟩
@@ -1023,7 +1023,7 @@ private theorem low_free_leaf_table_e32
           | true =>
             simp only [↓reduceIte]
             step as ⟨p, _⟩
-            step with low_release_page Entry32.Insts.Paging_coreEntry (e_cur.set idx z0) s_cur hw1 p as ⟨e2, s2, hw2, hr1, hr2⟩
+            step with low_release_page Entry32.Insts.Arch_x86_corePagingEntry (e_cur.set idx z0) s_cur hw1 p as ⟨e2, s2, hw2, hr1, hr2⟩
             subst hr1; subst hr2
             step as ⟨j1, hj1⟩
             refine ⟨by omega, by simpa [Slice.set, Slice.setAtNat], ?_, by omega⟩
@@ -1053,8 +1053,8 @@ private theorem low_free_leaf_table_e32
 private theorem low_free_leaf_table_e64
     (entries : Slice Entry64) (s : LowSupply) (hw : LowHw)
     (child_base epp : Std.Usize) (hbound : child_base.val + epp.val ≤ entries.length) :
-    free_leaf_table Entry64.Insts.Paging_coreEntry lowSupplyOps
-      (lowHwOps Entry64.Insts.Paging_coreEntry) entries s hw child_base epp ⦃ (entries', _, _) =>
+    free_leaf_table Entry64.Insts.Arch_x86_corePagingEntry lowSupplyOps
+      (lowHwOps Entry64.Insts.Arch_x86_corePagingEntry) entries s hw child_base epp ⦃ (entries', _, _) =>
       entries'.length = entries.length ∧
       (∀ k, k < entries.length → ¬(child_base.val ≤ k ∧ k < child_base.val + epp.val) →
         entries'.val[k]! = entries.val[k]!) ⦄ := by
@@ -1090,7 +1090,7 @@ private theorem low_free_leaf_table_e64
         | true =>
           simp only [↓reduceIte]
           step as ⟨p, _⟩
-          step with low_release_page Entry64.Insts.Paging_coreEntry (e_cur.set idx z0) s_cur hw1 p as ⟨e2, s2, hw2, hr1, hr2⟩
+          step with low_release_page Entry64.Insts.Arch_x86_corePagingEntry (e_cur.set idx z0) s_cur hw1 p as ⟨e2, s2, hw2, hr1, hr2⟩
           subst hr1; subst hr2
           step as ⟨j1, hj1⟩
           refine ⟨by omega, by simpa [Slice.set, Slice.setAtNat], ?_, by omega⟩
@@ -1125,7 +1125,7 @@ private theorem low_free_leaf_table_e64
           | true =>
             simp only [↓reduceIte]
             step as ⟨p, _⟩
-            step with low_release_page Entry64.Insts.Paging_coreEntry (e_cur.set idx z0) s_cur hw1 p as ⟨e2, s2, hw2, hr1, hr2⟩
+            step with low_release_page Entry64.Insts.Arch_x86_corePagingEntry (e_cur.set idx z0) s_cur hw1 p as ⟨e2, s2, hw2, hr1, hr2⟩
             subst hr1; subst hr2
             step as ⟨j1, hj1⟩
             refine ⟨by omega, by simpa [Slice.set, Slice.setAtNat], ?_, by omega⟩
@@ -1157,31 +1157,31 @@ private theorem low_free_leaf_table_e64
 -- ============================================================================
 
 private theorem entry32_with_hw_writable_bit (e : Entry32) :
-    Entry32.Insts.Paging_coreEntry.with_hw_writable_entry e ⦃ e' => (e'.bv &&& 0x2#32) = 0x2#32 ⦄ := by
+    Entry32.Insts.Arch_x86_corePagingEntry.with_hw_writable_entry e ⦃ e' => (e'.bv &&& 0x2#32) = 0x2#32 ⦄ := by
   have h := entry32_inst_with_hw_writable_spec e
   exact WP.spec_mono h (fun _ h' => h'.1)
 
 private theorem entry64_with_hw_writable_bit (e : Entry64) :
-    Entry64.Insts.Paging_coreEntry.with_hw_writable_entry e ⦃ e' => (e'.bv &&& 0x2#64) = 0x2#64 ⦄ := by
+    Entry64.Insts.Arch_x86_corePagingEntry.with_hw_writable_entry e ⦃ e' => (e'.bv &&& 0x2#64) = 0x2#64 ⦄ := by
   have h := entry64_inst_with_hw_writable_spec e
   exact WP.spec_mono h (fun _ h' => h'.1)
 
 private theorem low_cow_leaf_e32 (entries : Slice Entry32) (supply : LowSupply)
     (input : arch_abi.page_supply.PageInput) (hw : LowHw) (idx : Std.Usize)
     (hidx : idx.val < entries.length) :
-    cow_leaf Entry32.Insts.Paging_coreEntry lowSupplyOps (lowHwOps Entry32.Insts.Paging_coreEntry)
+    cow_leaf Entry32.Insts.Arch_x86_corePagingEntry lowSupplyOps (lowHwOps Entry32.Insts.Arch_x86_corePagingEntry)
       entries supply input hw idx ⦃ (entries', _, _, _) =>
       entries'.length = entries.length ∧
       (entries'.val[idx.val]!.bv &&& 0x2#32) = 0x2#32 ∧
       (∀ k, k < entries.length → k ≠ idx.val → entries'.val[k]! = entries.val[k]!) ⦄ := by
-  have h := cow_leaf_e32_spec lowSupplyOps (lowHwOps Entry32.Insts.Paging_coreEntry)
+  have h := cow_leaf_e32_spec lowSupplyOps (lowHwOps Entry32.Insts.Arch_x86_corePagingEntry)
     (fun s p => min (s.refCount p) 4294967295)
     (fun s => s.allocs)
     (fun s => s.releases)
     (fun _ _ _ => rfl)
     (fun es h s d =>
-      WP.spec_mono (copy_phys_page_low_spec Entry32.Insts.Paging_coreEntry
-        (lowHwOps Entry32.Insts.Paging_coreEntry) LowHw.ram lowHwWriteRam
+      WP.spec_mono (copy_phys_page_low_spec Entry32.Insts.Arch_x86_corePagingEntry
+        (lowHwOps Entry32.Insts.Arch_x86_corePagingEntry) LowHw.ram lowHwWriteRam
         (fun _ _ _ => rfl) lowHwWriteRam_id es h s d) (fun _ hr => hr.1))
     (fun s p => by simp [lowSupplyOps, mkRefU32])
     (fun s inp => by
@@ -1196,19 +1196,19 @@ private theorem low_cow_leaf_e32 (entries : Slice Entry32) (supply : LowSupply)
 private theorem low_cow_leaf_e64 (entries : Slice Entry64) (supply : LowSupply)
     (input : arch_abi.page_supply.PageInput) (hw : LowHw) (idx : Std.Usize)
     (hidx : idx.val < entries.length) :
-    cow_leaf Entry64.Insts.Paging_coreEntry lowSupplyOps (lowHwOps Entry64.Insts.Paging_coreEntry)
+    cow_leaf Entry64.Insts.Arch_x86_corePagingEntry lowSupplyOps (lowHwOps Entry64.Insts.Arch_x86_corePagingEntry)
       entries supply input hw idx ⦃ (entries', _, _, _) =>
       entries'.length = entries.length ∧
       (entries'.val[idx.val]!.bv &&& 0x2#64) = 0x2#64 ∧
       (∀ k, k < entries.length → k ≠ idx.val → entries'.val[k]! = entries.val[k]!) ⦄ := by
-  have h := cow_leaf_e64_spec lowSupplyOps (lowHwOps Entry64.Insts.Paging_coreEntry)
+  have h := cow_leaf_e64_spec lowSupplyOps (lowHwOps Entry64.Insts.Arch_x86_corePagingEntry)
     (fun s p => min (s.refCount p) 4294967295)
     (fun s => s.allocs)
     (fun s => s.releases)
     (fun _ _ _ => rfl)
     (fun es h s d =>
-      WP.spec_mono (copy_phys_page_low_spec Entry64.Insts.Paging_coreEntry
-        (lowHwOps Entry64.Insts.Paging_coreEntry) LowHw.ram lowHwWriteRam
+      WP.spec_mono (copy_phys_page_low_spec Entry64.Insts.Arch_x86_corePagingEntry
+        (lowHwOps Entry64.Insts.Arch_x86_corePagingEntry) LowHw.ram lowHwWriteRam
         (fun _ _ _ => rfl) lowHwWriteRam_id es h s d) (fun _ hr => hr.1))
     (fun s p => by simp [lowSupplyOps, mkRefU32])
     (fun s inp => by
@@ -1226,7 +1226,7 @@ theorem cow_entry_e32_core_spec (cpu : CpuPaging) (entries : Slice Entry32)
     (supply : LowSupply) (input : arch_abi.page_supply.PageInput)
     (hw : LowHw) (idx : Std.Usize)
     (hidx : idx.val < 0xC0300) (hlen : 0xC0300 ≤ entries.length) :
-    cow_entry_core Entry32.Insts.Paging_coreEntry lowSupplyOps (lowHwOps Entry32.Insts.Paging_coreEntry)
+    cow_entry_core Entry32.Insts.Arch_x86_corePagingEntry lowSupplyOps (lowHwOps Entry32.Insts.Arch_x86_corePagingEntry)
       cpu entries supply input hw idx ⦃ (_, entries', _, _, hw') =>
       entries'.length = entries.length ∧
       (entries'.val[idx.val]!.bv &&& 0x2#32) = 0x2#32 ∧
@@ -1285,7 +1285,7 @@ theorem cow_entry_e32_core_spec (cpu : CpuPaging) (entries : Slice Entry32)
         cases bowns with
         | true =>
           simp only [↓reduceIte]
-          step with low_release_page Entry32.Insts.Paging_coreEntry e2 s2 hw3 old_phys as ⟨e3, s3, hw4, hrel1, hrel2⟩
+          step with low_release_page Entry32.Insts.Arch_x86_corePagingEntry e2 s2 hw3 old_phys as ⟨e3, s3, hw4, hrel1, hrel2⟩
           subst hrel1; subst hrel2
           step as ⟨hw5, cpu1, e4, hfl1, hfl2, hfl3⟩
           subst hfl1; subst hfl3
@@ -1353,7 +1353,7 @@ theorem cow_entry_e32_core_spec (cpu : CpuPaging) (entries : Slice Entry32)
       cases bowns with
       | true =>
         simp only [↓reduceIte]
-        step with low_release_page Entry32.Insts.Paging_coreEntry e2 s2 hw3 old_phys as ⟨e3, s3, hw4, hrel1, hrel2⟩
+        step with low_release_page Entry32.Insts.Arch_x86_corePagingEntry e2 s2 hw3 old_phys as ⟨e3, s3, hw4, hrel1, hrel2⟩
         subst hrel1; subst hrel2
         step as ⟨hw5, cpu1, e4, hfl1, hfl2, hfl3⟩
         subst hfl1; subst hfl3
@@ -1384,7 +1384,7 @@ theorem cow_entry_e64_core_spec (cpu : CpuPaging) (entries : Slice Entry64)
     (supply : LowSupply) (input : arch_abi.page_supply.PageInput)
     (hw : LowHw) (idx : Std.Usize)
     (hidx : idx.val < 0xC0603) (hlen : 0xC0603 ≤ entries.length) :
-    cow_entry_core Entry64.Insts.Paging_coreEntry lowSupplyOps (lowHwOps Entry64.Insts.Paging_coreEntry)
+    cow_entry_core Entry64.Insts.Arch_x86_corePagingEntry lowSupplyOps (lowHwOps Entry64.Insts.Arch_x86_corePagingEntry)
       cpu entries supply input hw idx ⦃ (_, entries', _, _, hw') =>
       entries'.length = entries.length ∧
       (entries'.val[idx.val]!.bv &&& 0x2#64) = 0x2#64 ∧
@@ -1443,7 +1443,7 @@ theorem cow_entry_e64_core_spec (cpu : CpuPaging) (entries : Slice Entry64)
         cases bowns with
         | true =>
           simp only [↓reduceIte]
-          step with low_release_page Entry64.Insts.Paging_coreEntry e2 s2 hw3 old_phys as ⟨e3, s3, hw4, hrel1, hrel2⟩
+          step with low_release_page Entry64.Insts.Arch_x86_corePagingEntry e2 s2 hw3 old_phys as ⟨e3, s3, hw4, hrel1, hrel2⟩
           subst hrel1; subst hrel2
           step as ⟨hw5, cpu1, e4, hfl1, hfl2, hfl3⟩
           subst hfl1; subst hfl3
@@ -1511,7 +1511,7 @@ theorem cow_entry_e64_core_spec (cpu : CpuPaging) (entries : Slice Entry64)
       cases bowns with
       | true =>
         simp only [↓reduceIte]
-        step with low_release_page Entry64.Insts.Paging_coreEntry e2 s2 hw3 old_phys as ⟨e3, s3, hw4, hrel1, hrel2⟩
+        step with low_release_page Entry64.Insts.Arch_x86_corePagingEntry e2 s2 hw3 old_phys as ⟨e3, s3, hw4, hrel1, hrel2⟩
         subst hrel1; subst hrel2
         step as ⟨hw5, cpu1, e4, hfl1, hfl2, hfl3⟩
         subst hfl1; subst hfl3
@@ -1543,7 +1543,7 @@ theorem cow_entry_e64_core_spec (cpu : CpuPaging) (entries : Slice Entry64)
 private theorem fork_e32_loop_spec (entries : Slice Entry32) (supply : LowSupply)
     (dst : Slice Entry32) (hw : LowHw)
     (hlen_e : 0xC0300 ≤ entries.length) (hlen_d : 768 ≤ dst.length) :
-    fork_core_loop0 Entry32.Insts.Paging_coreEntry lowSupplyOps (lowHwOps Entry32.Insts.Paging_coreEntry)
+    fork_core_loop0 Entry32.Insts.Arch_x86_corePagingEntry lowSupplyOps (lowHwOps Entry32.Insts.Arch_x86_corePagingEntry)
       entries supply dst hw 0xC0000#usize 768#usize 0#usize ⦃ (entries', _, dst', _) =>
       entries'.length = entries.length ∧
       dst'.length = dst.length ∧
@@ -1634,7 +1634,7 @@ theorem fork_e32_core_spec (cpu : CpuPaging) (entries : Slice Entry32)
     (supply : LowSupply) (input : arch_abi.page_supply.PageInput)
     (dst : Slice Entry32) (hw : LowHw)
     (hlen_e : 0xC0300 ≤ entries.length) (hlen_d : 768 ≤ dst.length) :
-    fork_core Entry32.Insts.Paging_coreEntry lowSupplyOps (lowHwOps Entry32.Insts.Paging_coreEntry)
+    fork_core Entry32.Insts.Arch_x86_corePagingEntry lowSupplyOps (lowHwOps Entry32.Insts.Arch_x86_corePagingEntry)
       cpu entries supply input dst hw ⦃ (_, entries', _, _, dst', hw') =>
       entries'.length = entries.length ∧
       (∀ k, k < 768 → dst'.val[k]! = entries'.val[0xC0000 + k]!) ∧
@@ -1659,7 +1659,7 @@ theorem fork_e32_core_spec (cpu : CpuPaging) (entries : Slice Entry32)
 private theorem fork_e64_loop0_spec (entries : Slice Entry64) (supply : LowSupply)
     (dst : Slice Entry64) (hw : LowHw)
     (hlen_e : 0xC0603 ≤ entries.length) (hlen_d : 3 ≤ dst.length) :
-    fork_core_loop0 Entry64.Insts.Paging_coreEntry lowSupplyOps (lowHwOps Entry64.Insts.Paging_coreEntry)
+    fork_core_loop0 Entry64.Insts.Arch_x86_corePagingEntry lowSupplyOps (lowHwOps Entry64.Insts.Arch_x86_corePagingEntry)
       entries supply dst hw 0xC0600#usize 3#usize 0#usize ⦃ (entries', _, dst', _) =>
       entries'.length = entries.length ∧
       dst'.length = dst.length ∧
@@ -1743,7 +1743,7 @@ private theorem fork_e64_loop0_spec (entries : Slice Entry64) (supply : LowSuppl
 private theorem fork_e64_loop1_spec (cpu : CpuPaging) (entries : Slice Entry64)
     (supply : LowSupply) (input : arch_abi.page_supply.PageInput) (hw : LowHw)
     (hlen : 0xC0603 ≤ entries.length) :
-    fork_core_loop1 Entry64.Insts.Paging_coreEntry lowSupplyOps (lowHwOps Entry64.Insts.Paging_coreEntry)
+    fork_core_loop1 Entry64.Insts.Arch_x86_corePagingEntry lowSupplyOps (lowHwOps Entry64.Insts.Arch_x86_corePagingEntry)
       cpu entries supply input hw 0xC0600#usize 3#usize 0#usize ⦃ (_, entries', _, _, _) =>
       entries'.length = entries.length ∧
       (∀ k, k < 3 → ((entries'.val[0xC0600 + k]!).bv &&& 0x1#64) ≠ 0#64 →
@@ -1831,7 +1831,7 @@ theorem fork_e64_core_spec (cpu : CpuPaging) (entries : Slice Entry64)
     (supply : LowSupply) (input : arch_abi.page_supply.PageInput)
     (dst : Slice Entry64) (hw : LowHw)
     (hlen_e : 0xC0603 ≤ entries.length) (hlen_d : 3 ≤ dst.length) :
-    fork_core Entry64.Insts.Paging_coreEntry lowSupplyOps (lowHwOps Entry64.Insts.Paging_coreEntry)
+    fork_core Entry64.Insts.Arch_x86_corePagingEntry lowSupplyOps (lowHwOps Entry64.Insts.Arch_x86_corePagingEntry)
       cpu entries supply input dst hw ⦃ (_, entries', _, _, _, hw') =>
       entries'.length = entries.length ∧
       (cpu.mode = CoreCpuMode.Pae →
@@ -1884,7 +1884,7 @@ theorem fork_e64_core_spec (cpu : CpuPaging) (entries : Slice Entry64)
 private theorem free_pt_e32_spec (entries : Slice Entry32) (supply : LowSupply) (hw : LowHw)
     (pt_idx : Std.Usize) (hlo : 0xC0000 ≤ pt_idx.val) (hhi : pt_idx.val < 0xC0300)
     (hlen : 0xC0300 ≤ entries.length) :
-    free_pt_core Entry32.Insts.Paging_coreEntry lowSupplyOps (lowHwOps Entry32.Insts.Paging_coreEntry)
+    free_pt_core Entry32.Insts.Arch_x86_corePagingEntry lowSupplyOps (lowHwOps Entry32.Insts.Arch_x86_corePagingEntry)
       entries supply hw pt_idx ⦃ (entries', _, _) =>
       entries'.length = entries.length ∧
       ((entries'.val[pt_idx.val]!).bv &&& 0x1#32) = 0#32 ∧
@@ -1971,7 +1971,7 @@ private theorem free_pt_e32_spec (entries : Slice Entry32) (supply : LowSupply) 
     - Leaves `tlbCoherent = true`. -/
 theorem free_user_e32_core_spec (entries : Slice Entry32) (supply : LowSupply) (hw : LowHw)
     (hlen : 0xC0300 ≤ entries.length) :
-    free_user_core Entry32.Insts.Paging_coreEntry lowSupplyOps (lowHwOps Entry32.Insts.Paging_coreEntry)
+    free_user_core Entry32.Insts.Arch_x86_corePagingEntry lowSupplyOps (lowHwOps Entry32.Insts.Arch_x86_corePagingEntry)
       entries supply hw ⦃ (entries', _, hw') =>
       entries'.length = entries.length ∧
       (∀ k, k < 768 → ((entries'.val[0xC0000 + k]!).bv &&& 0x1#32) = 0#32) ∧
@@ -1990,7 +1990,7 @@ theorem free_user_e32_core_spec (entries : Slice Entry32) (supply : LowSupply) (
   have huc_eq : uc = 768#usize := by scalar_tac
   subst huc_eq
   have hL :
-      free_user_core_loop Entry32.Insts.Paging_coreEntry lowSupplyOps (lowHwOps Entry32.Insts.Paging_coreEntry)
+      free_user_core_loop Entry32.Insts.Arch_x86_corePagingEntry lowSupplyOps (lowHwOps Entry32.Insts.Arch_x86_corePagingEntry)
         false entries supply hw 0xC0000#usize 768#usize 0#usize ⦃ (entries1, _, _) =>
         entries1.length = entries.length ∧
         (∀ k, k < 768 → ((entries1.val[0xC0000 + k]!).bv &&& 0x1#32) = 0#32) ∧
@@ -2034,7 +2034,7 @@ theorem free_user_e32_core_spec (entries : Slice Entry32) (supply : LowSupply) (
 private theorem free_pt_e64_spec (entries : Slice Entry64) (supply : LowSupply) (hw : LowHw)
     (pt_idx : Std.Usize) (hlo : 0xC0000 ≤ pt_idx.val) (hhi : pt_idx.val < 0xC0600)
     (hlen : 0xC0603 ≤ entries.length) :
-    free_pt_core Entry64.Insts.Paging_coreEntry lowSupplyOps (lowHwOps Entry64.Insts.Paging_coreEntry)
+    free_pt_core Entry64.Insts.Arch_x86_corePagingEntry lowSupplyOps (lowHwOps Entry64.Insts.Arch_x86_corePagingEntry)
       entries supply hw pt_idx ⦃ (entries', _, _) =>
       entries'.length = entries.length ∧
       (∀ k, 0xC0600 ≤ k → k < entries.length → entries'.val[k]! = entries.val[k]!) ⦄ := by
@@ -2109,7 +2109,7 @@ private theorem free_pt_e64_spec (entries : Slice Entry64) (supply : LowSupply) 
 private theorem free_pd_e64_loop_spec (entries : Slice Entry64) (supply : LowSupply) (hw : LowHw)
     (child_base : Std.Usize) (hlo : 0xC0000 ≤ child_base.val) (hhi : child_base.val + 512 ≤ 0xC0600)
     (hlen : 0xC0603 ≤ entries.length) :
-    free_pd_core_loop Entry64.Insts.Paging_coreEntry lowSupplyOps (lowHwOps Entry64.Insts.Paging_coreEntry)
+    free_pd_core_loop Entry64.Insts.Arch_x86_corePagingEntry lowSupplyOps (lowHwOps Entry64.Insts.Arch_x86_corePagingEntry)
       entries supply hw 512#usize child_base 0#usize ⦃ (entries', _, _) =>
       entries'.length = entries.length ∧
       (∀ k, 0xC0600 ≤ k → k < entries.length → entries'.val[k]! = entries.val[k]!) ⦄ := by
@@ -2139,7 +2139,7 @@ private theorem free_pd_e64_loop_spec (entries : Slice Entry64) (supply : LowSup
 private theorem free_pd_e64_spec (entries : Slice Entry64) (supply : LowSupply) (hw : LowHw)
     (pd_idx : Std.Usize) (hlo : 0xC0600 ≤ pd_idx.val) (hhi : pd_idx.val < 0xC0603)
     (hlen : 0xC0603 ≤ entries.length) :
-    free_pd_core Entry64.Insts.Paging_coreEntry lowSupplyOps (lowHwOps Entry64.Insts.Paging_coreEntry)
+    free_pd_core Entry64.Insts.Arch_x86_corePagingEntry lowSupplyOps (lowHwOps Entry64.Insts.Arch_x86_corePagingEntry)
       entries supply hw pd_idx ⦃ (entries', _, _) =>
       entries'.length = entries.length ∧
       ((entries'.val[pd_idx.val]!).bv &&& 0x1#64) = 0#64 ∧
@@ -2226,7 +2226,7 @@ private theorem free_pd_e64_spec (entries : Slice Entry64) (supply : LowSupply) 
     - Leaves `tlbCoherent = true`. -/
 theorem free_user_e64_core_spec (entries : Slice Entry64) (supply : LowSupply) (hw : LowHw)
     (hlen : 0xC0603 ≤ entries.length) :
-    free_user_core Entry64.Insts.Paging_coreEntry lowSupplyOps (lowHwOps Entry64.Insts.Paging_coreEntry)
+    free_user_core Entry64.Insts.Arch_x86_corePagingEntry lowSupplyOps (lowHwOps Entry64.Insts.Arch_x86_corePagingEntry)
       entries supply hw ⦃ (entries', _, hw') =>
       entries'.length = entries.length ∧
       (∀ k, k < 3 → ((entries'.val[0xC0600 + k]!).bv &&& 0x1#64) = 0#64) ∧
@@ -2245,7 +2245,7 @@ theorem free_user_e64_core_spec (entries : Slice Entry64) (supply : LowSupply) (
   have huc_eq : uc = 3#usize := by scalar_tac
   subst huc_eq
   have hL :
-      free_user_core_loop Entry64.Insts.Paging_coreEntry lowSupplyOps (lowHwOps Entry64.Insts.Paging_coreEntry)
+      free_user_core_loop Entry64.Insts.Arch_x86_corePagingEntry lowSupplyOps (lowHwOps Entry64.Insts.Arch_x86_corePagingEntry)
         true entries supply hw 0xC0600#usize 3#usize 0#usize ⦃ (entries1, _, _) =>
         entries1.length = entries.length ∧
         (∀ k, k < 3 → ((entries1.val[0xC0600 + k]!).bv &&& 0x1#64) = 0#64) ∧
