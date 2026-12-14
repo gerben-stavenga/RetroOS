@@ -1,60 +1,57 @@
 //! Ring-1 operations over typed, borrowed requests.
 #![forbid(unsafe_code)]
 
-use crate::core_state::CoreState;
 use crate::call::{CallOutcome, KernelCall};
-use crate::live_paging as paging;
+use crate::call::{Request, arch_call};
+use crate::core_state::CoreState;
 use crate::hardware::Hardware;
+use crate::live_paging as paging;
 use crate::trap::is_allowed_ring1_msr;
-use crate::traps::{Request, arch_call, decode};
-use crate::x86;
 use arch_abi::KernelEvent as KE;
 
 // Architecture calls include operations with page-sized scratch storage.
 // They are a distinct phase of trap handling: do not let fat LTO reserve that
 // scratch in the common ISR frame used by every hardware interrupt.
 #[inline(never)]
-pub(crate) fn arch_dispatch<E: paging::Entry>(
-    hw: &mut impl Hardware,
+pub(crate) fn arch_dispatch<H: Hardware, E: paging::Entry>(
+    hw: &mut H,
     core: &mut CoreState,
     entries: &mut [E; paging::NUM_PAGES],
     regs: &mut KernelCall,
+    request: Request<'_, E, H::Fx>,
 ) -> CallOutcome {
-    match decode(regs) {
-        Request::Rearrange(req) => crate::mapping::rearrange_mappings(core, entries, req),
-        Request::Edit(req) => crate::mapping::edit_mappings(core, entries, req),
-        Request::Read(req) => crate::mapping::read_mappings(core, entries, req),
-        Request::Replace(req) => crate::mapping::replace_mappings(core, entries, req),
-        Request::Fill(req) => crate::mapping::fill_mappings(core, entries, req),
-        Request::ReadRun(req) => crate::mapping::read_mapping_run(core, entries, req),
-        Request::Resolve(req) => crate::mapping::resolve_user_page(core, entries, req),
-        Request::Frame(req) => crate::frames::handle(core, entries, req),
+    match request {
+        Request::Rearrange(req) => crate::mapping::rearrange_mappings::<H, _>(core, entries, req),
+        Request::Edit(req) => crate::mapping::edit_mappings::<H, _>(core, entries, req),
+        Request::Read(req) => crate::mapping::read_mappings::<H, _>(core, entries, req),
+        Request::Replace(req) => crate::mapping::replace_mappings::<H, _>(core, entries, req),
+        Request::Fill(req) => crate::mapping::fill_mappings::<H, _>(core, entries, req),
+        Request::ReadRun(req) => crate::mapping::read_mapping_run::<H, _>(core, entries, req),
+        Request::Resolve(req) => crate::mapping::resolve_user_page::<H, _>(core, entries, req),
+        Request::Frame(req) => crate::frames::handle::<H, _>(core, entries, req),
         Request::Supply(req) => {
             let (needed, unused) =
-                crate::memory::supply_pages_in(&mut core.supply, entries, core::mem::take(&mut req.0));
+                crate::memory::supply_pages_in::<H, _>(&mut core.supply, entries, core::mem::take(&mut req.0));
             req.0 = unused;
             req.1 = needed;
         }
         Request::Transfer(request) => {
-            request.result = crate::high_paging::request(core, entries, request);
+            request.result = crate::high_paging::request::<H, _>(core, entries, request);
         }
-        Request::Activate(root) => root.swap_and_activate(core, entries),
-        Request::Fork(root) => paging::fork_current(core, entries, root),
+        Request::Activate(root) => paging::swap_and_activate::<H, _>(root, core, entries),
+        Request::Fork(root) => paging::fork_current::<H, _>(core, entries, root),
         Request::SwitchFx(fx) => {
-            let mut tmp = x86::FxState::zeroed();
-            tmp.save_for(&core.paging);
-            fx.restore_for(&core.paging);
-            *fx = tmp;
+            H::switch_fx(fx, &core.paging);
         }
         Request::PfHandler(handler) => core.user_pf_handler = handler,
         Request::TrapConfig(cfg) => {
             core.user_trap_config = cfg;
-            crate::segments::set_landing_cs(cfg.softint_base);
+            crate::segments::set_landing_cs::<H>(cfg.softint_base);
         }
-        Request::Registers(regs) => match regs.rax {
+        Request::Registers => match regs.rax {
             arch_call::REFRESH_KERNEL => {
-                paging::refresh_kernel_mappings_for(&mut core.paging, entries);
-                x86::flush_tlb();
+                paging::refresh_kernel_mappings_for::<H, _>(&mut core.paging, entries);
+                H::flush_tlb();
             }
             arch_call::EXECUTE => {
                 if hw.has_pending_irqs() {
@@ -66,15 +63,15 @@ pub(crate) fn arch_dispatch<E: paging::Entry>(
                 }
                 return CallOutcome::Execute;
             }
-            arch_call::CLEAN => paging::free_user_pages(core, entries),
+            arch_call::CLEAN => paging::free_user_pages::<H, _>(core, entries),
             arch_call::RELEASE_HEAP => {
-                paging::release_heap_pages(core, entries, regs.rdx as usize, regs.rcx as usize)
+                paging::release_heap_pages::<H, _>(core, entries, regs.rdx as usize, regs.rcx as usize)
             }
             arch_call::UNMAP_KERNEL_IMAGE => {
-                paging::unmap_kernel_image_pages_for(core, entries, regs.rdx as usize, regs.rcx as usize);
+                paging::unmap_kernel_image_pages_for::<H, _>(core, entries, regs.rdx as usize, regs.rcx as usize);
             }
             arch_call::LOAD_LDT => {
-                crate::segments::load_ldt(regs.rdx as u32, regs.rcx as u32);
+                crate::segments::load_ldt::<H>(regs.rdx as u32, regs.rcx as u32);
             }
             arch_call::MAP_KERNEL_PHYSICAL => {
                 let vpage_start = regs.rdx as usize;
@@ -91,7 +88,7 @@ pub(crate) fn arch_dispatch<E: paging::Entry>(
                     crate::paging::ring1_window(vpage_start, num_pages),
                     "MAP_KERNEL_PHYSICAL outside the ring-1 physical windows"
                 );
-                paging::map_kernel_physical(core, entries, vpage_start, num_pages, ppage_start, mode);
+                paging::map_kernel_physical::<H, _>(core, entries, vpage_start, num_pages, ppage_start, mode);
             }
             // HALT: the ring-1 kernel cannot `hlt` (CPL-0-only, #GPs); panic and
             // shutdown funnel here to die quietly at ring 0.
@@ -101,7 +98,7 @@ pub(crate) fn arch_dispatch<E: paging::Entry>(
                 }
                 regs.rax = 0;
             }
-            arch_call::HALT => x86::halt_forever(),
+            arch_call::HALT => H::halt_forever(),
             arch_call::RDMSR => {
                 let msr = regs.rdx as u32;
                 assert!(is_allowed_ring1_msr(msr), "RDMSR outside x2APIC/TSC-deadline: {msr:#x}");
@@ -120,7 +117,7 @@ pub(crate) fn arch_dispatch<E: paging::Entry>(
                 let base = regs.rcx as u32;
                 let limit = regs.rbx as u32;
                 let limit_in_pages = regs.rdi != 0;
-                regs.rax = crate::segments::set_tls_entry(index, base, limit, limit_in_pages) as u64;
+                regs.rax = crate::segments::set_tls_entry::<H>(index, base, limit, limit_in_pages) as u64;
                 // Also write FS_BASE MSR so 32-bit compat mode picks up the
                 // correct hidden base (the 32-bit iret path doesn't touch the MSR).
                 // CPUs without long mode have no FS_BASE MSR; the GDT suffices.
@@ -128,7 +125,7 @@ pub(crate) fn arch_dispatch<E: paging::Entry>(
                     hw.write_msr(0xC000_0100, base as u64);
                 }
             }
-            _ => lib::compact_panic!("Unknown arch call: {:#x}", regs.rax),
+            _ => panic!("Unknown arch call: {:#x}", regs.rax),
         },
     }
     CallOutcome::Complete

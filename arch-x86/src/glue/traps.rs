@@ -1,10 +1,10 @@
 //! Ring-1 buffers, user memory and CPU access.
-use crate::call::KernelCall;
+
 use crate::glue::{X86, paging};
 use crate::hardware::Hardware;
+use crate::trap;
 pub use crate::trap::IrqController;
 use crate::x86;
-use crate::{mapping, trap};
 use arch_abi::Regs;
 
 /// Hardware IRQ vector range (`0xE0..=0xFE`), plus LAPIC spurious vector `0xFF`.
@@ -28,28 +28,13 @@ pub use crate::ring1::{has_pending_irqs, irq_controller, take_pending_irqs, take
 
 pub use crate::call::arch_call;
 
-/// The caller owns these buffers for the duration of the synchronous INT3.
-/// No reference may survive the return to Ring 1.
-pub(crate) enum Request<'a> {
-    Rearrange(&'a mut mapping::Rearrange),
-    Edit(&'a mut mapping::Edit),
-    Read(&'a mut mapping::Read<'a>),
-    Replace(&'a mut mapping::Replace<'a>),
-    Fill(&'a mut mapping::Fill),
-    ReadRun(&'a mut mapping::ReadRun),
-    Resolve(&'a mut mapping::ResolveUserPage),
-    Supply(&'a mut (arch_abi::page_supply::PageInput, usize)),
-    Transfer(&'a mut crate::high_paging::Request),
-    Activate(&'a mut paging::AddressSpace),
-    SwitchFx(&'a mut x86::FxState),
-    Fork(&'a mut paging::AddressSpace),
-    Frame(&'a mut crate::frames::Request),
-    PfHandler(Option<crate::core_state::PfHandler>),
-    TrapConfig(arch_abi::UserTrapConfig),
-    Registers(&'a mut KernelCall),
-}
-
-pub(crate) fn decode(call: &mut KernelCall) -> Request<'_> {
+use crate::call::Request;
+/// # Safety
+/// Only a Ring-1 INT3 with the resident, exclusive buffers of the matching
+/// call stub may reach this decoder.
+pub(crate) unsafe fn decode<'a, E: paging::NativeEntry>(
+    call: crate::call::KernelCall,
+) -> Request<'a, E, x86::FxState> {
     use arch_call::*;
     let ptr = call.rdx as u32 as *mut u8;
     // The trusted Ring-1 stubs supply aligned, resident storage of the
@@ -65,18 +50,18 @@ pub(crate) fn decode(call: &mut KernelCall) -> Request<'_> {
             RESOLVE_USER_PAGE => Request::Resolve(&mut *ptr.cast()),
             SUPPLY_PAGES => Request::Supply(&mut *ptr.cast()),
             TRANSFER_MEM => Request::Transfer(&mut *ptr.cast()),
-            ACTIVATE => Request::Activate(&mut *ptr.cast()),
+            ACTIVATE => Request::Activate(E::saved(&mut *ptr.cast())),
             SWITCH_FX => Request::SwitchFx(&mut *ptr.cast()),
             FRAME_OPERATION => Request::Frame(&mut *ptr.cast()),
             FORK => {
                 // Output can be uninitialized. Zero in place to avoid a 3 KiB ISR temporary.
                 let root = ptr.cast::<paging::AddressSpace>();
                 root.write_bytes(0, 1);
-                Request::Fork(&mut *root)
+                Request::Fork(E::saved(&mut *root))
             }
             SET_USER_PF_HANDLER => Request::PfHandler(ptr.cast::<Option<crate::core_state::PfHandler>>().read()),
             SET_USER_TRAP_CONFIG => Request::TrapConfig(ptr.cast::<arch_abi::UserTrapConfig>().read()),
-            _ => Request::Registers(call),
+            _ => Request::Registers,
         }
     }
 }
@@ -89,36 +74,92 @@ fn guest_ptr(address: u64) -> *mut Regs {
     ptr
 }
 
-pub(crate) fn load_guest(address: u64, regs: &mut Regs) { unsafe { *regs = *guest_ptr(address); } }
-pub(crate) fn save_guest(address: u64, regs: &Regs) { unsafe { *guest_ptr(address) = *regs; } }
-
-impl mapping::UserAccess {
-    pub(crate) fn copy_from(self, bytes: &[u8]) {
-        let addr = self.address();
-        assert!(bytes.len() <= paging::PAGE_SIZE - (addr & (paging::PAGE_SIZE - 1)));
-        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), addr as *mut u8, bytes.len()); }
-    }
-
-    pub(crate) fn load(self) -> u32 {
-        assert!(self.address() & 3 == 0);
-        unsafe { core::ptr::read_volatile(self.address() as *const u32) }
-    }
-
-    pub(crate) fn store(self, value: u32) {
-        assert!(self.address() & 3 == 0);
-        unsafe { core::ptr::write_volatile(self.address() as *mut u32, value); }
-    }
-}
-
-pub(crate) fn regs_bytes(regs: &Regs) -> &[u8] {
-    // The ABI frame contains only contiguous 64-bit words.
-    unsafe { core::slice::from_raw_parts(core::ptr::from_ref(regs).cast(), core::mem::size_of::<Regs>()) }
-}
-
 const IOREGSEL: *mut u32 = 0xFFF0_2000 as *mut u32;
 const IOWIN: *mut u32 = 0xFFF0_2010 as *mut u32;
 
 impl Hardware for X86<'_> {
+    type Fx = x86::FxState;
+    type FaultSample = crate::exec_profile::FaultSample;
+    fn load_guest(address: u64, regs: &mut Regs) {
+        unsafe {
+            *regs = *guest_ptr(address);
+        }
+    }
+    fn save_guest(address: u64, regs: &Regs) {
+        unsafe {
+            *guest_ptr(address) = *regs;
+        }
+    }
+    fn regs_bytes(regs: &Regs) -> &[u8] {
+        // The ABI frame contains only contiguous 64-bit words.
+        unsafe { core::slice::from_raw_parts(core::ptr::from_ref(regs).cast(), core::mem::size_of::<Regs>()) }
+    }
+    fn espfix_slot() -> [u32; 6] {
+        crate::entry::espfix_slot()
+    }
+    fn time(stage: arch_abi::ExecutionProfileStage) {
+        crate::exec_profile::time(stage)
+    }
+    fn sample_fault() -> Self::FaultSample {
+        crate::exec_profile::FaultSample::start(true)
+    }
+    fn halt_forever() -> ! {
+        x86::halt_forever()
+    }
+    fn switch_fx(fx: &mut x86::FxState, cpu: &crate::paging::CpuPaging) {
+        let mut tmp = x86::FxState::zeroed();
+        tmp.save_for(cpu);
+        fx.restore_for(cpu);
+        *fx = tmp;
+    }
+    fn espfix_fault(v: u8, regs: &Regs, slot: [u32; 6]) {
+        lib::compact_println!(
+            "[espfix] guest iret fault vec={} err={:#x} target={:04x}:{:#x} ss:sp={:04x}:{:#x} fl={:#x}",
+            v,
+            regs.err_code,
+            slot[2] as u16,
+            slot[1],
+            slot[5] as u16,
+            slot[4],
+            slot[3],
+        );
+    }
+    fn panic_with_regs(cpu: &paging::CpuPaging, msg: &str, regs: &Regs) -> ! {
+        x86::cli();
+        let cr2 = x86::read_cr2_full_for(cpu);
+        lib::compact_println!(
+            "INT: {:#04x}  ERR: {:#010x}  CR2: {:#x}\nIP:  {:#010x}  CS: {:#06x}  FL: {:#010x}\nSP:  {:#010x}  SS: {:#06x}\nRAX: {:#018x}  RBX: {:#018x}\nRCX: {:#018x}  RDX: {:#018x}\nRSI: {:#018x}  RDI: {:#018x}\nRBP: {:#018x}  DS: {:#06x}  ES: {:#06x}  FS: {:#06x}  GS: {:#06x}",
+            regs.int_num,
+            regs.err_code,
+            cr2,
+            regs.ip(),
+            regs.code_seg(),
+            regs.flags(),
+            regs.sp(),
+            regs.stack_seg(),
+            regs.rax,
+            regs.rbx,
+            regs.rcx,
+            regs.rdx,
+            regs.rsi,
+            regs.rdi,
+            regs.rbp,
+            regs.ds as u16,
+            regs.es as u16,
+            regs.fs as u16,
+            regs.gs as u16,
+        );
+        lib::compact_panic!(
+            "{}: cr2={:#x} err={:#x} at {:#x}:{:#x} esp={:#x} ebp={:#x}",
+            msg,
+            cr2,
+            regs.err_code,
+            regs.frame.cs,
+            regs.frame.rip,
+            regs.frame.rsp,
+            regs.rbp,
+        );
+    }
     fn has_pending_irqs(&self) -> bool {
         self.pending.load(core::sync::atomic::Ordering::Acquire) != 0
     }
@@ -129,6 +170,23 @@ impl Hardware for X86<'_> {
     }
     fn read_msr(&self, msr: u32) -> u64 {
         x86::rdmsr(msr)
+    }
+    fn vme_enabled(&self) -> bool {
+        x86::read_cr4() & x86::cr4::VME != 0
+    }
+    fn read_dr6(&self) -> u32 {
+        unsafe { x86::read_dr6() }
+    }
+    fn write_dr6(&mut self, value: u32) {
+        unsafe {
+            x86::write_dr6(value);
+        }
+    }
+}
+
+impl crate::hardware::InterruptHardware for X86<'_> {
+    fn read_cr2(&self, wide: bool) -> u64 {
+        x86::fault_address(wide)
     }
     fn write_msr(&mut self, msr: u32, value: u64) {
         unsafe {
@@ -147,15 +205,6 @@ impl Hardware for X86<'_> {
     fn outb(&mut self, port: u16, value: u8) {
         x86::outb(port, value);
     }
-    fn vme_enabled(&self) -> bool {
-        x86::read_cr4() & x86::cr4::VME != 0
-    }
-    fn read_cr2(&self, wide: bool) -> u64 {
-        x86::fault_address(wide)
-    }
-    fn read_dr6(&self) -> u32 { unsafe { x86::read_dr6() } }
-    fn write_dr6(&mut self, value: u32) { unsafe { x86::write_dr6(value); } }
-
     fn read_ioapic(&mut self, reg: u32) -> u32 {
         unsafe {
             IOREGSEL.write_volatile(reg);
@@ -171,6 +220,8 @@ impl Hardware for X86<'_> {
     }
     fn lapic_eoi(&mut self) {
         const LAPIC_MMIO_EOI: usize = 0xFFF0_00B0;
-        unsafe { core::ptr::write_volatile(LAPIC_MMIO_EOI as *mut u32, 0); }
+        unsafe {
+            core::ptr::write_volatile(LAPIC_MMIO_EOI as *mut u32, 0);
+        }
     }
 }

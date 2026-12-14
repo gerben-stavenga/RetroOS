@@ -1,4 +1,4 @@
-//! Shared Ring-0 x86 supervisor core (paging, traps, descriptors, CPU primitives).
+//! Native Ring-0 boundary for the shared `arch_x86_core` supervisor.
 //! The assembly boundary supplies a canonical register frame, CoreState and
 //! the active tables to dispatch. The same Rust code runs on metal and KVM.
 
@@ -7,32 +7,17 @@
 #![feature(sync_unsafe_cell)]
 #![feature(thread_local)]
 
-// Only the hardware boundary, boot allocator and Ring-1 trap stubs
-// opt into unsafe code. Boot paging also forbids it explicitly.
 mod boot;
-mod call;
-mod core_state;
-mod cpu;
-mod descriptors;
-mod dispatch;
 pub mod exec_profile;
-mod frames;
 #[allow(unsafe_code)]
 mod glue;
-mod hardware;
-mod high_paging;
-mod kernel_call;
-mod live_paging;
-pub mod mapping;
-mod mapping_core;
 pub mod memory;
-mod native_frame;
-mod paging;
-mod pf;
 pub mod ring1;
-mod segments;
-mod trap;
-mod x86_defs;
+pub use arch_x86_core::mapping;
+use arch_x86_core::{
+    call, core_state, cpu, descriptors, dispatch, frames, hardware, high_paging, live_paging, native_frame, paging,
+    segments, trap, x86_defs,
+};
 
 pub use boot::{boot_mem, init_bsp};
 pub(crate) use glue::entry;

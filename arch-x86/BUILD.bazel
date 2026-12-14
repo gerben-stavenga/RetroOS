@@ -1,4 +1,4 @@
-# Shared Ring-0 x86 supervisor core (paging, traps, descriptors, CPU primitives).
+# Native Ring-0 boundary for the supervisor in //arch-x86/core.
 # Compiled once with zero platform/KVM cfgs; bare-metal (`arch-metal`) and KVM
 # (`arch-interp/supervisor`) each supply the platform hooks and link entry.asm.
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
@@ -7,13 +7,17 @@ load("//toolchain:host_transition.bzl", "host_platform_test")
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files([
+# Existing standalone consumers use these source links. Compile the Rust
+# modules only through the core crate.
+_CORE_SOURCES = [
     "src/paging.rs",
     "src/pf.rs",
     "src/descriptors.rs",
     "src/trap.rs",
     "src/mapping_core.rs",
-])
+]
+
+exports_files(_CORE_SOURCES)
 
 # Bare-metal crt0 startup object (KERNEL_PHYS = 0x00100000).
 nasm_library(
@@ -31,7 +35,7 @@ nasm_library(
 
 rust_library(
     name = "arch-x86",
-    srcs = glob(["src/**/*.rs"]),
+    srcs = glob(["src/**/*.rs"], exclude = _CORE_SOURCES),
     crate_name = "arch_x86",
     edition = "2024",
     rustc_flags = [
@@ -40,7 +44,7 @@ rust_library(
         "-Cforce-frame-pointers=yes",
         "-Ztls-model=local-exec",
     ],
-    deps = ["//arch-abi", "//lib", "//lib:compact_fmt"],
+    deps = ["//arch-abi", "//arch-x86/core", "//lib", "//lib:compact_fmt"],
 )
 
 rust_test(
@@ -61,11 +65,11 @@ host_platform_test(
 rust_test(
     name = "entry_frame_test_host",
     tags = ["manual"],
-    srcs = ["src/glue/entry.rs", "src/trap.rs", "src/call.rs", "src/native_frame.rs"],
+    srcs = ["src/glue/entry.rs"],
     crate_root = "src/glue/entry.rs",
     edition = "2024",
     rustc_flags = ["-Cpanic=abort", "-Zpanic_abort_tests"],
-    deps = ["//arch-abi"],
+    deps = ["//arch-abi", "//arch-x86/core"],
 )
 
 host_platform_test(

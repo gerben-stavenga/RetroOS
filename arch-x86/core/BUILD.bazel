@@ -1,0 +1,28 @@
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("//toolchain:host_transition.bzl", "host_platform_test")
+
+rust_library(
+    name = "core",
+    crate_name = "arch_x86_core",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
+    rustc_flags = [
+        "-Cpanic=abort",
+        "-Crelocation-model=static",
+        "-Cforce-frame-pointers=yes",
+    ],
+    visibility = ["//arch-x86:__pkg__"],
+    deps = ["//arch-abi"],
+)
+
+rust_test(
+    name = "core_test_host",
+    tags = ["manual"],
+    crate = ":core",
+    rustc_flags = ["-Cpanic=abort", "-Zpanic_abort_tests"],
+)
+
+host_platform_test(
+    name = "core_test",
+    test = ":core_test_host",
+)

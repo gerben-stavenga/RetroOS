@@ -1,5 +1,5 @@
 //! Boot and Ring-1 access to the CPU-local supply and the mapped link word.
-use crate::glue::{core_ptr, paging};
+use crate::glue::core_ptr;
 use arch_abi::backend::PageSupply;
 use arch_abi::page_supply::{FrameOwnership, PageInput};
 
@@ -29,15 +29,6 @@ pub(crate) fn donate(page: arch_abi::page_supply::OwnedPage) {
         (*supply()).donate(page);
     }
 }
-pub(crate) fn read_link() -> u64 {
-    unsafe { paging::TEMP_PAGE.get().cast::<u64>().read() }
-}
-pub(crate) fn write_link(next: u64) {
-    unsafe {
-        paging::TEMP_PAGE.get().cast::<u64>().write(next);
-    }
-}
-
 // No borrow of either TLS field survives a Ring-1 call into the supervisor.
 pub(crate) fn swap_input(input: &mut PageInput) {
     unsafe {

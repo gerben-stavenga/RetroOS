@@ -3,7 +3,7 @@
 
 #![forbid(unsafe_code)]
 use super::*;
-use crate::glue::descriptors::{set_cr0, set_cr4, write_msr};
+use crate::segments::SegmentHardware;
 
 const BOOT_KERNEL_BYTES: usize = 5 * 1024 * 1024;
 
@@ -36,7 +36,7 @@ fn harden_kernel<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mu
         (rodata_end + PAGE_SIZE - 1) / PAGE_SIZE,
         data_start / PAGE_SIZE,
         (data_end + PAGE_SIZE - 1) / PAGE_SIZE,
-        &mut X86Hw,
+        &mut crate::live_paging::PageIo::<Native>::new(),
     );
 }
 
@@ -74,13 +74,16 @@ pub fn reserve_boot_pages(
 /// Replace this CPU's bootstrap PDPT[4] entry with its private PML4
 /// back-pointer. The shared bootstrap identity table itself remains unchanged.
 pub(super) fn setup_long_mode_tables_for(cpu: &mut CpuPaging, e: &mut [Entry64; NUM_PAGES]) {
-    let pdpt_phys = current_root_phys(cpu, e);
+    let pdpt_phys = current_root_phys::<Native, _>(cpu, e);
     let pml4_phys = physical_page_in(e, pml4_address());
 
-    crate::glue::window::set_root(0, Entry64::new(pdpt_phys >> 12, true, true));
+    <Native as crate::hardware::PageHardware>::set_root(
+        0,
+        crate::paging::Entry64::new(pdpt_phys >> 12, true, true),
+    );
 
     let root = cpu.root_base();
-    let _ = write_entry(e, root + 4, Entry64::new(pml4_phys, true, false));
+    let _ = write_entry::<Native, _>(e, root + 4, Entry64::new(pml4_phys, true, false));
 }
 
 pub(super) fn init_secondary_pae(cpu: &mut CpuPaging, e: &[Entry64; NUM_PAGES], root: &mut PageTable64) {
@@ -112,8 +115,8 @@ pub(super) fn init_secondary_legacy(cpu: &mut CpuPaging, e: &[Entry32; NUM_PAGES
 /// Clears the first root entry (PD[0] for legacy, PDPT[0] for PAE).
 fn remove_identity_mapping<E: Entry>(cpu: &mut CpuPaging, entries: &mut [E; NUM_PAGES]) {
     let root = cpu.root_base();
-    let _ = write_entry(entries, root, E::default());
-    flush_tlb_for(cpu, entries);
+    let _ = write_entry::<Native, _>(entries, root, E::default());
+    flush_tlb_for::<Native, _>(cpu, entries);
 }
 
 /// Finish paging setup after stack switch:
@@ -164,7 +167,7 @@ fn enable_wc_pat(cpu: &mut CpuPaging) {
     const PAT_RESET: u64 = 0x0007_0406_0007_0406;
     const PAT_WC: u64 = (PAT_RESET & !(0xFFu64 << 32)) | (0x01u64 << 32);
     crate::x86::wbinvd();
-    write_msr(crate::x86::IA32_PAT_MSR, PAT_WC);
+    Native::set_msr(crate::x86::IA32_PAT_MSR, PAT_WC);
     crate::x86::wbinvd();
     crate::x86::flush_tlb();
     cpu.wc_pat_enabled = true;
@@ -176,7 +179,7 @@ fn enable_nx(cpu: &mut CpuPaging) {
         return;
     }
     let efer = crate::x86::rdmsr(crate::x86::EFER_MSR);
-    write_msr(crate::x86::EFER_MSR, efer | crate::x86::efer::NXE);
+    Native::set_msr(crate::x86::EFER_MSR, efer | crate::x86::efer::NXE);
     cpu.nx_enabled = true;
 }
 
@@ -228,7 +231,7 @@ pub(super) fn enable_legacy(
 
     register_root::<Entry32>(cpu, &mut root.0);
     load_cr3(boot_phys_addr(&root.0) as u32);
-    set_cr0(crate::x86::read_cr0() | crate::x86::cr0::PG | crate::x86::cr0::WP);
+    Native::set_cr0(crate::x86::read_cr0() | crate::x86::cr0::PG | crate::x86::cr0::WP);
 }
 
 pub(super) fn enable_pae(
@@ -289,9 +292,9 @@ pub(super) fn enable_pae(
     let hw_pdpt_va = (&raw const cpu.hw_pdpt) as usize;
     let hw_pdpt_phys = hw_pdpt_va - KERNEL_BASE + kernel_phys;
     let cr4 = crate::x86::read_cr4();
-    set_cr4(cr4 | crate::x86::cr4::PAE);
+    Native::set_cr4(cr4 | crate::x86::cr4::PAE);
     load_cr3(hw_pdpt_phys as u32);
-    set_cr0(crate::x86::read_cr0() | crate::x86::cr0::PG | crate::x86::cr0::WP);
+    Native::set_cr0(crate::x86::read_cr0() | crate::x86::cr0::PG | crate::x86::cr0::WP);
 }
 
 /// Read firmware before the heap exists. Borrow one ROM alias PTE, restoring it
@@ -338,12 +341,12 @@ pub(super) fn map_boot_mmio_in<E: Entry>(
         zero_resident(table as usize, PAGE_SIZE);
         let physical = (table as usize - KERNEL_BASE + kernel_phys()) / PAGE_SIZE;
         let w = crate::paging::kernel_table::<E>(page, physical as u64).expect("kernel_table outside kernel half");
-        let _ = write_kernel(entries, w);
-        flush_tlb_for(cpu, entries);
+        let _ = write_kernel::<Native, _>(entries, w);
+        flush_tlb_for::<Native, _>(cpu, entries);
     }
     let mut entry = E::new(phys / PAGE_SIZE as u64, true, false);
     entry.set_raw(entry.raw() | flags::CACHE_DISABLE);
-    let _ = write_kernel(entries, kernel_leaf::<E>(page, entry.raw()));
+    let _ = write_kernel::<Native, _>(entries, kernel_leaf::<E>(page, entry.raw()));
     true
 }
 

@@ -5,8 +5,8 @@ use core::arch::asm;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 pub use crate::cpu::*;
-pub use crate::x86_defs::{FxState, cr0, efer};
 pub(crate) use crate::x86_defs::{EFER_MSR, IA32_PAT_MSR, cr4};
+pub use crate::x86_defs::{cr0, efer};
 
 static CAPABILITIES_READY: AtomicBool = AtomicBool::new(false);
 static CPU_CAPABILITIES: core::cell::SyncUnsafeCell<Option<CpuCapabilities>> =
@@ -22,7 +22,10 @@ pub fn cpu_capabilities() -> &'static CpuCapabilities {
 /// # Safety
 /// The BSP must call once, before starting APs. Each AP calls during its startup.
 pub unsafe fn init_cpu_capabilities(bsp: bool) {
-    let (detected, apic_id) = crate::cpu::detect(bsp);
+    let (detected, apic_id) = crate::cpu::detect(raw_cpuid);
+    if !bsp {
+        assert!(detected.supports(cpu_capabilities()), "AP lacks BSP architectural capabilities");
+    }
     unsafe {
         let core = &mut *crate::glue::core_ptr();
         core.caps = Some(detected);
@@ -30,8 +33,27 @@ pub unsafe fn init_cpu_capabilities(bsp: bool) {
     }
     if bsp {
         assert!(!CAPABILITIES_READY.load(Ordering::Relaxed), "CPU capabilities already initialized");
-        unsafe { *CPU_CAPABILITIES.get() = Some(detected); }
+        unsafe {
+            *CPU_CAPABILITIES.get() = Some(detected);
+        }
         CAPABILITIES_READY.store(true, Ordering::Release);
+    }
+}
+
+/// FPU/SSE state save area (512 bytes, 16-byte aligned for FXSAVE; FSAVE uses 108 bytes).
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+pub struct FxState(pub [u8; 512]);
+
+impl Default for FxState {
+    fn default() -> Self {
+        Self::zeroed()
+    }
+}
+
+impl FxState {
+    pub const fn zeroed() -> Self {
+        Self([0; 512])
     }
 }
 
@@ -41,18 +63,57 @@ unsafe extern "C" {
 }
 
 impl FxState {
-    pub(crate) fn save_wide(&mut self) { unsafe { save_fx_long_mode(self); } }
-    pub(crate) fn restore_wide(&self) { unsafe { restore_fx_long_mode(self); } }
-    pub(crate) fn fxsave(&mut self) { unsafe { asm!("fxsave [{}]", in(reg) self as *mut _ as *mut u8, options(nostack)); } }
-    pub(crate) fn fsave(&mut self) { unsafe { asm!("fsave [{}]", in(reg) self as *mut _ as *mut u8, options(nostack)); } }
-    pub(crate) fn fxrstor(&self) { unsafe { asm!("fxrstor [{}]", in(reg) self as *const _ as *const u8, options(nostack)); } }
-    pub(crate) fn frstor(&self) { unsafe { asm!("frstor [{}]", in(reg) self as *const _ as *const u8, options(nostack)); } }
+    pub(crate) fn save_for(&mut self, cpu: &CpuPaging) {
+        match fx_format(cpu, read_cr4()) {
+            FxFormat::Wide => save_wide(self),
+            FxFormat::Sse => fxsave(self),
+            FxFormat::X87 => fsave(self),
+        }
+    }
+    pub(crate) fn restore_for(&self, cpu: &CpuPaging) {
+        match fx_format(cpu, read_cr4()) {
+            FxFormat::Wide => restore_wide(self),
+            FxFormat::Sse => fxrstor(self),
+            FxFormat::X87 => frstor(self),
+        }
+    }
     pub fn save(&mut self) {
         self.save_for(&crate::glue::paging::cpu());
     }
 
     pub fn restore(&self) {
         self.restore_for(&crate::glue::paging::cpu());
+    }
+}
+
+fn save_wide(state: &mut FxState) {
+    unsafe {
+        save_fx_long_mode(state);
+    }
+}
+fn restore_wide(state: &FxState) {
+    unsafe {
+        restore_fx_long_mode(state);
+    }
+}
+fn fxsave(state: &mut FxState) {
+    unsafe {
+        asm!("fxsave [{}]", in(reg) state as *mut _ as *mut u8, options(nostack));
+    }
+}
+fn fsave(state: &mut FxState) {
+    unsafe {
+        asm!("fsave [{}]", in(reg) state as *mut _ as *mut u8, options(nostack));
+    }
+}
+fn fxrstor(state: &FxState) {
+    unsafe {
+        asm!("fxrstor [{}]", in(reg) state as *const _ as *const u8, options(nostack));
+    }
+}
+fn frstor(state: &FxState) {
+    unsafe {
+        asm!("frstor [{}]", in(reg) state as *const _ as *const u8, options(nostack));
     }
 }
 
@@ -83,13 +144,15 @@ pub fn fpu_pop() {
 /// threads. Call once, immediately after `fninit`, during host bring-up.
 pub(crate) fn capture_clean_fx_template() {
     let core = unsafe { &mut *crate::glue::core_ptr() };
-    core.clean_fx.save_for(&core.paging);
+    let mut fx = FxState::zeroed();
+    fx.save_for(&core.paging);
+    core.clean_fx = fx.0;
 }
 
 /// Return a copy of the clean FPU template for initializing a new thread's
 /// save area.
 pub fn clean_fx_template() -> FxState {
-    unsafe { (*crate::glue::core_ptr()).clean_fx }
+    FxState(unsafe { (*crate::glue::core_ptr()).clean_fx })
 }
 
 /// Read CR0 register
@@ -110,7 +173,9 @@ pub fn read_cr0() -> u32 {
 /// CPU mode; an invalid control-register write can fault or corrupt execution.
 #[inline]
 pub(crate) unsafe fn write_cr0(value: u32) {
-    unsafe { asm!("mov cr0, {}", in(reg) value, options(nostack)); }
+    unsafe {
+        asm!("mov cr0, {}", in(reg) value, options(nostack));
+    }
 }
 
 /// Read CR2 register (page fault linear address)
@@ -124,7 +189,9 @@ pub(crate) fn read_cr2() -> u32 {
 }
 
 pub(crate) fn read_cr2_wide() -> u64 {
-    unsafe extern "C" { fn read_cr2_long_mode() -> u64; }
+    unsafe extern "C" {
+        fn read_cr2_long_mode() -> u64;
+    }
     unsafe { read_cr2_long_mode() }
 }
 
@@ -146,7 +213,9 @@ pub fn read_cr3() -> u32 {
 /// directory; loading a bad CR3 makes all subsequent memory accesses fault.
 #[inline]
 pub(crate) unsafe fn write_cr3(value: u32) {
-    unsafe { asm!("mov cr3, {}", in(reg) value, options(nostack)); }
+    unsafe {
+        asm!("mov cr3, {}", in(reg) value, options(nostack));
+    }
 }
 
 /// Flush TLB by reloading CR3
@@ -196,14 +265,18 @@ pub(crate) fn read_cr4_native() -> u32 {
 /// execution.
 #[inline]
 pub(crate) unsafe fn write_cr4(value: u32) {
-    unsafe { asm!("mov cr4, {}", in(reg) value, options(nostack)); }
+    unsafe {
+        asm!("mov cr4, {}", in(reg) value, options(nostack));
+    }
 }
 
 /// The caller's frame pointer, for diagnostics in frame-pointer builds.
 #[inline(always)]
 pub fn frame_pointer() -> u32 {
     let value: u32;
-    unsafe { asm!("mov {}, ebp", out(reg) value, options(nomem, nostack, preserves_flags)); }
+    unsafe {
+        asm!("mov {}, ebp", out(reg) value, options(nomem, nostack, preserves_flags));
+    }
     value
 }
 
@@ -371,20 +444,26 @@ pub fn outl(port: u16, value: u32) {
 #[inline]
 pub(super) unsafe fn read_dr6() -> u32 {
     let value: u32;
-    unsafe { asm!("mov {}, dr6", out(reg) value, options(nomem, nostack)); }
+    unsafe {
+        asm!("mov {}, dr6", out(reg) value, options(nomem, nostack));
+    }
     value
 }
 
 #[inline]
 pub(super) unsafe fn write_dr6(value: u32) {
-    unsafe { asm!("mov dr6, {}", in(reg) value, options(nomem, nostack)); }
+    unsafe {
+        asm!("mov dr6, {}", in(reg) value, options(nomem, nostack));
+    }
 }
 
 /// Current privilege level, from CS's low two bits.
 #[inline]
 pub fn cpl() -> u16 {
     let cs: u16;
-    unsafe { asm!("mov {0:x}, cs", out(reg) cs, options(nomem, nostack)); }
+    unsafe {
+        asm!("mov {0:x}, cs", out(reg) cs, options(nomem, nostack));
+    }
     cs & 3
 }
 
@@ -396,7 +475,9 @@ pub fn cpl() -> u16 {
 /// is consistent with the segment selectors currently in use.
 #[inline]
 pub(crate) unsafe fn lgdt(gdt_ptr: &GdtPtr) {
-    unsafe { asm!("lgdt [{}]", in(reg) gdt_ptr, options(nostack)); }
+    unsafe {
+        asm!("lgdt [{}]", in(reg) gdt_ptr, options(nostack));
+    }
 }
 
 /// Load Interrupt Descriptor Table
@@ -407,7 +488,9 @@ pub(crate) unsafe fn lgdt(gdt_ptr: &GdtPtr) {
 /// loading a malformed IDT makes the next interrupt fault.
 #[inline]
 pub(crate) unsafe fn lidt(idt_ptr: &IdtPtr) {
-    unsafe { asm!("lidt [{}]", in(reg) idt_ptr, options(nostack)); }
+    unsafe {
+        asm!("lidt [{}]", in(reg) idt_ptr, options(nostack));
+    }
 }
 
 /// Load Task Register
@@ -418,7 +501,9 @@ pub(crate) unsafe fn lidt(idt_ptr: &IdtPtr) {
 /// current GDT.
 #[inline]
 pub(crate) unsafe fn ltr(selector: u16) {
-    unsafe { asm!("ltr {:x}", in(reg) selector, options(nostack)); }
+    unsafe {
+        asm!("ltr {:x}", in(reg) selector, options(nostack));
+    }
 }
 
 /// Load Local Descriptor Table register
@@ -429,7 +514,9 @@ pub(crate) unsafe fn ltr(selector: u16) {
 /// current GDT.
 #[inline]
 pub(crate) unsafe fn lldt(selector: u16) {
-    unsafe { asm!("lldt {:x}", in(reg) selector, options(nostack)); }
+    unsafe {
+        asm!("lldt {:x}", in(reg) selector, options(nostack));
+    }
 }
 
 /// Enable interrupts
@@ -552,26 +639,34 @@ pub(crate) unsafe fn reload_segments(data_selector: u16, code_selector: u16) {
 #[inline]
 pub fn thread_pointer() -> u32 {
     let pointer: u32;
-    unsafe { asm!("mov {0:e}, gs:[0]", out(reg) pointer, options(nostack, readonly, preserves_flags)); }
+    unsafe {
+        asm!("mov {0:e}, gs:[0]", out(reg) pointer, options(nostack, readonly, preserves_flags));
+    }
     pointer
 }
 
 /// Initialize the x87 FPU without checking for pending unmasked exceptions.
 #[inline]
 pub(crate) unsafe fn fninit() {
-    unsafe { asm!("fninit", options(nomem, nostack)); }
+    unsafe {
+        asm!("fninit", options(nomem, nostack));
+    }
 }
 
 /// Full memory fence (`mfence`).
 #[inline]
 pub unsafe fn mfence() {
-    unsafe { asm!("mfence", options(nostack, preserves_flags)); }
+    unsafe {
+        asm!("mfence", options(nostack, preserves_flags));
+    }
 }
 
 /// Atomically enable interrupts, halt until the next IRQ, then disable interrupts.
 #[inline]
 pub(crate) unsafe fn sti_hlt_cli() {
-    unsafe { asm!("sti", "hlt", "cli", options(nomem, nostack)); }
+    unsafe {
+        asm!("sti", "hlt", "cli", options(nomem, nostack));
+    }
 }
 
 /// Issue a VM-exit hypercall via `out dx, eax`. Unlike `outl`, this clobbers
@@ -673,4 +768,38 @@ pub(crate) unsafe fn enter_ring1(cs: u16, ds: u16, tls: u16) {
             tls = in(reg) u32::from(tls),
         );
     }
+}
+
+use crate::x86_defs::{CpuMode, CpuPaging};
+#[inline]
+pub fn read_cr4() -> u32 {
+    // Late 486s can have CPUID without CR4.
+    if cpu_capabilities().cr4() { read_cr4_native() } else { 0 }
+}
+
+pub(crate) fn read_cr2_full_for(cpu: &CpuPaging) -> u64 {
+    fault_address(cpu.mode == CpuMode::Compat)
+}
+
+pub(crate) fn fault_address(wide: bool) -> u64 {
+    if wide { read_cr2_wide() } else { u64::from(read_cr2()) }
+}
+
+/// Disable interrupts and halt forever at Ring 0.
+pub fn halt_forever() -> ! {
+    cli();
+    loop {
+        hlt();
+    }
+}
+
+/// Shut the machine down. Writes the QEMU/Bochs ACPI shutdown ports —
+/// QEMU exits cleanly. On real hardware this is a no-op fallback to a
+/// halt loop; the user can power off manually.
+pub fn shutdown() -> ! {
+    cli();
+    crate::cpu::power_off(inl, outl, outw);
+    // Fallback halt via Ring-1 arch call: shutdown() is called from the ring-1
+    // kernel, where a direct `hlt` would #GP (CPL-0-only instruction).
+    crate::calls::halt_forever()
 }

@@ -1,8 +1,3 @@
-//! CPU discovery, mode-dependent register access and power management.
-#![forbid(unsafe_code)]
-use crate::x86::{self, cli, hlt, inl, outl, outw, raw_cpuid};
-use crate::x86_defs::{CpuMode, CpuPaging, FxState};
-
 /// Architectural capabilities shared by all cores. Published once by the BSP.
 #[derive(Clone, Copy)]
 pub struct CpuCapabilities {
@@ -79,7 +74,7 @@ impl CpuCapabilities {
     }
 }
 
-pub(crate) fn detect(bsp: bool) -> (CpuCapabilities, Option<u32>) {
+pub fn detect(raw_cpuid: impl Fn(u32, u32) -> (u32, u32, u32, u32)) -> (CpuCapabilities, Option<u32>) {
     let (max, vb, vc, vd) = raw_cpuid(0, 0);
     let basic = if max >= 1 { raw_cpuid(1, 0) } else { (0, 0, 0, 0) };
     let (signature, _, ecx, edx) = basic;
@@ -130,19 +125,20 @@ pub(crate) fn detect(bsp: bool) -> (CpuCapabilities, Option<u32>) {
         tsc_ratio,
         frequency,
     };
-    if !bsp {
-        assert!(detected.supports(x86::cpu_capabilities()), "AP lacks BSP architectural capabilities");
-    }
-    (detected, probe_apic_id(max, basic))
+    (detected, probe_apic_id(max, basic, raw_cpuid))
 }
 
 impl CpuCapabilities {
-    pub(crate) fn supports(&self, required: &Self) -> bool {
+    pub fn supports(&self, required: &Self) -> bool {
         self.features & required.features == required.features && self.physical_bits >= required.physical_bits
     }
 }
 
-fn probe_apic_id(max: u32, basic: (u32, u32, u32, u32)) -> Option<u32> {
+fn probe_apic_id(
+    max: u32,
+    basic: (u32, u32, u32, u32),
+    raw_cpuid: impl Fn(u32, u32) -> (u32, u32, u32, u32),
+) -> Option<u32> {
     let (_, legacy_id, _, features) = basic;
     if features & (1 << 9) == 0 {
         return None;
@@ -159,44 +155,20 @@ fn probe_apic_id(max: u32, basic: (u32, u32, u32, u32)) -> Option<u32> {
     Some(legacy_id >> 24)
 }
 
-// Compatibility-mode FXSAVE omits XMM8..15. Always use the 64-bit
-// instruction path when long mode is active, including a compatibility CS.
-impl FxState {
-    #[inline]
-    pub(crate) fn save_for(&mut self, cpu: &CpuPaging) {
-        if cpu.mode == CpuMode::Compat {
-            self.save_wide();
-        } else if read_cr4() & x86::cr4::OSFXSR != 0 {
-            self.fxsave();
-        } else {
-            self.fsave();
-        }
+/// Compatibility-mode FXSAVE omits XMM8..15 even for a compatibility CS.
+pub enum FxFormat {
+    Wide,
+    Sse,
+    X87,
+}
+pub fn fx_format(cpu: &crate::paging::CpuPaging, cr4: u32) -> FxFormat {
+    if cpu.mode == crate::x86_defs::CpuMode::Compat {
+        FxFormat::Wide
+    } else if cr4 & crate::x86_defs::cr4::OSFXSR != 0 {
+        FxFormat::Sse
+    } else {
+        FxFormat::X87
     }
-
-    #[inline]
-    pub(crate) fn restore_for(&self, cpu: &CpuPaging) {
-        if cpu.mode == CpuMode::Compat {
-            self.restore_wide();
-        } else if read_cr4() & x86::cr4::OSFXSR != 0 {
-            self.fxrstor();
-        } else {
-            self.frstor();
-        }
-    }
-}
-
-#[inline]
-pub fn read_cr4() -> u32 {
-    // Late 486s can have CPUID without CR4.
-    if x86::cpu_capabilities().cr4() { x86::read_cr4_native() } else { 0 }
-}
-
-pub(crate) fn read_cr2_full_for(cpu: &CpuPaging) -> u64 {
-    fault_address(cpu.mode == CpuMode::Compat)
-}
-
-pub(crate) fn fault_address(wide: bool) -> u64 {
-    if wide { x86::read_cr2_wide() } else { u64::from(x86::read_cr2()) }
 }
 
 /// ACPI soft-off through a PIIX4-class southbridge, whose PM I/O block sits
@@ -212,7 +184,7 @@ pub(crate) fn fault_address(wide: bool) -> u64 {
 /// multi-function bridge, device 7113. PMBA is config dword 0x40 (base in bits
 /// 15:6), PMREGMISC bit 0 enables the I/O decode, and PM1_CNT lives at
 /// base+4: SLP_EN (bit 13) with SLP_TYP 0 is soft-off.
-fn piix4_soft_off() {
+fn piix4_soft_off(inl: impl Fn(u16) -> u32, outl: impl Fn(u16, u32), outw: impl Fn(u16, u16)) {
     const CFG_ADDR: u16 = 0xCF8;
     const CFG_DATA: u16 = 0xCFC;
     let cfg_read = |dev: u32, func: u32, off: u32| -> u32 {
@@ -242,24 +214,10 @@ fn piix4_soft_off() {
     }
 }
 
-/// Disable interrupts and halt forever at Ring 0.
-pub fn halt_forever() -> ! {
-    cli();
-    loop {
-        hlt();
-    }
-}
-
-/// Shut the machine down. Writes the QEMU/Bochs ACPI shutdown ports —
-/// QEMU exits cleanly. On real hardware this is a no-op fallback to a
-/// halt loop; the user can power off manually.
-pub fn shutdown() -> ! {
-    cli();
-    piix4_soft_off(); // 86Box (i430TX/PIIX4) and any real PIIX4 board
-    outw(0x604, 0x2000); // QEMU PIIX (i440FX) ACPI shutdown
-    outw(0xB004, 0x2000); // QEMU pre-1.7 / Bochs
-    outw(0x4004, 0x3400); // VirtualBox
-    // Fallback halt via Ring-1 arch call: shutdown() is called from the ring-1
-    // kernel, where a direct `hlt` would #GP (CPL-0-only instruction).
-    crate::calls::halt_forever()
+/// Try the firmware-configured PIIX4 before the fixed virtual machine ports.
+pub fn power_off(inl: impl Fn(u16) -> u32, outl: impl Fn(u16, u32), outw: impl Fn(u16, u16)) {
+    piix4_soft_off(inl, outl, &outw);
+    outw(0x604, 0x2000);
+    outw(0xB004, 0x2000);
+    outw(0x4004, 0x3400);
 }

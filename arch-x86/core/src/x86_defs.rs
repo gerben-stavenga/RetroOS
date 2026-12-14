@@ -4,35 +4,25 @@
 
 use crate::descriptors::{GDT_ESPFIX_SS, GDT_KERNEL_TLS, IOPB_SIZE};
 pub use crate::paging::CpuPaging;
-pub(crate) use crate::paging::{CoreCpuMode as CpuMode, Entry, Entry32, Entry64, flags};
+pub use crate::paging::{CoreCpuMode as CpuMode, Entry, Entry32, Entry64, flags};
 pub use arch_abi::{FB_WINDOW_BASE, FB_WINDOW_END, LOW_MEM_BASE, PAGE_SIZE, RawPage};
 
 // =============================================================================
 // Paging layout constants & active table views
 // =============================================================================
 
-pub(crate) const PAGE_TABLE_BASE: usize = 0xC000_0000;
+pub const PAGE_TABLE_BASE: usize = 0xC000_0000;
 pub const KERNEL_BASE: usize = 0xC0B0_0000;
 pub const HEAP_END: usize = arch_abi::DEVICE_WINDOW_BASE;
-pub(crate) const BOOT_IDENTITY_END: usize = 4 * 1024 * 1024;
-pub(crate) const NUM_PAGES: usize = 1 << 20;
-
-pub(crate) enum Entries<'a> {
-    E32(&'a [Entry32; NUM_PAGES]),
-    E64(&'a [Entry64; NUM_PAGES]),
-}
-
-pub(crate) enum EntriesMut<'a> {
-    E32(&'a mut [Entry32; NUM_PAGES]),
-    E64(&'a mut [Entry64; NUM_PAGES]),
-}
+pub const BOOT_IDENTITY_END: usize = 4 * 1024 * 1024;
+pub const NUM_PAGES: usize = 1 << 20;
 
 // =============================================================================
 // Control registers, MSRs & FPU state layout
 // =============================================================================
 
-pub(crate) const IA32_PAT_MSR: u32 = 0x277;
-pub(crate) const EFER_MSR: u32 = 0xC000_0080;
+pub const IA32_PAT_MSR: u32 = 0x277;
+pub const EFER_MSR: u32 = 0xC000_0080;
 
 /// CR0 flags.
 pub mod cr0 {
@@ -50,7 +40,7 @@ pub mod cr0 {
 }
 
 /// CR4 flags.
-pub(crate) mod cr4 {
+pub mod cr4 {
     pub const VME: u32 = 1 << 0;         // Virtual 8086 Mode Extensions
     pub const PAE: u32 = 1 << 5;         // Physical Address Extension
     pub const OSFXSR: u32 = 1 << 9;      // OS support for FXSAVE/FXRSTOR
@@ -65,37 +55,24 @@ pub mod efer {
     pub const NXE: u64 = 1 << 11; // No-Execute Enable
 }
 
-/// FPU/SSE state save area (512 bytes, 16-byte aligned for FXSAVE; FSAVE uses 108 bytes).
-#[repr(C, align(16))]
-#[derive(Clone, Copy)]
-pub struct FxState(pub [u8; 512]);
-
-impl Default for FxState {
-    fn default() -> Self { Self::zeroed() }
-}
-
-impl FxState {
-    pub const fn zeroed() -> Self { Self([0; 512]) }
-}
-
 // =============================================================================
 // Descriptor selectors & hardware layouts
 // =============================================================================
 
 #[derive(Clone, Copy)]
 #[repr(C, packed)]
-pub struct GdtEntry(pub(crate) u64);
+pub struct GdtEntry(pub u64);
 
-pub(crate) const ESPFIX_SS: u16 = (GDT_ESPFIX_SS as u16 * 8) | 1;
+pub const ESPFIX_SS: u16 = (GDT_ESPFIX_SS as u16 * 8) | 1;
 /// CPU-local arch TLS, accessible to ring 0 and ring 1, never ring 3.
 /// Must match KERNEL_TLS_SEL in entry.asm.
-pub(crate) const KERNEL_TLS_SEL: u16 = (GDT_KERNEL_TLS as u16 * 8) | 1;
+pub const KERNEL_TLS_SEL: u16 = (GDT_KERNEL_TLS as u16 * 8) | 1;
 /// LDT selector (GDT index 12 * 8 = 0x60).
-pub(crate) const LDT_SEL: u16 = 0x60;
+pub const LDT_SEL: u16 = 0x60;
 
 /// Unified Task State Segment with interrupt redirection bitmap and IOPB.
 #[repr(C, packed)]
-pub(crate) struct Tss {
+pub struct Tss {
     _reserved0: u32,           // offset 0: link (32-bit) / reserved (64-bit)
     pub sp0: u64,              // offset 4: ESP0+SS0 (32-bit) / RSP0 (64-bit)
     pub sp1: u64,              // offset 12: ESP1+SS1 (32-bit) / RSP1 (64-bit)
@@ -110,7 +87,7 @@ pub(crate) struct Tss {
 }
 
 impl Tss {
-    pub(crate) const fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             _reserved0: 0,
             sp0: 0,

@@ -1,27 +1,35 @@
 //! Ring-0 physical-frame operation handler (`arch_call::FRAME_OPERATION`).
-//! Client stubs live in [`crate::calls`].
+//! Client stubs live in `arch_x86::calls`.
 #![forbid(unsafe_code)]
-use crate::glue::window;
+
+use crate::hardware::PageHardware;
 use crate::live_paging as paging;
 
 #[repr(C)]
-pub(crate) struct Request {
-    pub(crate) operation: u32,
-    pub(crate) frame: u64,
-    pub(crate) address: usize,
-    pub(crate) flags: u32,
-    pub(crate) table: u64,
-    pub(crate) result: u64,
+pub struct Request {
+    pub operation: u32,
+    pub frame: u64,
+    pub address: usize,
+    pub flags: u32,
+    pub table: u64,
+    pub result: u64,
 }
 
-fn copy_physical<E: paging::Entry>(cpu: &paging::CpuPaging, entries: &mut [E; paging::NUM_PAGES], physical: u64, buffer_start: usize, len: usize, write: bool) -> bool {
+fn copy_physical<H: PageHardware, E: paging::Entry>(
+    cpu: &paging::CpuPaging,
+    entries: &mut [E; paging::NUM_PAGES],
+    physical: u64,
+    buffer_start: usize,
+    len: usize,
+    write: bool,
+) -> bool {
     if len == 0 {
         return true;
     }
     let Some(buffer_end) = buffer_start.checked_add(len) else {
         return false;
     };
-    if !window::valid_buffer(buffer_start, buffer_end) {
+    if !paging::valid_buffer::<H>(buffer_start, buffer_end) {
         return false;
     }
     let Some(phys_end) = physical.checked_add(len as u64) else {
@@ -37,23 +45,31 @@ fn copy_physical<E: paging::Entry>(cpu: &paging::CpuPaging, entries: &mut [E; pa
         let page = physical / paging::PAGE_SIZE as u64;
         let offset = (physical % paging::PAGE_SIZE as u64) as usize;
         let amount = (len - copied).min(paging::PAGE_SIZE - offset);
-        if !window::transfer(entries, page, offset, buffer_start + copied, amount, write) { return false; }
+        if !paging::transfer::<H, _>(entries, page, offset, buffer_start + copied, amount, write) {
+            return false;
+        }
         copied += amount;
         physical += amount as u64;
     }
     true
 }
 
-pub(crate) fn handle<E: paging::Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES], request: &mut Request) {
+pub fn handle<H: PageHardware, E: paging::Entry>(
+    core: &mut crate::core_state::CoreState,
+    entries: &mut [E; paging::NUM_PAGES],
+    request: &mut Request,
+) {
     request.result = match request.operation {
         4 => {
-            let heap = paging::heap_base()..paging::heap_end();
-            assert!(request.address & 4095 == 0
-                && (heap.contains(&request.address) || window::rodata().contains(&request.address)));
+            let heap = H::heap_base()..H::heap_end();
+            assert!(
+                request.address & 4095 == 0
+                    && (heap.contains(&request.address) || H::rodata().contains(&request.address))
+            );
             paging::physical_page_in(entries, request.address)
         }
-        5 => paging::map_heap_page(core, entries, request.address, request.frame, request.table) as u64,
-        6 | 7 => copy_physical(
+        5 => paging::map_heap_page::<H, _>(core, entries, request.address, request.frame, request.table) as u64,
+        6 | 7 => copy_physical::<H, _>(
             &core.paging,
             entries,
             request.frame,

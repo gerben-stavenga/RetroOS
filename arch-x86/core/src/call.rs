@@ -18,8 +18,7 @@ pub struct KernelCall {
 
 impl KernelCall {
     pub fn from_regs(regs: &Regs) -> Self {
-        Self { rax: regs.rax, rbx: regs.rbx, rcx: regs.rcx,
-            rdx: regs.rdx, rsi: regs.rsi, rdi: regs.rdi }
+        Self { rax: regs.rax, rbx: regs.rbx, rcx: regs.rcx, rdx: regs.rdx, rsi: regs.rsi, rdi: regs.rdi }
     }
 
     pub fn write_result(self, regs: &mut Regs) {
@@ -74,4 +73,33 @@ pub mod arch_call {
     pub const RDMSR: u64 = 0x139; // EDX=msr → returns low in EAX, high in EDX (x2APIC / TSC-deadline only)
     pub const WRMSR: u64 = 0x13A; // EDX=msr, ECX=lo, EBX=hi (x2APIC / TSC-deadline only)
     pub const RESOLVE_USER_PAGE: u64 = 0x13B; // EDX=&mut ResolveUserPage → check perms, privatize if write, return ptr
+}
+
+use crate::mapping;
+/// The active paging format selects the union arm before entering core.
+pub struct SavedRoot<'a, E> {
+    pub low: &'a mut [E],
+    pub pml4: Option<&'a mut u64>,
+    pub high: &'a mut [crate::paging::Entry64],
+}
+
+/// The caller owns these buffers for the duration of the synchronous INT3.
+/// No reference may survive the return to Ring 1.
+pub enum Request<'a, E, Fx> {
+    Rearrange(&'a mut mapping::Rearrange),
+    Edit(&'a mut mapping::Edit),
+    Read(&'a mut mapping::Read<'a>),
+    Replace(&'a mut mapping::Replace<'a>),
+    Fill(&'a mut mapping::Fill),
+    ReadRun(&'a mut mapping::ReadRun),
+    Resolve(&'a mut mapping::ResolveUserPage),
+    Supply(&'a mut (arch_abi::page_supply::PageInput, usize)),
+    Transfer(&'a mut crate::high_paging::Request),
+    Activate(SavedRoot<'a, E>),
+    SwitchFx(&'a mut Fx),
+    Fork(SavedRoot<'a, E>),
+    Frame(&'a mut crate::frames::Request),
+    PfHandler(Option<crate::core_state::PfHandler>),
+    TrapConfig(arch_abi::UserTrapConfig),
+    Registers,
 }

@@ -76,7 +76,7 @@ const _: () = {
     assert!(core::mem::offset_of!(Raw32, eax) == core::mem::offset_of!(Regs, rax));
 };
 
-pub(crate) struct Tail {
+pub struct Tail {
     vector: u32,
     error: u32,
     frame: Frame64,
@@ -84,7 +84,7 @@ pub(crate) struct Tail {
 }
 
 impl Frame32 {
-    pub(crate) fn expand(&mut self) -> Tail {
+    pub fn expand(&mut self) -> Tail {
         let raw = &mut self.raw;
         for selector in [&mut raw.gs, &mut raw.fs, &mut raw.es, &mut raw.ds] {
             *selector &= 0xffff;
@@ -117,7 +117,7 @@ impl Frame32 {
         }
     }
 
-    pub(crate) fn pack(&mut self, regs: &Regs) {
+    pub fn pack(&mut self, regs: &Regs) {
         let raw = &mut self.raw;
         let vm = regs.frame.rflags & u64::from(eflags::VM_FLAG) != 0;
         if vm {
@@ -140,7 +140,7 @@ impl Frame32 {
 }
 
 impl Tail {
-    pub(crate) fn apply(self, regs: &mut Regs) {
+    pub fn apply(self, regs: &mut Regs) {
         regs.int_num = self.vector as u64;
         regs.err_code = self.error as u64;
         regs.frame = self.frame;

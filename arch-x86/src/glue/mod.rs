@@ -9,7 +9,7 @@ pub(crate) mod mem;
 pub mod memory;
 pub mod paging;
 pub mod traps;
-pub(crate) mod window;
+
 pub mod x86;
 
 pub(crate) struct X86<'a> {
@@ -53,3 +53,6 @@ pub unsafe fn set_core_id(core_id: u32) {
 #[thread_local]
 pub(crate) static SCRATCH: core::cell::UnsafeCell<paging::RawPage> =
     core::cell::UnsafeCell::new(paging::RawPage([0; paging::PAGE_SIZE]));
+
+mod platform;
+pub(crate) type Native = X86<'static>;

@@ -3,14 +3,6 @@
 use crate::native_frame::Frame32;
 use arch_abi::Regs;
 
-#[cfg(test)]
-#[path = "../native_frame.rs"]
-mod native_frame;
-
-#[cfg(test)]
-#[path = "../trap.rs"]
-mod trap;
-
 /// Stack-side view of a saved interrupt frame. Two arms: `regs` is the
 /// canonical 64-bit form (216B); the 32-bit arm is `Frame32` — its
 /// 216-byte hybrid slot plus the reserved VM86 seg tail. `isr_handler` picks
@@ -59,8 +51,7 @@ impl StackFrame {
 }
 
 #[cfg(test)]
-#[path = "../call.rs"]
-mod call;
+use arch_x86_core::{call, native_frame, trap};
 
 #[cfg(not(test))]
 pub(crate) use runtime::{ESPFIX, ESPFIX_BYTES, espfix_return, espfix_slot, write_espfix};
@@ -72,6 +63,24 @@ mod runtime {
     use crate::glue::paging::{self, EntriesMut};
     use crate::trap::{self, EntryPath};
     use arch_abi::eflags::VM_FLAG;
+
+    fn transition<E: paging::NativeEntry>(
+        hw: &mut crate::glue::X86<'_>,
+        core: &mut crate::core_state::CoreState,
+        entries: &mut [E; paging::NUM_PAGES],
+        regs: &mut arch_abi::Regs,
+        from: trap::Privilege,
+        vm86: bool,
+        wide: bool,
+    ) -> bool {
+        let request = if from == trap::Privilege::Kernel && regs.int_num == trap::VEC_BREAKPOINT {
+            // Only the trusted Ring-1 stubs issue kernel INT3 calls.
+            unsafe { crate::traps::decode(crate::call::KernelCall::from_regs(regs)) }
+        } else {
+            crate::call::Request::Registers
+        };
+        dispatch(hw, core, entries, regs, from, vm86, wide, request)
+    }
 
     pub(crate) fn espfix_slot() -> [u32; 6] {
         // This CPU exclusively owns its ESPFIX slot.
@@ -117,7 +126,7 @@ mod runtime {
             EntryPath::Resume => return from_64,
             EntryPath::Fixup => {
                 let regs = unsafe { stack.canonicalize(from_64) };
-                crate::segments::prepare_return(&mut regs.frame, from_64);
+                crate::segments::prepare_return::<crate::glue::Native>(&mut regs.frame, from_64);
                 unsafe {
                     stack.decanonicalize(from_64);
                 }
@@ -143,10 +152,10 @@ mod runtime {
         let core = unsafe { &mut *crate::glue::core_ptr() };
         let regs = unsafe { stack.canonicalize(from_64) };
         let to_64 = match unsafe { paging::entries_mut(core.paging.is_pae()) } {
-            EntriesMut::E32(e) => dispatch(&mut hw, core, e, regs, from, vm86, from_64),
-            EntriesMut::E64(e) => dispatch(&mut hw, core, e, regs, from, vm86, from_64),
+            EntriesMut::E32(e) => transition(&mut hw, core, e, regs, from, vm86, from_64),
+            EntriesMut::E64(e) => transition(&mut hw, core, e, regs, from, vm86, from_64),
         };
-        crate::segments::prepare_return(&mut regs.frame, to_64);
+        crate::segments::prepare_return::<crate::glue::Native>(&mut regs.frame, to_64);
         unsafe {
             stack.decanonicalize(to_64);
         }

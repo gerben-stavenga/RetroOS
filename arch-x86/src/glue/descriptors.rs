@@ -1,12 +1,40 @@
 //! CPU-visible descriptor storage and privileged instructions.
+use crate::descriptors::IOPB_SIZE;
 pub use crate::descriptors::{
     GDT_ENTRIES, KERNEL_CS, KERNEL_CS64, KERNEL_DS, RING1_CS, RING1_DS, TSS32_SEL, TSS64_SEL,
 };
-use crate::descriptors::IOPB_SIZE;
-pub use crate::segments::*;
+pub use crate::segments::boot_gdt;
+pub fn install_io_policy(policy: &arch_abi::IoPolicy) {
+    crate::segments::install_io_policy::<super::Native>(policy)
+}
+pub fn setup_descriptor_tables(stack: u32) {
+    crate::segments::setup_descriptor_tables::<super::Native>(stack)
+}
+pub fn set_tls_entry(index: i32, base: u32, limit: u32, limit_in_pages: bool) -> i32 {
+    crate::segments::set_tls_entry::<super::Native>(index, base, limit, limit_in_pages)
+}
+pub fn load_ldt(base: u32, limit: u32) {
+    crate::segments::load_ldt::<super::Native>(base, limit)
+}
+pub fn set_landing_cs(base: Option<u32>) {
+    crate::segments::set_landing_cs::<super::Native>(base)
+}
+pub fn seg_base(sel: u16) -> u32 {
+    crate::segments::seg_base::<super::Native>(sel)
+}
+pub fn seg_is_32(sel: u16) -> bool {
+    crate::segments::seg_is_32::<super::Native>(sel)
+}
+pub fn setup_syscall() {
+    crate::segments::setup_syscall::<super::Native>();
+    if crate::current_core_id() == 0 && x86::cpu_capabilities().long_mode() {
+        lib::compact_println!("SYSCALL enabled");
+    }
+}
+
 use crate::x86::{self, GdtPtr, IdtPtr};
 pub use crate::x86_defs::GdtEntry;
-pub(crate) use crate::x86_defs::{ESPFIX_SS, KERNEL_TLS_SEL, LDT_SEL, Tss};
+pub(crate) use crate::x86_defs::{KERNEL_TLS_SEL, LDT_SEL, Tss};
 pub use arch_abi::USER_CS;
 use core::cell::{SyncUnsafeCell, UnsafeCell};
 
@@ -54,128 +82,180 @@ unsafe extern "fastcall" {
     fn toggle_prot_compat(new_cr3: u32);
 }
 
-pub(crate) const TSS_LIMIT: u32 = core::mem::size_of::<Tss>() as u32 - 1;
-pub(crate) fn init_tss(sp32: u64, sp64: u64, redirect: [u8; 32]) {
-    unsafe {
-        (*TSS32.get()).sp0 = sp32;
-        (*TSS32.get()).int_redir = redirect;
-        (*TSS64.get()).sp0 = sp64;
-    }
-}
-pub(crate) fn set_io_bitmap(bitmap: [u8; IOPB_SIZE]) {
-    unsafe {
-        (*TSS32.get()).iopb = bitmap;
-        (*TSS64.get()).iopb = bitmap;
-    }
-}
-
-pub(crate) fn vector_base() -> u32 {
-    (&raw const int_vector) as u32
-}
-pub(crate) fn write_gate(index: usize, narrow: u64, wide: u64) {
-    // Only the BSP writes these tables, before any CPU loads them.
-    unsafe {
-        (*IDT32.get()).0[index] = narrow;
-        (*IDT64.get()).0[index] = [wide, 0];
-    }
-}
-pub(crate) fn install_gdt(table: [u64; GDT_ENTRIES]) {
-    unsafe {
-        *GDT.get() = table;
-    }
-}
-pub(crate) fn write_gdt(index: usize, entry: u64) {
-    unsafe {
-        (*GDT.get())[index] = entry;
-    }
-}
-pub(crate) fn read_gdt(index: usize) -> u64 {
-    unsafe { (*GDT.get())[index] }
-}
-pub(crate) fn read_ldt(address: u32) -> u64 {
-    unsafe { core::ptr::read_unaligned(address as *const u64) }
-}
-
-pub(crate) fn load_gdt() {
-    unsafe {
-        let gdt_ptr =
-            GdtPtr { limit: (core::mem::size_of::<[GdtEntry; GDT_ENTRIES]>() - 1) as u16, base: GDT.get() as u32 };
-        x86::lgdt(&gdt_ptr);
-        x86::reload_segments(KERNEL_DS, KERNEL_CS);
-    }
-}
-pub(crate) fn load_idt32() {
-    unsafe {
-        let idt_ptr = IdtPtr { limit: (core::mem::size_of::<Idt32>() - 1) as u16, base: IDT32.get() as u32 };
-        x86::lidt(&idt_ptr);
-    }
-}
-pub(crate) fn load_idt64() {
-    unsafe {
-        let idt_ptr = IdtPtr { limit: (core::mem::size_of::<Idt64>() - 1) as u16, base: IDT64.get() as u32 };
-        x86::lidt(&idt_ptr);
-    }
-}
-pub(crate) fn load_task(slot: usize, selector: u16) {
-    // LTR requires an available TSS descriptor (busy bit clear).
-    unsafe {
-        (*GDT.get())[slot] &= !(1 << 41);
-        x86::ltr(selector);
-    }
-}
-pub(crate) fn load_ldtr() {
-    unsafe {
-        x86::lldt(LDT_SEL);
-    }
-}
-pub(crate) fn set_cr0(value: u32) {
-    unsafe {
-        x86::write_cr0(value);
-    }
-}
-pub(crate) fn set_cr4(value: u32) {
-    unsafe {
-        x86::write_cr4(value);
-    }
-}
-pub(crate) fn init_fpu() {
-    unsafe {
-        x86::fninit();
-    }
-}
-pub(crate) fn switch_mode(cr3: u32) {
-    unsafe {
-        toggle_prot_compat(cr3);
-    }
-}
-pub(crate) fn clear_rsp_high() {
-    unsafe {
-        zero_rsp_high();
-    }
-}
-pub(crate) fn write_msr(msr: u32, value: u64) {
-    unsafe {
-        x86::wrmsr(msr, value);
-    }
-}
-pub(crate) fn syscall_entry() -> u64 {
-    unsafe extern "C" {
-        static syscall_entry_64: u8;
-    }
-    (&raw const syscall_entry_64) as u64
-}
-pub(crate) fn syscall_stack() -> u64 {
-    unsafe {
-        (*SYSCALL_STACK.get()).kernel_rsp = (*TSS64.get()).sp0;
-    }
-    SYSCALL_STACK.get() as u64
-}
-
 /// Drop from ring 0 to ring 1 in place.
 ///
 /// IRETDs to the next instruction with ring-1 CS/SS selectors and IOPL=1.
 pub fn enter_ring1() {
     unsafe {
         x86::enter_ring1(RING1_CS, RING1_DS, KERNEL_TLS_SEL);
+    }
+}
+
+impl crate::segments::SegmentHardware for super::X86<'_> {
+    fn init_tss(sp32: u64, sp64: u64, redirect: [u8; 32]) {
+        unsafe {
+            (*TSS32.get()).sp0 = sp32;
+            (*TSS32.get()).int_redir = redirect;
+            (*TSS64.get()).sp0 = sp64;
+        }
+    }
+    fn set_io_bitmap(bitmap: [u8; IOPB_SIZE]) {
+        unsafe {
+            (*TSS32.get()).iopb = bitmap;
+            (*TSS64.get()).iopb = bitmap;
+        }
+    }
+
+    fn vector_base() -> u32 {
+        (&raw const int_vector) as u32
+    }
+    fn write_gate(index: usize, narrow: u64, wide: u64) {
+        // Only the BSP writes these tables, before any CPU loads them.
+        unsafe {
+            (*IDT32.get()).0[index] = narrow;
+            (*IDT64.get()).0[index] = [wide, 0];
+        }
+    }
+    fn install_gdt(table: [u64; GDT_ENTRIES]) {
+        unsafe {
+            *GDT.get() = table;
+        }
+    }
+    fn write_gdt(index: usize, entry: u64) {
+        unsafe {
+            (*GDT.get())[index] = entry;
+        }
+    }
+    fn read_gdt(index: usize) -> u64 {
+        unsafe { (*GDT.get())[index] }
+    }
+    fn read_ldt(address: u32) -> u64 {
+        unsafe { core::ptr::read_unaligned(address as *const u64) }
+    }
+
+    fn load_gdt() {
+        unsafe {
+            let gdt_ptr = GdtPtr {
+                limit: (core::mem::size_of::<[GdtEntry; GDT_ENTRIES]>() - 1) as u16,
+                base: GDT.get() as u32,
+            };
+            x86::lgdt(&gdt_ptr);
+            x86::reload_segments(KERNEL_DS, KERNEL_CS);
+        }
+    }
+    fn load_idt32() {
+        unsafe {
+            let idt_ptr = IdtPtr { limit: (core::mem::size_of::<Idt32>() - 1) as u16, base: IDT32.get() as u32 };
+            x86::lidt(&idt_ptr);
+        }
+    }
+    fn load_idt64() {
+        unsafe {
+            let idt_ptr = IdtPtr { limit: (core::mem::size_of::<Idt64>() - 1) as u16, base: IDT64.get() as u32 };
+            x86::lidt(&idt_ptr);
+        }
+    }
+    fn load_task(slot: usize, selector: u16) {
+        // LTR requires an available TSS descriptor (busy bit clear).
+        unsafe {
+            (*GDT.get())[slot] &= !(1 << 41);
+            x86::ltr(selector);
+        }
+    }
+    fn load_ldtr() {
+        unsafe {
+            x86::lldt(LDT_SEL);
+        }
+    }
+    fn set_cr0(value: u32) {
+        unsafe {
+            x86::write_cr0(value);
+        }
+    }
+    fn set_cr4(value: u32) {
+        unsafe {
+            x86::write_cr4(value);
+        }
+    }
+    fn init_fpu() {
+        unsafe {
+            x86::fninit();
+        }
+    }
+    fn switch_mode(cr3: u32) {
+        unsafe {
+            toggle_prot_compat(cr3);
+        }
+    }
+    fn clear_rsp_high() {
+        unsafe {
+            zero_rsp_high();
+        }
+    }
+    fn set_msr(msr: u32, value: u64) {
+        unsafe {
+            x86::wrmsr(msr, value);
+        }
+    }
+    fn syscall_entry() -> u64 {
+        unsafe extern "C" {
+            static syscall_entry_64: u8;
+        }
+        (&raw const syscall_entry_64) as u64
+    }
+    fn syscall_stack() -> u64 {
+        unsafe {
+            (*SYSCALL_STACK.get()).kernel_rsp = (*TSS64.get()).sp0;
+        }
+        SYSCALL_STACK.get() as u64
+    }
+
+    fn interrupts_enabled() -> bool {
+        x86::interrupts_enabled()
+    }
+    fn cli() {
+        x86::cli()
+    }
+    fn sti() {
+        x86::sti()
+    }
+    fn rdmsr(msr: u32) -> u64 {
+        x86::rdmsr(msr)
+    }
+    fn read_cr4() -> u32 {
+        x86::read_cr4()
+    }
+    fn read_cr0() -> u32 {
+        x86::read_cr0()
+    }
+    fn capture_clean_fx_template() {
+        x86::capture_clean_fx_template()
+    }
+    fn thread_pointer() -> u32 {
+        x86::thread_pointer()
+    }
+    fn current_core_id() -> u32 {
+        crate::current_core_id()
+    }
+    fn write_espfix(id: usize, slot: [u32; 6]) {
+        crate::entry::write_espfix(id, slot)
+    }
+    fn cpu_capabilities() -> crate::cpu::CpuCapabilities {
+        *x86::cpu_capabilities()
+    }
+    fn tss32() -> u64 {
+        TSS32.get() as u64
+    }
+    fn tss64() -> u64 {
+        TSS64.get() as u64
+    }
+    fn espfix_base() -> u32 {
+        crate::entry::ESPFIX.get() as u32
+    }
+    fn espfix_size() -> usize {
+        crate::entry::ESPFIX_BYTES
+    }
+    fn espfix_return() -> u64 {
+        crate::entry::espfix_return as *const () as u64
     }
 }
