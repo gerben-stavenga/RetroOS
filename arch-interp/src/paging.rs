@@ -788,6 +788,7 @@ mod space_ops {
                     }
                 }
                 KernelEvent::Syscall => { finished = true; break; }
+                KernelEvent::Exception(v) => panic!("unexpected exception {v}"),
             }
         }
         assert!(exhausted && finished);

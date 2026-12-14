@@ -962,21 +962,16 @@ const DR6_BS: u32 = 1 << 14;
 /// word (ring-3 handlers may have changed it).
 fn load_vcpu(vcpu: &mut crate::vcpu::Vcpu) {
     if vcpu.mode() == UserMode::Mode32 {
-        let bits = if let Some(va) = USER_TRAP_CONFIG.with(|c| c.get().vcpu_va) {
-            let mut raw = [0u8; 4];
-            let mut ok = true;
-            for (i, b) in raw.iter_mut().enumerate() {
-                if let Some(p) = crate::paging::cpu_write_resolve(va.wrapping_add(i as u32)) {
-                    *b = unsafe { p.read_volatile() };
-                } else {
-                    ok = false;
-                    break;
-                }
+        let Some(va) = USER_TRAP_CONFIG.with(|c| c.get().vcpu_va) else { return; };
+        let mut raw = [0u8; 4];
+        for (i, b) in raw.iter_mut().enumerate() {
+            if let Some(p) = crate::paging::cpu_write_resolve(va.wrapping_add(i as u32)) {
+                *b = unsafe { p.read_volatile() };
+            } else {
+                return;
             }
-            if ok { u64::from(u32::from_le_bytes(raw) & arch_abi::trap_config::VCPU_BITS) } else { 0 }
-        } else {
-            0
-        };
+        }
+        let bits = u64::from(u32::from_le_bytes(raw) & arch_abi::trap_config::VCPU_BITS);
         vcpu.frame.rflags = (vcpu.frame.rflags & !u64::from(eflags::VIF_FLAG | eflags::VIP_FLAG)) | bits;
     }
 }
@@ -1362,7 +1357,7 @@ mod execution_tests {
         assert_eq!(regs.ip32(), 0x7c00, "zero budget must not retire instructions");
         crate::machine::post_irq(Irq::Key(lib::KeyEvent::press(0x2e)));
         let mut regs = vm86_at(0x7c00);
-        assert!(matches!(machine.execute(&mut regs, &io, core::time::Duration::from_millis(100)).0, KernelEvent::Syscall));
+        assert!(matches!(machine.execute(&mut regs, &io, core::time::Duration::from_millis(100)).0, KernelEvent::Exception(13)));
         let mut queued = 0;
         drain_input(&mut |event, _| {
             assert!(matches!(event, Irq::Key(k) if k == lib::KeyEvent::press(0x2e)));
@@ -1373,7 +1368,7 @@ mod execution_tests {
         let mut regs = vm86_at(0x7e00);
         assert!(matches!(machine.execute(&mut regs, &io, core::time::Duration::from_millis(1)).0, KernelEvent::Irq));
         let mut regs = vm86_at(0x7c00);
-        assert!(matches!(machine.execute(&mut regs, &io, core::time::Duration::from_millis(100)).0, KernelEvent::Syscall));
+        assert!(matches!(machine.execute(&mut regs, &io, core::time::Duration::from_millis(100)).0, KernelEvent::Exception(13)));
 
 
         let poster = std::thread::spawn(|| {
@@ -1384,7 +1379,7 @@ mod execution_tests {
         assert!(matches!(machine.execute(&mut regs, &io, core::time::Duration::from_millis(100)).0, KernelEvent::Irq));
         poster.join().unwrap();
         let mut regs = vm86_at(0x7c00);
-        assert!(matches!(machine.execute(&mut regs, &io, core::time::Duration::from_millis(100)).0, KernelEvent::Syscall));
+        assert!(matches!(machine.execute(&mut regs, &io, core::time::Duration::from_millis(100)).0, KernelEvent::Exception(13)));
         drain_input(&mut |event, _| assert!(matches!(event, Irq::Key(k) if k == lib::KeyEvent::release(0x2e))));
     }
 

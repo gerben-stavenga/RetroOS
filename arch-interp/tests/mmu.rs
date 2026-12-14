@@ -604,27 +604,28 @@ fn arch_alias_swap_overlap_cow_and_retry() {
 }
 
 #[test]
-fn ensure_ipc_restores_writable_after_fork_child_exit() {
+fn user_page_mut_restores_writable_after_fork_child_exit() {
     init();
     let mut machine = current_core();
-    machine.ensure_ipc(test_memory::input(3));
-    machine.ipc()[0..4].copy_from_slice(&0x1234_5678u32.to_le_bytes());
+    let page = UserPage::new(0xBFFF_8000).unwrap();
+    machine.copy_to(page.address(), &0x1234_5678u32.to_le_bytes(), test_memory::input(5));
 
     let mut child = arch::AddressSpace::default();
     machine.user_fork(&mut child, test_memory::input(5));
 
-    // Child exits and releases its user pages, dropping the IPC frame's
+    // Child exits and releases its user pages, dropping the frame's
     // refcount back to 1 while parent's PDE/PTE are still marked COW (R/O).
     let parent = machine.activate(child);
     machine.free_user_pages();
     let mut child = machine.activate(parent);
     machine.destroy_space(&mut child);
 
-    // Parent resumes, calls ensure_ipc, and accesses machine.ipc().
-    machine.ensure_ipc(test_memory::input(3));
-    assert_eq!(&machine.ipc()[0..4], &0x1234_5678u32.to_le_bytes());
-    machine.ipc()[0..4].copy_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
-    assert_eq!(&machine.ipc()[0..4], &0xDEAD_BEEFu32.to_le_bytes());
+    // Parent resumes and accesses the page writable via user_page_mut().
+    let (res, _) = machine.user_page_mut(page, test_memory::input(3));
+    let buf = res.unwrap();
+    assert_eq!(&buf[0..4], &0x1234_5678u32.to_le_bytes());
+    buf[0..4].copy_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
+    assert_eq!(&machine.user_page(page).unwrap()[0..4], &0xDEAD_BEEFu32.to_le_bytes());
 }
 
 /// Code fixtures explicitly request executable backing, as real loaders do.

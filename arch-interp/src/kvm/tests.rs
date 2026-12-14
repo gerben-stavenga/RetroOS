@@ -119,7 +119,7 @@ fn kvm_engine_proofs() {
     let mut resumed = r;
     resumed.set_ip32(0x7E10);
     set_regs(resumed);
-    assert!(matches!(execute(core::time::Duration::from_millis(100)), KernelEvent::Syscall));
+    assert!(matches!(execute(core::time::Duration::from_millis(100)), KernelEvent::Exception(13)));
     let mut count = 0;
     drain_input(&mut |event, _| {
         assert!(matches!(event, lib::Irq::Key(k) if k == lib::KeyEvent::press(0x2e)));
@@ -136,7 +136,7 @@ fn kvm_engine_proofs() {
     assert!(matches!(execute(core::time::Duration::from_millis(100)), KernelEvent::Irq));
     poster.join().unwrap();
     set_regs(resumed);
-    assert!(matches!(execute(core::time::Duration::from_millis(100)), KernelEvent::Syscall));
+    assert!(matches!(execute(core::time::Duration::from_millis(100)), KernelEvent::Exception(13)));
     drain_input(&mut |event, _| assert!(matches!(event, lib::Irq::Key(k) if k == lib::KeyEvent::release(0x2e))));
     // Input must wake an idle CPU even with the timer completely disarmed.
     let poster = std::thread::spawn(|| {
@@ -155,13 +155,13 @@ fn kvm_engine_proofs() {
     set_regs(spinning);
     assert!(matches!(execute(core::time::Duration::from_millis(1)), KernelEvent::Irq));
     set_regs(resumed);
-    assert!(matches!(execute(core::time::Duration::from_secs(2)), KernelEvent::Syscall));
+    assert!(matches!(execute(core::time::Duration::from_secs(2)), KernelEvent::Exception(13)));
     let armed = setup::alarm_deadline().expect("software interrupt cancelled the alarm");
     set_regs(resumed);
-    assert!(matches!(execute(core::time::Duration::from_secs(3)), KernelEvent::Syscall));
+    assert!(matches!(execute(core::time::Duration::from_secs(3)), KernelEvent::Exception(13)));
     assert_eq!(setup::alarm_deadline(), Some(armed), "execute replaced an earlier alarm");
     set_regs(resumed);
-    assert!(matches!(execute(core::time::Duration::from_millis(100)), KernelEvent::Syscall));
+    assert!(matches!(execute(core::time::Duration::from_millis(100)), KernelEvent::Exception(13)));
     assert!(setup::alarm_deadline().is_some_and(|deadline| deadline < armed),
         "shorter execute budget did not bring the deadline forward");
     std::thread::sleep(std::time::Duration::from_millis(150));
@@ -181,10 +181,10 @@ fn kvm_engine_proofs() {
     probe.set_ip32(0x7D00);
     set_regs(probe);
     let event = run_to_event();
-    assert!(matches!(event, KernelEvent::Syscall), "reserved flags probe: {event:?}");
-    let g = read_gp_record(&mem);
-    assert_eq!(g.eax as u16 & 0x8202, 0x0202);
-    assert_eq!(g.eip, 0x7D07);
+    assert!(matches!(event, KernelEvent::Exception(13)), "reserved flags probe: {event:?}");
+    let g = regs();
+    assert_eq!(g.rax as u16 & 0x8202, 0x0202);
+    assert_eq!(g.ip32(), 0x7D07);
 
     // D3X detects a 386 by toggling NT with POPF and reading it with PUSHF.
     // Under VME both run natively in VM86; NT must survive between them.
@@ -203,10 +203,10 @@ fn kvm_engine_proofs() {
     probe.set_ip32(0x7D20);
     set_regs(probe);
     let event = run_to_event();
-    assert!(matches!(event, KernelEvent::Syscall), "D3X CPU probe: {event:?}");
-    let g = read_gp_record(&mem);
-    assert_eq!(g.eax as u16, 0x4000, "NT must be writable in VM86");
-    assert_eq!(g.eflags & eflags::NT_FLAG, 0, "probe restored NT");
+    assert!(matches!(event, KernelEvent::Exception(13)), "D3X CPU probe: {event:?}");
+    let g = regs();
+    assert_eq!(g.rax as u16, 0x4000, "NT must be writable in VM86");
+    assert_eq!(g.flags32() & eflags::NT_FLAG, 0, "probe restored NT");
 
     // A native (VME) IRET must normalize the stacked FLAGS before re-entry.
     // Return to 0100:6e10, then PUSHF/POP AX reads what the guest observes.
@@ -223,18 +223,18 @@ fn kvm_engine_proofs() {
         probe.set_sp32(0x6FF0);
         set_regs(probe);
         let event = run_to_event();
-        assert!(matches!(event, KernelEvent::Syscall), "IRET op32={op32}: {event:?}");
-        let g = read_gp_record(&mem);
+        assert!(matches!(event, KernelEvent::Exception(13)), "IRET op32={op32}: {event:?}");
+        let g = regs();
         if op32 {
             // VME virtualizes only the 16-bit form: IRETD #GPs, and ring 0
             // leaves it on the instruction for the personality to decode.
-            assert_eq!((g.cs as u16, g.eip), (0, 0x7E00));
+            assert_eq!((g.code_seg(), g.ip32()), (0, 0x7E00));
             continue;
         }
-        assert_eq!(g.eax as u16 & 0x8202, 0x0202);
-        assert_eq!(g.cs as u16, 0x100);
-        assert_eq!(g.eip, 0x6E12);
-        assert_eq!(g.esp, 0x6FF6);
+        assert_eq!(g.rax as u16 & 0x8202, 0x0202);
+        assert_eq!(g.code_seg(), 0x100);
+        assert_eq!(g.ip32(), 0x6E12);
+        assert_eq!(g.sp32(), 0x6FF6);
     }
 
     // A host page-table edit at an unchanged CR3 must invalidate instruction
@@ -247,7 +247,7 @@ fn kvm_engine_proofs() {
     let second = arch_abi::mapping::read_mapping(&mut mem, second_page).unwrap();
     let arch_abi::page_entry::PageEntry::Writable(first_mapping) = first else { panic!("expected owned RAM") };
     let arch_abi::page_entry::Backing::Owned(frame) = first_mapping.backing else { panic!("expected owned RAM") };
-    assert!(unsafe { test_memory::ownership().retain(frame.number()) });
+    assert!(test_memory::ownership().retain(frame.number()));
     unsafe {
         test_memory::replace_mapping(&mut mem, first_page, second, test_memory::input(5)).0.unwrap();
         test_memory::replace_mapping(&mut mem, second_page, first, test_memory::input(5)).0.unwrap();
@@ -256,8 +256,8 @@ fn kvm_engine_proofs() {
     let mut remapped = r;
     remapped.set_ip32(0x7C00);
     set_regs(remapped);
-    assert!(matches!(run_to_event(), KernelEvent::Syscall));
-    assert_eq!(read_gp_record(&mem).eax as u16, 0x5678, "execute the remapped frame, not a stale TLB entry");
+    assert!(matches!(run_to_event(), KernelEvent::Exception(13)));
+    assert_eq!(regs().rax as u16, 0x5678, "execute the remapped frame, not a stale TLB entry");
 
     // ── Flat PM: a store to an unmapped page (demand-#PF resolved inside the
     // engine), then `int 0x80` → SoftInt(0x80). Exercises: CPL3 PM return through IRET, in-engine demand paging on a data write, DPL-3 gate INT.
@@ -307,11 +307,10 @@ fn kvm_engine_proofs() {
     r.init_user_process(code, stack);
     set_regs(r);
     match run_to_event() {
-        KernelEvent::Syscall => {}
-        ev => panic!("PM hlt: expected Syscall at UNHANDLED_VA, got {ev:?}"),
+        KernelEvent::Exception(13) => {}
+        ev => panic!("PM hlt: expected Exception(13), got {ev:?}"),
     }
-    assert_eq!(regs().rax, 13);
-    assert_eq!(read_gp_record(&mem).eip, code, "IP stays on the HLT");
+    assert_eq!(regs().ip32(), code, "IP stays on the HLT");
 
     // ── COW: fork the space, write to a shared page in the child, verify the
     // parent's copy is untouched (the #PF → space_cow_fault path under KVM).
@@ -349,10 +348,9 @@ fn kvm_engine_proofs() {
     handoff.rax = 0xdeadbeef;
     set_regs(handoff);
     // A user OUT to the engine's handoff port is the user's #GP, not a handoff.
-    assert!(matches!(run_to_event(), KernelEvent::Syscall));
-    assert_eq!(regs().rax, 13);
-    let g = read_gp_record(&mem);
-    assert_eq!((g.eip, g.eax), (code, 0xdeadbeef));
+    assert!(matches!(run_to_event(), KernelEvent::Exception(13)));
+    let g = regs();
+    assert_eq!((g.ip32(), g.rax as u32), (code, 0xdeadbeef));
 
     // Port access is denied by the supervisor's TSS: a Fault on the OUT,
     // which ring 0 does not decode (the kernel's `gp_monitor` does).
@@ -362,13 +360,12 @@ fn kvm_engine_proofs() {
     r.init_user_process(code, stack);
     set_regs(r);
     match run_to_event() {
-        KernelEvent::Syscall => {}
-        ev => panic!("denied port: expected Syscall at UNHANDLED_VA, got {ev:?}"),
+        KernelEvent::Exception(13) => {}
+        ev => panic!("denied port: expected Exception(13), got {ev:?}"),
     }
-    assert_eq!(regs().rax, 13);
-    let g = read_gp_record(&mem);
-    assert_eq!(g.eax as u8, 0x5A, "the MOV before the OUT retired");
-    assert_eq!(g.eip, code + 2, "IP stays on the OUT");
+    let g = regs();
+    assert_eq!(g.rax as u8, 0x5A, "the MOV before the OUT retired");
+    assert_eq!(g.ip32(), code + 2, "IP stays on the OUT");
 
     // ── FPU switch: fx_switch swaps the vcpu's live x87/SSE state with a
     // thread save area (metal's switch_fx semantics). Thread A parks a
@@ -427,15 +424,15 @@ fn kvm_engine_proofs() {
     stepped.rax = 10;
     stepped.set_flag32(eflags::TF_FLAG);
     set_regs(stepped);
-    // No exception-1 handler installed: EXC_DISPATCH_VA falls through to UNHANDLED_VA (SoftInt(3)).
+    // No exception-1 handler installed: returns direct Exception(1).
     for n in 1..=2 {
-        assert!(matches!(run_to_event(), KernelEvent::Syscall));
-        let g = read_gp_record(&mem);
-        assert_eq!(g.eip, code + n);
-        assert_eq!(g.eax, 10 + n);
-        assert_eq!(g.cs as u16, USER_CS);
-        stepped.set_ip32(g.eip);
-        stepped.rax = u64::from(g.eax);
+        assert!(matches!(run_to_event(), KernelEvent::Exception(1)));
+        let g = regs();
+        assert_eq!(g.ip32(), code + n);
+        assert_eq!(g.rax as u32, 10 + n);
+        assert_eq!(g.code_seg(), USER_CS);
+        stepped.set_ip32(g.ip32());
+        stepped.rax = g.rax;
         set_regs(stepped);
     }
     stepped.clear_flag32(eflags::TF_FLAG);
@@ -533,6 +530,7 @@ fn kvm_engine_proofs() {
                 alarms += 1;
             },
             KernelEvent::Syscall => { syscalls += 1; },
+            KernelEvent::Exception(v) => panic!("unexpected exception {v}"),
         }
         contexts[active] = regs();
         active ^= 1;
@@ -692,9 +690,6 @@ fn host_byte_access_never_enters_the_vm() {
     mem.write::<u32>(address + 8190, u32::from_le_bytes(*b"abc\0"));
     expected[8190..8194].copy_from_slice(b"abc\0");
     assert_eq!(mem.read::<u32>(address + 8190), u32::from_le_bytes(*b"abc\0"));
-    let mut string = [0; 16];
-    assert_eq!(mem.copy_cstr(address + 8190, &mut string), 3);
-    assert_eq!(&string[..3], b"abc");
     let mut actual = vec![0; expected.len()];
     assert_eq!(mem.copy_from(address, &mut actual, PageInput::new()).0, Some(()));
     assert_eq!(actual, expected);
