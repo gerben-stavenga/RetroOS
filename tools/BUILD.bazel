@@ -1,9 +1,11 @@
 package(default_visibility = ["//visibility:public"])
 
-exports_files([
-    "aeneas_extract.sh",
-    "lean_ci.sh",
-])
+exports_files(glob(["**"], exclude = ["BUILD.bazel", "**/BUILD.bazel"]))
+
+filegroup(
+    name = "srcs",
+    srcs = glob(["**"], exclude = ["**/__pycache__/**", "**/*.pyc"]),
+)
 
 sh_test(
     name = "lean_proofs",

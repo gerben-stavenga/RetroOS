@@ -494,9 +494,9 @@ genrule(
 # Diskless Multiboot module images are plain raw ext4 volumes.
 genrule(
     name = "root_module_base_image",
-    srcs = [":root_module_base_tar", "tools/build_module_image.py"],
+    srcs = [":root_module_base_tar", "//tools:build_module_image.py"],
     outs = ["retroos-base.img"],
-    cmd = "python3 $(location tools/build_module_image.py)" +
+    cmd = "python3 $(location //tools:build_module_image.py)" +
           " --contents $(location :root_module_base_tar) --size-mb 16 --writable-root --out $@",
     visibility = ["//visibility:public"],
 )
@@ -511,9 +511,9 @@ genrule(
 
 genrule(
     name = "root_module_showcase_image",
-    srcs = [":root_module_showcase_tar", "tools/build_module_image.py"],
+    srcs = [":root_module_showcase_tar", "//tools:build_module_image.py"],
     outs = ["retroos-showcase.img"],
-    cmd = "python3 $(location tools/build_module_image.py)" +
+    cmd = "python3 $(location //tools:build_module_image.py)" +
           " --contents $(location :root_module_showcase_tar) --size-mb 256 --writable-root --out $@",
     visibility = ["//visibility:public"],
 )
@@ -530,13 +530,13 @@ genrule(
 # GRUB module release.
 genrule(
     name = "grub_module_usb",
-    srcs = ["//kernel:kernel_elf", ":root_module_base_gzip", ":root_module_showcase_gzip", "etc/RETROOS.INI", "etc/BOOT.INI", "tools/grub-module.cfg", "tools/build_grub_module_usb.py", "tools/build_boot_disk.py", "THIRD_PARTY_LICENSES.md"],
+    srcs = ["//kernel:kernel_elf", ":root_module_base_gzip", ":root_module_showcase_gzip", "etc/RETROOS.INI", "etc/BOOT.INI", "//tools:grub-module.cfg", "//tools:build_grub_module_usb.py", "//tools:build_boot_disk.py", "THIRD_PARTY_LICENSES.md"],
     outs = ["retroos_grub_module_usb.img"],
-    cmd = "python3 $(location tools/build_grub_module_usb.py)" +
+    cmd = "python3 $(location //tools:build_grub_module_usb.py)" +
           " --kernel $(location //kernel:kernel_elf)" +
           " --base $(location :root_module_base_gzip)" +
           " --showcase $(location :root_module_showcase_gzip)" +
-          " --grub-cfg $(location tools/grub-module.cfg)" +
+          " --grub-cfg $(location //tools:grub-module.cfg)" +
           " --ini $(location etc/RETROOS.INI)" +
           " --boot-ini $(location etc/BOOT.INI)" +
           " --license $(location THIRD_PARTY_LICENSES.md)" +
@@ -558,7 +558,7 @@ genrule(
 # used so the runtime is identical regardless of boot medium.
 genrule(
     name = "grub_module_iso",
-    srcs = ["//kernel:kernel_elf", ":root_module_base_gzip", ":root_module_showcase_gzip", "etc/RETROOS.INI", "etc/BOOT.INI", "tools/grub-module.cfg", "THIRD_PARTY_LICENSES.md"],
+    srcs = ["//kernel:kernel_elf", ":root_module_base_gzip", ":root_module_showcase_gzip", "etc/RETROOS.INI", "etc/BOOT.INI", "//tools:grub-module.cfg", "THIRD_PARTY_LICENSES.md"],
     outs = ["retroos_grub_module.iso"],
     cmd = """
         DIR=$$(mktemp -d)
@@ -569,7 +569,7 @@ genrule(
         cp $(location :root_module_base_gzip) "$$DIR$$RELEASE/retroos-base.img.gz"
         cp $(location :root_module_showcase_gzip) "$$DIR$$RELEASE/retroos-showcase.img.gz"
         printf 'set retroos_release=%s\n' "$$RELEASE" > "$$DIR/boot/grub/grub.cfg"
-        cat $(location tools/grub-module.cfg) >> "$$DIR/boot/grub/grub.cfg"
+        cat $(location //tools:grub-module.cfg) >> "$$DIR/boot/grub/grub.cfg"
         cp $(location etc/RETROOS.INI) "$$DIR/boot/retroos/RETROOS.INI"
         cp $(location etc/BOOT.INI) "$$DIR/boot/retroos/BOOT.INI"
         cp $(location THIRD_PARTY_LICENSES.md) "$$DIR/THIRD_PARTY_LICENSES.md"
@@ -600,11 +600,11 @@ pkg_tar(
 
 genrule(
     name = "diagnostic_module",
-    srcs = [":diagnostic_root_tar", "tools/build_module_image.py"],
+    srcs = [":diagnostic_root_tar", "//tools:build_module_image.py"],
     outs = ["retroos-diagnostic.img.gz"],
     cmd = """
         IMG=$$(mktemp)
-        python3 $(location tools/build_module_image.py) \\
+        python3 $(location //tools:build_module_image.py) \\
             --contents $(location :diagnostic_root_tar) --size-mb 16 --out "$$IMG"
         gzip -9 -n -c "$$IMG" > $@
         rm "$$IMG"
@@ -613,14 +613,14 @@ genrule(
 
 genrule(
     name = "usb_diagnostic_image",
-    srcs = ["//kernel:kernel_elf", ":diagnostic_module", "etc/RETROOS.INI", "etc/BOOT.INI", "tools/grub-module.cfg", "tools/build_grub_module_usb.py", "tools/build_boot_disk.py", "THIRD_PARTY_LICENSES.md"],
+    srcs = ["//kernel:kernel_elf", ":diagnostic_module", "etc/RETROOS.INI", "etc/BOOT.INI", "//tools:grub-module.cfg", "//tools:build_grub_module_usb.py", "//tools:build_boot_disk.py", "THIRD_PARTY_LICENSES.md"],
     outs = ["retroos-usb-diagnostic.img"],
     cmd = """
         CFG=$$(mktemp)
         sed -e 's/^boot_choices games$$/boot_choices base/' \\
             -e 's/boot_modules games /boot_modules base /' \\
-            $(location tools/grub-module.cfg) > "$$CFG"
-        python3 $(location tools/build_grub_module_usb.py) \\
+            $(location //tools:grub-module.cfg) > "$$CFG"
+        python3 $(location //tools:build_grub_module_usb.py) \\
             --kernel $(location //kernel:kernel_elf) \\
             --base $(location :diagnostic_module) \\
             --ini $(location etc/RETROOS.INI) \\
@@ -653,14 +653,14 @@ genrule(
     srcs = [
         "//kernel:kernel_elf",
         ":extras_tar",
-        "tools/grub-hdd.cfg",
-        "tools/build_grub_hdd.py",
+        "//tools:grub-hdd.cfg",
+        "//tools:build_grub_hdd.py",
     ],
     outs = ["image_grub.bin"],
-    cmd = "python3 $(location tools/build_grub_hdd.py)" +
+    cmd = "python3 $(location //tools:build_grub_hdd.py)" +
           " --kernel $(location //kernel:kernel_elf)" +
           " --extras $(location :extras_tar)" +
-          " --grub-cfg $(location tools/grub-hdd.cfg)" +
+          " --grub-cfg $(location //tools:grub-hdd.cfg)" +
           " --out $@",
     visibility = ["//visibility:public"],
 )
@@ -775,7 +775,7 @@ _BOOT_DISK_CMD = """
     set -euo pipefail
     BOOT_DIR=$$(mktemp -d)
     tar xf $(location :boot_dir_tar) -C "$$BOOT_DIR"
-    python3 $(location tools/build_boot_disk.py) \
+    python3 $(location //tools:build_boot_disk.py) \
         --kernel $(location //kernel:kernel_elf) \
         --boot-tree "$$BOOT_DIR" \
         --size-mb {BOOT_SIZE_MB} \
@@ -788,7 +788,7 @@ genrule(
     srcs = [
         "//kernel:kernel_elf",
         ":boot_dir_tar",
-        "tools/build_boot_disk.py",
+        "//tools:build_boot_disk.py",
     ],
     outs = ["boot_disk.bin"],
     cmd = _BOOT_DISK_CMD.replace("{BOOT_SIZE_MB}", str(BOOT_SIZE_MB)),
@@ -803,9 +803,9 @@ genrule(
 # TAR partition; a small FAT partition supplies C:\RETROOS at boot.
 genrule(
     name = "native_boot_disk",
-    srcs = [":boot_bundle_tar", ":boot_dir_tar", "tools/build_native_boot_disk.py"],
+    srcs = [":boot_bundle_tar", ":boot_dir_tar", "//tools:build_native_boot_disk.py"],
     outs = ["native_boot_disk.bin"],
-    cmd = "python3 $(location tools/build_native_boot_disk.py) " +
+    cmd = "python3 $(location //tools:build_native_boot_disk.py) " +
           "--bundle $(location :boot_bundle_tar) " +
           "--runtime $(location :boot_dir_tar) --out $@",
     local = True,
@@ -816,9 +816,9 @@ genrule(
 # FAT32 data disk. Build a disposable FAT16 copy of the packaged DOS files.
 genrule(
     name = "rust_dos_games_disk",
-    srcs = [":boot_dir_tar", ":c_drive_tar", "tools/build_rust_dos_games_disk.py"],
+    srcs = [":boot_dir_tar", ":c_drive_tar", "//tools:build_rust_dos_games_disk.py"],
     outs = ["rust_dos_games_disk.img"],
-    cmd = "python3 $(location tools/build_rust_dos_games_disk.py) " +
+    cmd = "python3 $(location //tools:build_rust_dos_games_disk.py) " +
           "--runtime $(location :boot_dir_tar) --data $(location :c_drive_tar) --out $@",
     local = True,
     visibility = ["//visibility:public"],
@@ -826,9 +826,9 @@ genrule(
 
 genrule(
     name = "rust_dos_games_disk_proprietary",
-    srcs = [":boot_dir_tar", ":c_drive_tar_proprietary", "tools/build_rust_dos_games_disk.py"],
+    srcs = [":boot_dir_tar", ":c_drive_tar_proprietary", "//tools:build_rust_dos_games_disk.py"],
     outs = ["rust_dos_games_disk_proprietary.img"],
-    cmd = "python3 $(location tools/build_rust_dos_games_disk.py) " +
+    cmd = "python3 $(location //tools:build_rust_dos_games_disk.py) " +
           "--runtime $(location :boot_dir_tar) --data $(location :c_drive_tar_proprietary) --out $@",
     local = True,
     visibility = ["//visibility:public"],
@@ -842,7 +842,7 @@ _DATA_DISK_CMD = """
     LINUX_DIR=$$(mktemp -d)
     tar xf $(C_TAR) -C "$$C_DIR"
     tar xf $(location :bin_tar) -C "$$LINUX_DIR"
-    python3 $(location tools/build_data_disk.py) \
+    python3 $(location //tools:build_data_disk.py) \
         --dos-tree "$$C_DIR" \
         --linux-tree "$$LINUX_DIR" \
         --freedos-src freedos/sys \
@@ -865,7 +865,7 @@ genrule(
     srcs = [
         ":c_drive_tar",
         ":bin_tar",
-        "tools/build_data_disk.py",
+        "//tools:build_data_disk.py",
     ] + _FREEDOS_SRCS,
     outs = ["data_disk.bin"],
     cmd = _DATA_DISK_CMD.replace("$(C_TAR)", "$(location :c_drive_tar)"),
@@ -878,7 +878,7 @@ genrule(
     srcs = [
         ":c_drive_tar_proprietary",
         ":bin_tar",
-        "tools/build_data_disk.py",
+        "//tools:build_data_disk.py",
     ] + _FREEDOS_SRCS,
     outs = ["data_disk_proprietary.bin"],
     cmd = _DATA_DISK_CMD.replace("$(C_TAR)",
@@ -895,11 +895,11 @@ pkg_tar(
     files = {
         ":boot_disk": "boot.img",
         ":data_disk": "data.img",
-        "tools/release/run.sh": "run.sh",
-        "tools/run/qemu.sh": "tools/run/qemu.sh",
-        "tools/vm_mount_config.py": "tools/vm_mount_config.py",
-        "tools/run/unipcemu.sh": "tools/run/unipcemu.sh",
-        "tools/release/README.md": "README.md",
+        "//tools:release/run.sh": "run.sh",
+        "//tools:run/qemu.sh": "tools/run/qemu.sh",
+        "//tools:vm_mount_config.py": "tools/vm_mount_config.py",
+        "//tools:run/unipcemu.sh": "tools/run/unipcemu.sh",
+        "//tools:release/README.md": "README.md",
         "THIRD_PARTY_LICENSES.md": "THIRD_PARTY_LICENSES.md",
     },
     modes = {"run.sh": "0755"},
@@ -916,13 +916,13 @@ pkg_tar(
         "//kernel:kernel_elf": "kernel.elf",
         ":root_module_base_gzip": "retroos-base.img.gz",
         ":showcase_module_tar": "showcase.tar",
-        "tools/release/install.sh": "install.sh",
-        "tools/install_machine.py": "tools/install_machine.py",
-        "tools/machine_install.py": "tools/machine_install.py",
-        "tools/grub_module_install.py": "tools/grub_module_install.py",
+        "//tools:release/install.sh": "install.sh",
+        "//tools:install_machine.py": "tools/install_machine.py",
+        "//tools:machine_install.py": "tools/machine_install.py",
+        "//tools:grub_module_install.py": "tools/grub_module_install.py",
         "etc/RETROOS.INI": "etc/RETROOS.INI",
         "etc/BOOT.INI": "etc/BOOT.INI",
-        "tools/release/README.md": "README.md",
+        "//tools:release/README.md": "README.md",
         "THIRD_PARTY_LICENSES.md": "THIRD_PARTY_LICENSES.md",
     },
     modes = {"install.sh": "0755"},
@@ -950,17 +950,17 @@ exports_files(["etc/RETROOS.INI"], visibility = ["//kernel:__pkg__"])
 filegroup(
     name = "integration_sources",
     srcs = glob([
-        "*.sh", "*.py", "*.md", "*.json", ".bazelversion", ".github/**/*.yml", "etc/**", "test/**", "tools/**",
+        "*.sh", "*.py", "*.md", "*.json", ".bazelversion", ".github/**/*.yml", "etc/**", "test/**",
         "boot-bundle/**", "showcase-bundle/**", "freedos/**", "third_party/rustdos_suite/**",
-    ], exclude = ["**/__pycache__/**", "**/*.pyc", "freedos/*.img", "freedos/*.IMG", "freedos/*.iso", "freedos/*.ISO", "freedos/ROM/**"]),
+    ], exclude = ["**/__pycache__/**", "**/*.pyc", "freedos/*.img", "freedos/*.IMG", "freedos/*.iso", "freedos/*.ISO", "freedos/ROM/**"]) + ["//tools:srcs"],
     visibility = ["//tests:__pkg__"],
 )
 
 # Evaluate the pinned reference catalog with the declared Rust toolchain.
 rust_binary(
     name = "export_rustdos_suite",
-    srcs = ["tools/export_rustdos_suite.rs", "third_party/rustdos_suite/catalog.rs"],
-    crate_root = "tools/export_rustdos_suite.rs",
+    srcs = ["//tools:export_rustdos_suite.rs", "third_party/rustdos_suite/catalog.rs"],
+    crate_root = "//tools:export_rustdos_suite.rs",
     edition = "2024",
 )
 
