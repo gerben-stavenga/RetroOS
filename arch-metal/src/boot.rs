@@ -694,9 +694,6 @@ unsafe fn prepare_ring0(
     // Release APs with the calibrated BSP worker timer so they finish Ring-0
     // setup and enter Ring 1.
     let user_tsc_clock = irq::user_tsc_clock();
-    if let Some((epoch, mult)) = user_tsc_clock {
-        arch_x86::fixed_pages::init_time_data(epoch, mult);
-    }
     let worker_timer = boot_irq::worker_timer();
     unsafe { *WORKER_TIMER.get() = worker_timer; }
     AP_RELEASE.store(true, Ordering::Release);

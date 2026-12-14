@@ -83,9 +83,8 @@ impl BiosMem for NativeBiosMem<'_> {
 /// What VM86 code reads from CR0 (`mov r32, cr0`): PE, ET, PG.
 const VM86_CR0: u32 = 0x8000_0011;
 
-/// Turn an unhandled reflected exception (`landing::UNHANDLED_VA`) back into
-/// the client's original registers and `KernelEvent`, and turn a handler-less
-/// `#GP` fault into the event its instruction stands for (native BIOS only).
+/// Turn a handler-less `#GP` fault into the event its instruction stands for
+/// (native BIOS only).
 pub(crate) fn resolve_bios<A: crate::Core, M: BiosMem>(
     machine: &mut A,
     regs: &mut Regs,
@@ -93,7 +92,6 @@ pub(crate) fn resolve_bios<A: crate::Core, M: BiosMem>(
     mem: &mut M,
 ) -> KernelEvent {
     let event = KernelEvent::from_arch(event, regs);
-    let event = restore_unhandled(machine, regs, event);
     if !matches!(event, KernelEvent::Fault) || regs.int_num != 13 || regs.err_code != 0
         || regs.mode() == UserMode::Mode64
     {
@@ -105,71 +103,6 @@ pub(crate) fn resolve_bios<A: crate::Core, M: BiosMem>(
         Some(KernelEvent::Fault) | None if pending => KernelEvent::Irq,
         Some(event) => event,
         None => KernelEvent::Irq,
-    }
-}
-
-/// If `event` is the default `UNHANDLED_VA` stub (`int3`) reached after ring 0
-/// reflected a client exception to arch-ring3, restore the client's registers
-/// from `GP_RECORD_VA` and return the original `Fault` or `Exception(vector)`.
-pub(crate) fn restore_unhandled<A: crate::Core>(machine: &mut A, regs: &mut Regs, event: KernelEvent) -> KernelEvent {
-    if !matches!(event, KernelEvent::SoftInt(3))
-        || arch_abi::landing::stub_trap(regs.frame.rip)
-            != Some(arch_abi::landing::StubTrap::Unhandled)
-    {
-        return event;
-    }
-    let vector = regs.rax as u8;
-    if regs.mode() == UserMode::Mode64 && regs.code_seg() == arch_abi::USER_CS64 {
-        let mut saved = Regs::empty();
-        let bytes = unsafe {
-            core::slice::from_raw_parts_mut(
-                (&mut saved as *mut Regs).cast::<u8>(),
-                core::mem::size_of::<Regs>(),
-            )
-        };
-        let off = (arch_abi::landing::FAULT64_RECORD_VA - arch_abi::landing::SCRATCH_VA) as usize;
-        let scratch = machine.user_page(arch_abi::UserPage::new(arch_abi::landing::SCRATCH_VA).unwrap()).unwrap();
-        bytes.copy_from_slice(&scratch[off..off + bytes.len()]);
-        *regs = saved;
-        return if vector == 14 {
-            KernelEvent::PageFault { addr: regs.cr2 }
-        } else {
-            KernelEvent::Exception(vector)
-        };
-    }
-    if regs.mode() != UserMode::Mode32 || regs.code_seg() != arch_abi::USER_CS {
-        return event;
-    }
-    let off = (arch_abi::landing::GP_RECORD_VA - arch_abi::landing::SCRATCH_VA) as usize;
-    let mut bytes = [0u8; arch_abi::landing::GP_RECORD_BYTES];
-    let scratch = machine.user_page(arch_abi::UserPage::new(arch_abi::landing::SCRATCH_VA).unwrap()).unwrap();
-    bytes.copy_from_slice(&scratch[off..off + arch_abi::landing::GP_RECORD_BYTES]);
-    let g = arch_abi::landing::GpRecord::from_bytes(&bytes);
-    regs.frame.rip = u64::from(g.eip);
-    regs.frame.cs = u64::from(g.cs);
-    regs.frame.rflags = u64::from(g.eflags);
-    regs.frame.rsp = u64::from(g.esp);
-    regs.frame.ss = u64::from(g.ss);
-    regs.ds = u64::from(g.ds);
-    regs.es = u64::from(g.es);
-    regs.fs = u64::from(g.fs);
-    regs.gs = u64::from(g.gs);
-    regs.rax = u64::from(g.eax);
-    regs.rbx = u64::from(g.ebx);
-    regs.rcx = u64::from(g.ecx);
-    regs.rdx = u64::from(g.edx);
-    regs.rsi = u64::from(g.esi);
-    regs.rdi = u64::from(g.edi);
-    regs.rbp = u64::from(g.ebp);
-    regs.int_num = u64::from(vector);
-    regs.err_code = u64::from(g.err);
-    regs.cr2 = u64::from(g.cr2);
-    if vector == 14 {
-        KernelEvent::PageFault { addr: regs.cr2 }
-    } else if vector == 13 && g.err == 0 {
-        KernelEvent::Fault
-    } else {
-        KernelEvent::Exception(vector)
     }
 }
 

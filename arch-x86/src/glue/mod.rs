@@ -7,7 +7,6 @@
 pub mod descriptors;
 pub(crate) mod entry;
 pub mod exec_profile;
-pub mod fixed_pages;
 pub mod frames;
 pub(crate) mod high_paging;
 pub mod mapping;

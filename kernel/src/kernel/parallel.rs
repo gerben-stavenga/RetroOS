@@ -139,7 +139,6 @@ fn run_linux<A: Core>(machine: &mut A, loan: &mut Loan<A>, slot: &Slot<A>) -> Ke
         let (event, supply) = machine.execute(&mut loan.regs, &arch_abi::IoPolicy::deny_all(), core::time::Duration::from_nanos(loan.deadline.saturating_sub(machine.now())));
         super::memory::replenish(machine, supply);
         let event = KernelEvent::from_arch(event, &loan.regs);
-        let event = super::gp_monitor::restore_unhandled(machine, &mut loan.regs, event);
         if matches!(event, KernelEvent::Irq) {
             super::irq_dispatch::drain_hardware_irqs();
         }

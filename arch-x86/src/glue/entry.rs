@@ -376,14 +376,12 @@ impl<E: paging::Entry> EntryHw for X86Entry<'_, E> {
         if let Some(va) = self.0.user_trap_config.vcpu_va {
             crate::glue::traps::load_user_vcpu_in(self.0, self.1, va)
         } else {
-            crate::fixed_pages::load_vcpu()
+            0
         }
     }
     fn store_vcpu(&mut self, bits: u32) {
         if let Some(va) = self.0.user_trap_config.vcpu_va {
             crate::glue::traps::store_user_vcpu_in(self.0, self.1, va, bits);
-        } else {
-            crate::fixed_pages::store_vcpu(bits);
         }
     }
     fn can_fault(&self) -> bool { self.0.supply.core.can_fault() }
@@ -410,7 +408,7 @@ impl<E: paging::Entry> EntryHw for X86Entry<'_, E> {
     }
 
     fn handle_kernel_trap(&mut self, regs: &mut Regs) {
-        isr_handler_ring1(regs);
+        isr_handler_ring1(self.0, self.1, regs);
     }
 
     fn bounce_to_kernel(&mut self, regs: &mut Regs) {

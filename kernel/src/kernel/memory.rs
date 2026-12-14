@@ -11,7 +11,7 @@ static SPARES: core::cell::RefCell<PageInput> = const { core::cell::RefCell::new
 /// pages (`elf::USER_STACK_TOP` reservation; arch fixed pages). Arch panics
 /// on a kernel mapping request naming its fixed pages, so every
 /// program-driven range must be checked against this first.
-pub const USER_MAP_END: u64 = arch_abi::landing::RESERVED_BASE;
+pub const USER_MAP_END: u64 = 0xBFFF_0000;
 const _: () = assert!(USER_MAP_END == super::elf::USER_STACK_TOP as u64);
 
 /// Whether pages `[vpage, vpage + count)` lie below [`USER_MAP_END`].

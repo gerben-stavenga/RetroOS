@@ -331,7 +331,7 @@ impl AddressSpace {
         let _paging = PagingGuard::lock();
         let cpu = &mut core.paging;
         crate::high_paging::swap(cpu, self);
-        crate::fixed_pages::clear_all_aliases_in(entries);
+        clear_high_user_alias_in(entries);
         let pml4_page = if E::is_pae() { entries[cpu.root_base() + 4].page() } else { 0 };
         crate::paging::swap_user_root_core(self.user_slots_mut::<E>(), entries);
         if E::is_pae() {
@@ -348,7 +348,7 @@ pub(crate) fn fork_current<E: Entry>(core: &mut crate::core_state::CoreState, en
     let _paging = PagingGuard::lock();
     crate::high_paging::fork(core, entries, child_root);
     crate::paging::fork_core(&mut core.paging, entries, &mut core.supply, &mut core.input, child_root.user_slots_mut::<E>(), &mut X86Hw);
-    crate::fixed_pages::clear_ipc_alias_in(entries);
+    clear_high_user_alias_in(entries);
 }
 
 pub(crate) fn handle_low_pf<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; NUM_PAGES], address: usize, error: u64, legacy: bool) -> bool {
@@ -366,8 +366,30 @@ pub(crate) fn cow_entry<E: Entry>(cpu: &mut CpuPaging, supply: &mut arch_abi::ba
 pub(crate) fn free_user_pages<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; NUM_PAGES]) {
     let _paging = PagingGuard::lock();
     crate::high_paging::clean(core, entries);
-    crate::fixed_pages::clear_all_aliases_in(entries);
+    clear_high_user_alias_in(entries);
     crate::paging::free_user_core(entries, &mut core.supply, &mut X86Hw);
+}
+
+/// Alias a high-64-bit user frame (`>= 512 GiB`) into this core's transient
+/// Ring-0 alias slot and return its 32-bit kernel virtual address.
+pub(crate) fn sync_high_user_alias_in<E: Entry>(entries: &mut [E], phys_frame: u64) -> usize {
+    let alias_va = crate::ring1::ipc_alias_va();
+    let vpage = alias_va / PAGE_SIZE;
+    let leaf = kernel_leaf::<E>(vpage, phys_frame * PAGE_SIZE as u64 | flags::PRESENT | flags::READ_WRITE);
+    let _ = write_kernel(entries, leaf);
+    crate::x86::invlpg(alias_va);
+    alias_va
+}
+
+/// Clear this core's transient high-64-bit user alias slot.
+pub(crate) fn clear_high_user_alias_in<E: Entry>(entries: &mut [E]) {
+    let alias_va = crate::ring1::ipc_alias_va();
+    let vpage = alias_va / PAGE_SIZE;
+    if !entries[vpage].present() {
+        return;
+    }
+    let _ = write_kernel(entries, kernel_leaf::<E>(vpage, 0));
+    crate::x86::invlpg(alias_va);
 }
 
 pub fn map_heap_page_boot(address: usize, frame: u64, table: u64) -> bool {

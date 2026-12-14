@@ -109,16 +109,6 @@ pub(crate) fn encode<E: Entry>(cpu: &paging::CpuPaging, page: UserPage, entry: P
     Ok(e)
 }
 
-pub(crate) fn prepare_tables<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES], index: usize) -> Result<(), MappingError> {
-    let zero = zero_frame(entries);
-    prepare_tables_core(entries, &mut core.supply, &mut core.input, &mut LiveHw { cpu: &mut core.paging, zero }, index)
-}
-
-pub(crate) fn replace_mapping_in<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES], index: usize, raw: u64) {
-    let zero = zero_frame(entries);
-    crate::mapping_core::replace_mapping_core(entries, &mut core.supply, &mut LiveHw { cpu: &mut core.paging, zero }, index, raw);
-}
-
 fn batch(
     page: UserPage,
     count: usize,
@@ -141,7 +131,6 @@ pub(crate) fn read_mappings<E: Entry>(core: &mut crate::core_state::CoreState, e
 }
 
 pub(crate) fn replace_mappings<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES], arguments: &mut Replace<'_>) {
-    arch_abi::landing::assert_not_fixed(arguments.page, arguments.entries.len());
     let _paging = paging::PagingGuard::lock();
     let zero = zero_frame(entries);
     let mut hw = LiveHw { cpu: &mut core.paging, zero };
@@ -153,7 +142,6 @@ pub(crate) fn replace_mappings<E: Entry>(core: &mut crate::core_state::CoreState
 }
 
 pub(crate) fn fill_mappings<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES], arguments: &mut Fill) {
-    arch_abi::landing::assert_not_fixed(arguments.page, arguments.count);
     let _paging = paging::PagingGuard::lock();
     let zero = zero_frame(entries);
     arguments.result = fill_core(entries, &mut core.supply, &mut core.input, &mut LiveHw { cpu: &mut core.paging, zero }, arguments.page, arguments.count, arguments.entry);
@@ -161,7 +149,6 @@ pub(crate) fn fill_mappings<E: Entry>(core: &mut crate::core_state::CoreState, e
 }
 
 pub(crate) fn edit_mappings<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES], arguments: &mut Edit) {
-    arch_abi::landing::assert_not_fixed(arguments.page, arguments.count);
     let _paging = paging::PagingGuard::lock();
     let zero = zero_frame(entries);
     let zero_frame_num = mapping_core::zero_mapping_with(zero).backing.frame();
@@ -181,8 +168,6 @@ pub(crate) fn read_mapping_run<E: Entry>(core: &mut crate::core_state::CoreState
 }
 
 pub(crate) fn rearrange_mappings<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES], args: &mut Rearrange) {
-    arch_abi::landing::assert_not_fixed(args.a, args.count);
-    arch_abi::landing::assert_not_fixed(args.b, args.count);
     let _paging = paging::PagingGuard::lock();
     let zero = zero_frame(entries);
     let mut m = X86Mappings { entries: entries.as_mut_slice(), supply: &mut core.supply, input: &mut core.input, hw: LiveHw { cpu: &mut core.paging, zero } };
@@ -227,13 +212,7 @@ pub(crate) fn resolve_user_page_in<E: Entry>(
             }
             _ => return Err(MappingError::InvalidAddress),
         };
-        return Ok(crate::fixed_pages::sync_high_user_alias_in(entries, frame));
-    }
-
-    if (arch_abi::landing::FIXED_FIRST..arch_abi::landing::FIXED_END).contains(&page.address())
-        && crate::fixed_pages::ensure_in(core, entries)
-    {
-        paging::flush_tlb_for(&mut core.paging, entries);
+        return Ok(paging::sync_high_user_alias_in(entries, frame));
     }
 
     let mut hw = LiveHw { cpu: &mut core.paging, zero };
@@ -283,11 +262,6 @@ pub(crate) fn resolve_user_page<E: Entry>(
 /// materialized tables; writes explicitly privatize tables and COW backing.
 pub(crate) fn resolve<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES], address: u64, write: bool) -> Option<u64> {
     let page = UserPage::new(address & !4095).ok()?;
-    if (arch_abi::landing::FIXED_FIRST..arch_abi::landing::FIXED_END).contains(&page.address())
-        && crate::fixed_pages::ensure_in(core, entries)
-    {
-        paging::flush_tlb_for(&mut core.paging, entries);
-    }
     let zero = zero_frame(entries);
     let mut hw = LiveHw { cpu: &mut core.paging, zero };
     let entry = read_low_page_core(entries, &hw, page).ok()?;

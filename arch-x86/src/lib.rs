@@ -28,7 +28,7 @@ mod glue;
 pub use boot::{boot_mem, init_bsp};
 pub use ring1::calls;
 pub use glue::{
-    descriptors as glue_descriptors, exec_profile, fixed_pages,
+    descriptors as glue_descriptors, exec_profile,
     mapping, memory, paging as glue_paging, traps, x86,
 };
 pub(crate) use glue::{entry, frames, high_paging};

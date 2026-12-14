@@ -51,6 +51,14 @@ pub struct UserTrapConfig {
 /// Stride in bytes between consecutive 32-bit `INT v` slots in `LANDING_CS`.
 pub const SOFTINT_SLOT_STRIDE: u32 = 8;
 
+/// Whether `INT v` from 32-bit protected-mode code gets a direct Ring-3 gate
+/// in IDT32 (`LANDING_CS : (v * 8)`). Vectors `0x09`, `0x0F`, `0x11`, `0x12`
+/// are BIOS interrupts to DOS whose CPU exceptions cannot occur.
+pub const fn is_user_softint_gate(v: u8) -> bool {
+    (v >= crate::USER_INT_VEC_START && v < crate::USER_INT_VEC_END)
+        || matches!(v, 0x09 | 0x0F | 0x11 | 0x12)
+}
+
 /// Hardware `VIF` / `VIP` bits carried in [`UserTrapConfig::vcpu_va`].
 pub const VCPU_BITS: u32 = crate::eflags::VIF_FLAG | crate::eflags::VIP_FLAG;
 

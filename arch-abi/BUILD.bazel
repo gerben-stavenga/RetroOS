@@ -2,7 +2,6 @@
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 load("//toolchain:host_transition.bzl", "host_platform_test")
 load("//toolchain:panic.bzl", "panic_strategy")
-load("@rules_nasm//nasm:defs.bzl", "nasm_library")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -19,20 +18,11 @@ exports_files([
     "src/backend/page_supply_core.rs",
 ])
 
-# The arch ring-3 trap code, embedded in the landing image (landing.rs).
-nasm_library(
-    name = "user_traps",
-    srcs = ["src/user_traps.asm"],
-    copts = ["-f", "bin"],
-)
-
 rust_library(
     name = "arch-abi",
     srcs = glob(["src/**/*.rs"]),
     crate_name = "arch_abi",
     edition = "2024",
-    compile_data = [":user_traps"],
-    rustc_env = {"ARCH_USER_TRAPS": "$(location :user_traps)"},
     deps = [
         "@crates__bytemuck-1.25.2//:bytemuck",
     ],

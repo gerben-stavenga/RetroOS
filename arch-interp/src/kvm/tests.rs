@@ -82,20 +82,14 @@ fn kvm_engine_proofs() {
     r.set_sp32(0x7000);
     r.set_flags32(eflags::VM_FLAG | eflags::VIF_FLAG | 2);
     set_regs(r);
-    let read_gp_record = |m: &crate::backend::Interp| {
-        let mut raw = [0u8; core::mem::size_of::<arch_abi::landing::GpRecord>()];
-        assert!(m.copy_from(u64::from(arch_abi::landing::GP_RECORD_VA), &mut raw, PageInput::new()).0.is_some());
-        arch_abi::landing::GpRecord::from_bytes(&raw)
-    };
     match run_to_event() {
-        KernelEvent::Syscall => {}
-        ev => panic!("VM86 int 0x31: expected SoftInt(3) at UNHANDLED_VA, got {ev:?}"),
+        KernelEvent::Exception(13) => {}
+        ev => panic!("VM86 int 0x31: expected Exception(13), got {ev:?}"),
     }
-    assert_eq!(u64::from(regs().ip32()), arch_abi::landing::UNHANDLED_VA + 1);
-    let g = read_gp_record(&mem);
-    assert_eq!(g.eax as u16, 0x1234, "mov ax retired before the INT");
-    assert_eq!(g.eip, 0x7C03, "IP stays on the INT");
-    assert!(g.eflags & eflags::VM_FLAG != 0, "still VM86 after the trap");
+    let r = regs();
+    assert_eq!(r.rax as u16, 0x1234, "mov ax retired before the INT");
+    assert_eq!(r.ip32(), 0x7C03, "IP stays on the INT");
+    assert!(r.flags32() & eflags::VM_FLAG != 0, "still VM86 after the trap");
 
     // Absolute one-shot alarms must preempt guest-only computation. An
     // interruption is supplied by the host timer, not a deadline pre-check.
@@ -604,12 +598,10 @@ fn espfix_proof(mem: &mut crate::Interp, code: u32, data: u32, stack: u32, long:
         let mut stepped = r;
         stepped.set_flag32(eflags::TF_FLAG);
         set_regs(stepped);
-        assert!(matches!(run_to_event(), KernelEvent::Syscall));
-        let mut raw = [0u8; core::mem::size_of::<arch_abi::landing::GpRecord>()];
-        assert!(mem.copy_from(u64::from(arch_abi::landing::GP_RECORD_VA), &mut raw, PageInput::new()).0.is_some());
-        let g = arch_abi::landing::GpRecord::from_bytes(&raw);
-        assert_eq!(u64::from(g.eip), r.frame.rip + 1, "TF starts at the first app instruction");
-        assert_eq!(u64::from(g.esp), r.frame.rsp - if narrow_code { 2 } else { 4 });
+        assert!(matches!(run_to_event(), KernelEvent::Exception(1)));
+        let g = regs();
+        assert_eq!(g.frame.rip, r.frame.rip + 1, "TF starts at the first app instruction");
+        assert_eq!(g.frame.rsp, r.frame.rsp - if narrow_code { 2 } else { 4 });
     }
     mem.load_ldt(&[]);
 }

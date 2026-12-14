@@ -48,8 +48,6 @@ pub(crate) mod flags {
     pub const USER: u64 = 1 << 2;
     pub const WRITE_THROUGH: u64 = 1 << 3;
     pub const CACHE_DISABLE: u64 = 1 << 4;
-    pub const ACCESSED: u64 = 1 << 5;
-    pub const DIRTY: u64 = 1 << 6;
     /// Leaf-PTE PAT bit (bit 7 in a 4 KB PTE). With PWT/PCD clear it selects
     /// PAT entry 4, which `enable_wc_pat` programs to Write-Combining.
     pub const WRITE_COMBINE: u64 = 1 << 7;

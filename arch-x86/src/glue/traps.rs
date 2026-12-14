@@ -8,7 +8,7 @@ use crate::x86;
 use arch_abi::{Regs, KernelEvent as KE};
 use crate::entry::{KernelCall, CallOutcome};
 use crate::trap::{
-    self, GuestTrapAction, IrqAckAction, PfRoute, Ring1TrapAction, TrapScratch,
+    self, GuestTrapAction, IrqAckAction, PfRoute, Ring1TrapAction,
 };
 pub use crate::trap::IrqController;
 
@@ -157,7 +157,6 @@ pub(crate) fn arch_dispatch<E: paging::Entry>(core: &mut crate::core_state::Core
                 regs.rcx = (extra >> 32) as u32 as u64;
                 return CallOutcome::Complete;
             }
-            crate::fixed_pages::ensure(core, entries);
             return CallOutcome::Execute;
         },
         arch_call::ACTIVATE => unsafe {
@@ -315,7 +314,7 @@ pub(crate) fn write_user_bytes_in<E: paging::Entry>(
             );
         }
         if page_va >= crate::high_paging::START {
-            crate::fixed_pages::clear_ipc_alias_in(entries);
+            paging::clear_high_user_alias_in(entries);
         }
         off += chunk;
     }
@@ -355,27 +354,27 @@ pub(crate) fn store_user_vcpu_in<E: paging::Entry>(
     unsafe { core::ptr::write_volatile((base + (vcpu_va as usize & 4095)) as *mut u32, val); }
 }
 
-/// Try to reflect a user exception directly to Ring 3 via `UserTrapConfig`.
-/// Returns `Some(Outcome)` if handled (either reflected to Ring 3 or escalated
-/// directly as `KernelEvent::Exception`), or `None` to fall back to legacy landing.
-fn try_reflect_user_exception<E: paging::Entry>(
+/// Reflect a user exception directly to Ring 3 via `UserTrapConfig`, or return
+/// `KernelEvent::Exception(vector)` directly to the kernel when unset, unmapped,
+/// or already executing on the handler's stack page.
+fn reflect_or_escalate_exception<E: paging::Entry>(
     core: &mut crate::core_state::CoreState,
     entries: &mut [E; paging::NUM_PAGES],
     regs: &mut Regs,
     vector: u8,
     error_code: u32,
     cr2: u64,
-) -> Option<Outcome> {
+) -> Outcome {
     match regs.mode() {
         arch_abi::UserMode::Mode64 => {
             regs.int_num = u64::from(vector);
             regs.err_code = u64::from(error_code);
             regs.cr2 = cr2;
             let Some((entry_rip, stack_page)) = core.user_trap_config.handler64 else {
-                return Some(Outcome::ReturnToKernel(KE::Exception(vector), 0));
+                return Outcome::ReturnToKernel(KE::Exception(vector), 0);
             };
             if arch_abi::trap_config::in_stack_page(regs.frame.rsp, stack_page) {
-                return Some(Outcome::ReturnToKernel(KE::Exception(vector), 0));
+                return Outcome::ReturnToKernel(KE::Exception(vector), 0);
             }
             let frame_va = stack_page
                 .wrapping_add(4096)
@@ -387,7 +386,7 @@ fn try_reflect_user_exception<E: paging::Entry>(
                 )
             };
             if !write_user_bytes_in(core, entries, frame_va, bytes) {
-                return Some(Outcome::ReturnToKernel(KE::Exception(vector), 0));
+                return Outcome::ReturnToKernel(KE::Exception(vector), 0);
             }
             regs.frame.cs = u64::from(arch_abi::USER_CS64);
             regs.frame.rip = entry_rip;
@@ -396,10 +395,15 @@ fn try_reflect_user_exception<E: paging::Entry>(
             regs.rdi = frame_va;
             regs.rsi = u64::from(vector);
             regs.frame.rflags &= !trap::CLEAR_EXC64_RFLAGS;
-            Some(Outcome::Resume)
+            Outcome::Resume
         }
         arch_abi::UserMode::Mode32 | arch_abi::UserMode::VM86 => {
-            let (entry_eip, stack_page) = core.user_trap_config.handler32?;
+            let Some((entry_eip, stack_page)) = core.user_trap_config.handler32 else {
+                regs.int_num = u64::from(vector);
+                regs.err_code = u64::from(error_code);
+                regs.cr2 = cr2;
+                return Outcome::ReturnToKernel(KE::Exception(vector), 0);
+            };
             let on_stack = !regs.is_vm86()
                 && (regs.frame.ss as u16) == arch_abi::USER_DS
                 && arch_abi::trap_config::in_stack_page(
@@ -410,7 +414,7 @@ fn try_reflect_user_exception<E: paging::Entry>(
                 regs.int_num = u64::from(vector);
                 regs.err_code = u64::from(error_code);
                 regs.cr2 = cr2;
-                return Some(Outcome::ReturnToKernel(KE::Exception(vector), 0));
+                return Outcome::ReturnToKernel(KE::Exception(vector), 0);
             }
             let frame = arch_abi::TrapFrame32::from_regs(regs, vector, error_code, cr2 as u32);
             let frame_va = stack_page
@@ -420,7 +424,7 @@ fn try_reflect_user_exception<E: paging::Entry>(
                 regs.int_num = u64::from(vector);
                 regs.err_code = u64::from(error_code);
                 regs.cr2 = cr2;
-                return Some(Outcome::ReturnToKernel(KE::Exception(vector), 0));
+                return Outcome::ReturnToKernel(KE::Exception(vector), 0);
             }
             let flat_ds = u64::from(arch_abi::USER_DS);
             regs.frame.cs = u64::from(arch_abi::USER_CS);
@@ -434,21 +438,23 @@ fn try_reflect_user_exception<E: paging::Entry>(
             regs.rax = u64::from(vector);
             regs.frame.rflags = (regs.frame.rflags & !trap::CLEAR_TRAP32_RFLAGS)
                 | u64::from(arch_abi::eflags::IF_FLAG | arch_abi::eflags::FIXED_ONE);
-            Some(Outcome::Resume)
+            Outcome::Resume
         }
     }
 }
 
 /// Reflect a 32-bit `INT v` directly to `LANDING_CS : (v * 8)` when `softint_base`
 /// is configured, pushing `[EIP, CS, EFLAGS]` onto the guest's `SS:ESP`/`SS:SP`.
-fn try_reflect_softint_via_landing_cs<E: paging::Entry>(
+fn reflect_softint_via_landing_cs<E: paging::Entry>(
     core: &mut crate::core_state::CoreState,
     entries: &mut [E; paging::NUM_PAGES],
     regs: &mut Regs,
     vector: u8,
     advance_ip: bool,
-) -> Option<Outcome> {
-    core.user_trap_config.softint_base?;
+) -> Outcome {
+    if core.user_trap_config.softint_base.is_none() {
+        return reflect_or_escalate_exception(core, entries, regs, 13, regs.err_code as u32, 0);
+    }
     let ret_eip = if advance_ip {
         regs.ip32().wrapping_add(2)
     } else {
@@ -469,9 +475,7 @@ fn try_reflect_softint_via_landing_cs<E: paging::Entry>(
     frame[8..12].copy_from_slice(&pushed_fl.to_le_bytes());
     let lin = u64::from(ss_base.wrapping_add(new_sp));
     if !write_user_bytes_in(core, entries, lin, &frame) {
-        regs.int_num = 14;
-        regs.cr2 = lin;
-        return Some(Outcome::ReturnToKernel(KE::Exception(14), 0));
+        return reflect_or_escalate_exception(core, entries, regs, 14, 0, lin);
     }
     if is_32 {
         regs.frame.rsp = u64::from(new_sp);
@@ -481,23 +485,13 @@ fn try_reflect_softint_via_landing_cs<E: paging::Entry>(
     regs.frame.rflags &= !trap::CLEAR_SOFTINT_RFLAGS;
     regs.frame.cs = u64::from(arch_abi::LANDING_CS);
     regs.frame.rip = u64::from(vector) * u64::from(arch_abi::trap_config::SOFTINT_SLOT_STRIDE);
-    Some(Outcome::Resume)
-}
-
-fn reflect_softint(regs: &mut Regs, vector: u8, advance_ip: bool) {
-    if advance_ip {
-        regs.set_ip32(regs.ip32().wrapping_add(2));
-    }
-    let pushed = crate::descriptors::sanitize_ring3_rflags_core(regs.frame.rflags, false) as u32;
-    let record = arch_abi::landing::reflect_record(vector, regs.code_seg(), regs.ip32(), pushed);
-    crate::fixed_pages::write_scratch(&record);
-    trap::reflect_softint_frame(regs);
+    Outcome::Resume
 }
 
 /// Dispatch a guest trap over canonical registers via the single-step pure
 /// router [`trap::route_guest_trap`].
 pub(crate) fn guest_trap<E: paging::Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES], regs: &mut Regs) -> Outcome {
-    match trap::route_guest_trap(regs.int_num, regs.mode(), regs.err_code, regs.frame.rflags, trap::flat_code(regs)) {
+    match trap::route_guest_trap(regs.int_num, regs.mode(), regs.err_code, regs.frame.rflags) {
         GuestTrapAction::HardwareIrq(v) => {
             ack_and_queue_irq(v);
             Outcome::ReturnToKernel(KE::Irq, 0)
@@ -513,40 +507,19 @@ pub(crate) fn guest_trap<E: paging::Entry>(core: &mut crate::core_state::CoreSta
             if try_reflect_user_pf(core, entries, regs, addr) {
                 return Outcome::Resume;
             }
-            if let Some(out) = try_reflect_user_exception(core, entries, regs, 14, regs.err_code as u32, addr) {
-                return out;
-            }
-            regs.cr2 = addr;
-            let target = trap::classify_user_exception_target(regs.mode(), 14, trap::flat_code(regs));
-            trap::apply_user_exception(&mut X86Scratch, regs, target, 14, regs.err_code as u32);
-            Outcome::Resume
+            reflect_or_escalate_exception(core, entries, regs, 14, regs.err_code as u32, addr)
         }
         GuestTrapAction::ToggleVm86 => {
             let base = if regs.is_vm86() { 0 } else { crate::glue::descriptors::seg_base(regs.code_seg()) };
             if !trap::try_toggle_vm86(regs, base) {
-                if let Some(out) = try_reflect_softint_via_landing_cs(core, entries, regs, arch_abi::TOGGLE_VM86_VECTOR, false) {
-                    return out;
-                }
-                reflect_softint(regs, arch_abi::TOGGLE_VM86_VECTOR, false);
+                return reflect_softint_via_landing_cs(core, entries, regs, arch_abi::TOGGLE_VM86_VECTOR, false);
             }
             Outcome::Resume
         }
         GuestTrapAction::ReflectSoftInt(v, advance_ip) => {
-            if let Some(out) = try_reflect_softint_via_landing_cs(core, entries, regs, v, advance_ip) {
-                return out;
-            }
-            reflect_softint(regs, v, advance_ip);
-            Outcome::Resume
+            reflect_softint_via_landing_cs(core, entries, regs, v, advance_ip)
         }
-        GuestTrapAction::ReflectGp => {
-            if let Some(out) = try_reflect_user_exception(core, entries, regs, 13, 0, 0) {
-                return out;
-            }
-            X86Scratch.write_gp_record(regs);
-            trap::reflect_to_user_trap(regs, arch_abi::landing::GP_HANDLER_VA);
-            Outcome::Resume
-        }
-        GuestTrapAction::ReflectException(target, v) => {
+        GuestTrapAction::ReflectException(v) => {
             let detail = if v == 1 {
                 let dr6 = unsafe { x86::read_dr6() };
                 unsafe { x86::write_dr6(0); }
@@ -554,22 +527,22 @@ pub(crate) fn guest_trap<E: paging::Entry>(core: &mut crate::core_state::CoreSta
             } else {
                 regs.err_code as u32
             };
-            if let Some(out) = try_reflect_user_exception(core, entries, regs, v, detail, 0) {
-                return out;
-            }
-            trap::apply_user_exception(&mut X86Scratch, regs, target, v, detail);
-            Outcome::Resume
+            reflect_or_escalate_exception(core, entries, regs, v, detail, 0)
         }
         GuestTrapAction::Impossible => panic_with_regs("trap vector entry.asm never produces", regs),
     }
 }
 
 /// Ring-1 (kernel) trap dispatch via [`trap::route_ring1_trap`].
-pub(crate) fn isr_handler_ring1(regs: &mut Regs) {
+pub(crate) fn isr_handler_ring1<E: paging::Entry>(
+    core: &mut crate::core_state::CoreState,
+    entries: &mut [E; paging::NUM_PAGES],
+    regs: &mut Regs,
+) {
     match trap::route_ring1_trap(regs.int_num, regs.frame.ss as u16, crate::glue::descriptors::ESPFIX_SS) {
         Ring1TrapAction::EspfixGuestFault(v) => {
-            let core = crate::current_core_id() as usize;
-            let slot = unsafe { crate::entry::ESPFIX.get().cast::<[u32; 6]>().add(core).read() };
+            let core_id = crate::current_core_id() as usize;
+            let slot = unsafe { crate::entry::ESPFIX.get().cast::<[u32; 6]>().add(core_id).read() };
             lib::compact_println!(
                 "[espfix] guest iret fault vec={} err={:#x} target={:04x}:{:#x} ss:sp={:04x}:{:#x} fl={:#x}",
                 v, regs.err_code, slot[2] as u16, slot[1], slot[5] as u16, slot[4], slot[3],
@@ -579,8 +552,9 @@ pub(crate) fn isr_handler_ring1(regs: &mut Regs) {
             regs.frame.rflags = u64::from(slot[3]);
             regs.frame.rsp = u64::from(slot[4]);
             regs.frame.ss = u64::from(slot[5]);
-            let target = trap::classify_user_exception_target(regs.mode(), v, trap::flat_code(regs));
-            trap::apply_user_exception(&mut X86Scratch, regs, target, v, regs.err_code as u32);
+            if let Outcome::ReturnToKernel(ev, extra) = reflect_or_escalate_exception(core, entries, regs, v, regs.err_code as u32, 0) {
+                return_to_kernel(core, regs, ev, extra);
+            }
         }
         Ring1TrapAction::Debug => panic_with_regs("Unexpected debug exception in kernel", regs),
         Ring1TrapAction::HardwareIrq(v) => ack_and_queue_irq(v),
@@ -624,9 +598,11 @@ fn try_reflect_user_pf<E: paging::Entry>(core: &mut crate::core_state::CoreState
     let Some((entry_eip, ctx_va, stack_top, range_start, range_end, _)) = core.user_pf_handler else {
         return false;
     };
+    let is_flat = !regs.is_vm86()
+        && matches!(regs.code_seg(), arch_abi::USER_CS | arch_abi::USER_INT_SEL | arch_abi::LANDING_CS);
     if !trap::should_reflect_user_pf(
         regs.mode(),
-        trap::flat_code(regs),
+        is_flat,
         regs.frame.rflags,
         addr,
         range_start,
@@ -649,51 +625,6 @@ fn try_reflect_user_pf<E: paging::Entry>(core: &mut crate::core_state::CoreState
     }
     trap::reflect_user_pf_frame(regs, entry_eip, stack_top);
     true
-}
-
-struct X86Scratch;
-
-impl TrapScratch for X86Scratch {
-    fn write_fault64_record(&mut self, regs: &Regs) {
-        let bytes = unsafe {
-            core::slice::from_raw_parts(
-                (regs as *const Regs).cast::<u8>(),
-                core::mem::size_of::<Regs>(),
-            )
-        };
-        crate::fixed_pages::write_scratch_at(
-            (arch_abi::landing::FAULT64_RECORD_VA - arch_abi::landing::SCRATCH_VA) as usize,
-            bytes,
-        );
-    }
-
-    fn write_gp_record(&mut self, regs: &Regs) {
-        use arch_abi::landing::{self, GpRecord};
-        let record = GpRecord {
-            eip: regs.ip32(),
-            cs: u32::from(regs.code_seg()),
-            eflags: regs.flags32(),
-            esp: regs.sp32(),
-            ss: u32::from(regs.stack_seg()),
-            ds: regs.ds as u32,
-            es: regs.es as u32,
-            fs: regs.fs as u32,
-            gs: regs.gs as u32,
-            eax: regs.rax as u32,
-            ebx: regs.rbx as u32,
-            ecx: regs.rcx as u32,
-            edx: regs.rdx as u32,
-            esi: regs.rsi as u32,
-            edi: regs.rdi as u32,
-            ebp: regs.rbp as u32,
-            err: regs.err_code as u32,
-            cr2: regs.cr2 as u32,
-        };
-        crate::fixed_pages::write_scratch_at(
-            (landing::GP_RECORD_VA - landing::SCRATCH_VA) as usize,
-            &record.to_bytes(),
-        );
-    }
 }
 
 // =============================================================================

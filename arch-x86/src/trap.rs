@@ -9,7 +9,7 @@
 
 #![forbid(unsafe_code)]
 
-use arch_abi::{Regs, UserMode, eflags, landing};
+use arch_abi::{Regs, UserMode, eflags};
 
 /// `#DB`.
 pub const VEC_DEBUG: u64 = 1;
@@ -80,36 +80,6 @@ pub fn is_allowed_ring1_msr(msr: u32) -> bool {
     (msr >= 0x800 && msr <= 0x83F) || msr == 0x6E0
 }
 
-/// Where `user_exception` routes a guest exception.
-#[derive(Copy, Clone, PartialEq, Eq)]
-pub enum ExceptionTarget {
-    /// 64-bit guest: `UNHANDLED_VA` in 64-bit mode (`USER_CS64`).
-    Unhandled64,
-    /// 32-bit/VM86 client (or `#DB` in Mode32): `EXC_DISPATCH_VA` in flat 32-bit mode.
-    ExcDispatch32,
-    /// 32-bit flat runtime (non-`#DB`): `UNHANDLED_VA` in flat 32-bit mode.
-    Unhandled32,
-}
-
-/// Decide the landing target for a guest exception in `traps::user_exception`.
-pub fn classify_user_exception_target(
-    mode: UserMode,
-    vector: u8,
-    is_flat_code: bool,
-) -> ExceptionTarget {
-    match mode {
-        UserMode::Mode64 => ExceptionTarget::Unhandled64,
-        UserMode::VM86 => ExceptionTarget::ExcDispatch32,
-        UserMode::Mode32 => {
-            if vector == 1 || !is_flat_code {
-                ExceptionTarget::ExcDispatch32
-            } else {
-                ExceptionTarget::Unhandled32
-            }
-        }
-    }
-}
-
 /// EFLAGS bits cleared on 32-bit trap reflection (`TF | DF | NT | RF | AC | VM`).
 pub const CLEAR_TRAP32_RFLAGS: u64 = (eflags::TF_FLAG
     | eflags::DF_FLAG
@@ -132,81 +102,6 @@ pub const CLEAR_USER_PF_RFLAGS: u64 = (eflags::VM_FLAG
     | eflags::TF_FLAG
     | eflags::RF_FLAG
     | eflags::NT_FLAG) as u64;
-
-/// True iff `regs` is executing in flat 32-bit user code (`USER_CS` or `USER_INT_SEL`,
-/// neither VM86 nor 64-bit). Traps here are never a personality client's.
-pub fn flat_code(regs: &Regs) -> bool {
-    if (regs.frame.rflags & (eflags::VM_FLAG as u64)) != 0 {
-        return false;
-    }
-    let cs = regs.frame.cs as u16;
-    if cs == arch_abi::USER_CS64 {
-        return false;
-    }
-    cs == arch_abi::USER_CS || cs == arch_abi::USER_INT_SEL
-}
-
-/// Hardware scratch-page write callbacks for [`apply_user_exception`].
-pub trait TrapScratch {
-    fn write_fault64_record(&mut self, regs: &Regs);
-    fn write_gp_record(&mut self, regs: &Regs);
-}
-
-/// Rewrite `regs` to resume Ring 3 at `entry` (an arch trap handler in the landing
-/// page) on the arch stack with flat Ring-3 segments and sanitized 32-bit `rflags`.
-pub fn reflect_to_user_trap(regs: &mut Regs, entry: u64) {
-    let flat = arch_abi::USER_DS as u64;
-    regs.frame.cs = arch_abi::USER_CS as u64;
-    regs.frame.rip = entry;
-    regs.frame.ss = flat;
-    regs.frame.rsp = landing::ARCH_STACK_TOP;
-    regs.ds = flat;
-    regs.es = flat;
-    regs.fs = flat;
-    regs.gs = flat;
-    regs.frame.rflags = regs.frame.rflags & (!CLEAR_TRAP32_RFLAGS & 0xFFFF_FFFF);
-}
-
-/// Apply a guest exception to `regs`, writing the appropriate scratch record via
-/// `hw` and redirecting execution to `UNHANDLED_VA` or `EXC_DISPATCH_VA`.
-pub fn apply_user_exception<H: TrapScratch>(
-    hw: &mut H,
-    regs: &mut Regs,
-    target: ExceptionTarget,
-    vector: u8,
-    detail: u32,
-) {
-    match target {
-        ExceptionTarget::Unhandled64 => {
-            regs.int_num = vector as u64;
-            regs.err_code = detail as u64;
-            hw.write_fault64_record(regs);
-            regs.frame.cs = arch_abi::USER_CS64 as u64;
-            regs.frame.rip = landing::UNHANDLED_VA;
-            regs.frame.rflags = regs.frame.rflags & !CLEAR_EXC64_RFLAGS;
-            regs.rax = vector as u64;
-        }
-        ExceptionTarget::ExcDispatch32 => {
-            regs.err_code = detail as u64;
-            hw.write_gp_record(regs);
-            reflect_to_user_trap(regs, landing::EXC_DISPATCH_VA);
-            regs.rax = vector as u64;
-        }
-        ExceptionTarget::Unhandled32 => {
-            regs.err_code = detail as u64;
-            hw.write_gp_record(regs);
-            reflect_to_user_trap(regs, landing::UNHANDLED_VA);
-            regs.rax = vector as u64;
-        }
-    }
-}
-
-/// Rewrite `regs` to enter the Ring-3 soft-interrupt reflection stub (`REFLECT_VA`).
-pub fn reflect_softint_frame(regs: &mut Regs) {
-    regs.frame.rflags = regs.frame.rflags & !CLEAR_SOFTINT_RFLAGS;
-    regs.frame.cs = arch_abi::USER_CS as u64;
-    regs.frame.rip = landing::REFLECT_VA;
-}
 
 /// Rewrite `regs` to enter a registered Ring-3 `USER_PF_HANDLER` with flat segments.
 pub fn reflect_user_pf_frame(regs: &mut Regs, entry_eip: u32, stack_top: u32) {
@@ -252,8 +147,7 @@ pub const MSI_VECTOR_BASE: u8 = 0xF0;
 pub const PIC_MASTER_CMD: u16 = 0x20;
 pub const PIC_SLAVE_CMD: u16 = 0xA0;
 
-/// Direct action returned by [`route_guest_trap`], collapsing `classify`,
-/// `gp_route`, and `classify_user_exception_target` into one pure decision.
+/// Direct action returned by [`route_guest_trap`].
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub enum GuestTrapAction {
     /// Hardware IRQ vector `0xE0..=0xFE`: ACK controller, queue bit, return `KernelEvent::Irq`.
@@ -266,12 +160,10 @@ pub enum GuestTrapAction {
     PageFault,
     /// `TOGGLE_VM86` (`0xDF`): try PM16 → VM86 toggle, else reflect `0xDF`.
     ToggleVm86,
-    /// Reflect a soft interrupt to Ring 3 (`advance_ip = true` for `#GP` `CD ib`, `false` for IDT64).
+    /// Reflect a 32-bit soft interrupt to `LANDING_CS : (v * 8)` (`advance_ip = true` for `#GP` `CD ib`, `false` for IDT64).
     ReflectSoftInt(u8, bool),
-    /// Reflect a non-flat 32-bit/VM86 `#GP` to `GP_HANDLER_VA`.
-    ReflectGp,
-    /// Reflect an exception to Ring 3 (`target`, `vector`).
-    ReflectException(ExceptionTarget, u8),
+    /// Reflect a CPU exception to registered Ring-3 handler, or return `KernelEvent::Exception(v)`.
+    ReflectException(u8),
     /// Vector `entry.asm` never produces.
     Impossible,
 }
@@ -282,7 +174,6 @@ pub fn route_guest_trap(
     mode: UserMode,
     err_code: u64,
     rflags: u64,
-    flat_code: bool,
 ) -> GuestTrapAction {
     let vif_vip = (eflags::VIF_FLAG | eflags::VIP_FLAG) as u64;
     if is_hw_irq(vector) {
@@ -290,7 +181,7 @@ pub fn route_guest_trap(
     }
     if vector == VEC_GP {
         if is_mode64(mode) {
-            return GuestTrapAction::ReflectException(ExceptionTarget::Unhandled64, 13);
+            return GuestTrapAction::ReflectException(13);
         }
         if err_code & (ERR_IDT | ERR_EXT) == ERR_IDT {
             return GuestTrapAction::ReflectSoftInt(((err_code >> 3) & 0xFF) as u8, true);
@@ -298,11 +189,7 @@ pub fn route_guest_trap(
         if (rflags & vif_vip) == vif_vip {
             return GuestTrapAction::ReturnIrq;
         }
-        if err_code == 0 && !flat_code {
-            return GuestTrapAction::ReflectGp;
-        }
-        let target = classify_user_exception_target(mode, 13, flat_code);
-        return GuestTrapAction::ReflectException(target, 13);
+        return GuestTrapAction::ReflectException(13);
     }
     if vector == VEC_PF {
         return GuestTrapAction::PageFault;
@@ -314,9 +201,7 @@ pub fn route_guest_trap(
         return GuestTrapAction::Syscall;
     }
     if vector <= LAST_EXCEPTION {
-        let v = vector as u8;
-        let target = classify_user_exception_target(mode, v, flat_code);
-        return GuestTrapAction::ReflectException(target, v);
+        return GuestTrapAction::ReflectException(vector as u8);
     }
     if vector >= (arch_abi::USER_INT_VEC_START as u64)
         && vector < (arch_abi::USER_INT_VEC_END as u64)
@@ -325,9 +210,7 @@ pub fn route_guest_trap(
         return GuestTrapAction::ReflectSoftInt(vector as u8, false);
     }
     if vector <= LAST_IDT_VECTOR {
-        let v = vector as u8;
-        let target = classify_user_exception_target(mode, v, flat_code);
-        return GuestTrapAction::ReflectException(target, v);
+        return GuestTrapAction::ReflectException(vector as u8);
     }
     GuestTrapAction::Impossible
 }

@@ -398,11 +398,8 @@ thread_local! {
 }
 // The first core's reserved zero page stays resident across address-space migration.
 static ZERO_FRAME: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-/// Fixed supervisor storage: directory, SYS table, zero, SYS pages, long twin
-/// and the two global landing frames (`fixed_pages`).
-pub const PAGING_PAGES: usize = LANDING_STORAGE + arch_abi::landing::LANDING_PAGES + 2;
-/// Offset of the landing frames in the paging storage.
-pub(crate) const LANDING_STORAGE: usize = 28 + 2054;
+/// Fixed supervisor storage: directory, SYS table, zero, SYS pages, long twin.
+pub const PAGING_PAGES: usize = 28 + 2054;
 
 /// Storage is caller-owned, contiguous, zeroed and resident for this CPU's life.
 pub unsafe fn initialize(storage: u64) {
@@ -417,7 +414,6 @@ pub unsafe fn initialize(storage: u64) {
             (((storage + 3 + i as u64) as u32) << 12) | PRESENT | WRITABLE);
     }
     crate::sysdesc::initialize(storage + 3);
-    crate::fixed_pages::initialize(storage + LANDING_STORAGE as u64);
 }
 pub fn active_pd() -> u64 {
     STORAGE.with(|s| { assert_ne!(s.get(), u64::MAX, "paging not initialized"); s.get() })

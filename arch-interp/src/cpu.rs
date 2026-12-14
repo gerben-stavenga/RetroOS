@@ -122,8 +122,6 @@ fn store_vcpu(bits: u32) {
     if let Some(va) = USER_TRAP_CONFIG.with(|c| c.get().vcpu_va) {
         let masked = bits & arch_abi::trap_config::VCPU_BITS;
         let _ = write_guest_bytes_32(va, &masked.to_le_bytes());
-    } else {
-        crate::fixed_pages::store_vcpu(bits);
     }
 }
 
@@ -534,8 +532,6 @@ pub fn fx_switch(fx: &mut crate::machine::FxState) {
 #[allow(clippy::deref_addrof)]
 pub fn execute(max_time: core::time::Duration) -> KernelEvent {
     if max_time.is_zero() { return KernelEvent::Irq; }
-    // The arch fixed pages; installing them may first need a reserve refill.
-    if !crate::fixed_pages::ensure() { return KernelEvent::Irq; }
     let deadline = crate::machine::now().saturating_add(max_time.as_nanos().min(u64::MAX as u128) as u64);
     let input_sequence = crate::machine::input_sequence();
     io_with(|uc| loop {
@@ -704,20 +700,8 @@ pub fn execute(max_time: core::time::Duration) -> KernelEvent {
                 vcpu.int_num = 13;
                 vcpu.err_code = 0;
                 const VIF_VIP: u32 = eflags::VIF_FLAG | eflags::VIP_FLAG;
-                let flat = mode == UserMode::Mode32
-                    && matches!(vcpu.code_seg(), arch_abi::USER_CS | arch_abi::USER_INT_SEL);
                 if vcpu.flags32() & VIF_VIP == VIF_VIP {
                     return KernelEvent::Irq;
-                }
-                if USER_TRAP_CONFIG.with(|c| c.get().handler32.is_some()) {
-                    if let Some(ev) = user_exception(&mut vcpu.regs, 13, 0) {
-                        return ev;
-                    }
-                    continue;
-                }
-                if !flat {
-                    reflect_to_user_trap(&mut vcpu.regs, arch_abi::landing::GP_HANDLER_VA);
-                    continue;
                 }
                 if let Some(ev) = user_exception(&mut vcpu.regs, 13, 0) {
                     return ev;
@@ -991,7 +975,7 @@ fn load_vcpu(vcpu: &mut crate::vcpu::Vcpu) {
             }
             if ok { u64::from(u32::from_le_bytes(raw) & arch_abi::trap_config::VCPU_BITS) } else { 0 }
         } else {
-            u64::from(crate::fixed_pages::load_vcpu())
+            0
         };
         vcpu.frame.rflags = (vcpu.frame.rflags & !u64::from(eflags::VIF_FLAG | eflags::VIP_FLAG)) | bits;
     }
@@ -1006,107 +990,52 @@ fn user_exception(regs: &mut Regs, vector: u8, detail: u32) -> Option<KernelEven
         regs.err_code = u64::from(detail);
         return Some(KernelEvent::Exception(vector));
     }
-    if let Some((entry_eip, stack_page)) = cfg.handler32 {
-        let on_stack = !regs.is_vm86()
-            && regs.stack_seg() == arch_abi::USER_DS
-            && arch_abi::trap_config::in_stack_page(u64::from(regs.sp32()), u64::from(stack_page));
-        if on_stack {
-            regs.int_num = u64::from(vector);
-            regs.err_code = u64::from(detail);
-            return Some(KernelEvent::Exception(vector));
-        }
-        let frame = arch_abi::TrapFrame32::from_regs(regs, vector, detail, regs.cr2 as u32);
-        let frame_va = stack_page
-            .wrapping_add(4096)
-            .wrapping_sub(arch_abi::trap_config::TRAP_FRAME32_STACK_SIZE);
-        if !write_guest_bytes_32(frame_va, &frame.to_bytes()) {
-            regs.int_num = u64::from(vector);
-            regs.err_code = u64::from(detail);
-            return Some(KernelEvent::Exception(vector));
-        }
-        const CLEAR: u64 = (eflags::TF_FLAG | eflags::DF_FLAG | eflags::NT_FLAG | eflags::RF_FLAG
-            | eflags::AC_FLAG | eflags::VM_FLAG) as u64;
-        let flat = u64::from(arch_abi::USER_DS);
-        regs.frame.cs = u64::from(arch_abi::USER_CS);
-        regs.frame.rip = u64::from(entry_eip);
-        regs.frame.ss = flat;
-        regs.frame.rsp = u64::from(frame_va);
-        regs.ds = flat;
-        regs.es = flat;
-        regs.fs = flat;
-        regs.gs = flat;
-        regs.rax = u64::from(vector);
-        regs.frame.rflags = (regs.frame.rflags & !CLEAR)
-            | u64::from(eflags::IF_FLAG | eflags::FIXED_ONE);
-        return None;
+    let Some((entry_eip, stack_page)) = cfg.handler32 else {
+        regs.int_num = u64::from(vector);
+        regs.err_code = u64::from(detail);
+        return Some(KernelEvent::Exception(vector));
+    };
+    let on_stack = !regs.is_vm86()
+        && regs.stack_seg() == arch_abi::USER_DS
+        && arch_abi::trap_config::in_stack_page(u64::from(regs.sp32()), u64::from(stack_page));
+    if on_stack {
+        regs.int_num = u64::from(vector);
+        regs.err_code = u64::from(detail);
+        return Some(KernelEvent::Exception(vector));
     }
-    let flat = regs.mode() == UserMode::Mode32
-        && matches!(regs.code_seg(), arch_abi::USER_CS | arch_abi::USER_INT_SEL);
-    let client = match regs.mode() {
-        UserMode::VM86 => true,
-        UserMode::Mode32 => vector == 1 || !flat,
-        UserMode::Mode64 => unreachable!(),
-    };
-    regs.err_code = u64::from(detail);
-    let entry = if client {
-        arch_abi::landing::EXC_DISPATCH_VA
-    } else {
-        arch_abi::landing::UNHANDLED_VA
-    };
-    reflect_to_user_trap(regs, entry);
-    regs.rax = u64::from(vector);
-    None
-}
-
-/// Metal's `traps::reflect_to_user_trap`: the client state goes to the
-/// scratch record; ring 3 continues at `entry` in flat segments on the arch
-/// stack, TF/DF/NT/RF/AC/VM clear.
-fn reflect_to_user_trap(regs: &mut Regs, entry: u64) {
-    use arch_abi::landing::{self, GpRecord};
-    let record = GpRecord {
-        eip: regs.ip32(),
-        cs: u32::from(regs.code_seg()),
-        eflags: regs.flags32(),
-        esp: regs.sp32(),
-        ss: u32::from(regs.stack_seg()),
-        ds: regs.ds as u32,
-        es: regs.es as u32,
-        fs: regs.fs as u32,
-        gs: regs.gs as u32,
-        eax: regs.rax as u32,
-        ebx: regs.rbx as u32,
-        ecx: regs.rcx as u32,
-        edx: regs.rdx as u32,
-        esi: regs.rsi as u32,
-        edi: regs.rdi as u32,
-        ebp: regs.rbp as u32,
-        err: regs.err_code as u32,
-        cr2: regs.cr2 as u32,
-    };
-    crate::fixed_pages::write_scratch_at(
-        (landing::GP_RECORD_VA - landing::SCRATCH_VA) as usize,
-        &record.to_bytes(),
-    );
+    let frame = arch_abi::TrapFrame32::from_regs(regs, vector, detail, regs.cr2 as u32);
+    let frame_va = stack_page
+        .wrapping_add(4096)
+        .wrapping_sub(arch_abi::trap_config::TRAP_FRAME32_STACK_SIZE);
+    if !write_guest_bytes_32(frame_va, &frame.to_bytes()) {
+        regs.int_num = u64::from(vector);
+        regs.err_code = u64::from(detail);
+        return Some(KernelEvent::Exception(vector));
+    }
     const CLEAR: u64 = (eflags::TF_FLAG | eflags::DF_FLAG | eflags::NT_FLAG | eflags::RF_FLAG
         | eflags::AC_FLAG | eflags::VM_FLAG) as u64;
     let flat = u64::from(arch_abi::USER_DS);
     regs.frame.cs = u64::from(arch_abi::USER_CS);
-    regs.frame.rip = entry;
+    regs.frame.rip = u64::from(entry_eip);
     regs.frame.ss = flat;
-    regs.frame.rsp = landing::ARCH_STACK_TOP;
+    regs.frame.rsp = u64::from(frame_va);
     regs.ds = flat;
     regs.es = flat;
     regs.fs = flat;
     regs.gs = flat;
-    regs.frame.rflags &= !CLEAR & 0xFFFF_FFFF;
+    regs.rax = u64::from(vector);
+    regs.frame.rflags = (regs.frame.rflags & !CLEAR)
+        | u64::from(eflags::IF_FLAG | eflags::FIXED_ONE);
+    None
 }
 
-/// The personality's resume gate: enter the target in its resume record.
-/// `INT v` through its ring-3 trap gate, as the metal IDT delivers it: push a
-/// 32-bit `EIP, CS, EFLAGS` frame (the flags the CPU ran with) on `SS:ESP`,
-/// clear TF/NT/RF, and continue at the landing slot `USER_CS:slot32_va(v)`.
-/// `false` when the push faults; nothing has changed then.
+/// Deliver `INT v` directly to `LANDING_CS : (v * 8)` when `softint_base` is
+/// configured: push `[EIP, CS, EFLAGS]` on `SS:ESP`/`SS:SP`, clear TF/NT/RF.
+/// Returns `false` when unset or when the push faults.
 fn deliver_user_gate(r: &mut Regs, v: u8) -> bool {
+    if USER_TRAP_CONFIG.with(|c| c.get().softint_base.is_none()) {
+        return false;
+    }
     let ss = r.stack_seg();
     let base = crate::desc::seg_base(ss);
     let stack_32 = crate::desc::seg_is_32(ss);
@@ -1129,13 +1058,8 @@ fn deliver_user_gate(r: &mut Regs, v: u8) -> bool {
     for (p, b) in dst.iter().zip(frame) { unsafe { p.write_volatile(b); } }
     crate::engine::invalidate_code_range(base.wrapping_add(offset), 12);
     r.set_sp32(sp);
-    if USER_TRAP_CONFIG.with(|c| c.get().softint_base.is_some()) {
-        r.set_cs32(u32::from(arch_abi::LANDING_CS));
-        r.set_ip32(u32::from(v) * arch_abi::trap_config::SOFTINT_SLOT_STRIDE);
-    } else {
-        r.set_cs32(u32::from(arch_abi::USER_CS));
-        r.set_ip32(arch_abi::landing::slot_va(v) as u32);
-    }
+    r.set_cs32(u32::from(arch_abi::LANDING_CS));
+    r.set_ip32(u32::from(v) * arch_abi::trap_config::SOFTINT_SLOT_STRIDE);
     r.frame.rflags &= !u64::from(eflags::TF_FLAG | eflags::NT_FLAG | eflags::RF_FLAG);
     true
 }
@@ -1368,8 +1292,8 @@ mod execution_tests {
     }
 
     #[test]
-    fn ring3_gate_delivers_through_landing_slot_and_table() {
-        use arch_abi::landing;
+    fn ring3_gate_delivers_through_landing_cs() {
+        use arch_abi::{UserTrapConfig, X86};
         crate::phys::init_test_ram();
         let mut machine = crate::backend::Interp::local();
         let ldt = [0,
@@ -1377,11 +1301,13 @@ mod execution_tests {
             crate::sysdesc::gdt_desc(0, 0xfffff, 0xf2, 0xc)];
         crate::desc::load_ldt(&ldt);
         crate::phys::refill_test_reserve();
-        assert!(crate::fixed_pages::ensure());
-        // INT 31h, then a handler (ud2) installed in this space's table.
+        // INT 31h, landing table at 0x9000 with ud2 at slot 0x31 (0x9000 + 0x31 * 8).
         machine.copy_to(0x8000, &[0xcd, 0x31], crate::test_memory::input(5));
-        machine.copy_to(0x8100, &[0x0f, 0x0b], crate::test_memory::input(5));
-        machine.copy_to(landing::entry_va(landing::int_entry(0x31)), &0x8100u32.to_le_bytes(), crate::test_memory::input(5));
+        machine.copy_to(0x9000 + 0x31 * 8, &[0x0f, 0x0b], crate::test_memory::input(5));
+        machine.set_user_trap_config(UserTrapConfig {
+            softint_base: Some(0x9000),
+            ..Default::default()
+        });
         crate::phys::refill_test_reserve();
         let mut regs = Regs::empty();
         regs.set_cs32(0x0f);
@@ -1392,19 +1318,16 @@ mod execution_tests {
         regs.set_flags32(eflags::VIF_FLAG | 2);
         let io = arch_abi::IoPolicy::deny_all();
         let event = machine.execute(&mut regs, &io, core::time::Duration::from_millis(100)).0;
-        assert!(matches!(event, KernelEvent::Syscall), "{event:?}");
-        assert_eq!(regs.rax, 6);
-        let mut raw = [0u8; landing::GP_RECORD_BYTES];
-        assert!(machine.copy_from(landing::GP_RECORD_VA, &mut raw, arch_abi::page_supply::PageInput::new()).0.is_some());
-        let g = landing::GpRecord::from_bytes(&raw);
-        assert_eq!((g.cs as u16, g.eip), (arch_abi::USER_CS, 0x8100));
-        assert_eq!(g.esp, 0x2_0000 - 12);
+        assert!(matches!(event, KernelEvent::Exception(6)), "{event:?}");
+        assert_eq!((regs.code_seg(), regs.ip32()), (arch_abi::LANDING_CS, 0x31 * 8));
+        assert_eq!(regs.sp32(), 0x2_0000 - 12);
         let mut frame = [0u8; 12];
         let _ = machine.copy_from(0x2_0000 - 12, &mut frame, crate::test_memory::input(5));
         let word = |i: usize| u32::from_le_bytes([frame[i], frame[i + 1], frame[i + 2], frame[i + 3]]);
         assert_eq!((word(0), word(4)), (0x8002, 0x0f));
         // The flags the CPU ran with: virtual IF in the IF slot, IOPL pinned to 1.
         assert_eq!(word(8) & (eflags::IF_FLAG | eflags::IOPL_MASK), eflags::IF_FLAG | (1 << eflags::IOPL_SHIFT));
+        machine.set_user_trap_config(UserTrapConfig::default());
     }
 
     static INPUT: std::sync::Mutex<std::vec::Vec<(lib::Irq, u64)>> = std::sync::Mutex::new(std::vec::Vec::new());

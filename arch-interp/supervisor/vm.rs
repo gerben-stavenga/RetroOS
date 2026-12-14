@@ -52,9 +52,6 @@ pub unsafe fn boot() -> ! {
 
 fn configure_ring0(message: &mut Exchange) {
     let a = message.args;
-    if a[3] != 0 {
-        arch_x86::fixed_pages::init_time_data(a[2], a[3]);
-    }
     let region_count = a[0] as usize;
     let count = usize::try_from(a[1]).unwrap();
     assert!(region_count <= 256 && count <= 2 * 1024 * 1024);

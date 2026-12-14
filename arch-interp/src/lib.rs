@@ -19,8 +19,6 @@ mod calls;
 mod cpu;
 #[cfg(feature = "tcg")]
 mod desc;
-#[cfg(feature = "tcg")]
-mod fixed_pages;
 mod devices;
 mod engine;
 mod net;

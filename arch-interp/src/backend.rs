@@ -84,33 +84,26 @@ impl X86 for Interp {
 impl Memory for Interp {
     fn alias_mappings(&mut self, a: arch_abi::UserPage, b: arch_abi::UserPage, count: usize,
         pages: arch_abi::page_supply::PageInput) -> (Result<(), arch_abi::MappingError>, arch_abi::page_supply::PageInput) {
-        arch_abi::landing::assert_not_fixed(a, count);
-        arch_abi::landing::assert_not_fixed(b, count);
         crate::phys::with_input(pages, || crate::paging::rearrange_mappings(a, b, count, false))
     }
 
     fn swap_mappings(&mut self, a: arch_abi::UserPage, b: arch_abi::UserPage, count: usize,
         pages: arch_abi::page_supply::PageInput) -> (Result<(), arch_abi::MappingError>, arch_abi::page_supply::PageInput) {
-        arch_abi::landing::assert_not_fixed(a, count);
-        arch_abi::landing::assert_not_fixed(b, count);
         crate::phys::with_input(pages, || crate::paging::rearrange_mappings(a, b, count, true))
     }
 
     fn edit_mappings(&mut self, start: arch_abi::UserPage, count: usize, operation: arch_abi::mapping::Edit,
         pages: arch_abi::page_supply::PageInput) -> (Result<(), arch_abi::MappingFailure>, arch_abi::page_supply::PageInput) {
-        arch_abi::landing::assert_not_fixed(start, count);
         crate::phys::with_input(pages, || crate::paging::edit_mappings(start, count, operation))
     }
 
     fn replace_mappings(&mut self, start: arch_abi::UserPage, entries: &[arch_abi::mapping::Install<'_>], pages: arch_abi::page_supply::PageInput) -> (Result<(), arch_abi::MappingFailure>, arch_abi::page_supply::PageInput) {
-        arch_abi::landing::assert_not_fixed(start, entries.len());
         crate::phys::with_input(pages, || {
             crate::paging::mapping_batch(start, entries.len(), |page, index| crate::paging::replace_user_mapping(page, entries[index].entry()))
         })
     }
 
     fn fill_mappings(&mut self, start: arch_abi::UserPage, count: usize, entry: arch_abi::mapping::Install<'_>, pages: arch_abi::page_supply::PageInput) -> (Result<(), arch_abi::MappingFailure>, arch_abi::page_supply::PageInput) {
-        arch_abi::landing::assert_not_fixed(start, count);
         crate::phys::with_input(pages, || {
             crate::paging::mapping_batch(start, count, |page, _| crate::paging::replace_user_mapping(page, entry.entry()))
         })
@@ -143,9 +136,6 @@ impl Memory for Interp {
 
     fn user_page(&mut self, page: arch_abi::UserPage) -> Result<&[u8; arch_abi::PAGE_SIZE], arch_abi::MappingError> {
         use arch_abi::page_entry::PageEntry;
-        if page.address() == arch_abi::landing::SCRATCH_VA {
-            return Ok(unsafe { &*crate::fixed_pages::scratch_ptr() });
-        }
         match crate::paging::read_mapping(page)? {
             PageEntry::ReadOnly(m) | PageEntry::Writable(m) | PageEntry::CopyOnWrite(m) => {
                 Ok(unsafe { &*(crate::phys::frame_ptr(m.backing.frame().number()) as *const [u8; arch_abi::PAGE_SIZE]) })
@@ -239,7 +229,7 @@ impl Diagnostics for Interp {}
 /// the pending interrupt.
 #[cfg(test)]
 pub(crate) fn check_virtual_irq_frame(machine: &mut Interp) {
-    use arch_abi::{eflags, landing};
+    use arch_abi::eflags;
     const CODE: usize = 0x7f00;
     let io = arch_abi::IoPolicy::deny_all();
     let limit = core::time::Duration::from_millis(100);
@@ -251,11 +241,6 @@ pub(crate) fn check_virtual_irq_frame(machine: &mut Interp) {
         regs.set_ip32(CODE as u32);
         regs.set_flags32(eflags::VM_FLAG | (1 << eflags::IOPL_SHIFT) | 2 | flags);
         regs
-    };
-    let read_gp_record = |m: &Interp| {
-        let mut raw = [0u8; core::mem::size_of::<landing::GpRecord>()];
-        assert!(m.copy_from(u64::from(landing::GP_RECORD_VA), &mut raw, arch_abi::page_supply::PageInput::new()).0.is_some());
-        landing::GpRecord::from_bytes(&raw)
     };
     // STI, POPF, IRET with an interrupt pending and the virtual IF off: VME
     // (and plain IOPL 1) raise #GP before they change anything.
@@ -273,18 +258,16 @@ pub(crate) fn check_virtual_irq_frame(machine: &mut Interp) {
         }
         let mut pending = vm86(eflags::VIP_FLAG);
         let (event, _) = machine.execute(&mut pending, &io, limit);
-        assert!(matches!(event, KernelEvent::Syscall), "opcode {opcode:x}: {event:?}");
-        assert_eq!(u64::from(pending.ip32()), landing::UNHANDLED_VA + 1, "opcode {opcode:x}: lands at UNHANDLED_VA");
-        assert_eq!(read_gp_record(machine).eip, CODE as u32, "opcode {opcode:x}: ring 0 never decodes the instruction");
+        assert!(matches!(event, KernelEvent::Exception(13)), "opcode {opcode:x}: {event:?}");
+        assert_eq!(pending.ip32(), CODE as u32, "opcode {opcode:x}: ring 0 never decodes the instruction");
     }
     // `INT 31h` traps (redirection bitmap): a delivery request when the
-    // virtual IF and VIP are both set, else reflected to the unhandled trap.
+    // virtual IF and VIP are both set, else direct Exception(13).
     machine.copy_to(CODE as u64, &[0xcd, 0x31], crate::test_memory::input(5));
     let mut deliverable = vm86(eflags::VIF_FLAG | eflags::VIP_FLAG);
     assert!(matches!(machine.execute(&mut deliverable, &io, limit).0, KernelEvent::Irq));
     assert_eq!(deliverable.ip32(), CODE as u32);
     let mut quiet = vm86(eflags::VIF_FLAG);
-    assert!(matches!(machine.execute(&mut quiet, &io, limit).0, KernelEvent::Syscall));
-    assert_eq!(u64::from(quiet.ip32()), landing::UNHANDLED_VA + 1);
-    assert_eq!(read_gp_record(machine).eip, CODE as u32);
+    assert!(matches!(machine.execute(&mut quiet, &io, limit).0, KernelEvent::Exception(13)));
+    assert_eq!(quiet.ip32(), CODE as u32);
 }

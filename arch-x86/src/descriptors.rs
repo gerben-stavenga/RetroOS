@@ -207,9 +207,9 @@ pub const fn pack_idt32_gate(offset: u32, selector: u16, type_attr: u8) -> u64 {
 
 /// Build one 32-bit IDT entry (`0..256`).
 pub fn build_idt32_entry_core(vec: usize, vector_base_32: u32) -> u64 {
-    if arch_abi::landing::user_gate(vec as u8) {
-        let off = arch_abi::landing::slot_va(vec as u8) as u32;
-        pack_idt32_gate(off, arch_abi::USER_CS, 0xEF)
+    if arch_abi::trap_config::is_user_softint_gate(vec as u8) {
+        let off = (vec as u32) * arch_abi::trap_config::SOFTINT_SLOT_STRIDE;
+        pack_idt32_gate(off, arch_abi::LANDING_CS, 0xEF)
     } else {
         let toggle_vec = arch_abi::TOGGLE_VM86_VECTOR as usize;
         let dpl: u8 = if vec == 3 || vec == 4 || vec == toggle_vec { 3 } else { 0 };
