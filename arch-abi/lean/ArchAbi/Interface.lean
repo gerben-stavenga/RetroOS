@@ -56,15 +56,18 @@ pub trait Core: Sized + X86 + Memory + Diagnostics + 'static
 
 ### What comes back from execution?
 
-`Regs` holds the program's x86 register state. All CPU exceptions (`#PF`, `#GP`,
-`#UD`, software interrupts, trapped I/O, etc.) reflect back to user space via
-the landing page (`landing_scratch`) so the user-space libOS handles them.
-`execute` returns only a two-variant `KernelEvent` to the kernel:
+`Regs` holds the program's x86 register state. When a user-space libOS has
+registered a `UserTrapConfig` (`handler32`/`handler64` with its own mapped
+handler stack page, plus optional `softint_base` via `LANDING_CS` and `vcpu_va`),
+CPU traps reflect directly back to user space; unreflected exceptions (or faults
+while already on the handler stack page) return directly as `Exception(u8)`.
+`execute` returns a three-variant `KernelEvent` to the kernel:
 
 | Event | Meaning to the operating system |
 |---|---|
 | `Irq` | A hardware interrupt was acknowledged and queued; scheduling point. |
 | `Syscall` | User space executed an arch system call (`int3` or 64-bit `SYSCALL`). |
+| `Exception(u8)` | Unreflected CPU exception (vector in payload; `err_code` and `cr2` in `Regs`). |
 
 `IoPolicy` describes which scalar x86 I/O ports a program may access
 directly. `deny_all()` creates a policy denying all ports; `allow(port, count)`

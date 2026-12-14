@@ -21,36 +21,37 @@ set_option maxRecDepth 2048
 namespace event_core
 
 /-- [event_core::KernelEvent]
-    Source: 'arch-abi/src/event.rs', lines 13:0-18:1
+    Source: 'arch-abi/src/event.rs', lines 12:0-23:1
     Visibility: public -/
 @[discriminant isize]
 inductive KernelEvent where
 | Irq : KernelEvent
 | Syscall : KernelEvent
+| Exception : Std.U8 → KernelEvent
 
 /-- [event_core::{impl core::clone::Clone for event_core::KernelEvent}::clone]:
-    Source: 'arch-abi/src/event.rs', lines 12:15-12:20
+    Source: 'arch-abi/src/event.rs', lines 11:15-11:20
     Visibility: public -/
 def KernelEvent.Insts.CoreCloneClone.clone
   (self : KernelEvent) : Result KernelEvent := do
   ok self
 
 /-- Trait implementation: [event_core::{impl core::clone::Clone for event_core::KernelEvent}]
-    Source: 'arch-abi/src/event.rs', lines 12:15-12:20 -/
+    Source: 'arch-abi/src/event.rs', lines 11:15-11:20 -/
 @[reducible]
 def KernelEvent.Insts.CoreCloneClone : core.clone.Clone KernelEvent := {
   clone := KernelEvent.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [event_core::{impl core::marker::Copy for event_core::KernelEvent}]
-    Source: 'arch-abi/src/event.rs', lines 12:9-12:13 -/
+    Source: 'arch-abi/src/event.rs', lines 11:9-11:13 -/
 @[reducible]
 def KernelEvent.Insts.CoreMarkerCopy : core.marker.Copy KernelEvent := {
   cloneInst := KernelEvent.Insts.CoreCloneClone
 }
 
 /-- [event_core::{impl core::fmt::Debug for event_core::KernelEvent}::fmt]:
-    Source: 'arch-abi/src/event.rs', lines 12:22-12:27
+    Source: 'arch-abi/src/event.rs', lines 11:22-11:27
     Visibility: public -/
 def KernelEvent.Insts.CoreFmtDebug.fmt
   (self : KernelEvent) (f : core.fmt.Formatter) :
@@ -59,25 +60,40 @@ def KernelEvent.Insts.CoreFmtDebug.fmt
   match self with
   | KernelEvent.Irq => core.fmt.Formatter.write_str f (toStr "Irq")
   | KernelEvent.Syscall => core.fmt.Formatter.write_str f (toStr "Syscall")
+  | KernelEvent.Exception __self_0 =>
+    let __self_01 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU8) __self_0
+    core.fmt.Formatter.debug_struct_field1_finish f (toStr "Exception")
+      __self_01
 
 /-- Trait implementation: [event_core::{impl core::fmt::Debug for event_core::KernelEvent}]
-    Source: 'arch-abi/src/event.rs', lines 12:22-12:27 -/
+    Source: 'arch-abi/src/event.rs', lines 11:22-11:27 -/
 @[reducible]
 def KernelEvent.Insts.CoreFmtDebug : core.fmt.Debug KernelEvent := {
   fmt := KernelEvent.Insts.CoreFmtDebug.fmt
 }
 
 /-- [event_core::{impl core::cmp::PartialEq<event_core::KernelEvent> for event_core::KernelEvent}::eq]:
-    Source: 'arch-abi/src/event.rs', lines 12:29-12:38
+    Source: 'arch-abi/src/event.rs', lines 11:29-11:38
     Visibility: public -/
 def KernelEvent.Insts.CoreCmpPartialEqKernelEvent.eq
   (self : KernelEvent) (other : KernelEvent) : Result Bool := do
   let self1 := read_discriminant self
   let other1 := read_discriminant other
-  ok (self1 = other1)
+  if self1 = other1
+  then
+    match self with
+    | KernelEvent.Irq => ok true
+    | KernelEvent.Syscall => ok true
+    | KernelEvent.Exception __self_0 =>
+      match other with
+      | KernelEvent.Irq => ok true
+      | KernelEvent.Syscall => ok true
+      | KernelEvent.Exception __arg1_0 =>
+        lift (core.cmp.impls.PartialEqU8.eq __self_0 __arg1_0)
+  else ok false
 
 /-- Trait implementation: [event_core::{impl core::cmp::PartialEq<event_core::KernelEvent> for event_core::KernelEvent}]
-    Source: 'arch-abi/src/event.rs', lines 12:29-12:38 -/
+    Source: 'arch-abi/src/event.rs', lines 11:29-11:38 -/
 @[reducible]
 def KernelEvent.Insts.CoreCmpPartialEqKernelEvent : core.cmp.PartialEq
   KernelEvent KernelEvent := {
@@ -85,37 +101,54 @@ def KernelEvent.Insts.CoreCmpPartialEqKernelEvent : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [event_core::{impl core::marker::StructuralPartialEq for event_core::KernelEvent}]
-    Source: 'arch-abi/src/event.rs', lines 12:29-12:38 -/
+    Source: 'arch-abi/src/event.rs', lines 11:29-11:38 -/
 @[reducible]
 def KernelEvent.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq KernelEvent := {
 }
 
+/-- [event_core::{impl core::cmp::Eq for event_core::KernelEvent}::assert_fields_are_eq]:
+    Source: 'arch-abi/src/event.rs', lines 11:40-11:42
+    Visibility: public -/
+def KernelEvent.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : KernelEvent) : Result Unit := do
+  ok ()
+
 /-- Trait implementation: [event_core::{impl core::cmp::Eq for event_core::KernelEvent}]
-    Source: 'arch-abi/src/event.rs', lines 12:40-12:42 -/
+    Source: 'arch-abi/src/event.rs', lines 11:40-11:42 -/
 @[reducible]
 def KernelEvent.Insts.CoreCmpEq : core.cmp.Eq KernelEvent := {
   partialEqInst := KernelEvent.Insts.CoreCmpPartialEqKernelEvent
+  assert_fields_are_eq := KernelEvent.Insts.CoreCmpEq.assert_fields_are_eq
 }
 
 /-- [event_core::{event_core::KernelEvent}::IRQ]
-    Source: 'arch-abi/src/event.rs', lines 21:4-21:27 -/
+    Source: 'arch-abi/src/event.rs', lines 26:4-26:29 -/
 @[global_simps, irreducible] def KernelEvent.IRQ : Std.U32 := 1#u32
 
 /-- [event_core::{event_core::KernelEvent}::SYSCALL]
-    Source: 'arch-abi/src/event.rs', lines 22:4-22:27 -/
+    Source: 'arch-abi/src/event.rs', lines 27:4-27:29 -/
 @[global_simps, irreducible] def KernelEvent.SYSCALL : Std.U32 := 2#u32
 
+/-- [event_core::{event_core::KernelEvent}::EXCEPTION]
+    Source: 'arch-abi/src/event.rs', lines 28:4-28:29 -/
+@[global_simps, irreducible] def KernelEvent.EXCEPTION : Std.U32 := 3#u32
+
 /-- [event_core::{event_core::KernelEvent}::encode]:
-    Source: 'arch-abi/src/event.rs', lines 26:4-31:5
+    Source: 'arch-abi/src/event.rs', lines 32:4-38:5
     Visibility: public -/
 def KernelEvent.encode (self : KernelEvent) : Result (Std.U32 × Std.U64) := do
   match self with
   | KernelEvent.Irq => ok (KernelEvent.IRQ, 0#u64)
   | KernelEvent.Syscall => ok (KernelEvent.SYSCALL, 0#u64)
+  | KernelEvent.Exception v =>
+    let i ← lift (UScalar.cast .U32 v)
+    let i1 ← i <<< 8#i32
+    let i2 ← lift (KernelEvent.EXCEPTION ||| i1)
+    ok (i2, 0#u64)
 
 /-- [event_core::{event_core::KernelEvent}::try_decode]:
-    Source: 'arch-abi/src/event.rs', lines 34:4-40:5
+    Source: 'arch-abi/src/event.rs', lines 41:4-48:5
     Visibility: public -/
 def KernelEvent.try_decode
   (event : Std.U32) (_extra : Std.U64) : Result (Option KernelEvent) := do
@@ -123,10 +156,15 @@ def KernelEvent.try_decode
   match i with
   | 1#uscalar => ok (some KernelEvent.Irq)
   | 2#uscalar => ok (some KernelEvent.Syscall)
+  | 3#uscalar =>
+    let i1 ← event >>> 8#i32
+    let i2 ← lift (i1 &&& 255#u32)
+    let i3 ← lift (UScalar.cast .U8 i2)
+    ok (some (KernelEvent.Exception i3))
   | _ => ok none
 
 /-- [event_core::{event_core::KernelEvent}::decode]:
-    Source: 'arch-abi/src/event.rs', lines 43:4-45:5
+    Source: 'arch-abi/src/event.rs', lines 51:4-53:5
     Visibility: public -/
 def KernelEvent.decode
   (event : Std.U32) (extra : Std.U64) : Result KernelEvent := do
