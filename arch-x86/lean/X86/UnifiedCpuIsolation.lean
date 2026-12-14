@@ -992,7 +992,7 @@ theorem unifiedRing3Inv_inhabited :
       cpu'.mem 0x3#64 0 = cpu.mem 0x3#64 0 ∧
       (∃ sel off, unifiedStep cpu (.memWrite 0x2000#64 0 0xBAD#64) = .trapRing0 14 sel off) := by
   let gdt0 : List (BitVec 64) :=
-    [0#64, 0x00CF9A000000FFFF#64, 0x00AF9A000000FFFF#64] ++ List.replicate 16 0#64
+    [0#64, 0x00CF9A000000FFFF#64, 0x00AF9A000000FFFF#64] ++ List.replicate 17 0#64
   let mem0 : UnifiedMem := fun frame idx =>
     if frame = 0x10#64 ∧ idx = 0 then 0x11007#64
     else if frame = 0x11#64 ∧ idx = 0 then 0x12007#64
@@ -1003,7 +1003,7 @@ theorem unifiedRing3Inv_inhabited :
     else 0#64
   let cpu0 : UnifiedCpuState := {
     cpl := 3, rflags := 0x202#64, cs := 0x1B#16, ds := 0x23#16,
-    gdtrFrame := 0x20#64, gdtrLen := 19,
+    gdtrFrame := 0x20#64, gdtrLen := 20,
     ldtrFrame := 0x22#64, ldtrLen := 0,
     idtrFrame := 0x21#64, idtrLen := 256,
     iopb := [],

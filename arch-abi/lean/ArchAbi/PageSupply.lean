@@ -835,17 +835,9 @@ structure SupplyHwModel where
   zero_page : Std.U64
 
 def SupplyHwModel.ops : SupplyMemOps SupplyHwModel := {
-  read_link := fun hw page => ok (hw.links page.val)
+  read_link := fun hw page => ok (hw.links page.val, hw)
   write_link := fun hw page next =>
     ok { hw with links := fun p => if p = page.val then next else hw.links p }
-  release_shared := fun hw page => do
-    if page = hw.zero_page || !hw.managed page.val then
-      ok (false, hw)
-    else
-      let (next, freed) ← refcount_release (hw.refcounts page.val)
-      match next with
-      | some c' => ok (freed, { hw with refcounts := fun p => if p = page.val then c' else hw.refcounts p })
-      | none => ok (freed, hw)
 }
 
 /-- A valid singly-linked returned-page freelist of exact length `count` starting
@@ -934,18 +926,20 @@ private theorem supply_loop1_spec
     (hb : batch.count.val ≤ 64)
     (hfl : FreelistValid hw.links head ret_count.val) :
     supply_pages_core_loop1 SupplyHwModel.ops head ret_count batch hw ⦃ res =>
-      res.2.2.count.val ≤ 64 ∧
-      res.2.1.val + res.2.2.count.val = ret_count.val + batch.count.val ∧
+      res.2.2.1.count.val ≤ 64 ∧
+      res.2.1.val + res.2.2.1.count.val = ret_count.val + batch.count.val ∧
       FreelistValid hw.links res.1 res.2.1.val ∧
-      (res.2.2.count.val = 64 ∨ res.2.1.val = 0) ⦄ := by
+      (res.2.2.1.count.val = 64 ∨ res.2.1.val = 0) ∧
+      res.2.2.2 = hw ⦄ := by
   unfold supply_pages_core_loop1
   apply loop.spec_decr_nat
-    (measure := fun ((_, rc, _) : Std.U64 × Std.Usize × BatchCore) => rc.val)
-    (inv := fun ((h1, rc1, b1) : Std.U64 × Std.Usize × BatchCore) =>
+    (measure := fun ((_, rc, _, _) : Std.U64 × Std.Usize × BatchCore × SupplyHwModel) => rc.val)
+    (inv := fun ((h1, rc1, b1, hw1) : Std.U64 × Std.Usize × BatchCore × SupplyHwModel) =>
       b1.count.val ≤ 64 ∧
       rc1.val + b1.count.val = ret_count.val + batch.count.val ∧
-      FreelistValid hw.links h1 rc1.val)
-  · rintro ⟨h1, rc1, b1⟩ ⟨hb1, hsum1, hfl1⟩
+      FreelistValid hw.links h1 rc1.val ∧
+      hw1 = hw)
+  · rintro ⟨h1, rc1, b1, hw1⟩ ⟨hb1, hsum1, hfl1, rfl⟩
     unfold supply_pages_core_loop1.body BatchCore.len
     dsimp only
     simp only [Std.bind_ok]
@@ -960,7 +954,7 @@ private theorem supply_loop1_spec
           have hrc0 : rc1.val = 0 := by omega
           rw [hrc0] at hfl1
           exact hh_ne hfl1
-        have hfl_step : FreelistValid hw.links (hw.links h1.val) (rc1.val - 1) := by
+        have hfl_step : FreelistValid hw1.links (hw1.links h1.val) (rc1.val - 1) := by
           cases hrc_eq : rc1.val with
           | zero => omega
           | succ k =>
@@ -982,12 +976,12 @@ private theorem supply_loop1_spec
             rw [hrc_eq] at hfl1
             exact absurd hh0 hfl1.1
         simp only [WP.spec_ok]
-        exact ⟨hb1, hsum1, hfl1, Or.inr hrc0⟩
+        exact ⟨hb1, hsum1, hfl1, Or.inr hrc0, trivial⟩
     · rename_i hge
       have hb64 : b1.count.val = 64 := by have := supply_capacity_val; scalar_tac
       simp only [WP.spec_ok]
-      exact ⟨hb1, hsum1, hfl1, Or.inl hb64⟩
-  · exact ⟨hb, rfl, hfl⟩
+      exact ⟨hb1, hsum1, hfl1, Or.inl hb64, trivial⟩
+  · exact ⟨hb, rfl, hfl, rfl⟩
 
 /-- `supply_pages_core` preserves exact page conservation across `reserve`,
     `returned_count`, and `batch`, maintains freelist integrity, enforces
@@ -1001,7 +995,9 @@ theorem supply_pages_core_spec
     supply_pages_core SupplyHwModel.ops state batch hw ⦃ res =>
       let needed := res.1
       let state' := res.2.1
-      let batch' := res.2.2
+      let batch' := res.2.2.1
+      let hw' := res.2.2.2
+      hw' = hw ∧
       state'.reserve.count.val ≤ 64 ∧
       batch'.count.val ≤ 64 ∧
       needed.val = 64 - state'.reserve.count.val ∧
@@ -1015,7 +1011,7 @@ theorem supply_pages_core_spec
   have hl0 := supply_loop0_spec state.reserve batch hrc hb
   step as ⟨rc1, batch1, hrc1, hb1, hsum1, _⟩
   have hl1 := supply_loop1_spec hw state.returned_head state.returned_count batch1 hb1 hfl
-  step as ⟨ret_head', ret_count', batch2, hb2, hsum2, hfl2, hdone2⟩
+  step as ⟨ret_head', ret_count', batch2, hw2, hb2, hsum2, hfl2, hdone2, rfl⟩
   unfold ReserveCore.len
   have hmax := usize_max_bounds.1
   have hcast := u64_cast_usize_val rc1.count (by omega)
@@ -1024,23 +1020,20 @@ theorem supply_pages_core_spec
   simp only [Std.bind_ok]
   step as ⟨needed, hneeded⟩
   have hcap := supply_capacity_val
-  refine ⟨hrc1, hb2, by omega, by omega, hfl2, hdone2⟩
+  refine ⟨rfl, hrc1, hb2, by omega, by omega, hfl2, hdone2⟩
 
 /-- `take_page_core` pops an already-owned page from `reserve` when `fault_depth ≠ 0`
-    (and from `input` when `fault_depth = 0`), never cross-contaminates the other pool,
-    and leaves `hw` untouched. -/
+    (and from `input` when `fault_depth = 0`), never cross-contaminates the other pool. -/
 theorem take_page_core_spec
-    (state : SupplyCore) (input : BatchCore) (hw : SupplyHwModel)
+    (state : SupplyCore) (input : BatchCore)
     (hrc : state.reserve.count.val ≤ 64)
     (hin : input.count.val ≤ 64)
     (hcur : state.fault_pages_current.val < UScalar.max .Usize)
     (hused : state.fault_pages_used.val < UScalar.max .Usize) :
-    take_page_core SupplyHwModel.ops state input hw ⦃ res =>
+    take_page_core state input ⦃ res =>
       let opt := res.1
       let state' := res.2.1
-      let input' := res.2.2.1
-      let hw' := res.2.2.2
-      hw' = hw ∧
+      let input' := res.2.2
       (state.fault_depth.val ≠ 0 →
         input' = input ∧
         (state.reserve.count.val = 0 → opt = none ∧ state' = state) ∧
@@ -1070,7 +1063,7 @@ theorem take_page_core_spec
       have ⟨_, hrc_eq⟩ := hnone h0
       subst hrc_eq
       simp only [WP.spec_ok]
-      exact ⟨trivial, fun _ => ⟨trivial, fun _ => ⟨trivial, trivial⟩, fun h => by omega⟩, fun h => absurd h hdepth_ne⟩
+      exact ⟨fun _ => ⟨trivial, fun _ => ⟨trivial, trivial⟩, fun h => by omega⟩, fun h => absurd h hdepth_ne⟩
     | some p =>
       have hpos : state.reserve.count.val > 0 := by
         by_contra h0
@@ -1096,7 +1089,7 @@ theorem take_page_core_spec
       have ⟨_, hin_eq⟩ := hnone h0'
       subst hin_eq
       simp only [WP.spec_ok]
-      exact ⟨trivial, fun h => absurd hdepth_0 h, fun _ => ⟨trivial, fun _ => ⟨trivial, trivial⟩, fun h => by omega⟩⟩
+      exact ⟨fun h => absurd hdepth_0 h, fun _ => ⟨trivial, fun _ => ⟨trivial, trivial⟩, fun h => by omega⟩⟩
     | some p =>
       have hpos : input.count.val > 0 := by
         by_contra h0'
@@ -1106,133 +1099,34 @@ theorem take_page_core_spec
       injection hp_eq with hp_eq'
       subst hp_eq'
       simp only [WP.spec_ok]
-      exact ⟨trivial,
-        fun h => absurd hdepth_0 h,
+      exact ⟨fun h => absurd hdepth_0 h,
         fun _ => ⟨trivial, fun h => by omega, fun _ => ⟨p, rfl, hin1⟩⟩⟩
 
-private theorem hw_release_shared_spec (hw : SupplyHwModel) (page : Std.U64) :
-    SupplyHwModel.ops.release_shared hw page ⦃ res =>
-      let freed := res.1
-      let hw' := res.2
-      hw'.links = hw.links ∧
-      hw'.managed = hw.managed ∧
-      hw'.zero_page = hw.zero_page ∧
-      (∀ q, q ≠ page.val → hw'.refcounts q = hw.refcounts q) ∧
-      ((page = hw.zero_page ∨ hw.managed page.val = false) → freed = false ∧ hw' = hw) ∧
-      (page ≠ hw.zero_page → hw.managed page.val = true →
-        ((hw.refcounts page.val).val = 4294967295 → freed = false ∧ hw' = hw) ∧
-        ((hw.refcounts page.val).val = 0 → freed = false ∧ hw' = hw) ∧
-        (2 ≤ (hw.refcounts page.val).val → (hw.refcounts page.val).val < 4294967295 →
-          freed = false ∧ (hw'.refcounts page.val).val = (hw.refcounts page.val).val - 1) ∧
-        ((hw.refcounts page.val).val = 1 → freed = true ∧ (hw'.refcounts page.val).val = 0)) ⦄ := by
-  dsimp only [SupplyHwModel.ops]
-  split
-  · rename_i hskip
-    simp only [WP.spec_ok]
-    refine ⟨trivial, trivial, trivial, fun _ _ => trivial, fun _ => ⟨trivial, trivial⟩, ?_⟩
-    intro hnz hman
-    simp [hnz, hman] at hskip
-  · rename_i hman_nz
-    have hnz : page ≠ hw.zero_page := by intro h; simp [h] at hman_nz
-    have hman : hw.managed page.val = true := by
-      cases hm : hw.managed page.val
-      · simp [hm] at hman_nz
-      · rfl
-    have hrel := refcount_release_spec (hw.refcounts page.val)
-    step as ⟨next_opt, freed, h255, h0, h1, hdec⟩
-    cases next_opt with
-    | none =>
-      simp only [WP.spec_ok]
-      have hff : freed = false := by
-        by_cases hc255 : (hw.refcounts page.val).val = 4294967295
-        · exact (h255 hc255).2
-        · by_cases hc0 : (hw.refcounts page.val).val = 0
-          · exact (h0 hc0).2
-          · by_cases hc1 : (hw.refcounts page.val).val = 1
-            · cases (h1 hc1).1
-            · have hlt : (hw.refcounts page.val).val < 4294967295 := by
-                have := (hw.refcounts page.val).hBounds; simp at this; omega
-              obtain ⟨_, hcontra, _⟩ := hdec (by omega) hlt
-              cases hcontra
-      refine ⟨trivial, trivial, trivial, fun _ _ => trivial, ?_, ?_⟩
-      · intro h; rcases h with rfl | h <;> [exact absurd rfl hnz; simp [hman] at h]
-      · intro _ _
-        refine ⟨fun _ => ⟨hff, trivial⟩, fun _ => ⟨hff, trivial⟩, ?_, ?_⟩
-        · intro hge hlt
-          obtain ⟨_, hcontra, _⟩ := hdec hge hlt
-          cases hcontra
-        · intro hc1; cases (h1 hc1).1
-    | some c' =>
-      simp only [WP.spec_ok]
-      refine ⟨trivial, trivial, trivial, fun q hq => by simp [hq], ?_, ?_⟩
-      · intro h; rcases h with rfl | h <;> [exact absurd rfl hnz; simp [hman] at h]
-      · intro _ _
-        refine ⟨?_, ?_, ?_, ?_⟩
-        · intro hc255; cases (h255 hc255).1
-        · intro hc0; cases (h0 hc0).1
-        · intro hge hlt
-          obtain ⟨n, heq1, heq2, hn⟩ := hdec hge hlt
-          injection heq1 with hn_eq
-          subst hn_eq
-          exact ⟨heq2, by simp [hn]⟩
-        · intro hc1
-          obtain ⟨heq1, heq2⟩ := h1 hc1
-          injection heq1 with hc0_eq
-          subst hc0_eq
-          exact ⟨heq2, by simp⟩
-
-/-- `release_page_core` leaves `state` and `links` untouched unless the frame is
-    managed, non-zero, and its refcount transitions `1 → 0`; when freed, it
-    conserves the frame into either `reserve` or the `returned_head` freelist
-    while preserving `FreelistValid`. -/
+/-- `release_page_core` leaves `state` and `links` untouched unless `unique = true`
+    (the frame transitioned `1 → 0`); when freed, it conserves the frame into
+    either `reserve` or the `returned_head` freelist while preserving `FreelistValid`. -/
 theorem release_page_core_spec
-    (state : SupplyCore) (page : Std.U64) (hw : SupplyHwModel)
+    (state : SupplyCore) (page : Std.U64) (unique : Bool) (hw : SupplyHwModel)
     (hrc : state.reserve.count.val ≤ 64)
     (hret : state.returned_count.val < UScalar.max .Usize)
     (hfl : FreelistValid hw.links state.returned_head state.returned_count.val)
-    (hfree_nz : page ≠ hw.zero_page → hw.managed page.val = true →
-      (hw.refcounts page.val).val = 1 → page.val ≠ 0 ∧ ¬ InFreelist hw.links page.val state.returned_head state.returned_count.val) :
-    release_page_core SupplyHwModel.ops state page hw ⦃ res =>
+    (hfree_nz : unique = true → page.val ≠ 0 ∧ ¬ InFreelist hw.links page.val state.returned_head state.returned_count.val) :
+    release_page_core SupplyHwModel.ops state page unique hw ⦃ res =>
       let state' := res.1
       let hw' := res.2
       state'.reserve.count.val ≤ 64 ∧
       FreelistValid hw'.links state'.returned_head state'.returned_count.val ∧
-      (∀ q, q ≠ page.val → hw'.refcounts q = hw.refcounts q) ∧
-      ((page = hw.zero_page ∨ hw.managed page.val = false) →
-        state' = state ∧ hw' = hw) ∧
-      (page ≠ hw.zero_page → hw.managed page.val = true →
-        ((hw.refcounts page.val).val = 4294967295 →
-          state' = state ∧ hw' = hw) ∧
-        ((hw.refcounts page.val).val = 0 →
-          state' = state ∧ hw' = hw) ∧
-        (2 ≤ (hw.refcounts page.val).val → (hw.refcounts page.val).val < 4294967295 →
-          state' = state ∧ (hw'.refcounts page.val).val = (hw.refcounts page.val).val - 1) ∧
-        ((hw.refcounts page.val).val = 1 →
-          (hw'.refcounts page.val).val = 0 ∧
-          state'.reserve.count.val + state'.returned_count.val =
-            state.reserve.count.val + state.returned_count.val + 1)) ⦄ := by
+      (unique = false → state' = state ∧ hw' = hw) ∧
+      (unique = true →
+        state'.reserve.count.val + state'.returned_count.val =
+          state.reserve.count.val + state.returned_count.val + 1) ⦄ := by
   unfold release_page_core
-  have hrel := hw_release_shared_spec hw page
-  step as ⟨freed, hw1, hlinks, hman_eq, hzero_eq, hother, hskip, hmanaged⟩
-  split
-  · rename_i hfreed
-    have hnz : page ≠ hw.zero_page := by
-      intro h; have := (hskip (Or.inl h)).1; rw [hfreed] at this; cases this
-    have hman : hw.managed page.val = true := by
-      cases hm : hw.managed page.val
-      · have := (hskip (Or.inr hm)).1; rw [hfreed] at this; cases this
-      · rfl
-    obtain ⟨h255, h0, hdec, h1⟩ := hmanaged hnz hman
-    have hc1 : (hw.refcounts page.val).val = 1 := by
-      by_contra hne1
-      by_cases hc255 : (hw.refcounts page.val).val = 4294967295
-      · have := (h255 hc255).1; rw [hfreed] at this; cases this
-      · by_cases hc0 : (hw.refcounts page.val).val = 0
-        · have := (h0 hc0).1; rw [hfreed] at this; cases this
-        · have hlt : (hw.refcounts page.val).val < 4294967295 := by
-            have := (hw.refcounts page.val).hBounds; simp at this; omega
-          have := (hdec (by omega) hlt).1; rw [hfreed] at this; cases this
-    have hrc0 := (h1 hc1).2
+  cases unique with
+  | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte, WP.spec_ok]
+    exact ⟨hrc, hfl, fun _ => ⟨trivial, trivial⟩, (fun h => by cases h)⟩
+  | true =>
+    simp only [↓reduceIte]
     unfold ReserveCore.len
     have hmax := usize_max_bounds.1
     have hcast := u64_cast_usize_val state.reserve.count (by omega)
@@ -1242,32 +1136,15 @@ theorem release_page_core_spec
       have hlt_val : state.reserve.count.val < 64 := by have := supply_capacity_val; scalar_tac
       have hpush := reserve_push_spec state.reserve page hlt_val
       step as ⟨rc', hrc', _, _⟩
-      refine ⟨by omega, by rw [hlinks]; exact hfl, hother, ?_, ?_⟩
-      · intro h; rcases h with rfl | h <;> [exact absurd rfl hnz; simp [hman] at h]
-      · intro _ _
-        exact ⟨by omega, by omega, by omega, fun _ => ⟨hrc0, by omega⟩⟩
+      exact ⟨by omega, hfl, (fun h => by cases h), by omega⟩
     · rename_i hge
-      have hrc64 : state.reserve.count.val = 64 := by have := supply_capacity_val; scalar_tac
-      obtain ⟨hp_nz, hp_not_in⟩ := hfree_nz hnz hman hc1
+      obtain ⟨hp_nz, hp_not_in⟩ := hfree_nz rfl
       simp only [SupplyHwModel.ops, Std.bind_ok]
       step as ⟨ret', hret'⟩
-      refine ⟨hrc, ?_, hother, ?_, ?_⟩
-      · rw [hret']
-        refine ⟨hp_nz, ?_⟩
-        simp only [↓reduceIte]
-        rw [hlinks]
-        exact freelist_frame_update_of_not_mem hfl hp_not_in
-      · intro h; rcases h with rfl | h <;> [exact absurd rfl hnz; simp [hman] at h]
-      · intro _ _
-        exact ⟨by omega, by omega, by omega, fun _ => ⟨hrc0, by omega⟩⟩
-  · rename_i hnot_freed
-    have hff : freed = false := by cases freed <;> simp_all
-    simp only [WP.spec_ok]
-    refine ⟨hrc, by rw [hlinks]; exact hfl, hother, fun h => ⟨trivial, (hskip h).2⟩, ?_⟩
-    intro hnz hman
-    obtain ⟨h255, h0, hdec, h1⟩ := hmanaged hnz hman
-    refine ⟨fun hc => ⟨trivial, (h255 hc).2⟩, fun hc => ⟨trivial, (h0 hc).2⟩,
-            fun hge hlt => ⟨trivial, (hdec hge hlt).2⟩,
-            fun hc1 => by have := (h1 hc1).1; rw [hff] at this; cases this⟩
+      refine ⟨hrc, ?_, (fun h => by cases h), by omega⟩
+      rw [hret']
+      refine ⟨hp_nz, ?_⟩
+      simp only [↓reduceIte]
+      exact freelist_frame_update_of_not_mem hfl hp_not_in
 
 end ArchAbi.PageSupply

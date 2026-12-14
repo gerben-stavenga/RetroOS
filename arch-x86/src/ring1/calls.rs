@@ -63,7 +63,7 @@ pub fn do_arch_execute_raw(regs: &mut arch_abi::Regs) -> (u32, u64) {
 /// Checks permissions, privatizes COW tables/frames if `write`, and returns the
 /// accessible 32-bit virtual address.
 pub fn arch_resolve_user_page(page: arch_abi::UserPage, write: bool) -> Result<usize, arch_abi::MappingError> {
-    let mut req = crate::glue::mapping::ResolveUserPage {
+    let mut req = crate::mapping::ResolveUserPage {
         page,
         write,
         result: Err(arch_abi::MappingError::InvalidAddress),
@@ -267,4 +267,13 @@ pub fn copy_to_physical(physical: u64, source: &[u8]) -> bool {
 /// Halt forever from Ring 1 via `arch_call::HALT`.
 pub fn halt_forever() -> ! {
     unsafe { trap_noreturn(crate::arch_call::HALT as u32) }
+}
+
+pub(crate) fn supply_pages(pages: arch_abi::page_supply::PageInput) -> (usize, arch_abi::page_supply::PageInput) {
+    let mut request = (pages, 0usize);
+    unsafe {
+        trap(crate::arch_call::SUPPLY_PAGES as u32,
+            (&raw mut request) as u32, 0, 0, 0);
+    }
+    (request.1, request.0)
 }

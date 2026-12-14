@@ -478,16 +478,17 @@ theorem rust_supply_pages_refines_abi {SpaceId Regs Fx Data : Type} [DecidableEq
     (hrec : ∀ f ∈ reclaimed, m.ledger f = .returned) :
     supply_pages_core SupplyHwModel.ops supply batch hw ⦃ res =>
       let supply' := res.2.1
-      let batch' := res.2.2
+      let batch' := res.2.2.1
+      let hw' := res.2.2.2
       donated.length + batch'.count.val = reclaimed.length + batch.count.val →
       ∃ m' out,
         metalCheckedStep m (.supplyPages donated reclaimed) = .ok (m', out) ∧
         let entrusted' := donated ++ entrusted.filter (fun f => decide (f ∉ reclaimed))
-        SupplyMetalCoupling m' supply' hw managed ptFrames entrusted' ∧
+        SupplyMetalCoupling m' supply' hw' managed ptFrames entrusted' ∧
         entrusted'.length + reclaimed.length = entrusted.length + donated.length ⦄ := by
   have hspec := supply_pages_core_spec supply batch hw hdepth hc.supply_cap hb hc.supply_freelist
   refine WP.spec_mono hspec ?_
-  rintro res ⟨hcap', _, _, hsum, hfl', _⟩
+  rintro res ⟨hweq, hcap', _, _, hsum, hfl', _⟩
   dsimp only
   intro hnet
   let m' : MetalMachineState SpaceId Regs Fx Data :=
@@ -507,7 +508,7 @@ theorem rust_supply_pages_refines_abi {SpaceId Regs Fx Data : Type} [DecidableEq
     entrusted_nodup := hent'.1
     entrusted_exact := hent'.2.1
     supply_cap      := hcap'
-    supply_freelist := hfl'
+    supply_freelist := by rw [hweq]; exact hfl'
     accounting_eq   := by have := hc.accounting_eq; omega
   }, hent'.2.2⟩
 
@@ -525,27 +526,19 @@ theorem rust_take_pt_frame_preserves_coupling {SpaceId Regs Fx Data : Type} [Dec
     (hpos : 0 < supply.reserve.count.val)
     (hin : input.count.val ≤ 64)
     (hcur : supply.fault_pages_current.val < UScalar.max .Usize)
-    (hused : supply.fault_pages_used.val < UScalar.max .Usize)
-    (_hunowned_res : ∀ k, k < supply.reserve.count.val →
-      let p := supply.reserve.pages.val[k]!
-      p ≠ hw.zero_page → hw.managed p.val = true → (hw.refcounts p.val).val = 0)
-    (_hunowned_in : ∀ k, k < input.count.val →
-      let p := input.pages.val[k]!
-      p ≠ hw.zero_page → hw.managed p.val = true → (hw.refcounts p.val).val = 0) :
-    take_page_core SupplyHwModel.ops supply input hw ⦃ res =>
+    (hused : supply.fault_pages_used.val < UScalar.max .Usize) :
+    take_page_core supply input ⦃ res =>
       let opt := res.1
       let supply' := res.2.1
-      let hw' := res.2.2.2
       (∃ p, opt = some p) ∧
       supply'.returned_head = supply.returned_head ∧
-      supply'.returned_count = supply.returned_count ∧
-      hw'.links = hw.links →
-      SupplyMetalCoupling m supply' hw' managed (ptFrames + 1) entrusted ⦄ := by
-  have hspec := take_page_core_spec supply input hw hc.supply_cap hin hcur hused
+      supply'.returned_count = supply.returned_count →
+      SupplyMetalCoupling m supply' hw managed (ptFrames + 1) entrusted ⦄ := by
+  have hspec := take_page_core_spec supply input hc.supply_cap hin hcur hused
   refine WP.spec_mono hspec ?_
-  rintro res ⟨_, hnz, _⟩
+  rintro res ⟨hnz, _⟩
   dsimp only
-  rintro ⟨_, hhead, hret, hlinks⟩
+  rintro ⟨_, hhead, hret⟩
   rcases (hnz hdepth).2.2 hpos with ⟨p, _, hrc', _, _⟩
   exact {
     metal_inv       := hc.metal_inv
@@ -554,7 +547,7 @@ theorem rust_take_pt_frame_preserves_coupling {SpaceId Regs Fx Data : Type} [Dec
     entrusted_nodup := hc.entrusted_nodup
     entrusted_exact := hc.entrusted_exact
     supply_cap      := by have := hc.supply_cap; omega
-    supply_freelist := by rw [hlinks, hhead, hret]; exact hc.supply_freelist
+    supply_freelist := by rw [hhead, hret]; exact hc.supply_freelist
     accounting_eq   := by
       have := hc.accounting_eq
       rw [hret]
@@ -573,21 +566,17 @@ theorem rust_release_pt_frame_preserves_coupling {SpaceId Regs Fx Data : Type} [
     (page : Std.U64)
     (hpt : 0 < ptFrames)
     (hret : supply.returned_count.val < UScalar.max .Usize)
-    (hnz : page ≠ hw.zero_page)
-    (hman : hw.managed page.val = true)
-    (hrc1 : (hw.refcounts page.val).val = 1)
     (hfree_nz : page.val ≠ 0 ∧ ¬ InFreelist hw.links page.val supply.returned_head supply.returned_count.val) :
-    release_page_core SupplyHwModel.ops supply page hw ⦃ res =>
+    release_page_core SupplyHwModel.ops supply page true hw ⦃ res =>
       let supply' := res.1
       let hw' := res.2
-      (hw'.refcounts page.val).val = 0 ∧
       SupplyMetalCoupling m supply' hw' managed (ptFrames - 1) entrusted ⦄ := by
-  have hspec := release_page_core_spec supply page hw hc.supply_cap hret hc.supply_freelist
-    (fun _ _ _ => hfree_nz)
+  have hspec := release_page_core_spec supply page true hw hc.supply_cap hret hc.supply_freelist
+    (fun _ => hfree_nz)
   refine WP.spec_mono hspec ?_
-  intro res ⟨hcap', hfl', _, _, hmanaged⟩
-  obtain ⟨hrc0, hsum⟩ := (hmanaged hnz hman).2.2.2 hrc1
-  refine ⟨hrc0, {
+  intro res ⟨hcap', hfl', _, hsum_fn⟩
+  have hsum := hsum_fn rfl
+  exact {
     metal_inv       := hc.metal_inv
     managed_nodup   := hc.managed_nodup
     managed_exact   := hc.managed_exact
@@ -596,7 +585,7 @@ theorem rust_release_pt_frame_preserves_coupling {SpaceId Regs Fx Data : Type} [
     supply_cap      := hcap'
     supply_freelist := hfl'
     accounting_eq   := by have := hc.accounting_eq; omega
-  }⟩
+  }
 
 -- ============================================================================
 -- 4. Unified End-to-End Inductive Conservation Over Arbitrary Interleaved Traces
@@ -633,7 +622,7 @@ inductive CoupledStep {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId] :
       CoupledStep st { st with metal := m', supply := supply', hw := hw' }
   | abiSupply
       {st : CoupledSystemState SpaceId Regs Fx Data}
-      {batch batch' : BatchCore} {supply' : SupplyCore} {needed : Std.Usize}
+      {batch batch' : BatchCore} {supply' : SupplyCore} {hw' : SupplyHwModel} {needed : Std.Usize}
       {donated reclaimed : List (BitVec 64)}
       {m' : MetalMachineState SpaceId Regs Fx Data} {out : OpOutcome SpaceId Fx} :
       st.supply.fault_depth.val = 0 →
@@ -641,42 +630,33 @@ inductive CoupledStep {SpaceId Regs Fx Data : Type} [DecidableEq SpaceId] :
       donated.Nodup → reclaimed.Nodup →
       (∀ f ∈ donated, st.metal.ledger f = .callerOwned) →
       (∀ f ∈ reclaimed, st.metal.ledger f = .returned) →
-      supply_pages_core SupplyHwModel.ops st.supply batch st.hw = Result.ok (needed, supply', batch') →
+      supply_pages_core SupplyHwModel.ops st.supply batch st.hw = Result.ok (needed, supply', batch', hw') →
       donated.length + batch'.count.val = reclaimed.length + batch.count.val →
       metalCheckedStep st.metal (.supplyPages donated reclaimed) = .ok (m', out) →
       CoupledStep st { st with
         metal     := m'
         supply    := supply'
+        hw        := hw'
         entrusted := donated ++ st.entrusted.filter (fun f => decide (f ∉ reclaimed)) }
   | allocPt
       {st : CoupledSystemState SpaceId Regs Fx Data}
-      {input input' : BatchCore} {supply' : SupplyCore} {hw' : SupplyHwModel} {p : Std.U64} :
+      {input input' : BatchCore} {supply' : SupplyCore} {p : Std.U64} :
       st.supply.fault_depth.val ≠ 0 →
       0 < st.supply.reserve.count.val →
       input.count.val ≤ 64 →
       st.supply.fault_pages_current.val < UScalar.max .Usize →
       st.supply.fault_pages_used.val < UScalar.max .Usize →
-      (∀ k, k < st.supply.reserve.count.val →
-        let q := st.supply.reserve.pages.val[k]!
-        q ≠ st.hw.zero_page → st.hw.managed q.val = true → (st.hw.refcounts q.val).val = 0) →
-      (∀ k, k < input.count.val →
-        let q := input.pages.val[k]!
-        q ≠ st.hw.zero_page → st.hw.managed q.val = true → (st.hw.refcounts q.val).val = 0) →
-      take_page_core SupplyHwModel.ops st.supply input st.hw = Result.ok (some p, supply', input', hw') →
+      take_page_core st.supply input = Result.ok (some p, supply', input') →
       supply'.returned_head = st.supply.returned_head →
       supply'.returned_count = st.supply.returned_count →
-      hw'.links = st.hw.links →
-      CoupledStep st { st with supply := supply', hw := hw', ptFrames := st.ptFrames + 1 }
+      CoupledStep st { st with supply := supply', ptFrames := st.ptFrames + 1 }
   | releasePt
       {st : CoupledSystemState SpaceId Regs Fx Data}
       {page : Std.U64} {supply' : SupplyCore} {hw' : SupplyHwModel} :
       0 < st.ptFrames →
       st.supply.returned_count.val < UScalar.max .Usize →
-      page ≠ st.hw.zero_page →
-      st.hw.managed page.val = true →
-      (st.hw.refcounts page.val).val = 1 →
       page.val ≠ 0 ∧ ¬ InFreelist st.hw.links page.val st.supply.returned_head st.supply.returned_count.val →
-      release_page_core SupplyHwModel.ops st.supply page st.hw = Result.ok (supply', hw') →
+      release_page_core SupplyHwModel.ops st.supply page true st.hw = Result.ok (supply', hw') →
       CoupledStep st { st with supply := supply', hw := hw', ptFrames := st.ptFrames - 1 }
 
 /-- Reflexive-transitive closure of `CoupledStep` (arbitrary finite interleaved traces). -/
@@ -722,16 +702,16 @@ theorem coupledStep_preserves_coupling {SpaceId Regs Fx Data : Type} [DecidableE
     rcases hwp hnet with ⟨m1, out1, hchk1, hc1, _⟩
     rw [hchk] at hchk1; injection hchk1 with hp; rcases hp with ⟨rfl, rfl⟩
     exact hc1
-  | allocPt hdepth hpos hin hcur hused hres hin_u hcore hhead hret hlinks =>
-    have hwp := rust_take_pt_frame_preserves_coupling hc _ hdepth hpos hin hcur hused hres hin_u
+  | allocPt hdepth hpos hin hcur hused hcore hhead hret =>
+    have hwp := rust_take_pt_frame_preserves_coupling hc _ hdepth hpos hin hcur hused
     rw [hcore] at hwp
     simp only [WP.spec_ok] at hwp
-    exact hwp ⟨⟨_, rfl⟩, hhead, hret, hlinks⟩
-  | releasePt hpt hret hnz hman hrc1 hfnz hcore =>
-    have hwp := rust_release_pt_frame_preserves_coupling hc _ hpt hret hnz hman hrc1 hfnz
+    exact hwp ⟨⟨_, rfl⟩, hhead, hret⟩
+  | releasePt hpt hret hfnz hcore =>
+    have hwp := rust_release_pt_frame_preserves_coupling hc _ hpt hret hfnz
     rw [hcore] at hwp
     simp only [WP.spec_ok] at hwp
-    exact hwp.2
+    exact hwp
 
 /-- **End-to-End Global Inductive Ownership & Resource Conservation Theorem**:
     For ANY arbitrary finite interleaved trace of:

@@ -1,11 +1,6 @@
 //! Pure routing of ring-3 and ring-1 traps, hardware IRQ ACK planning, and
 //! page-fault classification.
-//!
-//! `glue/traps.rs` is the thin hardware shell: it reads CPU registers, calls
-//! [`route_guest_trap`] / [`plan_irq_ack`] / [`route_page_fault`] /
-//! [`route_ring1_trap`], and applies the returned action. Every routing
-//! decision lives here with `#![forbid(unsafe_code)]`, extracted via Charon +
-//! Aeneas into Lean (`RetroosPaging/TrapCore.lean`).
+//! The safe supervisor in dispatch.rs executes these decisions.
 
 #![forbid(unsafe_code)]
 
@@ -102,6 +97,116 @@ pub const CLEAR_USER_PF_RFLAGS: u64 = (eflags::VM_FLAG
     | eflags::TF_FLAG
     | eflags::RF_FLAG
     | eflags::NT_FLAG) as u64;
+
+/// Pure decision for direct Ring-3 exception reflection via [`arch_abi::UserTrapConfig`].
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub enum ExceptionReflectionPlan {
+    /// No Ring-3 handler configured or already running on the handler's stack page.
+    Escalate,
+    /// Reflect a 32-bit / VM86 exception to `USER_CS : entry_eip` with `TrapFrame32` at `frame_va`.
+    Reflect32 { entry_eip: u32, frame_va: u32 },
+    /// Reflect a 64-bit exception to `USER_CS64 : entry_rip` with `Regs` at `frame_va`.
+    Reflect64 { entry_rip: u64, frame_va: u64 },
+}
+
+/// Decide whether a user exception should reflect directly to Ring 3 or escalate
+/// to Ring 1 as `KernelEvent::Exception`. Pure, zero-unsafe, extracted to Lean.
+pub fn plan_exception_reflection(
+    regs: &Regs,
+    cfg: &arch_abi::UserTrapConfig,
+) -> ExceptionReflectionPlan {
+    let mode = regs.mode();
+    if is_mode64(mode) {
+        match cfg.handler64 {
+            Some((entry_rip, stack_page)) => {
+                if arch_abi::trap_config::in_stack_page(regs.frame.rsp, stack_page) {
+                    ExceptionReflectionPlan::Escalate
+                } else {
+                    let frame_va = stack_page
+                        .wrapping_add(4096)
+                        .wrapping_sub(arch_abi::trap_config::TRAP_FRAME64_STACK_SIZE);
+                    ExceptionReflectionPlan::Reflect64 { entry_rip, frame_va }
+                }
+            }
+            None => ExceptionReflectionPlan::Escalate,
+        }
+    } else {
+        match cfg.handler32 {
+            Some((entry_eip, stack_page)) => {
+                let is_vm86 = (regs.frame.rflags & (eflags::VM_FLAG as u64)) != 0;
+                let on_stack = !is_vm86
+                    && (regs.frame.ss as u16) == arch_abi::USER_DS
+                    && arch_abi::trap_config::in_stack_page(
+                        regs.frame.rsp & 0xFFFF_FFFF,
+                        stack_page as u64,
+                    );
+                if on_stack {
+                    ExceptionReflectionPlan::Escalate
+                } else {
+                    let frame_va = stack_page
+                        .wrapping_add(4096)
+                        .wrapping_sub(arch_abi::trap_config::TRAP_FRAME32_STACK_SIZE);
+                    ExceptionReflectionPlan::Reflect32 { entry_eip, frame_va }
+                }
+            }
+            None => ExceptionReflectionPlan::Escalate,
+        }
+    }
+}
+
+/// Rewrite `regs` to enter a 64-bit Ring-3 exception handler (`USER_CS64 : entry_rip`).
+pub fn apply_reflect_exception64(regs: &mut Regs, entry_rip: u64, frame_va: u64, vector: u8) {
+    regs.frame.cs = arch_abi::USER_CS64 as u64;
+    regs.frame.rip = entry_rip;
+    regs.frame.ss = arch_abi::USER_DS as u64;
+    regs.frame.rsp = frame_va;
+    regs.rdi = frame_va;
+    regs.rsi = vector as u64;
+    regs.frame.rflags = regs.frame.rflags & !CLEAR_EXC64_RFLAGS;
+}
+
+/// Rewrite `regs` to enter a 32-bit Ring-3 exception handler (`USER_CS : entry_eip`)
+/// with flat segments and `ESP = frame_va`.
+pub fn apply_reflect_exception32(regs: &mut Regs, entry_eip: u32, frame_va: u32, vector: u8) {
+    let flat_ds = arch_abi::USER_DS as u64;
+    regs.frame.cs = arch_abi::USER_CS as u64;
+    regs.frame.rip = entry_eip as u64;
+    regs.frame.ss = flat_ds;
+    regs.frame.rsp = frame_va as u64;
+    regs.ds = flat_ds;
+    regs.es = flat_ds;
+    regs.fs = flat_ds;
+    regs.gs = flat_ds;
+    regs.rax = vector as u64;
+    regs.frame.rflags = (regs.frame.rflags & !CLEAR_TRAP32_RFLAGS)
+        | ((eflags::IF_FLAG | eflags::FIXED_ONE) as u64);
+}
+
+/// Compute `(new_sp, linear_addr, ret_eip)` for pushing a 12-byte 32-bit `INT v`
+/// frame onto the guest's `SS:ESP`/`SS:SP`.
+pub fn plan_softint_push(regs: &Regs, ss_base: u32, is_32: bool, advance_ip: bool) -> (u32, u64, u32) {
+    let ip = regs.frame.rip as u32;
+    let ret_eip = if advance_ip { ip.wrapping_add(2) } else { ip };
+    let new_sp = if is_32 {
+        (regs.frame.rsp as u32).wrapping_sub(12)
+    } else {
+        ((regs.frame.rsp as u16).wrapping_sub(12)) as u32
+    };
+    let lin = ss_base.wrapping_add(new_sp) as u64;
+    (new_sp, lin, ret_eip)
+}
+
+/// Rewrite `regs` to enter `LANDING_CS : (vector * 8)` after pushing the `INT v` frame.
+pub fn apply_reflect_softint(regs: &mut Regs, vector: u8, new_sp: u32, is_32: bool) {
+    if is_32 {
+        regs.frame.rsp = new_sp as u64;
+    } else {
+        regs.frame.rsp = (regs.frame.rsp & !0xFFFF) | ((new_sp as u16) as u64);
+    }
+    regs.frame.rflags = regs.frame.rflags & !CLEAR_SOFTINT_RFLAGS;
+    regs.frame.cs = arch_abi::LANDING_CS as u64;
+    regs.frame.rip = (vector as u64) * (arch_abi::trap_config::SOFTINT_SLOT_STRIDE as u64);
+}
 
 /// Rewrite `regs` to enter a registered Ring-3 `USER_PF_HANDLER` with flat segments.
 pub fn reflect_user_pf_frame(regs: &mut Regs, entry_eip: u32, stack_top: u32) {
@@ -414,91 +519,43 @@ pub const fn privilege_from_raw(vm86: bool, cs: u64) -> Privilege {
     }
 }
 
-/// Hardware/runtime callbacks for [`dispatch_entry`].
-/// Every control-flow decision in Ring-0 entry dispatch lives in `dispatch_entry`;
-/// `glue/entry.rs` implements this trait as a thin hardware shell.
-pub trait EntryHw {
-    fn vme_enabled(&self) -> bool;
-    fn load_vcpu(&mut self) -> Option<u32>;
-    fn store_vcpu(&mut self, bits: u32);
-    fn can_fault(&self) -> bool;
-    fn handle_guest_trap(&mut self, regs: &mut arch_abi::Regs);
-    fn handle_kernel_call(&mut self, regs: &mut arch_abi::Regs) -> bool;
-    fn handle_kernel_trap(&mut self, regs: &mut arch_abi::Regs);
-    fn bounce_to_kernel(&mut self, regs: &mut arch_abi::Regs);
-    fn toggle_mode_if_needed(&mut self, regs: &arch_abi::Regs, from_64: bool) -> bool;
-    fn sanitize_guest_exit(&self, cs: u64, rflags: u64, hardware_vif: bool) -> Option<u64>;
-    fn is_espfix_resume(&self, cs: u64, ss: u64) -> bool;
+/// Only a cross-privilege entry may borrow the active tables and CoreState.
+/// Same-ring 32-bit entries have no saved SS:ESP. Spurious IRQs need no
+/// acknowledgement and may only require a stack fixup on guest return.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EntryPath {
+    Resume,
+    Fixup,
+    Nested { vector: u64, dump_stack: bool },
+    Dispatch(Privilege),
 }
 
-/// Shared exit funnel for [`dispatch_entry`]:
-/// 1. Bounces any under-funded Ring-3/VM86 exit (`!can_fault()`) back to Ring 1.
-/// 2. Aligns CPU mode (`toggle_mode_if_needed`).
-/// 3. Sanitizes Ring-3/VM86 `rflags` via `guest_exit_core` and syncs `VCPU`.
-pub fn finish_entry<H: EntryHw>(hw: &mut H, regs: &mut arch_abi::Regs, from_64: bool) -> bool {
-    let vm = eflags::VM_FLAG as u64;
-    let vif_vip = eflags::VIF_FLAG | eflags::VIP_FLAG;
-    let exit_vm86 = (regs.frame.rflags & vm) != 0;
-    if privilege_from_raw(exit_vm86, regs.frame.cs) == Privilege::Guest && !hw.can_fault() {
-        hw.bounce_to_kernel(regs);
+pub(crate) fn entry_path(raw: u64, cs: u64, vm86: bool, wide: bool) -> EntryPath {
+    let vector = normalize_vector_core(raw);
+    let from = privilege_from_raw(vm86, cs);
+    match (from, vector) {
+        (Privilege::Arch, SPURIOUS_IRQ) => EntryPath::Resume,
+        (_, SPURIOUS_IRQ) => EntryPath::Fixup,
+        (Privilege::Arch, _) => EntryPath::Nested {
+            vector,
+            dump_stack: !wide && vector != VEC_PF && !is_hw_irq(vector),
+        },
+        _ => EntryPath::Dispatch(from),
     }
-
-    let to_64 = hw.toggle_mode_if_needed(regs, from_64);
-
-    let to_vm86 = (regs.frame.rflags & vm) != 0;
-    let hardware_vif = to_vm86 && hw.vme_enabled();
-    if let Some(sanitized) = hw.sanitize_guest_exit(regs.frame.cs, regs.frame.rflags, hardware_vif) {
-        if !hardware_vif {
-            hw.store_vcpu((regs.frame.rflags as u32) & vif_vip);
-        }
-        regs.frame.rflags = sanitized;
-    }
-
-    to_64
 }
 
-/// Pure, Lean-verified Ring-0 entry dispatch (after `isr_handler` has dropped
-/// spurious IRQs, handled same-ring Ring-0 traps, and canonicalized
-/// `StackFrame` into `Regs`).
-///
-/// Returns `Some(to_64)` on normal exit, or `None` if a kernel `EXECUTE`
-/// handed Ring 0 a non-guest frame (which `isr_handler` rejects with a panic).
-pub fn dispatch_entry<H: EntryHw>(
-    hw: &mut H,
-    regs: &mut arch_abi::Regs,
-    from: Privilege,
-    int_num: u64,
-    vm86: bool,
-    from_64: bool,
-) -> Option<bool> {
-    match from {
-        Privilege::Guest => {
-            let hardware_vif = vm86 && hw.vme_enabled();
-            if !hardware_vif {
-                let vif_vip = (eflags::VIF_FLAG | eflags::VIP_FLAG) as u64;
-                if let Some(bits) = hw.load_vcpu() {
-                    regs.frame.rflags = (regs.frame.rflags & !vif_vip) | (bits as u64);
-                }
-            }
-            hw.handle_guest_trap(regs);
-        }
-        Privilege::Kernel => {
-            if int_num == VEC_BREAKPOINT {
-                let executes = hw.handle_kernel_call(regs);
-                if executes
-                    && hw.sanitize_guest_exit(regs.frame.cs, regs.frame.rflags, false).is_none()
-                    && !hw.is_espfix_resume(regs.frame.cs, regs.frame.ss)
-                {
-                    return None;
-                }
-            } else {
-                hw.handle_kernel_trap(regs);
-            }
-        }
-        Privilege::Arch => {
-            return Some(from_64);
-        }
+#[cfg(test)]
+#[test]
+fn nested_irqs_never_take_the_cross_privilege_path() {
+    use EntryPath::*;
+    for wide in [false, true] {
+        assert!(entry_path(u64::MAX, 8, false, wide) == Resume);
+        assert!(entry_path(SPURIOUS_IRQ, 0x23, false, wide) == Fixup);
+        assert!(entry_path(HW_IRQ_FIRST, 8, false, wide)
+            == Nested { vector: HW_IRQ_FIRST, dump_stack: false });
+        assert!(entry_path(VEC_PF, 8, false, wide) == Nested { vector: VEC_PF, dump_stack: false });
+        assert!(entry_path(VEC_BREAKPOINT, 0x51, false, wide) == Dispatch(Privilege::Kernel));
     }
-
-    Some(finish_entry(hw, regs, from_64))
+    assert!(entry_path(VEC_GP, 0, true, false) == Dispatch(Privilege::Guest));
+    assert!(entry_path(SYSCALL, 0x33, false, true) == Dispatch(Privilege::Guest));
 }

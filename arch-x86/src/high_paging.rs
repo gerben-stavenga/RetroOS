@@ -2,8 +2,10 @@
 //! Rust remains 32-bit: table and data access uses a temporary physical window.
 //! Nonpresent reservation entries describe a uniform subtree without allocating
 //! its lower tables. Fork shares tables; mutations and write faults deshare them.
-use crate::glue::paging::{self, Entry, Entry64, AddressSpace};
-use crate::glue::paging::flags::*;
+#![forbid(unsafe_code)]
+use crate::glue::window::{self, root, set_root, read, write};
+use crate::live_paging::{self as paging, Entry, Entry64, AddressSpace};
+use crate::live_paging::flags::*;
 
 pub const START: u64 = 1 << 39;
 pub const END: u64 = 1 << 47;
@@ -20,24 +22,19 @@ pub struct Request {
 }
 
 fn supported(cpu: &paging::CpuPaging) -> bool { cpu.mode == paging::CpuMode::Compat }
-fn root(index: usize) -> Entry64 {
-    unsafe { paging::PML4.get().cast::<Entry64>().add(index).read_volatile() }
-}
-fn set_root(index: usize, entry: Entry64) {
-    unsafe { paging::PML4.get().cast::<Entry64>().add(index).write_volatile(entry); }
-}
-
 // The save area still fits in the union's legacy 768-dword storage.
 const _: () = assert!(core::mem::size_of::<AddressSpace>() == 768 * 4);
 pub(crate) fn swap(cpu: &paging::CpuPaging, space: &mut AddressSpace) {
     let _paging = paging::PagingGuard::lock();
     if !cpu.is_pae() { return; }
-    for index in 1..256 {
+    for (offset, slot) in space.high_slots().iter_mut().enumerate() {
+        let index = offset + 1;
         let old = root(index);
-        set_root(index, unsafe { space.e64[index + 3] });
-        unsafe { space.e64[index + 3] = old; }
+        set_root(index, *slot);
+        *slot = old;
     }
 }
+
 struct HighPagingHw<'a, E: Entry> {
     cpu: &'a mut paging::CpuPaging,
     entries: &'a mut [E],
@@ -59,23 +56,10 @@ impl<E: Entry> crate::paging::HighTableOps for HighPagingHw<'_, E> {
 pub(crate) fn fork<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E], space: &mut AddressSpace) {
     let _paging = paging::PagingGuard::lock();
     if !core.paging.is_pae() { return; }
-    let ownership = core.supply.ownership;
     let mut hw = HighPagingHw { cpu: &mut core.paging, entries };
-    unsafe { crate::paging::high_fork_core(ownership, &mut space.e64[4..259], &mut hw); }
+    crate::paging::high_fork_core(&mut core.supply, space.high_slots(), &mut hw);
 }
 
-fn with_frame<E: Entry, T>(entries: &mut [E], page: u64, f: impl FnOnce(*mut u8) -> T) -> T {
-    let saved = paging::temp_swap_in(entries, page);
-    let result = f(paging::TEMP_PAGE.get().cast::<u8>());
-    let _ = paging::temp_swap_in(entries, saved);
-    result
-}
-fn read<E: Entry>(entries: &mut [E], page: u64, index: usize) -> Entry64 {
-    with_frame(entries, page, |p| unsafe { p.cast::<Entry64>().add(index).read_volatile() })
-}
-fn write<E: Entry>(entries: &mut [E], page: u64, index: usize, entry: Entry64) {
-    with_frame(entries, page, |p| unsafe { p.cast::<Entry64>().add(index).write_volatile(entry); });
-}
 fn release<E: Entry>(cpu: &mut paging::CpuPaging, supply: &mut arch_abi::backend::PageSupply, entries: &mut [E], entry: Entry64, level: u32) {
     let mut hw = HighPagingHw { cpu, entries };
     crate::paging::high_release_core(supply, entry, level, &mut hw);
@@ -94,8 +78,6 @@ fn table<E: Entry>(cpu: &mut paging::CpuPaging, supply: &mut arch_abi::backend::
     crate::paging::high_table_core(supply, input, entry, &mut hw).ok_or(-11)
 }
 
-
-
 pub(crate) fn resolve<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES], address: u64, write_access: bool, execute: bool) -> Option<u64> {
     let mut hw = HighPagingHw { cpu: &mut core.paging, entries };
     crate::pf::resolve_high_pf_core(address, write_access, execute, &mut core.supply, &mut core.input, &mut hw)
@@ -108,44 +90,6 @@ pub(crate) fn fault<E: Entry>(core: &mut crate::core_state::CoreState, entries: 
         address, error & 2 != 0, error & 16 != 0, &mut core.supply, &mut core.input, &mut hw,
     )
 }
-/// Fast single-page copy for an already-writable low (< 3 GiB) user page.
-/// Avoids `flush_tlb()` (and the expensive KVM `MOV CR3` exit) when no PTE
-/// changes are needed. Falls back to `invoke` if the page needs COW/faulting.
-/// Safe single-page Ring-0 ↔ Ring-3 copy using the donated execution reserve.
-pub(crate) fn copy_user_bytes<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES], address: u64, buffer: *mut u8, len: usize, to_user: bool) -> bool {
-    core.supply.core.fault_enter();
-    let ok = copy_writable_low(core, entries, address, buffer, len, to_user);
-    core.supply.core.fault_exit();
-    ok
-}
-
-pub(crate) fn copy_writable_low<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES], address: u64, buffer: *mut u8, len: usize, to_user: bool) -> bool {
-    if len == 0 {
-        return true;
-    }
-    let at = (address & 4095) as usize;
-    if address >= 0xc000_0000 || at + len > 4096 {
-        return request(core, entries, &Request { address, length: len as u64, to_user, buffer: buffer as usize, result: 0 }) == 0;
-    }
-    let Ok(page) = UserPage::new(address & !4095) else {
-        return false;
-    };
-    let _paging = paging::PagingGuard::lock();
-    if let Ok((PageEntry::Writable(_), _)) = crate::mapping::read_run(core, entries, page, 1) {
-        let user_ptr = address as usize as *mut u8;
-        unsafe {
-            if to_user {
-                core::ptr::copy_nonoverlapping(buffer, user_ptr, len);
-            } else {
-                core::ptr::copy_nonoverlapping(user_ptr, buffer, len);
-            }
-        }
-        return true;
-    }
-    drop(_paging);
-    request(core, entries, &Request { address, length: len as u64, to_user, buffer: buffer as usize, result: 0 }) == 0
-}
-
 /// Byte access is independent of mapping policy.
 pub(crate) fn request<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES], request: &Request) -> i32 {
     let _paging = paging::PagingGuard::lock();
@@ -174,14 +118,8 @@ fn copy_request<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut
         let Some(page) = page else { return -14; };
         let at = (address & 4095) as usize;
         let count = (request.length - offset).min((4096 - at) as u64) as usize;
-        let saved = paging::temp_swap_in(entries, page);
-        unsafe {
-            let p = paging::TEMP_PAGE.get().cast::<u8>();
-            let buffer = (request.buffer as *mut u8).add(offset as usize);
-            if request.to_user { core::ptr::copy_nonoverlapping(buffer, p.add(at), count); }
-            else { core::ptr::copy_nonoverlapping(p.add(at), buffer, count); }
-        }
-        let _ = paging::temp_swap_in(entries, saved);
+        let Some(buffer) = request.buffer.checked_add(offset as usize) else { return -22; };
+        if !window::transfer(entries, page, at, buffer, count, request.to_user) { return -22; }
         offset += count as u64;
     }
     0

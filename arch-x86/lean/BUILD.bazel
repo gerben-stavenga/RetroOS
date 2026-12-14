@@ -17,12 +17,13 @@ genrule(
     name = "pf_core_lean",
     srcs = [
         "pf_extract.rs",
+        "//arch-x86:src/paging.rs",
         "//arch-x86:src/pf.rs",
-        "//arch-abi:src/backend/page_supply_core.rs",
+        "//arch-abi/lean:arch_abi_charon_rlib",
         "//tools:aeneas_extract.sh",
     ],
     outs = ["PfCore.lean"],
-    cmd = "bash $(location //tools:aeneas_extract.sh) extract pf_core $(location pf_extract.rs) $@ -- --cfg pf_extract",
+    cmd = "bash $(location //tools:aeneas_extract.sh) extract pf_core $(location pf_extract.rs) $@ --include arch_abi::_ -- --cfg pf_extract --cfg charon_extract --edition=2024 --extern arch_abi=$(location //arch-abi/lean:arch_abi_charon_rlib)",
     tags = ["local"],
 )
 
@@ -34,7 +35,7 @@ genrule(
         "//tools:aeneas_extract.sh",
     ],
     outs = ["DescriptorsCore.lean"],
-    cmd = "bash $(location //tools:aeneas_extract.sh) extract descriptors_core $(location //arch-x86:src/descriptors.rs) $@ --include arch_abi::_ --include arch_abi::eflags::_ --include arch_abi::landing::_ -- --edition=2024 --extern arch_abi=$(location //arch-abi/lean:arch_abi_charon_rlib)",
+    cmd = "bash $(location //tools:aeneas_extract.sh) extract descriptors_core $(location //arch-x86:src/descriptors.rs) $@ --include arch_abi::_ --include arch_abi::eflags::_ --include arch_abi::trap_config::_ -- --edition=2024 --extern arch_abi=$(location //arch-abi/lean:arch_abi_charon_rlib)",
     tags = ["local"],
 )
 
@@ -46,7 +47,7 @@ genrule(
         "//tools:aeneas_extract.sh",
     ],
     outs = ["TrapCore.lean"],
-    cmd = "bash $(location //tools:aeneas_extract.sh) extract trap_core $(location //arch-x86:src/trap.rs) $@ --include arch_abi::_ --include arch_abi::eflags::_ --include arch_abi::landing::_ -- --edition=2024 --extern arch_abi=$(location //arch-abi/lean:arch_abi_charon_rlib)",
+    cmd = "bash $(location //tools:aeneas_extract.sh) extract trap_core $(location //arch-x86:src/trap.rs) $@ --include arch_abi::_ --include arch_abi::eflags::_ --include arch_abi::trap_config::_ -- --edition=2024 --extern arch_abi=$(location //arch-abi/lean:arch_abi_charon_rlib)",
     tags = ["local"],
 )
 

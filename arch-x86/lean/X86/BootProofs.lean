@@ -203,7 +203,7 @@ theorem functionalBoot_establishes_resumeSafe
     (vector_base_32 : Std.U32)
     (cs rflags : Std.U64) (hardwareVif : Bool) (rf' : Std.U64)
     (hexit : descriptors_core.guest_exit_core cs rflags hardwareVif = ok (some rf'))
-    (gdtArr : Array Std.U64 19#usize)
+    (gdtArr : Array Std.U64 20#usize)
     (hgdt : descriptors_core.build_runtime_gdt_core
       tss32_addr tss32_limit espfix_base espfix_limit_low
       tss64_addr tss64_limit kernel_tls_base = ok gdtArr)
@@ -215,7 +215,7 @@ theorem functionalBoot_establishes_resumeSafe
         idtEntries[v]? = some g.bv) :
     let cpu1 := applyFunctionalBoot cpu0 (gdtArr.val.map UScalar.bv) idtEntries
       (cs.bv.setWidth 16) rf'.bv
-    ResumeSafe cpu1 kernelFrames vector_base_32.bv 0x08#16 0x23#16 := by
+    ResumeSafe cpu1 kernelFrames vector_base_32.bv 0x08#16 0x9B#16 := by
   intro cpu1
   have ⟨hwalk, hpt⟩ := hwWalk_applyFunctionalBoot cpu0 kernelFrames hpre
     (gdtArr.val.map UScalar.bv) idtEntries (cs.bv.setWidth 16) rf'.bv
@@ -235,7 +235,7 @@ theorem functionalBoot_establishes_resumeSafe
     tss32_addr tss32_limit espfix_base espfix_limit_low
     tss64_addr tss64_limit kernel_tls_base
   rw [hgdt, WP.spec_ok] at hgdt_safe_wp
-  have hucs_wp := build_runtime_gdt_core_user_cs_dpl3
+  have hucs_wp := build_runtime_gdt_core_landing_cs_dpl3
     tss32_addr tss32_limit espfix_base espfix_limit_low
     tss64_addr tss64_limit kernel_tls_base
   rw [hgdt, WP.spec_ok] at hucs_wp
@@ -243,7 +243,7 @@ theorem functionalBoot_establishes_resumeSafe
   rw [hexit, WP.spec_ok] at hexit_spec
   obtain ⟨_, hiopl, hif⟩ := hexit_spec rf' rfl
   have hidt_safe : ∀ v < 256, ∀ g, cpu1.idt[v]? = some g →
-      IdtGateSafe g v vector_base_32.bv 0x08#16 0x23#16 := by
+      IdtGateSafe g v vector_base_32.bv 0x08#16 0x9B#16 := by
     intro v hv g hg
     rw [hidt_read] at hg
     obtain ⟨g0, hbuild, hget⟩ := hidt_entries v hv
@@ -254,7 +254,7 @@ theorem functionalBoot_establishes_resumeSafe
       (by scalar_tac)
     rw [hbuild, WP.spec_ok] at hs
     simpa [UScalar.ofNat] using hs
-  have hgp_safe : ∀ g, cpu1.idt[13]? = some g → gateSelector g ≠ 0x23#16 := by
+  have hgp_safe : ∀ g, cpu1.idt[13]? = some g → gateSelector g ≠ 0x9B#16 := by
     intro g hg
     rw [hidt_read] at hg
     obtain ⟨g0, hbuild, hget⟩ := hidt_entries 13 (by omega)
@@ -267,7 +267,7 @@ theorem functionalBoot_establishes_resumeSafe
     rw [heq13] at hbuild
     rw [hbuild, WP.spec_ok] at hs
     exact hs
-  have hpf_safe : ∀ g, cpu1.idt[14]? = some g → gateSelector g ≠ 0x23#16 := by
+  have hpf_safe : ∀ g, cpu1.idt[14]? = some g → gateSelector g ≠ 0x9B#16 := by
     intro g hg
     rw [hidt_read] at hg
     obtain ⟨g0, hbuild, hget⟩ := hidt_entries 14 (by omega)
@@ -312,7 +312,7 @@ def FunctionalBootFrom (cpu0 cpu1 : UnifiedCpuState) (kf : BitVec 64 → Prop)
     (kernel_tls_base : Std.U32)
     (vector_base_32 : Std.U32)
     (cs rflags : Std.U64) (hardwareVif : Bool) (rf' : Std.U64)
-    (gdtArr : Array Std.U64 19#usize) (idtEntries : List (BitVec 64)),
+    (gdtArr : Array Std.U64 20#usize) (idtEntries : List (BitVec 64)),
     vector_base_32.bv = vb ∧
     descriptors_core.guest_exit_core cs rflags hardwareVif = ok (some rf') ∧
     descriptors_core.build_runtime_gdt_core
@@ -332,7 +332,7 @@ def FunctionalBootFrom (cpu0 cpu1 : UnifiedCpuState) (kf : BitVec 64 → Prop)
 theorem functionalBootFrom_implies_resumeSafe
     {cpu0 cpu1 : UnifiedCpuState} {kf : BitVec 64 → Prop} {vb : BitVec 32}
     (h : FunctionalBootFrom cpu0 cpu1 kf vb) :
-    ResumeSafe cpu1 kf vb 0x08#16 0x23#16 := by
+    ResumeSafe cpu1 kf vb 0x08#16 0x9B#16 := by
   rcases h with ⟨hpre, tss32_addr, tss32_limit, espfix_base, espfix_limit_low,
     tss64_addr, tss64_limit, kernel_tls_base, vector_base_32, cs, rflags, hv, rf',
     gdtArr, idtEntries, hvb, hexit, hgdt, hidt_len, hidt_entries, rfl⟩

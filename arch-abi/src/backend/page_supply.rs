@@ -60,6 +60,40 @@ impl PageSupply {
         let unique = self.ownership.release_unless_unique(page);
         release_page_core(&mut self.core, page, unique, ops);
     }
+    /// Decrement refcount on `page`; if it was the last owner, push `page` onto
+    /// the retired freelist and return `Some(prev_head)` for the caller to write
+    /// as the intrusive link into `page`.
+    pub fn release_page_link(&mut self, page: u64) -> Option<u64> {
+        if !self.ownership.release_unless_unique(page) {
+            return None;
+        }
+        let prev = self.core.returned_head;
+        self.core.returned_head = page;
+        self.core.returned_count = self.core.returned_count.wrapping_add(1);
+        Some(prev)
+    }
+}
+
+/// Safe abstract per-core page supply & refcount interface for pure `arch-x86`
+/// cores (`paging`, `pf`, `mapping_core`). Implemented directly by [`PageSupply`].
+pub trait PageSupplyOps {
+    fn references(&self, frame: u64) -> u32;
+    fn retain(&mut self, frame: u64) -> bool;
+    fn page_available(&self, input: &PageInput) -> bool;
+    fn take_page(&mut self, input: &mut PageInput) -> Option<u64>;
+    fn release_page_link(&mut self, frame: u64) -> Option<u64>;
+    fn fault_enter(&mut self);
+    fn fault_exit(&mut self);
+}
+
+impl PageSupplyOps for PageSupply {
+    #[inline] fn references(&self, frame: u64) -> u32 { self.ownership.references(frame) }
+    #[inline] fn retain(&mut self, frame: u64) -> bool { self.ownership.retain(frame) }
+    #[inline] fn page_available(&self, input: &PageInput) -> bool { PageSupply::page_available(self, input) }
+    #[inline] fn take_page(&mut self, input: &mut PageInput) -> Option<u64> { PageSupply::take_page(self, input) }
+    #[inline] fn release_page_link(&mut self, frame: u64) -> Option<u64> { PageSupply::release_page_link(self, frame) }
+    #[inline] fn fault_enter(&mut self) { self.core.fault_enter(); }
+    #[inline] fn fault_exit(&mut self) { self.core.fault_exit(); }
 }
 impl Default for PageSupply { fn default() -> Self { Self::new() } }
 

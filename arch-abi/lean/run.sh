@@ -32,6 +32,8 @@ aeneas -backend lean -dest "$LEAN_DIR/ArchAbi" "$LEAN_DIR/mapping_core.llbc"
 if [ "${LEAN_EXTRACT_ONLY:-0}" = 1 ]; then exit 0; fi
 
 echo "=== 5. Lean 4: kernel-check arch-abi contract & shared proofs ==="
+if [ "${LEAN_EXTRACT_ONLY:-0}" = 1 ]; then exit 0; fi
+
 mkdir -p "$LEAN_DIR/.lake"
 if [ ! -e "$LEAN_DIR/.lake/packages" ] && [ -d "$HOME/.aeneas/backends/lean/.lake/packages" ]; then
     ln -s "$HOME/.aeneas/backends/lean/.lake/packages" "$LEAN_DIR/.lake/packages"

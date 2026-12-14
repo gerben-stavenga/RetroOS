@@ -88,14 +88,20 @@ pub struct TrapFrame32 {
     pub cr2: u32,
 }
 
-/// Exact byte size of [`TrapFrame32`].
-pub const TRAP_FRAME32_BYTES: usize = core::mem::size_of::<TrapFrame32>();
+/// Exact byte size of [`TrapFrame32`] (19 × `u32`).
+pub const TRAP_FRAME32_BYTES: usize = 76;
 
 /// 16-byte-aligned stack reservation for [`TrapFrame32`] at the top of `stack_page`.
 pub const TRAP_FRAME32_STACK_SIZE: u32 = ((TRAP_FRAME32_BYTES as u32) + 15) & !15;
 
-/// 16-byte-aligned stack reservation for [`Regs`] at the top of `handler64`'s `stack_page`.
-pub const TRAP_FRAME64_STACK_SIZE: u64 = ((core::mem::size_of::<Regs>() as u64) + 15) & !15;
+/// 16-byte-aligned stack reservation for [`Regs`] (27 × `u64` = 216 bytes) at the top of `handler64`'s `stack_page`.
+pub const TRAP_FRAME64_STACK_SIZE: u64 = (216 + 15) & !15;
+
+#[cfg(not(charon_extract))]
+const _: () = {
+    assert!(core::mem::size_of::<TrapFrame32>() == TRAP_FRAME32_BYTES);
+    assert!(core::mem::size_of::<Regs>() == 216);
+};
 
 impl TrapFrame32 {
     pub fn from_regs(regs: &Regs, vector: u8, error_code: u32, cr2: u32) -> Self {

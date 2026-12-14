@@ -61,7 +61,7 @@ host_platform_test(
 rust_test(
     name = "entry_frame_test_host",
     tags = ["manual"],
-    srcs = ["src/glue/entry.rs", "src/trap.rs"],
+    srcs = ["src/glue/entry.rs", "src/trap.rs", "src/call.rs", "src/native_frame.rs"],
     crate_root = "src/glue/entry.rs",
     edition = "2024",
     rustc_flags = ["-Cpanic=abort", "-Zpanic_abort_tests"],

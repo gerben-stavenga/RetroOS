@@ -4,9 +4,10 @@
 //! Includes the pre-paging bump allocator (`boot_mem.rs`), one-shot paging
 //! bring-up (`paging.rs`), and BSP hardware initialization (`init_bsp`).
 
+#[allow(unsafe_code)]
 pub mod boot_mem;
 
-use crate::{SCRATCH, set_core_id};
+use crate::set_core_id;
 use crate::glue::{descriptors, paging, x86};
 
 /// Initialize BSP CPU capabilities, paging, descriptors, and SYSCALL MSRs.
@@ -16,6 +17,7 @@ use crate::glue::{descriptors, paging, x86};
 ///
 /// # Safety
 /// Must be called once on core 0 with paging off and boot offset segments active.
+#[allow(unsafe_code)]
 pub unsafe fn init_bsp(kernel_phys: usize, boot_pool: (usize, usize)) {
     unsafe extern "C" {
         static _kernel_start: u8;
@@ -32,7 +34,7 @@ pub unsafe fn init_bsp(kernel_phys: usize, boot_pool: (usize, usize)) {
         "boot storage exceeds the physical 4 MiB identity window"
     );
     let pages = (boot_mem::end() - (&raw const _kernel_start) as usize).div_ceil(4096);
-    paging::enable_paging(SCRATCH.get(), kernel_phys, pages);
+    paging::enable_paging(kernel_phys, pages);
     let stack = (&raw const ARCH_STACK_TOP) as u32 - 16;
     descriptors::setup_descriptor_tables(stack);
     descriptors::setup_syscall();

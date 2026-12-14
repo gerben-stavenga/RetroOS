@@ -106,47 +106,46 @@ def archMetalRustGuestFrame
     exact hram f (Or.inl hf)
 
 /-- Valid input bundle for a high-47-bit `#PF` in `arch-metal`. -/
-structure HighPfInput (H : Type) (ops : pf_core.pf_core.HighPfOps H) where
+structure HighPfInput (S H : Type)
+    (sOps : pf_core.arch_abi.backend.page_supply.PageSupplyOps S) (hsup : SupplySpec sOps)
+    (ops : pf_core.paging.HighTableOps H) where
   address      : Std.U64
   write_access : Bool
   execute      : Bool
-  supply       : pf_core.page_supply_core.SupplyCore
-  input        : pf_core.page_supply_core.BatchCore
+  supply       : S
+  input        : pf_core.arch_abi.page_supply.PageInput
   hw           : H
-  hdepth       : supply.fault_depth.val = 0
-  hres_ge      : 4 ≤ supply.reserve.count.val
-  hres_le      : supply.reserve.count.val ≤ 64
-  hused        : supply.fault_pages_used.val + 4 ≤ UScalar.max .Usize
-  hret         : supply.returned_count.val + 4 ≤ UScalar.max .Usize
+  hdepth       : hsup.depth supply = 0
+  hres_ge      : 4 ≤ hsup.reserve supply
 
 /-- `arch-metal` satisfies `ArchAbi.PageFaultBoundContract` for long-mode high `#PF` (`≤ 4 ≤ 6`). -/
-def archMetalPfHighContract {H : Type}
-    (ops : pf_core.pf_core.HighPfOps H) (htot : TotalHighOps ops) :
-    PageFaultBoundContract (HighPfInput H ops) where
+def archMetalPfHighContract {S H : Type}
+    (sOps : pf_core.arch_abi.backend.page_supply.PageSupplyOps S) (hsup : SupplySpec sOps)
+    (ops : pf_core.paging.HighTableOps H) (htot : TotalHighOps ops) :
+    PageFaultBoundContract (HighPfInput S H sOps hsup ops) where
   maxPages := 4
   within_budget := by unfold _root_.page_supply_core.FAULT_PAGES; decide
   handleOk inp :=
-    pf_core.pf_core.handle_high_pf_guarded ops inp.address inp.write_access inp.execute
+    pf_core.pf_core.handle_high_pf_guarded sOps ops inp.address inp.write_access inp.execute
       inp.supply inp.input inp.hw ⦃ res =>
-        res.2.1.fault_depth.val = 0 ∧
-        inp.supply.reserve.count.val - 4 ≤ res.2.1.reserve.count.val ∧
-        res.2.1.reserve.count.val ≤ 64 ∧
-        res.2.1.fault_pages_current.val ≤ 4 ∧
-        res.2.1.fault_pages_used.val ≤ inp.supply.fault_pages_used.val + 4 ∧
-        res.2.1.returned_count.val ≤ inp.supply.returned_count.val + 4 ⦄
+        let supply' := res.2.1
+        hsup.depth supply' = 0 ∧
+        hsup.reserve inp.supply - 4 ≤ hsup.reserve supply' ∧
+        hsup.faultPages supply' ≤ 4 ⦄
   never_ooms inp :=
-    handle_high_pf_guarded_never_ooms ops htot inp.address inp.write_access inp.execute
-      inp.supply inp.input inp.hw inp.hdepth inp.hres_ge inp.hres_le inp.hused inp.hret
+    handle_high_pf_guarded_never_ooms sOps hsup ops htot inp.address inp.write_access inp.execute
+      inp.supply inp.input inp.hw inp.hdepth inp.hres_ge
 
 /-- **Unified `arch-metal` witness for `ArchAbi.BackendContract`**. -/
-def archMetalBackendContract {H : Type}
-    (ops : pf_core.pf_core.HighPfOps H) (htot : TotalHighOps ops)
+def archMetalBackendContract {S H : Type}
+    (sOps : pf_core.arch_abi.backend.page_supply.PageSupplyOps S) (hsup : SupplySpec sOps)
+    (ops : pf_core.paging.HighTableOps H) (htot : TotalHighOps ops)
     (kernelFrames otherSpaceFrames : BitVec 64 → Prop) (vectorBase : BitVec 32)
     (kernelCs userIntSel : BitVec 16) :
-    BackendContract CpuState CpuInstr (BitVec 64) Nat (HighPfInput H ops) where
+    BackendContract CpuState CpuInstr (BitVec 64) Nat (HighPfInput S H sOps hsup ops) where
   guestIsolation := archMetalGuestIsolation kernelFrames otherSpaceFrames vectorBase kernelCs userIntSel
   rustFrame := archMetalRustGuestFrame kernelFrames otherSpaceFrames vectorBase kernelCs userIntSel
-  pfBound := archMetalPfHighContract ops htot
+  pfBound := archMetalPfHighContract sOps hsup ops htot
 
 -- ============================================================================
 -- Exact Forward-Simulation Refinement against `ArchAbi.Spec` (COW-Free)

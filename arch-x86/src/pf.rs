@@ -6,7 +6,7 @@
 //!   - PAE/Compat 64-bit low-4GiB `#PF` (`≤ 3` reserve pages: 1 PDPT + 1 PD + 1 leaf)
 //!   - Long-mode high 47-bit `#PF` (`≤ 4` reserve pages: 3 tables + 1 leaf)
 
-use arch_abi::backend::PageSupply;
+use arch_abi::backend::PageSupplyOps;
 use arch_abi::page_supply::PageInput;
 use crate::paging::{
     CoreCpuMode, CpuPaging, Entry, Entry64, HighTableOps, PAGE_TABLE_BASE_IDX, PagingOps,
@@ -27,10 +27,10 @@ fn new_entry<E: Entry>(ppage: u64, rw: bool, user: bool, nx: bool) -> E {
     E::from_raw(raw)
 }
 
-fn prep_table<E: Entry, H: PagingOps<E>>(
+fn prep_table<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(
     cpu: &mut CpuPaging,
     entries: &mut [E],
-    supply: &mut PageSupply,
+    supply: &mut S,
     input: &mut PageInput,
     hw: &mut H,
     slot: usize,
@@ -48,10 +48,10 @@ fn prep_table<E: Entry, H: PagingOps<E>>(
 
 /// Low-4GiB page-fault resolution (`index < 0xC0000`), generic over `Entry32` (Legacy)
 /// and `Entry64` (PAE/Compat).
-pub(crate) fn resolve_low_pf_core<E: Entry, H: PagingOps<E>>(
+pub(crate) fn resolve_low_pf_core<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(
     cpu: &mut CpuPaging,
     entries: &mut [E],
-    supply: &mut PageSupply,
+    supply: &mut S,
     input: &mut PageInput,
     hw: &mut H,
     index: usize,
@@ -93,10 +93,10 @@ pub(crate) fn resolve_low_pf_core<E: Entry, H: PagingOps<E>>(
 }
 
 /// Guarded low-4GiB `#PF`: enters fault mode, resolves fault, exits fault mode.
-pub(crate) fn handle_low_pf_guarded<E: Entry, H: PagingOps<E>>(
+pub(crate) fn handle_low_pf_guarded<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(
     cpu: &mut CpuPaging,
     entries: &mut [E],
-    supply: &mut PageSupply,
+    supply: &mut S,
     input: &mut PageInput,
     hw: &mut H,
     index: usize,
@@ -104,20 +104,20 @@ pub(crate) fn handle_low_pf_guarded<E: Entry, H: PagingOps<E>>(
     legacy: bool,
     zero_page: u64,
 ) -> bool {
-    supply.core.fault_enter();
+    supply.fault_enter();
     let ok = resolve_low_pf_core(cpu, entries, supply, input, hw, index, error, legacy, zero_page);
-    supply.core.fault_exit();
+    supply.fault_exit();
     ok
 }
 
-fn cow_high_leaf_pf<H: HighTableOps>(
+fn cow_high_leaf_pf<S: PageSupplyOps, H: HighTableOps>(
     mut e0: Entry64,
-    supply: &mut PageSupply,
+    supply: &mut S,
     input: &mut PageInput,
     hw: &mut H,
 ) -> Entry64 {
     let old_page = e0.page_num();
-    if e0.is_foreign() || supply.ownership.references(old_page) > 1 {
+    if e0.is_foreign() || supply.references(old_page) > 1 {
         let page = supply.take_page(input)
             .expect("user access has no supplied data page");
         high_copy_phys_page(hw, old_page, page);
@@ -129,12 +129,12 @@ fn cow_high_leaf_pf<H: HighTableOps>(
     e0.with_hw_writable()
 }
 
-fn resolve_high_leaf_pf<H: HighTableOps>(
+fn resolve_high_leaf_pf<S: PageSupplyOps, H: HighTableOps>(
     pt_frame: u64,
     i0: usize,
     write_access: bool,
     execute: bool,
-    supply: &mut PageSupply,
+    supply: &mut S,
     input: &mut PageInput,
     hw: &mut H,
 ) -> Option<u64> {
@@ -165,11 +165,11 @@ fn resolve_high_leaf_pf<H: HighTableOps>(
 /// Long-mode high (`[1<<39, 1<<47)`) page-fault resolution.
 /// Unrolled 3-level table walk + leaf COW.
 /// Consumes at most 4 pages from `supply` (PDPT + PD + PT + leaf).
-pub(crate) fn resolve_high_pf_core<H: HighTableOps>(
+pub(crate) fn resolve_high_pf_core<S: PageSupplyOps, H: HighTableOps>(
     address: u64,
     write_access: bool,
     execute: bool,
-    supply: &mut PageSupply,
+    supply: &mut S,
     input: &mut PageInput,
     hw: &mut H,
 ) -> Option<u64> {
@@ -213,17 +213,17 @@ pub(crate) fn resolve_high_pf_core<H: HighTableOps>(
 }
 
 /// Guarded long-mode high `#PF`: enters fault mode, resolves fault, flushes TLB, exits fault mode.
-pub(crate) fn handle_high_pf_guarded<H: HighTableOps>(
+pub(crate) fn handle_high_pf_guarded<S: PageSupplyOps, H: HighTableOps>(
     address: u64,
     write_access: bool,
     execute: bool,
-    supply: &mut PageSupply,
+    supply: &mut S,
     input: &mut PageInput,
     hw: &mut H,
 ) -> bool {
-    supply.core.fault_enter();
+    supply.fault_enter();
     let res = resolve_high_pf_core(address, write_access, execute, supply, input, hw).is_some();
     hw.invalidate_tlb();
-    supply.core.fault_exit();
+    supply.fault_exit();
     res
 }

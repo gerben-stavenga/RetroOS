@@ -8,5 +8,5 @@ pub mod page_supply_core;
 pub use mapping::{EditMappings, Rearrange, edit_range, rearrange};
 pub use page_supply::{
     AtomicRefCount, BatchCore, FrameRegion, PERMANENT_SHARED, PageBootstrap, PageReserve,
-    PageSupply, RefCount, ReserveCore, SupplyCore, SupplyMemOps,
+    PageSupply, PageSupplyOps, RefCount, ReserveCore, SupplyCore, SupplyMemOps,
 };

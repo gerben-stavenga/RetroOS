@@ -45,7 +45,7 @@ def NoRing3CallGate (d : BitVec 64) : Prop :=
     - Slot 1 (`KERNEL_CS = 0x08`) is present Ring-0 code
     - Slot 2 (`KERNEL_CS64 = 0x10`) is present Ring-0 64-bit code (`L=1, D=0`) -/
 structure GdtSafe (gdt : List (BitVec 64)) : Prop where
-  len_eq : gdt.length = 19
+  len_eq : gdt.length = 20
   no_call_gate : ∀ d ∈ gdt, NoRing3CallGate d
   kernel_cs_code : ∀ d, gdt[1]? = some d →
     descPresent d = true ∧ descIsCode d = true ∧ descDpl d = 0
@@ -170,7 +170,7 @@ private theorem packed_access_fields
   exact hres
 
 @[local step] private theorem gdt_null_safe :
-    descriptors_core.gdt_null ⦃ r => NoRing3CallGate r.bv ⦄ := by
+    descriptors_core.gdt_null ⦃ r => NoRing3CallGate r.bv ∧ descPresent r.bv = false ⦄ := by
   unfold descriptors_core.gdt_null NoRing3CallGate descPresent descIsCallGate
   simp [WP.spec_ok]
 
@@ -243,7 +243,7 @@ private theorem packed_access_fields
     step*
     simp_all [NoRing3CallGate, descIsCallGate]
 
-/-- **Real Rust `build_runtime_gdt_core` produces a `GdtSafe` 19-entry GDT.** -/
+/-- **Real Rust `build_runtime_gdt_core` produces a `GdtSafe` 20-entry GDT.** -/
 theorem build_runtime_gdt_core_safe
     (tss32_addr : Std.U64) (tss32_limit : Std.U32)
     (espfix_base : Std.U32) (espfix_limit_low : Std.U16)
@@ -257,17 +257,17 @@ theorem build_runtime_gdt_core_safe
   step*
   refine ⟨by simp, ?_, ?_, ?_⟩
   · intro d hd
-    change d ∈ List.map (fun x : Std.U64 => x.bv) [_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _] at hd
+    change d ∈ List.map (fun x : Std.U64 => x.bv) [_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _] at hd
     simp only [List.mem_map, List.mem_cons, List.not_mem_nil, or_false] at hd
     rcases hd with ⟨x, hx, rfl⟩
-    rcases hx with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> assumption
+    rcases hx with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> assumption
   · intro d hd
-    change (List.map (fun x : Std.U64 => x.bv) [_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _])[1]? = some d at hd
+    change (List.map (fun x : Std.U64 => x.bv) [_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _])[1]? = some d at hd
     simp only [List.map_cons, List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at hd
     rw [← hd]
     refine ⟨by assumption, by assumption, by simp_all⟩
   · intro d hd
-    change (List.map (fun x : Std.U64 => x.bv) [_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _])[2]? = some d at hd
+    change (List.map (fun x : Std.U64 => x.bv) [_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _])[2]? = some d at hd
     simp only [List.map_cons, List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at hd
     rw [← hd]
     refine ⟨by assumption, by assumption, by simp_all, by assumption, by assumption⟩
@@ -291,9 +291,29 @@ theorem build_runtime_gdt_core_user_cs_dpl3
   rw [← hd]
   simp_all
 
+/-- **Real Rust `build_runtime_gdt_core` leaves slot 19 (`LANDING_CS = 0x9B`) non-present
+    (so no non-Ring-3 code segment is present at `0x9B`).** -/
+theorem build_runtime_gdt_core_landing_cs_dpl3
+    (tss32_addr : Std.U64) (tss32_limit : Std.U32)
+    (espfix_base : Std.U32) (espfix_limit_low : Std.U16)
+    (tss64_addr : Std.U64) (tss64_limit : Std.U32)
+    (kernel_tls_base : Std.U32) :
+    descriptors_core.build_runtime_gdt_core
+      tss32_addr tss32_limit espfix_base espfix_limit_low
+      tss64_addr tss64_limit kernel_tls_base ⦃ gdt =>
+      ∀ d, lookupDesc (gdt.val.map (·.bv)) [] 0x9B#16 = some d →
+        descPresent d = true → descIsCode d = true → descDpl d = 3 ⦄ := by
+  unfold descriptors_core.build_runtime_gdt_core
+  step*
+  intro d hd hp _
+  simp [lookupDesc, selTi, selIdx] at hd
+  rw [← hd] at hp
+  have hnull : descPresent 0#64 = false := by decide
+  simp_all
+
 /-- **Real Rust `set_tls_entry_core` preserves `GdtSafe` for ANY input `index`/`base`/`limit`.** -/
 theorem set_tls_entry_core_preserves_gdt_safe
-    (gdt : Array Std.U64 19#usize) (index : Std.I32) (base limit : Std.U32) (limit_in_pages : Bool)
+    (gdt : Array Std.U64 20#usize) (index : Std.I32) (base limit : Std.U32) (limit_in_pages : Bool)
     (hsafe : GdtSafe (gdt.val.map (·.bv))) :
     descriptors_core.set_tls_entry_core gdt index base limit limit_in_pages ⦃ (_, gdt') =>
       GdtSafe (gdt'.val.map (·.bv)) ⦄ := by
@@ -346,7 +366,7 @@ theorem set_tls_entry_core_preserves_gdt_safe
 
 /-- **Real Rust `load_ldt_core` preserves `GdtSafe` for ANY `base`/`limit`.** -/
 theorem load_ldt_core_preserves_gdt_safe
-    (gdt : Array Std.U64 19#usize) (base limit : Std.U32)
+    (gdt : Array Std.U64 20#usize) (base limit : Std.U32)
     (hsafe : GdtSafe (gdt.val.map (·.bv))) :
     descriptors_core.load_ldt_core gdt base limit ⦃ gdt' =>
       GdtSafe (gdt'.val.map (·.bv)) ⦄ := by
@@ -444,33 +464,22 @@ private theorem vec_shl3_eq (vec : Std.Usize) (i1 : Std.U32) (hvec : vec.val < 2
   change i1.val = _
   rw [hval, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega : (vec.val % 256) * 8 < 2^32)]
 
-/-- Helper: `arch_abi.landing.user_gate` always terminates without error. -/
-private theorem user_gate_ok (v : Std.U8) :
-    descriptors_core.arch_abi.landing.user_gate v ⦃ _ => True ⦄ := by
-  unfold descriptors_core.arch_abi.landing.user_gate
+/-- Helper: `arch_abi.trap_config.is_user_softint_gate` always terminates without error. -/
+private theorem is_user_softint_gate_ok (v : Std.U8) :
+    descriptors_core.arch_abi.trap_config.is_user_softint_gate v ⦃ _ => True ⦄ := by
+  unfold descriptors_core.arch_abi.trap_config.is_user_softint_gate
   split_ifs <;> (try split) <;> simp [WP.spec_ok]
 
-/-- Helper: `arch_abi.landing.slot_va` always terminates without error for any `u8`. -/
-private theorem slot_va_ok (v : Std.U8) :
-    descriptors_core.arch_abi.landing.slot_va v ⦃ _ => True ⦄ := by
-  unfold descriptors_core.arch_abi.landing.slot_va
-    descriptors_core.arch_abi.landing.SLOT_BYTES
-    descriptors_core.arch_abi.landing.LANDING_VA
-  simp only [lift, Std.bind_ok]
-  have hv : v.val < 256 := v.hBounds
-  step as ⟨i1, hi1⟩
-  step as ⟨i2, hi2⟩
-
 /-- **Real Rust `build_idt32_entry_core` always produces a safe IDT gate
-    (with `userIntSel = arch_abi.USER_CS = 0x23`).** -/
+    (with `userIntSel = arch_abi.LANDING_CS = 0x9B`).** -/
 theorem build_idt32_entry_core_safe
     (vec : Std.Usize) (vector_base_32 : Std.U32)
     (hvec : vec.val < 256) :
     descriptors_core.build_idt32_entry_core vec vector_base_32 ⦃ g =>
-      IdtGateSafe g.bv vec.val vector_base_32.bv 0x08#16 0x23#16 ⦄ := by
+      IdtGateSafe g.bv vec.val vector_base_32.bv 0x08#16 0x9B#16 ⦄ := by
   unfold descriptors_core.build_idt32_entry_core descriptors_core.KERNEL_CS
   simp only [lift, Std.bind_ok]
-  step with user_gate_ok as ⟨b⟩
+  step with is_user_softint_gate_ok as ⟨b⟩
   cases b
   · simp only [Bool.false_eq_true, ↓reduceIte]
     have hdpl_ok :
@@ -491,32 +500,35 @@ theorem build_idt32_entry_core_safe
       change vector_base_32.bv + i1.bv = vector_base_32.bv + BitVec.ofNat 32 ((vec.val % 256) * 8)
       rw [hi1_eq]
   · simp only [↓reduceIte]
-    step with slot_va_ok as ⟨slot⟩
+    have hmul : (UScalar.cast .U32 vec) * descriptors_core.arch_abi.trap_config.SOFTINT_SLOT_STRIDE ⦃ _ => True ⦄ := by
+      unfold descriptors_core.arch_abi.trap_config.SOFTINT_SLOT_STRIDE
+      step
+    step with hmul as ⟨off⟩
     step as ⟨g, hgp, hgs, _⟩
-    have hucs : descriptors_core.arch_abi.USER_CS.bv = 0x23#16 := by
-      unfold descriptors_core.arch_abi.USER_CS; decide
-    refine ⟨by simpa using hgp, Or.inl (by rw [hgs, hucs])⟩
+    have hlcs : descriptors_core.arch_abi.LANDING_CS.bv = 0x9B#16 := by
+      unfold descriptors_core.arch_abi.LANDING_CS; decide
+    refine ⟨by simpa using hgp, Or.inl (by rw [hgs, hlcs])⟩
 
 /-- **Real Rust `build_idt32_entry_core` for vector 13 (`#GP`) or vector 14 (`#PF`)
-    ALWAYS installs a Ring-0 `KERNEL_CS` (`0x08`) gate, NEVER `USER_CS` (`0x23`).** -/
+    ALWAYS installs a Ring-0 `KERNEL_CS` (`0x08`) gate, NEVER `LANDING_CS` (`0x9B`).** -/
 theorem build_idt32_entry_core_gp_pf_not_user
     (vec : Std.Usize) (vector_base_32 : Std.U32)
     (hvec : vec = 13#usize ∨ vec = 14#usize) :
     descriptors_core.build_idt32_entry_core vec vector_base_32 ⦃ g =>
-      gateSelector g.bv ≠ 0x23#16 ⦄ := by
-  have hnotuser : descriptors_core.arch_abi.landing.user_gate (UScalar.cast .U8 vec) = ok false := by
+      gateSelector g.bv ≠ 0x9B#16 ⦄ := by
+  have hnotuser : descriptors_core.arch_abi.trap_config.is_user_softint_gate (UScalar.cast .U8 vec) = ok false := by
     rcases hvec with rfl | rfl
     · have hc : UScalar.cast .U8 13#usize = 13#u8 := by
         apply UScalar.eq_of_val_eq; scalar_tac
       rw [hc]
-      unfold descriptors_core.arch_abi.landing.user_gate
+      unfold descriptors_core.arch_abi.trap_config.is_user_softint_gate
         descriptors_core.arch_abi.USER_INT_VEC_START
         descriptors_core.arch_abi.USER_INT_VEC_END
       rfl
     · have hc : UScalar.cast .U8 14#usize = 14#u8 := by
         apply UScalar.eq_of_val_eq; scalar_tac
       rw [hc]
-      unfold descriptors_core.arch_abi.landing.user_gate
+      unfold descriptors_core.arch_abi.trap_config.is_user_softint_gate
         descriptors_core.arch_abi.USER_INT_VEC_START
         descriptors_core.arch_abi.USER_INT_VEC_END
       rfl

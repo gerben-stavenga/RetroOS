@@ -18,7 +18,7 @@ case "$mode" in
     out_rlib="$2"
     miri_dir="$(ls -d "$HOME/.cache/charon/miri-sysroot/"* | tail -n 1)"
     toolchain="$(basename "$miri_dir")"
-    ARCH_USER_TRAPS=/dev/null rustup run "$toolchain" rustc \
+    rustup run "$toolchain" rustc \
       --sysroot "$miri_dir" --crate-type=rlib --crate-name=arch_abi \
       -Z always-encode-mir \
       --cfg charon_extract --edition=2024 "$lib_rs" -o "$out_rlib"
@@ -51,6 +51,19 @@ case "$mode" in
     aeneas -backend lean -dest "$tmp/out" "$llbc"
     # Aeneas writes <PascalCaseCrateName>.lean inside $tmp/out.
     gen="$(ls "$tmp/out"/*.lean)"
+    if [ "$crate_name" = "pf_core" ]; then
+      python3 - "$gen" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+for old, new in [
+    ("arch_abi.KernelMapMode", "arch_abi.PfKernelMapMode"),
+    ("paging.CoreCpuMode", "paging.PfCoreCpuMode"),
+]:
+    s = s.replace(old, new)
+open(p, "w").write(s)
+PY
+    fi
     if [ "$crate_name" = "x86_mapping_core" ]; then
       python3 - "$gen" <<'PY'
 import sys

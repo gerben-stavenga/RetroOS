@@ -91,6 +91,28 @@ fn kvm_engine_proofs() {
     assert_eq!(r.ip32(), 0x7C03, "IP stays on the INT");
     assert!(r.flags32() & eflags::VM_FLAG != 0, "still VM86 after the trap");
 
+    // Reflect the same VM86 #GP to a flat handler. UD2 inside the handler
+    // must escalate once, leaving the original trap frame intact.
+    let handler = 0x7F00;
+    let stack_page = 0x6000;
+    mem.copy_to(handler, &[0x0F, 0x0B], test_memory::input(5));
+    mem.copy_to(stack_page, &[0], test_memory::input(5));
+    mem.set_user_trap_config(arch_abi::UserTrapConfig {
+        handler32: Some((handler as u32, stack_page as u32)),
+        ..Default::default()
+    });
+    set_regs(r);
+    assert!(matches!(run_to_event(), KernelEvent::Exception(6)));
+    let nested = regs();
+    assert_eq!(nested.frame.rip, handler);
+    assert_eq!(nested.frame.rsp, stack_page + 4096 - u64::from(arch_abi::trap_config::TRAP_FRAME32_STACK_SIZE));
+    let mut raw = [0; arch_abi::trap_config::TRAP_FRAME32_BYTES];
+    assert_eq!(mem.copy_from(nested.frame.rsp, &mut raw, PageInput::new()).0, Some(()));
+    let saved = arch_abi::TrapFrame32::from_bytes(&raw);
+    assert_eq!((saved.vector, saved.eip, saved.esp), (13, 0x7C03, 0x7000));
+    assert_ne!(saved.eflags & eflags::VM_FLAG, 0);
+    mem.set_user_trap_config(Default::default());
+
     // Absolute one-shot alarms must preempt guest-only computation. An
     // interruption is supplied by the host timer, not a deadline pre-check.
     crate::machine::install_input_sink(receive_input);

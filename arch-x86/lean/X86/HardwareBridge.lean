@@ -156,7 +156,7 @@ private theorem walkLong4_idx_iff_pageBase (va : BitVec 64) :
     Zero hypotheses, zero `sorry`. -/
 theorem cpuMetalCoupling_inhabited :
     ∃ (cpu : CpuState) (m : MetalMachineState Bool Unit Unit Nat),
-      CpuMetalCoupling 0x100000#32 0x08#16 0x23#16 cpu m ∧
+      CpuMetalCoupling 0x100000#32 0x08#16 0x9B#16 cpu m ∧
       IntelCpu.hwWalk cpu.pagingMode cpu.phys cpu.cr3 cpu.paePdpt 0x1000#64
         { user := true, write := true, exec := false, nx := cpu.nxe } = some 0x2#64 ∧
       IntelCpu.hwWalk cpu.pagingMode cpu.phys cpu.cr3 cpu.paePdpt 0x1234#64
@@ -165,7 +165,7 @@ theorem cpuMetalCoupling_inhabited :
       m.ledger 0x3#64 = .callerOwned ∧
       m.privPool.length = 2 := by
   let gdt0 : List (BitVec 64) :=
-    [0#64, 0x00CF9A000000FFFF#64, 0x00AF9A000000FFFF#64] ++ List.replicate 16 0#64
+    [0#64, 0x00CF9A000000FFFF#64, 0x00AF9A000000FFFF#64] ++ List.replicate 17 0#64
   let idt0 : List (BitVec 64) :=
     List.ofFn (fun v : Fin 256 => mkKernelIdtGate 0x08#16 (0x100000#32 + BitVec.ofNat 32 (v.val * 8)))
   let phys0 : PhysMem := {
@@ -343,7 +343,7 @@ theorem cpuMetalCoupling_inhabited :
       · simp [h1, pteUsesFrame] at hu₁
   }
   have hr3 : RetroosRing3Inv cpu0 (fun f => m0.ledger f = .callerOwned)
-      0x100000#32 0x08#16 0x23#16 := {
+      0x100000#32 0x08#16 0x9B#16 := {
     cpl_eq_3 := rfl
     iopl_lt_3 := by decide
     if_enabled := by decide
@@ -365,7 +365,7 @@ theorem cpuMetalCoupling_inhabited :
     kernel_cs_sel := Or.inl rfl
     user_int_sel_ring3 := by
       intro d hd hp
-      have : lookupDesc cpu0.gdt cpu0.ldt 0x23#16 = some 0#64 := by decide
+      have : lookupDesc cpu0.gdt cpu0.ldt 0x9B#16 = some 0#64 := by decide
       rw [this] at hd; injection hd with h; subst h; simp [descPresent] at hp
     idt_len := by dsimp only [cpu0, idt0]; exact List.length_ofFn
     idt_safe := by
@@ -825,7 +825,7 @@ theorem rust_high_fork_refines_archAbi {Regs Fx Data : Type}
     (hWf : HighWF st) (hNe : m.active ≠ child)
     (hparked : m.lifecycle child = .parked)
     (hcoup : HighTreeCoupling st m) :
-    paging_core.share_and_copy paging_core.Entry64.Insts.Paging_coreEntry refShareOps (st.roots m.active) (st.roots child) st.refCount
+    highShareAndCopy64 refShareOps (st.roots m.active) (st.roots child) st.refCount
       ⦃ (parentRoot', childRoot', rc') =>
         let st' : HighState Data := {
           st with
@@ -1330,7 +1330,7 @@ theorem intelCpu_cow_pf_resume_refines {SpaceId Regs Fx : Type} [DecidableEq Spa
          `0x2#64` and kernel frame `0x3#64` untouched, and refines `applyGuestOp`! -/
 theorem cpuMetalCowCoupling_cow_inhabited :
     ∃ (cpu : CpuState) (m : MetalMachineState Bool Unit Unit Nat),
-      CpuMetalCowCoupling 0x100000#32 0x08#16 0x23#16 cpu m ∧
+      CpuMetalCowCoupling 0x100000#32 0x08#16 0x9B#16 cpu m ∧
       cpu.pagingMode = .long64 ∧
       1 ≤ m.privPool.length ∧
       (∀ f ∈ m.privPool, f < 0x100_0000_0000#64) ∧
@@ -1350,7 +1350,7 @@ theorem cpuMetalCowCoupling_cow_inhabited :
         metalAlpha (metalApplyGuestOp m_res (.write 0x1000#64 42)) =
           applyGuestOp (metalAlpha m) (.write 0x1000#64 42)) := by
   let gdt0 : List (BitVec 64) :=
-    [0#64, 0x00CF9A000000FFFF#64, 0x00AF9A000000FFFF#64] ++ List.replicate 16 0#64
+    [0#64, 0x00CF9A000000FFFF#64, 0x00AF9A000000FFFF#64] ++ List.replicate 17 0#64
   let idt0 : List (BitVec 64) :=
     List.ofFn (fun v : Fin 256 => mkKernelIdtGate 0x08#16 (0x100000#32 + BitVec.ofNat 32 (v.val * 8)))
   -- 4-level x86-64 page table: `va = 0x1000#64` mapped READ-ONLY (`0x02005#64`: P=1, RW=0, US=1)
@@ -1490,7 +1490,7 @@ theorem cpuMetalCowCoupling_cow_inhabited :
       · simp [h1, pteUsesFrame] at hu₁
   }
   have hr3 : RetroosRing3Inv cpu0 (fun f => m0.ledger f = .callerOwned)
-      0x100000#32 0x08#16 0x23#16 := {
+      0x100000#32 0x08#16 0x9B#16 := {
     cpl_eq_3 := rfl
     iopl_lt_3 := by decide
     if_enabled := by decide
@@ -1510,7 +1510,7 @@ theorem cpuMetalCowCoupling_cow_inhabited :
     kernel_cs_sel := Or.inl rfl
     user_int_sel_ring3 := by
       intro d hd hp
-      have : lookupDesc cpu0.gdt cpu0.ldt 0x23#16 = some 0#64 := by decide
+      have : lookupDesc cpu0.gdt cpu0.ldt 0x9B#16 = some 0#64 := by decide
       rw [this] at hd; injection hd with h; subst h; simp [descPresent] at hp
     idt_len := by dsimp only [cpu0, idt0]; exact List.length_ofFn
     idt_safe := by
@@ -1523,7 +1523,7 @@ theorem cpuMetalCowCoupling_cow_inhabited :
     kernel_mem_protected := by
       intro va pframe hw; rw [hwalk_w_none va] at hw; cases hw
   }
-  have hc0 : CpuMetalCowCoupling 0x100000#32 0x08#16 0x23#16 cpu0 m0 := {
+  have hc0 : CpuMetalCowCoupling 0x100000#32 0x08#16 0x9B#16 cpu0 m0 := {
     ram_eq := rfl
     metal_inv := hm0
     ring3_inv := hr3

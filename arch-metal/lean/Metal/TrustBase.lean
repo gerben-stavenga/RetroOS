@@ -91,7 +91,7 @@ axiom bootedVectorBase : BitVec 32
 /-- Concrete RetroOS ring-0 code selector (`KERNEL_CS = 0x08`) and ring-3 user
     code selector (`arch_abi::USER_CS = 0x23`), proved by `BootProofs`. -/
 abbrev bootedKernelCs : BitVec 16 := 0x08#16
-abbrev bootedUserIntSel : BitVec 16 := 0x23#16
+abbrev bootedUserIntSel : BitVec 16 := 0x9B#16
 
 /-- **AXIOM 1 (Pre-Descriptor Boot Memory Safety & Functional Boot Glue)**:
     Before running `arch-x86`'s functional descriptor/exit builders, initial

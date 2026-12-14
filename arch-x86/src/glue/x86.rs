@@ -4,49 +4,7 @@ use arch_abi::eflags;
 use core::arch::asm;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-/// Architectural capabilities shared by all cores. Published once by the BSP.
-#[derive(Clone, Copy)]
-pub struct CpuCapabilities {
-    features: u32,
-    physical_bits: u32,
-    pub family: u32,
-    pub vendor: [u8; 12],
-    pub tsc_ratio: Option<TscRatio>,
-    pub frequency: Option<CpuFrequency>,
-}
-
-#[derive(Clone, Copy)]
-pub struct TscRatio {
-    pub denominator: u32,
-    pub numerator: u32,
-    pub crystal_hz: u32,
-}
-
-#[derive(Clone, Copy)]
-pub struct CpuFrequency {
-    pub base_mhz: u32,
-    pub max_mhz: u32,
-    pub bus_mhz: u32,
-}
-
-impl CpuCapabilities {
-    pub fn cr4(&self) -> bool { self.features & 1 != 0 }
-    pub fn pae(&self) -> bool { self.features & (1 << 1) != 0 }
-    pub fn long_mode(&self) -> bool { self.features & (1 << 2) != 0 }
-    pub fn nx(&self) -> bool { self.features & (1 << 3) != 0 }
-    pub fn pat(&self) -> bool { self.features & (1 << 4) != 0 }
-    pub fn vme(&self) -> bool { self.features & (1 << 5) != 0 }
-    pub fn sse(&self) -> bool { self.features & (1 << 6) != 0 }
-    pub fn sse2(&self) -> bool { self.features & (1 << 7) != 0 }
-    pub fn tsc(&self) -> bool { self.features & (1 << 8) != 0 }
-    pub fn apic(&self) -> bool { self.features & (1 << 9) != 0 }
-    pub fn x2apic(&self) -> bool { self.features & (1 << 10) != 0 }
-    pub fn tsc_deadline(&self) -> bool { self.features & (1 << 11) != 0 }
-    pub fn invariant_tsc(&self) -> bool { self.features & (1 << 12) != 0 }
-    pub fn hypervisor(&self) -> bool { self.features & (1 << 13) != 0 }
-    pub fn qemu_tcg(&self) -> bool { self.features & (1 << 14) != 0 }
-    pub fn physical_address_bits(&self) -> u32 { self.physical_bits }
-}
+pub use crate::cpu::*;
 
 static CAPABILITIES_READY: AtomicBool = AtomicBool::new(false);
 static CPU_CAPABILITIES: core::cell::SyncUnsafeCell<Option<CpuCapabilities>> =
@@ -62,49 +20,12 @@ pub fn cpu_capabilities() -> &'static CpuCapabilities {
 /// # Safety
 /// The BSP must call once, before starting APs. Each AP calls during its startup.
 pub unsafe fn init_cpu_capabilities(bsp: bool) {
-    let (max, vb, vc, vd) = raw_cpuid(0, 0);
-    let basic = if max >= 1 { raw_cpuid(1, 0) } else { (0, 0, 0, 0) };
-    let (signature, _, ecx, edx) = basic;
-    let max_ext = raw_cpuid(0x8000_0000, 0).0;
-    let extended = if max_ext >= 0x8000_0001 { raw_cpuid(0x8000_0001, 0).3 } else { 0 };
-    let physical_bits = if max_ext >= 0x8000_0008 { raw_cpuid(0x8000_0008, 0).0 & 255 } else { 36 };
-    let invariant_tsc = max_ext >= 0x8000_0007 && raw_cpuid(0x8000_0007, 0).3 & (1 << 8) != 0;
-    let hypervisor = ecx & (1 << 31) != 0;
-    let qemu_tcg = hypervisor && raw_cpuid(0x4000_0000, 0).1 == 0x5447_4354;
-    let family = (signature >> 8) & 15;
-    let family = if family == 15 { family + ((signature >> 20) & 255) } else { family };
-    let supported = [
-        family >= 5, edx & (1 << 6) != 0, extended & (1 << 29) != 0,
-        extended & (1 << 20) != 0, edx & (1 << 16) != 0,
-        edx & (1 << 1) != 0, edx & (1 << 25) != 0, edx & (1 << 26) != 0,
-        edx & (1 << 4) != 0, edx & (1 << 9) != 0, ecx & (1 << 21) != 0,
-        ecx & (1 << 24) != 0, invariant_tsc, hypervisor, qemu_tcg,
-    ];
-    let features = supported.into_iter().enumerate()
-        .fold(0, |bits, (index, present)| bits | (u32::from(present) << index));
-    let mut vendor = [0; 12];
-    vendor[..4].copy_from_slice(&vb.to_le_bytes());
-    vendor[4..8].copy_from_slice(&vd.to_le_bytes());
-    vendor[8..].copy_from_slice(&vc.to_le_bytes());
-    let tsc_ratio = (max >= 0x15).then(|| {
-        let (denominator, numerator, crystal_hz, _) = raw_cpuid(0x15, 0);
-        TscRatio { denominator, numerator, crystal_hz }
-    });
-    let frequency = (max >= 0x16).then(|| {
-        let (base, max, bus, _) = raw_cpuid(0x16, 0);
-        CpuFrequency { base_mhz: base & 0xffff, max_mhz: max & 0xffff, bus_mhz: bus & 0xffff }
-    });
-    let detected = CpuCapabilities { features, physical_bits: physical_bits.clamp(32, 52), family, vendor, tsc_ratio, frequency };
-    unsafe { (*crate::glue::core_ptr()).apic_id = probe_apic_id(max, basic); }
+    let (detected, apic_id) = crate::cpu::detect(bsp);
+    unsafe { (*crate::glue::core_ptr()).apic_id = apic_id; }
     if bsp {
         assert!(!CAPABILITIES_READY.load(Ordering::Relaxed), "CPU capabilities already initialized");
         unsafe { *CPU_CAPABILITIES.get() = Some(detected); }
         CAPABILITIES_READY.store(true, Ordering::Release);
-    } else {
-        let required = cpu_capabilities();
-        assert!(detected.features & required.features == required.features
-            && detected.physical_bits >= required.physical_bits,
-            "AP lacks BSP architectural capabilities");
     }
 }
 
@@ -119,10 +40,6 @@ impl Default for FxState {
     fn default() -> Self { Self::zeroed() }
 }
 
-/// Check if FXSAVE/FXRSTOR is available (CR4.OSFXSR set during boot).
-#[inline]
-fn has_fxsr() -> bool { read_cr4() & cr4::OSFXSR != 0 }
-
 unsafe extern "C" {
     fn save_fx_long_mode(state: *mut FxState);
     fn restore_fx_long_mode(state: *const FxState);
@@ -131,38 +48,14 @@ unsafe extern "C" {
 impl FxState {
     pub const fn zeroed() -> Self { Self([0; 512]) }
 
-    /// Save the live FPU/SSE state into this area.
-    #[inline]
-    pub(crate) fn save_for(&mut self, cpu: &crate::glue::paging::CpuPaging) {
-        unsafe {
-            if cpu.mode == crate::glue::paging::CpuMode::Compat {
-                // Compatibility-mode FXSAVE omits XMM8..15 even when the
-                // outgoing application ran in 64-bit mode.
-                save_fx_long_mode(self);
-            } else if has_fxsr() {
-                asm!("fxsave [{}]", in(reg) self as *mut _ as *mut u8, options(nostack));
-            } else {
-                asm!("fsave [{}]", in(reg) self as *mut _ as *mut u8, options(nostack));
-            }
-        }
-    }
-
+    pub(crate) fn save_wide(&mut self) { unsafe { save_fx_long_mode(self); } }
+    pub(crate) fn restore_wide(&self) { unsafe { restore_fx_long_mode(self); } }
+    pub(crate) fn fxsave(&mut self) { unsafe { asm!("fxsave [{}]", in(reg) self as *mut _ as *mut u8, options(nostack)); } }
+    pub(crate) fn fsave(&mut self) { unsafe { asm!("fsave [{}]", in(reg) self as *mut _ as *mut u8, options(nostack)); } }
+    pub(crate) fn fxrstor(&self) { unsafe { asm!("fxrstor [{}]", in(reg) self as *const _ as *const u8, options(nostack)); } }
+    pub(crate) fn frstor(&self) { unsafe { asm!("frstor [{}]", in(reg) self as *const _ as *const u8, options(nostack)); } }
     pub fn save(&mut self) {
         self.save_for(&crate::glue::paging::cpu());
-    }
-
-    /// Restore the FPU/SSE state from this area.
-    #[inline]
-    pub(crate) fn restore_for(&self, cpu: &crate::glue::paging::CpuPaging) {
-        unsafe {
-            if cpu.mode == crate::glue::paging::CpuMode::Compat {
-                restore_fx_long_mode(self);
-            } else if has_fxsr() {
-                asm!("fxrstor [{}]", in(reg) self as *const _ as *const u8, options(nostack));
-            } else {
-                asm!("frstor [{}]", in(reg) self as *const _ as *const u8, options(nostack));
-            }
-        }
     }
 
     pub fn restore(&self) {
@@ -196,7 +89,8 @@ pub fn fpu_pop() {
 /// Capture the current (just-initialized) FPU state as the template for new
 /// threads. Call once, immediately after `fninit`, during host bring-up.
 pub(crate) fn capture_clean_fx_template() {
-    unsafe { (*crate::glue::core_ptr()).clean_fx.save(); }
+    let core = unsafe { &mut *crate::glue::core_ptr() };
+    core.clean_fx.save_for(&core.paging);
 }
 
 /// Return a copy of the clean FPU template for initializing a new thread's
@@ -236,16 +130,9 @@ pub(crate) fn read_cr2() -> u32 {
     value
 }
 
-/// Full fault address, including while Rust runs in compatibility mode.
-pub(crate) fn read_cr2_full_for(cpu: &crate::glue::paging::CpuPaging) -> u64 {
+pub(crate) fn read_cr2_wide() -> u64 {
     unsafe extern "C" { fn read_cr2_long_mode() -> u64; }
-    if cpu.mode == crate::glue::paging::CpuMode::Compat {
-        unsafe { read_cr2_long_mode() }
-    } else { read_cr2() as u64 }
-}
-
-pub(crate) fn read_cr2_full() -> u64 {
-    read_cr2_full_for(&crate::glue::paging::cpu())
+    unsafe { read_cr2_long_mode() }
 }
 
 /// Read CR3 register (page directory base)
@@ -300,10 +187,7 @@ pub(crate) fn invlpg(addr: usize) {
 
 /// Read CR4 register
 #[inline]
-pub fn read_cr4() -> u32 {
-    // CR4 was introduced with the Pentium. Some late 486s have CPUID, so
-    // CPUID availability alone does not establish that CR4 exists.
-    if !cpu_capabilities().cr4() { return 0; }
+pub(crate) fn read_cr4_native() -> u32 {
     let value: u32;
     unsafe {
         asm!("mov {}, cr4", out(reg) value, options(nomem, nostack));
@@ -344,7 +228,7 @@ pub fn rdtsc() -> u64 {
 }
 
 /// Initialization only. Returns zeros on CPUs without CPUID.
-fn raw_cpuid(leaf: u32, subleaf: u32) -> (u32, u32, u32, u32) {
+pub(crate) fn raw_cpuid(leaf: u32, subleaf: u32) -> (u32, u32, u32, u32) {
     // A 386 and early 486 have no CPUID. The EFLAGS ID bit is writable only
     // when CPUID exists; probing it avoids a #UD before the IDT is installed.
     let id_changed: u32;
@@ -391,23 +275,6 @@ fn raw_cpuid(leaf: u32, subleaf: u32) -> (u32, u32, u32, u32) {
 /// IDs may be sparse; this is neither a dense core index nor a BSP indicator.
 pub fn current_apic_id() -> Option<u32> {
     unsafe { (*crate::glue::core_ptr()).apic_id }
-}
-
-fn probe_apic_id(max: u32, basic: (u32, u32, u32, u32)) -> Option<u32> {
-    let (_, legacy_id, _, features) = basic;
-    if features & (1 << 9) == 0 {
-        return None;
-    }
-    for leaf in [0x1f, 0x0b] {
-        if max >= leaf {
-            let (_, count, _, id) = raw_cpuid(leaf, 0);
-            // A maximum leaf alone does not establish topology-leaf support.
-            if count & 0xffff != 0 {
-                return Some(id);
-            }
-        }
-    }
-    Some(legacy_id >> 24)
 }
 
 /// CR4 flags
@@ -612,69 +479,6 @@ pub fn hlt() {
     unsafe {
         asm!("hlt", options(nomem, nostack));
     }
-}
-
-/// Shut the machine down. Writes the QEMU/Bochs ACPI shutdown ports —
-/// QEMU exits cleanly. On real hardware this is a no-op fallback to a
-/// halt loop; the user can power off manually.
-/// ACPI soft-off through a PIIX4-class southbridge, whose PM I/O block sits
-/// wherever firmware put it — so we ask the chip instead of guessing a port.
-///
-/// The three hardcoded ports below are each one *emulator's* fixed choice, and
-/// a machine that isn't that emulator simply ignores them: 86Box's i430TX
-/// boards pair with a PIIX4 whose AMI BIOS programs the PM base somewhere else
-/// entirely, so RetroOS could never power one off — it halted with the window
-/// still up, which is also why a test's output never reached the disk.
-///
-/// PIIX4 (Intel 82371AB) exposes power management as function 3 of its
-/// multi-function bridge, device 7113. PMBA is config dword 0x40 (base in bits
-/// 15:6), PMREGMISC bit 0 enables the I/O decode, and PM1_CNT lives at
-/// base+4: SLP_EN (bit 13) with SLP_TYP 0 is soft-off.
-fn piix4_soft_off() {
-    const CFG_ADDR: u16 = 0xCF8;
-    const CFG_DATA: u16 = 0xCFC;
-    let cfg_read = |dev: u32, func: u32, off: u32| -> u32 {
-        outl(CFG_ADDR, 0x8000_0000 | (dev << 11) | (func << 8) | (off & 0xFC));
-        inl(CFG_DATA)
-    };
-    let cfg_write = |dev: u32, func: u32, off: u32, val: u32| {
-        outl(CFG_ADDR, 0x8000_0000 | (dev << 11) | (func << 8) | (off & 0xFC));
-        outl(CFG_DATA, val);
-    };
-    for dev in 0..32u32 {
-        // Bus 0 only: the southbridge is never behind a bridge.
-        if cfg_read(dev, 3, 0x00) != 0x7113_8086 {
-            continue;
-        }
-        let base = (cfg_read(dev, 3, 0x40) & 0xFFC0) as u16;
-        if base == 0 {
-            return; // firmware never assigned the block; nothing to poke
-        }
-        // Enable the PM I/O decode if firmware left it off — harmless when set.
-        let misc = cfg_read(dev, 3, 0x80);
-        if misc & 1 == 0 {
-            cfg_write(dev, 3, 0x80, misc | 1);
-        }
-        outw(base + 0x04, 0x2000); // PM1_CNT: SLP_TYP=0 (soft off) + SLP_EN
-        return;
-    }
-}
-
-/// Disable interrupts and halt forever at Ring 0.
-pub fn halt_forever() -> ! {
-    cli();
-    loop { hlt(); }
-}
-
-pub fn shutdown() -> ! {
-    cli();
-    piix4_soft_off();      // 86Box (i430TX/PIIX4) and any real PIIX4 board
-    outw(0x604, 0x2000);   // QEMU PIIX (i440FX) ACPI shutdown
-    outw(0xB004, 0x2000);  // QEMU pre-1.7 / Bochs
-    outw(0x4004, 0x3400);  // VirtualBox
-    // Fallback halt via Ring-1 arch call: shutdown() is called from the ring-1
-    // kernel, where a direct `hlt` would #GP (CPL-0-only instruction).
-    crate::calls::halt_forever()
 }
 
 /// GDT pointer structure

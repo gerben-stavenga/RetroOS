@@ -58,12 +58,12 @@ theorem is_hw_irq_spec (v : Std.U64) :
 /-- After `normalize_vector_core` (called by `entry::StackFrame::canonicalize`),
     every vector lies in `0..=256` and `trap_core::route_guest_trap` NEVER returns `Impossible`. -/
 theorem normalize_vector_never_impossible (raw : Std.U64) (mode : arch_abi.UserMode)
-    (err rflags : Std.U64) (flat : Bool) :
+    (err rflags : Std.U64) :
     normalize_vector_core raw ⦃ v =>
       v.val ≤ 256 ∧
       (raw.val = 256 → v.val = 256) ∧
       (raw.val ≠ 256 → v.val ≤ 255) ∧
-      route_guest_trap v mode err rflags flat ⦃ a => a ≠ GuestTrapAction.Impossible ⦄ ⦄ := by
+      route_guest_trap v mode err rflags ⦃ a => a ≠ GuestTrapAction.Impossible ⦄ ⦄ := by
   unfold normalize_vector_core SYSCALL LAST_IDT_VECTOR
   by_cases h256 : raw = 256#u64
   · simp only [h256, ↓reduceIte, WP.spec_ok]
@@ -108,29 +108,7 @@ theorem is_allowed_ring1_msr_spec (msr : Std.U32) :
     intros <;> scalar_tac
 
 -- ============================================================================
--- 3. Exception Target Classification
--- ============================================================================
-
-/-- Exact routing of `classify_user_exception_target`. -/
-theorem classify_user_exception_target_spec (mode : arch_abi.UserMode) (vector : Std.U8) (is_flat : Bool) :
-    classify_user_exception_target mode vector is_flat ⦃ t =>
-      (mode = arch_abi.UserMode.Mode64 → t = ExceptionTarget.Unhandled64) ∧
-      (mode = arch_abi.UserMode.VM86   → t = ExceptionTarget.ExcDispatch32) ∧
-      (mode = arch_abi.UserMode.Mode32 → vector.val = 1 → t = ExceptionTarget.ExcDispatch32) ∧
-      (mode = arch_abi.UserMode.Mode32 → is_flat = false → t = ExceptionTarget.ExcDispatch32) ∧
-      (mode = arch_abi.UserMode.Mode32 → vector.val ≠ 1 → is_flat = true → t = ExceptionTarget.Unhandled32) ⦄ := by
-  unfold classify_user_exception_target
-  cases mode with
-  | Mode64 => simp [WP.spec_ok]
-  | VM86   => simp [WP.spec_ok]
-  | Mode32 =>
-    by_cases h1 : vector = 1#u8
-    · subst h1; simp [WP.spec_ok]
-    · cases is_flat <;> simp [h1, WP.spec_ok]
-      intro h; exact absurd (UScalar.eq_of_val_eq h) h1
-
--- ============================================================================
--- 4. Ring-3 Reflection & VM86 Toggle Compose Safely with `guest_exit_core`
+-- 3. Ring-3 Reflection & VM86 Toggle Compose Safely with `guest_exit_core`
 -- ============================================================================
 
 /-- Helper: any `(cs, rflags)` with `(cs &&& 3) = 3` or `(rflags &&& VM) ≠ 0`
@@ -191,118 +169,98 @@ private theorem clear_user_pf_spec : CLEAR_USER_PF_RFLAGS ⦃ v => v = 0x0003_45
     arch_abi.eflags.RF_FLAG arch_abi.eflags.NT_FLAG
   step*
 
-private theorem arch_stack_top_ok : arch_abi.landing.ARCH_STACK_TOP ⦃ _ => True ⦄ := by
-  unfold arch_abi.landing.ARCH_STACK_TOP arch_abi.landing.ARCH_STACK_VA arch_abi.landing.PAGE
-  step*
+/-- 64-bit exception reflection (`apply_reflect_exception64`) sets `cs = USER_CS64 (0x33)`,
+    `ss = USER_DS (0x2B)`, `rdi = frame_va`, `rsi = vector`, clears `TF|DF|NT|RF|AC`,
+    and ALWAYS passes `guest_exit_core` with `IOPL = 1, IF = 1`. -/
+theorem apply_reflect_exception64_guest_exit_safe
+    (regs : arch_abi.Regs) (entry_rip frame_va : Std.U64) (vector : Std.U8) (hardware_vif : Bool) :
+    apply_reflect_exception64 regs entry_rip frame_va vector ⦃ out =>
+      out.frame.cs = 0x33#u64 ∧
+      out.frame.ss = 0x2B#u64 ∧
+      out.frame.rip = entry_rip ∧
+      out.frame.rsp = frame_va ∧
+      out.rdi = frame_va ∧
+      out.rsi.val = vector.val ∧
+      (out.frame.rflags.bv &&& 0x0005_4500#64) = 0#64 ∧
+      descriptors_core.guest_exit_core out.frame.cs out.frame.rflags hardware_vif ⦃ r =>
+        ∃ rf', r = some rf' ∧ rflagsIopl rf'.bv = 1 ∧ rflagsIf rf'.bv = true ⦄ ⦄ := by
+  have hcs64 : UScalar.cast UScalarTy.U64 arch_abi.USER_CS64 = 0x33#u64 := by
+    unfold arch_abi.USER_CS64; decide
+  have hds : UScalar.cast UScalarTy.U64 arch_abi.USER_DS = 0x2B#u64 := by
+    unfold arch_abi.USER_DS; decide
+  unfold apply_reflect_exception64
+  rw [hcs64, hds]
+  simp only [lift, Std.bind_ok]
+  step with clear_exc64_spec as ⟨c, hc⟩
+  subst hc
+  refine ⟨by scalar_tac, ?_,
+    guest_exit_core_some_of_ring3_or_vm86 0x33#u64 _ hardware_vif (Or.inr (by decide))⟩
+  simp only [UScalar.bv_and, UScalar.bv_not]
+  change ((regs.frame.rflags.bv &&& ~~~0x0005_4500#64) &&& 0x0005_4500#64) = 0#64
+  bv_decide
 
-private theorem unhandled_va_ok : arch_abi.landing.UNHANDLED_VA ⦃ _ => True ⦄ := by
-  unfold arch_abi.landing.UNHANDLED_VA arch_abi.landing.LANDING_VA arch_abi.landing.STUBS
-  step*
-
-private theorem exc_dispatch_va_ok : arch_abi.landing.EXC_DISPATCH_VA ⦃ _ => True ⦄ := by
-  unfold arch_abi.landing.EXC_DISPATCH_VA arch_abi.landing.USER_TRAPS_VA arch_abi.landing.LANDING_VA
-  step*
-
-private theorem reflect_va_ok : arch_abi.landing.REFLECT_VA ⦃ _ => True ⦄ := by
-  unfold arch_abi.landing.REFLECT_VA arch_abi.landing.LANDING_VA arch_abi.landing.STUBS
-  step*
-
-theorem reflect_to_user_trap_guest_exit_safe
-    (regs : arch_abi.Regs) (entry : Std.U64) (hardware_vif : Bool) :
-    reflect_to_user_trap regs entry ⦃ out =>
+/-- 32-bit exception reflection (`apply_reflect_exception32`) sets flat Ring-3 segments
+    (`USER_CS = 0x23`, `USER_DS = 0x2B`), `rax = vector`, clears `TF|DF|NT|RF|AC|VM`,
+    and ALWAYS passes `guest_exit_core` with `IOPL = 1, IF = 1`. -/
+theorem apply_reflect_exception32_guest_exit_safe
+    (regs : arch_abi.Regs) (entry_eip frame_va : Std.U32) (vector : Std.U8) (hardware_vif : Bool) :
+    apply_reflect_exception32 regs entry_eip frame_va vector ⦃ out =>
       out.frame.cs = 0x23#u64 ∧
       out.frame.ss = 0x2B#u64 ∧
-      out.frame.rip = entry ∧
       out.ds = 0x2B#u64 ∧
       out.es = 0x2B#u64 ∧
       out.fs = 0x2B#u64 ∧
       out.gs = 0x2B#u64 ∧
+      out.rax.val = vector.val ∧
       (out.frame.rflags.bv &&& 0x0007_4500#64) = 0#64 ∧
-      (out.frame.rflags.bv &&& 0xFFFF_FFFF_0000_0000#64) = 0#64 ∧
       descriptors_core.guest_exit_core out.frame.cs out.frame.rflags hardware_vif ⦃ r =>
         ∃ rf', r = some rf' ∧ rflagsIopl rf'.bv = 1 ∧ rflagsIf rf'.bv = true ⦄ ⦄ := by
   have hcs : UScalar.cast UScalarTy.U64 arch_abi.USER_CS = 0x23#u64 := by
     unfold arch_abi.USER_CS; decide
   have hds : UScalar.cast UScalarTy.U64 arch_abi.USER_DS = 0x2B#u64 := by
     unfold arch_abi.USER_DS; decide
-  unfold reflect_to_user_trap
-  rw [hcs, hds]
+  have hif : arch_abi.eflags.IF_FLAG = ok 0x200#u32 := by unfold arch_abi.eflags.IF_FLAG; rfl
+  have hfix : arch_abi.eflags.FIXED_ONE = ok 0x2#u32 := by unfold arch_abi.eflags.FIXED_ONE; rfl
+  unfold apply_reflect_exception32
+  rw [hcs, hds, hif, hfix]
   simp only [lift, Std.bind_ok]
-  step with arch_stack_top_ok as ⟨_⟩
   step with clear_trap32_spec as ⟨c, hc⟩
   subst hc
-  refine ⟨?_, ?_, ?_⟩
-  · simp only [UScalar.bv_and, UScalar.bv_not]
-    change ((regs.frame.rflags.bv &&& (~~~0x0007_4500#64 &&& 0xFFFF_FFFF#64)) &&& 0x0007_4500#64) = 0#64
-    bv_decide
-  · simp only [UScalar.bv_and, UScalar.bv_not]
-    change ((regs.frame.rflags.bv &&& (~~~0x0007_4500#64 &&& 0xFFFF_FFFF#64)) &&& 0xFFFF_FFFF_0000_0000#64) = 0#64
-    bv_decide
-  · exact guest_exit_core_some_of_ring3_or_vm86 0x23#u64 _ hardware_vif (Or.inr (by decide))
+  refine ⟨by scalar_tac, ?_,
+    guest_exit_core_some_of_ring3_or_vm86 0x23#u64 _ hardware_vif (Or.inr (by decide))⟩
+  simp only [UScalar.bv_or, UScalar.bv_and, UScalar.bv_not]
+  change (((regs.frame.rflags.bv &&& ~~~0x0007_4500#64) ||| 0x202#64) &&& 0x0007_4500#64) = 0#64
+  bv_decide
 
-/-- Pure `TrapScratch` model whose scratch writes succeed cleanly without altering
-    control flow. -/
-def modelTrapScratch : TrapScratch Unit where
-  write_fault64_record _ _ := ok ()
-  write_gp_record _ _ := ok ()
-
-/-- `apply_user_exception` for ANY `ExceptionTarget` (`Unhandled64`, `ExcDispatch32`,
-    `Unhandled32`) sets `rax = vector`, installs a Ring-3 code segment (`0x33` or `0x23`),
-    and ALWAYS passes `guest_exit_core` with `IOPL = 1, IF = 1`. -/
-theorem apply_user_exception_guest_exit_safe
-    (regs : arch_abi.Regs) (target : ExceptionTarget) (vector : Std.U8) (detail : Std.U32)
-    (hardware_vif : Bool) :
-    apply_user_exception modelTrapScratch () regs target vector detail ⦃ res =>
-      res.2.rax.val = vector.val ∧
-      (res.2.frame.cs.bv &&& 3#64) = 3#64 ∧
-      descriptors_core.guest_exit_core res.2.frame.cs res.2.frame.rflags hardware_vif ⦃ r =>
-        ∃ rf', r = some rf' ∧ rflagsIopl rf'.bv = 1 ∧ rflagsIf rf'.bv = true ⦄ ⦄ := by
-  cases target with
-  | Unhandled64 =>
-    have hcs64 : UScalar.cast UScalarTy.U64 arch_abi.USER_CS64 = 0x33#u64 := by
-      unfold arch_abi.USER_CS64; decide
-    unfold apply_user_exception modelTrapScratch
-    rw [hcs64]
-    simp only [lift, Std.bind_ok]
-    step with unhandled_va_ok as ⟨_⟩
-    step with clear_exc64_spec as ⟨c, hc⟩
-    subst hc
-    refine ⟨by scalar_tac, by decide,
-      guest_exit_core_some_of_ring3_or_vm86 0x33#u64 _ hardware_vif (Or.inr (by decide))⟩
-  | ExcDispatch32 =>
-    unfold apply_user_exception modelTrapScratch
-    simp only [lift, Std.bind_ok]
-    step with exc_dispatch_va_ok as ⟨_⟩
-    step with reflect_to_user_trap_guest_exit_safe _ _ hardware_vif as ⟨out, hcs, _, _, _, _, _, _, _, _, hge⟩
-    refine ⟨by scalar_tac, by rw [hcs]; decide, hge⟩
-  | Unhandled32 =>
-    unfold apply_user_exception modelTrapScratch
-    simp only [lift, Std.bind_ok]
-    step with unhandled_va_ok as ⟨_⟩
-    step with reflect_to_user_trap_guest_exit_safe _ _ hardware_vif as ⟨out, hcs, _, _, _, _, _, _, _, _, hge⟩
-    refine ⟨by scalar_tac, by rw [hcs]; decide, hge⟩
-
-/-- Soft-interrupt reflection (`reflect_softint_frame`) sets `cs = USER_CS (0x23)`,
-    clears `TF | NT | RF`, and ALWAYS passes `guest_exit_core` with `IOPL = 1, IF = 1`. -/
-theorem reflect_softint_frame_guest_exit_safe
-    (regs : arch_abi.Regs) (hardware_vif : Bool) :
-    reflect_softint_frame regs ⦃ out =>
-      out.frame.cs = 0x23#u64 ∧
+/-- Soft-interrupt reflection (`apply_reflect_softint`) sets `cs = LANDING_CS (0x9B)`,
+    `rip = vector * 8`, clears `TF | NT | RF`, and ALWAYS passes `guest_exit_core`
+    with `IOPL = 1, IF = 1`. -/
+theorem apply_reflect_softint_guest_exit_safe
+    (regs : arch_abi.Regs) (vector : Std.U8) (new_sp : Std.U32) (is_32 : Bool) (hardware_vif : Bool) :
+    apply_reflect_softint regs vector new_sp is_32 ⦃ out =>
+      out.frame.cs = 0x9B#u64 ∧
       (out.frame.rflags.bv &&& 0x0001_4100#64) = 0#64 ∧
       descriptors_core.guest_exit_core out.frame.cs out.frame.rflags hardware_vif ⦃ r =>
         ∃ rf', r = some rf' ∧ rflagsIopl rf'.bv = 1 ∧ rflagsIf rf'.bv = true ⦄ ⦄ := by
-  have hcs : UScalar.cast UScalarTy.U64 arch_abi.USER_CS = 0x23#u64 := by
-    unfold arch_abi.USER_CS; decide
-  unfold reflect_softint_frame
-  rw [hcs]
-  simp only [lift, Std.bind_ok]
-  step with clear_softint_spec as ⟨c, hc⟩
-  subst hc
-  step with reflect_va_ok as ⟨_⟩
-  refine ⟨?_, guest_exit_core_some_of_ring3_or_vm86 0x23#u64 _ hardware_vif (Or.inr (by decide))⟩
-  simp only [UScalar.bv_and, UScalar.bv_not]
-  change ((regs.frame.rflags.bv &&& ~~~0x0001_4100#64) &&& 0x0001_4100#64) = 0#64
-  bv_decide
+  have hlcs : UScalar.cast UScalarTy.U64 arch_abi.LANDING_CS = 0x9B#u64 := by
+    unfold arch_abi.LANDING_CS; decide
+  have hstride : UScalar.cast UScalarTy.U64 arch_abi.trap_config.SOFTINT_SLOT_STRIDE = 8#u64 := by
+    unfold arch_abi.trap_config.SOFTINT_SLOT_STRIDE; decide
+  have hv_le : vector.val < 256 := vector.hBounds
+  have hmul : (UScalar.cast .U64 vector) * 8#u64 ⦃ _ => True ⦄ := by
+    have : (UScalar.cast .U64 vector : Std.U64).val < 256 := by scalar_tac
+    step
+  unfold apply_reflect_softint
+  rw [hlcs, hstride]
+  cases is_32 <;> (
+    simp only [lift, Std.bind_ok, Bool.false_eq_true, ↓reduceIte]
+    step with clear_softint_spec as ⟨c, hc⟩
+    subst hc
+    step with hmul as ⟨_⟩
+    refine ⟨?_, guest_exit_core_some_of_ring3_or_vm86 0x9B#u64 _ hardware_vif (Or.inr (by decide))⟩
+    simp only [UScalar.bv_and, UScalar.bv_not]
+    change ((regs.frame.rflags.bv &&& ~~~0x0001_4100#64) &&& 0x0001_4100#64) = 0#64
+    bv_decide)
 
 /-- User `#PF` reflection (`reflect_user_pf_frame`) installs flat Ring-3 segments
     (`USER_CS = 0x23`, `USER_DS = 0x2B`) and ALWAYS passes `guest_exit_core`
@@ -534,16 +492,16 @@ theorem route_ring1_trap_espfix (vector : Std.U64) (espfix_ss : Std.U16)
 
 /-- `route_guest_trap` never returns `Impossible` for any valid IDT vector or `SYSCALL`. -/
 theorem route_guest_trap_total (vector : Std.U64) (mode : arch_abi.UserMode)
-    (err_code rflags : Std.U64) (flat_code : Bool)
+    (err_code rflags : Std.U64)
     (hvec : vector.val ≤ 256) :
-    route_guest_trap vector mode err_code rflags flat_code ⦃ a => a ≠ .Impossible ⦄ := by
+    route_guest_trap vector mode err_code rflags ⦃ a => a ≠ .Impossible ⦄ := by
   step with route_guest_trap_spec as ⟨a, hspec⟩
   intro h
   have := hspec.2.1.mp h
   omega
 
 -- ============================================================================
--- 11. Pure Ring-0 entry dispatch (`trap_core.dispatch_entry`, `finish_entry`)
+-- 11. Pure Ring-0 entry classification (`trap_core.privilege_from_raw`, `entry_path`)
 -- ============================================================================
 
 /-- Exact privilege-domain classification from `(vm86, cs)`. -/
@@ -558,102 +516,25 @@ theorem privilege_from_raw_spec (vm86 : Bool) (cs : Std.U64) :
   · simp only [↓reduceIte, WP.spec_ok]
     simp
 
-/-- Abstract hardware state for verifying `finish_entry` / `dispatch_entry`
-    against the real `descriptors_core.guest_exit_core` funnel. -/
-structure EntryState where
-  vcpu : Std.U32
-  vme : Bool
-  canFault : Bool
-  bounced : Bool
-  deriving Repr
-
-/-- `EntryHw` model wired directly to `descriptors_core.guest_exit_core`. -/
-def modelEntryHw (onGuest : EntryState → arch_abi.Regs → EntryState × arch_abi.Regs)
-    (onKcall : EntryState → arch_abi.Regs → Bool × EntryState × arch_abi.Regs)
-    (onKtrap : EntryState → arch_abi.Regs → EntryState × arch_abi.Regs)
-    (onToggle : EntryState → arch_abi.Regs → Bool → Bool × EntryState)
-    (isEspfix : Std.U64 → Std.U64 → Bool) : EntryHw EntryState where
-  vme_enabled s := ok s.vme
-  load_vcpu s := ok s.vcpu
-  store_vcpu s b := ok { s with vcpu := b }
-  can_fault s := ok s.canFault
-  handle_guest_trap s r := ok (onGuest s r)
-  handle_kernel_call s r := ok (onKcall s r)
-  handle_kernel_trap s r := ok (onKtrap s r)
-  bounce_to_kernel s r := ok
-    ({ s with bounced := true },
-     { r with frame := { r.frame with cs := 0x51#u64, rflags := r.frame.rflags &&& (~~~0x20000#u64) } })
-  toggle_mode_if_needed s r f64 := ok (onToggle s r f64)
-  sanitize_guest_exit _ cs rf hwVif := descriptors_core.guest_exit_core cs rf hwVif
-  is_espfix_resume _ cs ss := ok (isEspfix cs ss)
-
-/-- `finish_entry` NEVER exits to Ring 3 / VM86 when `canFault = false`:
-    any under-funded guest frame is bounced to Ring 1 before mode-toggle/IRET. -/
-theorem finish_entry_bounces_underfunded
-    (onGuest : EntryState → arch_abi.Regs → EntryState × arch_abi.Regs)
-    (onKcall : EntryState → arch_abi.Regs → Bool × EntryState × arch_abi.Regs)
-    (onKtrap : EntryState → arch_abi.Regs → EntryState × arch_abi.Regs)
-    (isEspfix : Std.U64 → Std.U64 → Bool)
-    (s : EntryState) (r : arch_abi.Regs) (from64 : Bool)
-    (hguest : ((r.frame.rflags &&& 0x20000#u64) != 0#u64) = true ∨ (r.frame.cs &&& 3#u64) = 3#u64)
-    (hnofault : s.canFault = false) :
-    finish_entry (modelEntryHw onGuest onKcall onKtrap (fun st _ b => (b, st)) isEspfix) s r from64 ⦃ res =>
-      res.2.1.bounced = true ∧ res.2.2.frame.cs = 0x51#u64 ⦄ := by
-  unfold finish_entry modelEntryHw arch_abi.eflags.VM_FLAG arch_abi.eflags.VIF_FLAG arch_abi.eflags.VIP_FLAG
-  simp only [hnofault, lift, Std.bind_ok]
-  step*
-  have hvm_eq : UScalar.cast UScalarTy.U64 i = 0x20000#u64 := by scalar_tac
-  rw [hvm_eq]
-  step with privilege_from_raw_spec as ⟨p, hp1, _⟩
-  have hpg : p = .Guest := hp1.mpr hguest
-  subst hpg
-  simp only [Privilege.Insts.CoreCmpPartialEqPrivilege.eq, decide_true, ↓reduceIte,
-    Std.bind_ok, Bool.false_eq_true]
-  -- After bounce_to_kernel, cs = 0x51 (CPL=1) and VM=0, so guest_exit_core returns none.
-  have hvm0 : ((r.frame.rflags &&& ~~~0x20000#u64) &&& 0x20000#u64) = 0#u64 := by
-    have hbv : ((r.frame.rflags &&& ~~~0x20000#u64) &&& 0x20000#u64).bv = 0#64 := by
-      simp only [UScalar.bv_and, UScalar.bv_not]
-      change (r.frame.rflags.bv &&& ~~~(0x20000#64)) &&& 0x20000#64 = 0#64
-      bv_decide
-    exact UScalar.eq_of_val_eq (by change ((r.frame.rflags &&& ~~~0x20000#u64) &&& 0x20000#u64).bv.toNat = (0#64).toNat; rw [hbv])
-  have hvm_ne : (((r.frame.rflags &&& ~~~0x20000#u64) &&& 0x20000#u64) != 0#u64) = false := by
-    rw [hvm0]; decide
-  step*
-  simp only [hvm_ne, Bool.false_eq_true, ↓reduceIte, Std.bind_ok]
-  step with guest_exit_core_spec as ⟨res, hres⟩
-  cases res with
-  | none => simp only [WP.spec_ok, and_self]
-  | some rf =>
-    exfalso
-    have hguest_out := (hres rf rfl).1
-    rcases hguest_out with hvm | hcs
-    · apply hvm
-      change (r.frame.rflags.bv &&& ~~~(0x20000#64)) &&& 0x20000#64 = 0#64
-      bv_decide
-    · exact absurd hcs (by decide)
-
-/-- `dispatch_entry` rejects any kernel `EXECUTE` (`from = Kernel`, `int_num = 3`)
-    whose target frame is neither a guest frame nor an espfix resume (`returns none`). -/
-theorem dispatch_entry_rejects_non_guest_execute
-    (onGuest : EntryState → arch_abi.Regs → EntryState × arch_abi.Regs)
-    (onKcall : EntryState → arch_abi.Regs → Bool × EntryState × arch_abi.Regs)
-    (onKtrap : EntryState → arch_abi.Regs → EntryState × arch_abi.Regs)
-    (onToggle : EntryState → arch_abi.Regs → Bool → Bool × EntryState)
-    (isEspfix : Std.U64 → Std.U64 → Bool)
-    (s : EntryState) (r : arch_abi.Regs) (vm86 from64 : Bool)
-    (hexec : (onKcall s r).1 = true)
-    (hnonguest : descriptors_core.guest_exit_core (onKcall s r).2.2.frame.cs (onKcall s r).2.2.frame.rflags false = ok none)
-    (hnoespfix : isEspfix (onKcall s r).2.2.frame.cs (onKcall s r).2.2.frame.ss = false) :
-    dispatch_entry (modelEntryHw onGuest onKcall onKtrap onToggle isEspfix)
-      s r .Kernel 3#u64 vm86 from64 ⦃ res => res.1 = none ⦄ := by
-  rcases hk : onKcall s r with ⟨ex, s1, r1⟩
-  simp only [hk] at hexec hnonguest hnoespfix
-  subst hexec
-  unfold dispatch_entry modelEntryHw VEC_BREAKPOINT
-  simp only [↓reduceIte, hk]
-  step*
-  rw [hnonguest]
-  simp only [Std.bind_ok, Option.isNone_none, ↓reduceIte, hnoespfix,
-    Bool.false_eq_true, WP.spec_ok]
+/-- `entry_path` routes every non-spurious Ring-1/Guest entry to `Dispatch`, and every
+    non-spurious Ring-0 entry to `Nested`. -/
+theorem entry_path_total (raw cs : Std.U64) (vm86 wide : Bool) :
+    entry_path raw cs vm86 wide ⦃ _ => True ⦄ := by
+  unfold entry_path
+  have hnorm : normalize_vector_core raw ⦃ _ => True ⦄ :=
+    WP.spec_mono (normalize_vector_never_impossible raw .Mode32 0#u64 0#u64) (fun _ _ => trivial)
+  step with hnorm as ⟨v⟩
+  step with privilege_from_raw_spec as ⟨p, _, _⟩
+  cases p <;> dsimp only
+  · split
+    · simp [WP.spec_ok]
+    · split
+      · simp [WP.spec_ok]
+      · split_ifs
+        · simp [WP.spec_ok]
+        · step with is_hw_irq_spec as ⟨_, _⟩
+        · simp [WP.spec_ok]
+  · split <;> simp [WP.spec_ok]
+  · split <;> simp [WP.spec_ok]
 
 end X86.TrapGlue

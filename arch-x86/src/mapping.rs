@@ -1,10 +1,11 @@
-//! Thin Ring-0 hardware glue for typed user mapping operations.
+//! Typed user mapping operations over the active tables.
 //!
 //! All pure PTE encode/decode, ownership, table-walk, `EditMappings`, and
 //! `Rearrange` logic lives in [`crate::mapping_core`] directly over `&mut [E]`.
+#![forbid(unsafe_code)]
 use arch_abi::{MappingError, MappingFailure, UserPage};
 use arch_abi::page_entry::{PageEntry, PhysicalFrame};
-use crate::glue::paging::{self, Entry};
+use crate::live_paging::{self as paging, Entry};
 use crate::mapping_core::{
     self, LowMappingOps, X86Mappings,
     decode_pte_raw, encode_pte_raw, fill_core, prepare_tables_core,
@@ -65,7 +66,7 @@ struct LiveHw<'a> {
     zero: PhysicalFrame,
 }
 
-impl<E: Entry> LowMappingOps<E> for LiveHw<'_> {
+impl<E: Entry> LowMappingOps<E, arch_abi::backend::PageSupply> for LiveHw<'_> {
     fn is_pae_mode(&self) -> bool { self.cpu.mode == paging::CpuMode::Pae }
     fn nx_enabled(&self) -> bool { self.cpu.nx_enabled }
     fn phys_limit(&self) -> u64 { crate::memory::physical_page_limit_for(self.cpu) }
@@ -175,13 +176,95 @@ pub(crate) fn rearrange_mappings<E: Entry>(core: &mut crate::core_state::CoreSta
     paging::flush_tlb_for(m.hw.cpu, entries);
 }
 
-/// Resolve `req.page` for direct kernel slice access (`user_page` / `user_page_mut`):
-/// - Checks permissions (`ReadOnly`/`Writable`/`CopyOnWrite` for read; `Writable`/`CopyOnWrite` for write).
-/// - For writes, privatizes ancestor tables and COW leaf using only `core.input` (or `FaultGuard` reserve),
-///   returning `Err(MappingError::NeedPages)` if insufficient pages were supplied.
-/// - For low `< 3 GiB` pages, returns the direct user VA (or `&ZERO_PAGE` on unmapped read) with no alias.
-/// - For high `>= 512 GiB` pages (unreachable by 32-bit pointers), aliases the resolved frame into the
-///   per-core high-page alias slot.
+/// A single access to a resident page, constructed and consumed here while
+/// the translation is valid. Only the actual memory instructions live in glue.
+pub(crate) struct UserAccess(usize);
+impl UserAccess {
+    pub(crate) fn address(&self) -> usize { self.0 }
+}
+
+/// The lock-free path only covers actual low user addresses. Check the
+/// full address before narrowing to a 32-bit index into the recursive map.
+fn direct_page<E: Entry>(entries: &[E; paging::NUM_PAGES], page: UserPage, write: bool) -> bool {
+    if page.address() >= paging::KERNEL_BASE as u64 { return false; }
+    let idx = page.address() as usize / paging::PAGE_SIZE;
+    paging::leaf_entry_fast(entries, idx, write).is_some_and(|leaf| {
+        leaf.present() && leaf.raw() & paging::flags::USER != 0 && (!write || leaf.hw_writable())
+    })
+}
+
+/// A volatile VCPU word must be aligned and wholly inside one low page.
+fn with_vcpu_word<E: Entry, T>(
+    core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES],
+    va: u32, write: bool, access: impl FnOnce(UserAccess) -> T,
+) -> Option<T> {
+    if va & 3 != 0 { return None; }
+    let page = UserPage::new(u64::from(va & !4095)).ok()?;
+    if direct_page(entries, page, write) {
+        return Some(access(UserAccess(va as usize)));
+    }
+    let _guard = paging::PagingGuard::lock();
+    let base = resolve_user_page_in(core, entries, page, write).ok()?;
+    Some(access(UserAccess(base + (va as usize & 4095))))
+}
+
+pub(crate) fn load_user_vcpu_in<E: Entry>(
+    core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES], va: u32,
+) -> u32 {
+    with_vcpu_word(core, entries, va, false, UserAccess::load).unwrap_or(0)
+}
+
+pub(crate) fn store_user_vcpu_in<E: Entry>(
+    core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES], va: u32, value: u32,
+) {
+    with_vcpu_word(core, entries, va, true, |word| word.store(value));
+}
+
+/// Avoid flushing the TLB when a low context page is already writable.
+pub(crate) fn write_fault_context<E: Entry>(core: &mut crate::core_state::CoreState,
+    entries: &mut [E; paging::NUM_PAGES], address: u64, bytes: &[u8]) -> bool {
+    if address < paging::KERNEL_BASE as u64 && bytes.len() <= 4096 - (address as usize & 4095) {
+        let Ok(page) = UserPage::new(address & !4095) else { return false; };
+        let _guard = paging::PagingGuard::lock();
+        if let Ok((PageEntry::Writable(_), _)) = crate::mapping::read_run(core, entries, page, 1) {
+            UserAccess(address as usize).copy_from(bytes);
+            return true;
+        }
+    }
+    core.supply.core.fault_enter();
+    let ok = crate::high_paging::request(core, entries, &crate::high_paging::Request {
+        address, length: bytes.len() as u64, to_user: true, buffer: bytes.as_ptr() as usize, result: 0,
+    }) == 0;
+    core.supply.core.fault_exit();
+    ok
+}
+
+/// Trap delivery may cross pages. Keep the lock across the whole slow path
+/// and retire each temporary high alias before resolving the next page.
+pub(crate) fn write_user_bytes<E: Entry>(
+    core: &mut crate::core_state::CoreState, entries: &mut [E; paging::NUM_PAGES],
+    mut va: u64, mut bytes: &[u8],
+) -> bool {
+    if bytes.is_empty() { return true; }
+    let Ok(first) = UserPage::new(va & !4095) else { return false; };
+    if bytes.len() <= 4096 - (va as usize & 4095) && direct_page(entries, first, true) {
+        UserAccess(va as usize).copy_from(bytes);
+        return true;
+    }
+    let _guard = paging::PagingGuard::lock();
+    while !bytes.is_empty() {
+        let Ok(page) = UserPage::new(va & !4095) else { return false; };
+        let Ok(base) = resolve_user_page_in(core, entries, page, true) else { return false; };
+        let offset = va as usize & 4095;
+        let count = (4096 - offset).min(bytes.len());
+        UserAccess(base + offset).copy_from(&bytes[..count]);
+        if va >= crate::high_paging::START { paging::clear_high_user_alias_in(entries); }
+        bytes = &bytes[count..];
+        va += count as u64;
+    }
+    true
+}
+
 /// Resolve a user page in the active address space (low `< 3 GiB` direct VA or
 /// high `>= 512 GiB` transient per-core alias), privatizing COW tables/frames
 /// when `write == true`. Caller must hold [`paging::PagingGuard`].
@@ -215,11 +298,8 @@ pub(crate) fn resolve_user_page_in<E: Entry>(
         return Ok(paging::sync_high_user_alias_in(entries, frame));
     }
 
-    let index = page.address() as usize / 4096;
-    if let Some(leaf) = paging::leaf_entry_fast(entries, index, write) {
-        if leaf.present() && (leaf.raw() & paging::flags::USER) != 0 && (!write || leaf.hw_writable()) {
-            return Ok(page.address() as usize);
-        }
+    if direct_page(entries, page, write) {
+        return Ok(page.address() as usize);
     }
 
     let mut hw = LiveHw { cpu: &mut core.paging, zero };

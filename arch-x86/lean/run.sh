@@ -12,7 +12,7 @@ ARCH_ABI_TMP="$(mktemp -d)"
 trap 'rm -rf "$ARCH_ABI_TMP"' EXIT
 CHARON_MIRI_DIR="$(ls -d "$HOME/.cache/charon/miri-sysroot/"* | tail -n 1)"
 CHARON_TOOLCHAIN="$(basename "$CHARON_MIRI_DIR")"
-ARCH_USER_TRAPS=/dev/null rustup run "$CHARON_TOOLCHAIN" rustc \
+rustup run "$CHARON_TOOLCHAIN" rustc \
     --sysroot "$CHARON_MIRI_DIR" --crate-type=rlib --crate-name=arch_abi \
     -Z always-encode-mir \
     --cfg charon_extract --edition=2024 "$ROOT/arch-abi/src/lib.rs" -o "$ARCH_ABI_TMP/libarch_abi.rlib"
@@ -25,14 +25,17 @@ charon rustc --preset=aeneas \
     --extern arch_abi="$ARCH_ABI_TMP/libarch_abi.rlib" \
     "$ROOT/arch-x86/src/paging.rs"
 
-echo "=== 1b. Charon: arch-x86/src/pf.rs (+ page_supply_core.rs) -> LLBC ==="
+echo "=== 1b. Charon: arch-x86/src/pf.rs -> LLBC ==="
 charon rustc --preset=aeneas \
+    --include 'arch_abi::_' \
     --dest-file "$LEAN_DIR/pf_core.llbc" \
-    -- --crate-type=lib --crate-name=pf_core --cfg pf_extract "$LEAN_DIR/pf_extract.rs"
+    -- --crate-type=lib --crate-name=pf_core --cfg pf_extract --cfg charon_extract --edition=2024 \
+    --extern arch_abi="$ARCH_ABI_TMP/libarch_abi.rlib" \
+    "$LEAN_DIR/pf_extract.rs"
 
 echo "=== 1c. Charon: arch-x86/src/descriptors.rs -> LLBC ==="
 charon rustc --preset=aeneas \
-    --include 'arch_abi::_' --include 'arch_abi::eflags::_' --include 'arch_abi::landing::_' \
+    --include 'arch_abi::_' --include 'arch_abi::eflags::_' --include 'arch_abi::trap_config::_' \
     --dest-file "$LEAN_DIR/descriptors_core.llbc" \
     -- --crate-type=lib --crate-name=descriptors_core --edition=2024 \
     --extern arch_abi="$ARCH_ABI_TMP/libarch_abi.rlib" \
@@ -40,7 +43,7 @@ charon rustc --preset=aeneas \
 
 echo "=== 1d. Charon: arch-x86/src/trap.rs -> LLBC ==="
 charon rustc --preset=aeneas \
-    --include 'arch_abi::_' --include 'arch_abi::eflags::_' --include 'arch_abi::landing::_' \
+    --include 'arch_abi::_' --include 'arch_abi::eflags::_' --include 'arch_abi::trap_config::_' \
     --dest-file "$LEAN_DIR/trap_core.llbc" \
     -- --crate-type=lib --crate-name=trap_core --edition=2024 \
     --extern arch_abi="$ARCH_ABI_TMP/libarch_abi.rlib" \
@@ -64,6 +67,14 @@ aeneas -backend lean -dest "$LEAN_DIR/X86" "$LEAN_DIR/x86_mapping_core.llbc"
 # `instDiscriminant<ShortName>*`, which collide with `ArchAbi.MappingCore` when
 # both modules are imported together. Disambiguate the 4 re-extracted enum names.
 python3 -c '
+p = "'"$LEAN_DIR"'/X86/PfCore.lean"
+s = open(p).read()
+for old, new in [
+    ("arch_abi.KernelMapMode", "arch_abi.PfKernelMapMode"),
+    ("paging.CoreCpuMode", "paging.PfCoreCpuMode"),
+]:
+    s = s.replace(old, new)
+open(p, "w").write(s)
 p = "'"$LEAN_DIR"'/X86/X86MappingCore.lean"
 s = open(p).read()
 for old, new in [

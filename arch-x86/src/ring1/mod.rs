@@ -1,6 +1,7 @@
 //! Ring-1 client side of `arch-x86` (`int3` call stubs and direct Ring-1 helpers
 //! over shared per-core TLS / alias windows).
 
+#[allow(unsafe_code)]
 pub mod calls;
 pub mod memory;
 

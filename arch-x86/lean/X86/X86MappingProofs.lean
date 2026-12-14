@@ -118,28 +118,31 @@ theorem owned_backing_spec (entry : arch_abi.page_entry.X86PageEntry) :
     `idx` to `t1` (leaving every other slot unchanged) and calls `release_page`
     on the displaced frame **iff** `ownsFrameBv outgoing.bv = true`. -/
 theorem replace_mapping_core_spec
-    {E H : Type _} (pteInst : Entry E) (hwInst : LowMappingOps H E)
-    (entries : Slice E) (hw : H) (idx : Std.Usize) (incoming : Std.U64)
+    {E S H : Type _} (pteInst : Entry E)
+    (supplyInst : arch_abi.backend.page_supply.PageSupplyOps S)
+    (hwInst : LowMappingOps H E S)
+    (entries : Slice E) (supply : S) (hw : H) (idx : Std.Usize) (incoming : Std.U64)
     (hidx : idx.val < entries.length)
-    (isPae : Bool) (outgoing : Std.U64) (t1 : E) (hw1 : H)
+    (isPae : Bool) (outgoing : Std.U64) (t1 : E)
+    (entries1 : Slice E) (supply1 : S) (hw1 : H)
     (hpae : pteInst.is_pae = ok isPae)
     (hswap : pteInst.swap (entries.val[idx.val]'hidx) incoming = ok (outgoing, t1))
     (hrel : ∀ pfn : Std.U64,
       pfn.bv = (outgoing.bv &&& (if isPae then 0x000F_FFFF_FFFF_F000#64 else 0xFFFF_F000#64)) >>> 12 →
-      hwInst.release_page hw pfn = ok hw1) :
-    replace_mapping_core pteInst hwInst entries hw idx incoming ⦃ res =>
-      res.1 = entries.set idx t1 ∧
-      res.2 = if ownsFrameBv outgoing.bv then hw1 else hw ⦄ := by
+      release_page_map pteInst supplyInst hwInst (entries.set idx t1) supply hw pfn =
+        ok (entries1, supply1, hw1)) :
+    replace_mapping_core pteInst supplyInst hwInst entries supply hw idx incoming ⦃ res =>
+      res = if ownsFrameBv outgoing.bv then (entries1, supply1, hw1)
+            else (entries.set idx t1, supply, hw) ⦄ := by
   unfold replace_mapping_core
   step with Slice.index_mut_usize_spec as ⟨t, back, ht, hback⟩
   rw [ht, hswap, Std.bind_ok]
   step with owns_frame_raw_spec as ⟨b, hb⟩
   subst hb
   cases hown : ownsFrameBv outgoing.bv
-  · simp only [Bool.false_eq_true, ↓reduceIte, WP.spec_ok, hback, and_self]
+  · simp only [Bool.false_eq_true, ↓reduceIte, WP.spec_ok, hback]
   · simp only [↓reduceIte, hpae, Std.bind_ok]
     step with pte_page_num_spec as ⟨pfn, hpfn⟩
-    rw [hrel pfn hpfn, Std.bind_ok, WP.spec_ok, hback]
-    exact ⟨rfl, rfl⟩
+    rw [hback, hrel pfn hpfn, WP.spec_ok]
 
 end X86.X86MappingProofs

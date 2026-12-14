@@ -11,12 +11,14 @@ use arch_abi::Regs;
 use crate::glue::x86::FxState;
 use crate::paging::CpuPaging;
 
+pub(crate) type PfHandler = (u32, u32, u32, u32, u32, u32);
+
 pub(crate) struct CoreState {
     pub(crate) paging: CpuPaging,
     pub(crate) supply: PageSupply,
     pub(crate) input: PageInput,
     pub(crate) ring1_regs: Regs,
-    pub(crate) user_pf_handler: Option<(u32, u32, u32, u32, u32, u32)>,
+    pub(crate) user_pf_handler: Option<PfHandler>,
     pub(crate) user_trap_config: arch_abi::UserTrapConfig,
     pub(crate) apic_id: Option<u32>,
     pub(crate) clean_fx: FxState,
