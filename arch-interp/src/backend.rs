@@ -212,6 +212,13 @@ impl Core for Interp {
 
     fn now(&self) -> u64 { crate::machine::now() }
 
+    fn tsc_clock(&self) -> Option<(u64, u64)> {
+        #[cfg(feature = "kvm")]
+        { crate::kvm::setup::user_tsc_clock() }
+        #[cfg(not(feature = "kvm"))]
+        { None }
+    }
+
     fn idle(&mut self, max_time: core::time::Duration) -> KernelEvent { crate::machine::idle(max_time); KernelEvent::Irq }
 
     fn shutdown(&mut self) -> ! { crate::machine::shutdown() }

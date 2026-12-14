@@ -370,6 +370,27 @@ pub(crate) fn free_user_pages<E: Entry>(core: &mut crate::core_state::CoreState,
     crate::paging::free_user_core(entries, &mut core.supply, &mut X86Hw);
 }
 
+/// Fast read of a low `< 3 GiB` leaf PTE without touching unmapped parent
+/// page tables. When `write == true`, also requires every ancestor directory
+/// entry to be hardware-writable (not COW-shared).
+#[inline]
+pub(crate) fn leaf_entry_fast<E: Entry>(entries: &[E; NUM_PAGES], page_idx: usize, write: bool) -> Option<E> {
+    let epp = E::epp();
+    let p1 = crate::paging::parent_index_for_epp(page_idx, epp);
+    if E::is_pae() {
+        let p2 = crate::paging::parent_index_for_epp(p1, epp);
+        let e2 = entries[p2];
+        if !e2.present() || (write && !e2.hw_writable()) {
+            return None;
+        }
+    }
+    let e1 = entries[p1];
+    if !e1.present() || (write && !e1.hw_writable()) {
+        return None;
+    }
+    Some(entries[page_idx])
+}
+
 /// Alias a high-64-bit user frame (`>= 512 GiB`) into this core's transient
 /// Ring-0 alias slot and return its 32-bit kernel virtual address.
 pub(crate) fn sync_high_user_alias_in<E: Entry>(entries: &mut [E], phys_frame: u64) -> usize {

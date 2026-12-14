@@ -95,11 +95,16 @@ pub const IPC_VA: u64 = 0xBFFF_8000;
 
 pub fn ensure_ipc<A: Core>(machine: &mut A) {
     let page = UserPage::new(IPC_VA).expect("IPC_VA is a user page");
-    with_pages(machine, 3, |machine, pages| {
+    if machine.user_page_mut(page, PageInput::new()).0.is_ok() {
+        return;
+    }
+    let ok = with_pages(machine, 3, |machine, pages| {
         let (res, unused) = machine.user_page_mut(page, pages);
-        res.expect("ensure_ipc");
-        ((), unused)
+        (res.is_ok(), unused)
     });
+    if !ok {
+        fresh(machine, (IPC_VA as usize) / arch_abi::PAGE_SIZE, 1);
+    }
 }
 
 /// Direct kernel access to the active address space's 4 KiB IPC page (`IPC_VA`),

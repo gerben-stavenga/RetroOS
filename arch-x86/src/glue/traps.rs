@@ -295,6 +295,19 @@ pub(crate) fn write_user_bytes_in<E: paging::Entry>(
     va: u64,
     data: &[u8],
 ) -> bool {
+    // Lock-free fast path for single-page writes into an already-mapped writable low page.
+    let end = va.wrapping_add(data.len().saturating_sub(1) as u64);
+    if end < crate::high_paging::START && (va >> 12) == (end >> 12) {
+        let idx = (va as usize) / 4096;
+        if let Some(leaf) = paging::leaf_entry_fast(entries, idx, true) {
+            if leaf.present() && (leaf.raw() & paging::flags::USER) != 0 && leaf.hw_writable() {
+                unsafe {
+                    core::ptr::copy_nonoverlapping(data.as_ptr(), va as usize as *mut u8, data.len());
+                }
+                return true;
+            }
+        }
+    }
     let _paging = paging::PagingGuard::lock();
     let mut off = 0usize;
     while off < data.len() {
@@ -327,6 +340,15 @@ pub(crate) fn load_user_vcpu_in<E: paging::Entry>(
     entries: &mut [E; paging::NUM_PAGES],
     vcpu_va: u32,
 ) -> u32 {
+    if (vcpu_va as usize) < paging::KERNEL_BASE {
+        let idx = (vcpu_va as usize) / 4096;
+        if let Some(leaf) = paging::leaf_entry_fast(entries, idx, false) {
+            if leaf.present() && (leaf.raw() & paging::flags::USER) != 0 {
+                let val = unsafe { core::ptr::read_volatile(vcpu_va as usize as *const u32) };
+                return val & arch_abi::trap_config::VCPU_BITS;
+            }
+        }
+    }
     let _paging = paging::PagingGuard::lock();
     let page_va = u64::from(vcpu_va & !4095);
     let Ok(page) = arch_abi::UserPage::new(page_va) else { return 0; };
@@ -344,13 +366,22 @@ pub(crate) fn store_user_vcpu_in<E: paging::Entry>(
     vcpu_va: u32,
     bits: u32,
 ) {
+    let val = bits & arch_abi::trap_config::VCPU_BITS;
+    if (vcpu_va as usize) < paging::KERNEL_BASE {
+        let idx = (vcpu_va as usize) / 4096;
+        if let Some(leaf) = paging::leaf_entry_fast(entries, idx, true) {
+            if leaf.present() && (leaf.raw() & paging::flags::USER) != 0 && leaf.hw_writable() {
+                unsafe { core::ptr::write_volatile(vcpu_va as usize as *mut u32, val); }
+                return;
+            }
+        }
+    }
     let _paging = paging::PagingGuard::lock();
     let page_va = u64::from(vcpu_va & !4095);
     let Ok(page) = arch_abi::UserPage::new(page_va) else { return; };
     let Ok(base) = crate::glue::mapping::resolve_user_page_in(core, entries, page, true) else {
         return;
     };
-    let val = bits & arch_abi::trap_config::VCPU_BITS;
     unsafe { core::ptr::write_volatile((base + (vcpu_va as usize & 4095)) as *mut u32, val); }
 }
 

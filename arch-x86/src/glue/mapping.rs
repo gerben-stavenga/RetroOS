@@ -215,6 +215,13 @@ pub(crate) fn resolve_user_page_in<E: Entry>(
         return Ok(paging::sync_high_user_alias_in(entries, frame));
     }
 
+    let index = page.address() as usize / 4096;
+    if let Some(leaf) = paging::leaf_entry_fast(entries, index, write) {
+        if leaf.present() && (leaf.raw() & paging::flags::USER) != 0 && (!write || leaf.hw_writable()) {
+            return Ok(page.address() as usize);
+        }
+    }
+
     let mut hw = LiveHw { cpu: &mut core.paging, zero };
     let entry = read_low_page_core(entries, &hw, page)?;
     let mapping = match entry {
