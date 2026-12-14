@@ -35,6 +35,10 @@ impl X86 for Metal {
     fn set_user_pf_handler(&mut self, mut cfg: Option<(u32, u32, u32, u32, u32, u32)>) {
         unsafe { invoke(crate::arch_call::SET_USER_PF_HANDLER, &mut cfg); }
     }
+
+    fn set_user_trap_config(&mut self, mut cfg: arch_abi::UserTrapConfig) {
+        unsafe { invoke(crate::arch_call::SET_USER_TRAP_CONFIG, &mut cfg); }
+    }
     fn isa_unmask_irq(&mut self, line: u8) {
         crate::irq::isa_unmask_irq(line);
     }

@@ -29,6 +29,7 @@ struct Desc {
     ldt: *const u64,
     ldt_len: usize,
     tls: [Tls; TLS_SLOTS],
+    landing_base: Option<u32>,
     // The SYS-frame GDT/LDT are arch's materialized copy of the ACTIVE thread's
     // descriptors (persistent guest memory). `dirty` means they need a rewrite
     // before the next guest entry; it is set on swap / descriptor edit / TLS
@@ -44,6 +45,7 @@ thread_local! {
             ldt: core::ptr::null(),
             ldt_len: 0,
             tls: [Tls { base: 0, limit: 0, present: false }; TLS_SLOTS],
+            landing_base: None,
             ldt_limit: 0,
             dirty: true,
         })
@@ -74,6 +76,20 @@ pub(crate) fn copy_ldt_into(dst: *mut u8) -> u32 {
 /// Called on descriptor edits (`on_ldt_changed`) and thread swap (`activate`).
 pub fn mark_ldt_dirty() {
     DESC.with(|d| d.borrow_mut().dirty = true);
+}
+
+pub(crate) fn set_landing_base(base: Option<u32>) {
+    DESC.with(|d| {
+        let mut d = d.borrow_mut();
+        if d.landing_base != base {
+            d.landing_base = base;
+            d.dirty = true;
+        }
+    });
+}
+
+pub(crate) fn landing_base() -> Option<u32> {
+    DESC.with(|d| d.borrow().landing_base)
 }
 
 #[cfg(feature = "tcg")]

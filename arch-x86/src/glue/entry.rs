@@ -372,8 +372,20 @@ struct X86Entry<'a, E: paging::Entry>(&'a mut CoreState, &'a mut [E; NUM_PAGES])
 
 impl<E: paging::Entry> EntryHw for X86Entry<'_, E> {
     fn vme_enabled(&self) -> bool { x86::read_cr4() & x86::cr4::VME != 0 }
-    fn load_vcpu(&self) -> u32 { crate::fixed_pages::load_vcpu() }
-    fn store_vcpu(&mut self, bits: u32) { crate::fixed_pages::store_vcpu(bits); }
+    fn load_vcpu(&mut self) -> u32 {
+        if let Some(va) = self.0.user_trap_config.vcpu_va {
+            crate::glue::traps::load_user_vcpu_in(self.0, self.1, va)
+        } else {
+            crate::fixed_pages::load_vcpu()
+        }
+    }
+    fn store_vcpu(&mut self, bits: u32) {
+        if let Some(va) = self.0.user_trap_config.vcpu_va {
+            crate::glue::traps::store_user_vcpu_in(self.0, self.1, va, bits);
+        } else {
+            crate::fixed_pages::store_vcpu(bits);
+        }
+    }
     fn can_fault(&self) -> bool { self.0.supply.core.can_fault() }
 
     fn handle_guest_trap(&mut self, regs: &mut Regs) {

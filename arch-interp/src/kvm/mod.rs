@@ -405,6 +405,26 @@ impl X86 for Interp {
         };
         request(op::SET_USER_PF_HANDLER, args, |_| {}, |_| {});
     }
+    fn set_user_trap_config(&mut self, cfg: arch_abi::UserTrapConfig) {
+        let mut flags = 0u64;
+        let h32 = match cfg.handler32 {
+            Some((e, s)) => { flags |= 1; u64::from(e) | (u64::from(s) << 32) }
+            None => 0,
+        };
+        let (h64_e, h64_s) = match cfg.handler64 {
+            Some((e, s)) => { flags |= 2; (e, s) }
+            None => (0, 0),
+        };
+        let si = match cfg.softint_base {
+            Some(b) => { flags |= 4; u64::from(b) }
+            None => 0,
+        };
+        let vc = match cfg.vcpu_va {
+            Some(v) => { flags |= 8; u64::from(v) << 32 }
+            None => 0,
+        };
+        request(op::SET_USER_TRAP_CONFIG, [flags, h32, h64_e, h64_s, si | vc, 0], |_| {}, |_| {});
+    }
     fn isa_unmask_irq(&mut self, _: u8) { panic!("hosted has no physical ISA interrupt controller"); }
     type Fx = crate::machine::FxState;
     fn fx_state_bytes(fx: &Self::Fx) -> Option<&[u8; 512]> { Some(&fx.0) }

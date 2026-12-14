@@ -90,10 +90,41 @@ thread_local! {
     static MACHINE: RefCell<Option<Unicorn<'static, Ctx>>> = const { RefCell::new(None) };
     static USER_PF_HANDLER: core::cell::Cell<Option<(u32, u32, u32, u32, u32, u32)>> =
         const { core::cell::Cell::new(None) };
+    static USER_TRAP_CONFIG: core::cell::Cell<arch_abi::UserTrapConfig> =
+        const { core::cell::Cell::new(arch_abi::UserTrapConfig {
+            handler32: None,
+            handler64: None,
+            softint_base: None,
+            vcpu_va: None,
+        }) };
 }
 
 pub(crate) fn set_user_pf_handler(cfg: Option<(u32, u32, u32, u32, u32, u32)>) {
     USER_PF_HANDLER.with(|c| c.set(cfg));
+}
+
+pub(crate) fn set_user_trap_config(cfg: arch_abi::UserTrapConfig) {
+    USER_TRAP_CONFIG.with(|c| c.set(cfg));
+    crate::desc::set_landing_base(cfg.softint_base);
+}
+
+fn write_guest_bytes_32(va: u32, bytes: &[u8]) -> bool {
+    for (i, &b) in bytes.iter().enumerate() {
+        let Some(p) = crate::paging::cpu_write_resolve(va.wrapping_add(i as u32)) else {
+            return false;
+        };
+        unsafe { p.write_volatile(b); }
+    }
+    true
+}
+
+fn store_vcpu(bits: u32) {
+    if let Some(va) = USER_TRAP_CONFIG.with(|c| c.get().vcpu_va) {
+        let masked = bits & arch_abi::trap_config::VCPU_BITS;
+        let _ = write_guest_bytes_32(va, &masked.to_le_bytes());
+    } else {
+        crate::fixed_pages::store_vcpu(bits);
+    }
 }
 
 fn reflect_to_user(regs: &mut Regs, cr2: u64, err_code: u64) -> bool {
@@ -523,7 +554,7 @@ pub fn execute(max_time: core::time::Duration) -> KernelEvent {
         // Protected-mode virtual IF lives in the arch VCPU word while the
         // guest runs (ring-3 handlers change it), as on metal without PVI.
         if mode == UserMode::Mode32 {
-            crate::fixed_pages::store_vcpu(vcpu.flags32() & (eflags::VIF_FLAG | eflags::VIP_FLAG));
+            store_vcpu(vcpu.flags32() & (eflags::VIF_FLAG | eflags::VIP_FLAG));
         }
         // Internal resumes share this call's deadline. A new execute call
         // starts its own limit; no timer state survives the return.
@@ -611,7 +642,9 @@ pub fn execute(max_time: core::time::Duration) -> KernelEvent {
             }
             vcpu.regs.cr2 = cr2 as u64;
             let err = vcpu.regs.err_code as u32;
-            user_exception(&mut vcpu.regs, 14, err);
+            if let Some(ev) = user_exception(&mut vcpu.regs, 14, err) {
+                return ev;
+            }
             continue;
         }
         if trace_on() {
@@ -676,11 +709,19 @@ pub fn execute(max_time: core::time::Duration) -> KernelEvent {
                 if vcpu.flags32() & VIF_VIP == VIF_VIP {
                     return KernelEvent::Irq;
                 }
+                if USER_TRAP_CONFIG.with(|c| c.get().handler32.is_some()) {
+                    if let Some(ev) = user_exception(&mut vcpu.regs, 13, 0) {
+                        return ev;
+                    }
+                    continue;
+                }
                 if !flat {
                     reflect_to_user_trap(&mut vcpu.regs, arch_abi::landing::GP_HANDLER_VA);
                     continue;
                 }
-                user_exception(&mut vcpu.regs, 13, 0);
+                if let Some(ev) = user_exception(&mut vcpu.regs, 13, 0) {
+                    return ev;
+                }
                 continue;
             }
             if mode == UserMode::VM86 {
@@ -688,7 +729,9 @@ pub fn execute(max_time: core::time::Duration) -> KernelEvent {
                     vcpu.int_num = 3;
                     return KernelEvent::Syscall;
                 }
-                user_exception(&mut vcpu.regs, n, 0);
+                if let Some(ev) = user_exception(&mut vcpu.regs, n, 0) {
+                    return ev;
+                }
                 continue;
             }
             if is_int {
@@ -709,12 +752,16 @@ pub fn execute(max_time: core::time::Duration) -> KernelEvent {
                 {
                     continue;
                 }
-                user_exception(&mut vcpu.regs, n, 0);
+                if let Some(ev) = user_exception(&mut vcpu.regs, n, 0) {
+                    return ev;
+                }
                 continue;
             }
             let err = uc.get_data().pending_err;
             vcpu.err_code = u64::from(err);
-            user_exception(&mut vcpu.regs, n, u32::from(err));
+            if let Some(ev) = user_exception(&mut vcpu.regs, n, u32::from(err)) {
+                return ev;
+            }
             continue;
         }
         if let Some(ev) = uc.get_data_mut().pending.take() {
@@ -733,12 +780,16 @@ pub fn execute(max_time: core::time::Duration) -> KernelEvent {
                     vcpu.regs.frame.rip = rip;
                     vcpu.int_num = 13;
                     vcpu.err_code = 0;
-                    user_exception(&mut vcpu.regs, 13, 0);
+                    if let Some(ev) = user_exception(&mut vcpu.regs, 13, 0) {
+                        return ev;
+                    }
                     continue;
                 }
                 PendingEvent::PageFault { addr } => {
                     vcpu.regs.cr2 = addr;
-                    user_exception(&mut vcpu.regs, 14, 0);
+                    if let Some(ev) = user_exception(&mut vcpu.regs, 14, 0) {
+                        return ev;
+                    }
                     continue;
                 }
             }
@@ -747,13 +798,17 @@ pub fn execute(max_time: core::time::Duration) -> KernelEvent {
             Ok(()) => return KernelEvent::Irq,
             Err(uc_error::INSN_INVALID) => {
                 vcpu.err_code = 0;
-                user_exception(&mut vcpu.regs, 6, 0);
+                if let Some(ev) = user_exception(&mut vcpu.regs, 6, 0) {
+                    return ev;
+                }
                 continue;
             }
             Err(_) => {
                 vcpu.int_num = 13;
                 vcpu.err_code = 0;
-                user_exception(&mut vcpu.regs, 13, 0);
+                if let Some(ev) = user_exception(&mut vcpu.regs, 13, 0) {
+                    return ev;
+                }
                 continue;
             }
         }
@@ -923,34 +978,67 @@ const DR6_BS: u32 = 1 << 14;
 /// word (ring-3 handlers may have changed it).
 fn load_vcpu(vcpu: &mut crate::vcpu::Vcpu) {
     if vcpu.mode() == UserMode::Mode32 {
-        let bits = u64::from(crate::fixed_pages::load_vcpu());
+        let bits = if let Some(va) = USER_TRAP_CONFIG.with(|c| c.get().vcpu_va) {
+            let mut raw = [0u8; 4];
+            let mut ok = true;
+            for (i, b) in raw.iter_mut().enumerate() {
+                if let Some(p) = crate::paging::cpu_write_resolve(va.wrapping_add(i as u32)) {
+                    *b = unsafe { p.read_volatile() };
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok { u64::from(u32::from_le_bytes(raw) & arch_abi::trap_config::VCPU_BITS) } else { 0 }
+        } else {
+            u64::from(crate::fixed_pages::load_vcpu())
+        };
         vcpu.frame.rflags = (vcpu.frame.rflags & !u64::from(eflags::VIF_FLAG | eflags::VIP_FLAG)) | bits;
     }
 }
 
-/// Metal's `traps::user_exception`: all exceptions reflect to Ring 3
-/// (`EXC_DISPATCH_VA` for clients, `UNHANDLED_VA` for flat runtime/64-bit).
-fn user_exception(regs: &mut Regs, vector: u8, detail: u32) {
+/// Metal's `traps::user_exception`: reflect to registered Ring-3 `handler32`/`handler64`
+/// (or return `Some(KernelEvent::Exception(vector))` if unset / already on handler stack).
+fn user_exception(regs: &mut Regs, vector: u8, detail: u32) -> Option<KernelEvent> {
+    let cfg = USER_TRAP_CONFIG.with(|c| c.get());
     if regs.mode() == UserMode::Mode64 {
         regs.int_num = u64::from(vector);
         regs.err_code = u64::from(detail);
-        let bytes = unsafe {
-            core::slice::from_raw_parts(
-                (regs as *const Regs).cast::<u8>(),
-                core::mem::size_of::<Regs>(),
-            )
-        };
-        crate::fixed_pages::write_scratch_at(
-            (arch_abi::landing::FAULT64_RECORD_VA - arch_abi::landing::SCRATCH_VA) as usize,
-            bytes,
-        );
-        const CLEAR: u64 = (eflags::TF_FLAG | eflags::DF_FLAG | eflags::NT_FLAG
-            | eflags::RF_FLAG | eflags::AC_FLAG) as u64;
-        regs.frame.cs = u64::from(arch_abi::USER_CS64);
-        regs.frame.rip = arch_abi::landing::UNHANDLED_VA;
-        regs.frame.rflags &= !CLEAR;
+        return Some(KernelEvent::Exception(vector));
+    }
+    if let Some((entry_eip, stack_page)) = cfg.handler32 {
+        let on_stack = !regs.is_vm86()
+            && regs.stack_seg() == arch_abi::USER_DS
+            && arch_abi::trap_config::in_stack_page(u64::from(regs.sp32()), u64::from(stack_page));
+        if on_stack {
+            regs.int_num = u64::from(vector);
+            regs.err_code = u64::from(detail);
+            return Some(KernelEvent::Exception(vector));
+        }
+        let frame = arch_abi::TrapFrame32::from_regs(regs, vector, detail, regs.cr2 as u32);
+        let frame_va = stack_page
+            .wrapping_add(4096)
+            .wrapping_sub(arch_abi::trap_config::TRAP_FRAME32_STACK_SIZE);
+        if !write_guest_bytes_32(frame_va, &frame.to_bytes()) {
+            regs.int_num = u64::from(vector);
+            regs.err_code = u64::from(detail);
+            return Some(KernelEvent::Exception(vector));
+        }
+        const CLEAR: u64 = (eflags::TF_FLAG | eflags::DF_FLAG | eflags::NT_FLAG | eflags::RF_FLAG
+            | eflags::AC_FLAG | eflags::VM_FLAG) as u64;
+        let flat = u64::from(arch_abi::USER_DS);
+        regs.frame.cs = u64::from(arch_abi::USER_CS);
+        regs.frame.rip = u64::from(entry_eip);
+        regs.frame.ss = flat;
+        regs.frame.rsp = u64::from(frame_va);
+        regs.ds = flat;
+        regs.es = flat;
+        regs.fs = flat;
+        regs.gs = flat;
         regs.rax = u64::from(vector);
-        return;
+        regs.frame.rflags = (regs.frame.rflags & !CLEAR)
+            | u64::from(eflags::IF_FLAG | eflags::FIXED_ONE);
+        return None;
     }
     let flat = regs.mode() == UserMode::Mode32
         && matches!(regs.code_seg(), arch_abi::USER_CS | arch_abi::USER_INT_SEL);
@@ -967,6 +1055,7 @@ fn user_exception(regs: &mut Regs, vector: u8, detail: u32) {
     };
     reflect_to_user_trap(regs, entry);
     regs.rax = u64::from(vector);
+    None
 }
 
 /// Metal's `traps::reflect_to_user_trap`: the client state goes to the
@@ -1040,8 +1129,13 @@ fn deliver_user_gate(r: &mut Regs, v: u8) -> bool {
     for (p, b) in dst.iter().zip(frame) { unsafe { p.write_volatile(b); } }
     crate::engine::invalidate_code_range(base.wrapping_add(offset), 12);
     r.set_sp32(sp);
-    r.set_cs32(u32::from(arch_abi::USER_CS));
-    r.set_ip32(arch_abi::landing::slot_va(v) as u32);
+    if USER_TRAP_CONFIG.with(|c| c.get().softint_base.is_some()) {
+        r.set_cs32(u32::from(arch_abi::LANDING_CS));
+        r.set_ip32(u32::from(v) * arch_abi::trap_config::SOFTINT_SLOT_STRIDE);
+    } else {
+        r.set_cs32(u32::from(arch_abi::USER_CS));
+        r.set_ip32(arch_abi::landing::slot_va(v) as u32);
+    }
     r.frame.rflags &= !u64::from(eflags::TF_FLAG | eflags::NT_FLAG | eflags::RF_FLAG);
     true
 }

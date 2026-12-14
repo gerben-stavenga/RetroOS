@@ -140,6 +140,9 @@ fn materialize() {
     gdt[(KERNEL_DS >> 3) as usize] = gdt_desc(0, 0xF_FFFF, 0x92, 0xC); // ring-0 data32
     gdt[(USER_CS >> 3) as usize] = gdt_desc(0, 0xF_FFFF, 0xFA, 0xC); // ring-3 code32 (Linux)
     gdt[(USER_DS >> 3) as usize] = gdt_desc(0, 0xF_FFFF, 0xF2, 0xC); // ring-3 data32 (Linux)
+    if let Some(base) = crate::desc::landing_base() {
+        gdt[(arch_abi::LANDING_CS >> 3) as usize] = gdt_desc(base, 0xFFFF, 0xFA, 0x4);
+    }
     gdt[8] = gdt_desc(0x400, 0xFFFF, 0xF2, 0x4); // 0x40: BIOS Data Area alias (DPMI compat)
     // 0x48: the KVM engine's 32-bit TSS (type 0xB = busy — VM entry requires TR
     // busy). Present in the GDT on both engines for one canonical table image;

@@ -271,7 +271,7 @@ pub fn install_io_policy(policy: &arch_abi::IoPolicy) {
 // 13..15 = 0x68..0x78 per-thread TLS slots
 // 16..17 = 0x80..0x88 TSS64 (16-byte descriptor; high half always null)
 // 18 = 0x90 KERNEL_TLS
-use crate::descriptors::{GDT_ESPFIX_SS, GDT_KERNEL_TLS, GDT_LDT, GDT_TSS32, GDT_TSS64_LO};
+use crate::descriptors::{GDT_ESPFIX_SS, GDT_KERNEL_TLS, GDT_LANDING_CS, GDT_LDT, GDT_TSS32, GDT_TSS64_LO};
 pub use crate::descriptors::GDT_ENTRIES;
 
 pub(crate) const ESPFIX_SS: u16 = (GDT_ESPFIX_SS as u16 * 8) | 1;
@@ -323,6 +323,7 @@ static GDT: UnsafeCell<[GdtEntry; GDT_ENTRIES]> = UnsafeCell::new([
     GdtEntry::from_raw(crate::descriptors::gdt_null()),
     GdtEntry::from_raw(crate::descriptors::gdt_segment32(true, 1, 0)),
     GdtEntry::from_raw(crate::descriptors::gdt_segment32(false, 1, 0)),
+    GdtEntry::from_raw(crate::descriptors::gdt_null()),
     GdtEntry::from_raw(crate::descriptors::gdt_null()),
     GdtEntry::from_raw(crate::descriptors::gdt_null()),
     GdtEntry::from_raw(crate::descriptors::gdt_null()),
@@ -510,6 +511,14 @@ pub fn load_ldt(base: u32, limit: u32) {
     unsafe {
         (*GDT.get())[GDT_LDT] = GdtEntry::from_raw(raw[GDT_LDT]);
         x86::lldt(LDT_SEL);
+    }
+}
+
+/// Install or clear the per-core `LANDING_CS` (`GDT[19]`) descriptor base.
+pub fn set_landing_cs(base: Option<u32>) {
+    let raw = crate::descriptors::gdt_landing_cs(base);
+    unsafe {
+        (*GDT.get())[GDT_LANDING_CS] = GdtEntry::from_raw(raw);
     }
 }
 

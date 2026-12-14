@@ -536,7 +536,7 @@ pub const fn privilege_from_raw(vm86: bool, cs: u64) -> Privilege {
 /// `glue/entry.rs` implements this trait as a thin hardware shell.
 pub trait EntryHw {
     fn vme_enabled(&self) -> bool;
-    fn load_vcpu(&self) -> u32;
+    fn load_vcpu(&mut self) -> u32;
     fn store_vcpu(&mut self, bits: u32);
     fn can_fault(&self) -> bool;
     fn handle_guest_trap(&mut self, regs: &mut arch_abi::Regs);

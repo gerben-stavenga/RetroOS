@@ -58,6 +58,9 @@ impl X86 for Interp {
     fn set_user_pf_handler(&mut self, cfg: Option<(u32, u32, u32, u32, u32, u32)>) {
         crate::cpu::set_user_pf_handler(cfg);
     }
+    fn set_user_trap_config(&mut self, cfg: arch_abi::UserTrapConfig) {
+        crate::cpu::set_user_trap_config(cfg);
+    }
 
     fn load_ldt(&mut self, ldt: &[u64]) { crate::calls::arch_load_ldt(ldt) }
 

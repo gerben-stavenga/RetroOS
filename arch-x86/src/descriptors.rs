@@ -20,7 +20,8 @@ pub const GDT_LDT: usize = 12;
 pub const GDT_TLS_START: usize = 13;
 pub const GDT_TSS64_LO: usize = 16;
 pub const GDT_KERNEL_TLS: usize = 18;
-pub const GDT_ENTRIES: usize = 19;
+pub const GDT_LANDING_CS: usize = 19;
+pub const GDT_ENTRIES: usize = 20;
 
 pub const IOPB_SIZE: usize = arch_abi::IO_POLICY_BYTES + 1;
 
@@ -158,6 +159,7 @@ pub fn build_runtime_gdt_core(
         gdt_tss_low(tss64_addr, tss64_limit),          // 0x80: TSS64 low (DPL=0, S=0, Type=9)
         gdt_null(),                                    // 0x88: TSS64 high
         gdt_segment32(false, 1, kernel_tls_base),      // 0x90: Ring-1 kernel TLS
+        gdt_null(),                                    // 0x98: LANDING_CS (set via set_user_trap_config)
     ]
 }
 
@@ -184,6 +186,25 @@ pub fn set_tls_entry_core(
 /// Install the LDT system descriptor into `GDT[12]`.
 pub fn load_ldt_core(gdt: &mut [u64; GDT_ENTRIES], base: u32, limit: u32) {
     gdt[GDT_LDT] = gdt_ldt_desc(base, limit);
+}
+
+/// Build the Ring-3 32-bit Execute/Read `LANDING_CS` GDT descriptor (`GDT[19]`)
+/// for direct IDT32 `INT v` delivery. Returns 0 (Not Present) when `base` is `None`.
+pub const fn gdt_landing_cs(base: Option<u32>) -> u64 {
+    match base {
+        Some(b) => {
+            // Present | DPL=3 | Code/Data | Execute/Read (0xFA), 32-bit (D=1, G=0), limit 64 KiB.
+            pack_gdt_entry(
+                0xFFFF,
+                b as u16,
+                (b >> 16) as u8,
+                0xFA,
+                0x40,
+                (b >> 24) as u8,
+            )
+        }
+        None => 0,
+    }
 }
 
 /// Pack a 32-bit IDT gate (8 bytes) into little-endian `u64`.

@@ -17,6 +17,7 @@ pub(crate) struct CoreState {
     pub(crate) input: PageInput,
     pub(crate) ring1_regs: Regs,
     pub(crate) user_pf_handler: Option<(u32, u32, u32, u32, u32, u32)>,
+    pub(crate) user_trap_config: arch_abi::UserTrapConfig,
     pub(crate) apic_id: Option<u32>,
     pub(crate) clean_fx: FxState,
 }
@@ -29,6 +30,12 @@ impl CoreState {
             input: PageInput::new(),
             ring1_regs: Regs::empty(),
             user_pf_handler: None,
+            user_trap_config: arch_abi::UserTrapConfig {
+                handler32: None,
+                handler64: None,
+                softint_base: None,
+                vcpu_va: None,
+            },
             apic_id: None,
             clean_fx: FxState::zeroed(),
         }

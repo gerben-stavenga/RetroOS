@@ -20,6 +20,7 @@ pub mod op {
     pub const SET_USER_PF_HANDLER: u64 = 30;
     pub const TRANSFER_MEM: u64 = 31;
     pub const RESOLVE_USER_PAGE: u64 = 32;
+    pub const SET_USER_TRAP_CONFIG: u64 = 33;
     pub const CONFIGURE: u64 = 0;
     pub const EXECUTE: u64 = 1;
     pub const SUPPLY: u64 = 2;
