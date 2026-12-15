@@ -281,7 +281,7 @@ pub fn map_heap_page<H: PageHardware, E: Entry>(
     frame: u64,
     table: u64,
 ) -> bool {
-    assert!(address.is_multiple_of(PAGE_SIZE) && (hw.heap_base()..hw.heap_end()).contains(&address));
+    assert!(address.is_multiple_of(PAGE_SIZE) && address >= hw.heap_base() && address < hw.heap_end());
     let _guard = hw.lock();
     refresh_kernel_mappings_for(hw, &mut state.paging, entries);
     crate::paging::map_heap_page(
@@ -402,7 +402,7 @@ pub fn unmap_kernel_image_pages_for<H: PageHardware, E: Entry>(
 }
 
 pub fn kernel_page_resident_in<E: Entry>(entries: &[E; NUM_PAGES], address: usize) -> bool {
-    (KERNEL_BASE..HEAP_END).contains(&address) && crate::paging::kernel_page_resident(entries, address / PAGE_SIZE)
+    address >= KERNEL_BASE && address < HEAP_END && crate::paging::kernel_page_resident(entries, address / PAGE_SIZE)
 }
 
 impl<H: PageHardware, E: Entry> crate::paging::PagingOps<E> for H {

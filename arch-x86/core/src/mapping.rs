@@ -601,10 +601,14 @@ pub(crate) fn resolve<H: PageHardware, E: Entry>(
     address: u64,
     write: bool,
 ) -> Option<u64> {
-    let page = UserPage::new(address & !4095).ok()?;
+    let Ok(page) = UserPage::new(address & !4095) else {
+        return None;
+    };
     let zero = zero_frame(hw, entries);
     let mut ctx = LiveCtx { cpu: state.paging, zero };
-    let entry = read_low_page_core(entries, hw, &ctx, page).ok()?;
+    let Ok(entry) = read_low_page_core(entries, hw, &ctx, page) else {
+        return None;
+    };
     let mapping = match entry {
         PageEntry::ReadOnly(m) if !write => m,
         PageEntry::Writable(m) | PageEntry::CopyOnWrite(m) => m,
@@ -614,7 +618,7 @@ pub(crate) fn resolve<H: PageHardware, E: Entry>(
         return Some(mapping.backing.frame().number());
     }
     let index = page.address() as usize / 4096;
-    if prepare_tables_core(entries, &mut state.supply, &mut state.input, hw, &mut ctx, index).is_err() {
+    if let Err(_) = prepare_tables_core(entries, &mut state.supply, &mut state.input, hw, &mut ctx, index) {
         panic!("guest copy has insufficient supplied table pages");
     }
     if entries[index].raw() == 0 {

@@ -47,6 +47,9 @@ impl CoreState {
 
     #[inline]
     pub fn caps(&self) -> &CpuCapabilities {
-        self.caps.as_ref().expect("CPU capabilities not initialized")
+        match &self.caps {
+            Some(caps) => caps,
+            None => panic!("CPU capabilities not initialized"),
+        }
     }
 }

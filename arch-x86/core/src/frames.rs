@@ -64,10 +64,10 @@ pub fn handle<H: PageHardware, E: paging::Entry>(
     request.result = match request.operation {
         4 => {
             let heap = hw.heap_base()..hw.heap_end();
-            assert!(
-                request.address & 4095 == 0
-                    && (heap.contains(&request.address) || hw.rodata().contains(&request.address))
-            );
+            let rodata = hw.rodata();
+            let in_heap = request.address >= heap.start && request.address < heap.end;
+            let in_rodata = request.address >= rodata.start && request.address < rodata.end;
+            assert!(request.address & 4095 == 0 && (in_heap || in_rodata));
             paging::physical_page_in(entries, request.address)
         }
         5 => paging::map_heap_page(hw, state, entries, request.address, request.frame, request.table) as u64,

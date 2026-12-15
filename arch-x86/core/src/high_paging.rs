@@ -170,8 +170,8 @@ fn resolve_high_read<H: PageHardware, E: Entry>(
     let Ok(page) = UserPage::new(address & !4095) else {
         panic!("unaligned high page");
     };
-    match read_run(hw, &state.paging, entries, zero, page, 1).ok().map(|(entry, _)| entry) {
-        Some(PageEntry::ReadOnly(m) | PageEntry::Writable(m) | PageEntry::CopyOnWrite(m)) => {
+    match read_run(hw, &state.paging, entries, zero, page, 1) {
+        Ok((PageEntry::ReadOnly(m) | PageEntry::Writable(m) | PageEntry::CopyOnWrite(m), _)) => {
             Some(m.backing.frame().number())
         }
         _ => None,
