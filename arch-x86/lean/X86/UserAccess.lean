@@ -248,6 +248,57 @@ theorem store_user_vcpu_ok (hw : HwSpec M kf vb kcs uis) (csteps : CoreSteps M)
           simp only [Std.bind_ok, hadd, hst, WP.spec_ok]
           exact hm1.thenDo hm2
 
+/-- Discharges `CoreSteps.clearHighAlias`: `live_paging.clear_high_user_alias_in`
+    succeeds with an accounted move using `HwSpec.{ipcAliasVa, entryPresent, entryFromRaw, invlpg}`
+    and `CoreSteps.writeEntry`. -/
+theorem clear_high_alias_ok (hw : HwSpec M kf vb kcs uis) (csteps : CoreSteps M)
+    (pre : Snapshot s h st e) :
+    ∃ h' es,
+      live_paging.clear_high_user_alias_in M.hwInst.PageHardwareInst M.eInst h (Array.to_slice e) =
+        ok (h', es) ∧
+      Moves s h st e h' st (Array.from_slice e es) := by
+  suffices live_paging.clear_high_user_alias_in M.hwInst.PageHardwareInst M.eInst h (Array.to_slice e)
+      ⦃ x => Moves s h st e x.1 st (Array.from_slice e x.2) ⦄ by
+    obtain ⟨⟨h', es⟩, hrun, hm⟩ := successful this; exact ⟨h', es, hrun, hm⟩
+  unfold live_paging.clear_high_user_alias_in
+  obtain ⟨alias_va, halias, hlo, hhi⟩ := hw.ipcAliasVa pre
+  obtain ⟨vpage, hvpage, hvpageVal⟩ := successful
+    (show (alias_va / arch_abi.PAGE_SIZE) ⦃ vp => vp.val = alias_va.val / 4096 ⦄ by
+      unfold arch_abi.PAGE_SIZE; step*)
+  have hvpageLt : vpage.val < 1048576 := by omega
+  obtain ⟨t, ht, _⟩ := successful
+    (Slice.index_usize_spec (Array.to_slice e) vpage (by simp [Array.to_slice]; omega))
+  obtain ⟨pres, hpres⟩ := hw.entryPresent t
+  simp only [halias, hvpage, ht, hpres, Std.bind_ok]
+  cases pres with
+  | false =>
+    have hfs : Array.from_slice e (Array.to_slice e) = e := by
+      simp [Array.from_slice, Array.to_slice]
+    simp only [Bool.false_eq_true, ↓reduceIte, WP.spec_ok, hfs]
+    exact pre.stay
+  | true =>
+    obtain ⟨kfirst, hkfirstEq, hkfirstVal⟩ := successful
+      (show paging.KERNEL_LEAF_FIRST ⦃ k => k.val = arch_abi.LOW_MEM_BASE.val / 4096 ⦄ by
+        unfold paging.KERNEL_LEAF_FIRST arch_abi.PAGE_SIZE; step*)
+    have hge : kfirst.val ≤ vpage.val := by
+      have : arch_abi.LOW_MEM_BASE.val / 4096 ≤ alias_va.val / 4096 := Nat.div_le_div_right hlo
+      omega
+    have hlt : vpage < paging.NUM_ENTRIES := by
+      unfold paging.NUM_ENTRIES; scalar_tac
+    have huflag : paging.flags.USER = ok 4#u64 := by
+      suffices paging.flags.USER ⦃ x => x = 4#u64 ⦄ by
+        obtain ⟨_, h, rfl⟩ := successful this; exact h
+      unfold paging.flags.USER; step*
+    obtain ⟨zeroE, hzeroE⟩ := hw.entryFromRaw 0#u64
+    have hkl : live_paging.kernel_leaf M.eInst vpage 0#u64 = ok { index := vpage, entry := zeroE } := by
+      unfold live_paging.kernel_leaf paging.kernel_leaf paging.is_kernel_leaf
+      simp [hkfirstEq, hge, hlt, huflag, lift, hzeroE, Std.core.option.Option.expect, ofOption]
+    obtain ⟨out, h1, es1, hwr, hm1⟩ := csteps.writeEntry vpage zeroE pre hvpageLt
+    obtain ⟨h2, hinv, hm2⟩ := hw.invlpg alias_va hm1.post
+    simp only [↓reduceIte, hkl, live_paging.write_kernel, paging.KernelWrite.impl.index,
+      paging.KernelWrite.impl.entry, Std.bind_ok, Std.uncurry_apply_pair, hwr, hinv, WP.spec_ok]
+    exact hm1.thenDo hm2
+
 private theorem write_user_bytes_body_ok (hw : HwSpec M kf vb kcs uis) (csteps : CoreSteps M)
     (va : U64) (bs : Slice U8) (pre : Snapshot s h st e) :
     ∃ cf,
@@ -332,7 +383,7 @@ private theorem write_user_bytes_body_ok (hw : HwSpec M kf vb kcs uis) (csteps :
         simp only [Std.bind_ok, hrem, hadd]
         rw [hs0, Std.bind_ok, hcopy, Std.bind_ok, hstart, Std.bind_ok]
         by_cases hhi : va ≥ 549755813888#u64
-        · obtain ⟨h3, es3, hclr, hm3⟩ := csteps.clearHighAlias hm2.post
+        · obtain ⟨h3, es3, hclr, hm3⟩ := clear_high_alias_ok hw csteps hm2.post
           simp only [hhi, ↓reduceIte, Array.to_slice_mut, lift, Std.bind_ok, Std.uncurry_apply_pair, hclr]
           rw [hbs1, Std.bind_ok, hva1, Std.bind_ok, WP.spec_ok]
           exact ⟨(hm1.thenDo hm2).thenDo hm3, by omega⟩

@@ -281,6 +281,7 @@ structure HwSpec (M : X86HwModel) (kf : BitVec 64 → Prop) (vb : BitVec 32)
   entryPae : ∃ b, M.eInst.is_pae = ok b ∧ M.eInst.epp = ok (if b then 512#usize else 1024#usize)
   entryPresent : ∀ x, ∃ b, M.eInst.present x = ok b
   entryRaw : ∀ x, ∃ v, M.eInst.raw x = ok v
+  entryFromRaw : ∀ v, ∃ x, M.eInst.from_raw v = ok x
   entryWritable : ∀ x, ∃ b, M.eInst.hw_writable x = ok b
   load : ∀ {s : Start M} {h st e} va, Snapshot s h st e →
     ∃ v, M.hwInst.PageHardwareInst.load h va = ok v
@@ -288,6 +289,13 @@ structure HwSpec (M : X86HwModel) (kf : BitVec 64 → Prop) (vb : BitVec 32)
     ∃ h', M.hwInst.PageHardwareInst.store h va val = ok h' ∧ Moves s h st e h' st e
   copyFrom : ∀ {s : Start M} {h st e} va bs, Snapshot s h st e →
     ∃ h', M.hwInst.PageHardwareInst.copy_from h va bs = ok h' ∧ Moves s h st e h' st e
+  ipcAliasVa : ∀ {s : Start M} {h st e}, Snapshot s h st e →
+    ∃ va, M.hwInst.PageHardwareInst.ipc_alias_va h = ok va ∧
+      arch_abi.LOW_MEM_BASE.val ≤ va.val ∧ va.val / 4096 < 1048576
+  invlpg : ∀ {s : Start M} {h st e} va, Snapshot s h st e →
+    ∃ h', M.hwInst.PageHardwareInst.invlpg h va = ok h' ∧ Moves s h st e h' st e
+  sampleFault : ∀ {s : Start M} {h st e}, Snapshot s h st e →
+    ∃ fs, M.hwInst.sample_fault h = ok fs
 
 /-- The extracted `Regs` accessors are total: they never fail. -/
 theorem regs_mode_ok (r : Regs) : ∃ mode, arch_abi.Regs.mode r = ok mode := by
@@ -331,17 +339,20 @@ structure CoreSteps (M : X86HwModel) : Prop where
         ok (r, h', st', e') ∧
       Moves s h st e h' st' e' ∧ (Ready st → Ready st') ∧
       (∀ base, r = .Ok base → base.val % 4096 = 0 ∧ base.val + 4095 ≤ Usize.max)
-  clearHighAlias : ∀ {s : Start M} {h st e}, Snapshot s h st e →
-    ∃ h' es,
-      live_paging.clear_high_user_alias_in M.hwInst.PageHardwareInst M.eInst h (Array.to_slice e) =
-        ok (h', es) ∧
+  writeEntry : ∀ {s : Start M} {h st e} idx incoming, Snapshot s h st e → idx.val < 1048576 →
+    ∃ out h' es,
+      live_paging.write_entry M.hwInst.PageHardwareInst M.eInst h (Array.to_slice e) idx incoming =
+        ok (out, h', es) ∧
       Moves s h st e h' st (Array.from_slice e es)
   writeFaultContext : ∀ {s : Start M} {h st e} va bs, Snapshot s h st e →
     ∃ b h' st' e', mapping.write_fault_context M.hwInst.PageHardwareInst M.eInst h st e va bs =
       ok (b, h', st', e') ∧ Moves s h st e h' st' e'
-  fault : ∀ {s : Start M} {h st e} addr err legacy, Snapshot s h st e → Ready st →
-    ∃ o h' st' e', dispatch.try_handle_page_fault M.hwInst M.eInst h st e addr err legacy =
-      ok (o, h', st', e') ∧ Moves s h st e h' st' e'
+  highFault : ∀ {s : Start M} {h st e} addr err, Snapshot s h st e → Ready st →
+    ∃ b h' st' e', high_paging.fault M.hwInst.PageHardwareInst M.eInst h st e addr err =
+      ok (b, h', st', e') ∧ Moves s h st e h' st' e'
+  lowFault : ∀ {s : Start M} {h st e} addr err legacy, Snapshot s h st e → Ready st →
+    ∃ b h' st' e', live_paging.handle_low_pf M.hwInst.PageHardwareInst M.eInst h st e addr err legacy =
+      ok (b, h', st', e') ∧ Moves s h st e h' st' e'
   toggle : ∀ {s : Start M} {h st e} (r : Regs) wide, Snapshot s h st e →
     (wide = true ↔ s.cpu.pagingMode = .long64) → GuestFrame r.frame ∨ KernelFrame r.frame →
     ∃ to64 h' p e', dispatch.toggle_mode_if_needed M.hwInst M.eInst h st.paging e r wide =

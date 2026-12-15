@@ -373,9 +373,19 @@ fn try_handle_page_fault<H: Hardware, E: paging::Entry>(
     let _sample = hw.sample_fault();
     match trap::route_page_fault(address, error, legacy_mode, crate::high_paging::START) {
         PfRoute::Unhandled => None,
-        PfRoute::High => crate::high_paging::fault(hw, state, entries, address, error).then_some(()),
+        PfRoute::High => {
+            if crate::high_paging::fault(hw, state, entries, address, error) {
+                Some(())
+            } else {
+                None
+            }
+        }
         PfRoute::Low => {
-            paging::handle_low_pf(hw, state, entries, address as usize, error, legacy_mode).then_some(())
+            if paging::handle_low_pf(hw, state, entries, address as usize, error, legacy_mode) {
+                Some(())
+            } else {
+                None
+            }
         }
     }
 }

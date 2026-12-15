@@ -91,9 +91,9 @@ theorem trapStep (hw : HwSpec M kf vb kcs uis) (core : CoreSteps M) (r : Regs)
     cases vm <;> simp only [Bool.false_eq_true, ↓reduceIte]
     all_goals
       first
-      | obtain ⟨o, h1, st1, e1, run, m1⟩ := core.fault addr r.err_code true pre ready
+      | obtain ⟨o, h1, st1, e1, run, m1⟩ := try_handle_page_fault_ok hw core addr r.err_code true pre ready
         rw [run, Std.bind_ok]
-      | obtain ⟨o, h1, st1, e1, run, m1⟩ := core.fault addr r.err_code
+      | obtain ⟨o, h1, st1, e1, run, m1⟩ := try_handle_page_fault_ok hw core addr r.err_code
           ((r.frame.cs &&& 4#u64) != 0#u64) pre ready
         rw [run, Std.bind_ok]
       dsimp only [Std.uncurry]

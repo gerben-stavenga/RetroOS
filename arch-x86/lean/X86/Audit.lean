@@ -59,7 +59,6 @@ def dispatchOpaqueDecls : List Name :=
    ``arch_x86_core.arch_abi.backend.page_supply_core.supply_pages_core,
    ``arch_x86_core.arch_abi.page_supply.FrameOwnership.references,
    ``arch_x86_core.arch_abi.page_supply.FrameOwnership.retain,
-   ``arch_x86_core.core.bool.Bool.then_some,
    ``arch_x86_core.core.option.Option.as_ref,
    ``arch_x86_core.core.result.Result.is_err,
    ``arch_x86_core.core.result.Result.ok,

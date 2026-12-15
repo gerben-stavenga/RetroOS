@@ -325,4 +325,41 @@ theorem try_reflect_user_pf_ok (hw : HwSpec M kf vb kcs uis) (csteps : CoreSteps
         simp only [↓reduceIte, hr1, Std.bind_ok, WP.spec_ok]
         exact hm
 
+private theorem route_page_fault_ok (addr err : U64) (legacy : Bool) (high_start : U64) :
+    ∃ r, trap.route_page_fault addr err legacy high_start = ok r := by
+  suffices trap.route_page_fault addr err legacy high_start ⦃ _ => True ⦄ by
+    obtain ⟨r, hr, _⟩ := successful this; exact ⟨r, hr⟩
+  unfold trap.route_page_fault
+  simp only [lift, Std.bind_ok]
+  repeat' (first | (simp [WP.spec_ok]; done) | split)
+
+/-- Discharges `CoreSteps.fault`: `dispatch.try_handle_page_fault` succeeds
+    with an accounted move using `HwSpec.{lock, sampleFault}`,
+    `CoreSteps.highFault`, and `CoreSteps.lowFault`. -/
+theorem try_handle_page_fault_ok (hw : HwSpec M kf vb kcs uis) (csteps : CoreSteps M)
+    (addr err : U64) (legacy : Bool) (pre : Snapshot s h st e) (ready : Ready st) :
+    ∃ o h' st' e',
+      dispatch.try_handle_page_fault M.hwInst M.eInst h st e addr err legacy =
+        ok (o, h', st', e') ∧ Moves s h st e h' st' e' := by
+  suffices dispatch.try_handle_page_fault M.hwInst M.eInst h st e addr err legacy ⦃ x =>
+      Moves s h st e x.2.1 x.2.2.1 x.2.2.2 ⦄ by
+    obtain ⟨⟨o, h', st', e'⟩, hrun, hm⟩ := successful this
+    exact ⟨o, h', st', e', hrun, hm⟩
+  unfold dispatch.try_handle_page_fault
+  obtain ⟨g, hlock⟩ := hw.lock pre
+  obtain ⟨fs, hsample⟩ := hw.sampleFault pre
+  have hstart : high_paging.START = ok 549755813888#u64 := by unfold high_paging.START; rfl
+  obtain ⟨rt, hrt⟩ := route_page_fault_ok addr err legacy 549755813888#u64
+  simp only [hlock, hsample, hstart, hrt, Std.bind_ok]
+  cases rt with
+  | Unhandled => simp only [WP.spec_ok]; exact pre.stay
+  | High =>
+    obtain ⟨b, h1, st1, e1, hf, hm⟩ := csteps.highFault addr err pre ready
+    simp only [hf, Std.bind_ok, Std.uncurry_apply_pair]
+    cases b <;> simp only [Bool.false_eq_true, ↓reduceIte, WP.spec_ok] <;> exact hm
+  | Low =>
+    obtain ⟨b, h1, st1, e1, hf, hm⟩ := csteps.lowFault (UScalar.cast .Usize addr) err legacy pre ready
+    simp only [lift, Std.bind_ok, hf, Std.uncurry_apply_pair]
+    cases b <;> simp only [Bool.false_eq_true, ↓reduceIte, WP.spec_ok] <;> exact hm
+
 end X86.RealDispatch
