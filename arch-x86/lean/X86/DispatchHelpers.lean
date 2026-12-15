@@ -53,4 +53,14 @@ theorem segment_base (hw : HwSpec M kf vb kcs uis) (sel : Std.U16) (pre : Snapsh
   step with descriptor hw sel pre
   step*
 
+theorem segment_is_32 (hw : HwSpec M kf vb kcs uis) (sel : Std.U16) (pre : Snapshot s h st e) :
+    segments.seg_is_32 M.hwInst.segmentsSegmentHardwareInst h sel ⦃ _ => True ⦄ := by
+  unfold segments.seg_is_32
+  split
+  · simp [WP.spec_ok]
+  · step with descriptor hw sel pre
+    have sh54 : (1#u64 <<< 54#i32 : Result Std.U64) = ok 18014398509481984#u64 := by
+      simp [HShiftLeft.hShiftLeft, UScalar.shiftLeft_IScalar]; rfl
+    simp only [sh54, lift, Std.bind_ok, WP.spec_ok]
+
 end X86.RealDispatch

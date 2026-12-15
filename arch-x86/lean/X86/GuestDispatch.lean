@@ -77,7 +77,7 @@ theorem guest_dispatch (hw : HwSpec M kf vb kcs uis) (core : CoreSteps M)
         cases vm <;> cases b <;> simp only [vme, Bool.false_eq_true, ↓reduceIte,
           Std.bind_ok, WP.spec_ok] <;> exact ⟨m2.post.stay, vec, ready, guestFrame⟩
       | some va =>
-        obtain ⟨val, h3, st3, e3, load, m3, reserve⟩ := core.load va m2.post cfg
+        obtain ⟨val, h3, st3, e3, load, m3, reserve⟩ := load_user_vcpu_ok hw core va m2.post
         cases vm <;> cases b <;> simp only [vme, Bool.false_eq_true, ↓reduceIte,
           Std.uncurry_apply_pair, Std.bind_ok, load, bits, lift, WP.spec_ok] <;>
           first
@@ -121,7 +121,7 @@ theorem guest_dispatch (hw : HwSpec M kf vb kcs uis) (core : CoreSteps M)
     · cases guest with
       | false => simp only [Bool.false_eq_true, ↓reduceIte, WP.spec_ok]; exact ⟨ma.post.stay, cls⟩
       | true =>
-        obtain ⟨can, check⟩ := core.canFault ma.post
+        obtain ⟨can, check⟩ := can_fault_ok sa.supply.core
         cases can with
         | true =>
           simp only [Std.uncurry_apply_pair, check, Std.bind_ok, ↓reduceIte, WP.spec_ok]
@@ -155,7 +155,7 @@ theorem guest_dispatch (hw : HwSpec M kf vb kcs uis) (core : CoreSteps M)
               | some va =>
                 have bits := vcpu_bits
                 obtain ⟨hd, sd, ed, store, md⟩ :=
-                  core.store va ((UScalar.cast .U32 rb.frame.rflags) &&& 1572864#u32) mc.post cfg
+                  store_user_vcpu_ok hw core va ((UScalar.cast .U32 rb.frame.rflags) &&& 1572864#u32) mc.post
                 simp only [Std.uncurry_apply_pair, Bool.false_eq_true, ↓reduceIte, Std.bind_ok, WP.spec_ok, bits, store]
                 exact ⟨md, rfl⟩
         · rintro ⟨hd, sd, ed, rf⟩ ⟨md, rfl⟩
@@ -210,7 +210,8 @@ theorem transition (spec : HwSpec M kf vb kcs uis) (core : CoreSteps M) :
     exact safe.1.guest_cs.imp_right (by rw [← cs]; intro low; bv_decide)
   obtain ⟨⟨to64, h', st', e', r', back⟩, run, steps, cls, _⟩ :=
     successful (guest_dispatch spec core pre r vm wide req ready admitted (by rw [num]; omega) mode)
-  obtain ⟨final, prepared, prep, frame, last⟩ := core.prepare r'.frame to64 steps.post cls
+  obtain ⟨final, prepared, prep, last⟩ := prepare_ok spec r'.frame to64 steps.post
+  have frame := spec.returnFrame r'.frame to64 final prepared steps.post prep
   have init : (Start.mk cpu vec e : Start M).now h st e = cpu := by
     simp [Start.now, mem]
   obtain ⟨writes, logEq, physEq, replay⟩ := (steps.thenDo last).delta

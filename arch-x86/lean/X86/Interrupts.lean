@@ -96,4 +96,58 @@ theorem irq_ack (hw : HwSpec M kf vb kcs uis) (v : Std.U8) (pre : Snapshot s h s
       · exact ⟨_, rfl, m1.thenDo m2⟩
       · exact finish (m1.thenDo m2)
 
+/-! ## Return-frame preparation (`segments.prepare_return`) -/
+
+/-- `r` succeeds with a hardware state reached by an accounted move. -/
+def EndsIn (s : Start M) (h : M.H) (st : State) (e : Tables M) {β : Type}
+    (r : Result (M.H × β)) : Prop :=
+  ∃ a b, r = ok (a, b) ∧ Moves s h st e a st e
+
+theorem EndsIn.ite {β : Type} {c : Prop} [Decidable c] {x y : Result (M.H × β)}
+    (hx : EndsIn s h st e x) (hy : EndsIn s h st e y) :
+    EndsIn s h st e (if c then x else y) := by
+  split <;> assumption
+
+theorem prepare_ok (hw : HwSpec M kf vb kcs uis) (f : arch_abi.Frame64) (wide : Bool)
+    (pre : Snapshot s h st e) :
+    ∃ final prepared, segments.prepare_return M.hwInst.segmentsSegmentHardwareInst h f wide =
+      ok (final, prepared) ∧ Moves s h st e final st e := by
+  obtain ⟨cid, cidEq, cidLt⟩ := hw.coreId pre
+  obtain ⟨ret0, retEq⟩ := hw.espfixReturn pre
+  have W := fun id slot => hw.espfix (s := s) (st := st) (e := e) id slot pre
+  choose wf weq wm using W
+  have R := fun id slot => hw.espfixReturn (wm id slot).post
+  choose rv req using R
+  have D := fun sel => successful (descriptor hw sel pre)
+  choose dv deq _ using D
+  obtain ⟨ssv, ss, _⟩ := successful (show x86_defs.ESPFIX_SS ⦃ _ => True ⦄ by
+    unfold x86_defs.ESPFIX_SS descriptors.GDT_ESPFIX_SS; step*)
+  obtain ⟨off, mulEq, offVal⟩ := successful
+    (UScalar.mul_spec (x := UScalar.cast .Usize cid) (y := segments.ESPFIX_SLOT_BYTES)
+      (by simp [segments.ESPFIX_SLOT_BYTES]; scalar_tac))
+  have hc : (UScalar.cast .U32 off).val ≤ off.val := by
+    rw [UScalar.cast_val_eq]; exact Nat.mod_le _ _
+  have hcid : (UScalar.cast .Usize cid).val = cid.val := by simp
+  obtain ⟨off4, addEq, _⟩ := successful
+    (UScalar.add_spec (x := UScalar.cast .U32 off) (y := 4#u32)
+      (by simp only [segments.ESPFIX_SLOT_BYTES] at offVal; scalar_tac))
+  have sh54 : (1#u64 <<< 54#i32 : Result Std.U64) = ok 18014398509481984#u64 := by
+    simp [HShiftLeft.hShiftLeft, UScalar.shiftLeft_IScalar]
+    rfl
+  have sh53 : (1#u64 <<< 53#i32 : Result Std.U64) = ok 9007199254740992#u64 := by
+    simp [HShiftLeft.hShiftLeft, UScalar.shiftLeft_IScalar]
+    rfl
+  have vm : arch_abi.eflags.VM_FLAG = ok 131072#u32 := by unfold arch_abi.eflags.VM_FLAG; rfl
+  have nt : arch_abi.eflags.NT_FLAG = ok 16384#u32 := by unfold arch_abi.eflags.NT_FLAG; rfl
+  have iff : arch_abi.eflags.IF_FLAG = ok 512#u32 := by unfold arch_abi.eflags.IF_FLAG; rfl
+  have tf : arch_abi.eflags.TF_FLAG = ok 256#u32 := by unfold arch_abi.eflags.TF_FLAG; rfl
+  show EndsIn s h st e (segments.prepare_return M.hwInst.segmentsSegmentHardwareInst h f wide)
+  unfold segments.prepare_return
+  simp only [lift, Std.bind_ok, cidEq, ss, mulEq, addEq, sh54, sh53, vm, nt, iff, tf, retEq,
+    weq, req, deq]
+  repeat' apply EndsIn.ite
+  all_goals first
+    | exact ⟨_, _, rfl, pre.stay⟩
+    | exact ⟨_, _, rfl, wm _ _⟩
+
 end X86.RealDispatch
