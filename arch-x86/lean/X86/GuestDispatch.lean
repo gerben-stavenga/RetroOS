@@ -1,4 +1,5 @@
 import X86.GuestTrap
+import X86.ModeToggle
 
 /-! Composition of the extracted guest arm. The proofs follow the binds
     in the generated program, including both calls to return_to_kernel. -/
@@ -132,7 +133,7 @@ theorem guest_dispatch (hw : HwSpec M kf vb kcs uis) (core : CoreSteps M)
           exact ⟨mb, .inr kernel⟩
     · rintro ⟨hb, sb, rb⟩ ⟨mb, valid⟩
       dsimp only [Std.uncurry]
-      obtain ⟨to64, hc, pc, ec, toggle, mc⟩ := core.toggle rb wide mb.post mode valid
+      obtain ⟨to64, hc, pc, ec, toggle, mc⟩ := toggle_mode_ok hw core rb wide mb.post mode valid
       obtain ⟨b, vme⟩ := hw.vme mc.post
       simp only [Std.uncurry_apply_pair, toggle, Std.bind_ok, vme]
       refine block (fun (_ : Bool) => True) ?_ ?_

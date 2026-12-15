@@ -282,6 +282,8 @@ structure HwSpec (M : X86HwModel) (kf : BitVec 64 → Prop) (vb : BitVec 32)
   entryPresent : ∀ x, ∃ b, M.eInst.present x = ok b
   entryRaw : ∀ x, ∃ v, M.eInst.raw x = ok v
   entryFromRaw : ∀ v, ∃ x, M.eInst.from_raw v = ok x
+  entryNew : ∀ p rw u, ∃ x, M.eInst.new p rw u = ok x
+  entryPage : ∀ x, ∃ p, M.eInst.page x = ok p ∧ p.val < 2 ^ 52
   entryWritable : ∀ x, ∃ b, M.eInst.hw_writable x = ok b
   load : ∀ {s : Start M} {h st e} va, Snapshot s h st e →
     ∃ v, M.hwInst.PageHardwareInst.load h va = ok v
@@ -296,6 +298,38 @@ structure HwSpec (M : X86HwModel) (kf : BitVec 64 → Prop) (vb : BitVec 32)
     ∃ h', M.hwInst.PageHardwareInst.invlpg h va = ok h' ∧ Moves s h st e h' st e
   sampleFault : ∀ {s : Start M} {h st e}, Snapshot s h st e →
     ∃ fs, M.hwInst.sample_fault h = ok fs
+  trampolinePage : ∀ {s : Start M} {h st e}, Snapshot s h st e →
+    ∃ p, M.hwInst.PageHardwareInst.trampoline_page h = ok p
+  pml4Address : ∀ {s : Start M} {h st e}, Snapshot s h st e →
+    ∃ va, M.hwInst.PageHardwareInst.pml4_address h = ok va ∧ va.val / 4096 < 1048576
+  pdptAddress : ∀ {s : Start M} {h st e}, Snapshot s h st e →
+    ∃ va, M.hwInst.PageHardwareInst.pdpt_address h st.paging = ok va ∧ va.val / 4096 < 1048576
+  interruptsEnabled : ∀ {s : Start M} {h st e}, Snapshot s h st e →
+    ∃ b, M.hwInst.segmentsSegmentHardwareInst.interrupts_enabled h = ok b
+  cli : ∀ {s : Start M} {h st e}, Snapshot s h st e →
+    ∃ h', M.hwInst.segmentsSegmentHardwareInst.cli h = ok h' ∧ Moves s h st e h' st e
+  sti : ∀ {s : Start M} {h st e}, Snapshot s h st e →
+    ∃ h', M.hwInst.segmentsSegmentHardwareInst.sti h = ok h' ∧ Moves s h st e h' st e
+  switchMode : ∀ {s : Start M} {h st e} cr3, Snapshot s h st e →
+    ∃ h', M.hwInst.segmentsSegmentHardwareInst.switch_mode h cr3 = ok h' ∧ Moves s h st e h' st e
+  rdmsr : ∀ {s : Start M} {h st e} msr, Snapshot s h st e →
+    ∃ v, M.hwInst.segmentsSegmentHardwareInst.rdmsr h msr = ok v
+  loadIdt64 : ∀ {s : Start M} {h st e}, Snapshot s h st e →
+    ∃ h', M.hwInst.segmentsSegmentHardwareInst.load_idt64 h = ok h' ∧ Moves s h st e h' st e
+  loadIdt32 : ∀ {s : Start M} {h st e}, Snapshot s h st e →
+    ∃ h', M.hwInst.segmentsSegmentHardwareInst.load_idt32 h = ok h' ∧ Moves s h st e h' st e
+  loadTask : ∀ {s : Start M} {h st e} slot sel, Snapshot s h st e →
+    ∃ h', M.hwInst.segmentsSegmentHardwareInst.load_task h slot sel = ok h' ∧ Moves s h st e h' st e
+  clearRspHigh : ∀ {s : Start M} {h st e}, Snapshot s h st e →
+    ∃ h', M.hwInst.segmentsSegmentHardwareInst.clear_rsp_high h = ok h' ∧ Moves s h st e h' st e
+  modeActive : ∀ {s : Start M} {h st e} (active : Bool), Snapshot s h st e →
+    Moves s h st e h { st with paging := { st.paging with mode := if active then .Compat else .Pae } } e
+  /-- Legacy 32-bit paging mode has no 64-bit user code segment (`USER_CS64`)
+      and `st.paging.mode = .Compat` tracks `cpu.pagingMode = .long64`. -/
+  modeValid : ∀ {s : Start M} {h st e} (r : Regs) wide, Snapshot s h st e →
+    (wide = true ↔ s.cpu.pagingMode = .long64) → GuestFrame r.frame ∨ KernelFrame r.frame →
+    (wide = true ↔ st.paging.mode = .Compat) ∧
+    (st.paging.mode = .Legacy → arch_abi.Regs.mode r ≠ ok .Mode64)
 
 /-- The extracted `Regs` accessors are total: they never fail. -/
 theorem regs_mode_ok (r : Regs) : ∃ mode, arch_abi.Regs.mode r = ok mode := by
@@ -327,11 +361,10 @@ theorem can_fault_ok (c : arch_abi.backend.page_supply_core.SupplyCore) :
 /-- Outstanding local proof obligations for core helpers. These are
     deliberately separate from hardware and contain no dispatcher contract. -/
 structure CoreSteps (M : X86HwModel) : Prop where
-  sync : ∀ {s : Start M} {h st e i bits}, Snapshot s h st e →
-    M.hwInst.PageHardwareInst.generation h = ok i →
+  sync : ∀ {s : Start M} {h st e bits}, Snapshot s h st e →
     M.hwInst.PageHardwareInst.physical_bits h = ok bits →
-    ∃ p es, paging.sync_pae_hw_pdpt_core M.eInst { st.paging with kernel_generation := i }
-      (Array.to_slice e) bits = ok (true, p, es) ∧
+    ∀ p0, p0.mode = st.paging.mode → p0.hw_pdpt = st.paging.hw_pdpt →
+    ∃ p es, paging.sync_pae_hw_pdpt_core M.eInst p0 (Array.to_slice e) bits = ok (true, p, es) ∧
       Moves s h st e h { st with paging := p } (Array.from_slice e es)
   resolveUserPage : ∀ {s : Start M} {h st e} page write, Snapshot s h st e →
     ∃ r h' st' e',
@@ -353,9 +386,5 @@ structure CoreSteps (M : X86HwModel) : Prop where
   lowFault : ∀ {s : Start M} {h st e} addr err legacy, Snapshot s h st e → Ready st →
     ∃ b h' st' e', live_paging.handle_low_pf M.hwInst.PageHardwareInst M.eInst h st e addr err legacy =
       ok (b, h', st', e') ∧ Moves s h st e h' st' e'
-  toggle : ∀ {s : Start M} {h st e} (r : Regs) wide, Snapshot s h st e →
-    (wide = true ↔ s.cpu.pagingMode = .long64) → GuestFrame r.frame ∨ KernelFrame r.frame →
-    ∃ to64 h' p e', dispatch.toggle_mode_if_needed M.hwInst M.eInst h st.paging e r wide =
-      ok (to64, h', p, e') ∧ Moves s h st e h' { st with paging := p } e'
 
 end X86.RealDispatch

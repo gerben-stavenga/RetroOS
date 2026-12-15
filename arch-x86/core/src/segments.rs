@@ -227,6 +227,11 @@ pub fn setup_syscall<H: SegmentHardware>(hw: &mut H) {
     hw.set_msr(0xC0000102, stack);
 }
 
+/// Bytes in one per-CPU ESPFIX slot (`[u32; 6]`), shared with the glue's slot array.
+pub const ESPFIX_SLOT_BYTES: usize = 24;
+#[cfg(not(charon_extract))]
+const _: () = assert!(core::mem::size_of::<[u32; 6]>() == ESPFIX_SLOT_BYTES);
+
 /// IRET to a 16-bit stack restores only SP. Use a per-CPU POP ESP slot
 /// to restore the high half as well. Both native frame layouts arrive here
 /// as Frame64 before the assembly boundary packs the final IRET tail.
@@ -239,7 +244,7 @@ pub fn prepare_return<H: SegmentHardware>(hw: &mut H, frame: &mut arch_abi::Fram
         return;
     }
     let id = hw.current_core_id() as usize;
-    let offset = (id * core::mem::size_of::<[u32; 6]>()) as u32;
+    let offset = (id * ESPFIX_SLOT_BYTES) as u32;
     if frame.ss as u16 != x86::ESPFIX_SS {
         if frame.cs & 3 != 3 || frame.ss as u16 == arch_abi::USER_DS {
             return;

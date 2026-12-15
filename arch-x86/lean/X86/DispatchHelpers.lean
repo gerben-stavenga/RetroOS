@@ -21,7 +21,7 @@ theorem refresh_mappings (hw : HwSpec M kf vb kcs uis) (core : CoreSteps M)
   obtain ⟨h1, reload, m1⟩ := hw.reload pre
   obtain ⟨j, gen1⟩ := hw.generation m1.post
   obtain ⟨b, bits⟩ := hw.bits m1.post
-  obtain ⟨p, es, sync, m2⟩ := core.sync m1.post gen1 bits
+  obtain ⟨p, es, sync, m2⟩ := core.sync m1.post bits { st.paging with kernel_generation := j } rfl rfl
   obtain ⟨h2, flush, m3⟩ := hw.flush m2.post
   refine ⟨h2, p, _, ?_, m1.thenDo (m2.thenDo m3)⟩
   simp only [lock, reload, gen1, Std.bind_ok, lift, Array.to_slice_mut,
