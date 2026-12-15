@@ -1,5 +1,6 @@
 import X86.Interrupts
 import X86.UserAccess
+import X86.LowFault
 import X86.TrapGlue
 
 /-!
@@ -326,17 +327,27 @@ theorem try_reflect_user_pf_ok (hw : HwSpec M kf vb kcs uis) (csteps : CoreSteps
         exact hm
 
 private theorem route_page_fault_ok (addr err : U64) (legacy : Bool) (high_start : U64) :
-    ∃ r, trap.route_page_fault addr err legacy high_start = ok r := by
-  suffices trap.route_page_fault addr err legacy high_start ⦃ _ => True ⦄ by
-    obtain ⟨r, hr, _⟩ := successful this; exact ⟨r, hr⟩
-  unfold trap.route_page_fault
+    ∃ r, trap.route_page_fault addr err legacy high_start = ok r ∧
+      (r = .Low → (UScalar.cast .Usize addr).val / 4096 < 786432) := by
+  suffices trap.route_page_fault addr err legacy high_start ⦃ r =>
+      r = .Low → (UScalar.cast .Usize addr).val / 4096 < 786432 ⦄ by
+    obtain ⟨r, hr, hp⟩ := successful this; exact ⟨r, hr, hp⟩
+  unfold trap.route_page_fault trap.KERNEL_HALF_BASE
   simp only [lift, Std.bind_ok]
-  repeat' (first | (simp [WP.spec_ok]; done) | split)
+  have hcast : addr.val < 3221225472 → (UScalar.cast .Usize addr).val / 4096 < 786432 := by
+    intro hlt
+    rw [UScalar.cast_val_eq]
+    have hltU : addr.val < 2 ^ UScalarTy.Usize.numBits := by
+      rcases System.Platform.numBits_eq with hb | hb <;> simp only [UScalarTy.numBits, hb] <;> omega
+    rw [Nat.mod_eq_of_lt hltU]; omega
+  repeat' split
+  all_goals (simp only [WP.spec_ok]; intro h; try cases h)
+  all_goals (apply hcast; scalar_tac)
 
 /-- Discharges `CoreSteps.fault`: `dispatch.try_handle_page_fault` succeeds
     with an accounted move using `HwSpec.{lock, sampleFault}`,
-    `CoreSteps.highFault`, and `CoreSteps.lowFault`. -/
-theorem try_handle_page_fault_ok (hw : HwSpec M kf vb kcs uis) (csteps : CoreSteps M)
+    `high_paging_fault_ok`, and `handle_low_pf_ok`. -/
+theorem try_handle_page_fault_ok (hw : HwSpec M kf vb kcs uis) (_csteps : CoreSteps M)
     (addr err : U64) (legacy : Bool) (pre : Snapshot s h st e) (ready : Ready st) :
     ∃ o h' st' e',
       dispatch.try_handle_page_fault M.hwInst M.eInst h st e addr err legacy =
@@ -349,16 +360,16 @@ theorem try_handle_page_fault_ok (hw : HwSpec M kf vb kcs uis) (csteps : CoreSte
   obtain ⟨g, hlock⟩ := hw.lock pre
   obtain ⟨fs, hsample⟩ := hw.sampleFault pre
   have hstart : high_paging.START = ok 549755813888#u64 := by unfold high_paging.START; rfl
-  obtain ⟨rt, hrt⟩ := route_page_fault_ok addr err legacy 549755813888#u64
+  obtain ⟨rt, hrt, hrtLow⟩ := route_page_fault_ok addr err legacy 549755813888#u64
   simp only [hlock, hsample, hstart, hrt, Std.bind_ok]
   cases rt with
   | Unhandled => simp only [WP.spec_ok]; exact pre.stay
   | High =>
-    obtain ⟨b, h1, st1, e1, hf, hm⟩ := csteps.highFault addr err pre ready
+    obtain ⟨b, h1, st1, e1, hf, hm⟩ := high_paging_fault_ok hw addr err pre ready
     simp only [hf, Std.bind_ok, Std.uncurry_apply_pair]
     cases b <;> simp only [Bool.false_eq_true, ↓reduceIte, WP.spec_ok] <;> exact hm
   | Low =>
-    obtain ⟨b, h1, st1, e1, hf, hm⟩ := csteps.lowFault (UScalar.cast .Usize addr) err legacy pre ready
+    obtain ⟨b, h1, st1, e1, hf, hm⟩ := handle_low_pf_ok hw (UScalar.cast .Usize addr) err legacy (hrtLow rfl) pre ready
     simp only [lift, Std.bind_ok, hf, Std.uncurry_apply_pair]
     cases b <;> simp only [Bool.false_eq_true, ↓reduceIte, WP.spec_ok] <;> exact hm
 

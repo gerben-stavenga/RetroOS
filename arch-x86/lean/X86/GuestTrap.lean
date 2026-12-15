@@ -80,14 +80,14 @@ theorem trapStep (hw : HwSpec M kf vb kcs uis) (core : CoreSteps M) (r : Regs)
       rw [run, WP.spec_ok]
       exact moved
   | PageFault =>
-    unfold Ready at ready
+    have hcf := ready.can_fault
     obtain ⟨compat, cmp⟩ : ∃ b, paging.CoreCpuMode.Insts.CoreCmpPartialEqCoreCpuMode.eq
         st.paging.mode .Compat = ok b := by
       unfold paging.CoreCpuMode.Insts.CoreCmpPartialEqCoreCpuMode.eq
       exact ⟨_, rfl⟩
     obtain ⟨addr, cr2⟩ := hw.cr2 compat pre
     obtain ⟨vm, vmEq⟩ := regs_is_vm86_ok r
-    simp only [ready, massert, ↓reduceIte, cmp, cr2, vmEq, Std.bind_ok, lift]
+    simp only [hcf, massert, ↓reduceIte, cmp, cr2, vmEq, Std.bind_ok, lift]
     cases vm <;> simp only [Bool.false_eq_true, ↓reduceIte]
     all_goals
       first

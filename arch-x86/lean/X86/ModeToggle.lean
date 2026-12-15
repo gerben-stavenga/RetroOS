@@ -1,5 +1,5 @@
 import X86.Interrupts
-import X86.ModeAlignment
+import X86.PagingSteps
 
 /-!
   Discharging `CoreSteps.toggle` (`dispatch.toggle_mode_if_needed`) from the
@@ -88,7 +88,7 @@ theorem flush_tlb_for_ok (hw : HwSpec M kf vb kcs uis) (csteps : CoreSteps M)
       Moves s h st e h' { st with paging := p } (Array.from_slice e es) ∧
       p.mode = st.paging.mode := by
   obtain ⟨bits, hbits⟩ := hw.bits pre
-  obtain ⟨p, es, hsync, m1⟩ := csteps.sync pre hbits st.paging rfl rfl
+  obtain ⟨p, es, hsync, m1⟩ := sync_pae_hw_pdpt_ok hw pre hbits st.paging rfl
   obtain ⟨h1, hflush, m2⟩ := hw.flush m1.post
   refine ⟨h1, p, es, ?_, m1.thenDo m2, sync_preserves_mode hsync⟩
   unfold live_paging.flush_tlb_for
@@ -114,7 +114,7 @@ private theorem ensure_trampoline_mapped_ok (hw : HwSpec M kf vb kcs uis) (cstep
     obtain ⟨saved, hsaved⟩ := hw.entryRaw t
     obtain ⟨tramp, htramp⟩ := hw.trampolinePage pre
     obtain ⟨t1, ht1⟩ := hw.entryNew tramp true false
-    obtain ⟨_, h1, s1, hwr, m1⟩ := csteps.writeEntry root t1 pre hrootLt
+    obtain ⟨_, h1, s1, hwr, m1⟩ := write_entry_ok hw root t1 pre hrootLt
     obtain ⟨h2, p2, s3, hfl, m2, hpm⟩ := flush_tlb_for_ok hw csteps m1.post
     refine ⟨saved, h2, p2, Array.from_slice (Array.from_slice e s1) s3, ?_, m1.thenDo m2, hpm⟩
     simp only [↓reduceIte, hroot, ht, hsaved, htramp, ht1, Array.to_slice_mut, lift,
@@ -138,7 +138,7 @@ private theorem clear_trampoline_ok (hw : HwSpec M kf vb kcs uis) (csteps : Core
   | true =>
     obtain ⟨root, hroot, hrootLt⟩ := root_base_ok st.paging
     obtain ⟨t, ht⟩ := hw.entryFromRaw saved
-    obtain ⟨_, h1, s1, hwr, m1⟩ := csteps.writeEntry root t pre hrootLt
+    obtain ⟨_, h1, s1, hwr, m1⟩ := write_entry_ok hw root t pre hrootLt
     obtain ⟨h2, p2, s3, hfl, m2, _⟩ := flush_tlb_for_ok hw csteps m1.post
     refine ⟨h2, p2, Array.from_slice (Array.from_slice e s1) s3, ?_, m1.thenDo m2⟩
     simp only [↓reduceIte, hroot, ht, Array.to_slice_mut, lift,

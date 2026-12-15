@@ -293,7 +293,7 @@ theorem clear_high_alias_ok (hw : HwSpec M kf vb kcs uis) (csteps : CoreSteps M)
     have hkl : live_paging.kernel_leaf M.eInst vpage 0#u64 = ok { index := vpage, entry := zeroE } := by
       unfold live_paging.kernel_leaf paging.kernel_leaf paging.is_kernel_leaf
       simp [hkfirstEq, hge, hlt, huflag, lift, hzeroE, Std.core.option.Option.expect, ofOption]
-    obtain ⟨out, h1, es1, hwr, hm1⟩ := csteps.writeEntry vpage zeroE pre hvpageLt
+    obtain ⟨out, h1, es1, hwr, hm1⟩ := write_entry_ok hw vpage zeroE pre hvpageLt
     obtain ⟨h2, hinv, hm2⟩ := hw.invlpg alias_va hm1.post
     simp only [↓reduceIte, hkl, live_paging.write_kernel, paging.KernelWrite.impl.index,
       paging.KernelWrite.impl.entry, Std.bind_ok, Std.uncurry_apply_pair, hwr, hinv, WP.spec_ok]

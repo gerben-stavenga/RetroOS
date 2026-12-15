@@ -202,7 +202,23 @@ theorem Moves.thenDo {s : Start M} {h st e h' st' e' h'' st'' e''}
   exact ⟨b.post, xs ++ ys, by rw [ey, ex, List.append_assoc], by rw [py, px, List.append_assoc], hx.append hy⟩
 
 def Ready (st : State) : Prop :=
-  arch_abi.backend.page_supply_core.SupplyCore.can_fault st.supply.core = ok true
+  st.supply.core.fault_depth = 0#usize ∧
+  6 ≤ st.supply.core.reserve.count.val ∧
+  st.supply.core.reserve.count.val ≤ 64
+
+theorem Ready.can_fault {st : State} (r : Ready st) :
+    arch_abi.backend.page_supply_core.SupplyCore.can_fault st.supply.core = ok true := by
+  obtain ⟨hd, hge, hle⟩ := r
+  unfold arch_abi.backend.page_supply_core.SupplyCore.can_fault
+    arch_abi.backend.page_supply_core.ReserveCore.len
+    arch_abi.backend.page_supply_core.FAULT_PAGES
+  simp only [hd, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, Std.bind_ok]
+  congr 1
+  simp only [decide_eq_true_eq]
+  change 6 ≤ (UScalar.cast .Usize st.supply.core.reserve.count).val
+  rw [UScalar.cast_val_eq]
+  rcases System.Platform.numBits_eq with hb | hb <;>
+    simp only [UScalarTy.numBits, hb] <;> omega
 
 /-- Trap entry and the hardware methods used by the dispatch loop. -/
 structure HwSpec (M : X86HwModel) (kf : BitVec 64 → Prop) (vb : BitVec 32)
@@ -285,6 +301,71 @@ structure HwSpec (M : X86HwModel) (kf : BitVec 64 → Prop) (vb : BitVec 32)
   entryNew : ∀ p rw u, ∃ x, M.eInst.new p rw u = ok x
   entryPage : ∀ x, ∃ p, M.eInst.page x = ok p ∧ p.val < 2 ^ 52
   entryWritable : ∀ x, ∃ b, M.eInst.hw_writable x = ok b
+  entryForeign : ∀ x, ∃ b, M.eInst.is_foreign_entry x = ok b
+  entryOwns : ∀ x, ∃ b, M.eInst.owns_frame_entry x = ok b
+  entryClearHwWritable : ∀ x, ∃ y, M.eInst.clear_hw_writable_entry x = ok y
+  entryWithHwWritable : ∀ x, ∃ y, M.eInst.with_hw_writable_entry x = ok y
+  entryRemapWritable : ∀ x p, ∃ y, M.eInst.remap_writable_entry x p = ok y
+  entryFromNeBytes : ∀ s, (M.eInst.is_pae = ok true → s.length = 8) →
+    (M.eInst.is_pae = ok false → s.length = 4) → ∃ x, M.eInst.from_ne_bytes s = ok x
+  entryWriteNeBytes : ∀ x s, (M.eInst.is_pae = ok true → s.length = 8) →
+    (M.eInst.is_pae = ok false → s.length = 4) →
+    ∃ s', M.eInst.write_ne_bytes x s = ok s' ∧ s'.length = s.length
+  entrySwap : ∀ t raw, ∃ old t', M.eInst.swap t raw = ok (old, t')
+  storeKernelRoot : ∀ {s : Start M} {h st e} idx entry, Snapshot s h st e →
+    ∃ h', M.hwInst.PageHardwareInst.store_kernel_root M.eInst h idx entry = ok h' ∧
+      Moves s h st e h' st e
+  publishGeneration : ∀ {s : Start M} {h st e}, Snapshot s h st e →
+    ∃ h', M.hwInst.PageHardwareInst.publish_generation h = ok h' ∧ Moves s h st e h' st e
+  setEntry : ∀ {s : Start M} {h st e} (idx : Usize) (v : M.E), Snapshot s h st e →
+    idx.val < 1048576 → Moves s h st e h st (Array.from_slice e (Slice.set (Array.to_slice e) idx v))
+  setCpuPaging : ∀ {s : Start M} {h st e} (p : paging.CpuPaging), Snapshot s h st e →
+    p.mode = st.paging.mode → Moves s h st e h { st with paging := p } e
+  validPdpt : ∀ {s : Start M} {h st e bits}, Snapshot s h st e →
+    M.hwInst.PageHardwareInst.physical_bits h = ok bits →
+    32 ≤ bits.val ∧ bits.val ≤ 52 ∧
+    ∀ (idx : Usize) (t : M.E) (raw : U64), idx.val < 1048576 →
+      e.val[idx.val]? = some t → M.eInst.raw t = ok raw →
+      (raw &&& paging.ADDR_MASK_64).val < 2 ^ bits.val
+  root : ∀ {s : Start M} {h st e} i, Snapshot s h st e →
+    ∃ v, M.hwInst.PageHardwareInst.root h i = ok v
+  setRoot : ∀ {s : Start M} {h st e} i v, Snapshot s h st e →
+    ∃ h', M.hwInst.PageHardwareInst.set_root h i v = ok h' ∧ Moves s h st e h' st e
+  swapTempEntry64 : ∀ {s : Start M} {h st e} ent, Snapshot s h st e →
+    ∃ old h', M.hwInst.PageHardwareInst.swap_temp_entry
+      paging.Entry64.Insts.Arch_x86_corePagingEntry h ent = ok (old, h') ∧
+      Moves s h st e h' st e
+  tempAddress : ∀ {s : Start M} {h st e}, Snapshot s h st e →
+    ∃ va, M.hwInst.PageHardwareInst.temp_address h = ok va ∧
+      arch_abi.LOW_MEM_BASE.val ≤ va.val ∧ va.val / 4096 < 1048576
+  tempBuffer : ∀ {s : Start M} {h st e}, Snapshot s h st e →
+    ∃ buf back, M.hwInst.PageHardwareInst.temp_buffer h = ok (buf, back) ∧
+      ∀ buf', Moves s h st e (back buf') st e
+  zeroAddress : ∀ {s : Start M} {h st e}, Snapshot s h st e →
+    ∃ va, M.hwInst.PageHardwareInst.zero_address h = ok va ∧ va.val / 4096 < 1048576
+  supplyRefs : ∀ (sup : arch_abi.backend.page_supply.PageSupply) p,
+    ∃ r, arch_abi.page_supply.FrameOwnership.references sup.ownership p = ok r
+  supplyRetain : ∀ (sup : arch_abi.backend.page_supply.PageSupply) p,
+    ∃ b, arch_abi.page_supply.FrameOwnership.retain sup.ownership p = ok b
+  supplyTakePage : ∀ {s : Start M} {h st e}, Snapshot s h st e →
+    st.supply.core.fault_depth ≠ 0#usize → 1 ≤ st.supply.core.reserve.count.val →
+    ∃ p sup' inp',
+      arch_abi.backend.page_supply.PageSupply.Insts.Arch_abiBackendPage_supplyPageSupplyOps.take_page
+        st.supply st.input = ok (some p, sup', inp') ∧
+      sup'.core.fault_depth = st.supply.core.fault_depth ∧
+      sup'.core.reserve.count.val = st.supply.core.reserve.count.val - 1 ∧
+      sup'.core.fault_pages_current.val = st.supply.core.fault_pages_current.val + 1 ∧
+      Moves s h st e h { st with supply := sup', input := inp' } e
+  supplyReleaseLink : ∀ {s : Start M} {h st e} p, Snapshot s h st e →
+    ∃ o sup',
+      arch_abi.backend.page_supply.PageSupply.Insts.Arch_abiBackendPage_supplyPageSupplyOps.release_page_link
+        st.supply p = ok (o, sup') ∧
+      sup'.core.fault_depth = st.supply.core.fault_depth ∧
+      st.supply.core.reserve.count.val ≤ sup'.core.reserve.count.val ∧
+      sup'.core.fault_pages_current = st.supply.core.fault_pages_current ∧
+      Moves s h st e h { st with supply := sup' } e
+  setSupplyCore : ∀ {s : Start M} {h st e} sc, Snapshot s h st e →
+    Moves s h st e h { st with supply := { st.supply with core := sc } } e
   load : ∀ {s : Start M} {h st e} va, Snapshot s h st e →
     ∃ v, M.hwInst.PageHardwareInst.load h va = ok v
   store : ∀ {s : Start M} {h st e} va val, Snapshot s h st e → va.val % 4 = 0 →
@@ -361,30 +442,14 @@ theorem can_fault_ok (c : arch_abi.backend.page_supply_core.SupplyCore) :
 /-- Outstanding local proof obligations for core helpers. These are
     deliberately separate from hardware and contain no dispatcher contract. -/
 structure CoreSteps (M : X86HwModel) : Prop where
-  sync : ∀ {s : Start M} {h st e bits}, Snapshot s h st e →
-    M.hwInst.PageHardwareInst.physical_bits h = ok bits →
-    ∀ p0, p0.mode = st.paging.mode → p0.hw_pdpt = st.paging.hw_pdpt →
-    ∃ p es, paging.sync_pae_hw_pdpt_core M.eInst p0 (Array.to_slice e) bits = ok (true, p, es) ∧
-      Moves s h st e h { st with paging := p } (Array.from_slice e es)
   resolveUserPage : ∀ {s : Start M} {h st e} page write, Snapshot s h st e →
     ∃ r h' st' e',
       mapping.resolve_user_page_in M.hwInst.PageHardwareInst M.eInst h st e page write =
         ok (r, h', st', e') ∧
       Moves s h st e h' st' e' ∧ (Ready st → Ready st') ∧
       (∀ base, r = .Ok base → base.val % 4096 = 0 ∧ base.val + 4095 ≤ Usize.max)
-  writeEntry : ∀ {s : Start M} {h st e} idx incoming, Snapshot s h st e → idx.val < 1048576 →
-    ∃ out h' es,
-      live_paging.write_entry M.hwInst.PageHardwareInst M.eInst h (Array.to_slice e) idx incoming =
-        ok (out, h', es) ∧
-      Moves s h st e h' st (Array.from_slice e es)
   writeFaultContext : ∀ {s : Start M} {h st e} va bs, Snapshot s h st e →
     ∃ b h' st' e', mapping.write_fault_context M.hwInst.PageHardwareInst M.eInst h st e va bs =
-      ok (b, h', st', e') ∧ Moves s h st e h' st' e'
-  highFault : ∀ {s : Start M} {h st e} addr err, Snapshot s h st e → Ready st →
-    ∃ b h' st' e', high_paging.fault M.hwInst.PageHardwareInst M.eInst h st e addr err =
-      ok (b, h', st', e') ∧ Moves s h st e h' st' e'
-  lowFault : ∀ {s : Start M} {h st e} addr err legacy, Snapshot s h st e → Ready st →
-    ∃ b h' st' e', live_paging.handle_low_pf M.hwInst.PageHardwareInst M.eInst h st e addr err legacy =
       ok (b, h', st', e') ∧ Moves s h st e h' st' e'
 
 end X86.RealDispatch
