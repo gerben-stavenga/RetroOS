@@ -115,7 +115,7 @@ implementation or all hosted backends.
 - [KVM backend refinement](Kvm/KvmRefinement/) — how the hosted
   backend model relates to the x86 machine and the ABI.
 - [Ring-1 boundary and devices](Metal/Ring1Boundary/) — what the
-  ring-1 axiom really covers, metal's non-ABI kernel-memory calls, and
+  ring-1 preservation premise covers, metal's non-ABI kernel-memory calls, and
   planned architecture-owned DMA.
 - [ABI verification overview](ArchAbi/ProofOverview/) and
   [metal trusted assumptions](Metal/ProofOverview/) — what is

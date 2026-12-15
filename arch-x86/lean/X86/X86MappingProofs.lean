@@ -118,9 +118,9 @@ theorem owned_backing_spec (entry : arch_abi.page_entry.X86PageEntry) :
     `idx` to `t1` (leaving every other slot unchanged) and calls `release_page`
     on the displaced frame **iff** `ownsFrameBv outgoing.bv = true`. -/
 theorem replace_mapping_core_spec
-    {E S H : Type _} (pteInst : Entry E)
+    {E S C H : Type _} (pteInst : Entry E)
     (supplyInst : arch_abi.backend.page_supply.PageSupplyOps S)
-    (hwInst : LowMappingOps H E S)
+    (hwInst : LowMappingOps H E S C)
     (entries : Slice E) (supply : S) (hw : H) (idx : Std.Usize) (incoming : Std.U64)
     (hidx : idx.val < entries.length)
     (isPae : Bool) (outgoing : Std.U64) (t1 : E)

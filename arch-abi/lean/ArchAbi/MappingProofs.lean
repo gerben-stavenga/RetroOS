@@ -12,8 +12,7 @@
     3. `mapping.edit_range`: empty/invalid-range handling, atomic pre-check
        (`completed = 0`, zero mutations on failure), and exact functional specs
        for `ReserveZero`, `CommitZero`, `Discard`, and `MakePrivate`.
-    4. `mapping.rearrange`: `NeedPages` retry safety (zero replacements on
-       prepare failure), `memmove`-safe overlapping alias (`swap = false`),
+    4. `mapping.rearrange`: `NeedPages` retry safety (including persistent COW source preparation), `memmove`-safe overlapping alias (`swap = false`),
        and balanced-refcount disjoint swap (`swap = true`).
 -/
 
@@ -1317,7 +1316,8 @@ structure RearrangeModel where
   netRetain  : Int
   failPrepAt : Option Nat
 
-/-- `Rearrange` trait instance for `RearrangeModel`. -/
+/-- Baseline for already-private sources and swaps. For COW use
+    `cowOps` and `rearrange_cow_alias_spec` below. -/
 def RearrangeModel.ops : mapping.Rearrange RearrangeModel := {
   read := fun m p => ok (core.result.Result.Ok (m.entries p.val), m)
   prepare := fun m p =>
@@ -1337,7 +1337,7 @@ private theorem userPage_eq_spec (a b : mapping.UserPage) :
   unfold mapping.UserPage.Insts.CoreCmpPartialEqUserPage.eq
   rfl
 
-/-- `rearrange_prepare` NEVER mutates `m` (`res.2 = m`), succeeds iff `failPrepAt`
+/-- On already-private sources, `rearrange_prepare` never mutates `m` (`res.2 = m`), succeeds iff `failPrepAt`
     does not hit any page in `[a, a + count) ∪ [b, b + count)`, and returns
     `Err NeedPages` otherwise. -/
 theorem rearrange_prepare_spec
@@ -1435,8 +1435,9 @@ theorem rearrange_prepare_spec
     `Ok ()` with zero mutations. -/
 theorem rearrange_zero_or_same
     (m : RearrangeModel) (a b : mapping.UserPage) (count : Std.Usize) (swap : Bool)
-    (h : count = 0#usize ∨ (a = b ∧ validUserOffset a (count.val - 1))) :
-    mapping.rearrange RearrangeModel.ops m a b count swap ⦃ res =>
+    (h : count = 0#usize ∨ (a = b ∧ validUserOffset a (count.val - 1)))
+    (ops : mapping.Rearrange RearrangeModel := RearrangeModel.ops) :
+    mapping.rearrange ops m a b count swap ⦃ res =>
       res = (core.result.Result.Ok (), m) ⦄ := by
   unfold mapping.rearrange
   rcases h with rfl | ⟨rfl, hval⟩
@@ -1458,7 +1459,7 @@ theorem rearrange_zero_or_same
       obtain ⟨p2, rfl, _⟩ := hok2 (by rw [hlast_val]; exact hval)
       simp [userPage_eq_spec, WP.spec_ok]
 
-/-- `NeedPages` retry safety: if `prepare` returns `NeedPages` at ANY page in
+/-- Already-private sources only. Retry safety: if `prepare` returns `NeedPages` at ANY page in
     `[a, a + count) ∪ [b, b + count)`, `rearrange` returns `Err NeedPages` and
     performs ZERO replacements (`res.2 = m`). -/
 theorem rearrange_need_pages_retry_safe
@@ -1495,6 +1496,118 @@ theorem rearrange_need_pages_retry_safe
   rw [hprep_err va hmem hf]
   simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual, WP.spec_ok]
 
+/-- Model the entry-level effect of private_alias_core. The allocator
+    supplies the replacement frame. Page contents and liveness are separate. -/
+def privateAt (fresh : Nat → page_entry.PhysicalFrame) (m : RearrangeModel)
+    (va : Nat) : RearrangeModel :=
+  match m.entries va with
+  | .CopyOnWrite old =>
+    { m with entries := fun x => if x = va then
+        .Writable { old with backing := .Owned (fresh va) } else m.entries x }
+  | _ => m
+
+def cowOps (fresh : Nat → page_entry.PhysicalFrame) : mapping.Rearrange RearrangeModel :=
+  { RearrangeModel.ops with
+    private_alias := fun m p => ok (core.result.Result.Ok (), privateAt fresh m p.val) }
+
+/-- Preparing a destination may fail after the corresponding source was
+    made private. Keep that source in the prepared prefix on retry. -/
+def preparedPrefix (fresh : Nat → page_entry.PhysicalFrame) (m : RearrangeModel)
+    (base : Nat) : Nat → RearrangeModel
+  | 0 => m
+  | n + 1 => privateAt fresh (preparedPrefix fresh m base n) (base + n * 4096)
+
+theorem preparedPrefix_outside (fresh m base n va)
+    (h : ¬ inPageRange base n va) :
+    (preparedPrefix fresh m base n).entries va = m.entries va := by
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    rw [inPageRange_iff] at h
+    have ne : va ≠ base + n * 4096 := fun eq => h ⟨n, by omega, eq⟩
+    have prev := ih (fun inside => by
+      obtain ⟨k, hk, eq⟩ := (inPageRange_iff _ _ _).mp inside
+      exact h ⟨k, by omega, eq⟩)
+    rw [preparedPrefix, privateAt]
+    split <;> simp [ne, prev]
+
+/-- Regression for one COW source followed by a failing destination.
+    The extracted first iteration exits with the new writable mapping. -/
+theorem cow_destination_retry
+    (fresh : Nat → page_entry.PhysicalFrame) (m : RearrangeModel)
+    (a b : mapping.UserPage) (old : page_entry.Mapping)
+    (ha : validUserOffset a 0) (hb : validUserOffset b 0)
+    (different : a.val ≠ b.val) (cow : m.entries a.val = .CopyOnWrite old)
+    (failDst : m.failPrepAt = some b.val) :
+    mapping.rearrange_prepare_loop.body (cowOps fresh) a b 1#usize false m 0#usize ⦃ r =>
+      ∃ out, r = done (core.result.Result.Err mapping.MappingError.NeedPages, out) ∧
+        out.entries a.val = .Writable { old with backing := .Owned (fresh a.val) } ∧
+        out.entries b.val = m.entries b.val ⦄ := by
+  unfold mapping.rearrange_prepare_loop.body
+  simp only [show 0#usize < 1#usize from by decide, ↓reduceIte]
+  have hoff_a := userPage_offset_spec a 0#usize
+  step as ⟨ra, _, hok_a, _⟩
+  obtain ⟨pa, rfl, hpa⟩ := hok_a ha
+  simp at hpa
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, Std.bind_ok, cowOps, RearrangeModel.ops,
+    hpa, failDst, Option.some.injEq, Ne.symm different, ↓reduceIte, Bool.false_eq_true]
+  have hoff_b := userPage_offset_spec b 0#usize
+  step as ⟨rb, _, hok_b, _⟩
+  obtain ⟨pb, rfl, hpb⟩ := hok_b hb
+  simp at hpb
+  simp [privateAt, cow, hpb, failDst, Ne.symm different,
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual, WP.spec_ok]
+
+private theorem prepare_cow_prefix
+    (fresh : Nat → page_entry.PhysicalFrame)
+    (m : RearrangeModel) (a b : mapping.UserPage) (count : Std.Usize)
+    (ha : ArchAbi.Spec.validUserPage a.bv) (hb : ArchAbi.Spec.validUserPage b.bv)
+    (hca : count.val > 0 → validUserOffset a (count.val - 1))
+    (hcb : count.val > 0 → validUserOffset b (count.val - 1)) :
+    mapping.rearrange_prepare (cowOps fresh) m a b count false ⦃ res =>
+      (res.1 = core.result.Result.Err mapping.MappingError.NeedPages ∧
+        ∃ n ≤ count.val, res.2 = preparedPrefix fresh m a.val n) ∨
+      (res.1 = core.result.Result.Ok () ∧ res.2 = preparedPrefix fresh m a.val count.val) ⦄ := by
+  unfold mapping.rearrange_prepare mapping.rearrange_prepare_loop
+  apply loop.spec_decr_nat
+    (measure := fun ((_, i) : RearrangeModel × Std.Usize) => count.val - i.val)
+    (inv := fun ((m1, i) : RearrangeModel × Std.Usize) =>
+      m1 = preparedPrefix fresh m a.val i.val ∧ i.val ≤ count.val)
+  · rintro ⟨m1, i⟩ ⟨hm, hi⟩
+    unfold mapping.rearrange_prepare_loop.body
+    dsimp only
+    by_cases hlt : i < count
+    · simp only [hlt, ↓reduceIte]
+      have hi_lt : i.val < count.val := by scalar_tac
+      have hoff_a := userPage_offset_spec a i
+      step as ⟨ra, _, hok_a, _⟩
+      obtain ⟨pa, rfl, hpa⟩ := hok_a (validUserOffset_mono ha (hca (by omega)) (by omega))
+      simp only [core.result.Result.Insts.CoreOpsTry.branch, Std.bind_ok, cowOps, RearrangeModel.ops]
+      by_cases hfa : m1.failPrepAt = some pa.val
+      · simp [hfa,
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual, WP.spec_ok]
+        exact ⟨i.val, hi, hm⟩
+      · simp only [hfa, Bool.false_eq_true, ↓reduceIte, Std.bind_ok]
+        have hoff_b := userPage_offset_spec b i
+        step as ⟨rb, _, hok_b, _⟩
+        obtain ⟨pb, rfl, _⟩ := hok_b (validUserOffset_mono hb (hcb (by omega)) (by omega))
+        have next : privateAt fresh m1 pa.val = preparedPrefix fresh m a.val (i.val + 1) := by
+          rw [hm, hpa, preparedPrefix]
+        simp only [Std.bind_ok]
+        by_cases hfb : (privateAt fresh m1 pa.val).failPrepAt = some pb.val
+        · simp [hfb,
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual, WP.spec_ok]
+          exact ⟨i.val + 1, hi_lt, next⟩
+        · simp only [hfb, ↓reduceIte, Std.bind_ok]
+          step as ⟨i2, hi2⟩
+          have h1 : (1#usize).val = 1 := by scalar_tac
+          have hi2_val : i2.val = i.val + 1 := by omega
+          exact ⟨by rw [hi2_val]; exact next, by omega, by omega⟩
+    · simp only [hlt, ↓reduceIte, WP.spec_ok]
+      have heq : i.val = count.val := by scalar_tac
+      exact .inr ⟨trivial, by rw [hm, heq]⟩
+  · exact ⟨rfl, Nat.zero_le _⟩
+
 /-- Core `memmove`-safe aliasing loop proof for `mapping.rearrange_apply` (`swap = false`):
     works even when `[a, a + count)` and `[b, b + count)` overlap!
     - When `b > a`, iterates descending (`i = count - 1 - step`): every source index
@@ -1504,13 +1617,14 @@ theorem rearrange_need_pages_retry_safe
       `a + i * 4096 > b + i * 4096` is strictly above every already-written destination
       `b + j * 4096` (`j < i`), so `m1.entries (a + i * 4096) = m0.entries (a + i * 4096)`. -/
 private theorem rearrange_apply_alias_spec
+    (priv : RearrangeModel → mapping.UserPage → Result (core.result.Result Unit mapping.MappingError × RearrangeModel))
     (m0 : RearrangeModel) (a b : mapping.UserPage) (count : Std.Usize)
     (ha : ArchAbi.Spec.validUserPage a.bv)
     (hb : ArchAbi.Spec.validUserPage b.bv)
     (hne : a ≠ b)
     (hca : count.val > 0 → validUserOffset a (count.val - 1))
     (hcb : count.val > 0 → validUserOffset b (count.val - 1)) :
-    mapping.rearrange_apply RearrangeModel.ops m0 a b count false ⦃ res =>
+    mapping.rearrange_apply { RearrangeModel.ops with private_alias := priv } m0 a b count false ⦃ res =>
       res.1 = core.result.Result.Ok () ∧
       res.2.netRetain = m0.netRetain ∧
       (∀ k, k < count.val →
@@ -1652,7 +1766,7 @@ private theorem rearrange_apply_alias_spec
     · simp [doneIdx, hba, h0] at hdk; omega
     · simp [doneIdx, hba, h0] at hdk
 
-/-- End-to-end `memmove`-safe aliasing theorem for real Rust `mapping::rearrange`
+/-- Overlapping aliasing for already-private sources in `mapping::rearrange`
     (`swap = false`), valid EVEN WHEN `[a, a + count)` and `[b, b + count)` overlap! -/
 theorem rearrange_alias_memmove_safe
     (m : RearrangeModel) (a b : mapping.UserPage) (count : Std.Usize)
@@ -1703,13 +1817,10 @@ theorem rearrange_alias_memmove_safe
       subst ops1
       rw [hprep_ok (fun _ _ => by simp [hno_fail])]
       simp only [Std.bind_ok]
-      exact rearrange_apply_alias_spec m a b count ha hb hab hca hcb
+      exact rearrange_apply_alias_spec RearrangeModel.ops.private_alias m a b count ha hb hab hca hcb
 
-/-- Total `memmove`-safe aliasing theorem for real Rust `mapping::rearrange`
-    (`swap = false`), taking NO assumption on `m.failPrepAt`:
-    either `prepare` hits `NeedPages` and `rearrange` returns `Err NeedPages`
-    with ZERO mutations (`res.2 = m`), OR `rearrange` returns `Ok ()` with the
-    exact `memmove`-safe alias result. -/
+/-- Total alias result for the baseline model with identity privatization.
+    For COW sources, retries instead satisfy `rearrange_cow_alias_spec`. -/
 theorem rearrange_alias_total_spec
     (m : RearrangeModel) (a b : mapping.UserPage) (count : Std.Usize)
     (ha : ArchAbi.Spec.validUserPage a.bv)
@@ -1768,9 +1879,69 @@ theorem rearrange_alias_total_spec
             m.failPrepAt ≠ some va := fun va hmem hf => hfail ⟨va, hmem, hf⟩
         rw [hprep_ok hno]
         simp only [Std.bind_ok]
-        have happly := rearrange_apply_alias_spec m a b count ha hb hab hca hcb
+        have happly := rearrange_apply_alias_spec RearrangeModel.ops.private_alias m a b count ha hb hab hca hcb
         step as ⟨res, hok, hnr, hin, hout⟩
         exact Or.inr ⟨hok, hnr, hin, hout⟩
+
+/-- The copy sees the snapshot *after* source privatization. A failed
+    prepare has performed no alias copies but may retain a private prefix. -/
+def AliasResult (fresh : Nat → page_entry.PhysicalFrame)
+    (m : RearrangeModel) (a b : mapping.UserPage) (count : Std.Usize)
+    (r : core.result.Result Unit mapping.MappingError) (out : RearrangeModel) : Prop :=
+  (r = .Err .NeedPages ∧ ∃ n ≤ count.val, out = preparedPrefix fresh m a.val n) ∨
+  (r = .Ok () ∧
+    let snapshot := if a = b then m else preparedPrefix fresh m a.val count.val
+    out.netRetain = snapshot.netRetain ∧
+    (∀ k, k < count.val → out.entries (b.val + k * 4096) = snapshot.entries (a.val + k * 4096)) ∧
+    (∀ va, ¬ inPageRange b.val count.val va → out.entries va = snapshot.entries va))
+
+theorem rearrange_cow_alias_spec
+    (fresh : Nat → page_entry.PhysicalFrame)
+    (m : RearrangeModel) (a b : mapping.UserPage) (count : Std.Usize)
+    (ha : ArchAbi.Spec.validUserPage a.bv) (hb : ArchAbi.Spec.validUserPage b.bv)
+    (hca : count.val > 0 → validUserOffset a (count.val - 1))
+    (hcb : count.val > 0 → validUserOffset b (count.val - 1)) :
+    mapping.rearrange (cowOps fresh) m a b count false ⦃ res =>
+      AliasResult fresh m a b count res.1 res.2 ⦄ := by
+  unfold AliasResult
+  by_cases h0 : count = 0#usize
+  · subst count
+    have hz := rearrange_zero_or_same m a b 0#usize false (Or.inl rfl) (cowOps fresh)
+    step as ⟨res, hres⟩
+    subst res
+    simp [preparedPrefix]
+  have hpos : count.val > 0 := by scalar_tac
+  by_cases hab : a = b
+  · subst b
+    have hz := rearrange_zero_or_same m a a count false (Or.inr ⟨rfl, hca hpos⟩) (cowOps fresh)
+    step as ⟨res, hres⟩
+    subst res
+    simp
+  unfold mapping.rearrange
+  simp only [h0, ↓reduceIte]
+  step as ⟨last, hlast⟩
+  have hlast_val : last.val = count.val - 1 := by
+    have h1 : (1#usize).val = 1 := by scalar_tac
+    omega
+  have hoff_a := userPage_offset_spec a last
+  step as ⟨ra, _, hok_a, _⟩
+  obtain ⟨pa, rfl, _⟩ := hok_a (by rw [hlast_val]; exact hca hpos)
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, Std.bind_ok]
+  have hoff_b := userPage_offset_spec b last
+  step as ⟨rb, _, hok_b, _⟩
+  obtain ⟨pb, rfl, _⟩ := hok_b (by rw [hlast_val]; exact hcb hpos)
+  simp only [userPage_eq_spec, Std.bind_ok, decide_eq_true_eq, hab, ↓reduceIte]
+  have hprep := prepare_cow_prefix fresh m a b count ha hb hca hcb
+  step as ⟨r, state, h⟩
+  rcases h with ⟨rfl, hp⟩ | ⟨rfl, rfl⟩
+  · simpa [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual, WP.spec_ok]
+      using hp
+  · simp only [Std.bind_ok]
+    have hap := rearrange_apply_alias_spec (cowOps fresh).private_alias
+      (preparedPrefix fresh m a.val count.val) a b count ha hb hab hca hcb
+    unfold cowOps at *
+    step as ⟨res, hok, hnr, hin, hout⟩
+    exact Or.inr ⟨hok, hnr, hin, hout⟩
 
 /-- Core disjoint swap loop proof for `mapping.rearrange_apply` (`swap = true`):
     swaps every pair `(a + k*4096, b + k*4096)` in ascending order with balanced

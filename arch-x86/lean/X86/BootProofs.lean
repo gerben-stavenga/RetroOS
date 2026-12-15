@@ -282,6 +282,7 @@ theorem functionalBoot_establishes_resumeSafe
     exact hs
   refine ⟨{
     cpl_eq_3 := rfl
+    guest_cs := admitted_frame cs rflags hardwareVif rf' hexit
     iopl_lt_3 := by simp [cpu1, applyFunctionalBoot, hiopl]
     if_enabled := hif
     gdt_safe := by rw [hgdt_read]; exact hgdt_safe_wp

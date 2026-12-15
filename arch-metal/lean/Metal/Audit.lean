@@ -30,12 +30,6 @@ private def bootRing3 : List Name :=
    ``Metal.TrustBase.bootedVectorBase,
    ``Metal.TrustBase.boot_from_pre_mem_safe]
 
-private def ring0Handler : List Name :=
-  [``X86.TrustBase.x86HwModel,
-   ``X86.TrustBase.x86_hw_spec,
-   ``Metal.TrustBase.ring0_kernel_path_preserves_ring3_inv] ++
-  X86.Audit.dispatchOpaqueDecls
-
 private def bootSupply : List Name :=
   [``Metal.TrustBase.bootedSupplyState,
    ``Metal.TrustBase.boot_establishes_supply_metal_coupling]
@@ -48,10 +42,13 @@ private def bootCow : List Name :=
 
 def config : Config where
   scanModules := [`Metal.TrustBase]
-  headlines :=
+  conditional :=
     [{ decl := ``Metal.TrustBase.retroos_ring3_isolation_full_run,
-       axioms := bootRing3 ++ ring0Handler },
-     { decl := ``Metal.TrustBase.retroos_ring3_isolation_until_first_trap,
+       axioms := bootRing3 ++ X86.Audit.transitionOpaqueDecls,
+       requires := [``X86.RealDispatch.HwSpec, ``X86.RealDispatch.CoreSteps,
+         ``Metal.TrustBase.ring0_kernel_path_preserves_ring3_inv] }]
+  headlines :=
+    [{ decl := ``Metal.TrustBase.retroos_ring3_isolation_until_first_trap,
        axioms := bootRing3 },
      { decl := ``Metal.TrustBase.retroos_frame_conservation_unconditional,
        axioms := bootSupply },
@@ -61,7 +58,9 @@ def config : Config where
        axioms := bootCow }]
   witnesses := [``Metal.TrustBase.all_axioms_satisfiable]
   deniedInHypotheses :=
-    [``X86.UnifiedCpuIsolation.UnifiedRing3Inv,
+    [``X86.RealDispatch.HwSpec, ``X86.RealDispatch.CoreSteps,
+     ``Metal.TrustBase.ring0_kernel_path_preserves_ring3_inv,
+     ``X86.UnifiedCpuIsolation.UnifiedRing3Inv,
      ``X86.Ring3Isolation.RetroosRing3Inv,
      ``X86.HardwareBridge.CpuMetalCoupling,
      ``X86.HardwareBridge.CpuMetalCowCoupling,

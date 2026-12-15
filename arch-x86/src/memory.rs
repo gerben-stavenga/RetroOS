@@ -14,5 +14,5 @@ pub fn bootstrap(boot: &mut PageBootstrap) {
 pub use arch_abi::backend::{PERMANENT_SHARED, RefCount};
 
 pub fn physical_page_limit() -> u64 {
-    arch_x86_core::memory::physical_page_limit_for::<crate::glue::Native>(&crate::glue::paging::cpu())
+    arch_x86_core::memory::physical_page_limit_for(&crate::glue::Native::native(), &crate::glue::paging::cpu())
 }

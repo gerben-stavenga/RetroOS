@@ -1,0 +1,307 @@
+import X86.SystemIsolation
+import X86.CoreProofs
+
+/-! Extracted dispatch and return preparation. Hardware refinement and
+    physical write observations are explicit implementation obligations. -/
+
+namespace X86.RealDispatch
+
+open Aeneas Aeneas.Std Result
+open X86.IntelCpu
+open X86.UnifiedCpuIsolation
+open X86.Ring0Trap
+open X86.PagingIsolation
+open X86.SystemIsolation
+
+/-- **Table-coupling invariant (`EntriesMatchCpu`)**:
+    Links the recursive page-table array `entries : Array E 1048576` passed into
+    `arch_x86_core.dispatch.dispatch` to `cpu`'s active hardware page tables.
+    Whenever `leaf_entry_fast` finds a low (`< KERNEL_BASE`) leaf entry with
+    `present = true`, `USER = 1`, and `hw_writable = true`, the hardware walk
+    `hwWalk ... (userWrite cpu)` returns the frame encoded by that exact PTE. -/
+def EntriesMatchCpu (cpu : UnifiedCpuState) {E : Type}
+    (eInst : arch_x86_core.paging.Entry E)
+    (entries : Array E 1048576#usize) : Prop :=
+  ∀ (page : arch_x86_core.arch_abi.mapping.UserPage) (idx : Std.Usize) (e : E) (raw uflag : Std.U64),
+    page.val < arch_x86_core.x86_defs.KERNEL_BASE.val →
+    (UScalar.cast .Usize page) / arch_x86_core.arch_abi.PAGE_SIZE = ok idx →
+    arch_x86_core.live_paging.leaf_entry_fast eInst entries idx true = ok (some e) →
+    eInst.present e = ok true →
+    eInst.raw e = ok raw →
+    arch_x86_core.paging.flags.USER = ok uflag →
+    ((raw &&& uflag) != 0#u64) = true →
+    eInst.hw_writable e = ok true →
+    hwWalk cpu.pagingMode (toPhysMem cpu.mem) cpu.cr3 cpu.paePdpt page.bv (userWrite cpu) =
+      some (X86.PageWalk.frame64 raw.bv)
+
+/-- **CPL-0 Fast-Path User-Write Safety (`direct_page_cpl0_write_safe`)**:
+    Even at CPL 0 without SMAP (where the CPU does not enforce `U/S`), any
+    page approved by the real extracted `mapping.direct_page(..., write=true)`
+    under `EntriesMatchCpu` and `UnifiedRing3Inv` translates to a user-writable
+    physical frame disjoint from `ptFrames` and `descFrames`.
+    Deleting the `USER`-bit check in `mapping.direct_page` breaks this theorem. -/
+theorem direct_page_cpl0_write_safe
+    (cpu : UnifiedCpuState) (kf : BitVec 64 → Prop) (vb : BitVec 32) (kcs uis : BitVec 16)
+    (hinv : UnifiedRing3Inv cpu kf vb kcs uis)
+    {E : Type} (eInst : arch_x86_core.paging.Entry E)
+    (entries : Array E 1048576#usize)
+    (hmatch : EntriesMatchCpu cpu eInst entries)
+    (page : arch_x86_core.arch_abi.mapping.UserPage)
+    (hdir : arch_x86_core.mapping.direct_page eInst entries page true = ok true) :
+    ∃ pf,
+      hwWalk cpu.pagingMode (toPhysMem cpu.mem) cpu.cr3 cpu.paePdpt page.bv (userWrite cpu) = some pf ∧
+      ¬ isPtFrame cpu.mem cpu.pagingMode cpu.cr3 cpu.paePdpt pf ∧
+      ¬ isDescFrame cpu pf := by
+  obtain ⟨hlt, idx, e, raw, uflag, hidx, hleaf, hpres, hraw, huflag, hu, hwr⟩ :=
+    X86.CoreProofs.mapping_direct_page_sound eInst entries page true hdir
+  let pf := X86.PageWalk.frame64 raw.bv
+  have hwalk := hmatch page idx e raw uflag hlt hidx hleaf hpres hraw huflag hu (hwr rfl)
+  exact ⟨pf, hwalk, hinv.pt_frames_protected page.bv pf hwalk, hinv.desc_frames_protected page.bv pf hwalk⟩
+
+/-- A trace records physical stores in issue order, including mixed data,
+    bookkeeping and page-table writes. Each step sees the preceding stores. -/
+inductive Replay (issues : UnifiedCpuState → PagingEffect → Prop) :
+    UnifiedCpuState → List PagingEffect → UnifiedCpuState → Prop where
+  | nil (cpu) : Replay issues cpu [] cpu
+  | cons {cpu e es out} (step : issues cpu e)
+      (rest : Replay issues (applyPagingEffect cpu e) es out) :
+      Replay issues cpu (e :: es) out
+
+theorem Replay.sound {issues cpu es out} (h : Replay issues cpu es out)
+    {kf : BitVec 64 → Prop}
+    (primitive : ∀ c e, issues c e → PagingEffectAllowed c kf e) :
+    PagingEffectsAllowed kf cpu es ∧ applyPagingEffects cpu es = out := by
+  induction h with
+  | nil => exact ⟨trivial, rfl⟩
+  | cons step _ ih => exact ⟨⟨primitive _ _ step, ih.1⟩, ih.2⟩
+
+/-- Both checks matter. Equality with the observed log detects even writes
+    that cancel, and replay rejects a missing state change independently. -/
+structure Faithful (issues : UnifiedCpuState → PagingEffect → Prop)
+    (cpu out : UnifiedCpuState) (observed recorded : List PagingEffect) : Prop where
+  complete : recorded = observed
+  replay : Replay issues cpu recorded out
+
+theorem dropEffects_rejected {issues cpu out observed}
+    (changed : observed ≠ [] ∨ out ≠ cpu) :
+    ¬ Faithful issues cpu out observed [] := by
+  intro h
+  cases h.replay
+  exact changed.elim (fun ne => ne h.complete.symm) (fun ne => ne rfl)
+
+theorem failed_walk_rejected (cpu : UnifiedCpuState) (va pf w v)
+    (miss : hwWalk cpu.pagingMode (toPhysMem cpu.mem) cpu.cr3 cpu.paePdpt va (userWrite cpu) = none) :
+    ¬ EffectAllowed cpu (.userStore va pf w v) := by
+  intro h
+  have := miss.symm.trans h.1; contradiction
+
+open arch_x86_core in
+structure X86HwModel where
+  H : Type
+  E : Type
+  Fx : Type
+  FS : Type
+  G : Type
+  hwInst : hardware.Hardware H Fx FS G
+  eInst : paging.Entry E
+  liftInput : UnifiedCpuState → Nat →
+    (H × core_state.CoreState × Array E 1048576#usize ×
+     arch_abi.Regs × Bool × Bool × call.Request E Fx)
+  /-- Physical snapshot includes the mutable recursive table slice. -/
+  memory : H → core_state.CoreState → Array E 1048576#usize → UnifiedMem
+  /-- Physical frame backing each page of the recursive table array. -/
+  tableFrame : H → core_state.CoreState → Array E 1048576#usize → Nat → BitVec 64
+  /-- Backend well-formedness at a primitive boundary (including the active
+      address space and frame-supply state). -/
+  active : UnifiedCpuState → Nat → H → core_state.CoreState → Array E 1048576#usize → Prop
+  extractEffects : H → core_state.CoreState → Array E 1048576#usize → List PagingEffect
+  /-- Independent boundary observations, including temporary writes and
+      the logical frame after the assembly/ESPFIX return sequence. -/
+  physicalLog : H → core_state.CoreState → Array E 1048576#usize → List PagingEffect
+  returnFrame : H → arch_abi.Frame64 → Bool → arch_abi.Frame64
+  issues : UnifiedCpuState → PagingEffect → Prop
+  kernelHandler : UnifiedCpuState → Nat → UnifiedCpuState
+
+def GuestFrame (frame : arch_x86_core.arch_abi.Frame64) : Prop :=
+  (frame.rflags.bv &&& 0x20000#64) ≠ 0#64 ∨ (frame.cs.bv &&& 3#64) = 3#64
+
+def KernelFrame (frame : arch_x86_core.arch_abi.Frame64) : Prop :=
+  frame.cs.val = arch_x86_core.descriptors.RING1_CS.val ∧
+  frame.rflags.bv &&& 0x20000#64 = 0#64
+
+/-- A changed recursive slot needs a physical page-table write, even when
+    the hardware object itself did not change. Legacy slots share a word. -/
+def EntriesRecorded {E : Type} (inst : arch_x86_core.paging.Entry E)
+    (tableFrame : Nat → BitVec 64) (before after : Array E 1048576#usize) (mem : UnifiedMem)
+    (es : List PagingEffect) : Prop :=
+  ∀ (i : Nat) (old new : E), before.val[i]? = some old → after.val[i]? = some new →
+    old ≠ new →
+    ∃ (wide : Bool) (raw : Std.U64),
+      inst.is_pae = ok wide ∧ inst.raw new = ok raw ∧
+      let pf := tableFrame (if wide then i / 512 else i / 1024)
+      let w := if wide then i % 512 else i % 1024 / 2
+      let word := mem pf w
+      (if wide then word else (readUnified32 mem pf (i % 1024)).setWidth 64) = raw.bv ∧
+      (.leafPteWrite pf w word ∈ es ∨ .zeroedTableWrite pf w word ∈ es)
+
+theorem empty_trace_preserves_slots {E : Type} {inst : arch_x86_core.paging.Entry E}
+    {tableFrame before after mem} (recorded : EntriesRecorded inst tableFrame before after mem [])
+    {i : Nat} {old new : E} (h : before.val[i]? = some old) (h' : after.val[i]? = some new) :
+    old = new := by
+  by_contra ne
+  obtain ⟨_, _, _, _, _, logged⟩ := recorded i old new h h' ne
+  simp at logged
+
+open arch_x86_core
+
+abbrev Tables (M : X86HwModel) := Array M.E 1048576#usize
+abbrev State := core_state.CoreState
+abbrev Regs := arch_abi.Regs
+
+structure Start (M : X86HwModel) where
+  cpu : UnifiedCpuState
+  vec : Nat
+  initial : Tables M
+
+variable {M : X86HwModel}
+
+def Start.now (s : Start M) (h : M.H) (st : State) (e : Tables M) : UnifiedCpuState :=
+  { s.cpu with mem := M.memory h st e }
+
+structure Snapshot (s : Start M) (h : M.H) (st : State) (e : Tables M) : Prop where
+  active : M.active s.cpu s.vec h st e
+  kernel : KernelFrame st.ring1_regs.frame
+  coupled : EntriesMatchCpu (s.now h st e) M.eInst e
+  recorded : EntriesRecorded M.eInst (M.tableFrame h st e) s.initial e
+    (M.memory h st e) (M.extractEffects h st e)
+
+/-- A local operation can only append writes. It must account for the
+    difference between its two physical snapshots, including slice updates. -/
+structure Moves (s : Start M) (h : M.H) (st : State) (e : Tables M)
+    (h' : M.H) (st' : State) (e' : Tables M) : Prop where
+  post : Snapshot s h' st' e'
+  delta : ∃ writes, M.extractEffects h' st' e' = M.extractEffects h st e ++ writes ∧
+    M.physicalLog h' st' e' = M.physicalLog h st e ++ writes ∧
+    Replay M.issues (s.now h st e) writes (s.now h' st' e')
+
+theorem Replay.append {issues c es d fs out} (a : Replay issues c es d)
+    (b : Replay issues d fs out) : Replay issues c (es ++ fs) out := by
+  induction a with
+  | nil => exact b
+  | cons step _ ih => exact .cons step (ih b)
+
+theorem Snapshot.stay {s : Start M} {h st e} (a : Snapshot s h st e) :
+    Moves s h st e h st e :=
+  ⟨a, [], by simp, by simp, .nil _⟩
+
+theorem Moves.thenDo {s : Start M} {h st e h' st' e' h'' st'' e''}
+    (a : Moves s h st e h' st' e') (b : Moves s h' st' e' h'' st'' e'') :
+    Moves s h st e h'' st'' e'' := by
+  obtain ⟨xs, ex, px, hx⟩ := a.delta
+  obtain ⟨ys, ey, py, hy⟩ := b.delta
+  exact ⟨b.post, xs ++ ys, by rw [ey, ex, List.append_assoc], by rw [py, px, List.append_assoc], hx.append hy⟩
+
+def Ready (st : State) : Prop :=
+  arch_abi.backend.page_supply_core.SupplyCore.can_fault st.supply.core = ok true
+
+/-- Trap entry and the hardware methods used by the dispatch loop. -/
+structure HwSpec (M : X86HwModel) (kf : BitVec 64 → Prop) (vb : BitVec 32)
+    (kcs uis : BitVec 16) : Prop where
+  primitive : ∀ c e, M.issues c e → PagingEffectAllowed c kf e
+  entry : ∀ cpu vec, ResumeSafe cpu kf vb kcs uis →
+    let (h, st, e, r, vm, wide, _) := M.liftInput cpu vec
+    M.memory h st e = cpu.mem ∧ M.extractEffects h st e = [] ∧ M.physicalLog h st e = [] ∧
+    Snapshot ⟨cpu, vec, e⟩ h st e ∧ Ready st ∧
+    r.int_num.val = vec % 256 ∧ r.frame.cs.bv.setWidth 16 = cpu.cs ∧
+    r.frame.rflags.bv = cpu.rflags ∧
+    (vm = true ↔ cpu.rflags &&& 0x20000#64 ≠ 0#64) ∧
+    (wide = true ↔ cpu.pagingMode = .long64)
+  time : ∀ {s : Start M} {h st e} stage, Snapshot s h st e →
+    ∃ h', M.hwInst.time h stage = ok h' ∧ Moves s h st e h' st e
+  vme : ∀ {s : Start M} {h st e}, Snapshot s h st e →
+    ∃ b, M.hwInst.vme_enabled h = ok b
+  save : ∀ {s : Start M} {h st e} r, Snapshot s h st e →
+    ∃ h', M.hwInst.save_guest h st.ring1_regs.rdx r = ok h' ∧ Moves s h st e h' st e
+
+  cr2 : ∀ {s : Start M} {h st e} compat, Snapshot s h st e →
+    ∃ addr, M.hwInst.InterruptHardwareInst.read_cr2 h compat = ok addr
+  dr6 : ∀ {s : Start M} {h st e}, Snapshot s h st e →
+    ∃ detail, M.hwInst.read_dr6 h = ok detail
+  clearDr6 : ∀ {s : Start M} {h st e}, Snapshot s h st e →
+    ∃ h', M.hwInst.write_dr6 h 0#u32 = ok h' ∧ Moves s h st e h' st e
+
+  controller : ∀ {s : Start M} {h st e}, Snapshot s h st e →
+    ∃ c, M.hwInst.InterruptHardwareInst.irq_controller h = ok c
+  eoi : ∀ {s : Start M} {h st e}, Snapshot s h st e →
+    ∃ h', M.hwInst.InterruptHardwareInst.lapic_eoi h = ok h' ∧ Moves s h st e h' st e
+  x2eoi : ∀ {s : Start M} {h st e}, Snapshot s h st e →
+    ∃ h', M.hwInst.InterruptHardwareInst.write_msr h 2059#u32 0#u64 = ok h' ∧ Moves s h st e h' st e
+  queue : ∀ {s : Start M} {h st e} bit, Snapshot s h st e →
+    ∃ h', M.hwInst.InterruptHardwareInst.queue_irq h bit = ok h' ∧ Moves s h st e h' st e
+  readIO : ∀ {s : Start M} {h st e} reg, Snapshot s h st e →
+    ∃ v h', M.hwInst.InterruptHardwareInst.read_ioapic h reg = ok (v, h') ∧ Moves s h st e h' st e
+  writeIO : ∀ {s : Start M} {h st e} reg v, Snapshot s h st e →
+    ∃ h', M.hwInst.InterruptHardwareInst.write_ioapic h reg v = ok h' ∧ Moves s h st e h' st e
+  outb : ∀ {s : Start M} {h st e} port val, Snapshot s h st e →
+    ∃ h', M.hwInst.InterruptHardwareInst.outb h port val = ok h' ∧ Moves s h st e h' st e
+  inb : ∀ {s : Start M} {h st e} port, Snapshot s h st e →
+    ∃ v h', M.hwInst.InterruptHardwareInst.inb h port = ok (v, h') ∧ Moves s h st e h' st e
+
+  generation : ∀ {s : Start M} {h st e}, Snapshot s h st e →
+    ∃ i, M.hwInst.PageHardwareInst.generation h = ok i
+  lock : ∀ {s : Start M} {h st e}, Snapshot s h st e →
+    ∃ g, M.hwInst.PageHardwareInst.lock h = ok g
+  reload : ∀ {s : Start M} {h st e}, Snapshot s h st e →
+    ∃ h', M.hwInst.PageHardwareInst.reload_kernel_root M.eInst h = ok h' ∧ Moves s h st e h' st e
+  bits : ∀ {s : Start M} {h st e}, Snapshot s h st e →
+    ∃ b, M.hwInst.PageHardwareInst.physical_bits h = ok b
+  flush : ∀ {s : Start M} {h st e}, Snapshot s h st e →
+    ∃ h', M.hwInst.PageHardwareInst.flush_tlb h = ok h' ∧ Moves s h st e h' st e
+  gdt : ∀ {s : Start M} {h st e} slot, Snapshot s h st e → slot < descriptors.GDT_ENTRIES →
+    ∃ v, M.hwInst.segmentsSegmentHardwareInst.read_gdt h slot = ok v
+  ldt : ∀ {s : Start M} {h st e} offset, Snapshot s h st e →
+    ∃ v, M.hwInst.segmentsSegmentHardwareInst.read_ldt h offset = ok v
+
+/-- Outstanding local proof obligations for core helpers. These are
+    deliberately separate from hardware and contain no dispatcher contract. -/
+structure CoreSteps (M : X86HwModel) : Prop where
+  canFault : ∀ {s : Start M} {h st e}, Snapshot s h st e →
+    ∃ b, arch_abi.backend.page_supply_core.SupplyCore.can_fault st.supply.core = ok b
+  sync : ∀ {s : Start M} {h st e i bits}, Snapshot s h st e →
+    M.hwInst.PageHardwareInst.generation h = ok i →
+    M.hwInst.PageHardwareInst.physical_bits h = ok bits →
+    ∃ p es, paging.sync_pae_hw_pdpt_core M.eInst { st.paging with kernel_generation := i }
+      (Array.to_slice e) bits = ok (true, p, es) ∧
+      Moves s h st e h { st with paging := p } (Array.from_slice e es)
+  load : ∀ {s : Start M} {h st e} va, Snapshot s h st e → st.user_trap_config.vcpu_va = some va →
+    ∃ val h' st' e', mapping.load_user_vcpu_in M.hwInst.PageHardwareInst M.eInst h st e va =
+      ok (val, h', st', e') ∧ Moves s h st e h' st' e'
+      ∧ (Ready st → Ready st')
+  mode : ∀ r, ∃ mode, arch_abi.Regs.mode r = ok mode
+  vm86 : ∀ r, ∃ b, arch_abi.Regs.is_vm86 r = ok b
+  code : ∀ r, ∃ cs, arch_abi.Regs.code_seg r = ok cs
+  exception : ∀ {s : Start M} {h st e} r v err addr, Snapshot s h st e →
+    ∃ o h' st' e' r', dispatch.reflect_or_escalate_exception M.hwInst M.eInst h st e r v err addr =
+      ok (o, h', st', e', r') ∧ Moves s h st e h' st' e'
+  softint : ∀ {s : Start M} {h st e} r v adv, Snapshot s h st e →
+    ∃ o h' st' e' r', dispatch.reflect_softint_via_landing_cs M.hwInst M.eInst h st e r v adv =
+      ok (o, h', st', e', r') ∧ Moves s h st e h' st' e'
+  fault : ∀ {s : Start M} {h st e} addr err legacy, Snapshot s h st e → Ready st →
+    ∃ o h' st' e', dispatch.try_handle_page_fault M.hwInst M.eInst h st e addr err legacy =
+      ok (o, h', st', e') ∧ Moves s h st e h' st' e'
+  reflectFault : ∀ {s : Start M} {h st e} r addr, Snapshot s h st e →
+    ∃ b h' st' e' r', dispatch.try_reflect_user_pf M.hwInst M.eInst h st e r addr =
+      ok (b, h', st', e', r') ∧ Moves s h st e h' st' e'
+  toggle : ∀ {s : Start M} {h st e} (r : Regs) wide, Snapshot s h st e →
+    (wide = true ↔ s.cpu.pagingMode = .long64) → GuestFrame r.frame ∨ KernelFrame r.frame →
+    ∃ to64 h' p e', dispatch.toggle_mode_if_needed M.hwInst M.eInst h st.paging e r wide =
+      ok (to64, h', p, e') ∧ Moves s h st e h' { st with paging := p } e'
+  store : ∀ {s : Start M} {h st e} va v, Snapshot s h st e → st.user_trap_config.vcpu_va = some va →
+    ∃ h' st' e', mapping.store_user_vcpu_in M.hwInst.PageHardwareInst M.eInst h st e va v =
+      ok (h', st', e') ∧ Moves s h st e h' st' e'
+  prepare : ∀ {s : Start M} {h st e} f wide, Snapshot s h st e → GuestFrame f ∨ KernelFrame f →
+    ∃ final prepared, segments.prepare_return M.hwInst.segmentsSegmentHardwareInst h f wide =
+      ok (final, prepared) ∧ M.returnFrame final prepared wide = f ∧
+      Moves s h st e final st e
+
+end X86.RealDispatch

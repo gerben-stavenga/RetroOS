@@ -372,6 +372,7 @@ theorem leaf_pte_write_preserves_inv
       · simp only [hc0, Bool.not_false, ↓reduceIte, Option.map_none, reduceCtorEq] at hwalk'
   refine ⟨{
     cpl_eq_3 := hinv.cpl_eq_3
+    guest_cs := hinv.guest_cs
     iopl_lt_3 := hinv.iopl_lt_3
     if_enabled := hinv.if_enabled
     gdt_safe := by rw [hgdt]; exact hinv.gdt_safe
@@ -843,6 +844,7 @@ theorem zeroed_table_write_preserves_inv
                 (by rw [hm]; exact Or.inr (Or.inr (Or.inr ⟨i0, i1, i2, hp0, hp1, hp2, rfl⟩)))
   refine ⟨{
     cpl_eq_3 := hinv.cpl_eq_3
+    guest_cs := hinv.guest_cs
     iopl_lt_3 := hinv.iopl_lt_3
     if_enabled := hinv.if_enabled
     gdt_safe := by rw [hgdt]; exact hinv.gdt_safe
@@ -956,6 +958,7 @@ theorem ring0_paging_preserves_inv
   have hm := hmid.1
   refine ⟨{
     cpl_eq_3 := rfl
+    guest_cs := admitted_frame cs rflags hardware_vif rf' hexit
     iopl_lt_3 := by show rflagsIopl rf'.bv < 3; omega
     if_enabled := hif
     gdt_safe := hm.gdt_safe

@@ -42,7 +42,11 @@ abbrev Ax2Body (cpu : UnifiedCpuState) (uis : BitVec 16) : Prop :=
 /-- How ring 0 leaves a ring-3 trap: resume ring 3 itself, run the proved
     paging path (leaf PTE writes + non-leaf zeroed-table installs/clears), or
     hand off to the backend's ring-1 handler (bare-metal kernel or KVM proxy). -/
+inductive DispatchFailure where
+  | visible | diverged | invalidReturn
+
 inductive Ring0Outcome where
+  | failed (why : DispatchFailure)
   | resume (effs : List Ring0Effect) (cs exitFlags : Aeneas.Std.U64)
   | viaPaging (effs : List PagingEffect) (cs exitFlags : Aeneas.Std.U64)
   | viaKernel (cpu' : UnifiedCpuState)
@@ -60,6 +64,7 @@ abbrev ResumeSafe (cpu : UnifiedCpuState) (kf : BitVec 64 → Prop) (vb : BitVec
     install obeys its side condition, and `guest_exit_core` admits the frame. -/
 abbrev Ax3aBody (kf : BitVec 64 → Prop) (vb : BitVec 32) (kcs uis : BitVec 16)
     (dispatch : UnifiedCpuState → Nat → Ring0Outcome) : Prop :=
+  (∀ cpu vec why, ResumeSafe cpu kf vb kcs uis → dispatch cpu vec ≠ .failed why) ∧
   (∀ (cpu : UnifiedCpuState) (vec : Nat) effs cs rf',
     ResumeSafe cpu kf vb kcs uis →
     dispatch cpu vec = .resume effs cs rf' →
@@ -98,11 +103,12 @@ abbrev Ax5Body (vb : BitVec 32) (kcs uis : BitVec 16)
 /-- Ring 0's trap handling and `iret` resume for a given dispatcher. -/
 noncomputable def ring0HandleAndResume
     (dispatch : UnifiedCpuState → Nat → Ring0Outcome)
-    (cpu : UnifiedCpuState) (vec : Nat) : UnifiedCpuState :=
+    (cpu : UnifiedCpuState) (vec : Nat) : Option UnifiedCpuState :=
   match dispatch cpu vec with
-  | .resume effs cs rf' => guestExit (applyEffects cpu effs) (cs.bv.setWidth 16) rf'.bv
-  | .viaPaging effs cs rf' => guestExit (applyPagingEffects cpu effs) (cs.bv.setWidth 16) rf'.bv
-  | .viaKernel cpu' => cpu'
+  | .resume effs cs rf' => some <| guestExit (applyEffects cpu effs) (cs.bv.setWidth 16) rf'.bv
+  | .viaPaging effs cs rf' => some <| guestExit (applyPagingEffects cpu effs) (cs.bv.setWidth 16) rf'.bv
+  | .viaKernel cpu' => some cpu'
+  | .failed _ => none
 
 /-- The ring-0 handler keeps the run safe: `.resume` by `Ring0Trap`,
     `.viaPaging` by `PagingIsolation`, and `.viaKernel` by `h3b`. -/
@@ -113,23 +119,24 @@ theorem ring0_handler_preserves_ring3_inv
     (h3b : Ax3bBody kf vb kcs uis dispatch)
     (cpu : UnifiedCpuState) (vec : Nat)
     (hsafe : ResumeSafe cpu kf vb kcs uis) :
-    ResumeSafe (ring0HandleAndResume dispatch cpu vec) kf vb kcs uis := by
+    ∃ out, ring0HandleAndResume dispatch cpu vec = some out ∧ ResumeSafe out kf vb kcs uis := by
   unfold ring0HandleAndResume
   cases hd : dispatch cpu vec with
   | resume effs cs rf' =>
-    obtain ⟨hallowed, rflags, hv, hexit⟩ := h3a.1 cpu vec effs cs rf' hsafe hd
+    obtain ⟨hallowed, rflags, hv, hexit⟩ := h3a.2.1 cpu vec effs cs rf' hsafe hd
     have h := ring0_resume_preserves_inv cpu kf vb kcs uis hsafe.1 effs hallowed cs rflags hv rf' hexit
-    refine ⟨h.1, ?_, ?_⟩
+    refine ⟨_, rfl, h.1, ?_, ?_⟩
     · rw [h.2]; exact hsafe.2.1
     · rw [h.2]; exact hsafe.2.2
   | viaPaging effs cs rf' =>
-    obtain ⟨hallowed, rflags, hv, hexit⟩ := h3a.2 cpu vec effs cs rf' hsafe hd
+    obtain ⟨hallowed, rflags, hv, hexit⟩ := h3a.2.2 cpu vec effs cs rf' hsafe hd
     have h := ring0_paging_preserves_inv cpu kf vb kcs uis hsafe.1 effs hallowed cs rflags hv rf' hexit
-    refine ⟨h.1, ?_, ?_⟩
+    refine ⟨_, rfl, h.1, ?_, ?_⟩
     · rw [h.2]; exact hsafe.2.1
     · rw [h.2]; exact hsafe.2.2
   | viaKernel cpu' =>
-    exact h3b cpu vec cpu' hsafe hd
+    exact ⟨_, rfl, h3b cpu vec cpu' hsafe hd⟩
+  | failed why => exact (h3a.1 cpu vec why hsafe hd).elim
 
 /-- Single step of the full Ring-3 + Ring-0 trap-resume loop. -/
 noncomputable def fullSystemStep
@@ -138,7 +145,7 @@ noncomputable def fullSystemStep
   match unifiedStep cpu instr with
   | .escaped _         => none
   | .ring3 cpu'        => some cpu'
-  | .trapRing0 vec _ _ => some (ring0HandleAndResume dispatch cpu vec)
+  | .trapRing0 vec _ _ => ring0HandleAndResume dispatch cpu vec
 
 /-- Full multi-trap execution trace: runs arbitrarily many Ring-3 instructions
     interleaved with Ring-0 trap handling and `iret` resumes. -/
@@ -183,8 +190,10 @@ theorem fullSystemTrace_preserves_inv
         rw [hidt1]; exact hpf
       exact ih cpu1 hinv1 hgp1 hpf1
     | trapRing0 vec sel off =>
-      have ⟨hinv1, hgp1, hpf1⟩ :=
+      have ⟨out, hout, hinv1, hgp1, hpf1⟩ :=
         ring0_handler_preserves_ring3_inv dispatch kf vb kcs uis h3a h3b cpu vec ⟨hinv, hgp, hpf⟩
-      exact ih (ring0HandleAndResume dispatch cpu vec) hinv1 hgp1 hpf1
+      dsimp only
+      rw [hout]
+      exact ih out hinv1 hgp1 hpf1
 
 end X86.SystemIsolation

@@ -11,9 +11,8 @@ import ArchAbi.Headline
   279-line mailbox proxy (`arch-interp/supervisor/vm.rs`) in Ring 1; the
   Rust kernel runs in the Linux host process outside the guest CPU.
 
-  Shared Ring-0 trap/resume glue (Axiom 3a: `x86Ring0Dispatch`,
-  `x86_ring0_resume_conforms`) and `fullSystemTrace_preserves_inv` are
-  inherited directly from `X86` — `Kvm` has **zero** dependency on `Metal`.
+  Full-run isolation requires hardware refinement and proxy preservation
+  for the same model. Both are explicit, audited premises.
 -/
 
 namespace Kvm.TrustBase
@@ -23,7 +22,7 @@ open IntelCpu
 open UnifiedCpuIsolation
 open X86.SystemIsolation
 open X86.BootProofs
-open X86.TrustBase
+open X86.RealDispatch
 
 -- ============================================================================
 -- 1. KVM Booted VM Constants & Explicit TCB Axioms (KVM-Specific)
@@ -64,32 +63,28 @@ private theorem kvm_boot_establishes_resumeSafe :
     ResumeSafe kvmBootedCpu kvmKernelFrames kvmVectorBase kvmKernelCs kvmUserIntSel :=
   functionalBootFrom_implies_resumeSafe kvm_boot_from_pre_mem_safe
 
-/-- **KVM AXIOM 3b (KVM Ring-1 Mailbox Proxy Path)**:
-    When Ring 0 hands a trap to Ring 1 inside KVM, only the 279-line mailbox
-    proxy (`arch-interp/supervisor/vm.rs`) executes in Ring 1 — VM-exiting to
-    the host kernel over the `Exchange` page and dispatching returned `ArchOp`s
-    back through `arch-x86` Ring 0 — and preserves `UnifiedRing3Inv` and safe
-    `#GP`/`#PF` gates. -/
-axiom kvm_proxy_preserves_ring3_inv :
-  Ax3bBody kvmKernelFrames kvmVectorBase kvmKernelCs kvmUserIntSel x86Ring0Dispatch
+/-- Outstanding ring-1 preservation obligation for this exact dispatcher. -/
+def kvm_proxy_preserves_ring3_inv (M : X86HwModel) : Prop :=
+  Ax3bBody kvmKernelFrames kvmVectorBase kvmKernelCs kvmUserIntSel (realX86Ring0Dispatch M)
 
 -- ============================================================================
--- 2. Unconditional Headline Correctness Theorems (Inheriting 3a from `X86`)
+-- 2. Isolation results
 -- ============================================================================
 
-/-- **UNCONDITIONAL KVM Full-Run Ring-3 Isolation Theorem**:
-    Starting from `kvmBootedCpu`, for ANY finite instruction trace `instrs`,
-    Ring 3 NEVER escapes (`fullSystemTrace` never returns `none`), and
-    `UnifiedRing3Inv` holds at every resume point and at the end of the run.
-    Inherits Axiom 3a (`x86_ring0_resume_conforms`) directly from `X86`. -/
-@[retroos_headline]
-theorem kvm_ring3_isolation_full_run (instrs : List UnifiedCpuInstr) :
-    ∃ cpu', fullSystemTrace x86Ring0Dispatch kvmBootedCpu instrs = some cpu' ∧
+/-- Full-run isolation for a backend with a checked transition and handler.
+    The boot axiom alone establishes only the single-burst result below. -/
+@[retroos_conditional]
+theorem kvm_ring3_isolation_full_run (M : X86HwModel)
+    (spec : HwSpec M kvmKernelFrames kvmVectorBase kvmKernelCs kvmUserIntSel)
+    (core : CoreSteps M)
+    (handler : kvm_proxy_preserves_ring3_inv M)
+    (instrs : List UnifiedCpuInstr) :
+    ∃ cpu', fullSystemTrace (realX86Ring0Dispatch M) kvmBootedCpu instrs = some cpu' ∧
       UnifiedRing3Inv cpu' kvmKernelFrames kvmVectorBase kvmKernelCs kvmUserIntSel := by
-  have ⟨cpu', htr, hinv', _, _⟩ := fullSystemTrace_preserves_inv x86Ring0Dispatch
+  have ⟨cpu', htr, hinv', _, _⟩ := fullSystemTrace_preserves_inv (realX86Ring0Dispatch M)
     kvmKernelFrames kvmVectorBase kvmKernelCs kvmUserIntSel
-    (x86_ring0_resume_conforms kvmKernelFrames kvmVectorBase kvmKernelCs kvmUserIntSel)
-    kvm_proxy_preserves_ring3_inv
+    (realX86Ring0Dispatch_satisfies_ax3a M kvmKernelFrames kvmVectorBase kvmKernelCs kvmUserIntSel spec core)
+    handler
     kvmBootedCpu kvm_boot_establishes_resumeSafe.1
     kvm_boot_establishes_resumeSafe.2.1 kvm_boot_establishes_resumeSafe.2.2 instrs
   exact ⟨cpu', htr, hinv'⟩
@@ -119,19 +114,13 @@ theorem kvm_ring3_isolation_until_first_trap (instrs : List UnifiedCpuInstr) :
     kvm_boot_establishes_resumeSafe.2.1 kvm_boot_establishes_resumeSafe.2.2 instrs
 
 -- ============================================================================
--- 3. Joint Consistency Witness (Zero Custom Axioms)
+-- 3. Boot axiom witness
 -- ============================================================================
 
 theorem kvm_axioms_satisfiable :
-    ∃ (cpu0 cpu1 : UnifiedCpuState) (kf : BitVec 64 → Prop) (vb : BitVec 32)
-      (dispatch : UnifiedCpuState → Nat → Ring0Outcome),
-      FunctionalBootFrom cpu0 cpu1 kf vb ∧
-      Ax3aBody kf vb kvmKernelCs kvmUserIntSel dispatch ∧
-      Ax3bBody kf vb kvmKernelCs kvmUserIntSel dispatch := by
+    ∃ (cpu0 cpu1 : UnifiedCpuState) (kf : BitVec 64 → Prop) (vb : BitVec 32),
+      FunctionalBootFrom cpu0 cpu1 kf vb := by
   rcases functionalBootFrom_inhabited with ⟨cpu0, cpu1, hboot⟩
-  exact ⟨cpu0, cpu1, (fun f => f = 0x3#64), 0x100000#32, (fun c _ => .viaKernel c),
-    hboot,
-    ⟨(fun _ _ _ _ _ _ hd => nomatch hd), (fun _ _ _ _ _ _ hd => nomatch hd)⟩,
-    (fun _ _ _ hs hd => by cases hd; exact hs)⟩
+  exact ⟨cpu0, cpu1, _, _, hboot⟩
 
 end Kvm.TrustBase

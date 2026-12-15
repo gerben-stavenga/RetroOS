@@ -5,15 +5,15 @@ import Metal.TrustBase
 
 The full-run isolation theorem steps ring 3 and lets ring 0 handle each
 trap. Whenever ring 0 hands a trap to the ring-1 kernel, the theorem
-relies on Axiom 3b:
+requires the following preservation proof.
 -/
 
 #check @Metal.TrustBase.ring0_kernel_path_preserves_ring3_inv
 
 /-!
-## What Axiom 3b actually covers
+## Scope of the ring-1 obligation
 
-Ring-1 execution is not modeled. Axiom 3b therefore assumes that **all**
+Ring-1 execution is not modeled. The contract requires that **all**
 ring-1 code, including every kernel call it makes, preserves the ring-3
 invariant. That is much more than "descriptor and context switches",
 because on metal ring 1 is a supervisor privilege level:
@@ -23,7 +23,7 @@ because on metal ring 1 is a supervisor privilege level:
 - the GDT, IDT and TSS live in ordinary kernel data.
 
 A single stray store from ring 1 can therefore break ring-3 isolation
-without involving ring 0 at all. Shrinking Axiom 3b means confining
+without involving ring 0 at all. Reducing this assumption means confining
 ring 1, and the next sections record the agreed ways to do it.
 
 ## Ring 1 → Ring 0 `int3` syscalls
@@ -42,7 +42,7 @@ physical device windows, allowlisted MSRs, and core idle/halt:
 
 Following [the trust model](ArchAbi/TrustModel/), ring 1 is trusted
 because it is memory-safe Rust whose pointers come only from
-architecture-issued handles. With that axiom, Axiom 3b splits into:
+architecture-issued handles. With that axiom, the preservation proof has two parts.
 
 1. the Rust axiom (safe Rust, sound and reach-restricted trusted crates, a
    correct compiler);

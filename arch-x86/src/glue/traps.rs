@@ -87,12 +87,12 @@ const IOWIN: *mut u32 = 0xFFF0_2010 as *mut u32;
 impl Hardware for X86<'_> {
     type Fx = x86::FxState;
     type FaultSample = crate::exec_profile::FaultSample;
-    fn load_guest(address: u64, regs: &mut Regs) {
+    fn load_guest(&self, address: u64, regs: &mut Regs) {
         unsafe {
             *regs = *guest_ptr(address);
         }
     }
-    fn save_guest(address: u64, regs: &Regs) {
+    fn save_guest(&mut self, address: u64, regs: &Regs) {
         unsafe {
             *guest_ptr(address) = *regs;
         }
@@ -101,25 +101,25 @@ impl Hardware for X86<'_> {
         // The ABI frame contains only contiguous 64-bit words.
         unsafe { core::slice::from_raw_parts(core::ptr::from_ref(regs).cast(), core::mem::size_of::<Regs>()) }
     }
-    fn espfix_slot() -> [u32; 6] {
+    fn espfix_slot(&self) -> [u32; 6] {
         crate::entry::espfix_slot()
     }
-    fn time(stage: arch_abi::ExecutionProfileStage) {
+    fn time(&mut self, stage: arch_abi::ExecutionProfileStage) {
         crate::exec_profile::time(stage)
     }
-    fn sample_fault() -> Self::FaultSample {
+    fn sample_fault(&self) -> Self::FaultSample {
         crate::exec_profile::FaultSample::start(true)
     }
-    fn halt_forever() {
+    fn halt_forever(&mut self) {
         x86::halt_forever()
     }
-    fn switch_fx(fx: &mut x86::FxState, cpu: &crate::paging::CpuPaging) {
+    fn switch_fx(&mut self, fx: &mut x86::FxState, cpu: &crate::paging::CpuPaging) {
         let mut tmp = x86::FxState::zeroed();
         tmp.save_for(cpu);
         fx.restore_for(cpu);
         *fx = tmp;
     }
-    fn espfix_fault(v: u8, regs: &Regs, slot: [u32; 6]) {
+    fn espfix_fault(&mut self, v: u8, regs: &Regs, slot: [u32; 6]) {
         lib::compact_println!(
             "[espfix] guest iret fault vec={} err={:#x} target={:04x}:{:#x} ss:sp={:04x}:{:#x} fl={:#x}",
             v,
@@ -131,7 +131,7 @@ impl Hardware for X86<'_> {
             slot[3],
         );
     }
-    fn panic_with_regs(cpu: &paging::CpuPaging, msg: &str, regs: &Regs) {
+    fn panic_with_regs(&self, cpu: &paging::CpuPaging, msg: &str, regs: &Regs) {
         x86::cli();
         let cr2 = x86::read_cr2_full_for(cpu);
         lib::compact_println!(

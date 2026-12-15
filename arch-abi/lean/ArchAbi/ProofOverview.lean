@@ -20,7 +20,7 @@ a manually maintained list.
 -/
 
 #print axioms ArchAbi.MappingProofs.edit_range_reserve_zero_spec
-#print axioms ArchAbi.MappingProofs.rearrange_alias_total_spec
+#print axioms ArchAbi.MappingProofs.rearrange_cow_alias_spec
 
 /-!
 ## Contract satisfiability witness

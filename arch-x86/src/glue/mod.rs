@@ -56,3 +56,12 @@ pub(crate) static SCRATCH: core::cell::UnsafeCell<paging::RawPage> =
 
 mod platform;
 pub(crate) type Native = X86<'static>;
+
+static NATIVE_PENDING: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+impl X86<'static> {
+    #[inline]
+    pub(crate) fn native() -> Self {
+        Self { pending: &NATIVE_PENDING, controller: crate::trap::IrqController::Pic }
+    }
+}

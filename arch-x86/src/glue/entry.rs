@@ -126,7 +126,7 @@ mod runtime {
             EntryPath::Resume => return from_64,
             EntryPath::Fixup => {
                 let regs = unsafe { stack.canonicalize(from_64) };
-                crate::segments::prepare_return::<crate::glue::Native>(&mut regs.frame, from_64);
+                crate::segments::prepare_return(&mut hw, &mut regs.frame, from_64);
                 unsafe {
                     stack.decanonicalize(from_64);
                 }
@@ -155,7 +155,7 @@ mod runtime {
             EntriesMut::E32(e) => transition(&mut hw, core, e, regs, from, vm86, from_64),
             EntriesMut::E64(e) => transition(&mut hw, core, e, regs, from, vm86, from_64),
         };
-        crate::segments::prepare_return::<crate::glue::Native>(&mut regs.frame, to_64);
+        crate::segments::prepare_return(&mut hw, &mut regs.frame, to_64);
         unsafe {
             stack.decanonicalize(to_64);
         }

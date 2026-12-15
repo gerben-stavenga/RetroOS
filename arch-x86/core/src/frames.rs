@@ -16,6 +16,7 @@ pub struct Request {
 }
 
 fn copy_physical<H: PageHardware, E: paging::Entry>(
+    hw: &mut H,
     cpu: &paging::CpuPaging,
     entries: &mut [E; paging::NUM_PAGES],
     physical: u64,
@@ -29,7 +30,7 @@ fn copy_physical<H: PageHardware, E: paging::Entry>(
     let Some(buffer_end) = buffer_start.checked_add(len) else {
         return false;
     };
-    if !paging::valid_buffer::<H>(buffer_start, buffer_end) {
+    if !paging::valid_buffer(hw, buffer_start, buffer_end) {
         return false;
     }
     let Some(phys_end) = physical.checked_add(len as u64) else {
@@ -45,7 +46,7 @@ fn copy_physical<H: PageHardware, E: paging::Entry>(
         let page = physical / paging::PAGE_SIZE as u64;
         let offset = (physical % paging::PAGE_SIZE as u64) as usize;
         let amount = (len - copied).min(paging::PAGE_SIZE - offset);
-        if !paging::transfer::<H, _>(entries, page, offset, buffer_start + copied, amount, write) {
+        if !paging::transfer(hw, entries, page, offset, buffer_start + copied, amount, write) {
             return false;
         }
         copied += amount;
@@ -55,21 +56,23 @@ fn copy_physical<H: PageHardware, E: paging::Entry>(
 }
 
 pub fn handle<H: PageHardware, E: paging::Entry>(
+    hw: &mut H,
     state: &mut crate::core_state::CoreState,
     entries: &mut [E; paging::NUM_PAGES],
     request: &mut Request,
 ) {
     request.result = match request.operation {
         4 => {
-            let heap = H::heap_base()..H::heap_end();
+            let heap = hw.heap_base()..hw.heap_end();
             assert!(
                 request.address & 4095 == 0
-                    && (heap.contains(&request.address) || H::rodata().contains(&request.address))
+                    && (heap.contains(&request.address) || hw.rodata().contains(&request.address))
             );
             paging::physical_page_in(entries, request.address)
         }
-        5 => paging::map_heap_page::<H, _>(state, entries, request.address, request.frame, request.table) as u64,
-        6 | 7 => copy_physical::<H, _>(
+        5 => paging::map_heap_page(hw, state, entries, request.address, request.frame, request.table) as u64,
+        6 | 7 => copy_physical(
+            hw,
             &state.paging,
             entries,
             request.frame,

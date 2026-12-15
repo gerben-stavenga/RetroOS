@@ -179,9 +179,10 @@ pub(crate) fn with_current_mut<R>(f: impl FnOnce(&mut crate::core_state::CoreSta
 }
 
 pub fn refresh_kernel_mappings() {
+    let mut hw = Native::native();
     with_current_mut(|c, t| match t {
-        EntriesMut::E32(e) => crate::live_paging::refresh_kernel_mappings_for::<Native, _>(&mut c.paging, e),
-        EntriesMut::E64(e) => crate::live_paging::refresh_kernel_mappings_for::<Native, _>(&mut c.paging, e),
+        EntriesMut::E32(e) => crate::live_paging::refresh_kernel_mappings_for(&mut hw, &mut c.paging, e),
+        EntriesMut::E64(e) => crate::live_paging::refresh_kernel_mappings_for(&mut hw, &mut c.paging, e),
     })
 }
 pub fn physical_page(vaddr: usize) -> u64 {
@@ -191,47 +192,53 @@ pub fn physical_page(vaddr: usize) -> u64 {
     })
 }
 pub fn flush_tlb() {
+    let mut hw = Native::native();
     with_current_mut(|c, t| match t {
-        EntriesMut::E32(e) => flush_tlb_for::<Native, _>(&mut c.paging, e),
-        EntriesMut::E64(e) => flush_tlb_for::<Native, _>(&mut c.paging, e),
+        EntriesMut::E32(e) => flush_tlb_for(&mut hw, &mut c.paging, e),
+        EntriesMut::E64(e) => flush_tlb_for(&mut hw, &mut c.paging, e),
     })
 }
 pub fn map_heap_page_boot(address: usize, frame: u64, table: u64) -> bool {
+    let mut hw = Native::native();
     with_current_mut(|c, t| match t {
-        EntriesMut::E32(e) => crate::live_paging::map_heap_page::<Native, _>(c, e, address, frame, table),
-        EntriesMut::E64(e) => crate::live_paging::map_heap_page::<Native, _>(c, e, address, frame, table),
+        EntriesMut::E32(e) => crate::live_paging::map_heap_page(&mut hw, c, e, address, frame, table),
+        EntriesMut::E64(e) => crate::live_paging::map_heap_page(&mut hw, c, e, address, frame, table),
     })
 }
 pub fn map_kernel_page(vpage: usize, ppage: u64, mode: arch_abi::KernelMapMode) {
+    let mut hw = Native::native();
     with_current_mut(|c, t| match t {
-        EntriesMut::E32(e) => crate::live_paging::map_kernel_physical::<Native, _>(c, e, vpage, 1, ppage, mode),
-        EntriesMut::E64(e) => crate::live_paging::map_kernel_physical::<Native, _>(c, e, vpage, 1, ppage, mode),
+        EntriesMut::E32(e) => crate::live_paging::map_kernel_physical(&mut hw, c, e, vpage, 1, ppage, mode),
+        EntriesMut::E64(e) => crate::live_paging::map_kernel_physical(&mut hw, c, e, vpage, 1, ppage, mode),
     })
 }
 pub fn prepare_kernel_mapping(vpage_start: usize, count: usize, table: u64) -> bool {
+    let mut hw = Native::native();
     with_current_mut(|c, t| match t {
         EntriesMut::E32(e) => {
-            crate::live_paging::prepare_kernel_mapping_in::<Native, _>(c, e, vpage_start, count, table)
+            crate::live_paging::prepare_kernel_mapping_in(&mut hw, c, e, vpage_start, count, table)
         }
         EntriesMut::E64(e) => {
-            crate::live_paging::prepare_kernel_mapping_in::<Native, _>(c, e, vpage_start, count, table)
+            crate::live_paging::prepare_kernel_mapping_in(&mut hw, c, e, vpage_start, count, table)
         }
     })
 }
 pub fn map_kernel_foreign_range(vpage_start: usize, ppage_start: u64, count: usize) -> bool {
+    let mut hw = Native::native();
     with_current_mut(|c, t| match t {
         EntriesMut::E32(e) => {
-            crate::live_paging::map_kernel_foreign_range_in::<Native, _>(c, e, vpage_start, ppage_start, count)
+            crate::live_paging::map_kernel_foreign_range_in(&mut hw, c, e, vpage_start, ppage_start, count)
         }
         EntriesMut::E64(e) => {
-            crate::live_paging::map_kernel_foreign_range_in::<Native, _>(c, e, vpage_start, ppage_start, count)
+            crate::live_paging::map_kernel_foreign_range_in(&mut hw, c, e, vpage_start, ppage_start, count)
         }
     })
 }
 pub fn unmap_kernel_image_pages(vaddr: usize, count: usize) {
+    let mut hw = Native::native();
     with_current_mut(|c, t| match t {
-        EntriesMut::E32(e) => crate::live_paging::unmap_kernel_image_pages_for::<Native, _>(c, e, vaddr, count),
-        EntriesMut::E64(e) => crate::live_paging::unmap_kernel_image_pages_for::<Native, _>(c, e, vaddr, count),
+        EntriesMut::E32(e) => crate::live_paging::unmap_kernel_image_pages_for(&mut hw, c, e, vaddr, count),
+        EntriesMut::E64(e) => crate::live_paging::unmap_kernel_image_pages_for(&mut hw, c, e, vaddr, count),
     })
 }
 pub fn kernel_page_resident(address: usize) -> bool {
@@ -371,7 +378,7 @@ pub(crate) fn verify_local_root_in(core: &crate::core_state::CoreState, tables: 
     let root = cpu.root_base();
     match tables {
         Entries::E64(e) => {
-            let own = current_root_phys::<Native, _>(cpu, e);
+            let own = current_root_phys(&Native::native(), cpu, e);
             assert_eq!(e[root + 3].page() << 12, own);
             let pml4 = if core.caps().long_mode() {
                 let pml4 = e[root + 4].page() << 12;
@@ -384,7 +391,7 @@ pub(crate) fn verify_local_root_in(core: &crate::core_state::CoreState, tables: 
             (e[root + 5].page(), pml4)
         }
         Entries::E32(e) => {
-            let own = current_root_phys::<Native, _>(cpu, e);
+            let own = current_root_phys(&Native::native(), cpu, e);
             assert_eq!(e[root + 768].page() << 12, own);
             (e[root + 770].page(), None)
         }

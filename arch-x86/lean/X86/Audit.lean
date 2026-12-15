@@ -43,12 +43,6 @@ private def editBackend : List Name :=
    ``X86.TrustBase.X86EditBackend.freshFrame,
    ``X86.TrustBase.x86_edit_range_conforms]
 
-private def rearrangeBackend : List Name :=
-  [``X86.TrustBase.X86RearrangeBackend,
-   ``X86.TrustBase.X86RearrangeBackend.inst,
-   ``X86.TrustBase.X86RearrangeBackend.toModel,
-   ``X86.TrustBase.x86_rearrange_conforms]
-
 /-- Opaque Aeneas external-crate function/type declarations transitively
     referenced in the body of `arch_x86_core.dispatch.dispatch` (not `Prop`
     behavioral axioms). Explicitly audited so any new opaque symbol in
@@ -86,27 +80,28 @@ def dispatchOpaqueDecls : List Name :=
    ``arch_x86_core.arch_abi.backend.page_supply.PageSupply.Insts.Arch_abiBackendPage_supplyPageSupplyOps.retain,
    ``arch_x86_core.arch_abi.backend.page_supply.PageSupply.Insts.Arch_abiBackendPage_supplyPageSupplyOps.take_page]
 
-private def ring0Effects : List Name :=
-  [``X86.TrustBase.x86HwModel,
-   ``X86.TrustBase.x86_hw_spec] ++ dispatchOpaqueDecls
+def transitionOpaqueDecls : List Name :=
+  [``arch_x86_core.core.mem.size_of] ++ dispatchOpaqueDecls
 
 def config : Config where
   scanModules := [`X86.TrustBase, `X86.KernelHalf, `X86.TrapClassify, `X86.Ring0Trap]
+  conditional :=
+    [{ decl := ``X86.TrustBase.x86_rearrange_alias_memmove_safe,
+       requires := [``X86.TrustBase.CowAliasRefines, ``X86.TrustBase.ValidAliasRange,
+         ``X86.TrustBase.ValidAliasRange] }]
   headlines :=
     [{ decl := ``X86.TrustBase.x86_edit_range_reserve_zero,
        axioms := editBackend },
-     { decl := ``X86.TrustBase.x86_rearrange_alias_memmove_safe,
-       axioms := rearrangeBackend },
-     { decl := ``X86.TrustBase.x86_ring0_resume_conforms,
-       axioms := ring0Effects },
      { decl := ``X86.KernelHalf.kernel_half_isolated_e32 },
      { decl := ``X86.KernelHalf.kernel_half_isolated_e64 },
      { decl := ``X86.KernelHalf.ring1_window_spec },
      { decl := ``X86.TrapClassify.route_guest_trap_spec },
      { decl := ``X86.Ring0Trap.guest_exit_core_spec }]
-  witnesses := [``X86.TrustBase.x86_trustbase_axioms_satisfiable]
+  witnesses := [``X86.TrustBase.mapping_models_inhabited, ``X86.RealDispatch.modelStore_inhabited]
   deniedInHypotheses :=
-    [``X86.UnifiedCpuIsolation.UnifiedRing3Inv,
+    [``X86.RealDispatch.HwSpec,
+     ``X86.TrustBase.CowAliasRefines,
+     ``X86.UnifiedCpuIsolation.UnifiedRing3Inv,
      ``X86.Ring3Isolation.RetroosRing3Inv,
      ``X86.HardwareBridge.CpuMetalCoupling,
      ``X86.HardwareBridge.CpuMetalCowCoupling,
@@ -180,8 +175,12 @@ run_meta do
     ``X86.CoreProofs.load_ldt_writes_gdt_ldt,
     ``X86.CoreProofs.mapping_direct_page_rejects_kernel_half,
     ``X86.CoreProofs.mapping_direct_page_sound,
-    ``X86.RealDispatch.userWrites_bookkeeping_effectsAllowed,
-    ``X86.RealDispatch.hwSpecFor_satisfiable]
+    ``X86.RealDispatch.direct_page_cpl0_write_safe,
+    ``X86.RealDispatch.Replay.sound,
+    ``X86.RealDispatch.empty_trace_preserves_slots,
+    ``X86.RealDispatch.dropEffects_rejected,
+    ``X86.RealDispatch.failed_walk_rejected,
+    ``X86.RealDispatch.modelStore_faithful]
   for decl in checks do
     checkAxioms { decl := decl, axioms := [] }
 
@@ -203,7 +202,16 @@ run_meta do
     ``X86.CoreProofs.reflect_softint_via_landing_cs_resume_guest_exit_safe,
     ``X86.CoreProofs.guest_trap_resume_guest_exit_safe,
     ``X86.CoreProofs.dispatch_guest_exit_safe,
-    ``X86.RealDispatch.realX86Ring0Dispatch_satisfies_ax3a]
+    ``X86.CoreProofs.write_user_bytes_fast_path_sound,
+    ``X86.CoreProofs.write_user_bytes_slow_step_requires_resolve,
+    ``X86.CoreProofs.store_user_vcpu_in_sound,
+    ``X86.RealDispatch.write_user_bytes_modelHw_fast_path_log_safe]
+  checkAxioms
+    { decl := ``X86.RealDispatch.realX86Ring0Dispatch_satisfies_ax3a,
+      axioms := transitionOpaqueDecls }
+  checkAxioms
+    { decl := ``X86.RealDispatch.hwSpec_dropEffects_rejected,
+      axioms := transitionOpaqueDecls }
   for decl in dispatchChecks do
     checkAxioms { decl := decl, axioms := dispatchOpaqueDecls }
   logInfo m!"X86 model audit passed: {checks.length} zero-axiom checks + {dispatchChecks.length} full-core dispatch checks"

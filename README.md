@@ -544,10 +544,10 @@ directories. These are disk files, with no showcase mount or RAM image.
 
 ## Formal Verification & Trusted Computing Base
 
-The `arch-abi` and `arch-metal` Lean 4 proof suites live in `arch-abi/lean/` and
-`arch-metal/lean/` (with real Rust code extracted via Charon + Aeneas from
-`arch-abi/src/page_supply_core.rs`, `arch-abi/src/mapping.rs`, and
-`arch-metal/src/pf_core.rs`).
+The Lean suites cover the ABI, shared x86 core, bare metal and hosted KVM.
+Charon and Aeneas extract Rust from `arch-abi/src/backend/` and
+`arch-x86/core/src/`. The shared x86 proofs use the extracted dispatcher
+and return preparation.
 
 ### Literate specification
 
@@ -569,62 +569,44 @@ CI builds the collection after the proof and audit checks.
 
 ### Headline theorems and auditing
 
-All headline correctness theorems live in `TrustBase.lean` (`arch-abi/lean/ArchAbi/TrustBase.lean`
-and `arch-metal/lean/RetroosPaging/TrustBase.lean`) and carry `@[retroos_headline]`.
-`Audit.lean` (`ArchAbi/Audit.lean`, `RetroosPaging/Audit.lean`, both built on
-`ArchAbi/AuditLib.lean`) fails `lake build` unless:
+Each project registers its results in `Audit.lean`. The shared checker in
+`ArchAbi/AuditLib.lean` verifies registration, checks allowed axioms and rejects
+`sorryAx`. Headline guarantees carry `@[retroos_headline]` and cannot assume
+the internal invariants listed in the audit. Results marked
+`@[retroos_conditional]` have a separate list of required proof premises.
+Lean checks the names and order of those premises as well as the axiom list.
 
-1. **Registration is complete**: every `@[retroos_headline]` theorem is listed in
-   `Audit.lean` with its axiom allowlist, and every public theorem in `TrustBase`
-   that rests on an unproved axiom is a registered headline.
-2. **Axioms are reviewed**: each headline uses only Lean's standard axioms,
-   `bv_decide`'s native-evaluation axioms, and the `TrustBase` axioms on its
-   allowlist; `sorryAx` is always rejected. Extending an allowlist is the review
-   point for a new assumption.
-3. **No hidden system hypotheses**: a headline may take hypotheses about its
-   inputs, but not about internal invariants or couplings (`UnifiedRing3Inv`,
-   `*Coupling`, `MetalInv`, `ValidState`, the axiom bodies, …); those must be
-   `axiom`s so they appear under rule 2.
-4. **Jointly satisfiable**: each axiom's statement is a named body (`Ax1Body` …
-   `Ax5Body`, `EditConformsBody`, `RearrangeConformsBody`) used by both the axiom
-   and its witness. `all_axioms_satisfiable` instantiates all `arch-metal` axioms
-   at once, with the same values for the constants they share;
-   `archAbi_trustbase_axioms_satisfiable` does the same for `arch-abi`. Witnesses
-   may use no `TrustBase` axioms, so the axioms cannot derive `False`.
-
-Whether a headline's *conclusion* is as strong as its name suggests cannot be
-checked mechanically; keep names honest (`…_until_first_trap`, `…_from_boot`).
+The boot witnesses instantiate the boot assumptions with shared constants.
+The x86 witnesses exercise the mapping models and a nonempty physical store.
+These checks cover their stated models. A complete metal or KVM dispatcher
+satisfying the hardware contract remains to be constructed.
 
 CI (`.github/workflows/validate.yml`) runs `tools/lean_ci.sh proofs` (builds
-both projects, including the audits) and `tools/lean_ci.sh drift` (re-extracts
+all four projects, including the audits) and `tools/lean_ci.sh drift` (re-extracts
 the Rust with the Charon/Aeneas revision pinned in `arch-abi/lean/aeneas-rev`
 and fails if the committed `*Core.lean` files change).
 
-### What Is Currently Assumed (Explicit TCB Axioms)
+### Remaining implementation obligations and axioms
 
-- **`ring0_resume_conforms`** (`arch-metal`, Axiom 3a): ring 0's own resumes
-  (exception reflection, the resume gate, the VM86 toggle, interrupt return)
-  only store through checked user walks (`fixed_pages::user_store`,
-  `copy_writable_low`) or into kernel data, and leave through the extracted
-  `guest_exit_core` funnel. That such a resume keeps Ring 3 isolated is
-  **proved** in `Ring0Trap.lean` for legacy, PAE and long paging and for
-  VM86, 32-bit and 64-bit guests; only the glue's shape is assumed.
-- **`ring0_kernel_path_preserves_ring3_inv`** (`arch-metal`, Axiom 3b): the
-  paging path (`#PF`, copy-on-write) and the ring-1 kernel's arch calls keep
-  Ring 3 isolated. Connecting `paging2.rs` and the arch-call surface to the
-  unified CPU model is what shrinks this axiom.
-- **`boot_establishes_unified_ring3_inv` & `boot_idt_gp_pf_safe`** (`arch-metal`):
-  assumes boot/ring-3 setup establishes the unified physical memory isolation
-  invariant and safe `#GP`/`#PF` IDT gates.
+- **Full-run isolation** requires `X86.RealDispatch.HwSpec` and preservation
+  by the ring-1 kernel or KVM proxy for that same dispatcher. The backend must
+  connect lifted inputs, ordered physical writes, mutable tables and the final
+  return frame to the machine. The current replay language handles memory
+  writes. It does not establish CR3 or paging-mode transitions or assembly
+  behavior such as ESPFIX. The single-burst theorem ends at the first trap.
+- **Boot** relies on `boot_from_pre_mem_safe` for metal and
+  `kvm_boot_from_pre_mem_safe` for KVM. These connect the platform boot state
+  to the functional descriptor and exit builders.
 - **`boot_establishes_supply_metal_coupling`** (`arch-metal`): assumes boot and
   `PageSupply` initialization establish the frame-accounting invariant.
 - **`boot_establishes_cow_coupling`** (`arch-metal`): covers **x86-64 long mode
   from the booted state** (`retroos_cow_pf_resume_long64_from_boot`); 386 legacy
   and 686 PAE paging modes, and COW faults after arbitrary reachable kernel states,
   are not yet proved.
-- **`real_edit_range_conforms` & `real_rearrange_conforms`** (`arch-abi`): assumes
-  the unextracted backend `EditMappings` / `Rearrange` trait implementations refine
-  the abstract models verified against the extracted `arch-abi/src/mapping.rs`.
+- **Mapping** uses `x86_edit_range_conforms` for edits. The alias theorem is
+  conditional on `CowAliasRefines`. A failed destination preparation can leave a
+  prefix of the source range private. Overlapping copies use the prepared
+  snapshot. The model abstracts allocation and copying of frame contents.
 - **Unconnected boot states**: `bootedCpu` (unified memory model), `bootedSupplyState`
   (`PageSupply` + `MetalMachine`), and `bootedCowCpu`/`bootedCowMetal` (split-memory
   `IntelCpu` + `MetalMachine`) are currently separate model instances; unifying them

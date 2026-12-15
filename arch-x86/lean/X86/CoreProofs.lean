@@ -202,8 +202,8 @@ theorem frame32_expand_canonical (f : native_frame.Frame32) :
     pending IRQs can ever return `CallOutcome.Execute`. Every other request or
     register call either returns `CallOutcome.Complete` or fails. -/
 theorem arch_dispatch_only_execute_returns_execute
-    {H E Fx FS G W : Type}
-    (hwInst : hardware.Hardware H Fx FS G W)
+    {H E Fx FS G : Type}
+    (hwInst : hardware.Hardware H Fx FS G)
     (eInst : paging.Entry E)
     (hw : H) (state : core_state.CoreState) (entries : Array E 1048576#usize)
     (regs : call.KernelCall) (request : call.Request E Fx)
@@ -295,7 +295,7 @@ theorem arch_dispatch_only_execute_returns_execute
       exact absurd hres complete_ne_execute
     · -- 279 SET_TLS_ENTRY
       rw [lift_bind, lift_bind, lift_bind] at hres
-      rcases bind_ok_inv hres with ⟨_, _, hres⟩
+      rcases bind_ok_inv2 hres with ⟨_, _, _, hres⟩
       rw [lift_bind] at hres
       rcases bind_ok_inv hres with ⟨_, _, hres⟩
       rcases bind_ok_inv hres with ⟨b, _, hres⟩
@@ -307,21 +307,21 @@ theorem arch_dispatch_only_execute_returns_execute
       | false => exact absurd hres complete_ne_execute
     · -- unknown call
       exact absurd hres fail_ne_ok
-  | Rearrange _ => rcases bind_ok_inv hres with ⟨⟨_, _, _⟩, _, hres⟩; exact absurd hres complete_ne_execute
-  | Edit _ => rcases bind_ok_inv hres with ⟨⟨_, _, _⟩, _, hres⟩; exact absurd hres complete_ne_execute
-  | Read _ _ _ => rcases bind_ok_inv hres with ⟨⟨_, _, _, _⟩, _, hres⟩; exact absurd hres complete_ne_execute
-  | Replace _ _ _ => rcases bind_ok_inv hres with ⟨⟨_, _, _⟩, _, hres⟩; exact absurd hres complete_ne_execute
-  | Fill _ => rcases bind_ok_inv hres with ⟨⟨_, _, _⟩, _, hres⟩; exact absurd hres complete_ne_execute
-  | ReadRun _ => rcases bind_ok_inv hres with ⟨⟨_, _, _⟩, _, hres⟩; exact absurd hres complete_ne_execute
-  | Resolve _ => rcases bind_ok_inv hres with ⟨⟨_, _, _⟩, _, hres⟩; exact absurd hres complete_ne_execute
+  | Rearrange _ => rcases bind_ok_inv hres with ⟨_, _, hres⟩; exact absurd hres complete_ne_execute
+  | Edit _ => rcases bind_ok_inv hres with ⟨_, _, hres⟩; exact absurd hres complete_ne_execute
+  | Read _ _ _ => rcases bind_ok_inv hres with ⟨_, _, hres⟩; exact absurd hres complete_ne_execute
+  | Replace _ _ _ => rcases bind_ok_inv hres with ⟨_, _, hres⟩; exact absurd hres complete_ne_execute
+  | Fill _ => rcases bind_ok_inv hres with ⟨_, _, hres⟩; exact absurd hres complete_ne_execute
+  | ReadRun _ => rcases bind_ok_inv hres with ⟨_, _, hres⟩; exact absurd hres complete_ne_execute
+  | Resolve _ => rcases bind_ok_inv hres with ⟨_, _, hres⟩; exact absurd hres complete_ne_execute
   | Supply req =>
     cases req
     simp only [lift_bind] at hres
-    rcases bind_ok_inv hres with ⟨⟨_, _⟩, _, hres⟩
-    rcases bind_ok_inv hres with ⟨⟨⟨_, _⟩, _, _⟩, _, hres⟩
+    rcases bind_ok_inv hres with ⟨_, _, hres⟩
+    rcases bind_ok_inv hres with ⟨_, _, hres⟩
     exact absurd hres complete_ne_execute
-  | Transfer _ => rcases bind_ok_inv hres with ⟨⟨_, _, _⟩, _, hres⟩; exact absurd hres complete_ne_execute
-  | Activate _ => rcases bind_ok_inv hres with ⟨⟨_, _, _⟩, _, hres⟩; exact absurd hres complete_ne_execute
+  | Transfer _ => rcases bind_ok_inv hres with ⟨_, _, hres⟩; exact absurd hres complete_ne_execute
+  | Activate _ => rcases bind_ok_inv hres with ⟨_, _, hres⟩; exact absurd hres complete_ne_execute
   | SwitchFx _ => rcases bind_ok_inv hres with ⟨_, _, hres⟩; exact absurd hres complete_ne_execute
   | Fork _ => rcases bind_ok_inv hres with ⟨⟨_, _, _⟩, _, hres⟩; exact absurd hres complete_ne_execute
   | Frame _ => rcases bind_ok_inv hres with ⟨⟨_, _, _⟩, _, hres⟩; exact absurd hres complete_ne_execute
@@ -331,8 +331,8 @@ theorem arch_dispatch_only_execute_returns_execute
 /-- When an IRQ is already pending, `EXECUTE` returns `Complete` with
     `KernelEvent.Irq` encoded in `rax`/`rdx`/`rcx` instead of entering the guest. -/
 theorem arch_dispatch_execute_pending_irq
-    {H E Fx FS G W : Type}
-    (hwInst : hardware.Hardware H Fx FS G W)
+    {H E Fx FS G : Type}
+    (hwInst : hardware.Hardware H Fx FS G)
     (eInst : paging.Entry E)
     (hw : H) (state : core_state.CoreState) (entries : Array E 1048576#usize)
     (regs : call.KernelCall)
@@ -360,8 +360,8 @@ theorem arch_dispatch_execute_pending_irq
 /-- `RDMSR` rejects any MSR not permitted by `trap.is_allowed_ring1_msr` before
     touching `hwInst.read_msr`. -/
 theorem arch_dispatch_rdmsr_denied
-    {H E Fx FS G W : Type}
-    (hwInst : hardware.Hardware H Fx FS G W)
+    {H E Fx FS G : Type}
+    (hwInst : hardware.Hardware H Fx FS G)
     (eInst : paging.Entry E)
     (hw : H) (state : core_state.CoreState) (entries : Array E 1048576#usize)
     (regs : call.KernelCall)
@@ -381,8 +381,8 @@ theorem arch_dispatch_rdmsr_denied
 /-- `WRMSR` rejects any MSR not permitted by `trap.is_allowed_ring1_msr` before
     touching `hwInst.InterruptHardwareInst.write_msr`. -/
 theorem arch_dispatch_wrmsr_denied
-    {H E Fx FS G W : Type}
-    (hwInst : hardware.Hardware H Fx FS G W)
+    {H E Fx FS G : Type}
+    (hwInst : hardware.Hardware H Fx FS G)
     (eInst : paging.Entry E)
     (hw : H) (state : core_state.CoreState) (entries : Array E 1048576#usize)
     (regs : call.KernelCall)
@@ -404,14 +404,14 @@ theorem arch_dispatch_wrmsr_denied
 /-- `dispatch.dispatch` never accepts `Privilege.Arch`: once kernel mappings are
     refreshed, `Privilege.Arch` immediately panics. -/
 theorem dispatch_arch_privilege_panics
-    {H E Fx FS G W : Type}
-    (hwInst : hardware.Hardware H Fx FS G W)
+    {H E Fx FS G : Type}
+    (hwInst : hardware.Hardware H Fx FS G)
     (eInst : paging.Entry E)
     (hw : H) (state : core_state.CoreState) (entries : Array E 1048576#usize)
     (regs : arch_abi.Regs) (vm86 wide : Bool) (request : call.Request E Fx)
-    (cp : paging.CpuPaging) (entries1 : Array E 1048576#usize)
+    (hw1 : H) (cp : paging.CpuPaging) (entries1 : Array E 1048576#usize)
     (href : live_paging.refresh_kernel_mappings_for hwInst.PageHardwareInst eInst
-      state.paging entries = ok (cp, entries1)) :
+      hw state.paging entries = ok (hw1, cp, entries1)) :
     dispatch.dispatch hwInst eInst hw state entries regs trap.Privilege.Arch vm86 wide request =
       fail .panic := by
   unfold dispatch.dispatch trap.Privilege.Insts.CoreCmpPartialEqPrivilege.eq
@@ -447,12 +447,13 @@ theorem handle_ring0_hw_irq_delegates
 theorem set_tls_entry_invalid_no_gdt_write
     {H : Type}
     (sInst : segments.SegmentHardware H)
+    (hw : H)
     (index : Std.I32) (base limit : Std.U32) (limit_in_pages : Bool)
     (slot : Std.I32) (raw1 : Array Std.U64 20#usize)
     (hcore : descriptors.set_tls_entry_core (Array.repeat 20#usize 0#u64)
       index base limit limit_in_pages = ok (slot, raw1))
     (hneg : slot < 0#i32) :
-    segments.set_tls_entry sInst index base limit limit_in_pages = ok slot := by
+    segments.set_tls_entry sInst hw index base limit limit_in_pages = ok (slot, hw) := by
   unfold segments.set_tls_entry
   simp [hcore]
   intro hge
@@ -462,12 +463,13 @@ theorem set_tls_entry_invalid_no_gdt_write
 theorem load_ldt_writes_gdt_ldt
     {H : Type}
     (sInst : segments.SegmentHardware H)
+    (hw : H)
     (base limit : Std.U32)
     (raw1 : Array Std.U64 20#usize) (desc : Std.U64)
     (hcore : descriptors.load_ldt_core (Array.repeat 20#usize 0#u64) base limit = ok raw1)
     (hidx : Array.index_usize raw1 descriptors.GDT_LDT = ok desc) :
-    segments.load_ldt sInst base limit =
-      (do sInst.write_gdt descriptors.GDT_LDT desc; sInst.load_ldtr) := by
+    segments.load_ldt sInst hw base limit =
+      (do let hw1 ← sInst.write_gdt hw descriptors.GDT_LDT desc; sInst.load_ldtr hw1) := by
   unfold segments.load_ldt
   simp only [hcore, ok_bind, hidx]
 
@@ -478,8 +480,8 @@ theorem load_ldt_writes_gdt_ldt
     succeeds, every targeted virtual page lies in `InRing1Window` (disjoint from
     kernel image, heap, APIC pages, and recursive page tables). -/
 theorem arch_dispatch_map_kernel_physical_in_ring1_window
-    {H E Fx FS G W : Type}
-    (hwInst : hardware.Hardware H Fx FS G W)
+    {H E Fx FS G : Type}
+    (hwInst : hardware.Hardware H Fx FS G)
     (eInst : paging.Entry E)
     (hw : H) (state : core_state.CoreState) (entries : Array E 1048576#usize)
     (regs : call.KernelCall)
@@ -516,8 +518,8 @@ theorem arch_dispatch_map_kernel_physical_in_ring1_window
     the requested MSR is strictly within x2APIC (`0x800..=0x83F`) or
     `IA32_TSC_DEADLINE` (`0x6E0`). -/
 theorem arch_dispatch_rdmsr_in_whitelist
-    {H E Fx FS G W : Type}
-    (hwInst : hardware.Hardware H Fx FS G W)
+    {H E Fx FS G : Type}
+    (hwInst : hardware.Hardware H Fx FS G)
     (eInst : paging.Entry E)
     (hw : H) (state : core_state.CoreState) (entries : Array E 1048576#usize)
     (regs : call.KernelCall)
@@ -549,8 +551,8 @@ theorem arch_dispatch_rdmsr_in_whitelist
     the target MSR is strictly within x2APIC (`0x800..=0x83F`) or
     `IA32_TSC_DEADLINE` (`0x6E0`). -/
 theorem arch_dispatch_wrmsr_in_whitelist
-    {H E Fx FS G W : Type}
-    (hwInst : hardware.Hardware H Fx FS G W)
+    {H E Fx FS G : Type}
+    (hwInst : hardware.Hardware H Fx FS G)
     (eInst : paging.Entry E)
     (hw : H) (state : core_state.CoreState) (entries : Array E 1048576#usize)
     (regs : call.KernelCall)
@@ -601,10 +603,13 @@ theorem mapping_direct_page_sound
     (entries : Array E 1048576#usize) (page : arch_abi.mapping.UserPage) (write : Bool)
     (htrue : mapping.direct_page eInst entries page write = ok true) :
     page.val < x86_defs.KERNEL_BASE.val ∧
-    ∃ idx e,
+    ∃ idx e raw uflag,
       (UScalar.cast .Usize page) / arch_abi.PAGE_SIZE = ok idx ∧
       live_paging.leaf_entry_fast eInst entries idx write = ok (some e) ∧
       eInst.present e = ok true ∧
+      eInst.raw e = ok raw ∧
+      paging.flags.USER = ok uflag ∧
+      ((raw &&& uflag) != 0#u64) = true ∧
       (write = true → eInst.hw_writable e = ok true) := by
   unfold mapping.direct_page arch_abi.mapping.UserPage.address at htrue
   rw [ok_bind, lift_bind] at htrue
@@ -617,12 +622,9 @@ theorem mapping_direct_page_sound
     rcases bind_ok_inv htrue with ⟨o, hleaf, htrue⟩
     cases o with
     | none =>
-      unfold core.option.Option.is_some_and at htrue
       exact absurd (ok_inj htrue) (by decide)
     | some e =>
-      unfold core.option.Option.is_some_and
-        mapping.direct_page.closure.Insts.CoreOpsFunctionFnOnceTupleEBool
-        mapping.direct_page.closure.Insts.CoreOpsFunctionFnOnceTupleEBool.call_once at htrue
+      dsimp only at htrue
       rcases bind_ok_inv htrue with ⟨bp, hpres, htrue⟩
       cases bp with
       | false =>
@@ -630,12 +632,12 @@ theorem mapping_direct_page_sound
         exact absurd (ok_inj htrue) (by decide)
       | true =>
         simp only [↓reduceIte] at htrue
-        rcases bind_ok_inv htrue with ⟨raw, _, htrue⟩
-        rcases bind_ok_inv htrue with ⟨uflag, _, htrue⟩
+        rcases bind_ok_inv htrue with ⟨raw, hraw, htrue⟩
+        rcases bind_ok_inv htrue with ⟨uflag, huflag, htrue⟩
         rw [lift_bind] at htrue
         by_cases hu : (raw &&& uflag) != 0#u64
         · simp only [hu, ↓reduceIte] at htrue
-          refine ⟨by scalar_tac, idx, e, hidx, hleaf, hpres, ?_⟩
+          refine ⟨by scalar_tac, idx, e, raw, uflag, hidx, hleaf, hpres, hraw, huflag, hu, ?_⟩
           intro hw
           rw [hw] at htrue
           simpa using htrue
@@ -664,15 +666,15 @@ private theorem apply_reflect_exception64_ok_guest_exit_safe
     produces a register frame admitted by `descriptors.guest_exit_core` with
     `IOPL = 1` and `IF = 1`. -/
 theorem reflect_or_escalate_exception_resume_guest_exit_safe
-    {H E Fx FS G W : Type}
-    (hwInst : hardware.Hardware H Fx FS G W)
+    {H E Fx FS G : Type}
+    (hwInst : hardware.Hardware H Fx FS G)
     (eInst : paging.Entry E)
-    (state : core_state.CoreState) (entries : Array E 1048576#usize)
+    (hw : H) (state : core_state.CoreState) (entries : Array E 1048576#usize)
     (regs : arch_abi.Regs) (vector : Std.U8) (error_code : Std.U32) (cr2 : Std.U64)
-    (state' : core_state.CoreState) (entries' : Array E 1048576#usize) (regs' : arch_abi.Regs)
+    (hw' : H) (state' : core_state.CoreState) (entries' : Array E 1048576#usize) (regs' : arch_abi.Regs)
     (hardware_vif : Bool)
-    (hres : dispatch.reflect_or_escalate_exception hwInst eInst state entries regs vector error_code cr2 =
-      ok (dispatch.Outcome.Resume, state', entries', regs')) :
+    (hres : dispatch.reflect_or_escalate_exception hwInst eInst hw state entries regs vector error_code cr2 =
+      ok (dispatch.Outcome.Resume, hw', state', entries', regs')) :
     descriptors.guest_exit_core regs'.frame.cs regs'.frame.rflags hardware_vif ⦃ r =>
       ∃ rf', r = some rf' ∧ X86.IntelCpu.rflagsIopl rf'.bv = 1 ∧ X86.IntelCpu.rflagsIf rf'.bv = true ⦄ := by
   unfold dispatch.reflect_or_escalate_exception at hres
@@ -680,7 +682,7 @@ theorem reflect_or_escalate_exception_resume_guest_exit_safe
   cases erp with
   | Escalate =>
     dsimp only at hres
-    unfold dispatch.reflect_or_escalate_exception.closure.Insts.CoreOpsFunctionFnTupleMut6RegsOutcome.call at hres
+    unfold dispatch.reflect_or_escalate_exception.closure.Insts.CoreOpsFunctionFnTupleMut7RegsOutcome.call at hres
     rcases bind_ok_inv2 hres with ⟨o, regs1, hcl, hres⟩
     rcases bind_ok_inv hcl with ⟨_, _, hcl⟩
     rcases bind_ok_inv hcl with ⟨_, _, hcl⟩
@@ -695,11 +697,11 @@ theorem reflect_or_escalate_exception_resume_guest_exit_safe
     rw [lift_bind] at hres
     rcases bind_ok_inv hres with ⟨_, _, hres⟩
     rw [lift_bind] at hres
-    rcases bind_ok_inv3 hres with ⟨b, state1, entries1, _, hres⟩
+    rcases bind_ok_inv4 hres with ⟨b, hw1, state1, entries1, _, hres⟩
     cases b with
     | false =>
       simp only [Bool.false_eq_true, ↓reduceIte] at hres
-      unfold dispatch.reflect_or_escalate_exception.closure.Insts.CoreOpsFunctionFnTupleMut6RegsOutcome.call at hres
+      unfold dispatch.reflect_or_escalate_exception.closure.Insts.CoreOpsFunctionFnTupleMut7RegsOutcome.call at hres
       rcases bind_ok_inv2 hres with ⟨o, regs1, hcl, hres⟩
       rcases bind_ok_inv hcl with ⟨_, _, hcl⟩
       rcases bind_ok_inv hcl with ⟨_, _, hcl⟩
@@ -711,7 +713,7 @@ theorem reflect_or_escalate_exception_resume_guest_exit_safe
       simp only [↓reduceIte] at hres
       rcases bind_ok_inv hres with ⟨regs1, happly, hres⟩
       have heq := ok_inj hres
-      have hregs : regs1 = regs' := congrArg (fun t => t.2.2.2) heq
+      have hregs : regs1 = regs' := congrArg (fun t => t.2.2.2.2) heq
       rw [← hregs]
       have hspec := X86.TrapGlue.apply_reflect_exception32_guest_exit_safe regs entry_eip frame_va vector hardware_vif
       rw [happly, WP.spec_ok] at hspec
@@ -720,7 +722,7 @@ theorem reflect_or_escalate_exception_resume_guest_exit_safe
     dsimp only at hres
     rw [lift_bind, lift_bind] at hres
     rcases bind_ok_inv hres with ⟨_, _, hres⟩
-    rcases bind_ok_inv3 hres with ⟨b, state1, entries1, _, hres⟩
+    rcases bind_ok_inv4 hres with ⟨b, hw1, state1, entries1, _, hres⟩
     cases b with
     | false =>
       simp only [Bool.false_eq_true, ↓reduceIte] at hres
@@ -729,22 +731,22 @@ theorem reflect_or_escalate_exception_resume_guest_exit_safe
       simp only [↓reduceIte] at hres
       rcases bind_ok_inv hres with ⟨regs1, happly, hres⟩
       have heq := ok_inj hres
-      have hregs : regs1 = regs' := congrArg (fun t => t.2.2.2) heq
+      have hregs : regs1 = regs' := congrArg (fun t => t.2.2.2.2) heq
       rw [← hregs]
       exact apply_reflect_exception64_ok_guest_exit_safe hardware_vif happly
 
 /-- Whenever `dispatch.try_reflect_user_pf` returns `true`, the updated register
     frame is admitted by `descriptors.guest_exit_core` with `IOPL = 1, IF = 1`. -/
 theorem try_reflect_user_pf_true_guest_exit_safe
-    {H E Fx FS G W : Type}
-    (hwInst : hardware.Hardware H Fx FS G W)
+    {H E Fx FS G : Type}
+    (hwInst : hardware.Hardware H Fx FS G)
     (eInst : paging.Entry E)
-    (state : core_state.CoreState) (entries : Array E 1048576#usize)
+    (hw : H) (state : core_state.CoreState) (entries : Array E 1048576#usize)
     (regs : arch_abi.Regs) (addr : Std.U64)
-    (state' : core_state.CoreState) (entries' : Array E 1048576#usize) (regs' : arch_abi.Regs)
+    (hw' : H) (state' : core_state.CoreState) (entries' : Array E 1048576#usize) (regs' : arch_abi.Regs)
     (hardware_vif : Bool)
-    (hres : dispatch.try_reflect_user_pf hwInst eInst state entries regs addr =
-      ok (true, state', entries', regs')) :
+    (hres : dispatch.try_reflect_user_pf hwInst eInst hw state entries regs addr =
+      ok (true, hw', state', entries', regs')) :
     descriptors.guest_exit_core regs'.frame.cs regs'.frame.rflags hardware_vif ⦃ r =>
       ∃ rf', r = some rf' ∧ X86.IntelCpu.rflagsIopl rf'.bv = 1 ∧ X86.IntelCpu.rflagsIf rf'.bv = true ⦄ := by
   unfold dispatch.try_reflect_user_pf at hres
@@ -769,7 +771,7 @@ theorem try_reflect_user_pf_true_guest_exit_safe
       simp only [↓reduceIte] at hres
       rw [lift_bind] at hres
       rcases bind_ok_inv hres with ⟨_, _, hres⟩
-      rcases bind_ok_inv3 hres with ⟨b2, state1, entries1, _, hres⟩
+      rcases bind_ok_inv4 hres with ⟨b2, hw1, state1, entries1, _, hres⟩
       cases b2 with
       | false =>
         simp only [Bool.false_eq_true, ↓reduceIte] at hres
@@ -779,7 +781,7 @@ theorem try_reflect_user_pf_true_guest_exit_safe
         simp only [↓reduceIte] at hres
         rcases bind_ok_inv hres with ⟨regs1, happly, hres⟩
         have heq := ok_inj hres
-        have hregs : regs1 = regs' := congrArg (fun t => t.2.2.2) heq
+        have hregs : regs1 = regs' := congrArg (fun t => t.2.2.2.2) heq
         rw [← hregs]
         have hspec := X86.TrapGlue.reflect_user_pf_frame_guest_exit_safe regs entry_eip stack_top hardware_vif
         rw [happly, WP.spec_ok] at hspec
@@ -789,15 +791,15 @@ theorem try_reflect_user_pf_true_guest_exit_safe
     produces a register frame admitted by `descriptors.guest_exit_core` with
     `IOPL = 1` and `IF = 1`. -/
 theorem reflect_softint_via_landing_cs_resume_guest_exit_safe
-    {H E Fx FS G W : Type}
-    (hwInst : hardware.Hardware H Fx FS G W)
+    {H E Fx FS G : Type}
+    (hwInst : hardware.Hardware H Fx FS G)
     (eInst : paging.Entry E)
-    (state : core_state.CoreState) (entries : Array E 1048576#usize)
+    (hw : H) (state : core_state.CoreState) (entries : Array E 1048576#usize)
     (regs : arch_abi.Regs) (vector : Std.U8) (advance_ip : Bool)
-    (state' : core_state.CoreState) (entries' : Array E 1048576#usize) (regs' : arch_abi.Regs)
+    (hw' : H) (state' : core_state.CoreState) (entries' : Array E 1048576#usize) (regs' : arch_abi.Regs)
     (hardware_vif : Bool)
-    (hres : dispatch.reflect_softint_via_landing_cs hwInst eInst state entries regs vector advance_ip =
-      ok (dispatch.Outcome.Resume, state', entries', regs')) :
+    (hres : dispatch.reflect_softint_via_landing_cs hwInst eInst hw state entries regs vector advance_ip =
+      ok (dispatch.Outcome.Resume, hw', state', entries', regs')) :
     descriptors.guest_exit_core regs'.frame.cs regs'.frame.rflags hardware_vif ⦃ r =>
       ∃ rf', r = some rf' ∧ X86.IntelCpu.rflagsIopl rf'.bv = 1 ∧ X86.IntelCpu.rflagsIf rf'.bv = true ⦄ := by
   unfold dispatch.reflect_softint_via_landing_cs at hres
@@ -805,8 +807,8 @@ theorem reflect_softint_via_landing_cs_resume_guest_exit_safe
   | true =>
     simp only [hnone, ↓reduceIte] at hres
     rw [lift_bind] at hres
-    exact reflect_or_escalate_exception_resume_guest_exit_safe hwInst eInst state entries regs
-      13#u8 (UScalar.cast .U32 regs.err_code) 0#u64 state' entries' regs' hardware_vif hres
+    exact reflect_or_escalate_exception_resume_guest_exit_safe hwInst eInst hw state entries regs
+      13#u8 (UScalar.cast .U32 regs.err_code) 0#u64 hw' state' entries' regs' hardware_vif hres
   | false =>
     simp only [hnone, Bool.false_eq_true, ↓reduceIte] at hres
     rw [lift_bind] at hres
@@ -826,17 +828,17 @@ theorem reflect_softint_via_landing_cs_resume_guest_exit_safe
     rw [lift_bind, lift_bind] at hres
     rcases bind_ok_inv hres with ⟨_, _, hres⟩
     rw [lift_bind] at hres
-    rcases bind_ok_inv3 hres with ⟨b1, state1, entries1, _, hres⟩
+    rcases bind_ok_inv4 hres with ⟨b1, hw1, state1, entries1, _, hres⟩
     cases b1 with
     | false =>
       simp only [Bool.false_eq_true, ↓reduceIte] at hres
-      exact reflect_or_escalate_exception_resume_guest_exit_safe hwInst eInst state1 entries1 regs
-        14#u8 0#u32 lin state' entries' regs' hardware_vif hres
+      exact reflect_or_escalate_exception_resume_guest_exit_safe hwInst eInst hw1 state1 entries1 regs
+        14#u8 0#u32 lin hw' state' entries' regs' hardware_vif hres
     | true =>
       simp only [↓reduceIte] at hres
       rcases bind_ok_inv hres with ⟨regs1, happly, hres⟩
       have heq := ok_inj hres
-      have hregs : regs1 = regs' := congrArg (fun t => t.2.2.2) heq
+      have hregs : regs1 = regs' := congrArg (fun t => t.2.2.2.2) heq
       rw [← hregs]
       have hspec := X86.TrapGlue.apply_reflect_softint_guest_exit_safe regs vector new_sp is_32 hardware_vif
       rw [happly, WP.spec_ok] at hspec
@@ -849,8 +851,8 @@ theorem reflect_softint_via_landing_cs_resume_guest_exit_safe
     reflection, VM86 toggle, or landing-CS soft-int reflection) produces a frame
     admitted by `descriptors.guest_exit_core` with `IOPL = 1` and `IF = 1`. -/
 theorem guest_trap_resume_guest_exit_safe
-    {H E Fx FS G W : Type}
-    (hwInst : hardware.Hardware H Fx FS G W)
+    {H E Fx FS G : Type}
+    (hwInst : hardware.Hardware H Fx FS G)
     (eInst : paging.Entry E)
     (hw : H) (state : core_state.CoreState) (entries : Array E 1048576#usize)
     (regs : arch_abi.Regs)
@@ -883,7 +885,7 @@ theorem guest_trap_resume_guest_exit_safe
     cases b2 with
     | true =>
       simp only [↓reduceIte] at hres
-      rcases bind_ok_inv3 hres with ⟨o, state1, entries1, _, hres⟩
+      rcases bind_ok_inv4 hres with ⟨o, hw1, state1, entries1, _, hres⟩
       cases hb3 : core.option.Option.is_some o with
       | true =>
         simp only [hb3, ↓reduceIte] at hres
@@ -891,29 +893,23 @@ theorem guest_trap_resume_guest_exit_safe
         rw [← hregs]; exact hin
       | false =>
         simp only [hb3, Bool.false_eq_true, ↓reduceIte] at hres
-        rcases bind_ok_inv4 hres with ⟨b4, state2, entries2, regs1, htr, hres⟩
+        rcases bind_ok_inv5 hres with ⟨b4, hw2, state2, entries2, regs1, htr, hres⟩
         cases b4 with
         | true =>
           simp only [↓reduceIte] at hres
           have hregs : regs1 = regs' := congrArg (fun t => t.2.2.2.2) (ok_inj hres)
           rw [← hregs]
-          exact try_reflect_user_pf_true_guest_exit_safe hwInst eInst state1 entries1 regs addr
-            state2 entries2 regs1 hardware_vif htr
+          exact try_reflect_user_pf_true_guest_exit_safe hwInst eInst hw1 state1 entries1 regs addr
+            hw2 state2 entries2 regs1 hardware_vif htr
         | false =>
           simp only [Bool.false_eq_true, ↓reduceIte] at hres
           rw [lift_bind] at hres
-          rcases bind_ok_inv4 hres with ⟨o1, state3, entries3, regs2, hrefl, hres⟩
-          have heq := ok_inj hres
-          have ho1 : o1 = dispatch.Outcome.Resume := congrArg Prod.fst heq
-          have hregs : regs2 = regs' := congrArg (fun t => t.2.2.2.2) heq
-          rw [ho1] at hrefl
-          rw [← hregs]
-          exact reflect_or_escalate_exception_resume_guest_exit_safe hwInst eInst state2 entries2 regs1
-            14#u8 (UScalar.cast .U32 regs1.err_code) addr state3 entries3 regs2 hardware_vif hrefl
+          exact reflect_or_escalate_exception_resume_guest_exit_safe hwInst eInst hw2 state2 entries2 regs1
+            14#u8 (UScalar.cast .U32 regs1.err_code) addr hw' state' entries' regs' hardware_vif hres
     | false =>
       simp only [Bool.false_eq_true, ↓reduceIte] at hres
       rw [lift_bind] at hres
-      rcases bind_ok_inv3 hres with ⟨o, state1, entries1, _, hres⟩
+      rcases bind_ok_inv4 hres with ⟨o, hw1, state1, entries1, _, hres⟩
       cases hb3 : core.option.Option.is_some o with
       | true =>
         simp only [hb3, ↓reduceIte] at hres
@@ -921,25 +917,19 @@ theorem guest_trap_resume_guest_exit_safe
         rw [← hregs]; exact hin
       | false =>
         simp only [hb3, Bool.false_eq_true, ↓reduceIte] at hres
-        rcases bind_ok_inv4 hres with ⟨b4, state2, entries2, regs1, htr, hres⟩
+        rcases bind_ok_inv5 hres with ⟨b4, hw2, state2, entries2, regs1, htr, hres⟩
         cases b4 with
         | true =>
           simp only [↓reduceIte] at hres
           have hregs : regs1 = regs' := congrArg (fun t => t.2.2.2.2) (ok_inj hres)
           rw [← hregs]
-          exact try_reflect_user_pf_true_guest_exit_safe hwInst eInst state1 entries1 regs addr
-            state2 entries2 regs1 hardware_vif htr
+          exact try_reflect_user_pf_true_guest_exit_safe hwInst eInst hw1 state1 entries1 regs addr
+            hw2 state2 entries2 regs1 hardware_vif htr
         | false =>
           simp only [Bool.false_eq_true, ↓reduceIte] at hres
           rw [lift_bind] at hres
-          rcases bind_ok_inv4 hres with ⟨o1, state3, entries3, regs2, hrefl, hres⟩
-          have heq := ok_inj hres
-          have ho1 : o1 = dispatch.Outcome.Resume := congrArg Prod.fst heq
-          have hregs : regs2 = regs' := congrArg (fun t => t.2.2.2.2) heq
-          rw [ho1] at hrefl
-          rw [← hregs]
-          exact reflect_or_escalate_exception_resume_guest_exit_safe hwInst eInst state2 entries2 regs1
-            14#u8 (UScalar.cast .U32 regs1.err_code) addr state3 entries3 regs2 hardware_vif hrefl
+          exact reflect_or_escalate_exception_resume_guest_exit_safe hwInst eInst hw2 state2 entries2 regs1
+            14#u8 (UScalar.cast .U32 regs1.err_code) addr hw' state' entries' regs' hardware_vif hres
   | ToggleVm86 =>
     rcases bind_ok_inv hres with ⟨b, _, hres⟩
     rcases bind_ok_inv hres with ⟨base, _, hres⟩
@@ -954,51 +944,33 @@ theorem guest_trap_resume_guest_exit_safe
       exact (hspec.2 rfl).2.2.2.2.2.2.2.2.2
     | false =>
       simp only [Bool.false_eq_true, ↓reduceIte] at hres
-      rcases bind_ok_inv4 hres with ⟨o, state1, entries1, regs2, hrefl, hres⟩
-      have heq := ok_inj hres
-      have ho : o = dispatch.Outcome.Resume := congrArg Prod.fst heq
-      have hregs : regs2 = regs' := congrArg (fun t => t.2.2.2.2) heq
-      rw [ho] at hrefl
-      rw [← hregs]
-      exact reflect_softint_via_landing_cs_resume_guest_exit_safe hwInst eInst state entries regs1
-        arch_abi.TOGGLE_VM86_VECTOR false state1 entries1 regs2 hardware_vif hrefl
+      exact reflect_softint_via_landing_cs_resume_guest_exit_safe hwInst eInst hw state entries regs1
+        arch_abi.TOGGLE_VM86_VECTOR false hw' state' entries' regs' hardware_vif hres
   | ReflectSoftInt v advance_ip =>
-    rcases bind_ok_inv4 hres with ⟨o, state1, entries1, regs1, hrefl, hres⟩
-    have heq := ok_inj hres
-    have ho : o = dispatch.Outcome.Resume := congrArg Prod.fst heq
-    have hregs : regs1 = regs' := congrArg (fun t => t.2.2.2.2) heq
-    rw [ho] at hrefl
-    rw [← hregs]
-    exact reflect_softint_via_landing_cs_resume_guest_exit_safe hwInst eInst state entries regs
-      v advance_ip state1 entries1 regs1 hardware_vif hrefl
+    exact reflect_softint_via_landing_cs_resume_guest_exit_safe hwInst eInst hw state entries regs
+      v advance_ip hw' state' entries' regs' hardware_vif hres
   | ReflectException v =>
     rcases bind_ok_inv2 hres with ⟨hw1, detail, _, hres⟩
-    rcases bind_ok_inv4 hres with ⟨o, state1, entries1, regs1, hrefl, hres⟩
-    have heq := ok_inj hres
-    have ho : o = dispatch.Outcome.Resume := congrArg Prod.fst heq
-    have hregs : regs1 = regs' := congrArg (fun t => t.2.2.2.2) heq
-    rw [ho] at hrefl
-    rw [← hregs]
-    exact reflect_or_escalate_exception_resume_guest_exit_safe hwInst eInst state entries regs
-      v detail 0#u64 state1 entries1 regs1 hardware_vif hrefl
+    exact reflect_or_escalate_exception_resume_guest_exit_safe hwInst eInst hw1 state entries regs
+      v detail 0#u64 hw' state' entries' regs' hardware_vif hres
 
 private theorem dispatch_tail_regs_eq
-    {H E Fx FS G W : Type}
-    {hwInst : hardware.Hardware H Fx FS G W}
+    {H E Fx FS G : Type}
+    {hwInst : hardware.Hardware H Fx FS G}
     {from_priv : trap.Privilege} {execute to_64 to_64' : Bool}
-    {hw1 hw' : H} {state3 state' : core_state.CoreState}
+    {hw3 hw' : H} {state3 state' : core_state.CoreState}
     {entries4 entries' : Array E 1048576#usize}
     {regs3 regs' : arch_abi.Regs} {i5 : Std.U64} {back back' : call.Request E Fx}
     (h : (do
       let b3 ← trap.Privilege.Insts.CoreCmpPartialEqPrivilege.eq from_priv trap.Privilege.Guest
       if b3 then
-        hwInst.time arch_abi.profile.ExecutionProfileStage.Ring0ExitFrameOut
-        ok (to_64, hw1, state3, entries4, { regs3 with frame := { regs3.frame with rflags := i5 } }, back)
+        let hw4 ← hwInst.time hw3 arch_abi.profile.ExecutionProfileStage.Ring0ExitFrameOut
+        ok (to_64, hw4, state3, entries4, { regs3 with frame := { regs3.frame with rflags := i5 } }, back)
       else if execute then
-        hwInst.time arch_abi.profile.ExecutionProfileStage.Ring0EnterFrameOut
-        ok (to_64, hw1, state3, entries4, { regs3 with frame := { regs3.frame with rflags := i5 } }, back)
+        let hw4 ← hwInst.time hw3 arch_abi.profile.ExecutionProfileStage.Ring0EnterFrameOut
+        ok (to_64, hw4, state3, entries4, { regs3 with frame := { regs3.frame with rflags := i5 } }, back)
       else
-        ok (to_64, hw1, state3, entries4, { regs3 with frame := { regs3.frame with rflags := i5 } }, back))
+        ok (to_64, hw3, state3, entries4, { regs3 with frame := { regs3.frame with rflags := i5 } }, back))
       = ok (to_64', hw', state', entries', regs', back')) :
     regs'.frame.cs = regs3.frame.cs ∧ regs'.frame.rflags = i5 := by
   rcases bind_ok_inv h with ⟨b3, _, h⟩
@@ -1033,8 +1005,8 @@ private theorem dispatch_tail_regs_eq
     This directly discharges the `guest_exit_core` obligation of
     `X86.SystemIsolation.Ax3aBody` for the real Rust dispatcher. -/
 theorem dispatch_guest_exit_safe
-    {H E Fx FS G W : Type}
-    (hwInst : hardware.Hardware H Fx FS G W)
+    {H E Fx FS G : Type}
+    (hwInst : hardware.Hardware H Fx FS G)
     (eInst : paging.Entry E)
     (hw : H) (state : core_state.CoreState) (entries : Array E 1048576#usize)
     (regs : arch_abi.Regs) (from_priv : trap.Privilege) (vm86 wide : Bool)
@@ -1050,17 +1022,17 @@ theorem dispatch_guest_exit_safe
     X86.IntelCpu.rflagsIf regs'.frame.rflags.bv = true := by
   unfold dispatch.dispatch at hres
   rcases bind_ok_inv hres with ⟨b, _, hres⟩
-  rcases bind_ok_inv hres with ⟨_, _, hres⟩
-  rcases bind_ok_inv2 hres with ⟨cp, entries1, _, hres⟩
+  rcases bind_ok_inv hres with ⟨hw1, _, hres⟩
+  rcases bind_ok_inv3 hres with ⟨hw2, cp, entries1, _, hres⟩
   rcases bind_ok_inv hres with ⟨b1, _, hres⟩
   rcases bind_ok_inv2 hres with ⟨regs1, execute, _, hres⟩
-  rcases bind_ok_inv5 hres with ⟨hw1, state1, entries2, regs2, back1, _, hres⟩
+  rcases bind_ok_inv5 hres with ⟨hw3, state1, entries2, regs2, back1, _, hres⟩
   rcases bind_ok_inv hres with ⟨i, _, hres⟩
   rw [lift_bind, lift_bind] at hres
   rcases bind_ok_inv hres with ⟨p, _, hres⟩
   rcases bind_ok_inv hres with ⟨b2, _, hres⟩
-  rcases bind_ok_inv2 hres with ⟨state2, regs3, _, hres⟩
-  rcases bind_ok_inv3 hres with ⟨to_64_1, cp1, entries3, _, hres⟩
+  rcases bind_ok_inv3 hres with ⟨hw4, state2, regs3, _, hres⟩
+  rcases bind_ok_inv4 hres with ⟨to_64_1, hw5, cp1, entries3, _, hres⟩
   rw [lift_bind, lift_bind] at hres
   rcases bind_ok_inv hres with ⟨hardware_vif, _, hres⟩
   rcases bind_ok_inv hres with ⟨o, ho, hres⟩
@@ -1077,16 +1049,16 @@ theorem dispatch_guest_exit_safe
     nomatch hcontra
   | some flags =>
     dsimp only at hres
-    rcases bind_ok_inv3 hres with ⟨state3, entries4, i5, hflags, hres1⟩
+    rcases bind_ok_inv4 hres with ⟨hw6, state3, entries4, i5, hflags, hres1⟩
     have hi5 : i5 = flags := by
       cases hardware_vif with
       | true =>
         simp only [↓reduceIte] at hflags
-        exact (congrArg (fun t => t.2.2) (ok_inj hflags)).symm
+        exact (congrArg (fun t => t.2.2.2) (ok_inj hflags)).symm
       | false =>
         simp only [Bool.false_eq_true, ↓reduceIte] at hflags
-        rcases bind_ok_inv2 hflags with ⟨_, _, _, hflags⟩
-        exact (congrArg (fun t => t.2.2) (ok_inj hflags)).symm
+        rcases bind_ok_inv3 hflags with ⟨_, _, _, _, hflags⟩
+        exact (congrArg (fun t => t.2.2.2) (ok_inj hflags)).symm
     rw [hi5] at hres1
     obtain ⟨hcs, hrfl⟩ := dispatch_tail_regs_eq hres1
     have hspec := X86.Ring0Trap.guest_exit_core_spec regs3.frame.cs regs3.frame.rflags hardware_vif
@@ -1094,5 +1066,216 @@ theorem dispatch_guest_exit_safe
     obtain ⟨_, hiopl, hif⟩ := hspec flags rfl
     rw [hcs, hrfl]
     exact ⟨⟨regs3.frame.rflags, hardware_vif, ho⟩, hiopl, hif⟩
+
+/-! ## 8. CPL-0 User-Write Safety (`mapping.write_user_bytes` & `mapping.store_user_vcpu_in`) -/
+
+/-- **Litmus-Test Theorem 1 (`write_user_bytes` fast path)**:
+    On the lock-free single-page fast path of `mapping.write_user_bytes`, `hw'`
+    is produced strictly by `phw.copy_from hw (UScalar.cast .Usize va) bytes`,
+    AND the Rust core proved `first < KERNEL_BASE`, `present = true`,
+    `USER = 1` (checked in software, since CPL-0 lacks hardware SMAP/U-S),
+    and `hw_writable = true`.
+    Deleting the `USER`-bit check in `mapping.direct_page` breaks this proof. -/
+theorem write_user_bytes_fast_path_sound
+    {H E G : Type}
+    (phw : hardware.PageHardware H G) (eInst : paging.Entry E)
+    (hw : H) (state : core_state.CoreState) (entries : Array E 1048576#usize)
+    (va : Std.U64) (bytes : Slice Std.U8)
+    (first : arch_abi.mapping.UserPage) (rem : Std.Usize)
+    (okFlag : Bool) (hw' : H) (state' : core_state.CoreState) (entries' : Array E 1048576#usize)
+    (hne : core.slice.Slice.is_empty bytes = ok false)
+    (hpage : arch_abi.mapping.UserPage.new (va &&& ~~~4095#u64) = ok (core.result.Result.Ok first))
+    (hrem : 4096#usize - ((UScalar.cast .Usize va) &&& 4095#usize) = ok rem)
+    (hlen : Slice.len bytes ≤ rem)
+    (hdir : mapping.direct_page eInst entries first true = ok true)
+    (hres : mapping.write_user_bytes phw eInst hw state entries va bytes =
+      ok (okFlag, hw', state', entries')) :
+    okFlag = true ∧ state' = state ∧ entries' = entries ∧
+    phw.copy_from hw (UScalar.cast .Usize va) bytes = ok hw' ∧
+    first.val < x86_defs.KERNEL_BASE.val ∧
+    ∃ idx e raw uflag,
+      (UScalar.cast .Usize first) / arch_abi.PAGE_SIZE = ok idx ∧
+      live_paging.leaf_entry_fast eInst entries idx true = ok (some e) ∧
+      eInst.present e = ok true ∧
+      eInst.raw e = ok raw ∧
+      paging.flags.USER = ok uflag ∧
+      ((raw &&& uflag) != 0#u64) = true ∧
+      eInst.hw_writable e = ok true := by
+  unfold mapping.write_user_bytes at hres
+  rw [hne, ok_bind] at hres
+  simp only [Bool.false_eq_true, ↓reduceIte] at hres
+  rw [lift_bind, lift_bind, hpage, ok_bind] at hres
+  dsimp only at hres
+  rw [lift_bind, lift_bind, hrem, ok_bind] at hres
+  simp only [hlen, ↓reduceIte] at hres
+  rw [hdir, ok_bind] at hres
+  simp only [↓reduceIte] at hres
+  rw [lift_bind] at hres
+  rcases bind_ok_inv hres with ⟨hw1, hcopy, hres⟩
+  have heq := ok_inj hres
+  have hok : true = okFlag := congrArg Prod.fst heq
+  have hhw : hw1 = hw' := congrArg (fun t => t.2.1) heq
+  have hst : state = state' := congrArg (fun t => t.2.2.1) heq
+  have hent : entries = entries' := congrArg (fun t => t.2.2.2) heq
+  rw [← hhw] at *
+  obtain ⟨hlt, idx, e, raw, uflag, hidx, hleaf, hpres, hraw, huflag, hu, hwr⟩ :=
+    mapping_direct_page_sound eInst entries first true hdir
+  exact ⟨hok.symm, hst.symm, hent.symm, hcopy, hlt,
+    idx, e, raw, uflag, hidx, hleaf, hpres, hraw, huflag, hu, hwr rfl⟩
+
+/-- **Litmus-Test Theorem 2 (`write_user_bytes` slow-path loop step)**:
+    Every continuing iteration of `mapping.write_user_bytes_loop0.body` MUST
+    first resolve the target page via `mapping.resolve_user_page_in ... true`
+    to `Ok base` before calling `phw.copy_from hw1 (base + offset) slice`.
+    Skipping `resolve_user_page_in` in `write_user_bytes` breaks this proof. -/
+theorem write_user_bytes_slow_step_requires_resolve
+    {H E G : Type}
+    (phw : hardware.PageHardware H G) (eInst : paging.Entry E)
+    (hw : H) (state : core_state.CoreState) (entries : Array E 1048576#usize)
+    (va : Std.U64) (bytes : Slice Std.U8)
+    (hw' : H) (state' : core_state.CoreState) (entries' : Array E 1048576#usize)
+    (va' : Std.U64) (bytes' : Slice Std.U8)
+    (hres : mapping.write_user_bytes_loop0.body phw eInst hw state entries va bytes =
+      ok (ControlFlow.cont (hw', state', entries', va', bytes'))) :
+    ∃ page base hw1 entries1 offset count s hw2,
+      arch_abi.mapping.UserPage.new (va &&& ~~~4095#u64) = ok (core.result.Result.Ok page) ∧
+      mapping.resolve_user_page_in phw eInst hw state entries page true =
+        ok (core.result.Result.Ok base, hw1, state', entries1) ∧
+      offset = (UScalar.cast .Usize va) &&& 4095#usize ∧
+      base + offset ⦃ addr =>
+        phw.copy_from hw1 addr s = ok hw2 ⦄ ∧
+      core.slice.index.Slice.index
+        (core.slice.index.SliceIndexRangeToUsizeSlice Std.U8) bytes { «end» := count } = ok s := by
+  unfold mapping.write_user_bytes_loop0.body at hres
+  rcases bind_ok_inv hres with ⟨b, _, hres⟩
+  cases b with
+  | true =>
+    simp only [↓reduceIte] at hres
+    have h1 := ok_inj hres
+    nomatch h1
+  | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte] at hres
+    rw [lift_bind, lift_bind] at hres
+    rcases bind_ok_inv hres with ⟨r, hr, hres⟩
+    cases r with
+    | Err _ =>
+      dsimp only at hres
+      have h1 := ok_inj hres
+      nomatch h1
+    | Ok page =>
+      dsimp only at hres
+      rcases bind_ok_inv4 hres with ⟨r1, hw1, state1, entries1, hresolve, hres⟩
+      cases r1 with
+      | Err _ =>
+        dsimp only at hres
+        have h1 := ok_inj hres
+        nomatch h1
+      | Ok base =>
+        dsimp only at hres
+        rw [lift_bind, lift_bind] at hres
+        rcases bind_ok_inv hres with ⟨i3, _, hres⟩
+        rw [lift_bind] at hres
+        rcases bind_ok_inv hres with ⟨addr, haddr, hres⟩
+        rcases bind_ok_inv hres with ⟨s, hs, hres⟩
+        rcases bind_ok_inv hres with ⟨hw2, hcopy, hres⟩
+        rcases bind_ok_inv hres with ⟨i6, _, hres⟩
+        rcases bind_ok_inv2 hres with ⟨hw3, entries2, _, hres⟩
+        rcases bind_ok_inv hres with ⟨bytes1, _, hres⟩
+        rw [lift_bind] at hres
+        rcases bind_ok_inv hres with ⟨va1, _, hres⟩
+        have heq := ok_inj hres
+        have hst : state1 = state' := by
+          cases heq; rfl
+        subst hst
+        refine ⟨page, base, hw1, entries1, (UScalar.cast .Usize va) &&& 4095#usize,
+          core.cmp.impls.OrdUsize.min i3 (Slice.len bytes), s, hw2, hr, hresolve, rfl, ?_, hs⟩
+        rw [haddr, WP.spec_ok]
+        exact hcopy
+
+/-- **CPL-0 VCPU-Word Store Safety (`mapping.store_user_vcpu_in`)**:
+    Whenever `mapping.store_user_vcpu_in` returns `ok (hw', state', entries')`,
+    either no `phw.store` occurred (`hw' = hw` or `resolve_user_page_in` returned
+    `Err`), OR `phw.store` was called strictly after either:
+    - `direct_page entries page true = ok true` (`page < KERNEL_BASE ∧ present ∧ USER ∧ hw_writable`), OR
+    - `resolve_user_page_in ... page true = ok (Ok base, hw1, state', entries')`. -/
+theorem store_user_vcpu_in_sound
+    {H E G : Type}
+    (phw : hardware.PageHardware H G) (eInst : paging.Entry E)
+    (hw : H) (state : core_state.CoreState) (entries : Array E 1048576#usize)
+    (va value : Std.U32)
+    (hw' : H) (state' : core_state.CoreState) (entries' : Array E 1048576#usize)
+    (hres : mapping.store_user_vcpu_in phw eInst hw state entries va value =
+      ok (hw', state', entries')) :
+    hw' = hw ∨
+    (∃ (page : arch_abi.mapping.UserPage), ∃ idx e raw uflag,
+      page.val < x86_defs.KERNEL_BASE.val ∧
+      (UScalar.cast .Usize page) / arch_abi.PAGE_SIZE = ok idx ∧
+      live_paging.leaf_entry_fast eInst entries idx true = ok (some e) ∧
+      eInst.present e = ok true ∧
+      eInst.raw e = ok raw ∧
+      paging.flags.USER = ok uflag ∧
+      ((raw &&& uflag) != 0#u64) = true ∧
+      eInst.hw_writable e = ok true ∧
+      phw.store hw (UScalar.cast .Usize va) value = ok hw') ∨
+    (∃ page r1 hw1,
+      mapping.resolve_user_page_in phw eInst hw state entries page true =
+        ok (r1, hw1, state', entries') ∧
+      match r1 with
+      | core.result.Result.Err _ => hw' = hw1
+      | core.result.Result.Ok base =>
+        base + ((UScalar.cast .Usize va) &&& 4095#usize) ⦃ addr =>
+          phw.store hw1 addr value = ok hw' ⦄) := by
+  unfold mapping.store_user_vcpu_in at hres
+  rw [lift_bind] at hres
+  by_cases halign : (va &&& 3#u32) != 0#u32
+  · simp only [halign, ↓reduceIte] at hres
+    exact Or.inl (congrArg Prod.fst (ok_inj hres)).symm
+  · simp only [halign, Bool.false_eq_true, ↓reduceIte] at hres
+    rw [lift_bind, lift_bind, lift_bind] at hres
+    rcases bind_ok_inv hres with ⟨r, _, hres⟩
+    cases r with
+    | Err _ =>
+      dsimp only at hres
+      exact Or.inl (congrArg Prod.fst (ok_inj hres)).symm
+    | Ok page =>
+      dsimp only at hres
+      rcases bind_ok_inv hres with ⟨b, hdir, hres⟩
+      cases b with
+      | true =>
+        simp only [↓reduceIte] at hres
+        rw [lift_bind] at hres
+        rcases bind_ok_inv hres with ⟨hw1, hstore, hres⟩
+        have hhw : hw1 = hw' := congrArg Prod.fst (ok_inj hres)
+        subst hhw
+        obtain ⟨hlt, idx, e, raw, uflag, hidx, hleaf, hpres, hraw, huflag, hu, hwr⟩ :=
+          mapping_direct_page_sound eInst entries page true hdir
+        exact Or.inr (Or.inl ⟨page, idx, e, raw, uflag, hlt, hidx, hleaf, hpres, hraw, huflag, hu, hwr rfl, hstore⟩)
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte] at hres
+        rcases bind_ok_inv hres with ⟨_, _, hres⟩
+        rcases bind_ok_inv4 hres with ⟨r1, hw1, state1, entries1, hresolve, hres⟩
+        cases r1 with
+        | Err err =>
+          dsimp only at hres
+          have heq := ok_inj hres
+          have hhw : hw1 = hw' := congrArg Prod.fst heq
+          have hst : state1 = state' := congrArg (fun t => t.2.1) heq
+          have hent : entries1 = entries' := congrArg (fun t => t.2.2) heq
+          subst hst; subst hent
+          exact Or.inr (Or.inr ⟨page, core.result.Result.Err err, hw1, hresolve, hhw.symm⟩)
+        | Ok base =>
+          dsimp only at hres
+          rw [lift_bind, lift_bind] at hres
+          rcases bind_ok_inv hres with ⟨addr, haddr, hres⟩
+          rcases bind_ok_inv hres with ⟨hw2, hstore, hres⟩
+          have heq := ok_inj hres
+          have hhw : hw2 = hw' := congrArg Prod.fst heq
+          have hst : state1 = state' := congrArg (fun t => t.2.1) heq
+          have hent : entries1 = entries' := congrArg (fun t => t.2.2) heq
+          subst hst; subst hent; subst hhw
+          refine Or.inr (Or.inr ⟨page, core.result.Result.Ok base, hw1, hresolve, ?_⟩)
+          dsimp only
+          rw [haddr, WP.spec_ok]
+          exact hstore
 
 end X86.CoreProofs

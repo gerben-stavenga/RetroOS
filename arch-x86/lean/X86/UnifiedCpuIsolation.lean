@@ -395,7 +395,8 @@ def unifiedDeliverException (cpu : UnifiedCpuState) (vec : Nat) : UnifiedStepOut
 def unifiedStep (cpu : UnifiedCpuState) (instr : UnifiedCpuInstr) : UnifiedStepOutcome :=
   match instr with
   | .aluOp userFlags =>
-    let privMask : BitVec 64 := 0x0000_0000_0000_3200#64
+    -- Guest arithmetic cannot change VM, IOPL or IF.
+    let privMask : BitVec 64 := 0x23200#64
     let rf' := (cpu.rflags &&& privMask) ||| (userFlags &&& ~~~privMask)
     .ring3 { cpu with rflags := rf' }
 
@@ -428,10 +429,10 @@ def unifiedStep (cpu : UnifiedCpuState) (instr : UnifiedCpuInstr) : UnifiedStepO
         .escaped "Ring-3 reachable call gate"
       else if descPresent d && descIsCode d then
         if descIsConforming d then
-          if descDpl d ≤ cpu.cpl then .ring3 { cpu with cs := sel }
+          if descDpl d ≤ cpu.cpl then .ring3 { cpu with cs := sel ||| 3#16 }
           else unifiedDeliverException cpu 13
         else
-          if descDpl d == cpu.cpl && selRpl sel ≤ cpu.cpl then .ring3 { cpu with cs := sel }
+          if descDpl d == cpu.cpl && selRpl sel ≤ cpu.cpl then .ring3 { cpu with cs := sel ||| 3#16 }
           else unifiedDeliverException cpu 13
       else
         unifiedDeliverException cpu 13
@@ -450,7 +451,7 @@ def unifiedStep (cpu : UnifiedCpuState) (instr : UnifiedCpuInstr) : UnifiedStepO
           if !descPresent d || !descIsCode d then
             unifiedDeliverException cpu 13
           else if descDpl d == 3 then
-            .ring3 { cpu with cs := targetSel }
+            .ring3 { cpu with cs := targetSel ||| 3#16 }
           else if descDpl d == 0 then
             .trapRing0 vec targetSel (gateOffset32 g)
           else
@@ -489,6 +490,7 @@ def isDescFrame (cpu : UnifiedCpuState) (f : BitVec 64) : Prop :=
 structure UnifiedRing3Inv (cpu : UnifiedCpuState) (kernelFrames : BitVec 64 → Prop)
     (vectorBase : BitVec 32) (kernelCs userIntSel : BitVec 16) : Prop where
   cpl_eq_3            : cpu.cpl = 3
+  guest_cs           : cpu.rflags &&& 0x20000#64 ≠ 0#64 ∨ cpu.cs &&& 3#16 = 3#16
   iopl_lt_3           : rflagsIopl cpu.rflags < 3
   if_enabled          : rflagsIf cpu.rflags = true
   gdt_safe            : GdtSafe cpu.gdt
@@ -564,14 +566,18 @@ theorem unified_ring3_step_safe
     simp only [unifiedStep]
     refine ⟨{
       cpl_eq_3 := hinv.cpl_eq_3
+      guest_cs := by
+        have h : ((cpu.rflags &&& 0x23200#64) ||| (userFlags &&& ~~~0x23200#64)) &&& 0x20000#64 =
+            cpu.rflags &&& 0x20000#64 := by bv_decide
+        dsimp only; rw [h]; exact hinv.guest_cs
       iopl_lt_3 := by
         unfold rflagsIopl at *
-        have h : ((((cpu.rflags &&& 0x3200#64) ||| (userFlags &&& ~~~0x3200#64)) >>> 12) &&& 3#64) =
+        have h : ((((cpu.rflags &&& 0x23200#64) ||| (userFlags &&& ~~~0x23200#64)) >>> 12) &&& 3#64) =
                  ((cpu.rflags >>> 12) &&& 3#64) := by bv_decide
         dsimp only; rw [h]; exact hinv.iopl_lt_3
       if_enabled := by
         unfold rflagsIf at *
-        have h : ((((cpu.rflags &&& 0x3200#64) ||| (userFlags &&& ~~~0x3200#64)) >>> 9) &&& 1#64) =
+        have h : ((((cpu.rflags &&& 0x23200#64) ||| (userFlags &&& ~~~0x23200#64)) >>> 9) &&& 1#64) =
                  ((cpu.rflags >>> 9) &&& 1#64) := by bv_decide
         dsimp only; rw [h]; exact hinv.if_enabled
       gdt_safe := hinv.gdt_safe
@@ -612,6 +618,7 @@ theorem unified_ring3_step_safe
         readTable_preserved_by_non_frame_write cpu.mem cpu.idtrFrame pframe cpu.idtrLen wordIdx val hneIdt
       refine ⟨{
         cpl_eq_3 := hinv.cpl_eq_3
+        guest_cs := hinv.guest_cs
         iopl_lt_3 := hinv.iopl_lt_3
         if_enabled := hinv.if_enabled
         gdt_safe := by rw [hgdt]; exact hinv.gdt_safe
@@ -701,13 +708,13 @@ theorem unified_ring3_step_safe
         · simp only [hconf, ↓reduceIte]
           by_cases hdpl : descDpl d ≤ cpu.cpl
           · simp only [hdpl, ↓reduceIte]
-            exact ⟨{ hinv with }, fun _ _ _ => trivial, fun _ _ _ => trivial, fun _ _ _ => trivial,
+            exact ⟨{ hinv with guest_cs := .inr (by dsimp only; bv_decide) }, fun _ _ _ => trivial, fun _ _ _ => trivial, fun _ _ _ => trivial,
               fun _ _ => trivial, rfl, rfl, rfl⟩
           · simp only [hdpl, ↓reduceIte]; rcases hgp_ok with ⟨_, _, heq, hsel, hoff⟩; rw [heq]; exact ⟨hsel, hoff⟩
         · simp only [hconf, Bool.false_eq_true, ↓reduceIte]
           by_cases hmatch : (descDpl d == cpu.cpl && decide (selRpl sel ≤ cpu.cpl)) = true
           · simp only [hmatch, ↓reduceIte]
-            exact ⟨{ hinv with }, fun _ _ _ => trivial, fun _ _ _ => trivial, fun _ _ _ => trivial,
+            exact ⟨{ hinv with guest_cs := .inr (by dsimp only; bv_decide) }, fun _ _ _ => trivial, fun _ _ _ => trivial, fun _ _ _ => trivial,
               fun _ _ => trivial, rfl, rfl, rfl⟩
           · simp only [hmatch, Bool.false_eq_true, ↓reduceIte]; rcases hgp_ok with ⟨_, _, heq, hsel, hoff⟩; rw [heq]; exact ⟨hsel, hoff⟩
       · simp only [hcode, Bool.false_eq_true, ↓reduceIte]; rcases hgp_ok with ⟨_, _, heq, hsel, hoff⟩; rw [heq]; exact ⟨hsel, hoff⟩
@@ -741,7 +748,7 @@ theorem unified_ring3_step_safe
               have hcode : descIsCode d = true := by cases hc : descIsCode d <;> simp_all
               have hd3 := hinv.user_int_sel_ring3 d hd hpres hcode
               simp only [hd3, beq_self_eq_true, ↓reduceIte]
-              exact ⟨{ hinv with }, fun _ _ _ => trivial, fun _ _ _ => trivial, fun _ _ _ => trivial,
+              exact ⟨{ hinv with guest_cs := .inr (by dsimp only; bv_decide) }, fun _ _ _ => trivial, fun _ _ _ => trivial, fun _ _ _ => trivial,
                 fun _ _ => trivial, rfl, rfl, rfl⟩
         · -- Kernel gate (sel = kernelCs, descDpl = 0)
           rw [hsel]
@@ -1122,6 +1129,7 @@ theorem unifiedRing3Inv_inhabited :
       · simp [hi0] at hp0'
   have hinv0 : UnifiedRing3Inv cpu0 (fun f => f = 0x3#64) 0x100000#32 0x08#16 0x1B#16 := {
     cpl_eq_3 := rfl
+    guest_cs := .inr (by simp [cpu0])
     iopl_lt_3 := by decide
     if_enabled := by decide
     gdt_safe := by

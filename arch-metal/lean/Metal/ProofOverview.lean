@@ -6,19 +6,18 @@ import Metal.Audit
 This suite relates extracted paging and page-fault algorithms to
 abstract machine, physical memory, CPU and frame-accounting models.
 
-The headline statements in the trusted computing base specify the scope of
-each result. In particular, the full-run isolation theorem assumes that
-everything the ring-1 kernel does preserves the ring-3 invariant (Axiom 3b;
-see [the ring-1 boundary](Metal/Ring1Boundary/)), the COW theorem
-covers long mode from its modeled boot state, and the separate boot models
-are not yet unified. Device DMA is not modeled at all.
+Full-run isolation requires hardware refinement and ring-1 preservation
+for the same dispatcher. See [the ring-1 boundary](Metal/Ring1Boundary/).
+The COW theorem covers long mode from its modeled boot state. The boot
+models remain separate and device DMA is outside the model.
 
-## Headline dependencies
+## Dependencies and explicit premises
 
-Lean computes the actual axiom dependencies below. A successful audit
-does not discharge the remaining implementation assumptions.
+The theorem type lists the unproved contracts. Lean prints the separate
+axiom dependencies below.
 -/
 
+#check Metal.TrustBase.retroos_ring3_isolation_full_run
 #print axioms Metal.TrustBase.retroos_ring3_isolation_full_run
 #print axioms Metal.TrustBase.retroos_ring3_isolation_until_first_trap
 #print axioms Metal.TrustBase.retroos_frame_conservation_unconditional
@@ -28,8 +27,8 @@ does not discharge the remaining implementation assumptions.
 /-!
 ## Consistency witness
 
-The joint witness checks satisfiability of the stated assumptions, not
-that the actual boot and trap code implements the witness.
+The joint witness covers the boot assumptions. The full-run hardware and
+handler premises remain open.
 -/
 
 #print axioms Metal.TrustBase.all_axioms_satisfiable

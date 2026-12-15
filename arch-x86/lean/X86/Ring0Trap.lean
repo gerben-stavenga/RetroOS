@@ -68,6 +68,38 @@ theorem guest_exit_core_spec (cs rflags : Std.U64) (hardware_vif : Bool) :
     have := congrArg BitVec.toNat hz; simpa using this)
   simp [this] at hne
 
+open arch_x86_core in
+private theorem sanitization_keeps_vm (rf : Std.U64) (hv : Bool) :
+    descriptors.sanitize_ring3_rflags_core rf hv ⦃ out =>
+      out.bv &&& 0x20000#64 = rf.bv &&& 0x20000#64 ⦄ := by
+  unfold descriptors.sanitize_ring3_rflags_core arch_abi.eflags.VIF_FLAG arch_abi.eflags.VIP_FLAG
+    arch_abi.eflags.IF_FLAG descriptors.SHADOW_FLAGS_U64
+    arch_abi.eflags.IOPL_MASK arch_abi.eflags.IOPL_SHIFT
+  cases hv <;> simp only [Bool.false_eq_true, ↓reduceIte] <;> step* <;>
+    simp_all [UScalar.bv_and, UScalar.bv_or, UScalar.bv_not] <;> bv_decide
+
+/-- Sanitizing the return flags preserves VM86 classification. -/
+theorem admitted_frame (cs flags : Std.U64) (hv : Bool) (rf : Std.U64)
+    (run : arch_x86_core.descriptors.guest_exit_core cs flags hv = ok (some rf)) :
+    rf.bv &&& 0x20000#64 ≠ 0#64 ∨ cs.bv.setWidth 16 &&& 3#16 = 3#16 := by
+  have spec := guest_exit_core_spec cs flags hv
+  rw [run, WP.spec_ok] at spec
+  have vm := sanitization_keeps_vm flags hv
+  unfold arch_x86_core.descriptors.guest_exit_core at run
+  have flag : arch_x86_core.arch_abi.eflags.VM_FLAG = ok 131072#u32 := by
+    unfold arch_x86_core.arch_abi.eflags.VM_FLAG; rfl
+  have result : arch_x86_core.descriptors.sanitize_ring3_rflags_core flags hv = ok rf := by
+    simp only [flag, Std.bind_ok, lift] at run
+    cases h : arch_x86_core.descriptors.sanitize_ring3_rflags_core flags hv with
+    | ret x =>
+      rw [h] at run
+      split_ifs at run <;> simp_all [Std.bind_ok]
+    | vis ev k => rw [h] at vm; exact False.elim ((WP.spec_vis ev k).mp vm)
+    | div => rw [h] at vm; exact False.elim (WP.spec_div.mp vm)
+  rw [result, WP.spec_ok] at vm
+  rw [vm]
+  exact (spec rf rfl).1.imp_right (by intro h; bv_decide)
+
 -- ============================================================================
 -- 2. What ring 0 writes before it resumes
 -- ============================================================================
@@ -80,23 +112,20 @@ def userWrite (cpu : UnifiedCpuState) : PageWalk.Access :=
 inductive Ring0Effect where
   /-- A store through user address `va`, made only once the user-write walk
       succeeds (the glue checks it, or takes the paging path first). -/
-  | userStore (va : BitVec 64) (wordIdx : Nat) (val : BitVec 64)
+  | userStore (va pframe : BitVec 64) (wordIdx : Nat) (val : BitVec 64)
   /-- A ring-0 bookkeeping store into physical frame `pframe`. -/
   | kernelData (pframe : BitVec 64) (wordIdx : Nat) (val : BitVec 64)
 
-/-- The state after one effect. A user store whose walk fails writes nothing
-    (the glue never makes it). -/
+/-- Replay the physical write even if it was unauthorized. Authorization
+    is a separate proof obligation at the instant of the store. -/
 def applyEffect (cpu : UnifiedCpuState) : Ring0Effect → UnifiedCpuState
-  | .userStore va wordIdx val =>
-    match hwWalk cpu.pagingMode (toPhysMem cpu.mem) cpu.cr3 cpu.paePdpt va (userWrite cpu) with
-    | some pframe => { cpu with mem := writeUnifiedMem cpu.mem pframe wordIdx val }
-    | none => cpu
-  | .kernelData pframe wordIdx val => { cpu with mem := writeUnifiedMem cpu.mem pframe wordIdx val }
+  | .userStore _ pf w v | .kernelData pf w v =>
+    { cpu with mem := writeUnifiedMem cpu.mem pf w v }
 
-/-- What a ring-0 bookkeeping store must avoid: the frames the hardware reads
-    as page tables or descriptor tables. User stores carry no obligation. -/
 def EffectAllowed (cpu : UnifiedCpuState) : Ring0Effect → Prop
-  | .userStore .. => True
+  | .userStore va pf w _ =>
+    hwWalk cpu.pagingMode (toPhysMem cpu.mem) cpu.cr3 cpu.paePdpt va (userWrite cpu) = some pf ∧
+    w = va.toNat % 4096 / 8
   | .kernelData pframe _ _ =>
     ¬ isPtFrame cpu.mem cpu.pagingMode cpu.cr3 cpu.paePdpt pframe ∧ ¬ isDescFrame cpu pframe
 
@@ -155,6 +184,7 @@ theorem data_store_preserves
     readTable_preserved_by_non_frame_write cpu.mem cpu.idtrFrame pframe cpu.idtrLen wordIdx val hneIdt
   refine ⟨{
     cpl_eq_3 := hinv.cpl_eq_3
+    guest_cs := hinv.guest_cs
     iopl_lt_3 := hinv.iopl_lt_3
     if_enabled := hinv.if_enabled
     gdt_safe := by rw [hgdt]; exact hinv.gdt_safe
@@ -191,17 +221,11 @@ theorem effect_preserves
     UnifiedRing3Inv (applyEffect cpu e) kernelFrames vectorBase kernelCs userIntSel ∧
     (applyEffect cpu e).idt = cpu.idt := by
   cases e with
-  | userStore va wordIdx val =>
-    simp only [applyEffect]
-    cases hw : hwWalk cpu.pagingMode (toPhysMem cpu.mem) cpu.cr3 cpu.paePdpt va (userWrite cpu) with
-    | none => exact ⟨hinv, rfl⟩
-    | some pframe =>
-      dsimp only
-      have hnotPt := hinv.pt_frames_protected va pframe hw
-      have hnotDesc := hinv.desc_frames_protected va pframe hw
-      have h := data_store_preserves cpu kernelFrames vectorBase kernelCs userIntSel hinv
-        pframe wordIdx val hnotPt hnotDesc
-      exact ⟨h.1, h.2.2.2.2.2⟩
+  | userStore va pf w v =>
+    have h := data_store_preserves cpu kernelFrames vectorBase kernelCs userIntSel hinv
+      pf w v (hinv.pt_frames_protected va pf hallowed.1)
+      (hinv.desc_frames_protected va pf hallowed.1)
+    exact ⟨h.1, h.2.2.2.2.2⟩
   | kernelData pframe wordIdx val =>
     simp only [applyEffect]
     have h := data_store_preserves cpu kernelFrames vectorBase kernelCs userIntSel hinv
@@ -249,6 +273,7 @@ theorem ring0_resume_preserves_inv
   have hm := hmid.1
   refine ⟨{
     cpl_eq_3 := rfl
+    guest_cs := admitted_frame cs rflags hardware_vif rf' hexit
     iopl_lt_3 := by show rflagsIopl rf'.bv < 3; omega
     if_enabled := hif
     gdt_safe := hm.gdt_safe
