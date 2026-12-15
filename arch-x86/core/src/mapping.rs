@@ -505,6 +505,47 @@ pub(crate) fn write_user_bytes<H: PageHardware, E: Entry>(
     true
 }
 
+// Both copy paths materialize the same low mapping. Publish the new paging
+// state only after table preparation and leaf encoding have succeeded.
+fn prepare_low_write<H: PageHardware, E: Entry>(
+    hw: &mut H,
+    state: &mut crate::core_state::CoreState,
+    entries: &mut [E; paging::NUM_PAGES],
+    page: UserPage,
+    leaf: arch_abi::page_entry::Mapping,
+    mut ctx: LiveCtx,
+) -> Result<usize, MappingError> {
+    let index = page.address() as usize / 4096;
+    prepare_tables_core(entries, &mut state.supply, &mut state.input, hw, &mut ctx, index)?;
+    if entries[index].raw() == 0 {
+        let incoming = encode::<H, E>(hw, &ctx.cpu, page, PageEntry::CopyOnWrite(leaf))?;
+        crate::mapping_core::replace_mapping_core(entries, &mut state.supply, hw, index, incoming.raw());
+    }
+    state.paging = ctx.cpu;
+    Ok(index)
+}
+
+fn make_low_writable<H: PageHardware, E: Entry>(
+    hw: &mut H,
+    state: &mut crate::core_state::CoreState,
+    entries: &mut [E; paging::NUM_PAGES],
+    index: usize,
+) -> bool {
+    if !entries[index].hw_writable() {
+        let cur = entries[index];
+        let needs_copy = if cur.is_foreign_entry() {
+            true
+        } else {
+            state.supply.ownership.references(cur.page()) != 1
+        };
+        if needs_copy && !state.supply.page_available(&state.input) {
+            return false;
+        }
+        paging::cow_entry(hw, &mut state.paging, &mut state.supply, &mut state.input, entries, index);
+    }
+    true
+}
+
 /// Resolve a user page in the active address space (low `< 3 GiB` direct VA or
 /// high `>= 512 GiB` transient per-core alias), privatizing COW tables/frames
 /// when `write == true`. Caller must hold [`paging::PagingGuard`].
@@ -525,7 +566,13 @@ pub(crate) fn resolve_user_page_in<H: PageHardware, E: Entry>(
                 if !write {
                     m.backing.frame().number()
                 } else {
-                    match crate::high_paging::resolve(hw, state, entries, page.address(), true, false) {
+                    if !state.supply.core.can_fault() {
+                        return Err(MappingError::NeedPages);
+                    }
+                    state.supply.core.fault_enter();
+                    let resolved = crate::high_paging::resolve(hw, state, entries, page.address(), true, false);
+                    state.supply.core.fault_exit();
+                    match resolved {
                         Some(f) => {
                             paging::flush_tlb_for(hw, &mut state.paging, entries);
                             f
@@ -543,7 +590,7 @@ pub(crate) fn resolve_user_page_in<H: PageHardware, E: Entry>(
         return Ok(page.address() as usize);
     }
 
-    let mut ctx = LiveCtx { cpu: state.paging, zero };
+    let ctx = LiveCtx { cpu: state.paging, zero };
     let entry = read_low_page_core(entries, hw, &ctx, page)?;
     let mapping = match entry {
         PageEntry::ReadOnly(m) if !write => m,
@@ -558,27 +605,12 @@ pub(crate) fn resolve_user_page_in<H: PageHardware, E: Entry>(
         }
     }
 
-    let index = page.address() as usize / 4096;
-    prepare_tables_core(entries, &mut state.supply, &mut state.input, hw, &mut ctx, index)?;
-    if entries[index].raw() == 0 {
-        let incoming = encode::<H, E>(hw, &ctx.cpu, page, PageEntry::CopyOnWrite(mapping))?;
-        crate::mapping_core::replace_mapping_core(entries, &mut state.supply, hw, index, incoming.raw());
-    }
-    state.paging = ctx.cpu;
-    if !entries[index].hw_writable() {
-        let cur = entries[index];
-        let needs_copy = if cur.is_foreign_entry() {
-            true
-        } else {
-            state.supply.ownership.references(cur.page()) != 1
-        };
-        if needs_copy && !state.supply.page_available(&state.input) {
-            paging::flush_tlb_for(hw, &mut state.paging, entries);
-            return Err(MappingError::NeedPages);
-        }
-        paging::cow_entry(hw, &mut state.paging, &mut state.supply, &mut state.input, entries, index);
-    }
+    let index = prepare_low_write(hw, state, entries, page, mapping, ctx)?;
+    let writable = make_low_writable(hw, state, entries, index);
     paging::flush_tlb_for(hw, &mut state.paging, entries);
+    if !writable {
+        return Err(MappingError::NeedPages);
+    }
     Ok(page.address() as usize)
 }
 
@@ -605,7 +637,7 @@ pub(crate) fn resolve<H: PageHardware, E: Entry>(
         return None;
     };
     let zero = zero_frame(hw, entries);
-    let mut ctx = LiveCtx { cpu: state.paging, zero };
+    let ctx = LiveCtx { cpu: state.paging, zero };
     let Ok(entry) = read_low_page_core(entries, hw, &ctx, page) else {
         return None;
     };
@@ -617,20 +649,11 @@ pub(crate) fn resolve<H: PageHardware, E: Entry>(
     if !write {
         return Some(mapping.backing.frame().number());
     }
-    let index = page.address() as usize / 4096;
-    if let Err(_) = prepare_tables_core(entries, &mut state.supply, &mut state.input, hw, &mut ctx, index) {
-        panic!("guest copy has insufficient supplied table pages");
-    }
-    if entries[index].raw() == 0 {
-        let incoming = match encode::<H, E>(hw, &ctx.cpu, page, PageEntry::CopyOnWrite(mapping)) {
-            Ok(v) => v,
-            Err(_) => panic!("failed to encode COW mapping"),
-        };
-        crate::mapping_core::replace_mapping_core(entries, &mut state.supply, hw, index, incoming.raw());
-    }
-    state.paging = ctx.cpu;
-    if !entries[index].hw_writable() {
-        paging::cow_entry(hw, &mut state.paging, &mut state.supply, &mut state.input, entries, index);
+    let Ok(index) = prepare_low_write(hw, state, entries, page, mapping, ctx) else {
+        return None;
+    };
+    if !make_low_writable(hw, state, entries, index) {
+        return None;
     }
     Some(entries[index].page())
 }

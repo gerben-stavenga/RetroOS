@@ -341,13 +341,14 @@ impl Regs {
     }
 
     /// Derive execution mode from canonical register state.
-    /// Checks CS first (64-bit wins over stale VM flag), then EFLAGS.VM.
+    /// VM86 uses CS as a segment number, which can equal USER_CS64.
+    /// Producers of protected and long-mode frames must clear VM.
     /// Returns Mode32 for kernel regs (ring 1 CS) too.
     pub fn mode(&self) -> UserMode {
-        if self.frame.cs == USER_CS64 as u64 {
-            UserMode::Mode64
-        } else if self.frame.rflags & u64::from(eflags::VM_FLAG) != 0 {
+        if self.frame.rflags & u64::from(eflags::VM_FLAG) != 0 {
             UserMode::VM86
+        } else if self.frame.cs == USER_CS64 as u64 {
+            UserMode::Mode64
         } else {
             UserMode::Mode32
         }

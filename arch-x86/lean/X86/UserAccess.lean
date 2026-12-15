@@ -1,4 +1,5 @@
 import X86.Interrupts
+import X86.ResolvePage
 
 /-!
   Discharging user-memory access helpers in `mapping.rs`:
@@ -8,7 +9,7 @@ import X86.Interrupts
   - `mapping.write_user_bytes`
 
   All three user-access helpers reduce to `HwSpec.{load, store, copyFrom}` plus
-  `CoreSteps.{resolveUserPage, clearHighAlias}`.
+  `resolve_user_page_in_ok` and `clear_high_alias_ok`.
 -/
 
 namespace X86.RealDispatch
@@ -136,10 +137,10 @@ theorem direct_page_ok (hw : HwSpec M kf vb kcs uis)
             simp only [↓reduceIte, hwr]; exact ⟨wr, rfl⟩
         · exact ⟨false, rfl⟩
 
-/-- Discharges `CoreSteps.load`: `mapping.load_user_vcpu_in` succeeds with an
+/-- `mapping.load_user_vcpu_in` succeeds with an
     accounted move and preserves `Ready`. -/
-theorem load_user_vcpu_ok (hw : HwSpec M kf vb kcs uis) (csteps : CoreSteps M)
-    (va : U32) (pre : Snapshot s h st e) :
+theorem load_user_vcpu_ok (hw : HwSpec M kf vb kcs uis)
+    (va : U32) (pre : Snapshot s h st e) (hd : st.supply.core.fault_depth = 0#usize) :
     ∃ val h' st' e',
       mapping.load_user_vcpu_in M.hwInst.PageHardwareInst M.eInst h st e va =
         ok (val, h', st', e') ∧
@@ -153,7 +154,7 @@ theorem load_user_vcpu_ok (hw : HwSpec M kf vb kcs uis) (csteps : CoreSteps M)
   by_cases halign : (va &&& 3#u32 != 0#u32) = true
   · rw [if_pos halign]; simp only [WP.spec_ok]; exact ⟨pre.stay, id⟩
   · rw [if_neg halign]
-    obtain ⟨r, hr, _⟩ := userPage_new_ok (Std.core.convert.num.FromU64U32.from (va &&& ~~~4095#u32))
+    obtain ⟨r, hr, hrBound⟩ := userPage_new_valid (Std.core.convert.num.FromU64U32.from (va &&& ~~~4095#u32))
     rw [hr, Std.bind_ok]
     cases r with
     | Err err => dsimp only; simp only [WP.spec_ok]; exact ⟨pre.stay, id⟩
@@ -168,10 +169,10 @@ theorem load_user_vcpu_ok (hw : HwSpec M kf vb kcs uis) (csteps : CoreSteps M)
         exact ⟨pre.stay, id⟩
       | false =>
         obtain ⟨g, hlock⟩ := hw.lock pre
-        obtain ⟨r1, h1, st1, e1, hres, hm, hready, hbase⟩ := csteps.resolveUserPage page false pre
+        obtain ⟨r1, h1, st1, e1, hres, hm, _, hready, hbase⟩ := resolve_user_page_in_ok hw page false (hrBound page rfl).2 hd pre
         simp only [Bool.false_eq_true, ↓reduceIte, hlock, hres, Std.bind_ok, Std.uncurry_apply_pair]
         cases r1 with
-        | Err err => simp only [WP.spec_ok]; exact ⟨hm, hready⟩
+        | Err err => simp only [WP.spec_ok]; exact ⟨hm, hready rfl⟩
         | Ok base =>
           have ⟨_, hble⟩ := hbase base rfl
           have hoff := usize_and_4095_le (UScalar.cast .Usize va)
@@ -179,7 +180,7 @@ theorem load_user_vcpu_ok (hw : HwSpec M kf vb kcs uis) (csteps : CoreSteps M)
             (UScalar.add_spec (x := base) (y := UScalar.cast .Usize va &&& 4095#usize) (by scalar_tac))
           obtain ⟨v, hv⟩ := hw.load addr hm.post
           simp only [Std.bind_ok, hadd, hv, WP.spec_ok]
-          exact ⟨hm, hready⟩
+          exact ⟨hm, hready rfl⟩
 
 private theorem aligned_of_and3_zero (va : U32) (h : ¬ (va &&& 3#u32 != 0#u32) = true) :
     va.val % 4 = 0 := by
@@ -195,10 +196,10 @@ private theorem aligned_of_and3_zero (va : U32) (h : ¬ (va &&& 3#u32 != 0#u32) 
     simpa using this.symm
   rw [show va.val = va.bv.toNat from rfl, hmod, h0]; rfl
 
-/-- Discharges `CoreSteps.store`: `mapping.store_user_vcpu_in` succeeds with an
+/-- `mapping.store_user_vcpu_in` succeeds with an
     accounted move. -/
-theorem store_user_vcpu_ok (hw : HwSpec M kf vb kcs uis) (csteps : CoreSteps M)
-    (va val : U32) (pre : Snapshot s h st e) :
+theorem store_user_vcpu_ok (hw : HwSpec M kf vb kcs uis)
+    (va val : U32) (pre : Snapshot s h st e) (hd : st.supply.core.fault_depth = 0#usize) :
     ∃ h' st' e',
       mapping.store_user_vcpu_in M.hwInst.PageHardwareInst M.eInst h st e va val =
         ok (h', st', e') ∧
@@ -217,7 +218,7 @@ theorem store_user_vcpu_ok (hw : HwSpec M kf vb kcs uis) (csteps : CoreSteps M)
       rw [UScalar.cast_val_eq]
       rcases System.Platform.numBits_eq with hb | hb <;>
         simp only [UScalarTy.numBits, hb] <;> omega
-    obtain ⟨r, hr, _⟩ := userPage_new_ok (Std.core.convert.num.FromU64U32.from (va &&& ~~~4095#u32))
+    obtain ⟨r, hr, hrBound⟩ := userPage_new_valid (Std.core.convert.num.FromU64U32.from (va &&& ~~~4095#u32))
     rw [hr, Std.bind_ok]
     cases r with
     | Err err => dsimp only; simp only [WP.spec_ok]; exact pre.stay
@@ -232,7 +233,7 @@ theorem store_user_vcpu_ok (hw : HwSpec M kf vb kcs uis) (csteps : CoreSteps M)
         exact hm
       | false =>
         obtain ⟨g, hlock⟩ := hw.lock pre
-        obtain ⟨r1, h1, st1, e1, hres, hm1, _, hbase⟩ := csteps.resolveUserPage page true pre
+        obtain ⟨r1, h1, st1, e1, hres, hm1, depth1, _, hbase⟩ := resolve_user_page_in_ok hw page true (hrBound page rfl).2 hd pre
         simp only [Bool.false_eq_true, ↓reduceIte, hlock, hres, Std.bind_ok, Std.uncurry_apply_pair]
         cases r1 with
         | Err err => simp only [WP.spec_ok]; exact hm1
@@ -248,10 +249,10 @@ theorem store_user_vcpu_ok (hw : HwSpec M kf vb kcs uis) (csteps : CoreSteps M)
           simp only [Std.bind_ok, hadd, hst, WP.spec_ok]
           exact hm1.thenDo hm2
 
-/-- Discharges `CoreSteps.clearHighAlias`: `live_paging.clear_high_user_alias_in`
+/-- `live_paging.clear_high_user_alias_in`
     succeeds with an accounted move using `HwSpec.{ipcAliasVa, entryPresent, entryFromRaw, invlpg}`
-    and `CoreSteps.writeEntry`. -/
-theorem clear_high_alias_ok (hw : HwSpec M kf vb kcs uis) (csteps : CoreSteps M)
+    and `write_entry_ok`. -/
+theorem clear_high_alias_ok (hw : HwSpec M kf vb kcs uis)
     (pre : Snapshot s h st e) :
     ∃ h' es,
       live_paging.clear_high_user_alias_in M.hwInst.PageHardwareInst M.eInst h (Array.to_slice e) =
@@ -261,7 +262,7 @@ theorem clear_high_alias_ok (hw : HwSpec M kf vb kcs uis) (csteps : CoreSteps M)
       ⦃ x => Moves s h st e x.1 st (Array.from_slice e x.2) ⦄ by
     obtain ⟨⟨h', es⟩, hrun, hm⟩ := successful this; exact ⟨h', es, hrun, hm⟩
   unfold live_paging.clear_high_user_alias_in
-  obtain ⟨alias_va, halias, hlo, hhi⟩ := hw.ipcAliasVa pre
+  obtain ⟨alias_va, halias, hlo, hhi, _, _⟩ := hw.ipcAliasVa pre
   obtain ⟨vpage, hvpage, hvpageVal⟩ := successful
     (show (alias_va / arch_abi.PAGE_SIZE) ⦃ vp => vp.val = alias_va.val / 4096 ⦄ by
       unfold arch_abi.PAGE_SIZE; step*)
@@ -299,17 +300,17 @@ theorem clear_high_alias_ok (hw : HwSpec M kf vb kcs uis) (csteps : CoreSteps M)
       paging.KernelWrite.impl.entry, Std.bind_ok, Std.uncurry_apply_pair, hwr, hinv, WP.spec_ok]
     exact hm1.thenDo hm2
 
-private theorem write_user_bytes_body_ok (hw : HwSpec M kf vb kcs uis) (csteps : CoreSteps M)
-    (va : U64) (bs : Slice U8) (pre : Snapshot s h st e) :
+private theorem write_user_bytes_body_ok (hw : HwSpec M kf vb kcs uis)
+    (va : U64) (bs : Slice U8) (pre : Snapshot s h st e) (hd : st.supply.core.fault_depth = 0#usize) :
     ∃ cf,
       mapping.write_user_bytes_loop0.body M.hwInst.PageHardwareInst M.eInst h st e va bs = ok cf ∧
       match cf with
-      | .done (_, h', st', e') => Moves s h st e h' st' e'
-      | .cont (h', st', e', _, bs') => Moves s h st e h' st' e' ∧ bs'.length < bs.length := by
+      | .done (_, h', st', e') => Moves s h st e h' st' e' ∧ st'.supply.core.fault_depth = 0#usize
+      | .cont (h', st', e', _, bs') => Moves s h st e h' st' e' ∧ st'.supply.core.fault_depth = 0#usize ∧ bs'.length < bs.length := by
   suffices mapping.write_user_bytes_loop0.body M.hwInst.PageHardwareInst M.eInst h st e va bs ⦃ cf =>
       match cf with
-      | .done (_, h', st', e') => Moves s h st e h' st' e'
-      | .cont (h', st', e', _, bs') => Moves s h st e h' st' e' ∧ bs'.length < bs.length ⦄ by
+      | .done (_, h', st', e') => Moves s h st e h' st' e' ∧ st'.supply.core.fault_depth = 0#usize
+      | .cont (h', st', e', _, bs') => Moves s h st e h' st' e' ∧ st'.supply.core.fault_depth = 0#usize ∧ bs'.length < bs.length ⦄ by
     obtain ⟨cf, hcf, hp⟩ := successful this; exact ⟨cf, hcf, hp⟩
   unfold mapping.write_user_bytes_loop0.body
   obtain ⟨emp, hemp, hempSpec⟩ := successful (Std.core.slice.Slice.is_empty_spec bs)
@@ -317,7 +318,7 @@ private theorem write_user_bytes_body_ok (hw : HwSpec M kf vb kcs uis) (csteps :
   cases emp with
   | true =>
     simp only [↓reduceIte, WP.spec_ok]
-    exact pre.stay
+    exact ⟨pre.stay, hd⟩
   | false =>
     have hpos : 0 < bs.length := by
       have hne : bs.length ≠ 0 := by
@@ -326,13 +327,15 @@ private theorem write_user_bytes_body_ok (hw : HwSpec M kf vb kcs uis) (csteps :
         cases this
       omega
     simp only [Bool.false_eq_true, ↓reduceIte, lift, Std.bind_ok]
-    obtain ⟨r, hr, hrBound⟩ := userPage_new_ok (va &&& ~~~4095#u64)
+    obtain ⟨r, hr, hrBound⟩ := userPage_new_valid (va &&& ~~~4095#u64)
     rw [hr, Std.bind_ok]
     cases r with
-    | Err err => dsimp only; simp only [WP.spec_ok]; exact pre.stay
+    | Err err => dsimp only; simp only [WP.spec_ok]; exact ⟨pre.stay, hd⟩
     | Ok page =>
       dsimp only
-      have ⟨_, hpageLt⟩ := hrBound page rfl
+      have ⟨hp, valid⟩ := hrBound page rfl
+      have hpageLt : (va &&& ~~~4095#u64).val < 140737488355328 := by
+        rw [← hp]; rcases valid.2 with h | h <;> omega
       have hvaLt : va.val < 140737488355328 + 4096 := by
         have hle_bv : (va.bv &&& ~~~4095#64) ≤ va.bv := by bv_decide
         have hsub_bv : va.bv - (va.bv &&& ~~~4095#64) < 4096#64 := by bv_decide
@@ -342,10 +345,10 @@ private theorem write_user_bytes_body_ok (hw : HwSpec M kf vb kcs uis) (csteps :
         change (va.bv &&& ~~~4095#64).toNat < 140737488355328 at hpageLt
         change va.bv.toNat < 140737488355328 + 4096
         omega
-      obtain ⟨r1, h1, st1, e1, hres, hm1, _, hbase⟩ := csteps.resolveUserPage page true pre
+      obtain ⟨r1, h1, st1, e1, hres, hm1, depth1, _, hbase⟩ := resolve_user_page_in_ok hw page true (hrBound page rfl).2 hd pre
       simp only [hres, Std.bind_ok, Std.uncurry_apply_pair]
       cases r1 with
-      | Err err => simp only [WP.spec_ok]; exact hm1
+      | Err err => simp only [WP.spec_ok]; exact ⟨hm1, depth1⟩
       | Ok base =>
         have ⟨_, hble⟩ := hbase base rfl
         have hoffLe := usize_and_4095_le (UScalar.cast .Usize va)
@@ -383,77 +386,77 @@ private theorem write_user_bytes_body_ok (hw : HwSpec M kf vb kcs uis) (csteps :
         simp only [Std.bind_ok, hrem, hadd]
         rw [hs0, Std.bind_ok, hcopy, Std.bind_ok, hstart, Std.bind_ok]
         by_cases hhi : va ≥ 549755813888#u64
-        · obtain ⟨h3, es3, hclr, hm3⟩ := clear_high_alias_ok hw csteps hm2.post
+        · obtain ⟨h3, es3, hclr, hm3⟩ := clear_high_alias_ok hw hm2.post
           simp only [hhi, ↓reduceIte, Array.to_slice_mut, lift, Std.bind_ok, Std.uncurry_apply_pair, hclr]
           rw [hbs1, Std.bind_ok, hva1, Std.bind_ok, WP.spec_ok]
-          exact ⟨(hm1.thenDo hm2).thenDo hm3, by omega⟩
+          exact ⟨(hm1.thenDo hm2).thenDo hm3, depth1, by omega⟩
         · simp only [hhi, ↓reduceIte, Std.bind_ok, Std.uncurry_apply_pair]
           rw [hbs1, Std.bind_ok, hva1, Std.bind_ok, WP.spec_ok]
-          exact ⟨hm1.thenDo hm2, by omega⟩
+          exact ⟨hm1.thenDo hm2, depth1, by omega⟩
 
-private theorem write_user_bytes_loop0_ok (hw : HwSpec M kf vb kcs uis) (csteps : CoreSteps M)
-    (va : U64) (bs : Slice U8) (pre : Snapshot s h st e) :
+private theorem write_user_bytes_loop0_ok (hw : HwSpec M kf vb kcs uis)
+    (va : U64) (bs : Slice U8) (pre : Snapshot s h st e) (hd : st.supply.core.fault_depth = 0#usize) :
     ∃ b h' st' e',
       mapping.write_user_bytes_loop0 M.hwInst.PageHardwareInst M.eInst h st e va bs =
-        ok (b, h', st', e') ∧ Moves s h st e h' st' e' := by
+        ok (b, h', st', e') ∧ Moves s h st e h' st' e' ∧ st'.supply.core.fault_depth = 0#usize := by
   have aux : ∀ (n : Nat) (h : M.H) (st : State) (e : Tables M) (va : U64) (bs : Slice U8),
-      bs.length ≤ n → Snapshot s h st e →
+      bs.length ≤ n → Snapshot s h st e → st.supply.core.fault_depth = 0#usize →
       ∃ b h' st' e',
         mapping.write_user_bytes_loop0 M.hwInst.PageHardwareInst M.eInst h st e va bs =
-          ok (b, h', st', e') ∧ Moves s h st e h' st' e' := by
+          ok (b, h', st', e') ∧ Moves s h st e h' st' e' ∧ st'.supply.core.fault_depth = 0#usize := by
     intro n
     induction n with
     | zero =>
-      intro h st e va bs hn pre
+      intro h st e va bs hn pre hd
       rw [mapping.write_user_bytes_loop0, loop]
       dsimp only
-      obtain ⟨cf, hcf, hpost⟩ := write_user_bytes_body_ok hw csteps va bs pre
+      obtain ⟨cf, hcf, hpost⟩ := write_user_bytes_body_ok hw va bs pre hd
       rw [hcf, Std.bind_ok]
       cases cf with
       | done res => exact ⟨res.1, res.2.1, res.2.2.1, res.2.2.2, rfl, hpost⟩
-      | cont nxt => exact False.elim (by have := hpost.2; omega)
+      | cont nxt => exact False.elim (by have := hpost.2.2; omega)
     | succ n ih =>
-      intro h st e va bs hn pre
+      intro h st e va bs hn pre hd
       rw [mapping.write_user_bytes_loop0, loop]
       dsimp only
-      obtain ⟨cf, hcf, hpost⟩ := write_user_bytes_body_ok hw csteps va bs pre
+      obtain ⟨cf, hcf, hpost⟩ := write_user_bytes_body_ok hw va bs pre hd
       rw [hcf, Std.bind_ok]
       cases cf with
       | done res => exact ⟨res.1, res.2.1, res.2.2.1, res.2.2.2, rfl, hpost⟩
       | cont nxt =>
         rcases nxt with ⟨h1, st1, e1, va1, bs1⟩
-        obtain ⟨hm1, hlt⟩ := hpost
-        obtain ⟨b, h2, st2, e2, hrun, hm2⟩ := ih h1 st1 e1 va1 bs1 (by omega) hm1.post
-        exact ⟨b, h2, st2, e2, hrun, hm1.thenDo hm2⟩
-  exact aux bs.length h st e va bs le_rfl pre
+        obtain ⟨hm1, d1, hlt⟩ := hpost
+        obtain ⟨b, h2, st2, e2, hrun, hm2, d2⟩ := ih h1 st1 e1 va1 bs1 (by omega) hm1.post d1
+        exact ⟨b, h2, st2, e2, hrun, hm1.thenDo hm2, d2⟩
+  exact aux bs.length h st e va bs le_rfl pre hd
 
 private theorem write_user_bytes_loop1_eq_loop0 (hw : M.H) (st : State) (e : Tables M)
     (va : U64) (bs : Slice U8) :
     mapping.write_user_bytes_loop1 M.hwInst.PageHardwareInst M.eInst hw st e va bs =
       mapping.write_user_bytes_loop0 M.hwInst.PageHardwareInst M.eInst hw st e va bs := rfl
 
-/-- Discharges `CoreSteps.writeUserBytes`: `mapping.write_user_bytes` succeeds
+/-- `mapping.write_user_bytes` succeeds
     with an accounted move. -/
-theorem write_user_bytes_ok (hw : HwSpec M kf vb kcs uis) (csteps : CoreSteps M)
-    (va : U64) (bs : Slice U8) (pre : Snapshot s h st e) :
+theorem write_user_bytes_ok (hw : HwSpec M kf vb kcs uis)
+    (va : U64) (bs : Slice U8) (pre : Snapshot s h st e) (hd : st.supply.core.fault_depth = 0#usize) :
     ∃ b h' st' e',
       mapping.write_user_bytes M.hwInst.PageHardwareInst M.eInst h st e va bs =
-        ok (b, h', st', e') ∧ Moves s h st e h' st' e' := by
+        ok (b, h', st', e') ∧ Moves s h st e h' st' e' ∧ st'.supply.core.fault_depth = 0#usize := by
   suffices mapping.write_user_bytes M.hwInst.PageHardwareInst M.eInst h st e va bs ⦃ x =>
-      Moves s h st e x.2.1 x.2.2.1 x.2.2.2 ⦄ by
+      Moves s h st e x.2.1 x.2.2.1 x.2.2.2 ∧ x.2.2.1.supply.core.fault_depth = 0#usize ⦄ by
     obtain ⟨⟨b, h', st', e'⟩, hrun, hm⟩ := successful this
     exact ⟨b, h', st', e', hrun, hm⟩
   unfold mapping.write_user_bytes
   obtain ⟨emp, hemp, _⟩ := successful (Std.core.slice.Slice.is_empty_spec bs)
   rw [hemp, Std.bind_ok]
   cases emp with
-  | true => simp only [↓reduceIte, WP.spec_ok]; exact pre.stay
+  | true => simp only [↓reduceIte, WP.spec_ok]; exact ⟨pre.stay, hd⟩
   | false =>
     simp only [Bool.false_eq_true, ↓reduceIte, lift, Std.bind_ok]
     obtain ⟨r, hr, _⟩ := userPage_new_ok (va &&& ~~~4095#u64)
     rw [hr, Std.bind_ok]
     cases r with
-    | Err err => dsimp only; simp only [WP.spec_ok]; exact pre.stay
+    | Err err => dsimp only; simp only [WP.spec_ok]; exact ⟨pre.stay, hd⟩
     | Ok first =>
       dsimp only
       have hoffLe := usize_and_4095_le (UScalar.cast .Usize va)
@@ -469,16 +472,16 @@ theorem write_user_bytes_ok (hw : HwSpec M kf vb kcs uis) (csteps : CoreSteps M)
         | true =>
           obtain ⟨h1, hcopy, hm⟩ := hw.copyFrom (UScalar.cast .Usize va) bs pre
           simp only [↓reduceIte, Std.bind_ok, hcopy, WP.spec_ok]
-          exact hm
+          exact ⟨hm, hd⟩
         | false =>
           obtain ⟨g, hlock⟩ := hw.lock pre
           simp only [Bool.false_eq_true, ↓reduceIte, hlock, Std.bind_ok]
-          obtain ⟨_, _, _, _, hrun, hm⟩ := write_user_bytes_loop0_ok hw csteps va bs pre
+          obtain ⟨_, _, _, _, hrun, hm⟩ := write_user_bytes_loop0_ok hw va bs pre hd
           rw [hrun, WP.spec_ok]; exact hm
       · obtain ⟨g, hlock⟩ := hw.lock pre
         simp only [hfit, ↓reduceIte, hlock, Std.bind_ok]
         rw [write_user_bytes_loop1_eq_loop0]
-        obtain ⟨_, _, _, _, hrun, hm⟩ := write_user_bytes_loop0_ok hw csteps va bs pre
+        obtain ⟨_, _, _, _, hrun, hm⟩ := write_user_bytes_loop0_ok hw va bs pre hd
         rw [hrun, WP.spec_ok]; exact hm
 
 end X86.RealDispatch

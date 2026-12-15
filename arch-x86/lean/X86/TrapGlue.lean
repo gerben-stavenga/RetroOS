@@ -24,7 +24,7 @@ Proves properties directly on the Aeneas-extracted Rust functions in
    clears `TF|DF|NT|RF|AC|VM`, sets Ring-3 segments, and passes `guest_exit_core`
    with `IOPL = 1, IF = 1`.
 6. **`reflect_user_exception64_guest_exit_safe`**: 64-bit exception reflection
-   clears `TF|DF|NT|RF|AC` and passes `guest_exit_core` with `IOPL = 1, IF = 1`.
+   clears `TF|DF|NT|RF|AC|VM` and passes `guest_exit_core` with `IOPL = 1, IF = 1`.
 7. **`try_toggle_vm86_guest_exit_safe`**: PM16 → VM86 toggle enforces
    `!is_vm86 ∧ base < 1 MiB ∧ base % 16 = 0`, bounds `cs/rip/rsp < 64 KiB`,
    sets `VM = 1`, and passes `guest_exit_core` with `IOPL = 1, IF = 1`.
@@ -152,14 +152,14 @@ private theorem clear_trap32_spec : CLEAR_TRAP32_RFLAGS ⦃ v => v = 0x0007_4500
     arch_abi.eflags.RF_FLAG arch_abi.eflags.AC_FLAG arch_abi.eflags.VM_FLAG
   step*
 
-private theorem clear_exc64_spec : CLEAR_EXC64_RFLAGS ⦃ v => v = 0x0005_4500#u64 ⦄ := by
+private theorem clear_exc64_spec : CLEAR_EXC64_RFLAGS ⦃ v => v = 0x0007_4500#u64 ⦄ := by
   unfold CLEAR_EXC64_RFLAGS
     arch_abi.eflags.TF_FLAG arch_abi.eflags.DF_FLAG arch_abi.eflags.NT_FLAG
-    arch_abi.eflags.RF_FLAG arch_abi.eflags.AC_FLAG
+    arch_abi.eflags.RF_FLAG arch_abi.eflags.AC_FLAG arch_abi.eflags.VM_FLAG
   step*
 
-private theorem clear_softint_spec : CLEAR_SOFTINT_RFLAGS ⦃ v => v = 0x0001_4100#u64 ⦄ := by
-  unfold CLEAR_SOFTINT_RFLAGS arch_abi.eflags.TF_FLAG arch_abi.eflags.NT_FLAG arch_abi.eflags.RF_FLAG
+private theorem clear_softint_spec : CLEAR_SOFTINT_RFLAGS ⦃ v => v = 0x0003_4100#u64 ⦄ := by
+  unfold CLEAR_SOFTINT_RFLAGS arch_abi.eflags.TF_FLAG arch_abi.eflags.NT_FLAG arch_abi.eflags.RF_FLAG arch_abi.eflags.VM_FLAG
   step*
 
 private theorem clear_user_pf_spec : CLEAR_USER_PF_RFLAGS ⦃ v => v = 0x0003_4500#u64 ⦄ := by
@@ -169,7 +169,7 @@ private theorem clear_user_pf_spec : CLEAR_USER_PF_RFLAGS ⦃ v => v = 0x0003_45
   step*
 
 /-- 64-bit exception reflection (`apply_reflect_exception64`) sets `cs = USER_CS64 (0x33)`,
-    `ss = USER_DS (0x2B)`, `rdi = frame_va`, `rsi = vector`, clears `TF|DF|NT|RF|AC`,
+    `ss = USER_DS (0x2B)`, `rdi = frame_va`, `rsi = vector`, clears `TF|DF|NT|RF|AC|VM`,
     and ALWAYS passes `guest_exit_core` with `IOPL = 1, IF = 1`. -/
 theorem apply_reflect_exception64_guest_exit_safe
     (regs : arch_abi.Regs) (entry_rip frame_va : Std.U64) (vector : Std.U8) (hardware_vif : Bool) :
@@ -180,7 +180,7 @@ theorem apply_reflect_exception64_guest_exit_safe
       out.frame.rsp = frame_va ∧
       out.rdi = frame_va ∧
       out.rsi.val = vector.val ∧
-      (out.frame.rflags.bv &&& 0x0005_4500#64) = 0#64 ∧
+      (out.frame.rflags.bv &&& 0x0007_4500#64) = 0#64 ∧
       arch_x86_core.descriptors.guest_exit_core out.frame.cs out.frame.rflags hardware_vif ⦃ r =>
         ∃ rf', r = some rf' ∧ rflagsIopl rf'.bv = 1 ∧ rflagsIf rf'.bv = true ⦄ ⦄ := by
   have hcs64 : UScalar.cast UScalarTy.U64 arch_abi.USER_CS64 = 0x33#u64 := by
@@ -195,7 +195,7 @@ theorem apply_reflect_exception64_guest_exit_safe
   refine ⟨by scalar_tac, ?_,
     guest_exit_core_some_of_ring3_or_vm86 0x33#u64 _ hardware_vif (Or.inr (by decide))⟩
   simp only [UScalar.bv_and, UScalar.bv_not]
-  change ((regs.frame.rflags.bv &&& ~~~0x0005_4500#64) &&& 0x0005_4500#64) = 0#64
+  change ((regs.frame.rflags.bv &&& ~~~0x0007_4500#64) &&& 0x0007_4500#64) = 0#64
   bv_decide
 
 /-- 32-bit exception reflection (`apply_reflect_exception32`) sets flat Ring-3 segments
@@ -232,13 +232,13 @@ theorem apply_reflect_exception32_guest_exit_safe
   bv_decide
 
 /-- Soft-interrupt reflection (`apply_reflect_softint`) sets `cs = LANDING_CS (0x9B)`,
-    `rip = vector * 8`, clears `TF | NT | RF`, and ALWAYS passes `guest_exit_core`
+    `rip = vector * 8`, clears `TF | NT | RF | VM`, and ALWAYS passes `guest_exit_core`
     with `IOPL = 1, IF = 1`. -/
 theorem apply_reflect_softint_guest_exit_safe
     (regs : arch_abi.Regs) (vector : Std.U8) (new_sp : Std.U32) (is_32 : Bool) (hardware_vif : Bool) :
     apply_reflect_softint regs vector new_sp is_32 ⦃ out =>
       out.frame.cs = 0x9B#u64 ∧
-      (out.frame.rflags.bv &&& 0x0001_4100#64) = 0#64 ∧
+      (out.frame.rflags.bv &&& 0x0003_4100#64) = 0#64 ∧
       arch_x86_core.descriptors.guest_exit_core out.frame.cs out.frame.rflags hardware_vif ⦃ r =>
         ∃ rf', r = some rf' ∧ rflagsIopl rf'.bv = 1 ∧ rflagsIf rf'.bv = true ⦄ ⦄ := by
   have hlcs : UScalar.cast UScalarTy.U64 arch_abi.LANDING_CS = 0x9B#u64 := by
@@ -258,7 +258,7 @@ theorem apply_reflect_softint_guest_exit_safe
     step with hmul as ⟨_⟩
     refine ⟨?_, guest_exit_core_some_of_ring3_or_vm86 0x9B#u64 _ hardware_vif (Or.inr (by decide))⟩
     simp only [UScalar.bv_and, UScalar.bv_not]
-    change ((regs.frame.rflags.bv &&& ~~~0x0001_4100#64) &&& 0x0001_4100#64) = 0#64
+    change ((regs.frame.rflags.bv &&& ~~~0x0003_4100#64) &&& 0x0003_4100#64) = 0#64
     bv_decide)
 
 /-- User `#PF` reflection (`reflect_user_pf_frame`) installs flat Ring-3 segments

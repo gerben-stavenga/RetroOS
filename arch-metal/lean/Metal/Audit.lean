@@ -45,7 +45,7 @@ def config : Config where
   conditional :=
     [{ decl := ``Metal.TrustBase.retroos_ring3_isolation_full_run,
        axioms := bootRing3 ++ X86.Audit.transitionOpaqueDecls,
-       requires := [``X86.RealDispatch.HwSpec, ``X86.RealDispatch.CoreSteps,
+       requires := [``X86.RealDispatch.HwSpec,
          ``Metal.TrustBase.ring0_kernel_path_preserves_ring3_inv] }]
   headlines :=
     [{ decl := ``Metal.TrustBase.retroos_ring3_isolation_until_first_trap,
@@ -58,7 +58,7 @@ def config : Config where
        axioms := bootCow }]
   witnesses := [``Metal.TrustBase.all_axioms_satisfiable]
   deniedInHypotheses :=
-    [``X86.RealDispatch.HwSpec, ``X86.RealDispatch.CoreSteps,
+    [``X86.RealDispatch.HwSpec,
      ``Metal.TrustBase.ring0_kernel_path_preserves_ring3_inv,
      ``X86.UnifiedCpuIsolation.UnifiedRing3Inv,
      ``X86.Ring3Isolation.RetroosRing3Inv,

@@ -803,6 +803,11 @@ theorem reflect_softint_via_landing_cs_resume_guest_exit_safe
     descriptors.guest_exit_core regs'.frame.cs regs'.frame.rflags hardware_vif ⦃ r =>
       ∃ rf', r = some rf' ∧ X86.IntelCpu.rflagsIopl rf'.bv = 1 ∧ X86.IntelCpu.rflagsIf rf'.bv = true ⦄ := by
   unfold dispatch.reflect_softint_via_landing_cs at hres
+  rcases bind_ok_inv hres with ⟨vm, _, hres⟩
+  split at hres
+  · rw [lift_bind] at hres
+    exact reflect_or_escalate_exception_resume_guest_exit_safe hwInst eInst hw state entries regs
+      13#u8 (UScalar.cast .U32 regs.err_code) 0#u64 hw' state' entries' regs' hardware_vif hres
   cases hnone : core.option.Option.is_none state.user_trap_config.softint_base with
   | true =>
     simp only [hnone, ↓reduceIte] at hres

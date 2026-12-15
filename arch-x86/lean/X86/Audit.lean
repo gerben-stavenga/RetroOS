@@ -95,7 +95,8 @@ def config : Config where
 run_meta runAudit config
 
 run_meta do
-  let checks := [``ArchAbi.Refinement.machine_refines_caller_isolation,
+  let checks := [``X86.RealDispatch.vm86_mode,
+    ``ArchAbi.Refinement.machine_refines_caller_isolation,
     ``X86.MetalMachine.metalAlpha_ignores_caller_memory,
     ``X86.MetalMachine.metalMachineRefinement,
     ``X86.AbiInstance.archMetalBackendContract,
@@ -184,6 +185,12 @@ run_meta do
     ``X86.CoreProofs.write_user_bytes_slow_step_requires_resolve,
     ``X86.CoreProofs.store_user_vcpu_in_sound,
     ``X86.RealDispatch.write_user_bytes_modelHw_fast_path_log_safe]
+  let transitionChecks := [``X86.RealDispatch.vm86_softint,
+    ``X86.RealDispatch.prepare_low_write_ok, ``X86.RealDispatch.make_low_writable_ok,
+      ``X86.RealDispatch.resolve_user_page_in_ok, ``X86.RealDispatch.write_fault_context_ok,
+      ``X86.RealDispatch.trapStep, ``X86.RealDispatch.guest_dispatch, ``X86.RealDispatch.transition]
+  for decl in transitionChecks do
+    checkAxioms { decl := decl, axioms := transitionOpaqueDecls }
   checkAxioms
     { decl := ``X86.RealDispatch.realX86Ring0Dispatch_satisfies_ax3a,
       axioms := transitionOpaqueDecls }
@@ -192,6 +199,6 @@ run_meta do
       axioms := transitionOpaqueDecls }
   for decl in dispatchChecks do
     checkAxioms { decl := decl, axioms := dispatchOpaqueDecls }
-  logInfo m!"X86 model audit passed: {checks.length} zero-axiom checks + {dispatchChecks.length} full-core dispatch checks"
+  logInfo m!"X86 model audit passed: {checks.length} zero-axiom checks + {dispatchChecks.length} full-core dispatch checks + {transitionChecks.length} guest transition checks"
 
 end X86.Audit

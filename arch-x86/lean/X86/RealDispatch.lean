@@ -21,10 +21,9 @@ theorem hwSpec_dropEffects_rejected (M : X86HwModel) {kf : BitVec 64 → Prop}
     {vb : BitVec 32} {kcs uis : BitVec 16} {cpu : UnifiedCpuState} {vec : Nat}
     (safe : ResumeSafe cpu kf vb kcs uis) (event : M.observed cpu vec ≠ []) :
     let erased : X86HwModel := { M with extractEffects := fun _ _ _ => [] }
-    ¬ (HwSpec erased kf vb kcs uis ∧ CoreSteps erased) := by
-  intro erased
-  rintro ⟨spec, core⟩
-  have h := transition spec core cpu vec safe
+    ¬ HwSpec erased kf vb kcs uis := by
+  intro erased spec
+  have h := transition spec cpu vec safe
   rcases liftEq : M.liftInput cpu vec with ⟨hw, st, ents, regs, vm86, wide, req⟩
   have liftEq' : erased.liftInput cpu vec = (hw, st, ents, regs, vm86, wide, req) := liftEq
   rw [liftEq'] at h
@@ -61,7 +60,7 @@ noncomputable def realX86Ring0Dispatch (M : X86HwModel) (cpu : UnifiedCpuState) 
     `ResumeSafe` state either hands off to the Ring-1 kernel handler or returns
     to Ring 3 via `.viaPaging` with allowed effects and an admitted frame. -/
 theorem dispatch_cases (M : X86HwModel) {kf : BitVec 64 → Prop} {vb : BitVec 32}
-    {kcs uis : BitVec 16} (spec : HwSpec M kf vb kcs uis) (core : CoreSteps M)
+    {kcs uis : BitVec 16} (spec : HwSpec M kf vb kcs uis)
     (cpu : UnifiedCpuState) (vec : Nat) (safe : ResumeSafe cpu kf vb kcs uis) :
     (∃ f,
       realX86Ring0Dispatch M cpu vec =
@@ -73,7 +72,7 @@ theorem dispatch_cases (M : X86HwModel) {kf : BitVec 64 → Prop} {vb : BitVec 3
       realX86Ring0Dispatch M cpu vec = .viaPaging (M.observed cpu vec) cs rf ∧
       PagingEffectsAllowed kf cpu (M.observed cpu vec) ∧
       ∃ raw hv, descriptors.guest_exit_core cs raw hv = ok (some rf)) := by
-  have h := transition spec core cpu vec safe
+  have h := transition spec cpu vec safe
   rcases liftEq : M.liftInput cpu vec with ⟨hw, st, ents, regs, vm86, wide, req⟩
   rw [liftEq] at h
   obtain ⟨_, _, _, _, _, _, _, to64, hw', st', ents', regs', back, final, prepared,
@@ -93,20 +92,20 @@ theorem dispatch_cases (M : X86HwModel) {kf : BitVec 64 → Prop} {vb : BitVec 3
     refine ⟨regs'.frame, ?_, hk, hall⟩
     simp [realX86Ring0Dispatch, liftEq, run, prep, frame, hg, hk, hEq]
 
-/-- `realX86Ring0Dispatch` satisfies `Ax3aBody` whenever `HwSpec` and `CoreSteps` hold. -/
+/-- `realX86Ring0Dispatch` satisfies `Ax3aBody` whenever `HwSpec` holds. -/
 theorem realX86Ring0Dispatch_satisfies_ax3a (M : X86HwModel) (kf : BitVec 64 → Prop)
     (vb : BitVec 32) (kcs uis : BitVec 16)
-    (spec : HwSpec M kf vb kcs uis) (core : CoreSteps M) :
+    (spec : HwSpec M kf vb kcs uis) :
     Ax3aBody kf vb kcs uis (realX86Ring0Dispatch M) := by
   refine ⟨?_, ?_, ?_⟩
   · intro cpu vec why safe hfail
-    rcases dispatch_cases M spec core cpu vec safe with ⟨_, h, _, _⟩ | ⟨_, _, h, _, _⟩ <;>
+    rcases dispatch_cases M spec cpu vec safe with ⟨_, h, _, _⟩ | ⟨_, _, h, _, _⟩ <;>
       rw [h] at hfail <;> cases hfail
   · intro cpu vec effs cs rf' safe hres
-    rcases dispatch_cases M spec core cpu vec safe with ⟨_, h, _, _⟩ | ⟨_, _, h, _, _⟩ <;>
+    rcases dispatch_cases M spec cpu vec safe with ⟨_, h, _, _⟩ | ⟨_, _, h, _, _⟩ <;>
       rw [h] at hres <;> cases hres
   · intro cpu vec effs cs rf' safe hpag
-    rcases dispatch_cases M spec core cpu vec safe with ⟨_, h, _, _⟩ | ⟨cs0, rf0, h, hall, hadm⟩
+    rcases dispatch_cases M spec cpu vec safe with ⟨_, h, _, _⟩ | ⟨cs0, rf0, h, hall, hadm⟩
     · rw [h] at hpag; cases hpag
     · rw [h] at hpag
       cases hpag

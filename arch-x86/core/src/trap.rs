@@ -82,15 +82,16 @@ pub const CLEAR_TRAP32_RFLAGS: u64 = (eflags::TF_FLAG
     | eflags::RF_FLAG
     | eflags::AC_FLAG
     | eflags::VM_FLAG) as u64;
-/// EFLAGS bits cleared on 64-bit exception reflection (`TF | DF | NT | RF | AC`).
+/// EFLAGS bits cleared on 64-bit exception reflection (`TF | DF | NT | RF | AC | VM`).
 pub const CLEAR_EXC64_RFLAGS: u64 = (eflags::TF_FLAG
     | eflags::DF_FLAG
     | eflags::NT_FLAG
     | eflags::RF_FLAG
-    | eflags::AC_FLAG) as u64;
-/// EFLAGS bits cleared on soft-int reflection (`TF | NT | RF`).
+    | eflags::AC_FLAG
+    | eflags::VM_FLAG) as u64;
+/// EFLAGS bits cleared on soft-int reflection (`TF | NT | RF | VM`).
 pub const CLEAR_SOFTINT_RFLAGS: u64 =
-    (eflags::TF_FLAG | eflags::NT_FLAG | eflags::RF_FLAG) as u64;
+    (eflags::TF_FLAG | eflags::NT_FLAG | eflags::RF_FLAG | eflags::VM_FLAG) as u64;
 /// EFLAGS bits cleared on user `#PF` reflection (`VM | DF | TF | RF | NT`).
 pub const CLEAR_USER_PF_RFLAGS: u64 = (eflags::VM_FLAG
     | eflags::DF_FLAG
@@ -558,4 +559,20 @@ fn nested_irqs_never_take_the_cross_privilege_path() {
     }
     assert!(entry_path(VEC_GP, 0, true, false) == Dispatch(Privilege::Guest));
     assert!(entry_path(SYSCALL, 0x33, false, true) == Dispatch(Privilege::Guest));
+}
+
+#[cfg(test)]
+#[test]
+fn vm86_segment_can_equal_the_long_mode_selector() {
+    let mut regs = Regs::empty();
+    regs.init_user_process(0, 0);
+    assert!(try_toggle_vm86(&mut regs, 0x330));
+    assert_eq!(regs.frame.cs, u64::from(arch_abi::USER_CS64));
+    assert_eq!(regs.mode(), UserMode::VM86);
+    assert!(regs.is_vm86());
+
+    apply_reflect_exception64(&mut regs, 0x4000, 0x8000, 14);
+    assert_eq!(regs.frame.rflags & u64::from(eflags::VM_FLAG), 0);
+    assert_eq!(regs.mode(), UserMode::Mode64);
+    assert!(!regs.is_vm86());
 }

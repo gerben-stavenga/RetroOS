@@ -283,7 +283,8 @@ pub(crate) fn read_run<H: PageHardware, E: Entry>(
     let address = page.address();
     let mut entry = hw.root((address >> 39) as usize);
     let mut inherited_cow = false;
-    for level in (0..=3).rev() {
+    let mut level: u32 = 3;
+    loop {
         if !entry.present() {
             let span = 1u64 << (12 + 9 * level);
             let remaining = ((span - (address & (span - 1))) / 4096).min(maximum as u64) as usize;
@@ -302,8 +303,8 @@ pub(crate) fn read_run<H: PageHardware, E: Entry>(
         inherited_cow |= !entry.hw_writable();
         let index = ((address >> (12 + 9 * (level - 1))) & 511) as usize;
         entry = paging::read_slot_in(hw, entries, entry.page(), index);
+        level -= 1;
     }
-    unreachable!()
 }
 
 /// Repeated borrowed leaves can be represented by a nonpresent uniform subtree.

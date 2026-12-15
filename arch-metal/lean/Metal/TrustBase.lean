@@ -122,14 +122,13 @@ axiom boot_establishes_cow_coupling :
 @[retroos_conditional]
 theorem retroos_ring3_isolation_full_run (M : X86HwModel)
     (spec : HwSpec M bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel)
-    (core : CoreSteps M)
     (handler : ring0_kernel_path_preserves_ring3_inv M)
     (instrs : List UnifiedCpuInstr) :
     ∃ cpu', fullSystemTrace (realX86Ring0Dispatch M) bootedCpu instrs = some cpu' ∧
       UnifiedRing3Inv cpu' bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel := by
   have ⟨cpu', htr, hinv', _, _⟩ := fullSystemTrace_preserves_inv (realX86Ring0Dispatch M)
     bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel
-    (realX86Ring0Dispatch_satisfies_ax3a M bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel spec core)
+    (realX86Ring0Dispatch_satisfies_ax3a M bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel spec)
     handler
     bootedCpu boot_establishes_resumeSafe.1 boot_establishes_resumeSafe.2.1 boot_establishes_resumeSafe.2.2 instrs
   exact ⟨cpu', htr, hinv'⟩

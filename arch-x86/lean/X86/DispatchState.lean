@@ -178,7 +178,8 @@ structure Snapshot (s : Start M) (h : M.H) (st : State) (e : Tables M) : Prop wh
 /-- A local operation can only append writes. It must account for the
     difference between its two physical snapshots, including slice updates. -/
 structure Moves (s : Start M) (h : M.H) (st : State) (e : Tables M)
-    (h' : M.H) (st' : State) (e' : Tables M) : Prop where
+    (h' : M.H) (st' : State) (e' : Tables M) (maySwitch : Bool := false) : Prop where
+  stable : maySwitch = false → st'.paging.mode = st.paging.mode
   post : Snapshot s h' st' e'
   delta : ∃ writes, M.extractEffects h' st' e' = M.extractEffects h st e ++ writes ∧
     M.physicalLog h' st' e' = M.physicalLog h st e ++ writes ∧
@@ -192,14 +193,17 @@ theorem Replay.append {issues c es d fs out} (a : Replay issues c es d)
 
 theorem Snapshot.stay {s : Start M} {h st e} (a : Snapshot s h st e) :
     Moves s h st e h st e :=
-  ⟨a, [], by simp, by simp, .nil _⟩
+  ⟨fun _ => rfl, a, [], by simp, by simp, .nil _⟩
 
 theorem Moves.thenDo {s : Start M} {h st e h' st' e' h'' st'' e''}
-    (a : Moves s h st e h' st' e') (b : Moves s h' st' e' h'' st'' e'') :
-    Moves s h st e h'' st'' e'' := by
+    {x y : Bool} (a : Moves s h st e h' st' e' x) (b : Moves s h' st' e' h'' st'' e'' y) :
+    Moves s h st e h'' st'' e'' (x || y) := by
   obtain ⟨xs, ex, px, hx⟩ := a.delta
   obtain ⟨ys, ey, py, hy⟩ := b.delta
-  exact ⟨b.post, xs ++ ys, by rw [ey, ex, List.append_assoc], by rw [py, px, List.append_assoc], hx.append hy⟩
+  refine ⟨?_, b.post, xs ++ ys, by rw [ey, ex, List.append_assoc], by rw [py, px, List.append_assoc], hx.append hy⟩
+  intro same
+  obtain ⟨hx, hy⟩ := Bool.or_eq_false_iff.mp same
+  exact (b.stable hy).trans (a.stable hx)
 
 def Ready (st : State) : Prop :=
   st.supply.core.fault_depth = 0#usize ∧
@@ -220,6 +224,10 @@ theorem Ready.can_fault {st : State} (r : Ready st) :
   rcases System.Platform.numBits_eq with hb | hb <;>
     simp only [UScalarTy.numBits, hb] <;> omega
 
+/-- In VM86, CS is a segment number and can have any selector value. -/
+def NonLong (r : Regs) : Prop :=
+  r.frame.cs ≠ 0x33#u64 ∨ r.frame.rflags.bv &&& 0x20000#64 ≠ 0#64
+
 /-- Trap entry and the hardware methods used by the dispatch loop. -/
 structure HwSpec (M : X86HwModel) (kf : BitVec 64 → Prop) (vb : BitVec 32)
     (kcs uis : BitVec 16) : Prop where
@@ -231,7 +239,8 @@ structure HwSpec (M : X86HwModel) (kf : BitVec 64 → Prop) (vb : BitVec 32)
     r.int_num.val = vec % 256 ∧ r.frame.cs.bv.setWidth 16 = cpu.cs ∧
     r.frame.rflags.bv = cpu.rflags ∧
     (vm = true ↔ cpu.rflags &&& 0x20000#64 ≠ 0#64) ∧
-    (wide = true ↔ cpu.pagingMode = .long64)
+    (wide = true ↔ cpu.pagingMode = .long64) ∧ (wide = true ↔ st.paging.mode = .Compat) ∧
+    (st.paging.mode = .Legacy → NonLong r)
   time : ∀ {s : Start M} {h st e} stage, Snapshot s h st e →
     ∃ h', M.hwInst.time h stage = ok h' ∧ Moves s h st e h' st e
   vme : ∀ {s : Start M} {h st e}, Snapshot s h st e →
@@ -285,21 +294,29 @@ structure HwSpec (M : X86HwModel) (kf : BitVec 64 → Prop) (vb : BitVec 32)
   /-- Filling this core's ESPFIX slot only writes kernel data. -/
   espfix : ∀ {s : Start M} {h st e} id slot, Snapshot s h st e →
     ∃ h', M.hwInst.segmentsSegmentHardwareInst.write_espfix h id slot = ok h' ∧ Moves s h st e h' st e
-  /-- The assembly IRET tail (including the ESPFIX trampoline) resumes exactly
-      the logical frame that `prepare_return` was given. -/
-  returnFrame : ∀ {s : Start M} {h st e} f wide final prepared, Snapshot s h st e →
-    segments.prepare_return M.hwInst.segmentsSegmentHardwareInst h f wide = ok (final, prepared) →
-    M.returnFrame final prepared wide = f
-  /-- Serializing a `Regs` struct to its byte representation never fails. -/
-  regsBytes : ∀ r, ∃ bs, M.hwInst.regs_bytes r = ok bs
+  /-- The assembly tail must recover the logical frame on actual successful
+      handoffs. The premise supplies both executions. In particular we do not
+      require an inverse on arbitrary interrupted ESPFIX continuations. -/
+  returnFrame : ∀ {cpu vec h st e r vm wide req to64 h' st' e' r' back final prepared},
+    ResumeSafe cpu kf vb kcs uis →
+    M.liftInput cpu vec = (h, st, e, r, vm, wide, req) →
+    dispatch.dispatch M.hwInst M.eInst h st e r .Guest vm wide req = ok (to64, h', st', e', r', back) →
+    segments.prepare_return M.hwInst.segmentsSegmentHardwareInst h' r'.frame to64 = ok (final, prepared) →
+    M.returnFrame final prepared to64 = r'.frame
+  /-- Serializing a `Regs` struct to its byte representation never fails and
+      fits within a single 4 KiB page. -/
+  regsBytes : ∀ r, ∃ bs, M.hwInst.regs_bytes r = ok bs ∧ bs.length ≤ 4096
   /-- The page-table entry type (`Entry32` or `Entry64`) has total accessors
       and standard PAE/legacy entries-per-page geometry. -/
   entryPae : ∃ b, M.eInst.is_pae = ok b ∧ M.eInst.epp = ok (if b then 512#usize else 1024#usize)
+  entryDefault : ∃ x, M.eInst.coredefaultDefaultInst.default = ok x
   entryPresent : ∀ x, ∃ b, M.eInst.present x = ok b
   entryRaw : ∀ x, ∃ v, M.eInst.raw x = ok v
+  entrySetRaw : ∀ x v, ∃ y, M.eInst.set_raw x v = ok y
+  entryLoad : ∀ x, ∃ v, M.eInst.load x = ok v
   entryFromRaw : ∀ v, ∃ x, M.eInst.from_raw v = ok x
   entryNew : ∀ p rw u, ∃ x, M.eInst.new p rw u = ok x
-  entryPage : ∀ x, ∃ p, M.eInst.page x = ok p ∧ p.val < 2 ^ 52
+  entryPage : ∀ x, ∃ p, M.eInst.page x = ok p ∧ p.val < 2 ^ 40
   entryWritable : ∀ x, ∃ b, M.eInst.hw_writable x = ok b
   entryForeign : ∀ x, ∃ b, M.eInst.is_foreign_entry x = ok b
   entryOwns : ∀ x, ∃ b, M.eInst.owns_frame_entry x = ok b
@@ -337,16 +354,28 @@ structure HwSpec (M : X86HwModel) (kf : BitVec 64 → Prop) (vb : BitVec 32)
       Moves s h st e h' st e
   tempAddress : ∀ {s : Start M} {h st e}, Snapshot s h st e →
     ∃ va, M.hwInst.PageHardwareInst.temp_address h = ok va ∧
-      arch_abi.LOW_MEM_BASE.val ≤ va.val ∧ va.val / 4096 < 1048576
+      arch_abi.LOW_MEM_BASE.val ≤ va.val ∧ va.val / 4096 < 1048576 ∧ va.val + 4096 ≤ Usize.max
   tempBuffer : ∀ {s : Start M} {h st e}, Snapshot s h st e →
     ∃ buf back, M.hwInst.PageHardwareInst.temp_buffer h = ok (buf, back) ∧
       ∀ buf', Moves s h st e (back buf') st e
   zeroAddress : ∀ {s : Start M} {h st e}, Snapshot s h st e →
-    ∃ va, M.hwInst.PageHardwareInst.zero_address h = ok va ∧ va.val / 4096 < 1048576
+    ∃ va, M.hwInst.PageHardwareInst.zero_address h = ok va ∧
+      va.val / 4096 < 1048576 ∧ va.val % 4096 = 0 ∧ va.val + 4095 ≤ Usize.max
   supplyRefs : ∀ (sup : arch_abi.backend.page_supply.PageSupply) p,
     ∃ r, arch_abi.page_supply.FrameOwnership.references sup.ownership p = ok r
   supplyRetain : ∀ (sup : arch_abi.backend.page_supply.PageSupply) p,
     ∃ b, arch_abi.page_supply.FrameOwnership.retain sup.ownership p = ok b
+  supplyPageAvailable : ∀ {s : Start M} {h st e}, Snapshot s h st e →
+    ∃ b, arch_abi.backend.page_supply.PageSupply.Insts.Arch_abiBackendPage_supplyPageSupplyOps.page_available
+      st.supply st.input = ok b ∧
+    (b = true → ∃ p sup' inp',
+      arch_abi.backend.page_supply.PageSupply.Insts.Arch_abiBackendPage_supplyPageSupplyOps.take_page
+        st.supply st.input = ok (some p, sup', inp') ∧
+      sup'.core.fault_depth = st.supply.core.fault_depth ∧
+      st.supply.core.reserve.count.val - 1 ≤ sup'.core.reserve.count.val ∧
+      sup'.core.fault_pages_current.val ≤ st.supply.core.fault_pages_current.val + 1 ∧
+      (st.supply.core.fault_depth = 0#usize → sup'.core.reserve.count = st.supply.core.reserve.count) ∧
+      Moves s h st e h { st with supply := sup', input := inp' } e)
   supplyTakePage : ∀ {s : Start M} {h st e}, Snapshot s h st e →
     st.supply.core.fault_depth ≠ 0#usize → 1 ≤ st.supply.core.reserve.count.val →
     ∃ p sup' inp',
@@ -372,9 +401,16 @@ structure HwSpec (M : X86HwModel) (kf : BitVec 64 → Prop) (vb : BitVec 32)
     ∃ h', M.hwInst.PageHardwareInst.store h va val = ok h' ∧ Moves s h st e h' st e
   copyFrom : ∀ {s : Start M} {h st e} va bs, Snapshot s h st e →
     ∃ h', M.hwInst.PageHardwareInst.copy_from h va bs = ok h' ∧ Moves s h st e h' st e
+  readSlot : ∀ {s : Start M} {h st e} idx, Snapshot s h st e →
+    ∃ v, M.hwInst.PageHardwareInst.read_slot h idx = ok v
+  bufferAddress : ∀ {s : Start M} {h st e} bs, Snapshot s h st e →
+    ∃ a, M.hwInst.PageHardwareInst.buffer_address h bs = ok a
+  copyWindow : ∀ {s : Start M} {h st e} off buf len write, Snapshot s h st e →
+    ∃ h', M.hwInst.PageHardwareInst.copy_window h off buf len write = ok h' ∧ Moves s h st e h' st e
   ipcAliasVa : ∀ {s : Start M} {h st e}, Snapshot s h st e →
     ∃ va, M.hwInst.PageHardwareInst.ipc_alias_va h = ok va ∧
-      arch_abi.LOW_MEM_BASE.val ≤ va.val ∧ va.val / 4096 < 1048576
+      arch_abi.LOW_MEM_BASE.val ≤ va.val ∧ va.val / 4096 < 1048576 ∧
+      va.val % 4096 = 0 ∧ va.val + 4095 ≤ Usize.max
   invlpg : ∀ {s : Start M} {h st e} va, Snapshot s h st e →
     ∃ h', M.hwInst.PageHardwareInst.invlpg h va = ok h' ∧ Moves s h st e h' st e
   sampleFault : ∀ {s : Start M} {h st e}, Snapshot s h st e →
@@ -404,13 +440,18 @@ structure HwSpec (M : X86HwModel) (kf : BitVec 64 → Prop) (vb : BitVec 32)
   clearRspHigh : ∀ {s : Start M} {h st e}, Snapshot s h st e →
     ∃ h', M.hwInst.segmentsSegmentHardwareInst.clear_rsp_high h = ok h' ∧ Moves s h st e h' st e
   modeActive : ∀ {s : Start M} {h st e} (active : Bool), Snapshot s h st e →
-    Moves s h st e h { st with paging := { st.paging with mode := if active then .Compat else .Pae } } e
-  /-- Legacy 32-bit paging mode has no 64-bit user code segment (`USER_CS64`)
-      and `st.paging.mode = .Compat` tracks `cpu.pagingMode = .long64`. -/
-  modeValid : ∀ {s : Start M} {h st e} (r : Regs) wide, Snapshot s h st e →
-    (wide = true ↔ s.cpu.pagingMode = .long64) → GuestFrame r.frame ∨ KernelFrame r.frame →
-    (wide = true ↔ st.paging.mode = .Compat) ∧
-    (st.paging.mode = .Legacy → arch_abi.Regs.mode r ≠ ok .Mode64)
+    Moves s h st e h { st with paging := { st.paging with mode := if active then .Compat else .Pae } } e true
+
+theorem vm86_mode (r : Regs) (set : r.frame.rflags.bv &&& 0x20000#64 ≠ 0#64) :
+    arch_abi.Regs.mode r = ok .VM86 := by
+  have vm : arch_abi.eflags.VM_FLAG = ok 131072#u32 := by unfold arch_abi.eflags.VM_FLAG; rfl
+  have flag : (r.frame.rflags &&& 0x20000#u64 != 0#u64) = true := by
+    rw [bne_iff_ne]
+    intro e
+    apply set
+    simpa [UScalar.bv_and] using congrArg UScalar.bv e
+  have cast : Std.core.convert.num.FromU64U32.from 131072#u32 = 0x20000#u64 := by rfl
+  simp only [arch_abi.Regs.mode, vm, lift, Std.bind_ok, cast, flag, ↓reduceIte]
 
 /-- The extracted `Regs` accessors are total: they never fail. -/
 theorem regs_mode_ok (r : Regs) : ∃ mode, arch_abi.Regs.mode r = ok mode := by
@@ -438,18 +479,5 @@ theorem can_fault_ok (c : arch_abi.backend.page_supply_core.SupplyCore) :
   split
   · exact ⟨_, rfl⟩
   · simp only [Std.bind_ok]; exact ⟨_, rfl⟩
-
-/-- Outstanding local proof obligations for core helpers. These are
-    deliberately separate from hardware and contain no dispatcher contract. -/
-structure CoreSteps (M : X86HwModel) : Prop where
-  resolveUserPage : ∀ {s : Start M} {h st e} page write, Snapshot s h st e →
-    ∃ r h' st' e',
-      mapping.resolve_user_page_in M.hwInst.PageHardwareInst M.eInst h st e page write =
-        ok (r, h', st', e') ∧
-      Moves s h st e h' st' e' ∧ (Ready st → Ready st') ∧
-      (∀ base, r = .Ok base → base.val % 4096 = 0 ∧ base.val + 4095 ≤ Usize.max)
-  writeFaultContext : ∀ {s : Start M} {h st e} va bs, Snapshot s h st e →
-    ∃ b h' st' e', mapping.write_fault_context M.hwInst.PageHardwareInst M.eInst h st e va bs =
-      ok (b, h', st', e') ∧ Moves s h st e h' st' e'
 
 end X86.RealDispatch

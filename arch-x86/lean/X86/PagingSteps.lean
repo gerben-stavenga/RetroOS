@@ -2,8 +2,8 @@ import X86.DispatchState
 import X86.ModeAlignment
 
 /-!
-  Discharging `CoreSteps.writeEntry` (`live_paging.write_entry`) and
-  `CoreSteps.sync` (`paging.sync_pae_hw_pdpt_core`) from `ArchX86Core` + `HwSpec`.
+  Discharging `live_paging.write_entry` and
+  `paging.sync_pae_hw_pdpt_core` from `ArchX86Core` + `HwSpec`.
 -/
 
 namespace X86.RealDispatch
@@ -156,7 +156,7 @@ theorem paging_write_entry_arr_ok (hw : HwSpec M kf vb kcs uis)
     refine ⟨out, e1, h2, ?_, hmSet.thenDo (m1.thenDo m2)⟩
     rw [hts]
 
-/-- Discharges `CoreSteps.writeEntry` (`live_paging.write_entry`). -/
+/-- Discharges `live_paging.write_entry`. -/
 theorem write_entry_ok (hw : HwSpec M kf vb kcs uis)
     (idx : Usize) (incoming : M.E) (pre : Snapshot s h st e) (hidx : idx.val < 1048576) :
     ∃ out h' es,
@@ -419,7 +419,7 @@ theorem sync_pae_hw_pdpt_arr_ok (hw : HwSpec M kf vb kcs uis)
         m1.thenDo (hw.setCpuPaging { p0 with hw_pdpt := hp } m1.post hmode)⟩
       simp only [hl2, hl3, Std.bind_ok, hm0]; rfl
 
-/-- Discharges `CoreSteps.sync` (`paging.sync_pae_hw_pdpt_core`). -/
+/-- Discharges `paging.sync_pae_hw_pdpt_core`. -/
 theorem sync_pae_hw_pdpt_ok (hw : HwSpec M kf vb kcs uis)
     (pre : Snapshot s h st e) (hbits : M.hwInst.PageHardwareInst.physical_bits h = ok bits)
     (p0 : paging.CpuPaging) (hmode : p0.mode = st.paging.mode) :

@@ -8,8 +8,7 @@ open X86.IntelCpu X86.UnifiedCpuIsolation X86.Ring0Trap X86.SystemIsolation
 variable {M : X86HwModel} {kf : BitVec 64 → Prop} {vb : BitVec 32} {kcs uis : BitVec 16}
   {s : Start M} {h : M.H} {st : State} {e : Tables M}
 
-
-theorem refresh_mappings (hw : HwSpec M kf vb kcs uis) (core : CoreSteps M)
+theorem refresh_mappings (hw : HwSpec M kf vb kcs uis)
     (pre : Snapshot s h st e) :
     ∃ h' p e', live_paging.refresh_kernel_mappings_for M.hwInst.PageHardwareInst M.eInst
       h st.paging e = ok (h', p, e') ∧ Moves s h st e h' { st with paging := p } e' := by

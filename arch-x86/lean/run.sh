@@ -15,18 +15,17 @@ bash "$ROOT/tools/aeneas_extract.sh" rlib "$ROOT/arch-abi/src/lib.rs" "$ARCH_ABI
 echo "=== 1. Charon + Aeneas: arch-x86/core -> X86/ArchX86Core.lean ==="
 bash "$ROOT/tools/aeneas_extract.sh" extract arch_x86_core \
     "$ROOT/arch-x86/core/src/lib.rs" "$LEAN_DIR/X86/ArchX86Core.lean" \
-    --include arch_abi::FB_WINDOW_BASE --include arch_abi::FB_WINDOW_END \
-    --include arch_abi::DEVICE_WINDOW_BASE --include arch_abi::DEVICE_WINDOW_END \
-    --include arch_abi::USB_WINDOW_BASE --include arch_abi::USB_WINDOW_END \
-    --include arch_abi::LOW_MEM_BASE --include arch_abi::PAGE_SIZE \
-    --include arch_abi::USER_INT_VEC_START --include arch_abi::USER_INT_VEC_END \
-    --include arch_abi::TOGGLE_VM86_VECTOR --include arch_abi::LANDING_CS \
-    --include arch_abi::USER_CS --include arch_abi::USER_CS64 --include arch_abi::USER_DS \
-    --include arch_abi::KernelMapMode --include arch_abi::UserMode --include arch_abi::Regs \
-    --include arch_abi::eflags::_ --include arch_abi::trap_config::_ \
-    --include arch_abi::mapping::_ --include arch_abi::page_entry::_ \
-    --include arch_abi::page_supply::PageInput --include arch_abi::event::_ --include arch_abi::regs::_ \
-    --opaque arch_abi::backend::mapping::_ --opaque arch_abi::page_supply::FrameOwnership \
+    --include arch_abi::_ \
+    --opaque arch_abi::backend::mapping::_ \
+    --opaque arch_abi::page_supply::_ \
+    --include arch_abi::page_supply::PageInput \
+    --include 'arch_abi::page_supply::_::new' \
+    --include 'arch_abi::page_supply::_::is_empty' \
+    --include 'arch_abi::page_supply::{core::default::Default<arch_abi::page_supply::PageInput>}' \
+    --opaque 'arch_abi::backend::page_supply::_::take_page' \
+    --opaque 'arch_abi::backend::page_supply::_::release_page_link' \
+    --opaque arch_abi::backend::page_supply_core::supply_pages_core \
+    --opaque arch_abi::backend::page_supply_core::region_index \
     --opaque arch_x86_core::mapping::edit_mappings --opaque arch_x86_core::mapping::rearrange_mappings \
     --opaque core::fmt::_ \
     --exclude arch_x86_core::mapping::X86Mappings \

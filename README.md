@@ -547,7 +547,9 @@ directories. These are disk files, with no showcase mount or RAM image.
 The Lean suites cover the ABI, shared x86 core, bare metal and hosted KVM.
 Charon and Aeneas extract Rust from `arch-abi/src/backend/` and
 `arch-x86/core/src/`. The shared x86 proofs use the extracted dispatcher
-and return preparation.
+and return preparation. They derive page resolution, user writes and fault
+context delivery from hardware operations. The VM86 proof covers every CS
+value, including the segment number that equals the 64-bit code selector.
 
 ### Literate specification
 

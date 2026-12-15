@@ -28,14 +28,14 @@ def config : Config where
   conditional :=
     [{ decl := ``Kvm.TrustBase.kvm_ring3_isolation_full_run,
        axioms := kvmBootRing3 ++ X86.Audit.transitionOpaqueDecls,
-       requires := [``X86.RealDispatch.HwSpec, ``X86.RealDispatch.CoreSteps,
+       requires := [``X86.RealDispatch.HwSpec,
          ``Kvm.TrustBase.kvm_proxy_preserves_ring3_inv] }]
   headlines :=
     [{ decl := ``Kvm.TrustBase.kvm_ring3_isolation_until_first_trap,
        axioms := kvmBootRing3 }]
   witnesses := [``Kvm.TrustBase.kvm_axioms_satisfiable]
   deniedInHypotheses :=
-    [``X86.RealDispatch.HwSpec, ``X86.RealDispatch.CoreSteps,
+    [``X86.RealDispatch.HwSpec,
      ``Kvm.TrustBase.kvm_proxy_preserves_ring3_inv,
      ``X86.UnifiedCpuIsolation.UnifiedRing3Inv,
      ``ArchAbi.Invariant.ValidState,

@@ -76,14 +76,13 @@ def kvm_proxy_preserves_ring3_inv (M : X86HwModel) : Prop :=
 @[retroos_conditional]
 theorem kvm_ring3_isolation_full_run (M : X86HwModel)
     (spec : HwSpec M kvmKernelFrames kvmVectorBase kvmKernelCs kvmUserIntSel)
-    (core : CoreSteps M)
     (handler : kvm_proxy_preserves_ring3_inv M)
     (instrs : List UnifiedCpuInstr) :
     ∃ cpu', fullSystemTrace (realX86Ring0Dispatch M) kvmBootedCpu instrs = some cpu' ∧
       UnifiedRing3Inv cpu' kvmKernelFrames kvmVectorBase kvmKernelCs kvmUserIntSel := by
   have ⟨cpu', htr, hinv', _, _⟩ := fullSystemTrace_preserves_inv (realX86Ring0Dispatch M)
     kvmKernelFrames kvmVectorBase kvmKernelCs kvmUserIntSel
-    (realX86Ring0Dispatch_satisfies_ax3a M kvmKernelFrames kvmVectorBase kvmKernelCs kvmUserIntSel spec core)
+    (realX86Ring0Dispatch_satisfies_ax3a M kvmKernelFrames kvmVectorBase kvmKernelCs kvmUserIntSel spec)
     handler
     kvmBootedCpu kvm_boot_establishes_resumeSafe.1
     kvm_boot_establishes_resumeSafe.2.1 kvm_boot_establishes_resumeSafe.2.2 instrs

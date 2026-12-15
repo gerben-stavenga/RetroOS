@@ -237,7 +237,9 @@ fn reflect_softint_via_landing_cs<H: Hardware, E: paging::Entry>(
     vector: u8,
     advance_ip: bool,
 ) -> Outcome {
-    if state.user_trap_config.softint_base.is_none() {
+    // VM86 SS is a segment number. The protected-mode landing stub needs
+    // a descriptor-backed stack, so use the exception stack for VM86.
+    if regs.is_vm86() || state.user_trap_config.softint_base.is_none() {
         return reflect_or_escalate_exception(hw, state, entries, regs, 13, regs.err_code as u32, 0);
     }
     let ss = regs.frame.ss as u16;
