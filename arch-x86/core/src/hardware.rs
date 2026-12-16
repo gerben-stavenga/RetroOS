@@ -44,7 +44,7 @@ use arch_abi::Regs;
 
 /// Access to the current CPU's page windows and shared kernel root.
 /// The native implementation is private to the entry and boot boundary.
-pub trait PageHardware: arch_abi::backend::SupplyMemOps {
+pub trait PageHardware: arch_abi::backend::SupplyMemOps + arch_abi::backend::FrameRefs {
     type Guard;
     fn lock(&self) -> Self::Guard;
     fn generation(&self) -> u32;

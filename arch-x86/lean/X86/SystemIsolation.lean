@@ -3,6 +3,7 @@ import X86.Ring0Trap
 import X86.PagingIsolation
 import X86.SupplyRefinement
 import X86.HardwareBridge
+import X86.SelfMap
 
 /-!
   RetroOS `arch-x86` Shared System-Isolation Framework (Zero Custom Axioms)
@@ -28,6 +29,7 @@ open SupplyRefinement
 open ArchAbi.Machine
 open Ring0Trap
 open PagingIsolation
+open X86.SelfMap (SelfMapped selfMapped_ring3 selfMapped_effects selfMapped_guestExit)
 
 /-- Body of Axiom 1: the ring-3 isolation invariant holds. -/
 abbrev Ax1Body (cpu : UnifiedCpuState) (kf : BitVec 64 → Prop)
@@ -48,42 +50,47 @@ inductive DispatchFailure where
 inductive Ring0Outcome where
   | failed (why : DispatchFailure)
   | resume (effs : List Ring0Effect) (cs exitFlags : Aeneas.Std.U64)
-  | viaPaging (effs : List PagingEffect) (cs exitFlags : Aeneas.Std.U64)
+  /-- Ring 0 changed memory (paging, COW, user stores) to the state `cpu'`
+      and resumes ring 3 from it. -/
+  | viaPaging (cpu' : UnifiedCpuState) (cs exitFlags : Aeneas.Std.U64)
   | viaKernel (cpu' : UnifiedCpuState)
 
-/-- The safety the full run needs at every resume: the invariant and the
-    kernel's `#GP`/`#PF` gates. -/
+/-- The safety the full run needs at every resume: the invariant, the
+    kernel's `#GP`/`#PF` gates, and the arch's own page-table self-map for
+    the entry format the kernel was built with (`pae`). -/
 abbrev ResumeSafe (cpu : UnifiedCpuState) (kf : BitVec 64 → Prop) (vb : BitVec 32)
-    (kcs uis : BitVec 16) : Prop :=
+    (kcs uis : BitVec 16) (pae : Bool) : Prop :=
   UnifiedRing3Inv cpu kf vb kcs uis ∧
   (∀ g, cpu.idt[13]? = some g → gateSelector g ≠ uis) ∧
-  (∀ g, cpu.idt[14]? = some g → gateSelector g ≠ uis)
+  (∀ g, cpu.idt[14]? = some g → gateSelector g ≠ uis) ∧
+  SelfMapped pae cpu
 
-/-- Body of Axiom 3a: ring 0's own resumes (`.resume`) and paging paths
-    (`.viaPaging`) have the proved shapes — every store / PTE write / zeroed-table
-    install obeys its side condition, and `guest_exit_core` admits the frame. -/
-abbrev Ax3aBody (kf : BitVec 64 → Prop) (vb : BitVec 32) (kcs uis : BitVec 16)
+/-- Body of Axiom 3a: ring 0's own resumes (`.resume`) obey each effect's side
+    condition; its paging paths (`.viaPaging`) end in a state that still
+    satisfies the ring-3 invariant with the same IDT; and `guest_exit_core`
+    admits the frame. -/
+abbrev Ax3aBody (kf : BitVec 64 → Prop) (vb : BitVec 32) (kcs uis : BitVec 16) (pae : Bool)
     (dispatch : UnifiedCpuState → Nat → Ring0Outcome) : Prop :=
-  (∀ cpu vec why, ResumeSafe cpu kf vb kcs uis → dispatch cpu vec ≠ .failed why) ∧
+  (∀ cpu vec why, ResumeSafe cpu kf vb kcs uis pae → dispatch cpu vec ≠ .failed why) ∧
   (∀ (cpu : UnifiedCpuState) (vec : Nat) effs cs rf',
-    ResumeSafe cpu kf vb kcs uis →
+    ResumeSafe cpu kf vb kcs uis pae →
     dispatch cpu vec = .resume effs cs rf' →
     EffectsAllowed cpu effs ∧
     ∃ rflags hv, arch_x86_core.descriptors.guest_exit_core cs rflags hv = Aeneas.Std.Result.ok (some rf')) ∧
-  (∀ (cpu : UnifiedCpuState) (vec : Nat) effs cs rf',
-    ResumeSafe cpu kf vb kcs uis →
-    dispatch cpu vec = .viaPaging effs cs rf' →
-    PagingEffectsAllowed kf cpu effs ∧
+  (∀ (cpu : UnifiedCpuState) (vec : Nat) cpu' cs rf',
+    ResumeSafe cpu kf vb kcs uis pae →
+    dispatch cpu vec = .viaPaging cpu' cs rf' →
+    UnifiedRing3Inv cpu' kf vb kcs uis ∧ cpu'.idt = cpu.idt ∧ SelfMapped pae cpu' ∧
     ∃ rflags hv, arch_x86_core.descriptors.guest_exit_core cs rflags hv = Aeneas.Std.Result.ok (some rf'))
 
 /-- Body of Axiom 3b: backend ring-1 handler paths preserve the invariant and
     the `#GP`/`#PF` gates. -/
-abbrev Ax3bBody (kf : BitVec 64 → Prop) (vb : BitVec 32) (kcs uis : BitVec 16)
+abbrev Ax3bBody (kf : BitVec 64 → Prop) (vb : BitVec 32) (kcs uis : BitVec 16) (pae : Bool)
     (dispatch : UnifiedCpuState → Nat → Ring0Outcome) : Prop :=
   ∀ (cpu : UnifiedCpuState) (vec : Nat) cpu',
-    ResumeSafe cpu kf vb kcs uis →
+    ResumeSafe cpu kf vb kcs uis pae →
     dispatch cpu vec = .viaKernel cpu' →
-    ResumeSafe cpu' kf vb kcs uis
+    ResumeSafe cpu' kf vb kcs uis pae
 
 /-- Body of Axiom 4: frame-supply coupling. -/
 abbrev Ax4Body (st : CoupledSystemState Bool Unit Unit Nat) : Prop :=
@@ -106,7 +113,7 @@ noncomputable def ring0HandleAndResume
     (cpu : UnifiedCpuState) (vec : Nat) : Option UnifiedCpuState :=
   match dispatch cpu vec with
   | .resume effs cs rf' => some <| guestExit (applyEffects cpu effs) (cs.bv.setWidth 16) rf'.bv
-  | .viaPaging effs cs rf' => some <| guestExit (applyPagingEffects cpu effs) (cs.bv.setWidth 16) rf'.bv
+  | .viaPaging cpu' cs rf' => some <| guestExit cpu' (cs.bv.setWidth 16) rf'.bv
   | .viaKernel cpu' => some cpu'
   | .failed _ => none
 
@@ -114,26 +121,28 @@ noncomputable def ring0HandleAndResume
     `.viaPaging` by `PagingIsolation`, and `.viaKernel` by `h3b`. -/
 theorem ring0_handler_preserves_ring3_inv
     (dispatch : UnifiedCpuState → Nat → Ring0Outcome)
-    (kf : BitVec 64 → Prop) (vb : BitVec 32) (kcs uis : BitVec 16)
-    (h3a : Ax3aBody kf vb kcs uis dispatch)
-    (h3b : Ax3bBody kf vb kcs uis dispatch)
+    (kf : BitVec 64 → Prop) (vb : BitVec 32) (kcs uis : BitVec 16) (pae : Bool)
+    (h3a : Ax3aBody kf vb kcs uis pae dispatch)
+    (h3b : Ax3bBody kf vb kcs uis pae dispatch)
     (cpu : UnifiedCpuState) (vec : Nat)
-    (hsafe : ResumeSafe cpu kf vb kcs uis) :
-    ∃ out, ring0HandleAndResume dispatch cpu vec = some out ∧ ResumeSafe out kf vb kcs uis := by
+    (hsafe : ResumeSafe cpu kf vb kcs uis pae) :
+    ∃ out, ring0HandleAndResume dispatch cpu vec = some out ∧ ResumeSafe out kf vb kcs uis pae := by
   unfold ring0HandleAndResume
   cases hd : dispatch cpu vec with
   | resume effs cs rf' =>
     obtain ⟨hallowed, rflags, hv, hexit⟩ := h3a.2.1 cpu vec effs cs rf' hsafe hd
     have h := ring0_resume_preserves_inv cpu kf vb kcs uis hsafe.1 effs hallowed cs rflags hv rf' hexit
-    refine ⟨_, rfl, h.1, ?_, ?_⟩
+    refine ⟨_, rfl, h.1, ?_, ?_, ?_⟩
     · rw [h.2]; exact hsafe.2.1
-    · rw [h.2]; exact hsafe.2.2
-  | viaPaging effs cs rf' =>
-    obtain ⟨hallowed, rflags, hv, hexit⟩ := h3a.2.2 cpu vec effs cs rf' hsafe hd
-    have h := ring0_paging_preserves_inv cpu kf vb kcs uis hsafe.1 effs hallowed cs rflags hv rf' hexit
-    refine ⟨_, rfl, h.1, ?_, ?_⟩
+    · rw [h.2]; exact hsafe.2.2.1
+    · exact selfMapped_guestExit _ _
+        (selfMapped_effects kf vb kcs uis effs cpu hsafe.1 hallowed hsafe.2.2.2)
+  | viaPaging mid cs rf' =>
+    obtain ⟨hm, hidt, hsm, rflags, hv, hexit⟩ := h3a.2.2 cpu vec mid cs rf' hsafe hd
+    have h := ring0_exit_preserves_inv cpu mid kf vb kcs uis hm hidt cs rflags hv rf' hexit
+    refine ⟨_, rfl, h.1, ?_, ?_, selfMapped_guestExit _ _ hsm⟩
     · rw [h.2]; exact hsafe.2.1
-    · rw [h.2]; exact hsafe.2.2
+    · rw [h.2]; exact hsafe.2.2.1
   | viaKernel cpu' =>
     exact ⟨_, rfl, h3b cpu vec cpu' hsafe hd⟩
   | failed why => exact (h3a.1 cpu vec why hsafe hd).elim
@@ -162,20 +171,22 @@ noncomputable def fullSystemTrace
     and `Ax3bBody`, starting from any `ResumeSafe` CPU state, Ring 3 never escapes. -/
 theorem fullSystemTrace_preserves_inv
     (dispatch : UnifiedCpuState → Nat → Ring0Outcome)
-    (kf : BitVec 64 → Prop) (vb : BitVec 32) (kcs uis : BitVec 16)
-    (h3a : Ax3aBody kf vb kcs uis dispatch)
-    (h3b : Ax3bBody kf vb kcs uis dispatch)
+    (kf : BitVec 64 → Prop) (vb : BitVec 32) (kcs uis : BitVec 16) (pae : Bool)
+    (h3a : Ax3aBody kf vb kcs uis pae dispatch)
+    (h3b : Ax3bBody kf vb kcs uis pae dispatch)
     (cpu : UnifiedCpuState)
     (hinv : UnifiedRing3Inv cpu kf vb kcs uis)
     (hgp : ∀ g, cpu.idt[13]? = some g → gateSelector g ≠ uis)
     (hpf : ∀ g, cpu.idt[14]? = some g → gateSelector g ≠ uis)
+    (hsm : SelfMapped pae cpu)
     (instrs : List UnifiedCpuInstr) :
     ∃ cpu', fullSystemTrace dispatch cpu instrs = some cpu' ∧
       UnifiedRing3Inv cpu' kf vb kcs uis ∧
       (∀ g, cpu'.idt[13]? = some g → gateSelector g ≠ uis) ∧
-      (∀ g, cpu'.idt[14]? = some g → gateSelector g ≠ uis) := by
+      (∀ g, cpu'.idt[14]? = some g → gateSelector g ≠ uis) ∧
+      SelfMapped pae cpu' := by
   induction instrs generalizing cpu with
-  | nil => exact ⟨cpu, rfl, hinv, hgp, hpf⟩
+  | nil => exact ⟨cpu, rfl, hinv, hgp, hpf, hsm⟩
   | cons instr rest ih =>
     have h1 := unified_ring3_step_safe cpu kf vb kcs uis hinv hgp hpf instr
     simp only [fullSystemTrace, fullSystemStep]
@@ -188,12 +199,12 @@ theorem fullSystemTrace_preserves_inv
         rw [hidt1]; exact hgp
       have hpf1 : ∀ g, cpu1.idt[14]? = some g → gateSelector g ≠ uis := by
         rw [hidt1]; exact hpf
-      exact ih cpu1 hinv1 hgp1 hpf1
+      exact ih cpu1 hinv1 hgp1 hpf1 (selfMapped_ring3 cpu kf vb kcs uis hinv hgp hpf instr hs hsm)
     | trapRing0 vec sel off =>
-      have ⟨out, hout, hinv1, hgp1, hpf1⟩ :=
-        ring0_handler_preserves_ring3_inv dispatch kf vb kcs uis h3a h3b cpu vec ⟨hinv, hgp, hpf⟩
+      have ⟨out, hout, hinv1, hgp1, hpf1, hsm1⟩ :=
+        ring0_handler_preserves_ring3_inv dispatch kf vb kcs uis pae h3a h3b cpu vec ⟨hinv, hgp, hpf, hsm⟩
       dsimp only
       rw [hout]
-      exact ih out hinv1 hgp1 hpf1
+      exact ih out hinv1 hgp1 hpf1 hsm1
 
 end X86.SystemIsolation

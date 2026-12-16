@@ -2,6 +2,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod boot_paging;
 pub mod call;
 pub mod core_state;
 pub mod cpu;

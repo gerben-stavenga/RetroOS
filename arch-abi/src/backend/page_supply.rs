@@ -35,16 +35,17 @@ impl PageReserve {
 
 /// Owner-core-only exchange state. Kernel supplies owned pages; arch consumes
 /// them without allocating. Retired pages remain owned until returned to kernel.
+/// Plain per-CPU data: the shared frame reference counts are not part of it,
+/// they are reached through [`FrameRefs`] on the hardware handle.
 pub struct PageSupply {
     pub core: SupplyCore,
-    pub ownership: FrameOwnership,
 }
 impl PageSupply {
     pub fn status(&self) -> SupplyStatus {
         SupplyStatus { needed: SUPPLY_CAPACITY - self.core.reserve.len(), returned: self.core.returned_count }
     }
     pub const fn new() -> Self {
-        Self { core: SupplyCore::new(), ownership: FrameOwnership::EMPTY }
+        Self { core: SupplyCore::new() }
     }
     pub fn take(&mut self) -> Option<OwnedPage> {
         self.core.reserve.pop().map(|num| unsafe { OwnedPage::from_number(num) })
@@ -56,42 +57,53 @@ impl PageSupply {
     pub fn take_page(&mut self, input: &mut PageInput) -> Option<u64> {
         take_page_core(&mut self.core, &mut input.0)
     }
-    pub fn release_page<O: SupplyMemOps>(&mut self, page: u64, ops: &mut O) {
-        let unique = self.ownership.release_unless_unique(page);
+    /// Recycle `page` after [`FrameRefs::release_unless_unique`] reported it
+    /// `unique` (this CPU held the last reference).
+    pub fn release_page<O: SupplyMemOps>(&mut self, page: u64, unique: bool, ops: &mut O) {
         release_page_core(&mut self.core, page, unique, ops);
     }
-    /// Decrement refcount on `page`; if it was the last owner, push `page` onto
-    /// the retired freelist and return `Some(prev_head)` for the caller to write
-    /// as the intrusive link into `page`.
-    pub fn release_page_link(&mut self, page: u64) -> Option<u64> {
-        if !self.ownership.release_unless_unique(page) {
-            return None;
-        }
+    /// Push a uniquely owned `page` onto the retired freelist and return the
+    /// previous head for the caller to write as the intrusive link into `page`.
+    pub fn retire(&mut self, page: u64) -> u64 {
         let prev = self.core.returned_head;
         self.core.returned_head = page;
         self.core.returned_count = self.core.returned_count.wrapping_add(1);
-        Some(prev)
+        prev
     }
+}
+
+/// The shared per-frame reference counts ([`FrameOwnership`]). They are
+/// resident memory every CPU updates atomically, so cores reach them through
+/// the hardware handle like any other shared memory, never as per-CPU state.
+pub trait FrameRefs {
+    fn references(&self, frame: u64) -> u32;
+    fn retain(&mut self, frame: u64) -> bool;
+    /// Drop one shared reference; `true` iff this was the last one (count stays 1,
+    /// the caller now owns the frame and must retire it).
+    fn release_unless_unique(&mut self, frame: u64) -> bool;
+}
+
+impl FrameRefs for FrameOwnership {
+    #[inline] fn references(&self, frame: u64) -> u32 { FrameOwnership::references(self, frame) }
+    #[inline] fn retain(&mut self, frame: u64) -> bool { FrameOwnership::retain(self, frame) }
+    #[inline] fn release_unless_unique(&mut self, frame: u64) -> bool { FrameOwnership::release_unless_unique(self, frame) }
 }
 
 /// Safe abstract per-core page supply & refcount interface for pure `arch-x86`
 /// cores (`paging`, `pf`, `mapping_core`). Implemented directly by [`PageSupply`].
+/// Reference counts are not here: see [`FrameRefs`].
 pub trait PageSupplyOps {
-    fn references(&self, frame: u64) -> u32;
-    fn retain(&mut self, frame: u64) -> bool;
     fn page_available(&self, input: &PageInput) -> bool;
     fn take_page(&mut self, input: &mut PageInput) -> Option<u64>;
-    fn release_page_link(&mut self, frame: u64) -> Option<u64>;
+    fn retire(&mut self, frame: u64) -> u64;
     fn fault_enter(&mut self);
     fn fault_exit(&mut self);
 }
 
 impl PageSupplyOps for PageSupply {
-    #[inline] fn references(&self, frame: u64) -> u32 { self.ownership.references(frame) }
-    #[inline] fn retain(&mut self, frame: u64) -> bool { self.ownership.retain(frame) }
     #[inline] fn page_available(&self, input: &PageInput) -> bool { PageSupply::page_available(self, input) }
     #[inline] fn take_page(&mut self, input: &mut PageInput) -> Option<u64> { PageSupply::take_page(self, input) }
-    #[inline] fn release_page_link(&mut self, frame: u64) -> Option<u64> { PageSupply::release_page_link(self, frame) }
+    #[inline] fn retire(&mut self, frame: u64) -> u64 { PageSupply::retire(self, frame) }
     #[inline] fn fault_enter(&mut self) { self.core.fault_enter(); }
     #[inline] fn fault_exit(&mut self) { self.core.fault_exit(); }
 }

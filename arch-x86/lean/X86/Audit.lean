@@ -10,10 +10,12 @@ import X86.ModeAlignment
 import X86.TrapGlue
 import X86.AbiInstance
 import X86.SupplyRefinement
+import X86.BootPaging
 import X86.BootProofs
 import X86.X86MappingProofs
 import X86.CoreProofs
 import X86.RealDispatch
+import X86.ContractChecks
 import X86.TrustBase
 
 /-!
@@ -21,9 +23,8 @@ import X86.TrustBase
   ==========================================================
 
   `arch-x86` is shared between bare metal (`arch-metal`) and hosted KVM
-  (`arch-interp`). Every `@[retroos_headline]` theorem, zero-axiom proof, and
-  full-core dispatch proof in `X86` goes through `ArchAbi.AuditLib.checkAxioms`
-  with an explicit allowlist.
+  (`arch-interp`). Headlines use only base axioms. The additional dispatch checks
+  enumerate opaque declarations from the extraction.
 
   **Known trust extension (`bv_decide`)**: proofs using `bv_decide` introduce
   `._native.bv_decide.*` axioms backed by `Lean.ofReduceBool` (trusting the
@@ -36,13 +37,6 @@ open Lean ArchAbi.AuditLib
 
 namespace X86.Audit
 
-private def editBackend : List Name :=
-  [``X86.TrustBase.X86EditBackend,
-   ``X86.TrustBase.X86EditBackend.inst,
-   ``X86.TrustBase.X86EditBackend.toModel,
-   ``X86.TrustBase.X86EditBackend.freshFrame,
-   ``X86.TrustBase.x86_edit_range_conforms]
-
 /-- Opaque Aeneas external-crate function/type declarations transitively
     referenced in the body of `arch_x86_core.dispatch.dispatch` (not `Prop`
     behavioral axioms). Explicitly audited so any new opaque symbol in
@@ -50,13 +44,7 @@ private def editBackend : List Name :=
 def dispatchOpaqueDecls : List Name :=
   [``arch_x86_core.mapping.edit_mappings,
    ``arch_x86_core.mapping.rearrange_mappings,
-   ``arch_x86_core.arch_abi.page_supply.FrameOwnership,
-   ``arch_x86_core.core.mem.take,
-   ``arch_x86_core.arch_abi.backend.page_supply_core.supply_pages_core,
-   ``arch_x86_core.arch_abi.page_supply.FrameOwnership.references,
-   ``arch_x86_core.arch_abi.page_supply.FrameOwnership.retain,
-   ``arch_x86_core.arch_abi.backend.page_supply.PageSupply.Insts.Arch_abiBackendPage_supplyPageSupplyOps.release_page_link,
-   ``arch_x86_core.arch_abi.backend.page_supply.PageSupply.Insts.Arch_abiBackendPage_supplyPageSupplyOps.take_page]
+   ``arch_x86_core.core.mem.take]
 
 def transitionOpaqueDecls : List Name :=
   [``arch_x86_core.core.mem.size_of] ++ dispatchOpaqueDecls
@@ -64,38 +52,26 @@ def transitionOpaqueDecls : List Name :=
 def config : Config where
   scanModules := [`X86.TrustBase, `X86.KernelHalf, `X86.TrapClassify, `X86.Ring0Trap]
   conditional :=
-    [{ decl := ``X86.TrustBase.x86_rearrange_alias_memmove_safe,
+    [{ decl := ``X86.TrustBase.x86_edit_range_reserve_zero,
+       requires := [``ArchAbi.MappingProofs.EditConformsBody, ``X86.TrustBase.ValidAliasRange,
+         ``X86.TrustBase.Vacancy] },
+     { decl := ``X86.TrustBase.x86_rearrange_alias_memmove_safe,
        requires := [``X86.TrustBase.CowAliasRefines, ``X86.TrustBase.ValidAliasRange,
          ``X86.TrustBase.ValidAliasRange] }]
   headlines :=
-    [{ decl := ``X86.TrustBase.x86_edit_range_reserve_zero,
-       axioms := editBackend },
-     { decl := ``X86.KernelHalf.kernel_half_isolated_e32 },
-     { decl := ``X86.KernelHalf.kernel_half_isolated_e64 },
-     { decl := ``X86.KernelHalf.ring1_window_spec },
-     { decl := ``X86.TrapClassify.route_guest_trap_spec },
-     { decl := ``X86.Ring0Trap.guest_exit_core_spec }]
-  witnesses := [``X86.TrustBase.mapping_models_inhabited, ``X86.RealDispatch.modelStore_inhabited]
-  deniedInHypotheses :=
-    [``X86.RealDispatch.HwSpec,
-     ``X86.TrustBase.CowAliasRefines,
-     ``X86.UnifiedCpuIsolation.UnifiedRing3Inv,
-     ``X86.Ring3Isolation.RetroosRing3Inv,
-     ``X86.HardwareBridge.CpuMetalCoupling,
-     ``X86.HardwareBridge.CpuMetalCowCoupling,
-     ``X86.HardwareBridge.LowTreeCoupling,
-     ``X86.HardwareBridge.HighTreeCoupling,
-     ``X86.HardwareBridge.Long4LeafPathWF,
-     ``X86.SupplyRefinement.SupplyMetalCoupling,
-     ``X86.MetalMachine.MetalInv,
-     ``ArchAbi.Invariant.ValidState,
-     ``ArchAbi.MappingProofs.EditConformsBody,
-     ``ArchAbi.MappingProofs.RearrangeConformsBody]
+    [``X86.KernelHalf.kernel_half_isolated_e32,
+     ``X86.KernelHalf.kernel_half_isolated_e64,
+     ``X86.KernelHalf.ring1_window_spec,
+     ``X86.TrapClassify.route_guest_trap_spec,
+     ``X86.Ring0Trap.guest_exit_core_spec]
+  witnesses := [``X86.RealDispatch.boot_coupled_inhabited,
+    ``X86.TrustBase.mapping_models_inhabited, ``X86.RealDispatch.modelStore_inhabited]
 
 run_meta runAudit config
 
 run_meta do
-  let checks := [``X86.RealDispatch.vm86_mode,
+  let checks := [``X86.RealDispatch.take_reserve, ``X86.RealDispatch.take_available,
+    ``X86.RealDispatch.vm86_mode,
     ``ArchAbi.Refinement.machine_refines_caller_isolation,
     ``X86.MetalMachine.metalAlpha_ignores_caller_memory,
     ``X86.MetalMachine.metalMachineRefinement,
@@ -155,9 +131,19 @@ run_meta do
     ``X86.CoreProofs.mapping_direct_page_rejects_kernel_half,
     ``X86.CoreProofs.mapping_direct_page_sound,
     ``X86.RealDispatch.direct_page_cpl0_write_safe,
-    ``X86.RealDispatch.Replay.sound,
-    ``X86.RealDispatch.empty_trace_preserves_slots,
-    ``X86.RealDispatch.dropEffects_rejected,
+    ``X86.RealDispatch.Steps.sound,
+    ``X86.RealDispatch.EffectStep.sound,
+    ``X86.PagingIsolation.ring0_exit_preserves_inv,
+    ``X86.SelfMap.translate_legacy_agrees,
+    ``X86.SelfMap.translate_pae_agrees,
+    ``X86.SelfMap.translate_compat_agrees,
+    ``X86.RealDispatch.coupled_matches,
+    ``X86.BootPaging.build_legacy_tables_root,
+    ``X86.BootPaging.build_pae_tables_root,
+    ``X86.BootPaging.legacy_boot_selfMapped,
+    ``X86.BootPaging.pae_boot_selfMapped,
+    ``X86.BootPaging.compat_boot_selfMapped,
+    ``X86.BootPaging.bootTables_selfMapped,
     ``X86.RealDispatch.failed_walk_rejected,
     ``X86.RealDispatch.modelStore_faithful]
   for decl in checks do
@@ -185,7 +171,8 @@ run_meta do
     ``X86.CoreProofs.write_user_bytes_slow_step_requires_resolve,
     ``X86.CoreProofs.store_user_vcpu_in_sound,
     ``X86.RealDispatch.write_user_bytes_modelHw_fast_path_log_safe]
-  let transitionChecks := [``X86.RealDispatch.vm86_softint,
+  let transitionChecks := [``X86.RealDispatch.fault_counter_has_room,
+    ``X86.RealDispatch.bad_parent_rejected, ``X86.RealDispatch.vm86_softint,
     ``X86.RealDispatch.prepare_low_write_ok, ``X86.RealDispatch.make_low_writable_ok,
       ``X86.RealDispatch.resolve_user_page_in_ok, ``X86.RealDispatch.write_fault_context_ok,
       ``X86.RealDispatch.trapStep, ``X86.RealDispatch.guest_dispatch, ``X86.RealDispatch.transition]
@@ -194,11 +181,41 @@ run_meta do
   checkAxioms
     { decl := ``X86.RealDispatch.realX86Ring0Dispatch_satisfies_ax3a,
       axioms := transitionOpaqueDecls }
-  checkAxioms
-    { decl := ``X86.RealDispatch.hwSpec_dropEffects_rejected,
-      axioms := transitionOpaqueDecls }
   for decl in dispatchChecks do
     checkAxioms { decl := decl, axioms := dispatchOpaqueDecls }
+  -- Litmus: the headline must consume the safety lemmas of the core checks,
+  -- or deleting a check (e.g. the `USER` test in `direct_page`) would not
+  -- break it. Reachability over the proof term's constants.
+  let env ← getEnv
+  let reaches := fun (src tgt : Name) => Id.run do
+    let mut seen : NameSet := {}
+    let mut todo := #[src]
+    let mut fuel := 1000000
+    while h : todo.size > 0 do
+      if fuel = 0 then return false
+      fuel := fuel - 1
+      let n := todo.back
+      todo := todo.pop
+      if n == tgt then return true
+      if seen.contains n then continue
+      seen := seen.insert n
+      if let some ci := env.find? n then
+        for c in ci.getUsedConstantsAsSet do
+          unless seen.contains c do todo := todo.push c
+    return false
+  for tgt in [``X86.CoreProofs.mapping_direct_page_sound] do
+    unless reaches ``X86.RealDispatch.realX86Ring0Dispatch_satisfies_ax3a tgt do
+      throwError m!"litmus: realX86Ring0Dispatch_satisfies_ax3a does not depend on {tgt}"
+  -- Open core obligations: claims about extracted Rust that are assumed, not
+  -- proved. Pinned so adding one is a visible diff; discharging one means
+  -- deleting the field and its entry here.
+  let expectedCoreSteps : List Name :=
+    [`highAlias, `refreshMappings, `toggleMode, `loadUserVcpu, `storeUserVcpu,
+     `writeUserBytes, `writeFaultContext, `highFault, `lowFault]
+  let coreSteps := getStructureFields env ``X86.RealDispatch.CoreSteps
+  unless coreSteps.toList == expectedCoreSteps do
+    throwError m!"CoreSteps changed: {coreSteps.toList}; update expectedCoreSteps in Audit.lean"
+  logInfo m!"open CoreSteps obligations ({coreSteps.size}): {coreSteps.toList}"
   logInfo m!"X86 model audit passed: {checks.length} zero-axiom checks + {dispatchChecks.length} full-core dispatch checks + {transitionChecks.length} guest transition checks"
 
 end X86.Audit

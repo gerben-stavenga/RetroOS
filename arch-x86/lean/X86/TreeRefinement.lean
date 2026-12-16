@@ -88,55 +88,58 @@ structure PhysState (V : Type) where
   refCount : BitVec 64 → Nat
   nextFree : BitVec 64
 
-/-- Concrete `PageSupplyOps` incrementing `refCount` on each shared frame. -/
-def refShareOps : arch_abi.backend.page_supply.PageSupplyOps (BitVec 64 → Nat) :=
-  { stubPageSupplyOps with
-    retain := fun rc phys =>
-      ok (true, fun f => rc f + (if f = phys.bv then 1 else 0)) }
+/-- `FrameRefs` incrementing `refCount` on each shared frame (the counts are
+    hardware-side state, so fork's retains act on the `PagingOps` state). -/
+def refShareOps {E : Type _} [HasEntry E] : PagingOps (BitVec 64 → Nat) E :=
+  { stubPagingOps HasEntry.entryInst with
+    arch_abibackendpage_supplyFrameRefsInst := { stubFrameRefs with
+      retain := fun rc phys => ok (true, fun f => rc f + (if f = phys.bv then 1 else 0)) } }
 
-/-- Concrete `PageSupplyOps` backed by `PhysState V`. -/
-def physCowOps (V : Type) : arch_abi.backend.page_supply.PageSupplyOps (PhysState V) :=
+/-- The per-CPU supply as a fresh-frame cursor: `take_page` hands out the frame
+    at the cursor (it already carries the supply's reference). -/
+def physCowOps : arch_abi.backend.page_supply.PageSupplyOps (BitVec 64) :=
   { stubPageSupplyOps with
-    references := fun s phys =>
-      ok ⟨BitVec.ofNat 32 (min (s.refCount phys.bv) 4294967295)⟩
-    take_page := fun s input =>
-      let nf := s.nextFree
-      let s' : PhysState V := {
-        ram      := s.ram
-        refCount := fun f => if f = nf then 1 else s.refCount f
-        nextFree := nf + 1#64
-      }
-      ok (some ⟨nf⟩, s', input)
-    release_page_link := fun s phys =>
-      ok (none, { s with refCount := fun f => if f = phys.bv then s.refCount f - 1 else s.refCount f }) }
+    take_page := fun nf input => ok (some ⟨nf⟩, nf + 1#64, input) }
 
-/-- Concrete `PageSupplyOps` counting cumulative releases per physical frame. -/
-def relCountOps : arch_abi.backend.page_supply.PageSupplyOps (BitVec 64 → Nat) :=
-  { stubPageSupplyOps with
-    release_page_link := fun rel phys =>
-      ok (none, fun f => rel f + (if f = phys.bv then 1 else 0)) }
+/-- `PagingOps` counting cumulative releases per physical frame (never the last
+    owner, so nothing is retired); `publish_kernel_root` is a no-op. -/
+def relCountOps {E : Type _} [HasEntry E] : PagingOps (BitVec 64 → Nat) E :=
+  { stubPagingOps HasEntry.entryInst with
+    arch_abibackendpage_supplyFrameRefsInst := { stubFrameRefs with
+      release_unless_unique := fun rel phys => ok (false, fun f => rel f + (if f = phys.bv then 1 else 0)) }
+    publish_kernel_root := fun hw _ _ => ok hw }
 
-/-- Minimal `PagingOps` whose `publish_kernel_root` is a no-op (for `free_leaf_table`). -/
+/-- Teardown never takes or retires a page, so its supply is trivial. -/
+def unitSupplyOps : arch_abi.backend.page_supply.PageSupplyOps Unit := stubPageSupplyOps
+
+/-- Minimal `PagingOps` whose `publish_kernel_root` is a no-op. -/
 def noopPagingOps {E : Type _} [HasEntry E] : PagingOps Unit E :=
   { stubPagingOps HasEntry.entryInst with
     publish_kernel_root := fun hw _ _ => ok hw }
 
-/-- Hardware state tracking abstract `V`-valued physical RAM across `copy_phys_page_low`. -/
+/-- Hardware state tracking abstract `V`-valued physical RAM across `copy_phys_page_low`,
+    plus the resident frame reference counts. -/
 structure CowRamHw (V : Type) where
   ram        : BitVec 64 → V
   pendingSrc : Option (BitVec 64)
+  refCount   : BitVec 64 → Nat
 
-/-- `PagingOps` realizing `copy_phys_page_low` on abstract `V`-valued `ram`. -/
+/-- `PagingOps` realizing `copy_phys_page_low` on abstract `V`-valued `ram`, with
+    saturating `references` and a release that is never the last owner. -/
 def cowRamPagingOps {E : Type _} [HasEntry E] (V : Type) : PagingOps (CowRamHw V) E :=
   { stubPagingOps HasEntry.entryInst with
+    arch_abibackendpage_supplyFrameRefsInst := { stubFrameRefs with
+      references := fun hw phys => ok ⟨BitVec.ofNat 32 (min (hw.refCount phys.bv) 4294967295)⟩
+      release_unless_unique := fun hw phys =>
+        ok (false, { hw with refCount := fun f => if f = phys.bv then hw.refCount f - 1 else hw.refCount f }) }
     publish_kernel_root := fun hw _ _ => ok hw
     temp_swap_in := fun hw entries frame =>
       let hw' :=
         match hw.pendingSrc with
         | none => { hw with pendingSrc := some frame.bv }
         | some src =>
-          { ram := fun f => if f = frame.bv then hw.ram src else hw.ram f
-            pendingSrc := none }
+          { hw with ram := fun f => if f = frame.bv then hw.ram src else hw.ram f
+                    pendingSrc := none }
       ok ((0#u64, Array.repeat 4096#usize 0#u8), fun _ => hw', entries) }
 
 /-- Empty `PageInput` batch for `cow_leaf`. -/
@@ -195,7 +198,7 @@ structure PagingFormat where
   vpage_iff : ∀ va va' : BitVec 32,
     vpageOf va' = vpageOf va ↔ ∀ l, levelIdx l va' = levelIdx l va
   /-- Real Aeneas-translated Rust `share_and_copy_from_phys_low_loop`. -/
-  shareAndCopy : {S : Type} → arch_abi.backend.page_supply.PageSupplyOps S →
+  shareAndCopy : {S : Type} → PagingOps S Entry →
     Slice Entry → Slice Entry → S → Result (Slice Entry × Slice Entry × S)
   shareAndCopy_spec : ∀ (src dst : Slice Entry) (rc : BitVec 64 → Nat),
     src.length ≤ maxTableSize →
@@ -208,12 +211,12 @@ structure PagingFormat where
         owns src'.val[k]! = owns src.val[k]! ∧
         (owns src.val[k]! = true → frame src'.val[k]! = frame src.val[k]!)) ⦄
   /-- Real Aeneas-translated Rust `cow_leaf`. -/
-  cowLeaf : {V : Type} → arch_abi.backend.page_supply.PageSupplyOps (PhysState V) →
+  cowLeaf : {V : Type} → arch_abi.backend.page_supply.PageSupplyOps (BitVec 64) →
     Entry → PhysState V → Result (Entry × PhysState V)
   cowLeaf_spec : ∀ {V : Type} (slot : Entry) (phys0 : PhysState V),
     owns slot = true →
     phys0.nextFree < frameBound →
-    cowLeaf (physCowOps V) slot phys0 ⦃ (slot', phys1) =>
+    cowLeaf physCowOps slot phys0 ⦃ (slot', phys1) =>
       owns slot' = true ∧
       (phys0.refCount (frame slot) = 1 →
         frame slot' = frame slot ∧ phys1.ram = phys0.ram) ∧
@@ -221,7 +224,7 @@ structure PagingFormat where
         frame slot' = phys0.nextFree ∧
         phys1.ram = (fun f => if f = phys0.nextFree then phys0.ram (frame slot) else phys0.ram f)) ⦄
   /-- Real Aeneas-translated Rust `free_leaf_table`. -/
-  freeLeafTable : {S : Type} → arch_abi.backend.page_supply.PageSupplyOps S →
+  freeLeafTable : {S : Type} → PagingOps S Entry →
     Slice Entry → S → Result (Slice Entry × S)
   freeLeafTable_spec : ∀ (tbl : Slice Entry) (rel : BitVec 64 → Nat),
     freeLeafTable relCountOps tbl rel ⦃ (tbl', rel') =>
@@ -941,7 +944,7 @@ theorem tree_write_refines {fmt : PagingFormat} {V : Type}
     let leafIdx := fmt.levelIdx ⟨fmt.depth, Nat.lt_succ_self _⟩ va
     let leafSlot := (st.tables leafPt).val[leafIdx]!
     let phys0 : PhysState V := { ram := st.ram, refCount := st.refCount, nextFree := st.nextFree }
-    fmt.cowLeaf (physCowOps V) leafSlot phys0
+    fmt.cowLeaf physCowOps leafSlot phys0
       ⦃ (slot', phys1) =>
         let pt' := (st.tables leafPt).setAtNat leafIdx slot'
         let st' : MachineState fmt V := {
@@ -1549,9 +1552,9 @@ private theorem decodeEntry32_encodePage32 (src : Slice Entry32) (k : Nat)
     exact bv32_reconstruct bv
 
 private theorem copy_phys_page_low_ram_spec {E V : Type} [HasEntry E]
-    (entries : Slice E) (ram : BitVec 64 → V) (src dst : Std.U64) :
+    (entries : Slice E) (ram : BitVec 64 → V) (rc : BitVec 64 → Nat) (src dst : Std.U64) :
     copy_phys_page_low HasEntry.entryInst (cowRamPagingOps V) entries
-      { ram := ram, pendingSrc := none } src dst ⦃ (entries', hw') =>
+      { ram := ram, pendingSrc := none, refCount := rc } src dst ⦃ (entries', hw') =>
         entries' = entries ∧
         hw'.ram = (fun f => if f = dst.bv then ram src.bv else ram f) ⦄ := by
   unfold copy_phys_page_low cowRamPagingOps
@@ -1563,30 +1566,30 @@ private theorem copy_phys_page_low_ram_spec {E V : Type} [HasEntry E]
 
 /-- Wrapper running real Rust `cow_leaf Entry64.Insts.Arch_x86_corePagingEntry` on a single slot. -/
 private def cowLeaf64 {V : Type}
-    (sOps : arch_abi.backend.page_supply.PageSupplyOps (PhysState V))
+    (sOps : arch_abi.backend.page_supply.PageSupplyOps (BitVec 64))
     (slot : Entry64) (phys0 : PhysState V) : Result (Entry64 × PhysState V) := do
   let entries : Slice Entry64 := ⟨1, .cons slot .nil, by have := usize_max_ge_4096; omega⟩
-  let hw0 : CowRamHw V := { ram := phys0.ram, pendingSrc := none }
-  let (entries', phys1, _, hw1) ←
+  let hw0 : CowRamHw V := { ram := phys0.ram, pendingSrc := none, refCount := phys0.refCount }
+  let (entries', nf1, _, hw1) ←
     cow_leaf Entry64.Insts.Arch_x86_corePagingEntry sOps (cowRamPagingOps V)
-      entries phys0 emptyPageInput hw0 0#usize
-  ok (entries'.val[0]!, { phys1 with ram := hw1.ram })
+      entries phys0.nextFree emptyPageInput hw0 0#usize
+  ok (entries'.val[0]!, { ram := hw1.ram, refCount := hw1.refCount, nextFree := nf1 })
 
 /-- Wrapper running real Rust `cow_leaf Entry32.Insts.Arch_x86_corePagingEntry` on a single slot. -/
 private def cowLeaf32 {V : Type}
-    (sOps : arch_abi.backend.page_supply.PageSupplyOps (PhysState V))
+    (sOps : arch_abi.backend.page_supply.PageSupplyOps (BitVec 64))
     (slot : Entry32) (phys0 : PhysState V) : Result (Entry32 × PhysState V) := do
   let entries : Slice Entry32 := ⟨1, .cons slot .nil, by have := usize_max_ge_4096; omega⟩
-  let hw0 : CowRamHw V := { ram := phys0.ram, pendingSrc := none }
-  let (entries', phys1, _, hw1) ←
+  let hw0 : CowRamHw V := { ram := phys0.ram, pendingSrc := none, refCount := phys0.refCount }
+  let (entries', nf1, _, hw1) ←
     cow_leaf Entry32.Insts.Arch_x86_corePagingEntry sOps (cowRamPagingOps V)
-      entries phys0 emptyPageInput hw0 0#usize
-  ok (entries'.val[0]!, { phys1 with ram := hw1.ram })
+      entries phys0.nextFree emptyPageInput hw0 0#usize
+  ok (entries'.val[0]!, { ram := hw1.ram, refCount := hw1.refCount, nextFree := nf1 })
 
 /-- Proof that Rust `cow_leaf Entry64.Insts.Arch_x86_corePagingEntry` satisfies the generic `PagingFormat.cowLeaf_spec`. -/
 private theorem cow_leaf_e64_phys_spec {V : Type} (slot : Entry64) (phys0 : PhysState V)
     (hOwns : entry64Owns slot = true) (hBound : phys0.nextFree < 0x100_0000_0000#64) :
-    cowLeaf64 (physCowOps V) slot phys0 ⦃ (slot', phys1) =>
+    cowLeaf64 physCowOps slot phys0 ⦃ (slot', phys1) =>
       entry64Owns slot' = true ∧
       (phys0.refCount (pteFrame64 slot) = 1 →
         pteFrame64 slot' = pteFrame64 slot ∧ phys1.ram = phys0.ram) ∧
@@ -1611,9 +1614,10 @@ private theorem cow_leaf_e64_phys_spec {V : Type} (slot : Entry64) (phys0 : Phys
   subst hold_slot
   step as ⟨old_phys, hold_phys⟩
   have hold_eq : old_phys.bv = pteFrame64 old := hold_phys
-  have hGetRef : (physCowOps V).references phys0 old_phys ⦃ r =>
+  have hGetRef : (cowRamPagingOps (E := Entry64) V).arch_abibackendpage_supplyFrameRefsInst.references
+      { ram := phys0.ram, pendingSrc := none, refCount := phys0.refCount } old_phys ⦃ r =>
       r.val = min (phys0.refCount old_phys.bv) 4294967295 ⦄ := by
-    simp only [physCowOps, WP.spec_ok]
+    simp only [cowRamPagingOps, WP.spec_ok]
     change (BitVec.ofNat 32 (min (phys0.refCount old_phys.bv) 4294967295)).toNat = _
     rw [BitVec.toNat_ofNat]; omega
   step with hGetRef as ⟨r, hr_val⟩
@@ -1627,13 +1631,13 @@ private theorem cow_leaf_e64_phys_spec {V : Type} (slot : Entry64) (phys0 : Phys
     rw [ite_eq_right_iff.mpr (fun h => by rw [hbfor_f] at h; cases h)]
     step as ⟨slot1, _, hs1_phys, hs1_flags⟩
     step with write_entry_e64_spec (cowRamPagingOps V) hPub entries
-        { ram := phys0.ram, pendingSrc := none } 0#usize slot1 hidx0 as ⟨wres, _, he1, hhw1⟩
+        { ram := phys0.ram, pendingSrc := none, refCount := phys0.refCount } 0#usize slot1 hidx0 as ⟨wres, _, he1, hhw1⟩
     rcases wres with ⟨_, entries1, hw1⟩
     dsimp only at he1 hhw1 ⊢
-    change (do let (entries', phys1, _, hw1) ← ok (entries1, phys0, emptyPageInput, hw1)
-               ok (entries'.val[0]!, ({ ram := hw1.ram, refCount := phys1.refCount, nextFree := phys1.nextFree } : PhysState V))) ⦃ _ => _ ⦄
+    change (do let (entries', nf1, _, hw1) ← ok (entries1, phys0.nextFree, emptyPageInput, hw1)
+               ok (entries'.val[0]!, ({ ram := hw1.ram, refCount := hw1.refCount, nextFree := nf1 } : PhysState V))) ⦃ _ => _ ⦄
     rw [Std.bind_ok]
-    change ok (entries1.val[0]!, ({ ram := hw1.ram, refCount := phys0.refCount, nextFree := phys0.nextFree } : PhysState V)) ⦃ _ => _ ⦄
+    change ok (entries1.val[0]!, ({ ram := hw1.ram, refCount := hw1.refCount, nextFree := phys0.nextFree } : PhysState V)) ⦃ _ => _ ⦄
     rw [WP.spec_ok]
     have hslot1_eq : entries1.val[0]! = slot1 := by
       rw [he1]; simp only [Slice.set, Slice.setAtNat, Slice.from_val]
@@ -1651,16 +1655,11 @@ private theorem cow_leaf_e64_phys_spec {V : Type} (slot : Entry64) (phys0 : Phys
       apply hr1
       scalar_tac
     rw [ite_eq_right_iff.mpr (fun h => absurd h hr1)]
-    let physMid : PhysState V := {
-      ram      := phys0.ram
-      refCount := fun f => if f = phys0.nextFree then 1 else phys0.refCount f
-      nextFree := phys0.nextFree + 1#64
-    }
-    have hTake : (physCowOps V).take_page phys0 emptyPageInput =
-        ok (some ⟨phys0.nextFree⟩, physMid, emptyPageInput) := rfl
+    have hTake : physCowOps.take_page phys0.nextFree emptyPageInput =
+        ok (some ⟨phys0.nextFree⟩, phys0.nextFree + 1#64, emptyPageInput) := rfl
     rw [hTake, Std.bind_ok]
     simp only [core.option.Option.expect, ofOption]
-    step with copy_phys_page_low_ram_spec (E := Entry64) entries phys0.ram old_phys ⟨phys0.nextFree⟩
+    step with copy_phys_page_low_ram_spec (E := Entry64) entries phys0.ram phys0.refCount old_phys ⟨phys0.nextFree⟩
       as ⟨cres, he1, hram1⟩
     rcases cres with ⟨entries1, hw1⟩
     dsimp only at he1 hram1
@@ -1673,16 +1672,16 @@ private theorem cow_leaf_e64_phys_spec {V : Type} (slot : Entry64) (phys0 : Phys
     step as ⟨bowns, hbowns⟩
     have hbowns_t : bowns = true := by rw [hbowns]; exact hOwns
     rw [ite_eq_left_iff.mpr (fun h => absurd hbowns_t h)]
-    have hRelNone : (physCowOps V).release_page_link physMid old_phys =
-        ok (none, { physMid with refCount := fun f => if f = old_phys.bv then physMid.refCount f - 1 else physMid.refCount f }) := rfl
-    step with release_page_low_none_spec Entry64.Insts.Arch_x86_corePagingEntry (physCowOps V)
-        (cowRamPagingOps V) entries2 physMid _ hw2 old_phys hRelNone as ⟨rres, he3, _, hhw3⟩
+    have hRelNone : (cowRamPagingOps (E := Entry64) V).arch_abibackendpage_supplyFrameRefsInst.release_unless_unique hw2 old_phys =
+        ok (false, { hw2 with refCount := fun f => if f = old_phys.bv then hw2.refCount f - 1 else hw2.refCount f }) := rfl
+    step with release_page_low_none_spec Entry64.Insts.Arch_x86_corePagingEntry physCowOps
+        (cowRamPagingOps V) entries2 (phys0.nextFree + 1#64) hw2 _ old_phys hRelNone as ⟨rres, he3, _, hhw3⟩
     rcases rres with ⟨entries3, s3, hw3⟩
     dsimp only at he3 hhw3 ⊢
-    change (do let (entries', phys1, _, hw1) ← ok (entries3, s3, emptyPageInput, hw3)
-               ok (entries'.val[0]!, ({ ram := hw1.ram, refCount := phys1.refCount, nextFree := phys1.nextFree } : PhysState V))) ⦃ _ => _ ⦄
+    change (do let (entries', nf1, _, hw1) ← ok (entries3, s3, emptyPageInput, hw3)
+               ok (entries'.val[0]!, ({ ram := hw1.ram, refCount := hw1.refCount, nextFree := nf1 } : PhysState V))) ⦃ _ => _ ⦄
     rw [Std.bind_ok]
-    change ok (entries3.val[0]!, ({ ram := hw3.ram, refCount := s3.refCount, nextFree := s3.nextFree } : PhysState V)) ⦃ _ => _ ⦄
+    change ok (entries3.val[0]!, ({ ram := hw3.ram, refCount := hw3.refCount, nextFree := s3 } : PhysState V)) ⦃ _ => _ ⦄
     rw [WP.spec_ok]
     have hslot1_eq : entries3.val[0]! = slot1 := by
       rw [he3, he2]; simp only [Slice.set, Slice.setAtNat, Slice.from_val]
@@ -1700,7 +1699,7 @@ private theorem cow_leaf_e64_phys_spec {V : Type} (slot : Entry64) (phys0 : Phys
 /-- Proof that Rust `cow_leaf Entry32.Insts.Arch_x86_corePagingEntry` satisfies the generic `PagingFormat.cowLeaf_spec`. -/
 private theorem cow_leaf_e32_phys_spec {V : Type} (slot : Entry32) (phys0 : PhysState V)
     (hOwns : entry32Owns slot = true) (hBound : phys0.nextFree < 0x10_0000#64) :
-    cowLeaf32 (physCowOps V) slot phys0 ⦃ (slot', phys1) =>
+    cowLeaf32 physCowOps slot phys0 ⦃ (slot', phys1) =>
       entry32Owns slot' = true ∧
       (phys0.refCount (pteFrame32 slot) = 1 →
         pteFrame32 slot' = pteFrame32 slot ∧ phys1.ram = phys0.ram) ∧
@@ -1725,9 +1724,10 @@ private theorem cow_leaf_e32_phys_spec {V : Type} (slot : Entry32) (phys0 : Phys
   subst hold_slot
   step as ⟨old_phys, hold_phys⟩
   have hold_eq : old_phys.bv = pteFrame32 old := hold_phys
-  have hGetRef : (physCowOps V).references phys0 old_phys ⦃ r =>
+  have hGetRef : (cowRamPagingOps (E := Entry32) V).arch_abibackendpage_supplyFrameRefsInst.references
+      { ram := phys0.ram, pendingSrc := none, refCount := phys0.refCount } old_phys ⦃ r =>
       r.val = min (phys0.refCount old_phys.bv) 4294967295 ⦄ := by
-    simp only [physCowOps, WP.spec_ok]
+    simp only [cowRamPagingOps, WP.spec_ok]
     change (BitVec.ofNat 32 (min (phys0.refCount old_phys.bv) 4294967295)).toNat = _
     rw [BitVec.toNat_ofNat]; omega
   step with hGetRef as ⟨r, hr_val⟩
@@ -1741,13 +1741,13 @@ private theorem cow_leaf_e32_phys_spec {V : Type} (slot : Entry32) (phys0 : Phys
     rw [ite_eq_right_iff.mpr (fun h => by rw [hbfor_f] at h; cases h)]
     step as ⟨slot1, _, hs1_phys, hs1_flags⟩
     step with write_entry_e32_spec (cowRamPagingOps V) hPub entries
-        { ram := phys0.ram, pendingSrc := none } 0#usize slot1 hidx0 as ⟨wres, _, he1, hhw1⟩
+        { ram := phys0.ram, pendingSrc := none, refCount := phys0.refCount } 0#usize slot1 hidx0 as ⟨wres, _, he1, hhw1⟩
     rcases wres with ⟨_, entries1, hw1⟩
     dsimp only at he1 hhw1 ⊢
-    change (do let (entries', phys1, _, hw1) ← ok (entries1, phys0, emptyPageInput, hw1)
-               ok (entries'.val[0]!, ({ ram := hw1.ram, refCount := phys1.refCount, nextFree := phys1.nextFree } : PhysState V))) ⦃ _ => _ ⦄
+    change (do let (entries', nf1, _, hw1) ← ok (entries1, phys0.nextFree, emptyPageInput, hw1)
+               ok (entries'.val[0]!, ({ ram := hw1.ram, refCount := hw1.refCount, nextFree := nf1 } : PhysState V))) ⦃ _ => _ ⦄
     rw [Std.bind_ok]
-    change ok (entries1.val[0]!, ({ ram := hw1.ram, refCount := phys0.refCount, nextFree := phys0.nextFree } : PhysState V)) ⦃ _ => _ ⦄
+    change ok (entries1.val[0]!, ({ ram := hw1.ram, refCount := hw1.refCount, nextFree := phys0.nextFree } : PhysState V)) ⦃ _ => _ ⦄
     rw [WP.spec_ok]
     have hslot1_eq : entries1.val[0]! = slot1 := by
       rw [he1]; simp only [Slice.set, Slice.setAtNat, Slice.from_val]
@@ -1770,16 +1770,11 @@ private theorem cow_leaf_e32_phys_spec {V : Type} (slot : Entry32) (phys0 : Phys
       apply hr1
       scalar_tac
     rw [ite_eq_right_iff.mpr (fun h => absurd h hr1)]
-    let physMid : PhysState V := {
-      ram      := phys0.ram
-      refCount := fun f => if f = phys0.nextFree then 1 else phys0.refCount f
-      nextFree := phys0.nextFree + 1#64
-    }
-    have hTake : (physCowOps V).take_page phys0 emptyPageInput =
-        ok (some ⟨phys0.nextFree⟩, physMid, emptyPageInput) := rfl
+    have hTake : physCowOps.take_page phys0.nextFree emptyPageInput =
+        ok (some ⟨phys0.nextFree⟩, phys0.nextFree + 1#64, emptyPageInput) := rfl
     rw [hTake, Std.bind_ok]
     simp only [core.option.Option.expect, ofOption]
-    step with copy_phys_page_low_ram_spec (E := Entry32) entries phys0.ram old_phys ⟨phys0.nextFree⟩
+    step with copy_phys_page_low_ram_spec (E := Entry32) entries phys0.ram phys0.refCount old_phys ⟨phys0.nextFree⟩
       as ⟨cres, he1, hram1⟩
     rcases cres with ⟨entries1, hw1⟩
     dsimp only at he1 hram1
@@ -1792,16 +1787,16 @@ private theorem cow_leaf_e32_phys_spec {V : Type} (slot : Entry32) (phys0 : Phys
     step as ⟨bowns, hbowns⟩
     have hbowns_t : bowns = true := by rw [hbowns]; exact hOwns
     rw [ite_eq_left_iff.mpr (fun h => absurd hbowns_t h)]
-    have hRelNone : (physCowOps V).release_page_link physMid old_phys =
-        ok (none, { physMid with refCount := fun f => if f = old_phys.bv then physMid.refCount f - 1 else physMid.refCount f }) := rfl
-    step with release_page_low_none_spec Entry32.Insts.Arch_x86_corePagingEntry (physCowOps V)
-        (cowRamPagingOps V) entries2 physMid _ hw2 old_phys hRelNone as ⟨rres, he3, _, hhw3⟩
+    have hRelNone : (cowRamPagingOps (E := Entry32) V).arch_abibackendpage_supplyFrameRefsInst.release_unless_unique hw2 old_phys =
+        ok (false, { hw2 with refCount := fun f => if f = old_phys.bv then hw2.refCount f - 1 else hw2.refCount f }) := rfl
+    step with release_page_low_none_spec Entry32.Insts.Arch_x86_corePagingEntry physCowOps
+        (cowRamPagingOps V) entries2 (phys0.nextFree + 1#64) hw2 _ old_phys hRelNone as ⟨rres, he3, _, hhw3⟩
     rcases rres with ⟨entries3, s3, hw3⟩
     dsimp only at he3 hhw3 ⊢
-    change (do let (entries', phys1, _, hw1) ← ok (entries3, s3, emptyPageInput, hw3)
-               ok (entries'.val[0]!, ({ ram := hw1.ram, refCount := phys1.refCount, nextFree := phys1.nextFree } : PhysState V))) ⦃ _ => _ ⦄
+    change (do let (entries', nf1, _, hw1) ← ok (entries3, s3, emptyPageInput, hw3)
+               ok (entries'.val[0]!, ({ ram := hw1.ram, refCount := hw1.refCount, nextFree := nf1 } : PhysState V))) ⦃ _ => _ ⦄
     rw [Std.bind_ok]
-    change ok (entries3.val[0]!, ({ ram := hw3.ram, refCount := s3.refCount, nextFree := s3.nextFree } : PhysState V)) ⦃ _ => _ ⦄
+    change ok (entries3.val[0]!, ({ ram := hw3.ram, refCount := hw3.refCount, nextFree := s3 } : PhysState V)) ⦃ _ => _ ⦄
     rw [WP.spec_ok]
     have hslot1_eq : entries3.val[0]! = slot1 := by
       rw [he3, he2]; simp only [Slice.set, Slice.setAtNat, Slice.from_val]
@@ -1822,11 +1817,11 @@ private theorem cow_leaf_e32_phys_spec {V : Type} (slot : Entry32) (phys0 : Phys
 
 /-- Wrapper running real Rust `share_and_copy_from_phys_low_loop Entry64.Insts.Arch_x86_corePagingEntry`. -/
 private def shareAndCopy64 {S : Type}
-    (sOps : arch_abi.backend.page_supply.PageSupplyOps S)
+    (ops : PagingOps S Entry64)
     (src dst : Slice Entry64) (supply : S) : Result (Slice Entry64 × Slice Entry64 × S) := do
   let (dst', supply', buf') ←
-    share_and_copy_from_phys_low_loop Entry64.Insts.Arch_x86_corePagingEntry sOps
-      dst supply 0#usize src.len 8#usize (encodePage64 src) 0#usize
+    shareAndCopyLoops Entry64.Insts.Arch_x86_corePagingEntry ops
+      dst supply src.len 8#usize (encodePage64 src)
   let l := List.ofFn (fun i : Fin src.length => decodeEntry64 buf' i.val)
   let src' : Slice Entry64 := ⟨l.length, Aeneas.Data.ListN.ListN.fromList l, by
     have : l.length = src.length := List.length_ofFn
@@ -1836,11 +1831,11 @@ private def shareAndCopy64 {S : Type}
 
 /-- Wrapper running real Rust `share_and_copy_from_phys_low_loop Entry32.Insts.Arch_x86_corePagingEntry`. -/
 private def shareAndCopy32 {S : Type}
-    (sOps : arch_abi.backend.page_supply.PageSupplyOps S)
+    (ops : PagingOps S Entry32)
     (src dst : Slice Entry32) (supply : S) : Result (Slice Entry32 × Slice Entry32 × S) := do
   let (dst', supply', buf') ←
-    share_and_copy_from_phys_low_loop Entry32.Insts.Arch_x86_corePagingEntry sOps
-      dst supply 0#usize src.len 4#usize (encodePage32 src) 0#usize
+    shareAndCopyLoops Entry32.Insts.Arch_x86_corePagingEntry ops
+      dst supply src.len 4#usize (encodePage32 src)
   let l := List.ofFn (fun i : Fin src.length => decodeEntry32 buf' i.val)
   let src' : Slice Entry32 := ⟨l.length, Aeneas.Data.ListN.ListN.fromList l, by
     have : l.length = src.length := List.length_ofFn
@@ -1992,12 +1987,12 @@ def legacyFormat : PagingFormat where
   cowLeaf_spec := fun slot phys0 hOwns hBound => cow_leaf_e32_phys_spec slot phys0 hOwns hBound
   owns_default := by decide
   freeLeafTable := fun sOps tbl supply => do
-    let (tbl', supply', _) ←
-      free_leaf_table Entry32.Insts.Arch_x86_corePagingEntry sOps noopPagingOps tbl supply () 0#usize tbl.len
+    let (tbl', _, supply') ←
+      free_leaf_table Entry32.Insts.Arch_x86_corePagingEntry unitSupplyOps sOps tbl () supply 0#usize tbl.len
     ok (tbl', supply')
   freeLeafTable_spec := fun tbl rel => by
-    have h := free_leaf_table_e32_spec relCountOps noopPagingOps (fun r f => r f)
-      (fun _ _ _ => rfl) (fun r p => by simp [relCountOps]) tbl rel ()
+    have h := free_leaf_table_e32_spec unitSupplyOps relCountOps (fun r f => r f)
+      (fun _ _ _ => rfl) (fun r p => ⟨_, rfl, fun _ => rfl⟩) tbl () rel
     step with h as ⟨tbl', rel', hlen, hclr, hrel⟩
     refine ⟨hlen, fun k hk => (hclr k hk).1, fun f => ?_⟩
     rw [hrel f]
@@ -2095,12 +2090,12 @@ def paeFormat : PagingFormat where
   cowLeaf_spec := fun slot phys0 hOwns hBound => cow_leaf_e64_phys_spec slot phys0 hOwns hBound
   owns_default := by decide
   freeLeafTable := fun sOps tbl supply => do
-    let (tbl', supply', _) ←
-      free_leaf_table Entry64.Insts.Arch_x86_corePagingEntry sOps noopPagingOps tbl supply () 0#usize tbl.len
+    let (tbl', _, supply') ←
+      free_leaf_table Entry64.Insts.Arch_x86_corePagingEntry unitSupplyOps sOps tbl () supply 0#usize tbl.len
     ok (tbl', supply')
   freeLeafTable_spec := fun tbl rel => by
-    have h := free_leaf_table_e64_spec relCountOps noopPagingOps (fun r f => r f)
-      (fun _ _ _ => rfl) (fun r p => by simp [relCountOps]) tbl rel ()
+    have h := free_leaf_table_e64_spec unitSupplyOps relCountOps (fun r f => r f)
+      (fun _ _ _ => rfl) (fun r p => ⟨_, rfl, fun _ => rfl⟩) tbl () rel
     step with h as ⟨tbl', rel', hlen, hclr, hrel⟩
     refine ⟨hlen, fun k hk => (hclr k hk).1, fun f => ?_⟩
     rw [hrel f]
@@ -2206,12 +2201,12 @@ def compatFormat : PagingFormat where
   cowLeaf_spec := fun slot phys0 hOwns hBound => cow_leaf_e64_phys_spec slot phys0 hOwns hBound
   owns_default := by decide
   freeLeafTable := fun sOps tbl supply => do
-    let (tbl', supply', _) ←
-      free_leaf_table Entry64.Insts.Arch_x86_corePagingEntry sOps noopPagingOps tbl supply () 0#usize tbl.len
+    let (tbl', _, supply') ←
+      free_leaf_table Entry64.Insts.Arch_x86_corePagingEntry unitSupplyOps sOps tbl () supply 0#usize tbl.len
     ok (tbl', supply')
   freeLeafTable_spec := fun tbl rel => by
-    have h := free_leaf_table_e64_spec relCountOps noopPagingOps (fun r f => r f)
-      (fun _ _ _ => rfl) (fun r p => by simp [relCountOps]) tbl rel ()
+    have h := free_leaf_table_e64_spec unitSupplyOps relCountOps (fun r f => r f)
+      (fun _ _ _ => rfl) (fun r p => ⟨_, rfl, fun _ => rfl⟩) tbl () rel
     step with h as ⟨tbl', rel', hlen, hclr, hrel⟩
     refine ⟨hlen, fun k hk => (hclr k hk).1, fun f => ?_⟩
     rw [hrel f]

@@ -8,7 +8,7 @@
 #![forbid(unsafe_code)]
 
 use arch_abi::{MappingError, MappingFailure, UserPage};
-use arch_abi::backend::PageSupplyOps;
+use arch_abi::backend::{FrameRefs, PageSupplyOps};
 use arch_abi::page_entry::{Attributes, Backing, Mapping, PageEntry, PhysicalFrame};
 use arch_abi::page_supply::PageInput;
 /// Minimal operations needed to edit live or detached mappings.
@@ -187,7 +187,7 @@ pub fn encode_pte_raw(
 
 /// Non-table hardware primitives required by the pure x86 mapping engine.
 /// The page table itself is passed directly as `&mut [E]` (`E: Entry`).
-pub trait LowMappingOps<E: Entry, S: PageSupplyOps, C> {
+pub trait LowMappingOps<E: Entry, S: PageSupplyOps, C>: FrameRefs {
     fn is_pae_mode(&self, ctx: &C) -> bool;
     fn nx_enabled(&self, ctx: &C) -> bool;
     fn phys_limit(&self, ctx: &C) -> u64;
@@ -224,7 +224,8 @@ pub(crate) fn release_page_map<E: Entry, S: PageSupplyOps, C, H: LowMappingOps<E
     hw: &mut H,
     page: u64,
 ) {
-    if let Some(next) = supply.release_page_link(page) {
+    if hw.release_unless_unique(page) {
+        let next = supply.retire(page);
         hw.write_link_page(entries, page, next);
     }
 }
@@ -364,7 +365,7 @@ pub fn replace_low_page_core<E: Entry, S: PageSupplyOps, C, H: LowMappingOps<E, 
     let idx = (page.address() / 4096) as usize;
     prepare_tables_core(entries, supply, input, hw, ctx, idx)?;
     if let Some(frame) = owned_backing(entry) {
-        if !supply.retain(frame.number()) {
+        if !hw.retain(frame.number()) {
             return Err(MappingError::InvalidFrame);
         }
     }

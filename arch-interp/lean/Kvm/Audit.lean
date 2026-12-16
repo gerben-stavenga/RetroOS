@@ -16,36 +16,17 @@ open Lean ArchAbi.AuditLib
 
 namespace Kvm.Audit
 
-private def kvmBootRing3 : List Name :=
-  [``Kvm.TrustBase.kvmPreBootCpu,
-   ``Kvm.TrustBase.kvmBootedCpu,
-   ``Kvm.TrustBase.kvmKernelFrames,
-   ``Kvm.TrustBase.kvmVectorBase,
-   ``Kvm.TrustBase.kvm_boot_from_pre_mem_safe]
-
 def config : Config where
   scanModules := [`Kvm.TrustBase, `Kvm.KvmRefinement]
+  headlines := []
   conditional :=
     [{ decl := ``Kvm.TrustBase.kvm_ring3_isolation_full_run,
-       axioms := kvmBootRing3 ++ X86.Audit.transitionOpaqueDecls,
-       requires := [``X86.RealDispatch.HwSpec,
-         ``Kvm.TrustBase.kvm_proxy_preserves_ring3_inv] }]
-  headlines :=
-    [{ decl := ``Kvm.TrustBase.kvm_ring3_isolation_until_first_trap,
-       axioms := kvmBootRing3 }]
-  witnesses := [``Kvm.TrustBase.kvm_axioms_satisfiable]
-  deniedInHypotheses :=
-    [``X86.RealDispatch.HwSpec,
-     ``Kvm.TrustBase.kvm_proxy_preserves_ring3_inv,
-     ``X86.UnifiedCpuIsolation.UnifiedRing3Inv,
-     ``ArchAbi.Invariant.ValidState,
-     ``X86.SystemIsolation.Ax1Body,
-     ``X86.SystemIsolation.Ax2Body,
-     ``X86.SystemIsolation.Ax3aBody,
-     ``X86.SystemIsolation.Ax3bBody,
-     ``X86.SystemIsolation.ResumeSafe,
-     ``X86.BootProofs.PreBootMemSafe,
-     ``X86.BootProofs.FunctionalBootFrom]
+       axioms := X86.Audit.transitionOpaqueDecls,
+       requires := [``X86.BootProofs.FunctionalBootFrom, ``X86.RealDispatch.HwSpec,
+         ``Kvm.TrustBase.kvm_proxy_preserves_ring3_inv] },
+     { decl := ``Kvm.TrustBase.kvm_ring3_isolation_until_first_trap,
+       requires := [``X86.BootProofs.FunctionalBootFrom] }]
+  witnesses := [``Kvm.TrustBase.kvm_boot_inhabited]
 
 run_meta runAudit config
 

@@ -5,9 +5,9 @@ import Kvm.Audit
 
 Hosted KVM runs the shared `arch-x86` Ring-0 supervisor inside a KVM guest with
 only the 279-line mailbox proxy (`arch-interp/supervisor/vm.rs`) in Ring 1.
-Full-run isolation requires hardware refinement and mailbox proxy preservation
+Full-run isolation requires functional boot, hardware refinement and mailbox proxy preservation
 for the same shared x86 dispatcher. These are explicit proof premises.
-The consistency witness covers the KVM boot axiom.
+The consistency witness covers functional boot alone.
 
 ## Dependencies and explicit premises
 -/
@@ -20,4 +20,4 @@ The consistency witness covers the KVM boot axiom.
 ## Consistency witness
 -/
 
-#print axioms Kvm.TrustBase.kvm_axioms_satisfiable
+#print axioms Kvm.TrustBase.kvm_boot_inhabited

@@ -575,9 +575,19 @@ private theorem usize_max_ge_2m : 2000000 ≤ UScalar.max .Usize := by
   simp only [UScalar.max, UScalarTy.numBits]
   rcases System.Platform.numBits_eq with h | h <;> simp [h]
 
+/-- Low-MMU hardware model: RAM, TLB coherence, and the resident per-frame
+    reference counts (`refCount`, with a ghost cumulative `releases` tally). -/
 structure LowHw where
   ram         : BitVec 64 → Array Std.U8 4096#usize
   tlbCoherent : Bool
+  refCount    : BitVec 64 → Nat
+  releases    : BitVec 64 → Nat
+
+/-- A non-final release: drop one reference and tally it. -/
+def lowHwRelease (hw : LowHw) (p : BitVec 64) : LowHw :=
+  { hw with
+    refCount := fun q => if q = p then hw.refCount q - 1 else hw.refCount q
+    releases := fun f => hw.releases f + if f = p then 1 else 0 }
 
 def lowHwWriteRam (hw : LowHw) (p : BitVec 64) (buf : Array Std.U8 4096#usize) : LowHw :=
   { hw with ram := fun q => if q = p then buf else hw.ram q }
@@ -585,7 +595,7 @@ def lowHwWriteRam (hw : LowHw) (p : BitVec 64) (buf : Array Std.U8 4096#usize) :
 private theorem lowHwWriteRam_id (hw : LowHw) (p : BitVec 64) :
     lowHwWriteRam hw p (hw.ram p) = hw := by
   cases hw with
-  | mk ram tlb =>
+  | mk ram tlb rc rel =>
     simp only [lowHwWriteRam]
     congr 1
     funext q
@@ -594,6 +604,11 @@ private theorem lowHwWriteRam_id (hw : LowHw) (p : BitVec 64) :
     · rfl
 
 def lowHwOps {E : Type _} (eInst : Entry E) : PagingOps LowHw E where
+  arch_abibackendpage_supplyFrameRefsInst := {
+    references := fun hw p => ok (mkRefU32 (hw.refCount p.bv))
+    retain := fun hw p =>
+      ok (true, { hw with refCount := fun q => if q = p.bv then hw.refCount q + 1 else hw.refCount q })
+    release_unless_unique := fun hw p => ok (false, lowHwRelease hw p.bv) }
   EntryInst := eInst
   publish_kernel_root := fun hw _ _ => ok hw
   temp_swap_in := fun hw entries p =>
@@ -604,23 +619,15 @@ def lowHwOps {E : Type _} (eInst : Entry E) : PagingOps LowHw E where
   write_cr3 := fun hw _ => ok { hw with tlbCoherent := true }
 
 structure LowSupply where
-  refCount : BitVec 64 → Nat
   nextFree : BitVec 64
   allocs   : Nat
-  releases : BitVec 64 → Nat
 
 def lowSupplyOps : arch_abi.backend.page_supply.PageSupplyOps LowSupply where
-  references := fun s p => ok (mkRefU32 (s.refCount p.bv))
-  retain := fun s p =>
-    ok (true, { s with refCount := fun q => if q = p.bv then s.refCount q + 1 else s.refCount q })
   page_available := fun _ _ => ok true
   take_page := fun s input =>
     ok (some (mkPhysU64 (s.nextFree &&& 0xF_FFFF#64)),
         { s with nextFree := s.nextFree + 1#64, allocs := s.allocs + 1 }, input)
-  release_page_link := fun s p =>
-    ok (none, { s with
-      refCount := fun q => if q = p.bv then s.refCount q - 1 else s.refCount q
-      releases := fun f => s.releases f + if f = p.bv then 1 else 0 })
+  retire := fun s p => ok (p, s)
   fault_enter := fun s => ok s
   fault_exit := fun s => ok s
 
@@ -638,14 +645,18 @@ def lowSupplyOps : arch_abi.backend.page_supply.PageSupplyOps LowSupply where
       hw' = { hw with tlbCoherent := true } ∧ cpu' = cpu ∧ entries' = entries ⦄ := by
   simp [lowHwOps]
 
-@[local step] private theorem lowSupply_references (s : LowSupply) (p : Std.U64) :
-    lowSupplyOps.references s p ⦃ r => r = mkRefU32 (s.refCount p.bv) ⦄ := by
-  simp [lowSupplyOps]
+private theorem lowHw_temp_swap_in {E : Type _} (eInst : Entry E) (hw : LowHw) (entries : Slice E) (p : Std.U64) :
+    (lowHwOps eInst).temp_swap_in hw entries p =
+      ok ((0#u64, hw.ram p.bv), fun buf' => lowHwWriteRam hw p.bv buf', entries) := rfl
 
-@[local step] private theorem lowSupply_retain (s : LowSupply) (p : Std.U64) :
-    lowSupplyOps.retain s p ⦃ (_, s') =>
-      s' = { s with refCount := fun q => if q = p.bv then s.refCount q + 1 else s.refCount q } ⦄ := by
-  simp [lowSupplyOps]
+@[local step] private theorem lowHw_references {E : Type _} (eInst : Entry E) (hw : LowHw) (p : Std.U64) :
+    (lowHwOps eInst).arch_abibackendpage_supplyFrameRefsInst.references hw p ⦃ r => r = mkRefU32 (hw.refCount p.bv) ⦄ := by
+  simp [lowHwOps]
+
+@[local step] private theorem lowHw_retain {E : Type _} (eInst : Entry E) (hw : LowHw) (p : Std.U64) :
+    (lowHwOps eInst).arch_abibackendpage_supplyFrameRefsInst.retain hw p ⦃ (_, hw') =>
+      hw' = { hw with refCount := fun q => if q = p.bv then hw.refCount q + 1 else hw.refCount q } ⦄ := by
+  simp [lowHwOps]
 
 @[local step] private theorem lowSupply_take_page (s : LowSupply) (input : arch_abi.page_supply.PageInput) :
     lowSupplyOps.take_page s input ⦃ (opt, s', input') =>
@@ -677,19 +688,16 @@ private theorem low_write_entry_e64 (entries : Slice Entry64) (hw : LowHw)
 private theorem low_release_page {E : Type _} (eInst : Entry E)
     (entries : Slice E) (s : LowSupply) (hw : LowHw) (p : Std.U64) :
     release_page_low eInst lowSupplyOps (lowHwOps eInst) entries s hw p ⦃ (entries', _, hw') =>
-      entries' = entries ∧ hw' = hw ⦄ := by
-  have h := release_page_low_none_spec eInst lowSupplyOps (lowHwOps eInst) entries s
-    { s with
-      refCount := fun q => if q = p.bv then s.refCount q - 1 else s.refCount q
-      releases := fun f => s.releases f + if f = p.bv then 1 else 0 }
-    hw p rfl
+      entries' = entries ∧ hw' = lowHwRelease hw p.bv ⦄ := by
+  have h := release_page_low_none_spec eInst lowSupplyOps (lowHwOps eInst) entries s hw
+    (lowHwRelease hw p.bv) p rfl
   exact WP.spec_mono h (fun _ ⟨h1, _, h3⟩ => ⟨h1, h3⟩)
 
 private theorem low_replace_mapping_e32 (entries : Slice Entry32) (s : LowSupply) (hw : LowHw)
     (idx : Std.Usize) (incoming : Entry32) (hidx : idx.val < entries.length) :
     replace_mapping_low Entry32.Insts.Arch_x86_corePagingEntry lowSupplyOps (lowHwOps Entry32.Insts.Arch_x86_corePagingEntry)
       entries s hw idx incoming ⦃ (entries', _, hw') =>
-      entries' = entries.set idx incoming ∧ hw' = hw ⦄ := by
+      entries' = entries.set idx incoming ∧ hw'.tlbCoherent = hw.tlbCoherent ⦄ := by
   unfold replace_mapping_low
   step with low_write_entry_e32 entries hw idx incoming hidx as ⟨out, entries1, hw1, _, he1, hhw1⟩
   subst he1; subst hhw1
@@ -699,7 +707,7 @@ private theorem low_replace_mapping_e32 (entries : Slice Entry32) (s : LowSupply
     simp only [↓reduceIte]
     step as ⟨p, _⟩
     step with low_release_page Entry32.Insts.Arch_x86_corePagingEntry (entries.set idx incoming) s hw1 p as ⟨e2, s2, hw2, hr1, hr2⟩
-    exact ⟨hr1, hr2⟩
+    exact ⟨hr1, by rw [hr2]; rfl⟩
   | false =>
     simp only [Bool.false_eq_true, ↓reduceIte, WP.spec_ok]
     exact ⟨rfl, rfl⟩
@@ -708,7 +716,7 @@ private theorem low_replace_mapping_e64 (entries : Slice Entry64) (s : LowSupply
     (idx : Std.Usize) (incoming : Entry64) (hidx : idx.val < entries.length) :
     replace_mapping_low Entry64.Insts.Arch_x86_corePagingEntry lowSupplyOps (lowHwOps Entry64.Insts.Arch_x86_corePagingEntry)
       entries s hw idx incoming ⦃ (entries', _, hw') =>
-      entries' = entries.set idx incoming ∧ hw' = hw ⦄ := by
+      entries' = entries.set idx incoming ∧ hw'.tlbCoherent = hw.tlbCoherent ⦄ := by
   unfold replace_mapping_low
   step with low_write_entry_e64 entries hw idx incoming hidx as ⟨out, entries1, hw1, _, he1, hhw1⟩
   subst he1; subst hhw1
@@ -718,7 +726,7 @@ private theorem low_replace_mapping_e64 (entries : Slice Entry64) (s : LowSupply
     simp only [↓reduceIte]
     step as ⟨p, _⟩
     step with low_release_page Entry64.Insts.Arch_x86_corePagingEntry (entries.set idx incoming) s hw1 p as ⟨e2, s2, hw2, hr1, hr2⟩
-    exact ⟨hr1, hr2⟩
+    exact ⟨hr1, by rw [hr2]; rfl⟩
   | false =>
     simp only [Bool.false_eq_true, ↓reduceIte, WP.spec_ok]
     exact ⟨rfl, rfl⟩
@@ -754,12 +762,84 @@ private theorem write_le_u64_total (s : Slice Std.U8) (v : Std.U64) (hs : s.leng
   step*
   all_goals scalar_tac
 
+/-- Fork's retain pass over the copied child table terminates (it only bumps
+    reference counts; the child entries are read, never written). -/
+private theorem low_share_loop1_e32 (entries : Slice Entry32) (hw : LowHw)
+    (child_base n : Std.Usize) (hbound : child_base.val + n.val ≤ entries.length) :
+    share_and_copy_from_phys_low_loop1 Entry32.Insts.Arch_x86_corePagingEntry
+      (lowHwOps Entry32.Insts.Arch_x86_corePagingEntry) entries hw child_base n 0#usize ⦃ _ => True ⦄ := by
+  have hmax := usize_max_ge_2m
+  unfold share_and_copy_from_phys_low_loop1
+  apply loop.spec_decr_nat
+    (measure := fun ((_, i) : LowHw × Std.Usize) => n.val - i.val)
+    (inv := fun ((_, i) : LowHw × Std.Usize) => i.val ≤ n.val)
+  · intro ⟨h_cur, i⟩ hile
+    unfold share_and_copy_from_phys_low_loop1.body
+    dsimp only
+    by_cases hilt : i < n
+    · simp only [hilt, ↓reduceIte]
+      have hi_lt : i.val < n.val := hilt
+      step as ⟨idx, hidx⟩
+      step as ⟨e, _⟩
+      step as ⟨b, _⟩
+      cases b with
+      | true =>
+        simp only [↓reduceIte]
+        step as ⟨pg, _⟩
+        step with lowHw_retain Entry32.Insts.Arch_x86_corePagingEntry h_cur pg as ⟨rr, _⟩
+        rcases rr with ⟨_, hw2⟩
+        step as ⟨i2, hi2⟩
+        refine ⟨by omega, by omega⟩
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte, Std.bind_ok]
+        step as ⟨i2, hi2⟩
+        refine ⟨by omega, by omega⟩
+    · rw [ite_eq_right_iff.mpr (fun h => absurd h hilt)]
+      simp only [WP.spec_ok]
+  · simp
+
+/-- Fork's retain pass over the copied child table terminates (it only bumps
+    reference counts; the child entries are read, never written). -/
+private theorem low_share_loop1_e64 (entries : Slice Entry64) (hw : LowHw)
+    (child_base n : Std.Usize) (hbound : child_base.val + n.val ≤ entries.length) :
+    share_and_copy_from_phys_low_loop1 Entry64.Insts.Arch_x86_corePagingEntry
+      (lowHwOps Entry64.Insts.Arch_x86_corePagingEntry) entries hw child_base n 0#usize ⦃ _ => True ⦄ := by
+  have hmax := usize_max_ge_2m
+  unfold share_and_copy_from_phys_low_loop1
+  apply loop.spec_decr_nat
+    (measure := fun ((_, i) : LowHw × Std.Usize) => n.val - i.val)
+    (inv := fun ((_, i) : LowHw × Std.Usize) => i.val ≤ n.val)
+  · intro ⟨h_cur, i⟩ hile
+    unfold share_and_copy_from_phys_low_loop1.body
+    dsimp only
+    by_cases hilt : i < n
+    · simp only [hilt, ↓reduceIte]
+      have hi_lt : i.val < n.val := hilt
+      step as ⟨idx, hidx⟩
+      step as ⟨e, _⟩
+      step as ⟨b, _⟩
+      cases b with
+      | true =>
+        simp only [↓reduceIte]
+        step as ⟨pg, _⟩
+        step with lowHw_retain Entry64.Insts.Arch_x86_corePagingEntry h_cur pg as ⟨rr, _⟩
+        rcases rr with ⟨_, hw2⟩
+        step as ⟨i2, hi2⟩
+        refine ⟨by omega, by omega⟩
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte, Std.bind_ok]
+        step as ⟨i2, hi2⟩
+        refine ⟨by omega, by omega⟩
+    · rw [ite_eq_right_iff.mpr (fun h => absurd h hilt)]
+      simp only [WP.spec_ok]
+  · simp
+
 private theorem low_share_and_copy_e32
-    (entries : Slice Entry32) (s : LowSupply) (hw : LowHw)
+    (entries : Slice Entry32) (hw : LowHw)
     (old_phys : Std.U64) (child_base : Std.Usize)
     (hbound : child_base.val + 1024 ≤ entries.length) :
-    share_and_copy_from_phys_low Entry32.Insts.Arch_x86_corePagingEntry lowSupplyOps
-      (lowHwOps Entry32.Insts.Arch_x86_corePagingEntry) entries s hw old_phys child_base ⦃ (entries', _, _) =>
+    share_and_copy_from_phys_low Entry32.Insts.Arch_x86_corePagingEntry
+      (lowHwOps Entry32.Insts.Arch_x86_corePagingEntry) entries hw old_phys child_base ⦃ (entries', _) =>
       entries'.length = entries.length ∧
       (∀ k, k < entries.length → ¬(child_base.val ≤ k ∧ k < child_base.val + 1024) →
         entries'.val[k]! = entries.val[k]!) ⦄ := by
@@ -770,22 +850,22 @@ private theorem low_share_and_copy_e32
   step as ⟨sz, hsz⟩
   have hsz_eq : sz = 4#usize := by scalar_tac
   subst hsz_eq
-  simp only [lowHwOps, Std.bind_ok]
+  simp only [lowHw_temp_swap_in, Std.bind_ok]
   have hloop :
-      share_and_copy_from_phys_low_loop Entry32.Insts.Arch_x86_corePagingEntry lowSupplyOps
-        entries s child_base 1024#usize 4#usize (hw.ram old_phys.bv) 0#usize ⦃ (entries', _, _) =>
+      share_and_copy_from_phys_low_loop0 Entry32.Insts.Arch_x86_corePagingEntry
+        entries child_base 1024#usize 4#usize (hw.ram old_phys.bv) 0#usize ⦃ (entries', _) =>
         entries'.length = entries.length ∧
         (∀ k, k < entries.length → ¬(child_base.val ≤ k ∧ k < child_base.val + 1024) →
           entries'.val[k]! = entries.val[k]!) ⦄ := by
-    unfold share_and_copy_from_phys_low_loop
+    unfold share_and_copy_from_phys_low_loop0
     apply loop.spec_decr_nat
-      (measure := fun ((_, _, _, i) : Slice Entry32 × LowSupply × Array Std.U8 4096#usize × Std.Usize) => 1024 - i.val)
-      (inv := fun ((e, _, _, i) : Slice Entry32 × LowSupply × Array Std.U8 4096#usize × Std.Usize) =>
+      (measure := fun ((_, _, i) : Slice Entry32 × Array Std.U8 4096#usize × Std.Usize) => 1024 - i.val)
+      (inv := fun ((e, _, i) : Slice Entry32 × Array Std.U8 4096#usize × Std.Usize) =>
         i.val ≤ 1024 ∧ e.length = entries.length ∧
         (∀ k, k < entries.length → ¬(child_base.val ≤ k ∧ k < child_base.val + 1024) →
           e.val[k]! = entries.val[k]!))
-    · intro ⟨e_cur, s_cur, buf_cur, i⟩ ⟨hile, helen, hpres⟩
-      unfold share_and_copy_from_phys_low_loop.body
+    · intro ⟨e_cur, buf_cur, i⟩ ⟨hile, helen, hpres⟩
+      unfold share_and_copy_from_phys_low_loop0.body
       dsimp only
       by_cases hilt : i < 1024#usize
       · simp only [hilt, ↓reduceIte]
@@ -815,9 +895,6 @@ private theorem low_share_and_copy_e32
             simp only [Bool.false_eq_true, ↓reduceIte, Std.bind_ok, lift]
             exact write_le_u32_total sl1 _ hsl1_len
           step with hwrite as ⟨sl2, _⟩
-          step as ⟨p2, _⟩
-          step as ⟨rs, _⟩
-          rcases rs with ⟨_, s_next⟩
           step as ⟨idx_dst, hidx_dst⟩
           have hdst_lt : idx_dst.val < e_cur.length := by omega
           step as ⟨e_next, he_next⟩
@@ -848,15 +925,16 @@ private theorem low_share_and_copy_e32
         simp only [WP.spec_ok]
         exact ⟨helen, hpres⟩
     · exact ⟨by scalar_tac, rfl, fun _ _ _ => rfl⟩
-  step with hloop as ⟨e2, s1, buf1, hlen', hpres'⟩
+  step with hloop as ⟨e2, buf1, hlen', hpres'⟩
+  step with low_share_loop1_e32 e2 _ child_base 1024#usize (by scalar_tac)
   exact ⟨hlen', hpres'⟩
 
 private theorem low_share_and_copy_e64
-    (entries : Slice Entry64) (s : LowSupply) (hw : LowHw)
+    (entries : Slice Entry64) (hw : LowHw)
     (old_phys : Std.U64) (child_base : Std.Usize)
     (hbound : child_base.val + 512 ≤ entries.length) :
-    share_and_copy_from_phys_low Entry64.Insts.Arch_x86_corePagingEntry lowSupplyOps
-      (lowHwOps Entry64.Insts.Arch_x86_corePagingEntry) entries s hw old_phys child_base ⦃ (entries', _, _) =>
+    share_and_copy_from_phys_low Entry64.Insts.Arch_x86_corePagingEntry
+      (lowHwOps Entry64.Insts.Arch_x86_corePagingEntry) entries hw old_phys child_base ⦃ (entries', _) =>
       entries'.length = entries.length ∧
       (∀ k, k < entries.length → ¬(child_base.val ≤ k ∧ k < child_base.val + 512) →
         entries'.val[k]! = entries.val[k]!) ⦄ := by
@@ -867,22 +945,22 @@ private theorem low_share_and_copy_e64
   step as ⟨sz, hsz⟩
   have hsz_eq : sz = 8#usize := by scalar_tac
   subst hsz_eq
-  simp only [lowHwOps, Std.bind_ok]
+  simp only [lowHw_temp_swap_in, Std.bind_ok]
   have hloop :
-      share_and_copy_from_phys_low_loop Entry64.Insts.Arch_x86_corePagingEntry lowSupplyOps
-        entries s child_base 512#usize 8#usize (hw.ram old_phys.bv) 0#usize ⦃ (entries', _, _) =>
+      share_and_copy_from_phys_low_loop0 Entry64.Insts.Arch_x86_corePagingEntry
+        entries child_base 512#usize 8#usize (hw.ram old_phys.bv) 0#usize ⦃ (entries', _) =>
         entries'.length = entries.length ∧
         (∀ k, k < entries.length → ¬(child_base.val ≤ k ∧ k < child_base.val + 512) →
           entries'.val[k]! = entries.val[k]!) ⦄ := by
-    unfold share_and_copy_from_phys_low_loop
+    unfold share_and_copy_from_phys_low_loop0
     apply loop.spec_decr_nat
-      (measure := fun ((_, _, _, i) : Slice Entry64 × LowSupply × Array Std.U8 4096#usize × Std.Usize) => 512 - i.val)
-      (inv := fun ((e, _, _, i) : Slice Entry64 × LowSupply × Array Std.U8 4096#usize × Std.Usize) =>
+      (measure := fun ((_, _, i) : Slice Entry64 × Array Std.U8 4096#usize × Std.Usize) => 512 - i.val)
+      (inv := fun ((e, _, i) : Slice Entry64 × Array Std.U8 4096#usize × Std.Usize) =>
         i.val ≤ 512 ∧ e.length = entries.length ∧
         (∀ k, k < entries.length → ¬(child_base.val ≤ k ∧ k < child_base.val + 512) →
           e.val[k]! = entries.val[k]!))
-    · intro ⟨e_cur, s_cur, buf_cur, i⟩ ⟨hile, helen, hpres⟩
-      unfold share_and_copy_from_phys_low_loop.body
+    · intro ⟨e_cur, buf_cur, i⟩ ⟨hile, helen, hpres⟩
+      unfold share_and_copy_from_phys_low_loop0.body
       dsimp only
       by_cases hilt : i < 512#usize
       · simp only [hilt, ↓reduceIte]
@@ -912,9 +990,6 @@ private theorem low_share_and_copy_e64
             simp only [↓reduceIte, Std.bind_ok]
             exact write_le_u64_total sl1 e2 hsl1_len
           step with hwrite as ⟨sl2, _⟩
-          step as ⟨p2, _⟩
-          step as ⟨rs, _⟩
-          rcases rs with ⟨_, s_next⟩
           step as ⟨idx_dst, hidx_dst⟩
           have hdst_lt : idx_dst.val < e_cur.length := by omega
           step as ⟨e_next, he_next⟩
@@ -945,7 +1020,8 @@ private theorem low_share_and_copy_e64
         simp only [WP.spec_ok]
         exact ⟨helen, hpres⟩
     · exact ⟨by scalar_tac, rfl, fun _ _ _ => rfl⟩
-  step with hloop as ⟨e2, s1, buf1, hlen', hpres'⟩
+  step with hloop as ⟨e2, buf1, hlen', hpres'⟩
+  step with low_share_loop1_e64 e2 _ child_base 512#usize (by scalar_tac)
   exact ⟨hlen', hpres'⟩
 
 private theorem low_free_leaf_table_e32
@@ -1175,21 +1251,25 @@ private theorem low_cow_leaf_e32 (entries : Slice Entry32) (supply : LowSupply)
       (entries'.val[idx.val]!.bv &&& 0x2#32) = 0x2#32 ∧
       (∀ k, k < entries.length → k ≠ idx.val → entries'.val[k]! = entries.val[k]!) ⦄ := by
   have h := cow_leaf_e32_spec lowSupplyOps (lowHwOps Entry32.Insts.Arch_x86_corePagingEntry)
-    (fun s p => min (s.refCount p) 4294967295)
+    (fun h p => min (h.refCount p) 4294967295)
     (fun s => s.allocs)
-    (fun s => s.releases)
+    (fun h => h.releases)
     (fun _ _ _ => rfl)
     (fun es h s d =>
       WP.spec_mono (copy_phys_page_low_spec Entry32.Insts.Arch_x86_corePagingEntry
         (lowHwOps Entry32.Insts.Arch_x86_corePagingEntry) LowHw.ram lowHwWriteRam
-        (fun _ _ _ => rfl) lowHwWriteRam_id es h s d) (fun _ hr => hr.1))
-    (fun s p => by simp [lowSupplyOps, mkRefU32])
+        (fun _ _ _ => rfl) lowHwWriteRam_id es h s d)
+        (fun r hr => by
+          obtain ⟨e', h'⟩ := r
+          obtain ⟨h1, h2⟩ := hr
+          exact ⟨h1, fun _ => by rw [h2]; rfl⟩))
+    (fun h p => by simp [lowHwOps, mkRefU32])
     (fun s inp => by
       simp only [lowSupplyOps, WP.spec_ok]
-      refine ⟨mkPhysU64 (s.nextFree &&& 0xF_FFFF#64), rfl, ?_, rfl, fun _ => rfl⟩
+      refine ⟨mkPhysU64 (s.nextFree &&& 0xF_FFFF#64), rfl, ?_, rfl⟩
       change (s.nextFree &&& 0xF_FFFF#64) < 0x10_0000#64
       bv_decide)
-    (fun s p => by simp [lowSupplyOps])
+    (fun h p => ⟨_, rfl, fun _ => rfl⟩)
     entries supply input hw idx hidx
   exact WP.spec_mono h (fun _ hr => ⟨hr.1, hr.2.2.1, hr.2.1⟩)
 
@@ -1202,21 +1282,25 @@ private theorem low_cow_leaf_e64 (entries : Slice Entry64) (supply : LowSupply)
       (entries'.val[idx.val]!.bv &&& 0x2#64) = 0x2#64 ∧
       (∀ k, k < entries.length → k ≠ idx.val → entries'.val[k]! = entries.val[k]!) ⦄ := by
   have h := cow_leaf_e64_spec lowSupplyOps (lowHwOps Entry64.Insts.Arch_x86_corePagingEntry)
-    (fun s p => min (s.refCount p) 4294967295)
+    (fun h p => min (h.refCount p) 4294967295)
     (fun s => s.allocs)
-    (fun s => s.releases)
+    (fun h => h.releases)
     (fun _ _ _ => rfl)
     (fun es h s d =>
       WP.spec_mono (copy_phys_page_low_spec Entry64.Insts.Arch_x86_corePagingEntry
         (lowHwOps Entry64.Insts.Arch_x86_corePagingEntry) LowHw.ram lowHwWriteRam
-        (fun _ _ _ => rfl) lowHwWriteRam_id es h s d) (fun _ hr => hr.1))
-    (fun s p => by simp [lowSupplyOps, mkRefU32])
+        (fun _ _ _ => rfl) lowHwWriteRam_id es h s d)
+        (fun r hr => by
+          obtain ⟨e', h'⟩ := r
+          obtain ⟨h1, h2⟩ := hr
+          exact ⟨h1, fun _ => by rw [h2]; rfl⟩))
+    (fun h p => by simp [lowHwOps, mkRefU32])
     (fun s inp => by
       simp only [lowSupplyOps, WP.spec_ok]
-      refine ⟨mkPhysU64 (s.nextFree &&& 0xF_FFFF#64), rfl, ?_, rfl, fun _ => rfl⟩
+      refine ⟨mkPhysU64 (s.nextFree &&& 0xF_FFFF#64), rfl, ?_, rfl⟩
       change (s.nextFree &&& 0xF_FFFF#64) < 0x100_0000_0000#64
       bv_decide)
-    (fun s p => by simp [lowSupplyOps])
+    (fun h p => ⟨_, rfl, fun _ => rfl⟩)
     entries supply input hw idx hidx
   exact WP.spec_mono h (fun _ hr => ⟨hr.1, hr.2.2.1, hr.2.1⟩)
 
@@ -1248,7 +1332,7 @@ theorem cow_entry_e32_core_spec (cpu : CpuPaging) (entries : Slice Entry32)
     step as ⟨cur, _⟩
     step as ⟨old_phys, _⟩
     step as ⟨rc, hrc_eq⟩; subst hrc_eq
-    by_cases hrc : mkRefU32 (supply.refCount old_phys.bv) = 1#u32
+    by_cases hrc : mkRefU32 (hw.refCount old_phys.bv) = 1#u32
     · simp only [hrc, ↓reduceIte]
       step as ⟨bfor, _⟩
       cases bfor with
@@ -1279,13 +1363,13 @@ theorem cow_entry_e32_core_spec (cpu : CpuPaging) (entries : Slice Entry32)
         have he1_len : (entries.set idx new_e).length = entries.length := by
           simp [Slice.set, Slice.setAtNat]
         step as ⟨hw2, hhw2⟩; subst hhw2
-        step with low_share_and_copy_e32 (entries.set idx new_e) s1 { hw1 with tlbCoherent := true }
-          old_phys cb (by omega) as ⟨e2, s2, hw3, hsc_len, hsc_pres⟩
+        step with low_share_and_copy_e32 (entries.set idx new_e) { hw1 with tlbCoherent := true }
+          old_phys cb (by omega) as ⟨e2, hw3, hsc_len, hsc_pres⟩
         step as ⟨bowns, _⟩
         cases bowns with
         | true =>
           simp only [↓reduceIte]
-          step with low_release_page Entry32.Insts.Arch_x86_corePagingEntry e2 s2 hw3 old_phys as ⟨e3, s3, hw4, hrel1, hrel2⟩
+          step with low_release_page Entry32.Insts.Arch_x86_corePagingEntry e2 s1 hw3 old_phys as ⟨e3, s3, hw4, hrel1, hrel2⟩
           subst hrel1; subst hrel2
           step as ⟨hw5, cpu1, e4, hfl1, hfl2, hfl3⟩
           subst hfl1; subst hfl3
@@ -1347,13 +1431,13 @@ theorem cow_entry_e32_core_spec (cpu : CpuPaging) (entries : Slice Entry32)
       have he1_len : (entries.set idx new_e).length = entries.length := by
         simp [Slice.set, Slice.setAtNat]
       step as ⟨hw2, hhw2⟩; subst hhw2
-      step with low_share_and_copy_e32 (entries.set idx new_e) s1 { hw1 with tlbCoherent := true }
-        old_phys cb (by omega) as ⟨e2, s2, hw3, hsc_len, hsc_pres⟩
+      step with low_share_and_copy_e32 (entries.set idx new_e) { hw1 with tlbCoherent := true }
+        old_phys cb (by omega) as ⟨e2, hw3, hsc_len, hsc_pres⟩
       step as ⟨bowns, _⟩
       cases bowns with
       | true =>
         simp only [↓reduceIte]
-        step with low_release_page Entry32.Insts.Arch_x86_corePagingEntry e2 s2 hw3 old_phys as ⟨e3, s3, hw4, hrel1, hrel2⟩
+        step with low_release_page Entry32.Insts.Arch_x86_corePagingEntry e2 s1 hw3 old_phys as ⟨e3, s3, hw4, hrel1, hrel2⟩
         subst hrel1; subst hrel2
         step as ⟨hw5, cpu1, e4, hfl1, hfl2, hfl3⟩
         subst hfl1; subst hfl3
@@ -1406,7 +1490,7 @@ theorem cow_entry_e64_core_spec (cpu : CpuPaging) (entries : Slice Entry64)
     step as ⟨cur, _⟩
     step as ⟨old_phys, _⟩
     step as ⟨rc, hrc_eq⟩; subst hrc_eq
-    by_cases hrc : mkRefU32 (supply.refCount old_phys.bv) = 1#u32
+    by_cases hrc : mkRefU32 (hw.refCount old_phys.bv) = 1#u32
     · simp only [hrc, ↓reduceIte]
       step as ⟨bfor, _⟩
       cases bfor with
@@ -1437,13 +1521,13 @@ theorem cow_entry_e64_core_spec (cpu : CpuPaging) (entries : Slice Entry64)
         have he1_len : (entries.set idx new_e).length = entries.length := by
           simp [Slice.set, Slice.setAtNat]
         step as ⟨hw2, hhw2⟩; subst hhw2
-        step with low_share_and_copy_e64 (entries.set idx new_e) s1 { hw1 with tlbCoherent := true }
-          old_phys cb (by omega) as ⟨e2, s2, hw3, hsc_len, hsc_pres⟩
+        step with low_share_and_copy_e64 (entries.set idx new_e) { hw1 with tlbCoherent := true }
+          old_phys cb (by omega) as ⟨e2, hw3, hsc_len, hsc_pres⟩
         step as ⟨bowns, _⟩
         cases bowns with
         | true =>
           simp only [↓reduceIte]
-          step with low_release_page Entry64.Insts.Arch_x86_corePagingEntry e2 s2 hw3 old_phys as ⟨e3, s3, hw4, hrel1, hrel2⟩
+          step with low_release_page Entry64.Insts.Arch_x86_corePagingEntry e2 s1 hw3 old_phys as ⟨e3, s3, hw4, hrel1, hrel2⟩
           subst hrel1; subst hrel2
           step as ⟨hw5, cpu1, e4, hfl1, hfl2, hfl3⟩
           subst hfl1; subst hfl3
@@ -1505,13 +1589,13 @@ theorem cow_entry_e64_core_spec (cpu : CpuPaging) (entries : Slice Entry64)
       have he1_len : (entries.set idx new_e).length = entries.length := by
         simp [Slice.set, Slice.setAtNat]
       step as ⟨hw2, hhw2⟩; subst hhw2
-      step with low_share_and_copy_e64 (entries.set idx new_e) s1 { hw1 with tlbCoherent := true }
-        old_phys cb (by omega) as ⟨e2, s2, hw3, hsc_len, hsc_pres⟩
+      step with low_share_and_copy_e64 (entries.set idx new_e) { hw1 with tlbCoherent := true }
+        old_phys cb (by omega) as ⟨e2, hw3, hsc_len, hsc_pres⟩
       step as ⟨bowns, _⟩
       cases bowns with
       | true =>
         simp only [↓reduceIte]
-        step with low_release_page Entry64.Insts.Arch_x86_corePagingEntry e2 s2 hw3 old_phys as ⟨e3, s3, hw4, hrel1, hrel2⟩
+        step with low_release_page Entry64.Insts.Arch_x86_corePagingEntry e2 s1 hw3 old_phys as ⟨e3, s3, hw4, hrel1, hrel2⟩
         subst hrel1; subst hrel2
         step as ⟨hw5, cpu1, e4, hfl1, hfl2, hfl3⟩
         subst hfl1; subst hfl3
@@ -1540,11 +1624,11 @@ theorem cow_entry_e64_core_spec (cpu : CpuPaging) (entries : Slice Entry64)
 -- 5. Fork Proofs (`fork_e32_core` / `fork_e64_core`)
 -- ============================================================================
 
-private theorem fork_e32_loop_spec (entries : Slice Entry32) (supply : LowSupply)
+private theorem fork_e32_loop_spec (entries : Slice Entry32)
     (dst : Slice Entry32) (hw : LowHw)
     (hlen_e : 0xC0300 ≤ entries.length) (hlen_d : 768 ≤ dst.length) :
-    fork_core_loop0 Entry32.Insts.Arch_x86_corePagingEntry lowSupplyOps (lowHwOps Entry32.Insts.Arch_x86_corePagingEntry)
-      entries supply dst hw 0xC0000#usize 768#usize 0#usize ⦃ (entries', _, dst', _) =>
+    fork_core_loop0 Entry32.Insts.Arch_x86_corePagingEntry (lowHwOps Entry32.Insts.Arch_x86_corePagingEntry)
+      entries dst hw 0xC0000#usize 768#usize 0#usize ⦃ (entries', dst', _) =>
       entries'.length = entries.length ∧
       dst'.length = dst.length ∧
       (∀ k, k < 768 → dst'.val[k]! = entries'.val[0xC0000 + k]!) ∧
@@ -1552,12 +1636,12 @@ private theorem fork_e32_loop_spec (entries : Slice Entry32) (supply : LowSupply
   have hmax := usize_max_ge_2m
   unfold fork_core_loop0
   apply loop.spec_decr_nat
-    (measure := fun ((_, _, _, _, i) : Slice Entry32 × LowSupply × Slice Entry32 × LowHw × Std.Usize) => 768 - i.val)
-    (inv := fun ((e, _, d, _, i) : Slice Entry32 × LowSupply × Slice Entry32 × LowHw × Std.Usize) =>
+    (measure := fun ((_, _, _, i) : Slice Entry32 × Slice Entry32 × LowHw × Std.Usize) => 768 - i.val)
+    (inv := fun ((e, d, _, i) : Slice Entry32 × Slice Entry32 × LowHw × Std.Usize) =>
       i.val ≤ 768 ∧ e.length = entries.length ∧ d.length = dst.length ∧
       (∀ k, k < i.val → d.val[k]! = e.val[0xC0000 + k]!) ∧
       (∀ k, 0xC0300 ≤ k → k < entries.length → e.val[k]! = entries.val[k]!))
-  · intro ⟨e_cur, s_cur, d_cur, h_cur, i⟩ ⟨hile, helen, hdlen, hdone, hkern⟩
+  · intro ⟨e_cur, d_cur, h_cur, i⟩ ⟨hile, helen, hdlen, hdone, hkern⟩
     unfold fork_core_loop0.body
     dsimp only
     by_cases hlt : i < 768#usize
@@ -1580,8 +1664,8 @@ private theorem fork_e32_loop_spec (entries : Slice Entry32) (supply : LowSupply
         dsimp only at he1 hhw1
         subst he1; subst hhw1
         step as ⟨p, _⟩
-        step as ⟨rs, _⟩
-        rcases rs with ⟨_, s1⟩
+        step with lowHw_retain Entry32.Insts.Arch_x86_corePagingEntry _ p as ⟨rs, _⟩
+        rcases rs with ⟨_, hw3⟩
         step as ⟨d1, hd1⟩
         step as ⟨i3, hi3⟩
         have hset_e : (e_cur.set i2 e2).val = e_cur.val.set i2.val e2 := by
@@ -1651,16 +1735,16 @@ theorem fork_e32_core_spec (cpu : CpuPaging) (entries : Slice Entry32)
   step as ⟨uc, huc⟩
   have huc_eq : uc = 768#usize := by scalar_tac
   subst huc_eq
-  step with fork_e32_loop_spec entries supply dst hw hlen_e hlen_d as ⟨e1, s1, d1, hw1, helen1, _, husr, hkern⟩
+  step with fork_e32_loop_spec entries dst hw hlen_e hlen_d as ⟨e1, d1, hw1, helen1, _, husr, hkern⟩
   step as ⟨hw2, cpu1, e2, hfl1, _, hfl3⟩
   subst hfl1; subst hfl3
   exact ⟨helen1, husr, hkern, rfl⟩
 
-private theorem fork_e64_loop0_spec (entries : Slice Entry64) (supply : LowSupply)
+private theorem fork_e64_loop0_spec (entries : Slice Entry64)
     (dst : Slice Entry64) (hw : LowHw)
     (hlen_e : 0xC0603 ≤ entries.length) (hlen_d : 3 ≤ dst.length) :
-    fork_core_loop0 Entry64.Insts.Arch_x86_corePagingEntry lowSupplyOps (lowHwOps Entry64.Insts.Arch_x86_corePagingEntry)
-      entries supply dst hw 0xC0600#usize 3#usize 0#usize ⦃ (entries', _, dst', _) =>
+    fork_core_loop0 Entry64.Insts.Arch_x86_corePagingEntry (lowHwOps Entry64.Insts.Arch_x86_corePagingEntry)
+      entries dst hw 0xC0600#usize 3#usize 0#usize ⦃ (entries', dst', _) =>
       entries'.length = entries.length ∧
       dst'.length = dst.length ∧
       (∀ k, k < 3 → dst'.val[k]! = entries'.val[0xC0600 + k]!) ∧
@@ -1668,12 +1752,12 @@ private theorem fork_e64_loop0_spec (entries : Slice Entry64) (supply : LowSuppl
   have hmax := usize_max_ge_2m
   unfold fork_core_loop0
   apply loop.spec_decr_nat
-    (measure := fun ((_, _, _, _, i) : Slice Entry64 × LowSupply × Slice Entry64 × LowHw × Std.Usize) => 3 - i.val)
-    (inv := fun ((e, _, d, _, i) : Slice Entry64 × LowSupply × Slice Entry64 × LowHw × Std.Usize) =>
+    (measure := fun ((_, _, _, i) : Slice Entry64 × Slice Entry64 × LowHw × Std.Usize) => 3 - i.val)
+    (inv := fun ((e, d, _, i) : Slice Entry64 × Slice Entry64 × LowHw × Std.Usize) =>
       i.val ≤ 3 ∧ e.length = entries.length ∧ d.length = dst.length ∧
       (∀ k, k < i.val → d.val[k]! = e.val[0xC0600 + k]!) ∧
       (∀ k, 0xC0603 ≤ k → k < entries.length → e.val[k]! = entries.val[k]!))
-  · intro ⟨e_cur, s_cur, d_cur, h_cur, i⟩ ⟨hile, helen, hdlen, hdone, hkern⟩
+  · intro ⟨e_cur, d_cur, h_cur, i⟩ ⟨hile, helen, hdlen, hdone, hkern⟩
     unfold fork_core_loop0.body
     dsimp only
     by_cases hlt : i < 3#usize
@@ -1696,8 +1780,8 @@ private theorem fork_e64_loop0_spec (entries : Slice Entry64) (supply : LowSuppl
         dsimp only at he1 hhw1
         subst he1; subst hhw1
         step as ⟨p, _⟩
-        step as ⟨rs, _⟩
-        rcases rs with ⟨_, s1⟩
+        step with lowHw_retain Entry64.Insts.Arch_x86_corePagingEntry _ p as ⟨rs, _⟩
+        rcases rs with ⟨_, hw3⟩
         step as ⟨d1, hd1⟩
         step as ⟨i3, hi3⟩
         have hset_e : (e_cur.set i2 e2).val = e_cur.val.set i2.val e2 := by
@@ -1850,14 +1934,14 @@ theorem fork_e64_core_spec (cpu : CpuPaging) (entries : Slice Entry64)
   step as ⟨uc, huc⟩
   have huc_eq : uc = 3#usize := by scalar_tac
   subst huc_eq
-  step with fork_e64_loop0_spec entries supply dst hw hlen_e hlen_d as ⟨e1, s1, d1, hw1, helen1, _, _, hkern1⟩
+  step with fork_e64_loop0_spec entries dst hw hlen_e hlen_d as ⟨e1, d1, hw1, helen1, _, _, hkern1⟩
   step as ⟨hw2, hhw2⟩; subst hhw2
   cases hmode : cpu.mode with
   | Pae =>
     have hpeq : CoreCpuMode.Insts.CoreCmpPartialEqCoreCpuMode.eq CoreCpuMode.Pae CoreCpuMode.Pae = ok true := by
       simp [CoreCpuMode.Insts.CoreCmpPartialEqCoreCpuMode.eq]
     simp only [hpeq, ↓reduceIte, Std.bind_ok]
-    step with fork_e64_loop1_spec cpu e1 s1 input { hw1 with tlbCoherent := true } (by omega)
+    step with fork_e64_loop1_spec cpu e1 supply input { hw1 with tlbCoherent := true } (by omega)
       as ⟨c2, e2, s2, in2, hw3, helen2, hpae, hkern2⟩
     step as ⟨hw4, cpu2, e3, hfl1, _, hfl3⟩
     subst hfl1; subst hfl3
@@ -1901,7 +1985,7 @@ private theorem free_pt_e32_spec (entries : Slice Entry32) (supply : LowSupply) 
     simp only [↓reduceIte]
     step as ⟨phys, _⟩
     step as ⟨rc, hrc_eq⟩; subst hrc_eq
-    by_cases hrc : mkRefU32 (supply.refCount phys.bv) = 1#u32
+    by_cases hrc : mkRefU32 (hw.refCount phys.bv) = 1#u32
     · simp only [hrc, ↓reduceIte]
       unfold PAGE_TABLE_BASE_IDX
       step as ⟨brw, _⟩
@@ -2048,7 +2132,7 @@ private theorem free_pt_e64_spec (entries : Slice Entry64) (supply : LowSupply) 
     simp only [↓reduceIte]
     step as ⟨phys, _⟩
     step as ⟨rc, hrc_eq⟩; subst hrc_eq
-    by_cases hrc : mkRefU32 (supply.refCount phys.bv) = 1#u32
+    by_cases hrc : mkRefU32 (hw.refCount phys.bv) = 1#u32
     · simp only [hrc, ↓reduceIte]
       unfold PAGE_TABLE_BASE_IDX
       step as ⟨brw, _⟩
@@ -2156,7 +2240,7 @@ private theorem free_pd_e64_spec (entries : Slice Entry64) (supply : LowSupply) 
     simp only [↓reduceIte]
     step as ⟨phys, _⟩
     step as ⟨rc, hrc_eq⟩; subst hrc_eq
-    by_cases hrc : mkRefU32 (supply.refCount phys.bv) = 1#u32
+    by_cases hrc : mkRefU32 (hw.refCount phys.bv) = 1#u32
     · simp only [hrc, ↓reduceIte]
       unfold PAGE_TABLE_BASE_IDX
       step as ⟨brw, _⟩

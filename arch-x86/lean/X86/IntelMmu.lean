@@ -597,9 +597,19 @@ structure HighMmuHw where
   pages       : BitVec 64 → Array Std.U8 4096#usize
   curTemp     : Std.U64
   tlbCoherent : Bool
+  /-- Resident per-frame reference counts (`FrameRefs`). -/
+  refCount    : BitVec 64 → Nat
 
 /-- Concrete `HighTableOps` backed by `HighMmuHw`. -/
 def highMmuOps : HighTableOps HighMmuHw where
+  arch_abibackendpage_supplyFrameRefsInst := {
+    references := fun hw frame =>
+      ok ⟨BitVec.ofNat 32 (min (hw.refCount frame.bv) 4294967295)⟩
+    retain := fun hw frame =>
+      ok (true, { hw with refCount := fun f => hw.refCount f + (if f = frame.bv then 1 else 0) })
+    release_unless_unique := fun hw frame =>
+      let rc := hw.refCount frame.bv
+      ok (decide (rc ≤ 1), { hw with refCount := fun f => if f = frame.bv then rc - 1 else hw.refCount f }) }
   read_root := fun hw idx =>
     ok hw.root.val[idx.val]!
   write_root := fun hw idx entry =>
@@ -616,21 +626,14 @@ def highMmuOps : HighTableOps HighMmuHw where
   invalidate_tlb := fun hw =>
     ok { hw with tlbCoherent := true }
 
-/-- Page-supply state tracking per-frame reference counts for high-paging operations. -/
+/-- Page-supply state for high-paging operations: the counts live in the
+    hardware (`HighMmuHw.refCount`), so the supply only retires frames. -/
 structure HighMmuSupply where
-  refCount : BitVec 64 → Nat
 
-/-- Concrete `PageSupplyOps` backed by `HighMmuSupply`. -/
+/-- Concrete `PageSupplyOps`: retiring a frame links it with a null next pointer. -/
 def highMmuSupplyOps : arch_abi.backend.page_supply.PageSupplyOps HighMmuSupply :=
   { stubPageSupplyOps with
-    references := fun s frame =>
-      ok ⟨BitVec.ofNat 32 (min (s.refCount frame.bv) 4294967295)⟩
-    retain := fun s frame =>
-      ok (true, { s with refCount := fun f => s.refCount f + (if f = frame.bv then 1 else 0) })
-    release_page_link := fun s frame =>
-      let rc := s.refCount frame.bv
-      let s' := { s with refCount := fun f => if f = frame.bv then rc - 1 else s.refCount f }
-      ok (if rc ≤ 1 then some 0#u64 else none, s') }
+    retire := fun s _ => ok (0#u64, s) }
 
 -- ============================================================================
 -- 4. Theorem 2: Real Rust `high_fork_core` Preserves `PML4[0]`, Refines & Flushes TLB!
@@ -649,9 +652,9 @@ private theorem clear_hw_writable_exact (e : Entry64) :
   step*
   simp only [UScalar.bv_not, *]
 
-theorem high_fork_core_spec (supply : HighMmuSupply) (child_slots : Slice Entry64) (hw : HighMmuHw)
+theorem high_fork_core_spec (child_slots : Slice Entry64) (hw : HighMmuHw)
     (hChLen : child_slots.length = 255) (hRootLen : hw.root.length = 512) :
-    high_fork_core highMmuSupplyOps highMmuOps supply child_slots hw ⦃ (_, child', hw') =>
+    high_fork_core highMmuOps child_slots hw ⦃ (child', hw') =>
       child'.length = 255 ∧
       hw'.root.length = 512 ∧
       hw'.root.val[0]! = hw.root.val[0]! ∧
@@ -663,9 +666,9 @@ theorem high_fork_core_spec (supply : HighMmuSupply) (child_slots : Slice Entry6
       hw'.tlbCoherent = true ⦄ := by
   unfold high_fork_core high_fork_core_loop
   have hLoop :
-      loop (fun (supply1, child_slots1, hw1, index1) =>
-        high_fork_core_loop.body highMmuSupplyOps highMmuOps supply1 child_slots1 hw1 index1)
-        (supply, child_slots, hw, 1#usize) ⦃ (_, child', hw') =>
+      loop (fun (child_slots1, hw1, index1) =>
+        high_fork_core_loop.body highMmuOps child_slots1 hw1 index1)
+        (child_slots, hw, 1#usize) ⦃ (child', hw') =>
           child'.length = 255 ∧
           hw'.root.length = 512 ∧
           hw'.root.val[0]! = hw.root.val[0]! ∧
@@ -675,8 +678,8 @@ theorem high_fork_core_spec (supply : HighMmuSupply) (child_slots : Slice Entry6
             entryWalkEq hw'.root.val[k]! hw.root.val[k]! ∧
             (isPresent hw.root.val[k]! = true → (hw'.root.val[k]!.bv &&& 0x2#64) = 0#64)) ⦄ := by
     apply loop.spec_decr_nat
-      (measure := fun ((_, _, _, idx) : HighMmuSupply × Slice Entry64 × HighMmuHw × Std.Usize) => 256 - idx.val)
-      (inv := fun ((_, ch, h, idx) : HighMmuSupply × Slice Entry64 × HighMmuHw × Std.Usize) =>
+      (measure := fun ((_, _, idx) : Slice Entry64 × HighMmuHw × Std.Usize) => 256 - idx.val)
+      (inv := fun ((ch, h, idx) : Slice Entry64 × HighMmuHw × Std.Usize) =>
         1 ≤ idx.val ∧ idx.val ≤ 256 ∧
         ch.length = 255 ∧
         h.root.length = 512 ∧
@@ -686,7 +689,7 @@ theorem high_fork_core_spec (supply : HighMmuSupply) (child_slots : Slice Entry6
           ch.val[k - 1]! = h.root.val[k]! ∧
           entryWalkEq h.root.val[k]! hw.root.val[k]! ∧
           (isPresent hw.root.val[k]! = true → (h.root.val[k]!.bv &&& 0x2#64) = 0#64)))
-    · intro ⟨sup, ch, h, idx⟩ ⟨hge1, hle256, hchlen, hrlen, hr0, hrem, hdone⟩
+    · intro ⟨ch, h, idx⟩ ⟨hge1, hle256, hchlen, hrlen, hr0, hrem, hdone⟩
       unfold high_fork_core_loop.body
       dsimp only
       by_cases hlt256 : idx < 256#usize
@@ -706,11 +709,12 @@ theorem high_fork_core_spec (supply : HighMmuSupply) (child_slots : Slice Entry6
           have hClear := clear_hw_writable_exact e
           step as ⟨e1, he1_bv⟩
           step as ⟨p, _⟩
-          have hRet : highMmuSupplyOps.retain sup p ⦃ _ => True ⦄ := by simp [highMmuSupplyOps]
-          step with hRet as ⟨retRes⟩
-          rcases retRes with ⟨_, supply2⟩
-          have hWr : highMmuOps.write_root h idx e1 ⦃ h2 => h2.root = h.root.setAtNat idx.val e1 ⦄ := by
-            simp [highMmuOps]
+          have hRet : highMmuOps.arch_abibackendpage_supplyFrameRefsInst.retain h p ⦃ (_, h1) =>
+              h1.root = h.root ⦄ := by simp [highMmuOps]
+          step with hRet as ⟨retRes, hroot1⟩
+          rcases retRes with ⟨_, h1⟩
+          have hWr : highMmuOps.write_root h1 idx e1 ⦃ h2 => h2.root = h.root.setAtNat idx.val e1 ⦄ := by
+            simp only [highMmuOps, WP.spec_ok]; rw [hroot1]
           step with hWr as ⟨h2, hh2_root⟩
           step as ⟨ch1, hch1⟩
           step as ⟨idx1, hidx1⟩
@@ -763,7 +767,7 @@ theorem high_fork_core_spec (supply : HighMmuSupply) (child_slots : Slice Entry6
         have hi256 : idx.val = 256 := by scalar_tac
         exact ⟨hchlen, hrlen, hr0, fun k hk1 hk2 => hrem k (by omega) hk2, fun k hk1 hk2 => hdone k hk1 (by omega)⟩
     · exact ⟨by scalar_tac, by scalar_tac, hChLen, hRootLen, rfl, fun _ _ _ => rfl, fun _ h1 h2 => by scalar_tac⟩
-  step as ⟨sup1, child', hw1, hch', hr', hr0', hrhi', hslots'⟩
+  step as ⟨child', hw1, hch', hr', hr0', hrhi', hslots'⟩
   simp only [highMmuOps, Std.bind_ok, WP.spec_ok]
   exact ⟨hch', hr', hr0', hrhi', hslots', rfl⟩
 
@@ -800,15 +804,19 @@ private theorem high_read_table_preserves_root (hw : HighMmuHw) (frame : Std.U64
 private theorem release_page_high_preserves_root (supply : HighMmuSupply) (hw : HighMmuHw) (page : Std.U64) :
     release_page_high highMmuSupplyOps highMmuOps supply hw page ⦃ (_, hw') => hw'.root = hw.root ⦄ := by
   unfold release_page_high
-  dsimp only [highMmuSupplyOps, highMmuOps]
-  simp only [Std.bind_ok]
-  by_cases hrc : supply.refCount page.bv ≤ 1
-  · simp only [hrc, ↓reduceIte]
+  have hRel : highMmuOps.arch_abibackendpage_supplyFrameRefsInst.release_unless_unique hw page
+      ⦃ (_, h1) => h1.root = hw.root ⦄ := by simp [highMmuOps]
+  step with hRel as ⟨b, h1, hroot1⟩
+  by_cases hb : b = true
+  · simp only [hb, ↓reduceIte]
+    dsimp only [highMmuSupplyOps, highMmuOps]
+    simp only [Std.bind_ok]
     step as ⟨s, to_slice_mut_back, hs_len, _⟩
     have h0_lt : (0#usize).val + 7 < s.length := by simp [hs_len]
     step with write_le_u64_ok s 0#usize _ h0_lt as ⟨s1, _⟩
-  · simp only [hrc, ↓reduceIte]
-    simp [WP.spec_ok]
+    exact hroot1
+  · simp only [hb, Bool.false_eq_true, ↓reduceIte, WP.spec_ok]
+    exact hroot1
 
 private theorem high_release_l0_preserves_root (supply : HighMmuSupply) (e : Entry64) (hw : HighMmuHw) :
     high_release_l0 highMmuSupplyOps highMmuOps supply e hw ⦃ (_, hw') => hw'.root = hw.root ⦄ := by
@@ -871,7 +879,7 @@ private theorem high_release_l1_preserves_root (supply : HighMmuSupply) (e : Ent
   by_cases hb : b = true
   · simp only [hb, ↓reduceIte]
     step as ⟨page, _⟩
-    have hGet : highMmuSupplyOps.references supply page ⦃ _ => True ⦄ := by simp [highMmuSupplyOps]
+    have hGet : highMmuOps.arch_abibackendpage_supplyFrameRefsInst.references hw page ⦃ _ => True ⦄ := by simp [highMmuOps]
     step as ⟨rc⟩
     by_cases hrc1 : rc = 1#u32
     · simp only [hrc1, ↓reduceIte]
@@ -906,7 +914,7 @@ private theorem high_release_l2_preserves_root (supply : HighMmuSupply) (e : Ent
   by_cases hb : b = true
   · simp only [hb, ↓reduceIte]
     step as ⟨page, _⟩
-    have hGet : highMmuSupplyOps.references supply page ⦃ _ => True ⦄ := by simp [highMmuSupplyOps]
+    have hGet : highMmuOps.arch_abibackendpage_supplyFrameRefsInst.references hw page ⦃ _ => True ⦄ := by simp [highMmuOps]
     step as ⟨rc⟩
     by_cases hrc1 : rc = 1#u32
     · simp only [hrc1, ↓reduceIte]
@@ -941,7 +949,7 @@ private theorem high_release_l3_preserves_root (supply : HighMmuSupply) (e : Ent
   by_cases hb : b = true
   · simp only [hb, ↓reduceIte]
     step as ⟨page, _⟩
-    have hGet : highMmuSupplyOps.references supply page ⦃ _ => True ⦄ := by simp [highMmuSupplyOps]
+    have hGet : highMmuOps.arch_abibackendpage_supplyFrameRefsInst.references hw page ⦃ _ => True ⦄ := by simp [highMmuOps]
     step as ⟨rc⟩
     by_cases hrc1 : rc = 1#u32
     · simp only [hrc1, ↓reduceIte]

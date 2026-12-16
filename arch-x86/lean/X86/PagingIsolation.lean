@@ -217,7 +217,7 @@ theorem leaf_pte_write_preserves_inv
                      readUnified32 cpu.mem cpu.cr3 (va32 >>> 22).toNat :=
         readUnified32_ne cpu.mem ptFrame cpu.cr3 wordIdx _ val hcr3
       simp only [hwWalk] at hwalk'
-      unfold walkLegacy at hwalk'; dsimp only [toPhysMem] at hwalk'
+      rw [walkLegacy_eq] at hwalk'; dsimp only [toPhysMem] at hwalk'
       rw [hpde_eq] at hwalk'
       set pde := readUnified32 cpu.mem cpu.cr3 (va32 >>> 22).toNat
       set ptIdx := ((va32 >>> 12) &&& 0x3FF#32).toNat
@@ -240,7 +240,7 @@ theorem leaf_pte_write_preserves_inv
               simp only [readUnified32, cpu', writeUnifiedMem, hhit, ↓reduceIte]
             rw [hread_eq] at hpte hwalk'
             have hw_old : hwWalk cpu.pagingMode (toPhysMem cpu.mem) cpu.cr3 cpu.paePdpt va (userWrite cpu) = some pf := by
-              rw [hm]; simp only [hwWalk]; unfold walkLegacy; dsimp only [toPhysMem]
+              rw [hm]; simp only [hwWalk]; repeat rw [walkLegacy_eq]; dsimp only [toPhysMem]
               change Option.map Prod.fst (if (!checkPerm32 pde (userWrite cpu)) = true then none
                 else if (!checkPerm32 (readUnified32 cpu.mem (frame32 pde) ptIdx) (userWrite cpu)) = true then none
                 else some (frame32 (readUnified32 cpu.mem (frame32 pde) ptIdx), BitVec.setWidth 12 va32)) = some pf
@@ -263,7 +263,7 @@ theorem leaf_pte_write_preserves_inv
       set pdIdx := ((va32 >>> 21) &&& 0x1FF#32).toNat
       set ptIdx := ((va32 >>> 12) &&& 0x1FF#32).toNat
       simp only [hwWalk] at hwalk'
-      unfold walkPae at hwalk'; dsimp only [toPhysMem] at hwalk'
+      rw [walkPae_eq] at hwalk'; dsimp only [toPhysMem] at hwalk'
       change Option.map Prod.fst (if (!checkPaePdpte pdpte) = true then none
         else if (!checkPerm64 (cpu'.mem (frame64 pdpte) pdIdx) (userWrite cpu)) = true then none
         else if (!checkPerm64 (cpu'.mem (frame64 (cpu'.mem (frame64 pdpte) pdIdx)) ptIdx) (userWrite cpu)) = true then none
@@ -290,7 +290,7 @@ theorem leaf_pte_write_preserves_inv
                 simp only [cpu', writeUnifiedMem, hhit, ↓reduceIte]
               rw [hread_eq] at hpte hwalk'
               have hw_old : hwWalk cpu.pagingMode (toPhysMem cpu.mem) cpu.cr3 cpu.paePdpt va (userWrite cpu) = some pf := by
-                rw [hm]; simp only [hwWalk]; unfold walkPae; dsimp only [toPhysMem]
+                rw [hm]; simp only [hwWalk]; repeat rw [walkPae_eq]; dsimp only [toPhysMem]
                 change Option.map Prod.fst (if (!checkPaePdpte pdpte) = true then none
                   else if (!checkPerm64 pde (userWrite cpu)) = true then none
                   else if (!checkPerm64 (cpu.mem (frame64 pde) ptIdx) (userWrite cpu)) = true then none
@@ -315,7 +315,7 @@ theorem leaf_pte_write_preserves_inv
       have he0_eq : cpu'.mem cpu.cr3 i0 = cpu.mem cpu.cr3 i0 :=
         writeUnifiedMem_ne cpu.mem ptFrame cpu.cr3 wordIdx i0 val hcr3_ne
       simp only [hwWalk] at hwalk'
-      unfold walkLong4 at hwalk'; dsimp only [toPhysMem] at hwalk'
+      rw [walkLong4_eq] at hwalk'; dsimp only [toPhysMem] at hwalk'
       rw [he0_eq] at hwalk'
       set e0 := cpu.mem cpu.cr3 i0
       by_cases hc0 : checkPerm64 e0 (userWrite cpu) = true
@@ -354,7 +354,7 @@ theorem leaf_pte_write_preserves_inv
                   simp only [cpu', writeUnifiedMem, hhit, ↓reduceIte]
                 rw [hread_eq] at hc3 hwalk'
                 have hw_old : hwWalk cpu.pagingMode (toPhysMem cpu.mem) cpu.cr3 cpu.paePdpt va (userWrite cpu) = some pf := by
-                  rw [hm]; simp only [hwWalk]; unfold walkLong4; dsimp only [toPhysMem]
+                  rw [hm]; simp only [hwWalk]; repeat rw [walkLong4_eq]; dsimp only [toPhysMem]
                   change Option.map Prod.fst (if (!checkPerm64 e0 (userWrite cpu)) = true then none
                     else if (!checkPerm64 e1 (userWrite cpu)) = true then none
                     else if (!checkPerm64 e2 (userWrite cpu)) = true then none
@@ -562,7 +562,7 @@ theorem zeroed_table_write_preserves_inv
       set pdIdx := (va32 >>> 22).toNat
       set ptIdx := ((va32 >>> 12) &&& 0x3FF#32).toNat
       simp only [hwWalk] at hwalk'
-      unfold walkLegacy at hwalk'; dsimp only [toPhysMem] at hwalk'
+      rw [walkLegacy_eq] at hwalk'; dsimp only [toPhysMem] at hwalk'
       change Option.map Prod.fst (if (!checkPerm32 (readUnified32 cpu'.mem cpu.cr3 pdIdx) (userWrite cpu)) = true then none
         else if (!checkPerm32 (readUnified32 cpu'.mem (frame32 (readUnified32 cpu'.mem cpu.cr3 pdIdx)) ptIdx) (userWrite cpu)) = true then none
         else some (frame32 (readUnified32 cpu'.mem (frame32 (readUnified32 cpu'.mem cpu.cr3 pdIdx)) ptIdx), BitVec.setWidth 12 va32)) = some pf at hwalk'
@@ -599,7 +599,7 @@ theorem zeroed_table_write_preserves_inv
               readUnified32 cpu.mem (frame32 (readUnified32 cpu.mem cpu.cr3 pdIdx)) ptIdx :=
             readUnified32_ne cpu.mem tblFrame _ wordIdx ptIdx val hpt_ne
           rw [hpte_eq] at hwalk'
-          simp only [hwWalk]; unfold walkLegacy; dsimp only [toPhysMem]
+          simp only [hwWalk]; repeat rw [walkLegacy_eq]; dsimp only [toPhysMem]
           change Option.map Prod.fst (if (!checkPerm32 (readUnified32 cpu.mem cpu.cr3 pdIdx) (userWrite cpu)) = true then none
             else if (!checkPerm32 (readUnified32 cpu.mem (frame32 (readUnified32 cpu.mem cpu.cr3 pdIdx)) ptIdx) (userWrite cpu)) = true then none
             else some (frame32 (readUnified32 cpu.mem (frame32 (readUnified32 cpu.mem cpu.cr3 pdIdx)) ptIdx), BitVec.setWidth 12 va32)) = some pf
@@ -617,7 +617,7 @@ theorem zeroed_table_write_preserves_inv
       set pdIdx := ((va32 >>> 21) &&& 0x1FF#32).toNat
       set ptIdx := ((va32 >>> 12) &&& 0x1FF#32).toNat
       simp only [hwWalk] at hwalk'
-      unfold walkPae at hwalk'; dsimp only [toPhysMem] at hwalk'
+      rw [walkPae_eq] at hwalk'; dsimp only [toPhysMem] at hwalk'
       change Option.map Prod.fst (if (!checkPaePdpte pdpte) = true then none
         else if (!checkPerm64 (cpu'.mem (frame64 pdpte) pdIdx) (userWrite cpu)) = true then none
         else if (!checkPerm64 (cpu'.mem (frame64 (cpu'.mem (frame64 pdpte) pdIdx)) ptIdx) (userWrite cpu)) = true then none
@@ -649,7 +649,7 @@ theorem zeroed_table_write_preserves_inv
                 cpu.mem (frame64 (cpu.mem (frame64 pdpte) pdIdx)) ptIdx :=
               writeUnifiedMem_ne cpu.mem tblFrame _ wordIdx ptIdx val hpt_ne
             rw [hpte_eq] at hwalk'
-            simp only [hwWalk]; unfold walkPae; dsimp only [toPhysMem]
+            simp only [hwWalk]; repeat rw [walkPae_eq]; dsimp only [toPhysMem]
             change Option.map Prod.fst (if (!checkPaePdpte pdpte) = true then none
               else if (!checkPerm64 (cpu.mem (frame64 pdpte) pdIdx) (userWrite cpu)) = true then none
               else if (!checkPerm64 (cpu.mem (frame64 (cpu.mem (frame64 pdpte) pdIdx)) ptIdx) (userWrite cpu)) = true then none
@@ -666,7 +666,7 @@ theorem zeroed_table_write_preserves_inv
       set i2 := ((va >>> 21) &&& 0x1FF#64).toNat
       set i3 := ((va >>> 12) &&& 0x1FF#64).toNat
       simp only [hwWalk] at hwalk'
-      unfold walkLong4 at hwalk'; dsimp only [toPhysMem] at hwalk'
+      rw [walkLong4_eq] at hwalk'; dsimp only [toPhysMem] at hwalk'
       change Option.map Prod.fst (if (!checkPerm64 (cpu'.mem cpu.cr3 i0) (userWrite cpu)) = true then none
         else if (!checkPerm64 (cpu'.mem (frame64 (cpu'.mem cpu.cr3 i0)) i1) (userWrite cpu)) = true then none
         else if (!checkPerm64 (cpu'.mem (frame64 (cpu'.mem (frame64 (cpu'.mem cpu.cr3 i0)) i1)) i2) (userWrite cpu)) = true then none
@@ -725,7 +725,7 @@ theorem zeroed_table_write_preserves_inv
                   have he3_eq : cpu'.mem (frame64 e2) i3 = cpu.mem (frame64 e2) i3 :=
                     writeUnifiedMem_ne cpu.mem tblFrame (frame64 e2) wordIdx i3 val hf3_ne
                   rw [he3_eq] at hwalk'
-                  simp only [hwWalk]; unfold walkLong4; dsimp only [toPhysMem]
+                  simp only [hwWalk]; repeat rw [walkLong4_eq]; dsimp only [toPhysMem]
                   change Option.map Prod.fst (if (!checkPerm64 e0 (userWrite cpu)) = true then none
                     else if (!checkPerm64 e1 (userWrite cpu)) = true then none
                     else if (!checkPerm64 e2 (userWrite cpu)) = true then none
@@ -936,6 +936,38 @@ theorem paging_effects_preserve
     have h2 := paging_effects_preserve kernelFrames vectorBase kernelCs userIntSel rest
       (applyPagingEffect cpu e) h1.1 hrest
     exact ⟨h2.1, h2.2.trans h1.2⟩
+
+/-- Ring 0's `iret` back to ring 3 from any state that already satisfies the
+    invariant (whatever ring 0 changed to get there): `guest_exit_core`
+    admits the frame, so the resumed state satisfies it too. -/
+theorem ring0_exit_preserves_inv
+    (cpu mid : UnifiedCpuState) (kernelFrames : BitVec 64 → Prop)
+    (vectorBase : BitVec 32) (kernelCs userIntSel : BitVec 16)
+    (hm : UnifiedRing3Inv mid kernelFrames vectorBase kernelCs userIntSel)
+    (hidt : mid.idt = cpu.idt)
+    (cs rflags : Std.U64) (hardware_vif : Bool) (rf' : Std.U64)
+    (hexit : arch_x86_core.descriptors.guest_exit_core cs rflags hardware_vif = ok (some rf')) :
+    let cpu' := guestExit mid (cs.bv.setWidth 16) rf'.bv
+    UnifiedRing3Inv cpu' kernelFrames vectorBase kernelCs userIntSel ∧ cpu'.idt = cpu.idt := by
+  intro cpu'
+  have hspec := guest_exit_core_spec cs rflags hardware_vif
+  rw [hexit, WP.spec_ok] at hspec
+  obtain ⟨_, hiopl, hif⟩ := hspec rf' rfl
+  refine ⟨{
+    cpl_eq_3 := rfl
+    guest_cs := admitted_frame cs rflags hardware_vif rf' hexit
+    iopl_lt_3 := by show rflagsIopl rf'.bv < 3; omega
+    if_enabled := hif
+    gdt_safe := hm.gdt_safe
+    ldt_safe := hm.ldt_safe
+    kernel_cs_sel := hm.kernel_cs_sel
+    user_int_sel_ring3 := hm.user_int_sel_ring3
+    idt_len := hm.idt_len
+    idt_safe := hm.idt_safe
+    kernel_mem_protected := hm.kernel_mem_protected
+    pt_frames_protected := hm.pt_frames_protected
+    desc_frames_protected := hm.desc_frames_protected
+  }, hidt⟩
 
 /-- **Ring-0 paging isolation (all 3 paging modes)**:
     Any sequence of allowed data stores, user stores, and leaf PTE writes

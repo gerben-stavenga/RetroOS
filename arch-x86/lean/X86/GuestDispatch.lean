@@ -8,10 +8,10 @@ namespace X86.RealDispatch
 open Aeneas Aeneas.Std Result arch_x86_core
 open X86.IntelCpu X86.UnifiedCpuIsolation X86.Ring0Trap X86.SystemIsolation
 
-variable {M : X86HwModel} {kf : BitVec 64 → Prop} {vb : BitVec 32} {kcs uis : BitVec 16}
+variable {M : X86HwModel} {kf : BitVec 64 → Prop} {vb : BitVec 32} {kcs uis : BitVec 16} {pae : Bool}
   {s : Start M} {h : M.H} {st : State} {e : Tables M}
 
-theorem kernel_return (hw : HwSpec M kf vb kcs uis) (pre : Snapshot s h st e)
+theorem kernel_return (hw : HwSpec M kf vb kcs uis pae) (pre : Snapshot s h st e)
     (r : Regs) (event : arch_abi.event.X86KernelEvent) :
     ∃ h' r', dispatch.return_to_kernel M.hwInst h st r event = ok (h', r') ∧
       Moves s h st e h' st e ∧ KernelFrame r'.frame := by
@@ -61,7 +61,7 @@ private theorem kernel_not_long (r : Regs) (k : KernelFrame r.frame) :
   exact absurd c (by decide)
 
 set_option maxHeartbeats 3000000 in
-theorem guest_dispatch (hw : HwSpec M kf vb kcs uis)
+theorem guest_dispatch (hw : HwSpec M kf vb kcs uis pae)
     (pre : Snapshot s h st e) (r : Regs) (vm wide : Bool) (req : call.Request M.E M.Fx)
     (ready : Ready st) (guestFrame : GuestFrame r.frame)
     (vec : r.int_num.val < 256) (mode : wide = true ↔ st.paging.mode = .Compat)
@@ -70,7 +70,7 @@ theorem guest_dispatch (hw : HwSpec M kf vb kcs uis)
       let (_, h', st', e', r', back) := out
       Moves s h st e h' st' e' true ∧ (GuestFrame r'.frame ∨ KernelFrame r'.frame) ∧ back = req ⦄ := by
   obtain ⟨h1, t1, m1⟩ := hw.time .Guest pre
-  obtain ⟨h2, p, e1, refresh, m2⟩ := refresh_mappings hw m1.post
+  obtain ⟨h2, p, e1, refresh, m2⟩ := refresh_mappings_moves hw m1.post
   unfold dispatch.dispatch
   have gk : trap.Privilege.Insts.CoreCmpPartialEqPrivilege.eq .Guest .Kernel = ok false := by simp [trap.Privilege.Insts.CoreCmpPartialEqPrivilege.eq, trap.Privilege.read_discriminant]
   have gg : trap.Privilege.Insts.CoreCmpPartialEqPrivilege.eq .Guest .Guest = ok true := by simp [trap.Privilege.Insts.CoreCmpPartialEqPrivilege.eq, trap.Privilege.read_discriminant]
@@ -89,7 +89,7 @@ theorem guest_dispatch (hw : HwSpec M kf vb kcs uis)
         cases vm <;> cases b <;> simp only [vme, Bool.false_eq_true, ↓reduceIte,
           Std.bind_ok, WP.spec_ok] <;> exact ⟨m2.post.stay, vec, ready, id, guestFrame⟩
       | some va =>
-        obtain ⟨val, h3, st3, e3, load, m3, reserve⟩ := load_user_vcpu_ok hw va m2.post ready.1
+        obtain ⟨val, h3, st3, e3, load, m3, reserve⟩ := load_user_vcpu_moves hw va m2.post ready.1
         cases vm <;> cases b <;> simp only [vme, Bool.false_eq_true, ↓reduceIte,
           Std.uncurry_apply_pair, Std.bind_ok, load, bits, lift, WP.spec_ok] <;>
           first
@@ -154,7 +154,7 @@ theorem guest_dispatch (hw : HwSpec M kf vb kcs uis)
           exact ⟨mb, da, .inr kernel, fun _ => kernel_not_long rb kernel⟩
     · rintro ⟨hb, sb, rb⟩ ⟨mb, db, valid, legB⟩
       dsimp only [Std.uncurry]
-      obtain ⟨to64, hc, pc, ec, toggle, mc⟩ := toggle_mode_ok hw rb wide mb.post
+      obtain ⟨to64, hc, pc, ec, toggle, mc⟩ := toggle_mode_moves hw rb wide mb.post
         (by rw [((m2.thenDo ma).thenDo mb).stable rfl]; exact mode) legB
       obtain ⟨b, vme⟩ := hw.vme mc.post
       simp only [Std.uncurry_apply_pair, toggle, Std.bind_ok, vme]
@@ -178,7 +178,7 @@ theorem guest_dispatch (hw : HwSpec M kf vb kcs uis)
               | some va =>
                 have bits := vcpu_bits
                 obtain ⟨hd, sd, ed, store, md⟩ :=
-                  store_user_vcpu_ok hw va ((UScalar.cast .U32 rb.frame.rflags) &&& 1572864#u32) mc.post db
+                  store_user_vcpu_moves hw va ((UScalar.cast .U32 rb.frame.rflags) &&& 1572864#u32) mc.post db
                 simp only [Std.uncurry_apply_pair, Bool.false_eq_true, ↓reduceIte, Std.bind_ok, WP.spec_ok, bits, store]
                 exact ⟨md, rfl⟩
         · rintro ⟨hd, sd, ed, rf⟩ ⟨md, rfl⟩
@@ -189,23 +189,11 @@ theorem guest_dispatch (hw : HwSpec M kf vb kcs uis)
             final, trivial⟩
 
 
-/-- The independent physical log from the executed calls. This observation
-    does not read extractEffects, including after return preparation. -/
-noncomputable def X86HwModel.observed (m : X86HwModel) (cpu : UnifiedCpuState) (vec : Nat) :
-    List X86.PagingIsolation.PagingEffect :=
-  let (h, st, e, r, vm, wide, req) := m.liftInput cpu vec
-  match (dispatch.dispatch m.hwInst m.eInst h st e r .Guest vm wide req).match with
-  | .ok (to64, h', st', e', r', _) =>
-    match (segments.prepare_return m.hwInst.segmentsSegmentHardwareInst h' r'.frame to64).match with
-    | .ok (final, _) => m.physicalLog final st' e'
-    | _ => []
-  | _ => []
-
 /-- The former whole-transition premise, derived by composing local steps. -/
-theorem transition (spec : HwSpec M kf vb kcs uis) :
-    ∀ cpu vec, ResumeSafe cpu kf vb kcs uis →
+theorem transition (spec : HwSpec M kf vb kcs uis pae) :
+    ∀ cpu vec, ResumeSafe cpu kf vb kcs uis pae →
     let (hw, st, ents, regs, vm86, wide, req) := M.liftInput cpu vec
-    M.memory hw st ents = cpu.mem ∧ EntriesMatchCpu cpu M.eInst ents ∧
+    M.view cpu hw st ents = cpu ∧ Coupled cpu M.eInst ents ∧
     regs.int_num.val = vec % 256 ∧ regs.frame.cs.bv.setWidth 16 = cpu.cs ∧
     regs.frame.rflags.bv = cpu.rflags ∧
     (vm86 = true ↔ cpu.rflags &&& 0x20000#64 ≠ 0#64) ∧
@@ -217,16 +205,15 @@ theorem transition (spec : HwSpec M kf vb kcs uis) :
         ok (final, prepared) ∧
       M.returnFrame final prepared to64 = regs'.frame ∧
       (GuestFrame regs'.frame ∨ KernelFrame regs'.frame) ∧
-      Faithful M.issues cpu { cpu with mem := M.memory final st' ents' }
-        (M.observed cpu vec) (M.extractEffects final st' ents') ∧
+      Steps M.issues cpu (M.view cpu final st' ents') ∧
       EntriesRecorded M.eInst (M.tableFrame final st' ents') ents ents'
-        (M.memory final st' ents') (M.extractEffects final st' ents') ∧
-      EntriesMatchCpu { cpu with mem := M.memory final st' ents' } M.eInst ents' := by
+        (M.memory final st' ents') ∧
+      Coupled (M.view cpu final st' ents') M.eInst ents' := by
   intro cpu vec safe
   have start := spec.entry cpu vec safe
   rcases liftEq : M.liftInput cpu vec with ⟨h, st, e, r, vm, wide, req⟩
   rw [liftEq] at start
-  obtain ⟨mem, empty, phys, pre, ready, num, cs, flags, vmEq, mode, aligned, legacy⟩ := start
+  obtain ⟨mem, pre, coupled, ready, num, cs, flags, vmEq, mode, aligned, legacy⟩ := start
   have admitted : GuestFrame r.frame := by
     unfold GuestFrame
     rw [flags]
@@ -235,17 +222,11 @@ theorem transition (spec : HwSpec M kf vb kcs uis) :
     successful (guest_dispatch spec pre r vm wide req ready admitted (by rw [num]; omega) aligned legacy)
   obtain ⟨final, prepared, prep, last⟩ := prepare_ok spec r'.frame to64 steps.post
   have frame := spec.returnFrame safe liftEq run prep
-  have init : (Start.mk cpu vec e : Start M).now h st e = cpu := by
-    simp [Start.now, mem]
-  obtain ⟨writes, logEq, physEq, replay⟩ := (steps.thenDo last).delta
-  rw [empty, List.nil_append] at logEq
-  rw [phys, List.nil_append] at physEq
+  have init : (Start.mk cpu vec e : Start M).now h st e = cpu := mem
+  obtain ⟨replay, finalCoupled⟩ := (steps.thenDo last).commit (by rw [init]; exact coupled)
   rw [init] at replay
-  refine ⟨mem, by rw [← init]; exact pre.coupled, num, cs, flags, vmEq, mode,
+  exact ⟨mem, coupled, num, cs, flags, vmEq, mode,
     to64, h', st', e', r', back, final, prepared, run, prep, frame, cls,
-    ⟨?_, ?_⟩, last.post.recorded, last.post.coupled⟩
-  · simp [X86HwModel.observed, liftEq, run, prep, physEq, logEq]
-  · rw [logEq]
-    exact replay
+    replay, last.post.recorded, finalCoupled⟩
 
 end X86.RealDispatch

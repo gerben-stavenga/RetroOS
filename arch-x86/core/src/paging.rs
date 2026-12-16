@@ -328,13 +328,13 @@ pub(crate) fn root_base_for_mode(levels: usize, epp: usize) -> usize {
 }
 
 use arch_abi::PAGE_SIZE;
-use arch_abi::backend::PageSupplyOps;
+use arch_abi::backend::{FrameRefs, PageSupplyOps};
 use arch_abi::page_supply::PageInput;
 
 /// Unified hardware/memory callbacks for low-4 GiB and kernel page-table operations.
 /// Non-table hardware primitives required by the pure paging core.
 /// The active recursive page-table slice `&mut [E]` is passed directly.
-pub trait PagingOps<E: Entry> {
+pub trait PagingOps<E: Entry>: FrameRefs {
     fn publish_kernel_root(&mut self, slot: usize, entry: E);
     fn temp_swap_in<'a>(&'a mut self, entries: &mut [E], page: u64) -> (u64, &'a mut [u8; PAGE_SIZE]);
     fn invlpg(&mut self, page_idx: usize);
@@ -345,7 +345,8 @@ pub trait PagingOps<E: Entry> {
 
 #[inline]
 fn release_page_low<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(entries: &mut [E], supply: &mut S, hw: &mut H, page: u64) {
-    if let Some(next) = supply.release_page_link(page) {
+    if hw.release_unless_unique(page) {
+        let next = supply.retire(page);
         let (saved, buf) = hw.temp_swap_in(entries, page);
         write_le_u64(buf, 0, next);
         let _ = hw.temp_swap_in(entries, saved);
@@ -370,9 +371,8 @@ fn copy_phys_page_low<E: Entry, H: PagingOps<E>>(entries: &mut [E], hw: &mut H, 
 }
 
 #[inline]
-fn share_and_copy_from_phys_low<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(
+fn share_and_copy_from_phys_low<E: Entry, H: PagingOps<E>>(
     entries: &mut [E],
-    supply: &mut S,
     hw: &mut H,
     old_phys: u64,
     child_base: usize,
@@ -387,12 +387,20 @@ fn share_and_copy_from_phys_low<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(
         if e.owns_frame_entry() {
             e = e.clear_hw_writable_entry();
             e.write_ne_bytes(&mut buf[off..off + sz]);
-            supply.retain(e.page());
         }
         entries[child_base + i] = e;
         i += 1;
     }
     let _ = hw.temp_swap_in(entries, saved);
+    // The child table now references every owned frame a second time.
+    let mut i = 0;
+    while i < n {
+        let e = entries[child_base + i];
+        if e.owns_frame_entry() {
+            hw.retain(e.page());
+        }
+        i += 1;
+    }
 }
 
 #[inline]
@@ -418,7 +426,7 @@ fn cow_leaf<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(
 ) {
     let old = entries[idx];
     let old_phys = old.page();
-    if supply.references(old_phys) == 1 && !old.is_foreign_entry() {
+    if hw.references(old_phys) == 1 && !old.is_foreign_entry() {
         let _ = write_entry(entries, hw, idx, old.with_hw_writable_entry());
         return;
     }
@@ -460,7 +468,7 @@ pub(crate) fn free_leaf_table<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(
 /// Monomorphized at compile time (zero runtime overhead); translated by Aeneas into a Lean
 /// state-transformer record so TLB coherence and page-table refinement are proved directly
 /// on the real Rust loops.
-pub trait HighTableOps {
+pub trait HighTableOps: FrameRefs {
     fn read_root(&self, index: usize) -> Entry64;
     fn write_root(&mut self, index: usize, entry: Entry64);
     fn temp_swap_in<'a>(&'a mut self, page: u64) -> (u64, &'a mut [u8; PAGE_SIZE]);
@@ -507,7 +515,8 @@ pub(crate) fn high_copy_phys_page<H: HighTableOps>(hw: &mut H, src: u64, dst: u6
 
 #[inline]
 pub(crate) fn release_page_high<S: PageSupplyOps, H: HighTableOps>(supply: &mut S, hw: &mut H, page: u64) {
-    if let Some(next) = supply.release_page_link(page) {
+    if hw.release_unless_unique(page) {
+        let next = supply.retire(page);
         let (saved, buf) = hw.temp_swap_in(page);
         write_le_u64(buf, 0, next);
         let _ = hw.temp_swap_in(saved);
@@ -516,13 +525,13 @@ pub(crate) fn release_page_high<S: PageSupplyOps, H: HighTableOps>(supply: &mut 
 
 /// Share `PML4[1..255]` between the active process and `child_slots[0..255]`,
 /// clearing `READ_WRITE` and retaining refcounts on present entries, then flush TLB.
-pub(crate) fn high_fork_core<S: PageSupplyOps, H: HighTableOps>(supply: &mut S, child_slots: &mut [Entry64], hw: &mut H) {
+pub(crate) fn high_fork_core<H: HighTableOps>(child_slots: &mut [Entry64], hw: &mut H) {
     let mut index: usize = 1;
     while index < 256 && (index - 1) < child_slots.len() {
         let mut entry = hw.read_root(index);
         if entry.is_present() {
             entry = entry.clear_hw_writable();
-            supply.retain(entry.page_num());
+            hw.retain(entry.page_num());
             hw.write_root(index, entry);
         }
         child_slots[index - 1] = entry;
@@ -548,7 +557,7 @@ fn high_release_l1<S: PageSupplyOps, H: HighTableOps>(supply: &mut S, entry: Ent
         return;
     }
     let page = entry.page_num();
-    if supply.references(page) == 1 {
+    if hw.references(page) == 1 {
         let mut index: usize = 0;
         while index < 512 {
             let child = high_read_table(hw, page, index);
@@ -565,7 +574,7 @@ fn high_release_l2<S: PageSupplyOps, H: HighTableOps>(supply: &mut S, entry: Ent
         return;
     }
     let page = entry.page_num();
-    if supply.references(page) == 1 {
+    if hw.references(page) == 1 {
         let mut index: usize = 0;
         while index < 512 {
             let child = high_read_table(hw, page, index);
@@ -582,7 +591,7 @@ fn high_release_l3<S: PageSupplyOps, H: HighTableOps>(supply: &mut S, entry: Ent
         return;
     }
     let page = entry.page_num();
-    if supply.references(page) == 1 {
+    if hw.references(page) == 1 {
         let mut index: usize = 0;
         while index < 512 {
             let child = high_read_table(hw, page, index);
@@ -637,7 +646,7 @@ pub(crate) fn high_table_core<S: PageSupplyOps, H: HighTableOps>(
         return Some(page);
     }
     let old_page = cur.page_num();
-    if supply.references(old_page) > 1 {
+    if hw.references(old_page) > 1 {
         let Some(page) = supply.take_page(input) else {
             return None;
         };
@@ -647,7 +656,7 @@ pub(crate) fn high_table_core<S: PageSupplyOps, H: HighTableOps>(
             let mut child = high_read_table(hw, old_page, index);
             if child.owns_frame() {
                 child = child.clear_hw_writable();
-                supply.retain(child.page_num());
+                hw.retain(child.page_num());
                 high_write_table(hw, old_page, index, child);
             }
             high_write_table(hw, page, index, child);
@@ -930,7 +939,7 @@ pub(crate) fn cow_entry_core<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(
     }
     let cur = entries[idx];
     let old_phys = cur.page();
-    if supply.references(old_phys) == 1 && !cur.is_foreign_entry() {
+    if hw.references(old_phys) == 1 && !cur.is_foreign_entry() {
         let _ = write_entry(entries, hw, idx, cur.with_hw_writable_entry());
         hw.invalidate_tlb();
         return;
@@ -941,7 +950,7 @@ pub(crate) fn cow_entry_core<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(
     let new_entry = E::from_raw((new_p << 12) | flags::PRESENT | flags::READ_WRITE | user_bit);
     let _ = write_entry(entries, hw, idx, new_entry);
     hw.invalidate_tlb();
-    share_and_copy_from_phys_low(entries, supply, hw, old_phys, child_base);
+    share_and_copy_from_phys_low(entries, hw, old_phys, child_base);
     if cur.owns_frame_entry() {
         release_page_low(entries, supply, hw, old_phys);
     }
@@ -966,7 +975,7 @@ pub(crate) fn fork_core<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(
         if e.owns_frame_entry() {
             e = e.clear_hw_writable_entry();
             let _ = write_entry(entries, hw, root + i, e);
-            supply.retain(e.page());
+            hw.retain(e.page());
         }
         dst[i] = e;
         i += 1;
@@ -1021,7 +1030,7 @@ fn free_pt_core<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(entries: &mut [E], 
     let cur = entries[pt_idx];
     if !cur.present() { return; }
     let phys = cur.page();
-    if supply.references(phys) == 1 {
+    if hw.references(phys) == 1 {
         if !cur.hw_writable() {
             let _ = write_entry(entries, hw, pt_idx, cur.with_hw_writable_entry());
             hw.invalidate_tlb();
@@ -1037,7 +1046,7 @@ fn free_pd_core<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(entries: &mut [E], 
     let cur = entries[pd_idx];
     if !cur.present() { return; }
     let phys = cur.page();
-    if supply.references(phys) == 1 {
+    if hw.references(phys) == 1 {
         if !cur.hw_writable() {
             let _ = write_entry(entries, hw, pd_idx, cur.with_hw_writable_entry());
             hw.invalidate_tlb();

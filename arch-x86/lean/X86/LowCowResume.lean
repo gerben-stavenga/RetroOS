@@ -337,7 +337,7 @@ theorem walkLegacy_writeLeafPteLegacy (phys : PhysMem) (cr3 : BitVec 64)
   have hr0 : (writeLeafPteLegacy phys cr3 va newPte).read32 cr3 j0 = phys.read32 cr3 j0 := by
     change (if cr3 = ptFrame ∧ j0 = i1 then newPte else phys.read32 cr3 j0) = phys.read32 cr3 j0
     simp [hcr3_ne]
-  simp only [IntelCpu.hwWalk, walkLegacy]
+  simp only [IntelCpu.hwWalk, walkLegacy_eq]
   change (let pde := (writeLeafPteLegacy phys cr3 va newPte).read32 cr3 j0
           if !checkPerm32 pde { user := true, write := true, exec := false, nx := nxe } then none
           else
@@ -515,7 +515,7 @@ theorem walkPae_writeLeafPtePae (phys : PhysMem) (cr3 : BitVec 64)
       phys.read64 (frame64 (paePdpt j0)) j1 := by
     change (if frame64 (paePdpt j0) = ptFrame ∧ j1 = i2 then newPte else phys.read64 (frame64 (paePdpt j0)) j1) = _
     simp [hpd_ne]
-  simp only [IntelCpu.hwWalk, walkPae]
+  simp only [IntelCpu.hwWalk, walkPae_eq]
   change (let pdpte := paePdpt j0
           if !checkPaePdpte pdpte then none
           else

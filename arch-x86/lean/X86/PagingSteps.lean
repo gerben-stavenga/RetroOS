@@ -11,7 +11,7 @@ namespace X86.RealDispatch
 open Aeneas Aeneas.Std Result arch_x86_core
 open X86.IntelCpu X86.UnifiedCpuIsolation X86.Ring0Trap X86.SystemIsolation
 
-variable {M : X86HwModel} {kf : BitVec 64 → Prop} {vb : BitVec 32} {kcs uis : BitVec 16}
+variable {M : X86HwModel} {kf : BitVec 64 → Prop} {vb : BitVec 32} {kcs uis : BitVec 16} {pae : Bool}
   {s : Start M} {h : M.H} {st : State} {e : Tables M}
 
 private theorem ok_spec {α : Type} {m : Result α} {P : α → Prop} (hm : m ⦃ P ⦄) :
@@ -53,7 +53,7 @@ private theorem root_base_for_mode_ok (b : Bool) :
     obtain ⟨rb, hrb, hlt⟩ := ok_spec hspec
     exact ⟨rb, hrb, hlt⟩
 
-private theorem kernel_root_slot_ok (hw : HwSpec M kf vb kcs uis) (idx : Usize) :
+private theorem kernel_root_slot_ok (hw : HwSpec M kf vb kcs uis pae) (idx : Usize) :
     ∃ o, paging.kernel_root_slot M.eInst idx = ok o := by
   obtain ⟨b, hb, hepp⟩ := hw.entryPae
   obtain ⟨rb, hrb, hrbLt⟩ := root_base_for_mode_ok b
@@ -88,12 +88,12 @@ private theorem kernel_root_slot_ok (hw : HwSpec M kf vb kcs uis) (idx : Usize) 
     · exact ⟨_, rfl⟩
 
 /-- Array-returning form of `live_paging.write_entry` for callers that thread `Array.to_slice`. -/
-theorem write_entry_arr_ok (hw : HwSpec M kf vb kcs uis)
+theorem write_entry_arr_ok (hw : HwSpec M kf vb kcs uis pae)
     (idx : Usize) (incoming : M.E) (pre : Snapshot s h st e) (hidx : idx.val < 1048576) :
     ∃ out h' e',
       live_paging.write_entry M.hwInst.PageHardwareInst M.eInst h (Array.to_slice e) idx incoming =
         ok (out, h', Array.to_slice e') ∧
-      Moves s h st e h' st e' := by
+      Logs s h st e h' st e' := by
   unfold live_paging.write_entry paging.write_live_entry
   obtain ⟨⟨t, back⟩, him, _, hback⟩ := ok_spec
     (Slice.index_mut_usize_spec (Array.to_slice e) idx (by simp [Array.to_slice]; omega))
@@ -104,7 +104,7 @@ theorem write_entry_arr_ok (hw : HwSpec M kf vb kcs uis)
   let e1 := Array.from_slice e (back t1)
   have hts : Array.to_slice e1 = back t1 :=
     to_slice_from_slice e (back t1) (by rw [hback]; simp [Array.to_slice])
-  have hmSet : Moves s h st e h st e1 := by
+  have hmSet : Logs s h st e h st e1 := by
     dsimp only [e1]; rw [hback]
     exact hw.setEntry idx t1 pre hidx
   simp only [him, hrawIn, hswap, hout, hslot, Std.bind_ok, Std.uncurry_apply_pair]
@@ -122,12 +122,12 @@ theorem write_entry_arr_ok (hw : HwSpec M kf vb kcs uis)
     rw [hts]
 
 /-- Array-returning form of `paging.write_entry` with `PagingOps.Blanket`. -/
-theorem paging_write_entry_arr_ok (hw : HwSpec M kf vb kcs uis)
+theorem paging_write_entry_arr_ok (hw : HwSpec M kf vb kcs uis pae)
     (idx : Usize) (incoming : M.E) (pre : Snapshot s h st e) (hidx : idx.val < 1048576) :
     ∃ out e' h',
       paging.write_entry M.eInst (paging.PagingOps.Blanket M.hwInst.PageHardwareInst M.eInst)
         (Array.to_slice e) h idx incoming = ok (out, Array.to_slice e', h') ∧
-      Moves s h st e h' st e' := by
+      Logs s h st e h' st e' := by
   unfold paging.write_entry paging.write_live_entry paging.PagingOps.Blanket
     paging.PagingOps.Blanket.publish_kernel_root
   obtain ⟨⟨t, back⟩, him, _, hback⟩ := ok_spec
@@ -139,7 +139,7 @@ theorem paging_write_entry_arr_ok (hw : HwSpec M kf vb kcs uis)
   let e1 := Array.from_slice e (back t1)
   have hts : Array.to_slice e1 = back t1 :=
     to_slice_from_slice e (back t1) (by rw [hback]; simp [Array.to_slice])
-  have hmSet : Moves s h st e h st e1 := by
+  have hmSet : Logs s h st e h st e1 := by
     dsimp only [e1]; rw [hback]
     exact hw.setEntry idx t1 pre hidx
   simp only [him, hrawIn, hswap, hout, hslot, Std.bind_ok, Std.uncurry_apply_pair]
@@ -157,12 +157,12 @@ theorem paging_write_entry_arr_ok (hw : HwSpec M kf vb kcs uis)
     rw [hts]
 
 /-- Discharges `live_paging.write_entry`. -/
-theorem write_entry_ok (hw : HwSpec M kf vb kcs uis)
+theorem write_entry_ok (hw : HwSpec M kf vb kcs uis pae)
     (idx : Usize) (incoming : M.E) (pre : Snapshot s h st e) (hidx : idx.val < 1048576) :
     ∃ out h' es,
       live_paging.write_entry M.hwInst.PageHardwareInst M.eInst h (Array.to_slice e) idx incoming =
         ok (out, h', es) ∧
-      Moves s h st e h' st (Array.from_slice e es) := by
+      Logs s h st e h' st (Array.from_slice e es) := by
   obtain ⟨out, h', e', hwr, hm⟩ := write_entry_arr_ok hw idx incoming pre hidx
   exact ⟨out, h', Array.to_slice e', hwr, by rwa [from_slice_to_slice]⟩
 
@@ -206,19 +206,19 @@ private theorem root_base_val_lt (cpu : paging.CpuPaging) :
   | Pae => have := hr_nonleg (by rw [hmode]; intro h; cases h); omega
   | Compat => have := hr_nonleg (by rw [hmode]; intro h; cases h); omega
 
-private theorem sync_loop0_ok (hw : HwSpec M kf vb kcs uis)
+private theorem sync_loop0_ok (hw : HwSpec M kf vb kcs uis pae)
     (root : Usize) (hroot : root.val + 4 ≤ 1048576) (pre : Snapshot s h st e) :
     ∃ e',
       paging.sync_pae_hw_pdpt_core_loop0 M.eInst (Array.to_slice e) root 0#usize =
         ok (Array.to_slice e') ∧
-      Moves s h st e h st e' := by
+      Logs s h st e h st e' := by
   have hspec : paging.sync_pae_hw_pdpt_core_loop0 M.eInst (Array.to_slice e) root 0#usize ⦃ sl =>
-      ∃ e', sl = Array.to_slice e' ∧ Moves s h st e h st e' ⦄ := by
+      ∃ e', sl = Array.to_slice e' ∧ Logs s h st e h st e' ⦄ := by
     unfold paging.sync_pae_hw_pdpt_core_loop0
     apply loop.spec_decr_nat
       (measure := fun ((_, i) : Slice M.E × Usize) => 3 - i.val)
       (inv := fun ((sl, i) : Slice M.E × Usize) =>
-        i.val ≤ 3 ∧ ∃ cur, sl = Array.to_slice cur ∧ Moves s h st e h st cur)
+        i.val ≤ 3 ∧ ∃ cur, sl = Array.to_slice cur ∧ Logs s h st e h st cur)
     · rintro ⟨sl, i⟩ ⟨hile, cur, rfl, mcur⟩
       unfold paging.sync_pae_hw_pdpt_core_loop0.body
       dsimp only
@@ -255,19 +255,19 @@ private theorem sync_loop0_ok (hw : HwSpec M kf vb kcs uis)
   obtain ⟨sl, hsl, e', rfl, hm⟩ := ok_spec hspec
   exact ⟨e', hsl, hm⟩
 
-private theorem sync_loop2_ok (hw : HwSpec M kf vb kcs uis)
+private theorem sync_loop2_ok (hw : HwSpec M kf vb kcs uis pae)
     (root : Usize) (hroot : root.val + 4 ≤ 1048576) (pre : Snapshot s h st e) :
     ∃ e',
       paging.sync_pae_hw_pdpt_core_loop2 M.eInst (Array.to_slice e) root 0#usize =
         ok (Array.to_slice e') ∧
-      Moves s h st e h st e' := by
+      Logs s h st e h st e' := by
   have hspec : paging.sync_pae_hw_pdpt_core_loop2 M.eInst (Array.to_slice e) root 0#usize ⦃ sl =>
-      ∃ e', sl = Array.to_slice e' ∧ Moves s h st e h st e' ⦄ := by
+      ∃ e', sl = Array.to_slice e' ∧ Logs s h st e h st e' ⦄ := by
     unfold paging.sync_pae_hw_pdpt_core_loop2
     apply loop.spec_decr_nat
       (measure := fun ((_, i) : Slice M.E × Usize) => 3 - i.val)
       (inv := fun ((sl, i) : Slice M.E × Usize) =>
-        i.val ≤ 3 ∧ ∃ cur, sl = Array.to_slice cur ∧ Moves s h st e h st cur)
+        i.val ≤ 3 ∧ ∃ cur, sl = Array.to_slice cur ∧ Logs s h st e h st cur)
     · rintro ⟨sl, i⟩ ⟨hile, cur, rfl, mcur⟩
       unfold paging.sync_pae_hw_pdpt_core_loop2.body
       dsimp only
@@ -304,7 +304,7 @@ private theorem sync_loop2_ok (hw : HwSpec M kf vb kcs uis)
   obtain ⟨sl, hsl, e', rfl, hm⟩ := ok_spec hspec
   exact ⟨e', hsl, hm⟩
 
-private theorem sync_loop1_ok (hw : HwSpec M kf vb kcs uis)
+private theorem sync_loop1_ok (hw : HwSpec M kf vb kcs uis pae)
     (bits : U32) (root : Usize) (hp : paging.HwPdpt) (hroot : root.val + 4 ≤ 1048576)
     (pre : Snapshot s h st e) (hbits : M.hwInst.PageHardwareInst.physical_bits h = ok bits) :
     ∃ hp',
@@ -344,7 +344,7 @@ private theorem sync_loop1_ok (hw : HwSpec M kf vb kcs uis)
   subst hok
   exact ⟨hp', hres⟩
 
-private theorem sync_loop3_ok (hw : HwSpec M kf vb kcs uis)
+private theorem sync_loop3_ok (hw : HwSpec M kf vb kcs uis pae)
     (bits : U32) (root : Usize) (hp : paging.HwPdpt) (hroot : root.val + 4 ≤ 1048576)
     (pre : Snapshot s h st e) (hbits : M.hwInst.PageHardwareInst.physical_bits h = ok bits) :
     ∃ hp',
@@ -385,13 +385,13 @@ private theorem sync_loop3_ok (hw : HwSpec M kf vb kcs uis)
   exact ⟨hp', hres⟩
 
 /-- Array-returning form of `paging.sync_pae_hw_pdpt_core`. -/
-theorem sync_pae_hw_pdpt_arr_ok (hw : HwSpec M kf vb kcs uis)
+theorem sync_pae_hw_pdpt_arr_ok (hw : HwSpec M kf vb kcs uis pae)
     (pre : Snapshot s h st e) (hbits : M.hwInst.PageHardwareInst.physical_bits h = ok bits)
     (p0 : paging.CpuPaging) (hmode : p0.mode = st.paging.mode) :
     ∃ p e',
       paging.sync_pae_hw_pdpt_core M.eInst p0 (Array.to_slice e) bits = ok (true, p, Array.to_slice e') ∧
       p.mode = p0.mode ∧
-      Moves s h st e h { st with paging := p } e' := by
+      Logs s h st e h { st with paging := p } e' := by
   unfold paging.sync_pae_hw_pdpt_core
   obtain ⟨isPae, hpae, _⟩ := hw.entryPae
   rw [hpae, Std.bind_ok]
@@ -420,12 +420,12 @@ theorem sync_pae_hw_pdpt_arr_ok (hw : HwSpec M kf vb kcs uis)
       simp only [hl2, hl3, Std.bind_ok, hm0]; rfl
 
 /-- Discharges `paging.sync_pae_hw_pdpt_core`. -/
-theorem sync_pae_hw_pdpt_ok (hw : HwSpec M kf vb kcs uis)
+theorem sync_pae_hw_pdpt_ok (hw : HwSpec M kf vb kcs uis pae)
     (pre : Snapshot s h st e) (hbits : M.hwInst.PageHardwareInst.physical_bits h = ok bits)
     (p0 : paging.CpuPaging) (hmode : p0.mode = st.paging.mode) :
     ∃ p es,
       paging.sync_pae_hw_pdpt_core M.eInst p0 (Array.to_slice e) bits = ok (true, p, es) ∧
-      Moves s h st e h { st with paging := p } (Array.from_slice e es) := by
+      Logs s h st e h { st with paging := p } (Array.from_slice e es) := by
   obtain ⟨p, e', hsync, _, hm⟩ := sync_pae_hw_pdpt_arr_ok hw pre hbits p0 hmode
   exact ⟨p, Array.to_slice e', hsync, by rwa [from_slice_to_slice]⟩
 

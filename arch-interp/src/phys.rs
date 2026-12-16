@@ -194,17 +194,11 @@ pub(crate) fn with_input<R>(pages: PageInput, operation: impl FnOnce() -> R) -> 
     let result = operation();
     (result, INPUT.with(|p| p.take()))
 }
-#[cfg(feature = "tcg")]
-pub(crate) fn configure(ownership: arch_abi::page_supply::FrameOwnership) {
-    unsafe { (*supply()).ownership = ownership; }
-}
-#[cfg(feature = "kvm")]
 thread_local! {
     static OWNERSHIP: core::cell::Cell<arch_abi::page_supply::FrameOwnership> = const {
         core::cell::Cell::new(arch_abi::page_supply::FrameOwnership::EMPTY)
     };
 }
-#[cfg(feature = "kvm")]
 pub(crate) fn configure(ownership: arch_abi::page_supply::FrameOwnership) { OWNERSHIP.with(|slot| slot.set(ownership)); }
 #[cfg(feature = "tcg")]
 struct TcgSupplyOps;
@@ -247,16 +241,17 @@ fn zero(page: u64) -> u64 {
 }
 #[cfg(feature = "tcg")]
 pub(crate) fn retain(page: u64) {
-    assert!(unsafe { (*supply()).ownership.retain(page) });
+    assert!(ownership().retain(page));
 }
 #[cfg(feature = "tcg")]
 pub(crate) fn shared(page: u64) -> bool {
-    unsafe { (*supply()).ownership.references(page) > 1 }
+    ownership().references(page) > 1
 }
 #[cfg(feature = "tcg")]
 pub(crate) fn release(page: u64) {
     unsafe {
-        (*supply()).release_page(page, &mut TcgSupplyOps);
+        let unique = ownership().release_unless_unique(page);
+        (*supply()).release_page(page, unique, &mut TcgSupplyOps);
     }
 }
 
@@ -270,7 +265,6 @@ pub(crate) fn refill_test_reserve() {
     assert_eq!(supply_pages(pages).1.len(), 0);
 }
 
-#[cfg(feature = "kvm")]
 pub(crate) fn ownership() -> arch_abi::page_supply::FrameOwnership { OWNERSHIP.with(|slot| slot.get()) }
 #[cfg(all(feature = "kvm", test))]
 pub(crate) fn supply_pages(pages: PageInput) -> (usize, PageInput) { arch_abi::Memory::supply_pages(&mut crate::Interp::local(), pages) }

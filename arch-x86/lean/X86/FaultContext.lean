@@ -1,18 +1,18 @@
-import X86.MappingWrites
+import X86.ResolvePage
 namespace X86.RealDispatch
 
 open Aeneas Aeneas.Std Result arch_x86_core
 open X86.IntelCpu X86.UnifiedCpuIsolation X86.Ring0Trap X86.SystemIsolation
 
-variable {M : X86HwModel} {kf : BitVec 64 → Prop} {vb : BitVec 32} {kcs uis : BitVec 16}
+variable {M : X86HwModel} {kf : BitVec 64 → Prop} {vb : BitVec 32} {kcs uis : BitVec 16} {pae : Bool}
   {s : Start M} {h : M.H} {st : State} {e : Tables M}
 
-private theorem live_paging_transfer_ok (hw : HwSpec M kf vb kcs uis)
+private theorem live_paging_transfer_ok (hw : HwSpec M kf vb kcs uis pae)
     (page : U64) (offset buffer len : Usize) (write : Bool) (pre : Snapshot s h st e) :
     ∃ b h' e',
       live_paging.transfer M.hwInst.PageHardwareInst M.eInst h (Array.to_slice e)
         page offset buffer len write = ok (b, h', Array.to_slice e') ∧
-      Moves s h st e h' st e' := by
+      Logs s h st e h' st e' := by
   unfold live_paging.transfer
   simp only [lift, Std.bind_ok]
   cases hadd : Usize.checked_add buffer len with
@@ -46,7 +46,7 @@ private theorem live_paging_transfer_ok (hw : HwSpec M kf vb kcs uis)
           refine ⟨true, h3, e2, ?_, m1.thenDo (m2.thenDo m3)⟩
           simp only [hlen, ↓reduceIte, hsw1, hcw, hsw2, Std.bind_ok, Std.uncurry_apply_pair]
 
-private theorem mapping_resolve_ok (hw : HwSpec M kf vb kcs uis)
+private theorem mapping_resolve_ok (hw : HwSpec M kf vb kcs uis pae)
     (address : U64) (write : Bool) (hlowAddr : address.val < 3221225472)
     (pre : Snapshot s h st e) :
     ∃ o h' st' e',
@@ -54,7 +54,7 @@ private theorem mapping_resolve_ok (hw : HwSpec M kf vb kcs uis)
         ok (o, h', st', e') ∧
       st'.supply.core.fault_depth = st.supply.core.fault_depth ∧
       st'.supply.core.fault_pages_current.val ≤ st.supply.core.fault_pages_current.val + 3 ∧
-      Moves s h st e h' st' e' := by
+      Logs s h st e h' st' e' := by
   unfold mapping.resolve
   obtain ⟨r, hr, hrValid⟩ := userPage_new_valid (address &&& ~~~4095#u64)
   simp only [lift, hr, Std.bind_ok]
@@ -103,7 +103,7 @@ private theorem mapping_resolve_ok (hw : HwSpec M kf vb kcs uis)
               obtain ⟨pg, pgEq, _⟩ := hw.entryPage t
               exact ⟨some pg, _, _, _, by simp [ht, pgEq], d2.trans d1, by omega, m1.thenDo m2⟩
 
-private theorem copy_request_loop0_one_page_ok (hw : HwSpec M kf vb kcs uis)
+private theorem copy_request_loop0_one_page_ok (hw : HwSpec M kf vb kcs uis pae)
     (addr len : U64) (to_user : Bool) (buf : Usize) (zero : arch_abi.page_entry.PhysicalFrame)
     (hsum : addr.val + len.val ≤ 3221225472) (hlen : len.val ≤ 4096)
     (offset : U64) (hoff : offset.val ≤ len.val)
@@ -114,7 +114,7 @@ private theorem copy_request_loop0_one_page_ok (hw : HwSpec M kf vb kcs uis)
         addr len to_user buf true zero offset = ok (code, h', st', e') ∧
       st'.supply.core.fault_depth = st.supply.core.fault_depth ∧
       st'.supply.core.fault_pages_current.val ≤ st.supply.core.fault_pages_current.val + 3 ∧
-      Moves s h st e h' st' e' := by
+      Logs s h st e h' st' e' := by
   rw [high_paging.copy_request_loop0, loop_eq]
   dsimp only; rw [high_paging.copy_request_loop0.body]
   by_cases hlt : offset < len
@@ -175,7 +175,7 @@ private theorem copy_request_loop0_one_page_ok (hw : HwSpec M kf vb kcs uis)
   · simp only [hlt, ↓reduceIte, Std.bind_ok]
     exact ⟨0#i32, h, st, e, rfl, rfl, by omega, pre.stay⟩
 
-private theorem copy_request_loop0_small_ok (hw : HwSpec M kf vb kcs uis)
+private theorem copy_request_loop0_small_ok (hw : HwSpec M kf vb kcs uis pae)
     (addr len : U64) (to_user : Bool) (buf : Usize) (zero : arch_abi.page_entry.PhysicalFrame)
     (hsum : addr.val + len.val ≤ 3221225472) (hlen : len.val ≤ 4096)
     (pre : Snapshot s h st e) :
@@ -184,7 +184,7 @@ private theorem copy_request_loop0_small_ok (hw : HwSpec M kf vb kcs uis)
         addr len to_user buf true zero 0#u64 = ok (code, h', st', e') ∧
       st'.supply.core.fault_depth = st.supply.core.fault_depth ∧
       st'.supply.core.fault_pages_current.val ≤ st.supply.core.fault_pages_current.val + 6 ∧
-      Moves s h st e h' st' e' := by
+      Logs s h st e h' st' e' := by
   rw [high_paging.copy_request_loop0, loop_eq]
   dsimp only; rw [high_paging.copy_request_loop0.body]
   by_cases hlt : (0#u64 : U64) < len
@@ -260,13 +260,13 @@ private theorem copy_request_loop0_small_ok (hw : HwSpec M kf vb kcs uis)
 /-- `mapping.write_fault_context`
     succeeds with an accounted move whenever `va < 2^32` and `bs.length ≤ 4096`
     (which holds for every reflected page-fault `Regs` context). -/
-theorem write_fault_context_ok (hw : HwSpec M kf vb kcs uis)
+theorem write_fault_context_ok (hw : HwSpec M kf vb kcs uis pae)
     (va : U64) (bs : Slice U8) (hva : va.val < 2 ^ 32) (hbs : bs.length ≤ 4096)
     (pre : Snapshot s h st e) (hd0 : st.supply.core.fault_depth = 0#usize) :
     ∃ b h' st' e',
       mapping.write_fault_context M.hwInst.PageHardwareInst M.eInst h st e va bs =
         ok (b, h', st', e') ∧
-      Moves s h st e h' st' e' ∧ st'.supply.core.fault_depth = 0#usize := by
+      Logs s h st e h' st' e' ∧ st'.supply.core.fault_depth = 0#usize := by
   -- Helper for the slow path (`fault_enter` → `high_paging.request` → `fault_exit`).
   have hslow : ∀ {h1 : M.H} {e1 : Tables M}, Snapshot s h1 st e1 →
       ∃ b h' st' e',
@@ -282,7 +282,7 @@ theorem write_fault_context_ok (hw : HwSpec M kf vb kcs uis)
           let sc1 ← arch_abi.backend.page_supply_core.SupplyCore.fault_exit state2.supply.core
           ok (decide (i9 = 0#i32), hw2, { state2 with supply := { state2.supply with core := sc1 } }, entries2)) =
           ok (b, h', st', e') ∧
-        Moves s h1 st e1 h' st' e' ∧ st'.supply.core.fault_depth = 0#usize := by
+        Logs s h1 st e1 h' st' e' ∧ st'.supply.core.fault_depth = 0#usize := by
     intro h1 e1 pre1
     have hfe : arch_abi.backend.page_supply_core.SupplyCore.fault_enter st.supply.core =
         ok { st.supply.core with fault_depth := 1#usize, fault_pages_current := 0#usize } := by
@@ -297,7 +297,7 @@ theorem write_fault_context_ok (hw : HwSpec M kf vb kcs uis)
     obtain ⟨buf, hbuf⟩ := hw.bufferAddress bs pre1
     let stEnter : State := { st with supply := { st.supply with core :=
       { st.supply.core with fault_depth := 1#usize, fault_pages_current := 0#usize } } }
-    have mEnter : Moves s h1 st e1 h1 stEnter e1 := hw.setSupplyCore _ pre1
+    have mEnter : Logs s h1 st e1 h1 stEnter e1 := (hw.setSupplyCore _ pre1 (.enter hfe)).logs
     obtain ⟨g, hlock⟩ := hw.lock mEnter.post
     have hlenVal : (UScalar.cast .U64 (Slice.len bs)).val = bs.length := by
       rw [UScalar.cast_val_eq]
@@ -309,7 +309,7 @@ theorem write_fault_context_ok (hw : HwSpec M kf vb kcs uis)
             buffer := buf, result := 0#i32 } = ok (code, h2, st2, e2) ∧
         st2.supply.core.fault_depth = 1#usize ∧
         st2.supply.core.fault_pages_current.val ≤ 6 ∧
-        Moves s h1 stEnter e1 h2 st2 e2 := by
+        Logs s h1 stEnter e1 h2 st2 e2 := by
       unfold high_paging.copy_request
       simp only [lift, Std.bind_ok]
       cases hchk : U64.checked_add va (UScalar.cast .U64 (Slice.len bs)) with
@@ -362,9 +362,9 @@ theorem write_fault_context_ok (hw : HwSpec M kf vb kcs uis)
       simp only [↓reduceIte, Std.bind_ok, massert, hle6]
       split <;> simp only [Std.bind_ok] <;> exact ⟨_, rfl, rfl⟩
     obtain ⟨sc1, hsc1, d⟩ := hfex
-    have mExit : Moves s h3 { st2 with paging := cp3 } e3
+    have mExit : Logs s h3 { st2 with paging := cp3 } e3
         h3 { st2 with paging := cp3, supply := { st2.supply with core := sc1 } } e3 :=
-      hw.setSupplyCore sc1 m3.post
+      hw.setSupplyCore sc1 m3.post (.leave hsc1)
     refine ⟨decide (code = 0#i32), h3,
       { st2 with paging := cp3, supply := { st2.supply with core := sc1 } }, e3, ?_,
       mEnter.thenDo (m2.thenDo (m3.thenDo mExit)), d⟩
@@ -381,7 +381,7 @@ theorem write_fault_context_ok (hw : HwSpec M kf vb kcs uis)
         simp only [UScalar.val, UScalar.bv_and, BitVec.toNat_and],
         hm, Nat.and_two_pow_sub_one_eq_mod]
       omega
-    obtain ⟨i4, hi4, _⟩ := ok_of_spec_map
+    obtain ⟨i4, hi4, hi4v⟩ := ok_of_spec_map
       (UScalar.sub_spec (x := 4096#usize) (y := (UScalar.cast .Usize va) &&& 4095#usize) (by scalar_tac))
     simp only [hi4, Std.bind_ok]
     by_cases hfits : Slice.len bs ≤ i4
@@ -400,25 +400,39 @@ theorem write_fault_context_ok (hw : HwSpec M kf vb kcs uis)
           rcases (hrValid page rfl).2.2 with hl | ⟨hge, _⟩
           · exact hl
           · rw [hpEq] at hge; omega
-        obtain ⟨g, hlock⟩ := hw.lock pre
-        obtain ⟨r1, h1, e1, hrr, m1⟩ := mapping_read_run_one_ok hw page hlow pre
-        simp only [hlock, hrr, Std.bind_ok, Std.uncurry_apply_pair]
-        cases r1 with
-        | Err _ =>
-          obtain ⟨b, h', st', e', hsl, m2, d⟩ := hslow m1.post
-          exact ⟨b, h', st', e', by simpa only [lift, Std.bind_ok, Std.uncurry_apply_pair] using hsl, m1.thenDo m2, d⟩
-        | Ok p =>
-          rcases p with ⟨pe, _⟩
-          cases pe with
-          | Writable _ =>
-            obtain ⟨h2, hcp, m2⟩ := hw.copyFrom (UScalar.cast .Usize va) bs m1.post
-            exact ⟨true, h2, st, e1, by simp [hcp], m1.thenDo m2, hd0⟩
-          | Absent | Intercepted | NoAccess _ | ReadOnly _ | CopyOnWrite _ =>
-            obtain ⟨b, h', st', e', hsl, m2, d⟩ := hslow m1.post
-            exact ⟨b, h', st', e', by simpa only [lift, Std.bind_ok, Std.uncurry_apply_pair] using hsl, m1.thenDo m2, d⟩
+        obtain ⟨dir, hdir⟩ := direct_page_map_ok hw e page true
+        simp only [hdir, Std.bind_ok]
+        cases dir with
+        | false =>
+          obtain ⟨b, h', st', e', hsl, m2, d⟩ := hslow pre
+          exact ⟨b, h', st', e', by simpa only [Bool.false_eq_true, ↓reduceIte, lift, Std.bind_ok] using hsl, m2, d⟩
+        | true =>
+          have hc := cast_u64_usize_small va (by have := direct_page_lt_kernel hdir; rw [hpEq, u64_page_val] at this; omega)
+          have hoff : ((UScalar.cast .Usize va) &&& 4095#usize).val = va.val % 4096 := by
+            have hm : (4095#usize).val = 2 ^ 12 - 1 := by rfl
+            rw [show ((UScalar.cast .Usize va) &&& 4095#usize).val =
+                (UScalar.cast .Usize va).val &&& (4095#usize).val from by
+              simp only [UScalar.val, UScalar.bv_and, BitVec.toNat_and],
+              hm, Nat.and_two_pow_sub_one_eq_mod, hc]
+          have hbs : (Slice.len bs).val = bs.length := by simp [Slice.len]
+          have hfv : (Slice.len bs).val ≤ i4.val := hfits
+          have h4096 : (4096#usize).val = 4096 := by rfl
+          have tgt := direct_page_target_u64 pre va page hpEq (Or.inl hlow) hdir bs.length (by omega)
+          obtain ⟨h2, hcp, m2⟩ := hw.copyFrom (UScalar.cast .Usize va) bs pre tgt
+          exact ⟨true, h2, st, e, by simp [hcp], m2, hd0⟩
     · simp only [hfits, ↓reduceIte]
       simpa only [lift, Std.bind_ok] using hslow pre
   · simp only [hltKb, ↓reduceIte]
     simpa only [lift, Std.bind_ok] using hslow pre
+
+theorem write_fault_context_moves (hw : HwSpec M kf vb kcs uis pae)
+    (va : U64) (bs : Slice U8) (hva : va.val < 2 ^ 32) (hbs : bs.length ≤ 4096)
+    (pre : Snapshot s h st e) (hd0 : st.supply.core.fault_depth = 0#usize) :
+    ∃ b h' st' e',
+      mapping.write_fault_context M.hwInst.PageHardwareInst M.eInst h st e va bs =
+        ok (b, h', st', e') ∧
+      Moves s h st e h' st' e' ∧ st'.supply.core.fault_depth = 0#usize := by
+  obtain ⟨b, h', st', e', run, m, d⟩ := write_fault_context_ok hw va bs hva hbs pre hd0
+  exact ⟨b, h', st', e', run, hw.core.writeFaultContext va bs pre run m, d⟩
 
 end X86.RealDispatch

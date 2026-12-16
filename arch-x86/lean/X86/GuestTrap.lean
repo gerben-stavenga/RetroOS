@@ -8,7 +8,7 @@ namespace X86.RealDispatch
 open Aeneas Aeneas.Std Result arch_x86_core
 open X86.IntelCpu X86.UnifiedCpuIsolation X86.Ring0Trap X86.SystemIsolation
 
-variable {M : X86HwModel} {kf : BitVec 64 → Prop} {vb : BitVec 32} {kcs uis : BitVec 16}
+variable {M : X86HwModel} {kf : BitVec 64 → Prop} {vb : BitVec 32} {kcs uis : BitVec 16} {pae : Bool}
   {s : Start M} {h : M.H} {st : State} {e : Tables M}
 
 private theorem vm86_selector (r : Regs) (base : U32) :
@@ -36,7 +36,7 @@ private theorem vm86_selector (r : Regs) (base : U32) :
     supply progress and local effects. Guest classification follows from
     the existing reflection and VM86 proofs over the Rust implementation. -/
 set_option maxHeartbeats 2000000 in
-theorem trapStep (hw : HwSpec M kf vb kcs uis) (r : Regs)
+theorem trapStep (hw : HwSpec M kf vb kcs uis pae) (r : Regs)
     (pre : Snapshot s h st e) (bound : r.int_num.val < 256)
     (ready : Ready st) (admitted : GuestFrame r.frame) :
     ∃ o h' st' e' r', dispatch.guest_trap M.hwInst M.eInst h st e r = ok (o, h', st', e', r') ∧

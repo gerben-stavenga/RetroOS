@@ -3,79 +3,56 @@ import ArchAbi.Headline
 import X86.SystemIsolation
 import X86.RealDispatch
 
-/-!
-  RetroOS `arch-x86` Explicit Trusted Computing Base (Axioms)
-  ===========================================================
-
-  Edit-range refinement remains axiomatic. Alias and dispatch refinement
-  are explicit parameters, checked independently of that axiom.
--/
-
 open Aeneas Aeneas.Std Result
 open mapping_core
 
 namespace X86.TrustBase
 
-/-- Opaque type representing `arch-x86/core/src/mapping.rs`'s `EditMappings`
-    backend, not yet extracted via Aeneas. -/
-axiom X86EditBackend : Type
+open ArchAbi.MappingProofs
 
-/-- `arch-x86`'s real Rust `EditMappings` implementation. -/
-axiom X86EditBackend.inst : mapping.EditMappings X86EditBackend
+def ValidAliasRange (page : mapping.UserPage) (count : Std.Usize) : Prop :=
+  ArchAbi.Spec.validUserPage page.bv ∧
+    (count.val > 0 → validUserOffset page (count.val - 1))
 
-/-- Abstraction map from `arch-x86`'s edit backend state to `EditModel`. -/
-axiom X86EditBackend.toModel : X86EditBackend → ArchAbi.MappingProofs.EditModel
+def Vacancy (model : EditModel) (start : mapping.UserPage) (count : Std.Usize)
+    (only_if_vacant : Bool) : Prop :=
+  only_if_vacant = true → ∀ k, k < count.val →
+    model.entries (start.val + k * 4096) = page_entry.PageEntry.Absent
 
-/-- Fresh-frame generator of `arch-x86`'s `copy` method. -/
-axiom X86EditBackend.freshFrame : Nat → page_entry.PhysicalFrame
-
-/-- **Unproved Backend Conformance (`EditMappings`)**:
-    Running the Aeneas-extracted `mapping.edit_range` on `X86EditBackend.inst`
-    refines running it on `EditModel.ops X86EditBackend.freshFrame`.
-    *To eliminate*: extract `arch-x86/core/src/mapping.rs`'s `impl EditMappings`
-    via Charon + Aeneas and prove it refines `EditModel.ops`. -/
-axiom x86_edit_range_conforms :
-  ArchAbi.MappingProofs.EditConformsBody X86EditBackend X86EditBackend.inst
-    X86EditBackend.toModel X86EditBackend.freshFrame
-
-/-- **Unconditional** `ReserveZero` correctness on `X86EditBackend`.
-    `#print axioms` on this theorem explicitly reports `x86_edit_range_conforms`. -/
-@[retroos_headline]
+/-- ReserveZero for any implementation refining the edit model. -/
+@[retroos_conditional]
 theorem x86_edit_range_reserve_zero
-    (b : X86EditBackend) (start : mapping.UserPage) (count : Std.Usize)
+    {B : Type} (inst : mapping.EditMappings B) (view : B → EditModel)
+    (fresh : Nat → page_entry.PhysicalFrame)
+    (conforms : EditConformsBody B inst view fresh)
+    (b : B) (start : mapping.UserPage) (count : Std.Usize)
     (access : mapping.Protection) (executable : Bool) (only_if_vacant : Bool)
     (zero : page_entry.PhysicalFrame)
-    (hstart : ArchAbi.Spec.validUserPage start.bv)
-    (hcount : count.val > 0 → ArchAbi.MappingProofs.validUserOffset start (count.val - 1))
-    (hvac : only_if_vacant = true →
-      ∀ k, k < count.val →
-        (X86EditBackend.toModel b).entries (start.val + k * 4096) =
-          page_entry.PageEntry.Absent) :
-    mapping.edit_range X86EditBackend.inst b start count
+    (valid : ValidAliasRange start count)
+    (hvac : Vacancy (view b) start count only_if_vacant) :
+    mapping.edit_range inst b start count
       (mapping.Edit.ReserveZero access executable only_if_vacant) zero ⦃ res =>
       res.1 = core.result.Result.Ok () ∧
-      (X86EditBackend.toModel res.2).nextFrame = (X86EditBackend.toModel b).nextFrame ∧
-      (X86EditBackend.toModel res.2).refBalance = (X86EditBackend.toModel b).refBalance ∧
+      (view res.2).nextFrame = (view b).nextFrame ∧
+      (view res.2).refBalance = (view b).refBalance ∧
       (∀ va, ArchAbi.MappingProofs.inPageRange start.val count.val va →
-        (X86EditBackend.toModel res.2).entries va =
+        (view res.2).entries va =
           ArchAbi.MappingProofs.reserveZeroEntry access executable zero) ∧
       (∀ va, ¬ ArchAbi.MappingProofs.inPageRange start.val count.val va →
-        (X86EditBackend.toModel res.2).entries va = (X86EditBackend.toModel b).entries va) ⦄ :=
-  x86_edit_range_conforms b start count
+        (view res.2).entries va = (view b).entries va) ⦄ :=
+  conforms b start count
     (mapping.Edit.ReserveZero access executable only_if_vacant) zero
     (fun r m =>
       r = core.result.Result.Ok () ∧
-      m.nextFrame = (X86EditBackend.toModel b).nextFrame ∧
-      m.refBalance = (X86EditBackend.toModel b).refBalance ∧
+      m.nextFrame = (view b).nextFrame ∧
+      m.refBalance = (view b).refBalance ∧
       (∀ va, ArchAbi.MappingProofs.inPageRange start.val count.val va →
         m.entries va = ArchAbi.MappingProofs.reserveZeroEntry access executable zero) ∧
       (∀ va, ¬ ArchAbi.MappingProofs.inPageRange start.val count.val va →
-        m.entries va = (X86EditBackend.toModel b).entries va))
-    (ArchAbi.MappingProofs.edit_range_reserve_zero_spec X86EditBackend.freshFrame
-      (X86EditBackend.toModel b) start count access executable only_if_vacant zero
-      hstart hcount hvac)
-
-open ArchAbi.MappingProofs
+        m.entries va = (view b).entries va))
+    (ArchAbi.MappingProofs.edit_range_reserve_zero_spec fresh
+      (view b) start count access executable only_if_vacant zero
+      valid.1 valid.2 hvac)
 
 /-- One call can choose its own allocation.
     The model's failure injection is separate from the observable entries. -/
@@ -88,10 +65,6 @@ def CowAliasRefines (B : Type) (inst : mapping.Rearrange B)
         ⦃ r => P r.1 r.2 ⦄ →
       mapping.rearrange inst b src dst count false
         ⦃ r => P r.1 (view r.2) ⦄
-
-def ValidAliasRange (page : mapping.UserPage) (count : Std.Usize) : Prop :=
-  ArchAbi.Spec.validUserPage page.bv ∧
-    (count.val > 0 → validUserOffset page (count.val - 1))
 
 /-- Conditional transfer to a backend. Retry may keep private source pages.
     Success copies the prepared snapshot, including for overlapping ranges. -/

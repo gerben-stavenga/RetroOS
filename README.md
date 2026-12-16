@@ -571,45 +571,39 @@ CI builds the collection after the proof and audit checks.
 
 ### Headline theorems and auditing
 
-Each project registers its results in `Audit.lean`. The shared checker in
-`ArchAbi/AuditLib.lean` verifies registration, checks allowed axioms and rejects
-`sorryAx`. Headline guarantees carry `@[retroos_headline]` and cannot assume
-the internal invariants listed in the audit. Results marked
-`@[retroos_conditional]` have a separate list of required proof premises.
-Lean checks the names and order of those premises as well as the axiom list.
+Each project registers its results in `Audit.lean`. A theorem marked
+`@[retroos_headline]` can take data inputs but no leading proof premises.
+The audit rejects any dependency beyond the Lean base axioms and the native
+certificate checks used by `bv_decide`. A conditional theorem must list its
+proof premises in order and declare the opaque functions it uses.
+All registered results reject `sorryAx`.
 
-The boot witnesses instantiate the boot assumptions with shared constants.
-The x86 witnesses exercise the mapping models and a nonempty physical store.
-These checks cover their stated models. A complete metal or KVM dispatcher
-satisfying the hardware contract remains to be constructed.
+The legacy boot witness establishes functional boot, resume safety and
+recursive table coupling for the same CPU. Separate witnesses cover mapping,
+physical stores, frame accounting and copy-on-write. None instantiates the
+entire hardware contract.
 
 CI (`.github/workflows/validate.yml`) runs `tools/lean_ci.sh proofs` (builds
 all four projects, including the audits) and `tools/lean_ci.sh drift` (re-extracts
 the Rust with the Charon/Aeneas revision pinned in `arch-abi/lean/aeneas-rev`
 and fails if the committed `*Core.lean` files change).
 
-### Remaining implementation obligations and axioms
+### Remaining implementation obligations
 
-- **Full-run isolation** requires `X86.RealDispatch.HwSpec` and preservation
-  by the ring-1 kernel or KVM proxy for that same dispatcher. The backend must
-  connect lifted inputs, ordered physical writes, mutable tables and the final
-  return frame to the machine. The current replay language handles memory
-  writes. It does not establish CR3 or paging-mode transitions or assembly
-  behavior such as ESPFIX. The single-burst theorem ends at the first trap.
-- **Boot** relies on `boot_from_pre_mem_safe` for metal and
-  `kvm_boot_from_pre_mem_safe` for KVM. These connect the platform boot state
-  to the functional descriptor and exit builders.
-- **`boot_establishes_supply_metal_coupling`** (`arch-metal`): assumes boot and
-  `PageSupply` initialization establish the frame-accounting invariant.
-- **`boot_establishes_cow_coupling`** (`arch-metal`): covers **x86-64 long mode
-  from the booted state** (`retroos_cow_pf_resume_long64_from_boot`); 386 legacy
-  and 686 PAE paging modes, and COW faults after arbitrary reachable kernel states,
-  are not yet proved.
-- **Mapping** uses `x86_edit_range_conforms` for edits. The alias theorem is
-  conditional on `CowAliasRefines`. A failed destination preparation can leave a
-  prefix of the source range private. Overlapping copies use the prepared
-  snapshot. The model abstracts allocation and copying of frame contents.
-- **Unconnected boot states**: `bootedCpu` (unified memory model), `bootedSupplyState`
-  (`PageSupply` + `MetalMachine`), and `bootedCowCpu`/`bootedCowMetal` (split-memory
-  `IntelCpu` + `MetalMachine`) are currently separate model instances; unifying them
-  into a single machine is an open refinement gap.
+- **Full-run isolation** requires a concrete `HwSpec` and a proof that the
+  ring-1 kernel or KVM proxy preserves the invariant for that same dispatcher.
+  The hardware model includes physical memory, CR3, paging mode and PAE
+  registers. Temporary edits can break recursive table coupling. A completed
+  operation must restore it and account for the physical steps. The x86 audit
+  lists each unresolved `CoreSteps` obligation. Assembly return handling,
+  including ESPFIX, also requires a backend proof.
+- **Boot** requires `FunctionalBootFrom` to connect platform initialization to
+  the extracted table, descriptor and exit builders. The single-burst theorem
+  uses this premise and ends at the first trap.
+- **Frame accounting** requires initial supply coupling (`Ax4Body`).
+  The long-mode copy-on-write theorem assumes `Ax5Body` at boot. The CPU,
+  frame accounting and copy-on-write models still have separate boot states.
+- **Mapping** requires `EditConformsBody` for edits and `CowAliasRefines` for
+  aliases. A failed destination preparation can leave a prefix of the source
+  range private. Overlapping copies use the prepared snapshot. The model
+  abstracts allocation and copying of frame contents.

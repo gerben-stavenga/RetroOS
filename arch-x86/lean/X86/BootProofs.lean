@@ -3,6 +3,7 @@ import X86.Ring3Isolation
 import X86.Ring0Trap
 import X86.SystemIsolation
 import ArchAbi.Headline
+import X86.BootPaging
 
 /-!
   RetroOS `arch-x86` Functional Boot Proofs (`BootProofs.lean`)
@@ -196,6 +197,7 @@ private theorem hwWalk_applyFunctionalBoot
 theorem functionalBoot_establishes_resumeSafe
     (cpu0 : UnifiedCpuState) (kernelFrames : BitVec 64 → Prop)
     (hpre : PreBootMemSafe cpu0 kernelFrames)
+    (pae : Bool) (hsm : X86.SelfMap.SelfMapped pae cpu0)
     (tss32_addr : Std.U64) (tss32_limit : Std.U32)
     (espfix_base : Std.U32) (espfix_limit_low : Std.U16)
     (tss64_addr : Std.U64) (tss64_limit : Std.U32)
@@ -215,8 +217,15 @@ theorem functionalBoot_establishes_resumeSafe
         idtEntries[v]? = some g.bv) :
     let cpu1 := applyFunctionalBoot cpu0 (gdtArr.val.map UScalar.bv) idtEntries
       (cs.bv.setWidth 16) rf'.bv
-    ResumeSafe cpu1 kernelFrames vector_base_32.bv 0x08#16 0x9B#16 := by
+    ResumeSafe cpu1 kernelFrames vector_base_32.bv 0x08#16 0x9B#16 pae := by
   intro cpu1
+  have hsm1 : X86.SelfMap.SelfMapped pae cpu1 := by
+    refine X86.SelfMap.selfMapped_congr (c := cpu0) rfl rfl rfl ?_ hsm
+    intro f idx hf
+    have h1 : f ≠ cpu0.gdtrFrame := fun h => hpre.gdtr_not_pt (h ▸ hf)
+    have h2 : f ≠ cpu0.idtrFrame := fun h => hpre.idtr_not_pt (h ▸ hf)
+    show writeTableAux (writeTableAux cpu0.mem cpu0.gdtrFrame 0 _) cpu0.idtrFrame 0 _ f idx = _
+    rw [writeTableAux_ne_frame _ _ _ _ _ _ h2, writeTableAux_ne_frame _ _ _ _ _ _ h1]
   have ⟨hwalk, hpt⟩ := hwWalk_applyFunctionalBoot cpu0 kernelFrames hpre
     (gdtArr.val.map UScalar.bv) idtEntries (cs.bv.setWidth 16) rf'.bv
   have hgdt_read : cpu1.gdt = gdtArr.val.map UScalar.bv := by
@@ -298,15 +307,21 @@ theorem functionalBoot_establishes_resumeSafe
     desc_frames_protected := fun va pframe hw => by
       rw [hwalk] at hw
       exact hpre.desc_frames_protected va pframe hw
-  }, hgp_safe, hpf_safe⟩
+  }, hgp_safe, hpf_safe, hsm1⟩
+
+/-- Page-table entry format the boot code chose: a CPU without PAE stays in
+    legacy 32-bit paging with 32-bit entries; every other CPU boots with
+    64-bit entries (PAE, later compat/long mode). -/
+def bootPae (cpu : UnifiedCpuState) : Bool := cpu.pagingMode != .legacy32
 
 /-- Simpler boot specification: `cpu0` satisfies only the 3 paging-isolation
     fields (`PreBootMemSafe`), and `cpu1` is obtained by running the real
     Aeneas-extracted Rust `build_runtime_gdt_core`, `build_idt32_entry_core`
-    (all 256 vectors), and `guest_exit_core`. -/
+    (all 256 vectors), and `guest_exit_core`. Its page tables are what the
+    extracted boot builders produced (`BootTables`); the self-map follows. -/
 def FunctionalBootFrom (cpu0 cpu1 : UnifiedCpuState) (kf : BitVec 64 → Prop)
-    (vb : BitVec 32) : Prop :=
-  PreBootMemSafe cpu0 kf ∧
+    (vb : BitVec 32) (pae : Bool) : Prop :=
+  PreBootMemSafe cpu0 kf ∧ X86.BootPaging.BootTables pae cpu0 ∧
   ∃ (tss32_addr : Std.U64) (tss32_limit : Std.U32)
     (espfix_base : Std.U32) (espfix_limit_low : Std.U16)
     (tss64_addr : Std.U64) (tss64_limit : Std.U32)
@@ -331,14 +346,14 @@ def FunctionalBootFrom (cpu0 cpu1 : UnifiedCpuState) (kf : BitVec 64 → Prop)
     (`Ax1Body`) AND safe `#GP`/`#PF` IDT gates (`Ax2Body`), with `KERNEL_CS = 0x08`
     and `USER_CS = 0x23`. -/
 theorem functionalBootFrom_implies_resumeSafe
-    {cpu0 cpu1 : UnifiedCpuState} {kf : BitVec 64 → Prop} {vb : BitVec 32}
-    (h : FunctionalBootFrom cpu0 cpu1 kf vb) :
-    ResumeSafe cpu1 kf vb 0x08#16 0x9B#16 := by
-  rcases h with ⟨hpre, tss32_addr, tss32_limit, espfix_base, espfix_limit_low,
+    {cpu0 cpu1 : UnifiedCpuState} {kf : BitVec 64 → Prop} {vb : BitVec 32} {pae : Bool}
+    (h : FunctionalBootFrom cpu0 cpu1 kf vb pae) :
+    ResumeSafe cpu1 kf vb 0x08#16 0x9B#16 pae := by
+  rcases h with ⟨hpre, hsm, tss32_addr, tss32_limit, espfix_base, espfix_limit_low,
     tss64_addr, tss64_limit, kernel_tls_base, vector_base_32, cs, rflags, hv, rf',
     gdtArr, idtEntries, hvb, hexit, hgdt, hidt_len, hidt_entries, rfl⟩
   subst hvb
-  exact functionalBoot_establishes_resumeSafe cpu0 kf hpre
+  exact functionalBoot_establishes_resumeSafe cpu0 kf hpre pae (X86.BootPaging.bootTables_selfMapped hsm)
     tss32_addr tss32_limit espfix_base espfix_limit_low
     tss64_addr tss64_limit kernel_tls_base vector_base_32
     cs rflags hv rf' hexit gdtArr hgdt idtEntries hidt_len hidt_entries
@@ -361,9 +376,9 @@ private theorem guest_exit_core_user_cs_some :
 
 /-- Existence witness: `FunctionalBootFrom` is inhabited for `vb = 0x100000#32`
     and `kf := (· = 0x3#64)` using ZERO custom axioms. -/
-theorem functionalBootFrom_inhabited :
+theorem legacyBoot_inhabited :
     ∃ (cpu0 cpu1 : UnifiedCpuState),
-      FunctionalBootFrom cpu0 cpu1 (fun f => f = 0x3#64) 0x100000#32 := by
+      FunctionalBootFrom cpu0 cpu1 (fun f => f = 0x3#64) 0x100000#32 (bootPae cpu1) ∧ bootPae cpu1 = false := by
   let cpu0 : UnifiedCpuState := {
     cpl := 0
     rflags := 0#64
@@ -380,22 +395,86 @@ theorem functionalBootFrom_inhabited :
     cr3 := 0x1#64
     paePdpt := fun _ => 0#64
     nxe := false
-    mem := fun _ _ => 0#64
+    -- The root (frame 1) as `build_legacy_tables` leaves it with every boot
+    -- table placed in frame 1, identity slot removed: PD[768], PD[770],
+    -- PD[771] and PD[1023] hold `frame 1 | WRITE | PRESENT`.
+    mem := fun f i => if f = 0x1#64 then
+      (if i = 384 then 0x1003#64 else if i = 385 then 0x0000100300001003#64
+       else if i = 511 then 0x0000100300000000#64 else 0#64) else 0#64
   }
-  have hwalk0 : ∀ va acc,
+  have pde : ∀ idx, readUnified32 cpu0.mem 0x1#64 idx =
+      if idx = 768 ∨ idx = 770 ∨ idx = 771 ∨ idx = 1023 then 0x1003#32 else 0#32 := by
+    intro idx
+    simp only [cpu0, readUnified32, ↓reduceIte]
+    by_cases h384 : idx / 2 = 384
+    · rcases (show idx = 768 ∨ idx = 769 by omega) with rfl | rfl <;> decide
+    · by_cases h385 : idx / 2 = 385
+      · rcases (show idx = 770 ∨ idx = 771 by omega) with rfl | rfl <;> decide
+      · by_cases h511 : idx / 2 = 511
+        · rcases (show idx = 1022 ∨ idx = 1023 by omega) with rfl | rfl <;> decide
+        · have : ¬ (idx = 768 ∨ idx = 770 ∨ idx = 771 ∨ idx = 1023) := by omega
+          simp only [h384, h385, h511, ↓reduceIte, this]; split <;> decide
+  have rd : ∀ f idx, readUnified32 cpu0.mem f idx =
+      if f = 0x1#64 ∧ (idx = 768 ∨ idx = 770 ∨ idx = 771 ∨ idx = 1023) then 0x1003#32 else 0#32 := by
+    intro f idx
+    by_cases hf : f = 0x1#64
+    · subst hf; rw [pde]; simp
+    · simp only [cpu0, readUnified32, hf, false_and, ↓reduceIte]; split <;> decide
+  have hwalk0 : ∀ va acc, acc.user = true →
       hwWalk cpu0.pagingMode (toPhysMem cpu0.mem) cpu0.cr3 cpu0.paePdpt va acc = none := by
-    intro va acc
-    simp [cpu0, hwWalk, PageWalk.walkLegacy, toPhysMem, readUnified32, PageWalk.checkPerm32]
+    intro va acc hu
+    have r : (toPhysMem cpu0.mem).read32 = readUnified32 cpu0.mem := rfl
+    have cp : ∀ idx, PageWalk.checkPerm32 ((toPhysMem cpu0.mem).read32 0x1#64 idx) acc = false := by
+      intro idx; rw [r, pde]; split <;> simp [PageWalk.checkPerm32, hu]
+    have hm : cpu0.pagingMode = .legacy32 := rfl
+    have hc : cpu0.cr3 = 0x1#64 := rfl
+    rw [hm, hc]; simp only [hwWalk]; rw [PageWalk.walkLegacy_eq]
+    simp [cp]
+  have notPt : ∀ f, f ≠ 0x1#64 → ¬ isPtFrame cpu0.mem cpu0.pagingMode cpu0.cr3 cpu0.paePdpt f := by
+    intro f hf h
+    rcases h with h | ⟨i, hp, hfr⟩
+    · exact hf h
+    · rw [rd] at hp hfr
+      by_cases hc : cpu0.cr3 = 0x1#64 ∧ (i = 768 ∨ i = 770 ∨ i = 771 ∨ i = 1023)
+      · rw [if_pos hc] at hfr; exact hf (by rw [hfr]; decide)
+      · rw [if_neg hc] at hp; exact hp rfl
   have hpre : PreBootMemSafe cpu0 (fun f => f = 0x3#64) := {
     gdtr_ne_idtr := by decide
-    gdtr_not_pt := by
-      simp [cpu0, isPtFrame, readUnified32]
-    idtr_not_pt := by
-      simp [cpu0, isPtFrame, readUnified32]
-    kernel_mem_protected := fun va pframe hw => by rw [hwalk0] at hw; cases hw
-    pt_frames_protected := fun va pframe hw => by rw [hwalk0] at hw; cases hw
-    desc_frames_protected := fun va pframe hw => by rw [hwalk0] at hw; cases hw
+    gdtr_not_pt := notPt _ (by decide)
+    idtr_not_pt := notPt _ (by decide)
+    kernel_mem_protected := fun va pframe hw => by rw [hwalk0 _ _ rfl] at hw; cases hw
+    pt_frames_protected := fun va pframe hw => by rw [hwalk0 _ _ rfl] at hw; cases hw
+    desc_frames_protected := fun va pframe hw => by rw [hwalk0 _ _ rfl] at hw; cases hw
   }
+  have hsm : X86.BootPaging.BootTables false cpu0 := by
+    let pages : arch_x86_core.boot_paging.LegacyBootPages :=
+      { root := 1#u64, scratch := 1#u64, pt_kernel := 1#u64, pt_kernel2 := 1#u64, pt_top := 1#u64 }
+    let zero : Std.Array arch_x86_core.paging.Entry32 1024#usize := Std.Array.repeat 1024#usize 0#u32
+    have hz : ∀ q, q < 1024 → zero.val[q]! = 0#u32 := by
+      intro q hq
+      simp only [zero, Std.Array.repeat_val]
+      rw [List.getElem!_eq_getElem?_getD, List.getElem?_replicate, if_pos (by simpa using hq)]
+      rfl
+    obtain ⟨s', p', p2', hb⟩ :=
+      X86.BootPaging.build_legacy_tables_root pages 0#u64 0#usize zero zero zero zero (by scalar_tac)
+    unfold X86.BootPaging.BootTables
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    refine ⟨pages, 0#u64, 0#usize, zero, zero, zero, zero, _, (s', p', p2'), hb, by scalar_tac,
+      fun q _ hq => hz q (by omega), rfl, rfl, by decide, ?_⟩
+    intro q hq
+    have hf := X86.BootPaging.legacyRootFinal_get pages zero q hq
+    unfold X86.BootPaging.legacyRootFinal at hf
+    rw [hf, hz q hq]
+    have he : (X86.BootPaging.e32 1#u64).bv = 0x1003#32 := by decide
+    have p1 : pages.root = 1#u64 := rfl
+    have p2 : pages.pt_kernel = 1#u64 := rfl
+    have p3 : pages.pt_kernel2 = 1#u64 := rfl
+    have p4 : pages.pt_top = 1#u64 := rfl
+    rw [show cpu0.cr3 = 0x1#64 from rfl, pde]
+    by_cases h0 : q = 0
+    · subst h0; decide
+    · by_cases h768 : q = 768 <;> by_cases h770 : q = 770 <;> by_cases h771 : q = 771 <;>
+        by_cases h1023 : q = 1023 <;> simp_all [p1, p2, p3, p4]
   obtain ⟨gdtArr, hgdt, _⟩ := spec_implies_ok
     (build_runtime_gdt_core_safe 0#u64 0#u32 0#u32 0#u16 0#u64 0#u32 0#u32)
   obtain ⟨optRf, hexit0, ⟨rf', hopt⟩⟩ := spec_implies_ok guest_exit_core_user_cs_some
@@ -410,12 +489,18 @@ theorem functionalBootFrom_inhabited :
   let idtFn : Fin 256 → BitVec 64 := fun i => (hidt_ex i).choose.bv
   let idtEntries : List (BitVec 64) := List.ofFn idtFn
   refine ⟨cpu0, applyFunctionalBoot cpu0 (gdtArr.val.map UScalar.bv) idtEntries
-    ((0x23#u64).bv.setWidth 16) rf'.bv, hpre,
+    ((0x23#u64).bv.setWidth 16) rf'.bv, ⟨hpre, hsm,
     0#u64, 0#u32, 0#u32, 0#u16, 0#u64, 0#u32, 0#u32, 0x100000#u32,
     0x23#u64, 0x202#u64, false, rf', gdtArr, idtEntries, rfl, hexit0, hgdt,
-    List.length_ofFn, ?_, rfl⟩
+    List.length_ofFn, ?_, rfl⟩, rfl⟩
   intro v hv
   refine ⟨(hidt_ex ⟨v, hv⟩).choose, (hidt_ex ⟨v, hv⟩).choose_spec, ?_⟩
   rw [show idtEntries[v]? = some (idtFn ⟨v, hv⟩) by simp only [idtEntries, List.getElem?_ofFn, hv, ↓reduceDIte]]
+
+theorem functionalBootFrom_inhabited :
+    ∃ (cpu0 cpu1 : UnifiedCpuState),
+      FunctionalBootFrom cpu0 cpu1 (fun f => f = 0x3#64) 0x100000#32 (bootPae cpu1) := by
+  obtain ⟨before, after, boot, _⟩ := legacyBoot_inhabited
+  exact ⟨before, after, boot⟩
 
 end X86.BootProofs

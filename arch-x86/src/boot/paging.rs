@@ -4,8 +4,9 @@
 #![forbid(unsafe_code)]
 use super::*;
 use crate::segments::SegmentHardware;
-
-const BOOT_KERNEL_BYTES: usize = 5 * 1024 * 1024;
+use arch_x86_core::boot_paging::{
+    BOOT_KERNEL_PAGES, LegacyBootPages, PaeBootPages, build_legacy_tables, build_pae_tables,
+};
 
 fn register_root<E: Entry>(cpu: &mut CpuPaging, local: &mut RawPage) {
     let _guard = PagingGuard::lock();
@@ -196,7 +197,9 @@ fn boot_phys_addr(page: &RawPage) -> u64 {
     boot_phys_page(page) << 12
 }
 
-/// Enable legacy paging (32-bit, 2-level).
+/// Enable legacy paging (32-bit, 2-level). The table contents come from the
+/// extracted `build_legacy_tables`; this shell only names the pages and
+/// switches paging on.
 pub(super) fn enable_legacy(
     cpu: &mut CpuPaging,
     root: &mut PageTable32,
@@ -205,39 +208,31 @@ pub(super) fn enable_legacy(
     kernel_phys: usize,
     kernel_pages: usize,
 ) {
-    for i in 0..1024 {
-        scratch[i] = Entry32::new(i as u64, true, false);
-    }
-
-    for i in 0..256 {
-        let mut e = Entry32::new(i as u64, true, false);
-        if (0xA0..0xC0).contains(&i) {
-            e.set_raw(e.raw() | flags::CACHE_DISABLE);
-        }
-        kpages.pt_kernel[512 + i] = e;
-    }
-
-    for i in 0..kernel_pages.min(256 + 1024) {
-        let e = Entry32::new((kernel_phys / PAGE_SIZE + i) as u64, true, false);
-        if i < 256 {
-            kpages.pt_kernel[768 + i] = e;
-        } else {
-            kpages.pt_kernel2[i - 256] = e;
-        }
-    }
-
-    root[0] = Entry32::new(boot_phys_page(&scratch.0), true, false);
-    let pd_page = boot_phys_page(&root.0);
-    root[768] = Entry32::new(pd_page, true, false);
-    root[770] = Entry32::new(boot_phys_page(&kpages.pt_kernel.0), true, false);
-    root[771] = Entry32::new(boot_phys_page(&kpages.pt_kernel2.0), true, false);
-    root[1023] = Entry32::new(boot_phys_page(&kpages.pt_top.0), true, false);
+    let pages = LegacyBootPages {
+        root: boot_phys_page(&root.0),
+        scratch: boot_phys_page(&scratch.0),
+        pt_kernel: boot_phys_page(&kpages.pt_kernel.0),
+        pt_kernel2: boot_phys_page(&kpages.pt_kernel2.0),
+        pt_top: boot_phys_page(&kpages.pt_top.0),
+    };
+    build_legacy_tables(
+        &pages,
+        (kernel_phys / PAGE_SIZE) as u64,
+        kernel_pages,
+        root.slots_mut(),
+        scratch.slots_mut(),
+        kpages.pt_kernel.slots_mut(),
+        kpages.pt_kernel2.slots_mut(),
+    );
 
     register_root::<Entry32>(cpu, &mut root.0);
     load_cr3(boot_phys_addr(&root.0) as u32);
     Native::native().set_cr0(crate::x86::read_cr0() | crate::x86::cr0::PG | crate::x86::cr0::WP);
 }
 
+/// Enable PAE paging. The table contents come from the extracted
+/// `build_pae_tables`; this shell names the pages, mirrors the root into the
+/// hardware PDPT and switches paging on.
 pub(super) fn enable_pae(
     cpu: &mut CpuPaging,
     root: &mut PageTable64,
@@ -246,47 +241,30 @@ pub(super) fn enable_pae(
     kernel_phys: usize,
     kernel_pages: usize,
 ) {
-    let page = (trampoline_address() - KERNEL_BASE + kernel_phys) / PAGE_SIZE;
-    assert!(page + 1 < 512);
-    kpages.trampoline_pt[page] = Entry64::new(page as u64, true, false);
-    kpages.trampoline_pt[page + 1] = Entry64::new(page as u64 + 1, true, false);
-    kpages.trampoline_pd[0] = Entry64::new(boot_phys_page(&kpages.trampoline_pt.0), true, false);
-    for i in 0..512 {
-        kpages.pt_pml4[i] = Entry64::new((512 + i) as u64, true, false);
-    }
-
-    for i in 0..256 {
-        let mut e = Entry64::new(i as u64, true, false);
-        if (0xA0..0xC0).contains(&i) {
-            e.set_raw(e.raw() | flags::CACHE_DISABLE);
-        }
-        kpages.pt_kernel[i] = e;
-    }
-
-    for i in 0..kernel_pages.min(256 + 1024) {
-        let e = Entry64::new((kernel_phys / PAGE_SIZE + i) as u64, true, false);
-        if i < 256 {
-            kpages.pt_kernel[256 + i] = e;
-        } else if i < 256 + 512 {
-            kpages.pt_kernel2[i - 256] = e;
-        } else {
-            kpages.pt_kernel3[i - 256 - 512] = e;
-        }
-    }
-    let scratch_page = boot_phys_page(&scratch.0);
-    scratch[0] = Entry64::new(scratch_page, true, false);
-    scratch[1] = Entry64::new(boot_phys_page(&kpages.pt_pml4.0), true, false);
-    for i in 2..512 {
-        scratch[i] = Entry64::new(i as u64, true, false);
-    }
-    root[0] = Entry64::new(boot_phys_page(&scratch.0), true, false);
-    let pdpt_page = boot_phys_page(&root.0);
-    root[3] = Entry64::new(pdpt_page, true, false);
-    root[4] = Entry64::new(boot_phys_page(&kpages.pt_pml4.0), true, false);
-    root[5] = Entry64::new(boot_phys_page(&kpages.pt_kernel.0), true, false);
-    root[6] = Entry64::new(boot_phys_page(&kpages.pt_kernel2.0), true, false);
-    root[7] = Entry64::new(boot_phys_page(&kpages.pt_kernel3.0), true, false);
-    root[511] = Entry64::new(boot_phys_page(&kpages.pt_top.0), true, false);
+    let pages = PaeBootPages {
+        root: boot_phys_page(&root.0),
+        scratch: boot_phys_page(&scratch.0),
+        pt_pml4: boot_phys_page(&kpages.pt_pml4.0),
+        pt_kernel: boot_phys_page(&kpages.pt_kernel.0),
+        pt_kernel2: boot_phys_page(&kpages.pt_kernel2.0),
+        pt_kernel3: boot_phys_page(&kpages.pt_kernel3.0),
+        pt_top: boot_phys_page(&kpages.pt_top.0),
+        trampoline_pt: boot_phys_page(&kpages.trampoline_pt.0),
+    };
+    build_pae_tables(
+        &pages,
+        (kernel_phys / PAGE_SIZE) as u64,
+        kernel_pages,
+        (trampoline_address() - KERNEL_BASE + kernel_phys) / PAGE_SIZE,
+        root.slots_mut(),
+        scratch.slots_mut(),
+        kpages.pt_pml4.slots_mut(),
+        kpages.pt_kernel.slots_mut(),
+        kpages.pt_kernel2.slots_mut(),
+        kpages.pt_kernel3.slots_mut(),
+        kpages.trampoline_pd.slots_mut(),
+        kpages.trampoline_pt.slots_mut(),
+    );
 
     cpu.mode = CpuMode::Pae;
     register_root::<Entry64>(cpu, &mut root.0);
@@ -358,9 +336,9 @@ pub(super) fn map_boot_mmio_in<E: Entry>(
 
 pub(super) fn check_boot_kernel_pages(kernel_pages: usize) {
     assert!(
-        kernel_pages <= BOOT_KERNEL_BYTES / PAGE_SIZE,
+        kernel_pages <= BOOT_KERNEL_PAGES,
         "kernel too large: {} pages (>{} pages = 5 MB). Either shrink the \
-         kernel or extend the mapping in enable_legacy/enable_pae with more \
+         kernel or extend the mapping in boot_paging::build_legacy_tables/build_pae_tables with more \
          overflow page tables (PDE[772]+).",
         kernel_pages,
         256 + 1024

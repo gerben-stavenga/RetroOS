@@ -17,10 +17,22 @@ pub(crate) fn input_ptr() -> *mut PageInput {
 pub fn reserve_address() -> usize {
     unsafe { &raw mut (*supply()).core.reserve as usize }
 }
+/// Handle to the shared resident frame reference counts. Per CPU like the
+/// supply, but outside `CoreState`: the counts are shared memory reached
+/// through `FrameRefs` on the hardware handle, not core state.
+#[thread_local]
+static FRAME_REFS: core::cell::UnsafeCell<FrameOwnership> =
+    core::cell::UnsafeCell::new(FrameOwnership::EMPTY);
+
+#[inline]
+pub(crate) fn frame_refs() -> &'static FrameOwnership {
+    unsafe { &*FRAME_REFS.get() }
+}
+
 /// Kernel supplies resident ownership metadata, never executable callbacks.
 pub fn configure(ownership: FrameOwnership) {
     unsafe {
-        (*supply()).ownership = ownership;
+        *FRAME_REFS.get() = ownership;
     }
 }
 

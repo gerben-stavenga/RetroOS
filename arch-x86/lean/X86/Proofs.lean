@@ -404,9 +404,16 @@ private theorem u64_decide_not_bne_zero (x : Std.U64) :
     Entry64.Insts.CoreDefaultDefault.default]
   simp only [WP.spec_ok]; rfl
 
+/-- `FrameRefs` whose methods panic by default. -/
+def stubFrameRefs {H : Type _} : arch_abi.backend.page_supply.FrameRefs H where
+  references := fun _ _ => fail .panic
+  retain := fun _ _ => fail .panic
+  release_unless_unique := fun _ _ => fail .panic
+
 /-- Stub `PagingOps` whose methods panic by default; lightweight models override
     only the callbacks exercised by the function under verification. -/
 def stubPagingOps {H E : Type _} (eInst : Entry E) : PagingOps H E where
+  arch_abibackendpage_supplyFrameRefsInst := stubFrameRefs
   EntryInst := eInst
   publish_kernel_root := fun _ _ _ => fail .panic
   temp_swap_in := fun _ _ _ => fail .panic
@@ -417,11 +424,9 @@ def stubPagingOps {H E : Type _} (eInst : Entry E) : PagingOps H E where
 
 /-- Stub `PageSupplyOps` whose methods panic by default. -/
 def stubPageSupplyOps {S : Type _} : arch_abi.backend.page_supply.PageSupplyOps S where
-  references := fun _ _ => fail .panic
-  retain := fun _ _ => fail .panic
   page_available := fun _ _ => fail .panic
   take_page := fun _ _ => fail .panic
-  release_page_link := fun _ _ => fail .panic
+  retire := fun _ _ => fail .panic
   fault_enter := fun _ => fail .panic
   fault_exit := fun _ => fail .panic
 
@@ -497,7 +502,7 @@ theorem kernel_root_slot_e32_total (idx : Std.Usize) :
   unfold kernel_root_slot root_base_for_mode PAGE_TABLE_BASE_IDX
   dsimp only [Entry32.Insts.Arch_x86_corePagingEntry]
   unfold Entry32.Insts.Arch_x86_corePagingEntry.is_pae
-  simp only [Bool.false_eq_true, ↓reduceIte, Std.bind_ok]
+  try simp only [Bool.false_eq_true, ↓reduceIte, Std.bind_ok]
   step with recursive_idx_legacy as ⟨r, hr⟩
   subst hr
   step*
@@ -563,13 +568,21 @@ theorem write_entry_e32_spec
     rw [List.getElem!_eq_getElem?_getD, List.getElem?_eq_getElem hidx, Option.getD_some, ht]
     scalar_tac
 
+theorem release_page_low_false
+    {E S H : Type _} (eInst : Entry E)
+    (sOps : arch_abi.backend.page_supply.PageSupplyOps S) (ops : PagingOps H E)
+    (entries : Slice E) (supply : S) (hw hw' : H) (page : Std.U64)
+    (hRel : ops.arch_abibackendpage_supplyFrameRefsInst.release_unless_unique hw page = ok (false, hw')) :
+    release_page_low eInst sOps ops entries supply hw page = ok (entries, supply, hw') := by
+  simp [release_page_low, hRel]
+
 theorem release_page_low_none_spec
     {E S H : Type _} (eInst : Entry E)
     (sOps : arch_abi.backend.page_supply.PageSupplyOps S) (ops : PagingOps H E)
-    (entries : Slice E) (supply supply' : S) (hw : H) (page : Std.U64)
-    (hRel : sOps.release_page_link supply page = ok (none, supply')) :
-    release_page_low eInst sOps ops entries supply hw page ⦃ (entries', s', hw') =>
-      entries' = entries ∧ s' = supply' ∧ hw' = hw ⦄ := by
+    (entries : Slice E) (supply : S) (hw hw' : H) (page : Std.U64)
+    (hRel : ops.arch_abibackendpage_supplyFrameRefsInst.release_unless_unique hw page = ok (false, hw')) :
+    release_page_low eInst sOps ops entries supply hw page ⦃ (entries', s', hw'') =>
+      entries' = entries ∧ s' = supply ∧ hw'' = hw' ⦄ := by
   simp [release_page_low, hRel]
 
 /-- Pure little-endian decode of slot `k` (8 bytes) from a 4096-byte page buffer. -/
@@ -670,16 +683,20 @@ private theorem write_le_u64_spec (s : Slice Std.U8) (v : Std.U64) (hs : s.lengt
     rcases this with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
       simp [Slice.set, Slice.setAtNat, *]
 
-theorem share_and_copy_e64_spec
-    {S : Type _} (sOps : arch_abi.backend.page_supply.PageSupplyOps S)
-    (refcount : S → BitVec 64 → Nat)
-    (hRetain : ∀ (supply : S) (p : Std.U64),
-      sOps.retain supply p ⦃ (_, supply') =>
-        ∀ f, refcount supply' f = refcount supply f + (if f = p.bv then 1 else 0) ⦄)
-    (dst : Slice Entry64) (supply : S) (buf : Array Std.U8 4096#usize)
+/-- The two passes of `share_and_copy_from_phys_low` over a child table at offset 0:
+    copy-and-clear through the temp window, then retain the owned frames. -/
+def shareAndCopyLoops {E H : Type _} (eInst : Entry E) (ops : PagingOps H E)
+    (dst : Slice E) (hw : H) (n sz : Std.Usize) (buf : Array Std.U8 4096#usize) :
+    Result (Slice E × H × Array Std.U8 4096#usize) := do
+  let (d, b) ← share_and_copy_from_phys_low_loop0 eInst dst 0#usize n sz buf 0#usize
+  let hw' ← share_and_copy_from_phys_low_loop1 eInst ops d hw 0#usize n 0#usize
+  ok (d, hw', b)
+
+private theorem share_and_copy_e64_loop0_spec
+    (dst : Slice Entry64) (buf : Array Std.U8 4096#usize)
     (n : Std.Usize) (hn512 : n.val ≤ 512) (hlen : dst.length = n.val) :
-    share_and_copy_from_phys_low_loop Entry64.Insts.Arch_x86_corePagingEntry sOps
-      dst supply 0#usize n 8#usize buf 0#usize ⦃ (dst', supply', buf') =>
+    share_and_copy_from_phys_low_loop0 Entry64.Insts.Arch_x86_corePagingEntry
+      dst 0#usize n 8#usize buf 0#usize ⦃ (dst', buf') =>
       dst'.length = dst.length ∧
       (∀ k, k < n.val →
         dst'.val[k]! = decodeEntry64 buf' k ∧
@@ -687,13 +704,12 @@ theorem share_and_copy_e64_spec
         (entry64Owns (decodeEntry64 buf k) = true →
           ((decodeEntry64 buf' k).bv &&& 0x2#64) = 0#64 ∧
           (((decodeEntry64 buf' k).bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) =
-            (((decodeEntry64 buf k).bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12))) ∧
-      (∀ f, refcount supply' f = refcount supply f + ownedCountPrefix (decodePage64 buf) n.val f) ⦄ := by
+            (((decodeEntry64 buf k).bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12))) ⦄ := by
   have hmax := usize_max_ge_2m
-  unfold share_and_copy_from_phys_low_loop
+  unfold share_and_copy_from_phys_low_loop0
   apply loop.spec_decr_nat
-    (measure := fun ((_, _, _, i) : Slice Entry64 × S × Array Std.U8 4096#usize × Std.Usize) => n.val - i.val)
-    (inv := fun ((d, sup, b, i) : Slice Entry64 × S × Array Std.U8 4096#usize × Std.Usize) =>
+    (measure := fun ((_, _, i) : Slice Entry64 × Array Std.U8 4096#usize × Std.Usize) => n.val - i.val)
+    (inv := fun ((d, b, i) : Slice Entry64 × Array Std.U8 4096#usize × Std.Usize) =>
       i.val ≤ n.val ∧
       d.length = dst.length ∧
       (∀ k, k < n.val → i.val ≤ k → decodeEntry64 b k = decodeEntry64 buf k) ∧
@@ -703,10 +719,9 @@ theorem share_and_copy_e64_spec
         (entry64Owns (decodeEntry64 buf k) = true →
           ((decodeEntry64 b k).bv &&& 0x2#64) = 0#64 ∧
           (((decodeEntry64 b k).bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) =
-            (((decodeEntry64 buf k).bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12))) ∧
-      (∀ f, refcount sup f = refcount supply f + ownedCountPrefix (decodePage64 buf) i.val f))
-  · intro ⟨dst_cur, sup_cur, buf_cur, i⟩ ⟨hile, hdlen, hrem, hdone, href⟩
-    unfold share_and_copy_from_phys_low_loop.body
+            (((decodeEntry64 buf k).bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12))))
+  · intro ⟨dst_cur, buf_cur, i⟩ ⟨hile, hdlen, hrem, hdone⟩
+    unfold share_and_copy_from_phys_low_loop0.body
     dsimp only
     by_cases hilt : i < n
     · simp only [hilt, ↓reduceIte]
@@ -757,10 +772,6 @@ theorem share_and_copy_e64_spec
           simp only [↓reduceIte, Std.bind_ok]
           exact write_le_u64_spec sl1 e2 hsl1_len
         step with hwrite_ne_spec as ⟨sl2, hsl2_len, hsl2_elem⟩
-        step as ⟨p2, hp2⟩
-        step with hRetain sup_cur p2 as ⟨bsup, hsup_next⟩
-        rcases bsup with ⟨_, sup_next⟩
-        dsimp only at hsup_next
         step as ⟨idx_dst, hidx_dst⟩
         have hidx_dst_eq : idx_dst = i := by scalar_tac
         rw [hidx_dst_eq]
@@ -799,13 +810,11 @@ theorem share_and_copy_e64_spec
             hb 4 (by omega), hb 5 (by omega), hb 6 (by omega), hb 7 (by omega)]
         have hset_d : d_next.val = dst_cur.val.set i.val e2 := by
           simp [hd_next, Slice.set, Slice.setAtNat]
-        have hp_orig : p2.bv = ((decodeEntry64 buf i.val).bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12 := by
-          rw [hp2, he2_phys, he_orig]
         have hi_le' : i_next.val ≤ n.val := by clear * - hi_lt hi_next; omega
         have hdecr' : n.val - i_next.val < n.val - i.val := by clear * - hi_lt hi_next; omega
         have hdlen' : d_next.length = dst.length := by
           clear * - hd_next hdlen; simpa [hd_next]
-        refine ⟨hi_le', hdlen', ?_, ?_, ?_, hdecr'⟩
+        refine ⟨hi_le', hdlen', ?_, ?_, hdecr'⟩
         · intro k hk hge
           rw [hbuf_ne k hk (by omega)]
           exact hrem k hk (by omega)
@@ -822,16 +831,6 @@ theorem share_and_copy_e64_spec
           · rw [hset_d, hbuf_ne k hk hki, List.getElem!_eq_getElem?_getD,
                 List.getElem?_set_ne (Ne.symm hki), ← List.getElem!_eq_getElem?_getD]
             exact hdone k hk (by omega)
-        · intro f
-          have hlen512 : (decodePage64 buf).length = 512 := List.length_ofFn
-          have hlt512 : i.val < (decodePage64 buf).length := by rw [hlen512]; omega
-          rw [hi_next, ownedCountPrefix, if_pos hlt512, hsup_next, href f,
-              hdec_orig, howns_orig, hp_orig]
-          simp only [Bool.true_and, beq_iff_eq]
-          by_cases hfeq : f = ((decodeEntry64 buf i.val).bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12
-          · subst hfeq; simp only [↓reduceIte]; exact Nat.add_assoc _ _ _
-          · have hsym : ¬(((decodeEntry64 buf i.val).bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12 = f) := Ne.symm hfeq
-            rw [ite_eq_right_iff.mpr (fun h => absurd h hfeq), ite_eq_right_iff.mpr (fun h => absurd h hsym)]; simp only [Nat.add_zero]
       · rw [ite_eq_right_iff.mpr (fun h => absurd h hbownt)]
         simp only [Std.bind_ok]
         have howns_orig : entry64Owns (decodeEntry64 buf i.val) = false := by
@@ -849,7 +848,7 @@ theorem share_and_copy_e64_spec
         have hdecr' : n.val - i_next.val < n.val - i.val := by clear * - hi_lt hi_next; omega
         have hdlen' : d_next.length = dst.length := by
           clear * - hd_next hdlen; simpa [hd_next]
-        refine ⟨hi_le', hdlen', ?_, ?_, ?_, hdecr'⟩
+        refine ⟨hi_le', hdlen', ?_, ?_, hdecr'⟩
         · intro k hk hge; exact hrem k hk (by omega)
         · intro k hk hlt
           by_cases hki : k = i.val
@@ -860,21 +859,129 @@ theorem share_and_copy_e64_spec
           · rw [hset_d, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hki),
                 ← List.getElem!_eq_getElem?_getD]
             exact hdone k hk (by omega)
-        · intro f
-          have hlen512 : (decodePage64 buf).length = 512 := List.length_ofFn
-          have hlt512 : i.val < (decodePage64 buf).length := by rw [hlen512]; omega
-          rw [hi_next, ownedCountPrefix, if_pos hlt512, hdec_orig, howns_orig, href f]
-          simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte, Nat.add_zero]
     · rw [ite_eq_right_iff.mpr (fun h => absurd h hilt)]
       simp only [WP.spec_ok]
       have hieq : i.val = n.val := by scalar_tac
-      refine ⟨hdlen, ?_, ?_⟩
+      refine ⟨hdlen, ?_⟩
       · intro k hk; exact hdone k hk (by omega)
-      · intro f; simpa [hieq] using href f
   · refine ⟨by scalar_tac, rfl,
             fun k hk _ => rfl,
-            fun k hk hlt => by scalar_tac,
-            fun f => by simp [ownedCountPrefix]⟩
+            fun k hk hlt => by scalar_tac⟩
+
+/-- The second pass of `share_and_copy_from_phys_low`: once the temp window is
+    released, retain every frame the copied child table owns. -/
+theorem share_and_copy_e64_loop1_spec
+    {H : Type _} (ops : PagingOps H Entry64)
+    (refcount : H → BitVec 64 → Nat)
+    (hRetain : ∀ (hw : H) (p : Std.U64),
+      ops.arch_abibackendpage_supplyFrameRefsInst.retain hw p ⦃ (_, hw') =>
+        ∀ f, refcount hw' f = refcount hw f + (if f = p.bv then 1 else 0) ⦄)
+    (d : Slice Entry64) (hw : H) (n : Std.Usize) (hn : n.val ≤ d.length) :
+    share_and_copy_from_phys_low_loop1 Entry64.Insts.Arch_x86_corePagingEntry ops d hw 0#usize n 0#usize ⦃ hw' =>
+      ∀ f, refcount hw' f = refcount hw f + ownedCountPrefix d.val n.val f ⦄ := by
+  have hmax := usize_max_ge_2m
+  unfold share_and_copy_from_phys_low_loop1
+  apply loop.spec_decr_nat
+    (measure := fun ((_, i) : H × Std.Usize) => n.val - i.val)
+    (inv := fun ((h, i) : H × Std.Usize) =>
+      i.val ≤ n.val ∧ ∀ f, refcount h f = refcount hw f + ownedCountPrefix d.val i.val f)
+  · intro ⟨h, i⟩ ⟨hile, href⟩
+    unfold share_and_copy_from_phys_low_loop1.body
+    dsimp only
+    by_cases hilt : i < n
+    · simp only [hilt, ↓reduceIte]
+      have hi_lt : i.val < n.val := hilt
+      have hd_lt : i.val < d.val.length := by change i.val < d.length; omega
+      step as ⟨i1, hi1⟩
+      have hi1eq : i1 = i := by scalar_tac
+      rw [hi1eq]
+      step as ⟨e, he⟩
+      have he' : d.val[i.val]! = e := by
+        rw [List.getElem!_eq_getElem?_getD, List.getElem?_eq_getElem hd_lt, Option.getD_some, he]
+      step as ⟨b, hb⟩
+      by_cases hbt : b = true
+      · simp only [hbt, ↓reduceIte]
+        step as ⟨p, hp⟩
+        step with hRetain h p as ⟨r, hr⟩
+        rcases r with ⟨_, h2⟩
+        dsimp only at hr
+        step as ⟨i2, hi2⟩
+        refine ⟨by scalar_tac, fun f => ?_, by scalar_tac⟩
+        have howns : entry64Owns d.val[i.val]! = true := by rw [he', ← hb, hbt]
+        rw [hi2, ownedCountPrefix, if_pos hd_lt, hr f, href f, howns, he', hp]
+        simp only [Bool.true_and, beq_iff_eq]
+        by_cases hfeq : f = (e.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12
+        · subst hfeq; simp only [↓reduceIte]; exact Nat.add_assoc _ _ _
+        · have hsym : ¬((e.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12 = f) := Ne.symm hfeq
+          rw [ite_eq_right_iff.mpr (fun h => absurd h hfeq), ite_eq_right_iff.mpr (fun h => absurd h hsym)]
+          omega
+      · rw [ite_eq_right_iff.mpr (fun h => absurd h hbt)]
+        simp only [Std.bind_ok]
+        step as ⟨i2, hi2⟩
+        refine ⟨by scalar_tac, fun f => ?_, by scalar_tac⟩
+        have howns : entry64Owns d.val[i.val]! = false := by
+          cases hc : b
+          · rw [he', ← hb, hc]
+          · exact absurd hc hbt
+        rw [hi2, ownedCountPrefix, if_pos hd_lt, href f, howns]
+        simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte, Nat.add_zero]
+    · rw [ite_eq_right_iff.mpr (fun h => absurd h hilt)]
+      simp only [WP.spec_ok]
+      have hieq : i.val = n.val := by scalar_tac
+      intro f; simpa [hieq] using href f
+  · exact ⟨by scalar_tac, fun f => by simp [ownedCountPrefix]⟩
+
+private theorem ownedCountPrefix_congr (xs ys : List Entry64) (n : Nat)
+    (hx : n ≤ xs.length) (hy : n ≤ ys.length)
+    (h : ∀ k, k < n → ∀ f,
+      (if entry64Owns xs[k]! && ((xs[k]!.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12 == f) then 1 else 0) =
+      (if entry64Owns ys[k]! && ((ys[k]!.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12 == f) then 1 else 0)) :
+    ∀ f, ownedCountPrefix xs n f = ownedCountPrefix ys n f := by
+  induction n with
+  | zero => intro f; simp [ownedCountPrefix]
+  | succ m ih =>
+    intro f
+    rw [ownedCountPrefix, ownedCountPrefix, ih (by omega) (by omega) (fun k hk => h k (by omega)),
+      if_pos (show m < xs.length by omega), if_pos (show m < ys.length by omega), h m (by omega) f]
+
+/-- Both passes of `share_and_copy_from_phys_low`, in the real function's order
+    (the temp window is released between them, which the caller models). -/
+theorem share_and_copy_e64_spec
+    {H : Type _} (ops : PagingOps H Entry64)
+    (refcount : H → BitVec 64 → Nat)
+    (hRetain : ∀ (hw : H) (p : Std.U64),
+      ops.arch_abibackendpage_supplyFrameRefsInst.retain hw p ⦃ (_, hw') =>
+        ∀ f, refcount hw' f = refcount hw f + (if f = p.bv then 1 else 0) ⦄)
+    (dst : Slice Entry64) (hw : H) (buf : Array Std.U8 4096#usize)
+    (n : Std.Usize) (hn : n.val ≤ 512) (hlen : dst.length = n.val) :
+    shareAndCopyLoops Entry64.Insts.Arch_x86_corePagingEntry ops dst hw n 8#usize buf ⦃ (dst', hw', buf') =>
+      dst'.length = dst.length ∧
+      (∀ k, k < n.val →
+        dst'.val[k]! = decodeEntry64 buf' k ∧
+        entry64Owns (decodeEntry64 buf' k) = entry64Owns (decodeEntry64 buf k) ∧
+        (entry64Owns (decodeEntry64 buf k) = true →
+          ((decodeEntry64 buf' k).bv &&& 0x2#64) = 0#64 ∧
+          (((decodeEntry64 buf' k).bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) =
+            (((decodeEntry64 buf k).bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12))) ∧
+      (∀ f, refcount hw' f = refcount hw f + ownedCountPrefix (decodePage64 buf) n.val f) ⦄ := by
+  unfold shareAndCopyLoops
+  step with share_and_copy_e64_loop0_spec dst buf n hn hlen as ⟨d, b, hdl, hk⟩
+  step with share_and_copy_e64_loop1_spec ops refcount hRetain d hw n (by omega) as ⟨hw', hrc⟩
+  refine ⟨hdl, hk, fun f => ?_⟩
+  rw [hrc f, ownedCountPrefix_congr d.val (decodePage64 buf) n.val (by change n.val ≤ d.length; omega)
+    (by rw [show (decodePage64 buf).length = 512 from List.length_ofFn]; omega) ?_ f]
+  intro k hk' g
+  have hdec : (decodePage64 buf)[k]! = decodeEntry64 buf k := by
+    unfold decodePage64
+    rw [List.getElem!_eq_getElem?_getD, List.getElem?_ofFn]
+    have : k < 512 := by omega
+    simp [this]
+  obtain ⟨hdk, hown, hpg⟩ := hk k hk'
+  rw [hdec, hdk, hown]
+  cases hc : entry64Owns (decodeEntry64 buf k)
+  · simp
+  · obtain ⟨_, hpage⟩ := hpg hc
+    rw [hpage]
 
 -- ============================================================================
 -- 5. Entry64 Predicates, `with_hw_writable`, and `remap_writable` (`bv_decide`)
@@ -944,29 +1051,26 @@ theorem entry64_with_hw_writable_spec (e : Entry64) :
 theorem cow_leaf_e64_spec
     {S H : Type _} (sOps : arch_abi.backend.page_supply.PageSupplyOps S)
     (ops : PagingOps H Entry64)
-    (refOf : S → BitVec 64 → Nat)
+    (refOf : H → BitVec 64 → Nat)
     (allocsOf : S → Nat)
-    (releasesOf : S → BitVec 64 → Nat)
+    (releasesOf : H → BitVec 64 → Nat)
     (hPub : ∀ (hw : H) (slot : Std.Usize) (e : Entry64), ops.publish_kernel_root hw slot e = ok hw)
     (hCopy : ∀ (entries : Slice Entry64) (hw : H) (s d : Std.U64),
-      copy_phys_page_low Entry64.Insts.Arch_x86_corePagingEntry ops entries hw s d ⦃ (entries', _) =>
-        entries' = entries ⦄)
-    (hGetRef : ∀ (supply : S) (p : Std.U64),
-      sOps.references supply p ⦃ r => r.val = refOf supply p.bv ⦄)
+      copy_phys_page_low Entry64.Insts.Arch_x86_corePagingEntry ops entries hw s d ⦃ (entries', hw') =>
+        entries' = entries ∧ ∀ f, releasesOf hw' f = releasesOf hw f ⦄)
+    (hGetRef : ∀ (hw : H) (p : Std.U64),
+      ops.arch_abibackendpage_supplyFrameRefsInst.references hw p ⦃ r => r.val = refOf hw p.bv ⦄)
     (hTake : ∀ (supply : S) (input : arch_abi.page_supply.PageInput),
       sOps.take_page supply input ⦃ (opt, supply', _) =>
         ∃ new_phys, opt = some new_phys ∧
         new_phys.bv < 0x100_0000_0000#64 ∧
-        allocsOf supply' = allocsOf supply + 1 ∧
-        (∀ f, releasesOf supply' f = releasesOf supply f) ⦄)
-    (hRel : ∀ (supply : S) (p : Std.U64),
-      sOps.release_page_link supply p ⦃ (opt, supply') =>
-        opt = none ∧
-        allocsOf supply' = allocsOf supply ∧
-        (∀ f, releasesOf supply' f = releasesOf supply f + (if f = p.bv then 1 else 0)) ⦄)
+        allocsOf supply' = allocsOf supply + 1 ⦄)
+    (hRel : ∀ (hw : H) (p : Std.U64), ∃ hw',
+      ops.arch_abibackendpage_supplyFrameRefsInst.release_unless_unique hw p = ok (false, hw') ∧
+      (∀ f, releasesOf hw' f = releasesOf hw f + (if f = p.bv then 1 else 0)))
     (entries : Slice Entry64) (supply : S) (input : arch_abi.page_supply.PageInput)
     (hw : H) (idx : Std.Usize) (hidx : idx.val < entries.length) :
-    cow_leaf Entry64.Insts.Arch_x86_corePagingEntry sOps ops entries supply input hw idx ⦃ (entries', supply', _, _) =>
+    cow_leaf Entry64.Insts.Arch_x86_corePagingEntry sOps ops entries supply input hw idx ⦃ (entries', supply', _, hw') =>
       let slot := entries.val[idx.val]!
       let slot' := entries'.val[idx.val]!
       let old_phys := (slot.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12
@@ -976,15 +1080,15 @@ theorem cow_leaf_e64_spec
       (slot'.bv &&& 0x2#64) = 0x2#64 ∧
       (slot'.bv &&& 0x8000_0000_0000_0605#64) = (slot.bv &&& 0x8000_0000_0000_0605#64) ∧
       -- Case 1: Sole owner and not FOREIGN -> in-place promotion (0 allocs, 0 releases):
-      (refOf supply old_phys = 1 ∧ (slot.bv &&& 0x800#64) = 0#64 →
+      (refOf hw old_phys = 1 ∧ (slot.bv &&& 0x800#64) = 0#64 →
         ((slot'.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) = old_phys ∧
         allocsOf supply' = allocsOf supply ∧
-        (∀ f, releasesOf supply' f = releasesOf supply f)) ∧
+        (∀ f, releasesOf hw' f = releasesOf hw f)) ∧
       -- Case 2: Shared or FOREIGN -> 1 fresh copy, FOREIGN cleared, old_phys released iff owned:
-      (¬(refOf supply old_phys = 1 ∧ (slot.bv &&& 0x800#64) = 0#64) →
+      (¬(refOf hw old_phys = 1 ∧ (slot.bv &&& 0x800#64) = 0#64) →
         (slot'.bv &&& 0x800#64) = 0#64 ∧
         allocsOf supply' = allocsOf supply + 1 ∧
-        (∀ f, releasesOf supply' f = releasesOf supply f +
+        (∀ f, releasesOf hw' f = releasesOf hw f +
           (if entry64Owns slot && (f == old_phys) then 1 else 0))) ⦄ := by
   have hlen_lt : idx.val < entries.val.length := hidx
   have hslot_at : entries.val[idx.val]'hlen_lt = entries.val[idx.val]! := by
@@ -993,7 +1097,7 @@ theorem cow_leaf_e64_spec
   step as ⟨old, hold⟩
   have hold_eq : old = entries.val[idx.val]! := by rw [hold, hslot_at]
   step as ⟨old_phys, hold_phys⟩
-  step with hGetRef supply old_phys as ⟨r, hr⟩
+  step with hGetRef hw old_phys as ⟨r, hr⟩
   by_cases hr1 : r = 1#u32
   · simp only [hr1, ↓reduceIte]
     step as ⟨bfor, hbfor⟩
@@ -1002,10 +1106,10 @@ theorem cow_leaf_e64_spec
       have hfor : (old.bv &&& 0x800#64) ≠ 0#64 := by
         have : ((old.bv &&& 0x800#64) != 0#64) = true := by rw [← hbfor, hfort]
         simpa [bne_iff_ne] using this
-      step with hTake supply input as ⟨opt, s1, in1, new_phys, hopt, hphys, halloc1, hrel1⟩
+      step with hTake supply input as ⟨opt, s1, in1, new_phys, hopt, hphys, halloc1⟩
       subst hopt
       simp only [core.option.Option.expect, ofOption, Std.bind_ok]
-      step with hCopy entries hw old_phys new_phys as ⟨e1, hw1, he1⟩
+      step with hCopy entries hw old_phys new_phys as ⟨e1, hw1, he1, hrel1⟩
       rw [he1]
       step as ⟨slot1, hs1_phys, hs1_rw, hs1_nf, hs1_pres⟩
       step with write_entry_e64_spec ops hPub entries hw1 idx slot1 hidx as ⟨_, e2, hw2, _, he2, hhw2⟩
@@ -1018,21 +1122,17 @@ theorem cow_leaf_e64_spec
       step as ⟨bowns, hbowns⟩
       by_cases hownst : bowns = true
       · rw [ite_eq_left_iff.mpr (fun h => absurd hownst h)]
-        unfold release_page_low
-        step with hRel s1 old_phys as ⟨os2, hopt2, halloc2, hrel2⟩
-        rcases os2 with ⟨opt2, s2⟩
-        dsimp only at hopt2 halloc2 hrel2
-        subst hopt2
-        change (do let (entries3, supply2, hw3) ← ok (e2, s2, hw2); ok (entries3, supply2, in1, hw3)) ⦃ _ => _ ⦄
+        obtain ⟨hw3, hcall, hrel2⟩ := hRel hw2 old_phys
+        rw [release_page_low_false _ _ _ _ _ _ _ _ hcall]
         rw [Std.bind_ok]
-        change ok (e2, s2, in1, hw2) ⦃ _ => _ ⦄
+        change ok (e2, s1, in1, hw3) ⦃ _ => _ ⦄
         rw [WP.spec_ok]
         refine ⟨he2_len, he2_ne, ?_⟩
         rw [he2_self, ← hold_eq]
         refine ⟨hs1_rw, hs1_pres, fun _ hz => absurd hz hfor, fun _ => ?_⟩
-        refine ⟨hs1_nf, by omega, fun f => ?_⟩
+        refine ⟨hs1_nf, halloc1, fun f => ?_⟩
         have hb1 : entry64Owns old = true := by rw [← hbowns, hownst]
-        rw [hrel2, hrel1, hb1, hold_phys]
+        rw [hrel2, hhw2, hrel1, hb1, hold_phys]
         simp only [Bool.true_and, beq_iff_eq]
       · rw [ite_eq_right_iff.mpr (fun h => absurd h hownst)]
         simp only [WP.spec_ok]
@@ -1044,7 +1144,7 @@ theorem cow_leaf_e64_spec
           cases h : bowns
           · rw [← hbowns, h]
           · exact absurd h hownst
-        rw [hrel1, hb1]; simp
+        rw [hhw2, hrel1, hb1]; simp
     · rw [ite_eq_right_iff.mpr (fun h => absurd h hfort)]
       have hnotfor : (old.bv &&& 0x800#64) = 0#64 := by
         have : ((old.bv &&& 0x800#64) != 0#64) = false := by
@@ -1052,10 +1152,10 @@ theorem cow_leaf_e64_spec
           · rw [← hbfor, h]
           · exact absurd h hfort
         simpa [bne_iff_ne] using this
-      have href1 : refOf supply ((old.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) = 1 := by
+      have href1 : refOf hw ((old.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) = 1 := by
         rw [← hold_phys, ← hr, hr1]; rfl
       step as ⟨slot1, hs1_rw, hs1_phys, hs1_flags⟩
-      step with write_entry_e64_spec ops hPub entries hw idx slot1 hidx as ⟨_, e1, hw1, _, he1, _⟩
+      step with write_entry_e64_spec ops hPub entries hw idx slot1 hidx as ⟨_, e1, hw1, _, he1, hhw1⟩
       have he1_len : e1.length = entries.length := by rw [he1]; simp [Slice.set, Slice.setAtNat]
       have he1_self : e1.val[idx.val]! = slot1 := by
         rw [he1]; simp [Slice.set, Slice.setAtNat, List.getElem!_eq_getElem?_getD, List.getElem?_set_self hlen_lt]
@@ -1067,18 +1167,18 @@ theorem cow_leaf_e64_spec
         generalize U64.bv old = c at hs1_flags ⊢
         clear * - hs1_flags; bv_decide
       rw [he1_self, ← hold_eq]
-      exact ⟨he1_len, he1_ne, hs1_rw, hpres, fun _ _ => ⟨hs1_phys, fun _ => trivial⟩,
+      exact ⟨he1_len, he1_ne, hs1_rw, hpres, fun _ _ => ⟨hs1_phys, fun _ => by simp [hhw1]⟩,
              fun hneg => absurd ⟨href1, hnotfor⟩ hneg⟩
   · rw [ite_eq_right_iff.mpr (fun h => absurd h hr1)]
-    have hne1 : refOf supply ((old.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) ≠ 1 := by
+    have hne1 : refOf hw ((old.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) ≠ 1 := by
       rw [← hold_phys, ← hr]; scalar_tac
-    step with hTake supply input as ⟨opt, s1, in1, new_phys, hopt, hphys, halloc1, hrel1⟩
+    step with hTake supply input as ⟨opt, s1, in1, new_phys, hopt, hphys, halloc1⟩
     subst hopt
     simp only [core.option.Option.expect, ofOption, Std.bind_ok]
-    step with hCopy entries hw old_phys new_phys as ⟨e1, hw1, he1⟩
+    step with hCopy entries hw old_phys new_phys as ⟨e1, hw1, he1, hrel1⟩
     rw [he1]
     step as ⟨slot1, hs1_phys, hs1_rw, hs1_nf, hs1_pres⟩
-    step with write_entry_e64_spec ops hPub entries hw1 idx slot1 hidx as ⟨_, e2, hw2, _, he2, _⟩
+    step with write_entry_e64_spec ops hPub entries hw1 idx slot1 hidx as ⟨_, e2, hw2, _, he2, hhw2⟩
     have he2_len : e2.length = entries.length := by rw [he2]; simp [Slice.set, Slice.setAtNat]
     have he2_self : e2.val[idx.val]! = slot1 := by
       rw [he2]; simp [Slice.set, Slice.setAtNat, List.getElem!_eq_getElem?_getD, List.getElem?_set_self hlen_lt]
@@ -1088,21 +1188,17 @@ theorem cow_leaf_e64_spec
     step as ⟨bowns, hbowns⟩
     by_cases hownst : bowns = true
     · rw [ite_eq_left_iff.mpr (fun h => absurd hownst h)]
-      unfold release_page_low
-      step with hRel s1 old_phys as ⟨os2, hopt2, halloc2, hrel2⟩
-      rcases os2 with ⟨opt2, s2⟩
-      dsimp only at hopt2 halloc2 hrel2
-      subst hopt2
-      change (do let (entries3, supply2, hw3) ← ok (e2, s2, hw2); ok (entries3, supply2, in1, hw3)) ⦃ _ => _ ⦄
+      obtain ⟨hw3, hcall, hrel2⟩ := hRel hw2 old_phys
+      rw [release_page_low_false _ _ _ _ _ _ _ _ hcall]
       rw [Std.bind_ok]
-      change ok (e2, s2, in1, hw2) ⦃ _ => _ ⦄
+      change ok (e2, s1, in1, hw3) ⦃ _ => _ ⦄
       rw [WP.spec_ok]
       refine ⟨he2_len, he2_ne, ?_⟩
       rw [he2_self, ← hold_eq]
       refine ⟨hs1_rw, hs1_pres, fun h1 _ => absurd h1 hne1, fun _ => ?_⟩
-      refine ⟨hs1_nf, by omega, fun f => ?_⟩
+      refine ⟨hs1_nf, halloc1, fun f => ?_⟩
       have hb : entry64Owns old = true := by rw [← hbowns, hownst]
-      rw [hrel2, hrel1, hb, hold_phys]
+      rw [hrel2, hhw2, hrel1, hb, hold_phys]
       simp only [Bool.true_and, beq_iff_eq]
     · rw [ite_eq_right_iff.mpr (fun h => absurd h hownst)]
       simp only [WP.spec_ok]
@@ -1114,7 +1210,7 @@ theorem cow_leaf_e64_spec
         cases h : bowns
         · rw [← hbowns, h]
         · exact absurd h hownst
-      rw [hrel1, hb]; simp
+      rw [hhw2, hrel1, hb]; simp
 
 -- ============================================================================
 -- 7. Unbounded Leaf-Table Teardown (`free_leaf_table_e64`) Proof
@@ -1127,16 +1223,15 @@ theorem cow_leaf_e64_spec
 theorem free_leaf_table_e64_spec
     {S H : Type _} (sOps : arch_abi.backend.page_supply.PageSupplyOps S)
     (ops : PagingOps H Entry64)
-    (releasesOf : S → BitVec 64 → Nat)
+    (releasesOf : H → BitVec 64 → Nat)
     (hPub : ∀ (hw : H) (slot : Std.Usize) (e : Entry64), ops.publish_kernel_root hw slot e = ok hw)
-    (hRel : ∀ (supply : S) (p : Std.U64),
-      sOps.release_page_link supply p ⦃ (opt, supply') =>
-        opt = none ∧
-        ∀ f, releasesOf supply' f = releasesOf supply f + (if f = p.bv then 1 else 0) ⦄)
+    (hRel : ∀ (hw : H) (p : Std.U64), ∃ hw',
+      ops.arch_abibackendpage_supplyFrameRefsInst.release_unless_unique hw p = ok (false, hw') ∧
+      (∀ f, releasesOf hw' f = releasesOf hw f + (if f = p.bv then 1 else 0)))
     (table : Slice Entry64) (supply : S) (hw : H) :
     free_leaf_table Entry64.Insts.Arch_x86_corePagingEntry sOps ops table supply hw 0#usize table.len ⦃ (table', supply', hw') =>
       table'.length = table.length ∧
-      hw' = hw ∧
+      supply' = supply ∧
       -- Every present or NO_ACCESS slot is now cleared to 0, and no slot owns any frame:
       (∀ k, k < table.length →
         entry64Owns table'.val[k]! = false ∧
@@ -1144,21 +1239,21 @@ theorem free_leaf_table_e64_spec
         (((table.val[k]!.bv &&& 0x1#64) ≠ 0#64 ∨ (table.val[k]!.bv &&& 0x400#64) ≠ 0#64) →
           table'.val[k]! = 0#u64)) ∧
       -- Exact release conservation across the entire table (FOREIGN frames never released):
-      (∀ f, releasesOf supply' f = releasesOf supply f + ownedCountPrefix table.val table.length f) ⦄ := by
+      (∀ f, releasesOf hw' f = releasesOf hw f + ownedCountPrefix table.val table.length f) ⦄ := by
   unfold free_leaf_table free_leaf_table_loop
   apply loop.spec_decr_nat
     (measure := fun ((_, _, _, j) : Slice Entry64 × S × H × Std.Usize) => table.length - j.val)
     (inv := fun ((t, s, h, j) : Slice Entry64 × S × H × Std.Usize) =>
       j.val ≤ table.length ∧
       t.length = table.length ∧
-      h = hw ∧
+      s = supply ∧
       (∀ k, k < table.length → j.val ≤ k → t.val[k]! = table.val[k]!) ∧
       (∀ k, k < table.length → k < j.val →
         entry64Owns t.val[k]! = false ∧
         (t.val[k]!.bv &&& 0x1#64) = 0#64 ∧
         (((table.val[k]!.bv &&& 0x1#64) ≠ 0#64 ∨ (table.val[k]!.bv &&& 0x400#64) ≠ 0#64) →
           t.val[k]! = 0#u64)) ∧
-      (∀ f, releasesOf s f = releasesOf supply f + ownedCountPrefix table.val j.val f))
+      (∀ f, releasesOf h f = releasesOf hw f + ownedCountPrefix table.val j.val f))
   · intro ⟨t_cur, s_cur, hw_cur, j⟩ ⟨hjle, htlen, hheq, hrem, hdone, hrel⟩
     subst hheq
     unfold free_leaf_table_loop.body
@@ -1192,11 +1287,9 @@ theorem free_leaf_table_e64_spec
         by_cases hb1t : b1 = true
         · rw [ite_eq_left_iff.mpr (fun h => absurd hb1t h)]
           step as ⟨i1, hi1⟩
-          unfold release_page_low
-          step with hRel s_cur i1 as ⟨os_next, hopt, hs_next⟩
-          rcases os_next with ⟨opt, s_next⟩
-          dsimp only at hopt hs_next
-          subst hopt
+          obtain ⟨hw_next, hcall, hs_next⟩ := hRel hw1 i1
+          rw [release_page_low_false _ _ _ _ _ _ _ _ hcall]
+          try simp only [Std.bind_ok]
           step as ⟨j1, hj1⟩
           have howns_orig : entry64Owns table.val[j.val]! = true := by rw [← he_orig, ← hb1, hb1t]
           have hp_orig : i1.bv = (table.val[j.val]!.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12 := by
@@ -1257,11 +1350,9 @@ theorem free_leaf_table_e64_spec
           by_cases hb2t : b2 = true
           · rw [ite_eq_left_iff.mpr (fun h => absurd hb2t h)]
             step as ⟨i1, hi1⟩
-            unfold release_page_low
-            step with hRel s_cur i1 as ⟨os_next, hopt, hs_next⟩
-            rcases os_next with ⟨opt, s_next⟩
-            dsimp only at hopt hs_next
-            subst hopt
+            obtain ⟨hw_next, hcall, hs_next⟩ := hRel hw1 i1
+            rw [release_page_low_false _ _ _ _ _ _ _ _ hcall]
+            try simp only [Std.bind_ok]
             step as ⟨j1, hj1⟩
             have howns_orig : entry64Owns table.val[j.val]! = true := by rw [← he_orig, ← hb2, hb2t]
             have hp_orig : i1.bv = (table.val[j.val]!.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12 := by
@@ -1414,7 +1505,7 @@ attribute [local semireducible] Entry32.Insts.Arch_x86_corePagingEntry
       a.bv = BitVec.setWidth 64 e.bv &&& 0xFFFF_F000#64 ⦄ := by
   dsimp only [Entry32.Insts.Arch_x86_corePagingEntry]
   unfold Entry32.Insts.Arch_x86_corePagingEntry.is_pae ADDR_MASK_32
-  simp only [Bool.false_eq_true, ↓reduceIte, Std.bind_ok]
+  try simp only [Bool.false_eq_true, ↓reduceIte, Std.bind_ok]
   step*
   simp_all [UScalar.bv_and]
 
@@ -1424,7 +1515,7 @@ attribute [local semireducible] Entry32.Insts.Arch_x86_corePagingEntry
   unfold entry32PageNum
   dsimp only [Entry32.Insts.Arch_x86_corePagingEntry]
   unfold Entry32.Insts.Arch_x86_corePagingEntry.is_pae ADDR_MASK_32
-  simp only [Bool.false_eq_true, ↓reduceIte, Std.bind_ok]
+  try simp only [Bool.false_eq_true, ↓reduceIte, Std.bind_ok]
   step as ⟨r, hr⟩
   step as ⟨p, _, hp⟩
   simp [hp, UScalar.bv_and, hr]
@@ -1570,7 +1661,7 @@ attribute [local semireducible] Entry32.Insts.Arch_x86_corePagingEntry
   unfold entry32PageNum
   dsimp only [Entry32.Insts.Arch_x86_corePagingEntry]
   unfold Entry32.Insts.Arch_x86_corePagingEntry.is_pae ADDR_MASK_32
-  simp only [Bool.false_eq_true, ↓reduceIte, Std.bind_ok]
+  try simp only [Bool.false_eq_true, ↓reduceIte, Std.bind_ok]
   step*
   have hmask : (UScalar.ofNatCore (ty := .U64) 4294963200 (by decide)).bv = 0xFFFF_F000#64 := rfl
   simp only [UScalar.bv_not, *]
@@ -1610,16 +1701,11 @@ private theorem write_le_u32_spec (s : Slice Std.U8) (v : Std.U32) (hs : s.lengt
     rcases this with rfl | rfl | rfl | rfl <;>
       simp [Slice.set, Slice.setAtNat, *]
 
-theorem share_and_copy_e32_spec
-    {S : Type _} (sOps : arch_abi.backend.page_supply.PageSupplyOps S)
-    (refcount : S → BitVec 64 → Nat)
-    (hRetain : ∀ (supply : S) (p : Std.U64),
-      sOps.retain supply p ⦃ (_, supply') =>
-        ∀ f, refcount supply' f = refcount supply f + (if f = p.bv then 1 else 0) ⦄)
-    (dst : Slice Entry32) (supply : S) (buf : Array Std.U8 4096#usize)
+private theorem share_and_copy_e32_loop0_spec
+    (dst : Slice Entry32) (buf : Array Std.U8 4096#usize)
     (n : Std.Usize) (hn1024 : n.val ≤ 1024) (hlen : dst.length = n.val) :
-    share_and_copy_from_phys_low_loop Entry32.Insts.Arch_x86_corePagingEntry sOps
-      dst supply 0#usize n 4#usize buf 0#usize ⦃ (dst', supply', buf') =>
+    share_and_copy_from_phys_low_loop0 Entry32.Insts.Arch_x86_corePagingEntry
+      dst 0#usize n 4#usize buf 0#usize ⦃ (dst', buf') =>
       dst'.length = dst.length ∧
       (∀ k, k < n.val →
         dst'.val[k]! = decodeEntry32 buf' k ∧
@@ -1628,13 +1714,12 @@ theorem share_and_copy_e32_spec
           ((decodeEntry32 buf' k).bv &&& 0x2#32) = 0#32 ∧
           (((decodeEntry32 buf' k).bv &&& 0xFFFF_F000#32) >>> 12) =
             (((decodeEntry32 buf k).bv &&& 0xFFFF_F000#32) >>> 12) ∧
-          ((decodeEntry32 buf' k).bv &&& 0x0E05#32) = ((decodeEntry32 buf k).bv &&& 0x0E05#32))) ∧
-      (∀ f, refcount supply' f = refcount supply f + ownedCountPrefix32 (decodePage32 buf) n.val f) ⦄ := by
+          ((decodeEntry32 buf' k).bv &&& 0x0E05#32) = ((decodeEntry32 buf k).bv &&& 0x0E05#32))) ⦄ := by
   have hmax := usize_max_ge_2m
-  unfold share_and_copy_from_phys_low_loop
+  unfold share_and_copy_from_phys_low_loop0
   apply loop.spec_decr_nat
-    (measure := fun ((_, _, _, i) : Slice Entry32 × S × Array Std.U8 4096#usize × Std.Usize) => n.val - i.val)
-    (inv := fun ((d, sup, b, i) : Slice Entry32 × S × Array Std.U8 4096#usize × Std.Usize) =>
+    (measure := fun ((_, _, i) : Slice Entry32 × Array Std.U8 4096#usize × Std.Usize) => n.val - i.val)
+    (inv := fun ((d, b, i) : Slice Entry32 × Array Std.U8 4096#usize × Std.Usize) =>
       i.val ≤ n.val ∧
       d.length = dst.length ∧
       (∀ k, k < n.val → i.val ≤ k → decodeEntry32 b k = decodeEntry32 buf k) ∧
@@ -1645,10 +1730,9 @@ theorem share_and_copy_e32_spec
           ((decodeEntry32 b k).bv &&& 0x2#32) = 0#32 ∧
           (((decodeEntry32 b k).bv &&& 0xFFFF_F000#32) >>> 12) =
             (((decodeEntry32 buf k).bv &&& 0xFFFF_F000#32) >>> 12) ∧
-          ((decodeEntry32 b k).bv &&& 0x0E05#32) = ((decodeEntry32 buf k).bv &&& 0x0E05#32))) ∧
-      (∀ f, refcount sup f = refcount supply f + ownedCountPrefix32 (decodePage32 buf) i.val f))
-  · intro ⟨dst_cur, sup_cur, buf_cur, i⟩ ⟨hile, hdlen, hrem, hdone, href⟩
-    unfold share_and_copy_from_phys_low_loop.body
+          ((decodeEntry32 b k).bv &&& 0x0E05#32) = ((decodeEntry32 buf k).bv &&& 0x0E05#32))))
+  · intro ⟨dst_cur, buf_cur, i⟩ ⟨hile, hdlen, hrem, hdone⟩
+    unfold share_and_copy_from_phys_low_loop0.body
     dsimp only
     by_cases hilt : i < n
     · simp only [hilt, ↓reduceIte]
@@ -1701,10 +1785,6 @@ theorem share_and_copy_e32_spec
           simp only [Bool.false_eq_true, ↓reduceIte, Std.bind_ok, lift, hcast_e2]
           exact write_le_u32_spec sl1 e2 hsl1_len
         step with hwrite_ne_spec as ⟨sl2, hsl2_len, hsl2_elem⟩
-        step as ⟨p2, hp2⟩
-        step with hRetain sup_cur p2 as ⟨bsup, hsup_next⟩
-        rcases bsup with ⟨_, sup_next⟩
-        dsimp only at hsup_next
         step as ⟨idx_dst, hidx_dst⟩
         have hidx_dst_eq : idx_dst = i := by scalar_tac
         rw [hidx_dst_eq]
@@ -1741,17 +1821,11 @@ theorem share_and_copy_e32_spec
           simp only [hb 0 (by omega), hb 1 (by omega), hb 2 (by omega), hb 3 (by omega)]
         have hset_d : d_next.val = dst_cur.val.set i.val e2 := by
           simp [hd_next, Slice.set, Slice.setAtNat]
-        have hp_orig : p2.bv = entry32PageNum (decodeEntry32 buf i.val) := by
-          rw [hp2, ← he_orig]
-          unfold entry32PageNum
-          generalize U32.bv e2 = a at he2_phys ⊢
-          generalize U32.bv e_raw = c at he2_phys ⊢
-          clear * - he2_phys; bv_decide
         have hi_le' : i_next.val ≤ n.val := by clear * - hi_lt hi_next; omega
         have hdecr' : n.val - i_next.val < n.val - i.val := by clear * - hi_lt hi_next; omega
         have hdlen' : d_next.length = dst.length := by
           clear * - hd_next hdlen; simpa [hd_next]
-        refine ⟨hi_le', hdlen', ?_, ?_, ?_, hdecr'⟩
+        refine ⟨hi_le', hdlen', ?_, ?_, hdecr'⟩
         · intro k hk hge
           rw [hbuf_ne k hk (by omega)]
           exact hrem k hk (by omega)
@@ -1768,16 +1842,6 @@ theorem share_and_copy_e32_spec
           · rw [hset_d, hbuf_ne k hk hki, List.getElem!_eq_getElem?_getD,
                 List.getElem?_set_ne (Ne.symm hki), ← List.getElem!_eq_getElem?_getD]
             exact hdone k hk (by omega)
-        · intro f
-          have hlen1024 : (decodePage32 buf).length = 1024 := List.length_ofFn
-          have hlt1024 : i.val < (decodePage32 buf).length := by rw [hlen1024]; omega
-          rw [hi_next, ownedCountPrefix32, if_pos hlt1024, hsup_next, href f,
-              hdec_orig, howns_orig, hp_orig]
-          simp only [Bool.true_and, beq_iff_eq]
-          by_cases hfeq : f = entry32PageNum (decodeEntry32 buf i.val)
-          · subst hfeq; simp only [↓reduceIte]; exact Nat.add_assoc _ _ _
-          · have hsym : ¬(entry32PageNum (decodeEntry32 buf i.val) = f) := Ne.symm hfeq
-            rw [ite_eq_right_iff.mpr (fun h => absurd h hfeq), ite_eq_right_iff.mpr (fun h => absurd h hsym)]; simp only [Nat.add_zero]
       · rw [ite_eq_right_iff.mpr (fun h => absurd h hbownt)]
         simp only [Std.bind_ok]
         have howns_orig : entry32Owns (decodeEntry32 buf i.val) = false := by
@@ -1795,7 +1859,7 @@ theorem share_and_copy_e32_spec
         have hdecr' : n.val - i_next.val < n.val - i.val := by clear * - hi_lt hi_next; omega
         have hdlen' : d_next.length = dst.length := by
           clear * - hd_next hdlen; simpa [hd_next]
-        refine ⟨hi_le', hdlen', ?_, ?_, ?_, hdecr'⟩
+        refine ⟨hi_le', hdlen', ?_, ?_, hdecr'⟩
         · intro k hk hge; exact hrem k hk (by omega)
         · intro k hk hlt
           by_cases hki : k = i.val
@@ -1806,48 +1870,159 @@ theorem share_and_copy_e32_spec
           · rw [hset_d, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hki),
                 ← List.getElem!_eq_getElem?_getD]
             exact hdone k hk (by omega)
-        · intro f
-          have hlen1024 : (decodePage32 buf).length = 1024 := List.length_ofFn
-          have hlt1024 : i.val < (decodePage32 buf).length := by rw [hlen1024]; omega
-          rw [hi_next, ownedCountPrefix32, if_pos hlt1024, hdec_orig, howns_orig, href f]
-          simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte, Nat.add_zero]
     · rw [ite_eq_right_iff.mpr (fun h => absurd h hilt)]
       simp only [WP.spec_ok]
       have hieq : i.val = n.val := by scalar_tac
-      refine ⟨hdlen, ?_, ?_⟩
+      refine ⟨hdlen, ?_⟩
       · intro k hk; exact hdone k hk (by omega)
-      · intro f; simpa [hieq] using href f
   · refine ⟨by scalar_tac, rfl,
             fun k hk _ => rfl,
-            fun k hk hlt => by scalar_tac,
-            fun f => by simp [ownedCountPrefix32]⟩
+            fun k hk hlt => by scalar_tac⟩
+
+/-- The second pass of `share_and_copy_from_phys_low`: once the temp window is
+    released, retain every frame the copied child table owns. -/
+theorem share_and_copy_e32_loop1_spec
+    {H : Type _} (ops : PagingOps H Entry32)
+    (refcount : H → BitVec 64 → Nat)
+    (hRetain : ∀ (hw : H) (p : Std.U64),
+      ops.arch_abibackendpage_supplyFrameRefsInst.retain hw p ⦃ (_, hw') =>
+        ∀ f, refcount hw' f = refcount hw f + (if f = p.bv then 1 else 0) ⦄)
+    (d : Slice Entry32) (hw : H) (n : Std.Usize) (hn : n.val ≤ d.length) :
+    share_and_copy_from_phys_low_loop1 Entry32.Insts.Arch_x86_corePagingEntry ops d hw 0#usize n 0#usize ⦃ hw' =>
+      ∀ f, refcount hw' f = refcount hw f + ownedCountPrefix32 d.val n.val f ⦄ := by
+  have hmax := usize_max_ge_2m
+  unfold share_and_copy_from_phys_low_loop1
+  apply loop.spec_decr_nat
+    (measure := fun ((_, i) : H × Std.Usize) => n.val - i.val)
+    (inv := fun ((h, i) : H × Std.Usize) =>
+      i.val ≤ n.val ∧ ∀ f, refcount h f = refcount hw f + ownedCountPrefix32 d.val i.val f)
+  · intro ⟨h, i⟩ ⟨hile, href⟩
+    unfold share_and_copy_from_phys_low_loop1.body
+    dsimp only
+    by_cases hilt : i < n
+    · simp only [hilt, ↓reduceIte]
+      have hi_lt : i.val < n.val := hilt
+      have hd_lt : i.val < d.val.length := by change i.val < d.length; omega
+      step as ⟨i1, hi1⟩
+      have hi1eq : i1 = i := by scalar_tac
+      rw [hi1eq]
+      step as ⟨e, he⟩
+      have he' : d.val[i.val]! = e := by
+        rw [List.getElem!_eq_getElem?_getD, List.getElem?_eq_getElem hd_lt, Option.getD_some, he]
+      step as ⟨b, hb⟩
+      by_cases hbt : b = true
+      · simp only [hbt, ↓reduceIte]
+        step as ⟨p, hp⟩
+        step with hRetain h p as ⟨r, hr⟩
+        rcases r with ⟨_, h2⟩
+        dsimp only at hr
+        step as ⟨i2, hi2⟩
+        refine ⟨by scalar_tac, fun f => ?_, by scalar_tac⟩
+        have howns : entry32Owns d.val[i.val]! = true := by rw [he', ← hb, hbt]
+        rw [hi2, ownedCountPrefix32, if_pos hd_lt, hr f, href f, howns, he', hp]
+        simp only [Bool.true_and, beq_iff_eq]
+        by_cases hfeq : f = entry32PageNum e
+        · subst hfeq; simp only [↓reduceIte]; exact Nat.add_assoc _ _ _
+        · have hsym : ¬(entry32PageNum e = f) := Ne.symm hfeq
+          rw [ite_eq_right_iff.mpr (fun h => absurd h hfeq), ite_eq_right_iff.mpr (fun h => absurd h hsym)]
+          omega
+      · rw [ite_eq_right_iff.mpr (fun h => absurd h hbt)]
+        simp only [Std.bind_ok]
+        step as ⟨i2, hi2⟩
+        refine ⟨by scalar_tac, fun f => ?_, by scalar_tac⟩
+        have howns : entry32Owns d.val[i.val]! = false := by
+          cases hc : b
+          · rw [he', ← hb, hc]
+          · exact absurd hc hbt
+        rw [hi2, ownedCountPrefix32, if_pos hd_lt, href f, howns]
+        simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte, Nat.add_zero]
+    · rw [ite_eq_right_iff.mpr (fun h => absurd h hilt)]
+      simp only [WP.spec_ok]
+      have hieq : i.val = n.val := by scalar_tac
+      intro f; simpa [hieq] using href f
+  · exact ⟨by scalar_tac, fun f => by simp [ownedCountPrefix32]⟩
+
+private theorem ownedCountPrefix32_congr (xs ys : List Entry32) (n : Nat)
+    (hx : n ≤ xs.length) (hy : n ≤ ys.length)
+    (h : ∀ k, k < n → ∀ f,
+      (if entry32Owns xs[k]! && (entry32PageNum xs[k]! == f) then 1 else 0) =
+      (if entry32Owns ys[k]! && (entry32PageNum ys[k]! == f) then 1 else 0)) :
+    ∀ f, ownedCountPrefix32 xs n f = ownedCountPrefix32 ys n f := by
+  induction n with
+  | zero => intro f; simp [ownedCountPrefix32]
+  | succ m ih =>
+    intro f
+    rw [ownedCountPrefix32, ownedCountPrefix32, ih (by omega) (by omega) (fun k hk => h k (by omega)),
+      if_pos (show m < xs.length by omega), if_pos (show m < ys.length by omega), h m (by omega) f]
+
+/-- Both passes of `share_and_copy_from_phys_low`, in the real function's order
+    (the temp window is released between them, which the caller models). -/
+theorem share_and_copy_e32_spec
+    {H : Type _} (ops : PagingOps H Entry32)
+    (refcount : H → BitVec 64 → Nat)
+    (hRetain : ∀ (hw : H) (p : Std.U64),
+      ops.arch_abibackendpage_supplyFrameRefsInst.retain hw p ⦃ (_, hw') =>
+        ∀ f, refcount hw' f = refcount hw f + (if f = p.bv then 1 else 0) ⦄)
+    (dst : Slice Entry32) (hw : H) (buf : Array Std.U8 4096#usize)
+    (n : Std.Usize) (hn : n.val ≤ 1024) (hlen : dst.length = n.val) :
+    shareAndCopyLoops Entry32.Insts.Arch_x86_corePagingEntry ops dst hw n 4#usize buf ⦃ (dst', hw', buf') =>
+      dst'.length = dst.length ∧
+      (∀ k, k < n.val →
+        dst'.val[k]! = decodeEntry32 buf' k ∧
+        entry32Owns (decodeEntry32 buf' k) = entry32Owns (decodeEntry32 buf k) ∧
+        (entry32Owns (decodeEntry32 buf k) = true →
+          ((decodeEntry32 buf' k).bv &&& 0x2#32) = 0#32 ∧
+          (((decodeEntry32 buf' k).bv &&& 0xFFFF_F000#32) >>> 12) =
+            (((decodeEntry32 buf k).bv &&& 0xFFFF_F000#32) >>> 12) ∧
+          ((decodeEntry32 buf' k).bv &&& 0x0E05#32) = ((decodeEntry32 buf k).bv &&& 0x0E05#32))) ∧
+      (∀ f, refcount hw' f = refcount hw f + ownedCountPrefix32 (decodePage32 buf) n.val f) ⦄ := by
+  unfold shareAndCopyLoops
+  step with share_and_copy_e32_loop0_spec dst buf n hn hlen as ⟨d, b, hdl, hk⟩
+  step with share_and_copy_e32_loop1_spec ops refcount hRetain d hw n (by omega) as ⟨hw', hrc⟩
+  refine ⟨hdl, hk, fun f => ?_⟩
+  rw [hrc f, ownedCountPrefix32_congr d.val (decodePage32 buf) n.val (by change n.val ≤ d.length; omega)
+    (by rw [show (decodePage32 buf).length = 1024 from List.length_ofFn]; omega) ?_ f]
+  intro k hk' g
+  have hdec : (decodePage32 buf)[k]! = decodeEntry32 buf k := by
+    unfold decodePage32
+    rw [List.getElem!_eq_getElem?_getD, List.getElem?_ofFn]
+    have : k < 1024 := by omega
+    simp [this]
+  obtain ⟨hdk, hown, hpg⟩ := hk k hk'
+  rw [hdec, hdk, hown]
+  cases hc : entry32Owns (decodeEntry32 buf k)
+  · simp
+  · obtain ⟨_, hpage, _⟩ := hpg hc
+    have : entry32PageNum (decodeEntry32 b k) = entry32PageNum (decodeEntry32 buf k) := by
+      unfold entry32PageNum
+      generalize U32.bv (decodeEntry32 b k) = x at hpage ⊢
+      generalize U32.bv (decodeEntry32 buf k) = y at hpage ⊢
+      clear * - hpage; bv_decide
+    rw [this]
 
 theorem cow_leaf_e32_spec
     {S H : Type _} (sOps : arch_abi.backend.page_supply.PageSupplyOps S)
     (ops : PagingOps H Entry32)
-    (refOf : S → BitVec 64 → Nat)
+    (refOf : H → BitVec 64 → Nat)
     (allocsOf : S → Nat)
-    (releasesOf : S → BitVec 64 → Nat)
+    (releasesOf : H → BitVec 64 → Nat)
     (hPub : ∀ (hw : H) (slot : Std.Usize) (e : Entry32), ops.publish_kernel_root hw slot e = ok hw)
     (hCopy : ∀ (entries : Slice Entry32) (hw : H) (s d : Std.U64),
-      copy_phys_page_low Entry32.Insts.Arch_x86_corePagingEntry ops entries hw s d ⦃ (entries', _) =>
-        entries' = entries ⦄)
-    (hGetRef : ∀ (supply : S) (p : Std.U64),
-      sOps.references supply p ⦃ r => r.val = refOf supply p.bv ⦄)
+      copy_phys_page_low Entry32.Insts.Arch_x86_corePagingEntry ops entries hw s d ⦃ (entries', hw') =>
+        entries' = entries ∧ ∀ f, releasesOf hw' f = releasesOf hw f ⦄)
+    (hGetRef : ∀ (hw : H) (p : Std.U64),
+      ops.arch_abibackendpage_supplyFrameRefsInst.references hw p ⦃ r => r.val = refOf hw p.bv ⦄)
     (hTake : ∀ (supply : S) (input : arch_abi.page_supply.PageInput),
       sOps.take_page supply input ⦃ (opt, supply', _) =>
         ∃ new_phys, opt = some new_phys ∧
         new_phys.bv < 0x10_0000#64 ∧
-        allocsOf supply' = allocsOf supply + 1 ∧
-        (∀ f, releasesOf supply' f = releasesOf supply f) ⦄)
-    (hRel : ∀ (supply : S) (p : Std.U64),
-      sOps.release_page_link supply p ⦃ (opt, supply') =>
-        opt = none ∧
-        allocsOf supply' = allocsOf supply ∧
-        (∀ f, releasesOf supply' f = releasesOf supply f + (if f = p.bv then 1 else 0)) ⦄)
+        allocsOf supply' = allocsOf supply + 1 ⦄)
+    (hRel : ∀ (hw : H) (p : Std.U64), ∃ hw',
+      ops.arch_abibackendpage_supplyFrameRefsInst.release_unless_unique hw p = ok (false, hw') ∧
+      (∀ f, releasesOf hw' f = releasesOf hw f + (if f = p.bv then 1 else 0)))
     (entries : Slice Entry32) (supply : S) (input : arch_abi.page_supply.PageInput)
     (hw : H) (idx : Std.Usize) (hidx : idx.val < entries.length) :
-    cow_leaf Entry32.Insts.Arch_x86_corePagingEntry sOps ops entries supply input hw idx ⦃ (entries', supply', _, _) =>
+    cow_leaf Entry32.Insts.Arch_x86_corePagingEntry sOps ops entries supply input hw idx ⦃ (entries', supply', _, hw') =>
       let slot := entries.val[idx.val]!
       let slot' := entries'.val[idx.val]!
       let old_phys := entry32PageNum slot
@@ -1855,14 +2030,14 @@ theorem cow_leaf_e32_spec
       (∀ k, k < entries.length → k ≠ idx.val → entries'.val[k]! = entries.val[k]!) ∧
       (slot'.bv &&& 0x2#32) = 0x2#32 ∧
       (slot'.bv &&& 0x0605#32) = (slot.bv &&& 0x0605#32) ∧
-      (refOf supply old_phys = 1 ∧ (slot.bv &&& 0x800#32) = 0#32 →
+      (refOf hw old_phys = 1 ∧ (slot.bv &&& 0x800#32) = 0#32 →
         entry32PageNum slot' = old_phys ∧
         allocsOf supply' = allocsOf supply ∧
-        (∀ f, releasesOf supply' f = releasesOf supply f)) ∧
-      (¬(refOf supply old_phys = 1 ∧ (slot.bv &&& 0x800#32) = 0#32) →
+        (∀ f, releasesOf hw' f = releasesOf hw f)) ∧
+      (¬(refOf hw old_phys = 1 ∧ (slot.bv &&& 0x800#32) = 0#32) →
         (slot'.bv &&& 0x800#32) = 0#32 ∧
         allocsOf supply' = allocsOf supply + 1 ∧
-        (∀ f, releasesOf supply' f = releasesOf supply f +
+        (∀ f, releasesOf hw' f = releasesOf hw f +
           (if entry32Owns slot && (f == old_phys) then 1 else 0))) ⦄ := by
   have hlen_lt : idx.val < entries.val.length := hidx
   have hslot_at : entries.val[idx.val]'hlen_lt = entries.val[idx.val]! := by
@@ -1871,7 +2046,7 @@ theorem cow_leaf_e32_spec
   step as ⟨old, hold⟩
   have hold_eq : old = entries.val[idx.val]! := by rw [hold, hslot_at]
   step as ⟨old_phys, hold_phys⟩
-  step with hGetRef supply old_phys as ⟨r, hr⟩
+  step with hGetRef hw old_phys as ⟨r, hr⟩
   by_cases hr1 : r = 1#u32
   · simp only [hr1, ↓reduceIte]
     step as ⟨bfor, hbfor⟩
@@ -1880,13 +2055,13 @@ theorem cow_leaf_e32_spec
       have hfor : (old.bv &&& 0x800#32) ≠ 0#32 := by
         have : ((old.bv &&& 0x800#32) != 0#32) = true := by rw [← hbfor, hfort]
         simpa [bne_iff_ne] using this
-      step with hTake supply input as ⟨opt, s1, in1, new_phys, hopt, hphys, halloc1, hrel1⟩
+      step with hTake supply input as ⟨opt, s1, in1, new_phys, hopt, hphys, halloc1⟩
       subst hopt
       simp only [core.option.Option.expect, ofOption, Std.bind_ok]
-      step with hCopy entries hw old_phys new_phys as ⟨e1, hw1, he1⟩
+      step with hCopy entries hw old_phys new_phys as ⟨e1, hw1, he1, hrel1⟩
       rw [he1]
       step as ⟨slot1, hs1_phys, hs1_rw, hs1_nf, hs1_pres⟩
-      step with write_entry_e32_spec ops hPub entries hw1 idx slot1 hidx as ⟨_, e2, hw2, _, he2, _⟩
+      step with write_entry_e32_spec ops hPub entries hw1 idx slot1 hidx as ⟨_, e2, hw2, _, he2, hhw2⟩
       have he2_len : e2.length = entries.length := by rw [he2]; simp [Slice.set, Slice.setAtNat]
       have he2_self : e2.val[idx.val]! = slot1 := by
         rw [he2]; simp [Slice.set, Slice.setAtNat, List.getElem!_eq_getElem?_getD, List.getElem?_set_self hlen_lt]
@@ -1896,21 +2071,17 @@ theorem cow_leaf_e32_spec
       step as ⟨bowns, hbowns⟩
       by_cases hownst : bowns = true
       · rw [ite_eq_left_iff.mpr (fun h => absurd hownst h)]
-        unfold release_page_low
-        step with hRel s1 old_phys as ⟨os2, hopt2, halloc2, hrel2⟩
-        rcases os2 with ⟨opt2, s2⟩
-        dsimp only at hopt2 halloc2 hrel2
-        subst hopt2
-        change (do let (entries3, supply2, hw3) ← ok (e2, s2, hw2); ok (entries3, supply2, in1, hw3)) ⦃ _ => _ ⦄
+        obtain ⟨hw3, hcall, hrel2⟩ := hRel hw2 old_phys
+        rw [release_page_low_false _ _ _ _ _ _ _ _ hcall]
         rw [Std.bind_ok]
-        change ok (e2, s2, in1, hw2) ⦃ _ => _ ⦄
+        change ok (e2, s1, in1, hw3) ⦃ _ => _ ⦄
         rw [WP.spec_ok]
         refine ⟨he2_len, he2_ne, ?_⟩
         rw [he2_self, ← hold_eq]
         refine ⟨hs1_rw, hs1_pres, fun _ hz => absurd hz hfor, fun _ => ?_⟩
-        refine ⟨hs1_nf, by omega, fun f => ?_⟩
+        refine ⟨hs1_nf, halloc1, fun f => ?_⟩
         have hb1 : entry32Owns old = true := by rw [← hbowns, hownst]
-        rw [hrel2, hrel1, hb1, hold_phys]
+        rw [hrel2, hhw2, hrel1, hb1, hold_phys]
         simp only [Bool.true_and, beq_iff_eq]
       · rw [ite_eq_right_iff.mpr (fun h => absurd h hownst)]
         simp only [WP.spec_ok]
@@ -1922,7 +2093,7 @@ theorem cow_leaf_e32_spec
           cases h : bowns
           · rw [← hbowns, h]
           · exact absurd h hownst
-        rw [hrel1, hb1]; simp
+        rw [hhw2, hrel1, hb1]; simp
     · rw [ite_eq_right_iff.mpr (fun h => absurd h hfort)]
       have hnotfor : (old.bv &&& 0x800#32) = 0#32 := by
         have : ((old.bv &&& 0x800#32) != 0#32) = false := by
@@ -1930,10 +2101,10 @@ theorem cow_leaf_e32_spec
           · rw [← hbfor, h]
           · exact absurd h hfort
         simpa [bne_iff_ne] using this
-      have href1 : refOf supply (entry32PageNum old) = 1 := by
+      have href1 : refOf hw (entry32PageNum old) = 1 := by
         rw [← hold_phys, ← hr, hr1]; rfl
       step as ⟨slot1, hs1_rw, hs1_phys, hs1_flags⟩
-      step with write_entry_e32_spec ops hPub entries hw idx slot1 hidx as ⟨_, e1, hw1, _, he1, _⟩
+      step with write_entry_e32_spec ops hPub entries hw idx slot1 hidx as ⟨_, e1, hw1, _, he1, hhw1⟩
       have he1_len : e1.length = entries.length := by rw [he1]; simp [Slice.set, Slice.setAtNat]
       have he1_self : e1.val[idx.val]! = slot1 := by
         rw [he1]; simp [Slice.set, Slice.setAtNat, List.getElem!_eq_getElem?_getD, List.getElem?_set_self hlen_lt]
@@ -1950,18 +2121,18 @@ theorem cow_leaf_e32_spec
         generalize U32.bv old = c at hs1_phys ⊢
         clear * - hs1_phys; bv_decide
       rw [he1_self, ← hold_eq]
-      exact ⟨he1_len, he1_ne, hs1_rw, hpres, fun _ _ => ⟨hpn, fun _ => trivial⟩,
+      exact ⟨he1_len, he1_ne, hs1_rw, hpres, fun _ _ => ⟨hpn, fun _ => by simp [hhw1]⟩,
              fun hneg => absurd ⟨href1, hnotfor⟩ hneg⟩
   · rw [ite_eq_right_iff.mpr (fun h => absurd h hr1)]
-    have hne1 : refOf supply (entry32PageNum old) ≠ 1 := by
+    have hne1 : refOf hw (entry32PageNum old) ≠ 1 := by
       rw [← hold_phys, ← hr]; scalar_tac
-    step with hTake supply input as ⟨opt, s1, in1, new_phys, hopt, hphys, halloc1, hrel1⟩
+    step with hTake supply input as ⟨opt, s1, in1, new_phys, hopt, hphys, halloc1⟩
     subst hopt
     simp only [core.option.Option.expect, ofOption, Std.bind_ok]
-    step with hCopy entries hw old_phys new_phys as ⟨e1, hw1, he1⟩
+    step with hCopy entries hw old_phys new_phys as ⟨e1, hw1, he1, hrel1⟩
     rw [he1]
     step as ⟨slot1, hs1_phys, hs1_rw, hs1_nf, hs1_pres⟩
-    step with write_entry_e32_spec ops hPub entries hw1 idx slot1 hidx as ⟨_, e2, hw2, _, he2, _⟩
+    step with write_entry_e32_spec ops hPub entries hw1 idx slot1 hidx as ⟨_, e2, hw2, _, he2, hhw2⟩
     have he2_len : e2.length = entries.length := by rw [he2]; simp [Slice.set, Slice.setAtNat]
     have he2_self : e2.val[idx.val]! = slot1 := by
       rw [he2]; simp [Slice.set, Slice.setAtNat, List.getElem!_eq_getElem?_getD, List.getElem?_set_self hlen_lt]
@@ -1971,21 +2142,17 @@ theorem cow_leaf_e32_spec
     step as ⟨bowns, hbowns⟩
     by_cases hownst : bowns = true
     · rw [ite_eq_left_iff.mpr (fun h => absurd hownst h)]
-      unfold release_page_low
-      step with hRel s1 old_phys as ⟨os2, hopt2, halloc2, hrel2⟩
-      rcases os2 with ⟨opt2, s2⟩
-      dsimp only at hopt2 halloc2 hrel2
-      subst hopt2
-      change (do let (entries3, supply2, hw3) ← ok (e2, s2, hw2); ok (entries3, supply2, in1, hw3)) ⦃ _ => _ ⦄
+      obtain ⟨hw3, hcall, hrel2⟩ := hRel hw2 old_phys
+      rw [release_page_low_false _ _ _ _ _ _ _ _ hcall]
       rw [Std.bind_ok]
-      change ok (e2, s2, in1, hw2) ⦃ _ => _ ⦄
+      change ok (e2, s1, in1, hw3) ⦃ _ => _ ⦄
       rw [WP.spec_ok]
       refine ⟨he2_len, he2_ne, ?_⟩
       rw [he2_self, ← hold_eq]
       refine ⟨hs1_rw, hs1_pres, fun h1 _ => absurd h1 hne1, fun _ => ?_⟩
-      refine ⟨hs1_nf, by omega, fun f => ?_⟩
+      refine ⟨hs1_nf, halloc1, fun f => ?_⟩
       have hb : entry32Owns old = true := by rw [← hbowns, hownst]
-      rw [hrel2, hrel1, hb, hold_phys]
+      rw [hrel2, hhw2, hrel1, hb, hold_phys]
       simp only [Bool.true_and, beq_iff_eq]
     · rw [ite_eq_right_iff.mpr (fun h => absurd h hownst)]
       simp only [WP.spec_ok]
@@ -1997,39 +2164,38 @@ theorem cow_leaf_e32_spec
         cases h : bowns
         · rw [← hbowns, h]
         · exact absurd h hownst
-      rw [hrel1, hb]; simp
+      rw [hhw2, hrel1, hb]; simp
 
 theorem free_leaf_table_e32_spec
     {S H : Type _} (sOps : arch_abi.backend.page_supply.PageSupplyOps S)
     (ops : PagingOps H Entry32)
-    (releasesOf : S → BitVec 64 → Nat)
+    (releasesOf : H → BitVec 64 → Nat)
     (hPub : ∀ (hw : H) (slot : Std.Usize) (e : Entry32), ops.publish_kernel_root hw slot e = ok hw)
-    (hRel : ∀ (supply : S) (p : Std.U64),
-      sOps.release_page_link supply p ⦃ (opt, supply') =>
-        opt = none ∧
-        ∀ f, releasesOf supply' f = releasesOf supply f + (if f = p.bv then 1 else 0) ⦄)
+    (hRel : ∀ (hw : H) (p : Std.U64), ∃ hw',
+      ops.arch_abibackendpage_supplyFrameRefsInst.release_unless_unique hw p = ok (false, hw') ∧
+      (∀ f, releasesOf hw' f = releasesOf hw f + (if f = p.bv then 1 else 0)))
     (table : Slice Entry32) (supply : S) (hw : H) :
     free_leaf_table Entry32.Insts.Arch_x86_corePagingEntry sOps ops table supply hw 0#usize table.len ⦃ (table', supply', hw') =>
       table'.length = table.length ∧
-      hw' = hw ∧
+      supply' = supply ∧
       (∀ k, k < table.length →
         entry32Owns table'.val[k]! = false ∧
         (((table.val[k]!.bv &&& 0x1#32) ≠ 0#32 ∨ (table.val[k]!.bv &&& 0x400#32) ≠ 0#32) →
           table'.val[k]! = 0#u32)) ∧
-      (∀ f, releasesOf supply' f = releasesOf supply f + ownedCountPrefix32 table.val table.length f) ⦄ := by
+      (∀ f, releasesOf hw' f = releasesOf hw f + ownedCountPrefix32 table.val table.length f) ⦄ := by
   unfold free_leaf_table free_leaf_table_loop
   apply loop.spec_decr_nat
     (measure := fun ((_, _, _, j) : Slice Entry32 × S × H × Std.Usize) => table.length - j.val)
     (inv := fun ((t, s, h, j) : Slice Entry32 × S × H × Std.Usize) =>
       j.val ≤ table.length ∧
       t.length = table.length ∧
-      h = hw ∧
+      s = supply ∧
       (∀ k, k < table.length → j.val ≤ k → t.val[k]! = table.val[k]!) ∧
       (∀ k, k < table.length → k < j.val →
         entry32Owns t.val[k]! = false ∧
         (((table.val[k]!.bv &&& 0x1#32) ≠ 0#32 ∨ (table.val[k]!.bv &&& 0x400#32) ≠ 0#32) →
           t.val[k]! = 0#u32)) ∧
-      (∀ f, releasesOf s f = releasesOf supply f + ownedCountPrefix32 table.val j.val f))
+      (∀ f, releasesOf h f = releasesOf hw f + ownedCountPrefix32 table.val j.val f))
   · intro ⟨t_cur, s_cur, hw_cur, j⟩ ⟨hjle, htlen, hheq, hrem, hdone, hrel⟩
     subst hheq
     unfold free_leaf_table_loop.body
@@ -2063,11 +2229,9 @@ theorem free_leaf_table_e32_spec
         by_cases hb1t : b1 = true
         · rw [ite_eq_left_iff.mpr (fun h => absurd hb1t h)]
           step as ⟨i1, hi1⟩
-          unfold release_page_low
-          step with hRel s_cur i1 as ⟨os_next, hopt, hs_next⟩
-          rcases os_next with ⟨opt, s_next⟩
-          dsimp only at hopt hs_next
-          subst hopt
+          obtain ⟨hw_next, hcall, hs_next⟩ := hRel hw1 i1
+          rw [release_page_low_false _ _ _ _ _ _ _ _ hcall]
+          try simp only [Std.bind_ok]
           step as ⟨j1, hj1⟩
           have howns_orig : entry32Owns table.val[j.val]! = true := by rw [← he_orig, ← hb1, hb1t]
           have hp_orig : i1.bv = entry32PageNum table.val[j.val]! := by rw [hi1, he_orig]
@@ -2127,11 +2291,9 @@ theorem free_leaf_table_e32_spec
           by_cases hb2t : b2 = true
           · rw [ite_eq_left_iff.mpr (fun h => absurd hb2t h)]
             step as ⟨i1, hi1⟩
-            unfold release_page_low
-            step with hRel s_cur i1 as ⟨os_next, hopt, hs_next⟩
-            rcases os_next with ⟨opt, s_next⟩
-            dsimp only at hopt hs_next
-            subst hopt
+            obtain ⟨hw_next, hcall, hs_next⟩ := hRel hw1 i1
+            rw [release_page_low_false _ _ _ _ _ _ _ _ hcall]
+            try simp only [Std.bind_ok]
             step as ⟨j1, hj1⟩
             have howns_orig : entry32Owns table.val[j.val]! = true := by rw [← he_orig, ← hb2, hb2t]
             have hp_orig : i1.bv = entry32PageNum table.val[j.val]! := by rw [hi1, he_orig]

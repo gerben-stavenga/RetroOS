@@ -20,11 +20,19 @@ def config : Config where
   scanModules := [`ArchAbi.MappingProofs]
   headlines := []
   witnesses := [``ArchAbi.MappingProofs.mapping_contracts_satisfiable]
-  deniedInHypotheses :=
-    [``ArchAbi.Invariant.ValidState,
-     ``ArchAbi.MappingProofs.EditConformsBody,
-     ``ArchAbi.MappingProofs.RearrangeConformsBody]
 
 run_meta runAudit config
+
+-- A tautology with a proof argument still cannot be a headline, even
+-- when the premise name has never appeared in any audit configuration.
+private def NewPremise (n : Nat) : Prop := n = 0
+private theorem conditionalExample (n : Nat) (h : NewPremise n) : n = 0 := h
+
+run_meta do
+  let rejected ← try
+    checkHeadline ``conditionalExample
+    pure false
+  catch _ => pure true
+  unless rejected do throwError "The headline audit accepted a proof premise"
 
 end ArchAbi.Audit

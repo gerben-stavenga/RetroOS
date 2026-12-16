@@ -29,6 +29,13 @@ impl<E, const N: usize> PageTable<E, N> {
     pub(crate) const fn new(raw: RawPage) -> Self {
         Self(raw, core::marker::PhantomData)
     }
+
+    /// The whole table as an array of plain entries of the same width, for
+    /// the extracted builders in `arch_x86_core::boot_paging`.
+    pub(crate) fn slots_mut<T: Entry>(&mut self) -> &mut [T; N] {
+        assert!(core::mem::size_of::<T>() * N == core::mem::size_of::<RawPage>());
+        unsafe { &mut *self.0.0.as_mut_ptr().cast::<[T; N]>() }
+    }
 }
 impl<E, const N: usize> Index<usize> for PageTable<E, N> {
     type Output = E;

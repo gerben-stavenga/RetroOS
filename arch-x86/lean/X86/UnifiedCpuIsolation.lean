@@ -141,7 +141,7 @@ private theorem walkLegacy_eq_of_mem_eq (m1 m2 : PhysMem) (cr3 : BitVec 64)
       m1.read32 (frame32 pde) ((va32 >>> 12) &&& 0x3FF#32).toNat =
       m2.read32 (frame32 pde) ((va32 >>> 12) &&& 0x3FF#32).toNat) :
     walkLegacy m1 cr3 va32 acc = walkLegacy m2 cr3 va32 acc := by
-  unfold walkLegacy; dsimp only
+  repeat rw [walkLegacy_eq]; dsimp only
   rw [h1]
   by_cases hpde : checkPerm32 (m2.read32 cr3 (va32 >>> 22).toNat) acc = true
   · simp only [hpde, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
@@ -165,7 +165,7 @@ private theorem walkLong4_eq_of_mem_eq (m1 m2 : PhysMem) (cr3 : BitVec 64)
       m1.read64 (frame64 e2) ((va >>> 12) &&& 0x1FF#64).toNat =
       m2.read64 (frame64 e2) ((va >>> 12) &&& 0x1FF#64).toNat) :
     walkLong4 m1 cr3 va acc = walkLong4 m2 cr3 va acc := by
-  unfold walkLong4; dsimp only
+  repeat rw [walkLong4_eq]; dsimp only
   rw [h0]
   by_cases hc0 : checkPerm64 (m2.read64 cr3 ((va >>> 39) &&& 0x1FF#64).toNat) acc = true
   · simp only [hc0, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
@@ -193,7 +193,7 @@ private theorem walkPae_eq_of_mem_eq (m1 m2 : PhysMem) (paePdpt : Fin 4 → BitV
       m1.read64 (frame64 pde) ((va32 >>> 12) &&& 0x1FF#32).toNat =
       m2.read64 (frame64 pde) ((va32 >>> 12) &&& 0x1FF#32).toNat) :
     walkPae m1 paePdpt va32 acc = walkPae m2 paePdpt va32 acc := by
-  unfold walkPae
+  repeat rw [walkPae_eq]
   have hlt : (va32 >>> 30).toNat < 4 := by
     have : va32 >>> 30 < 4#32 := by clear * - va32; bv_decide
     simpa [BitVec.lt_def] using this
@@ -972,6 +972,24 @@ private theorem mkKernelIdtGate_fields (sel : BitVec 16) (off : BitVec 32) :
     rw [h]; simp
   · unfold gateOffset32 mkKernelIdtGate; bv_decide
 
+/-- GDT of the non-vacuity witness below. -/
+def ring3WitnessGdt : List (BitVec 64) :=
+  [0#64, 0x00CF9A000000FFFF#64, 0x00AF9A000000FFFF#64] ++ List.replicate 17 0#64
+
+/-- Memory of the non-vacuity witness below: a 4-level tree `0x10 → 0x11 →
+    0x12 → 0x13` mapping user page `0x1000` to frame `0x2`, the self-map in
+    root slot 3, and the GDT (`0x20`) and IDT (`0x21`). -/
+def ring3WitnessMem : UnifiedMem := fun frame idx =>
+    if frame = 0x10#64 ∧ idx = 0 then 0x11007#64
+    else if frame = 0x11#64 ∧ idx = 0 then 0x12007#64
+    -- the self-map: root slot 3 points back at the root, kernel-only
+    else if frame = 0x11#64 ∧ idx = 3 then 0x11001#64
+    else if frame = 0x12#64 ∧ idx = 0 then 0x13007#64
+    else if frame = 0x13#64 ∧ idx = 1 then 0x02007#64
+    else if frame = 0x20#64 then ring3WitnessGdt.getD idx 0#64
+    else if frame = 0x21#64 then mkKernelIdtGate 0x08#16 (0x100000#32 + BitVec.ofNat 32 (idx * 8))
+    else 0#64
+
 /-- **Unconditional Non-Vacuity Witness for `UnifiedRing3Inv` + Live Single-Memory Write**:
     Constructs a concrete 4-level x86-64 `UnifiedCpuState` where:
       - Page tables (`0x10`, `0x11`, `0x12`, `0x13`),
@@ -997,17 +1015,10 @@ theorem unifiedRing3Inv_inhabited :
       cpu'.mem 0x20#64 1 = cpu.mem 0x20#64 1 ∧
       cpu'.mem 0x21#64 14 = cpu.mem 0x21#64 14 ∧
       cpu'.mem 0x3#64 0 = cpu.mem 0x3#64 0 ∧
-      (∃ sel off, unifiedStep cpu (.memWrite 0x2000#64 0 0xBAD#64) = .trapRing0 14 sel off) := by
-  let gdt0 : List (BitVec 64) :=
-    [0#64, 0x00CF9A000000FFFF#64, 0x00AF9A000000FFFF#64] ++ List.replicate 17 0#64
-  let mem0 : UnifiedMem := fun frame idx =>
-    if frame = 0x10#64 ∧ idx = 0 then 0x11007#64
-    else if frame = 0x11#64 ∧ idx = 0 then 0x12007#64
-    else if frame = 0x12#64 ∧ idx = 0 then 0x13007#64
-    else if frame = 0x13#64 ∧ idx = 1 then 0x02007#64
-    else if frame = 0x20#64 then gdt0.getD idx 0#64
-    else if frame = 0x21#64 then mkKernelIdtGate 0x08#16 (0x100000#32 + BitVec.ofNat 32 (idx * 8))
-    else 0#64
+      (∃ sel off, unifiedStep cpu (.memWrite 0x2000#64 0 0xBAD#64) = .trapRing0 14 sel off) ∧
+      cpu.mem = ring3WitnessMem ∧ cpu.cr3 = 0x10#64 ∧ cpu.pagingMode = .long64 := by
+  let gdt0 : List (BitVec 64) := ring3WitnessGdt
+  let mem0 : UnifiedMem := ring3WitnessMem
   let cpu0 : UnifiedCpuState := {
     cpl := 3, rflags := 0x202#64, cs := 0x1B#16, ds := 0x23#16,
     gdtrFrame := 0x20#64, gdtrLen := 20,
@@ -1022,7 +1033,7 @@ theorem unifiedRing3Inv_inhabited :
   have hidt_get : ∀ v, v < 256 →
       cpu0.idt[v]? = some (mkKernelIdtGate 0x08#16 (0x100000#32 + BitVec.ofNat 32 (v * 8))) := by
     intro v hv
-    simp only [UnifiedCpuState.idt, readTable, cpu0, List.getElem?_ofFn, hv, ↓reduceDIte, mem0]
+    simp only [UnifiedCpuState.idt, readTable, cpu0, List.getElem?_ofFn, hv, ↓reduceDIte, mem0, ring3WitnessMem]
     simp [show (0x21#64 : BitVec 64) ≠ 0x10#64 by decide,
           show (0x21#64 : BitVec 64) ≠ 0x11#64 by decide,
           show (0x21#64 : BitVec 64) ≠ 0x12#64 by decide,
@@ -1066,7 +1077,7 @@ theorem unifiedRing3Inv_inhabited :
     have hne12_21 : (0x12#64 : BitVec 64) ≠ 0x21#64 := by decide
     have hne13_20 : (0x13#64 : BitVec 64) ≠ 0x20#64 := by decide
     have hne13_21 : (0x13#64 : BitVec 64) ≠ 0x21#64 := by decide
-    simp only [hwWalk, walkLong4, toPhysMem, cpu0, mem0]
+    simp only [hwWalk, walkLong4_eq, toPhysMem, cpu0, mem0, ring3WitnessMem]
     by_cases h0 : ((va >>> 39) &&& 0x1FF#64).toNat = 0
     · by_cases h1 : ((va >>> 30) &&& 0x1FF#64).toNat = 0
       · by_cases h2 : ((va >>> 21) &&& 0x1FF#64).toNat = 0
@@ -1082,51 +1093,59 @@ theorem unifiedRing3Inv_inhabited :
             hf1, hf2, hp0, hp1, hp2, Bool.not_true, Bool.not_false,
             Bool.false_eq_true, Option.map_none,
             hne11_10, hne12_10, hne12_11, hne12_13, hne12_20, hne12_21]
-      · simp only [h0, h1, and_self, and_false, false_and, ↓reduceIte,
-          hf1, hp0, hp1, Bool.not_true, Bool.not_false,
-          Bool.false_eq_true, Option.map_none,
-          hne11_10, hne11_12, hne11_13, hne11_20, hne11_21]
+      · have hp5 : checkPerm64 0x11001#64 { user := true, write := true, exec := false, nx := false } = false := by decide
+        by_cases h1' : ((va >>> 30) &&& 0x1FF#64).toNat = 3
+        · have h30 : ((3 : Nat) = 0) = False := by decide
+          simp only [h0, h1, h1', h30, true_and, and_self, and_false, false_and, ↓reduceIte,
+            hf1, hp1, hp5, Bool.not_true, Bool.not_false,
+            Bool.false_eq_true, Option.map_none,
+            hne11_10, hne11_12, hne11_13, hne11_20, hne11_21]
+        · simp only [h0, h1, h1', and_self, and_false, false_and, ↓reduceIte,
+            hf1, hp0, hp1, Bool.not_true, Bool.not_false,
+            Bool.false_eq_true, Option.map_none,
+            hne11_10, hne11_12, hne11_13, hne11_20, hne11_21]
     · simp only [h0, and_false, false_and, ↓reduceIte, hp0, Bool.not_false,
         Option.map_none, hne10_11, hne10_12, hne10_13, hne10_20, hne10_21]
+  have n10 : ∀ x : BitVec 64, x ∈ [0x11#64, 0x12#64, 0x13#64, 0x20#64, 0x21#64] → (0x10#64 : BitVec 64) ≠ x := by
+    intro x hx; simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
+    rcases hx with rfl | rfl | rfl | rfl | rfl <;> decide
+  have n11 : ∀ x : BitVec 64, x ∈ [0x10#64, 0x12#64, 0x13#64, 0x20#64, 0x21#64] → (0x11#64 : BitVec 64) ≠ x := by
+    intro x hx; simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
+    rcases hx with rfl | rfl | rfl | rfl | rfl <;> decide
+  have n12 : ∀ x : BitVec 64, x ∈ [0x10#64, 0x11#64, 0x13#64, 0x20#64, 0x21#64] → (0x12#64 : BitVec 64) ≠ x := by
+    intro x hx; simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
+    rcases hx with rfl | rfl | rfl | rfl | rfl <;> decide
+  -- Where the present entries of each table point.
+  have e10 : ∀ i, (mem0 0x10#64 i &&& 1#64) ≠ 0#64 → frame64 (mem0 0x10#64 i) = 0x11#64 := by
+    intro i h
+    by_cases hi : i = 0
+    · subst hi; decide
+    · simp [mem0, ring3WitnessMem, hi, n10] at h
+  have e11 : ∀ i, (mem0 0x11#64 i &&& 1#64) ≠ 0#64 →
+      frame64 (mem0 0x11#64 i) = 0x12#64 ∨ frame64 (mem0 0x11#64 i) = 0x11#64 := by
+    intro i h
+    by_cases hi : i = 0
+    · subst hi; left; decide
+    · by_cases hi3 : i = 3
+      · subst hi3; right; decide
+      · simp [mem0, ring3WitnessMem, hi, hi3, n11] at h
+  have e12 : ∀ i, (mem0 0x12#64 i &&& 1#64) ≠ 0#64 → frame64 (mem0 0x12#64 i) = 0x13#64 := by
+    intro i h
+    by_cases hi : i = 0
+    · subst hi; decide
+    · simp [mem0, ring3WitnessMem, hi, n12] at h
   have hpt_not_2 : ¬ isPtFrame cpu0.mem cpu0.pagingMode cpu0.cr3 cpu0.paePdpt 0x2#64 := by
-    simp only [isPtFrame, cpu0, mem0]
-    rintro (h | ⟨i0, hp0', hf⟩ | ⟨i0, i1, hp0', hp1', hf⟩ | ⟨i0, i1, i2, hp0', hp1', hp2', hf⟩)
+    show ¬ isPtFrame mem0 .long64 0x10#64 _ 0x2#64
+    simp only [isPtFrame]
+    rintro (h | ⟨i0, p0, hf⟩ | ⟨i0, i1, p0, p1, hf⟩ | ⟨i0, i1, i2, p0, p1, p2, hf⟩)
     · revert h; decide
-    · by_cases hi0 : i0 = 0
-      · subst hi0; simp [hf1] at hf
-      · simp [hi0] at hp0'
-    · by_cases hi0 : i0 = 0
-      · subst hi0
-        simp only [and_self, ↓reduceIte, hf1] at hp1' hf
-        by_cases hi1 : i1 = 0
-        · subst hi1; simp [show (0x11#64 : BitVec 64) ≠ 0x10#64 by decide, hf2] at hf
-        · simp [show (0x11#64 : BitVec 64) ≠ 0x10#64 by decide,
-                show (0x11#64 : BitVec 64) ≠ 0x12#64 by decide,
-                show (0x11#64 : BitVec 64) ≠ 0x13#64 by decide,
-                show (0x11#64 : BitVec 64) ≠ 0x20#64 by decide,
-                show (0x11#64 : BitVec 64) ≠ 0x21#64 by decide, hi1] at hp1'
-      · simp [hi0] at hp0'
-    · by_cases hi0 : i0 = 0
-      · subst hi0
-        simp only [and_self, ↓reduceIte, hf1] at hp1' hp2' hf
-        by_cases hi1 : i1 = 0
-        · subst hi1
-          simp only [show (0x11#64 : BitVec 64) ≠ 0x10#64 by decide, false_and, and_self, ↓reduceIte, hf2] at hp2' hf
-          by_cases hi2 : i2 = 0
-          · subst hi2
-            simp [show (0x12#64 : BitVec 64) ≠ 0x10#64 by decide,
-                  show (0x12#64 : BitVec 64) ≠ 0x11#64 by decide, hf3] at hf
-          · simp [show (0x12#64 : BitVec 64) ≠ 0x10#64 by decide,
-                  show (0x12#64 : BitVec 64) ≠ 0x11#64 by decide,
-                  show (0x12#64 : BitVec 64) ≠ 0x13#64 by decide,
-                  show (0x12#64 : BitVec 64) ≠ 0x20#64 by decide,
-                  show (0x12#64 : BitVec 64) ≠ 0x21#64 by decide, hi2] at hp2'
-        · simp [show (0x11#64 : BitVec 64) ≠ 0x10#64 by decide,
-                show (0x11#64 : BitVec 64) ≠ 0x12#64 by decide,
-                show (0x11#64 : BitVec 64) ≠ 0x13#64 by decide,
-                show (0x11#64 : BitVec 64) ≠ 0x20#64 by decide,
-                show (0x11#64 : BitVec 64) ≠ 0x21#64 by decide, hi1] at hp1'
-      · simp [hi0] at hp0'
+    · rw [e10 i0 p0] at hf; revert hf; decide
+    · rw [e10 i0 p0] at p1 hf
+      rcases e11 i1 p1 with h | h <;> rw [h] at hf <;> revert hf <;> decide
+    · rw [e10 i0 p0] at p1 p2 hf
+      rcases e11 i1 p1 with h | h <;> rw [h] at p2 hf
+      · rw [e12 i2 p2] at hf; revert hf; decide
+      · rcases e11 i2 p2 with h' | h' <;> rw [h'] at hf <;> revert hf <;> decide
   have hinv0 : UnifiedRing3Inv cpu0 (fun f => f = 0x3#64) 0x100000#32 0x08#16 0x1B#16 := {
     cpl_eq_3 := rfl
     guest_cs := .inr (by simp [cpu0])
@@ -1138,11 +1157,11 @@ theorem unifiedRing3Inv_inhabited :
         len_eq := by decide
         no_call_gate := by
           intro d hd
-          simp only [gdt0, List.mem_append, List.mem_cons, List.not_mem_nil, or_false,
+          simp only [gdt0, ring3WitnessGdt, List.mem_append, List.mem_cons, List.not_mem_nil, or_false,
             List.mem_replicate] at hd
           rcases hd with (rfl | rfl | rfl) | ⟨_, rfl⟩ <;> (unfold NoRing3CallGate; decide)
-        kernel_cs_code := by intro d hd; simp only [gdt0] at hd; injection hd with h; subst h; decide
-        kernel_cs64_code := by intro d hd; simp only [gdt0] at hd; injection hd with h; subst h; decide
+        kernel_cs_code := by intro d hd; simp only [gdt0, ring3WitnessGdt] at hd; injection hd with h; subst h; decide
+        kernel_cs64_code := by intro d hd; simp only [gdt0, ring3WitnessGdt] at hd; injection hd with h; subst h; decide
       }
     ldt_safe := by rw [hldt_eq]; intro d hd; simp at hd
     kernel_cs_sel := Or.inl rfl
@@ -1200,6 +1219,6 @@ theorem unifiedRing3Inv_inhabited :
     hsafe1.2.2.2.1 0x20#64 1 (Or.inl rfl),
     hsafe1.2.2.2.1 0x21#64 14 (Or.inr (Or.inr rfl)),
     hsafe1.2.1 0x3#64 0 rfl,
-    hstep2⟩
+    hstep2, rfl, rfl, rfl⟩
 
 end X86.UnifiedCpuIsolation

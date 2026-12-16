@@ -143,6 +143,18 @@ impl crate::hardware::PageHardware for X86<'_> {
     }
 }
 
+impl arch_abi::backend::FrameRefs for X86<'_> {
+    fn references(&self, frame: u64) -> u32 {
+        super::memory::frame_refs().references(frame)
+    }
+    fn retain(&mut self, frame: u64) -> bool {
+        super::memory::frame_refs().retain(frame)
+    }
+    fn release_unless_unique(&mut self, frame: u64) -> bool {
+        super::memory::frame_refs().release_unless_unique(frame)
+    }
+}
+
 impl arch_abi::backend::SupplyMemOps for X86<'_> {
     fn read_link(&mut self, page: u64) -> u64 {
         let is_pae = unsafe { (*crate::glue::core_ptr()).paging.is_pae() };

@@ -442,8 +442,9 @@ pub(crate) fn write_fault_context<H: PageHardware, E: Entry>(
         let Ok(page) = UserPage::new(address & !4095) else {
             return false;
         };
-        let _guard = hw.lock();
-        if let Ok((PageEntry::Writable(_), _)) = crate::mapping::read_run(hw, state, entries, page, 1) {
+        // Same check as every other direct user access: the store goes through
+        // the live hardware entry, so that entry must be present, USER and writable.
+        if direct_page(entries, page, true) {
             hw.copy_from(UserAccess(address as usize), bytes);
             return true;
         }
@@ -536,7 +537,7 @@ fn make_low_writable<H: PageHardware, E: Entry>(
         let needs_copy = if cur.is_foreign_entry() {
             true
         } else {
-            state.supply.ownership.references(cur.page()) != 1
+            hw.references(cur.page()) != 1
         };
         if needs_copy && !state.supply.page_available(&state.input) {
             return false;
@@ -610,6 +611,11 @@ pub(crate) fn resolve_user_page_in<H: PageHardware, E: Entry>(
     paging::flush_tlb_for(hw, &mut state.paging, entries);
     if !writable {
         return Err(MappingError::NeedPages);
+    }
+    // The caller stores through `page` directly, so hand it out only once the
+    // live entry passes the same USER/writable check as the lock-free path.
+    if !direct_page(entries, page, true) {
+        return Err(MappingError::InvalidAddress);
     }
     Ok(page.address() as usize)
 }
@@ -705,7 +711,7 @@ impl<E: Entry, S: PageSupplyOps, C, H: LowMappingOps<E, S, C>> RearrangeOps for 
 
     fn retain(&mut self, entry: PageEntry) {
         if let Some(frame) = owned_backing(entry) {
-            assert!(self.supply.retain(frame.number()));
+            assert!(self.hw.retain(frame.number()));
         }
     }
 

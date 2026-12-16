@@ -11,7 +11,7 @@ namespace X86.RealDispatch
 open Aeneas Aeneas.Std Result arch_x86_core
 open X86.IntelCpu X86.UnifiedCpuIsolation X86.Ring0Trap X86.SystemIsolation
 
-variable {M : X86HwModel} {kf : BitVec 64 → Prop} {vb : BitVec 32} {kcs uis : BitVec 16}
+variable {M : X86HwModel} {kf : BitVec 64 → Prop} {vb : BitVec 32} {kcs uis : BitVec 16} {pae : Bool}
   {s : Start M} {h : M.H} {st : State} {e : Tables M}
 
 private theorem ok_of_spec {α : Type} {m : Result α} {P : α → Prop} (hm : m ⦃ P ⦄) :
@@ -58,12 +58,12 @@ private theorem entry64_page_ok (ent : paging.Entry64) :
   obtain ⟨p, hp, _⟩ := ok_of_spec hspec
   exact ⟨p, hp⟩
 
-theorem high_temp_swap_in_ok (hw : HwSpec M kf vb kcs uis)
+theorem high_temp_swap_in_ok (hw : HwSpec M kf vb kcs uis pae)
     (frame : U64) (pre : Snapshot s h st e) :
     ∃ saved buf back,
       paging.HighTableOps.Blanket.temp_swap_in M.hwInst.PageHardwareInst h frame =
         ok ((saved, buf), back) ∧
-      ∀ buf', Moves s h st e (back buf') st e := by
+      ∀ buf', Logs s h st e (back buf') st e := by
   unfold paging.HighTableOps.Blanket.temp_swap_in
   obtain ⟨ent, hent⟩ := entry64_new_ok frame true false
   obtain ⟨old, h1, hswap, m1⟩ := hw.swapTempEntry64 ent pre
@@ -71,15 +71,15 @@ theorem high_temp_swap_in_ok (hw : HwSpec M kf vb kcs uis)
   obtain ⟨temp, htemp, _, _, _⟩ := hw.tempAddress m1.post
   obtain ⟨h2, hinv, m2⟩ := hw.invlpg temp m1.post
   obtain ⟨buf, back, hbuf, mback⟩ := hw.tempBuffer m2.post
-  refine ⟨saved, buf, back, ?_, fun buf' => m1.thenDo (m2.thenDo (mback buf'))⟩
+  refine ⟨saved, buf, back, ?_, fun buf' => m1.thenLogs (m2.thenLogs (mback buf'))⟩
   simp only [hent, hswap, hsaved, htemp, hinv, hbuf, Std.bind_ok, Std.uncurry_apply_pair]
 
-theorem high_read_table_ok (hw : HwSpec M kf vb kcs uis)
+theorem high_read_table_ok (hw : HwSpec M kf vb kcs uis pae)
     (frame : U64) (index : Usize) (hidx : index.val < 512) (pre : Snapshot s h st e) :
     ∃ v h',
       paging.high_read_table (paging.HighTableOps.Blanket M.hwInst.PageHardwareInst) h frame index =
         ok (v, h') ∧
-      Moves s h st e h' st e := by
+      Logs s h st e h' st e := by
   unfold paging.high_read_table
   obtain ⟨saved, buf, back, hsw1, m1⟩ := high_temp_swap_in_ok hw frame pre
   obtain ⟨off, hoff, hoffVal⟩ := ok_of_spec (UScalar.mul_spec (x := index) (y := 8#usize) (by scalar_tac))
@@ -88,13 +88,13 @@ theorem high_read_table_ok (hw : HwSpec M kf vb kcs uis)
   refine ⟨v, back1 a, ?_, (m1 buf).thenDo (m2 a)⟩
   simp only [paging.HighTableOps.Blanket, hsw1, hoff, lift, hv, hsw2, Std.bind_ok, Std.uncurry_apply_pair]
 
-theorem high_write_table_ok (hw : HwSpec M kf vb kcs uis)
+theorem high_write_table_ok (hw : HwSpec M kf vb kcs uis pae)
     (frame : U64) (index : Usize) (entry : paging.Entry64)
     (hidx : index.val < 512) (pre : Snapshot s h st e) :
     ∃ h',
       paging.high_write_table (paging.HighTableOps.Blanket M.hwInst.PageHardwareInst) h frame index entry =
         ok h' ∧
-      Moves s h st e h' st e := by
+      Logs s h st e h' st e := by
   unfold paging.high_write_table
   obtain ⟨saved, buf, back, hsw1, m1⟩ := high_temp_swap_in_ok hw frame pre
   obtain ⟨off, hoff, hoffVal⟩ := ok_of_spec (UScalar.mul_spec (x := index) (y := 8#usize) (by scalar_tac))
@@ -127,12 +127,12 @@ private theorem high_fill_table_loop_ok (fill : paging.Entry64) (buf : Array U8 
   obtain ⟨buf', hbuf', _⟩ := ok_of_spec hspec
   exact ⟨buf', hbuf'⟩
 
-private theorem high_fill_table_ok (hw : HwSpec M kf vb kcs uis)
+private theorem high_fill_table_ok (hw : HwSpec M kf vb kcs uis pae)
     (frame : U64) (fill : paging.Entry64) (pre : Snapshot s h st e) :
     ∃ h',
       paging.high_fill_table (paging.HighTableOps.Blanket M.hwInst.PageHardwareInst) h frame fill =
         ok h' ∧
-      Moves s h st e h' st e := by
+      Logs s h st e h' st e := by
   unfold paging.high_fill_table
   obtain ⟨saved, buf, back, hsw1, m1⟩ := high_temp_swap_in_ok hw frame pre
   obtain ⟨buf1, hloop⟩ := high_fill_table_loop_ok fill buf
@@ -140,12 +140,12 @@ private theorem high_fill_table_ok (hw : HwSpec M kf vb kcs uis)
   refine ⟨back1 a, ?_, (m1 buf1).thenDo (m2 a)⟩
   simp only [paging.HighTableOps.Blanket, hsw1, hloop, hsw2, Std.bind_ok, Std.uncurry_apply_pair]
 
-private theorem high_copy_phys_page_ok (hw : HwSpec M kf vb kcs uis)
+private theorem high_copy_phys_page_ok (hw : HwSpec M kf vb kcs uis pae)
     (src dst : U64) (pre : Snapshot s h st e) :
     ∃ h',
       paging.high_copy_phys_page (paging.HighTableOps.Blanket M.hwInst.PageHardwareInst) h src dst =
         ok h' ∧
-      Moves s h st e h' st e := by
+      Logs s h st e h' st e := by
   unfold paging.high_copy_phys_page
   obtain ⟨saved, buf, back, hsw1, m1⟩ := high_temp_swap_in_ok hw src pre
   let tmp := Array.repeat 4096#usize 0#u8
@@ -163,7 +163,7 @@ private theorem high_copy_phys_page_ok (hw : HwSpec M kf vb kcs uis)
   simp only [paging.HighTableOps.Blanket, hsw1, hsw2, hsw3, lift, Array.to_slice_mut, hs2, hs5,
     Std.bind_ok, Std.uncurry_apply_pair, tmp, tmp1, buf2]
 
-private theorem release_page_high_ok (hw : HwSpec M kf vb kcs uis)
+private theorem release_page_high_ok (hw : HwSpec M kf vb kcs uis pae)
     (page : U64) (pre : Snapshot s h st e) :
     ∃ sup' h',
       paging.release_page_high
@@ -172,42 +172,46 @@ private theorem release_page_high_ok (hw : HwSpec M kf vb kcs uis)
       sup'.core.fault_depth = st.supply.core.fault_depth ∧
       st.supply.core.reserve.count.val ≤ sup'.core.reserve.count.val ∧
       sup'.core.fault_pages_current = st.supply.core.fault_pages_current ∧
-      Moves s h st e h' { st with supply := sup' } e := by
+      Logs s h st e h' { st with supply := sup' } e := by
   unfold paging.release_page_high
-  obtain ⟨o, sup1, hrel, hd, hres, hcur, m1⟩ := hw.supplyReleaseLink page pre
-  have hrel' : arch_abi.backend.page_supply.PageSupply.Insts.Arch_abiBackendPage_supplyPageSupplyOps.release_page_link
-      st.supply page = ok (o, sup1) := hrel
-  simp only [hrel', Std.bind_ok, Std.uncurry_apply_pair]
-  cases o with
-  | none => exact ⟨sup1, h, rfl, hd, hres, hcur, m1⟩
-  | some next =>
-    obtain ⟨saved, buf, back, hsw1, m2⟩ := high_temp_swap_in_ok hw page m1.post
-    obtain ⟨s1, hs1, _⟩ := write_le_u64_ok (Array.to_slice buf) 0#usize next (by simp [Array.to_slice])
+  obtain ⟨b, h1, hrel, m1⟩ := hw.supplyRelease page pre
+  simp only [hrel, Std.bind_ok, Std.uncurry_apply_pair]
+  cases b with
+  | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    exact ⟨st.supply, h1, rfl, rfl, Nat.le_refl _, rfl, m1.logs⟩
+  | true =>
+    simp only [↓reduceIte]
+    obtain ⟨n, hret⟩ := supply_retire_eq st.supply page
+    let sc := { st.supply.core with returned_head := page, returned_count := n }
+    have m1b := hw.setSupplyCore sc m1.post (.retire page hret)
+    obtain ⟨saved, buf, back, hsw1, m2⟩ := high_temp_swap_in_ok hw page m1b.post
+    obtain ⟨s1, hs1, _⟩ := write_le_u64_ok (Array.to_slice buf) 0#usize st.supply.core.returned_head
+      (by simp [Array.to_slice])
     let buf1 := Array.from_slice buf s1
     obtain ⟨_, a, back1, hsw2, m3⟩ := high_temp_swap_in_ok hw saved (m2 buf1).post
-    refine ⟨sup1, back1 a, ?_, hd, hres, hcur, m1.thenDo ((m2 buf1).thenDo (m3 a))⟩
-    simp only [paging.HighTableOps.Blanket, hsw1, lift, Array.to_slice_mut, hs1, hsw2,
+    refine ⟨{ st.supply with core := sc }, back1 a, ?_, rfl, Nat.le_refl _, rfl,
+      (m1.thenDo m1b).thenLogs ((m2 buf1).thenDo (m3 a))⟩
+    simp only [hret, hsw1, lift, Array.to_slice_mut, hs1, hsw2,
       Std.bind_ok, Std.uncurry_apply_pair, buf1]
+    rfl
 
-private theorem high_table_core_loop_ok (hw : HwSpec M kf vb kcs uis)
+private theorem high_table_core_loop_ok (hw : HwSpec M kf vb kcs uis pae)
     (old_page page : U64) (pre : Snapshot s h st e) :
-    ∃ sup' h',
+    ∃ h',
       paging.high_table_core_loop
         arch_abi.backend.page_supply.PageSupply.Insts.Arch_abiBackendPage_supplyPageSupplyOps
-        (paging.HighTableOps.Blanket M.hwInst.PageHardwareInst) st.supply h old_page page 0#usize =
-        ok (sup', h') ∧
-      sup'.core = st.supply.core ∧
-      Moves s h st e h' { st with supply := sup' } e := by
+        (paging.HighTableOps.Blanket M.hwInst.PageHardwareInst) h old_page page 0#usize = ok h' ∧
+      Logs s h st e h' st e := by
   have hspec : paging.high_table_core_loop
       arch_abi.backend.page_supply.PageSupply.Insts.Arch_abiBackendPage_supplyPageSupplyOps
-      (paging.HighTableOps.Blanket M.hwInst.PageHardwareInst) st.supply h old_page page 0#usize ⦃ res =>
-        res.1.core = st.supply.core ∧ Moves s h st e res.2 { st with supply := res.1 } e ⦄ := by
+      (paging.HighTableOps.Blanket M.hwInst.PageHardwareInst) h old_page page 0#usize ⦃ h' =>
+        Logs s h st e h' st e ⦄ := by
     unfold paging.high_table_core_loop
     apply loop.spec_decr_nat
-      (measure := fun ((_, _, i) : arch_abi.backend.page_supply.PageSupply × M.H × Usize) => 512 - i.val)
-      (inv := fun ((sup, curH, i) : arch_abi.backend.page_supply.PageSupply × M.H × Usize) =>
-        i.val ≤ 512 ∧ sup.core = st.supply.core ∧ Moves s h st e curH { st with supply := sup } e)
-    · rintro ⟨sup, curH, i⟩ ⟨hile, hcore, mcur⟩
+      (measure := fun ((_, i) : M.H × Usize) => 512 - i.val)
+      (inv := fun ((curH, i) : M.H × Usize) => i.val ≤ 512 ∧ Logs s h st e curH st e)
+    · rintro ⟨curH, i⟩ ⟨hile, mcur⟩
       unfold paging.high_table_core_loop.body
       dsimp only
       by_cases hlt : i < 512#usize
@@ -230,31 +234,26 @@ private theorem high_table_core_loop_ok (hw : HwSpec M kf vb kcs uis)
           obtain ⟨h2, hwr, m2⟩ := high_write_table_ok hw page i child (by scalar_tac) m1.post
           simp only [Bool.false_eq_true, ↓reduceIte, hwr, hi1, Std.bind_ok,
             Std.uncurry_apply_pair, WP.spec_ok]
-          exact ⟨⟨by scalar_tac, hcore, mcur.thenDo (m1.thenDo m2)⟩, by scalar_tac⟩
+          exact ⟨⟨by scalar_tac, mcur.thenDo (m1.thenDo m2)⟩, by scalar_tac⟩
         | true =>
           have hpn : ∃ pn, paging.Entry64.page_num c1 = ok pn := by
             have hs : paging.Entry64.page_num c1 ⦃ _ => True ⦄ := by
               unfold paging.Entry64.page_num; step*
             obtain ⟨pn, hpn, _⟩ := ok_of_spec hs; exact ⟨pn, hpn⟩
           obtain ⟨pn, hpn⟩ := hpn
-          obtain ⟨_, hret⟩ := hw.supplyRetain sup pn
-          obtain ⟨h2, hwrOld, m2⟩ := high_write_table_ok hw old_page i c1 (by scalar_tac) m1.post
+          obtain ⟨bret, hR, hret, mR⟩ := hw.supplyRetain pn m1.post
+          obtain ⟨h2, hwrOld, m2⟩ := high_write_table_ok hw old_page i c1 (by scalar_tac) mR.post
           obtain ⟨h3, hwrNew, m3⟩ := high_write_table_ok hw page i c1 (by scalar_tac) m2.post
-          have hretOps :
-              arch_abi.backend.page_supply.PageSupply.Insts.Arch_abiBackendPage_supplyPageSupplyOps.retain
-                sup pn = ok (‹Bool›, sup) := by
-            unfold arch_abi.backend.page_supply.PageSupply.Insts.Arch_abiBackendPage_supplyPageSupplyOps.retain
-            rw [hret, Std.bind_ok]
-          simp only [↓reduceIte, hc1, hpn, hretOps, hwrOld, hwrNew, hi1, Std.bind_ok,
+          simp only [↓reduceIte, hc1, hpn, hret, hwrOld, hwrNew, hi1, Std.bind_ok,
             Std.uncurry_apply_pair, WP.spec_ok]
-          exact ⟨⟨by scalar_tac, hcore, mcur.thenDo (m1.thenDo (m2.thenDo m3))⟩, by scalar_tac⟩
+          exact ⟨⟨by scalar_tac, mcur.thenDo (m1.thenDo (mR.logs.thenDo (m2.thenDo m3)))⟩, by scalar_tac⟩
       · simp only [hlt, ↓reduceIte, WP.spec_ok]
-        exact ⟨hcore, mcur⟩
-    · exact ⟨by scalar_tac, rfl, pre.stay⟩
-  obtain ⟨⟨sup', h'⟩, hrun, hcore, hm⟩ := ok_of_spec hspec
-  exact ⟨sup', h', hrun, hcore, hm⟩
+        exact mcur
+    · exact ⟨by scalar_tac, pre.stay.logs⟩
+  obtain ⟨h', hrun, hm⟩ := ok_of_spec hspec
+  exact ⟨h', hrun, hm⟩
 
-theorem high_table_core_ok (hw : HwSpec M kf vb kcs uis)
+theorem high_table_core_ok (hw : HwSpec M kf vb kcs uis pae)
     (entry : paging.Entry64) (pre : Snapshot s h st e)
     (hdepth : st.supply.core.fault_depth ≠ 0#usize)
     (hres : 1 ≤ st.supply.core.reserve.count.val) :
@@ -266,7 +265,7 @@ theorem high_table_core_ok (hw : HwSpec M kf vb kcs uis)
       sup'.core.fault_depth = st.supply.core.fault_depth ∧
       st.supply.core.reserve.count.val - 1 ≤ sup'.core.reserve.count.val ∧
       sup'.core.fault_pages_current.val ≤ st.supply.core.fault_pages_current.val + 1 ∧
-      Moves s h st e h' { st with supply := sup', input := inp' } e := by
+      Logs s h st e h' { st with supply := sup', input := inp' } e := by
   unfold paging.high_table_core
   have hpres : ∃ b, paging.Entry64.is_present entry = ok b := by
     have hs : paging.Entry64.is_present entry ⦃ _ => True ⦄ := by
@@ -287,22 +286,19 @@ theorem high_table_core_ok (hw : HwSpec M kf vb kcs uis)
     have hu : paging.flags.USER = ok 4#u64 := by unfold paging.flags.USER; rfl
     simp only [Bool.false_eq_true, ↓reduceIte, htake, hfill, hs1, hp, hrw, hu, lift,
       Std.bind_ok, Std.uncurry_apply_pair]
-    exact ⟨page, sup1, inp1, _, h1, rfl, hd1, by omega, by omega, m1.thenDo m2⟩
+    exact ⟨page, sup1, inp1, _, h1, rfl, hd1, by omega, by omega, m1.thenLogs m2⟩
   | true =>
     have hpn : ∃ pn, paging.Entry64.page_num entry = ok pn := by
       have hs : paging.Entry64.page_num entry ⦃ _ => True ⦄ := by
         unfold paging.Entry64.page_num; step*
       obtain ⟨pn, hpn, _⟩ := ok_of_spec hs; exact ⟨pn, hpn⟩
     obtain ⟨old_page, hpn⟩ := hpn
-    obtain ⟨refs, hrefs⟩ := hw.supplyRefs st.supply old_page
-    have hrefsOps :
-        arch_abi.backend.page_supply.PageSupply.Insts.Arch_abiBackendPage_supplyPageSupplyOps.references
-          st.supply old_page = ok refs := hrefs
-    simp only [↓reduceIte, hpn, hrefsOps, Std.bind_ok]
+    obtain ⟨refs, hrefs⟩ := hw.supplyRefs old_page pre
+    simp only [↓reduceIte, hpn, hrefs, Std.bind_ok]
     by_cases hgt : refs > 1#u32
     · obtain ⟨page, sup1, inp1, htake, hd1, hres1, hcur1, m1⟩ := hw.supplyTakePage pre hdepth hres
       obtain ⟨h1, hfill, m2⟩ := high_fill_table_ok hw page 0#u64 m1.post
-      obtain ⟨sup2, h2, hloop, hcore2, m3⟩ := high_table_core_loop_ok hw old_page page m2.post
+      obtain ⟨h2, hloop, m3⟩ := high_table_core_loop_ok hw old_page page m2.post
       obtain ⟨sup3, h3, hrel, hd3, hres3, hcur3, m4⟩ := release_page_high_ok hw old_page m3.post
       have hsh : ∃ s1, (page <<< 12#i32) = ok s1 := by
         have hs : (page <<< 12#i32) ⦃ _ => True ⦄ := by step*
@@ -314,10 +310,10 @@ theorem high_table_core_ok (hw : HwSpec M kf vb kcs uis)
       simp only [hgt, ↓reduceIte, htake, hfill, hloop, hrel, hs1, hp, hrw, hu, lift,
         Std.bind_ok, Std.uncurry_apply_pair]
       refine ⟨page, sup3, inp1, _, h3, rfl, ?_, ?_, ?_,
-        m1.thenDo (m2.thenDo (m3.thenDo m4))⟩
-      · simp only [hd3, hcore2, hd1]
-      · simp only [hcore2] at hres3; omega
-      · simp only [hcur3, hcore2]; omega
+        m1.thenLogs (m2.thenDo (m3.thenDo m4))⟩
+      · exact hd3.trans hd1
+      · simp only at hres3; omega
+      · simp only at hcur3; simp only [hcur3]; omega
     · have hwr : ∃ e1, paging.Entry64.with_hw_writable entry = ok e1 := by
         have hs : paging.Entry64.with_hw_writable entry ⦃ _ => True ⦄ := by
           unfold paging.Entry64.with_hw_writable paging.flags.READ_WRITE; step*
@@ -326,7 +322,7 @@ theorem high_table_core_ok (hw : HwSpec M kf vb kcs uis)
       simp only [hgt, ↓reduceIte, he1, Std.bind_ok]
       exact ⟨old_page, st.supply, st.input, e1, h, rfl, rfl, by omega, by omega, pre.stay⟩
 
-private theorem cow_high_leaf_pf_ok (hw : HwSpec M kf vb kcs uis)
+private theorem cow_high_leaf_pf_ok (hw : HwSpec M kf vb kcs uis pae)
     (e0 : paging.Entry64) (pre : Snapshot s h st e)
     (hdepth : st.supply.core.fault_depth ≠ 0#usize)
     (hres : 1 ≤ st.supply.core.reserve.count.val) :
@@ -338,7 +334,7 @@ private theorem cow_high_leaf_pf_ok (hw : HwSpec M kf vb kcs uis)
       sup'.core.fault_depth = st.supply.core.fault_depth ∧
       st.supply.core.reserve.count.val - 1 ≤ sup'.core.reserve.count.val ∧
       sup'.core.fault_pages_current.val ≤ st.supply.core.fault_pages_current.val + 1 ∧
-      Moves s h st e h' { st with supply := sup', input := inp' } e := by
+      Logs s h st e h' { st with supply := sup', input := inp' } e := by
   unfold pf.cow_high_leaf_pf
   have hpn : ∃ pn, paging.Entry64.page_num e0 = ok pn := by
     have hs : paging.Entry64.page_num e0 ⦃ _ => True ⦄ := by unfold paging.Entry64.page_num; step*
@@ -378,13 +374,10 @@ private theorem cow_high_leaf_pf_ok (hw : HwSpec M kf vb kcs uis)
     obtain ⟨ef, hef⟩ := hwhw e02
     simp only [↓reduceIte, htake, Std.core.option.Option.expect, ofOption, hcp, he02, hef,
       Std.bind_ok, Std.uncurry_apply_pair]
-    exact ⟨ef, sup1, inp1, h1, rfl, hd1, by omega, by omega, m1.thenDo m2⟩
+    exact ⟨ef, sup1, inp1, h1, rfl, hd1, by omega, by omega, m1.thenLogs m2⟩
   | false =>
-    obtain ⟨refs, hrefs⟩ := hw.supplyRefs st.supply old_page
-    have hrefsOps :
-        arch_abi.backend.page_supply.PageSupply.Insts.Arch_abiBackendPage_supplyPageSupplyOps.references
-          st.supply old_page = ok refs := hrefs
-    simp only [Bool.false_eq_true, ↓reduceIte, hrefsOps, Std.bind_ok]
+    obtain ⟨refs, hrefs⟩ := hw.supplyRefs old_page pre
+    simp only [Bool.false_eq_true, ↓reduceIte, hrefs, Std.bind_ok]
     by_cases hgt : refs > 1#u32
     · obtain ⟨page, sup1, inp1, htake, hd1, hres1, hcur1, m1⟩ := hw.supplyTakePage pre hdepth hres
       obtain ⟨h1, hcp, m2⟩ := high_copy_phys_page_ok hw old_page page m1.post
@@ -395,12 +388,12 @@ private theorem cow_high_leaf_pf_ok (hw : HwSpec M kf vb kcs uis)
         ofOption, hcp, hrel, he02, hef, Std.bind_ok, Std.uncurry_apply_pair]
       exact ⟨ef, sup2, inp1, h2, rfl, hd2.trans hd1,
         by simp only at hres2; omega, by simp only [hcur2]; omega,
-        m1.thenDo (m2.thenDo m3)⟩
+        m1.thenLogs (m2.thenDo m3)⟩
     · obtain ⟨ef, hef⟩ := hwhw e0
       simp only [hgt, ↓reduceIte, hef, Std.bind_ok, Std.uncurry_apply_pair]
       exact ⟨ef, st.supply, st.input, h, rfl, rfl, by omega, by omega, pre.stay⟩
 
-private theorem resolve_high_leaf_pf_ok (hw : HwSpec M kf vb kcs uis)
+private theorem resolve_high_leaf_pf_ok (hw : HwSpec M kf vb kcs uis pae)
     (pt_frame : U64) (i0 : Usize) (write_access execute : Bool)
     (hi0 : i0.val < 512) (pre : Snapshot s h st e)
     (hdepth : st.supply.core.fault_depth ≠ 0#usize)
@@ -414,7 +407,7 @@ private theorem resolve_high_leaf_pf_ok (hw : HwSpec M kf vb kcs uis)
       st.supply.core.reserve.count.val - 1 ≤ sup'.core.reserve.count.val ∧
       sup'.core.fault_pages_current.val ≤ st.supply.core.fault_pages_current.val + 1 ∧
       (∀ f, o = some f → f.val < 2 ^ 52) ∧
-      Moves s h st e h' { st with supply := sup', input := inp' } e := by
+      Logs s h st e h' { st with supply := sup', input := inp' } e := by
   unfold pf.resolve_high_leaf_pf
   obtain ⟨e0, h1, hrd, m1⟩ := high_read_table_ok hw pt_frame i0 hi0 pre
   simp only [hrd, Std.bind_ok, Std.uncurry_apply_pair]
@@ -475,7 +468,7 @@ private theorem resolve_high_leaf_pf_ok (hw : HwSpec M kf vb kcs uis)
             st.supply.core.reserve.count.val - 1 ≤ sup'.core.reserve.count.val ∧
             sup'.core.fault_pages_current.val ≤ st.supply.core.fault_pages_current.val + 1 ∧
             (∀ f, o = some f → f.val < 2 ^ 52) ∧
-            Moves s h st e h' { st with supply := sup', input := inp' } e := by
+            Logs s h st e h' { st with supply := sup', input := inp' } e := by
           cases write_access with
           | false =>
             obtain ⟨h2, hwr, m2⟩ := high_write_table_ok hw pt_frame i0 e0 hi0 m1.post
@@ -599,7 +592,7 @@ private theorem resolve_high_leaf_pf_ok (hw : HwSpec M kf vb kcs uis)
                 st.supply.core.reserve.count.val - 1 ≤ sup'.core.reserve.count.val ∧
                 sup'.core.fault_pages_current.val ≤ st.supply.core.fault_pages_current.val + 1 ∧
                 (∀ f, o = some f → f.val < 2 ^ 52) ∧
-                Moves s h st e h' { st with supply := sup', input := inp' } e := by
+                Logs s h st e h' { st with supply := sup', input := inp' } e := by
               cases write_access with
               | false =>
                 obtain ⟨h2, hwr, m2⟩ := high_write_table_ok hw pt_frame i0 e7 hi0 m1.post
@@ -675,7 +668,7 @@ private theorem cast_and_511_lt_512 (x : U64) : (UScalar.cast .Usize (x &&& 511#
     rcases System.Platform.numBits_eq with hb | hb <;> simp only [UScalarTy.numBits, hb] <;> omega
   rw [Nat.mod_eq_of_lt hlt]; omega
 
-theorem resolve_high_pf_core_ok (hw : HwSpec M kf vb kcs uis)
+theorem resolve_high_pf_core_ok (hw : HwSpec M kf vb kcs uis pae)
     (address : U64) (write_access execute : Bool) (pre : Snapshot s h st e)
     (hdepth : st.supply.core.fault_depth ≠ 0#usize)
     (hres : 4 ≤ st.supply.core.reserve.count.val) :
@@ -688,7 +681,7 @@ theorem resolve_high_pf_core_ok (hw : HwSpec M kf vb kcs uis)
       st.supply.core.reserve.count.val - 4 ≤ sup'.core.reserve.count.val ∧
       sup'.core.fault_pages_current.val ≤ st.supply.core.fault_pages_current.val + 4 ∧
       (∀ f, o = some f → f.val < 2 ^ 52) ∧
-      Moves s h st e h' { st with supply := sup', input := inp' } e := by
+      Logs s h st e h' { st with supply := sup', input := inp' } e := by
   unfold pf.resolve_high_pf_core
   have hstart : ∃ st0, pf.HIGH_START = ok st0 := by
     have hs : pf.HIGH_START ⦃ _ => True ⦄ := by unfold pf.HIGH_START; step*
@@ -764,12 +757,12 @@ theorem resolve_high_pf_core_ok (hw : HwSpec M kf vb kcs uis)
               m1.thenDo (m2.thenDo (m3.thenDo (m4.thenDo (m5.thenDo (m6.thenDo (m7.thenDo (m8.thenDo m9)))))))⟩
 
 /-- Discharges `high_paging.fault`. -/
-theorem high_paging_fault_ok (hw : HwSpec M kf vb kcs uis)
+theorem high_paging_fault_ok (hw : HwSpec M kf vb kcs uis pae)
     (addr err : U64) (pre : Snapshot s h st e) (ready : Ready st) :
     ∃ b h' st' e',
       high_paging.fault M.hwInst.PageHardwareInst M.eInst h st e addr err =
         ok (b, h', st', e') ∧
-      Moves s h st e h' st' e' ∧ st'.supply.core.fault_depth = 0#usize := by
+      Logs s h st e h' st' e' ∧ st'.supply.core.fault_depth = 0#usize := by
   unfold high_paging.fault
   obtain ⟨g, hlock⟩ := hw.lock pre
   have hsup : ∃ b, high_paging.supported st.paging = ok b := by
@@ -798,7 +791,7 @@ theorem high_paging_fault_ok (hw : HwSpec M kf vb kcs uis)
         unfold arch_abi.backend.page_supply_core.SupplyCore.fault_enter
         simp [hdepth0, hadd]
       let sc1 := { st.supply.core with fault_depth := 1#usize, fault_pages_current := 0#usize }
-      have mEnter := hw.setSupplyCore sc1 pre
+      have mEnter := hw.setSupplyCore sc1 pre (.enter henter)
       obtain ⟨o, sup2, inp2, h1, hresPf, hd2, hres2, hcur2, _, mPf⟩ :=
         resolve_high_pf_core_ok hw addr ((err &&& 2#u64) != 0#u64) ((err &&& 16#u64) != 0#u64)
           mEnter.post (by simp [sc1]) (by simp [sc1]; omega)
@@ -817,7 +810,7 @@ theorem high_paging_fault_ok (hw : HwSpec M kf vb kcs uis)
         simp [hd2Eq, hsub, massert, hle6]
         split <;> simp only [Std.bind_ok] <;> exact ⟨_, rfl, rfl⟩
       obtain ⟨sc3, hsc3, d3⟩ := hexit
-      have mExit := hw.setSupplyCore sc3 mFl.post
+      have mExit := hw.setSupplyCore sc3 mFl.post (.leave hsc3)
       have henterOps :
           arch_abi.backend.page_supply.PageSupply.Insts.Arch_abiBackendPage_supplyPageSupplyOps.fault_enter
             st.supply = ok { st.supply with core := sc1 } := by
@@ -833,6 +826,15 @@ theorem high_paging_fault_ok (hw : HwSpec M kf vb kcs uis)
         Std.uncurry_apply_pair]
       exact ⟨core.option.Option.is_some o, h2,
         { st with supply := { sup2 with core := sc3 }, input := inp2 }, e, rfl,
-        mEnter.thenDo (mPf.thenDo (mFl.thenDo mExit)), d3⟩
+        mEnter.thenLogs (mPf.thenMoves (mFl.thenDo mExit)), d3⟩
+
+theorem high_paging_fault_moves (hw : HwSpec M kf vb kcs uis pae)
+    (addr err : U64) (pre : Snapshot s h st e) (ready : Ready st) :
+    ∃ b h' st' e',
+      high_paging.fault M.hwInst.PageHardwareInst M.eInst h st e addr err =
+        ok (b, h', st', e') ∧
+      Moves s h st e h' st' e' ∧ st'.supply.core.fault_depth = 0#usize := by
+  obtain ⟨b, h', st', e', run, m, d⟩ := high_paging_fault_ok hw addr err pre ready
+  exact ⟨b, h', st', e', run, hw.core.highFault addr err pre run m, d⟩
 
 end X86.RealDispatch

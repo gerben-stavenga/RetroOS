@@ -20,7 +20,7 @@ case "$mode" in
     toolchain="$(basename "$miri_dir")"
     rustup run "$toolchain" rustc \
       --sysroot "$miri_dir" --crate-type=rlib --crate-name=arch_abi \
-      -Z always-encode-mir \
+      -Z always-encode-mir -Z mir-opt-level=0 \
       --cfg charon_extract --edition=2024 "$lib_rs" -o "$out_rlib"
     ;;
   extract)

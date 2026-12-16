@@ -5,15 +5,15 @@ namespace X86.RealDispatch
 open Aeneas Aeneas.Std Result arch_x86_core
 open X86.IntelCpu X86.UnifiedCpuIsolation X86.Ring0Trap X86.SystemIsolation
 
-variable {M : X86HwModel} {kf : BitVec 64 → Prop} {vb : BitVec 32} {kcs uis : BitVec 16}
+variable {M : X86HwModel} {kf : BitVec 64 → Prop} {vb : BitVec 32} {kcs uis : BitVec 16} {pae : Bool}
   {s : Start M} {h : M.H} {st : State} {e : Tables M}
 
-theorem prepare_low_write_ok (hw : HwSpec M kf vb kcs uis) (page : arch_abi.mapping.UserPage)
+theorem prepare_low_write_ok (hw : HwSpec M kf vb kcs uis pae) (page : arch_abi.mapping.UserPage)
     (zero : arch_abi.page_entry.PhysicalFrame) (m : arch_abi.page_entry.Mapping)
     (hlow : page.val < 3221225472) (pre : Snapshot s h st e) :
     ∃ r h' st' e', mapping.prepare_low_write M.hwInst.PageHardwareInst M.eInst h st e page m
       { cpu := st.paging, zero } = ok (r, h', st', e') ∧
-      Moves s h st e h' st' e' ∧ st'.supply.core.fault_depth = st.supply.core.fault_depth ∧
+      Logs s h st e h' st' e' ∧ st'.supply.core.fault_depth = st.supply.core.fault_depth ∧
       st'.supply.core.fault_pages_current.val ≤ st.supply.core.fault_pages_current.val + 2 ∧
       (∀ i, r = .Ok i → i.val < 786432) := by
   unfold mapping.prepare_low_write arch_abi.mapping.UserPage.address
@@ -63,10 +63,10 @@ theorem recursive_low_bound (cpu : paging.CpuPaging) :
   · obtain ⟨i, hi, _, h, _⟩ := ok_of_spec_map (X86.Proofs.recursive_idx_for_mode_spec 4#usize 512#usize (.inr (.inr ⟨rfl, rfl⟩)))
     exact ⟨i, hi, by rw [h ⟨.inr rfl, rfl⟩]; decide⟩
 
-theorem make_low_writable_ok (hw : HwSpec M kf vb kcs uis) (idx : Usize)
+theorem make_low_writable_ok (hw : HwSpec M kf vb kcs uis pae) (idx : Usize)
     (bound : idx.val < 786432) (pre : Snapshot s h st e) :
     ∃ b h' st' e', mapping.make_low_writable M.hwInst.PageHardwareInst M.eInst h st e idx =
-      ok (b, h', st', e') ∧ Moves s h st e h' st' e' ∧
+      ok (b, h', st', e') ∧ Logs s h st e h' st' e' ∧
       st'.supply.core.fault_depth = st.supply.core.fault_depth ∧
       st'.supply.core.fault_pages_current.val ≤ st.supply.core.fault_pages_current.val + 1 := by
   obtain ⟨t, ht, htEq⟩ := ok_of_spec_map (Array.index_usize_spec e idx (by simp; omega))
@@ -76,7 +76,7 @@ theorem make_low_writable_ok (hw : HwSpec M kf vb kcs uis) (idx : Usize)
   · exact ⟨_, _, _, _, rfl, pre.stay, rfl, Nat.le_succ _⟩
   obtain ⟨isForeign, hf⟩ := hw.entryForeign t
   obtain ⟨pg, hpg, _⟩ := hw.entryPage t
-  obtain ⟨refs, hrefs⟩ := hw.supplyRefs st.supply pg
+  obtain ⟨refs, hrefs⟩ := hw.supplyRefs pg pre
   obtain ⟨avail, ha, take⟩ := hw.supplyPageAvailable pre
   unfold arch_abi.backend.page_supply.PageSupply.Insts.Arch_abiBackendPage_supplyPageSupplyOps.page_available at ha
   obtain ⟨pae, hpae, _⟩ := hw.entryPae
@@ -85,7 +85,7 @@ theorem make_low_writable_ok (hw : HwSpec M kf vb kcs uis) (idx : Usize)
   by_cases need : refs ≠ 1#u32 ∨ isForeign = true
   · cases avail with
     | false =>
-      refine ⟨false, _, _, _, ?_, pre.stay, rfl, Nat.le_succ _⟩
+      refine ⟨false, _, _, _, ?_, pre.stay.logs, rfl, Nat.le_succ _⟩
       cases isForeign <;> simp_all only [Bool.false_eq_true, or_false, ↓reduceIte,
         Std.bind_ok, Std.uncurry_apply_pair, bne_iff_ne]
       rw [ite_eq_left need]

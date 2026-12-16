@@ -73,7 +73,7 @@ pub(crate) fn fork<H: PageHardware, E: Entry>(
     if !state.paging.is_pae() {
         return;
     }
-    crate::paging::high_fork_core(&mut state.supply, high, hw);
+    crate::paging::high_fork_core(high, hw);
 }
 
 fn release<H: PageHardware, E: Entry>(
@@ -354,7 +354,7 @@ pub(crate) fn fill<H: PageHardware, E: Entry>(
     ) -> Result<(), MappingError> {
         let span = 1u64 << (12 + 9 * level);
         if let Some(frame) = owned
-            && !supply.ownership.retain(frame)
+            && !hw.retain(frame)
         {
             return Err(MappingError::InvalidFrame);
         }

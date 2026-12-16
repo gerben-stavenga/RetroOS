@@ -19,7 +19,7 @@ namespace X86.RealDispatch
 open Aeneas Aeneas.Std Result arch_x86_core
 open X86.IntelCpu X86.UnifiedCpuIsolation X86.Ring0Trap X86.SystemIsolation
 
-variable {M : X86HwModel} {kf : BitVec 64 → Prop} {vb : BitVec 32} {kcs uis : BitVec 16}
+variable {M : X86HwModel} {kf : BitVec 64 → Prop} {vb : BitVec 32} {kcs uis : BitVec 16} {pae : Bool}
   {s : Start M} {h : M.H} {st : State} {e : Tables M}
 
 theorem NonLong.mode {r : Regs} (sel : NonLong r) : arch_abi.Regs.mode r ≠ ok .Mode64 := by
@@ -129,7 +129,7 @@ private theorem plan_exception_reflection_ok (r : Regs) (cfg : arch_abi.trap_con
 /-- `dispatch.reflect_or_escalate_exception`
     succeeds with an accounted move using only `HwSpec.regsBytes` and
     `write_user_bytes_ok`. -/
-theorem reflect_or_escalate_ok (hw : HwSpec M kf vb kcs uis)
+theorem reflect_or_escalate_ok (hw : HwSpec M kf vb kcs uis pae)
     (r : Regs) (v : U8) (err : U32) (addr : U64) (pre : Snapshot s h st e) (hd : st.supply.core.fault_depth = 0#usize) :
     ∃ o h' st' e' r',
       dispatch.reflect_or_escalate_exception M.hwInst M.eInst h st e r v err addr =
@@ -152,7 +152,7 @@ theorem reflect_or_escalate_ok (hw : HwSpec M kf vb kcs uis)
     obtain ⟨tf, htf⟩ := trapFrame32_from_regs_ok r v err (UScalar.cast .U32 addr)
     obtain ⟨arr, harr⟩ := trapFrame32_to_bytes_ok tf
     obtain ⟨b, h1, st1, e1, hwr, hm⟩ :=
-      write_user_bytes_ok hw (Std.core.convert.num.FromU64U32.from frame_va) (Array.to_slice arr) pre hd
+      write_user_bytes_moves hw (Std.core.convert.num.FromU64U32.from frame_va) (Array.to_slice arr) pre hd
     simp only [lift, Std.bind_ok, htf, harr]
     rw [hwr, Std.bind_ok]
     simp only [Std.uncurry_apply_pair]
@@ -171,7 +171,7 @@ theorem reflect_or_escalate_ok (hw : HwSpec M kf vb kcs uis)
       int_num := Std.core.convert.num.FromU64U8.from v
       err_code := Std.core.convert.num.FromU64U32.from err }
     obtain ⟨bs, hbs, _⟩ := hw.regsBytes r64
-    obtain ⟨b, h1, st1, e1, hwr, hm⟩ := write_user_bytes_ok hw frame_va bs pre hd
+    obtain ⟨b, h1, st1, e1, hwr, hm⟩ := write_user_bytes_moves hw frame_va bs pre hd
     simp only [lift, Std.bind_ok]
     rw [hbs, Std.bind_ok, hwr, Std.bind_ok]
     simp only [Std.uncurry_apply_pair]
@@ -210,7 +210,7 @@ theorem vm86_softint (M : X86HwModel) (h : M.H) (st : State) (e : Tables M)
 /-- `dispatch.reflect_softint_via_landing_cs`
     succeeds with an accounted move using `segment_base`, `segment_is_32`,
     `write_user_bytes_ok`, and `reflect_or_escalate_ok`. -/
-theorem reflect_softint_ok (hw : HwSpec M kf vb kcs uis)
+theorem reflect_softint_ok (hw : HwSpec M kf vb kcs uis pae)
     (r : Regs) (v : U8) (adv : Bool) (pre : Snapshot s h st e) (hd : st.supply.core.fault_depth = 0#usize) :
     ∃ o h' st' e' r',
       dispatch.reflect_softint_via_landing_cs M.hwInst M.eInst h st e r v adv =
@@ -247,7 +247,7 @@ theorem reflect_softint_ok (hw : HwSpec M kf vb kcs uis)
     obtain ⟨cs, hcs⟩ := regs_code_seg_ok r
     simp only [hbase, his32, hplan, hsan, hcs, Std.bind_ok]
     step*
-    obtain ⟨b1, h1, st1, e1, hwr, hm1⟩ := write_user_bytes_ok hw lin _ pre hd
+    obtain ⟨b1, h1, st1, e1, hwr, hm1⟩ := write_user_bytes_moves hw lin _ pre hd
     rw [hwr, Std.bind_ok]
     simp only [Std.uncurry_apply_pair]
     cases b1 with
@@ -282,7 +282,7 @@ private theorem should_reflect_user_pf_ok (um : arch_abi.UserMode) (is_flat : Bo
 /-- `dispatch.try_reflect_user_pf`
     succeeds with an accounted move using `HwSpec.regsBytes` and
     `write_fault_context_ok`. -/
-theorem try_reflect_user_pf_ok (hw : HwSpec M kf vb kcs uis)
+theorem try_reflect_user_pf_ok (hw : HwSpec M kf vb kcs uis pae)
     (r : Regs) (addr : U64) (pre : Snapshot s h st e) (hd : st.supply.core.fault_depth = 0#usize) :
     ∃ b h' st' e' r',
       dispatch.try_reflect_user_pf M.hwInst M.eInst h st e r addr =
@@ -344,7 +344,7 @@ theorem try_reflect_user_pf_ok (hw : HwSpec M kf vb kcs uis)
     | true =>
       obtain ⟨bs, hbs, len⟩ := hw.regsBytes { r with cr2 := addr }
       obtain ⟨b2, h1, st1, e1, hwr, hm⟩ :=
-        write_fault_context_ok hw (Std.core.convert.num.FromU64U32.from ctx_va) bs (by
+        write_fault_context_moves hw (Std.core.convert.num.FromU64U32.from ctx_va) bs (by
           change (UScalar.cast .U64 ctx_va).val < 2 ^ 32
           rw [UScalar.cast_val_eq]; scalar_tac) len pre hd
       simp only [↓reduceIte, lift, Std.bind_ok]
@@ -381,7 +381,7 @@ private theorem route_page_fault_ok (addr err : U64) (legacy : Bool) (high_start
 /-- `dispatch.try_handle_page_fault` succeeds
     with an accounted move using `HwSpec.{lock, sampleFault}`,
     `high_paging_fault_ok`, and `handle_low_pf_ok`. -/
-theorem try_handle_page_fault_ok (hw : HwSpec M kf vb kcs uis)
+theorem try_handle_page_fault_ok (hw : HwSpec M kf vb kcs uis pae)
     (addr err : U64) (legacy : Bool) (pre : Snapshot s h st e) (ready : Ready st) :
     ∃ o h' st' e',
       dispatch.try_handle_page_fault M.hwInst M.eInst h st e addr err legacy =
@@ -399,11 +399,11 @@ theorem try_handle_page_fault_ok (hw : HwSpec M kf vb kcs uis)
   cases rt with
   | Unhandled => simp only [WP.spec_ok]; exact ⟨pre.stay, ready.1⟩
   | High =>
-    obtain ⟨b, h1, st1, e1, hf, hm⟩ := high_paging_fault_ok hw addr err pre ready
+    obtain ⟨b, h1, st1, e1, hf, hm⟩ := high_paging_fault_moves hw addr err pre ready
     simp only [hf, Std.bind_ok, Std.uncurry_apply_pair]
     cases b <;> simp only [Bool.false_eq_true, ↓reduceIte, WP.spec_ok] <;> exact hm
   | Low =>
-    obtain ⟨b, h1, st1, e1, hf, hm⟩ := handle_low_pf_ok hw (UScalar.cast .Usize addr) err legacy (hrtLow rfl) pre ready
+    obtain ⟨b, h1, st1, e1, hf, hm⟩ := handle_low_pf_moves hw (UScalar.cast .Usize addr) err legacy (hrtLow rfl) pre ready
     simp only [lift, Std.bind_ok, hf, Std.uncurry_apply_pair]
     cases b <;> simp only [Bool.false_eq_true, ↓reduceIte, WP.spec_ok] <;> exact hm
 

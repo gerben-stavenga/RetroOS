@@ -117,7 +117,7 @@ fn cow_high_leaf_pf<S: PageSupplyOps, H: HighTableOps>(
     hw: &mut H,
 ) -> Entry64 {
     let old_page = e0.page_num();
-    if e0.is_foreign() || supply.references(old_page) > 1 {
+    if e0.is_foreign() || hw.references(old_page) > 1 {
         let page = supply.take_page(input)
             .expect("user access has no supplied data page");
         high_copy_phys_page(hw, old_page, page);

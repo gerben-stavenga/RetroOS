@@ -8,21 +8,9 @@ import X86.BootProofs
 import X86.TrustBase
 import ArchAbi.Headline
 
-/-!
-  RetroOS `arch-metal` Explicit Trusted Computing Base (Axioms)
-  =============================================================
-
-  Full-run isolation requires hardware refinement and preservation by the
-  ring-1 handler for the same model. These are audited as explicit premises.
-  The unconditional boot witnesses below cover the remaining boot axioms.
-
-  **Known Model-Separation Gap (Not Yet Unified)**:
-  `bootedCpu` (unified physical memory model), `bootedSupplyState` (page-supply
-  + `MetalMachine`), and `bootedCowCpu`/`bootedCowMetal` (split-memory `IntelCpu`
-  + `MetalMachine`) are currently separate axiomatically-postulated boot states;
-  no theorem yet states that they are views of one single machine.
-
--/
+/-! Boot and runtime contracts are explicit premises. The boot witnesses
+    below cover the initial states only. A concrete dispatch implementation
+    must still establish hardware refinement and handler preservation. -/
 
 namespace Metal.TrustBase
 
@@ -39,98 +27,29 @@ open X86.SystemIsolation
 open X86.BootProofs
 open X86.RealDispatch
 
--- ============================================================================
--- 1. Booted System Constants & Explicit TCB Axioms (Bare-Metal Specific)
--- ============================================================================
-
-/-- The pre-descriptor bare-metal CPU state right before `setup_descriptor_tables`
-    and the initial Ring-3 `iret` (paging already active, GDT/IDT not yet built). -/
-axiom preBootCpu : UnifiedCpuState
-
-/-- The concrete booted CPU state produced by `arch-metal` boot & ring-3 entry code
-    (unified physical memory model). -/
-axiom bootedCpu : UnifiedCpuState
-
-/-- Kernel-owned physical frames configured by `arch-metal` boot. -/
-axiom bootedKernelFrames : BitVec 64 → Prop
-
-/-- Interrupt stub table base (`vector_base_32`). -/
-axiom bootedVectorBase : BitVec 32
-
-/-- Concrete RetroOS ring-0 code selector (`KERNEL_CS = 0x08`) and ring-3 user
-    code selector (`arch_abi::USER_CS = 0x23`), proved by `BootProofs`. -/
 abbrev bootedKernelCs : BitVec 16 := 0x08#16
 abbrev bootedUserIntSel : BitVec 16 := 0x9B#16
 
-/-- **AXIOM 1 (Pre-Descriptor Boot Memory Safety & Functional Boot Glue)**:
-    Before running `arch-x86`'s functional descriptor/exit builders, initial
-    paging satisfies `PreBootMemSafe` (only the 3 paging-isolation fields +
-    descriptor-frame disjointness from page tables — NO assumptions on GDT,
-    IDT, LDT, CPL, RFLAGS, or `#GP`/`#PF` gates), and `bootedCpu` is the result
-    of running the extracted `build_runtime_gdt_core`, `build_idt32_entry_core`,
-    and `guest_exit_core` on `preBootCpu`.
-    *Proved from this axiom*: BOTH `UnifiedRing3Inv` (`Ax1Body`) AND safe
-    `#GP`/`#PF` IDT gates (`Ax2Body`, formerly Axiom 2 — now eliminated!). -/
-axiom boot_from_pre_mem_safe :
-  FunctionalBootFrom preBootCpu bootedCpu bootedKernelFrames bootedVectorBase
+def ring0_kernel_path_preserves_ring3_inv (M : X86HwModel)
+    (kf : BitVec 64 → Prop) (vb : BitVec 32) (pae : Bool) : Prop :=
+  Ax3bBody kf vb bootedKernelCs bootedUserIntSel pae (realX86Ring0Dispatch M)
 
-private theorem boot_establishes_resumeSafe :
-    ResumeSafe bootedCpu bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel :=
-  functionalBootFrom_implies_resumeSafe boot_from_pre_mem_safe
-
-/-- Outstanding ring-1 preservation obligation for this exact dispatcher. -/
-def ring0_kernel_path_preserves_ring3_inv (M : X86HwModel) : Prop :=
-  Ax3bBody bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel (realX86Ring0Dispatch M)
-
-/-- Concrete booted coupled supply + `MetalMachine` state (currently separate from
-    `bootedCpu` and `bootedCowCpu`). -/
-axiom bootedSupplyState : CoupledSystemState Bool Unit Unit Nat
-
-/-- **AXIOM 4 (Unproved Boot Invariant — Frame Supply Coupling)**:
-    The real Rust boot + `PageSupply` initialization in `arch-metal/src/` establishes
-    `SupplyMetalCoupling` (all entrusted frames accounted for across `reserve + returned +
-    liveData + ptFrames`).
-    *To eliminate*: extract and verify `arch-metal` allocator/boot initialization. -/
-axiom boot_establishes_supply_metal_coupling : Ax4Body bootedSupplyState
-
-/-- Concrete booted x86-64 `CpuState` + `MetalMachineState` pair for COW `#PF`
-    execution (currently separate from `bootedCpu` and `bootedSupplyState`). -/
-axiom bootedCowCpu : IntelCpu.CpuState
-axiom bootedCowMetal : MetalMachineState Bool Unit Unit Nat
-
-/-- **AXIOM 5 (Unproved Boot Coupling — x86-64 Long-Mode COW `#PF` Path)**:
-    For the x86-64 long-mode build at boot, `arch-metal` establishes:
-    - `CpuMetalCowCoupling` in `.long64` mode (386 legacy and 686 PAE builds are
-      not covered by this axiom),
-    - at least 1 reserved private frame (`FaultGuard` enforces `FAULT_PAGES = 6`
-      before Ring-3 entry),
-    - 40-bit PFN bounds on `privPool` frames and mapped COW frames, and
-    - well-formed 4-level page-table paths (`Long4LeafPathWF`) ONLY for addresses
-      actually mapped as COW in the active space (NOT for empty PML4[256..511] or
-      kernel-only PDPT entries).
-    *To eliminate*: extract and verify `arch-metal`'s `paging2.rs` / `traps.rs`
-    COW `#PF` path and `FaultGuard`, and extend to legacy/PAE modes. -/
-axiom boot_establishes_cow_coupling :
-  Ax5Body bootedVectorBase bootedKernelCs bootedUserIntSel bootedCowCpu bootedCowMetal
-
--- ============================================================================
--- 2. Isolation results
--- ============================================================================
-
-/-- Full-run isolation for a backend with a checked transition and handler.
-    The boot axiom alone establishes only the single-burst result below. -/
+/-- Full-run isolation requires the same model on both dispatch paths. -/
 @[retroos_conditional]
 theorem retroos_ring3_isolation_full_run (M : X86HwModel)
-    (spec : HwSpec M bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel)
-    (handler : ring0_kernel_path_preserves_ring3_inv M)
+    {preBootCpu bootedCpu : UnifiedCpuState} {bootedKernelFrames : BitVec 64 → Prop} {bootedVectorBase : BitVec 32}
+    (boot : FunctionalBootFrom preBootCpu bootedCpu bootedKernelFrames bootedVectorBase (bootPae bootedCpu))
+    (spec : HwSpec M bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel (bootPae bootedCpu))
+    (handler : ring0_kernel_path_preserves_ring3_inv M bootedKernelFrames bootedVectorBase (bootPae bootedCpu))
     (instrs : List UnifiedCpuInstr) :
     ∃ cpu', fullSystemTrace (realX86Ring0Dispatch M) bootedCpu instrs = some cpu' ∧
       UnifiedRing3Inv cpu' bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel := by
-  have ⟨cpu', htr, hinv', _, _⟩ := fullSystemTrace_preserves_inv (realX86Ring0Dispatch M)
-    bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel
-    (realX86Ring0Dispatch_satisfies_ax3a M bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel spec)
+  have safe := functionalBootFrom_implies_resumeSafe boot
+  have ⟨cpu', htr, hinv', _, _, _⟩ := fullSystemTrace_preserves_inv (realX86Ring0Dispatch M)
+    bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel (bootPae bootedCpu)
+    (realX86Ring0Dispatch_satisfies_ax3a M bootedKernelFrames bootedVectorBase bootedKernelCs bootedUserIntSel (bootPae bootedCpu) spec)
     handler
-    bootedCpu boot_establishes_resumeSafe.1 boot_establishes_resumeSafe.2.1 boot_establishes_resumeSafe.2.2 instrs
+    bootedCpu safe.1 safe.2.1 safe.2.2.1 safe.2.2.2 instrs
   exact ⟨cpu', htr, hinv'⟩
 
 /-- **Single-Burst Ring-3 Isolation Until First Trap**:
@@ -138,8 +57,11 @@ theorem retroos_ring3_isolation_full_run (M : X86HwModel)
     execution never escapes, any trap enters Ring 0 at `bootedKernelCs` with the
     exact stub offset, and while still in Ring 3 every kernel frame, page-table frame,
     descriptor-table frame, hardware page walk, and GDT/LDT/IDT is unchanged. -/
-@[retroos_headline]
-theorem retroos_ring3_isolation_until_first_trap (instrs : List UnifiedCpuInstr) :
+@[retroos_conditional]
+theorem retroos_ring3_isolation_until_first_trap
+    {preBootCpu bootedCpu : UnifiedCpuState} {bootedKernelFrames : BitVec 64 → Prop} {bootedVectorBase : BitVec 32}
+    (boot : FunctionalBootFrom preBootCpu bootedCpu bootedKernelFrames bootedVectorBase (bootPae bootedCpu))
+    (instrs : List UnifiedCpuInstr) :
     match unifiedRunTrace bootedCpu instrs with
     | .escaped _ => False
     | .trapRing0 vec sel off =>
@@ -153,37 +75,45 @@ theorem retroos_ring3_isolation_until_first_trap (instrs : List UnifiedCpuInstr)
       (∀ va acc,
         hwWalk cpu'.pagingMode (toPhysMem cpu'.mem) cpu'.cr3 cpu'.paePdpt va acc =
         hwWalk bootedCpu.pagingMode (toPhysMem bootedCpu.mem) bootedCpu.cr3 bootedCpu.paePdpt va acc) ∧
-      cpu'.gdt = bootedCpu.gdt ∧ cpu'.ldt = bootedCpu.ldt ∧ cpu'.idt = bootedCpu.idt :=
-  unified_ring3_trace_safe bootedCpu bootedKernelFrames bootedVectorBase bootedKernelCs
-    bootedUserIntSel boot_establishes_resumeSafe.1
-    boot_establishes_resumeSafe.2.1 boot_establishes_resumeSafe.2.2 instrs
+      cpu'.gdt = bootedCpu.gdt ∧ cpu'.ldt = bootedCpu.ldt ∧ cpu'.idt = bootedCpu.idt := by
+  have safe := functionalBootFrom_implies_resumeSafe boot
+  exact unified_ring3_trace_safe bootedCpu bootedKernelFrames bootedVectorBase bootedKernelCs
+    bootedUserIntSel safe.1
+    safe.2.1 safe.2.2.1 instrs
 
-/-- **UNCONDITIONAL End-to-End Frame Conservation Theorem**:
+/-- **End-to-End Frame Conservation Theorem**:
     After ANY finite interleaved trace of ABI ops, real Rust `supply_pages_core`,
     `take_page_core`, and `release_page_core` starting from `bootedSupplyState`,
     the frames retained internally (`reserve + returned + liveData + ptFrames`)
     equal the exact number of frames entrusted through the ABI. -/
-@[retroos_headline]
-theorem retroos_frame_conservation_unconditional
+@[retroos_conditional]
+theorem retroos_frame_conservation
+    {bootedSupplyState : CoupledSystemState Bool Unit Unit Nat}
+    (initial : Ax4Body bootedSupplyState)
     {st' : CoupledSystemState Bool Unit Unit Nat}
     (htrace : CoupledTrace bootedSupplyState st') :
     st'.supply.reserve.count.val + st'.supply.returned_count.val +
       (liveFrames st'.metal st'.managed).length + st'.ptFrames = st'.entrusted.length :=
-  (supplyMetalTrace_end_to_end_conservation boot_establishes_supply_metal_coupling htrace).2
+  (supplyMetalTrace_end_to_end_conservation initial htrace).2
 
-/-- **UNCONDITIONAL Zero-Leak Teardown Theorem**:
+def TornDown (st : CoupledSystemState Bool Unit Unit Nat) : Prop :=
+  (∀ s a f, st.metal.ledger f = .unallocated → ¬ pteUsesFrame f (st.metal.pt s a)) ∧
+  st.ptFrames = 0
+
+/-- **Zero-Leak Teardown Theorem**:
     After ANY trace from `bootedSupplyState`, once all user mappings and internal
     page tables are torn down, 100% of entrusted frames are back in `reserve + returned`. -/
-@[retroos_headline]
-theorem retroos_teardown_zero_leak_unconditional
+@[retroos_conditional]
+theorem retroos_teardown_zero_leak
+    {bootedSupplyState : CoupledSystemState Bool Unit Unit Nat}
+    (initial : Ax4Body bootedSupplyState)
     {st' : CoupledSystemState Bool Unit Unit Nat}
     (htrace : CoupledTrace bootedSupplyState st')
-    (hemptyData : ∀ s a f, st'.metal.ledger f = .unallocated → ¬ pteUsesFrame f (st'.metal.pt s a))
-    (hemptyPt : st'.ptFrames = 0) :
+    (empty : TornDown st') :
     st'.supply.reserve.count.val + st'.supply.returned_count.val = st'.entrusted.length ∧
     (∀ f, st'.metal.ledger f = .unallocated → st'.metal.refCount f = 0) :=
   supplyMetalTrace_teardown_returns_all_entrusted
-    boot_establishes_supply_metal_coupling htrace hemptyData hemptyPt
+    initial htrace empty.1 empty.2
 
 /-- **x86-64 Long-Mode COW `#PF` → Split → Leaf PTE Write → Resume (From Boot State)**:
     For ANY active COW user page `va` and write value `val` in the booted x86-64
@@ -194,8 +124,11 @@ theorem retroos_teardown_zero_leak_unconditional
     *Scope*: covers x86-64 long mode from `bootedCowCpu`/`bootedCowMetal`; 386 legacy
     and 686 PAE paging modes, and COW faults after arbitrary reachable kernel states,
     are not yet proved. -/
-@[retroos_headline]
+@[retroos_conditional]
 theorem retroos_cow_pf_resume_long64_from_boot
+    {bootedVectorBase : BitVec 32} {bootedCowCpu : IntelCpu.CpuState}
+    {bootedCowMetal : MetalMachineState Bool Unit Unit Nat}
+    (initial : Ax5Body bootedVectorBase bootedKernelCs bootedUserIntSel bootedCowCpu bootedCowMetal)
     {va : BitVec 64} {nx : Bool} {oldFrame : BitVec 64} (val : Nat)
     (hcow : bootedCowMetal.pt bootedCowMetal.active (pageBase va) =
       .cowShared .writable nx oldFrame) :
@@ -214,20 +147,20 @@ theorem retroos_cow_pf_resume_long64_from_boot
       CpuMetalCowCoupling bootedVectorBase bootedKernelCs bootedUserIntSel cpu' m' ∧
       metalAlpha m' = applyGuestOp (metalAlpha bootedCowMetal) (.write (pageBase va) val) ∧
       (∀ f, bootedCowMetal.ledger f = .callerOwned → cpu'.ram f = bootedCowCpu.ram f)) := by
-  have ⟨hc, hmode, havail, hpool, hcow_pfn, hpath⟩ := boot_establishes_cow_coupling
+  have ⟨hc, hmode, havail, hpool, hcow_pfn, hpath⟩ := initial
   exact intelCpu_cow_pf_resume_refines hc val hmode (hpath va nx oldFrame hcow) hcow havail hpool
     (hcow_pfn bootedCowMetal.active (pageBase va) .writable nx oldFrame hcow)
 
 -- ============================================================================
--- 4. Axiom Satisfiability Proofs (Consistency Witnesses — Zero Custom Axioms)
+-- 4. Boot witnesses
 -- ============================================================================
 
 /-- Simultaneous boot witnesses. Dispatch refinement is a separate open obligation. -/
-theorem all_axioms_satisfiable :
+theorem boot_models_inhabited :
     ∃ (cpu0 cpu1 : UnifiedCpuState) (kf : BitVec 64 → Prop) (vb : BitVec 32)
       (st : CoupledSystemState Bool Unit Unit Nat)
       (cowCpu : IntelCpu.CpuState) (cowM : MetalMachineState Bool Unit Unit Nat),
-      FunctionalBootFrom cpu0 cpu1 kf vb ∧
+      FunctionalBootFrom cpu0 cpu1 kf vb (bootPae cpu1) ∧
       Ax4Body st ∧ Ax5Body vb bootedKernelCs bootedUserIntSel cowCpu cowM := by
   rcases functionalBootFrom_inhabited with ⟨cpu0, cpu1, hboot⟩
   rcases supplyMetalCoupling_inhabited with ⟨m, s, hw, managed, pt, ent, hsupply, _⟩

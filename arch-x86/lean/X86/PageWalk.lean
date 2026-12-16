@@ -72,19 +72,96 @@ def frame64 (raw : BitVec 64) : BitVec 64 :=
 -- 1. 2-Level Legacy Mode (32-bit VA: [31:22]=PD, [21:12]=PT, [11:0]=offset)
 -- ============================================================================
 
-/-- Hardware 2-level x86 page walk (4 KiB pages). Returns `some (phys_frame, offset)`
-    iff the access is permitted by hardware, or `none` on hardware `#PF`. -/
-def walkLegacy (mem : PhysMem) (cr3Frame : BitVec 64) (va : BitVec 32) (acc : Access) :
-    Option (BitVec 64 × BitVec 12) :=
+/-- Effective permissions of a translation: the AND of the `U/S` and `R/W`
+    bits of every level, and execute-disable if any level sets `NX`. -/
+structure Perms where
+  user  : Bool
+  write : Bool
+  nx    : Bool
+
+def Perms.and (a b : Perms) : Perms := ⟨a.user && b.user, a.write && b.write, a.nx || b.nx⟩
+
+/-- Whether an access is permitted by a translation's effective permissions. -/
+def Perms.allows (p : Perms) (acc : Access) : Bool :=
+  (!acc.user || p.user) && (!acc.write || p.write) && (!(acc.exec && acc.nx) || !p.nx)
+
+def present32 (raw : BitVec 32) : Bool := (raw &&& 0x1#32) != 0#32
+def present64 (raw : BitVec 64) : Bool := (raw &&& 0x1#64) != 0#64
+
+def perms32 (raw : BitVec 32) : Perms :=
+  ⟨(raw &&& 0x4#32) != 0#32, (raw &&& 0x2#32) != 0#32, false⟩
+
+def perms64 (raw : BitVec 64) : Perms :=
+  ⟨(raw &&& 0x4#64) != 0#64, (raw &&& 0x2#64) != 0#64,
+    (raw &&& 0x8000_0000_0000_0000#64) != 0#64⟩
+
+/-- PAE PDPTEs carry no `U/S`, `R/W` or `NX` (Intel SDM Table 4-8). -/
+def permsNone : Perms := ⟨true, true, false⟩
+
+theorem Perms.allows_and (a b : Perms) (acc : Access) :
+    (a.and b).allows acc = (a.allows acc && b.allows acc) := by
+  cases a; cases b; cases acc
+  simp only [Perms.and, Perms.allows]
+  rename_i a1 a2 a3 b1 b2 b3 c1 c2 c3 c4
+  cases a1 <;> cases a2 <;> cases a3 <;> cases b1 <;> cases b2 <;> cases b3 <;>
+    cases c1 <;> cases c2 <;> cases c3 <;> cases c4 <;> rfl
+
+theorem checkPerm32_eq (raw : BitVec 32) (acc : Access) :
+    checkPerm32 raw acc = (present32 raw && (perms32 raw).allows acc) := by
+  unfold checkPerm32 present32 perms32 Perms.allows
+  cases (raw &&& 0x1#32) != 0#32 <;> cases (raw &&& 0x4#32) != 0#32 <;>
+    cases (raw &&& 0x2#32) != 0#32 <;> cases acc.user <;> cases acc.write <;>
+    cases acc.exec <;> cases acc.nx <;> rfl
+
+theorem checkPerm64_eq (raw : BitVec 64) (acc : Access) :
+    checkPerm64 raw acc = (present64 raw && (perms64 raw).allows acc) := by
+  unfold checkPerm64 present64 perms64 Perms.allows
+  cases (raw &&& 0x1#64) != 0#64 <;> cases h : (raw &&& 0x4#64) != 0#64 <;>
+    cases (raw &&& 0x2#64) != 0#64 <;>
+    cases h8 : (raw &&& 0x8000_0000_0000_0000#64) != 0#64 <;>
+    cases acc.user <;> cases acc.write <;> cases acc.exec <;> cases acc.nx <;>
+    simp_all
+
+/-- The 2-level translation: frame, offset and effective permissions, or
+    `none` if a level is not present. -/
+def translateLegacy (mem : PhysMem) (cr3Frame : BitVec 64) (va : BitVec 32) :
+    Option (BitVec 64 × BitVec 12 × Perms) :=
   let pdIdx := (va >>> 22).toNat
   let ptIdx := ((va >>> 12) &&& 0x3FF#32).toNat
   let off   := BitVec.setWidth 12 va
   let pde   := mem.read32 cr3Frame pdIdx
-  if !checkPerm32 pde acc then none
+  if !present32 pde then none
   else
     let pte := mem.read32 (frame32 pde) ptIdx
-    if !checkPerm32 pte acc then none
-    else some (frame32 pte, off)
+    if !present32 pte then none
+    else some (frame32 pte, off, (perms32 pde).and (perms32 pte))
+
+/-- Hardware 2-level x86 page walk (4 KiB pages): translate, then check the
+    access against the effective permissions. -/
+def walkLegacy (mem : PhysMem) (cr3Frame : BitVec 64) (va : BitVec 32) (acc : Access) :
+    Option (BitVec 64 × BitVec 12) :=
+  (translateLegacy mem cr3Frame va).bind fun (f, off, p) =>
+    if p.allows acc then some (f, off) else none
+
+/-- `walkLegacy` checked level by level. -/
+theorem walkLegacy_eq (mem : PhysMem) (cr3Frame : BitVec 64) (va : BitVec 32) (acc : Access) :
+    walkLegacy mem cr3Frame va acc =
+      (let pdIdx := (va >>> 22).toNat
+       let ptIdx := ((va >>> 12) &&& 0x3FF#32).toNat
+       let off   := BitVec.setWidth 12 va
+       let pde   := mem.read32 cr3Frame pdIdx
+       if !checkPerm32 pde acc then none
+       else
+         let pte := mem.read32 (frame32 pde) ptIdx
+         if !checkPerm32 pte acc then none
+         else some (frame32 pte, off)) := by
+  unfold walkLegacy translateLegacy
+  simp only [checkPerm32_eq]
+  generalize mem.read32 cr3Frame (va >>> 22).toNat = pde
+  generalize mem.read32 (frame32 pde) ((va >>> 12) &&& 0x3FF#32).toNat = pte
+  cases h1 : present32 pde <;> cases h2 : present32 pte <;>
+    cases h3 : (perms32 pde).allows acc <;> cases h4 : (perms32 pte).allows acc <;>
+    simp [Perms.allows_and, h1, h2, h3, h4]
 
 /-- Legacy root kernel-isolation invariant: every kernel PD slot (`768..1024`,
     covering `0xC000_0000..0xFFFF_FFFF`) is supervisor-only (`USER = 0`). -/
@@ -107,7 +184,7 @@ theorem legacy_guest_cannot_access_kernel
     have : va >>> 22 < 1024#32 := by clear * - va; bv_decide
     simpa [BitVec.lt_def] using this
   have hSup := hProt (va >>> 22).toNat hPdLo hPdHi
-  unfold walkLegacy checkPerm32
+  repeat rw [walkLegacy_eq]; unfold checkPerm32
   dsimp only
   rw [hSup, hGuest]
   simp
@@ -116,11 +193,11 @@ theorem legacy_guest_cannot_access_kernel
 -- 2. 3-Level PAE Mode (32-bit VA: [31:30]=PDPT, [29:21]=PD, [20:12]=PT)
 -- ============================================================================
 
-/-- Hardware 3-level x86 PAE page walk (4 KiB pages).
-    `hwPdpt` is the 4-entry hardware PDPTR array loaded from `CR3`.
-    Per Intel SDM Vol. 3A Table 4-8, `hwPdpt[i]` has NO `U/S` or `R/W` bit! -/
-def walkPae (mem : PhysMem) (hwPdpt : Fin 4 → BitVec 64) (va : BitVec 32) (acc : Access) :
-    Option (BitVec 64 × BitVec 12) :=
+/-- The 3-level PAE translation. `hwPdpt` is the 4-entry hardware PDPTR array
+    loaded from `CR3`; per Intel SDM Vol. 3A Table 4-8 its entries have no
+    `U/S`, `R/W` or `NX` bit, so they contribute only presence. -/
+def translatePae (mem : PhysMem) (hwPdpt : Fin 4 → BitVec 64) (va : BitVec 32) :
+    Option (BitVec 64 × BitVec 12 × Perms) :=
   let pdptIdx : Fin 4 := ⟨(va >>> 30).toNat, by
     have : va >>> 30 < 4#32 := by clear * - va; bv_decide
     simpa [BitVec.lt_def] using this⟩
@@ -131,11 +208,51 @@ def walkPae (mem : PhysMem) (hwPdpt : Fin 4 → BitVec 64) (va : BitVec 32) (acc
   if !checkPaePdpte pdpte then none
   else
     let pde := mem.read64 (frame64 pdpte) pdIdx
-    if !checkPerm64 pde acc then none
+    if !present64 pde then none
     else
       let pte := mem.read64 (frame64 pde) ptIdx
-      if !checkPerm64 pte acc then none
-      else some (frame64 pte, off)
+      if !present64 pte then none
+      else some (frame64 pte, off, permsNone.and ((perms64 pde).and (perms64 pte)))
+
+/-- Hardware 3-level x86 PAE page walk (4 KiB pages): translate, then check. -/
+def walkPae (mem : PhysMem) (hwPdpt : Fin 4 → BitVec 64) (va : BitVec 32) (acc : Access) :
+    Option (BitVec 64 × BitVec 12) :=
+  (translatePae mem hwPdpt va).bind fun (f, off, p) =>
+    if p.allows acc then some (f, off) else none
+
+theorem permsNone_allows (acc : Access) : permsNone.allows acc = true := by
+  cases acc; rename_i a b c d; cases a <;> cases b <;> cases c <;> cases d <;> rfl
+
+/-- `walkPae` checked level by level. -/
+theorem walkPae_eq (mem : PhysMem) (hwPdpt : Fin 4 → BitVec 64) (va : BitVec 32) (acc : Access) :
+    walkPae mem hwPdpt va acc =
+      (let pdptIdx : Fin 4 := ⟨(va >>> 30).toNat, by
+         have : va >>> 30 < 4#32 := by clear * - va; bv_decide
+         simpa [BitVec.lt_def] using this⟩
+       let pdIdx := ((va >>> 21) &&& 0x1FF#32).toNat
+       let ptIdx := ((va >>> 12) &&& 0x1FF#32).toNat
+       let off   := BitVec.setWidth 12 va
+       let pdpte := hwPdpt pdptIdx
+       if !checkPaePdpte pdpte then none
+       else
+         let pde := mem.read64 (frame64 pdpte) pdIdx
+         if !checkPerm64 pde acc then none
+         else
+           let pte := mem.read64 (frame64 pde) ptIdx
+           if !checkPerm64 pte acc then none
+           else some (frame64 pte, off)) := by
+  unfold walkPae translatePae
+  simp only [checkPerm64_eq]
+  cases h0 : checkPaePdpte (hwPdpt ⟨(va >>> 30).toNat, by
+      have : va >>> 30 < 4#32 := by clear * - va; bv_decide
+      simpa [BitVec.lt_def] using this⟩)
+  · simp [h0]
+  · simp only [h0, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    generalize mem.read64 _ ((va >>> 21) &&& 0x1FF#32).toNat = pde
+    generalize mem.read64 (frame64 pde) ((va >>> 12) &&& 0x1FF#32).toNat = pte
+    cases h1 : present64 pde <;> cases h2 : present64 pte <;>
+      cases h3 : (perms64 pde).allows acc <;> cases h4 : (perms64 pte).allows acc <;>
+      simp [Perms.allows_and, permsNone_allows, h1, h2, h3, h4]
 
 /-- PAE root kernel-isolation invariant:
     `hwPdpt[3]` points to `rootFrame` (recursive), AND every entry `rootFrame[0..512]`
@@ -160,7 +277,7 @@ theorem pae_guest_cannot_access_kernel
   have hPdHi : ((va >>> 21) &&& 0x1FF#32).toNat < 512 := by
     have : ((va >>> 21) &&& 0x1FF#32) < 512#32 := by clear * - va; bv_decide
     simpa [BitVec.lt_def] using this
-  unfold walkPae
+  repeat rw [walkPae_eq]
   have hFin : (⟨(va >>> 30).toNat, by
       have : va >>> 30 < 4#32 := by clear * - va; bv_decide
       simpa [BitVec.lt_def] using this⟩ : Fin 4) = 3 := by
@@ -189,7 +306,7 @@ theorem pae_root0_user_allows_guest_pt_write
     (hUserPd0User  : (mem.read64 userPdFrame 0 &&& 0x7#64) = 0x7#64)
     (hUserPd0Frame : frame64 (mem.read64 userPdFrame 0) = userPtFrame) :
     walkPae mem hwPdpt 0xC000_0000#32 ⟨true, true, false, true⟩ = some (userPtFrame, 0#12) := by
-  unfold walkPae checkPaePdpte checkPerm64
+  repeat rw [walkPae_eq]; unfold checkPaePdpte checkPerm64
   have h1 : (mem.read64 rootFrame 0 &&& 0x1#64) ≠ 0#64 ∧
             (mem.read64 rootFrame 0 &&& 0x2#64) ≠ 0#64 ∧
             (mem.read64 rootFrame 0 &&& 0x4#64) ≠ 0#64 := by
@@ -228,7 +345,7 @@ theorem pae_guest_can_access_userspace
     have : va >>> 30 < 3#32 := by clear * - hUserVa; bv_decide
     simpa [BitVec.lt_def] using this
   refine ⟨by omega, ?_⟩
-  unfold walkPae
+  repeat rw [walkPae_eq]
   have hFin : (⟨(va >>> 30).toNat, by
       have : va >>> 30 < 4#32 := by clear * - va; bv_decide
       simpa [BitVec.lt_def] using this⟩ : Fin 4) = pdptIdx := by
@@ -243,26 +360,65 @@ theorem pae_guest_can_access_userspace
 --    [29:21]=PD, [20:12]=PT, [11:0]=offset)
 -- ============================================================================
 
-/-- Hardware 4-level x86-64 page walk (4 KiB pages). -/
-def walkLong4 (mem : PhysMem) (pml4Frame : BitVec 64) (va : BitVec 64) (acc : Access) :
-    Option (BitVec 64 × BitVec 12) :=
+/-- The 4-level x86-64 translation. -/
+def translateLong4 (mem : PhysMem) (pml4Frame : BitVec 64) (va : BitVec 64) :
+    Option (BitVec 64 × BitVec 12 × Perms) :=
   let pml4Idx := ((va >>> 39) &&& 0x1FF#64).toNat
   let pdptIdx := ((va >>> 30) &&& 0x1FF#64).toNat
   let pdIdx   := ((va >>> 21) &&& 0x1FF#64).toNat
   let ptIdx   := ((va >>> 12) &&& 0x1FF#64).toNat
   let off     := BitVec.setWidth 12 va
   let pml4e   := mem.read64 pml4Frame pml4Idx
-  if !checkPerm64 pml4e acc then none
+  if !present64 pml4e then none
   else
     let pdpte := mem.read64 (frame64 pml4e) pdptIdx
-    if !checkPerm64 pdpte acc then none
+    if !present64 pdpte then none
     else
       let pde := mem.read64 (frame64 pdpte) pdIdx
-      if !checkPerm64 pde acc then none
+      if !present64 pde then none
       else
         let pte := mem.read64 (frame64 pde) ptIdx
-        if !checkPerm64 pte acc then none
-        else some (frame64 pte, off)
+        if !present64 pte then none
+        else some (frame64 pte, off,
+          (perms64 pml4e).and ((perms64 pdpte).and ((perms64 pde).and (perms64 pte))))
+
+/-- Hardware 4-level x86-64 page walk (4 KiB pages): translate, then check. -/
+def walkLong4 (mem : PhysMem) (pml4Frame : BitVec 64) (va : BitVec 64) (acc : Access) :
+    Option (BitVec 64 × BitVec 12) :=
+  (translateLong4 mem pml4Frame va).bind fun (f, off, p) =>
+    if p.allows acc then some (f, off) else none
+
+/-- `walkLong4` checked level by level. -/
+theorem walkLong4_eq (mem : PhysMem) (pml4Frame : BitVec 64) (va : BitVec 64) (acc : Access) :
+    walkLong4 mem pml4Frame va acc =
+      (let pml4Idx := ((va >>> 39) &&& 0x1FF#64).toNat
+       let pdptIdx := ((va >>> 30) &&& 0x1FF#64).toNat
+       let pdIdx   := ((va >>> 21) &&& 0x1FF#64).toNat
+       let ptIdx   := ((va >>> 12) &&& 0x1FF#64).toNat
+       let off     := BitVec.setWidth 12 va
+       let pml4e   := mem.read64 pml4Frame pml4Idx
+       if !checkPerm64 pml4e acc then none
+       else
+         let pdpte := mem.read64 (frame64 pml4e) pdptIdx
+         if !checkPerm64 pdpte acc then none
+         else
+           let pde := mem.read64 (frame64 pdpte) pdIdx
+           if !checkPerm64 pde acc then none
+           else
+             let pte := mem.read64 (frame64 pde) ptIdx
+             if !checkPerm64 pte acc then none
+             else some (frame64 pte, off)) := by
+  unfold walkLong4 translateLong4
+  simp only [checkPerm64_eq]
+  generalize mem.read64 pml4Frame ((va >>> 39) &&& 0x1FF#64).toNat = a
+  generalize mem.read64 (frame64 a) ((va >>> 30) &&& 0x1FF#64).toNat = b
+  generalize mem.read64 (frame64 b) ((va >>> 21) &&& 0x1FF#64).toNat = c
+  generalize mem.read64 (frame64 c) ((va >>> 12) &&& 0x1FF#64).toNat = d
+  cases h1 : present64 a <;> cases h2 : present64 b <;> cases h3 : present64 c <;>
+    cases h4 : present64 d <;> simp [h1, h2, h3, h4] <;>
+    cases h5 : (perms64 a).allows acc <;> cases h6 : (perms64 b).allows acc <;>
+    cases h7 : (perms64 c).allows acc <;> cases h8 : (perms64 d).allows acc <;>
+    simp [Perms.allows_and, h5, h6, h7, h8]
 
 /-- Compat/Long-mode kernel-isolation invariant:
     1. In `PML4[0]`'s PDPT (`pdpt0Frame`), every slot `pdptIdx ≥ 3`
@@ -293,7 +449,7 @@ theorem compat_guest_cannot_access_low_kernel
   have hPdptHi : ((va >>> 30) &&& 0x1FF#64).toNat < 512 := by
     have : ((va >>> 30) &&& 0x1FF#64) < 512#64 := by clear * - va; bv_decide
     simpa [BitVec.lt_def] using this
-  unfold walkLong4
+  repeat rw [walkLong4_eq]
   rw [hPml4Zero]
   by_cases h1 : checkPerm64 (mem.read64 pml4Frame 0) acc = true
   · simp only [h1, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hProt.1]
@@ -316,7 +472,7 @@ theorem compat_guest_cannot_access_high_kernel
     have : ((va >>> 39) &&& 0x1FF#64) < 512#64 := by clear * - va; bv_decide
     simpa [BitVec.lt_def] using this
   have hSup := hProt.2.2 ((va >>> 39) &&& 0x1FF#64).toNat hHigh hHi
-  unfold walkLong4 checkPerm64
+  repeat rw [walkLong4_eq]; unfold checkPerm64
   dsimp only
   rw [hSup, hGuest]
   simp

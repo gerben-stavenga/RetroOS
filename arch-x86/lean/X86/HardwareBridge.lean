@@ -220,7 +220,7 @@ theorem cpuMetalCoupling_inhabited :
     have hp3 : checkPerm64 0x13007#64 { user := true, write := true, exec := false, nx := false } = true := by decide
     have hp4 : checkPerm64 0x02007#64 { user := true, write := true, exec := false, nx := false } = true := by decide
     intro va
-    simp only [IntelCpu.hwWalk, walkLong4, cpu0, phys0]
+    simp only [IntelCpu.hwWalk, walkLong4_eq, cpu0, phys0]
     by_cases hpb : pageBase va = 0x1000#64
     · have hidx := (walkLong4_idx_iff_pageBase va).mpr hpb
       rcases hidx with ⟨h0, h1, h2, h3⟩
@@ -1042,7 +1042,7 @@ theorem walkLong4_writeLeafPte4 (phys : PhysMem) (cr3 : BitVec 64)
       phys.read64 (frame64 (phys.read64 (frame64 (phys.read64 cr3 j0)) j1)) j2 := by
     change (if frame64 (phys.read64 (frame64 (phys.read64 cr3 j0)) j1) = ptFrame ∧ j2 = i3 then _ else _) = _
     simp [hpd_ne]
-  simp only [IntelCpu.hwWalk, walkLong4]
+  simp only [IntelCpu.hwWalk, walkLong4_eq]
   change Option.map Prod.fst (
     let pml4e := (writeLeafPte4 phys cr3 va ((nf <<< 12) ||| 0x7#64)).read64 cr3 j0
     if !checkPerm64 pml4e { user := true, write := true, exec := false, nx := nxe } then none
@@ -1394,7 +1394,7 @@ theorem cpuMetalCowCoupling_cow_inhabited :
       IntelCpu.hwWalk cpu0.pagingMode cpu0.phys cpu0.cr3 cpu0.paePdpt va
         { user := true, write := true, exec := false, nx := cpu0.nxe } = none := by
     intro va
-    simp only [IntelCpu.hwWalk, walkLong4, cpu0, phys0]
+    simp only [IntelCpu.hwWalk, walkLong4_eq, cpu0, phys0]
     have hne11_10 : (0x11#64 : BitVec 64) ≠ 0x10#64 := by decide
     have hne12_10 : (0x12#64 : BitVec 64) ≠ 0x10#64 := by decide
     have hne12_11 : (0x12#64 : BitVec 64) ≠ 0x11#64 := by decide
