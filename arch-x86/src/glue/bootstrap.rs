@@ -63,17 +63,17 @@ pub fn init_secondary() {
     let pae = crate::x86::read_cr4() & crate::x86_defs::cr4::PAE != 0;
     unsafe {
         let cpu = &mut (*crate::glue::core_ptr()).paging;
-        match entries(pae) {
-            Entries::E32(e) => boot::init_secondary_legacy(cpu, e, &mut *ROOT.get().cast()),
-            Entries::E64(e) => boot::init_secondary_pae(cpu, e, &mut *ROOT.get().cast()),
+        match page_access(pae) {
+            PageAccess::E32(e) => boot::init_secondary_legacy(cpu, &e, &mut *ROOT.get().cast()),
+            PageAccess::E64(e) => boot::init_secondary_pae(cpu, &e, &mut *ROOT.get().cast()),
         }
     }
 }
 
 pub fn setup_long_mode_tables() {
     with_current_mut(|core, tables| {
-        if let EntriesMut::E64(e) = tables {
-            boot::setup_long_mode_tables_for(&mut core.paging, e);
+        if let PageAccess::E64(mut e) = tables {
+            boot::setup_long_mode_tables_for(&mut core.paging, &mut e);
         }
     });
 }
@@ -85,15 +85,15 @@ pub fn finish_setup_paging() {
 
 pub fn read_boot_physical(physical: u64, out: &mut [u8]) -> bool {
     with_current_mut(|_, tables| match tables {
-        EntriesMut::E32(e) => boot::read_boot_physical_in(e, physical, out),
-        EntriesMut::E64(e) => boot::read_boot_physical_in(e, physical, out),
+        PageAccess::E32(mut e) => boot::read_boot_physical_in(&mut e, physical, out),
+        PageAccess::E64(mut e) => boot::read_boot_physical_in(&mut e, physical, out),
     })
 }
 
 pub fn map_boot_mmio(va: usize, phys: u64) -> bool {
     let mapped = with_current_mut(|core, tables| match tables {
-        EntriesMut::E32(e) => boot::map_boot_mmio_in(&mut core.paging, e, va, phys),
-        EntriesMut::E64(e) => boot::map_boot_mmio_in(&mut core.paging, e, va, phys),
+        PageAccess::E32(mut e) => boot::map_boot_mmio_in(&mut core.paging, &mut e, va, phys),
+        PageAccess::E64(mut e) => boot::map_boot_mmio_in(&mut core.paging, &mut e, va, phys),
     });
     if mapped {
         flush_tlb();
@@ -149,14 +149,6 @@ pub(super) fn zero_resident(address: usize, bytes: usize) {
     }
 }
 
-pub(super) fn replace_window<E: Entry>(slot: &mut E, value: E) -> E {
-    let ptr = &raw mut *slot;
-    unsafe {
-        let old = ptr.read_volatile();
-        ptr.write_volatile(value);
-        old
-    }
-}
 
 pub(super) fn read_window(address: usize, out: &mut [u8]) {
     unsafe {

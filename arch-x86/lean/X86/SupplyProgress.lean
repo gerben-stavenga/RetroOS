@@ -24,19 +24,23 @@ abbrev available := PageSupply.Insts.Arch_abiBackendPage_supplyPageSupplyOps.pag
 
 variable {sup : PageSupply} {input : arch_abi.page_supply.PageInput}
 
-theorem take_reserve (bounds : SupplyBounds sup input)
+theorem take_reserve_exact (bounds : SupplyBounds sup input)
     (depth : sup.core.fault_depth ≠ 0#usize) (pos : 1 ≤ sup.core.reserve.count.val) :
     ∃ p next, takePage sup input = ok (some p, next, input) ∧
       next.core.fault_depth = sup.core.fault_depth ∧
       next.core.reserve.count.val = sup.core.reserve.count.val - 1 ∧
       next.core.fault_pages_current.val = sup.core.fault_pages_current.val + 1 ∧
       next.core.fault_pages_used.val = sup.core.fault_pages_used.val + 1 ∧
-      SupplyBounds next input := by
+      SupplyBounds next input ∧
+      p = sup.core.reserve.pages.val[next.core.reserve.count.val]! ∧
+      next.core.reserve.pages = sup.core.reserve.pages := by
   have lim := bounds.reserve
   have cur := bounds.current
   have used := bounds.used
   have pop : sup.core.reserve.pop ⦃ out => ∃ p, out.1 = some p ∧
-      out.2.count.val = sup.core.reserve.count.val - 1 ⦄ := by
+      out.2.count.val = sup.core.reserve.count.val - 1 ∧
+      p = sup.core.reserve.pages.val[out.2.count.val]! ∧
+      out.2.pages = sup.core.reserve.pages ⦄ := by
     unfold ReserveCore.pop
     split
     · scalar_tac
@@ -47,9 +51,10 @@ theorem take_reserve (bounds : SupplyBounds sup input)
       simp only [UScalarTy.numBits]
       rcases System.Platform.numBits_eq with hb | hb <;> rw [hb] <;> omega
     simp only [lift, Std.bind_ok]
-    step as ⟨p, _⟩
-    exact ⟨p, rfl, by omega⟩
-  obtain ⟨⟨o, rc⟩, hp, p, ho, hc⟩ := runSupply pop
+    step as ⟨p, hp⟩
+    refine ⟨p, rfl, hi, ?_⟩
+    rw [← cast, hp, getElem!_pos]
+  obtain ⟨⟨o, rc⟩, hp, p, ho, hc, hit, kept⟩ := runSupply pop
   change o = some p at ho
   subst o
   change rc.count.val = sup.core.reserve.count.val - 1 at hc
@@ -60,7 +65,7 @@ theorem take_reserve (bounds : SupplyBounds sup input)
   unfold takePage PageSupply.Insts.Arch_abiBackendPage_supplyPageSupplyOps.take_page
     PageSupply.take_page take_page_core
   simp only [bne_iff_ne, ite_eq_left depth, hp, Std.bind_ok, Std.uncurry_apply_pair, hcur, hused]
-  refine ⟨p, { core := { sup.core with reserve := rc, fault_pages_current := c, fault_pages_used := u } }, rfl, rfl, hc, ec, eu, ?_⟩
+  refine ⟨p, { core := { sup.core with reserve := rc, fault_pages_current := c, fault_pages_used := u } }, rfl, rfl, hc, ec, eu, ?_, hit, kept⟩
   have one : (1#usize).val = 1 := rfl
   constructor
   · exact hc.trans_le (by omega)
@@ -69,6 +74,17 @@ theorem take_reserve (bounds : SupplyBounds sup input)
     omega
   · change u.val + rc.count.val ≤ _
     omega
+
+theorem take_reserve (bounds : SupplyBounds sup input)
+    (depth : sup.core.fault_depth ≠ 0#usize) (pos : 1 ≤ sup.core.reserve.count.val) :
+    ∃ p next, takePage sup input = ok (some p, next, input) ∧
+      next.core.fault_depth = sup.core.fault_depth ∧
+      next.core.reserve.count.val = sup.core.reserve.count.val - 1 ∧
+      next.core.fault_pages_current.val = sup.core.fault_pages_current.val + 1 ∧
+      next.core.fault_pages_used.val = sup.core.fault_pages_used.val + 1 ∧
+      SupplyBounds next input := by
+  obtain ⟨p, next, run, hd, hr, hc, hu, good, _⟩ := take_reserve_exact bounds depth pos
+  exact ⟨p, next, run, hd, hr, hc, hu, good⟩
 
 theorem take_available (bounds : SupplyBounds sup input) :
     ∃ b, available sup input = ok b ∧

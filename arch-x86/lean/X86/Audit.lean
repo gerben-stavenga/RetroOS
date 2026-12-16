@@ -1,3 +1,4 @@
+import X86.LiveAudit
 import ArchAbi.AuditLib
 import ArchAbi.Invariant
 import X86.KernelHalf
@@ -36,15 +37,6 @@ import X86.TrustBase
 open Lean ArchAbi.AuditLib
 
 namespace X86.Audit
-
-/-- Opaque Aeneas external-crate function/type declarations transitively
-    referenced in the body of `arch_x86_core.dispatch.dispatch` (not `Prop`
-    behavioral axioms). Explicitly audited so any new opaque symbol in
-    `dispatch.dispatch` is caught at build time. -/
-def dispatchOpaqueDecls : List Name :=
-  [``arch_x86_core.mapping.edit_mappings,
-   ``arch_x86_core.mapping.rearrange_mappings,
-   ``arch_x86_core.core.mem.take]
 
 def transitionOpaqueDecls : List Name :=
   [``arch_x86_core.core.mem.size_of] ++ dispatchOpaqueDecls

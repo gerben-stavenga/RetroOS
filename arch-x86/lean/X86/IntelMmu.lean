@@ -179,27 +179,29 @@ private theorem cpu_root_base_spec (cpu : CpuPaging) :
     step*
     exact ⟨(fun h => by cases h), (fun h => by cases h), (by unfold paeRootBase; omega)⟩
 
-private theorem sync_loop0_spec (entries : Slice Entry64) (root : Std.Usize)
-    (hlen : root.val + 4 ≤ entries.length) :
-    sync_pae_hw_pdpt_core_loop0 Entry64.Insts.Arch_x86_corePagingEntry entries root 0#usize ⦃ entries' =>
-      entries'.length = entries.length ∧
+private theorem sync_loop0_spec {H : Type _} (h : H) (entries : Slice Entry64) (root : Std.Usize)
+    (hlen : root.val + 4 ≤ entries.length) (hnum : root.val + 4 ≤ 1048576) :
+    sync_pae_hw_pdpt_core_loop0 Entry64.Insts.Arch_x86_corePagingEntry (storeLive Entry64.Insts.Arch_x86_corePagingEntry) (h, entries) root 0#usize ⦃ st' =>
+      st'.1 = h ∧
+      st'.2.length = entries.length ∧
       (∀ k, k < 3 →
-        (entries'.val[root.val + k]!.bv &&& 0x1#64) = (entries.val[root.val + k]!.bv &&& 0x1#64) ∧
+        (st'.2.val[root.val + k]!.bv &&& 0x1#64) = (entries.val[root.val + k]!.bv &&& 0x1#64) ∧
         ((entries.val[root.val + k]!.bv &&& 0x1#64) ≠ 0#64 →
-          (entries'.val[root.val + k]!.bv &&& 0x4#64) = 0#64)) ∧
-      entries'.val[root.val + 3]! = entries.val[root.val + 3]! ⦄ := by
+          (st'.2.val[root.val + k]!.bv &&& 0x4#64) = 0#64)) ∧
+      st'.2.val[root.val + 3]! = entries.val[root.val + 3]! ⦄ := by
   unfold sync_pae_hw_pdpt_core_loop0
   apply loop.spec_decr_nat
-    (measure := fun ((_, i) : Slice Entry64 × Std.Usize) => 3 - i.val)
-    (inv := fun ((r, i) : Slice Entry64 × Std.Usize) =>
-      i.val ≤ 3 ∧
+    (measure := fun ((_, i) : (H × Slice Entry64) × Std.Usize) => 3 - i.val)
+    (inv := fun (((h', r), i) : (H × Slice Entry64) × Std.Usize) =>
+      i.val ≤ 3 ∧ h' = h ∧
       r.length = entries.length ∧
       (∀ k, i.val ≤ k → k < 4 → r.val[root.val + k]! = entries.val[root.val + k]!) ∧
       (∀ k, k < i.val →
         (r.val[root.val + k]!.bv &&& 0x1#64) = (entries.val[root.val + k]!.bv &&& 0x1#64) ∧
         ((entries.val[root.val + k]!.bv &&& 0x1#64) ≠ 0#64 →
           (r.val[root.val + k]!.bv &&& 0x4#64) = 0#64)))
-  · intro ⟨r, i⟩ ⟨hile, hrlen, hrem, hdone⟩
+  · intro ⟨⟨h0, r⟩, i⟩ ⟨hile, hh0, hrlen, hrem, hdone⟩
+    subst hh0
     unfold sync_pae_hw_pdpt_core_loop0.body
     dsimp only
     by_cases hi3 : i < 3#usize
@@ -207,29 +209,32 @@ private theorem sync_loop0_spec (entries : Slice Entry64) (root : Std.Usize)
       have hi_lt3 : i.val < 3 := by scalar_tac
       have hr_max : r.length ≤ Usize.max := r.property
       step as ⟨i1, hi1⟩
-      have hi1_r : i1 < r.len := by scalar_tac
+      have hi1_r : i1 < NUM_ENTRIES := by unfold NUM_ENTRIES; scalar_tac
       have hi1_len : i1.val < r.val.length := by change i1.val < r.length; omega
       simp only [hi1_r, ↓reduceIte]
-      step as ⟨e, e_post⟩
+      step with storeLive_load_spec as ⟨e, e_post⟩
+      have he_orig : e = entries.val[root.val + i.val]! := by
+        rw [e_post]
+        rw [show i1.val = root.val + i.val by omega]
+        exact hrem i.val (Nat.le_refl _) (by omega)
       unfold Entry64.Insts.Arch_x86_corePagingEntry.raw flags.PRESENT
       simp only [Std.bind_ok]
       step as ⟨xp, _, hxp_bv⟩
       step as ⟨xand, _, hxand_bv⟩
-      have he_orig : e = entries.val[root.val + i.val]! := by
-        have h1 := hrem i.val (Nat.le_refl _) (by omega)
-        rw [List.getElem!_eq_getElem?_getD, List.getElem?_eq_getElem (by omega), Option.getD_some] at h1
-        rw [e_post]
-        simpa [hi1] using h1
       by_cases hbt : (xand != 0#u64) = true
       · simp only [hbt, ↓reduceIte]
-        step as ⟨e', e'_post⟩
+        step with storeLive_load_spec as ⟨e', e'_post⟩
         have he'_eq : e' = e := by rw [e'_post, e_post]
         unfold Entry64.Insts.Arch_x86_corePagingEntry.from_raw flags.USER
         simp only [Std.bind_ok]
         step as ⟨i4, _, hi4_bv⟩
         step as ⟨i5, hi5_post⟩
         step as ⟨i6, _, hi6_bv_eq⟩
-        step as ⟨s, s_post⟩
+        step with storeLive_swap_spec as ⟨swr, _, hns1, s_post⟩
+        rcases swr with ⟨_, h1, s⟩
+        dsimp only at hns1 s_post
+        subst hns1
+        try dsimp only
         step as ⟨i7, hi7_post⟩
         have hset : s.val = r.val.set i1.val i6 := by simp [s_post, Slice.set, Slice.setAtNat]
         have hi6_bv : i6.bv = e.bv &&& (~~~0x4#64) :=
@@ -267,30 +272,32 @@ private theorem sync_loop0_spec (entries : Slice Entry64) (root : Std.Usize)
     · rw [ite_eq_right_iff.mpr (fun h => absurd h hi3)]
       simp only [WP.spec_ok]
       have hi_eq3 : i.val = 3 := by scalar_tac
-      exact ⟨hrlen, fun k hk => hdone k (by omega), hrem 3 (by omega) (by omega)⟩
-  · exact ⟨by scalar_tac, rfl, fun _ _ _ => rfl, fun _ hlt => by scalar_tac⟩
+      exact ⟨trivial, hrlen, fun k hk => hdone k (by omega), hrem 3 (by omega) (by omega)⟩
+  · exact ⟨by scalar_tac, rfl, rfl, fun _ _ _ => rfl, fun _ hlt => by scalar_tac⟩
 
-private theorem sync_loop2_spec (entries : Slice Entry64) (root : Std.Usize)
-    (hlen : root.val + 4 ≤ entries.length) :
-    sync_pae_hw_pdpt_core_loop2 Entry64.Insts.Arch_x86_corePagingEntry entries root 0#usize ⦃ entries' =>
-      entries'.length = entries.length ∧
+private theorem sync_loop2_spec {H : Type _} (h : H) (entries : Slice Entry64) (root : Std.Usize)
+    (hlen : root.val + 4 ≤ entries.length) (hnum : root.val + 4 ≤ 1048576) :
+    sync_pae_hw_pdpt_core_loop2 Entry64.Insts.Arch_x86_corePagingEntry (storeLive Entry64.Insts.Arch_x86_corePagingEntry) (h, entries) root 0#usize ⦃ st' =>
+      st'.1 = h ∧
+      st'.2.length = entries.length ∧
       (∀ k, k < 3 →
-        (entries'.val[root.val + k]!.bv &&& 0x1#64) = (entries.val[root.val + k]!.bv &&& 0x1#64) ∧
+        (st'.2.val[root.val + k]!.bv &&& 0x1#64) = (entries.val[root.val + k]!.bv &&& 0x1#64) ∧
         ((entries.val[root.val + k]!.bv &&& 0x1#64) ≠ 0#64 →
-          (entries'.val[root.val + k]!.bv &&& 0x4#64) = 0x4#64)) ∧
-      entries'.val[root.val + 3]! = entries.val[root.val + 3]! ⦄ := by
+          (st'.2.val[root.val + k]!.bv &&& 0x4#64) = 0x4#64)) ∧
+      st'.2.val[root.val + 3]! = entries.val[root.val + 3]! ⦄ := by
   unfold sync_pae_hw_pdpt_core_loop2
   apply loop.spec_decr_nat
-    (measure := fun ((_, i) : Slice Entry64 × Std.Usize) => 3 - i.val)
-    (inv := fun ((r, i) : Slice Entry64 × Std.Usize) =>
-      i.val ≤ 3 ∧
+    (measure := fun ((_, i) : (H × Slice Entry64) × Std.Usize) => 3 - i.val)
+    (inv := fun (((h', r), i) : (H × Slice Entry64) × Std.Usize) =>
+      i.val ≤ 3 ∧ h' = h ∧
       r.length = entries.length ∧
       (∀ k, i.val ≤ k → k < 4 → r.val[root.val + k]! = entries.val[root.val + k]!) ∧
       (∀ k, k < i.val →
         (r.val[root.val + k]!.bv &&& 0x1#64) = (entries.val[root.val + k]!.bv &&& 0x1#64) ∧
         ((entries.val[root.val + k]!.bv &&& 0x1#64) ≠ 0#64 →
           (r.val[root.val + k]!.bv &&& 0x4#64) = 0x4#64)))
-  · intro ⟨r, i⟩ ⟨hile, hrlen, hrem, hdone⟩
+  · intro ⟨⟨h0, r⟩, i⟩ ⟨hile, hh0, hrlen, hrem, hdone⟩
+    subst hh0
     unfold sync_pae_hw_pdpt_core_loop2.body
     dsimp only
     by_cases hi3 : i < 3#usize
@@ -298,28 +305,31 @@ private theorem sync_loop2_spec (entries : Slice Entry64) (root : Std.Usize)
       have hi_lt3 : i.val < 3 := by scalar_tac
       have hr_max : r.length ≤ Usize.max := r.property
       step as ⟨i1, hi1⟩
-      have hi1_r : i1 < r.len := by scalar_tac
+      have hi1_r : i1 < NUM_ENTRIES := by unfold NUM_ENTRIES; scalar_tac
       have hi1_len : i1.val < r.val.length := by change i1.val < r.length; omega
       simp only [hi1_r, ↓reduceIte]
-      step as ⟨e, e_post⟩
+      step with storeLive_load_spec as ⟨e, e_post⟩
+      have he_orig : e = entries.val[root.val + i.val]! := by
+        rw [e_post]
+        rw [show i1.val = root.val + i.val by omega]
+        exact hrem i.val (Nat.le_refl _) (by omega)
       unfold Entry64.Insts.Arch_x86_corePagingEntry.raw flags.PRESENT
       simp only [Std.bind_ok]
       step as ⟨xp, _, hxp_bv⟩
       step as ⟨xand, _, hxand_bv⟩
-      have he_orig : e = entries.val[root.val + i.val]! := by
-        have h1 := hrem i.val (Nat.le_refl _) (by omega)
-        rw [List.getElem!_eq_getElem?_getD, List.getElem?_eq_getElem (by omega), Option.getD_some] at h1
-        rw [e_post]
-        simpa [hi1] using h1
       by_cases hbt : (xand != 0#u64) = true
       · simp only [hbt, ↓reduceIte]
-        step as ⟨e', e'_post⟩
+        step with storeLive_load_spec as ⟨e', e'_post⟩
         have he'_eq : e' = e := by rw [e'_post, e_post]
         unfold Entry64.Insts.Arch_x86_corePagingEntry.from_raw flags.USER
         simp only [Std.bind_ok]
         step as ⟨i4, _, hi4_bv⟩
         step as ⟨i5, _, hi5_bv_eq⟩
-        step as ⟨s, s_post⟩
+        step with storeLive_swap_spec as ⟨swr, _, hns1, s_post⟩
+        rcases swr with ⟨_, h1, s⟩
+        dsimp only at hns1 s_post
+        subst hns1
+        try dsimp only
         step as ⟨i6, hi6_post⟩
         have hset : s.val = r.val.set i1.val i5 := by simp [s_post, Slice.set, Slice.setAtNat]
         have hi5_bv : i5.bv = e.bv ||| 0x4#64 :=
@@ -357,12 +367,12 @@ private theorem sync_loop2_spec (entries : Slice Entry64) (root : Std.Usize)
     · rw [ite_eq_right_iff.mpr (fun h => absurd h hi3)]
       simp only [WP.spec_ok]
       have hi_eq3 : i.val = 3 := by scalar_tac
-      exact ⟨hrlen, fun k hk => hdone k (by omega), hrem 3 (by omega) (by omega)⟩
-  · exact ⟨by scalar_tac, rfl, fun _ _ _ => rfl, fun _ hlt => by scalar_tac⟩
+      exact ⟨trivial, hrlen, fun k hk => hdone k (by omega), hrem 3 (by omega) (by omega)⟩
+  · exact ⟨by scalar_tac, rfl, rfl, fun _ _ _ => rfl, fun _ hlt => by scalar_tac⟩
 
-private theorem sync_loop1_spec (hw_pdpt : HwPdpt) (entries : Slice Entry64) (phys_bits : Std.U32)
-    (root : Std.Usize) (hrlen : root.val + 4 ≤ entries.length) :
-    sync_pae_hw_pdpt_core_loop1 Entry64.Insts.Arch_x86_corePagingEntry hw_pdpt entries phys_bits root true 0#usize ⦃ (hp', ok') =>
+private theorem sync_loop1_spec {H : Type _} (h : H) (hw_pdpt : HwPdpt) (entries : Slice Entry64) (phys_bits : Std.U32)
+    (root : Std.Usize) (hrlen : root.val + 4 ≤ entries.length) (hnum : root.val + 4 ≤ 1048576) :
+    sync_pae_hw_pdpt_core_loop1 Entry64.Insts.Arch_x86_corePagingEntry (storeLive Entry64.Insts.Arch_x86_corePagingEntry) hw_pdpt (h, entries) phys_bits root true 0#usize ⦃ (hp', ok') =>
       ok' = true →
         ∀ j, j < 4 →
           -- Every PAE hardware PDPTE has zero Intel SDM Vol. 3A Table 4-8 reserved bits:
@@ -386,10 +396,11 @@ private theorem sync_loop1_spec (hw_pdpt : HwPdpt) (entries : Slice Entry64) (ph
         have hj_lt4 : j.val < 4 := by scalar_tac
         have hent_max : entries.length ≤ Usize.max := entries.property
         step as ⟨i, hi⟩
-        have hi_root : i < entries.len := by scalar_tac
+        have hi_root : i < NUM_ENTRIES := by unfold NUM_ENTRIES; scalar_tac
+        have hi_len : i.val < entries.length := by scalar_tac
         have hj_plen : j.val < hp.val.length := by have := hp.property; scalar_tac
         simp only [hi_root, ↓reduceIte]
-        step as ⟨e, e_post⟩
+        step with storeLive_load_spec as ⟨e, e_post⟩
         unfold Entry64.Insts.Arch_x86_corePagingEntry.raw
         simp only [Std.bind_ok]
         have hEnc := encode_pae_pdpte_spec e phys_bits
@@ -420,9 +431,9 @@ private theorem sync_loop1_spec (hw_pdpt : HwPdpt) (entries : Slice Entry64) (ph
       exact fun h => absurd h hok
   · exact ⟨by scalar_tac, fun _ _ h => by scalar_tac⟩
 
-private theorem sync_loop3_spec (hw_pdpt : HwPdpt) (entries : Slice Entry64) (phys_bits : Std.U32)
-    (root : Std.Usize) (hrlen : root.val + 4 ≤ entries.length) :
-    sync_pae_hw_pdpt_core_loop3 Entry64.Insts.Arch_x86_corePagingEntry hw_pdpt entries phys_bits root true 0#usize ⦃ (hp', ok') =>
+private theorem sync_loop3_spec {H : Type _} (h : H) (hw_pdpt : HwPdpt) (entries : Slice Entry64) (phys_bits : Std.U32)
+    (root : Std.Usize) (hrlen : root.val + 4 ≤ entries.length) (hnum : root.val + 4 ≤ 1048576) :
+    sync_pae_hw_pdpt_core_loop3 Entry64.Insts.Arch_x86_corePagingEntry (storeLive Entry64.Insts.Arch_x86_corePagingEntry) hw_pdpt (h, entries) phys_bits root true 0#usize ⦃ (hp', ok') =>
       ok' = true →
         ∀ j, j < 4 →
           (hp'.val[j]!.bv &&& paePdpteReservedMask) = 0#64 ⦄ := by
@@ -445,10 +456,11 @@ private theorem sync_loop3_spec (hw_pdpt : HwPdpt) (entries : Slice Entry64) (ph
         have hj_lt4 : j.val < 4 := by scalar_tac
         have hent_max : entries.length ≤ Usize.max := entries.property
         step as ⟨i, hi⟩
-        have hi_root : i < entries.len := by scalar_tac
+        have hi_root : i < NUM_ENTRIES := by unfold NUM_ENTRIES; scalar_tac
+        have hi_len : i.val < entries.length := by scalar_tac
         have hj_plen : j.val < hp.val.length := by have := hp.property; scalar_tac
         simp only [hi_root, ↓reduceIte]
-        step as ⟨e, e_post⟩
+        step with storeLive_load_spec as ⟨e, e_post⟩
         unfold Entry64.Insts.Arch_x86_corePagingEntry.raw
         simp only [Std.bind_ok]
         have hEnc := encode_pae_pdpte_spec e phys_bits
@@ -479,22 +491,32 @@ private theorem sync_loop3_spec (hw_pdpt : HwPdpt) (entries : Slice Entry64) (ph
       exact fun h => absurd h hok
   · exact ⟨by scalar_tac, fun _ _ h => by scalar_tac⟩
 
-private theorem sync_pae_hw_pdpt_core_spec
+/-- Full specification of the extracted `sync_pae_hw_pdpt_core` over a slot
+    store. Mode and store length are preserved on every return; on success the
+    root PDPTEs keep their present bits, get `USER` cleared (PAE) or set
+    (Compat) when present, slot 3 is untouched, and the hardware PDPT has no
+    reserved bits. Shared by `ModeAlignment`. -/
+theorem sync_pae_hw_pdpt_core_spec {H : Type _} (h : H)
     (cpu : CpuPaging) (entries : Slice Entry64) (phys_bits : Std.U32)
     (hNonLegacyLen : cpu.mode ≠ CoreCpuMode.Legacy → paeRootBase + 4 ≤ entries.length) :
-    sync_pae_hw_pdpt_core Entry64.Insts.Arch_x86_corePagingEntry cpu entries phys_bits ⦃ (ok', cpu', entries') =>
-      ok' = true →
-        cpu'.mode = cpu.mode ∧
+    sync_pae_hw_pdpt_core Entry64.Insts.Arch_x86_corePagingEntry (storeLive Entry64.Insts.Arch_x86_corePagingEntry) cpu (h, entries) phys_bits ⦃ (ok', cpu', st') =>
+      cpu'.mode = cpu.mode ∧
+      st'.2.length = entries.length ∧
+      (ok' = true →
         (cpu.mode = CoreCpuMode.Pae →
-          (∀ k, k < 3 → (entries.val[paeRootBase + k]!.bv &&& 0x1#64) ≠ 0#64 →
-            (entries'.val[paeRootBase + k]!.bv &&& 0x4#64) = 0#64) ∧
-          entries'.val[paeRootBase + 3]! = entries.val[paeRootBase + 3]! ∧
+          (∀ k, k < 3 →
+            (st'.2.val[paeRootBase + k]!.bv &&& 0x1#64) = (entries.val[paeRootBase + k]!.bv &&& 0x1#64) ∧
+            ((entries.val[paeRootBase + k]!.bv &&& 0x1#64) ≠ 0#64 →
+              (st'.2.val[paeRootBase + k]!.bv &&& 0x4#64) = 0#64)) ∧
+          st'.2.val[paeRootBase + 3]! = entries.val[paeRootBase + 3]! ∧
           (∀ j, j < 4 → (cpu'.hw_pdpt.val[j]!.bv &&& paePdpteReservedMask) = 0#64)) ∧
         (cpu.mode = CoreCpuMode.Compat →
-          (∀ k, k < 3 → (entries.val[paeRootBase + k]!.bv &&& 0x1#64) ≠ 0#64 →
-            (entries'.val[paeRootBase + k]!.bv &&& 0x4#64) = 0x4#64) ∧
-          entries'.val[paeRootBase + 3]! = entries.val[paeRootBase + 3]! ∧
-          (∀ j, j < 4 → (cpu'.hw_pdpt.val[j]!.bv &&& paePdpteReservedMask) = 0#64)) ⦄ := by
+          (∀ k, k < 3 →
+            (st'.2.val[paeRootBase + k]!.bv &&& 0x1#64) = (entries.val[paeRootBase + k]!.bv &&& 0x1#64) ∧
+            ((entries.val[paeRootBase + k]!.bv &&& 0x1#64) ≠ 0#64 →
+              (st'.2.val[paeRootBase + k]!.bv &&& 0x4#64) = 0x4#64)) ∧
+          st'.2.val[paeRootBase + 3]! = entries.val[paeRootBase + 3]! ∧
+          (∀ j, j < 4 → (cpu'.hw_pdpt.val[j]!.bv &&& paePdpteReservedMask) = 0#64))) ⦄ := by
   unfold sync_pae_hw_pdpt_core
   have hisPae : Entry.is_pae Entry64.Insts.Arch_x86_corePagingEntry = ok true := rfl
   rw [hisPae]
@@ -503,30 +525,35 @@ private theorem sync_pae_hw_pdpt_core_spec
   cases hmode : cpu.mode with
   | Legacy =>
     simp only [WP.spec_ok]
-    intro _
-    exact ⟨hmode, (fun h => by cases h), (fun h => by cases h)⟩
+    exact ⟨hmode, rfl, fun _ => ⟨(fun h => by cases h), (fun h => by cases h)⟩⟩
   | Pae =>
     have hrv : root.val = paeRootBase := hroot_pae hmode
     have hrlen : root.val + 4 ≤ entries.length := by
       rw [hrv]; exact hNonLegacyLen (by rw [hmode]; intro h; cases h)
-    have hL0 := sync_loop0_spec entries root hrlen
-    step with hL0 as ⟨entries1, hr1_len, hr1_u, hr1_3⟩
-    have hL1 := sync_loop1_spec cpu.hw_pdpt entries1 phys_bits root (by omega)
+    have hnum : root.val + 4 ≤ 1048576 := by rw [hrv]; unfold paeRootBase; omega
+    have hL0 := sync_loop0_spec h entries root hrlen hnum
+    step with hL0 as ⟨st1, _, hr1_len, hr1_u, hr1_3⟩
+    rcases st1 with ⟨h1, entries1⟩
+    dsimp only at hr1_len hr1_u hr1_3
+    have hL1 := sync_loop1_spec h1 cpu.hw_pdpt entries1 phys_bits root (by omega) hnum
     step with hL1 as ⟨hp1, ok1, hpdpt1⟩
-    intro hok
     rw [hrv] at hr1_u hr1_3
-    exact ⟨fun k hk hp => (hr1_u k hk).2 hp, hr1_3, hpdpt1 hok, fun h => by cases h⟩
+    first
+      | exact ⟨hr1_len, fun hok => ⟨hr1_u, hr1_3, hpdpt1 hok, fun h => by cases h⟩⟩
+      | exact ⟨hmode, hr1_len, fun hok => ⟨fun _ => ⟨hr1_u, hr1_3, hpdpt1 hok⟩, fun h => by cases h⟩⟩
   | Compat =>
     have hrv : root.val = paeRootBase := hroot_com hmode
     have hrlen : root.val + 4 ≤ entries.length := by
       rw [hrv]; exact hNonLegacyLen (by rw [hmode]; intro h; cases h)
-    have hL2 := sync_loop2_spec entries root hrlen
-    step with hL2 as ⟨entries1, hr1_len, hr1_u, hr1_3⟩
-    have hL3 := sync_loop3_spec cpu.hw_pdpt entries1 phys_bits root (by omega)
+    have hnum : root.val + 4 ≤ 1048576 := by rw [hrv]; unfold paeRootBase; omega
+    have hL2 := sync_loop2_spec h entries root hrlen hnum
+    step with hL2 as ⟨st1, _, hr1_len, hr1_u, hr1_3⟩
+    rcases st1 with ⟨h1, entries1⟩
+    dsimp only at hr1_len hr1_u hr1_3
+    have hL3 := sync_loop3_spec h1 cpu.hw_pdpt entries1 phys_bits root (by omega) hnum
     step with hL3 as ⟨hp1, ok1, hpdpt1⟩
-    intro hok
     rw [hrv] at hr1_u hr1_3
-    exact ⟨(fun h => by cases h), fun k hk hp => (hr1_u k hk).2 hp, hr1_3, hpdpt1 hok⟩
+    exact ⟨hr1_len, fun hok => ⟨(fun h => by cases h), hr1_u, hr1_3, hpdpt1 hok⟩⟩
 
 theorem sync_and_load_cr3_spec
     (cpu : CpuPaging)
@@ -534,8 +561,8 @@ theorem sync_and_load_cr3_spec
     (phys_bits : Std.U32) (root_pd_phys hw_pdpt_phys pml4_phys : Std.U64)
     (mmu : IntelMmuState)
     (hNonLegacyLen : cpu.mode ≠ CoreCpuMode.Legacy → paeRootBase + 4 ≤ entries.length) :
-    sync_and_load_cr3 Entry64.Insts.Arch_x86_corePagingEntry intelActivateOps cpu entries phys_bits
-      root_pd_phys hw_pdpt_phys pml4_phys mmu ⦃ (ok', cpu', entries', mmu') =>
+    sync_and_load_cr3 Entry64.Insts.Arch_x86_corePagingEntry (withSlots intelActivateOps) cpu phys_bits
+      root_pd_phys hw_pdpt_phys pml4_phys (mmu, entries) ⦃ (ok', cpu', (mmu', entries')) =>
         ok' = true →
           cpu'.mode = cpu.mode ∧
           mmu'.cr3 = expectedCr3 cpu.mode root_pd_phys.bv hw_pdpt_phys.bv pml4_phys.bv ∧
@@ -551,35 +578,38 @@ theorem sync_and_load_cr3_spec
             entries'.val[paeRootBase + 3]! = entries.val[paeRootBase + 3]! ∧
             (∀ j, j < 4 → (cpu'.hw_pdpt.val[j]!.bv &&& paePdpteReservedMask) = 0#64)) ⦄ := by
   unfold sync_and_load_cr3
-  step with sync_pae_hw_pdpt_core_spec cpu entries phys_bits hNonLegacyLen as ⟨ok1, cpu1, entries1, hsync⟩
+  have hli : (withSlots intelActivateOps).hardwareLiveEntriesInst = storeLive Entry64.Insts.Arch_x86_corePagingEntry := rfl
+  rw [hli]
+  step with sync_pae_hw_pdpt_core_spec mmu cpu entries phys_bits hNonLegacyLen as ⟨ok1, cpu1, st1, hmode_eq, _, hsync⟩
+  rcases st1 with ⟨mmu1, entries1⟩
   by_cases hok : ok1 = true
   · subst hok
     simp only [↓reduceIte]
-    rcases hsync rfl with ⟨hmode_eq, hpae, hcom⟩
+    rcases hsync rfl with ⟨hpae, hcom⟩
     unfold target_cr3_for_mode
     rw [hmode_eq]
     cases hmode : cpu.mode with
     | Legacy =>
       rw [hmode] at hmode_eq hpae hcom
-      dsimp only [intelActivateOps, expectedCr3]
+      dsimp only [withSlots, intelActivateOps, expectedCr3]
       simp only [Std.bind_ok]
       rw [WP.spec_ok]
       intro _
       exact ⟨hmode_eq, rfl, rfl, (fun h => by cases h), (fun h => by cases h)⟩
     | Pae =>
       rw [hmode] at hmode_eq hpae hcom
-      dsimp only [intelActivateOps, expectedCr3]
+      dsimp only [withSlots, intelActivateOps, expectedCr3]
       simp only [Std.bind_ok]
       rw [WP.spec_ok]
       intro _
-      exact ⟨hmode_eq, rfl, rfl, (fun _ => hpae rfl), (fun h => by cases h)⟩
+      exact ⟨hmode_eq, rfl, rfl, (fun _ => let ⟨hu, h3, hp⟩ := hpae rfl; ⟨fun k hk => (hu k hk).2, h3, hp⟩), (fun h => by cases h)⟩
     | Compat =>
       rw [hmode] at hmode_eq hpae hcom
-      dsimp only [intelActivateOps, expectedCr3]
+      dsimp only [withSlots, intelActivateOps, expectedCr3]
       simp only [Std.bind_ok]
       rw [WP.spec_ok]
       intro _
-      exact ⟨hmode_eq, rfl, rfl, (fun h => by cases h), (fun _ => hcom rfl)⟩
+      exact ⟨hmode_eq, rfl, rfl, (fun h => by cases h), (fun _ => let ⟨hu, h3, hp⟩ := hcom rfl; ⟨fun k hk => (hu k hk).2, h3, hp⟩)⟩
   · rw [ite_eq_right_iff.mpr (fun h => absurd h hok)]
     simp only [WP.spec_ok]
     intro h; exact absurd h hok

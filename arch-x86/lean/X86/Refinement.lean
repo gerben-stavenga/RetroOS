@@ -153,8 +153,8 @@ def unitSupplyOps : arch_abi.backend.page_supply.PageSupplyOps Unit := stubPageS
 def ramPagingOps : PagingOps (BitVec 64 → PageBytes) Entry64 :=
   { stubPagingOps Entry64.Insts.Arch_x86_corePagingEntry with
     publish_kernel_root := fun ram _ _ => ok ram
-    temp_swap_in := fun ram entries p =>
-      ok ((0#u64, ram p.bv), fun buf' => fun f => if f = p.bv then buf' else ram f, entries) }
+    temp_swap_in := fun ram p =>
+      ok ((0#u64, ram p.bv), fun buf' => fun f => if f = p.bv then buf' else ram f) }
 
 /-- Physical memory as `cow_leaf` sees it: page contents plus the resident
     reference counts (both are hardware-side shared memory). -/
@@ -172,9 +172,9 @@ def cowPagingOps : PagingOps CowHw Entry64 :=
       release_unless_unique := fun h p =>
         ok (false, { h with refCount := fun f => h.refCount f - (if f = p.bv then 1 else 0) }) }
     publish_kernel_root := fun h _ _ => ok h
-    temp_swap_in := fun h entries p =>
+    temp_swap_in := fun h p =>
       ok ((0#u64, h.ram p.bv),
-        fun buf' => { h with ram := fun f => if f = p.bv then buf' else h.ram f }, entries) }
+        fun buf' => { h with ram := fun f => if f = p.bv then buf' else h.ram f }) }
 
 /-- The per-CPU supply as a fresh-frame cursor. Frames at or above the cursor
     are held by the supply and already carry their reference (`supplyHeld`);
@@ -212,17 +212,20 @@ theorem supplyHeld_succ_ne (nf f : BitVec 64) (hb : nf < 0x100_0000_0000#64) (hn
 
 private theorem cow_copy_phys_page_spec
     (entries : Slice Entry64) (h : CowHw) (src dst : Std.U64) :
-    copy_phys_page_low Entry64.Insts.Arch_x86_corePagingEntry cowPagingOps entries h src dst ⦃ (entries', h') =>
-      entries' = entries ∧
-      h' = { h with ram := fun f => if f = dst.bv then h.ram src.bv else h.ram f } ⦄ := by
-  have hc := copy_phys_page_low_spec Entry64.Insts.Arch_x86_corePagingEntry cowPagingOps
-    (fun r f => r.ram f)
-    (fun r p buf' => { r with ram := fun f => if f = p then buf' else r.ram f })
-    (fun _ _ _ => rfl)
-    (fun r p => by cases r; simp only [CowHw.mk.injEq, and_true]; funext f; split_ifs with h <;> simp [h])
-    entries h src dst
-  refine WP.spec_mono hc (fun ⟨e', h'⟩ ⟨he, hh⟩ => ⟨he, ?_⟩)
-  rw [hh]
+    copy_phys_page_low Entry64.Insts.Arch_x86_corePagingEntry (withSlots cowPagingOps) (h, entries) src dst
+      ⦃ s' => s'.2 = entries ∧
+        s'.1 = { h with ram := fun f => if f = dst.bv then h.ram src.bv else h.ram f } ⦄ := by
+  have hc := copy_phys_page_low_spec Entry64.Insts.Arch_x86_corePagingEntry (withSlots cowPagingOps)
+    (fun r f => r.1.ram f)
+    (fun r p buf' => ({ r.1 with ram := fun f => if f = p then buf' else r.1.ram f }, r.2))
+    (fun s p => withSlots_temp_swap_in cowPagingOps (fun r f => r.ram f)
+      (fun r p buf' => { r with ram := fun f => if f = p then buf' else r.ram f }) (fun _ _ => rfl) s p)
+    (fun r p => by
+      rcases r with ⟨⟨ram, rc⟩, e⟩
+      simp only [Prod.mk.injEq, CowHw.mk.injEq, and_true]; funext f; split_ifs with h <;> simp [h])
+    (h, entries) src dst
+  refine WP.spec_mono hc (fun s' hs => ?_)
+  rw [hs]; exact ⟨rfl, rfl⟩
 
 -- ============================================================================
 -- 4. Theorem 1: `share_and_copy_from_phys_low_loop` Refines `absFork`
@@ -321,9 +324,9 @@ theorem write_refines_absWrite {N : Nat}
     (hWf : WellFormed st)
     (hIdx : idx.val < N)
     (hOwned : entry64Owns (st.tables p).val[idx.val]! = true) :
-    cow_leaf Entry64.Insts.Arch_x86_corePagingEntry supplyCowOps cowPagingOps
-      (st.tables p) st.phys.nextFree input ⟨st.phys.ram, st.phys.refCount⟩ idx
-      ⦃ (tbl', sup1, _, ram1) =>
+    cow_leaf Entry64.Insts.Arch_x86_corePagingEntry supplyCowOps (withSlots cowPagingOps)
+      st.phys.nextFree input (⟨st.phys.ram, st.phys.refCount⟩, st.tables p) idx
+      ⦃ (sup1, _, (ram1, tbl')) =>
         let slot' := tbl'.val[idx.val]!
         let phys' : PhysState := {
           ram := fun f => if f = pteFrame slot' then val else ram1.ram f
@@ -343,9 +346,10 @@ theorem write_refines_absWrite {N : Nat}
   have hslot_at : (st.tables p).val[idx.val]'hidx_val_len = (st.tables p).val[idx.val]! := by
     rw [List.getElem!_eq_getElem?_getD, List.getElem?_eq_getElem hidx_val_len, Option.getD_some]
   unfold cow_leaf
-  step as ⟨old, hold⟩
-  have hold_eq : old = (st.tables p).val[idx.val]! := by rw [hold, hslot_at]
+  step with store_load_spec as ⟨old, hold⟩
+  have hold_eq : old = (st.tables p).val[idx.val]! := hold
   step as ⟨old_phys, hold_phys⟩
+  rw [withSlots_references]
   have hGetRef : cowPagingOps.arch_abibackendpage_supplyFrameRefsInst.references
       ⟨st.phys.ram, st.phys.refCount⟩ old_phys ⦃ r =>
       r.val = min (st.phys.refCount old_phys.bv) 4294967295 ⦄ := by
@@ -365,7 +369,9 @@ theorem write_refines_absWrite {N : Nat}
     rw [ite_eq_right_iff.mpr (fun h => by rw [hbfor_f] at h; cases h)]
     step as ⟨slot1, hs1_rw, hs1_phys, hs1_flags⟩
     step with write_entry_e64_spec cowPagingOps (fun _ _ _ => rfl) (st.tables p) ⟨st.phys.ram, st.phys.refCount⟩ idx slot1 hidx_len
-      as ⟨_, tbl1, ram1, _, htbl1, hram1⟩
+      as ⟨_, wst, _, htbl1, hram1⟩
+    rcases wst with ⟨ram1, tbl1⟩
+    dsimp only at htbl1 hram1
     subst hram1
     have hslot1_owns : entry64Owns slot1 = true := by
       unfold entry64Owns at hOwned ⊢
@@ -425,19 +431,26 @@ theorem write_refines_absWrite {N : Nat}
     subst hopt; subst hin1
     simp only [core.option.Option.expect, ofOption, Std.bind_ok]
     step with cow_copy_phys_page_spec (st.tables p) ⟨st.phys.ram, st.phys.refCount⟩ old_phys ⟨st.phys.nextFree⟩
-      as ⟨e1, ram1, he1, hram1⟩
+      as ⟨cst, he1, hram1⟩
+    rcases cst with ⟨ram1, e1⟩
+    dsimp only at he1 hram1
     subst he1
     have hnp_lt : (⟨st.phys.nextFree⟩ : Std.U64).bv < 0x100_0000_0000#64 := hnf_bound
     step as ⟨slot1, hs1_phys, hs1_rw, hs1_nf, hs1_pres⟩
     step with write_entry_e64_spec cowPagingOps (fun _ _ _ => rfl) (st.tables p) ram1 idx slot1 hidx_len
-      as ⟨_, tbl2, ram2, _, htbl2, hram2⟩
+      as ⟨_, wst, _, htbl2, hram2⟩
+    rcases wst with ⟨ram2, tbl2⟩
+    dsimp only at htbl2 hram2
     step as ⟨bowns, hbowns⟩
     have hbowns_t : bowns = true := by rw [hbowns, hold_eq]; exact hOwned
     rw [ite_eq_left_iff.mpr (fun h => absurd hbowns_t h)]
-    have hRel : release_page_low Entry64.Insts.Arch_x86_corePagingEntry supplyCowOps cowPagingOps tbl2 sup1 ram2 old_phys
-        ⦃ (e3, _, ram3) => e3 = tbl2 ∧ ram3.ram = ram2.ram ⦄ := by
-      simp [release_page_low, cowPagingOps]
-    step with hRel as ⟨e3, sup2, ram3, he3, hram3⟩
+    have hRel : release_page_low Entry64.Insts.Arch_x86_corePagingEntry supplyCowOps (withSlots cowPagingOps)
+        sup1 (ram2, tbl2) old_phys
+        ⦃ (_, (ram3, e3)) => e3 = tbl2 ∧ ram3.ram = ram2.ram ⦄ := by
+      simp [release_page_low, withSlots, cowPagingOps]
+    step with hRel as ⟨sup2, rst, he3, hram3⟩
+    rcases rst with ⟨ram3, e3⟩
+    dsimp only at he3 hram3
     rw [he3, hram3, hram2]
     have hslot1_owns : entry64Owns slot1 = true :=
       entry64Owns_after_cow _ _ (by rw [hs1_pres, hold_eq]) hs1_nf hOwned
@@ -492,9 +505,9 @@ theorem write_refines_absWrite {N : Nat}
       `interp st' = absExit (interp st) p`. -/
 theorem exit_refines_absExit {N : Nat}
     (st : ConcreteState N) (p : Nat) :
-    free_leaf_table Entry64.Insts.Arch_x86_corePagingEntry unitSupplyOps releasePagingOps
-      (st.tables p) () (fun _ => 0) 0#usize (st.tables p).len
-      ⦃ (tbl', _, rels') =>
+    free_leaf_table Entry64.Insts.Arch_x86_corePagingEntry unitSupplyOps (withSlots releasePagingOps)
+      () ((fun _ => 0), st.tables p) 0#usize (st.tables p).len
+      ⦃ (_, (rels', tbl')) =>
         let st' : ConcreteState N := {
           tables := fun q => if q = p then tbl' else st.tables q
           phys := { st.phys with refCount := fun f => st.phys.refCount f - rels' f }
@@ -505,7 +518,7 @@ theorem exit_refines_absExit {N : Nat}
     (fun _ _ _ => rfl)
     (fun s q => ⟨_, rfl, fun _ => rfl⟩)
     (st.tables p) () (fun _ => 0)
-  step with hSpec as ⟨tbl', rels', htlen, hcleared, _⟩
+  step with hSpec as ⟨rels', tbl', htlen, hcleared, _⟩
   funext q k
   unfold interp absExit
   by_cases hqp : q = p
@@ -998,9 +1011,9 @@ theorem write_step_refines {N P : Nat}
     (hp : p < P) (hIdx : idx.val < N)
     (hOwned : entry64Owns (st.tables p).val[idx.val]! = true)
     (hNextBound : st.phys.nextFree + 1#64 < 0x100_0000_0000#64) :
-    cow_leaf Entry64.Insts.Arch_x86_corePagingEntry supplyCowOps cowPagingOps
-      (st.tables p) st.phys.nextFree input ⟨st.phys.ram, st.phys.refCount⟩ idx
-      ⦃ (tbl', sup1, _, ram1) =>
+    cow_leaf Entry64.Insts.Arch_x86_corePagingEntry supplyCowOps (withSlots cowPagingOps)
+      st.phys.nextFree input (⟨st.phys.ram, st.phys.refCount⟩, st.tables p) idx
+      ⦃ (sup1, _, (ram1, tbl')) =>
         let slot' := tbl'.val[idx.val]!
         let phys' : PhysState := {
           ram := fun f => if f = pteFrame slot' then val else ram1.ram f
@@ -1021,9 +1034,10 @@ theorem write_step_refines {N P : Nat}
   have hslot_at : (st.tables p).val[idx.val]'hidx_val_len = (st.tables p).val[idx.val]! := by
     rw [List.getElem!_eq_getElem?_getD, List.getElem?_eq_getElem hidx_val_len, Option.getD_some]
   unfold cow_leaf
-  step as ⟨old, hold⟩
-  have hold_eq : old = (st.tables p).val[idx.val]! := by rw [hold, hslot_at]
+  step with store_load_spec as ⟨old, hold⟩
+  have hold_eq : old = (st.tables p).val[idx.val]! := hold
   step as ⟨old_phys, hold_phys⟩
+  rw [withSlots_references]
   have hGetRef : cowPagingOps.arch_abibackendpage_supplyFrameRefsInst.references
       ⟨st.phys.ram, st.phys.refCount⟩ old_phys ⦃ r =>
       r.val = min (st.phys.refCount old_phys.bv) 4294967295 ⦄ := by
@@ -1042,7 +1056,9 @@ theorem write_step_refines {N P : Nat}
     rw [ite_eq_right_iff.mpr (fun h => by rw [hbfor_f] at h; cases h)]
     step as ⟨slot1, hs1_rw, hs1_phys, hs1_flags⟩
     step with write_entry_e64_spec cowPagingOps (fun _ _ _ => rfl) (st.tables p) ⟨st.phys.ram, st.phys.refCount⟩ idx slot1 hidx_len
-      as ⟨_, tbl1, ram1, _, htbl1, hram1⟩
+      as ⟨_, wst, _, htbl1, hram1⟩
+    rcases wst with ⟨ram1, tbl1⟩
+    dsimp only at htbl1 hram1
     subst hram1
     have hslot1_owns : entry64Owns slot1 = true := by
       unfold entry64Owns at hOwned ⊢
@@ -1134,23 +1150,30 @@ theorem write_step_refines {N P : Nat}
     subst hopt; subst hin1
     simp only [core.option.Option.expect, ofOption, Std.bind_ok]
     step with cow_copy_phys_page_spec (st.tables p) ⟨st.phys.ram, st.phys.refCount⟩ old_phys ⟨st.phys.nextFree⟩
-      as ⟨e1, ram1, he1, hram1⟩
+      as ⟨cst, he1, hram1⟩
+    rcases cst with ⟨ram1, e1⟩
+    dsimp only at he1 hram1
     subst he1
     have hnp_lt : (⟨st.phys.nextFree⟩ : Std.U64).bv < 0x100_0000_0000#64 := hWf.nextFreeBound
     step as ⟨slot1, hs1_phys, hs1_rw, hs1_nf, hs1_pres⟩
     step with write_entry_e64_spec cowPagingOps (fun _ _ _ => rfl) (st.tables p) ram1 idx slot1 hidx_len
-      as ⟨_, tbl2, ram2, _, htbl2, hram2⟩
+      as ⟨_, wst, _, htbl2, hram2⟩
+    rcases wst with ⟨ram2, tbl2⟩
+    dsimp only at htbl2 hram2
     step as ⟨bowns, hbowns⟩
     have hbowns_t : bowns = true := by rw [hbowns, hold_eq]; exact hOwned
     rw [ite_eq_left_iff.mpr (fun h => absurd hbowns_t h)]
-    have hRel : release_page_low Entry64.Insts.Arch_x86_corePagingEntry supplyCowOps cowPagingOps tbl2 sup1 ram2 old_phys
-        ⦃ (e3, sup2, ram3) =>
+    have hRel : release_page_low Entry64.Insts.Arch_x86_corePagingEntry supplyCowOps (withSlots cowPagingOps)
+        sup1 (ram2, tbl2) old_phys
+        ⦃ (sup2, (ram3, e3)) =>
           e3 = tbl2 ∧
           ram3.refCount = (fun f => ram2.refCount f - (if f = old_phys.bv then 1 else 0)) ∧
           sup2 = sup1 ∧
           ram3.ram = ram2.ram ⦄ := by
-      simp [release_page_low, cowPagingOps]
-    step with hRel as ⟨e3, sup2, ram3, he3, hrc2, hnf2, hram3⟩
+      simp [release_page_low, withSlots, cowPagingOps]
+    step with hRel as ⟨sup2, rst, he3, hrc2, hnf2, hram3⟩
+    rcases rst with ⟨ram3, e3⟩
+    dsimp only at he3 hrc2 hram3
     rw [he3, hram3, hram2]
     have hslot1_owns : entry64Owns slot1 = true :=
       entry64Owns_after_cow _ _ (by rw [hs1_pres, hold_eq]) hs1_nf hOwned
@@ -1269,9 +1292,9 @@ theorem write_step_refines {N P : Nat}
 theorem exit_step_refines {N P : Nat}
     (st : ConcreteState N) (p : Nat)
     (hWf : InductiveWF P st) (hp : p < P) :
-    free_leaf_table Entry64.Insts.Arch_x86_corePagingEntry unitSupplyOps releasePagingOps
-      (st.tables p) () (fun _ => 0) 0#usize (st.tables p).len
-      ⦃ (tbl', _, rels') =>
+    free_leaf_table Entry64.Insts.Arch_x86_corePagingEntry unitSupplyOps (withSlots releasePagingOps)
+      () ((fun _ => 0), st.tables p) 0#usize (st.tables p).len
+      ⦃ (_, (rels', tbl')) =>
         let st' : ConcreteState N := {
           tables := fun q => if q = p then tbl' else st.tables q
           phys := { st.phys with refCount := fun f => st.phys.refCount f - rels' f }
@@ -1282,7 +1305,7 @@ theorem exit_step_refines {N P : Nat}
     (fun _ _ _ => rfl)
     (fun s q => ⟨_, rfl, fun _ => rfl⟩)
     (st.tables p) () (fun _ => 0)
-  step with hSpec as ⟨tbl', rels', htlen, hcleared, hrels⟩
+  step with hSpec as ⟨rels', tbl', htlen, hcleared, hrels⟩
   have hpN : (st.tables p).length = N := hWf.lenEq p
   refine ⟨?_, ?_⟩
   · refine ⟨?_, ?_, ?_, ?_, hWf.nextFreeBound⟩
@@ -1363,9 +1386,9 @@ inductive ConcreteStep {N P : Nat} :
       (hBound : st.phys.nextFree + 1#64 < 0x100_0000_0000#64)
       (tbl' : Slice Entry64) (sup1 : BitVec 64) (input' : arch_abi.page_supply.PageInput)
       (ram1 : CowHw)
-      (hRun : cow_leaf Entry64.Insts.Arch_x86_corePagingEntry supplyCowOps cowPagingOps
-        (st.tables p) st.phys.nextFree input ⟨st.phys.ram, st.phys.refCount⟩ idx =
-        ok (tbl', sup1, input', ram1)) :
+      (hRun : cow_leaf Entry64.Insts.Arch_x86_corePagingEntry supplyCowOps (withSlots cowPagingOps)
+        st.phys.nextFree input (⟨st.phys.ram, st.phys.refCount⟩, st.tables p) idx =
+        ok (sup1, input', (ram1, tbl'))) :
       ConcreteStep (Op.write p idx.val val) st
         { tables := fun q => if q = p then tbl' else st.tables q
           phys := {
@@ -1375,9 +1398,9 @@ inductive ConcreteStep {N P : Nat} :
           } }
   | exit (st : ConcreteState N) (p : Nat) (hp : p < P)
       (tbl' : Slice Entry64) (rels' : BitVec 64 → Nat) (u : Unit)
-      (hRun : free_leaf_table Entry64.Insts.Arch_x86_corePagingEntry unitSupplyOps releasePagingOps
-        (st.tables p) () (fun _ => 0) 0#usize (st.tables p).len =
-        ok (tbl', u, rels')) :
+      (hRun : free_leaf_table Entry64.Insts.Arch_x86_corePagingEntry unitSupplyOps (withSlots releasePagingOps)
+        () ((fun _ => 0), st.tables p) 0#usize (st.tables p).len =
+        ok (u, (rels', tbl'))) :
       ConcreteStep (Op.exit p) st
         { tables := fun q => if q = p then tbl' else st.tables q
           phys := { st.phys with refCount := fun f => st.phys.refCount f - rels' f } }
@@ -1457,16 +1480,16 @@ theorem no_double_free_on_exit {N P : Nat}
     (hWf0 : InductiveWF P st0)
     (hTrace : ConcreteTrace (P := P) ops st0 stN)
     (p : Nat) (hp : p < P) :
-    free_leaf_table Entry64.Insts.Arch_x86_corePagingEntry unitSupplyOps releasePagingOps
-      (stN.tables p) () (fun _ => 0) 0#usize (stN.tables p).len
-      ⦃ (_, _, rels') => ∀ f, rels' f ≤ stN.phys.refCount f ⦄ := by
+    free_leaf_table Entry64.Insts.Arch_x86_corePagingEntry unitSupplyOps (withSlots releasePagingOps)
+      () ((fun _ => 0), stN.tables p) 0#usize (stN.tables p).len
+      ⦃ (_, (rels', _)) => ∀ f, rels' f ≤ stN.phys.refCount f ⦄ := by
   have hWfN := (trace_refines_abstract hWf0 hTrace).1
   have hSpec := free_leaf_table_e64_spec unitSupplyOps releasePagingOps
     (fun s f => s f)
     (fun _ _ _ => rfl)
     (fun s q => ⟨_, rfl, fun _ => rfl⟩)
     (stN.tables p) () (fun _ => 0)
-  step with hSpec as ⟨tbl', rels', _, _, hrels⟩
+  step with hSpec as ⟨rels', tbl', _, _, hrels⟩
   rename_i f
   have hpN : (stN.tables p).length = N := hWfN.lenEq p
   have hrel_f : rels' f = ownedCountPrefix (stN.tables p).val N f := by

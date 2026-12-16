@@ -136,18 +136,22 @@ structure SupplySpec {S : Type _} (sOps : arch_abi.backend.page_supply.PageSuppl
       reserve s' = reserve s ∧
       faultPages s' = faultPages s ⦄
 
-/-- Totality and slice-length preservation for low-4GiB `paging.PagingOps`. -/
+/-- Totality for low-4GiB `paging.PagingOps`. Live-entry access is total on
+    the recursive window (`idx < NUM_ENTRIES = 2^20`). -/
 structure TotalLowOps {H E : Type _} (ops : paging.PagingOps H E) : Prop where
   references_ok : ∀ hw p, ops.arch_abibackendpage_supplyFrameRefsInst.references hw p ⦃ _ => True ⦄
   retain_ok : ∀ hw p, ops.arch_abibackendpage_supplyFrameRefsInst.retain hw p ⦃ _ => True ⦄
   release_ok : ∀ hw p, ops.arch_abibackendpage_supplyFrameRefsInst.release_unless_unique hw p ⦃ _ => True ⦄
   publish_kernel_root_ok : ∀ hw slot e, ops.publish_kernel_root hw slot e ⦃ _ => True ⦄
-  temp_swap_in_ok : ∀ hw entries frame,
-    ops.temp_swap_in hw entries frame ⦃ (_, _, entries') => entries'.length = entries.length ⦄
+  load_ok : ∀ hw (i : Std.Usize), i.val < 1048576 →
+    ops.hardwareLiveEntriesInst.load_entry hw i ⦃ _ => True ⦄
+  swap_ok : ∀ hw (i : Std.Usize) e, i.val < 1048576 →
+    ops.hardwareLiveEntriesInst.swap_entry hw i e ⦃ _ => True ⦄
+  mapped_buffer_ok : ∀ hw, ops.mapped_buffer hw ⦃ _ => True ⦄
+  temp_swap_in_ok : ∀ hw frame, ops.temp_swap_in hw frame ⦃ _ => True ⦄
   invlpg_ok : ∀ hw i, ops.invlpg hw i ⦃ _ => True ⦄
   invalidate_tlb_ok : ∀ hw, ops.invalidate_tlb hw ⦃ _ => True ⦄
-  flush_tlb_ok : ∀ hw cpu entries,
-    ops.flush_tlb hw cpu entries ⦃ (_, _, entries') => entries'.length = entries.length ⦄
+  flush_tlb_ok : ∀ hw cpu, ops.flush_tlb hw cpu ⦃ _ => True ⦄
 
 /-- Totality for long-mode high-47-bit `paging.HighTableOps`. -/
 structure TotalHighOps {H : Type _} (ops : paging.HighTableOps H) : Prop where
@@ -280,9 +284,6 @@ local macro_rules
 @[local step] private theorem e32_from_raw_ok (v : Std.U64) :
     paging.Entry32.Insts.Arch_x86_corePagingEntry.from_raw v ⦃ _ => True ⦄ := by
   unfold paging.Entry32.Insts.Arch_x86_corePagingEntry.from_raw; step*
-@[local step] private theorem e32_swap_ok (e : paging.Entry32) (v : Std.U64) :
-    paging.Entry32.Insts.Arch_x86_corePagingEntry.swap e v ⦃ _ => True ⦄ := by
-  unfold paging.Entry32.Insts.Arch_x86_corePagingEntry.swap; step*
 @[local step] private theorem e32_addr_ok (e : paging.Entry32) :
     paging.Entry32.Insts.Arch_x86_corePagingEntry.addr e ⦃ _ => True ⦄ := by
   pf_walk
@@ -336,9 +337,6 @@ local macro_rules
 @[local step] private theorem e64_from_raw_ok (v : Std.U64) :
     paging.Entry64.Insts.Arch_x86_corePagingEntry.from_raw v ⦃ _ => True ⦄ := by
   simp [paging.Entry64.Insts.Arch_x86_corePagingEntry.from_raw]
-@[local step] private theorem e64_swap_ok (e : paging.Entry64) (v : Std.U64) :
-    paging.Entry64.Insts.Arch_x86_corePagingEntry.swap e v ⦃ _ => True ⦄ := by
-  simp [paging.Entry64.Insts.Arch_x86_corePagingEntry.swap]
 @[local step] private theorem e64_addr_ok (e : paging.Entry64) :
     paging.Entry64.Insts.Arch_x86_corePagingEntry.addr e ⦃ _ => True ⦄ := by
   pf_walk
@@ -462,153 +460,125 @@ private theorem recursive_idx_pae :
 
 @[local step] private theorem write_entry_e32_ok {H : Type _}
     (pOps : paging.PagingOps H paging.Entry32) (htot : TotalLowOps pOps)
-    (entries : Slice paging.Entry32) (hw : H) (idx : Std.Usize) (incoming : paging.Entry32)
-    (hidx : idx.val < entries.length) :
-    paging.write_entry paging.Entry32.Insts.Arch_x86_corePagingEntry pOps entries hw idx incoming
-      ⦃ (_, entries', _) => entries'.length = entries.length ⦄ := by
+    (hw : H) (idx : Std.Usize) (incoming : paging.Entry32)
+    (hidx : idx.val < 1048576) :
+    paging.write_entry paging.Entry32.Insts.Arch_x86_corePagingEntry pOps hw idx incoming ⦃ _ => True ⦄ := by
   have hpub := htot.publish_kernel_root_ok
+  have hswap := htot.swap_ok
   unfold paging.write_entry paging.write_live_entry
-  step with Slice.index_mut_usize_spec as ⟨p, ht, hback⟩
-  rcases p with ⟨t, back⟩
-  dsimp only at ht hback ⊢
-  simp only [paging.Entry32.Insts.Arch_x86_corePagingEntry.raw,
-    paging.Entry32.Insts.Arch_x86_corePagingEntry.swap,
-    paging.Entry32.Insts.Arch_x86_corePagingEntry.from_raw, lift, Std.bind_ok]
-  step as ⟨o⟩
-  cases o with
-  | none =>
-    simp only [WP.spec_ok, hback]
-    simp
-  | some slot =>
-    step as ⟨hw1⟩
-    simp only [hback, Slice.set_length]
+  pf_walk
 
 @[local step] private theorem write_entry_e64_ok {H : Type _}
     (pOps : paging.PagingOps H paging.Entry64) (htot : TotalLowOps pOps)
-    (entries : Slice paging.Entry64) (hw : H) (idx : Std.Usize) (incoming : paging.Entry64)
-    (hidx : idx.val < entries.length) :
-    paging.write_entry paging.Entry64.Insts.Arch_x86_corePagingEntry pOps entries hw idx incoming
-      ⦃ (_, entries', _) => entries'.length = entries.length ⦄ := by
+    (hw : H) (idx : Std.Usize) (incoming : paging.Entry64)
+    (hidx : idx.val < 1048576) :
+    paging.write_entry paging.Entry64.Insts.Arch_x86_corePagingEntry pOps hw idx incoming ⦃ _ => True ⦄ := by
   have hpub := htot.publish_kernel_root_ok
+  have hswap := htot.swap_ok
   unfold paging.write_entry paging.write_live_entry
-  step with Slice.index_mut_usize_spec as ⟨p, ht, hback⟩
-  rcases p with ⟨t, back⟩
-  dsimp only at ht hback ⊢
-  simp only [paging.Entry64.Insts.Arch_x86_corePagingEntry.raw,
-    paging.Entry64.Insts.Arch_x86_corePagingEntry.swap,
-    paging.Entry64.Insts.Arch_x86_corePagingEntry.from_raw, Std.bind_ok]
-  step as ⟨o⟩
-  cases o with
-  | none =>
-    simp only [WP.spec_ok, hback]
-    simp
-  | some slot =>
-    step as ⟨hw1⟩
-    simp only [hback, Slice.set_length]
+  pf_walk
 
 private theorem release_page_low_ok {E S H : Type _}
     (eInst : paging.Entry E)
     (sOps : arch_abi.backend.page_supply.PageSupplyOps S) (hsup : SupplySpec sOps)
     (pOps : paging.PagingOps H E) (htot : TotalLowOps pOps)
-    (entries : Slice E) (supply : S) (hw : H) (page : Std.U64) :
-    paging.release_page_low eInst sOps pOps entries supply hw page ⦃ (entries', s', _) =>
-      entries'.length = entries.length ∧
+    (supply : S) (hw : H) (page : Std.U64) :
+    paging.release_page_low eInst sOps pOps supply hw page ⦃ (s', _) =>
       hsup.depth s' = hsup.depth supply ∧
       hsup.reserve supply ≤ hsup.reserve s' ∧
       hsup.faultPages s' = hsup.faultPages supply ⦄ := by
   have hrel := htot.release_ok
   have hret := hsup.retire_ok
   have hswap := htot.temp_swap_in_ok
+  have hmax := usize_max_ge_2m
   unfold paging.release_page_low
   step as ⟨b, hw1⟩
   cases b with
   | false =>
     simp only [Bool.false_eq_true, ↓reduceIte, WP.spec_ok]
-    exact ⟨rfl, rfl, Nat.le_refl _, rfl⟩
+    exact ⟨rfl, Nat.le_refl _, rfl⟩
   | true =>
     simp only [↓reduceIte]
     step as ⟨next, supply1, hd1, hr1, hf1⟩
-    step as ⟨p1, back1, entries1, hlen1⟩
+    step as ⟨p1, back1⟩
     rcases p1 with ⟨saved, buf⟩
-    step as ⟨s, to_slice_mut_back, hs, hback⟩
+    try simp only [lift, Array.to_slice_mut, Std.bind_ok]
     step as ⟨s1, hs1⟩
-    step as ⟨p2, back2, entries2, hlen2⟩
+    step as ⟨p2, back2⟩
     rcases p2 with ⟨_, a⟩
-    simp
-    exact ⟨hlen2.trans hlen1, hd1, hr1, hf1⟩
+    try simp only [WP.spec_ok]
+    exact ⟨hd1, hr1, hf1⟩
 
 @[local step] private theorem copy_phys_page_low_ok {E H : Type _}
     (eInst : paging.Entry E) (pOps : paging.PagingOps H E) (htot : TotalLowOps pOps)
-    (entries : Slice E) (hw : H) (src dst : Std.U64) :
-    paging.copy_phys_page_low eInst pOps entries hw src dst ⦃ (entries', _) =>
-      entries'.length = entries.length ⦄ := by
+    (hw : H) (src dst : Std.U64) :
+    paging.copy_phys_page_low eInst pOps hw src dst ⦃ _ => True ⦄ := by
   have hswap := htot.temp_swap_in_ok
   unfold paging.copy_phys_page_low
-  step as ⟨p1, back1, entries1, hlen1⟩
+  step as ⟨p1, back1⟩
   rcases p1 with ⟨saved, buf⟩
   step as ⟨s, to_slice_mut_back, hs, hback⟩
   step as ⟨s1, hs1⟩
   step as ⟨s2, hs2⟩
-  step as ⟨p2, back2, entries2, hlen2⟩
+  step as ⟨p2, back2⟩
   rcases p2 with ⟨_, buf1⟩
   step as ⟨s3, to_slice_mut_back1, hs3, hback1⟩
   step as ⟨s4, hs4⟩
   step as ⟨s5, hs5⟩
-  step as ⟨p3, back3, entries3, hlen3⟩
-  rcases p3 with ⟨_, a⟩
-  simp
-  exact hlen3.trans (hlen2.trans hlen1)
+  step as ⟨p3, back3⟩
+  try simp
 
 private theorem share_and_copy_low_e32_ok {H : Type _}
     (pOps : paging.PagingOps H paging.Entry32) (htot : TotalLowOps pOps)
-    (entries : Slice paging.Entry32) (hw : H)
-    (old_phys : Std.U64) (child_base : Std.Usize)
-    (hcb : child_base.val + 1024 ≤ entries.length) :
+    (hw : H) (old_phys : Std.U64) (child_base : Std.Usize)
+    (hcb : child_base.val + 1024 ≤ 1048576) :
     paging.share_and_copy_from_phys_low paging.Entry32.Insts.Arch_x86_corePagingEntry pOps
-      entries hw old_phys child_base ⦃ (entries', _) =>
-        entries'.length = entries.length ⦄ := by
+      hw old_phys child_base ⦃ _ => True ⦄ := by
   have hmax := usize_max_ge_2m
   have hret := htot.retain_ok
   have hswap := htot.temp_swap_in_ok
+  have hmap := htot.mapped_buffer_ok
+  have hld := htot.load_ok
+  have hsw := htot.swap_ok
   unfold paging.share_and_copy_from_phys_low paging.share_and_copy_from_phys_low_loop0
     paging.share_and_copy_from_phys_low_loop1 arch_abi.PAGE_SIZE
   simp only [paging.Entry32.Insts.Arch_x86_corePagingEntry.is_pae, Bool.false_eq_true, ↓reduceIte, Std.bind_ok]
   step as ⟨sz, hsz⟩
-  have hsz4 : sz.val = 4 := by omega
-  step as ⟨p, back, entries1, hlen1⟩
+  have hsz_val : sz.val = 4 := by omega
+  step as ⟨p, back⟩
   rcases p with ⟨saved, buf⟩
-  have hloop :
-      loop (fun (entries1, buf1, i1) =>
+  have hloop : ∀ h0 : H,
+      loop (fun (hw1, i1) =>
         paging.share_and_copy_from_phys_low_loop0.body
-          paging.Entry32.Insts.Arch_x86_corePagingEntry child_base 1024#usize sz entries1 buf1 i1)
-        (entries1, buf, 0#usize)
-      ⦃ (entries2, _) => entries2.length = entries.length ⦄ := by
+          paging.Entry32.Insts.Arch_x86_corePagingEntry pOps child_base 1024#usize sz hw1 i1)
+        (h0, 0#usize) ⦃ _ => True ⦄ := by
+    intro h0
     apply loop.spec_decr_nat
-      (measure := fun ((_, _, i) : Slice paging.Entry32 × Array Std.U8 4096#usize × Std.Usize) =>
-        1024 - i.val)
-      (inv := fun ((e, _, i) : Slice paging.Entry32 × Array Std.U8 4096#usize × Std.Usize) =>
-        i.val ≤ 1024 ∧ e.length = entries.length)
-    · rintro ⟨e1, b1, i1⟩ ⟨hi1, hle1⟩
+      (measure := fun ((_, i) : H × Std.Usize) => 1024 - i.val)
+      (inv := fun ((_, i) : H × Std.Usize) => i.val ≤ 1024)
+    · rintro ⟨h1, i1⟩ hi1
       unfold paging.share_and_copy_from_phys_low_loop0.body
       dsimp only
       by_cases hlt : i1 < 1024#usize
       · simp only [hlt, ↓reduceIte]
         have hi1_lt : i1.val < 1024 := by scalar_tac
+        step as ⟨bb, bback⟩
+        rcases bb with ⟨buf1, bback⟩
         step as ⟨off, hoff⟩
         step as ⟨i2, hi2⟩
         step as ⟨s, hs⟩
         pf_walk
       · simp only [hlt, ↓reduceIte, WP.spec_ok]
-        exact hle1
-    · exact ⟨by scalar_tac, hlen1⟩
-  step with hloop as ⟨entries2, buf1, hlen2⟩
-  step as ⟨p2, back1, entries3, hlen3⟩
+    · scalar_tac
+  step with hloop as ⟨hw2⟩
+  step as ⟨p2, back1⟩
   rcases p2 with ⟨_, a⟩
-  have hloop1 :
+  have hloop1 : ∀ h0 : H,
       loop (fun (hw1, i1) =>
         paging.share_and_copy_from_phys_low_loop1.body
-          paging.Entry32.Insts.Arch_x86_corePagingEntry pOps entries3 child_base 1024#usize hw1 i1)
-        (back1 a, 0#usize) ⦃ _ => True ⦄ := by
+          paging.Entry32.Insts.Arch_x86_corePagingEntry pOps child_base 1024#usize hw1 i1)
+        (h0, 0#usize) ⦃ _ => True ⦄ := by
+    intro h0
     apply loop.spec_decr_nat
       (measure := fun ((_, i) : H × Std.Usize) => 1024 - i.val)
       (inv := fun ((_, i) : H × Std.Usize) => i.val ≤ 1024)
@@ -617,59 +587,59 @@ private theorem share_and_copy_low_e32_ok {H : Type _}
       dsimp only
       pf_walk
     · scalar_tac
-  step with hloop1
-  exact hlen3.trans hlen2
+  exact hloop1 _
 
 private theorem share_and_copy_low_e64_ok {H : Type _}
     (pOps : paging.PagingOps H paging.Entry64) (htot : TotalLowOps pOps)
-    (entries : Slice paging.Entry64) (hw : H)
-    (old_phys : Std.U64) (child_base : Std.Usize)
-    (hcb : child_base.val + 512 ≤ entries.length) :
+    (hw : H) (old_phys : Std.U64) (child_base : Std.Usize)
+    (hcb : child_base.val + 512 ≤ 1048576) :
     paging.share_and_copy_from_phys_low paging.Entry64.Insts.Arch_x86_corePagingEntry pOps
-      entries hw old_phys child_base ⦃ (entries', _) =>
-        entries'.length = entries.length ⦄ := by
+      hw old_phys child_base ⦃ _ => True ⦄ := by
   have hmax := usize_max_ge_2m
   have hret := htot.retain_ok
   have hswap := htot.temp_swap_in_ok
+  have hmap := htot.mapped_buffer_ok
+  have hld := htot.load_ok
+  have hsw := htot.swap_ok
   unfold paging.share_and_copy_from_phys_low paging.share_and_copy_from_phys_low_loop0
     paging.share_and_copy_from_phys_low_loop1 arch_abi.PAGE_SIZE
   simp only [paging.Entry64.Insts.Arch_x86_corePagingEntry.is_pae, ↓reduceIte, Std.bind_ok]
   step as ⟨sz, hsz⟩
-  have hsz8 : sz.val = 8 := by omega
-  step as ⟨p, back, entries1, hlen1⟩
+  have hsz_val : sz.val = 8 := by omega
+  step as ⟨p, back⟩
   rcases p with ⟨saved, buf⟩
-  have hloop :
-      loop (fun (entries1, buf1, i1) =>
+  have hloop : ∀ h0 : H,
+      loop (fun (hw1, i1) =>
         paging.share_and_copy_from_phys_low_loop0.body
-          paging.Entry64.Insts.Arch_x86_corePagingEntry child_base 512#usize sz entries1 buf1 i1)
-        (entries1, buf, 0#usize)
-      ⦃ (entries2, _) => entries2.length = entries.length ⦄ := by
+          paging.Entry64.Insts.Arch_x86_corePagingEntry pOps child_base 512#usize sz hw1 i1)
+        (h0, 0#usize) ⦃ _ => True ⦄ := by
+    intro h0
     apply loop.spec_decr_nat
-      (measure := fun ((_, _, i) : Slice paging.Entry64 × Array Std.U8 4096#usize × Std.Usize) =>
-        512 - i.val)
-      (inv := fun ((e, _, i) : Slice paging.Entry64 × Array Std.U8 4096#usize × Std.Usize) =>
-        i.val ≤ 512 ∧ e.length = entries.length)
-    · rintro ⟨e1, b1, i1⟩ ⟨hi1, hle1⟩
+      (measure := fun ((_, i) : H × Std.Usize) => 512 - i.val)
+      (inv := fun ((_, i) : H × Std.Usize) => i.val ≤ 512)
+    · rintro ⟨h1, i1⟩ hi1
       unfold paging.share_and_copy_from_phys_low_loop0.body
       dsimp only
       by_cases hlt : i1 < 512#usize
       · simp only [hlt, ↓reduceIte]
         have hi1_lt : i1.val < 512 := by scalar_tac
+        step as ⟨bb, bback⟩
+        rcases bb with ⟨buf1, bback⟩
         step as ⟨off, hoff⟩
         step as ⟨i2, hi2⟩
         step as ⟨s, hs⟩
         pf_walk
       · simp only [hlt, ↓reduceIte, WP.spec_ok]
-        exact hle1
-    · exact ⟨by scalar_tac, hlen1⟩
-  step with hloop as ⟨entries2, buf1, hlen2⟩
-  step as ⟨p2, back1, entries3, hlen3⟩
+    · scalar_tac
+  step with hloop as ⟨hw2⟩
+  step as ⟨p2, back1⟩
   rcases p2 with ⟨_, a⟩
-  have hloop1 :
+  have hloop1 : ∀ h0 : H,
       loop (fun (hw1, i1) =>
         paging.share_and_copy_from_phys_low_loop1.body
-          paging.Entry64.Insts.Arch_x86_corePagingEntry pOps entries3 child_base 512#usize hw1 i1)
-        (back1 a, 0#usize) ⦃ _ => True ⦄ := by
+          paging.Entry64.Insts.Arch_x86_corePagingEntry pOps child_base 512#usize hw1 i1)
+        (h0, 0#usize) ⦃ _ => True ⦄ := by
+    intro h0
     apply loop.spec_decr_nat
       (measure := fun ((_, i) : H × Std.Usize) => 512 - i.val)
       (inv := fun ((_, i) : H × Std.Usize) => i.val ≤ 512)
@@ -678,25 +648,23 @@ private theorem share_and_copy_low_e64_ok {H : Type _}
       dsimp only
       pf_walk
     · scalar_tac
-  step with hloop1
-  exact hlen3.trans hlen2
+  exact hloop1 _
 
 private theorem cow_leaf_e32_bound {S H : Type _}
     (sOps : arch_abi.backend.page_supply.PageSupplyOps S) (hsup : SupplySpec sOps)
     (pOps : paging.PagingOps H paging.Entry32) (htot : TotalLowOps pOps)
-    (entries : Slice paging.Entry32) (supply : S)
-    (input : arch_abi.page_supply.PageInput) (hw : H) (idx : Std.Usize)
-    (hidx : idx.val < entries.length)
+    (supply : S) (input : arch_abi.page_supply.PageInput) (hw : H) (idx : Std.Usize)
+    (hidx : idx.val < 1048576)
     (hdepth : hsup.depth supply ≠ 0)
     (hres : 1 ≤ hsup.reserve supply) :
-    paging.cow_leaf paging.Entry32.Insts.Arch_x86_corePagingEntry sOps pOps entries supply input hw idx
-      ⦃ (entries', s', _, _) =>
-        entries'.length = entries.length ∧
+    paging.cow_leaf paging.Entry32.Insts.Arch_x86_corePagingEntry sOps pOps supply input hw idx
+      ⦃ (s', _, _) =>
         hsup.depth s' = hsup.depth supply ∧
         hsup.reserve supply - 1 ≤ hsup.reserve s' ∧
         hsup.faultPages s' ≤ hsup.faultPages supply + 1 ⦄ := by
   have href := htot.references_ok
   have htake := hsup.take_page_ok
+  have hld := htot.load_ok
   have hrel := release_page_low_ok paging.Entry32.Insts.Arch_x86_corePagingEntry sOps hsup pOps htot
   unfold paging.cow_leaf
   pf_walk
@@ -704,19 +672,18 @@ private theorem cow_leaf_e32_bound {S H : Type _}
 private theorem cow_leaf_e64_bound {S H : Type _}
     (sOps : arch_abi.backend.page_supply.PageSupplyOps S) (hsup : SupplySpec sOps)
     (pOps : paging.PagingOps H paging.Entry64) (htot : TotalLowOps pOps)
-    (entries : Slice paging.Entry64) (supply : S)
-    (input : arch_abi.page_supply.PageInput) (hw : H) (idx : Std.Usize)
-    (hidx : idx.val < entries.length)
+    (supply : S) (input : arch_abi.page_supply.PageInput) (hw : H) (idx : Std.Usize)
+    (hidx : idx.val < 1048576)
     (hdepth : hsup.depth supply ≠ 0)
     (hres : 1 ≤ hsup.reserve supply) :
-    paging.cow_leaf paging.Entry64.Insts.Arch_x86_corePagingEntry sOps pOps entries supply input hw idx
-      ⦃ (entries', s', _, _) =>
-        entries'.length = entries.length ∧
+    paging.cow_leaf paging.Entry64.Insts.Arch_x86_corePagingEntry sOps pOps supply input hw idx
+      ⦃ (s', _, _) =>
         hsup.depth s' = hsup.depth supply ∧
         hsup.reserve supply - 1 ≤ hsup.reserve s' ∧
         hsup.faultPages s' ≤ hsup.faultPages supply + 1 ⦄ := by
   have href := htot.references_ok
   have htake := hsup.take_page_ok
+  have hld := htot.load_ok
   have hrel := release_page_low_ok paging.Entry64.Insts.Arch_x86_corePagingEntry sOps hsup pOps htot
   unfold paging.cow_leaf
   pf_walk
@@ -725,15 +692,13 @@ set_option maxHeartbeats 1600000 in
 private theorem cow_entry_core_e32_bound {S H : Type _}
     (sOps : arch_abi.backend.page_supply.PageSupplyOps S) (hsup : SupplySpec sOps)
     (pOps : paging.PagingOps H paging.Entry32) (htot : TotalLowOps pOps)
-    (cpu : paging.CpuPaging) (entries : Slice paging.Entry32) (supply : S)
+    (cpu : paging.CpuPaging) (supply : S)
     (input : arch_abi.page_supply.PageInput) (hw : H) (idx : Std.Usize)
-    (hent : 0xC0300 ≤ entries.length)
     (hidx : idx.val < 0xC0300)
     (hdepth : hsup.depth supply ≠ 0)
     (hres : 1 ≤ hsup.reserve supply) :
     paging.cow_entry_core paging.Entry32.Insts.Arch_x86_corePagingEntry sOps pOps
-      cpu entries supply input hw idx ⦃ (_, entries', s', _, _) =>
-        entries'.length = entries.length ∧
+      cpu supply input hw idx ⦃ (_, s', _, _) =>
         hsup.depth s' = hsup.depth supply ∧
         hsup.reserve supply - 1 ≤ hsup.reserve s' ∧
         hsup.faultPages s' ≤ hsup.faultPages supply + 1 ⦄ := by
@@ -743,6 +708,7 @@ private theorem cow_entry_core_e32_bound {S H : Type _}
   have hinv := htot.invlpg_ok
   have hinv_tlb := htot.invalidate_tlb_ok
   have hflush := htot.flush_tlb_ok
+  have hld := htot.load_ok
   have hleaf := cow_leaf_e32_bound sOps hsup pOps htot
   have hshare := share_and_copy_low_e32_ok pOps htot
   have hrel := release_page_low_ok paging.Entry32.Insts.Arch_x86_corePagingEntry sOps hsup pOps htot
@@ -753,15 +719,13 @@ set_option maxHeartbeats 1600000 in
 private theorem cow_entry_core_e64_bound {S H : Type _}
     (sOps : arch_abi.backend.page_supply.PageSupplyOps S) (hsup : SupplySpec sOps)
     (pOps : paging.PagingOps H paging.Entry64) (htot : TotalLowOps pOps)
-    (cpu : paging.CpuPaging) (entries : Slice paging.Entry64) (supply : S)
+    (cpu : paging.CpuPaging) (supply : S)
     (input : arch_abi.page_supply.PageInput) (hw : H) (idx : Std.Usize)
-    (hent : 0xC0603 ≤ entries.length)
     (hidx : idx.val < 0xC0603)
     (hdepth : hsup.depth supply ≠ 0)
     (hres : 1 ≤ hsup.reserve supply) :
     paging.cow_entry_core paging.Entry64.Insts.Arch_x86_corePagingEntry sOps pOps
-      cpu entries supply input hw idx ⦃ (_, entries', s', _, _) =>
-        entries'.length = entries.length ∧
+      cpu supply input hw idx ⦃ (_, s', _, _) =>
         hsup.depth s' = hsup.depth supply ∧
         hsup.reserve supply - 1 ≤ hsup.reserve s' ∧
         hsup.faultPages s' ≤ hsup.faultPages supply + 1 ⦄ := by
@@ -771,6 +735,7 @@ private theorem cow_entry_core_e64_bound {S H : Type _}
   have hinv := htot.invlpg_ok
   have hinv_tlb := htot.invalidate_tlb_ok
   have hflush := htot.flush_tlb_ok
+  have hld := htot.load_ok
   have hleaf := cow_leaf_e64_bound sOps hsup pOps htot
   have hshare := share_and_copy_low_e64_ok pOps htot
   have hrel := release_page_low_ok paging.Entry64.Insts.Arch_x86_corePagingEntry sOps hsup pOps htot
@@ -780,20 +745,19 @@ private theorem cow_entry_core_e64_bound {S H : Type _}
 private theorem prep_table_e32_bound {S H : Type _}
     (sOps : arch_abi.backend.page_supply.PageSupplyOps S) (hsup : SupplySpec sOps)
     (pOps : paging.PagingOps H paging.Entry32) (htot : TotalLowOps pOps)
-    (cpu : paging.CpuPaging) (entries : Slice paging.Entry32) (supply : S)
+    (cpu : paging.CpuPaging) (supply : S)
     (input : arch_abi.page_supply.PageInput) (hw : H)
     (slot : Std.Usize) (user : Bool) (zero_page : Std.U64)
-    (hent : 0xC0300 ≤ entries.length)
     (hslot : slot.val < 0xC0300)
     (hdepth : hsup.depth supply ≠ 0)
     (hres : 1 ≤ hsup.reserve supply) :
     arch_x86_core.pf.prep_table paging.Entry32.Insts.Arch_x86_corePagingEntry sOps pOps
-      cpu entries supply input hw slot user zero_page ⦃ (_, entries', s', _, _) =>
-        entries'.length = entries.length ∧
+      cpu supply input hw slot user zero_page ⦃ (_, s', _, _) =>
         hsup.depth s' = hsup.depth supply ∧
         hsup.reserve supply - 1 ≤ hsup.reserve s' ∧
         hsup.faultPages s' ≤ hsup.faultPages supply + 1 ⦄ := by
   have hflush := htot.flush_tlb_ok
+  have hld := htot.load_ok
   have hcow := cow_entry_core_e32_bound sOps hsup pOps htot
   unfold arch_x86_core.pf.prep_table
   pf_walk
@@ -801,20 +765,19 @@ private theorem prep_table_e32_bound {S H : Type _}
 private theorem prep_table_e64_bound {S H : Type _}
     (sOps : arch_abi.backend.page_supply.PageSupplyOps S) (hsup : SupplySpec sOps)
     (pOps : paging.PagingOps H paging.Entry64) (htot : TotalLowOps pOps)
-    (cpu : paging.CpuPaging) (entries : Slice paging.Entry64) (supply : S)
+    (cpu : paging.CpuPaging) (supply : S)
     (input : arch_abi.page_supply.PageInput) (hw : H)
     (slot : Std.Usize) (user : Bool) (zero_page : Std.U64)
-    (hent : 0xC0603 ≤ entries.length)
     (hslot : slot.val < 0xC0603)
     (hdepth : hsup.depth supply ≠ 0)
     (hres : 1 ≤ hsup.reserve supply) :
     arch_x86_core.pf.prep_table paging.Entry64.Insts.Arch_x86_corePagingEntry sOps pOps
-      cpu entries supply input hw slot user zero_page ⦃ (_, entries', s', _, _) =>
-        entries'.length = entries.length ∧
+      cpu supply input hw slot user zero_page ⦃ (_, s', _, _) =>
         hsup.depth s' = hsup.depth supply ∧
         hsup.reserve supply - 1 ≤ hsup.reserve s' ∧
         hsup.faultPages s' ≤ hsup.faultPages supply + 1 ⦄ := by
   have hflush := htot.flush_tlb_ok
+  have hld := htot.load_ok
   have hcow := cow_entry_core_e64_bound sOps hsup pOps htot
   unfold arch_x86_core.pf.prep_table
   pf_walk
@@ -999,18 +962,15 @@ set_option maxHeartbeats 2400000 in
 theorem handle_low_pf_e32_guarded_never_ooms {S H : Type _}
     (sOps : arch_abi.backend.page_supply.PageSupplyOps S) (hsup : SupplySpec sOps)
     (pOps : paging.PagingOps H paging.Entry32) (htot : TotalLowOps pOps)
-    (cpu : paging.CpuPaging) (entries : Slice paging.Entry32)
+    (cpu : paging.CpuPaging)
     (supply : S) (input : arch_abi.page_supply.PageInput) (hw : H)
     (index : Std.Usize) (error : Std.U64) (legacy : Bool) (zero_page : Std.U64)
-    (hent : 0xC0300 ≤ entries.length)
     (hidx : index.val < 0xC0000)
     (hdepth : hsup.depth supply = 0)
     (hres_ge : 2 ≤ hsup.reserve supply) :
     arch_x86_core.pf.handle_low_pf_guarded paging.Entry32.Insts.Arch_x86_corePagingEntry sOps pOps
-      cpu entries supply input hw index error legacy zero_page ⦃ res =>
-        let entries' := res.2.2.1
-        let supply' := res.2.2.2.1
-        entries'.length = entries.length ∧
+      cpu supply input hw index error legacy zero_page ⦃ res =>
+        let supply' := res.2.2.1
         hsup.depth supply' = 0 ∧
         hsup.reserve supply - 2 ≤ hsup.reserve supply' ∧
         hsup.faultPages supply' ≤ 2 ⦄ := by
@@ -1018,6 +978,7 @@ theorem handle_low_pf_e32_guarded_never_ooms {S H : Type _}
   have henter := hsup.fault_enter_ok
   have hexit := hsup.fault_exit_ok
   have hinv := htot.invlpg_ok
+  have hld := htot.load_ok
   have hprep := prep_table_e32_bound sOps hsup pOps htot
   have hcow := cow_entry_core_e32_bound sOps hsup pOps htot
   unfold arch_x86_core.pf.handle_low_pf_guarded arch_x86_core.pf.resolve_low_pf_core paging.PAGE_TABLE_BASE_IDX
@@ -1033,18 +994,15 @@ set_option maxHeartbeats 2400000 in
 theorem handle_low_pf_e64_guarded_never_ooms {S H : Type _}
     (sOps : arch_abi.backend.page_supply.PageSupplyOps S) (hsup : SupplySpec sOps)
     (pOps : paging.PagingOps H paging.Entry64) (htot : TotalLowOps pOps)
-    (cpu : paging.CpuPaging) (entries : Slice paging.Entry64)
+    (cpu : paging.CpuPaging)
     (supply : S) (input : arch_abi.page_supply.PageInput) (hw : H)
     (index : Std.Usize) (error : Std.U64) (legacy : Bool) (zero_page : Std.U64)
-    (hent : 0xC0603 ≤ entries.length)
     (hidx : index.val < 0xC0000)
     (hdepth : hsup.depth supply = 0)
     (hres_ge : 3 ≤ hsup.reserve supply) :
     arch_x86_core.pf.handle_low_pf_guarded paging.Entry64.Insts.Arch_x86_corePagingEntry sOps pOps
-      cpu entries supply input hw index error legacy zero_page ⦃ res =>
-        let entries' := res.2.2.1
-        let supply' := res.2.2.2.1
-        entries'.length = entries.length ∧
+      cpu supply input hw index error legacy zero_page ⦃ res =>
+        let supply' := res.2.2.1
         hsup.depth supply' = 0 ∧
         hsup.reserve supply - 3 ≤ hsup.reserve supply' ∧
         hsup.faultPages supply' ≤ 3 ⦄ := by
@@ -1052,6 +1010,7 @@ theorem handle_low_pf_e64_guarded_never_ooms {S H : Type _}
   have henter := hsup.fault_enter_ok
   have hexit := hsup.fault_exit_ok
   have hinv := htot.invlpg_ok
+  have hld := htot.load_ok
   have hprep := prep_table_e64_bound sOps hsup pOps htot
   have hcow := cow_entry_core_e64_bound sOps hsup pOps htot
   unfold arch_x86_core.pf.handle_low_pf_guarded arch_x86_core.pf.resolve_low_pf_core paging.PAGE_TABLE_BASE_IDX
@@ -1093,28 +1052,26 @@ theorem handle_high_pf_guarded_never_ooms {S H : Type _}
 theorem monitor_two_page_pae_never_ooms {S H : Type _}
     (sOps : arch_abi.backend.page_supply.PageSupplyOps S) (hsup : SupplySpec sOps)
     (pOps : paging.PagingOps H paging.Entry64) (htot : TotalLowOps pOps)
-    (cpu : paging.CpuPaging) (entries : Slice paging.Entry64)
+    (cpu : paging.CpuPaging)
     (idx1 idx2 : Std.Usize) (err1 err2 : Std.U64) (legacy : Bool) (zero_page : Std.U64)
     (supply : S) (input : arch_abi.page_supply.PageInput) (hw : H)
-    (hent : 0xC0603 ≤ entries.length)
     (hidx1 : idx1.val < 0xC0000) (hidx2 : idx2.val < 0xC0000)
     (hdepth : hsup.depth supply = 0)
     (hres_ge : 6 ≤ hsup.reserve supply) :
     (do
-      let (_, cpu1, entries1, s1, in1, hw1) ←
+      let (_, cpu1, s1, in1, hw1) ←
         arch_x86_core.pf.handle_low_pf_guarded paging.Entry64.Insts.Arch_x86_corePagingEntry sOps pOps
-          cpu entries supply input hw idx1 err1 legacy zero_page
+          cpu supply input hw idx1 err1 legacy zero_page
       arch_x86_core.pf.handle_low_pf_guarded paging.Entry64.Insts.Arch_x86_corePagingEntry sOps pOps
-        cpu1 entries1 s1 in1 hw1 idx2 err2 legacy zero_page) ⦃ res =>
-        res.2.2.1.length = entries.length ∧
-        hsup.depth res.2.2.2.1 = 0 ∧
-        hsup.reserve supply - 6 ≤ hsup.reserve res.2.2.2.1 ⦄ := by
+        cpu1 s1 in1 hw1 idx2 err2 legacy zero_page) ⦃ res =>
+        hsup.depth res.2.2.1 = 0 ∧
+        hsup.reserve supply - 6 ≤ hsup.reserve res.2.2.1 ⦄ := by
   have h1 := handle_low_pf_e64_guarded_never_ooms sOps hsup pOps htot
-    cpu entries supply input hw idx1 err1 legacy zero_page hent hidx1 hdepth (by omega)
-  step as ⟨b1, cpu1, entries1, s1, in1, hw1, hlen1, hd1, hr1, _⟩
+    cpu supply input hw idx1 err1 legacy zero_page hidx1 hdepth (by omega)
+  step as ⟨b1, cpu1, s1, in1, hw1, hd1, hr1, _⟩
   have h2 := handle_low_pf_e64_guarded_never_ooms sOps hsup pOps htot
-    cpu1 entries1 s1 in1 hw1 idx2 err2 legacy zero_page (by omega) hidx2 hd1 (by omega)
-  step with h2 as ⟨res2, hlen2, hd2, hr2, _⟩
-  exact ⟨by omega, hd2, by omega⟩
+    cpu1 s1 in1 hw1 idx2 err2 legacy zero_page hidx2 hd1 (by omega)
+  step with h2 as ⟨res2, hd2, hr2, _⟩
+  exact ⟨hd2, by omega⟩
 
 end X86.PageFaultBound

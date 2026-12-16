@@ -196,373 +196,6 @@ theorem decide_mode_toggle_core_spec
 -- 3. Extracted Rust Spec: `sync_pae_hw_pdpt_core`
 -- ============================================================================
 
-private theorem cpu_root_base_val_spec (cpu : CpuPaging) :
-    CpuPaging.root_base cpu ⦃ r =>
-      (cpu.mode = CoreCpuMode.Legacy → r.val = 786432) ∧
-      (cpu.mode = CoreCpuMode.Pae → r.val = paeRootBase) ∧
-      (cpu.mode = CoreCpuMode.Compat → r.val = paeRootBase) ⦄ := by
-  unfold CpuPaging.root_base CpuPaging.geometry
-  have hg := mode_geometry_core_spec cpu.mode
-  step with hg as ⟨g, _, hleg, hpae, hcom, _, hrb⟩
-  step with hrb as ⟨r, hr_leg, hr_nonleg⟩
-  cases hmode : cpu.mode with
-  | Legacy =>
-    exact ⟨(fun _ => hr_leg hmode), (fun h => by cases h), (fun h => by cases h)⟩
-  | Pae =>
-    exact ⟨(fun h => by cases h), (fun _ => by unfold paeRootBase; exact hr_nonleg (by rw [hmode]; intro h; cases h)), (fun h => by cases h)⟩
-  | Compat =>
-    exact ⟨(fun h => by cases h), (fun h => by cases h), (fun _ => by unfold paeRootBase; exact hr_nonleg (by rw [hmode]; intro h; cases h))⟩
-
-private theorem pae_sync_loop0_spec (entries : Slice Entry64) (root : Std.Usize)
-    (hlen : root.val + 4 ≤ entries.length) :
-    sync_pae_hw_pdpt_core_loop0 Entry64.Insts.Arch_x86_corePagingEntry entries root 0#usize ⦃ entries' =>
-      entries'.length = entries.length ∧
-      (∀ k, k < 3 →
-        (entries'.val[root.val + k]!.bv &&& 0x1#64) = (entries.val[root.val + k]!.bv &&& 0x1#64) ∧
-        ((entries.val[root.val + k]!.bv &&& 0x1#64) ≠ 0#64 →
-          (entries'.val[root.val + k]!.bv &&& 0x4#64) = 0#64)) ∧
-      entries'.val[root.val + 3]! = entries.val[root.val + 3]! ⦄ := by
-  unfold sync_pae_hw_pdpt_core_loop0
-  apply loop.spec_decr_nat
-    (measure := fun ((_, i) : Slice Entry64 × Std.Usize) => 3 - i.val)
-    (inv := fun ((r, i) : Slice Entry64 × Std.Usize) =>
-      i.val ≤ 3 ∧
-      r.length = entries.length ∧
-      (∀ k, i.val ≤ k → k < 4 → r.val[root.val + k]! = entries.val[root.val + k]!) ∧
-      (∀ k, k < i.val →
-        (r.val[root.val + k]!.bv &&& 0x1#64) = (entries.val[root.val + k]!.bv &&& 0x1#64) ∧
-        ((entries.val[root.val + k]!.bv &&& 0x1#64) ≠ 0#64 →
-          (r.val[root.val + k]!.bv &&& 0x4#64) = 0#64)))
-  · intro ⟨r, i⟩ ⟨hile, hrlen, hrem, hdone⟩
-    unfold sync_pae_hw_pdpt_core_loop0.body
-    dsimp only
-    by_cases hi3 : i < 3#usize
-    · simp only [hi3, ↓reduceIte]
-      have hi_lt3 : i.val < 3 := by scalar_tac
-      have hr_max : r.length ≤ Usize.max := r.property
-      step as ⟨i1, hi1⟩
-      have hi1_r : i1 < r.len := by scalar_tac
-      have hi1_len : i1.val < r.val.length := by change i1.val < r.length; omega
-      simp only [hi1_r, ↓reduceIte]
-      step as ⟨e, e_post⟩
-      unfold Entry64.Insts.Arch_x86_corePagingEntry.raw flags.PRESENT
-      simp only [Std.bind_ok]
-      step as ⟨xp, _, hxp_bv⟩
-      step as ⟨xand, _, hxand_bv⟩
-      have he_orig : e = entries.val[root.val + i.val]! := by
-        have h1 := hrem i.val (Nat.le_refl _) (by omega)
-        rw [List.getElem!_eq_getElem?_getD, List.getElem?_eq_getElem (by omega), Option.getD_some] at h1
-        rw [e_post]
-        simpa [hi1] using h1
-      by_cases hbt : (xand != 0#u64) = true
-      · simp only [hbt, ↓reduceIte]
-        step as ⟨e', e'_post⟩
-        have he'_eq : e' = e := by rw [e'_post, e_post]
-        unfold Entry64.Insts.Arch_x86_corePagingEntry.from_raw flags.USER
-        simp only [Std.bind_ok]
-        step as ⟨i4, _, hi4_bv⟩
-        step as ⟨i5, hi5_post⟩
-        step as ⟨i6, _, hi6_bv_eq⟩
-        step as ⟨s, s_post⟩
-        step as ⟨i7, hi7_post⟩
-        have hset : s.val = r.val.set i1.val i6 := by simp [s_post, Slice.set, Slice.setAtNat]
-        have hi6_bv : i6.bv = e.bv &&& (~~~0x4#64) :=
-          hi6_bv_eq.trans (by rw [he'_eq, hi5_post, UScalar.bv_not, hi4_bv]; rfl)
-        refine ⟨by omega, by simpa [s_post], ?_, ?_, by omega⟩
-        · intro k hge hlt
-          rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (by omega),
-              ← List.getElem!_eq_getElem?_getD]
-          exact hrem k (by omega) hlt
-        · intro k hlt
-          by_cases hki : k = i.val
-          · subst hki
-            have hidx_eq : root.val + i.val = i1.val := by omega
-            rw [hidx_eq, hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_self hi1_len,
-                Option.getD_some, ← hidx_eq, ← he_orig]
-            refine ⟨by rw [hi6_bv]; bv_decide, fun _ => by rw [hi6_bv]; bv_decide⟩
-          · rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (by omega),
-                ← List.getElem!_eq_getElem?_getD]
-            exact hdone k (by omega)
-      · rw [ite_eq_right_iff.mpr (fun h => absurd h hbt)]
-        step as ⟨i7, hi7_post⟩
-        have hnotp : (entries.val[root.val + i.val]!.bv &&& 0x1#64) = 0#64 := by
-          have hx0 : xand = 0#u64 := by
-            by_contra hne
-            exact hbt (by simp [bne_iff_ne, hne])
-          have : e.bv &&& xp.bv = 0#64 := by rw [← hxand_bv, hx0]; rfl
-          rw [← he_orig, ← this]; simp [hxp_bv]
-        refine ⟨by omega, hrlen, fun k hge hlt => hrem k (by omega) hlt, ?_, by omega⟩
-        intro k hlt
-        by_cases hki : k = i.val
-        · subst hki
-          rw [hrem i.val (Nat.le_refl _) (by omega)]
-          exact ⟨rfl, fun hp => absurd hnotp hp⟩
-        · exact hdone k (by omega)
-    · rw [ite_eq_right_iff.mpr (fun h => absurd h hi3)]
-      simp only [WP.spec_ok]
-      have hi_eq3 : i.val = 3 := by scalar_tac
-      exact ⟨hrlen, fun k hk => hdone k (by omega), hrem 3 (by omega) (by omega)⟩
-  · exact ⟨by scalar_tac, rfl, fun _ _ _ => rfl, fun _ h => by scalar_tac⟩
-
-private theorem pae_sync_loop1_spec (hw_pdpt : HwPdpt) (entries : Slice Entry64)
-    (phys_bits : Std.U32) (root : Std.Usize) (hrlen : root.val + 4 ≤ entries.length) :
-    sync_pae_hw_pdpt_core_loop1 Entry64.Insts.Arch_x86_corePagingEntry hw_pdpt entries phys_bits root true 0#usize ⦃ (hw_pdpt', ok') =>
-      ok' = true → ∀ j, j < 4 → (hw_pdpt'.val[j]!.bv &&& paePdpteReservedMask) = 0#64 ⦄ := by
-  unfold sync_pae_hw_pdpt_core_loop1
-  apply loop.spec_decr_nat
-    (measure := fun ((_, ok', j) : HwPdpt × Bool × Std.Usize) =>
-      if ok' then 4 - j.val + 1 else 0)
-    (inv := fun ((p, ok', j) : HwPdpt × Bool × Std.Usize) =>
-      j.val ≤ 4 ∧
-      (ok' = true → ∀ k, k < j.val → (p.val[k]!.bv &&& paePdpteReservedMask) = 0#64))
-  · intro ⟨p, ok', j⟩ ⟨hjle, hdone⟩
-    unfold sync_pae_hw_pdpt_core_loop1.body
-    dsimp only
-    by_cases hok : ok' = true
-    · subst hok
-      simp only [↓reduceIte]
-      by_cases hj4 : j < 4#usize
-      · simp only [hj4, ↓reduceIte]
-        have hj_lt4 : j.val < 4 := by scalar_tac
-        have hent_max : entries.length ≤ Usize.max := entries.property
-        step as ⟨i, hi⟩
-        have hi_r : i < entries.len := by scalar_tac
-        have hj_plen : j.val < p.val.length := by have := p.property; scalar_tac
-        simp only [hi_r, ↓reduceIte]
-        step as ⟨e, _⟩
-        unfold Entry64.Insts.Arch_x86_corePagingEntry.raw
-        simp only [Std.bind_ok]
-        have henc := encode_pae_pdpte_spec e phys_bits
-        step as ⟨o, _, ho_some⟩
-        cases o with
-        | none =>
-          step as ⟨j1, hj1⟩
-          refine ⟨by omega, fun h => absurd h (by decide), by simp⟩
-        | some v =>
-          step as ⟨s, s_post⟩
-          step as ⟨j1, hj1⟩
-          have hset : s.val = p.val.set j.val v := by simp [s_post]
-          have hv_clean : (v.bv &&& paePdpteReservedMask) = 0#64 := (ho_some v rfl).1
-          refine ⟨by omega, fun _ k hk => ?_, by simp; omega⟩
-          by_cases hkj : k = j.val
-          · subst hkj
-            rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_self hj_plen, Option.getD_some]
-            exact hv_clean
-          · rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hkj),
-                ← List.getElem!_eq_getElem?_getD]
-            exact hdone rfl k (by omega)
-      · rw [ite_eq_right_iff.mpr (fun h => absurd h hj4)]
-        simp only [WP.spec_ok]
-        have hj_eq4 : j.val = 4 := by scalar_tac
-        exact fun _ k hk => hdone rfl k (by omega)
-    · rw [ite_eq_right_iff.mpr (fun h => absurd h hok)]
-      simp only [WP.spec_ok]
-      exact fun h => absurd h hok
-  · exact ⟨by scalar_tac, fun _ _ h => by scalar_tac⟩
-
-private theorem pae_sync_loop2_spec (entries : Slice Entry64) (root : Std.Usize)
-    (hlen : root.val + 4 ≤ entries.length) :
-    sync_pae_hw_pdpt_core_loop2 Entry64.Insts.Arch_x86_corePagingEntry entries root 0#usize ⦃ entries' =>
-      entries'.length = entries.length ∧
-      (∀ k, k < 3 →
-        (entries'.val[root.val + k]!.bv &&& 0x1#64) = (entries.val[root.val + k]!.bv &&& 0x1#64) ∧
-        ((entries.val[root.val + k]!.bv &&& 0x1#64) ≠ 0#64 →
-          (entries'.val[root.val + k]!.bv &&& 0x4#64) = 0x4#64)) ∧
-      entries'.val[root.val + 3]! = entries.val[root.val + 3]! ⦄ := by
-  unfold sync_pae_hw_pdpt_core_loop2
-  apply loop.spec_decr_nat
-    (measure := fun ((_, i) : Slice Entry64 × Std.Usize) => 3 - i.val)
-    (inv := fun ((r, i) : Slice Entry64 × Std.Usize) =>
-      i.val ≤ 3 ∧
-      r.length = entries.length ∧
-      (∀ k, i.val ≤ k → k < 4 → r.val[root.val + k]! = entries.val[root.val + k]!) ∧
-      (∀ k, k < i.val →
-        (r.val[root.val + k]!.bv &&& 0x1#64) = (entries.val[root.val + k]!.bv &&& 0x1#64) ∧
-        ((entries.val[root.val + k]!.bv &&& 0x1#64) ≠ 0#64 →
-          (r.val[root.val + k]!.bv &&& 0x4#64) = 0x4#64)))
-  · intro ⟨r, i⟩ ⟨hile, hrlen, hrem, hdone⟩
-    unfold sync_pae_hw_pdpt_core_loop2.body
-    dsimp only
-    by_cases hi3 : i < 3#usize
-    · simp only [hi3, ↓reduceIte]
-      have hi_lt3 : i.val < 3 := by scalar_tac
-      have hr_max : r.length ≤ Usize.max := r.property
-      step as ⟨i1, hi1⟩
-      have hi1_r : i1 < r.len := by scalar_tac
-      have hi1_len : i1.val < r.val.length := by change i1.val < r.length; omega
-      simp only [hi1_r, ↓reduceIte]
-      step as ⟨e, e_post⟩
-      unfold Entry64.Insts.Arch_x86_corePagingEntry.raw flags.PRESENT
-      simp only [Std.bind_ok]
-      step as ⟨xp, _, hxp_bv⟩
-      step as ⟨xand, _, hxand_bv⟩
-      have he_orig : e = entries.val[root.val + i.val]! := by
-        have h1 := hrem i.val (Nat.le_refl _) (by omega)
-        rw [List.getElem!_eq_getElem?_getD, List.getElem?_eq_getElem (by omega), Option.getD_some] at h1
-        rw [e_post]
-        simpa [hi1] using h1
-      by_cases hbt : (xand != 0#u64) = true
-      · simp only [hbt, ↓reduceIte]
-        step as ⟨e', e'_post⟩
-        have he'_eq : e' = e := by rw [e'_post, e_post]
-        unfold Entry64.Insts.Arch_x86_corePagingEntry.from_raw flags.USER
-        simp only [Std.bind_ok]
-        step as ⟨i4, _, hi4_bv⟩
-        step as ⟨i5, _, hi5_bv_eq⟩
-        step as ⟨s, s_post⟩
-        step as ⟨i6, hi6_post⟩
-        have hset : s.val = r.val.set i1.val i5 := by simp [s_post, Slice.set, Slice.setAtNat]
-        have hi5_bv : i5.bv = e.bv ||| 0x4#64 :=
-          hi5_bv_eq.trans (by rw [he'_eq, hi4_bv]; rfl)
-        refine ⟨by omega, by simpa [s_post], ?_, ?_, by omega⟩
-        · intro k hge hlt
-          rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (by omega),
-              ← List.getElem!_eq_getElem?_getD]
-          exact hrem k (by omega) hlt
-        · intro k hlt
-          by_cases hki : k = i.val
-          · subst hki
-            have hidx_eq : root.val + i.val = i1.val := by omega
-            rw [hidx_eq, hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_self hi1_len,
-                Option.getD_some, ← hidx_eq, ← he_orig]
-            refine ⟨by rw [hi5_bv]; bv_decide, fun _ => by rw [hi5_bv]; bv_decide⟩
-          · rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (by omega),
-                ← List.getElem!_eq_getElem?_getD]
-            exact hdone k (by omega)
-      · rw [ite_eq_right_iff.mpr (fun h => absurd h hbt)]
-        step as ⟨i6, hi6_post⟩
-        have hnotp : (entries.val[root.val + i.val]!.bv &&& 0x1#64) = 0#64 := by
-          have hx0 : xand = 0#u64 := by
-            by_contra hne
-            exact hbt (by simp [bne_iff_ne, hne])
-          have : e.bv &&& xp.bv = 0#64 := by rw [← hxand_bv, hx0]; rfl
-          rw [← he_orig, ← this]; simp [hxp_bv]
-        refine ⟨by omega, hrlen, fun k hge hlt => hrem k (by omega) hlt, ?_, by omega⟩
-        intro k hlt
-        by_cases hki : k = i.val
-        · subst hki
-          rw [hrem i.val (Nat.le_refl _) (by omega)]
-          exact ⟨rfl, fun hp => absurd hnotp hp⟩
-        · exact hdone k (by omega)
-    · rw [ite_eq_right_iff.mpr (fun h => absurd h hi3)]
-      simp only [WP.spec_ok]
-      have hi_eq3 : i.val = 3 := by scalar_tac
-      exact ⟨hrlen, fun k hk => hdone k (by omega), hrem 3 (by omega) (by omega)⟩
-  · exact ⟨by scalar_tac, rfl, fun _ _ _ => rfl, fun _ h => by scalar_tac⟩
-
-private theorem pae_sync_loop3_spec (hw_pdpt : HwPdpt) (entries : Slice Entry64)
-    (phys_bits : Std.U32) (root : Std.Usize) (hrlen : root.val + 4 ≤ entries.length) :
-    sync_pae_hw_pdpt_core_loop3 Entry64.Insts.Arch_x86_corePagingEntry hw_pdpt entries phys_bits root true 0#usize ⦃ (hw_pdpt', ok') =>
-      ok' = true → ∀ j, j < 4 → (hw_pdpt'.val[j]!.bv &&& paePdpteReservedMask) = 0#64 ⦄ := by
-  unfold sync_pae_hw_pdpt_core_loop3
-  apply loop.spec_decr_nat
-    (measure := fun ((_, ok', j) : HwPdpt × Bool × Std.Usize) =>
-      if ok' then 4 - j.val + 1 else 0)
-    (inv := fun ((p, ok', j) : HwPdpt × Bool × Std.Usize) =>
-      j.val ≤ 4 ∧
-      (ok' = true → ∀ k, k < j.val → (p.val[k]!.bv &&& paePdpteReservedMask) = 0#64))
-  · intro ⟨p, ok', j⟩ ⟨hjle, hdone⟩
-    unfold sync_pae_hw_pdpt_core_loop3.body
-    dsimp only
-    by_cases hok : ok' = true
-    · subst hok
-      simp only [↓reduceIte]
-      by_cases hj4 : j < 4#usize
-      · simp only [hj4, ↓reduceIte]
-        have hj_lt4 : j.val < 4 := by scalar_tac
-        have hent_max : entries.length ≤ Usize.max := entries.property
-        step as ⟨i, hi⟩
-        have hi_r : i < entries.len := by scalar_tac
-        have hj_plen : j.val < p.val.length := by have := p.property; scalar_tac
-        simp only [hi_r, ↓reduceIte]
-        step as ⟨e, _⟩
-        unfold Entry64.Insts.Arch_x86_corePagingEntry.raw
-        simp only [Std.bind_ok]
-        have henc := encode_pae_pdpte_spec e phys_bits
-        step as ⟨o, _, ho_some⟩
-        cases o with
-        | none =>
-          step as ⟨j1, hj1⟩
-          refine ⟨by omega, fun h => absurd h (by decide), by simp⟩
-        | some v =>
-          step as ⟨s, s_post⟩
-          step as ⟨j1, hj1⟩
-          have hset : s.val = p.val.set j.val v := by simp [s_post]
-          have hv_clean : (v.bv &&& paePdpteReservedMask) = 0#64 := (ho_some v rfl).1
-          refine ⟨by omega, fun _ k hk => ?_, by simp; omega⟩
-          by_cases hkj : k = j.val
-          · subst hkj
-            rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_self hj_plen, Option.getD_some]
-            exact hv_clean
-          · rw [hset, List.getElem!_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hkj),
-                ← List.getElem!_eq_getElem?_getD]
-            exact hdone rfl k (by omega)
-      · rw [ite_eq_right_iff.mpr (fun h => absurd h hj4)]
-        simp only [WP.spec_ok]
-        have hj_eq4 : j.val = 4 := by scalar_tac
-        exact fun _ k hk => hdone rfl k (by omega)
-    · rw [ite_eq_right_iff.mpr (fun h => absurd h hok)]
-      simp only [WP.spec_ok]
-      exact fun h => absurd h hok
-  · exact ⟨by scalar_tac, fun _ _ h => by scalar_tac⟩
-
-/-- Full specification of extracted Rust `paging_core::sync_pae_hw_pdpt_core`. -/
-theorem sync_pae_hw_pdpt_core_spec
-    (cpu : CpuPaging) (entries : Slice Entry64)
-    (phys_bits : Std.U32)
-    (hNonLegacyLen : cpu.mode ≠ CoreCpuMode.Legacy → paeRootBase + 4 ≤ entries.length) :
-    sync_pae_hw_pdpt_core Entry64.Insts.Arch_x86_corePagingEntry cpu entries phys_bits ⦃ (ok', cpu', entries') =>
-      cpu'.mode = cpu.mode ∧
-      entries'.length = entries.length ∧
-      (ok' = true →
-        (cpu.mode = CoreCpuMode.Pae →
-          (∀ k, k < 3 → (entries'.val[paeRootBase + k]!.bv &&& 0x1#64) ≠ 0#64 →
-            (entries'.val[paeRootBase + k]!.bv &&& 0x4#64) = 0#64) ∧
-          entries'.val[paeRootBase + 3]! = entries.val[paeRootBase + 3]! ∧
-          (∀ j, j < 4 → (cpu'.hw_pdpt.val[j]!.bv &&& paePdpteReservedMask) = 0#64)) ∧
-        (cpu.mode = CoreCpuMode.Compat →
-          (∀ k, k < 3 → (entries'.val[paeRootBase + k]!.bv &&& 0x1#64) ≠ 0#64 →
-            (entries'.val[paeRootBase + k]!.bv &&& 0x4#64) = 0x4#64) ∧
-          entries'.val[paeRootBase + 3]! = entries.val[paeRootBase + 3]! ∧
-          (∀ j, j < 4 → (cpu'.hw_pdpt.val[j]!.bv &&& paePdpteReservedMask) = 0#64))) ⦄ := by
-  unfold sync_pae_hw_pdpt_core
-  have hisPae : Entry.is_pae Entry64.Insts.Arch_x86_corePagingEntry = ok true := rfl
-  rw [hisPae]
-  simp only [Std.bind_ok, ↓reduceIte]
-  step with cpu_root_base_val_spec cpu as ⟨root, _, hroot_pae, hroot_com⟩
-  cases hmode : cpu.mode with
-  | Legacy =>
-    simp only [WP.spec_ok]
-    exact ⟨hmode, rfl, fun _ => ⟨(fun h => by cases h), (fun h => by cases h)⟩⟩
-  | Pae =>
-    have hrv : root.val = paeRootBase := hroot_pae hmode
-    have hrlen : root.val + 4 ≤ entries.length := by
-      rw [hrv]; exact hNonLegacyLen (by rw [hmode]; intro h; cases h)
-    have hL0 := pae_sync_loop0_spec entries root hrlen
-    step with hL0 as ⟨entries1, hr1_len, hr1_u, hr1_3⟩
-    have hL1 := pae_sync_loop1_spec cpu.hw_pdpt entries1 phys_bits root (by omega)
-    step with hL1 as ⟨pdpt1, ok1, hpdpt1⟩
-    rw [hrv] at hr1_u hr1_3
-    refine ⟨hr1_len, fun hok => ⟨?_, hr1_3, hpdpt1 hok, (fun h => by cases h)⟩⟩
-    intro k hk hp
-    have hp_orig : (entries.val[paeRootBase + k]!.bv &&& 0x1#64) ≠ 0#64 := by
-      rw [← (hr1_u k hk).1]; exact hp
-    exact (hr1_u k hk).2 hp_orig
-  | Compat =>
-    have hrv : root.val = paeRootBase := hroot_com hmode
-    have hrlen : root.val + 4 ≤ entries.length := by
-      rw [hrv]; exact hNonLegacyLen (by rw [hmode]; intro h; cases h)
-    have hL2 := pae_sync_loop2_spec entries root hrlen
-    step with hL2 as ⟨entries1, hr1_len, hr1_u, hr1_3⟩
-    have hL3 := pae_sync_loop3_spec cpu.hw_pdpt entries1 phys_bits root (by omega)
-    step with hL3 as ⟨pdpt1, ok1, hpdpt1⟩
-    rw [hrv] at hr1_u hr1_3
-    refine ⟨hr1_len, fun hok => ⟨(fun h => by cases h), ?_, hr1_3, hpdpt1 hok⟩⟩
-    intro k hk hp
-    have hp_orig : (entries.val[paeRootBase + k]!.bv &&& 0x1#64) ≠ 0#64 := by
-      rw [← (hr1_u k hk).1]; exact hp
-    exact (hr1_u k hk).2 hp_orig
-
 -- ============================================================================
 -- 4. Black-Box Mode Toggle Contract & Alignment Preservation
 -- ============================================================================
@@ -596,13 +229,13 @@ def runExitModeToggle (st : CoreModeState) (want64 isVm86 : Bool) (physBits : St
     else
       let newCr3 ← target_cr3_for_mode d.target_mode rootPdU64 hwPdptU64 pml4U64
       let st1 := applyToggleBlackBox st newCr3.bv
-      let (okSync, cpu', root') ←
-        sync_pae_hw_pdpt_core Entry64.Insts.Arch_x86_corePagingEntry st1.toCpuPaging st1.rootEntries physBits
+      let (okSync, cpu', st') ←
+        sync_pae_hw_pdpt_core Entry64.Insts.Arch_x86_corePagingEntry (storeLive Entry64.Insts.Arch_x86_corePagingEntry) st1.toCpuPaging ((), st1.rootEntries) physBits
       if !okSync then
         ok none
       else
         -- Models `clear_trampoline` → `sync_hw_pdpt` → `flush_tlb`.
-        ok (some { st1 with rootEntries := root', hwPdpt := cpu'.hw_pdpt, tlbCoherent := true })
+        ok (some { st1 with rootEntries := st'.2, hwPdpt := cpu'.hw_pdpt, tlbCoherent := true })
 
 /-- **Headline Theorem 1 (`exit_mode_toggle_preserves_alignment`)**:
     Starting from any `CpuPagingAligned` state, `runExitModeToggle` preserves
@@ -652,10 +285,12 @@ theorem exit_mode_toggle_preserves_alignment
       step as ⟨newCr3, hnewCr3⟩
       have hsw1_eq : (applyToggleBlackBox st newCr3.bv).swMode = d.target_mode := by
         dsimp only [applyToggleBlackBox]; exact htgt_eq
-      have hsync := sync_pae_hw_pdpt_core_spec (applyToggleBlackBox st newCr3.bv).toCpuPaging
+      have hsync := sync_pae_hw_pdpt_core_spec () (applyToggleBlackBox st newCr3.bv).toCpuPaging
         (applyToggleBlackBox st newCr3.bv).rootEntries physBits
         (by dsimp only [CoreModeState.toCpuPaging]; rw [hsw1_eq]; intro _; exact hlen_cur)
-      step as ⟨okSync, cpu', root', _, hrlen', hsync_post⟩
+      step as ⟨okSync, cpu', st'', _, hrlen', hsync_post⟩
+      rcases st'' with ⟨_, root'⟩
+      dsimp only at hrlen' hsync_post
       by_cases hok : okSync = true
       · simp only [hok, Bool.not_true, Bool.false_eq_true, ↓reduceIte, WP.spec_ok]
         intro st' hst'
@@ -672,9 +307,10 @@ theorem exit_mode_toggle_preserves_alignment
           · intro _; dsimp only [applyToggleBlackBox] at hrlen' ⊢; omega
           · intro hmode
             have h1 := (hsync_post hok).1 hmode
-            exact ⟨h1.1, h1.2.2⟩
+            exact ⟨fun k hk hq => (h1.1 k hk).2 (by rw [← (h1.1 k hk).1]; exact hq), h1.2.2⟩
           · intro hmode
-            exact ((hsync_post hok).2 hmode).1
+            have h1 := (hsync_post hok).2 hmode
+            exact fun k hk hq => (h1.1 k hk).2 (by rw [← (h1.1 k hk).1]; exact hq)
         refine ⟨hst1_aligned, ⟨hst1_aligned, ?_, ?_⟩, rfl, rfl, rfl, rfl⟩
         · intro hw64
           rcases hwant64 hw64 with ⟨htm, _⟩
@@ -734,9 +370,9 @@ theorem exit_mode_toggle_preserves_alignment
 def runRootSwitch (st : CoreModeState) (newRootPdU64 hwPdptU64 pml4U64 : Std.U64)
     (physBits : Std.U32) : Result (Option CoreModeState) := do
   let mmu0 : IntelMmuState := { cr3 := st.cr3, tlbCoherent := false }
-  let (ok', cpu', root', mmu') ←
-    sync_and_load_cr3 Entry64.Insts.Arch_x86_corePagingEntry intelActivateOps st.toCpuPaging st.rootEntries
-      physBits newRootPdU64 hwPdptU64 pml4U64 mmu0
+  let (ok', cpu', (mmu', root')) ←
+    sync_and_load_cr3 Entry64.Insts.Arch_x86_corePagingEntry (withSlots intelActivateOps) st.toCpuPaging
+      physBits newRootPdU64 hwPdptU64 pml4U64 (mmu0, st.rootEntries)
   if !ok' then
     ok none
   else
@@ -768,8 +404,8 @@ theorem root_switch_preserves_alignment
   rcases hroots with ⟨hhw, hpml4⟩
   unfold runRootSwitch
   have hlen_and_pres :
-      sync_and_load_cr3 Entry64.Insts.Arch_x86_corePagingEntry intelActivateOps st.toCpuPaging st.rootEntries physBits
-        newRootPdU64 hwPdptU64 pml4U64 { cr3 := st.cr3, tlbCoherent := false } ⦃ (ok', cpu', root', mmu') =>
+      sync_and_load_cr3 Entry64.Insts.Arch_x86_corePagingEntry (withSlots intelActivateOps) st.toCpuPaging physBits
+        newRootPdU64 hwPdptU64 pml4U64 ({ cr3 := st.cr3, tlbCoherent := false }, st.rootEntries) ⦃ (ok', cpu', (mmu', root')) =>
           ok' = true →
             root'.length = st.rootEntries.length ∧
             mmu'.cr3 = expectedCr3 st.swMode newRootPdU64.bv st.hwPdptPhys st.pml4Phys ∧
@@ -782,8 +418,12 @@ theorem root_switch_preserves_alignment
               ∀ k, k < 3 → (root'.val[paeRootBase + k]!.bv &&& 0x1#64) ≠ 0#64 →
                 (root'.val[paeRootBase + k]!.bv &&& 0x4#64) = 0x4#64) ⦄ := by
     unfold sync_and_load_cr3
-    step with sync_pae_hw_pdpt_core_spec st.toCpuPaging st.rootEntries physBits hlen
-      as ⟨ok1, cpu1, root1, hmode_eq, hrlen', hsync⟩
+    have hli : (withSlots intelActivateOps).hardwareLiveEntriesInst = storeLive Entry64.Insts.Arch_x86_corePagingEntry := rfl
+    rw [hli]
+    step with sync_pae_hw_pdpt_core_spec ({ cr3 := st.cr3, tlbCoherent := false } : IntelMmuState) st.toCpuPaging st.rootEntries physBits hlen
+      as ⟨ok1, cpu1, st1, hmode_eq, hrlen', hsync⟩
+    rcases st1 with ⟨mmu1, root1⟩
+    dsimp only at hrlen' hsync
     by_cases hok : ok1 = true
     · subst hok
       simp only [↓reduceIte]
@@ -793,29 +433,29 @@ theorem root_switch_preserves_alignment
       rw [hmode_eq]
       cases hsm : st.swMode with
       | Legacy =>
-        dsimp only [intelActivateOps, expectedCr3]
+        dsimp only [withSlots, intelActivateOps, expectedCr3]
         simp only [Std.bind_ok]
         rw [WP.spec_ok]
         intro _
         exact ⟨hrlen', rfl, rfl, (fun h => by cases h), (fun h => by cases h)⟩
       | Pae =>
-        dsimp only [intelActivateOps, expectedCr3]
+        dsimp only [withSlots, intelActivateOps, expectedCr3]
         simp only [Std.bind_ok]
         rw [WP.spec_ok]
         intro _
         have hp := hpae' hsm
-        exact ⟨hrlen', hhw, rfl, (fun _ => ⟨hp.1, hp.2.2⟩), (fun h => by cases h)⟩
+        exact ⟨hrlen', hhw, rfl, (fun _ => ⟨fun k hk hq => (hp.1 k hk).2 (by rw [← (hp.1 k hk).1]; exact hq), hp.2.2⟩), (fun h => by cases h)⟩
       | Compat =>
-        dsimp only [intelActivateOps, expectedCr3]
+        dsimp only [withSlots, intelActivateOps, expectedCr3]
         simp only [Std.bind_ok]
         rw [WP.spec_ok]
         intro _
         have hc := hcom' hsm
-        exact ⟨hrlen', hpml4, rfl, (fun h => by cases h), (fun _ => hc.1)⟩
+        exact ⟨hrlen', hpml4, rfl, (fun h => by cases h), (fun _ => fun k hk hq => (hc.1 k hk).2 (by rw [← (hc.1 k hk).1]; exact hq))⟩
     · rw [ite_eq_right_iff.mpr (fun h => absurd h hok)]
       simp only [WP.spec_ok]
       intro h; exact absurd h hok
-  step as ⟨ok', cpu', root', mmu', hpost⟩
+  step as ⟨ok', cpu', mmu', root', hpost⟩
   by_cases hok : ok' = true
   · simp only [hok, Bool.not_true, Bool.false_eq_true, ↓reduceIte, WP.spec_ok]
     rcases hpost hok with ⟨hrl', hcr3', htlb', hpae', hcompat'⟩

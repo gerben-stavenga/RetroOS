@@ -1,3 +1,4 @@
+import X86.HardwareModel
 import X86.SystemIsolation
 import X86.CoreProofs
 import X86.SupplyProgress
@@ -16,8 +17,7 @@ open X86.PagingIsolation
 open X86.SystemIsolation
 
 /-- **Table-coupling invariant (`EntriesMatchCpu`)**:
-    Links the recursive page-table array `entries : Array E 1048576` passed into
-    `arch_x86_core.dispatch.dispatch` to `cpu`'s active hardware page tables.
+    Links a proof-only snapshot of successful reads to `cpu`'s active hardware page tables.
     Whenever `leaf_entry_fast` finds a low (`< KERNEL_BASE`) leaf entry with
     `present = true`, `USER = 1`, and `hw_writable = true`, the hardware walk
     `hwWalk ... (userWrite cpu)` returns the frame encoded by that exact PTE. -/
@@ -27,7 +27,7 @@ def EntriesMatchCpu (cpu : UnifiedCpuState) {E : Type}
   ∀ (page : arch_x86_core.arch_abi.mapping.UserPage) (idx : Std.Usize) (e : E) (raw uflag : Std.U64),
     page.val < 3221225472 →
     (UScalar.cast .Usize page) / arch_x86_core.arch_abi.PAGE_SIZE = ok idx →
-    arch_x86_core.live_paging.leaf_entry_fast eInst entries idx true = ok (some e) →
+    arch_x86_core.live_paging.leaf_entry_fast eInst (X86.SelfMap.snapshotOps eInst) entries idx true = ok (some e) →
     eInst.present e = ok true →
     eInst.raw e = ok raw →
     arch_x86_core.paging.flags.USER = ok uflag →
@@ -37,7 +37,7 @@ def EntriesMatchCpu (cpu : UnifiedCpuState) {E : Type}
       some (X86.PageWalk.frame64 raw.bv)
 
 open X86.SelfMap in
-/-- **Table coupling, stated on physical memory.** The core's array is the
+/-- **Table coupling, stated on physical memory.** The snapshot is the
     entry type for the CPU's paging mode, the self-map slot is intact, the
     array equals what the CPU shows at the window `0xC000_0000`, and present
     parent slots of user pages carry `USER`. In PAE the CPU's PDPT registers
@@ -117,13 +117,13 @@ theorem direct_page_cpl0_write_safe
     (hmatch : EntriesMatchCpu cpu eInst entries)
     (page : arch_x86_core.arch_abi.mapping.UserPage)
     (hrange : page.val < 3221225472 ∨ 549755813888 ≤ page.val)
-    (hdir : arch_x86_core.mapping.direct_page eInst entries page true = ok true) :
+    (hdir : arch_x86_core.mapping.direct_page eInst (X86.SelfMap.snapshotOps eInst) entries page true = ok true) :
     ∃ pf,
       hwWalk cpu.pagingMode (toPhysMem cpu.mem) cpu.cr3 cpu.paePdpt page.bv (userWrite cpu) = some pf ∧
       ¬ isPtFrame cpu.mem cpu.pagingMode cpu.cr3 cpu.paePdpt pf ∧
       ¬ isDescFrame cpu pf := by
   obtain ⟨hlt, idx, e, raw, uflag, hidx, hleaf, hpres, hraw, huflag, hu, hwr⟩ :=
-    X86.CoreProofs.mapping_direct_page_sound eInst entries page true hdir
+    X86.CoreProofs.mapping_direct_page_sound eInst (X86.SelfMap.snapshotOps eInst) entries page true hdir
   let pf := X86.PageWalk.frame64 raw.bv
   have hkb : arch_x86_core.x86_defs.KERNEL_BASE.val = 3232759808 := by
     unfold arch_x86_core.x86_defs.KERNEL_BASE; rfl
@@ -177,55 +177,12 @@ theorem failed_walk_rejected (cpu : UnifiedCpuState) (va pf w v)
   intro h
   have := miss.symm.trans h.1; contradiction
 
-open arch_x86_core in
-structure X86HwModel where
-  H : Type
-  E : Type
-  Fx : Type
-  FS : Type
-  G : Type
-  hwInst : hardware.Hardware H Fx FS G
-  eInst : paging.Entry E
-  liftInput : UnifiedCpuState → Nat →
-    (H × core_state.CoreState × Array E 1048576#usize ×
-     arch_abi.Regs × Bool × Bool × call.Request E Fx)
-  /-- Physical snapshot includes the mutable recursive table slice. -/
-  memory : H → core_state.CoreState → Array E 1048576#usize → UnifiedMem
-  /-- The CPU's paging registers (`CR3`, mode, PAE PDPT registers) in this
-      hardware state. -/
-  paging : H → core_state.CoreState → Array E 1048576#usize →
-    BitVec 64 × PagingMode × (Fin 4 → BitVec 64)
-  /-- Physical frame backing each page of the recursive table array. -/
-  tableFrame : H → core_state.CoreState → Array E 1048576#usize → Nat → BitVec 64
-  /-- Backend well-formedness at a primitive boundary (including the active
-      address space and frame-supply state). -/
-  active : UnifiedCpuState → Nat → H → core_state.CoreState → Array E 1048576#usize → Prop
-  /-- The logical frame after the assembly/ESPFIX return sequence. -/
-  returnFrame : H → arch_abi.Frame64 → Bool → arch_abi.Frame64
-  /-- The primitive physical state changes the glue performs. -/
-  issues : UnifiedCpuState → UnifiedCpuState → Prop
-  kernelHandler : UnifiedCpuState → Nat → UnifiedCpuState
-
 def GuestFrame (frame : arch_x86_core.arch_abi.Frame64) : Prop :=
   (frame.rflags.bv &&& 0x20000#64) ≠ 0#64 ∨ (frame.cs.bv &&& 3#64) = 3#64
 
 def KernelFrame (frame : arch_x86_core.arch_abi.Frame64) : Prop :=
   frame.cs.val = arch_x86_core.descriptors.RING1_CS.val ∧
   frame.rflags.bv &&& 0x20000#64 = 0#64
-
-/-- A changed recursive slot needs a physical page-table write, even when
-    the hardware object itself did not change. Legacy slots share a word. -/
-def EntriesRecorded {E : Type} (inst : arch_x86_core.paging.Entry E)
-    (tableFrame : Nat → BitVec 64) (before after : Array E 1048576#usize) (mem : UnifiedMem) :
-    Prop :=
-  ∀ (i : Nat) (old new : E), before.val[i]? = some old → after.val[i]? = some new →
-    old ≠ new →
-    ∃ (wide : Bool) (raw : Std.U64),
-      inst.is_pae = ok wide ∧ inst.raw new = ok raw ∧
-      let pf := tableFrame (if wide then i / 512 else i / 1024)
-      let w := if wide then i % 512 else i % 1024 / 2
-      let word := mem pf w
-      (if wide then word else (readUnified32 mem pf (i % 1024)).setWidth 64) = raw.bv
 
 open arch_x86_core
 
@@ -240,20 +197,24 @@ structure Start (M : X86HwModel) where
 
 variable {M : X86HwModel}
 
-/-- `cpu` with its memory and paging registers read from a hardware state. -/
-def X86HwModel.view (M : X86HwModel) (cpu : UnifiedCpuState) (h : M.H) (st : State)
-    (e : Tables M) : UnifiedCpuState :=
-  { cpu with mem := M.memory h st e, cr3 := (M.paging h st e).1,
-             pagingMode := (M.paging h st e).2.1, paePdpt := (M.paging h st e).2.2 }
-
 def Start.now (s : Start M) (h : M.H) (st : State) (e : Tables M) : UnifiedCpuState :=
-  M.view s.cpu h st e
+  M.view s.cpu h st
+
+/-- With 64-bit entries the core is in PAE or compat mode, the recursive
+    root is reachable for kernel stores and its page's TLB copy is current. -/
+def RootOk (s : Start M) (h : M.H) (st : State) : Prop :=
+  LiveEntries.wide (M.view s.cpu h st) = true →
+    st.paging.mode ≠ .Legacy ∧ ∃ R, LiveEntries.RootLive (M.view s.cpu h st) (M.tlb h) R
 
 structure Snapshot (s : Start M) (h : M.H) (st : State) (e : Tables M) : Prop where
-  active : M.active s.cpu s.vec h st e
+  active : M.active s.cpu s.vec h st
   kernel : KernelFrame st.ring1_regs.frame
   bounds : SupplyBounds st.supply st.input
-  recorded : EntriesRecorded M.eInst (M.tableFrame h st e) s.initial e (M.memory h st e)
+  valid : M.valid h st
+  /-- Proof-only observations. No value is required for inaccessible slots. -/
+  observed : ∀ i v, M.hwInst.PageHardwareInst.LiveEntriesInst.load_entry h i = ok v →
+    Array.index_usize e i = ok v
+  root : RootOk s h st
 
 /-- A local operation whose physical change is a run of primitive steps,
     whichever variables (hardware, core state, table array) it wrote. -/
@@ -356,7 +317,7 @@ def KernelAlias (M : X86HwModel) (e : Tables M) (va : Usize) (pf : BitVec 64) : 
 def UserTarget (s : Start M) (h : M.H) (st : State) (e : Tables M) (va : Usize) (len : Nat) : Prop :=
   va.val % 4096 + len ≤ 4096 ∧
   ∃ (uva pf : BitVec 64), uva.toNat % 4096 = 0 ∧
-    hwWalk (s.now h st e).pagingMode (toPhysMem (M.memory h st e)) (s.now h st e).cr3
+    hwWalk (s.now h st e).pagingMode (toPhysMem (M.memory h st)) (s.now h st e).cr3
       (s.now h st e).paePdpt uva (userWrite (s.now h st e)) = some pf ∧
     (uva.toNat = va.val / 4096 * 4096 ∨ KernelAlias M e va pf)
 
@@ -387,8 +348,8 @@ structure CoreSteps (M : X86HwModel) : Prop where
       `high_paging::resolve` against `walkLong4`. -/
   highAlias : ∀ {s : Start M} {h st e} (page : arch_abi.mapping.UserPage) {base h' st' e'},
     Snapshot s h st e → 549755813888 ≤ page.val →
-    mapping.resolve_user_page_in M.hwInst.PageHardwareInst M.eInst h st e page true =
-      ok (.Ok base, h', st', e') →
+    mapping.resolve_user_page_in M.hwInst.PageHardwareInst M.eInst h st page true =
+      ok (.Ok base, h', st') →
     Snapshot s h' st' e' →
     ∀ (addr : Usize) len, addr.val / 4096 = base.val / 4096 → addr.val % 4096 + len ≤ 4096 →
       CheckedTarget s h' st' e' addr len
@@ -402,50 +363,61 @@ structure CoreSteps (M : X86HwModel) : Prop where
   /-- `live_paging::refresh_kernel_mappings_for`: kernel-root reload and the
       PAE PDPT `USER`-bit sync on the low root entries. -/
   refreshMappings : ∀ {s : Start M} {h st e h' p e'}, Snapshot s h st e →
-    live_paging.refresh_kernel_mappings_for M.hwInst.PageHardwareInst M.eInst h st.paging e =
-      ok (h', p, e') →
+    live_paging.refresh_kernel_mappings_for M.hwInst.PageHardwareInst M.eInst h st.paging =
+      ok (h', p) →
     Logs s h st e h' { st with paging := p } e' → Moves s h st e h' { st with paging := p } e'
+  /-- `segments::toggle_mode`: switching CR3 to the target `live_paging::toggle_cr3`
+      computed lands on a root that is live in the new mode (the PML4 slot 0
+      and the PAE PDPT point at the same self-mapped root). Needs the
+      mode-alignment invariant on the live tables. -/
+  switchRoot : ∀ {s : Start M} {h st e} want64 cr3 {h₁ e₁ h'},
+    Snapshot s h st e → st.paging.mode ≠ .Legacy →
+    live_paging.toggle_cr3 M.hwInst.PageHardwareInst M.eInst h st.paging want64 = ok cr3 →
+    Moves s h st e h₁ st e₁ →
+    M.hwInst.segmentsSegmentHardwareInst.switch_mode h₁ cr3 = ok h' → RootOk s h' st
   /-- `dispatch::toggle_mode_if_needed`: trampoline mapping, CR3 and paging-mode switch. -/
   toggleMode : ∀ {s : Start M} {h st e} r wide {to64 h' p e'}, Snapshot s h st e →
-    dispatch.toggle_mode_if_needed M.hwInst M.eInst h st.paging e r wide = ok (to64, h', p, e') →
+    dispatch.toggle_mode_if_needed M.hwInst M.eInst h st.paging r wide = ok (to64, h', p) →
     Logs s h st e h' { st with paging := p } e' true → Moves s h st e h' { st with paging := p } e' true
   /-- `mapping::load_user_vcpu_in` (temporary-window and COW-table writes on the slow path). -/
   loadUserVcpu : ∀ {s : Start M} {h st e} va {v h' st' e'}, Snapshot s h st e →
-    mapping.load_user_vcpu_in M.hwInst.PageHardwareInst M.eInst h st e va = ok (v, h', st', e') →
+    mapping.load_user_vcpu_in M.hwInst.PageHardwareInst M.eInst h st va = ok (v, h', st') →
     Logs s h st e h' st' e' → Moves s h st e h' st' e'
   /-- `mapping::store_user_vcpu_in`. -/
   storeUserVcpu : ∀ {s : Start M} {h st e} va val {h' st' e'}, Snapshot s h st e →
-    mapping.store_user_vcpu_in M.hwInst.PageHardwareInst M.eInst h st e va val = ok (h', st', e') →
+    mapping.store_user_vcpu_in M.hwInst.PageHardwareInst M.eInst h st va val = ok (h', st') →
     Logs s h st e h' st' e' → Moves s h st e h' st' e'
   /-- `mapping::write_user_bytes`. -/
   writeUserBytes : ∀ {s : Start M} {h st e} va bs {b h' st' e'}, Snapshot s h st e →
-    mapping.write_user_bytes M.hwInst.PageHardwareInst M.eInst h st e va bs = ok (b, h', st', e') →
+    mapping.write_user_bytes M.hwInst.PageHardwareInst M.eInst h st va bs = ok (b, h', st') →
     Logs s h st e h' st' e' → Moves s h st e h' st' e'
   /-- `mapping::write_fault_context`. -/
   writeFaultContext : ∀ {s : Start M} {h st e} va bs {b h' st' e'}, Snapshot s h st e →
-    mapping.write_fault_context M.hwInst.PageHardwareInst M.eInst h st e va bs = ok (b, h', st', e') →
+    mapping.write_fault_context M.hwInst.PageHardwareInst M.eInst h st va bs = ok (b, h', st') →
     Logs s h st e h' st' e' → Moves s h st e h' st' e'
   /-- `high_paging::fault`. -/
   highFault : ∀ {s : Start M} {h st e} addr err {b h' st' e'}, Snapshot s h st e →
-    high_paging.fault M.hwInst.PageHardwareInst M.eInst h st e addr err = ok (b, h', st', e') →
+    high_paging.fault M.hwInst.PageHardwareInst M.eInst h st addr err = ok (b, h', st') →
     Logs s h st e h' st' e' → Moves s h st e h' st' e'
   /-- `live_paging::handle_low_pf`. -/
   lowFault : ∀ {s : Start M} {h st e} addr err legacy {b h' st' e'}, Snapshot s h st e →
-    live_paging.handle_low_pf M.hwInst.PageHardwareInst M.eInst h st e addr err legacy =
-      ok (b, h', st', e') →
+    live_paging.handle_low_pf M.hwInst.PageHardwareInst M.eInst h st addr err legacy =
+      ok (b, h', st') →
     Logs s h st e h' st' e' → Moves s h st e h' st' e'
 
 /-- Trap entry and the hardware methods used by the dispatch loop. -/
 structure HwSpec (M : X86HwModel) (kf : BitVec 64 → Prop) (vb : BitVec 32)
     (kcs uis : BitVec 16) (pae : Bool) : Prop where
-  /-- Unproved core obligations, kept apart from the glue fields below. -/
+  live : M.live
+  /-- Unproved core obligations, kept apart from the glue fields. -/
   core : CoreSteps M
   /-- Every primitive glue state change keeps the ring-3 invariant and the IDT. -/
   primitive : ∀ c c', M.issues c c' → UnifiedRing3Inv c kf vb kcs uis →
     UnifiedRing3Inv c' kf vb kcs uis ∧ c'.idt = c.idt
   entry : ∀ cpu vec, ResumeSafe cpu kf vb kcs uis pae →
-    let (h, st, e, r, vm, wide, _) := M.liftInput cpu vec
-    M.view cpu h st e = cpu ∧
+    let (h, st, r, vm, wide, _) := M.liftInput cpu vec
+    ∃ e,
+    M.view cpu h st = cpu ∧
     Snapshot ⟨cpu, vec, e⟩ h st e ∧ Coupled cpu M.eInst e ∧ Ready st ∧
     r.int_num.val = vec % 256 ∧ r.frame.cs.bv.setWidth 16 = cpu.cs ∧
     r.frame.rflags.bv = cpu.rflags ∧
@@ -508,10 +480,10 @@ structure HwSpec (M : X86HwModel) (kf : BitVec 64 → Prop) (vb : BitVec 32)
   /-- The assembly tail must recover the logical frame on actual successful
       handoffs. The premise supplies both executions. In particular we do not
       require an inverse on arbitrary interrupted ESPFIX continuations. -/
-  returnFrame : ∀ {cpu vec h st e r vm wide req to64 h' st' e' r' back final prepared},
+  returnFrame : ∀ {cpu vec h st r vm wide req to64 h' st' r' back final prepared},
     ResumeSafe cpu kf vb kcs uis pae →
-    M.liftInput cpu vec = (h, st, e, r, vm, wide, req) →
-    dispatch.dispatch M.hwInst M.eInst h st e r .Guest vm wide req = ok (to64, h', st', e', r', back) →
+    M.liftInput cpu vec = (h, st, r, vm, wide, req) →
+    dispatch.dispatch M.hwInst M.eInst h st r .Guest vm wide req = ok (to64, h', st', r', back) →
     segments.prepare_return M.hwInst.segmentsSegmentHardwareInst h' r'.frame to64 = ok (final, prepared) →
     M.returnFrame final prepared to64 = r'.frame
   /-- Serializing a `Regs` struct to its byte representation never fails and
@@ -526,7 +498,6 @@ structure HwSpec (M : X86HwModel) (kf : BitVec 64 → Prop) (vb : BitVec 32)
   entryPresent : ∀ x, ∃ b, M.eInst.present x = ok b
   entryRaw : ∀ x, ∃ v, M.eInst.raw x = ok v
   entrySetRaw : ∀ x v, ∃ y, M.eInst.set_raw x v = ok y
-  entryLoad : ∀ x, ∃ v, M.eInst.load x = ok v
   entryFromRaw : ∀ v, ∃ x, M.eInst.from_raw v = ok x
   entryNew : ∀ p rw u, ∃ x, M.eInst.new p rw u = ok x
   entryPage : ∀ x, ∃ p, M.eInst.page x = ok p ∧ p.val < 2 ^ 40
@@ -541,36 +512,42 @@ structure HwSpec (M : X86HwModel) (kf : BitVec 64 → Prop) (vb : BitVec 32)
   entryWriteNeBytes : ∀ x s, (M.eInst.is_pae = ok true → s.length = 8) →
     (M.eInst.is_pae = ok false → s.length = 4) →
     ∃ s', M.eInst.write_ne_bytes x s = ok s' ∧ s'.length = s.length
-  entrySwap : ∀ t raw, ∃ old t', M.eInst.swap t raw = ok (old, t')
+  /-- The shared kernel root is the glue's own table, never a live root's
+      self entry, so publishing a kernel slot keeps `RootOk`. -/
   storeKernelRoot : ∀ {s : Start M} {h st e} idx entry, Snapshot s h st e →
     ∃ h', M.hwInst.PageHardwareInst.store_kernel_root M.eInst h idx entry = ok h' ∧
       Logs s h st e h' st e
   publishGeneration : ∀ {s : Start M} {h st e}, Snapshot s h st e →
     ∃ h', M.hwInst.PageHardwareInst.publish_generation h = ok h' ∧ Moves s h st e h' st e
-  setEntry : ∀ {s : Start M} {h st e} (idx : Usize) (v : M.E), Snapshot s h st e →
-    idx.val < 1048576 → Logs s h st e h st (Array.from_slice e (Slice.set (Array.to_slice e) idx v))
+  swapLogs : ∀ {s : Start M} {h st e i v old h'}, Snapshot s h st e →
+    M.hwInst.PageHardwareInst.LiveEntriesInst.swap_entry h i v = ok (old, h') →
+    RootOk s h' st → ∃ e', Logs s h st e h' st e'
+  /-- `MAXPHYADDR` is a constant of the machine: rewriting a window slot
+      does not change it. -/
+  bitsSwap : ∀ {h : M.H} {i v old h'},
+    M.hwInst.PageHardwareInst.LiveEntriesInst.swap_entry h i v = ok (old, h') →
+    M.hwInst.PageHardwareInst.physical_bits h' = M.hwInst.PageHardwareInst.physical_bits h
   setCpuPaging : ∀ {s : Start M} {h st e} (p : paging.CpuPaging), Snapshot s h st e →
     p.mode = st.paging.mode → Logs s h st e h { st with paging := p } e
+  /-- Only the four root entries read by the PDPT encoder need a physical
+      width bound. Inaccessible slots have no constrained snapshot value. -/
   validPdpt : ∀ {s : Start M} {h st e bits}, Snapshot s h st e →
     M.hwInst.PageHardwareInst.physical_bits h = ok bits →
     32 ≤ bits.val ∧ bits.val ≤ 52 ∧
-    ∀ (idx : Usize) (t : M.E) (raw : U64), idx.val < 1048576 →
-      e.val[idx.val]? = some t → M.eInst.raw t = ok raw →
+    ∀ (idx : Usize) (t : M.E) (raw : U64),
+      LiveEntries.rootBase ≤ idx.val → idx.val < LiveEntries.rootBase + 4 →
+      M.hwInst.PageHardwareInst.LiveEntriesInst.load_entry h idx = ok t → M.eInst.raw t = ok raw →
       (raw &&& paging.ADDR_MASK_64).val < 2 ^ bits.val
   root : ∀ {s : Start M} {h st e} i, Snapshot s h st e →
     ∃ v, M.hwInst.PageHardwareInst.root h i = ok v
   setRoot : ∀ {s : Start M} {h st e} i v, Snapshot s h st e →
-    ∃ h', M.hwInst.PageHardwareInst.set_root h i v = ok h' ∧ Logs s h st e h' st e
-  swapTempEntry64 : ∀ {s : Start M} {h st e} ent, Snapshot s h st e →
-    ∃ old h', M.hwInst.PageHardwareInst.swap_temp_entry
-      paging.Entry64.Insts.Arch_x86_corePagingEntry h ent = ok (old, h') ∧
-      Logs s h st e h' st e
+    ∃ h', M.hwInst.PageHardwareInst.set_root h i v = ok h' ∧ (RootOk s h' st → Logs s h st e h' st e)
   tempAddress : ∀ {s : Start M} {h st e}, Snapshot s h st e →
     ∃ va, M.hwInst.PageHardwareInst.temp_address h = ok va ∧
       arch_abi.LOW_MEM_BASE.val ≤ va.val ∧ va.val / 4096 < 1048576 ∧ va.val + 4096 ≤ Usize.max
   tempBuffer : ∀ {s : Start M} {h st e}, Snapshot s h st e →
     ∃ buf back, M.hwInst.PageHardwareInst.temp_buffer h = ok (buf, back) ∧
-      ∀ buf', Logs s h st e (back buf') st e
+      ∀ buf', RootOk s (back buf') st → Logs s h st e (back buf') st e
   zeroAddress : ∀ {s : Start M} {h st e}, Snapshot s h st e →
     ∃ va, M.hwInst.PageHardwareInst.zero_address h = ok va ∧
       va.val / 4096 < 1048576 ∧ va.val % 4096 = 0 ∧ va.val + 4095 ≤ Usize.max
@@ -608,7 +585,8 @@ structure HwSpec (M : X86HwModel) (kf : BitVec 64 → Prop) (vb : BitVec 32)
   bufferAddress : ∀ {s : Start M} {h st e} bs, Snapshot s h st e →
     ∃ a, M.hwInst.PageHardwareInst.buffer_address h bs = ok a
   copyWindow : ∀ {s : Start M} {h st e} off buf len write, Snapshot s h st e →
-    ∃ h', M.hwInst.PageHardwareInst.copy_window h off buf len write = ok h' ∧ Logs s h st e h' st e
+    ∃ h', M.hwInst.PageHardwareInst.copy_window h off buf len write = ok h' ∧
+      (RootOk s h' st → Logs s h st e h' st e)
   ipcAliasVa : ∀ {s : Start M} {h st e}, Snapshot s h st e →
     ∃ va, M.hwInst.PageHardwareInst.ipc_alias_va h = ok va ∧
       arch_abi.LOW_MEM_BASE.val ≤ va.val ∧ va.val / 4096 < 1048576 ∧
@@ -619,10 +597,14 @@ structure HwSpec (M : X86HwModel) (kf : BitVec 64 → Prop) (vb : BitVec 32)
     ∃ fs, M.hwInst.sample_fault h = ok fs
   trampolinePage : ∀ {s : Start M} {h st e}, Snapshot s h st e →
     ∃ p, M.hwInst.PageHardwareInst.trampoline_page h = ok p
+  /-- The glue maps the PML4 and the hardware PDPT itself, so the window
+      slot of their kernel address resolves with a current TLB copy. -/
   pml4Address : ∀ {s : Start M} {h st e}, Snapshot s h st e →
-    ∃ va, M.hwInst.PageHardwareInst.pml4_address h = ok va ∧ va.val / 4096 < 1048576
+    ∃ va, M.hwInst.PageHardwareInst.pml4_address h = ok va ∧ va.val / 4096 < 1048576 ∧
+      ∃ f, LiveEntries.resolveTlb (s.now h st e) (M.tlb h) (va.val / 4096) false = some f
   pdptAddress : ∀ {s : Start M} {h st e}, Snapshot s h st e →
-    ∃ va, M.hwInst.PageHardwareInst.pdpt_address h st.paging = ok va ∧ va.val / 4096 < 1048576
+    ∃ va, M.hwInst.PageHardwareInst.pdpt_address h st.paging = ok va ∧ va.val / 4096 < 1048576 ∧
+      ∃ f, LiveEntries.resolveTlb (s.now h st e) (M.tlb h) (va.val / 4096) false = some f
   interruptsEnabled : ∀ {s : Start M} {h st e}, Snapshot s h st e →
     ∃ b, M.hwInst.segmentsSegmentHardwareInst.interrupts_enabled h = ok b
   cli : ∀ {s : Start M} {h st e}, Snapshot s h st e →
@@ -630,7 +612,8 @@ structure HwSpec (M : X86HwModel) (kf : BitVec 64 → Prop) (vb : BitVec 32)
   sti : ∀ {s : Start M} {h st e}, Snapshot s h st e →
     ∃ h', M.hwInst.segmentsSegmentHardwareInst.sti h = ok h' ∧ Moves s h st e h' st e
   switchMode : ∀ {s : Start M} {h st e} cr3, Snapshot s h st e →
-    ∃ h', M.hwInst.segmentsSegmentHardwareInst.switch_mode h cr3 = ok h' ∧ Logs s h st e h' st e
+    ∃ h', M.hwInst.segmentsSegmentHardwareInst.switch_mode h cr3 = ok h' ∧
+      (RootOk s h' st → Logs s h st e h' st e)
   rdmsr : ∀ {s : Start M} {h st e} msr, Snapshot s h st e →
     ∃ v, M.hwInst.segmentsSegmentHardwareInst.rdmsr h msr = ok v
   loadIdt64 : ∀ {s : Start M} {h st e}, Snapshot s h st e →

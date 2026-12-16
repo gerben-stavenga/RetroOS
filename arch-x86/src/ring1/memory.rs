@@ -26,10 +26,9 @@ pub fn with_input<R>(pages: PageInput, operation: impl FnOnce() -> R) -> (R, Pag
 
 pub fn supply_pages(pages: PageInput) -> (usize, PageInput) {
     if crate::x86::cpl() == 0 {
-        let mut hw = crate::glue::Native::native();
         return paging::with_current_mut(|core, tables| match tables {
-            paging::EntriesMut::E32(e) => supply_pages_in(&mut hw, &mut core.supply, e, pages),
-            paging::EntriesMut::E64(e) => supply_pages_in(&mut hw, &mut core.supply, e, pages),
+            paging::PageAccess::E32(mut hw) => supply_pages_in(&mut hw, &mut core.supply, pages),
+            paging::PageAccess::E64(mut hw) => supply_pages_in(&mut hw, &mut core.supply, pages),
         });
     }
     // Returning frames may require a physical read. Keep the entire operation

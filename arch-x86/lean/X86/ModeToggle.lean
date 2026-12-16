@@ -15,7 +15,7 @@ import X86.PagingSteps
 namespace X86.RealDispatch
 
 open Aeneas Aeneas.Std Result arch_x86_core
-open X86.IntelCpu X86.UnifiedCpuIsolation X86.Ring0Trap X86.SystemIsolation
+open X86.IntelCpu X86.UnifiedCpuIsolation X86.Ring0Trap X86.SystemIsolation X86.LiveEntries
 
 variable {M : X86HwModel} {kf : BitVec 64 → Prop} {vb : BitVec 32} {kcs uis : BitVec 16} {pae : Bool}
   {s : Start M} {h : M.H} {st : State} {e : Tables M}
@@ -39,66 +39,24 @@ private theorem bind_eq_ok {α β : Type} {m : Result α} {f : α → Result β}
     have h1 := congrArg Result.match h
     simp at h1
 
-private theorem root_base_ok (cpu : paging.CpuPaging) :
-    ∃ r, paging.CpuPaging.root_base cpu = ok r ∧ r.val < 1048576 := by
-  suffices paging.CpuPaging.root_base cpu ⦃ r => r.val < 1048576 ⦄ by
-    obtain ⟨r, hr, hlt⟩ := successful this; exact ⟨r, hr, hlt⟩
-  unfold paging.CpuPaging.root_base paging.CpuPaging.geometry
-  have hg := X86.ModeAlignment.mode_geometry_core_spec cpu.mode
-  step with hg as ⟨g, _, _, _, _, _, hrb⟩
-  step with hrb as ⟨r, hr_leg, hr_nonleg⟩
-  cases hmode : cpu.mode with
-  | Legacy => have := hr_leg hmode; omega
-  | Pae => have := hr_nonleg (by rw [hmode]; intro h; cases h); omega
-  | Compat => have := hr_nonleg (by rw [hmode]; intro h; cases h); omega
-
-private theorem sync_preserves_mode {p0 p : paging.CpuPaging} {es es' : Slice M.E} {bits : U32}
-    {okFlag : Bool}
-    (h : paging.sync_pae_hw_pdpt_core M.eInst p0 es bits = ok (okFlag, p, es')) :
-    p.mode = p0.mode := by
-  unfold paging.sync_pae_hw_pdpt_core at h
-  obtain ⟨b, _, h⟩ := bind_eq_ok h
-  cases b with
-  | false =>
-    simp only [Bool.false_eq_true, ↓reduceIte] at h
-    have := ok_inj h; cases this; rfl
-  | true =>
-    simp only [↓reduceIte] at h
-    obtain ⟨root, _, h⟩ := bind_eq_ok h
-    cases hm : p0.mode with
-    | Legacy =>
-      rw [hm] at h
-      have := ok_inj h; cases this; exact hm
-    | Pae =>
-      rw [hm] at h
-      obtain ⟨e1, _, h⟩ := bind_eq_ok h
-      obtain ⟨⟨hp, ok1⟩, _, h⟩ := bind_eq_ok h
-      have := ok_inj h; cases this; rfl
-    | Compat =>
-      rw [hm] at h
-      obtain ⟨e1, _, h⟩ := bind_eq_ok h
-      obtain ⟨⟨hp, ok1⟩, _, h⟩ := bind_eq_ok h
-      have := ok_inj h; cases this; rfl
-
 theorem flush_tlb_for_ok (hw : HwSpec M kf vb kcs uis pae)
     (pre : Snapshot s h st e) :
-    ∃ h' p es,
-      live_paging.flush_tlb_for M.hwInst.PageHardwareInst M.eInst h st.paging (Array.to_slice e) =
-        ok (h', p, es) ∧
-      Logs s h st e h' { st with paging := p } (Array.from_slice e es) ∧
+    ∃ h' p e',
+      live_paging.flush_tlb_for M.hwInst.PageHardwareInst M.eInst h st.paging = ok (h', p) ∧
+      Logs s h st e h' { st with paging := p } e' ∧
       p.mode = st.paging.mode := by
   obtain ⟨bits, hbits⟩ := hw.bits pre
-  obtain ⟨p, es, hsync, m1⟩ := sync_pae_hw_pdpt_ok hw pre hbits st.paging rfl
-  obtain ⟨h1, hflush, m2⟩ := hw.flush m1.post
-  refine ⟨h1, p, es, ?_, m1.thenDo m2, sync_preserves_mode hsync⟩
+  obtain ⟨p, h1, e1, hsync, hpm, m1⟩ := sync_pae_hw_pdpt_ok hw pre hbits st.paging rfl
+  obtain ⟨h2, hflush, m2⟩ := hw.flush m1.post
+  refine ⟨h2, p, e1, ?_, m1.thenDo m2, hpm⟩
   unfold live_paging.flush_tlb_for
   simp only [hbits, hsync, massert, ↓reduceIte, hflush, Std.bind_ok, Std.uncurry_apply_pair]
 
 private theorem ensure_trampoline_mapped_ok (hw : HwSpec M kf vb kcs uis pae)
     (pre : Snapshot s h st e) :
     ∃ saved h' p e',
-      live_paging.ensure_trampoline_mapped M.hwInst.PageHardwareInst M.eInst h st.paging e =
-        ok (saved, h', p, e') ∧
+      live_paging.ensure_trampoline_mapped M.hwInst.PageHardwareInst M.eInst h st.paging =
+        ok (saved, h', p) ∧
       Logs s h st e h' { st with paging := p } e' ∧
       p.mode = st.paging.mode := by
   obtain ⟨pae, hpae, _⟩ := hw.entryPae
@@ -107,63 +65,68 @@ private theorem ensure_trampoline_mapped_ok (hw : HwSpec M kf vb kcs uis pae)
   cases pae with
   | false =>
     simp only [Bool.false_eq_true, ↓reduceIte]
-    exact ⟨0#u64, h, st.paging, e, rfl, pre.stay, rfl⟩
+    exact ⟨0#u64, h, st.paging, e, rfl, pre.stay.logs, rfl⟩
   | true =>
-    obtain ⟨root, hroot, hrootLt⟩ := root_base_ok st.paging
-    obtain ⟨t, ht, _⟩ := successful (Array.index_usize_spec e root (by scalar_tac))
+    obtain ⟨hnl, R, w⟩ := root_live hw pre hpae
+    obtain ⟨root, hroot, _, hrootV⟩ := root_base_val st.paging
+    have hr : root.val = rootBase + 0 := hrootV hnl
+    obtain ⟨t, _, ht, _, _, _⟩ := live_load_ok hw pre (root_slot_resolves w (by decide) hr false)
     obtain ⟨saved, hsaved⟩ := hw.entryRaw t
     obtain ⟨tramp, htramp⟩ := hw.trampolinePage pre
     obtain ⟨t1, ht1⟩ := hw.entryNew tramp true false
-    obtain ⟨_, h1, s1, hwr, m1⟩ := write_entry_ok hw root t1 pre hrootLt
-    obtain ⟨h2, p2, s3, hfl, m2, hpm⟩ := flush_tlb_for_ok hw m1.post
-    refine ⟨saved, h2, p2, Array.from_slice (Array.from_slice e s1) s3, ?_, m1.thenDo m2, hpm⟩
-    simp only [↓reduceIte, hroot, ht, hsaved, htramp, ht1, Array.to_slice_mut, lift,
+    obtain ⟨_, h1, e1, hwr, m1⟩ := write_root_slot_ok hw pre w root 0 (by decide) hr t1
+    obtain ⟨h2, p2, e2, hfl, m2, hpm⟩ := flush_tlb_for_ok hw m1.post
+    refine ⟨saved, h2, p2, e2, ?_, m1.thenDo m2, hpm⟩
+    simp only [↓reduceIte, hroot, ht, hsaved, htramp, ht1,
       Std.bind_ok, Std.uncurry_apply_pair, hwr, hfl]
 
 private theorem clear_trampoline_ok (hw : HwSpec M kf vb kcs uis pae)
     (saved : U64) (pre : Snapshot s h st e) :
     ∃ h' p e',
-      live_paging.clear_trampoline M.hwInst.PageHardwareInst M.eInst h st.paging e saved =
-        ok (h', p, e') ∧
+      live_paging.clear_trampoline M.hwInst.PageHardwareInst M.eInst h st.paging saved =
+        ok (h', p) ∧
       Logs s h st e h' { st with paging := p } e' := by
   obtain ⟨pae, hpae, _⟩ := hw.entryPae
   unfold live_paging.clear_trampoline
   rw [hpae, Std.bind_ok]
   cases pae with
   | false =>
-    obtain ⟨h1, p1, s1, hfl, m1, _⟩ := flush_tlb_for_ok hw pre
-    refine ⟨h1, p1, Array.from_slice e s1, ?_, m1⟩
-    simp only [Bool.false_eq_true, ↓reduceIte, Array.to_slice_mut, lift,
-      Std.bind_ok, Std.uncurry_apply_pair, hfl]
+    obtain ⟨h1, p1, e1, hfl, m1, _⟩ := flush_tlb_for_ok hw pre
+    refine ⟨h1, p1, e1, ?_, m1⟩
+    simp only [Bool.false_eq_true, ↓reduceIte, Std.bind_ok, hfl]
   | true =>
-    obtain ⟨root, hroot, hrootLt⟩ := root_base_ok st.paging
+    obtain ⟨hnl, R, w⟩ := root_live hw pre hpae
+    obtain ⟨root, hroot, _, hrootV⟩ := root_base_val st.paging
+    have hr : root.val = rootBase + 0 := hrootV hnl
     obtain ⟨t, ht⟩ := hw.entryFromRaw saved
-    obtain ⟨_, h1, s1, hwr, m1⟩ := write_entry_ok hw root t pre hrootLt
-    obtain ⟨h2, p2, s3, hfl, m2, _⟩ := flush_tlb_for_ok hw m1.post
-    refine ⟨h2, p2, Array.from_slice (Array.from_slice e s1) s3, ?_, m1.thenDo m2⟩
-    simp only [↓reduceIte, hroot, ht, Array.to_slice_mut, lift,
-      Std.bind_ok, Std.uncurry_apply_pair, hwr, hfl]
+    obtain ⟨_, h1, e1, hwr, m1⟩ := write_root_slot_ok hw pre w root 0 (by decide) hr t
+    obtain ⟨h2, p2, e2, hfl, m2, _⟩ := flush_tlb_for_ok hw m1.post
+    refine ⟨h2, p2, e2, ?_, m1.thenDo m2⟩
+    simp only [↓reduceIte, hroot, ht, Std.bind_ok, Std.uncurry_apply_pair, hwr, hfl]
 
 private theorem physical_page_in_ok (hw : HwSpec M kf vb kcs uis pae)
-    (entries : Tables M) (vaddr : Usize) (hva : vaddr.val / 4096 < 1048576) :
-    ∃ p, live_paging.physical_page_in M.eInst entries vaddr = ok p ∧ p.val < 2 ^ 52 := by
+    (pre : Snapshot s h st e) (vaddr : Usize) {f : BitVec 64}
+    (hres : LiveEntries.resolveTlb (s.now h st e) (M.tlb h) (vaddr.val / 4096) false = some f) :
+    ∃ p, live_paging.physical_page_in M.eInst M.hwInst.PageHardwareInst.LiveEntriesInst h vaddr = ok p ∧
+      p.val < 2 ^ 52 := by
   unfold live_paging.physical_page_in
   obtain ⟨idx, hidx, hidxVal⟩ := successful
     (show (vaddr / arch_abi.PAGE_SIZE) ⦃ i => i.val = vaddr.val / 4096 ⦄ by
       unfold arch_abi.PAGE_SIZE; step*)
-  obtain ⟨t, ht, _⟩ := successful (Array.index_usize_spec entries idx (by scalar_tac))
+  rw [← hidxVal] at hres
+  obtain ⟨t, _, ht, _, _, _⟩ := live_load_ok hw pre hres
   obtain ⟨p, hp, hplt⟩ := hw.entryPage t
   exact ⟨p, by simp only [hidx, ht, hp, Std.bind_ok], by omega⟩
 
 private theorem toggle_cr3_ok (hw : HwSpec M kf vb kcs uis pae) (want64 : Bool)
     (pre : Snapshot s h st e) :
-    ∃ cr3, live_paging.toggle_cr3 M.hwInst.PageHardwareInst M.eInst h st.paging e want64 = ok cr3 := by
+    ∃ cr3, live_paging.toggle_cr3 M.hwInst.PageHardwareInst M.eInst h st.paging want64 = ok cr3 := by
   unfold live_paging.toggle_cr3
   cases want64 with
   | true =>
     unfold live_paging.pml4_phys
-    obtain ⟨va, hva, hvaLt⟩ := hw.pml4Address pre
-    obtain ⟨p, hp, hplt⟩ := physical_page_in_ok hw e va hvaLt
+    obtain ⟨va, hva, hvaLt, f, hres⟩ := hw.pml4Address pre
+    obtain ⟨p, hp, hplt⟩ := physical_page_in_ok hw pre va hres
     have hps : (UScalar.cast .U64 arch_abi.PAGE_SIZE).val = 4096 := by
       unfold arch_abi.PAGE_SIZE
       rw [UScalar.cast_val_eq]
@@ -175,8 +138,8 @@ private theorem toggle_cr3_ok (hw : HwSpec M kf vb kcs uis pae) (want64 : Bool)
     exact ⟨_, rfl⟩
   | false =>
     unfold live_paging.hw_pdpt_phys
-    obtain ⟨va, hva, hvaLt⟩ := hw.pdptAddress pre
-    obtain ⟨p, hp, hplt⟩ := physical_page_in_ok hw e va hvaLt
+    obtain ⟨va, hva, hvaLt, f, hres⟩ := hw.pdptAddress pre
+    obtain ⟨p, hp, hplt⟩ := physical_page_in_ok hw pre va hres
     have hps : (UScalar.cast .U64 arch_abi.PAGE_SIZE).val = 4096 := by
       unfold arch_abi.PAGE_SIZE
       rw [UScalar.cast_val_eq]
@@ -196,13 +159,15 @@ private theorem toggle_cr3_ok (hw : HwSpec M kf vb kcs uis pae) (want64 : Bool)
     exact ⟨_, rfl⟩
 
 private theorem segments_toggle_mode_ok (hw : HwSpec M kf vb kcs uis pae)
-    (new_cr3 : U32) (pre : Snapshot s h st e) (hpae : st.paging.mode ≠ .Legacy) :
+    (new_cr3 : U32) (pre : Snapshot s h st e) (hpae : st.paging.mode ≠ .Legacy) (want64 : Bool)
+    (htc : live_paging.toggle_cr3 M.hwInst.PageHardwareInst M.eInst h st.paging want64 = ok new_cr3) :
     ∃ h' p',
       segments.toggle_mode M.hwInst.segmentsSegmentHardwareInst h st.paging new_cr3 = ok (h', p') ∧
       Logs s h st e h' { st with paging := p' } e true := by
   obtain ⟨restIf, hif⟩ := hw.interruptsEnabled pre
   obtain ⟨h1, hcli, m1⟩ := hw.cli pre
   obtain ⟨h2, hsw, m2⟩ := hw.switchMode new_cr3 m1.post
+  have m2 := m2 (hw.core.switchRoot want64 new_cr3 pre hpae htc m1 hsw)
   obtain ⟨efer, hefer⟩ := hw.rdmsr x86_defs.EFER_MSR m2.post
   have hisPae : paging.CpuPaging.is_pae st.paging = ok true := by
     unfold paging.CpuPaging.is_pae core.cmp.PartialEq.ne.trait_default core.cmp.PartialEq.ne.default
@@ -259,8 +224,8 @@ theorem toggle_mode_ok (hw : HwSpec M kf vb kcs uis pae)
     (halign : wide = true ↔ st.paging.mode = .Compat)
     (hleg : st.paging.mode = .Legacy → arch_abi.Regs.mode r ≠ ok .Mode64) :
     ∃ to64 h' p e',
-      dispatch.toggle_mode_if_needed M.hwInst M.eInst h st.paging e r wide =
-        ok (to64, h', p, e') ∧
+      dispatch.toggle_mode_if_needed M.hwInst M.eInst h st.paging r wide =
+        ok (to64, h', p) ∧
       Logs s h st e h' { st with paging := p } e' true := by
   obtain ⟨mg, hmg, hmgLong⟩ := successful (show paging.mode_geometry_core st.paging.mode ⦃ g =>
       g.is_long = true ↔ st.paging.mode = .Compat ⦄ by
@@ -316,13 +281,14 @@ theorem toggle_mode_ok (hw : HwSpec M kf vb kcs uis pae)
     exact ⟨dec.to_64, h, st.paging, e, rfl, ⟨by simp, pre⟩⟩
   | true =>
     have hpae : st.paging.mode ≠ .Legacy := hdecPae hneed
-    obtain ⟨h1, p1, s1, hfl1, m1, hpm1⟩ := flush_tlb_for_ok hw pre
+    obtain ⟨h1, p1, e1, hfl1, m1, hpm1⟩ := flush_tlb_for_ok hw pre
     obtain ⟨saved, h2, p2, e2, hetr, m2, hpm2⟩ := ensure_trampoline_mapped_ok hw m1.post
     obtain ⟨cr3, hcr3⟩ := toggle_cr3_ok hw dec.to_64 m2.post
-    obtain ⟨h3, p3, htog, m3⟩ := segments_toggle_mode_ok hw cr3 m2.post (by rw [hpm2, hpm1]; exact hpae)
+    obtain ⟨h3, p3, htog, m3⟩ :=
+      segments_toggle_mode_ok hw cr3 m2.post (by rw [hpm2, hpm1]; exact hpae) dec.to_64 hcr3
     obtain ⟨h4, p4, e4, hclr, m4⟩ := clear_trampoline_ok hw saved m3.post
     refine ⟨dec.to_64, h4, p4, e4, ?_, ((m1.thenDo m2).thenDo m3).thenDo m4⟩
-    simp only [↓reduceIte, Array.to_slice_mut, lift, Std.bind_ok, Std.uncurry_apply_pair,
+    simp only [↓reduceIte, Std.bind_ok, Std.uncurry_apply_pair,
       hfl1, hetr, hcr3, htog, hclr]
 
 theorem toggle_mode_moves (hw : HwSpec M kf vb kcs uis pae)
@@ -330,8 +296,8 @@ theorem toggle_mode_moves (hw : HwSpec M kf vb kcs uis pae)
     (halign : wide = true ↔ st.paging.mode = .Compat)
     (hleg : st.paging.mode = .Legacy → arch_abi.Regs.mode r ≠ ok .Mode64) :
     ∃ to64 h' p e',
-      dispatch.toggle_mode_if_needed M.hwInst M.eInst h st.paging e r wide =
-        ok (to64, h', p, e') ∧
+      dispatch.toggle_mode_if_needed M.hwInst M.eInst h st.paging r wide =
+        ok (to64, h', p) ∧
       Moves s h st e h' { st with paging := p } e' true := by
   obtain ⟨to64, h', p, e', run, m⟩ := toggle_mode_ok hw r wide pre halign hleg
   exact ⟨to64, h', p, e', run, hw.core.toggleMode r wide pre run m⟩

@@ -60,14 +60,13 @@ pub(crate) use runtime::{ESPFIX, ESPFIX_BYTES, espfix_return, espfix_slot, write
 mod runtime {
     use super::StackFrame;
     use crate::dispatch::{dispatch, handle_ring0};
-    use crate::glue::paging::{self, EntriesMut};
+    use crate::glue::paging;
     use crate::trap::{self, EntryPath};
     use arch_abi::eflags::VM_FLAG;
 
     fn transition<E: paging::NativeEntry>(
-        hw: &mut crate::glue::X86<'_>,
+        hw: &mut crate::glue::X86<'_, E>,
         core: &mut crate::core_state::CoreState,
-        entries: &mut [E; paging::NUM_PAGES],
         regs: &mut arch_abi::Regs,
         from: trap::Privilege,
         vm86: bool,
@@ -79,7 +78,7 @@ mod runtime {
         } else {
             crate::call::Request::Registers
         };
-        dispatch(hw, core, entries, regs, from, vm86, wide, request)
+        dispatch(hw, core, regs, from, vm86, wide, request)
     }
 
     pub(crate) fn espfix_slot() -> [u32; 6] {
@@ -120,8 +119,8 @@ mod runtime {
         };
         // HALT_UNTIL_IRQ can nest an IRQ in a live dispatch. Only the
         // atomic pending bitmap is shared with the interrupted handler.
-        let mut hw =
-            crate::glue::X86 { pending: &crate::traps::PENDING_IRQS, controller: crate::traps::irq_controller() };
+        let mut hw: crate::glue::X86<'_> =
+            crate::glue::X86 { slot: core::marker::PhantomData, pending: &crate::traps::PENDING_IRQS, controller: crate::traps::irq_controller() };
         let from = match trap::entry_path(raw_int_num, raw_cs, vm86, from_64) {
             EntryPath::Resume => return from_64,
             EntryPath::Fixup => {
@@ -148,12 +147,16 @@ mod runtime {
             EntryPath::Dispatch(from) => from,
         };
 
-        // Single exclusive borrow of `CoreState` + active fixed-length page-table array for the entire Ring-0 transition.
+        // Only the outer transition borrows CoreState. Live slots are accessed individually.
         let core = unsafe { &mut *crate::glue::core_ptr() };
         let regs = unsafe { stack.canonicalize(from_64) };
-        let to_64 = match unsafe { paging::entries_mut(core.paging.is_pae()) } {
-            EntriesMut::E32(e) => transition(&mut hw, core, e, regs, from, vm86, from_64),
-            EntriesMut::E64(e) => transition(&mut hw, core, e, regs, from, vm86, from_64),
+        let to_64 = if core.paging.is_pae() {
+            let mut wide_hw = crate::glue::X86::<crate::paging::Entry64> {
+                slot: core::marker::PhantomData, pending: hw.pending, controller: hw.controller,
+            };
+            transition(&mut wide_hw, core, regs, from, vm86, from_64)
+        } else {
+            transition(&mut hw, core, regs, from, vm86, from_64)
         };
         crate::segments::prepare_return(&mut hw, &mut regs.frame, to_64);
         unsafe {

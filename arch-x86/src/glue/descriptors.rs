@@ -91,7 +91,7 @@ pub fn enter_ring1() {
     }
 }
 
-impl crate::segments::SegmentHardware for super::X86<'_> {
+impl<T: crate::paging::Entry> crate::segments::SegmentHardware for super::X86<'_, T> {
     fn init_tss(&mut self, sp32: u64, sp64: u64, redirect: [u8; 32]) {
         unsafe {
             (*TSS32.get()).sp0 = sp32;

@@ -26,19 +26,17 @@ fn hardware_pdpte(entry: Entry64) -> u64 {
         .expect("virtual root has a directory outside the CPU's physical address width")
 }
 
-fn harden_kernel<E: Entry>(core: &mut crate::core_state::CoreState, entries: &mut [E; NUM_PAGES]) {
+fn harden_kernel<E: Entry>(core: &mut crate::core_state::CoreState, hw: &mut X86<'_, E>) {
     let (text_start, text_end, rodata_end, data_start) = image_bounds();
     let data_end = crate::boot_mem::end();
-    let mut hw = Native::native();
     crate::paging::harden_kernel(
         &core.paging,
-        entries,
         text_start / PAGE_SIZE,
         (text_end + PAGE_SIZE - 1) / PAGE_SIZE,
         (rodata_end + PAGE_SIZE - 1) / PAGE_SIZE,
         data_start / PAGE_SIZE,
         (data_end + PAGE_SIZE - 1) / PAGE_SIZE,
-        &mut hw,
+        hw,
     );
 }
 
@@ -75,22 +73,21 @@ pub fn reserve_boot_pages(
 /// Sets PML4[0] = PDPT so long mode uses same address space.
 /// Replace this CPU's bootstrap PDPT[4] entry with its private PML4
 /// back-pointer. The shared bootstrap identity table itself remains unchanged.
-pub(super) fn setup_long_mode_tables_for(cpu: &mut CpuPaging, e: &mut [Entry64; NUM_PAGES]) {
-    let mut hw = Native::native();
-    let pdpt_phys = current_root_phys(&hw, cpu, e);
+pub(super) fn setup_long_mode_tables_for(cpu: &mut CpuPaging, e: &mut X86<'_, Entry64>) {
+    let pdpt_phys = current_root_phys(e, cpu);
     let pml4_phys = physical_page_in(e, pml4_address());
 
     crate::hardware::PageHardware::set_root(
-        &mut hw,
+        e,
         0,
         crate::paging::Entry64::new(pdpt_phys >> 12, true, true),
     );
 
     let root = cpu.root_base();
-    let _ = write_entry(&mut hw, e, root + 4, Entry64::new(pml4_phys, true, false));
+    let _ = write_entry(e, root + 4, Entry64::new(pml4_phys, true, false));
 }
 
-pub(super) fn init_secondary_pae(cpu: &mut CpuPaging, e: &[Entry64; NUM_PAGES], root: &mut PageTable64) {
+pub(super) fn init_secondary_pae(cpu: &mut CpuPaging, e: &X86<'_, Entry64>, root: &mut PageTable64) {
     cpu.mode = CpuMode::Pae;
     let root_page = physical_page_in(e, root_address());
     enable_nx(cpu);
@@ -107,7 +104,7 @@ pub(super) fn init_secondary_pae(cpu: &mut CpuPaging, e: &[Entry64; NUM_PAGES], 
     load_cr3(hw_phys as u32);
 }
 
-pub(super) fn init_secondary_legacy(cpu: &mut CpuPaging, e: &[Entry32; NUM_PAGES], root: &mut PageTable32) {
+pub(super) fn init_secondary_legacy(cpu: &mut CpuPaging, e: &X86<'_, Entry32>, root: &mut PageTable32) {
     cpu.mode = CpuMode::Legacy;
     let root_page = physical_page_in(e, root_address());
     register_root::<Entry32>(cpu, &mut root.0);
@@ -117,11 +114,10 @@ pub(super) fn init_secondary_legacy(cpu: &mut CpuPaging, e: &[Entry32; NUM_PAGES
 
 /// Remove identity mapping (call after switching to virtual addresses).
 /// Clears the first root entry (PD[0] for legacy, PDPT[0] for PAE).
-fn remove_identity_mapping<E: Entry>(cpu: &mut CpuPaging, entries: &mut [E; NUM_PAGES]) {
-    let mut hw = Native::native();
+fn remove_identity_mapping<E: Entry>(cpu: &mut CpuPaging, hw: &mut X86<'_, E>) {
     let root = cpu.root_base();
-    let _ = write_entry(&mut hw, entries, root, E::default());
-    flush_tlb_for(&mut hw, cpu, entries);
+    let _ = write_entry(hw, root, E::default());
+    flush_tlb_for(hw, cpu);
 }
 
 /// Finish paging setup after stack switch:
@@ -129,17 +125,17 @@ fn remove_identity_mapping<E: Entry>(cpu: &mut CpuPaging, entries: &mut [E; NUM_
 /// - Enables NX and WC PAT if available
 /// - Sets up long mode tables if supported
 /// - Hardens kernel memory
-pub(super) fn finish_setup_paging_for(core: &mut crate::core_state::CoreState, tables: EntriesMut<'_>) {
+pub(super) fn finish_setup_paging_for(core: &mut crate::core_state::CoreState, tables: PageAccess) {
     match tables {
-        EntriesMut::E64(e) => {
+        PageAccess::E64(mut e) => {
             lib::compact_println!("Paging: PAE (64-bit entries)");
             if core.caps().long_mode() {
                 lib::compact_println!("CPU supports Long Mode (64-bit)");
-                setup_long_mode_tables_for(&mut core.paging, e);
+                setup_long_mode_tables_for(&mut core.paging, &mut e);
                 lib::compact_println!("Long mode tables set up");
             }
 
-            remove_identity_mapping(&mut core.paging, e);
+            remove_identity_mapping(&mut core.paging, &mut e);
             lib::compact_println!("Identity mapping removed");
 
             enable_nx(&mut core.paging);
@@ -152,13 +148,13 @@ pub(super) fn finish_setup_paging_for(core: &mut crate::core_state::CoreState, t
                 lib::compact_println!("PAT: Write-Combining slot enabled (framebuffer)");
             }
 
-            harden_kernel(core, e);
+            harden_kernel(core, &mut e);
             crate::x86::flush_tlb();
         }
-        EntriesMut::E32(e) => {
+        PageAccess::E32(mut e) => {
             lib::compact_println!("Paging: Legacy (32-bit)");
-            remove_identity_mapping(&mut core.paging, e);
-            harden_kernel(core, e);
+            remove_identity_mapping(&mut core.paging, &mut e);
+            harden_kernel(core, &mut e);
         }
     }
 }
@@ -283,7 +279,7 @@ pub(super) fn enable_pae(
 /// Read firmware before the heap exists. Borrow one ROM alias PTE, restoring it
 /// after each copy; no physical storage or extra identity mapping is required.
 /// BSP boot only, ring 0, IRQs off, before entering the runtime.
-pub(super) fn read_boot_physical_in<E: Entry>(entries: &mut [E], mut physical: u64, mut out: &mut [u8]) -> bool {
+pub(super) fn read_boot_physical_in<E: Entry>(hw: &mut X86<'_, E>, mut physical: u64, mut out: &mut [u8]) -> bool {
     assert!(!crate::x86::interrupts_enabled());
     if physical.checked_add(out.len() as u64).is_none() {
         return false;
@@ -295,11 +291,11 @@ pub(super) fn read_boot_physical_in<E: Entry>(entries: &mut [E], mut physical: u
             return false;
         }
         let window = LOW_MEM_BASE + 0xff000;
-        let slot = &mut entries[window / PAGE_SIZE];
-        let old = replace_window(slot, E::new(base >> 12, false, false));
+        let slot = window / PAGE_SIZE;
+        let old = hw.swap_entry(slot, E::new(base >> 12, false, false));
         crate::x86::invlpg(window);
         read_window(window + (physical as usize & 4095), &mut out[..count]);
-        replace_window(slot, old);
+        hw.swap_entry(slot, old);
         crate::x86::invlpg(window);
         physical += count as u64;
         out = &mut out[count..];
@@ -311,26 +307,25 @@ pub(super) fn read_boot_physical_in<E: Entry>(entries: &mut [E], mut physical: u
 /// AP stacks/TLS have priority: this consumes only the finished pool's tail.
 pub(super) fn map_boot_mmio_in<E: Entry>(
     cpu: &mut CpuPaging,
-    entries: &mut [E; NUM_PAGES],
+    hw: &mut X86<'_, E>,
     va: usize,
     phys: u64,
 ) -> bool {
-    let mut hw = Native::native();
     let page = va / PAGE_SIZE;
     let parent = crate::paging::parent_index_for_epp(page, E::epp());
-    if !entries[parent].present() {
+    if !hw.load_entry(parent).present() {
         let Ok(table) = crate::boot_mem::allocate_permanent(core::alloc::Layout::new::<RawPage>()) else {
             return false;
         };
         zero_resident(table as usize, PAGE_SIZE);
         let physical = (table as usize - KERNEL_BASE + kernel_phys()) / PAGE_SIZE;
         let w = crate::paging::kernel_table::<E>(page, physical as u64).expect("kernel_table outside kernel half");
-        let _ = write_kernel(&mut hw, entries, w);
-        flush_tlb_for(&mut hw, cpu, entries);
+        let _ = write_kernel(hw, w);
+        flush_tlb_for(hw, cpu);
     }
     let mut entry = E::new(phys / PAGE_SIZE as u64, true, false);
     entry.set_raw(entry.raw() | flags::CACHE_DISABLE);
-    let _ = write_kernel(&mut hw, entries, kernel_leaf::<E>(page, entry.raw()));
+    let _ = write_kernel(hw, kernel_leaf::<E>(page, entry.raw()));
     true
 }
 

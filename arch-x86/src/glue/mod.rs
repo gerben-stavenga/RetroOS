@@ -12,7 +12,8 @@ pub mod traps;
 
 pub mod x86;
 
-pub(crate) struct X86<'a> {
+pub(crate) struct X86<'a, T = crate::paging::Entry32> {
+    slot: core::marker::PhantomData<T>,
     pending: &'a core::sync::atomic::AtomicU32,
     controller: crate::trap::IrqController,
 }
@@ -59,9 +60,9 @@ pub(crate) type Native = X86<'static>;
 
 static NATIVE_PENDING: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
-impl X86<'static> {
+impl<T> X86<'static, T> {
     #[inline]
     pub(crate) fn native() -> Self {
-        Self { pending: &NATIVE_PENDING, controller: crate::trap::IrqController::Pic }
+        Self { slot: core::marker::PhantomData, pending: &NATIVE_PENDING, controller: crate::trap::IrqController::Pic }
     }
 }

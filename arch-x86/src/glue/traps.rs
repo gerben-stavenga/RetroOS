@@ -84,7 +84,7 @@ fn guest_ptr(address: u64) -> *mut Regs {
 const IOREGSEL: *mut u32 = 0xFFF0_2000 as *mut u32;
 const IOWIN: *mut u32 = 0xFFF0_2010 as *mut u32;
 
-impl Hardware for X86<'_> {
+impl<T: crate::paging::Entry> Hardware for X86<'_, T> {
     type Fx = x86::FxState;
     type FaultSample = crate::exec_profile::FaultSample;
     fn load_guest(&self, address: u64, regs: &mut Regs) {
@@ -191,7 +191,7 @@ impl Hardware for X86<'_> {
     }
 }
 
-impl crate::hardware::InterruptHardware for X86<'_> {
+impl<T: crate::paging::Entry> crate::hardware::InterruptHardware for X86<'_, T> {
     fn read_cr2(&self, wide: bool) -> u64 {
         x86::fault_address(wide)
     }

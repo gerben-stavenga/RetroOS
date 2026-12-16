@@ -54,3 +54,65 @@ fn nested_x2apic_irq_masks_then_acknowledges_then_queues() {
     handle_ring0(&mut hw, HW_IRQ_FIRST + 1, 0, 8, 0, false);
     assert_eq!(hw.0, Some(Step::Queued));
 }
+
+/// Only the path to page zero exists. The parent selects one of two
+/// physical tables. Access through a missing parent must never occur.
+struct SparseWindow<E> {
+    parent: E,
+    children: [E; 2],
+}
+
+impl<E: crate::paging::Entry> crate::hardware::LiveEntries for SparseWindow<E> {
+    type Slot = E;
+
+    fn load_entry(&self, index: usize) -> E {
+        let parent = crate::paging::parent_index_for_epp(0, E::epp());
+        if index == parent {
+            return self.parent;
+        }
+        if E::is_pae() && index == crate::paging::parent_index_for_epp(parent, E::epp()) {
+            return E::new(3, true, true);
+        }
+        assert_eq!(index, 0);
+        assert!(self.parent.present());
+        self.children[self.parent.page() as usize - 1]
+    }
+
+    fn swap_entry(&mut self, index: usize, value: E) -> E {
+        let old = self.load_entry(index);
+        if index == 0 {
+            self.children[self.parent.page() as usize - 1] = value;
+        } else {
+            assert_eq!(index, crate::paging::parent_index_for_epp(0, E::epp()));
+            self.parent = value;
+        }
+        old
+    }
+}
+
+fn check_rebinding<E: crate::paging::Entry>() {
+    use crate::live_paging::leaf_entry_fast;
+    use crate::paging::{parent_index_for_epp, write_live_entry};
+
+    let mut hw = SparseWindow {
+        parent: E::default(),
+        children: [E::new(7, true, true), E::new(9, true, true)],
+    };
+    let parent = parent_index_for_epp(0, E::epp());
+    assert!(leaf_entry_fast(&hw, 0, false).is_none());
+    let _ = write_live_entry(&mut hw, parent, E::new(1, true, true));
+    assert_eq!(leaf_entry_fast(&hw, 0, true).unwrap().page(), 7);
+    let (first, _) = write_live_entry(&mut hw, parent, E::new(2, true, true));
+    assert_eq!(leaf_entry_fast(&hw, 0, true).unwrap().page(), 9);
+    let (old, _) = write_live_entry(&mut hw, 0, E::new(11, true, true));
+    assert_eq!(old.page(), 9);
+    let _ = write_live_entry(&mut hw, parent, first);
+    assert_eq!(leaf_entry_fast(&hw, 0, true).unwrap().page(), 7);
+    assert_eq!(hw.children[1].page(), 11);
+}
+
+#[test]
+fn recursive_access_follows_the_current_parent() {
+    check_rebinding::<crate::paging::Entry32>();
+    check_rebinding::<crate::paging::Entry64>();
+}

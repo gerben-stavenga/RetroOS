@@ -66,8 +66,9 @@ theorem guest_dispatch (hw : HwSpec M kf vb kcs uis pae)
     (ready : Ready st) (guestFrame : GuestFrame r.frame)
     (vec : r.int_num.val < 256) (mode : wide = true ↔ st.paging.mode = .Compat)
     (legacy : st.paging.mode = .Legacy → NonLong r) :
-    dispatch.dispatch M.hwInst M.eInst h st e r trap.Privilege.Guest vm wide req ⦃ out =>
-      let (_, h', st', e', r', back) := out
+    dispatch.dispatch M.hwInst M.eInst h st r trap.Privilege.Guest vm wide req ⦃ out =>
+      let (_, h', st', r', back) := out
+      ∃ e',
       Moves s h st e h' st' e' true ∧ (GuestFrame r'.frame ∨ KernelFrame r'.frame) ∧ back = req ⦄ := by
   obtain ⟨h1, t1, m1⟩ := hw.time .Guest pre
   obtain ⟨h2, p, e1, refresh, m2⟩ := refresh_mappings_moves hw m1.post
@@ -192,41 +193,40 @@ theorem guest_dispatch (hw : HwSpec M kf vb kcs uis pae)
 /-- The former whole-transition premise, derived by composing local steps. -/
 theorem transition (spec : HwSpec M kf vb kcs uis pae) :
     ∀ cpu vec, ResumeSafe cpu kf vb kcs uis pae →
-    let (hw, st, ents, regs, vm86, wide, req) := M.liftInput cpu vec
-    M.view cpu hw st ents = cpu ∧ Coupled cpu M.eInst ents ∧
+    let (hw, st, regs, vm86, wide, req) := M.liftInput cpu vec
+    ∃ ents, M.view cpu hw st = cpu ∧ Coupled cpu M.eInst ents ∧
     regs.int_num.val = vec % 256 ∧ regs.frame.cs.bv.setWidth 16 = cpu.cs ∧
     regs.frame.rflags.bv = cpu.rflags ∧
     (vm86 = true ↔ cpu.rflags &&& 0x20000#64 ≠ 0#64) ∧
     (wide = true ↔ cpu.pagingMode = .long64) ∧
     ∃ to64 hw' st' ents' regs' back final prepared,
-      dispatch.dispatch M.hwInst M.eInst hw st ents regs trap.Privilege.Guest vm86 wide req =
-        ok (to64, hw', st', ents', regs', back) ∧
+      dispatch.dispatch M.hwInst M.eInst hw st regs trap.Privilege.Guest vm86 wide req =
+        ok (to64, hw', st', regs', back) ∧
       segments.prepare_return M.hwInst.segmentsSegmentHardwareInst hw' regs'.frame to64 =
         ok (final, prepared) ∧
       M.returnFrame final prepared to64 = regs'.frame ∧
       (GuestFrame regs'.frame ∨ KernelFrame regs'.frame) ∧
-      Steps M.issues cpu (M.view cpu final st' ents') ∧
-      EntriesRecorded M.eInst (M.tableFrame final st' ents') ents ents'
-        (M.memory final st' ents') ∧
-      Coupled (M.view cpu final st' ents') M.eInst ents' := by
+      Steps M.issues cpu (M.view cpu final st') ∧
+      M.valid final st' ∧
+      Coupled (M.view cpu final st') M.eInst ents' := by
   intro cpu vec safe
   have start := spec.entry cpu vec safe
-  rcases liftEq : M.liftInput cpu vec with ⟨h, st, e, r, vm, wide, req⟩
+  rcases liftEq : M.liftInput cpu vec with ⟨h, st, r, vm, wide, req⟩
   rw [liftEq] at start
-  obtain ⟨mem, pre, coupled, ready, num, cs, flags, vmEq, mode, aligned, legacy⟩ := start
+  obtain ⟨e, mem, pre, coupled, ready, num, cs, flags, vmEq, mode, aligned, legacy⟩ := start
   have admitted : GuestFrame r.frame := by
     unfold GuestFrame
     rw [flags]
     exact safe.1.guest_cs.imp_right (by rw [← cs]; intro low; bv_decide)
-  obtain ⟨⟨to64, h', st', e', r', back⟩, run, steps, cls, _⟩ :=
+  obtain ⟨⟨to64, h', st', r', back⟩, run, e', steps, cls, _⟩ :=
     successful (guest_dispatch spec pre r vm wide req ready admitted (by rw [num]; omega) aligned legacy)
   obtain ⟨final, prepared, prep, last⟩ := prepare_ok spec r'.frame to64 steps.post
   have frame := spec.returnFrame safe liftEq run prep
   have init : (Start.mk cpu vec e : Start M).now h st e = cpu := mem
   obtain ⟨replay, finalCoupled⟩ := (steps.thenDo last).commit (by rw [init]; exact coupled)
   rw [init] at replay
-  exact ⟨mem, coupled, num, cs, flags, vmEq, mode,
+  exact ⟨e, mem, coupled, num, cs, flags, vmEq, mode,
     to64, h', st', e', r', back, final, prepared, run, prep, frame, cls,
-    replay, last.post.recorded, finalCoupled⟩
+    replay, last.post.valid, finalCoupled⟩
 
 end X86.RealDispatch

@@ -29,7 +29,6 @@ fn new_entry<E: Entry>(ppage: u64, rw: bool, user: bool, nx: bool) -> E {
 
 fn prep_table<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(
     cpu: &mut CpuPaging,
-    entries: &mut [E],
     supply: &mut S,
     input: &mut PageInput,
     hw: &mut H,
@@ -37,12 +36,12 @@ fn prep_table<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(
     user: bool,
     zero_page: u64,
 ) {
-    if !entries[slot].present() {
-        let _ = write_entry(entries, hw, slot, new_entry(zero_page, false, user, false));
-        hw.flush_tlb(cpu, entries);
+    if !hw.load_entry(slot).present() {
+        let _ = write_entry(hw, slot, new_entry(zero_page, false, user, false));
+        hw.flush_tlb(cpu);
     }
-    if !entries[slot].hw_writable() {
-        cow_entry_core(cpu, entries, supply, input, hw, slot);
+    if !hw.load_entry(slot).hw_writable() {
+        cow_entry_core(cpu, supply, input, hw, slot);
     }
 }
 
@@ -50,7 +49,6 @@ fn prep_table<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(
 /// and `Entry64` (PAE/Compat).
 pub(crate) fn resolve_low_pf_core<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(
     cpu: &mut CpuPaging,
-    entries: &mut [E],
     supply: &mut S,
     input: &mut PageInput,
     hw: &mut H,
@@ -63,18 +61,18 @@ pub(crate) fn resolve_low_pf_core<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(
     let pd = PAGE_TABLE_BASE_IDX + index / epp;
     if E::is_pae() {
         let pdpt = PAGE_TABLE_BASE_IDX + pd / epp;
-        prep_table(cpu, entries, supply, input, hw, pdpt, cpu.mode != CoreCpuMode::Pae, zero_page);
+        prep_table(cpu, supply, input, hw, pdpt, cpu.mode != CoreCpuMode::Pae, zero_page);
     }
-    prep_table(cpu, entries, supply, input, hw, pd, true, zero_page);
+    prep_table(cpu, supply, input, hw, pd, true, zero_page);
 
-    let mut entry = entries[index];
+    let mut entry = hw.load_entry(index);
     if !entry.present() {
         if entry.raw() != 0 {
             return false;
         }
         let nx = E::is_pae() && cpu.nx_enabled && !legacy;
         entry = new_entry(zero_page, false, true, nx);
-        let _ = write_entry(entries, hw, index, entry);
+        let _ = write_entry(hw, index, entry);
     }
     let raw = entry.raw();
     if (raw & flags::USER) == 0 || (E::is_pae() && (error & 16) != 0 && (raw & flags::NO_EXECUTE) != 0) {
@@ -85,7 +83,7 @@ pub(crate) fn resolve_low_pf_core<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(
             return false;
         }
         if !entry.hw_writable() {
-            cow_entry_core(cpu, entries, supply, input, hw, index);
+            cow_entry_core(cpu, supply, input, hw, index);
         }
     }
     hw.invlpg(index);
@@ -95,7 +93,6 @@ pub(crate) fn resolve_low_pf_core<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(
 /// Guarded low-4GiB `#PF`: enters fault mode, resolves fault, exits fault mode.
 pub(crate) fn handle_low_pf_guarded<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(
     cpu: &mut CpuPaging,
-    entries: &mut [E],
     supply: &mut S,
     input: &mut PageInput,
     hw: &mut H,
@@ -105,7 +102,7 @@ pub(crate) fn handle_low_pf_guarded<E: Entry, S: PageSupplyOps, H: PagingOps<E>>
     zero_page: u64,
 ) -> bool {
     supply.fault_enter();
-    let ok = resolve_low_pf_core(cpu, entries, supply, input, hw, index, error, legacy, zero_page);
+    let ok = resolve_low_pf_core(cpu, supply, input, hw, index, error, legacy, zero_page);
     supply.fault_exit();
     ok
 }

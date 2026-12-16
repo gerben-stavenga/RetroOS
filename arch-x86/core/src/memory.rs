@@ -4,10 +4,9 @@ use arch_abi::backend::PageSupply;
 use arch_abi::backend::page_supply_core::supply_pages_core;
 use arch_abi::page_supply::PageInput;
 
-pub fn supply_pages_in<H: PageHardware, E: paging::Entry>(
+pub fn supply_pages_in<H: PageHardware<Slot = E>, E: paging::Entry>(
     hw: &mut H,
     supply: &mut PageSupply,
-    _entries: &mut [E],
     mut pages: PageInput,
 ) -> (usize, PageInput) {
     let needed = supply_pages_core(&mut supply.core, &mut pages.0, hw);

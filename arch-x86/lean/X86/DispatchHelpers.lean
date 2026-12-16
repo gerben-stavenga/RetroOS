@@ -11,20 +11,21 @@ variable {M : X86HwModel} {kf : BitVec 64 → Prop} {vb : BitVec 32} {kcs uis : 
 theorem refresh_mappings (hw : HwSpec M kf vb kcs uis pae)
     (pre : Snapshot s h st e) :
     ∃ h' p e', live_paging.refresh_kernel_mappings_for M.hwInst.PageHardwareInst M.eInst
-      h st.paging e = ok (h', p, e') ∧ Logs s h st e h' { st with paging := p } e' := by
+      h st.paging = ok (h', p) ∧ Logs s h st e h' { st with paging := p } e' := by
   obtain ⟨i, gen⟩ := hw.generation pre
   simp only [live_paging.refresh_kernel_mappings_for, gen, Std.bind_ok]
   split
-  · exact ⟨_, _, _, rfl, pre.stay⟩
+  · exact ⟨_, _, _, rfl, pre.stay.logs⟩
   obtain ⟨g, lock⟩ := hw.lock pre
   obtain ⟨h1, reload, m1⟩ := hw.reload pre
   obtain ⟨j, gen1⟩ := hw.generation m1.post
   obtain ⟨b, bits⟩ := hw.bits m1.post
-  obtain ⟨p, es, sync, m2⟩ := sync_pae_hw_pdpt_ok hw m1.post bits { st.paging with kernel_generation := j } rfl
-  obtain ⟨h2, flush, m3⟩ := hw.flush m2.post
-  refine ⟨h2, p, _, ?_, m1.thenLogs (m2.thenMoves m3)⟩
-  simp only [lock, reload, gen1, Std.bind_ok, lift, Array.to_slice_mut,
-    live_paging.flush_tlb_for, bits, sync, Std.uncurry_apply_pair, massert, flush, ↓reduceIte]
+  obtain ⟨p, h2, e2, sync, _, m2⟩ :=
+    sync_pae_hw_pdpt_ok hw m1.post bits { st.paging with kernel_generation := j } rfl
+  obtain ⟨h3, flush, m3⟩ := hw.flush m2.post
+  refine ⟨h3, p, _, ?_, m1.thenLogs (m2.thenMoves m3)⟩
+  simp only [lock, reload, gen1, Std.bind_ok, live_paging.flush_tlb_for, bits, sync,
+    Std.uncurry_apply_pair, massert, flush, ↓reduceIte]
 
 theorem descriptor (hw : HwSpec M kf vb kcs uis pae) (sel : Std.U16) (pre : Snapshot s h st e) :
     segments.read_descriptor M.hwInst.segmentsSegmentHardwareInst h sel ⦃ _ => True ⦄ := by
@@ -65,7 +66,7 @@ theorem segment_is_32 (hw : HwSpec M kf vb kcs uis pae) (sel : Std.U16) (pre : S
 theorem refresh_mappings_moves (hw : HwSpec M kf vb kcs uis pae)
     (pre : Snapshot s h st e) :
     ∃ h' p e', live_paging.refresh_kernel_mappings_for M.hwInst.PageHardwareInst M.eInst
-      h st.paging e = ok (h', p, e') ∧ Moves s h st e h' { st with paging := p } e' := by
+      h st.paging = ok (h', p) ∧ Moves s h st e h' { st with paging := p } e' := by
   obtain ⟨h', p, e', run, m⟩ := refresh_mappings hw pre
   exact ⟨h', p, e', run, hw.core.refreshMappings pre run m⟩
 

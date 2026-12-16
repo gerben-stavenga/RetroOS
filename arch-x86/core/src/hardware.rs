@@ -42,9 +42,18 @@ use crate::paging::{Entry, Entry64};
 use crate::x86_defs::CpuPaging;
 use arch_abi::Regs;
 
+/// The recursive window is sparse. Each operation resolves its slot through
+/// the current parents. A parent replacement may change the next lookup.
+/// Callers establish reachability before access and invalidate stale translations.
+pub trait LiveEntries {
+    type Slot: Entry;
+    fn load_entry(&self, index: usize) -> Self::Slot;
+    fn swap_entry(&mut self, index: usize, value: Self::Slot) -> Self::Slot;
+}
+
 /// Access to the current CPU's page windows and shared kernel root.
 /// The native implementation is private to the entry and boot boundary.
-pub trait PageHardware: arch_abi::backend::SupplyMemOps + arch_abi::backend::FrameRefs {
+pub trait PageHardware: LiveEntries + arch_abi::backend::SupplyMemOps + arch_abi::backend::FrameRefs {
     type Guard;
     fn lock(&self) -> Self::Guard;
     fn generation(&self) -> u32;
@@ -73,7 +82,6 @@ pub trait PageHardware: arch_abi::backend::SupplyMemOps + arch_abi::backend::Fra
     fn set_root(&mut self, index: usize, entry: Entry64);
     fn read_slot(&self, index: usize) -> Entry64;
     fn write_slot(&mut self, index: usize, entry: Entry64);
-    fn swap_temp_entry<E: Entry>(&mut self, entry: E) -> E;
     fn rodata(&self) -> core::ops::Range<usize>;
     fn copy_window(&mut self, offset: usize, buffer: KernelBuffer, len: usize, write: bool);
 }

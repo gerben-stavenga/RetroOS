@@ -3,11 +3,12 @@ use super::{X86, paging};
 use crate::live_paging::KernelBuffer;
 use crate::mapping::UserAccess;
 use crate::paging::{Entry, Entry64};
+use crate::hardware::LiveEntries;
 use crate::x86;
 
 use core::sync::atomic::Ordering;
 
-impl crate::hardware::PageHardware for X86<'_> {
+impl<T: crate::paging::Entry> crate::hardware::PageHardware for X86<'_, T> {
     type Guard = paging::PagingGuard;
     fn lock(&self) -> Self::Guard {
         paging::PagingGuard::lock()
@@ -121,15 +122,6 @@ impl crate::hardware::PageHardware for X86<'_> {
             paging::TEMP_PAGE.get().cast::<Entry64>().add(index).write_volatile(entry);
         }
     }
-    fn swap_temp_entry<E: Entry>(&mut self, entry: E) -> E {
-        let vpage = paging::temp_address() / paging::PAGE_SIZE;
-        unsafe {
-            let slot = (paging::PAGE_TABLE_BASE as *mut E).add(vpage);
-            let old = slot.read_volatile();
-            slot.write_volatile(entry);
-            old
-        }
-    }
     fn copy_window(&mut self, offset: usize, buffer: KernelBuffer, len: usize, write: bool) {
         unsafe {
             let temp = paging::TEMP_PAGE.get().cast::<u8>().add(offset);
@@ -143,7 +135,7 @@ impl crate::hardware::PageHardware for X86<'_> {
     }
 }
 
-impl arch_abi::backend::FrameRefs for X86<'_> {
+impl<T: crate::paging::Entry> arch_abi::backend::FrameRefs for X86<'_, T> {
     fn references(&self, frame: u64) -> u32 {
         super::memory::frame_refs().references(frame)
     }
@@ -155,55 +147,25 @@ impl arch_abi::backend::FrameRefs for X86<'_> {
     }
 }
 
-impl arch_abi::backend::SupplyMemOps for X86<'_> {
+impl<T: crate::paging::Entry> arch_abi::backend::SupplyMemOps for X86<'_, T> {
     fn read_link(&mut self, page: u64) -> u64 {
-        let is_pae = unsafe { (*crate::glue::core_ptr()).paging.is_pae() };
-        let saved = if is_pae {
-            crate::hardware::PageHardware::swap_temp_entry(self, Entry64::new(page, true, false)).page()
-        } else {
-            crate::hardware::PageHardware::swap_temp_entry(
-                self,
-                crate::x86_defs::Entry32::new(page, true, false),
-            )
-            .page()
-        };
+        let index = paging::temp_address() / paging::PAGE_SIZE;
+        let saved = self.swap_entry(index, T::new(page, true, false));
         x86::invlpg(paging::temp_address());
         let next = unsafe { paging::TEMP_PAGE.get().cast::<u64>().read() };
-        if is_pae {
-            let _ = crate::hardware::PageHardware::swap_temp_entry(self, Entry64::new(saved, true, false));
-        } else {
-            let _ = crate::hardware::PageHardware::swap_temp_entry(
-                self,
-                crate::x86_defs::Entry32::new(saved, true, false),
-            );
-        }
+        self.swap_entry(index, saved);
         x86::invlpg(paging::temp_address());
         next
     }
 
     fn write_link(&mut self, page: u64, next: u64) {
-        let is_pae = unsafe { (*crate::glue::core_ptr()).paging.is_pae() };
-        let saved = if is_pae {
-            crate::hardware::PageHardware::swap_temp_entry(self, Entry64::new(page, true, false)).page()
-        } else {
-            crate::hardware::PageHardware::swap_temp_entry(
-                self,
-                crate::x86_defs::Entry32::new(page, true, false),
-            )
-            .page()
-        };
+        let index = paging::temp_address() / paging::PAGE_SIZE;
+        let saved = self.swap_entry(index, T::new(page, true, false));
         x86::invlpg(paging::temp_address());
         unsafe {
             paging::TEMP_PAGE.get().cast::<u64>().write(next);
         }
-        if is_pae {
-            let _ = crate::hardware::PageHardware::swap_temp_entry(self, Entry64::new(saved, true, false));
-        } else {
-            let _ = crate::hardware::PageHardware::swap_temp_entry(
-                self,
-                crate::x86_defs::Entry32::new(saved, true, false),
-            );
-        }
+        self.swap_entry(index, saved);
         x86::invlpg(paging::temp_address());
     }
 }

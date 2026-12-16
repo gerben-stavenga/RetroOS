@@ -9,10 +9,15 @@ decodes Ring 1 request buffers. `dispatch::dispatch` receives these as borrows.
 A nested Ring 0 interrupt goes through `dispatch::handle_ring0` with only
 `InterruptHardware`, so it cannot borrow the interrupted supervisor's state.
 
-Live PAE slots implement `paging::Entry` in the native adapter to preserve
-atomic loads and swaps on a 32-bit CPU. The core's `Entry64` represents
-detached values. Keep raw memory access, TLS, assembly and boot storage in
-the adapter.
+The recursive window is sparse. `PageHardware` extends `LiveEntries` so
+each load or exchange resolves one slot through the current parent tables.
+The caller must establish that the slot is reachable and invalidate stale
+translations when changing mappings. The native adapter uses atomic words
+of the selected width. No Rust slice spans the window.
+
+`Entry32` and `Entry64` are plain values. Detached boot tables and saved
+roots can still use arrays. The Lean contract in `X86/LiveEntries.lean`
+defines slot access in terms of the CPU walk and unified physical memory.
 
 ## Checks
 

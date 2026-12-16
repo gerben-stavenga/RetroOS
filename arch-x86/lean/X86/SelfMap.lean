@@ -5,10 +5,9 @@ import X86.Ring0Trap
   The Self-Map Window (`SelfMap.lean`)
   ====================================
 
-  The Rust core sees every page-table entry as one flat array `entries[]`.
-  That array is not separate state: it is what the CPU shows the kernel at the
-  self-map window `0xC000_0000`, through its own page walk (`windowLegacy`,
-  `windowPae`, `windowCompat`).
+  The Rust core accesses one slot at a time. The array below is a
+  read-only mathematical snapshot of the reachable slots at one instant,
+  defined by the CPU page walk at the recursive window.
 
   Given the self-map slot is intact and the array equals the window, the
   CPU's translation of any address equals the translation read off the array
@@ -26,6 +25,53 @@ namespace X86.SelfMap
 
 open X86.PageWalk X86.IntelCpu X86.UnifiedCpuIsolation
 open Aeneas Aeneas.Std Result arch_x86_core
+
+/-- Read-only snapshot used for reasoning about a single fast-path walk. -/
+def snapshotOps {E : Type} (inst : paging.Entry E) :
+    hardware.LiveEntries (Std.Array E 1048576#usize) E where
+  pagingEntryInst := inst
+  load_entry := Std.Array.index_usize
+  swap_entry _ _ _ := fail .panic
+
+theorem snapshotLoad {E : Type} (inst : paging.Entry E) :
+    (snapshotOps inst).load_entry = Std.Array.index_usize := rfl
+
+private def Sim {α : Type} (x y : Result α) : Prop := ∀ v, x = ok v → y = ok v
+
+private theorem sim_bind {α β : Type} {a b : Result α} {f g : α → Result β}
+    (m : Sim a b) (k : ∀ x, Sim (f x) (g x)) :
+    Sim (Std.bind a f) (Std.bind b g) := by
+  intro v hv
+  cases a with
+  | ret x =>
+    rw [m x rfl, Std.bind_ok]
+    rw [Std.bind_ok] at hv
+    exact k x v hv
+  | vis e k => have h := congrArg Result.match hv; simp at h
+  | div => have h := congrArg Result.match hv; simp at h
+
+private theorem sim_if {α : Type} {p : Prop} [Decidable p] {x y x' y' : Result α}
+    (t : Sim x x') (f : Sim y y') : Sim (if p then x else y) (if p then x' else y') := by
+  split <;> assumption
+
+/-- A successful fast walk can be replayed from just its successful reads.
+    No value at a hole in the recursive window is used by the argument. -/
+theorem leaf_snapshot {H E : Type} (entry : paging.Entry E) (ops : hardware.LiveEntries H E)
+    (h : H) (e : Std.Array E 1048576#usize)
+    (observed : ∀ i v, ops.load_entry h i = ok v → e.index_usize i = ok v)
+    (i : Usize) (write : Bool) (t : Option E)
+    (found : live_paging.leaf_entry_fast entry ops h i write = ok t) :
+    live_paging.leaf_entry_fast entry (snapshotOps entry) e i write = ok t := by
+  suffices Sim (live_paging.leaf_entry_fast entry ops h i write)
+      (live_paging.leaf_entry_fast entry (snapshotOps entry) e i write) from this t found
+  unfold live_paging.leaf_entry_fast
+  rw [snapshotLoad]
+  repeat' first
+    | exact fun _ hv => hv
+    | exact observed _
+    | apply sim_bind
+    | apply sim_if
+    | intro
 
 /-- A supervisor (ring 0/1) data read. -/
 def kernelRead : Access := { user := false, write := false, exec := false, nx := false }
@@ -142,7 +188,7 @@ theorem e32_parent (idx : Usize) (hidx : idx.val < 1048576) :
     parent at `0xC0000 + idx / 1024` and returns slot `idx` itself. -/
 theorem leaf_entry_fast_e32 (e : Std.Array paging.Entry32 1048576#usize) (idx : Usize)
     (hidx : idx.val < 1048576) (t : paging.Entry32)
-    (h : live_paging.leaf_entry_fast E32 e idx true = ok (some t)) :
+    (h : live_paging.leaf_entry_fast E32 (snapshotOps E32) e idx true = ok (some t)) :
     ∃ e1, e.val[786432 + idx.val / 1024]? = some e1 ∧
       (e1.bv &&& 1#32) ≠ 0#32 ∧ (e1.bv &&& 2#32) ≠ 0#32 ∧ e.val[idx.val]? = some t := by
   obtain ⟨p1, hp1, hp1v⟩ := e32_parent idx hidx
@@ -151,6 +197,7 @@ theorem leaf_entry_fast_e32 (e : Std.Array paging.Entry32 1048576#usize) (idx : 
   obtain ⟨e0, he0, he0v⟩ := ok_of_spec (Std.Array.index_usize_spec e idx (by scalar_tac))
   have hpae : E32.is_pae = ok false := rfl
   unfold live_paging.leaf_entry_fast at h
+  rw [snapshotLoad] at h
   rw [e32_epp, Std.bind_ok, hp1, Std.bind_ok, hpae, Std.bind_ok] at h
   rw [if_neg Bool.false_ne_true, he1, Std.bind_ok, e32_present e1, Std.bind_ok] at h
   have hW : (do
@@ -216,7 +263,7 @@ def SelfMapCompat (mem : UnifiedMem) (cr3 root : BitVec 64) : Prop :=
   checkPerm64 (ent mem cr3 0) kernelRead = true ∧ frame64 (ent mem cr3 0) = root ∧
   checkPerm64 (ent mem root 3) kernelRead = true ∧ frame64 (ent mem root 3) = root
 
-private theorem va_pae (i : Nat) (hi : i < 1048576) :
+theorem va_pae (i : Nat) (hi : i < 1048576) :
     let va : BitVec 32 := 0xC0000000#32 + BitVec.ofNat 32 (8 * i)
     (va >>> 30).toNat = 3 ∧ ((va >>> 21) &&& 0x1FF#32).toNat = i / 262144 ∧
       ((va >>> 12) &&& 0x1FF#32).toNat = i / 512 % 512 ∧
@@ -231,7 +278,7 @@ private theorem va_pae (i : Nat) (hi : i < 1048576) :
   · rw [BitVec.toNat_and, BitVec.toNat_ushiftRight, hva, m, Nat.and_two_pow_sub_one_eq_mod]; omega
   · rw [BitVec.toNat_setWidth, hva]; omega
 
-private theorem va_compat (i : Nat) (hi : i < 1048576) :
+theorem va_compat (i : Nat) (hi : i < 1048576) :
     let va : BitVec 64 := 0xC0000000#64 + BitVec.ofNat 64 (8 * i)
     ((va >>> 39) &&& 0x1FF#64).toNat = 0 ∧ ((va >>> 30) &&& 0x1FF#64).toNat = 3 ∧
       ((va >>> 21) &&& 0x1FF#64).toNat = i / 262144 ∧
@@ -329,7 +376,7 @@ theorem e64_parent (idx : Usize) (hidx : idx.val < 1048576) :
     and returns slot `idx` itself. -/
 theorem leaf_entry_fast_e64 (e : Std.Array paging.Entry64 1048576#usize) (idx : Usize)
     (hidx : idx.val < 1048576) (t : paging.Entry64)
-    (h : live_paging.leaf_entry_fast E64 e idx true = ok (some t)) :
+    (h : live_paging.leaf_entry_fast E64 (snapshotOps E64) e idx true = ok (some t)) :
     ∃ e1 e2, e.val[786432 + idx.val / 512]? = some e1 ∧
       e.val[786432 + (786432 + idx.val / 512) / 512]? = some e2 ∧
       (e1.bv &&& 1#64) ≠ 0#64 ∧ (e1.bv &&& 2#64) ≠ 0#64 ∧
@@ -341,6 +388,7 @@ theorem leaf_entry_fast_e64 (e : Std.Array paging.Entry64 1048576#usize) (idx : 
   obtain ⟨e0, he0, he0v⟩ := ok_of_spec (Std.Array.index_usize_spec e idx (by scalar_tac))
   have hpae : E64.is_pae = ok true := rfl
   unfold live_paging.leaf_entry_fast at h
+  rw [snapshotLoad] at h
   rw [e64_epp, Std.bind_ok, hp1, Std.bind_ok, hpae, Std.bind_ok, if_pos rfl, hp2, Std.bind_ok,
     he2, Std.bind_ok, e64_present e2, Std.bind_ok] at h
   by_cases q2 : (e2.bv &&& 1#64) = 0#64
@@ -671,7 +719,7 @@ theorem userWrite_legacy (cpu : UnifiedCpuState) (hmode : cpu.pagingMode = .lega
     ∀ (page : arch_abi.mapping.UserPage) (idx : Std.Usize) (t : paging.Entry32) (raw uflag : Std.U64),
       page.val < 3221225472 →
       (UScalar.cast .Usize page) / arch_abi.PAGE_SIZE = ok idx →
-      live_paging.leaf_entry_fast E32 e idx true = ok (some t) →
+      live_paging.leaf_entry_fast E32 (snapshotOps E32) e idx true = ok (some t) →
       E32.present t = ok true →
       E32.raw t = ok raw →
       paging.flags.USER = ok uflag →
@@ -776,7 +824,7 @@ theorem userWrite_pae (cpu : UnifiedCpuState) (hmode : cpu.pagingMode = .pae32)
     ∀ (page : arch_abi.mapping.UserPage) (idx : Std.Usize) (t : paging.Entry64) (raw uflag : Std.U64),
       page.val < 3221225472 →
       (UScalar.cast .Usize page) / arch_abi.PAGE_SIZE = ok idx →
-      live_paging.leaf_entry_fast E64 e idx true = ok (some t) →
+      live_paging.leaf_entry_fast E64 (snapshotOps E64) e idx true = ok (some t) →
       E64.present t = ok true →
       E64.raw t = ok raw →
       paging.flags.USER = ok uflag →
@@ -823,7 +871,7 @@ theorem userWrite_compat (cpu : UnifiedCpuState) (hmode : cpu.pagingMode = .long
     ∀ (page : arch_abi.mapping.UserPage) (idx : Std.Usize) (t : paging.Entry64) (raw uflag : Std.U64),
       page.val < 3221225472 →
       (UScalar.cast .Usize page) / arch_abi.PAGE_SIZE = ok idx →
-      live_paging.leaf_entry_fast E64 e idx true = ok (some t) →
+      live_paging.leaf_entry_fast E64 (snapshotOps E64) e idx true = ok (some t) →
       E64.present t = ok true →
       E64.raw t = ok raw →
       paging.flags.USER = ok uflag →

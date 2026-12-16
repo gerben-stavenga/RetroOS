@@ -1,4 +1,4 @@
-import X86.Proofs
+import X86.EntryProofs
 
 /-!
 # x86 Hardware Page-Walk Model & Kernel Isolation Proofs

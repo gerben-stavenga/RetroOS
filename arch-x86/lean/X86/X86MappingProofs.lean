@@ -112,37 +112,34 @@ theorem owned_backing_spec (entry : arch_abi.page_entry.X86PageEntry) :
   | Writable m => rcases m with ⟨b, a⟩; cases b <;> simp [owned_backing, WP.spec_ok]
   | CopyOnWrite m => rcases m with ⟨b, a⟩; cases b <;> simp [owned_backing, WP.spec_ok]
 
-/-- Exact specification of the extracted Rust `replace_mapping_core` over a live
-    `Slice E` (`E : Entry`, e.g., `LiveEntry32` or `LiveEntry64`):
-    for any `idx.val < entries.length`, `replace_mapping_core` updates slot
-    `idx` to `t1` (leaving every other slot unchanged) and calls `release_page`
-    on the displaced frame **iff** `ownsFrameBv outgoing.bv = true`. -/
+/-- Release follows the displaced physical value returned by the exchange. -/
 theorem replace_mapping_core_spec
-    {E S C H : Type _} (pteInst : Entry E)
+    {E S C H : Type _} (pteInst : arch_x86_core.paging.Entry E)
     (supplyInst : arch_abi.backend.page_supply.PageSupplyOps S)
     (hwInst : LowMappingOps H E S C)
-    (entries : Slice E) (supply : S) (hw : H) (idx : Std.Usize) (incoming : Std.U64)
-    (hidx : idx.val < entries.length)
-    (isPae : Bool) (outgoing : Std.U64) (t1 : E)
-    (entries1 : Slice E) (supply1 : S) (hw1 : H)
+    (supply : S) (hw : H) (idx : Std.Usize) (incoming : Std.U64)
+    (isPae : Bool) (outgoing : Std.U64) (new old : E)
+    (swapped : H) (supply1 : S) (hw1 : H)
     (hpae : pteInst.is_pae = ok isPae)
-    (hswap : pteInst.swap (entries.val[idx.val]'hidx) incoming = ok (outgoing, t1))
+    (hnew : pteInst.from_raw incoming = ok new)
+    (hswap : hwInst.hardwareLiveEntriesInst.swap_entry hw idx new = ok (old, swapped))
+    (hraw : pteInst.raw old = ok outgoing)
     (hrel : ∀ pfn : Std.U64,
       pfn.bv = (outgoing.bv &&& (if isPae then 0x000F_FFFF_FFFF_F000#64 else 0xFFFF_F000#64)) >>> 12 →
-      release_page_map pteInst supplyInst hwInst (entries.set idx t1) supply hw pfn =
-        ok (entries1, supply1, hw1)) :
-    replace_mapping_core pteInst supplyInst hwInst entries supply hw idx incoming ⦃ res =>
-      res = if ownsFrameBv outgoing.bv then (entries1, supply1, hw1)
-            else (entries.set idx t1, supply, hw) ⦄ := by
+      release_page_map pteInst supplyInst hwInst supply swapped pfn = ok (supply1, hw1)) :
+    replace_mapping_core pteInst supplyInst hwInst supply hw idx incoming ⦃ res =>
+      res = if ownsFrameBv outgoing.bv then (supply1, hw1) else (supply, swapped) ⦄ := by
   unfold replace_mapping_core
-  step with Slice.index_mut_usize_spec as ⟨t, back, ht, hback⟩
-  rw [ht, hswap, Std.bind_ok]
+  simp only [hnew, hswap, Std.bind_ok]
+  have spec : pteInst.raw old ⦃ x => x = outgoing ⦄ := by rw [hraw, WP.spec_ok]
+  step with spec as ⟨x, hx⟩
+  subst x
   step with owns_frame_raw_spec as ⟨b, hb⟩
   subst hb
   cases hown : ownsFrameBv outgoing.bv
-  · simp only [Bool.false_eq_true, ↓reduceIte, WP.spec_ok, hback]
+  · simp only [Bool.false_eq_true, ↓reduceIte, WP.spec_ok]
   · simp only [↓reduceIte, hpae, Std.bind_ok]
     step with pte_page_num_spec as ⟨pfn, hpfn⟩
-    rw [hback, hrel pfn hpfn, WP.spec_ok]
+    rw [hrel pfn hpfn, WP.spec_ok]
 
 end X86.X86MappingProofs

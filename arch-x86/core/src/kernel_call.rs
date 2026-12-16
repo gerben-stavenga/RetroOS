@@ -13,37 +13,36 @@ use arch_abi::KernelEvent as KE;
 // They are a distinct phase of trap handling: do not let fat LTO reserve that
 // scratch in the common ISR frame used by every hardware interrupt.
 #[inline(never)]
-pub(crate) fn arch_dispatch<H: Hardware, E: paging::Entry>(
+pub(crate) fn arch_dispatch<H: Hardware<Slot = E>, E: paging::Entry>(
     hw: &mut H,
     state: &mut CoreState,
-    entries: &mut [E; paging::NUM_PAGES],
     regs: &mut KernelCall,
     request: Request<'_, E, H::Fx>,
 ) -> CallOutcome {
     match request {
-        Request::Rearrange(req) => crate::mapping::rearrange_mappings(hw, state, entries, req),
-        Request::Edit(req) => crate::mapping::edit_mappings(hw, state, entries, req),
+        Request::Rearrange(req) => crate::mapping::rearrange_mappings(hw, state, req),
+        Request::Edit(req) => crate::mapping::edit_mappings(hw, state, req),
         Request::Read { page, entries: out, result } => {
-            *result = crate::mapping::read_mappings(hw, state, entries, page, out);
+            *result = crate::mapping::read_mappings(hw, state, page, out);
         }
         Request::Replace { page, entries: incoming, result } => {
-            *result = crate::mapping::replace_mappings(hw, state, entries, page, incoming);
+            *result = crate::mapping::replace_mappings(hw, state, page, incoming);
         }
-        Request::Fill(req) => crate::mapping::fill_mappings(hw, state, entries, req),
-        Request::ReadRun(req) => crate::mapping::read_mapping_run(hw, state, entries, req),
-        Request::Resolve(req) => crate::mapping::resolve_user_page(hw, state, entries, req),
-        Request::Frame(req) => crate::frames::handle(hw, state, entries, req),
+        Request::Fill(req) => crate::mapping::fill_mappings(hw, state, req),
+        Request::ReadRun(req) => crate::mapping::read_mapping_run(hw, state, req),
+        Request::Resolve(req) => crate::mapping::resolve_user_page(hw, state, req),
+        Request::Frame(req) => crate::frames::handle(hw, state, req),
         Request::Supply(req) => {
             let (needed, unused) =
-                crate::memory::supply_pages_in(hw, &mut state.supply, entries, core::mem::take(&mut req.0));
+                crate::memory::supply_pages_in(hw, &mut state.supply, core::mem::take(&mut req.0));
             req.0 = unused;
             req.1 = needed;
         }
         Request::Transfer(request) => {
-            request.result = crate::high_paging::request(hw, state, entries, request);
+            request.result = crate::high_paging::request(hw, state, request);
         }
-        Request::Activate(root) => paging::swap_and_activate(hw, root, state, entries),
-        Request::Fork(root) => paging::fork_current(hw, state, entries, root),
+        Request::Activate(root) => paging::swap_and_activate(hw, root, state),
+        Request::Fork(root) => paging::fork_current(hw, state, root),
         Request::SwitchFx(fx) => {
             hw.switch_fx(fx, &state.paging);
         }
@@ -54,7 +53,7 @@ pub(crate) fn arch_dispatch<H: Hardware, E: paging::Entry>(
         }
         Request::Registers => match regs.rax {
             arch_call::REFRESH_KERNEL => {
-                paging::refresh_kernel_mappings_for(hw, &mut state.paging, entries);
+                paging::refresh_kernel_mappings_for(hw, &mut state.paging);
                 hw.flush_tlb();
             }
             arch_call::EXECUTE => {
@@ -67,12 +66,12 @@ pub(crate) fn arch_dispatch<H: Hardware, E: paging::Entry>(
                 }
                 return CallOutcome::Execute;
             }
-            arch_call::CLEAN => paging::free_user_pages(hw, state, entries),
+            arch_call::CLEAN => paging::free_user_pages(hw, state),
             arch_call::RELEASE_HEAP => {
-                paging::release_heap_pages(hw, state, entries, regs.rdx as usize, regs.rcx as usize)
+                paging::release_heap_pages(hw, state, regs.rdx as usize, regs.rcx as usize)
             }
             arch_call::UNMAP_KERNEL_IMAGE => {
-                paging::unmap_kernel_image_pages_for(hw, state, entries, regs.rdx as usize, regs.rcx as usize);
+                paging::unmap_kernel_image_pages_for(hw, state, regs.rdx as usize, regs.rcx as usize);
             }
             arch_call::LOAD_LDT => {
                 crate::segments::load_ldt(hw, regs.rdx as u32, regs.rcx as u32);
@@ -92,7 +91,7 @@ pub(crate) fn arch_dispatch<H: Hardware, E: paging::Entry>(
                     crate::paging::ring1_window(vpage_start, num_pages),
                     "MAP_KERNEL_PHYSICAL outside the ring-1 physical windows"
                 );
-                paging::map_kernel_physical(hw, state, entries, vpage_start, num_pages, ppage_start, mode);
+                paging::map_kernel_physical(hw, state, vpage_start, num_pages, ppage_start, mode);
             }
             // HALT: the ring-1 kernel cannot `hlt` (CPL-0-only, #GPs); panic and
             // shutdown funnel here to die quietly at ring 0.
