@@ -448,38 +448,65 @@ struct Vm86ResumeBlock {
     _pad: u8,       // +0x2F
 }
 
+#[derive(Clone, Copy)]
+enum SyncKind {
+    /// Sync vPIC/deadline state (`SYS_SIGRETURN(5, 0)`). Deferred while
+    /// `probe_delay_active()` unless `force` is set (an IRQ is already pending).
+    Irq { force: bool },
+    /// Sound Blaster EOI acknowledgement (`SYS_SIGRETURN(5, (3 << 24) | irq)`).
+    SbEoi(u8),
+}
+
+/// Sync vPIC and timer deadlines with the kernel and resume the client.
+pub(crate) fn sync_vpic_irq(regs: &Regs) -> ! {
+    resume_user_frame_with(regs, Some(SyncKind::Irq { force: true }));
+}
+
 /// Resume the client directly from Ring 3, continuing whatever stepping
 /// DOS.DLL owns (VIF learning, the SB probe delay, the client's own TF):
 /// - PM32/PM16: pure Ring-3 `popfd` + segment restore + `lss` + `jmp far cs:[...]` (0 Ring-0 transitions).
 /// - VM86: jumps to `BIOS.ROM` `rm_resume_vm86` which toggles via `INT 0xDF` (`TOGGLE_VM86_VECTOR`)
 ///   and restores `FLAGS`, `SS:SP`, and `CS:IP` without touching guest stack memory.
 /// - Stepped: [`step_user_frame`] via `SYS_SIGRETURN(6)`.
-pub(crate) fn sync_vpic_irq(regs: &Regs) -> ! {
-    let now_ns = dos_chipset_now_ns();
-    let chipset = crate::irq::chipset_mut(now_ns);
-    let dl = chipset.next_deadline_ns().min(crate::audio::next_deadline_ns(now_ns));
-    chipset.set_armed_deadline_ns(dl);
-    let status = (u32::from(chipset.vpic.peek().is_some()) << 16)
-        | u32::from(chipset.vpic.irr_mask());
-    unsafe { core::ptr::write(&raw mut USER_PF_CTX_DATA, *regs) };
-    let _ = os_syscall5(
-        SYS_SIGRETURN,
-        5,
-        0, // SyncIrq
-        dl as u32,
-        (dl >> 32) as u32,
-        status,
-    );
-    loop {
-        unsafe { core::arch::asm!("ud2", options(noreturn)) };
-    }
+pub(crate) fn resume_user_frame(regs: &Regs) -> ! {
+    resume_user_frame_with(regs, None);
 }
 
-pub(crate) fn resume_user_frame(regs: &Regs) -> ! {
+fn resume_user_frame_with(regs: &Regs, sync: Option<SyncKind>) -> ! {
     let mut regs = *regs;
     let vm86 = regs.flags32() & VM_FLAG != 0;
     if !vm86 && crate::vif::is_learning() && crate::vif::on_step(&mut regs) {
         step_user_frame(&regs);
+    }
+    if let Some(kind) = sync {
+        let force = matches!(kind, SyncKind::SbEoi(_) | SyncKind::Irq { force: true });
+        if force || !crate::exc::probe_delay_active() {
+            if force {
+                crate::exc::finish_probe_delay();
+            }
+            let now_ns = dos_chipset_now_ns();
+            let chipset = crate::irq::chipset_mut(now_ns);
+            let dl = chipset.next_deadline_ns().min(crate::audio::next_deadline_ns(now_ns));
+            chipset.set_armed_deadline_ns(dl);
+            let status = (u32::from(chipset.vpic.peek().is_some()) << 16)
+                | u32::from(chipset.vpic.irr_mask());
+            let kind_arg = match kind {
+                SyncKind::Irq { .. } => 0,
+                SyncKind::SbEoi(irq) => (3u32 << 24) | u32::from(irq),
+            };
+            unsafe { core::ptr::write(&raw mut USER_PF_CTX_DATA, regs) };
+            let _ = os_syscall5(
+                SYS_SIGRETURN,
+                5,
+                kind_arg,
+                dl as u32,
+                (dl >> 32) as u32,
+                status,
+            );
+            loop {
+                unsafe { core::arch::asm!("ud2", options(noreturn)) };
+            }
+        }
     }
     let can_deliver = (regs.flags32() & VIF_FLAG) != 0 || (regs.flags32() & VIP_FLAG) == 0;
     let timer_due = can_deliver
@@ -819,24 +846,8 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
             regs.rax = (regs.rax & !mask) | val;
             if crate::uart::poll_irq() {
                 let now_ns = dos_chipset_now_ns();
-                let chipset = crate::irq::chipset_mut(now_ns);
-                chipset.vpic.raise(4);
-                let dl = chipset.next_deadline_ns();
-                chipset.set_armed_deadline_ns(dl);
-                let status = (u32::from(chipset.vpic.peek().is_some()) << 16)
-                    | u32::from(chipset.vpic.irr_mask());
-                unsafe { core::ptr::write(ctx_ptr, regs) };
-                let _ = os_syscall5(
-                    SYS_SIGRETURN,
-                    5,
-                    0, // SyncIrq
-                    dl as u32,
-                    (dl >> 32) as u32,
-                    status,
-                );
-                loop {
-                    unsafe { core::arch::asm!("ud2", options(noreturn)) };
-                }
+                crate::irq::chipset_mut(now_ns).vpic.raise(4);
+                resume_user_frame_with(&regs, Some(SyncKind::Irq { force: true }));
             }
             resume_user_frame(&regs);
         }
@@ -887,22 +898,9 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
             }
             if matches!(port, 0x60 | 0x64) {
                 let next_dl = chipset.next_deadline_ns();
-                if next_dl < chipset.armed_deadline_ns() || chipset.vpic.peek().is_some() {
-                    chipset.set_armed_deadline_ns(next_dl);
-                    let status = (u32::from(chipset.vpic.peek().is_some()) << 16)
-                        | u32::from(chipset.vpic.irr_mask());
-                    unsafe { core::ptr::write(ctx_ptr, regs) };
-                    let _ = os_syscall5(
-                        SYS_SIGRETURN,
-                        5,
-                        0, // SyncIrq
-                        next_dl as u32,
-                        (next_dl >> 32) as u32,
-                        status,
-                    );
-                    loop {
-                        unsafe { core::arch::asm!("ud2", options(noreturn)) };
-                    }
+                let irq_pending = chipset.vpic.peek().is_some();
+                if next_dl < chipset.armed_deadline_ns() || irq_pending {
+                    resume_user_frame_with(&regs, Some(SyncKind::Irq { force: irq_pending }));
                 }
             }
             resume_user_frame(&regs);
@@ -959,24 +957,8 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
             }
             if crate::uart::poll_irq() {
                 let now_ns = dos_chipset_now_ns();
-                let chipset = crate::irq::chipset_mut(now_ns);
-                chipset.vpic.raise(4);
-                let dl = chipset.next_deadline_ns();
-                chipset.set_armed_deadline_ns(dl);
-                let status = (u32::from(chipset.vpic.peek().is_some()) << 16)
-                    | u32::from(chipset.vpic.irr_mask());
-                unsafe { core::ptr::write(ctx_ptr, regs) };
-                let _ = os_syscall5(
-                    SYS_SIGRETURN,
-                    5,
-                    0, // SyncIrq
-                    dl as u32,
-                    (dl >> 32) as u32,
-                    status,
-                );
-                loop {
-                    unsafe { core::arch::asm!("ud2", options(noreturn)) };
-                }
+                crate::irq::chipset_mut(now_ns).vpic.raise(4);
+                resume_user_frame_with(&regs, Some(SyncKind::Irq { force: true }));
             }
             resume_user_frame(&regs);
         }
@@ -1003,21 +985,7 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
             if let Some(raised) = audio_res {
                 let dl = chipset.next_deadline_ns().min(crate::audio::next_deadline_ns(now_ns));
                 if raised || dl < chipset.armed_deadline_ns() {
-                    chipset.set_armed_deadline_ns(dl);
-                    let status = (u32::from(chipset.vpic.peek().is_some()) << 16)
-                        | u32::from(chipset.vpic.irr_mask());
-                    unsafe { core::ptr::write(ctx_ptr, regs) };
-                    let _ = os_syscall5(
-                        SYS_SIGRETURN,
-                        5,
-                        0, // SyncIrq
-                        dl as u32,
-                        (dl >> 32) as u32,
-                        status,
-                    );
-                    loop {
-                        unsafe { core::arch::asm!("ud2", options(noreturn)) };
-                    }
+                    resume_user_frame_with(&regs, Some(SyncKind::Irq { force: raised }));
                 }
                 if regs.err_code == 1
                     && let Some(mpu_base) = crate::audio::mpu_uart_base()
@@ -1045,37 +1013,20 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
                     crate::audio::set_speaker_port61(v, now_ns);
                     resume_user_frame(&regs);
                 }
-                pc_chipset::PortOutResult::SyncIrq
-                | pc_chipset::PortOutResult::SbEoi(_) => {
+                pc_chipset::PortOutResult::SyncIrq => {
                     let dl = chipset.next_deadline_ns();
                     let masked_and_latched = (regs.flags32() & VIF_FLAG) == 0
                         && (regs.flags32() & VIP_FLAG) != 0;
-                    if matches!(res, pc_chipset::PortOutResult::SyncIrq)
-                        && masked_and_latched
-                        && dl >= prev_armed
-                    {
+                    if masked_and_latched && dl >= prev_armed {
                         resume_user_frame(&regs);
                     }
-                    let (kind, arg) = match res {
-                        pc_chipset::PortOutResult::SyncIrq => (0u32, 0u32),
-                        pc_chipset::PortOutResult::SbEoi(irq) => (3u32, u32::from(irq)),
-                        _ => unreachable!(),
-                    };
-                    chipset.set_armed_deadline_ns(dl);
-                    let status = (u32::from(chipset.vpic.peek().is_some()) << 16)
-                        | u32::from(chipset.vpic.irr_mask());
-                    unsafe { core::ptr::write(ctx_ptr, regs) };
-                    let _ = os_syscall5(
-                        SYS_SIGRETURN,
-                        5,
-                        (kind << 24) | (arg & 0x00FF_FFFF),
-                        dl as u32,
-                        (dl >> 32) as u32,
-                        status,
+                    resume_user_frame_with(
+                        &regs,
+                        Some(SyncKind::Irq { force: chipset.vpic.peek().is_some() }),
                     );
-                    loop {
-                        unsafe { core::arch::asm!("ud2", options(noreturn)) };
-                    }
+                }
+                pc_chipset::PortOutResult::SbEoi(irq) => {
+                    resume_user_frame_with(&regs, Some(SyncKind::SbEoi(irq)));
                 }
             }
         }
