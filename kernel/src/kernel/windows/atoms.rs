@@ -8,6 +8,10 @@ use alloc::{
 pub(super) static USER: Shared<Table> = Shared::new(Table(Vec::new()));
 
 pub(super) static GLOBAL: Shared<Table> = Shared::new(Table(Vec::new()));
+pub(super) fn reset() {
+    USER.lock().0.clear();
+    GLOBAL.lock().0.clear();
+}
 struct Entry {
     name: String,
     key: String,

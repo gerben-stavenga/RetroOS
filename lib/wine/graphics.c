@@ -7,21 +7,40 @@ __declspec(dllimport) NTSTATUS WINAPI RetroGraphics(ULONG,const ULONG *,ULONG *)
 
 static UINT update_devices(const struct gdi_device_manager *manager,void *param)
 {
+    static const struct { ULONG w,h; } std_res[]={
+        {320,200},{320,240},{640,400},{640,480},{800,600},{1024,768}
+    };
+    static const ULONG bpps[]={32,16,8};
     ULONG screen[3];
     struct pci_id pci={0};
     struct gdi_monitor monitor={0};
-    DEVMODEW mode={0};
+    DEVMODEW modes[24]={0},current={0};
+    UINT count=0,i,j;
     NTSTATUS status=RetroGraphics(0,NULL,screen);
     if(status) return status;
     monitor.rc_monitor.right=monitor.rc_work.right=screen[0];
     monitor.rc_monitor.bottom=monitor.rc_work.bottom=screen[1];
-    mode.dmSize=sizeof(mode);
-    mode.dmFields=DM_POSITION|DM_BITSPERPEL|DM_PELSWIDTH|DM_PELSHEIGHT|DM_DISPLAYFREQUENCY;
-    mode.dmBitsPerPel=32;mode.dmPelsWidth=screen[0];mode.dmPelsHeight=screen[1];mode.dmDisplayFrequency=60;
+    current.dmSize=sizeof(current);
+    current.dmFields=DM_POSITION|DM_BITSPERPEL|DM_PELSWIDTH|DM_PELSHEIGHT|DM_DISPLAYFREQUENCY;
+    current.dmBitsPerPel=32;current.dmPelsWidth=screen[0];current.dmPelsHeight=screen[1];current.dmDisplayFrequency=60;
+    for(j=0;j<sizeof(bpps)/sizeof(bpps[0]);j++)
+    {
+        DEVMODEW m=current;
+        m.dmBitsPerPel=bpps[j];
+        modes[count++]=m;
+        for(i=0;i<sizeof(std_res)/sizeof(std_res[0]);i++)
+        {
+            if(std_res[i].w>screen[0] || std_res[i].h>screen[1]) continue;
+            if(std_res[i].w==screen[0] && std_res[i].h==screen[1]) continue;
+            m.dmPelsWidth=std_res[i].w;
+            m.dmPelsHeight=std_res[i].h;
+            modes[count++]=m;
+        }
+    }
     manager->add_gpu("RetroOS compositor",&pci,NULL,param);
     manager->add_source("RetroOS desktop",DISPLAY_DEVICE_ATTACHED_TO_DESKTOP|DISPLAY_DEVICE_PRIMARY_DEVICE,96,param);
     manager->add_monitor(&monitor,param);
-    manager->add_modes(&mode,1,&mode,param);
+    manager->add_modes(&current,count,modes,param);
     return 0;
 }
 
@@ -29,10 +48,15 @@ static LONG change_settings(DEVMODEW *modes,const WCHAR *primary,HWND hwnd,DWORD
 {
     ULONG screen[3];
     if(RetroGraphics(0,NULL,screen)) return DISP_CHANGE_FAILED;
-    /* The virtual desktop currently has one mode. Do not claim a mode switch. */
-    if(modes && ((modes->dmFields&DM_PELSWIDTH && modes->dmPelsWidth!=screen[0]) ||
-                 (modes->dmFields&DM_PELSHEIGHT && modes->dmPelsHeight!=screen[1]) ||
-                 (modes->dmFields&DM_BITSPERPEL && modes->dmBitsPerPel!=32))) return DISP_CHANGE_BADMODE;
+    if(modes)
+    {
+        if((modes->dmFields&DM_PELSWIDTH) && (modes->dmPelsWidth==0 || modes->dmPelsWidth>screen[0]))
+            return DISP_CHANGE_BADMODE;
+        if((modes->dmFields&DM_PELSHEIGHT) && (modes->dmPelsHeight==0 || modes->dmPelsHeight>screen[1]))
+            return DISP_CHANGE_BADMODE;
+        if((modes->dmFields&DM_BITSPERPEL) && modes->dmBitsPerPel!=8 && modes->dmBitsPerPel!=16 && modes->dmBitsPerPel!=32)
+            return DISP_CHANGE_BADMODE;
+    }
     return DISP_CHANGE_SUCCESSFUL;
 }
 

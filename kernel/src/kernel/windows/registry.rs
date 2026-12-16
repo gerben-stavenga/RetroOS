@@ -10,6 +10,9 @@ struct Key {
     values: Vec<RegistryValue>,
 }
 static KEYS: spin::Mutex<Vec<Key>> = spin::Mutex::new(Vec::new());
+pub(super) fn reset() {
+    KEYS.lock().clear();
+}
 #[derive(Default)]
 pub(super) struct Handles {
     keys: Vec<Option<usize>>,

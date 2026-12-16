@@ -51,6 +51,7 @@ struct Queue {
     caret_rect: [i32; 4],
     caret_hide: i32,
     caret_state: i32,
+    hooks_count: [i32; 17],
 }
 impl Drop for Queue {
     fn drop(&mut self) {
@@ -168,6 +169,23 @@ pub(super) fn call<A: crate::Core>(
         refresh(queue, &mut state.threads, machine.now());
         return 0;
     }
+    if op == 19 {
+        let idx = p[1] as usize;
+        let delta = p[2] as i32;
+        if idx < 17 {
+            for queue in &mut state.user_queues.queues {
+                if p[0] == 0 || queue.tid == p[0] {
+                    queue.hooks_count[idx] = (queue.hooks_count[idx] + delta).max(0);
+                    session::write_object_part(
+                        queue.offset,
+                        28 + idx * 4,
+                        &queue.hooks_count[idx].to_le_bytes(),
+                    );
+                }
+            }
+        }
+        return 0;
+    }
     let (window, tid) = if matches!(op, 4 | 5) && p[0] != 0 {
         let Some((handle, tid, pid)) = user_objects::window_owner(state, current_tid, p[0]) else {
             return 0xc0000008;
@@ -237,6 +255,7 @@ pub(super) fn call<A: crate::Core>(
             caret_rect: [0; 4],
             caret_hide: 1,
             caret_state: 0,
+            hooks_count: [0; 17],
         });
         let (cursor, count) = user_objects::input_cursor(state, tid);
         set_cursor(&mut state.user_queues, tid, cursor, count);

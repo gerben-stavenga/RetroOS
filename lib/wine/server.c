@@ -198,6 +198,161 @@ NTSTATUS WINAPI RetroNtOpenDirectoryObject(HANDLE *out, ACCESS_MASK access, cons
     return status;
 }
 
+struct retro_hook_entry
+{
+    unsigned int active;
+    unsigned int seq;
+    user_handle_t handle;
+    int id;
+    thread_id_t tid;
+    int event_min;
+    int event_max;
+    client_ptr_t proc;
+    int unicode;
+    unsigned int module_bytes;
+    WCHAR module[260];
+};
+static RTL_SRWLOCK hook_lock;
+static struct retro_hook_entry retro_hooks[64];
+static unsigned int retro_hook_next_handle = 0x10001;
+static unsigned int retro_hook_seq;
+
+static NTSTATUS handle_hook_request(struct __server_request_info *data, const union generic_request *req,
+                                    const WCHAR *name, unsigned int length, unsigned int capacity)
+{
+    unsigned int i, cur_tid = HandleToULong(NtCurrentTeb()->ClientId.UniqueThread);
+    NTSTATUS status = STATUS_SUCCESS;
+    for (i = 0; i < sizeof(data->u.reply); i++) ((volatile unsigned char *)&data->u.reply)[i] = 0;
+    RtlAcquireSRWLockExclusive(&hook_lock);
+    switch (req->request_header.req)
+    {
+    case REQ_set_hook:
+    {
+        struct retro_hook_entry *slot = NULL;
+        for (i = 0; i < ARRAY_SIZE(retro_hooks); i++)
+            if (!retro_hooks[i].active) { slot = &retro_hooks[i]; break; }
+        if (!slot) { status = STATUS_NO_MEMORY; break; }
+        slot->active = 1;
+        slot->seq = ++retro_hook_seq;
+        slot->handle = retro_hook_next_handle++;
+        slot->id = req->set_hook_request.id;
+        slot->tid = req->set_hook_request.tid;
+        slot->event_min = req->set_hook_request.event_min;
+        slot->event_max = req->set_hook_request.event_max;
+        slot->proc = req->set_hook_request.proc;
+        slot->unicode = req->set_hook_request.unicode;
+        slot->module_bytes = length <= sizeof(slot->module) ? length : sizeof(slot->module);
+        if (slot->module_bytes && name) memcpy(slot->module, name, slot->module_bytes);
+        data->u.reply.set_hook_reply.handle = slot->handle;
+        if (slot->id >= WH_MINHOOK && slot->id - WH_MINHOOK < NB_HOOKS)
+        {
+            ULONG params[10] = { slot->tid, (ULONG)(slot->id - WH_MINHOOK), 1 };
+            ULONG result[12];
+            call_retro_queue(19, params, result, NULL);
+        }
+        break;
+    }
+    case REQ_remove_hook:
+    {
+        struct retro_hook_entry *found = NULL;
+        if (req->remove_hook_request.handle)
+        {
+            for (i = 0; i < ARRAY_SIZE(retro_hooks); i++)
+                if (retro_hooks[i].active && retro_hooks[i].handle == req->remove_hook_request.handle)
+                { found = &retro_hooks[i]; break; }
+        }
+        else
+        {
+            for (i = 0; i < ARRAY_SIZE(retro_hooks); i++)
+                if (retro_hooks[i].active && retro_hooks[i].id == req->remove_hook_request.id &&
+                    retro_hooks[i].proc == req->remove_hook_request.proc &&
+                    (!found || retro_hooks[i].seq > found->seq))
+                    found = &retro_hooks[i];
+        }
+        if (found)
+        {
+            found->active = 0;
+            if (found->id >= WH_MINHOOK && found->id - WH_MINHOOK < NB_HOOKS)
+            {
+                ULONG params[10] = { found->tid, (ULONG)(found->id - WH_MINHOOK), ~0u };
+                ULONG result[12];
+                call_retro_queue(19, params, result, NULL);
+            }
+        }
+        else status = STATUS_INVALID_HANDLE;
+        break;
+    }
+    case REQ_start_hook_chain:
+    {
+        struct retro_hook_entry *best = NULL;
+        int id = req->start_hook_chain_request.id;
+        int ev = req->start_hook_chain_request.event;
+        for (i = 0; i < ARRAY_SIZE(retro_hooks); i++)
+        {
+            struct retro_hook_entry *h = &retro_hooks[i];
+            if (!h->active || h->id != id) continue;
+            if (h->tid && h->tid != cur_tid) continue;
+            if (ev < h->event_min || ev > h->event_max) continue;
+            if (!best || h->seq > best->seq) best = h;
+        }
+        if (best)
+        {
+            data->u.reply.start_hook_chain_reply.handle = best->handle;
+            data->u.reply.start_hook_chain_reply.proc = best->proc;
+            data->u.reply.start_hook_chain_reply.unicode = best->unicode;
+            if (best->module_bytes && data->reply_data && capacity)
+            {
+                unsigned int n = best->module_bytes < capacity ? best->module_bytes : capacity;
+                memcpy(data->reply_data, best->module, n);
+                data->u.reply.reply_header.reply_size = n;
+            }
+        }
+        break;
+    }
+    case REQ_get_hook_info:
+    {
+        struct retro_hook_entry *cur = NULL, *best = NULL;
+        int ev = req->get_hook_info_request.event;
+        for (i = 0; i < ARRAY_SIZE(retro_hooks); i++)
+            if (retro_hooks[i].handle == req->get_hook_info_request.handle) { cur = &retro_hooks[i]; break; }
+        if (cur)
+        {
+            if (req->get_hook_info_request.get_next)
+            {
+                for (i = 0; i < ARRAY_SIZE(retro_hooks); i++)
+                {
+                    struct retro_hook_entry *h = &retro_hooks[i];
+                    if (!h->active || h->id != cur->id || h->seq >= cur->seq) continue;
+                    if (h->tid && h->tid != cur_tid) continue;
+                    if (ev < h->event_min || ev > h->event_max) continue;
+                    if (!best || h->seq > best->seq) best = h;
+                }
+            }
+            else if (cur->active) best = cur;
+        }
+        if (best)
+        {
+            data->u.reply.get_hook_info_reply.handle = best->handle;
+            data->u.reply.get_hook_info_reply.id = best->id;
+            data->u.reply.get_hook_info_reply.proc = best->proc;
+            data->u.reply.get_hook_info_reply.unicode = best->unicode;
+            if (best->module_bytes && data->reply_data && capacity)
+            {
+                unsigned int n = best->module_bytes < capacity ? best->module_bytes : capacity;
+                memcpy(data->reply_data, best->module, n);
+                data->u.reply.reply_header.reply_size = n;
+            }
+        }
+        break;
+    }
+    case REQ_finish_hook_chain:
+        break;
+    }
+    RtlReleaseSRWLockExclusive(&hook_lock);
+    data->u.reply.reply_header.error = status;
+    return status;
+}
+
 NTSTATUS WINAPI RetroServerCall(struct __server_request_info *data)
 {
     union generic_request request;
@@ -653,6 +808,12 @@ NTSTATUS WINAPI RetroServerCall(struct __server_request_info *data)
         flags=request.set_user_object_info_request.obj_flags;
         if(request.set_user_object_info_request.flags & SET_USER_OBJECT_GET_FULL_NAME) return STATUS_NOT_SUPPORTED;
         break;
+    case REQ_set_hook:
+    case REQ_remove_hook:
+    case REQ_start_hook_chain:
+    case REQ_finish_hook_chain:
+    case REQ_get_hook_info:
+        return handle_hook_request(data, &request, name, length, capacity);
     default:
     {
         char message[]="Wine server request 0x00000000";

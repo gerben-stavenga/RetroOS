@@ -10,9 +10,9 @@ WINE_DLLS = [
     "imm32", "lz32", "msacm32", "msvcrt", "ole32",
     "oleaut32", "rpcrt4", "sechost", "shcore", "shell32", "shlwapi",
     "ucrtbase", "user32", "version", "mpr", "cryptbase", "msvfw32",
-    "wsock32", "dplayx", "iphlpapi", "dnsapi", "nsi",
+    "wsock32", "dplay", "dplayx", "iphlpapi", "dnsapi", "nsi",
     "avifil32",
-    "ddraw",
+    "dsound",
     "opengl32", "uxtheme",
 ]
 
@@ -35,6 +35,7 @@ WINE_FILES.update({
     "//lib/wine/ntdll:MMSYSTEM.DLL16": "RETROOS/WINDOWS/SYSTEM/MMSYSTEM.DLL16",
     "//lib/wine/ntdll:WINMM.DLL": "RETROOS/WINDOWS/SYSTEM32/WINMM.DLL",
     "//lib/wine/ntdll:WINED3D.DLL": "RETROOS/WINDOWS/SYSTEM32/WINED3D.DLL",
+    "//lib/wine/ntdll:DDRAW.DLL": "RETROOS/WINDOWS/SYSTEM32/DDRAW.DLL",
     "//lib/wine/ntdll:WS2_32.DLL": "RETROOS/WINDOWS/SYSTEM32/WS2_32.DLL",
     "//lib/wine/ntdll:KERNELBASE.DLL": "RETROOS/WINDOWS/SYSTEM32/KERNELBASE.DLL",
     "//lib/wine/ntdll:NTDLL.DLL": "RETROOS/WINDOWS/SYSTEM32/NTDLL.DLL",

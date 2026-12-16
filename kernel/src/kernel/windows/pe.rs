@@ -250,7 +250,7 @@ impl<'a> Image<'a> {
             let extent = section.virtual_size.max(section.raw_size);
             if rva >= section.rva && rva.checked_add(size as u32).is_some_and(|end| end <= section.rva.saturating_add(extent)) {
                 let within = rva - section.rva;
-                if within.checked_add(size as u32).is_none_or(|end| end > section.raw_size) { return Err(Error::Truncated); }
+                if section.raw_offset == 0 || within.checked_add(size as u32).is_none_or(|end| end > section.raw_size) { return Err(Error::Truncated); }
                 let at = section.raw_offset as usize + within as usize;
                 return self.data.get(at..at + size).map(|_| at).ok_or(Error::Truncated);
             }

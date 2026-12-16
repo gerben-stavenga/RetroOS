@@ -186,6 +186,7 @@ def main():
     parser.add_argument("--mmsystem", type=Path, required=True)
     parser.add_argument("--winmm", type=Path, required=True)
     parser.add_argument("--wined3d", type=Path, required=True)
+    parser.add_argument("--ddraw", type=Path, required=True)
     parser.add_argument("--winsock", type=Path, required=True)
     parser.add_argument("--kernel32", type=Path, required=True)
     parser.add_argument("--kernelbase", type=Path, required=True)
@@ -406,6 +407,18 @@ void WINAPI DOSVM_Int21Handler(CONTEXT *context) { RetroDosInterrupt(context); }
         makefile3d.write_text("DELAYIMPORTS = opengl32\n" + text)
         settings3d = source / "dlls/wined3d/wined3d_main.c"
         settings3d.write_text(settings3d.read_text().replace(".renderer = WINED3D_RENDERER_AUTO,", ".renderer = WINED3D_RENDERER_NO3D,"))
+        directx3d = source / "dlls/wined3d/directx.c"
+        directx3d.write_text(directx3d.read_text().replace(
+            "d3d_info->feature_level = WINED3D_FEATURE_LEVEL_5;",
+            "d3d_info->feature_level = WINED3D_FEATURE_LEVEL_5;\n    d3d_info->limits.texture_size = 4096;"))
+        texture3d = source / "dlls/wined3d/texture.c"
+        texture3d.write_text(texture3d.read_text().replace(
+            "|| texture->resource.pin_sysmem\n",
+            "|| texture->resource.pin_sysmem || texture->dc_info\n", 1))
+        ddraw_surface = source / "dlls/ddraw/surface.c"
+        ddraw_surface.write_text(ddraw_surface.read_text().replace(
+            'if ((ddraw->flags & DDRAW_NO3D) && (desc->ddsCaps.dwCaps & DDSCAPS_VIDEOMEMORY))\n    {\n        WARN("Video memory surfaces not supported without 3D support.\\n");\n        free(texture);\n        return DDERR_NODIRECTDRAWHW;\n    }',
+            'if ((ddraw->flags & DDRAW_NO3D) && (desc->ddsCaps.dwCaps & DDSCAPS_VIDEOMEMORY))\n    {\n        desc->ddsCaps.dwCaps = (desc->ddsCaps.dwCaps & ~DDSCAPS_VIDEOMEMORY) | DDSCAPS_SYSTEMMEMORY;\n    }'))
         selectors = source / "dlls/krnl386.exe16/selector.c"
         selectors.write_text(selectors.read_text().replace("void init_selectors(void)\n{",
             "static BOOL retroos_imported_selectors;\nvoid init_selectors(void)\n{\n"
@@ -455,7 +468,7 @@ void WINAPI DOSVM_Int21Handler(CONTEXT *context) { RetroDosInterrupt(context); }
                 makefile.write(f"\ni386_LDFLAGS += {work / 'retroos.lib'}\n")
             run(["make", "-j8", "dlls/ntdll/i386-windows/ntdll.dll", "dlls/kernelbase/i386-windows/kernelbase.dll", "dlls/kernel32/i386-windows/kernel32.dll",
                  "dlls/krnl386.exe16/i386-windows/krnl386.exe16", "dlls/win32u/i386-windows/win32u.dll",
-                 "dlls/mmsystem.dll16/i386-windows/mmsystem.dll16", "dlls/winmm/i386-windows/winmm.dll", "dlls/ws2_32/i386-windows/ws2_32.dll", "dlls/wined3d/i386-windows/wined3d.dll"], build, env, log)
+                 "dlls/mmsystem.dll16/i386-windows/mmsystem.dll16", "dlls/winmm/i386-windows/winmm.dll", "dlls/ws2_32/i386-windows/ws2_32.dll", "dlls/wined3d/i386-windows/wined3d.dll", "dlls/ddraw/i386-windows/ddraw.dll"], build, env, log)
         shutil.copyfile(build / "dlls/ntdll/i386-windows/ntdll.dll", output)
         shutil.copyfile(build / "dlls/krnl386.exe16/i386-windows/krnl386.exe16", kernel16)
         shutil.copyfile(build / "dlls/win32u/i386-windows/win32u.dll", args.graphics.resolve())
@@ -465,6 +478,7 @@ void WINAPI DOSVM_Int21Handler(CONTEXT *context) { RetroDosInterrupt(context); }
         shutil.copyfile(build / "dlls/winmm/i386-windows/winmm.dll", args.winmm.resolve())
         shutil.copyfile(build / "dlls/ws2_32/i386-windows/ws2_32.dll", args.winsock.resolve())
         shutil.copyfile(build / "dlls/wined3d/i386-windows/wined3d.dll", args.wined3d.resolve())
+        shutil.copyfile(build / "dlls/ddraw/i386-windows/ddraw.dll", args.ddraw.resolve())
         abi.write_text(json.dumps(contract, indent=2, sort_keys=True) + "\n")
 
 

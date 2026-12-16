@@ -210,10 +210,20 @@ struct Callback {
     module_result: Option<u32>,
 }
 
+static ACTIVE_WINDOWS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
 /// Windows API state plus optional protected-mode DOS services for NE programs.
 pub struct WindowsProcess<A: crate::Core> {
     state: WindowsState,
     dos: Option<alloc::boxed::Box<crate::kernel::dos::DosState<A>>>,
+}
+impl<A: crate::Core> Drop for WindowsProcess<A> {
+    fn drop(&mut self) {
+        if ACTIVE_WINDOWS.fetch_sub(1, core::sync::atomic::Ordering::AcqRel) == 1 {
+            registry::reset();
+            atoms::reset();
+        }
+    }
 }
 impl<A: crate::Core> WindowsProcess<A> {
     pub(crate) fn next_deadline(&self, now: u64) -> Option<u64> {
@@ -244,7 +254,10 @@ impl<A: crate::Core> WindowsProcess<A> {
     }
 }
 impl<A: crate::Core> From<WindowsState> for WindowsProcess<A> {
-    fn from(state: WindowsState) -> Self { Self { state, dos: None } }
+    fn from(state: WindowsState) -> Self {
+        ACTIVE_WINDOWS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        Self { state, dos: None }
+    }
 }
 impl<A: crate::Core> core::ops::Deref for WindowsProcess<A> {
     type Target = WindowsState;
@@ -635,6 +648,9 @@ fn build_module_image(module: &Module) -> Result<Vec<u8>, i32> {
     let headers = (image.header.size_headers as usize).min(module.data.len());
     buf[..headers].copy_from_slice(&module.data[..headers]);
     for section in image.sections().map_err(|_| 8)? {
+        if section.raw_offset == 0 {
+            continue;
+        }
         let len = if section.virtual_size != 0 {
             (section.raw_size as usize).min(section.virtual_size as usize)
         } else {
@@ -1035,7 +1051,21 @@ fn export_address(modules: &[Module], module: &[u8], name: &[u8]) -> Result<u32,
 
 pub(super) fn windows_path(state: &WindowsState, path: &[u8], create: bool) -> Result<Vec<u8>, u32> {
     let dos = full_windows_path(state, path);
-    crate::kernel::dos::windows_abs_to_vfs(&dos, create).ok_or(ERROR_FILE_NOT_FOUND)
+    if let Some(vfs) = crate::kernel::dos::windows_abs_to_vfs(&dos, create) {
+        return Ok(vfs);
+    }
+    if dos.len() >= 10
+        && dos[..10].eq_ignore_ascii_case(b"C:\\WINDOWS")
+        && (dos.len() == 10 || dos[10] == b'\\')
+    {
+        let mut alt = Vec::with_capacity(dos.len() + 8);
+        alt.extend_from_slice(b"C:\\RETROOS\\WINDOWS");
+        alt.extend_from_slice(&dos[10..]);
+        if let Some(vfs) = crate::kernel::dos::windows_abs_to_vfs(&alt, create) {
+            return Ok(vfs);
+        }
+    }
+    Err(ERROR_FILE_NOT_FOUND)
 }
 
 /// Resolve absolute, root-relative, drive-relative, and plain relative paths.
@@ -1375,6 +1405,7 @@ fn exec_pe_common<A: crate::Core>(
         d.dfs.init_from_vfs(&guest_windows_path(state.cwd_str()));
         crate::kernel::dos::publish_dfs_to_dll(&d.dll_rw, &d.dfs);
     }
+    ACTIVE_WINDOWS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     let mut process = WindowsProcess { state, dos };
     process.on_resume(machine);
     current.personality = thread::Personality::Windows(process);
@@ -1714,6 +1745,65 @@ pub fn handle_event<A: crate::Core>(
         && regs.code_seg() == arch_abi::USER_CS
         && !state.gates.iter().any(|g| g.return_ip == regs.ip32())
     {
+        if regs.rax as u32 == crate::kernel::os_syscall::SYS_SIGRETURN && process.dos.is_some() {
+            let mut saved = Regs::empty();
+            let bytes = bytemuck::bytes_of_mut(&mut saved);
+            bytes.copy_from_slice(&crate::kernel::memory::ipc(machine)[..bytes.len()]);
+            match regs.rbx as u32 {
+                2 => {
+                    let fault_cr2 = u64::from(regs.rcx as u32);
+                    *regs = saved;
+                    let gp_event = u64::from(dos_abi::USER_TRAP_GP_EVENT);
+                    let decoded = if (gp_event..0xFFFE_0000).contains(&saved.cr2) {
+                        let info = saved.err_code;
+                        regs.cr2 = 0;
+                        regs.int_num = 13;
+                        regs.err_code = 0;
+                        match (saved.cr2 - gp_event) as u32 {
+                            dos_abi::USER_TRAP_GP_HLT => crate::KernelEvent::Hlt,
+                            dos_abi::USER_TRAP_GP_SOFTINT => crate::KernelEvent::SoftInt(info as u8),
+                            dos_abi::USER_TRAP_GP_EXCEPTION => {
+                                let vec = saved.int_num as u8;
+                                regs.int_num = saved.int_num;
+                                regs.err_code = info;
+                                regs.cr2 = fault_cr2;
+                                crate::KernelEvent::Exception(vec)
+                            }
+                            _ => crate::KernelEvent::Fault,
+                        }
+                    } else if saved.cr2 >= 0xFFFE_0000 {
+                        crate::KernelEvent::Fault
+                    } else {
+                        crate::KernelEvent::Exception(14)
+                    };
+                    return handle_event(machine, bios, kt, process, regs, decoded);
+                }
+                8 => {
+                    let vector = regs.rcx as u8;
+                    *regs = saved;
+                    regs.int_num = u64::from(vector);
+                    return handle_event(machine, bios, kt, process, regs, crate::KernelEvent::Exception(vector));
+                }
+                6 => {
+                    let iopl = regs.frame.rflags & u64::from(arch_abi::eflags::IOPL_MASK);
+                    let vm = saved.frame.rflags & u64::from(arch_abi::eflags::VM_FLAG) != 0;
+                    if !vm {
+                        saved.frame.cs |= 3;
+                        saved.frame.ss |= 3;
+                    }
+                    saved.frame.rflags = (saved.frame.rflags & !u64::from(arch_abi::eflags::IOPL_MASK))
+                        | u64::from(arch_abi::eflags::IF_FLAG | 0x2)
+                        | iopl;
+                    *regs = saved;
+                    return thread::KernelAction::Done;
+                }
+                4 | 5 => {
+                    *regs = saved;
+                    return thread::KernelAction::Done;
+                }
+                _ => {}
+            }
+        }
         if regs.rax as u32 == crate::kernel::os_syscall::SYS_MODIFY_LDT
             && regs.rbx as u32 == 0
         {
@@ -1759,7 +1849,19 @@ pub fn handle_event<A: crate::Core>(
             };
             if let Some(action) = threads::call(machine,state,kt,regs,gate) { return action; }
             if gate.api == Api::Unsupported {
-                crate::compact_println!("Wine backend not implemented (arg={:#x})", arg(machine, regs, 0));
+                let ptr = arg(machine, regs, 0);
+                let mut msg = [0u8; 96];
+                let mut msg_len = 0usize;
+                if let Ok(page) = arch_abi::mapping::UserPage::new(u64::from(ptr & !4095))
+                    && let Ok(bytes) = machine.user_page(page)
+                {
+                    let off = (ptr & 4095) as usize;
+                    let slice = &bytes[off..(off + msg.len()).min(bytes.len())];
+                    msg_len = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+                    msg[..msg_len].copy_from_slice(&slice[..msg_len]);
+                }
+                let text = core::str::from_utf8(&msg[..msg_len]).unwrap_or("?");
+                crate::compact_println!("Wine backend not implemented: {} (arg={:#x})", text, ptr);
                 return thread::KernelAction::Exit(-38);
             }
             if gate.api == Api::ExitProcess {
@@ -1796,7 +1898,7 @@ pub fn handle_event<A: crate::Core>(
         }
         // Metal reports an unhandled #GP from its instruction monitor as
         // Fault. Wine must receive it too (e.g. restoring a freed selector).
-        crate::KernelEvent::Exception(13) | crate::KernelEvent::Fault
+        crate::KernelEvent::Exception(13 | 14) | crate::KernelEvent::Fault
             if exceptions::deliver(machine,state,regs,0xc0000005) => thread::KernelAction::Done,
         crate::KernelEvent::PageFault { .. } => {
             unreachable!("page faults are handled by the event loop")

@@ -96,10 +96,11 @@ pub(super) fn call<A: crate::Core>(
                     .rva
                     .checked_add(section.virtual_size.max(section.raw_size))
                     .is_none_or(|end| end > parsed.header.size_image)
-                    || section
-                        .raw_offset
-                        .checked_add(section.raw_size)
-                        .is_none_or(|end| end as usize > data.len())
+                    || (section.raw_offset != 0
+                        && section
+                            .raw_offset
+                            .checked_add(section.raw_size)
+                            .is_none_or(|end| end as usize > data.len()))
                 {
                     return 0xc000007b;
                 }
@@ -196,10 +197,18 @@ pub(super) fn call<A: crate::Core>(
         let hdr_len = image.header.size_headers as usize;
         img[..hdr_len].copy_from_slice(&section.data[..hdr_len]);
         for part in image.sections().unwrap() {
+            if part.raw_offset == 0 {
+                continue;
+            }
             let dst = part.rva as usize;
             let src = part.raw_offset as usize;
-            let len = part.raw_size as usize;
-            img[dst..dst + len].copy_from_slice(&section.data[src..src + len]);
+            let len = if part.virtual_size != 0 {
+                (part.raw_size as usize).min(part.virtual_size as usize)
+            } else {
+                part.raw_size as usize
+            };
+            let copy_len = len.min(section.data.len().saturating_sub(src));
+            img[dst..dst + copy_len].copy_from_slice(&section.data[src..src + copy_len]);
         }
         crate::kernel::memory::install_private_bytes(
             machine,
