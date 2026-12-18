@@ -1,6 +1,7 @@
 //! Ring-1 buffers, user memory and CPU access.
 
-use crate::glue::{X86, paging};
+use crate::hardware::X86 as _;
+use crate::glue::{Cpu, paging};
 use crate::hardware::Hardware;
 use crate::mapping;
 use crate::trap;
@@ -44,16 +45,11 @@ pub(crate) unsafe fn decode<'a, E: paging::NativeEntry>(
         match call.rax {
             REARRANGE_MAPPINGS => Request::Rearrange(&mut *ptr.cast()),
             EDIT_MAPPINGS => Request::Edit(&mut *ptr.cast()),
-            READ_MAPPINGS => {
-                let req: &mut mapping::Read<'_> = &mut *ptr.cast();
-                Request::Read { page: req.page, entries: req.entries, result: &mut req.result }
-            }
             REPLACE_MAPPINGS => {
                 let req: &mut mapping::Replace<'_> = &mut *ptr.cast();
                 Request::Replace { page: req.page, entries: req.entries, result: &mut req.result }
             }
             FILL_MAPPINGS => Request::Fill(&mut *ptr.cast()),
-            READ_MAPPING_RUN => Request::ReadRun(&mut *ptr.cast()),
             RESOLVE_USER_PAGE => Request::Resolve(&mut *ptr.cast()),
             SUPPLY_PAGES => Request::Supply(&mut *ptr.cast()),
             TRANSFER_MEM => Request::Transfer(&mut *ptr.cast()),
@@ -73,36 +69,69 @@ pub(crate) unsafe fn decode<'a, E: paging::NativeEntry>(
     }
 }
 
-// The EXECUTE stub keeps its exclusive guest frame resident until Ring 1
-// resumes. Never retain a Rust reference across the guest interval.
-fn guest_ptr(address: u64) -> *mut Regs {
-    let ptr = address as u32 as *mut Regs;
-    assert!((ptr as usize) >= paging::KERNEL_BASE, "EXECUTE regs outside kernel half");
-    ptr
+// entry.asm and linker-script symbols; only their addresses are used.
+mod symbols {
+    unsafe extern "C" {
+        pub static syscall_entry_64: u8;
+        pub static espfix_return: u8;
+        pub static _etext: u8;
+        pub static _erodata: u8;
+        pub static _end: u8;
+    }
 }
 
-const IOREGSEL: *mut u32 = 0xFFF0_2000 as *mut u32;
-const IOWIN: *mut u32 = 0xFFF0_2010 as *mut u32;
-
-impl<T: crate::paging::Entry> Hardware for X86<'_, T> {
-    type Fx = x86::FxState;
+impl<T: crate::paging::Entry> Hardware for Cpu<T> {
+    type Slot = T;
+    type Guard = paging::PagingGuard;
+    fn lock(&self) -> Self::Guard {
+        paging::PagingGuard::lock()
+    }
+    fn generation(&self) -> u32 {
+        paging::KERNEL_GENERATION.load(core::sync::atomic::Ordering::Acquire)
+    }
+    fn publish_generation(&mut self) {
+        paging::KERNEL_GENERATION.fetch_add(1, core::sync::atomic::Ordering::Release);
+    }
+    fn irq_controller(&self) -> IrqController {
+        irq_controller()
+    }
+    fn queue_irq(&mut self, bit: u8) {
+        PENDING_IRQS.fetch_or(1u32 << bit, core::sync::atomic::Ordering::Release);
+    }
+    fn machine(&self) -> &'static crate::core_state::Machine {
+        crate::glue::machine()
+    }
+    fn zero_page() -> usize {
+        &raw const crate::ZERO_PAGE as usize
+    }
+    fn heap_base() -> usize {
+        &raw const symbols::_end as usize
+    }
+    fn rodata() -> (usize, usize) {
+        (&raw const symbols::_etext as usize, &raw const symbols::_erodata as usize)
+    }
+    fn syscall_entry() -> u64 {
+        &raw const symbols::syscall_entry_64 as u64
+    }
+    fn espfix_return() -> u64 {
+        &raw const symbols::espfix_return as u64
+    }
+    fn root_window() -> usize {
+        paging::root_address()
+    }
+    fn pml4_window() -> usize {
+        paging::pml4_address()
+    }
+    fn temp_window() -> usize {
+        paging::temp_address()
+    }
+    fn ipc_alias() -> usize {
+        crate::ring1::ipc_alias_va()
+    }
     type FaultSample = crate::exec_profile::FaultSample;
-    fn load_guest(&self, address: u64, regs: &mut Regs) {
-        unsafe {
-            *regs = *guest_ptr(address);
-        }
-    }
-    fn save_guest(&mut self, address: u64, regs: &Regs) {
-        unsafe {
-            *guest_ptr(address) = *regs;
-        }
-    }
     fn regs_bytes(regs: &Regs) -> &[u8] {
         // The ABI frame contains only contiguous 64-bit words.
         unsafe { core::slice::from_raw_parts(core::ptr::from_ref(regs).cast(), core::mem::size_of::<Regs>()) }
-    }
-    fn espfix_slot(&self) -> [u32; 6] {
-        crate::entry::espfix_slot()
     }
     fn time(&mut self, stage: arch_abi::ExecutionProfileStage) {
         crate::exec_profile::time(stage)
@@ -112,12 +141,6 @@ impl<T: crate::paging::Entry> Hardware for X86<'_, T> {
     }
     fn halt_forever(&mut self) {
         x86::halt_forever()
-    }
-    fn switch_fx(&mut self, fx: &mut x86::FxState, cpu: &crate::paging::CpuPaging) {
-        let mut tmp = x86::FxState::zeroed();
-        tmp.save_for(cpu);
-        fx.restore_for(cpu);
-        *fx = tmp;
     }
     fn espfix_fault(&mut self, v: u8, regs: &Regs, slot: [u32; 6]) {
         lib::compact_println!(
@@ -132,7 +155,7 @@ impl<T: crate::paging::Entry> Hardware for X86<'_, T> {
         );
     }
     fn panic_with_regs(&self, cpu: &paging::CpuPaging, msg: &str, regs: &Regs) {
-        x86::cli();
+        x86::cpu().cli();
         let cr2 = x86::read_cr2_full_for(cpu);
         lib::compact_println!(
             "INT: {:#04x}  ERR: {:#010x}  CR2: {:#x}\nIP:  {:#010x}  CS: {:#06x}  FL: {:#010x}\nSP:  {:#010x}  SS: {:#06x}\nRAX: {:#018x}  RBX: {:#018x}\nRCX: {:#018x}  RDX: {:#018x}\nRSI: {:#018x}  RDI: {:#018x}\nRBP: {:#018x}  DS: {:#06x}  ES: {:#06x}  FS: {:#06x}  GS: {:#06x}",
@@ -168,67 +191,10 @@ impl<T: crate::paging::Entry> Hardware for X86<'_, T> {
         );
     }
     fn has_pending_irqs(&self) -> bool {
-        self.pending.load(core::sync::atomic::Ordering::Acquire) != 0
+        PENDING_IRQS.load(core::sync::atomic::Ordering::Acquire) != 0
     }
     fn wait_for_irq(&mut self) {
-        unsafe {
-            x86::sti_hlt_cli();
-        }
-    }
-    fn read_msr(&self, msr: u32) -> u64 {
-        x86::rdmsr(msr)
-    }
-    fn vme_enabled(&self) -> bool {
-        x86::read_cr4() & x86::cr4::VME != 0
-    }
-    fn read_dr6(&self) -> u32 {
-        unsafe { x86::read_dr6() }
-    }
-    fn write_dr6(&mut self, value: u32) {
-        unsafe {
-            x86::write_dr6(value);
-        }
+        self.sti_hlt_cli();
     }
 }
 
-impl<T: crate::paging::Entry> crate::hardware::InterruptHardware for X86<'_, T> {
-    fn read_cr2(&self, wide: bool) -> u64 {
-        x86::fault_address(wide)
-    }
-    fn write_msr(&mut self, msr: u32, value: u64) {
-        unsafe {
-            x86::wrmsr(msr, value);
-        }
-    }
-    fn irq_controller(&self) -> IrqController {
-        self.controller
-    }
-    fn queue_irq(&mut self, bit: u8) {
-        self.pending.fetch_or(1u32 << bit, core::sync::atomic::Ordering::Release);
-    }
-    fn inb(&mut self, port: u16) -> u8 {
-        x86::inb(port)
-    }
-    fn outb(&mut self, port: u16, value: u8) {
-        x86::outb(port, value);
-    }
-    fn read_ioapic(&mut self, reg: u32) -> u32 {
-        unsafe {
-            IOREGSEL.write_volatile(reg);
-            IOWIN.read_volatile()
-        }
-    }
-
-    fn write_ioapic(&mut self, reg: u32, value: u32) {
-        unsafe {
-            IOREGSEL.write_volatile(reg);
-            IOWIN.write_volatile(value);
-        }
-    }
-    fn lapic_eoi(&mut self) {
-        const LAPIC_MMIO_EOI: usize = 0xFFF0_00B0;
-        unsafe {
-            core::ptr::write_volatile(LAPIC_MMIO_EOI as *mut u32, 0);
-        }
-    }
-}

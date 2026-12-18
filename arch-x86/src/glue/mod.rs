@@ -2,6 +2,21 @@
 //! Entry borrows CPU-local state once. Nested interrupts only share the
 //! atomic IRQ bitmap. Hardware-visible tables and alias windows stay here.
 
+/// `core!(ctx => body)`: run `body` with `ctx` bound to this CPU's `Core`,
+/// viewed with its live entry format. The two views are different types, so
+/// the body is written out once per format.
+macro_rules! core {
+    ($ctx:ident => $body:expr) => {
+        if crate::glue::paging::live_is_pae() {
+            let $ctx = crate::glue::live_core::<crate::paging::Entry64>();
+            $body
+        } else {
+            let $ctx = crate::glue::live_core::<crate::paging::Entry32>();
+            $body
+        }
+    };
+}
+
 pub mod descriptors;
 pub(crate) mod entry;
 pub mod exec_profile;
@@ -12,31 +27,75 @@ pub mod traps;
 
 pub mod x86;
 
-pub(crate) struct X86<'a, T = crate::paging::Entry32> {
-    slot: core::marker::PhantomData<T>,
-    pending: &'a core::sync::atomic::AtomicU32,
-    controller: crate::trap::IrqController,
+/// The glue's one hardware type: zero-sized, so `Core<Cpu<T>>` has exactly
+/// `CoreState`'s layout. `T` picks the live page-table entry width.
+pub(crate) struct Cpu<T = crate::paging::Entry32>(core::marker::PhantomData<T>);
+
+impl<T> Cpu<T> {
+    #[inline]
+    pub(crate) const fn native() -> Self {
+        Self(core::marker::PhantomData)
+    }
 }
 
+/// Everything this CPU owns. Its GDT, TSSs, ESPFIX slot and SYSCALL pair
+/// are fields, so their addresses are this CPU's own.
 #[thread_local]
 static CORE: core::cell::UnsafeCell<crate::core_state::CoreState> =
     core::cell::UnsafeCell::new(crate::core_state::CoreState::new());
 
-/// Entry owns the whole state until return. Standalone boot and Ring-1
-/// accesses must finish before a trap, including a synchronous INT3.
+const _: () = {
+    use crate::core_state::{Core, CoreState};
+    assert!(core::mem::size_of::<Core<Cpu>>() == core::mem::size_of::<CoreState>());
+    assert!(core::mem::offset_of!(Core<Cpu>, state) == 0);
+};
+
+/// This CPU's state, viewed with the glue injected as `hw`.
+///
+/// # Safety
+/// One live borrow at a time: the outer entry until it returns, or a boot /
+/// Ring-1 path that finishes before any trap (including a synchronous INT3).
+/// Nested Ring-0 interrupts never take it.
+#[inline]
+pub(crate) unsafe fn core<T>() -> &'static mut crate::core_state::Core<Cpu<T>> {
+    unsafe { &mut *CORE.get().cast() }
+}
+
+/// This CPU's `Core`, viewed with entry format `E`. Callers pick `E` from the
+/// live paging mode (see `core!`) and hold one view at a time, as with the
+/// scoped `with_current_mut` borrows this replaces.
+pub(crate) fn live_core<E>() -> &'static mut crate::core_state::Core<Cpu<E>> {
+    unsafe { core::<E>() }
+}
+
+/// Raw access for the glue paths that only need `CoreState`.
 #[inline]
 pub(crate) fn core_ptr() -> *mut crate::core_state::CoreState {
     CORE.get()
 }
 
+/// Written by the BSP during boot, before any AP starts; read-only after.
+static MACHINE: core::cell::SyncUnsafeCell<crate::core_state::Machine> =
+    core::cell::SyncUnsafeCell::new(crate::core_state::Machine::empty());
+
+/// # Safety
+/// BSP only, during boot, before any AP starts and before any `machine()` read.
+pub(crate) unsafe fn machine_mut() -> &'static mut crate::core_state::Machine {
+    unsafe { &mut *MACHINE.get() }
+}
+
+#[inline]
+pub(crate) fn machine() -> &'static crate::core_state::Machine {
+    unsafe { &*MACHINE.get() }
+}
+
 use crate::MAX_CORES;
 #[thread_local]
-static CORE_ID: core::cell::UnsafeCell<u32> = core::cell::UnsafeCell::new(0);
-
+static CORE_ID: core::cell::Cell<u32> = core::cell::Cell::new(0);
 /// Dense, caller-assigned identity. The ELF boot CPU is always zero.
 #[inline]
 pub fn current_core_id() -> u32 {
-    unsafe { *CORE_ID.get() }
+    CORE_ID.get()
 }
 
 /// Set the current CPU's dense core id during early bring-up.
@@ -46,9 +105,7 @@ pub fn current_core_id() -> u32 {
 #[inline]
 pub unsafe fn set_core_id(core_id: u32) {
     assert!((core_id as usize) < MAX_CORES);
-    unsafe {
-        *CORE_ID.get() = core_id;
-    }
+    CORE_ID.set(core_id);
 }
 
 #[thread_local]
@@ -56,13 +113,4 @@ pub(crate) static SCRATCH: core::cell::UnsafeCell<paging::RawPage> =
     core::cell::UnsafeCell::new(paging::RawPage([0; paging::PAGE_SIZE]));
 
 mod platform;
-pub(crate) type Native = X86<'static>;
-
-static NATIVE_PENDING: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-
-impl<T> X86<'static, T> {
-    #[inline]
-    pub(crate) fn native() -> Self {
-        Self { slot: core::marker::PhantomData, pending: &NATIVE_PENDING, controller: crate::trap::IrqController::Pic }
-    }
-}
+pub(crate) type Native = Cpu;

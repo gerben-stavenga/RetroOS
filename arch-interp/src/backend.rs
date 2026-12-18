@@ -24,9 +24,7 @@ impl X86 for Interp {
 
     type Fx = crate::machine::FxState;
 
-    fn fx_state_bytes(fx: &Self::Fx) -> Option<&[u8; 512]> { Some(&fx.0) }
 
-    fn fx_state_bytes_mut(fx: &mut Self::Fx) -> Option<&mut [u8; 512]> { Some(&mut fx.0) }
 
     fn inb(&mut self, port: u16) -> u8 { crate::machine::inb(port) }
 
@@ -70,9 +68,7 @@ impl X86 for Interp {
 
     fn clean_fx_template(&self) -> Self::Fx { crate::machine::clean_fx_template() }
 
-    fn fpu_st0(&self) -> [u8; 10] { crate::engine::fpu_st0() }
 
-    fn fpu_pop(&mut self) { crate::engine::fpu_pop() }
 
     fn seg_base(sel: u16) -> u32 { crate::desc::seg_base(sel) }
 
@@ -179,20 +175,6 @@ impl Memory for Interp {
             Ok(dst as *mut [u8; arch_abi::PAGE_SIZE])
         });
         (res.map(|ptr| unsafe { &mut *ptr }), unused)
-    }
-}
-
-#[cfg(all(feature = "tcg", test))]
-impl arch_abi::mapping::InspectMappings for Interp {
-    fn read_mappings(&mut self, start: arch_abi::UserPage, entries: &mut [arch_abi::page_entry::PageEntry]) -> Result<(), arch_abi::MappingFailure> {
-        crate::paging::mapping_batch(start, entries.len(), |page, index| {
-            entries[index] = crate::paging::read_mapping(page)?;
-            Ok(())
-        })
-    }
-
-    fn read_mapping_run(&mut self, start: arch_abi::UserPage, maximum: usize) -> Result<(arch_abi::page_entry::PageEntry, usize), arch_abi::MappingError> {
-        crate::paging::read_mapping_run(start, maximum)
     }
 }
 

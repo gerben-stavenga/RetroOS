@@ -1,12 +1,13 @@
 //! Monotonic clock (TSC / HPET / PIT2) and per-core execution alarm timers
 //! (LAPIC TSC-deadline / LAPIC one-shot / PIT0).
 
+use crate::x86::X86 as _;
 use core::sync::atomic::Ordering;
 use crate::irq::{
     LAPIC_INIT_COUNT, MASTER_DATA, lapic_timer_active, lapic_write, msr_write,
     unmask_irq,
 };
-use crate::x86::{inb, outb};
+use crate::{inb, outb};
 
 pub(crate) const PIT_INPUT_HZ: u64 = 1_193_182;
 pub(crate) const PIT_CHANNEL2: u16 = 0x42;
@@ -102,7 +103,7 @@ pub fn now(init: bool) -> u64 {
     if init {
         unsafe {
             match clock.source {
-                ClockSource::Tsc => (*CLOCK.get()).epoch = crate::x86::rdtsc(),
+                ClockSource::Tsc => (*CLOCK.get()).epoch = crate::x86::cpu().rdtsc(),
                 ClockSource::Hpet if clock.hpet_mask == u64::MAX =>
                     (*CLOCK.get()).epoch = hpet_counter(clock.hpet_mask),
                 ClockSource::Hpet => {
@@ -120,12 +121,12 @@ pub fn now(init: bool) -> u64 {
     }
 
     let ticks = match clock.source {
-        ClockSource::Tsc => crate::x86::rdtsc().wrapping_sub(clock.epoch),
+        ClockSource::Tsc => crate::x86::cpu().rdtsc().wrapping_sub(clock.epoch),
         ClockSource::Hpet if clock.hpet_mask == u64::MAX =>
             hpet_counter(clock.hpet_mask).wrapping_sub(clock.epoch),
         ClockSource::Hpet => {
-            let restore_if = crate::x86::interrupts_enabled();
-            crate::x86::cli();
+            let restore_if = crate::x86::cpu().interrupts_enabled();
+            crate::x86::cpu().cli();
             while CLOCK_LOCK.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
                 core::hint::spin_loop();
             }
@@ -137,12 +138,12 @@ pub fn now(init: bool) -> u64 {
                 *HPET_CYCLES.get()
             };
             CLOCK_LOCK.store(false, Ordering::Release);
-            if restore_if { crate::x86::sti(); }
+            if restore_if { crate::x86::cpu().sti(); }
             total
         },
         ClockSource::Pit2 => {
-            let restore_if = crate::x86::interrupts_enabled();
-            crate::x86::cli();
+            let restore_if = crate::x86::cpu().interrupts_enabled();
+            crate::x86::cpu().cli();
             while CLOCK_LOCK.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
                 core::hint::spin_loop();
             }
@@ -154,7 +155,7 @@ pub fn now(init: bool) -> u64 {
                 *PIT2_CYCLES.get()
             };
             CLOCK_LOCK.store(false, Ordering::Release);
-            if restore_if { crate::x86::sti(); }
+            if restore_if { crate::x86::cpu().sti(); }
             total
         }
         ClockSource::Uninitialized => 0,
@@ -212,7 +213,7 @@ pub(crate) fn arm_alarm(deadline: u64) {
             let clock = clock();
             let offset = ((u128::from(deadline) << 32).div_ceil(u128::from(clock.ns_mult)))
                 .min(u128::from(u64::MAX)) as u64;
-            let cycles = clock.epoch.saturating_add(offset).max(crate::x86::rdtsc().saturating_add(1));
+            let cycles = clock.epoch.saturating_add(offset).max(crate::x86::cpu().rdtsc().saturating_add(1));
             msr_write(IA32_TSC_DEADLINE, cycles);
         } else {
             let count = (u128::from(deadline.saturating_sub(current)) * u128::from(lapic_hz))

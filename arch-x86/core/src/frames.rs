@@ -2,7 +2,8 @@
 //! Client stubs live in `arch_x86::calls`.
 #![forbid(unsafe_code)]
 
-use crate::hardware::PageHardware;
+use crate::core_state::Core;
+use crate::hardware::Hardware;
 use crate::live_paging as paging;
 
 #[repr(C)]
@@ -15,9 +16,8 @@ pub struct Request {
     pub result: u64,
 }
 
-fn copy_physical<H: PageHardware<Slot = E>, E: paging::Entry>(
-    hw: &mut H,
-    cpu: &paging::CpuPaging,
+fn copy_physical<H: Hardware<Slot = E>, E: paging::Entry>(
+    ctx: &mut Core<H>,
     physical: u64,
     buffer_start: usize,
     len: usize,
@@ -29,14 +29,14 @@ fn copy_physical<H: PageHardware<Slot = E>, E: paging::Entry>(
     let Some(buffer_end) = buffer_start.checked_add(len) else {
         return false;
     };
-    if !paging::valid_buffer(hw, buffer_start, buffer_end) {
+    if !paging::valid_buffer::<H>(buffer_start, buffer_end) {
         return false;
     }
     let Some(phys_end) = physical.checked_add(len as u64) else {
         return false;
     };
     let end_page = phys_end.div_ceil(paging::PAGE_SIZE as u64);
-    if (!cpu.is_pae() && end_page > (1 << 20)) || end_page > (1 << 40) {
+    if (!ctx.state.paging.is_pae() && end_page > (1 << 20)) || end_page > (1 << 40) {
         return false;
     }
     let mut physical = physical;
@@ -45,7 +45,7 @@ fn copy_physical<H: PageHardware<Slot = E>, E: paging::Entry>(
         let page = physical / paging::PAGE_SIZE as u64;
         let offset = (physical % paging::PAGE_SIZE as u64) as usize;
         let amount = (len - copied).min(paging::PAGE_SIZE - offset);
-        if !paging::transfer(hw, page, offset, buffer_start + copied, amount, write) {
+        if !paging::transfer(&mut ctx.hw, page, offset, buffer_start + copied, amount, write) {
             return false;
         }
         copied += amount;
@@ -54,29 +54,22 @@ fn copy_physical<H: PageHardware<Slot = E>, E: paging::Entry>(
     true
 }
 
-pub fn handle<H: PageHardware<Slot = E>, E: paging::Entry>(
-    hw: &mut H,
-    state: &mut crate::core_state::CoreState,
+pub fn handle<H: Hardware<Slot = E>, E: paging::Entry>(
+    ctx: &mut Core<H>,
     request: &mut Request,
 ) {
     request.result = match request.operation {
         4 => {
-            let heap = hw.heap_base()..hw.heap_end();
-            let rodata = hw.rodata();
+            let heap = H::heap_base()..ctx.hw.machine().heap_end;
+            let (rodata_start, rodata_end) = H::rodata();
+            let rodata = rodata_start..rodata_end;
             let in_heap = request.address >= heap.start && request.address < heap.end;
             let in_rodata = request.address >= rodata.start && request.address < rodata.end;
             assert!(request.address & 4095 == 0 && (in_heap || in_rodata));
-            paging::physical_page_in(hw, request.address)
+            paging::physical_page_in(&mut ctx.hw, request.address)
         }
-        5 => paging::map_heap_page(hw, state, request.address, request.frame, request.table) as u64,
-        6 | 7 => copy_physical(
-            hw,
-            &state.paging,
-            request.frame,
-            request.address,
-            request.flags as usize,
-            request.operation == 7,
-        ) as u64,
+        5 => paging::map_heap_page(ctx, request.address, request.frame, request.table) as u64,
+        6 | 7 => copy_physical(ctx, request.frame, request.address, request.flags as usize, request.operation == 7) as u64,
         _ => 0,
     };
 }

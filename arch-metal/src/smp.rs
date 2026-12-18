@@ -7,6 +7,7 @@
 //! roots. Caller-owned stacks/TLS need resident virtual mappings. TLS contains
 //! CR3 targets and must be physically below 4 GiB; stacks have no such limit.
 
+use crate::x86::X86 as _;
 use crate::{descriptors, paging, x86};
 use core::alloc::Layout;
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -57,7 +58,7 @@ pub fn tls_layout() -> Layout {
 pub unsafe fn init_core(core_id: u32) {
     assert!((core_id as usize) < MAX_CORES);
     if core_id == 0 {
-        unsafe { arch_x86::init_bsp(crate::KERNEL_PHYS, crate::boot_pool()); }
+        unsafe { arch_x86::init_bsp(crate::boot_pool()); }
         return;
     }
     unsafe { arch_x86::set_core_id(core_id); }
@@ -162,7 +163,7 @@ pub unsafe fn start_core(
     if start.core_id == 0
         || start.core_id as usize >= MAX_CORES
         || current_core_id() != 0
-        || x86::interrupts_enabled()
+        || x86::cpu().interrupts_enabled()
         || start.ready.load(Ordering::Acquire) != 0
     {
         return Err(StartError::InvalidCore);
@@ -191,7 +192,7 @@ pub unsafe fn start_core(
     {
         return Err(StartError::InvalidMemory);
     }
-    let base = x86::rdmsr(0x1b);
+    let base = x86::cpu().rdmsr(0x1b);
     if base & (1 << 11) == 0 || base & (1 << 8) == 0 {
         return Err(StartError::NoApic);
     }
@@ -212,7 +213,7 @@ pub unsafe fn start_core(
         );
         let tp = start.tls.add((&raw const TLS_SIZE) as usize);
         tp.cast::<u32>().write(tp as u32);
-        let offset = (START.get() as usize).wrapping_sub(x86::thread_pointer() as usize);
+        let offset = (START.get() as usize).wrapping_sub(x86::cpu().thread_pointer() as usize);
         let memory = arch_abi::backend::PageBootstrap::new(
             start.memory.ownership, start.memory.take_pages(),
         );
@@ -233,7 +234,7 @@ pub unsafe fn start_core(
             .write_unaligned(page_phys + 0x820);
         page.add(0x808).cast::<u32>().write(start.stack_top);
         page.add(0x80c).cast::<u32>().write(start.core_id);
-        page.add(0x810).cast::<u32>().write(x86::read_cr3());
+        page.add(0x810).cast::<u32>().write(x86::cpu().read_cr3());
         page.add(0x814).cast::<u32>().write(x86::read_cr4());
         page.add(0x818).cast::<u32>().write(if paging::cpu().nx_enabled() { x86::efer::NXE as u32 } else { 0 });
         let segment = |base: u32, code: bool, ring: u64| -> u64 {
@@ -257,9 +258,7 @@ pub unsafe fn start_core(
     core::sync::atomic::fence(Ordering::SeqCst);
     let send = |command: u32| -> Result<(), StartError> {
         if x2 {
-            unsafe {
-                x86::wrmsr(0x830, ((apic_id as u64) << 32) | command as u64);
-            }
+            x86::cpu().wrmsr(0x830, ((apic_id as u64) << 32) | command as u64);
         } else {
             let wait = || -> Result<(), StartError> {
                 for _ in 0..1000 {

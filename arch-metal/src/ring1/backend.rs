@@ -6,6 +6,7 @@
 //! CPU execution state lives in arch-owned Rust TLS. The handle addresses the
 //! current CPU; it does not own or synchronize the remaining shared devices.
 
+use crate::x86::X86 as _;
 use crate::calls::{self, invoke};
 use crate::mapping::{Edit, Replace, Fill};
 use arch_abi::{MappingFailure, UserPage};
@@ -49,21 +50,19 @@ impl X86 for Metal {
 
     type Fx = FxState;
 
-    fn fx_state_bytes(fx: &Self::Fx) -> Option<&[u8; 512]> { Some(&fx.0) }
 
-    fn fx_state_bytes_mut(fx: &mut Self::Fx) -> Option<&mut [u8; 512]> { Some(&mut fx.0) }
 
-    fn inb(&mut self, port: u16) -> u8 { crate::x86::inb(port) }
+    fn inb(&mut self, port: u16) -> u8 { crate::x86::cpu().inb(port) }
 
-    fn inw(&mut self, port: u16) -> u16 { crate::x86::inw(port) }
+    fn inw(&mut self, port: u16) -> u16 { crate::x86::cpu().inw(port) }
 
-    fn inl(&mut self, port: u16) -> u32 { crate::x86::inl(port) }
+    fn inl(&mut self, port: u16) -> u32 { crate::x86::cpu().inl(port) }
 
-    fn outb(&mut self, port: u16, val: u8) { crate::x86::outb(port, val) }
+    fn outb(&mut self, port: u16, val: u8) { crate::x86::cpu().outb(port, val) }
 
-    fn outw(&mut self, port: u16, val: u16) { crate::x86::outw(port, val) }
+    fn outw(&mut self, port: u16, val: u16) { crate::x86::cpu().outw(port, val) }
 
-    fn outl(&mut self, port: u16, val: u32) { crate::x86::outl(port, val) }
+    fn outl(&mut self, port: u16, val: u32) { crate::x86::cpu().outl(port, val) }
 
     fn user_64_supported(&self) -> bool {
         // Long mode is toggled per-thread on demand (traps::toggle_mode_if_needed),
@@ -83,9 +82,7 @@ impl X86 for Metal {
 
     fn clean_fx_template(&self) -> FxState { crate::x86::clean_fx_template() }
 
-    fn fpu_st0(&self) -> [u8; 10] { crate::x86::fpu_st0() }
 
-    fn fpu_pop(&mut self) { crate::x86::fpu_pop() }
 
     fn seg_base(sel: u16) -> u32 { crate::descriptors::seg_base(sel) }
 
@@ -123,7 +120,7 @@ impl Memory for Metal {
 
     fn replace_mappings(&mut self, page: UserPage, entries: &[arch_abi::mapping::Install<'_>], pages: arch_abi::page_supply::PageInput) -> (Result<(), MappingFailure>, arch_abi::page_supply::PageInput) {
         crate::memory::with_input(pages, || {
-            let mut arguments = Replace { page, entries: arch_abi::mapping::Install::entries(entries), result: Ok(()) };
+            let mut arguments = Replace { page, entries, result: Ok(()) };
             unsafe { invoke(crate::arch_call::REPLACE_MAPPINGS, &mut arguments); }
             arguments.result
         })

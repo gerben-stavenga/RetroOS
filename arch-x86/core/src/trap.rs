@@ -544,35 +544,3 @@ pub fn entry_path(raw: u64, cs: u64, vm86: bool, wide: bool) -> EntryPath {
         _ => EntryPath::Dispatch(from),
     }
 }
-
-#[cfg(test)]
-#[test]
-fn nested_irqs_never_take_the_cross_privilege_path() {
-    use EntryPath::*;
-    for wide in [false, true] {
-        assert!(entry_path(u64::MAX, 8, false, wide) == Resume);
-        assert!(entry_path(SPURIOUS_IRQ, 0x23, false, wide) == Fixup);
-        assert!(entry_path(HW_IRQ_FIRST, 8, false, wide)
-            == Nested { vector: HW_IRQ_FIRST, dump_stack: false });
-        assert!(entry_path(VEC_PF, 8, false, wide) == Nested { vector: VEC_PF, dump_stack: false });
-        assert!(entry_path(VEC_BREAKPOINT, 0x51, false, wide) == Dispatch(Privilege::Kernel));
-    }
-    assert!(entry_path(VEC_GP, 0, true, false) == Dispatch(Privilege::Guest));
-    assert!(entry_path(SYSCALL, 0x33, false, true) == Dispatch(Privilege::Guest));
-}
-
-#[cfg(test)]
-#[test]
-fn vm86_segment_can_equal_the_long_mode_selector() {
-    let mut regs = Regs::empty();
-    regs.init_user_process(0, 0);
-    assert!(try_toggle_vm86(&mut regs, 0x330));
-    assert_eq!(regs.frame.cs, u64::from(arch_abi::USER_CS64));
-    assert_eq!(regs.mode(), UserMode::VM86);
-    assert!(regs.is_vm86());
-
-    apply_reflect_exception64(&mut regs, 0x4000, 0x8000, 14);
-    assert_eq!(regs.frame.rflags & u64::from(eflags::VM_FLAG), 0);
-    assert_eq!(regs.mode(), UserMode::Mode64);
-    assert!(!regs.is_vm86());
-}

@@ -10,6 +10,7 @@
 mod boot;
 pub mod exec_profile;
 #[allow(unsafe_code)]
+#[macro_use]
 mod glue;
 pub mod memory;
 pub mod ring1;
@@ -20,7 +21,6 @@ use arch_x86_core::{
 };
 
 pub use boot::{boot_mem, init_bsp};
-pub(crate) use glue::entry;
 pub use glue::{descriptors as glue_descriptors, paging as glue_paging, traps, x86};
 pub use high_paging::Request as HighPagingRequest;
 pub use ring1::calls;
@@ -28,9 +28,10 @@ pub use traps::arch_call;
 
 /// Capacity of the fixed per-core arch storage.
 pub const MAX_CORES: usize = 64;
+pub use x86_defs::KERNEL_PHYS;
 
 pub(crate) use glue::SCRATCH;
 pub use glue::{current_core_id, set_core_id};
 
-/// Zero page frame the paging bring-up uses.
+/// The shared zero page.
 pub static ZERO_PAGE: glue::paging::RawPage = glue::paging::RawPage([0; glue::paging::PAGE_SIZE]);

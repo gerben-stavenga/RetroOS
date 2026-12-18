@@ -12,6 +12,9 @@ pub use arch_abi::{FB_WINDOW_BASE, FB_WINDOW_END, LOW_MEM_BASE, PAGE_SIZE, RawPa
 // =============================================================================
 
 pub const PAGE_TABLE_BASE: usize = 0xC000_0000;
+/// Physical load address of every kernel image, metal and KVM alike
+/// (`kernel.ld`, entry.asm).
+pub const KERNEL_PHYS: usize = 0x0010_0000;
 pub const KERNEL_BASE: usize = 0xC0B0_0000;
 pub const HEAP_END: usize = arch_abi::DEVICE_WINDOW_BASE;
 pub const BOOT_IDENTITY_END: usize = 4 * 1024 * 1024;
@@ -69,6 +72,23 @@ pub const ESPFIX_SS: u16 = (GDT_ESPFIX_SS as u16 * 8) | 1;
 pub const KERNEL_TLS_SEL: u16 = (GDT_KERNEL_TLS as u16 * 8) | 1;
 /// LDT selector (GDT index 12 * 8 = 0x60).
 pub const LDT_SEL: u16 = 0x60;
+
+/// FPU/SSE save area: 512 bytes, 16-byte aligned for FXSAVE (FSAVE uses 108).
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+pub struct FxState(pub [u8; 512]);
+
+impl FxState {
+    pub const fn zeroed() -> Self {
+        Self([0; 512])
+    }
+}
+
+impl Default for FxState {
+    fn default() -> Self {
+        Self::zeroed()
+    }
+}
 
 /// Unified Task State Segment with interrupt redirection bitmap and IOPB.
 #[repr(C, packed)]

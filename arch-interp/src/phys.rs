@@ -130,6 +130,27 @@ pub fn boot_paging_frames() -> core::ops::Range<u64> {
     first..first + crate::paging::PAGING_PAGES as u64
 }
 
+/// The frame reference counts for `frame_layout()`, owned by the hosted
+/// backend just as arch-metal's boot owns them on metal.
+pub fn frame_ownership() -> arch_abi::page_supply::FrameOwnership {
+    use arch_abi::page_supply::FrameOwnership;
+    static OWNERSHIP: std::sync::OnceLock<FrameOwnership> = std::sync::OnceLock::new();
+    *OWNERSHIP.get_or_init(|| {
+        let layout = frame_layout();
+        FrameOwnership::from_slices(layout.regions(), counter_storage(layout.frame_count()), u64::MAX)
+    })
+}
+
+/// Zeroed, page-aligned counters for `frames` frames, living for the process.
+/// Page alignment lets the KVM engine map the same storage into the VM.
+pub(crate) fn counter_storage(frames: usize) -> &'static [arch_abi::backend::AtomicRefCount] {
+    let layout = arch_abi::page_supply::FrameOwnership::storage_layout(frames);
+    let storage = unsafe { std::alloc::alloc_zeroed(layout) };
+    assert!(!storage.is_null());
+    // Zeroed bytes are valid zero counters, and the allocation is never freed.
+    unsafe { core::slice::from_raw_parts(storage.cast(), frames) }
+}
+
 /// Physical frame layout supplied by the hosted backend at boot.
 pub fn frame_layout() -> &'static arch_abi::page_supply::FrameLayout {
     use arch_abi::page_supply::{FrameLayout, MemoryRegion};
@@ -216,22 +237,22 @@ impl arch_abi::backend::SupplyMemOps for TcgSupplyOps {
 #[cfg(feature = "tcg")]
 pub(crate) fn supply_pages(mut pages: PageInput) -> (usize, PageInput) {
     let state = unsafe { &mut *supply() };
-    let needed = arch_abi::backend::page_supply_core::supply_pages_core(&mut state.core, &mut pages.0, &mut TcgSupplyOps);
+    let needed = state.supply(&mut pages, &mut TcgSupplyOps);
     (needed, pages)
 }
 #[cfg(feature = "tcg")]
 pub(crate) fn can_fault() -> bool { unsafe { (*supply()).core.can_fault() } }
 #[cfg(feature = "tcg")]
 pub(crate) fn take_input() -> Option<u64> {
-    INPUT.with(|p| p.borrow_mut().take()).map(|page| zero(page.into_number()))
+    INPUT.with(|p| p.borrow_mut().take()).map(|page| zero(arch_abi::backend::page_number(page)))
 }
 #[cfg(feature = "tcg")]
 pub(crate) fn take_fault() -> Option<u64> {
     unsafe {
         let state = &mut *supply();
-        let page = state.take()?;
+        let page = state.core.reserve.pop()?;
         state.core.fault_pages_used += 1;
-        Some(zero(page.into_number()))
+        Some(zero(page))
     }
 }
 #[cfg(feature = "tcg")]
@@ -259,7 +280,7 @@ pub(crate) fn release(page: u64) {
 #[cfg(test)]
 pub(crate) fn refill_test_reserve() {
     let (needed, mut returned) = supply_pages(PageInput::new());
-    while let Some(page) = returned.take() { test_memory::free_phys_page(page.into_number()); }
+    while let Some(page) = returned.take() { test_memory::free_phys_page(arch_abi::backend::page_number(page)); }
     let mut pages = PageInput::new();
     for _ in 0..needed { pages.push(test_memory::alloc_owned_page()); }
     assert_eq!(supply_pages(pages).1.len(), 0);

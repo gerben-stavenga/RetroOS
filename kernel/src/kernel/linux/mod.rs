@@ -2001,7 +2001,7 @@ fn handle_linux_rt_int3<A: crate::Core>(
                 }
                 1 => {
                     if is64 && args.a0 >= high_memory::START {
-                        high_memory::change(machine, &args, 1)
+                        high_memory::change(machine, linux, &args, 1)
                     } else {
                         sys_mprotect(machine, linux, &args)
                     }

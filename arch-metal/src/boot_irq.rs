@@ -13,7 +13,8 @@ use crate::irq::{
     LVT_MASKED, MASTER_CMD, MASTER_DATA, NS_SHIFT, PIT_CHANNEL2, PIT_COMMAND, PIT_INPUT_HZ,
     SLAVE_CMD, SLAVE_DATA,
 };
-use crate::x86::{inb, outb};
+use crate::x86::X86 as _;
+use crate::{inb, outb};
 use core::sync::atomic::Ordering;
 
 // A failed/disabled timer must not hang boot while we wait for its counter.
@@ -24,15 +25,15 @@ const TIMER_POLL_LIMIT: u32 = 1_000_000;
 /// Snapshot the master PIC without leaving its OCW3 selector in IRR mode.
 /// The short IF mask keeps the ISR/IRR/IMR readings in one interrupt epoch.
 fn master_pic_state() -> (u8, u8, u8) {
-    let restore_if = crate::x86::interrupts_enabled();
-    crate::x86::cli();
+    let restore_if = crate::x86::cpu().interrupts_enabled();
+    crate::x86::cpu().cli();
     outb(MASTER_CMD, 0x0B);
     let isr = inb(MASTER_CMD);
     outb(MASTER_CMD, 0x0A);
     let irr = inb(MASTER_CMD);
     outb(MASTER_CMD, 0x0B);
     let imr = inb(MASTER_DATA);
-    if restore_if { crate::x86::sti(); }
+    if restore_if { crate::x86::cpu().sti(); }
     (irr, isr, imr)
 }
 
@@ -152,9 +153,9 @@ fn calibrate_tsc(hpet: Option<(u64, u64)>) -> Option<u64> {
     if let Some((hpet_hz, mask)) = hpet {
         let window = (hpet_hz / 100).max(1);
         let h0 = irq::hpet_counter(mask);
-        let t0 = crate::x86::rdtsc();
+        let t0 = crate::x86::cpu().rdtsc();
         let h1 = wait_hpet_delta(h0, window, mask)?;
-        let t1 = crate::x86::rdtsc();
+        let t1 = crate::x86::cpu().rdtsc();
         let elapsed = h1.wrapping_sub(h0) & mask;
         return (elapsed != 0).then(||
             (u128::from(t1.wrapping_sub(t0)) * u128::from(hpet_hz)
@@ -166,9 +167,9 @@ fn calibrate_tsc(hpet: Option<(u64, u64)>) -> Option<u64> {
     // unambiguous even when the initial count is near zero.
     let window = (PIT_INPUT_HZ / 100) as u16;
     let p0 = irq::pit2_count();
-    let t0 = crate::x86::rdtsc();
+    let t0 = crate::x86::cpu().rdtsc();
     let p1 = wait_pit2_delta(p0, window)?;
-    let t1 = crate::x86::rdtsc();
+    let t1 = crate::x86::cpu().rdtsc();
     let elapsed = u64::from(p0.wrapping_sub(p1));
     (elapsed != 0).then(||
         (u128::from(t1.wrapping_sub(t0)) * u128::from(PIT_INPUT_HZ)
@@ -294,10 +295,8 @@ fn init_lapic_alarm(tsc_deadline: bool) {
     if tsc_deadline {
         irq::lapic_write(LAPIC_LVT_TIMER, LAPIC_TIMER_VECTOR | (2 << 17));
         // Order the xAPIC mode write before accessing the deadline MSR.
-        unsafe {
-            crate::x86::mfence();
-            crate::x86::wrmsr(IA32_TSC_DEADLINE, 0);
-        }
+        crate::x86::cpu().mfence();
+        crate::x86::cpu().wrmsr(IA32_TSC_DEADLINE, 0);
     } else {
         irq::lapic_write(LAPIC_LVT_TIMER, LAPIC_TIMER_VECTOR);
     }
@@ -312,7 +311,7 @@ fn setup_lapic_timer() -> bool {
     if crate::x86::cpu_capabilities().family < 6 {
         return false;
     }
-    let base = crate::x86::rdmsr(IA32_APIC_BASE);
+    let base = crate::x86::cpu().rdmsr(IA32_APIC_BASE);
     if base & APIC_BASE_ENABLE == 0 {
         return false; // LAPIC globally disabled by firmware — stay on PIT.
     }
@@ -372,17 +371,15 @@ fn legacy_intr_and_pit() {
 
     let cpu = crate::x86::cpu_capabilities();
     if cpu.family >= 6 && cpu.apic() {
-        let base = crate::x86::rdmsr(IA32_APIC_BASE);
+        let base = crate::x86::cpu().rdmsr(IA32_APIC_BASE);
         if base & (APIC_BASE_ENABLE | APIC_BASE_X2) == (APIC_BASE_ENABLE | APIC_BASE_X2) {
-            let svr = crate::x86::rdmsr(X2APIC_SVR);
-            unsafe {
-                crate::x86::wrmsr(X2APIC_SVR, (svr & 0x3FF) | APIC_SOFTWARE_ENABLE);
-                crate::x86::wrmsr(X2APIC_LVT_LINT0, APIC_DELIVERY_EXTINT);
-            }
+            let svr = crate::x86::cpu().rdmsr(X2APIC_SVR);
+            crate::x86::cpu().wrmsr(X2APIC_SVR, (svr & 0x3FF) | APIC_SOFTWARE_ENABLE);
+            crate::x86::cpu().wrmsr(X2APIC_LVT_LINT0, APIC_DELIVERY_EXTINT);
         } else if base & APIC_BASE_ENABLE != 0 {
             // Disable a firmware-enabled xAPIC so LINT0 reverts to the legacy
             // INTR wire (its MMIO page isn't mapped on this path).
-            unsafe { crate::x86::wrmsr(IA32_APIC_BASE, base & !APIC_BASE_ENABLE) };
+            crate::x86::cpu().wrmsr(IA32_APIC_BASE, base & !APIC_BASE_ENABLE);
         }
     }
     lib::compact_println!("IRQ: PIT");
@@ -509,7 +506,7 @@ pub fn init_interrupts(
         lib::compact_println!(
             "IRQ: APIC initial cpuid={} base={:#x}",
             cpu.apic() as u8,
-            crate::x86::rdmsr(IA32_APIC_BASE),
+            crate::x86::cpu().rdmsr(IA32_APIC_BASE),
         );
     }
     progress("local APIC timer");
@@ -578,7 +575,7 @@ pub fn init_interrupts(
 /// and enters our IRQ0 handler.
 pub fn timer_delivery_selftest(screen: &mut lib::term::Term) {
     irq::drain_timer_irq();
-    let if_on = crate::x86::interrupts_enabled();
+    let if_on = crate::x86::cpu().interrupts_enabled();
     let (irr, isr, imr) = master_pic_state();
     lib::compact_screenln!(
         screen,
@@ -601,7 +598,7 @@ pub fn worker_timer() -> Option<WorkerTimer> {
 
 /// AP ring-0 bring-up; external device interrupts continue to target the BSP.
 pub fn init_worker_timer(timer: WorkerTimer) {
-    let base = crate::x86::rdmsr(IA32_APIC_BASE);
+    let base = crate::x86::cpu().rdmsr(IA32_APIC_BASE);
     irq::set_lapic_x2(base & APIC_BASE_X2 != 0);
     irq::set_lapic_timer_config(timer.hz, timer.deadline);
     irq::lapic_write(LAPIC_SVR, LAPIC_SW_ENABLE | LAPIC_SPURIOUS_VECTOR);

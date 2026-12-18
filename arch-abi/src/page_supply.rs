@@ -158,35 +158,6 @@ impl FrameOwnership {
         Self { regions, counts, zero_page }
     }
 
-    /// Construct from a static region slice and a raw resident counter array.
-    ///
-    /// # Safety
-    /// If `active > 0`, `counts` must be non-null, aligned to `AtomicRefCount`,
-    /// point to `active` zero-initialized `AtomicRefCount` slots, and remain
-    /// resident for `'static`.
-    pub unsafe fn from_raw(
-        regions: &'static [FrameRegion],
-        counts: *mut u8,
-        active: usize,
-        zero_page: u64,
-    ) -> Self {
-        let counts = if active == 0 || counts.is_null() {
-            &[]
-        } else {
-            unsafe { core::slice::from_raw_parts(counts.cast::<AtomicRefCount>(), active) }
-        };
-        Self { regions, counts, zero_page }
-    }
-
-    /// Pair the frozen RAM layout with the caller's resident counters.
-    ///
-    /// # Safety
-    /// Counters must be zero-initialized storage of `storage_layout` size and
-    /// alignment and remain resident for `'static`.
-    pub unsafe fn from_layout(layout: &'static FrameLayout, counts: *mut u8, zero_page: u64) -> Self {
-        unsafe { Self::from_raw(layout.regions(), counts, layout.frame_count(), zero_page) }
-    }
-
     pub const fn regions(&self) -> &'static [FrameRegion] { self.regions }
     pub const fn counts(&self) -> &'static [AtomicRefCount] { self.counts }
 
@@ -319,43 +290,35 @@ impl FrameOwnership {
 pub struct OwnedPage(core::num::NonZeroU64);
 
 impl OwnedPage {
-    /// # Safety
-    /// The caller transfers ownership of one live page reference. No other
-    /// token may represent that same reference.
-    pub unsafe fn from_number(number: u64) -> Self {
+    /// Mint the token for one owned page reference. Only arch-abi itself and
+    /// the backends (through `backend::owned_page`) hold references to mint.
+    pub(crate) fn new(number: u64) -> Self {
         Self(core::num::NonZeroU64::new(number).expect("owned page zero"))
     }
 
-    pub const fn number(&self) -> u64 { self.0.get() }
+    pub(crate) const fn number(&self) -> u64 { self.0.get() }
 
     /// Transfer the reference through a frame-number interface.
-    pub const fn into_number(self) -> u64 { self.number() }
+    pub(crate) const fn into_number(self) -> u64 { self.number() }
 }
 
 /// Explicitly owned backing pages for one kernel-to-arch mapping operation.
-pub struct PageInput(pub BatchCore);
+pub struct PageInput(pub(crate) BatchCore);
 impl PageInput {
     pub fn push(&mut self, page: OwnedPage) {
         self.0.push(page.into_number());
     }
     pub const fn new() -> Self { Self(BatchCore::new()) }
     pub fn take(&mut self) -> Option<OwnedPage> {
-        // push() or the wire handoff transferred this reference into the batch.
-        self.0.pop().map(|num| unsafe { OwnedPage::from_number(num) })
+        // push() or a backend handoff transferred this reference into the batch.
+        self.0.pop().map(OwnedPage::new)
     }
     pub const fn len(&self) -> usize { self.0.len() }
     pub const fn is_empty(&self) -> bool { self.0.is_empty() }
-    pub fn numbers(&self) -> &[u64] { &self.0.pages[..self.0.count] }
+    pub(crate) fn numbers(&self) -> &[u64] { &self.0.pages[..self.0.count] }
 
     pub fn into_raw_parts(self) -> ([u64; SUPPLY_CAPACITY], usize) {
         (self.0.pages, self.0.count)
-    }
-
-    /// # Safety
-    /// The first `count` entries must each transfer one owned reference.
-    pub unsafe fn from_raw_parts(pages: [u64; SUPPLY_CAPACITY], count: usize) -> Self {
-        assert!(count <= SUPPLY_CAPACITY);
-        Self(BatchCore { pages, count })
     }
 }
 impl Default for PageInput { fn default() -> Self { Self::new() } }
@@ -386,10 +349,10 @@ mod tests {
         assert_eq!(layout.index(258), None);
         assert_eq!(layout.index(260), None);
 
-        let counters = std::boxed::Box::leak(
-            std::vec::from_elem(0u32, crate::PAGE_SIZE).into_boxed_slice(),
+        let counts = std::boxed::Box::leak(
+            (0..layout.frame_count()).map(|_| AtomicRefCount::new(0)).collect::<std::vec::Vec<_>>().into_boxed_slice(),
         );
-        let ownership = unsafe { FrameOwnership::from_layout(layout, counters.as_mut_ptr().cast::<u8>(), 0) };
+        let ownership = FrameOwnership::from_slices(layout.regions(), counts, 0);
         assert_eq!(ownership.regions().as_ptr(), layout.regions().as_ptr());
         assert!(!ownership.retain(260));
         ownership.acquire(high + 1);

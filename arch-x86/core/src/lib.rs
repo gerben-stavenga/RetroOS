@@ -24,5 +24,3 @@ pub mod segments;
 pub mod trap;
 pub mod x86_defs;
 
-#[cfg(test)]
-mod tests;

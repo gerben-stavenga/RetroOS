@@ -8,7 +8,8 @@ BAZEL="${BAZEL:-$(command -v bazelisk || command -v bazel)}"
     --config=host -- \
     --bazel "$BAZEL" --config=host \
     //arch-abi:arch-abi //arch-abi:arch_abi_test_host \
-    //arch-x86:arch-x86 //arch-x86:boot_mem_test_host \
+    //arch-x86:arch-x86 \
+    //arch-x86/core:core \
     //arch-metal:arch-metal //arch-metal:smp_example //arch-metal:physical_memory \
     //arch-interp:vm_abi //arch-interp:arch-interp //arch-interp:arch-interp-kvm \
     //arch-interp/supervisor:vm_supervisor \

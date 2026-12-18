@@ -444,26 +444,6 @@ fn io_with<R>(f: impl FnOnce(&mut Unicorn<'static, Ctx>) -> R) -> R {
     })
 }
 
-/// The guest's x87 ST(0) as its raw 80-bit extended encoding. Non-destructive:
-/// the software core's FPU stack is only read.
-pub fn fpu_st0() -> [u8; 10] { io_with(|uc| read_fpu_st0(uc)) }
-fn read_fpu_st0(uc: &Unicorn<'_, Ctx>) -> [u8; 10] {
-    let mut out = [0u8; 10];
-    if let Ok(bytes) = uc.reg_read_long(RegisterX86::ST0) {
-        let n = bytes.len().min(10);
-        out[..n].copy_from_slice(&bytes[..n]);
-    }
-    out
-}
-
-/// Pop the guest's x87 stack by updating FPSW's stack-top field.
-pub fn fpu_pop() { io_with(pop_fpu); }
-fn pop_fpu(uc: &mut Unicorn<'_, Ctx>) {
-    let fpsw = uc.reg_read(RegisterX86::FPSW).unwrap_or(0);
-    let top = ((fpsw >> 11) & 7) + 1;
-    let _ = uc.reg_write(RegisterX86::FPSW, (fpsw & !(7 << 11)) | ((top & 7) << 11));
-}
-
 /// Exchange the software core's x87/SSE registers using the FXSAVE layout.
 pub fn fx_switch(fx: &mut crate::machine::FxState) {
     io_with(|uc| {

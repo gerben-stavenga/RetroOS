@@ -7,7 +7,7 @@
 //! phys memfd, so everything runs inside ONE #[test] (Rust runs tests on
 //! separate threads; a second REGS user would race).
 
-use arch_abi::{eflags, page_entry::PageEntry};
+use arch_abi::eflags;
 #[cfg(test)]
 use crate::test_memory;
 
@@ -265,16 +265,7 @@ fn kvm_engine_proofs() {
     mem.copy_to(0x8C00, &[0xB8, 0x78, 0x56, 0xCD, 0x31], crate::test_memory::input(5));
     let first_page = arch_abi::UserPage::new(0x7000).unwrap();
     let second_page = arch_abi::UserPage::new(0x8000).unwrap();
-    let first = arch_abi::mapping::read_mapping(&mut mem, first_page).unwrap();
-    let second = arch_abi::mapping::read_mapping(&mut mem, second_page).unwrap();
-    let arch_abi::page_entry::PageEntry::Writable(first_mapping) = first else { panic!("expected owned RAM") };
-    let arch_abi::page_entry::Backing::Owned(frame) = first_mapping.backing else { panic!("expected owned RAM") };
-    assert!(test_memory::ownership().retain(frame.number()));
-    unsafe {
-        test_memory::replace_mapping(&mut mem, first_page, second, test_memory::input(5)).0.unwrap();
-        test_memory::replace_mapping(&mut mem, second_page, first, test_memory::input(5)).0.unwrap();
-    }
-    test_memory::free_phys_page(frame.number());
+    mem.swap_mappings(first_page, second_page, 1, test_memory::input(5)).0.unwrap();
     let mut remapped = r;
     remapped.set_ip32(0x7C00);
     set_regs(remapped);
@@ -487,8 +478,9 @@ fn kvm_engine_proofs() {
     // Host copies and supervisor execution share the same full-width tables,
     // including mappings above 512 GiB and COW after a fork.
     let high = (1u64 << 39) + 0x1234_0000;
-    let zero = arch_abi::mapping::read_mapping(&mut mem, UserPage::new(0x7000_0000).unwrap()).unwrap();
-    unsafe { mem.fill_mappings(UserPage::new(high).unwrap(), 2, arch_abi::mapping::Install::from_entry(zero), test_memory::input(8)).0.unwrap(); }
+    mem.edit_mappings(UserPage::new(high).unwrap(), 2,
+        arch_abi::mapping::Edit::ReserveZero { access: arch_abi::mapping::Protection::ReadWrite, executable: true },
+        test_memory::input(8)).0.unwrap();
     mem.copy_to(high, &[0x48, 0xff, 0x07, 0x48, 0x8b, 0x07, 0x0f, 0x05], crate::test_memory::input(5)); // inc [rdi]; mov rax,[rdi]; syscall
     mem.write::<u64>(high + 4096, 41);
     let before = run::vm_entries();
@@ -731,17 +723,19 @@ fn host_byte_access_never_enters_the_vm() {
     mem.destroy_space(&mut child);
 
     let page = UserPage::new(address & !4095).unwrap();
-    let mapping = match arch_abi::mapping::read_mapping(&mut mem, page).unwrap() {
-        PageEntry::Writable(m) | PageEntry::CopyOnWrite(m) => m,
-        other => panic!("expected RAM: {other:?}"),
-    };
-    for entry in [PageEntry::ReadOnly(mapping), PageEntry::NoAccess(mapping), PageEntry::Intercepted, PageEntry::Absent] {
-        unsafe { test_memory::replace_mapping(&mut mem, page, entry, test_memory::input(5)).0.unwrap(); }
+    use arch_abi::mapping::{Edit, Install, Protection};
+    for (readable, step) in [(true, 0), (false, 1), (false, 2), (false, 3)] {
+        let input = test_memory::input(5);
+        match step {
+            0 => mem.edit_mappings(page, 1, Edit::Protect { access: Protection::ReadOnly, executable: true }, input).0.unwrap(),
+            1 => mem.edit_mappings(page, 1, Edit::Protect { access: Protection::None, executable: true }, input).0.unwrap(),
+            2 => mem.fill_mappings(page, 1, Install::INTERCEPTED, input).0.unwrap(),
+            _ => mem.fill_mappings(page, 1, Install::ABSENT, input).0.unwrap(),
+        }
         let before = run::vm_entries();
         assert_eq!(mem.copy_to(address, &[1], test_memory::input(5)).0, None);
         let mut byte = [0];
-        assert_eq!(mem.copy_from(address, &mut byte, PageInput::new()).0,
-            matches!(entry, PageEntry::ReadOnly(_)).then_some(()));
+        assert_eq!(mem.copy_from(address, &mut byte, PageInput::new()).0, readable.then_some(()));
         assert_eq!(run::vm_entries(), before, "protection checks must stay on the host");
     }
 }

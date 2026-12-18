@@ -3,6 +3,7 @@
 
 mod vm;
 
+use arch_x86::x86::X86 as _;
 use core::alloc::{GlobalAlloc, Layout};
 struct NoAllocation;
 unsafe impl GlobalAlloc for NoAllocation {
@@ -28,7 +29,7 @@ pub(crate) fn boot_pool() -> (usize, usize) {
 /// Boot GDT referenced by `arch-x86/src/entry.asm` (`extern BOOT_GDT`).
 #[unsafe(no_mangle)]
 static mut BOOT_GDT: [arch_x86::glue_descriptors::GdtEntry; arch_x86::glue_descriptors::GDT_ENTRIES] =
-    arch_x86::glue_descriptors::boot_gdt(vm_abi::IMAGE_PHYSICAL);
+    arch_x86::glue_descriptors::boot_gdt();
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn boot_kernel(_: u32, _: u32, _: u32) -> ! {
@@ -41,11 +42,11 @@ fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
     struct Output;
     impl core::fmt::Write for Output {
         fn write_str(&mut self, text: &str) -> core::fmt::Result {
-            for byte in text.bytes() { arch_x86::x86::outb(0xe9, byte); }
+            for byte in text.bytes() { arch_x86::x86::cpu().outb(0xe9, byte); }
             Ok(())
         }
     }
     let _ = writeln!(Output, "arch supervisor panic: {info}");
-    arch_x86::x86::outl(vm_abi::PANIC_PORT, 1);
-    loop { arch_x86::x86::hlt(); }
+    arch_x86::x86::cpu().outl(vm_abi::PANIC_PORT, 1);
+    loop { arch_x86::x86::cpu().hlt(); }
 }

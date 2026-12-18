@@ -23,7 +23,7 @@ pub const GDT_KERNEL_TLS: usize = 18;
 pub const GDT_LANDING_CS: usize = 19;
 pub const GDT_ENTRIES: usize = 20;
 
-pub const IOPB_SIZE: usize = arch_abi::IO_POLICY_BYTES + 1;
+pub const IOPB_SIZE: usize = arch_abi::backend::IO_POLICY_BYTES + 1;
 
 pub const SYSCALL_FMASK: u64 = 0x47700;
 
@@ -268,10 +268,10 @@ pub const fn guest_exit_core(cs: u64, rflags: u64, hardware_vif: bool) -> Option
 }
 
 /// Copy a 124-byte `IoPolicy` into a 125-byte TSS IOPB with mandatory `0xFF` terminator.
-pub fn install_io_policy_core(denied: &[u8; arch_abi::IO_POLICY_BYTES]) -> [u8; IOPB_SIZE] {
+pub fn install_io_policy_core(denied: &[u8; arch_abi::backend::IO_POLICY_BYTES]) -> [u8; IOPB_SIZE] {
     let mut bitmap = [0xFFu8; IOPB_SIZE];
     let mut i = 0;
-    while i < arch_abi::IO_POLICY_BYTES {
+    while i < arch_abi::backend::IO_POLICY_BYTES {
         bitmap[i] = denied[i];
         i += 1;
     }

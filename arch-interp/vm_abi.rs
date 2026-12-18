@@ -9,9 +9,12 @@ pub const EXIT_PORT: u16 = 0xf4;
 pub const PANIC_PORT: u16 = 0xf5;
 pub const COUNTS_PHYSICAL: u64 = 0x3000_0000;
 pub const COUNTS_VIRTUAL: usize = 0xe000_0000;
-pub const IMAGE_PHYSICAL: usize = 0x1000;
+/// The supervisor loads where every RetroOS kernel loads (`KERNEL_PHYS`).
+pub const IMAGE_PHYSICAL: usize = 0x10_0000;
 pub const IMAGE_VIRTUAL: usize = 0xc0b0_0000;
-pub const IMAGE_LIMIT: usize = 0x100000;
+/// Guest physical `[0, IMAGE_LIMIT)` is private to the supervisor; frames the
+/// host hands out start here.
+pub const IMAGE_LIMIT: usize = 0x20_0000;
 pub const DATA_SIZE: usize = 65536;
 pub const MAPPINGS: usize = 128;
 
@@ -24,10 +27,8 @@ pub mod op {
     pub const CONFIGURE: u64 = 0;
     pub const EXECUTE: u64 = 1;
     pub const SUPPLY: u64 = 2;
-    pub const READ_MAPPINGS: u64 = 3;
     pub const REPLACE_MAPPINGS: u64 = 4;
     pub const FILL_MAPPINGS: u64 = 5;
-    pub const READ_RUN: u64 = 6;
     pub const ALIAS: u64 = 7;
     pub const SWAP: u64 = 8;
     pub const ACTIVATE: u64 = 9;
@@ -38,8 +39,6 @@ pub mod op {
     pub const TLS: u64 = 18;
     pub const SEGMENT: u64 = 19;
     pub const FX_SWITCH: u64 = 21;
-    pub const FPU_ST0: u64 = 22;
-    pub const FPU_POP: u64 = 23;
 }
 
 /// Physical roots of the active user space. Frame numbers, never host pointers.
@@ -87,7 +86,7 @@ impl Exchange {
     /// every frame named by the active slots, and be stopped while we take it.
     pub unsafe fn take_pages(&mut self) -> PageInput {
         let count = usize::try_from(core::mem::take(&mut self.page_count)).unwrap();
-        unsafe { PageInput::from_raw_parts(self.pages, count) }
+        arch_abi::backend::page_input(self.pages, count)
     }
     pub fn put_pages(&mut self, pages: PageInput) {
         assert_eq!(self.page_count, 0, "unclaimed pages in exchange");
@@ -96,31 +95,28 @@ impl Exchange {
         self.page_count = count as u64;
     }
     pub fn put_edit(&mut self, edit: arch_abi::mapping::Edit) {
-        use arch_abi::mapping::{Edit, Missing};
-        let (kind, access, executable, policy) = match edit {
-            Edit::ReserveZero { access, executable, only_if_vacant } => (0, access as u64, executable, only_if_vacant),
-            Edit::CommitZero => (1, 0, false, false),
-            Edit::Protect { access, executable, missing } => (2, access as u64, executable, missing == Missing::Reject),
-            Edit::Discard => (3, 0, false, false),
-            Edit::MakePrivate => (4, 0, false, false),
+        use arch_abi::mapping::Edit;
+        let (kind, access, executable) = match edit {
+            Edit::ReserveZero { access, executable } => (0, access as u64, executable),
+            Edit::CommitZero => (1, 0, false),
+            Edit::Protect { access, executable } => (2, access as u64, executable),
+            Edit::Discard => (3, 0, false),
         };
-        self.args[2..].copy_from_slice(&[kind, access, executable as u64, policy as u64]);
+        self.args[2..5].copy_from_slice(&[kind, access, executable as u64]);
     }
 
     pub fn edit(&self) -> arch_abi::mapping::Edit {
-        use arch_abi::mapping::{Edit, Missing, Protection};
+        use arch_abi::mapping::{Edit, Protection};
         let access = match self.args[3] {
             0 => Protection::None, 1 => Protection::ReadOnly, 2 => Protection::ReadWrite,
             _ => panic!("invalid mapping protection"),
         };
         let executable = self.args[4] != 0;
-        let policy = self.args[5] != 0;
         match self.args[2] {
-            0 => Edit::ReserveZero { access, executable, only_if_vacant: policy },
+            0 => Edit::ReserveZero { access, executable },
             1 => Edit::CommitZero,
-            2 => Edit::Protect { access, executable, missing: if policy { Missing::Reject } else { Missing::Skip } },
+            2 => Edit::Protect { access, executable },
             3 => Edit::Discard,
-            4 => Edit::MakePrivate,
             _ => panic!("invalid mapping edit"),
         }
     }
@@ -128,7 +124,7 @@ impl Exchange {
     pub fn mapping_result(&mut self, result: Result<(), arch_abi::MappingError>) {
         use arch_abi::MappingError::*;
         self.result[0] = match result { Ok(()) => 0, Err(NeedPages) => 1,
-            Err(InvalidAddress) => 2, Err(InvalidFrame) => 3, Err(Unsupported) => 4, Err(AlreadyMapped) => 9,
+            Err(InvalidAddress) => 2, Err(InvalidFrame) => 3, Err(Unsupported) => 4,
             Err(Encoding(error)) => 5 + match error {
                 arch_abi::page_entry::EncodingError::InvalidEncoding => 0,
                 arch_abi::page_entry::EncodingError::InvalidPhysicalWidth => 1,
@@ -143,7 +139,6 @@ impl Exchange {
             6 => Err(Encoding(arch_abi::page_entry::EncodingError::InvalidPhysicalWidth)),
             7 => Err(Encoding(arch_abi::page_entry::EncodingError::FrameOutOfRange)),
             8 => Err(Encoding(arch_abi::page_entry::EncodingError::InvalidVirtualAddress)),
-            9 => Err(AlreadyMapped),
             _ => panic!("invalid supervisor response") }
     }
 }

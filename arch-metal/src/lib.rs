@@ -41,7 +41,7 @@ pub(crate) fn boot_pool() -> (usize, usize) {
 /// Boot GDT referenced by `arch-x86/src/glue/entry.asm` (`extern BOOT_GDT`).
 #[unsafe(no_mangle)]
 static BOOT_GDT: [arch_x86::glue_descriptors::GdtEntry; arch_x86::glue_descriptors::GDT_ENTRIES] =
-    arch_x86::glue_descriptors::boot_gdt(KERNEL_PHYS);
+    arch_x86::glue_descriptors::boot_gdt();
 
 // Internal Ring-0 aliases used by arch-metal's private modules.
 use arch_x86::{boot_mem, calls, exec_profile, mapping, memory, x86};

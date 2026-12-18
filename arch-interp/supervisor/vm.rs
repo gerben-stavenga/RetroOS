@@ -3,7 +3,8 @@
 //! Boot runs in Ring 0 (identical to Metal), completes one-time `CONFIGURE`,
 //! drops to Ring 1 via `descriptors::enter_ring1()`, and then loops forever:
 //! `out 0xf4` (VM exit to host) → real Ring-1 → Ring-0 `int 0x80` (`arch_call::*`).
-use arch_abi::{UserPage, MappingError, MappingFailure};
+use arch_x86::x86::X86 as _;
+use arch_abi::{UserPage, MappingFailure};
 use vm_abi::{self as vm, Exchange, op};
 use arch_x86::{mapping, glue_descriptors as descriptors, glue_paging as paging, calls::trap, traps::arch_call};
 
@@ -17,14 +18,14 @@ static mut LDT: [u64; 8192] = [0; 8192];
 
 /// Called once by the loader's shared assembly startup, before any app runs.
 pub unsafe fn boot() -> ! {
-    unsafe { arch_x86::init_bsp(vm::IMAGE_PHYSICAL, crate::boot_pool()); }
+    unsafe { arch_x86::init_bsp(crate::boot_pool()); }
     paging::finish_setup_paging();
     // The resident supervisor has its own terminal state and no VGA aperture.
     lib::term::term().set_aperture(None);
-    lib::log::set_debug_sink(|byte| arch_x86::x86::outb(0xe9, byte));
+    lib::log::set_debug_sink(|byte| arch_x86::x86::cpu().outb(0xe9, byte));
     lib::log::set_fatal_handler(|| {
-        arch_x86::x86::outl(vm::PANIC_PORT, 1);
-        loop { arch_x86::x86::hlt(); }
+        arch_x86::x86::cpu().outl(vm::PANIC_PORT, 1);
+        loop { arch_x86::x86::cpu().hlt(); }
     });
     unsafe { arch_x86::boot_mem::BootMemory::new().finish(); }
     let zero_page = paging::physical_page((&raw const arch_x86::ZERO_PAGE) as usize);
@@ -46,7 +47,7 @@ pub unsafe fn boot() -> ! {
     descriptors::enter_ring1();
     // Ring 1 runs at IOPL=1: mask IRQs while proxying host mailbox calls so
     // KVM's INTERRUPT_VECTOR only preempts Ring-3 guests (where entry.rs sets IF=1).
-    arch_x86::x86::cli();
+    arch_x86::x86::cpu().cli();
     ring1_loop()
 }
 
@@ -78,14 +79,18 @@ fn configure_ring0(message: &mut Exchange) {
         vm::COUNTS_PHYSICAL / 4096,
         counter_pages,
     ));
-    arch_x86::memory::configure(unsafe {
-        arch_abi::page_supply::FrameOwnership::from_raw(
+    // The host maps `count` zeroed counters at COUNTS_VIRTUAL for this VM's life.
+    let (regions, counts) = unsafe {
+        (
             &(&*(&raw const REGIONS))[..region_count],
-            vm::COUNTS_VIRTUAL as *mut u8,
-            count,
-            paging::physical_page((&raw const arch_x86::ZERO_PAGE) as usize),
+            core::slice::from_raw_parts(vm::COUNTS_VIRTUAL as *const arch_abi::backend::AtomicRefCount, count),
         )
-    });
+    };
+    arch_x86::memory::configure(arch_abi::page_supply::FrameOwnership::from_slices(
+        regions,
+        counts,
+        paging::physical_page((&raw const arch_x86::ZERO_PAGE) as usize),
+    ));
     message.result = [0; 3];
 }
 
@@ -98,7 +103,7 @@ fn handoff() {
     }
     // IOPL=1 allows Ring 1 (and Ring 0 during boot) to execute OUT 0xf4, while
     // Ring-3 guests (CPL 3 > IOPL 1) still trap and can never forge a handoff.
-    unsafe { arch_x86::x86::vm_exit(vm::EXIT_PORT, exchange() as u32); }
+    arch_x86::x86::cpu().vm_exit(vm::EXIT_PORT, exchange() as u32);
 }
 
 /// Trivial Ring-1 proxy loop: `out 0xf4` (VM exit to host) → real `int 0x80` into Ring 0.
@@ -187,7 +192,7 @@ fn operation(message: &mut Exchange) {
             let write = a[1] != 0;
             message.mapping_result(arch_x86::calls::arch_resolve_user_page(page, write).map(|_| ()));
         }
-        op::READ_MAPPINGS | op::REPLACE_MAPPINGS | op::FILL_MAPPINGS | op::READ_RUN
+        op::REPLACE_MAPPINGS | op::FILL_MAPPINGS
         | op::ALIAS | op::SWAP | op::EDIT_MAPPINGS => {
             let page = match UserPage::new(a[0]) {
                 Ok(page) => page,
@@ -199,14 +204,10 @@ fn operation(message: &mut Exchange) {
                     call(arch_call::EDIT_MAPPINGS, &mut request);
                     batch(message, request.result);
                 }
-                op::READ_MAPPINGS => {
-                    let mut request = mapping::Read { page, entries: &mut message.entries[..count], result: Ok(()) };
-                    call(arch_call::READ_MAPPINGS, &mut request);
-                    let result = request.result;
-                    batch(message, result);
-                }
                 op::REPLACE_MAPPINGS => {
-                    let mut request = mapping::Replace { page, entries: &message.entries[..count], result: Ok(()) };
+                    let entries: [arch_abi::mapping::Install<'_>; vm::MAPPINGS] =
+                        core::array::from_fn(|i| arch_abi::backend::install(message.entries[i]));
+                    let mut request = mapping::Replace { page, entries: &entries[..count], result: Ok(()) };
                     call(arch_call::REPLACE_MAPPINGS, &mut request);
                     batch(message, request.result);
                 }
@@ -214,14 +215,6 @@ fn operation(message: &mut Exchange) {
                     let mut request = mapping::Fill { page, count, entry: message.entries[0], result: Ok(()) };
                     call(arch_call::FILL_MAPPINGS, &mut request);
                     batch(message, request.result);
-                }
-                op::READ_RUN => {
-                    let mut request = mapping::ReadRun { page, maximum: count, result: Err(MappingError::InvalidAddress) };
-                    call(arch_call::READ_MAPPING_RUN, &mut request);
-                    match request.result {
-                        Ok((entry, n)) => { message.entries[0] = entry; message.result[1] = n as u64; }
-                        Err(error) => message.mapping_result(Err(error)),
-                    }
                 }
                 _ => {
                     let b = match UserPage::new(a[2]) {
@@ -285,8 +278,6 @@ fn operation(message: &mut Exchange) {
             call(arch_call::SWITCH_FX, &mut fx);
             message.data[..512].copy_from_slice(&fx.0);
         }
-        op::FPU_ST0 => message.data[..10].copy_from_slice(&arch_x86::x86::fpu_st0()),
-        op::FPU_POP => arch_x86::x86::fpu_pop(),
         _ => panic!("unknown VM arch call {}", message.operation),
     }
 }

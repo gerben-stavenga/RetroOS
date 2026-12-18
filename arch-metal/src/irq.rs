@@ -4,7 +4,8 @@
 //! Boot-time calibration and bring-up live in `crate::boot_irq`; monotonic
 //! clock and alarm timers live in `crate::clock`.
 
-use crate::x86::{inb, outb};
+use crate::x86::X86 as _;
+use crate::{inb, outb};
 use core::sync::atomic::{AtomicU32, Ordering};
 
 pub use crate::clock::{idle, now, user_tsc_clock};
@@ -109,7 +110,7 @@ pub fn lapic_timer_active() -> bool {
 #[inline]
 fn msr_read(msr: u32) -> u64 {
     if crate::x86::cpl() == 0 {
-        crate::x86::rdmsr(msr)
+        crate::x86::cpu().rdmsr(msr)
     } else {
         crate::calls::arch_rdmsr(msr)
     }
@@ -118,7 +119,7 @@ fn msr_read(msr: u32) -> u64 {
 #[inline]
 pub(crate) fn msr_write(msr: u32, val: u64) {
     if crate::x86::cpl() == 0 {
-        unsafe { crate::x86::wrmsr(msr, val); }
+        crate::x86::cpu().wrmsr(msr, val);
     } else {
         crate::calls::arch_wrmsr(msr, val);
     }
@@ -169,8 +170,8 @@ fn ioapic_write(reg: u32, val: u32) {
 }
 
 fn ioapic_set_mask(irq: u8, masked: bool) {
-    let restore_if = crate::x86::interrupts_enabled();
-    crate::x86::cli();
+    let restore_if = crate::x86::cpu().interrupts_enabled();
+    crate::x86::cpu().cli();
     let reg = 0x10 + 2 * u32::from(irq);
     unsafe {
         core::ptr::write_volatile(IOAPIC_MMIO_VA as *mut u32, reg);
@@ -179,7 +180,7 @@ fn ioapic_set_mask(irq: u8, masked: bool) {
         ioapic_write(reg, entry);
     }
     if restore_if {
-        crate::x86::sti();
+        crate::x86::cpu().sti();
     }
 }
 
@@ -192,8 +193,8 @@ fn bsp_apic_id() -> u32 {
 }
 
 pub(crate) fn ioapic_route(gsi: u8, vector: u8) {
-    let restore_if = crate::x86::interrupts_enabled();
-    crate::x86::cli();
+    let restore_if = crate::x86::cpu().interrupts_enabled();
+    crate::x86::cpu().cli();
     unsafe {
         if !*IOAPIC_READY.get() {
             map_mmio_page(IOAPIC_MMIO_VA, IOAPIC_PHYS);
@@ -204,7 +205,7 @@ pub(crate) fn ioapic_route(gsi: u8, vector: u8) {
     ioapic_write(idx + 1, bsp_apic_id() << 24);
     ioapic_write(idx, vector as u32);
     if restore_if {
-        crate::x86::sti();
+        crate::x86::cpu().sti();
     }
 }
 

@@ -12,11 +12,7 @@ section .note.GNU-stack noalloc noexec nowrite progbits
 
 ; Constants from linker script
 KERNEL_BASE equ 0xC0B00000
-%ifdef KVM_SUPERVISOR
-KERNEL_PHYS equ 0x00001000
-%else
-KERNEL_PHYS equ 0x00100000
-%endif
+KERNEL_PHYS equ 0x00100000      ; x86_defs::KERNEL_PHYS
 KERNEL_TLS_SEL equ 0x91       ; GDT slot 18, DPL/RPL 1 (descriptors.rs)
 
 ; External symbols defined in Rust

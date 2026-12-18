@@ -51,7 +51,7 @@ pub(super) fn call<A: crate::Core>(machine: &mut A, linux: &LinuxState, a: &Args
         let Some(length) = a.a1.checked_add(4095).map(|n| n & !4095) else { return SyscallResult::val(-EINVAL); };
         if a.a0 & 4095 != 0 || !high_memory::range(a.a0, length) { return SyscallResult::val(-EINVAL); }
         return match a.a2 {
-            4 => high_memory::change(machine, a, 3),
+            4 => high_memory::change(machine, linux, a, 3),
             0..=3 | 8 | 12..=17 => SyscallResult::val(0),
             _ => SyscallResult::val(-EINVAL),
         };

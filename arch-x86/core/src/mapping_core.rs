@@ -7,10 +7,11 @@
 
 #![forbid(unsafe_code)]
 
+use crate::core_state::Core;
+use arch_abi::backend::{EditMappings, Rearrange};
 use arch_abi::{MappingError, MappingFailure, UserPage};
-use arch_abi::backend::{FrameRefs, PageSupplyOps};
+use crate::hardware::Hardware;
 use arch_abi::page_entry::{Attributes, Backing, Mapping, PageEntry, PhysicalFrame};
-use arch_abi::page_supply::PageInput;
 use crate::paging::Entry;
 
 pub const PRESENT: u64 = 1 << 0;
@@ -180,70 +181,20 @@ pub fn encode_pte_raw(
     Ok(raw)
 }
 
-/// Live slots and hardware operations for the x86 mapping engine.
-pub trait LowMappingOps<E: Entry, S: PageSupplyOps, C>: FrameRefs + crate::hardware::LiveEntries<Slot = E> {
-    fn is_pae_mode(&self, ctx: &C) -> bool;
-    fn nx_enabled(&self, ctx: &C) -> bool;
-    fn phys_limit(&self, ctx: &C) -> u64;
-    fn zero_frame(&self, ctx: &C) -> PhysicalFrame;
-    fn recursive_idx(&self, ctx: &C) -> usize;
-    fn root_base(&self, ctx: &C) -> usize;
-    fn flush_tlb(&mut self, ctx: &mut C);
-    fn cow_slot(&mut self, ctx: &mut C, supply: &mut S, input: &mut PageInput, idx: usize);
-    fn write_link_page(&mut self, page: u64, next: u64);
-    fn copy_phys_page(&mut self, src: u64, dst: u64);
-    fn high_read_run(
-        &mut self,
-        ctx: &C,
-        page: UserPage,
-        maximum: usize,
-    ) -> Result<(PageEntry, usize), MappingError>;
-    fn high_fill(
-        &mut self,
-        ctx: &mut C,
-        supply: &mut S,
-        input: &mut PageInput,
-        page: UserPage,
-        count: usize,
-        entry: PageEntry,
-    ) -> Result<(), MappingFailure>;
-}
-
-#[inline]
-pub(crate) fn release_page_map<E: Entry, S: PageSupplyOps, C, H: LowMappingOps<E, S, C>>(
-    supply: &mut S,
-    hw: &mut H,
-    page: u64,
-) {
-    if hw.release_unless_unique(page) {
-        let next = supply.retire(page);
-        hw.write_link_page(page, next);
-    }
-}
-
-#[inline(never)]
-pub(crate) fn copy_frame_core<E: Entry, S: PageSupplyOps, C, H: LowMappingOps<E, S, C>>(
-    supply: &mut S,
-    input: &mut PageInput,
-    hw: &mut H,
-    source: PhysicalFrame,
-) -> Result<PhysicalFrame, MappingError> {
-    let dst = supply.take_page(input).ok_or(MappingError::NeedPages)?;
-    hw.copy_phys_page(source.number(), dst);
-    PhysicalFrame::new(dst).map_err(|_| MappingError::InvalidAddress)
+/// The shared zero page's frame (one load from the live tables).
+pub(crate) fn zero_frame<H: Hardware>(hw: &H) -> PhysicalFrame {
+    let Ok(frame) = PhysicalFrame::new(crate::live_paging::physical_page_in(hw, H::zero_page())) else {
+        panic!("invalid zero frame");
+    };
+    frame
 }
 
 /// Install an already-owned raw PTE into `entries[idx]` and release the
 /// displaced frame if it was owned.
-pub fn replace_mapping_core<E: Entry, S: PageSupplyOps, C, H: LowMappingOps<E, S, C>>(
-    supply: &mut S,
-    hw: &mut H,
-    idx: usize,
-    incoming: u64,
-) {
-    let outgoing = hw.swap_entry(idx, E::from_raw(incoming)).raw();
+pub fn replace_mapping_core<E: Entry, H: Hardware<Slot = E>>(ctx: &mut Core<H>, idx: usize, incoming: u64) {
+    let outgoing = crate::live_paging::swap_entry(&mut ctx.hw, idx, E::from_raw(incoming)).raw();
     if owns_frame_raw(outgoing) {
-        release_page_map(supply, hw, pte_page_num(outgoing, E::is_pae()));
+        crate::paging::release_page(ctx, pte_page_num(outgoing, E::is_pae()));
     }
 }
 
@@ -271,20 +222,19 @@ fn collect_parents(idx: usize, is_pae: bool) -> ([usize; 4], usize) {
 }
 
 /// Read the logical `PageEntry` for a low (<512 GiB) user page from `entries`.
-pub fn read_low_page_core<E: Entry, S: PageSupplyOps, C, H: LowMappingOps<E, S, C>>(
+pub fn read_low_page_core<E: Entry, H: Hardware<Slot = E>>(
     hw: &H,
-    ctx: &C,
+    zero_frame: PhysicalFrame,
     page: UserPage,
 ) -> Result<PageEntry, MappingError> {
     let is_pae = E::is_pae();
-    let zero_frame = hw.zero_frame(ctx);
     let idx = (page.address() / 4096) as usize;
     let (chain, count) = collect_parents(idx, is_pae);
     let mut cow = false;
     let mut i = count;
     while i > 0 {
         i -= 1;
-        let p = hw.load_entry(chain[i]).raw();
+        let p = crate::live_paging::load_entry(hw, chain[i]).raw();
         if (p & PRESENT) == 0 {
             return Ok(PageEntry::CopyOnWrite(zero_mapping_with(zero_frame)));
         }
@@ -292,121 +242,30 @@ pub fn read_low_page_core<E: Entry, S: PageSupplyOps, C, H: LowMappingOps<E, S, 
             cow = true;
         }
     }
-    let leaf = hw.load_entry(idx).raw();
+    let leaf = crate::live_paging::load_entry(hw, idx).raw();
     decode_pte_raw(leaf, is_pae, cow, zero_frame)
 }
 
-/// Make every ancestor table above `idx` present and privately writable, top-down.
-pub fn prepare_tables_core<E: Entry, S: PageSupplyOps, C, H: LowMappingOps<E, S, C>>(
-    supply: &mut S,
-    input: &mut PageInput,
-    hw: &mut H,
-    ctx: &mut C,
-    idx: usize,
-) -> Result<(), MappingError> {
-    let is_pae = E::is_pae();
-    let is_pae_mode = hw.is_pae_mode(ctx);
-    let rec_idx = hw.recursive_idx(ctx);
-    let rbase = hw.root_base(ctx);
-    let zero_num = hw.zero_frame(ctx).number();
-    let (chain, count) = collect_parents(idx, is_pae);
-    let mut i = count;
-    while i > 0 {
-        i -= 1;
-        let parent = chain[i];
-        if parent >= rec_idx {
-            continue;
-        }
-        let cur = hw.load_entry(parent).raw();
-        if (cur & PRESENT) == 0 {
-            let user = !(is_pae_mode && parent >= rbase);
-            let mut raw = (zero_num << 12) | PRESENT;
-            if user {
-                raw |= USER;
-            }
-            replace_mapping_core(supply, hw, parent, raw);
-            hw.flush_tlb(ctx);
-        }
-        let after = hw.load_entry(parent).raw();
-        if (after & READ_WRITE) == 0 {
-            if !supply.page_available(input) {
-                return Err(MappingError::NeedPages);
-            }
-            hw.cow_slot(ctx, supply, input, parent);
-        }
-    }
-    Ok(())
-}
-
 /// Replace a single low (<512 GiB) user page in `entries` with `entry`.
-pub fn replace_low_page_core<E: Entry, S: PageSupplyOps, C, H: LowMappingOps<E, S, C>>(
-    supply: &mut S,
-    input: &mut PageInput,
-    hw: &mut H,
-    ctx: &mut C,
+pub fn replace_low_page_core<E: Entry, H: Hardware<Slot = E>>(
+    ctx: &mut Core<H>,
     page: UserPage,
     entry: PageEntry,
 ) -> Result<(), MappingError> {
-    let incoming = encode_pte_raw(page, entry, E::is_pae(), hw.nx_enabled(ctx), hw.phys_limit(ctx))?;
+    let limit = crate::memory::physical_page_limit_for(ctx);
+    let incoming = encode_pte_raw(page, entry, E::is_pae(), ctx.state.paging.nx_enabled, limit)?;
     let idx = (page.address() / 4096) as usize;
-    prepare_tables_core(supply, input, hw, ctx, idx)?;
+    let zero = zero_frame(&ctx.hw).number();
+    if !crate::paging::prepare_tables(ctx, idx, zero) {
+        return Err(MappingError::NeedPages);
+    }
     if let Some(frame) = owned_backing(entry) {
-        if !hw.retain(frame.number()) {
+        if !ctx.hw.retain(frame.number()) {
             return Err(MappingError::InvalidFrame);
         }
     }
-    replace_mapping_core(supply, hw, idx, incoming);
+    replace_mapping_core(ctx, idx, incoming);
     Ok(())
-}
-
-/// Read a homogeneous run of at most `maximum` pages starting at `page`.
-pub fn read_run_core<E: Entry, S: PageSupplyOps, C, H: LowMappingOps<E, S, C>>(
-    hw: &mut H,
-    ctx: &C,
-    page: UserPage,
-    maximum: usize,
-) -> Result<(PageEntry, usize), MappingError> {
-    if page.address() >= HIGH_START {
-        return hw.high_read_run(ctx, page, maximum);
-    }
-    let entry = read_low_page_core(hw, ctx, page)?;
-    let per_table: usize = if E::is_pae() { 512 } else { 1024 };
-    let page_idx = (page.address() / 4096) as usize;
-    let rem_in_table = per_table - (page_idx % per_table);
-    let limit = if maximum < rem_in_table {
-        maximum
-    } else {
-        rem_in_table
-    };
-    let mut count = 1usize;
-    while count < limit {
-        let next_page = page.offset(count)?;
-        let next_entry = read_low_page_core(hw, ctx, next_page)?;
-        if next_entry != entry {
-            break;
-        }
-        count += 1;
-    }
-    Ok((entry, count))
-}
-
-/// Replace a single user page (low or high).
-pub fn replace_page_core<E: Entry, S: PageSupplyOps, C, H: LowMappingOps<E, S, C>>(
-    supply: &mut S,
-    input: &mut PageInput,
-    hw: &mut H,
-    ctx: &mut C,
-    page: UserPage,
-    entry: PageEntry,
-) -> Result<(), MappingError> {
-    if page.address() >= HIGH_START {
-        match hw.high_fill(ctx, supply, input, page, 1, entry) {
-            Ok(()) => Ok(()),
-            Err(failure) => Err(failure.error),
-        }
-    } else {
-        replace_low_page_core(supply, input, hw, ctx, page, entry)
-    }
 }
 
 /// Validate a `[page, page + count)` user-page range.
@@ -419,68 +278,120 @@ pub fn validate_range_core(page: UserPage, count: usize) -> Result<(), MappingFa
     Ok(())
 }
 
-/// Fill `[page, page + count)` with `entry` (low or high).
-pub fn fill_core<E: Entry, S: PageSupplyOps, C, H: LowMappingOps<E, S, C>>(
-    supply: &mut S,
-    input: &mut PageInput,
-    hw: &mut H,
-    ctx: &mut C,
-    page: UserPage,
-    count: usize,
-    entry: PageEntry,
-) -> Result<(), MappingFailure> {
-    validate_range_core(page, count)?;
-    if count == 0 {
-        return Ok(());
-    }
-    if page.address() >= HIGH_START {
-        return hw.high_fill(ctx, supply, input, page, count, entry);
-    }
-    let mut completed = 0usize;
-    while completed < count {
-        let cur = match page.offset(completed) {
-            Ok(p) => p,
-            Err(error) => return Err(MappingFailure { completed, error }),
-        };
-        if let Err(error) = replace_low_page_core(supply, input, hw, ctx, cur, entry) {
-            return Err(MappingFailure { completed, error });
+// The x86 primitives the shared range algorithms in `arch_abi::backend` run on.
+impl<H: Hardware> EditMappings for Core<H> {
+    /// Read a homogeneous run of at most `maximum` pages starting at `page`.
+    fn read_run(&mut self, page: UserPage, maximum: usize) -> Result<(PageEntry, usize), MappingError> {
+        let zero = zero_frame(&self.hw);
+        if page.address() >= HIGH_START {
+            return crate::high_paging::read_run(self, zero, page, maximum);
         }
-        completed += 1;
+        let hw = &self.hw;
+        let entry = read_low_page_core(hw, zero, page)?;
+        let per_table: usize = if H::Slot::is_pae() { 512 } else { 1024 };
+        let page_idx = (page.address() / 4096) as usize;
+        let rem_in_table = per_table - (page_idx % per_table);
+        let limit = if maximum < rem_in_table {
+            maximum
+        } else {
+            rem_in_table
+        };
+        let mut count = 1usize;
+        while count < limit {
+            let next_page = page.offset(count)?;
+            let next_entry = read_low_page_core(hw, zero, next_page)?;
+            if next_entry != entry {
+                break;
+            }
+            count += 1;
+        }
+        Ok((entry, count))
     }
-    Ok(())
+
+    /// Fill `[page, page + count)` with `entry` (low or high).
+    fn fill(&mut self, page: UserPage, count: usize, entry: PageEntry) -> Result<(), MappingFailure> {
+        validate_range_core(page, count)?;
+        if count == 0 {
+            return Ok(());
+        }
+        if page.address() >= HIGH_START {
+            return crate::high_paging::fill(self, page, count, entry);
+        }
+        let mut completed = 0usize;
+        while completed < count {
+            let cur = match page.offset(completed) {
+                Ok(p) => p,
+                Err(error) => return Err(MappingFailure { completed, error }),
+            };
+            if let Err(error) = replace_low_page_core(self, cur, entry) {
+                return Err(MappingFailure { completed, error });
+            }
+            completed += 1;
+        }
+        Ok(())
+    }
+
+    fn copy(&mut self, source: PhysicalFrame) -> Result<PhysicalFrame, MappingError> {
+        let dst = self.state.supply.take_page(&mut self.state.input).ok_or(MappingError::NeedPages)?;
+        crate::live_paging::copy_frame(&mut self.hw, source.number(), dst);
+        PhysicalFrame::new(dst).map_err(|_| MappingError::InvalidAddress)
+    }
+
+    fn release(&mut self, frame: PhysicalFrame) {
+        crate::paging::release_page(self, frame.number());
+    }
 }
 
-/// Prepare a single user page slot for rearrangement (`read` + `replace`).
-pub fn prepare_slot_core<E: Entry, S: PageSupplyOps, C, H: LowMappingOps<E, S, C>>(
-    supply: &mut S,
-    input: &mut PageInput,
-    hw: &mut H,
-    ctx: &mut C,
-    page: UserPage,
-) -> Result<(), MappingError> {
-    let (entry, _) = read_run_core(hw, ctx, page, 1)?;
-    replace_page_core(supply, input, hw, ctx, page, entry)
-}
+impl<H: Hardware> Rearrange for Core<H> {
+    fn read(&mut self, page: UserPage) -> Result<PageEntry, MappingError> {
+        let (entry, _) = self.read_run(page, 1)?;
+        Ok(entry)
+    }
 
-/// Privatize a COW page before aliasing (`copy_frame` + `replace_page_core` +
-/// release temporary owned reference).
-pub fn private_alias_core<E: Entry, S: PageSupplyOps, C, H: LowMappingOps<E, S, C>>(
-    supply: &mut S,
-    input: &mut PageInput,
-    hw: &mut H,
-    ctx: &mut C,
-    page: UserPage,
-) -> Result<(), MappingError> {
-    let (cur, _) = read_run_core(hw, ctx, page, 1)?;
-    let mut mapping = match cur {
-        PageEntry::CopyOnWrite(m) => m,
-        _ => return Ok(()),
-    };
-    let frame = copy_frame_core(supply, input, hw, mapping.backing.frame())?;
-    mapping.backing = Backing::Owned(frame);
-    let entry = PageEntry::Writable(mapping);
-    let result = replace_page_core(supply, input, hw, ctx, page, entry);
-    // replace_page_core retained the mapping; release our temporary owned ref.
-    release_page_map(supply, hw, frame.number());
-    result
+    /// Prepare a single user page slot for rearrangement (`read` + `replace`).
+    fn prepare(&mut self, page: UserPage) -> Result<(), MappingError> {
+        let (entry, _) = self.read_run(page, 1)?;
+        self.replace(page, entry)
+    }
+
+    /// Privatize a COW page before aliasing (`copy` + `replace` +
+    /// release the temporary owned reference).
+    fn private_alias(&mut self, page: UserPage) -> Result<(), MappingError> {
+        let (cur, _) = self.read_run(page, 1)?;
+        let mut mapping = match cur {
+            PageEntry::CopyOnWrite(m) => m,
+            _ => return Ok(()),
+        };
+        let frame = self.copy(mapping.backing.frame())?;
+        mapping.backing = Backing::Owned(frame);
+        let entry = PageEntry::Writable(mapping);
+        let result = self.replace(page, entry);
+        // replace retained the mapping; release our temporary owned ref.
+        crate::paging::release_page(self, frame.number());
+        result
+    }
+
+    /// Replace a single user page (low or high).
+    fn replace(&mut self, page: UserPage, entry: PageEntry) -> Result<(), MappingError> {
+        if page.address() >= HIGH_START {
+            match crate::high_paging::fill(self, page, 1, entry) {
+                Ok(()) => Ok(()),
+                Err(failure) => Err(failure.error),
+            }
+        } else {
+            replace_low_page_core(self, page, entry)
+        }
+    }
+
+    fn retain(&mut self, entry: PageEntry) {
+        if let Some(frame) = owned_backing(entry) {
+            assert!(self.hw.retain(frame.number()));
+        }
+    }
+
+    fn release(&mut self, entry: PageEntry) {
+        if let Some(frame) = owned_backing(entry) {
+            crate::paging::release_page(self, frame.number());
+        }
+    }
 }

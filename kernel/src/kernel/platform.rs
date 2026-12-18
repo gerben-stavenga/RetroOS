@@ -814,7 +814,7 @@ impl PhysicalView {
         assert!(offset < self.count);
         let frame = PhysicalFrame::new(self.first + offset as u64).unwrap();
         // This range excludes allocator RAM apart from permanent device buffers.
-        unsafe { Install::borrowed(frame, Access::ReadWrite, attributes) }
+        Install::borrowed(frame, Access::ReadWrite, attributes)
     }
 }
 
@@ -987,7 +987,7 @@ unsafe fn map_shared_backing<A: Core>(machine: &mut A, vpage: usize,
             let index = first + offset;
             let pointer = unsafe { core::ptr::NonNull::new_unchecked(base.as_ptr().add(index * 4096)) };
             let frame = unsafe { physical_frame(pointer) };
-            *entry = unsafe { Install::borrowed(frame, access, attributes) };
+            *entry = Install::borrowed(frame, access, attributes);
         }
         super::memory::install(machine, start.offset(first).unwrap(), batch).expect("cannot map shared backing");
     }
@@ -1096,21 +1096,6 @@ pub(crate) fn write_physical_frame(page: u64, offset: usize, bytes: &[u8]) {
 
 static FRAME_LAYOUT: spin::Once<&'static FrameLayout> = spin::Once::new();
 static FRAME_OWNERSHIP: spin::Once<FrameOwnership> = spin::Once::new();
-
-/// Start the frame pool, graduate to its full bitmap, then provision arch's
-/// resident reference tracking. The kernel heap must be ready to grow.
-pub fn init_memory(
-    layout: &'static FrameLayout,
-    occupied: &[core::ops::Range<u64>],
-    zero_page: u64,
-) -> FrameOwnership {
-    let storage = FrameOwnership::storage_layout(layout.frame_count());
-    let counts = unsafe { alloc::alloc::alloc_zeroed(storage) };
-    assert!(!counts.is_null(), "cannot allocate resident frame references");
-    let ownership = unsafe { FrameOwnership::from_layout(layout, counts, zero_page) };
-    init_phys(layout, ownership, occupied);
-    ownership
-}
 
 /// Initialize the physical frame allocator and `FrameOwnership` refcount table.
 pub fn init_phys(

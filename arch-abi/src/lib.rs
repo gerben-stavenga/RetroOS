@@ -5,6 +5,7 @@
 //! Backend-specific page-table and FPU representations are associated types.
 
 #![no_std]
+#![forbid(unsafe_code)]
 
 mod arch;
 pub use arch::{Core, X86, Memory, Vcpu};
@@ -22,7 +23,7 @@ use backend::page_supply_core;
 /// Number of scalar x86 I/O ports covered by the guest TSS bitmap. Ports at
 /// and above this limit remain denied permanently.
 pub const IO_POLICY_PORTS: usize = 0x3E0;
-pub const IO_POLICY_BYTES: usize = IO_POLICY_PORTS / 8;
+pub(crate) const IO_POLICY_BYTES: usize = IO_POLICY_PORTS / 8;
 
 /// Complete thread-derived scalar-port policy. x86 IOPB semantics are used
 /// directly: a set bit denies/traps the port, a clear bit permits it.
@@ -43,7 +44,7 @@ impl IoPolicy {
         }
     }
 
-    pub fn denied_bytes(&self) -> &[u8; IO_POLICY_BYTES] { &self.denied }
+    pub(crate) fn denied_bytes(&self) -> &[u8; IO_POLICY_BYTES] { &self.denied }
 }
 
 impl Default for IoPolicy {
@@ -163,13 +164,6 @@ pub const PAGE_SIZE: usize = 4096;
 /// Kernel virtual window reserved for physical framebuffer mappings.
 pub const FB_WINDOW_BASE: usize = 0xFC00_0000;
 pub const FB_WINDOW_END: usize = 0xFFE0_0000;
-
-/// Ring-0-only per-core alias window (4 pages per core × 64 cores = 1 MiB),
-/// below the LAPIC/HPET/IOAPIC pages at `0xFFF0_0000`. Outside `ring1_window`,
-/// so Ring 1 can never remap it.
-pub const PER_CORE_ALIAS_BASE: usize = FB_WINDOW_END;
-pub const PER_CORE_ALIAS_PAGES_PER_CORE: usize = 4;
-pub const PER_CORE_ALIAS_END: usize = 0xFFF0_0000;
 
 /// Boot-lifetime device mappings, below the 64 KiB physical-copy aperture.
 /// Drivers reserve disjoint spans here for MMIO and coherent DMA memory.

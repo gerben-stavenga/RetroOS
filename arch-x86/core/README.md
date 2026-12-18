@@ -21,11 +21,10 @@ defines slot access in terms of the CPU walk and unified physical memory.
 
 ## Checks
 
-From the workspace root, run the host tests and exercise the native adapter
-under KVM.
+The core is proved, not unit-tested. The KVM suite only checks the hardware
+facts the proofs take as axioms (e.g. ESPFIX returns to 16-bit stacks).
 
 ```sh
-bazelisk test //arch-x86/core:core_test //arch-x86:entry_frame_test
 bazelisk test --config=host //arch-interp:arch-interp-kvm-test
 ```
 

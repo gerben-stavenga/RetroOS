@@ -1,3 +1,4 @@
+use crate::x86_defs::FxState;
 /// Architectural capabilities shared by all cores. Published once by the BSP.
 #[derive(Clone, Copy)]
 pub struct CpuCapabilities {
@@ -24,6 +25,9 @@ pub struct CpuFrequency {
 }
 
 impl CpuCapabilities {
+    pub const fn empty() -> Self {
+        Self { features: 0, physical_bits: 0, family: 0, vendor: [0; 12], tsc_ratio: None, frequency: None }
+    }
     pub fn cr4(&self) -> bool {
         self.features & 1 != 0
     }
@@ -200,6 +204,54 @@ pub fn fx_format(cpu_paging: &crate::paging::CpuPaging, cr4: u32) -> FxFormat {
     } else {
         FxFormat::X87
     }
+}
+
+/// CR2: the faulting linear address. `wide` (compat mode) reads all 64 bits.
+pub fn fault_address<C: crate::hardware::X86>(ctx: &C, wide: bool) -> u64 {
+    if wide { ctx.read_cr2_wide() } else { u64::from(ctx.read_cr2()) }
+}
+
+/// CR4, or 0 on CPUs without it (late 486s can have CPUID but no CR4).
+pub fn cr4<H: crate::hardware::Hardware>(hw: &H) -> u32 {
+    if hw.machine().caps.cr4() { hw.read_cr4() } else { 0 }
+}
+
+/// VME is on: the CPU virtualizes IF for VM86 itself.
+pub fn vme_enabled<H: crate::hardware::Hardware>(hw: &H) -> bool {
+    cr4(hw) & crate::x86_defs::cr4::VME != 0
+}
+
+/// Save the live FPU state in the format the current mode and CR4 allow.
+pub fn save_fx<H: crate::hardware::Hardware>(ctx: &mut crate::core_state::Core<H>, area: &mut FxState) {
+    match fx_format(&ctx.state.paging, cr4(&ctx.hw)) {
+        FxFormat::Wide => ctx.hw.fxsave_wide(area),
+        FxFormat::Sse => ctx.hw.fxsave(area),
+        FxFormat::X87 => ctx.hw.fsave(area),
+    }
+}
+
+/// Load FPU state saved by [`save_fx`] under the same mode.
+pub fn restore_fx<H: crate::hardware::Hardware>(ctx: &mut crate::core_state::Core<H>, area: &FxState) {
+    match fx_format(&ctx.state.paging, cr4(&ctx.hw)) {
+        FxFormat::Wide => ctx.hw.fxrstor_wide(area),
+        FxFormat::Sse => ctx.hw.fxrstor(area),
+        FxFormat::X87 => ctx.hw.frstor(area),
+    }
+}
+
+/// Swap the live FPU state with `fx`.
+pub fn switch_fx<H: crate::hardware::Hardware>(ctx: &mut crate::core_state::Core<H>, fx: &mut FxState) {
+    let mut live = FxState::zeroed();
+    save_fx(ctx, &mut live);
+    restore_fx(ctx, fx);
+    *fx = live;
+}
+
+/// Capture the just-initialized FPU state as the template for new threads.
+pub fn capture_clean_fx<H: crate::hardware::Hardware>(ctx: &mut crate::core_state::Core<H>) {
+    let mut clean = FxState::zeroed();
+    save_fx(ctx, &mut clean);
+    ctx.state.clean_fx = clean;
 }
 
 /// ACPI soft-off through a PIIX4-class southbridge, whose PM I/O block sits

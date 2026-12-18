@@ -94,25 +94,8 @@ pub trait X86 {
     /// Swap the live FPU/SSE image with `fx`, independently of the address space.
     fn switch_fx(&mut self, fx: &mut Self::Fx);
 
-    /// Standard x86 FXSAVE image for a Linux signal frame, when supported.
-    fn fx_state_bytes(_fx: &Self::Fx) -> Option<&[u8; 512]> { None }
-
-    fn fx_state_bytes_mut(_fx: &mut Self::Fx) -> Option<&mut [u8; 512]> { None }
-
     /// A clean FPU/SSE save area for a fresh thread.
     fn clean_fx_template(&self) -> Self::Fx;
-
-    /// The guest's current x87 top-of-stack register, ST(0), as the raw 80-bit
-    /// extended value.
-    ///
-    /// The MMIO instruction decoder needs it: an x87 store (`fstp [mmio]`) to a
-    /// trapped aperture faults like any other write, and the value being stored
-    /// lives nowhere in the general registers. Reading it must not disturb the
-    /// stack — `fpu_pop` is the separate half, for the popping forms.
-    fn fpu_st0(&self) -> [u8; 10];
-
-    /// Pop the guest's x87 stack, discarding ST(0).
-    fn fpu_pop(&mut self);
 
     // CPU capabilities and native registers
 

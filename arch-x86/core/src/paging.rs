@@ -309,87 +309,73 @@ pub(crate) fn root_base_for_mode(levels: usize, epp: usize) -> usize {
     (recursive_idx_for_mode(levels, epp) - PAGE_TABLE_BASE_IDX) * epp
 }
 
+use crate::core_state::Core;
 use arch_abi::PAGE_SIZE;
-use arch_abi::backend::{FrameRefs, PageSupplyOps};
-use arch_abi::page_supply::PageInput;
+use crate::hardware::Hardware;
+use crate::live_paging::{
+    copy_frame, flush_tlb_for, publish_kernel_root, read_child, read_entry_at, reload_cr3, swap_destination,
+    temp_entry_address, temp_swap_in, write_child, write_entry_at,
+};
 
-/// Unified hardware/memory callbacks for low-4 GiB and kernel page-table operations.
-pub trait PagingOps<E: Entry>: FrameRefs + crate::hardware::LiveEntries<Slot = E> {
-    fn mapped_buffer(&mut self) -> &mut [u8; PAGE_SIZE];
-    fn publish_kernel_root(&mut self, slot: usize, entry: E);
-    fn temp_swap_in<'a>(&'a mut self, page: u64) -> (u64, &'a mut [u8; PAGE_SIZE]);
-    fn invlpg(&mut self, page_idx: usize);
-    fn invalidate_tlb(&mut self);
-    fn flush_tlb(&mut self, cpu: &mut CpuPaging);
-    fn write_cr3(&mut self, cr3: u64);
-}
-
+/// Drop one reference to `page`; the last one retires it, storing the free-list link in the page.
 #[inline]
-fn release_page_low<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(supply: &mut S, hw: &mut H, page: u64) {
-    if hw.release_unless_unique(page) {
-        let next = supply.retire(page);
-        let (saved, buf) = hw.temp_swap_in(page);
-        write_le_u64(buf, 0, next);
-        let _ = hw.temp_swap_in(saved);
+pub(crate) fn release_page<H: Hardware>(
+    ctx: &mut Core<H>,
+    page: u64,
+) {
+    if ctx.hw.release_unless_unique(page) {
+        let next = ctx.state.supply.retire(page);
+        crate::live_paging::write_link(&mut ctx.hw, page, next);
     }
 }
 
 #[inline]
-fn zero_phys_page_low<E: Entry, H: PagingOps<E>>(hw: &mut H, frame: u64) {
-    let (saved, buf) = hw.temp_swap_in(frame);
-    buf.fill(0);
-    let _ = hw.temp_swap_in(saved);
-}
-
-#[inline(never)]
-fn copy_phys_page_low<E: Entry, H: PagingOps<E>>(hw: &mut H, src: u64, dst: u64) {
-    let mut tmp = [0u8; PAGE_SIZE];
-    let (saved, buf) = hw.temp_swap_in(src);
-    tmp.copy_from_slice(buf);
-    let (_, buf) = hw.temp_swap_in(dst);
-    buf.copy_from_slice(&tmp);
-    let _ = hw.temp_swap_in(saved);
+fn zero_phys_page_low<E: Entry, H: Hardware<Slot = E>>(hw: &mut H, frame: u64) {
+    let saved = temp_swap_in(hw, frame);
+    let temp = H::temp_window();
+    hw.fill(temp, 0, PAGE_SIZE);
+    let _ = temp_swap_in(hw, saved);
 }
 
 #[inline]
-fn share_and_copy_from_phys_low<E: Entry, H: PagingOps<E>>(
+fn share_and_copy_from_phys_low<E: Entry, H: Hardware<Slot = E>>(
     hw: &mut H,
     old_phys: u64,
-    child_base: usize,
+    new_phys: u64,
 ) {
     let n = E::epp();
-    let sz = PAGE_SIZE / n;
-    let (saved, _) = hw.temp_swap_in(old_phys);
+    let saved_dst = swap_destination(hw, E::new(new_phys, true, false));
+    let saved = temp_swap_in(hw, old_phys);
     let mut i = 0;
     while i < n {
-        let buf = hw.mapped_buffer();
-        let off = i * sz;
-        let mut e = E::from_ne_bytes(&buf[off..off + sz]);
+        let address = temp_entry_address::<E>(H::temp_window(), i);
+        let mut e: E = read_entry_at(hw, address);
         if e.owns_frame_entry() {
             e = e.clear_hw_writable_entry();
-            e.write_ne_bytes(&mut buf[off..off + sz]);
+            write_entry_at(hw, address, e);
         }
-        let _ = hw.swap_entry(child_base + i, e);
+        write_child(hw, i, e);
         i += 1;
     }
-    let _ = hw.temp_swap_in(saved);
+    let _ = temp_swap_in(hw, saved);
     // The child table now references every owned frame a second time.
     let mut i = 0;
     while i < n {
-        let e = hw.load_entry(child_base + i);
+        let e = read_child(hw, i);
         if e.owns_frame_entry() {
             hw.retain(e.page());
         }
         i += 1;
     }
+    let _ = swap_destination(hw, saved_dst);
 }
 
 #[inline]
 #[must_use]
-pub(crate) fn write_entry<E: Entry, H: PagingOps<E>>(hw: &mut H, idx: usize, incoming: E) -> E {
+pub(crate) fn write_entry<E: Entry, H: Hardware<Slot = E>>(hw: &mut H, idx: usize, incoming: E) -> E {
     let (outgoing, root_slot) = write_live_entry(hw, idx, incoming);
     if let Some(slot) = root_slot {
-        hw.publish_kernel_root(slot, incoming);
+        publish_kernel_root(hw, slot, incoming);
     }
     outgoing
 }
@@ -398,41 +384,38 @@ pub(crate) fn write_entry<E: Entry, H: PagingOps<E>>(hw: &mut H, idx: usize, inc
 /// - Sole owner (`ref_count == 1` and not `FOREIGN`): promote in place.
 /// - Shared or `FOREIGN`: copy contents to a fresh frame, remap writable,
 ///   and release the displaced frame if it was owned.
-fn cow_leaf<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(
-    supply: &mut S,
-    input: &mut PageInput,
-    hw: &mut H,
+fn cow_leaf<E: Entry, H: Hardware<Slot = E>>(
+    ctx: &mut Core<H>,
     idx: usize,
 ) {
-    let old = hw.load_entry(idx);
+    let old = crate::live_paging::load_entry(&ctx.hw, idx);
     let old_phys = old.page();
-    if hw.references(old_phys) == 1 && !old.is_foreign_entry() {
-        let _ = write_entry(hw, idx, old.with_hw_writable_entry());
+    if ctx.hw.references(old_phys) == 1 && !old.is_foreign_entry() {
+        let _ = write_entry(&mut ctx.hw, idx, old.with_hw_writable_entry());
         return;
     }
-    let new_phys = supply.take_page(input).expect("mapping has no supplied backing page");
-    copy_phys_page_low(hw, old_phys, new_phys);
-    let _ = write_entry(hw, idx, old.remap_writable_entry(new_phys));
+    let new_phys = ctx.state.supply.take_page(&mut ctx.state.input).expect("mapping has no supplied backing page");
+    copy_frame(&mut ctx.hw, old_phys, new_phys);
+    let _ = write_entry(&mut ctx.hw, idx, old.remap_writable_entry(new_phys));
     if old.owns_frame_entry() {
-        release_page_low(supply, hw, old_phys);
+        release_page(ctx, old_phys);
     }
 }
 
 /// Drain every present or `NO_ACCESS` entry in a sole-owned leaf PT (`Entry32` or `Entry64`),
 /// clearing each slot and releasing owned frames (never releasing `FOREIGN`).
-pub(crate) fn free_leaf_table<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(
-    supply: &mut S,
-    hw: &mut H,
+pub(crate) fn free_leaf_table<E: Entry, H: Hardware<Slot = E>>(
+    ctx: &mut Core<H>,
     child_base: usize,
     epp: usize,
 ) {
     let mut j = 0;
     while j < epp {
-        let e = hw.load_entry(child_base + j);
+        let e = crate::live_paging::load_entry(&ctx.hw, child_base + j);
         if e.present() || e.is_no_access_entry() {
-            let _ = write_entry(hw, child_base + j, E::default());
+            let _ = write_entry(&mut ctx.hw, child_base + j, E::default());
             if e.owns_frame_entry() {
-                release_page_low(supply, hw, e.page());
+                release_page(ctx, e.page());
             }
         }
         j += 1;
@@ -443,165 +426,152 @@ pub(crate) fn free_leaf_table<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(
 // 64-bit sparse high-memory paging core (`high_paging.rs` outer loops)
 // ============================================================================
 
-/// Hardware/table operations for 64-bit sparse paging (`PML4[1..255]`, `512 GiB .. 128 TiB`).
-/// Monomorphized at compile time (zero runtime overhead); translated by Aeneas into a Lean
-/// state-transformer record so TLB coherence and page-table refinement are proved directly
-/// on the real Rust loops.
-pub trait HighTableOps: FrameRefs {
-    fn read_root(&self, index: usize) -> Entry64;
-    fn write_root(&mut self, index: usize, entry: Entry64);
-    fn temp_swap_in<'a>(&'a mut self, page: u64) -> (u64, &'a mut [u8; PAGE_SIZE]);
-    fn invalidate_tlb(&mut self);
-}
-
 #[inline]
-pub(crate) fn high_read_table<H: HighTableOps>(hw: &mut H, frame: u64, index: usize) -> Entry64 {
-    let (saved, buf) = hw.temp_swap_in(frame);
-    let off = index * 8;
-    let entry = Entry64(read_le_u64(buf, off));
-    let _ = hw.temp_swap_in(saved);
+pub(crate) fn high_read_table<H: Hardware>(hw: &mut H, frame: u64, index: usize) -> Entry64 {
+    let saved = temp_swap_in(hw, frame);
+    let entry = hw.load::<Entry64>(temp_entry_address::<Entry64>(H::temp_window(), index));
+    let _ = temp_swap_in(hw, saved);
     entry
 }
 
 #[inline]
-pub(crate) fn high_write_table<H: HighTableOps>(hw: &mut H, frame: u64, index: usize, entry: Entry64) {
-    let (saved, buf) = hw.temp_swap_in(frame);
-    let off = index * 8;
-    write_le_u64(buf, off, entry.0);
-    let _ = hw.temp_swap_in(saved);
+pub(crate) fn high_write_table<H: Hardware>(hw: &mut H, frame: u64, index: usize, entry: Entry64) {
+    let saved = temp_swap_in(hw, frame);
+    let address = temp_entry_address::<Entry64>(H::temp_window(), index);
+    hw.store::<Entry64>(address, entry);
+    let _ = temp_swap_in(hw, saved);
 }
 
 #[inline]
-pub(crate) fn high_fill_table<H: HighTableOps>(hw: &mut H, frame: u64, fill: Entry64) {
-    let (saved, buf) = hw.temp_swap_in(frame);
+pub(crate) fn high_fill_table<H: Hardware>(hw: &mut H, frame: u64, fill: Entry64) {
+    let saved = temp_swap_in(hw, frame);
+    let temp = H::temp_window();
     let mut index = 0;
     while index < 512 {
-        write_le_u64(buf, index * 8, fill.0);
+        hw.store::<Entry64>(temp + index * 8, fill);
         index += 1;
     }
-    let _ = hw.temp_swap_in(saved);
-}
-
-#[inline(never)]
-pub(crate) fn high_copy_phys_page<H: HighTableOps>(hw: &mut H, src: u64, dst: u64) {
-    let mut tmp = [0u8; PAGE_SIZE];
-    let (saved, buf) = hw.temp_swap_in(src);
-    tmp.copy_from_slice(buf);
-    let (_, buf) = hw.temp_swap_in(dst);
-    buf.copy_from_slice(&tmp);
-    let _ = hw.temp_swap_in(saved);
-}
-
-#[inline]
-pub(crate) fn release_page_high<S: PageSupplyOps, H: HighTableOps>(supply: &mut S, hw: &mut H, page: u64) {
-    if hw.release_unless_unique(page) {
-        let next = supply.retire(page);
-        let (saved, buf) = hw.temp_swap_in(page);
-        write_le_u64(buf, 0, next);
-        let _ = hw.temp_swap_in(saved);
-    }
+    let _ = temp_swap_in(hw, saved);
 }
 
 /// Share `PML4[1..255]` between the active process and `child_slots[0..255]`,
 /// clearing `READ_WRITE` and retaining refcounts on present then flush TLB.
-pub(crate) fn high_fork_core<H: HighTableOps>(child_slots: &mut [Entry64], hw: &mut H) {
+pub(crate) fn high_fork_core<H: Hardware>(child_slots: &mut [Entry64], hw: &mut H) {
     let mut index: usize = 1;
     while index < 256 && (index - 1) < child_slots.len() {
-        let mut entry = hw.read_root(index);
+        let mut entry = crate::live_paging::pml4_entry(hw, index);
         if entry.is_present() {
             entry = entry.clear_hw_writable();
             hw.retain(entry.page_num());
-            hw.write_root(index, entry);
+            crate::live_paging::set_pml4_entry(hw, index, entry);
         }
         child_slots[index - 1] = entry;
         index += 1;
     }
-    hw.invalidate_tlb();
+    reload_cr3(hw);
 }
 
 /// Release a leaf (level 0) 64-bit sparse entry: skips non-present non-`RESERVED` and `FOREIGN`.
-fn high_release_l0<S: PageSupplyOps, H: HighTableOps>(supply: &mut S, entry: Entry64, hw: &mut H) {
+fn high_release_l0<H: Hardware>(
+    ctx: &mut Core<H>,
+    entry: Entry64,
+) {
     if !entry.is_present() && !entry.is_no_access() {
         return;
     }
     if entry.is_foreign() {
         return;
     }
-    release_page_high(supply, hw, entry.page_num());
+    release_page(ctx, entry.page_num());
 }
 
 /// Release a level-1 (PT) 64-bit sparse entry: if present & sole-owned, drain all 512 leaves.
-fn high_release_l1<S: PageSupplyOps, H: HighTableOps>(supply: &mut S, entry: Entry64, hw: &mut H) {
+fn high_release_l1<H: Hardware>(
+    ctx: &mut Core<H>,
+    entry: Entry64,
+) {
     if !entry.is_present() {
         return;
     }
     let page = entry.page_num();
-    if hw.references(page) == 1 {
+    if ctx.hw.references(page) == 1 {
         let mut index: usize = 0;
         while index < 512 {
-            let child = high_read_table(hw, page, index);
-            high_release_l0(supply, child, hw);
+            let child = high_read_table(&mut ctx.hw, page, index);
+            high_release_l0(ctx, child);
             index += 1;
         }
     }
-    release_page_high(supply, hw, page);
+    release_page(ctx, page);
 }
 
 /// Release a level-2 (PD) 64-bit sparse entry: if present & sole-owned, drain all 512 PTs.
-fn high_release_l2<S: PageSupplyOps, H: HighTableOps>(supply: &mut S, entry: Entry64, hw: &mut H) {
+fn high_release_l2<H: Hardware>(
+    ctx: &mut Core<H>,
+    entry: Entry64,
+) {
     if !entry.is_present() {
         return;
     }
     let page = entry.page_num();
-    if hw.references(page) == 1 {
+    if ctx.hw.references(page) == 1 {
         let mut index: usize = 0;
         while index < 512 {
-            let child = high_read_table(hw, page, index);
-            high_release_l1(supply, child, hw);
+            let child = high_read_table(&mut ctx.hw, page, index);
+            high_release_l1(ctx, child);
             index += 1;
         }
     }
-    release_page_high(supply, hw, page);
+    release_page(ctx, page);
 }
 
 /// Release a level-3 (PDPT / PML4 child) 64-bit sparse entry: if present & sole-owned, drain all 512 PDs.
-fn high_release_l3<S: PageSupplyOps, H: HighTableOps>(supply: &mut S, entry: Entry64, hw: &mut H) {
+fn high_release_l3<H: Hardware>(
+    ctx: &mut Core<H>,
+    entry: Entry64,
+) {
     if !entry.is_present() {
         return;
     }
     let page = entry.page_num();
-    if hw.references(page) == 1 {
+    if ctx.hw.references(page) == 1 {
         let mut index: usize = 0;
         while index < 512 {
-            let child = high_read_table(hw, page, index);
-            high_release_l2(supply, child, hw);
+            let child = high_read_table(&mut ctx.hw, page, index);
+            high_release_l2(ctx, child);
             index += 1;
         }
     }
-    release_page_high(supply, hw, page);
+    release_page(ctx, page);
 }
 
 /// Dispatch `high_paging.rs::release(entry, level)` for `level ∈ 0..=3`.
-pub(crate) fn high_release_core<S: PageSupplyOps, H: HighTableOps>(supply: &mut S, entry: Entry64, level: u32, hw: &mut H) {
+pub(crate) fn high_release_core<H: Hardware>(
+    ctx: &mut Core<H>,
+    entry: Entry64,
+    level: u32,
+) {
     match level {
-        0 => high_release_l0(supply, entry, hw),
-        1 => high_release_l1(supply, entry, hw),
-        2 => high_release_l2(supply, entry, hw),
-        _ => high_release_l3(supply, entry, hw),
+        0 => high_release_l0(ctx, entry),
+        1 => high_release_l1(ctx, entry),
+        2 => high_release_l2(ctx, entry),
+        _ => high_release_l3(ctx, entry),
     }
 }
 
 /// Clean all 64-bit sparse mappings (`PML4[1..255]`) of the active process, leaving
 /// `PML4[0]` (32-bit user + 1 GiB kernel) and `PML4[256..511]` untouched, then flush TLB.
-pub(crate) fn high_clean_core<S: PageSupplyOps, H: HighTableOps>(supply: &mut S, hw: &mut H) {
+pub(crate) fn high_clean_core<H: Hardware>(
+    ctx: &mut Core<H>,
+) {
     let mut index: usize = 1;
     while index < 256 {
-        let entry = hw.read_root(index);
-        hw.write_root(index, Entry64(0));
-        high_release_l3(supply, entry, hw);
+        let entry = crate::live_paging::pml4_entry(&mut ctx.hw, index);
+        crate::live_paging::set_pml4_entry(&mut ctx.hw, index, Entry64(0));
+        high_release_l3(ctx, entry);
         index += 1;
     }
-    hw.invalidate_tlb();
+    reload_cr3(&mut ctx.hw);
 }
 
 /// Return a private writable child table for `entry`:
@@ -609,39 +579,37 @@ pub(crate) fn high_clean_core<S: PageSupplyOps, H: HighTableOps>(supply: &mut S,
 /// - Present & shared (`ref_count > 1`): allocate a fresh table, share-and-copy all 512 children,
 ///   release the old table reference, and repoint `*entry` to the new table.
 /// - Present & sole-owned: promote `*entry` to hardware writable.
-pub(crate) fn high_table_core<S: PageSupplyOps, H: HighTableOps>(
-    supply: &mut S,
-    input: &mut PageInput,
+pub(crate) fn high_table_core<H: Hardware>(
+    ctx: &mut Core<H>,
     entry: &mut Entry64,
-    hw: &mut H,
 ) -> Option<u64> {
     let cur = *entry;
     if !cur.is_present() {
-        let Some(page) = supply.take_page(input) else {
+        let Some(page) = ctx.state.supply.take_page(&mut ctx.state.input) else {
             return None;
         };
-        high_fill_table(hw, page, cur);
+        high_fill_table(&mut ctx.hw, page, cur);
         *entry = Entry64((page << 12) | flags::PRESENT | flags::READ_WRITE | flags::USER);
         return Some(page);
     }
     let old_page = cur.page_num();
-    if hw.references(old_page) > 1 {
-        let Some(page) = supply.take_page(input) else {
+    if ctx.hw.references(old_page) > 1 {
+        let Some(page) = ctx.state.supply.take_page(&mut ctx.state.input) else {
             return None;
         };
-        high_fill_table(hw, page, Entry64(0));
+        high_fill_table(&mut ctx.hw, page, Entry64(0));
         let mut index: usize = 0;
         while index < 512 {
-            let mut child = high_read_table(hw, old_page, index);
+            let mut child = high_read_table(&mut ctx.hw, old_page, index);
             if child.owns_frame() {
                 child = child.clear_hw_writable();
-                hw.retain(child.page_num());
-                high_write_table(hw, old_page, index, child);
+                ctx.hw.retain(child.page_num());
+                high_write_table(&mut ctx.hw, old_page, index, child);
             }
-            high_write_table(hw, page, index, child);
+            high_write_table(&mut ctx.hw, page, index, child);
             index += 1;
         }
-        release_page_high(supply, hw, old_page);
+        release_page(ctx, old_page);
         *entry = Entry64((page << 12) | flags::PRESENT | flags::READ_WRITE | flags::USER);
         return Some(page);
     }
@@ -831,18 +799,17 @@ fn target_cr3_for_mode(
 
 /// Enforce mode-appropriate `USER` bits on virtual `ROOT[0..3]`, sanitize `cpu.hw_pdpt`
 /// in PAE/Compat mode via `encode_pae_pdpte`, and load the exact target `CR3` (flushing the TLB).
-pub(crate) fn sync_and_load_cr3<E: Entry, H: PagingOps<E>>(
-    cpu: &mut CpuPaging,
+pub(crate) fn sync_and_load_cr3<E: Entry, H: Hardware<Slot = E>>(
+    ctx: &mut Core<H>,
     phys_bits: u32,
     root_pd_phys: u64,
     hw_pdpt_phys: u64,
     pml4_phys: u64,
-    hw: &mut H,
 ) -> bool {
-    let ok = sync_pae_hw_pdpt_core(cpu, hw, phys_bits);
+    let ok = sync_pae_hw_pdpt_core(ctx, phys_bits);
     if ok {
-        let cr3 = target_cr3_for_mode(cpu.mode, root_pd_phys, hw_pdpt_phys, pml4_phys);
-        hw.write_cr3(cr3);
+        let cr3 = target_cr3_for_mode(ctx.state.paging.mode, root_pd_phys, hw_pdpt_phys, pml4_phys);
+        ctx.hw.write_cr3(cr3 as u32);
     }
     ok
 }
@@ -850,27 +817,27 @@ pub(crate) fn sync_and_load_cr3<E: Entry, H: PagingOps<E>>(
 /// Sync PAE/Compat `USER` bits on virtual `ROOT[0..3]` and sanitize `cpu.hw_pdpt`
 /// through the recursive window (no-op in Legacy mode).
 pub(crate) fn sync_pae_hw_pdpt_core<E: Entry>(
-    cpu: &mut CpuPaging,
-    hw: &mut impl crate::hardware::LiveEntries<Slot = E>,
+    ctx: &mut Core<impl crate::hardware::Hardware<Slot = E>>,
     phys_bits: u32,
 ) -> bool {
     if !E::is_pae() { return true; }
-    let root = cpu.root_base();
+    let root = ctx.state.paging.root_base();
     let mut ok = true;
-    match cpu.mode {
+    match ctx.state.paging.mode {
         CoreCpuMode::Legacy => {}
         CoreCpuMode::Pae => {
             let mut i: usize = 0;
             while i < 3 && root + i < NUM_ENTRIES {
-                if hw.load_entry(root + i).present() {
-                    let _ = hw.swap_entry(root + i, E::from_raw(hw.load_entry(root + i).raw() & !flags::USER));
+                if crate::live_paging::load_entry(&ctx.hw, root + i).present() {
+                    let entry = E::from_raw(crate::live_paging::load_entry(&ctx.hw, root + i).raw() & !flags::USER);
+                    let _ = crate::live_paging::swap_entry(&mut ctx.hw, root + i, entry);
                 }
                 i += 1;
             }
             let mut j: usize = 0;
             while ok && j < 4 && root + j < NUM_ENTRIES {
-                match encode_pae_pdpte(hw.load_entry(root + j).raw(), phys_bits) {
-                    Some(v) => cpu.hw_pdpt.0[j] = v,
+                match encode_pae_pdpte(crate::live_paging::load_entry(&ctx.hw, root + j).raw(), phys_bits) {
+                    Some(v) => ctx.state.paging.hw_pdpt.0[j] = v,
                     None => ok = false,
                 }
                 j += 1;
@@ -879,15 +846,16 @@ pub(crate) fn sync_pae_hw_pdpt_core<E: Entry>(
         CoreCpuMode::Compat => {
             let mut i: usize = 0;
             while i < 3 && root + i < NUM_ENTRIES {
-                if hw.load_entry(root + i).present() {
-                    let _ = hw.swap_entry(root + i, E::from_raw(hw.load_entry(root + i).raw() | flags::USER));
+                if crate::live_paging::load_entry(&ctx.hw, root + i).present() {
+                    let entry = E::from_raw(crate::live_paging::load_entry(&ctx.hw, root + i).raw() | flags::USER);
+                    let _ = crate::live_paging::swap_entry(&mut ctx.hw, root + i, entry);
                 }
                 i += 1;
             }
             let mut j: usize = 0;
             while ok && j < 4 && root + j < NUM_ENTRIES {
-                match encode_pae_pdpte(hw.load_entry(root + j).raw(), phys_bits) {
-                    Some(v) => cpu.hw_pdpt.0[j] = v,
+                match encode_pae_pdpte(crate::live_paging::load_entry(&ctx.hw, root + j).raw(), phys_bits) {
+                    Some(v) => ctx.state.paging.hw_pdpt.0[j] = v,
                     None => ok = false,
                 }
                 j += 1;
@@ -901,75 +869,114 @@ pub(crate) fn sync_pae_hw_pdpt_core<E: Entry>(
 // Low 4 GiB Recursive Page-Table Operations (Legacy 32-bit + PAE/Compat 64-bit)
 // ============================================================================
 
+/// Make the tables above low slot `index` present and writable, so the slot
+/// itself can be written. An empty parent first points at the shared zero
+/// table; a read-only one is copied. Returns `false` only when a copy is
+/// needed and no page is available. Used by both the page-fault path and the
+/// mapping engine.
+pub(crate) fn prepare_tables<E: Entry, H: Hardware<Slot = E>>(
+    ctx: &mut Core<H>,
+    index: usize,
+    zero_page: u64,
+) -> bool {
+    let pd = PAGE_TABLE_BASE_IDX + index / E::epp();
+    if E::is_pae() {
+        let pdpt = PAGE_TABLE_BASE_IDX + pd / E::epp();
+        // PAE PDPTEs have no USER bit; compat-mode root entries do.
+        let user = ctx.state.paging.mode != CoreCpuMode::Pae;
+        if !prepare_table(ctx, pdpt, user, zero_page) {
+            return false;
+        }
+    }
+    prepare_table(ctx, pd, true, zero_page)
+}
+
+fn prepare_table<E: Entry, H: Hardware<Slot = E>>(
+    ctx: &mut Core<H>,
+    slot: usize,
+    user: bool,
+    zero_page: u64,
+) -> bool {
+    if !crate::live_paging::load_entry(&ctx.hw, slot).present() {
+        let mut raw = (zero_page << 12) | flags::PRESENT;
+        if user {
+            raw |= flags::USER;
+        }
+        let _ = write_entry(&mut ctx.hw, slot, E::from_raw(raw));
+        flush_tlb_for(ctx);
+    }
+    if !crate::live_paging::load_entry(&ctx.hw, slot).hw_writable() {
+        if !ctx.state.supply.page_available(&mut ctx.state.input) {
+            return false;
+        }
+        cow_entry_core(ctx, slot);
+    }
+    true
+}
+
 /// Generic COW for a single entry (leaf data page or page-table entry).
-pub(crate) fn cow_entry_core<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(
-    cpu: &mut CpuPaging,
-    supply: &mut S,
-    input: &mut PageInput,
-    hw: &mut H,
+pub(crate) fn cow_entry_core<E: Entry, H: Hardware<Slot = E>>(
+    ctx: &mut Core<H>,
     idx: usize,
 ) {
     if idx < PAGE_TABLE_BASE_IDX {
-        cow_leaf(supply, input, hw, idx);
-        hw.invlpg(idx);
+        cow_leaf(ctx, idx);
+        ctx.hw.invlpg(idx * PAGE_SIZE);
         return;
     }
-    let cur = hw.load_entry(idx);
+    let cur = crate::live_paging::load_entry(&ctx.hw, idx);
     let old_phys = cur.page();
-    if hw.references(old_phys) == 1 && !cur.is_foreign_entry() {
-        let _ = write_entry(hw, idx, cur.with_hw_writable_entry());
-        hw.invalidate_tlb();
+    if ctx.hw.references(old_phys) == 1 && !cur.is_foreign_entry() {
+        let _ = write_entry(&mut ctx.hw, idx, cur.with_hw_writable_entry());
+        reload_cr3(&mut ctx.hw);
         return;
     }
-    let child_base = (idx - PAGE_TABLE_BASE_IDX) * E::epp();
     let user_bit = cur.raw() & flags::USER;
-    let new_p = supply.take_page(input).expect("COW has no supplied backing page");
+    let new_p = ctx.state.supply.take_page(&mut ctx.state.input).expect("COW has no supplied backing page");
     let new_entry = E::from_raw((new_p << 12) | flags::PRESENT | flags::READ_WRITE | user_bit);
-    let _ = write_entry(hw, idx, new_entry);
-    hw.invalidate_tlb();
-    share_and_copy_from_phys_low(hw, old_phys, child_base);
+    // Until publication, even a nested walk must only see the old table.
+    share_and_copy_from_phys_low(&mut ctx.hw, old_phys, new_p);
+    let _ = write_entry(&mut ctx.hw, idx, new_entry);
+    reload_cr3(&mut ctx.hw);
     if cur.owns_frame_entry() {
-        release_page_low(supply, hw, old_phys);
+        release_page(ctx, old_phys);
     }
-    hw.flush_tlb(cpu);
+    flush_tlb_for(ctx);
 }
 
 /// Generic fork of the low user root (`PD[0..768]` in legacy, `PDPT[0..3]` in PAE/compat).
-pub(crate) fn fork_core<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(
-    cpu: &mut CpuPaging,
-    supply: &mut S,
-    input: &mut PageInput,
+pub(crate) fn fork_core<E: Entry, H: Hardware<Slot = E>>(
+    ctx: &mut Core<H>,
     dst: &mut [E],
-    hw: &mut H,
 ) {
     let levels = if E::is_pae() { 3 } else { 2 };
     let root = root_base_for_mode(levels, E::epp());
     let user_count = recursive_idx_for_mode(levels, E::epp()) - root;
     let mut i: usize = 0;
     while i < user_count && i < dst.len() {
-        let mut e = hw.load_entry(root + i);
+        let mut e = crate::live_paging::load_entry(&ctx.hw, root + i);
         if e.owns_frame_entry() {
             e = e.clear_hw_writable_entry();
-            let _ = write_entry(hw, root + i, e);
-            hw.retain(e.page());
+            let _ = write_entry(&mut ctx.hw, root + i, e);
+            ctx.hw.retain(e.page());
         }
         dst[i] = e;
         i += 1;
     }
     if E::is_pae() {
-        hw.invalidate_tlb();
-        if cpu.mode == CoreCpuMode::Pae {
+        reload_cr3(&mut ctx.hw);
+        if ctx.state.paging.mode == CoreCpuMode::Pae {
             let mut j: usize = 0;
             while j < user_count {
-                let e = hw.load_entry(root + j);
+                let e = crate::live_paging::load_entry(&ctx.hw, root + j);
                 if e.present() && !e.hw_writable() {
-                    cow_entry_core(cpu, supply, input, hw, root + j);
+                    cow_entry_core(ctx, root + j);
                 }
                 j += 1;
             }
         }
     }
-    hw.flush_tlb(cpu);
+    flush_tlb_for(ctx);
 }
 
 /// If `idx` addresses a kernel-half root slot (`PD[769..1024]` or `PDPT[5..512]`),
@@ -990,83 +997,95 @@ pub(crate) fn kernel_root_slot<E: Entry>(idx: usize) -> Option<usize> {
 /// Store first so a COW fault on a recursively mapped table keeps the outgoing frame alive.
 #[inline]
 #[must_use]
-pub(crate) fn write_live_entry<E: Entry>(hw: &mut impl crate::hardware::LiveEntries<Slot = E>, idx: usize, incoming: E) -> (E, Option<usize>) {
-    let outgoing = hw.swap_entry(idx, incoming);
+pub(crate) fn write_live_entry<E: Entry>(hw: &mut impl crate::hardware::Hardware<Slot = E>, idx: usize, incoming: E) -> (E, Option<usize>) {
+    let outgoing = crate::live_paging::swap_entry(hw, idx, incoming);
     (outgoing, kernel_root_slot::<E>(idx))
 }
 
-fn replace_mapping_low<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(supply: &mut S, hw: &mut H, idx: usize, incoming: E) {
-    let outgoing = write_entry(hw, idx, incoming);
+fn replace_mapping_low<E: Entry, H: Hardware<Slot = E>>(
+    ctx: &mut Core<H>,
+    idx: usize,
+    incoming: E,
+) {
+    let outgoing = write_entry(&mut ctx.hw, idx, incoming);
     if outgoing.owns_frame_entry() {
-        release_page_low(supply, hw, outgoing.page());
+        release_page(ctx, outgoing.page());
     }
 }
 
-fn free_pt_core<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(supply: &mut S, hw: &mut H, pt_idx: usize) {
-    let cur = hw.load_entry(pt_idx);
+fn free_pt_core<E: Entry, H: Hardware<Slot = E>>(
+    ctx: &mut Core<H>,
+    pt_idx: usize,
+) {
+    let cur = crate::live_paging::load_entry(&ctx.hw, pt_idx);
     if !cur.present() { return; }
     let phys = cur.page();
-    if hw.references(phys) == 1 {
+    if ctx.hw.references(phys) == 1 {
         if !cur.hw_writable() {
-            let _ = write_entry(hw, pt_idx, cur.with_hw_writable_entry());
-            hw.invalidate_tlb();
+            let _ = write_entry(&mut ctx.hw, pt_idx, cur.with_hw_writable_entry());
+            reload_cr3(&mut ctx.hw);
         }
         let epp = E::epp();
         let child_base = (pt_idx - PAGE_TABLE_BASE_IDX) * epp;
-        free_leaf_table(supply, hw, child_base, epp);
+        free_leaf_table(ctx, child_base, epp);
     }
-    replace_mapping_low(supply, hw, pt_idx, E::default());
+    replace_mapping_low(ctx, pt_idx, E::default());
 }
 
-fn free_pd_core<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(supply: &mut S, hw: &mut H, pd_idx: usize) {
-    let cur = hw.load_entry(pd_idx);
+fn free_pd_core<E: Entry, H: Hardware<Slot = E>>(
+    ctx: &mut Core<H>,
+    pd_idx: usize,
+) {
+    let cur = crate::live_paging::load_entry(&ctx.hw, pd_idx);
     if !cur.present() { return; }
     let phys = cur.page();
-    if hw.references(phys) == 1 {
+    if ctx.hw.references(phys) == 1 {
         if !cur.hw_writable() {
-            let _ = write_entry(hw, pd_idx, cur.with_hw_writable_entry());
-            hw.invalidate_tlb();
+            let _ = write_entry(&mut ctx.hw, pd_idx, cur.with_hw_writable_entry());
+            reload_cr3(&mut ctx.hw);
         }
         let epp = E::epp();
         let child_base = (pd_idx - PAGE_TABLE_BASE_IDX) * epp;
         let mut j: usize = 0;
         while j < epp {
-            free_pt_core(supply, hw, child_base + j);
+            free_pt_core(ctx, child_base + j);
             j += 1;
         }
     }
-    replace_mapping_low(supply, hw, pd_idx, E::default());
+    replace_mapping_low(ctx, pd_idx, E::default());
 }
 
 /// Swap saved user root entries (`PD[0..768]` or `PDPT[0..3]`) with the live
 /// root slots reached through the recursive window.
-pub(crate) fn swap_user_root_core<E: Entry>(saved: &mut [E], hw: &mut impl crate::hardware::LiveEntries<Slot = E>) {
+pub(crate) fn swap_user_root_core<E: Entry>(saved: &mut [E], hw: &mut impl crate::hardware::Hardware<Slot = E>) {
     let levels = if E::is_pae() { 3 } else { 2 };
     let root = root_base_for_mode(levels, E::epp());
     let user_count = recursive_idx_for_mode(levels, E::epp()) - root;
     let mut i: usize = 0;
     while i < user_count && i < saved.len() && root + i < NUM_ENTRIES {
         let tmp = saved[i];
-        saved[i] = hw.swap_entry(root + i, tmp);
+        saved[i] = crate::live_paging::swap_entry(hw, root + i, tmp);
         i += 1;
     }
 }
 
 /// Generic teardown of all low 3 GiB user mappings.
-pub(crate) fn free_user_core<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(supply: &mut S, hw: &mut H) {
+pub(crate) fn free_user_core<E: Entry, H: Hardware<Slot = E>>(
+    ctx: &mut Core<H>,
+) {
     let levels = if E::is_pae() { 3 } else { 2 };
     let root = root_base_for_mode(levels, E::epp());
     let user_count = recursive_idx_for_mode(levels, E::epp()) - root;
     let mut i: usize = 0;
     while i < user_count {
         if E::is_pae() {
-            free_pd_core(supply, hw, root + i);
+            free_pd_core(ctx, root + i);
         } else {
-            free_pt_core(supply, hw, root + i);
+            free_pt_core(ctx, root + i);
         }
         i += 1;
     }
-    hw.invalidate_tlb();
+    reload_cr3(&mut ctx.hw);
 }
 
 // ============================================================================
@@ -1074,36 +1093,37 @@ pub(crate) fn free_user_core<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(supply
 // ============================================================================
 
 /// Generic W^X kernel section hardening through the live window.
-pub fn harden_kernel<E: Entry, H: PagingOps<E>>(
-    cpu: &CpuPaging,
+pub fn harden_kernel<E: Entry, H: Hardware<Slot = E>>(
+    ctx: &mut Core<H>,
     text_start_page: usize,
     text_end_page: usize,
     rodata_end_page: usize,
     data_start_page: usize,
     data_end_page: usize,
-    hw: &mut H,
 ) {
     let mut i = text_start_page;
     while i < text_end_page && i < NUM_ENTRIES {
-        let _ = hw.swap_entry(i, E::from_raw((hw.load_entry(i).raw() & !flags::READ_WRITE) | flags::SOFT_RO));
+        let entry = E::from_raw((crate::live_paging::load_entry(&ctx.hw, i).raw() & !flags::READ_WRITE) | flags::SOFT_RO);
+        let _ = crate::live_paging::swap_entry(&mut ctx.hw, i, entry);
         i += 1;
     }
-    let nx = E::is_pae() && cpu.nx_enabled;
+    let nx = E::is_pae() && ctx.state.paging.nx_enabled;
     let mut j = text_end_page;
     while j < rodata_end_page && j < NUM_ENTRIES {
-        let mut raw = (hw.load_entry(j).raw() & !flags::READ_WRITE) | flags::SOFT_RO;
+        let mut raw = (crate::live_paging::load_entry(&ctx.hw, j).raw() & !flags::READ_WRITE) | flags::SOFT_RO;
         if nx { raw |= flags::NO_EXECUTE; }
-        let _ = hw.swap_entry(j, E::from_raw(raw));
+        let _ = crate::live_paging::swap_entry(&mut ctx.hw, j, E::from_raw(raw));
         j += 1;
     }
     if nx {
         let mut k = data_start_page;
         while k < data_end_page && k < NUM_ENTRIES {
-            let _ = hw.swap_entry(k, E::from_raw(hw.load_entry(k).raw() | flags::NO_EXECUTE));
+            let entry = E::from_raw(crate::live_paging::load_entry(&ctx.hw, k).raw() | flags::NO_EXECUTE);
+            let _ = crate::live_paging::swap_entry(&mut ctx.hw, k, entry);
             k += 1;
         }
     }
-    hw.invalidate_tlb();
+    reload_cr3(&mut ctx.hw);
 }
 
 /// Generic privileged kernel physical mapping entry (`USER = 0`, `FOREIGN = 1`).
@@ -1208,38 +1228,41 @@ pub fn kernel_table<E: Entry>(vpage: usize, table: u64) -> Option<KernelWrite<E>
 // Pure generic kernel/heap mapping operations over the recursive page-table view
 // ============================================================================
 
-fn replace_kernel<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(supply: &mut S, hw: &mut H, write: KernelWrite<E>) {
-    let old = write_entry(hw, write.index(), write.entry());
+fn replace_kernel<E: Entry, H: Hardware<Slot = E>>(
+    ctx: &mut Core<H>,
+    write: KernelWrite<E>,
+) {
+    let old = write_entry(&mut ctx.hw, write.index(), write.entry());
     if old.owns_frame_entry() {
-        release_page_low(supply, hw, old.page());
+        release_page(ctx, old.page());
     }
 }
 
 /// True iff `idx` and all its ancestor page-table entries are present.
-fn is_present<E: Entry>(hw: &impl crate::hardware::LiveEntries<Slot = E>, idx: usize) -> bool {
+fn is_present<E: Entry>(hw: &impl crate::hardware::Hardware<Slot = E>, idx: usize) -> bool {
     let pd = parent_index_for_epp(idx, E::epp());
     if E::is_pae() {
         let pdpt = parent_index_for_epp(pd, E::epp());
-        hw.load_entry(pdpt).present() && hw.load_entry(pd).present() && hw.load_entry(idx).present()
+        crate::live_paging::load_entry(hw, pdpt).present() && crate::live_paging::load_entry(hw, pd).present() && crate::live_paging::load_entry(hw, idx).present()
     } else {
-        hw.load_entry(pd).present() && hw.load_entry(idx).present()
+        crate::live_paging::load_entry(hw, pd).present() && crate::live_paging::load_entry(hw, idx).present()
     }
 }
 
 /// Check whether a kernel leaf page is resident and hardware-writable.
-pub(crate) fn kernel_page_resident<E: Entry>(hw: &impl crate::hardware::LiveEntries<Slot = E>, page: usize) -> bool {
-    is_present(hw, page) && hw.load_entry(page).hw_writable()
+pub(crate) fn kernel_page_resident<E: Entry>(hw: &impl crate::hardware::Hardware<Slot = E>, page: usize) -> bool {
+    is_present(hw, page) && crate::live_paging::load_entry(hw, page).hw_writable()
 }
 
 /// Unmap `[start, start + count)` from the kernel image.
-pub(crate) fn unmap_kernel_image<E: Entry, H: PagingOps<E>>(hw: &mut H, start: usize, count: usize) -> bool {
+pub(crate) fn unmap_kernel_image<E: Entry, H: Hardware<Slot = E>>(hw: &mut H, start: usize, count: usize) -> bool {
     let mut ok = true;
     let mut i: usize = 0;
     while i < count && ok {
         let vpage = start + i;
         if let Some(w) = kernel_leaf::<E>(vpage, 0) {
             let _ = write_entry(hw, w.index(), w.entry());
-            hw.invlpg(vpage);
+            hw.invlpg(vpage * PAGE_SIZE);
         } else {
             ok = false;
         }
@@ -1249,15 +1272,19 @@ pub(crate) fn unmap_kernel_image<E: Entry, H: PagingOps<E>>(hw: &mut H, start: u
 }
 
 /// Release present heap pages in `[start, start + count)`.
-pub(crate) fn release_heap_pages<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(supply: &mut S, hw: &mut H, start: usize, count: usize) -> bool {
+pub(crate) fn release_heap_pages<E: Entry, H: Hardware<Slot = E>>(
+    ctx: &mut Core<H>,
+    start: usize,
+    count: usize,
+) -> bool {
     let mut changed = false;
     let mut i: usize = 0;
     while i < count {
         let idx = start + i;
-        if is_present(hw, idx) {
+        if is_present(&mut ctx.hw, idx) {
             if let Some(w) = kernel_leaf::<E>(idx, 0) {
-                replace_kernel(supply, hw, w);
-                hw.invlpg(idx);
+                replace_kernel(ctx, w);
+                ctx.hw.invlpg(idx * PAGE_SIZE);
                 changed = true;
             }
         }
@@ -1267,9 +1294,8 @@ pub(crate) fn release_heap_pages<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(su
 }
 
 /// Ensure the parent page table for `[vpage_start, vpage_start + count)` is present.
-pub(crate) fn prepare_kernel_mapping<E: Entry, H: PagingOps<E>>(
-    cpu: &mut CpuPaging,
-    hw: &mut H,
+pub(crate) fn prepare_kernel_mapping<E: Entry, H: Hardware<Slot = E>>(
+    ctx: &mut Core<H>,
     vpage_start: usize,
     count: usize,
     table: u64,
@@ -1285,12 +1311,12 @@ pub(crate) fn prepare_kernel_mapping<E: Entry, H: PagingOps<E>>(
         let parent = parent_index_for_epp(vpage, E::epp());
         if parent >= NUM_ENTRIES {
             ok = false;
-        } else if !hw.load_entry(parent).present() {
+        } else if !crate::live_paging::load_entry(&ctx.hw, parent).present() {
             if changed {
                 ok = false;
             } else if let Some(w) = kernel_table::<E>(vpage, table) {
-                zero_phys_page_low(hw, table);
-                let _ = write_entry(hw, w.index(), w.entry());
+                zero_phys_page_low(&mut ctx.hw, table);
+                let _ = write_entry(&mut ctx.hw, w.index(), w.entry());
                 changed = true;
             } else {
                 ok = false;
@@ -1299,16 +1325,14 @@ pub(crate) fn prepare_kernel_mapping<E: Entry, H: PagingOps<E>>(
         i += 1;
     }
     if !ok { return None; }
-    if changed { hw.flush_tlb(cpu); }
+    if changed { flush_tlb_for(ctx); }
     Some(changed)
 }
 
 /// Map externally owned physical pages `[ppage_start, ppage_start + count)` writable
 /// and non-executable into a prepared kernel range.
-pub(crate) fn map_kernel_foreign_range<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(
-    cpu: &mut CpuPaging,
-    supply: &mut S,
-    hw: &mut H,
+pub(crate) fn map_kernel_foreign_range<E: Entry, H: Hardware<Slot = E>>(
+    ctx: &mut Core<H>,
     vpage_start: usize,
     ppage_start: u64,
     count: usize,
@@ -1321,13 +1345,13 @@ pub(crate) fn map_kernel_foreign_range<E: Entry, S: PageSupplyOps, H: PagingOps<
     if ppage_start > limit || count64 > limit - ppage_start {
         return false;
     }
-    let nx_bit = if E::is_pae() && cpu.nx_enabled { flags::NO_EXECUTE } else { 0 };
+    let nx_bit = if E::is_pae() && ctx.state.paging.nx_enabled { flags::NO_EXECUTE } else { 0 };
     let mut ok = true;
     let mut i: usize = 0;
     while i < count && ok {
         let vpage = vpage_start + i;
         let parent = parent_index_for_epp(vpage, E::epp());
-        if !hw.load_entry(parent).present() {
+        if !crate::live_paging::load_entry(&ctx.hw, parent).present() {
             ok = false;
         } else {
             let raw = ((ppage_start + i as u64) << 12)
@@ -1336,48 +1360,45 @@ pub(crate) fn map_kernel_foreign_range<E: Entry, S: PageSupplyOps, H: PagingOps<
                 | flags::FOREIGN
                 | nx_bit;
             if let Some(w) = kernel_leaf::<E>(vpage, raw) {
-                replace_kernel(supply, hw, w);
+                replace_kernel(ctx, w);
             } else {
                 ok = false;
             }
         }
         i += 1;
     }
-    if ok { hw.flush_tlb(cpu); }
+    if ok { flush_tlb_for(ctx); }
     ok
 }
 
 /// Map one zeroed heap page at `vpage` using caller-supplied `frame` and optional `table`.
-pub(crate) fn map_heap_page<E: Entry, H: PagingOps<E>>(
-    cpu: &mut CpuPaging,
-    hw: &mut H,
+pub(crate) fn map_heap_page<E: Entry, H: Hardware<Slot = E>>(
+    ctx: &mut Core<H>,
     vpage: usize,
     frame: u64,
     table: u64,
 ) -> Option<bool> {
     let parent = parent_index_for_epp(vpage, E::epp());
-    let consumed = !hw.load_entry(parent).present();
+    let consumed = !crate::live_paging::load_entry(&ctx.hw, parent).present();
     if consumed {
         let Some(tw) = kernel_table::<E>(vpage, table) else { return None; };
-        zero_phys_page_low(hw, table);
-        let _ = write_entry(hw, tw.index(), tw.entry());
-        hw.flush_tlb(cpu);
+        zero_phys_page_low(&mut ctx.hw, table);
+        let _ = write_entry(&mut ctx.hw, tw.index(), tw.entry());
+        flush_tlb_for(ctx);
     }
-    if hw.load_entry(vpage).present() { return None; }
-    let nx_bit = if E::is_pae() && cpu.nx_enabled { flags::NO_EXECUTE } else { 0 };
+    if crate::live_paging::load_entry(&ctx.hw, vpage).present() { return None; }
+    let nx_bit = if E::is_pae() && ctx.state.paging.nx_enabled { flags::NO_EXECUTE } else { 0 };
     let raw = (frame << 12) | flags::PRESENT | flags::READ_WRITE | flags::FOREIGN | nx_bit;
     let Some(lw) = kernel_leaf::<E>(vpage, raw) else { return None; };
-    zero_phys_page_low(hw, frame);
-    let _ = write_entry(hw, lw.index(), lw.entry());
-    hw.invlpg(vpage);
+    zero_phys_page_low(&mut ctx.hw, frame);
+    let _ = write_entry(&mut ctx.hw, lw.index(), lw.entry());
+    ctx.hw.invlpg(vpage * PAGE_SIZE);
     Some(consumed)
 }
 
 /// Install borrowed physical storage `[ppage, ppage + count)` in a privileged kernel window.
-pub(crate) fn map_kernel_physical<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(
-    cpu: &mut CpuPaging,
-    supply: &mut S,
-    hw: &mut H,
+pub(crate) fn map_kernel_physical<E: Entry, H: Hardware<Slot = E>>(
+    ctx: &mut Core<H>,
     vpage: usize,
     count: usize,
     ppage: u64,
@@ -1388,12 +1409,12 @@ pub(crate) fn map_kernel_physical<E: Entry, S: PageSupplyOps, H: PagingOps<E>>(
     while i < count && ok {
         let incoming = build_kernel_entry::<E>(ppage + i as u64, mode);
         if let Some(w) = kernel_leaf::<E>(vpage + i, incoming.raw()) {
-            replace_kernel(supply, hw, w);
+            replace_kernel(ctx, w);
         } else {
             ok = false;
         }
         i += 1;
     }
-    if ok && count != 0 { hw.flush_tlb(cpu); }
+    if ok && count != 0 { flush_tlb_for(ctx); }
     ok
 }

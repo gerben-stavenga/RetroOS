@@ -8,8 +8,9 @@
 //!
 //! Neither the BSP nor any AP enters `kernel` until it is already in Ring 1.
 
+use crate::x86::X86 as _;
 use arch_abi::backend::PageBootstrap;
-use arch_abi::page_supply::{FAULT_PAGES, FrameLayout, FrameOwnership, MemoryRegion, OwnedPage};
+use arch_abi::page_supply::{FAULT_PAGES, FrameLayout, FrameOwnership, MemoryRegion};
 use core::mem::MaybeUninit;
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -239,7 +240,7 @@ fn early_debug_byte(b: u8) {
     if idx < EARLY_LOG_CAP {
         unsafe { (&raw mut EARLY_LOG_BUF).cast::<u8>().add(idx).write(b); }
     }
-    x86::outb(0xE9, b);
+    x86::cpu().outb(0xE9, b);
 }
 
 unsafe fn capture_boot_info(
@@ -425,25 +426,25 @@ fn calibrate_ap_delay() -> bool {
         }
     }
     if hz == 0 {
-        let gate = x86::inb(0x61);
-        x86::outb(0x61, gate & !3);
-        x86::outb(0x43, 0xb0);
-        x86::outb(0x42, 11932u16 as u8);
-        x86::outb(0x42, (11932u16 >> 8) as u8);
-        let low = x86::inb(0x61) & 0x20 == 0;
-        let begin = x86::rdtsc();
-        x86::outb(0x61, (gate & !2) | 1);
+        let gate = x86::cpu().inb(0x61);
+        x86::cpu().outb(0x61, gate & !3);
+        x86::cpu().outb(0x43, 0xb0);
+        x86::cpu().outb(0x42, 11932u16 as u8);
+        x86::cpu().outb(0x42, (11932u16 >> 8) as u8);
+        let low = x86::cpu().inb(0x61) & 0x20 == 0;
+        let begin = x86::cpu().rdtsc();
+        x86::cpu().outb(0x61, (gate & !2) | 1);
         let mut elapsed = None;
         if low {
             for _ in 0..1_000_000 {
-                if x86::inb(0x61) & 0x20 != 0 {
-                    elapsed = Some(x86::rdtsc().wrapping_sub(begin));
+                if x86::cpu().inb(0x61) & 0x20 != 0 {
+                    elapsed = Some(x86::cpu().rdtsc().wrapping_sub(begin));
                     break;
                 }
                 core::hint::spin_loop();
             }
         }
-        x86::outb(0x61, gate);
+        x86::cpu().outb(0x61, gate);
         let Some(ticks) = elapsed else { return false; };
         hz = ticks.saturating_mul(100);
     }
@@ -454,9 +455,9 @@ fn calibrate_ap_delay() -> bool {
 }
 
 fn ap_delay(us: u32) {
-    let begin = x86::rdtsc();
+    let begin = x86::cpu().rdtsc();
     let ticks = u64::from(TICKS_PER_US.load(Ordering::Relaxed)) * u64::from(us);
-    while x86::rdtsc().wrapping_sub(begin) < ticks {
+    while x86::cpu().rdtsc().wrapping_sub(begin) < ticks {
         core::hint::spin_loop();
     }
 }
@@ -507,7 +508,7 @@ unsafe fn start_aps(
         && calibrate_ap_delay();
 
     if can_start {
-        let x2 = x86::rdmsr(0x1b) & (1 << 10) != 0;
+        let x2 = x86::cpu().rdmsr(0x1b) & (1 << 10) != 0;
         let tls_layout = smp::tls_layout();
         for &id in &ids[..count.unwrap()] {
             if Some(id) == own || (!x2 && id >= 255) {
@@ -523,7 +524,7 @@ unsafe fn start_aps(
                 .expect("cannot reserve AP kernel stack");
             let fault_pages = core::array::from_fn::<_, FAULT_PAGES, _>(|_| {
                 let f = carver.alloc_any().expect("out of AP fault reserve pages");
-                unsafe { OwnedPage::from_number(f) }
+                arch_abi::backend::owned_page(f)
             });
             let logical = selected + 1;
             apic_ids[logical] = id;
@@ -677,7 +678,11 @@ unsafe fn prepare_ring0(
         false,
         || carver.alloc_any(),
     ).expect("cannot reserve frame ownership table");
-    let ownership = unsafe { FrameOwnership::from_layout(layout, ownership_storage, zero_page) };
+    // The carved storage is zeroed, resident and exclusively the table's from here on.
+    let counts = unsafe {
+        core::slice::from_raw_parts(ownership_storage.cast::<arch_abi::backend::AtomicRefCount>(), layout.frame_count())
+    };
+    let ownership = FrameOwnership::from_slices(layout.regions(), counts, zero_page);
     memory::configure(ownership);
 
     // Start APs (trampoline + guarded AP stacks carved from heap_end()).

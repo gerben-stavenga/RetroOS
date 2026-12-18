@@ -1,5 +1,5 @@
 #[cfg(not(mapping_extract))]
-use crate::mapping::{Access, Edit, MappingError, MappingFailure, Missing, Protection, UserPage};
+use crate::mapping::{Access, Edit, MappingError, MappingFailure, Protection, UserPage};
 #[cfg(not(mapping_extract))]
 use crate::page_entry::{Attributes, Backing, Mapping, PageEntry, PhysicalFrame};
 
@@ -20,46 +20,12 @@ fn mapped(entry: PageEntry) -> Option<Mapping> {
     }
 }
 
-fn precheck_range(
-    ops: &mut impl EditMappings,
-    start: UserPage,
-    count: usize,
-    error: MappingError,
-) -> Result<Option<(PageEntry, usize)>, MappingFailure> {
-    let mut first_run = None;
-    let mut offset = 0;
-    while offset < count {
-        let page = match start.offset(offset) {
-            Ok(p) => p,
-            Err(e) => return Err(MappingFailure { completed: 0, error: e }),
-        };
-        let (entry, run) = match ops.read_run(page, count - offset) {
-            Ok(r) => r,
-            Err(e) => return Err(MappingFailure { completed: 0, error: e }),
-        };
-        let valid = if error == MappingError::AlreadyMapped {
-            entry == PageEntry::Absent
-        } else {
-            mapped(entry).is_some()
-        };
-        if !valid {
-            return Err(MappingFailure { completed: 0, error });
-        }
-        if offset == 0 {
-            first_run = Some((entry, run));
-        }
-        offset += run;
-    }
-    Ok(first_run)
-}
-
 fn edit_loop(
     ops: &mut impl EditMappings,
     start: UserPage,
     count: usize,
     operation: Edit,
     zero: PhysicalFrame,
-    mut first_run: Option<(PageEntry, usize)>,
 ) -> Result<(), MappingFailure> {
     let mut completed = 0;
     while completed < count {
@@ -71,12 +37,9 @@ fn edit_loop(
             let page_map = Mapping { backing: Backing::Borrowed(zero), attributes: Attributes::EXECUTABLE };
             (PageEntry::CopyOnWrite(page_map), 1, page_map)
         } else {
-            let (entry, run) = match first_run.take() {
-                Some(run) => run,
-                None => match ops.read_run(page, count - completed) {
-                    Ok(r) => r,
-                    Err(error) => return Err(MappingFailure { completed, error }),
-                },
+            let (entry, run) = match ops.read_run(page, count - completed) {
+                Ok(r) => r,
+                Err(error) => return Err(MappingFailure { completed, error }),
             };
             let Some(page_map) = mapped(entry) else {
                 completed += run;
@@ -86,7 +49,7 @@ fn edit_loop(
         };
         let mut copy = false;
         let next = match operation {
-            Edit::CommitZero | Edit::MakePrivate => {
+            Edit::CommitZero => {
                 copy = true;
                 Access::ReadWrite
             }
@@ -147,16 +110,6 @@ pub fn edit_range(ops: &mut impl EditMappings, start: UserPage, count: usize,
     if let Err(error) = start.offset(count - 1) {
         return Err(MappingFailure { completed: 0, error });
     }
-    let check = match operation {
-        Edit::ReserveZero { only_if_vacant: true, .. } => Some(MappingError::AlreadyMapped),
-        Edit::Protect { missing: Missing::Reject, .. } | Edit::Discard | Edit::MakePrivate =>
-            Some(MappingError::InvalidAddress),
-        _ => None,
-    };
-    let first_run = match check {
-        Some(error) => precheck_range(ops, start, count, error)?,
-        None => None,
-    };
     if let Edit::ReserveZero { access, executable, .. } = operation {
         let page_map = Mapping {
             backing: Backing::Borrowed(zero),
@@ -169,7 +122,7 @@ pub fn edit_range(ops: &mut impl EditMappings, start: UserPage, count: usize,
         };
         return ops.fill(start, count, entry);
     }
-    edit_loop(ops, start, count, operation, zero, first_run)
+    edit_loop(ops, start, count, operation, zero)
 }
 
 /// Internal paging mechanisms used while the backend holds its paging lock.

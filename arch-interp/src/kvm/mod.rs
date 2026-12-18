@@ -74,7 +74,10 @@ impl Memory for Interp {
             let base = chunk * vm::MAPPINGS;
             let page = match start.offset(base) { Ok(page) => page, Err(error) => return (Err(MappingFailure { error, completed: base }), pages) };
             let (result, unused) = request(op::REPLACE_MAPPINGS, [page.address(), entries.len() as u64, 0, 0, 0, 0],
-                |m| { m.entries[..entries.len()].copy_from_slice(arch_abi::mapping::Install::entries(entries)); m.put_pages(pages); },
+                |m| {
+                    for (slot, install) in m.entries.iter_mut().zip(entries) { *slot = install.entry(); }
+                    m.put_pages(pages);
+                },
                 |m| (batch_result(m), unsafe { m.take_pages() }));
             pages = unused;
             if let Err(mut error) = result { error.completed += base; return (Err(error), pages); }
@@ -117,27 +120,6 @@ impl Memory for Interp {
             }
             FastPath::Denied => (Err(MappingError::InvalidAddress), pages),
         }
-    }
-}
-
-#[cfg(test)]
-impl arch_abi::mapping::InspectMappings for Interp {
-    fn read_mappings(&mut self, start: UserPage, entries: &mut [arch_abi::page_entry::PageEntry]) -> Result<(), MappingFailure> {
-        if !entries.is_empty() { start.offset(entries.len() - 1).map_err(|error| MappingFailure { error, completed: 0 })?; }
-        for (chunk, entries) in entries.chunks_mut(vm::MAPPINGS).enumerate() {
-            let base = chunk * vm::MAPPINGS;
-            let page = start.offset(base).map_err(|error| MappingFailure { error, completed: base })?;
-            request(op::READ_MAPPINGS, [page.address(), entries.len() as u64, 0, 0, 0, 0], |_| {}, |m| {
-                let result = batch_result(m);
-                let copied = result.as_ref().err().map_or(entries.len(), |e| e.completed);
-                entries[..copied].copy_from_slice(&m.entries[..copied]);
-                result.map_err(|mut e| { e.completed += base; e })
-            })?;
-        }
-        Ok(())
-    }
-    fn read_mapping_run(&mut self, start: UserPage, maximum: usize) -> Result<(arch_abi::page_entry::PageEntry, usize), MappingError> {
-        request(op::READ_RUN, [start.address(), maximum as u64, 0, 0, 0, 0], |_| {}, |m| m.mapping_status().map(|()| (m.entries[0], m.result[1] as usize)))
     }
 }
 
@@ -427,8 +409,6 @@ impl X86 for Interp {
     }
     fn isa_unmask_irq(&mut self, _: u8) { panic!("hosted has no physical ISA interrupt controller"); }
     type Fx = crate::machine::FxState;
-    fn fx_state_bytes(fx: &Self::Fx) -> Option<&[u8; 512]> { Some(&fx.0) }
-    fn fx_state_bytes_mut(fx: &mut Self::Fx) -> Option<&mut [u8; 512]> { Some(&mut fx.0) }
     fn inb(&mut self, port: u16) -> u8 { crate::machine::inb(port) }
     fn inw(&mut self, port: u16) -> u16 { crate::machine::inw(port) }
     fn inl(&mut self, port: u16) -> u32 { crate::machine::inl(port) }
@@ -438,8 +418,6 @@ impl X86 for Interp {
     fn user_64_supported(&self) -> bool { true }
     fn switch_fx(&mut self, fx: &mut Self::Fx) { fx_switch(fx); }
     fn clean_fx_template(&self) -> Self::Fx { crate::machine::clean_fx_template() }
-    fn fpu_st0(&self) -> [u8; 10] { fpu_st0() }
-    fn fpu_pop(&mut self) { fpu_pop(); }
     fn load_ldt(&mut self, table: &[u64]) { assert!(table.len() <= 8192); LDT.with(|s| s.set((table.as_ptr(), table.len(), true))); descriptors_ready(); }
     fn on_ldt_changed(&mut self) { LDT.with(|s| { let (p, n, _) = s.get(); s.set((p, n, true)); }); }
     fn set_tls_entry(&mut self, index: i32, base: u32, limit: u32, pages: bool) -> i32 {
@@ -464,8 +442,6 @@ pub fn fx_switch(fx: &mut crate::machine::FxState) {
     let incoming = fx.0;
     request(op::FX_SWITCH, [0; 6], |m| m.data[..512].copy_from_slice(&incoming), |m| fx.0.copy_from_slice(&m.data[..512]));
 }
-pub fn fpu_st0() -> [u8; 10] { request(op::FPU_ST0, [0; 6], |_| {}, |m| m.data[..10].try_into().unwrap()) }
-pub fn fpu_pop() { empty(op::FPU_POP); }
 
 pub(crate) mod paging {
     pub const PAGING_PAGES: usize = 1;
@@ -475,7 +451,7 @@ pub(crate) mod paging {
         let mut old = machine.activate(crate::AddressSpace::empty());
         machine.destroy_space(&mut old);
         let mut pages = arch_abi::page_supply::PageInput::new();
-        pages.push(unsafe { arch_abi::page_supply::OwnedPage::from_number(storage) });
+        pages.push(arch_abi::backend::owned_page(storage));
         assert!(machine.supply_pages(pages).1.is_empty());
     }
 }

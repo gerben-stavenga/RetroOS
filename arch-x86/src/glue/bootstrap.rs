@@ -1,5 +1,6 @@
 //! One-time bindings for resident bootstrap pages, linker symbols and the
 //! AP trampoline. The table-building algorithms live in boot/paging.rs.
+use crate::hardware::X86 as _;
 use super::*;
 
 #[repr(C)]
@@ -9,47 +10,54 @@ pub(super) struct LegacyPages {
     pub(super) pt_top: PageTable32,
 }
 
-unsafe fn allocate_kernel_pages(layout: core::alloc::Layout) {
-    assert!(KERNEL_PAGES.load(Ordering::Relaxed).is_null());
+/// # Safety
+/// BSP boot only, once.
+unsafe fn allocate_kernel_pages(layout: core::alloc::Layout) -> *mut u8 {
+    let machine = unsafe { crate::glue::machine_mut() };
+    assert_eq!(machine.kernel_tables, 0);
     unsafe {
         let kroot: *mut RawPage = crate::boot_mem::allocate_bootstrap(core::alloc::Layout::new::<RawPage>())
             .expect("boot pool cannot hold canonical kernel root")
             .cast();
         core::ptr::write_bytes(kroot, 0, 1);
-        KERNEL_ROOT.store(kroot, Ordering::Release);
+        machine.kernel_root = kroot as usize;
     }
     let memory =
         unsafe { crate::boot_mem::allocate_bootstrap(layout) }.expect("boot pool cannot hold shared kernel tables");
     unsafe {
         core::ptr::write_bytes(memory, 0, layout.size());
     }
-    KERNEL_PAGES.store(memory.cast(), Ordering::Release);
+    machine.kernel_tables = memory as usize;
+    memory
 }
 
 // Only the BSP allocates these pages. The root, scratch and zeroed shared tables
 // are distinct, and no references escape `enable_legacy` / `enable_pae`.
-pub(crate) fn enable_paging(kernel_phys: usize, kernel_pages: usize) {
+pub(crate) fn enable_paging(kernel_pages: usize) {
+    let kernel_phys = crate::x86_defs::KERNEL_PHYS;
     assert_eq!(crate::current_core_id(), 0);
     boot::check_boot_kernel_pages(kernel_pages);
     unsafe {
         let cpu = &mut (*crate::glue::core_ptr()).paging;
         if !crate::x86::cpu_capabilities().pae() {
-            allocate_kernel_pages(core::alloc::Layout::new::<LegacyPages>());
+            let tables = allocate_kernel_pages(core::alloc::Layout::new::<LegacyPages>());
             boot::enable_legacy(
                 cpu,
                 &mut *ROOT.get().cast(),
                 &mut *crate::SCRATCH.get().cast(),
-                &mut *KERNEL_PAGES.load(Ordering::Acquire).cast(),
+                &mut *tables.cast(),
                 kernel_phys,
                 kernel_pages,
             );
         } else {
-            allocate_kernel_pages(core::alloc::Layout::new::<PaePages>());
+            let tables = allocate_kernel_pages(core::alloc::Layout::new::<PaePages>());
+            let trampoline = boot_phys_page(&(*tables.cast::<PaePages>()).trampoline_pd.0);
+            crate::glue::machine_mut().trampoline_page = trampoline;
             boot::enable_pae(
                 cpu,
                 &mut *ROOT.get().cast(),
                 &mut *crate::SCRATCH.get().cast(),
-                &mut *KERNEL_PAGES.load(Ordering::Acquire).cast(),
+                &mut *tables.cast(),
                 kernel_phys,
                 kernel_pages,
             );
@@ -71,16 +79,13 @@ pub fn init_secondary() {
 }
 
 pub fn setup_long_mode_tables() {
-    with_current_mut(|core, tables| {
-        if let PageAccess::E64(mut e) = tables {
-            boot::setup_long_mode_tables_for(&mut core.paging, &mut e);
-        }
-    });
+    if live_is_pae() {
+        boot::setup_long_mode_tables_for(crate::glue::live_core::<Entry64>());
+    }
 }
 
 pub fn finish_setup_paging() {
-    with_current_mut(boot::finish_setup_paging_for);
-    HEAP_LIMIT_FROZEN.store(true, Ordering::Release);
+    boot::finish_setup_paging();
 }
 
 pub fn read_boot_physical(physical: u64, out: &mut [u8]) -> bool {
@@ -91,10 +96,7 @@ pub fn read_boot_physical(physical: u64, out: &mut [u8]) -> bool {
 }
 
 pub fn map_boot_mmio(va: usize, phys: u64) -> bool {
-    let mapped = with_current_mut(|core, tables| match tables {
-        PageAccess::E32(mut e) => boot::map_boot_mmio_in(&mut core.paging, &mut e, va, phys),
-        PageAccess::E64(mut e) => boot::map_boot_mmio_in(&mut core.paging, &mut e, va, phys),
-    });
+    let mapped = core!(ctx => boot::map_boot_mmio_in(ctx, va, phys));
     if mapped {
         flush_tlb();
     }
@@ -103,13 +105,13 @@ pub fn map_boot_mmio(va: usize, phys: u64) -> bool {
 
 pub(super) fn publish_initial_root<E: Entry>(local: &mut RawPage) {
     unsafe {
-        copy_kernel_root::<E>(KERNEL_ROOT.load(Ordering::Relaxed), local);
+        copy_kernel_root::<E>(crate::glue::machine().kernel_root as *mut RawPage, local);
     }
 }
 
 pub(super) fn load_initial_root<E: Entry>(local: &mut RawPage) {
     unsafe {
-        copy_kernel_root::<E>(local, KERNEL_ROOT.load(Ordering::Relaxed));
+        copy_kernel_root::<E>(local, crate::glue::machine().kernel_root as *mut RawPage);
     }
 }
 
@@ -135,12 +137,11 @@ pub(super) fn trampoline_address() -> usize {
 }
 
 pub(super) fn load_cr3(value: u32) {
-    unsafe {
-        crate::x86::write_cr3(value);
-    }
+    crate::x86::cpu().write_cr3(value);
 }
-pub(super) fn root_address() -> usize {
-    ROOT.get() as usize
+/// Single-threaded BSP boot: nothing holds a `Machine` borrow across this.
+pub(super) fn lower_heap_end(limit: usize) {
+    unsafe { crate::glue::machine_mut().heap_end = limit };
 }
 
 pub(super) fn zero_resident(address: usize, bytes: usize) {

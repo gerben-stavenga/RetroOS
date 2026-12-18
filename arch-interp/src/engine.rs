@@ -14,7 +14,7 @@
 
 #[cfg(feature = "tcg")]
 mod imp {
-    pub use crate::cpu::{execute, fpu_pop, fpu_st0, fx_switch, invalidate_code_range};
+    pub use crate::cpu::{execute, fx_switch, invalidate_code_range};
     /// Flush all cached translations (context switch / space teardown).
     pub fn flush() {
         crate::cpu::flush_uc()

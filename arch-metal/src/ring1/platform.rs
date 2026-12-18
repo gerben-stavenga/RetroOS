@@ -4,8 +4,7 @@
 //! Ring-0 internals (`boot`, `irq`, `smp`, `acpi`, `arch_x86`) remain private
 //! to `arch-metal`.
 
-/// Bare-metal kernel physical load address (must match `KERNEL_PHYS` in `kernel.ld`).
-pub const KERNEL_PHYS: usize = 0x0010_0000;
+pub use arch_x86::KERNEL_PHYS;
 
 pub use crate::boot::{BootHandoff, MultibootInfo, MULTIBOOT_INFO_FRAMEBUFFER};
 pub use crate::boot_irq::timer_delivery_selftest;
@@ -33,7 +32,17 @@ pub fn halt_forever() -> ! {
         arch_x86::calls::halt_forever()
     }
 }
-pub use arch_x86::x86::{
-    cpu_capabilities, frame_pointer, inb, inl, insw, interrupts_enabled, inw, outb, outl, outsw,
-    outw, rdtsc,
-};
+pub use arch_x86::x86::{cpu_capabilities, frame_pointer};
+use arch_x86::x86::{X86, cpu};
+
+// The kernel's port and counter access: each is one `X86` instruction.
+pub fn inb(port: u16) -> u8 { cpu().inb(port) }
+pub fn inw(port: u16) -> u16 { cpu().inw(port) }
+pub fn inl(port: u16) -> u32 { cpu().inl(port) }
+pub fn outb(port: u16, value: u8) { cpu().outb(port, value) }
+pub fn outw(port: u16, value: u16) { cpu().outw(port, value) }
+pub fn outl(port: u16, value: u32) { cpu().outl(port, value) }
+pub fn insw(port: u16, buffer: &mut [u16]) { cpu().insw(port, buffer) }
+pub fn outsw(port: u16, buffer: &[u16]) { cpu().outsw(port, buffer) }
+pub fn rdtsc() -> u64 { cpu().rdtsc() }
+pub fn interrupts_enabled() -> bool { cpu().interrupts_enabled() }

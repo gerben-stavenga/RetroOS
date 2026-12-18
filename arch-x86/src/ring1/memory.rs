@@ -1,6 +1,6 @@
 //! Ring-1 page-supply helpers sharing per-core TLS (`SUPPLY` / `INPUT`) with Ring 0.
 
-use crate::glue::{memory as local, paging};
+use crate::glue::memory as local;
 use arch_x86_core::memory::supply_pages_in;
 use arch_abi::page_supply::{PageInput, SupplyStatus};
 
@@ -26,10 +26,7 @@ pub fn with_input<R>(pages: PageInput, operation: impl FnOnce() -> R) -> (R, Pag
 
 pub fn supply_pages(pages: PageInput) -> (usize, PageInput) {
     if crate::x86::cpl() == 0 {
-        return paging::with_current_mut(|core, tables| match tables {
-            paging::PageAccess::E32(mut hw) => supply_pages_in(&mut hw, &mut core.supply, pages),
-            paging::PageAccess::E64(mut hw) => supply_pages_in(&mut hw, &mut core.supply, pages),
-        });
+        return core!(ctx => supply_pages_in(ctx, pages));
     }
     // Returning frames may require a physical read. Keep the entire operation
     // in Ring 0 so no borrow of TLS survives a nested arch call.

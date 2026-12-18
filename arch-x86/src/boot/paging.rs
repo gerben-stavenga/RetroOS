@@ -3,7 +3,8 @@
 
 #![forbid(unsafe_code)]
 use super::*;
-use crate::segments::SegmentHardware;
+use crate::core_state::Core;
+use crate::hardware::X86;
 use arch_x86_core::boot_paging::{
     BOOT_KERNEL_PAGES, LegacyBootPages, PaeBootPages, build_legacy_tables, build_pae_tables,
 };
@@ -26,17 +27,16 @@ fn hardware_pdpte(entry: Entry64) -> u64 {
         .expect("virtual root has a directory outside the CPU's physical address width")
 }
 
-fn harden_kernel<E: Entry>(core: &mut crate::core_state::CoreState, hw: &mut X86<'_, E>) {
+fn harden_kernel<E: Entry>(ctx: &mut Core<Cpu<E>>) {
     let (text_start, text_end, rodata_end, data_start) = image_bounds();
     let data_end = crate::boot_mem::end();
     crate::paging::harden_kernel(
-        &core.paging,
+        ctx,
         text_start / PAGE_SIZE,
         (text_end + PAGE_SIZE - 1) / PAGE_SIZE,
         (rodata_end + PAGE_SIZE - 1) / PAGE_SIZE,
         data_start / PAGE_SIZE,
         (data_end + PAGE_SIZE - 1) / PAGE_SIZE,
-        hw,
     );
 }
 
@@ -51,7 +51,6 @@ pub fn reserve_boot_pages(
     guard: bool,
     mut alloc_frame: impl FnMut() -> Option<u64>,
 ) -> Option<*mut u8> {
-    assert!(!HEAP_LIMIT_FROZEN.load(core::sync::atomic::Ordering::Acquire), "heap_end already frozen");
     assert!(pages > 0);
     let top = heap_end() & !(PAGE_SIZE - 1);
     let bytes = pages.checked_mul(PAGE_SIZE)?;
@@ -65,7 +64,7 @@ pub fn reserve_boot_pages(
         map_kernel_page(va / PAGE_SIZE + i, frame, arch_abi::KernelMapMode::Cacheable);
     }
     zero_resident(va, bytes);
-    HEAP_LIMIT.store(new_limit, core::sync::atomic::Ordering::Release);
+    lower_heap_end(new_limit);
     Some(va as *mut u8)
 }
 
@@ -73,21 +72,21 @@ pub fn reserve_boot_pages(
 /// Sets PML4[0] = PDPT so long mode uses same address space.
 /// Replace this CPU's bootstrap PDPT[4] entry with its private PML4
 /// back-pointer. The shared bootstrap identity table itself remains unchanged.
-pub(super) fn setup_long_mode_tables_for(cpu: &mut CpuPaging, e: &mut X86<'_, Entry64>) {
-    let pdpt_phys = current_root_phys(e, cpu);
-    let pml4_phys = physical_page_in(e, pml4_address());
+pub(super) fn setup_long_mode_tables_for(ctx: &mut Core<Cpu<Entry64>>) {
+    let pdpt_phys = current_root_phys(ctx);
+    let pml4_phys = physical_page_in(&ctx.hw, pml4_address());
 
-    crate::hardware::PageHardware::set_root(
-        e,
+    crate::live_paging::set_pml4_entry(
+        &mut ctx.hw,
         0,
         crate::paging::Entry64::new(pdpt_phys >> 12, true, true),
     );
 
-    let root = cpu.root_base();
-    let _ = write_entry(e, root + 4, Entry64::new(pml4_phys, true, false));
+    let root = ctx.state.paging.root_base();
+    let _ = write_entry(&mut ctx.hw, root + 4, Entry64::new(pml4_phys, true, false));
 }
 
-pub(super) fn init_secondary_pae(cpu: &mut CpuPaging, e: &X86<'_, Entry64>, root: &mut PageTable64) {
+pub(super) fn init_secondary_pae(cpu: &mut CpuPaging, e: &Cpu<Entry64>, root: &mut PageTable64) {
     cpu.mode = CpuMode::Pae;
     let root_page = physical_page_in(e, root_address());
     enable_nx(cpu);
@@ -104,7 +103,7 @@ pub(super) fn init_secondary_pae(cpu: &mut CpuPaging, e: &X86<'_, Entry64>, root
     load_cr3(hw_phys as u32);
 }
 
-pub(super) fn init_secondary_legacy(cpu: &mut CpuPaging, e: &X86<'_, Entry32>, root: &mut PageTable32) {
+pub(super) fn init_secondary_legacy(cpu: &mut CpuPaging, e: &Cpu<Entry32>, root: &mut PageTable32) {
     cpu.mode = CpuMode::Legacy;
     let root_page = physical_page_in(e, root_address());
     register_root::<Entry32>(cpu, &mut root.0);
@@ -114,10 +113,10 @@ pub(super) fn init_secondary_legacy(cpu: &mut CpuPaging, e: &X86<'_, Entry32>, r
 
 /// Remove identity mapping (call after switching to virtual addresses).
 /// Clears the first root entry (PD[0] for legacy, PDPT[0] for PAE).
-fn remove_identity_mapping<E: Entry>(cpu: &mut CpuPaging, hw: &mut X86<'_, E>) {
-    let root = cpu.root_base();
-    let _ = write_entry(hw, root, E::default());
-    flush_tlb_for(hw, cpu);
+fn remove_identity_mapping<E: Entry>(ctx: &mut Core<Cpu<E>>) {
+    let root = ctx.state.paging.root_base();
+    let _ = write_entry(&mut ctx.hw, root, E::default());
+    flush_tlb_for(ctx);
 }
 
 /// Finish paging setup after stack switch:
@@ -125,37 +124,36 @@ fn remove_identity_mapping<E: Entry>(cpu: &mut CpuPaging, hw: &mut X86<'_, E>) {
 /// - Enables NX and WC PAT if available
 /// - Sets up long mode tables if supported
 /// - Hardens kernel memory
-pub(super) fn finish_setup_paging_for(core: &mut crate::core_state::CoreState, tables: PageAccess) {
-    match tables {
-        PageAccess::E64(mut e) => {
-            lib::compact_println!("Paging: PAE (64-bit entries)");
-            if core.caps().long_mode() {
-                lib::compact_println!("CPU supports Long Mode (64-bit)");
-                setup_long_mode_tables_for(&mut core.paging, &mut e);
-                lib::compact_println!("Long mode tables set up");
-            }
-
-            remove_identity_mapping(&mut core.paging, &mut e);
-            lib::compact_println!("Identity mapping removed");
-
-            enable_nx(&mut core.paging);
-            if core.paging.nx_enabled() {
-                lib::compact_println!("NX (No-Execute) protection enabled");
-            }
-
-            enable_wc_pat(&mut core.paging);
-            if core.paging.wc_pat_enabled() {
-                lib::compact_println!("PAT: Write-Combining slot enabled (framebuffer)");
-            }
-
-            harden_kernel(core, &mut e);
-            crate::x86::flush_tlb();
+pub(super) fn finish_setup_paging() {
+    if crate::glue::paging::live_is_pae() {
+        let ctx = crate::glue::live_core::<Entry64>();
+        lib::compact_println!("Paging: PAE (64-bit entries)");
+        if crate::x86::cpu_capabilities().long_mode() {
+            lib::compact_println!("CPU supports Long Mode (64-bit)");
+            setup_long_mode_tables_for(ctx);
+            lib::compact_println!("Long mode tables set up");
         }
-        PageAccess::E32(mut e) => {
-            lib::compact_println!("Paging: Legacy (32-bit)");
-            remove_identity_mapping(&mut core.paging, &mut e);
-            harden_kernel(core, &mut e);
+
+        remove_identity_mapping(ctx);
+        lib::compact_println!("Identity mapping removed");
+
+        enable_nx(&mut ctx.state.paging);
+        if ctx.state.paging.nx_enabled() {
+            lib::compact_println!("NX (No-Execute) protection enabled");
         }
+
+        enable_wc_pat(&mut ctx.state.paging);
+        if ctx.state.paging.wc_pat_enabled() {
+            lib::compact_println!("PAT: Write-Combining slot enabled (framebuffer)");
+        }
+
+        harden_kernel(ctx);
+        crate::x86::flush_tlb();
+    } else {
+        let ctx = crate::glue::live_core::<Entry32>();
+        lib::compact_println!("Paging: Legacy (32-bit)");
+        remove_identity_mapping(ctx);
+        harden_kernel(ctx);
     }
 }
 
@@ -167,9 +165,9 @@ fn enable_wc_pat(cpu: &mut CpuPaging) {
     }
     const PAT_RESET: u64 = 0x0007_0406_0007_0406;
     const PAT_WC: u64 = (PAT_RESET & !(0xFFu64 << 32)) | (0x01u64 << 32);
-    crate::x86::wbinvd();
-    Native::native().set_msr(crate::x86::IA32_PAT_MSR, PAT_WC);
-    crate::x86::wbinvd();
+    crate::x86::cpu().wbinvd();
+    Native::native().wrmsr(crate::x86::IA32_PAT_MSR, PAT_WC);
+    crate::x86::cpu().wbinvd();
     crate::x86::flush_tlb();
     cpu.wc_pat_enabled = true;
 }
@@ -179,8 +177,8 @@ fn enable_nx(cpu: &mut CpuPaging) {
     if !crate::x86::cpu_capabilities().nx() || !cpu.is_pae() {
         return;
     }
-    let efer = crate::x86::rdmsr(crate::x86::EFER_MSR);
-    Native::native().set_msr(crate::x86::EFER_MSR, efer | crate::x86::efer::NXE);
+    let efer = crate::x86::cpu().rdmsr(crate::x86::EFER_MSR);
+    Native::native().wrmsr(crate::x86::EFER_MSR, efer | crate::x86::efer::NXE);
     cpu.nx_enabled = true;
 }
 
@@ -223,7 +221,7 @@ pub(super) fn enable_legacy(
 
     register_root::<Entry32>(cpu, &mut root.0);
     load_cr3(boot_phys_addr(&root.0) as u32);
-    Native::native().set_cr0(crate::x86::read_cr0() | crate::x86::cr0::PG | crate::x86::cr0::WP);
+    Native::native().write_cr0(crate::x86::cpu().read_cr0() | crate::x86::cr0::PG | crate::x86::cr0::WP);
 }
 
 /// Enable PAE paging. The table contents come from the extracted
@@ -271,16 +269,16 @@ pub(super) fn enable_pae(
     let hw_pdpt_phys = hw_pdpt_va - KERNEL_BASE + kernel_phys;
     let cr4 = crate::x86::read_cr4();
     let mut hw = Native::native();
-    hw.set_cr4(cr4 | crate::x86::cr4::PAE);
+    hw.write_cr4(cr4 | crate::x86::cr4::PAE);
     load_cr3(hw_pdpt_phys as u32);
-    hw.set_cr0(crate::x86::read_cr0() | crate::x86::cr0::PG | crate::x86::cr0::WP);
+    hw.write_cr0(hw.read_cr0() | crate::x86::cr0::PG | crate::x86::cr0::WP);
 }
 
 /// Read firmware before the heap exists. Borrow one ROM alias PTE, restoring it
 /// after each copy; no physical storage or extra identity mapping is required.
 /// BSP boot only, ring 0, IRQs off, before entering the runtime.
-pub(super) fn read_boot_physical_in<E: Entry>(hw: &mut X86<'_, E>, mut physical: u64, mut out: &mut [u8]) -> bool {
-    assert!(!crate::x86::interrupts_enabled());
+pub(super) fn read_boot_physical_in<E: Entry>(hw: &mut Cpu<E>, mut physical: u64, mut out: &mut [u8]) -> bool {
+    assert!(!crate::x86::cpu().interrupts_enabled());
     if physical.checked_add(out.len() as u64).is_none() {
         return false;
     }
@@ -292,11 +290,11 @@ pub(super) fn read_boot_physical_in<E: Entry>(hw: &mut X86<'_, E>, mut physical:
         }
         let window = LOW_MEM_BASE + 0xff000;
         let slot = window / PAGE_SIZE;
-        let old = hw.swap_entry(slot, E::new(base >> 12, false, false));
-        crate::x86::invlpg(window);
+        let old = crate::live_paging::swap_entry(hw, slot, E::new(base >> 12, false, false));
+        crate::x86::cpu().invlpg(window);
         read_window(window + (physical as usize & 4095), &mut out[..count]);
-        hw.swap_entry(slot, old);
-        crate::x86::invlpg(window);
+        crate::live_paging::swap_entry(hw, slot, old);
+        crate::x86::cpu().invlpg(window);
         physical += count as u64;
         out = &mut out[count..];
     }
@@ -306,26 +304,25 @@ pub(super) fn read_boot_physical_in<E: Entry>(hw: &mut X86<'_, E>, mut physical:
 /// Map the startup sender's APIC without using the heap or frame allocator.
 /// AP stacks/TLS have priority: this consumes only the finished pool's tail.
 pub(super) fn map_boot_mmio_in<E: Entry>(
-    cpu: &mut CpuPaging,
-    hw: &mut X86<'_, E>,
+    ctx: &mut Core<Cpu<E>>,
     va: usize,
     phys: u64,
 ) -> bool {
     let page = va / PAGE_SIZE;
     let parent = crate::paging::parent_index_for_epp(page, E::epp());
-    if !hw.load_entry(parent).present() {
+    if !crate::live_paging::load_entry(&ctx.hw, parent).present() {
         let Ok(table) = crate::boot_mem::allocate_permanent(core::alloc::Layout::new::<RawPage>()) else {
             return false;
         };
         zero_resident(table as usize, PAGE_SIZE);
         let physical = (table as usize - KERNEL_BASE + kernel_phys()) / PAGE_SIZE;
         let w = crate::paging::kernel_table::<E>(page, physical as u64).expect("kernel_table outside kernel half");
-        let _ = write_kernel(hw, w);
-        flush_tlb_for(hw, cpu);
+        let _ = write_kernel(&mut ctx.hw, w);
+        flush_tlb_for(ctx);
     }
     let mut entry = E::new(phys / PAGE_SIZE as u64, true, false);
     entry.set_raw(entry.raw() | flags::CACHE_DISABLE);
-    let _ = write_kernel(hw, kernel_leaf::<E>(page, entry.raw()));
+    let _ = write_kernel(&mut ctx.hw, kernel_leaf::<E>(page, entry.raw()));
     true
 }
 

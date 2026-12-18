@@ -213,7 +213,7 @@ pub(crate) fn map_physical<A: Core>(machine: &mut A, vpage: usize, count: usize,
     }
 }
 
-use arch_abi::{UserPage, mapping::{Access, Edit, Install, Missing, Protection}, page_entry::Attributes};
+use arch_abi::{UserPage, mapping::{Access, Edit, Install, Protection}, page_entry::Attributes};
 
 fn page(vpage: usize) -> UserPage { UserPage::new((vpage as u64).checked_mul(4096).unwrap()).unwrap() }
 /// Provide backing and resume an architecture edit after its committed prefix.
@@ -228,7 +228,7 @@ pub(crate) fn edit<A: Core>(machine: &mut A, start: UserPage, count: usize, oper
 pub fn reset<A: Core>(machine: &mut A, vpage: usize, count: usize) {
     if count == 0 { return; }
     edit(machine, page(vpage), count, Edit::ReserveZero {
-        access: Protection::ReadWrite, executable: true, only_if_vacant: false,
+        access: Protection::ReadWrite, executable: true,
     }).expect("reset mappings");
 }
 
@@ -249,7 +249,7 @@ pub fn fresh<A: Core>(machine: &mut A, vpage: usize, count: usize) {
 pub fn protect<A: Core>(machine: &mut A, vpage: usize, count: usize, writable: bool, executable: bool) {
     if count == 0 { return; }
     let access = if writable { Protection::ReadWrite } else { Protection::ReadOnly };
-    edit(machine, page(vpage), count, Edit::Protect { access, executable, missing: Missing::Skip })
+    edit(machine, page(vpage), count, Edit::Protect { access, executable })
         .expect("set protection");
 }
 

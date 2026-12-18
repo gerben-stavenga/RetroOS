@@ -1,87 +1,171 @@
 //! CPU and interrupt controller operations available during trap dispatch.
 use crate::trap::IrqController;
 
-pub trait Hardware: InterruptHardware + PageHardware + crate::segments::SegmentHardware {
-    type Fx;
-    type FaultSample;
-    fn load_guest(&self, addr: u64, regs: &mut Regs);
-    fn save_guest(&mut self, addr: u64, regs: &Regs);
-    fn regs_bytes(regs: &Regs) -> &[u8];
-    fn espfix_slot(&self) -> [u32; 6];
-    fn time(&mut self, stage: arch_abi::ExecutionProfileStage);
-    fn sample_fault(&self) -> Self::FaultSample;
-    fn halt_forever(&mut self);
-    fn switch_fx(&mut self, fx: &mut Self::Fx, cpu: &crate::paging::CpuPaging);
-    fn espfix_fault(&mut self, v: u8, regs: &Regs, slot: [u32; 6]);
-    fn panic_with_regs(&self, cpu: &CpuPaging, msg: &str, regs: &Regs);
-    fn has_pending_irqs(&self) -> bool;
-    fn wait_for_irq(&mut self);
-    fn read_msr(&self, msr: u32) -> u64;
-    fn vme_enabled(&self) -> bool;
+/// Every x86 instruction the arch executes: one method each, on raw
+/// operands. Implemented once, by the glue's `Cpu`; Lean takes each method as
+/// a hardware axiom. Deciding *what* to execute lives in the core, never here.
+pub trait X86 {
+    // Control and debug registers.
+    fn read_cr0(&self) -> u32;
+    fn write_cr0(&mut self, value: u32);
+    fn read_cr2(&self) -> u32;
+    /// `mov rax, cr2` in a brief 64-bit section; compat mode only.
+    fn read_cr2_wide(&self) -> u64;
+    fn read_cr3(&self) -> u32;
+    fn write_cr3(&mut self, value: u32);
+    /// `#UD` on CPUs without CR4: callers check `CpuCapabilities::cr4` first.
+    fn read_cr4(&self) -> u32;
+    fn write_cr4(&mut self, value: u32);
     fn read_dr6(&self) -> u32;
     fn write_dr6(&mut self, value: u32);
-}
 
-/// The nested Ring-0 path can acknowledge and queue an IRQ without
-/// accessing the interrupted transition's core state or live page tables.
-pub trait InterruptHardware {
-    fn write_msr(&mut self, msr: u32, value: u64);
-    fn read_cr2(&self, wide: bool) -> u64;
-    fn irq_controller(&self) -> IrqController;
-    fn queue_irq(&mut self, bit: u8);
+    // TLB, caches and ordering.
+    fn invlpg(&mut self, address: usize);
+    fn wbinvd(&mut self);
+    fn mfence(&mut self);
+
+    // MSRs, counters and identification.
+    fn rdmsr(&self, msr: u32) -> u64;
+    fn wrmsr(&mut self, msr: u32, value: u64);
+    fn rdtsc(&self) -> u64;
+    /// EFLAGS.ID is writable, i.e. CPUID exists (not on a 386 or early 486).
+    fn has_cpuid(&self) -> bool;
+    fn cpuid(&self, leaf: u32, subleaf: u32) -> (u32, u32, u32, u32);
+
+    // Descriptor tables and segments.
+    fn lgdt(&mut self, base: u32, limit: u16);
+    fn lidt(&mut self, base: u32, limit: u16);
+    fn ltr(&mut self, selector: u16);
+    fn lldt(&mut self, selector: u16);
+    /// Load DS/ES/FS/SS with `data` and GS with `tls`, then far-return to `code`.
+    fn reload_segments(&mut self, data: u16, code: u16, tls: u16);
+    fn read_cs(&self) -> u16;
+    /// `mov reg, gs:[0]`: this CPU's TLS self-pointer.
+    fn thread_pointer(&self) -> u32;
+
+    // Interrupts.
+    fn interrupts_enabled(&self) -> bool;
+    fn cli(&mut self);
+    fn sti(&mut self);
+    fn hlt(&mut self);
+    /// `sti; hlt; cli`: wait for one interrupt without a wake-up race.
+    fn sti_hlt_cli(&mut self);
+
+    // Port I/O.
     fn inb(&mut self, port: u16) -> u8;
+    fn inw(&mut self, port: u16) -> u16;
+    fn inl(&mut self, port: u16) -> u32;
     fn outb(&mut self, port: u16, value: u8);
-    fn read_ioapic(&mut self, reg: u32) -> u32;
-    fn write_ioapic(&mut self, reg: u32, value: u32);
-    fn lapic_eoi(&mut self);
+    fn outw(&mut self, port: u16, value: u16);
+    fn outl(&mut self, port: u16, value: u32);
+    /// `rep insw`: one VM exit for the whole buffer on a virtualized host.
+    fn insw(&mut self, port: u16, buffer: &mut [u16]);
+    /// `rep outsw`.
+    fn outsw(&mut self, port: u16, buffer: &[u16]);
+    /// `out dx, eax` that may let the host change guest RAM (a KVM hypercall).
+    fn vm_exit(&mut self, port: u16, value: u32);
+
+    // FPU.
+    fn fninit(&mut self);
+    fn fxsave(&mut self, area: &mut crate::x86_defs::FxState);
+    fn fxrstor(&mut self, area: &crate::x86_defs::FxState);
+    fn fsave(&mut self, area: &mut crate::x86_defs::FxState);
+    fn frstor(&mut self, area: &crate::x86_defs::FxState);
+    /// `fxsave64` in a brief 64-bit section; compat mode only.
+    fn fxsave_wide(&mut self, area: &mut crate::x86_defs::FxState);
+    /// `fxrstor64` in a brief 64-bit section; compat mode only.
+    fn fxrstor_wide(&mut self, area: &crate::x86_defs::FxState);
+
+    // Mode switches (entry.asm).
+    /// Toggle EFER.LME with paging off and load `cr3`: PAE <-> compat mode.
+    fn toggle_prot_compat(&mut self, cr3: u32);
+    /// `mov esp, esp` in a brief 64-bit section: clears RSP[63:32].
+    fn zero_rsp_high(&mut self);
+
+    // Memory that is not a Rust object: the recursive page-table window, the
+    // temp windows, the PML4, MMIO, user pages and the guest-built LDT. The
+    // core reaches it only by linear address, so no Rust reference can go
+    // stale when a window is remapped.
+    /// `mov` from `address` (aligned accesses are single loads).
+    fn load<T: Copy>(&self, address: usize) -> T;
+    /// `mov` to `address`.
+    fn store<T: Copy>(&mut self, address: usize, value: T);
+    /// `xchg` of a 32-bit word.
+    fn swap_u32(&mut self, address: usize, value: u32) -> u32;
+    /// `lock cmpxchg8b` loop; PAE CPUs only.
+    fn swap_u64(&mut self, address: usize, value: u64) -> u64;
+    /// `rep movsb` from `src` to `dst`; the ranges do not overlap.
+    fn copy(&mut self, dst: usize, src: usize, len: usize);
+    /// `rep stosb`.
+    fn fill(&mut self, dst: usize, byte: u8, len: usize);
+    /// `rep movsb` from a kernel slice to `dst`.
+    fn write_bytes(&mut self, dst: usize, src: &[u8]);
 }
 
-use crate::live_paging::KernelBuffer;
-use crate::mapping::UserAccess;
-use crate::paging::{Entry, Entry64};
-use crate::x86_defs::CpuPaging;
-use arch_abi::Regs;
+/// Linear address of an arch table, for a descriptor base, `lgdt`/`lidt` or an MSR.
+#[inline]
+pub fn address_of<T>(table: &T) -> u32 {
+    table as *const T as usize as u32
+}
 
-/// The recursive window is sparse. Each operation resolves its slot through
-/// the current parents. A parent replacement may change the next lookup.
-/// Callers establish reachability before access and invalidate stale translations.
-pub trait LiveEntries {
+/// Linear address of a kernel buffer handed to `X86::copy`.
+#[inline]
+pub fn slice_address(bytes: &[u8]) -> usize {
+    bytes.as_ptr() as usize
+}
+
+/// The glue the core runs on: the instructions of [`X86`], plus the state
+/// that is not yet core data (shared kernel paging, frame refcounts, pending
+/// IRQs) and the diagnostics hooks.
+pub trait Hardware: X86 + arch_abi::backend::SupplyMemOps + arch_abi::backend::FrameRefs {
+    /// Entry format of the live tables (legacy or PAE).
     type Slot: Entry;
-    fn load_entry(&self, index: usize) -> Self::Slot;
-    fn swap_entry(&mut self, index: usize, value: Self::Slot) -> Self::Slot;
-}
+    /// The facts the BSP fixed during boot; immutable afterwards.
+    fn machine(&self) -> &'static crate::core_state::Machine;
 
-/// Access to the current CPU's page windows and shared kernel root.
-/// The native implementation is private to the entry and boot boundary.
-pub trait PageHardware: LiveEntries + arch_abi::backend::SupplyMemOps + arch_abi::backend::FrameRefs {
+    // Addresses only the glue knows: linker symbols and this CPU's TLS pages.
+    // The core never dereferences them; it uses `X86` loads and stores.
+    /// The shared zero page.
+    fn zero_page() -> usize;
+    /// End of the loaded image: the kernel heap starts here.
+    fn heap_base() -> usize;
+    /// `[start, end)` of the kernel's read-only data.
+    fn rodata() -> (usize, usize);
+    /// 64-bit `SYSCALL` entry stub, for LSTAR.
+    fn syscall_entry() -> u64;
+    /// ESPFIX return stub.
+    fn espfix_return() -> u64;
+    /// This CPU's root page-table page.
+    fn root_window() -> usize;
+    /// This CPU's PML4 page.
+    fn pml4_window() -> usize;
+    /// This CPU's two consecutive temp windows: source, then destination.
+    fn temp_window() -> usize;
+    /// This CPU's Ring-1 IPC alias page.
+    fn ipc_alias() -> usize;
+
+    // Shared kernel paging state (one lock).
     type Guard;
     fn lock(&self) -> Self::Guard;
     fn generation(&self) -> u32;
     fn publish_generation(&mut self);
-    fn physical_bits(&self) -> u32;
-    fn zero_address(&self) -> usize;
-    fn store_kernel_root<E: Entry>(&mut self, index: usize, entry: E);
-    fn reload_kernel_root<E: Entry>(&mut self);
-    fn pml4_address(&self) -> usize;
-    fn temp_address(&self) -> usize;
-    fn trampoline_page(&self) -> u64;
-    fn heap_base(&self) -> usize;
-    fn heap_end(&self) -> usize;
-    fn ipc_alias_va(&self) -> usize;
-    fn read_cr3(&self) -> u32;
-    fn flush_tlb(&mut self);
-    fn invlpg(&mut self, address: usize);
-    fn temp_buffer(&mut self) -> &mut [u8; 4096];
-    fn write_cr3(&mut self, cr3: u32);
-    fn pdpt_address(&self, cpu: &CpuPaging) -> usize;
-    fn buffer_address(&self, bytes: &[u8]) -> usize;
-    fn copy_from(&mut self, access: UserAccess, bytes: &[u8]);
-    fn load(&self, access: UserAccess) -> u32;
-    fn store(&mut self, access: UserAccess, value: u32);
-    fn root(&self, index: usize) -> Entry64;
-    fn set_root(&mut self, index: usize, entry: Entry64);
-    fn read_slot(&self, index: usize) -> Entry64;
-    fn write_slot(&mut self, index: usize, entry: Entry64);
-    fn rodata(&self) -> core::ops::Range<usize>;
-    fn copy_window(&mut self, offset: usize, buffer: KernelBuffer, len: usize, write: bool);
+
+    // This CPU's pending IRQs; the nested path touches only these.
+    fn irq_controller(&self) -> IrqController;
+    fn queue_irq(&mut self, bit: u8);
+    fn has_pending_irqs(&self) -> bool;
+    fn wait_for_irq(&mut self);
+
+    // Diagnostics.
+    type FaultSample;
+    fn regs_bytes(regs: &Regs) -> &[u8];
+    fn time(&mut self, stage: arch_abi::ExecutionProfileStage);
+    fn sample_fault(&self) -> Self::FaultSample;
+    fn halt_forever(&mut self);
+    fn espfix_fault(&mut self, v: u8, regs: &Regs, slot: [u32; 6]);
+    fn panic_with_regs(&self, cpu: &CpuPaging, msg: &str, regs: &Regs);
 }
+
+use crate::paging::Entry;
+use crate::x86_defs::CpuPaging;
+use arch_abi::Regs;

@@ -3,6 +3,7 @@
 #![no_main]
 #![feature(thread_local)]
 extern crate alloc;
+use arch_x86::x86::X86 as _;
 use arch_abi::backend::PageBootstrap;
 use arch_abi::page_supply::{FrameOwnership, MemoryRegion};
 use arch_metal::smp;
@@ -42,11 +43,11 @@ static mut ZERO: u32 = 0;
 
 fn print(s: &str) {
     for b in s.bytes() {
-        x86::outb(0xe9, b);
+        x86::cpu().outb(0xe9, b);
     }
 }
 fn stop(code: u32) -> ! {
-    x86::outl(0xf4, code);
+    x86::cpu().outl(0xf4, code);
     x86::halt_forever()
 }
 #[panic_handler]
@@ -67,33 +68,33 @@ fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
 // a TSC frequency. This timer is owned exclusively by the boot CPU here.
 static TICKS_PER_US: AtomicU32 = AtomicU32::new(0);
 fn calibrate() {
-    let gate = x86::inb(0x61);
-    x86::outb(0x61, gate & !3);
-    x86::outb(0x43, 0xb0);
-    x86::outb(0x42, 11932u16 as u8);
-    x86::outb(0x42, (11932u16 >> 8) as u8);
-    let begin = x86::rdtsc();
-    x86::outb(0x61, (gate & !2) | 1);
-    while x86::inb(0x61) & 0x20 == 0 {
+    let gate = x86::cpu().inb(0x61);
+    x86::cpu().outb(0x61, gate & !3);
+    x86::cpu().outb(0x43, 0xb0);
+    x86::cpu().outb(0x42, 11932u16 as u8);
+    x86::cpu().outb(0x42, (11932u16 >> 8) as u8);
+    let begin = x86::cpu().rdtsc();
+    x86::cpu().outb(0x61, (gate & !2) | 1);
+    while x86::cpu().inb(0x61) & 0x20 == 0 {
         core::hint::spin_loop();
     }
     TICKS_PER_US.store(
-        ((x86::rdtsc() - begin) / 10000).max(1) as u32,
+        ((x86::cpu().rdtsc() - begin) / 10000).max(1) as u32,
         Ordering::Relaxed,
     );
-    x86::outb(0x61, gate);
+    x86::cpu().outb(0x61, gate);
 }
 fn delay(us: u32) {
-    let start = x86::rdtsc();
+    let start = x86::cpu().rdtsc();
     let ticks = TICKS_PER_US.load(Ordering::Relaxed) as u64 * us as u64;
-    while x86::rdtsc().wrapping_sub(start) < ticks {
+    while x86::cpu().rdtsc().wrapping_sub(start) < ticks {
         core::hint::spin_loop();
     }
 }
 fn check_local(id: u32) {
     assert_eq!(smp::current_core_id(), id);
-    assert!(!x86::interrupts_enabled());
-    assert_ne!(x86::read_cr0() & (1 << 31), 0);
+    assert!(!x86::cpu().interrupts_enabled());
+    assert_ne!(x86::cpu().read_cr0() & (1 << 31), 0);
     unsafe {
         assert_eq!({ INITIALIZED }, 0x12345678);
         assert_eq!({ ZERO }, 0);
@@ -122,7 +123,7 @@ fn check_local(id: u32) {
         u32::from_le_bytes(gdtr[2..6].try_into().unwrap()),
         Ordering::Release,
     );
-    ROOTS[id as usize].store(x86::read_cr3(), Ordering::Release);
+    ROOTS[id as usize].store(x86::cpu().read_cr3(), Ordering::Release);
     TLS_ADDR[id as usize].store((&raw const ZERO) as u32, Ordering::Release);
 }
 extern "C" fn secondary(id: u32, argument: usize) -> ! {
@@ -269,7 +270,10 @@ pub unsafe extern "C" fn boot_kernel(core_id: u32, _magic: u32, _info: *const u8
     let image_frames = 0x100..physical_end.div_ceil(4096) as u64;
     let occupied = [image_frames.clone(), 8..9];
     let zero_page = paging::physical_page(&arch_x86::ZERO_PAGE as *const _ as usize);
-    let ownership = unsafe { FrameOwnership::from_layout(layout, counts, zero_page) };
+    let counts = unsafe {
+        core::slice::from_raw_parts(counts.cast::<arch_abi::backend::AtomicRefCount>(), layout.frame_count())
+    };
+    let ownership = FrameOwnership::from_slices(layout.regions(), counts, zero_page);
     phys_mm::bootstrap(layout, ownership, &occupied);
     install_physical_memory();
     back_heap(paging::heap_base(), paging::heap_base() + 2 * 1024 * 1024);
@@ -285,9 +289,7 @@ pub unsafe extern "C" fn boot_kernel(core_id: u32, _magic: u32, _info: *const u8
     assert_eq!(boot_mem::pool_end(), paging::heap_base());
     if use_x2 {
         assert!(x86::cpu_capabilities().x2apic());
-        unsafe {
-            x86::wrmsr(0x1b, x86::rdmsr(0x1b) | (1 << 10));
-        }
+        x86::cpu().wrmsr(0x1b, x86::cpu().rdmsr(0x1b) | (1 << 10));
         print("SMP x2APIC sender\n");
     }
     print("SMP BSP initialized\n");

@@ -3,7 +3,7 @@
 pub use crate::backend::page_supply_core::{
     BatchCore, FrameRegion, PERMANENT_SHARED, RefCount, ReserveCore, SupplyCore, SupplyMemOps,
 };
-use crate::backend::page_supply_core::{release_page_core, take_page_core};
+use crate::backend::page_supply_core::{release_page_core, supply_pages_core, take_page_core};
 use crate::page_supply::{
     FAULT_PAGES, FrameOwnership, OwnedPage, PageInput, SUPPLY_CAPACITY, SupplyStatus,
 };
@@ -24,10 +24,6 @@ impl PageReserve {
     pub const fn new() -> Self { Self(ReserveCore::new()) }
     pub fn len(&self) -> usize { self.0.len() }
     pub fn is_empty(&self) -> bool { self.0.is_empty() }
-    pub fn take(&mut self) -> Option<OwnedPage> {
-        // Only donate() puts an owned reference in a live slot.
-        self.0.pop().map(|num| unsafe { OwnedPage::from_number(num) })
-    }
     pub fn donate(&mut self, page: OwnedPage) {
         self.0.push(page.into_number());
     }
@@ -47,12 +43,14 @@ impl PageSupply {
     pub const fn new() -> Self {
         Self { core: SupplyCore::new() }
     }
-    pub fn take(&mut self) -> Option<OwnedPage> {
-        self.core.reserve.pop().map(|num| unsafe { OwnedPage::from_number(num) })
-    }
     pub fn donate(&mut self, page: OwnedPage) { self.core.reserve.push(page.into_number()); }
     pub fn page_available(&self, input: &PageInput) -> bool {
         if self.core.fault_depth != 0 { !self.core.reserve.is_empty() } else { !input.is_empty() }
+    }
+    /// Refill the fault reserve from `pages` and hand back retired pages in it.
+    /// Returns how many pages the reserve still lacks.
+    pub fn supply<O: SupplyMemOps>(&mut self, pages: &mut PageInput, ops: &mut O) -> usize {
+        supply_pages_core(&mut self.core, &mut pages.0, ops)
     }
     pub fn take_page(&mut self, input: &mut PageInput) -> Option<u64> {
         take_page_core(&mut self.core, &mut input.0)
@@ -89,24 +87,6 @@ impl FrameRefs for FrameOwnership {
     #[inline] fn release_unless_unique(&mut self, frame: u64) -> bool { FrameOwnership::release_unless_unique(self, frame) }
 }
 
-/// Safe abstract per-core page supply & refcount interface for pure `arch-x86`
-/// cores (`paging`, `pf`, `mapping_core`). Implemented directly by [`PageSupply`].
-/// Reference counts are not here: see [`FrameRefs`].
-pub trait PageSupplyOps {
-    fn page_available(&self, input: &PageInput) -> bool;
-    fn take_page(&mut self, input: &mut PageInput) -> Option<u64>;
-    fn retire(&mut self, frame: u64) -> u64;
-    fn fault_enter(&mut self);
-    fn fault_exit(&mut self);
-}
-
-impl PageSupplyOps for PageSupply {
-    #[inline] fn page_available(&self, input: &PageInput) -> bool { PageSupply::page_available(self, input) }
-    #[inline] fn take_page(&mut self, input: &mut PageInput) -> Option<u64> { PageSupply::take_page(self, input) }
-    #[inline] fn retire(&mut self, frame: u64) -> u64 { PageSupply::retire(self, frame) }
-    #[inline] fn fault_enter(&mut self) { self.core.fault_enter(); }
-    #[inline] fn fault_exit(&mut self) { self.core.fault_exit(); }
-}
 impl Default for PageSupply { fn default() -> Self { Self::new() } }
 
 /// Initial AP donation, prepared by the BSP before the AP can fault.
@@ -123,4 +103,35 @@ impl PageBootstrap {
     pub fn take_pages(&mut self) -> [OwnedPage; FAULT_PAGES] {
         self.pages.take().expect("AP reserve already donated")
     }
+}
+
+/// The owned-page token for frame `number`, whose reference the backend holds.
+pub fn owned_page(number: u64) -> OwnedPage {
+    OwnedPage::new(number)
+}
+
+/// The frame number of an owned page, keeping the token.
+pub fn owned_frame(page: &OwnedPage) -> u64 {
+    page.number()
+}
+
+/// Give up the token, keeping its reference under frame number `number`.
+pub fn page_number(page: OwnedPage) -> u64 {
+    page.into_number()
+}
+
+/// The frame numbers a batch carries.
+pub fn page_numbers(pages: &PageInput) -> &[u64] {
+    pages.numbers()
+}
+
+/// A batch carrying the owned references in the first `count` entries of `pages`.
+pub fn page_input(pages: [u64; SUPPLY_CAPACITY], count: usize) -> PageInput {
+    assert!(count <= SUPPLY_CAPACITY);
+    PageInput(BatchCore { pages, count })
+}
+
+/// Authorize `entry` as given, for backend tests and handoffs.
+pub fn install<'a>(entry: crate::page_entry::PageEntry) -> crate::mapping::Install<'a> {
+    crate::mapping::Install::new(entry)
 }

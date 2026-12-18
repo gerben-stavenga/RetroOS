@@ -33,6 +33,20 @@ impl State {
         self.remove(start, end);
         self.ranges.push((start, end));
     }
+    fn overlaps(&self, start: u64, end: u64) -> bool {
+        self.ranges.iter().any(|&(lo, hi)| start < hi && lo < end)
+    }
+    /// Every page of `[start, end)` lies in some reservation.
+    fn covers(&self, start: u64, end: u64) -> bool {
+        let mut at = start;
+        while at < end {
+            match self.ranges.iter().find(|&&(lo, hi)| lo <= at && at < hi) {
+                Some(&(_, hi)) => at = hi,
+                None => return false,
+            }
+        }
+        true
+    }
     fn allocate(&self, size: u64) -> Option<u64> {
         let mut end = self.cursor;
         loop {
@@ -69,8 +83,9 @@ pub fn mmap<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, l
     if fixed && a.a0 < START { return SyscallResult::val(-ENOMEM); }
     let hint = a.a0 & !4095;
     if hint >= START && hint.checked_add(size).is_some_and(|end| end <= END) {
-        let operation = if a.a3 & 0x10 != 0 { 0 } else { 4 };
-        let result = apply(machine, hint, size, operation, a.a2 as u32);
+        // Without MAP_FIXED, a hint never replaces an existing reservation.
+        let result = if a.a3 & 0x10 == 0 && linux.high_mappings.overlaps(hint, hint + size) { -17 }
+            else { apply(machine, hint, size, 0, a.a2 as u32) };
         if result == 0 { linux.high_mappings.reserve(hint, hint + size); return SyscallResult::val64(hint as i64); }
         linux_trace!("[LINUX-HIGH] hint failed {}", result);
         if fixed { return SyscallResult::val(result); }
@@ -79,7 +94,7 @@ pub fn mmap<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, l
     // The sparse high arena is used for large reservations and explicit hints.
     let Some(base) = linux.high_mappings.allocate(size)
         else { return SyscallResult::val(-ENOMEM); };
-    let result = apply(machine, base, size, 4, a.a2 as u32);
+    let result = apply(machine, base, size, 0, a.a2 as u32);
     if result == 0 {
         linux.high_mappings.cursor = base;
         linux.high_mappings.reserve(base, base + size);
@@ -87,17 +102,19 @@ pub fn mmap<A: crate::Core>(machine: &mut A, kt: &mut thread::KernelThread<A>, l
     } else { linux_trace!("[LINUX-HIGH] allocation failed {}", result); SyscallResult::val(result) }
 }
 
-pub fn change<A: crate::Core>(machine: &mut A, a: &Args, operation: u32) -> SyscallResult {
+pub fn change<A: crate::Core>(machine: &mut A, linux: &LinuxState, a: &Args, operation: u32) -> SyscallResult {
     if a.a0 & 4095 != 0 { return SyscallResult::val(-EINVAL); }
     let Some(length) = a.a1.checked_add(4095).map(|n| n & !4095)
         else { return SyscallResult::val(-EINVAL); };
     if !range(a.a0, length) || a.a0 < START { return SyscallResult::val(-EINVAL); }
     if length == 0 { return SyscallResult::val(if operation == 2 { -EINVAL } else { 0 }); }
+    // mprotect and MADV_DONTNEED apply only to existing reservations.
+    if operation != 2 && !linux.high_mappings.covers(a.a0, a.a0 + length) { return SyscallResult::val(-ENOMEM); }
     SyscallResult::val(apply(machine, a.a0, length, operation, if operation == 1 { a.a2 as u32 } else { 0 }))
 }
 
 pub fn unmap<A: crate::Core>(machine: &mut A, linux: &mut LinuxState, a: &Args) -> SyscallResult {
-    let result = change(machine, a, 2);
+    let result = change(machine, linux, a, 2);
     if result.retval == 0 {
         let end = a.a0 + ((a.a1 + 4095) & !4095);
         linux.high_mappings.remove(a.a0, end);
@@ -108,7 +125,7 @@ pub fn unmap<A: crate::Core>(machine: &mut A, linux: &mut LinuxState, a: &Args) 
 
 /// Translate Linux's range operations to architecture paging requests.
 fn apply<A: crate::Core>(machine: &mut A, address: u64, length: u64, operation: u32, protection: u32) -> i32 {
-    use arch_abi::{MappingError, UserPage, mapping::{Edit, Missing, Protection}};
+    use arch_abi::{UserPage, mapping::{Edit, Protection}};
     use crate::kernel::memory;
     let Ok(start) = UserPage::new(address) else { return -EINVAL; };
     let Ok(count) = usize::try_from(length / 4096) else { return -ENOMEM; };
@@ -121,14 +138,10 @@ fn apply<A: crate::Core>(machine: &mut A, address: u64, length: u64, operation: 
         else if protection & 2 != 0 { Protection::ReadWrite } else { Protection::ReadOnly };
     let executable = protection & 4 != 0;
     let edit = match operation {
-        0 | 4 => Edit::ReserveZero { access, executable, only_if_vacant: operation == 4 },
-        1 => Edit::Protect { access, executable, missing: Missing::Reject },
+        0 => Edit::ReserveZero { access, executable },
+        1 => Edit::Protect { access, executable },
         3 => Edit::Discard,
         _ => return -EINVAL,
     };
-    match memory::edit(machine, start, count, edit) {
-        Ok(()) => 0,
-        Err(MappingError::AlreadyMapped) => -17,
-        Err(_) => -ENOMEM,
-    }
+    if memory::edit(machine, start, count, edit).is_ok() { 0 } else { -ENOMEM }
 }

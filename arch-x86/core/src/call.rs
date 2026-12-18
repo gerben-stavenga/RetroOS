@@ -52,10 +52,8 @@ pub mod arch_call {
     pub const EDIT_MAPPINGS: u64 = 0x135;
     pub const UNMAP_KERNEL_IMAGE: u64 = 0x136; // EDX=virtual byte address, ECX=page count
     pub const REARRANGE_MAPPINGS: u64 = 0x133;
-    pub const READ_MAPPINGS: u64 = 0x12E;
     pub const REPLACE_MAPPINGS: u64 = 0x12F;
     pub const FILL_MAPPINGS: u64 = 0x130;
-    pub const READ_MAPPING_RUN: u64 = 0x131;
     pub const REFRESH_KERNEL: u64 = 0x12C;
     pub const FRAME_OPERATION: u64 = 0x129; // EDX=frame request
     pub const TRANSFER_MEM: u64 = 0x128; // EDX=request pointer
@@ -88,18 +86,12 @@ pub struct SavedRoot<'a, E> {
 pub enum Request<'a, E, Fx> {
     Rearrange(&'a mut mapping::Rearrange),
     Edit(&'a mut mapping::Edit),
-    Read {
-        page: arch_abi::UserPage,
-        entries: &'a mut [arch_abi::page_entry::PageEntry],
-        result: &'a mut Result<(), arch_abi::MappingFailure>,
-    },
     Replace {
         page: arch_abi::UserPage,
-        entries: &'a [arch_abi::page_entry::PageEntry],
+        entries: &'a [arch_abi::mapping::Install<'a>],
         result: &'a mut Result<(), arch_abi::MappingFailure>,
     },
     Fill(&'a mut mapping::Fill),
-    ReadRun(&'a mut mapping::ReadRun),
     Resolve(&'a mut mapping::ResolveUserPage),
     Supply(&'a mut (arch_abi::page_supply::PageInput, usize)),
     Transfer(&'a mut crate::high_paging::Request),

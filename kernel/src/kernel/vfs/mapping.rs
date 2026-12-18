@@ -379,8 +379,8 @@ impl SharedPage {
         let access = if writable { Access::ReadWrite } else { Access::ReadOnly };
         // The address-space alias retains this pin until unmap. Fork retains
         // another pin before it can release either address space.
-        let entry = unsafe { Install::borrowed(self.frame, access,
-            Attributes::default().with_executable(executable)) };
+        let entry = Install::borrowed(self.frame, access,
+            Attributes::default().with_executable(executable));
         crate::kernel::memory::install(machine, page, &[entry])
     }
 

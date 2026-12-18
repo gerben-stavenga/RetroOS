@@ -175,7 +175,8 @@ fn main() {
     let (ram, bytes) = arch::physical_ram();
     let paging = arch::boot_paging_frames();
     unsafe { kernel::kernel::phys_mm::install_direct_ram(ram, bytes); }
-    let ownership = kernel::kernel::platform::init_memory(arch::frame_layout(), &[paging], u64::MAX);
+    let ownership = arch::frame_ownership();
+    kernel::kernel::platform::init_phys(arch::frame_layout(), ownership, &[paging]);
 
     // Build the boot config from our CLI args directly — the interpreter is
     // QEMU-like (it must fabricate 0x3DA etc.), and we already know the headless

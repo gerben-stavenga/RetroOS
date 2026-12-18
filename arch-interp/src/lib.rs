@@ -70,7 +70,7 @@ pub use screendump::{
     write_suite_frame,
 };
 pub use vga::{publish as publish_frame, recycle_frame, take_frame};
-pub use phys::{boot_paging_frames, frame_layout, ram as physical_ram};
+pub use phys::{boot_paging_frames, frame_layout, frame_ownership, ram as physical_ram};
 
 #[cfg(any(test, feature = "kvm"))]
 pub(crate) use space::AddressSpace;
