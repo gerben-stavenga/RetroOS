@@ -158,7 +158,8 @@ pub struct LinuxState {
     pub mmap_cursor: usize,
     pub vdso_base: usize,
     pub vdso_size: usize,
-    user_int_ldt: [u64; arch_abi::USER_INT_LDT_IDX + 1],
+    /// The 32-bit vDSO's ring-3 trap handler; `None` for 64-bit processes.
+    trap32: Option<(u32, u32)>,
     high_mappings: high_memory::State,
     occupied_ranges: alloc::vec::Vec<(usize, usize)>,
     shared_mappings: shared_mapping::State,
@@ -207,7 +208,7 @@ impl LinuxState {
             mmap_cursor: crate::kernel::elf::USER_STACK_TOP - 0x0100_0000,
             vdso_base: 0,
             vdso_size: 0,
-            user_int_ldt: [0; arch_abi::USER_INT_LDT_IDX + 1],
+            trap32: None,
             high_mappings: high_memory::State::new(),
             occupied_ranges: alloc::vec::Vec::new(),
             shared_mappings: shared_mapping::State::default(),
@@ -297,18 +298,18 @@ impl LinuxState {
         self.exec_path_len = n;
     }
 
+    /// The ring-3 trap reflection this process runs with, on any core.
+    pub fn trap_config(&self) -> arch_abi::UserTrapConfig {
+        arch_abi::UserTrapConfig { handler32: self.trap32, ..Default::default() }
+    }
+
     /// Called on every swap-in (whether or not we're refocusing): rebind
     /// per-thread CPU state and finalize a deferred wait4 status write.
     pub fn on_resume<A: crate::Core>(&mut self, machine: &mut A) {
-        machine.load_ldt(&self.user_int_ldt);
-        let desc = self.user_int_ldt[arch_abi::USER_INT_LDT_IDX];
-        let softint_base = (desc & (1 << 47) != 0).then(|| {
-            (((desc >> 16) & 0xFFFF) | (((desc >> 32) & 0xFF) << 16) | (((desc >> 56) & 0xFF) << 24)) as u32
-        });
-        let _ = machine.swap_user_trap_config(arch_abi::UserTrapConfig {
-            softint_base,
-            ..Default::default()
-        });
+        // Linux uses no LDT descriptors; load an empty one so the previous
+        // thread's never stays visible.
+        machine.load_ldt(&[0]);
+        let _ = machine.swap_user_trap_config(self.trap_config());
         if self.tls_entry >= 0 {
             machine.set_tls_entry(
                 self.tls_entry, self.tls_base,
@@ -2182,6 +2183,19 @@ fn handle_linux_rt_int3<A: crate::Core>(
                 _ => -EINVAL,
             }
         }
+        62 => {
+            // SYS_LINUX_TRAP: the 32-bit vDSO trap handler forwards an
+            // exception it does not finish; the dump is in IPC[..size_of Regs].
+            // 32-bit Linux has no signal delivery yet, so it is fatal.
+            let mut dumped = Regs::empty();
+            let bytes = bytemuck::bytes_of_mut(&mut dumped);
+            bytes.copy_from_slice(&crate::kernel::memory::ipc(machine)[..bytes.len()]);
+            let signal = match dumped.int_num { 6 => 4, 1 | 3 => 5, _ => 11 };
+            crate::compact_dbg_println!("[LINUX] fatal exception {} err={:#x} cr2={:#x} at EIP={:#x} ESP={:#x} tid={} image={}",
+                dumped.int_num, dumped.err_code, dumped.cr2, dumped.frame.rip, dumped.frame.rsp, kt.tid,
+                core::str::from_utf8(linux.exec_path_str()).unwrap_or("?"));
+            return thread::KernelAction::Exit(-signal);
+        }
         61 => {
             // SYS_LINUX_EXECVE_GO: execute staged path/argv/envp; IPC[0..16] = (exec_ign, exec_mask)
             let ipc = crate::kernel::memory::ipc(machine);
@@ -2593,7 +2607,6 @@ fn exec_elf_source_into<A: crate::Core>(machine: &mut A, threads: &mut thread::T
         ])
     };
 
-    let mut user_int_ldt = [0u64; arch_abi::USER_INT_LDT_IDX + 1];
     let (vdso_base, vdso_size) = if want_64 {
         if let Some(base) = vdso::install64(machine, loaded.max_vaddr, &mut occupied_ranges) {
             if crate::kernel::platform::user_tsc_clock().is_some() {
@@ -2603,7 +2616,7 @@ fn exec_elf_source_into<A: crate::Core>(machine: &mut A, threads: &mut thread::T
         } else {
             (0, 0)
         }
-    } else if let Some(base) = vdso::install32(machine, loaded.max_vaddr, &mut occupied_ranges, &mut user_int_ldt) {
+    } else if let Some(base) = vdso::install32(machine, loaded.max_vaddr, &mut occupied_ranges) {
         (base, vdso::IMAGE32_SIZE)
     } else {
         (0, 0)
@@ -2624,7 +2637,7 @@ fn exec_elf_source_into<A: crate::Core>(machine: &mut A, threads: &mut thread::T
         l.mmap_cursor = elf::USER_STACK_TOP - 0x0100_0000;
         l.vdso_base = vdso_base;
         l.vdso_size = vdso_size;
-        l.user_int_ldt = user_int_ldt;
+        l.trap32 = (!want_64 && vdso_base != 0).then(|| vdso::trap_handler32(vdso_base));
         l.on_resume(machine);
         l.high_mappings = high_memory::State::new();
         let canonical = vfs::canonical_path(path);
@@ -2754,7 +2767,7 @@ pub(crate) fn handle_fork<A: crate::Core>(
         cl.mmap_cursor = pl.mmap_cursor;
         cl.vdso_base = pl.vdso_base;
         cl.vdso_size = pl.vdso_size;
-        cl.user_int_ldt = pl.user_int_ldt;
+        cl.trap32 = pl.trap32;
         cl.high_mappings = pl.high_mappings.clone();
         cl.occupied_ranges = pl.occupied_ranges.clone();
         cl.shared_mappings = pl.shared_mappings.fork();
@@ -2806,7 +2819,7 @@ pub(crate) fn release_vfork<A: crate::Core>(machine: &mut A, threads: &mut threa
         pl.mmap_cursor = cl.mmap_cursor;
         pl.vdso_base = cl.vdso_base;
         pl.vdso_size = cl.vdso_size;
-        pl.user_int_ldt = cl.user_int_ldt;
+        pl.trap32 = cl.trap32;
         pl.high_mappings = cl.high_mappings.clone();
         pl.occupied_ranges = cl.occupied_ranges.clone();
         let mappings = cl.shared_mappings.fork();

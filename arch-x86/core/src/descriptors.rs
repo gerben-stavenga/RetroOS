@@ -20,7 +20,6 @@ pub const GDT_LDT: usize = 12;
 pub const GDT_TLS_START: usize = 13;
 pub const GDT_TSS64_LO: usize = 16;
 pub const GDT_KERNEL_TLS: usize = 18;
-pub const GDT_LANDING_CS: usize = 19;
 pub const GDT_ENTRIES: usize = 20;
 
 pub const IOPB_SIZE: usize = arch_abi::backend::IO_POLICY_BYTES + 1;
@@ -159,7 +158,7 @@ pub fn build_runtime_gdt_core(
         gdt_tss_low(tss64_addr, tss64_limit),          // 0x80: TSS64 low (DPL=0, S=0, Type=9)
         gdt_null(),                                    // 0x88: TSS64 high
         gdt_segment32(false, 1, kernel_tls_base),      // 0x90: Ring-1 kernel TLS
-        gdt_null(),                                    // 0x98: LANDING_CS (set via swap_user_trap_config)
+        gdt_null(),                                    // 0x98: unused
     ]
 }
 
@@ -188,15 +187,6 @@ pub fn load_ldt_core(gdt: &mut [u64; GDT_ENTRIES], base: u32, limit: u32) {
     gdt[GDT_LDT] = gdt_ldt_desc(base, limit);
 }
 
-/// Build the Ring-3 32-bit Execute/Read `LANDING_CS` GDT descriptor (`GDT[19]`)
-/// for direct IDT32 `INT v` delivery. Returns 0 (Not Present) when `base` is `None`.
-pub const fn gdt_landing_cs(base: Option<u32>) -> u64 {
-    match base {
-        Some(b) => gdt_segment32(true, 3, b),
-        None => 0,
-    }
-}
-
 /// Pack a 32-bit IDT gate (8 bytes) into little-endian `u64`.
 pub const fn pack_idt32_gate(offset: u32, selector: u16, type_attr: u8) -> u64 {
     ((offset & 0xFFFF) as u64)
@@ -205,32 +195,25 @@ pub const fn pack_idt32_gate(offset: u32, selector: u16, type_attr: u8) -> u64 {
         | ((((offset >> 16) & 0xFFFF) as u64) << 48)
 }
 
-/// Build one 32-bit IDT entry (`0..256`).
-pub fn build_idt32_entry_core(vec: usize, vector_base_32: u32) -> u64 {
-    if arch_abi::trap_config::is_user_softint_gate(vec as u8) {
-        let off = (vec as u32) * arch_abi::trap_config::SOFTINT_SLOT_STRIDE;
-        pack_idt32_gate(off, arch_abi::LANDING_CS, 0xEF)
-    } else {
-        let toggle_vec = arch_abi::TOGGLE_VM86_VECTOR as usize;
-        let dpl: u8 = if vec == 3 || vec == 4 || vec == toggle_vec { 3 } else { 0 };
-        let type_attr: u8 = 0x80 | ((dpl & 3) << 5) | 0x0E;
-        let handler = vector_base_32.wrapping_add(((vec as u32) & 0xFF) << 3);
-        pack_idt32_gate(handler, KERNEL_CS, type_attr)
-    }
+/// Gate DPL: only gate 3 (`int3`, the kernel call) is reachable from ring 3.
+/// Every other software `INT n` raises `#GP(n * 8 + 2)` at the instruction,
+/// which arch reflects like any exception.
+const fn gate_dpl(vec: usize) -> u8 {
+    if vec == 3 { 3 } else { 0 }
 }
 
-/// Build the low 64 bits of a 64-bit IDT entry (`0..256`; high 64 bits are 0).
+/// Build one 32-bit IDT entry (`0..IDT_ENTRIES`).
+pub fn build_idt32_entry_core(vec: usize, vector_base_32: u32) -> u64 {
+    let type_attr: u8 = 0x80 | ((gate_dpl(vec) & 3) << 5) | 0x0E;
+    let handler = vector_base_32.wrapping_add((vec as u32) << 3);
+    pack_idt32_gate(handler, KERNEL_CS, type_attr)
+}
+
+/// Build the low 64 bits of a 64-bit IDT entry (`0..IDT_ENTRIES`; high 64 bits are 0).
 pub fn build_idt64_entry_lo_core(vec: usize, vector_base_32: u32) -> u64 {
-    let user_start = arch_abi::USER_INT_VEC_START as usize;
-    let user_end = arch_abi::USER_INT_VEC_END as usize;
-    let toggle_vec = arch_abi::TOGGLE_VM86_VECTOR as usize;
-    let dpl: u8 = if vec == 3 || vec == 4 || vec == toggle_vec || (vec >= user_start && vec < user_end) {
-        3
-    } else {
-        0
-    };
+    let dpl = gate_dpl(vec);
     let type_attr: u8 = 0x80 | ((dpl & 3) << 5) | 0x0E;
-    let handler = vector_base_32.wrapping_add(((vec as u32) & 0xFF) << 3);
+    let handler = vector_base_32.wrapping_add((vec as u32) << 3);
     pack_idt32_gate(handler, KERNEL_CS64, type_attr)
 }
 

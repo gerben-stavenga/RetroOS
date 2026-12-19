@@ -11,6 +11,7 @@ Layout:
   - 0xFE70..0xFFAF  : 320 x 0xCC shared trap table (256 vectors + 64 control)
   - 0xFFB0          : 0xCF (rom_iret)
   - 0xFFB1..0xFFB2  : 0xF4, 0xF4 (rom_hlt_park)
+  - 0xFFB3..0xFFB6  : int3; retf 2 (rom_int31: IVT[31h], the VM86 kernel call)
   - 0xFFF5..0xFFFC  : "01/01/95" BIOS release date
   - 0xFFFE          : 0xFC (IBM PC/AT model ID)
 """
@@ -28,6 +29,7 @@ ROM_VEC_OFF = 0xFE70
 ROM_TRAP_COUNT = 256 + 64
 ROM_IRET_OFF = 0xFFB0
 ROM_HLT_OFF = 0xFFB1
+ROM_INT31_OFF = 0xFFB3
 ROM_BIOS_DATE_OFF = 0xFFF5
 ROM_MODEL_ID_OFF = 0xFFFE
 
@@ -42,8 +44,7 @@ EXPORTED_SYMS = [
     ("ROM_DOS_INT21_CONIN_OFF", "u16", "dos_int21_conin_"),
     ("ROM_BIOS_INT33_OFF", "u16", "bios_int33_"),
     ("ROM_RETF16_OFF", "u32", "rm_retf16"),
-    ("ROM_TOGGLE_VM86_OFF", "u32", "rm_toggle_vm86"),
-    ("ROM_RAW_PM_TO_RM_OFF", "u32", "rm_raw_pm_to_rm"),
+    ("ROM_TO_PM16_OFF", "u32", "rm_to_pm16"),
     ("ROM_RAW_RM_TO_PM_OFF", "u32", "rm_raw_rm_to_pm"),
     ("ROM_RM_CALL_16_OFF", "u32", "rm_call_16"),
     ("ROM_VM86_INT25_26_OFF", "u16", "rm_vm86_int25_26"),
@@ -69,8 +70,7 @@ EXPORTED_SYMS = [
     ("ROM_IPX_ESR_IRET_OFF", "u16", "rm_ipx_esr_iret"),
     ("ROM_IPX_ESR_RETF_OFF", "u16", "rm_ipx_esr_retf"),
     ("ROM_VM86_INT08_OFF", "u16", "rm_vm86_int08"),
-    ("ROM_VM86_RESUME_OFF", "u16", "rm_resume_vm86"),
-    ("ROM_VM86_RESUME_END_OFF", "u16", "rm_resume_vm86_end"),
+    ("ROM_BRIDGE_END_OFF", "u16", "rm_bridge_end"),
     ("ROM_VM86_EOI_MASTER_OFF", "u16", "rm_eoi_master"),
     ("ROM_VM86_EOI_SLAVE_OFF", "u16", "rm_eoi_slave"),
     ("ROM_PM_VBE_ENTRY_OFF", "u16", "pm_vbe_entry"),
@@ -172,6 +172,7 @@ def main() -> None:
     rom[ROM_VEC_OFF : ROM_VEC_OFF + ROM_TRAP_COUNT] = b"\xCC" * ROM_TRAP_COUNT
     rom[ROM_IRET_OFF] = 0xCF
     rom[ROM_HLT_OFF : ROM_HLT_OFF + 2] = b"\xF4\xF4"
+    rom[ROM_INT31_OFF : ROM_INT31_OFF + 4] = b"\xCC\xCA\x02\x00"
     rom[ROM_BIOS_DATE_OFF : ROM_BIOS_DATE_OFF + 8] = b"01/01/95"
     rom[ROM_MODEL_ID_OFF] = 0xFC
 

@@ -66,19 +66,11 @@ pub const MAX_BOOT_MODULES: usize = 4;
 pub const USER_CS: u16 = 0x20 | 3; // Ring 3
 pub const USER_DS: u16 = 0x28 | 3; // Ring 3
 pub const USER_CS64: u16 = 0x30 | 3; // Ring 3
-/// Ring-3 GDT code selector (`GDT[19]`, `DPL=3`, 32-bit Execute/Read) whose
-/// base is `UserTrapConfig::softint_base` for direct `INT v` delivery
-/// (`LANDING_CS : (v * 8)`). Not-present (`P = 0`) when unset.
-pub const LANDING_CS: u16 = 0x98 | 3; // Ring 3
 
-/// LDT slot and Ring-3 selector (`TI=1, RPL=3`) targeted by the global 32-bit
-/// IDT's Ring-3 trap gates for software interrupts `0x14..0xDF` (`v * 8`).
+/// LDT slot and Ring-3 selector (`TI=1, RPL=3`) of DOS.DLL's software
+/// interrupt table (`USER_INT_SEL : v * 8`), entered by DOS.DLL itself.
 pub const USER_INT_LDT_IDX: usize = 7;
 pub const USER_INT_SEL: u16 = ((USER_INT_LDT_IDX as u16) << 3) | 4 | 3;
-pub const USER_INT_VEC_START: u8 = 0x14;
-pub const USER_INT_VEC_END: u8 = 0xDF;
-/// Software interrupt vector used by `BIOS.ROM` to enter/exit VM86 mode.
-pub const TOGGLE_VM86_VECTOR: u8 = 0xDF;
 
 /// Architectural EFLAGS bits, also used in the low half of RFLAGS.
 pub mod eflags {

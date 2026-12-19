@@ -43,7 +43,7 @@ use dos_abi::{
     FAST_FILE_MAP_BASE, FAST_FILE_MAX, HOST_STACK_PM16_SEL,
     HOST_STACK_PM32_SEL, LOW_MEM_SEL, MAX_CALLBACKS, ROM_CB_BASE_OFF,
     ROM_CB_STRIDE, ROM_COUNTRY_UPCASE_OFF,
-    ROM_IPX_ESR_IRET_OFF, ROM_IPX_ESR_RETF_OFF, ROM_RAW_PM_TO_RM_OFF, ROM_RAW_RM_TO_PM_OFF,
+    ROM_IPX_ESR_IRET_OFF, ROM_IPX_ESR_RETF_OFF, ROM_RAW_RM_TO_PM_OFF,
     ROM_IRET_OFF, ROM_RETF16_OFF, ROM_SEG, ROM_SEL, ROM_VM86_DPMI_ENTER_OFF,
     ROM_VM86_XMS_OFF, SharedMouseState, USER_DS, USER_INT_SEL, VGA_USER_REGS_BASE,
     VGA_USER_VRAM_BASE,
@@ -4395,8 +4395,8 @@ fn dpmi_int31(frame: &mut TrapFrame, client_ss: u16, raw_esp: u32) -> u32 {
         0x0306 => {
             frame.ebx = (frame.ebx & !0xFFFF) | ROM_SEG as u32;
             frame.ecx = (frame.ecx & !0xFFFF) | ROM_RAW_RM_TO_PM_OFF;
-            frame.esi = (frame.esi & !0xFFFF) | ROM_SEL as u32;
-            frame.edi = ROM_RAW_PM_TO_RM_OFF;
+            frame.esi = (frame.esi & !0xFFFF) | USER_INT_SEL as u32;
+            frame.edi = u32::from(dos_abi::DLL_RAW_PM_TO_RM_OFF);
             frame.eflags &= !EFLAGS_CF;
             0
         }

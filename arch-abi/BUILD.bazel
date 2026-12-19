@@ -1,5 +1,6 @@
 # Build arch-abi crate (backend-agnostic arch↔kernel contract) using rules_rust
-load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("@rules_nasm//nasm:defs.bzl", "nasm_library")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 load("//toolchain:host_transition.bzl", "host_platform_test")
 load("//toolchain:panic.bzl", "panic_strategy")
 
@@ -45,4 +46,29 @@ rust_test(
 host_platform_test(
     name = "arch_abi_test",
     test = ":arch_abi_test_host",
+)
+
+# The ring-3 side of the reflection contract: the page arch dumps `Regs` into
+# and the exit that resumes them. Ring-3 runtimes link `regs_page` and include
+# `regs_frame.inc` (generated from `Regs`) for field offsets.
+rust_binary(
+    name = "regs_frame_inc_gen",
+    srcs = ["ring3/regs_frame_inc.rs"],
+    edition = "2024",
+    rustc_flags = panic_strategy(),
+    deps = [":arch-abi"],
+)
+
+genrule(
+    name = "regs_frame_inc",
+    outs = ["ring3/regs_frame.inc"],
+    tools = [":regs_frame_inc_gen"],
+    cmd = "$(location :regs_frame_inc_gen) > $@",
+)
+
+nasm_library(
+    name = "regs_page",
+    srcs = ["ring3/regs_page.asm"],
+    hdrs = [":regs_frame_inc"],
+    copts = ["-fwin32"],
 )

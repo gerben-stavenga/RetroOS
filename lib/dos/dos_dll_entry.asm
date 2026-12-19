@@ -7,16 +7,19 @@
 bits 32
 
 %include "lib/dos/bios_syms.inc"
+%include "arch-abi/ring3/regs_frame.inc"
 
 %define USER_CS                 0x23
 %define USER_DS                 0x2B
-%define LANDING_CS              0x9B
 %define ROM_SEL                 0x27
+%define ROM_SEG                 0xF000
 %define LOW_MEM_SEL             0x2F
 %define USER_INT_SEL            0x3F
 
 %define DPMI_CLIENT_USE32       0x0D00
 %define DPMI_JMP_OFF            0x0D06
+%define DPMI_RAW_PM_SS          0x0D0E
+%define DPMI_RAW_PM_ESP         0x0D10
 %define DPMI_JMP_SEL            0x0D0A
 %define DPMI_ACTIVE_FRAME       0x0D0C
 %define DPMI_TOGGLE_STACK_TOP   0x0D30
@@ -36,11 +39,13 @@ extern _DOS_DATA
 extern _PM_VECTORS_DATA
 extern _EXC_CTX_DATA
 extern _IRQ_CTX_DATA
-extern _USER_PF_CTX_DATA
+extern _ROM_ENTRY
+extern _dos_enter_rom_vm86
 extern _PF_STACK
 extern _IRQ_STACK
 extern _MAIN_STACK
-extern _DOS_TRAP_STACK
+extern _arch_regs_page
+extern _arch_regs_resume32
 extern _DOS_VCPU
 extern _DOS_GP_PASSTHROUGH
 extern _DOS_EXC_TABLE
@@ -57,7 +62,6 @@ extern _dos_exc_build_frame
 extern _dos_exc_parse_return
 extern _vbe_pm_rust
 extern _user_irq_dispatch
-extern _dos_user_pf_run
 extern _dos_aulldiv
 extern _dos_aullrem
 extern _dos_alldiv
@@ -135,6 +139,12 @@ times (0x0848 - ($ - _dpmi_vec_table)) db 0x90
 times (0x0850 - ($ - _dpmi_vec_table)) db 0x90
     db 0xEA
     dd _dos_vm86_32
+    dw USER_CS
+
+; 0x0858: DPMI 0306h raw mode switch PM -> RM, jumped to by the client.
+times (0x0858 - ($ - _dpmi_vec_table)) db 0x90
+    db 0xEA
+    dd _dpmi_raw_pm_to_rm_32
     dw USER_CS
 
 ; 0x0860: DPMI 0303h RM callback entry from rm_cb_to_dll_16.
@@ -289,17 +299,15 @@ times (0x0E00 - ($ - _dpmi_vec_table)) db 0x90
 ; 0x0F00: DosDllHeader export table.
 times (0x0F00 - ($ - _dpmi_vec_table)) db 0x00
     dd DLL_HEADER_MAGIC
-    dd _PF_STACK + 16384
     dd _IRQ_STACK + 16384
     dd _MAIN_STACK + 32768
     dd _MAIN_STACK
     dd _DOS_DATA
     dd _IRQ_CTX_DATA
-    dd _USER_PF_CTX_DATA
     dd _EXC_CTX_DATA
     dd _PM_VECTORS_DATA
     dd _dos_trap_entry
-    dd _DOS_TRAP_STACK
+    dd _arch_regs_page
     dd _DOS_VCPU
 
 ; 0x0FD0: Ring-0 -> Ring-3 IRQ delivery / continuation entry (CS = USER_CS).
@@ -309,11 +317,6 @@ times (0x0FD0 - ($ - _dpmi_vec_table)) db 0x90
     push ecx
     call _user_irq_dispatch
     ud2
-
-; 0x0FE0: Ring-3 direct #PF planar VGA handler (CS = USER_CS).
-times (0x0FE0 - ($ - _dpmi_vec_table)) db 0x90
-    cld
-    jmp near _dos_user_pf_run
 
 times (0x1000 - ($ - _dpmi_vec_table)) db 0x90
 
@@ -343,6 +346,79 @@ STDCALL_64_WRAP __aullrem, _dos_aullrem
 STDCALL_64_WRAP __alldiv,  _dos_alldiv
 STDCALL_64_WRAP __allrem,  _dos_allrem
 
+; ----------------------------------------------------------------------------
+; Into VM86. Only ring 0 can set EFLAGS.VM, so DOS.DLL stages the frame in
+; `_ROM_ENTRY` (`burst::RomEntry`, 32-bit slots) and `_dos_enter_rom_vm86`
+; hands it to the kernel's frame resume.
+; ----------------------------------------------------------------------------
+%define RE_EAX    0x00
+%define RE_EBX    0x04
+%define RE_ECX    0x08
+%define RE_EDX    0x0C
+%define RE_ESI    0x10
+%define RE_EDI    0x14
+%define RE_EBP    0x18
+%define RE_SP     0x1C
+%define RE_IP     0x20
+%define RE_CS     0x24
+%define RE_SS     0x28
+%define RE_DS     0x2C
+%define RE_ES     0x30
+%define RE_FLAGS  0x34
+
+; Enter BIOS.ROM's VM86 code at F000:%1 with the current general registers
+; and flags, SP = ESP (SS has base 0), and SS = DS = ES = 0.
+%macro ENTER_ROM_VM86 1
+    mov gs, [cs:L_user_ds_sel]
+    mov [gs:_ROM_ENTRY + RE_SP], esp
+    mov dword [gs:_ROM_ENTRY + RE_IP], %1
+    mov dword [gs:_ROM_ENTRY + RE_CS], ROM_SEG
+    mov dword [gs:_ROM_ENTRY + RE_SS], 0
+    mov dword [gs:_ROM_ENTRY + RE_DS], 0
+    mov dword [gs:_ROM_ENTRY + RE_ES], 0
+    jmp L_enter_vm86_staged
+%endmacro
+
+L_user_ds_sel:
+    dw USER_DS
+
+; GS = USER_DS; SP/IP/segments already staged. Nothing here writes the
+; caller's stack (a raw-switching client's stack must stay untouched), and
+; nothing before the `pushfd` changes the flags.
+L_enter_vm86_staged:
+    mov [gs:_ROM_ENTRY + RE_EAX], eax
+    mov [gs:_ROM_ENTRY + RE_EBX], ebx
+    mov [gs:_ROM_ENTRY + RE_ECX], ecx
+    mov [gs:_ROM_ENTRY + RE_EDX], edx
+    mov [gs:_ROM_ENTRY + RE_ESI], esi
+    mov [gs:_ROM_ENTRY + RE_EDI], edi
+    mov [gs:_ROM_ENTRY + RE_EBP], ebp
+    mov ax, USER_DS
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    mov esp, dword [_DOS_DATA]
+    pushfd
+    pop dword [_ROM_ENTRY + RE_FLAGS]
+    cld
+    call _dos_enter_rom_vm86
+    ud2
+
+; DPMI 0306h raw switch PM -> RM: AX = DS, CX = ES, DX = SS, (E)BX = (E)SP,
+; SI = CS, (E)DI = (E)IP; the other registers carry over. The client's PM
+; SS:ESP is kept at DPMI_RAW_PM_SS/ESP for the switch back.
+_dpmi_raw_pm_to_rm_32:
+    mov gs, [cs:L_user_ds_sel]
+    mov [gs:DPMI_RAW_PM_SS], ss
+    mov [gs:DPMI_RAW_PM_ESP], esp
+    mov [gs:_ROM_ENTRY + RE_DS], eax
+    mov [gs:_ROM_ENTRY + RE_ES], ecx
+    mov [gs:_ROM_ENTRY + RE_SS], edx
+    mov [gs:_ROM_ENTRY + RE_SP], ebx
+    mov [gs:_ROM_ENTRY + RE_CS], esi
+    mov [gs:_ROM_ENTRY + RE_IP], edi
+    jmp L_enter_vm86_staged
+
 _dos_boot_entry_32:
     mov esp, dword [_DOS_DATA]
     sub esp, 24
@@ -356,13 +432,9 @@ _dos_boot_entry_32:
     mov esi, dword [esp + 12]
     mov edi, dword [esp + 16]
     mov cx, LOW_MEM_SEL
-    mov ds, cx
-    mov es, cx
     mov ss, cx
     mov esp, DPMI_TOGGLE_STACK_TOP
-    push dword ROM_SEL
-    push dword ROM_BOOT_ENTER_16_OFF
-    retf
+    ENTER_ROM_VM86 ROM_BOOT_ENTER_16_OFF
 
 _dpmi_vec_common:
     pushfd
@@ -601,9 +673,7 @@ _dpmi_rust_flat:
     mov ax, LOW_MEM_SEL
     mov ss, ax
     movzx esp, word [DPMI_ACTIVE_FRAME]
-    push dword ROM_SEL
-    push dword ROM_RM_CALL_16_OFF
-    retf
+    ENTER_ROM_VM86 ROM_RM_CALL_16_OFF
 
 _dpmi_chain_flat:
     push dword [esp + 64]
@@ -655,9 +725,7 @@ _dpmi_chain_flat:
     mov ax, LOW_MEM_SEL
     mov ss, ax
     movzx esp, word [DPMI_ACTIVE_FRAME]
-    push dword ROM_SEL
-    push dword ROM_RM_CALL_16_OFF
-    retf
+    ENTER_ROM_VM86 ROM_RM_CALL_16_OFF
 
 _dpmi_raw_rm_to_pm_32:
     push ebp
@@ -740,9 +808,7 @@ _dos_vm86_32:
     mov cx, LOW_MEM_SEL
     mov ss, cx
     mov esp, DPMI_TOGGLE_STACK_TOP
-    push dword ROM_SEL
-    push dword ROM_FROM_DLL_16_OFF
-    retf
+    ENTER_ROM_VM86 ROM_FROM_DLL_16_OFF
 .dpmi_enter:
     mov ebp, dword [esp + 12]
     lea eax, [ebp + 54]
@@ -831,13 +897,9 @@ _dos_cb_ret_32:
     call _dos_cb_finish
     mov ebp, eax
     mov ax, LOW_MEM_SEL
-    mov ds, ax
-    mov es, ax
     mov ss, ax
     mov esp, DPMI_TOGGLE_STACK_TOP
-    push dword ROM_SEL
-    push dword ROM_CB_RET_16_OFF
-    retf
+    ENTER_ROM_VM86 ROM_CB_RET_16_OFF
 
 _dos_exc_entry_32:
     pushad
@@ -901,36 +963,36 @@ _dos_exc_ret_common:
 ; ============================================================================
 ; Ring-3 direct exception entry (`UserTrapConfig::handler32`)
 ;
-; Ring 0 writes the client's `Regs` at `_DOS_TRAP_STACK + 4096 - 224`, sets
-; `ESP` there, `EAX = vector`, flat `USER_CS`/`USER_DS`. Offsets are the
-; low dwords of `arch_abi::Regs` fields.
+; Ring 0 writes the client's `Regs` in arch's regs page (`//arch-abi:regs_page`),
+; sets `ESP` there, `EAX = vector`, flat `USER_CS`/`USER_DS`. Field offsets
+; come from the generated `regs_frame.inc`.
 ; ============================================================================
-%define TF_BASE     (_DOS_TRAP_STACK + 4096 - 224)
-%define TF_GS       0
-%define TF_FS       8
-%define TF_ES       16
-%define TF_DS       24
-%define TF_EDI      96
-%define TF_ESI      104
-%define TF_EBP      112
-%define TF_EBX      128
-%define TF_EDX      136
-%define TF_ECX      144
-%define TF_EAX      152
-%define TF_VEC      160
-%define TF_ERR      168
-%define TF_EIP      176
-%define TF_CS       184
-%define TF_FL       192
-%define TF_ESP      200
-%define TF_SS       208
+%define TF_BASE     (_arch_regs_page + 4096 - REGS_FRAME_STACK_SIZE)
+%define TF_GS       REGS_GS
+%define TF_FS       REGS_FS
+%define TF_ES       REGS_ES
+%define TF_DS       REGS_DS
+%define TF_EDI      REGS_RDI
+%define TF_ESI      REGS_RSI
+%define TF_EBP      REGS_RBP
+%define TF_EBX      REGS_RBX
+%define TF_EDX      REGS_RDX
+%define TF_ECX      REGS_RCX
+%define TF_EAX      REGS_RAX
+%define TF_VEC      REGS_INT_NUM
+%define TF_ERR      REGS_ERR_CODE
+%define TF_EIP      REGS_RIP
+%define TF_CS       REGS_CS
+%define TF_FL       REGS_RFLAGS
+%define TF_ESP      REGS_RSP
+%define TF_SS       REGS_SS
 %define TF_VIF      (1 << 19)
 %define TF_VIP      (1 << 20)
 %define TF_TF       (1 << 8)
 %define TF_VM       (1 << 17)
 
 _dos_trap_entry:
-    ; Strict-mode protected-mode CLI/STI fast path (stays on _DOS_TRAP_STACK).
+    ; Strict-mode protected-mode CLI/STI fast path (stays on the regs page).
     cmp eax, 13
     jne .dispatch
     cmp dword [TF_BASE + TF_ERR], 0
@@ -944,8 +1006,6 @@ _dos_trap_entry:
     cmp edx, USER_CS
     je .dispatch
     cmp edx, USER_INT_SEL
-    je .dispatch
-    cmp edx, LANDING_CS
     je .dispatch
     mov esi, dword [TF_BASE + TF_EIP]
     mov es, dx
@@ -973,35 +1033,16 @@ _dos_trap_entry:
     inc ecx
 
 .fast_resume:
-    mov eax, dword [TF_BASE + TF_ESP]
-    mov dword [_DOS_TRAP_STACK + 8], eax
-    mov eax, dword [TF_BASE + TF_SS]
-    mov word [_DOS_TRAP_STACK + 12], ax
-    mov eax, dword [TF_BASE + TF_EIP]
-    add eax, ecx
-    mov dword [_DOS_TRAP_STACK], eax
-    mov eax, dword [TF_BASE + TF_CS]
-    mov word [_DOS_TRAP_STACK + 4], ax
-    push dword [TF_BASE + TF_FL]
-    mov eax, dword [TF_BASE + TF_EAX]
-    mov ebx, dword [TF_BASE + TF_EBX]
-    mov ecx, dword [TF_BASE + TF_ECX]
-    mov edx, dword [TF_BASE + TF_EDX]
-    mov esi, dword [TF_BASE + TF_ESI]
-    mov edi, dword [TF_BASE + TF_EDI]
-    mov ebp, dword [TF_BASE + TF_EBP]
-    mov es, word [TF_BASE + TF_ES]
-    mov fs, word [TF_BASE + TF_FS]
-    mov gs, word [TF_BASE + TF_GS]
-    popfd
-    lss esp, [_DOS_TRAP_STACK + 8]
-    mov ds, word [cs:TF_BASE + TF_DS]
-    jmp far [cs:_DOS_TRAP_STACK]
+    add dword [TF_BASE + TF_EIP], ecx
+    jmp _arch_regs_resume32
 
 .dispatch:
-    ; Flat DOS.DLL runtime faults (non-#DB) decline to kernel instead of running
-    ; DOS client exception handlers.
+    ; Flat DOS.DLL runtime faults (non-#DB, non-#PF) decline to kernel instead
+    ; of running DOS client exception handlers. A #PF from anywhere may be an
+    ; emulated device window (dos_pf_run).
     cmp eax, 1
+    je .client_exc
+    cmp eax, 14
     je .client_exc
     test dword [TF_BASE + TF_FL], TF_VM
     jnz .client_exc
@@ -1009,8 +1050,6 @@ _dos_trap_entry:
     cmp edx, USER_CS
     je .unhandled
     cmp edx, USER_INT_SEL
-    je .unhandled
-    cmp edx, LANDING_CS
     je .unhandled
 
 .client_exc:

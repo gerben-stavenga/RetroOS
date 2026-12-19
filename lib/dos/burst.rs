@@ -6,7 +6,7 @@ use instruction::IoSize;
 use x86_interp::{self as interpreter, Access, SegmentView, Segments, Stop};
 use dos_abi::{
     FAST_FILE_MAP_BASE,
-    LOWMEM_VM86_RESUME_ADDR, ROM_SEL, ROM_VM86_RESUME_OFF, USER_CS, USER_DS,
+    USER_CS, USER_DS,
     VGA_USER_REGS_BASE, VGA_USER_VRAM_BASE,
 };
 const _: () = assert!((VGA_USER_REGS_BASE as u64) + 4096 <= dos_abi::IPC_VA as u64);
@@ -428,26 +428,6 @@ static mut PM_RESUME_BLK: PmResumeBlock = PmResumeBlock {
     eax: 0, ebx: 0, ecx: 0, edx: 0, esi: 0, edi: 0, ebp: 0,
 };
 
-#[repr(C)]
-struct Vm86ResumeBlock {
-    eax: u32,       // +0x00
-    ebx: u32,       // +0x04
-    ecx: u32,       // +0x08
-    edx: u32,       // +0x0C
-    esi: u32,       // +0x10
-    edi: u32,       // +0x14
-    ebp: u32,       // +0x18
-    sp: u16,        // +0x1C
-    ss: u16,        // +0x1E
-    flags: u16,     // +0x20
-    ds: u16,        // +0x22
-    es: u16,        // +0x24
-    fs: u16,        // +0x26
-    gs: u16,        // +0x28
-    jmp_far: [u8; 5], // +0x2A: `EA ip_lo ip_hi cs_lo cs_hi`
-    _pad: u8,       // +0x2F
-}
-
 #[derive(Clone, Copy)]
 enum SyncKind {
     /// Sync vPIC/deadline state (`SYS_SIGRETURN(5, 0)`). Deferred while
@@ -465,8 +445,7 @@ pub(crate) fn sync_vpic_irq(regs: &Regs) -> ! {
 /// Resume the client directly from Ring 3, continuing whatever stepping
 /// DOS.DLL owns (VIF learning, the SB probe delay, the client's own TF):
 /// - PM32/PM16: pure Ring-3 `popfd` + segment restore + `lss` + `jmp far cs:[...]` (0 Ring-0 transitions).
-/// - VM86: jumps to `BIOS.ROM` `rm_resume_vm86` which toggles via `INT 0xDF` (`TOGGLE_VM86_VECTOR`)
-///   and restores `FLAGS`, `SS:SP`, and `CS:IP` without touching guest stack memory.
+/// - VM86: the kernel's frame resume ([`resume_via_kernel`]); only ring 0 can set `EFLAGS.VM`.
 /// - Stepped: [`step_user_frame`] via `SYS_SIGRETURN(6)`.
 pub(crate) fn resume_user_frame(regs: &Regs) -> ! {
     resume_user_frame_with(regs, None);
@@ -531,54 +510,78 @@ fn resume_user_frame_with(regs: &Regs, sync: Option<SyncKind>) -> ! {
         step_user_frame(&regs);
     }
     if regs.flags32() & TF_FLAG != 0 {
-        unsafe { core::ptr::write(&raw mut USER_PF_CTX_DATA, regs) };
-        let _ = os_syscall3(SYS_SIGRETURN, 6, 0, 0);
-        loop {
-            unsafe { core::arch::asm!("ud2", options(noreturn)) };
-        }
+        resume_via_kernel(&regs);
     }
     if vm86 {
+        // Only ring 0 can set EFLAGS.VM: the kernel's frame resume enters VM86.
         sync_vcpu(&regs);
-        let mut flags = (regs.flags32() as u16) & 0xFEFF; // strip TF
-        if regs.flags32() & VIF_FLAG != 0 {
-            flags |= IF_FLAG as u16;
-        } else {
-            flags &= !(IF_FLAG as u16);
-        }
-        let ip = (regs.ip32() as u16).to_le_bytes();
-        let cs = regs.code_seg().to_le_bytes();
-        let vm = Vm86ResumeBlock {
-            eax: regs.rax as u32,
-            ebx: regs.rbx as u32,
-            ecx: regs.rcx as u32,
-            edx: regs.rdx as u32,
-            esi: regs.rsi as u32,
-            edi: regs.rdi as u32,
-            ebp: regs.rbp as u32,
-            sp: regs.sp32() as u16,
-            ss: regs.stack_seg(),
-            flags,
-            ds: regs.ds as u16,
-            es: regs.es as u16,
-            fs: regs.fs as u16,
-            gs: regs.gs as u16,
-            jmp_far: [0xEA, ip[0], ip[1], cs[0], cs[1]],
-            _pad: 0,
-        };
-        unsafe {
-            core::ptr::write_volatile(LOWMEM_VM86_RESUME_ADDR as *mut Vm86ResumeBlock, vm);
-            let blk = &raw mut PM_RESUME_BLK;
-            core::ptr::write_volatile(blk.cast::<u32>(), u32::from(ROM_VM86_RESUME_OFF));
-            core::ptr::write_volatile(blk.cast::<u8>().add(4).cast::<u16>(), ROM_SEL);
-            core::arch::asm!(
-                "jmp fword ptr [{addr}]",
-                addr = in(reg) blk,
-                options(noreturn),
-            );
-        }
+        regs.frame.rflags &= !u64::from(TF_FLAG);
+        resume_via_kernel(&regs);
     }
     sync_vcpu(&regs);
     pm_jump(&regs, regs.ip32(), regs.code_seg());
+}
+
+/// Resume `regs` through ring 1 (`SYS_SIGRETURN(6)`, frame in
+/// `USER_PF_CTX_DATA`): the way into VM86, and into a stepped frame.
+pub(crate) fn resume_via_kernel(regs: &Regs) -> ! {
+    unsafe { core::ptr::write(&raw mut USER_PF_CTX_DATA, *regs) };
+    let _ = os_syscall3(SYS_SIGRETURN, 6, 0, 0);
+    unreachable!()
+}
+
+/// VM86 entry staged by an asm trampoline (`ENTER_ROM_VM86` /
+/// `_dpmi_raw_pm_to_rm_32` in `dos_dll_entry.asm`), each field a 32-bit slot.
+#[repr(C)]
+pub(crate) struct RomEntry {
+    eax: u32,   // +0x00
+    ebx: u32,   // +0x04
+    ecx: u32,   // +0x08
+    edx: u32,   // +0x0C
+    esi: u32,   // +0x10
+    edi: u32,   // +0x14
+    ebp: u32,   // +0x18
+    sp: u32,    // +0x1C
+    ip: u32,    // +0x20
+    cs: u32,    // +0x24
+    ss: u32,    // +0x28
+    ds: u32,    // +0x2C
+    es: u32,    // +0x30
+    flags: u32, // +0x34
+}
+const _: () = assert!(core::mem::offset_of!(RomEntry, flags) == 0x34);
+
+#[unsafe(no_mangle)]
+pub(crate) static mut ROM_ENTRY: RomEntry = RomEntry {
+    eax: 0, ebx: 0, ecx: 0, edx: 0, esi: 0, edi: 0, ebp: 0,
+    sp: 0, ip: 0, cs: 0, ss: 0, ds: 0, es: 0, flags: 0,
+};
+
+/// Enter VM86 at the frame staged in [`ROM_ENTRY`]: the BIOS.ROM bridge
+/// stubs (`rm_call_16`, `rm_from_dll_16`, `rm_cb_ret_16`,
+/// `rm_boot_enter_16`) and the DPMI raw switch to real mode. The virtual IF
+/// comes from the VCPU word, the arithmetic flags and DF from the caller.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn dos_enter_rom_vm86() -> ! {
+    const ARITH_DF: u32 = 0x0CD5;
+    let e = unsafe { core::ptr::read(&raw const ROM_ENTRY) };
+    let vcpu = unsafe { core::ptr::read_volatile(crate::gp::vcpu()) } & (VIF_FLAG | VIP_FLAG);
+    let mut regs = Regs::empty();
+    regs.rax = u64::from(e.eax);
+    regs.rbx = u64::from(e.ebx);
+    regs.rcx = u64::from(e.ecx);
+    regs.rdx = u64::from(e.edx);
+    regs.rsi = u64::from(e.esi);
+    regs.rdi = u64::from(e.edi);
+    regs.rbp = u64::from(e.ebp);
+    regs.frame.rip = u64::from(e.ip & 0xFFFF);
+    regs.frame.cs = u64::from(e.cs & 0xFFFF);
+    regs.frame.rsp = u64::from(e.sp & 0xFFFF);
+    regs.frame.ss = u64::from(e.ss & 0xFFFF);
+    regs.ds = u64::from(e.ds & 0xFFFF);
+    regs.es = u64::from(e.es & 0xFFFF);
+    regs.frame.rflags = u64::from((e.flags & ARITH_DF) | VM_FLAG | IF_FLAG | 0x2 | vcpu);
+    resume_via_kernel(&regs);
 }
 
 /// Publish the client's virtual IF to the VCPU word ring 0 and the arch
@@ -810,12 +813,12 @@ pub(crate) fn handle_string_io(
     resume_user_frame(&regs);
 }
 
-/// Direct Ring-0 → Ring-3 `#PF` / `IN` / `OUT` handler for trapped planar VGA accesses
-/// (`0xA0000..0xB0000`) and VGA port I/O (`0x3C0..=0x3DF`).
-/// Runs `arch_abi::interpreter::run_bus` directly against `VGA_USER_VRAM_BASE`
-/// and `VGA_USER_REGS_BASE` in Ring 3, and returns directly to the client from
-/// Ring 3 (PM32/PM16) or via `INT 0xDF` (VM86).
-#[unsafe(no_mangle)]
+/// The emulated-device handler for a trapped access whose context is in
+/// `USER_PF_CTX_DATA`: a planar VGA / Voodoo `#PF` (`dos_pf_run`), or port
+/// I/O the `#GP` decoder recognised (`cr2 = 0xFFFE_0000 | port` for IN,
+/// `0xFFFF_0000 | port` for OUT, `err_code` = size). Runs
+/// `arch_abi::interpreter::run_bus` against `VGA_USER_VRAM_BASE` and
+/// `VGA_USER_REGS_BASE` and resumes the client from ring 3.
 pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     let ctx_ptr = &raw mut USER_PF_CTX_DATA;
     let mut regs = unsafe { core::ptr::read(ctx_ptr) };
@@ -1133,3 +1136,4 @@ pub(crate) fn transition_vram_fast(
     let scratch = unsafe { &mut *core::ptr::addr_of_mut!(VRAM_TRANSITION_SCRATCH) };
     planar::VramLayout::transition_memory_with_scratch(planes, scratch, from, to);
 }
+

@@ -2335,9 +2335,6 @@ fn dispatch<A: crate::Core>(
     kevent: crate::KernelEvent,
 ) -> thread::KernelAction {
     if let crate::KernelEvent::PageFault { addr } = kevent {
-        // A VGA planar-trap access (A0000 unmapped while unchained graphics
-        // needs the write/read planar logic) is emulated here on hosted
-        // backends. Native VGA is handled in ring 0; Voodoo still comes here.
         if let thread::Personality::Linux(linux) = &thread.personality
             && crate::kernel::linux::try_vsyscall(linux, regs, addr) {
             return thread::KernelAction::Done;
@@ -2348,9 +2345,6 @@ fn dispatch<A: crate::Core>(
         }
         if let thread::Personality::Linux(linux) = &mut thread.personality
             && crate::kernel::linux::try_signal_fault(machine, linux, thread.kernel.tid, regs, addr) {
-            return thread::KernelAction::Done;
-        }
-        if addr <= u32::MAX as u64 && thread.personality.try_vga_fault(machine, regs, addr as u32) {
             return thread::KernelAction::Done;
         }
         crate::compact_println!(

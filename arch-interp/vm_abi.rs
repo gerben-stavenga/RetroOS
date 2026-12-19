@@ -4,7 +4,7 @@
 #![no_std]
 use arch_abi::{Regs, page_entry::PageEntry, page_supply::{PageInput, SUPPLY_CAPACITY}};
 /// Direct CPU interruption from the host; no PIC or LAPIC is present.
-pub const INTERRUPT_VECTOR: u32 = 0xE0;
+pub const INTERRUPT_VECTOR: u32 = 0x20;
 pub const EXIT_PORT: u16 = 0xf4;
 pub const PANIC_PORT: u16 = 0xf5;
 pub const COUNTS_PHYSICAL: u64 = 0x3000_0000;
@@ -20,7 +20,6 @@ pub const MAPPINGS: usize = 128;
 
 pub mod op {
     pub const EDIT_MAPPINGS: u64 = 29;
-    pub const SET_USER_PF_HANDLER: u64 = 30;
     pub const TRANSFER_MEM: u64 = 31;
     pub const RESOLVE_USER_PAGE: u64 = 32;
     pub const SET_USER_TRAP_CONFIG: u64 = 33;

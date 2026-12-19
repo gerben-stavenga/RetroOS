@@ -14,7 +14,9 @@ use crate::{PAGE_SIZE, Regs};
 pub struct UserTrapConfig {
     /// 32-bit / VM86 Ring-3 exception handler: `(entry_eip, stack_page)`.
     ///
-    /// `stack_page` is a page-aligned 4 KiB user stack. On a 32-bit/VM86
+    /// `stack_page` is a page-aligned 4 KiB user page (normally the libOS's
+    /// linked `//arch-abi:regs_page`; arch asserts the alignment, so the dump
+    /// is always within one page). On a 32-bit/VM86
     /// exception when `SS:ESP` is not already inside `[stack_page, stack_page + 4096]`
     /// (with flat `SS == USER_DS`), `arch` writes the interrupted [`Regs`]
     /// (`int_num`, `err_code`, `cr2` filled in) at the top of `stack_page`
@@ -25,40 +27,31 @@ pub struct UserTrapConfig {
 
     /// 64-bit Ring-3 exception handler: `(entry_rip, stack_page)`.
     ///
-    /// `stack_page` is a page-aligned 4 KiB user stack. On a 64-bit exception
+    /// `stack_page` is a page-aligned 4 KiB user page (asserted). On a 64-bit exception
     /// when `RSP` is not already inside `[stack_page, stack_page + 4096]`,
     /// `arch` writes [`Regs`] at the top of `stack_page` (16-byte aligned) and
     /// jumps to `USER_CS64 : entry_rip` with `RSP = RDI = frame_va` and
     /// `RSI = vector`.
     pub handler64: Option<(u64, u64)>,
 
-    /// Base linear address of the 32-bit `INT v` landing segment (256 × 8-byte
-    /// slots at `softint_base + v * 8`).
-    ///
-    /// - Legacy 32-bit mode: installed as GDT descriptor [`crate::LANDING_CS`]
-    ///   (`DPL = 3`, 32-bit Execute/Read, base = `softint_base`, limit = `0xFFFF`).
-    ///   Hardware IDT32 gates jump directly to `LANDING_CS : (v * 8)`.
-    /// - Long Mode (32-bit compat): `INT v` traps to Ring 0, which pushes the
-    ///   32-bit `EFLAGS, CS, EIP` frame on the guest stack and resumes at
-    ///   `LANDING_CS : (v * 8)`.
-    /// - `None`: `LANDING_CS` is not-present (`P = 0`).
-    pub softint_base: Option<u32>,
-
     /// Optional 32-bit user VA of a 4-byte `VIF`/`VIP` word synced with
     /// hardware `RFLAGS.{VIF,VIP}` across Ring-3 execution (VM86/DPMI).
     pub vcpu_va: Option<u32>,
 }
 
-/// Stride in bytes between consecutive 32-bit `INT v` slots in `LANDING_CS`.
-pub const SOFTINT_SLOT_STRIDE: u32 = 8;
-
-/// Whether `INT v` from 32-bit protected-mode code gets a direct Ring-3 gate
-/// in IDT32 (`LANDING_CS : (v * 8)`). Vectors `0x09`, `0x0F`, `0x11`, `0x12`
-/// are BIOS interrupts to DOS whose CPU exceptions cannot occur.
-pub const fn is_user_softint_gate(v: u8) -> bool {
-    (v >= crate::USER_INT_VEC_START && v < crate::USER_INT_VEC_END)
-        || matches!(v, 0x09 | 0x0F | 0x11 | 0x12)
+impl UserTrapConfig {
+    /// Arch's install-time check of the kernel's request: handler pages are
+    /// page-aligned, so a reflection dump never spans two pages.
+    pub fn assert_well_formed(&self) {
+        if let Some((_, page)) = self.handler32 {
+            assert!(u64::from(page) % PAGE_SIZE as u64 == 0, "handler32 stack page {page:#x} not page-aligned");
+        }
+        if let Some((_, page)) = self.handler64 {
+            assert!(page % PAGE_SIZE as u64 == 0, "handler64 stack page {page:#x} not page-aligned");
+        }
+    }
 }
+
 
 /// Hardware `VIF` / `VIP` bits carried in [`UserTrapConfig::vcpu_va`].
 pub const VCPU_BITS: u32 = crate::eflags::VIF_FLAG | crate::eflags::VIP_FLAG;

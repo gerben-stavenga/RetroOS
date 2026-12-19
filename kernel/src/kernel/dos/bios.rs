@@ -198,7 +198,8 @@ pub(super) fn install<A: crate::Core>(
             low_mem.write_u16(n * 4 + 2, 0);
             continue;
         }
-        low_mem.write_u16(n * 4, dos_abi::ROM_IRET_OFF);
+        let handler = if n == 0x31 { dos_abi::ROM_INT31_OFF } else { dos_abi::ROM_IRET_OFF };
+        low_mem.write_u16(n * 4, handler);
         low_mem.write_u16(n * 4 + 2, ROM_SEG);
     }
     seed_bda(low_mem);

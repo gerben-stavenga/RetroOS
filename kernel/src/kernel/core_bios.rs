@@ -60,7 +60,7 @@ fn scratch_base() -> usize {
 
 fn prepare_bios_int10(scratch: &crate::kernel::memory::SharedPages, regs: &mut Regs) {
     let base = scratch_base();
-    scratch.copy_to(0, &[0xCD, 0x10, 0xCD, 0x31]);
+    scratch.copy_to(0, &[0xCD, 0x10, 0xCC]);
     *regs = Regs::empty();
     regs.frame = crate::Frame64 {
         rip: 0,
@@ -1706,9 +1706,9 @@ fn run_bios_int10<A: Core, M: crate::kernel::gp_monitor::BiosMem>(
     mem: &mut M,
 ) -> Result<(), BiosError> {
     run_bios(machine, regs, io, mem, |regs, event| {
-        matches!(event, crate::KernelEvent::SoftInt(0x31))
+        matches!(event, crate::KernelEvent::Exception(3))
             && usize::from(regs.code_seg()) == scratch_base() >> 4
-            && regs.ip32() == 4
+            && regs.ip32() == 3
     })
 }
 

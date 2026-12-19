@@ -6,16 +6,13 @@
 
 .386p
 
-LOW_MEM_SEL           EQU 002Fh
 USER_INT_SEL          EQU 003Fh
 DLL_RAW_RM_TO_PM_OFF  EQU 0840h
 DLL_RM_CALL_DONE_OFF  EQU 0848h
 DLL_VM86_ENTRY_OFF    EQU 0850h
 DLL_CB_ENTRY_OFF      EQU 0860h
-DPMI_JMP_OFF          EQU 0D06h
 DPMI_ACTIVE_FRAME     EQU 0D0Ch
 DPMI_RAW_PM_SS        EQU 0D0Eh
-DPMI_RAW_PM_ESP       EQU 0D10h
 DPMI_TOGGLE_STACK_TOP EQU 0D30h
 
 _TEXT SEGMENT BYTE PUBLIC USE16 'CODE'
@@ -23,40 +20,25 @@ ASSUME CS:_TEXT
 
 EXTRN bios_int08_:NEAR
 
-PUBLIC rm_retf16, rm_toggle_vm86, rm_raw_pm_to_rm, rm_raw_rm_to_pm
+PUBLIC rm_retf16, rm_to_pm16, rm_raw_rm_to_pm
 PUBLIC rm_call_16, rm_vm86_int25_26, rm_vm86_int29, rm_vm86_dpmi_enter
 PUBLIC rm_vm86_xms, rm_vm86_int67, rm_vm86_int20, rm_vm86_int21, rm_vm86_int27, rm_vm86_int2f
 PUBLIC rm_from_dll_16, rm_cb_base, rm_cb_ret_16, rm_vm86_int10
 PUBLIC rm_boot_enter_16, rm_country_upcase, rm_vm86_int13, rm_vm86_int14, rm_vm86_int15, rm_vm86_int1a, rm_vm86_int7a, rm_vm86_ipx_far
 PUBLIC rm_ipx_esr_iret, rm_ipx_esr_retf, rm_vm86_int08
-PUBLIC rm_resume_vm86, rm_resume_vm86_end, rm_eoi_master, rm_eoi_slave
+PUBLIC rm_bridge_end, rm_eoi_master, rm_eoi_slave
 PUBLIC rm_vbe_window
 
 rm_retf16:
     retf
 
-rm_toggle_vm86:
-    int 0DFh
+; VM86 -> PM16: DOS.DLL recognises this `int3` (CS:IP = F000:rm_to_pm16+1)
+; and resumes at the `ret` in ROM_SEL with flat data segments. The way into
+; VM86 is DOS.DLL's frame resume: the PM16 -> VM86 entries below
+; (rm_call_16, rm_from_dll_16, rm_cb_ret_16, rm_boot_enter_16) start in VM86.
+rm_to_pm16:
+    int 3
     ret
-
-rm_raw_pm_to_rm:
-    ror eax, 16
-    mov ax, LOW_MEM_SEL
-    mov ds, ax
-    mov word ptr ds:[DPMI_RAW_PM_SS], ss
-    mov dword ptr ds:[DPMI_RAW_PM_ESP], esp
-    mov ss, ax
-    mov esp, DPMI_TOGGLE_STACK_TOP
-    ror eax, 16
-    mov word ptr ss:[DPMI_JMP_OFF], di
-    mov word ptr ss:[DPMI_JMP_OFF + 2], si
-    call rm_toggle_vm86
-    mov ds, ax
-    mov es, cx
-    mov ss, dx
-    mov sp, bx
-    db  65h, 0FFh, 2Eh     ; jmp far gs:[DPMI_JMP_OFF]
-    dw  DPMI_JMP_OFF
 
 rm_raw_rm_to_pm:
     ror eax, 16
@@ -65,13 +47,12 @@ rm_raw_rm_to_pm:
     mov sp, DPMI_TOGGLE_STACK_TOP
     mov word ptr ss:[DPMI_RAW_PM_SS], ax
     ror eax, 16
-    call rm_toggle_vm86
+    call rm_to_pm16
     db  0EAh               ; jmp far USER_INT_SEL:DLL_RAW_RM_TO_PM_OFF
     dw  DLL_RAW_RM_TO_PM_OFF
     dw  USER_INT_SEL
 
 rm_call_16:
-    call rm_toggle_vm86
     mov bp, sp
     ; Save the caller's virtual IF (bit 9 of VM86 PUSHF under VME/monitor)
     ; so rm_call_ret_16 restores it before toggling back to PM. Strip TF
@@ -133,7 +114,7 @@ rm_call_ret_16:
     ; Restore the PM caller's virtual IF before toggling back to PM.
     push word ptr ds:[bp + 4Ah]
     popf
-    call rm_toggle_vm86
+    call rm_to_pm16
     db  0EAh               ; jmp far USER_INT_SEL:DLL_RM_CALL_DONE_OFF
     dw  DLL_RM_CALL_DONE_OFF
     dw  USER_INT_SEL
@@ -179,7 +160,6 @@ rm_vm86_int2f:
     jmp i2f_fast
 
 rm_from_dll_16:
-    call rm_toggle_vm86
     mov sp, bx                       ; SS=0, SP = priv_sp (TrapFrame16)
     mov bp, sp
     mov es, word ptr ss:[bp + 52]    ; guest SS
@@ -269,7 +249,7 @@ rm_to_dll_16:
     xor ax, ax
     mov ds, ax
     mov sp, DPMI_TOGGLE_STACK_TOP
-    call rm_toggle_vm86
+    call rm_to_pm16
     db  0EAh                         ; jmp far USER_INT_SEL:DLL_VM86_ENTRY_OFF
     dw  DLL_VM86_ENTRY_OFF
     dw  USER_INT_SEL
@@ -302,10 +282,9 @@ rm_cb_base:
     CB_STUB 15
 
 ; Return trampoline from PM callback -> VM86 caller.
-; Entered in PM16 (ROM_SEL:rm_cb_ret_16) with DS = ES = SS = LOW_MEM_SEL,
+; Entered in VM86 (F000:rm_cb_ret_16) with DS = ES = SS = 0,
 ; SP = DPMI_TOGGLE_STACK_TOP, BP = LowMem offset of updated 50-byte RmCallStruct.
 rm_cb_ret_16:
-    call rm_toggle_vm86
     cmp word ptr ds:[17B0h], 1A00h
     jne short cbr_keep_indll
     mov byte ptr ds:[177Ch], 0
@@ -342,7 +321,7 @@ rm_cb_to_dll_16:
     mov byte ptr ds:[177Ch], 1       ; entering DOS.DLL
     mov ss, ax
     mov sp, DPMI_TOGGLE_STACK_TOP
-    call rm_toggle_vm86
+    call rm_to_pm16
     db  0EAh               ; jmp far USER_INT_SEL:DLL_CB_ENTRY_OFF
     dw  DLL_CB_ENTRY_OFF
     dw  USER_INT_SEL
@@ -434,7 +413,7 @@ i10_get_mode:
 i10_done:
     iret
 
-; ── Guest-local VM86 INT 2Fh fast path (zero INT 0xDF traps for idle/no-op) ─
+; ── Guest-local VM86 INT 2Fh fast path (no DOS.DLL round trip for idle/no-op) ─
 i2f_fast:
     cmp ah, 15h
     je  short i2f_to_dll
@@ -515,11 +494,10 @@ i21_get_time:
     pop ds
     iret
 
-; ── Boot handoff from Ring-3 DOS.DLL (PM16) -> initial VM86 DOS program ────
-; Entered at ROM_SEL:rm_boot_enter_16 with DS = ES = SS = LOW_MEM_SEL,
+; ── Boot handoff from Ring-3 DOS.DLL -> initial VM86 DOS program ────────────
+; Entered in VM86 at F000:rm_boot_enter_16 with DS = ES = SS = 0,
 ; SP = DPMI_TOGGLE_STACK_TOP, AX = psp_seg, DX = ss, BX = sp, SI = cs, DI = ip.
 rm_boot_enter_16:
-    call rm_toggle_vm86
     mov ss, dx
     mov sp, bx
     push 0202h             ; IF=1
@@ -646,37 +624,8 @@ i08_no_ipx:
     pop ds
     jmp bios_int08_                  ; jump to bios_int08 in BIOS.ROM
 
-; ── VM86 trap-handler resume via TOGGLE_VM86_VECTOR (INT 0DFh) ────────────────
-; Entered in PM16 (ROM_SEL:rm_resume_vm86) after DOS.DLL fills LOWMEM_VM86_RESUME_ADDR (1780h):
-;   +00h..+18h: EAX, EBX, ECX, EDX, ESI, EDI, EBP (7 dwords)
-;   +1Ch: SP (u16), +1Eh: SS (u16), +20h: FLAGS (u16), +22h: DS (u16),
-;   +24h: ES (u16), +26h: FS (u16), +28h: GS (u16),
-;   +2Ah..+2Eh: `jmp far guest_cs:guest_ip` (5 bytes: 0EAh, ip, cs)
-; Restores FLAGS on our private SS=0 stack and transfers via far jump so guest
-; SS:SP memory is never touched (even if a game points SS:SP into planar VGA
-; or hijacks SS:SP as a data pointer under CLI).
-rm_resume_vm86:
-    mov ax, LOW_MEM_SEL
-    mov ss, ax
-    mov esp, DPMI_TOGGLE_STACK_TOP
-    push word ptr ss:[17A0h]         ; load guest status FLAGS in PM16 (never traps)
-    popf
-    int 0DFh                         ; PM16 -> VM86 (CS=F000h, SS=DS=ES=FS=GS=0, preserves FLAGS+VIF)
-    mov es, word ptr ds:[17A4h]
-    mov fs, word ptr ds:[17A6h]
-    mov gs, word ptr ds:[17A8h]
-    mov eax, dword ptr ds:[1780h]
-    mov ebx, dword ptr ds:[1784h]
-    mov ecx, dword ptr ds:[1788h]
-    mov edx, dword ptr ds:[178Ch]
-    mov esi, dword ptr ds:[1790h]
-    mov edi, dword ptr ds:[1794h]
-    mov ebp, dword ptr ds:[1798h]
-    lss sp, dword ptr ds:[179Ch]     ; switch to guest SS:SP without touching stack
-    mov ds, word ptr ds:[17A2h]
-    db  0EAh                         ; jmp far 0000:17AAh
-    dw  17AAh, 0000h
-rm_resume_vm86_end:
+; End of the bridge trampolines (the kernel defers virtual IRQs inside them).
+rm_bridge_end:
 
 ; ── Default PIC EOI stubs for unhooked real-mode IRQ2-7 (0Ah-0Fh) & IRQ8-15 (70h-77h) ─
 rm_eoi_master:
@@ -699,7 +648,7 @@ _TEXT ENDS
 ; ── 32-bit protected-mode trampolines (executed via flat USER_CS at 0xF0000+) ─
 USER_DS              EQU 002Bh
 DLL_VBE_PM_RUST_ADDR EQU 0BF001E00h
-DLL_HEADER_DATA_ADDR EQU 0BF001F14h
+DLL_HEADER_DATA_ADDR EQU 0BF001F10h    ; DosDllHeader::data (abi.rs asserts the offset)
 
 _TEXT32 SEGMENT PARA PUBLIC USE32 'CODE32'
 ASSUME CS:_TEXT32

@@ -9,9 +9,8 @@ SECTIONS {
     . = SIZEOF_HEADERS;
 
     . = ALIGN(4096);
-    __linux32_vec_table = .;
-    .vec_table : {
-        *(.vec_table)
+    .clock_page : {
+        *(.clock_page)
     } :text
 
     . = ALIGN(4096);

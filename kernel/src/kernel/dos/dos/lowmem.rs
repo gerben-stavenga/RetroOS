@@ -278,10 +278,7 @@ pub(crate) const ROM_SEG: u16 = 0xF000;
 pub(crate) const ROM_BASE: u32 = (ROM_SEG as u32) << 4;
 /// Shared 1-byte `0xCC` (INT3) trap table in ROM (`0xFFE70..0xFFFAF`):
 /// 256 default interrupt vector slots followed by 64 control/PMDOS/callback slots.
-pub(crate) const ROM_VEC_OFF: u16 = 0xFE70;
-pub(crate) const ROM_VEC_COUNT: u16 = 256;
-pub(crate) const ROM_CTRL_OFF: u16 = 0xFF70;
-pub(crate) const ROM_CTRL_COUNT: u16 = 64;
+pub(crate) use dos_abi::{ROM_CTRL_COUNT, ROM_CTRL_OFF, ROM_VEC_COUNT, ROM_VEC_OFF};
 /// ROM offset of default interrupt vector `vector` (`0xFE70 + vector`).
 pub(crate) const fn vector_slot_off(vector: u8) -> u16 {
     ROM_VEC_OFF + vector as u16

@@ -377,17 +377,8 @@ fn decode_seg_base(desc: u64) -> u32 {
     (((desc >> 16) & 0xFFFF) | (((desc >> 32) & 0xFF) << 16) | (((desc >> 56) & 0xFF) << 24)) as u32
 }
 impl X86 for Interp {
-    fn set_user_pf_handler(&mut self, cfg: Option<(u32, u32, u32, u32, u32, u32)>) {
-        let args = match cfg {
-            Some((entry, ctx, stack, start, end, io_packed)) => [
-                u64::from(entry), u64::from(ctx), u64::from(stack),
-                u64::from(start), u64::from(end), u64::from(io_packed),
-            ],
-            None => [0; 6],
-        };
-        request(op::SET_USER_PF_HANDLER, args, |_| {}, |_| {});
-    }
     fn swap_user_trap_config(&mut self, cfg: arch_abi::UserTrapConfig) -> arch_abi::UserTrapConfig {
+        cfg.assert_well_formed();
         // The VM holds the live copy; the host keeps the one it last installed.
         thread_local! {
             static INSTALLED: std::cell::Cell<arch_abi::UserTrapConfig> =
@@ -402,15 +393,11 @@ impl X86 for Interp {
             Some((e, s)) => { flags |= 2; (e, s) }
             None => (0, 0),
         };
-        let si = match cfg.softint_base {
-            Some(b) => { flags |= 4; u64::from(b) }
-            None => 0,
-        };
         let vc = match cfg.vcpu_va {
             Some(v) => { flags |= 8; u64::from(v) << 32 }
             None => 0,
         };
-        request(op::SET_USER_TRAP_CONFIG, [flags, h32, h64_e, h64_s, si | vc, 0], |_| {}, |_| {});
+        request(op::SET_USER_TRAP_CONFIG, [flags, h32, h64_e, h64_s, vc, 0], |_| {}, |_| {});
         INSTALLED.with(|c| c.replace(cfg))
     }
     fn isa_unmask_irq(&mut self, _: u8) { panic!("hosted has no physical ISA interrupt controller"); }

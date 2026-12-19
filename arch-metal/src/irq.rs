@@ -21,17 +21,17 @@ pub(crate) const MASTER_DATA: u16 = 0x21;
 pub(crate) const SLAVE_CMD: u16 = 0xA0;
 pub(crate) const SLAVE_DATA: u16 = 0xA1;
 
-/// Unified hardware interrupt range at the top of the IDT (`0xE0..=0xFF`, 32 vectors):
-///   - `0xE0..=0xEF` (0..16) : legacy 8259 PIC / IOAPIC IRQs 0..15 + LAPIC timer (0xE0)
-///   - `0xF0..=0xFE` (16..31): kernel MSI sources (15 sources)
-///   - `0xFF`        (31)    : LAPIC spurious interrupt vector
-pub const IRQ_OFFSET: u8 = 0xE0;
+/// Unified hardware interrupt range right after the exceptions (`0x20..=0x3F`, 32 vectors):
+///   - `0x20..=0x2F` (0..16) : legacy 8259 PIC / IOAPIC IRQs 0..15 + LAPIC timer (0x20)
+///   - `0x30..=0x3E` (16..31): kernel MSI sources (15 sources)
+///   - `0x3F`        (31)    : LAPIC spurious interrupt vector
+pub const IRQ_OFFSET: u8 = 0x20;
 
 /// Typed IRQ event — defined in `lib` and re-exported so `crate::Irq` keeps resolving.
 pub(crate) use lib::Irq;
 
 /// Kernel MSI sources immediately follow the 16 ISA/IOAPIC IRQs inside the
-/// unified `0xE0..=0xFF` hardware-interrupt range.
+/// unified `0x20..=0x3F` hardware-interrupt range.
 pub const MSI_VECTOR_BASE: u8 = IRQ_OFFSET + 16;
 pub const MSI_SOURCE_COUNT: u8 = 15;
 
@@ -70,7 +70,7 @@ pub(crate) const LVT_MASKED: u32 = 1 << 16;
 pub(crate) const LVT_DELIVERY_EXTINT: u32 = 7 << 8;
 pub(crate) const LAPIC_DIV_1: u32 = 0b1011;
 pub(crate) const LAPIC_TIMER_VECTOR: u32 = IRQ_OFFSET as u32;
-pub(crate) const LAPIC_SPURIOUS_VECTOR: u32 = 0xFF;
+pub(crate) const LAPIC_SPURIOUS_VECTOR: u32 = 0x3F;
 const _: () = assert!(MSI_VECTOR_BASE as u32 + MSI_SOURCE_COUNT as u32 == LAPIC_SPURIOUS_VECTOR);
 
 pub(crate) const IA32_APIC_BASE: u32 = 0x1B;

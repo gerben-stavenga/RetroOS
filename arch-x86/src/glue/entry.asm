@@ -217,23 +217,17 @@ toggle_prot_compat_end:
 section .text
 
 ; -----------------------------------------------------------------------------
-; Unified interrupt vector table.
-; Each entry is 8 bytes (aligned), pushes interrupt number and jumps to
-; common_dispatch. Vectors 0-127 push imm8 (positive, 2 bytes). Vectors
-; 128-255 push imm8 with negative value (sign-extended by CPU); handler
-; masks with & 0xFF.
+; Unified interrupt vector table: the 64 IDT gates (32 exceptions, then the
+; 32 hardware vectors). Each entry is 8 bytes (aligned), pushes the vector
+; number (imm8, always positive) and jumps to common_dispatch.
 ; -----------------------------------------------------------------------------
 align 64
 global int_vector
 int_vector:
 %assign i 0
-%rep 256
+%rep 64
     align 8
-%if i >= 128
-    push i - 256
-%else
     push i
-%endif
     ; Exceptions that push an error code: 8, 10, 11, 12, 13, 14, 17, 21, 29, 30
 %if i == 8 || i == 10 || i == 11 || i == 12 || i == 13 || i == 14 || i == 17 || i == 21 || i == 29 || i == 30
     jmp common_dispatch

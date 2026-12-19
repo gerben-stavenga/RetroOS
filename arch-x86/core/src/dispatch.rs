@@ -6,7 +6,7 @@ use crate::call::{Request, arch_call};
 use crate::descriptors::RING1_CS;
 use crate::kernel_call::arch_dispatch;
 use crate::live_paging as paging;
-use crate::mapping::{load_user_vcpu_in, store_user_vcpu_in, write_fault_context, write_user_bytes};
+use crate::mapping::{load_user_vcpu_in, store_user_vcpu_in, write_user_bytes};
 use crate::trap::{self, GuestTrapAction, IrqAckAction, PfRoute, Privilege, Ring1TrapAction, is_hw_irq};
 use crate::x86_defs::ESPFIX_SS;
 use crate::{
@@ -243,47 +243,17 @@ fn reflect_or_escalate_exception<H: Hardware<Slot = E>, E: paging::Entry>(
     }
 }
 
-/// Reflect a 32-bit `INT v` directly to `LANDING_CS : (v * 8)` when `softint_base`
-/// is configured, pushing `[EIP, CS, EFLAGS]` onto the guest's `SS:ESP`/`SS:SP`.
-fn reflect_softint_via_landing_cs<H: Hardware<Slot = E>, E: paging::Entry>(
-    ctx: &mut Core<H>,
-    regs: &mut Regs,
-    vector: u8,
-    advance_ip: bool,
-) -> Outcome {
-    // VM86 SS is a segment number. The protected-mode landing stub needs
-    // a descriptor-backed stack, so use the exception stack for VM86.
-    if regs.is_vm86() || ctx.state.user_trap_config.softint_base.is_none() {
-        return reflect_or_escalate_exception(ctx, regs, 13, regs.err_code as u32, 0);
-    }
-    let ss = regs.frame.ss as u16;
-    let ss_base = crate::segments::seg_base(ctx, ss);
-    let is_32 = crate::segments::seg_is_32(ctx, ss);
-    let (new_sp, lin, ret_eip) = trap::plan_softint_push(regs, ss_base, is_32, advance_ip);
-    let pushed_fl = crate::descriptors::sanitize_ring3_rflags_core(regs.frame.rflags, false) as u32;
-    let mut frame = [0u8; 12];
-    frame[0..4].copy_from_slice(&ret_eip.to_le_bytes());
-    frame[4..8].copy_from_slice(&u32::from(regs.code_seg()).to_le_bytes());
-    frame[8..12].copy_from_slice(&pushed_fl.to_le_bytes());
-    if !write_user_bytes(ctx, lin, &frame) {
-        return reflect_or_escalate_exception(ctx, regs, 14, 0, lin);
-    }
-    trap::apply_reflect_softint(regs, vector, new_sp, is_32);
-    Outcome::Resume
-}
-
 /// Dispatch a guest trap over canonical registers via the single-step pure
 /// router [`trap::route_guest_trap`].
 fn guest_trap<H: Hardware<Slot = E>, E: paging::Entry>(
     ctx: &mut Core<H>,
     regs: &mut Regs,
 ) -> Outcome {
-    match trap::route_guest_trap(regs.int_num, regs.mode(), regs.err_code, regs.frame.rflags) {
+    match trap::route_guest_trap(regs.int_num, regs.mode()) {
         GuestTrapAction::HardwareIrq(v) => {
             ack_and_queue_irq(&mut ctx.hw, v);
             Outcome::ReturnToKernel(KE::Irq)
         }
-        GuestTrapAction::ReturnIrq => Outcome::ReturnToKernel(KE::Irq),
         GuestTrapAction::Syscall => Outcome::ReturnToKernel(KE::Syscall),
         GuestTrapAction::PageFault => {
             assert!(ctx.state.supply.core.can_fault(), "guest page fault without reserved backing");
@@ -296,23 +266,7 @@ fn guest_trap<H: Hardware<Slot = E>, E: paging::Entry>(
             {
                 return Outcome::Resume;
             }
-            if try_reflect_user_pf(ctx, regs, addr) {
-                return Outcome::Resume;
-            }
             reflect_or_escalate_exception(ctx, regs, 14, regs.err_code as u32, addr)
-        }
-        GuestTrapAction::ToggleVm86 => {
-            let base = if regs.is_vm86() { 0 } else { crate::segments::seg_base(ctx, regs.code_seg()) };
-            if !trap::try_toggle_vm86(regs, base) {
-                return reflect_softint_via_landing_cs(ctx, regs,
-                    arch_abi::TOGGLE_VM86_VECTOR,
-                    false,
-                );
-            }
-            Outcome::Resume
-        }
-        GuestTrapAction::ReflectSoftInt(v, advance_ip) => {
-            reflect_softint_via_landing_cs(ctx, regs, v, advance_ip)
         }
         GuestTrapAction::ReflectException(v) => {
             let detail = if v == 1 {
@@ -409,28 +363,6 @@ pub fn handle_ring0(hw: &mut impl Hardware, int_num: u64, error: u64, cs: u64, e
     }
 }
 
-fn try_reflect_user_pf<H: Hardware<Slot = E>, E: paging::Entry>(
-    ctx: &mut Core<H>,
-    regs: &mut Regs,
-    addr: u64,
-) -> bool {
-    let Some((entry_eip, ctx_va, stack_top, range_start, range_end, _)) = ctx.state.user_pf_handler else {
-        return false;
-    };
-    let is_flat = !regs.is_vm86()
-        && matches!(regs.code_seg(), arch_abi::USER_CS | arch_abi::USER_INT_SEL | arch_abi::LANDING_CS);
-    if !trap::should_reflect_user_pf(regs.mode(), is_flat, regs.frame.rflags, addr, range_start, range_end) {
-        return false;
-    }
-    let mut user_regs = *regs;
-    user_regs.cr2 = addr;
-    user_regs.err_code = regs.err_code;
-    if !write_fault_context(ctx, u64::from(ctx_va), H::regs_bytes(&user_regs)) {
-        return false;
-    }
-    trap::reflect_user_pf_frame(regs, entry_eip, stack_top);
-    true
-}
 
 // =============================================================================
 // Panic helper (no kernel dependencies)

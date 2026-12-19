@@ -90,19 +90,19 @@ pub const DLL_HEADER_MAGIC: u32 = 0x534F_4452; // "RDOS"
 #[derive(Clone, Copy)]
 pub struct DosDllHeader {
     pub magic: u32,
-    pub pf_stack_top: u32,
     pub irq_stack_top: u32,
     pub main_stack_top: u32,
     pub main_stack_bottom: u32,
     pub data: u32,
     pub irq_ctx: u32,
-    pub user_pf_ctx: u32,
     pub exc_ctx: u32,
     pub pm_vectors: u32,
     pub trap_entry: u32,
     pub trap_stack_page: u32,
     pub vcpu_word: u32,
 }
+// `rm_bridge.asm` hard-codes the address of `data` (`DLL_HEADER_DATA_ADDR`).
+const _: () = assert!(core::mem::offset_of!(DosDllHeader, data) == 0x10);
 
 /// All per-process kernel↔`DOS.DLL` shared state, laid out by Rust/lld in `.bss`.
 /// `sp` is guaranteed at offset 0 so `DOS.DLL` inline asm can reference `sym DOS_DATA` directly.
@@ -301,8 +301,6 @@ pub const LOWMEM_CDROM_RETF_ADDR: u32 = LOWMEM_ALLOC_MEDIA_ADDR + 26;  // 0x1760
 pub const LOWMEM_DDPT_ADDR: u32 = LOWMEM_CDROM_RETF_ADDR + 1;          // 0x1761 (11 B)
 /// 16-byte IPX ESR real-mode callback handoff block (`0x1770..0x177F`).
 pub const LOWMEM_IPX_ESR_ADDR: u32 = LOWMEM_DOS_DATA_BASE + 0x09F0;    // 0x1770 (16 B)
-/// 48-byte VM86 trap-resume handoff block (`0x1780..0x17AF`), read by `rm_resume_vm86`.
-pub const LOWMEM_VM86_RESUME_ADDR: u32 = LOWMEM_DOS_DATA_BASE + 0x0A00; // 0x1780 (48 B)
 /// Private re-entrant `SS=0` stack for `rm_to_dll_16` (`0x1800..0x1A00`, 512 B)
 /// so VM86 software interrupts (`INT 21h`, `INT 13h`, etc.) never push a 44-byte
 /// `TrapFrame16` onto a guest with a tiny stack (e.g. `SP=0x30` in `WINGS.COM`/`DASHC.PES`).
@@ -311,8 +309,6 @@ pub const LOWMEM_VM86_STACK_TOP: u32 = LOWMEM_DOS_DATA_BASE + 0x0C80;   // 0x1A0
 pub const LOWMEM_DOS_DATA_SIZE: usize = 0x0C80;
 /// Ring-3 IRQ delivery / continuation-resume entry offset in `DOS.DLL` (`0xBF00_0FD0`).
 pub const DLL_IRQ_ENTRY_OFF: u32 = 0x0FD0;
-/// Ring-3 direct `#PF` planar VGA handler entry offset in `DOS.DLL` (`0xBF00_0FE0`).
-pub const DLL_USER_PF_ENTRY_OFF: u32 = 0x0FE0;
 
 /// `Regs::cr2` base of a `#GP` the ring-3 handler (`gp.rs`) declines to the
 /// kernel; the low bits name the event. Below the port encodings
@@ -326,8 +322,8 @@ pub const USER_TRAP_GP_HLT: u32 = 1;
 /// `INS` / `OUTS` (EIP advanced). `Regs::err_code` = size | rep << 8 | addr32 << 9.
 pub const USER_TRAP_GP_INS: u32 = 2;
 pub const USER_TRAP_GP_OUTS: u32 = 3;
-/// VM86 `INT n` the kernel serves (`INT 31h`), EIP advanced; `Regs::err_code`
-/// = n.
+/// VM86 `INT 31h` (IVT[31h] = [`ROM_INT31_OFF`]), EIP at its `retf 2`;
+/// `Regs::err_code` = n.
 pub const USER_TRAP_GP_SOFTINT: u32 = 4;
 /// Unhandled exception (vector in `Regs::int_num`, error code in `Regs::err_code`,
 /// faulting address in syscall arg2 `rcx` for `#PF`).
@@ -550,7 +546,9 @@ pub struct DosRuntimePage {
     pub sb_hw_present: u8,
     pub mouse_cb_ready: u8,
     pub voodoo_enabled: u8,
-    pub _pad: u8,
+    /// The emulated VGA's planar window (`0xA0000..0xC0000`) traps: DOS.DLL
+    /// emulates its page faults.
+    pub planar_vga: u8,
     pub event_ring: UserEventRing,
 }
 const _: () = assert!(core::mem::size_of::<DosRuntimePage>() <= 4096);
@@ -650,6 +648,8 @@ pub const DLL_RETF32_OFF: u32 = 0x0838;
 pub const DLL_RAW_RM_TO_PM_OFF: u16 = 0x0840;
 pub const DLL_RM_CALL_DONE_OFF: u16 = 0x0848;
 pub const DLL_VM86_ENTRY_OFF: u16 = 0x0850;
+/// DPMI 0306h raw switch PM -> RM entry (`USER_INT_SEL`), jumped to by the client.
+pub const DLL_RAW_PM_TO_RM_OFF: u16 = 0x0858;
 pub const DLL_CB_ENTRY_OFF: u16 = 0x0860;
 pub const DLL_CB_RET_OFF: u16 = 0x0868;
 pub const DLL_EXC_ENTRY_OFF: u16 = 0x0870;
@@ -669,7 +669,16 @@ pub const DOS_ENV_PARAS: u16 = 32; // 512 bytes (DOS 5 typical /E:512)
 pub const ROM_SEG: u16 = 0xF000;
 pub const ROM_CB_STRIDE: u16 = 8;
 pub const ROM_VEC_OFF: u16 = 0xFE70;
+pub const ROM_VEC_COUNT: u16 = 256;
+/// 64 control/PMDOS/callback `int3` slots after the vector slots: the
+/// kernel's ROM calls (`rm_ctrl_dispatch` / `pm_stub_dispatch`).
+pub const ROM_CTRL_OFF: u16 = 0xFF70;
+pub const ROM_CTRL_COUNT: u16 = 64;
 pub const ROM_IRET_OFF: u16 = 0xFFB0;
+/// IVT[31h] in VM86: `int3; retf 2`. DOS.DLL forwards that `int3` to the
+/// kernel as `INT 31h` (COMMAND.COM's synthetic API); `retf 2` keeps the
+/// flags the kernel returned.
+pub const ROM_INT31_OFF: u16 = 0xFFB3;
 pub const ROM_CTRL_PMDOS_INT10_OFF: u32 = 0xFF8A;
 pub const DLL_CHAIN_INT21_OFF: u32 = 0x0830;
 

@@ -102,12 +102,8 @@ pub trait X86 {
     /// Whether this CPU/backend supports executing 64-bit user code.
     fn user_64_supported(&self) -> bool;
 
-    /// Register a Ring-3 handler `(entry_eip, ctx_va, stack_top, range_start, range_end, io_range_packed)`
-    /// for direct Ring-0 → Ring-3 `#PF` / `OUT` reflection (0 kernel/KVM exits).
-    fn set_user_pf_handler(&mut self, _cfg: Option<(u32, u32, u32, u32, u32, u32)>) {}
-
     /// Install the Ring-3 trap reflection (`handler32`, `handler64`,
-    /// `softint_base` / `LANDING_CS`, `vcpu_va`) for what runs next on this
+    /// `vcpu_va`) for what runs next on this
     /// CPU, and hand back the one it replaces.
     fn swap_user_trap_config(&mut self, cfg: crate::UserTrapConfig) -> crate::UserTrapConfig;
 

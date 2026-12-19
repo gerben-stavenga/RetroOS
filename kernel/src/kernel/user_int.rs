@@ -1,28 +1,12 @@
-//! Ring-3 interrupt LDT descriptor builder and DOS.DLL DPMI fallback frame helpers.
+//! DOS.DLL DPMI fallback frame helpers.
 //!
-//! All 32-bit personalities own their own Ring-3 `USER_INT_SEL` vector tables
-//! (`DOS.DLL` for DOS/Win16, `linux-vdso32.so` for 32-bit Linux). There is no
-//! generic `int3; iretd` kernel fallback trampoline.
+//! A protected-mode `INT n` is `#GP(n * 8 + 2)` reflected to the
+//! personality's ring-3 trap handler (DOS.DLL for DOS/Win16,
+//! `linux-vdso32.so` for 32-bit Linux). There is no kernel fallback
+//! trampoline.
 
 use arch_abi::eflags;
 use crate::Regs;
-
-/// Build a 32-bit Ring-3 RO+X code segment descriptor (base, byte-granularity limit).
-pub const fn code32_desc(base: u32, limit: u32) -> u64 {
-    let lim_lo = (limit & 0xFFFF) as u64;
-    let lim_hi = ((limit >> 16) & 0x0F) as u64;
-    let base_lo = (base & 0xFFFF) as u64;
-    let base_mid = ((base >> 16) & 0xFF) as u64;
-    let base_hi = ((base >> 24) & 0xFF) as u64;
-    // Access = 0xFA (P=1, DPL=3, S=1, Code, Readable), Flags = 0x4 (D=1, G=0).
-    lim_lo
-        | (base_lo << 16)
-        | (base_mid << 32)
-        | (0xFAu64 << 40)
-        | (lim_hi << 48)
-        | (0x4u64 << 52)
-        | (base_hi << 56)
-}
 
 /// Pop the 4-byte vector number + 12-byte 32-bit IRET frame left on `[SS:SP]`
 /// by `dpmi_host`'s `dpmi_vec_fallback` (`0x0800`), restore the caller's exact

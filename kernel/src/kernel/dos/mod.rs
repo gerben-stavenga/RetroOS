@@ -145,13 +145,12 @@ impl LaunchPolicy {
 /// mapped at `DOS_RUNTIME_VA`. Eliminates all Ring-1 `GuestBytes` accesses
 /// to live DOS runtime state.
 /// Build the DOS/Win16 Ring-3 `UserTrapConfig` pointing at `DOS.DLL`'s
-/// linker-exported `_dos_trap_entry`, `DOS_TRAP_STACK`, `_dpmi_vec_table`, and `DOS_VCPU`.
+/// linker-exported `_dos_trap_entry`, `arch_regs_page` (//arch-abi:regs_page), `_dpmi_vec_table`, and `DOS_VCPU`.
 pub(crate) fn dos_trap_config() -> arch_abi::UserTrapConfig {
     let hdr = dosabi::dos_dll_header();
     arch_abi::UserTrapConfig {
         handler32: Some((hdr.trap_entry, hdr.trap_stack_page)),
         handler64: None,
-        softint_base: Some(dos_abi::DOS_DLL_BASE),
         vcpu_va: Some(hdr.vcpu_word),
     }
 }
@@ -170,6 +169,7 @@ pub struct DosRuntime {
     native_sb: bool,
     sb_hw_present: bool,
     voodoo_enabled: bool,
+    planar_vga: bool,
     dirty: bool,
 }
 
@@ -190,6 +190,7 @@ impl DosRuntime {
             native_sb: false,
             sb_hw_present: crate::kernel::platform::sound_blaster_present(),
             voodoo_enabled: crate::kernel::platform::get().voodoo_emulation,
+            planar_vga: false,
             dirty: true,
         };
         runtime.publish(machine);
@@ -213,6 +214,7 @@ impl DosRuntime {
         put(machine, runtime_offset!(native_sb), &[u8::from(self.native_sb)]);
         put(machine, runtime_offset!(sb_hw_present), &[u8::from(self.sb_hw_present)]);
         put(machine, runtime_offset!(voodoo_enabled), &[u8::from(self.voodoo_enabled)]);
+        put(machine, runtime_offset!(planar_vga), &[u8::from(self.planar_vga)]);
         self.dirty = false;
     }
 
@@ -223,6 +225,9 @@ impl DosRuntime {
     pub fn set_last_child_status(&mut self, v: u16) { Self::set(&mut self.dirty, &mut self.last_child_status, v); }
     pub fn set_viopl(&mut self, v: u8) { Self::set(&mut self.dirty, &mut self.viopl, v); }
     pub fn set_native_vga(&mut self, v: bool) { Self::set(&mut self.dirty, &mut self.native_vga, v); }
+    /// Settings changed since the page was last published.
+    pub fn unpublished(&self) -> bool { self.dirty }
+    pub fn set_planar_vga(&mut self, v: bool) { Self::set(&mut self.dirty, &mut self.planar_vga, v); }
     pub fn set_native_sb(&mut self, v: bool) { Self::set(&mut self.dirty, &mut self.native_sb, v); }
 
     // Live traffic: callers run with this process's space current.
@@ -458,7 +463,7 @@ impl<A: crate::Core> DosState<A> {
     /// calls separately before `arch_user_clean` unmaps the 0xA0000
     /// framebuffer. Called from `thread::exit_thread`.
     pub fn on_exit(&mut self, machine: &mut A, regs: &mut Regs, capture_vga: bool) {
-        planar::uninstall(machine);
+        planar::uninstall();
         self.exec_scopes.clear(); // Release descriptors owned by suspended EXEC scopes.
         if capture_vga {
             // The live aperture belongs to this address space. Complete the
@@ -587,7 +592,7 @@ pub struct KernelExecScope {
 /// |------|-------------------------------------|-----------------------------------------|----------------------------------|
 /// | VM86 | `0xCC` at `ROM_SEG:FE70..FF6F`     | `dos::rm_vector_dispatch`               | Vector table: `0..255`           |
 /// | VM86 | `0xCC` at `ROM_SEG:FF70..FFAF`     | `dos::rm_ctrl_dispatch`                 | Control/callback table: `0..63`  |
-/// | VM86 | `INT 31h`                           | `dos::rm_native_syscall`                | Synth INT 31h (COMMAND.COM)      |
+/// | VM86 | `INT 31h` (IVT -> ROM `int3`)        | `dos::rm_native_syscall`                | Synth INT 31h (COMMAND.COM)      |
 /// | PM   | `0xCC` at `ROM_SEL:FE70..FF6F` | `mode_transitions::vector_stub_reflect` | Per-vector default reflection    |
 /// | PM   | `0xCC` at `ROM_SEL:FF70..FFAF` | `dpmi::pm_stub_dispatch`                | PM host-stub return trampolines  |
 /// | PM   | `INT 31h`                           | `dpmi::dpmi_api`                        | DPMI services (by AX)            |
@@ -631,7 +636,7 @@ fn interrupt_vector(mode: crate::UserMode, cs: u16, regs: &Regs, trap_vector: u8
     } else {
         regs.ip32()
     };
-    if mode != crate::UserMode::VM86 && matches!(cs, dos_abi::USER_INT_SEL | arch_abi::LANDING_CS) {
+    if mode != crate::UserMode::VM86 && cs == dos_abi::USER_INT_SEL {
         if ip != 0x0801 && ip != 0x0805 {
             return Some(0x31);
         }
@@ -722,32 +727,6 @@ pub fn syscall<A: crate::Core>(
     }
 }
 
-/// Reflect a DOS MMIO page fault (planar VGA `0xA0000..0xC0000` or Ring-3
-/// Voodoo BAR0 `[voodoo_base, voodoo_base + 16 MiB)`) directly into Ring-3
-/// `DOS.DLL` (`dos_user_pf_run`) via `DllRw` — zero `GuestBytes` calls.
-/// Returns true if reflected (resume), false → real SEGV.
-pub fn try_vga_fault<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs, addr: u32) -> bool {
-    let voodoo_base = DosRuntime::voodoo_base(machine);
-    let in_voodoo = voodoo_base != 0 && addr.wrapping_sub(voodoo_base) < (16 << 20);
-    let in_planar = (0xA0000..0xC0000).contains(&addr) && dos.pc.vga.emulated().is_some();
-    if !in_voodoo && !in_planar {
-        return false;
-    }
-    let mut ctx = *regs;
-    ctx.cr2 = u64::from(addr);
-    let hdr = dos::dos_dll_header();
-    DllRw(machine).copy_to(hdr.user_pf_ctx, bytemuck::bytes_of(&ctx));
-    regs.frame.rip = u64::from(dos_abi::DOS_DLL_BASE + dos_abi::DLL_USER_PF_ENTRY_OFF);
-    regs.frame.cs = u64::from(arch_abi::USER_CS);
-    regs.frame.rsp = u64::from(hdr.pf_stack_top);
-    regs.frame.ss = u64::from(arch_abi::USER_DS);
-    regs.ds = u64::from(arch_abi::USER_DS);
-    regs.es = u64::from(arch_abi::USER_DS);
-    regs.fs = u64::from(arch_abi::USER_DS);
-    regs.gs = u64::from(arch_abi::USER_DS);
-    regs.frame.rflags &= !u64::from(eflags::VM_FLAG | eflags::TF_FLAG | eflags::VIP_FLAG);
-    true
-}
 
 /// Single entry point the event loop calls for the DOS personality.
 /// All DOS/DPMI-specific knowledge (VM86 INT routing, DPMI INT 31, soft INT
@@ -882,19 +861,17 @@ fn handle_event_inner<A: crate::Core>(
                                     dos_abi::USER_TRAP_GP_SOFTINT => KE::SoftInt(info as u8),
                                     dos_abi::USER_TRAP_GP_EXCEPTION => {
                                         let vec = saved.int_num as u8;
+                                        // DOS.DLL decided on a stale runtime page (a
+                                        // display change while another space was
+                                        // current): publish it and retry the access.
+                                        if vec == 14 && dos.runtime.unpublished() {
+                                            dos.runtime.publish(machine);
+                                            return thread::KernelAction::Done;
+                                        }
                                         regs.int_num = saved.int_num;
                                         regs.err_code = info;
                                         regs.cr2 = fault_cr2;
-                                        if vec == 14 {
-                                            if fault_cr2 <= u32::MAX as u64
-                                                && try_vga_fault(machine, dos, regs, fault_cr2 as u32)
-                                            {
-                                                return thread::KernelAction::Done;
-                                            }
-                                            KE::Exception(14)
-                                        } else {
-                                            KE::Exception(vec)
-                                        }
+                                        KE::Exception(vec)
                                     }
                                     _ => KE::Fault,
                                 };
@@ -1017,7 +994,7 @@ fn handle_event_inner<A: crate::Core>(
                         |_, _, _, _, _, _| false,
                     );
                 }
-                if !is_vm86 && matches!(cs, dos_abi::USER_INT_SEL | arch_abi::LANDING_CS) {
+                if !is_vm86 && cs == dos_abi::USER_INT_SEL {
                     if ip == 0x0801 {
                         // Non-0x31 vector fallback from `dpmi_vec_fallback` (`0x0800`):
                         // `[SS:SP]` holds 4-byte vector + caller's 12-byte 32-bit IRET frame.
@@ -1048,13 +1025,11 @@ fn handle_event_inner<A: crate::Core>(
                     syscall(machine, kt, dos, regs)
                 }
             } else {
-                // Invariants: VM86 only ever traps INT 31h (only entry in
-                // the TSS bitmap), and the only path into PM is DPMI. So a
-                // PM clients deliver via DPMI's soft-INT path. VM86
-                // software INTs go through the IDT-redirect bitmap to
-                // RM IVT[n] without trapping; the only VM86 soft-INTs
-                // that *do* land here are the DPL=3 IDT vectors (3 and
-                // 4 — `int3` debugger, `into` overflow). DOS's default
+                // Invariants: VM86 `INT 31h` arrives from the ROM's IVT[31h]
+                // `int3` stub, and the only path into PM is DPMI, whose
+                // clients deliver via DPMI's soft-INT path. VM86 software
+                // INTs go through RM IVT[n] without trapping; the only VM86
+                // soft-INTs that *do* land here are `int3` / `into`. DOS's default
                 // IVT[3]/[4] entry is normally our bare `IRET`, and the CPU
                 // already reports IP-after-the-instruction, so a no-op is
                 // equivalent to executing that default handler. A guest may
@@ -1543,20 +1518,19 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
     let ip = regs.ip32();
     let at_resume_park = in_rom
         && (ip == resume_park_ip || ip == ControlSlot::MouseCbRet.offset() as u32);
-    let in_rm_bridge = (in_rom
+    let in_rm_bridge = in_rom
         && ip >= dos_abi::ROM_RETF16_OFF
-        && ip < u32::from(dos_abi::ROM_VM86_RESUME_END_OFF))
-        || (vm86 && regs.code_seg() == 0 && ip == dos_abi::LOWMEM_VM86_RESUME_ADDR + 0x2A);
+        && ip < u32::from(dos_abi::ROM_BRIDGE_END_OFF);
     let in_dos_dll = !vm86
-        && matches!(regs.code_seg(), arch_abi::USER_CS | arch_abi::USER_INT_SEL | arch_abi::LANDING_CS);
+        && matches!(regs.code_seg(), arch_abi::USER_CS | arch_abi::USER_INT_SEL);
     if at_resume_park || in_dos_dll || in_rm_bridge {
         // Never inject a virtual IRQ or mouse callback while inside Ring-3
         // DOS.DLL / trap reflection or any `rm_bridge.asm` mode/stack-switch
-        // trampoline (`rm_toggle_vm86`, `rm_to_dll_16`, `rm_from_dll_16`,
-        // `rm_resume_vm86`, etc.): those paths execute on the 32-byte
+        // trampoline (`rm_to_pm16`, `rm_to_dll_16`, `rm_from_dll_16`,
+        // etc.): those paths execute on the 32-byte
         // `dpmi_toggle_stack` (`0000:0D30`) or private `SS=0` bridge stack
-        // (`0000:1800..1A00`). Do NOT latch VIP here: `rm_resume_vm86` /
-        // `rm_from_dll_16` execute `popf`/`iret` under VME, which would trap
+        // (`0000:1800..1A00`). Do NOT latch VIP here: `rm_from_dll_16`
+        // executes `popf`/`iret` under VME, which would trap
         // #GP(0) with VIP=1 while still inside the bridge.
         regs.clear_flag32(eflags::VIP_FLAG);
         if dos.pc.has_pending_ring_work(now) {

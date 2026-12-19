@@ -22,7 +22,7 @@ pub const fn boot_gdt() -> [x86::GdtEntry; GDT_ENTRIES] {
 /// vector table at `vector_base`. Built once, before any AP starts.
 pub fn build_machine(machine: &mut Machine, caps: crate::cpu::CpuCapabilities, vector_base: u32) {
     machine.caps = caps;
-    for i in 0..256 {
+    for i in 0..crate::trap::IDT_ENTRIES {
         machine.idt32[i] = build_idt32_entry_core(i, vector_base);
         machine.idt64[i] = [build_idt64_entry_lo_core(i, vector_base), 0];
     }
@@ -35,12 +35,8 @@ pub fn install_io_policy<H: Hardware>(ctx: &mut Core<H>, policy: &arch_abi::IoPo
 }
 
 pub fn setup_descriptor_tables<H: Hardware>(ctx: &mut Core<H>, stack: u32) {
-    // Deny ports by default. Reflect VM86 interrupts through the IVT except
-    // for INT 31h and the protected-mode transition gate.
-    let mut redirect = [0u8; 32];
-    for vector in [0x31, arch_abi::TOGGLE_VM86_VECTOR as usize] {
-        redirect[vector / 8] |= 1 << (vector % 8);
-    }
+    // Deny ports by default. Every VM86 `INT n` goes through the IVT.
+    let redirect = [0u8; 32];
     ctx.state.tss32.sp0 = (u64::from(KERNEL_DS) << 32) | u64::from(stack);
     ctx.state.tss32.int_redir = redirect;
     ctx.state.tss64.sp0 = u64::from(stack);
@@ -94,13 +90,13 @@ fn load_task<H: Hardware>(ctx: &mut Core<H>, slot: usize, selector: u16) {
 
 pub fn load_prot_mode_descriptors<H: Hardware>(ctx: &mut Core<H>) {
     let base = address_of(&ctx.hw.machine().idt32);
-    ctx.hw.lidt(base, (256 * 8 - 1) as u16);
+    ctx.hw.lidt(base, (crate::trap::IDT_ENTRIES * 8 - 1) as u16);
     load_task(ctx, GDT_TSS32, TSS32_SEL);
 }
 
 pub fn load_long_mode_descriptors<H: Hardware>(ctx: &mut Core<H>) {
     let base = address_of(&ctx.hw.machine().idt64);
-    ctx.hw.lidt(base, (256 * 16 - 1) as u16);
+    ctx.hw.lidt(base, (crate::trap::IDT_ENTRIES * 16 - 1) as u16);
     load_task(ctx, GDT_TSS64_LO, TSS64_SEL);
 }
 
@@ -111,10 +107,6 @@ pub fn set_tls_entry<H: Hardware>(ctx: &mut Core<H>, index: i32, base: u32, limi
 pub fn load_ldt<H: Hardware>(ctx: &mut Core<H>, base: u32, limit: u32) {
     load_ldt_core(&mut ctx.state.gdt, base, limit);
     ctx.hw.lldt(x86::LDT_SEL);
-}
-
-pub fn set_landing_cs<H: Hardware>(ctx: &mut Core<H>, base: Option<u32>) {
-    ctx.state.gdt[GDT_LANDING_CS] = gdt_landing_cs(base);
 }
 
 fn descriptor_base(desc: u64) -> u32 {

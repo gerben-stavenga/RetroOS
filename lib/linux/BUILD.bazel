@@ -87,6 +87,7 @@ genrule(
 nasm_library(
     name = "vdso32_entry_obj",
     srcs = ["vdso32_entry.asm"],
+    hdrs = ["//arch-abi:regs_frame_inc"],
     copts = ["-felf32"],
 )
 
@@ -128,13 +129,12 @@ genrule(
     cmd = """
         set -euo pipefail
         nm -n $(location :linux_vdso32) | awk '
-            $$3 == "linux_int80_entry"     { print "pub const LINUX32_INT80_ENTRY: usize = 0x" $$1 ";" }
-            $$3 == "linux32_vec_table"     { print "pub const LINUX32_VEC_TABLE: usize = 0x" $$1 ";" }
-            $$3 == "linux32_entry_far"     { print "pub const LINUX32_ENTRY_FAR: usize = 0x" $$1 ";" }
             $$3 == "linux32_clock_data"    { print "pub const LINUX32_CLOCK_DATA: usize = 0x" $$1 ";" }
             $$3 == "linux32_uaccess_start" { print "pub const LINUX32_UACCESS_START: usize = 0x" $$1 ";" }
             $$3 == "linux32_uaccess_end"   { print "pub const LINUX32_UACCESS_END: usize = 0x" $$1 ";" }
             $$3 == "linux32_uaccess_fault" { print "pub const LINUX32_UACCESS_FAULT: usize = 0x" $$1 ";" }
+            $$3 == "linux32_trap_entry"    { print "pub const LINUX32_TRAP_ENTRY: usize = 0x" $$1 ";" }
+            $$3 == "linux32_regs_page"     { print "pub const LINUX32_REGS_PAGE: usize = 0x" $$1 ";" }
             $$3 == "__linux32_rw_start"    { print "pub const LINUX32_RW_START: usize = 0x" $$1 ";" }
             $$3 == "__linux32_image_end"   { print "pub const LINUX32_IMAGE_END: usize = 0x" $$1 ";" }
         ' > $@

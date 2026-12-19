@@ -870,7 +870,7 @@ pub fn dispatch<A: crate::Core>(
         }
         SYS_MPROTECT => {
             // mprotect(addr=a1, len=a2, prot=a3):
-            //   prot == 0 (PROT_NONE): unmap (Install::ABSENT, faults to user_pf_handler)
+            //   prot == 0 (PROT_NONE): unmap (Install::ABSENT, faults to the trap handler)
             //   prot != 0: update write/exec permissions on backed pages
             let addr = a1 as usize;
             let len = a2 as usize;

@@ -41,11 +41,9 @@ pub(crate) fn arch_dispatch<H: Hardware<Slot = E>, E: paging::Entry>(
         Request::SwitchFx(fx) => {
             crate::cpu::switch_fx(ctx, fx);
         }
-        Request::PfHandler(handler) => ctx.state.user_pf_handler = handler,
         Request::TrapConfig(cfg) => {
+            cfg.assert_well_formed();
             core::mem::swap(&mut ctx.state.user_trap_config, cfg);
-            let base = ctx.state.user_trap_config.softint_base;
-            crate::segments::set_landing_cs(ctx, base);
         }
         Request::Registers => match regs.rax {
             arch_call::REFRESH_KERNEL => {

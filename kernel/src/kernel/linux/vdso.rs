@@ -2,9 +2,9 @@
 //!
 //! - 64-bit Linux processes map `linux-vdso.so` (`AT_SYSINFO_EHDR`), exporting
 //!   `__vdso_clock_gettime` and `linux_syscall64_entry`.
-//! - 32-bit Linux processes map `linux-vdso32.so` and point `USER_INT_SEL`
-//!   directly at `LINUX32_VEC_TABLE`, so `INT 0x80` enters Ring-3 directly
-//!   with no kernel trampoline.
+//! - 32-bit Linux processes map `linux-vdso32.so`, whose ring-3 trap handler
+//!   (`linux32_trap_entry`) receives `INT 0x80` as `#GP(0x402)` and enters
+//!   `linux_int80_entry` with no kernel round trip.
 const IMAGE64: &[u8] = include_bytes!(env!("RETROOS_VDSO64"));
 const IMAGE32: &[u8] = include_bytes!(env!("RETROOS_VDSO32"));
 const PAGE: usize = 4096;
@@ -13,6 +13,12 @@ include!(env!("RETROOS_VDSO64_SYMS"));
 include!(env!("RETROOS_VDSO32_SYMS"));
 
 pub(super) const IMAGE64_END: usize = LINUX_IMAGE_END;
+/// The vDSO32 ring-3 trap handler: `UserTrapConfig::handler32` for a 32-bit
+/// process whose vDSO sits at `base`.
+pub(super) fn trap_handler32(base: usize) -> (u32, u32) {
+    ((base + LINUX32_TRAP_ENTRY) as u32, (base + LINUX32_REGS_PAGE) as u32)
+}
+
 pub(super) const IMAGE32_SIZE: usize = if IMAGE32.len() > LINUX32_IMAGE_END {
     IMAGE32.len().next_multiple_of(PAGE)
 } else {
@@ -100,13 +106,11 @@ pub(super) fn write_exec_sig_carry<A: crate::Core>(
 }
 
 /// Install the 32-bit `linux-vdso32.so` image into the current 32-bit Linux
-/// address space, patch its `INT 0x80` far-jump target, and install its
-/// `USER_INT_SEL` LDT descriptor pointing directly to `LINUX32_VEC_TABLE`.
+/// address space. Returns its base.
 pub(super) fn install32<A: crate::Core>(
     machine: &mut A,
     floor: usize,
     occupied: &mut alloc::vec::Vec<(usize, usize)>,
-    ldt: &mut [u64; arch_abi::USER_INT_LDT_IDX + 1],
 ) -> Option<usize> {
     let total_pages = IMAGE32_SIZE / PAGE;
     let rx_pages = LINUX32_RW_START / PAGE;
@@ -117,19 +121,12 @@ pub(super) fn install32<A: crate::Core>(
         IMAGE32_SIZE,
         occupied,
     )?;
-    let far_off = (base + LINUX32_INT80_ENTRY) as u32;
-    let far_cs = arch_abi::USER_CS;
     let tsc = crate::kernel::platform::user_tsc_clock();
     crate::kernel::memory::install_private_pages(machine, base / PAGE, rx_pages, false, true, |i, page_buf| {
         let off = i * PAGE;
         if off < IMAGE32.len() {
             let n = (IMAGE32.len() - off).min(PAGE);
             page_buf[..n].copy_from_slice(&IMAGE32[off..off + n]);
-        }
-        if LINUX32_ENTRY_FAR >= off && LINUX32_ENTRY_FAR + 6 <= off + PAGE {
-            let rel = LINUX32_ENTRY_FAR - off;
-            page_buf[rel..rel + 4].copy_from_slice(&far_off.to_le_bytes());
-            page_buf[rel + 4..rel + 6].copy_from_slice(&far_cs.to_le_bytes());
         }
         if let Some((epoch, multiplier)) = tsc {
             if LINUX32_CLOCK_DATA >= off && LINUX32_CLOCK_DATA + 16 <= off + PAGE {
@@ -153,8 +150,6 @@ pub(super) fn install32<A: crate::Core>(
             }
         },
     );
-    ldt[arch_abi::USER_INT_LDT_IDX] =
-        crate::kernel::user_int::code32_desc((base + LINUX32_VEC_TABLE) as u32, 0x0FFF);
     occupied.push((base, base + IMAGE32_SIZE));
     Some(base)
 }

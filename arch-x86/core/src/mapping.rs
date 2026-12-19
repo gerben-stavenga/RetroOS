@@ -195,38 +195,6 @@ fn as_guest_fault<H: Hardware<Slot = E>, E: Entry, T>(
     result
 }
 
-/// Avoid flushing the TLB when a low context page is already writable.
-pub(crate) fn write_fault_context<H: Hardware<Slot = E>, E: Entry>(
-    ctx: &mut Core<H>,
-    address: u64,
-    bytes: &[u8],
-) -> bool {
-    if address < paging::KERNEL_BASE as u64 && bytes.len() <= 4096 - (address as usize & 4095) {
-        let Ok(page) = UserPage::new(address & !4095) else {
-            return false;
-        };
-        // Same check as every other direct user access: the store goes through
-        // the live hardware entry, so that entry must be present, USER and writable.
-        if direct_page(&mut ctx.hw, page, true) {
-            ctx.hw.write_bytes(address as usize, bytes);
-            return true;
-        }
-    }
-    ctx.state.supply.core.fault_enter();
-    let buf = crate::hardware::slice_address(bytes);
-    let ok = crate::high_paging::request(ctx,
-        &crate::high_paging::Request {
-            address,
-            length: bytes.len() as u64,
-            to_user: true,
-            buffer: buf,
-            result: 0,
-        },
-    ) == 0;
-    ctx.state.supply.core.fault_exit();
-    ok
-}
-
 /// Trap delivery may cross pages. Keep the lock across the whole slow path
 /// and retire each temporary high alias before resolving the next page.
 pub(crate) fn write_user_bytes<H: Hardware<Slot = E>, E: Entry>(

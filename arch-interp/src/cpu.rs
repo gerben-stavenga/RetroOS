@@ -57,8 +57,8 @@ fn write_registers<const N: usize>(uc: &mut Unicorn<'_, Ctx>, regs: [R; N], valu
 
 #[derive(Debug)]
 enum PendingEvent {
-    In { port: u16, size: u32, rip: u64 },
-    Out { port: u16, size: u32, rip: u64 },
+    /// A denied port access: `#GP(0)` at `rip`, as on metal.
+    PortIo { rip: u64 },
     PageFault { addr: u64 },
 }
 
@@ -88,23 +88,16 @@ thread_local! {
     /// The single software CPU. Built lazily on first `execute()`; persists
     /// (with its hooks) across slices and address spaces.
     static MACHINE: RefCell<Option<Unicorn<'static, Ctx>>> = const { RefCell::new(None) };
-    static USER_PF_HANDLER: core::cell::Cell<Option<(u32, u32, u32, u32, u32, u32)>> =
-        const { core::cell::Cell::new(None) };
     static USER_TRAP_CONFIG: core::cell::Cell<arch_abi::UserTrapConfig> =
         const { core::cell::Cell::new(arch_abi::UserTrapConfig {
             handler32: None,
             handler64: None,
-            softint_base: None,
             vcpu_va: None,
         }) };
 }
 
-pub(crate) fn set_user_pf_handler(cfg: Option<(u32, u32, u32, u32, u32, u32)>) {
-    USER_PF_HANDLER.with(|c| c.set(cfg));
-}
-
 pub(crate) fn swap_user_trap_config(cfg: arch_abi::UserTrapConfig) -> arch_abi::UserTrapConfig {
-    crate::desc::set_landing_base(cfg.softint_base);
+    cfg.assert_well_formed();
     USER_TRAP_CONFIG.with(|c| c.replace(cfg))
 }
 
@@ -123,103 +116,6 @@ fn store_vcpu(bits: u32) {
         let masked = bits & arch_abi::trap_config::VCPU_BITS;
         let _ = write_guest_bytes_32(va, &masked.to_le_bytes());
     }
-}
-
-fn reflect_to_user(regs: &mut Regs, cr2: u64, err_code: u64) -> bool {
-    let Some((entry_eip, ctx_va, stack_top, _, _, _)) = USER_PF_HANDLER.with(|c| c.get()) else {
-        return false;
-    };
-    if regs.mode() == UserMode::Mode64 || !crate::phys::can_fault() {
-        return false;
-    }
-    if regs.mode() != UserMode::VM86
-        && matches!(regs.code_seg(), arch_abi::USER_CS | arch_abi::USER_INT_SEL)
-    {
-        return false;
-    }
-    let mut user_regs = *regs;
-    user_regs.cr2 = cr2;
-    user_regs.err_code = err_code;
-    crate::vcpu::mem().write::<Regs>(ctx_va as usize, user_regs);
-    const CLEAR_ON_REFLECT: u64 =
-        (eflags::VM_FLAG | eflags::DF_FLAG | eflags::TF_FLAG | eflags::RF_FLAG | eflags::NT_FLAG)
-            as u64;
-    let flat_ds = u64::from(arch_abi::USER_DS);
-    regs.frame.cs = u64::from(arch_abi::USER_CS);
-    regs.frame.rip = u64::from(entry_eip);
-    regs.frame.ss = flat_ds;
-    regs.frame.rsp = u64::from(stack_top);
-    regs.ds = flat_ds;
-    regs.es = flat_ds;
-    regs.fs = flat_ds;
-    regs.gs = flat_ds;
-    regs.frame.rflags = (regs.frame.rflags & !CLEAR_ON_REFLECT) | u64::from(eflags::IF_FLAG | 0x2);
-    true
-}
-
-fn try_reflect_user_pf(regs: &mut Regs, addr: u64) -> bool {
-    let Some((_, _, _, range_start, range_end, _)) = USER_PF_HANDLER.with(|c| c.get()) else {
-        return false;
-    };
-    if regs.flags32() & eflags::TF_FLAG != 0
-        || addr < u64::from(range_start)
-        || addr >= u64::from(range_end)
-    {
-        return false;
-    }
-    reflect_to_user(regs, addr, regs.err_code)
-}
-
-fn try_reflect_user_out(regs: &mut Regs, port: u16, size: u32) -> bool {
-    let Some((_, _, _, _, _, io_packed)) = USER_PF_HANDLER.with(|c| c.get()) else {
-        return false;
-    };
-    if io_packed == 0 {
-        return false;
-    }
-    let io_start = (io_packed >> 16) as u16;
-    let io_end = (io_packed & 0xFFFF) as u16;
-    if port < io_start || port > io_end {
-        return false;
-    }
-    reflect_to_user(regs, 0xFFFF_0000 | u64::from(port), u64::from(size))
-}
-
-fn try_reflect_user_in(regs: &mut Regs, port: u16, size: u32) -> bool {
-    let Some((_, _, _, _, _, io_packed)) = USER_PF_HANDLER.with(|c| c.get()) else {
-        return false;
-    };
-    if io_packed == 0 {
-        return false;
-    }
-    let io_start = (io_packed >> 16) as u16;
-    let io_end = (io_packed & 0xFFFF) as u16;
-    if port < io_start || port > io_end {
-        return false;
-    }
-    reflect_to_user(regs, 0xFFFE_0000 | u64::from(port), u64::from(size))
-}
-
-fn try_toggle_vm86(regs: &mut Regs) -> bool {
-    // PM16 -> VM86 only: the way back is the personality's `#GP` handler.
-    if regs.mode() == UserMode::VM86 {
-        return false;
-    }
-    let pm_cs = regs.code_seg();
-    let base = crate::desc::seg_base(pm_cs);
-    if base >= 0x10_0000 || (base & 0xF) != 0 {
-        return false;
-    }
-    regs.frame.rflags |= u64::from(eflags::VM_FLAG);
-    regs.frame.cs = u64::from((base >> 4) as u16);
-    regs.frame.rip &= 0xFFFF;
-    regs.frame.ss = 0;
-    regs.frame.rsp &= 0xFFFF;
-    regs.ds = 0;
-    regs.es = 0;
-    regs.fs = 0;
-    regs.gs = 0;
-    true
 }
 
 /// Real-mode `INT`/fault reflection done *in place* on the live Unicorn state:
@@ -355,10 +251,7 @@ fn build() -> Unicorn<'static, Ctx> {
                 uc.reg_read(RegisterX86::ESP).unwrap_or(0) as u32);
             eprintln!("[VM86 #DE] stack={stack:04x?}");
         }
-        if vector != 3 && vector != 4 && vector != 13
-            && in_vm86
-            && !matches!(vector, 0x31 | arch_abi::TOGGLE_VM86_VECTOR)
-        {
+        if vector != 3 && vector != 4 && vector != 13 && in_vm86 {
             reflect_vm86_inline(uc, vector);
             return; // no emu_stop → emu_start continues at the handler
         }
@@ -382,21 +275,21 @@ fn build() -> Unicorn<'static, Ctx> {
     })
     .expect("block hook");
 
-    // Port OUT → PendingEvent::Out; the value is in EAX (synced back to REGS).
-    uc.add_insn_out_hook(|uc, port, size, _val| {
+    // Port OUT → PendingEvent::PortIo (#GP(0) on the instruction).
+    uc.add_insn_out_hook(|uc, _port, _size, _val| {
         let rip = uc.reg_read(RegisterX86::EIP).unwrap_or(0);
         let d = uc.get_data_mut();
-        d.pending = Some(PendingEvent::Out { port: port as u16, size: io_size(size), rip });
+        d.pending = Some(PendingEvent::PortIo { rip });
 
         let _ = uc.emu_stop();
     })
     .expect("out hook");
 
-    // Port IN → PendingEvent::In. The dummy 0 is overwritten by the kernel's EAX.
-    uc.add_insn_in_hook(|uc, port, size| {
+    // Port IN → PendingEvent::PortIo (#GP(0) on the instruction).
+    uc.add_insn_in_hook(|uc, _port, _size| {
         let rip = uc.reg_read(RegisterX86::EIP).unwrap_or(0);
         let d = uc.get_data_mut();
-        d.pending = Some(PendingEvent::In { port: port as u16, size: io_size(size), rip });
+        d.pending = Some(PendingEvent::PortIo { rip });
 
         let _ = uc.emu_stop();
         0
@@ -427,14 +320,6 @@ fn trace_on() -> bool {
     use std::sync::OnceLock;
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("RETRO_TRACE").is_some())
-}
-
-fn io_size(bytes: usize) -> u32 {
-    match bytes {
-        1 => 1,
-        2 => 2,
-        _ => 4,
-    }
 }
 
 fn io_with<R>(f: impl FnOnce(&mut Unicorn<'static, Ctx>) -> R) -> R {
@@ -613,9 +498,6 @@ pub fn execute(max_time: core::time::Duration) -> KernelEvent {
             let cr2 = uc.get_data().pending_cr2;
             vcpu.err_code = uc.get_data().pending_err as u64;
             uc.get_data_mut().pending_intr = None;
-            if try_reflect_user_pf(&mut vcpu.regs, cr2 as u64) {
-                continue;
-            }
             vcpu.regs.cr2 = cr2 as u64;
             let err = vcpu.regs.err_code as u32;
             if let Some(ev) = user_exception(&mut vcpu.regs, 14, err) {
@@ -645,17 +527,7 @@ pub fn execute(max_time: core::time::Duration) -> KernelEvent {
                 // I_StartupTimer; the ISR EOIs while IF=0, i.e. single-stepped).
                 if let Some(ev) = uc.get_data_mut().pending.take() {
                     match ev {
-                        PendingEvent::Out { port, size, .. }
-                            if try_reflect_user_out(&mut vcpu.regs, port, size) =>
-                        {
-                            continue;
-                        }
-                        PendingEvent::In { port, size, .. }
-                            if try_reflect_user_in(&mut vcpu.regs, port, size) =>
-                        {
-                            continue;
-                        }
-                        PendingEvent::Out { rip, .. } | PendingEvent::In { rip, .. } => {
+                        PendingEvent::PortIo { rip } => {
                             vcpu.regs.frame.rip = rip;
                             vcpu.int_num = 13;
                             vcpu.err_code = 0;
@@ -679,41 +551,37 @@ pub fn execute(max_time: core::time::Duration) -> KernelEvent {
                 if !crate::phys::can_fault() { return KernelEvent::Irq; }
                 vcpu.int_num = 13;
                 vcpu.err_code = 0;
-                const VIF_VIP: u32 = eflags::VIF_FLAG | eflags::VIP_FLAG;
-                if vcpu.flags32() & VIF_VIP == VIF_VIP {
-                    return KernelEvent::Irq;
-                }
                 if let Some(ev) = user_exception(&mut vcpu.regs, 13, 0) {
                     return ev;
                 }
                 continue;
             }
             if mode == UserMode::VM86 {
-                if n == 3 {
-                    vcpu.int_num = 3;
-                    return KernelEvent::Syscall;
-                }
+                // A VM86 `int3` is the program's own breakpoint, not the
+                // kernel call: reflected like any other exception.
                 if let Some(ev) = user_exception(&mut vcpu.regs, n, 0) {
                     return ev;
                 }
                 continue;
             }
             if is_int {
-                if n == arch_abi::TOGGLE_VM86_VECTOR && try_toggle_vm86(&mut vcpu.regs) {
-                    continue;
-                }
                 if n == 3 {
                     vcpu.int_num = 3;
                     return KernelEvent::Syscall;
                 }
-                // Software `INT n` in 32-bit mode: vectors with DPL=3 gates go
-                // straight to `slot_va(n)`, and DPL=0 vectors (e.g. `INT 10h`,
-                // `INT 13h`) fault `#GP(ERR_IDT)` on metal/KVM and are
-                // reflected to the same `slot_va(n)` landing slot. Only `INT 3`
-                // (above) and `INT 4` (`INTO`) stay exceptions.
-                if mode == UserMode::Mode32 && n != 4
-                    && deliver_user_gate(&mut vcpu.regs, n)
-                {
+                // Every IDT gate but 3 is DPL 0: a software `INT n` (`CD ib`)
+                // or `INTO` (`CE`) raises `#GP(n * 8 + 2)` AT the instruction,
+                // exactly as on metal and KVM. Unicorn reports it after the
+                // instruction retired, so step back over it. (`ICEBP` is #DB.)
+                if n != 1 {
+                    let len = if n == 4 { 1 } else { 2 };
+                    vcpu.regs.frame.rip = vcpu.regs.frame.rip.wrapping_sub(len);
+                    let err = u32::from(n) * 8 + 2;
+                    vcpu.int_num = 13;
+                    vcpu.err_code = u64::from(err);
+                    if let Some(ev) = user_exception(&mut vcpu.regs, 13, err) {
+                        return ev;
+                    }
                     continue;
                 }
                 if let Some(ev) = user_exception(&mut vcpu.regs, n, 0) {
@@ -730,17 +598,7 @@ pub fn execute(max_time: core::time::Duration) -> KernelEvent {
         }
         if let Some(ev) = uc.get_data_mut().pending.take() {
             match ev {
-                PendingEvent::Out { port, size, .. }
-                    if try_reflect_user_out(&mut vcpu.regs, port, size) =>
-                {
-                    continue;
-                }
-                PendingEvent::In { port, size, .. }
-                    if try_reflect_user_in(&mut vcpu.regs, port, size) =>
-                {
-                    continue;
-                }
-                PendingEvent::Out { rip, .. } | PendingEvent::In { rip, .. } => {
+                PendingEvent::PortIo { rip } => {
                     vcpu.regs.frame.rip = rip;
                     vcpu.int_num = 13;
                     vcpu.err_code = 0;
@@ -1010,41 +868,6 @@ fn user_exception(regs: &mut Regs, vector: u8, detail: u32) -> Option<KernelEven
     None
 }
 
-/// Deliver `INT v` directly to `LANDING_CS : (v * 8)` when `softint_base` is
-/// configured: push `[EIP, CS, EFLAGS]` on `SS:ESP`/`SS:SP`, clear TF/NT/RF.
-/// Returns `false` when unset or when the push faults.
-fn deliver_user_gate(r: &mut Regs, v: u8) -> bool {
-    if USER_TRAP_CONFIG.with(|c| c.get().softint_base.is_none()) {
-        return false;
-    }
-    let ss = r.stack_seg();
-    let base = crate::desc::seg_base(ss);
-    let stack_32 = crate::desc::seg_is_32(ss);
-    let sp_in = r.sp32();
-    let sp = if stack_32 { sp_in.wrapping_sub(12) } else { (sp_in & !0xFFFF) | (sp_in as u16).wrapping_sub(12) as u32 };
-    let offset = if stack_32 { sp } else { sp & 0xFFFF };
-    let mut frame = [0u8; 12];
-    frame[0..4].copy_from_slice(&r.ip32().to_le_bytes());
-    frame[4..8].copy_from_slice(&u32::from(r.code_seg()).to_le_bytes());
-    frame[8..12].copy_from_slice(&pm_hardware_flags(r).to_le_bytes());
-    let mut dst = [core::ptr::null_mut::<u8>(); 12];
-    for (i, slot) in dst.iter_mut().enumerate() {
-        // A 16-bit stack wraps within its segment, exactly like the CPU's push.
-        let off = if stack_32 { offset.wrapping_add(i as u32) } else { (offset as u16).wrapping_add(i as u16) as u32 };
-        match crate::paging::cpu_write_resolve(base.wrapping_add(off)) {
-            Some(p) => *slot = p,
-            None => return false,
-        }
-    }
-    for (p, b) in dst.iter().zip(frame) { unsafe { p.write_volatile(b); } }
-    crate::engine::invalidate_code_range(base.wrapping_add(offset), 12);
-    r.set_sp32(sp);
-    r.set_cs32(u32::from(arch_abi::LANDING_CS));
-    r.set_ip32(u32::from(v) * arch_abi::trap_config::SOFTINT_SLOT_STRIDE);
-    r.frame.rflags &= !u64::from(eflags::TF_FLAG | eflags::NT_FLAG | eflags::RF_FLAG);
-    true
-}
-
 fn configure(uc: &mut Unicorn<'static, Ctx>, r: &Regs, mode: UserMode) -> u64 {
     // DIAGNOSTIC "no-translation-cache" mode (RETRO_FLUSH_TB=1): flush ALL
     // translation blocks at every slice entry, forcing Unicorn to re-decode every
@@ -1247,7 +1070,7 @@ mod execution_tests {
             crate::sysdesc::gdt_desc(0, 0xfffff, 0xfa, 0xc),
             crate::sysdesc::gdt_desc(0, 0xfffff, 0xf2, 0xc)];
         crate::desc::load_ldt(&ldt);
-        // mov al,[9000h]; adc al,0; int 31h
+        // mov al,[9000h]; adc al,0; int3
         machine.copy_to(0x8000, &[0xa0, 0x00, 0x90, 0, 0, 0x14, 0, 0xcc], crate::test_memory::input(5));
         machine.copy_to(0x9000, &[0x10], crate::test_memory::input(5));
         machine.copy_to(0xa000, &[0x30], crate::test_memory::input(5));
@@ -1255,8 +1078,7 @@ mod execution_tests {
         regs.set_cs32(0x0f);
         regs.set_ss32(0x17);
         regs.ds = 0x17; regs.es = 0x17; regs.fs = 0x17; regs.gs = 0x17;
-        // The stack sits below the null guard, so the ring-3 gate push faults
-        // and `INT 31h` takes the kernel `SoftInt` path this test observes.
+        // `int3` is the kernel call this test observes.
         regs.set_sp32(0x7000);
         let io = arch_abi::IoPolicy::deny_all();
         for (carry, expected) in [(1, 0x11), (0, 0x10), (0, 0x30)] {
@@ -1270,45 +1092,6 @@ mod execution_tests {
             assert!(matches!(machine.execute(&mut regs, &io, core::time::Duration::from_millis(100)).0, KernelEvent::Syscall));
             assert_eq!(regs.rax as u8, expected);
         }
-    }
-
-    #[test]
-    fn ring3_gate_delivers_through_landing_cs() {
-        use arch_abi::{UserTrapConfig, X86};
-        crate::phys::init_test_ram();
-        let mut machine = crate::backend::Interp::local();
-        let ldt = [0,
-            crate::sysdesc::gdt_desc(0, 0xfffff, 0xfa, 0xc),
-            crate::sysdesc::gdt_desc(0, 0xfffff, 0xf2, 0xc)];
-        crate::desc::load_ldt(&ldt);
-        crate::phys::refill_test_reserve();
-        // INT 31h, landing table at 0x9000 with ud2 at slot 0x31 (0x9000 + 0x31 * 8).
-        machine.copy_to(0x8000, &[0xcd, 0x31], crate::test_memory::input(5));
-        machine.copy_to(0x9000 + 0x31 * 8, &[0x0f, 0x0b], crate::test_memory::input(5));
-        let _ = machine.swap_user_trap_config(UserTrapConfig {
-            softint_base: Some(0x9000),
-            ..Default::default()
-        });
-        crate::phys::refill_test_reserve();
-        let mut regs = Regs::empty();
-        regs.set_cs32(0x0f);
-        regs.set_ss32(0x17);
-        regs.ds = 0x17; regs.es = 0x17; regs.fs = 0x17; regs.gs = 0x17;
-        regs.set_sp32(0x2_0000); // demand-zero: the push commits it
-        regs.set_ip32(0x8000);
-        regs.set_flags32(eflags::VIF_FLAG | 2);
-        let io = arch_abi::IoPolicy::deny_all();
-        let event = machine.execute(&mut regs, &io, core::time::Duration::from_millis(100)).0;
-        assert!(matches!(event, KernelEvent::Exception(6)), "{event:?}");
-        assert_eq!((regs.code_seg(), regs.ip32()), (arch_abi::LANDING_CS, 0x31 * 8));
-        assert_eq!(regs.sp32(), 0x2_0000 - 12);
-        let mut frame = [0u8; 12];
-        let _ = machine.copy_from(0x2_0000 - 12, &mut frame, crate::test_memory::input(5));
-        let word = |i: usize| u32::from_le_bytes([frame[i], frame[i + 1], frame[i + 2], frame[i + 3]]);
-        assert_eq!((word(0), word(4)), (0x8002, 0x0f));
-        // The flags the CPU ran with: virtual IF in the IF slot, IOPL pinned to 1.
-        assert_eq!(word(8) & (eflags::IF_FLAG | eflags::IOPL_MASK), eflags::IF_FLAG | (1 << eflags::IOPL_SHIFT));
-        let _ = machine.swap_user_trap_config(UserTrapConfig::default());
     }
 
     static INPUT: std::sync::Mutex<std::vec::Vec<(lib::Irq, u64)>> = std::sync::Mutex::new(std::vec::Vec::new());
@@ -1325,7 +1108,7 @@ mod execution_tests {
         crate::phys::init_test_ram();
         let mut machine = crate::backend::Interp::local();
         crate::backend::check_virtual_irq_frame(&mut machine);
-        machine.copy_to(0x7c00, &[0xcd, 0x31], crate::test_memory::input(5));
+        machine.copy_to(0x7c00, &[0xf4], crate::test_memory::input(5)); // hlt: #GP in VM86
         machine.copy_to(0x7e00, &[0xeb, 0xfe], crate::test_memory::input(5));
         let vm86_at = |ip: u32| {
             let mut r = Regs::empty();

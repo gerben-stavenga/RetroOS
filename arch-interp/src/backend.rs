@@ -53,9 +53,6 @@ impl X86 for Interp {
         crate::desc::mark_ldt_dirty();
     }
 
-    fn set_user_pf_handler(&mut self, cfg: Option<(u32, u32, u32, u32, u32, u32)>) {
-        crate::cpu::set_user_pf_handler(cfg);
-    }
     fn swap_user_trap_config(&mut self, cfg: arch_abi::UserTrapConfig) -> arch_abi::UserTrapConfig {
         crate::cpu::swap_user_trap_config(cfg)
     }
@@ -250,13 +247,4 @@ pub(crate) fn check_virtual_irq_frame(machine: &mut Interp) {
         assert!(matches!(event, KernelEvent::Exception(13)), "opcode {opcode:x}: {event:?}");
         assert_eq!(pending.ip32(), CODE as u32, "opcode {opcode:x}: ring 0 never decodes the instruction");
     }
-    // `INT 31h` traps (redirection bitmap): a delivery request when the
-    // virtual IF and VIP are both set, else direct Exception(13).
-    machine.copy_to(CODE as u64, &[0xcd, 0x31], crate::test_memory::input(5));
-    let mut deliverable = vm86(eflags::VIF_FLAG | eflags::VIP_FLAG);
-    assert!(matches!(machine.execute(&mut deliverable, &io, limit).0, KernelEvent::Irq));
-    assert_eq!(deliverable.ip32(), CODE as u32);
-    let mut quiet = vm86(eflags::VIF_FLAG);
-    assert!(matches!(machine.execute(&mut quiet, &io, limit).0, KernelEvent::Exception(13)));
-    assert_eq!(quiet.ip32(), CODE as u32);
 }

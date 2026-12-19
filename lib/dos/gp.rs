@@ -13,8 +13,8 @@
 //! `PUSHF`/`POPF`/`INT n`/`IRET` (and, without VME, `CLI`/`STI`), where
 //! protected-mode code silently keeps IF. `CLI`/`STI` update the virtual IF
 //! and, at protected-mode virtual IOPL 2/3, drive the VIF learner (`vif.rs`).
-//! VM86 `INT n` reflects through the real-mode IVT here, except `INT 31h`
-//! (the kernel's) and the ROM's `INT 0DFh` (back to protected mode). Port
+//! VM86 `INT n` reflects through the real-mode IVT here, like any other
+//! (IVT[31h] is the ROM's `int3` kernel call, [`dos_bp_run`]). Port
 //! I/O continues in the ring-3 port path (chipset, VGA, UART), which declines
 //! the ports it does not model to the kernel. Everything else the kernel
 //! still owns (string I/O, `HLT`, real faults) is declined with an event
@@ -22,7 +22,7 @@
 //! continues it.
 
 use arch_abi::eflags::{
-    self, ID_FLAG, IF_FLAG, IOPL_MASK, OF_FLAG, RF_FLAG, TF_FLAG, VIF_FLAG, VIP_FLAG,
+    self, ID_FLAG, IF_FLAG, IOPL_MASK, NT_FLAG, OF_FLAG, RF_FLAG, TF_FLAG, VIF_FLAG, VIP_FLAG,
     VM_FLAG,
 };
 use arch_abi::Regs;
@@ -32,15 +32,12 @@ use crate::vif::{read_u16_checked, read_u32_checked, read_u8_checked, write_u16_
 use x86_interp::SegmentView;
 use crate::{SYS_SIGRETURN, os_syscall3};
 
-/// 4 KiB page-aligned handler stack registered in `UserTrapConfig::handler32`.
-/// Ring 0 writes the client's `Regs` at the top (`+4096 - REGS_FRAME_STACK_SIZE`);
-/// bytes `0..6` hold the `far jmp` and bytes `8..14` the `lss` resume
-/// pointers for the `CLI`/`STI` fast path.
-#[repr(C, align(4096))]
-pub struct TrapStack(pub [u8; 4096]);
-
-#[unsafe(no_mangle)]
-pub static mut DOS_TRAP_STACK: TrapStack = TrapStack([0u8; 4096]);
+unsafe extern "C" {
+    /// Arch's regs page (`//arch-abi:regs_page`), registered as the
+    /// `UserTrapConfig::handler32` stack page. Ring 0 writes the client's
+    /// `Regs` at its top (`+4096 - REGS_FRAME_STACK_SIZE`).
+    static arch_regs_page: [u8; 4096];
+}
 
 /// Virtual interrupt word (`VIF`/`VIP`) synced with Ring 0 via `UserTrapConfig::vcpu_va`.
 #[unsafe(no_mangle)]
@@ -58,13 +55,35 @@ pub static mut DOS_EXC_TABLE: [u32; 32] = [0u32; 32];
 /// `0xFFFE_0000` (IN) / `0xFFFF_0000` (OUT) encodings.
 pub(crate) const GP_EVENT: u64 = dos_abi::USER_TRAP_GP_EVENT as u64;
 
-/// Point the process's exception-13 entry at [`dos_gp_run`].
+/// Point the process's exception-3 and exception-13 entries at
+/// [`dos_bp_run`] and [`dos_gp_run`].
 pub(crate) fn install() {
     crate::exc::install();
     unsafe {
         core::ptr::write_volatile(&raw mut DOS_GP_PASSTHROUGH, u32::from(crate::irq::dos_runtime().viopl >= 2));
+        core::ptr::write_volatile((&raw mut DOS_EXC_TABLE).cast::<u32>().add(3), dos_bp_run as *const () as usize as u32);
         core::ptr::write_volatile((&raw mut DOS_EXC_TABLE).cast::<u32>().add(13), dos_gp_run as *const () as usize as u32);
+        core::ptr::write_volatile((&raw mut DOS_EXC_TABLE).cast::<u32>().add(14), dos_pf_run as *const () as usize as u32);
     }
+}
+
+/// `#PF` arch could not resolve. An access to an emulated device window
+/// (the planar VGA aperture while it traps, or the Voodoo BAR) is emulated
+/// here; anything else is the kernel's (DPMI exception or kill).
+pub(crate) extern "C" fn dos_pf_run() -> ! {
+    let mut regs = crate::exc::record(14);
+    crate::exc::finish_carrier(&mut regs);
+    let addr = regs.cr2;
+    let runtime = crate::irq::dos_runtime();
+    let planar = unsafe { core::ptr::read_volatile(&runtime.planar_vga) } != 0
+        && (0xA0000..0xC0000).contains(&addr);
+    let voodoo_base = u64::from(unsafe { core::ptr::read_volatile(&runtime.voodoo_base) });
+    let voodoo = voodoo_base != 0 && addr.wrapping_sub(voodoo_base) < (16 << 20);
+    if !planar && !voodoo {
+        dos_unhandled_trap();
+    }
+    unsafe { core::ptr::write(&raw mut USER_PF_CTX_DATA, regs) };
+    crate::burst::dos_user_pf_run();
 }
 
 pub(crate) fn sync_passthrough() {
@@ -78,9 +97,9 @@ pub(crate) fn vcpu() -> *mut u32 {
     &raw mut DOS_VCPU
 }
 
-/// The client registers Ring 0 last wrote at the top of [`DOS_TRAP_STACK`].
+/// The client registers Ring 0 last wrote in arch's regs page.
 pub(crate) fn trap_frame() -> Regs {
-    let base = (&raw const DOS_TRAP_STACK) as usize;
+    let base = (&raw const arch_regs_page) as usize;
     let at = base + 4096 - arch_abi::trap_config::REGS_FRAME_STACK_SIZE as usize;
     unsafe { core::ptr::read_volatile(at as *const Regs) }
 }
@@ -264,9 +283,10 @@ fn vm86_exception(regs: &mut Regs, stack: Stack, vector: u8) -> Option<()> {
     vm86_int(regs, stack, vector)
 }
 
-/// The ROM's `INT 0DFh` (`rm_toggle_vm86`): back to protected mode in the
+/// The ROM's `int3` exit (`rm_to_pm16`): back to protected mode in the
 /// ROM's 16-bit code selector, with flat data segments and IP/SP masked to
-/// 16 bits. Its way into VM86 is the arch's DPL 3 `INT 0DFh` gate.
+/// 16 bits. Its way into VM86 is the kernel's frame resume
+/// ([`crate::burst::dos_enter_rom_vm86`]).
 fn vm86_to_pm16(regs: &mut Regs) {
     let flat = u64::from(dos_abi::USER_DS);
     regs.frame.rflags &= !u64::from(VM_FLAG);
@@ -280,10 +300,77 @@ fn vm86_to_pm16(regs: &mut Regs) {
     regs.gs = flat;
 }
 
+/// A VM86 `int3` (protected-mode `int3` is the kernel call and never comes
+/// here). The one at `rm_to_pm16` is BIOS.ROM's way back to protected mode;
+/// the ROM control slots are the kernel's, handed back unchanged; any other
+/// is the program's own INT 3, through the IVT.
+pub(crate) extern "C" fn dos_bp_run() -> ! {
+    let mut regs = crate::exc::record(3);
+    crate::exc::finish_carrier(&mut regs);
+    if regs.flags32() & VM_FLAG == 0 {
+        decline(regs, Declined::Fault, 0);
+    }
+    if regs.code_seg() == dos_abi::ROM_SEG {
+        let ip = regs.ip32();
+        if ip == dos_abi::ROM_TO_PM16_OFF + 1 {
+            vm86_to_pm16(&mut regs);
+            crate::burst::resume_user_frame(&regs);
+        }
+        if ip == u32::from(dos_abi::ROM_INT31_OFF) + 1 {
+            decline(regs, Declined::SoftInt, 0x31);
+        }
+        let ctrl = u32::from(dos_abi::ROM_CTRL_OFF) + 1;
+        if (ctrl..ctrl + u32::from(dos_abi::ROM_CTRL_COUNT)).contains(&ip) {
+            decline(regs, Declined::SoftInt, 3);
+        }
+    }
+    let stack = Stack { view: SegmentView::real_mode(regs.stack_seg()), wide_sp: false };
+    if vm86_exception(&mut regs, stack, 3).is_none() {
+        decline(regs, Declined::Fault, 0);
+    }
+    crate::burst::resume_user_frame(&regs);
+}
+
+/// A protected-mode `INT n` / `INTO`: every IDT gate but 3 is DPL 0, so the
+/// CPU raised `#GP(n * 8 + 2)` at the instruction. Deliver it as a ring-3
+/// 32-bit trap gate would: push `[EIP, CS, EFLAGS]` on the client stack and
+/// enter `USER_INT_SEL : n * 8` (`_dpmi_vec_table`) with TF/NT/RF clear.
+fn pm_softint(mut regs: Regs, vector: u8) -> ! {
+    let (Some(cs), Some(ss)) = (crate::vif::seg_view(regs.code_seg()), crate::vif::seg_view(regs.stack_seg())) else {
+        decline(regs, Declined::Fault, 0)
+    };
+    let cs32 = cs.default32();
+    let ip = regs.ip32();
+    let len = match read_u8_checked(cs, if cs32 { ip } else { ip & 0xFFFF }) {
+        Some(0xCD) => 2,
+        Some(0xCE) if vector == 4 => 1,
+        _ => decline(regs, Declined::Fault, 0),
+    };
+    let faulting = regs;
+    let ret = if cs32 { ip.wrapping_add(len) } else { ip.wrapping_add(len) & 0xFFFF };
+    // The image the CPU would push: the real IF (always on in ring 3) and
+    // IOPL 1, never the virtual flags.
+    let flags = (regs.flags32() & !(VIF_FLAG | VIP_FLAG | IOPL_MASK)) | IF_FLAG | (1 << 12);
+    let stack = Stack { view: ss, wide_sp: ss.default32() };
+    let pushed = stack.push(&mut regs, true, flags)
+        .and_then(|()| stack.push(&mut regs, true, u32::from(faulting.code_seg())))
+        .and_then(|()| stack.push(&mut regs, true, ret));
+    if pushed.is_none() {
+        decline(faulting, Declined::Fault, 0);
+    }
+    regs.frame.cs = u64::from(dos_abi::USER_INT_SEL);
+    regs.frame.rip = u64::from(vector) * 8;
+    regs.frame.rflags &= !u64::from(TF_FLAG | NT_FLAG | RF_FLAG);
+    crate::burst::resume_user_frame(&regs);
+}
+
 pub(crate) extern "C" fn dos_gp_run() -> ! {
     let mut regs = crate::exc::record(13);
     crate::exc::finish_carrier(&mut regs);
     let vm86 = regs.flags32() & VM_FLAG != 0;
+    if !vm86 && regs.err_code & 3 == 2 {
+        pm_softint(regs, (regs.err_code >> 3) as u8);
+    }
 
     let code = if vm86 {
         Some(SegmentView::real_mode(regs.code_seg()))
@@ -349,8 +436,9 @@ pub(crate) extern "C" fn dos_gp_run() -> ! {
             regs.frame.rflags = (regs.frame.rflags & !u64::from(VIF_FLAG))
                 | u64::from(word & VIF_FLAG);
             if on && word & VIP_FLAG != 0 {
-                // Re-execute the STI with VIF and VIP both set: ring 0
-                // delivers the pending interrupt before it retires.
+                // Re-execute the STI with VIF and VIP both set:
+                // `resume_user_frame` sees the pending interrupt and has it
+                // delivered before the STI retires.
                 crate::burst::resume_user_frame(&regs);
             }
             advance(&mut regs, cs32, len);
@@ -407,17 +495,9 @@ pub(crate) extern "C" fn dos_gp_run() -> ! {
         0xCD if vm86 => {
             let Some(vector) = byte(len) else { decline(regs, Declined::Fault, 0) };
             advance(&mut regs, cs32, len + 1);
-            match vector {
-                0x31 => decline(regs, Declined::SoftInt, 0x31),
-                arch_abi::TOGGLE_VM86_VECTOR if regs.code_seg() == dos_abi::ROM_SEG => {
-                    vm86_to_pm16(&mut regs);
-                }
-                _ => {
-                    if vm86_int(&mut regs, stack, vector).is_none() {
-                        regs.set_ip32(ip);
-                        decline(regs, Declined::Fault, 0);
-                    }
-                }
+            if vm86_int(&mut regs, stack, vector).is_none() {
+                regs.set_ip32(ip);
+                decline(regs, Declined::Fault, 0);
             }
             crate::burst::resume_user_frame(&regs);
         }

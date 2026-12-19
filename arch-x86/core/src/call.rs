@@ -47,7 +47,6 @@ const _: () = {
 /// Core call numbers (ring-1 kernel → ring-0, via `int3` with EAX=call#)
 pub mod arch_call {
     pub const SUPPLY_PAGES: u64 = 0x138;
-    pub const SET_USER_PF_HANDLER: u64 = 0x137;
     pub const SET_USER_TRAP_CONFIG: u64 = 0x13C;
     pub const EDIT_MAPPINGS: u64 = 0x135;
     pub const UNMAP_KERNEL_IMAGE: u64 = 0x136; // EDX=virtual byte address, ECX=page count
@@ -99,7 +98,6 @@ pub enum Request<'a, E, Fx> {
     SwitchFx(&'a mut Fx),
     Fork(SavedRoot<'a, E>),
     Frame(&'a mut crate::frames::Request),
-    PfHandler(Option<crate::core_state::PfHandler>),
     TrapConfig(&'a mut arch_abi::UserTrapConfig),
     Registers,
 }

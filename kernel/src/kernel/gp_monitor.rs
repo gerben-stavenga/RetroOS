@@ -297,12 +297,8 @@ fn decode<A: X86, M: BiosMem>(mem: &mut M, regs: &mut Regs) -> Option<KernelEven
         0xCD if vm86 => {
             let vector = byte(mem, len);
             advance(regs, len + 1);
-            if matches!(vector, 0x31 | arch_abi::TOGGLE_VM86_VECTOR) {
-                Some(E::SoftInt(vector))
-            } else {
-                vm86_int(mem, regs, &stack, vector);
-                None
-            }
+            vm86_int(mem, regs, &stack, vector);
+            None
         }
         0xCC => {
             advance(regs, len);

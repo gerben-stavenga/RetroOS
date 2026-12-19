@@ -9,8 +9,8 @@ pub use crate::trap::IrqController;
 use crate::x86;
 use arch_abi::Regs;
 
-/// Hardware IRQ vector range (`0xE0..=0xFE`), plus LAPIC spurious vector `0xFF`.
-/// Both bare metal and KVM use `0xE0` as the base hardware/preemption vector.
+/// Hardware IRQ vector range (`0x20..=0x3E`), plus LAPIC spurious vector `0x3F`.
+/// Both bare metal and KVM use `0x20` as the base hardware/preemption vector.
 pub use trap::{HW_IRQ_FIRST, HW_IRQ_LAST, SPURIOUS_IRQ, is_hw_irq};
 
 /// Per-core pending hardware IRQ bitmap (bit `i` = vector `HW_IRQ_FIRST + i`).
@@ -62,7 +62,6 @@ pub(crate) unsafe fn decode<'a, E: paging::NativeEntry>(
                 root.write_bytes(0, 1);
                 Request::Fork(E::saved(&mut *root))
             }
-            SET_USER_PF_HANDLER => Request::PfHandler(ptr.cast::<Option<crate::core_state::PfHandler>>().read()),
             SET_USER_TRAP_CONFIG => Request::TrapConfig(&mut *ptr.cast()),
             _ => Request::Registers,
         }

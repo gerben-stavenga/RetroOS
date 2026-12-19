@@ -453,7 +453,7 @@ impl<A: crate::Core> Personality<A> {
 
     /// Park device memory before another thread can overwrite the live store.
     pub fn on_suspend(&mut self, machine: &mut A) {
-        crate::kernel::dos::planar::uninstall(machine);
+        crate::kernel::dos::planar::uninstall();
         if let Self::Dos(d) = self {
             d.pc.audio.lock().sb.sb_suspend(machine);
             d.pc.vga.capture_address_space_vram();
@@ -584,22 +584,6 @@ impl<A: crate::Core> Personality<A> {
             Self::Linux(linux) => crate::kernel::linux::handle_event(machine, kt, linux, regs, kevent),
             // Self::Os2(os2) => crate::kernel::os2::handle_event(machine, kt, os2, regs, kevent),
             Self::Windows(windows) => crate::kernel::windows::handle_event(machine, bios_display, kt, windows, regs, kevent),
-        }
-    }
-
-    /// A page fault at `addr` may be a VGA planar-trap access (A0000 is left
-    /// unmapped while unchained graphics needs the planar write/read logic).
-    /// Returns true if it was handled (resume the thread), false → real SEGV.
-    /// Unified across backends: both deliver the PageFault, the kernel decodes.
-    pub fn try_vga_fault(
-        &mut self,
-        machine: &mut A,
-        regs: &mut Regs,
-        addr: u32,
-    ) -> bool {
-        match self {
-            Self::Dos(dos) => crate::kernel::dos::try_vga_fault(machine, dos, regs, addr),
-            _ => false,
         }
     }
 

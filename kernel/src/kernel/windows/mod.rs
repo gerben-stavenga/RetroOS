@@ -1736,7 +1736,7 @@ pub fn handle_event<A: crate::Core>(
 ) -> thread::KernelAction {
     let state = &mut process.state;
     if matches!(event, crate::KernelEvent::SoftInt(3))
-        && matches!(regs.code_seg(), dos_abi::USER_INT_SEL | arch_abi::LANDING_CS)
+        && regs.code_seg() == dos_abi::USER_INT_SEL
         && regs.ip32() == dos_abi::DLL_VEC_FALLBACK_OFF + 1
     {
         let vec = crate::kernel::user_int::pop_dpmi_vec_fallback(machine, state.ldt(), regs);

@@ -62,7 +62,7 @@ genrule(
 nasm_library(
     name = "dos_dll_entry_obj",
     srcs = ["dos_dll_entry.asm"],
-    hdrs = [":bios_syms_inc"],
+    hdrs = [":bios_syms_inc", "//arch-abi:regs_frame_inc"],
     copts = ["-fwin32"],
 )
 
@@ -88,7 +88,7 @@ retro_pe_platform_files(
 
 genrule(
     name = "dos_dll",
-    srcs = [":dos_dll_entry_obj", ":dos_dll_lib"],
+    srcs = [":dos_dll_entry_obj", ":dos_dll_lib", "//arch-abi:regs_page"],
     outs = ["DOS.DLL"],
     tools = ["@rust_toolchain_x86_64_linux//:rustc_lib"],
     cmd = """
@@ -98,6 +98,7 @@ genrule(
         done)
         "$$LLD" -flavor link \
             $(location :dos_dll_entry_obj) \
+            $(location //arch-abi:regs_page) \
             $(location :dos_dll_lib) \
             /DLL /BASE:0xBF000000 /NOENTRY /NODEFAULTLIB /FIXED:NO \
             /INCLUDE:_dpmi_vec_table \

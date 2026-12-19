@@ -13,14 +13,13 @@ use crate::descriptors::GDT_ENTRIES;
 use crate::paging::CpuPaging;
 use crate::x86_defs::{FxState, Tss};
 
-pub type PfHandler = (u32, u32, u32, u32, u32, u32);
 
 /// Machine-wide facts the BSP fixes during boot, before any AP starts, and
 /// nobody writes afterwards. Reached through `Hardware::machine`.
 pub struct Machine {
     pub caps: CpuCapabilities,
-    pub idt32: [u64; 256],
-    pub idt64: [[u64; 2]; 256],
+    pub idt32: [u64; crate::trap::IDT_ENTRIES],
+    pub idt64: [[u64; 2]; crate::trap::IDT_ENTRIES],
     /// Kernel VA of the canonical kernel-half root page every CPU copies.
     pub kernel_root: usize,
     /// Kernel VA of the shared bootstrap kernel tables.
@@ -36,8 +35,8 @@ impl Machine {
     pub const fn empty() -> Self {
         Self {
             caps: CpuCapabilities::empty(),
-            idt32: [0; 256],
-            idt64: [[0; 2]; 256],
+            idt32: [0; crate::trap::IDT_ENTRIES],
+            idt64: [[0; 2]; crate::trap::IDT_ENTRIES],
             kernel_root: 0,
             kernel_tables: 0,
             trampoline_page: 0,
@@ -63,7 +62,6 @@ pub struct CoreState {
     pub supply: PageSupply,
     pub input: PageInput,
     pub ring1_regs: Regs,
-    pub user_pf_handler: Option<PfHandler>,
     pub user_trap_config: arch_abi::UserTrapConfig,
     pub apic_id: Option<u32>,
     pub clean_fx: FxState,
@@ -83,11 +81,9 @@ impl CoreState {
             supply: PageSupply::new(),
             input: PageInput::new(),
             ring1_regs: Regs::empty(),
-            user_pf_handler: None,
             user_trap_config: arch_abi::UserTrapConfig {
                 handler32: None,
                 handler64: None,
-                softint_base: None,
                 vcpu_va: None,
             },
             apic_id: None,

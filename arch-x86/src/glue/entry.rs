@@ -30,7 +30,7 @@ impl StackFrame {
             tail.apply(unsafe { &mut self.regs });
         }
         let regs = unsafe { &mut self.regs };
-        // PUSH imm8 sign-extends vectors 128..255. SYSCALL uses sentinel 256.
+        // PUSH imm8 of the vector 0..=63; SYSCALL uses sentinel 256.
         regs.int_num = crate::trap::normalize_vector_core(regs.int_num);
         regs
     }

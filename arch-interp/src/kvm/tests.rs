@@ -66,15 +66,14 @@ fn kvm_engine_proofs() {
     let mut mem = crate::backend::Interp::local();
     crate::backend::check_virtual_irq_frame(&mut mem);
 
-    // ── VM86: `int 0x31` (the trapped DPMI stub vector) from real-mode code.
-    // The redirection bitmap traps it → #GP → ring 0, which never decodes:
-    // with no personality handler it is a Fault on the INT. Exercises: v86
-    // entry shape, demand-#PF on the first code fetch, the register-only #GP
-    // route. The later probes use the same INT as their "back to the host"
-    // marker.
+    // ── VM86: `hlt` from real-mode code is privileged → #GP → ring 0, which
+    // never decodes: with no personality handler it is a Fault on the HLT.
+    // Exercises: v86 entry shape, demand-#PF on the first code fetch, the
+    // register-only #GP route. The later probes use the same HLT as their
+    // "back to the host" marker.
     // 0xB8 0x34 0x12   mov ax, 0x1234
-    // 0xCD 0x31        int 0x31
-    mem.copy_to(0x7C00, &[0xB8, 0x34, 0x12, 0xCD, 0x31], crate::test_memory::input(5));
+    // 0xF4             hlt
+    mem.copy_to(0x7C00, &[0xB8, 0x34, 0x12, 0xF4], crate::test_memory::input(5));
     let mut r = Regs::empty();
     r.set_cs32(0);
     r.set_ip32(0x7C00);
@@ -84,11 +83,11 @@ fn kvm_engine_proofs() {
     set_regs(r);
     match run_to_event() {
         KernelEvent::Exception(13) => {}
-        ev => panic!("VM86 int 0x31: expected Exception(13), got {ev:?}"),
+        ev => panic!("VM86 hlt: expected Exception(13), got {ev:?}"),
     }
     let r = regs();
-    assert_eq!(r.rax as u16, 0x1234, "mov ax retired before the INT");
-    assert_eq!(r.ip32(), 0x7C03, "IP stays on the INT");
+    assert_eq!(r.rax as u16, 0x1234, "mov ax retired before the HLT");
+    assert_eq!(r.ip32(), 0x7C03, "IP stays on the HLT");
     assert!(r.flags32() & eflags::VM_FLAG != 0, "still VM86 after the trap");
 
     // Reflect the same VM86 #GP to a flat handler. UD2 inside the handler
@@ -133,7 +132,7 @@ fn kvm_engine_proofs() {
     assert!(mem.now() - end < 200_000_000, "one-shot alarm was excessively late");
 
     // A queued event is historical data, not an execution interruption.
-    mem.copy_to(0x7E10, &[0xcd, 0x31], crate::test_memory::input(5));
+    mem.copy_to(0x7E10, &[0xf4], crate::test_memory::input(5));
     crate::machine::post_irq(lib::Irq::Key(lib::KeyEvent::press(0x2e)));
     // Let the host signal arrive while outside KVM_RUN.
     std::thread::sleep(std::time::Duration::from_millis(10));
@@ -170,7 +169,7 @@ fn kvm_engine_proofs() {
     drain_input(&mut |event, _| input |= matches!(event, lib::Irq::Key(k) if k == lib::KeyEvent::press(0x1e)));
     assert!(input, "input was lost during the idle transition");
 
-    // Returning through a software interrupt must leave the one-shot usable by
+    // Returning through a #GP exit must leave the one-shot usable by
     // the next execute. A shorter budget must replace it; a signal delivered
     // while the host is running must invalidate it before another guest entry.
     set_regs(spinning);
@@ -194,9 +193,9 @@ fn kvm_engine_proofs() {
 
     // A VM86 POPF with reserved bit 15 set must behave like a hardware
     // flags load, not feed an invalid VMCS to Intel KVM (DN's CPU probe).
-    // mov ax,0x8202; push ax; popf; pushf; pop ax; int 0x31
+    // mov ax,0x8202; push ax; popf; pushf; pop ax; hlt
     mem.copy_to(0x7D00, &[0xB8, 0x02, 0x82, 0x50, 0x9D,
-                        0x9C, 0x58, 0xCD, 0x31], crate::test_memory::input(5));
+                        0x9C, 0x58, 0xF4], crate::test_memory::input(5));
     mem.copy_to(0x6FFE, &[0, 0], crate::test_memory::input(5)); // back the stack used by PUSH/POPF
     let mut probe = r;
     probe.set_ip32(0x7D00);
@@ -218,7 +217,7 @@ fn kvm_engine_proofs() {
         0x9C, 0x58,             // pushf; pop ax
         0x51, 0x9D,             // push cx; popf
         0x31, 0xC8,             // xor ax,cx
-        0xCD, 0x31,
+        0xF4,                   // hlt
     ], crate::test_memory::input(5));
     let mut probe = r;
     probe.set_ip32(0x7D20);
@@ -233,7 +232,7 @@ fn kvm_engine_proofs() {
     // Return to 0100:6e10, then PUSHF/POP AX reads what the guest observes.
     for op32 in [false, true] {
         mem.copy_to(0x7E00, if op32 { &[0x66, 0xCF][..] } else { &[0xCF][..] }, crate::test_memory::input(5));
-        mem.copy_to(0x7E10, &[0x9C, 0x58, 0xCD, 0x31], crate::test_memory::input(5));
+        mem.copy_to(0x7E10, &[0x9C, 0x58, 0xF4], crate::test_memory::input(5));
         if op32 {
             mem.copy_to(0x6FF0, &[0x10, 0x6E, 0, 0, 0, 1, 0, 0, 2, 0x82, 0, 0], crate::test_memory::input(5));
         } else {
@@ -261,7 +260,7 @@ fn kvm_engine_proofs() {
     // A host page-table edit at an unchanged CR3 must invalidate instruction
     // fetches too. Keep both frames alive and exchange their mappings so the
     // allocator cannot accidentally reuse the original physical page.
-    mem.copy_to(0x8C00, &[0xB8, 0x78, 0x56, 0xCD, 0x31], crate::test_memory::input(5));
+    mem.copy_to(0x8C00, &[0xB8, 0x78, 0x56, 0xF4], crate::test_memory::input(5));
     let first_page = arch_abi::UserPage::new(0x7000).unwrap();
     let second_page = arch_abi::UserPage::new(0x8000).unwrap();
     mem.swap_mappings(first_page, second_page, 1, test_memory::input(5)).0.unwrap();
